@@ -27,13 +27,24 @@
 //!
 //! The energy is the stationary Hylleraas form, so its solver error is second
 //! order in the residual and bounded per run by
-//! [`cg_energy_error_bound`](crate::lmp2_amplitude::cg_energy_error_bound). The
-//! default solve therefore stops at relres 1e-6 and continues, on the same
-//! Krylov sequence, only if the bound at the achieved residual exceeds 1e-10
-//! Ha ([`CgRtolPolicy`](crate::lmp2_amplitude::CgRtolPolicy)). Running out of
-//! iterations at either stage is an error. ferric-cc's
-//! LinLCCD and ferric-pbc's Gamma LMP2 share the PCG but use the LINEAR energy,
-//! whose error is first order, and keep their own 1e-11.
+//! [`cg_energy_error_bound`](crate::lmp2_amplitude::cg_energy_error_bound).
+//! The default stop (`AmplitudeLmp2Config::cg_energy_target`, a
+//! [`CgEnergyTarget`](crate::lmp2_amplitude::CgEnergyTarget)) is an energy
+//! target of
+//! [`LMP2_CG_ENERGY_TARGET_DEFAULT`](crate::lmp2_amplitude::LMP2_CG_ENERGY_TARGET_DEFAULT)
+//! = 1e-7 Ha: the solve stops at the residual that puts the bound at a quarter
+//! of the target, never above relres
+//! [`LMP2_CG_RTOL_CEILING`](crate::lmp2_amplitude::LMP2_CG_RTOL_CEILING) and
+//! never below the 1e-11 floor, and continues on the same Krylov sequence if
+//! the bound on the true residual misses the target. `CgEnergyTarget::Strict`
+//! (`"strict"` on the CLI and in Python) keeps the earlier rule: stop at relres
+//! 1e-6 and continue only if the bound exceeds 1e-10 Ha
+//! ([`CgRtolPolicy`](crate::lmp2_amplitude::CgRtolPolicy)). Running out of
+//! iterations at either stage is an error. Only the two
+//! local-MP2 energy drivers read these settings. dRPA (its own fixed-point `fp_rtol`), local OP-MP3
+//! (`cg_rtol` or its own constant), ferric-cc's LinLCCD and ferric-pbc's
+//! Gamma LMP2 share the PCG under their own fixed tolerances; the last two use
+//! the LINEAR energy, whose error is first order, and keep 1e-11.
 //!
 //! # Documented deviations from the paper (match the Python rig's wiki note)
 //!
@@ -56,7 +67,7 @@
 //!   saturation) is in `wiki/amplitude-threshold-lmp2.md` §§23–26.
 
 use ferric_scf::PreparedAux;
-use ndarray::{s, Array2, Axis};
+use ndarray::{s, Array2, ArrayView2, Axis};
 use std::collections::HashMap;
 
 use ferric_core::basis::BasisSet;
@@ -82,11 +93,86 @@ use ferric_integrals::threeindex::coulomb_metric_2c;
 /// energy's solver error is second order in the residual, so this is enough
 /// while the per-run bound holds ([`LMP2_CG_ENERGY_ERROR_TARGET`]).
 pub const LMP2_CG_RTOL_DEFAULT: f64 = 1e-6;
-/// The tightest tolerance the default policy goes to, and the one it uses when
-/// the bound is undefined (no positive gap).
+/// The tightest tolerance the adaptive policies go to, and the one they use
+/// when the bound is undefined (no positive gap).
 pub const LMP2_CG_RTOL_STRICT: f64 = 1e-11;
-/// The Hylleraas solver-error bound (Ha) the default policy keeps a run under.
+/// The Hylleraas solver-error bound (Ha) the adaptive policy
+/// ([`CgEnergyTarget::Strict`], and the other PCG consumers' `cg_rtol: None`)
+/// keeps a run under.
 pub const LMP2_CG_ENERGY_ERROR_TARGET: f64 = 1e-10;
+/// The default local-MP2 energy target (Ha) of [`CgEnergyTarget::default`].
+/// Measured 2026-11-27 on C8-C16 n-alkanes / cc-pVDZ at ε = 1e-4 … 1e-5: 8-9
+/// PCG iterations instead of 11-13, solver error at most 3.4e-9 Ha (the bound
+/// over-estimates it 7.0-7.5x).
+pub const LMP2_CG_ENERGY_TARGET_DEFAULT: f64 = 1e-7;
+/// The loosest relative residual the energy-target stop accepts, whatever the
+/// bound allows: a solve is never declared converged above it.
+pub const LMP2_CG_RTOL_CEILING: f64 = 1e-4;
+
+/// The stopping rule of the local-MP2 amplitude PCG
+/// ([`AmplitudeLmp2Config::cg_energy_target`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CgEnergyTarget {
+    /// Stop at the relative residual that puts [`cg_energy_error_bound`] at a
+    /// quarter of this energy (Hartree, finite and > 0;
+    /// [`rtol_for_energy_target`]), clamped to [[`LMP2_CG_RTOL_STRICT`],
+    /// [`LMP2_CG_RTOL_CEILING`]]; check the bound on the true residual and
+    /// tighten on the same Krylov sequence if it misses. The default is
+    /// `Ha(`[`LMP2_CG_ENERGY_TARGET_DEFAULT`]`)`.
+    Ha(f64),
+    /// The rule before the energy target became the default: relres
+    /// [`LMP2_CG_RTOL_DEFAULT`], tightened while the bound exceeds
+    /// [`LMP2_CG_ENERGY_ERROR_TARGET`], never below [`LMP2_CG_RTOL_STRICT`].
+    /// Bit-identical to it (energies and iteration counts). Spelled
+    /// `cg_energy_target = "strict"` on the CLI and in Python.
+    Strict,
+}
+
+impl Default for CgEnergyTarget {
+    fn default() -> Self {
+        CgEnergyTarget::Ha(LMP2_CG_ENERGY_TARGET_DEFAULT)
+    }
+}
+
+impl CgEnergyTarget {
+    /// The keyword that selects [`CgEnergyTarget::Strict`] on the CLI and in
+    /// Python.
+    pub const STRICT_KEYWORD: &'static str = "strict";
+
+    /// A user-written target: an energy (validated, finite and > 0) ...
+    pub fn from_ha(target_ha: f64) -> Result<Self, FerricError> {
+        let t = CgEnergyTarget::Ha(target_ha);
+        t.validate()?;
+        Ok(t)
+    }
+
+    /// ... or the keyword [`Self::STRICT_KEYWORD`]; anything else is an error.
+    pub fn from_keyword(word: &str) -> Result<Self, FerricError> {
+        if word.trim().eq_ignore_ascii_case(Self::STRICT_KEYWORD) {
+            Ok(CgEnergyTarget::Strict)
+        } else {
+            Err(FerricError::General(format!(
+                "cg_energy_target: unknown value \"{word}\"; expected an energy > 0 \
+                 (Hartree) or \"{}\" (the relres 1e-6 / 1e-10 Ha rule)",
+                Self::STRICT_KEYWORD
+            )))
+        }
+    }
+
+    /// An `Ha` target must be a finite energy > 0 (Hartree).
+    pub fn validate(&self) -> Result<(), FerricError> {
+        match *self {
+            CgEnergyTarget::Ha(t) if !(t.is_finite() && t > 0.0) => {
+                Err(FerricError::General(format!(
+                    "cg_energy_target must be a finite energy > 0 (Hartree) or \"{}\", got {t}",
+                    Self::STRICT_KEYWORD
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Safety factor on the residual when tightening: the bound lands at a quarter
 /// of the target instead of on it.
 const CG_TIGHTEN_SAFETY: f64 = 0.5;
@@ -104,8 +190,17 @@ pub struct AmplitudeLmp2Config {
     /// [`cg_energy_error_bound`] at the achieved residual exceeds
     /// [`LMP2_CG_ENERGY_ERROR_TARGET`], never tighter than
     /// [`LMP2_CG_RTOL_STRICT`]. `Some(x)` runs at exactly `x` with no
-    /// tightening. Rust API only: the CLI and Python do not expose it.
+    /// tightening (and wins over `cg_energy_target`). Rust API only: the CLI
+    /// and Python do not expose it.
     pub cg_rtol: Option<f64>,
+    /// The PCG stopping rule when `cg_rtol` is `None`. Default (in
+    /// [`Default`] and [`AmplitudeLmp2Config::production`]):
+    /// `CgEnergyTarget::Ha(`[`LMP2_CG_ENERGY_TARGET_DEFAULT`]`)`, the 1e-7 Ha
+    /// energy target. [`CgEnergyTarget::Strict`] is the earlier relres 1e-6 /
+    /// 1e-10 Ha rule, bit-identical. Also `[local] cg_energy_target` (CLI)
+    /// and `cg_energy_target=` (Python `run_rimp2`), each taking an energy or
+    /// `"strict"`.
+    pub cg_energy_target: CgEnergyTarget,
     /// Iteration limit over the whole solve, tightening included.
     pub cg_max_iter: usize,
     /// 3-index working-memory budget; `None` → the shared rimp2 default.
@@ -173,6 +268,10 @@ pub struct AmplitudeLmp2Config {
     /// with [`AmplitudeLmp2Config::plain_boys`] (`0.0`). Invisible at ε = 0 (the energy is invariant under
     /// occupied rotations); at finite ε it changes the mask.
     pub lambda_boys: f64,
+    /// How the λ-Boys optimiser runs (Jacobi sweeps, then Newton;
+    /// [`crate::boys::LambdaBoysSolver`]). Default and production:
+    /// [`crate::boys::LAMBDA_BOYS_SOLVER`]. Unused at `lambda_boys = 0`.
+    pub lambda_boys_solver: crate::boys::LambdaBoysSolver,
     /// Compute the Hylleraas mask certificate
     /// ([`crate::lmp2_mask_certificate`]) after the solve: a rigorous interval
     /// on the error of the amplitude mask for the integrals solved. In-core
@@ -199,12 +298,26 @@ pub struct AmplitudeLmp2Config {
 /// §amplitude-lmp2-fock-screen-default.
 pub const FOCK_SCREEN_KAPPA_DEFAULT: f64 = 1.0;
 
+/// THE validator of an amplitude threshold ε (finite and ≥ 0; 0 keeps every
+/// amplitude). Every local method reads it: the local MP2 and dRPA entries,
+/// [`crate::local_operators::LocalEps`], local OP-MP3, the periodic Γ-point
+/// LMP2 and the CLI's `[local] eps` / `eps_sweep`. `what` names the setting
+/// in the message (`"[local] eps"`, `"local OP-MP3: eps"`, ...).
+pub fn check_eps(what: &str, eps: f64) -> Result<(), String> {
+    if eps.is_finite() && eps >= 0.0 {
+        Ok(())
+    } else {
+        Err(format!("{what} must be finite and >= 0 (got {eps})"))
+    }
+}
+
 impl Default for AmplitudeLmp2Config {
     fn default() -> Self {
         Self {
             eps: 1e-4,
             frozen_core: 0,
             cg_rtol: None,
+            cg_energy_target: CgEnergyTarget::default(),
             cg_max_iter: 400,
             eri3_budget_bytes: None,
             pair_gate_cal: None,
@@ -215,6 +328,7 @@ impl Default for AmplitudeLmp2Config {
             virtual_space: crate::vvhv_local::VirtualSpace::Dense,
             fock_screen: None,
             lambda_boys: crate::boys::LAMBDA_BOYS_DEFAULT,
+            lambda_boys_solver: crate::boys::LAMBDA_BOYS_SOLVER,
             mask_certificate: false,
             mask_certificate_tau: None,
         }
@@ -222,6 +336,54 @@ impl Default for AmplitudeLmp2Config {
 }
 
 impl AmplitudeLmp2Config {
+    /// [`Self::lambda_boys`] with [`Self::lambda_boys_solver`].
+    pub fn lambda_boys_spec(&self) -> crate::boys::LambdaBoysSpec {
+        crate::boys::LambdaBoysSpec {
+            lambda: self.lambda_boys,
+            solver: self.lambda_boys_solver,
+        }
+    }
+
+    /// [`Default`] with the [`CgEnergyTarget::Strict`] PCG stop (relres 1e-6
+    /// / 1e-10 Ha) in place of the default 1e-7 Ha energy target. For tests
+    /// that compare against canonical RI-MP2 (or an exact dense solve) tighter
+    /// than that target guarantees; use it as the struct-update base
+    /// (`..AmplitudeLmp2Config::strict_cg()`).
+    pub fn strict_cg() -> Self {
+        Self {
+            cg_energy_target: CgEnergyTarget::Strict,
+            ..Default::default()
+        }
+    }
+
+    /// THE production local-MP2 model: what the CLI (`kind = "rimp2"` with
+    /// `[local] scheme = "amplitude-threshold"`), the Python binding and
+    /// every benchmark run when no model key is given. `eps`, `frozen_core`
+    /// and the 3-index budget come from the caller; the Fock-propagated
+    /// screen is on at κ = [`FOCK_SCREEN_KAPPA_DEFAULT`], the occupieds are
+    /// λ-Boys at [`crate::boys::LAMBDA_BOYS_DEFAULT`], the virtual space is
+    /// the dense VV-HV build, the pair gate is off. ([`Default`] differs: it
+    /// has no Fock screen.)
+    ///
+    /// This is the single source. The CLI derives its `[local]` defaults
+    /// from it, and `local_rimp2_configs_are_the_production_defaults`
+    /// (ferric-cli) fails if a keyless `[local]` section resolves to
+    /// anything else, field for field. A timing or memory measurement of
+    /// "production" LMP2 must start from this and
+    /// `crate::lmp2_direct::DirectConfig::production`.
+    pub fn production(eps: f64, frozen_core: usize, eri3_budget_bytes: Option<usize>) -> Self {
+        Self {
+            eps,
+            frozen_core,
+            eri3_budget_bytes,
+            fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
+            lambda_boys: crate::boys::LAMBDA_BOYS_DEFAULT,
+            lambda_boys_solver: crate::boys::LAMBDA_BOYS_SOLVER,
+            virtual_space: crate::vvhv_local::VirtualSpace::Dense,
+            ..Default::default()
+        }
+    }
+
     /// The assembly configuration of the NON-MP2 members of the family
     /// (dRPA, LinLCCD, rCCD): `eps`, `frozen_core` and the 3-index budget
     /// from the caller, plain Boys occupieds (λ =
@@ -339,9 +501,14 @@ pub struct AmplitudeLmp2Result {
 /// Where a solve's PCG tolerance came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CgRtolSource {
-    /// The adaptive default, with its bound defined.
-    AdaptiveDefault,
-    /// The adaptive default with no positive gap: the bound is undefined, so
+    /// The `"strict"` rule ([`CgEnergyTarget::Strict`]: relres 1e-6 tightened
+    /// to a 1e-10 Ha bound), with its bound defined. Not the default.
+    Strict,
+    /// The energy-target stop (`AmplitudeLmp2Config::cg_energy_target` =
+    /// `CgEnergyTarget::Ha(t)`, the default at 1e-7 Ha), with its bound
+    /// defined.
+    EnergyBound,
+    /// Either stopping rule with no positive gap: the bound is undefined, so
     /// the solve ran at [`LMP2_CG_RTOL_STRICT`].
     StrictNoGap,
     /// `cg_rtol: Some(x)`, taken literally.
@@ -349,11 +516,12 @@ pub enum CgRtolSource {
 }
 
 impl CgRtolSource {
-    /// Kebab-case label for printouts (`"adaptive-default"`,
-    /// `"strict-no-gap"`, `"explicit"`).
+    /// Kebab-case label for printouts (`"strict"`,
+    /// `"energy-bound"`, `"strict-no-gap"`, `"explicit"`).
     pub fn as_str(self) -> &'static str {
         match self {
-            CgRtolSource::AdaptiveDefault => "adaptive-default",
+            CgRtolSource::Strict => "strict",
+            CgRtolSource::EnergyBound => "energy-bound",
             CgRtolSource::StrictNoGap => "strict-no-gap",
             CgRtolSource::Explicit => "explicit",
         }
@@ -395,6 +563,19 @@ pub enum CgRtolPolicy {
         /// Target (Hartree) for [`cg_energy_error_bound`].
         target_ha: f64,
     },
+    /// Start at the residual that puts [`cg_energy_error_bound`] at a quarter
+    /// of `target_ha` ([`rtol_for_energy_target`]), clamped to
+    /// `[floor, ceiling]`, and tighten from there exactly as
+    /// [`CgRtolPolicy::Adaptive`] does; with no positive gap the solve runs
+    /// at `floor`. `ceiling` is the loosest residual ever accepted.
+    EnergyBound {
+        /// Target (Hartree) for [`cg_energy_error_bound`].
+        target_ha: f64,
+        /// Tightest relative-residual tolerance the policy will use.
+        floor: f64,
+        /// Loosest relative-residual tolerance the policy will accept.
+        ceiling: f64,
+    },
 }
 
 impl CgRtolPolicy {
@@ -402,14 +583,28 @@ impl CgRtolPolicy {
     /// default ([`LMP2_CG_RTOL_DEFAULT`] → [`LMP2_CG_RTOL_STRICT`],
     /// target [`LMP2_CG_ENERGY_ERROR_TARGET`]).
     pub fn from_config(cg_rtol: Option<f64>) -> Self {
-        cg_rtol.map_or(
-            CgRtolPolicy::Adaptive {
+        Self::from_settings(cg_rtol, CgEnergyTarget::Strict)
+    }
+
+    /// The policy of `AmplitudeLmp2Config::{cg_rtol, cg_energy_target}`: an
+    /// explicit `cg_rtol` wins; else `CgEnergyTarget::Ha(t)` is
+    /// [`CgRtolPolicy::EnergyBound`] at `t` between [`LMP2_CG_RTOL_STRICT`]
+    /// and [`LMP2_CG_RTOL_CEILING`]; else (`Strict`) the adaptive policy of
+    /// [`CgRtolPolicy::from_config`].
+    pub fn from_settings(cg_rtol: Option<f64>, cg_energy_target: CgEnergyTarget) -> Self {
+        match (cg_rtol, cg_energy_target) {
+            (Some(x), _) => CgRtolPolicy::Explicit(x),
+            (None, CgEnergyTarget::Strict) => CgRtolPolicy::Adaptive {
                 start: LMP2_CG_RTOL_DEFAULT,
                 floor: LMP2_CG_RTOL_STRICT,
                 target_ha: LMP2_CG_ENERGY_ERROR_TARGET,
             },
-            CgRtolPolicy::Explicit,
-        )
+            (None, CgEnergyTarget::Ha(target_ha)) => CgRtolPolicy::EnergyBound {
+                target_ha,
+                floor: LMP2_CG_RTOL_STRICT,
+                ceiling: LMP2_CG_RTOL_CEILING,
+            },
+        }
     }
 }
 
@@ -1109,6 +1304,7 @@ pub fn amplitude_lmp2(
 ) -> Result<AmplitudeLmp2Result, FerricError> {
     require_hf_reference(rhf, "lmp2_amplitude")?;
     refuse_certificate_with_local_fit(cfg)?;
+    lmp2_memory_check((mol, dfbs, rhf), cfg, LocalMp2Memory::in_core(cfg))?;
     let (vvhv, t_spaces_s, report) =
         checked_vvhv_with(mol, obs, obs_bs, rhf, "lmp2_amplitude", &cfg.virtual_space)?;
     let mut r = amplitude_lmp2_with_virtuals(mol, obs, dfbs, op, rhf, cfg, &vvhv)?;
@@ -1116,6 +1312,89 @@ pub fn amplitude_lmp2(
     r.virtual_space = report;
     eprintln!("lmp2_amplitude: {}", r.virtual_space.log_line(&r.timings));
     Ok(r)
+}
+
+/// The local MP2's part of the early memory check
+/// ([`crate::local_memory::local_memory_check`]). In core it runs on the
+/// global RI factor (with per-pair domain fits when `fit_radius_bohr` is
+/// set, which form no global whitened copy); at ε = 0 the PCG holds its
+/// [`crate::ragged::PCG_RESIDENT_VECTORS`] amplitude vectors beside the full
+/// pair space, while the gather plan is optional (the plan-free matvec is
+/// the smallest tier). At ε > 0 the ragged sets scale with the pattern and
+/// the integral-direct strips with the locality maps; both are charged when
+/// they exist, so the smallest tier adds nothing here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalMp2Memory {
+    /// The run's ε.
+    pub eps: f64,
+    /// The shared integral planes of the route.
+    pub route: crate::local_memory::LocalRoute,
+}
+
+impl LocalMp2Memory {
+    /// The in-core route of `cfg`.
+    pub fn in_core(cfg: &AmplitudeLmp2Config) -> Self {
+        use crate::local_memory::LocalRoute;
+        Self {
+            eps: cfg.eps,
+            route: match cfg.fit_radius_bohr {
+                None => LocalRoute::GlobalFactor,
+                Some(_) => LocalRoute::GlobalFactorDomainFits,
+            },
+        }
+    }
+
+    /// The integral-direct route ([`crate::lmp2_direct`]).
+    pub fn direct(eps: f64) -> Self {
+        Self {
+            eps,
+            route: crate::local_memory::LocalRoute::OwnIntegrals,
+        }
+    }
+}
+
+impl crate::local_memory::LocalMemoryModel for LocalMp2Memory {
+    fn route(&self) -> crate::local_memory::LocalRoute {
+        self.route
+    }
+
+    fn eps(&self) -> f64 {
+        self.eps
+    }
+
+    fn reserve_minimum(
+        &self,
+        s: &crate::local_memory::LocalShapes,
+        plan: &mut ferric_core::memory::plan::MemoryPlan,
+    ) -> String {
+        if self.route == crate::local_memory::LocalRoute::OwnIntegrals {
+            return "integral-direct strips and pair blocks (charged after the locality maps)"
+                .into();
+        }
+        if self.eps != 0.0 {
+            return "eps-pattern plan-free PCG (charged by the solver)".into();
+        }
+        let amplitudes = (s.no * s.no).saturating_mul(s.nv * s.nv);
+        plan.reserve(
+            "exact PCG amplitude vectors",
+            crate::ragged::PCG_RESIDENT_VECTORS.saturating_mul(amplitudes),
+            ferric_core::memory::plan::Lifetime::Transient,
+        );
+        "exact (eps = 0) plan-free PCG".into()
+    }
+}
+
+/// The early memory check of a local MP2 run on the reference `rhf`
+/// ([`crate::local_memory::local_memory_check`] with `model`), before the
+/// VV-HV space, the localization and any integral.
+pub fn lmp2_memory_check(
+    (mol, dfbs, rhf): (&Molecule, &PreparedBasis, &ScfResult),
+    cfg: &AmplitudeLmp2Config,
+    model: LocalMp2Memory,
+) -> Result<(), FerricError> {
+    use crate::local_memory::{local_memory_check, LocalShapes};
+    let s = LocalShapes::of_reference(mol, rhf, dfbs.nbasis(), cfg.frozen_core)?;
+    local_memory_check("amplitude LMP2", &model, &s, cfg.eri3_budget_bytes).map(drop)
 }
 
 /// Number of probe vectors [`probe_vvhv`] applies.
@@ -1426,7 +1705,7 @@ pub fn localized_spaces_lambda(
     rhf: &ScfResult,
     frozen_core: usize,
     vvhv: &VvHv,
-    lambda_boys: f64,
+    lambda_boys: impl Into<crate::boys::LambdaBoysSpec>,
 ) -> Result<LocalizedSpaces, FerricError> {
     localized_spaces_with_fock(mol, obs, rhf, rhf.fock_r(), frozen_core, vvhv, lambda_boys)
 }
@@ -1443,7 +1722,7 @@ pub fn localized_spaces_with_fock(
     f_ao: &Array2<f64>,
     frozen_core: usize,
     vvhv: &VvHv,
-    lambda_boys: f64,
+    lambda_boys: impl Into<crate::boys::LambdaBoysSpec>,
 ) -> Result<LocalizedSpaces, FerricError> {
     localized_spaces_capped(
         mol,
@@ -1453,7 +1732,7 @@ pub fn localized_spaces_with_fock(
         frozen_core,
         vvhv,
         LMP2_BOYS_MAX_SWEEPS,
-        lambda_boys,
+        lambda_boys.into(),
     )
 }
 
@@ -1481,7 +1760,7 @@ pub(crate) fn localized_spaces_capped(
     frozen_core: usize,
     vvhv: &VvHv,
     boys_max_sweeps: usize,
-    lambda_boys: f64,
+    lambda_boys: crate::boys::LambdaBoysSpec,
 ) -> Result<LocalizedSpaces, FerricError> {
     let nocc_total = (mol.nelec() as usize) / 2;
     let no = active_occ(nocc_total, frozen_core)?;
@@ -1492,9 +1771,9 @@ pub(crate) fn localized_spaces_capped(
         &c_occ_can,
         &dip,
         f_ao,
-        lambda_boys,
+        lambda_boys.lambda,
         boys_max_sweeps,
-        crate::boys::LAMBDA_BOYS_MAX_SWEEPS,
+        &lambda_boys.solver,
     )
     .map_err(|e| boys_error("occupieds", e))?;
     let c_locc = boys.c_loc;
@@ -1544,8 +1823,26 @@ pub fn assemble_basis(
     vvhv: &VvHv,
 ) -> Result<LocalizedBasis, FerricError> {
     let t_loc0 = std::time::Instant::now();
-    let sp = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, cfg.lambda_boys)?;
+    let sp = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, cfg.lambda_boys_spec())?;
     let t_loc_s = t_loc0.elapsed().as_secs_f64();
+    assemble_basis_on_spaces((obs, dfbs), op, (&sp, vvhv), cfg.eri3_budget_bytes, t_loc_s)
+}
+
+/// The operator-dependent half of [`assemble_basis`]: the unwhitened RI
+/// factor `(P|op|ia)` and the metric `(P|op|Q)` of `op` on already-built
+/// [`LocalizedSpaces`]. The spaces (Boys occupieds, VV-HV virtuals, Fock
+/// blocks, centroids) do not depend on the operator, so a caller that needs
+/// several operators on one localization (the ranges of a range-separated
+/// method) builds the spaces once and calls this per operator; each result is
+/// bit-identical to [`assemble_basis`] at that operator. `t_loc_s` is the
+/// localization wall time to record in the result.
+pub fn assemble_basis_on_spaces(
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+    op: Operator,
+    (sp, vvhv): (&LocalizedSpaces, &VvHv),
+    eri3_budget: Option<usize>,
+    t_loc_s: f64,
+) -> Result<LocalizedBasis, FerricError> {
     let LocalizedSpaces {
         c_locc,
         f_oo,
@@ -1556,9 +1853,16 @@ pub fn assemble_basis(
         nv,
         lambda_boys,
         ..
-    } = sp;
+    } = sp.clone();
     let c_vloc = &vvhv.c_vloc;
-    let budget = eri3_budget_bytes(cfg.eri3_budget_bytes);
+    let shapes = crate::local_memory::LocalShapes {
+        nbas: obs.nbasis(),
+        naux: dfbs.nbasis(),
+        no,
+        nv,
+    };
+    crate::local_memory::check_basis_planes(&shapes, eri3_budget)?;
+    let budget = eri3_budget_bytes(eri3_budget);
     let b3 = eri3_mo_ov_blocked(op, obs, dfbs, &c_locc, c_vloc, budget)?;
     let naux = b3.shape()[0];
     let v2c = coulomb_metric_2c(op, dfbs)?;
@@ -1976,9 +2280,15 @@ pub fn tightened_cg_rtol(
     if cg_energy_error_bound(rhs_norm, relres, lambda_min) <= target_ha {
         return None;
     }
-    let needed = CG_TIGHTEN_SAFETY * (target_ha * lambda_min / 3.0).sqrt() / rhs_norm;
-    let next = needed.max(floor);
+    let next = rtol_for_energy_target(rhs_norm, lambda_min, target_ha).max(floor);
     (relres >= next).then_some(next)
+}
+
+/// The relative residual at which [`cg_energy_error_bound`] is a quarter of
+/// `target_ha`: `0.5·√(target·λ_min/3)/‖PJ‖` (residual safety factor 0.5).
+/// `+∞` when `‖PJ‖ = 0`.
+pub fn rtol_for_energy_target(rhs_norm: f64, lambda_min: f64, target_ha: f64) -> f64 {
+    CG_TIGHTEN_SAFETY * (target_ha * lambda_min / 3.0).sqrt() / rhs_norm
 }
 
 /// What [`solve_under_rtol_policy`] returns; its PCG always converged.
@@ -2023,18 +2333,25 @@ pub fn solve_under_rtol_policy(
     let rhs_norm = pattern_rhs_norm(rg);
     let (start, source, governing) = match policy {
         CgRtolPolicy::Explicit(x) => (x, CgRtolSource::Explicit, None),
-        CgRtolPolicy::Adaptive { floor, .. } if lambda_min.is_nan() => {
+        CgRtolPolicy::Adaptive { floor, .. } | CgRtolPolicy::EnergyBound { floor, .. }
+            if lambda_min.is_nan() =>
+        {
             (floor, CgRtolSource::StrictNoGap, None)
         }
+        CgRtolPolicy::EnergyBound {
+            target_ha,
+            floor,
+            ceiling,
+        } => (
+            rtol_for_energy_target(rhs_norm, lambda_min, target_ha).clamp(floor, ceiling),
+            CgRtolSource::EnergyBound,
+            Some((floor, target_ha)),
+        ),
         CgRtolPolicy::Adaptive {
             start,
             floor,
             target_ha,
-        } => (
-            start,
-            CgRtolSource::AdaptiveDefault,
-            Some((floor, target_ha)),
-        ),
+        } => (start, CgRtolSource::Strict, Some((floor, target_ha))),
     };
     let (mut rtol_used, mut tightened) = (start, false);
     let b = solve_ragged_budgeted_steered(
@@ -2189,43 +2506,136 @@ fn incore_candidates(
     }
 }
 
-/// The Fock-screen inputs of [`fock_rect_blocks`].
-struct FockRectCtx<'a> {
+/// `B̃ = M B` for the metric factor `M` (`MᵀM = V⁻¹`) that
+/// [`metric_inverse_sqrt`] picks for `op`: for the Cholesky operators by one
+/// triangular solve ([`crate::rimp2::cholesky_whiten`], no explicit `L⁻¹`
+/// and half the flops of the GEMM), else the symmetric eigh factor (erf).
+fn whiten_b(v2c: &Array2<f64>, b: &Array2<f64>, op: Operator) -> Result<Array2<f64>, FerricError> {
+    use ferric_integrals::operator::OperatorKind;
+    match op.kind {
+        OperatorKind::ErfCoulomb | OperatorKind::Terf => Ok(metric_inverse_sqrt(v2c, op)?.dot(b)),
+        _ => crate::rimp2::cholesky_whiten(v2c, b.clone()),
+    }
+}
+
+/// The mask inputs shared by every pair of [`assemble_ragged_direct_aux`].
+struct PairMaskCtx<'a> {
     f_vv: &'a Array2<f64>,
     fo: &'a [f64],
     fv: &'a [f64],
     eps: f64,
-    kappa: f64,
+    /// The Fock screen's κ, only at ε > 0.
+    fock_kappa: Option<f64>,
+    fock_screen: Option<f64>,
     scale: f64,
 }
 
-/// Pair blocks of (i, j) under the Fock screen on a proper candidate subset:
-/// `g[cand, :]` and `g[:, cand]` over the aux rows `rows`, the dressed gate
-/// with its Fock sums over every virtual
-/// ([`crate::ragged::fock_dressed_gate_rect`]), and the kept values from
-/// `g[cand, cand]`.
-fn fock_rect_blocks(
-    bt: &Array2<f64>,
+/// Where one pair's integrals come from.
+enum PairGram<'a> {
+    /// The scaled square `scale·(B̃_iᵀB̃_j)[a, b]` over every virtual.
+    Square(ArrayView2<'a, f64>),
+    /// The unscaled whitened factor columns `B̃_i`, `B̃_j` (rows = the aux
+    /// functions used); the products are formed on the candidate subset.
+    Factors(ArrayView2<'a, f64>, ArrayView2<'a, f64>),
+}
+
+/// `scale · aᵀ b`.
+fn scaled_tdot(a: ArrayView2<'_, f64>, b: ArrayView2<'_, f64>, scale: f64) -> Array2<f64> {
+    let mut g = a.t().dot(&b);
+    if scale != 1.0 {
+        g.mapv_inplace(|x| scale * x);
+    }
+    g
+}
+
+/// Pair blocks of (i, j) on the candidate virtuals `cand` (non-empty).
+/// Every candidate: the square and the gate over it. A proper subset under
+/// the Fock screen: `g[cand, :]` and `g[:, cand]`, the dressed gate with its
+/// Fock sums over every virtual ([`crate::ragged::fock_dressed_gate_rect`]),
+/// and the kept values from `g[cand, cand]`. A proper subset without it:
+/// `g[cand, cand]` and the plain Eq-8 mask.
+fn pair_blocks_of(
     i: usize,
     j: usize,
     cand: &[usize],
-    rows: &[usize],
-    c: &FockRectCtx<'_>,
+    gram: PairGram<'_>,
+    c: &PairMaskCtx<'_>,
 ) -> Vec<PairBlock> {
     let nv = c.fv.len();
-    let bi = bt.slice(s![.., i * nv..(i + 1) * nv]).select(Axis(0), rows);
-    let bj = bt.slice(s![.., j * nv..(j + 1) * nv]).select(Axis(0), rows);
-    let mut g_cf = bi.select(Axis(1), cand).t().dot(&bj);
-    let mut g_fc = bi.t().dot(&bj.select(Axis(1), cand));
-    if c.scale != 1.0 {
-        g_cf.mapv_inplace(|x| c.scale * x);
-        g_fc.mapv_inplace(|x| c.scale * x);
+    let (nc, sc) = (cand.len(), c.scale);
+    if nc == nv {
+        let g = match gram {
+            PairGram::Square(g) => g.to_owned(),
+            PairGram::Factors(bi, bj) => scaled_tdot(bi, bj, sc),
+        };
+        return pair_blocks_screened(i, j, &g, cand, nv, c.f_vv, c.fo, c.fv, c.eps, c.fock_screen);
     }
-    let g = g_cf.select(Axis(1), cand);
-    let gate = crate::ragged::fock_dressed_gate_rect(
-        &g_cf, &g_fc, cand, c.f_vv, c.fo[i], c.fo[j], c.fv, c.kappa,
-    );
-    crate::ragged::pair_blocks_with_gate(i, j, &g, Some(&gate), cand, nv, c.f_vv, c.fo, c.fv, c.eps)
+    if let Some(kappa) = c.fock_kappa {
+        let (g_cf, g_fc) = match gram {
+            PairGram::Square(g) => (g.select(Axis(0), cand), g.select(Axis(1), cand)),
+            PairGram::Factors(bi, bj) => (
+                scaled_tdot(bi.select(Axis(1), cand).view(), bj, sc),
+                scaled_tdot(bi, bj.select(Axis(1), cand).view(), sc),
+            ),
+        };
+        let g = g_cf.select(Axis(1), cand);
+        let gate = crate::ragged::fock_dressed_gate_rect(
+            &g_cf, &g_fc, cand, c.f_vv, c.fo[i], c.fo[j], c.fv, kappa,
+        );
+        return crate::ragged::pair_blocks_with_gate(
+            i,
+            j,
+            &g,
+            Some(&gate),
+            cand,
+            nv,
+            c.f_vv,
+            c.fo,
+            c.fv,
+            c.eps,
+        );
+    }
+    let g = match gram {
+        PairGram::Square(g) => g.select(Axis(0), cand).select(Axis(1), cand),
+        PairGram::Factors(bi, bj) => scaled_tdot(
+            bi.select(Axis(1), cand).view(),
+            bj.select(Axis(1), cand).view(),
+            sc,
+        ),
+    };
+    pair_blocks_screened(i, j, &g, cand, nv, c.f_vv, c.fo, c.fv, c.eps, c.fock_screen)
+}
+
+/// Partners of one occupied whose square Gram blocks are formed in one
+/// wide product (`nv × width·nv`): at most 32 partners (task balance) and
+/// ~32 MB. A function of `nv` only, so the task list never depends on the
+/// thread count.
+fn gram_partner_block(nv: usize) -> usize {
+    const WIDE_GRAM_BYTES: usize = 32 << 20;
+    (WIDE_GRAM_BYTES / (8 * nv * nv).max(1)).clamp(1, 32)
+}
+
+/// The aux rows of pair (i, j) under the ε-linked tail bound: the smallest
+/// set (by `n_i·n_j`) whose dropped tail-sum is ≤ `budget` — an exact
+/// elementwise bound. Ascending.
+fn aux_tail_rows(nb: &Array2<f64>, i: usize, j: usize, budget: f64) -> Vec<usize> {
+    let naux = nb.nrows();
+    let mut scored: Vec<(f64, usize)> = (0..naux)
+        .map(|pp| (nb[(pp, i)] * nb[(pp, j)], pp))
+        .collect();
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).expect("NaN aux score"));
+    let total: f64 = scored.iter().map(|x| x.0).sum();
+    let mut kept = Vec::with_capacity(naux);
+    let mut acc = 0.0;
+    for &(sc, pp) in &scored {
+        if total - acc <= budget {
+            break;
+        }
+        kept.push(pp);
+        acc += sc;
+    }
+    kept.sort_unstable();
+    kept
 }
 
 /// [`assemble_ragged_direct`] with the ε-linked per-pair AUX truncation
@@ -2258,7 +2668,12 @@ pub fn assemble_ragged_direct_aux(
     let fo: Vec<f64> = (0..no).map(|i| f_oo[(i, i)]).collect();
     let fv: Vec<f64> = (0..nv).map(|a| f_vv[(a, a)]).collect();
     let (btilde, aux_xyz) = match fit_radius_bohr {
-        None => (Some(whitened_b(lb, op)?), None),
+        None => {
+            let t = ferric_core::timing::Stage::start("lmp2:whiten B");
+            let bt = whiten_b(&lb.v2c, &lb.b_flat, op)?;
+            t.end();
+            (Some(bt), None)
+        }
         Some(_) => {
             let aux_atom = ao_to_atom(dfbs);
             let naux = lb.b_flat.nrows();
@@ -2320,117 +2735,135 @@ pub fn assemble_ragged_direct_aux(
         .flat_map(|i| (i..no).map(move |j| (i, j)))
         .filter(|&(i, j)| keep_pair.as_ref().map_or(true, |kp| kp[i * no + j]))
         .collect();
+    let ctx = PairMaskCtx {
+        f_vv,
+        fo: &fo,
+        fv: &fv,
+        eps,
+        fock_kappa,
+        fock_screen,
+        scale,
+    };
+    let cands_of = |i: usize, j: usize| {
+        incore_candidates(q.as_ref(), fock_kappa, fock_w.as_ref(), nv, i, j, eps)
+    };
     use rayon::prelude::*;
+    // (blocks, aux functions used); the aux count is 0 on the fit path.
     type PairOut = (Vec<PairBlock>, usize);
-    let per_pair: Vec<Result<PairOut, FerricError>> = unique
-        .par_iter()
-        .map(|&(i, j)| {
-            let cand = incore_candidates(q.as_ref(), fock_kappa, fock_w.as_ref(), nv, i, j, eps);
-            if cand.is_empty() {
-                return Ok((Vec::new(), 0));
+    let t_pairs = ferric_core::timing::Stage::start("lmp2:pair blocks");
+    let per_pair: Vec<PairOut> = match (&btilde, &n_block, tail_budget) {
+        // Every pair reads all of B̃: the square blocks of one occupied i are
+        // formed by ONE wide product `B̃_iᵀ [B̃_j …]` over a fixed block of its
+        // partners and sliced per pair, instead of a gathered GEMM per pair.
+        // A partner whose candidate set is under half the virtuals keeps its
+        // two rectangular products, which are cheaper than its square. The
+        // tasks (i, partner block) are a function of the problem only, and
+        // are collected in `unique` order.
+        (Some(bt), None, _) => {
+            let naux = bt.nrows();
+            let mut tasks: Vec<&[(usize, usize)]> = Vec::new();
+            let mut start = 0;
+            while start < unique.len() {
+                let i = unique[start].0;
+                let len = unique[start..].iter().take_while(|p| p.0 == i).count();
+                tasks.extend(unique[start..start + len].chunks(gram_partner_block(nv)));
+                start += len;
             }
-            let mut aux_used = 0usize;
-            let mut g: Array2<f64> = match (&btilde, &aux_xyz, fit_radius_bohr) {
-                (Some(bt), _, _) => {
-                    let naux = bt.nrows();
-                    // ε-linked aux selection: smallest prefix (by n_i·n_j)
-                    // whose dropped tail-sum ≤ f·ε — exact elementwise bound
-                    let aux_sel: Option<Vec<usize>> = match (&n_block, tail_budget) {
-                        (Some(nb), Some(budget)) => {
-                            let mut scored: Vec<(f64, usize)> = (0..naux)
-                                .map(|pp| (nb[(pp, i)] * nb[(pp, j)], pp))
-                                .collect();
-                            scored.sort_by(|a, b| b.0.partial_cmp(&a.0).expect("NaN aux score"));
-                            let total: f64 = scored.iter().map(|x| x.0).sum();
-                            let mut kept = Vec::with_capacity(naux);
-                            let mut acc = 0.0;
-                            for &(sc, pp) in &scored {
-                                if total - acc <= budget {
-                                    break;
-                                }
-                                kept.push(pp);
-                                acc += sc;
-                            }
-                            kept.sort_unstable();
-                            Some(kept)
+            let per_task: Vec<Vec<PairOut>> = tasks
+                .par_iter()
+                .map(|blk| {
+                    let i = blk[0].0;
+                    let cols = |k: usize| s![.., k * nv..(k + 1) * nv];
+                    let b_i = bt.slice(cols(i));
+                    let cands: Vec<Vec<usize>> = blk.iter().map(|&(_, j)| cands_of(i, j)).collect();
+                    let square = |c: &Vec<usize>| 2 * c.len() >= nv;
+                    let n_sq = cands.iter().filter(|c| square(c)).count();
+                    let mut rhs = Array2::<f64>::zeros((naux, n_sq * nv));
+                    let mut w = 0;
+                    for (&(_, j), c) in blk.iter().zip(&cands) {
+                        if square(c) {
+                            rhs.slice_mut(cols(w)).assign(&bt.slice(cols(j)));
+                            w += 1;
                         }
-                        _ => None,
-                    };
-                    let nc = cand.len();
-                    if let (Some(kappa), true) = (fock_kappa, nc < nv) {
-                        let rows: Vec<usize> = aux_sel.unwrap_or_else(|| (0..naux).collect());
-                        let ctx = FockRectCtx {
-                            f_vv,
-                            fo: &fo,
-                            fv: &fv,
-                            eps,
-                            kappa,
-                            scale,
-                        };
-                        return Ok((fock_rect_blocks(bt, i, j, &cand, &rows, &ctx), rows.len()));
                     }
-                    match aux_sel {
-                        None => {
-                            aux_used = naux;
-                            if nc == nv {
-                                let bi = bt.slice(s![.., i * nv..(i + 1) * nv]);
-                                let bj = bt.slice(s![.., j * nv..(j + 1) * nv]);
-                                bi.t().dot(&bj)
+                    let g_sq = scaled_tdot(b_i, rhs.view(), scale);
+                    let mut w = 0;
+                    blk.iter()
+                        .zip(&cands)
+                        .map(|(&(_, j), cand)| {
+                            if cand.is_empty() {
+                                return (Vec::new(), 0);
+                            }
+                            let gram = if square(cand) {
+                                w += 1;
+                                PairGram::Square(g_sq.slice(cols(w - 1)))
                             } else {
-                                let mut bi = Array2::<f64>::zeros((naux, nc));
-                                let mut bj = Array2::<f64>::zeros((naux, nc));
-                                for (k, &a) in cand.iter().enumerate() {
-                                    bi.column_mut(k).assign(&bt.column(i * nv + a));
-                                    bj.column_mut(k).assign(&bt.column(j * nv + a));
-                                }
-                                bi.t().dot(&bj)
-                            }
-                        }
-                        Some(sel) => {
-                            aux_used = sel.len();
-                            let nd = sel.len();
-                            let mut bi = Array2::<f64>::zeros((nd, nc));
-                            let mut bj = Array2::<f64>::zeros((nd, nc));
-                            for (r_, &pp) in sel.iter().enumerate() {
-                                for (k, &a) in cand.iter().enumerate() {
-                                    bi[(r_, k)] = bt[(pp, i * nv + a)];
-                                    bj[(r_, k)] = bt[(pp, j * nv + a)];
-                                }
-                            }
-                            bi.t().dot(&bj)
-                        }
-                    }
+                                PairGram::Factors(b_i, bt.slice(cols(j)))
+                            };
+                            (pair_blocks_of(i, j, cand, gram, &ctx), naux)
+                        })
+                        .collect()
+                })
+                .collect();
+            per_task.into_iter().flatten().collect()
+        }
+        // ε-linked aux truncation: each pair reads its own aux rows.
+        (Some(bt), Some(nb), Some(budget)) => unique
+            .par_iter()
+            .map(|&(i, j)| {
+                let cand = cands_of(i, j);
+                if cand.is_empty() {
+                    return (Vec::new(), 0);
                 }
-                (_, Some(xyz), Some(radius)) => domain_fit_pair(
-                    &lb.b_flat,
-                    &lb.v2c,
-                    xyz,
-                    &lb.occ_centers,
-                    i,
-                    j,
-                    nv,
-                    radius * radius,
-                    radius,
-                )?,
+                let rows = aux_tail_rows(nb, i, j, budget);
+                let bi = bt
+                    .slice(s![.., i * nv..(i + 1) * nv])
+                    .select(Axis(0), &rows);
+                let bj = bt
+                    .slice(s![.., j * nv..(j + 1) * nv])
+                    .select(Axis(0), &rows);
+                let gram = PairGram::Factors(bi.view(), bj.view());
+                (pair_blocks_of(i, j, &cand, gram, &ctx), rows.len())
+            })
+            .collect(),
+        // per-pair domain-local fit: every virtual is a candidate
+        (None, _, _) => {
+            let (xyz, radius) = match (&aux_xyz, fit_radius_bohr) {
+                (Some(x), Some(r)) => (x, r),
                 _ => unreachable!("btilde/aux_xyz exactly one is Some"),
             };
-            if scale != 1.0 {
-                g.mapv_inplace(|x| scale * x);
-            }
-            let cand_used: Vec<usize> = if g.nrows() == nv {
-                (0..nv).collect()
-            } else {
-                cand.clone()
-            };
-            let out =
-                pair_blocks_screened(i, j, &g, &cand_used, nv, f_vv, &fo, &fv, eps, fock_screen);
-            Ok((out, aux_used))
-        })
-        .collect();
+            let fitted: Vec<Result<PairOut, FerricError>> = unique
+                .par_iter()
+                .map(|&(i, j)| {
+                    let cand = cands_of(i, j);
+                    let mut g = domain_fit_pair(
+                        &lb.b_flat,
+                        &lb.v2c,
+                        xyz,
+                        &lb.occ_centers,
+                        i,
+                        j,
+                        nv,
+                        radius * radius,
+                        radius,
+                    )?;
+                    if scale != 1.0 {
+                        g.mapv_inplace(|x| scale * x);
+                    }
+                    Ok((
+                        pair_blocks_of(i, j, &cand, PairGram::Square(g.view()), &ctx),
+                        0,
+                    ))
+                })
+                .collect();
+            fitted.into_iter().collect::<Result<_, _>>()?
+        }
+        (Some(_), Some(_), None) => unreachable!("n_block is built only with a tail budget"),
+    };
+    t_pairs.end();
     let mut pairs: Vec<PairBlock> = Vec::new();
     let mut aux_sizes: Vec<usize> = Vec::new();
-    for r in per_pair {
-        let (blocks, aux_used) = r?;
+    for (blocks, aux_used) in per_pair {
         if !blocks.is_empty() {
             aux_sizes.push(aux_used);
         }
@@ -2450,12 +2883,6 @@ pub fn assemble_ragged_direct_aux(
     ))
 }
 
-/// The whitened global RI factor `B̃ = V^{-1/2} B` (naux × no·nv), so that
-/// `(ia|jb) = B̃_iaᵀ B̃_jb` with the global same-kernel metric.
-fn whitened_b(lb: &LocalizedBasis, op: Operator) -> Result<Array2<f64>, FerricError> {
-    Ok(metric_inverse_sqrt(&lb.v2c, op)?.dot(&lb.b_flat))
-}
-
 /// The Hylleraas mask certificate of the in-core solve when
 /// [`AmplitudeLmp2Config::mask_certificate`] is set (τ =
 /// `mask_certificate_tau`, default `eps`; node from
@@ -2471,7 +2898,7 @@ fn mask_certificate_if_requested(
     if !cfg.mask_certificate {
         return Ok(None);
     }
-    let btilde = whitened_b(lb, op)?;
+    let btilde = whiten_b(&lb.v2c, &lb.b_flat, op)?;
     crate::lmp2_mask_certificate::mask_certificate(
         &crate::lmp2_mask_certificate::MaskCertificateInputs {
             rg,
@@ -2527,6 +2954,25 @@ pub fn amplitude_lmp2_with_virtuals(
     // ---- basis stage: NO 4-index object is formed here ----
     let t0 = std::time::Instant::now();
     let lb = assemble_basis(mol, obs, dfbs, op, rhf, cfg, vvhv)?;
+    amplitude_lmp2_from_basis((mol, obs, dfbs), op, rhf, (cfg, vvhv), &lb, t0)
+}
+
+/// [`amplitude_lmp2_with_virtuals`] from an already-assembled
+/// [`LocalizedBasis`] for `op` (the ε-dependent stage: ragged assembly, PCG
+/// solve, Hylleraas energy). `t_start` is when the caller began the basis
+/// stage, so the assembly timing keeps its meaning. Lets a caller share one
+/// localization across operators ([`assemble_basis_on_spaces`]).
+pub fn amplitude_lmp2_from_basis(
+    (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
+    op: Operator,
+    rhf: &ScfResult,
+    (cfg, vvhv): (&AmplitudeLmp2Config, &VvHv),
+    lb: &LocalizedBasis,
+    t_start: std::time::Instant,
+) -> Result<AmplitudeLmp2Result, FerricError> {
+    check_eps("amplitude LMP2: eps", cfg.eps).map_err(FerricError::General)?;
+    refuse_certificate_with_local_fit(cfg)?;
+    let t0 = t_start;
     let (no, nv) = (lb.no, lb.nv);
     let f_oo = &lb.f_oo;
 
@@ -2534,7 +2980,7 @@ pub fn amplitude_lmp2_with_virtuals(
         mol,
         dfbs,
         op,
-        &lb,
+        lb,
         cfg.eps,
         1.0,
         cfg.pair_gate_cal,
@@ -2582,7 +3028,7 @@ pub fn amplitude_lmp2_with_virtuals(
         "lmp2_amplitude",
     )?;
     let t_solve_s = t0.elapsed().as_secs_f64();
-    r.mask_certificate = mask_certificate_if_requested(cfg, &lb, &rg, &t, op, r.e_corr)?;
+    r.mask_certificate = mask_certificate_if_requested(cfg, lb, &rg, &t, op, r.e_corr)?;
     drop(t);
     r.e_corr_canonical_ri = e_ref;
     r.n_pairs_gated = n_pairs_gated;
@@ -2629,6 +3075,10 @@ fn solve_count_keep(
     who: &str,
 ) -> Result<(AmplitudeLmp2Result, Vec<Array2<f64>>), FerricError> {
     validate_fvv_sparse_rho(cfg.fvv_sparse_rho)?;
+    cfg.cg_energy_target.validate().map_err(|e| match e {
+        FerricError::General(m) => FerricError::General(format!("{who}: {m}")),
+        e => e,
+    })?;
     // fail fast, before the solve (hylleraas_energy checks it again)
     check_swap_closed(rg).map_err(|e| {
         FerricError::General(format!(
@@ -2647,7 +3097,7 @@ fn solve_count_keep(
         rg,
         f_oo,
         f_vv,
-        CgRtolPolicy::from_config(cfg.cg_rtol),
+        CgRtolPolicy::from_settings(cfg.cg_rtol, cfg.cg_energy_target),
         cfg.cg_max_iter,
         budget,
         cfg.fvv_sparse_rho,
@@ -2838,6 +3288,22 @@ pub(crate) fn compare_vvhv_spaces(obs: &PreparedBasis, a: &VvHv, b: &VvHv) -> Vv
 mod tests {
     use super::*;
 
+    /// `strict_cg()` is `Default` with only the PCG stop changed.
+    #[test]
+    fn strict_cg_differs_from_default_only_in_the_cg_energy_target() {
+        let strict = AmplitudeLmp2Config::strict_cg();
+        assert_eq!(strict.cg_energy_target, CgEnergyTarget::Strict);
+        assert_ne!(strict.cg_energy_target, CgEnergyTarget::default());
+        let normalised = AmplitudeLmp2Config {
+            cg_energy_target: CgEnergyTarget::default(),
+            ..strict
+        };
+        assert_eq!(
+            format!("{normalised:?}"),
+            format!("{:?}", AmplitudeLmp2Config::default())
+        );
+    }
+
     use ferric_core::parallel::ParallelContext;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
@@ -2884,7 +3350,7 @@ mod tests {
     fn unconverged_occupied_boys_is_an_error() {
         let (mol, obs, bs, rhf) = c4_631g();
         let vvhv = build_vvhv(&mol, &obs, &bs, &rhf).unwrap();
-        let err = localized_spaces_capped(&mol, &obs, &rhf, rhf.fock_r(), 4, &vvhv, 1, 0.0)
+        let err = localized_spaces_capped(&mol, &obs, &rhf, rhf.fock_r(), 4, &vvhv, 1, 0.0.into())
             .expect_err("a one-sweep Boys localization must be refused");
         let msg = err.to_string();
         assert!(
@@ -2899,7 +3365,7 @@ mod tests {
             4,
             &vvhv,
             LMP2_BOYS_MAX_SWEEPS,
-            0.0
+            0.0.into()
         )
         .is_ok());
     }

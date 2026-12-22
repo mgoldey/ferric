@@ -786,14 +786,16 @@ fn mutants_fail_the_per_build_check() {
 // ---------------------------------------------------------------- the SCF
 
 fn scf(sys: &System, f32: bool) -> ScfResult {
+    // The stored f32 RI-J tensor belongs to the aux-major route.
+    let _aux = ferric_scf::df_pair::override_pair_layout_for_test(false);
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &sys.obs).unwrap();
     let mut cfg = RhfConfig::default()
         .with_energy_conv(1e-6)
         .with_density_conv(1e-9)
         .with_max_iter(200)
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_ri_j_precision(precision(f32));
     cfg.three_index_budget_bytes = 3 << 30;
     let _r = Request::set(None);

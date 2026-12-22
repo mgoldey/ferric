@@ -30,14 +30,17 @@
 //! * **K** `K_mb = Σ_{l a} (m l|a b) D_la` splits by which triangle holds the
 //!   integral. Task `t` gathers, for each `l`, the stored prefix of row
 //!   `pair(t, l)` unpacked to `X_l[a, b]` (zero where `pair(a, b) >
-//!   pair(t, l)`), in fixed blocks of [`K_L_BLOCK`](crate::incore_jk::K_L_BLOCK) values of `l`, and one GEMM of
+//!   pair(t, l)`), in fixed blocks of [`k_l_block`](crate::incore_jk::k_l_block)`(n)` values of `l`, and one GEMM of
 //!   the slab's transpose with `[vec D | vec Dᵀ]` gives row `t` of `K`
 //!   (the terms with `pair(a, b) ≤ pair(m, l)`) and column `t` (the terms
 //!   with `pair(a, b) > pair(m, l)`, read from row `pair(a, b)`), less the
 //!   `pair(a, b) = pair(m, l)` terms the row part already has. A worker
-//!   holds `K_L_BLOCK · n²` doubles. Any `D` is accepted, symmetric or not:
+//!   holds at most [`K_SLAB_DOUBLES`](crate::incore_jk::K_SLAB_DOUBLES) (or `n²`) doubles. Any `D` is accepted, symmetric or not:
 //!   `K[D]_mb = Σ (m l|a b) D_la` exactly as the direct builder's 8-fold
-//!   scatter forms it.
+//!   scatter forms it. From [`PACKED_K_MIN_N`](crate::incore_jk::PACKED_K_MIN_N) functions up the same
+//!   row and column parts are summed straight from the packed row (an
+//!   `axpy` per row segment and a fixed-order dot for its mirror image),
+//!   with no slab: about four times faster at 200-280 functions.
 //!
 //! On octane / cc-pVDZ (202 functions, 12 threads, single runs) the store
 //! is 1.68 GB, half the full pair matrix; the SCF's ten J/K calls (store
@@ -46,7 +49,7 @@
 //!
 //! Each J row block and each K row is computed by one task over a fixed
 //! partition (row blocks of [`J_ROW_BLOCK`](crate::incore_jk::J_ROW_BLOCK), one task per `m`, `l` blocks of
-//! [`K_L_BLOCK`](crate::incore_jk::K_L_BLOCK)), so the result does not depend on the thread count.
+//! [`k_l_block`](crate::incore_jk::k_l_block)`(n)`), so the result does not depend on the thread count.
 //!
 //! # Lifetime and staleness
 //!
@@ -85,6 +88,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::packed_index;
 use ndarray::{s, Array2, ArrayView2};
 use rayon::prelude::*;
 
@@ -100,11 +104,63 @@ pub const ERI_MODES: &[&str] = &["auto", "direct", "incore"];
 /// claim a quarter of the budget, not all of it.
 pub const AUTO_BUDGET_DIVISOR: usize = 4;
 
+/// `auto` takes the store only when at least this fraction of the integrals
+/// passes the Schwarz screen (`schwarz_quartet_fraction`): the store holds
+/// and contracts every integral, while a direct build computes only the
+/// screened ones (and, incrementally, fewer each iteration). Measured
+/// (PBE0, exact J/K, 4 threads, whole SCF incl. the store build, 2026-12-20),
+/// direct / in-core wall: (H2O)8 def2-SVP (192 functions, fraction 0.16)
+/// 0.53; (H2O)4 def2-SVP (96, 0.48) 1.12; octane def2-SVP (202, 0.59) 1.28;
+/// octane cc-pVDZ (202, 0.77) 1.45; benzene def2-SVP / cc-pVDZ (114, 0.97 /
+/// 0.99) 1.76 / 2.14. The ratio runs at about 2-3 times the fraction, so
+/// the break-even is near 0.35-0.45; below 0.35 direct is taken.
+pub const AUTO_MIN_SCHWARZ_FRACTION: f64 = 0.35;
+
 /// Rows of the pair-packed store per J task.
 pub const J_ROW_BLOCK: usize = 256;
 
-/// Values of `l` per K slab block (a worker holds `K_L_BLOCK · n²` doubles).
-pub const K_L_BLOCK: usize = 16;
+/// The size of one worker's K slab block, in doubles (32 KiB, an L1 data
+/// cache): a block holds [`k_l_block`]`(n)` values of `l`, `n²` doubles each.
+pub const K_SLAB_DOUBLES: usize = 4096;
+
+/// From this many functions up, K is digested straight from the packed rows
+/// ([`IncoreEri::exchange`]'s packed kernel) instead of through unpacked
+/// slabs and a GEMM. Measured on the store's `exchange` alone, 6 threads,
+/// 3 reps each, min (2026-12-05): octane / cc-pVDZ (202 functions) 0.52 s
+/// slab vs 0.133 s packed, C11 / cc-pVDZ (274) 1.85 s vs 0.433 s; the two
+/// agree to 4e-15 / 7e-15 of max|K|. Below it the slab route stays, so
+/// small-basis results (the recorded STO-3G optimizer trajectories among
+/// them) keep their bits; it is a function of `n` only, never of the
+/// machine or the thread count.
+pub const PACKED_K_MIN_N: usize = 64;
+
+/// Values of `l` per K slab block for `n` basis functions: as many as fit
+/// [`K_SLAB_DOUBLES`], at least 1 (so 1 from `n = 64` up, and the whole of
+/// `l` in one block up to `n = 16`).
+///
+/// The block was a fixed 16, which gave each worker 5.2 MB at n = 202: six
+/// workers needed 31 MB against a 15 MB L3. Measured 2026-11-28 (6-core /
+/// 15 MB L3 box; in-core K of one symmetric density, min of 3, s;
+/// `scripts/queue/out/rayonfix/` harness), by block width:
+///
+/// | n (alkane / cc-pVDZ) | T | 16 | 8 | 4 | 2 | 1 |
+/// |---|---|---|---|---|---|---|
+/// | 106 (C4) | 1 | 0.212 | 0.209 | 0.215 | 0.193 | 0.164 |
+/// | 106 (C4) | 6 | 0.045 | 0.047 | 0.049 | 0.040 | 0.034 |
+/// | 202 (C8) | 1 | 3.00 | 2.92 | 2.90 | 2.94 | 2.85 |
+/// | 202 (C8) | 6 | 0.920 | 0.666 | 0.528 | 0.529 | 0.509 |
+/// | 274 (C11) | 1 | 11.26 | 10.74 | 10.59 | 10.42 | 9.97 |
+/// | 274 (C11) | 6 | 3.37 | 3.29 | 2.36 | 1.90 | 1.85 |
+///
+/// 1 is fastest at every size measured. Below that, a block that fits L1
+/// costs nothing, and up to n = 16 it is the old single block, so small-basis
+/// results (the recorded STO-3G optimizer trajectories among them) keep
+/// their bits. The block fixes the order in which a K element's terms are
+/// summed, so it depends on `n` only: never on the thread count or on a
+/// cache size read at run time, which would make results machine-dependent.
+pub fn k_l_block(n: usize) -> usize {
+    (K_SLAB_DOUBLES / n.saturating_mul(n).max(1)).clamp(1, n.max(1))
+}
 
 /// How the exact four-centre route builds J and K (`[scf] eri`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -141,13 +197,6 @@ impl EriMode {
             Self::Incore => "incore",
         }
     }
-}
-
-/// Packed index of the AO pair `(p, q)`, `p ≥ q`.
-#[inline(always)]
-pub fn pair_index(p: usize, q: usize) -> usize {
-    debug_assert!(p >= q);
-    p * (p + 1) / 2 + q
 }
 
 /// Elements of the store for `n` basis functions (`npair (npair + 1) / 2`,
@@ -230,7 +279,7 @@ fn gather_prefix_slab(store: &IncoreEri, m: usize, l0: usize, nl: usize, out: &m
     let n = store.n;
     for dl in 0..nl {
         let l = l0 + dl;
-        let r = pair_index(m.max(l), m.min(l));
+        let r = packed_index(m.max(l), m.min(l));
         let row = &store.eri[row_start(r)..=row_start(r) + r];
         let blk = &mut out[dl * n * n..(dl + 1) * n * n];
         blk.fill(0.0);
@@ -270,9 +319,9 @@ fn pair_weighted_densities(ds: &[&Array2<f64>], n: usize, np: usize) -> Array2<f
     for (i, d) in ds.iter().enumerate() {
         for p in 0..n {
             for q in 0..p {
-                w[(pair_index(p, q), i)] = d[(p, q)] + d[(q, p)];
+                w[(packed_index(p, q), i)] = d[(p, q)] + d[(q, p)];
             }
-            w[(pair_index(p, p), i)] = d[(p, p)];
+            w[(packed_index(p, p), i)] = d[(p, p)];
         }
     }
     w
@@ -291,7 +340,7 @@ impl IncoreEri {
         plan.reserve("in-core ERI (pq|rs)", elems, Lifetime::Resident);
         plan.reserve_per_worker(
             "in-core K slab block",
-            K_L_BLOCK * n * n,
+            k_l_block(n) * n * n,
             rayon::current_num_threads().max(1),
         );
         Ok(plan)
@@ -321,6 +370,7 @@ impl IncoreEri {
         charge: Reservation,
     ) -> Result<Self, FerricError> {
         let t0 = std::time::Instant::now();
+        let stage = ferric_core::timing::Stage::start("incore:eri-build");
         let prep = rot.as_ref().map_or(parent, |r| &r.basis.prep);
         let n = prep.nbasis();
         let npair = n * (n + 1) / 2;
@@ -369,7 +419,7 @@ impl IncoreEri {
                                 if nu > mu {
                                     continue;
                                 }
-                                let pq = pair_index(mu, nu);
+                                let pq = packed_index(mu, nu);
                                 for c in 0..n3 {
                                     let la = o3 + c;
                                     for d in 0..n4 {
@@ -377,7 +427,7 @@ impl IncoreEri {
                                         if sg > la {
                                             continue;
                                         }
-                                        let rs = pair_index(la, sg);
+                                        let rs = packed_index(la, sg);
                                         let v = q[((a * n2 + b) * n3 + c) * n4 + d];
                                         let at = row_start(pq.max(rs)) + pq.min(rs);
                                         // SAFETY: at < row_start(npair);
@@ -394,6 +444,7 @@ impl IncoreEri {
                 });
                 quartets.fetch_add(local, Ordering::Relaxed);
             });
+        stage.end();
         ctx.check_interrupted()?;
         Ok(IncoreEri {
             n,
@@ -540,7 +591,7 @@ impl IncoreEri {
         let mut out = vec![Array2::<f64>::zeros((n, n)); m];
         for p in 0..n {
             for q in 0..=p {
-                let pq = pair_index(p, q);
+                let pq = packed_index(p, q);
                 let blk = &blocks[pq / J_ROW_BLOCK];
                 let row = &blk[(pq % J_ROW_BLOCK) * m..][..m];
                 for (j, &v) in out.iter_mut().zip(row) {
@@ -600,11 +651,15 @@ impl IncoreEri {
     }
 
     fn exchange_stored(&self, ds: &[&Array2<f64>]) -> Vec<Array2<f64>> {
+        if self.n >= PACKED_K_MIN_N {
+            return self.exchange_packed(ds);
+        }
         let (n, m) = (self.n, ds.len());
         if m == 0 {
             return Vec::new();
         }
         let n2 = n * n;
+        let klb = k_l_block(n);
         // Columns 0..m contract D (row parts A), m..2m contract Dᵀ (column parts B).
         let mut dmat = Array2::<f64>::zeros((n2, 2 * m));
         dmat.slice_mut(s![.., ..m])
@@ -614,12 +669,12 @@ impl IncoreEri {
         let parts: Vec<Array2<f64>> = (0..n)
             .into_par_iter()
             .map_init(
-                || vec![0.0f64; K_L_BLOCK * n2],
+                || vec![0.0f64; klb * n2],
                 |slab, t| {
                     let mut kr = Array2::<f64>::zeros((n, 2 * m));
                     let mut l0 = 0;
                     while l0 < n {
-                        let nl = K_L_BLOCK.min(n - l0);
+                        let nl = klb.min(n - l0);
                         gather_prefix_slab(self, t, l0, nl, slab);
                         let v = ArrayView2::from_shape((nl * n, n), &slab[..nl * n2])
                             .expect("slab block is (nl n) x n");
@@ -650,6 +705,79 @@ impl IncoreEri {
         out
     }
 
+    /// `K[D_i]` digested straight from the packed rows (no unpacked slab),
+    /// the route from [`PACKED_K_MIN_N`] functions up.
+    ///
+    /// Task `t` reads, for each `l`, the stored prefix of row
+    /// `r = pair(t, l)` once: an element `v = (t l|a b)`, `a ≥ b`,
+    /// `pair(a, b) ≤ r`, adds `v D[l, a]` to `K[t, b]` and (`a ≠ b`)
+    /// `v D[l, b]` to `K[t, a]` (row part), and, unless `pair(a, b) = r`
+    /// (which the row part already holds), `v D[a, l]` to `K[b, t]` and
+    /// (`a ≠ b`) `v D[b, l]` to `K[a, t]` (column part). Every sum runs in a
+    /// fixed order per task, so the result does not depend on the thread
+    /// count.
+    fn exchange_packed(&self, ds: &[&Array2<f64>]) -> Vec<Array2<f64>> {
+        let (n, m) = (self.n, ds.len());
+        if m == 0 {
+            return Vec::new();
+        }
+        // drow[i][l n + a] = D_i[l, a], dcol[i][l n + a] = D_i[a, l].
+        let drow: Vec<Vec<f64>> = ds.iter().map(|d| d.iter().copied().collect()).collect();
+        let dcol: Vec<Vec<f64>> = ds.iter().map(|d| d.t().iter().copied().collect()).collect();
+        let parts: Vec<Vec<f64>> = (0..n)
+            .into_par_iter()
+            .map(|t| {
+                // [A_0 .. A_{m-1}, B_0 .. B_{m-1}], n each.
+                let mut acc = vec![0.0f64; 2 * m * n];
+                for l in 0..n {
+                    let r = packed_index(t.max(l), t.min(l));
+                    let row = &self.eri[row_start(r)..=row_start(r) + r];
+                    for a in 0..n {
+                        let base = a * (a + 1) / 2;
+                        if base > r {
+                            break;
+                        }
+                        let bmax = a.min(r - base);
+                        let seg = &row[base..=base + bmax];
+                        // Elements with b < a (the a = b element has no
+                        // mirror image), and the column part's elements
+                        // (all but pair(a, b) = r).
+                        let off = seg.len().min(a);
+                        let ncol = if base + bmax == r { bmax } else { bmax + 1 };
+                        for i in 0..m {
+                            let dl = &drow[i][l * n..(l + 1) * n];
+                            let dtl = &dcol[i][l * n..(l + 1) * n];
+                            let (ka, kb) = acc.split_at_mut(m * n);
+                            let ka = &mut ka[i * n..(i + 1) * n];
+                            let kb = &mut kb[i * n..(i + 1) * n];
+                            axpy(&mut ka[..seg.len()], dl[a], seg);
+                            ka[a] += dot(&seg[..off], &dl[..off]);
+                            axpy(&mut kb[..ncol], dtl[a], &seg[..ncol]);
+                            kb[a] += dot(&seg[..off.min(ncol)], &dtl[..off.min(ncol)]);
+                        }
+                    }
+                }
+                acc
+            })
+            .collect();
+        let mut out = vec![Array2::<f64>::zeros((n, n)); m];
+        for (t, acc) in parts.iter().enumerate() {
+            for (i, k) in out.iter_mut().enumerate() {
+                for b in 0..n {
+                    k[(t, b)] = acc[i * n + b];
+                }
+            }
+        }
+        for (t, acc) in parts.iter().enumerate() {
+            for (i, k) in out.iter_mut().enumerate() {
+                for mm in 0..n {
+                    k[(mm, t)] += acc[(m + i) * n + mm];
+                }
+            }
+        }
+        out
+    }
+
     /// Take out of task `t`'s column part `kr[.., m..]` the terms with
     /// `pair(a, b) = pair(t, l)`, which the row part already counts: `X_l`
     /// holds `(t l|t l)` at `(t, l)` and `(l, t)`, so column `l` lost
@@ -657,7 +785,7 @@ impl IncoreEri {
     fn remove_diagonal_pair_terms(&self, t: usize, ds: &[&Array2<f64>], kr: &mut Array2<f64>) {
         let m = ds.len();
         for l in 0..self.n {
-            let r = pair_index(t.max(l), t.min(l));
+            let r = packed_index(t.max(l), t.min(l));
             let g = self.eri[row_start(r) + r];
             for (i, d) in ds.iter().enumerate() {
                 if l != t {
@@ -752,14 +880,22 @@ impl IncoreSlot {
     }
 }
 
-/// Detach any store from `bounds` at the start of an SCF. The guess Fock
-/// build runs before the SCF knows its J/K route (and so before
-/// [`attach_for_scf`]); a store left by an earlier SCF on the same bounds
-/// would serve it, and a repeat SCF would then differ from the first in the
-/// last bits. With the slot cleared, every SCF builds its guess the same way
-/// (direct) and builds its own store; the response solves that follow the
-/// SCF on the same bounds (CPHF, Z-vector, OO-MP2) still find it.
+/// Detach any store from `bounds` at the start of an SCF, so every SCF
+/// decides its own store ([`attach_for_scf`]) and a repeat SCF on the same
+/// bounds builds J/K exactly as the first did. The open-shell guess runs
+/// after the attach (`driver::OpenShellJk::guess_jk`) and is served by the
+/// store the iterations use; the response solves that follow the SCF on the
+/// same bounds (CPHF, Z-vector, OO-MP2) still find it.
 pub fn begin_scf(bounds: &SchwarzBounds) {
+    release_store(bounds);
+}
+
+/// Detach any store from `bounds`, which frees its memory and returns its
+/// pool charge once no J/K builder still holds it. A stage after the SCF that
+/// builds no more J/K on these bounds calls this, so the store stops holding
+/// budget the stage needs. A later J/K build on the bounds goes direct, and a
+/// later SCF decides its own store.
+pub fn release_store(bounds: &SchwarzBounds) {
     bounds.incore.set(None);
 }
 
@@ -836,6 +972,48 @@ impl EriRoute {
             self.quartets,
         )
     }
+}
+
+/// Whether [`attach_for_scf`] would serve an exact closed-shell SCF on
+/// `bounds` from the in-core store: `eri = "incore"`, or `auto` on one rank
+/// with a store already attached, or one the Schwarz fraction and the budget
+/// admit. Read before the route is fixed, so the default exchange builder
+/// ([`crate::options::KBuilderKind`]) can leave such runs on the store.
+pub(crate) fn store_would_serve(
+    ctx: &ParallelContext,
+    prep: &PreparedBasis,
+    bounds: &SchwarzBounds,
+    config: &RhfConfig,
+    budget_bytes: usize,
+) -> bool {
+    match config.eri {
+        EriMode::Direct => return false,
+        EriMode::Incore => return true,
+        EriMode::Auto => {}
+    }
+    if ctx.size > 1 {
+        return false;
+    }
+    if bounds
+        .incore
+        .get()
+        .is_some_and(|s| s.serves(prep, bounds.op))
+    {
+        return true;
+    }
+    if bounds.op != Operator::coulomb()
+        || schwarz_quartet_fraction(prep, &bounds.q, config.integral_thresh)
+            < AUTO_MIN_SCHWARZ_FRACTION
+    {
+        return false;
+    }
+    let Ok(plan) = IncoreEri::plan(prep, budget_bytes) else {
+        return false;
+    };
+    let store_bytes = store_elems(prep.nbasis())
+        .unwrap_or(usize::MAX)
+        .saturating_mul(8);
+    store_bytes <= plan.budget_bytes() / AUTO_BUDGET_DIVISOR
 }
 
 /// The exact four-centre builder for an SCF, with the in-core store attached
@@ -930,6 +1108,21 @@ pub fn attach_for_scf(
         }
         bounds.incore.set(None);
     }
+    if mode == EriMode::Auto {
+        let frac = schwarz_quartet_fraction(prep, &bounds.q, config.integral_thresh);
+        if frac < AUTO_MIN_SCHWARZ_FRACTION {
+            if config.verbose {
+                eprintln!(
+                    "[ferric] SCF J/K: direct four-centre ([scf] eri = \"auto\": only {:.0}% of \
+                     the integrals pass the Schwarz screen, below the in-core store's {:.0}% \
+                     break-even)",
+                    100.0 * frac,
+                    100.0 * AUTO_MIN_SCHWARZ_FRACTION
+                );
+            }
+            return clear();
+        }
+    }
     let plan = IncoreEri::plan(prep, budget_bytes)?;
     let store_bytes = store_elems(prep.nbasis())
         .unwrap_or(usize::MAX)
@@ -979,4 +1172,144 @@ pub fn attach_for_scf(
         );
     }
     Ok(Some(store))
+}
+
+/// The fraction of the four-index integrals `(ab|cd)` (over all ordered
+/// function quartets) whose shell quartet passes the plain Schwarz test
+/// `Q_ab · Q_cd >= thresh` with a unit density: the share of the in-core
+/// store a direct build can ever need. Shell pairs sorted by `Q`, so
+/// `O(P log P)` in the `P` shell pairs.
+pub(crate) fn schwarz_quartet_fraction(prep: &PreparedBasis, q: &Array2<f64>, thresh: f64) -> f64 {
+    let dims = prep.shell_dims();
+    let nsh = dims.len();
+    if q.dim() != (nsh, nsh) || !(thresh > 0.0) {
+        return 1.0;
+    }
+    // (Q, functions) per ordered shell pair, Q descending.
+    let mut pairs: Vec<(f64, f64)> = Vec::with_capacity(nsh * nsh);
+    for a in 0..nsh {
+        for b in 0..nsh {
+            pairs.push((q[(a, b)], (dims[a] * dims[b]) as f64));
+        }
+    }
+    if pairs.iter().any(|p| !p.0.is_finite()) {
+        return 1.0;
+    }
+    pairs.sort_by(|x, y| y.0.total_cmp(&x.0));
+    let mut prefix = Vec::with_capacity(pairs.len() + 1);
+    prefix.push(0.0f64);
+    for p in &pairs {
+        prefix.push(prefix.last().copied().unwrap_or(0.0) + p.1);
+    }
+    let total = prefix.last().copied().unwrap_or(0.0);
+    if total <= 0.0 {
+        return 1.0;
+    }
+    let mut kept = 0.0;
+    for &(qi, wi) in &pairs {
+        if qi <= 0.0 {
+            break;
+        }
+        let need = thresh / qi;
+        let k = pairs.partition_point(|p| p.0 >= need);
+        kept += wi * prefix[k];
+    }
+    kept / (total * total)
+}
+
+/// `y += alpha x`.
+#[inline(always)]
+fn axpy(y: &mut [f64], alpha: f64, x: &[f64]) {
+    for (y, x) in y.iter_mut().zip(x) {
+        *y += alpha * x;
+    }
+}
+
+/// `Σ x_i y_i` in four interleaved partial sums (vectorizable; a fixed order).
+#[inline(always)]
+fn dot(x: &[f64], y: &[f64]) -> f64 {
+    let n = x.len().min(y.len());
+    let (x, y) = (&x[..n], &y[..n]);
+    let mut s = [0.0f64; 4];
+    let (cx, rx) = x.as_chunks::<4>();
+    let (cy, ry) = y.as_chunks::<4>();
+    for (a, b) in cx.iter().zip(cy) {
+        for k in 0..4 {
+            s[k] += a[k] * b[k];
+        }
+    }
+    let mut tail = 0.0;
+    for (a, b) in rx.iter().zip(ry) {
+        tail += a * b;
+    }
+    (s[0] + s[1]) + (s[2] + s[3]) + tail
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The K block: the whole of `l` up to n = 16 (the old fixed 16, so those
+    /// sizes keep their bits), an L1-sized slab above, one `l` from n = 64.
+    #[test]
+    fn k_block_is_a_function_of_n_only() {
+        for n in 1..=16 {
+            assert_eq!(k_l_block(n), n, "n = {n}");
+        }
+        assert_eq!(k_l_block(0), 1);
+        assert_eq!(k_l_block(17), 14);
+        assert_eq!(k_l_block(32), 4);
+        assert_eq!(k_l_block(63), 1);
+        assert_eq!(k_l_block(64), 1);
+        assert_eq!(k_l_block(202), 1);
+        for n in 1..300 {
+            assert!(k_l_block(n) * n * n <= K_SLAB_DOUBLES.max(n * n), "n = {n}");
+        }
+    }
+
+    /// The Schwarz fraction that gates `auto`: near 1 for a compact
+    /// molecule, falling on a chain as it grows, 0 above every product, 1
+    /// at no threshold to pass, and equal to a brute-force count over
+    /// function quartets.
+    #[test]
+    fn schwarz_quartet_fraction_counts_screened_integrals() {
+        use ferric_core::{basis, mol::Molecule};
+        let frac = |xyz: &str, thresh: f64| {
+            let mol = Molecule::load_xyz(&format!("../../testdata/molecules/{xyz}")).unwrap();
+            let prep = PreparedBasis::new(&mol, &basis::bundled("sto-3g").unwrap()).unwrap();
+            let b = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
+            (schwarz_quartet_fraction(&prep, &b.q, thresh), prep, b)
+        };
+        let (benzene, _, _) = frac("benzene.xyz", 1e-12);
+        assert!(benzene > 0.9, "benzene {benzene}");
+        let (c8, _, _) = frac("alkane_8.xyz", 1e-12);
+        let (c32, prep, b) = frac("alkane_32.xyz", 1e-12);
+        assert!(c32 < c8 && c8 <= 1.0, "C8 {c8} C32 {c32}");
+        assert_eq!(schwarz_quartet_fraction(&prep, &b.q, 1e6), 0.0);
+        assert_eq!(schwarz_quartet_fraction(&prep, &b.q, 0.0), 1.0);
+        // Brute force on C8.
+        let (_, prep, b) = frac("alkane_8.xyz", 1e-12);
+        let dims = prep.shell_dims();
+        let nsh = dims.len();
+        let (mut kept, mut total) = (0.0f64, 0.0f64);
+        for a in 0..nsh {
+            for bb in 0..nsh {
+                for c in 0..nsh {
+                    for d in 0..nsh {
+                        let w = (dims[a] * dims[bb] * dims[c] * dims[d]) as f64;
+                        total += w;
+                        if b.q[(a, bb)] * b.q[(c, d)] >= 1e-12 {
+                            kept += w;
+                        }
+                    }
+                }
+            }
+        }
+        let got = schwarz_quartet_fraction(&prep, &b.q, 1e-12);
+        assert!(
+            (got - kept / total).abs() < 1e-12,
+            "{got} vs {}",
+            kept / total
+        );
+    }
 }

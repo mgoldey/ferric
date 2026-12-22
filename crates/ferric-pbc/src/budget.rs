@@ -25,6 +25,29 @@ pub fn resolve(explicit: Option<usize>) -> usize {
     resolve_budget_bytes(explicit)
 }
 
+/// The memory budget left for a Gamma-point force or stress after the SCF's
+/// J/K object stays resident (a [`crate::DenseAftEri`] or [`crate::RsGdf`],
+/// `resident_bytes`): the resolved `explicit` budget minus `resident_bytes`,
+/// floored at 1 byte (0 would mean "unset"; a derivative that then needs memory
+/// fails its ledger with a typed error). The Gamma twin of
+/// `KRetained::derivative_budget`; the derivative entries open their own
+/// ledger, so pass this as their `budget_bytes`.
+pub fn derivative_budget(explicit: Option<usize>, resident_bytes: usize) -> usize {
+    resolve(explicit).saturating_sub(resident_bytes).max(1)
+}
+
+#[cfg(test)]
+mod derivative_budget_tests {
+    use super::derivative_budget;
+
+    #[test]
+    fn subtracts_the_resident_bytes_and_floors_at_one() {
+        assert_eq!(derivative_budget(Some(1000), 300), 700);
+        assert_eq!(derivative_budget(Some(1000), 1000), 1);
+        assert_eq!(derivative_budget(Some(1000), 5000), 1);
+    }
+}
+
 /// `count × size` as bytes, saturating (a saturated value always fails a
 /// gate instead of wrapping to a small number).
 pub(crate) fn bytes_of(count: u64, size: usize) -> usize {

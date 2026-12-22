@@ -8,10 +8,10 @@ integral_direct=True)` both build their library configs with
 the two entry points must resolve the same model (every map, the Fock screen,
 the pair gate, lambda-Boys, frozen core) and land on the same energy.
 
-The CLI reference SCF is pinned to the Python route (`[scf] jk = "exact"`,
-`df_guess = false`): the CLI's default RI-JK reference and its DF-guess
-pre-stage move E_corr by 1e-5 and 4e-8 Ha on n-butane, which is a documented
-difference of the SCF defaults, not of the local model.
+The CLI reference SCF is pinned to the Python route (`[scf] jk = "exact"`):
+the CLI's default RI-JK reference moves E_corr by 1e-5 Ha on n-butane, which
+is a documented difference of the SCF defaults, not of the local model. Both
+then run the DF-guess pre-stage by the same default rule.
 
 Artifact hypothesis: a default that differs between the entry points (a map,
 the Fock screen, the gate, lambda-Boys) changes the mask, which moves E_corr
@@ -80,7 +80,7 @@ def _cli_result(tmp_path, basis):
     toml.write_text(
         f'[molecule]\nxyz = "{XYZ}"\n[basis]\nname = "{basis}"\n'
         '[method]\nkind = "rimp2"\ntask = "energy"\n'
-        '[scf]\njk = "exact"\ndf_guess = false\n'
+        '[scf]\njk = "exact"\n'
         '[mp2]\nauxbasis = "cc-pvdz-ri"\n'
         '[local]\nscheme = "amplitude-threshold"\neps = 1e-4\n'
         "integral_direct = true\nreference = true\n"

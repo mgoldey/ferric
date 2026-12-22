@@ -295,6 +295,25 @@ fn back_transform_add_matches_dense_t() {
     }
 }
 
+/// `forward_coefficients` is bit for bit both hand-written forms of `Tᵀ C`
+/// it replaces (`t.t().dot(c)` and `t.reversed_axes().dot(c)`).
+#[test]
+fn forward_coefficients_is_the_dense_transpose_product() {
+    let mol = ethylene();
+    let bs = basis::bundled("cc-pvdz").unwrap();
+    let prep = PreparedBasis::new(&mol, &bs).unwrap();
+    let rb = RotatedBasis::detect_prepared(&prep, RotationLevel::Ogc)
+        .unwrap()
+        .unwrap();
+    let t = rb.dense_t();
+    let n = t.nrows();
+    let c = Array2::from_shape_fn((n, 8), |(i, j)| ((i * 5 + j * 11) % 17) as f64 * 0.07 - 0.5);
+    let got = rb.forward_coefficients(&c);
+    let bits = |a: &Array2<f64>| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&got), bits(&t.t().dot(&c)));
+    assert_eq!(bits(&got), bits(&t.clone().reversed_axes().dot(&c)));
+}
+
 /// The molecular path's conditioning gate: a group whose stage-1 block is
 /// worse conditioned than `OGC_MAX_COND` stays unrotated (the periodic path
 /// keeps it).

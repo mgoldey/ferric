@@ -77,16 +77,23 @@ impl Fixture {
         )
         .map_err(|e| e.to_string())
     }
-    /// The Davidson plan's peak: two bases of max_subspace vectors + 7 work
-    /// vectors (diag, x, hx, resid, best_vec, t, x_unit) + 4 direct-sigma
-    /// vectors (output, transpose, σ1 image, σ3 gather), all N_det doubles,
-    /// plus the direct-sigma excitation lists: 15 strings per channel with
-    /// k(n-k)+k = 12 replacements each, 16-byte entries (2 doubles), β stored
-    /// twice: 2 * (15*12 + 2*15*12) = 1080 doubles; and the α and β
-    /// determinant string lists, 15 + 15 u64 bitmasks.
+    /// The Davidson plan's peak at subspace `ms`: two bases of `ms` vectors +
+    /// 5 work vectors (diag, x, hx, t, best_vec) + 4 direct-sigma vectors
+    /// (output, transpose, σ1 image, σ3 gather), all N_det doubles, plus the
+    /// direct-sigma excitation lists: 15 strings per channel with k(n-k)+k =
+    /// 12 replacements each, 16-byte entries (2 doubles), β stored twice:
+    /// 2 * (15*12 + 2*15*12) = 1080 doubles; and the α and β determinant
+    /// string lists, 15 + 15 u64 bitmasks.
+    fn davidson_peak_at(&self, ms: usize) -> usize {
+        (225 * (2 * ms + 5 + 4) + 1080) * 8 + (15 + 15) * 8
+    }
+    /// The peak at the requested (default) subspace.
     fn davidson_peak(&self) -> usize {
-        let ms = self.config(None).max_subspace.max(2);
-        (225 * (2 * ms + 7 + 4) + 1080) * 8 + (15 + 15) * 8
+        self.davidson_peak_at(self.config(None).max_subspace.max(2))
+    }
+    /// The peak at the smallest subspace the budget may shrink it to.
+    fn davidson_floor_peak(&self) -> usize {
+        self.davidson_peak_at(ferric_ci::MIN_DAVIDSON_SUBSPACE)
     }
     /// The transform chain's peak (ao_eri + first quarter-transform output).
     fn transform_peak(&self) -> usize {
@@ -126,19 +133,48 @@ fn an_ample_pool_does_not_move_the_casci_energy_one_bit() {
     assert_eq!(no_pool.iterations, with_pool.iterations);
 }
 
-/// Composes: an incumbent leaving just under the Davidson peak free refuses
-/// at the Davidson gate (the transform chain, which fits, ran first).
+/// Composes: an incumbent leaving just under the Davidson peak at the floor
+/// subspace free refuses at the Davidson gate (the transform chain, which
+/// fits, ran first).
 #[test]
 fn an_incumbent_narrows_the_davidson_gate() {
     let _s = CleanSlot::acquire();
     let f = fixture();
-    let room = f.davidson_peak() - 1;
+    let room = f.davidson_floor_peak() - 1;
     assert!(
         room > f.transform_peak(),
         "the room must admit the transform chain so the Davidson gate is reached"
     );
-    let err = expect_refusal(f.run_with_room(room), "Davidson room - 1 B");
+    let err = expect_refusal(f.run_with_room(room), "Davidson floor room - 1 B");
     assert!(err.contains("CAS-CI Davidson subspace"), "{err}");
+}
+
+/// Between the floor and the requested subspace the budget shrinks the
+/// subspace instead of refusing: exactly the floor peak free admits, the
+/// solve collapses more often (more iterations than the unshrunk run) and
+/// reaches the same root. Room for the full request minus one byte admits
+/// too (it was a refusal while the subspace was not budget-derived).
+#[test]
+fn a_tight_pool_shrinks_the_subspace_to_the_same_root() {
+    let _s = CleanSlot::acquire();
+    let f = fixture();
+    let full = f.run(None).expect("no pool");
+    let floor = f
+        .run_with_room(f.davidson_floor_peak())
+        .expect("room for the floor subspace must admit");
+    assert!(floor.converged);
+    assert!((floor.e_total - full.e_total).abs() < 1e-10);
+    assert!(
+        floor.iterations > full.iterations,
+        "subspace {} did not collapse ({} vs {} iterations)",
+        ferric_ci::MIN_DAVIDSON_SUBSPACE,
+        floor.iterations,
+        full.iterations
+    );
+    let near = f
+        .run_with_room(f.davidson_peak() - 1)
+        .expect("one byte short of the requested subspace must shrink it, not refuse");
+    assert!((near.e_total - full.e_total).abs() < 1e-10);
 }
 
 /// Same for the earlier gate: just under the transform peak refuses there.
@@ -173,9 +209,9 @@ fn an_explicit_budget_still_binds_under_an_ample_pool() {
     let f = fixture();
     let pool = MemoryPool::with_capacity_bytes(AMPLE);
     install_global(pool);
-    let out = f.run(Some(f.davidson_peak() - 1));
+    let out = f.run(Some(f.davidson_floor_peak() - 1));
     clear_global();
-    let err = expect_refusal(out, "explicit budget Davidson - 1 B");
+    let err = expect_refusal(out, "explicit budget Davidson floor - 1 B");
     assert!(err.contains("CAS-CI Davidson subspace"), "{err}");
 }
 

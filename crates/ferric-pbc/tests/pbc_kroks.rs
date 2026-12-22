@@ -667,9 +667,9 @@ fn kroks_hybrid_default_level_shift_converges_the_roothaan_trap() {
     }
 }
 
-/// KPeriodicXc accepts TPSS for the closed-shell solver; the open-shell
-/// solver takes only the validated SCAN / r2SCAN (`pbc_kroks_mgga.rs`), so it
-/// must refuse TPSS by name on BOTH entry points rather than return an
+/// KPeriodicXc accepts raw TPSS components for the closed-shell solver; the
+/// open-shell solver takes only the validated SCAN / r2SCAN / TPSS
+/// (`pbc_kroks_mgga.rs`, `pbc_kopen_tpss.rs`), so it must refuse the raw names on BOTH entry points rather than return an
 /// unvalidated energy.
 #[test]
 fn kroks_refuses_unvalidated_meta_gga() {
@@ -680,7 +680,8 @@ fn kroks_refuses_unvalidated_meta_gga() {
     // The ROKS gate's own wording (the shared evaluator re-checks with the UKS
     // one, so a bare "meta-GGA" would not see the ROKS gate widened).
     const ROKS_GATE: &str = "k-point ROKS supports only the pure SCAN / r2SCAN";
-    for f in ["TPSS", "MGGA_X_TPSS"] {
+    let f = "MGGA_X_TPSS";
+    {
         let cfg = roks_cfg(&cell, ExxDiv::None, f, None);
         let grid = PeriodicGrid::build(&cell, &cfg.grid).unwrap();
         let e = solve_kroks_on_grid(&cell, &prep, None, &mesh, &grid, &cfg)

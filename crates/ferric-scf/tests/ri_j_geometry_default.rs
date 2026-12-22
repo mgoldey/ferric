@@ -2,7 +2,8 @@
 //! RI-J tensor (Matt 2026-11-08): the f32 tensor re-rounds every integral when
 //! an atom moves, so its energy surface jitters by ~1e-7..1e-6 Ha between
 //! nearby geometries (site/src/methods/scf.md, "RI-J tensor precision"). An
-//! explicit value always wins, and a single-point SCF keeps the f32 default.
+//! explicit value always wins, and a single-point SCF with RI-J alone keeps the
+//! f32 default (an RI-JK one resolves an unset key to f64).
 //!
 //! Observable: the energy at the starting geometry. PBE takes RI-J by default,
 //! and the f32 and f64 tensors give energies that differ by ~1e-6 Ha, so the
@@ -88,26 +89,36 @@ fn the_rule_explicit_wins_geometry_is_f64_energy_is_f32() {
     use RiJPrecision::{F32, F64};
     for task in [RiJTask::Energy, RiJTask::Geometry] {
         for p in [F32, F64] {
-            let r = resolve_ri_j_precision(task, Some(p), SITE);
+            let r = resolve_ri_j_precision(task, Some(p), SITE, false);
             assert_eq!((r.precision, r.source), (p, RiJPrecisionSource::Explicit));
         }
     }
-    let g = resolve_ri_j_precision(RiJTask::Geometry, None, SITE);
+    let g = resolve_ri_j_precision(RiJTask::Geometry, None, SITE, false);
     assert_eq!(
         (g.precision, g.source),
         (F64, RiJPrecisionSource::GeometryTaskDefault)
     );
     #[cfg(not(feature = "gpu"))]
     {
-        let e = resolve_ri_j_precision(RiJTask::Energy, None, SITE);
+        let e = resolve_ri_j_precision(RiJTask::Energy, None, SITE, false);
         assert_eq!((e.precision, e.source), (F32, RiJPrecisionSource::Default));
+        // RI-JK (the ω = 0 exchange fitted too): unset is f64, explicit wins.
+        let e = resolve_ri_j_precision(RiJTask::Energy, None, SITE, true);
+        assert_eq!(
+            (e.precision, e.source),
+            (F64, RiJPrecisionSource::RiJkDefault)
+        );
+        for p in [F32, F64] {
+            let r = resolve_ri_j_precision(RiJTask::Energy, Some(p), SITE, true);
+            assert_eq!((r.precision, r.source), (p, RiJPrecisionSource::Explicit));
+        }
     }
     assert_eq!(RhfConfig::default().ri_j_task, RiJTask::Energy);
     let g = config(None).for_geometry_task();
     assert_eq!(g.ri_j_task, RiJTask::Geometry);
-    assert_eq!(g.resolved_ri_j_precision(SITE).precision, F64);
+    assert_eq!(g.resolved_ri_j_precision(SITE, None).precision, F64);
     let g = config(Some(F32)).for_geometry_task();
-    assert_eq!(g.resolved_ri_j_precision(SITE).precision, F32);
+    assert_eq!(g.resolved_ri_j_precision(SITE, None).precision, F32);
 }
 
 #[test]

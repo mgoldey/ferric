@@ -38,7 +38,10 @@ use ndarray::Array2;
 pub(crate) type Slot = Option<Vec<PairBlock>>;
 
 /// Elements per reduction call: 2^24 `f64` (128 MiB), far below MPI's `i32`
-/// count limit, and it bounds the scratch copy `all_reduce_sum` allocates.
+/// count limit. It also sizes the windows ([`window_end`],
+/// [`block_window_end`]), so a transport buffer holds one window of slots or
+/// blocks (at most one chunk, or one oversized item), never the whole
+/// system, and it caps the message the MPI library reduces at once.
 const REDUCE_CHUNK: usize = 1 << 24;
 
 /// Header elements per block: `i`, `j`, `|da|`, `|db|`, `|pos_da|`, `|pos_db|`.
@@ -284,27 +287,53 @@ pub(crate) fn gather_slots(
     slots: &mut [Slot],
     avail_bytes: Option<usize>,
 ) -> Result<(), FerricError> {
+    const WHO: &str = "LMP2 MPI pair-block gather";
     let mut lens = slot_lengths(slots);
     ctx.all_reduce_sum(&mut lens);
-    if let Some(avail) = avail_bytes {
-        ferric_core::memory::check_alloc(
-            "LMP2 MPI pair-block gather buffer",
-            gather_bytes(&lens)?,
-            avail,
-        )?;
-    }
+    // `avail_bytes` is this rank's (what its own blocks leave): one rank can
+    // refuse alone, so the verdict is voted before the first window.
+    let ready = (|| {
+        if crate::lmp2_direct::injected(crate::lmp2_direct::FailPoint::Gather) {
+            return Err(crate::lmp2_direct::injected_error(
+                crate::lmp2_direct::FailPoint::Gather,
+            ));
+        }
+        if let Some(avail) = avail_bytes {
+            ferric_core::memory::check_alloc(
+                "LMP2 MPI pair-block gather buffer",
+                gather_bytes(&lens)?,
+                avail,
+            )?;
+        }
+        Ok(())
+    })();
+    crate::mpi_rimp2::agree_as(ctx, WHO, "the buffer check", ready)?;
+    // The windows follow the reduced (rank-agreed) lengths, so every rank
+    // runs the same reductions; a rank whose own slots do not pack or decode
+    // contributes zeros, keeps reducing, and the verdict is voted at the end.
+    let mut bad = None;
     let mut start = 0usize;
     while start < slots.len() {
         let end = window_end(&lens, start)?;
         let (win, win_lens) = (&mut slots[start..end], &lens[start..end]);
-        let mut buf = pack_slots(win, win_lens)?;
+        let mut buf = match pack_slots(win, win_lens) {
+            Ok(b) => b,
+            Err(e) => {
+                bad.get_or_insert(e);
+                vec![0.0; offsets(win_lens)?.1]
+            }
+        };
         for chunk in buf.chunks_mut(REDUCE_CHUNK) {
             ctx.all_reduce_sum(chunk);
         }
-        unpack_slots(win, win_lens, &buf)?;
+        if bad.is_none() {
+            if let Err(e) = unpack_slots(win, win_lens, &buf) {
+                bad = Some(e);
+            }
+        }
         start = end;
     }
-    Ok(())
+    crate::mpi_rimp2::agree_as(ctx, WHO, "the windows", bad.map_or(Ok(()), Err))
 }
 
 /// End of the window of consecutive blocks starting at `start`: the longest

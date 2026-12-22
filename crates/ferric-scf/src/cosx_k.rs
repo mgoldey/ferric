@@ -33,7 +33,7 @@
 //! # Grid, blocking, determinism
 //!
 //! The builder owns its OWN Becke–Lebedev grid (`CosxConfig::grid`, default
-//! the pruned sgx (35,194) grid plus a final pass on sgx (50,302); see
+//! the pruned sgx (35,194) grid plus a final pass on sgx (50,434); see
 //! `CosxConfig::grid` for the measurement. Among FLAT grids, the
 //! composed-budget audit found grids coarser than (50,110) fail the 0.1
 //! kcal/mol isodesmic reaction-energy bar, and at (50,110) the overlap fit took
@@ -76,6 +76,34 @@
 //! screening to share (its density loop is a dense `D chi`), so the mask
 //! machinery lives here.
 //!
+//! # Contraction rotation
+//!
+//! A correlation-consistent basis stores its contraction columns as separate
+//! segmented shells over one exponent list (cc-pVDZ C: s columns of 9, 9 and
+//! 1 primitives), so the kernel recomputed the shared primitive pairs per
+//! column. With `CosxConfig::gc_rotation` (default: `FERRIC_GC_ROTATE`, then
+//! `auto`; in an SCF the recorded `[scf] gc_rotation`) the md3c1e kernel runs
+//! on the rotated shells of `ferric_integrals::contraction_rotation` (cc-pVDZ
+//! C: s 7, 7, 1 and p 3, 1), `χ = T χ'`, and the identity
+//! `A^g = T A'^g Tᵀ` gives, per block,
+//!
+//! ```text
+//!     F' = Tᵀ F,    G' = A' F' (kernel, screened on the rotated shells),    G = T G'
+//! ```
+//!
+//! Only the kernel sees the rotated shells: `X`, the masks, `Ktilde`, `S_num`
+//! and the fit stay on the parent AOs. Unscreened this is the parent build to
+//! round-off. Screened, the pair screen runs on the rotated shells at
+//! `COSX_ROT_SCREEN_FACTOR · t / ||T||_inf` (`||T||_inf = max_k Σ_m |T_km|`,
+//! the most `G = T G'` can amplify a dropped block; the pair bound is built
+//! on the renormalized rotated contractions, `PairBounds::build_renormalized`).
+//! The kept set differs from the parent's, so the result agrees with the
+//! parent build to the screen's precision, not bitwise; the factor makes the
+//! rotated screen no looser than the parent one on every system measured
+//! (`COSX_ROT_SCREEN_FACTOR`). Both transforms are fixed serial
+//! loops (bitwise across pool sizes); a basis with nothing to rotate keeps
+//! the parent kernel bit for bit.
+//!
 //! # Scope
 //!
 //! Reached via `k_builder = "cosx"` from `solve_rhf`, `solve_uhf` and
@@ -84,13 +112,18 @@
 //! builder holds no density-dependent state (`update_density` is a no-op) and
 //! its `S_num` overlap-fit factor is geometry-only, so K(D_α) is unaffected by
 //! an interleaved K(D_β) build — anchored in `tests/k_builder_open_shell.rs`.
+//! `CosxConfig::operator` builds the exchange of the range-separated kernels
+//! `erf(ωr)/r` / `erfc(ωr)/r` instead (md3c1e backend, f64; only `A^g`
+//! changes), for callers that drive `CosxK` directly (the Python
+//! `AoIntegrals.cosx_k(operator=...)`); the SCF drivers and the COSX gradient
+//! accept the Coulomb operator only.
 //! Single MPI rank only — a multi-rank
 //! `ParallelContext` is refused at construction rather than silently
 //! computing the full K on every rank. Weights enter as `sqrt(|w|)`, as in
 //! the prototype (Becke weights are non-negative in practice).
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ferric_core::mol::Molecule;
@@ -98,16 +131,19 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::timing::{PhaseAccumulator, PhaseToken};
 use ferric_core::FerricError;
 use ferric_dft::grid::{build_atomic_grid_pruned, AtomicGridConfig};
-use ferric_integrals::ao_grid::eval_basis_on_points;
+use ferric_integrals::ao_grid::AoEvalPlan;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::contraction_rotation::RotatedBasis;
 use ferric_integrals::cosx_a::{a_matrix_at_point_with, CosxScreen, PairBounds};
 use ferric_integrals::engine::Engine;
 use ferric_integrals::ffi;
-use ferric_integrals::md3c1e::{Md3c1e, Md3c1eScratch, PrimPairSum};
+use ferric_integrals::md3c1e::{Md3c1e, Md3c1eScratch, PointKernel, PrimPairSum, MAX_LTOT};
+use ferric_integrals::operator::Operator;
 use ndarray::Array2;
 use ndarray_linalg::{Cholesky, Diag, SolveTriangular, UPLO};
 use rayon::prelude::*;
 
+use crate::direct_jk::GcRotate;
 use crate::fock::KBuilder;
 
 /// Grid points per block. Fixed (not budget-derived) so the floating-point
@@ -286,6 +322,7 @@ pub fn grid_from_parts(
         n_angular,
         prune,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     };
     validate_grid(&grid)?;
     Ok(grid)
@@ -346,6 +383,7 @@ pub fn default_final_grid() -> AtomicGridConfig {
         n_angular,
         prune,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     }
 }
 
@@ -353,7 +391,7 @@ pub fn default_final_grid() -> AtomicGridConfig {
 /// `cosx_final_pass = true` selects. See `site/src/methods/scf.md`
 /// ("Choosing how exchange is built") for the measurement behind it.
 pub const COSX_DEFAULT_FINAL_GRID: (usize, usize, Option<ferric_dft::prune::PruneScheme>) =
-    (50, 302, Some(ferric_dft::prune::PruneScheme::Sgx));
+    (50, 434, Some(ferric_dft::prune::PruneScheme::Sgx));
 
 /// `(radial, peak angular, prune)` of the default COSX SCF grid. See
 /// [`CosxConfig::grid`] for the measurement behind it.
@@ -365,16 +403,20 @@ pub const COSX_DEFAULT_GRID: (usize, usize, Option<ferric_dft::prune::PruneSchem
 pub struct CosxConfig {
     /// The exchange (SCF) grid. Default: the pruned `sgx` (35,194) grid
     /// ([`COSX_DEFAULT_GRID`]), together with a final-grid pass on sgx
-    /// (50,302) ([`CosxConfig::final_grid`]).
+    /// (50,434) ([`CosxConfig::final_grid`]).
     ///
     /// Measured against exact exchange on eight molecules
     /// (`scripts/cosx_grid_sweep.py`, table in `site/src/methods/scf.md`):
-    /// with the final pass it is more accurate than flat (50,110) on all eight
-    /// and on the isodesmic C3H8 + CH4 -> 2 C2H6 reaction (+0.003 vs +0.074
-    /// kcal/mol), at 0.80-0.91x its wall time. Geometry drivers run without
-    /// the final pass (it is energy-only), so their energies and gradients use
-    /// the sgx (35,194) grid alone: more accurate than flat (50,110) on seven
-    /// of the eight, 1.15x worse on methane/cc-pVDZ (9.2e-6 vs 8.0e-6 Ha).
+    /// the SCF grid alone is more accurate than flat (50,110) on seven of
+    /// the eight, 1.15x worse on methane/cc-pVDZ (9.2e-6 vs 8.0e-6 Ha); geometry
+    /// drivers run without the final pass (it is energy-only), so their
+    /// energies and gradients use it alone. The final pass decides the
+    /// reported energy, and its error is that of the final grid's angular
+    /// order (radial 50 -> 75 changed nothing): the worst per-atom HF error
+    /// on the eight molecules is 2.5 uHa at a 302 peak (butane/def2-SVP,
+    /// -3.4e-5 Ha), 0.44 uHa at 434 (-6.1e-6 Ha) and 0.16 uHa at 590, for
+    /// +7-9% and +20% whole-SCF wall time over 302 (butane/def2-SVP HF,
+    /// (H2O)16 PBE0/def2-SVP RIJCOSX; 2026-12-19). 434 is the default.
     /// [`CosxConfig::flat_reference`] is the flat (50,110) grid with no final
     /// pass.
     pub grid: AtomicGridConfig,
@@ -534,6 +576,7 @@ pub struct CosxConfig {
     ///
     /// ```text
     ///   E_final = E_scf + sum_s c_s ( tr[D_s K_final(D_s)] - tr[D_s K_scf(D_s)] )
+    ///                   [ + dE_J, RI-J only: see CosxConfig::final_exact_j ]
     /// ```
     ///
     /// (`c = -c_x/4` for the closed-shell total density, `-c_x/2` per spin).
@@ -542,8 +585,9 @@ pub struct CosxConfig {
     /// = no final pass. The record is [`CosxFinalPass`] on
     /// `ScfResult::cosx_final`; analytic gradients differentiate the SCF-grid
     /// energy and the geometry drivers run without the pass (see
-    /// [`CosxFinalPass`]). With `final_grid == grid` the pass reproduces
-    /// `E_scf` bit for bit (anchored).
+    /// [`CosxFinalPass`]). With `final_grid == grid` and no exact-J term (exact J,
+    /// or `final_exact_j = false`) the pass reproduces `E_scf` bit for bit
+    /// (anchored).
     pub final_grid: Option<AtomicGridConfig>,
     /// `true` when the final pass was asked for explicitly (CLI
     /// `cosx_final_pass` / `cosx_final_grid`, Python `cosx_final_pass=` /
@@ -551,6 +595,29 @@ pub struct CosxConfig {
     /// [`Default`]. ROHF/ROKS has no final pass: an explicit request there is
     /// an error, the default one is dropped with a note.
     pub final_pass_explicit: bool,
+    /// EXACT-J half of the final pass (RIJCOSX only): when the SCF fitted J
+    /// (RI-J) and a final pass runs ([`CosxConfig::final_grid`] is `Some`),
+    /// the pass also replaces the fitted Coulomb energy by the four-centre
+    /// one on the converged density,
+    ///
+    /// ```text
+    ///   dE_J = 1/2 ( tr[D J_exact(D)] - tr[D J_scf(D)] )
+    /// ```
+    ///
+    /// (`D` the total density, `J_scf` the SCF's own fitted J, so the f32
+    /// RI-J rounding is removed with the fit error). One J-only direct build
+    /// ([`crate::direct_j::DirectJ`] at `integral_thresh`). Non-self-consistent
+    /// and energy-only, like the grid half: gradients and geometry drivers
+    /// are unchanged. Default `true`.
+    ///
+    /// MEASURED (2026-12-19, PBE0/def2-SVP water chains, 2.85 A spacing,
+    /// `def2-universal-jkfit`, against exact J + exact K): the RIJCOSX error
+    /// was -26.3 uHa per water, of which COSX itself (exact J, default
+    /// grids) was +0.03 uHa per water; the rest is the RI-J fit (Coulomb
+    /// metric, so always negative) and f32 RI-J rounding. With this term the
+    /// error is the COSX error alone, for one J build (about 3% of the
+    /// (H2O)16 SCF). Without RI-J (exact J already) it is skipped.
+    pub final_exact_j: bool,
     /// Optional SCF grid SCHEDULE (ORCA style): early iterations on
     /// [`crate::cosx_schedule::CosxGridSchedule::coarse_grid`], then
     /// [`CosxConfig::grid`] once the incoming `max|ΔD|` falls below its
@@ -559,6 +626,26 @@ pub struct CosxConfig {
     /// default) = every iteration on `grid`, bit-identical to no schedule
     /// support. RHF/RKS and UHF/UKS only; ROHF/ROKS refuses it.
     pub schedule: Option<crate::cosx_schedule::CosxGridSchedule>,
+    /// Contraction rotation of the md3c1e KERNEL's shells (module doc,
+    /// "Contraction rotation"): `Some(mode)` = `mode`; `None` (the default)
+    /// = `FERRIC_GC_ROTATE`, then `auto` ([`GcRotate::resolve`], the
+    /// `[scf] gc_rotation` resolution). Exact in exact arithmetic (`G = T A'
+    /// Tᵀ F`); the screens then run on the rotated shells, so the result
+    /// agrees with `Off` to the screen's precision, not bitwise. A basis with
+    /// nothing to rotate (def2, Pople, pcseg) and the cosx-a backend run the
+    /// parent shells bit for bit under every value.
+    pub gc_rotation: Option<GcRotate>,
+    /// The two-electron kernel the exchange is built for: `Operator::coulomb()`
+    /// (the default), `Operator::erf(ω)` or `Operator::erfc(ω)`. Only the
+    /// point-charge potential `A^g` changes (`ferric_integrals::md3c1e`,
+    /// "Range-separated kernels"); `X`, the masks and the overlap fit
+    /// (geometry-only) are operator-independent. The screen keeps the
+    /// Coulomb pair bound for erf (valid: `0 <= erf/r <= 1/r`) and uses the
+    /// erfc-attenuated one for erfc (`PairBounds::attenuate_erfc`). md3c1e backend
+    /// and f64 only: an attenuated operator with `CosxBackend::CosxA` or
+    /// `fp64_multiplier > 0` is refused. The SCF drivers and the COSX
+    /// gradient still refuse anything but Coulomb.
+    pub operator: Operator,
 }
 
 /// The record of a COSX final-grid pass ([`CosxConfig::final_grid`]).
@@ -575,13 +662,55 @@ pub struct CosxConfig {
 pub struct CosxFinalPass {
     /// The SCF energy on the SCF grid (`ScfResult::energy` without the pass).
     pub e_scf_grid: f64,
-    /// `e_scf_grid` plus the final-grid exchange correction; this is what
+    /// `e_scf_grid` plus the final-grid exchange correction and, under RI-J,
+    /// the exact-J correction (`delta_k + delta_j`); this is what
     /// `ScfResult::energy` reports.
     pub e_final: f64,
     /// Exchange-grid points of the SCF grid.
     pub npts_scf: usize,
     /// Exchange-grid points of the final grid.
     pub npts_final: usize,
+    /// The final-grid exchange correction, `sum_s c_s (tr[D_s K_final] -
+    /// tr[D_s K_scf])`.
+    pub delta_k: f64,
+    /// The exact-J correction `1/2 (tr[D J_exact] - tr[D J_scf])`
+    /// ([`CosxConfig::final_exact_j`]); `None` when J was not fitted or the
+    /// term is off. `e_final = e_scf_grid + delta_k + delta_j`.
+    pub delta_j: Option<f64>,
+}
+
+/// The exact-J half of a final pass ([`CosxConfig::final_exact_j`]): the
+/// total density, the J the SCF built from it (its fitted RI-J) and what a
+/// four-centre J-only build needs.
+pub struct FinalPassJ<'x> {
+    /// The converged total density (`D_alpha + D_beta`).
+    pub d_total: &'x Array2<f64>,
+    /// `J_scf(d_total)`: the SCF's last J, built from `d_total`.
+    pub j_scf: &'x Array2<f64>,
+    /// Schwarz bounds of the SCF (the direct builders' screen).
+    pub bounds: &'x crate::screening::SchwarzBounds,
+    /// The SCF's `integral_thresh`.
+    pub thresh: f64,
+}
+
+/// `1/2 (tr[D J_exact(D)] - tr[D J_scf])` for [`FinalPassJ`]: one J-only
+/// direct build. The two traces are accumulated in the same element order.
+pub fn final_pass_exact_j_delta(
+    ctx: &ParallelContext,
+    prep: &PreparedBasis,
+    mem_budget: usize,
+    xj: &FinalPassJ<'_>,
+) -> Result<f64, FerricError> {
+    let n = prep.nbasis();
+    let mut j = Array2::<f64>::zeros((n, n));
+    let mut dj = crate::direct_j::DirectJ::new(ctx, prep, xj.bounds, xj.thresh, mem_budget);
+    crate::fock::JBuilder::build(&mut dj, xj.d_total, &mut j)?;
+    // A SIGINT leaves DirectJ's walk partial but `Ok`: refuse the partial J
+    // rather than report an energy built from it.
+    ctx.check_interrupted()?;
+    let te: f64 = (xj.d_total * &j).sum();
+    let ts: f64 = (xj.d_total * xj.j_scf).sum();
+    Ok(0.5 * (te - ts))
 }
 
 /// Run the final-grid pass for converged densities.
@@ -633,21 +762,58 @@ pub fn run_final_pass(
     mem_budget: usize,
     e_scf: f64,
     terms: &[(&Array2<f64>, &Array2<f64>, f64)],
+    exact_j: Option<FinalPassJ<'_>>,
 ) -> Result<CosxFinalPass, FerricError> {
-    let (delta, npts_final) = final_pass_delta(ctx, mol, prep, cfg, final_grid, mem_budget, terms)?;
+    let (delta_k, npts_final) =
+        final_pass_delta(ctx, mol, prep, cfg, final_grid, mem_budget, terms)?;
+    let delta_j = final_pass_j_term(ctx, prep, cfg, mem_budget, exact_j.as_ref())?;
     let npts_scf = ferric_dft::grid::atomic_grid_point_count(mol, &cfg.grid, cfg.grid.prune)?;
     let rec = CosxFinalPass {
         e_scf_grid: e_scf,
-        e_final: e_scf + delta,
+        e_final: e_scf + delta_k + delta_j.unwrap_or(0.0),
         npts_scf,
         npts_final,
+        delta_k,
+        delta_j,
     };
+    report_final_pass(&rec);
+    Ok(rec)
+}
+
+/// The exact-J term of [`run_final_pass`]: `Some` when the solver passed one
+/// (J was fitted) and [`CosxConfig::final_exact_j`] is on.
+fn final_pass_j_term(
+    ctx: &ParallelContext,
+    prep: &PreparedBasis,
+    cfg: &CosxConfig,
+    mem_budget: usize,
+    exact_j: Option<&FinalPassJ<'_>>,
+) -> Result<Option<f64>, FerricError> {
+    exact_j
+        .filter(|_| cfg.final_exact_j)
+        .map(|xj| final_pass_exact_j_delta(ctx, prep, mem_budget, xj))
+        .transpose()
+}
+
+/// The printed lines of a final pass: the grid half, then the exact-J half
+/// when it ran.
+fn report_final_pass(rec: &CosxFinalPass) {
     eprintln!(
         "[ferric] COSX final grid: E(SCF grid, {} pts) = {:.10}  E(final grid, {} pts) = {:.10}  \
          dE = {:+.3e} Ha (non-self-consistent; reported energy = final)",
-        rec.npts_scf, rec.e_scf_grid, rec.npts_final, rec.e_final, delta
+        rec.npts_scf,
+        rec.e_scf_grid,
+        rec.npts_final,
+        rec.e_scf_grid + rec.delta_k,
+        rec.delta_k
     );
-    Ok(rec)
+    if let Some(dj) = rec.delta_j {
+        eprintln!(
+            "[ferric] RIJCOSX exact J: fitted J replaced by four-centre J on the converged \
+             density, dE = {dj:+.3e} Ha; reported energy = {:.10}",
+            rec.e_final
+        );
+    }
 }
 
 /// Default density-driven screen threshold (`CosxConfig::screen_thresh`).
@@ -662,6 +828,44 @@ pub fn run_final_pass(
 /// 1e-7 is the loosest value that keeps the screen error below 1e-6 on both
 /// (2.6e-3 of the butane grid error); 1e-6 breaks the bar on butane.
 pub const COSX_DEFAULT_SCREEN_THRESH: f64 = 1e-7;
+
+/// Extra factor on the pair-screen threshold when the kernel runs on
+/// contraction-rotated shells (module doc, "Contraction rotation"): the
+/// kernel screens at `COSX_ROT_SCREEN_FACTOR · t / ||T||_inf`.
+///
+/// EMPIRICAL: the largest factor tested that passes, on seven systems.
+/// Why a measured factor and not a derived one: dividing by `||T||_inf`
+/// already gives each `G` element the parent's worst-case bound (`t` per
+/// dropped partner block); what differs is how tight the Hölder bound is on
+/// the rotated shells (fewer primitives), so the rotated screen drops more
+/// blocks near the threshold, and the exchange energy, a signed sum over
+/// all of them, can be looser while every `max|ΔK|` is tighter. The factor
+/// is the largest of the sweep (1, 0.3, 0.1, 0.03, 0.01) that is no looser
+/// than the parent screen at `t = 1e-7` in BOTH `max|ΔK|` and `|ΔE_K|` on
+/// every system measured (2026-12-06, `tests/cosx_gc_rotation.rs`
+/// `rotated_screen_validation_sweep`, converged RIJCOSX densities, errors
+/// against the unscreened build; `max|ΔK|` / `ΔE_K` in Ha):
+///
+/// | system / basis | parent | factor 1 | factor 0.3 | factor 0.03 |
+/// |---|---:|---:|---:|---:|
+/// | butane / cc-pVDZ | 2.0e-7 / −1.3e-9 | 3.9e-7 / +5.2e-8 | 9.1e-8 / +1.7e-8 | 6.9e-9 / +2.4e-10 |
+/// | benzene / cc-pVDZ | 5.2e-7 / −9.5e-9 | 7.1e-7 / −4.2e-8 | 1.3e-7 / −3.8e-8 | 1.1e-8 / −2.1e-10 |
+/// | naphthalene / cc-pVDZ | 1.1e-6 / −2.9e-8 | 7.2e-7 / +9.7e-8 | 3.8e-7 / −3.1e-8 | 4.1e-8 / −2.6e-9 |
+/// | (H2O)6 / cc-pVDZ | 1.1e-6 / +6.3e-9 | 7.0e-7 / +5.9e-8 | 2.3e-7 / −5.3e-9 | 1.2e-8 / −3.9e-10 |
+/// | CCl4 / cc-pVDZ | 6.2e-8 / −4.0e-9 | 9.7e-8 / −2.3e-8 | 4.0e-8 / −5.4e-10 | 8.1e-9 / +3.1e-10 |
+/// | acetate⁻ / cc-pVDZ | 1.1e-7 / −7.6e-10 | 1.4e-7 / −6.2e-10 | 4.4e-8 / +8.6e-9 | 3.4e-9 / −1.6e-10 |
+/// | acetate⁻ / aug-cc-pVDZ | 1.2e-7 / +7.7e-10 | 1.4e-7 / −6.3e-10 | 4.4e-8 / +8.9e-9 | 3.4e-9 / −7.5e-11 |
+/// | acetate⁻ / cc-pVTZ | 3.9e-7 / +3.1e-9 | 2.4e-7 / −4.5e-9 | 4.4e-8 / +6.5e-10 | 4.8e-9 / +7.9e-11 |
+/// | benzene / cc-pVTZ | 8.5e-7 / +4.3e-8 | 5.0e-7 / +1.8e-7 | 2.2e-7 / +1.0e-8 | 8.9e-9 / −4.4e-11 |
+///
+/// 0.3 (the first calibration, on alkanes only) was looser in `ΔE_K` on
+/// five cc-pVDZ rows and 0.1 still on two (butane, acetate). The SCF energy
+/// error equals `ΔE_K` to three digits where both were measured. At 0.03
+/// the rotated kernel still keeps fewer pairs than the parent on every row.
+/// Pinned on butane and acetate⁻ (cc-pVDZ) by
+/// `rotated_screen_error_stays_below_the_screen_bar`; seen to fail there at
+/// factors 1 and 0.3.
+pub const COSX_ROT_SCREEN_FACTOR: f64 = 0.03;
 
 /// Default `CosxConfig::fp64_multiplier` when the CLI enables the router
 /// (`[gpu] precision = "mixed"` with `cosx-kern` allowed). Source: Laqua,
@@ -680,6 +884,7 @@ impl Default for CosxConfig {
                 n_angular,
                 prune,
                 weight_cut: None,
+                partition: ferric_dft::becke::PartitionScheme::Becke,
             },
             final_grid: Some(default_final_grid()),
             final_pass_explicit: false,
@@ -700,6 +905,7 @@ impl CosxConfig {
                 n_angular: 110,
                 prune: None,
                 weight_cut: None,
+                partition: ferric_dft::becke::PartitionScheme::Becke,
             },
             overlap_fit: true,
             screen_thresh: Some(COSX_DEFAULT_SCREEN_THRESH),
@@ -710,7 +916,10 @@ impl CosxConfig {
             f32_route: None,
             final_grid: None,
             final_pass_explicit: false,
+            final_exact_j: true,
             schedule: None,
+            gc_rotation: None,
+            operator: Operator::coulomb(),
         }
     }
 }
@@ -806,6 +1015,9 @@ pub struct CosxTimings {
     pub f32_fallbacks: usize,
     /// `tau = fp64_multiplier * screen_thresh` in force (0.0 = router off).
     pub fp64_tau: f64,
+    /// Contraction columns the kernel's shells were rotated by
+    /// ([`CosxConfig::gc_rotation`]); 0 = the parent shells.
+    pub gc_rotated_columns: usize,
 }
 
 /// One `T` per rayon worker (plus a spare for non-pool threads) — same
@@ -862,7 +1074,14 @@ pub struct CosxK<'a> {
     /// Geometry-only; built during the first `build` and reused.
     snum: Option<SnumFactor>,
     /// md3c1e kernel state (`Some` iff `cfg.backend == Md3c1e`); geometry-only.
+    /// Built on the ROTATED shells when `rot` is set (so are `bounds`).
     kernel: Option<Md3c1e>,
+    /// The kernel's contraction rotation (`None`: parent shells).
+    rot: Option<RotatedBasis>,
+    /// Multiplier of the kernel's screen thresholds: `COSX_ROT_SCREEN_FACTOR
+    /// / ||T||_inf` with `rot` (`||T||_inf = max_k sum_m |T_km|`, the
+    /// back-transform's amplification), 1.0 without one.
+    rot_screen_scale: f64,
     /// Per-pair flops per point (`Md3c1e::pair_flops_table`); empty unless the
     /// router is on (`fp64_multiplier > 0`).
     pair_flops: Vec<u64>,
@@ -872,6 +1091,9 @@ pub struct CosxK<'a> {
     /// Functions per shell.
     shell_dim: Vec<usize>,
     last: CosxTimings,
+    /// Density-independent per-block data of the sparse path kept between
+    /// builds ([`CosxK::set_basis_cache_bytes`]); empty and inert by default.
+    xcache: Mutex<XCache>,
     /// Grid blocks whose kernel sub-batches share one parallel region
     /// ([`block_group_len`]). Scheduling only: `K` does not depend on it.
     block_group: usize,
@@ -882,6 +1104,22 @@ pub struct CosxK<'a> {
     phases: Mutex<PhaseAccumulator>,
     /// `FERRIC_TIMING` sub-batch balance over every build (see [`SubBatchStats`]).
     sub_stats: Mutex<SubBatchStats>,
+    /// `FERRIC_TIMING` kernel profile per `L = l_1 + l_2` over every build.
+    class_stats: Mutex<[ClassStat; MAX_LTOT + 1]>,
+}
+
+/// Kernel work of one angular class `L = l_1 + l_2` (`FERRIC_TIMING` only):
+/// kept units, their primitive pairs (non-zero coefficients only) and the
+/// kernel's block time, all summed over sub-batch points.
+#[derive(Debug, Default, Clone, Copy)]
+struct ClassStat {
+    /// Kept shell pairs x points.
+    pair_pts: u64,
+    /// Primitive pairs of those units x points.
+    prim_pts: u64,
+    /// Kernel time of those units (route decision to fold callback), ns,
+    /// summed over threads.
+    ns: u64,
 }
 
 /// Kernel load balance, summed over every kernel region of every build: the
@@ -929,6 +1167,24 @@ impl<'a> CosxK<'a> {
             )));
         }
         validate_grid(&cfg.grid)?;
+        let point_kernel = PointKernel::from_operator(&cfg.operator)
+            .map_err(|e| FerricError::General(format!("CosxK: {e}")))?;
+        if point_kernel != PointKernel::Coulomb {
+            if cfg.backend != CosxBackend::Md3c1e {
+                return Err(FerricError::General(
+                    "CosxK: an erf/erfc operator is implemented for the md3c1e backend only \
+                     (the cosx-a backend is libint2's Coulomb nuclear engine)"
+                        .into(),
+                ));
+            }
+            if cfg.fp64_multiplier > 0.0 {
+                return Err(FerricError::General(
+                    "CosxK: fp64_multiplier > 0 (the f32 router) is Coulomb-only; use 0 with an \
+                     erf/erfc operator"
+                        .into(),
+                ));
+            }
+        }
         let mut phases = PhaseAccumulator::new();
         let tok = phases.begin("cosx:grid+bounds (new)");
         let grid = build_atomic_grid_pruned(mol, &cfg.grid, cfg.grid.prune)?;
@@ -945,12 +1201,32 @@ impl<'a> CosxK<'a> {
                 )));
             }
         }
+        let rot = match (cfg.backend, GcRotate::resolve(cfg.gc_rotation)?.level()) {
+            (CosxBackend::Md3c1e, Some(level)) => RotatedBasis::detect_prepared(prep, level)?,
+            _ => None,
+        };
+        let kprep: &PreparedBasis = rot.as_ref().map_or(prep, |r| &r.prep);
+        // The rotated contractions are raw (libint renormalizes them; `T` is
+        // defined against the normalized functions), the parent ones are
+        // normalized at load time and used as stored (bitwise).
+        let rotated = rot.is_some();
+        let make_kernel = |p| {
+            if rotated {
+                Md3c1e::new_renormalized(p)
+            } else {
+                Md3c1e::new(p)
+            }
+        };
         let kernel = match cfg.backend {
-            CosxBackend::Md3c1e => Some(Md3c1e::new(prep).map_err(|e| {
-                FerricError::General(format!(
-                    "CosxK: the md3c1e backend cannot handle this basis ({e}); select cosx_backend = \"cosx-a\""
-                ))
-            })?),
+            CosxBackend::Md3c1e => Some(
+                make_kernel(kprep)
+                    .map_err(|e| {
+                        FerricError::General(format!(
+                            "CosxK: the md3c1e backend cannot handle this basis ({e}); select cosx_backend = \"cosx-a\""
+                        ))
+                    })?
+                    .with_point_kernel(point_kernel)?,
+            ),
             CosxBackend::CosxA => None,
         };
 
@@ -968,8 +1244,15 @@ impl<'a> CosxK<'a> {
             _ => Vec::new(),
         };
         let bounds = match cfg.screen_thresh {
-            Some(_) => Some(PairBounds::build(prep)?),
+            Some(_) if rotated => Some(PairBounds::build_renormalized(kprep)?),
+            Some(_) => Some(PairBounds::build(kprep)?),
             None => None,
+        };
+        // The short-range kernel decays as a Gaussian beyond ~1/ω: bound it
+        // so (the Coulomb 1/R bound is valid but keeps pairs erfc kills).
+        let bounds = match (bounds, point_kernel) {
+            (Some(b), PointKernel::Erfc { omega }) => Some(b.attenuate_erfc(omega)?),
+            (b, _) => b,
         };
         let s_ao = cfg
             .overlap_fit
@@ -988,13 +1271,22 @@ impl<'a> CosxK<'a> {
             snum: None,
             pair_flops,
             kernel,
+            rot_screen_scale: rot.as_ref().map_or(1.0, |r| {
+                let amp = (0..prep.nshells())
+                    .map(|k| r.row(k).iter().map(|(_, t)| t.abs()).sum::<f64>())
+                    .fold(1.0_f64, f64::max);
+                COSX_ROT_SCREEN_FACTOR / amp
+            }),
+            rot,
             workers: None,
             shell_off: prep.shell_offsets()[..prep.nshells()].to_vec(),
             shell_dim: prep.shell_dims().to_vec(),
             last: CosxTimings::default(),
+            xcache: Mutex::new(XCache::default()),
             block_group,
             phases: Mutex::new(phases),
             sub_stats: Mutex::new(SubBatchStats::default()),
+            class_stats: Mutex::new([ClassStat::default(); MAX_LTOT + 1]),
         })
     }
 
@@ -1027,6 +1319,14 @@ impl<'a> CosxK<'a> {
         self.block_group
     }
 
+    /// The pair-screen threshold the kernel runs at: `screen_thresh`, times
+    /// `COSX_ROT_SCREEN_FACTOR / ||T||_inf` on rotated shells (module doc,
+    /// "Contraction rotation"); `None` when unscreened.
+    #[doc(hidden)]
+    pub fn kernel_screen_thresh(&self) -> Option<f64> {
+        self.cfg.screen_thresh.map(|t| t * self.rot_screen_scale)
+    }
+
     /// Number of grid points in the exchange grid.
     pub fn npts(&self) -> usize {
         self.points.len()
@@ -1043,26 +1343,46 @@ impl<'a> CosxK<'a> {
     }
 
     /// `X_blk = sqrt(w) chi` for one block of points, `(nbf, B)`.
+    ///
+    /// Through [`AoEvalPlan`] (values bit-identical to `eval_basis_on_points`).
+    /// On the sparse half transform, a shell whose `|sqrt(w) chi|` provably
+    /// stays below `eps_ao` over the WHOLE block ([`AoEvalPlan::screen_values`]
+    /// on all of `pts`, scaled by the block's max `sqrt(w)`) is not evaluated
+    /// and its rows stay exactly zero: it fails the per-block
+    /// `max |X| >= eps_ao` active-shell test with either value, so the mask
+    /// and every row that survives it are bit-identical. Screening per
+    /// sub-chunk instead would zero sub-`eps_ao` rows of shells that are
+    /// active elsewhere in the block (measured: ~1e-11 Ha on C12/cc-pVDZ).
+    /// The dense transform evaluates every shell.
     fn eval_x_block(&self, pts: &[[f64; 3]], sw: &[f64]) -> Result<Array2<f64>, FerricError> {
-        let nbf = self.prep.nbasis();
-        let bs = self.prep.basis_set();
-        let chunks: Vec<Array2<f64>> = pts
-            .par_chunks(AO_EVAL_CHUNK)
-            .map(|c| {
-                eval_basis_on_points(self.mol, bs, c)
-                    .map_err(|e| FerricError::General(format!("CosxK AO eval: {e:?}")))
+        let err = |e| FerricError::General(format!("CosxK AO eval: {e:?}"));
+        let plan = AoEvalPlan::from_molecule(self.mol, self.prep.basis_set()).map_err(err)?;
+        let skip_below = match self.cfg.half_transform {
+            CosxHalfTransform::Sparse { eps_ao, .. } => eps_ao,
+            CosxHalfTransform::Dense => 0.0,
+        };
+        let npts = pts.len();
+        let mut x = Array2::<f64>::zeros((plan.nbasis(), npts));
+        let x_addr = x.as_mut_ptr() as usize;
+        let smax = sw.iter().fold(0.0_f64, |m, &s| m.max(s.abs()));
+        let active = plan.screen_values(pts, smax, skip_below);
+        pts.par_chunks(AO_EVAL_CHUNK)
+            .zip(sw.par_chunks(AO_EVAL_CHUNK))
+            .enumerate()
+            .try_for_each(|(c, (cp, cw))| {
+                plan.eval_values(&active, cp, |k, g, v| {
+                    let row0 = plan.offset(active[k] as usize);
+                    let col = c * AO_EVAL_CHUNK + g;
+                    for (i, &val) in v.iter().enumerate() {
+                        // SAFETY: `row0 + i < nbf` and `col < npts`; column
+                        // `col` belongs to this chunk alone.
+                        unsafe {
+                            *(x_addr as *mut f64).add((row0 + i) * npts + col) = val * cw[g];
+                        }
+                    }
+                })
             })
-            .collect::<Result<_, _>>()?;
-        let mut x = Array2::<f64>::zeros((nbf, pts.len()));
-        let mut col = 0usize;
-        for c in &chunks {
-            let w = c.ncols();
-            x.slice_mut(ndarray::s![.., col..col + w]).assign(c);
-            col += w;
-        }
-        for (g, &s) in sw.iter().enumerate() {
-            x.column_mut(g).mapv_inplace(|v| v * s);
-        }
+            .map_err(err)?;
         Ok(x)
     }
 
@@ -1155,7 +1475,15 @@ impl<'a> CosxK<'a> {
         let nbf = self.prep.nbasis();
         let nsh = kern.nshells();
         let tok = self.tbegin("cosx:kernel (parallel)");
-        let f_std: Vec<_> = items.iter().map(|(_, f)| f.as_standard_layout()).collect();
+        let f_std: Vec<ndarray::CowArray<'_, f64, ndarray::Ix2>> = match &self.rot {
+            None => items.iter().map(|(_, f)| f.as_standard_layout()).collect(),
+            Some(r) => items
+                .iter()
+                .map(|(_, f)| {
+                    rot_forward_rows(r, &self.shell_off, &self.shell_dim, &f.view()).into()
+                })
+                .collect(),
+        };
         let tasks: Vec<(usize, usize)> = items
             .iter()
             .enumerate()
@@ -1205,6 +1533,14 @@ impl<'a> CosxK<'a> {
                 *t |= v;
             }
         }
+        if let Some(r) = &self.rot {
+            for (g, touched) in out.iter_mut() {
+                let t = touched.as_mut().expect("md3c1e reports touched shells");
+                let (gb, tb) = rot_back_rows(r, &self.shell_off, &self.shell_dim, g, t);
+                *g = gb;
+                *t = tb;
+            }
+        }
         self.tstop(tok);
         Ok(out)
     }
@@ -1231,14 +1567,31 @@ impl<'a> CosxK<'a> {
         let mut screen = self.batch_screen(kern, sub, &fsub, n);
         let mut tally = RouteTally::default();
         let sum = self.cfg.f32_route.unwrap_or(PrimPairSum::F64);
+        // FERRIC_TIMING only: per-L kernel time, measured from the route
+        // decision of a kept unit to its fold callback (the kernel block).
+        let prof = ferric_core::timing::enabled();
+        let unit_t0: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
+        let mut cls = [ClassStat::default(); MAX_LTOT + 1];
         let counts = scratch.with(|scr| {
             kern.for_each_pair_routed(
                 sub,
-                |s1, s2| self.route_unit(&mut screen, &mut tally, s1, s2, n),
+                |s1, s2| {
+                    let r = self.route_unit(&mut screen, &mut tally, s1, s2, n);
+                    if prof && r != Route::Drop {
+                        unit_t0.set(Some(Instant::now()));
+                    }
+                    r
+                },
                 sum,
                 scr,
                 |s1, s2, blk| {
                     let t = Instant::now();
+                    if let Some(t0) = unit_t0.take() {
+                        let c = &mut cls[kern.shell_l(s1) + kern.shell_l(s2)];
+                        c.ns += (t - t0).as_nanos() as u64;
+                        c.pair_pts += n as u64;
+                        c.prim_pts += (kern.shell_nprim(s1) * kern.shell_nprim(s2) * n) as u64;
+                    }
                     accumulate_pair(kern, s1, s2, n, blk, &fsub, &mut y);
                     touched[s1] = true;
                     touched[s2] = true;
@@ -1246,6 +1599,14 @@ impl<'a> CosxK<'a> {
                 },
             )
         })?;
+        if prof {
+            let mut all = self.class_stats.lock().expect("class stats lock");
+            for (a, c) in all.iter_mut().zip(&cls) {
+                a.ns += c.ns;
+                a.pair_pts += c.pair_pts;
+                a.prim_pts += c.prim_pts;
+            }
+        }
         let (kept, total) = (counts.kept, counts.total);
         tally.f32_blocks = counts.f32_blocks;
         tally.f32_fallbacks = counts.f32_fallbacks;
@@ -1299,6 +1660,11 @@ impl<'a> CosxK<'a> {
         if self.fp64_tau() <= 0.0 {
             return Err(FerricError::General(
                 "CosxK::f32_k_bound: the router is off (fp64_multiplier = 0)".into(),
+            ));
+        }
+        if self.rot.is_some() {
+            return Err(FerricError::General(
+                "CosxK::f32_k_bound: the bound is for the parent shells; set gc_rotation = Some(Off)".into(),
             ));
         }
         let nbf = self.prep.nbasis();
@@ -1420,7 +1786,7 @@ impl<'a> CosxK<'a> {
     #[inline]
     fn unit_flops(&self, s1: usize, s2: usize, n: usize) -> u64 {
         self.pair_flops
-            .get(s1 * (s1 + 1) / 2 + s2)
+            .get(ferric_integrals::shell_pairs::packed_index(s1, s2))
             .map_or(0, |&f| f * n as u64)
     }
 
@@ -1436,7 +1802,10 @@ impl<'a> CosxK<'a> {
         f: &[f64],
         n: usize,
     ) -> Option<BatchScreen<'b>> {
-        let thresh = self.cfg.screen_thresh?;
+        // On rotated shells a dropped block perturbs `G'`, and `G = T G'`
+        // amplifies that by at most `||T||_inf`: the threshold is divided by
+        // it, so each `G` element keeps the parent's `t`-per-dropped-block bound.
+        let thresh = self.kernel_screen_thresh()?;
         let bounds = self.bounds.as_ref()?;
         let nsh = kern.nshells();
         // `0` and anything >= the sub-batch size are the same single group.
@@ -1456,7 +1825,7 @@ impl<'a> CosxK<'a> {
         Some(BatchScreen {
             bounds,
             thresh,
-            tau: self.fp64_tau(),
+            tau: self.fp64_tau() * self.rot_screen_scale,
             regions,
             fmax,
             nsh,
@@ -1568,11 +1937,105 @@ impl<'a> CosxK<'a> {
             fl32 as f64 / fl as f64
         };
         t.fp64_tau = self.fp64_tau();
+        t.gc_rotated_columns = self.rot.as_ref().map_or(0, |r| r.n_rotated_columns);
         t.total_s = t_start.elapsed().as_secs_f64();
         self.last = t;
         // No shell quartets are computed by this builder; the work counter the
         // SCF reports as `computed_quartets` gets 0 (see `last_timings` for pairs).
         Ok(0)
+    }
+
+    /// Index of the grid block whose points are `pts` (a chunk of `self.points`).
+    fn block_index(&self, pts: &[[f64; 3]]) -> usize {
+        let off = pts.as_ptr() as usize - self.points.as_ptr() as usize;
+        off / (std::mem::size_of::<[f64; 3]>() * COSX_BLOCK_POINTS)
+    }
+
+    fn xcache_get(&self, blk: usize) -> Option<Arc<XBlock>> {
+        let c = self.xcache.lock().unwrap_or_else(|e| e.into_inner());
+        c.blocks.get(blk).and_then(Clone::clone)
+    }
+
+    /// Keep `xb` for the next build when the cap allows (a no-op at cap 0).
+    fn xcache_put(&self, blk: usize, xb: &Arc<XBlock>) {
+        let mut c = self.xcache.lock().unwrap_or_else(|e| e.into_inner());
+        let n = xb.bytes();
+        if c.cap_bytes == 0 || c.bytes + n > c.cap_bytes {
+            return;
+        }
+        if c.blocks.len() <= blk {
+            c.blocks.resize(blk + 1, None);
+        }
+        if c.blocks[blk].is_none() {
+            c.bytes += n;
+            c.blocks[blk] = Some(Arc::clone(xb));
+        }
+    }
+
+    /// Let the SPARSE path keep up to `bytes` of density-independent block
+    /// data (`X[A]`, the active-shell masks: the AO values on the grid) between
+    /// builds, so a later build skips their evaluation. `0` (the default)
+    /// keeps nothing and drops what is held; a cap below the bytes already held
+    /// drops them too (the cache then refills up to the new cap). Blocks fill in grid order on the
+    /// builds that meet them; one that would pass the cap is recomputed every
+    /// time, so the cap bounds memory, never correctness: `K` is bitwise the
+    /// same with and without the cache. The dense half transform
+    /// ([`CosxHalfTransform::Dense`]) holds nothing. Thread count and block
+    /// partition do not matter: an entry depends on its block alone.
+    pub fn set_basis_cache_bytes(&mut self, bytes: usize) {
+        let c = self.xcache.get_mut().unwrap_or_else(|e| e.into_inner());
+        c.cap_bytes = bytes;
+        if bytes == 0 || c.bytes > bytes {
+            c.bytes = 0;
+            c.blocks = Vec::new();
+        }
+    }
+
+    /// Bytes of block data currently held ([`CosxK::set_basis_cache_bytes`]).
+    pub fn basis_cache_bytes(&self) -> usize {
+        self.xcache.lock().unwrap_or_else(|e| e.into_inner()).bytes
+    }
+
+    /// `K[D]` with the density's own magnitude factored out: builds
+    /// `max|D| * K[D / max|D|]`, so every absolute threshold (the pair screen
+    /// `screen_thresh`, the sparse masks `eps_ao`/`eps_d`) is applied to a
+    /// density whose largest element is 1, whatever `D` is.
+    ///
+    /// [`KBuilder::build`] screens at an absolute scale, which makes `K`
+    /// nonlinear in `D`: for a difference density `P = D - D_ref` with
+    /// `max|P| ~ 1e-4` nearly every pair is screened out relative to what
+    /// `P` itself deserves, and `K[D + P] - K[D] - K[P]` is of order the
+    /// screen error (measured 1.9e-7 on C8, grid (10, 14), for a perturbation
+    /// with a 7e-5 response). This entry point makes the map homogeneous,
+    /// `K[c D] = c K[D]` to rounding for every `c` (the same unit scaling
+    /// `link_k` applies), so `K[D] - K[D_ref]` can be taken as `K[D - D_ref]`
+    /// with the screen error of the difference, not of the density. Additivity
+    /// in the direction is NOT exact (a fixed density-dependent screen would
+    /// be needed); it holds to the screen's own error on the scale of the
+    /// operands: ~`screen_thresh * max|D|` per element, the bar the unscaled
+    /// build meets at `max|D| ~ 1`.
+    ///
+    /// `D` must be finite; a zero density gives `K = 0` without a build.
+    /// The SCF drivers keep calling [`KBuilder::build`] (their `max|D|` is
+    /// O(1) and their energies are unchanged by this).
+    pub fn build_unit_scaled(
+        &mut self,
+        d: &Array2<f64>,
+        k: &mut Array2<f64>,
+    ) -> Result<usize, FerricError> {
+        if d.iter().any(|x| !x.is_finite()) {
+            return Err(FerricError::General(
+                "CosxK::build_unit_scaled: the density has a non-finite entry".into(),
+            ));
+        }
+        let s = d.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        if s == 0.0 {
+            k.fill(0.0);
+            return Ok(0);
+        }
+        let n = self.build(&(d / s), k)?;
+        k.mapv_inplace(|v| v * s);
+        Ok(n)
     }
 
     /// The grid blocks, in grid order, in groups of `block_group`.
@@ -1723,14 +2186,14 @@ impl<'a> CosxK<'a> {
                 t.gather_s += p.secs[1];
                 t.snum_s += p.secs[2];
                 t.half_s += p.secs[3];
-                let fa = p.a.aos.len() as f64 / nbf as f64;
+                let fa = p.xb.a.aos.len() as f64 / nbf as f64;
                 t.n_blocks += 1;
                 t.active_ao_frac += fa;
                 t.active_ao_frac_min = t.active_ao_frac_min.min(fa);
                 t.active_ao_frac_max = t.active_ao_frac_max.max(fa);
                 t.lambda_frac += p.lam_aos as f64 / nbf as f64;
                 if let (Some(s), Some(s_aa)) = (snum.as_deref_mut(), p.s_aa.as_ref()) {
-                    scatter_add(s, &p.a.aos, &p.a.aos, s_aa);
+                    scatter_add(s, &p.xb.a.aos, &p.xb.a.aos, s_aa);
                 }
             }
             self.tstop(tok);
@@ -1760,7 +2223,7 @@ impl<'a> CosxK<'a> {
                     };
                     let prod = (!b_aos.is_empty()).then(|| {
                         let g_b = gather_rows_same_layout(g, &b_aos);
-                        preps[i].x_a.dot(&g_b.t())
+                        preps[i].xb.x_a.dot(&g_b.t())
                     });
                     (b_aos, prod, t0.elapsed().as_secs_f64())
                 })
@@ -1770,7 +2233,7 @@ impl<'a> CosxK<'a> {
             for (&i, (b_aos, prod, secs)) in live.iter().zip(&prods) {
                 t.out_ao_frac += b_aos.len() as f64 / nbf as f64;
                 if let Some(prod) = prod {
-                    scatter_add(ktilde, &preps[i].a.aos, b_aos, prod);
+                    scatter_add(ktilde, &preps[i].xb.a.aos, b_aos, prod);
                 }
                 t.ktilde_s += secs;
             }
@@ -1802,21 +2265,32 @@ impl<'a> CosxK<'a> {
         let nbf = self.prep.nbasis();
         let mut secs = [0.0; 4];
         let t0 = Instant::now();
-        let x = self.eval_x_block(pts, sw)?;
-        secs[0] = t0.elapsed().as_secs_f64();
-
+        let blk = self.block_index(pts);
+        let cached = self.xcache_get(blk);
+        let xb = match cached {
+            Some(xb) => xb,
+            None => {
+                let x = self.eval_x_block(pts, sw)?;
+                secs[0] = t0.elapsed().as_secs_f64();
+                let t0 = Instant::now();
+                let a = active_shells(&x, eps_ao, &self.shell_off, &self.shell_dim);
+                let x_a = gather_rows(&x, &a.aos);
+                drop(x);
+                secs[1] = t0.elapsed().as_secs_f64();
+                let xb = Arc::new(XBlock { a, x_a });
+                self.xcache_put(blk, &xb);
+                xb
+            }
+        };
         let t0 = Instant::now();
-        let a = active_shells(&x, eps_ao, &self.shell_off, &self.shell_dim);
+        let a = &xb.a;
         let lam = lambda_shells(dmax, &a.shells, eps_d, &self.shell_off, &self.shell_dim);
-        let x_a = gather_rows(&x, &a.aos);
-        drop(x);
-        secs[1] = t0.elapsed().as_secs_f64();
+        secs[1] += t0.elapsed().as_secs_f64();
         let lam_aos = lam.aos.len();
         if a.aos.is_empty() {
             return Ok(SparsePrep {
-                a,
+                xb,
                 lam_aos,
-                x_a,
                 f: None,
                 s_aa: None,
                 secs,
@@ -1824,13 +2298,12 @@ impl<'a> CosxK<'a> {
         }
 
         let t0 = Instant::now();
-        let s_aa = want_snum.then(|| x_a.dot(&x_a.t()));
+        let s_aa = want_snum.then(|| xb.x_a.dot(&xb.x_a.t()));
         secs[2] = t0.elapsed().as_secs_f64();
         if lam.aos.is_empty() {
             return Ok(SparsePrep {
-                a,
+                xb,
                 lam_aos,
-                x_a,
                 f: None,
                 s_aa,
                 secs,
@@ -1839,16 +2312,15 @@ impl<'a> CosxK<'a> {
 
         let t0 = Instant::now();
         let d_la = gather_block(d, &lam.aos, &a.aos);
-        let f_la = d_la.dot(&x_a);
+        let f_la = d_la.dot(&xb.x_a);
         let mut f = Array2::<f64>::zeros((nbf, pts.len()));
         for (i, &lambda) in lam.aos.iter().enumerate() {
             f.row_mut(lambda).assign(&f_la.row(i));
         }
         secs[3] = t0.elapsed().as_secs_f64();
         Ok(SparsePrep {
-            a,
+            xb,
             lam_aos,
-            x_a,
             f: Some(f),
             s_aa,
             secs,
@@ -1894,16 +2366,40 @@ struct DensePrep {
 
 /// One block of the sparse loop up to the kernel.
 struct SparsePrep {
-    a: ShellMask,
+    /// The block's active shells and `X[A]` (shared with the build cache).
+    xb: Arc<XBlock>,
     /// `|Λ|` in AOs.
     lam_aos: usize,
-    x_a: Array2<f64>,
     /// `F` with rows outside `Λ` zero; `None` when `F == 0`.
     f: Option<Array2<f64>>,
     /// `X[A] X[A]^T` (first build with the fit only).
     s_aa: Option<Array2<f64>>,
     /// AO evaluation, masks + gather, `S_num` term, half transform.
     secs: [f64; 4],
+}
+
+/// The density-independent part of one sparse block: the active shells `A`
+/// and `X[A]` (`sqrt(w) chi` on the block's points, rows of `A` only). A
+/// function of the grid block and `eps_ao` alone, so it can be kept between
+/// builds ([`CosxK::set_basis_cache_bytes`]).
+struct XBlock {
+    a: ShellMask,
+    x_a: Array2<f64>,
+}
+
+impl XBlock {
+    fn bytes(&self) -> usize {
+        8 * self.x_a.len() + 8 * self.a.aos.len() + 8 * self.a.shells.len()
+    }
+}
+
+/// Per-block [`XBlock`] cache of one builder, filled in grid order up to a
+/// byte cap (a block that would pass it is recomputed on every build).
+#[derive(Default)]
+struct XCache {
+    cap_bytes: usize,
+    bytes: usize,
+    blocks: Vec<Option<Arc<XBlock>>>,
 }
 
 /// What a `build_with` call transforms: the density itself, or the occupied
@@ -2047,6 +2543,54 @@ fn axpy_rows(a: &[f64], b: &[f64], y: &mut [f64]) {
     for ((y, &a), &b) in y.iter_mut().zip(a).zip(b) {
         *y += a * b;
     }
+}
+
+/// `F' = Tᵀ F` over rows (`χ = T χ'`): rotated AO `o_m + i` receives
+/// `Σ_k T_km F[o_k + i]` for every parent shell `k` whose row of `T` holds
+/// `m` (module doc, "Contraction rotation"). Rows of a shell nothing rotates
+/// are copied through `0 + 1.0 x`, i.e. bitwise.
+fn rot_forward_rows(
+    r: &RotatedBasis,
+    off: &[usize],
+    dim: &[usize],
+    f: &ndarray::ArrayView2<f64>,
+) -> Array2<f64> {
+    let mut out = Array2::<f64>::zeros(f.dim());
+    for k in 0..off.len() {
+        for &(m, t) in r.row(k) {
+            for i in 0..dim[k] {
+                out.row_mut(off[m] + i).scaled_add(t, &f.row(off[k] + i));
+            }
+        }
+    }
+    out
+}
+
+/// `G = T G'` over rows: parent AO `o_k + i` is `Σ_m T_km G'[o_m + i]`.
+/// Returns the parent shells whose rows can be non-zero (a parent shell is
+/// touched iff its row of `T` reaches a touched rotated shell), so the rows
+/// outside that set stay exactly zero as the sparse loop requires.
+fn rot_back_rows(
+    r: &RotatedBasis,
+    off: &[usize],
+    dim: &[usize],
+    g: &Array2<f64>,
+    touched: &[bool],
+) -> (Array2<f64>, Vec<bool>) {
+    let mut out = Array2::<f64>::zeros(g.dim());
+    let mut tk = vec![false; off.len()];
+    for k in 0..off.len() {
+        for &(m, t) in r.row(k) {
+            if !touched[m] {
+                continue;
+            }
+            tk[k] = true;
+            for i in 0..dim[k] {
+                out.row_mut(off[k] + i).scaled_add(t, &g.row(off[m] + i));
+            }
+        }
+    }
+    (out, tk)
 }
 
 /// Fold one kernel block into `Y = G` for the sub-batch (`n` points, all
@@ -2432,7 +2976,17 @@ fn check_budget(
             .saturating_mul(8),
     );
     let fit = 1 + (budget - needed) / per_block.max(1);
-    Ok(block_group_len(rayon::current_num_threads()).min(fit))
+    let full = block_group_len(rayon::current_num_threads());
+    if fit == 1 && full > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            "COSX grid-block group",
+            1,
+            full,
+            budget,
+            "one grid block per kernel region, so at most four cores busy",
+        );
+    }
+    Ok(full.min(fit))
 }
 
 /// Kernel tasks wanted per rayon thread in one region: enough that the
@@ -2544,6 +3098,25 @@ impl<'a> Drop for CosxK<'a> {
                 );
             }
         }
+        if let Ok(cs) = self.class_stats.lock() {
+            let tot: u64 = cs.iter().map(|c| c.ns).sum();
+            if tot > 0 {
+                eprintln!(
+                    "[timing]   cosx kernel by L = l1+l2 (thread-summed): L  pair-pts  prim-pts  prim/pair  sec  share  ns/prim-pt"
+                );
+                for (l, c) in cs.iter().enumerate().filter(|(_, c)| c.pair_pts > 0) {
+                    eprintln!(
+                        "[timing]     {l} {:>12} {:>13} {:>6.2} {:>9.3} {:>6.1}% {:>7.2}",
+                        c.pair_pts,
+                        c.prim_pts,
+                        c.prim_pts as f64 / c.pair_pts as f64,
+                        c.ns as f64 * 1e-9,
+                        100.0 * c.ns as f64 / tot as f64,
+                        c.ns as f64 / c.prim_pts.max(1) as f64
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -2589,7 +3162,7 @@ mod tests {
         assert_eq!((c.grid.n_radial, c.grid.n_angular), (35, 194));
         assert_eq!(c.grid.prune, Some(ferric_dft::prune::PruneScheme::Sgx));
         let f = c.final_grid.as_ref().expect("final pass on by default");
-        assert_eq!((f.n_radial, f.n_angular), (50, 302));
+        assert_eq!((f.n_radial, f.n_angular), (50, 434));
         assert_eq!(f.prune, Some(ferric_dft::prune::PruneScheme::Sgx));
         assert!(!c.final_pass_explicit);
         let flat = CosxConfig::flat_reference();
@@ -2946,6 +3519,7 @@ mod tests {
             n_angular: 194,
             prune: Some(ferric_dft::prune::PruneScheme::Sgx),
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         };
         assert!(validate_grid(&sgx).is_ok());
         assert!(validate_grid(&AtomicGridConfig {
@@ -2969,5 +3543,31 @@ mod tests {
                 assert!(check_budget(100, b, h, usize::MAX).is_ok());
             }
         }
+    }
+
+    /// The smallest budget that admits one grid block leaves no room for a
+    /// second, so the group collapses to one block and says so.
+    #[test]
+    fn a_budget_with_room_for_one_block_reports_the_collapsed_group() {
+        let (b, h) = (CosxBackend::CosxA, CosxHalfTransform::Dense);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .expect("pool")
+            .install(|| {
+                let (mut lo, mut hi) = (1usize, 1usize << 40);
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    if check_budget(100, b, h, mid).is_ok() {
+                        hi = mid;
+                    } else {
+                        lo = mid + 1;
+                    }
+                }
+                assert_eq!(check_budget(100, b, h, lo).ok(), Some(1));
+            });
+        assert!(ferric_core::memory::width_collapse_was_reported(
+            "COSX grid-block group"
+        ));
     }
 }

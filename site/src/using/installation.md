@@ -24,14 +24,16 @@ Earlier releases carry one wheel per CPython (`cp3NN-cp3NN`).
 | Windows x86_64 | yes | tested in CI (platform-tests; clang-cl, not cl.exe) |
 | Linux aarch64, macOS x86_64 | no | not tested |
 
-**CPU requirement (x86_64 wheels).** The Linux and Windows wheels' OpenBLAS is
-built for one fixed kernel set, Haswell, so they need a CPU with AVX2 and FMA:
-Intel Haswell (2013) or later, AMD Excavator / Zen or later. On an older x86-64
-CPU they stop with an illegal-instruction error. The wheels do
-not use OpenBLAS's runtime CPU dispatch (`DYNAMIC_ARCH`), which once gave wrong
-numbers on a Zen 4 CI runner. On such a CPU, build from source against an
-OpenBLAS built for it. The macOS wheel needs Apple Silicon (OpenBLAS target
-VORTEX).
+**CPU requirement (x86_64 wheels).** The x86_64 wheels need a CPU with AVX2
+and FMA: Intel Haswell (2013) or later, AMD Excavator / Zen or later. On an
+older x86-64 CPU they stop with an illegal-instruction error; build from
+source against an OpenBLAS built for it. The Linux wheel's OpenBLAS picks one
+of two kernel sets when it loads: SkylakeX (AVX-512) on CPUs with AVX-512,
+including AMD Zen 4 and later, and Haswell (AVX2) on the rest. Leave
+`OPENBLAS_CORETYPE` unset: forcing the Haswell set on an AMD CPU with AVX-512
+crashed OpenBLAS's DGEMM on some Zen 4 and Zen 5 CI hosts. The Windows wheel's OpenBLAS is
+built for the Haswell set only. The macOS wheel needs Apple Silicon (OpenBLAS
+target VORTEX).
 
 libint2 and libxc are statically linked into the extension,
 and OpenBLAS ships inside the wheel as a bundled shared library, so nothing
@@ -208,6 +210,23 @@ finite differences of the analytic gradient.
 The workspace has three binaries (`ferric`, `ferric-cli` and `ferric-batch`),
 so `cargo run` needs to be told which one: `cargo run --release --bin ferric -- input.toml`.
 
+`ferric-batch [--jobs N] [--threads-per-job N] [--resume] template.toml xyz_dir out_dir` runs the
+template once per `.xyz` file in `xyz_dir` (the template's `{XYZ_FILE}` is
+replaced by its path), writing `<stem>.toml`, `<stem>.out`, `<stem>.err` and the
+run log `<stem>.ferric.jsonl` into `out_dir`. After a crash or power loss, rerun
+the same command with `--resume`: an item whose run log ends with a converged
+`run_end` record is skipped, and an item that runs again first moves its old
+`.out`, `.err` and run log to `<name>.1`, `<name>.2`, ... instead of truncating
+them. With `[optimize] resume` or `[frequencies] resume` in the template, a
+rerun item also continues its own optimization or Hessian.
+
+Each child gets `max(1, cores / jobs)` rayon threads, where `cores` is the
+parent's `RAYON_NUM_THREADS` if set, else the physical core count (6 jobs-worth
+on a 6-core, 12-thread box), and always `OPENBLAS_NUM_THREADS=1`. The layout is
+printed at start-up. `--threads-per-job N` sets the width directly; it is an
+error if `jobs x N` exceeds the core count. More `--jobs` than cores runs one
+thread per child and warns.
+
 ### Running the test suite
 
 ```bash
@@ -320,8 +339,10 @@ compiled, so it describes the loaded `.so` even if that is a symlink into
 another checkout.
 
 - A released wheel carries the plain version (`0.1.0`), the tagged commit and
-  `dirty: False`. To release, push a `vX.Y.Z` tag; there is nothing to commit,
-  and the build fails rather than ship from a dirty or unidentified tree.
+  `dirty: False`. To release, date the version's section in `CHANGELOG.md`
+  and push a `vX.Y.Z` tag; there is no version to commit, and the build fails
+  rather than ship from a dirty or unidentified tree, or without a dated
+  changelog section.
 - A build from a checkout carries a `.devN` version (`0.1.0.dev0`) and the
   commit it was built from, with `dirty: True` if tracked files had uncommitted
   changes. Untracked files do not count.
@@ -336,12 +357,69 @@ PyPI.
 ```bash
 sudo apt-get install -y libopenmpi-dev openmpi-bin libclang-dev
 cargo build --release --workspace --features mpi
-mpirun -np 4 -x OPENBLAS_NUM_THREADS=1 ./target/release/ferric examples/water-rhf.toml
+mpirun -np 2 --bind-to none -x OPENBLAS_NUM_THREADS=1 ./target/release/ferric examples/water-rhf.toml
 ```
 
 `libclang-dev` is needed by `mpi-sys`'s bindgen step. MPICH and Intel MPI are
 not supported: their `libmpi.so.12` ABI differs from OpenMPI 4.x's
 `libmpi.so.40`.
+
+### Ranks and threads
+
+Each rank runs a rayon pool. Without `RAYON_NUM_THREADS`, a run with more
+than one rank gives each rank `max(1, floor(physical cores / ranks on the
+node))` threads: 2 ranks × 3 threads or 3 × 2 on a 6-core node. An explicit
+`RAYON_NUM_THREADS` always wins. Keep `OPENBLAS_NUM_THREADS` at 1 (what
+ferric sets when it is unset): above 1 every rank threads BLAS inside its
+rayon regions.
+
+The serial sections between parallel regions (Fock diagonalization, DIIS,
+the orthogonalizer) run BLAS on as many threads as the rank's rayon pool,
+and each rank holds OpenBLAS's worker pool to that width, so a plain
+`mpirun --bind-to none -np 3 ferric input.toml` runs like one that exports
+`RAYON_NUM_THREADS=2` and `OPENBLAS_NUM_THREADS=1`. `FERRIC_BLAS_THREADS`
+sets that width explicitly. When the ranks on a node then run more serial
+BLAS threads than it has physical cores, rank 0 prints one warning.
+
+Open MPI binds each rank to one core by default at 2 ranks
+(`--bind-to core`), so the threads of a rank would all share that core. Pass
+`--bind-to none`, or reserve the cores explicitly with
+`--map-by slot:PE=<threads>`:
+
+```bash
+mpirun -np 2 --map-by slot:PE=3 -x OPENBLAS_NUM_THREADS=1 ./target/release/ferric input.toml
+```
+
+ferric reads each rank's CPU affinity mask. When the mask holds fewer
+physical cores than the planned thread count, it caps the threads to the mask
+and rank 0 prints one warning naming the fix. With an explicit
+`RAYON_NUM_THREADS` larger than the mask it only warns. A single-rank run is
+not resized.
+
+`[memory] budget_gb` and `FERRIC_MEM_BUDGET_GB` are per rank. Without either,
+the budget auto-detected from available RAM is divided among the ranks on the
+node, and the `memory budget:` line says so.
+
+### Output and exit status
+
+- Only rank 0 prints to stdout and writes the JSON run log, MD trajectories
+  and `[scf] save_reference` files. The other ranks compute the same result
+  and stay quiet on stdout.
+- Every rank's stderr is shown, each line prefixed `[rank N] `. The
+  `FERRIC_TIMING=1` tables come from rank 0 only.
+- `FERRIC_MPI_ALL_RANKS=1` lets every rank print its stdout and timing
+  tables, prefixed by rank, for debugging. Files are still written by rank 0
+  alone.
+- A completed run exits 0. An error, or a panic that ends a rank's run,
+  aborts the whole job (`MPI_Abort`) with a non-zero status (101 for a
+  panic), so a rank that fails while the others wait in a collective cannot
+  hang the job. A panic that ferric catches and recovers from does not.
+
+The `ferric` command installed by the `ferric-mpi` wheel follows the same
+rules, with one difference: its rayon pool starts when the Python module is
+imported, before ferric knows the rank count, so it is not divided among the
+ranks. Set `RAYON_NUM_THREADS` yourself, for example
+`mpirun -np 2 --bind-to none -x RAYON_NUM_THREADS=3 -x OPENBLAS_NUM_THREADS=1 ferric input.toml`.
 
 ### The CLI is the MPI entry point; the Python API is not
 

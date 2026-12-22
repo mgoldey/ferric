@@ -171,6 +171,7 @@ pub fn hirshfeld_volume_grid_config() -> ferric_dft::grid::AtomicGridConfig {
         // it most (the far tail, which `r³` weights up).
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     }
 }
 
@@ -666,14 +667,12 @@ pub fn hirshfeld_volume_gradient(
     let shells =
         collect_shells(mol, obs_bs).map_err(|e| FerricError::General(format!("{LABEL}: {e}")))?;
     let mut ao_atom: Vec<usize> = Vec::new();
-    for (a, atom) in mol.atoms.iter().enumerate() {
-        let atom_shells = obs_bs
-            .for_element(atom.z)
-            .ok_or_else(|| FerricError::General(format!("{LABEL}: no basis for Z={}", atom.z)))?;
-        for sh in atom_shells {
-            let n = ferric_core::basis::num_functions(sh.l, sh.pure);
-            ao_atom.extend(std::iter::repeat_n(a, n));
-        }
+    for (a, sh) in obs_bs
+        .shells_on(mol)
+        .map_err(|e| FerricError::General(format!("{LABEL}: {e}")))?
+    {
+        let n = ferric_core::basis::num_functions(sh.l, sh.pure);
+        ao_atom.extend(std::iter::repeat_n(a, n));
     }
     let nbf = ao_atom.len();
     if density.nrows() != nbf || density.ncols() != nbf {

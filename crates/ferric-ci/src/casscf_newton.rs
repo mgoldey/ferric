@@ -64,7 +64,6 @@
 use crate::casscf::{CasScfConfig, CasScfPoint, CasScfProblem};
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
-use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ndarray::{s, Array1, Array2, ArrayView2};
 use ndarray_linalg::{Eigh, UPLO};
 
@@ -411,7 +410,8 @@ fn active_blocks(
 /// `Cᵀ (J − ½K)[dD^c] C_occ` (`nmo x n_occ`) and `Cᵀ (J − ½K)[dD^a] C_c`
 /// (`nmo x n_c`) as `L vec(Y)` (module documentation): one GEMM of `L` with
 /// the two columns `vec(Y^c)`, `vec(Y^a)`, at the serial-section BLAS
-/// thread count.
+/// thread count when OpenBLAS would thread it
+/// ([`crate::granularity::raise_blas`]).
 pub(crate) fn occupied_response(
     l: &Array2<f64>,
     xm: &Array2<f64>,
@@ -431,7 +431,7 @@ pub(crate) fn occupied_response(
             y[(r * nocc + nc + t, 1)] = ya[(r, t)];
         }
     }
-    let ly = with_blas_threads(opt_in_blas_threads(), || l.dot(&y));
+    let ly = crate::granularity::raise_blas(l.nrows(), 2, l.ncols(), || l.dot(&y));
     let shape = |col: usize| {
         ly.column(col)
             .to_owned()

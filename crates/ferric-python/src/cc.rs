@@ -1,7 +1,10 @@
 //! Coupled-cluster bindings: moved verbatim from `lib.rs`.
 
 use super::*;
-use crate::reference_file::{solve_reference, with_read_route, DriverError, ReferenceFile};
+use crate::frozen_core::FrozenCoreArg;
+use crate::reference_file::{
+    solve_reference, solve_rhf_reference, with_read_route, DriverError, ReferenceFile,
+};
 
 // ── CC (stub) ──
 
@@ -29,6 +32,12 @@ pub(crate) struct PyCcResult {
     /// reference.
     #[pyo3(get)]
     pub(crate) spin_components: Option<std::collections::HashMap<String, f64>>,
+    /// What an FNO truncation did (`fno_threshold=` / `fno_retained=`):
+    /// `nv_full`, `nv_kept`, `retained_fraction`, `e_mp2_full`, `e_mp2_kept`,
+    /// `delta_mp2` and `max_dropped_occupation`. `correlation_energy` already
+    /// includes `delta_mp2`. `None` without a truncation.
+    #[pyo3(get)]
+    pub(crate) fno: Option<std::collections::HashMap<String, f64>>,
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
 }
 
@@ -40,6 +49,14 @@ enum CcLevel {
 }
 
 impl CcLevel {
+    /// The Python entry point (`who` of its refusals).
+    fn who(self) -> &'static str {
+        match self {
+            CcLevel::Ccsd => "run_ccsd",
+            CcLevel::CcsdT => "run_ccsd_t",
+        }
+    }
+
     /// The certificate's method kind.
     fn kind(self) -> &'static str {
         match self {
@@ -56,7 +73,7 @@ fn run_u_ccsd_inner(
     mol: Molecule,
     basis: &ferric_core::basis::BasisSet,
     aux: &ferric_core::basis::BasisSet,
-    (scf_config, k_builder): (&RhfConfig, Option<&str>),
+    (scf_config, k_builder, scf_df_guess): (&RhfConfig, Option<&str>, Option<bool>),
     cfg: &CcConfig,
     level: CcLevel,
     reference_file: Option<&ReferenceFile>,
@@ -65,9 +82,8 @@ fn run_u_ccsd_inner(
     let dfbs = sys.prepare_aux(aux)?;
     let scf_config = &with_k_builder(scf_config, k_builder)?;
     let mol = sys.mol();
-    let (uhf, read_from) = solve_reference(reference_file, &sys, scf_config, || {
-        sys.solve_uhf(scf_config)?.into_converged()
-    })?;
+    let df_guess = crate::scf::reference_plan(level.who(), scf_df_guess, scf_config, mol)?;
+    let (uhf, read_from) = solve_reference(reference_file, &sys, scf_config, &df_guess)?;
     let cc = ferric_cc::u_ccsd::u_ccsd_on(&dfbs, &uhf, cfg)?;
     let mut comps = std::collections::HashMap::from([
         ("e_aa".to_string(), cc.e_aa),
@@ -97,6 +113,7 @@ fn run_u_ccsd_inner(
         ladder_block: None,
         reference: "uhf".into(),
         spin_components: Some(comps),
+        fno: None,
         certificate_data: ferric_cc::certificate::u_cc_certificate(
             level.kind(),
             &reference,
@@ -167,30 +184,41 @@ impl PyCcResult {
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, scf_ri_k_local=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_ccd(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     auxbasis: &PyBasisSet,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
     memory_budget_gb: Option<f64>,
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyCcResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let rhf_config = rhf_config_conv(
         k_builder,
         budget_bytes_from_gb(memory_budget_gb),
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
+    let df_guess = crate::scf::reference_plan("run_ccd", scf_df_guess, &rhf_config, sys.mol())?;
     let rhf = sys
-        .solve_rhf(&rhf_config)
+        .solve_rhf_reference(&rhf_config, &df_guess)
         .and_then(ScfResult::into_converged)
         .map_err(make_err)?;
     let mol = sys.mol();
@@ -214,6 +242,7 @@ pub(crate) fn run_ccd(
         ladder_block: None,
         reference: "rhf".into(),
         spin_components: None,
+        fno: None,
         certificate_data,
     })
 }
@@ -245,6 +274,32 @@ struct CcsdArgs<'a> {
     ladder: &'a str,
     conv: ScfConv,
     reference_file: Option<ReferenceFile>,
+    relativistic: Option<&'a str>,
+    scf_df_guess: Option<bool>,
+    fno: Option<ferric_cc::fno::FnoCriterion>,
+}
+
+/// The FNO criterion of `fno_threshold=` / `fno_retained=`: at most one, and
+/// each in its range (a ValueError otherwise, before any SCF runs).
+fn fno_criterion(
+    threshold: Option<f64>,
+    retained: Option<f64>,
+) -> PyResult<Option<ferric_cc::fno::FnoCriterion>> {
+    use ferric_cc::fno::FnoCriterion;
+    match (threshold, retained) {
+        (Some(_), Some(_)) => Err(crate::errors::input_err(
+            "fno_threshold and fno_retained are exclusive",
+        )),
+        (Some(t), None) if !(t.is_finite() && t >= 0.0) => Err(crate::errors::input_err(format!(
+            "fno_threshold must be a finite number >= 0, got {t}"
+        ))),
+        (None, Some(f)) if !(f.is_finite() && f > 0.0 && f <= 1.0) => Err(
+            crate::errors::input_err(format!("fno_retained must be in (0, 1], got {f}")),
+        ),
+        (Some(t), None) => Ok(Some(FnoCriterion::Occupation(t))),
+        (None, Some(f)) => Ok(Some(FnoCriterion::Retained(f))),
+        (None, None) => Ok(None),
+    }
 }
 
 /// `run_ccsd` / `run_ccsd_t`: UCCSD(/T) for an open-shell molecule, else the
@@ -255,11 +310,20 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
     let eaux = a.auxbasis.inner.clone();
     let cfg = cc_config(a.frozen_core, a.memory_budget_gb, a.ladder)?;
     refuse_open_shell_ladder(&raw_mol, a.ladder)?;
+    if a.fno.is_some() && raw_mol.multiplicity > 1 {
+        return Err(crate::errors::input_err(
+            "fno_threshold / fno_retained apply to closed-shell CCSD and CCSD(T) only; an \
+             open-shell molecule runs spin-blocked UCCSD",
+        ));
+    }
+    let fno_criterion = a.fno;
     // `k_builder` is parsed in the closures, after the system and fitting
     // basis are prepared: where the SCF refused an unknown spelling.
-    let rhf_config = rhf_config_conv(None, budget_bytes_from_gb(a.memory_budget_gb), a.conv)?;
+    let mut rhf_config = rhf_config_conv(None, budget_bytes_from_gb(a.memory_budget_gb), a.conv)?;
+    rhf_config.relativistic = crate::scf::parse_relativistic(a.relativistic)?;
     let k_builder = a.k_builder;
     let reference_file = a.reference_file.as_ref();
+    let scf_df_guess = a.scf_df_guess;
     if raw_mol.multiplicity > 1 {
         return py
             .allow_threads(|| {
@@ -267,7 +331,7 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
                     raw_mol,
                     &ebasis,
                     &eaux,
-                    (&rhf_config, k_builder),
+                    (&rhf_config, k_builder, scf_df_guess),
                     &cfg,
                     level,
                     reference_file,
@@ -293,32 +357,45 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
     // 1.82 GB -> 0.48 GB; (T) 1.87 -> 0.14 s. The two (T) implementations
     // agree to 1.9e-16 when fed identical amplitudes, and to 7.8e-10..6.9e-7
     // against PySCF's `ccsd_t()` — inside the ~5e-6 Ha RI floor.
-    let (r, t_correction, certificate_data) = py
+    let (r, t_correction, certificate_data, fno) = py
         .allow_threads(|| -> Result<_, DriverError> {
             let sys = PreparedSystem::new(raw_mol, &ebasis)?;
             let aux = sys.prepare_aux(&eaux)?;
             let rhf_config = with_k_builder(&rhf_config, k_builder)?;
-            let (rhf, read_from) = solve_reference(reference_file, &sys, &rhf_config, || {
-                sys.solve_rhf(&rhf_config)?.into_converged()
-            })?;
+            let df_guess =
+                crate::scf::reference_plan(level.who(), scf_df_guess, &rhf_config, sys.mol())?;
+            let (rhf, read_from) = solve_reference(reference_file, &sys, &rhf_config, &df_guess)?;
             let mol = sys.mol();
-            let r = ccsd_closed_shell_on(&aux, &rhf, &cfg)?;
+            let fno = fno_criterion
+                .map(|criterion| {
+                    ferric_cc::fno::fno_reference(
+                        &aux,
+                        &rhf,
+                        &cfg,
+                        &ferric_cc::fno::FnoConfig { criterion },
+                    )
+                })
+                .transpose()?;
+            let cc_ref = fno.as_ref().map_or(&rhf, |f| &f.reference);
+            let r = ccsd_closed_shell_on(&aux, cc_ref, &cfg)?;
             let e_t = match level {
                 CcLevel::Ccsd => None,
-                CcLevel::CcsdT => Some(ccsd_t_closed_shell_on(&aux, &rhf, &r, &cfg)?),
+                CcLevel::CcsdT => Some(ccsd_t_closed_shell_on(&aux, cc_ref, &r, &cfg)?),
             };
             let reference = with_read_route(
                 reference_certificate(mol, &rhf, &rhf_config, &ebasis),
                 read_from,
             );
-            let certificate = ferric_cc::certificate::cc_certificate(
+            let certificate = ferric_cc::certificate::cc_certificate_fno(
                 level.kind(),
                 &reference,
                 &eaux.name,
                 &cfg,
                 &r,
+                fno.as_ref(),
             );
             let certificate_data = match level {
+                CcLevel::Ccsd if fno.is_some() => certificate,
                 CcLevel::Ccsd => ferric_mp2::certificate::with_anchor_envelope(
                     certificate,
                     "CCSD",
@@ -329,17 +406,33 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
                 // `run_ccsd_t` has never carried the anchor envelope.
                 CcLevel::CcsdT => certificate,
             };
-            Ok((r, e_t, certificate_data))
+            Ok((r, e_t, certificate_data, fno))
         })
         .map_err(PyErr::from)?;
     let (ladder_route, ladder_block) = py_ladder_route(&r);
+    let delta_mp2 = fno.as_ref().map_or(0.0, |f| f.delta_mp2);
+    let fno_info = fno.as_ref().map(|f| {
+        std::collections::HashMap::from([
+            ("nv_full".to_string(), f.nv_full as f64),
+            ("nv_kept".to_string(), f.nv_kept as f64),
+            ("retained_fraction".to_string(), f.retained_fraction),
+            ("e_mp2_full".to_string(), f.e_mp2_full),
+            ("e_mp2_kept".to_string(), f.e_mp2_kept),
+            ("delta_mp2".to_string(), f.delta_mp2),
+            (
+                "max_dropped_occupation".to_string(),
+                f.max_dropped_occupation,
+            ),
+        ])
+    });
     Ok(PyCcResult {
-        correlation_energy: r.correlation_energy,
+        correlation_energy: r.correlation_energy + delta_mp2,
         t_correction,
         ladder_route,
         ladder_block,
         reference: "rhf".into(),
         spin_components: None,
+        fno: fno_info,
         certificate_data,
     })
 }
@@ -350,19 +443,31 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 ///
 /// `save_reference` / `read_reference` / `read_reference_other_build`: write the
 /// converged reference SCF to a file, or read one in place of the solve
 /// (`crate::reference_file`; the files `run_rimp2` writes and reads too).
+///
+/// `fno_threshold` / `fno_retained` (closed shell only, at most one): truncate the virtual
+/// space to frozen natural orbitals of the MP2 density and add back the ΔMP2 correction
+/// (`ferric_cc::fno`); `correlation_energy` includes it, `CcResult.fno` reports it.
+///
+/// `relativistic="x2c1e"` (default None, nonrelativistic): the reference SCF
+/// uses the spin-free X2C-1e core Hamiltonian, as in `run_rhf`, and the
+/// correlation energy is evaluated on its orbitals (the CLI's
+/// `[scf] relativistic` for this kind). Energies only; an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, save_reference=None, read_reference=None, read_reference_other_build=false))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, save_reference=None, read_reference=None, read_reference_other_build=false, relativistic=None, scf_df_guess=None, fno_threshold=None, fno_retained=None, reference_file=None, scf_ri_k_local=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_ccsd(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     auxbasis: &PyBasisSet,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
     memory_budget_gb: Option<f64>,
     ladder: &str,
@@ -372,12 +477,25 @@ pub(crate) fn run_ccsd(
     save_reference: Option<String>,
     read_reference: Option<String>,
     read_reference_other_build: bool,
+    relativistic: Option<&str>,
+    scf_df_guess: Option<bool>,
+    fno_threshold: Option<f64>,
+    fno_retained: Option<f64>,
+    reference_file: Option<String>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyCcResult> {
-    let conv = ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv);
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
+    let conv =
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local);
     let reference_file = ReferenceFile::new(
         "run_ccsd",
         save_reference,
         read_reference,
+        reference_file,
         read_reference_other_build,
     )?;
     let args = CcsdArgs {
@@ -390,6 +508,9 @@ pub(crate) fn run_ccsd(
         ladder,
         conv,
         reference_file,
+        relativistic,
+        scf_df_guess,
+        fno: fno_criterion(fno_threshold, fno_retained)?,
     };
     run_ccsd_level(py, args, CcLevel::Ccsd)
 }
@@ -400,19 +521,31 @@ pub(crate) fn run_ccsd(
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 ///
 /// `save_reference` / `read_reference` / `read_reference_other_build`: write the
 /// converged reference SCF to a file, or read one in place of the solve
 /// (`crate::reference_file`; the files `run_rimp2` writes and reads too).
+///
+/// `fno_threshold` / `fno_retained` (closed shell only, at most one): truncate the virtual
+/// space to frozen natural orbitals of the MP2 density and add back the ΔMP2 correction
+/// (`ferric_cc::fno`); `correlation_energy` includes it, `CcResult.fno` reports it.
+///
+/// `relativistic="x2c1e"` (default None, nonrelativistic): the reference SCF
+/// uses the spin-free X2C-1e core Hamiltonian, as in `run_rhf`, and the
+/// correlation energy is evaluated on its orbitals (the CLI's
+/// `[scf] relativistic` for this kind). Energies only; an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, save_reference=None, read_reference=None, read_reference_other_build=false))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, save_reference=None, read_reference=None, read_reference_other_build=false, relativistic=None, scf_df_guess=None, fno_threshold=None, fno_retained=None, reference_file=None, scf_ri_k_local=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_ccsd_t(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     auxbasis: &PyBasisSet,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
     memory_budget_gb: Option<f64>,
     ladder: &str,
@@ -422,12 +555,25 @@ pub(crate) fn run_ccsd_t(
     save_reference: Option<String>,
     read_reference: Option<String>,
     read_reference_other_build: bool,
+    relativistic: Option<&str>,
+    scf_df_guess: Option<bool>,
+    fno_threshold: Option<f64>,
+    fno_retained: Option<f64>,
+    reference_file: Option<String>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyCcResult> {
-    let conv = ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv);
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
+    let conv =
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local);
     let reference_file = ReferenceFile::new(
         "run_ccsd_t",
         save_reference,
         read_reference,
+        reference_file,
         read_reference_other_build,
     )?;
     let args = CcsdArgs {
@@ -440,6 +586,9 @@ pub(crate) fn run_ccsd_t(
         ladder,
         conv,
         reference_file,
+        relativistic,
+        scf_df_guess,
+        fno: fno_criterion(fno_threshold, fno_retained)?,
     };
     run_ccsd_level(py, args, CcLevel::CcsdT)
 }
@@ -511,16 +660,26 @@ impl PyEomCcsdResult {
     }
 }
 
-/// EE-EOM-CCSD singlet excitation energies on an RHF reference: SCF, then
-/// spin-adapted CCSD (amplitudes converged to |dE| < 1e-10), then the
-/// non-symmetric Davidson. `scf_*` control the reference SCF as in
-/// `run_rhf`; `n_roots`, `conv_tol`, `max_iter`, `max_space` the Davidson.
+/// EE-EOM-CCSD singlet excitation energies on an RHF reference.
 ///
-/// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
-/// `run_rhf` solves.
-/// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+///     Spin-adapted CCSD (amplitudes converged to |dE| < 1e-10), then the lowest
+///     ``n_roots`` right eigenpairs of the similarity-transformed Hamiltonian on
+///     the singlet singles+doubles space by a non-symmetric Davidson stopping at
+///     residual ``conv_tol`` (the energy error is first order in it). An
+///     unconverged root raises. ``ladder`` is the CCSD ladder route as in
+///     ``run_ccsd``; the EOM products take the dense nv^4 ladder when its memory
+///     plan fits and an RI-panel one otherwise. No left vectors, so no
+///     oscillator strengths.
+///
+///     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
+///     the one `run_rhf` solves.
+///     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
+///     removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, n_roots=5, conv_tol=1e-6, max_iter=100, max_space=None, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, n_roots=5, conv_tol=1e-6, max_iter=100, max_space=None, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_eom_ccsd(
     py: Python<'_>,
@@ -531,14 +690,32 @@ pub(crate) fn run_eom_ccsd(
     conv_tol: f64,
     max_iter: usize,
     max_space: Option<usize>,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
     memory_budget_gb: Option<f64>,
     ladder: &str,
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyEomCcsdResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    let reference_file = ReferenceFile::new(
+        "run_eom_ccsd",
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     if n_roots == 0 || max_iter == 0 || !(conv_tol.is_finite() && conv_tol > 0.0) {
         return Err(crate::errors::input_err(
             "run_eom_ccsd: n_roots and max_iter must be at least 1 and conv_tol positive",
@@ -553,7 +730,7 @@ pub(crate) fn run_eom_ccsd(
     let rhf_config = rhf_config_conv(
         None,
         budget,
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
     let cfg = CcConfig {
         energy_conv: ferric_cc::eom_ccsd::EOM_CCSD_ENERGY_CONV,
@@ -567,11 +744,19 @@ pub(crate) fn run_eom_ccsd(
         memory_budget_bytes: budget,
     };
     let (rhf_energy, cc, eom, reference) = py
-        .allow_threads(|| -> Result<_, ferric_core::FerricError> {
+        .allow_threads(|| -> Result<_, DriverError> {
             let sys = PreparedSystem::new(raw_mol, &ebasis)?;
             let dfbs = sys.prepare_aux(&eaux)?;
             let rhf_config = with_k_builder(&rhf_config, k_builder)?;
-            let rhf = sys.solve_rhf(&rhf_config)?.into_converged()?;
+            let df_guess =
+                crate::scf::reference_plan("run_eom_ccsd", scf_df_guess, &rhf_config, sys.mol())?;
+            let (rhf, read_from) = solve_rhf_reference(
+                reference_file.as_ref(),
+                "run_eom_ccsd",
+                &sys,
+                &rhf_config,
+                &df_guess,
+            )?;
             let mol = sys.mol();
             let cc = ccsd_closed_shell_on(&dfbs, &rhf, &cfg)?;
             let eom = ferric_cc::eom_ccsd::eom_ccsd_singlets_on(
@@ -581,10 +766,13 @@ pub(crate) fn run_eom_ccsd(
                 cfg.frozen_core,
                 &eom_cfg,
             )?;
-            let reference = reference_certificate(mol, &rhf, &rhf_config, &ebasis);
+            let reference = with_read_route(
+                reference_certificate(mol, &rhf, &rhf_config, &ebasis),
+                read_from,
+            );
             Ok((rhf.energy, cc, eom, reference))
         })
-        .map_err(make_err)?;
+        .map_err(PyErr::from)?;
     let ladder_route = match eom.ladder_route {
         ferric_cc::ccsd_closed_shell::LadderRoute::Dense => "dense".to_string(),
         ferric_cc::ccsd_closed_shell::LadderRoute::Ri { .. } => "ri".to_string(),
@@ -602,13 +790,333 @@ pub(crate) fn run_eom_ccsd(
     })
 }
 
+#[pyclass(frozen)]
+#[pyo3(name = "Adc2Result")]
+pub(crate) struct PyAdc2Result {
+    #[pyo3(get)]
+    pub(crate) rhf_energy: f64,
+    #[pyo3(get)]
+    pub(crate) mp2_correlation_energy: f64,
+    #[pyo3(get)]
+    pub(crate) products: usize,
+    pub(crate) inner: ferric_cc::adc2::Adc2Result,
+    pub(crate) certificate_data: ferric_core::certificate::Certificate,
+}
+
+#[pymethods]
+impl PyAdc2Result {
+    /// Validation certificate (see `RhfResult.certificate`), capability
+    /// `"adc2"`.
+    #[getter]
+    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+        crate::certificate_dict(py, &self.certificate_data)
+    }
+    /// Singlet excitation energies ω (Hartree), ascending.
+    #[getter]
+    fn excitation_energies<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.inner.excitation_energies)
+    }
+    /// Davidson residual norm of each root at its converged ω.
+    #[getter]
+    fn residuals<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.inner.residuals)
+    }
+    /// Singles weight of each root (spin-orbital norm), `1/(1 − θ')`.
+    #[getter]
+    fn singles_weight<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.inner.singles_weight)
+    }
+    /// Newton iterations each root took.
+    #[getter]
+    fn newton_iterations(&self) -> Vec<usize> {
+        self.inner.newton_iterations.clone()
+    }
+    /// Singles part `x[i, a]` of root `k`'s eigenvector
+    /// (`2|x|^2` = the root's singles weight).
+    fn x1<'py>(&self, py: Python<'py>, k: usize) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let r = self.inner.singles.get(k).ok_or_else(|| {
+            pyo3::exceptions::PyIndexError::new_err(format!("root {k} out of range"))
+        })?;
+        Ok(PyArray2::from_array(py, r))
+    }
+    fn __repr__(&self) -> String {
+        let lowest = self
+            .inner
+            .excitation_energies
+            .first()
+            .map_or(0.0, |w| w * 27.211_386_245_988);
+        format!(
+            "Adc2Result(n_roots={}, lowest={lowest:.4} eV)",
+            self.inner.excitation_energies.len()
+        )
+    }
+}
+
+/// Strict ADC(2) singlet excitation energies on an RHF reference.
+///
+///     Second-order algebraic diagrammatic construction of the polarization
+///     propagator, spin-adapted, with RI integrals from ``auxbasis``. The
+///     doubles block is diagonal, so the doubles are folded into a
+///     frequency-dependent singles matrix and each root is found by Newton
+///     iteration on its eigenvalue (symmetric Davidson inside, stopping at
+///     residual ``conv_tol``; Newton stops at ``|θ − ω| < omega_tol``). Cost
+///     per product is ``O(no^2 nv^2 naux)``, the RI-CC2 scaling; no doubles
+///     vector is stored between products. No oscillator strengths, no
+///     triplets, no ADC(2)-x or ADC(3). An unconverged root raises.
+///
+///     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
+///     the one `run_rhf` solves.
+///     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
+///     removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
+#[pyfunction]
+#[pyo3(signature = (mol, basis_set, auxbasis, n_roots=5, conv_tol=1e-6, omega_tol=1e-8, max_iter=100, max_newton=30, max_space=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, scf_ri_k_local=None))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_adc2(
+    py: Python<'_>,
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    auxbasis: &PyBasisSet,
+    n_roots: usize,
+    conv_tol: f64,
+    omega_tol: f64,
+    max_iter: usize,
+    max_newton: usize,
+    max_space: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
+    k_builder: Option<&str>,
+    memory_budget_gb: Option<f64>,
+    scf_max_iter: Option<usize>,
+    scf_energy_conv: Option<f64>,
+    scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
+    scf_ri_k_local: Option<f64>,
+) -> PyResult<PyAdc2Result> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
+    if n_roots == 0
+        || max_iter == 0
+        || max_newton == 0
+        || !(conv_tol.is_finite() && conv_tol > 0.0)
+        || !(omega_tol.is_finite() && omega_tol > 0.0)
+    {
+        return Err(crate::errors::input_err(
+            "run_adc2: n_roots, max_iter and max_newton must be at least 1 and conv_tol, omega_tol positive",
+        ));
+    }
+    let raw_mol = mol.inner.clone();
+    let ebasis = basis_set.inner.clone();
+    let eaux = auxbasis.inner.clone();
+    let budget = budget_bytes_from_gb(memory_budget_gb);
+    let rhf_config = rhf_config_conv(
+        None,
+        budget,
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
+    )?;
+    let frozen = frozen_core.unwrap_or(0);
+    let adc_cfg = ferric_cc::adc2::Adc2Config {
+        n_roots,
+        conv_tol,
+        omega_tol,
+        max_iter,
+        max_newton,
+        max_space,
+        memory_budget_bytes: budget,
+    };
+    let (rhf_energy, adc, reference) = py
+        .allow_threads(|| -> Result<_, DriverError> {
+            let sys = PreparedSystem::new(raw_mol, &ebasis)?;
+            let dfbs = sys.prepare_aux(&eaux)?;
+            let rhf_config = with_k_builder(&rhf_config, k_builder)?;
+            let df_guess =
+                crate::scf::reference_plan("run_adc2", scf_df_guess, &rhf_config, sys.mol())?;
+            let rhf = sys
+                .solve_rhf_reference(&rhf_config, &df_guess)?
+                .into_converged()?;
+            let mol = sys.mol();
+            let adc = ferric_cc::adc2::adc2_singlets_on(&dfbs, &rhf, frozen, &adc_cfg)?;
+            let reference = reference_certificate(mol, &rhf, &rhf_config, &ebasis);
+            Ok((rhf.energy, adc, reference))
+        })
+        .map_err(PyErr::from)?;
+    let certificate_data = ferric_cc::adc2::adc2_certificate(&reference, &eaux.name, frozen);
+    Ok(PyAdc2Result {
+        rhf_energy,
+        mp2_correlation_energy: adc.mp2_correlation_energy,
+        products: adc.products,
+        inner: adc,
+        certificate_data,
+    })
+}
+
+#[pyclass(frozen)]
+#[pyo3(name = "Adc3Result")]
+pub(crate) struct PyAdc3Result {
+    #[pyo3(get)]
+    pub(crate) rhf_energy: f64,
+    #[pyo3(get)]
+    pub(crate) mp2_correlation_energy: f64,
+    #[pyo3(get)]
+    pub(crate) products: usize,
+    #[pyo3(get)]
+    pub(crate) iterations: usize,
+    pub(crate) inner: ferric_cc::adc3::Adc3Result,
+    pub(crate) certificate_data: ferric_core::certificate::Certificate,
+}
+
+#[pymethods]
+impl PyAdc3Result {
+    /// Validation certificate (see `RhfResult.certificate`), capability
+    /// `"adc3"`.
+    #[getter]
+    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+        crate::certificate_dict(py, &self.certificate_data)
+    }
+    /// Singlet excitation energies ω (Hartree), ascending.
+    #[getter]
+    fn excitation_energies<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.inner.excitation_energies)
+    }
+    /// Final Davidson residual norm of each root.
+    #[getter]
+    fn residuals<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.inner.residuals)
+    }
+    /// Singles weight of each root, `|x|^2` of the eigenvector normalized
+    /// to `|x|^2 + <y, (1 - P_ab / 2) y> = 1` (PySCF's convention).
+    #[getter]
+    fn singles_weight<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.inner.singles_weight)
+    }
+    /// Singles part `x[i, a]` of root `k`'s eigenvector (`|x|^2` = the
+    /// root's singles weight).
+    fn x1<'py>(&self, py: Python<'py>, k: usize) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let r = self.inner.singles.get(k).ok_or_else(|| {
+            pyo3::exceptions::PyIndexError::new_err(format!("root {k} out of range"))
+        })?;
+        Ok(PyArray2::from_array(py, r))
+    }
+    fn __repr__(&self) -> String {
+        let lowest = self
+            .inner
+            .excitation_energies
+            .first()
+            .map_or(0.0, |w| w * 27.211_386_245_988);
+        format!(
+            "Adc3Result(n_roots={}, lowest={lowest:.4} eV)",
+            self.inner.excitation_energies.len()
+        )
+    }
+}
+
+/// Strict ADC(3) singlet excitation energies on an RHF reference.
+///
+///     Third-order algebraic diagrammatic construction of the polarization
+///     propagator, spin-adapted closed-shell form (PySCF ``radc_ee``), with
+///     every integral from one RI factorization over ``auxbasis``, held
+///     densely (``vvvv`` included). The singles block is third order and
+///     built once; the singles-doubles coupling (second order) and the
+///     doubles block (first order, with the ``vvvv`` ladder) are applied to
+///     each trial vector, and the non-symmetric Davidson of EOM-CCSD finds
+///     the roots (stopping at residual ``conv_tol``; the eigenvalue error is
+///     first order in it). Cost and memory are EOM-CCSD's: ``O(no^2 nv^4)``
+///     per product and ``nv^4`` for ``vvvv``. No oscillator strengths, no
+///     triplets. An unconverged root raises.
+///
+///     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
+///     the one `run_rhf` solves.
+///     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
+///     removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
+#[pyfunction]
+#[pyo3(signature = (mol, basis_set, auxbasis, n_roots=5, conv_tol=1e-6, max_iter=100, max_space=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_adc3(
+    py: Python<'_>,
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    auxbasis: &PyBasisSet,
+    n_roots: usize,
+    conv_tol: f64,
+    max_iter: usize,
+    max_space: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
+    k_builder: Option<&str>,
+    memory_budget_gb: Option<f64>,
+    scf_max_iter: Option<usize>,
+    scf_energy_conv: Option<f64>,
+    scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
+) -> PyResult<PyAdc3Result> {
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
+    if n_roots == 0 || max_iter == 0 || !(conv_tol.is_finite() && conv_tol > 0.0) {
+        return Err(crate::errors::input_err(
+            "run_adc3: n_roots and max_iter must be at least 1 and conv_tol positive",
+        ));
+    }
+    let raw_mol = mol.inner.clone();
+    let ebasis = basis_set.inner.clone();
+    let eaux = auxbasis.inner.clone();
+    let budget = budget_bytes_from_gb(memory_budget_gb);
+    let rhf_config = rhf_config_conv(
+        None,
+        budget,
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+    )?;
+    let frozen = frozen_core.unwrap_or(0);
+    let adc_cfg = ferric_cc::adc3::Adc3Config {
+        n_roots,
+        conv_tol,
+        max_iter,
+        max_space,
+        memory_budget_bytes: budget,
+    };
+    let (rhf_energy, adc, reference) = py
+        .allow_threads(|| -> Result<_, DriverError> {
+            let sys = PreparedSystem::new(raw_mol, &ebasis)?;
+            let dfbs = sys.prepare_aux(&eaux)?;
+            let rhf_config = with_k_builder(&rhf_config, k_builder)?;
+            let df_guess =
+                crate::scf::reference_plan("run_adc3", scf_df_guess, &rhf_config, sys.mol())?;
+            let rhf = sys
+                .solve_rhf_reference(&rhf_config, &df_guess)?
+                .into_converged()?;
+            let mol = sys.mol();
+            let adc = ferric_cc::adc3::adc3_singlets_on(&dfbs, &rhf, frozen, &adc_cfg)?;
+            let reference = reference_certificate(mol, &rhf, &rhf_config, &ebasis);
+            Ok((rhf.energy, adc, reference))
+        })
+        .map_err(PyErr::from)?;
+    let certificate_data = ferric_cc::adc3::adc3_certificate(&reference, &eaux.name, frozen);
+    Ok(PyAdc3Result {
+        rhf_energy,
+        mp2_correlation_energy: adc.mp2_correlation_energy,
+        products: adc.products,
+        iterations: adc.iterations,
+        inner: adc,
+        certificate_data,
+    })
+}
+
 /// Register the closed-shell CC entry points (`run_ccd`, `run_ccsd`,
-/// `run_ccsd_t`, `run_eom_ccsd`) and their result classes.
+/// `run_ccsd_t`, `run_eom_ccsd`, `run_adc2`, `run_adc3`) and their result classes.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCcResult>()?;
     m.add_class::<PyEomCcsdResult>()?;
+    m.add_class::<PyAdc2Result>()?;
+    m.add_class::<PyAdc3Result>()?;
     m.add_function(wrap_pyfunction!(run_ccd, m)?)?;
     m.add_function(wrap_pyfunction!(run_ccsd, m)?)?;
     m.add_function(wrap_pyfunction!(run_ccsd_t, m)?)?;
-    m.add_function(wrap_pyfunction!(run_eom_ccsd, m)?)
+    m.add_function(wrap_pyfunction!(run_eom_ccsd, m)?)?;
+    m.add_function(wrap_pyfunction!(run_adc2, m)?)?;
+    m.add_function(wrap_pyfunction!(run_adc3, m)?)
 }

@@ -153,6 +153,88 @@ impl ConfigVar<bool> {
     }
 }
 
+/// A per-thread override of a setting, for test hooks and scoped internal
+/// re-routing: while a [`ThreadOverrideGuard`] from [`ThreadOverride::set`]
+/// lives, [`ThreadOverride::get`] on THAT thread returns the override; other
+/// threads (rayon workers, sibling tests) never see it. Dropping the guard
+/// restores whatever was in force before, so overrides nest.
+///
+/// The storage is a caller-declared `thread_local!` (a `static` cannot hold
+/// a thread-local itself), wrapped once:
+///
+/// ```
+/// use ferric_core::config::ThreadOverride;
+/// use std::cell::Cell;
+///
+/// thread_local! {
+///     static LAYOUT_CELL: Cell<Option<bool>> = const { Cell::new(None) };
+/// }
+/// static LAYOUT_OVERRIDE: ThreadOverride<bool> = ThreadOverride::new(&LAYOUT_CELL);
+///
+/// fn layout_requested() -> bool {
+///     // The override first, else the env/TOML `ConfigVar`.
+///     LAYOUT_OVERRIDE.get().unwrap_or(true)
+/// }
+///
+/// {
+///     let _guard = LAYOUT_OVERRIDE.set(false);
+///     assert!(!layout_requested());
+/// }
+/// assert!(layout_requested());
+/// ```
+///
+/// A public test hook then reduces to
+/// `pub fn override_x_for_test(v: T) -> ThreadOverrideGuard<T> { X_OVERRIDE.set(v) }`,
+/// and a "run `f` with the setting forced" helper to [`ThreadOverride::scoped`].
+pub struct ThreadOverride<T: Copy + 'static> {
+    cell: &'static std::thread::LocalKey<std::cell::Cell<Option<T>>>,
+}
+
+impl<T: Copy + 'static> ThreadOverride<T> {
+    /// Wrap the thread-local `cell` (initialised to `None`).
+    pub const fn new(cell: &'static std::thread::LocalKey<std::cell::Cell<Option<T>>>) -> Self {
+        Self { cell }
+    }
+
+    /// Use `value` on this thread until the returned guard drops.
+    pub fn set(&self, value: T) -> ThreadOverrideGuard<T> {
+        ThreadOverrideGuard {
+            cell: self.cell,
+            prev: self.cell.with(|c| c.replace(Some(value))),
+            not_send: std::marker::PhantomData,
+        }
+    }
+
+    /// The override in force on this thread, if any.
+    pub fn get(&self) -> Option<T> {
+        self.cell.with(std::cell::Cell::get)
+    }
+
+    /// Run `f` with `value` in force on this thread, restoring the previous
+    /// state afterwards (also on unwind).
+    pub fn scoped<R>(&self, value: T, f: impl FnOnce() -> R) -> R {
+        let _guard = self.set(value);
+        f()
+    }
+}
+
+/// Restores the previous [`ThreadOverride`] state of its thread on drop.
+#[must_use = "the override ends when the guard is dropped"]
+pub struct ThreadOverrideGuard<T: Copy + 'static> {
+    cell: &'static std::thread::LocalKey<std::cell::Cell<Option<T>>>,
+    prev: Option<T>,
+    /// Not `Send`: dropped on another thread it would restore that thread's
+    /// cell and leave the override in force on the one that set it.
+    not_send: std::marker::PhantomData<*mut ()>,
+}
+
+impl<T: Copy + 'static> Drop for ThreadOverrideGuard<T> {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        self.cell.with(|c| c.set(prev));
+    }
+}
+
 /// The production env lookup: `|k| std::env::var(k).ok()`. Pass to
 /// [`ConfigVar::resolve`] (or use [`ConfigVar::get`]). Kept as a named fn so call
 /// sites read consistently and tests can substitute a closure.
@@ -313,5 +395,42 @@ mod tests {
             r.audit_line(),
             "FERRIC_LINDEP_THRESH: 0.001  [source: explicit (config/TOML/kwarg)]"
         );
+    }
+
+    thread_local! {
+        static TEST_CELL: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    }
+    static TEST_OVERRIDE: ThreadOverride<u32> = ThreadOverride::new(&TEST_CELL);
+
+    #[test]
+    fn thread_override_sets_nests_and_restores() {
+        assert_eq!(TEST_OVERRIDE.get(), None);
+        {
+            let _outer = TEST_OVERRIDE.set(1);
+            assert_eq!(TEST_OVERRIDE.get(), Some(1));
+            {
+                let _inner = TEST_OVERRIDE.set(2);
+                assert_eq!(TEST_OVERRIDE.get(), Some(2));
+            }
+            assert_eq!(TEST_OVERRIDE.get(), Some(1), "inner drop restores outer");
+            assert_eq!(TEST_OVERRIDE.scoped(3, || TEST_OVERRIDE.get()), Some(3));
+            assert_eq!(TEST_OVERRIDE.get(), Some(1), "scoped restores");
+        }
+        assert_eq!(TEST_OVERRIDE.get(), None, "outer drop clears");
+    }
+
+    #[test]
+    fn thread_override_is_invisible_to_other_threads() {
+        let _guard = TEST_OVERRIDE.set(7);
+        let seen = std::thread::spawn(|| TEST_OVERRIDE.get()).join().unwrap();
+        assert_eq!(seen, None);
+        assert_eq!(TEST_OVERRIDE.get(), Some(7));
+    }
+
+    #[test]
+    fn thread_override_restores_on_unwind() {
+        let r = std::panic::catch_unwind(|| TEST_OVERRIDE.scoped(9, || -> u32 { panic!("boom") }));
+        assert!(r.is_err());
+        assert_eq!(TEST_OVERRIDE.get(), None);
     }
 }

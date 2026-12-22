@@ -87,7 +87,9 @@ fn a_ks_job_with_xc_uncharged_peaks_near_its_budget() {
 
     let p = tensor + l / 2;
     install_global(MemoryPool::with_capacity_bytes(p));
-    let mut c = RhfConfig::default().with_xc("PBE").with_df_j_aux(aux_name);
+    let mut c = RhfConfig::default()
+        .with_xc("PBE")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(aux_name).unwrap());
     c.three_index_budget_bytes = p;
     let base = LIVE.load(Relaxed);
     PEAK.store(base, Relaxed);

@@ -57,6 +57,9 @@ pub mod engine;
 pub mod engine_pool;
 /// Raw C-ABI bindings to the libint2 shim (`shim/shim.cc`).
 pub mod ffi;
+/// Shared-primitive Coulomb kernel for the `(ss|ss)` and `(ss|sp)` classes of
+/// generally contracted groups (the direct J/K builder's `[scf] gc_kernel`).
+pub mod gc_kernel;
 /// From-scratch McMurchie-Davidson 3-center-1-electron kernel producing the
 /// same `A^g` blocks as `cosx_a` for a BATCH of grid points, grid axis innermost.
 pub mod md3c1e;
@@ -64,15 +67,29 @@ pub mod md3c1e;
 pub mod oneelectron;
 /// Integral operator kinds: Coulomb, erf/erfc-attenuated, Yukawa, Slater geminal.
 pub mod operator;
+/// [`OrbitalSet`](orbital_set::OrbitalSet): orbital columns with their
+/// centroids and spreads, optionally sorted on the spatial curve.
+pub mod orbital_set;
+
+pub mod pair_screen;
 /// The pVp integral `sum_a <d_a m|V|d_a n>` (spin-free X2C/DKH small-component potential).
 pub mod pvp;
 /// QQR distance-dependent integral screening (Ochsenfeld-style).
 pub mod qqr3;
 /// Schwarz upper bounds for integral screening.
 pub mod schwarz;
+/// Coulomb kernel for the low-`l` quartets of segmented s and p shells (the
+/// direct J/K builder's unrotated walk, `FERRIC_SEG_KERNEL`).
+pub mod seg_kernel;
+/// Shell-pair lists ([`ShellPairSet`]): the one enumeration, keep rule and
+/// packed index.
+pub mod shell_pairs;
 /// [`SiteBasis`](site_basis::SiteBasis): one Gaussian per MM site as a fake auxiliary
 /// `PreparedBasis`, used for Gaussian-smeared QM/MM charge potentials and their gradients.
 pub mod site_basis;
+/// [`SortedBasis`](sorted_basis::SortedBasis): a basis permuted into a spatial
+/// atom order, with the orders that un-permute it at the AO boundary.
+pub mod sorted_basis;
 /// [`ThreeIndexSource`](three_index_source::ThreeIndexSource) struct: the 3-index `(P|μν)` tensor provider (in-core, f32 or spilled storage).
 pub mod three_index_source;
 /// Three-center density-fitting integrals (P|mu nu) with optional batching.
@@ -89,6 +106,8 @@ pub fn libint_version() -> &'static str {
 }
 
 pub use engine::libint_max_deriv_order;
+pub use schwarz::{BoundFlavor, ShellBounds};
+pub use shell_pairs::{packed_index, packed_len, PairCut, PairOrder, ShellPairSet, Triangle};
 
 /// Integral classes reported by [`libint_max_am`], in the shim's `cls` order
 /// (the order `ferric --version` prints them in).

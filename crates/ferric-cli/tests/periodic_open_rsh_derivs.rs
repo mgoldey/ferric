@@ -38,15 +38,15 @@
 //!
 //! Mutation ledger (CLI source mutated, rebuilt, this file run, reverted),
 //! all KILLED:
-//! * `k_force_ro` hands the ROKS force a state whose beta density (and beta
+//! * `k_derivs_ro` hands the ROKS force a state whose beta density (and beta
 //!   / effective Fock) is the alpha one: the ROKS force test fails (the
 //!   library's Fock guard refuses it, mismatch 1.27e-1).
-//! * `k_force_ro` returns the force times (1 + 1e-6): the anchor fails on the
+//! * `k_derivs_ro` returns the force times (1 + 1e-6): the anchor fails on the
 //!   bits (run separately before the fold, the FD alone missed by 3.7e-7,
 //!   bar 1e-7).
-//! * `k_stress_uks` returns the transposed tensor: the anchor fails on the
+//! * `k_derivs_uks` returns the transposed tensor: the anchor fails on the
 //!   bits (the tensor is unsymmetrised); the zz FD alone is blind to it.
-//! * `k_stress_uks` drops the stress (`sigma: None`): the test fails (no
+//! * `k_derivs_uks` drops the stress (`sigma: None`): the test fails (no
 //!   tensor in `run_end`).
 //! * the Gamma ROKS route ignores the kept exchange (native
 //!   `gamma_roks_gradient_rsgdf`): the Gamma anchors fail (the native force
@@ -119,64 +119,32 @@ fn gamma_roks_cam_b3lyp_force_equals_the_library_bit_for_bit() {
     });
 }
 
-/// What stays refused, by name, before any integral: the derivatives of an
-/// unvalidated range-separated hybrid (wB97X) on the newly wired routes. The
-/// CLI has no Gamma stress at all (`[cell] stress` needs `kmesh`).
+/// What stays refused, by name, before any integral: the GAMMA-point
+/// derivatives of an unvalidated range-separated hybrid (wB97X; the k-point
+/// ones run since #492, `periodic_kopen_functionals.rs`) on the open-shell
+/// routes, including the Gamma ROKS stress (wired for HSE06 / CAM-B3LYP,
+/// #492: the Gamma stress anchors are `periodic_gamma_stress.rs`).
 #[test]
 fn unvalidated_open_shell_rsh_derivatives_are_refused_by_name() {
     let wb = "HYB_GGA_XC_WB97X";
     let msg = "HYB_GGA_XC_WB97X: the range-separated hybrid force and stress are validated for \
                HSE06 / CAM-B3LYP (HYB_GGA_XC_CAM_B3LYP) only; HYB_GGA_XC_WB97X runs as an \
                energy";
-    for (tag, spin, task, kpoints, rsgdf, prefix) in [
-        (
-            "wb-kroks-f",
-            Spin::Roks,
-            "optimize",
-            true,
-            false,
-            "method.task = \"optimize\" with [cell] kmesh: ",
-        ),
-        (
-            "wb-kuks-gdf-f",
-            Spin::Uks,
-            "optimize",
-            true,
-            true,
-            "method.task = \"optimize\" with [cell] kmesh: ",
-        ),
-        (
-            "wb-kroks-s",
-            Spin::Roks,
-            "stress",
-            true,
-            true,
-            "[cell] stress = true: ",
-        ),
-        (
-            "wb-groks-f",
-            Spin::Roks,
-            "optimize",
-            false,
-            true,
-            "method.task = \"optimize\" with [cell]: ",
-        ),
-    ] {
-        let e = refused(&Run {
-            kpoints,
-            rsgdf,
-            ..Run::new(tag, spin, wb, task)
-        });
-        assert!(e.contains(prefix) && e.contains(msg), "{tag}: {e}");
-    }
     let e = refused(&Run {
         kpoints: false,
-        ..Run::new("g-stress", Spin::Uks, "HSE06", "stress")
+        rsgdf: true,
+        ..Run::new("wb-groks-f", Spin::Roks, wb, "optimize")
     });
     assert!(
-        e.contains(
-            "[cell] stress = true needs [cell] kmesh: the CLI wires the k-point stress only"
-        ),
+        e.contains("method.task = \"optimize\" with [cell]: ") && e.contains(msg),
+        "{e}"
+    );
+    let e = refused(&Run {
+        kpoints: false,
+        ..Run::new("g-stress", Spin::Roks, wb, "stress")
+    });
+    assert!(
+        e.contains("[cell] stress = true: ") && e.contains(msg),
         "{e}"
     );
 }

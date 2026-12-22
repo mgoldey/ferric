@@ -224,12 +224,3 @@ def test_uks_pbe_gradient_matches_fd_of_own_energy(basis):
 
 
 # ── refusals ──
-
-
-@pytest.mark.parametrize("fn", ["run_rohf_gamma", "run_roks_gamma"])
-def test_restricted_open_rsgdf_stress_is_refused_before_any_work(basis, fn):
-    args = (_mol(H_ATOM, 2), _cubic(H2_A), basis)
-    if fn == "run_roks_gamma":
-        args = args + ("LDA",)
-    with pytest.raises(ValueError, match="dense-AFT J/K only"):
-        getattr(ferric, fn)(*args, jk="rsgdf", auxbasis="cc-pvdz-ri", with_stress=True)

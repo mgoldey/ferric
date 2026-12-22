@@ -116,6 +116,7 @@ use ferric_integrals::contraction_rotation::{
     AoTranspose, DerivRotMutant, RotatedBasis, RotationLevel,
 };
 use ferric_integrals::engine_pool::EnginePool;
+use ferric_integrals::gc_kernel::GcKernelBasis;
 use ndarray::Array2;
 use std::sync::Arc;
 
@@ -186,7 +187,11 @@ impl GcRotate {
         Self::resolve(None)
     }
 
-    fn level(self) -> Option<RotationLevel> {
+    /// The rotation stages this setting runs, or `None` for
+    /// [`GcRotate::Off`]. Shared by every builder that follows the setting
+    /// (the direct J/K walk, the pair-major RI-JK tensor, RI-MP2's 3-index
+    /// build).
+    pub fn level(self) -> Option<RotationLevel> {
         match self {
             Self::Auto => Some(RotationLevel::Ogc),
             Self::Rot1 => Some(RotationLevel::Rot1),
@@ -215,11 +220,23 @@ pub struct RotatedJk {
     /// `(operator, precision, rayon thread count)` of the pool the caller
     /// handed in.
     pool: std::sync::Mutex<Option<(PoolKey, Arc<EnginePool>)>>,
+    /// The shared-primitive kernel's groups and pair data on the rotated
+    /// shells (`[scf] gc_kernel`), keyed by the primitive-pair precision.
+    /// The reservation charges its bytes to the memory pool while cached.
+    kernel: std::sync::Mutex<Option<KernelEntry>>,
     /// Wall seconds of the detection and the rotated bounds.
     pub(crate) setup_seconds: f64,
 }
 
 type PoolKey = (ferric_integrals::operator::Operator, u64, usize);
+
+/// A cached kernel basis: its precision bits, the basis and its memory
+/// reservation.
+type KernelEntry = (
+    u64,
+    Arc<GcKernelBasis>,
+    ferric_core::memory::pool::Reservation,
+);
 
 impl std::fmt::Debug for RotatedJk {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -253,12 +270,17 @@ impl RotatedJk {
         // The rotated shells are never rotated again (a stage-1 basis still
         // has long columns sharing an exponent list).
         rbounds.gc = GcSlot::inert();
+        // The rotated walk runs the parent's J/K digest: share its record.
+        rbounds.digest = bounds.digest.clone();
+        // ... and its shared-primitive kernel setting.
+        rbounds.gc_kernel = bounds.gc_kernel.clone();
         let forward = basis.ao_transpose(DerivRotMutant::None);
         Ok(Some(Self {
             basis,
             bounds: rbounds,
             forward,
             pool: std::sync::Mutex::new(None),
+            kernel: std::sync::Mutex::new(None),
             setup_seconds: t0.elapsed().as_secs_f64(),
         }))
     }
@@ -317,30 +339,100 @@ impl RotatedJk {
         Ok(built)
     }
 
+    /// The shared-primitive kernel data of the rotated shells, its primitive
+    /// pairs screened at `precision`: built once per precision and shared
+    /// (`direct_jk::gc_kernel`). Coulomb only: the caller checks the
+    /// operator. Its bytes are charged to the memory pool for as long as it
+    /// is cached; a refused reservation is an error (nothing is cached), and
+    /// the walk then runs libint (`Walk::kernel`).
+    ///
+    /// The kernel data is optional and the build's own charges are not, so
+    /// it is held only while `beside` (the bytes the build still charges
+    /// after this call: the pair digest's densities and accumulators) also
+    /// fits what the pool has free beside it. Otherwise the data is refused
+    /// (and a cached copy dropped, releasing its charge), so the walk runs
+    /// libint in the room the data held. Without that, a pool that held the
+    /// data refused the build itself while a SMALLER pool, too small for the
+    /// data, ran it: water/cc-pVDZ RHF, digest refused at a pool of 9/64 of
+    /// the DF tensor while 7/64 ran (`tests/df_guess_memory.rs`,
+    /// `admission_is_monotone_in_the_pool_size`).
+    pub(crate) fn kernel_basis(
+        &self,
+        precision: f64,
+        beside: usize,
+    ) -> Result<Arc<GcKernelBasis>, FerricError> {
+        let key = precision.to_bits();
+        let lock = || {
+            self.kernel
+                .lock()
+                .map_err(|_| FerricError::General("gc kernel: cache lock poisoned".into()))
+        };
+        {
+            let mut g = lock()?;
+            if let Some((k, b, _)) = g.as_ref() {
+                if *k == key {
+                    let b = b.clone();
+                    return match room_beside_kernel(beside) {
+                        Ok(()) => Ok(b),
+                        Err(e) => {
+                            *g = None;
+                            Err(e)
+                        }
+                    };
+                }
+            }
+        }
+        let t0 = std::time::Instant::now();
+        let built = Arc::new(GcKernelBasis::for_rotated(&self.basis, precision)?);
+        let charge = ferric_core::memory::pool::reserve_global(
+            &format!("direct J/K gc kernel pair data (n={})", self.basis.nbasis()),
+            built.bytes(),
+        )?;
+        // Checked while the data's charge is held; on refusal `charge`
+        // drops and nothing is cached.
+        room_beside_kernel(beside)?;
+        let mut g = lock()?;
+        if let Some((k, b, _)) = g.as_ref() {
+            if *k == key {
+                return Ok(b.clone());
+            }
+        }
+        if ferric_core::timing::enabled() {
+            eprintln!(
+                "[timing] direct-jk gc kernel: {} groups, pair data of {} group pairs in {:.4} s, \
+                 once per geometry",
+                built.groups().len(),
+                built.n_pairs(),
+                t0.elapsed().as_secs_f64()
+            );
+        }
+        *g = Some((key, built.clone(), charge));
+        Ok(built)
+    }
+
     /// [`RotatedJk::charge`] agreed across the MPI ranks of `ctx`: the
     /// rotated walk reduces its partial matrices across the ranks, so a rank
     /// whose reservation fails must not leave the others waiting in that
-    /// reduction. Every rank reserves, then all vote (a min all-reduce, as
-    /// `df_k`'s Cholesky vote); unless every rank succeeded, every rank
-    /// returns an error (its own, or one naming another rank) before any
-    /// collective of the build. A no-op vote at one rank or without `mpi`.
+    /// reduction. Every rank reserves, then all vote; unless every rank
+    /// succeeded, every rank returns an error (its own, or one naming
+    /// another rank) before any other collective of the build. It is the
+    /// rotated build's FIRST vote and is tagged as the unrotated build's
+    /// first vote is ([`crate::rank_agree::stage::JK_DIGEST`]), so a rank
+    /// that failed before it knew which build it runs
+    /// ([`fail_first_vote`]) still pairs with it. `prior` is the caller's
+    /// rank-local steps since its last collective, settled in the same vote.
+    /// A no-op vote at one rank or without `mpi`.
     pub(crate) fn charge_collective(
         &self,
         ctx: &ferric_core::parallel::ParallelContext,
+        prior: Result<(), FerricError>,
         count: usize,
     ) -> Result<ferric_core::memory::pool::Reservation, FerricError> {
-        let local = self.charge(count);
-        if all_ranks_agree(ctx, local.is_ok()) {
-            return local;
-        }
-        match local {
-            Err(e) => Err(e),
-            Ok(_) => Err(FerricError::General(
-                "direct J/K contraction-rotation buffers: the reservation failed on another MPI \
-                 rank, so no rank runs the rotated build"
-                    .into(),
-            )),
-        }
+        crate::rank_agree::agree_ok(
+            ctx,
+            prior.and_then(|()| self.charge(count)),
+            crate::rank_agree::stage::JK_DIGEST,
+        )
     }
 
     /// The `D'` and `X'` buffers of a rotated build (`count · n²` doubles),
@@ -357,24 +449,43 @@ impl RotatedJk {
     }
 }
 
-/// Whether `local` holds on every MPI rank of `ctx` (a min all-reduce;
-/// `local` itself at one rank or without the `mpi` feature).
-fn all_ranks_agree(ctx: &ferric_core::parallel::ParallelContext, local: bool) -> bool {
-    #[cfg(feature = "mpi")]
-    if let Some(world) = ctx.world() {
-        use mpi::traits::CommunicatorCollectives;
-        let mine = [i32::from(local)];
-        let mut all = [0i32];
-        world.all_reduce_into(
-            &mine[..],
-            &mut all[..],
-            mpi::collective::SystemOperation::min(),
-        );
-        return all[0] == 1;
+/// Whether the pool still has `beside` bytes free (a reservation made and
+/// released at once): the build's own charges, checked while the optional
+/// kernel data is held ([`RotatedJk::kernel_basis`]).
+fn room_beside_kernel(beside: usize) -> Result<(), FerricError> {
+    ferric_core::memory::pool::reserve_global(
+        "direct J/K pair-digest charges beside the gc kernel data",
+        beside,
+    )
+    .map(drop)
+}
+
+/// `bytes` charged to the memory pool under `label` while the guard lives,
+/// on every MPI rank or on none: a rank whose reservation (or whose `prior`
+/// rank-local step) failed makes the others fail too, so no rank enters a
+/// build's collectives alone. One vote tagged `label`.
+pub(crate) fn reserve_collective(
+    ctx: &ferric_core::parallel::ParallelContext,
+    prior: Result<(), FerricError>,
+    label: &str,
+    bytes: usize,
+) -> Result<ferric_core::memory::pool::Reservation, FerricError> {
+    let local = prior.and_then(|()| ferric_core::memory::pool::reserve_global(label, bytes));
+    crate::rank_agree::agree_ok(ctx, local, label)
+}
+
+/// The error of a four-centre build whose rank-local steps failed on this
+/// rank before its first vote: the rank still casts that vote (as failed),
+/// so the others, at the same vote whichever path they took (the rotated
+/// build's charge or the digest; one tag), fail with it.
+pub(crate) fn fail_first_vote(
+    ctx: &ferric_core::parallel::ParallelContext,
+    e: FerricError,
+) -> FerricError {
+    match crate::rank_agree::agree_ok::<()>(ctx, Err(e), crate::rank_agree::stage::JK_DIGEST) {
+        Err(e) => e,
+        Ok(()) => unreachable!("a failed vote is an error"),
     }
-    #[cfg(not(feature = "mpi"))]
-    let _ = ctx;
-    local
 }
 
 /// The contraction rotation cache of one [`SchwarzBounds`] (its `gc`
@@ -434,7 +545,7 @@ impl std::fmt::Debug for GcSlot {
 impl GcSlot {
     /// A slot for the same geometry with nothing recorded and nothing
     /// cached: builds on bounds carrying it run unrotated
-    /// ([`SchwarzBounds::unrotated`]).
+    /// ([`SchwarzBounds::for_guess`]).
     pub(crate) fn detached(&self) -> GcSlot {
         GcSlot(Arc::new(GcSlotInner {
             inert: self.0.inert,
@@ -840,6 +951,34 @@ mod tests {
                 .collect()
         });
         assert!(ps.iter().all(|p| Arc::ptr_eq(p, &ps[0])));
+    }
+
+    /// A rotated build with the shared-primitive kernel on builds the kernel
+    /// data at the precision of the walk's engines
+    /// (`engine_pool::eri_precision`), and caches it once.
+    #[test]
+    fn kernel_data_uses_the_walk_precision() {
+        use crate::direct_jk::{DirectJK, GcKernel};
+        let (_, prep) = water(0.1);
+        let b = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
+        b.gc_kernel.set(Some(GcKernel::Auto));
+        let ctx = ferric_core::parallel::ParallelContext::default();
+        let n = prep.nbasis();
+        let d = Array2::from_shape_fn((n, n), |(i, j)| 0.1 / (1.0 + (i + j) as f64));
+        let (mut j, mut k) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
+        let mut djk =
+            DirectJK::new(&ctx, &prep, &b, 1e-12, usize::MAX).with_gc_rotation(GcRotate::Auto);
+        djk.build(&d, &mut j, &mut k).unwrap();
+        let r = b.gc.rotation(&prep, &b, GcRotate::Auto).unwrap().unwrap();
+        let want = ferric_integrals::engine_pool::eri_precision();
+        let first = {
+            let g = r.kernel.lock().unwrap();
+            let (key, kb, _) = g.as_ref().expect("the build made the kernel data");
+            assert_eq!(*key, want.to_bits());
+            assert_eq!(kb.precision().to_bits(), want.to_bits());
+            kb.clone()
+        };
+        assert!(Arc::ptr_eq(&first, &r.kernel_basis(want, 0).unwrap()));
     }
 
     #[test]

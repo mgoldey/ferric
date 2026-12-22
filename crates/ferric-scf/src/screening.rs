@@ -19,6 +19,13 @@ use ndarray::Array2;
 pub trait Bound: Sync + Send {
     /// Upper bound estimate for |(sh1 sh2 | sh3 sh4)|.
     fn estimate(&self, sh1: usize, sh2: usize, sh3: usize, sh4: usize) -> f64;
+
+    /// The Schwarz bounds whose contraction-rotation slot
+    /// ([`crate::direct_jk::gc_rotation`]) a builder screening on this bound
+    /// follows; `None` (the default): the builder runs unrotated.
+    fn gc_bounds(&self) -> Option<&SchwarzBounds> {
+        None
+    }
 }
 
 /// Precomputed Schwarz screening bounds for shell-pair integrals.
@@ -90,18 +97,41 @@ pub struct SchwarzBounds {
     /// shared by the SCF and the response builds that follow. Empty by
     /// default; clones share it, as they share `incore`.
     pub gc: crate::direct_jk::gc_rotation::GcSlot,
+    /// The J/K digest a config recorded for the direct builds on these
+    /// bounds ([`crate::quartet_scatter::DigestSlot`]; unrecorded:
+    /// `FERRIC_JK_DIGEST`, then `pair`). Clones share it, and so do the
+    /// rotated bounds of the contraction rotation.
+    pub digest: crate::quartet_scatter::DigestSlot,
+    /// The shared-primitive kernel setting a config recorded for the
+    /// rotated direct builds on these bounds
+    /// ([`crate::direct_jk::gc_kernel::GcKernelSlot`]; unrecorded:
+    /// `FERRIC_GC_KERNEL`, then `auto`). Clones share it, and so do the
+    /// rotated bounds of the contraction rotation.
+    pub gc_kernel: crate::direct_jk::gc_kernel::GcKernelSlot,
 }
 
 impl SchwarzBounds {
-    /// A copy whose builds run unrotated (`direct_jk::gc_rotation`): the
-    /// same tables and in-core slot, a detached contraction-rotation slot
-    /// (nothing recorded). For the open-shell guess Fock builds, which are a
-    /// starting point, not part of the SCF's J/K route: they stay the
-    /// unrotated builds of every SCF route (a fitted SCF has no four-centre
-    /// route to follow), so the guess is the same whatever the SCF runs.
-    pub(crate) fn unrotated(&self) -> Self {
+    /// The bounds of the open-shell guess Fock builds: the same tables and
+    /// in-core slot, a detached contraction-rotation slot (nothing
+    /// recorded, so the builds run unrotated) and a detached digest slot
+    /// recording [`JkDigest::Legacy`](crate::quartet_scatter::JkDigest).
+    /// The guess is a starting point, not part of the SCF's J/K route: its
+    /// builds are the same whatever the SCF runs (a fitted SCF has no
+    /// four-centre route to follow), whatever its `gc_rotation`,
+    /// `jk_digest` or `FERRIC_JK_DIGEST`. That matters beyond cost: on a
+    /// linear open shell the guess Fock has an exactly degenerate π pair,
+    /// and the last bits of its J and K (which a rotation or another digest
+    /// changes) choose the hole orientation the SCF then keeps; the DFT
+    /// grid splits the orientations by up to ~1e-6 Ha. The legacy digest
+    /// keeps the guess bitwise what it was before the pair digest existed.
+    pub(crate) fn for_guess(&self) -> Self {
         let mut b = self.clone();
         b.gc = self.gc.detached();
+        b.digest = crate::quartet_scatter::DigestSlot::default();
+        b.digest.set(Some(crate::quartet_scatter::JkDigest::Legacy));
+        b.gc_kernel = Default::default();
+        b.gc_kernel
+            .set(Some(crate::direct_jk::gc_kernel::GcKernel::Off));
         b
     }
 
@@ -110,16 +140,9 @@ impl SchwarzBounds {
     /// Always leaves BOTH `csb_m` and `csam_x` as `None`, i.e. plain Schwarz.
     /// Use [`Self::compute_for_screening`] to opt into CSB or CSAM.
     pub fn compute(op: Operator, prep: &PreparedBasis) -> Result<Self, FerricError> {
-        let q = schwarz::schwarz(op, prep)?;
+        let (q, q_shell) =
+            schwarz::ShellBounds::compute(op, prep, schwarz::BoundFlavor::Schwarz)?.into_parts();
         let nsh = prep.nshells();
-        let mut q_shell = vec![0.0; nsh];
-        for i in 0..nsh {
-            let mut max_val = 0.0f64;
-            for j in 0..nsh {
-                max_val = max_val.max(q[(i, j)]);
-            }
-            q_shell[i] = max_val;
-        }
         Ok(SchwarzBounds {
             q,
             q_shell,
@@ -131,6 +154,8 @@ impl SchwarzBounds {
             gc: crate::direct_jk::gc_rotation::GcSlot::owned_by(crate::incore_jk::geometry_key(
                 prep, op,
             )),
+            digest: Default::default(),
+            gc_kernel: Default::default(),
         })
     }
 
@@ -182,6 +207,10 @@ impl SchwarzBounds {
 impl Bound for SchwarzBounds {
     fn estimate(&self, sh1: usize, sh2: usize, sh3: usize, sh4: usize) -> f64 {
         self.q[(sh1, sh2)] * self.q[(sh3, sh4)]
+    }
+
+    fn gc_bounds(&self) -> Option<&SchwarzBounds> {
+        Some(self)
     }
 }
 
@@ -654,6 +683,14 @@ impl LinkBound<'_> {
 /// rigorous unless the borrowed value carries a `csam_x` table, which only
 /// `compute_for_screening(.., Csam)` can attach.
 impl Bound for LinkBound<'_> {
+    fn gc_bounds(&self) -> Option<&SchwarzBounds> {
+        match self {
+            LinkBound::Schwarz(b) => Some(b),
+            LinkBound::SchwarzRef(b) => Some(b),
+            LinkBound::Csb(_) | LinkBound::Csam(_) => None,
+        }
+    }
+
     #[inline]
     fn estimate(&self, sh1: usize, sh2: usize, sh3: usize, sh4: usize) -> f64 {
         match self {

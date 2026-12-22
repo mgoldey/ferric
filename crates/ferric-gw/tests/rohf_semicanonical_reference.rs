@@ -57,6 +57,15 @@ const N_QUAD: usize = 20;
 const TOL_DIRECT_VS_SEMI_E: f64 = 1e-7;
 const TOL_DIRECT_VS_SEMI_QP: f64 = 1e-6;
 
+// Every state of the default window is compared, QP energy included. Under
+// `qp_continuation = "pade"` the states more than ~0.6 Ha from each spin's
+// ε_F were not determined to 1e-6 (measured 2026-11-28: the 18-node Thiele fit
+// amplifies relative node noise by A = 4.1e7 / 1.3e7 / 1.1e9 for OH α MO 6,
+// β MO 6, β MO 7, so last-bit differences between the two Fock constructions
+// reached 7.5e-7 Ha there). The default continuation solves every state by
+// contour deformation, which is well conditioned (book section
+// `continuation-and-qp-equation-contour-deformation`).
+
 /// MEASURE: proposed must-differ bars for `legacy` vs `semi`. The existing U-MP2
 /// measurement (ferric-cc/tests/semicanonical_mp2.rs) is 4.7e-3 (OH) / 4.0e-3 (CH3)
 /// Ha; these bars sit ~40x below it.
@@ -147,6 +156,7 @@ fn rpa(c: &Case, scf: &ScfResult) -> f64 {
     .e_rpa
 }
 
+/// U-G0W0 with the default continuation (contour deformation).
 fn gw(c: &Case, scf: &ScfResult) -> UGwResult {
     let gw_cfg = GwConfig {
         method: GwMethod::G0W0,
@@ -186,6 +196,63 @@ fn qp_dev(a: &UGwResult, b: &UGwResult) -> f64 {
         .zip(&b.eps_qp_a)
         .chain(a.eps_qp_b.iter().zip(&b.eps_qp_b))
         .fold(0.0f64, |m, (x, y)| m.max((x - y).abs()))
+}
+
+/// Mid-gap Fermi level of one spin (as `sigma::fermi_level`): mean of the
+/// `nocc`-th and `(nocc+1)`-th orbital energies.
+fn fermi(eps: &[f64], nocc: usize) -> f64 {
+    0.5 * (eps[nocc - 1] + eps[nocc])
+}
+
+/// `direct` vs `semi`, per state and spin: the inputs to the QP solve (`ε_mf`,
+/// `Σ_x`) and the QP energy itself must agree to `tol` for every state. Each
+/// state's distance from its spin's `ε_F` is printed with the difference.
+fn assert_direct_matches_semi(label: &str, d: &UGwResult, s: &UGwResult, ef: [f64; 2], tol: f64) {
+    assert_eq!(d.mo_indices, s.mo_indices, "QP windows differ");
+    let spins = [
+        (
+            "alpha",
+            &d.eps_mf_a,
+            &d.sigma_x_a,
+            &d.eps_qp_a,
+            &d.qp_converged_a,
+            &s.eps_mf_a,
+            &s.sigma_x_a,
+            &s.eps_qp_a,
+            &s.qp_converged_a,
+        ),
+        (
+            "beta",
+            &d.eps_mf_b,
+            &d.sigma_x_b,
+            &d.eps_qp_b,
+            &d.qp_converged_b,
+            &s.eps_mf_b,
+            &s.sigma_x_b,
+            &s.eps_qp_b,
+            &s.qp_converged_b,
+        ),
+    ];
+    for (si, (spin, mf_d, sx_d, qp_d, cv_d, mf_s, sx_s, qp_s, cv_s)) in spins.iter().enumerate() {
+        for (k, &mo) in d.mo_indices.iter().enumerate() {
+            let (dmf, dsx, dqp) = (mf_d[k] - mf_s[k], sx_d[k] - sx_s[k], qp_d[k] - qp_s[k]);
+            assert!(
+                cv_d[k] && cv_s[k],
+                "{label} {spin} MO {mo}: QP solve did not converge"
+            );
+            assert!(
+                dmf.abs() < tol && dsx.abs() < tol,
+                "{label} {spin} MO {mo}: QP inputs differ (d eps_mf {dmf:.2e}, d Sigma_x {dsx:.2e})"
+            );
+            let dist = (mf_s[k] - ef[si]).abs();
+            eprintln!("{label} {spin} MO {mo} ({dist:.2} Ha from eps_F): d QP {dqp:+.2e} Ha");
+            assert!(
+                dqp.abs() < tol,
+                "{label} {spin} MO {mo} ({dist:.2} Ha from eps_F): U-G0W0 on raw ROHF \
+                 differs from semi-canonical by {dqp:.2e} Ha"
+            );
+        }
+    }
 }
 
 fn print_gw(label: &str, arm: &str, r: &UGwResult) {
@@ -243,6 +310,19 @@ fn defect_magnitude(system: &'static str) {
     );
 }
 
+/// Each spin's mid-gap `ε_F` of the semi-canonical reference (doublets:
+/// `n_α = n_β + 1`).
+fn fermi_levels(c: &Case) -> [f64; 2] {
+    let nelec = c.mol.nelec() as usize;
+    let (n_a, n_b) = (nelec.div_ceil(2), nelec / 2);
+    let eps_b = c
+        .semi
+        .eps_beta
+        .as_ref()
+        .expect("semi-canonical result is unrestricted");
+    [fermi(&c.semi.eps_alpha, n_a), fermi(eps_b, n_b)]
+}
+
 /// The fix: a raw ROHF result handed to each method gives the semi-canonical answer.
 fn direct_is_semicanonical(system: &'static str) {
     let c = setup(system);
@@ -267,10 +347,12 @@ fn direct_is_semicanonical(system: &'static str) {
         "{}: U-MP2 on raw ROHF {mp2_d:.10} is not the semi-canonical {mp2_s:.10}",
         c.label
     );
-    assert!(
-        d_qp < TOL_DIRECT_VS_SEMI_QP,
-        "{}: U-G0W0 on raw ROHF differs from semi-canonical by {d_qp:.2e} Ha",
-        c.label
+    assert_direct_matches_semi(
+        c.label,
+        &gw_d,
+        &gw_s,
+        fermi_levels(&c),
+        TOL_DIRECT_VS_SEMI_QP,
     );
 }
 

@@ -159,6 +159,7 @@ fn flat() -> Option<AtomicGridConfig> {
         n_angular: 194,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     })
 }
 
@@ -172,6 +173,7 @@ fn pruned() -> Option<AtomicGridConfig> {
         n_angular: 194,
         prune: Some(PruneScheme::Sgx),
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     })
 }
 
@@ -181,6 +183,7 @@ fn pruned_nwchem() -> Option<AtomicGridConfig> {
         n_angular: 194,
         prune: Some(PruneScheme::NwchemLike),
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     })
 }
 
@@ -399,6 +402,7 @@ fn nlc_grid_reaches_the_vv10_gradient() {
         n_angular: 50,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     });
     let default = grad(AtomicGridConfig::default_nlc());
     let diff = coarse

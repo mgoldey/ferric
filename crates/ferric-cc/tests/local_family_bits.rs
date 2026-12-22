@@ -112,7 +112,9 @@ fn local_family_energies_are_bit_identical_to_the_recorded_base() {
                 &dfbs,
                 op,
                 &rhf,
-                &AmplitudeLmp2Config::default(),
+                // the stop of the recorded run (the default is now the 1e-7 Ha
+                // energy target, which moves e_corr by < 1e-7 Ha)
+                &AmplitudeLmp2Config::strict_cg(),
             )
             .unwrap()
             .e_corr,

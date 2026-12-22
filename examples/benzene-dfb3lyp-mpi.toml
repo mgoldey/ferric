@@ -4,7 +4,14 @@
 # launch time, not in the TOML. Build the MPI binary and launch it with, e.g.,
 #
 #   cargo build --release --workspace --features mpi
-#   mpirun -np 2 target/release/ferric examples/benzene-dfb3lyp-mpi.toml
+#   mpirun -np 2 --bind-to none -x OPENBLAS_NUM_THREADS=1 \
+#     target/release/ferric examples/benzene-dfb3lyp-mpi.toml
+#
+# Each rank takes floor(physical cores / ranks on the node) rayon threads
+# unless RAYON_NUM_THREADS is set. `--bind-to none` (or `--map-by slot:PE=<t>`)
+# matters: at 2 ranks Open MPI otherwise binds each rank to one core, and
+# ferric then runs one thread per rank and warns. Rank 0 alone prints the
+# result and writes the run log; the run exits 0 when it completes.
 #
 # The same file runs serially with the normal binary. The MPI build splits the
 # DF-J/K work across ranks. crates/ferric-scf/tests/mpi_dfjk_banding.rs

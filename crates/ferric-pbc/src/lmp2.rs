@@ -299,8 +299,8 @@ impl GammaLmp2Config {
         let bad = |what: String| -> Result<(), FerricError> {
             Err(FerricError::General(format!("gamma_lmp2: {what}")))
         };
-        if !(self.eps >= 0.0) || !self.eps.is_finite() {
-            return bad(format!("eps must be finite and >= 0, got {}", self.eps));
+        if let Err(msg) = ferric_mp2::lmp2_amplitude::check_eps("eps", self.eps) {
+            return bad(msg);
         }
         if !(self.cg_rtol > 0.0) || self.cg_max_iter == 0 {
             return bad(format!(
@@ -949,18 +949,6 @@ fn lattice_cross_overlap_with_minimal(
     ))
 }
 
-/// AO index to owning atom index, in the `PreparedBasis` AO order.
-fn ao_to_atom(prep: &PreparedBasis) -> Vec<usize> {
-    let mut out = vec![0usize; prep.nbasis()];
-    for (sh, &ai) in prep.shell_to_atom().iter().enumerate() {
-        let off = prep.shell_offsets()[sh];
-        for f in 0..prep.shell_dims()[sh] {
-            out[off + f] = ai;
-        }
-    }
-    out
-}
-
 /// Upper-triangle symmetric eigendecomposition `(eigenvalues, eigenvectors)`; `who` labels
 /// the LAPACK error.
 fn eigh(m: &Array2<f64>, who: &str) -> Result<(Array1<f64>, Array2<f64>), FerricError> {
@@ -1034,7 +1022,7 @@ fn periodic_vvhv(
         let mut x = Array2::<f64>::eye(nao);
         x -= &c_e.dot(&c_e.t().dot(s));
         let sx = s.dot(&x);
-        let a2a = ao_to_atom(obs);
+        let a2a = obs.ao_to_atom();
         let mut cols = Vec::new();
         for c in 0..nao {
             let nrm2 = x.column(c).dot(&sx.column(c));

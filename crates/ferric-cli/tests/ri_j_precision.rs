@@ -34,8 +34,11 @@ fn workspace_root() -> PathBuf {
 
 const SCF: &str = "max_iter = 200\nenergy_conv = 1e-12\ndensity_conv = 1e-10\n";
 
+/// An energy input. Its exact K keeps a four-centre build, so the default
+/// DF-guess pre-stage would run before the ladder and the run would no
+/// longer be the library's plain `solve_rhf`; `df_guess = false` pins that.
 fn input(tag: &str, scf_extra: &str) -> PathBuf {
-    input_task(tag, "energy", scf_extra)
+    input_task(tag, "energy", &format!("df_guess = false\n{scf_extra}"))
 }
 
 fn input_task(tag: &str, task: &str, scf_extra: &str) -> PathBuf {
@@ -122,7 +125,7 @@ fn library_energy(p: RiJPrecision) -> f64 {
         .with_max_iter(200)
         .with_energy_conv(1e-12)
         .with_density_conv(1e-10)
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_ri_j_precision(p);
     solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg)
         .unwrap()
@@ -156,6 +159,45 @@ fn the_default_is_f32_and_each_explicit_value_is_honoured_and_recorded() {
     // The CLI's f64 run is the library's f64 run.
     assert_eq!(f64_e.to_bits(), library_energy(RiJPrecision::F64).to_bits());
     assert_eq!(d_e.to_bits(), library_energy(RiJPrecision::F32).to_bits());
+}
+
+/// An explicit f32 request that is not stored f32 says so, and why, where
+/// the run is read later: the `ri_j_tensor` record (requested f32, stored
+/// f64), a record of the reason, and the certificate ("f64 tensor storage
+/// (requested f32: explicit)"). Under `auto` a 10 kB budget (below the
+/// ~40 kB f32 tensor) takes Split-RI-J (`ri_j_auto_split`); under `disk` the
+/// f32 tier is declined by the policy (`ri_j_f32_declined`).
+#[test]
+fn an_f32_request_that_is_not_stored_f32_is_recorded_with_the_reason() {
+    let cases = [
+        (
+            "budget",
+            "[memory]\nbudget_gb = 1e-5\n",
+            "ri_j_auto_split",
+            "memory budget",
+        ),
+        (
+            "disk",
+            "jk_storage = \"disk\"\n",
+            "ri_j_f32_declined",
+            "keeps the tensor out of core",
+        ),
+    ];
+    for (tag, extra, kind, why) in cases {
+        let toml = input(tag, &format!("ri_j_precision = \"f32\"\n{extra}"));
+        let (used, _, cert) = outcome(&toml);
+        assert_eq!(used, "f64", "{tag}: the stored precision");
+        let last = records(&toml, "ri_j_tensor").pop().unwrap();
+        assert_eq!(last["precision_requested"], "f32", "{tag}: {last}");
+        let notes = records(&toml, kind);
+        assert_eq!(notes.len(), 1, "{tag}: {kind} records {notes:?}");
+        let reason = notes[0]["reason"].as_str().unwrap();
+        assert!(reason.contains(why), "{tag}: {reason}");
+        assert!(
+            cert.ends_with("f64 tensor storage (requested f32: explicit)"),
+            "{tag}: {cert}"
+        );
+    }
 }
 
 /// The run-start header's `(ri_j_precision, resolved, source, task)`.

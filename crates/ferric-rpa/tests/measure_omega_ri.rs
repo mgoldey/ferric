@@ -81,8 +81,10 @@ fn measure_omega_ri_alkanes() {
                     .with_max_iter(200);
                 // FERRIC_OMEGA_RI_RIJK=1: RI-JK SCF (def2-universal-jkfit) to reach
                 // larger sizes; every method then reads the same orbitals.
-                c.df_j_aux = rijk.then(|| "def2-universal-jkfit".to_string());
-                c.df_k_aux = rijk.then(|| "def2-universal-jkfit".to_string());
+                c.df_j_aux = rijk
+                    .then(|| ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+                c.df_k_aux = rijk
+                    .then(|| ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
                 c
             })
             .unwrap()

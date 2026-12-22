@@ -53,6 +53,7 @@ See [SCF and DFT](../methods/scf.md).
 | File | System / basis | `kind` / `task` | Reference in header | Notes |
 |---|---|---|---|---|
 | `water-rhf.toml` | H2O / STO-3G | `rhf` / energy | — | `water-qmmm.toml`'s header gives this geometry's energy as −74.9631468000. The file is commented to demonstrate `screening`. |
+| `water-rhf-cuest.toml` | H2O / cc-pVDZ | `rhf` / energy | — | `[gpu] backend = "cuest"`: SCF integrals on an NVIDIA GPU through cuEST. Needs a `--features cuest` build and an sm_80+ GPU. |
 | `benzene-rhf.toml` | benzene / cc-pVDZ | `rhf` | — | Exact 4-index J/K. |
 | `benzene-rhf-dfj.toml` | benzene / cc-pVDZ | `rhf` | — | RI-J only (`cc-pvdz-ri`). |
 | `benzene-rhf-rijk.toml` | benzene / cc-pVDZ | `rhf` | — | RI-JK (`def2-universal-jkfit`). |
@@ -70,6 +71,8 @@ See [SCF and DFT](../methods/scf.md).
 | `benzene-dfb3lyp.toml` | benzene / def2-SVP | `ksdft` B3LYP | — | RI-JK is on automatically for `ksdft`. |
 | `benzene-dfb3lyp-mpi.toml` | benzene / cc-pVDZ | `ksdft` B3LYP | — | Run under `mpirun` with the MPI build (see its header). |
 | `water-wb97xv.toml` | H2O / cc-pVDZ | `ksdft` wB97X-V | — | |
+| `water-wb97x-anchored-lr.toml` | H2O / 6-31G | `ksdft` wB97X | "2 exact (erf LinK)" builds, energy equal to `rsh_lr_exchange = "link"` within 1e-8 Ha | Long-range exchange by COSX anchored to exact LinK. Run by `crates/ferric-cli/tests/rsh_lr_cli.rs`. |
+| `water-wb97x-sr-ace.toml` | H2O / 6-31G | `ksdft` wB97X | "compressed, refresh every 3 builds" with fewer exact erfc LinK builds than SCF iterations, energy equal to the exact short-range every iteration within 1e-8 Ha | Short-range exchange by adaptively compressed exchange between exact LinK builds. Run by `crates/ferric-cli/tests/rsh_sr_ace_cli.rs`. |
 | `water-pbe-d3bj.toml` | H2O / cc-pVDZ | `ksdft` PBE + D3(BJ) | — | Prints E(KS-DFT) and E(D3BJ) separately. |
 | `water-pbe-mbd.toml` | H2O / cc-pVDZ | `ksdft` PBE + MBD@rsSCS | — | Prints E(KS-DFT) and E(MBD@rsSCS) separately. |
 | `water-pbe-pruned-grid.toml` | H2O / cc-pVDZ | `ksdft` PBE / energy | "removes ~23% of the grid points" (at 75×110) | Validated in `crates/ferric-dft/tests/grid_prune_live_scf.rs`. |
@@ -92,6 +95,7 @@ See [SCF and DFT](../methods/scf.md).
 | `h2-cell-kpts-rks-opt.toml` | stretched H2 / STO-3G, 4 Å cubic cell | `ksdft` + `[cell]` 1×1×3 k-mesh / optimize | PBE0 | k-point atom relaxation at a fixed lattice, analytic k-point Kohn-Sham force (global hybrid), dense J/K. |
 | `h-cell-kpts-uks.toml` | H atom doublet / STO-3G, 4 Bohr cubic cell | `uhf` + `[dft]` + `[cell]`, 1×1×2 k-mesh | PBE | Periodic k-point open-shell Kohn-Sham (UKS), dense J/K; `rohf` gives ROKS/ROHF at a mesh. |
 | `h2-cell-rks-opt.toml` | stretched H2 / STO-3G, 4 Å cubic cell | `ksdft` PBE + `[cell]` / optimize | — | Gamma-point atom relaxation at a fixed lattice, analytic periodic force, dense J/K. |
+| `he-cell-kpts-relax.toml` | He crystal, STO-3G, sheared cell | `ksdft` LDA + `[cell]` 2×2×2 k-mesh / optimize | LDA | Variable-cell relaxation at 20 GPa (`[optimize] cell = "full"`, `pressure`, `stress_thresh`): the lattice relaxes with the atoms along the analytic stress, one SCF per step, dense J/K, smooth XC grid taper. |
 
 ## MP2 family
 

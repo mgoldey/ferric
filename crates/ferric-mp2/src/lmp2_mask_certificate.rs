@@ -476,6 +476,13 @@ pub fn mask_certificate(inp: &MaskCertificateInputs<'_>) -> Result<MaskCertifica
             no * nv
         )));
     }
+    if inp.rg.share.is_some() {
+        return Err(FerricError::General(
+            "mask_certificate: the ragged system is split over MPI ranks; the blocks this rank \
+             does not own hold no integrals, so the certificate needs the whole system on one rank"
+                .into(),
+        ));
+    }
     if !(inp.lambda_min.is_finite() && inp.lambda_min > 0.0) {
         return Err(FerricError::General(format!(
             "mask_certificate: the Radau node 2(e_LUMO - e_HOMO) = {} is not positive; the \

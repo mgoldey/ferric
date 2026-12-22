@@ -120,7 +120,7 @@ fn direct_e(su: &Setup, op: Operator, eps: f64, fc: usize, maps: &DirectConfig) 
         eps,
         frozen_core: fc,
         compute_reference: false,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let (r, _) = amplitude_lmp2_direct(
         &su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, &cfg, maps,

@@ -104,16 +104,23 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_PROFILE_DEV_INCREMENTAL: "false"
   CARGO_INCREMENTAL: "0"
-  # Force OpenBLAS's runtime kernel choice to the mature AVX2 (Haswell) set.
+  # Force OpenBLAS's runtime kernel choice to the AVX2 (Haswell) set.
   # ferric links the DISTRO OpenBLAS (0.3.20 on ubuntu-22.04, via the
   # `system` features of openblas-src / ndarray-linalg), whose DYNAMIC_ARCH
-  # dispatch predates the Zen 4 / Sapphire Rapids VMs GitHub now allocates.
-  # Run 33213558759 (2026-08-28) produced GARBAGE from that library on a cold
-  # rebuild -- 2.5 electrons integrated instead of 10, dsyevd eigenvectors
-  # off by O(1), `V cholesky failed: LAPACK return_code 22`, GEMM results
-  # changing by O(1) with the thread count -- while the identical binaries
-  # are correct locally and were correct on the runner that built the
-  # 2026-08-26 cache. Nothing in the tree touches BLAS; the hardware moved.
+  # build runs its COOPERLAKE kernel set on Intel CPUs with AVX512_BF16
+  # (Cooper Lake, Sapphire/Emerald Rapids), and 0.3.20's COOPERLAKE DGEMM is
+  # O(1) wrong at any thread count. Run 33213558759 (2026-08-28) produced
+  # GARBAGE from that library -- 2.5 electrons integrated instead of 10,
+  # dsyevd eigenvectors off by O(1), `V cholesky failed: LAPACK return_code
+  # 22`, GEMM results changing by O(1) with the thread count. Its log has
+  # expired; it was first put down to Zen 4 (EPYC 9V74 is what later runs
+  # printed), but forcing OPENBLAS_CORETYPE=Cooperlake on a 0.3.20 build
+  # reproduces the wrong DGEMM, the dsyevd errors and the metric Cholesky
+  # failure on an AVX-512 Xeon (2026-12-20), while 0.3.20 runs its AVX2 ZEN
+  # set on Zen 4, which passes the same checks. Upstream changed the
+  # SkylakeX/Cooperlake DGEMM setup in 0.3.21 (OpenBLAS #3631; see also
+  # OpenBLAS #5267). Haswell also keeps the
+  # bit-identity tests' goldens, which were taken on Haswell kernels.
   # The 'Runner hardware / BLAS' step below prints the CPU model and the
   # active BLAS/LAPACK alternatives so the next such drift is diagnosable.
   OPENBLAS_CORETYPE: Haswell
@@ -2145,10 +2152,19 @@ jobs:
             --test mpi_direct_jk_correctness \
             --test mpi_sad_guess_correctness \
             --test mpi_direct_jk_incremental_carryover \
-            --test mpi_guess_collective_ordering
+            --test mpi_guess_collective_ordering \
+            --test mpi_gc_kernel \
+            --test mpi_pair_major \
+            --test mpi_xc_grid \
+            --test mpi_loop_lockstep \
+            --test mpi_budget_agreement \
+            --test mpi_rank_faults
           build -p ferric-rpa --test mpi_rpa_freq_banding
           build -p ferric-gw  --test mpi_gw_qp_banding
-          build -p ferric-mp2 --test mpi_rimp2_banding
+          build -p ferric-mp2 --test mpi_rimp2_banding --test mpi_shared_reference \
+            --test mpi_lmp2_direct --test mpi_rimp2_collective
+          build -p ferric-cli --test mpi_rimp2_cli
+          build -p ferric-core --test mpi_reduce_in_place --test mpi_exchange_validation
 
           # One `<stem> <path>` line per test binary. `jq -r` over the
           # compiler-artifact stream; the stem is the file name with cargo's
@@ -2160,21 +2176,36 @@ jobs:
                  | "\(.target.name) \(.executable)"' \
             /tmp/mpi-artifacts.json | sort -u > /tmp/mpi-bins.txt
           cat /tmp/mpi-bins.txt
-          # Exactly the eight binaries below must be present. A missing line
+          # Every binary below must be present exactly once. A missing line
           # means a --test target was renamed or its build silently produced
           # no executable, and the run step would then skip it in silence.
+          n_stems=0
           for stem in mpi_dfjk_banding mpi_direct_jk_correctness \
                       mpi_sad_guess_correctness \
                       mpi_direct_jk_incremental_carryover \
-                      mpi_guess_collective_ordering mpi_rpa_freq_banding \
-                      mpi_gw_qp_banding mpi_rimp2_banding; do
+                      mpi_guess_collective_ordering mpi_gc_kernel \
+                      mpi_pair_major \
+                      mpi_xc_grid mpi_loop_lockstep mpi_budget_agreement \
+                      mpi_rank_faults \
+                      mpi_rpa_freq_banding mpi_gw_qp_banding \
+                      mpi_rimp2_banding mpi_shared_reference mpi_rimp2_cli \
+                      mpi_lmp2_direct mpi_rimp2_collective \
+                      mpi_reduce_in_place mpi_exchange_validation; do
             n=$(awk -v s="$stem" '$1 == s {c++} END {print c + 0}' /tmp/mpi-bins.txt)
             if [ "$n" -ne 1 ]; then
               echo "::error::expected exactly 1 built test binary for $stem, cargo reported $n"
               exit 1
             fi
+            n_stems=$((n_stems + 1))
           done
-          echo "OK: 8 MPI test binaries located from cargo's own artifact records"
+          echo "OK: $n_stems MPI test binaries located from cargo's own artifact records"
+
+      # The `ferric` CLI with MPI. `ferric-gw/mpi` chains the mpi feature of
+      # every crate the CLI links that has one (ferric-core, -scf, -mp2, -rpa,
+      # -gw): the same set `--workspace --features mpi` gives the CLI, without
+      # building the rest of the workspace.
+      - name: Build the MPI ferric CLI
+        run: cargo build -p ferric-cli --bin ferric --features ferric-gw/mpi --locked
 
       # THE POINT OF THIS JOB. Runs each cross-rank test binary under 1, 2 and
       # 3 ranks and requires every rank of every run to pass. At -np 2 the aux
@@ -2204,10 +2235,9 @@ jobs:
       # in the PR for this job's expansion.
       #
       # WHY THE EXIT CODE IS PARSED FROM OUTPUT INSTEAD OF TRUSTED.
-      # ferric parks the MPI Universe process-globally and never calls
-      # MPI_Finalize (crates/ferric-core/src/parallel.rs: the Universe is
-      # held in a OnceLock until process exit, deliberately, so it can never
-      # be finalized while a later rayon region still wants a communicator).
+      # These are libtest binaries: their `main` is libtest's, which returns
+      # without calling ferric_core::parallel::finalize_mpi (the ferric CLI
+      # does call it; the "CLI under mpirun" step below checks its status).
       # mpirun treats a process that called MPI_Init and exited without
       # MPI_Finalize as an ABNORMAL TERMINATION and returns non-zero EVEN
       # WHEN EVERY TEST PASSED -- reproduced locally: `test result: ok. 1
@@ -2428,9 +2458,12 @@ jobs:
           #   mpi_sad_guess_correctness       (1)      0.14 / 0.05 / 0.05
           #   mpi_direct_jk_incremental_carryover (6)  0.14 / 0.11 / 0.17
           #   mpi_guess_collective_ordering   (1)      0.30 / 0.30 / 0.37  (+0.48 at np 4)
+          #   mpi_pair_major                  (4)      1.06 / 1.11 / 1.99
           #   mpi_rpa_freq_banding   water   (2)       0.37 / 0.38 / 0.73
           #   mpi_gw_qp_banding      water   (2)       0.63 / 0.62 / 1.22
           #   mpi_rimp2_banding      water   (2)       0.29 / 0.34 / 0.67
+          #   mpi_lmp2_direct        octane  (1)       8.0 / 7.2 / 6.6  (local debug
+          #     build, launch to exit; its own serial-vs-striped LMP2 per rank)
           # All 25 launches, measured end to end including every mpirun
           # startup: 58 SECONDS. This job's timeout-minutes is 120, nearly all
           # of which is headroom for a cold cargo build; the mpirun phase is
@@ -2446,7 +2479,11 @@ jobs:
           # index. `mpi_dfjk_banding` is the exception -- its single test
           # function does water AND benzene DF-B3LYP and cannot be filtered
           # apart -- and it does NOT need to be: measured 7.4 s at np 1 and
-          # 4.3 s at np 3, both systems included.
+          # 4.3 s at np 3, both systems included. `mpi_xc_grid` runs whole
+          # (all three functions: the grid matrices for four functionals and
+          # an open shell, four converged RKS/UKS/ROKS SCFs, and the injected
+          # one-rank failure that every rank must report): measured 5.7 s at
+          # np 1, 5.5 s at np 2 and 4.9 s at np 3 (2 rayon threads a rank).
           #
           # ORDER: every binary at -np 1 FIRST. -np 1 is the exactness anchor
           # (band == full range), and a multi-rank agreement check proves
@@ -2455,38 +2492,89 @@ jobs:
           # multi-rank number is ever reported from a build whose serial
           # reference assertions have not already passed.
           echo "##### -np 1: exactness anchors (band == full range) #####"
-          run_ranks mpi_rimp2_banding                      1 _water 2
+          run_ranks mpi_rimp2_banding                      1 _water 4
+          run_ranks mpi_rimp2_banding                      1 _benzene_gc 1
+          run_ranks mpi_rimp2_banding                      1 mpi_rimp2_edge_ 4
+          run_ranks mpi_shared_reference                   1 _water 1
+          run_ranks mpi_rimp2_collective                   1 mpi_rimp2_collective_ 2
+          run_ranks mpi_rimp2_cli                          1 _water 1
+          run_ranks mpi_lmp2_direct                        1 striped_matches_serial_octane 1
+          run_ranks mpi_lmp2_direct                        1 one_rank_fails 1
+          run_ranks mpi_lmp2_direct                        1 rank_dependent_exchange_budget 1
+          run_ranks mpi_lmp2_direct                        1 exchange_floor_over_scratch 1
           run_ranks mpi_dfjk_banding                       1 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              1 mpi_ 2
           run_ranks mpi_sad_guess_correctness              1 mpi_sad_guess_direct_rhf_water_sto3g 1
           run_ranks mpi_direct_jk_incremental_carryover    1 '' 6
           run_ranks mpi_guess_collective_ordering          1 minao_guess_is_collective_order_safe_across_ranks 1
+          run_ranks mpi_gc_kernel                          1 mpi_gc_kernel_ 2
+          run_ranks mpi_pair_major                         1 mpi_pair_major_ 14
+          run_ranks mpi_xc_grid                            1 mpi_xc_grid_ 3
+          run_ranks mpi_loop_lockstep                      1 mpi_loop_lockstep_ 2
+          run_ranks mpi_budget_agreement                   1 mpi_budget_agreement_ 2
+          run_ranks mpi_rank_faults                        1 mpi_rank_faults_ 17
           run_ranks mpi_rpa_freq_banding                   1 _water 2
-          run_ranks mpi_gw_qp_banding                      1 _water_g0w0 2
+          run_ranks mpi_gw_qp_banding                      1 _water_g0w0 3
+          run_ranks mpi_reduce_in_place                    1 '' 4
+          run_ranks mpi_exchange_validation                1 '' 5
 
           # -np 2: the real distributed run. Bands are disjoint and the
           # Allreduce is what must put them back together.
           echo "##### -np 2: disjoint, EQUAL-width bands #####"
-          run_ranks mpi_rimp2_banding                      2 _water 2
+          run_ranks mpi_rimp2_banding                      2 _water 4
+          run_ranks mpi_rimp2_banding                      2 _benzene_gc 1
+          run_ranks mpi_rimp2_banding                      2 mpi_rimp2_edge_ 4
+          run_ranks mpi_shared_reference                   2 _water 1
+          run_ranks mpi_rimp2_collective                   2 mpi_rimp2_collective_ 2
+          run_ranks mpi_rimp2_cli                          2 _water 1
+          run_ranks mpi_lmp2_direct                        2 striped_matches_serial_octane 1
+          run_ranks mpi_lmp2_direct                        2 one_rank_fails 1
+          run_ranks mpi_lmp2_direct                        2 rank_dependent_exchange_budget 1
+          run_ranks mpi_lmp2_direct                        2 exchange_floor_over_scratch 1
           run_ranks mpi_dfjk_banding                       2 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              2 mpi_ 2
           run_ranks mpi_sad_guess_correctness              2 mpi_sad_guess_direct_rhf_water_sto3g 1
           run_ranks mpi_direct_jk_incremental_carryover    2 '' 6
           run_ranks mpi_guess_collective_ordering          2 minao_guess_is_collective_order_safe_across_ranks 1
+          run_ranks mpi_gc_kernel                          2 mpi_gc_kernel_ 2
+          run_ranks mpi_pair_major                         2 mpi_pair_major_ 14
+          run_ranks mpi_xc_grid                            2 mpi_xc_grid_ 3
+          run_ranks mpi_loop_lockstep                      2 mpi_loop_lockstep_ 2
+          run_ranks mpi_budget_agreement                   2 mpi_budget_agreement_ 2
+          run_ranks mpi_rank_faults                        2 mpi_rank_faults_ 17
           run_ranks mpi_rpa_freq_banding                   2 _water 2
-          run_ranks mpi_gw_qp_banding                      2 _water_g0w0 2
+          run_ranks mpi_gw_qp_banding                      2 _water_g0w0 3
+          run_ranks mpi_reduce_in_place                    2 '' 4
+          run_ranks mpi_exchange_validation                2 '' 5
 
           # -np 3: UNEVEN bands. This is the case -np 2 cannot reach (see the
           # block comment above the step).
           echo "##### -np 3: UNEVEN bands (the case -np 2 cannot exercise) #####"
-          run_ranks mpi_rimp2_banding                      3 _water 2
+          run_ranks mpi_rimp2_banding                      3 _water 4
+          run_ranks mpi_rimp2_banding                      3 _benzene_gc 1
+          run_ranks mpi_rimp2_banding                      3 mpi_rimp2_edge_ 4
+          run_ranks mpi_shared_reference                   3 _water 1
+          run_ranks mpi_rimp2_collective                   3 mpi_rimp2_collective_ 2
+          run_ranks mpi_rimp2_cli                          3 _water 1
+          run_ranks mpi_lmp2_direct                        3 striped_matches_serial_octane 1
+          run_ranks mpi_lmp2_direct                        3 one_rank_fails 1
+          run_ranks mpi_lmp2_direct                        3 rank_dependent_exchange_budget 1
+          run_ranks mpi_lmp2_direct                        3 exchange_floor_over_scratch 1
           run_ranks mpi_dfjk_banding                       3 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              3 mpi_ 2
           run_ranks mpi_sad_guess_correctness              3 mpi_sad_guess_direct_rhf_water_sto3g 1
           run_ranks mpi_direct_jk_incremental_carryover    3 '' 6
           run_ranks mpi_guess_collective_ordering          3 minao_guess_is_collective_order_safe_across_ranks 1
+          run_ranks mpi_gc_kernel                          3 mpi_gc_kernel_ 2
+          run_ranks mpi_pair_major                         3 mpi_pair_major_ 14
+          run_ranks mpi_xc_grid                            3 mpi_xc_grid_ 3
+          run_ranks mpi_loop_lockstep                      3 mpi_loop_lockstep_ 2
+          run_ranks mpi_budget_agreement                   3 mpi_budget_agreement_ 2
+          run_ranks mpi_rank_faults                        3 mpi_rank_faults_ 17
           run_ranks mpi_rpa_freq_banding                   3 _water 2
-          run_ranks mpi_gw_qp_banding                      3 _water_g0w0 2
+          run_ranks mpi_gw_qp_banding                      3 _water_g0w0 3
+          run_ranks mpi_reduce_in_place                    3 '' 4
+          run_ranks mpi_exchange_validation                3 '' 5
 
           # -np 4 for the collective-ORDERING guard only, the count its own
           # file header specifies. That bug was probabilistic in the rank
@@ -2497,6 +2585,42 @@ jobs:
           run_ranks mpi_guess_collective_ordering          4 minao_guess_is_collective_order_safe_across_ranks 1
 
           echo "MPI cross-rank correctness check passed at np 1, 2, 3 (+4 for the ordering guard)"
+
+      # The CLI as users launch it, checked by its exit status (which, unlike
+      # the libtest binaries above, it owns): water RHF at np 1, 2 and 3 must
+      # exit 0 with exactly one result block on the combined stdout and a run
+      # log written once (valid JSONL, one run_start, one run_end, seq with no
+      # gap or repeat); an unknown basis at np 2 must exit non-zero within 60 s
+      # rather than hang. PANIC_CHECKS=1 adds a panic at the top of the run
+      # on rank 1 (must end the job non-zero, message shown) and a panic the
+      # program catches (must not end it): the FERRIC_DEBUG_PANIC hook exists
+      # in this debug build only. scripts/mpi-cli-check.sh holds the
+      # assertions and runs the same way locally.
+      - name: CLI under mpirun (exit status, one writer, failing input, panics)
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          PANIC_CHECKS: "1"
+        run: scripts/mpi-cli-check.sh target/debug/ferric /tmp/mpi-cli-check 1 2 3
+
+      # ferric.parallel and the three method-development ports under
+      # `mpirun -np 1/2/3` from the MPI build of the Python extension. The
+      # test (crates/ferric-python/tests/test_mpi_world.py) launches mpirun
+      # itself and requires every rank's energies and TDHF roots to equal the
+      # serial ones to 1e-10, the aux-band partition, and water/STO-3G exact-JK
+      # RHF = -74.9631468000 Ha at every rank count; it skips unless the
+      # extension was built with `--features mpi`, which is why this step
+      # installs it that way.
+      - name: Python ferric.parallel ports under mpirun (np 1, 2, 3)
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/mpi-venv
+          /tmp/mpi-venv/bin/pip install --quiet maturin numpy pytest
+          VIRTUAL_ENV=/tmp/mpi-venv /tmp/mpi-venv/bin/maturin develop --release --features mpi
+          /tmp/mpi-venv/bin/python -m pytest -q \
+            crates/ferric-python/tests/test_parallel.py \
+            crates/ferric-python/tests/test_mpi_world.py
 
   # The ONLY job that builds the `research` feature of ferric-rpa: the parked
   # AO imaginary-time chi0 (`ao_rpa`), OSV/DNV (`pno`) and pair-PNO
@@ -2722,7 +2846,10 @@ jobs:
     name: coverage (nightly, non-blocking)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
-    timeout-minutes: 170
+    # 170 until 2026-12-03, when the job hit it two nights running: the Rust
+    # lib-coverage step alone grew from 52-82 min (2026-11-28..30) to 120 min,
+    # and the Python coverage step takes 33-54 min after it.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -2871,6 +2998,21 @@ jobs:
         run: |
           uv run --no-sync pytest crates/ferric-python/tests/ --ignore=crates/ferric-python/tests/test_derivation_scripts.py \
             --cov=ferric --cov-report=lcov:python-ext-coverage.lcov -q
+
+      - name: pytest -- emitted Rust compiles and matches (tensor_program)
+        # Program.to_rust's output is compiled in a scratch crate against the
+        # workspace's ferric-tensors and run: its numbers must equal the Python
+        # program's. ~1 min cold (it builds ferric-tensors in its own target
+        # dir), so it is opt-in by FERRIC_TEST_EMITTED_RUST=1 and runs here,
+        # the one job that has both cargo and the built extension. The golden
+        # file comparison is a separate test that always runs (previous step).
+        # Blocking: unlike the full-suite step above it runs one test file.
+        env:
+          FERRIC_TEST_EMITTED_RUST: "1"
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          uv run --no-sync pytest crates/ferric-python/tests/test_tensor_program.py \
+            -k test_emitted_rust_compiles_and_matches -q -rs -p no:cacheprovider
 
       - name: pytest -- avogadro-ferric plugin (plugins/avogadro-ferric)
         # The Avogadro 2 plugin's tests drive its entry point as Avogadro does
@@ -3061,3 +3203,135 @@ jobs:
         run: |
           python3 scripts/check_anchor_mutations.py \
             --scratch "$RUNNER_TEMP/anchor-mutations" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------
+  # Complexity regression gate (scripts/complexity_gate.py). It used to run
+  # only in the local push gate, and soft-skipped there when
+  # rust-code-analysis-cli was missing, so main was never checked: it drifted,
+  # and every later branch re-baselined functions it never touched (the
+  # "re-baseline: entries main grew" commits). Run here on every push and PR,
+  # main cannot grow past its own baseline. No native deps, no cargo build of
+  # ferric: the tool parses source only. Pinned to the version the baseline
+  # was measured with (metrics drift across tool versions).
+  # ---------------------------------------------------------------------
+  complexity:
+    name: complexity gate
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The PR-only report below needs the merge-base with the base branch.
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch @ 2026-09-16
+
+      - name: Install rust-code-analysis-cli
+        run: cargo install rust-code-analysis-cli --version 0.0.25 --locked
+
+      - name: Complexity vs the checked-in baseline
+        run: python3 scripts/complexity_gate.py
+
+      # Informational: only the functions THIS PR changed, measured against
+      # the merge-base, so an author sees their own regressions apart from
+      # anything main grew. The blocking check is the step above.
+      - name: Complexity vs the merge-base (report only)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          base="$(git merge-base HEAD "origin/${{ github.base_ref }}")"
+          python3 scripts/complexity_gate.py --diff-base "$base" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------
+  # Integration tier (scripts/integration-tier.sh, list in
+  # scripts/integration-tier.txt): the fast cross-cutting anchors lanes run
+  # locally before handing off. NIGHTLY ONLY. The tier names a few water-sized
+  # `validation:` anchors, one per method family, and runs them with libtest's
+  # include-ignored flag from inside the script, so it is NOT a per-commit job:
+  # crates/ferric-cli/tests/ci_validation_tier_guard.rs keeps ignored tests out
+  # of push/PR jobs, and moving this job to push/PR is a policy change to make
+  # there, not here. Nightly, it proves the list still resolves on a clean
+  # runner (an entry FAILS when a named test is renamed or deleted).
+  #
+  # The matrix's second leg is the release-assertions smoke (audit T8): no job
+  # ran tests with debug_assertions off, and a test can depend on the profile
+  # (a debug_assert-driven #[should_panic], a cfg!(debug_assertions) check in
+  # production code). That leg turns debug assertions off for the test and dev
+  # profiles and runs the tier plus ferric-core's and ferric-tensors' whole
+  # default suites. Known red on arrival: ferric-tensors' einsum_macro test
+  # macro_axis_mismatch_panics_in_debug lacks #[cfg(debug_assertions)].
+  # ---------------------------------------------------------------------
+  integration-tier:
+    name: integration tier (nightly, debug assertions ${{ matrix.debug_assertions }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        debug_assertions: ["on", "off"]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: debuginfo
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_STRIP: debuginfo
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Same setup as anchor-mutations (see build-tests for the comments).
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost \
+            "$AGENT_TOOLSDIRECTORY/CodeQL" 2>/dev/null || true
+          sudo docker image prune --all --force > /dev/null 2>&1 || true
+
+      - name: Install system dependencies
+        run: |
+          sudo grep -rlE 'dl\.google\.com' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null \
+            | xargs -r sudo rm -fv
+          sudo sed -i -E 's|^([^#].*dl\.google\.com.*)$|# \1|' /etc/apt/sources.list 2>/dev/null || true
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake g++ gfortran \
+            libeigen3-dev libopenblas-dev liblapack-dev pkg-config \
+            libboost-dev patchelf zstd
+
+      - name: Install libint2
+        run: scripts/install-libint.sh "$LIBINT2_PREFIX"
+
+      - name: Install libxc
+        uses: ./.github/actions/install-libxc
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch @ 2026-09-16
+
+      - name: Restore cargo cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-v3-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-v3-${{ runner.os }}-
+
+      - name: Turn debug assertions off
+        if: matrix.debug_assertions == 'off'
+        run: |
+          echo "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_TEST_DEBUG_ASSERTIONS=false" >> "$GITHUB_ENV"
+
+      - name: Integration tier
+        shell: bash
+        run: |
+          scripts/integration-tier.sh --jobs 4 --log-dir "$RUNNER_TEMP/integration-tier-logs" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: ferric-core and ferric-tensors, debug assertions off
+        if: matrix.debug_assertions == 'off'
+        run: cargo test --no-fail-fast --locked -p ferric-core -p ferric-tensors

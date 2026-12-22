@@ -398,12 +398,18 @@ fn veff_vo(jk: &[(Array2<f64>, Array2<f64>); 2], so: [&SpinOrbitals<'_>; 2]) -> 
     })
 }
 
-/// `D^z_σ = C_v z^σ C_oᵀ + h.c.` over every occupied orbital.
+/// `D^z_σ = X C_oᵀ + h.c.` over every occupied orbital, `X` the
+/// [`response_factor`].
 fn response_density(so: &SpinOrbitals<'_>, z: &Array2<f64>) -> Array2<f64> {
-    let t = with_blas_threads(opt_in_blas_threads(), || {
-        so.c_vir().dot(z).dot(&so.c_occ_all().t())
-    });
+    let x = response_factor(so, z);
+    let t = with_blas_threads(opt_in_blas_threads(), || x.dot(&so.c_occ_all().t()));
     &t + &t.t()
+}
+
+/// `X = C_v z^σ` (`n × o`), the factor of [`response_density`] that
+/// [`ResponseJk::jk_factored`] takes.
+fn response_factor(so: &SpinOrbitals<'_>, z: &Array2<f64>) -> Array2<f64> {
+    with_blas_threads(opt_in_blas_threads(), || so.c_vir().dot(z))
 }
 
 /// Solve the coupled UHF Z-vector
@@ -439,6 +445,13 @@ fn solve_u_zvector(
     }
     let pool = jk.engine_pool(1e-14)?;
     let band = ferric_scf::reduce::resolve_band_bytes(budget_bytes);
+    // Fitted route: each spin's `K[D^z_σ]` from its `B_P C_o^σ`, transformed
+    // once per solve (`ResponseJk::jk_factored`, as the closed-shell
+    // `zvector` does); `None` keeps the density path.
+    let halves = [
+        jk.occupied_half_transform(so[0].c_occ_all().view())?,
+        jk.occupied_half_transform(so[1].c_occ_all().view())?,
+    ];
     // `H z` coupling term and the J/K of the unscaled D^z. The pair is first
     // scaled by the power of two that brings max|z| into (½, 1], so the
     // four-centre screening sees a unit-scale density (the reason
@@ -455,8 +468,14 @@ fn solve_u_zvector(
         };
         let mut jks = Vec::with_capacity(2);
         for s in 0..2 {
-            let dz = response_density(so[s], &(inv * &z[s]));
-            let (j, k) = jk.jk_with_pool(&dz, 1e-12, pool.as_ref(), band)?;
+            let zs = inv * &z[s];
+            let (j, k) = match &halves[s] {
+                Some(half) => jk.jk_factored(half, &response_factor(so[s], &zs))?,
+                None => {
+                    let dz = response_density(so[s], &zs);
+                    jk.jk_with_pool(&dz, 1e-12, pool.as_ref(), band)?
+                }
+            };
             jks.push((scale * &j, scale * &k));
         }
         let jks: [(Array2<f64>, Array2<f64>); 2] = [jks.remove(0), jks.remove(0)];
@@ -652,6 +671,14 @@ pub(crate) fn u_terms_gradient_timed(
         overlap_deriv_contract,
     };
     let (nocc_a, nocc_b) = check_reference(mol, uhf, corr, bounds.op, obs)?;
+    for (eps, nocc) in [
+        (Some(&uhf.eps_alpha), nocc_a),
+        (uhf.eps_beta.as_ref(), nocc_b),
+    ] {
+        if let Some(eps) = eps {
+            crate::zvector::check_frozen_core_split(eps, config.frozen_core, nocc)?;
+        }
+    }
     let budget_bytes = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
 
     let mut sum: Option<UTermParts> = None;
@@ -866,10 +893,28 @@ fn u_term_parts(
             op,
             crate::rimp2::eri3_budget_bytes(config.memory_budget_bytes),
         )?;
+        // b^σ_full as MO-row panels placed beside the amplitudes, both
+        // spins' b_ov and x^σ: whole in memory when it fits (the bits of
+        // the whole tensor), else on disk or recomputed, the same bits.
+        let resident = [
+            amps.inter_a.b_ov.len(),
+            amps.inter_b.b_ov.len(),
+            amps.t_aa.len(),
+            amps.t_bb.len(),
+            amps.t_ab.len(),
+            x_a.len(),
+            x_b.len(),
+        ]
+        .into_iter()
+        .fold(0usize, usize::saturating_add)
+        .saturating_mul(8);
+        let budget = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
         let mut out = Vec::with_capacity(2);
         for (s, x) in [(0usize, &x_a), (1, &x_b)] {
-            let b_full = crate::oo_rimp2::compute_b_full_mo_with(&ao, spins[s].c)?;
-            out.push(0.5 * crate::zvector::build_imat_ri(x, &b_full, &spins[s].orb));
+            let c = spins[s].c;
+            let res = crate::oo_rimp2::b_full_residency(ao.naux(), c.ncols(), resident, budget)?;
+            let mut b_full = ao.b_full_panels(c, &res)?;
+            out.push(0.5 * crate::zvector::build_imat_ri_panels(x, &mut b_full, &spins[s].orb)?);
         }
         acc.stop(tok);
         [out.remove(0), out.remove(0)]
@@ -1028,8 +1073,17 @@ pub(crate) fn solve_reference(
     let dfbs = PreparedBasis::new(mol, aux_basis)?;
     let mut cfg = scf_base.for_geometry_task();
     scf_jk.apply(&mut cfg);
-    if let (ScfJkMode::RiJk, Some(aux)) = (scf_jk.mode, scf_jk.aux.as_deref()) {
-        let budget = ferric_core::memory::resolve_budget_bytes(mp2_config.memory_budget_bytes);
+    // The route's J/K digest, when it names one (unset keeps `scf_base`'s):
+    // the UHF records it on `bounds`. Its direct J/K builds follow it; the
+    // open-shell response build keeps the legacy digest.
+    if scf_jk.jk_digest.is_some() {
+        cfg.jk_digest = scf_jk.jk_digest;
+    }
+    // ... and its shared-primitive kernel setting, likewise.
+    if scf_jk.gc_kernel.is_some() {
+        cfg.gc_kernel = scf_jk.gc_kernel;
+    }
+    if let (ScfJkMode::RiJk, Some(aux)) = (scf_jk.mode, scf_jk.aux.as_ref()) {
         let shape = crate::gradient_memory::UnrestrictedFittedGradientShape::new(
             mol,
             &obs,
@@ -1037,7 +1091,10 @@ pub(crate) fn solve_reference(
             aux,
             mp2_config.frozen_core,
         )?;
-        crate::gradient_memory::preflight_fitted_gradient_unrestricted(shape, budget)?;
+        crate::gradient_memory::preflight_fitted_gradient_unrestricted(
+            shape,
+            mp2_config.memory_budget_bytes,
+        )?;
         cfg.three_index_budget_bytes = mp2_config.memory_budget_bytes.unwrap_or(0);
     }
     let bounds = SchwarzBounds::compute(op, &obs)?;
@@ -1103,11 +1160,7 @@ mod tests {
             .with_density_conv(1e-11)
             .for_geometry_task();
         if let Some(aux) = route {
-            ScfJk {
-                mode: ScfJkMode::RiJk,
-                aux: Some(aux.to_string()),
-            }
-            .apply(&mut cfg);
+            ScfJk::rijk(ferric_scf::FitBasis::bundled(aux).unwrap()).apply(&mut cfg);
         }
         let ctx = ferric_core::parallel::ParallelContext::default();
         let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg).unwrap();

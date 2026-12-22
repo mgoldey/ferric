@@ -373,8 +373,8 @@ fn scf_config(method: &str) -> (RhfConfig, FrequencyReference) {
     let unrestricted = reference == FrequencyReference::Uhf;
     let mut cfg = RhfConfig::default()
         // Explicit EXACT J/K: `None` auto-enables RI-J for closed-shell KS.
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
         .with_energy_conv(SCF_ENERGY_CONV)
         .with_density_conv(SCF_DENSITY_CONV)
         .with_max_iter(500)

@@ -6,6 +6,7 @@ The derivations, proofs and measurements for `ferric-pcm` are in the ferric book
 
 | Section | Label | Page | Proof scripts | Verified boxes |
 |---|---|---|---|---|
+| Implicit solvation in the response | `td-pcm` | [`book/src/19-tddft/07-pcm.md`](../../book/src/19-tddft/07-pcm.md) | — | — |
 | The cavity and the boundary-element matrices | `cavity-and-bem` | [`book/src/22-implicit-solvation/01-cavity-and-bem.md`](../../book/src/22-implicit-solvation/01-cavity-and-bem.md) | `scripts/pcm_ief_sympy.py` | `pcm.bem.diagonal`, `pcm.bem.funk-hecke` |
 | The IEF-PCM operators, the symmetrized solve and the sphere limits | `ief-operators` | [`book/src/22-implicit-solvation/02-ief-operators.md`](../../book/src/22-implicit-solvation/02-ief-operators.md) | `scripts/pcm_ief_sympy.py` | `pcm.solve.symmetrized`, `pcm.sphere.discrete`, `pcm.sphere.kirkwood` |
 | The reaction field in the Fock matrix | `reaction-field` | [`book/src/22-implicit-solvation/03-reaction-field.md`](../../book/src/22-implicit-solvation/03-reaction-field.md) | `scripts/pcm_ief_sympy.py` | `pcm.fock.reaction-field` |

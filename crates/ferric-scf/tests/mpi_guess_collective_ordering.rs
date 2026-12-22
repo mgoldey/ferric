@@ -30,6 +30,15 @@
 //!      that makes the test meaningful rather than vacuous: a reduce that
 //!      silently matched the wrong pair of buffers would corrupt the density
 //!      even on the runs that happen not to trip MPI's own size check.
+//!      Checked twice: element-wise against rank 0's broadcast copy, and as a
+//!      min/max all-reduce of a 64-bit hash of the bits.
+//!   3. The guess issues NO collective at all: rank 0 alone builds it once
+//!      more, then every rank joins one reduction. The first fix (2026-09)
+//!      serialized the per-element builds under MPI; that kept their
+//!      collectives in a rank-agreed order but still issued them, and it hangs
+//!      here. Since 2026-11-28 the free-atom solves run on a local context
+//!      (`guess::free_atom_density`), so the builds are rayon-parallel again
+//!      on every rank and need no ordering.
 //!
 //! Without `--features mpi` this is an ordinary single-process test (size==1),
 //! so `cargo test -p ferric-scf` still exercises the serial path.
@@ -132,4 +141,50 @@ fn minao_guess_is_collective_order_safe_across_ranks() {
             );
         }
     }
+
+    // Bit checksum of the whole density, min/max-reduced: every rank must hold
+    // the same 64-bit FNV-1a hash of the bits (a second, layout-independent
+    // view of the comparison above).
+    let hash = fnv1a(d.as_standard_layout().as_slice().unwrap());
+    let (hi_max, hi_min) = ctx.all_reduce_extremes((hash >> 32) as f64);
+    let (lo_max, lo_min) = ctx.all_reduce_extremes((hash & 0xffff_ffff) as f64);
+    if ctx.is_root() {
+        eprintln!("[minao-order] guess bit hash 0x{hash:016x} on rank 0");
+    }
+    assert!(
+        hi_max == hi_min && lo_max == lo_min,
+        "rank {}: the ranks' guess bit hashes differ (this rank 0x{hash:016x})",
+        ctx.rank
+    );
+
+    // The guess issues NO collective at all. Rank 0 alone builds it once
+    // more; every rank then joins one min/max reduction. Were any collective
+    // left inside the guess, rank 0's would be matched against the other
+    // ranks' reduction below and the job would abort (count mismatch) or
+    // hang (CI's `timeout 300`), instead of every rank seeing 1.0 here.
+    // No collectives is what makes the guess a function of (molecule, basis)
+    // alone, so identical on every rank and to a single-rank run.
+    if ctx.is_root() {
+        let again = minao_projection_guess(&mol, &prep, prep.basis_set()).unwrap();
+        assert_eq!(
+            again, d,
+            "rank 0's solo rebuild differs from its earlier ones"
+        );
+    }
+    let (hi, lo) = ctx.all_reduce_extremes(1.0);
+    assert_eq!(
+        (hi, lo),
+        (1.0, 1.0),
+        "a rank-0-only guess build disturbed a collective"
+    );
+}
+
+/// 64-bit FNV-1a over the bits of `data`.
+fn fnv1a(data: &[f64]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325, |h, x| {
+        x.to_bits()
+            .to_le_bytes()
+            .iter()
+            .fold(h, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+    })
 }

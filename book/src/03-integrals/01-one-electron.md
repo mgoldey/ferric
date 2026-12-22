@@ -27,7 +27,7 @@ The plan:
 | Entry point | Location |
 |---|---|
 | Rust | `ferric-integrals/src/oneelectron.rs::{overlap,kinetic,nuclear,hcore,hcore_ecp,dipole,second_moment,r2_moment}` |
-| Python | `AoIntegrals` (`crates/ferric-python/ferric.pyi`) |
+| Python | `AoIntegrals` (`crates/ferric-python/python/ferric/ferric.pyi`) |
 
 ## Basis functions and the integrals {#one-electron-basis-functions-integrals}
 
@@ -119,6 +119,9 @@ once and the block is mirrored. Here is the serial branch of
 let mut eng = make_eng();                       // one engine for the whole loop
 for s1 in 0..nsh {
     for s2 in 0..=s1 {                          // each unordered pair once
+        if !screen.keep(s1, s2) {
+            continue;                           // bound under threshold: block stays zero
+        }
         let block = eng.compute_1e_block(prep, s1, s2);   // n1 x n2, row-major
         let n1 = dims[s1];
         let n2 = dims[s2];
@@ -133,7 +136,7 @@ for s1 in 0..nsh {
 }
 ```
 
-Three points about it:
+Four points about it:
 
 - **The operator lives in the engine.** The same loop builds $S$, $T$ and $V$.
   The caller passes `make_eng`, which builds an overlap, kinetic or
@@ -148,6 +151,34 @@ Three points about it:
 - **Small jobs stay serial.** Below 64 shells the loop above runs on one
   thread. A free-atom SCF then does not pay for engine construction on every
   worker.
+
+- **Far shell pairs are skipped.** libint2's one-body engine does no primitive
+  screening, so without help every pair is computed and $V$ also loops over
+  every nucleus inside each pair, which is $O(N_{\mathrm{sh}}^2
+  N_{\mathrm{atom}})$. `ferric-integrals/src/pair_screen.rs::PairScreen` bounds
+  the largest element of a pair's block, in the form $|d_i d_j|\,g_A g_B\,
+  e^{-\mu_{ij} R_{AB}^2}$ times exact Gaussian radial moments of the
+  polynomial factor, with $\mu_{ij} = ab/(a+b)$ for primitive exponents $a$,
+  $b$, and skips the pair when the bound is under
+  `ferric-integrals/src/pair_screen.rs::DEFAULT_PAIR_THRESHOLD` ($10^{-30}$). For $V$
+  the potential of a radial density is
+  largest at its centre, so one bound with $\sum_C |Z_C|$ covers every
+  nucleus. Kept blocks are the same libint2 calls as before, so they are
+  bit-identical; a skipped block is exactly zero, as libint2 itself returns
+  for a fully screened pair. `overlap_with_threshold` and its siblings take
+  the threshold, with `0.0` for no screening. Kept pairs still sum over all
+  nuclei because the $1/R$ tail of $V$ does not decay, so $V$ scales as
+  $N^2$, not $N$.
+
+  The default is far below the engines' $10^{-14}$ precision because a cutoff
+  is a distance at which atoms stop coupling. A symmetric molecule split there
+  has an exactly degenerate core guess: H$_2$ in STO-3G at 11 Å, cut at
+  $10^{-14}$, converged to a localized ionic RHF state with zero correlation
+  energy. At $10^{-30}$ that happens beyond about 15 Å in minimal bases, for
+  1.3–1.6× the $V$ time of $10^{-14}$ (C96 in def2-SVP: 1.7 s against 1.3 s;
+  C128: 3.2 s against 2.0 s, and 26.4 s unscreened). Callers who do not
+  stretch bonds that far can loosen it through the `*_with_threshold`
+  functions.
 
 ### Multipoles
 
@@ -189,6 +220,7 @@ the other two. The crate's tests do this.
 | every bundled basis set loads to the published contractions (RHF and RI-MP2 against PySCF) | `crates/ferric-mp2/tests/basis_coverage_vs_pyscf.rs`, `crates/ferric-mp2/tests/validation_basis_coverage.rs`; the basis row of `site/src/reference/validation.md` | per row |
 | translation identity of the second moments | `ferric-integrals/src/oneelectron.rs::second_moment_translational_identity` | rounding |
 | shifted-origin $S$, $T$, $V$ blocks: zero shift is bitwise the plain block | `crates/ferric-integrals/tests/one_electron_shifted.rs` | bitwise |
+| screened $S$, $T$, $V$ against unscreened, and the pair bound against every block | `crates/ferric-integrals/tests/oneelectron_screen.rs` | $10^{-13}$ |
 
 No proof script covers this section: the integrals are libint2's, and the
 section adds conventions, not derivations. The translation identity of the

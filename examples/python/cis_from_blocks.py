@@ -104,7 +104,10 @@ def main() -> None:
     aux = ferric.BasisSet.bundled("cc-pvdz-ri")
     ints = ferric.AoIntegrals(mol, bs)
     w_df = cis_singlets(
-        ints, orbitals_of(ferric.run_rhf(mol, bs), ints.nelec // 2), 3, aux
+        ints,
+        orbitals_of(ferric.run_rhf(mol, bs), ints.nelec // 2),
+        3,
+        aux,
     )
     ref = np.asarray(
         ferric.run_tddft(

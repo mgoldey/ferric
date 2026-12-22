@@ -133,14 +133,21 @@ pub fn uncontracted_basis(bs: &BasisSet) -> Result<BasisSet, FerricError> {
 /// primitive overlap `S_l(a, b) = (2 sqrt(ab) / (a + b))^(l + 3/2)`, as
 /// libint2 normalizes a contracted shell.
 pub fn contraction_matrix(mol: &Molecule, bs: &BasisSet) -> Result<Array2<f64>, FerricError> {
+    // Each atom's contracted shells, in the one shell order of
+    // `BasisSet::shells_on` (the order `PreparedBasis::new` builds, for this
+    // basis and for the uncontracted one alike).
+    let mut per_atom: Vec<(usize, Vec<Shell>)> = Vec::new();
+    for (ai, sh) in bs.shells_on(mol)? {
+        match per_atom.last_mut() {
+            Some((a, con)) if *a == ai => con.push(sh.clone()),
+            _ => per_atom.push((ai, vec![sh.clone()])),
+        }
+    }
     let mut n_unc = 0usize;
     let mut n_con = 0usize;
-    let mut unc_per_atom = Vec::with_capacity(mol.atoms.len());
-    for atom in &mol.atoms {
-        let con = bs
-            .for_element(atom.z)
-            .ok_or_else(|| bs.missing_element_error(atom.z))?;
-        let unc = uncontract_shells(atom.z, con)?;
+    let mut unc_per_atom = Vec::with_capacity(per_atom.len());
+    for (ai, con) in &per_atom {
+        let unc = uncontract_shells(mol.atoms[*ai].z, con)?;
         n_unc += unc.iter().map(|s| ncomp(s.l, s.pure)).sum::<usize>();
         n_con += con.iter().map(|s| ncomp(s.l, s.pure)).sum::<usize>();
         unc_per_atom.push(unc);
@@ -148,14 +155,15 @@ pub fn contraction_matrix(mol: &Molecule, bs: &BasisSet) -> Result<Array2<f64>, 
     let mut c = Array2::<f64>::zeros((n_unc, n_con));
     let mut row0 = 0usize;
     let mut col = 0usize;
-    for (atom, unc) in mol.atoms.iter().zip(&unc_per_atom) {
+    for ((ai, con), unc) in per_atom.iter().zip(&unc_per_atom) {
+        let atom = &mol.atoms[*ai];
         let mut index: HashMap<(i32, u64), usize> = HashMap::new();
         let mut r = row0;
         for sh in unc {
             index.insert((sh.l, sh.exponents[0].to_bits()), r);
             r += ncomp(sh.l, sh.pure);
         }
-        for sh in bs.for_element(atom.z).unwrap_or_default() {
+        for sh in con {
             let lf = sh.l as f64;
             let mut norm2 = 0.0;
             for (a, ca) in sh.exponents.iter().zip(&sh.coefficients) {
@@ -395,5 +403,37 @@ pub fn reference_hcore(
             }
             Ok(h)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The contraction matrix of a molecule is bitwise the block diagonal of
+    /// its one-atom matrices, in atom order: the atom-major layout the old
+    /// `mol.atoms` × `for_element` walk built, now read from `shells_on`.
+    #[test]
+    fn contraction_matrix_is_atom_block_diagonal_bitwise() {
+        let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
+        let bs = ferric_core::basis::bundled("cc-pvdz").unwrap();
+        let c = contraction_matrix(&mol, &bs).unwrap();
+        let (mut r0, mut c0) = (0, 0);
+        let mut expect = Array2::<f64>::zeros(c.dim());
+        for atom in &mol.atoms {
+            let one = Molecule {
+                atoms: vec![atom.clone()],
+                ..mol.clone()
+            };
+            let b = contraction_matrix(&one, &bs).unwrap();
+            let (nr, nc) = b.dim();
+            expect.slice_mut(s![r0..r0 + nr, c0..c0 + nc]).assign(&b);
+            (r0, c0) = (r0 + nr, c0 + nc);
+        }
+        assert_eq!((r0, c0), c.dim());
+        assert!(c
+            .iter()
+            .zip(&expect)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
     }
 }

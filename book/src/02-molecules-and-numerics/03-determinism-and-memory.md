@@ -56,15 +56,21 @@ first,
 
 Called from a rayon worker, the resolver returns 1. That covers a serial
 section that runs as one task of a parallel region, such as the free-atom
-SCFs of the SAD guess. The first lines of
-`ferric-core/src/blas_threads.rs::opt_in_blas_threads_with` are the guard and
-the precedence:
+SCFs of the SAD guess. `ferric-core/src/blas_threads.rs::opt_in_blas_threads_with`
+is the guard and a call to the precedence:
 
 <!-- excerpt: ferric-core/src/blas_threads.rs::opt_in_blas_threads_with -->
 ```rust
 if rayon::current_thread_index().is_some() {
     return 1;                                  // inside a parallel region: rayon owns the cores
 }
+serial_width_with(get)                         // outside: the serial-section width
+```
+
+The precedence is in `ferric-core/src/blas_threads.rs::serial_width_with`:
+
+<!-- excerpt: ferric-core/src/blas_threads.rs::serial_width_with -->
+```rust
 let explicit = EXPLICIT_SERIAL.load(Ordering::SeqCst);   // TOML / Python setting, 0 = unset
 effective_blas_threads(resolve_serial_blas_threads(
     (explicit > 0).then_some(explicit),        // 1. explicit
@@ -102,15 +108,31 @@ let restore_to = if outer.0 > 0 {
         Err(b) => b,                            // otherwise: the recorded baseline
     }
 };
-let _restore = Restore(restore_to, outer);      // restores on drop, also on panic
+let raised = n > 1;
+if raised {
+    raised_scope_enter();                       // counts raised scopes in the whole process
+}
+let _restore = Restore(restore_to, outer, raised);   // restores on drop, also on panic
 SCOPE.with(|s| s.set((outer.0 + 1, n)));
-unsafe { openblas_set_num_threads(n) };
+set_count(n);
 f()
 ```
 
 The excerpt starts after the clamp and the debug assertion that `n > 1` is
 never requested on a rayon worker, and the definition of the `Restore` guard
-is removed.
+is removed. When a raised scope (`n > 1`) closes, the guard calls
+`raised_scope_exit`, which counts raised scopes across all threads. The last
+one to close, at a process baseline of 1, parks the OpenBLAS pool
+(`park_blas_pool`): it stops the worker threads, which would otherwise spin in
+`sched_yield` for OpenBLAS's thread timeout and compete with the rayon
+workers that follow a serial section. The next threaded call starts them
+again. The stopped pool is also cut to the serial-section width, only ever
+smaller, so a process whose rayon pool is narrower than the machine (an MPI
+rank, an affinity-limited run) restarts as many workers as its serial
+sections use, not one per logical CPU. `init_threading` makes the same cut
+once at start-up. A baseline above 1 never parks, because parking would only
+respawn a busy pool. No result changes, since every call splits its work by the
+requested count, not the pool size.
 
 **Stack size.** OpenBLAS's threaded LU (`dgetrf_parallel`) takes about
 527 KiB of stack per frame and recurses, 4 frames deep at $n = 113$. That is
@@ -137,24 +159,55 @@ ascending order that does not depend on the thread count. The remaining
 dependence is the serial BLAS count, below.
 
 The RI-MP2 energy (section @sec:closed-shell-ri-mp2) shows the pattern. Each occupied orbital
-$i$ gets its own partial sums on some worker, the partials are collected
-into a vector indexed by $i$, and one thread adds them in order. From
-`ferric-mp2/src/rimp2.rs::spin_components_from_blocks`, the driver that
-`ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu` calls, with
-the body of the per-$i$ closure removed:
+$i$ gets its own partial sums on some worker, the partials are handed back in
+ascending $i$, and one thread adds them in order.
+`ferric-mp2/src/rimp2.rs::spin_components_from_blocks` is the driver that
+`ferric-mp2/src/rimp2.rs::spin_components_cpu_at_width` calls:
 
 <!-- excerpt: ferric-mp2/src/rimp2.rs::spin_components_from_blocks -->
 ```rust
-let partials: Vec<(f64, f64)> = (0..nocc)
-    .into_par_iter()                     // parallel over i
-    .map(|i| {
-        // ... (e_os_i, e_ss_i) = sum over j >= i of the pair energies
-        (e_os_i, e_ss_i)
-    })
-    .collect();                          // ordered by i, whatever worker ran it
+let mut partials = Vec::with_capacity(n);
+crate::worker_width::ordered_waves(
+    n,
+    width.wave_len(G_I_WIDTH, n),        // tasks per wave
+    |i| pair_partial(&pair_block, eps, dims, kappa, i),   // (e_os_i, e_ss_i)
+    |_, p| partials.push(p),             // called in ascending i
+);
+sum_pair_partials(&partials)
+```
+
+The parallel half is `ferric-mp2/src/worker_width.rs::ordered_waves`. It runs
+the tasks in waves of at most `wave` at once, each wave a rayon fan-out, and
+hands each wave's results to `consume` in index order:
+
+<!-- excerpt: ferric-mp2/src/worker_width.rs::ordered_waves -->
+```rust
+while i0 < n {
+    let i1 = i0.saturating_add(wave).min(n);
+    let part: Vec<T> = (i0..i1).into_par_iter().map(&task).collect();  // ordered by i
+    for (k, r) in part.into_iter().enumerate() {
+        consume(i0 + k, r);              // ascending i, whatever worker ran it
+    }
+    i0 = i1;
+}
+```
+
+The wave length bounds how many per-$i$ blocks are alive at once. When the
+memory budget holds a block for every worker of the pool, one wave covers all
+$i$ and rayon balances the tasks. When it does not, the wave is the number of
+blocks the budget holds (`ferric-mp2/src/worker_width.rs::WorkerWidth`). The
+budget-derived width is computed from the problem size and the budget only,
+never from the thread count, and the order in which the partials reach the sum
+is the same at every wave length, so the energy has the same bits at any width
+and any pool size.
+
+The serial half is `ferric-mp2/src/rimp2.rs::sum_pair_partials`:
+
+<!-- excerpt: ferric-mp2/src/rimp2.rs::sum_pair_partials -->
+```rust
 let mut e_os = 0.0;
 let mut e_ss = 0.0;
-for (e_os_i, e_ss_i) in partials {       // serial, ascending i
+for &(e_os_i, e_ss_i) in partials {      // serial, ascending i
     e_os += e_os_i;
     e_ss += e_ss_i;
 }
@@ -162,7 +215,9 @@ for (e_os_i, e_ss_i) in partials {       // serial, ascending i
 
 A rayon `reduce` would be shorter and would change the bits with the worker
 count. The cost of the
-fixed order is one vector of `nocc` pairs and a serial loop over it.
+fixed order is one vector of `nocc` pairs and a serial loop over it. The MPI
+path gathers every rank's partials into one list ordered by $i$ and calls
+`sum_pair_partials` on it, so its total is added in the same order.
 
 The contraction engine's row-banded matrix product gives the same bits for
 every worker count because every even band width rounds identically
@@ -203,6 +258,42 @@ once, with this precedence (`ferric-core/src/memory.rs::resolve_budget_bytes`):
 
 In step 4, the available memory is the smaller of the process's cgroup limit
 and `MemAvailable`, and the factor 0.8 leaves headroom.
+
+### Tensors on disk
+
+A tensor that does not fit the budget need not refuse the job. It can be in
+memory, on disk in an unlinked scratch file (random row access), streamed from
+disk (read ahead, panel by panel), or streamed recomputed: not stored at all,
+and regenerated panel by panel each time it is read. Two keys control it:
+
+| Setting | Default | `[memory]` key | Python | Environment |
+|---|---|---|---|---|
+| Where movable tensors live | `auto` | `storage = "auto"`, `"memory"`, `"disk"` or `"recompute"` | `ferric.set_storage(storage=)` | `FERRIC_STORAGE` |
+| Scratch directory | `$TMPDIR`, else `/tmp` | `scratch_dir = "/path"` | `ferric.set_storage(scratch_dir=)` | `FERRIC_SCRATCH_DIR` |
+
+As for `budget_gb`, the explicit setting beats the environment, which beats the
+default. `auto` moves tensors to disk only when the plan does not fit, and recomputes
+the ones a method can regenerate when the scratch directory has no room;
+`memory` never uses disk and refuses instead; `disk` moves every movable
+tensor (the setting the tests use); `recompute` regenerates every recomputable
+tensor and puts the other movable ones on disk. An unknown `storage` value, or a `scratch_dir` that does not
+exist or is not a directory, is an error at start-up.
+
+All four modes give identical bits. Every panel width and every summation
+order is a function of the problem shape and the budget only, never of the
+tier or the thread count, and the tests compare disk against memory with
+`f64::to_bits`.
+
+A write to scratch keeps the partition from filling: it leaves free the larger
+of 2 GB and 2% of the free space. A tensor that would eat into that margin is
+refused before anything is written, with a message of this form:
+
+```text
+needs 12.40 GB of scratch disk in /tmp but only 13.10 GB is free there (a 2.00 GB margin
+is kept so the write cannot fill the partition). Remedies: raise [memory] budget_gb /
+FERRIC_MEM_BUDGET_GB so it stays in memory, or point scratch at a larger disk
+([memory] scratch_dir / FERRIC_SCRATCH_DIR).
+```
 
 ### One pool for the whole process
 
@@ -268,10 +359,11 @@ in the last digits, and two runs at one budget are bit-identical (section
 
 ## Known limits
 
-Checked 2026-11-19.
+Checked 2026-12-06.
 
-- A library or Python caller installs no pool, so each check there compares
-  its own allocation with the whole budget.
+- A Rust library caller that opens no `PoolScope` has no pool, so each check
+  there compares its own allocation with the whole budget. The Python entry
+  points each open a scoped pool for the call.
 - `OPENBLAS_NUM_THREADS` above 1 is honored and oversubscribes rayon regions.
 
 ## Sources

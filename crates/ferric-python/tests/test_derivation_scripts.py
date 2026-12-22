@@ -29,7 +29,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 import sympy  # noqa: F401  (a missing sympy must fail, not skip)
 
 SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
@@ -461,6 +460,33 @@ CASES = [
                 "FAIL [F2]",
             ),
             ("return (c @ u)[:, :k]", "return (c @ u.T)[:, :k]", "FAIL [F3]"),
+        ],
+    ),
+    (
+        "zvector_factored_k_sympy.py",
+        15,
+        [
+            ("    return g + g.T", "    return g", "FAIL [Z1]"),
+            (
+                "return j_ri(bs, d), k_factored(bs, half_transform(bs, c_o), x)",
+                "return j_ri(bs, d), k_factored(bs, half_transform(bs, x), x)",
+                "FAIL [Z2]",
+            ),
+            (
+                "return az2 / 2, scale * jz, scale * kz",
+                "return az2, scale * jz, scale * kz",
+                "FAIL [Z2]",
+            ),
+            (
+                "c_o = c[:, :nocc]  # every occupied orbital (first_occ = 0)",
+                "c_o = c[:, 1 : nocc + 1]  # every occupied orbital (first_occ = 0)",
+                "FAIL [N2]",
+            ),
+            (
+                "c_o = cs[s][:, : noccs[s]]",
+                "c_o = cs[0][:, : noccs[s]]",
+                "FAIL [Z3]",
+            ),
         ],
     ),
     (
@@ -1424,6 +1450,57 @@ CASES = [
         ],
     ),
     (
+        "lmp2_attenuated_pair_skip_sympy.py",
+        30,
+        [
+            (
+                "neumann = I2 - X + X * X * (I2 + X).inv()",
+                "neumann = I2 - X",
+                "claim 1: split",
+            ),
+            (
+                "S = m22 - m12 * m12 / m11",
+                "S = m22 + m12 * m12 / m11",
+                "claim 2: Schur",
+            ),
+            (
+                "rem = g * g / (1.0 - g) * np.hypot(uA, uB) * np.hypot(vA, vB)",
+                "rem = 0.0",
+                "claim 4: bound",
+            ),
+            (
+                "lam_lb = 1.0 / np.sum(Linv * Linv)",
+                "lam_lb = np.linalg.eigvalsh(V).max()",
+                "claim 5: floor",
+            ),
+            (
+                "wv = (np.abs(Fp) / D[None, :]).sum(axis=1)",
+                "wv = 0.0 * (np.abs(Fp) / D[None, :]).sum(axis=1)",
+                "claim 6: dressed",
+            ),
+            (
+                "np.linalg.cholesky(V - (sigma + c) * np.eye(d))",
+                "np.linalg.cholesky(V + (sigma + c) * np.eye(d))",
+                "claim 7: an unverified shift",
+            ),
+            (
+                "c[k] * np.linalg.norm(x[shells[k]]) for k in Bsh",
+                "c[k] * np.linalg.norm(x[shells[k]]) ** 2 for k in Bsh",
+                "claim 8: shell-wise triangle",
+            ),
+            (
+                "lb = np.sqrt(max(ti) / F) * v_lb  # claim 9: prefilter",
+                "lb = np.sqrt(1e4 * max(ti) / F) * v_lb  # claim 9: prefilter",
+                "claim 9: prefilter lower bound",
+            ),
+            (
+                "    delta = eta / lam_d  # claim 10: delta",
+                "    delta = 0.0  # claim 10: delta",
+                "claim 10: J allowance",
+            ),
+        ],
+    ),
+    (
         "lmp2_direct_maps_sympy.py",
         10,
         [
@@ -1524,7 +1601,7 @@ CASES = [
     ),
     (
         "lmp2_lambda_boys_sympy.py",
-        10,
+        25,
         [
             (
                 "pair_grad = sum(4 * w * (X[p, p] - X[q, q]) * X[p, q]",
@@ -1545,6 +1622,16 @@ CASES = [
                 "    return sp.atan2(-Bb_, Ab_) / 4",
                 "    return sp.atan2(Bb_, Ab_) / 4",
                 "S4: Boys",
+            ),
+            (
+                "2 * comm(diagm(A_), X) + comm(comm(eta",
+                "comm(diagm(A_), X) + comm(comm(eta",
+                "S5: Hessian",
+            ),
+            (
+                "return to_mat(np.linalg.solve(-H, gamma_num(Xm, Fm, lam_v)[iu]))",
+                "return to_mat(np.linalg.solve(H, gamma_num(Xm, Fm, lam_v)[iu]))",
+                "S6: Newton",
             ),
         ],
     ),
@@ -1608,6 +1695,32 @@ CASES = [
                 "    return pa * pb * gsym(a, i, b, j)",
                 "    return -pa * pb * gsym(a, i, b, j)",
                 "FAIL claim 7",
+            ),
+        ],
+    ),
+    (
+        "cc_adc2_singlets_sympy.py",
+        10,
+        [
+            (
+                "def adc2_m11(x, theta=THETA, xi_scale=-0.5)",
+                "def adc2_m11(x, theta=THETA, xi_scale=-1.0)",
+                "FAIL [m11-jacobian]",
+            ),
+            (
+                "def k_prime(x, exchange=0.5)",
+                "def k_prime(x, exchange=1.0)",
+                "FAIL [m11-jacobian]",
+            ),
+            (
+                "G_PAB = 0.5  # G = 1 - G_PAB P_ab",
+                "G_PAB = 1.0  # G = 1 - G_PAB P_ab",
+                "FAIL [spin-orbital-spectrum]",
+            ),
+            (
+                "    return half + half.transpose(1, 0, 3, 2) if both_halves else half",
+                "    return half",
+                "FAIL [spin-orbital-spectrum]",
             ),
         ],
     ),
@@ -1726,6 +1839,28 @@ CASES = [
                 "iajb * (T - T.transpose(0, 3, 2, 1))",
                 "[FAIL] claim 6",
             ),
+            (
+                "[[w[a, b, c, d] - w[a, b, d, c] for (c, d) in v_lt]",
+                "[[w[a, b, c, d] + w[a, b, d, c] for (c, d) in v_lt]",
+                "[FAIL] claim 8",
+            ),
+        ],
+    ),
+    (
+        "fno_mp2_sympy.py",
+        15,
+        [
+            (
+                "EXCHANGE = 1.0  # density",
+                "EXCHANGE = 0.0  # density",
+                "FAIL [claim 2 density]",
+            ),
+            (
+                "SEMICANONICAL = True",
+                "SEMICANONICAL = False",
+                "FAIL [claim 3 exact limit]",
+            ),
+            ("ENERGY_EXCHANGE = 1.0", "ENERGY_EXCHANGE = 0.0", "FAIL [claim 2 energy]"),
         ],
     ),
     (
@@ -1758,6 +1893,14 @@ CASES = [
         ],
     ),
     (
+        "gw_contour_deformation_sympy.py",
+        10,
+        [
+            ("R_OCC_SIGN = -1", "R_OCC_SIGN = +1", "FAIL [CD1]"),
+            ("PREF_CLOSED = 4", "PREF_CLOSED = 2", "FAIL [CD2]"),
+        ],
+    ),
+    (
         "gw_hybrid_vmf_sympy.py",
         15,
         [
@@ -1767,6 +1910,32 @@ CASES = [
                 "FAIL [H1]",
             ),
             ("shift = Sx - v_mf", "shift = Sx - vsl", "FAIL [H2]"),
+        ],
+    ),
+    (
+        "bse_full_sympy.py",
+        10,
+        [
+            (
+                "b_mat[ia, jb] = 2.0 * coul_x - screened(i, b_loc, a_loc, j)",
+                "b_mat[ia, jb] = 1.0 * coul_x - screened(i, b_loc, a_loc, j)",
+                "FAIL [N1]",
+            ),
+            (
+                "b_mat[ia, jb] = 2.0 * coul_x - screened(i, b_loc, a_loc, j)",
+                "b_mat[ia, jb] = 2.0 * coul_x + screened(i, b_loc, a_loc, j)",
+                "FAIL [N1]",
+            ),
+            (
+                "m = amb_sqrt @ (a_mat + b_mat) @ amb_sqrt",
+                "m = amb_sqrt @ (a_mat - b_mat) @ amb_sqrt",
+                "FAIL [N1]",
+            ),
+            (
+                "xpy = (amb_sqrt @ z) / np.sqrt(omega)",
+                "xpy = (amb_sqrt @ z) / omega",
+                "FAIL [N3]",
+            ),
         ],
     ),
     (
@@ -2296,6 +2465,49 @@ CASES = [
         ],
     ),
     (
+        "tddft_pcm_sympy.py",
+        10,
+        [
+            ("    return 0.5 * (q + q.T)\n", "    return q\n", "[FAIL] P4a"),
+            (
+                'return 2.0 if spin == "singlet" else 0.0',
+                'return 1.0 if spin == "singlet" else 0.0',
+                "[FAIL] P4b",
+            ),
+            (
+                'return 2.0 if spin == "singlet" else 0.0',
+                'return 2.0 if spin == "singlet" else 2.0',
+                "[FAIL] P2",
+            ),
+            (
+                "np.block([[li.T @ q @ lj for lj in ls] for li in ls])",
+                "np.block([[li.T @ q @ lj if li is lj else 0 * (li.T @ q @ lj) for lj in ls] for li in ls])",
+                "[FAIL] P5",
+            ),
+        ],
+    ),
+    (
+        "srsh_sympy.py",
+        10,
+        [
+            (
+                "    return [alpha + beta, -beta, omega]\n",
+                "    return [alpha + beta, beta, omega]\n",
+                "[FAIL] S1",
+            ),
+            (
+                "    return (1 - a) * e_pbe - b * e_sr\n",
+                "    return (1 - a) * e_pbe\n",
+                "[FAIL] S2",
+            ),
+            (
+                "    values = list(applied) if applied is not None else list(DEFAULTS)\n",
+                "    values = list(DEFAULTS)\n",
+                "[FAIL] S4",
+            ),
+        ],
+    ),
+    (
         "tddft_response_sympy.py",
         10,
         [
@@ -2530,6 +2742,28 @@ CASES = [
                 "return 3.0 / np.pi * np.sum",
                 "return 3.0 / (2 * np.pi) * np.sum",
                 "FAIL P5",
+            ),
+        ],
+    ),
+    (
+        "rpax_plasmon_sympy.py",
+        15,
+        [
+            ("MB_HALF = 0.5", "MB_HALF = 1.0", "FAIL [e2-identity]"),
+            (
+                "TRIPLET_MULT = 3.0",
+                "TRIPLET_MULT = 1.0",
+                "FAIL [plasmon-vs-definition]",
+            ),
+            (
+                "singlet = (k - jp, k - xp)",
+                "singlet = (0.5 * k - jp, k - xp)",
+                "FAIL [plasmon-vs-definition]",
+            ),
+            (
+                "triplet = (-jp, -xp)",
+                "triplet = (jp, -xp)",
+                "FAIL [spectrum-vs-spin-orbital]",
             ),
         ],
     ),

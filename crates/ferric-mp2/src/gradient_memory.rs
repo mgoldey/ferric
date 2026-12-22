@@ -57,15 +57,15 @@ pub struct FittedGradientShape {
 
 impl FittedGradientShape {
     /// The shapes of `mol` in `obs` with correlation aux `dfbs` and JK aux
-    /// `jk_aux` (a bundled name), `frozen_core` frozen orbitals.
+    /// `jk_aux`, `frozen_core` frozen orbitals.
     pub fn new(
         mol: &Molecule,
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
-        jk_aux: &str,
+        jk_aux: &ferric_scf::FitBasis,
         frozen_core: usize,
     ) -> Result<Self, FerricError> {
-        let jk = PreparedBasis::new(mol, &ferric_core::basis::bundled(jk_aux)?)?;
+        let jk = jk_aux.prepare(mol)?;
         let nocc_total = (mol.nelec() as usize) / 2;
         Ok(FittedGradientShape {
             nao: obs.nbasis(),
@@ -180,13 +180,14 @@ pub fn fitted_gradient_plan(
 
 /// Refuse a fitted MP2-family gradient whose declared peak
 /// ([`fitted_gradient_plan`], with the process's resident set at entry) does
-/// not fit `budget_bytes`, before any integral is computed. The error names
-/// every term and the two ways out.
+/// not fit the budget `explicit_budget` resolves to
+/// ([`ferric_core::memory::resolve_budget_bytes`]), before any integral is
+/// computed. The error names every term and the two ways out.
 pub fn preflight_fitted_gradient(
     s: FittedGradientShape,
-    budget_bytes: usize,
+    explicit_budget: Option<usize>,
 ) -> Result<(), FerricError> {
-    let baseline = ferric_core::memory::read_own_rss_bytes().unwrap_or(0);
+    let (budget_bytes, baseline) = budget_and_rss_baseline(explicit_budget);
     fitted_gradient_plan(s, budget_bytes, baseline)
         .check()
         .map_err(|e| {
@@ -196,6 +197,17 @@ pub fn preflight_fitted_gradient(
                  reference ([scf] jk = \"exact\", Python scf_jk=\"exact\")"
             ))
         })
+}
+
+/// The resolved budget of a preflight and the process RSS it starts from.
+/// When the budget came from the OS (`MemAvailable`, which already excludes
+/// the allocator's retained free heap), resolving it hands that heap back
+/// first (`ferric_core::memory`), so the RSS read after it does not count it
+/// a second time.
+fn budget_and_rss_baseline(explicit_budget: Option<usize>) -> (usize, usize) {
+    let budget_bytes = ferric_core::memory::resolve_budget_bytes(explicit_budget);
+    let baseline = ferric_core::memory::read_own_rss_bytes().unwrap_or(0);
+    (budget_bytes, baseline)
 }
 
 /// [`EXCHANGE_CHANNEL_RANK2_BOUND`] of the open-shell bilinear derivative
@@ -231,10 +243,10 @@ impl UnrestrictedFittedGradientShape {
         mol: &Molecule,
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
-        jk_aux: &str,
+        jk_aux: &ferric_scf::FitBasis,
         frozen_core: usize,
     ) -> Result<Self, FerricError> {
-        let jk = PreparedBasis::new(mol, &ferric_core::basis::bundled(jk_aux)?)?;
+        let jk = jk_aux.prepare(mol)?;
         let nelec = mol.nelec() as usize;
         let two_s = mol.multiplicity.saturating_sub(1);
         if two_s > nelec || !(nelec - two_s).is_multiple_of(2) {
@@ -360,9 +372,9 @@ pub fn fitted_gradient_plan_unrestricted(
 /// ([`fitted_gradient_plan_unrestricted`]).
 pub fn preflight_fitted_gradient_unrestricted(
     s: UnrestrictedFittedGradientShape,
-    budget_bytes: usize,
+    explicit_budget: Option<usize>,
 ) -> Result<(), FerricError> {
-    let baseline = ferric_core::memory::read_own_rss_bytes().unwrap_or(0);
+    let (budget_bytes, baseline) = budget_and_rss_baseline(explicit_budget);
     fitted_gradient_plan_unrestricted(s, budget_bytes, baseline)
         .check()
         .map_err(|e| {

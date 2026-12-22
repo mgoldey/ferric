@@ -100,8 +100,8 @@ fn scf_config(j_aux: &str, k_aux: &str) -> RhfConfig {
         .with_max_iter(500)
         .with_energy_conv(1e-14)
         .with_density_conv(1e-12)
-        .with_df_j_aux(j_aux.to_string())
-        .with_df_k_aux(k_aux.to_string())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(j_aux).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(k_aux).unwrap())
 }
 
 struct Setup {
@@ -137,8 +137,14 @@ fn setup(xyz: &str, mult: usize, basis_name: &'static str, j: &str, k: &str) -> 
         assert!(rohf.df_jk.is_none(), "exact SCF carries no route");
     } else {
         let route = rohf.df_jk.as_ref().expect("a DF route");
-        assert_eq!(route.j_aux.as_deref(), Some(j).filter(|v| !v.is_empty()));
-        assert_eq!(route.k_aux.as_deref(), Some(k).filter(|v| !v.is_empty()));
+        assert_eq!(
+            route.j_aux.as_ref().map(ferric_scf::FitBasis::label),
+            Some(j).filter(|v| !v.is_empty())
+        );
+        assert_eq!(
+            route.k_aux.as_ref().map(ferric_scf::FitBasis::label),
+            Some(k).filter(|v| !v.is_empty())
+        );
     }
     Setup {
         mol,

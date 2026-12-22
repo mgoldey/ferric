@@ -39,8 +39,9 @@ molecule) and then shows the code and the tests. The user guide is
 
 **Known limits (2026-11-15).** Three-dimensional periodicity only: no slabs,
 wires or two-dimensional Coulomb truncation. A charged cell is an error. The
-lattice is never relaxed: `task = "optimize"` moves atoms at a fixed lattice,
-and `task = "frequencies"` is an error. No metals or fractional occupation:
+lattice relaxes only in the CLI, with `[optimize] cell` (chapter section
+@sec:stress-lattice-relaxation); `task = "optimize"` otherwise moves atoms at a
+fixed lattice, and `task = "frequencies"` is an error. No metals or fractional occupation:
 a closed HOMO–LUMO gap on the mesh is an error.
 
 What each route computes (2026-11-19; the per-functional limits are in the
@@ -50,10 +51,11 @@ input reference, `site/src/reference/input.md`, `[cell]` section):
 |---|---|---|---|---|---|
 | RHF, UHF, ROHF | yes | yes | `dense`, `rsgdf` | yes | yes |
 | RKS, UKS, ROKS, LDA/GGA/global hybrid | yes | yes | `dense`, `rsgdf` | yes | yes |
-| RKS, UKS, ROKS, range-separated hybrid | yes | per route | `dense`, `rsgdf` | HSE06, CAM-B3LYP | per route |
-| RKS, UKS, ROKS, SCAN/r2SCAN/TPSS | per route | per route | per route | per route | per route |
+| RKS, UKS, ROKS, range-separated hybrid | yes | per route | `dense`, `rsgdf` | Gamma: HSE06, CAM-B3LYP; mesh: any libxc CAM GGA hybrid | per route |
+| RKS, UKS, ROKS, SCAN/r2SCAN/TPSS/SCAN0/TPSSh | per route | per route | per route | per route | per route |
 | MP2, dRPA (RHF reference) | yes | yes | per route | no | no |
 
 "Per route" means the input reference lists which spin route and builder
-runs; anything it does not list is an error, not a fallback. The Gamma-point
-stress is Python-only (`with_stress=True`); the CLI `[cell] stress` needs a mesh.
+runs; anything it does not list is an error, not a fallback. The stress is
+available at the Gamma point and on a mesh from both Python
+(`with_stress=True`) and the CLI (`[cell] stress = true`).

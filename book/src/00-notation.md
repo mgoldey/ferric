@@ -47,19 +47,26 @@ equation.
 
 "Active occupied" excludes frozen core orbitals. In code the active occupied
 block starts at `first_occ = frozen_core`, and virtual orbitals start at
-`nocc_total`. From `ferric-mp2/src/rimp2.rs::ri_mp2_spin_components_fitted`:
+`nocc_total`. `ferric-mp2/src/rimp2.rs::ri_mp2_spin_components_fitted` takes these from
+`ferric-mp2/src/rimp2.rs::active_mo_blocks`, which computes:
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::ri_mp2_spin_components_fitted -->
+<!-- excerpt: ferric-mp2/src/rimp2.rs::active_mo_blocks -->
 ```rust
-let nocc_total = nelec / 2;                              // all occupied orbitals
-let nocc = active_occ(nocc_total, config.frozen_core)?;  // n_o, the active ones
-let first_occ = config.frozen_core;                      // first active occupied
-let nvir = nbas - nocc_total;                            // n_v, starting at nocc_total
+let nocc_total = mol.nelec() as usize / 2;               // all occupied orbitals
+let nocc = active_occ(nocc_total, frozen_core)?;         // n_o, the active ones
+let first_occ = frozen_core;                             // first active occupied
+let c = rhf.mos_r();
+let nvir = active_vir(c, nocc_total)?;                   // n_v, starting at nocc_total
 ```
 
 The count of active occupied orbitals comes from
 `ferric-mp2/src/rimp2.rs::active_occ`, which returns an error when the freeze
-covers every occupied orbital.
+covers every occupied orbital. The count of virtual orbitals comes from
+`ferric-mp2/src/rimp2.rs::active_vir`: it is the number of molecular orbitals
+the reference retains, minus `nocc_total`. When the SCF drops linearly
+dependent combinations, the MO coefficient matrix keeps $N$ columns and the
+dropped ones are zero. Those columns are not orbitals, so $n_v$ can be smaller
+than $N$ minus `nocc_total`.
 
 In a CAS chapter, $i, j$ index the doubly occupied core orbitals and
 $t, u, v, w$ the active orbitals (chapter @sec:multireference).
@@ -167,16 +174,17 @@ $$ E^{(2)} = -\sum_{ijab} \frac{(ia|jb)\,\big[\,2(ia|jb) - (ib|ja)\,\big]}{\Delt
 | Source | Definition | Sign |
 |---|---|---|
 | `dissertation.txt:2852-2857` (Eq. 4.3) | $\varepsilon_a + \varepsilon_b - \varepsilon_i - \varepsilon_j$, unnamed | positive |
-| Code, `ferric-mp2/src/rimp2.rs::pair_energy` | `denom = e_ij - eps[a] - eps[b]` | negative |
+| Code, `ferric-mp2/src/rimp2.rs::pair_energy_of_block` | `denom = e_ij - eps_vir[a] - eps_vir[b]` | negative |
 | Code doc, the `kappa` field of `ferric-mp2/src/rimp2.rs::RiMp2Config` | $\Delta = \varepsilon_a + \varepsilon_b - \varepsilon_i - \varepsilon_j$ | positive |
 
-The pair kernel divides by the negative denominator, with
-`e_ij` $= \varepsilon_i + \varepsilon_j$:
+The pair kernel, `ferric-mp2/src/rimp2.rs::pair_energy_of_block`, divides by
+the negative denominator, with `e_ij` $= \varepsilon_i + \varepsilon_j$ and
+`eps_vir` the virtual orbital energies:
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_energy -->
+<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_energy_of_block -->
 ```rust
-let denom = e_ij - eps[nocc_total + a] - eps[nocc_total + b];   // -Delta_ij^ab
-e_os_ij += g_ab * g_ab / denom;                                 // carries the minus sign
+let denom = e_ij - eps_vir[a] - eps_vir[b];   // -Delta_ij^ab
+e_os_ij += g_ab * g_ab / denom;               // carries the minus sign
 ```
 
 The book adopts the positive $\Delta$ and never writes $D_{ij}^{ab}$. $D$ is
@@ -194,7 +202,7 @@ Spin densities are $D^\sigma = \sum_{i \in \sigma} C^\sigma_{\mu i} C^\sigma_{\n
 with $D = D^\alpha + D^\beta$.
 
 This is what the code builds, what the Python surface documents (`AoIntegrals`
-in `crates/ferric-python/ferric.pyi`: "`jk()` takes the TOTAL density"), and
+in `crates/ferric-python/python/ferric/ferric.pyi`: "`jk()` takes the TOTAL density"), and
 what the DFT pages assume (`site/src/methods/dft-derivations.md`, "Closed
 shell, total density matrix"). From `ferric-scf/src/rhf.rs::take_orbitals`:
 
@@ -303,9 +311,9 @@ $$ V_{PQ} = (P|\hat w|Q), \qquad B^P_{pq} = \sum_Q M_{PQ}\,(Q|\hat w|pq), \qquad
   named by their orbital spaces: $B_{ov}$, $B_{oo}$, $B_{vv}$. The flattened
   $ov$ block has column index $i\,n_v + a$, so the columns of occupied
   orbital $i$ are one contiguous slice. From
-  `ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu`:
+  `ferric-mp2/src/rimp2.rs::spin_components_cpu_at_width`:
 
-  <!-- excerpt: ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu -->
+  <!-- excerpt: ferric-mp2/src/rimp2.rs::spin_components_cpu_at_width -->
   ```rust
   let b_i = b_ov.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);   // B^P_{ia}, a = 0..n_v
   ```
@@ -370,9 +378,9 @@ atomic units. The user surfaces do not all agree:
 | TOML `[mp2] att_r0` and the other $r_0$ keys | $r_0$ | Å | `ferric-cli/src/config.rs::att_rimp2_operator` |
 | TOML `[dft] omega` (`wb97x-l-v`) | $\omega$ | Bohr$^{-1}$ | `site/src/reference/input.md`, `[dft]` |
 | TOML `[cell] omega`, `gdf_omega` (Ewald splits) | $\omega$ | inverse of `[cell] unit`, Å$^{-1}$ by default | `site/src/reference/input.md`, `[cell]` |
-| Python `run_attenuated_rimp2(omega=)` and the other MP2 entry points | $\omega$ | Å$^{-1}$ | `run_attenuated_rimp2` in `crates/ferric-python/ferric.pyi` |
-| Python `AoIntegrals` `operator='erf'/'erfc'` | $\omega$ | Bohr$^{-1}$ | `AoIntegrals` in `crates/ferric-python/ferric.pyi` |
-| Python range-separated functional property `omega` | $\omega$ | Bohr$^{-1}$ | `TddftResult.omega` in `crates/ferric-python/ferric.pyi` |
+| Python `run_attenuated_rimp2(omega=)` and the other MP2 entry points | $\omega$ | Å$^{-1}$ | `run_attenuated_rimp2` in `crates/ferric-python/python/ferric/ferric.pyi` |
+| Python `AoIntegrals` `operator='erf'/'erfc'` | $\omega$ | Bohr$^{-1}$ | `AoIntegrals` in `crates/ferric-python/python/ferric/ferric.pyi` |
+| Python range-separated functional property `omega` | $\omega$ | Bohr$^{-1}$ | `TddftResult.omega` in `crates/ferric-python/python/ferric/ferric.pyi` |
 | Dissertation | $\omega$, $r_0$ | Å$^{-1}$, Å | `dissertation.txt:1538`, `:3739` (the text extraction drops the exponent of Å$^{-1}$) |
 
 The conversion is one constant. An inverse length in Å$^{-1}$ times
@@ -435,13 +443,13 @@ gradients in Hartree/Bohr. Real orbitals throughout. One Hartree is about
 Lengths change unit at the API boundary. You give a geometry in Å, in an XYZ
 file or a Python constructor, and the code stores and computes in Bohr.
 `Molecule.coords()` returns Å and `Molecule.coords_bohr()` returns the
-internal Bohr values (`crates/ferric-python/ferric.pyi`). A length or inverse
+internal Bohr values (`crates/ferric-python/python/ferric/ferric.pyi`). A length or inverse
 length passed through a TOML key or Python keyword is in the unit the table
 below gives for that surface.
 
 | Quantity | Internal | At the TOML and Python surface | Reference |
 |---|---|---|---|
-| Coordinates | Bohr | Å in XYZ files and Python constructors | `ferric-core/src/mol.rs::Molecule::parse_xyz`, `Molecule` in `crates/ferric-python/ferric.pyi` |
+| Coordinates | Bohr | Å in XYZ files and Python constructors | `ferric-core/src/mol.rs::Molecule::parse_xyz`, `Molecule` in `crates/ferric-python/python/ferric/ferric.pyi` |
 | Bohr radius | 0.52917721092 Å (CODATA 2010) | | `ferric-core/src/units.rs::BOHR_RADIUS_ANGSTROM` |
 | Attenuation $\omega$, $r_0$ | Bohr$^{-1}$, Bohr | see section @sec:notation-attenuated-coulomb-operators | |
 | $\kappa_{\mathrm{reg}}$ | Ha$^{-1}$ | Ha$^{-1}$ | `ferric-mp2/src/rimp2.rs::RiMp2Config` |

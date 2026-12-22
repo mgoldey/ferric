@@ -27,7 +27,8 @@ charge = 0                         # total charge
 multiplicity = 1                   # 2S + 1
 
 [basis]
-name = "6-31g"  # bundled basis name, case-insensitive (required unless path is set) [minimal input]
+name = "6-31g"   # bundled basis name, case-insensitive (required unless path is set) [minimal input]
+order = "input"  # AO order of a correlated method: input | curve
 # path: Gaussian-94 basis file; not read here: read only when name is absent
 
 [method]
@@ -45,7 +46,7 @@ soscf = false                      # second-order (Newton) step in the SCF tail
 integral_thresh = 1e-12            # integral screening threshold
 eri_precision = 1e-20              # libint primitive-screening precision, 0 to 1e-8 (omitted: FERRIC_ERI_PRECISION, else 1e-20)
 jk_storage = "auto"                # RI tensor storage: auto | memory | disk | direct | split
-ri_j_precision = "f64"             # RI-J tensor storage precision: f32 | f64 (omitted: f32 for energy, f64 for optimize/frequencies/md)
+ri_j_precision = "f64"             # RI-J tensor storage precision: f32 | f64 (omitted: f64 with RI-K or for optimize/frequencies/md, f32 for an energy with RI-J alone)
 ri_k_precision = "f64"             # RI-K tensor storage precision: f64 | f32
 df_j_aux = "def2-universal-jkfit"  # RI-J auxiliary basis; "" is exact J
 df_k_aux = "def2-universal-jkfit"  # RI-K auxiliary basis; "" is exact K
@@ -53,16 +54,24 @@ level_shift = 0.0                  # virtual-block level shift, Hartree
 mom_after_iter = 0                 # maximum-overlap pinning after this many iterations; 0 = aufbau
 verbose = false                    # one line per SCF iteration
 check_stability = false            # diagnostic orbital-Hessian check of the converged SCF
+# density_max_conv: exit test on the largest density change (ORCA TolMaxP); unset by default: no max-element test; the density and energy changes gate the exit, with the orbital-gradient check
 # diis_switch_thresh: error level where ADIIS/EDIIS hand over to Pulay; not read here: only with diis = "adiis" or "ediis" (default 1e-1)
 # smearing_sigma: Fermi-Dirac smearing width, Hartree; unset by default: integer occupations
 # guess_basis: secondary-basis guess: converge in this basis first, then project; unset by default: no secondary-basis guess
 # guess_projection: fock | overlap; not read here: only with guess_basis (default "fock")
 # aurora: AURORA auxiliary-curvature accelerator; not read here: closed-shell rhf only
 # trah_trigger: DIIS error below which the TRAH solver takes over; not read here: rhf and uhf only
+# ri_k_local: local RI-K tolerance in Hartree, (0, 1e-2] (omitted: FERRIC_RI_K_LOCAL, then off); unset by default: off
 # k_builder: exchange builder: direct | link | cosx; not read here: only on a four-centre exchange route; this run fits K
 # screening: four-centre screening: schwarz | csb | csam; not read here: only on a four-centre exchange route; this run fits K
+# rsh_lr_exchange: long-range exchange builder of a range-separated hybrid: fitted | cosx | link; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
+# rsh_lr_anchor: anchored exact long-range exchange: link; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
+# rsh_lr_anchor_threshold: rms dD at which the long-range anchor is set; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
+# rsh_sr_ace: refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
 # eri: four-centre J/K build: auto | direct | incore; not read here: only on a four-centre exchange route; this run fits K
 # gc_rotation: direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto); not read here: only on a four-centre exchange route; this run fits K
+# jk_digest: direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair); not read here: only on a four-centre J or K route; this run fits both
+# gc_kernel: shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then auto); not read here: only on a four-centre exchange route; this run fits K
 # relativistic: x2c1e: spin-free X2C-1e core Hamiltonian (energy only); not read here: energies of the X2C kinds only
 # cosx_grid: COSX SCF grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
 # cosx_final_pass: COSX final pass on a larger grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
@@ -76,23 +85,25 @@ check_stability = false            # diagnostic orbital-Hessian check of the con
 # jk: reference J/K route of the MP2 family: exact | rijk | rijcosx; not read here: MP2-family kinds only
 # jk_aux: JK-fit basis of jk = rijk/rijcosx; not read here: only with jk
 # mom_reference: previous | initial; not read here: UHF/UKS only
-# df_guess: two-stage SCF: DF first, then exact; not read here: not composed with the rhf/ksdft convergence ladder
+# df_guess: two-stage SCF: DF first, then exact; not read here: energy task only
 # df_guess_aux: aux basis of the DF-guess pre-stage; not read here: only with df_guess
-# df_increments: DF-corrected incremental Fock SCF; not read here: same scope as df_guess
+# df_increments: DF-corrected incremental Fock SCF; not read here: closed-shell correlated kinds only
 # df_increments_aux: aux basis of df_increments; not read here: only with df_increments = true (default def2-universal-jkfit)
 # stability_descent: follow a downhill mode at a saddle and re-converge; not read here: rhf, uhf and ksdft energies only
 # symmetry: point-group-blocked closed-shell RHF/RKS; not read here: closed-shell rhf/ksdft energies only
 # irrep_nelec: electrons per irrep; not read here: only with symmetry = true
 # save_reference: write the converged reference SCF to this file; not read here: correlated kinds with task = "energy" only
 # read_reference: read the reference SCF from a save_reference file instead of solving it; not read here: correlated kinds with task = "energy" only
-# read_reference_other_build: accept a read_reference file written by another build; not read here: only with read_reference
+# read_reference_other_build: accept a read_reference / reference_file file written by another build; not read here: only with read_reference or reference_file
+# reference_file: read the reference SCF from this file when it exists, else solve it and save it there; not read here: correlated kinds with task = "energy" only
 # ladder: [[scf.ladder]] convergence-ladder rungs; unset by default: the built-in ladder; [[scf.ladder]] rungs replace it
 
 [dft]
 functional = "LDA"            # XC functional name (LDA, PBE, B3LYP, ...) or libxc name
 grid_prune = "nwchem-radial"  # none | nwchem | nwchem-radial | defgrid1..3
 grid_radial = 75              # radial points per atom
-grid_angular = 110            # Lebedev order
+grid_angular = 302            # Lebedev order
+grid_partition = "ssf"        # ssf | becke
 grid_weight_cut = 1e-14       # drop grid points with |weight| below this; 0 = off
 # lambda: wB97X-L-V double-hybrid lambda; not read here: wb97x-l-v only
 # omega: wB97X-L-V double-hybrid omega, Bohr^-1; not read here: wb97x-l-v only
@@ -108,17 +119,24 @@ coordinates = "cartesian"  # cartesian | internal
 initial_hessian = "lindh"  # lindh | simple
 trust_update = "ratio"     # ratio | fixed
 scf_warm_start = true      # start each SCF from the previous geometry's orbitals
+# cell: fixed | full | isotropic; not read here: periodic [cell] runs only (default "fixed")
+# pressure: external pressure, GPa; not read here: only with cell = "full" or "isotropic" (default 0)
+# stress_thresh: stress residual, GPa: max |sym(sigma) + P I| (full) or |tr(sigma)/3 + P| (isotropic); not read here: only with cell = "full" or "isotropic" (default 0.1)
+# resume: keep the optimizer state in a resume file and continue from it: true (<input stem>.opt-resume.json) or a path; unset by default: no resume file is kept
 
 [memory]
+storage = "auto"  # tensor storage: auto | memory | disk | recompute
 # budget_gb: memory budget, GB; unset by default: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written
 # three_index_budget_gb: not read here: deprecated alias of budget_gb
+# scratch_dir: directory for disk-backed tensors; unset by default: FERRIC_SCRATCH_DIR, else $TMPDIR, else /tmp; machine-dependent, so not written
 
 [parallel]
 # blas_threads: OpenBLAS threads of the serial sections; unset by default: FERRIC_BLAS_THREADS, else the rayon thread count; machine-dependent, so not written
 
 [gpu]
-preset = "off"  # off | auto | on | mixed | auto-mixed
-mode = "off"    # off | auto | on
+preset = "off"      # off | auto | on | mixed | auto-mixed
+mode = "off"        # off | auto | on
+backend = "ferric"  # ferric | cuest (SCF integrals on NVIDIA cuEST; needs --features cuest)
 # device: not read here: only with mode = "auto" or "on" (default 0)
 # memory_gb: not read here: only with mode = "auto" or "on"
 # min_flops: not read here: only with mode = "auto" or "on"

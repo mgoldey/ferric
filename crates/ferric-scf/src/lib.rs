@@ -114,6 +114,10 @@ pub mod checkpoint;
 pub mod result;
 pub use result::{DfJkRoute, ScfResult, Spin};
 
+// Documented by the module's own `//!` docs.
+pub mod fit_basis;
+pub use fit_basis::FitBasis;
+
 /// Frontend-neutral SCF options (`ScfOptions`) and their pure lowering to
 /// `RhfConfig`, plus the named SCF defaults.
 pub mod options;
@@ -130,13 +134,18 @@ pub mod properties;
 
 /// COSMO conductor-like implicit solvation model.
 pub mod cosmo;
+pub mod cuest_route;
 pub(crate) mod driver;
 pub use driver::{closed_shell_level_shift_ramp, open_shell_level_shift_ramp};
 /// J/K builder traits.
 pub mod fock;
 pub(crate) mod fock_assembly;
+/// How a range-separated functional builds its short-range exchange.
+pub use fock_assembly::RshSrExchange;
 #[doc(hidden)]
-pub use fock_assembly::dress_first_count_for_test;
+pub use fock_assembly::{build_rsh_dfk_pair, RshKRequest};
+#[doc(hidden)]
+pub use fock_assembly::{dress_first_count_for_test, rsh_dress_first_count_for_test};
 pub use fock_assembly::{resolve_jk_route, JkExchange, JkRoute};
 #[cfg(test)]
 mod ks_vxc_tests;
@@ -174,6 +183,10 @@ pub mod cosx_gradient;
 pub mod cosx_k;
 /// Optional COSX SCF grid schedule (coarse grid early, production grid to convergence).
 pub mod cosx_schedule;
+/// The aux-major RI-JK tensors of several MPI ranks from one distributed fill.
+pub mod df_aux_dist;
+/// Cost estimate behind the DF-guess pre-stage decision.
+pub mod df_guess_cost;
 /// Density-fitted Coulomb (J) matrix builder (RI-J).
 pub mod df_j;
 #[cfg(feature = "gpu")]
@@ -182,8 +195,12 @@ pub mod df_j_gpu;
 pub mod df_k;
 #[cfg(feature = "gpu")]
 pub mod df_k_gpu;
+/// Pair-major, Schwarz-sparse dressed 3-index tensor shared by RI-J and DF-K.
+pub mod df_pair;
 /// DIIS convergence accelerator for SCF iterations.
 pub mod diis;
+/// Long-range (erf) electrostatics of the neutral molecule on one uniform grid.
+pub mod grid_lr;
 /// Initial guess generators: core Hamiltonian, SAD, read-in.
 pub mod guess;
 /// SCF precision ladder for the mixed J/K device kernels (`dfj-pack`,
@@ -191,6 +208,8 @@ pub mod guess;
 pub mod jk_ladder;
 /// LinK exchange builder: linear-scaling K via Schwarz-screened column lists.
 pub mod link_k;
+/// Agreeing a rank-local outcome over the ranks before a collective.
+pub mod rank_agree;
 pub mod split_rij;
 
 /// In-core four-centre J/K: the AO ERIs of one geometry held in memory.
@@ -236,8 +255,15 @@ pub(crate) mod rohf_occupation;
 /// stepping from the current orbitals; the injected (periodic) path's
 /// alternative to the DIIS loop.
 pub mod rohf_trah;
+/// Long-range exchange of a range-separated hybrid: COSX, and the anchored
+/// exact correction.
+pub mod rsh_lr;
 /// Range-separated (SR/LR) exchange response for the orbital-Hessian matvecs.
 pub mod rsh_response;
+/// Short-range exchange of a range-separated hybrid by adaptively compressed
+/// exchange between exact builds.
+pub mod rsh_sr_ace;
+pub use rsh_lr::{RshLrAnchor, RshLrExchange, RshLrRecord};
 /// Internal stability analysis: is a converged SCF solution a minimum or a saddle?
 pub mod stability;
 /// Trust-region augmented-Hessian (TRAH) orbital optimization.
@@ -260,6 +286,8 @@ pub mod zvector_ks;
 pub use ks_gradient::ks_gradient_closed;
 /// Harmonic vibrational frequencies from finite-difference Hessian.
 pub mod frequencies;
+/// Per-step records, last geometry, and resume files of the geometry drivers.
+pub mod geom_restart;
 /// Analytic RHF, UHF and ROHF second derivatives (Hessian); needs libint2 with
 /// second derivatives (`LIBINT2_MAX_DERIV_ORDER >= 2`) for the four-centre terms.
 pub mod hessian;

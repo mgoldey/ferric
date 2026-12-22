@@ -715,7 +715,7 @@ pub fn state_scf_config(cfg: &OmegaTuneConfig, omega: f64) -> Result<RhfConfig, 
         ..cfg.scf.clone()
     };
     if scf.df_j_aux.is_none() {
-        scf.df_j_aux = Some(String::new());
+        scf.df_j_aux = Some(crate::options::AuxBasis::Off);
     }
     Ok(scf)
 }

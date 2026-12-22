@@ -12,7 +12,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_scf::ks_gradient::ks_gradient_closed;
+use ferric_scf::ks_gradient::{ks_gradient_closed_with_exchange_on_grids, KsGradGrids};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use serde::Deserialize;
@@ -41,16 +41,23 @@ fn run_case(label: &str, xyz: &str, xc: &str, hybrid: bool, ref_file: &str, tol:
 
     let mut cfg = RhfConfig::default()
         .with_xc(xc)
-        .with_df_j_aux("def2-universal-jkfit")
+        // The grid the PySCF reference was generated on: flat 75 x 110, no weight
+        // cut (`AtomicGridConfig::default()`), not the KS default.
+        .with_dft_grid(ferric_dft::grid::AtomicGridConfig::default())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(1e-3)
         .with_density_conv(1e-8);
     cfg.df_k_aux = if hybrid {
-        Some("def2-universal-jkfit".into())
+        Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
     } else {
         None
     };
     let res = solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg).unwrap();
-    let g_ferric = ks_gradient_closed(&mol, &prep, &bs, op, &bounds, xc, &res, None).unwrap();
+    let grids = KsGradGrids::from_config(&cfg);
+    let g_ferric = ks_gradient_closed_with_exchange_on_grids(
+        &mol, &prep, &bs, op, &bounds, xc, &res, None, None, &grids,
+    )
+    .unwrap();
 
     let r: GradRef =
         serde_json::from_str(&fs::read_to_string(ref_path(ref_file)).unwrap()).unwrap();

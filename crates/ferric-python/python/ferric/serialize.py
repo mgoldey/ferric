@@ -32,7 +32,8 @@ the schema whose getters return a list or dict (``frequencies``,
 ``normal_modes``, ``weights``, ``dm1``, ``ci_vector``...) are therefore filtered
 out and never emitted, and an optional dict (``cosx_final_pass``,
 ``guess_basis``...) appears only when it is ``None``; changing that is an
-output change left for its own release. A getter that raises
+output change left for its own release. ``certificate``, ``fno`` and
+``rsh_lr`` are the exceptions: their dicts are written in full. A getter that raises
 ``AttributeError`` or ``NotImplementedError`` is left out. Any other object
 (one ferric does not define, or a ferric exception) is read by reflection: its
 public non-callable attributes.
@@ -40,7 +41,9 @@ public non-callable attributes.
 ``read_run_log`` parses the CLI's JSON Lines run log (``--json`` /
 ``<input>.ferric.jsonl``): one object per line, each with ``record`` (kind),
 ``seq`` and ``t``; the first is ``run_start`` (``schema``, ``ferric_version``,
-``git_sha``, ``timestamp``, ``config``, ``molecule``).
+``git_sha``, ``timestamp``, ``config``, ``molecule``). The fixed path holds
+the newest run; earlier runs of the same input are kept as
+``<path>.1``, ``<path>.2``, ... (higher is newer).
 """
 
 from __future__ import annotations
@@ -74,6 +77,23 @@ _ARRAY_ACCESSORS = (
 _SCALARS = (bool, int, float, str, type(None))
 
 
+# Getters that return a (start, stop) tuple of ints: written as a two-element
+# list, which JSON can hold (``DfMoBatches.aux_range``).
+_PAIR_FIELDS = frozenset({"aux_range"})
+
+# Getters that return a dict (or None): written through ``_plain``. ``fno`` is
+# ``CcResult.fno``, None for a canonical result and a dict when FNO truncation ran.
+_STRUCTURED_FIELDS = frozenset({"certificate", "fno", "rsh_lr"})
+
+
+def _is_int_pair(value: Any) -> bool:
+    return (
+        isinstance(value, tuple)
+        and len(value) == 2
+        and all(isinstance(v, (int, np.integer)) for v in value)
+    )
+
+
 class ResultSchema(NamedTuple):
     """What ``to_dict`` reads from one ferric class: the getters, in output
     order (sorted, as the reflection it replaced listed them), and the
@@ -89,8 +109,15 @@ def _s(fields: str, arrays: str = "") -> ResultSchema:
 
 # Getters deliberately kept out of a class's schema: class name -> names. The
 # drift test checks RESULT_SCHEMA[cls] == the class's public getters minus
-# these, so this is the one place to exclude a getter. Empty today.
-NOT_SERIALIZED: dict[str, frozenset[str]] = {}
+# these, so this is the one place to exclude a getter. A Molecule-valued
+# getter stays out: to_dict(result.molecule) serializes the geometry.
+NOT_SERIALIZED: dict[str, frozenset[str]] = {
+    "FrequencyResult": frozenset({"molecule"}),
+    # The per-range terms are RangeTerms objects; serialize them with
+    # to_dict(result.full) etc.
+    "RsMp2RpaResult": frozenset({"full", "lr", "sr"}),
+    "SortedBasis": frozenset({"aos", "atoms", "molecule", "shells"}),
+}
 
 # The result schema (roadmap item 13), generated from the reflected field set
 # of each class so the output did not change. tests/test_serialize_schema.py
@@ -98,13 +125,27 @@ NOT_SERIALIZED: dict[str, frozenset[str]] = {}
 # NOT_SERIALIZED, and requires an entry for every exported ferric class. List-
 # and dict-valued fields in it are filtered out by to_dict (module docstring).
 RESULT_SCHEMA: dict[str, ResultSchema] = {
+    "Adc2Result": _s(
+        (
+            "certificate excitation_energies mp2_correlation_energy "
+            "newton_iterations products residuals rhf_energy singles_weight"
+        ),
+    ),
+    "Adc3Result": _s(
+        (
+            "certificate excitation_energies iterations mp2_correlation_energy "
+            "products residuals rhf_energy singles_weight"
+        ),
+    ),
     "AoIntegrals": _s("nao nelec"),
+    "_NativeProgram": _s("buffer_allocs calls nbytes"),
     "AttenuatedMp2Result": _s(
         (
-            "certificate e_os e_ss jk_auxbasis mp2_corr reference rhf_energy "
+            "certificate e_os e_ss jk_auxbasis jk_label mp2_corr reference rhf_energy "
             "scf_jk total_energy"
         ),
     ),
+    "BOvPanels": _s("naux nov tier width"),
     "BasisSet": _s(""),
     "BoltzmannWeights": _s(
         (
@@ -114,7 +155,12 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "BoysResult": _s("converged iterations"),
     "BseResult": _s(
-        "certificate eps_qp nocc nvir omega oscillator_strength qp_suspect_mos",
+        (
+            "certificate eps_qp iterations method nocc nvir omega "
+            "oscillator_strength pcm_full_self_energy pcm_response_epsilon "
+            "pcm_state_specific "
+            "qp_suspect_mos residuals solver"
+        ),
     ),
     "CasCiResult": _s(
         (
@@ -133,7 +179,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "CcResult": _s(
         (
-            "certificate correlation_energy ladder_block ladder_route reference "
+            "certificate correlation_energy fno ladder_block ladder_route reference "
             "spin_components t_correction"
         ),
     ),
@@ -141,20 +187,23 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "CdftCouplingResult": _s("certificate e_a e_b h_ab s_ab"),
     "CdftResult": _s(
         (
-            "certificate converged energy iterations kinds lambda_tol lambdas "
-            "max_constraint_error nocc outer_iterations populations residuals "
+            "certificate converged energy hamiltonian_key iterations kinds lambda_tol "
+            "lambdas max_constraint_error nocc outer_iterations populations residuals "
             "scf_converged targets total_energy"
         ),
         "density_alpha density_beta orbital_energies_alpha orbital_energies_beta",
     ),
     "ConformerEnsemble": _s(""),
+    "CosxK": _s("cache_bytes last_timings nao npts"),
     "Cphf": _s("", "density"),
+    "CurveFrame": _s("cell dims lo"),
     "DfJk": _s("naux"),
+    "DfMoBatches": _s("aux_block aux_range batch_size naux path peak_gb"),
     "DftResult": _s(
         (
-            "certificate converged cosx_final_pass dispersion_model "
-            "e_dispersion e_scf e_xc energy exit_reason guess_basis iterations "
-            "one_step_energy_drop precision ri_j_precision ri_k_precision "
+            "certificate converged cosx_final_pass df_guess dispersion_model "
+            "e_dispersion e_scf e_xc energy exit_reason fock_hooked guess_basis iterations "
+            "one_step_energy_drop precision ri_j_precision ri_k_precision rsh_lr "
             "stationarity_tol total_energy volume_ratios"
         ),
         "density mo_coefficients orbital_energies gradient",
@@ -218,12 +267,16 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         ),
         "density gradient",
     ),
+    "GridLrCoulomb": _s(
+        "beta eps h memory_bytes n_pairs nao omega origin padded_shape shape wr"
+    ),
     "GwResult": _s(
         (
             "certificate eps_mf eps_qp mo_indices n_ev_iter outer_converged "
             "qp_converged ref_energy sigma_c sigma_x z_factor"
         ),
     ),
+    "IndexRuns": _s("runs universe"),
     "IrcBranch": _s("converged coords energy steps symbols"),
     "IrcResult": _s("forward reverse saddle_energy"),
     "KpointCorrelationResult": _s(
@@ -257,7 +310,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         "gradient",
     ),
     "LaplaceMp2Result": _s(
-        "certificate e_os e_ss jk_auxbasis mp2_corr scf_jk total_energy"
+        "certificate e_os e_ss jk_auxbasis jk_label mp2_corr scf_jk total_energy"
     ),
     "MbdRsscsResult": _s(
         (
@@ -273,14 +326,17 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "velocities"
         ),
     ),
+    "MemoryPlan": _s("budget_bytes label peak_bytes remaining_bytes"),
+    "MetricFactor": _s("kind matrix rows"),
     "MmTopology": _s(""),
     "Mp2VResult": _s(
         (
-            "att_mp2_corr certificate e_os e_ss jk_auxbasis n_nlc_points "
+            "att_mp2_corr certificate e_os e_ss jk_auxbasis jk_label n_nlc_points "
             "rhf_energy scf_jk total_energy vv10_e_nl"
         ),
     ),
     "Mp3Result": _s("certificate e_corr e_hf e_mp2 e_mp3 e_total"),
+    "MpiWorld": _s("is_root mpi_enabled rank size"),
     "Nevpt2Result": _s(
         (
             "certificate ci_residual_norm e_corr e_reference e_total energies "
@@ -297,31 +353,40 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "OoRiMp2Result": _s(
         (
-            "certificate converged grad_norm hf_energy iterations jk_auxbasis "
+            "certificate converged grad_norm hf_energy iterations jk_auxbasis jk_label "
             "mp2_corr scf_jk total_energy"
         ),
         "gradient",
     ),
     "Opmp3Result": _s("certificate correlation e_hf e_nbs e_scf local max_ov x_ss"),
     "OptimizeResult": _s("certificate converged energy energy_trace steps"),
+    "OrbitalSet": _s("c centers order spreads"),
+    "PanelStore": _s("cols panel_rows rows tier what"),
+    "Panels": _s("cols npanels panel_rows rows tier"),
     "PdepRpaResult": _s(
         (
             "alpha_atomic alpha_atomic_dynamic alpha_ct alpha_ct_dynamic "
             "alpha_tensor c6_aniso c6_freqs c6_iso c6_molecular_iso "
             "c6_partition c6_source c6_weights certificate chelpg_charges "
-            "density_matrix density_second_moment dipole e_rpa e_rpa_dft_diag "
-            "eigenpotentials eigensolver_converged eigenvalues_freq "
-            "eigenvalues_static electric_field esp_atoms esp_points esp_surface "
-            "hirshfeld_charges lowdin_charges mo_coeffs mulliken_charges "
-            "n_eigenpotentials orbital_centers orbital_energies orbital_spreads "
-            "property_gaps property_warnings quad_freqs quad_weights "
-            "resp_charges rhf_energy total_energy written_files"
+            "density_matrix density_second_moment dipole dressed_eigenvectors "
+            "e_rpa e_rpa_dft_diag eigenpotentials eigensolver_converged "
+            "eigenvalues_freq eigenvalues_static electric_field esp_atoms "
+            "esp_points esp_surface hirshfeld_charges inv_dielectric_freq "
+            "lowdin_charges mo_coeffs mulliken_charges n_eigenpotentials "
+            "orbital_centers orbital_energies orbital_spreads property_gaps "
+            "property_warnings quad_freqs quad_weights resp_charges rhf_energy "
+            "route total_energy written_files"
         ),
         "orbital_energies gradient",
     ),
+    "Permutation": _s("order"),
+    "ProgressScope": _s("active"),
     "QmmmOptimizeResult": _s("certificate converged energy steps"),
     "QmmmResult": _s("certificate converged e_pol energy iterations mm_energy"),
     "QmmmSystem": _s(""),
+    "RaggedStore": _s("n_rows panel_rows tier total"),
+    "RangeTerms": _s("dmp2 e_mp2 e_os e_ss e_ss_split ring"),
+    "Residency": _s("panel_rows tier"),
     "ResponseModes": _s(
         (
             "alpha_bare coefficients eigenvalues field_couplings l2_norms "
@@ -331,7 +396,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "RhfResult": _s(
         (
             "certificate computed_quartets conv_thresholds converged "
-            "convergence_summary cosx_final_pass energy exit_reason final_de "
+            "convergence_summary cosx_final_pass df_guess energy exit_reason final_de "
             "final_diis_err_max final_dp_max final_dp_rms guess_basis "
             "iterations one_step_energy_drop precision ri_j_precision "
             "ri_k_precision stationarity_tol total_energy unmet_criteria"
@@ -340,7 +405,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "RiMp2Result": _s(
         (
-            "certificate jk_auxbasis local mp2_corr precision reference "
+            "certificate jk_auxbasis jk_label local mp2_corr precision reference "
             "rhf_energy scf_jk scf_precision total_energy"
         ),
         "gradient",
@@ -348,7 +413,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "RsMp2RpaResult": _s(
         (
             "certificate e_corr e_corr_naive e_delta_drpa_full e_delta_drpa_sr "
-            "e_dmp2_lr e_drpa_lr e_lr_mp2 e_mp2_full e_sr_mp2 jk_auxbasis "
+            "e_dmp2_lr e_drpa_lr e_lr_mp2 e_mp2_full e_sr_mp2 jk_auxbasis jk_label "
             "reference rhf_energy scf_jk total_energy"
         ),
     ),
@@ -360,16 +425,22 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "ScsMp2Result": _s(
         (
-            "certificate e_os e_ss jk_auxbasis reference rhf_energy scf_jk "
+            "certificate e_os e_ss jk_auxbasis jk_label reference rhf_energy scf_jk "
             "scs_corr total_energy"
         ),
     ),
+    "ShellBounds": _s("max nshells q row_max"),
+    "ShellPairSet": _s("bounds nshells order pairs"),
+    "SortedBasis": _s("nao"),
     "SosMp2Result": _s(
         (
-            "c_os certificate e_os formulation jk_auxbasis n_quad rhf_energy "
+            "c_os certificate e_os formulation jk_auxbasis jk_label n_quad rhf_energy "
             "scf_jk sos_corr total_energy"
         ),
     ),
+    "SplitRiJ": _s("memory_bytes naux"),
+    "StoreDiis": _s(""),
+    "StoreWant": _s("cols label movable panel_rows recomputable rows"),
     "SymmetricRhfResult": _s(
         (
             "converged energy iterations max_symmetrization_shift "
@@ -379,9 +450,16 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "TddftResult": _s(
         (
-            "c_hf c_lr certificate excitation_energies fxc_included grid "
-            "iterations method n_roots omega oscillator_strengths reference "
-            "residuals s2 s2_reference solver spin"
+            "atom_partition atom_partitions c_hf c_lr certificate "
+            "dominant_pairs excitation_energies fxc_included grid "
+            "hole_weights hole_weights_by_partition iterations kernel "
+            "memory_budget_explicit memory_budget_gb memory_plan "
+            "memory_projected_peak_gb method n_roots omega "
+            "oscillator_strengths particle_weights "
+            "particle_weights_by_partition pcm_epsilon pcm_epsilon_response "
+            "pcm_n_tesserae pcm_solvation reference residuals s2 "
+            "s2_reference solver spin transition_dipoles x_amplitudes "
+            "y_amplitudes"
         ),
     ),
     "TdhfStaticPolarizabilityResult": _s("certificate iso nocc nvir tensor"),
@@ -405,7 +483,9 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "gradient"
         ),
     ),
+    "VecHistory": _s("capacity dim tier"),
     "WeightedStats": _s("max mean min std_dev"),
+    "WidthRule": _s("align max min"),
     "XcFunctional": _s("exchange_mix name"),
 }
 
@@ -471,10 +551,12 @@ def to_dict(obj: Any, arrays: bool = False) -> dict[str, Any]:
             continue
         if isinstance(value, np.generic):
             value = value.item()
-        if name == "certificate":
+        if name in _STRUCTURED_FIELDS:
             out[name] = _plain(value)
         elif isinstance(value, _SCALARS):
             out[name] = value
+        elif name in _PAIR_FIELDS and _is_int_pair(value):
+            out[name] = [int(value[0]), int(value[1])]
     certificate = getattr(obj, "certificate", None)
     if callable(certificate):
         out["certificate"] = _plain(certificate())

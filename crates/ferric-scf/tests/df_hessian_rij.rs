@@ -99,8 +99,8 @@ fn scf_config(aux: &str) -> RhfConfig {
         .with_max_iter(200)
         .with_energy_conv(1e-14)
         .with_density_conv(1e-12)
-        .with_df_j_aux(aux.to_string())
-        .with_df_k_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(aux).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
 }
 
 struct Setup {
@@ -979,14 +979,14 @@ fn unsupported_density_fitted_configurations_are_refused() {
     // (tests/df_hessian_rohf.rs).
     let ri_k = scf_config("def2-universal-jkfit")
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     rhf_hessian_preflight(op, &ri_k).expect("RHF RI-J + RI-K preflight");
     uhf_hessian_preflight(op, &ri_k).expect("UHF RI-J + RI-K preflight");
     rohf_hessian_preflight(op, &ri_k).expect("ROHF RI-J + RI-K preflight");
     // A route that fitted exchange although the configuration did not.
     let mut with_k = s.rhf.clone();
     let route = with_k.df_jk.as_mut().unwrap();
-    route.k_aux = Some("def2-universal-jkfit".into());
+    route.k_aux = Some(ferric_scf::FitBasis::bundled("def2-universal-jkfit").unwrap());
     let e = hess(&with_k, &s.cfg).unwrap_err().to_string();
     eprintln!("RI-K route: {e}");
     assert!(
@@ -995,7 +995,10 @@ fn unsupported_density_fitted_configurations_are_refused() {
     );
     // Range-separated fitted exchange in the route.
     let mut rsh = s.rhf.clone();
-    rsh.df_jk.as_mut().unwrap().rsh_k = Some(("def2-universal-jkfit".into(), 0.3));
+    rsh.df_jk.as_mut().unwrap().rsh_k = Some((
+        ferric_scf::FitBasis::bundled("def2-universal-jkfit").unwrap(),
+        0.3,
+    ));
     assert!(hess(&rsh, &s.cfg)
         .unwrap_err()
         .to_string()
@@ -1056,8 +1059,8 @@ fn df_off_configurations_take_the_exact_path() {
             .with_max_iter(200)
             .with_energy_conv(1e-12)
             .with_density_conv(1e-10)
-            .with_df_k_aux(String::new());
-        cfg.df_j_aux = df_j;
+            .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
+        cfg.df_j_aux = df_j.map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
         let rhf = solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg).unwrap();
         assert!(rhf.df_jk.is_none(), "exact SCF must carry no DF route");
         rhf_hessian(
@@ -1134,8 +1137,8 @@ fn the_fitting_error_is_visible_to_the_exact_j_hessian() {
         .with_max_iter(200)
         .with_energy_conv(1e-12)
         .with_density_conv(1e-10)
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new());
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
     let rhf = solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg).unwrap();
     let exact = rhf_hessian(
         &ParallelContext::default(),

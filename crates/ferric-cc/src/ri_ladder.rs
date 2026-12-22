@@ -15,10 +15,10 @@
 //! ```
 //!
 //! **without holding the `nv⁴` chemist block or `W_abcd`.** Peak virtual-side
-//! scratch is one `blk · nv³` panel for a block width `blk ≤ nv`: at most one
-//! `nv⁴`-sized panel at full width (`blk = nv`; the dense route holds four
-//! `nv⁴` buffers at its peak), and narrower panels when the budget requires, so
-//! the memory floor is `nv³` × a constant instead of `4·nv⁴`.
+//! scratch is one panel of at most `blk · nv³` for a block width `blk ≤ nv`
+//! (the dense route holds the packed `(ac|bd)` block, `nv²·nv(nv+1)/2`), and
+//! narrower panels when the budget requires, so the memory floor is `nv³` × a
+//! constant.
 //!
 //! # The factorization
 //!
@@ -57,22 +57,26 @@
 //!
 //! # Blocking
 //!
-//! We loop over blocks of the first virtual index `a`. For a block `A` of width
-//! `blk`:
+//! The contraction is pair-packed (see the notes above `packed_vacbd`):
+//! `Z` splits into a part symmetric and a part antisymmetric under the pair
+//! swaps, each a GEMM over packed pairs, about a quarter of the unpacked
+//! `no²·nv⁴`. Because `W_abcd = W_badc`, only the rows of pairs `(a, b ≥ a)` of
+//! `W` are needed: half the panel GEMMs of an unpacked rebuild.
 //!
-//! 1. Form `G[(a∈A, c), (b, d)] = Σ_P L[P,(a,c)] · B_vv[P,(b,d)]` as ONE wide
-//!    GEMM of shape `(blk·nv) × naux × (nv·nv)`, where `L = B_vv + Bx` — this is
-//!    the `(B_vv+Bx)·B_vv` half. Then a second wide GEMM with `L = B_vv`,
-//!    `R = Bx` for the other half, accumulated into the same buffer.
-//! 2. Contract `Z[i,j,a∈A,b] = Σ_cd G[(a,c),(b,d)] · tau[i,j,c,d]` as `nv`
-//!    GEMMs per `a`, one per `c`, accumulated in ascending `c`:
-//!    `Z[(i,j), a, b] += tau[(i,j), c, :] · G[(a,c)][b, :]ᵀ`. With `tau` viewed
-//!    as `(no·no) × (nv·nv)` and `Z` stored `[(i,j), a, b]`, every operand is a
-//!    unit-stride 2-D view, so nothing is transposed or scattered.
+//! We loop over blocks of the first virtual index `a`; each `a` of a block is
+//! one rayon job, which
 //!
-//! Both steps run per `a` as independent rayon jobs: job `a` owns its `nv`
-//! rows of the panel and its `Z[:, a, :]` slice, both disjoint from every
-//! other job's, so there is no reduction, and each job is the same sequence of
+//! 1. forms `W_abcd` for all `b ≥ a` at `[(b,d), c]` as ONE GEMM of shape
+//!    `((nv−a)·nv) × naux × nv` with `L = B_vv + Bx` (the `(B_vv+Bx)·B_vv`
+//!    half), plus a second accumulated with `L = B_vv`, `R = Bx`, written
+//!    straight into its slot of the panel;
+//! 2. packs each `[d][c]` block of the slot in place into the `C⁺|C⁻` row of
+//!    pair `(a,b)`;
+//! 3. writes its rows of `Z⁺ = C⁺τ⁺ᵀ` and `Z⁻ = C⁻τ⁻ᵀ` (one GEMM each, `k` =
+//!    the packed `c ≤ d` pairs).
+//!
+//! Job `a` owns its panel slot and its `Z±` rows, disjoint from every other
+//! job's, so there is no reduction, and each job is the same sequence of
 //! single-thread GEMMs at any thread count (bit-identical across
 //! `RAYON_NUM_THREADS`). The parallel width is the block width, so a budget
 //! that forces narrow blocks also narrows the parallelism. **RI is slower than
@@ -82,21 +86,19 @@
 //!
 //! # Memory accounting
 //!
-//! Per block, resident virtual-side scratch is:
+//! Per call, virtual-side scratch is:
 //!
 //! ```text
-//!   panel : blk · nv³ f64        (the (a,c),(b,d) panel, allocated once)
+//!   panel : ≤ blk · nv³ f64      (slot a is (nv−a)·nv²; allocated once per call)
 //!   bx, L : naux · nv² f64 each  (loop-invariant, built once per iteration)
+//!   τ±, Z±: packed_ladder_scratch_elems(no, nv) f64, plus the no²·nv² result
 //! ```
 //!
-//! Both panel GEMMs and the `Z` GEMMs write through
-//! `ndarray::linalg::general_mat_mul` into preallocated row-major storage
-//! (BLAS `beta = 0` then `beta = 1`). Writing the second half as
-//! `panel += &(...).dot(...)` instead would allocate a SECOND full `blk · nv³`
-//! temporary and double the peak of the largest buffer here — that was measured
-//! as a real ~1.1 GB of avoidable peak on alkane_5/cc-pVDZ, so this is a
-//! load-bearing detail, not a micro-optimization. The preallocated row-major
-//! panel is also what makes `panel.row(c)` a contiguous `[b, d]` block.
+//! Every GEMM writes through `einsum_dyn_into` into preallocated storage
+//! (BLAS `beta = 0` then `beta = 1` for the two panel halves). Writing the
+//! second half as `panel += &(...).dot(...)` instead would allocate a SECOND
+//! panel-sized temporary — that was measured as a real ~1.1 GB of avoidable
+//! peak on alkane_5/cc-pVDZ, so this is a load-bearing detail.
 //!
 //! `ccsd_closed_shell::plan_ladder` picks `blk` as the widest width whose
 //! whole-run `MemoryPlan` still fits — the panel is one more reservation on
@@ -105,6 +107,10 @@
 //! hard error naming this scratch, never a best-effort that walks into an OOM.
 //!
 //! # Measured: dense vs RI
+//!
+//! (Before the pair packing of 2026-12-05, which cut both routes' ladder
+//! flops and halved the dense route's resident block; kept as the record of
+//! why Auto prefers dense.)
 //!
 //! Alkane/cc-pVDZ, one route per process (`VmHWM` never resets), routes
 //! interleaved, `OPENBLAS_NUM_THREADS=1`, `RAYON_NUM_THREADS=4`, load average
@@ -132,21 +138,30 @@
 
 use ferric_core::FerricError;
 use ferric_integrals::blas_threads::with_blas_threads;
-use ndarray::linalg::general_mat_mul;
-use ndarray::{s, Array2, Array3, ArrayD, ArrayView2, ArrayViewMut2, Axis, IxDyn};
+use ferric_mp2::packed_ladder::{flat_vv, ri_ladder_panels};
+use ndarray::{Array2, ArrayD, ArrayView2, IxDyn};
 use rayon::prelude::*;
+
+// The pair-packed ladder itself (packing, panels, the dense route) lives in
+// `ferric_mp2::packed_ladder`, shared with the closed-shell RI OP-MP3; the
+// t1 dressing below is CCSD's own.
+pub use ferric_mp2::packed_ladder::{
+    packed_dense_ladder, packed_ladder_scratch_elems, packed_vacbd, packed_w_elems,
+    ri_ladder_contract_bare, ri_panel_elems,
+};
 
 /// One RI particle-particle ladder contraction, integral-direct.
 ///
 /// Computes `Z[i,j,a,b] = Σ_cd W_abcd · tau[i,j,c,d]` with
 /// `W_abcd = (ac|bd) − Σ_k (kd|ac) t1[k,b] − Σ_k (kc|bd) t1[k,a]`, forming
-/// `W` only in `blk × nv × nv × nv` panels.
+/// `W` only in pair-packed panels of at most `blk × nv × nv × nv`.
 ///
 /// # Arguments
 /// * `b_vv` — dressed `B^P_ab`, shape `(naux, nv, nv)`.
 /// * `b_ov` — dressed `B^P_ia`, shape `(naux, no, nv)`.
 /// * `t1`   — `(no, nv)`.
-/// * `tau`  — `t2 + t1⊗t1`, shape `(no, no, nv, nv)`.
+/// * `tau`  — `t2 + t1⊗t1`, shape `(no, no, nv, nv)`, with the pair symmetry
+///   `tau_ijcd = tau_jidc` (only the `i ≤ j` half is read; see [`packed_vacbd`]).
 /// * `blk`  — `a`-block width, chosen by `ccsd_closed_shell::plan_ladder`.
 ///
 /// Returns `Z` with shape `(no, no, nv, nv)`.
@@ -195,87 +210,12 @@ pub fn ri_ladder_contract(
     // Flat (naux, nv*nv) views for the wide GEMMs. `as_standard_layout` is a
     // no-op for already-contiguous input but guarantees the reshape is valid.
     let b_vv_std = b_vv.as_standard_layout();
-    let b_vv_flat: ArrayView2<f64> = b_vv_std
-        .view()
-        .into_shape_with_order((naux, nv * nv))
-        .map_err(|e| FerricError::General(format!("RI-CCSD ladder: b_vv reshape: {e}")))?;
-    let bx_flat: ArrayView2<f64> = bx
-        .view()
-        .into_shape_with_order((naux, nv * nv))
-        .map_err(|e| FerricError::General(format!("RI-CCSD ladder: bx reshape: {e}")))?;
+    let b_vv_flat = flat_vv(b_vv_std.view(), naux, nv)?;
+    let bx_flat = flat_vv(bx.view(), naux, nv)?;
 
     // L = B_vv + Bx, the left factor of the first half.
     let l_flat: Array2<f64> = &b_vv_flat + &bx_flat;
-
-    // tau viewed as (no*no) × (nv*nv), the fixed left operand of step 2.
-    let tau_std = tau.as_standard_layout();
-    let tau_mat: ArrayView2<f64> = tau_std
-        .view()
-        .into_shape_with_order((no * no, nv * nv))
-        .map_err(|e| FerricError::General(format!("RI-CCSD ladder: tau reshape: {e}")))?;
-
-    // Z[(i,j), a, b]: for fixed `a` the `(no*no, nv)` slice has unit inner
-    // stride, so each `a`'s contraction writes into it directly.
-    let mut z = Array3::<f64>::zeros((no * no, nv, nv));
-
-    let nvv = nv * nv;
-    // The `blk·nv³` panel, allocated once and reused by every block so the
-    // per-iteration peak is the documented panel, not a churn of transient
-    // allocations the allocator may not return to the OS.
-    let mut g_panel = Array2::<f64>::zeros((blk.min(nv) * nv, nvv));
-
-    let mut a0 = 0usize;
-    while a0 < nv {
-        // RAGGED FINAL BLOCK: the last block is `nv - a0` wide whenever `blk`
-        // does not divide `nv`. Everything below is driven by `alen`, never by
-        // `blk`, so a partial block is handled identically to a full one.
-        let alen = blk.min(nv - a0);
-        let rows = a0 * nv..(a0 + alen) * nv;
-        let l_slab = l_flat.slice(s![.., rows.clone()]); // (naux, alen*nv)
-        let bvv_slab = b_vv_flat.slice(s![.., rows]); // (naux, alen*nv)
-
-        // One job per `a` in the block: its `nv` panel rows and its Z slice
-        // are disjoint from every other job's, so the jobs run in parallel
-        // with no reduction, and each job's arithmetic is the same sequence of
-        // single-thread GEMMs at any thread count.
-        let mut g_view = g_panel.slice_mut(s![..alen * nv, ..]);
-        let g_rows: Vec<ArrayViewMut2<f64>> = g_view.axis_chunks_iter_mut(Axis(0), nv).collect();
-        let mut z_view = z.slice_mut(s![.., a0..a0 + alen, ..]);
-        let z_slices: Vec<ArrayViewMut2<f64>> = z_view.axis_iter_mut(Axis(1)).collect();
-        with_blas_threads(1, || {
-            g_rows.into_par_iter().zip(z_slices).enumerate().for_each(
-                |(a_loc, (mut g_a, mut z_a))| {
-                    let cols = a_loc * nv..(a_loc + 1) * nv;
-                    // g_a[c, (b,d)] = Σ_P L[P,(a,c)] B_vv[P,(b,d)]
-                    //               + Σ_P B_vv[P,(a,c)] Bx[P,(b,d)]
-                    let l_a = l_slab.slice(s![.., cols.clone()]);
-                    let bvv_a = bvv_slab.slice(s![.., cols]);
-                    general_mat_mul(1.0, &l_a.t(), &b_vv_flat, 0.0, &mut g_a);
-                    general_mat_mul(1.0, &bvv_a.t(), &bx_flat, 1.0, &mut g_a);
-                    // Z[(i,j), a, b] = Σ_c Σ_d tau[(i,j), (c,d)] · g_a[c, (b,d)]:
-                    // one (no·no, nv)·(nv, nv) GEMM per c, accumulated with
-                    // beta = 1 in ascending c. `g_a.row(c)` viewed as [b, d]
-                    // makes the d-contraction a plain transpose, so neither
-                    // tau nor the panel is ever re-laid out.
-                    for c in 0..nv {
-                        let tau_c = tau_mat.slice(s![.., c * nv..(c + 1) * nv]); // [(i,j), d]
-                        let g_c = g_a
-                            .row(c)
-                            .into_shape_with_order((nv, nv))
-                            .expect("a panel row is contiguous"); // [b, d]
-                        let beta = if c == 0 { 0.0 } else { 1.0 };
-                        general_mat_mul(1.0, &tau_c, &g_c.t(), beta, &mut z_a);
-                    }
-                },
-            );
-        });
-        a0 += alen;
-    }
-
-    let z = z
-        .into_shape_with_order(IxDyn(&[no, no, nv, nv]))
-        .map_err(|e| FerricError::General(format!("RI-CCSD ladder: Z reshape: {e}")))?;
-    Ok(z)
+    ri_ladder_panels(&b_vv_flat, &l_flat.view(), Some(&bx_flat), tau, blk)
 }
 
 /// `Bx[P,b,d] = − Σ_k B_ov[P,k,d] · t1[k,b]`, shape `(naux, nv, nv)`.
@@ -302,19 +242,31 @@ pub fn build_bx(
         }
     }
     let mut bx = ArrayD::<f64>::zeros(IxDyn(&[naux, nv, nv]));
-    for p in 0..naux {
-        let bp = b_ov_flat
-            .slice(ndarray::s![p, ..])
-            .into_shape_with_order((no, nv))
-            .map_err(|e| FerricError::General(format!("RI-CCSD ladder: b_ov[P] reshape: {e}")))?;
-        let prod = t1n.dot(&bp); // (nv, nv) = (nv,no)·(no,nv)
-        let prod = prod.as_standard_layout();
-        for b in 0..nv {
-            for d in 0..nv {
-                bx[[p, b, d]] = prod[[b, d]];
-            }
-        }
+    if nv == 0 {
+        return Ok(bx);
     }
+    // One (nv,no)·(no,nv) product per P, each writing its own contiguous
+    // `[b, d]` slab: parallel over P with no reduction, so the bits do not
+    // depend on the thread count.
+    with_blas_threads(1, || {
+        bx.as_slice_mut()
+            .expect("fresh")
+            .par_chunks_mut(nv * nv)
+            .enumerate()
+            .try_for_each(|(p, slab)| -> Result<(), FerricError> {
+                let bp = b_ov_flat
+                    .slice(ndarray::s![p, ..])
+                    .into_shape_with_order((no, nv))
+                    .map_err(|e| {
+                        FerricError::General(format!("RI-CCSD ladder: b_ov[P] reshape: {e}"))
+                    })?;
+                let prod = t1n.dot(&bp); // (nv, nv) = (nv,no)·(no,nv)
+                for ((b, d), v) in prod.indexed_iter() {
+                    slab[b * nv + d] = *v;
+                }
+                Ok(())
+            })
+    })?;
     Ok(bx)
 }
 
@@ -405,9 +357,13 @@ mod tests {
         let b_vv = ArrayD::from_shape_fn(IxDyn(&[naux, nv, nv]), |_| r());
         let b_ov = ArrayD::from_shape_fn(IxDyn(&[naux, no, nv]), |_| r());
         let t1 = ArrayD::from_shape_fn(IxDyn(&[no, nv]), |_| r());
-        // tau deliberately NOT symmetric in (c,d) or (i,j): an implementation
-        // that transposed a B slice or swapped c/d must be detectable.
-        let tau = ArrayD::from_shape_fn(IxDyn(&[no, no, nv, nv]), |_| r());
+        // tau has the solver's pair symmetry tau_ijcd = tau_jidc (the packed
+        // contraction reads only the i <= j half and relies on it), and nothing
+        // else: it is NOT symmetric in (c,d) alone or (i,j) alone, so an
+        // implementation that transposed a B slice or swapped only c/d is
+        // still detectable.
+        let x = ArrayD::from_shape_fn(IxDyn(&[no, no, nv, nv]), |_| r());
+        let tau = &x + &x.view().permuted_axes(IxDyn(&[1, 0, 3, 2]));
         (b_vv, b_ov, t1, tau)
     }
 

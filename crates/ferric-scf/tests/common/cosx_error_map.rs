@@ -41,11 +41,11 @@ pub fn pool() -> rayon::ThreadPool {
 fn rhf_cfg(cosx: CosxConfig, cosx_k: bool) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_cosx(cosx)
-        .with_df_j_aux(JK.to_string())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(JK).unwrap())
         .with_df_k_aux(if cosx_k {
-            String::new()
+            ferric_scf::options::AuxBasis::Off
         } else {
-            JK.to_string()
+            ferric_scf::options::AuxBasis::parse(JK).unwrap()
         })
         .with_energy_conv(1e-9)
         .with_density_conv(1e-8);
@@ -102,6 +102,8 @@ fn k_cfg(mult: f64, route: Option<PrimPairSum>, opts: &Opts) -> CosxConfig {
         final_grid: None,
         fp64_multiplier: mult,
         f32_route: route,
+        // `f32_k_bound` is a parent-shell bound: the map stays on them.
+        gc_rotation: Some(ferric_scf::direct_jk::GcRotate::Off),
         ..CosxConfig::default()
     }
 }

@@ -564,3 +564,40 @@ fn rsgdf_range_split_roks_pbe0_force_and_stress_match_fd() {
     assert!(worst_s < FD_BAR, "stress {worst_s:e}");
     assert!(miss_f < FD_BAR_F, "force {miss_f:e}");
 }
+
+/// Range-split ROKS with the semilocal functionals LDA and PBE (no exact exchange, so `exxdiv`
+/// does not enter) and the hybrid B3LYP on the 1x1x3 mesh: force and stress against FD of the
+/// split SCF energy. Together with the PBE0 row above this lifts the split gate's "PBE0 only"
+/// rule for the restricted-open Kohn-Sham route.
+#[test]
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+fn rsgdf_range_split_roks_semilocal_and_b3lyp_force_and_stress_match_fd() {
+    SPLIT.with(|s| s.set(Some(SPLIT_LAMBDA)));
+    let n = [1, 1, 3];
+    let cell = cell_of(&H3);
+    assert_split_ran(&cell, n);
+    for (name, exxdiv) in [
+        ("LDA", ExxDiv::None),
+        ("PBE", ExxDiv::None),
+        ("B3LYP", ExxDiv::Ewald),
+    ] {
+        let f = Some(name);
+        let res = scf_on(&cell, n, f, exxdiv);
+        let s = stress_of(&cell, n, f, exxdiv, &res, None, None);
+        let g = force_of(&cell, n, f, exxdiv, &res, None, None);
+        let e = |c: &Cell| scf_on(c, n, f, exxdiv).scf.energy;
+        let (i, j) = (2, 2);
+        let fd_s =
+            (e(&strained(&cell, i, j, FD_H)) - e(&strained(&cell, i, j, -FD_H))) / (2.0 * FD_H);
+        let miss_s = (s.de_deps[i][j] - fd_s).abs();
+        let fd_f = (e(&cell_of(&moved(&H3, 2, 1, FD_H_F)))
+            - e(&cell_of(&moved(&H3, 2, 1, -FD_H_F))))
+            / (2.0 * FD_H_F);
+        let miss_f = (g.grad[(2, 1)] - fd_f).abs();
+        eprintln!(
+            "split ROKS {name} 1x1x3: stress FD miss {miss_s:.2e}, force FD miss {miss_f:.2e}"
+        );
+        assert!(miss_s < FD_BAR, "{name} stress {miss_s:e}");
+        assert!(miss_f < FD_BAR_F, "{name} force {miss_f:e}");
+    }
+}

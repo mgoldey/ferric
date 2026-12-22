@@ -161,6 +161,20 @@ fn contraction_norm2(l: i32, exps: &[f64], coefs: &[f64]) -> f64 {
     s
 }
 
+/// `s(c)^{-1/2}`: the factor libint applies to a contraction before using
+/// it, for evaluators that take a [`RotatedBasis`]'s raw contractions
+/// (`Md3c1e::new_renormalized`, `PairBounds::build_renormalized`). Errors on
+/// a non-positive or non-finite self-overlap.
+pub(crate) fn contraction_scale(l: i32, exps: &[f64], coefs: &[f64]) -> Result<f64, FerricError> {
+    let s2 = contraction_norm2(l, exps, coefs);
+    if !(s2 > 0.0 && s2.is_finite()) {
+        return Err(FerricError::Basis(format!(
+            "contraction of l = {l} has self-overlap {s2}"
+        )));
+    }
+    Ok(1.0 / s2.sqrt())
+}
+
 /// True when two shells have identical `l`, purity and bit-identical exponents.
 fn same_primitives(a: &Shell, b: &Shell) -> bool {
     a.l == b.l
@@ -961,6 +975,14 @@ impl RotatedBasis {
         })
     }
 
+    /// The rotation groups: shells (ascending) of one atom and `l` whose
+    /// parent columns share an exponent list, a partition of all shells, in
+    /// order of their first member. A shell nothing rotates is its own
+    /// group or shares one with its exponent-list siblings.
+    pub fn groups(&self) -> &[Vec<usize>] {
+        &self.groups
+    }
+
     /// Number of AO functions (parent and rotated alike).
     pub fn nbasis(&self) -> usize {
         self.nbasis
@@ -984,6 +1006,17 @@ impl RotatedBasis {
             }
         }
         t
+    }
+
+    /// MO coefficients on the rotated shells: `C' = Tᵀ C` (`χ = T χ'`, so
+    /// `Σ_μ C_μi χ_μ = Σ_m C'_mi χ'_m`), for an `nbasis × k` `c`.
+    ///
+    /// Exactly `self.dense_t().t().dot(c)`: the same expression the
+    /// pair-major DF-K and the RI-MP2 rotated-basis path write by hand
+    /// (`t.t().dot(c)` and `t.reversed_axes().dot(c)` give the same strides,
+    /// so the same matrix product), so adopting it is bit-for-bit.
+    pub fn forward_coefficients(&self, c: &Array2<f64>) -> Array2<f64> {
+        self.dense_t().t().dot(c)
     }
 
     /// In-place back-transform of a pair-row tensor from the rotated to the

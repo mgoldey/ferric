@@ -284,11 +284,11 @@ pub fn rsh_uks_lowest_hessian_eigenvalue(
     let budget = crate::rhf::resolve_three_index_budget(config.three_index_budget_bytes);
     let aux = config
         .df_k_aux
-        .as_deref()
-        .filter(|a| !a.is_empty())
-        .unwrap_or(crate::fock_assembly::DEFAULT_JK_AUX);
-    let dfbs = ferric_core::basis::bundled(aux)?;
-    let dfbs_prep = PreparedBasis::new(mol, &dfbs)?;
+        .as_ref()
+        .and_then(crate::options::AuxBasis::fit)
+        .cloned()
+        .unwrap_or_else(crate::FitBasis::default_jk);
+    let dfbs_prep = aux.prepare(mol)?;
     let sr = RefCell::new(DfK::new(
         ferric_integrals::operator::Operator::erfc(k_mix.omega),
         prep,
@@ -311,12 +311,7 @@ pub fn rsh_uks_lowest_hessian_eigenvalue(
         let o = c_b.slice(ndarray::s![.., ..nocc_b]);
         o.dot(&o.t())
     };
-    let grid = config
-        .dft_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
-    let store =
-        crate::rohf::FxcKernelStore::build(mol, prep, &grid, xc, config.xc_omega, &d_a, &d_b)?;
+    let store = crate::rohf::FxcKernelStore::build_gated(mol, prep, config, xc, (&d_a, &d_b))?;
     let fxc = store.response();
 
     let inputs = crate::uhf_newton::UhfNewtonInputs {

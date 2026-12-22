@@ -68,11 +68,12 @@ pub(crate) struct ScfEnv<'a> {
     pub cosmo_cavity: Option<crate::cosmo::CosmoCavity>,
     /// IEF-PCM geometry setup; `None` when PCM is off.
     pub pcm_ctx: Option<ferric_pcm::PcmContext>,
-    /// Polarizable-embedding p-shell site basis (geometry-only; built once
-    /// from `config.polarizable.sites` at `config.polarizable.dipole_zeta`,
-    /// mirroring `cosmo_cavity`/`pcm_ctx`). `None` when polarizable
-    /// embedding is off OR configured with an empty site list.
-    pub polarizable_site_basis: Option<ferric_integrals::site_basis::SiteBasis>,
+    /// Polarizable-embedding geometry-only state (p-shell site basis at
+    /// `config.polarizable.dipole_zeta`, the factored Thole matrix and the
+    /// permanent field; built once, mirroring `cosmo_cavity`/`pcm_ctx`).
+    /// `None` when polarizable embedding is off OR configured with an empty
+    /// site list.
+    pub polarizable_site_basis: Option<crate::polarizable::InductionContext>,
     /// RSH SR/LR exchange fitters (ω > 0 only) — see `fock_assembly`.
     ///
     /// Behind a `RefCell` so the ONE pair that assembles the converged Fock can
@@ -83,6 +84,11 @@ pub(crate) struct ScfEnv<'a> {
     /// `&mut self`, so shared read-only borrows alone will not do.
     pub dfk_sr: Option<RefCell<DfK<'a>>>,
     pub dfk_lr: Option<RefCell<DfK<'a>>>,
+    /// `rsh_sr_exchange = "link"` (ω > 0 only): the screening bounds of the
+    /// erfc operator the exact short-range LinK build runs on, built once with
+    /// the SCF's `screening`. Then `dfk_sr` is `None` and only `dfk_lr` is
+    /// fitted.
+    pub sr_exact: Option<crate::screening::SchwarzBounds>,
 }
 
 /// The budget RI-J/K setup decides against, allowing for what a deferred XC
@@ -95,12 +101,21 @@ pub(crate) struct ScfEnv<'a> {
 ///   [`budget_beside_nlc`].
 ///
 /// Nothing here reads the thread count at an explicit budget.
-pub(crate) fn raw_budget(config_bytes: usize, plan: ferric_dft::xc_trait::XcMemoryPlan) -> usize {
+///
+/// Under MPI every rank calls this at the same point: the auto budget takes
+/// the ranks' mean plan off the node (`node_plan_per_rank`, one all-reduce),
+/// so ranks whose plans differ do not over-commit it together.
+pub(crate) fn raw_budget(
+    ctx: &ParallelContext,
+    config_bytes: usize,
+    plan: ferric_dft::xc_trait::XcMemoryPlan,
+) -> usize {
     use ferric_core::memory::{
-        auto_cgroup_ceiling_bytes, pool, resolve_budget_after, BudgetSource,
+        auto_cgroup_ceiling_bytes, node_plan_per_rank, pool, resolve_budget_after, BudgetSource,
     };
     let explicit = (config_bytes != 0).then_some(config_bytes);
-    let res = resolve_budget_after(explicit, plan.resident_if_alone);
+    let node_plan = node_plan_per_rank(ctx, plan.resident_if_alone);
+    let res = resolve_budget_after(explicit, node_plan);
     budget_beside_nlc(
         res.bytes,
         res.source == BudgetSource::AutoDetected,
@@ -255,10 +270,14 @@ pub(crate) fn minao_or_report(
 /// `config.three_index_budget_bytes`: `budget_gb = 4` on a 64 GB box still sized the
 /// grid cache against ~51 GB. 0 means unset, matching
 /// `rhf::resolve_three_index_budget`.
+///
+/// The grid batches are distributed over `ranks` (`KsXcUks::new_deferred_on`:
+/// every XC call then runs on every rank); a one-rank context replicates.
 pub(crate) fn uks_xc_contribution(
     mol: &Molecule,
     prep: &PreparedBasis,
     config: &RhfConfig,
+    ranks: &ParallelContext,
 ) -> Result<Option<Box<dyn ferric_dft::xc_trait::UksXcContribution>>, FerricError> {
     let Some(name) = config.xc.as_deref() else {
         return Ok(None);
@@ -271,14 +290,13 @@ pub(crate) fn uks_xc_contribution(
         .nlc_grid
         .clone()
         .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::default_nlc);
-    let ks = ferric_dft::ks::KsXcUks::new_deferred(
-        mol,
-        prep.basis_set(),
-        name,
-        &main,
-        &nlc,
+    let budget = (config.three_index_budget_bytes != 0).then_some(config.three_index_budget_bytes);
+    let ks = ferric_dft::ks::KsXcUks::new_deferred_on(
+        ranks,
+        (mol, prep.basis_set(), name),
+        (&main, &nlc),
         config.xc_omega,
-        (config.three_index_budget_bytes != 0).then_some(config.three_index_budget_bytes),
+        budget,
     )
     .map_err(|e| e.into_ferric(&format!("KsXcUks init for {name}")))?;
     Ok(Some(Box::new(ks)))
@@ -296,6 +314,104 @@ fn note_xc_commit(done: &ferric_dft::xc_trait::XcCommit) {
             }),
         );
     }
+}
+
+/// What [`rsh_exchange`] builds: the SR and LR fitters, and the erfc bounds
+/// of an exactly built SR band.
+type RshExchangeParts<'a> = (
+    Option<RefCell<DfK<'a>>>,
+    Option<RefCell<DfK<'a>>>,
+    Option<crate::screening::SchwarzBounds>,
+);
+
+/// The erfc screening bounds the exact short-range band (`rsh_sr_exchange =
+/// "link"`) is built on, carrying the rotation request the K builder reads.
+fn exact_sr_bounds(
+    prep: &PreparedBasis,
+    config: &RhfConfig,
+    omega: f64,
+) -> Result<crate::screening::SchwarzBounds, FerricError> {
+    // CSAM's estimate is not defined for a short-range kernel; the
+    // paper (Thompson & Ochsenfeld 2017) recommends CSB there, which is
+    // also rigorous. Schwarz and CSB pass through unchanged.
+    let sr_kind = match config.screening {
+        crate::screening::ScreeningKind::Csam => crate::screening::ScreeningKind::Csb,
+        kind => kind,
+    };
+    let sr = crate::screening::SchwarzBounds::compute_for_screening(
+        ferric_integrals::operator::Operator::erfc(omega),
+        prep,
+        sr_kind,
+    )?;
+    sr.gc.set_request(config.gc_rotation);
+    Ok(sr)
+}
+
+/// A range-separated functional's exchange (ω > 0): the fitted SR/LR pair,
+/// or under `rsh_sr_exchange = "link"` the LR fitter plus the erfc bounds
+/// LinK screens the exact SR band with.
+fn rsh_exchange<'a>(
+    ctx: &'a ParallelContext,
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    config: &RhfConfig,
+    k_mix: &ferric_dft::xc_trait::KMix,
+    ooc_budget: usize,
+) -> Result<RshExchangeParts<'a>, FerricError> {
+    let omega = k_mix.omega;
+    // RSH exchange is density-fitted ONLY (at least its long-range half):
+    // there is no conventional four-centre erf exchange path, so the explicit
+    // opt-out `df_k_aux = AuxBasis::Off` cannot be honoured. Refuse it by name.
+    let Some(aux) = crate::fock_assembly::rsh_pair_aux(config.df_k_aux.as_ref()) else {
+        return Err(FerricError::General(format!(
+            "density-fitted exchange cannot be turned off for a \
+             range-separated functional (omega = {}): ferric builds RSH \
+             exchange only via RI-K. Leave df_k_aux unset or name an aux \
+             basis; df_j_aux may still be turned off.",
+            omega
+        )));
+    };
+    // Every rank resolves the tolerance (FERRIC_RI_K_LOCAL may differ
+    // between them): one vote, so a bad value fails on every rank before
+    // the fitters' first collective.
+    let local_tol = ferric_core::rank_agree::agree_ok(
+        ctx,
+        crate::df_pair::local::resolve_local_tol(config.ri_k_local),
+        "range-separated local RI-K tolerance",
+    )?;
+    let request = crate::fock_assembly::RshKRequest {
+        precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
+        local: local_tol
+            .map(|tol| crate::fock_assembly::RshKRequest::local_share(tol, (k_mix.sr, k_mix.lr))),
+        pair_thresh: config.integral_thresh,
+        gc_rotation: config.gc_rotation,
+    };
+    // `rsh_lr_exchange = "cosx"`: the long-range band comes from COSX on the
+    // erf kernel (`crate::rsh_lr`), so its fitter is not built.
+    let lr_fitted = config.rsh_lr_exchange == crate::rsh_lr::RshLrExchange::Fitted;
+    let parts = if config.rsh_sr_exchange == crate::fock_assembly::RshSrExchange::Link {
+        let lr = if lr_fitted {
+            Some(RefCell::new(crate::fock_assembly::build_rsh_lr_dfk(
+                ctx, mol, prep, &aux, omega, ooc_budget, request,
+            )?))
+        } else {
+            None
+        };
+        (None, lr, Some(exact_sr_bounds(prep, config, omega)?))
+    } else if !lr_fitted {
+        let sr = crate::raw_handoff::with_metric_capture(config, || {
+            crate::fock_assembly::build_rsh_sr_dfk(ctx, mol, prep, &aux, omega, ooc_budget, request)
+        })?;
+        (Some(RefCell::new(sr)), None, None)
+    } else {
+        let (sr, lr) = crate::raw_handoff::with_metric_capture(config, || {
+            crate::fock_assembly::build_rsh_dfk_pair(
+                ctx, mol, prep, &aux, omega, ooc_budget, request,
+            )
+        })?;
+        (Some(RefCell::new(sr)), Some(RefCell::new(lr)), None)
+    };
+    Ok(parts)
 }
 
 /// Build the shared [`ScfEnv`]. `k_mix` comes from the solver's XC contribution
@@ -354,46 +470,17 @@ pub(crate) fn prepare<'a>(
         .map(|pcfg| ferric_pcm::PcmContext::new(mol, pcfg))
         .transpose()?;
     let polarizable_site_basis = match config.polarizable.as_ref() {
-        Some(pol) if !pol.sites.is_empty() => {
-            let sites: Vec<[f64; 4]> = pol
-                .sites
-                .iter()
-                .map(|s| [s.x, s.y, s.z, pol.dipole_zeta])
-                .collect();
-            Some(ferric_integrals::site_basis::SiteBasis::new(&sites, 1)?)
-        }
+        Some(pol) if !pol.sites.is_empty() => Some(crate::polarizable::InductionContext::new(
+            pol,
+            config.external_potential.as_ref(),
+        )?),
         _ => None,
     };
-    let ooc_budget = raw_budget(config.three_index_budget_bytes, xc_plan);
-    let (dfk_sr, dfk_lr) = if k_mix.omega > 0.0 {
-        // RSH exchange is density-fitted ONLY: there is no conventional
-        // four-centre erf/erfc exchange path. The explicit opt-out
-        // `df_k_aux = Some("")` (see `solve_rhf`) cannot be honoured here, and
-        // passing it on would fail inside `basis::bundled("")` with an
-        // unrelated-looking basis error. Refuse it by name instead.
-        if config.df_k_aux.as_deref() == Some("") {
-            return Err(FerricError::General(format!(
-                "density-fitted exchange cannot be turned off for a \
-                 range-separated functional (omega = {}): ferric builds RSH \
-                 exchange only via RI-K. Leave df_k_aux unset or name an aux \
-                 basis; df_j_aux may still be turned off.",
-                k_mix.omega
-            )));
-        }
-        let (sr, lr) = crate::raw_handoff::with_metric_capture(config, || {
-            crate::fock_assembly::build_rsh_dfk_pair(
-                ctx,
-                mol,
-                prep,
-                config.df_k_aux.as_deref(),
-                k_mix.omega,
-                ooc_budget,
-                crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
-            )
-        })?;
-        (Some(RefCell::new(sr)), Some(RefCell::new(lr)))
+    let ooc_budget = raw_budget(ctx, config.three_index_budget_bytes, xc_plan);
+    let (dfk_sr, dfk_lr, sr_exact) = if k_mix.omega > 0.0 {
+        rsh_exchange(ctx, mol, prep, config, k_mix, ooc_budget)?
     } else {
-        (None, None)
+        (None, None, None)
     };
     Ok(ScfEnv {
         s,
@@ -405,6 +492,7 @@ pub(crate) fn prepare<'a>(
         polarizable_site_basis,
         dfk_sr,
         dfk_lr,
+        sr_exact,
     })
 }
 
@@ -480,6 +568,21 @@ pub(crate) fn prepare_timed<'a>(
     Ok(env)
 }
 
+/// Refuse `rsh_sr_exchange = "link"` (an exact short-range build, so no
+/// short-range fitter) for `what`, which would need the SR/LR fitter pair:
+/// the orbital-Hessian response ([`rsh_response`]) or the open-shell Fock
+/// build. Without this, `rsh_response` would return `None` and the matvec
+/// would take the plain-Coulomb kernel silently.
+pub(crate) fn refuse_exact_sr(env: &ScfEnv<'_>, what: &str) -> Result<(), FerricError> {
+    if env.sr_exact.is_none() {
+        return Ok(());
+    }
+    Err(FerricError::General(format!(
+        "rsh_sr_exchange = \"link\" is not supported for {what}: it needs the \
+         density-fitted short-range fitter. Use rsh_sr_exchange = \"fitted\"."
+    )))
+}
+
 /// The ONE SR/LR exchange response every Hessian matvec in a solve uses —
 /// Newton steps, TRAH steps and the post-SCF stability eigensolve alike. It
 /// borrows the SAME two fitters `subtract_rsh_exchange` assembles the
@@ -530,12 +633,19 @@ pub(crate) fn build_df_fitters<'a>(
             mol,
             op,
             prep,
-            jk_route.j_aux.as_deref(),
-            jk_route.k_aux.as_deref(),
+            jk_route.j_aux.as_ref(),
+            jk_route.k_aux.as_ref(),
             env.ooc_budget,
             config.integral_thresh,
-            config.resolved_ri_j_precision(crate::df_j::ri_j_site(prep.nbasis(), xc_k_mix)),
-            crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
+            config.resolved_ri_j_precision(
+                crate::df_j::ri_j_site(prep.nbasis(), xc_k_mix),
+                Some(jk_route),
+            ),
+            crate::fock_assembly::DfKRequest {
+                precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
+                gc_rotation: config.gc_rotation,
+                ri_k_local: config.ri_k_local,
+            },
         )
     })?;
     phases.stop(df_fitters_t);
@@ -552,11 +662,51 @@ pub(crate) fn build_df_fitters<'a>(
             let stored = df_k
                 .as_ref()
                 .map(|k| k.precision())
-                .or_else(|| env.dfk_sr.as_ref().map(|k| k.borrow().precision()))
+                .or_else(|| {
+                    let rsh = env.dfk_sr.as_ref().or(env.dfk_lr.as_ref());
+                    rsh.map(|k| k.borrow().precision())
+                })
                 .unwrap_or(crate::df_k::RiKPrecision::F64);
             r.with_ri_k_precision(stored)
+        })
+        .map(|r| r.with_rsh_sr_exact(env.sr_exact.is_some()));
+    if ctx.is_root() {
+        // A range-separated hybrid holds the tolerance on its two fitters.
+        let rsh = [&env.dfk_sr, &env.dfk_lr];
+        let held = df_k.as_ref().and_then(DfK::local_tol).or_else(|| {
+            rsh.into_iter()
+                .flatten()
+                .find_map(|k| k.borrow().local_tol())
         });
+        note_unused_ri_k_local(config.ri_k_local, held);
+    }
     Ok((df_j, df_k, df_jk_route))
+}
+
+/// Set once the [`note_unused_ri_k_local`] warning has been printed.
+static RI_K_LOCAL_UNUSED_NOTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// The warning, once per process, that an explicitly set `ri_k_local`
+/// (`requested`) reached an SCF whose exchange is not the pair-major RI-K
+/// route (`held`: the tolerance the ω = 0 DF-K or a range-separated
+/// hybrid's fitters hold, `None` without one): exact or COSX exchange, a
+/// pure functional, or a set-up that declined the pair-major layout. The key then changes
+/// nothing, so a caller should hear it rather than assume the local route
+/// ran. `FERRIC_RI_K_LOCAL` alone never warns. Returns whether it printed.
+pub(crate) fn note_unused_ri_k_local(requested: Option<f64>, held: Option<f64>) -> bool {
+    if requested.is_none() || held.is_some() {
+        return false;
+    }
+    if RI_K_LOCAL_UNUSED_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    eprintln!(
+        "[ferric] warning: ri_k_local is set, but this SCF does not build its exchange \
+         on the pair-major RI-K route (it needs fitted exchange, RI-K, for Hartree-Fock \
+         or a hybrid, held within the memory budget), so the setting has no effect here; said once per process"
+    );
+    true
 }
 
 /// What [`build_df_fitters`] returns: RI-J, the ω = 0 RI-K, and the route
@@ -582,6 +732,15 @@ pub(crate) fn jk_ladder(df_j: bool, df_k: bool, env: &ScfEnv<'_>) -> crate::jk_l
 /// == 1`, and whenever no last-Fock density is held. One value for all three
 /// drivers.
 pub(crate) const INCREMENTAL_FULL_REBUILD_EVERY: usize = 8;
+
+/// The incremental-Fock schedule shared by every ΔD build (DirectJK closed
+/// and open shell, and `fock_assembly::DeltaFock`): iteration `iter` builds
+/// from ΔD iff the scheme is `enabled`, a last-Fock density is held
+/// (`have_last`) and `iter` is not a periodic full rebuild
+/// ([`INCREMENTAL_FULL_REBUILD_EVERY`]).
+pub(crate) fn incremental_iteration(enabled: bool, have_last: bool, iter: usize) -> bool {
+    enabled && have_last && iter % INCREMENTAL_FULL_REBUILD_EVERY != 1
+}
 
 /// The J/K builders of an open-shell (UHF or ROHF) solve and the per-spin
 /// buffers they fill: J[D_α + D_β], K[D_α] and K[D_β].
@@ -622,6 +781,20 @@ pub(crate) struct OpenShellJk<'a> {
     /// The (α, β) densities that produced the CURRENT contents of the
     /// buffers. `None` until the first full build; reset to force one.
     pub(crate) d_last_fock: Option<(Array2<f64>, Array2<f64>)>,
+    /// The ΔD schedule of the pluggable exchange builder
+    /// ([`crate::fock_assembly::DeltaFock`], channels `K_α`, `K_β`).
+    pub(crate) k_delta: crate::fock_assembly::DeltaFock,
+    /// The same schedule for the DirectJ beside a ΔD-fed pluggable K (one
+    /// channel, the total density): on exactly when `k_delta` is.
+    pub(crate) j_delta: crate::fock_assembly::DeltaFock,
+    /// The pluggable K builder also builds J[D_α + D_β] in its own integral
+    /// pass ([`crate::fock::KBuilder::fuses_coulomb`]: LinK on the Coulomb
+    /// operator), so the exact-J route runs one walk per iteration instead
+    /// of DirectJ plus two K walks; `k_delta` then carries J, K_α and K_β
+    /// as its three channels.
+    pub(crate) fused_jk: bool,
+    /// The iteration [`Self::begin_iteration`] last started.
+    k_iter: usize,
     pub(crate) j_buf: Array2<f64>,
     pub(crate) k_a_buf: Array2<f64>,
     pub(crate) k_b_buf: Array2<f64>,
@@ -660,11 +833,13 @@ impl<'a> OpenShellJk<'a> {
     /// compound). It screens on |ΔD_α| + |ΔD_β| (see
     /// `DirectJK::build_uhf_incremental`) and is opt-IN, unlike the
     /// closed-shell path: `direct_jk::open_shell_incremental_enabled` holds
-    /// the measurements (correct, ~1.00-1.05x). A pluggable K is never fed a
-    /// ΔD: the combined DirectJK requires `pluggable_k.is_none()`, so there
-    /// is no DirectJK (and no incremental path) whenever one is active. LinK
-    /// would otherwise build its density-pair list from a difference density
-    /// and COSX's overlap fit is defined against a true density.
+    /// the measurements (correct, ~1.00-1.05x). A pluggable K (LinK, COSX)
+    /// has its own ΔD schedule, `k_delta` ([`crate::fock_assembly::DeltaFock`],
+    /// gated by `fock_assembly::pluggable_k_incremental_enabled`) for a
+    /// builder exact under it (`KBuilder::incremental_exact`): LinK, whose
+    /// density-pair list and per-quartet screen bound the ΔK contributions at
+    /// `integral_thresh`. COSX is linear too but not exact under ΔD at its
+    /// default screens, so it is always fed the full density.
     pub(crate) fn new(
         (ctx, prep, bounds, config): (
             &'a ParallelContext,
@@ -679,7 +854,7 @@ impl<'a> OpenShellJk<'a> {
             inj_jk,
             df_j,
             df_k,
-            started_k: (cosx_sched, pluggable_k),
+            started_k: (cosx_sched, mut pluggable_k),
             need_k,
             omega,
         } = setup;
@@ -720,6 +895,24 @@ impl<'a> OpenShellJk<'a> {
         let incremental_direct = direct_jk.is_some()
             && incore.is_none()
             && crate::direct_jk::open_shell_incremental_enabled();
+        let k_delta = crate::fock_assembly::DeltaFock::new(
+            need_k
+                && omega == 0.0
+                && crate::fock_assembly::pluggable_k_incremental_enabled(
+                    config,
+                    pluggable_k.as_deref(),
+                ),
+        );
+        // Exact J beside a builder that can build it in the same pass: asked
+        // once, before the loop (a configuration decision, the same on every
+        // rank).
+        let fused_jk = direct_j.is_some()
+            && need_k
+            && omega == 0.0
+            && !injected
+            && pluggable_k
+                .as_deref_mut()
+                .is_some_and(crate::fock::KBuilder::fuses_coulomb);
         Ok(OpenShellJk {
             inj_jk,
             df_j,
@@ -732,6 +925,10 @@ impl<'a> OpenShellJk<'a> {
             _incore: incore,
             incremental_direct,
             d_last_fock: None,
+            j_delta: crate::fock_assembly::DeltaFock::new(k_delta.enabled()),
+            k_delta,
+            fused_jk,
+            k_iter: 0,
             j_buf: Array2::<f64>::zeros((n, n)),
             k_a_buf: Array2::<f64>::zeros((n, n)),
             k_b_buf: Array2::<f64>::zeros((n, n)),
@@ -743,9 +940,9 @@ impl<'a> OpenShellJk<'a> {
     /// incremental iteration they KEEP the previous iteration's J/K_σ (the
     /// delta is added onto them). Returns whether it is incremental.
     pub(crate) fn begin_iteration(&mut self, iter: usize) -> bool {
-        let direct_full_rebuild = self.incremental_direct
-            && (self.d_last_fock.is_none() || iter % INCREMENTAL_FULL_REBUILD_EVERY == 1);
-        let direct_incremental = self.incremental_direct && !direct_full_rebuild;
+        let direct_incremental =
+            incremental_iteration(self.incremental_direct, self.d_last_fock.is_some(), iter);
+        self.k_iter = iter;
         if !direct_incremental {
             self.j_buf.fill(0.0);
             self.k_a_buf.fill(0.0);
@@ -804,6 +1001,7 @@ impl<'a> OpenShellJk<'a> {
         }
         drop(jk_scope);
         phases.stop(jk_t);
+        crate::rank_agree::fault_point(crate::rank_agree::stage::SCF_FOCK_BUILD)?;
         Ok((f_a, f_b))
     }
 
@@ -836,9 +1034,28 @@ impl<'a> OpenShellJk<'a> {
             self.d_last_fock = Some((d_a.clone(), d_b.clone()));
         } else if let Some(dfj) = self.df_j.as_mut() {
             dfj.build(d_total, &mut self.j_buf)?;
+        } else if self.fused_jk {
+            // J, K_α and K_β in one walk (on ΔD_σ when this iteration is
+            // incremental); `build_k` finds K filled.
+            let pk = self.pluggable_k.as_mut().expect("fused J/K builder");
+            let (j, ka, kb) = (&mut self.j_buf, &mut self.k_a_buf, &mut self.k_b_buf);
+            self.total_quartets += self.k_delta.build_fused(
+                self.k_iter,
+                &[d_a, d_b],
+                &mut [j, ka, kb],
+                |src, out| match out {
+                    [j, ka, kb] => pk.build_jk_open((src[0], src[1]), j, (ka, kb)),
+                    _ => unreachable!("open-shell fused build: J, K_α and K_β"),
+                },
+            )?;
         } else {
             let dj = self.direct_j.as_mut().expect("DirectJ built before loop");
-            self.total_quartets += dj.build(d_total, &mut self.j_buf)?;
+            self.total_quartets += self.j_delta.build(
+                self.k_iter,
+                &[d_total],
+                &mut [&mut self.j_buf],
+                |src, out| dj.build(src, out),
+            )?;
         }
         Ok(())
     }
@@ -860,11 +1077,19 @@ impl<'a> OpenShellJk<'a> {
         if let Some((_, ik)) = self.inj_jk.as_mut() {
             self.total_quartets +=
                 crate::fock_assembly::build_open_shell_pluggable_k(ik.as_mut(), d_a, d_b, ka, kb)?;
-        } else if self.direct_jk.is_some() {
-            // K_α/K_β already filled by the combined single-pass build.
+        } else if self.direct_jk.is_some() || self.fused_jk {
+            // K_α/K_β already filled by the combined single-pass build, or
+            // by the pluggable builder's fused J/K walk in `build_j`.
         } else if let Some(pk) = self.pluggable_k.as_mut() {
+            // Per spin `update_density(src)` + `build(src)` (see
+            // `fock_assembly::build_open_shell_pluggable_k`), on ΔD_σ when this
+            // iteration is incremental.
             self.total_quartets +=
-                crate::fock_assembly::build_open_shell_pluggable_k(pk.as_mut(), d_a, d_b, ka, kb)?;
+                self.k_delta
+                    .build(self.k_iter, &[d_a, d_b], &mut [ka, kb], |src, out| {
+                        pk.update_density(src);
+                        pk.build(src, out)
+                    })?;
         } else if let Some(dfk) = self.df_k.as_mut() {
             match d_occ_a {
                 Some(c) => dfk.build_from_occ(c, ka)?,
@@ -881,6 +1106,64 @@ impl<'a> OpenShellJk<'a> {
             self.total_quartets += <DirectK as KBuilder>::build(dk, d_b, kb)?;
         }
         Ok(())
+    }
+
+    /// `(J[D], K[D])` at a spin-summed guess density for the open-shell
+    /// guess Fock (`uhf_guess_mos`, `rohf_guess_mos`), on THIS solve's
+    /// builders, so the guess pays for no integrals the SCF does not
+    /// already hold:
+    ///
+    /// - an ω = 0 K builder of the SCF's own (RI-K, or DirectK beside RI-J
+    ///   or DirectJ): J from the SCF's J builder (RI-J or DirectJ) and K
+    ///   from that K builder (RI-K on the density factor of `D`, which may
+    ///   be indefinite: [`DfK::build_from_density_factor`]);
+    /// - otherwise (the combined DirectJK, a pure functional with no K, a
+    ///   range-separated K, a pluggable LinK/COSX K) one four-centre pass
+    ///   on the guess bounds ([`crate::guess::four_centre_guess_jk`]),
+    ///   served by the in-core ERI store when [`Self::new`] attached one.
+    ///   LinK and COSX are not used for the guess: LinK measured 3-6x
+    ///   slower than the direct pass per build (perf-2026-12-05), and COSX
+    ///   is an approximation the guess has no need of.
+    ///
+    /// Never called on the injected path (its guess uses the injected
+    /// builders directly); an error there.
+    pub(crate) fn guess_jk(
+        &mut self,
+        (ctx, prep, bounds, thresh): (
+            &ParallelContext,
+            &PreparedBasis,
+            &crate::screening::SchwarzBounds,
+            f64,
+        ),
+        d: &Array2<f64>,
+    ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
+        if self.inj_jk.is_some() {
+            return Err(FerricError::General(
+                "OpenShellJk::guess_jk: the injected path builds its guess from the injected J/K"
+                    .into(),
+            ));
+        }
+        if self.df_k.is_none() && self.direct_k.is_none() {
+            return crate::guess::four_centre_guess_jk(ctx, prep, bounds, thresh, d);
+        }
+        let n = prep.nbasis();
+        let mut j = Array2::<f64>::zeros((n, n));
+        let mut k = Array2::<f64>::zeros((n, n));
+        if let Some(dfj) = self.df_j.as_mut() {
+            dfj.build(d, &mut j)?;
+        } else if let Some(dj) = self.direct_j.as_mut() {
+            dj.build(d, &mut j)?;
+        } else {
+            return Err(FerricError::General(
+                "OpenShellJk::guess_jk: a K builder without a J builder".into(),
+            ));
+        }
+        if let Some(dfk) = self.df_k.as_mut() {
+            dfk.build_from_density_factor(d, &mut k)?;
+        } else if let Some(dk) = self.direct_k.as_mut() {
+            <crate::direct_k::DirectK as KBuilder>::build(dk, d, &mut k)?;
+        }
+        Ok((j, k))
     }
 
     /// The Newton/TRAH/stability matvec responses of these builders
@@ -1067,8 +1350,12 @@ impl<U> TrahLoop<U> {
 ///   not a warning), unlike the `FERRIC_SCF_TRACE` debug channel (stderr,
 ///   separately gated).
 ///
-/// Both are rank-0-only under MPI, so ranks > 0 never emit duplicate lines
-/// or interleave duplicate records into one file.
+/// - The in-process progress event (`ferric_core::progress`), for a caller
+///   that installed an observer on this thread (a workflow heartbeat, the
+///   Python `ferric.on_progress`). Same values as the run-log record.
+///
+/// All three are rank-0-only under MPI, so ranks > 0 never emit duplicate
+/// lines, interleave duplicate records into one file, or call an observer.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn log_scf_iter(
     ctx: &ParallelContext,
@@ -1095,6 +1382,23 @@ pub(crate) fn log_scf_iter(
             err_max,
             grad_rms,
         );
+    }
+    // The molecular SCF only, with this thread's rung: a free-atom guess SCF
+    // running on this thread (or another solve's ladder on another thread)
+    // must not show up in, or relabel, the caller's progress.
+    if ferric_core::progress::is_observed() && !crate::runlog::in_sub_solve_here() {
+        use ferric_core::progress::{emit, ProgressEvent, ScfIteration};
+        emit(&ProgressEvent::ScfIteration(ScfIteration {
+            method: label,
+            rung: crate::runlog::current_rung_here(),
+            iter,
+            energy,
+            de,
+            dp_rms: mon.dp_rms,
+            dp_max: mon.dp_max,
+            err_max,
+            grad_rms,
+        }));
     }
     if config.verbose {
         println!(
@@ -1398,10 +1702,11 @@ pub(crate) fn solvent_terms(
     config: &RhfConfig,
     cosmo_cavity: Option<&crate::cosmo::CosmoCavity>,
     pcm_ctx: Option<&ferric_pcm::PcmContext>,
-    polarizable_site_basis: Option<&ferric_integrals::site_basis::SiteBasis>,
+    polarizable_site_basis: Option<&crate::polarizable::InductionContext>,
     d_total: &Array2<f64>,
     focks: &mut [&mut Array2<f64>],
 ) -> Result<(f64, f64, f64, Option<Array2<f64>>), FerricError> {
+    crate::rank_agree::fault_point(crate::rank_agree::stage::SCF_ENERGY_STAGE)?;
     let e_cosmo = if let Some(cavity) = cosmo_cavity {
         let cosmo_cfg = config
             .cosmo
@@ -1435,17 +1740,17 @@ pub(crate) fn solvent_terms(
     // `polarizable_none_is_bit_identical_to_plain_scf` and
     // `polarizable_empty_sites_is_bit_identical_to_plain_scf` in
     // `tests/qmmm_polarizable.rs`.
-    let (e_pol, induced_dipoles) = if let Some(site_basis_p) = polarizable_site_basis {
+    let (e_pol, induced_dipoles) = if let Some(pol_ctx) = polarizable_site_basis {
         let pol_cfg = config
             .polarizable
             .as_ref()
             .expect("polarizable_site_basis implies config.polarizable");
-        let ir = crate::polarizable::induce(
+        let ir = crate::polarizable::induce_with(
+            pol_ctx,
             mol,
             prep,
             config.external_potential.as_ref(),
             pol_cfg,
-            site_basis_p,
             d_total,
         )?;
         for f in focks.iter_mut() {
@@ -1456,6 +1761,50 @@ pub(crate) fn solvent_terms(
         (0.0, None)
     };
     Ok((e_cosmo, e_pcm, e_pol, induced_dipoles))
+}
+
+/// Overwrite an SCF iteration's state on every rank with rank 0's bytes:
+/// each array of `arrays` and each slice of `flat` (scalars such as the
+/// energy and the carried ΔP), one broadcast each. No-op without a live
+/// multi-rank world, so a single-rank run is untouched.
+///
+/// Every rank runs the whole SCF loop on replicated state, and only the J, K
+/// and XC contributions are reduced over the ranks. That state is NOT
+/// bit-identical by construction: a rank-local step upstream can round
+/// differently on one rank (the MINAO guess's free-atom RI-JK solve picks
+/// its storage tier from THAT rank's memory pool; an all-reduce may round
+/// per rank; a rank may run other BLAS thread counts), and then every
+/// control decision downstream (the convergence and divergence gates, DIIS
+/// resets, the second-order switch, MOM, the occupation guard) would read
+/// rank-local inputs and could send the ranks down different paths, one of
+/// them into a collective the others never enter. The solvers call this
+/// once per iteration, right after the energy stage and before any of those
+/// decisions, so every decision of the iteration reads the same inputs on
+/// every rank.
+///
+/// Every rank must pass the same number of arrays and slices, of the same
+/// lengths (each solver derives them from rank-agreed control flow).
+pub(crate) fn hold_root_state(
+    ctx: &ParallelContext,
+    arrays: &mut [&mut Array2<f64>],
+    flat: &mut [&mut [f64]],
+) {
+    if !ctx.reduces() {
+        return;
+    }
+    for a in arrays.iter_mut() {
+        let data = a
+            .as_slice_memory_order_mut()
+            .expect("SCF state arrays are contiguous");
+        if !data.is_empty() {
+            ctx.broadcast_from_root(data);
+        }
+    }
+    for s in flat.iter_mut() {
+        if !s.is_empty() {
+            ctx.broadcast_from_root(s);
+        }
+    }
 }
 
 /// Convergence bookkeeping shared by every SCF variant: previous energy, the
@@ -1615,9 +1964,37 @@ mod raw_budget_tests {
             nlc_bytes,
             resident_if_alone: 3000,
         };
-        assert_eq!(raw_budget(10_000, plan(0, 0)), 10_000);
-        assert_eq!(raw_budget(10_000, plan(0, 500)), 9_500, "no pool");
-        assert_eq!(raw_budget(10_000, plan(500, 500)), 9_500, "pool");
+        let one = ParallelContext::for_rank(0, 1);
+        assert_eq!(raw_budget(&one, 10_000, plan(0, 0)), 10_000);
+        assert_eq!(raw_budget(&one, 10_000, plan(0, 500)), 9_500, "no pool");
+        assert_eq!(raw_budget(&one, 10_000, plan(500, 500)), 9_500, "pool");
+    }
+
+    /// The ranks' mean plan (`node_plan_per_rank`) equalises only what
+    /// `resolve_budget_after` returns. The route budget then loses THIS
+    /// rank's NLC cache and is capped by the cgroup ceiling less THIS rank's
+    /// AO plan, so two ranks with one resolved budget and one mean plan but
+    /// different XC partitions still get different RI-J budgets: the reason
+    /// the CPHF RI-J keeps its own f32 vote (`DfJ::new_with_precision_on`).
+    #[test]
+    fn one_mean_plan_still_leaves_rank_budgets_that_differ() {
+        let resolved = 9_000; // the same on both ranks (agreed figures, mean plan)
+        let cgroup = Some(10_000);
+        let route = |resident_if_alone, nlc| {
+            budget_beside_nlc(
+                resolved,
+                true,
+                nlc,
+                lowest_ceiling(None, ceiling_beside_ao(cgroup, resident_if_alone)),
+            )
+        };
+        assert_ne!(route(2_000, 500), route(1_000, 500), "AO plans differ");
+        assert_ne!(route(0, 500), route(0, 2_000), "NLC caches differ");
+        assert_ne!(
+            budget_beside_nlc(resolved, false, 500, None),
+            budget_beside_nlc(resolved, false, 700, None),
+            "a fixed budget loses each rank's own cache"
+        );
     }
 
     #[test]
@@ -1674,8 +2051,12 @@ mod raw_budget_tests {
             ..Default::default()
         };
         let want = 0.8 * x as f64;
+        let one = ParallelContext::for_rank(0, 1);
         let drops: Vec<usize> = (0..5)
-            .map(|_| raw_budget(0, XcMemoryPlan::default()).saturating_sub(raw_budget(0, plan)))
+            .map(|_| {
+                raw_budget(&one, 0, XcMemoryPlan::default())
+                    .saturating_sub(raw_budget(&one, 0, plan))
+            })
             .collect();
         assert!(
             drops.iter().any(|&d| (d as f64 - want).abs() < 0.25 * want),
@@ -1800,8 +2181,8 @@ mod fock_eigensolver_tests {
                    H -0.6276 0.6276 -0.6276\nH 0.6276 -0.6276 -0.6276\n";
         let cfg = RhfConfig {
             xc: Some("B3LYP".into()),
-            df_j_aux: Some("def2-universal-jkfit".into()),
-            df_k_aux: Some("def2-universal-jkfit".into()),
+            df_j_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
+            df_k_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
             energy_conv: 1e-10,
             density_conv: 1e-8,
             ..Default::default()
@@ -1828,8 +2209,8 @@ mod fock_eigensolver_tests {
             }
         }
         let cfg = RhfConfig {
-            df_j_aux: Some("def2-universal-jkfit".into()),
-            df_k_aux: Some("def2-universal-jkfit".into()),
+            df_j_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
+            df_k_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
             // f64: f32 storage rounds symmetry-equivalent integrals (equal to
             // ~1e-15) to different f32 neighbours and splits this e1g block by
             // 9.5e-9 (measured), which is not what this eigensolver test probes.
@@ -1868,5 +2249,121 @@ mod level_shift_ramp_tests {
         close(open_shell_level_shift_ramp(0.5, 1e-2), 0.5 * 1e-2 / 1.1e-2);
         close(open_shell_level_shift_ramp(0.5, 1.0), 0.5 / 1.001);
         assert_eq!(open_shell_level_shift_ramp(0.5, 0.0), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod guess_jk_tests {
+    use super::*;
+    use ferric_core::basis;
+    use ferric_integrals::operator::Operator;
+
+    /// Anchor for routing the open-shell guess through the SCF's own
+    /// builders (`OpenShellJk::guess_jk`), CH3 / cc-pVDZ, MINAO density
+    /// (indefinite, so RI-K takes both halves of the density factor).
+    ///
+    /// RI-JK route: the guess J equals a fresh RI-J build at D to 1e-12 and
+    /// the guess K a fresh RI-K DENSITY-path build at D to 1e-10 (the
+    /// density-factor path is a reassociation of it), and both differ from
+    /// the four-centre pass by more than 1e-6 (the fitting error), so the
+    /// test can tell which route ran. In-core route (`eri = "incore"`): the
+    /// store is attached by `OpenShellJk::new`, and the guess J/K equal the
+    /// direct four-centre pass on store-free bounds to 1e-10. Mutation:
+    /// `guess_jk` always taking the four-centre pass fails the RI-JK half.
+    #[test]
+    fn guess_jk_runs_on_the_scf_builders() {
+        let mol = Molecule::parse_xyz(
+            "4\nCH3\nC 0 0 0\nH 1.079 0 0\nH -0.5395 0.934441 0\nH -0.5395 -0.934441 0\n",
+            0,
+            2,
+        )
+        .unwrap();
+        let bs = basis::bundled("cc-pvdz").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let aux =
+            PreparedBasis::new(&mol, &basis::bundled("def2-universal-jkfit").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let ctx = ParallelContext::default();
+        let d = crate::guess::minao_projection_guess(&mol, &prep, &bs).unwrap();
+        let config = RhfConfig::default();
+        let thresh = config.integral_thresh;
+        let budget = 2usize << 30;
+        let max_abs = |a: &Array2<f64>| a.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let n = prep.nbasis();
+
+        let plain = crate::screening::SchwarzBounds::compute(op, &prep).unwrap();
+        let (j4, k4) = crate::guess::four_centre_guess_jk(&ctx, &prep, &plain, thresh, &d).unwrap();
+
+        // RI-JK route.
+        let bounds = crate::screening::SchwarzBounds::compute(op, &prep).unwrap();
+        let mut jk = OpenShellJk::new(
+            (&ctx, &prep, &bounds, &config),
+            budget,
+            OpenShellJkSetup {
+                inj_jk: None,
+                df_j: Some(crate::split_rij::RiJ::Stored(
+                    crate::df_j::DfJ::new(op, &prep, &aux, budget).unwrap(),
+                )),
+                df_k: Some(DfK::new(op, &prep, &aux, budget).unwrap()),
+                started_k: (None, None),
+                need_k: true,
+                omega: 0.0,
+            },
+        )
+        .unwrap();
+        let (j, k) = jk.guess_jk((&ctx, &prep, &bounds, thresh), &d).unwrap();
+        let mut j_ref = Array2::<f64>::zeros((n, n));
+        crate::df_j::DfJ::new(op, &prep, &aux, budget)
+            .unwrap()
+            .build(&d, &mut j_ref)
+            .unwrap();
+        let mut k_ref = Array2::<f64>::zeros((n, n));
+        KBuilder::build(
+            &mut DfK::new(op, &prep, &aux, budget).unwrap(),
+            &d,
+            &mut k_ref,
+        )
+        .unwrap();
+        let (dj, dk) = (max_abs(&(&j - &j_ref)), max_abs(&(&k - &k_ref)));
+        let (fj, fk) = (max_abs(&(&j - &j4)), max_abs(&(&k - &k4)));
+        eprintln!(
+            "RI-JK: |J - RI-J| {dj:.2e} |K - RI-K| {dk:.2e}; vs four-centre J {fj:.2e} K {fk:.2e}"
+        );
+        assert!(dj <= 1e-12 && dk <= 1e-10, "RI-JK guess J/K: {dj:e} {dk:e}");
+        assert!(
+            fj > 1e-6 && fk > 1e-6,
+            "RI-JK guess equals the four-centre pass: {fj:e} {fk:e}"
+        );
+
+        // In-core route.
+        let bounds = crate::screening::SchwarzBounds::compute(op, &prep).unwrap();
+        let config = RhfConfig {
+            eri: crate::incore_jk::EriMode::Incore,
+            ..RhfConfig::default()
+        };
+        let mut jk = OpenShellJk::new(
+            (&ctx, &prep, &bounds, &config),
+            budget,
+            OpenShellJkSetup {
+                inj_jk: None,
+                df_j: None,
+                df_k: None,
+                started_k: (None, None),
+                need_k: true,
+                omega: 0.0,
+            },
+        )
+        .unwrap();
+        assert!(
+            bounds.incore.get().is_some(),
+            "the in-core store is attached"
+        );
+        let (j, k) = jk.guess_jk((&ctx, &prep, &bounds, thresh), &d).unwrap();
+        let (dj, dk) = (max_abs(&(&j - &j4)), max_abs(&(&k - &k4)));
+        eprintln!("in-core: |J - direct| {dj:.2e} |K - direct| {dk:.2e}");
+        assert!(
+            dj <= 1e-10 && dk <= 1e-10,
+            "in-core guess J/K: {dj:e} {dk:e}"
+        );
     }
 }

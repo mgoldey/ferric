@@ -55,6 +55,7 @@
 
 #[cfg(feature = "mpi")]
 mod inner {
+    use crate::contour::ContourChannel;
     use crate::sigma::solve_qp_for_mo;
     use ferric_core::parallel::ParallelContext;
     use ferric_core::FerricError;
@@ -68,8 +69,9 @@ mod inner {
     /// [`crate::sigma::run_evgw0`]/[`run_evgw`]'s inner per-iteration solve,
     /// and [`crate::u_sigma`]'s per-spin loops.
     ///
-    /// `mo_locs[i]` and `eps_mf[i]` are the ALREADY-RESOLVED local MO index
-    /// (`mo_abs - first_act`) and mean-field energy for the i-th entry of the
+    /// `mo_locs[i]` and `eps_mf[i]` are the ALREADY-RESOLVED `m_proj` row
+    /// ([`crate::mo_b::MoB::row_of`] of `mo_abs - first_act`; the active index
+    /// itself for a full-row build) and mean-field energy for the i-th entry of the
     /// (absolute) `mo_indices` list the caller is solving; `static_shifts[i]`
     /// is the per-MO Σ_x−v_xc shift (0.0 for HF references). Splits
     /// `0..mo_locs.len()` round-robin (`i % size == rank`), runs this rank's
@@ -83,6 +85,14 @@ mod inner {
     /// preserves the source order regardless of thread scheduling) — the
     /// Allreduce sums one nonzero contribution per row, byte-identical to the
     /// serial per-MO loop.
+    ///
+    /// `contour` is the continuation exactly as in the serial drivers
+    /// (`None` Padé). The local sweep's outcome is agreed over the ranks
+    /// ([`ferric_core::rank_agree::agree_ok`]) before the all-reduce, so a
+    /// state that fails on one rank fails the sweep on every rank instead of
+    /// leaving the others in the collective. The sweep takes the same soft
+    /// per-worker memory charge as the serial drivers, with the same serial
+    /// fallback.
     #[allow(clippy::too_many_arguments)]
     pub fn solve_qp_for_mos_mpi(
         ctx: &ParallelContext,
@@ -97,9 +107,8 @@ mod inner {
         pade_npts: usize,
         newton_damp: f64,
         ef: f64,
+        contour: Option<ContourChannel<'_, '_>>,
     ) -> Result<Vec<QpRow>, FerricError> {
-        use rayon::prelude::*;
-
         let n_mo = mo_locs.len();
         debug_assert_eq!(eps_mf.len(), n_mo);
         debug_assert_eq!(static_shifts.len(), n_mo);
@@ -113,25 +122,34 @@ mod inner {
 
         // Each MO's solve is independent scalar work (Padé fit + Newton) —
         // rayon over this rank's own subset only.
-        let my_rows: Vec<(usize, QpRow)> = my_idx
-            .par_iter()
-            .map(|&i| {
-                let row = solve_qp_for_mo(
-                    mo_locs[i],
-                    eps_mf[i],
-                    m_proj,
-                    inv_diel_freq,
-                    quad_weights,
-                    quad_freqs,
-                    eps_prop,
-                    pade_npts,
-                    newton_damp,
-                    ef,
-                    static_shifts[i],
-                )?;
-                Ok((i, row))
-            })
-            .collect::<Result<Vec<(usize, QpRow)>, FerricError>>()?;
+        let solve_one = |_: usize, &i: &usize| {
+            let row = solve_qp_for_mo(
+                mo_locs[i],
+                eps_mf[i],
+                m_proj,
+                inv_diel_freq,
+                quad_weights,
+                quad_freqs,
+                eps_prop,
+                pade_npts,
+                newton_damp,
+                ef,
+                static_shifts[i],
+                contour,
+            )?;
+            Ok((i, row))
+        };
+        let gate = crate::sigma::charge_qp_sweep_scratch_n(
+            m_proj.shape()[0],
+            m_proj.shape()[2],
+            quad_freqs.len(),
+            1,
+            contour.map_or(0, |c| c.worker_scratch_bytes()),
+            0,
+        );
+        let local_rows: Result<Vec<(usize, QpRow)>, FerricError> =
+            crate::sigma::run_qp_sweep("gw:qp_sweep(G0W0, MPI rank)", &my_idx, &gate, solve_one);
+        let my_rows = ferric_core::rank_agree::agree_ok(ctx, local_rows, "GW QP sweep")?;
 
         // Zero-padded local buffer: only this rank's owned rows are nonzero.
         // Layout per row: [eps_qp, sigma_c, z_factor, converged_as_f64].
@@ -202,8 +220,13 @@ mod inner {
             ));
         }
 
+        // The inverse-dielectric stack stays resident through the projection
+        // and the QP sweep: charge it for its life and size the later tensors
+        // beside it, as `run_gw` does (`budget::StackCharge`).
+        let stack = crate::budget::StackCharge::of(&pdep)?;
         let sigma_x_all = sigma_x_diag(mo_b);
-        let m_proj = project_b_into_pdep(mo_b, v_dressed, gw_cfg.memory_budget_bytes)?;
+        let m_proj =
+            project_b_into_pdep(mo_b, v_dressed, stack.beside(gw_cfg.memory_budget_bytes))?;
         let inv_diel_freq = pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
             FerricError::General(
                 "PDEP result missing inv_dielectric_freq (GW requires the dense χ₀ path)".into(),
@@ -212,6 +235,15 @@ mod inner {
         let quad_freqs = pdep.quad_freqs.clone();
         let quad_weights = pdep.quad_weights.clone();
         let ef = fermi_level(&mo_b.eps_act, mo_b.n_occ_act);
+        // Built identically on every rank from replicated inputs; its check
+        // is deterministic, so every rank takes the same branch.
+        let screen = crate::sigma::closed_shell_screen(
+            gw_cfg,
+            (&m_proj, mo_b, &mo_b.eps_act),
+            inv_diel_freq,
+            (&quad_freqs, &quad_weights),
+        );
+        let screen = ferric_core::rank_agree::agree_ok(ctx, screen, "GW contour screening")?;
 
         let mo_indices: Vec<usize> = qp_range.clone().collect();
         for &mo_abs in &mo_indices {
@@ -225,20 +257,26 @@ mod inner {
             .iter()
             .map(|&mo_abs| mo_abs - first_act)
             .collect();
+        // Each state's row in `b_full` / `m_proj` / Σ_x (all rows for a full
+        // build, the window for `build_window_b`).
+        let rows: Vec<usize> = mo_locs
+            .iter()
+            .map(|&m_loc| mo_b.row_of(m_loc))
+            .collect::<Result<_, _>>()?;
         let eps_mf_locs: Vec<f64> = mo_locs.iter().map(|&m_loc| mo_b.eps_act[m_loc]).collect();
         let static_shifts: Vec<f64> = mo_indices
             .iter()
-            .zip(mo_locs.iter())
-            .map(|(&mo_abs, &m_loc)| {
+            .zip(rows.iter())
+            .map(|(&mo_abs, &row)| {
                 vxc_diag
-                    .map(|v| sigma_x_all[m_loc] - v[mo_abs])
+                    .map(|v| sigma_x_all[row] - v[mo_abs])
                     .unwrap_or(0.0)
             })
             .collect();
 
         let qp_rows = solve_qp_for_mos_mpi(
             ctx,
-            &mo_locs,
+            &rows,
             &eps_mf_locs,
             &static_shifts,
             &m_proj,
@@ -249,6 +287,7 @@ mod inner {
             gw_cfg.pade_npts,
             gw_cfg.qp_newton_damp,
             ef,
+            screen.as_ref().map(|s| s.channel(0)),
         )?;
 
         let mut eps_qp = Array1::<f64>::zeros(mo_indices.len());
@@ -260,13 +299,15 @@ mod inner {
         for (idx, &m_loc) in mo_locs.iter().enumerate() {
             let (eps_qp_m, sc_final, z_renorm, converged) = qp_rows[idx];
             eps_mf[idx] = mo_b.eps_act[m_loc];
-            sx_out[idx] = sigma_x_all[m_loc];
+            sx_out[idx] = sigma_x_all[rows[idx]];
             eps_qp[idx] = eps_qp_m;
             sc_out[idx] = sc_final;
             z_out[idx] = z_renorm;
             qp_converged[idx] = converged;
         }
         warn_if_unconverged("G0W0 (mpi)", &mo_indices, &qp_converged);
+        drop(m_proj);
+        drop(stack);
 
         Ok(crate::GwResult {
             mo_indices,

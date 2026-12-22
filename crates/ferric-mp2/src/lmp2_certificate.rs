@@ -85,6 +85,8 @@ pub struct DirectMaps {
     pub schwarz_skip: f64,
     /// [`DirectConfig::batch_merge`].
     pub batch_merge: usize,
+    /// [`DirectConfig::eri3_pass`], in its user-facing spelling.
+    pub eri3_pass: &'static str,
     /// [`DirectConfig::virt_schwarz_kappa`].
     pub virt_schwarz_kappa: Option<f64>,
 }
@@ -97,6 +99,7 @@ impl From<&DirectConfig> for DirectMaps {
             ao_tail: d.ao_tail,
             schwarz_skip: d.schwarz_skip,
             batch_merge: d.batch_merge,
+            eri3_pass: d.eri3_pass.as_config_str(),
             virt_schwarz_kappa: d.virt_schwarz_kappa,
         }
     }
@@ -362,6 +365,7 @@ impl Lmp2Certificate {
                 ("ao_tail", V::F64(m.ao_tail)),
                 ("schwarz_skip", V::F64(m.schwarz_skip)),
                 ("batch_merge", V::Usize(m.batch_merge)),
+                ("eri3_pass", V::Str(m.eri3_pass.to_string())),
                 ("virt_schwarz_kappa", m.virt_schwarz_kappa.into()),
             ])
         });
@@ -548,12 +552,14 @@ fn solver_warnings(o: &CgRtolOutcome, bound: f64, true_relres: f64, relres: f64)
              at the strict cg_rtol = {:.0e}",
             o.rtol_used
         )),
-        CgRtolSource::AdaptiveDefault if o.target_met == Some(false) => w.push(format!(
-            "PCG energy-error target NOT met: bound {bound:.2e} Ha > {:.0e} Ha at true relres \
+        CgRtolSource::Strict | CgRtolSource::EnergyBound if o.target_met == Some(false) => {
+            w.push(format!(
+                "PCG energy-error target NOT met: bound {bound:.2e} Ha > {:.0e} Ha at true relres \
              {true_relres:.2e}, recursive {relres:.2e} (cg_rtol {:.0e}; floor or residual drift)",
-            o.target_ha.unwrap_or(f64::NAN),
-            o.rtol_used
-        )),
+                o.target_ha.unwrap_or(f64::NAN),
+                o.rtol_used
+            ))
+        }
         CgRtolSource::Explicit if bound.is_nan() => w.push(format!(
             "explicit cg_rtol = {:.0e}: no positive orbital gap, the PCG energy-error bound is \
              undefined",
@@ -588,13 +594,14 @@ mod tests {
     #[test]
     fn solver_warnings_fire_exactly_on_their_conditions() {
         use CgRtolSource::*;
-        assert!(
-            solver_warnings(&outcome(AdaptiveDefault, Some(true)), 1e-13, 5e-7, 5e-7).is_empty()
-        );
+        assert!(solver_warnings(&outcome(Strict, Some(true)), 1e-13, 5e-7, 5e-7).is_empty());
         assert!(solver_warnings(&outcome(Explicit, None), 1e-13, 5e-7, 5e-7).is_empty());
-        let w = solver_warnings(&outcome(AdaptiveDefault, Some(false)), 1e-9, 5e-7, 5e-7);
+        let w = solver_warnings(&outcome(Strict, Some(false)), 1e-9, 5e-7, 5e-7);
         assert!(w.len() == 1 && w[0].contains("NOT met"), "{w:?}");
         assert!(!w[0].contains("iteration limit"), "{w:?}");
+        assert!(solver_warnings(&outcome(EnergyBound, Some(true)), 1e-9, 5e-5, 5e-5).is_empty());
+        let w = solver_warnings(&outcome(EnergyBound, Some(false)), 1e-6, 5e-5, 5e-5);
+        assert!(w.len() == 1 && w[0].contains("NOT met"), "{w:?}");
         let w = solver_warnings(&outcome(StrictNoGap, None), f64::NAN, 1e-12, 1e-12);
         assert!(w.len() == 1 && w[0].contains("undefined"), "{w:?}");
         let w = solver_warnings(&outcome(Explicit, None), 1e-9, 5e-7, 5e-7);
@@ -677,7 +684,7 @@ mod tests {
             pair_fit: None,
             precision: "f64",
             cg_rtol: 1e-6,
-            cg_rtol_source: "adaptive-default",
+            cg_rtol_source: "strict",
             cg_tightened: false,
             cg_energy_error_target: None,
             cg_energy_target_met: None,

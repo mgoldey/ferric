@@ -113,8 +113,8 @@ fn per_atom_pair_sum_vs_molecular_c6_water() {
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let scf_cfg = RhfConfig::default()
         .with_xc("PBE")
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &scf_cfg).unwrap();
     let cfg = PdepRpaConfig {
         trunc_thresh: 0.0,
@@ -174,8 +174,8 @@ fn partition_dependence_becke_vs_hirshfeld_water() {
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let scf_cfg = RhfConfig::default()
         .with_xc("PBE")
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &scf_cfg).unwrap();
     let cfg = PdepRpaConfig {
         trunc_thresh: 0.0,
@@ -322,8 +322,8 @@ fn bounded_divergence_pair_sum_vs_molecular_c6_water() {
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let scf_cfg = RhfConfig::default()
         .with_xc("PBE")
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &scf_cfg).unwrap();
     let cfg = PdepRpaConfig {
         trunc_thresh: 0.0,

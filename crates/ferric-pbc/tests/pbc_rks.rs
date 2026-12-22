@@ -629,10 +629,11 @@ fn pbe0_box_limit_is_hyb_times_the_hf_madelung_term() {
                 n_angular: 302,
                 prune: None,
                 weight_cut: None,
+                partition: ferric_dft::becke::PartitionScheme::Becke,
             })
             // Exact four-centre J/K (no RI fitting error).
-            .with_df_j_aux(String::new())
-            .with_df_k_aux(String::new())
+            .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+            .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
             .with_density_conv(1e-10)
             .with_max_iter(200);
         let r = solve_rhf(
@@ -877,28 +878,28 @@ fn gamma_meta_gga_native_derivatives_point_at_the_routed_entries() {
     .to_string();
     assert!(e.contains("only the validated SCAN / r2SCAN"), "{e}");
 
-    // UKS takes SCAN / r2SCAN only (tests/pbc_gamma_open_mgga.rs); TPSS keeps
-    // the by-name refusal.
+    // UKS takes SCAN / r2SCAN / TPSS (tests/pbc_gamma_open_mgga.rs,
+    // pbc_kopen_tpss.rs); any other meta-GGA keeps the by-name refusal.
     let e = gamma_uks(
         &su.cell,
         &su.prep,
         &su.hc,
         GammaUhfIntegrals::DenseAft(&su.eri),
-        &GammaUksConfig::new("TPSS"),
+        &GammaUksConfig::new("MGGA_X_TPSS"),
     )
     .unwrap_err()
     .to_string();
     assert!(e.contains("only the pure SCAN / r2SCAN"), "uks: {e}");
 
-    // The spin-resolved XC of a TPSS PeriodicXc errors (its polarized tau
-    // term is not validated); SCAN evaluates.
+    // The spin-resolved XC of a raw-TPSS-component PeriodicXc errors (its
+    // polarized tau term is not validated); SCAN evaluates.
     let grid = PeriodicGrid::build(&su.cell, &cfg.grid).unwrap();
     let new_xc = |f: &str| {
         PeriodicXc::new_closed_mgga(&su.cell, &su.bs, f, &grid, &PeriodicXcConfig::default())
             .unwrap()
     };
     let d = probe_density(&su);
-    let e = new_xc("TPSS")
+    let e = new_xc("MGGA_X_TPSS")
         .eval_polarized(&d, &d)
         .unwrap_err()
         .to_string();

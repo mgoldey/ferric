@@ -203,8 +203,8 @@ fn rsh_config(omega: f64) -> RhfConfig {
         .with_xc(FUNCTIONAL)
         // Explicit exact J, as `omega_tuning::state_scf_config` resolves an
         // unset `df_j_aux`.
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_energy_conv(1e-10)
         .with_density_conv(1e-7)
         // The references are PySCF on the flat (75,110) grid (gen_scf_stability.py rsh:

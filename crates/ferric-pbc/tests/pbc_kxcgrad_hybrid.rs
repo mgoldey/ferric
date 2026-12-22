@@ -705,3 +705,26 @@ fn exchange_fraction_is_validated() {
         assert!(e.contains("outside [0, 1]"), "{bad}: {e}");
     }
 }
+
+/// The same range-split force for the functionals the split gate used to refuse (PBE0 only):
+/// LDA and PBE (no exact exchange) and B3LYP, closed-shell k-RKS on the 1x1x3 mesh, against FD
+/// of the split energy.
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn lda_pbe_b3lyp_force_with_the_range_split_fit_matches_fd() {
+    for (f, exxdiv) in [
+        ("LDA", ExxDiv::None),
+        ("PBE", ExxDiv::None),
+        ("B3LYP", ExxDiv::Ewald),
+    ] {
+        let fx = fixture(&H2, [1, 1, 3], f, Jk::GdfSplit, exxdiv);
+        let g = force(&fx);
+        let mut worst = 0.0_f64;
+        for (a, x) in [(0, 2), (1, 1)] {
+            let d = fd(&H2, a, x, 1e-4, [1, 1, 3], f, Jk::GdfSplit, exxdiv);
+            worst = worst.max((g.grad[(a, x)] - d).abs());
+        }
+        eprintln!("split RS-GDF {f} analytic vs FD worst {worst:.2e}");
+        assert!(worst < FD_BAR, "{f}: {worst:e}");
+    }
+}

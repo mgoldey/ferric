@@ -85,10 +85,16 @@ $\mathbf A$ and $\mathbf B$.
 
 ### The kernel {#unrestricted-kernel}
 
-`ferric_dft::lr_kernel::UksKernel` is the spin-resolved AO kernel at the
-UKS reference $(D^\alpha, D^\beta)$, screened per spin on its own
-$\rho_\sigma$ as the UKS $V_{xc}$ is. `UksOvFxc` applies it to one vector
-at a time. It forms the AO perturbation of each spin,
+The kernel is the spin-resolved AO response the UKS SCF's Newton step
+uses (`ferric_dft::xc_batch::ScreenedFxc`), at the UKS reference
+$(D^\alpha, D^\beta)$ and on the reference SCF's grid, screened per spin
+on its own $\rho_\sigma$ as the UKS $V_{xc}$ is. libxc's second
+derivatives are evaluated once, at the reference; each product then runs
+over the grid's screened batches (`ferric_dft::ks::FxcResponseGrid`, the
+SCF's shell screen). With the shell screen off it is the dense AO kernel
+`ferric_dft::lr_kernel::UksKernel` summed in another order.
+`UksOvFxc` applies it to one vector at a time. It forms the AO
+perturbation of each spin,
 
 $$ \delta D^\sigma = \tfrac12\big(Y_\sigma + Y_\sigma^{\mathsf T}\big),\qquad
 Y_\sigma = C^\sigma_{\rm occ}X_\sigma C^{\sigma\mathsf T}_{\rm vir}, $$
@@ -103,7 +109,8 @@ section @sec:triplets. The dense path applies the operator to the identity, chec
 the asymmetry against `FXC_BLOCK_ASYMMETRY_TOL` and symmetrizes.
 
 Every functional the restricted path accepts is accepted here, $\tau$-only
-meta-GGAs and hybrid meta-GGAs included (`MggaFxcKernel` is polarized).
+meta-GGAs and hybrid meta-GGAs included (the polarized kernel carries
+the $\tau$ terms).
 VV10 stays refused.
 
 ### Occupations and refusals {#unrestricted-occupations-refusals}

@@ -122,23 +122,3 @@ fn kpoint_roks_r2scan_stress_equals_the_library_and_matches_fd() {
     assert!(s[8].abs() > 1e-4, "trivial component");
     assert!(miss < 1e-8, "FD miss {miss:e}");
 }
-
-/// What stays refused, by name, before any integral: the ROKS meta-GGA on
-/// the RS-GDF J/K (its SCF refuses it, so its derivatives do too) and TPSS
-/// (closed-shell only).
-#[test]
-fn roks_meta_gga_derivatives_outside_the_envelope_are_refused() {
-    let e = refused(&Run {
-        rsgdf: true,
-        ..Run::new("kroks-scan-gdf-f", Spin::Roks, "SCAN", "optimize")
-    });
-    assert!(
-        e.contains("the k-point ROKS SCAN / r2SCAN energy is validated on the dense-AFT"),
-        "{e}"
-    );
-    let e = refused(&Run::new("kroks-tpss-s", Spin::Roks, "TPSS", "stress"));
-    assert!(
-        e.contains("k-point ROKS supports only the pure SCAN / r2SCAN"),
-        "{e}"
-    );
-}

@@ -78,7 +78,7 @@ use std::borrow::Cow;
 /// The gradient is the derivative of the energy the SCF converged, which is a
 /// functional of the SCF's `dft_grid` (and, for VV10 functionals, its
 /// `nlc_grid`), including any angular pruning. `Default` is the SCF's own
-/// default pair (`AtomicGridConfig::production` main: 75x110 pruned with
+/// default pair (`AtomicGridConfig::production` main: 75x302 pruned with
 /// `nwchem-radial` and a 1e-14 weight cut; flat 50x50 nonlocal), so a caller that
 /// ran its SCF with no grid override gets identical bits from either entry
 /// point. A caller that set `dft_grid` / `nlc_grid` must pass
@@ -125,7 +125,7 @@ impl KsGradGrids {
 ///
 /// Known error sources (all measured against PySCF, see
 /// `tests/dft_gradient_vs_pyscf.rs` and `tests/dft_gradient_mgga.rs`):
-/// - Grid integration: ~1e-5 Ha/Bohr at the default (75, 110) grid for s/p
+/// - Grid integration: ~1e-5 Ha/Bohr on a (75, 110) grid for s/p
 ///   bases; ~6e-5 once d shells are present (the same residual for GGA and
 ///   meta-GGA — it is an AO-Hessian/grid limit, not functional-specific).
 /// - VV10 nonlocal correlation IS included when the functional carries it.
@@ -580,9 +580,8 @@ pub fn twoelectron_k_gradient(
         return twoelectron_k_gradient(&r.basis.prep, op, &r.bounds, &r.forward(d), c_k);
     }
     let max_d = d.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, |mu, nu, la, sg| {
-        -0.25 * c_k * d[(mu, la)] * d[(nu, sg)]
-    })
+    let gam = crate::gradient::Gamma::new().exchange(-0.25 * c_k, d, d);
+    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, &gam)
 }
 
 /// 2e gradient with hybrid K scaling. Mirrors `twoelectron_gradient` from
@@ -599,9 +598,10 @@ pub fn twoelectron_gradient_scaled_k(
         return twoelectron_gradient_scaled_k(&r.basis.prep, op, &r.bounds, &r.forward(d), c_k);
     }
     let max_d = d.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, |mu, nu, la, sg| {
-        0.5 * d[(mu, nu)] * d[(la, sg)] - 0.25 * c_k * d[(mu, la)] * d[(nu, sg)]
-    })
+    let gam = crate::gradient::Gamma::new()
+        .coulomb(0.5, d, d)
+        .exchange(-0.25 * c_k, d, d);
+    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, &gam)
 }
 
 /// Scaled-K UHF 2e gradient: same as `twoelectron_gradient_uhf` but the
@@ -629,12 +629,11 @@ pub fn twoelectron_gradient_uhf_scaled_k(
         );
     }
     let max_d = d_total.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, |mu, nu, la, sg| {
-        0.5 * d_total[(mu, nu)] * d_total[(la, sg)]
-            - 0.5
-                * c_k
-                * (d_alpha[(mu, la)] * d_alpha[(nu, sg)] + d_beta[(mu, la)] * d_beta[(nu, sg)])
-    })
+    let gam = crate::gradient::Gamma::new()
+        .coulomb(0.5, d_total, d_total)
+        .exchange(-0.5 * c_k, d_alpha, d_alpha)
+        .exchange(-0.5 * c_k, d_beta, d_beta);
+    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, &gam)
 }
 
 /// UHF K-only gradient with a chosen operator: Σ Γ_K · d(μν|λσ)/dR with
@@ -660,9 +659,10 @@ pub fn twoelectron_k_gradient_uhf(
     }
     let d_total: Array2<f64> = d_alpha + d_beta;
     let max_d = d_total.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, |mu, nu, la, sg| {
-        -0.5 * c_k * (d_alpha[(mu, la)] * d_alpha[(nu, sg)] + d_beta[(mu, la)] * d_beta[(nu, sg)])
-    })
+    let gam = crate::gradient::Gamma::new()
+        .exchange(-0.5 * c_k, d_alpha, d_alpha)
+        .exchange(-0.5 * c_k, d_beta, d_beta);
+    crate::gradient::par_twoelectron_gradient(prep, op, bounds, max_d, &gam)
 }
 
 /// The arguments every KS gradient entry point shares: the system, its
@@ -803,6 +803,7 @@ impl<'a> KsGradInputs<'a> {
         } = *self;
         crate::x2c::refuse_relativistic(result.relativistic, "analytic nuclear gradient")?;
         if spin == Spin::Restricted {
+            crate::rsh_lr::refuse_result(result.rsh_lr.as_ref(), "the analytic KS gradient")?;
             if let Some(cfg) = cosx {
                 crate::cosx_gradient::check_gradient_supported(cfg)?;
                 // Fitted COSX + KS needs the XC Fock derivative in its

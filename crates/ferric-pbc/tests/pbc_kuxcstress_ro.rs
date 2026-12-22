@@ -930,7 +930,7 @@ fn refusals_and_the_fock_guard() {
             // SCAN / r2SCAN are differentiated since #492 (pbc_kroks_mgga.rs);
             // any other meta-GGA is refused by name before the Fock guard.
             "MGGA_X_TPSS",
-            "kpoint_roks_stress: MGGA_X_TPSS: the k-point UKS / ROKS force and stress cover the pure SCAN and r2SCAN meta-GGAs only",
+            "kpoint_roks_stress: MGGA_X_TPSS: the k-point UKS / ROKS force and stress cover the pure SCAN, r2SCAN and TPSS meta-GGAs only",
         ),
         ("wB97X-V", "VV10"),
         ("B2PLYP", "double hybrid"),

@@ -1,6 +1,11 @@
 //! GW and BSE bindings: moved verbatim from `lib.rs`.
 
 use super::*;
+use crate::frozen_core::FrozenCoreArg;
+use crate::reference_file::{
+    solve_ks_ladder_reference, solve_open_shell_reference, solve_rhf_reference, with_read_route,
+    ReferenceFile,
+};
 
 // ── GW (closed-shell: G0W0 / COHSEX / evGW0 / evGW) ──
 //
@@ -106,6 +111,23 @@ fn parse_gw_method(method: Option<&str>) -> PyResult<ferric_gw::GwMethod> {
     )
 }
 
+/// `reference` of the open-shell drivers (`run_u_gw`, `run_u_pdep_rpa`):
+/// "uhf" (default) or "rohf", case-insensitive; anything else is a
+/// `ValueError` naming `closed_shell_entry`, the driver for an RHF reference.
+pub(crate) fn parse_open_shell_reference(
+    reference: Option<&str>,
+    closed_shell_entry: &str,
+) -> PyResult<ferric_scf::Spin> {
+    match reference.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("uhf") => Ok(ferric_scf::Spin::Unrestricted),
+        Some("rohf") => Ok(ferric_scf::Spin::RestrictedOpen),
+        Some(other) => Err(crate::errors::input_err(format!(
+            "reference: unknown value \"{other}\"; expected \"uhf\" or \"rohf\" \
+             (a closed-shell RHF reference is {closed_shell_entry}'s)"
+        ))),
+    }
+}
+
 /// The PDEP screening (W) keywords shared by `run_gw`, `run_u_gw`,
 /// `run_bse_tda` and `run_tdhf_static_polarizability`.
 struct PdepArgs<'a> {
@@ -173,7 +195,31 @@ fn gw_config(
         frozen_core: pdep.frozen_core,
         memory_budget_bytes: pdep.memory_budget_bytes,
         verbose: false,
+        ..Default::default()
     }
+}
+
+/// `cfg` with the real-axis continuation keywords applied: `qp_continuation`
+/// is `"contour"` (the default), `"hybrid"` or `"pade"`; `contour_max_w_evals` caps the
+/// real-frequency W evaluations per contour-solved state.
+fn with_continuation(
+    mut cfg: ferric_gw::GwConfig,
+    qp_continuation: Option<&str>,
+    contour_max_w_evals: Option<usize>,
+) -> PyResult<ferric_gw::GwConfig> {
+    if let Some(c) = qp_continuation {
+        cfg.qp_continuation =
+            ferric_gw::QpContinuation::parse(c).map_err(crate::errors::input_err)?;
+    }
+    if let Some(n) = contour_max_w_evals {
+        if n == 0 {
+            return Err(crate::errors::input_err(
+                "contour_max_w_evals must be positive",
+            ));
+        }
+        cfg.contour_max_w_evals = n;
+    }
+    Ok(cfg)
 }
 
 /// Closed-shell G0W0/COHSEX/evGW0/evGW on an RHF or RKS reference.
@@ -189,9 +235,18 @@ fn gw_config(
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
 ///
+/// `save_reference` / `read_reference` / `reference_file` /
+/// `read_reference_other_build`: the reference-file keywords of `run_rimp2`,
+/// on the HF reference or the KS one (v_xc is rebuilt from the read density).
+/// A KS reference the level-shift ladder converged beyond its first rung is
+/// not saved (a warning says so).
+///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_dft` with `xc`) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set, auxbasis,
@@ -200,8 +255,8 @@ fn gw_config(
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,
-))]
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false,
+    *, scf_ri_k_local=None, qp_continuation=None, contour_max_w_evals=None, df_j_aux=None, df_k_aux=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_gw(
     py: Python<'_>,
@@ -215,7 +270,7 @@ pub(crate) fn run_gw(
     ev_conv_thresh: Option<f64>,
     pade_npts: Option<usize>,
     qp_newton_damp: Option<f64>,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
     u0: Option<f64>,
@@ -228,51 +283,39 @@ pub(crate) fn run_gw(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
+    scf_df_guess: Option<bool>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
+    scf_ri_k_local: Option<f64>,
+    qp_continuation: Option<&str>,
+    contour_max_w_evals: Option<usize>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyGwResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    // Reject bad continuation options before any SCF runs or a reference file is written.
+    with_continuation(
+        ferric_gw::GwConfig::default(),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
+    let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
+    let reference_file = ReferenceFile::new(
+        "run_gw",
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
     use ferric_gw::{run_gw_on, vxc_mo::vxc_diagonal_mo_on_grids};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let gw_method = parse_gw_method(method)?;
-
-    let sys = prepare(py, mol, basis_set)?;
-    let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let mol = sys.mol();
-
-    // `scf_ri_j_precision` is read (and parsed) only with a KS reference.
-    let ri_j_precision = match xc {
-        Some(_) => parse_ri_j_precision(scf_ri_j_precision)?,
-        None => None,
-    };
-    let cfg = rhf_config_conv(
-        k_builder,
-        budget_bytes_from_gb(memory_budget_gb),
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
-    )?;
-    let (scf, cfg, vxc_diag) = if let Some(xc_name) = xc {
-        // KS reference through the level-shift ladder.
-        let cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
-        let (scf, cfg) = ks_ladder_reference(&sys, cfg)?;
-        let (diag, _beta) = {
-            // The grids this reference SCF ran on.
-            let grids = ferric_scf::ks_gradient::KsGradGrids::from_config(&cfg);
-            vxc_diagonal_mo_on_grids(
-                mol,
-                &basis_set.inner,
-                xc_name,
-                &scf,
-                &grids.main,
-                &grids.nlc,
-                cfg.gc_rotation,
-            )
-            .map_err(make_err)?
-        };
-        (scf, cfg, Some(diag))
-    } else {
-        let scf = sys
-            .solve_rhf(&cfg)
-            .and_then(ScfResult::into_converged)
-            .map_err(make_err)?;
-        (scf, cfg, None)
-    };
 
     let pdep_cfg = PdepArgs {
         frozen_core: frozen_core.unwrap_or(0),
@@ -285,15 +328,70 @@ pub(crate) fn run_gw(
         memory_budget_gb,
     }
     .config(ferric_gw::DEFAULT_N_QUAD)?;
-    let gw_cfg = gw_config(
-        gw_method,
-        qp_mos,
-        max_ev_iter,
-        ev_conv_thresh,
-        pade_npts,
-        qp_newton_damp,
-        &pdep_cfg,
-    );
+    let gw_cfg = with_continuation(
+        gw_config(
+            gw_method,
+            qp_mos,
+            max_ev_iter,
+            ev_conv_thresh,
+            pade_npts,
+            qp_newton_damp,
+            &pdep_cfg,
+        ),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
+
+    let sys = prepare(py, mol, basis_set)?;
+    let dfbs = prepare_aux(py, &sys, auxbasis)?;
+    // The qp_mos window, the b_full / full-rank stack planes and the
+    // screening's entry check, sized from the bases before the reference SCF
+    // (`ferric_gw::preflight`).
+    ferric_gw::preflight::gw(&dfbs, &pdep_cfg, &gw_cfg).map_err(make_err)?;
+    let mol = sys.mol();
+
+    // `scf_ri_j_precision` is read (and parsed) only with a KS reference.
+    let ri_j_precision = match xc {
+        Some(_) => parse_ri_j_precision(scf_ri_j_precision)?,
+        None => None,
+    };
+    let cfg = rhf_config_conv(
+        k_builder,
+        budget_bytes_from_gb(memory_budget_gb),
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
+    )?;
+    let (scf, cfg, vxc_diag, read_from) = if let Some(xc_name) = xc {
+        // KS reference through the level-shift ladder (a file stores a
+        // first-rung reference only).
+        let cfg = df_aux.apply(ks_jkfit_config(cfg, xc_name, ri_j_precision));
+        let df_guess = crate::scf::reference_plan("run_gw", scf_df_guess, &cfg, mol)?;
+        let (scf, cfg, read_from) =
+            solve_ks_ladder_reference(reference_file.as_ref(), &sys, &cfg, &df_guess)?;
+        let scf = scf.into_converged().map_err(make_err)?;
+        // v_xc is rebuilt from the (fresh or read) density on the grids of
+        // the reference SCF.
+        let (diag, _beta) = {
+            // The grids this reference SCF ran on.
+            let grids = ferric_scf::ks_gradient::KsGradGrids::from_config(&cfg);
+            vxc_diagonal_mo_on_grids(
+                mol,
+                &basis_set.inner,
+                xc_name,
+                &scf,
+                &grids.main,
+                &grids.nlc,
+                ferric_gw::vxc_mo::JkRoute::of(&cfg),
+            )
+            .map_err(make_err)?
+        };
+        (scf, cfg, Some(diag), read_from)
+    } else {
+        let cfg = df_aux.apply(cfg);
+        let df_guess = crate::scf::reference_plan("run_gw", scf_df_guess, &cfg, sys.mol())?;
+        let (scf, read_from) =
+            solve_rhf_reference(reference_file.as_ref(), "run_gw", &sys, &cfg, &df_guess)?;
+        (scf, cfg, None, read_from)
+    };
 
     // The closure borrows only Rust values (the prepared system and locals
     // built above), so nothing Python-borrowed crosses the boundary; safe to
@@ -322,7 +420,10 @@ pub(crate) fn run_gw(
         );
     }
     let certificate_data = ferric_gw::certificate::gw_certificate(
-        &reference_certificate(mol, &scf, &cfg, &basis_set.inner),
+        &with_read_route(
+            reference_certificate(mol, &scf, &cfg, &basis_set.inner),
+            read_from,
+        ),
         &auxbasis.inner.name,
         &pdep_cfg,
         &gw_cfg,
@@ -454,16 +555,25 @@ impl PyUGwResult {
 ///
 /// `reference`: "uhf" (default) | "rohf" (case-insensitive; unknown values
 /// are a hard `ValueError`). `method`/`xc`/`qp_mos`/... mirror `run_gw`'s
-/// kwarg shape exactly; `xc` set runs the open-shell KS-DFT ladder (UKS) and
-/// passes the per-spin v_xc diagonals to `ferric_gw::run_u_gw`, which puts
-/// Σx−vxc inside each spin channel's QP equation (same contract as `run_gw`).
+/// kwarg shape exactly; `xc` set runs the open-shell Kohn-Sham SCF (UKS, or
+/// ROKS with `reference="rohf"`) and passes the per-spin v_xc diagonals to
+/// `ferric_gw::run_u_gw`, which puts Σx−vxc inside each spin channel's QP
+/// equation (same contract as `run_gw`).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
 ///
+/// `save_reference` / `read_reference` / `reference_file` /
+/// `read_reference_other_build`: the reference-file keywords of `run_rimp2`
+/// on this UHF/ROHF/UKS/ROKS reference (both spin blocks stored; v_xc is
+/// rebuilt from the read density).
+///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_uhf` / `run_rohf` (`run_uks` / `run_roks` with `xc`) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set, auxbasis,
@@ -473,6 +583,9 @@ impl PyUGwResult {
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,
+    save_reference=None, read_reference=None, reference_file=None,
+    read_reference_other_build=false,
+    *, scf_ri_k_local=None, qp_continuation=None, contour_max_w_evals=None, df_j_aux=None, df_k_aux=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_gw(
@@ -488,7 +601,7 @@ pub(crate) fn run_u_gw(
     ev_conv_thresh: Option<f64>,
     pade_npts: Option<usize>,
     qp_newton_damp: Option<f64>,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
     u0: Option<f64>,
@@ -501,19 +614,39 @@ pub(crate) fn run_u_gw(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
+    scf_ri_k_local: Option<f64>,
+    qp_continuation: Option<&str>,
+    contour_max_w_evals: Option<usize>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyUGwResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    // Reject bad continuation options before any SCF runs or a reference file is written.
+    with_continuation(
+        ferric_gw::GwConfig::default(),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
+    let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
+    let reference_file = ReferenceFile::new(
+        "run_u_gw",
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
     use ferric_gw::{run_u_gw_on, vxc_mo::vxc_diagonal_mo_on_grids};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let gw_method = parse_gw_method(method)?;
-    let reference = match reference.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        None | Some("uhf") => "uhf",
-        Some("rohf") => "rohf",
-        Some(other) => {
-            return Err(crate::errors::input_err(format!(
-                "reference: unknown value \"{other}\"; expected \"uhf\" or \"rohf\""
-            )));
-        }
-    };
+    let spin = parse_open_shell_reference(reference, "run_gw")?;
 
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
@@ -527,7 +660,7 @@ pub(crate) fn run_u_gw(
     let mut cfg = rhf_config_conv(
         k_builder,
         budget_bytes_from_gb(memory_budget_gb),
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
     // MOM after 5 DIIS iters prevents orbital reordering on open-shell atoms
     // (same precedent as the CLI's "pdep-rpa"/"gw" open-shell dispatch).
@@ -535,16 +668,15 @@ pub(crate) fn run_u_gw(
     if let Some(xc_name) = xc {
         cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
     }
-    let scf = if reference == "rohf" {
-        sys.solve_rohf(&cfg)
-    } else {
-        sys.solve_uhf(&cfg)
-    };
-    let scf = scf.and_then(ScfResult::into_converged).map_err(make_err)?;
+    let cfg = df_aux.apply(cfg);
+    let (scf, read_from) = solve_open_shell_reference(reference_file.as_ref(), &sys, &cfg, spin)?;
     let vxc_diag = if let Some(xc_name) = xc {
         // The certificate's reference is the SCF as solved (a ROKS reference
         // is graded `rohf`), before the semi-canonical conversion below.
-        let ref_cert = reference_certificate(mol, &scf, &cfg, &basis_set.inner);
+        let ref_cert = with_read_route(
+            reference_certificate(mol, &scf, &cfg, &basis_set.inner),
+            read_from,
+        );
         // ROKS -> semi-canonical per-spin orbitals (what run_u_gw uses
         // internally), so v_xc is diagonalized in the QP equation's own basis;
         // UKS is unchanged.
@@ -561,13 +693,16 @@ pub(crate) fn run_u_gw(
                 &scf,
                 &grids.main,
                 &grids.nlc,
-                cfg.gc_rotation,
+                ferric_gw::vxc_mo::JkRoute::of(&cfg),
             )
             .map_err(make_err)?
         };
         (scf, Some((diag_a, diag_b)), ref_cert)
     } else {
-        let ref_cert = reference_certificate(mol, &scf, &cfg, &basis_set.inner);
+        let ref_cert = with_read_route(
+            reference_certificate(mol, &scf, &cfg, &basis_set.inner),
+            read_from,
+        );
         (scf, None, ref_cert)
     };
     let (scf, vxc_diag, reference_cert) = vxc_diag;
@@ -583,15 +718,19 @@ pub(crate) fn run_u_gw(
         memory_budget_gb,
     }
     .config(ferric_gw::DEFAULT_N_QUAD)?;
-    let gw_cfg = gw_config(
-        gw_method,
-        qp_mos,
-        max_ev_iter,
-        ev_conv_thresh,
-        pade_npts,
-        qp_newton_damp,
-        &pdep_cfg,
-    );
+    let gw_cfg = with_continuation(
+        gw_config(
+            gw_method,
+            qp_mos,
+            max_ev_iter,
+            ev_conv_thresh,
+            pade_npts,
+            qp_newton_damp,
+            &pdep_cfg,
+        ),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
 
     let r = run_u_gw_on(
         &dfbs,
@@ -672,6 +811,10 @@ pub(crate) struct PyBseResult {
     pub(crate) omega: Vec<f64>,
     /// GW quasiparticle energies used for the diagonal (active block, Ha).
     pub(crate) eps_qp: Vec<f64>,
+    /// The eigenproblem solved: `"tda"` (`run_bse_tda`) or `"full"`
+    /// (`run_bse_full`, the coupled A/B problem).
+    #[pyo3(get)]
+    pub(crate) method: String,
     /// Length-gauge oscillator strengths f_n (dimensionless), same ordering
     /// as `omega`. See `ferric_gw::bse::tda_oscillator_strengths` for the
     /// convention (PySCF-cross-checked, see
@@ -683,7 +826,34 @@ pub(crate) struct PyBseResult {
     /// unaffected, and the measured effect of these MOs on the lowest
     /// excitations is ~4 orders of magnitude below their own uncertainty.
     pub(crate) qp_suspect_mos: Vec<usize>,
+    /// The eigensolver that ran: `"dense"` or `"davidson"`.
+    #[pyo3(get)]
+    pub(crate) solver: String,
+    /// Davidson iterations (0 for the dense solver).
+    #[pyo3(get)]
+    pub(crate) iterations: usize,
+    pub(crate) residuals: Vec<f64>,
+    /// Dielectric of the PCM response term (`None` in vacuum).
+    #[pyo3(get)]
+    pub(crate) pcm_response_epsilon: Option<f64>,
+    /// Whether the solvent also entered the quasiparticle energies and the
+    /// direct term (`pcm_state_specific=True`).
+    #[pyo3(get)]
+    pub(crate) pcm_state_specific: bool,
+    /// Whether that self-energy was the full static COHSEX sum
+    /// (`pcm_full_self_energy=True`).
+    #[pyo3(get)]
+    pub(crate) pcm_full_self_energy: bool,
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
+}
+
+impl PyBseResult {
+    fn label(&self) -> &'static str {
+        match self.method.as_str() {
+            "full" => "BSE (full)",
+            _ => "BSE-TDA",
+        }
+    }
 }
 
 #[pymethods]
@@ -711,6 +881,11 @@ impl PyBseResult {
     fn qp_suspect_mos(&self) -> Vec<usize> {
         self.qp_suspect_mos.clone()
     }
+    /// Final residual norm of each Davidson root (Ha); empty for the dense solver.
+    #[getter]
+    fn residuals<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.residuals)
+    }
     /// Lowest singlet excitation energy in eV.
     fn lowest_ev(&self) -> f64 {
         self.omega[0] * 27.211_386_245_988
@@ -721,10 +896,11 @@ impl PyBseResult {
     }
     fn __repr__(&self) -> String {
         format!(
-            "BseResult(nocc={}, nvir={}, n_excitations={})",
+            "BseResult(nocc={}, nvir={}, n_excitations={}, solver={:?})",
             self.nocc,
             self.nvir,
             self.omega.len(),
+            self.solver,
         )
     }
     fn __str__(&self) -> String {
@@ -734,7 +910,8 @@ impl PyBseResult {
             format!("{:.4}", self.omega[0] * 27.211_386_245_988)
         };
         format!(
-            "BSE-TDA: {} excitations, lowest={} eV, nocc={}, nvir={}",
+            "{}: {} excitations, lowest={} eV, nocc={}, nvir={}",
+            self.label(),
             self.omega.len(),
             lowest_ev,
             self.nocc,
@@ -743,97 +920,396 @@ impl PyBseResult {
     }
 }
 
-/// BSE-TDA singlet excitation energies on a closed-shell (RHF) reference.
-///
-/// Computes G0W0@HF quasiparticle energies internally for every MO (so every
-/// particle–hole pair in the active window has a real QP energy), builds the
-/// static-screened TDA matrix, and returns its eigenvalues. Closed-shell
-/// only — `ferric_gw::bse::run_bse_tda` hard-errors on a non-restricted
-/// reference; there is no `reference`/UHF kwarg (mirrors `run_gw`'s HF-only
-/// default path, not `run_u_gw`). Kwargs mirror `run_gw`'s `[rpa]`-equivalent
-/// shape (n_quad/quadrature/u0/trunc_thresh/eigensolver_conv_thresh/
-/// k_builder/chi0_sparsity/memory_budget_gb) plus `frozen_core`, which is
-/// threaded to both the PDEP (W) build and the internal GW self-energy build
-/// for consistency, exactly like the CLI's `"bse-tda"` dispatch arm.
-///
-/// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
-///
-/// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
-/// `run_rhf` solves.
-/// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
-#[pyfunction]
-#[pyo3(signature = (
-    mol, basis_set, auxbasis,
-    frozen_core=None, n_quad=None, quadrature=None, u0=None,
-    trunc_thresh=None, eigensolver_conv_thresh=None,
-    k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
-))]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_bse_tda(
-    py: Python<'_>,
-    mol: &PyMolecule,
-    basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
-    frozen_core: Option<usize>,
-    n_quad: Option<usize>,
-    quadrature: Option<&str>,
-    u0: Option<f64>,
-    trunc_thresh: Option<f64>,
-    eigensolver_conv_thresh: Option<f64>,
-    k_builder: Option<&str>,
-    chi0_sparsity: Option<&str>,
-    memory_budget_gb: Option<f64>,
-    scf_max_iter: Option<usize>,
-    scf_energy_conv: Option<f64>,
-    scf_density_conv: Option<f64>,
-) -> PyResult<PyBseResult> {
-    use ferric_gw::bse::run_bse_tda_on;
-
-    let sys = prepare(py, mol, basis_set)?;
-    let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let cfg = rhf_config_conv(
-        k_builder,
-        budget_bytes_from_gb(memory_budget_gb),
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
-    )?;
-    let scf = sys
-        .solve_rhf(&cfg)
-        .and_then(ScfResult::into_converged)
-        .map_err(make_err)?;
-    let mol = sys.mol();
-
-    let fc = frozen_core.unwrap_or(0);
-    let pdep_cfg = PdepArgs {
-        frozen_core: fc,
-        n_quad,
-        quadrature,
-        u0,
-        trunc_thresh,
-        eigensolver_conv_thresh,
-        chi0_sparsity,
-        memory_budget_gb,
+/// The `solver=` of `run_bse_tda` / `run_bse_full`: `None` or `"dense"` builds
+/// the dense `(ia)` matrices; `"davidson"` is the matrix-free solver for the
+/// lowest `n_roots` roots (default 8).
+fn parse_bse_solver(
+    solver: Option<&str>,
+    n_roots: Option<usize>,
+    conv_tol: Option<f64>,
+    max_iter: Option<usize>,
+) -> PyResult<ferric_gw::bse::BseSolver> {
+    use ferric_core::davidson::DavidsonSettings;
+    match solver.unwrap_or("dense") {
+        "dense" => {
+            if n_roots.is_some() || conv_tol.is_some() || max_iter.is_some() {
+                return Err(crate::errors::input_err(
+                    "n_roots, davidson_conv_tol and davidson_max_iter apply only to solver=\"davidson\" \
+                     (the dense solver returns every root)",
+                ));
+            }
+            Ok(ferric_gw::bse::BseSolver::Dense)
+        }
+        "davidson" => {
+            let n_roots = n_roots.unwrap_or(8);
+            if n_roots == 0 {
+                return Err(crate::errors::input_err("n_roots must be at least 1"));
+            }
+            let mut settings = DavidsonSettings::default();
+            if let Some(t) = conv_tol {
+                if !(t.is_finite() && t > 0.0) {
+                    return Err(crate::errors::input_err(
+                        "davidson_conv_tol must be positive",
+                    ));
+                }
+                settings.conv_tol = t;
+            }
+            if let Some(m) = max_iter {
+                if m == 0 {
+                    return Err(crate::errors::input_err(
+                        "davidson_max_iter must be at least 1",
+                    ));
+                }
+                settings.max_iter = m;
+            }
+            Ok(ferric_gw::bse::BseSolver::Davidson { n_roots, settings })
+        }
+        other => Err(crate::errors::input_err(format!(
+            "unknown BSE solver {other:?}; expected \"dense\" or \"davidson\""
+        ))),
     }
-    .config(20)?;
-
-    let r = run_bse_tda_on(&dfbs, &scf, &pdep_cfg, fc).map_err(make_err)?;
-    let certificate_data = ferric_gw::certificate::bse_tda_certificate(
-        &reference_certificate(mol, &scf, &cfg, &basis_set.inner),
-        &auxbasis.inner.name,
-        &pdep_cfg,
-        &r,
-    );
-    Ok(PyBseResult {
-        certificate_data,
-        nocc: r.nocc,
-        nvir: r.nvir,
-        omega: r.omega,
-        eps_qp: r.eps_qp,
-        oscillator_strength: r.oscillator_strength,
-        qp_suspect_mos: r.qp_suspect_mos,
-    })
 }
+
+/// Defines `run_bse_tda` and `run_bse_full`: one body (one argument list, one
+/// `too_many_arguments` allow) over the driver, certificate and message label.
+macro_rules! bse_pyfunction {
+    ($name:ident, $method:expr, $cert:path, $label:literal, $doc:expr) => {
+        #[doc = $doc]
+        #[pyfunction]
+        #[pyo3(signature = (
+            mol, basis_set, auxbasis,
+            frozen_core=None, n_quad=None, quadrature=None, u0=None,
+            trunc_thresh=None, eigensolver_conv_thresh=None,
+            k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
+            scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,scf_df_guess=None,
+            xc=None, scf_ri_j_precision=None,
+            solver=None, n_roots=None, davidson_conv_tol=None, davidson_max_iter=None,
+            solvent=None, pcm_solvation="nonequilibrium", pcm_eps_optical=None,
+            pcm_lebedev_order=None, pcm_state_specific=false,
+            pcm_full_self_energy=false, scf_ri_k_local=None))]
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn $name(
+            py: Python<'_>,
+            mol: &PyMolecule,
+            basis_set: &PyBasisSet,
+            auxbasis: &PyBasisSet,
+            frozen_core: Option<FrozenCoreArg>,
+            n_quad: Option<usize>,
+            quadrature: Option<&str>,
+            u0: Option<f64>,
+            trunc_thresh: Option<f64>,
+            eigensolver_conv_thresh: Option<f64>,
+            k_builder: Option<&str>,
+            chi0_sparsity: Option<&str>,
+            memory_budget_gb: Option<f64>,
+            scf_max_iter: Option<usize>,
+            scf_energy_conv: Option<f64>,
+            scf_density_conv: Option<f64>,
+            scf_df_guess: Option<bool>,
+            xc: Option<&str>,
+            scf_ri_j_precision: Option<&str>,
+            solver: Option<&str>,
+            n_roots: Option<usize>,
+            davidson_conv_tol: Option<f64>,
+            davidson_max_iter: Option<usize>,
+            solvent: Option<&Bound<'_, PyAny>>,
+            pcm_solvation: &str,
+            pcm_eps_optical: Option<f64>,
+            pcm_lebedev_order: Option<usize>,
+            pcm_state_specific: bool,
+            pcm_full_self_energy: bool,
+            scf_ri_k_local: Option<f64>,
+        ) -> PyResult<PyBseResult> {
+            let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+            let bse_solver = parse_bse_solver(solver, n_roots, davidson_conv_tol, davidson_max_iter)?;
+            // `solvent=`: the reference SCF is solvated and the response term is added to
+            // the kernel, as in `run_tddft`.
+            let tddft_pcm = crate::tddft::tddft_pcm_config(
+                $label,
+                solvent,
+                pcm_solvation,
+                pcm_eps_optical,
+                pcm_lebedev_order,
+            )?;
+            if pcm_state_specific && tddft_pcm.is_none() {
+                return Err(crate::errors::input_err(format!(
+                    "{}: pcm_state_specific=True needs solvent=",
+                    $label
+                )));
+            }
+            if pcm_full_self_energy && !pcm_state_specific {
+                return Err(crate::errors::input_err(format!(
+                    "{}: pcm_full_self_energy=True needs pcm_state_specific=True",
+                    $label
+                )));
+            }
+            let bse_pcm = tddft_pcm
+                .as_ref()
+                .map(|p| {
+                    ferric_gw::bse_pcm::BsePcm::new(p.pcm.clone(), p.response_epsilon())
+                        .map(|b| {
+                            b.with_state_specific(pcm_state_specific)
+                                .with_full_self_energy(pcm_full_self_energy)
+                        })
+                })
+                .transpose()
+                .map_err(make_err)?;
+            // `frozen_core="auto"` becomes a number here, against the molecule
+            // this call will run on and with its ECP applied.
+            let frozen_core =
+                crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+            let _pool = crate::memory_scope::enter(memory_budget_gb);
+
+            let fc = frozen_core.unwrap_or(0);
+            let pdep_cfg = PdepArgs {
+                frozen_core: fc,
+                n_quad,
+                quadrature,
+                u0,
+                trunc_thresh,
+                eigensolver_conv_thresh,
+                chi0_sparsity,
+                memory_budget_gb,
+            }
+            .config(20)?;
+            let bse_opts = ferric_gw::bse::BseOptions {
+                solver: bse_solver,
+                pcm: bse_pcm,
+            };
+
+            let sys = prepare(py, mol, basis_set)?;
+            let dfbs = prepare_aux(py, &sys, auxbasis)?;
+            // The all-MO b_full of the G0W0 step, with the dense solver the
+            // (ia) matrices, and the screening's entry check, sized before
+            // the reference SCF.
+            ferric_gw::preflight::bse(
+                &dfbs,
+                &pdep_cfg,
+                fc,
+                $method,
+                &bse_opts,
+            )
+            .map_err(make_err)?;
+            let mut cfg = rhf_config_conv(
+                k_builder,
+                budget_bytes_from_gb(memory_budget_gb),
+                ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
+            )?;
+            cfg.pcm = tddft_pcm.as_ref().map(|p| p.pcm.clone());
+            // `scf_ri_j_precision` is read (and parsed) only with a KS reference,
+            // as in `run_gw`.
+            let ri_j_precision = match xc {
+                Some(_) => parse_ri_j_precision(scf_ri_j_precision)?,
+                None => None,
+            };
+            // `xc=None`: the RHF reference of the G0W0@HF route. `xc="pbe0"`
+            // (any functional `run_dft` knows): a closed-shell KS reference
+            // through the level-shift ladder, with the v_mf diagonal built on
+            // the grids that SCF ran on, exactly as `run_gw(xc=)` does.
+            let (scf, cfg, vxc_diag) = if let Some(xc_name) = xc {
+                let cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
+                let df_guess = crate::scf::reference_plan($label, scf_df_guess, &cfg, sys.mol())?;
+                let (scf, cfg, _) =
+                    solve_ks_ladder_reference(None, &sys, &cfg, &df_guess)?;
+                let scf = scf.into_converged().map_err(make_err)?;
+                let (diag, _beta) = {
+                    let grids = ferric_scf::ks_gradient::KsGradGrids::from_config(&cfg);
+                    ferric_gw::vxc_mo::vxc_diagonal_mo_on_grids(
+                        sys.mol(),
+                        &basis_set.inner,
+                        xc_name,
+                        &scf,
+                        &grids.main,
+                        &grids.nlc,
+                        ferric_gw::vxc_mo::JkRoute::of(&cfg),
+                    )
+                    .map_err(make_err)?
+                };
+                (scf, cfg, Some(diag))
+            } else {
+                let df_guess = crate::scf::reference_plan($label, scf_df_guess, &cfg, sys.mol())?;
+                let scf = sys
+                    .solve_rhf_reference(&cfg, &df_guess)
+                    .and_then(ScfResult::into_converged)
+                    .map_err(make_err)?;
+                (scf, cfg, None)
+            };
+            let mol = sys.mol();
+
+            let r = ferric_gw::bse::run_bse_solver_on(
+                &dfbs,
+                &scf,
+                vxc_diag.as_ref(),
+                $method,
+                &bse_opts,
+                &pdep_cfg,
+                fc,
+            )
+            .map_err(make_err)?;
+            let reference = reference_certificate(mol, &scf, &cfg, &basis_set.inner);
+            let certificate_data = match xc {
+                Some(_) => ferric_gw::certificate::bse_ks_certificate(
+                    &reference,
+                    &auxbasis.inner.name,
+                    &pdep_cfg,
+                    &r,
+                ),
+                None => $cert(&reference, &auxbasis.inner.name, &pdep_cfg, &r),
+            };
+            Ok(PyBseResult {
+                certificate_data,
+                nocc: r.nocc,
+                nvir: r.nvir,
+                method: r.method.name().to_string(),
+                omega: r.omega,
+                eps_qp: r.eps_qp,
+                oscillator_strength: r.oscillator_strength,
+                qp_suspect_mos: r.qp_suspect_mos,
+                solver: r.solver.to_string(),
+                iterations: r.iterations,
+                residuals: r.residuals,
+                pcm_response_epsilon: r.pcm_response_epsilon,
+                pcm_state_specific: r.pcm_state_specific,
+                pcm_full_self_energy: r.pcm_full_self_energy,
+            })
+        }
+    };
+}
+
+bse_pyfunction!(
+    run_bse_tda,
+    ferric_gw::bse::BseMethod::Tda,
+    ferric_gw::certificate::bse_tda_certificate,
+    "run_bse_tda",
+    r#"BSE-TDA singlet excitation energies on a closed-shell (RHF) reference.
+
+Computes G0W0@HF quasiparticle energies internally for every MO (so every
+particle–hole pair in the active window has a real QP energy), builds the
+static-screened TDA matrix, and returns its eigenvalues. Closed-shell
+only — `ferric_gw::bse::run_bse_tda` hard-errors on a non-restricted
+reference; there is no `reference`/UHF kwarg (mirrors `run_gw`'s HF-only
+default path, not `run_u_gw`). Kwargs mirror `run_gw`'s `[rpa]`-equivalent
+shape (n_quad/quadrature/u0/trunc_thresh/eigensolver_conv_thresh/
+k_builder/chi0_sparsity/memory_budget_gb) plus `frozen_core`, which is
+threaded to both the PDEP (W) build and the internal GW self-energy build
+for consistency, exactly like the CLI's `"bse-tda"` dispatch arm.
+
+`scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
+with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+
+With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
+`run_rhf` solves.
+`frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+Pass `"auto"` for the standard small-core count of this molecule (what
+`Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+correlate every occupied orbital.
+
+`xc`: `None` (default) is the G0W0@HF route above. Setting it (e.g. `"pbe0"`, any functional
+`run_dft` knows) runs the closed-shell KS-DFT solver first and builds the BSE on that
+starting point: G0W0@KS quasiparticle energies (the shift Sigma_x - v_mf inside the QP
+equation, v_mf including the exact-exchange part of a hybrid, as `run_gw(xc=)` does), the
+KS orbitals, and the RPA screening on the KS energies. The kernel has no exchange-correlation
+term of its own. This is a different approximation from the HF route, not a refinement of
+it: the starting point moves the excitation energies, typically by an eV or more.
+`scf_ri_j_precision` is read only with `xc`. The certificate of an `xc` run is ungraded: the G0W0@KS quasiparticle energies are
+checked against PySCF `gw_ac` (H2O, PBE0 and CAM-B3LYP) and the BSE assembly against an
+independent numpy BSE (H2O / cc-pVDZ, PBE0), but no excitation energy is compared with a
+published BSE code.
+
+`solver`: `None` or `"dense"` (default) builds the dense `(nocc*nvir)^2` matrices and returns every
+root (the full problem holds about 9 such matrices). `"davidson"` is matrix-free and returns only
+the lowest `n_roots` (default 8): the products never form an `(ia)` matrix. The Coulomb term runs
+through the RI factors and the screened exchange through the same factors plus the PDEP modes
+(`W = v + sum_a w_a M_a M_a`; `trunc_thresh` truncates the modes), so memory scales with
+`(N_aux + N_pdep) * nmo^2` instead of `(nocc*nvir)^2`. The lowest `n_roots` roots and their
+oscillator strengths reproduce the dense ones to the iteration's convergence, `davidson_conv_tol`
+(residual norm in Ha, default 1e-6) within `davidson_max_iter` (default 100); a root that does not
+converge raises. `n_roots`, `davidson_conv_tol` and `davidson_max_iter` are refused with the dense
+solver. The result's `solver`, `iterations` and `residuals` say what ran.
+
+`solvent`, `pcm_solvation`, `pcm_eps_optical`, `pcm_lebedev_order`: IEF-PCM implicit solvent, with the
+arguments and defaults of `run_tddft` (`solvent` a dielectric constant or a solvent name; nonequilibrium
+response at the optical dielectric by default, `pcm_solvation="equilibrium"` at the static one). The
+reference SCF is solvated, so the orbitals and the mean-field energies carry the ground-state reaction
+field, and the response term of the TDDFT kernel (the singlet `2 L^T Q L` in A and B) is added to the BSE
+kernel. By default that is all the solvent does here: the G0W0 self-energy and the screened direct term `(ab|W|ij)`
+see no solvent, so this is the exchange-like local-field part of a PCM response only.
+`pcm_state_specific=True` adds the rest (it needs `solvent=`): a diagonal polarisation self-energy shift of
+every orbital of the window, `eps_qp += Z * Sigma_pol` with `Sigma_pol = -r_pp/2` for occupied and `+r_pp/2` for
+virtual orbitals (`r_pp = L_pp^T Q L_pp`, negative; both shrink the gap), and the solvent's screening of the
+electron-hole attraction (`-L^T Q L` on `(ab|ij)` in A and `(ib|aj)` in B), all at the response dielectric.
+With `Z = 1` (the shifts are weighted by each orbital's `Z`, the direct term is not) they are the polarisation energy of the exciton's difference density. It is a diagonal-in-orbitals
+approximation (no off-diagonal self-energy, no frequency dependence of the solvent response, and the
+reference's ground-state reaction field is not subtracted from the orbital energies it already shifts).
+No BSE+PCM result is compared with another code; the local-field term is the one `run_tddft(solvent=)` has
+validated against PySCF, and the dense and `solver="davidson"` routes agree for both models. The certificate
+says so. `pcm_full_self_energy=True` (needs `pcm_state_specific=True`) replaces each orbital's n = p self-energy by the full static COHSEX direct sum over the window; `result.pcm_full_self_energy` says which ran. `result.pcm_state_specific` says which model ran. so. `result.pcm_response_epsilon` is the dielectric of the term (`None` in vacuum)."#
+);
+
+bse_pyfunction!(
+    run_bse_full,
+    ferric_gw::bse::BseMethod::Full,
+    ferric_gw::certificate::bse_full_certificate,
+    "run_bse_full",
+    r#"Full (non-Tamm-Dancoff) BSE singlet excitation energies on a closed-shell (RHF)
+reference: the coupled A/B problem.
+
+Same arguments, same G0W0@HF quasiparticle energies, same static screened W,
+same frozen-core window and same refusals as `run_bse_tda` (they share one
+driver, so A is the identical matrix); the difference is the B block that
+couples excitations to de-excitations,
+
+    A_ia,jb = (e_a - e_i)^QP d d + 2 (ia|jb) - (ab|W|ij)
+    B_ia,jb =                      2 (ia|bj) - (ib|W|aj)
+
+solved in the Casida form (A-B)^1/2 (A+B) (A-B)^1/2 Z = Omega^2 Z, with oscillator
+strengths from X+Y normalized to |X|^2 - |Y|^2 = 1. The lowest roots lie below
+the TDA ones by the coupling (a few to tens of meV for the small molecules
+checked). An A-B that is not positive definite, or an Omega^2 < 0, raises: the
+static kernel is unstable on those quasiparticle energies. Dense storage of about
+9 (nocc*nvir)^2 doubles.
+
+Returns the same `BseResult` as `run_bse_tda`, with `result.method == "full"`
+(`"tda"` for `run_bse_tda`); `run_bse_tda` is unchanged. Validation: the A and B
+blocks, the Casida solve and the oscillator strengths match an independent numpy
+BSE on the same quasiparticle energies (H2O cc-pVDZ and aug-cc-pVDZ, NH3 cc-pVDZ),
+whose A/B/Casida conventions are in turn checked against PySCF `tdscf.TDHF`. There
+is no comparison with a published BSE code, so the certificate is ungraded.
+
+`xc` and `scf_ri_j_precision` as for `run_bse_tda`: with `xc` the coupled problem is solved
+on G0W0@KS quasiparticle energies and KS orbitals. An unstable kernel raises; on a hybrid
+reference that is the usual symptom of leaving the Sigma_x - v_mf shift out, which `xc=`
+never does.
+
+`solver`: `None` or `"dense"` (default) builds the dense `(nocc*nvir)^2` matrices and returns every
+root (the full problem holds about 9 such matrices). `"davidson"` is matrix-free and returns only
+the lowest `n_roots` (default 8): the products never form an `(ia)` matrix. The Coulomb term runs
+through the RI factors and the screened exchange through the same factors plus the PDEP modes
+(`W = v + sum_a w_a M_a M_a`; `trunc_thresh` truncates the modes), so memory scales with
+`(N_aux + N_pdep) * nmo^2` instead of `(nocc*nvir)^2`. The lowest `n_roots` roots and their
+oscillator strengths reproduce the dense ones to the iteration's convergence, `davidson_conv_tol`
+(residual norm in Ha, default 1e-6) within `davidson_max_iter` (default 100); a root that does not
+converge raises. `n_roots`, `davidson_conv_tol` and `davidson_max_iter` are refused with the dense
+solver. The result's `solver`, `iterations` and `residuals` say what ran.
+
+`solvent`, `pcm_solvation`, `pcm_eps_optical`, `pcm_lebedev_order`: IEF-PCM implicit solvent, with the
+arguments and defaults of `run_tddft` (`solvent` a dielectric constant or a solvent name; nonequilibrium
+response at the optical dielectric by default, `pcm_solvation="equilibrium"` at the static one). The
+reference SCF is solvated, so the orbitals and the mean-field energies carry the ground-state reaction
+field, and the response term of the TDDFT kernel (the singlet `2 L^T Q L` in A and B) is added to the BSE
+kernel. By default that is all the solvent does here: the G0W0 self-energy and the screened direct term `(ab|W|ij)`
+see no solvent, so this is the exchange-like local-field part of a PCM response only.
+`pcm_state_specific=True` adds the rest (it needs `solvent=`): a diagonal polarisation self-energy shift of
+every orbital of the window, `eps_qp += Z * Sigma_pol` with `Sigma_pol = -r_pp/2` for occupied and `+r_pp/2` for
+virtual orbitals (`r_pp = L_pp^T Q L_pp`, negative; both shrink the gap), and the solvent's screening of the
+electron-hole attraction (`-L^T Q L` on `(ab|ij)` in A and `(ib|aj)` in B), all at the response dielectric.
+With `Z = 1` (the shifts are weighted by each orbital's `Z`, the direct term is not) they are the polarisation energy of the exciton's difference density. It is a diagonal-in-orbitals
+approximation (no off-diagonal self-energy, no frequency dependence of the solvent response, and the
+reference's ground-state reaction field is not subtracted from the orbital energies it already shifts).
+No BSE+PCM result is compared with another code; the local-field term is the one `run_tddft(solvent=)` has
+validated against PySCF, and the dense and `solver="davidson"` routes agree for both models. The certificate
+says so. `pcm_full_self_energy=True` (needs `pcm_state_specific=True`) replaces each orbital's n = p self-energy by the full static COHSEX direct sum over the window; `result.pcm_full_self_energy` says which ran. `result.pcm_state_specific` says which model ran. so. `result.pcm_response_epsilon` is the dielectric of the term (`None` in vacuum)."#
+);
 
 // ── TDHF/RPAx static polarizability (closed-shell, KS reference) ──
 //
@@ -922,14 +1398,16 @@ impl PyTdhfStaticPolarizabilityResult {
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_dft` solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set, auxbasis, xc,
     scissor=None, frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,
-))]
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None, scf_ri_k_local=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tdhf_static_polarizability(
     py: Python<'_>,
@@ -938,7 +1416,7 @@ pub(crate) fn run_tdhf_static_polarizability(
     auxbasis: &PyBasisSet,
     xc: &str,
     scissor: Option<f64>,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
     u0: Option<f64>,
@@ -951,8 +1429,15 @@ pub(crate) fn run_tdhf_static_polarizability(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
+    scf_df_guess: Option<bool>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyTdhfStaticPolarizabilityResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     use ferric_gw::bse::run_rpax_static_polarizability_on;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
@@ -964,10 +1449,12 @@ pub(crate) fn run_tdhf_static_polarizability(
     let cfg = rhf_config_conv(
         k_builder,
         budget_bytes_from_gb(memory_budget_gb),
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
     let cfg = ks_jkfit_config(cfg, xc, ri_j_precision);
-    let (scf, cfg) = ks_ladder_reference(&sys, cfg)?;
+    let df_guess =
+        crate::scf::reference_plan("run_tdhf_static_polarizability", scf_df_guess, &cfg, mol)?;
+    let (scf, cfg) = ks_ladder_reference(&sys, cfg, &df_guess)?;
 
     let fc = frozen_core.unwrap_or(0);
     let pdep_cfg = ferric_rpa::PdepRpaConfig {

@@ -32,12 +32,16 @@
 //! (already-validated) first-derivative GGA V_xc builder in `vxc.rs` — see the
 //! `gga_fxc_matches_finite_difference_of_vxc` test.
 
-use crate::ao_grid::eval_basis_and_grad_on_points;
+use crate::ao_grid::{
+    check_ao_grid_budget_reserved, collect_shells, eval_basis_and_grad_on_points_unchecked, nbasis,
+    AoGridKind, GtoEvalError,
+};
 use crate::density_on_grid::{eval_density_closed, eval_density_uks, eval_tau_uks};
 use crate::grid::{build_atomic_grid_pruned, AtomicGridConfig, GridPoint};
 use crate::libxc::{FunctionalFamily, XcDef};
 use crate::vxc::{above_density_floor, scale_columns_into, DensityFloor, VxcScratch};
 use ferric_core::basis::BasisSet;
+use ferric_core::memory::pool::Reservation;
 use ferric_core::mol::Molecule;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ndarray::{Array1, Array2, Array3, Axis};
@@ -68,6 +72,168 @@ fn live_mask_restricted(rho_a: &[f64], rho_b: &[f64], floor: DensityFloor) -> [V
     [m.clone(), m]
 }
 
+/// `(nbf, npts)` planes a dense kernel holds for its whole lifetime: χ and
+/// the three components of ∇χ on the whole grid.
+pub const DENSE_KERNEL_AO_PLANES: usize = AoGridKind::ValueAndGrad.planes();
+
+/// `(nbf, npts)` planes of the back-projection buffer an AO-basis `apply`
+/// allocates on first use and keeps (in the kernel's `VxcScratch`) for the
+/// kernel's lifetime.
+pub const DENSE_KERNEL_APPLY_BUFFER_PLANES: usize = 1;
+
+/// `f64` elements of a dense kernel's resident AO data on `npts` points:
+/// `(nbf, npts)` χ plus `(3, nbf, npts)` ∇χ.
+pub fn dense_kernel_ao_elems(nbf: usize, npts: usize) -> usize {
+    DENSE_KERNEL_AO_PLANES
+        .saturating_mul(nbf)
+        .saturating_mul(npts)
+}
+
+/// The largest transient `(nbf, npts)` scratch of a dense kernel's density
+/// evaluations, at construction (the reference) and in every AO-basis apply:
+/// `D·χ` for both spins (`eval_density_uks`, 2 planes, dropped on return),
+/// or for a τ functional the three `D·∂χ` of `eval_tau_closed` (3 planes,
+/// one spin at a time).
+pub fn dense_kernel_density_scratch_planes(xc: &XcDef) -> usize {
+    if xc
+        .funcs
+        .iter()
+        .any(|f| f.family() == FunctionalFamily::MetaGga)
+    {
+        3
+    } else {
+        2
+    }
+}
+
+/// The grid a dense kernel integrates on: the SCF's, pruning honoured
+/// (`build_atomic_grid` ignores `cfg.prune`), so the kernel integrates on the
+/// density's quadrature. A caller that plans the kernel's memory builds it
+/// with this and hands it to the kernel's `on_grid`.
+pub fn kernel_grid(mol: &Molecule, cfg: &AtomicGridConfig) -> Result<Vec<GridPoint>, String> {
+    build_atomic_grid_pruned(mol, cfg, cfg.prune).map_err(|e| e.to_string())
+}
+
+/// Who pays for a dense kernel's AO planes ([`dense_kernel_ao_elems`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AoCharge {
+    /// The kernel charges them itself and HOLDS the charge for its whole
+    /// lifetime: it refuses first when they exceed `limit` bytes (a caller's
+    /// live headroom, e.g. budget minus resident set, which the pool-less
+    /// ceiling below cannot see), then debits the process memory pool
+    /// ([`check_ao_grid_budget_reserved`]; with no pool installed, it checks
+    /// the resolved ceiling and holds an inert guard).
+    Gate {
+        /// Extra ceiling in bytes; `None` adds none.
+        limit: Option<usize>,
+    },
+    /// The caller already holds a charge that covers them for longer than
+    /// the kernel lives (a committed memory plan reserving
+    /// [`dense_kernel_ao_elems`]); the kernel holds none.
+    Caller,
+}
+
+impl AoCharge {
+    /// [`AoCharge::Gate`] with no extra ceiling: what `new` uses.
+    pub const GATE: Self = Self::Gate { limit: None };
+}
+
+/// Why a dense kernel could not be built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FxcKernelError {
+    /// The AO planes do not fit the memory budget. Raised before they are
+    /// allocated.
+    OutOfBudget(String),
+    /// Anything else: grid, basis, functional, libxc.
+    Other(String),
+}
+
+impl std::fmt::Display for FxcKernelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OutOfBudget(m) | Self::Other(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for FxcKernelError {}
+
+impl From<String> for FxcKernelError {
+    fn from(m: String) -> Self {
+        Self::Other(m)
+    }
+}
+
+impl From<FxcKernelError> for String {
+    fn from(e: FxcKernelError) -> Self {
+        e.to_string()
+    }
+}
+
+impl From<FxcKernelError> for ferric_core::FerricError {
+    fn from(e: FxcKernelError) -> Self {
+        match e {
+            FxcKernelError::OutOfBudget(m) => Self::MemoryExhausted(m),
+            FxcKernelError::Other(m) => Self::General(m),
+        }
+    }
+}
+
+/// A dense kernel's grid and AO data, with the charge that admitted the AO
+/// planes. The one construction path of all three dense kernels.
+struct DenseAoData {
+    grid: Vec<GridPoint>,
+    chi: Array2<f64>,
+    dchi: Array3<f64>,
+    charge: Reservation,
+}
+
+impl DenseAoData {
+    /// χ and ∇χ on `grid`, charged per `charge` BEFORE they are allocated.
+    /// The same values `eval_basis_and_grad_on_points` gives (its unchecked
+    /// half, after the same shell walk).
+    fn build(
+        mol: &Molecule,
+        bs: &BasisSet,
+        grid: Vec<GridPoint>,
+        charge: AoCharge,
+    ) -> Result<Self, FxcKernelError> {
+        let gto = |e: GtoEvalError| match e {
+            GtoEvalError::OutOfBudget(m) => FxcKernelError::OutOfBudget(m),
+            e => FxcKernelError::Other(format!("{e:?}")),
+        };
+        let shells = collect_shells(mol, bs).map_err(gto)?;
+        let nbf = nbasis(mol, bs).map_err(gto)?;
+        let npts = grid.len();
+        let charge = match charge {
+            AoCharge::Gate { limit } => {
+                let needed = dense_kernel_ao_elems(nbf, npts).saturating_mul(8);
+                if let Some(avail) = limit.filter(|&a| needed > a) {
+                    return Err(FxcKernelError::OutOfBudget(format!(
+                        "dense f_xc kernel AO cache (chi + grad chi: {DENSE_KERNEL_AO_PLANES} \
+                         planes of nbf={nbf} x npts={npts}) needs {:.2} GB but {:.2} GB is \
+                         available — raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB, use a \
+                         smaller grid or basis",
+                        needed as f64 / 1e9,
+                        avail as f64 / 1e9,
+                    )));
+                }
+                check_ao_grid_budget_reserved(AoGridKind::ValueAndGrad, nbf, npts).map_err(gto)?
+            }
+            AoCharge::Caller => Reservation::inert("dense f_xc kernel AO cache (caller-charged)"),
+        };
+        let pts: Vec<[f64; 3]> = grid.iter().map(|g| g.xyz).collect();
+        let (chi, dchi) =
+            eval_basis_and_grad_on_points_unchecked(&shells, nbf, &pts).map_err(gto)?;
+        Ok(Self {
+            grid,
+            chi,
+            dchi,
+            charge,
+        })
+    }
+}
+
 /// Precomputed grid + AO data + libxc handle for an LDA f_xc response.
 /// Build once at SCF setup; reuse the closure across Newton iterations.
 #[derive(Debug)]
@@ -87,6 +253,8 @@ pub struct LdaFxcKernel {
     /// Pre-scaled χ scratch reused across Newton iterations (`apply_with_ref`
     /// takes `&self`, hence the Mutex; uncontended — one lock per matvec).
     scratch: Mutex<VxcScratch>,
+    /// The memory charge of `chi` + `dchi`, held while they live.
+    charge: Reservation,
 }
 
 impl LdaFxcKernel {
@@ -97,6 +265,38 @@ impl LdaFxcKernel {
         xc: XcDef,
         cfg: &AtomicGridConfig,
     ) -> Result<Self, String> {
+        Self::check_xc(&xc)?;
+        Ok(Self::on_grid(
+            mol,
+            bs,
+            xc,
+            kernel_grid(mol, cfg)?,
+            AoCharge::GATE,
+        )?)
+    }
+
+    /// [`new`](Self::new) on a grid from [`kernel_grid`], its AO planes
+    /// charged per `charge`.
+    pub fn on_grid(
+        mol: &Molecule,
+        bs: &BasisSet,
+        xc: XcDef,
+        grid: Vec<GridPoint>,
+        charge: AoCharge,
+    ) -> Result<Self, FxcKernelError> {
+        Self::check_xc(&xc)?;
+        let ao = DenseAoData::build(mol, bs, grid, charge)?;
+        Ok(Self {
+            xc,
+            grid: ao.grid,
+            chi: ao.chi,
+            dchi: ao.dchi,
+            scratch: Mutex::new(VxcScratch::new()),
+            charge: ao.charge,
+        })
+    }
+
+    fn check_xc(xc: &XcDef) -> Result<(), String> {
         if xc.funcs.iter().any(|f| f.family() != FunctionalFamily::Lda) {
             return Err(
                 "LdaFxcKernel: all sub-functionals must be LDA-family for the f_xc \
@@ -104,19 +304,13 @@ impl LdaFxcKernel {
                     .to_string(),
             );
         }
-        // The SCF's grid, pruned or not (`build_atomic_grid` ignores
-        // `cfg.prune`), so the kernel integrates on the density's quadrature.
-        let grid = build_atomic_grid_pruned(mol, cfg, cfg.prune).map_err(|e| e.to_string())?;
-        let pts: Vec<[f64; 3]> = grid.iter().map(|g| g.xyz).collect();
-        let (chi, dchi) =
-            eval_basis_and_grad_on_points(mol, bs, &pts).map_err(|e| format!("{e:?}"))?;
-        Ok(Self {
-            xc,
-            grid,
-            chi,
-            dchi,
-            scratch: Mutex::new(VxcScratch::new()),
-        })
+        Ok(())
+    }
+
+    /// Bytes of the memory charge held for the AO planes (0 when the caller
+    /// charged them, or with no memory pool installed).
+    pub fn charged_bytes(&self) -> usize {
+        self.charge.bytes()
     }
 
     /// Compute (δV_xc^α, δV_xc^β) in AO basis given (δD_α, δD_β).
@@ -285,6 +479,8 @@ pub struct GgaFxcKernel {
     pub dchi: Array3<f64>,
     /// Pre-scaled χ / ∇χ scratch reused across Newton iterations.
     scratch: Mutex<VxcScratch>,
+    /// The memory charge of `chi` + `dchi`, held while they live.
+    charge: Reservation,
 }
 
 impl GgaFxcKernel {
@@ -299,6 +495,38 @@ impl GgaFxcKernel {
         xc: XcDef,
         cfg: &AtomicGridConfig,
     ) -> Result<Self, String> {
+        Self::check_xc(&xc)?;
+        Ok(Self::on_grid(
+            mol,
+            bs,
+            xc,
+            kernel_grid(mol, cfg)?,
+            AoCharge::GATE,
+        )?)
+    }
+
+    /// [`new`](Self::new) on a grid from [`kernel_grid`], its AO planes
+    /// charged per `charge`.
+    pub fn on_grid(
+        mol: &Molecule,
+        bs: &BasisSet,
+        xc: XcDef,
+        grid: Vec<GridPoint>,
+        charge: AoCharge,
+    ) -> Result<Self, FxcKernelError> {
+        Self::check_xc(&xc)?;
+        let ao = DenseAoData::build(mol, bs, grid, charge)?;
+        Ok(Self {
+            xc,
+            grid: ao.grid,
+            chi: ao.chi,
+            dchi: ao.dchi,
+            scratch: Mutex::new(VxcScratch::new()),
+            charge: ao.charge,
+        })
+    }
+
+    fn check_xc(xc: &XcDef) -> Result<(), String> {
         if xc
             .funcs
             .iter()
@@ -310,19 +538,13 @@ impl GgaFxcKernel {
                     .to_string(),
             );
         }
-        // The SCF's grid, pruned or not (`build_atomic_grid` ignores
-        // `cfg.prune`), so the kernel integrates on the density's quadrature.
-        let grid = build_atomic_grid_pruned(mol, cfg, cfg.prune).map_err(|e| e.to_string())?;
-        let pts: Vec<[f64; 3]> = grid.iter().map(|g| g.xyz).collect();
-        let (chi, dchi) =
-            eval_basis_and_grad_on_points(mol, bs, &pts).map_err(|e| format!("{e:?}"))?;
-        Ok(Self {
-            xc,
-            grid,
-            chi,
-            dchi,
-            scratch: Mutex::new(VxcScratch::new()),
-        })
+        Ok(())
+    }
+
+    /// Bytes of the memory charge held for the AO planes (0 when the caller
+    /// charged them, or with no memory pool installed).
+    pub fn charged_bytes(&self) -> usize {
+        self.charge.bytes()
     }
 
     /// Precompute the reference per-spin density (ρ, ∇ρ, σ channels) on this
@@ -1017,6 +1239,8 @@ pub struct MggaFxcKernel {
     /// order.
     pub dchi: Array3<f64>,
     scratch: Mutex<VxcScratch>,
+    /// The memory charge of `chi` + `dchi`, held while they live.
+    charge: Reservation,
 }
 
 impl MggaFxcKernel {
@@ -1028,6 +1252,38 @@ impl MggaFxcKernel {
         xc: XcDef,
         cfg: &AtomicGridConfig,
     ) -> Result<Self, String> {
+        Self::check_xc(&xc)?;
+        Ok(Self::on_grid(
+            mol,
+            bs,
+            xc,
+            kernel_grid(mol, cfg)?,
+            AoCharge::GATE,
+        )?)
+    }
+
+    /// [`new`](Self::new) on a grid from [`kernel_grid`], its AO planes
+    /// charged per `charge`.
+    pub fn on_grid(
+        mol: &Molecule,
+        bs: &BasisSet,
+        xc: XcDef,
+        grid: Vec<GridPoint>,
+        charge: AoCharge,
+    ) -> Result<Self, FxcKernelError> {
+        Self::check_xc(&xc)?;
+        let ao = DenseAoData::build(mol, bs, grid, charge)?;
+        Ok(Self {
+            xc,
+            grid: ao.grid,
+            chi: ao.chi,
+            dchi: ao.dchi,
+            scratch: Mutex::new(VxcScratch::new()),
+            charge: ao.charge,
+        })
+    }
+
+    fn check_xc(xc: &XcDef) -> Result<(), String> {
         if let Some(f) = xc
             .funcs
             .iter()
@@ -1037,19 +1293,13 @@ impl MggaFxcKernel {
                 "MggaFxcKernel: libxc has no second derivative for {f:?}"
             ));
         }
-        // The SCF's grid, pruned or not (`build_atomic_grid` ignores
-        // `cfg.prune`), so the kernel integrates on the density's quadrature.
-        let grid = build_atomic_grid_pruned(mol, cfg, cfg.prune).map_err(|e| e.to_string())?;
-        let pts: Vec<[f64; 3]> = grid.iter().map(|g| g.xyz).collect();
-        let (chi, dchi) =
-            eval_basis_and_grad_on_points(mol, bs, &pts).map_err(|e| format!("{e:?}"))?;
-        Ok(Self {
-            xc,
-            grid,
-            chi,
-            dchi,
-            scratch: Mutex::new(VxcScratch::new()),
-        })
+        Ok(())
+    }
+
+    /// Bytes of the memory charge held for the AO planes (0 when the caller
+    /// charged them, or with no memory pool installed).
+    pub fn charged_bytes(&self) -> usize {
+        self.charge.bytes()
     }
 
     /// Evaluate the reference state at the converged (D_α, D_β).

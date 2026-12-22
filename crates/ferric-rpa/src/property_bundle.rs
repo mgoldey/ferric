@@ -804,13 +804,21 @@ pub fn compute_pdep_properties(
 
 /// Write the NPZ feature bundle: the property arrays plus the reference's MOs
 /// and density, the PDEP eigenpotentials and the result certificate.
+///
+/// Under MPI only the artifact writer (rank 0, `writes_artifacts`) writes; the
+/// other ranks return [`NpzWrite::OtherRank`] having written nothing, since N
+/// ranks replacing one path would race each other's renames. Callers report
+/// the file only on [`NpzWrite::Written`].
 pub fn write_pdep_npz(
     path: &str,
     inp: &PropertyInputs,
     props: &PdepProperties,
     rpa_result: &PdepRpaResult,
     certificate_json: &str,
-) -> Result<(), ferric_export::cube::ExportError> {
+) -> Result<NpzWrite, ferric_export::cube::ExportError> {
+    if !ferric_core::parallel::writes_artifacts() {
+        return Ok(NpzWrite::OtherRank);
+    }
     let result = inp.result;
     let restricted = result.spin == Spin::Restricted;
     let dm_ref = props.density_matrix.then(|| result.density_total());
@@ -861,7 +869,16 @@ pub fn write_pdep_npz(
         },
         certificate: Some(certificate_json),
     };
-    ferric_export::export_npz(path, &bundle)
+    ferric_export::export_npz(path, &bundle).map(|()| NpzWrite::Written)
+}
+
+/// What [`write_pdep_npz`] did on this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NpzWrite {
+    /// This process wrote the file.
+    Written,
+    /// Another MPI rank writes the file; this one wrote nothing.
+    OtherRank,
 }
 
 /// Cube-export settings for the eigenpotentials.
@@ -887,7 +904,8 @@ impl Default for EigpotCubeSpec {
 
 /// Write the leading PDEP eigenpotentials' charge densities as cube files
 /// `{prefix}_eigpot_{NNN}.cube`. Returns the paths written; a file that cannot
-/// be written is a warning.
+/// be written is a warning. Under MPI only the artifact writer (rank 0) writes;
+/// the other ranks return an empty list.
 pub fn export_eigenpotential_cubes(
     prefix: &str,
     spec: &EigpotCubeSpec,
@@ -899,6 +917,9 @@ pub fn export_eigenpotential_cubes(
 ) -> Vec<String> {
     use ferric_export::cube::GridSpec;
     use ferric_export::export_basis_function_cube;
+    if !ferric_core::parallel::writes_artifacts() {
+        return Vec::new();
+    }
     let n_export = spec.count.min(rpa_result.n_eigenpotentials);
     let grid = GridSpec::bounding_box(mol, spec.margin, spec.spacing);
     rep.info(&format!(

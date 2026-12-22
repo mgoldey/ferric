@@ -1,6 +1,7 @@
 //! KS-DFT and double-hybrid bindings: moved verbatim from `lib.rs`.
 
 use super::*;
+use crate::frozen_core::FrozenCoreArg;
 use crate::method_result::MethodResult;
 use crate::scf::{scf_options_from_kwargs, FockHook};
 use ferric_core::certificate::Certificate;
@@ -58,7 +59,10 @@ pub(crate) struct PyDftResult {
     /// this result was solved with; see `PyRhfResult::scf_config`.
     pub(crate) scf_config: Arc<RhfConfig>,
     /// The SCF ran with a `fock_hook` (recorded on the certificate).
+    #[pyo3(get)]
     pub(crate) fock_hooked: bool,
+    /// The DF-guess decision and pre-stage outcome (`df_guess` getter).
+    pub(crate) df_guess_info: Option<crate::scf::DfGuessInfo>,
 }
 
 impl PyDftResult {
@@ -104,6 +108,12 @@ impl MethodResult for PyDftResult {
 
 #[pymethods]
 impl PyDftResult {
+    /// The DF-guess pre-stage (`df_guess=`), as `RhfResult.df_guess`;
+    /// `iterations` counts the ladder's exact-stage iterations only.
+    #[getter]
+    fn df_guess(&self, py: Python<'_>) -> PyResult<Option<Py<pyo3::types::PyDict>>> {
+        crate::scf::df_guess_dict(py, self.df_guess_info.as_ref())
+    }
     #[doc = alias_doc!(total_energy)]
     #[getter]
     fn energy(&self) -> f64 {
@@ -160,6 +170,14 @@ impl PyDftResult {
     #[getter]
     fn cosx_final_pass(&self, py: Python<'_>) -> PyResult<Option<Py<pyo3::types::PyDict>>> {
         cosx_final_dict(py, self.scf_data.cosx_final)
+    }
+    /// The long-range exchange route of a range-separated hybrid under
+    /// `rsh_lr_exchange="cosx"`/`"link"` or `rsh_lr_anchor`: `{"exchange",
+    /// "anchored", "exact_builds", "cheap_builds", "anchors",
+    /// "failed_verifications"}`, or `None` on the default route.
+    #[getter]
+    fn rsh_lr(&self, py: Python<'_>) -> PyResult<Option<Py<pyo3::types::PyDict>>> {
+        crate::rsh_lr_dict(py, self.scf_data.rsh_lr)
     }
     /// The secondary-basis guess (`guess_basis=`): `{"basis", "projection",
     /// "iterations", "energy", "nbasis_guess", "nbasis_target", "converged",
@@ -310,11 +328,122 @@ impl PyDoubleHybridResult {
     }
 }
 
-/// Run an MP2-based double hybrid (B2PLYP or DSD-PBEP86).
+/// The `run_double_hybrid` keywords the `kind="wb97x-l-v"` route reads.
+struct Wb97xLVArgs<'a> {
+    frozen_core: Option<usize>,
+    k_builder: Option<&'a str>,
+    memory_budget_gb: Option<f64>,
+    conv: ScfConv,
+    scf_ri_j_precision: Option<&'a str>,
+    dispersion: Option<&'a str>,
+    unrestricted: bool,
+    lambda: Option<f64>,
+    omega: Option<f64>,
+    scf_df_guess: Option<bool>,
+}
+
+/// `run_double_hybrid(kind="wb97x-l-v")`: the driver the CLI's
+/// `method.kind = "wb97x-l-v"` runs (`run_wb97x_l_v_on`: the functional's own
+/// RKS reference through the KS ladder, then lambda-scaled short-range
+/// LinLCCD(hh)). The certificate records the config of the ladder rung that
+/// converged. The GIL is released for the calculation. Closed-shell only, and VV10 is the functional's dispersion,
+/// so `unrestricted=True`, an open-shell molecule and `dispersion=` raise.
+///
+/// The result's PT2 fields carry the one correlation term, so
+/// `total_energy = e_ks + c_os * e_os + c_ss * e_ss` holds as for the MP2
+/// kinds: `e_os` is the unscaled LinLCCD energy (all spin cases), `c_os` is
+/// lambda, `e_ss = c_ss = 0`.
+fn run_wb97x_l_v_kind(
+    py: Python<'_>,
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    auxbasis: &PyBasisSet,
+    a: Wb97xLVArgs<'_>,
+) -> PyResult<PyDoubleHybridResult> {
+    use ferric_cc::double_hybrid::{run_wb97x_l_v_on, DoubleHybridConfig, WB97X_L_V_NAME};
+    if a.unrestricted || mol.inner.multiplicity > 1 {
+        return Err(crate::errors::input_err(
+            "run_double_hybrid: kind='wb97x-l-v' is closed-shell only (RKS reference); \
+             unrestricted=True and multiplicity > 1 are not available",
+        ));
+    }
+    if let Some(d) = a.dispersion {
+        return Err(crate::errors::input_err(format!(
+            "run_double_hybrid: dispersion={d:?} is not available for kind='wb97x-l-v': \
+             VV10 inside the functional is its dispersion. Omit dispersion."
+        )));
+    }
+    if a.lambda.is_some_and(|l| !(0.0..=1.0).contains(&l)) {
+        return Err(crate::errors::input_err(format!(
+            "run_double_hybrid: lambda_ must lie in [0, 1]; got {}",
+            a.lambda.unwrap_or(f64::NAN)
+        )));
+    }
+    if a.omega.is_some_and(|w| !(w.is_finite() && w > 0.0)) {
+        return Err(crate::errors::input_err(format!(
+            "run_double_hybrid: omega must be a positive number of Bohr^-1; got {}",
+            a.omega.unwrap_or(f64::NAN)
+        )));
+    }
+    let sys = prepare(py, mol, basis_set)?;
+    let dfbs = prepare_aux(py, &sys, auxbasis)?;
+    let mol = sys.mol();
+    let budget = budget_bytes_from_gb(a.memory_budget_gb);
+    // The reference config of `run_wb97x_l_v`: the functional itself on
+    // RI-J/RI-K, which is also what the certificate must name.
+    let cfg = ks_jkfit_config(
+        rhf_config_conv(a.k_builder, budget, a.conv)?,
+        WB97X_L_V_NAME,
+        parse_ri_j_precision(a.scf_ri_j_precision)?,
+    );
+    // This reference fits J and K, so there is no pre-stage to run: unset and
+    // `False` change nothing, and an explicit `True` is the shared refusal.
+    crate::scf::reference_plan("run_double_hybrid", a.scf_df_guess, &cfg, mol)?;
+    // Published lambda / omega unless overridden, as the CLI's `[dft]` keys.
+    let mut dh_cfg = DoubleHybridConfig::default();
+    if let Some(lambda) = a.lambda {
+        dh_cfg.lambda = lambda;
+    }
+    if let Some(omega) = a.omega {
+        dh_cfg.omega = omega;
+    }
+    if let Some(fc) = a.frozen_core {
+        dh_cfg.cc.frozen_core = fc;
+    }
+    dh_cfg.cc.memory_budget_bytes = budget;
+    let (dh, ks, cfg) = py
+        .allow_threads(|| run_wb97x_l_v_on(&dfbs, &cfg, &dh_cfg))
+        .map_err(make_err)?;
+    let reference = reference_certificate(mol, &ks, &cfg, &basis_set.inner);
+    let certificate_data =
+        ferric_cc::certificate::wb97x_l_v_certificate(&reference, &auxbasis.inner.name, &dh_cfg);
+    Ok(PyDoubleHybridResult {
+        certificate_data,
+        total_energy: dh.total_energy,
+        e_ks: dh.e_ks,
+        e_corr_scaled: dh.e_c_scaled,
+        e_os: dh.e_c_wft,
+        e_ss: 0.0,
+        e_dispersion: None,
+        reference: "restricted",
+        c_os: dh.lambda,
+        c_ss: 0.0,
+    })
+}
+
+/// Run a double hybrid: MP2-based (B2PLYP, DSD-PBEP86) or wB97X-L-V.
 ///
 /// `kind`: "b2plyp" (Grimme 2006) or "dsd-pbep86" (the no-dispersion set of
 /// Kozuch and Martin, J. Comput. Chem. 34, 2327 (2013)).
 /// Converges the appropriate DFT reference, then adds scaled MP2 correlation.
+///
+/// `kind="wb97x-l-v"` is the CLI's `method.kind = "wb97x-l-v"`: the
+/// functional's own RKS reference, then lambda-scaled short-range LinLCCD(hh)
+/// with erfc(omega r)/r. `lambda_` (default 0.6, in [0, 1]) and `omega`
+/// (default 0.1 Bohr^-1) override the published parameters and raise for the
+/// MP2 kinds. Closed-shell only; `dispersion=` raises (VV10 is in the
+/// functional). The result reports the one correlation term as `e_os` with
+/// `c_os = lambda_` and `e_ss = c_ss = 0`.
 ///
 /// `dispersion="d3bj"` (or `"d3(bj)"`) selects the double hybrid's published
 /// D3(BJ) set and adds its D3(BJ) energy: B2PLYP-D3(BJ) keeps B2PLYP's
@@ -334,8 +463,11 @@ impl PyDoubleHybridResult {
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_dft` (`run_uks` for the unrestricted route) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, kind="b2plyp", frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, dispersion=None, unrestricted=false))]
+#[pyo3(signature = (mol, basis_set, auxbasis, kind="b2plyp", frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, dispersion=None, unrestricted=false, lambda_=None, omega=None, scf_df_guess=None, scf_ri_k_local=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_double_hybrid(
     py: Python<'_>,
@@ -343,7 +475,7 @@ pub(crate) fn run_double_hybrid(
     basis_set: &PyBasisSet,
     auxbasis: &PyBasisSet,
     kind: &str,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
     memory_budget_gb: Option<f64>,
     scf_max_iter: Option<usize>,
@@ -352,13 +484,51 @@ pub(crate) fn run_double_hybrid(
     scf_ri_j_precision: Option<&str>,
     dispersion: Option<&str>,
     unrestricted: bool,
+    lambda_: Option<f64>,
+    omega: Option<f64>,
+    scf_df_guess: Option<bool>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyDoubleHybridResult> {
-    let base_kind = match kind.to_lowercase().replace(['-', '_'], "").as_str() {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
+    let kind_key = kind.to_lowercase().replace(['-', '_'], "");
+    if kind_key == "wb97xlv" {
+        return run_wb97x_l_v_kind(
+            py,
+            mol,
+            basis_set,
+            auxbasis,
+            Wb97xLVArgs {
+                frozen_core,
+                k_builder,
+                memory_budget_gb,
+                conv: ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
+                    .ri_k_local(scf_ri_k_local),
+                scf_ri_j_precision,
+                dispersion,
+                unrestricted,
+                lambda: lambda_,
+                omega,
+                scf_df_guess,
+            },
+        );
+    }
+    if lambda_.is_some() || omega.is_some() {
+        return Err(crate::errors::input_err(format!(
+            "run_double_hybrid: lambda_ / omega are read by kind='wb97x-l-v' only; got \
+             kind='{kind}'"
+        )));
+    }
+    let base_kind = match kind_key.as_str() {
         "b2plyp" => DoubleHybridKind::B2plyp,
         "dsdpbep86" => DoubleHybridKind::DsdPbep86,
         _ => {
             return Err(crate::errors::input_err(format!(
-                "unknown double hybrid kind '{kind}'; expected 'b2plyp' or 'dsd-pbep86'"
+                "unknown double hybrid kind '{kind}'; expected 'b2plyp', 'dsd-pbep86' or \
+                 'wb97x-l-v'"
             )))
         }
     };
@@ -382,15 +552,17 @@ pub(crate) fn run_double_hybrid(
     let cfg = rhf_config_conv(
         k_builder,
         budget_bytes_from_gb(memory_budget_gb),
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
     let cfg = ks_jkfit_config(cfg, dh_kind.xc_name(), ri_j_precision);
 
+    let df_guess =
+        crate::scf::reference_plan_for("run_double_hybrid", scf_df_guess, &cfg, mol, open_shell)?;
     let (ks, cfg) = if open_shell {
         let ks = sys.solve_uhf(&cfg).and_then(ScfResult::into_converged);
         (ks.map_err(make_err)?, cfg)
     } else {
-        ks_ladder_reference(&sys, cfg)?
+        ks_ladder_reference(&sys, cfg, &df_guess)?
     };
 
     let mut mp2_cfg = dh_kind.mp2_config();
@@ -480,6 +652,13 @@ pub(crate) fn run_double_hybrid(
 ///   - `k_builder="cosx"`: COSX replaces RI-K (RIJCOSX), RI-J stays on;
 ///     a named `df_k_aux` next to it raises.
 ///
+/// A `df_j_aux` / `df_k_aux` value may also be a `BasisSet`, used as the
+/// fitting basis itself (for example a trimmed set built with
+/// `BasisSet.from_bse_json`). A `BasisSet` equal to a bundled one, such as
+/// `BasisSet.bundled("def2-universal-jkfit")`, is that bundled basis and
+/// gives the same run as its name. An unknown name raises `ValueError`
+/// before any integral is computed.
+///
 /// - `k_builder` (`"direct"`, `"link"`, `"cosx"`) picks the
 ///   exact-exchange builder and is honoured only where exchange is not
 ///   density-fitted. While RI-K is active (the hybrid default) `"direct"`
@@ -487,6 +666,46 @@ pub(crate) fn run_double_hybrid(
 ///   pure or range-separated functional. For a hybrid, `"direct"` needs
 ///   `df_k_aux=""`; `"link"` needs `df_j_aux=""` as well, because LinK
 ///   builds J and K in one four-centre pass, which RI-J replaces.
+/// - `rsh_sr_exchange` (`"fitted"` default, `"link"`): for a
+///   range-separated hybrid, `"link"` builds the short-range (erfc)
+///   exchange exactly with LinK every iteration and keeps only the
+///   long-range (erf) part density-fitted. Closed-shell only: an
+///   unrestricted or open-shell run, stability analysis, Hessians and
+///   response properties raise. The gradient differentiates the mixed
+///   energy. No effect without a range-separated functional.
+/// - `rsh_lr_exchange` (`"fitted"` default, `"cosx"`, `"link"`): for a
+///   range-separated hybrid, `"cosx"` builds the long-range (erf) exchange
+///   by COSX on the `cosx_grid` grid (`cosx_overlap_fit` applies) and builds
+///   no long-range RI-K tensor; `"link"` builds it exactly with erf LinK
+///   every iteration (the reference of the anchor below). The short-range
+///   band stays as `rsh_sr_exchange` says. No final-grid pass. Closed-shell energies only:
+///   `with_gradient=True`, symmetry, stability analysis and the
+///   response-based properties raise.
+/// - `rsh_lr_anchor` (`None` default, `"link"`) and
+///   `rsh_lr_anchor_threshold` (default 1e-3): the anchored exact
+///   long-range correction. The Fock matrix uses `K_x(D_r) + s K_c(δ/s)`,
+///   `δ = D - D_r`, `s = max|δ|`, with `K_c` the `rsh_lr_exchange` builder
+///   and `K_x` exact erf LinK at the anchor density `D_r`, set once rms ΔD
+///   falls below the threshold (DIIS restarts there). A passed gate is
+///   followed by one exact build (the new anchor) and stands only on the
+///   build after it, so the energy is the exact-LR one to second order
+///   in `δ`.
+///   `DftResult.rsh_lr` reports the exact and cheap build counts. Same
+///   restrictions as `"cosx"`.
+/// - `rsh_sr_ace` (`None` default; an integer `k >= 2`): compress the exact
+///   short-range exchange (adaptively compressed exchange): an exact erfc
+///   LinK build once every `k` Fock builds, and a frozen rank-`nocc`
+///   operator in between. Implies `rsh_sr_exchange="link"` (an explicit
+///   `"fitted"` raises); needs a range-separated functional. A converged
+///   gate is re-checked against an exact Fock matrix (the anchored
+///   long-range check, shared when both are on). `DftResult.rsh_lr` reports
+///   the exact and frozen short-range build counts. Same restrictions as
+///   `"cosx"`; not offered for the long-range band.
+/// - `screening` (`"schwarz"` default, `"csb"`, `"csam"`): the shell-quartet
+///   bound of the four-centre builds, as `[scf] screening` in the CLI.
+///   `"csb"` is the one that pays for the short-range build above;
+///   `"csam"` (non-rigorous) screens the Coulomb-side builds and leaves the
+///   short-range build on `"csb"`, since CSAM is not defined for erfc.
 /// - `BasisSet.n_functions(mol)` gives `nbf` (orbital basis) and the
 ///   `naux` of an auxiliary basis, for a memory estimate.
 /// - `diis_size`, `integral_thresh`, `eri`, `guess`, `smeared_charges`,
@@ -512,7 +731,10 @@ pub(crate) fn run_double_hybrid(
     diis_size=None, integral_thresh=None, eri=None, guess=None,
     smeared_charges=None, solvent=None, pcm_lebedev_order=None,
     stability_descent=None, aurora=None, trah_trigger=None,
-    gc_rotation=None,
+    gc_rotation=None, gc_kernel=None, df_guess=None,
+    rsh_sr_exchange=None, screening=None,
+    rsh_lr_exchange=None, rsh_lr_anchor=None, rsh_lr_anchor_threshold=None,
+    rsh_sr_ace=None, grid_partition=None, ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_dft(
@@ -531,8 +753,8 @@ pub(crate) fn run_dft(
     external_field: Option<(f64, f64, f64)>,
     memory_budget_gb: Option<f64>,
     dispersion: Option<&str>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     ri_k_precision: Option<&str>,
     grid_radial: Option<usize>,
     grid_angular: Option<usize>,
@@ -562,7 +784,18 @@ pub(crate) fn run_dft(
     aurora: Option<bool>,
     trah_trigger: Option<f64>,
     gc_rotation: Option<&str>,
+    gc_kernel: Option<&str>,
+    df_guess: Option<bool>,
+    rsh_sr_exchange: Option<&str>,
+    screening: Option<&str>,
+    rsh_lr_exchange: Option<&str>,
+    rsh_lr_anchor: Option<&str>,
+    rsh_lr_anchor_threshold: Option<f64>,
+    rsh_sr_ace: Option<usize>,
+    grid_partition: Option<&str>,
+    ri_k_local: Option<f64>,
 ) -> PyResult<PyObject> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_dft", dm0.is_some(), guess, guess_basis)?;
     let hook = crate::scf::parse_fock_hook("run_dft", fock_hook, fock_hook_grad, with_gradient)?;
     let fock_hook = hook.as_ref().map(FockHook::callable);
@@ -577,7 +810,25 @@ pub(crate) fn run_dft(
     // ECP basis), so `nelec()` is the valence count the SCF occupies and
     // `dm0` is checked against it, as in `run_rhf`; every later step uses
     // this molecule.
-    let sys = prepare(py, mol, basis_set)?;
+    let screening = screening
+        .map(ferric_scf::screening::ScreeningKind::parse_config_str)
+        .transpose()
+        .map_err(crate::errors::input_err)?;
+    let rsh_sr_exchange = rsh_sr_exchange
+        .map(ferric_scf::RshSrExchange::parse)
+        .transpose()
+        .map_err(crate::errors::input_err)?;
+    let (rsh_lr_exchange, rsh_lr_anchor) = resolve_rsh_lr_kwargs(
+        rsh_lr_exchange,
+        (rsh_lr_anchor, rsh_lr_anchor_threshold),
+        with_gradient,
+        stability_descent == Some(true),
+        rsh_sr_ace,
+    )?;
+    // Checked before the system is prepared (Schwarz bounds): a bad value
+    // fails before any integral work.
+    let ri_k_local = crate::scf::parse_ri_k_local(ri_k_local)?;
+    let sys = crate::system::prepare_screened(py, mol, basis_set, screening.unwrap_or_default())?;
     let (ctx, emol, prep, op) = (sys.ctx(), sys.mol(), sys.basis(), sys.op());
     // Parse the string/PyO3 kwargs in the order the pre-`ScfOptions`
     // construction evaluated them, so a call with several bad kwargs raises
@@ -597,8 +848,9 @@ pub(crate) fn run_dft(
         .transpose()?;
     let ri_j_precision = parse_ri_j_precision(ri_j_precision)?;
     let ri_k_precision = parse_ri_k_precision(ri_k_precision)?;
-    let cosx = resolve_cosx_kwargs(
+    let cosx = crate::resolve_cosx_kwargs_lr(
         k_builder,
+        rsh_lr_exchange == Some(ferric_scf::RshLrExchange::Cosx),
         cosx_grid,
         cosx_final_pass,
         cosx_final_grid,
@@ -608,8 +860,13 @@ pub(crate) fn run_dft(
     // `ksdft_ladder` clones `cfg`, so every rung uses it. `grid_weight_cut=`
     // (off by default) rides the same config, so the gradient's grid response
     // drops the same points as the SCF grid.
-    let dft_grid =
-        resolve_dft_grid_with_cut(grid_radial, grid_angular, grid_prune, grid_weight_cut)?;
+    let dft_grid = resolve_dft_grid_with_cut(
+        grid_radial,
+        grid_angular,
+        grid_prune,
+        grid_weight_cut,
+        grid_partition,
+    )?;
     let eri = crate::scf::parse_eri(eri)?;
     let use_sad_guess = parse_guess(guess)?;
     let pcm = build_pcm_config(solvent, pcm_lebedev_order)?;
@@ -637,8 +894,8 @@ pub(crate) fn run_dft(
         integral_thresh,
         k_builder,
         cosx: Some(cosx),
-        df_j_aux,
-        df_k_aux,
+        df_j_aux: df_j_aux.map(crate::AuxArg::into_inner),
+        df_k_aux: df_k_aux.map(crate::AuxArg::into_inner),
         ri_j_precision,
         ri_k_precision,
         // An explicit level_shift (0 included) turns off the meta-GGA
@@ -665,6 +922,12 @@ pub(crate) fn run_dft(
         functional,
         dft_grid,
         dispersion: dispersion.is_some(),
+        df_guess: df_guess.is_some(),
+        rsh_sr_exchange,
+        screening,
+        rsh_lr_exchange,
+        rsh_lr_anchor,
+        rsh_sr_ace,
         ..ScfKwargs::default()
     };
     let options = scf_options_from_kwargs(ScfEntryPoint::Dft, kw)?;
@@ -672,7 +935,15 @@ pub(crate) fn run_dft(
         .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
         .py()?;
     cfg.gc_rotation = crate::scf::parse_gc_rotation(gc_rotation)?;
+    cfg.gc_kernel = crate::scf::parse_gc_kernel(gc_kernel)?;
+    cfg.ri_k_local = ri_k_local;
+    ferric_scf::rsh_lr::preflight_sr_ace(&cfg).map_err(crate::errors::input_err)?;
     if cfg.symmetry {
+        // The blocked solver has no pre-stage: an explicit df_guess=True is
+        // refused (the plan names symmetry), an unset one stays off.
+        if df_guess == Some(true) {
+            crate::scf::plan_df_guess("run_dft", df_guess, &cfg, sys.mol(), None)?;
+        }
         return solve_symmetric_outcome(py, "run_dft", &sys, &cfg);
     }
     // The gradient below goes through `restricted_scf_gradient`, which
@@ -708,7 +979,9 @@ pub(crate) fn run_dft(
     // `ladder` is built above), so nothing Python-borrowed crosses the
     // closure boundary.
     let fock_hooked = fock_hook.is_some();
-    let (rhf, rung_cfg) = blocks::solve_ks_ladder(
+    let caller_blocker = crate::scf::hook_blocker(fock_hooked);
+    let plan = crate::scf::plan_df_guess("run_dft", df_guess, &cfg, sys.mol(), caller_blocker)?;
+    let (rhf, rung_cfg, pre) = blocks::solve_ks_ladder(
         py,
         &sys,
         &ladder,
@@ -719,7 +992,9 @@ pub(crate) fn run_dft(
                 dispersion.is_some(),
             )
         }),
+        &plan,
     )?;
+    let df_guess_info = crate::scf::DfGuessInfo { plan, pre };
     if !rhf.converged {
         return Err(make_err(ferric_core::FerricError::ScfConvergence {
             iterations: rhf.iterations,
@@ -824,6 +1099,7 @@ pub(crate) fn run_dft(
         scf_data: Arc::new(rhf),
         scf_config: Arc::new(rung_cfg),
         fock_hooked,
+        df_guess_info: Some(df_guess_info),
     };
     Ok(Py::new(py, result)?.into_any())
 }
@@ -866,21 +1142,28 @@ pub(crate) fn refuse_dft_symmetry_extras(
 /// point's Becke weight (streamed, no grid allocated), so it costs about as
 /// much as building the grid.
 #[pyfunction]
-#[pyo3(signature = (mol, grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None))]
+#[pyo3(signature = (mol, grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None, grid_partition=None))]
 pub(crate) fn dft_grid_point_count(
     mol: &PyMolecule,
     grid_radial: Option<usize>,
     grid_angular: Option<usize>,
     grid_prune: Option<&str>,
     grid_weight_cut: Option<f64>,
+    grid_partition: Option<&str>,
 ) -> PyResult<usize> {
-    let cfg = resolve_dft_grid_with_cut(grid_radial, grid_angular, grid_prune, grid_weight_cut)?
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+    let cfg = resolve_dft_grid_with_cut(
+        grid_radial,
+        grid_angular,
+        grid_prune,
+        grid_weight_cut,
+        grid_partition,
+    )?
+    .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
     ferric_dft::grid::atomic_grid_point_count(&mol.inner, &cfg, cfg.prune).map_err(make_err)
 }
 
-/// Number of points in the COSX exchange grid `cosx_grid=` describes for
-/// `mol` (`None` = the default COSX SCF grid), without building it.
+/// Number of points in the COSX exchange grid `cosx_grid` describes for
+///     `mol` (None = the default COSX SCF grid), without building it.
 #[pyfunction]
 #[pyo3(signature = (mol, cosx_grid=None))]
 pub(crate) fn cosx_grid_point_count(
@@ -1040,7 +1323,22 @@ pub(crate) fn evaluate_dispersion(
     }
 }
 
-/// Alias under the spec's canonical name. Same surface as `run_dft`.
+/// Kohn-Sham DFT (closed-shell). Alias of run_dft (same grid_* kwargs,
+///     grid_weight_cut and grid_partition included).
+///
+///     `dispersion` adds a dispersion correction to the SCF energy (and, with
+///     `with_gradient=True`, its analytic gradient to the gradient):
+///     `"d3bj"` is D3(BJ) with the damping parameters published for
+///     `functional`, `"d3bj(<name>)"` uses `<name>`'s instead; `"mbd"` is
+///     MBD@rsSCS on Hirshfeld volume ratios of the converged density with the
+///     beta published for `functional` (PBE, PBE0, HSE06), `"mbd(<name>)"` uses
+///     `<name>`'s beta. Matching is case-insensitive. The MBD@rsSCS gradient
+///     is exact, including the orbital relaxation of the volumes (Z-vector). `None` (the default) applies no correction and leaves the energy
+///     exactly as it was. Any other value, or a functional with no published
+///     parameters, raises ValueError -- there is no spelling that means "compute
+///     a zero correction".
+///     symmetry / irrep_nelec: as for run_dft (blocked RKS, SymmetricRhfResult).
+///     dm0: as for run_dft (ladder rung 0 starts from it).
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set, functional=None, k_builder=None, with_gradient=false,
@@ -1051,6 +1349,7 @@ pub(crate) fn evaluate_dispersion(
     grid_radial=None, grid_angular=None, grid_prune=None,
     symmetry=false, irrep_nelec=None, guess_basis=None, guess_projection=None,
     grid_weight_cut=None, ri_j_precision=None, dm0=None, relativistic=None,
+    grid_partition=None, ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_ksdft(
@@ -1069,8 +1368,8 @@ pub(crate) fn run_ksdft(
     external_field: Option<(f64, f64, f64)>,
     memory_budget_gb: Option<f64>,
     dispersion: Option<&str>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     ri_k_precision: Option<&str>,
     grid_radial: Option<usize>,
     grid_angular: Option<usize>,
@@ -1083,7 +1382,10 @@ pub(crate) fn run_ksdft(
     ri_j_precision: Option<&str>,
     dm0: Option<numpy::PyReadonlyArray2<'_, f64>>,
     relativistic: Option<&str>,
+    grid_partition: Option<&str>,
+    ri_k_local: Option<f64>,
 ) -> PyResult<PyObject> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     run_dft(
         py,
         mol,
@@ -1121,7 +1423,7 @@ pub(crate) fn run_ksdft(
         relativistic,
         None,
         // run_ksdft is the frozen pre-6b surface: none of run_dft's later
-        // keywords.
+        // keywords but `grid_partition` and `ri_k_local` (last).
         None,
         None,
         None,
@@ -1133,6 +1435,16 @@ pub(crate) fn run_ksdft(
         None,
         None,
         None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        grid_partition,
+        ri_k_local,
     )
 }
 
@@ -1171,14 +1483,15 @@ struct OpenKsKwargs<'a, 'py> {
     point_charges: Option<Vec<(f64, f64, f64, f64)>>,
     external_field: Option<(f64, f64, f64)>,
     memory_budget_gb: Option<f64>,
-    df_j_aux: Option<&'a str>,
-    df_k_aux: Option<&'a str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     ri_k_precision: Option<&'a str>,
     ri_j_precision: Option<&'a str>,
     grid_radial: Option<usize>,
     grid_angular: Option<usize>,
     grid_prune: Option<&'a str>,
     grid_weight_cut: Option<f64>,
+    grid_partition: Option<&'a str>,
     guess: Option<&'a str>,
     dm0: Option<&'a Bound<'py, PyAny>>,
     relativistic: Option<&'a str>,
@@ -1201,6 +1514,8 @@ struct OpenKsKwargs<'a, 'py> {
     fock_hook: Option<&'a Bound<'py, PyAny>>,
     fock_hook_grad: Option<&'a Bound<'py, PyAny>>,
     gc_rotation: Option<&'a str>,
+    gc_kernel: Option<&'a str>,
+    ri_k_local: Option<f64>,
 }
 
 /// Shared body of [`run_uks`] / [`run_roks`]: the KS-DFT SCF config of
@@ -1237,6 +1552,7 @@ fn run_open_ks(
         grid_angular,
         grid_prune,
         grid_weight_cut,
+        grid_partition,
         guess,
         dm0,
         relativistic,
@@ -1259,6 +1575,8 @@ fn run_open_ks(
         fock_hook,
         fock_hook_grad,
         gc_rotation,
+        gc_kernel,
+        ri_k_local,
     } = kw;
     refuse_dm0_with_guess(who, dm0.is_some(), guess, guess_basis)?;
     let use_sad_guess = parse_guess(guess)?;
@@ -1266,6 +1584,9 @@ fn run_open_ks(
     // Refuse a molecule whose electron count cannot carry the multiplicity
     // before any integral work (an odd count with multiplicity 1, ...).
     let n_spin = spin_counts(ecp.mol(), who)?;
+    // Checked before the system is prepared (Schwarz bounds): a bad value
+    // fails before any integral work.
+    let ri_k_local = crate::scf::parse_ri_k_local(ri_k_local)?;
     let sys = prepare_ecp(py, ecp)?;
     let (emol, prep) = (sys.mol(), sys.basis());
     let dm0 = blocks::checked_dm0_spin(dm0, prep, n_spin, who)?;
@@ -1274,8 +1595,13 @@ fn run_open_ks(
     let relativistic = crate::scf::parse_relativistic(relativistic)?;
     let ri_j_precision = parse_ri_j_precision(ri_j_precision)?;
     let ri_k_precision = parse_ri_k_precision(ri_k_precision)?;
-    let dft_grid =
-        resolve_dft_grid_with_cut(grid_radial, grid_angular, grid_prune, grid_weight_cut)?;
+    let dft_grid = resolve_dft_grid_with_cut(
+        grid_radial,
+        grid_angular,
+        grid_prune,
+        grid_weight_cut,
+        grid_partition,
+    )?;
     let hook = crate::scf::parse_fock_hook(who, fock_hook, fock_hook_grad, with_gradient)?;
     let guess_basis = parse_guess_basis(guess_basis, guess_projection)?;
     let eri = crate::scf::parse_eri(eri)?;
@@ -1308,8 +1634,8 @@ fn run_open_ks(
         integral_thresh,
         k_builder,
         cosx: Some(cosx),
-        df_j_aux,
-        df_k_aux,
+        df_j_aux: df_j_aux.map(crate::AuxArg::into_inner),
+        df_k_aux: df_k_aux.map(crate::AuxArg::into_inner),
         ri_j_precision,
         ri_k_precision,
         level_shift,
@@ -1338,6 +1664,8 @@ fn run_open_ks(
         .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
         .py()?;
     config.gc_rotation = crate::scf::parse_gc_rotation(gc_rotation)?;
+    config.gc_kernel = crate::scf::parse_gc_kernel(gc_kernel)?;
+    config.ri_k_local = ri_k_local;
     let (solver, gradient_kind) = match kind {
         OpenKs::Uks => (blocks::OpenShell::Uhf, ScfGradientKind::Uhf),
         OpenKs::Roks => (blocks::OpenShell::Rohf, ScfGradientKind::Rohf),
@@ -1353,16 +1681,12 @@ fn run_open_ks(
         blocks::solve_open_shell(py, solver, &sys, &config, fock_hook, dm0.as_ref())?;
     // As run_uhf / run_rohf: the hook's noise-floor term can put a
     // user-set energy_conv below the floor (a zero term never warns).
-    crate::scf::warn_hook_noise_floor(
-        py,
-        who,
-        SolverFamily::OpenShell,
-        energy_conv.is_some(),
-        emol,
-        prep,
-        &config,
-        hook_term,
-    );
+    crate::scf::NoiseFloorCheck {
+        fname: who,
+        family: SolverFamily::OpenShell,
+        user_set: energy_conv.is_some(),
+    }
+    .after_hooked_scf(py, emol, prep, &config, hook_term);
     let gradient = with_gradient
         .then(|| {
             let g = scf_gradient(py, gradient_kind, &sys, &config, &r)?;
@@ -1426,7 +1750,7 @@ fn run_open_ks(
     cosx_grid=None, cosx_final_pass=None, cosx_final_grid=None, cosx_overlap_fit=None,
     trah_trigger=None, guess_basis=None, guess_projection=None, mom_reference=None,
     fock_hook=None, fock_hook_grad=None,
-    gc_rotation=None,
+    gc_rotation=None, gc_kernel=None, grid_partition=None, ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_uks<'py>(
@@ -1444,8 +1768,8 @@ pub(crate) fn run_uks<'py>(
     point_charges: Option<Vec<(f64, f64, f64, f64)>>,
     external_field: Option<(f64, f64, f64)>,
     memory_budget_gb: Option<f64>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     ri_k_precision: Option<&str>,
     ri_j_precision: Option<&str>,
     grid_radial: Option<usize>,
@@ -1474,7 +1798,11 @@ pub(crate) fn run_uks<'py>(
     fock_hook: Option<&Bound<'py, PyAny>>,
     fock_hook_grad: Option<&Bound<'py, PyAny>>,
     gc_rotation: Option<&str>,
+    gc_kernel: Option<&str>,
+    grid_partition: Option<&str>,
+    ri_k_local: Option<f64>,
 ) -> PyResult<PyUhfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let kw = OpenKsKwargs {
         functional,
         k_builder,
@@ -1495,6 +1823,7 @@ pub(crate) fn run_uks<'py>(
         grid_angular,
         grid_prune,
         grid_weight_cut,
+        grid_partition,
         guess,
         dm0,
         relativistic,
@@ -1517,21 +1846,24 @@ pub(crate) fn run_uks<'py>(
         fock_hook,
         fock_hook_grad,
         gc_rotation,
+        gc_kernel,
+        ri_k_local,
     };
     run_open_ks(py, OpenKs::Uks, mol, basis_set, kw)
 }
 
-/// Restricted open-shell Kohn-Sham: `solve_rohf` with the functional
-/// `functional` (required). One set of spin-pure MOs: `nocc_open =
-/// multiplicity - 1` singly occupied orbitals, the rest doubly occupied
-/// (Guest-Saunders coupling as in `run_rohf`). Same result, gradient
-/// (`ks_gradient_roks`), settings and exclusions as `run_uks`; `guess=`
-/// (MINAO by default) comes after `relativistic` here. As in `run_rohf`, an
-/// explicit `cosx_final_pass=True` or `cosx_final_grid` is a `RuntimeError`
-/// at the solve (no ROHF/ROKS COSX final-grid pass). Beyond `run_uks`'s
-/// exclusions, `solve_rohf` has no TRAH step, no stability analysis and no
-/// `mom_reference="initial"`, so `trah_trigger`, `stability_descent` and
-/// `mom_reference` are not offered (as in `run_rohf`).
+/// Restricted open-shell Kohn-Sham: solve_rohf with RhfConfig.xc set, the
+///     route the CLI takes for kind="rohf" with [dft] functional.
+///
+///     One set of spin-pure MOs: multiplicity - 1 singly occupied orbitals, the
+///     rest doubly occupied (run_rohf's occupations and Guest-Saunders coupling).
+///     Settings, result, gradient (ks_gradient_roks) and exclusions as for
+///     run_uks; guess= ("minao" default, or "hcore") comes after relativistic
+///     here. dm0 is run_rohf's pair. As in run_rohf, an explicit
+///     cosx_final_pass=True or cosx_final_grid raises RuntimeError at the solve
+///     (no ROHF/ROKS COSX final-grid pass), and solve_rohf has no TRAH step,
+///     no stability analysis and no mom_reference="initial", so trah_trigger,
+///     stability_descent and mom_reference are not offered.
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set, functional, k_builder=None, with_gradient=false,
@@ -1545,7 +1877,7 @@ pub(crate) fn run_uks<'py>(
     smeared_charges=None, solvent=None, pcm_lebedev_order=None,
     cosx_grid=None, cosx_final_pass=None, cosx_final_grid=None, cosx_overlap_fit=None,
     guess_basis=None, guess_projection=None, fock_hook=None, fock_hook_grad=None,
-    gc_rotation=None,
+    gc_rotation=None, gc_kernel=None, grid_partition=None, ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_roks<'py>(
@@ -1563,8 +1895,8 @@ pub(crate) fn run_roks<'py>(
     point_charges: Option<Vec<(f64, f64, f64, f64)>>,
     external_field: Option<(f64, f64, f64)>,
     memory_budget_gb: Option<f64>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     ri_k_precision: Option<&str>,
     ri_j_precision: Option<&str>,
     grid_radial: Option<usize>,
@@ -1590,7 +1922,11 @@ pub(crate) fn run_roks<'py>(
     fock_hook: Option<&Bound<'py, PyAny>>,
     fock_hook_grad: Option<&Bound<'py, PyAny>>,
     gc_rotation: Option<&str>,
+    gc_kernel: Option<&str>,
+    grid_partition: Option<&str>,
+    ri_k_local: Option<f64>,
 ) -> PyResult<PyUhfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let kw = OpenKsKwargs {
         functional,
         k_builder,
@@ -1611,6 +1947,7 @@ pub(crate) fn run_roks<'py>(
         grid_angular,
         grid_prune,
         grid_weight_cut,
+        grid_partition,
         guess,
         dm0,
         relativistic,
@@ -1633,6 +1970,8 @@ pub(crate) fn run_roks<'py>(
         fock_hook,
         fock_hook_grad,
         gc_rotation,
+        gc_kernel,
+        ri_k_local,
     };
     run_open_ks(py, OpenKs::Roks, mol, basis_set, kw)
 }
@@ -1778,4 +2117,63 @@ pub(crate) fn mbd_rsscs_energy(
         r_vdw_rsscs: res.r_vdw_rsscs,
         omega_rsscs: res.omega_rsscs,
     })
+}
+
+/// `run_dft`'s `rsh_lr_*` kwargs parsed and checked: a supported route, and
+/// no gradient or stability descent on a non-default one.
+fn resolve_rsh_lr_kwargs(
+    exchange: Option<&str>,
+    (anchor, threshold): (Option<&str>, Option<f64>),
+    with_gradient: bool,
+    stability_descent: bool,
+    rsh_sr_ace: Option<usize>,
+) -> PyResult<(
+    Option<ferric_scf::RshLrExchange>,
+    Option<ferric_scf::RshLrAnchor>,
+)> {
+    let exchange = exchange
+        .map(ferric_scf::RshLrExchange::parse)
+        .transpose()
+        .map_err(crate::errors::input_err)?;
+    let anchor = parse_rsh_lr_anchor(anchor, threshold)?;
+    ferric_scf::rsh_lr::check_route(exchange.unwrap_or_default(), anchor)
+        .map_err(crate::errors::input_err)?;
+    if let Some(k) = rsh_sr_ace {
+        ferric_scf::rsh_sr_ace::check_refresh(k).map_err(crate::errors::input_err)?;
+    }
+    let nondefault = exchange.is_some_and(|x| x != ferric_scf::RshLrExchange::Fitted)
+        || anchor.is_some()
+        || rsh_sr_ace.is_some();
+    if nondefault && with_gradient {
+        return Err(crate::errors::input_err(
+            "run_dft: rsh_lr_exchange=\"cosx\"/\"link\" / rsh_lr_anchor / rsh_sr_ace cannot \
+             be combined with with_gradient=True: the long-range COSX and LinK erf gradients \
+             and the compressed short-range exchange are not wired",
+        ));
+    }
+    if nondefault && stability_descent {
+        return Err(crate::errors::input_err(
+            "run_dft: rsh_lr_exchange=\"cosx\"/\"link\" / rsh_lr_anchor / rsh_sr_ace cannot \
+             be combined with stability_descent=True: the orbital Hessian needs the fitted \
+             long-range and exact short-range exchange response",
+        ));
+    }
+    Ok((exchange, anchor))
+}
+
+/// `rsh_lr_anchor=` (`"link"` or `None`) with `rsh_lr_anchor_threshold=`; a
+/// threshold without an anchor is refused.
+pub(crate) fn parse_rsh_lr_anchor(
+    anchor: Option<&str>,
+    threshold: Option<f64>,
+) -> PyResult<Option<ferric_scf::RshLrAnchor>> {
+    match anchor {
+        Some(a) => ferric_scf::RshLrAnchor::parse(a, threshold)
+            .map(Some)
+            .map_err(crate::errors::input_err),
+        None if threshold.is_some() => Err(crate::errors::input_err(
+            "rsh_lr_anchor_threshold is only read with rsh_lr_anchor=\"link\"",
+        )),
+        None => Ok(None),
+    }
 }

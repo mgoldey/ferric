@@ -21,7 +21,10 @@
 //!   correction), so the summed magnitudes are at most `3A`, and the in-core
 //!   error is at most `γ_{2n² + n + 2} · 3A ≤ γ_{6n² + 3n + 6} · A`. Adding
 //!   the direct error, `|K_incore − K_direct| ≤ 2 γ_{L_K} · A` with
-//!   `L_K = 7n² + nsh² + 3n + 6` (a factor 2 to spare).
+//!   `L_K = 7n² + nsh² + 3n + 6` (a factor 2 to spare). The packed K
+//!   digest (from `PACKED_K_MIN_N` functions up; benzene here) sums the
+//!   same row and column parts with each `pair(a, b) = pair(m, l)` term
+//!   once and no correction, so the same bar covers it.
 //!
 //! `A` is computed element by element from the store's absolute-value copy
 //! and `|D|` (on that copy the correction removes exactly the doubled terms,
@@ -231,7 +234,14 @@ fn bits(a: &Array2<f64>) -> Vec<u64> {
 
 #[test]
 fn incore_bits_do_not_depend_on_the_thread_count() {
-    let (_, prep) = setup("water.xyz", "cc-pvdz");
+    // Water takes the slab K route, benzene (114 functions) the packed one.
+    for xyz in ["water.xyz", "benzene.xyz"] {
+        incore_bits_do_not_depend_on_the_thread_count_for(xyz);
+    }
+}
+
+fn incore_bits_do_not_depend_on_the_thread_count_for(xyz: &str) {
+    let (_, prep) = setup(xyz, "cc-pvdz");
     let n = prep.nbasis();
     let ds = [random_density(n, 3, true), random_density(n, 4, false)];
     let refs: Vec<&Array2<f64>> = ds.iter().collect();
@@ -252,7 +262,7 @@ fn incore_bits_do_not_depend_on_the_thread_count() {
     for t in [2, 6] {
         assert!(
             run(t) == one,
-            "in-core J/K bits differ between 1 and {t} threads"
+            "{xyz}: in-core J/K bits differ between 1 and {t} threads"
         );
     }
 }
@@ -382,8 +392,8 @@ fn incore_on_a_fitted_route_is_an_error_and_auto_clears_the_slot() {
             .converged
     );
     assert!(bounds.incore.get().is_some());
-    cfg.df_j_aux = Some("def2-universal-jkfit".into());
-    cfg.df_k_aux = Some("def2-universal-jkfit".into());
+    cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+    cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let e = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap_err();
     assert!(e.to_string().contains("eri = \"incore\" needs"), "{e}");
     cfg.eri = EriMode::Auto;
@@ -435,4 +445,37 @@ fn incore_with_a_df_guess_pre_stage_applies_to_the_exact_stage() {
     assert!(r.result.converged);
     assert!(bounds.incore.get().is_some());
     assert_eq!(cfg.eri_route.get().map(|r| r.nbasis), Some(prep.nbasis()));
+}
+
+/// With `k_builder` and `jk_digest` unset and `eri = "auto"`, an exact
+/// closed-shell SCF on a sparse molecule (C32H66 / STO-3G, where the in-core
+/// store is refused) runs the fused LinK walk: the solver records it, the
+/// certificate lists it, and the energy is the direct builder's within 1e-9
+/// Ha. On compact water / cc-pVDZ the store serves the run instead, and
+/// `eri = "direct"` keeps the combined direct builder.
+#[test]
+fn auto_defaults_sparse_closed_shell_to_fused_link() {
+    let ctx = ParallelContext::default();
+    let op = Operator::coulomb();
+    let solve = |xyz: &str, basis: &str, eri: EriMode| {
+        let (mol, prep) = setup(xyz, basis);
+        let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+        let mut cfg = RhfConfig::default();
+        cfg.eri = eri;
+        let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
+        assert!(r.converged);
+        let c = ferric_scf::certificate::scf_certificate(&mol, &r, &cfg);
+        let link = c.approximations.iter().any(|a| a.name == "link");
+        (r.energy, cfg.k_builder_route.get(), link)
+    };
+    let (e_auto, k_auto, cert_auto) = solve("alkane_32.xyz", "sto-3g", EriMode::Auto);
+    assert_eq!(k_auto, Some(ferric_scf::options::KBuilderKind::Link));
+    assert!(cert_auto, "the certificate names the default LinK walk");
+    let (e_direct, k_direct, cert_direct) = solve("alkane_32.xyz", "sto-3g", EriMode::Direct);
+    assert_eq!(k_direct, None);
+    assert!(!cert_direct);
+    assert!((e_auto - e_direct).abs() < 1e-9, "{e_auto} vs {e_direct}");
+    let (_, k_water, cert_water) = solve("water.xyz", "cc-pvdz", EriMode::Auto);
+    assert_eq!(k_water, None, "the in-core store serves compact water");
+    assert!(!cert_water);
 }

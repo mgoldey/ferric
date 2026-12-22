@@ -275,7 +275,6 @@
 //! Measurement harness: `tests/df_hessian_rik_conditioning.rs`
 //! (`measure_one_system`, `measure_inverse_construction_gap_versus_cond`).
 
-use crate::df_gradient::aux_basis;
 use crate::hessian_df::{check_metric_spectrum, chunk_len, MetricUse};
 use crate::hessian_df_stencil::{
     eri2_deriv2_contract, eri3_deriv2_contract, weight_matrix, StencilConfig,
@@ -287,6 +286,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::engine::Engine;
+use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex::coulomb_metric_2c;
@@ -688,13 +688,13 @@ pub fn rik_terms(
     x: &Array2<f64>,
     mutants: &RikMutants,
 ) -> Result<RikTerms, FerricError> {
-    let name = route.k_aux.as_deref().ok_or_else(|| {
+    let name = route.k_aux.as_ref().ok_or_else(|| {
         FerricError::General("analytic RI-K Hessian: the SCF route has no RI-K basis".into())
     })?;
     rik_terms_with_aux(
         mol.atoms.len(),
         obs,
-        aux_basis(mol, name)?,
+        name.prepare(mol)?,
         route.op,
         route.budget_bytes,
         x,
@@ -853,13 +853,13 @@ pub fn rik_channel_terms(
     channels: &[RikChannel<'_>],
     mutants: &RikMutants,
 ) -> Result<RikChannelTerms, FerricError> {
-    let name = route.k_aux.as_deref().ok_or_else(|| {
+    let name = route.k_aux.as_ref().ok_or_else(|| {
         FerricError::General("analytic RI-K Hessian: the SCF route has no RI-K basis".into())
     })?;
     rik_channel_terms_with_aux(
         mol.atoms.len(),
         obs,
-        aux_basis(mol, name)?,
+        name.prepare(mol)?,
         route.op,
         route.budget_bytes,
         channels,
@@ -1078,16 +1078,11 @@ pub fn rik_first(
     gamma_fixed: Option<&Array2<f64>>,
 ) -> Result<RikFirst, FerricError> {
     let mutants = RikMutants::default();
-    let name = route.k_aux.as_deref().ok_or_else(|| {
+    let name = route.k_aux.as_ref().ok_or_else(|| {
         FerricError::General("analytic RI-K Hessian: the SCF route has no RI-K basis".into())
     })?;
     let natoms = mol.atoms.len();
-    let fit = Fit::new(
-        aux_basis(mol, name)?,
-        route.op,
-        route.budget_bytes,
-        &mutants,
-    )?;
+    let fit = Fit::new(name.prepare(mol)?, route.op, route.budget_bytes, &mutants)?;
     let n3 = 3 * natoms;
     let vx = first_derivative_2c(&fit, natoms)?;
     let core = build_core(
@@ -1171,7 +1166,7 @@ fn first_derivative_3c(
     let (n, naux, m) = (obs.nbasis(), fit.dfbs.nbasis(), x.ncols());
     let m2 = m * m;
     let dfbs = &fit.dfbs;
-    Engine::new_3center_deriv(fit.op, obs, dfbs, 1e-14)?;
+    Engine::new_3center_deriv(fit.op, obs, dfbs, DF_ERI_PRECISION)?;
     let mut lx = Array2::<f64>::zeros((n3, naux * m2));
     let mut k1 = Array2::<f64>::zeros((n3, if with_k1 { n * n } else { 0 }));
     let shells: Vec<usize> = (0..dfbs.nshells()).collect();
@@ -1180,7 +1175,7 @@ fn first_derivative_3c(
             .par_iter()
             .map_init(
                 || {
-                    Engine::new_3center_deriv(fit.op, obs, dfbs, 1e-14)
+                    Engine::new_3center_deriv(fit.op, obs, dfbs, DF_ERI_PRECISION)
                         .expect("3-center deriv engine (pre-validated)")
                 },
                 |eng, &sp| shell_partial(eng, obs, dfbs, sp, x, chat, n3, with_k1, mutants),
@@ -1303,7 +1298,7 @@ fn first_derivative_2c(fit: &Fit, natoms: usize) -> Result<Array3<f64>, FerricEr
     let n3 = 3 * natoms;
     let dfbs = &fit.dfbs;
     let naux = dfbs.nbasis();
-    Engine::new_2center_deriv(fit.metric_op, dfbs, 1e-14)?;
+    Engine::new_2center_deriv(fit.metric_op, dfbs, DF_ERI_PRECISION)?;
     let (dims, offs, at) = (
         dfbs.shell_dims().to_vec(),
         dfbs.shell_offsets().to_vec(),
@@ -1317,7 +1312,7 @@ fn first_derivative_2c(fit: &Fit, natoms: usize) -> Result<Array3<f64>, FerricEr
             .par_iter()
             .map_init(
                 || {
-                    Engine::new_2center_deriv(fit.metric_op, dfbs, 1e-14)
+                    Engine::new_2center_deriv(fit.metric_op, dfbs, DF_ERI_PRECISION)
                         .expect("2-center deriv engine (pre-validated)")
                 },
                 |eng, &sp| {

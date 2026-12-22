@@ -170,6 +170,8 @@ fn packed_f64_band_and_k_are_bitwise_the_square_ones() {
 }
 
 fn rhf(sys: &System, precision: Option<RiKPrecision>) -> ferric_scf::ScfResult {
+    // These SCFs compare storage tiers of the aux-major dressed tensor.
+    let _aux = ferric_scf::df_pair::override_pair_layout_for_test(false);
     let ctx = ParallelContext::default();
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &sys.obs).unwrap();
@@ -177,8 +179,8 @@ fn rhf(sys: &System, precision: Option<RiKPrecision>) -> ferric_scf::ScfResult {
         .with_energy_conv(1e-3)
         .with_density_conv(1e-8)
         .with_max_iter(100)
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX);
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap());
     cfg.ri_k_precision = precision;
     solve_rhf(&ctx, &sys.mol, &sys.obs, op, &bounds, &cfg).unwrap()
 }

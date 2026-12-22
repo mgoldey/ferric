@@ -48,8 +48,8 @@ fn through_rule(mode: &str, aux: Option<&str>) -> RhfConfig {
 
 fn named(j: Option<&str>, k: Option<&str>, k_builder: Option<&str>) -> RhfConfig {
     let mut c = RhfConfig::default();
-    c.df_j_aux = j.map(str::to_string);
-    c.df_k_aux = k.map(str::to_string);
+    c.df_j_aux = j.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
+    c.df_k_aux = k.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
     c.k_builder = ferric_scf::options::KBuilderKind::parse_opt(k_builder).expect("spelling");
     c
 }
@@ -88,7 +88,17 @@ fn rijcosx_is_ri_j_plus_cosx_k() {
     let j = Some(DEFAULT_SCF_JK_AUX);
     assert_eq!(rijcosx, energy(&named(j, None, Some("cosx"))).unwrap());
     let rijk = energy(&through_rule("rijk", None)).unwrap();
-    let exact_j_cosx = energy(&named(None, None, Some("cosx"))).unwrap();
     assert!((rijcosx - rijk).abs() > 1e-8, "COSX K not used");
-    assert!((rijcosx - exact_j_cosx).abs() > 1e-8, "RI-J not used");
+    // The default COSX final pass replaces fitted J by four-centre J on the
+    // converged density, so RI-J shows on the SCF-grid energies (no pass).
+    let no_pass = |mut c: RhfConfig| {
+        c.cosx.final_grid = None;
+        c
+    };
+    let rijcosx_scf = energy(&no_pass(through_rule("rijcosx", None))).unwrap();
+    let exact_j_cosx_scf = energy(&no_pass(named(None, None, Some("cosx")))).unwrap();
+    assert!(
+        (rijcosx_scf - exact_j_cosx_scf).abs() > 1e-8,
+        "RI-J not used"
+    );
 }

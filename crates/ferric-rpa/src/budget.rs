@@ -393,7 +393,7 @@ pub fn quad_scratch_bytes(shape: PeakEstimateShape) -> usize {
         .saturating_mul(nov)
         .saturating_add(per_worker_width.saturating_mul(per_worker_width))
         .saturating_mul(F64_BYTES)
-        .saturating_mul(shape.n_workers.max(1))
+        .saturating_mul(crate::energy::frequency_scratch_workers(shape.n_workers))
 }
 
 /// [`quad_scratch_bytes`] at the nov-panel `width` the frequency loop
@@ -407,7 +407,27 @@ pub fn quad_scratch_bytes_at_width(shape: PeakEstimateShape, width: usize) -> us
     rows.saturating_mul(cols)
         .saturating_add(rows.saturating_mul(rows))
         .saturating_mul(F64_BYTES)
-        .saturating_mul(shape.n_workers.max(1))
+        .saturating_mul(crate::energy::frequency_scratch_workers(shape.n_workers))
+}
+
+/// The open-shell frequency loop's per-worker scratch
+/// (`energy::unrestricted_frequency_loop`) at the nov-panel `width` it
+/// allocates: one `(naux, width)` panel shared by both spins and two
+/// `naux x naux` planes per worker (the spin-summed ε̃ and the β accumulator),
+/// `width` clamped to the wider spin's `nocc·nvir`. The projections
+/// `y_σ = Vᵀ B_σ` are in each spin's [`static_eigensolve_bytes`].
+pub fn unrestricted_quad_scratch_bytes_at_width(
+    (shape_a, shape_b): (PeakEstimateShape, PeakEstimateShape),
+    width: usize,
+) -> usize {
+    let rows = shape_a.naux.max(1);
+    let nov = (shape_a.nocc.saturating_mul(shape_a.nvir))
+        .max(shape_b.nocc.saturating_mul(shape_b.nvir))
+        .max(1);
+    rows.saturating_mul(width.min(nov))
+        .saturating_add(rows.saturating_mul(rows).saturating_mul(2))
+        .saturating_mul(F64_BYTES)
+        .saturating_mul(crate::energy::frequency_scratch_workers(shape_a.n_workers))
 }
 
 /// The planes only the static-eigenbasis route allocates: the assembled
@@ -427,13 +447,33 @@ pub fn static_eigensolve_bytes(shape: PeakEstimateShape) -> usize {
         .saturating_mul(F64_BYTES)
 }
 
+/// The static-eigenbasis planes of the open-shell (spin-summed) eigensolve:
+/// ONE `ε̃(0) = I + Π_α + Π_β` and its eigenvectors (`2 naux²`, one call of
+/// `lanczos::full_rank_static_eigs` over both channels), ONE set of
+/// eigenvector outputs (`2 naux·m`), and BOTH projections `y_σ = Vᵀ B_σ`
+/// (`m·nov_σ` each, held together by `energy::unrestricted_frequency_loop`).
+/// That is [`static_eigensolve_bytes`] of `shape_a` plus beta's projection;
+/// summing the per-spin figure counted the shared planes twice.
+pub fn unrestricted_static_eigensolve_bytes(
+    (shape_a, shape_b): (PeakEstimateShape, PeakEstimateShape),
+) -> usize {
+    let m = shape_b.n_keep.min(shape_b.naux).max(1);
+    let y_b = m
+        .saturating_mul(shape_b.nocc.saturating_mul(shape_b.nvir))
+        .saturating_mul(F64_BYTES);
+    static_eigensolve_bytes(shape_a).saturating_add(y_b)
+}
+
 /// Which planes a closed-shell energy run allocates (see `crate::energy_route`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnergyRoutePlanes {
     /// The PDEP eigensolve and the frequency loop in its eigenbasis.
     StaticEigenbasis,
-    /// The frequency loop in the aux basis: no eigensolve planes, plus one
-    /// `naux x naux` ε̃(0) for the keep-all Cholesky check.
+    /// The frequency loop in the aux basis (`energy::trace_log_summands_of_projection`
+    /// reading `b_ov` itself): no eigensolve planes and no projection, only the
+    /// per-worker scratch. (A route-level `naux x naux` ε̃(0) was charged here
+    /// for the keep-all Cholesky certificate; that certificate was withdrawn
+    /// in dbc5e9ace and nothing allocates the plane.)
     AuxBasisLogDet,
 }
 
@@ -465,14 +505,9 @@ pub fn closed_shell_run_charge(
     let (static_hard, _) = estimate_peak_split(shape);
     let hard = match planes {
         EnergyRoutePlanes::StaticEigenbasis => static_hard,
-        EnergyRoutePlanes::AuxBasisLogDet => static_hard
-            .saturating_sub(static_eigensolve_bytes(shape))
-            .saturating_add(
-                shape
-                    .naux
-                    .saturating_mul(shape.naux)
-                    .saturating_mul(F64_BYTES),
-            ),
+        EnergyRoutePlanes::AuxBasisLogDet => {
+            static_hard.saturating_sub(static_eigensolve_bytes(shape))
+        }
     };
     let soft = quad_scratch_bytes_at_width(shape, panel_width);
     RunCharge {
@@ -499,7 +534,7 @@ pub fn laplace_kernel_extra_bytes(shape: PeakEstimateShape) -> usize {
         .saturating_mul(2)
         .saturating_add(m.saturating_mul(m))
         .saturating_mul(F64_BYTES)
-        .saturating_mul(shape.n_workers.max(1))
+        .saturating_mul(crate::energy::frequency_scratch_workers(shape.n_workers))
 }
 
 /// [`ScanCharge`] with `extra` bytes more in the dRPA phase's per-worker
@@ -580,33 +615,102 @@ pub fn scan_charge(
     panel_width: usize,
     stream_scratch: usize,
 ) -> ScanCharge {
-    let persistent = scan_persistent_bytes(shape);
-    let ao_budget = budget_bytes
-        .saturating_sub(persistent)
-        .saturating_sub(stream_scratch);
-    let (ao_tier, ao_resident) =
-        ferric_integrals::three_index_source::planned_residency(shape.nao, shape.naux, ao_budget);
     let spin_scratch = shape
         .nocc
         .saturating_mul(shape.nvir)
         .saturating_mul(shape.nvir)
         .saturating_mul(F64_BYTES)
         .saturating_mul(shape.n_workers.max(1));
-    let drpa_hard = static_eigensolve_bytes(shape);
-    let drpa_soft = quad_scratch_bytes_at_width(shape, panel_width);
+    phased_charge(
+        shape,
+        (budget_bytes, stream_scratch),
+        Phases {
+            persistent: scan_persistent_bytes(shape),
+            spin_scratch,
+            drpa_hard: static_eigensolve_bytes(shape),
+            drpa_soft: quad_scratch_bytes_at_width(shape, panel_width),
+        },
+    )
+}
+
+/// The byte figures of the three phases of one operator's set
+/// ([`ScanCharge`]), before the AO tier is planned.
+struct Phases {
+    persistent: usize,
+    spin_scratch: usize,
+    drpa_hard: usize,
+    drpa_soft: usize,
+}
+
+/// The one place the three-phase charge is assembled: the AO tier is planned
+/// at what `(budget_bytes, stream_scratch)` leave after the persistent planes,
+/// and the total is `persistent + max(build, spin, drpa)`. [`scan_charge`]
+/// (the rs-mp2-rpa scan) and [`phased_run_charge`] (a standalone closed-shell
+/// dRPA) both go through it, so the two cannot disagree on the tier or on
+/// the phase model: a standalone run is the scan's Coulomb stage without the
+/// spin phase.
+fn phased_charge(
+    shape: PeakEstimateShape,
+    (budget_bytes, stream_scratch): (usize, usize),
+    ph: Phases,
+) -> ScanCharge {
+    let ao_budget = budget_bytes
+        .saturating_sub(ph.persistent)
+        .saturating_sub(stream_scratch);
+    let (ao_tier, ao_resident) =
+        ferric_integrals::three_index_source::planned_residency(shape.nao, shape.naux, ao_budget);
     let build = ao_resident.saturating_add(stream_scratch);
-    let drpa = drpa_hard.saturating_add(drpa_soft);
+    let drpa = ph.drpa_hard.saturating_add(ph.drpa_soft);
     ScanCharge {
-        total: persistent.saturating_add(build.max(spin_scratch).max(drpa)),
-        persistent,
+        total: ph
+            .persistent
+            .saturating_add(build.max(ph.spin_scratch).max(drpa)),
+        persistent: ph.persistent,
         ao_budget,
         ao_tier,
         ao_resident,
         stream_scratch,
-        spin_scratch,
-        drpa_hard,
-        drpa_soft,
+        spin_scratch: ph.spin_scratch,
+        drpa_hard: ph.drpa_hard,
+        drpa_soft: ph.drpa_soft,
     }
+}
+
+/// [`ScanCharge`] of a standalone closed-shell energy run on `planes`
+/// (`run_pdep_rpa_energy`, `run_pdep_rpa`): the same build and dRPA phases as
+/// one operator of the scan, with the AO tensor at the tier
+/// `ThreeIndexSource::build` takes under the budget left after the
+/// persistent planes and the stream chunk, and no spin phase.
+///
+/// The persistent planes are [`closed_shell_run_charge`]'s hard planes less
+/// the static eigensolve (which a run on [`EnergyRoutePlanes::StaticEigenbasis`]
+/// allocates AFTER the AO tensor is dropped, and so charges in the dRPA phase
+/// as `drpa_hard`). With `need_inv_dielectric` off and no grid they are
+/// exactly [`scan_persistent_bytes`], which is why a standalone dRPA never
+/// needs more than the scan's Coulomb stage on the same system and budget.
+/// Before this the AO tensor was charged in core, on top of every other
+/// plane, whatever the budget.
+pub fn phased_run_charge(
+    shape: PeakEstimateShape,
+    planes: EnergyRoutePlanes,
+    (budget_bytes, stream_scratch): (usize, usize),
+    panel_width: usize,
+) -> ScanCharge {
+    let hard = closed_shell_run_charge(shape, planes, 1).hard;
+    let drpa_hard = match planes {
+        EnergyRoutePlanes::StaticEigenbasis => static_eigensolve_bytes(shape),
+        EnergyRoutePlanes::AuxBasisLogDet => 0,
+    };
+    phased_charge(
+        shape,
+        (budget_bytes, stream_scratch),
+        Phases {
+            persistent: hard.saturating_sub(drpa_hard),
+            spin_scratch: 0,
+            drpa_hard,
+            drpa_soft: quad_scratch_bytes_at_width(shape, panel_width),
+        },
+    )
 }
 
 /// [`ScanCharge`] of the open-shell rs-mp2-rpa driver: [`scan_charge`]'s
@@ -621,20 +725,20 @@ pub fn scan_charge(
 ///   build       AO tensor at its tier (once: `shape_b.nao` is 0) + stream
 ///   spin        the larger spin's n_workers · nocc · nvir² (the U-MP2 and
 ///               D_σσ kernels run one spin at a time)
-///   drpa        static_eigensolve_bytes and the frequency scratch of each
-///               spin, summed
+///   drpa        the spin-summed eigensolve's planes
+///               (unrestricted_static_eigensolve_bytes: one ε̃(0), its
+///               eigenvectors and outputs, both projections) and the
+///               spin-summed loop's scratch at `panel`
+///               (unrestricted_quad_scratch_bytes_at_width)
 /// ```
 ///
-/// The two eigensolve terms each count the `2 naux²` ε̃(0) planes, which the
-/// spin-summed eigensolve allocates once, so the dRPA phase over-counts by
-/// `2 naux² + 2 naux·m` doubles. That is the over-estimating direction. On a
-/// closed-shell shape pair (`shape_a == shape_b` but for `nao`) the
+/// On a closed-shell shape pair (`shape_a == shape_b` but for `nao`) the
 /// persistent term is twice the closed-shell one, as it must be: two `b_ov`
 /// are resident where the closed-shell driver holds one.
 pub fn scan_charge_unrestricted(
     (shape_a, shape_b): (PeakEstimateShape, PeakEstimateShape),
     budget_bytes: usize,
-    (panel_a, panel_b): (usize, usize),
+    panel: usize,
     stream_scratch: usize,
 ) -> ScanCharge {
     let persistent = scan_persistent_bytes(shape_a).saturating_add(scan_persistent_bytes(shape_b));
@@ -652,10 +756,8 @@ pub fn scan_charge_unrestricted(
             .saturating_mul(s.n_workers.max(1))
     };
     let spin_scratch = spin(shape_a).max(spin(shape_b));
-    let drpa_hard =
-        static_eigensolve_bytes(shape_a).saturating_add(static_eigensolve_bytes(shape_b));
-    let drpa_soft = quad_scratch_bytes_at_width(shape_a, panel_a)
-        .saturating_add(quad_scratch_bytes_at_width(shape_b, panel_b));
+    let drpa_hard = unrestricted_static_eigensolve_bytes((shape_a, shape_b));
+    let drpa_soft = unrestricted_quad_scratch_bytes_at_width((shape_a, shape_b), panel);
     let build = ao_resident.saturating_add(stream_scratch);
     let drpa = drpa_hard.saturating_add(drpa_soft);
     ScanCharge {
@@ -770,7 +872,7 @@ pub fn signed_quad_scratch_bytes(naux: usize, width: usize, n_workers: usize) ->
     m.saturating_mul(width)
         .saturating_add(m.saturating_mul(m))
         .saturating_mul(F64_BYTES)
-        .saturating_mul(n_workers.max(1))
+        .saturating_mul(crate::energy::frequency_scratch_workers(n_workers))
 }
 
 /// A [`ScanCharge`] adjusted for the terf long-range fit (Coulomb RI minus
@@ -912,7 +1014,9 @@ pub fn estimate_peak_bytes(shape: PeakEstimateShape) -> usize {
         .saturating_mul(nov)
         .saturating_add(per_worker_width.saturating_mul(per_worker_width))
         .saturating_mul(F64_BYTES);
-    let quad_scratch_peak = per_worker_scratch.saturating_mul(n_workers);
+    // The frequency loop holds at most NOMINAL_PANEL_WORKERS scratch sets.
+    let quad_scratch_peak =
+        per_worker_scratch.saturating_mul(crate::energy::frequency_scratch_workers(n_workers));
 
     // The b_ov held by the intermediate the eigensolve/quadrature stages
     // borrow from is already counted in eri3_and_bov_bytes above (it's the
@@ -979,7 +1083,7 @@ pub fn estimate_peak_bytes(shape: PeakEstimateShape) -> usize {
             .saturating_mul(m)
             .saturating_mul(F64_BYTES);
         let clones = n_quad
-            .min(n_workers)
+            .min(crate::energy::frequency_scratch_workers(n_workers))
             .saturating_mul(m)
             .saturating_mul(nov)
             .saturating_mul(F64_BYTES);
@@ -1038,19 +1142,18 @@ mod tests {
         assert_eq!(full.total - narrow.total, full.soft - narrow.soft);
     }
 
-    /// The aux route drops the static eigensolve planes and keeps one
-    /// `naux x naux` matrix; everything else is the static route's charge.
+    /// The aux route's charge is exactly the static route's without the
+    /// static eigensolve planes: nothing on the log-det route allocates a
+    /// route-level `naux x naux` plane (the keep-all certificate's ε̃(0) went
+    /// with dbc5e9ace). Mutation-tested: charging that plane again fails the
+    /// first assertion.
     #[test]
     fn the_aux_route_charges_no_static_eigensolve() {
         let shape = run_charge_shape();
         let nov = shape.nocc * shape.nvir;
         let stat = closed_shell_run_charge(shape, EnergyRoutePlanes::StaticEigenbasis, nov);
         let aux = closed_shell_run_charge(shape, EnergyRoutePlanes::AuxBasisLogDet, nov);
-        let square = shape.naux * shape.naux * F64_BYTES;
-        assert_eq!(
-            stat.hard - aux.hard,
-            static_eigensolve_bytes(shape) - square
-        );
+        assert_eq!(stat.hard - aux.hard, static_eigensolve_bytes(shape));
         assert_eq!(aux.soft, stat.soft);
     }
 
@@ -1247,8 +1350,9 @@ mod tests {
     }
 
     /// The open-shell scan charge holds two spin sets: on a singlet shape
-    /// pair (β carrying no AO tensor) every per-spin term doubles against the
-    /// closed-shell charge, the AO tier and the spin scratch do not, and a
+    /// pair (β carrying no AO tensor) the persistent planes double against
+    /// the closed-shell charge, the eigensolve planes gain only β's
+    /// projection, the AO tier and the spin scratch do not change, and a
     /// larger β spin raises the total. Charging only the α set (the closed-
     /// shell `scan_charge` on `shape_a`) fails the first and last assertions.
     #[test]
@@ -1258,17 +1362,27 @@ mod tests {
         let budget = 64usize << 30;
         let nov = a.nocc * a.nvir;
         let cs = scan_charge(a, budget, nov, 1 << 20);
-        let u = scan_charge_unrestricted((a, b), budget, (nov, nov), 1 << 20);
+        let u = scan_charge_unrestricted((a, b), budget, nov, 1 << 20);
         assert_eq!(u.persistent, 2 * cs.persistent);
-        assert_eq!(u.drpa_hard, 2 * cs.drpa_hard);
-        assert_eq!(u.drpa_soft, 2 * cs.drpa_soft);
+        // One spin-summed eigensolve (ε̃(0), eigenvectors, outputs) and both
+        // projections: the closed-shell planes plus beta's `y`. Summing the
+        // per-spin `static_eigensolve_bytes` (the old double count of
+        // `2 naux² + 2 naux·m`) fails this.
+        assert_eq!(u.drpa_hard, cs.drpa_hard + a.naux * nov * F64_BYTES);
+        // One shared panel and two naux² planes per worker, not a second
+        // closed-shell loop: one naux² more than the closed-shell scratch.
+        let workers = a.n_workers.max(1);
+        assert_eq!(
+            u.drpa_soft,
+            cs.drpa_soft + workers * a.naux * a.naux * F64_BYTES
+        );
         assert_eq!(u.spin_scratch, cs.spin_scratch);
         assert!(u.total > cs.total);
         let bigger = PeakEstimateShape {
             nocc: a.nocc + 5,
             ..b
         };
-        let u2 = scan_charge_unrestricted((a, bigger), budget, (nov, nov), 1 << 20);
+        let u2 = scan_charge_unrestricted((a, bigger), budget, nov, 1 << 20);
         assert!(u2.total > u.total && u2.persistent > u.persistent);
     }
 }

@@ -8,18 +8,28 @@ edition = "2021"
 workspace = true
 
 [dependencies]
+ferric-cuest = { path = "../ferric-cuest" }
 ferric-core = { path = "../ferric-core" }
 ferric-md = { path = "../ferric-md" }
 ferric-dft = { path = "../ferric-dft" }
 ferric-integrals = { path = "../ferric-integrals" }
+ferric-tensors = { path = "../ferric-tensors" }
 ferric-mm = { path = "../ferric-mm" }
 ferric-pcm = { path = "../ferric-pcm" }
 ferric-quadrature = { path = "../ferric-quadrature" }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
-ndarray-npy = "0.9"
+# npz only: checkpoints are Stored-only (checkpoint/format.rs), so the default
+# compressed_npz (zip deflate + zopfli) is dead code in the wheel.
+# default-features = false also drops the other default, num-complex-0_4
+# (complex-element .npy read/write); nothing here stores complex arrays.
+ndarray-npy = { version = "0.9", default-features = false, features = ["npz"] }
 openblas-src = { workspace = true }
 rayon = { workspace = true }
+# Pure-Rust FFTs for grid_lr's isolated (Hockney) convolution. MIT / MIT OR
+# Apache-2.0, pinned exactly.
+realfft = "=3.5.1"
+rustfft = "=6.4.1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -27,13 +37,12 @@ thiserror = { workspace = true }
 zip = { version = "2", default-features = false }
 mpi = { workspace = true, optional = true }
 
-[target.'cfg(windows)'.dependencies]
-# checkpoint/format.rs `still_named`: file identity (volume serial + file index),
-# the Windows counterpart of unix (dev, ino). Already in Cargo.lock via tempfile.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
-
 [features]
 default = []
+# Run the SCF's one-electron matrices and exact J/K through NVIDIA cuEST
+# (crate ferric-cuest, needs a cuEST 0.3 install and an sm_80+ GPU at run time).
+# Without it `cuest_route::solve_{rhf,uhf}_cuest` return a clear error.
+cuest = ["ferric-cuest/cuest"]
 mpi = ["dep:mpi", "ferric-core/mpi"]
 # Device-resident DF-K occupied path (df_k_gpu). Additive; default builds unchanged.
 gpu = ["ferric-core/gpu", "ferric-dft/gpu"]
@@ -56,7 +65,10 @@ test-seams = ["gpu", "ferric-core/test-seams", "ferric-dft/test-seams"]
 cfmm-incomplete = []
 
 [dev-dependencies]
+# The checkpoint tests write a deflated npz to prove it is refused.
+ndarray-npy = { version = "0.9", default-features = false, features = ["compressed_npz"] }
 ferric-testkit = { path = "../ferric-testkit" }
-ferric-dft = { path = "../ferric-dft" }
+# `fault-injection`: tests/mpi_xc_grid.rs fails one rank's XC stage on purpose.
+ferric-dft = { path = "../ferric-dft", features = ["fault-injection"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

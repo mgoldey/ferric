@@ -143,6 +143,17 @@ test-group = 'numerics'
 filter = 'binary_id(/^ferric-pbc::pbc_/)'
 slow-timeout = { period = "120s", terminate-after = 8 }
 
+# ferric-cli's periodic range-separated derivative tests get the same 960 s.
+# MEASURED in PR #736's test-shard (2), tiered step (job 143641103144): its six
+# siblings passed at 365-474 s (gamma_uks_pbe0_split_force_and_stress_equal_the_library
+# 473.6 s, 6.4 s under the cap), and
+# `gamma_rsh_split_force_and_stress_equal_the_library` was terminated at 480 s on
+# both tries. Nothing in that PR touches periodic code; the binary is simply at
+# the default cap on a loaded shard.
+[[profile.ci.overrides]]
+filter = 'binary_id(=ferric-cli::periodic_range_split_derivs)'
+slow-timeout = { period = "120s", terminate-after = 8 }
+
 # The weekly `validation` job (.github/workflows/ci.yml): ferric vs committed
 # external references, `--run-ignored only -E 'binary(/^validation_/)'`.
 # Profiles inherit from [profile.default], not from [profile.ci], so the CI

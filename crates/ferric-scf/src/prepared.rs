@@ -108,9 +108,11 @@ impl<'b> EcpMolecule<'b> {
     /// those of the bounds (e.g. `Csam` refuses a short-range operator).
     pub fn prepare(self, options: PrepareOptions) -> Result<PreparedSystem, FerricError> {
         let PrepareOptions { screening, ctx } = options;
+        let t = ferric_core::timing::Stage::start("prepare:basis+schwarz");
         let basis = PreparedBasis::new(&self.mol, self.basis)?;
         let op = Operator::coulomb();
         let bounds = SchwarzBounds::compute_for_screening(op, &basis, screening)?;
+        t.end();
         Ok(PreparedSystem {
             mol: self.mol,
             basis_set: self.basis.clone(),
@@ -414,6 +416,77 @@ impl PreparedSystem {
         )
     }
 
+    /// [`solve_rhf`](Self::solve_rhf), or with [`plan.run()`](crate::ladder::DfGuessPlan::run)
+    /// the same SCF behind the DF-guess pre-stage
+    /// ([`solve_rhf_with_df_guess`](crate::ladder::solve_rhf_with_df_guess))
+    /// on `plan.aux`. The second value is the pre-stage's outcome when it ran.
+    pub fn solve_rhf_planned(
+        &self,
+        config: &RhfConfig,
+        plan: &crate::ladder::DfGuessPlan,
+    ) -> Result<(ScfResult, Option<crate::ladder::DfGuessed<()>>), FerricError> {
+        Self::solve_planned(
+            plan,
+            || self.solve_rhf(config),
+            |aux| {
+                self.check_screening(config)?;
+                crate::ladder::solve_rhf_with_df_guess(
+                    &self.ctx,
+                    &self.mol,
+                    &self.basis,
+                    self.op(),
+                    &self.bounds,
+                    config,
+                    Some(aux),
+                )
+            },
+        )
+    }
+
+    /// [`solve_rhf_ladder`](Self::solve_rhf_ladder), or with
+    /// [`plan.run()`](crate::ladder::DfGuessPlan::run) the same ladder behind
+    /// the DF-guess pre-stage
+    /// ([`solve_rhf_ladder_with_df_guess`](crate::ladder::solve_rhf_ladder_with_df_guess)).
+    pub fn solve_rhf_ladder_planned(
+        &self,
+        ladder: &[Rung],
+        plan: &crate::ladder::DfGuessPlan,
+    ) -> Result<(LadderResult, Option<crate::ladder::DfGuessed<()>>), FerricError> {
+        Self::solve_planned(
+            plan,
+            || self.solve_rhf_ladder(ladder),
+            |aux| {
+                for rung in ladder {
+                    self.check_screening(&rung.config)?;
+                }
+                crate::ladder::solve_rhf_ladder_with_df_guess(
+                    &self.ctx,
+                    &self.mol,
+                    &self.basis,
+                    self.op(),
+                    &self.bounds,
+                    ladder,
+                    Some(aux),
+                )
+            },
+        )
+    }
+
+    /// The `*_planned` wrapper: `plain()` when `plan` does not run the
+    /// pre-stage, else `guessed(&plan.aux)` split into the exact result and
+    /// the pre-stage's outcome.
+    fn solve_planned<T>(
+        plan: &crate::ladder::DfGuessPlan,
+        plain: impl FnOnce() -> Result<T, FerricError>,
+        guessed: impl FnOnce(&str) -> Result<crate::ladder::DfGuessed<T>, FerricError>,
+    ) -> Result<(T, Option<crate::ladder::DfGuessed<()>>), FerricError> {
+        if !plan.run() {
+            return Ok((plain()?, None));
+        }
+        let (r, pre) = plan.scope(|| guessed(&plan.aux))?.split();
+        Ok((r, Some(pre)))
+    }
+
     /// [`solve_uhf`](crate::uhf::solve_uhf) on this system; a config
     /// whose screening is not the system's is an error.
     pub fn solve_uhf(&self, config: &RhfConfig) -> Result<ScfResult, FerricError> {
@@ -435,15 +508,32 @@ impl PreparedSystem {
         )
     }
 
+    /// The closed-shell reference of a correlated driver under its DF-guess
+    /// `plan` ([`DfGuessPlan::decide`](crate::ladder::DfGuessPlan::decide),
+    /// the rule the Python `run_rhf` and the CLI's correlated kinds share):
+    /// [`Self::solve_rhf_planned`]. Not checked for convergence.
+    pub fn solve_rhf_reference(
+        &self,
+        config: &RhfConfig,
+        plan: &crate::ladder::DfGuessPlan,
+    ) -> Result<ScfResult, FerricError> {
+        Ok(self.solve_rhf_planned(config, plan)?.0)
+    }
+
     /// The converged reference by the spin rule of the correlated drivers:
-    /// [`Self::solve_uhf`] when the multiplicity is above 1, else
-    /// [`Self::solve_rhf`]; non-convergence is
+    /// [`Self::solve_uhf`] when the multiplicity is above 1 (`plan` then
+    /// names the open shell and never runs), else
+    /// [`Self::solve_rhf_reference`]; non-convergence is
     /// [`FerricError::ScfConvergence`] ([`ScfResult::into_converged`]).
-    pub fn solve_reference(&self, config: &RhfConfig) -> Result<ScfResult, FerricError> {
+    pub fn solve_reference(
+        &self,
+        config: &RhfConfig,
+        plan: &crate::ladder::DfGuessPlan,
+    ) -> Result<ScfResult, FerricError> {
         let scf = if self.mol.multiplicity > 1 {
             self.solve_uhf(config)?
         } else {
-            self.solve_rhf(config)?
+            self.solve_rhf_reference(config, plan)?
         };
         scf.into_converged()
     }
@@ -698,11 +788,15 @@ mod tests {
         let sys = csb_water();
         let schwarz = RhfConfig::default();
         assert_eq!(schwarz.screening, ScreeningKind::Schwarz);
+        let plan =
+            crate::ladder::DfGuessPlan::decide(None, &schwarz, sys.mol(), None, None).unwrap();
         let errors = [
             sys.solve_rhf(&schwarz).map(|_| ()).unwrap_err(),
             sys.solve_uhf(&schwarz).map(|_| ()).unwrap_err(),
             sys.solve_rohf(&schwarz).map(|_| ()).unwrap_err(),
-            sys.solve_reference(&schwarz).map(|_| ()).unwrap_err(),
+            sys.solve_reference(&schwarz, &plan)
+                .map(|_| ())
+                .unwrap_err(),
         ];
         for e in errors {
             let msg = e.to_string();

@@ -97,12 +97,22 @@ pub fn et_sp_aux() -> BasisSet {
     }
 }
 
+thread_local! {
+    /// `Some(lambda)`: every RS-GDF build and config of this test thread (SCF,
+    /// force, stress) runs the range split at `lambda`. Set per test thread;
+    /// unset (the default) is the unsplit build every other test uses.
+    pub static SPLIT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn kgdf_cfg() -> KRsGdfConfig {
     KRsGdfConfig {
         gdf: RsGdfConfig {
             omega: 1.0,
             exxdiv: ExxDiv::None,
             budget_bytes: Some(AMPLE),
+            range_split: SPLIT
+                .with(|s| s.get())
+                .map(ferric_pbc::rsgdf::RangeSplit::new),
             ..Default::default()
         },
         mutation: None,

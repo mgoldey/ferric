@@ -7,6 +7,10 @@
 //! measured against an independent construction: the unmasked solve (ε = 0)
 //! on the same localized spaces and integrals.
 //!
+//! Every run here uses the strict PCG stop (`AmplitudeLmp2Config::strict_cg`),
+//! under which the anchors and bands were measured; the certificate itself is
+//! valid for any stop, because its upper bound contains the PCG residual.
+//!
 //! Artifact hypothesis: if the certificate mis-assembles the residual (drops
 //! the Fock coupling of the kept amplitudes into the dropped set), uses a
 //! node above λ_min (the local Fock diagonal gap), or loses the far
@@ -54,15 +58,13 @@ fn setup(xyz: &str, frozen_core: usize) -> Setup {
     let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
-    let mut rhf_config = RhfConfig::default();
-    rhf_config.energy_conv = 1e-10;
     let rhf = solve_rhf(
         &ferric_core::parallel::ParallelContext::default(),
         &mol,
         &obs,
         op,
         &bounds,
-        &rhf_config,
+        &RhfConfig::default().with_energy_conv(1e-10),
     )
     .unwrap();
     let vvhv = build_vvhv(&mol, &obs, &obs_bs, &rhf).unwrap();
@@ -94,7 +96,7 @@ fn run_tau(
         compute_reference: reference,
         mask_certificate: true,
         mask_certificate_tau: tau,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     amplitude_lmp2_with_virtuals(
         &su.mol,
@@ -318,7 +320,7 @@ fn measure_mask_certificate_octane_naphthalene() {
                     lambda_boys: lambda,
                     mask_certificate: true,
                     compute_reference: eps == 0.0,
-                    ..Default::default()
+                    ..AmplitudeLmp2Config::strict_cg()
                 };
                 amplitude_lmp2_with_virtuals(
                     &su.mol,

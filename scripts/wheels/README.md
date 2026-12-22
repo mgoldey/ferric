@@ -3,14 +3,16 @@
 Used by `.github/workflows/native-deps-macwin.yml` (the native libraries) and
 `.github/workflows/wheels-macwin.yml` (the wheels). Both are reusable
 workflows. `wheels.yml` calls them for releases and nightly runs. The Linux
-wheels are built by `wheels.yml` itself and do not use anything here.
+wheels are built by `wheels.yml` itself and use only `add_licenses.py` and
+`collect-licenses-linux.sh` from here.
 
 | File | Used by | What it does |
 |---|---|---|
 | `build-libint2.sh` | native-deps | Builds ferric's small libint2 2.7.2 export as a static library (`libint2.a` on macOS, `int2.lib` on Windows) |
 | `build-blas-xc.sh` | native-deps | Builds OpenBLAS (0.3.27 on macOS, 0.3.34 on Windows: see native-deps-macwin.yml) (fixed TARGET, C LAPACK, pthreads, `NUM_THREADS=128`) and libxc (native-pins.env: 7.0.0), and copies in the Eigen 3.4 headers |
 | `stamp_version.py` | wheels (tags only) | Writes the tag's version into `pyproject.toml` and `crates/ferric-python/Cargo.toml`, then verifies the change with `git diff` (the Linux job does the same in shell) |
-| `add_licenses.py` | wheels | Adds the bundled libraries' licence texts to `dist-info/licenses/third-party/` and updates RECORD |
+| `add_licenses.py` | wheels, wheels.yml (Linux) | Adds the bundled libraries' licence texts to `dist-info/licenses/third-party/` and updates RECORD |
+| `collect-licenses-linux.sh` | wheels.yml (Linux) | Fetches those texts for the Linux wheels from the pinned sources (libint2, libxc, OpenBLAS, Eigen, GCC runtime) and this repository (libecpint, Faddeeva), and checks each one |
 | `native-pins.env` | native-deps, platform-tests | Source pins: libint2, OpenBLAS (per platform), libxc, Eigen, and the cache version |
 | `native-cache-key.sh` | native-deps, platform-tests | The single definition of the native-deps cache keys |
 | `smoke.py` | wheels (smoke job) | Checks an installed wheel: the Linux smoke cases, plus energies compared with Linux, each case in its own process |

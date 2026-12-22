@@ -339,6 +339,7 @@ fn make_scf_view(
     let d_b = c_b_occ.dot(&c_b_occ.t());
     let d_tot = &d_a + &d_b;
     ScfResult {
+        pcm: None,
         guess_basis: None,
         spin: Spin::Unrestricted,
         energy: e_hf,
@@ -363,6 +364,7 @@ fn make_scf_view(
         xc: None,
         cosx_final: None,
         cosx_schedule: None,
+        rsh_lr: None,
         convergence: None,
         precision: Default::default(),
         relativistic: None,
@@ -1427,8 +1429,8 @@ mod tests {
                         .with_max_iter(200)
                         .with_energy_conv(1e-11)
                         .with_density_conv(1e-9);
-                    c.df_j_aux = jk_aux.map(str::to_string);
-                    c.df_k_aux = jk_aux.map(str::to_string);
+                    c.df_j_aux = jk_aux.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
+                    c.df_k_aux = jk_aux.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
                     c
                 }
                 .for_geometry_task(),
@@ -1780,8 +1782,8 @@ mod tests {
             &RhfConfig::default()
                 .with_energy_conv(1e-11)
                 .with_density_conv(1e-9)
-                .with_df_j_aux(JK_AUX)
-                .with_df_k_aux(JK_AUX)
+                .with_df_j_aux(ferric_scf::options::AuxBasis::parse(JK_AUX).unwrap())
+                .with_df_k_aux(ferric_scf::options::AuxBasis::parse(JK_AUX).unwrap())
                 .for_geometry_task(),
         )
         .unwrap();

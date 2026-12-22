@@ -1,0 +1,14 @@
+{
+  "pyscf_version": "2.15.1",
+  "cell": "H3 doublet (N_a=2, N_b=1) in the a = 4 Bohr cube, atoms (0.3,0.2,0.1),(0.35,0.12,1.5),(0.3,1.9,0.4) Bohr, one s per H (alpha 0.5)",
+  "settings": "KUKS and KROKS, xc TPSS, FFTDF cell.mesh 40^3, UniformGrids 32^3, gamma-centred kmesh, exxdiv ewald, conv_tol 1e-12, cell.precision 1e-12, nelec (2 N_k, N_k)",
+  "unit": "e_tot per cell, Hartree",
+  "e_tot_kuks": {
+    "TPSS 1x1x1": -1.4345032015215877,
+    "TPSS 1x1x3": -1.5138896927694518
+  },
+  "e_tot_kroks": {
+    "TPSS 1x1x1": -1.4328487524518803,
+    "TPSS 1x1x3": -1.513437772297531
+  }
+}

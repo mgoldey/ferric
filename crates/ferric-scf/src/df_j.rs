@@ -97,6 +97,7 @@ use ferric_core::gpu::mixed_host::{gamma, U32, U64};
 use ferric_core::gpu::stats::{note_kernel_mixed, note_mixed_fallback, MixedFallback};
 use ferric_core::gpu::{DeviceSite, MixedKernel};
 use ferric_core::parallel::ParallelContext;
+use ferric_core::timing::Stage;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -218,10 +219,11 @@ impl RiJPrecision {
         }
     }
 
-    /// The precision a single-point SCF requests for `requested` on `site`:
-    /// [`resolve_ri_j_precision`] with [`RiJTask::Energy`].
+    /// The precision a single-point SCF with RI-J alone (no fitted K)
+    /// requests for `requested` on `site`: [`resolve_ri_j_precision`] with
+    /// [`RiJTask::Energy`].
     pub fn resolve(requested: Option<Self>, site: DeviceSite) -> Self {
-        resolve_ri_j_precision(RiJTask::Energy, requested, site).precision
+        resolve_ri_j_precision(RiJTask::Energy, requested, site, false).precision
     }
 }
 
@@ -265,6 +267,8 @@ pub enum RiJPrecisionSource {
     GeometryTaskDefault,
     /// Unset with a `[gpu]` mode that may build J on the device: f64.
     DeviceDefault,
+    /// Unset with the exchange density-fitted too (RI-JK): f64.
+    RiJkDefault,
     /// Unset on a single-point task: [`RiJPrecision::DEFAULT`].
     Default,
     /// Unset, on a library path that fixes its own default instead of
@@ -280,6 +284,7 @@ impl RiJPrecisionSource {
             Self::Explicit => "explicit",
             Self::GeometryTaskDefault => "geometry-task default",
             Self::DeviceDefault => "gpu default",
+            Self::RiJkDefault => "ri-jk default",
             Self::Default => "default",
             Self::PathDefault => "path default",
         }
@@ -330,18 +335,26 @@ pub fn ri_j_site_for_functional(nbf: usize, xc: Option<&str>) -> DeviceSite {
 }
 
 /// THE resolution rule for an unset or set `ri_j_precision`, used by every
-/// SCF (RHF/UHF/ROHF and their KS forms):
+/// SCF (RHF/UHF/ROHF and their KS forms), decided BEFORE the RI-JK tensor
+/// layout (`fock_assembly::build_df_jk`), which honours it on every route and
+/// rank count:
 ///
 /// 1. an explicit value always wins (f32 in an optimization is honoured);
 /// 2. unset on a [`RiJTask::Geometry`] task is f64;
 /// 3. unset with a `[gpu]` mode that sends J to the device on `site` (see
 ///    [`ferric_core::gpu::routes_to_device`]) is f64 (the device RI-J needs
 ///    the f64 tensor);
-/// 4. otherwise [`RiJPrecision::DEFAULT`] (f32).
+/// 4. unset with the ω = 0 exchange density-fitted too (`k_fitted`: RI-JK,
+///    [`JkRoute::fits_k`](crate::fock_assembly::JkRoute::fits_k)) is f64: K
+///    is the cost there, and the default RI-JK route (the pair-major tensor)
+///    has always run f64 J;
+/// 5. otherwise (RI-J alone, RIJCOSX, a range-separated functional's J
+///    beside its SR/LR exchange pair) [`RiJPrecision::DEFAULT`] (f32).
 pub fn resolve_ri_j_precision(
     task: RiJTask,
     explicit: Option<RiJPrecision>,
     site: DeviceSite,
+    k_fitted: bool,
 ) -> ResolvedRiJPrecision {
     let (precision, source) = match (explicit, task) {
         (Some(p), _) => (p, RiJPrecisionSource::Explicit),
@@ -349,6 +362,7 @@ pub fn resolve_ri_j_precision(
         (None, RiJTask::Energy) if device_may_take_j(site) => {
             (RiJPrecision::F64, RiJPrecisionSource::DeviceDefault)
         }
+        (None, RiJTask::Energy) if k_fitted => (RiJPrecision::F64, RiJPrecisionSource::RiJkDefault),
         (None, RiJTask::Energy) => (RiJPrecision::DEFAULT, RiJPrecisionSource::Default),
     };
     ResolvedRiJPrecision {
@@ -400,6 +414,31 @@ fn f32_rounding() -> F32Rounding {
 }
 
 thread_local! {
+    /// Fault injection ([`fail_ri_j_set_up_for_test`]): the next RI-J
+    /// construction on this thread fails.
+    static FAIL_SET_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make every RI-J construction on THIS thread fail (a rank-local set-up
+/// error, as a metric that will not factor) until the guard drops. Test hook
+/// for the MPI tests that check a failing rank fails every rank.
+#[doc(hidden)]
+pub fn fail_ri_j_set_up_for_test() -> FailSetUpGuard {
+    FAIL_SET_UP.with(|c| c.set(true));
+    FailSetUpGuard(())
+}
+
+/// Clears [`fail_ri_j_set_up_for_test`] on drop.
+#[doc(hidden)]
+pub struct FailSetUpGuard(());
+
+impl Drop for FailSetUpGuard {
+    fn drop(&mut self) {
+        FAIL_SET_UP.with(|c| c.set(false));
+    }
+}
+
+thread_local! {
     /// Why the RI-J builders on this thread were asked for their precision,
     /// while a caller that knows it builds them ([`with_request_source`]).
     static REQUEST_SOURCE: std::cell::Cell<Option<RiJPrecisionSource>> =
@@ -436,12 +475,24 @@ fn note_f32_declined(why: &F32Declined) {
              the f32 storage error): set ri_j_precision = \"f64\" for results that do not \
              depend on the budget"
         }
+        F32Declined::OtherRank => {
+            "; that rank's own notice says why, and the energy is the f64 one on every rank: \
+             set ri_j_precision = \"f64\" for results that do not depend on the ranks' budgets"
+        }
         _ => "",
     };
     eprintln!(
         "[ferric] RI-J: ri_j_precision = \"f32\"{requested} but the tensor stays f64 \
          ({why}){budget_note}"
     );
+    // The run log's `ri_j_tensor` record names the requested and the stored
+    // precision; this one says why they differ.
+    if let Some(rl) = crate::runlog::log() {
+        rl.note(
+            "ri_j_f32_declined",
+            serde_json::json!({ "reason": why.to_string() }),
+        );
+    }
     let reason = match why {
         F32Declined::OutOfRange { .. } => MixedFallback::F32Range,
         _ => MixedFallback::CpuF64,
@@ -583,29 +634,50 @@ impl<'a> DfJ<'a> {
         budget_bytes: usize,
         precision: RiJPrecision,
     ) -> Result<Self, FerricError> {
+        Self::new_with_precision_on(None, op, obs, dfbs, budget_bytes, precision)
+    }
+
+    /// [`DfJ::new_with_precision`] whose f32 decision the ranks of `ctx`
+    /// agree on (`None`: this rank's alone, exactly `new_with_precision`), and
+    /// whose outcome they agree on after it (a rank that fails fails every rank).
+    /// Every rank builds the whole tensor against its own budget, and one
+    /// rank that cannot hold the f32 tensor (or meets a value beyond the f32
+    /// range) keeps every rank's f64, so a response J that the ranks combine
+    /// reads one set of rounded integrals. Collective over `ctx` when f32 is
+    /// asked for: every rank calls it, at the same point.
+    pub fn new_with_precision_on(
+        ctx: Option<&ParallelContext>,
+        op: Operator,
+        obs: &PreparedBasis,
+        dfbs: &PreparedBasis,
+        budget_bytes: usize,
+        precision: RiJPrecision,
+    ) -> Result<Self, FerricError> {
         if !dfj_f32_wanted(precision) {
             return Self::new(op, obs, dfbs, budget_bytes);
         }
         let naux = dfbs.nbasis();
-        let built = ThreeIndexSource::build_ri_j_f32(
+        let built = ThreeIndexSource::build_ri_j_f32_voted(
             op,
-            obs,
-            dfbs,
+            (obs, dfbs),
             budget_bytes,
             (0, naux),
             None,
             f32_rounding(),
+            &crate::rank_agree::f32_vote(ctx),
         )?;
-        match built {
-            Ok(source) => {
-                let v = coulomb_metric_2c(op, dfbs)?;
-                Self::from_source_and_metric(source, v, budget_bytes, None)
-            }
+        // The rank-local rest (the metric and its factor, or the f64 build)
+        // is agreed: the caller's next collective (a CPHF J/K reduction)
+        // must find every rank.
+        let rest = match built {
+            Ok(source) => coulomb_metric_2c(op, dfbs)
+                .and_then(|v| Self::from_source_and_metric(source, v, budget_bytes, None)),
             Err(why) => {
                 note_f32_declined(&why);
                 Self::new(op, obs, dfbs, budget_bytes)
             }
-        }
+        };
+        crate::rank_agree::agree_on(ctx, rest, "RI-J response set-up")
     }
 
     /// The precision this builder's tensor is actually stored at.
@@ -680,7 +752,13 @@ impl<'a> DfJ<'a> {
             Some(c) => c.aux_band(naux),
             None => (0, naux),
         };
-        let mut v = coulomb_metric_2c(op, dfbs)?;
+        // Agreed before the f32 vote below: a rank whose metric failed
+        // returning here would meet the others' f32 vote with its caller's
+        // set-up vote (one collective each, mis-paired). Every rank now
+        // issues the same collectives whether its metric built or not.
+        let stage = crate::rank_agree::stage::RI_J_METRIC;
+        let v = crate::rank_agree::fault_point(stage).and_then(|()| coulomb_metric_2c(op, dfbs));
+        let mut v = crate::rank_agree::agree_on(ctx, v, stage)?;
         if dfj_f32_wanted(precision) {
             match Self::try_new_f32(op, (obs, dfbs), budget_bytes, band, ctx, pair_thresh, v)? {
                 // The f32 tensor never goes to the device: no site to route by.
@@ -689,7 +767,9 @@ impl<'a> DfJ<'a> {
             }
         }
         let screen = (pair_thresh, site);
+        let t = Stage::start("dfj:f64-tensor");
         let source = jk_source(op, mol, (obs, dfbs), budget_bytes, band, screen, &v)?;
+        t.end();
         let mut me = Self::from_source_and_metric(source, v, budget_bytes, ctx)?;
         me.route_device_by(site);
         Ok(me)
@@ -735,15 +815,19 @@ impl<'a> DfJ<'a> {
         v: Array2<f64>,
     ) -> Result<Result<Self, Array2<f64>>, FerricError> {
         let screen = pair_screen_with(op, obs, &v, pair_thresh, false);
-        let built = ThreeIndexSource::build_ri_j_f32(
+        // Agreed over the ranks before anything is charged or built: one
+        // short rank keeps every rank's band f64.
+        let t = Stage::start("dfj:f32-tensor");
+        let built = ThreeIndexSource::build_ri_j_f32_voted(
             op,
-            obs,
-            dfbs,
+            (obs, dfbs),
             budget_bytes,
             band,
             screen,
             f32_rounding(),
+            &crate::rank_agree::f32_vote(ctx),
         )?;
+        t.end();
         match built {
             Ok(source) => Self::from_source_and_metric(source, v, budget_bytes, ctx).map(Ok),
             Err(why) => {
@@ -797,8 +881,12 @@ impl<'a> DfJ<'a> {
         precision: RiJPrecision,
     ) -> Result<Self, FerricError> {
         let source = if dfj_f32_wanted(precision) {
-            let (s, declined) =
-                source.into_ri_j_f32_beside((budget_bytes, beside_bytes), f32_rounding())?;
+            // Agreed over the ranks (each holds one band of the tensor).
+            let (s, declined) = source.into_ri_j_f32_beside_voted(
+                (budget_bytes, beside_bytes),
+                f32_rounding(),
+                &crate::rank_agree::f32_vote(ctx),
+            )?;
             if let Some(why) = declined {
                 note_f32_declined(&why);
             }
@@ -821,6 +909,9 @@ impl<'a> DfJ<'a> {
     ///
     /// The values are those of [`DfJ::from_source`] on a resident tensor (the
     /// rounding of the same integrals), so J is too.
+    ///
+    /// Single rank only (the shared aux-major raw tensor is): whether the raw
+    /// tensor is resident is this rank's pool's answer, so it takes no vote.
     pub(crate) fn from_streamed_source_f32(
         source: ThreeIndexSource,
         op: Operator,
@@ -859,12 +950,19 @@ impl<'a> DfJ<'a> {
         // every thread enough stack — see ferric_core::blas_threads.) A metric
         // that is not numerically positive definite is a hard error, never a
         // silently garbage inverse.
+        if FAIL_SET_UP.with(std::cell::Cell::get) {
+            return Err(FerricError::General(
+                "RI-J set-up: injected failure (fail_ri_j_set_up_for_test)".into(),
+            ));
+        }
+        let t = Stage::start("dfj:metric-cholesky");
         let v_chol = v.factorizec(UPLO::Lower).map_err(|e| {
             FerricError::Lapack(format!(
                 "Cholesky of the DF-J Coulomb metric failed (V is not numerically \
                  positive definite: the auxiliary basis is linearly dependent): {e}"
             ))
         })?;
+        t.end();
         // Store ctx only when it actually implies a reduction (>1 rank); a size-1
         // ctx behaves exactly like None (full band, no all_reduce).
         let ctx = ctx.filter(|c| c.size > 1);
@@ -997,13 +1095,16 @@ fn pair_screen_with(
     if pair_thresh <= 0.0 || device {
         return None;
     }
-    let q_aux_max = v.diag().iter().fold(0.0_f64, |m, &x| m.max(x.abs().sqrt()));
-    PairScreen::schwarz(op, obs, q_aux_max, pair_thresh)
+    let t = Stage::start("dfj:pair-screen");
+    let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(v);
+    let screen = PairScreen::schwarz(op, obs, q_aux_max, pair_thresh)
         .ok()
         // Nothing dropped: keep the packed tier, whose bits every other tier
         // reproduces, rather than the same values in a different column order.
         .filter(|s| s.ncols() < s.total_pairs())
-        .map(std::sync::Arc::new)
+        .map(std::sync::Arc::new);
+    t.end();
+    screen
 }
 
 /// The pair screen [`DfJ::new_for_jk`] stores its f64 tensor under for a
@@ -1204,7 +1305,7 @@ impl DfJ<'_> {
         let pair = n * (n + 1) / 2;
 
         let mut d_p = Array1::<f64>::zeros(naux);
-        self.source.for_each_packed_block(chunk, |blk| {
+        let pass1 = self.source.for_each_packed_block(chunk, |blk| {
             let b = blk.data.nrows();
             let parts: Vec<Array1<f64>> = (0..b.div_ceil(chunk))
                 .into_par_iter()
@@ -1219,20 +1320,21 @@ impl DfJ<'_> {
                 d_p.slice_mut(ndarray::s![q0..q0 + part.len()]).assign(part);
             }
             Ok(())
-        })?;
-        self.reduce_d_p(&mut d_p);
-        let c_p = self.solve_metric(&d_p)?;
-
-        let mut acc = vec![0.0_f64; pair];
-        let band = pass2_band(n, self.budget_bytes);
-        let mut scratch = Vec::new();
-        self.source.for_each_packed_block(chunk, |blk| {
-            let c_blk = c_p.slice(ndarray::s![blk.p0..blk.p0 + blk.data.nrows()]);
-            pass2_block(&mut acc, blk.data, c_blk, chunk, band, &mut scratch);
+        });
+        let d_p = self.settle_d_p(pass1.map(|()| d_p))?;
+        let pass2 = self.solve_metric(&d_p).and_then(|c_p| {
+            let mut acc = vec![0.0_f64; pair];
+            let band = pass2_band(n, self.budget_bytes);
+            let mut scratch = Vec::new();
+            self.source.for_each_packed_block(chunk, |blk| {
+                let c_blk = c_p.slice(ndarray::s![blk.p0..blk.p0 + blk.data.nrows()]);
+                pass2_block(&mut acc, blk.data, c_blk, chunk, band, &mut scratch);
+                Ok(())
+            })?;
+            unpack_symmetric(&acc, n, j);
             Ok(())
-        })?;
-        unpack_symmetric(&acc, n, j);
-        Ok(())
+        });
+        self.settle_j(pass2, j)
     }
 
     /// Two-pass J over the pair-screened in-core tensor (see [`PairScreen`]).
@@ -1245,36 +1347,42 @@ impl DfJ<'_> {
     /// pair's J is zero; its true magnitude is at most
     /// `thresh · Σ_P |c_P| · Q_P / max_P Q_P` (the `pair_screen` module doc).
     fn build_pair_screened(&self, d: &Array2<f64>, j: &mut Array2<f64>) -> Result<(), FerricError> {
+        let source = self
+            .source
+            .pair_screened()
+            .ok_or_else(|| FerricError::General("DF-J: source is not pair-screened".into()));
+        let (naux, n, p0) = (self.source.naux(), self.source.nao(), self.source.band().0);
+        let chunk = chunk_width(n);
+        let pass1 = source.map(|(data, screen)| {
+            let w = pair_density_weights(d, screen.cols());
+            let b = data.nrows();
+            let parts: Vec<Array1<f64>> = (0..b.div_ceil(chunk))
+                .into_par_iter()
+                .map(|ci| {
+                    let q1 = ((ci + 1) * chunk).min(b);
+                    data.slice(ndarray::s![ci * chunk..q1, ..]).dot(&w)
+                })
+                .collect();
+            let mut d_p = Array1::<f64>::zeros(naux);
+            for (ci, part) in parts.iter().enumerate() {
+                let q0 = p0 + ci * chunk;
+                d_p.slice_mut(ndarray::s![q0..q0 + part.len()]).assign(part);
+            }
+            d_p
+        });
+        let d_p = self.settle_d_p(pass1)?;
         let (data, screen) = self
             .source
             .pair_screened()
-            .ok_or_else(|| FerricError::General("DF-J: source is not pair-screened".into()))?;
-        let (naux, n, p0) = (self.source.naux(), self.source.nao(), self.source.band().0);
-        let chunk = chunk_width(n);
-        let w = pair_density_weights(d, screen.cols());
-        let b = data.nrows();
-
-        let parts: Vec<Array1<f64>> = (0..b.div_ceil(chunk))
-            .into_par_iter()
-            .map(|ci| {
-                let q1 = ((ci + 1) * chunk).min(b);
-                data.slice(ndarray::s![ci * chunk..q1, ..]).dot(&w)
-            })
-            .collect();
-        let mut d_p = Array1::<f64>::zeros(naux);
-        for (ci, part) in parts.iter().enumerate() {
-            let q0 = p0 + ci * chunk;
-            d_p.slice_mut(ndarray::s![q0..q0 + part.len()]).assign(part);
-        }
-        self.reduce_d_p(&mut d_p);
-        let c_p = self.solve_metric(&d_p)?;
-
-        let mut acc = vec![0.0_f64; screen.ncols()];
-        let band = pass2_band(n, self.budget_bytes);
-        let c_blk = c_p.slice(ndarray::s![p0..p0 + b]);
-        pass2_block(&mut acc, data, c_blk, chunk, band, &mut Vec::new());
-        scatter_pair_cols(&acc, screen.cols(), j);
-        Ok(())
+            .expect("the pair-screened source of pass 1, which every rank passed");
+        let pass2 = self.solve_metric(&d_p).map(|c_p| {
+            let mut acc = vec![0.0_f64; screen.ncols()];
+            let band = pass2_band(n, self.budget_bytes);
+            let c_blk = c_p.slice(ndarray::s![p0..p0 + data.nrows()]);
+            pass2_block(&mut acc, data, c_blk, chunk, band, &mut Vec::new());
+            scatter_pair_cols(&acc, screen.cols(), j);
+        });
+        self.settle_j(pass2, j)
     }
 
     /// Pass 1 over the f32 tensor: `d_P = Σ_k f64(B̂_Pk) w_k` for this rank's
@@ -1366,13 +1474,15 @@ impl DfJ<'_> {
     /// same structure as the packed and pair-screened f64 builds, f32 entries,
     /// f64 vectors and accumulation. Counts one mixed `dfj-f32` call.
     fn build_f32(&self, d: &Array2<f64>, j: &mut Array2<f64>) -> Result<(), FerricError> {
-        let w = self.f32_weights(d)?;
-        let w = w.as_slice().unwrap_or(&[]);
-        let mut d_p = self.f32_pass1(w)?;
-        self.reduce_d_p(&mut d_p);
-        let c_p = self.solve_metric(&d_p)?;
-        let acc = self.f32_pass2(&c_p)?;
-        self.f32_scatter(&acc, j);
+        let pass1 = self
+            .f32_weights(d)
+            .and_then(|w| self.f32_pass1(w.as_slice().unwrap_or(&[])));
+        let d_p = self.settle_d_p(pass1)?;
+        let pass2 = self
+            .solve_metric(&d_p)
+            .and_then(|c_p| self.f32_pass2(&c_p))
+            .map(|acc| self.f32_scatter(&acc, j));
+        self.settle_j(pass2, j)?;
         note_kernel_mixed(MixedKernel::DfjF32);
         Ok(())
     }
@@ -1392,6 +1502,12 @@ impl DfJ<'_> {
     /// held whole, or pair-screened ([`ThreeIndexSource::kept_f64_bytes`]).
     pub fn kept_f64_bytes(&self) -> Option<usize> {
         self.source.kept_f64_bytes()
+    }
+
+    /// Bytes of the raw tensor this builder keeps resident, in whatever tier
+    /// holds it (0 when spilled or recomputed).
+    pub fn resident_tensor_bytes(&self) -> usize {
+        self.source.tensor_resident_bytes()
     }
 
     /// Is the raw tensor the pair-screened tier?
@@ -1414,6 +1530,12 @@ impl DfJ<'_> {
     /// (`crate::raw_handoff`).
     pub(crate) fn into_source(self) -> ThreeIndexSource {
         self.source
+    }
+
+    /// The raw tensor, for a gradient pass that reads it in place of
+    /// recomputing it (`crate::response_jk`).
+    pub(crate) fn source(&self) -> &ThreeIndexSource {
+        &self.source
     }
 
     /// The raw source. Test hook (tier, charged bytes, stored rows).
@@ -1442,17 +1564,43 @@ impl DfJ<'_> {
 
     /// MPI: sum the per-rank partial `d_P` (disjoint bands, zero elsewhere) so
     /// every rank holds the FULL `d_P` before the global V^{-1} coupling.
-    fn reduce_d_p(&self, d_p: &mut Array1<f64>) {
-        if let Some(ctx) = self.ctx {
-            ctx.all_reduce_sum_array(d_p);
-        }
+    ///
+    /// Settled ([`crate::rank_agree::settled_sum_array_on`]): pass 1's
+    /// outcome on this rank rides the reduction, so a rank whose pass 1
+    /// failed still enters it (with a zero `d_P`) and every rank returns an
+    /// error. The build's first collective.
+    fn settle_d_p(
+        &self,
+        pass1: Result<Array1<f64>, FerricError>,
+    ) -> Result<Array1<f64>, FerricError> {
+        let (mut d_p, local) = match pass1 {
+            Ok(v) => (v, Ok(())),
+            Err(e) => (Array1::zeros(self.source.naux()), Err(e)),
+        };
+        crate::rank_agree::settled_sum_array_on(
+            self.ctx,
+            local,
+            &mut d_p,
+            crate::rank_agree::stage::RI_J_D_P,
+        )?;
+        Ok(d_p)
     }
 
-    /// MPI: sum the per-rank partial J matrices into the full J on every rank.
-    fn reduce_j(&self, j: &mut Array2<f64>) {
-        if let Some(ctx) = self.ctx {
-            ctx.all_reduce_sum_array(j);
-        }
+    /// MPI: sum the per-rank partial J matrices into the full J on every
+    /// rank, settling `pass2` (the steps since [`Self::settle_d_p`]) in the
+    /// same reduction. The build's last collective; nothing fallible follows
+    /// it, so a caller may `?` the build on every rank alike.
+    fn settle_j(
+        &self,
+        pass2: Result<(), FerricError>,
+        j: &mut Array2<f64>,
+    ) -> Result<(), FerricError> {
+        crate::rank_agree::settled_sum_array_on(
+            self.ctx,
+            pass2,
+            j,
+            crate::rank_agree::stage::RI_J_J,
+        )
     }
 }
 
@@ -1462,7 +1610,6 @@ impl JBuilder for DfJ<'_> {
         // upload would need the f64 tensor this source no longer holds).
         if self.source.is_ri_j_f32() {
             self.build_f32(d, j)?;
-            self.reduce_j(j);
             return Ok(0);
         }
         // Device-resident path (opt-in `gpu` feature, `[gpu] mode` != off). It
@@ -1491,12 +1638,10 @@ impl JBuilder for DfJ<'_> {
         }
         if self.source.pair_screened().is_some() {
             self.build_pair_screened(d, j)?;
-            self.reduce_j(j);
             return Ok(0);
         }
         if self.source.supports_packed_stream() {
             self.build_packed(d, j)?;
-            self.reduce_j(j);
             return Ok(0);
         }
         let naux = self.source.naux();
@@ -1506,7 +1651,7 @@ impl JBuilder for DfJ<'_> {
         let d_flat = d
             .view()
             .into_shape_with_order(n * n)
-            .map_err(|e| FerricError::General(format!("D reshape: {e}")))?;
+            .map_err(|e| FerricError::General(format!("D reshape: {e}")));
 
         // Pass 1: d_P = Σ_{μν} B[P,μν] D[μν]. Each block is split into
         // rayon-parallel aux-chunks; every chunk's GEMV writes a disjoint
@@ -1514,57 +1659,60 @@ impl JBuilder for DfJ<'_> {
         // needed — the result is bit-identical regardless of thread count by
         // construction.
         let mut d_p = ndarray::Array1::<f64>::zeros(naux);
-        self.source.for_each_block(|blk| {
-            let b = blk.data.shape()[0];
-            let flat = blk
-                .data
-                .into_shape_with_order((b, n * n))
-                .map_err(|e| FerricError::General(format!("blk reshape: {e}")))?;
-            let n_chunks = b.div_ceil(chunk);
-            let parts: Vec<(usize, usize, ndarray::Array1<f64>)> = (0..n_chunks)
-                .into_par_iter()
-                .map(|ci| -> Result<_, FerricError> {
-                    let q0 = ci * chunk;
-                    let q1 = (q0 + chunk).min(b);
-                    let sub = flat.slice(ndarray::s![q0..q1, ..]);
-                    let part = sub.dot(&d_flat); // (q1-q0,)
-                    Ok((q0, q1, part))
-                })
-                .collect::<Result<Vec<_>, FerricError>>()?;
-            for (q0, q1, part) in parts {
-                d_p.slice_mut(ndarray::s![blk.p0 + q0..blk.p0 + q1])
-                    .assign(&part);
-            }
-            Ok(())
-        })?;
+        let pass1 = d_flat.and_then(|d_flat| {
+            self.source.for_each_block(|blk| {
+                let b = blk.data.shape()[0];
+                let flat = blk
+                    .data
+                    .into_shape_with_order((b, n * n))
+                    .map_err(|e| FerricError::General(format!("blk reshape: {e}")))?;
+                let n_chunks = b.div_ceil(chunk);
+                let parts: Vec<(usize, usize, ndarray::Array1<f64>)> = (0..n_chunks)
+                    .into_par_iter()
+                    .map(|ci| -> Result<_, FerricError> {
+                        let q0 = ci * chunk;
+                        let q1 = (q0 + chunk).min(b);
+                        let sub = flat.slice(ndarray::s![q0..q1, ..]);
+                        let part = sub.dot(&d_flat); // (q1-q0,)
+                        Ok((q0, q1, part))
+                    })
+                    .collect::<Result<Vec<_>, FerricError>>()?;
+                for (q0, q1, part) in parts {
+                    d_p.slice_mut(ndarray::s![blk.p0 + q0..blk.p0 + q1])
+                        .assign(&part);
+                }
+                Ok(())
+            })
+        });
 
-        self.reduce_d_p(&mut d_p);
+        let d_p = self.settle_d_p(pass1.map(|()| d_p))?;
 
         // c_P = V^{-1} d_P by Cholesky solve (full d_P → identical c_P on
-        // every rank).
-        let c_p = self.solve_metric(&d_p)?;
-
-        // Pass 2: J[μν] = Σ_P B[P,μν] c_P. This IS a true reduction (every P
-        // contributes to every μν), so accumulate through the ordered column
-        // fold, over rayon-parallel aux-chunks within each block.
-        let band = pass2_band(n, self.budget_bytes);
-        let mut scratch = Vec::new();
-        let mut acc = vec![0.0_f64; n * n];
-        self.source.for_each_block(|blk| {
-            let b = blk.data.shape()[0];
-            let flat = blk
-                .data
-                .into_shape_with_order((b, n * n))
-                .map_err(|e| FerricError::General(format!("blk reshape: {e}")))?;
-            let c_blk = c_p.slice(ndarray::s![blk.p0..blk.p0 + b]);
-            pass2_block(&mut acc, flat, c_blk, chunk, band, &mut scratch);
+        // every rank). Pass 2's steps are settled in the J reduction.
+        let pass2 = self.solve_metric(&d_p).and_then(|c_p| {
+            // Pass 2: J[μν] = Σ_P B[P,μν] c_P. This IS a true reduction (every P
+            // contributes to every μν), so accumulate through the ordered column
+            // fold, over rayon-parallel aux-chunks within each block.
+            let band = pass2_band(n, self.budget_bytes);
+            let mut scratch = Vec::new();
+            let mut acc = vec![0.0_f64; n * n];
+            self.source.for_each_block(|blk| {
+                let b = blk.data.shape()[0];
+                let flat = blk
+                    .data
+                    .into_shape_with_order((b, n * n))
+                    .map_err(|e| FerricError::General(format!("blk reshape: {e}")))?;
+                let c_blk = c_p.slice(ndarray::s![blk.p0..blk.p0 + b]);
+                pass2_block(&mut acc, flat, c_blk, chunk, band, &mut scratch);
+                Ok(())
+            })?;
+            let acc = ndarray::ArrayView2::from_shape((n, n), &acc)
+                .map_err(|e| FerricError::General(format!("J reshape: {e}")))?;
+            j.assign(&acc);
             Ok(())
-        })?;
-        let acc = ndarray::ArrayView2::from_shape((n, n), &acc)
-            .map_err(|e| FerricError::General(format!("J reshape: {e}")))?;
-        j.assign(&acc);
+        });
 
-        self.reduce_j(j);
+        self.settle_j(pass2, j)?;
 
         Ok(0)
     }

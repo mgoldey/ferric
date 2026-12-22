@@ -71,7 +71,7 @@ fn eps_zero_matches_canonical_ri_mp2() {
         compute_reference: true,
         eps: 0.0,
         frozen_core: 1,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let r = amplitude_lmp2(
         &su.mol,
@@ -196,7 +196,7 @@ fn eps_zero_anchor_holds_for_erfc_with_no_frozen_core() {
         compute_reference: true,
         eps: 0.0,
         frozen_core: 0,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let r = amplitude_lmp2(&su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, &cfg).unwrap();
     let de = r.e_corr - r.e_corr_canonical_ri;
@@ -221,7 +221,7 @@ fn ragged_masked_solve_matches_naive_dense_reference() {
     let cfg = AmplitudeLmp2Config {
         eps: 1e-4,
         frozen_core: 1,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let vvhv = build_vvhv(&su.mol, &su.obs, &su.obs_bs, &su.rhf).unwrap();
     let lp = assemble_localized(
@@ -443,7 +443,7 @@ fn domain_fit_trivial_limit_matches_global() {
         compute_reference: true,
         eps: 0.0,
         frozen_core: 1,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let glob = amplitude_lmp2(
         &su.mol,

@@ -128,7 +128,7 @@ fn run(su: &Setup, eps: f64, kappa: Option<f64>, fc: usize, d: &DirectConfig) ->
         eps,
         frozen_core: fc,
         fock_screen: kappa,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let (r, _) = amplitude_lmp2_direct(
         &su.mol,
@@ -182,7 +182,7 @@ fn run_incore(su: &Setup, eps: f64, kappa: Option<f64>, fc: usize) -> f64 {
         eps,
         frozen_core: fc,
         fock_screen: kappa,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let r = amplitude_lmp2(
         &su.mol,

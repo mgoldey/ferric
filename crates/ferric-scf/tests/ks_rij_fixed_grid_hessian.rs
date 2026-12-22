@@ -74,6 +74,7 @@ fn grid_cfg() -> AtomicGridConfig {
         n_angular: 110,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     }
 }
 
@@ -91,8 +92,8 @@ fn hessian_config(xc: &str, aux: Option<&str>) -> RhfConfig {
     RhfConfig::default()
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
         .with_xc(xc)
-        .with_df_j_aux(aux.unwrap_or(""))
-        .with_df_k_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(aux.unwrap_or_default()).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
         .with_dft_grid(grid_cfg())
 }
 
@@ -488,7 +489,7 @@ fn inconsistent_fits_are_refused() {
     let msg = run(
         &hessian_config("PBE0", Some(AUX))
             .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
-            .with_df_k_aux(AUX),
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap()),
         &r.pt.res,
     );
     assert!(msg.contains("not a converged"), "{msg}");

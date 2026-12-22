@@ -151,7 +151,9 @@ def test_gradient_equals_the_library_dump_bit_for_bit(mol):
     # at other settings serial BLAS sections move the last bit (~1e-14 rel).
     ferric.set_blas_threads(1)
     try:
-        g = _run(mol, with_gradient=True).gradient()
+        # The library dump's reference SCF is the plain solve (no DF-guess
+        # pre-stage); the bitwise comparison needs the same start.
+        g = _run(mol, with_gradient=True, scf_df_guess=False).gradient()
     finally:
         ferric.set_blas_threads(None)  # the process default for later tests
     assert np.array_equal(g, ref), np.abs(g - ref).max()

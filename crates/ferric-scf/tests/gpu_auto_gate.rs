@@ -85,10 +85,11 @@ fn run_with(
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let mut cfg = RhfConfig::default()
         .with_xc(xc)
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_density_conv(1e-6)
         .with_max_iter(3);
-    cfg.df_k_aux = k_aux.then(|| "def2-universal-jkfit".into());
+    cfg.df_k_aux =
+        k_aux.then(|| ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     cfg.ri_j_precision = ri_j_precision;
     let (a, o0) = (stats(), JXC_OVERLAP_BUILDS.load(Ordering::Relaxed));
     let r = solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg).unwrap();

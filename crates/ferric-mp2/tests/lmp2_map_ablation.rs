@@ -157,7 +157,7 @@ fn anchor(xyz: &str, basis_name: &str) {
         compute_reference: true,
         eps: 0.0,
         frozen_core: fc,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let (r, st) = amplitude_lmp2_direct(
         &su.mol,

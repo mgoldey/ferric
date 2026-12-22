@@ -7,176 +7,37 @@
 //! tensors — no AO-space Fock rebuild is needed at this level.
 
 use crate::channel::RpaChannel;
+use ferric_core::blas_ffi::dsyrk_;
 use ndarray::{Array1, Array2, ArrayView2, Axis, Zip};
 
-// Direct BLAS DSYRK binding — OpenBLAS is already linked via openblas-src.
-// Avoids adding a cblas/blas-sys dependency just for a symmetric rank-k update.
-// Fortran interface: dsyrk(uplo, trans, n, k, alpha, A, lda, beta, C, ldc).
-extern "C" {
-    fn dsyrk_(
-        uplo: *const u8,
-        trans: *const u8,
-        n: *const i32,
-        k: *const i32,
-        alpha: *const f64,
-        a: *const f64,
-        lda: *const i32,
-        beta: *const f64,
-        c: *mut f64,
-        ldc: *const i32,
-    );
-}
+/// Rows (and columns) of one tile of the tiled SYRK
+/// ([`syrk_upper_accumulate`]): a multiple of the OpenBLAS DGEMM register
+/// tiles, so every tile edge is an edge the one-call SYRK's kernels also
+/// see. A constant: a shape `m ≤ SYRK_TILE` is the one-call SYRK itself.
+pub const SYRK_TILE: usize = 256;
 
-/// Compute C = A · A^T using DSYRK (symmetric rank-k update).
+/// `c ← A·Aᵀ + beta·c` on the upper triangle of the row-major `(m, m)` `c`
+/// (the lower triangle is not touched), `a` row-major `(m, k)` with unit
+/// column stride (its row stride, at least `k`, is the BLAS leading
+/// dimension): ONE `dsyrk` call. The reference [`syrk_upper_accumulate`]
+/// keeps the bits of.
 ///
-/// `a` is a row-major (m, k) matrix; the result is a row-major (m, m) symmetric
-/// matrix. Only the lower triangle is computed by BLAS, then mirrored to the
-/// upper triangle so callers see a fully-populated symmetric matrix.
-///
-/// Reading row-major (m, k) as Fortran-order gives a (k, m) matrix with lda=k.
-/// Computing A_F^T · A_F (n=m, k=k, trans='T', lda=k) yields the symmetric
-/// (m, m) result we want.
-pub(crate) fn syrk_aat(a: &Array2<f64>) -> Array2<f64> {
-    let m = a.nrows();
-    let kdim = a.ncols();
-    let mut c = Array2::<f64>::zeros((m, m));
-    if m == 0 || kdim == 0 {
-        return c;
-    }
-    // Require contiguous row-major storage so the Fortran view is valid.
-    let a_slice = a
-        .as_slice()
-        .expect("syrk_aat: input must be contiguous (row-major)");
-    let alpha = 1.0f64;
-    let beta = 0.0f64;
-    let n_i32 = m as i32;
-    let k_i32 = kdim as i32;
-    let lda = kdim as i32; // Fortran leading dim of the transposed view
-    let ldc = m as i32;
-    // Compute LOWER triangle (Fortran 'L') of A^T·A in Fortran view.
-    // In row-major terms this populates the UPPER triangle of C — symmetric in
-    // either reading, so we mirror to fill both halves.
-    // SAFETY: a_slice is a contiguous row-major &[f64] (checked by as_slice above),
-    // c is a freshly-zeroed (m, m) array. Dimensions are cast from usize to i32
-    // above and are consistent (n=m, k=kdim, lda=kdim, ldc=m). dsyrk_ reads
-    // a_slice and writes only the lower triangle of c; no aliasing.
-    unsafe {
-        // dsyrk_ takes *const u8 (Fortran char args); b"..\0" matches directly,
-        // whereas a c"" literal is *const c_char and would need a cast.
-        #[allow(clippy::manual_c_str_literals)]
-        dsyrk_(
-            b"L\0".as_ptr(),
-            b"T\0".as_ptr(),
-            &n_i32,
-            &k_i32,
-            &alpha,
-            a_slice.as_ptr(),
-            &lda,
-            &beta,
-            c.as_mut_ptr(),
-            &ldc,
-        );
-    }
-    // Mirror upper → lower (row-major). BLAS wrote one triangle; copy across.
-    for i in 0..m {
-        for j in 0..i {
-            c[(i, j)] = c[(j, i)];
-        }
-    }
-    c
-}
-
-/// Same as [`syrk_aat`], writing into a caller-provided `(m, m)` buffer instead
-/// of allocating. Lets per-frequency callers reuse one output buffer across
-/// many calls (see `dielectric_matrix_from_projection_into`).
-pub(crate) fn syrk_aat_into(a: &Array2<f64>, c: &mut Array2<f64>) {
-    let m = a.nrows();
-    let kdim = a.ncols();
-    assert_eq!(
-        c.shape(),
-        &[m, m],
-        "syrk_aat_into: output buffer shape mismatch"
-    );
-    if m == 0 || kdim == 0 {
-        c.fill(0.0);
+/// Reading row-major `(m, k)` as Fortran order gives a `(k, m)` matrix; its
+/// `AᵀA` lower triangle (Fortran `'L'`) is the row-major upper triangle.
+fn syrk_upper_one_call(a: ArrayView2<f64>, c: &mut Array2<f64>, beta: f64) {
+    let (m, kdim, lda) = syrk_operand(a, c);
+    if m == 0 {
         return;
     }
-    let a_slice = a
-        .as_slice()
-        .expect("syrk_aat_into: input must be contiguous (row-major)");
-    let alpha = 1.0f64;
-    let beta = 0.0f64;
-    let n_i32 = m as i32;
-    let k_i32 = kdim as i32;
-    let lda = kdim as i32;
-    let ldc = m as i32;
-    // SAFETY: same contract as syrk_aat — contiguous input, correctly-sized
-    // output buffer (asserted above), consistent BLAS dimensions.
-    unsafe {
-        #[allow(clippy::manual_c_str_literals)]
-        dsyrk_(
-            b"L\0".as_ptr(),
-            b"T\0".as_ptr(),
-            &n_i32,
-            &k_i32,
-            &alpha,
-            a_slice.as_ptr(),
-            &lda,
-            &beta,
-            c.as_mut_ptr(),
-            &ldc,
-        );
-    }
-    for i in 0..m {
-        for j in 0..i {
-            c[(i, j)] = c[(j, i)];
-        }
-    }
-}
-
-/// Same as [`syrk_aat_into`], but accumulates (`beta=1`) into the caller's
-/// `(m, m)` buffer instead of overwriting it (`beta=0`). Used by the
-/// nov-panelled dielectric assembly ([`dielectric_matrix_from_projection_into_panelled`])
-/// to sum `Σ_panels rhs_scaled_panel · rhs_scaled_panelᵀ` across panels without
-/// ever materializing the full `(m, nov)` scaled projection at once. Caller is
-/// responsible for zeroing `c` (or pre-seeding it, e.g. with the identity
-/// diagonal) before the first panel.
-///
-/// Takes a view (not `&Array2`) so a panel can be passed directly with no
-/// copy: a full-width panel is a contiguous row-major sub-slice of the
-/// caller's `(m, panel_width)` scratch, and a ragged final panel
-/// (`w < panel_width`) is its column slice, whose row stride `panel_width`
-/// is passed to BLAS as the leading dimension.
-pub(crate) fn syrk_aat_accumulate_into(a: ArrayView2<f64>, c: &mut Array2<f64>) {
-    let m = a.nrows();
-    let kdim = a.ncols();
-    assert_eq!(
-        c.shape(),
-        &[m, m],
-        "syrk_aat_accumulate_into: output buffer shape mismatch"
-    );
-    if m == 0 || kdim == 0 {
+    if kdim == 0 {
+        scale_upper(c, beta);
         return;
     }
-    // Row-major with unit column stride; the row stride may exceed the width
-    // (a column slice of a wider buffer), which BLAS takes as `lda`.
-    let strides = a.strides();
-    assert!(
-        (strides[1] == 1 || kdim == 1) && (m == 1 || strides[0] >= kdim as isize),
-        "syrk_aat_accumulate_into: input must be row-major with unit column stride"
-    );
-    let row_stride = if m == 1 { kdim } else { strides[0] as usize };
-    let alpha = 1.0f64;
-    let beta = 1.0f64; // accumulate, don't overwrite
-    let n_i32 = m as i32;
-    let k_i32 = kdim as i32;
-    let lda = row_stride as i32;
-    let ldc = m as i32;
+    let (n_i32, k_i32, lda, ldc) = (m as i32, kdim as i32, lda as i32, m as i32);
     // SAFETY: `a` is row-major with unit column stride and row stride
-    // `lda >= kdim` (asserted above), so BLAS's column-major `kdim × m` view
-    // with leading dimension `lda` addresses exactly `a`'s elements; the
-    // output buffer is correctly sized (asserted above). beta=1 accumulates
-    // into c rather than overwriting.
+    // `lda >= kdim` (checked by `syrk_operand`), so BLAS's column-major
+    // `kdim × m` view addresses exactly `a`'s elements; `c` is `(m, m)`
+    // contiguous (checked) and does not alias `a`.
     unsafe {
         #[allow(clippy::manual_c_str_literals)]
         dsyrk_(
@@ -184,7 +45,7 @@ pub(crate) fn syrk_aat_accumulate_into(a: ArrayView2<f64>, c: &mut Array2<f64>) 
             b"T\0".as_ptr(),
             &n_i32,
             &k_i32,
-            &alpha,
+            &1.0,
             a.as_ptr(),
             &lda,
             &beta,
@@ -192,12 +53,170 @@ pub(crate) fn syrk_aat_accumulate_into(a: ArrayView2<f64>, c: &mut Array2<f64>) 
             &ldc,
         );
     }
-    // BLAS only accumulated into the triangle it was asked to write (lower,
-    // in the Fortran view = upper in row-major, same convention as
-    // syrk_aat/syrk_aat_into). Mirror after EVERY panel is wasteful (the
-    // off-triangle is stale from the previous panel's mirror); instead the
-    // caller mirrors ONCE after the last panel — see
-    // `dielectric_matrix_from_projection_into_panelled`.
+}
+
+/// `(m, k, lda)` of a SYRK operand, after checking the layouts both SYRK
+/// paths rely on.
+fn syrk_operand(a: ArrayView2<f64>, c: &Array2<f64>) -> (usize, usize, usize) {
+    let (m, kdim) = a.dim();
+    assert_eq!(c.shape(), &[m, m], "syrk: output buffer shape mismatch");
+    assert!(c.is_standard_layout(), "syrk: output must be contiguous");
+    let strides = a.strides();
+    assert!(
+        (strides[1] == 1 || kdim <= 1) && (m <= 1 || strides[0] >= kdim as isize),
+        "syrk: input must be row-major with unit column stride"
+    );
+    let lda = if m <= 1 {
+        kdim.max(1)
+    } else {
+        strides[0] as usize
+    };
+    (m, kdim, lda.max(1))
+}
+
+/// `c ← beta·c` on the upper triangle (the `k = 0` SYRK).
+fn scale_upper(c: &mut Array2<f64>, beta: f64) {
+    let m = c.nrows();
+    for i in 0..m {
+        for j in i..m {
+            c[(i, j)] = if beta == 0.0 { 0.0 } else { beta * c[(i, j)] };
+        }
+    }
+}
+
+/// A raw `(m, m)` output shared by the tile tasks, each of which writes a
+/// disjoint block.
+#[derive(Clone, Copy)]
+struct TileOut(*mut f64);
+// SAFETY: the tile tasks write pairwise disjoint blocks of the buffer.
+unsafe impl Send for TileOut {}
+unsafe impl Sync for TileOut {}
+impl TileOut {
+    /// The buffer at element `off` (a method, so closures capture the
+    /// whole `Sync` wrapper rather than its raw-pointer field).
+    fn at(self, off: usize) -> *mut f64 {
+        // SAFETY: callers pass offsets inside the `m×m` buffer.
+        unsafe { self.0.add(off) }
+    }
+}
+
+/// `c ← A·Aᵀ + beta·c` on the upper triangle of `c`, as
+/// `syrk_upper_one_call`, cut into fixed [`SYRK_TILE`]-square tiles that
+/// run as parallel tasks (one `dsyrk` per diagonal tile, one `dgemm` per
+/// tile above it), so a pool wider than the frequency count has work.
+///
+/// The tiles depend on `m` alone (never the pool), BLAS runs at one thread
+/// in each, and every element is the same `k`-ordered dot product through
+/// the same OpenBLAS kernels as in the one-call SYRK, so the result is its
+/// bits (`tiled_syrk_is_the_one_call_bits`). Up to `SYRK_TILE` rows it IS
+/// the one call. Memory: none beyond `c`.
+pub fn syrk_upper_accumulate(a: ArrayView2<f64>, c: &mut Array2<f64>, beta: f64) {
+    use ferric_core::blas_ffi::dgemm_;
+    use ferric_integrals::blas_threads::with_blas_threads;
+    use rayon::prelude::*;
+    let (m, kdim, lda) = syrk_operand(a, c);
+    if m <= SYRK_TILE || kdim == 0 {
+        return syrk_upper_one_call(a, c, beta);
+    }
+    let nt = m.div_ceil(SYRK_TILE);
+    let tiles: Vec<(usize, usize)> = (0..nt).flat_map(|i| (i..nt).map(move |j| (i, j))).collect();
+    let out = TileOut(c.as_mut_ptr());
+    let ap = a.as_ptr() as usize;
+    let edge = |t: usize| (t * SYRK_TILE, ((t + 1) * SYRK_TILE).min(m));
+    with_blas_threads(1, || {
+        tiles.par_iter().for_each(|&(ti, tj)| {
+            let (r0, r1) = edge(ti);
+            let (s0, s1) = edge(tj);
+            let a_ptr = ap as *const f64;
+            let (k_i32, lda_i32, ldc) = (kdim as i32, lda as i32, m as i32);
+            // SAFETY: rows r0..r1 and s0..s1 of `a` lie inside it (`lda`
+            // checked by `syrk_operand`); the block of `c` at rows r0..r1,
+            // columns s0..s1 (row-major, leading dimension m) is written by
+            // this task alone; `c` does not alias `a`.
+            unsafe {
+                let c_blk = out.at(r0 * m + s0);
+                if ti == tj {
+                    let n_i32 = (r1 - r0) as i32;
+                    #[allow(clippy::manual_c_str_literals)]
+                    dsyrk_(
+                        b"L\0".as_ptr(),
+                        b"T\0".as_ptr(),
+                        &n_i32,
+                        &k_i32,
+                        &1.0,
+                        a_ptr.add(r0 * lda),
+                        &lda_i32,
+                        &beta,
+                        c_blk,
+                        &ldc,
+                    );
+                } else {
+                    // Fortran C(p, q) = c[r0+q][s0+p] = Σ_k a[s0+p][k]·a[r0+q][k]:
+                    // the larger index on M, as inside the one-call SYRK.
+                    let (mm, nn) = ((s1 - s0) as i32, (r1 - r0) as i32);
+                    #[allow(clippy::manual_c_str_literals)]
+                    dgemm_(
+                        b"T\0".as_ptr(),
+                        b"N\0".as_ptr(),
+                        &mm,
+                        &nn,
+                        &k_i32,
+                        &1.0,
+                        a_ptr.add(s0 * lda),
+                        &lda_i32,
+                        a_ptr.add(r0 * lda),
+                        &lda_i32,
+                        &beta,
+                        c_blk,
+                        &ldc,
+                    );
+                }
+            }
+        })
+    });
+}
+
+/// Copy the upper triangle of a row-major square matrix onto its lower one.
+fn mirror_upper_to_lower(out: &mut Array2<f64>) {
+    let m = out.nrows();
+    for i in 0..m {
+        for j in 0..i {
+            out[(i, j)] = out[(j, i)];
+        }
+    }
+}
+
+/// `A·Aᵀ` for a row-major `(m, k)` `a`, full symmetric `(m, m)`
+/// ([`syrk_upper_accumulate`] onto zeros, then mirrored).
+pub(crate) fn syrk_aat(a: &Array2<f64>) -> Array2<f64> {
+    let mut c = Array2::<f64>::zeros((a.nrows(), a.nrows()));
+    syrk_aat_into(a, &mut c);
+    c
+}
+
+/// Same as [`syrk_aat`], writing into a caller-provided `(m, m)` buffer instead
+/// of allocating. Lets per-frequency callers reuse one output buffer across
+/// many calls (see `dielectric_matrix_from_projection_into`).
+pub(crate) fn syrk_aat_into(a: &Array2<f64>, c: &mut Array2<f64>) {
+    syrk_upper_accumulate(a.view(), c, 0.0);
+    mirror_upper_to_lower(c);
+}
+
+/// Same as [`syrk_aat_into`], but accumulates (`beta=1`) into the caller's
+/// `(m, m)` buffer's upper triangle instead of overwriting it, and does not
+/// mirror. Used by the nov-panelled dielectric assembly
+/// ([`dielectric_matrix_from_projection_into_panelled`]) to sum
+/// `Σ_panels rhs_scaled_panel · rhs_scaled_panelᵀ` across panels without
+/// ever materializing the full `(m, nov)` scaled projection at once; the
+/// caller zeroes or seeds `c` first and mirrors once after the last panel.
+///
+/// Takes a view (not `&Array2`) so a panel can be passed directly with no
+/// copy: a full-width panel is a contiguous row-major sub-slice of the
+/// caller's `(m, panel_width)` scratch, and a ragged final panel
+/// (`w < panel_width`) is its column slice, whose row stride `panel_width`
+/// is passed to BLAS as the leading dimension.
+pub(crate) fn syrk_aat_accumulate_into(a: ArrayView2<f64>, c: &mut Array2<f64>) {
+    syrk_upper_accumulate(a, c, 1.0);
 }
 
 /// Build the (nov,) array of per-(ia) scale factors s_ia = sqrt(4·e_ia / (ω²+e_ia²)).
@@ -500,6 +519,30 @@ pub fn dielectric_matrix_from_projection_into_panelled(
     out: &mut Array2<f64>,
 ) {
     let m = y.shape()[0];
+    assert_eq!(out.shape(), &[m, m], "out shape");
+    out.fill(0.0);
+    accumulate_scaled_projection(y, scale, rhs_scaled_panel, out);
+    // Mirror upper → lower ONCE, after all panels have accumulated (each
+    // panel's dsyrk_ call only wrote/accumulated into one triangle).
+    finish_panelled_dielectric(out);
+}
+
+/// Accumulate `(y∘s)(y∘s)ᵀ` (`s` = `scale` broadcast over rows) into ONE
+/// triangle of `out` (`beta = 1`), `nov` columns at a time in panels of the
+/// scratch's width: the panel loop shared by the closed-shell
+/// ([`dielectric_matrix_from_projection_into_panelled`]) and open-shell
+/// ([`dielectric_matrix_unrestricted_from_projections_into`]) assemblies.
+/// The caller zeroes or seeds `out` and mirrors it afterwards.
+///
+/// `rhs_scaled_panel` must have exactly `m` rows and at least 1 column; its
+/// column count is read as the (fixed) panel width.
+fn accumulate_scaled_projection(
+    y: &Array2<f64>,
+    scale: &Array1<f64>,
+    rhs_scaled_panel: &mut Array2<f64>,
+    out: &mut Array2<f64>,
+) {
+    let m = y.shape()[0];
     let nov = scale.len();
     assert_eq!(y.shape()[1], nov);
     assert_eq!(out.shape(), &[m, m], "out shape");
@@ -510,44 +553,111 @@ pub fn dielectric_matrix_from_projection_into_panelled(
     );
     let panel_width = rhs_scaled_panel.shape()[1].max(1);
 
-    out.fill(0.0);
     let mut col0 = 0usize;
     while col0 < nov {
         let col1 = (col0 + panel_width).min(nov);
-        let w = col1 - col0;
-
-        // View the panel's columns of y and scale, sub-slicing the scratch
-        // buffer down to the (possibly narrower) final panel width so
-        // syrk_aat_accumulate_into sees exactly (m, w).
-        let y_panel = y.slice(ndarray::s![.., col0..col1]);
-        let mut panel_view = rhs_scaled_panel.slice_mut(ndarray::s![.., ..w]);
-        panel_view.assign(&y_panel);
-        let scale_panel = scale.slice(ndarray::s![col0..col1]);
-        let scale_row = scale_panel.view().insert_axis(Axis(0));
-        Zip::from(&mut panel_view)
-            .and_broadcast(scale_row)
-            .for_each(|x, &s| *x *= s);
-
-        // A ragged final panel (w < panel_width) is a column slice of the
-        // (m, panel_width) scratch; it is passed as that strided view (row
-        // stride = BLAS leading dimension), so no copy is ever made and the
-        // per-worker footprint is the scratch alone, as `quad_panel_width`
-        // charges it. Bitwise the copy's result
-        // (`syrk_on_a_strided_column_slice_is_the_copy_bitwise`).
-        syrk_aat_accumulate_into(panel_view.view(), out);
-
+        accumulate_scaled_panel(
+            y.slice(ndarray::s![.., col0..col1]),
+            scale.slice(ndarray::s![col0..col1]),
+            rhs_scaled_panel,
+            out,
+        );
         col0 = col1;
     }
+}
+
+/// One panel of [`accumulate_scaled_projection`]: `out += (y_p∘s_p)(y_p∘s_p)ᵀ`
+/// into ONE triangle, for the `(m, w)` columns `y_panel` of a projection and
+/// their scale factors, scaled in the first `w` columns of the `(m, W)`
+/// scratch (`w ≤ W`). Shared by the in-core panel loop and the panel-outer
+/// loop over a stored `B_ov` (`crate::b_ov_store`), so the two run the same
+/// arithmetic on the same panel and give the same bits.
+pub(crate) fn accumulate_scaled_panel(
+    y_panel: ArrayView2<f64>,
+    scale_panel: ndarray::ArrayView1<f64>,
+    rhs_scaled_panel: &mut Array2<f64>,
+    out: &mut Array2<f64>,
+) {
+    let w = y_panel.ncols();
+    // Sub-slice the scratch down to the (possibly narrower) final panel width
+    // so syrk_aat_accumulate_into sees exactly (m, w).
+    let mut panel_view = rhs_scaled_panel.slice_mut(ndarray::s![.., ..w]);
+    panel_view.assign(&y_panel);
+    let scale_row = scale_panel.insert_axis(Axis(0));
+    Zip::from(&mut panel_view)
+        .and_broadcast(scale_row)
+        .for_each(|x, &s| *x *= s);
+
+    // A ragged final panel (w < panel_width) is a column slice of the
+    // (m, panel_width) scratch; it is passed as that strided view (row
+    // stride = BLAS leading dimension), so no copy is ever made and the
+    // per-worker footprint is the scratch alone, as `quad_panel_width`
+    // charges it. Bitwise the copy's result
+    // (`syrk_on_a_strided_column_slice_is_the_copy_bitwise`).
+    syrk_aat_accumulate_into(panel_view.view(), out);
+}
+
+/// `out += I`, then the upper triangle copied onto the lower: the close of
+/// every panelled dielectric assembly, after the last panel's one-triangle
+/// SYRK.
+pub(crate) fn finish_panelled_dielectric(out: &mut Array2<f64>) {
+    for alpha in 0..out.nrows() {
+        out[(alpha, alpha)] += 1.0;
+    }
+    mirror_upper_to_lower(out);
+}
+
+/// `out = I + Σ_c (y_c∘s_c)(y_c∘s_c)ᵀ` over χ₀ channels `(y_c, s_c)`, each
+/// accumulated through [`accumulate_scaled_projection`] into ONE triangle of
+/// `out` (so the channels are summed before the mirror), `scratch`'s width at
+/// a time: the static-eigensolve assembly of
+/// [`crate::lanczos::full_rank_static_eigs`]. With one channel and a scratch
+/// at least `nov` wide it is bitwise [`dielectric_matrix_from_projection_into`]
+/// (a `beta = 1` SYRK onto zeros is the `beta = 0` one), panelled it is
+/// [`dielectric_matrix_from_projection_into_panelled`].
+pub(crate) fn dielectric_matrix_of_channels_into(
+    channels: &[(&Array2<f64>, &Array1<f64>)],
+    scratch: &mut Array2<f64>,
+    out: &mut Array2<f64>,
+) {
+    out.fill(0.0);
+    for &(y, scale) in channels {
+        accumulate_scaled_projection(y, scale, scratch, out);
+    }
+    finish_panelled_dielectric(out);
+}
+
+/// Open-shell ε̃_U(iω) = I + Π_α + Π_β in the subspace whose PRECOMPUTED
+/// projections are `y_σ = Vᵀ B_σ` (each `(m, nov_σ)`), with `scale_σ` the
+/// per-spin `sqrt(2 e_ia / (ω² + e_ia²))` factors
+/// ([`build_scale_factors_with_prefactor`], prefactor 2).
+///
+/// The projections are frequency-independent, so a frequency loop forms them
+/// once and calls this per ω with only the scales (the closed-shell loop's
+/// schedule). Each spin goes through the closed-shell panel loop
+/// (`accumulate_scaled_projection`); `rhs_scaled_panel` is `(m, k)` for any
+/// `k ≥ 1` (`k ≥ max nov_σ` is one panel per spin) and `chi` is `(m, m)`
+/// scratch for the β block. Summed as `(I + Π_α) + Π_β`, the order of
+/// [`dielectric_matrix_unrestricted`]'s original per-ω form.
+pub fn dielectric_matrix_unrestricted_from_projections_into(
+    (y_a, scale_a): (&Array2<f64>, &Array1<f64>),
+    (y_b, scale_b): (&Array2<f64>, &Array1<f64>),
+    rhs_scaled_panel: &mut Array2<f64>,
+    chi: &mut Array2<f64>,
+    out: &mut Array2<f64>,
+) {
+    let m = y_a.nrows();
+    assert_eq!(y_b.nrows(), m, "both spins project onto the same subspace");
+    out.fill(0.0);
+    accumulate_scaled_projection(y_a, scale_a, rhs_scaled_panel, out);
+    mirror_upper_to_lower(out);
     for alpha in 0..m {
         out[(alpha, alpha)] += 1.0;
     }
-    // Mirror upper → lower ONCE, after all panels have accumulated (each
-    // panel's dsyrk_ call only wrote/accumulated into one triangle).
-    for i in 0..m {
-        for j in 0..i {
-            out[(i, j)] = out[(j, i)];
-        }
-    }
+    chi.fill(0.0);
+    accumulate_scaled_projection(y_b, scale_b, rhs_scaled_panel, chi);
+    mirror_upper_to_lower(chi);
+    *out += &*chi;
 }
 
 /// Apply the dielectric matrix to a block of trial vectors: returns ε̃ · V.
@@ -619,6 +729,10 @@ pub fn dielectric_apply_unrestricted(
 }
 
 /// Unrestricted ε̃ in subspace V: V^T (I + Π_α + Π_β) V.
+///
+/// Forms both projections `y_σ = Vᵀ B_σ` for this one ω; a frequency loop
+/// forms them once instead and calls
+/// [`dielectric_matrix_unrestricted_from_projections_into`] per ω.
 pub fn dielectric_matrix_unrestricted(
     v_mat: &Array2<f64>,
     chan_a: &RpaChannel,
@@ -626,26 +740,45 @@ pub fn dielectric_matrix_unrestricted(
     omega: f64,
 ) -> Array2<f64> {
     let m = v_mat.ncols();
-    let mut eps_mat = Array2::<f64>::zeros((m, m));
-    for alpha in 0..m {
-        eps_mat[(alpha, alpha)] = 1.0;
-    }
-    for chan in [chan_a, chan_b] {
-        let RpaChannel {
-            b_ov,
-            eps_occ,
-            eps_vir,
-        } = *chan;
-        let scale = build_scale_factors_with_prefactor(eps_occ, eps_vir, omega, 2.0);
-        let mut rhs_scaled = v_mat.t().dot(b_ov);
-        let scale_row = scale.view().insert_axis(Axis(0));
-        Zip::from(&mut rhs_scaled)
-            .and_broadcast(scale_row)
-            .for_each(|x, &s| *x *= s);
-        let chi_sigma = syrk_aat(&rhs_scaled);
-        eps_mat += &chi_sigma;
-    }
-    eps_mat
+    let (y_a, y_b) = unrestricted_projections(v_mat, chan_a, chan_b);
+    let (s_a, s_b) = unrestricted_scales(chan_a, chan_b, omega);
+    let width = s_a.len().max(s_b.len()).max(1);
+    let mut rhs = Array2::<f64>::zeros((m, width));
+    let mut chi = Array2::<f64>::zeros((m, m));
+    let mut out = Array2::<f64>::zeros((m, m));
+    dielectric_matrix_unrestricted_from_projections_into(
+        (&y_a, &s_a),
+        (&y_b, &s_b),
+        &mut rhs,
+        &mut chi,
+        &mut out,
+    );
+    out
+}
+
+/// The frequency-independent projections `(Vᵀ B_α, Vᵀ B_β)` of an
+/// open-shell dielectric.
+pub(crate) fn unrestricted_projections(
+    v_mat: &Array2<f64>,
+    chan_a: &RpaChannel,
+    chan_b: &RpaChannel,
+) -> (Array2<f64>, Array2<f64>) {
+    (v_mat.t().dot(chan_a.b_ov), v_mat.t().dot(chan_b.b_ov))
+}
+
+/// The per-spin χ₀ scale factors (prefactor 2) of an open-shell dielectric
+/// at `omega`.
+pub(crate) fn unrestricted_scales(
+    chan_a: &RpaChannel,
+    chan_b: &RpaChannel,
+    omega: f64,
+) -> (Array1<f64>, Array1<f64>) {
+    let scale = |c: &RpaChannel| {
+        let s = build_scale_factors_with_prefactor(c.eps_occ, c.eps_vir, omega, 2.0);
+        assert_eq!(c.b_ov.shape()[1], s.len());
+        s
+    };
+    (scale(chan_a), scale(chan_b))
 }
 
 #[cfg(test)]
@@ -668,6 +801,35 @@ mod tests {
         syrk_aat_accumulate_into(owned.view(), &mut b);
         let bits = |x: &Array2<f64>| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&a), bits(&b));
+    }
+
+    /// The tiled SYRK gives the one-call SYRK's bits, accumulating and
+    /// overwriting, on a contiguous and a strided operand, at shapes with a
+    /// ragged last tile and an odd `k`.
+    #[test]
+    fn tiled_syrk_is_the_one_call_bits() {
+        for &(m, k, width) in &[
+            (SYRK_TILE + 37, 129, 133),
+            (2 * SYRK_TILE + 1, 64, 64),
+            (700, 7, 9),
+        ] {
+            let buf = Array2::from_shape_fn((m, width), |(i, j)| {
+                ((i * 37 + j * 11) % 23) as f64 * 0.137 - 1.3
+            });
+            let a = buf.slice(ndarray::s![.., ..k]);
+            let seed = Array2::from_shape_fn((m, m), |(i, j)| ((i + 3 * j) % 7) as f64 * 0.01);
+            for beta in [0.0, 1.0] {
+                let (mut tiled, mut one) = (seed.clone(), seed.clone());
+                syrk_upper_accumulate(a, &mut tiled, beta);
+                syrk_upper_one_call(a, &mut one, beta);
+                let same = tiled
+                    .iter()
+                    .zip(&one)
+                    .all(|(x, y)| x.to_bits() == y.to_bits());
+                assert!(same, "m {m}, k {k}, beta {beta}");
+                assert_ne!(tiled, seed, "vacuous");
+            }
+        }
     }
 
     #[test]

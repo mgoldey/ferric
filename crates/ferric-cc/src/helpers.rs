@@ -30,15 +30,7 @@ pub fn closed_shell_counts(mol: &Molecule, rhf: &ScfResult) -> Result<(usize, us
         )));
     }
     let nocc = (nelec / 2) as usize;
-    let c = rhf.mos_r();
-    let is_zero = |p: usize| c.column(p).iter().all(|&x| x == 0.0);
-    let nmo = (0..c.ncols()).take_while(|&p| !is_zero(p)).count();
-    if (nmo..c.ncols()).any(|p| !is_zero(p)) {
-        return Err(FerricError::General(format!(
-            "RHF MO coefficients have a zero column at {nmo} followed by nonzero columns; \
-             the dropped linear-dependence columns must trail the retained ones"
-        )));
-    }
+    let nmo = ferric_mp2::rimp2::retained_mo_count(rhf.mos_r())?;
     if nocc > nmo {
         return Err(FerricError::General(format!(
             "{nelec} electrons need {nocc} occupied orbitals but the RHF reference retains \

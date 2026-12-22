@@ -178,11 +178,12 @@ pub(crate) struct PyCdftResult {
     pub(crate) spins: Vec<ferric_dft::cdft::SpinChannel>,
     pub(crate) weight_matrices: Vec<Array2<f64>>,
     pub(crate) overlap: Array2<f64>,
-    // Every run_cdft input that changes the electronic Hamiltonian (functional,
-    // J/K fitting, exchange builder, XC grid, external potential), rendered
-    // exactly (Debug prints f64 in shortest round-trip form). cdft_coupling
-    // refuses two states whose keys differ: the Wu-Van Voorhis formula assumes
-    // one shared H, and the overlap/occupation checks cannot see these inputs.
+    /// Every run_cdft input that changes the electronic Hamiltonian (functional,
+    /// J/K fitting, exchange builder, XC grid, external potential), rendered
+    /// exactly (Debug prints f64 in shortest round-trip form). cdft_coupling
+    /// refuses two states whose keys differ: the Wu-Van Voorhis formula assumes
+    /// one shared H, and the overlap/occupation checks cannot see these inputs.
+    #[pyo3(get)]
     pub(crate) hamiltonian_key: String,
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
 }
@@ -283,7 +284,11 @@ impl PyCdftResult {
 /// not its Debug form, which also carries the symbol as typed ("He" vs "he")
 /// and would refuse two identical Hamiltonians.
 pub(crate) fn cdft_hamiltonian_key(emol: &Molecule, config: &RhfConfig) -> String {
-    let effective_aux = |a: &Option<String>| a.clone().filter(|s| !s.is_empty());
+    let effective_aux = |a: &Option<ferric_scf::options::AuxBasis>| {
+        a.as_ref()
+            .and_then(|a| a.fit())
+            .map(|f| f.label().to_string())
+    };
     let nuclei: Vec<(i32, bool, i32, [u64; 3])> = emol
         .atoms
         .iter()
@@ -374,7 +379,7 @@ pub(crate) fn cdft_hamiltonian_key(emol: &Molecule, config: &RhfConfig) -> Strin
     level_shift=None, mom_after_iter=None,
     point_charges=None, external_field=None, memory_budget_gb=None,
     guess=None, grid_radial=None, grid_angular=None,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, scf_ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_cdft(
@@ -392,8 +397,8 @@ pub(crate) fn run_cdft(
     diis_size: Option<usize>,
     integral_thresh: Option<f64>,
     k_builder: Option<&str>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     scf_ri_k_precision: Option<&str>,
     level_shift: Option<f64>,
     mom_after_iter: Option<usize>,
@@ -407,8 +412,11 @@ pub(crate) fn run_cdft(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyCdftResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use ferric_dft::cdft::{Constraint, SpinChannel};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let value_err = |msg: String| crate::errors::input_err(msg);
     // `max_outer` is this driver's own iteration; the bare SCF spellings are
     // deprecated aliases of the `scf_`-prefixed ones.
@@ -567,8 +575,8 @@ pub(crate) fn run_cdft(
         // Same shared parser as run_rhf/run_uhf/run_dft, so "exact"/"off" mean
         // exact J/K here too and cdft_coupling's Hamiltonian key sees one
         // spelling for one Hamiltonian.
-        df_j_aux: df_j_aux.map(ferric_scf::options::AuxBasis::parse),
-        df_k_aux: df_k_aux.map(ferric_scf::options::AuxBasis::parse),
+        df_j_aux: df_j_aux.map(crate::AuxArg::into_inner),
+        df_k_aux: df_k_aux.map(crate::AuxArg::into_inner),
         ri_j_precision: parse_ri_j_precision(scf_ri_j_precision)?,
         ri_k_precision: parse_ri_k_precision(scf_ri_k_precision)?,
         mom_after_iter,
@@ -591,6 +599,7 @@ pub(crate) fn run_cdft(
     // run_qmmm, left for its own PR (ARCHITECTURE.md, 11a follow-ups).
     .with_level_shift(level_shift.unwrap_or(defaults.level_shift));
     config.constraints = cons;
+    config.ri_k_local = scf_ri_k_local;
     config.cdft_lambda_tol = lambda_tol;
     config.cdft_max_outer = max_outer;
     config.cdft_stability_descent = stability_descent.unwrap_or(defaults.cdft_stability_descent);

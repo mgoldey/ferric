@@ -10,7 +10,7 @@ use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::lmp2_amplitude::{amplitude_lmp2, AmplitudeLmp2Config};
+use ferric_mp2::lmp2_amplitude::{amplitude_lmp2, AmplitudeLmp2Config, CgEnergyTarget};
 use ferric_mp2::lmp2_direct::{amplitude_lmp2_direct, DirectConfig, Eri3Pass};
 #[allow(dead_code)]
 #[path = "common/bench_rhf_cache.rs"]
@@ -27,22 +27,41 @@ struct Setup {
 /// FERRIC_LMP2_BENCH_RHF_CACHE=<dir> reuses the RHF across processes; see
 /// `common/bench_rhf_cache.rs`. No bench stage timer covers this function.
 fn setup(xyz: &str) -> Setup {
-    let xyz_path = format!(
+    let xyz_path = testdata_molecule(xyz);
+    let mol = Molecule::load_xyz(&xyz_path).unwrap();
+    setup_with(mol, |mol, obs, obs_bs, aux_bs| {
+        bench_rhf_cache::setup_rhf(
+            &xyz_path,
+            mol,
+            obs,
+            ("6-31g", obs_bs),
+            ("cc-pvdz-ri", aux_bs),
+        )
+    })
+}
+
+fn testdata_molecule(xyz: &str) -> String {
+    format!(
         "{}/../../testdata/molecules/{xyz}",
         env!("CARGO_MANIFEST_DIR")
-    );
-    let mol = Molecule::load_xyz(&xyz_path).unwrap();
+    )
+}
+
+/// 6-31G / cc-pvdz-ri bases on `mol` and the RHF from `rhf_of`.
+fn setup_with(
+    mol: Molecule,
+    rhf_of: impl FnOnce(
+        &Molecule,
+        &PreparedBasis,
+        &basis::BasisSet,
+        &basis::BasisSet,
+    ) -> ferric_scf::result::ScfResult,
+) -> Setup {
     let obs_bs = basis::bundled("6-31g").unwrap();
     let obs = PreparedBasis::new(&mol, &obs_bs).unwrap();
     let aux_bs = basis::bundled("cc-pvdz-ri").unwrap();
     let dfbs = PreparedBasis::new(&mol, &aux_bs).unwrap();
-    let rhf = bench_rhf_cache::setup_rhf(
-        &xyz_path,
-        &mol,
-        &obs,
-        ("6-31g", &obs_bs),
-        ("cc-pvdz-ri", &aux_bs),
-    );
+    let rhf = rhf_of(&mol, &obs, &obs_bs, &aux_bs);
     Setup {
         mol,
         obs,
@@ -108,7 +127,7 @@ fn trivial_limit_matches_global_domain_fit_and_canonical() {
         compute_reference: true,
         eps: 0.0,
         frozen_core: 1,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let glob_cfg = AmplitudeLmp2Config {
         fit_radius_bohr: Some(1e6),
@@ -160,7 +179,7 @@ fn trivial_limit_holds_for_erfc() {
         compute_reference: true,
         eps: 0.0,
         frozen_core: 0,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let (dir, _) = amplitude_lmp2_direct(
         &su.mol,
@@ -571,7 +590,7 @@ fn terfc_direct_probe() {
             compute_reference: true,
             eps: 0.0,
             frozen_core: fc,
-            ..Default::default()
+            ..AmplitudeLmp2Config::strict_cg()
         };
         let (coul, _) = amplitude_lmp2_direct(
             &su.mol,
@@ -804,7 +823,7 @@ fn aux_major_trivial_limit_matches_canonical() {
             eps: 0.0,
             frozen_core: 4,
             compute_reference: true,
-            ..Default::default()
+            ..AmplitudeLmp2Config::strict_cg()
         };
         let dcfg = DirectConfig {
             eri3_pass: Eri3Pass::AuxMajor,
@@ -903,11 +922,14 @@ fn bench_direct_alkane_series() {
         // pinned: the auto budget (0.8×RAM) ignores the bench's cgroup cap
         // and memcg-OOMs the C32 reference — the budget-vs-enforcement trap
         scratch_budget_bytes: 1usize << 30,
+        slab_budget_bytes: DirectConfig::production().slab_budget_bytes,
         // OFF here: the sweep measures the distance-map configuration the
         // §28-§29 rows were recorded with (screen rows get their own sweep)
         virt_schwarz_kappa: None,
         split_eri3_timers: bench_split_eri3(bench_env("FERRIC_LMP2_BENCH_SPLIT_ERI3").as_deref()),
         eri3_pass,
+        // the bench measures the fit itself; the skip has its own bench
+        pair_skip: Default::default(),
         mpi: None,
     };
     println!(
@@ -1091,6 +1113,66 @@ fn production_maps_error_is_subdominant_to_eps_truncation() {
     // run), so shrinkage/saturation is a SWEEP observable on the alkane
     // series (protocol: do not declare below the onset), while the energy
     // sub-dominance above is size-independent and is the assertion.
+}
+
+/// PAIR-GATE TRIVIAL LIMIT on the production integral-direct model: the
+/// gate code runs (`pair_gate_cal = Some`) but keeps every pair, and the run
+/// must be BIT-identical to the gate-off run (`None`). Two inert limits:
+/// (a) ε = 1e-4 with a calibration so large that every estimate clears
+/// θ = 1e-2·ε, (b) ε = 0 (θ = 0) at an aggressive calibration. The liveness arm
+/// shows the comparison is not vacuous: at the live calibration and
+/// ε = 1e-4 the gate removes pairs and moves the energy.
+#[test]
+fn pair_gate_trivial_limit_is_bitwise_gate_off() {
+    let run = |su: &Setup, fc: usize, eps: f64, cal: Option<f64>| {
+        let cfg = AmplitudeLmp2Config {
+            pair_gate_cal: cal,
+            ..AmplitudeLmp2Config::production(eps, fc, None)
+        };
+        amplitude_lmp2_direct(
+            &su.mol,
+            &su.obs,
+            &su.obs_bs,
+            &su.dfbs,
+            Operator::coulomb(),
+            &su.rhf,
+            &cfg,
+            &DirectConfig::production(),
+        )
+        .unwrap()
+        .0
+    };
+    // The Coulomb calibration of the 2026-08-14 rig (book §amplitude-lmp2-algorithm step 5).
+    let live = 0.7;
+    let c12 = setup("alkane_12.xyz");
+    // ε = 0 keeps every element, so its arm runs on the smaller C8, at a
+    // calibration (1e-6) that would gate nearly every pair at any θ > 0:
+    // θ = 0 alone must keep them (a floored θ fails this arm; a live
+    // calibration gates nothing on C8 even at θ ~ 1e-8 and would not).
+    let c8 = setup("alkane_8.xyz");
+    for (su, fc, eps, cal) in [(&c12, 12, 1e-4, 1e30), (&c8, 8, 0.0, 1e-6)] {
+        let off = run(su, fc, eps, None);
+        let on = run(su, fc, eps, Some(cal));
+        assert_eq!(on.n_pairs_gated, 0, "eps {eps:e} cal {cal:e}");
+        assert_eq!(on.n_pairs_unique, off.n_pairs_unique, "eps {eps:e}");
+        assert_eq!(
+            on.e_corr.to_bits(),
+            off.e_corr.to_bits(),
+            "eps {eps:e} cal {cal:e}: gate-on {:.15} vs gate-off {:.15}",
+            on.e_corr,
+            off.e_corr
+        );
+    }
+    let off = run(&c12, 12, 1e-4, None);
+    let on = run(&c12, 12, 1e-4, Some(live));
+    eprintln!(
+        "C12 eps 1e-4 cal {live}: gated {} of {} pairs, dE {:.3e} Ha",
+        on.n_pairs_gated,
+        off.n_pairs_unique,
+        on.e_corr - off.e_corr
+    );
+    assert!(on.n_pairs_gated > 0, "the live gate removed nothing on C12");
+    assert_ne!(on.e_corr.to_bits(), off.e_corr.to_bits());
 }
 
 /// SCHWARZ VIRTUAL-CANDIDATE SCREEN (`virt_schwarz_kappa`, prototype GO in
@@ -2131,8 +2213,9 @@ fn fvv_sparse_rho_rejects_nan_and_negative() {
 
 // ---- the adaptive PCG tolerance ----
 
-/// One row of the tolerance claim: the default against an explicit 1e-11 from
-/// the same code. `check` asserts |ΔE| <= reported bound <= 1e-10 Ha, no
+/// One row of the tolerance claim: the strict rule (`CgEnergyTarget::Strict`,
+/// the default before the 1e-7 Ha energy target) against an explicit 1e-11
+/// from the same code. `check` asserts |ΔE| <= reported bound <= 1e-10 Ha, no
 /// tightening, and the certificate-facing outcome. Matvecs = iterations + 1
 /// (the Hylleraas energy's own). Artifact hypothesis: a bound or energy that
 /// did not track the residual would break |ΔE| <= bound on some row, and an
@@ -2153,7 +2236,7 @@ fn rtol_row(xyz: &str, fc: usize, opn: &str, op: Operator, cal: f64, in_core: bo
         frozen_core: fc,
         pair_gate_cal: Some(cal),
         cg_rtol: rtol,
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let run_direct = |rtol| {
         amplitude_lmp2_direct(
@@ -2200,7 +2283,7 @@ fn rtol_row(xyz: &str, fc: usize, opn: &str, op: Operator, cal: f64, in_core: bo
         assert!(new.cg_converged && strict.cg_converged);
         assert_eq!(strict.cg_rtol_outcome.source, CgRtolSource::Explicit);
         assert_eq!(strict.cg_rtol_outcome.rtol_used, 1e-11);
-        assert_eq!(o.source, CgRtolSource::AdaptiveDefault);
+        assert_eq!(o.source, CgRtolSource::Strict);
         assert_eq!(o.target_met, Some(true), "{xyz} {opn} {path}");
         assert!(bound <= 1e-10, "{xyz} {opn} {path}: bound {bound:.3e}");
         assert!(
@@ -2305,7 +2388,7 @@ fn tightening_fires_and_meets_a_low_target() {
         );
         let lam = operator_lambda_min_lower_bound(&f_oo, &f_vv).unwrap();
         let derived = 0.5 * (target * lam / 3.0).sqrt() / pattern_rhs_norm(&rg);
-        assert_eq!(o.source, CgRtolSource::AdaptiveDefault);
+        assert_eq!(o.source, CgRtolSource::Strict);
         assert!(o.tightened, "target {target:.0e} did not fire");
         assert_eq!(o.rtol_used, derived.max(1e-11));
         assert_eq!(o.target_met, Some(true));
@@ -2340,6 +2423,195 @@ fn unreachable_target_is_reported() {
     assert_eq!(o.rtol_used, 1e-9);
     assert_eq!(o.target_met, Some(false));
     assert!(bound > 1e-40 && b.solve.relres > 1e-11);
+}
+
+/// The energy-target stop starts AT the residual its target derives (a
+/// quarter of the target on the bound), clamped to [floor, ceiling]; it meets
+/// the target on the true residual, and its energy is within the bound of a
+/// 1e-13 solve. The default target (1e-7 Ha) stops earlier than the strict
+/// rule; a huge target is held at the ceiling, never above it.
+/// Mutants seen to fail: the start ignoring the target (always the ceiling);
+/// the ceiling clamp dropped.
+#[test]
+fn energy_target_stop_starts_at_its_derived_residual_and_meets_its_target() {
+    use ferric_mp2::lmp2_amplitude::{
+        hylleraas_energy, operator_lambda_min_lower_bound, pattern_rhs_norm,
+        rtol_for_energy_target, solve_under_rtol_policy, CgRtolPolicy, CgRtolSource, PolicySolve,
+        LMP2_CG_RTOL_CEILING, LMP2_CG_RTOL_STRICT,
+    };
+    let (rg, f_oo, f_vv) = production_ragged_op("alkane_4.xyz", 4, 1e-4, Operator::coulomb(), 0.7);
+    let run = |p| solve_under_rtol_policy(&rg, &f_oo, &f_vv, p, 400, usize::MAX, 0.0).unwrap();
+    let reference = run(adaptive(1e-13, 1e-13, 1.0)).budgeted;
+    let e_ref = hylleraas_energy(&rg, &f_oo, reference.plan(), &reference.solve.t).unwrap();
+    let lam = operator_lambda_min_lower_bound(&f_oo, &f_vv).unwrap();
+    let bnorm = pattern_rhs_norm(&rg);
+    let strict = run(CgRtolPolicy::from_settings(None, CgEnergyTarget::Strict));
+    let mut iters_at = Vec::new();
+    for target in [1e-6, 1e-7, 1e-9] {
+        let PolicySolve {
+            budgeted: b,
+            outcome: o,
+            bound,
+            e_hylleraas,
+            ..
+        } = run(CgRtolPolicy::from_settings(
+            None,
+            CgEnergyTarget::Ha(target),
+        ));
+        let de = e_hylleraas - e_ref;
+        eprintln!(
+            "ENERGY-TARGET {target:.0e}: rtol {:.3e} iters {} (strict {}) bound {bound:.3e} \
+             dE {de:+.3e}",
+            o.rtol_used, b.solve.iterations, strict.budgeted.solve.iterations
+        );
+        let derived = rtol_for_energy_target(bnorm, lam, target);
+        assert_eq!(derived, 0.5 * (target * lam / 3.0).sqrt() / bnorm);
+        assert_eq!(o.source, CgRtolSource::EnergyBound);
+        assert_eq!(o.source.as_str(), "energy-bound");
+        assert_eq!(
+            o.rtol_used,
+            derived.clamp(LMP2_CG_RTOL_STRICT, LMP2_CG_RTOL_CEILING)
+        );
+        assert!(!o.tightened, "the derived start already meets the target");
+        assert_eq!(o.target_ha, Some(target));
+        assert_eq!(o.target_met, Some(true));
+        assert!(b.solve.converged && bound <= target);
+        assert!(de.abs() <= bound + 1e-14, "dE {de:.3e} bound {bound:.3e}");
+        iters_at.push(b.solve.iterations);
+    }
+    // a looser target takes no more iterations; 1e-7 stops before strict
+    assert!(iters_at.windows(2).all(|w| w[0] <= w[1]), "{iters_at:?}");
+    assert!(iters_at[1] < strict.budgeted.solve.iterations);
+    // a target no residual reaches on this scale is held at the ceiling
+    let huge = run(CgRtolPolicy::from_settings(None, CgEnergyTarget::Ha(1e6)));
+    assert!(rtol_for_energy_target(bnorm, lam, 1e6) > LMP2_CG_RTOL_CEILING);
+    assert_eq!(huge.outcome.rtol_used, LMP2_CG_RTOL_CEILING);
+    assert!(huge.budgeted.solve.relres <= LMP2_CG_RTOL_CEILING);
+}
+
+/// The default stop is the 1e-7 Ha energy target, in the library default and
+/// the production config alike, and `CgEnergyTarget::Strict` is the earlier
+/// adaptive policy exactly (the same policy value, so the same code path:
+/// iterations, amplitudes and energy bits; `local_family_bits` in ferric-cc
+/// pins the bits recorded before the default changed through this setting).
+/// An explicit `cg_rtol` still wins, and a bad target or keyword is refused.
+/// Through the driver, the default stops earlier than strict and stays within
+/// its bound of the strict energy.
+#[test]
+fn strict_setting_reproduces_the_old_rule_and_the_default_is_the_1e7_target() {
+    use ferric_mp2::lmp2_amplitude::{
+        AmplitudeLmp2Config, CgRtolPolicy, CgRtolSource, LMP2_CG_ENERGY_ERROR_TARGET,
+        LMP2_CG_ENERGY_TARGET_DEFAULT, LMP2_CG_RTOL_CEILING, LMP2_CG_RTOL_DEFAULT,
+        LMP2_CG_RTOL_STRICT,
+    };
+    assert_eq!(LMP2_CG_ENERGY_TARGET_DEFAULT, 1e-7);
+    let default_target = CgEnergyTarget::Ha(LMP2_CG_ENERGY_TARGET_DEFAULT);
+    assert_eq!(CgEnergyTarget::default(), default_target);
+    assert_eq!(
+        AmplitudeLmp2Config::default().cg_energy_target,
+        default_target
+    );
+    let prod = AmplitudeLmp2Config::production(1e-4, 4, None);
+    assert_eq!(prod.cg_energy_target, default_target);
+    assert_eq!(
+        CgRtolPolicy::from_settings(prod.cg_rtol, prod.cg_energy_target),
+        CgRtolPolicy::EnergyBound {
+            target_ha: 1e-7,
+            floor: LMP2_CG_RTOL_STRICT,
+            ceiling: LMP2_CG_RTOL_CEILING,
+        }
+    );
+    // the rule before the default changed, literally
+    let old = CgRtolPolicy::Adaptive {
+        start: LMP2_CG_RTOL_DEFAULT,
+        floor: LMP2_CG_RTOL_STRICT,
+        target_ha: LMP2_CG_ENERGY_ERROR_TARGET,
+    };
+    assert_eq!(
+        (LMP2_CG_RTOL_DEFAULT, LMP2_CG_ENERGY_ERROR_TARGET),
+        (1e-6, 1e-10)
+    );
+    assert_eq!(
+        CgRtolPolicy::from_settings(None, CgEnergyTarget::Strict),
+        old
+    );
+    // the other PCG consumers' policy is untouched
+    assert_eq!(CgRtolPolicy::from_config(None), old);
+    assert_eq!(
+        CgRtolPolicy::from_settings(Some(1e-8), default_target),
+        CgRtolPolicy::Explicit(1e-8)
+    );
+    for bad in [0.0, -1e-7, f64::NAN, f64::INFINITY] {
+        assert!(CgEnergyTarget::Ha(bad).validate().is_err(), "{bad}");
+        assert!(CgEnergyTarget::from_ha(bad).is_err(), "{bad}");
+    }
+    assert!(CgEnergyTarget::Strict.validate().is_ok());
+    assert_eq!(
+        CgEnergyTarget::from_keyword("strict").unwrap(),
+        CgEnergyTarget::Strict
+    );
+    assert_eq!(
+        CgEnergyTarget::from_keyword(" Strict ").unwrap(),
+        CgEnergyTarget::Strict
+    );
+    let e = CgEnergyTarget::from_keyword("loose")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("unknown value \"loose\"") && e.contains("strict"),
+        "{e}"
+    );
+
+    let su = setup("alkane_4.xyz");
+    let run = |cfg: &AmplitudeLmp2Config| {
+        amplitude_lmp2(
+            &su.mol,
+            &su.obs,
+            &su.obs_bs,
+            &su.dfbs,
+            Operator::coulomb(),
+            &su.rhf,
+            cfg,
+        )
+    };
+    let strict_cfg = AmplitudeLmp2Config {
+        cg_energy_target: CgEnergyTarget::Strict,
+        ..prod.clone()
+    };
+    let s1 = run(&strict_cfg).unwrap();
+    let s2 = run(&strict_cfg).unwrap();
+    assert_eq!(s1.cg_rtol_outcome.source, CgRtolSource::Strict);
+    assert_eq!(s1.cg_rtol_outcome.rtol_used, LMP2_CG_RTOL_DEFAULT);
+    assert_eq!(
+        s1.cg_rtol_outcome.target_ha,
+        Some(LMP2_CG_ENERGY_ERROR_TARGET)
+    );
+    assert_eq!(s1.cg_iterations, s2.cg_iterations);
+    assert_eq!(s1.e_corr.to_bits(), s2.e_corr.to_bits());
+    let d = run(&prod).unwrap();
+    assert_eq!(d.cg_rtol_outcome.source, CgRtolSource::EnergyBound);
+    assert_eq!(d.cg_rtol_outcome.target_ha, Some(1e-7));
+    assert_eq!(d.cg_rtol_outcome.target_met, Some(true));
+    assert!(d.cg_energy_error_bound <= 1e-7);
+    assert!(
+        d.cg_iterations < s1.cg_iterations,
+        "{} vs {}",
+        d.cg_iterations,
+        s1.cg_iterations
+    );
+    let de = (d.e_corr - s1.e_corr).abs();
+    assert!(
+        de <= d.cg_energy_error_bound + s1.cg_energy_error_bound,
+        "dE {de:.3e} bounds {:.3e} + {:.3e}",
+        d.cg_energy_error_bound,
+        s1.cg_energy_error_bound
+    );
+    let bad = AmplitudeLmp2Config {
+        cg_energy_target: CgEnergyTarget::Ha(0.0),
+        ..prod
+    };
+    let e = run(&bad).unwrap_err().to_string();
+    assert!(e.contains("cg_energy_target"), "{e}");
 }
 
 /// Running out of iterations while tightening fails the solve, and the message
@@ -2480,8 +2752,9 @@ fn out_of_iterations_at_the_first_tolerance_is_an_error() {
     assert!(msg.contains(": ragged CG failed to converge"), "{msg}");
 }
 
-/// With no positive gap the bound is undefined: the adaptive policy runs at
-/// the strict tolerance from the start and never reports a met target.
+/// With no positive gap the bound is undefined: the strict rule and the
+/// default energy target both run at the 1e-11 tolerance from the start and
+/// never report a met target.
 #[test]
 fn no_gap_uses_the_strict_tolerance() {
     use ferric_mp2::lmp2_amplitude::{
@@ -2491,26 +2764,28 @@ fn no_gap_uses_the_strict_tolerance() {
     let (rg, f_oo, f_vv) = production_ragged_op("alkane_4.xyz", 4, 1e-4, Operator::coulomb(), 0.7);
     // only the bound reads f_vv: the operator lives in the pair blocks
     let closed = &f_vv - &(ndarray::Array2::<f64>::eye(f_vv.nrows()) * 100.0);
-    let PolicySolve {
-        budgeted: b,
-        outcome: o,
-        bound,
-        ..
-    } = solve_under_rtol_policy(
-        &rg,
-        &f_oo,
-        &closed,
-        CgRtolPolicy::from_config(None),
-        400,
-        usize::MAX,
-        0.0,
-    )
-    .unwrap();
-    assert_eq!(o.source, CgRtolSource::StrictNoGap);
-    assert_eq!(o.rtol_used, 1e-11);
-    assert!(!o.tightened && o.target_met.is_none() && bound.is_nan());
     let straight = solve_ragged_budgeted_with(&rg, &f_oo, 1e-11, 400, usize::MAX, 0.0);
-    assert!(bits_equal(&b.solve.t, &straight.solve.t));
+    for target in [CgEnergyTarget::Strict, CgEnergyTarget::default()] {
+        let PolicySolve {
+            budgeted: b,
+            outcome: o,
+            bound,
+            ..
+        } = solve_under_rtol_policy(
+            &rg,
+            &f_oo,
+            &closed,
+            CgRtolPolicy::from_settings(None, target),
+            400,
+            usize::MAX,
+            0.0,
+        )
+        .unwrap();
+        assert_eq!(o.source, CgRtolSource::StrictNoGap);
+        assert_eq!(o.rtol_used, 1e-11);
+        assert!(!o.tightened && o.target_met.is_none() && bound.is_nan());
+        assert!(bits_equal(&b.solve.t, &straight.solve.t));
+    }
 }
 
 /// An explicit tolerance is literal: the driver stops at it even with the
@@ -2736,4 +3011,139 @@ fn bound_constants_are_pinned_on_a_dense_system() {
         assert!((de / exact - 1.0).abs() < 1e-6, "{de:.6e} vs {exact:.6e}");
         assert!(de <= bound, "dE {de:.3e} > bound {bound:.3e}");
     }
+}
+
+/// REGRESSION (2026-11-25): n-C10H22 / aug-cc-pVDZ / aug-cc-pVDZ-RI under the
+/// PRODUCTION model and maps. The stage-3 Schwarz cut used to bound only the
+/// raw `(P|μν)`; the diffuse localized virtuals (max |C| ~ 10²) amplified
+/// the dropped triples into the transformed `(P|ia)`, moving C10 by
+/// -7.25 mHa and C12 by -91 mHa (79 mHa BELOW canonical). The fixed cut
+/// (coefficient-weighted, `schwarz_triple_factors`) moved C10 by 0.5 µHa.
+/// Bar: the cut's energy effect stays below 1e-5 Ha (eps 1e-4).
+/// Release, ~6 min cold (RHF ~5 min; FERRIC_LMP2_BENCH_RHF_CACHE=<dir>
+/// reuses it):
+///   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-mp2 --release --test \
+///     lmp2_direct -- --ignored --nocapture production_schwarz_cut_is_harmless_in_a_diffuse_basis
+#[ignore = "release only, ~6 min (aug-cc-pVDZ C10 RHF)"]
+#[test]
+fn production_schwarz_cut_is_harmless_in_a_diffuse_basis() {
+    let xyz_path = format!(
+        "{}/../../testdata/molecules/alkane_10.xyz",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mol = Molecule::load_xyz(&xyz_path).unwrap();
+    let obs_bs = basis::bundled("aug-cc-pvdz").unwrap();
+    let obs = PreparedBasis::new(&mol, &obs_bs).unwrap();
+    let aux_bs = basis::bundled("aug-cc-pvdz-ri").unwrap();
+    let dfbs = PreparedBasis::new(&mol, &aux_bs).unwrap();
+    let rhf = bench_rhf_cache::setup_rhf(
+        &xyz_path,
+        &mol,
+        &obs,
+        ("aug-cc-pvdz", &obs_bs),
+        ("aug-cc-pvdz-ri", &aux_bs),
+    );
+    let cfg = AmplitudeLmp2Config::production(1e-4, mol.auto_frozen_core(), None);
+    let run = |maps: &DirectConfig| {
+        amplitude_lmp2_direct(
+            &mol,
+            &obs,
+            &obs_bs,
+            &dfbs,
+            Operator::coulomb(),
+            &rhf,
+            &cfg,
+            maps,
+        )
+        .unwrap()
+    };
+    let (cut, st) = run(&DirectConfig::production());
+    let (nocut, _) = run(&DirectConfig {
+        schwarz_skip: 0.0,
+        ..DirectConfig::production()
+    });
+    let d = cut.e_corr - nocut.e_corr;
+    eprintln!(
+        "C10/aug production Schwarz cut: E(cut) {:.12} E(no cut) {:.12} diff {d:.3e} \
+         ({} of {} triples skipped)",
+        cut.e_corr,
+        nocut.e_corr,
+        st.n_eri3_skipped,
+        st.n_eri3_shell_triples + st.n_eri3_skipped
+    );
+    assert!(st.n_eri3_skipped > 0, "the cut skipped nothing — vacuous");
+    assert!(
+        d.abs() < 1e-5,
+        "production Schwarz cut moved the energy by {d:.3e} Ha"
+    );
+}
+
+/// S22 T-shaped benzene dimer, 6-31G, production integral-direct LMP2 at
+/// ε = 1e-4. The λ-Boys maximum has a soft mode (Hessian eigenvalue
+/// −8.2e-5 against ≥ 3.6 for the others, measured 2026-11-25): the Jacobi
+/// sweeps stall near max |gradient| 1e-6 (the pre-Newton optimiser errored
+/// at its 2000-sweep cap), and a stop on the gradient alone left E_corr
+/// 2.5e-6 Ha off. Production must converge, the energy must not depend on
+/// where the optimiser started (sweeps then Newton, or Newton from the Boys
+/// orbitals), and ε = 0 with inert maps must give canonical RI-MP2.
+#[test]
+fn production_lambda_boys_converges_on_the_s22_benzene_dimer() {
+    use ferric_mp2::boys::{LambdaBoysSolver, LAMBDA_BOYS_SOLVER, LAMBDA_BOYS_STEP_TOL};
+    let su = setup("s22/benzene_dimer_T.xyz");
+    let fc = su.mol.auto_frozen_core();
+    let run = |cfg: &AmplitudeLmp2Config, dcfg: &DirectConfig| {
+        amplitude_lmp2_direct(
+            &su.mol,
+            &su.obs,
+            &su.obs_bs,
+            &su.dfbs,
+            Operator::coulomb(),
+            &su.rhf,
+            cfg,
+            dcfg,
+        )
+        .unwrap()
+        .0
+    };
+    // the 1e-9 entry-point agreement and the eps = 0 anchor are below what the
+    // 1e-7 Ha default target guarantees: the strict stop
+    let prod = AmplitudeLmp2Config {
+        cg_energy_target: CgEnergyTarget::Strict,
+        ..AmplitudeLmp2Config::production(1e-4, fc, None)
+    };
+    let a = run(&prod, &DirectConfig::production());
+    let lb = &a.lambda_boys;
+    eprintln!(
+        "T dimer production: E_corr {:.12} lambda-Boys {lb:?}",
+        a.e_corr
+    );
+    assert!(lb.newton_iters >= 1, "the sweeps alone converged: {lb:?}");
+    assert!(lb.newton_step < LAMBDA_BOYS_STEP_TOL, "{lb:?}");
+    // a second entry point into the same maximum
+    let from_boys = AmplitudeLmp2Config {
+        lambda_boys_solver: LambdaBoysSolver {
+            jacobi_sweeps: 0,
+            newton_iters: 60,
+            ..LAMBDA_BOYS_SOLVER
+        },
+        ..prod.clone()
+    };
+    let b = run(&from_boys, &DirectConfig::production());
+    let d = (a.e_corr - b.e_corr).abs();
+    eprintln!("Newton from Boys: E_corr {:.12} |diff| {d:.2e}", b.e_corr);
+    assert!(
+        d < 1e-9,
+        "E_corr depends on the optimiser's entry point: {d:.2e}"
+    );
+    // ε = 0, inert maps: canonical RI-MP2
+    let anchor = AmplitudeLmp2Config {
+        eps: 0.0,
+        compute_reference: true,
+        fock_screen: None,
+        ..prod
+    };
+    let z = run(&anchor, &trivial_maps());
+    let dz = (z.e_corr - z.e_corr_canonical_ri).abs();
+    eprintln!("eps 0 anchor: |E - canonical| {dz:.2e}");
+    assert!(dz < 1e-9, "eps = 0 vs canonical: {dz:.2e}");
 }

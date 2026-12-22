@@ -51,7 +51,7 @@
 //! Check `/proc/pressure/memory` before and after; DISCARD any run whose
 //! `full avg10` is nonzero (see the repo's PSI discipline note).
 
-use ferric_core::basis::{self, BasisSet};
+use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -154,13 +154,7 @@ fn time_schwarz(prep: &PreparedBasis, d: &Array2<f64>, thresh: f64) -> (Timing, 
     )
 }
 
-fn time_qqr(
-    mol: &Molecule,
-    bs: &BasisSet,
-    prep: &PreparedBasis,
-    d: &Array2<f64>,
-    thresh: f64,
-) -> (Timing, Duration, Array2<f64>) {
+fn time_qqr(prep: &PreparedBasis, d: &Array2<f64>, thresh: f64) -> (Timing, Duration, Array2<f64>) {
     let op = Operator::coulomb();
     let ctx = ParallelContext::default();
     let n = prep.nbasis();
@@ -168,7 +162,7 @@ fn time_qqr(
     let t0 = Instant::now();
     let sb = SchwarzBounds::compute(op, prep).expect("Schwarz bounds");
     let schwarz_part = t0.elapsed();
-    let qb = QqrBounds::try_new(sb, mol, bs, prep, op).expect("QQR bounds");
+    let qb = QqrBounds::try_new(sb, prep, op).expect("QQR bounds");
     let table = t0.elapsed();
 
     let t1 = Instant::now();
@@ -227,7 +221,7 @@ fn report(stem: &str, basis_name: &str) {
 
     for thresh in THRESHOLDS {
         let (ts, k_s) = time_schwarz(&prep, &d, thresh);
-        let (tq, qqr_schwarz_part, k_q) = time_qqr(&mol, &bs, &prep, &d, thresh);
+        let (tq, qqr_schwarz_part, k_q) = time_qqr(&prep, &d, thresh);
 
         let marginal_table = tq.table.saturating_sub(qqr_schwarz_part);
         let quartet_saving =

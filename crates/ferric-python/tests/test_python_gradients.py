@@ -98,8 +98,12 @@ def b631g():
 )
 def test_gradient_equals_the_rust_gradient_bitwise(atoms, mult, method, run, b631g):
     symbols, coords = atoms
+    # run_qmmm solves without the DF-guess pre-stage; a bitwise comparison
+    # needs the same start (with the pre-stage the RHF gradient moves by at
+    # most 2.0e-10 Ha/bohr, within the density_conv=1e-9 convergence level).
+    pin = {"df_guess": False} if run == "run_rhf" else {}
     r = getattr(ferric, run)(
-        _mol(atoms, mult), b631g, density_conv=1e-9, with_gradient=True
+        _mol(atoms, mult), b631g, density_conv=1e-9, with_gradient=True, **pin
     )
     system = ferric.QmmmSystem(
         symbols,
@@ -191,6 +195,46 @@ def test_oo_rimp2_gradient_matches_fd_of_its_energy(sto3g):
         lambda m: ferric.run_oo_rimp2(m, sto3g, aux, **OO_TIGHT).total_energy, WATER
     )
     _assert_fd(r.gradient(), fd, "oo-rimp2")
+
+
+# ── def2-SVP: the routes the README's parity table covers ──
+#
+# The tests above use 6-31G / STO-3G / cc-pVDZ (Cartesian or generally
+# contracted). These repeat the FD check on def2-SVP (segmented, spherical
+# d) for the four gradient routes the README advertises, each at its
+# production defaults: run_dft("pbe0") with density-fitted J and K on the
+# pruned 75x110 grid (the gradient includes the grid-weight response), and
+# run_rimp2 with the def2-SVP RI set. Same FD_H and FD_BAR as above.
+
+
+@pytest.mark.parametrize(
+    "route",
+    ["rhf", "uhf", "pbe0", "rimp2"],
+)
+def test_def2svp_gradient_routes_match_fd(route):
+    svp = ferric.BasisSet.bundled("def2-svp")
+    if route == "rhf":
+        atoms, mult = WATER, 1
+        energy = lambda m, **k: ferric.run_rhf(m, svp, **TIGHT, **k)  # noqa: E731
+    elif route == "uhf":
+        atoms, mult = NH2, 2
+        energy = lambda m, **k: ferric.run_uhf(m, svp, **TIGHT, **k)  # noqa: E731
+    elif route == "pbe0":
+        atoms, mult = WATER, 1
+        energy = lambda m, **k: ferric.run_dft(m, svp, "pbe0", **TIGHT, **k)  # noqa: E731
+    else:
+        atoms, mult = WATER, 1
+        aux = ferric.BasisSet.bundled("def2-svp-rifit")
+        kw = {"scf_energy_conv": 1e-10, "scf_density_conv": 1e-10}
+        r = ferric.run_rimp2(_mol(atoms), svp, aux, with_gradient=True, **kw)
+        fd = _fd_gradient(
+            lambda m: ferric.run_rimp2(m, svp, aux, **kw).total_energy, atoms
+        )
+        _assert_fd(r.gradient(), fd, "def2-svp rimp2")
+        return
+    r = energy(_mol(atoms, mult), with_gradient=True)
+    fd = _fd_gradient(lambda m: energy(m).energy, atoms, mult)
+    _assert_fd(r.gradient(), fd, f"def2-svp {route}")
 
 
 # ── flags, refusals ──

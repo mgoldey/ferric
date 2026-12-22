@@ -34,12 +34,14 @@ import pytest
 
 CRATE = Path(__file__).resolve().parents[1]
 SRC = CRATE / "src"
-PYI = CRATE / "ferric.pyi"
+PYI = CRATE / "python" / "ferric" / "ferric.pyi"
 
 # Top-level stub names that exist only for type checkers and are deliberately
 # NOT registered by the module (TypedDict return types, TypeAliases, Protocols,
 # TypeVars). Add a name here only if it has no runtime counterpart by design.
-STUB_ONLY: frozenset[str] = frozenset({"BuildInfo", "GpuDevice", "GpuStatus"})
+STUB_ONLY: frozenset[str] = frozenset(
+    {"BuildInfo", "GpuDevice", "GpuStatus", "ScfProgressEvent"}
+)
 
 
 def _split_top(body: str) -> list[str]:
@@ -90,8 +92,14 @@ def _exported_functions(src: str) -> list[str]:
 
 def _rust_params(src: str, name: str) -> list[str]:
     for chunk in src.split("#[pyfunction]")[1:]:
-        m = re.search(r"\bfn\s+(\w+)", chunk)
-        if not m or m.group(1) != name:
+        m = re.search(r"\bfn\s+(\$?\w+)", chunk)
+        if not m:
+            continue
+        # a `macro_rules!` body defines `fn $name`: each invocation `macro!(name, ...)` is a binding
+        generated = m.group(1) == "$name" and re.search(
+            rf"(?<!wrap)_pyfunction!\(\s*{re.escape(name)}\s*,", src
+        )
+        if m.group(1) != name and not generated:
             continue
         head = chunk[: m.start()]
         sig = re.search(r"signature\s*=\s*\(", head)

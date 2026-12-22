@@ -25,7 +25,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_mp2::gradient::total_rimp2_gradient_on;
 use ferric_mp2::gradient_memory::{fitted_gradient_plan, FittedGradientShape};
 use ferric_mp2::rimp2::RiMp2Config;
-use ferric_scf::scf_jk::{ScfJk, ScfJkMode};
+use ferric_scf::scf_jk::ScfJk;
 use ferric_scf::warm_start::ScfWarmStart;
 
 const CHILD: &str = "FERRIC_FITTED_GRAD_MEM_CHILD";
@@ -48,7 +48,14 @@ fn vm_hwm() -> usize {
 fn declared_peak(mol: &Molecule, budget: usize, baseline: usize) -> usize {
     let obs = PreparedBasis::new(mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
     let dfbs = PreparedBasis::new(mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
-    let shape = FittedGradientShape::new(mol, &obs, &dfbs, JK_AUX, 0).unwrap();
+    let shape = FittedGradientShape::new(
+        mol,
+        &obs,
+        &dfbs,
+        &ferric_scf::FitBasis::bundled(JK_AUX).unwrap(),
+        0,
+    )
+    .unwrap();
     fitted_gradient_plan(shape, budget, baseline).peak_bytes()
 }
 
@@ -144,10 +151,7 @@ fn child_runs_one_fitted_gradient() {
     };
     let obs = basis::bundled("cc-pvdz").unwrap();
     let aux = basis::bundled("cc-pvdz-ri").unwrap();
-    let scf_jk = ScfJk {
-        mode: ScfJkMode::RiJk,
-        aux: Some(JK_AUX.into()),
-    };
+    let scf_jk = ScfJk::rijk(ferric_scf::FitBasis::bundled(JK_AUX).unwrap());
     let config = RiMp2Config {
         memory_budget_bytes: explicit,
         ..Default::default()

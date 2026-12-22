@@ -153,6 +153,38 @@ pub fn own_cpu_seconds() -> Option<f64> {
     imp::own_cpu_seconds()
 }
 
+/// Give the allocator's free pages back to the OS, so that [`own_rss_bytes`]
+/// and [`available_ram_bytes`] count only memory this process is using.
+/// Returns whether anything was released. glibc Linux only (`malloc_trim(0)`,
+/// every arena); a no-op returning `false` elsewhere.
+///
+/// # Why a budget gate needs it
+///
+/// glibc keeps freed blocks below its mmap threshold in its arenas, so RSS
+/// does not fall when a stage frees them. A budget resolved later in the same
+/// process then counts those pages twice: once because `MemAvailable` already
+/// excludes them, once more when the gate subtracts RSS. MEASURED, n-hexadecane
+/// / cc-pVDZ PBE, two `run_dft` calls in one Python process, 4 threads: the
+/// first call left RSS at 6.0 GB with all of it free heap, the second call's
+/// grid budget fell below the 5.84 GB of screened AO blocks and recomputed them
+/// every Fock build, 31.6 s -> 87.8 s (`malloc_trim` between the calls: 6.0 ->
+/// 0.18 GB RSS in 0.30 s, second call 32.0 s, same energy).
+///
+/// It costs about 50 ms per GB released and the pages fault back in on reuse,
+/// so call it once per budget decision, never per iteration.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn release_free_heap() -> bool {
+    // SAFETY: `malloc_trim` takes no pointers and only returns free pages to
+    // the kernel; it is thread-safe (it locks each arena it trims).
+    unsafe { libc::malloc_trim(0) != 0 }
+}
+
+/// [`release_free_heap`] off glibc Linux: nothing to release, `false`.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn release_free_heap() -> bool {
+    false
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
     use super::{parse_proc_stat_cpu_seconds, parse_status_kb_field};

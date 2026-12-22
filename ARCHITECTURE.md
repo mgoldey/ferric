@@ -905,8 +905,24 @@ Done:
    `ferric-python/src/reference_file.rs`; the route field names the Python
    solve (`python solve_rhf` / `python solve_uhf`), so CLI and Python files
    are never read as each other, and a refusal is an `InputError`
-   (`tests/test_reference_file.py`). Follow-ups: the other Python
-   correlated drivers (each solves its reference its own way); no file
+   (`tests/test_reference_file.py`). `reference_file` (2026-12-05) is the
+   restartable key: `reference_io::ReferenceKeys` validates the four keys
+   for both front ends and `ReferenceKeys::action` resolves it to a read
+   when the file exists (a mismatch is the read error; the file is never
+   overwritten) and to a save otherwise. The same keywords now reach the
+   Python drivers that solve the shared reference (`solve_reference`) or a
+   closed-shell RHF one (`reference_file::solve_rhf_reference`: the
+   MP2/MP3/SCS/attenuated/Laplace/MP2-V/dRPA/LinLCCD/RS-MP2+RPA/PDEP-RPA/
+   EOM-CCSD drivers and HF-reference GW). Since 2026-12-06 also
+   `run_omega_ri` (`solve_reference`), `run_u_gw` and unrestricted
+   `run_tddft` (`solve_open_shell_reference`: UHF/UKS route `python
+   solve_uhf`, ROHF/ROKS `python solve_rohf`; the checkpoint already stores
+   both spin blocks and the ROHF spin Focks, so no format change), and the
+   closed-shell Kohn-Sham references of `run_gw(xc=)` and `run_tddft`
+   (`solve_ks_ladder_reference`, route `python ks_ladder`): the identity is
+   the ladder's first-rung configuration, and a reference a later rung
+   converged is returned unsaved with a warning (a read could not tell which
+   rung's settings produced it). Follow-ups: no file
    guess (a mismatched file is refused, not used to seed the SCF); the SCF
    kinds could save once the ladder's final rung is part of the identity.
 
@@ -969,16 +985,180 @@ Done:
    strict (`auto` | `rot1` | `off`), the variable ignores case and blanks.
    Tests: `ferric-scf/tests/gc_rotation.rs`,
    `ferric-ci/tests/casscf_direct_gc_rotation.rs`,
-   `ferric-mp2/tests/rimp2_gradient_gc_rotation.rs`. Follow-ups: LinK (its
-   generic `Bound` and pair tables would need a rotated twin), CFMM near
-   field, the Hessian's second-derivative integrals (`hessian.rs` skeleton
-   and Fock derivative walks), the Python `scf_*` keyword on the geometry
+   `ferric-mp2/tests/rimp2_gradient_gc_rotation.rs`. Since 2026-12-06 LinK
+   (`LinkWalk::run` on the rotated shells), the COSX kernel
+   (`F' = Tᵀ F`, `G = T G'`, grid and fit on the parent AOs) and the
+   Hessian's skeleton and Fock-derivative walks also rotate; see the book
+   section "Direct and incremental J/K builds". Follow-ups: CFMM near
+   field, the Python `scf_*` keyword on the geometry
    and correlated drivers (and a `gc_rotation` on the Python CASSCF
    entries), the engine pool a pooled caller hands in is unused when the
    build rotates (the rotated engines come from the cache), the rotated
    engine pool is a one-slot cache (keyed by operator, precision and
    thread count), and phase 3 of the design (a shared-primitive kernel or
    libcint for the remaining ~1.9x to def2-SVP).
+
+-  Bra-pair-local J/K digest (perf5d). `quartet_scatter.rs`: `JkMode::Pair`
+   (one variant for the J+K, open-shell, J-only and K-only jobs, made by a
+   `PairSpec` that prepares the densities once per build), the kernel
+   `pair_quartet` (const-generic on the ket shell width n4 ∈ {1, 3, 5},
+   runtime otherwise, on J, the number of exchange channels and the
+   general-density form) and `PairSpec::finish` (`J = Jh + Jhᵀ`,
+   `K = Kb + Kbᵀ`, or `Kb + Ktᵀ` for a density not symmetric to roundoff:
+   `max|D − Dᵀ| ≤ 1e-14 · max|D|`, non-finite never symmetric, except
+   that an incremental `ΔD` is judged against the last full build's
+   `max|D|` per channel, which `DirectJK` keeps (`SymScale::Delta`);
+   symmetrised explicitly when it passes; UHF checks each spin and runs
+   both on the general form if either fails). `scatter_bra_pair_probed`
+   calls `begin` / `quartet` / `end` in place of its three digest
+   branches; screening, counting and interrupts are shared.
+   `PairSpec::sum_groups` is the one pair branch of every builder: half
+   partials summed in the usual group order
+   (`reduce::ordered_stream_sum_many`), then finished; the caller reduces
+   across ranks and adds into its J/K (the add-into contract of
+   `build_incremental`). It charges the density copies and half
+   accumulators to the memory pool (`gc_rotation::reserve_collective`, on
+   every rank or none). The legacy branches stay verbatim per builder:
+   they differ in mode, extraction and reduction function
+   (`grouped_deterministic_sum*` against `ordered_stream_sum_*`), and a
+   generic helper over them would change which reduction a builder calls
+   for no gain. Wired into `DirectJK` (closed and open shell; the
+   rotated walk follows because its rotated bounds share the parent's
+   record), `DirectJ`, `DirectK` and `rhf::build_jk_with_pool`. Switch:
+   `JkDigest` (`pair` default | `legacy`, the 8-fold scatter bit for bit),
+   `RhfConfig::jk_digest` / `[scf] jk_digest` / `FERRIC_JK_DIGEST`,
+   resolved config > env > default per build from a `DigestSlot` on
+   `SchwarzBounds` (field `digest`, shared by clones and by the rotated
+   bounds). Simpler than `GcSlot`: unrecorded bounds follow the variable
+   (there is no "never on fresh bounds" state), so `FERRIC_JK_DIGEST`
+   reaches every build in the process. The SCF drivers and
+   `df_increments` record the config's value; the KS Z-vector copies it,
+   the CASSCF direct backend (`CasScfConfig::jk_digest`, `ScfStart`) and
+   the GW exact exchange (`vxc_diagonal_mo_on_grids`) take it, and the CLI
+   passes `[scf] jk_digest` to all three (the CLI GW now also passes
+   `[scf] gc_rotation`, which its docs already promised; GW takes both as
+   `vxc_mo::JkRoute`). In the checkpoint identity as `jk_digest`, the
+   resolved digest (Route; the variable is folded in, so it has no
+   `ENV_SWITCHES` entry); a file written before the field reads it as
+   `legacy`, so a skip from such a file is refused only by a run that uses
+   `pair`. Python: the variable only. Tests:
+   `ferric-scf/tests/jk_pair_digest.rs` (pair against legacy, all builders
+   and bases, symmetric and not, incremental, whole SCF, the config
+   reaching the consumers bitwise; each comparison checks through the
+   test probe `quartet_scatter::pair_probe` that the pair kernel ran, on
+   the expected kernel) and the unit tests in `quartet_scatter.rs`.
+   `FERRIC_TIMING` names the K kernel on the `direct-jk build` line and
+   reports the serial density preparation and finish on their own line.
+   The legacy kernel stays for at least one release after this one, for
+   exact reproduction of earlier results and A/B debugging; remove it
+   (with `JkDigest`, the switch and the identity field's `legacy` reading)
+   once no consumer needs bitwise reproduction of pre-pair results.
+   The two gradient routes that re-solve their reference at each geometry
+   from reduced settings carry it too: the RI-MP2 family's
+   `ScfJk::jk_digest` (built with `ScfJk::exact()` / `ScfJk::rijk(aux)` /
+   `with_jk_digest`; `solve_rhf_reference` and the open-shell
+   `solve_reference` write it into the reference's config when it is set,
+   and the SCF records it on its bounds, which the closed-shell Z-vector
+   response reuses; the open-shell response build keeps the legacy
+   digest) and the PDEP-RPA gradient's `RpaGradientRoute`
+   (`total_rpa_gradient_by` and `optimize_geometry_rpa` take
+   `impl Into<RpaGradientRoute>`, so a bare `RpaGradientMethod` still
+   means "unset"; the reference, every displaced finite-difference RHF and
+   the analytic Z-vector follow it). The CLI fills both from
+   `[scf] jk_digest` (PR #717 refused the key there) and warns about the
+   `[scf]` keys those routes do not carry (`uncarried_gradient_scf_keys`,
+   see 16 under Next); Python leaves them unset. Neither `jk_digest` nor
+   `gc_rotation` is an `exact_route_key` any more: they no longer move an
+   omitted `[scf] jk` off the RI-JK default (#714 and #717 had added
+   them), so they change only the last bits of whatever four-centre builds
+   a route runs. A `gc_rotation` on an SCF with no four-centre direct J or
+   K build (RI-JK, RIJCOSX, a pure functional on RI-J) warns that it does
+   not affect the reference SCF, with the opt-out the kind accepts (`jk =
+   "exact"` or `df_*_aux = ""`; not for `gw` on a hybrid, whose exchange
+   diagonal is four-centre; `gc_rotation_route_warning`). Tests:
+   `ferric-mp2/tests/rimp2_gradient_jk_digest.rs`,
+   `ferric-rpa/tests/rpa_gradient_jk_digest.rs` and
+   `ferric-cli/tests/jk_digest_gradient_routes_cli.rs` (runs on a memory
+   budget below the in-core store, so the reference builds direct).
+   Follow-ups: the open-shell
+   response build (`build_spin_jk_with_pool_homogeneous`) and the
+   block-CPHF `Multi` mode (lanes), LinK's K-only loop (same row
+   structure), and packed shell-pair-blocked D/J layouts for the `E34`
+   gather.
+
+-  Shared-primitive `(ss|ss)` / `(ss|sp)` kernel on the rotated walk
+   (perf5 phase 3, "b2-s"). `ferric-integrals/src/gc_kernel.rs`
+   (`GcKernelBasis`): the groups of a `RotatedBasis` (its rotation groups,
+   `RotatedBasis::groups`, split into runs of columns sharing a nonzero
+   exponent), libint-normalised `n_union × m` coefficient matrices, per
+   ordered group pair with `l_a + l_b ≤ 1` the primitive-pair data
+   (libint's `Original` screen at the walk's engine precision, the
+   same-group s fold), a 7th-order Taylor Boys table, the `(ss|ss)` F0
+   kernel and the `l_ab + l_cd = 1` VRR/HRR kernel; `gather` copies one
+   column quartet out in libint's layout and function order. Coulomb only
+   (the walk checks the bounds' operator). Wiring
+   (`ferric-scf/src/direct_jk/gc_kernel.rs`): on the rotated walk of
+   `DirectJK` only (`Walk::kernel`: rotated, pair digest, Coulomb, setting
+   `auto`), closed and open shell, full and incremental. The bra-pair list
+   is reordered group first (`group_first`: the first member of an ordered
+   bra group pair pulls the others in after it), striped across MPI ranks
+   by whole buckets and partitioned by whole buckets (`Partition::Units`,
+   at least `deterministic_group_size` pairs per group), all pure functions
+   of the list. `PairSpec::with_gc_kernel` gives every group accumulator a
+   `KernelCache` (blocks keyed by the ket group pair, dropped when the bra
+   bucket changes); `scatter_bra_pair_probed` asks it for every survivor
+   with `l1+l2+l3+l4 ≤ 1` (`PairJk::kernel_quartet`): the group block is
+   evaluated on the bucket's first survivor in that ket group pair, the
+   column quartet gathered and digested by the same `PairJk::quartet`, in
+   the same canonical order; everything else goes to libint unchanged.
+   Screening, counting and the reduction are unchanged, so thread-count
+   bit-identity holds by construction. Switch: `GcKernel` (`auto` | `off`,
+   default `auto` since 2026-12-06), `RhfConfig::gc_kernel` /
+   `[scf] gc_kernel` / `FERRIC_GC_KERNEL`, resolved config > env > default
+   from a `GcKernelSlot` on `SchwarzBounds` (field `gc_kernel`, shared by
+   clones and the rotated bounds, like `digest`), agreed across MPI ranks
+   (`GcKernelSlot::mode_collective`); `off` is the walk without the kernel
+   bit for bit, its bra-pair order and partition included. Recorded by the
+   SCF drivers and `df_increments`, copied by the KS Z-vector, taken by the
+   CASSCF direct backend (`CasScfConfig::gc_kernel`, `ScfStart`), GW
+   (`JkRoute`) and `mbd_scf`, passed by the CLI, and carried like
+   `jk_digest` by the re-solving gradient routes (`ScfJk::gc_kernel` for
+   the RI-MP2 family, `RpaGradientRoute::gc_kernel` for `pdep-rpa`, through
+   `ferric_rpa::gradient::ReferenceJk` to every displaced and analytic
+   reference). It does not move an omitted `jk`, and an explicit key on a
+   route with no four-centre build warns with `gc_rotation`'s warning. In the
+   checkpoint identity as `gc_kernel`, resolved (Route); a file without it
+   reads as `off`. Python: `gc_kernel=` on the entries that take
+   `gc_rotation=`. `FERRIC_TIMING` adds the kernel's thread-seconds to the
+   group line and a line with its quartets, group evaluations and reuse.
+   Tests: the kernel against libint integral by integral
+   (`gc_kernel/tests.rs`), `ferric-scf/tests/gc_kernel.rs` (J/K and SCF
+   energies against the libint walk, the probe `gc_kernel::kernel_probe`,
+   bitwise off / segmented / unrotated / legacy, thread identity), the
+   checkpoint identity tests, `tests/mpi_gc_kernel.rs` in the CI `mpirun`
+   matrix, the gradient-route tests of the CLI, ferric-mp2 and ferric-rpa;
+   the J/K and thread-identity tests also run with 6 reduction groups
+   (`reduce::with_target_groups`) so each block cache crosses several bra
+   buckets. Mutation-checked (Boys argument, a contraction coefficient, a
+   duplicated exponent, the same-group fold, an HRR index and sign, the
+   pure-p order, the cache key, a stale cache or `last` memo across
+   buckets, a skipped digest, a skipped per-column screen, digesting
+   non-surviving column quartets: each fails a test). Measured (book, "The shared-primitive kernel"; 2
+   threads, shared box): per build 1.22× on octane cc-pVDZ (paired range
+   1.19–1.28), 1.12× butane aug-cc-pVDZ, 1.03× butane cc-pVTZ, def2-SVP
+   unchanged (the kernel never runs); 1.43 quartets per group evaluation
+   on octane, as in a one-group walk (the bucket partition loses no reuse).
+   UHF/ROHF share the wiring (`build_uhf`). The 1.28× projected from the
+   prototype was the pooled median of two noisy rounds (1.22 and 1.31); a
+   quiet-box rerun of production gave 1.21× with `off` at main's speed.
+   Follow-ups: flipping the default to `auto` is item 17 below, with its
+   prerequisites; the pooled builds
+   (`rhf::build_jk_with_pool`: Newton, stability, CPHF, Z-vector) and
+   `DirectJ` / `DirectK` stay on libint and could take the same cache;
+   b2-full (p and d classes) needs a kernel that beats libint there, which
+   the prototype's generic VRR does not (0.3–0.9×); the per-survivor
+   lookup (group and pair indirections, a hash probe) could be hoisted
+   per ket group pair.
 
 Next, each as its own PR following the patterns above:
 
@@ -1236,3 +1416,56 @@ Next, each as its own PR following the patterns above:
       `solvent`, `smeared_charges`, `k_builder="cosx"`, `aurora`,
       `stability_descent`); typing them needs an overload per refusal or
       `None`-typed parameters, checked against the binding.
+
+16. The rest of `[scf]` on the two re-solving gradient routes. The
+    RI-MP2-family (`rimp2`, `scs-mp2`, `att-rimp2`, `scs-mp2-2terfc`) and
+    `pdep-rpa` `optimize` / `frequencies` gradients re-solve their
+    reference at each geometry from `RhfConfig::gradient_reference` plus
+    the J/K route (`jk` / `jk_aux` for the RI-MP2 family; `pdep-rpa` is
+    always four-centre), `jk_digest` and `gc_kernel`. These runs solve no shared SCF
+    before the gradient loop (`try_run` dispatches to `run_optimize` /
+    `run_frequencies` first), so `gc_rotation`, `k_builder`, `screening`,
+    `eri` and `integral_thresh` reach only the certificate's reference SCF
+    at the final geometry (`task_reference_certificate`), never the
+    energies and gradients; so do the
+    convergence and stabilisation settings (`max_iter`, `energy_conv`,
+    `level_shift`, DIIS and guess options; `density_conv` is the fixed
+    1e-9 of the gradient reference). Today the CLI warns about
+    the five J/K keys (`uncarried_gradient_scf_keys`). Carrying them means
+    replacing `ScfJk::{jk_digest, gc_kernel}` and `RpaGradientRoute`'s two (`ReferenceJk`) by one
+    reference-settings bundle (say `ReferenceScf { gc_rotation, k_builder,
+    screening, eri, integral_thresh, jk_digest, gc_kernel, .. }`, applied to the
+    per-geometry `RhfConfig` by one method, the same bundle in both
+    crates) and checking each key's consumers on these routes:
+    `screening` must reach `SchwarzBounds::compute_for_screening` where the
+    drivers now call `compute`, which also changes the response and the
+    two-electron derivative terms that reuse those bounds; `k_builder`
+    needs a decision per builder (COSX is already refused on these
+    gradient tasks; a LinK reference would meet the four-centre
+    `ResponseJk`, equal only to LinK's screening threshold, so it needs its
+    own consistency bar or a refusal); `gc_rotation` reaches the response
+    through `GcSlot` once the SCF records it; `eri = "incore"` needs the
+    store's budget, which the exact route takes from the environment, not
+    `[memory]`; `integral_thresh` changes the response's screening too.
+    Each carried key wants a config-vs-variable bitwise test like the
+    digest's, and the warning goes once every key is carried (or refused).
+
+17. `[scf] gc_kernel` defaults to `auto` since 2026-12-06 (the
+    shared-primitive `(ss|ss)` / `(ss|sp)` kernel of the rotated direct
+    walk; see "Done"; calibration table, heavy atoms and ECP bases included,
+    in the book section "Direct and incremental J/K builds"). Still open:
+    - Memory: the kernel data is charged to the memory pool while cached
+      (`GcKernelBasis::bytes`; a refused reservation runs libint on every
+      rank), and each block-cache arena is capped at 8 MiB with a libint
+      fallback beyond it (`gc_kernel::ARENA_CAP`; ~0.5 MB used on octane);
+      the arenas themselves (at most one live per worker thread) are not
+      charged. Still to do: make `pidx` sparse (it is `n_sp_groups²`
+      `u32`s, 16 MB at 2000 s/p groups); build pair data only for group
+      pairs that hold a significant shell pair (today every ordered s/p
+      group pair is set up, most of them empty for a large molecule).
+    Deferred with it, not blocking: the libint-layout helpers (pure-p
+    order, function maps) duplicated between `gc_kernel.rs` and the
+    digest's layout code could share one place; and the public surface of
+    `ferric_integrals::gc_kernel` (`KernelGroup` fields, `PairKind`,
+    `boys_for_tests`) can shrink to `pub(crate)` plus what `ferric-scf`
+    uses.

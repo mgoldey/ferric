@@ -42,8 +42,8 @@ fn scf_config(aux: &str) -> RhfConfig {
         .with_max_iter(300)
         .with_energy_conv(1e-14)
         .with_density_conv(1e-12)
-        .with_df_j_aux(aux.to_string())
-        .with_df_k_aux(aux.to_string())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(aux).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(aux).unwrap())
 }
 
 struct Setup {

@@ -210,6 +210,12 @@ pub fn live_free_atom_volume_with(
     // atom starts from its own default guess.
     free_cfg.init_guess_density = None;
     free_cfg.cdft_lambda_init = None;
+    // Exact short-range exchange is a closed-shell RKS route (UKS refuses
+    // it); the free atom is solved on the fitted route, as the proatom is.
+    free_cfg.rsh_sr_exchange = ferric_scf::RshSrExchange::Fitted;
+    free_cfg.rsh_lr_exchange = ferric_scf::RshLrExchange::Fitted;
+    free_cfg.rsh_lr_anchor = None;
+    free_cfg.rsh_sr_ace = None;
     free_cfg.mom_after_iter = if mult > 1 { 5 } else { 0 };
     free_cfg.max_iter = free_cfg.max_iter.max(200);
     if mult > 1 && free_cfg.xc.is_some() {
@@ -819,6 +825,10 @@ pub fn mbd_rsscs_for_scf(
     })?;
     let prep = PreparedBasis::new(mol, bs)?;
     let bounds = SchwarzBounds::compute_for_screening(op, &prep, rhf_config.screening)?;
+    // The Z-vector's direct J/K follow the SCF's `jk_digest`, as on the
+    // SCF's own bounds (`quartet_scatter::DigestSlot`).
+    bounds.digest.set(rhf_config.jk_digest);
+    bounds.gc_kernel.set(rhf_config.gc_kernel);
     let (relax, null_mode) = match result.spin {
         ferric_scf::Spin::Unrestricted => {
             let r = ferric_scf::zvector_ks::relaxation_gradient_unrestricted(

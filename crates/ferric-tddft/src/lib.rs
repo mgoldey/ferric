@@ -4,11 +4,18 @@
 //! range-separated hybrids, by a dense or a matrix-free Davidson eigensolver.
 
 pub mod certificate;
-pub mod davidson;
+pub mod character;
+/// The block Davidson solvers live in `ferric_core::davidson` (the BSE drivers in
+/// `ferric-gw` use them too); re-exported here under their original path.
+pub use ferric_core::davidson;
 mod matvec;
+mod pcm;
 pub mod tddft;
 mod unrestricted;
 
+pub use character::AtomPartitioner;
 pub use tddft::{
-    run_tddft, run_tddft_on, ResponseSpin, TddftConfig, TddftMethod, TddftResult, TddftSolver,
+    run_tddft, run_tddft_on, AtomCharacter, AtomCharacterSet, AtomPartition, Excitation, PairSpin,
+    PcmResponseRecord, PcmSolvation, ResponseKernel, ResponseMemory, ResponseSpin, RootAmplitudes,
+    TddftConfig, TddftMethod, TddftPcm, TddftResult, TddftSolver,
 };

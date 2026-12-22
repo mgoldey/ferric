@@ -118,7 +118,7 @@ fn loose_cfg() -> RhfConfig {
         .with_xc("PBE")
         .with_density_conv(LOOSE_CONV)
         .with_energy_conv(1e-2)
-        .with_df_j_aux(String::new());
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off);
     c.three_index_budget_bytes = 2 << 30;
     c
 }

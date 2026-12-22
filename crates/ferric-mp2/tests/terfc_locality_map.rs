@@ -177,7 +177,7 @@ fn terfc_locality_map() {
                 eps,
                 frozen_core: fc,
                 compute_reference: false,
-                ..Default::default()
+                ..AmplitudeLmp2Config::strict_cg()
             };
             let t = Instant::now();
             let r = if dense {

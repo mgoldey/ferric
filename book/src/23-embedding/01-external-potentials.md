@@ -33,7 +33,7 @@ anchors (@sec:external-potentials-options to @sec:external-potentials-sources). 
 |---|---|
 | Rust | `ferric-core/src/external_potential.rs::ExternalPotential`, `ferric-integrals/src/oneelectron.rs::{hcore_with_external,hcore_ecp_with_external,nuclear_with_external,smeared_attraction,field_hcore_term}`, `ferric-scf/src/rhf.rs::RhfConfig` field `external_potential` |
 | CLI | `[external_potential]` with `[[external_potential.point_charges]]` (`q`, `x`, `y`, `z`, optional `width`) and `field` (`examples/water-rhf-smeared-charge.toml`) |
-| Python | `point_charges=` and `external_field=` on `run_rhf`, `run_uhf`, `run_rohf`, `run_dft`, `run_optimize`, `run_frequencies`, `run_saddle`, `run_irc` and `run_pdep_rpa`; `smeared_charges=` on `run_rhf` only |
+| Python | `point_charges=` and `external_field=` on `run_rhf`, `run_uhf`, `run_rohf`, `run_dft`, `run_optimize`, `run_frequencies`, `run_saddle`, `run_irc` and `run_pdep_rpa`; `smeared_charges=` on `run_rhf`; `point_charges=` and `smeared_charges=` (no field) on `run_tddft`, whose response is unchanged (section @sec:response-external-charges) |
 
 ## The operator and the classical energy {#external-potentials-operator-classical-energy}
 
@@ -425,7 +425,7 @@ field term.
 | `[[external_potential.point_charges]]` | `q`, `x`, `y`, `z` in Bohr; `width` in Bohr optional | none | a charge; a `width` makes it smeared, and `width` $\le 0$ is an error |
 | `[external_potential] field` | $[E_x, E_y, E_z]$, atomic units | none | the uniform field |
 | `[qmmm]` with `[external_potential]` | | | refused: the MM region is an external potential, so both would count it |
-| Python `point_charges=`, `smeared_charges=`, `external_field=` | `(q,x,y,z)`, `(q,x,y,z,width)`, `(Ex,Ey,Ez)` | none | the same, in Bohr and atomic units; `smeared_charges=` on `run_rhf` only |
+| Python `point_charges=`, `smeared_charges=`, `external_field=` | `(q,x,y,z)`, `(q,x,y,z,width)`, `(Ex,Ey,Ez)` | none | the same, in Bohr and atomic units; `smeared_charges=` on `run_rhf` and `run_tddft` |
 
 An omitted `[external_potential]` section and an empty one both take the
 vacuum path. The MP2 and coupled-cluster Python drivers take no
@@ -439,6 +439,7 @@ external-potential arguments; the RI-MP2 gradient in Rust threads one through
 | energy and embedding shift against PySCF `qmmm.mm_charge`; QM gradient; forces on the charges | H2O + 10 charges / cc-pVDZ, aug-cc-pVDZ; CH3OH + 501 TIP3P charges / 6-31G | energy and shift $\le 4.8\times10^{-12}$ Ha; gradient $\le 1.2\times10^{-10}$; forces $\le 4.4\times10^{-12}$ Ha/Bohr | `site/src/reference/validation.md`, QM/MM embedding row |
 | Gaussian-smeared charges against `mm_charge(radii=)` | H2O + 10 charges / cc-pVDZ, widths 0.5, 1, 2 Bohr | energy $\le 4.1\times10^{-12}$ Ha; gradient $\le 1.2\times10^{-10}$ Ha/Bohr; width $\to0$ reproduces point charges to $3.0\times10^{-12}$ Ha | same, smeared-charge row |
 | the RI-MP2 analytic gradient with an external potential | H2O + 10 charges / cc-pVDZ; CH3OH + 20 charges / 6-31G | energies $\le 8.4\times10^{-12}$ Ha; gradient $\le 4.8\times10^{-9}$ Ha/Bohr against PySCF FD | same, external-potential-in-RI-MP2 row |
+| TDA and Casida excitation energies on the embedded reference against `mm_charge` then `get_ab` | water, formaldehyde, 4-hydroxybenzaldehyde, NH2 / 6-31G + 3 or 96 point charges, 3 smeared | lowest five roots $\le 5.2\times10^{-7}$ eV; the field moves roots by up to 0.55 eV | same, embedded TDDFT row |
 | analytic RHF/UHF Hessian with point and smeared charges | H2O, CH3OH, H2O$^+$ + charges | up to $8.0\times10^{-7}$ Ha/Bohr$^2$ against FD of PySCF's gradient; the gas-phase Hessian misses by $7.7\times10^{-3}$ to $1.6\times10^{-2}$ | same, QM/MM Hessian row |
 
 The Hessian row also gives the size of the effect. The charges change the

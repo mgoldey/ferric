@@ -1,0 +1,297 @@
+//! Anchors of strict ADC(2) singlets (`ferric_cc::adc2`).
+//!
+//! # What is checked
+//!
+//! 1. The singles block `M11` equals the symmetrized singles block of the
+//!    EOM-CCSD operator taken at `t1 = 0` and `t2` = the MP1 amplitudes,
+//!    `½(A + Aᵀ)` (Hättig, Adv. Quantum Chem. 50, 37 (2005): ADC(2) is the
+//!    symmetric part of the CC2 Jacobian at `t1 = 0`, and at `t1 = 0` the
+//!    CC2 and EOM-CCSD singles-singles blocks are the same
+//!    `⟨μ1|[H + [H, T2], τ_ν1]|HF⟩`). The EOM operator is a separate code,
+//!    validated against PySCF EOM-CCSD, so this checks every `M11` term,
+//!    its spin adaptation and its RI assembly (H2O / 6-31G, cc-pVDZ-RI).
+//! 2. The folded Newton–Davidson roots equal the lowest eigenvalues of the
+//!    whole symmetric singles+doubles matrix
+//!    `[[M11, M21ᵀ G^½], [G^½ M21, D]]` built column by column and
+//!    diagonalized by LAPACK, and the reported singles weights equal the
+//!    dense eigenvectors' (H2O / 6-31G).
+//! 3. PySCF's DF-ADC(2) singlets for H2O / cc-pVDZ with cc-pVDZ-RI
+//!    (`pyscf/adc/test/test_radc/test_ee_df_H2O.py`, `test_ee_adc2`, PySCF
+//!    commit 8de0083b, 2026-12-05): four roots and the DF-MP2 energy, same
+//!    geometry, all electrons correlated, exact-integral RHF reference.
+//!
+//! # Bars
+//!
+//! * (1): both sides are sums of the same RI products in another order;
+//!   bar 1e-10 Ha on every element.
+//! * (2): the Newton stop is `|θ(ω) − ω| ≤ 1e-10` and the Davidson residual
+//!   1e-8 (eigenvalue error ~1e-16/gap); bar 1e-8 Ha. Weights 1e-6.
+//! * (3): PySCF asserts these values to 6 decimals (`assertAlmostEqual`,
+//!   places = 6, i.e. |d| < 5e-7). The RHF references of two codes agree to
+//!   ~1e-9 in orbital energies; bar 2e-6 Ha (0.05 meV) on ω and 1e-7 Ha on
+//!   the MP2 energy.
+//!
+//! # Mutations (run by hand)
+//!
+//! * Drop the `K' Θ x` half of the second-order term: (1) fails (the block
+//!   is no longer symmetric to ½(A+Aᵀ)), (3) fails by ~1e-2 Ha.
+//! * Metric `G = 1` instead of `1 − ½P_ab`: (1) passes (it is a doubles
+//!   term), (2) passes only if the dense side makes the same mistake (it
+//!   builds `G^½` independently), (3) fails.
+
+use ferric_cc::adc2::{adc2_singlets, Adc2Config, Adc2Operator, Adc2Storage};
+use ferric_cc::eom_ccsd::EomCcsdOperator;
+use ferric_core::basis;
+use ferric_core::mol::Molecule;
+use ferric_core::parallel::ParallelContext;
+use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::operator::Operator;
+use ferric_scf::rhf::{solve_rhf, RhfConfig};
+use ferric_scf::screening::SchwarzBounds;
+use ferric_scf::ScfResult;
+use ndarray::{Array1, Array2, Array4};
+use ndarray_linalg::{Eigh, UPLO};
+
+const WATER: &str = "3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n";
+/// PySCF test geometry: r = 0.957492 Å, ∠ = 104.468205°, O at the origin.
+const WATER_PYSCF: &str =
+    "3\nwater\nO 0.0 0.0 0.0\nH 0.0 -0.7569162649 0.5864031873\nH 0.0 0.7569162649 0.5864031873\n";
+
+struct Case {
+    mol: Molecule,
+    obs: PreparedBasis,
+    dfbs: PreparedBasis,
+    rhf: ScfResult,
+}
+
+fn case(xyz: &str, basis_name: &str, aux: &str) -> Case {
+    let mol = Molecule::parse_xyz(xyz, 0, 1).unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled(basis_name).unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled(aux).unwrap()).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+    let cfg = RhfConfig::default()
+        .with_max_iter(200)
+        .with_energy_conv(1e-12)
+        .with_density_conv(1e-10);
+    let rhf = solve_rhf(&ParallelContext::default(), &mol, &obs, op, &bounds, &cfg).unwrap();
+    assert!(rhf.converged);
+    Case {
+        mol,
+        obs,
+        dfbs,
+        rhf,
+    }
+}
+
+fn operator(c: &Case) -> Adc2Operator {
+    Adc2Operator::new(
+        &c.mol,
+        &c.obs,
+        &c.dfbs,
+        Operator::coulomb(),
+        &c.rhf,
+        0,
+        Adc2Storage {
+            max_space: 50,
+            memory_budget_bytes: None,
+        },
+    )
+    .unwrap()
+}
+
+/// `M11` as a dense matrix, one product per column.
+fn dense_m11(opr: &Adc2Operator) -> Array2<f64> {
+    let (no, nv) = opr.sizes();
+    let n = no * nv;
+    let mut m = Array2::<f64>::zeros((n, n));
+    let mut e = Array1::<f64>::zeros(n);
+    for k in 0..n {
+        e[k] = 1.0;
+        m.column_mut(k).assign(&opr.apply_m11(e.view()).unwrap());
+        e[k] = 0.0;
+    }
+    m
+}
+
+#[test]
+fn m11_is_the_symmetrized_eom_singles_block_at_mp1_amplitudes() {
+    let c = case(WATER, "6-31g", "cc-pvdz-ri");
+    let opr = operator(&c);
+    let (no, nv) = opr.sizes();
+    let t2: Array4<f64> = opr.mp1_amplitudes();
+    let t1 = Array2::<f64>::zeros((no, nv));
+    let eom = EomCcsdOperator::new(
+        &c.mol,
+        &c.obs,
+        &c.dfbs,
+        Operator::coulomb(),
+        &c.rhf,
+        &t1,
+        &t2,
+        0,
+        5,
+        None,
+        None,
+    )
+    .unwrap();
+    let a = eom.singles_block().unwrap();
+    let sym = (&a + &a.t()) * 0.5;
+    let m = dense_m11(&opr);
+    let asym = (&m - &m.t()).iter().fold(0.0f64, |x, y| x.max(y.abs()));
+    let worst = (&m - &sym).iter().fold(0.0f64, |x, y| x.max(y.abs()));
+    let eom_asym = (&a - &a.t()).iter().fold(0.0f64, |x, y| x.max(y.abs()));
+    println!("M11 asym {asym:.2e}; |M11 - (A+A^T)/2| = {worst:.2e}; EOM A asym {eom_asym:.2e}");
+    assert!(asym < 1e-12, "M11 is not symmetric: {asym:e}");
+    assert!(
+        eom_asym > 1e-6,
+        "the EOM block should be non-symmetric at t2 != 0 (else the check is vacuous)"
+    );
+    assert!(worst < 1e-10, "M11 vs symmetrized EOM block: {worst:e}");
+}
+
+/// `G^½` on αβ doubles: `√½` on the `a↔b`-symmetric part, `√(3/2)` on the
+/// antisymmetric part.
+fn g_half(no: usize, nv: usize) -> Array2<f64> {
+    let n = no * no * nv * nv;
+    let idx = |i: usize, j: usize, a: usize, b: usize| ((i * no + j) * nv + a) * nv + b;
+    let (p, m) = (0.5f64.sqrt(), 1.5f64.sqrt());
+    let mut g = Array2::<f64>::zeros((n, n));
+    for i in 0..no {
+        for j in 0..no {
+            for a in 0..nv {
+                for b in 0..nv {
+                    let r = idx(i, j, a, b);
+                    if a == b {
+                        g[[r, r]] = p;
+                    } else {
+                        g[[r, r]] += 0.5 * (p + m);
+                        g[[r, idx(i, j, b, a)]] += 0.5 * (p - m);
+                    }
+                }
+            }
+        }
+    }
+    g
+}
+
+#[test]
+fn folded_roots_equal_the_dense_singles_doubles_matrix() {
+    let c = case(WATER, "6-31g", "cc-pvdz-ri");
+    let opr = operator(&c);
+    let (no, nv) = opr.sizes();
+    let nov = no * nv;
+    let nd = no * no * nv * nv;
+    let m11 = dense_m11(&opr);
+    let mut m21 = Array2::<f64>::zeros((nd, nov));
+    let mut e = Array1::<f64>::zeros(nov);
+    for k in 0..nov {
+        e[k] = 1.0;
+        m21.column_mut(k).assign(&opr.apply_m21(e.view()).unwrap());
+        e[k] = 0.0;
+    }
+    let c21 = g_half(no, nv).dot(&m21);
+    let n = nov + nd;
+    let mut full = Array2::<f64>::zeros((n, n));
+    full.slice_mut(ndarray::s![..nov, ..nov]).assign(&m11);
+    full.slice_mut(ndarray::s![nov.., ..nov]).assign(&c21);
+    full.slice_mut(ndarray::s![..nov, nov..]).assign(&c21.t());
+    let d = opr.doubles_diagonal();
+    for k in 0..nd {
+        full[[nov + k, nov + k]] = d[k];
+    }
+    let (vals, vecs) = full.eigh(UPLO::Lower).unwrap();
+
+    let n_roots = 5;
+    let cfg = Adc2Config {
+        n_roots,
+        conv_tol: 1e-8,
+        omega_tol: 1e-10,
+        ..Default::default()
+    };
+    let res = adc2_singlets(
+        &c.mol,
+        &c.obs,
+        &c.dfbs,
+        Operator::coulomb(),
+        &c.rhf,
+        0,
+        &cfg,
+    )
+    .unwrap();
+    assert!(
+        vals[n_roots - 1] < d.iter().cloned().fold(f64::INFINITY, f64::min),
+        "the compared roots must lie below every doubles energy"
+    );
+    for k in 0..n_roots {
+        let w_dense = vals[k];
+        let x = vecs.column(k);
+        let weight = x
+            .slice(ndarray::s![..nov])
+            .iter()
+            .map(|v| v * v)
+            .sum::<f64>();
+        println!(
+            "root {k}: folded {:.12} dense {w_dense:.12} |d| = {:.2e}; weight {:.8} vs {weight:.8}; \
+             newton {}",
+            res.excitation_energies[k],
+            (res.excitation_energies[k] - w_dense).abs(),
+            res.singles_weight[k],
+            res.newton_iterations[k]
+        );
+        assert!(
+            (res.excitation_energies[k] - w_dense).abs() < 1e-8,
+            "root {k}: folded {} vs dense {w_dense}",
+            res.excitation_energies[k]
+        );
+        assert!(
+            (res.singles_weight[k] - weight).abs() < 1e-6,
+            "root {k}: singles weight {} vs dense {weight}",
+            res.singles_weight[k]
+        );
+        let s = &res.singles[k];
+        let norm2 = 2.0 * s.iter().map(|v| v * v).sum::<f64>();
+        assert!((norm2 - res.singles_weight[k]).abs() < 1e-10);
+    }
+}
+
+#[test]
+fn pyscf_df_adc2_water_cc_pvdz() {
+    // pyscf/adc/test/test_radc/test_ee_df_H2O.py::test_ee_adc2.
+    const PYSCF_E_MP2: f64 = -0.20397003815111225;
+    const PYSCF_OMEGA: [f64; 4] = [0.2964652641, 0.3721878388, 0.3931892768, 0.4706609107];
+    let c = case(WATER_PYSCF, "cc-pvdz", "cc-pvdz-ri");
+    let cfg = Adc2Config {
+        n_roots: 4,
+        conv_tol: 1e-7,
+        omega_tol: 1e-9,
+        ..Default::default()
+    };
+    let res = adc2_singlets(
+        &c.mol,
+        &c.obs,
+        &c.dfbs,
+        Operator::coulomb(),
+        &c.rhf,
+        0,
+        &cfg,
+    )
+    .unwrap();
+    println!(
+        "E_MP2 {:.12} (PySCF {PYSCF_E_MP2:.12}) |d| = {:.2e}",
+        res.mp2_correlation_energy,
+        (res.mp2_correlation_energy - PYSCF_E_MP2).abs()
+    );
+    assert!((res.mp2_correlation_energy - PYSCF_E_MP2).abs() < 1e-7);
+    for (k, &w) in PYSCF_OMEGA.iter().enumerate() {
+        let ours = res.excitation_energies[k];
+        println!(
+            "root {k}: ferric {ours:.10} PySCF {w:.10} |d| = {:.2e} Ha; singles weight {:.4}; \
+             newton {}",
+            (ours - w).abs(),
+            res.singles_weight[k],
+            res.newton_iterations[k]
+        );
+        assert!((ours - w).abs() < 2e-6, "root {k}: {ours} vs PySCF {w}");
+    }
+}

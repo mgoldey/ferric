@@ -32,10 +32,18 @@ over time) without re-litigating decisions already made about existing code.
 
 Usage:
   python3 scripts/complexity_gate.py                  # check against baseline
+  python3 scripts/complexity_gate.py --diff-base REF  # check against commit REF
   python3 scripts/complexity_gate.py --update-baseline # regenerate the baseline
                                                         # (only after a deliberate,
                                                         # reviewed complexity change --
                                                         # e.g. this session's main.rs split)
+
+--diff-base REF measures the tree at commit REF (via `git archive`) instead of
+reading the baseline file, so the report lists exactly the functions whose
+complexity changed between REF and the working tree. Against the merge-base
+with origin/main this shows a lane its own regressions and none of the
+functions main grew meanwhile (those are the "re-baseline: entries main grew"
+commits). It never writes the baseline.
 
 Exit code: 0 = no regression, 1 = regression found, 2 = tool not installed
 (soft-skip; see ci-gate.sh's handling).
@@ -83,13 +91,16 @@ def check_tool_available():
         sys.exit(2)
 
 
-def scan() -> dict:
-    """Run rust-code-analysis-cli over crates/, return {qualified_name: {cc, mi}}."""
+def scan(root: str | None = None) -> dict:
+    """Run rust-code-analysis-cli over <root>/crates/, return
+    {qualified_name: {cc, mi, path, name, line}} with repo-relative keys."""
+    root = root or ROOT
+    crates_dir = os.path.join(root, "crates")
     with tempfile.TemporaryDirectory() as tmp:
         cmd = [
             "rust-code-analysis-cli",
             "-p",
-            CRATES_DIR,
+            crates_dir,
             "-m",
             "-O",
             "json",
@@ -125,7 +136,7 @@ def scan() -> dict:
                 # edit hit exactly this). Strip the repo root so the keys are
                 # portable across worktrees and machines.
                 rel = os.path.relpath(fpath, tmp).removesuffix(".json")
-                root_key = os.path.relpath(ROOT, "/")
+                root_key = os.path.relpath(root, "/")
                 if rel.startswith(root_key + os.sep):
                     rel = rel[len(root_key) + 1 :]
 
@@ -219,36 +230,9 @@ def reshaped_keys(current_keys, baseline_keys) -> set:
     return out
 
 
-def main():
-    update = "--update-baseline" in sys.argv
-    check_tool_available()
-
-    current = scan()
-
-    if update:
-        # Store a stable, sorted, minimal snapshot -- diffable in review.
-        snapshot = {
-            k: {"cc": v["cc"], "mi": v["mi"]} for k, v in sorted(current.items())
-        }
-        with open(BASELINE_PATH, "w") as fh:
-            json.dump(snapshot, fh, indent=2, sort_keys=True)
-            fh.write("\n")
-        print(
-            f"complexity_gate.py: baseline updated -> {BASELINE_PATH} ({len(snapshot)} functions)"
-        )
-        return 0
-
-    if not os.path.exists(BASELINE_PATH):
-        print(
-            f"complexity_gate.py: no baseline at {BASELINE_PATH} -- "
-            "run with --update-baseline first (after review). Soft-skip.",
-            file=sys.stderr,
-        )
-        return 2
-
-    with open(BASELINE_PATH) as fh:
-        baseline = json.load(fh)
-
+def compare(current: dict, baseline: dict):
+    """(CC/MI regressions, new over-ceiling functions, reshaped keys) of
+    `current` against `baseline` ({key: {cc, mi}})."""
     regressions = []
     new_functions = []
 
@@ -276,6 +260,87 @@ def main():
                     f"{cur['name']} -- CC={cur['cc']:.0f} (ceiling {NEW_FUNCTION_CC_CEILING})"
                 )
 
+    return regressions, new_functions, reshaped
+
+
+def scan_ref(ref: str) -> dict:
+    """Scan the crates/ tree of commit `ref` (extracted with git archive)."""
+    with tempfile.TemporaryDirectory() as src:
+        archive = subprocess.run(
+            ["git", "-C", ROOT, "archive", "--format=tar", ref, "crates"],
+            check=True,
+            capture_output=True,
+        ).stdout
+        subprocess.run(["tar", "-x", "-C", src], input=archive, check=True)
+        return scan(os.path.realpath(src))
+
+
+def diff_base(ref: str) -> int:
+    """Per-function regressions between commit `ref` and the working tree."""
+    current = scan()
+    base = scan_ref(ref)
+    regressions, new_functions, _ = compare(current, base)
+    changed = sum(
+        1
+        for k, v in current.items()
+        if k in base and (v["cc"] != base[k]["cc"] or v["mi"] != base[k]["mi"])
+    )
+    print(
+        f"complexity_gate.py: {len(current)} functions now, {len(base)} at {ref}; "
+        f"{changed} changed metrics, {len(set(current) - set(base))} new, "
+        f"{len(set(base) - set(current))} gone"
+    )
+    if regressions or new_functions:
+        print(f"complexity_gate.py: FAIL -- regression(s) since {ref}")
+        for line in regressions + new_functions:
+            print(line)
+        return 1
+    print(f"complexity_gate.py: PASS -- no regression since {ref}")
+    return 0
+
+
+def main():
+    global ROOT, BASELINE_PATH
+    update = "--update-baseline" in sys.argv
+    check_tool_available()
+    if "--root" in sys.argv:  # another checkout (the script's tests use it)
+        ROOT = os.path.realpath(sys.argv[sys.argv.index("--root") + 1])
+        BASELINE_PATH = os.path.join(ROOT, "scripts", "complexity_baseline.json")
+    if "--diff-base" in sys.argv:
+        i = sys.argv.index("--diff-base")
+        if i + 1 >= len(sys.argv):
+            print("complexity_gate.py: --diff-base needs a REF", file=sys.stderr)
+            return 1
+        return diff_base(sys.argv[i + 1])
+
+    current = scan()
+
+    if update:
+        # Store a stable, sorted, minimal snapshot -- diffable in review.
+        snapshot = {
+            k: {"cc": v["cc"], "mi": v["mi"]} for k, v in sorted(current.items())
+        }
+        with open(BASELINE_PATH, "w") as fh:
+            json.dump(snapshot, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        print(
+            f"complexity_gate.py: baseline updated -> {BASELINE_PATH} ({len(snapshot)} functions)"
+        )
+        return 0
+
+    if not os.path.exists(BASELINE_PATH):
+        print(
+            f"complexity_gate.py: no baseline at {BASELINE_PATH} -- "
+            "run with --update-baseline first (after review). Soft-skip.",
+            file=sys.stderr,
+        )
+        return 2
+
+    with open(BASELINE_PATH) as fh:
+        baseline = json.load(fh)
+
+    regressions, new_functions, reshaped = compare(current, baseline)
+
     if regressions or new_functions:
         print("complexity_gate.py: FAIL -- complexity regression(s) found")
         for line in regressions:
@@ -283,6 +348,10 @@ def main():
         for line in new_functions:
             print(line)
         print()
+        print(
+            "To see only what THIS branch changed (not functions main grew), run: "
+            'python3 scripts/complexity_gate.py --diff-base "$(git merge-base HEAD origin/main)"'
+        )
         print(
             "If this is a deliberate, reviewed change (e.g. a function "
             "genuinely needed to grow, or you just did a real refactor that "

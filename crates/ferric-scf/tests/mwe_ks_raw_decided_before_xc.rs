@@ -83,9 +83,12 @@ fn water() -> Sys {
 fn cfg(budget: usize, max_iter: usize) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_xc("PBE")
-        .with_df_j_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_max_iter(max_iter);
     c.three_index_budget_bytes = budget;
+    // The pool ratios below were sized on the 75 x 110 production grid that
+    // was the default until Dec 2026; pin it so the tiers they reach stay put.
+    c.dft_grid = Some(AtomicGridConfig::production_v0());
     c
 }
 
@@ -172,7 +175,9 @@ fn raising_the_budget_never_turns_a_running_rhf_job_into_a_refused_one() {
 fn raising_the_budget_never_turns_a_running_hybrid_job_into_a_refused_one() {
     let _s = slot();
     sweep_with(Solver::Rhf, |p, n| {
-        cfg(p, n).with_xc("B3LYP").with_df_k_aux(AUX)
+        cfg(p, n)
+            .with_xc("B3LYP")
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
     });
 }
 
@@ -242,6 +247,7 @@ fn the_raw_tier_does_not_read_the_thread_count() {
         n_angular: 50,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     };
     let p = s.tensor * 95 / 100;
     let mut rows = Vec::new();
@@ -308,14 +314,15 @@ fn energy_is_the_same_for_every_xc_mode_and_thread_count() {
 fn vv10_cfg(budget: usize, max_iter: usize) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_xc("wB97X-V")
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_max_iter(max_iter)
         .with_dft_grid(AtomicGridConfig {
             n_radial: 30,
             n_angular: 50,
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         });
     c.three_index_budget_bytes = budget;
     c.nlc_grid = Some(AtomicGridConfig {
@@ -323,6 +330,7 @@ fn vv10_cfg(budget: usize, max_iter: usize) -> RhfConfig {
         n_angular: 14,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     });
     c
 }

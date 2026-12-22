@@ -202,6 +202,31 @@ def sigma_nodes(gw, mf):
     return zn, a, fn, [int(i) for i in idx]
 
 
+def exact_nodes(lpq, e_mf, nocc, zn):
+    """Sigma_c,pp(zn) for every MO from the exact closed-shell dRPA pole sum
+    (gen_gw.exact_r_drpa / exact_sigma_c, no W frequency grid): what ferric's
+    product-rule Sigma_c reproduces to 6.6e-11 Ha at the Pade nodes since
+    035e2d6c (validation_gw.rs, `g0w0_hf/exact`). Returns fn (n_nodes, nmo)."""
+    om, rho = gen_gw.exact_r_drpa(lpq, e_mf, nocc)
+    cols = [
+        gen_gw.exact_sigma_c(lpq, e_mf, nocc, om, rho, p)[0](zn)
+        for p in range(len(e_mf))
+    ]
+    return np.array(cols).T
+
+
+def ferric_qp_exact(zn, a, e0):
+    """ferric's QP root rule (gen_gw.ferric_qp_rule: Newton, then the
+    largest-weight root) on the Thiele fraction through the exact nodes.
+    Returns (eps_qp, sigma_c_at_qp, rule)."""
+
+    def sc(w):
+        return gen_gw.thiele_eval(w + 0.0j, zn, a).real
+
+    root, rule = gen_gw.ferric_qp_rule(sc, e0, 0.0)
+    return float(root), float(sc(root)), rule
+
+
 def ferric_qp(zn, a, e0):
     """sigma.rs solve_qp_for_mo, line for line (HF reference: no static shift)."""
 
@@ -317,13 +342,13 @@ def qp_sensitivity(zn, fn, e_mf, rel=QP_SENS_REL, draws=QP_SENS_DRAWS, seed=0):
     rng = np.random.default_rng(seed)
     a0 = gen_gw.thiele_coeffs(fn, zn)
     q0 = np.array(
-        [ferric_qp(zn, a0[:, p], float(e_mf[p]))[0] for p in range(len(e_mf))]
+        [ferric_qp_exact(zn, a0[:, p], float(e_mf[p]))[0] for p in range(len(e_mf))]
     )
     worst = np.zeros(len(e_mf))
     for _ in range(draws):
         ap = gen_gw.thiele_coeffs(fn * (1.0 + rel * rng.normal(size=fn.shape)), zn)
         q = np.array(
-            [ferric_qp(zn, ap[:, p], float(e_mf[p]))[0] for p in range(len(e_mf))]
+            [ferric_qp_exact(zn, ap[:, p], float(e_mf[p]))[0] for p in range(len(e_mf))]
         )
         worst = np.maximum(worst, np.abs(q - q0))
     for g in orbital_groups(e_mf):
@@ -409,12 +434,29 @@ def gen_one(system, basis_name):
     # --- G0W0@HF for every MO, ferric's QP recipe -------------------------
     gw = run_gw_all(mf, aux, nmo)
     naux = gen_gw.check_naux(gw.with_df, aux_name, symbols)
-    zn, coef, fn, node_idx = sigma_nodes(gw, mf)
-    qp = [ferric_qp(zn, coef[:, p], float(e_hf[p])) for p in range(nmo)]
-    eps_qp = np.array([q[0] for q in qp])
-    qp_conv = [q[2] for q in qp]
+    zn, coef_plain, fn_plain, node_idx = sigma_nodes(gw, mf)
     ef = float(gw.ef)
     assert abs(ef - 0.5 * (e_hf[nocc - 1] + e_hf[nocc])) < 1e-14, "ef is not mid-gap"
+    # ferric's Sigma_c is the product-rule integral, equal to the exact pole sum
+    # at the nodes (035e2d6c); PySCF's plain nw = 100 sum is not. The QP
+    # energies come from the exact nodes; the plain-sum ones are recorded.
+    from pyscf.gw.utils.ac_grid import _get_scaled_legendre_roots
+
+    leg, _ = _get_scaled_legendre_roots(gen_gw.NW, gen_gw.X0)
+    zn_want = ef + 1j * np.concatenate(([0.0], leg))[node_idx]
+    assert np.max(np.abs(zn - zn_want)) < 1e-12, "Pade nodes are not ef + i w"
+    lpq_all = np.asarray(gw.Lpq)
+    fn = exact_nodes(lpq_all, e_hf, nocc, zn)
+    coef = gen_gw.thiele_coeffs(fn, zn)
+    plain_vs_exact_nodes = float(np.max(np.abs(fn_plain - fn)))
+    qp = [ferric_qp_exact(zn, coef[:, p], float(e_hf[p])) for p in range(nmo)]
+    eps_qp = np.array([q[0] for q in qp])
+    qp_rule = [q[2] for q in qp]
+    qp_conv = [r == "newton" for r in qp_rule]
+    assert np.all(np.isfinite(eps_qp)), "a QP root was not found"
+    eps_qp_plain = np.array(
+        [ferric_qp(zn, coef_plain[:, p], float(e_hf[p]))[0] for p in range(nmo)]
+    )
 
     # Anchor 2: in HOMO-2..LUMO+2, ferric_qp against (a) PySCF's own Pade
     # (its `ac_eval`, root refined to 1e-12 as gen_gw does) from THIS run and
@@ -439,8 +481,10 @@ def gen_one(system, basis_name):
     gw_ref_path = common.reference_path("gw", system, basis_name)
     if gw_ref_path.is_file():
         blk = json.loads(gw_ref_path.read_text())["g0w0_hf"]
-        d = max(abs(eps_qp[p] - q) for p, q in zip(blk["orbs"], blk["eps_qp"]))
-        window_check["gw_reference"] = str(gw_ref_path.relative_to(common.ROOT))
+        d = max(abs(eps_qp[p] - q) for p, q in zip(blk["orbs"], blk["exact"]["eps_qp"]))
+        window_check["gw_reference"] = (
+            str(gw_ref_path.relative_to(common.ROOT)) + " g0w0_hf/exact"
+        )
         window_check["max_abs_diff"] = float(d)
         assert d < 5e-7, (
             f"{system}/{basis_name}: ferric_qp misses the G0W0 row by {d:.2e}"
@@ -538,9 +582,15 @@ def gen_one(system, basis_name):
     payload["nocc"] = nocc
     payload["nvir"] = nvir
     payload["qp"] = {
-        "recipe": "ferric sigma.rs solve_qp_for_mo on PySCF gw_ac Sigma_c(ef+iw) "
-        "(textbook Thiele, linearized start, Z clamp [0,1.5], 4-pt FD h=0.05, "
-        "<=30 Newton steps, |step|<1e-7)",
+        "recipe": "ferric sigma.rs solve_qp_for_mo_with on the EXACT closed-shell "
+        "dRPA pole-sum Sigma_c(ef+iw) at the 18 Pade nodes (gen_gw.exact_r_drpa, "
+        "what ferric's product-rule Sigma_c reproduces since 035e2d6c): textbook "
+        "Thiele, gen_gw.ferric_qp_rule (linearized start, Z clamp [0,1.5], 4-pt "
+        "FD h=0.05, <=30 Newton steps to |step|<1e-7, else the largest-weight "
+        "root within +/-1 Ha)",
+        "root_rule": qp_rule,
+        "pyscf_plain_nodes_vs_exact_max": plain_vs_exact_nodes,
+        "eps_qp_on_pyscf_plain_nodes": [float(x) for x in eps_qp_plain],
         "ef": ef,
         "eps_mf": [float(x) for x in e_hf],
         "eps_qp": [float(x) for x in eps_qp],

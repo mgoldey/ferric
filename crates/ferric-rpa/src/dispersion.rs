@@ -528,10 +528,8 @@ pub fn pdep_dynamic_polarizability_truncated(
     partition: DispersionPartition,
 ) -> Result<DynamicPolarizability, FerricError> {
     use ferric_dft::grid::{build_atomic_grid, AtomicGridConfig};
-    use ferric_integrals::blas_threads::with_blas_threads;
     use ferric_mp2::rimp2::RiMp2Config;
     use ferric_scf::result::Spin;
-    use rayon::prelude::*;
 
     let _ = partition; // Becke only for now (same as full path)
 
@@ -594,23 +592,39 @@ pub fn pdep_dynamic_polarizability_truncated(
     let home_atom: Vec<usize> = grid.iter().map(|g| g.home_atom).collect();
     let npts = points.len();
 
-    // Pre-flight before chi allocates. This path still materializes the full
-    // (nbf, npts) block (its accumulation is a standalone serial loop, not the
-    // fused banded one in properties.rs), so the gate is the only thing
-    // standing between an over-budget job and the OOM killer here.
-    let (_budget, _charge) = crate::properties::preflight_grid_path(
+    // Pre-flight before the grid work: one plan for the whole driver, as the
+    // Becke per-atom drivers have (`properties::becke_points_shape`): the RI
+    // intermediates, the bra vectors and grid arrays resident, the grid
+    // accumulation as the phase before the loop, and the frequency loop's
+    // scratch at a fixed nominal width it then runs at
+    // (`map_admitted_frequencies`), so admission does not read the thread
+    // count. The loop's `(M, nov)` + `M²` scratch is charged as the full-rank
+    // kernel's `(naux, nov)` + `2·naux²` (`M <= naux`): conservative. The
+    // projection `ct_b = Uᵀ B̃` (`M·nov`, formed after the grid phase and read
+    // by every frequency) is resident beside the bra vectors; it was
+    // uncharged, a `b_ov`-sized plane at `M = naux`.
+    let nov_per_spin = [nov];
+    let n_modes = rpa.dressed_eigenvectors.ncols();
+    let mut shape = crate::properties::becke_points_shape(
+        inter.naux,
+        &nov_per_spin,
+        npts,
+        (obs.nbasis(), natoms),
+        nfreq,
+        ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes),
+    );
+    shape.extra_resident_elems = shape
+        .extra_resident_elems
+        .saturating_add(n_modes.saturating_mul(nov));
+    let adm = crate::properties::admit_frequency_loop(
         &format!(
-            "pdep_dynamic_polarizability_truncated (natoms={natoms}, nbf={}, npts={npts}, naux={})",
+            "pdep_dynamic_polarizability_truncated (natoms={natoms}, nbf={}, npts={npts}, \
+             naux={}, nfreq={nfreq})",
             obs.nbasis(),
             inter.naux
         ),
         cfg.memory_budget_bytes,
-        inter.naux,
-        nocc,
-        nvir,
-        npts,
-        obs.nbasis(),
-        natoms,
+        shape,
     )?;
 
     // nbf from the prepared basis, not a materialized chi: the shared
@@ -631,16 +645,7 @@ pub fn pdep_dynamic_polarizability_truncated(
     // but it is a real change, not a no-op, and it is thread-count-independent
     // by construction (chunk_size is a pure function of npts).
     let mut d_ai_ao = crate::properties::accumulate_atom_centred_dipoles_pub(
-        npts,
-        natoms,
-        nbf,
-        &home_atom,
-        &wts,
-        &points,
-        &atom_pos,
-        mol,
-        obs_bs,
-        ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes),
+        npts, natoms, nbf, &home_atom, &wts, &points, &atom_pos, mol, obs_bs, adm.budget,
     )?;
     for a in 0..natoms {
         for d in 0..3 {
@@ -687,13 +692,16 @@ pub fn pdep_dynamic_polarizability_truncated(
             })
         })
         .collect();
+    // The grid-phase planes and the unflattened copies are not read again:
+    // the admission charges the frequency loop with only the flat bra/ket
+    // vectors resident (`bra_resident_elems`), so they go before it.
+    drop((d_ai_ao, mu_ai_mo, mu_mo, dip_ao_analytical));
 
     // Use the dressed (V^{-1/2}-basis) eigenvectors stored in PdepRpaResult.
     // b_ov = V^{-1/2} (P|ia) is also in the dressed basis, so:
     //   u_αᵀ B̃ = dressed_Uᵀ · b_ov   ← exact projection in the dressed basis.
     // This gives the correct PDEP rank-M approximation to the SMW solve.
     let evecs = &rpa.dressed_eigenvectors; // (naux, M) dressed
-    let n_modes = evecs.ncols();
 
     // Precompute Uᵀ B̃_ov: (M, nov)  [B̃_ov is the dressed tensor from inter]
     let ct_b: Array2<f64> = evecs.t().dot(b_ov); // (M, nov)
@@ -711,86 +719,83 @@ pub fn pdep_dynamic_polarizability_truncated(
     // the subspace contribute only through the bare (non-interacting) term.
     // Each ω is independent — parallelize over frequencies (energy.rs
     // pattern). The (M × nov) `ct_b_g` scratch (a full clone of `ct_b` per
-    // frequency in the serial version) becomes per-thread via map_init: one
-    // buffer allocated per rayon worker, reused across the ω's it handles.
-    // BLAS pinned to 1 inside the rayon region (the per-frequency M×M
-    // dielectric solve must not nest OpenBLAS threads under rayon workers).
-    let rows: Vec<Result<Vec<[[f64; 3]; 3]>, FerricError>> = with_blas_threads(1, || {
-        freqs
-            .par_iter()
-            .map_init(
-                // Zeros, not `.clone()`: the closure's first statement is
-                // `ct_b_g.assign(&ct_b)`, which overwrites every element
-                // before any of them is read, so the cloned contents are
-                // copied and then immediately discarded. That is
-                // `n_workers * m_modes * nov * 8` bytes of pure copy cost for
-                // a buffer whose initial value is unobservable.
-                //
-                // Five sites in `properties.rs` were changed from clone to
-                // zeros for exactly this reason (see the "Zeros, not
-                // `.clone()`" note there); this one was missed. Identical
-                // resident footprint, identical numbers — only the wasted
-                // memcpy goes away.
-                || Array2::<f64>::zeros(ct_b.raw_dim()),
-                |ct_b_g, &omega| -> Result<Vec<[[f64; 3]; 3]>, FerricError> {
-                    let omega2 = omega * omega;
-                    let mut g = ndarray::Array1::<f64>::zeros(nov);
-                    for ia in 0..nov {
-                        let e = e_ia[ia];
-                        g[ia] = e / (omega2 + e * e);
-                    }
+    // frequency in the serial version) is one buffer per in-flight frequency,
+    // at most the admitted width at once (`map_admitted_frequencies`, which
+    // also pins BLAS to 1 inside the rayon region).
+    let rows: Vec<Result<Vec<[[f64; 3]; 3]>, FerricError>> =
+        crate::properties::map_admitted_frequencies(
+            // Zeros, not `.clone()`: the closure's first statement is
+            // `ct_b_g.assign(&ct_b)`, which overwrites every element
+            // before any of them is read, so the cloned contents are
+            // copied and then immediately discarded. That is
+            // `n_workers * m_modes * nov * 8` bytes of pure copy cost for
+            // a buffer whose initial value is unobservable.
+            //
+            // Five sites in `properties.rs` were changed from clone to
+            // zeros for exactly this reason (see the "Zeros, not
+            // `.clone()`" note there); this one was missed. Identical
+            // resident footprint, identical numbers — only the wasted
+            // memcpy goes away.
+            &adm,
+            &freqs,
+            || Array2::<f64>::zeros(ct_b.raw_dim()),
+            |ct_b_g, omega| -> Result<Vec<[[f64; 3]; 3]>, FerricError> {
+                let omega2 = omega * omega;
+                let mut g = ndarray::Array1::<f64>::zeros(nov);
+                for ia in 0..nov {
+                    let e = e_ia[ia];
+                    g[ia] = e / (omega2 + e * e);
+                }
 
-                    // ε̃_M(ω) = I_M + Uᵀ B̃ diag(4g) B̃ᵀ U = I + S Sᵀ with
-                    // S = (Uᵀ B̃) diag(sqrt(4g)) — the same sqrt(4g) column
-                    // scaling as the full path (properties.rs), so ε̃_M is
-                    // exactly symmetric. (Scaling by g and multiplying by 4
-                    // would give diag(4g²), not diag(4g).)
-                    ct_b_g.assign(&ct_b);
-                    for ia in 0..nov {
-                        let s = (4.0 * g[ia]).sqrt();
-                        ct_b_g.column_mut(ia).mapv_inplace(|x| x * s);
-                    }
-                    let mut eps_m: Array2<f64> = ct_b_g.dot(&ct_b_g.t());
-                    for alpha in 0..n_modes {
-                        eps_m[(alpha, alpha)] += 1.0;
-                    }
+                // ε̃_M(ω) = I_M + Uᵀ B̃ diag(4g) B̃ᵀ U = I + S Sᵀ with
+                // S = (Uᵀ B̃) diag(sqrt(4g)) — the same sqrt(4g) column
+                // scaling as the full path (properties.rs), so ε̃_M is
+                // exactly symmetric. (Scaling by g and multiplying by 4
+                // would give diag(4g²), not diag(4g).)
+                ct_b_g.assign(&ct_b);
+                for ia in 0..nov {
+                    let s = (4.0 * g[ia]).sqrt();
+                    ct_b_g.column_mut(ia).mapv_inplace(|x| x * s);
+                }
+                let mut eps_m: Array2<f64> = ct_b_g.dot(&ct_b_g.t());
+                for alpha in 0..n_modes {
+                    eps_m[(alpha, alpha)] += 1.0;
+                }
 
-                    // Molecular projected dipole: w_M^d = Uᵀ B̃ (g ⊙ μ^d)
-                    let mu_g: [ndarray::Array1<f64>; 3] = std::array::from_fn(|d| &mu_flat[d] * &g);
-                    let w_mol_m: [ndarray::Array1<f64>; 3] =
-                        std::array::from_fn(|d| ct_b.dot(&mu_g[d]));
-                    // Solve ε̃_M y_M^d = w_M^d  (M×M, small)
-                    let y_mol_m = crate::properties::solve_dielectric_3(&eps_m, &w_mol_m)?;
+                // Molecular projected dipole: w_M^d = Uᵀ B̃ (g ⊙ μ^d)
+                let mu_g: [ndarray::Array1<f64>; 3] = std::array::from_fn(|d| &mu_flat[d] * &g);
+                let w_mol_m: [ndarray::Array1<f64>; 3] =
+                    std::array::from_fn(|d| ct_b.dot(&mu_g[d]));
+                // Solve ε̃_M y_M^d = w_M^d  (M×M, small)
+                let y_mol_m = crate::properties::solve_dielectric_3(&eps_m, &w_mol_m)?;
 
-                    let mut row: Vec<[[f64; 3]; 3]> = vec![[[0.0; 3]; 3]; natoms];
-                    for a in 0..natoms {
-                        // Per-atom projected dipole: w_M^{A,d} = Uᵀ B̃ (g ⊙ μ^{A,d})
-                        let w_ai_m: [ndarray::Array1<f64>; 3] =
-                            std::array::from_fn(|d| ct_b.dot(&(&mu_ai_flat[a][d] * &g)));
+                let mut row: Vec<[[f64; 3]; 3]> = vec![[[0.0; 3]; 3]; natoms];
+                for a in 0..natoms {
+                    // Per-atom projected dipole: w_M^{A,d} = Uᵀ B̃ (g ⊙ μ^{A,d})
+                    let w_ai_m: [ndarray::Array1<f64>; 3] =
+                        std::array::from_fn(|d| ct_b.dot(&(&mu_ai_flat[a][d] * &g)));
 
-                        let mut tensor = [[0.0_f64; 3]; 3];
-                        for d in 0..3 {
-                            for j in 0..3 {
-                                let bare = mu_ai_flat[a][d].dot(&mu_g[j]);
-                                let coupled = w_ai_m[d].dot(&y_mol_m[j]);
-                                tensor[d][j] = 4.0 * bare - 16.0 * coupled;
-                            }
+                    let mut tensor = [[0.0_f64; 3]; 3];
+                    for d in 0..3 {
+                        for j in 0..3 {
+                            let bare = mu_ai_flat[a][d].dot(&mu_g[j]);
+                            let coupled = w_ai_m[d].dot(&y_mol_m[j]);
+                            tensor[d][j] = 4.0 * bare - 16.0 * coupled;
                         }
-                        // Symmetrize.
-                        for i in 0..3 {
-                            for j in (i + 1)..3 {
-                                let avg = 0.5 * (tensor[i][j] + tensor[j][i]);
-                                tensor[i][j] = avg;
-                                tensor[j][i] = avg;
-                            }
-                        }
-                        row[a] = tensor;
                     }
-                    Ok(row)
-                },
-            )
-            .collect::<Vec<Result<Vec<[[f64; 3]; 3]>, FerricError>>>()
-    });
+                    // Symmetrize.
+                    for i in 0..3 {
+                        for j in (i + 1)..3 {
+                            let avg = 0.5 * (tensor[i][j] + tensor[j][i]);
+                            tensor[i][j] = avg;
+                            tensor[j][i] = avg;
+                        }
+                    }
+                    row[a] = tensor;
+                }
+                Ok(row)
+            },
+        );
 
     let mut out: Vec<Vec<[[f64; 3]; 3]>> = vec![vec![[[0.0; 3]; 3]; nfreq]; natoms];
     for (k, row) in rows.into_iter().enumerate() {

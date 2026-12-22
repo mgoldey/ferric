@@ -91,14 +91,16 @@ double loop on H2O/cc-pVDZ, relative $10^{-12}$.
 
 ## The kernel {#pair-kernel-kernel}
 
-`pair_energy` reads one $j$ from the tail block. The column offset of $j$ is
-`jcol` $= (j - i)\,n_v$.
+`pair_energy` reads one $j$ from the tail block: the column offset of $j$ is
+$(j - i)\,n_v$, and the $n_v \times n_v$ slice at that offset is passed to
+`ferric-mp2/src/rimp2.rs::pair_energy_of_block`, which holds the kernel
+(`g_ij` is that slice):
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_energy -->
+<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_energy_of_block -->
 ```rust
-let g_ab = g_i[(a, jcol + b)]; // (ia|jb)
-let g_ba = g_i[(b, jcol + a)]; // (ib|ja)
-let denom = e_ij - eps[nocc_total + a] - eps[nocc_total + b];
+let g_ab = g_ij[(a, b)]; // (ia|jb)
+let g_ba = g_ij[(b, a)]; // (ib|ja)
+let denom = e_ij - eps_vir[a] - eps_vir[b];
 e_os_ij += g_ab * g_ab / denom;
 e_ss_ij += g_ab * (g_ab - g_ba) / denom;
 ```
@@ -124,12 +126,12 @@ let b_tail = b_ov.slice(ndarray::s![.., i * nvir..]);           // B_{P,jb}, j >
 b_i.t().dot(&b_tail)                                            // G^(i)
 ```
 
-`ferric-mp2/src/rimp2.rs::spin_components_from_blocks` holds the parallel
-loop and calls the closure as `pair_block(i)`:
+`ferric-mp2/src/rimp2.rs::pair_partials_from_blocks` holds the parallel
+loop and calls the closure as `pair_block(i)`. It takes the range of occupied
+orbitals to visit, `0..nocc` on the serial path:
 
 ```rust
-let partials: Vec<(f64, f64)> = (0..nocc)
-    .into_par_iter()                                  // one rayon task per i
+occ.into_par_iter()                                   // one rayon task per i
     .map(|i| {
         let g_i = pair_block(i);                      // G^(i)
 
@@ -143,8 +145,11 @@ let partials: Vec<(f64, f64)> = (0..nocc)
         }
         (e_os_i, e_ss_i)
     })
-    .collect();                                       // partials kept in order of i
+    .collect()                                        // partials kept in order of i
 ```
+
+`ferric-mp2/src/rimp2.rs::spin_components_from_blocks` calls it and then
+`ferric-mp2/src/rimp2.rs::sum_pair_partials`.
 
 The first block is (@eq:pair-kernel-1) and `fac` is the weight $f_{ij}$ of
 (@eq:rimp2alg-tail-block-pairs). The GEMM is a closure because a second
@@ -153,7 +158,9 @@ terf interaction, forms $G^{(i)}$ from a signed factor as Coulomb RI minus
 terfc RI (`ferric-mp2/src/rimp2.rs::signed_pair_block`), and shares the loop,
 its weights and its summation order.
 
-After the loop, a serial `for` adds the partials in order of $i$.
+`sum_pair_partials` is a serial `for` that adds the partials in order of $i$.
+The MPI path gathers each rank's partials into one list in order of $i$ and
+calls the same function, so its total has the same summation order.
 
 | Choice | Effect |
 |---|---|
@@ -202,7 +209,7 @@ identity.
 | Source | Used for |
 |---|---|
 | Dissertation, chapter 4, section 4.2, Function 4 | the batch index |
-| `crates/ferric-mp2/src/rimp2.rs`, the comments of `spin_components_from_b_ov_kappa_cpu` and the loop of `spin_components_from_blocks` | equations @eq:pair-kernel-1 and @eq:rimp2alg-tail-block-pairs, the order rules, the excerpts |
+| `crates/ferric-mp2/src/rimp2.rs`, the comments of `spin_components_from_b_ov_kappa_cpu` and the loop of `pair_partials_from_blocks` | equations @eq:pair-kernel-1 and @eq:rimp2alg-tail-block-pairs, the order rules, the excerpts |
 | `scripts/mp2_variant_identities.py`, claim 1 | equation @eq:rimp2alg-tail-block-pairs, through the box of (@eq:mp2-cs-unique-pairs) |
 | `crates/ferric-mp2/tests/mo_stream_dressing_threads.rs` | the thread-count test |
 | section @sec:closed-shell-ri-mp2-algorithm | the kernel excerpt, extended here |

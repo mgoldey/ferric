@@ -37,8 +37,8 @@ pub fn real_case(xyz: &str, charge: i32, mult: usize) -> Case {
         .with_max_iter(200)
         .with_energy_conv(1e-8)
         .with_density_conv(1e-6)
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     cfg.integral_thresh = 1e-9;
     let scf = solve_uhf(&ParallelContext::default(), &mol, &obs, &bounds, &cfg).unwrap();
     assert!(scf.converged, "{xyz}: UHF did not converge");

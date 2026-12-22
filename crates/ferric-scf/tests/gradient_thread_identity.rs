@@ -29,8 +29,8 @@ fn b3lyp_gradient_bit_identical_across_thread_counts() {
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let cfg = RhfConfig::default()
         .with_xc("b3lyp")
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(1e-10)
         .with_density_conv(1e-8);
     // One SCF solve outside the pools; the same ScfResult feeds both gradient

@@ -1,6 +1,7 @@
 """`ferric._cli_main` (the `ferric` console script) exits like the native CLI.
 
-It runs `ferric_cli::try_run`; an error is written to stderr in the CLI's
+It runs `ferric_cli::run_launched` (`try_run` plus the MPI start-up and
+exit, a no-op without MPI); an error is written to stderr in the CLI's
 exact text and raised as `SystemExit(status)`, so the process exits with the
 CLI's status (2 for a usage error, 1 otherwise) and prints no traceback.
 `--help`, `--version` and a completed run exit 0. Each case runs in a
@@ -87,6 +88,20 @@ def test_small_run_exits_zero(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "Traceback" not in r.stderr
     assert "RHF" in r.stdout or "Total" in r.stdout or "energy" in r.stdout.lower()
+
+
+def test_console_entry_goes_through_the_shared_launch():
+    # One implementation of MPI start-up and exit (rank-0 stdout, tagged
+    # stderr, finalize, abort) for both CLIs: `_cli_main` must call
+    # `ferric_cli::run_launched`, the function `ferric_cli::run` calls, and
+    # not `try_run` directly (which skips all of it).
+    src = (_ROOT / "crates" / "ferric-python" / "src" / "integrals.rs").read_text()
+    body = src.split("fn _cli_main(", 1)[1].split("\n}\n", 1)[0]
+    assert "ferric_cli::run_launched(argv)" in body
+    assert "try_run" not in body
+    cli = (_ROOT / "crates" / "ferric-cli" / "src" / "lib.rs").read_text()
+    run = cli.split("pub fn run(args: Vec<String>)", 1)[1].split("\n}\n", 1)[0]
+    assert "run_launched(args)" in run
 
 
 def _cli_with_atexit(*args):

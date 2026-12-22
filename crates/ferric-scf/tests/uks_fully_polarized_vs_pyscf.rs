@@ -61,7 +61,7 @@ fn uks_pbe(xyz: &str, mult: usize, df_j_aux: Option<&str>) -> f64 {
         .with_density_conv(1e-9)
         .with_max_iter(200)
         .with_dft_grid(AtomicGridConfig::default());
-    cfg.df_j_aux = df_j_aux.map(str::to_string);
+    cfg.df_j_aux = df_j_aux.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
     let res = solve_uhf(&ParallelContext::default(), &mol, &prep, &bounds, &cfg).unwrap();
     assert!(res.converged, "{xyz}: SCF did not converge");
     res.energy

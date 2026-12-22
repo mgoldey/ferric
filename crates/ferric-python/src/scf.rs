@@ -1,6 +1,7 @@
 //! RHF, UHF, ROHF drivers: moved verbatim from `lib.rs`.
 
 use super::*;
+use crate::reference_file::DriverError;
 use ferric_scf::options::entry::{ScfEntryPoint, ScfKwargs};
 use ferric_scf::options::{Guess, ScfOptions, TrahTrigger};
 
@@ -59,55 +60,64 @@ pub(crate) fn alias_kwarg<T>(
     }
 }
 
-/// Warn, once and before the SCF starts, when a USER-SUPPLIED `energy_conv` is
-/// below the estimated noise floor of `dE` for this system (issue #410). Purely
-/// advisory: the threshold is not clamped and the SCF is unchanged. The default
-/// (`energy_conv=None`) never warns.
-pub(crate) fn warn_energy_conv_noise_floor(
-    py: Python<'_>,
-    fname: &str,
-    family: ferric_scf::noise_floor::SolverFamily,
-    user_set: bool,
-    mol: &ferric_core::mol::Molecule,
-    prep: &PreparedBasis,
-    config: &RhfConfig,
-) {
-    if !user_set {
-        return;
-    }
-    if let Some(text) =
-        ferric_scf::noise_floor::energy_conv_warning(mol, prep.nbasis(), config, family)
-    {
-        emit_runtime_warning(py, format!("{fname}: {text}"));
-    }
+/// The advisory `energy_conv` noise-floor check of one SCF entry point: the
+/// function name the warning names, the solver family whose floor applies,
+/// and whether the caller set `energy_conv` (the default never warns).
+/// [`Self::before_scf`] runs once before the SCF, [`Self::after_hooked_scf`]
+/// after a hooked one.
+#[derive(Clone, Copy)]
+pub(crate) struct NoiseFloorCheck<'a> {
+    pub(crate) fname: &'a str,
+    pub(crate) family: ferric_scf::noise_floor::SolverFamily,
+    pub(crate) user_set: bool,
 }
 
-/// After a hooked SCF: warn when the hook's noise-floor term (`hook_term`,
-/// [`ferric_scf::noise_floor::hook_floor_term`]) puts a USER-SUPPLIED
-/// `energy_conv` below the floor that [`warn_energy_conv_noise_floor`]
-/// judged it against before the SCF. A zero term never warns.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn warn_hook_noise_floor(
-    py: Python<'_>,
-    fname: &str,
-    family: ferric_scf::noise_floor::SolverFamily,
-    user_set: bool,
-    mol: &ferric_core::mol::Molecule,
-    prep: &PreparedBasis,
-    config: &RhfConfig,
-    hook_term: f64,
-) {
-    if !user_set {
-        return;
-    }
-    if let Some(text) = ferric_scf::noise_floor::hook_energy_conv_warning(
-        mol,
-        prep.nbasis(),
-        config,
-        family,
-        hook_term,
+impl NoiseFloorCheck<'_> {
+    /// Warn, once and before the SCF starts, when a USER-SUPPLIED
+    /// `energy_conv` is below the estimated noise floor of `dE` for this
+    /// system (issue #410). Purely advisory: the threshold is not clamped and
+    /// the SCF is unchanged.
+    pub(crate) fn before_scf(
+        &self,
+        py: Python<'_>,
+        mol: &ferric_core::mol::Molecule,
+        prep: &PreparedBasis,
+        config: &RhfConfig,
     ) {
-        emit_runtime_warning(py, format!("{fname}: {text}"));
+        if !self.user_set {
+            return;
+        }
+        if let Some(text) =
+            ferric_scf::noise_floor::energy_conv_warning(mol, prep.nbasis(), config, self.family)
+        {
+            emit_runtime_warning(py, format!("{}: {text}", self.fname));
+        }
+    }
+
+    /// After a hooked SCF: warn when the hook's noise-floor term (`hook_term`,
+    /// [`ferric_scf::noise_floor::hook_floor_term`]) puts a USER-SUPPLIED
+    /// `energy_conv` below the floor that [`Self::before_scf`] judged it
+    /// against. A zero term never warns.
+    pub(crate) fn after_hooked_scf(
+        &self,
+        py: Python<'_>,
+        mol: &ferric_core::mol::Molecule,
+        prep: &PreparedBasis,
+        config: &RhfConfig,
+        hook_term: f64,
+    ) {
+        if !self.user_set {
+            return;
+        }
+        if let Some(text) = ferric_scf::noise_floor::hook_energy_conv_warning(
+            mol,
+            prep.nbasis(),
+            config,
+            self.family,
+            hook_term,
+        ) {
+            emit_runtime_warning(py, format!("{}: {text}", self.fname));
+        }
     }
 }
 
@@ -177,12 +187,130 @@ pub(crate) struct PyRhfResult {
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
     /// `dE/dR` (natoms x 3, Hartree/Bohr) when solved with `with_gradient=True`.
     pub(crate) gradient_data: Option<Array2<f64>>,
+    /// The DF-guess decision and pre-stage outcome (`df_guess` getter).
+    pub(crate) df_guess_info: Option<DfGuessInfo>,
 }
 
 stored_method_result!(PyRhfResult, total_energy: energy, certificate: certificate_data);
 
+/// A closed-shell run's DF-guess decision and, when the pre-stage ran, its
+/// outcome: the `df_guess` getter of `RhfResult` and `DftResult`.
+#[derive(Clone, Debug)]
+pub(crate) struct DfGuessInfo {
+    pub(crate) plan: ferric_scf::ladder::DfGuessPlan,
+    pub(crate) pre: Option<ferric_scf::ladder::DfGuessed<()>>,
+}
+
+impl DfGuessInfo {
+    /// The decision of a solve that never runs the pre-stage (a hooked
+    /// solve; `plan` names why).
+    pub(crate) fn without_pre_stage(plan: ferric_scf::ladder::DfGuessPlan) -> Self {
+        Self { plan, pre: None }
+    }
+}
+
+/// Decide the DF-guess pre-stage of `config` on `mol` for `who`'s `df_guess=`
+/// (`requested`); `caller_blocker` is a condition of the call itself (a Fock
+/// hook, [`hook_blocker`]). An explicit `True` that cannot apply is a ValueError.
+pub(crate) fn plan_df_guess(
+    who: &str,
+    requested: Option<bool>,
+    config: &RhfConfig,
+    mol: &Molecule,
+    caller_blocker: Option<&str>,
+) -> PyResult<ferric_scf::ladder::DfGuessPlan> {
+    Ok(decide_df_guess(
+        who,
+        requested,
+        config,
+        mol,
+        caller_blocker,
+    )?)
+}
+
+/// [`plan_df_guess`] as a [`DriverError`] (an input error: a `ValueError`),
+/// so a driver can decide inside its GIL-free compute.
+fn decide_df_guess(
+    who: &str,
+    requested: Option<bool>,
+    config: &RhfConfig,
+    mol: &Molecule,
+    caller_blocker: Option<&str>,
+) -> Result<ferric_scf::ladder::DfGuessPlan, DriverError> {
+    ferric_scf::ladder::DfGuessPlan::decide(requested, config, mol, None, caller_blocker)
+        .map_err(|e| DriverError::Reference(format!("{who}: {e}")))
+}
+
+/// The DF-guess plan of the reference SCF a correlated driver `who` solves
+/// itself, for its `scf_df_guess=` keyword: `run_rhf`'s `df_guess` rule
+/// ([`plan_df_guess`]) on the reference config. `None` runs the pre-stage
+/// where it applies, `False` never, `True` requires it (a `ValueError`
+/// naming the blocker: an open shell, fitted J/K, ...).
+pub(crate) fn reference_plan(
+    who: &str,
+    scf_df_guess: Option<bool>,
+    config: &RhfConfig,
+    mol: &Molecule,
+) -> Result<ferric_scf::ladder::DfGuessPlan, DriverError> {
+    reference_plan_for(who, scf_df_guess, config, mol, false)
+}
+
+/// [`reference_plan`] of a driver whose reference is unrestricted when
+/// `unrestricted` (an explicit UHF/UKS reference of a closed shell included):
+/// the pre-stage is then blocked, as on an open shell
+/// ([`ferric_scf::ladder::DF_GUESS_CLOSED_SHELL`]).
+pub(crate) fn reference_plan_for(
+    who: &str,
+    scf_df_guess: Option<bool>,
+    config: &RhfConfig,
+    mol: &Molecule,
+    unrestricted: bool,
+) -> Result<ferric_scf::ladder::DfGuessPlan, DriverError> {
+    let blocker = unrestricted.then_some(ferric_scf::ladder::DF_GUESS_CLOSED_SHELL);
+    decide_df_guess(who, scf_df_guess, config, mol, blocker)
+}
+
+/// The `df_guess` getter's dict: `{"ran", "reason", "aux", "df_iterations",
+/// "df_converged", "df_energy", "fallback"}`. `ran` is whether the exact SCF
+/// started from the pre-stage's density; `reason` says why not when it did
+/// not run.
+pub(crate) fn df_guess_dict(
+    py: Python<'_>,
+    info: Option<&DfGuessInfo>,
+) -> PyResult<Option<Py<pyo3::types::PyDict>>> {
+    let Some(info) = info else {
+        return Ok(None);
+    };
+    let d = pyo3::types::PyDict::new(py);
+    let pre = info.pre.as_ref();
+    let ran = pre.is_some_and(|p| !p.skipped && p.fallback.is_none());
+    let reason = match pre {
+        Some(p) if p.skipped => p.skip_reason.clone(),
+        Some(p) => p.fallback.clone(),
+        None => info.plan.reason.clone(),
+    };
+    d.set_item("ran", ran)?;
+    d.set_item("reason", reason)?;
+    d.set_item("aux", &info.plan.aux)?;
+    d.set_item("df_iterations", pre.map_or(0, |p| p.df_iterations))?;
+    d.set_item("df_converged", pre.is_some_and(|p| p.df_converged))?;
+    d.set_item("df_energy", pre.filter(|_| ran).map(|p| p.df_energy))?;
+    d.set_item("fallback", pre.and_then(|p| p.fallback.clone()))?;
+    Ok(Some(d.unbind()))
+}
+
 #[pymethods]
 impl PyRhfResult {
+    /// The DF-guess pre-stage (`df_guess=`): `{"ran", "reason", "aux",
+    /// "df_iterations", "df_converged", "df_energy", "fallback"}`. `ran`
+    /// says whether the exact SCF started from the density-fitted
+    /// pre-stage's density, `reason` why not, and `iterations` counts the
+    /// exact stage only. `None` for a result that never decided (a solve
+    /// other than run_rhf's).
+    #[getter]
+    fn df_guess(&self, py: Python<'_>) -> PyResult<Option<Py<pyo3::types::PyDict>>> {
+        df_guess_dict(py, self.df_guess_info.as_ref())
+    }
     #[doc = alias_doc!(energy)]
     #[getter]
     fn total_energy(&self) -> f64 {
@@ -224,8 +352,11 @@ impl PyRhfResult {
     }
     /// The COSX final-grid pass (`cosx_final_pass=` / `cosx_final_grid=`):
     /// `{"e_scf_grid", "e_final", "npts_scf_grid", "npts_final_grid",
-    /// "gradient_differentiates"}`, or `None` when no pass ran. `energy` is
-    /// `e_final` when it ran.
+    /// "delta_k", "delta_j", "gradient_differentiates"}`, or `None` when no
+    /// pass ran. `energy` is `e_final` when it ran. `delta_k` is the
+    /// final-grid exchange correction; `delta_j` the RIJCOSX exact-J
+    /// correction (`None` without RI-J); `e_final = e_scf_grid + delta_k +
+    /// (delta_j or 0)`.
     #[getter]
     fn cosx_final_pass(&self, py: Python<'_>) -> PyResult<Option<Py<pyo3::types::PyDict>>> {
         cosx_final_dict(py, self.scf_data.cosx_final)
@@ -593,6 +724,26 @@ pub(crate) fn parse_gc_rotation(
         .map_err(|e| crate::errors::input_err(format!("gc_rotation: {e}")))
 }
 
+/// Check a `ri_k_local` kwarg (a tolerance in Hartree in `(0, 1e-2]`, as
+/// `[scf] ri_k_local`); `None` leaves `RhfConfig::ri_k_local` unset
+/// (`FERRIC_RI_K_LOCAL`, then off), the library default.
+pub(crate) fn parse_ri_k_local(tol: Option<f64>) -> PyResult<Option<f64>> {
+    tol.map(ferric_scf::df_pair::local::check_tol)
+        .transpose()
+        .map_err(crate::errors::input_err)
+}
+
+/// Strict parse of a `gc_kernel` kwarg (exactly `"auto"` or `"off"`, as
+/// `[scf] gc_kernel`); `None` leaves `RhfConfig::gc_kernel` unset
+/// (`FERRIC_GC_KERNEL`, then `"off"`), the library default.
+pub(crate) fn parse_gc_kernel(
+    s: Option<&str>,
+) -> PyResult<Option<ferric_scf::direct_jk::GcKernel>> {
+    s.map(ferric_scf::direct_jk::GcKernel::parse_str)
+        .transpose()
+        .map_err(|e| crate::errors::input_err(format!("gc_kernel: {e}")))
+}
+
 /// Strict parse of a `relativistic` kwarg (`"x2c1e"`); `None` is the
 /// nonrelativistic Hamiltonian.
 pub(crate) fn parse_relativistic(
@@ -603,6 +754,178 @@ pub(crate) fn parse_relativistic(
         .map_err(crate::errors::input_err)
 }
 
+/// Closed-shell Restricted Hartree-Fock.
+///
+///     relativistic="x2c1e" (default None, nonrelativistic) replaces T + V by the
+///     spin-free X2C-1e core Hamiltonian (PySCF sfx2c1e(); decoupled in the
+///     uncontracted basis, c = 137.036). Same kwarg on run_uhf, run_rohf,
+///     run_dft/run_ksdft, run_uks and run_roks. Energies only: with_gradient=True,
+///     run_optimize(scf_relativistic=) and run_frequencies(scf_relativistic=)
+///     raise, as does an ECP atom. Two-electron and property operators stay
+///     nonrelativistic; the certificate records "x2c1e" and is Ungraded.
+///
+///     gc_rotation="auto" | "rot1" | "off" (default None: FERRIC_GC_ROTATE, then
+///     "auto"; the CLI's [scf] gc_rotation) chooses the internal contraction
+///     rotation of generally contracted bases (cc-pVXZ, ANO) in the exact
+///     four-centre J/K builds: the SCF, its in-core ERI store, the Newton,
+///     stability and response builds on the same geometry, and with
+///     with_gradient=True the gradient's four-centre derivative integrals.
+///     "auto" runs both stages, "rot1" the first only, "off" the unrotated
+///     builds bit for bit; the spelling is exact (lowercase).
+///     It changes energies at the screening-noise level (~1e-11 Ha), never the
+///     AO basis; a basis with nothing to rotate (def2, Pople, STO-3G) is
+///     unaffected. Same kwarg on run_uhf, run_rohf, run_dft, run_uks and
+///     run_roks (not run_ksdft); any other value raises ValueError.
+///
+///     gc_kernel="auto" | "off" (default None: FERRIC_GC_KERNEL, then "auto"; the
+///     CLI's [scf] gc_kernel) lets the rotated direct J/K walk take its (ss|ss)
+///     and (ss|sp) quartets from a shared-primitive kernel: each group of
+///     columns sharing primitives is evaluated once per group quartet from one
+///     pass over the union primitives instead of one libint call per column
+///     quartet. It runs only where the rotation is active (gc_rotation not
+///     "off", a generally contracted basis) with the pair J/K digest, in the
+///     SCF's closed- and open-shell direct builds; "off" is the libint walk bit
+///     for bit. Energies move by about 1e-12 Ha. Same kwarg on run_uhf,
+///     run_rohf, run_dft, run_uks and run_roks; any other value raises
+///     ValueError.
+///
+///     ri_k_local=None | float (default None: FERRIC_RI_K_LOCAL, then off; the
+///     CLI's [scf] ri_k_local) turns on local RI-K with that tolerance in
+///     Hartree, in (0, 1e-2]: the pair-major RI-K (HF, global and
+///     range-separated hybrids; the last on one MPI rank) builds K from the
+///     pivoted Cholesky factor of the density, and each build holds a
+///     rigorous bound of ri_k_local on its exchange-energy error, else runs the
+///     dense K. With it and the variable unset, K is the dense route's bit for
+///     bit. No effect without RI-K. Same kwarg on
+///     run_uhf, run_rohf, run_dft, run_uks and run_roks; a value outside the
+///     range raises ValueError.
+///
+///     with_gradient=True (default False) also returns the analytic nuclear
+///     gradient of the reported energy in result.gradient() (natoms x 3,
+///     Hartree/Bohr). It differentiates the SCF the run built: exact or
+///     density-fitted J/K, COSX exchange (the final-grid pass is dropped, so
+///     energy and gradient share the SCF grid), point charges / smeared charges
+///     / external field and IEF-PCM solvent. A gradient run is a geometry task:
+///     an unset ri_j_precision is "f64" (an explicit one is kept), so pass
+///     ri_j_precision="f64" to energy-only runs that must lie on the same
+///     surface (finite differences, line searches). An unconverged SCF raises
+///     RuntimeError. ValueError before the SCF: symmetry=True / irrep_nelec,
+///     a fock_hook without fock_hook_grad, smearing_sigma, mom_after_iter, and
+///     the COSX setups the gradient cannot differentiate. Ghost atoms raise
+///     RuntimeError.
+///
+///     fock_hook_grad=grad (with fock_hook and with_gradient=True; otherwise
+///     ValueError): grad(D, mol) returns the hook's EXPLICIT nuclear derivative
+///     dE_hook/dR at fixed AO density D (the converged total density), shape
+///     (natoms, 3), Hartree/Bohr; mol is the Molecule being differentiated. The
+///     gradient is the analytic gradient of the hooked SCF plus this term. The
+///     hook's Pulay term is already in it (the energy-weighted density comes
+///     from the hooked orbitals), so grad must NOT include it, nor any change of
+///     D with geometry. It MUST include every dependence of E_hook on the atom
+///     positions at fixed D: integrals over AOs centred on the atoms (for
+///     V = lam * hcore, lam * AoIntegrals.grad_hcore(D)), operator centres on
+///     atoms, classical terms. A hook that depends on D only has grad = zeros.
+///     Derivation: `book/src/07-hartree-fock/06-fock-hooks.md#fock-hooks-equations`.
+///
+///     symmetry=True (default False; False is byte-identical to before): detect
+///     the highest Abelian point group, symmetrize and reorient the geometry, and
+///     block the Fock diagonalization by irrep. Returns a SymmetricRhfResult (NOT
+///     an RhfResult) whose energy belongs to the SYMMETRIZED geometry (shift in
+///     max_symmetrization_shift, <= 1e-4 Bohr) and which has no density/MO
+///     matrices (they would be in the rotated frame; those accessors raise
+///     NotImplementedError). irrep_nelec={"A1": 4, "B2": 2}: pin electrons per
+///     irrep (even counts; requires symmetry=True, else ValueError). Closed-shell
+///     HF only: solvent, point_charges/external_field/smeared_charges, cosx,
+///     stability_descent, soscf, aurora/trah_trigger and the like raise ValueError.
+///     The blocked SCF is one plain solve: no convergence-ladder escalation.
+///
+///     fock_hook=hook adds one density-dependent term: hook(D) is called with the
+///     TOTAL density every iteration and returns (E, V); V is added to the Fock
+///     matrix and E to the energy (outside the 1/2 Tr[D(h+F)] trace, like E_xc),
+///     so the result is variational when V = dE/dD. An exception raised by the
+///     hook propagates unchanged. soscf, stability_descent, symmetry, aurora and
+///     trah_trigger raise ValueError with a hook (their Hessians or blocked solve
+///     do not see it). V must be symmetric to round-off: max |V - V^T| at most
+///     4 n eps ||V||_F (n = nao); the driver then uses (V + V^T)/2. A larger
+///     asymmetry raises ValueError. Round-off in E grows with ||V||: an
+///     energy_conv below it does not converge (site/src/using/python.md,
+///     "Fock hooks and starting densities").
+///
+///     dm0: starting density, the total closed-shell AO density (nao, nao) of
+///     this molecule (for example a previous run's ``density()``). The first Fock
+///     matrix is built from it. It must be finite, symmetric within the bound
+///     above and hold the system's electrons: |tr(D S) - N| at most
+///     n^2 eps sum|D_ij S_ij|; otherwise ValueError. Combining it with guess or
+///     guess_basis raises ValueError.
+///
+///     SCF controls (defaults): max_iter 200 (the iteration cap, the Rust RhfConfig default; reaching it returns
+///     converged=False and emits a RuntimeWarning naming the unmet criteria),
+///     density_conv 1e-6 (RMS density change; the max element is gated at 10x this),
+///     energy_conv 1e-3 (|dE| per iteration, a loose sanity bound; a user-set value
+///     below the estimated noise floor of dE for the system emits one RuntimeWarning
+///     before the SCF starts and changes nothing else), diis_size 8.
+///     The result's exit_reason / final_dp_rms / final_dp_max / final_de /
+///     unmet_criteria / convergence_summary say where the SCF stopped.
+///
+///     cosx_grid / cosx_final_pass / cosx_final_grid / cosx_overlap_fit: COSX
+///     knobs, read only with ``k_builder="cosx"`` (any of them with another
+///     ``k_builder`` raises ValueError). A grid is ``(radial, angular)`` or
+///     ``(radial, angular, prune)`` with prune ``"none"`` / ``"sgx"`` /
+///     ``"nwchem"``. The default is the pruned sgx (35, 194) SCF grid plus one
+///     final pass on the sgx (50, 434) grid.
+///     stability_descent: when True, check internal (singlet) stability and, at a
+///     saddle of the orbital Hessian, follow the downhill eigenvector and
+///     re-converge, keeping the lowest state. Default False.
+///
+///     df_j_aux / df_k_aux: an aux basis name selects RI-J / RI-K; "" / "exact" /
+///     "none" / "off" / "conventional" select conventional four-centre integrals
+///     (the same spellings run_dft accepts, also for run_uhf / run_rohf).
+///
+///     ri_j_precision: storage of the RI-J three-index tensor, "f32" (the default:
+///     half the memory, f64 accumulation) or "f64" (bit-identical to the default
+///     before 2026-11-07); any other value raises ValueError, and it is ignored
+///     without RI-J. The same setting is ``ri_j_precision`` on run_uhf / run_rohf /
+///     run_dft / run_ksdft / run_qmmm and ``scf_ri_j_precision`` on drivers with
+///     more than one iterative stage (run_cdft, run_frequencies, the MP2 family,
+///     GW, TDDFT, ...). Gradients, Hessians, optimisation and frequencies follow
+///     the SCF's value; ``result.ri_j_precision`` and the certificate's ``ri-j``
+///     entry say what was used and why. The geometry and frequency drivers
+///     (run_optimize, run_optimize_uhf, run_optimize_qmmm, run_frequencies,
+///     run_saddle, run_irc) default to "f64" instead (the f32 energy surface
+///     jitters between nearby geometries); an explicit "f32" is honoured there.
+///
+///     ri_k_precision: storage of the RI-K (DF-K) V^{-1/2}-dressed three-index
+///     tensor, "f64" (default) or "f32" (strict). Both hold
+///     the packed lower triangle and contract K in f64; "f64" gives K bit-for-bit
+///     the former square f64 tensor, "f32" rounds each stored element once (a
+///     quarter of the square tensor's memory). Also accepted by run_uhf,
+///     run_rohf, run_dft and run_ksdft, and as ``scf_ri_k_precision`` by run_cdft and
+///     run_frequencies. Ignored
+///     without RI-K.
+///
+///     solvent: IEF-PCM implicit solvation, as a dielectric constant (> 1.0) or a
+///     solvent name (water, dmso, methanol, ethanol, acetone, dichloromethane,
+///     thf, chloroform, toluene, hexane). None = vacuum.
+///     pcm_lebedev_order: tesserae per atomic sphere (a Lebedev order with
+///         positive weights: any `grid_angular` order except 74, 230, 266).
+///
+///     smeared_charges: list of (q, x, y, z, width) Gaussian-smeared classical
+///     charges (Bohr / Hartree atomic units).
+///
+///     guess_basis / guess_projection: Q-Chem-style BASIS2 guess (also on
+///     run_uhf, run_rohf, run_dft, run_ksdft). guess_basis names a bundled basis;
+///     the same SCF (method, functional, charge, multiplicity, settings) is
+///     converged in it first and projected into basis_set as the starting point.
+///     guess_projection is "fock" (default; Q-Chem FOPPROJECTION: build the
+///     target Fock at the projected density and diagonalise) or "overlap"
+///     (OVPROJECTION: S_bb^-1 S_bs C, re-orthonormalised). Unknown names, a
+///     projection without a basis, or symmetry=True raise ValueError. A
+///     secondary SCF that does not converge does not raise: the target starts
+///     from its default guess, a warning is printed, and the report says
+///     converged=False. With guess_basis set, guess= ("minao"/"sad"/"hcore")
+///     selects the SECONDARY SCF's starting point only. The guess can change
+///     which SCF state the target converges to. The result's guess_basis
+///     property reports the secondary SCF's iterations, energy and convergence.
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set,
@@ -618,7 +941,7 @@ pub(crate) fn parse_relativistic(
     fock_hook=None,
     guess_basis=None, guess_projection=None, ri_j_precision=None, dm0=None,
     with_gradient=false, eri=None, relativistic=None, fock_hook_grad=None,
-    gc_rotation=None,
+    gc_rotation=None, gc_kernel=None, df_guess=None, ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rhf(
@@ -631,8 +954,8 @@ pub(crate) fn run_rhf(
     diis_size: Option<usize>,
     integral_thresh: Option<f64>,
     k_builder: Option<&str>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     ri_k_precision: Option<&str>,
     level_shift: Option<f64>,
     mom_after_iter: Option<usize>,
@@ -665,7 +988,11 @@ pub(crate) fn run_rhf(
     relativistic: Option<&str>,
     fock_hook_grad: Option<&Bound<'_, PyAny>>,
     gc_rotation: Option<&str>,
+    gc_kernel: Option<&str>,
+    df_guess: Option<bool>,
+    ri_k_local: Option<f64>,
 ) -> PyResult<PyObject> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_rhf", dm0.is_some(), guess, guess_basis)?;
     let hook = parse_fock_hook("run_rhf", fock_hook, fock_hook_grad, with_gradient)?;
     let fock_hook = hook.as_ref().map(FockHook::callable);
@@ -674,6 +1001,9 @@ pub(crate) fn run_rhf(
     // without an ECP basis), so nelec() gives the valence count; the
     // effective nuclear charge is set inside PreparedBasis::new from
     // basis_set.ecps.
+    // Checked before the system is prepared (Schwarz bounds): a bad value
+    // fails before any integral work.
+    let ri_k_local = parse_ri_k_local(ri_k_local)?;
     let sys = prepare(py, mol, basis_set)?;
     let (emol, prep) = (sys.mol(), sys.basis());
     let init_guess_density = blocks::checked_dm0(dm0, prep, emol.nelec() as f64, "run_rhf")?;
@@ -708,8 +1038,8 @@ pub(crate) fn run_rhf(
         integral_thresh,
         k_builder,
         cosx: Some(cosx),
-        df_j_aux,
-        df_k_aux,
+        df_j_aux: df_j_aux.map(crate::AuxArg::into_inner),
+        df_k_aux: df_k_aux.map(crate::AuxArg::into_inner),
         ri_j_precision,
         ri_k_precision,
         level_shift,
@@ -735,6 +1065,7 @@ pub(crate) fn run_rhf(
         relativistic,
         aurora,
         trah_trigger,
+        df_guess: df_guess.is_some(),
         ..ScfKwargs::default()
     };
     let options = scf_options_from_kwargs(ScfEntryPoint::Rhf, kw)?;
@@ -742,6 +1073,8 @@ pub(crate) fn run_rhf(
         .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
         .py()?;
     config.gc_rotation = parse_gc_rotation(gc_rotation)?;
+    config.gc_kernel = parse_gc_kernel(gc_kernel)?;
+    config.ri_k_local = ri_k_local;
     if with_gradient {
         config = scf_gradient_config("run_rhf", ScfGradientKind::Rhf, &config, fock_hook)?;
         if hook.as_ref().is_some_and(FockHook::lacks_grad) {
@@ -756,16 +1089,22 @@ pub(crate) fn run_rhf(
     // until the first call returns, so independent jobs submitted from a
     // ThreadPoolExecutor serialize at the FFI boundary no matter how many
     // cores rayon could use. The compute itself never touches the interpreter.
-    warn_energy_conv_noise_floor(
-        py,
-        "run_rhf",
-        SolverFamily::ClosedShell,
-        energy_conv.is_some(),
-        emol,
-        prep,
-        &config,
-    );
+    NoiseFloorCheck {
+        fname: "run_rhf",
+        family: SolverFamily::ClosedShell,
+        user_set: energy_conv.is_some(),
+    }
+    .before_scf(py, emol, prep, &config);
     let user_set = energy_conv.is_some();
+    // A gradient is taken from the converged solve, so it follows the same
+    // plan as the energy; only a hooked solve (gradient or not) blocks it.
+    let plan = plan_df_guess(
+        "run_rhf",
+        df_guess,
+        &config,
+        sys.mol(),
+        hook_blocker(fock_hook.is_some()),
+    )?;
     if with_gradient {
         let hooked = hook.as_ref().and_then(|h| {
             h.grad().map(|grad| RhfGradientHook {
@@ -778,10 +1117,19 @@ pub(crate) fn run_rhf(
             sys: &sys,
             config,
             hooked,
+            plan,
         };
-        return solve_rhf_with_gradient(py, args);
+        let result = solve_rhf_with_gradient(py, args)?;
+        return Ok(Py::new(py, result)?.into_any());
     }
-    solve_rhf_outcome(py, &sys, config, fock_hook, user_set)
+    solve_rhf_outcome(py, &sys, config, fock_hook, user_set, plan)
+}
+
+/// The DF-guess blocker of a `fock_hook`, for [`plan_df_guess`]: the hooked
+/// solvers have no pre-stage. A gradient is no blocker: it is taken from the
+/// converged solve, whose fixed point the pre-stage does not move.
+pub(crate) fn hook_blocker(fock_hooked: bool) -> Option<&'static str> {
+    fock_hooked.then_some("a fock_hook is set")
 }
 
 /// Which SCF a `with_gradient=True` run differentiates.
@@ -885,7 +1233,7 @@ pub(crate) fn scf_gradient(
 pub(crate) struct RhfGradientHook<'a, 'py> {
     pub(crate) hook: &'a Bound<'py, PyAny>,
     pub(crate) grad: &'a blocks::PyFockHookGrad,
-    /// The caller passed `energy_conv=` (for [`warn_hook_noise_floor`]).
+    /// The caller passed `energy_conv=` (for [`NoiseFloorCheck::after_hooked_scf`]).
     pub(crate) user_set_energy_conv: bool,
 }
 
@@ -898,6 +1246,8 @@ pub(crate) struct RhfGradientArgs<'a, 'py> {
     /// `Some`: the solve is the hooked one and the gradient gains the hook's
     /// explicit term.
     pub(crate) hooked: Option<RhfGradientHook<'a, 'py>>,
+    /// The DF-guess decision ([`plan_df_guess`]); a hooked solve never runs it.
+    pub(crate) plan: ferric_scf::ladder::DfGuessPlan,
 }
 
 /// `run_rhf(with_gradient=True)`: the closed-shell solve (the refusals of
@@ -905,23 +1255,27 @@ pub(crate) struct RhfGradientArgs<'a, 'py> {
 pub(crate) fn solve_rhf_with_gradient(
     py: Python<'_>,
     args: RhfGradientArgs<'_, '_>,
-) -> PyResult<PyObject> {
+) -> PyResult<PyRhfResult> {
     let RhfGradientArgs {
         sys,
         config,
         hooked,
+        plan,
     } = args;
     let (mol, prep) = (sys.mol(), sys.basis());
-    let r = match &hooked {
+    let (r, pre) = match &hooked {
         None => py
-            .allow_threads(|| sys.solve_rhf(&config))
+            .allow_threads(|| sys.solve_rhf_planned(&config, &plan))
             .map_err(make_err)?,
         Some(h) => {
             let (r, term) = blocks::solve_rhf_hooked(py, sys, &config, h.hook)?;
-            let family = SolverFamily::ClosedShell;
-            let user_set = h.user_set_energy_conv;
-            warn_hook_noise_floor(py, "run_rhf", family, user_set, mol, prep, &config, term);
-            r
+            NoiseFloorCheck {
+                fname: "run_rhf",
+                family: SolverFamily::ClosedShell,
+                user_set: h.user_set_energy_conv,
+            }
+            .after_hooked_scf(py, mol, prep, &config, term);
+            (r, None)
         }
     };
     let mut g = scf_gradient(py, ScfGradientKind::Rhf, sys, &config, &r)?;
@@ -931,7 +1285,8 @@ pub(crate) fn solve_rhf_with_gradient(
     let basis = prep.basis_set();
     let mut result = PyRhfResult::from_scf(mol, basis, r, config, hooked.is_some());
     result.gradient_data = Some(g);
-    Ok(Py::new(py, result)?.into_any())
+    result.df_guess_info = Some(DfGuessInfo { plan, pre });
+    Ok(result)
 }
 
 /// A `fock_hook=` with the `fock_hook_grad=` that goes with it: a gradient
@@ -1044,29 +1399,29 @@ pub(crate) fn solve_symmetric_outcome(
 /// `config.symmetry` the blocked solve returned as the distinct frame-aware
 /// `SymmetricRhfResult`. A `fock_hook` takes the hooked solve
 /// (`blocks::solve_rhf_hooked`), which refuses symmetry itself, and is
-/// followed by the hook's noise-floor advisory ([`warn_hook_noise_floor`];
-/// `user_set_energy_conv` says whether `energy_conv` was passed).
+/// followed by the hook's noise-floor advisory ([`NoiseFloorCheck::after_hooked_scf`];
+/// `user_set_energy_conv` says whether `energy_conv` was passed). The plain
+/// path runs behind the DF-guess pre-stage when `plan`
+/// ([`plan_df_guess`]) says so.
 pub(crate) fn solve_rhf_outcome(
     py: Python<'_>,
     sys: &PreparedSystem,
     config: RhfConfig,
     fock_hook: Option<&Bound<'_, PyAny>>,
     user_set_energy_conv: bool,
+    plan: ferric_scf::ladder::DfGuessPlan,
 ) -> PyResult<PyObject> {
     let (mol, prep) = (sys.mol(), sys.basis());
     if let Some(hook) = fock_hook {
         let (r, term) = blocks::solve_rhf_hooked(py, sys, &config, hook)?;
-        warn_hook_noise_floor(
-            py,
-            "run_rhf",
-            SolverFamily::ClosedShell,
-            user_set_energy_conv,
-            mol,
-            prep,
-            &config,
-            term,
-        );
-        return wrap_rhf_result(py, mol, prep.basis_set(), r, config, true);
+        NoiseFloorCheck {
+            fname: "run_rhf",
+            family: SolverFamily::ClosedShell,
+            user_set: user_set_energy_conv,
+        }
+        .after_hooked_scf(py, mol, prep, &config, term);
+        let info = DfGuessInfo::without_pre_stage(plan);
+        return wrap_rhf_result(py, mol, prep.basis_set(), r, config, true, Some(info));
     }
     if config.irrep_nelec.is_some() && !config.symmetry {
         return Err(crate::errors::input_err(
@@ -1076,10 +1431,11 @@ pub(crate) fn solve_rhf_outcome(
     if config.symmetry {
         return solve_symmetric_outcome(py, "run_rhf", sys, &config);
     }
-    let r = py
-        .allow_threads(|| sys.solve_rhf(&config))
+    let (r, pre) = py
+        .allow_threads(|| sys.solve_rhf_planned(&config, &plan))
         .map_err(make_err)?;
-    wrap_rhf_result(py, mol, prep.basis_set(), r, config, false)
+    let info = DfGuessInfo { plan, pre };
+    wrap_rhf_result(py, mol, prep.basis_set(), r, config, false, Some(info))
 }
 
 /// Warn if unconverged and wrap a closed-shell solve on the orbital basis
@@ -1091,13 +1447,12 @@ pub(crate) fn wrap_rhf_result(
     r: ScfResult,
     config: RhfConfig,
     fock_hooked: bool,
+    df_guess_info: Option<DfGuessInfo>,
 ) -> PyResult<PyObject> {
     warn_rhf_not_converged(py, &r, &config);
-    Ok(Py::new(
-        py,
-        PyRhfResult::from_scf(mol, basis, r, config, fock_hooked),
-    )?
-    .into_any())
+    let mut result = PyRhfResult::from_scf(mol, basis, r, config, fock_hooked);
+    result.df_guess_info = df_guess_info;
+    Ok(Py::new(py, result)?.into_any())
 }
 
 impl PyRhfResult {
@@ -1120,6 +1475,7 @@ impl PyRhfResult {
             scf_config: Arc::new(config),
             certificate_data,
             gradient_data: None,
+            df_guess_info: None,
         }
     }
 }
@@ -1521,7 +1877,7 @@ impl PyUhfResult {
     dm0=None, with_gradient=false, mom_reference=None, eri=None, relativistic=None,
     fock_hook_grad=None,
     soscf=None, smeared_charges=None, solvent=None, pcm_lebedev_order=None,
-    gc_rotation=None,
+    gc_rotation=None, gc_kernel=None, ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_uhf(
@@ -1534,8 +1890,8 @@ pub(crate) fn run_uhf(
     diis_size: Option<usize>,
     integral_thresh: Option<f64>,
     k_builder: Option<&str>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     ri_k_precision: Option<&str>,
     level_shift: Option<f64>,
     mom_after_iter: Option<usize>,
@@ -1564,7 +1920,10 @@ pub(crate) fn run_uhf(
     solvent: Option<&Bound<'_, PyAny>>,
     pcm_lebedev_order: Option<usize>,
     gc_rotation: Option<&str>,
+    gc_kernel: Option<&str>,
+    ri_k_local: Option<f64>,
 ) -> PyResult<PyUhfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_uhf", dm0.is_some(), guess, guess_basis)?;
     let hook = parse_fock_hook("run_uhf", fock_hook, fock_hook_grad, with_gradient)?;
     let mom_reference =
@@ -1575,6 +1934,9 @@ pub(crate) fn run_uhf(
     // silently select a different SCF state (on O2/STO-3G the two guesses
     // land on states 0.255 Ha apart).
     let use_sad_guess = parse_guess(guess)?;
+    // Checked before the system is prepared (Schwarz bounds): a bad value
+    // fails before any integral work.
+    let ri_k_local = parse_ri_k_local(ri_k_local)?;
     let sys = prepare(py, mol, basis_set)?;
     let dm0 = match dm0 {
         Some(d) => {
@@ -1606,8 +1968,8 @@ pub(crate) fn run_uhf(
         integral_thresh,
         k_builder,
         cosx: Some(cosx),
-        df_j_aux,
-        df_k_aux,
+        df_j_aux: df_j_aux.map(crate::AuxArg::into_inner),
+        df_k_aux: df_k_aux.map(crate::AuxArg::into_inner),
         ri_j_precision,
         ri_k_precision,
         level_shift,
@@ -1634,6 +1996,8 @@ pub(crate) fn run_uhf(
         .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
         .py()?;
     config.gc_rotation = parse_gc_rotation(gc_rotation)?;
+    config.gc_kernel = parse_gc_kernel(gc_kernel)?;
+    config.ri_k_local = ri_k_local;
     solve_open_shell_entry(
         py,
         blocks::OpenShell::Uhf,
@@ -1682,7 +2046,7 @@ pub(crate) fn run_uhf(
     with_gradient=false, eri=None, relativistic=None, fock_hook_grad=None,
     guess=None, soscf=None, smeared_charges=None, solvent=None, pcm_lebedev_order=None,
     cosx_grid=None, cosx_final_pass=None, cosx_final_grid=None, cosx_overlap_fit=None,
-    gc_rotation=None,
+    gc_rotation=None, gc_kernel=None, ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rohf(
@@ -1695,8 +2059,8 @@ pub(crate) fn run_rohf(
     diis_size: Option<usize>,
     integral_thresh: Option<f64>,
     k_builder: Option<&str>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     ri_k_precision: Option<&str>,
     level_shift: Option<f64>,
     mom_after_iter: Option<usize>,
@@ -1722,10 +2086,16 @@ pub(crate) fn run_rohf(
     cosx_final_grid: Option<&Bound<'_, PyAny>>,
     cosx_overlap_fit: Option<bool>,
     gc_rotation: Option<&str>,
+    gc_kernel: Option<&str>,
+    ri_k_local: Option<f64>,
 ) -> PyResult<PyUhfResult> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_rohf", dm0.is_some(), guess, guess_basis)?;
     let hook = parse_fock_hook("run_rohf", fock_hook, fock_hook_grad, with_gradient)?;
     let guess_basis = parse_guess_basis(guess_basis, guess_projection)?;
+    // Checked before the system is prepared (Schwarz bounds): a bad value
+    // fails before any integral work.
+    let ri_k_local = parse_ri_k_local(ri_k_local)?;
     let sys = prepare(py, mol, basis_set)?;
     let dm0 = match dm0 {
         Some(d) => {
@@ -1758,8 +2128,8 @@ pub(crate) fn run_rohf(
         integral_thresh,
         k_builder,
         cosx: Some(cosx),
-        df_j_aux,
-        df_k_aux,
+        df_j_aux: df_j_aux.map(crate::AuxArg::into_inner),
+        df_k_aux: df_k_aux.map(crate::AuxArg::into_inner),
         ri_j_precision,
         ri_k_precision,
         level_shift,
@@ -1783,6 +2153,8 @@ pub(crate) fn run_rohf(
         .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
         .py()?;
     config.gc_rotation = parse_gc_rotation(gc_rotation)?;
+    config.gc_kernel = parse_gc_kernel(gc_kernel)?;
+    config.ri_k_local = ri_k_local;
     solve_open_shell_entry(
         py,
         blocks::OpenShell::Rohf,
@@ -1846,27 +2218,15 @@ fn solve_open_shell_entry(
     // Release the GIL for the duration of the SCF. Every argument below is an
     // owned Rust value (`sys` holds a clone of the molecule; `config` is built
     // above), so nothing Python-borrowed crosses the closure boundary.
-    warn_energy_conv_noise_floor(
-        py,
-        who,
-        SolverFamily::OpenShell,
-        user_set_energy_conv,
-        emol,
-        prep,
-        &config,
-    );
+    let floor = NoiseFloorCheck {
+        fname: who,
+        family: SolverFamily::OpenShell,
+        user_set: user_set_energy_conv,
+    };
+    floor.before_scf(py, emol, prep, &config);
     let fock_hooked = fock_hook.is_some();
     let (r, term) = blocks::solve_open_shell(py, shell, sys, &config, fock_hook, dm0.as_ref())?;
-    warn_hook_noise_floor(
-        py,
-        who,
-        SolverFamily::OpenShell,
-        user_set_energy_conv,
-        emol,
-        prep,
-        &config,
-        term,
-    );
+    floor.after_hooked_scf(py, emol, prep, &config, term);
     let gradient = with_gradient
         .then(|| {
             let k = gradient_kind;

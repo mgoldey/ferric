@@ -1,0 +1,53 @@
+# Periodic variable-cell relaxation under pressure: a He crystal, STO-3G, LDA,
+# on a [2,2,2] Gamma-centred k mesh, relaxed at 20 GPa from a sheared cell.
+#
+# task = "optimize" with [optimize] cell = "full" relaxes the LATTICE together
+# with the atoms, following the analytic stress (ferric_pbc::cellopt): the cell
+# is a symmetric strain of the initial lattice, the optimizer minimizes the
+# enthalpy E + P V and stops when the energy, the enthalpy gradient AND
+# max|sigma + P| < stress_thresh (GPa) are converged. Each step is ONE SCF at the
+# deformed cell, whose retained J/K gives the force and the stress. cell =
+# "isotropic" moves the volume only. Needs both the analytic force and the
+# analytic stress of the route. The run prints one line per evaluated cell (a b c
+# alpha beta gamma, volume, stress residual), then the final lattice, volume,
+# stress (Hartree/Bohr^3 and GPa), pressure and geometry; the run log carries the
+# same in `run_end`.
+#
+# A k mesh: in small cells like this one a single Gamma point samples only the
+# band bottom, and Gamma-point relaxations of small molecular crystals (H2, LiH)
+# found no minimum (a large enough supercell folds the k points onto Gamma;
+# check k-point convergence either way). neighbour_switch makes the XC grid's image cutoff smooth so the energy
+# is a smooth function of the cell (a hard cutoff jumps where an image crosses it).
+#
+# Half a minute to run (17 evaluated cells; it ends on the fcc primitive cell, a = 2.12 A,
+# alpha = beta = gamma = 60 deg, V = 45.5 Bohr^3, pressure 20.01 GPa):
+#   OPENBLAS_NUM_THREADS=1 cargo run --release --bin ferric -- examples/he-cell-kpts-relax.toml
+
+[molecule]
+xyz = "testdata/molecules/he_atom.xyz"
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "ksdft"
+task = "optimize"
+
+[dft]
+functional = "LDA"
+
+[cell]
+unit = "bohr"
+lattice = [[3.7, 0.0, 0.0], [0.45, 3.8, 0.0], [0.3, 0.25, 3.9]]
+kmesh = [2, 2, 2]
+exxdiv = "ewald"
+jk = "dense"
+n_radial = 30
+n_angular = 50
+neighbour_switch = 2.0
+
+[optimize]
+cell = "full"
+pressure = 20.0
+stress_thresh = 0.1
+max_steps = 80

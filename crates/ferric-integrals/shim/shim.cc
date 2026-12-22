@@ -2229,6 +2229,73 @@ void terf_G_series(double S, double s, int mmax, double *G) {
     }
 }
 
+// The tail form below (terf_delta) is built for s up to ~80 (the last table's
+// edge) and breaks well before its buffer cap: its truncation index
+// 1.80*s + 40 reaches TERF_TAIL_IMAX = 260 at s = 122.2, and past the cap the
+// sum is cut BELOW s, the top-down seed sums terms on the rising side of the
+// Poisson(s) mass, and tail_s(i) collapses toward 0. G = F - Delta then loses
+// everything. MEASURED (60-digit mpmath reference, worst over m in 0..8,
+// error relative to F_m(S), every non-far-field S in 20.5..300):
+//      s <= 100: tail form <= 1.3e-9
+//      s  = 120: 1.4e-1 at S = 50, 9e1 at S = 80, 1.9e4 at S = 120
+// and Delta itself is 100% wrong at s = 400 and 700. That made the terfc
+// integral of a tight pair ~0 instead of ~Coulomb, and (P|Q)_terfc indefinite
+// (A24 #20/#21, Ar, r0*omega = 32, aug-cc-pVDZ-RI: dpotrf info = 2 on the bare
+// atom). Only a decoupled omega reaches this: s = phi^2 r0^2 <= (r0*omega)^2,
+// so r0*omega > 10.
+//
+// Past TERF_TAIL_S_MAX, G is evaluated from its defining series with no
+// subtraction:
+//   G_{m,0}(S,s) = sum_i df(2i) * Delta^m pmf_S(i) * cdf_s(i)
+// by terf_G_series (best measured: <= 2.3e-9 over the same grid, s up to 120,
+// S up to 300) while e^{-S} and e^{-s} are both representable, and by the
+// log-space variant below once either would underflow (s or S past ~700,
+// r0*omega > ~26), where terf_G_series would seed a spurious exact zero.
+//
+// MEASURED after the switch (same reference, worst over m in 0..8, error
+// relative to F_m(S)): <= 1.3e-9 for s <= 100 (unchanged tail form), <= 7e-9
+// for 100 < s <= 400 (r0*omega <= 20) at every non-far-field S. KNOWN LIMIT:
+// once S and s are both >~ 700 (r0*omega >~ 26, a tight pair at R ~ r0) the
+// high-m values lose digits to the alternating Poisson differences, up to
+// 3.5e-5 x F at m = 8 (1.4e-7 at S = s = 699). Bounded and smooth, unlike the
+// O(1)..1e4 misses it replaces, but not full precision there.
+constexpr double TERF_TAIL_S_MAX = 100.0;
+constexpr double TERF_SERIES_EXP_MAX = 700.0;
+
+void terf_G_series_logspace(double S, double s, int mmax, double *G) {
+    const int N = (int)(S + 12.0 * std::sqrt(S) + 60.0);
+    std::vector<double> row(N), cdf(N), df(N), next(N);
+    const double lnS = (S > 0.0) ? std::log(S) : 0.0;
+    const double lns = std::log(s);  // s > TERF_TAIL_S_MAX > 0 here
+    double acc = 0.0;
+    for (int i = 0; i < N; ++i) {
+        const double lg = std::lgamma((double)i + 1.0);
+        // pmf_S(i) = e^{-S} S^i / i!  (S = 0: pmf = delta_{i0})
+        if (S > 0.0) {
+            const double lp = (double)i * lnS - S - lg;
+            row[i] = (lp < -745.0) ? 0.0 : std::exp(lp);
+        } else {
+            row[i] = (i == 0) ? 1.0 : 0.0;
+        }
+        // cdf_s(i) = sum_{j<=i} e^{-s} s^j / j!
+        const double lt = (double)i * lns - s - lg;
+        acc += (lt < -745.0) ? 0.0 : std::exp(lt);
+        cdf[i] = acc < 1.0 ? acc : 1.0;
+    }
+    df[0] = 1.0;
+    for (int i = 1; i < N; ++i) df[i] = df[i - 1] * (2.0 * i) / (2.0 * i + 1.0);
+    for (int m = 0; m <= mmax; ++m) {
+        if (m > 0) {  // k=m -> k=m+1 by one forward difference, as terf_G_series
+            next[0] = row[0];
+            for (int i = 1; i < N; ++i) next[i] = row[i] - row[i - 1];
+            row.swap(next);
+        }
+        double total = 0.0;
+        for (int i = 0; i < N; ++i) total += df[i] * row[i] * cdf[i];
+        G[m] = total;
+    }
+}
+
 // --------------------------------------------------------------------------
 //  TAIL FORM of the same auxiliary: G_m(S,s) = F_m(S) - Delta_m(S,s).
 //
@@ -2551,6 +2618,16 @@ void terf_G_tail(double S, double s, int mmax, double *G) {
     if (terf_far_field(S, s)) {
         // Same far-field shortcut the series takes: G_m -> F_m(S).
         boys_upto(mmax, S, G);
+        return;
+    }
+    if (s > TERF_TAIL_S_MAX) {
+        // Past the tail form's measured domain (see TERF_TAIL_S_MAX): direct
+        // series, no F - Delta subtraction. Every s <= TERF_TAIL_S_MAX call
+        // (the linked regime and every r0*omega <= 10) is unchanged below.
+        if (s < TERF_SERIES_EXP_MAX && S < TERF_SERIES_EXP_MAX)
+            terf_G_series(S, s, mmax, G);
+        else
+            terf_G_series_logspace(S, s, mmax, G);
         return;
     }
     double D[TERFC_DIMM];
@@ -4395,6 +4472,21 @@ extern "C" double scf_terfc_debug_series_G(double S, double s, int m) {
         if (m < 0 || m >= TERFC_DIMM) return std::nan("");
         double G[TERFC_DIMM];
         terf_G_series(S, s, m, G);
+        return G[m];
+    } catch (...) {
+        return std::nan("");
+    }
+}
+
+/* TEST-ONLY hook: evaluate G_{m,0}(S,s) via terf_G_tail -- the exact route
+ * terf_aux takes for out-of-table (S,s) in production (FERRIC_TERF_TAIL unset),
+ * including the s > TERF_TAIL_S_MAX log-space branch. Returns NaN on invalid m
+ * or internal error (never unwinds across the C ABI). */
+extern "C" double scf_terfc_debug_tail_G(double S, double s, int m) {
+    try {
+        if (m < 0 || m >= TERFC_DIMM) return std::nan("");
+        double G[TERFC_DIMM];
+        terf_G_tail(S, s, m, G);
         return G[m];
     } catch (...) {
         return std::nan("");

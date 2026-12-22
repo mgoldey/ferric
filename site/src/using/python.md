@@ -153,9 +153,30 @@ print(f"RHF: {rhf.energy:.10f} Ha, converged={rhf.converged}")
 ```
 
 ```text
-RHF Energy: -74.9631468000 Ha (converged: true, 8 iterations)
+RHF Energy: -74.9631468000 Ha (converged: true, 5 iterations)
 RHF: -74.9631468000 Ha, converged=True
 ```
+
+`run_rhf` builds J and K from four-centre integrals. Before that SCF it
+converges a density-fitted one on `def2-universal-jkfit` and starts from its
+density (`df_guess=None`, the default; Psi4's `DF_SCF_GUESS`): a fitted
+iteration costs a few percent of an exact one, so the exact stage needs
+fewer, at the same energy (benzene/def2-TZVP: 6 exact builds instead of 11,
+15.6 s instead of 26.5 s on 4 threads). `rhf.iterations` counts the exact
+stage only, and `rhf.df_guess` says whether the pre-stage ran and, if not,
+why. It is skipped when the call brings its own start (`dm0`, `guess_basis`,
+`guess="hcore"`, MOM), with `symmetry=True` or a `fock_hook`, and when
+nothing is four-centre; `with_gradient=True` differentiates the converged
+exact stage, so it runs there too. `df_guess=False`
+turns it off, and `df_guess=True` raises where it cannot run. `run_dft`
+takes the same keyword; its default fitted J/K leaves it off. The correlated
+drivers that solve their own closed-shell reference (`run_rimp2`, `run_ccsd`,
+`run_drpa`, `run_tddft` and the others) take the same rule as `scf_df_guess`,
+named like their other reference-SCF options (`scf_max_iter`, `scf_jk`, ...):
+unset, a reference with exact J/K starts from the pre-stage, the route
+`run_rhf` takes by default, `with_gradient=True` included; `False` turns it
+off; `True` raises where it cannot run (an open-shell or unrestricted
+reference, fitted J/K).
 
 Open shell, using the triplet `o2` built above:
 
@@ -189,6 +210,20 @@ print(f"B3LYP {dft.total_energy:.10f}")
 density fitting by default (`def2-universal-jkfit`); `run_rhf` does not. Every
 functional gets RI-J; a global hybrid also gets RI-K, and a range-separated
 one two RI-K fitters (short- and long-range); a pure functional builds no RI-K.
+For a range-separated functional, `rsh_sr_exchange="link"` builds the
+short-range exchange exactly with LinK each iteration and fits only the
+long-range part; pair it with `screening="csb"`, the quartet bound that makes
+the short-range build cheaper than a Coulomb one (closed-shell only; stability,
+Hessians and response properties raise under it). `screening="csam"` also works:
+the non-rigorous CSAM estimate screens the Coulomb-side builds, and the
+short-range build uses CSB, since CSAM is not defined for erfc.
+`rsh_lr_exchange="cosx"` builds the long-range band by COSX on the erf kernel
+(on `cosx_grid`) instead of fitting it, and `rsh_lr_exchange="link"` builds it
+exactly every iteration. `rsh_lr_anchor="link"` anchors the cheap long-range
+builder to exact LinK, which takes two exact builds per SCF and reports an
+energy exact at the anchor and through first order in the density change,
+with the second-order term from the cheap builder (see
+[long-range exchange of range-separated hybrids](../methods/scf.md#long-range-exchange-of-range-separated-hybrids)).
 Pass `df_j_aux="exact"` for conventional four-centre Coulomb when you
 compare against an exact-Coulomb code. `run_uks`, `run_roks`, `run_optimize` and
 `run_frequencies` with `xc=` take the same default for RKS, UKS and ROKS alike, so a
@@ -214,7 +249,13 @@ that may build K on the device), RI-J's at most `naux_J * nbf * (nbf + 1) / 2`
 four-centre K and builds no RI-K tensor. While RI-K is active `k_builder` is
 ignored with a warning: `k_builder="direct"` needs `df_k_aux=""`, and
 `"link"` needs `df_j_aux=""` as well, since RI-J replaces the four-centre
-pass LinK builds J and K in. The RI-K tensor is held
+pass LinK builds J and K in. Wherever a driver takes `df_j_aux` / `df_k_aux`, the value
+may also be a `BasisSet` object, which is then the fitting basis itself; a
+trimmed or edited fitting set built with `BasisSet.from_bse_json` runs
+through the same SCF, gradients, Hessians and checkpoints as a bundled one. A
+`BasisSet` equal to a bundled set (`BasisSet.bundled("def2-universal-jkfit")`)
+is that set, so it gives the same run as its name, and an unknown name raises
+`ValueError` before any integral is computed. The RI-K tensor is held
 as its packed
 symmetric half; `ri_k_precision="f32"` (opt-in; `scf_ri_k_precision` on
 `run_cdft` and `run_frequencies`) stores it in f32 for another factor of
@@ -373,6 +414,24 @@ as `response-grid`. With no
 `functional`, it is CIS (`method="tda"`) or TDHF (`method="casida"`). Both
 methods match PySCF `TDA`/`TDDFT` to 1e-3 eV on the systems listed in
 [Capabilities and validation](../reference/validation.md#anchors).
+
+`kernel="hartree"` (alias `"drpa"`) runs the direct RPA instead: only the orbital
+energy differences and the Coulomb term, `A = de + 2(ia|jb)` and `B = 2(ia|jb)`,
+with no exact exchange and no f_xc, on the HF orbitals (or, with `functional=...`,
+the KS ones). Singlets on a closed-shell reference only; triplet, unrestricted and
+`solvent=` are ValueErrors. It matches PySCF to 5e-6 eV on water and formaldehyde /
+6-31G (HF and PBE references); other references are graded Smoke.
+
+`point_charges=[(q, x, y, z), ...]` and `smeared_charges=[(q, x, y, z, width), ...]`
+(Bohr, as in `run_rhf`) embed the molecule in fixed classical charges: they
+enter the reference SCF, and the roots carry the field's electrochromic
+shift. An empty list is the vacuum run.
+
+`solvent="water"` (or a dielectric constant) adds IEF-PCM to the reference SCF
+and to the response: the nonequilibrium term at the optical dielectric by
+default (`pcm_eps_optical`, n² for a named solvent), or
+`pcm_solvation="equilibrium"` at the static one. `TddftResult.pcm_solvation`,
+`pcm_epsilon`, `pcm_epsilon_response` and `pcm_n_tesserae` report what ran.
 
 ## Properties and charges
 
@@ -539,14 +598,22 @@ throughout; AOs are in ferric's shell order (`shell_offsets()`).
 | Block | Returns |
 |---|---|
 | `overlap()`, `kinetic()`, `nuclear()`, `ecp()`, `hcore()`, `dipole(origin)` | (nao, nao); `hcore()` includes the ECP; `dipole` is (3, nao, nao) |
+| `overlap_with(other_basis)` | cross overlap ⟨μ\|κ⟩, (nao, n_other), with a second basis on the same molecule, columns in `AoIntegrals(mol, other_basis)`'s AO order: dual-basis projections, minimal-basis projected atomic orbitals, IAOs |
+| `cosx_k(density, *, grid=None, overlap_fit=None)` | seminumerical (COSX) exchange of a symmetric AO density (nao, nao), the builder `run_rhf(k_builder="cosx")` uses, Coulomb operator only; `grid` and `overlap_fit` as `cosx_grid` / `cosx_overlap_fit` (default: pruned sgx (35, 194), no final pass); no RI-K tensor, the grid is rebuilt on every call |
 | `jk(D)` | (J, K) of the TOTAL density, direct and Schwarz-screened: the RHF Fock matrix is `hcore() + J - 0.5 * K` |
+| `jk(D, hermi=0)`, `jk(Ds)` | J/K of a non-symmetric D (hermi=0: J of (D + Dᵀ)/2, K general, e.g. a transition density C_v X C_oᵀ; hermi=2: antisymmetric D, J = 0); a (k, nao, nao) stack takes one integral pass. Default hermi=1 refuses an asymmetric D. `DfJk.jk` takes the same |
+| `link_k(D, op, omega, thresh, screening=)` | K of a symmetric D from the LinK builder (`k_builder = "link"`), returned with `{"quartets"}`. `screening="csb"` screens each quartet by the distance-aware combined Schwarz bound (rigorous for coulomb, erf, erfc); `screening="csam"` by the combined Schwarz approximation (non-rigorous: it can underestimate an integral; coulomb and erf only). LinK's pair list ignores D, so D is built as `s · LinK(D/s)` with `thresh/s`, `s = max(1, max\|D\|)` |
 | `df_jk(aux)` | a `DfJk` holding the RI-J/RI-K fit, reused for every `.jk(D)` |
+| `split_ri_j(aux)` | a `SplitRiJ`: RI-J only, `.j(D)` with no stored 3-index tensor (integrals recomputed per build) |
+| `grid_lr_coulomb(omega, h, margin=10.0, eps=1e-11, memory_budget_gb=None)` | a `GridLrCoulomb`: `.build(D)` gives `(M, E)`, the long-range (erf(omega r)/r) electrostatics of the whole neutral charge on a uniform grid of spacing `h` (bohr): `M = J^LR[D] + V_ne^LR` = dE/dD, `E` includes E_nn^LR. Pair a short-range (erfc) J with it to get the full Coulomb terms. Reducing `h` reduces the discretization error only (h ~ 0.3/omega); `margin` (density truncated at the grid's edge) and `eps` (primitive screening) control separate errors. Set-up and builds are checked against `memory_budget_gb` (`MemoryBudgetError`) |
 | `eri()` | dense (μν\|λσ), chemists' order, refused above `max_gb` (default 2 GiB) |
+| `schwarz()`, `csb_m()`, `csam_x()` | shell-pair screening tables (nshell, nshell): Schwarz `Q`; CSB `M = sqrt(max\|(μμ\|νν)\|)`, with which `min(Q_ij Q_kl, M_ik M_jl, M_il M_jk)` rigorously bounds every \|(μν\|λσ)\| in (ij\|kl) and falls with the bra-ket distance (Thompson & Ochsenfeld 2017; valid for erfc); CSAM `X`, an estimate, not a bound, refused for erfc |
 | `eri3(aux)`, `eri2(aux)` | raw (P\|μν) as (naux, nao, nao) and the metric (P\|Q) |
 | `df_mo(aux, C1, C2)` | fitted B^P_pq, (naux, k1, k2), with (pq\|rs) ≈ Σ_P B^P_pq B^P_rs (the RI-MP2 fit) |
+| `df_mo_domain(aux, C1, C2, aux_atoms)` | the same fit with only the auxiliary functions on the listed atoms (a local fitting domain) |
 | `ao2mo(C1, C2, C3, C4)` | exact (pq\|rs), integral-direct, never holding the nao⁴ AO tensor |
 | `grad_*`, `hess_*`, `cphf`, `xc_functional` | nuclear-derivative, response and XC pieces |
-| `ferric.einsum(spec, a, b, ...)` | the contraction engine of ferric's correlation codes ([grammar](../reference/einsum.md)) |
+| `ferric.einsum(spec, a, b, ..., scale=1.0, out=None, beta=0.0)` | the contraction engine of ferric's correlation codes ([grammar](../reference/einsum.md)); `out`/`beta` write `scale * result + beta * out` into your buffer inside the GEMM |
 
 Every two-electron method takes `operator="coulomb" | "erf" | "erfc"` with
 `omega` in Bohr⁻¹. Orbitals come from the result objects
@@ -594,7 +661,11 @@ approximations and grades the run Ungraded. It is for energies only:
 `with_gradient=True`, and `scf_relativistic=` on `run_optimize` and
 `run_frequencies`, raise `ValueError`, and post-SCF methods that rebuild the
 nonrelativistic core Hamiltonian (orbital-optimized MP2) refuse an X2C
-reference. The same SCF runs from the block through a constant Fock hook,
+reference. `run_rimp2`, `run_scs_mp2`, `run_ccsd` and `run_ccsd_t` take the
+same `relativistic="x2c1e"`: their reference SCF uses the X2C core
+Hamiltonian and the correlation energy is evaluated on its orbitals (the
+kinds the CLI's `[scf] relativistic` runs). The same SCF runs from the block
+through a constant Fock hook,
 which must return `Tr[D dH]` as its energy (not half of it):
 
 <!-- doctest -->
@@ -695,15 +766,55 @@ Not exposed: the Rust-side structs (`PreparedBasis`, `Engine`, screening
 bounds), method intermediates (CC amplitudes, GW self-energies, PDEP
 eigenpairs) and periodic (PBC) integrals. Those stay behind the drivers.
 
+## Trajectory, finite-difference and PDB helpers
+
+Three pure-Python modules, none imported by `import ferric`:
+
+- `ferric.correlation`: `velocity_autocorrelation`, `mean_squared_displacement`,
+  `diffusion_coefficient` (Green-Kubo, from velocities) and `diffusion_from_msd`
+  (Einstein, from unwrapped positions) on `(n_frames, n_atoms, 3)` arrays such as
+  `MdResult.velocities` and `MdResult.positions_angstrom`. No units are
+  converted: those inputs give a diffusion coefficient in Å²/fs.
+- `ferric.finite_difference`: `finite_difference_gradient(energy, coords, h)`
+  is the central difference of a callable over an `(N, 3)` array, and
+  `gradient_check(analytic, numerical, atol)` returns the largest difference and
+  raises `AssertionError` above `atol`. Pass `Molecule.coords_bohr()` to compare
+  with ferric's gradients, which are in Hartree/Bohr.
+- `ferric.pdb`: `to_pdb(mol)` / `write_pdb(path, mol)` write one `HETATM` record
+  per atom (Å, no connectivity; ghost atoms are left out). Atom names are the
+  element plus a per-element counter (`H1`, `H2`).
+
 ## Memory, threads and MPI
 
-Most drivers accept `memory_budget_gb` (GiB). It sets the same per-allocation
+Every quantum-chemistry driver (the xTB and force-field ones excepted), and
+the other functions that allocate in proportion to the system (`compute_eri3`, `AoIntegrals.eri3`, the charge and grid-evaluation
+functions, `write_cube`), accepts `memory_budget_gb` (GiB). It sets the same
 limits as the CLI's `[memory] budget_gb`: an allocation that does not fit is
 spilled to disk, recomputed on demand (the DFT grid AO cache) or refused with
-an error naming it (for example `run_rimp2` and `run_ccsd`). Unlike the CLI,
-Python installs no shared ledger, so each check compares its own allocation
-with the whole budget rather than with what other live allocations have left.
-Two checks instead subtract the process's current resident memory (RSS) first
+a `MemoryBudgetError` naming it (for example `run_rimp2` and `run_ccsd`).
+Unset, the budget is `FERRIC_MEM_BUDGET_GB`, else 0.8 × available memory.
+
+`ferric.set_storage(storage=None, scratch_dir=None)` is the process-wide form of
+`[memory] storage` (`"auto"`, `"memory"`, `"disk"` or `"recompute"`) and `[memory] scratch_dir`.
+It applies to every later call; an argument left `None` returns to
+`FERRIC_STORAGE` / `FERRIC_SCRATCH_DIR`, else `auto` and `$TMPDIR`. An unknown
+value or a missing directory raises `ValueError`. `ferric.storage_policy()` and
+`ferric.scratch_dir()` report what is in force. All storage modes give identical
+bits; a disk-backed tensor needs the larger of 2 GB and 2% of the scratch free
+space as headroom, and a run that cannot have it is refused naming
+`scratch_dir`.
+
+For the duration of the call ferric also installs the process-wide ledger the
+CLI uses, with the budget as its capacity, and removes it when the call returns
+or raises. The large allocations reserve their bytes from it, so two of them
+alive at once (an RI tensor and the DFT grid's AO cache, say) cannot each claim
+the whole budget. A call made while another is running, such as a call from
+inside a `fock_hook` or from a second Python thread, shares the running call's
+ledger and does not install its own: the process never holds more than the
+first call's budget in the ledger. The inner call's own `memory_budget_gb` still
+bounds the allocations it sizes itself. To bound several concurrent calls
+together, give them the same budget or set `FERRIC_MEM_BUDGET_GB`.
+Two checks also subtract the process's current resident memory (RSS) first
 and allow 90% of the remainder: the KS-DFT decision to store or recompute the
 grid AO cache, and the UKS Newton/TRAH f<sub>xc</sub> kernel's second grid
 cache. Because RSS includes everything already resident, those two see less
@@ -731,10 +842,11 @@ results vary at the last bit from run to run. `run_rhf`, `run_uhf`,
 `ThreadPoolExecutor` run in parallel. The other drivers hold it. For throughput
 across many molecules, prefer many single-threaded processes.
 
-Do not run a Python script under `mpirun`. The bindings expose no rank or
-world-size accessor, so every rank runs the whole script. Distributed-memory
-runs go through the CLI built from source with MPI; see
-[Installation](./installation.md#mpi).
+A Python script runs under `mpirun` only when it is written for it: without
+`ferric.parallel` every rank runs the whole script and prints and writes it
+N times. Whole calculations go through the CLI built with MPI (see
+[Installation](./installation.md#mpi)); scripts built from the blocks use
+[`ferric.parallel`](#distributed-memory-mpi).
 
 ## Full reference
 
@@ -745,6 +857,8 @@ also exports two constants: `DEFAULT_TEMPERATURE_K` (298.15) and
 block of `#[pymodule] fn ferric` in `crates/ferric-python/src/lib.rs`, and each
 purpose line is condensed from that item's doc comment, or from its code where
 it has none. `help(ferric.<name>)` shows the full docstring and signature.
+The installed package also carries its type stubs (`ferric/ferric.pyi` beside
+a `py.typed` marker), so editors and type checkers see every signature.
 
 "CLI" gives the matching `method.kind`, task or TOML section, or "—" when the
 capability is Python-only. How well each one is validated is on
@@ -801,7 +915,7 @@ See [Constrained DFT](../methods/cdft.md) for a worked example.
 | `run_saddle` | First-order saddle-point (transition-state) search by P-RFO; closed-shell. `hessian="fd"` (default) / `"analytic"` / `"auto"`; `.hessian_source` reports which ran. `scf_warm_start=False` re-guesses every step's SCF instead of warm-starting it (the FD Hessians are always cold). | — |
 | `run_irc` | Intrinsic reaction coordinate in both directions from a saddle; closed-shell. `scf_warm_start=False` re-guesses every point's SCF. | — |
 | `OptimizeResult` | `energy`, `converged`, `steps`, `energy_trace`, `mol()`. | |
-| `FrequencyResult` | Frequencies in cm⁻¹ (negative = imaginary), normal modes, `cartesian_hessian`, `asymmetry` diagnostic, `hessian_source`. | |
+| `FrequencyResult` | Frequencies in cm⁻¹ (negative = imaginary), normal modes, `cartesian_hessian`, `asymmetry` diagnostic, `hessian_source`, `molecule` (the geometry). | |
 | `SaddleResult` | Outcome of a P-RFO search: geometry (Å), `n_imaginary`, `imaginary_mode`, `is_transition_state()`. | |
 | `IrcResult` | Both directions of an IRC, plus the saddle they came from. | |
 | `IrcBranch` | One direction of an IRC walk. | |
@@ -838,10 +952,10 @@ See [QM/MM](./qmmm.md) for a worked example.
 | `run_mp3` | MP3 on an RHF reference, with RI integrals. | `mp3` |
 | `run_attenuated_rimp2` | RI-MP2 with the erfc-attenuated operator; ω in Å⁻¹, default 0.420. | `att-rimp2` |
 | `run_terfc_rimp2` | RI-MP2 with the exact tempered-erfc operator at one cutoff `r0` (Å); needs the terfc tables. | — |
-| `run_scs_mp2` | Spin-component-scaled MP2 (defaults c_OS = 6/5, c_SS = 1/3). | `scs-mp2` |
+| `run_scs_mp2` | Spin-component-scaled MP2 (defaults c_OS = 6/5, c_SS = 1/3). `relativistic="x2c1e"` for an X2C reference. | `scs-mp2` |
 | `run_scs_mp2_2terfc` | Dual-attenuated SCS-MP2(2terfc); needs the terfc tables. | `scs-mp2-2terfc` |
 | `run_mp2_v` | MP2-V: attenuated MP2 plus damped VV10 nonlocal correlation. | `mp2-v` |
-| `run_double_hybrid` | B2PLYP or DSD-PBEP86 double hybrid; UKS reference for `multiplicity > 1` or `unrestricted=True`; `dispersion="d3bj"` selects the kind's D3(BJ) set; the result carries a `certificate` (Proven). | `b2plyp`, `dsd-pbep86` |
+| `run_double_hybrid` | B2PLYP or DSD-PBEP86 double hybrid; UKS reference for `multiplicity > 1` or `unrestricted=True`; `dispersion="d3bj"` selects the kind's D3(BJ) set; the result carries a `certificate` (Proven). `kind="wb97x-l-v"` runs ωB97X-L-V (closed-shell; `lambda_` / `omega` override the published 0.6 and 0.1 Bohr⁻¹; `dispersion=` raises). | `b2plyp`, `dsd-pbep86`, `wb97x-l-v` |
 | `run_laplace_mp2` | Laplace-transform RI-MP2 (default 7 quadrature points). | `laplace-mp2` |
 | `run_laplace_sos_mp2` | Laplace-transform SOS-MP2, `E = c_os · E_OS`; MO, AO or AO-sparse formulations. | `laplace-sos-mp2` |
 | `RiMp2Result` | Result of `run_rimp2` and `run_terfc_rimp2`: `total_energy`, `rhf_energy` (the reference SCF energy, RHF or UHF), `mp2_corr`, `reference`, `local` (`None` for the exact method, else the local model dict) and `gradient()`. | |
@@ -852,7 +966,7 @@ See [QM/MM](./qmmm.md) for a worked example.
 | `Mp2VResult` | MP2-V total, attenuated MP2 part and VV10 part. | |
 | `LaplaceMp2Result` | Laplace MP2 total, correlation and spin components. | |
 | `SosMp2Result` | Scaled and unscaled OS energy, `c_os`, `n_quad` and `formulation` echoed back. | |
-| `DoubleHybridResult` | Result of `run_double_hybrid`: `total_energy`, `e_ks`, `e_corr_scaled`, `e_os`, `e_ss`, `c_os`, `c_ss`, `certificate`. | |
+| `DoubleHybridResult` | Result of `run_double_hybrid`: `total_energy`, `e_ks`, `e_corr_scaled`, `e_os`, `e_ss`, `c_os`, `c_ss`, `certificate`. For `kind="wb97x-l-v"`, `e_os` is the unscaled short-range LinLCCD energy, `c_os` is λ and `e_ss = c_ss = 0`. | |
 
 `run_rimp2`, `run_oo_rimp2`, `run_attenuated_rimp2`, `run_terfc_rimp2`,
 `run_scs_mp2`, `run_scs_mp2_2terfc`, `run_mp2_v`, `run_laplace_mp2`,
@@ -883,12 +997,20 @@ the same rules, raised as `ValueError` before any SCF:
   removes any cost saving.
 - `run_rimp2(integral_direct=True, ...)` selects the integral-direct local
   MP2, with its locality maps `aux_radius`, `virt_radius` (Bohr), `ao_tail`,
-  `schwarz_skip`, `batch_merge`, `gate_cal` and `virt_schwarz_kappa`, with
+  `schwarz_skip`, `eri3_pass` (`"aux-major"`, the default, or `"batches"`), `batch_merge` (only with `eri3_pass="batches"`, default 4 there), `gate_cal`, `virt_schwarz_kappa` and `pair_skip` (`"auto"`, `"on"`, `"off"`, `"audit"`), with
   the CLI names and defaults. They are errors without `integral_direct=True`.
   `fock_screen` (default `True`, the Fock-propagated mask screen; `False` keeps
   the plain integral mask) applies to the local MP2 on both paths, in core and
   integral-direct.
   `kappa` is an error on the local MP2.
+- `run_rimp2(local="amplitude-threshold", orbitals=(C, e), reference_energy=E)`
+  runs the local MP2 on orbitals you supply instead of solving an SCF (for
+  example the dual-basis orbitals of a cheaper reference). `C` is
+  `(nbf, k)` and AO-orthonormal, `e` ascending; they are taken as the
+  canonical orbitals of the Fock matrix `S C diag(e) C^T S`. `rhf_energy` is
+  `E`, `reference` is `"supplied"`, and the certificate is ungraded with a
+  warning that ferric did not solve or check that SCF. Any keyword that
+  configures the skipped SCF is an error beside them.
 
 Every result says which model it is: `RiMp2Result.local` and the dicts'
 `"local"` key are `None` for the exact method, else a dict with `scheme`,
@@ -909,8 +1031,8 @@ reference.
 | Name | Purpose | CLI |
 |---|---|---|
 | `run_ccd` | CCD correlation energy. | `ccd` |
-| `run_ccsd` | Spin-adapted closed-shell CCSD. | `ccsd` |
-| `run_ccsd_t` | CCSD plus the spin-adapted (T) correction. | `ccsd(t)` |
+| `run_ccsd` | Spin-adapted closed-shell CCSD. `relativistic="x2c1e"` for an X2C reference. | `ccsd` |
+| `run_ccsd_t` | CCSD plus the spin-adapted (T) correction. `relativistic="x2c1e"` for an X2C reference. | `ccsd(t)` |
 | `CcResult` | `correlation_energy` and `t_correction` (`None` without triples). No reference energy. | |
 | `run_eom_ccsd` | EE-EOM-CCSD singlet excitation energies on the spin-adapted CCSD. | `eom-ccsd` |
 | `EomCcsdResult` | `excitation_energies`, `residuals`, `singles_weight`, `r1(k)` / `r2(k)` (right eigenvectors), `rhf_energy`, `ccsd_correlation_energy`, `certificate`. | |
@@ -936,10 +1058,11 @@ All start from the canonical exact-J/K RHF orbitals of a closed-shell molecule.
 | `run_rs_mp2_rpa` | Range-separated SR-MP2 + LR-RPA (`formulation` = `"delta-lr"` or `"coupled-rings"`; ω in Å⁻¹; a list for `omega` or `formulation` returns a list of results from one SCF). | `rs-mp2-rpa` |
 | `run_gw` | Closed-shell G0W0 / COHSEX / evGW0 / evGW on an RHF or RKS reference. | `gw` |
 | `run_u_gw` | Open-shell GW variants on a UHF/UKS or ROHF reference. | `gw` with multiplicity > 1 |
-| `run_bse_tda` | BSE-TDA singlet excitation energies on a closed-shell RHF reference. | `bse-tda` |
+| `run_bse_tda` | BSE-TDA singlet excitation energies on a closed-shell RHF reference; `xc=` starts from a KS reference (G0W0@KS, ungraded); `solver="davidson"` is the matrix-free solver for large molecules; `solvent=` adds the IEF-PCM response term (local-field part only, ungraded; `pcm_state_specific=True` also puts the solvent in the quasiparticle energies and the direct term, ungraded). | `bse-tda` |
+| `run_bse_full` | Full (non-Tamm-Dancoff) BSE singlets: `run_bse_tda`'s quasiparticles and static W with the B block, Casida form. Ungraded certificate (`bse`); `xc=` and `solver=` as for `run_bse_tda`. | — |
 | `run_tdhf_static_polarizability` | RPAx@KS static (ω = 0) polarizability on a closed-shell KS reference. | `tdhf-static-polarizability` |
 | `run_tddft` | TDA or Casida excitations on an HF (CIS/TDHF) or KS reference, restricted or unrestricted, with the f_xc kernel and `<S^2>` per root. | `tda`, `tddft` |
-| `PdepRpaResult` | `total_energy`, `e_rpa`, `eigensolver_converged`, eigenvalues and quadrature grid. | |
+| `PdepRpaResult` | `total_energy`, `e_rpa`, `eigensolver_converged`, eigenvalues and quadrature grid, `route`, `eigenpotentials`, `dressed_eigenvectors`, and `inv_dielectric_freq` (with `with_inv_dielectric_freq=True`). | |
 | `RsMp2RpaResult` | SR-MP2, LR-MP2 and dRPA pieces; which fields are set depends on `formulation`. | |
 | `GwResult` | `eps_qp`, `eps_mf`, `sigma_x`, `sigma_c`, `z_factor`, `outer_converged`, `qp_converged`. | |
 | `UGwResult` | α and β versions of the `GwResult` fields. | |
@@ -979,7 +1102,9 @@ These take `omega`/`r0` in raw Bohr units, unlike the `run_*` drivers.
 | Name | Purpose | CLI |
 |---|---|---|
 | `AoIntegrals` | One-electron matrices, ERIs (dense, 3- and 2-index, MO-transformed), J/K, gradient/Hessian/response/XC pieces for one molecule and basis; see [Building blocks](#building-blocks). | — |
-| `DfJk` | From `AoIntegrals.df_jk(aux)`: RI-J/RI-K `j(D)`, `k(D)`, `jk(D)` over a fit built once. | — |
+| `DfJk` | From `AoIntegrals.df_jk(aux)`: RI-J/RI-K `j(D)`, `k(D)`, `jk(D)` over a fit built once; `k_occ(C)` is K of D = C Cᵀ from the coefficients (the SCF's occupied path, about m/nao of `k(D)`'s cost). | — |
+| `SplitRiJ` | From `AoIntegrals.split_ri_j(aux)`: RI-J `j(D)` with no stored 3-index tensor. | — |
+| `GridLrCoulomb` | From `AoIntegrals.grid_lr_coulomb(omega, h)`: long-range electrostatics `build(D) -> (M, E)` on a uniform grid (analytic collocation of the smoothed pair products, one isolated FFT convolution). | — |
 | `XcFunctional` | From `AoIntegrals.xc_functional(name)`: E_xc, V_xc, f_xc response and XC gradient/Hessian on `run_dft`'s grid. | — |
 | `Cphf`, `Ucphf` | From `AoIntegrals.cphf(...)` / `ucphf(...)`: orbital-Hessian `matvec`, CPHF/CPKS `solve`, response `density`. | — |
 | `einsum` | Contraction of two or more operands under ferric's einsum spec grammar; three or more run as a fixed left-to-right chain of binary contractions with no order search. | — |
@@ -1108,3 +1233,202 @@ Notes from these ports:
 - `ferric.einsum` takes explicit `->` specs with no repeated index within a term;
   the semicanonical orbital energies of the FNO port (a three-operand diagonal)
   use `numpy.einsum`.
+
+### Third set: solvers, `contract`, `ferric.mo` and streamed integrals
+
+Four pieces take the boilerplate out of the ports above:
+
+| Module | What it gives |
+|---|---|
+| `ferric.solvers` | `davidson(matvec, diag, nroots)` (block Davidson; `symmetric=False` for right eigenvectors), `davidson_rpa(apb, amb, diag, nroots)` (full TDHF/RPA in the Stratmann–Scuseria–Frisch reduced form, X and Y normalized as XᵀX − YᵀY = 1), `Diis(max_vecs=8)` (`.update(x, err)` on arrays or tuples of arrays) and `solve_linear(matvec, rhs)` (block preconditioned CG). Matvecs take an `(n, k)` block so a J/K build or contraction serves k vectors at once. An unconverged solve raises `ConvergenceError` with the last iterate in `err.result`; a non-positive-definite operator raises `NumericalError`. |
+| `ferric.tensor` | `contract(spec, *operands, optimize="greedy", out=None, accumulate=False)`: any `numpy.einsum` spec (implicit output, `...`, diagonals, traces) on the engine behind `ferric.einsum`, with a pairwise order search (`"greedy"`, `"optimal"`, `False` for written order). `contract_path(spec, *shapes)` reports the chosen order, its FLOPs and largest intermediate against the written order. When the last step runs on the engine and `out` is C-contiguous, shares no memory with an operand and needs no transposition, `out=`/`accumulate=True` is written by that step itself (`ferric.einsum(..., out=, beta=)`: no result allocation, no extra pass). Batched, element-wise and batched-dot steps run on the engine's own kernels (rayon over the batch); numpy keeps broadcast products and batched dots whose batch indices come in different orders. |
+| `AoIntegrals.df_mo_batches(aux, C1, C2, max_gb=)` | `df_mo` as an iterator of `(i0, i1, B)` occupied batches whose size comes from `max_gb` (default 2 GiB), which bounds the batch and raw aux block sizes, so the full `(naux, k1, k2)` and AO `(P\|μν)` tensors are held only when they fit it; `.path` says whether `(P\|μq)` was kept (`"half-transformed"`) or rebuilt per batch (`"recompute"`). |
+| `ferric.mo` | The orbital-space objects a method script otherwise re-derives. `Reference(mo_coeff, mo_energy, nocc)` (or `Reference.from_result(rhf, ints)`, closed shell; the occupied count is the `AoIntegrals`' ECP-aware `nelec // 2`): occupied/virtual slices, `excitation_gaps()` (the Davidson diagonal), `denominators("ijab")`, and the integral-direct response maps `transition_densities(x)` (D_k = C_v X_kᵀ C_oᵀ, for `jk(D, hermi=0)`), `ov_part(M)` and `vo_part(M)`: with J and K of D, `ov_part(J)` is (ia\|jb) x_jb, `ov_part(K)` is (ib\|ja) x_jb and `vo_part(K)` is (ij\|ab) x_jb. `ThreeIndex.density_fitted(ints, aux, ref)` / `ThreeIndex.exact(ints, ref)`: the oo, ov and vv blocks of a three-index factor. `stream_ov(ints, aux, ref, path, max_gb=)`: the ov block from `df_mo_batches` into a disk-backed memmap. Checks: `tests/test_mo.py`. |
+
+The new ports use them, with the checks in
+`crates/ferric-python/tests/test_python_method_ports.py` and PySCF references
+written by `scripts/gen_pyscf_{ccd,tdhf}_from_blocks_refs.py`:
+
+| Script | Method | Built on | Method lines |
+|---|---|---|---|
+| `ccd_from_blocks.py` | closed-shell CCD, LCCD (CEPA(0)), LinLCCD (Carter-Fenk, JPCA 129, 7251 (2025)) and MP3 from one amplitude equation, on a DF (`df_mo`) or exact (`ao2mo`) three-index factor | `ferric.mo`, `contract`, `Diis` | 61 |
+| `tdhf_from_blocks.py` | full TDHF singlets and triplets, A and B never formed; on a three-index factor or integral-direct | `ferric.mo`, `davidson_rpa`, `jk(hermi=0)` | 47 |
+| `streamed_mp2_from_blocks.py` | SCS-MP2 (Grimme, JCP 118, 9095 (2003)) and SOS-MP2, B streamed once to a disk-backed memmap and summed over pairs of occupied batches | `ferric.mo.stream_ov`, `contract` | 32 |
+
+Measured agreement (2026-11-29, Hartree; cc-pVDZ / cc-pVDZ-RI against the
+drivers, 6-31G exact integrals against PySCF):
+
+| Port | Reference | Difference (water) |
+|---|---|---|
+| CCD | `run_ccd` / PySCF `pyscf.cc.ccd.CCD` (exact) | 5.2e-12 / 3.2e-11 |
+| MP3 (E3) | `run_mp3` | 1.2e-16 |
+| LinLCCD | `run_linlccd(variant="full")` | 6.7e-11 |
+| TDHF, 5 singlets / 5 triplets | `run_tddft(method="rpa")` | 9.5e-14 / 3.5e-13 |
+| TDHF, exact | PySCF `tdscf.TDHF` | 8.2e-11 / 8.5e-11 |
+| SCS- and SOS-MP2 | `run_scs_mp2` | 2.5e-16 (benzene, 3 batches at 0.01 GiB: 3.7e-15) |
+
+LCCD with its ring terms has no ferric driver and no PySCF reference; it is
+anchored through its parts (its linear operator gives MP3 exactly, the ladders
+alone give LinLCCD, adding the quadratic terms gives CCD).
+
+Notes from these ports:
+
+- A TDA or A − B product needs K of a non-symmetric transition density.
+  `jk(D, hermi=0)` takes one (and a `(k, nao, nao)` stack in one pass over the
+  integrals), so `tdhf_from_blocks.tdhf_direct` runs exact TDHF with no MO
+  integral tensor at all: one `jk` call per Davidson block, shared by A + B and
+  A − B. Its roots equal PySCF's TDHF to 8.5e-11 Ha (water, NH3, 6-31G).
+- `contract` keeps the written order when that is cheapest: for water's
+  particle-particle ladder `Pac,Pbd,ijcd->ijab` it forms (ac|bd) (19 virtuals),
+  and `contract_path` shows when a larger virtual space makes it contract a B
+  factor into the amplitudes first.
+- `df_mo_batches` plans memory from the tensors it holds; libint's per-thread
+  three-centre engines (about 20 MiB each) come on top. Benzene/cc-pVTZ with
+  all orbitals, 4 threads: `df_mo` peaks at 1181 MiB above baseline, the
+  stream at 734 MiB with `max_gb=0.6` (half-transformed, 1.6 s against 2.0 to
+  2.5 s) and 310 MiB with `max_gb=0.1` (recompute, 11 batches, 12.7 s).
+
+
+### Compiled contractions: `ferric.tensor_program`
+
+`ferric.tensor_program` runs several contractions in ONE call into Rust, for
+code that issues many small ones:
+
+| Name | What it does |
+|---|---|
+| `compile(spec, *shapes)` | a `Plan`: `contract`'s pairwise plan executed natively in one call, `plan(*operands, out=, scale=, accumulate=)` |
+| `Program.trace(fn, *shapes)` | records `fn` on placeholders (`contract`, `+`, `-`, `*` and `/` by a scalar or tensor, `.T` / `.transpose`, `.reshape`; anything else raises `ProgramError`) and replays the whole graph per call with independent steps in parallel. The recorded floating-point order is kept; `reassociate=True` opts in to folding scalars into the GEMMs and merging sums, which changes results at round-off |
+| `Program.map(items)`, `contract_many(spec, operand_tuples)` | many independent evaluations in one call, rayon across items |
+| `Program.to_rust(name)` | Rust source of the recorded program on the `einsum!` macro (the same spec grammar), to move a prototype into a crate |
+
+The ports import `contract` from here; on arrays it is `ferric.tensor.contract`,
+so their functions run eagerly as written and can also be traced
+(`tests/test_tensor_program.py` traces the CCD residual and the TDHF
+contractions and checks them against the eager result).
+
+What it buys, measured (4 shared cores, under load, so approximate): a program
+of 11 small contractions (24 x 24 operands) took 1.6 ms through `contract` and
+49 us as one program call. GEMM-bound work gains nothing: the CCD and MP3 ports
+spend their time in a few large contractions, and compiling them did not change
+their wall time, so the ports stay eager. The TDHF factor route's speedup came
+from reusing the last block's contractions for A+B and A-B (`factor_terms`
+caches it, as `direct_terms` does), not from compiling.
+
+### Distributed memory (MPI)
+
+`ferric.parallel` lets a method-development script run SPMD, one Python
+process per rank:
+
+```text
+mpirun -np 4 python examples/python/ccd_from_blocks.py
+```
+
+It needs the MPI build (the `ferric-mpi` wheel, or `maturin develop --features
+mpi`); the default wheel links no MPI. There `ferric.parallel.world()` is rank
+0 of size 1 and every collective is a no-op, so the same script runs serially
+and prints the same bytes. For a whole calculation prefer the CLI
+(`mpirun -np N ferric input.toml`, [Installation](./installation.md#mpi)),
+which handles output and errors for you; this section is for scripts built from
+the blocks.
+
+**The model.** Every rank runs the whole script. Only the auxiliary index P
+of the density-fitted factor B<sup>P</sup><sub>pq</sub> is distributed: rank r
+holds the contiguous band `world.aux_band(naux) = (p0, p1)` of rows (the
+first `naux % size` ranks take one extra), so (pq|rs) = Σ<sub>P</sub> B<sup>P</sup><sub>pq</sub>
+B<sup>P</sup><sub>rs</sub> is a sum of per-rank partial sums. Everything
+else is replicated: orbitals and orbital energies (rank 0's, broadcast, so
+every rank holds the same bits), amplitudes, DIIS and Davidson subspaces. Every
+contraction over P yields a partial result, which is summed over the ranks
+with `world.allreduce_sum`. A contraction that does not run over P (the
+quadratic CCD terms, the Davidson algebra) is computed redundantly on every
+rank: it costs no communication and no more wall time than one rank's share.
+Only rank 0 prints or writes (`if world.is_root`).
+
+```python
+import ferric, ferric.parallel
+from ferric.mo import Reference, ThreeIndex
+
+world = ferric.parallel.world()          # rank, size, is_root
+ref = Reference.from_result(scf, ints).replicated(world)
+f = ThreeIndex.density_fitted(ints, aux, ref, world)   # this rank's band of P
+g = f.ovov(world)                        # (ia|jb): partial sums, all-reduced
+```
+
+**API.**
+
+| | |
+|---|---|
+| `world.rank`, `.size`, `.is_root`, `.mpi_enabled` | this process in `MPI_COMM_WORLD`; `0`, `1`, `True` without MPI |
+| `world.allreduce_sum(a, identical=False)` | sum a C-contiguous float64 array over the ranks, in place, on the array's own buffer (no copy). `identical=True` then broadcasts rank 0's result so every rank holds the same bits: use it for anything that steers control flow |
+| `world.bcast(a)`, `world.barrier()`, `world.all_true(flag)` | rank 0's array to all; synchronize; AND of a flag over the ranks |
+| `world.aux_band(naux)` | this rank's `(p0, p1)` |
+| `AoIntegrals.n_aux(aux)` | `naux`, without building integrals |
+| `AoIntegrals.df_mo(aux, c1, c2, aux_range=(p0, p1))`, `df_mo_batches(..., aux_range=)` | rows `[p0, p1)` of the fitted B, equal to `df_mo(...)[p0:p1]` |
+| `ThreeIndex.density_fitted(..., world=)`, `ThreeIndex.exact(..., world=)`, `stream_ov(..., world=)`, `Reference.replicated(world)`, `ferric.mo.reduce` / `replicate` | the banded factor (`ThreeIndex.band`), the banded stream (one `.rank<r>` memmap per rank) and the helpers the ports use |
+
+Collectives are called by every rank, in the same order; a rank that skips one
+leaves the others waiting. `barrier` and `all_true` are tagged votes with
+different tags: if one rank reaches `barrier` while another reaches `all_true`
+(the scripts took different branches), every rank raises `ComputationError`
+naming a mis-paired collective, and the ranks are still in step afterwards.
+A Python vote that meets a vote inside a ferric call on another rank fails on
+both (the ferric call's side panics). `allreduce_sum` and `bcast` carry no tag, so pairing one of them with a
+different collective is not caught this way. An all-reduce may round differently on different
+ranks (the sum order is the library's); the ports use `identical=True` for the
+residuals and subspaces they iterate on, so every rank takes the same
+branches.
+
+**Why the fitted rows need all of P.** The fit is B = V<sup>−1/2</sup>(Q|μν)C C
+with V the (P|Q) metric, which mixes every auxiliary function, so a rank cannot
+fit its own band from its own raw rows. `df_mo(aux_range=)` forms
+V<sup>−1/2</sup> (naux², on every rank), streams the raw (Q|μν) in blocks over
+all Q, MO-transforms each block and multiplies it by the band's rows of
+V<sup>−1/2</sup> into the band. Per rank, memory is naux² for the metric plus
+the band, `(p1 − p0)·k1·k2`, plus one raw block of about 512 MiB (less when
+nao is large): the band is 1/size of the factor, the metric factor is not
+reduced. The raw three-index integrals and their transformation are computed by
+every rank in full; distributing that work would need a message exchange
+between ranks and is not done. What scales with the rank count is the storage
+of B and every later contraction over P.
+
+**Per port** (o occupied, v virtual, k Davidson block width; each "all-reduce"
+is followed by the broadcast of `identical=True`, so counts are of `allreduce`
+plus `bcast` of the same size):
+
+| Port | Per rank | Communication |
+|---|---|---|
+| `ccd_from_blocks` (CCD, LCCD, LinLCCD, MP3) | band of oo, ov, vv; replicated t (o²v²), g = (ia\|jb), DIIS history | one all-reduce of o²v² for g at the start; one all-reduce of o²v² for L(t) each iteration (all of L's terms, ladders and rings, are P-sums); the quadratic terms and DIIS are local |
+| `tdhf_from_blocks`, factor route | band of oo, ov, vv; replicated Davidson subspace | one all-reduce of 3·o·v·k per product block (the three integral terms stacked); A+B and A−B each need one |
+| `tdhf_from_blocks`, integral-direct route | no B at all | `jk(hermi=0)` is a collective inside ferric: the exact quartets are striped over the ranks (the `DirectJK` reduction, correct at np ≥ 2 since the carry-over fix) and each rank gets the whole J, K; then rank 0's three o·v·k terms are broadcast |
+| `streamed_mp2_from_blocks` | band of the ov block on disk, `(p1 − p0)·o·v` per rank, two batches in memory | one all-reduce of a (b<sub>I</sub>, v, b<sub>J</sub>, v) block per pair of occupied batches (the energy is quadratic in (ia\|jb), so the P-sum comes before the square); o²v² in total |
+
+The SCF that produces the orbitals is not part of this: every rank runs it,
+its J/K are distributed inside ferric (the exact path and the DF path both,
+see the `mpi` feature comment in `crates/ferric-python/Cargo.toml`), and rank
+0's orbitals are broadcast.
+
+**Interop with mpi4py.** There is one MPI per process, initialized once. If
+you use mpi4py too, import `ferric.parallel` and call `world()` before
+`mpi4py.MPI`: ferric then initializes MPI and mpi4py finds it initialized and
+shares the same `COMM_WORLD`. Importing mpi4py first makes it initialize MPI;
+ferric then sees MPI started behind its back, reports a one-rank world, and
+`world()` raises rather than let every rank compute alone. Both must link the
+same MPI library.
+
+**Exit.** ferric finalizes MPI at interpreter exit. A rank that dies with an
+uncaught exception skips the finalize, so `mpirun` tears the job down instead
+of leaving the other ranks in a collective. Set `RAYON_NUM_THREADS` per rank:
+`import ferric` creates the rayon pool before any rank count is known, so
+`np` ranks on one node each take every core unless told otherwise.
+
+**Not supported.** Only the auxiliary index is distributed: no distributed
+occupied or virtual indices, so amplitudes and the (ia\|jb) tensor are
+replicated and bound a single node's memory. The raw three-index integral work
+is replicated (above). Only float64 C-contiguous arrays go through the
+collectives; there are no point-to-point calls, communicators other than the
+world, or non-blocking collectives. `ThreeIndex.exact(world=)` keeps a band of
+an already-replicated factor and exists to test; it saves no memory. The other
+`run_*` drivers are unchanged: those that build J/K through ferric's own SCF
+paths are distributed as the `mpi` feature comment in
+`crates/ferric-python/Cargo.toml` describes, and the rest run replicated and
+print on every rank.

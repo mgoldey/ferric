@@ -355,6 +355,11 @@ count. Times are wall seconds from the test profile (opt-level 2),
 `OPENBLAS_NUM_THREADS=1`, the default rayon pool, one run each under
 `box-lease run`, so they are ratios on one machine and nothing more.
 
+All rows use the strict PCG stop (`cg_energy_target = "strict"`, the default
+when they were measured). The present default stops at a $10^{-7}$ Ha energy
+target. The bounds hold for either, since $R_K$ is part of $v$; the solve
+times, the cost ratios and $U$ at $\varepsilon = 0$ belong to the strict stop.
+
 The $\varepsilon = 0$ anchor of each series:
 
 | system | λ | $E_K - E_{\mathrm{RI}}$ at ε = 0 (Ha) | U at ε = 0 (Ha) | PCG bound (Ha) |

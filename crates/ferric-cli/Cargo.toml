@@ -37,6 +37,7 @@ path = "src/bin/ferric-batch.rs"
 [dependencies]
 ferric-build-info = { path = "../ferric-build-info" }
 ferric-core = { path = "../ferric-core" }
+ferric-tensors = { path = "../ferric-tensors" }
 ferric-md = { path = "../ferric-md" }
 ferric-integrals = { path = "../ferric-integrals" }
 ferric-scf = { path = "../ferric-scf" }
@@ -63,17 +64,32 @@ ferric-pcm = { path = "../ferric-pcm" }
 # drivers the Python periodic bindings call. No cycle: ferric-pbc does not
 # depend on ferric-cli.
 ferric-pbc = { path = "../ferric-pbc" }
+# The k-point optimizer's warm start holds the previous step's complex D(k)
+# (src/periodic.rs `KWarmStart`); the ferric-pbc spec, already in Cargo.lock.
+num-complex = "0.4"
 toml = { workspace = true }
 serde_json = { workspace = true }
 serde = { workspace = true }
 ndarray = { workspace = true }
 rayon = { workspace = true }
 
+# libc: the per-rank stdout/stderr redirection of an MPI run
+# (src/mpi_launch.rs). Already in Cargo.lock through ferric-core.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 # CUDA backend. Forwarded to every crate with a device path (ferric-scf: the
-# device-resident DF-K occupied path). (ferric-tensors is not a dependency
-# of this crate, so it has nothing to forward to.)
+# device-resident DF-K occupied path). (ferric-tensors, a plain dependency here
+# for the `[memory] storage` setters, has no device path to forward to.)
 gpu = ["ferric-core/gpu", "ferric-cc/gpu", "ferric-mp2/gpu", "ferric-scf/gpu"]
+# NVIDIA cuEST SCF backend ([gpu] backend = "cuest"). Needs a cuEST 0.3 install
+# (CUEST_ROOT) at build time and an sm_80+ GPU at run time.
+cuest = ["ferric-scf/cuest"]
+# MPI ranks (rsmpi). The CLI itself needs no MPI code of its own: this
+# forwards the feature so `cargo test -p ferric-cli --features mpi` builds the
+# MPI-launched CLI tests (`tests/mpi_rimp2_cli.rs`) against MPI-enabled crates.
+mpi = ["ferric-mp2/mpi", "ferric-scf/mpi", "ferric-core/mpi"]
 
 [dev-dependencies]
 ferric-testkit = { path = "../ferric-testkit" }

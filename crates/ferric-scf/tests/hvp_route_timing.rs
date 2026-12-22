@@ -154,8 +154,8 @@ fn run_closed_shell(mol: &Molecule, basis_name: &str) {
         .with_energy_conv(1e-7)
         .with_density_conv(1e-5)
         .with_max_iter(100)
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_ri_j_precision(RiJPrecision::F64);
     let (res, t_scf) =
         timed(|| ferric_scf::rhf::solve_rhf(&ctx, mol, &prep, op, &bounds, &cfg).unwrap());

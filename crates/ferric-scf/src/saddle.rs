@@ -122,6 +122,10 @@ pub struct SaddleConfig {
     /// build it once at the start, then carry it with Bofill updates. Each
     /// recomputation costs 6N gradient evaluations.
     pub hessian_recalc_every: usize,
+    /// Write every geometry the search reaches here as XYZ (Angstrom),
+    /// atomically ([`crate::geom_restart`]); `None` (the default) writes
+    /// nothing. Each point is also a `geom_step` run-log record.
+    pub last_geometry: Option<std::path::PathBuf>,
 }
 
 impl Default for SaddleConfig {
@@ -133,6 +137,7 @@ impl Default for SaddleConfig {
             trust_radius: 0.05,
             follow_mode: 0,
             hessian_recalc_every: 0,
+            last_geometry: None,
         }
     }
 }
@@ -466,6 +471,21 @@ where
     let mut cur = mol.clone();
     let mut hess = hessian_at(&cur)?;
     let (mut energy, mut grad) = energy_gradient_at(&cur)?;
+    let record = |m: &Molecule, step: usize, e: f64, g: &Array1<f64>, step_norm: f64| {
+        crate::geom_restart::record_point(
+            "saddle",
+            config.last_geometry.as_deref(),
+            m,
+            crate::geom_restart::GeomPoint {
+                step,
+                energy: e,
+                gradient: &g.to_vec(),
+                step_norm,
+                accepted: true,
+            },
+        );
+    };
+    record(&cur, 0, energy, &grad, 0.0);
 
     // Eigenvalue scale below which a mode counts as numerically zero rather
     // than negative. The finite-difference Hessian's own noise floor is well
@@ -538,6 +558,7 @@ where
         }
 
         let (e_next, g_next) = energy_gradient_at(&next)?;
+        record(&next, step + 1, e_next, &g_next, dx.dot(&dx).sqrt());
 
         // Hessian for the next iteration: exact on schedule, Bofill otherwise.
         let recalc =

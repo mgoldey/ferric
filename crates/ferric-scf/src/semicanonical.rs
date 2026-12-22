@@ -276,7 +276,7 @@ pub fn semicanonicalize(
             ctx,
             mol,
             prep,
-            None,
+            &crate::FitBasis::default_jk(),
             k_mix.omega,
             ooc_budget,
             crate::df_k::RiKPrecision::F64,
@@ -386,6 +386,7 @@ impl SemicanonicalOrbitals {
         let d_a = occ_dens(&self.mos_alpha, self.nocc_alpha);
         let d_b = occ_dens(&self.mos_beta, self.nocc_beta);
         ScfResult {
+            pcm: None,
             guess_basis: None,
             spin: Spin::Unrestricted,
             energy: rohf.energy,
@@ -411,6 +412,7 @@ impl SemicanonicalOrbitals {
             xc: rohf.xc.clone(),
             cosx_final: rohf.cosx_final,
             cosx_schedule: rohf.cosx_schedule.clone(),
+            rsh_lr: None,
             convergence: rohf.convergence,
             precision: rohf.precision.clone(),
             relativistic: rohf.relativistic,

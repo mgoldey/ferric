@@ -7,7 +7,12 @@
 //! solves itself at the input geometry with the carried config (energy,
 //! total density, MO coefficients). The solver is deterministic on one
 //! thread-pool configuration, and the two solves run the same inputs, so
-//! the expected difference is exactly 0.
+//! the expected difference is exactly 0. "The same inputs" includes the
+//! route to the converged point: the finite-difference routes solve every
+//! geometry through the density-fitted pre-stage
+//! (`ferric_scf::warm_start::solve_rhf_warm`), which stops a few 1e-14 Ha
+//! from where a plain `solve_rhf` stops, so their independent solve takes
+//! that entry too.
 //!
 //! Artifact hypothesis. If the carried SCF came from a displaced geometry
 //! (the first displaced point of a finite-difference stencil is 5e-3 Bohr
@@ -26,6 +31,7 @@ use ferric_scf::result::ScfResult;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::uhf::solve_uhf;
+use ferric_scf::warm_start::{solve_rhf_warm, ScfWarmStart};
 use ndarray::Array2;
 
 const BASIS: &str = "sto-3g";
@@ -67,14 +73,35 @@ fn frequencies(
     )
 }
 
+/// How a frequency route solves its reference SCF.
+#[derive(Clone, Copy, PartialEq)]
+enum Route {
+    /// `solve_rhf` / `solve_uhf` on the carried config (the analytic routes).
+    Plain,
+    /// The geometry drivers' entry, with its density-fitted pre-stage (the
+    /// finite-difference routes), from a cold start.
+    Geometry,
+}
+
 /// The SCF a caller solves itself at `mol` with the config the result carries.
-fn independent_scf(mol: &Molecule, res: &FrequencyResult, restricted: bool) -> ScfResult {
+fn independent_scf(
+    mol: &Molecule,
+    res: &FrequencyResult,
+    restricted: bool,
+    route: Route,
+) -> ScfResult {
     let reference = res.reference_scf.as_ref().expect("a reference SCF");
     let bs = ferric_core::basis::bundled(BASIS).unwrap();
     let prep = PreparedBasis::new(mol, &bs).unwrap();
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let ctx = ParallelContext::default();
+    if route == Route::Geometry {
+        assert!(restricted, "the finite-difference cases here are RHF");
+        let mut cold = ScfWarmStart::anchored(false);
+        return solve_rhf_warm(&ctx, mol, &prep, op, &bounds, &reference.config, &mut cold)
+            .unwrap();
+    }
     if restricted {
         solve_rhf(&ctx, mol, &prep, op, &bounds, &reference.config).unwrap()
     } else {
@@ -88,7 +115,12 @@ fn bits(a: &Array2<f64>) -> Vec<u64> {
 
 /// The carried SCF is the reference one: converged, the result's energy, and
 /// bit-identical to an independent solve at `mol` (energy, density, MOs).
-fn assert_is_the_reference_scf(mol: &Molecule, res: &FrequencyResult, restricted: bool) {
+fn assert_is_the_reference_scf(
+    mol: &Molecule,
+    res: &FrequencyResult,
+    restricted: bool,
+    route: Route,
+) {
     let reference = res.reference_scf.as_ref().expect("a reference SCF");
     assert!(
         reference.scf.converged,
@@ -99,7 +131,7 @@ fn assert_is_the_reference_scf(mol: &Molecule, res: &FrequencyResult, restricted
         (res.energy - res.correction_energy).to_bits(),
         "the carried SCF energy is not the result's reference energy"
     );
-    let mine = independent_scf(mol, res, restricted);
+    let mine = independent_scf(mol, res, restricted, route);
     assert_eq!(
         reference.scf.energy.to_bits(),
         mine.energy.to_bits(),
@@ -129,7 +161,7 @@ fn analytic_rhf_route_carries_the_reference_scf() {
     )
     .unwrap();
     assert_eq!(res.n_gradient_evaluations, 0, "expected the analytic route");
-    assert_is_the_reference_scf(&mol, &res, true);
+    assert_is_the_reference_scf(&mol, &res, true, Route::Plain);
 }
 
 #[test]
@@ -142,7 +174,7 @@ fn analytic_uhf_route_carries_the_reference_scf() {
     )
     .unwrap();
     assert_eq!(res.n_gradient_evaluations, 0, "expected the analytic route");
-    assert_is_the_reference_scf(&mol, &res, false);
+    assert_is_the_reference_scf(&mol, &res, false, Route::Plain);
 }
 
 #[test]
@@ -156,7 +188,7 @@ fn moving_grid_ks_route_carries_the_reference_scf() {
     )
     .unwrap();
     assert_eq!(res.n_gradient_evaluations, 0, "expected the analytic route");
-    assert_is_the_reference_scf(&mol, &res, true);
+    assert_is_the_reference_scf(&mol, &res, true, Route::Plain);
 }
 
 #[test]
@@ -169,7 +201,7 @@ fn finite_difference_route_carries_the_reference_scf() {
     )
     .unwrap();
     assert_eq!(res.n_gradient_evaluations, 18);
-    assert_is_the_reference_scf(&mol, &res, true);
+    assert_is_the_reference_scf(&mol, &res, true, Route::Geometry);
 }
 
 #[test]
@@ -185,7 +217,7 @@ fn corrected_route_carries_the_reference_scf() {
         |_, _| Ok((0.0, None)),
     )
     .unwrap();
-    assert_is_the_reference_scf(&mol, &res, true);
+    assert_is_the_reference_scf(&mol, &res, true, Route::Geometry);
 }
 
 #[test]

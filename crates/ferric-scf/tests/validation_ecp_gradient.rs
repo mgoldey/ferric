@@ -342,7 +342,7 @@ fn ks_config(kind: Kind) -> RhfConfig {
         .with_density_conv(1e-9)
         .with_check_stability(kind == Kind::Uks);
     c.df_j_aux = if kind == Kind::Rks {
-        Some(String::new())
+        Some(ferric_scf::options::AuxBasis::Off)
     } else {
         None
     };

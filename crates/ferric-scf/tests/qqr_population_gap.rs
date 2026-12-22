@@ -69,7 +69,7 @@ fn report(stem: &str, basis_name: &str) {
     let prep = PreparedBasis::new(&mol, &bs).expect("prep");
     let op = Operator::coulomb();
     let sb = SchwarzBounds::compute(op, &prep).expect("schwarz");
-    let qb = QqrBounds::new(sb.clone(), &mol, &bs, &prep, op);
+    let qb = QqrBounds::new(sb.clone(), &prep, op);
     let nsh = prep.nshells();
 
     println!("\n=== {stem} / {basis_name}: {nsh} shells ===");
@@ -87,12 +87,12 @@ fn report(stem: &str, basis_name: &str) {
         let sp = SignificantPairs::build(&sb, nsh, thresh);
         let mut link_pop: Vec<(usize, usize, usize, usize)> = Vec::new();
         for i in 0..nsh {
-            for &j in sp.partners(i) {
+            for j in sp.partners(i).iter().map(|&j| j as usize) {
                 if j > i {
                     continue;
                 }
                 for k in 0..=i {
-                    for &l in sp.partners(k) {
+                    for l in sp.partners(k).iter().map(|&l| l as usize) {
                         if l > k {
                             continue;
                         }

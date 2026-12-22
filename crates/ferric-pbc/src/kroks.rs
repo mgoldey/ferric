@@ -1,7 +1,8 @@
 //! k-point restricted open-shell HF / Kohn-Sham (`solve_krohf`,
 //! `solve_kroks`): the k-mesh analogue of [`crate::rohf::gamma_roks`], with
 //! LDA, GGA, global-hybrid and range-separated-hybrid functionals, and the
-//! pure SCAN / r2SCAN meta-GGAs (energy, force and stress on the dense-AFT J/K).
+//! pure SCAN / r2SCAN / TPSS meta-GGAs (energy, force and stress on the dense-AFT
+//! and the RS-GDF J/K) and the SCAN0 / TPSSh hybrids (energy, issue #492; force and stress, #731).
 //!
 //! One spatial orbital set per k with closed (2), open (1) and virtual (0)
 //! levels; the per-spin Focks of the k-point UHF/UKS,
@@ -50,27 +51,30 @@
 //!
 //! # Meta-GGA
 //!
-//! The pure SCAN / r2SCAN (issue #492): the same evaluator gives each spin its
+//! The pure SCAN / r2SCAN / TPSS (issue #492): the same evaluator gives each spin its
 //! own `τ_σ = (1/N_k) Σ_k ½ Σ_ax Re Σ D_σ(k)_{μν} ∂φ_μ (∂φ_ν)*` and its own
 //! `V^τ_σ(k) = Σ_g ½ w v_τσ Σ_ax (∂φ_μ)* ∂φ_ν` inside `F_σ`, which the Roothaan
 //! combination above then couples exactly as it couples the LDA / GGA `V_σ`.
 //! Wiring only (no new formula): pinned to PySCF `pbc.dft.KROKS` (whose veff is
-//! its KUKS one) in `tests/pbc_kroks_mgga.rs`, on the dense-AFT J/K only (the
-//! RS-GDF J/K is refused by name for a ROKS meta-GGA: nothing pins it). Any other meta-GGA (TPSS, raw
-//! `MGGA_*` names) and a meta-GGA hybrid are refused by name. The SCAN /
+//! its KUKS one) in `tests/pbc_kroks_mgga.rs` (SCAN / r2SCAN) and
+//! `tests/pbc_kopen_tpss.rs` (TPSS), on the dense-AFT J/K, and on the RS-GDF J/K
+//! at the exact-aux limit against the same pins and the dense energy
+//! (`tests/pbc_kroks_mgga_rsgdf.rs`: a pure meta-GGA enters the J/K route only
+//! through `J`). Any other meta-GGA (raw `MGGA_*` names) and a meta-GGA hybrid
+//! are refused by name. The SCAN /
 //! r2SCAN force and stress are [`crate::kuxcgrad::kpoint_roks_gradient`] /
 //! [`crate::kuxcstress::kpoint_roks_stress`]: the k-UKS per-spin tau terms on
 //! the ROHF spin densities, with `W_RO` from the spin Focks that carry
 //! `V^τ_σ` (no ROKS-specific algebra; anchored and finite-differenced in
-//! `tests/pbc_kroks_mgga.rs`). The ENERGY is wired to Python
-//! (`run_roks_kpts`) and the CLI ROKS kmesh route on the dense-AFT J/K
-//! (#498; RS-GDF is refused by name at plan time). The force and stress stay
-//! library-only: [`crate::kxcgrad::check_deriv_functional`] refuses them.
+//! `tests/pbc_kroks_mgga.rs`, `tests/validation_pbc_kopen_derivs.rs`). The
+//! energy, force and stress are wired to Python (`run_roks_kpts`) and the CLI
+//! ROKS kmesh route on either J/K (#498, #492).
 //!
 //! # Range-separated hybrids
 //!
-//! HSE06 and CAM-B3LYP (validated against PySCF `pbc.dft.KROKS`; wB97X is
-//! accepted but not exercised by any test), mgoldey/ferric#354: the per-spin Focks take the
+//! HSE06 and CAM-B3LYP (validated against PySCF `pbc.dft.KROKS`; wB97X against
+//! PySCF and, with its force and stress, FD since #492,
+//! `tests/validation_wb97x_derivs.rs`), mgoldey/ferric#354: the per-spin Focks take the
 //! closed-shell attenuated K unchanged ([`crate::rsh`] dense AFT, or
 //! `KRsGdf::build_rsh`), `K_σ = K[D_σ]` scaled by 1 (`a = 1`; the fractions
 //! and the MIXED Madelung constant `c_sr v_M + (c_lr − c_sr) v_M(ω)` are
@@ -81,7 +85,8 @@
 //! [`crate::kuxcstress::kpoint_roks_stress`] (at Gamma the force only,
 //! [`crate::gamma_rsh::gamma_roks_rsh_gradient`]), accepted for HSE06 /
 //! CAM-B3LYP by the binding gate ([`crate::kxcgrad::check_deriv_functional`]).
-//! Range-separated meta-GGAs, VV10 and double hybrids are refused.
+//! Range-separated meta-GGAs other than the LC-TMLYP energy, VV10 and double
+//! hybrids are refused.
 //!
 //! Units: Bohr and Hartree.
 
@@ -93,8 +98,8 @@ use crate::hcore::PeriodicHcoreConfig;
 use crate::kdense_aft::{KDenseAftConfig, KDenseAftEri};
 use crate::kpts::KPointMesh;
 use crate::kscf::{
-    diagonalize_all, herm_t, occupied_projector, orthogonalizers_with_report, KDiis, KJkKind,
-    KPointInjection, KPointJk, KRetained, KRetainedJk, KScfConfig,
+    build_jk_or_j, diagonalize_all, herm_t, occupied_projector, orthogonalizers_with_report, KDiis,
+    KJkKind, KPointInjection, KPointJk, KRetained, KRetainedJk, KScfConfig,
 };
 use crate::kuks::{KPeriodicXcPolarized, KUksMggaMutation};
 use crate::kuscf::KPointXcPolarized;
@@ -392,7 +397,9 @@ pub fn solve_kroks(
     mesh: &KPointMesh,
     cfg: &KRoksConfig,
 ) -> Result<KRoksResult, FerricError> {
-    Ok(solve_kroks_keep(cell, prep, aux, mesh, cfg)?.0)
+    resolve_kroks_functional(&cfg.functional)?;
+    let grid = PeriodicGrid::build(cell, &cfg.grid)?;
+    Ok(kroks_on_grid(cell, prep, aux, mesh, &grid, cfg)?.0)
 }
 
 /// [`solve_kroks`] that also returns the retained hcore and J/K.
@@ -404,7 +411,6 @@ pub fn solve_kroks_keep(
     cfg: &KRoksConfig,
 ) -> Result<(KRoksResult, KRetained), FerricError> {
     resolve_kroks_functional(&cfg.functional)?;
-    refuse_mgga_on_rsgdf(cfg, aux)?;
     let grid = PeriodicGrid::build(cell, &cfg.grid)?;
     solve_kroks_on_grid_keep(cell, prep, aux, mesh, &grid, cfg)
 }
@@ -414,32 +420,11 @@ pub fn solve_kroks_keep(
 /// evaluator): LDA, GGA, global hybrids
 /// ([`crate::dft::resolve_periodic_functional`]), range-separated hybrids
 /// ([`crate::rsh::resolve_periodic_functional_rsh`]: no range-separated
-/// meta-GGA, VV10 or double hybrid) and the pure SCAN / r2SCAN meta-GGAs
-/// (with the library force and stress, dense-AFT J/K). Any other meta-GGA is
-/// refused by name.
+/// meta-GGA other than LC-TMLYP (energy), VV10 or double hybrid), the
+/// pure SCAN / r2SCAN / TPSS meta-GGAs (with the library force and stress, either
+/// J/K) and the SCAN0 / TPSSh hybrids (energy). Any other meta-GGA is refused by name.
 pub fn resolve_kroks_functional(name: &str) -> Result<(), FerricError> {
     crate::kuks::resolve_open_shell_k_functional(name, "ROKS")
-}
-
-/// The k-point ROKS meta-GGA is validated on the dense-AFT J/K only
-/// (`tests/pbc_kroks_mgga.rs`); on the RS-GDF J/K nothing pins it, so it is
-/// refused by name there (the Gamma open-shell meta-GGA refuses RS-GDF too;
-/// the k-UKS one is validated on RS-GDF, `tests/pbc_kuks_mgga_rsgdf.rs`).
-fn refuse_mgga_on_rsgdf(cfg: &KRoksConfig, aux: Option<&PreparedBasis>) -> Result<(), FerricError> {
-    let rsgdf = aux.is_some() || matches!(cfg.rohf.jk, KJkKind::RsGdf);
-    if rsgdf && crate::dft::is_meta_gga_name(&cfg.functional) {
-        return Err(crate::dft::PeriodicDftError::Unsupported {
-            feature: "meta-GGA on RS-GDF",
-            reason: format!(
-                "{}: the k-point ROKS SCAN / r2SCAN energy is validated on the dense-AFT J/K \
-                 only (jk = dense); k-point ROKS meta-GGA on the RS-GDF J/K is not validated \
-                 (#492)",
-                cfg.functional
-            ),
-        }
-        .into());
-    }
-    Ok(())
 }
 
 /// [`solve_kroks`] on a caller-supplied grid (`cfg.grid` is ignored).
@@ -451,7 +436,7 @@ pub fn solve_kroks_on_grid(
     grid: &PeriodicGrid,
     cfg: &KRoksConfig,
 ) -> Result<KRoksResult, FerricError> {
-    Ok(solve_kroks_on_grid_keep(cell, prep, aux, mesh, grid, cfg)?.0)
+    Ok(kroks_on_grid(cell, prep, aux, mesh, grid, cfg)?.0)
 }
 
 /// [`solve_kroks_on_grid`] that also returns the retained hcore and J/K.
@@ -463,11 +448,24 @@ pub fn solve_kroks_on_grid_keep(
     grid: &PeriodicGrid,
     cfg: &KRoksConfig,
 ) -> Result<(KRoksResult, KRetained), FerricError> {
-    // KPeriodicXc accepts TPSS for the closed-shell solver; the open-shell
-    // gate is narrower: check it on this entry point too, not only in
-    // `solve_kroks`.
+    kroks_on_grid(cell, prep, aux, mesh, grid, cfg)
+}
+
+/// The k-point ROKS driver (energy and `_keep` entry points alike; a
+/// functional with no exact exchange builds the Coulomb-only RS-GDF fit,
+/// [`crate::kdft::kfit_for`]).
+fn kroks_on_grid(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    aux: Option<&PreparedBasis>,
+    mesh: &KPointMesh,
+    grid: &PeriodicGrid,
+    cfg: &KRoksConfig,
+) -> Result<(KRoksResult, KRetained), FerricError> {
+    // KPeriodicXc accepts raw meta-GGA components for the closed-shell solver;
+    // the open-shell gate is narrower: check it on this entry point too, not
+    // only in `solve_kroks`.
     resolve_kroks_functional(&cfg.functional)?;
-    refuse_mgga_on_rsgdf(cfg, aux)?;
     let mut pxc =
         KPeriodicXcPolarized::new(cell, prep.basis_set(), &cfg.functional, grid, mesh, &cfg.xc)?;
     if let Some(m) = cfg.mgga_mutation {
@@ -553,10 +551,22 @@ fn drive(
                 &dense,
             )?)
         }
-        Some(aux) => KInts::RsGdf(match rsh {
-            Some(r) => KRsGdf::build_rsh(cell, prep, aux, mesh, &hk.s, &cfg.rsgdf, r)?,
-            None => KRsGdf::build(cell, prep, aux, mesh, &hk.s, &cfg.rsgdf)?,
-        }),
+        Some(aux) => KInts::RsGdf(crate::kdft::kfit_for(
+            cell,
+            prep,
+            aux,
+            mesh,
+            &hk.s,
+            &crate::kdft::netted_fit_config(
+                &cfg.rsgdf,
+                xc.as_ref().map_or(0, |(x, _)| x.resident_bytes()) + hk.resident_bytes(),
+            ),
+            crate::kdft::KFitExchange {
+                rsh,
+                // ROHF has `a = 1`; the UnscaledExchange mutant needs the full fit.
+                coulomb_only: a == 0.0 && cfg.mutation != Some(KRohfMutation::UnscaledExchange),
+            },
+        )?),
     };
     timings.stop("k J/K build", &clock);
     // The exxdiv constant the K applies: the mesh Madelung constant, or for a
@@ -923,6 +933,9 @@ fn run_kroks(
     }
     let zero = || Array2::<Complex64>::zeros((n, n));
     let zeros = || -> Vec<Array2<Complex64>> { (0..nk).map(|_| zero()).collect() };
+    // The core guess: J, K, V_xc and E_xc of the exactly zero iteration-0
+    // densities are exactly zero; nothing is built for them.
+    let mut zero_density = guess.is_none();
     let (mut da, mut db) = match guess {
         None => (zeros(), zeros()),
         Some((ga, gb)) => {
@@ -962,27 +975,38 @@ fn run_kroks(
         f64,
     )> = None;
 
+    // K enters with coefficient `k_scale`; at exactly 0 (pure KS) it is not
+    // built (`ka` / `kb` stay zero) unless a test mutant acts on K.
+    let exchange = k_scale != 0.0
+        || matches!(
+            mutation,
+            Some(KRohfMutation::KAlphaOnBeta | KRohfMutation::KDropBeta)
+        );
     for it in 0..cfg.max_iter {
-        inj.jk.build(&da, &mut ja, &mut ka)?;
-        if nb > 0 {
-            inj.jk.build(&db, &mut jb, &mut kb)?;
-            match mutation {
-                Some(KRohfMutation::KAlphaOnBeta) => {
-                    for k in 0..nk {
-                        kb[k].assign(&ka[k]);
+        // At the zero core-guess density `ja`, `jb`, `ka`, `kb` are the
+        // zeros they were allocated as.
+        if !zero_density {
+            build_jk_or_j(&mut *inj.jk, exchange, &da, &mut ja, &mut ka)?;
+            if nb > 0 {
+                build_jk_or_j(&mut *inj.jk, exchange, &db, &mut jb, &mut kb)?;
+                match mutation {
+                    Some(KRohfMutation::KAlphaOnBeta) => {
+                        for k in 0..nk {
+                            kb[k].assign(&ka[k]);
+                        }
                     }
-                }
-                Some(KRohfMutation::KDropBeta) => {
-                    for k in 0..nk {
-                        kb[k].fill(Complex64::new(0.0, 0.0));
+                    Some(KRohfMutation::KDropBeta) => {
+                        for k in 0..nk {
+                            kb[k].fill(Complex64::new(0.0, 0.0));
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
-            }
-        } else {
-            for k in 0..nk {
-                jb[k].fill(Complex64::new(0.0, 0.0));
-                kb[k].fill(Complex64::new(0.0, 0.0));
+            } else {
+                for k in 0..nk {
+                    jb[k].fill(Complex64::new(0.0, 0.0));
+                    kb[k].fill(Complex64::new(0.0, 0.0));
+                }
             }
         }
         let fock_nox = |kx: &[Array2<Complex64>]| -> Vec<Array2<Complex64>> {
@@ -997,6 +1021,7 @@ fn run_kroks(
         let fb_nox = fock_nox(&kb);
         let (e_xc, fa, fb) = match xc.as_mut() {
             None => (0.0, fa_nox.clone(), fb_nox.clone()),
+            Some(_) if zero_density => (0.0, fa_nox.clone(), fb_nox.clone()),
             Some(b) => {
                 let (e, mut va, mut vb) = b.build_polarized(&da, &db)?;
                 if va.len() != nk || vb.len() != nk {
@@ -1095,6 +1120,7 @@ fn run_kroks(
             .collect();
         let old_da = std::mem::replace(&mut da, new_da);
         let old_db = std::mem::replace(&mut db, new_db);
+        zero_density = false;
         last = Some((energy, e_xc, fa, fb, feff, old_da, old_db, emax));
     }
     let (energy, e_xc, fa, fb, feff, lda, ldb, emax) = last.expect("max_iter >= 1");

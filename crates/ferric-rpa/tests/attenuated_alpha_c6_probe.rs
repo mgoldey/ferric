@@ -131,8 +131,8 @@ fn attenuated_water_rpa_pbe_c6_probe() {
     let scf_cfg = RhfConfig::default()
         .with_energy_conv(1e-9)
         .with_xc("PBE")
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let rhf = solve_rhf(&ctx, &mol, &obs, scf_op, &scf_bounds, &scf_cfg).unwrap();
     assert!(rhf.converged, "RPA@PBE reference SCF did not converge");
 
@@ -300,8 +300,8 @@ fn screening_omega_vs_gap() {
         let scf_cfg = RhfConfig::default()
             .with_energy_conv(1e-9)
             .with_xc("PBE")
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit");
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         let rhf = solve_rhf(&ctx, &mol, &obs, scf_op, &bounds, &scf_cfg).unwrap();
         assert!(rhf.converged, "{label}: PBE SCF not converged");
 
@@ -428,8 +428,8 @@ fn attenuation_structure_vs_scalar() {
         let scf_cfg = RhfConfig::default()
             .with_energy_conv(1e-9)
             .with_xc("PBE")
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit");
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         let rhf = solve_rhf(&ctx, &mol, &obs, scf_op, &bounds, &scf_cfg).unwrap();
 
         let dp0 = pdep_dynamic_polarizability(
@@ -585,8 +585,8 @@ fn erf_rpa_c6_and_structure() {
         let scf_cfg = RhfConfig::default()
             .with_energy_conv(1e-9)
             .with_xc("PBE")
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit");
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         let rhf = solve_rhf(&ctx, &mol, &obs, scf_op, &bounds, &scf_cfg).unwrap();
 
         // Full-Coulomb baseline C6 for reference.

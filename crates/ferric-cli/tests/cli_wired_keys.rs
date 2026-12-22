@@ -285,6 +285,23 @@ fn pcm_is_refused_where_it_is_not_honoured() {
     );
 }
 
+/// `[cosmo]` on `tda`/`tddft` is refused before the SCF. The linear-response
+/// matrices carry no solvent term, so the roots would be those of a solvated
+/// reference under a gas-phase response.
+#[test]
+fn cosmo_is_refused_under_linear_response() {
+    for kind in ["tda", "tddft"] {
+        assert_refused(
+            &format!("cosmo_{kind}"),
+            &body("water.xyz", 1, "sto-3g", kind, "[cosmo]\nepsilon = 78.4\n"),
+            &[
+                "[cosmo] is not supported with method.kind",
+                "no solvent response term",
+            ],
+        );
+    }
+}
+
 /// `task = "optimize"` with `[pcm]` on `rhf` (water/STO-3G): the run
 /// converges, and at the printed geometry the library's solvated analytic
 /// gradient (`restricted_scf_gradient`, PCM term included) is below the
@@ -461,7 +478,7 @@ fn stability_descent_is_refused_off_the_rhf_uhf_ksdft_route() {
 #[test]
 fn dft_grid_keys_match_the_library_grid() {
     let l = lib("water.xyz", 1, "sto-3g");
-    let jk = Some("def2-universal-jkfit".to_string());
+    let jk = Some(ferric_scf::options::AuxBasis::default_jk());
     let e_lib = rhf(&l, &{
         let mut c = tight().with_xc("PBE").with_dft_grid(
             ferric_dft::grid::AtomicGridConfig::production_sized(99, 302),
@@ -636,8 +653,8 @@ fn open_shell_oo_rimp2_on_rijk_matches_the_library() {
         &l.prep,
         &l.bounds,
         &tight()
-            .with_df_j_aux(AUX)
-            .with_df_k_aux(AUX)
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
             .for_geometry_task(),
     )
     .unwrap();
@@ -730,7 +747,7 @@ fn oo_max_iter_reaches_both_the_closed_and_open_shell_paths() {
 fn gw_rohf_reference_matches_the_library() {
     use ferric_rpa::config::{QuadratureConfig, QuadratureScheme};
     let l = lib("oh.xyz", 2, "sto-3g");
-    let jk = Some("def2-universal-jkfit".to_string());
+    let jk = Some(ferric_scf::options::AuxBasis::default_jk());
     let mut scf_cfg = tight().with_mom_after_iter(5);
     scf_cfg.df_j_aux = jk.clone();
     scf_cfg.df_k_aux = jk;
@@ -905,7 +922,7 @@ fn terfc_gradient_frequencies_match_the_library() {
     let aux = basis::bundled("cc-pvdz-ri").unwrap();
     let sto = basis::bundled("sto-3g").unwrap();
     let g631 = basis::bundled("6-31g").unwrap();
-    let jk = ferric_mp2::gradient::exact_scf_jk();
+    let jk = ferric_scf::scf_jk::ScfJk::exact();
     let scs = |fc: usize| ScsMp2TerfcConfig {
         r0_bonded: 0.8 * a2b,
         r0_nonbonded: 1.2 * a2b,
@@ -1095,7 +1112,7 @@ fn rs_mp2_rpa_terf_omega_matches_the_library() {
     const ANG2BOHR: f64 = ferric_core::units::ANGSTROM_TO_BOHR;
     let (r0_ang, w_ang) = (1.2, 2.5);
     let l = lib("water.xyz", 1, "sto-3g");
-    let jk = Some("def2-universal-jkfit".to_string());
+    let jk = Some(ferric_scf::options::AuxBasis::default_jk());
     let r = rhf(&l, &{
         let mut c = tight();
         c.df_j_aux = jk.clone();

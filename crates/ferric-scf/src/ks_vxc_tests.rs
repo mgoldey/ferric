@@ -65,9 +65,9 @@ fn fock_residual(xc: &str, mutate_d: impl Fn(&Array2<f64>) -> Array2<f64>) -> (f
     // RSH exchange exists only as SR/LR RI-K, so `df_k_aux` stays unset there
     // (the SCF and `build_rsh_dfk_pair(None)` then use the same default aux).
     let mix = ferric_dft::libxc::xc_def_from_name(xc).unwrap();
-    cfg.df_j_aux = Some(String::new());
+    cfg.df_j_aux = Some(crate::options::AuxBasis::Off);
     if mix.cam.is_none() {
-        cfg.df_k_aux = Some(String::new());
+        cfg.df_k_aux = Some(crate::options::AuxBasis::Off);
     }
     let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
     assert!(r.converged, "{xc}: SCF did not converge");
@@ -84,7 +84,7 @@ fn fock_residual(xc: &str, mutate_d: impl Fn(&Array2<f64>) -> Array2<f64>) -> (f
             &ctx,
             &mol,
             &prep,
-            None,
+            &crate::FitBasis::default_jk(),
             cam.omega,
             BUDGET,
             crate::df_k::RiKPrecision::F64,

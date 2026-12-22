@@ -21,26 +21,44 @@
 //!
 //! # The exchange contractions
 //!
-//! Per auxiliary function P, with X in `[j][n][b]` order (`(nocc, nvec·nvir)`):
+//! With X in `[j][n][b]` order (`(nocc, nvec·nvir)`), over a group of `X'`
+//! consecutive auxiliary functions at once (each contraction one large GEMM,
+//! [`ferric_core::linalg::par_gemm`], fixed column blocks):
 //!
-//! * `K_A`: `T = X_{(jn),b} B^P_vvᵀ` (a `(nocc·nvec, nvir)` GEMM, read back as
-//!   `[j][n][a]`), then `out += B^P_oo T`.
-//! * `K_B`: `M_n = X_nᵀ B^P_ov` (one GEMM for all n, `[n][b][a]`), permuted to
-//!   `[b][n][a]`, then `out += B^P_ov M`.
+//! * `K_A`: `T = X_{(jn),b} [B^P_ab]ᵀ_{b,(Pa)}` (K = `nvir`; the group's `B_vv`
+//!   rows read in place), reordered to `[(Pj)][(na)]`, then
+//!   `out += [B^P_ij]_{i,(Pj)} T` (K = `X'·nocc`).
+//! * `K_B`: `M = X_{(nb),j} [B^P_ja]_{j,(Pa)}` (K = `nocc`), reordered to
+//!   `[(Pb)][(na)]`, then `out += [B^P_ib]_{i,(Pb)} M` (K = `X'·nvir`).
 //!
-//! The P range is split into contiguous groups fixed by `naux` alone and the
-//! group partials are summed in order, so a product does not depend on the
-//! rayon thread count.
+//! The group size `X'` is a function of the shape and the memory budget
+//! ([`exchange_group_rows`]), the groups are contiguous P ranges and their
+//! partials are summed in group order, a budget-sized band at a time
+//! ([`fold_groups_in_bands`]), so a product depends on neither the rayon
+//! thread count nor the pool's state. Against the former per-P products
+//! (`K = nvir` then `nocc`, 32 groups) this regroups the sum over P: the
+//! last bits move (`exchange_groups_match_a_compensated_reference`).
 
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
-use ferric_dft::lr_kernel::SingletOvFxc;
-use ndarray::linalg::general_mat_mul;
+use ferric_dft::lr_kernel::{fold_groups_in_bands, SingletOvFxc};
 use ndarray::{Array1, Array2};
-use rayon::prelude::*;
 
-/// Most partial sums the exchange reduction keeps (see the module docs).
-const EXCHANGE_GROUPS: usize = 32;
+/// Auxiliary functions per group of the exchange products: the most whose
+/// group intermediates (`2·nvec·nocc·nvir + 2·nvec·nvir² + 2·nocc·nvir + nocc²`
+/// doubles per function, two of them for `K_A` and `K_B`) fit a sixteenth of
+/// the memory budget, at least 1. From the shape and the budget only; it
+/// sets where the ordered sum over P is cut.
+pub(crate) fn exchange_group_rows(naux: usize, nocc: usize, nvir: usize, nvec: usize) -> usize {
+    let per_p = 2usize
+        .saturating_mul(nvec)
+        .saturating_mul(nocc * nvir)
+        .saturating_add(2usize.saturating_mul(nvec).saturating_mul(nvir * nvir))
+        .saturating_add(2 * nocc * nvir + nocc * nocc)
+        .saturating_mul(8);
+    let budget = ferric_core::memory::resolve_budget_bytes(None);
+    ferric_core::memory::plan::WidthRule::up_to(naux.max(1)).width_within(budget / 16, per_p.max(1))
+}
 
 /// The `ov`, `oo` and `vv` RI blocks of one operator, `(naux, n·m)` each.
 #[derive(Clone, Copy)]
@@ -67,6 +85,8 @@ pub(crate) struct ResponseOperator<'a> {
     pub(crate) long_range: Option<(ExchangeTensors<'a>, f64)>,
     /// `None` for an HF reference.
     pub(crate) fxc: Option<SingletOvFxc>,
+    /// The PCM response term, scaled by `c_j` like `J` (`None`: vacuum).
+    pub(crate) pcm: Option<&'a crate::pcm::PcmKernel>,
 }
 
 /// Which exchange contractions to form.
@@ -105,33 +125,38 @@ impl ResponseOperator<'_> {
         let xj = Array2::from_shape_fn((nocc, width), |(j, nb)| {
             x[(j * nvir + nb % nvir, nb / nvir)]
         });
-        let ngroups = naux.clamp(1, EXCHANGE_GROUPS);
-        let parts: Vec<(Array2<f64>, Array2<f64>)> = (0..ngroups)
-            .into_par_iter()
-            .map(|g| {
-                let mut oa = Array2::<f64>::zeros((nocc, if want.a { width } else { 0 }));
-                let mut ob = Array2::<f64>::zeros((nocc, if want.b { width } else { 0 }));
-                for p in g * naux / ngroups..(g + 1) * naux / ngroups {
-                    if want.a {
-                        self.exchange_a_aux(t, p, &xj, nvec, &mut oa);
-                    }
-                    if want.b {
-                        self.exchange_b_aux(t, p, &xj, nvec, &mut ob);
-                    }
-                }
-                (oa, ob)
-            })
-            .collect();
+        let rows = exchange_group_rows(naux, nocc, nvir, nvec);
+        let ngroups = naux.div_ceil(rows).max(1);
+        let planes = usize::from(want.a) + usize::from(want.b);
+        let partial_bytes = (planes * nocc * width).saturating_mul(std::mem::size_of::<f64>());
         let mut ka = Array2::<f64>::zeros((nocc, width));
         let mut kb = Array2::<f64>::zeros((nocc, width));
-        for (oa, ob) in &parts {
-            if want.a {
-                ka += oa;
-            }
-            if want.b {
-                kb += ob;
-            }
-        }
+        fold_groups_in_bands(
+            "TDDFT exchange product: reduction partials",
+            ngroups,
+            partial_bytes,
+            |g| {
+                let (p0, p1) = (g * rows, ((g + 1) * rows).min(naux));
+                let oa = want
+                    .a
+                    .then(|| self.exchange_a_group(t, (p0, p1), &xj, nvec));
+                let ob = want
+                    .b
+                    .then(|| self.exchange_b_group(t, (p0, p1), &xj, nvec));
+                (
+                    oa.unwrap_or_else(|| Array2::zeros((nocc, 0))),
+                    ob.unwrap_or_else(|| Array2::zeros((nocc, 0))),
+                )
+            },
+            |(oa, ob)| {
+                if want.a {
+                    ka += &oa;
+                }
+                if want.b {
+                    kb += &ob;
+                }
+            },
+        );
         (self.unpack_inb(&ka, nvec), self.unpack_inb(&kb, nvec))
     }
 
@@ -143,56 +168,125 @@ impl ResponseOperator<'_> {
         })
     }
 
-    fn exchange_a_aux(
+    /// `K_A` partial of the auxiliary functions `p0..p1` (module docs).
+    fn exchange_a_group(
         &self,
         t: ExchangeTensors<'_>,
-        p: usize,
+        (p0, p1): (usize, usize),
         xj: &Array2<f64>,
         nvec: usize,
-        out: &mut Array2<f64>,
-    ) {
-        let (nocc, nvir) = (self.nocc, self.nvir);
+    ) -> Array2<f64> {
+        use ferric_core::linalg::par_gemm;
+        let (o, v, k) = (self.nocc, self.nvir, p1 - p0);
         let xr = xj
             .view()
-            .into_shape_with_order((nocc * nvec, nvir))
+            .into_shape_with_order((o * nvec, v))
             .expect("standard layout");
+        // The group's B_vv rows as [(P a)][b].
         let bvv = t
             .b_vv
-            .row(p)
-            .into_shape_with_order((nvir, nvir))
-            .expect("contiguous row");
-        let boo = t
-            .b_oo
-            .row(p)
-            .into_shape_with_order((nocc, nocc))
-            .expect("contiguous row");
-        let t = xr.dot(&bvv.t());
-        let t = t
-            .into_shape_with_order((nocc, nvec * nvir))
-            .expect("standard layout");
-        general_mat_mul(1.0, &boo, &t, 1.0, out);
+            .slice(ndarray::s![p0..p1, ..])
+            .into_shape_with_order((k * v, v))
+            .expect("contiguous rows");
+        let mut tt = Array2::<f64>::zeros((o * nvec, k * v)); // [(j n)][(P a)]
+        par_gemm(1.0, &xr, &bvv.t(), 0.0, &mut tt);
+        let mut tr = Array2::<f64>::zeros((k * o, nvec * v)); // [(P j)][(n a)]
+        for dp in 0..k {
+            for j in 0..o {
+                for nn in 0..nvec {
+                    tr.slice_mut(ndarray::s![dp * o + j, nn * v..(nn + 1) * v])
+                        .assign(&tt.slice(ndarray::s![j * nvec + nn, dp * v..(dp + 1) * v]));
+                }
+            }
+        }
+        drop(tt);
+        let mut boo = Array2::<f64>::zeros((o, k * o)); // [i][(P j)]
+        for dp in 0..k {
+            let row = t.b_oo.row(p0 + dp);
+            for i in 0..o {
+                for j in 0..o {
+                    boo[(i, dp * o + j)] = row[i * o + j];
+                }
+            }
+        }
+        let mut out = Array2::<f64>::zeros((o, nvec * v));
+        par_gemm(1.0, &boo.view(), &tr.view(), 0.0, &mut out);
+        out
     }
 
-    fn exchange_b_aux(
+    /// `K_B` partial of the auxiliary functions `p0..p1` (module docs).
+    fn exchange_b_group(
         &self,
         t: ExchangeTensors<'_>,
-        p: usize,
+        (p0, p1): (usize, usize),
         xj: &Array2<f64>,
         nvec: usize,
-        out: &mut Array2<f64>,
-    ) {
+    ) -> Array2<f64> {
+        use ferric_core::linalg::par_gemm;
+        let (o, v, k) = (self.nocc, self.nvir, p1 - p0);
+        // [j][(P a)] and [i][(P b)]: the same reorder of the group's B_ov rows.
+        let mut bja = Array2::<f64>::zeros((o, k * v));
+        for dp in 0..k {
+            let row = t.b_ov.row(p0 + dp);
+            for j in 0..o {
+                bja.slice_mut(ndarray::s![j, dp * v..(dp + 1) * v])
+                    .assign(&row.slice(ndarray::s![j * v..(j + 1) * v]));
+            }
+        }
+        // M[(n b)][(P a)] = Σ_j X_n[j, b] B^P[j, a].
+        let mut m = Array2::<f64>::zeros((nvec * v, k * v));
+        par_gemm(1.0, &xj.t(), &bja.view(), 0.0, &mut m);
+        let mut mr = Array2::<f64>::zeros((k * v, nvec * v)); // [(P b)][(n a)]
+        for dp in 0..k {
+            for b in 0..v {
+                for nn in 0..nvec {
+                    mr.slice_mut(ndarray::s![dp * v + b, nn * v..(nn + 1) * v])
+                        .assign(&m.slice(ndarray::s![nn * v + b, dp * v..(dp + 1) * v]));
+                }
+            }
+        }
+        drop(m);
+        let mut out = Array2::<f64>::zeros((o, nvec * v));
+        par_gemm(1.0, &bja.view(), &mr.view(), 0.0, &mut out);
+        out
+    }
+
+    /// The former per-P products, P in order: the reference the grouped
+    /// products are checked against.
+    #[cfg(test)]
+    fn exchange_reference(
+        &self,
+        t: ExchangeTensors<'_>,
+        x: &Array2<f64>,
+    ) -> (Array2<f64>, Array2<f64>) {
         let (nocc, nvir) = (self.nocc, self.nvir);
-        let bp = t
-            .b_ov
-            .row(p)
-            .into_shape_with_order((nocc, nvir))
-            .expect("contiguous row");
-        // M[(n·nvir + b), a] = Σ_j X_n[j, b] B^P[j, a].
-        let m = xj.t().dot(&bp);
-        let mp = Array2::from_shape_fn((nvir, nvec * nvir), |(b, na)| {
-            m[((na / nvir) * nvir + b, na % nvir)]
+        let nvec = x.ncols();
+        let width = nvec * nvir;
+        let xj = Array2::from_shape_fn((nocc, width), |(j, nb)| {
+            x[(j * nvir + nb % nvir, nb / nvir)]
         });
-        general_mat_mul(1.0, &bp, &mp, 1.0, out);
+        let mut ka = Array2::<f64>::zeros((nocc, width));
+        let mut kb = Array2::<f64>::zeros((nocc, width));
+        for p in 0..t.b_ov.nrows() {
+            let xr = xj
+                .view()
+                .into_shape_with_order((nocc * nvec, nvir))
+                .unwrap();
+            let bvv = t.b_vv.row(p).into_shape_with_order((nvir, nvir)).unwrap();
+            let boo = t.b_oo.row(p).into_shape_with_order((nocc, nocc)).unwrap();
+            let tt = xr
+                .dot(&bvv.t())
+                .into_shape_with_order((nocc, nvec * nvir))
+                .unwrap();
+            ndarray::linalg::general_mat_mul(1.0, &boo, &tt, 1.0, &mut ka);
+            let bp = t.b_ov.row(p).into_shape_with_order((nocc, nvir)).unwrap();
+            let m = xj.t().dot(&bp);
+            let mp = Array2::from_shape_fn((nvir, nvec * nvir), |(b, na)| {
+                m[((na / nvir) * nvir + b, na % nvir)]
+            });
+            ndarray::linalg::general_mat_mul(1.0, &bp, &mp, 1.0, &mut kb);
+        }
+        (self.unpack_inb(&ka, nvec), self.unpack_inb(&kb, nvec))
     }
 
     fn fxc(&self, x: &Array2<f64>) -> Option<Array2<f64>> {
@@ -211,6 +305,9 @@ impl ResponseOperator<'_> {
                 self.c_j,
                 &acc.time("product: RI Coulomb", || self.coulomb(x)),
             );
+            if let Some(p) = self.pcm {
+                y.scaled_add(self.c_j, &acc.time("product: PCM", || p.apply(x)));
+            }
         }
         let want = Want { a: true, b: false };
         if self.c_hf != 0.0 {
@@ -241,6 +338,9 @@ impl ResponseOperator<'_> {
                 2.0 * self.c_j,
                 &acc.time("product: RI Coulomb", || self.coulomb(x)),
             );
+            if let Some(pk) = self.pcm {
+                p.scaled_add(2.0 * self.c_j, &acc.time("product: PCM", || pk.apply(x)));
+            }
         }
         let want = Want { a: true, b: true };
         if self.c_hf != 0.0 {
@@ -257,5 +357,97 @@ impl ResponseOperator<'_> {
             p.scaled_add(2.0, &f);
         }
         Ok((p, m))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The grouped exchange products (one GEMM per contraction per group of
+    /// auxiliary functions) are within the a-priori rounding bound of a
+    /// compensated reference sum, element by element (as are the former
+    /// per-P products, for comparison), and the same bits at 1 and 4 threads.
+    #[test]
+    fn exchange_groups_match_a_compensated_reference() {
+        use ferric_core::linalg::{compensated_sum_with_abs, contraction_tolerance};
+        let (naux, nocc, nvir, nvec) = (37, 5, 13, 3);
+        let mut s = 9u64;
+        let mut next = || {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((s >> 11) as f64 / (1u64 << 53) as f64) - 0.5
+        };
+        let b_ov = Array2::from_shape_fn((naux, nocc * nvir), |_| next());
+        let b_oo = Array2::from_shape_fn((naux, nocc * nocc), |_| next());
+        let b_vv = Array2::from_shape_fn((naux, nvir * nvir), |_| next());
+        let x = Array2::from_shape_fn((nocc * nvir, nvec), |_| next());
+        let t = ExchangeTensors {
+            b_ov: &b_ov,
+            b_oo: &b_oo,
+            b_vv: &b_vv,
+        };
+        let op = ResponseOperator {
+            diag: Array1::zeros(nocc * nvir),
+            coul: t,
+            nocc,
+            nvir,
+            c_j: 2.0,
+            c_hf: 1.0,
+            long_range: None,
+            fxc: None,
+            pcm: None,
+        };
+        let want = Want { a: true, b: true };
+        let at = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| op.exchange(t, &x, want))
+        };
+        let ((ka1, kb1), (ka4, kb4)) = (at(1), at(4));
+        let bits = |a: &Array2<f64>| a.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&ka1), bits(&ka4));
+        assert_eq!(bits(&kb1), bits(&kb4));
+        let (ra, rb) = op.exchange_reference(t, &x);
+        let (o, v) = (nocc, nvir);
+        let n_terms = naux * o * v;
+        let mut worst = 0.0_f64;
+        for k in 0..nvec {
+            for i in 0..o {
+                for a in 0..v {
+                    let ia = i * v + a;
+                    // K_A[i,a] = Σ_P Σ_jb B_oo[P,i,j] B_vv[P,a,b] X[jb].
+                    let ka_ref = compensated_sum_with_abs((0..naux).flat_map(|p| {
+                        let (b_oo, b_vv, x) = (&b_oo, &b_vv, &x);
+                        (0..o * v).map(move |jb| {
+                            let (j, b) = (jb / v, jb % v);
+                            b_oo[(p, i * o + j)] * b_vv[(p, a * v + b)] * x[(jb, k)]
+                        })
+                    }));
+                    // K_B[i,a] = Σ_P Σ_jb B_ov[P,i,b] B_ov[P,j,a] X[jb].
+                    let kb_ref = compensated_sum_with_abs((0..naux).flat_map(|p| {
+                        let (b_ov, x) = (&b_ov, &x);
+                        (0..o * v).map(move |jb| {
+                            let (j, b) = (jb / v, jb % v);
+                            b_ov[(p, i * v + b)] * b_ov[(p, j * v + a)] * x[(jb, k)]
+                        })
+                    }));
+                    for (got, old, (exact, abs), what) in [
+                        (ka1[(ia, k)], ra[(ia, k)], ka_ref, "K_A"),
+                        (kb1[(ia, k)], rb[(ia, k)], kb_ref, "K_B"),
+                    ] {
+                        let tol = contraction_tolerance(n_terms, 3, abs);
+                        let err = (got - exact).abs();
+                        assert!(err <= tol, "{what} ({ia},{k}): {err:e} > {tol:e}");
+                        assert!((old - exact).abs() <= tol, "{what} per-P ({ia},{k})");
+                        worst = worst.max(err / tol);
+                    }
+                }
+            }
+        }
+        assert!(worst > 0.0, "vacuous: every element exact");
     }
 }

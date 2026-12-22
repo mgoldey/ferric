@@ -29,6 +29,7 @@ Anchors, each an independent construction or an external number:
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 ferric = pytest.importorskip("ferric", reason="the compiled extension is not built")
@@ -187,24 +188,35 @@ def test_cam_b3lyp_polarized_gamma_matches_the_pyscf_pin(basis):
     assert abs(d) < CAM_PIN_BAR
 
 
-def test_rsgdf_energy_runs_and_meta_gga_derivatives_need_dense(basis):
+def test_rsgdf_energy_runs_and_open_tpss_derivatives_stay_refused(basis):
     rs = dict(jk="rsgdf", auxbasis="cc-pvdz-ri")
     r = _uks(H3D_ATOMS, _tri(), basis, "HSE06", (1, 1, 2), **rs)
     d = _uks(H3D_ATOMS, _tri(), basis, "HSE06", (1, 1, 2))
     print(f"HSE06 1x1x2 RS-GDF - dense: {r.energy - d.energy:.2e}")
     assert r.converged and abs(r.energy - d.energy) < 1e-3
-    # The UKS SCAN energy runs on RS-GDF (#498); its force and stress do not.
+    # The UKS SCAN energy, force and stress run on RS-GDF (#498; the force
+    # and stress: test_pbc_rsh_open_mgga_derivs.py).
     s = _uks(H3D_ATOMS, _tri(), basis, "SCAN", (1, 1, 2), **rs)
     sd = _uks(H3D_ATOMS, _tri(), basis, "SCAN", (1, 1, 2))
     print(f"SCAN 1x1x2 RS-GDF - dense: {s.energy - sd.energy:.2e}")
     assert s.converged and s.jk == "rsgdf" and abs(s.energy - sd.energy) < 1e-3
     assert abs(s.energy - sd.energy) > 1e-8
+    # Open-shell TPSS runs on RS-GDF since #492 (test_pbc_kopen_functionals.py);
+    # a raw meta-GGA component stays refused by the energy gate.
     with pytest.raises(
         ValueError,
-        match=r"^run_uks_kpts: with_gradient: .*SCAN: the open-shell \(UKS\) meta-GGA "
-        r"force and stress run on the dense-AFT J/K only",
+        match=r'^run_uks_kpts: functional "MGGA_X_TPSS": .*k-point UKS supports only the '
+        r"pure SCAN / r2SCAN / TPSS",
     ):
-        _uks(H3D_ATOMS, _tri(), basis, "SCAN", (1, 1, 2), with_gradient=True, **rs)
+        _uks(
+            H3D_ATOMS,
+            _tri(),
+            basis,
+            "MGGA_X_TPSS",
+            (1, 1, 2),
+            with_gradient=True,
+            **rs,
+        )
     g = ferric.run_uks_gamma(
         _mol(H3D_ATOMS, 2),
         _tri(),
@@ -218,68 +230,60 @@ def test_rsgdf_energy_runs_and_meta_gga_derivatives_need_dense(basis):
     assert g.converged and g.jk == "rsgdf"
 
 
-def test_derivatives_roks_and_gamma_meta_gga_stay_refused(basis):
+def test_derivatives_gamma_meta_gga_and_wb97x_stay_refused(basis):
     lat = _lat(4.0)
     wb = "HYB_GGA_XC_WB97X"
-    with pytest.raises(
-        ValueError,
-        match=rf"^run_uks_kpts: with_stress: .*{wb}: the range-separated hybrid "
-        r"force and stress are validated for HSE06 / CAM-B3LYP",
-    ):
-        _uks(H3_SCAN_ATOMS, lat, basis, wb, (1, 1, 2), with_stress=True)
-    # The k-point ROKS SCAN force runs on the dense J/K (#498,
-    # test_pbc_kroks_mgga_derivs.py); on RS-GDF the energy gate refuses it.
-    with pytest.raises(
-        ValueError,
-        match=r'^run_roks_kpts: functional "SCAN": the k-point ROKS SCAN / r2SCAN '
-        r"energy is validated on the dense-AFT J/K only",
-    ):
-        ferric.run_roks_kpts(
-            _mol(H3_SCAN_ATOMS, 2),
-            lat,
-            basis,
-            "SCAN",
-            (1, 1, 2),
-            omega=OMEGA,
-            with_gradient=True,
-            jk="rsgdf",
-            auxbasis="cc-pvdz-ri",
-        )
+    # k-point wB97X stress and ROKS SCAN force on RS-GDF run since #492
+    # (test_pbc_kopen_functionals.py); only the Gamma point keeps them refused.
+    r = _uks(H3_SCAN_ATOMS, lat, basis, wb, (1, 1, 2), with_stress=True)
+    assert np.abs(r.stress()).max() > 1e-6
+    r = ferric.run_roks_kpts(
+        _mol(H3_SCAN_ATOMS, 2),
+        lat,
+        basis,
+        "SCAN",
+        (1, 1, 2),
+        omega=OMEGA,
+        with_gradient=True,
+        jk="rsgdf",
+        auxbasis="cc-pvdz-ri",
+    )
+    assert np.abs(r.gradient()).max() > 1e-3
     with pytest.raises(ValueError, match="validated for HSE06 / CAM-B3LYP"):
         ferric.run_uks_gamma(
             _mol(H3_SCAN_ATOMS, 2), lat, basis, wb, omega=OMEGA, with_stress=True
         )
-    # Gamma UKS / ROKS meta-GGA: the energy runs (#498,
-    # test_pbc_open_shell_mgga_energy.py); the force and stress do not.
+    # Gamma UKS / ROKS meta-GGA: the SCAN / r2SCAN energy runs (#498,
+    # test_pbc_open_shell_mgga_energy.py) and so do their force and stress
+    # (#492, the routed 1x1x1 derivative, test_pbc_gamma_mgga_derivs.py);
+    # TPSS joins them (test_pbc_gamma_mgga_derivs.py); a raw component name
+    # stays unsupported open shell.
     for fn, route in ((ferric.run_uks_gamma, "UKS"), (ferric.run_roks_gamma, "ROKS")):
         with pytest.raises(
             ValueError,
-            match=rf"Gamma-point {route} SCAN / r2SCAN force and stress are not "
-            r"implemented.*1x1x1",
+            match=rf"MGGA_X_TPSS: unsupported at the Gamma-point {route}",
         ):
             fn(
                 _mol(H3_SCAN_ATOMS, 2),
                 lat,
                 basis,
-                "SCAN",
+                "MGGA_X_TPSS",
                 omega=OMEGA,
                 with_gradient=True,
             )
-    with pytest.raises(ValueError, match="range_split"):
-        ferric.run_uks_gamma(
-            _mol(H3_SCAN_ATOMS, 2),
-            lat,
-            basis,
-            "HSE06",
-            omega=OMEGA,
-            jk="rsgdf",
-            auxbasis="cc-pvdz-ri",
-            range_split=True,
-        )
-    with pytest.raises(
-        ValueError,
-        match="Gamma-point ROKS range-separated hybrid stress has no library entry",
-    ):
+    # `range_split` with a range-separated hybrid runs since the split reaches
+    # the exchange's own full-Coulomb fit (anchored in test_pbc_range_split.py
+    # and the library); its energy matches the unsplit one to the fit's
+    # truncation.
+    kw = dict(omega=OMEGA, jk="rsgdf", auxbasis="cc-pvdz-ri", density_conv=1e-10)
+    split = ferric.run_uks_gamma(
+        _mol(H3_SCAN_ATOMS, 2), lat, basis, "HSE06", range_split=True, **kw
+    )
+    plain = ferric.run_uks_gamma(_mol(H3_SCAN_ATOMS, 2), lat, basis, "HSE06", **kw)
+    assert split.converged and abs(split.energy - plain.energy) < 1e-7
+    # The Gamma ROKS range-separated stress is wired for the validated hybrids
+    # (#492); another range-separated hybrid is refused by name.
+    with pytest.raises(ValueError, match="validated for HSE06 / CAM-B3LYP"):
         ferric.run_roks_gamma(
-            _mol(H3_SCAN_ATOMS, 2), lat, basis, "HSE06", omega=OMEGA, with_stress=True
+            _mol(H3_SCAN_ATOMS, 2), lat, basis, wb, omega=OMEGA, with_stress=True
         )

@@ -266,7 +266,7 @@ fn the_soft_qp_scratch_declines_instead_of_refusing() {
     let taken = ferric_gw::sigma::charge_qp_sweep_scratch_for_test(NAUX, N_ACT, n_quad, 0);
     let panelled = ferric_gw::sigma::qp_sweep_panelled_count() - before;
     assert!(
-        taken.is_none() && panelled == 1,
+        taken.panelled() && panelled == 1,
         "the gate took the {scratch} B scratch (or errored) with only {avail} B free, \
          behind two mandatory planes. It must DECLINE: a hard charge here would refuse a \
          job the pre-migration tree completes, and a greedy take would leave nothing for \

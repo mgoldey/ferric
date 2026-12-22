@@ -71,7 +71,7 @@ fn screen_on_at_eps_zero_matches_canonical_on_both_paths() {
         eps: 0.0,
         frozen_core: 1,
         fock_screen: Some(1.0),
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let op = Operator::coulomb();
     let g = amplitude_lmp2(&su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, &cfg).unwrap();
@@ -113,7 +113,7 @@ fn vacuous_screen_at_finite_eps_matches_canonical() {
         eps: 1e-3,
         frozen_core: 1,
         fock_screen: Some(1e-300),
-        ..Default::default()
+        ..AmplitudeLmp2Config::strict_cg()
     };
     let (d, _) = amplitude_lmp2_direct(
         &su.mol,

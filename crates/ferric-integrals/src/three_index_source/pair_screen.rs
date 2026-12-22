@@ -36,9 +36,20 @@
 
 use crate::basis_bridge::PreparedBasis;
 use crate::engine::Engine;
+use crate::engine_pool::DF_ERI_PRECISION;
 use crate::operator::Operator;
+use crate::shell_pairs::{packed_len, PairCut, PairOrder, ShellPairSet, Triangle};
 use ferric_core::FerricError;
 use ndarray::Array2;
+
+/// `max_P sqrt(|(P|P)|)` over the diagonal of the aux metric `v`, the
+/// `q_aux_max` of [`PairScreen::schwarz`]: a left
+/// fold from `0.0` in diagonal order with `f64::max` (so NaN entries are
+/// ignored and an empty metric gives `0.0`). The `abs` guards a slightly
+/// negative rounded diagonal.
+pub fn aux_schwarz_max(v: &Array2<f64>) -> f64 {
+    v.diag().iter().fold(0.0_f64, |m, &x| m.max(x.abs().sqrt()))
+}
 
 /// The AO shell pairs whose RI-J rows survive a Schwarz screen, and the column
 /// layout the compressed tensor stores them in.
@@ -49,7 +60,7 @@ use ndarray::Array2;
 /// triangle the packed tier stores, so a consumer only needs [`Self::cols`].
 #[derive(Debug, Clone)]
 pub struct PairScreen {
-    shell_pairs: Vec<(u32, u32)>,
+    shell_pairs: ShellPairSet,
     /// First stored column of each kept shell pair; one trailing entry = ncols.
     col_start: Vec<usize>,
     cols: Vec<(u32, u32)>,
@@ -80,6 +91,10 @@ impl PairScreen {
 
     /// The pure part of [`Self::schwarz`]: build the layout from a shell-pair
     /// bound table `q` (`nsh × nsh`), the shell sizes and offsets.
+    ///
+    /// The keep rule is [`PairCut::above`]`(thresh, [q_aux_max])`: strict
+    /// `>`, a NaN product dropped, `thresh <= 0` keeping every pair (DF-J
+    /// never builds a screen at `thresh <= 0`).
     pub fn from_shell_bounds(
         q: &Array2<f64>,
         dims: &[usize],
@@ -89,26 +104,28 @@ impl PairScreen {
     ) -> Self {
         let nsh = dims.len();
         let nao = offs.get(nsh).copied().unwrap_or(0);
+        let shell_pairs = ShellPairSet::build(
+            q.view(),
+            &PairCut::above(thresh, &[q_aux_max]),
+            Triangle::Lower,
+            PairOrder::RowMajor,
+        );
         let mut screen = Self {
-            shell_pairs: Vec::new(),
+            shell_pairs: ShellPairSet::all(0, Triangle::Lower),
             col_start: vec![0],
             cols: Vec::new(),
-            total_pairs: nao * (nao + 1) / 2,
-            total_shell_pairs: nsh * (nsh + 1) / 2,
+            total_pairs: packed_len(nao),
+            total_shell_pairs: packed_len(nsh),
             thresh,
         };
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                if q[(s1, s2)] * q_aux_max > thresh {
-                    screen.push_shell_pair(s1, s2, dims, offs);
-                }
-            }
+        for (s1, s2) in shell_pairs.iter() {
+            screen.push_columns(s1, s2, dims, offs);
         }
+        screen.shell_pairs = shell_pairs;
         screen
     }
 
-    fn push_shell_pair(&mut self, s1: usize, s2: usize, dims: &[usize], offs: &[usize]) {
-        self.shell_pairs.push((s1 as u32, s2 as u32));
+    fn push_columns(&mut self, s1: usize, s2: usize, dims: &[usize], offs: &[usize]) {
         for i in 0..dims[s1] {
             let jmax = if s1 == s2 { i + 1 } else { dims[s2] };
             for j in 0..jmax {
@@ -156,8 +173,6 @@ pub fn fill_eri3_pairs(
     screen: &PairScreen,
     out: &mut Array2<f64>,
 ) -> Result<(), FerricError> {
-    use rayon::prelude::*;
-
     check_band(dfbs, (p0, p1))?;
     check_layout(obs, screen)?;
     let ncols = screen.ncols();
@@ -168,36 +183,102 @@ pub fn fill_eri3_pairs(
             p1 - p0
         )));
     }
-    Engine::new_3center(op, obs, dfbs, 1e-14)?;
     let rows = out
         .as_slice_mut()
         .ok_or_else(|| FerricError::General("pair-screened block not contiguous".into()))?;
-    let out_ptr = rows.as_mut_ptr() as usize;
+    // `Some` refuses no value.
+    fill_eri3_pairs_with(op, (obs, dfbs), (p0, p1), screen, rows, Some).map(|_| ())
+}
+
+/// A value [`fill_eri3_pairs_with`]'s `store` refused: global aux row, stored
+/// column, and the integral.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RefusedValue {
+    pub row: usize,
+    pub col: usize,
+    pub value: f64,
+}
+
+/// Why the parallel fill stopped: an engine error, or a refused value.
+enum FillStop {
+    Err(FerricError),
+    Refused(RefusedValue),
+}
+
+impl From<FerricError> for FillStop {
+    fn from(e: FerricError) -> Self {
+        FillStop::Err(e)
+    }
+}
+
+/// [`fill_eri3_pairs`] storing `store(x)` for every integral `x` into `out`
+/// (`(p1 - p0) × screen.ncols()`, row-major), the same engine calls in the
+/// same order. `store` returning `None` stops the fill and the refused value
+/// is returned (`Ok(Some(..))`; with several refusals in flight, which one is
+/// unspecified, and the rest of `out` is unspecified). The f32 RI-J tier
+/// passes its rounding here, so it is filled without an f64 copy; a row the
+/// engine screens stays as `out` held it (zero in every caller).
+pub fn fill_eri3_pairs_with<T: Copy + Send + Sync>(
+    op: Operator,
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+    (p0, p1): (usize, usize),
+    screen: &PairScreen,
+    out: &mut [T],
+    store: impl Fn(f64) -> Option<T> + Sync,
+) -> Result<Option<RefusedValue>, FerricError> {
+    check_band(dfbs, (p0, p1))?;
+    check_layout(obs, screen)?;
+    let ncols = screen.ncols();
+    if out.len() != (p1 - p0) * ncols {
+        return Err(FerricError::General(format!(
+            "pair-screened block: out holds {} values, expected ({}, {ncols})",
+            out.len(),
+            p1 - p0
+        )));
+    }
+    let out_ptr = out.as_mut_ptr() as usize;
     let (dims_df, offs_df) = (dfbs.shell_dims(), dfbs.shell_offsets());
-    (0..dfbs.nshells()).into_par_iter().for_each_init(
-        || Engine::new_3center(op, obs, dfbs, 1e-14).expect("3-center engine (pre-validated)"),
-        |eng, sp| {
+    // One pooled engine per rayon worker (never one per rayon split); an
+    // engine-construction error surfaces here.
+    let filled = crate::engine_pool::for_each_with_engine(
+        true,
+        dfbs.nshells(),
+        || Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION),
+        |eng, sp| -> Result<(), FillStop> {
             let (pbase, np) = (offs_df[sp], dims_df[sp]);
             if pbase + np <= p0 || pbase >= p1 {
-                return;
+                return Ok(());
             }
             // SAFETY: aux shell `sp` owns rows [pbase, pbase+np) ∩ [p0, p1),
             // disjoint from every other shell's, and `out` outlives the loop.
-            let base = out_ptr as *mut f64;
-            for (k, &(s1, s2)) in screen.shell_pairs.iter().enumerate() {
-                let (s1, s2) = (s1 as usize, s2 as usize);
+            let base = out_ptr as *mut T;
+            for (k, (s1, s2)) in screen.shell_pairs.iter().enumerate() {
                 let Some(block) = eng.compute_eri3(obs, dfbs, sp, s1, s2) else {
-                    continue; // engine-screened: the row stays zero, as unscreened
+                    continue; // engine-screened: the row keeps its value, as unscreened
                 };
                 let (n1, n2) = (obs.shell_dims()[s1], obs.shell_dims()[s2]);
                 for p in (pbase.max(p0) - pbase)..(np.min(p1 - pbase)) {
                     let row = unsafe { base.add((pbase + p - p0) * ncols) };
-                    scatter_pair_row(block, (p, n1, n2), s1 == s2, screen.col_start[k], row);
+                    let col0 = screen.col_start[k];
+                    scatter_pair_row(block, (p, n1, n2), s1 == s2, col0, row, &store).map_err(
+                        |(col, value)| {
+                            FillStop::Refused(RefusedValue {
+                                row: pbase + p,
+                                col,
+                                value,
+                            })
+                        },
+                    )?;
                 }
             }
+            Ok(())
         },
     );
-    Ok(())
+    match filled {
+        Ok(()) => Ok(None),
+        Err(FillStop::Err(e)) => Err(e),
+        Err(FillStop::Refused(r)) => Ok(Some(r)),
+    }
 }
 
 /// Refuse an aux band that is reversed or runs past `dfbs`. Called before any
@@ -227,9 +308,9 @@ fn check_layout(obs: &PreparedBasis, screen: &PairScreen) -> Result<(), FerricEr
         let (a, b) = (*dims.get(s1)?, *dims.get(s2)?);
         Some(if s1 == s2 { a * (a + 1) / 2 } else { a * b })
     };
-    for (k, &(s1, s2)) in screen.shell_pairs.iter().enumerate() {
+    for (k, (s1, s2)) in screen.shell_pairs.iter().enumerate() {
         let stored = screen.col_start[k + 1] - screen.col_start[k];
-        if width(s1 as usize, s2 as usize) != Some(stored) {
+        if width(s1, s2) != Some(stored) {
             return Err(FerricError::General(format!(
                 "pair-screened block: the screen does not match the orbital basis \
                  (shell pair ({s1}, {s2}) stores {stored} columns)"
@@ -239,25 +320,30 @@ fn check_layout(obs: &PreparedBasis, screen: &PairScreen) -> Result<(), FerricEr
     Ok(())
 }
 
-/// Copy one aux function's `(n1 × n2)` shell-pair block into its stored
-/// columns starting at `col0` (lower triangle only on a diagonal pair).
-fn scatter_pair_row(
+/// Store one aux function's `(n1 × n2)` shell-pair block into its columns
+/// starting at `col0` (lower triangle only on a diagonal pair), each value
+/// through `store`; `Err((col, value))` at the first value it refuses.
+fn scatter_pair_row<T>(
     block: &[f64],
     (p, n1, n2): (usize, usize, usize),
     diagonal: bool,
     col0: usize,
-    row: *mut f64,
-) {
+    row: *mut T,
+    store: &impl Fn(f64) -> Option<T>,
+) -> Result<(), (usize, f64)> {
     let mut c = col0;
     for i in 0..n1 {
         let jmax = if diagonal { i + 1 } else { n2 };
         for j in 0..jmax {
+            let x = block[(p * n1 + i) * n2 + j];
+            let v = store(x).ok_or((c, x))?;
             // SAFETY: `c` < the pair's col_start[k+1] <= ncols, and `row`
             // points at this aux row's ncols contiguous elements.
-            unsafe { *row.add(c) = block[(p * n1 + i) * n2 + j] };
+            unsafe { *row.add(c) = v };
             c += 1;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -56,14 +56,16 @@ multiplicity > 1), and in Python through
 
 - Functional: LDA if `[dft] functional` is omitted.
 - Grid: Becke partitioning of atom-centred Treutler–Ahlrichs radial ×
-  Lebedev angular grids, up to **75 × 110** points per atom, **pruned** by
+  Lebedev angular grids, up to **75 × 302** points per atom, **pruned** by
   default (`grid_prune = "nwchem-radial"`: NWChem angular regions, and 50
   radial shells for H and He, 66 for Li–Ne, 75 for heavier atoms) with a
-  **1e-14 weight cutoff** (`grid_weight_cut`, ORCA's `WeightCut`). That is
-  42-47% fewer points than the flat 75 × 110 grid on organic molecules, with
-  energies within 2e-7 to 4e-6 Ha of it on PBE/def2-SVP (the flat grid's own
-  error against a 99 × 590 grid is 4.5e-4 to 3.3e-3 Ha on C10–C32 alkanes).
-- The flat 75 × 110 grid is `grid_prune = "none"` with `grid_weight_cut = 0`.
+  **1e-14 weight cutoff** (`grid_weight_cut`, ORCA's `WeightCut`), the class
+  of PySCF's level-3 default. PBE0/def2-SVP energies are within 0.2 to
+  3.5 µHa of a flat 150 × 974 grid on H2O, (H2O)2, benzene and (H2O)8, 12 µHa
+  on aspirin and 26 µHa on caffeine (`benchmarks/xc-grid/`). Until Dec 2026
+  the default was 75 × 110, off by up to 354 µHa on the same set (benzene);
+  `grid_angular = 110` reproduces it.
+- The flat grid is `grid_prune = "none"` with `grid_weight_cut = 0`.
   `"nwchem"` prunes the angular grid only (about 23% fewer points,
   `examples/water-pbe-pruned-grid.toml`); `"defgrid1"`–`"defgrid3"` are
   ORCA 6.1's DEFGRIDs, with their own sizes: fewer radial shells than the
@@ -113,7 +115,8 @@ derived in [DFT derivations](./dft-derivations.md).
 ### RI-J tensor precision
 
 The RI-J three-index tensor is stored as **f32 by default for single
-points** and **f64 by default for geometry and frequency tasks**
+points with RI-J alone** and **f64 by default beside a fitted K (RI-JK) and
+for geometry and frequency tasks**
 (`[scf] ri_j_precision = "f32"|"f64"`; Python `ri_j_precision=`, or
 `scf_ri_j_precision=` on drivers with more than one iterative stage;
 library `RhfConfig::ri_j_precision`). Each integral is rounded to the
@@ -123,13 +126,17 @@ J itself stay f64. The tensor takes half the memory. `"f64"` stores the
 tensor in f64 and reproduces the former default bit for bit (measured:
 identical energies, gradients and iteration counts for water and
 sulfamethoxazole, PBE and B3LYP, and RHF with RI-J). An explicit value
-always wins. Omitted, the precision is resolved in one place
-(`ferric_scf::df_j::resolve_ri_j_precision`, from `RhfConfig::ri_j_task`):
+always wins, on every RI-JK tensor layout and MPI rank count (with
+`"f32"` the pair-major tensor builds K and J comes from the f32 RI-J tensor
+beside it). Omitted, the precision is resolved in one place, before the
+RI-JK tensor layout is chosen (`ferric_scf::df_j::resolve_ri_j_precision`,
+from `RhfConfig::ri_j_task` and whether the SCF fits the ω = 0 exchange):
 
 | task | omitted `ri_j_precision` resolves to |
 |---|---|
 | CLI `task = "optimize"` / `"frequencies"`; Python `run_optimize`, `run_optimize_uhf`, `run_optimize_qmmm`, `run_frequencies`, `run_saddle`, `run_irc`; library `optimize_geometry*`, `harmonic_frequencies*`, `optimize_qmmm` | f64 (geometry-task default) |
-| everything else (energies, SCF, gradients at one geometry, TDDFT, GW, MP2, ...) | f32, or f64 under a `[gpu]` mode that may build J on the device (it needs the f64 tensor) |
+| everything else with the ω = 0 exchange density-fitted too (RI-JK: Hartree-Fock, global hybrids, the RI-JK reference of MP2, GW, ...) | f64 (ri-jk default: K is the cost there, and the default pair-major RI-JK tensor contracts J in f64) |
+| everything else (RI-J alone: pure and range-separated functionals, RIJCOSX) | f32, or f64 under a `[gpu]` mode that may build J on the device (it needs the f64 tensor) |
 
 The geometry default is f64 because the f32 surface is jagged (below):
 optimizers and finite-difference Hessians compare energies and gradients at
@@ -313,6 +320,191 @@ smaller dressed band leaves room), which is why C40 / 6-31G peaks higher at
 f32. Two runs peaked 0.1-0.5 GB above the 12.88 GB budget (C24 / def2-SVP
 f64, C48 / 6-31G f32): the budget bounds the three-index tensors and their
 scratch, not the whole process.
+
+### Local RI-K (`ri_k_local`)
+
+Off by default. `[scf] ri_k_local = <tol>` (a tolerance in Hartree, in
+`(0, 1e-2]`; library `RhfConfig::with_ri_k_local`; the environment variable
+`FERRIC_RI_K_LOCAL=<tol>` where no input or keyword reaches the set-up)
+turns it on for the pair-major RI-K route: Hartree–Fock, global hybrids and
+[range-separated hybrids](#range-separated-hybrids-under-ri_k_local), closed
+and open shell. The f32 and device tiers are not covered and keep their
+routes unchanged. With both the key and `FERRIC_RI_K_LOCAL` unset, K is the
+dense route's bit for bit.
+
+In Python the same value is `ri_k_local=` on `run_rhf`, `run_uhf`,
+`run_rohf`, `run_dft`, `run_uks`, `run_roks` and `run_ksdft`, and
+`scf_ri_k_local=` on the drivers that solve an SCF reference first: the
+coupled-cluster, ADC(2), MP2, MP3, LinLCCD, RPA, GW, BSE, TDDFT, double-hybrid,
+CDFT and ω-RI drivers, `run_optimize`, `run_optimize_uhf`,
+`run_frequencies`, `run_saddle`, `run_irc`, `run_aimd` and
+`run_optimize_qmmm`. A bad value raises `ValueError` before any integral.
+`run_casci`, `run_casscf`, `run_nevpt2` and `run_opmp3` do not take it: their
+references always use exact J/K.
+
+When the key is set but an SCF does not build its exchange on the
+pair-major route (exact or COSX K, a pure functional, a set-up that declined
+the pair-major layout), the run prints
+one warning per process that the setting had no effect there. Most
+correlated drivers' references default to exact J/K, so they warn; pass
+`scf_jk="rijk"` where the driver takes it to fit the reference. A DF
+pre-SCF guess ahead of an exact reference does use the local route.
+`FERRIC_RI_K_LOCAL` alone never warns. On RI-MP2-family `optimize` and
+`frequencies` runs the key reaches only the reference SCF the certificate
+solves, not the SCFs the gradient re-solves at each geometry: the CLI warns
+and Python refuses `scf_ri_k_local` there, as for the other `[scf]` J/K keys
+those gradients do not carry.
+
+**What it does.** The occupied factor in `K = Σ_P (B_P C)(B_P C)ᵀ` is
+replaced by the pivoted Cholesky factor `L` of the density, `C Cᵀ = L Lᵀ`
+(Cholesky-decomposed densities, CDD). Its columns are as local as the
+density, so each group of 16 Cholesky vectors half-transforms only the AO
+functions with a Schwarz partner near it and reduces with one DSYRK over
+those. The fit itself (Coulomb metric, global auxiliary index) is the dense
+route's. The two approximations are dropping small elements of `L` and
+dropping half-transformed columns whose norm bound is small.
+
+**The error bound.** Each K build computes a rigorous bound `β` on
+`|tr(P K) − tr(P K̃)|` from the column norms of `B` and the norms of the kept
+and dropped parts of `L`, and takes the loosest of five truncation steps whose
+`β ≤ tol`. Since the exchange energy is `−α tr(P K)` (closed shell) or
+`−(α/2) Σ_σ tr(P_σ K_σ)` (open shell) with `α ≤ 1`, every build's
+exchange-energy error at its density is at most `tol`. When no step meets
+`tol`, or the local build would cost more than 0.6 of the dense one, that
+build runs the dense K. The bound covers the K of each build; the converged
+SCF energy moves by the same amount to first order, which is an empirical
+statement, not a proven one. Newton steps and orbital stability analysis
+that reuse the SCF's exchange builder see the same local K; the bound is on
+the exchange energy, not on their Hessian eigenvalues, so check a marginal
+stability verdict with both the key and `FERRIC_RI_K_LOCAL`
+unset. Analytic SCF gradients (`with_gradient=True`, and the SCF
+`optimize` and `frequencies` runs) differentiate the dense fitted exchange at
+the local SCF's density, so they match the local energy only to the size of
+its error; the bound says nothing about forces. Leave both the key and
+`FERRIC_RI_K_LOCAL` unset for a tight optimization. A signed density (a guess or projector density split
+into positive and negative parts) takes the dense K, since each part's bound
+would be against that part, not the whole. On several MPI ranks each rank holds its share
+of `tol` by its share of the auxiliary rows.
+
+The bound is loose: the measured errors below sit four to six orders of
+magnitude under it. It is also a bound on the whole molecule, not per atom,
+so a larger system is held to a tighter step for the same `tol`.
+
+Measured, PBE0 / def2-SVP / `def2-universal-jkfit`, water chains 2.85 Å
+apart, `energy_conv = 1e-8`, `density_conv = 1e-7`, CLI, 4 threads, local
+minus dense total energy (2026-12-22; whole-run wall times on a shared box,
+so compare within a row):
+
+| waters (atoms) | `tol` 1e-3 | 1e-4 | 1e-5 | 1e-6 | 1e-7 | dense wall | local wall (1e-6) |
+|---|---|---|---|---|---|---|---|
+| 16 (48) | 1.6e-8 | 4.0e-10 | 4.0e-10 | dense (gate) | 4.6e-13 | 7.8 s | 7.2 s |
+| 24 (72) | 4.1e-8 | 5.3e-10 | 5.3e-10 | 1.8e-12 | 1.8e-12 | 21.0 s | 15.8 s |
+| 32 (96) | 5.0e-8 | 7.7e-10 | 9.1e-12 | 9.1e-12 | 1.8e-12 | 53.4 s | 26.3 s |
+| 48 (144) | 1.2e-9 | 1.2e-9 | 2.1e-11 | 1.8e-12 | < 1e-13 | 210 s | 64 s |
+
+- **Extensivity.** At a fixed truncation step the error per water is
+  constant: 2.2-2.5e-11 Ha per water from 48 to 144 atoms (the `1e-4`
+  column).
+- **Size consistency.** Cholesky vectors are grouped only within one
+  connected piece of the Schwarz pair graph, so no group spans fragments
+  too far apart to share a pair. Two 15-water chains (75 occupied orbitals
+  each, not a multiple of the 16-vector group) 500 Å apart, `tol = 1e-3`,
+  tight SCF convergence: local minus dense 2.866e-8 Ha against 2.867e-8 for
+  twice one chain (1e-11 apart). At 60 Å they are 1.1e-9 apart (8.1e-9
+  before the grouping change): the chains' own interaction shifts the
+  density, and elements near the truncation thresholds move. The cost gate
+  is the remaining exception, because it is decided for the whole molecule:
+  a 7-water chain alone keeps the dense K (the local build would cost
+  about 0.9 of it), while two of them go local, so the pair's error is
+  5.0e-9 Ha against 0 for one chain at `tol = 1e-3` (2.6e-11 at `1e-4`, and
+  under 1e-12 at `1e-6`). Every difference stays far inside `tol`; the
+  route is size consistent to within its tolerance, not exactly.
+- **Open shell.** The 16-water chain cation (UKS PBE0, doublet) at
+  `tol = 1e-6`: −8.1e-9 Ha.
+- **Range-separated hybrids.** See the next section.
+- **Compact clusters.** In a 3×3×3 block of 27 waters (81 atoms) every
+  group's support is most of the molecule and the gate keeps the dense K.
+
+The scaling gain is on extended systems: on these chains the reduction grows
+about N² against the dense route's N⁴, so RI-K per iteration at 144 atoms
+went from 14.5 s to 1.5 s in earlier same-box runs. The auxiliary index stays
+global; fitting each pair from nearby auxiliary functions only is separate
+work.
+
+**Related methods.** The closest published method is the LK exchange of
+Aquilante, Pedersen & Lindh (2007, MOLCAS/OpenMolcas): Cholesky orbitals with
+Cholesky or density-fitted integrals and per-element screening bounds. The
+CDD factor and its locality are from Zienau, Clin, Doser & Ochsenfeld (2009),
+and its use inside a density-fitted contraction from RI-CDD-MP2 (Maurer, Clin
+& Ochsenfeld 2014). Local density fitting of the auxiliary index, which this
+route does not do, is in Polly, Werner, Manby & Knowles (2004), Sodt, Subotnik
+& Head-Gordon (2006) and Köppl & Werner (2016); occ-RI-K (Manzer et al. 2015)
+and concentric atomic density fitting (CADF-K, Hollman, Schaefer & Valeev)
+compress K in other ways. The attenuated (erfc) fitting metric (Jung, Sodt,
+Gill & Head-Gordon 2005; used locally by Luenser, Schurkus & Ochsenfeld 2017)
+was tested for this route and not used: at ω = 0.1-0.3 its fit coefficients
+for HF exchange were no more local than the Coulomb metric's (cutting them at
+8 Å cost about 8 mHa on a water chain).
+
+### Range-separated hybrids under `ri_k_local`
+
+A range-separated functional's exchange, `c_sr K[erfc(ωr)/r] + c_lr K[erf(ωr)/r]`,
+is fitted by two tensors. With `ri_k_local` unset both are held aux-major, as
+before, and nothing changes. Set, both are held pair-major and take the local
+route.
+
+- **The fit** is the default route's for each half. The `erfc` tensor is
+  dressed with the certified Cholesky factor. The `erf` metric has near-null
+  modes in every JK-fit basis, so its tensor is dressed with the kept
+  eigenmodes (`λ^{-1/2} Uᵀ`, the same cut as before) and holds only those rows:
+  77% of the auxiliary functions at ω = 0.3 on a water chain.
+- **One tolerance.** Each half is held to `tol / max(1, |c_sr| + |c_lr|)`, so
+  the two bounds, weighted by the functional's coefficients, add up to at most
+  `tol`. As for the Coulomb route, the bound is rigorous for each K build at
+  its density and covers the local truncation only: not the RI fit, and not
+  the pair screen (`integral_thresh`; it moves K by about 2e-12 at the default).
+- **The guess iteration** builds K from the guess density's eigenfactor, as
+  the Coulomb route does, instead of through the `naux · n³` density path.
+- **Both or neither.** A pair-major tensor holds both triangles. When the two
+  do not fit the memory budget together, the run says so and keeps the
+  aux-major route. Runs over several MPI ranks also keep it.
+
+Measured, ωB97X / def2-SVP / `def2-universal-jkfit`, same water chains,
+`energy_conv = 1e-9`, CLI, 4 threads, 15 GB box (2026-12-22). Errors are
+against the pair-major route run dense; the unset route differs from that
+by up to 4e-10 Ha, which is the rounding of its `V^{-1/2}` dressing for `erf`
+(reordering the atoms of a water dimer moves its K by 1.6e-10 relative, and
+the kept-modes one by 7e-14).
+
+| waters (atoms) | error, `tol` 1e-4 | error, 1e-6 | wall, unset | wall, pair-major dense | wall, 1e-6 |
+|---|---|---|---|---|---|
+| 16 (48) | 7.4e-9 | 2.6e-10 | 24 s | 9.4 s | 9.3 s |
+| 24 (72) | 2.2e-8 | 6.3e-12 | 107 s | 32 s | 24 s |
+| 32 (96) | 3.5e-8 | 7.5e-12 | 406 s (spills to disk) | 81 s | 38 s |
+| 48 (144) | 1.3e-9 | 1.3e-11 | not run | 320 s | 91 s |
+
+- **Extensivity.** The bound is on each build's exchange energy for the whole
+  molecule, not per atom; in the table the converged total-energy error also
+  stayed under `tol` as the chain grew, a measured result, not a proven one
+  (see above). Per water, the error at `1e-6` is
+  2.4-2.7e-13 Ha from 72 to 144 atoms (1.6e-11 at 48, one step looser). At
+  `1e-4` it rises from 4.6e-10 at 48 atoms to 1.1e-9 at 96, then falls to
+  2.7e-11 at 144, where the bound needed a tighter step.
+- **Size consistency** holds to within the tolerance, as for the Coulomb
+  route. A group never spans two separated fragments, so at the same schedule
+  step the errors add: two 3-water chains 500 Å apart at `2e-3` move by twice
+  what one moves at `1e-3`, to 2e-13 Ha. At one tolerance for both, the pair
+  has twice the bound and can take a tighter step, so the changes can differ
+  by up to the tolerance. Two 15-water chains 500 Å apart move by 3.07e-8 Ha
+  at `1e-3` and 1.73e-8 at `1e-4`, against 3.12e-8 and 1.77e-8 for twice one,
+  and by 9e-12 against 4.9e-10 at `1e-6`.
+- **Other functionals**, 16 waters at `1e-6`: CAM-B3LYP 1.2e-10 Ha, HSE06
+  1.3e-12 Ha. Open shell: the 12-water cation (UKS ωB97X, doublet) below 1e-12.
+- **Compact clusters** get no locality gain: in an 18-water block (54 atoms)
+  the gate keeps the dense K, and the run still goes from 43 s to 22 s from the
+  pair-major layout and the guess iteration. A 27-water block (81 atoms) needs
+  11.5 GB for the two tensors, did not fit, and ran as before (261 s unset,
+  274 s set).
 
 ## Dispersion correction: D3(BJ)
 
@@ -739,8 +931,9 @@ Butane, one thread; TZ is def2-TZVP (184 functions), QZ is def2-QZVP (528).
 
 | `[scf]` setting | What it is | Exact? | Scope |
 |---|---|---|---|
-| *(default)* | Schwarz-screened direct four-centre J + K | yes | all SCF types |
-| `k_builder = "link"` | LinK: pair-list-screened direct K | yes (== direct to 9e-12 Ha, butane/def2-SVP) | RHF, UHF, ROHF |
+| *(default)* | exact four-centre J + K: fused LinK (J and K in one pass) for a closed-shell solve, unless the in-core ERI store serves it; the combined direct builder for open shells | yes | all SCF types |
+| `k_builder = "direct"` | Schwarz-screened direct four-centre J + K, also for closed shells | yes | all SCF types |
+| `k_builder = "link"` | LinK: pair-list-screened direct K (closed shell: J in the same pass) | yes (== direct to 9e-12 Ha, butane/def2-SVP) | RHF, UHF, ROHF |
 | `df_j_aux` / `df_k_aux` | density-fitted J and K (RI-JK) | fitting error, grows with size (see *Kohn–Sham DFT* above) | all SCF types |
 | `k_builder = "cosx"` | seminumerical (COSX) K on a grid; with RI-J active this is RIJCOSX | grid-dependent error, see below | RHF/UHF/ROHF and their Kohn–Sham variants, Coulomb operator only; analytic gradient for all six (see below) |
 | `jk = "rijk"` | RI-J + RI-K for the reference SCF of an MP2-family kind, on `jk_aux` | fitting error, below the RI-MP2 fit error on the matched set (see *MP2*) | MP2-family kinds; the default with `jk` omitted for a closed-shell energy and for `rimp2` / `scs-mp2` / `oo-rimp2` optimizations, whose gradient checks its peak memory against `[memory] budget_gb` first |
@@ -799,20 +992,70 @@ J became fitted). `omega` tuning accepts a named `df_j_aux`.
 **Threads.** COSX splits the grid into 1024-point blocks and each block
 into four 256-point kernel tasks. It runs the tasks of several blocks in one
 parallel region (about eight tasks per thread) and adds the blocks into K
-in grid order. K is bitwise the same for every thread count. Sulfamethoxazole /
-def2-TZVP (599 basis functions), B3LYP energy, 6 threads, default grids, 14
-iterations: RIJCOSX takes 365 s wall (median of 3; 5.5 cores busy, 2.5 GB
-peak RSS), and RI-JK takes 31 s (7.7 GB). The two energies differ by 1.9e-4 Ha.
-The COSX kernel is 93% of the exchange build.
+in grid order. K is bitwise the same for every thread count. The COSX kernel
+is most of the exchange build.
+
+**Start.** A closed-shell RIJCOSX SCF starts from the density-fitted
+pre-stage (`[scf] df_guess`), as the four-centre routes do: the fitted
+iterations cost a small fraction of a COSX build, so fewer COSX builds
+follow, at the same energy (water / cc-pVDZ at the default thresholds: 4
+COSX builds after 10 fitted iterations instead of 10 COSX builds, energies
+within 2e-12 Ha).
+
+**Generally contracted bases.** cc-pVXZ stores its contraction columns as
+separate shells over one exponent list, so the COSX kernel used to recompute
+the shared primitive pairs once per column. The kernel now runs on the
+contraction-rotated shells of `gc_rotation` (fewer primitives per column) and
+transforms back; unscreened the result is unchanged to round-off. The pair
+screen then runs on the rotated shells at 0.03 · `cosx_screen_thresh` /
+‖T‖∞. The factor is measured, not derived: it is the largest of 1, 0.3, 0.1,
+0.03 that left the rotated screen no looser than the unrotated one in both
+the largest K element error and the exchange energy on every system tried
+(converged RIJCOSX densities, errors against the unscreened build):
+
+| System / basis | Unrotated screen, max\|ΔK\| / ΔE_K (Ha) | Rotated, 0.03 |
+|---|---:|---:|
+| butane / cc-pVDZ | 2.0e-7 / −1.3e-9 | 6.9e-9 / +2.4e-10 |
+| benzene / cc-pVDZ | 5.2e-7 / −9.5e-9 | 1.1e-8 / −2.1e-10 |
+| naphthalene / cc-pVDZ | 1.1e-6 / −2.9e-8 | 4.1e-8 / −2.6e-9 |
+| (H2O)6 / cc-pVDZ | 1.1e-6 / +6.3e-9 | 1.2e-8 / −3.9e-10 |
+| CCl4 / cc-pVDZ | 6.2e-8 / −4.0e-9 | 8.1e-9 / +3.1e-10 |
+| acetate⁻ / cc-pVDZ | 1.1e-7 / −7.6e-10 | 3.4e-9 / −1.6e-10 |
+| acetate⁻ / aug-cc-pVDZ | 1.2e-7 / +7.7e-10 | 3.4e-9 / −7.5e-11 |
+| acetate⁻ / cc-pVTZ | 3.9e-7 / +3.1e-9 | 4.8e-9 / +7.9e-11 |
+| benzene / cc-pVTZ | 8.5e-7 / +4.3e-8 | 8.9e-9 / −4.4e-11 |
+
+The converged SCF energy moved by the same ΔE_K to three digits where both
+were measured, with unchanged iteration counts. C12H26 / cc-pVDZ RIJCOSX,
+6 threads, interleaved: 81 s (80.9–84.6 s, 3 runs) against 161 s (2 runs)
+unrotated, in 4 COSX iterations against 7, with an SCF-grid energy 3.4e-9 Ha
+from the unscreened build against −2.4e-7 for the unrotated screen; the
+exchange kernel took 47 s on the SCF grid (125 s unrotated) and 25 s in the
+final-grid pass. The unrotated runs were timed before the final-grid pass
+followed `gc_rotation`, so their final pass ran on the rotated shells too; a
+fully unrotated run is slower than 161 s. The final-grid pass now follows
+`gc_rotation` as the iterations do. On a segmented basis (def2)
+nothing changes.
+
+**Convergence plateau.** With the unrotated pair screen, C12H26 / cc-pVDZ
+RIJCOSX stalled at `dp_max` 1.5e-5, 1.4e-5, 1.0e-5 for three iterations
+before passing the 1e-5 gate and took 7 iterations; the unscreened build
+(`cosx_screen_thresh = 0.0`) and the rotated default converge in 4. The
+stall comes from the density-dependent pair screen, not from the grid or from
+f32 RI-J. It did not appear on the smaller systems above (acetate, its
+aug-cc-pVDZ variant, (H2O)6: same iteration count screened or not).
 
 **Energy error against exact exchange:**
 
 | Builder | System / basis | Error |
 |---|---|---:|
 | LinK | butane / def2-SVP | 9e-12 Ha |
-| COSX, default (sgx (35,194) + final pass on sgx (50,302)) | water / aug-cc-pVDZ | −8.1e-9 Ha |
-| COSX, default | butane / def2-SVP | −3.4e-5 Ha |
-| COSX, default | butane / def2-TZVP | −4.3e-6 Ha |
+| COSX, default (sgx (35,194) + final pass on sgx (50,434)) | water / aug-cc-pVDZ | −1.4e-8 Ha |
+| COSX, default | butane / def2-SVP | −6.1e-6 Ha |
+| COSX, default | butane / def2-TZVP | +1.2e-6 Ha |
+| COSX, final pass on sgx (50,302) (the default before 2026-12-19) | butane / def2-SVP | −3.4e-5 Ha |
+| RIJCOSX, default (final pass with exact J), PBE0 | (H2O)₁₆ / def2-SVP | −2.7e-7 Ha (−0.02 µHa per water) |
+| RIJCOSX without the exact-J term, PBE0 | (H2O)₁₆ / def2-SVP | −4.2e-4 Ha (−26 µHa per water; the RI-J fit) |
 | COSX, flat (50,110) | water / cc-pVDZ | 5e-6 Ha |
 | COSX, flat (50,110) | butane / def2-SVP | 1.7e-4 Ha |
 | COSX, flat (50,110) | butane / def2-TZVP | 1.2e-4 Ha |
@@ -840,12 +1083,49 @@ is a property of the integral library, not of the digestion.
 
 **Need exact exchange?** Direct or LinK; both are exact to the screening
 threshold as *K builders* (butane/def2-SVP: `link` == direct to 9e-12 Ha).
-LinK's cost is being re-measured, so no LinK timing is quoted here.
+For an SCF with exact J, LinK builds J and K in one integral pass: each quartet is computed once, as in the direct builder, but the ket
+pairs come from LinK's significant-pair list and the exchange half of the
+digest runs only where the exchange density key passes. It computes the same
+quartets as the direct builder and gives the same energy to the screening
+threshold, in less time. PBE0/def2-SVP water chains, exact J/K, 4 threads,
+J/K time summed over the SCF:
+
+| Waters | direct | LinK |
+|---:|---:|---:|
+| 8 | 4.8 s | 2.2 s |
+| 16 | 11.4 s | 9.6 s |
+| 24 | 28.8 s | 23.3 s |
+| 32 | 60.5 s | 42.8 s |
+| 48 | 123.2 s | 86.3 s |
+
+Before the single pass, LinK ran beside a separate direct-J pass that
+recomputed every exchange integral, and it was never faster than `direct`.
+The single pass covers RHF/RKS and the open-shell solvers, UHF/UKS and
+ROHF/ROKS (J of the total density, K of each spin; the exchange key is the
+larger of the two spins' blocks), on segmented and contraction-rotated
+(cc-pVXZ) shells alike; on rotated shells it uses the shared-primitive
+kernel of `gc_kernel`, as the direct builder does. Measured the same way
+(J/K time over the SCF, 4 threads): UKS on the `(H2O)_n⁺` doublet chain at
+def2-SVP, 12.5 s against 6.7 s at 8 waters and 63.2 s against 49.7 s at 16;
+RKS at cc-pVDZ, 3.8 s against 2.7 s at 8 waters and 13.0 s against 11.4 s at
+16 (direct against LinK). The direct builder's in-core ERI store, which it
+uses for small systems, is still faster below that: 0.3 s against 0.8 s for
+four waters at cc-pVDZ. The exact short-range
+exchange of a range-separated hybrid (`rsh_sr_exchange = "link"`) shares no
+integrals with J, so LinK builds it alone.
+LinK runs on the contraction-rotated shells of `gc_rotation` (cc-pVXZ and
+similar; a segmented basis is unchanged), and after the first iterations it
+builds K from the density change ΔD and adds it to the previous K, on the
+same schedule as the direct builder's incremental build (a full rebuild every
+8 iterations; on when the convergence targets are at least 10⁴ and 10³ times
+`integral_thresh`, and `FERRIC_SCF_INCREMENTAL` forces it on or off). J,
+built in the same pass or by the direct J builder beside it, follows the same
+schedule. COSX always builds from the full
+density: at its default screens K(D_last) + K(ΔD) does not reproduce K(D)
+closely enough.
 `k_builder` is honoured by UHF and ROHF as well as RHF: the open-shell solvers
 build K_α and K_β from one builder instance, refreshing its density-dependent
-state per spin. Whether LinK is the faster choice for a given system is a
-separate question from whether it is honoured; see the cost note above, which
-is being re-measured. `link` is skipped with a warning, never silently,
+state per spin. `link` is skipped with a warning, never silently,
 whenever density-fitted J/K is active, and so is an explicit `direct` whenever
 exchange is not built by the direct four-centre builder (RI-K active, a pure
 functional, or a range-separated one); `direct` with RI-J alone is honoured.
@@ -868,6 +1148,35 @@ cross term is second order (2.8–5.8 × the product of the two errors; 7.8e-10
 Ha at the (50,110) grid, 2.3e-11 Ha at (75,302)). Gradients take J from the
 RI-J derivative and K from the COSX derivative (FD agreement 1.7e-9 Ha/Bohr
 RHF, 3.6e-9 UHF).
+
+With the default final pass, a RIJCOSX energy reports four-centre J: after
+the SCF converges, one J-only direct build on the converged density replaces
+the fitted Coulomb energy, `ΔE_J = ½ (tr[D J_exact] − tr[D J_RI])`, which
+also removes the f32 RI-J rounding. It is not self-consistent; the orbitals
+stay those of the fitted J, so what remains is second order in the density
+change. The record (`cosx_final_pass["delta_j"]` in Python, `delta_j` in
+the run log) carries the term, and `cosx_final_pass = false` drops it with
+the grid half. The reason is size: the Coulomb-metric fit always lowers the
+energy, and on PBE0/def2-SVP water chains it was −26.3 µHa per water with
+`def2-universal-jkfit` while COSX itself (exact J, default grids) was +0.03
+µHa per water, so the fit was all of the RIJCOSX error. RI-JK hides most of
+it because the RI-K fit error has the other sign (−1.8 µHa per water
+together).
+
+Error per water against exact J and exact K on the same XC grid
+(PBE0/def2-SVP, chains spaced 2.85 Å, `def2-universal-jkfit`, 4 threads,
+2026-12-19). "Before" is fitted J with the sgx (50,302) final grid; "after"
+is the default now (exact-J term, sgx (50,434) final grid):
+
+| n | atoms | RIJCOSX before (µHa) | RIJCOSX after (µHa) | RI-JK (µHa) | time before | time after |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 3 | −28.40 | +0.006 | −5.82 | 0.17 s | 0.19 s |
+| 4 | 12 | −26.74 | −0.010 | −2.62 | 2.50 s | 2.83 s |
+| 16 | 48 | −26.31 | −0.017 | −1.84 | 23.0 s | 26.2 s |
+| 48 | 144 | −26.25 | −0.019 | −1.66 | 279 s | 303 s |
+
+COSX with exact J was +0.03 µHa per water at n = 16 with the old final grid,
+and RI-J with exact K −26.3: the fit was the whole RIJCOSX error.
 
 **COSX is for large basis sets on systems too big for RI-JK.** Its cost per
 grid point barely moves with angular momentum while analytic exchange grows
@@ -923,10 +1232,12 @@ most of the error (0.02 kcal/mol on an isodesmic alkane reaction at the flat
 - `cosx_final_pass = true` (the default; `false` turns it off) re-evaluates exchange once on a
   larger grid at the converged density and reports that energy; the SCF-grid
   energy is printed and logged next to it. `cosx_final_grid` picks the grid
-  (default `{ radial = 50, angular = 302, prune = "sgx" }`). The pass is not
+  (default `{ radial = 50, angular = 434, prune = "sgx" }`). The pass is not
   self-consistent, but it lands within 1.5e-7 Ha of an SCF converged on the
-  final grid (table below). It is energy-only: gradients and geometry tasks
-  run without it.
+  final grid (table below). With RI-J on (RIJCOSX) the same pass also
+  replaces the fitted Coulomb energy by the four-centre one on the converged
+  density (one J-only direct build; see *RIJCOSX* above). It is energy-only:
+  gradients and geometry tasks run without it.
 - `cosx_grid_schedule = false` (default). `true` runs the early SCF
   iterations on a coarse pruned `{ radial = 25, angular = 110, prune = "sgx" }`
   grid and switches to `cosx_grid` once the largest density-matrix change
@@ -956,7 +1267,7 @@ together with a named `df_k_aux`, is an error.
 RHF, overlap fit on unless noted), one run each, six threads; times are whole
 SCFs, indicative only. Errors, E − E_exact in Ha:
 
-| System | atoms | flat (50,110) | sgx (35,194) | sgx (35,194) + final sgx (50,302), default | sgx (50,302) | sgx (50,194) | flat (50,194) | sgx (35,194), no fit |
+| System | atoms | flat (50,110) | sgx (35,194) | sgx (35,194) + final sgx (50,302), the default until 2026-12-19 | sgx (50,302) | sgx (50,194) | flat (50,194) | sgx (35,194), no fit |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | water / aug-cc-pVDZ | 3 | +6.1e-6 | +1.9e-6 | −8.1e-9 | −8.1e-9 | +9.8e-7 | +1.6e-7 | +1.6e-6 |
 | butane / def2-SVP | 14 | +1.7e-4 | +4.6e-5 | −3.4e-5 | −3.4e-5 | +4.1e-5 | +5.0e-5 | −2.7e-4 |
@@ -991,13 +1302,40 @@ What the table shows:
   29× (ethane). On methane it is 1.15× worse (9.2e-6 against 8.0e-6 Ha).
   Geometry tasks (optimize, frequencies) use this grid, since they
   run without the final pass.
-- The final pass on `sgx (50,302)` reproduces an SCF converged on that grid to
+- The final pass on `sgx (50,302)` (the default until 2026-12-19) reproduces an SCF converged on that grid to
   4e-8 Ha on seven molecules and 1.5e-7 Ha on sulfamethoxazole, at 0.45–0.59×
   of that SCF's cost. Together with the pruned SCF grid it is more accurate
   than flat (50,110) on all eight molecules and on the reaction (0.003
   against 0.074 kcal/mol), and faster on all eight (0.80–0.91× flat
-  (50,110)'s wall time). This pair is the default for energies; ROHF/ROKS has
-  no final pass and skips it with a note.
+  (50,110)'s wall time). This pair was the default for energies until the
+  434 peak below replaced it; ROHF/ROKS has no final pass and skips it with
+  a note.
+- The final pass's error is the final grid's own, and it is set by the
+  peak angular order: on butane/def2-SVP, radial 50 → 75 moved it from
+  −3.4e-5 to −3.2e-5 Ha, while peak 302 → 434 → 590 took it to −6.1e-6 and
+  +1.0e-6 Ha. Measured 2026-12-19 on the same eight molecules (SCF grid sgx
+  (35,194), HF, exact J; errors in Ha):
+
+  | System | final sgx (50,302) | final sgx (50,434), default | final sgx (50,590) |
+  |---|---:|---:|---:|
+  | water / aug-cc-pVDZ | −8.1e-9 | −1.4e-8 | −1.7e-8 |
+  | butane / def2-SVP | −3.4e-5 | −6.1e-6 | +1.0e-6 |
+  | butane / def2-TZVP | −4.3e-6 | +1.2e-6 | +6.0e-7 |
+  | benzene / def2-SVP | +5.6e-6 | −2.8e-6 | +5.6e-7 |
+  | sulfamethoxazole / def2-SVP | +2.2e-5 | −1.0e-5 | −4.4e-6 |
+  | methane / cc-pVDZ | +6.5e-7 | +1.9e-7 | +2.4e-8 |
+  | ethane / cc-pVDZ | −2.6e-6 | +2.9e-7 | −1.0e-8 |
+  | propane / cc-pVDZ | −1.0e-5 | −2.1e-6 | +7.7e-7 |
+  | C3H8 + CH4 → 2 C2H6, kcal/mol | +0.003 | +0.002 | −0.0005 |
+  | worst error per atom | 2.5 µHa | 0.44 µHa | 0.16 µHa |
+  | final-grid points per atom | 8109–8214 | 12059–12201 | 17209–17387 |
+  | whole SCF, butane / def2-SVP HF | 7.49 s | 8.18 s (+9%) | 9.02 s (+20%) |
+  | whole SCF, (H2O)₁₆ / def2-SVP PBE0 RIJCOSX | 24.2 s | 25.9 s (+7%) | 28.9 s (+20%) |
+
+  Times are medians of three, 4 threads. The 434 peak is the default: it
+  meets a 0.5 µHa-per-atom bar on all eight for under a tenth more time.
+  `cosx_final_grid = { radial = 50, angular = 590, prune = "sgx" }` buys
+  another factor of about three for a fifth more time.
 - More radial shells (35 → 50) at a 194 peak buy little; removing the
   pruning (flat 194) costs 2.7× the points for errors of the same size. The
   overlap fit helps on every molecule but water (1.8× to 21×; on water it is
@@ -1026,6 +1364,156 @@ used). Refused for gradient tasks before the SCF runs: fitted COSX with a
 Kohn–Sham functional (RKS, UKS, ROKS; the fitted energy's response needs the
 nuclear derivative of the XC Fock matrix) and fitted COSX for ROHF (no
 restricted-open-shell response).
+
+### Long-range exchange of range-separated hybrids
+
+A range-separated hybrid needs two exchange matrices, `K[erfc]` (short range)
+and `K[erf]` (long range). By default the closed-shell RKS solve fits both on
+`df_k_aux`; `rsh_sr_exchange = "link"` (Python) builds the short-range one
+exactly. `[scf] rsh_lr_exchange` and `rsh_lr_anchor` (the same keywords on
+Python `run_dft`) choose the long-range builder
+(`ferric-scf/src/rsh_lr.rs`):
+
+| Setting | Long-range `K[erf]` | Error against exact erf exchange |
+|---|---|---|
+| `rsh_lr_exchange = "fitted"` (default) | erf RI-K fitter over `df_k_aux` | the fit error, 1.3e-10 Ha on water / 6-31G ωB97X |
+| `rsh_lr_exchange = "cosx"` | COSX on the erf kernel, `cosx_grid` grid, no long-range RI-K tensor | the grid error: 8.6e-6 Ha at (20, 50), 2.0e-9 Ha at (60, 302) unpruned, same molecule |
+| `rsh_lr_exchange = "link"` | exact erf LinK every iteration (CSB bounds under `screening = "csam"`) | none (the reference) |
+| `rsh_lr_anchor = "link"` with `"cosx"` or `"fitted"` | the cheap builder, anchored to exact erf LinK | below 1e-13 Ha on water against `"link"`: two exact builds per SCF |
+
+**The anchor.** With `K_c` the `rsh_lr_exchange` builder and `K_x` exact
+erf LinK, the Fock matrix uses `K_x(D_r) + s K_c(δ/s)`, where `D_r` is the
+anchor density, `δ = D - D_r` and `s = max|δ|`. (LinK also scales its density, but by
+`max(1, max|D|)`, and scales its screening threshold to match; the anchor's
+`s` puts `δ/s` at unit max norm so COSX screens it as a full density.) Until rms ΔD falls below `rsh_lr_anchor_threshold`
+(default 1e-3), the cheap builder runs alone. At that point the first anchor
+is set and DIIS restarts, because the Fock matrices it holds belong to another
+operator. Only the response of `K_c` enters the SCF after that, so a crude
+grid serves.
+
+`K_c(δ)` rather than `K_c(D) - K_c(D_r)`: the two agree for a linear builder,
+but COSX screens on `|D|`, so it is not linear. The difference of two
+full-density builds carries screening noise that does not shrink as `D`
+approaches `D_r`; in the prototypes the SCF then stalled at max|ΔD| 1e-5 to
+2e-5, failed verification and re-anchored (C32H66: 5 to 6 exact builds and 26
+iterations). `anchored_cosx_exchange_is_linear_in_the_distance_from_the_anchor`
+in `crates/ferric-scf/src/rsh_lr.rs` checks the direct form and that the
+difference form fails the same check.
+
+The reported energy is the exact long-range energy at `D_r` plus its exact
+first-order term in `δ`, with only the second-order term `tr(δ s K_c(δ/s))` from
+the cheap builder
+(`ferric-scf/src/rsh_lr.rs::anchored_energy_correction`). The plain trace
+`tr(D K)` is first order in the COSX error, and COSX's bilinear form is not
+exactly symmetric; that trace left 1.5e-8 Ha on C8H18 / def2-SVP.
+
+When the SCF passes its own gate on an anchored Fock matrix, it does not stop.
+It takes its step, and the next build is exact at the new density, which
+becomes the new anchor; DIIS restarts there. The gate on that exact build
+measures the anchored step that led to it, so the SCF takes one step from the
+exact Fock matrix, and the first gate passed from the build after that on
+stands. A failed gate there means only that the SCF has not settled on the new
+anchor; it keeps iterating, and a passed gate starts another check only if the
+density is then more than the anchor threshold (rms) from the anchor. After
+three anchors every build is exact. (Counting the failed gate as a failed
+check cost C32H66 two more exact builds: the first step after DIIS restarts is
+a plain Roothaan step, larger than the gate.) No build repeats a density.
+DIIS must restart at the check: with the stored anchored Fock matrices, DIIS
+extrapolates back to the old anchor's fixed point and the gate passes there,
+which left 1.3e-10 Ha on C8H18 / def2-SVP. The usual count is two exact builds,
+the anchor and the check.
+`DftResult.rsh_lr` (Python), the printout and the JSON `run_end.extra.rsh_lr`
+(CLI; a `wb97x-l-v` run writes no `run_end` record and reports the counts of
+its reference SCF on stdout only) report `exact_builds`, `cheap_builds`, `anchors` and
+`failed_verifications` (gates failed after a check's exact build, while the SCF
+settled on that anchor). Measurements on linear alkanes up to C64H130 are in
+`prototypes/few_lr/RUNDFT.md` on the prototypes branch.
+
+**Scope.** The non-default routes are closed-shell RKS energies. These are
+refused with an error: gradients (no COSX or LinK erf gradient is wired),
+`symmetry`, `stability_descent`, an open shell, and the response-based paths.
+An anchor on `"link"` is refused too, because that builder is already exact.
+`cosx_final_pass` and `cosx_grid_schedule` belong to `k_builder = "cosx"`; the
+long-range COSX band has neither. A functional without range separation
+builds its exchange as before with these keys set, but they are still
+validated, and the combinations above (`with_gradient=True`, for instance)
+are still refused. A checkpoint records them, and a file written before they
+existed reads as the default.
+
+### Compressed short-range exchange (`rsh_sr_ace`)
+
+With `rsh_sr_exchange = "link"` the short-range band `K[erfc]` is built
+exactly every iteration, which is most of the cost of a large range-separated
+hybrid once the long range is anchored. `[scf] rsh_sr_ace = k` (the same
+keyword on Python `run_dft`) builds it exactly once every `k` Fock builds and,
+in between, uses a frozen low-rank operator compressed from the last exact one
+(adaptively compressed exchange, Lin, JCTC 12, 2242 (2016);
+`ferric-scf/src/rsh_sr_ace.rs`). It implies `rsh_sr_exchange = "link"` (an
+explicit `"fitted"` is an error), and `k = 3` is the value measured.
+
+**The operator.** An exact `K = K[erfc](D_n)` at `D_n = 2 C Cᵀ` gives
+`W = K C` and `M = Cᵀ W`, and the Fock matrix of a frozen build uses
+
+```text
+K_ACE = W M⁻¹ Wᵀ,
+```
+
+which equals `K` on the occupied columns (`K_ACE C = K C`), is symmetric of
+rank at most `nocc`, and is a lower bound of `K` (`K − K_ACE` is a Schur
+complement). Only the `n × nocc` factor is stored. At the first build the
+density is a guess, and `C` is its `nocc` natural orbitals. DIIS restarts at
+every exact build, because Fock matrices from different operators do not
+belong in one subspace (kept across refreshes they stalled the extrapolation
+and cost 7 to 25 exact builds in the prototype).
+
+**The check.** A converged gate on a frozen Fock matrix is not trusted. The
+SCF rebuilds every frozen and anchored operator exactly at the current
+density, takes one step from that exact Fock matrix and lets a gate passed
+from the build after it stand, with the same protocol as the anchored
+long-range route (above; one check serves both when `rsh_lr_anchor` is also
+set). A failed gate there is counted and ends that check: the SCF iterates
+on, and its next passed gate asks for a new exact build rather than standing
+on the old one. When the long-range anchor's distance check starts a check,
+the short range is rebuilt exactly on the same pass. After three failed
+checks every build is exact (DIIS restarts once at the switch and then keeps
+its history), so the fixed point is the exact-short-range SCF.
+The energy of a frozen build is not the trace of `K_ACE`, which is not the
+exact energy away from `D_n`: it is `−¼ c [tr(D_n K(D_n)) + 2 tr((D − D_n)
+K_ACE)]`, exact at `D_n` with the exact first-order term and no
+second-order one, and the energy of every exact build, the verifying one
+included, is exact. A converged run can stop on a frozen build after its
+check, so its reported energy is this model, with an error second order in
+`D − D_n`. The orbitals and orbital energies a converged run returns
+come from its last Fock matrix: when that is a frozen one, the
+virtual-virtual exchange block is the compressed one.
+
+**Not for the long-range band.** Compressing `K[erf]` needed 9 builds
+against the 2 of the anchored route in the prototype, so there is no ACE
+option for it; the long-range band stays on `rsh_lr_exchange` and
+`rsh_lr_anchor`.
+
+**Scope.** Closed-shell RKS energies, with a range-separated functional. A
+refresh interval below 2, a functional that is not range-separated, an
+explicit `rsh_sr_exchange = "fitted"`, `with_gradient=True`, `symmetry`,
+`stability_descent`, an open shell and the response-based paths are errors.
+The J build of an iteration is the route's own (RI-J or DirectJ): on this
+route K is a separate pass from J. A checkpoint records the setting, and a
+file written before it existed reads as off. `DftResult.rsh_lr`, the printout
+and the JSON `run_end.extra.rsh_lr` report `sr_ace`, `sr_exact_builds` and
+`sr_frozen_builds` beside the long-range counts.
+
+**Measured** (wB97X/def2-SVP, COSX long range on the (10, 14) grid, CSB screening, `benchmarks/rsh-sr-ace/run.py`; linear alkanes of `testdata/molecules`, 4 threads on an otherwise idle 4-core box):
+
+| molecule | route | wall (s) | CPU (s) | box load | iters | exact SR | frozen SR | exact LR | failed checks | dE vs exact (Eh) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| alkane_8 | exact SR + exact LR every iteration | 22 | 75 | 2.7 | 10 | 10 | 0 | 10 | 0 | +0.0e+00 |
+| alkane_8 | exact SR, LR anchored | 19 | 74 | 3.0 | 13 | 13 | 0 | 2 | 0 | -9.1e-13 |
+| alkane_8 | SR ACE (k=3), LR anchored | 14 | 52 | 2.4 | 19 | 7 | 12 | 2 | 1 | -8.0e-12 |
+| alkane_32 | exact SR + exact LR every iteration | 290 | 1146 | 4.0 | 10 | 10 | 0 | 10 | 0 | +0.0e+00 |
+| alkane_32 | exact SR, LR anchored | 249 | 972 | 4.0 | 13 | 13 | 0 | 2 | 1 | +9.1e-12 |
+| alkane_32 | SR ACE (k=3), LR anchored | 190 | 730 | 3.9 | 20 | 8 | 12 | 2 | 2 | +5.3e-11 |
+
+The exact-every-iteration row is the reference for the energy difference. Runs used 4 threads on an otherwise idle 4-core box (load about 4 is the run itself). The anchored route needs 13 iterations where the exact one needs 10 because the SCF runs on the anchor until it is set, and the compressed route 19 to 20 because frozen builds converge more slowly per iteration; what it saves is exact short-range builds, 8 of the 20 iterations on C32 (2 failed checks, each followed by a new exact check build). On C32 the 13 exact SR builds of the anchored route become 8, and the wall time falls from 249 s to 190 s (CPU 972 s to 730 s), against 290 s (CPU 1146 s) for exact exchange every iteration, at an energy difference of 5e-11 Eh.
 
 ### In-core integrals (`[scf] eri`)
 
@@ -1136,13 +1624,57 @@ true`. Density-fitting tensors and other integrals are rebuilt by the
 correlated stage, as in a fresh run. Keys and refusals:
 [`[scf]`](../reference/input.md#scf).
 
-In Python, `run_rimp2` (exact energy), `run_ccsd` and `run_ccsd_t` take the
-same three keys as keywords and share their files:
+To make a long correlated job restartable, name one file with
+`reference_file` instead. When the file exists it is read exactly as
+`read_reference` reads it; when it does not, the SCF is solved and saved
+there, as `save_reference` does. A job killed in its correlated stage then
+re-runs without solving the SCF again:
+
+```toml
+[scf]
+reference_file = "water-ref.npz"
+```
+
+A file at that path that is not this run's reference is an error, as with
+`read_reference`; it is never overwritten and the SCF is never solved in its
+place. Move or delete the file to start over. A run that finds no file and
+whose SCF does not converge writes nothing, so the next run solves again.
+`reference_file` cannot be combined with `save_reference` or
+`read_reference`, and, like `read_reference`, not with `check_stability` or
+`stability_descent`.
+
+In Python the same keys (`save_reference`, `read_reference`,
+`reference_file`, `read_reference_other_build`) are keywords of `run_rimp2`
+(exact energy), `run_ccsd`, `run_ccsd_t`, `run_eom_ccsd`, `run_scs_mp2`,
+`run_scs_mp2_2terfc`, `run_attenuated_rimp2`, `run_terfc_rimp2`, `run_mp3`,
+`run_mp2_v`, `run_laplace_mp2`, `run_laplace_sos_mp2`, `run_drpa`,
+`run_linlccd`, `run_rs_mp2_rpa`, `run_pdep_rpa`, `run_omega_ri`, `run_gw`,
+`run_u_gw` and `run_tddft`. The drivers that solve the same reference share
+their files:
 
 ```python
 ferric.run_rimp2(mol, obs, aux, save_reference="water-ref.npz")
 ferric.run_ccsd(mol, obs, aux, read_reference="water-ref.npz")
+ferric.run_mp3(mol, obs, aux, reference_file="water-ref.npz")
 ```
+
+The closed-shell-only drivers (`run_eom_ccsd`, `run_mp3`, `run_mp2_v`, the
+Laplace drivers, `run_drpa`, `run_linlccd`, `run_pdep_rpa`, `run_gw`) refuse a
+file on an open-shell molecule.
+
+Open-shell and Kohn-Sham references are stored too. `run_u_gw` stores its
+UHF, ROHF, UKS or ROKS reference with both spin blocks (and the ROHF spin
+Fock matrices), and `run_tddft` stores its UHF or UKS reference the same way.
+The file's identity holds the reference type, the charge and multiplicity,
+the functional, the DFT and VV10 grids and the range-separation omega, so a
+file solved any other way is refused. `run_gw(xc=...)` and `run_tddft` with a
+functional rebuild v_xc and the f_xc kernel from the read density, which
+gives bitwise the fresh run's quasiparticle and excitation energies. Their
+closed-shell Kohn-Sham reference converges through the level-shift ladder,
+and the file stores only a reference the ladder's first rung converged. A
+reference that needed a later rung (a level shift, ADIIS, a Newton tail or
+Fermi smearing) is used for the run but not saved, with a warning, because a
+read could not restore which rung's settings produced it.
 
 The rules are the CLI's; a refusal raises `ferric.InputError` (a
 `ValueError`). A Python file and a CLI file name different solve routes, so
@@ -1154,6 +1686,70 @@ Measured on sulfamethoxazole / cc-pVDZ (28 atoms, 297 functions),
 build (2026-11-24): a fresh run took 17.3 s and 18.3 s, the run that saved
 the reference 18.9 s (the file is 2.8 MB), and a run reading it 5.3 s and
 5.9 s, with the same RI-MP2 energy to the last bit.
+
+### Density-fitted guess (`df_guess`)
+
+A closed-shell SCF with a four-centre J or K build (or COSX exchange) first
+runs a cheap density-fitted SCF on `def2-universal-jkfit` and starts from its
+density (`[scf] df_guess`, on by default; Python `df_guess=`). From that
+start the exact SCF typically needs 5 or 6 Fock builds instead of about 12
+from the atomic guess, so the pre-stage pays whenever a fitted iteration is
+much cheaper than an exact one.
+
+That holds for compact molecules and for larger or diffuse bases, and fails
+for long, sparse systems in small bases: there Schwarz screening keeps the
+exact build growing roughly as N², while the fitted exchange grows as
+N³ to N⁴. Left unset, `df_guess` therefore decides per run from a cost
+estimate made before any SCF iteration (the Schwarz-surviving quartets against
+the fitted work `naux·nbf²·nocc`; the run log's `df_guess_cost` record has
+the numbers):
+
+- it runs to the fitted SCF's stall point where fitted builds are very cheap
+  (benzene, alkanes, short chains);
+- it stops at a loose threshold where they are cheap but not very cheap;
+- it is skipped where a fitted build costs about as much as an exact one
+  (from about 32 waters in a chain in def2-SVP). The stderr line says so.
+
+A Kohn-Sham pre-stage integrates XC on a coarse 50 × 110 grid: the guess only
+needs a starting density, and on the production grid its grid build and XC
+were most of its cost.
+
+MEASURED 2026-12-20, 4 threads, exact J/K, wall time per run (before = the
+previous default, tight pre-stage on the SCF's own grid; water chains on a
+flat 75 × 302 grid, the others on the default grid):
+
+| system | policy | before | after | `df_guess = false` |
+|---|---|---:|---:|---:|
+| (H2O)8, PBE0/def2-SVP | tight | 7.41 s | 4.98 s | 7.84 s |
+| (H2O)16, PBE0/def2-SVP | tight | 19.20 s | 14.73 s | 21.29 s |
+| (H2O)24, PBE0/def2-SVP | loose | 49.68 s | 37.68 s | 48.67 s |
+| (H2O)32, PBE0/def2-SVP | skipped | 104.69 s | 78.69 s | 79.34 s |
+| (H2O)48, PBE0/def2-SVP | skipped | 320.43 s | 184.99 s | 186.64 s |
+| benzene, HF/aug-cc-pVDZ | tight | 5.73 s | 5.82 s | 8.11 s |
+| benzene, PBE0/aug-cc-pVDZ | tight | 6.34 s | 5.78 s | 7.01 s |
+| benzene, PBE0/def2-TZVP | tight | 8.43 s | 8.30 s | 11.56 s |
+| dodecane, HF/cc-pVDZ | tight | 18.89 s | 19.35 s | 35.45 s |
+| dodecane, PBE0/def2-SVP | tight | 16.56 s | 15.81 s | 30.52 s |
+| C24H50, HF/cc-pVDZ | tight | 90.41 s | 93.30 s | 181.57 s |
+| ferrocene, PBE0/def2-SVP | tight | 13.35 s | 11.47 s | 22.68 s |
+| Mo(CO)6, PBE0/def2-SVP (Mo ECP) | tight | 7.98 s | 7.44 s | 9.28 s |
+
+The Hartree-Fock rows run the same pre-stage before and after (no grid to
+coarsen, same policy), so their differences are run-to-run noise. Final
+energies agree within 5e-10 Ha across the three columns. Ferrocene needs 22
+exact iterations from the atomic guess and 6 after the pre-stage. Water with
+both O-H bonds stretched to 1.5x and N2 at 1.5x its bond length (HF and PBE0,
+def2-SVP/TZVP) reach the same energy with and without it, in 5 or 6 exact
+iterations after it against 10 to 12 without.
+
+**When to set it yourself.** Leave it unset for single-point energies. Set
+`df_guess = false` when you supply a good starting point another way (a
+reference file, `guess_basis`, a nearby geometry) or when you time the exact
+SCF alone. An explicit `df_guess = true` always runs the pre-stage, loosely
+where the estimate would have skipped it. A system whose SCF needs many more
+iterations than usual from the atomic guess (ferrocene above: 22) moves the
+balance toward the pre-stage, so try `df_guess = true` there if the skip line
+appears.
 
 ### Secondary-basis guess (Q-Chem `BASIS2`)
 
@@ -1274,7 +1870,9 @@ in ascending order.
 
 DIIS: Pulay 1980. MOM: Gilbert, Besley & Gill 2008. LinK: Ochsenfeld, White &
 Head-Gordon 1998. COSX: Neese et al. 2009; overlap fit: Izsák & Neese 2011.
-CSB/CSAM screening: Thompson & Ochsenfeld 2017. DFT grids: Becke 1988,
+CSB/CSAM screening: Thompson & Ochsenfeld 2017. Local RI-K: Aquilante,
+Pedersen & Lindh 2007 (LK); Zienau et al. 2009 and Maurer, Clin & Ochsenfeld
+2014 (CDD); related local fitting work in the section above. DFT grids: Becke 1988,
 Treutler & Ahlrichs 1995, Lebedev & Laikov 1999. Functionals through libxc
 (Lehtola et al. 2018): PBE, B3LYP, ωB97X-V, SCAN, r2SCAN, VV10. D3(BJ): Grimme
 et al. 2010, Grimme, Ehrlich & Goerigk 2011. IEF-PCM: Cancès, Mennucci &

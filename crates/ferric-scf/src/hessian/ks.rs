@@ -88,13 +88,15 @@
 
 use super::{
     add_extra_first_order, check_supported_except_functional, cpks_response_with, extra_skeleton,
-    first_order_ao, max_abs, nuclear_term, parts_from_terms, skeleton_hess_1e, skeleton_hess_2e,
-    skeleton_hess_overlap, FockSpec, Reference, RhfHessianParts, TwoElectronBuilder,
+    first_order_ao, hessian_band_bytes, max_abs, nuclear_term, parts_from_terms, rank_local,
+    skeleton_hess_1e, skeleton_hess_2e, skeleton_hess_overlap, Fock1Budget, FockSpec, Reference,
+    RhfHessianParts, TwoElectronBuilder,
 };
 use crate::gradient::build_energy_weighted_density;
 use crate::hessian_df::RijMutants;
 use crate::hessian_df_k::RikMutants;
 use crate::ks_fixed_grid::{FixedGridKs, GridMode, XcGeometry, XcMutants};
+use crate::options::AuxBasis;
 use crate::result::{ScfResult, Spin};
 use crate::rhf::RhfConfig;
 use crate::screening::SchwarzBounds;
@@ -328,10 +330,10 @@ pub fn rks_moving_grid_hessian_check(
             .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production),
     )?;
     grid.check_response_table(prep.nbasis())?;
-    let resolve = |requested: &Option<String>, needed: bool| match requested.as_deref() {
-        None if needed => Some(crate::fock_assembly::DEFAULT_JK_AUX.to_string()),
-        None | Some("") => Some(String::new()),
-        Some(n) => Some(n.to_string()),
+    let resolve = |requested: &Option<AuxBasis>, needed: bool| match requested {
+        None if needed => Some(AuxBasis::default_jk()),
+        None => Some(AuxBasis::Off),
+        Some(a) => Some(a.clone()),
     };
     let hf = RhfConfig {
         xc: None,
@@ -342,7 +344,7 @@ pub fn rks_moving_grid_hessian_check(
     // A pure functional builds no K, whatever `df_k_aux` names.
     let hf = if grid.exact_exchange() == 0.0 {
         RhfConfig {
-            df_k_aux: Some(String::new()),
+            df_k_aux: Some(AuxBasis::Off),
             ..hf
         }
     } else {
@@ -424,23 +426,23 @@ pub(super) fn checklist_config(
     // A pure functional never builds K (the SCF's consumption gate), so a named
     // `df_k_aux` is inert for it and the route records no exchange fit.
     if exx == 0.0 {
-        hf.df_k_aux = Some(String::new());
+        hf.df_k_aux = Some(AuxBasis::Off);
     }
     let Some(route) = crate::gradient::active_df_route(rks) else {
         return Ok(hf);
     };
-    let default = Some(crate::fock_assembly::DEFAULT_JK_AUX);
-    if hf.df_j_aux.is_none() && route.j_aux.as_deref() == default {
-        hf.df_j_aux = route.j_aux.clone();
+    let default = Some(crate::FitBasis::default_jk());
+    if hf.df_j_aux.is_none() && route.j_aux == default {
+        hf.df_j_aux = route.j_aux.clone().map(AuxBasis::Fit);
     }
-    if hf.df_k_aux.is_none() && route.k_aux.as_deref() == default {
-        hf.df_k_aux = route.k_aux.clone();
+    if hf.df_k_aux.is_none() && route.k_aux == default {
+        hf.df_k_aux = route.k_aux.clone().map(AuxBasis::Fit);
     }
     for (what, stated, recorded, named) in [
         ("J", &hf.df_j_aux, &route.j_aux, &config.df_j_aux),
         ("K", &hf.df_k_aux, &route.k_aux, &config.df_k_aux),
     ] {
-        if stated.clone().filter(|v| !v.is_empty()) != *recorded {
+        if stated.as_ref().and_then(AuxBasis::fit) != recorded.as_ref() {
             let key = if what == "J" { "df_j_aux" } else { "df_k_aux" };
             return Err(FerricError::General(format!(
                 "the analytic Kohn-Sham Hessian: the SCF fitted {what} over {recorded:?} but the \
@@ -494,7 +496,7 @@ pub struct KsFits<'a> {
 fn resolve_j_fit(
     rks: &ScfResult,
     config: &RhfConfig,
-) -> Option<(String, usize, crate::df_j::RiJPrecision)> {
+) -> Option<(crate::FitBasis, usize, crate::df_j::RiJPrecision)> {
     if let Some(r) = crate::gradient::active_df_route(rks) {
         return r
             .j_aux
@@ -502,7 +504,7 @@ fn resolve_j_fit(
             .map(|n| (n, r.budget_bytes, r.ri_j_precision));
     }
     // No route: the injected fixed-grid SCF, whose `DfJ::new` is f64.
-    let name = config.df_j_aux.clone().filter(|v| !v.is_empty())?;
+    let name = config.df_j_aux.as_ref().and_then(AuxBasis::fit).cloned()?;
     Some((
         name,
         crate::rhf::resolve_three_index_budget(config.three_index_budget_bytes),
@@ -512,14 +514,18 @@ fn resolve_j_fit(
 
 /// [`resolve_j_fit`] for the exchange: `None` for exact K and for a pure
 /// functional (`exx = 0`, whose SCF never builds K).
-fn resolve_k_fit(rks: &ScfResult, config: &RhfConfig, exx: f64) -> Option<(String, usize)> {
+fn resolve_k_fit(
+    rks: &ScfResult,
+    config: &RhfConfig,
+    exx: f64,
+) -> Option<(crate::FitBasis, usize)> {
     if exx == 0.0 {
         return None;
     }
     if let Some(r) = crate::gradient::active_df_route(rks) {
         return r.k_aux.clone().map(|n| (n, r.budget_bytes));
     }
-    let name = config.df_k_aux.clone().filter(|v| !v.is_empty())?;
+    let name = config.df_k_aux.as_ref().and_then(AuxBasis::fit).cloned()?;
     Some((
         name,
         crate::rhf::resolve_three_index_budget(config.three_index_budget_bytes),
@@ -584,7 +590,8 @@ pub fn rks_fixed_grid_fock_residual(
     if let Some(fit) = fits.j {
         j.fill(0.0);
         let dfbs = (fit.aux)()?;
-        crate::df_j::DfJ::new_with_precision(
+        crate::df_j::DfJ::new_with_precision_on(
+            Some(ctx),
             bounds.op,
             prep,
             &dfbs,
@@ -795,7 +802,7 @@ fn ks_hessian_parts_in_mode(
     let k_fit = resolve_k_fit(rks, config, exx);
     let hf_config = checklist_config(rks, config, exx)?;
     check_supported_except_functional(Reference::Rhf, mol, prep, op, bounds, rks, &hf_config)?;
-    let aux = |name: String| move || crate::df_gradient::aux_basis(mol, &name);
+    let aux = |fit: crate::FitBasis| move || fit.prepare(mol);
     let j_factory = j_fit.clone().map(|(n, _, _)| aux(n));
     let k_factory = k_fit.clone().map(|(n, _)| aux(n));
     let jf = j_factory
@@ -882,7 +889,7 @@ struct FittedTerms {
     first_order: Vec<Array2<f64>>,
     /// The global-pool charge of the first-order Fock / CPHF phase that
     /// follows the RI-K terms (held until the Hessian returns).
-    _cphf_charge: Option<ferric_core::memory::pool::Reservation>,
+    cphf_charge: Option<ferric_core::memory::pool::Reservation>,
 }
 
 /// RI-J (`rij_terms_with_aux`) and RI-K (`rik_channel_terms_with_aux`, the one
@@ -966,44 +973,51 @@ fn fitted_terms(
     Ok(FittedTerms {
         skeleton,
         first_order,
-        _cphf_charge: cphf_charge,
+        cphf_charge,
     })
 }
 
-/// The fitters the CPHF `G` uses: the SCF's own `DfJ` / `DfK` (the mutants
-/// swap in the exact four-centre matrices).
-fn cphf_fitters(
+/// The RI-J fitter the CPHF `G` uses: the SCF's own `DfJ` (a mutant swaps in
+/// the exact four-centre matrix). A collective (its f32 decision is agreed).
+fn cphf_dfj(
+    ctx: &ParallelContext,
     prep: &PreparedBasis,
     op: Operator,
     fits: KsFits<'_>,
     mutants: &KsFixedGridMutants,
-) -> Result<
-    (
-        Option<crate::df_j::DfJ<'static>>,
-        Option<crate::df_k::DfK<'static>>,
-    ),
-    FerricError,
-> {
-    let df_j = match fits.j {
-        Some(fit) if !mutants.exact_j_response => Some(crate::df_j::DfJ::new_with_precision(
+) -> Result<Option<crate::df_j::DfJ<'static>>, FerricError> {
+    match fits.j {
+        Some(fit) if !mutants.exact_j_response => {
+            Ok(Some(crate::df_j::DfJ::new_with_precision_on(
+                Some(ctx),
+                op,
+                prep,
+                &(fit.aux)()?,
+                fit.budget_bytes,
+                fit.precision,
+            )?))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The RI-K fitter the CPHF `G` uses: the SCF's own `DfK` (a mutant swaps in
+/// the exact four-centre matrix). Rank-local.
+fn cphf_dfk(
+    prep: &PreparedBasis,
+    op: Operator,
+    fits: KsFits<'_>,
+    mutants: &KsFixedGridMutants,
+) -> Result<Option<crate::df_k::DfK<'static>>, FerricError> {
+    match fits.k {
+        Some(fit) if !mutants.exact_k_response => Ok(Some(crate::df_k::DfK::new(
             op,
             prep,
             &(fit.aux)()?,
             fit.budget_bytes,
-            fit.precision,
-        )?),
-        _ => None,
-    };
-    let df_k = match fits.k {
-        Some(fit) if !mutants.exact_k_response => Some(crate::df_k::DfK::new(
-            op,
-            prep,
-            &(fit.aux)()?,
-            fit.budget_bytes,
-        )?),
-        _ => None,
-    };
-    Ok((df_j, df_k))
+        )?)),
+        _ => Ok(None),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1024,22 +1038,9 @@ fn rks_fixed_grid_hessian_core(
     fock_consistency(ctx, mol, prep, bounds, rks, grid, fits)?;
     phases.stop(t);
 
-    let natoms = mol.atoms.len();
     let nocc = (mol.nelec() / 2) as usize;
-    let d = rks.density_r();
-    let w = build_energy_weighted_density(rks, nocc);
-    let geo = XcGeometry::new(mol, prep)?;
     let exx = grid.exact_exchange();
-
     let nuclear = nuclear_term(mol, config);
-    let t = phases.begin("1e + overlap skeleton");
-    // `extra_skeleton` is the ECP skeleton here (an external potential is refused).
-    let one_electron =
-        skeleton_hess_1e(prep, natoms, &[], d)? + extra_skeleton(mol, prep, config, d)?;
-    let overlap = skeleton_hess_overlap(prep, natoms, &w)?;
-    phases.stop(t);
-    let t = phases.begin("2e skeleton + J/K first-order");
-    let sub = phases.begin("  fitted RI-J / RI-K terms");
     // Mutants: the RI-K pieces or the CPHF DfK fitted over the RI-J basis.
     let j_for_k = |on: bool| match (on, fits.j, fits.k) {
         (true, Some(j), Some(_)) => KsFits {
@@ -1048,79 +1049,110 @@ fn rks_fixed_grid_hessian_core(
         },
         _ => fits,
     };
-    let fitted = fitted_terms(
-        natoms,
-        prep,
-        op,
-        rks,
-        nocc,
-        exx,
-        j_for_k(mutants.rik_terms_from_j_aux),
-        mutants,
-    )?;
-    phases.stop_nested(sub);
-    // A fitted Coulomb (exchange) term replaces the four-centre Gamma_J
-    // (Gamma_K); the mutants keep the exact one.
-    let keep_j = fits.j.is_none() || mutants.exact_j_skeleton;
-    let keep_k = fits.k.is_none() || mutants.exact_k_skeleton;
-    let c_j = if keep_j { 0.5 } else { 0.0 };
-    let c_k = if keep_k {
-        -0.25 * exx * mutants.skeleton_exx
-    } else {
-        0.0
-    };
-    let sub = phases.begin("  four-centre 2e skeleton");
-    let mut two_electron = if c_j == 0.0 && c_k == 0.0 {
-        Array2::<f64>::zeros((3 * natoms, 3 * natoms))
-    } else {
-        let gam = |mu: usize, nu: usize, la: usize, sg: usize| {
-            c_j * d[(mu, nu)] * d[(la, sg)] + c_k * d[(mu, la)] * d[(nu, sg)]
-        };
-        skeleton_hess_2e(prep, op, bounds, natoms, max_abs(d), &gam)?
-    };
-    phases.stop_nested(sub);
-    phases.stop(t);
-    let t = phases.begin("XC skeleton (2nd derivative)");
-    two_electron += &grid.skeleton_hessian_for(mode, &geo, d, &mutants.xc)?;
-    phases.stop(t);
-    two_electron += &fitted.skeleton;
-    let t = phases.begin("2e skeleton + J/K first-order");
+    // The rank-local steps between the Fock check's collectives and the
+    // CPKS's.
+    let (one_electron, overlap, two_electron, first, kernel, _cphf_charge, df_k, g) =
+        rank_local(ctx, || {
+            let natoms = mol.atoms.len();
+            let d = rks.density_r();
+            let w = build_energy_weighted_density(rks, nocc);
+            let geo = XcGeometry::new(mol, prep)?;
+            let t = phases.begin("1e + overlap skeleton");
+            // `extra_skeleton` is the ECP skeleton here (an external potential is refused).
+            let one_electron =
+                skeleton_hess_1e(prep, natoms, &[], d)? + extra_skeleton(mol, prep, config, d)?;
+            let overlap = skeleton_hess_overlap(prep, natoms, &w)?;
+            phases.stop(t);
+            let t = phases.begin("2e skeleton + J/K first-order");
+            let sub = phases.begin("  fitted RI-J / RI-K terms");
+            let fitted = fitted_terms(
+                natoms,
+                prep,
+                op,
+                rks,
+                nocc,
+                exx,
+                j_for_k(mutants.rik_terms_from_j_aux),
+                mutants,
+            )?;
+            phases.stop_nested(sub);
+            // A fitted Coulomb (exchange) term replaces the four-centre Gamma_J
+            // (Gamma_K); the mutants keep the exact one.
+            let keep_j = fits.j.is_none() || mutants.exact_j_skeleton;
+            let keep_k = fits.k.is_none() || mutants.exact_k_skeleton;
+            let c_j = if keep_j { 0.5 } else { 0.0 };
+            let c_k = if keep_k {
+                -0.25 * exx * mutants.skeleton_exx
+            } else {
+                0.0
+            };
+            let sub = phases.begin("  four-centre 2e skeleton");
+            let mut two_electron = if c_j == 0.0 && c_k == 0.0 {
+                Array2::<f64>::zeros((3 * natoms, 3 * natoms))
+            } else {
+                let gam = crate::gradient::Gamma::new()
+                    .coulomb(c_j, d, d)
+                    .exchange(c_k, d, d);
+                skeleton_hess_2e(prep, op, bounds, natoms, &gam, hessian_band_bytes(config))?
+            };
+            phases.stop_nested(sub);
+            phases.stop(t);
+            let t = phases.begin("XC skeleton (2nd derivative)");
+            two_electron += &grid.skeleton_hessian_for(mode, &geo, d, &mutants.xc)?;
+            phases.stop(t);
+            two_electron += &fitted.skeleton;
+            let t = phases.begin("2e skeleton + J/K first-order");
 
-    let no_density = Array2::<f64>::zeros(d.dim());
-    let fitted_j_first = fits.j.is_some() && !mutants.exact_j_first_order;
-    let fitted_k_first = fits.k.is_some() && !mutants.exact_k_first_order;
-    let spec = FockSpec {
-        coulomb: if fitted_j_first { &no_density } else { d },
-        exchange: if fitted_k_first { &no_density } else { d },
-        k_scale: 0.5 * exx * mutants.fock_exx,
-    };
-    let sub = phases.begin("  first-order 1e + four-centre Fock");
-    let mut first = first_order_ao(prep, op, bounds, natoms, &[], &[spec])?;
-    add_extra_first_order(&mut first, mol, prep, config)?;
-    phases.stop_nested(sub);
-    for (f, g) in first.f1[0].iter_mut().zip(&fitted.first_order) {
-        *f += g;
-    }
-    phases.stop(t);
-    let t = phases.begin("XC first-order Fock");
-    let vx = grid.first_order_fock_for(mode, &geo, d, &mutants.xc)?;
-    phases.stop(t);
-    for (f, v) in first.f1[0].iter_mut().zip(vx) {
-        *f += &v;
-    }
-    let t = phases.begin("XC response kernel build");
-    let kernel = grid.response_mo(
-        &geo,
-        d,
-        (rks.mos_r(), nocc),
-        mutants.response_fxc,
-        mutants.response_gradient,
-    )?;
-    phases.stop(t);
-    let t = phases.begin("CPKS fitted J/K construction");
-    let (df_j, df_k) = cphf_fitters(prep, op, j_for_k(mutants.cphf_dfk_from_j_aux), mutants)?;
-    phases.stop(t);
-    let g = TwoElectronBuilder::new(ctx, prep, bounds)?
+            let no_density = Array2::<f64>::zeros(d.dim());
+            let fitted_j_first = fits.j.is_some() && !mutants.exact_j_first_order;
+            let fitted_k_first = fits.k.is_some() && !mutants.exact_k_first_order;
+            let spec = FockSpec {
+                coulomb: if fitted_j_first { &no_density } else { d },
+                exchange: if fitted_k_first { &no_density } else { d },
+                k_scale: 0.5 * exx * mutants.fock_exx,
+            };
+            let sub = phases.begin("  first-order 1e + four-centre Fock");
+            let fock1 = Fock1Budget::for_run(config, fitted.cphf_charge.is_some());
+            let mut first = first_order_ao(prep, op, bounds, natoms, &[], &[spec], fock1)?;
+            add_extra_first_order(&mut first, mol, prep, config)?;
+            phases.stop_nested(sub);
+            for (f, g) in first.f1[0].iter_mut().zip(&fitted.first_order) {
+                *f += g;
+            }
+            phases.stop(t);
+            let t = phases.begin("XC first-order Fock");
+            let vx = grid.first_order_fock_for(mode, &geo, d, &mutants.xc)?;
+            phases.stop(t);
+            for (f, v) in first.f1[0].iter_mut().zip(vx) {
+                *f += &v;
+            }
+            let t = phases.begin("XC response kernel build");
+            let kernel = grid.response_mo(
+                &geo,
+                d,
+                (rks.mos_r(), nocc),
+                mutants.response_fxc,
+                mutants.response_gradient,
+            )?;
+            phases.stop(t);
+            let t = phases.begin("CPKS fitted J/K construction");
+            let df_k = cphf_dfk(prep, op, j_for_k(mutants.cphf_dfk_from_j_aux), mutants)?;
+            phases.stop(t);
+            let g = TwoElectronBuilder::new(ctx, prep, bounds)?;
+            Ok((
+                one_electron,
+                overlap,
+                two_electron,
+                first,
+                kernel,
+                fitted.cphf_charge,
+                df_k,
+                g,
+            ))
+        })?;
+    let df_j = cphf_dfj(ctx, prep, op, j_for_k(mutants.cphf_dfk_from_j_aux), mutants)?;
+    let g = g
+        .with_band_bytes(hessian_band_bytes(config))
         .fitted(df_j, df_k, false)
         .with_xc_mo_response(&kernel, exx * mutants.response_exx)
         .with_density_path_k_if(mutants.cphf_density_path_k);

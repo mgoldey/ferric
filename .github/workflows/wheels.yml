@@ -106,32 +106,25 @@ env:
   # Same reasoning as ci.yml: rayon owns ferric's parallelism, OpenBLAS must
   # not also spawn a thread pool underneath it.
   OPENBLAS_NUM_THREADS: "1"
-  # Same reasoning as ci.yml's OPENBLAS_CORETYPE=Haswell (see the long
-  # comment there): OpenBLAS's DYNAMIC_ARCH runtime dispatch produced GARBAGE
-  # numerics on a Zen 4 GitHub runner (run 33213558759, 2026-08-28) that never
-  # reproduced locally. A wheel is worse exposure than ci.yml's own binary:
-  # ci.yml runs on GitHub-chosen hardware we can inspect after the fact, but
-  # a wheel built here runs on WHATEVER CPU the eventual `pip install` user
-  # has, unknown to us and never inspectable. Forcing the mature Haswell/AVX2
-  # kernel set at import time (ferric's pymodule init reads this env var --
-  # see crates/ferric-python/src/lib.rs) trades peak throughput on newer
-  # chips for not shipping a numerics bug to a stranger's machine. If this
-  # ever needs lifting, it should be re-derived from a NEWER measurement, not
-  # assumed fixed by "later OpenBLAS", since the failure never reproduced
-  # locally and so was never root-caused to a specific dispatch table.
-  OPENBLAS_CORETYPE: Haswell
+  # No OPENBLAS_CORETYPE here. The wheel's OpenBLAS is built with runtime
+  # kernel dispatch limited to two kernel sets, Haswell (AVX2) and SkylakeX
+  # (AVX-512); see the "OpenBLAS" block of build-native-deps.sh. An
+  # OPENBLAS_CORETYPE set at workflow level would pin the smoke test to one of
+  # them; the smoke test's "Bundled OpenBLAS kernels" step checks the set each
+  # runner picks instead. (The old Haswell pin never reached the wheel's own library:
+  # it was built without DYNAMIC_ARCH, and OPENBLAS_CORETYPE is read only by
+  # DYNAMIC_ARCH builds.)
   LIBINT_VERSION: "2.7.2"
   # ferric's small libint2 export (derivatives: 4-centre 2, 3- and 2-centre 1,
   # one-body 2). See the libint2 block in build-native-deps.sh.
   LIBINT_URL: https://github.com/mgoldey/ferric/releases/download/libint-2.7.2-ferric-small-1/libint-2.7.2-ferric-small-1.tgz
   LIBINT_SHA256: 123b744cd744b19c4ca8401b3a58ed7fca3680bc638519edd806501b5919a48b  # pragma: allowlist secret
-  # Deliberately pinned well past 0.3.20 (the version ci.yml documents as
-  # producing garbage on Zen 4/Sapphire Rapids) rather than "latest" at build
-  # time. Building from source (below) rather than trusting whatever the
-  # manylinux image or a distro repo happens to carry is the whole point:
-  # nobody has re-run the ci.yml incident's reproduction against this
-  # version, so this is a documented BEST GUESS, not a cleared hazard -- see
-  # the "OpenBLAS build" step and the PR description.
+  # Pinned, built from source (below), never the manylinux image's or a
+  # distro's copy. 0.3.27 plus one backported fix
+  # (scripts/wheels/openblas-patches/). Before moving it: 0.3.30 had a GEMM
+  # partitioning race (reverted in 0.3.31), and 0.3.34 crashes its Haswell and
+  # Zen kernels on Zen 4/5 (OpenBLAS #6013, #6021; fixed on develop by #6014,
+  # #6027, #6213, in no release as of 2026-12-20).
   OPENBLAS_VERSION: "0.3.27"
   # OpenBLAS's maximum thread count is fixed at BUILD time (NUM_THREADS).
   # Unset, it is the build machine's core count: the 0.1.0rc11 wheel, built
@@ -219,7 +212,10 @@ jobs:
       # it isn't a source input like OPENBLAS_VERSION/LIBXC_VERSION/etc, and
       # it's only ever read by this job's own cache key (both occurrences,
       # restore and save, below).
-      NATIVE_DEPS_CACHE_VERSION: v2
+      # v3: libxc built with -DDISABLE_KXC=ON (2026-11-24).
+      # v4: OpenBLAS with DYNAMIC_LIST="HASWELL SKYLAKEX" and the SYRK
+      #     work-area backport (2026-12-20).
+      NATIVE_DEPS_CACHE_VERSION: v4
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -241,10 +237,10 @@ jobs:
       # The skip now lives at the WORKFLOW level instead: `cache-hit` from
       # this restore step gates the docker-build step below via `if:`.
       #
-      # native-deps-v2, not v1: deliberately a DIFFERENT namespace than the
-      # pre-#16 cache key (which was native-deps-${{ NATIVE_DEPS_CACHE_VERSION
-      # == v1 }}-...), so a stale entry from before this job existed can never
-      # get restored here by coincidence.
+      # The key starts native-deps-<NATIVE_DEPS_CACHE_VERSION>- (v3 since the
+      # no-KXC libxc; see the job env above). Each bump is a new namespace:
+      # v2 kept this job apart from the pre-#16 v1 entries, and v3 keeps the
+      # KXC-on libxc builds of v2 from ever being restored here.
       #
       # This key's NAME never collides with ci.yml's (`libint-*`, `cargo-v3-*`
       # -- disjoint prefixes), but GitHub Actions caches are budgeted PER
@@ -269,7 +265,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ github.workspace }}/native-deps-cache
-          key: native-deps-${{ env.NATIVE_DEPS_CACHE_VERSION }}-manylinux_2_28-openblas${{ env.OPENBLAS_VERSION }}-threads${{ env.OPENBLAS_MAX_THREADS }}-libxc${{ env.LIBXC_VERSION }}-libint${{ env.LIBINT_SHA256 }}-eigen${{ env.EIGEN_VERSION }}
+          key: native-deps-${{ env.NATIVE_DEPS_CACHE_VERSION }}-manylinux_2_28-openblas${{ env.OPENBLAS_VERSION }}-threads${{ env.OPENBLAS_MAX_THREADS }}-libxc${{ env.LIBXC_VERSION }}-libint${{ env.LIBINT_SHA256 }}-eigen${{ env.EIGEN_VERSION }}-obpatch${{ hashFiles('scripts/wheels/openblas-patches/**') }}
 
       # Same reasoning as build-wheels' own "Free runner disk space" step
       # (unchanged below) -- this job pulls the same multi-GB manylinux_2_28
@@ -313,6 +309,8 @@ jobs:
           LIBINT_URL="$6"
           LIBINT_SHA256="$7"
           OPENBLAS_MAX_THREADS="$8"
+          # The checkout (docker run -w): openblas-patches/ lives there.
+          REPO_ROOT="$PWD"
           mkdir -p "$PREFIX"
 
           # AlmaLinux 8 base image: gcc-toolset-12 gets us a C++17 compiler new
@@ -379,25 +377,65 @@ jobs:
           NPROC=$(nproc)
 
           # --- OpenBLAS (dynamic; auditwheel/maturin vendors the .so) ---
-          # DYNAMIC_ARCH=1 is OpenBLAS's OWN runtime-dispatch feature -- the
-          # exact mechanism ci.yml's incident blames for the Zen 4 garbage
-          # result. Turning it OFF and building a single fixed TARGET instead
-          # trades "picks the best kernel per-CPU at runtime" for "always
-          # runs the kernel we tested", which is the safer default for a
-          # binary artifact going to unknown hardware. TARGET=HASWELL matches
-          # the OPENBLAS_CORETYPE=Haswell runtime workaround above -- if that
-          # env var is ever lifted, this TARGET must be reconsidered too, they
-          # are the same tradeoff made twice.
+          # Runtime kernel dispatch (DYNAMIC_ARCH=1) limited to TWO kernel
+          # sets: HASWELL (AVX2) and SKYLAKEX (AVX-512). PRESCOTT is always
+          # added by OpenBLAS as the floor; TARGET=HASWELL keeps the wheel's
+          # baseline at AVX2, as before. Every AVX-512 CPU (Skylake-SP and
+          # later Xeons, Zen 4/5, and AVX-512 CPUs this version does not
+          # know) runs SKYLAKEX: OpenBLAS detects Zen 4 and Sapphire Rapids as
+          # COOPERLAKE / SAPPHIRERAPIDS and, those not being compiled, remaps
+          # them to SKYLAKEX at compile time. This is the list NumPy and SciPy
+          # ship (MacPython/openblas-libs tools/build_steps.sh, since
+          # 2024-08). Measured 2026-12-19 on a 4-core AVX-512 Xeon: RI-MP2 on
+          # a 48-atom water chain takes 7.3 s on SKYLAKEX and 9.3 s on
+          # HASWELL, same energy to 1e-10 Ha.
+          #
+          # Never add COOPERLAKE (or SAPPHIRERAPIDS) to the list. ci.yml's
+          # 2026-08-28 incident (run 33213558759) was OpenBLAS 0.3.20's
+          # COOPERLAKE kernel set, whose DGEMM is O(1) wrong at any thread
+          # count: reproduced 2026-12-20 by forcing OPENBLAS_CORETYPE=Cooperlake
+          # on a 0.3.20 DYNAMIC_ARCH build (Ferric then fails the DF metric
+          # Cholesky, as in the incident). 0.3.20 picks COOPERLAKE only on
+          # Intel CPUs with AVX512_BF16; on Zen 4 it runs its AVX2 ZEN set,
+          # which passes the same checks. In double precision COOPERLAKE adds
+          # nothing over SKYLAKEX (KERNEL.COOPERLAKE includes KERNEL.SKYLAKEX).
+          #
+          # The patches backport OpenBLAS #6235 (threaded SYRK/HERK wrote past
+          # its work area for large N, also through threaded POTRF; OpenBLAS
+          # #6224) and map AMD Excavator (AVX2) to HASWELL: cores missing from
+          # DYNAMIC_LIST are aliased, ZEN to HASWELL but EXCAVATOR only to
+          # SANDYBRIDGE/NEHALEM/PRESCOTT, so unpatched it would get PRESCOTT.
+          #
+          # Forcing OPENBLAS_CORETYPE=Haswell is unsupported on AVX-512 AMD
+          # CPUs: on one Zen 4 (EPYC 9V74) and one Zen 5 (EPYC 9V45) smoke
+          # runner the forced Haswell DGEMM of this build died with SIGSEGV
+          # (runs 50597838187, 50614464219), though it passed on another
+          # 9V45 host; root cause not found. The unforced SKYLAKEX set passed
+          # on every AVX-512 host. Unforced, those CPUs never run Haswell.
           cd /tmp
           wget -q https://github.com/OpenMathLib/OpenBLAS/releases/download/v${OPENBLAS_VERSION}/OpenBLAS-${OPENBLAS_VERSION}.tar.gz
           tar xzf OpenBLAS-${OPENBLAS_VERSION}.tar.gz
           cd OpenBLAS-${OPENBLAS_VERSION}
+          for p in "$REPO_ROOT"/scripts/wheels/openblas-patches/${OPENBLAS_VERSION}-*.patch; do
+            [ -e "$p" ] || continue
+            echo "applying $(basename "$p")"
+            patch -p1 --forward < "$p"
+          done
           # NUM_THREADS: see OPENBLAS_MAX_THREADS in the workflow env.
-          make -j"$NPROC" DYNAMIC_ARCH=0 TARGET=HASWELL USE_THREAD=1 USE_OPENMP=0 NO_STATIC=0 NO_SHARED=0 \
+          make -j"$NPROC" DYNAMIC_ARCH=1 DYNAMIC_LIST="HASWELL SKYLAKEX" TARGET=HASWELL \
+            USE_THREAD=1 USE_OPENMP=0 NO_STATIC=0 NO_SHARED=0 \
             NUM_THREADS="$OPENBLAS_MAX_THREADS"
           make PREFIX="$PREFIX" install
 
-          # --- libxc (dynamic; ferric-dft/build.rs: `cargo:rustc-link-lib=xc`) ---
+          # --- libxc (static: BUILD_SHARED_LIBS defaults OFF, so the .a is
+          # linked into ferric.abi3.so; ferric-dft/build.rs: `cargo:rustc-link-lib=xc`) ---
+          # -DDISABLE_KXC=ON: ferric calls only xc_*_exc_vxc and xc_*_fxc
+          # (crates/ferric-dft/src/libxc.rs), never a third derivative, and the
+          # kxc code was ~60% of libxc's bytes: measured 2026-11-24 (gcc 13,
+          # this exact configure line, local build) it takes -17.4 MB off the
+          # deflated extension. exc/vxc/fxc are bitwise identical with and without it
+          # (all 1358 functional/spin pairs, both spins, hashed raw outputs),
+          # and so are KS-DFT and TDDFT energies.
           cd /tmp
           wget -q https://gitlab.com/libxc/libxc/-/archive/${LIBXC_VERSION}/libxc-${LIBXC_VERSION}.tar.gz
           echo "${{ env.LIBXC_SHA256 }}  libxc-${LIBXC_VERSION}.tar.gz" | sha256sum -c -
@@ -417,7 +455,7 @@ jobs:
           cmake .. -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DDISABLE_KXC=OFF
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DDISABLE_KXC=ON
           make -j"$NPROC"
           make install
 
@@ -517,7 +555,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ github.workspace }}/native-deps-cache
-          key: native-deps-${{ env.NATIVE_DEPS_CACHE_VERSION }}-manylinux_2_28-openblas${{ env.OPENBLAS_VERSION }}-threads${{ env.OPENBLAS_MAX_THREADS }}-libxc${{ env.LIBXC_VERSION }}-libint${{ env.LIBINT_SHA256 }}-eigen${{ env.EIGEN_VERSION }}
+          key: native-deps-${{ env.NATIVE_DEPS_CACHE_VERSION }}-manylinux_2_28-openblas${{ env.OPENBLAS_VERSION }}-threads${{ env.OPENBLAS_MAX_THREADS }}-libxc${{ env.LIBXC_VERSION }}-libint${{ env.LIBINT_SHA256 }}-eigen${{ env.EIGEN_VERSION }}-obpatch${{ hashFiles('scripts/wheels/openblas-patches/**') }}
 
       - name: Keep native-deps-cache out of the wheel / git
         run: echo "native-deps-cache/" >> .git/info/exclude
@@ -695,7 +733,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # RELEASING: push a `vX.Y.Z` tag; there is NOTHING TO COMMIT. main carries
+      # RELEASING: push a `vX.Y.Z` tag; there is NO VERSION TO COMMIT and no
+      # changelog to date (the release notes are GitHub's generated ones, plus
+      # a CHANGELOG.md section when the tag happens to have one). main carries
       # a `.devN` placeholder version that release builds never ship. On a tag
       # build the version comes from the tag, and the guarantee that a release
       # wheel is never from a dirty or unidentified tree is built from gates
@@ -869,6 +909,13 @@ jobs:
           name: libint-large
           path: libint-large
 
+      - name: Download the large libint2's licence texts (largeam)
+        if: matrix.variant == 'largeam'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: libint-licenses
+          path: libint-licenses
+
       # The small libint2 must be GONE from the native prefix, not just
       # shadowed: CPATH and LIBRARY_PATH below still name native-deps-cache
       # (for OpenBLAS and libxc), so its 2.7.2 headers or libint2.a would
@@ -978,7 +1025,23 @@ jobs:
           # `--strip` removes .symtab/.strtab from the extension (13.4 MB raw,
           # about 3 MB of the zipped wheel); only debuggers and symbolised Rust
           # backtraces read them. release-check fails a Linux PyPI wheel that still carries .symtab.
-          args: --release --strip --out dist --features abi3 -i python3.10
+          # `--profile wheel` (Cargo.toml) is release plus fat LTO in one
+          # codegen unit, with opt-level "s" only on cold leaf crates (CLI and
+          # config parsing, export, the TOML/JSON/Python-literal parsers),
+          # never on ferric-python, whose opt-level the whole LTO pipeline
+          # takes. Measured 2026-11-25 against `--release` of the same tree,
+          # both local builds with libint2 and libxc linked dynamically so the
+          # extension is Rust plus the small C++ integral shim: ferric.abi3.so 22.81 -> 22.35 MB deflated
+          # (-0.46 MB); packed-double arithmetic instructions 16,715 -> 18,997
+          # (vectorisation kept). Single-thread CPU time (RAYON/OPENBLAS
+          # threads 1), ABBA-ordered pairs, median wheel/release ratio [range]:
+          # octane cc-pVDZ B3LYP 0.996 [0.967-1.054] (14 pairs), r2SCAN 0.975
+          # [0.953-1.001] (6), benzene B3LYP TDA 0.972 [0.925-1.054] (6),
+          # dimethyl ether CCSD 0.995 [0.959-1.041] (14), butane direct
+          # RHF 0.991 [0.962-1.016] (6): no regression beyond run-to-run
+          # noise, and every energy bitwise identical. The fat LTO link adds
+          # a few minutes of build (465 s vs 377 s locally, 2 jobs).
+          args: --profile wheel --strip --out dist --features abi3 -i python3.10
           # Runs BEFORE the build, INSIDE THE SAME SHELL SCRIPT that then
           # invokes `maturin build` (maturin-action concatenates
           # before-script-linux and the build command into one generated
@@ -1019,7 +1082,135 @@ jobs:
             export LD_LIBRARY_PATH="$LIBINT2_PREFIX/lib:$NATIVE_PREFIX/lib:$NATIVE_PREFIX/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
             export LIBRARY_PATH="$LIBINT2_PREFIX/lib:$NATIVE_PREFIX/lib:$NATIVE_PREFIX/lib64${LIBRARY_PATH:+:$LIBRARY_PATH}"
             export CPATH="$NATIVE_PREFIX/include${CPATH:+:$CPATH}"
+            # Strip the shared libraries the repair will copy into
+            # ferric.libs/ (OpenBLAS, libgfortran, libquadmath) BEFORE it
+            # copies and patches them: stripping after the repair's patchelf
+            # rewrite is the order patchelf warns against. --strip-unneeded
+            # keeps the dynamic symbol table, so linking and loading are
+            # unchanged. Both are throwaway copies (this job's native-deps
+            # download and the --rm container's /usr/lib64).
+            for lib in $(readlink -f "$NATIVE_PREFIX"/lib/libopenblas*.so* /usr/lib64/libgfortran.so.5 /usr/lib64/libquadmath.so.0 | sort -u); do
+              before=$(stat -c %s "$lib")
+              strip --strip-unneeded "$lib"
+              echo "strip --strip-unneeded $lib: $before -> $(stat -c %s "$lib") bytes"
+            done
 
+      # The libraries compiled into or bundled with the Linux wheel carry
+      # their licence texts in dist-info/licenses/third-party/, as the macOS
+      # and Windows wheels already do (wheels-macwin.yml): libint2 (LGPL-3.0,
+      # static in pypi, a bundled shared library in largeam), libxc, Eigen,
+      # libecpint, Faddeeva, OpenBLAS, and the GCC runtime (libgfortran,
+      # libquadmath) the repair bundles. Each text is taken from the source
+      # pinned in this file's env; largeam uses conda-forge's libint2 texts.
+      # Runs before the advzip repack, which then recompresses these members
+      # too and checks RECORD over them.
+      - name: Add the bundled libraries' licence texts
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          lic="$RUNNER_TEMP/third-party-licences"
+          rm -rf "$lic"
+          if [ "$VARIANT" = largeam ]; then
+            scripts/wheels/collect-licenses-linux.sh "$lic" largeam "$PWD/libint-licenses"
+          else
+            scripts/wheels/collect-licenses-linux.sh "$lic" pypi
+          fi
+          whl="$(ls dist/*.whl)"
+          python3 -I scripts/wheels/add_licenses.py "$whl" "$lic"/*.txt
+          python3 -I - "$whl" "$lic" << 'PY'
+          import os, sys, zipfile
+          whl, lic = sys.argv[1], sys.argv[2]
+          want = sorted(os.listdir(lic))
+          z = zipfile.ZipFile(whl)
+          got = sorted(n.rsplit("/", 1)[1] for n in z.namelist() if "/licenses/third-party/" in n)
+          if got != want:
+              sys.exit(f"::error::third-party licence texts in the wheel {got} != collected {want}")
+          if z.testzip() is not None:
+              sys.exit("::error::wheel fails its CRC check after adding licence texts")
+          print(f"{len(got)} third-party licence texts in {os.path.basename(whl)}")
+          PY
+
+      # pypi only: rewrite every member with advzip -3 (7-Zip's deflate
+      # encoder). Not the strongest deflate there is: -4 (zopfli) is, but on
+      # a 60 MB slice of the libint2 code it saved only a further 0.2%
+      # (20.04 -> 20.00 MB) for about three times the CPU time, so -3 was
+      # chosen for cost. Only the compressed streams change: each member's
+      # bytes, CRC and the RECORD hashes stay exactly what the build produced,
+      # which the check below proves before the wheel is used. Measured
+      # locally 2026-11-24: about 6% off the libint2 code and 2% off the Rust
+      # code, roughly 5 MB of the PyPI wheel; a few minutes of runner time
+      # (estimated from local timings, not measured on a runner).
+      - name: Repack the wheel with advzip -3 (pypi)
+        if: matrix.variant == 'pypi'
+        run: |
+          set -euo pipefail
+          # Ubuntu's advancecomp (2.x on 22.04). apt mirrors flake, so retry;
+          # log the installed version so a size change can be traced to it.
+          for attempt in 1 2 3; do
+            if sudo apt-get update -q >/dev/null && sudo apt-get install -y -q advancecomp >/dev/null; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              echo "::error::apt-get install advancecomp failed 3 times"
+              exit 1
+            fi
+            sleep $((attempt * 20))
+          done
+          echo "advancecomp $(dpkg-query -W -f='${Version}' advancecomp)"
+          whl="$(ls dist/*.whl)"
+          before=$(stat -c %s "$whl")
+          members="$RUNNER_TEMP/members-before.txt"
+          python3 -I - "$whl" > "$members" << 'PY'
+          import sys, zipfile
+          for i in zipfile.ZipFile(sys.argv[1]).infolist():
+              print(i.filename, i.CRC, i.file_size, i.external_attr, i.date_time)
+          PY
+          advzip --recompress -3 "$whl"
+          python3 -I - "$whl" "$members" << 'PY'
+          import base64, csv, hashlib, io, sys, zipfile
+          whl, before = sys.argv[1], open(sys.argv[2]).read().splitlines()
+          z = zipfile.ZipFile(whl)
+          after = [f"{i.filename} {i.CRC} {i.file_size} {i.external_attr} {i.date_time}" for i in z.infolist()]
+          if after != before:
+              sys.exit("::error::advzip changed the wheel's member list, sizes, CRCs or attributes")
+          bad = z.testzip()
+          if bad:
+              sys.exit(f"::error::{bad} fails its CRC after the repack")
+          record = next(n for n in z.namelist() if n.endswith(".dist-info/RECORD"))
+          for path, digest, size in csv.reader(io.StringIO(z.read(record).decode())):
+              if not digest:
+                  continue
+              algo, want = digest.split("=", 1)
+              got = base64.urlsafe_b64encode(hashlib.new(algo, z.read(path)).digest()).rstrip(b"=").decode()
+              if got != want or int(size) != z.getinfo(path).file_size:
+                  sys.exit(f"::error::{path} no longer matches RECORD after the repack")
+          print("repacked wheel: members, CRCs and RECORD hashes unchanged")
+          PY
+          echo "repack: $before -> $(stat -c %s "$whl") bytes"
+
+      # Wheel-size note: what the PyPI wheel's bytes are (nightly 45485448068,
+      # 2026-11-24: 105,346,503 bytes, before the profile/strip/repack work).
+      # ferric.abi3.so (283.7 MB raw) is about 93% of it: the static small
+      # libint2 (the second-derivative integral code; ~47 MB deflated by
+      # subtraction), static libxc, then ~23 MB deflated of Rust, of which
+      # libint2's Yukawa/Slater Chebyshev table (TennoGmEval, 7.8 MB of
+      # doubles that do not compress) is the largest single object.
+      # OpenBLAS + libgfortran + libquadmath are ~7 MB. The bundled basis
+      # sets are 0.6 MB (crates/ferric-core/build.rs). Rust growth lands
+      # here at ~0.4 MB deflated per 1 MB raw; that is what pushed the
+      # 2026-11-22..24 nightlies over the cap (+3.2 MB raw). The levers
+      # already pulled: --strip, the small libint2 export, libxc without kxc
+      # (build-native-deps), Cargo's `wheel` profile, stripping the vendored
+      # libraries, the advzip repack. Their effects, each measured locally
+      # (2026-11-24/25), as deltas: libxc without kxc -17.4 MB; the `wheel`
+      # profile -0.46 MB; stripping the vendored libraries a few hundred KB
+      # (OpenBLAS -0.14 MB); advzip -3 about -4.5 MB. Applied to the
+      # 105.3 MB nightly that is about 83 MB. That figure is an arithmetic
+      # projection from local builds of a different configuration (dynamic
+      # libint2/libxc, gcc 13, a different libint2 build), not a
+      # CI-equivalent build; the first nightly after the merge is the real
+      # number.
       - name: Wheel size / contents sanity check
         env:
           VARIANT: ${{ matrix.variant }}
@@ -1045,12 +1236,27 @@ jobs:
           fi
           for whl in dist/*.whl; do
             echo "--- $whl ---"
-            python3 -m zipfile -l "$whl" | grep -iE '\.so|openblas|libxc|libint' || true
+            # Top 15 members by compressed size, so growth can be attributed
+            # by diffing two runs' logs.
+            python3 -I - "$whl" << 'PY'
+          import sys, zipfile
+          infos = sorted(zipfile.ZipFile(sys.argv[1]).infolist(), key=lambda i: -i.compress_size)
+          print(f"{'compressed':>12} {'raw':>12}  member")
+          for i in infos[:15]:
+              print(f"{i.compress_size:>12} {i.file_size:>12}  {i.filename}")
+          rest = infos[15:]
+          print(f"{sum(i.compress_size for i in rest):>12} {sum(i.file_size for i in rest):>12}  ({len(rest)} more)")
+          PY
             size=$(stat -c %s "$whl")
             echo "size: $size bytes ($((size * 100 / limit))% of $where limit)"
             if [ "$size" -ge "$limit" ]; then
               echo "::error::$whl is $size bytes, over $where $limit-byte limit"
               exit 1
+            fi
+            # Warn from 95% of the cap (99,614,720 bytes for PyPI) so drift
+            # shows on the nightly's summary weeks before it fails a tag.
+            if [ "$((size * 100))" -ge "$((limit * 95))" ]; then
+              echo "::warning::$whl is $size bytes, $((size * 100 / limit))% of $where $limit-byte limit (warning from 95%); see the wheel-size note at this step"
             fi
             # Which libint2 is inside: the pypi wheel links the small one
             # statically, so NO bundled libint2; the largeam wheel must carry
@@ -1416,7 +1622,7 @@ jobs:
           esac
           grep -qxF "$want" /tmp/version.txt || { echo "::error::ferric --version lacks the line: $want"; exit 1; }
 
-      - name: Smoke test -- import + RHF energy on the built wheel
+      - name: Smoke test -- import, RHF, KS-DFT and TDA on the built wheel
         run: |
           set -euo pipefail
           source /tmp/smoke-venv/bin/activate
@@ -1487,6 +1693,54 @@ jobs:
           )
           assert len(freq.frequencies) == 3
 
+          # KS-DFT and linear response through the libxc this wheel ships
+          # (7.0.0, built with -DDISABLE_KXC=ON in build-native-deps):
+          # exc/vxc in the B3LYP and r2SCAN SCFs, fxc in the TDA kernel. A
+          # libxc missing an entry point ferric needs, or a miscompiled one,
+          # fails here rather than in a user's first DFT run. Water/cc-pVDZ
+          # at testdata/molecules/water.xyz. References: the wheel-profile
+          # extension linked against libxc 7.0.0 built with this workflow's
+          # exact configure line (2026-11-25, local gcc 13); the B3LYP energy
+          # and TDA root re-taken from this workflow's own wheel on 2026-12-03,
+          # after the pair-major RI-JK default (f64 RI-J where the old default
+          # stored f32) moved them by 6.7e-7 and 1.3e-7. The new B3LYP energy
+          # matches PySCF's density-fitted B3LYP on the same fit and geometry
+          # to 1.3e-9 (testdata/reference/validation/b2plyp_pyscf/
+          # h2o_cc-pvdz.json, b3lyp_control). OpenBLAS kernel
+          # changes (OPENBLAS_CORETYPE Haswell/SkylakeX/Prescott) and libxc
+          # 5.2 vs 7.0 moved them by at most 2e-13; 1e-8 is that margin with
+          # room for compiler differences, and still far below any change of
+          # functional or kernel. About 5 s.
+          water_ref = ferric.Molecule.from_xyz_string(
+              "3\nwater\n"
+              "O   0.000000   0.000000   0.117790\n"
+              "H   0.000000   0.755453  -0.471161\n"
+              "H   0.000000  -0.755453  -0.471161\n",
+              charge=0, multiplicity=1,
+          )
+          dz = ferric.BasisSet.bundled("cc-pvdz")
+          # Every value is computed and printed before any is checked, so one
+          # failing run reports all three differences, not just the first.
+          checks = []
+          for functional, ref in (("b3lyp", -76.420410200693), ("r2scan", -76.381419872775)):
+              ks = ferric.run_ksdft(water_ref, dz, functional=functional)
+              print(f"{functional}/cc-pVDZ water energy: {ks.energy:.12f} (reference {ref:.12f})")
+              assert ks.converged, f"{functional} SCF did not converge"
+              checks.append((f"{functional} energy", ks.energy, ref, "the bundled libxc"))
+          td = ferric.run_tddft(
+              water_ref, dz, ferric.BasisSet.bundled("cc-pvdz-ri"), functional="b3lyp", n_roots=1
+          )
+          root, ref = float(td.excitation_energies[0]), 0.279961808641
+          print(f"B3LYP TDA first root: {root:.12f} Ha (reference {ref:.12f})")
+          checks.append(("TDA root", root, ref, "the bundled libxc's fxc"))
+          bad = [
+              f"{name} {got:.12f} differs from {ref:.12f} by {abs(got - ref):.1e} -- suspect {who}"
+              for name, got, ref, who in checks
+              # `not <`, not `>=`: a NaN fails every comparison and must fail here.
+              if not abs(got - ref) < 1e-8
+          ]
+          assert not bad, "\n".join(bad)
+
           print("Smoke test PASSED.")
           PYEOF
 
@@ -1552,6 +1806,7 @@ jobs:
             README.md
             scripts/check_doc_snippets.py
             scripts/check_wheel_openblas_threads.py
+            scripts/check_wheel_openblas_kernels.py
           sparse-checkout-cone-mode: false
 
       - name: Docs snippets -- run the marked Python examples and compare output
@@ -1569,6 +1824,23 @@ jobs:
           cd /tmp
           python3 "$GITHUB_WORKSPACE/docs-src/scripts/check_wheel_openblas_threads.py" "$OPENBLAS_MAX_THREADS"
 
+      # The kernel sets the wheel's OpenBLAS runs: the one it picks unforced
+      # (SkylakeX with AVX-512, Haswell without) and, on an AVX-512 runner,
+      # the Cooperlake -> SkylakeX remap that Zen 4 and Sapphire Rapids get,
+      # or, on an AVX2-only runner, the Excavator -> Haswell remap.
+      # Each runs DGEMM/DSYRK/DPOTRF/DSYEVD at 1, 2 and 4 threads against
+      # NumPy and a ferric RI-MP2 energy.
+      # GitHub's x86_64 runners are a mix of AVX2-only and AVX-512 hosts, so
+      # across the matrix legs the SkylakeX set usually runs at least once;
+      # the step prints a notice on a leg where it cannot.
+      - name: Bundled OpenBLAS kernels
+        run: |
+          set -euo pipefail
+          source /tmp/smoke-venv/bin/activate
+          cd /tmp
+          grep -m1 "model name" /proc/cpuinfo || true
+          python3 "$GITHUB_WORKSPACE/docs-src/scripts/check_wheel_openblas_kernels.py"
+
   # Publishes to PyPI via trusted publishing (OIDC) -- no long-lived token in
   # this repo. All three prerequisites this job used to wait on are now met:
   #   1. Wheels from a real run (33697177255, built from c87e7456) were
@@ -1584,10 +1856,11 @@ jobs:
   #      OIDC token PyPI's Trusted Publishers API exchanges for upload
   #      credentials, scoped to this one job run only.
   #   3. Wheel size is checked against PyPI's 100 MiB default per-file cap
-  #      in build-wheels and again here. The margin is THIN: nightly run
-  #      40364679793 measured 101,670,503 bytes (97.0% of 104,857,600), rc7
-  #      was 98,746,566, and the wheel has been growing ~1 MB/week. The size
-  #      table in release-check's step summary is the current number.
+  #      in build-wheels and again here. Nightly 45485448068 (2026-11-24)
+  #      failed at 105,346,503 bytes; the wheel had been growing ~1 MB/week.
+  #      build-wheels now warns from 95% of the cap and logs the top 15
+  #      members (see the wheel-size note there). The size table in
+  #      release-check's step summary is the current number.
   #
   # =====================================================================
   # OpenMPI-linked wheel variant. SEPARATE PACKAGE, NEVER PUBLISHED HERE.
@@ -2200,6 +2473,8 @@ jobs:
           sparse-checkout: |
             pyproject.toml
             scripts/release-check.py
+            scripts/release_notes.py
+            CHANGELOG.md
           sparse-checkout-cone-mode: false
 
       # `wheels-cp*`: the Linux PyPI set only (wheels-cp310-abi3). It does NOT
@@ -2262,7 +2537,17 @@ jobs:
             --platform-dir win_amd64=dist/windows-x86_64 \
             --sha256sums release-meta/SHA256SUMS \
             --build-tag "$LARGE_BUILD_TAG" --summary "$GITHUB_STEP_SUMMARY"
-          python3 scripts/release-check.py notes --version "$version" --build-tag "$LARGE_BUILD_TAG" > release-meta/notes.md
+          # On a tag the notes open with the tag's CHANGELOG.md section when it
+          # has one. A tag without one is fine: github-release appends GitHub's
+          # generated notes (the merged PRs since the previous release).
+          changes=()
+          if [[ "$GITHUB_REF" == refs/tags/v* ]] \
+              && python3 scripts/release_notes.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/changes.md" 2> "$RUNNER_TEMP/changes.err"; then
+            changes=(--changes "$RUNNER_TEMP/changes.md")
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "no usable CHANGELOG.md section ($(cat "$RUNNER_TEMP/changes.err")); using GitHub's generated notes"
+          fi
+          python3 scripts/release-check.py notes --version "$version" --build-tag "$LARGE_BUILD_TAG" "${changes[@]}" > release-meta/notes.md
           cp dist/licenses/* release-meta/
           {
             echo ""
@@ -2400,7 +2685,7 @@ jobs:
             fi
           else
             gh release create "$tag" --draft --verify-tag --title "ferric $version" \
-              --notes-file "$notes" "${pre[@]}"
+              --notes-file "$notes" --generate-notes "${pre[@]}"
             gh release upload "$tag" release/*
             gh release edit "$tag" --draft=false
           fi

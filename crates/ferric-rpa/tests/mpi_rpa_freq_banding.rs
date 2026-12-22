@@ -89,8 +89,8 @@ fn water() -> Molecule {
 /// same broken direct path even under an active multi-rank MPI world.
 fn df_rhf_config() -> RhfConfig {
     RhfConfig::default()
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(1e-10)
         .with_density_conv(1e-8)
         .with_guess(ferric_scf::options::Guess::Core)

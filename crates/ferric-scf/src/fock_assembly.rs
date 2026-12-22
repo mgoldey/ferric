@@ -43,9 +43,13 @@
 //!   default included), with RI-J kept where the J row above fits it (the
 //!   RIJCOSX composite). A NAMED `df_k_aux` next to it is an error. Ignored
 //!   (with a warning) for pure and range-separated functionals.
-//! - `"link"`: needs exact J as well as exact K (it rides the four-centre J
-//!   pass); ignored, with a warning, under any RI-J or RI-K.
-//! - `"direct"`: the default builder, named.
+//! - `"link"`: needs exact J as well as exact K; ignored, with a warning,
+//!   under any RI-J or RI-K. J is built in LinK's own pass
+//!   (`KBuilder::build_jk`, `KBuilder::build_jk_open`).
+//! - `"direct"`: the combined direct four-centre builder, named. Unset, a
+//!   closed-shell solve on the exact route takes fused LinK unless the
+//!   in-core ERI store serves it (`rhf::default_exact_k_builder`); the
+//!   open-shell solvers take the direct builder.
 //!
 //! The open-shell solvers take no auto default because their callers (CLI,
 //! Python `run_uks`/`run_roks`/`run_dft`, the geometry drivers) name the KS
@@ -68,9 +72,10 @@
 //! separate, carefully-validated refactor, not a drive-by extraction.
 
 use crate::df_j::{DfJ, ResolvedRiJPrecision, RiJPrecision};
-use crate::df_k::DfK;
+use crate::df_k::{DfK, PairRoute};
 use crate::fock::KBuilder;
-use crate::options::KBuilderKind;
+use crate::options::{AuxBasis, KBuilderKind};
+use crate::rank_agree::agree_ok;
 use crate::split_rij::RiJ;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -79,6 +84,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::{jk_storage, JkStorage};
 use ndarray::Array2;
+
+/// What a failed (or elsewhere failed) multi-rank RI-J set-up names.
+const RI_J_SET_UP: &str = "RI-J set-up on several ranks";
 
 /// Default JK-fit auxiliary basis when the caller hasn't set one (the same
 /// default the solvers use for RI-J/RI-K auto-selection).
@@ -132,12 +140,12 @@ impl JkExchange {
 #[derive(Clone, Debug, PartialEq)]
 pub struct JkRoute {
     /// Auxiliary basis of RI-J, or `None` for four-centre J.
-    pub j_aux: Option<String>,
+    pub j_aux: Option<crate::FitBasis>,
     /// Auxiliary basis of the ω = 0 RI-K (HF / global-hybrid exchange), or
     /// `None` when that exchange is exact, COSX, or not consumed.
-    pub k_aux: Option<String>,
+    pub k_aux: Option<crate::FitBasis>,
     /// Range-separated exchange: aux basis and ω of the SR/LR `DfK` pair.
-    pub rsh_pair: Option<(String, f64)>,
+    pub rsh_pair: Option<(crate::FitBasis, f64)>,
     /// `k_builder = "cosx"` supplies the ω = 0 exchange in place of RI-K.
     pub cosx_k: bool,
     /// Exchange is density-fitted, or a requested fit was dropped because
@@ -151,9 +159,13 @@ pub struct JkRoute {
 }
 
 /// The aux basis of a range-separated SR/LR fitter pair: `df_k_aux`, else
-/// `DEFAULT_JK_AUX`. One rule for `build_rsh_dfk_pair` and the route.
-fn rsh_pair_aux(df_k_aux: Option<&str>) -> &str {
-    df_k_aux.unwrap_or(DEFAULT_JK_AUX)
+/// `DEFAULT_JK_AUX`; `None` for an explicit `AuxBasis::Off`. One rule for
+/// `build_rsh_dfk_pair` and the route.
+pub(crate) fn rsh_pair_aux(df_k_aux: Option<&AuxBasis>) -> Option<crate::FitBasis> {
+    match df_k_aux {
+        None => Some(crate::FitBasis::default_jk()),
+        Some(a) => a.fit().cloned(),
+    }
 }
 
 /// Resolve the J/K route of an SCF: what `config`'s `df_j_aux`, `df_k_aux`
@@ -161,7 +173,7 @@ fn rsh_pair_aux(df_k_aux: Option<&str>) -> &str {
 /// the module doc lists every case. `Spin::Unrestricted` and
 /// `Spin::RestrictedOpen` resolve identically.
 ///
-/// `Err` for `k_builder = "cosx"` next to a named `df_k_aux` (two builders
+/// `Err` for `k_builder = "cosx"` next to a fitted `df_k_aux` (two builders
 /// for one exchange matrix, `cosx_replaces_df_k`).
 pub fn resolve_jk_route(
     config: &crate::rhf::RhfConfig,
@@ -171,15 +183,14 @@ pub fn resolve_jk_route(
     let restricted = spin == crate::result::Spin::Restricted;
     let omega = exchange.k_mix.omega;
     let k_consumed = exchange.k_consumed();
-    // The restricted solver auto-defaults a functional's fits; `""` is the
+    // The restricted solver auto-defaults a functional's fits; `Off` is the
     // explicit four-centre opt-out on every solver.
     let auto_j = restricted && exchange.functional;
     let auto_k = auto_j && (exchange.k_mix.sr > 0.0 || omega > 0.0);
-    let resolve = |requested: Option<&str>, auto: bool| -> Option<String> {
+    let resolve = |requested: Option<&AuxBasis>, auto: bool| -> Option<crate::FitBasis> {
         match requested {
-            None => auto.then(|| DEFAULT_JK_AUX.to_string()),
-            Some("") => None,
-            Some(name) => Some(name.to_string()),
+            None => auto.then(crate::FitBasis::default_jk),
+            Some(a) => a.fit().cloned(),
         }
     };
     // The K that a single ω = 0 exchange builder supplies reaches F only for
@@ -188,21 +199,22 @@ pub fn resolve_jk_route(
     let k_single_consumed = k_consumed && omega == 0.0;
     let cosx_k = cosx_replaces_df_k(
         config.k_builder,
-        config.df_k_aux.as_deref(),
+        config.df_k_aux.as_ref(),
         k_single_consumed,
     )?;
     let k_aux = if k_single_consumed && !cosx_k {
-        resolve(config.df_k_aux.as_deref(), auto_k)
+        resolve(config.df_k_aux.as_ref(), auto_k)
     } else {
         None
     };
-    let named_k = config.df_k_aux.as_deref().is_some_and(|s| !s.is_empty());
-    let rsh_pair = (omega > 0.0)
-        .then(|| rsh_pair_aux(config.df_k_aux.as_deref()))
-        .filter(|a| !a.is_empty())
-        .map(|a| (a.to_string(), omega));
+    let named_k = config.df_k_aux.as_ref().is_some_and(|a| a.fit().is_some());
+    let rsh_pair = if omega > 0.0 {
+        rsh_pair_aux(config.df_k_aux.as_ref()).map(|a| (a, omega))
+    } else {
+        None
+    };
     Ok(JkRoute {
-        j_aux: resolve(config.df_j_aux.as_deref(), auto_j),
+        j_aux: resolve(config.df_j_aux.as_ref(), auto_j),
         k_df_routed: k_aux.is_some() || omega > 0.0 || (!k_consumed && named_k),
         k_aux,
         rsh_pair,
@@ -222,27 +234,31 @@ impl JkRoute {
         ri_j_precision: RiJPrecision,
     ) -> Option<crate::result::DfJkRoute> {
         crate::result::DfJkRoute::from_scf(
-            self.j_aux.as_deref(),
-            self.k_aux.as_deref(),
-            self.rsh_pair.as_ref().map(|(a, w)| (a.as_str(), *w)),
+            self.j_aux.as_ref(),
+            self.k_aux.as_ref(),
+            self.rsh_pair.as_ref().map(|(a, w)| (a, *w)),
             op,
             budget_bytes,
             ri_j_precision,
         )
     }
 
+    /// Whether the ω = 0 exchange (HF, global hybrids) is density-fitted
+    /// (RI-K), what makes an unset `ri_j_precision` f64
+    /// ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision)). A
+    /// range-separated SR/LR pair does not count: its J is built alone (it
+    /// never shares a tensor with K) and keeps the RI-J default.
+    pub fn fits_k(&self) -> bool {
+        self.k_aux.is_some()
+    }
+
     /// Whether `record` (an SCF's `df_jk`) names the same fitted builders as
     /// this route: the RI-J aux, the ω = 0 RI-K aux and the SR/LR pair.
     /// Storage precisions are not part of the route.
     pub fn matches_record(&self, record: Option<&crate::result::DfJkRoute>) -> bool {
-        let rsh = self.rsh_pair.as_ref().map(|(a, w)| (a.as_str(), *w));
         match record {
-            None => self.j_aux.is_none() && self.k_aux.is_none() && rsh.is_none(),
-            Some(r) => {
-                r.j_aux == self.j_aux
-                    && r.k_aux == self.k_aux
-                    && r.rsh_k.as_ref().map(|(a, w)| (a.as_str(), *w)) == rsh
-            }
+            None => self.j_aux.is_none() && self.k_aux.is_none() && self.rsh_pair.is_none(),
+            Some(r) => r.j_aux == self.j_aux && r.k_aux == self.k_aux && r.rsh_k == self.rsh_pair,
         }
     }
 
@@ -288,18 +304,44 @@ impl JkRoute {
 /// [`RiJ::precision`](crate::split_rij::RiJ::precision) says what was used
 /// (an f32 request falls back to f64 when the f32 tier declines, and
 /// Split-RI-J has no tensor).
+/// What an SCF asks of its DF-K beyond the aux basis: the storage
+/// precision (`config.ri_k_precision`, resolved) and the configured
+/// contraction rotation (`[scf] gc_rotation`, unresolved) the pair-major
+/// tensor follows through [`crate::direct_jk::GcRotate::resolve`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DfKRequest {
+    pub precision: crate::df_k::RiKPrecision,
+    pub gc_rotation: Option<crate::direct_jk::GcRotate>,
+    /// `[scf] ri_k_local`: the pair-major local route's tolerance
+    /// ([`crate::df_pair::local`]); `None` defers to the test override and
+    /// `FERRIC_RI_K_LOCAL`, which default to off.
+    pub ri_k_local: Option<f64>,
+}
+
+#[cfg(test)]
+impl DfKRequest {
+    /// A request at `precision` with every route option at its default.
+    fn plain(precision: crate::df_k::RiKPrecision) -> Self {
+        Self {
+            precision,
+            gc_rotation: None,
+            ri_k_local: None,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_df_jk<'a>(
     ctx: &'a ParallelContext,
     mol: &Molecule,
     op: Operator,
     prep: &PreparedBasis,
-    j_aux: Option<&str>,
-    k_aux: Option<&str>,
+    j_aux: Option<&crate::FitBasis>,
+    k_aux: Option<&crate::FitBasis>,
     ooc_budget: usize,
     j_pair_thresh: f64,
     resolved: ResolvedRiJPrecision,
-    k_precision: crate::df_k::RiKPrecision,
+    k_request: DfKRequest,
 ) -> Result<(Option<RiJ<'a>>, Option<DfK<'a>>), FerricError> {
     let j_precision = resolved.precision;
     let mut out = crate::df_j::with_request_source(resolved.source, || {
@@ -312,7 +354,7 @@ pub(crate) fn build_df_jk<'a>(
             ooc_budget,
             (j_pair_thresh, resolved.site),
             j_precision,
-            k_precision,
+            k_request,
         )
     })?;
     // Every stored route (including a tensor shared with DF-K) gates its
@@ -325,7 +367,7 @@ pub(crate) fn build_df_jk<'a>(
         rl.note(
             "ri_j_tensor",
             serde_json::json!({
-                "aux": j_aux,
+                "aux": j_aux.map(crate::FitBasis::label),
                 "precision_requested": j_precision.as_str(),
                 "precision_source": resolved.source.as_str(),
                 "precision": j.precision().as_str(),
@@ -363,21 +405,18 @@ fn build_df_jk_impl<'a>(
     mol: &Molecule,
     op: Operator,
     prep: &PreparedBasis,
-    (j_aux, k_aux): (Option<&str>, Option<&str>),
+    (j_aux, k_aux): (Option<&crate::FitBasis>, Option<&crate::FitBasis>),
     ooc_budget: usize,
     (j_pair_thresh, j_site): (f64, ferric_core::gpu::DeviceSite),
     j_precision: RiJPrecision,
-    k_precision: crate::df_k::RiKPrecision,
+    k_request: DfKRequest,
 ) -> Result<(Option<RiJ<'a>>, Option<DfK<'a>>), FerricError> {
-    // `Some("")` is the explicit "do not density-fit" sentinel (see
-    // `solve_rhf`); UHF/ROHF pass the config straight through, so honour it
-    // here rather than letting it reach `basis::bundled("")`.
-    let j_aux = j_aux.filter(|s| !s.is_empty());
-    let k_aux = k_aux.filter(|s| !s.is_empty());
+    let k_precision = k_request.precision;
     if j_aux.is_none() && k_aux.is_none() {
         return Ok((None, None));
     }
-    // Shared PreparedBasis only when both names are set AND identical —
+    install_tier_drop_note();
+    // Shared PreparedBasis only when both bases are set AND identical —
     // otherwise each requested side builds its own (still only once per
     // side, same as before).
     if let (Some(ja), Some(ka)) = (j_aux, k_aux) {
@@ -387,8 +426,7 @@ fn build_df_jk_impl<'a>(
             if ctx.size > 1 {
                 warn_split_bypassed("it runs on one rank only, and this run has several");
             }
-            let dfbs_set = ferric_core::basis::bundled(ja)?;
-            let dfbs = PreparedBasis::new(mol, &dfbs_set)?;
+            let dfbs = ja.prepare(mol)?;
             // Same aux basis on both sides: build the raw (P|μν) tensor ONCE and
             // let both consumers share it. DfJ and DfK were each calling into
             // ThreeIndexSource independently, generating the identical ~95.6M
@@ -398,39 +436,83 @@ fn build_df_jk_impl<'a>(
             // V^{-1/2}-dressed copy, so raw survives and is then MOVED into DfJ,
             // which does retain it (it applies V^{-1} every iteration).
             //
-            // Single-rank ONLY. Under MPI the two sides need different extents —
-            // DfJ holds just its own band `ctx.aux_band(naux)`, while DfK needs
-            // the FULL aux range because dressing any band sums over all Q — so
-            // a shared source would either over-allocate DfJ or under-feed DfK.
-            // Multi-rank keeps the independent builds below.
+            // The pair-major tensor first, on any rank count (spread over the
+            // ranks on several, `PairMajor::build_on`): the route, and with it
+            // the RI-J precision it implies, must not depend on how many ranks
+            // run.
+            let metric = match pair_major_fitters(
+                ctx,
+                op,
+                (prep, &dfbs),
+                ooc_budget,
+                j_pair_thresh,
+                k_request,
+            )? {
+                PairRoute::Taken((df_j, df_k)) if !crate::df_j::dfj_f32_wanted(j_precision) => {
+                    return Ok((Some(df_j), Some(df_k)));
+                }
+                // An f32 RI-J beside the pair tensor's K: the pair tensor's own
+                // J is f64, so J comes from the f32 aux-major tensor the
+                // request asks for, banded over the ranks as on the aux route
+                // (`pair_major_fitters`).
+                PairRoute::Taken((pair_j, df_k)) => {
+                    drop(pair_j);
+                    let left = ooc_budget.saturating_sub(df_k.resident_tensor_bytes());
+                    let df_j = DfJ::new_for_jk(
+                        op,
+                        mol,
+                        prep,
+                        &dfbs,
+                        left,
+                        Some(ctx),
+                        j_pair_thresh,
+                        j_precision,
+                        j_site,
+                    );
+                    // No collective inside, but the SCF's first J/K
+                    // reduction follows: a rank whose RI-J set-up failed
+                    // must not leave the others in it.
+                    let df_j = agree_ok(ctx, df_j, RI_J_SET_UP)?;
+                    return Ok((Some(RiJ::Stored(df_j)), Some(df_k)));
+                }
+                // What the declined attempt computed of DF-K's metric.
+                PairRoute::Declined(metric) => metric,
+            };
+            // The shared aux-major raw tensor is single-rank ONLY. Under MPI
+            // the two sides need different extents — DfJ holds just its own
+            // band `ctx.aux_band(naux)`, while DfK needs the FULL aux range
+            // because dressing any band sums over all Q — so several ranks
+            // share one distributed fill instead (below).
             if ctx.size <= 1 {
                 use ferric_integrals::three_index_source::ThreeIndexSource;
                 let naux = dfbs.nbasis();
                 // Leave room for the packed dressed band DF-K will hold beside
                 // the raw tensor (`DfK::packed_band_bytes`).
                 let beside = DfK::packed_band_bytes(naux, prep.nbasis(), k_precision);
-                let mut raw = if dress_first(op, (prep, &dfbs), ooc_budget, beside, k_precision) {
-                    ThreeIndexSource::build_dress_stream(op, mol, prep, &dfbs, ooc_budget)?
-                } else {
-                    ThreeIndexSource::build_for_jk_beside(
-                        op,
-                        mol,
-                        prep,
-                        &dfbs,
-                        ooc_budget,
-                        (0, naux),
-                        true,
-                        beside,
-                    )?
-                };
-                let df_k = Some(DfK::from_full_raw_with_precision(
+                let mut raw =
+                    if dress_first(op, (prep, &dfbs), ooc_budget, beside, k_precision, true) {
+                        DRESS_FIRST_TAKEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        ThreeIndexSource::build_dress_stream(op, mol, prep, &dfbs, ooc_budget)?
+                    } else {
+                        ThreeIndexSource::build_for_jk_beside(
+                            op,
+                            mol,
+                            prep,
+                            &dfbs,
+                            ooc_budget,
+                            (0, naux),
+                            true,
+                            beside,
+                        )?
+                    };
+                let df_k = Some(DfK::from_full_raw_with_metric(
                     &mut raw,
-                    prep,
                     &dfbs,
                     op,
                     ooc_budget,
                     Some(ctx),
                     k_precision,
+                    metric,
                 )?);
                 // DF-K has its dressed copy now. A raw tensor that was spilled
                 // or is recomputed becomes RI-J's f32 tensor by one streamed
@@ -482,7 +564,32 @@ fn build_df_jk_impl<'a>(
                 yield_device_to_k(&mut df_j, &df_k);
                 return Ok((df_j, df_k));
             }
-            let df_j = Some(RiJ::Stored(DfJ::new_for_jk(
+            // Several ranks: one fill spread over them gives each its raw
+            // band for RI-J and its dressed band for DF-K
+            // (`crate::df_aux_dist`); declined, each rank fills the whole
+            // raw tensor below.
+            if let Ok((df_k, raw)) =
+                DfK::try_distributed_aux(ctx, op, (prep, &dfbs), ooc_budget, k_precision, metric)?
+            {
+                let df_k = Some(df_k);
+                let df_j = DfJ::from_source_beside(
+                    raw,
+                    op,
+                    &dfbs,
+                    (ooc_budget, rij_f32_beside(df_k.as_ref(), ooc_budget)),
+                    Some(ctx),
+                    j_precision,
+                );
+                // As above: agreed before the SCF's first J/K reduction.
+                let mut df_j = agree_ok(ctx, df_j, RI_J_SET_UP)?;
+                if !crate::df_j::dfj_f32_wanted(j_precision) {
+                    df_j.route_device_by(j_site);
+                }
+                let mut df_j = Some(RiJ::Stored(df_j));
+                yield_device_to_k(&mut df_j, &df_k);
+                return Ok((df_j, df_k));
+            }
+            let df_j = DfJ::new_for_jk(
                 op,
                 mol,
                 prep,
@@ -492,7 +599,10 @@ fn build_df_jk_impl<'a>(
                 j_pair_thresh,
                 j_precision,
                 j_site,
-            )?));
+            );
+            // Agreed before DF-K's set-up below, whose metric vote is a
+            // collective.
+            let df_j = Some(RiJ::Stored(agree_ok(ctx, df_j, RI_J_SET_UP)?));
             let df_k = Some(DfK::new_banded_with_precision(
                 op,
                 prep,
@@ -505,8 +615,7 @@ fn build_df_jk_impl<'a>(
         }
     }
     let mut df_j = if let Some(aux_name) = j_aux {
-        let dfbs_set = ferric_core::basis::bundled(aux_name)?;
-        let dfbs = PreparedBasis::new(mol, &dfbs_set)?;
+        let dfbs = aux_name.prepare(mol)?;
         Some(j_only_builder(
             ctx,
             mol,
@@ -520,13 +629,15 @@ fn build_df_jk_impl<'a>(
         None
     };
     let df_k = if let Some(aux_name) = k_aux {
-        let dfbs_set = ferric_core::basis::bundled(aux_name)?;
-        let dfbs = PreparedBasis::new(mol, &dfbs_set)?;
+        let dfbs = aux_name.prepare(mol)?;
+        // RI-J's tensor on its own aux basis stays resident for the whole SCF:
+        // DF-K decides against what it leaves, so the pair cannot hold more
+        // than the budget between them (with a pool, the pool already says so).
         Some(DfK::new_banded_with_precision(
             op,
             prep,
             &dfbs,
-            ooc_budget,
+            budget_beside(ooc_budget, ri_j_resident_bytes(df_j.as_ref())),
             Some(ctx),
             k_precision,
         )?)
@@ -535,6 +646,68 @@ fn build_df_jk_impl<'a>(
     };
     yield_device_to_k(&mut df_j, &df_k);
     Ok((df_j, df_k))
+}
+
+/// The default shared RI-JK route: RI-J and DF-K on one pair-major dressed
+/// tensor ([`crate::df_pair`]), or [`PairRoute::Declined`] (with the metric
+/// work done so far) when the run keeps the aux-major tensors. An explicit `jk_storage` names the aux-major tensors' placement,
+/// so only `auto` takes the pair route; the rest of the gate is
+/// [`DfK::try_pair_major`].
+///
+/// The pair tensor's J is f64 (two GEMVs over the f64 dressed tensor K
+/// reads). An f32 RI-J (resolved before this choice by
+/// [`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision): an
+/// explicit `"f32"`, never an unset key under RI-JK) still takes the route
+/// for K, and the caller builds J from the f32 aux-major tensor it asks for
+/// ([`DfJ::new_for_jk`]). Until 2026-11-28 an explicit f32 request took this
+/// route and ran f64 J (commit e20f7f242).
+///
+/// Every rank count takes it alike: on several ranks of `ctx` the tensor is
+/// spread over them ([`crate::df_pair::PairMajor::build_on`]) and J and K
+/// sum the ranks' partials. Until 2026-11-28 only one rank took it, so the
+/// same input ran f64 RI-J on one rank and the default f32 aux-major RI-J on
+/// several (water/cc-pVDZ RHF: 6.3e-7 Ha apart).
+fn pair_major_fitters<'a>(
+    ctx: &'a ParallelContext,
+    op: Operator,
+    (prep, dfbs): (&PreparedBasis, &PreparedBasis),
+    budget: usize,
+    pair_thresh: f64,
+    k: DfKRequest,
+) -> Result<PairRoute<(RiJ<'a>, DfK<'a>)>, FerricError> {
+    if jk_storage() != JkStorage::Auto {
+        return Ok(PairRoute::Declined(None));
+    }
+    Ok(
+        match DfK::try_pair_major(
+            ctx,
+            op,
+            (prep, dfbs),
+            budget,
+            pair_thresh,
+            k.precision,
+            k.gc_rotation,
+        )? {
+            PairRoute::Taken(tensor) if ctx.reduces() => {
+                let df_j = RiJ::Pair(crate::df_pair::PairJ::new_on(tensor.clone(), ctx));
+                // Every rank resolves the tolerance (FERRIC_RI_K_LOCAL may
+                // differ between them): one vote before the first reduction.
+                let df_k = ferric_core::rank_agree::agree_ok(
+                    ctx,
+                    DfK::from_pair_major(tensor, budget, Some(ctx)).with_local_tol(k.ri_k_local),
+                    "pair-major local RI-K tolerance",
+                )?;
+                PairRoute::Taken((df_j, df_k))
+            }
+            PairRoute::Taken(tensor) => {
+                let df_j = RiJ::Pair(crate::df_pair::PairJ::new(tensor.clone()));
+                let df_k =
+                    DfK::from_pair_major(tensor, budget, None).with_local_tol(k.ri_k_local)?;
+                PairRoute::Taken((df_j, df_k))
+            }
+            PairRoute::Declined(metric) => PairRoute::Declined(metric),
+        },
+    )
 }
 
 /// What a shared RI-JK set-up's f32 RI-J conversion counts beside it: the
@@ -573,10 +746,12 @@ fn budget_placed_band_bytes(band_bytes: usize, budget: usize) -> usize {
 /// Split-RI-J. The run this reroutes held raw and spilled the dressed band,
 /// re-reading it every iteration.
 ///
-/// `auto` and `split` only (the others name raw's placement), single rank, a
-/// DF-K that dresses a streamed raw into its packed f64 band
-/// ([`DfK::dresses_streamed_raw_packed`]), and an operator and bases Split-RI-J
-/// supports (so J never falls back to recomputing raw every pass).
+/// `auto` and `split` only (the others name raw's placement), a DF-K that
+/// dresses a streamed raw into its packed f64 band
+/// ([`DfK::dresses_streamed_raw_packed`]), and, when RI-J shares the raw
+/// tensor (`shared_with_j`: the shared route, single rank), an operator and
+/// bases Split-RI-J supports (so J never falls back to recomputing raw every
+/// pass). A raw tensor only DF-K reads (an RSH fitter) has no J to place.
 ///
 /// [`ThreeIndexSource::dress_first_wanted`]: ferric_integrals::three_index_source::ThreeIndexSource::dress_first_wanted
 fn dress_first(
@@ -585,15 +760,15 @@ fn dress_first(
     budget: usize,
     dressed: usize,
     k_precision: crate::df_k::RiKPrecision,
+    shared_with_j: bool,
 ) -> bool {
     use ferric_integrals::three_index_source::ThreeIndexSource;
     let (nao, naux) = (prep.nbasis(), dfbs.nbasis());
     let taken = matches!(jk_storage(), JkStorage::Auto | JkStorage::Split)
         && DfK::dresses_streamed_raw_packed(k_precision, nao)
         && ThreeIndexSource::dress_first_wanted(nao, naux, budget, dressed)
-        && crate::split_rij::SplitRiJ::supports(op, prep, dfbs);
+        && (!shared_with_j || crate::split_rij::SplitRiJ::supports(op, prep, dfbs));
     if taken {
-        DRESS_FIRST_TAKEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let packed = naux * nao * (nao + 1) / 2 * 8;
         eprintln!(
             "[jk_storage] {}: the raw 3-index tensor ({:.2} GB packed) and DF-K's dressed \
@@ -686,7 +861,7 @@ fn j_only_builder<'a>(
         }
         _ => {}
     }
-    Ok(RiJ::Stored(DfJ::new_for_jk(
+    let df_j = DfJ::new_for_jk(
         op,
         mol,
         prep,
@@ -696,7 +871,9 @@ fn j_only_builder<'a>(
         j_pair_thresh,
         j_precision,
         j_site,
-    )?))
+    );
+    // As on the shared routes: agreed before the SCF's first J reduction.
+    Ok(RiJ::Stored(agree_ok(ctx, df_j, RI_J_SET_UP)?))
 }
 
 /// Shared J/K raw tensor (single rank): J by Split-RI-J for `"split"`, or
@@ -722,12 +899,33 @@ fn split_j_for_shared_raw(
     }
 }
 
-/// `auto` chose Split-RI-J: say so once per build (stderr).
+/// `auto` chose Split-RI-J: say so once per build (stderr and the run log,
+/// whose `ri_j_tensor` record then shows an f32 request stored as f64).
+///
+/// A free-atom SCF of the MINAO guess ([`crate::runlog::in_sub_solve`]) makes
+/// its own choice for its own tensor, and records it as
+/// `guess_ri_j_auto_split`, as its iterations are `guess_scf_iter`: a reader
+/// of `ri_j_auto_split` sees only the decision of the SCF whose answer the
+/// run reports. Since free-atom raw tensors are admitted against the pool's
+/// free bytes (8eb6856e9), a tiny budget spills them and their SCFs take
+/// Split-RI-J instead of failing, so both are logged in one run.
 fn note_auto_split() {
+    let guess = crate::runlog::in_sub_solve();
     eprintln!(
-        "[jk_storage] auto: the RI-J tensor does not fit the memory budget; \
-         J by Split-RI-J (recomputed in contracted form each build, no stored J tensor)"
+        "[jk_storage] auto{}: the RI-J tensor does not fit the memory budget; \
+         J by Split-RI-J (recomputed in contracted form each build, no stored J tensor)",
+        if guess { " (free-atom guess SCF)" } else { "" }
     );
+    if let Some(rl) = crate::runlog::log() {
+        rl.note(
+            if guess {
+                "guess_ri_j_auto_split"
+            } else {
+                "ri_j_auto_split"
+            },
+            serde_json::json!({ "reason": "the RI-J tensor does not fit the memory budget" }),
+        );
+    }
 }
 
 /// RI-J is built before DF-K every iteration, so under `gpu = on` its device
@@ -742,40 +940,292 @@ fn yield_device_to_k(df_j: &mut Option<RiJ<'_>>, df_k: &Option<DfK<'_>>) {
 #[cfg(not(feature = "gpu"))]
 fn yield_device_to_k(_df_j: &mut Option<RiJ<'_>>, _df_k: &Option<DfK<'_>>) {}
 
-/// Build the geometry-only SR/LR [`DfK`] fitter pair for a range-separated
-/// hybrid: `(K[erfc(ω)], K[erf(ω)])`. Called once before the SCF loop; only
-/// the D-dependent contraction (see [`subtract_rsh_exchange`]) runs per
-/// iteration. `df_k_aux = None` falls back to [`DEFAULT_JK_AUX`].
-pub(crate) fn build_rsh_dfk_pair<'a>(
+/// How a range-separated functional's short-range (erfc) exchange is built
+/// ([`crate::rhf::RhfConfig::rsh_sr_exchange`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RshSrExchange {
+    /// The SR/LR density-fitted pair (`build_rsh_dfk_pair`).
+    #[default]
+    Fitted,
+    /// SR exactly with LinK each iteration, LR fitted (`build_rsh_lr_dfk`).
+    Link,
+}
+
+impl RshSrExchange {
+    /// `"fitted"` or `"link"` (case-insensitive).
+    pub fn parse(s: &str) -> Result<Self, FerricError> {
+        match s.to_ascii_lowercase().as_str() {
+            "fitted" => Ok(Self::Fitted),
+            "link" => Ok(Self::Link),
+            other => Err(FerricError::General(format!(
+                "rsh_sr_exchange = {other:?}: expected \"fitted\" or \"link\""
+            ))),
+        }
+    }
+}
+
+/// What an SCF asks of its range-separated fitters ([`build_rsh_dfk_pair`]).
+/// A bare [`RiKPrecision`](crate::df_k::RiKPrecision) converts to the
+/// aux-major route at that storage precision.
+#[derive(Clone, Copy, Debug)]
+pub struct RshKRequest {
+    /// The storage precision (`config.ri_k_precision`, resolved).
+    pub precision: crate::df_k::RiKPrecision,
+    /// The local exchange route on pair-major tensors, with the tolerance in
+    /// Hartree each fitter's builds are held to ([`Self::local_share`]);
+    /// `None` keeps the aux-major tensors.
+    pub local: Option<f64>,
+    /// Schwarz threshold of the pair-major tensor's pair screen
+    /// (`[scf] integral_thresh`). Read only with `local`.
+    pub pair_thresh: f64,
+    /// `[scf] gc_rotation`, unresolved. Read only with `local`.
+    pub gc_rotation: Option<crate::direct_jk::GcRotate>,
+}
+
+impl RshKRequest {
+    /// Each fitter's tolerance when the whole range-separated exchange is
+    /// held to `tol` (`[scf] ri_k_local`): the exchange energy is
+    /// `c_sr E[erfc] + c_lr E[erf]`, so holding both builds to
+    /// `tol / (|c_sr| + |c_lr|)` bounds its error by `tol`. Never looser than
+    /// `tol` itself.
+    pub fn local_share(tol: f64, (c_sr, c_lr): (f64, f64)) -> f64 {
+        tol / (c_sr.abs() + c_lr.abs()).max(1.0)
+    }
+
+    /// The request with its local tolerance checked
+    /// ([`crate::df_pair::local::check_tol`]) before any route is picked, so
+    /// a bad value fails whichever route (pair-major, aux-major, the memory
+    /// or MPI fallback) would have taken it.
+    fn validated(self) -> Result<Self, FerricError> {
+        if let Some(t) = self.local {
+            crate::df_pair::local::check_tol(t)
+                .map_err(|e| FerricError::General(format!("[scf] {e}")))?;
+        }
+        Ok(self)
+    }
+}
+
+impl From<crate::df_k::RiKPrecision> for RshKRequest {
+    fn from(precision: crate::df_k::RiKPrecision) -> Self {
+        Self {
+            precision,
+            local: None,
+            pair_thresh: 0.0,
+            gc_rotation: None,
+        }
+    }
+}
+
+/// The long-range (erf) [`DfK`] fitter alone, for
+/// [`RshSrExchange::Link`]: the short-range part is built exactly, so only
+/// this band is held (against the whole budget).
+pub fn build_rsh_lr_dfk<'a>(
     ctx: &'a ParallelContext,
     mol: &Molecule,
     prep: &PreparedBasis,
-    df_k_aux: Option<&str>,
+    aux: &crate::FitBasis,
     omega: f64,
     ooc_budget: usize,
-    k_precision: crate::df_k::RiKPrecision,
+    request: impl Into<RshKRequest>,
+) -> Result<DfK<'a>, FerricError> {
+    install_tier_drop_note();
+    let dfbs_prep = aux.prepare(mol)?;
+    rsh_fitter(
+        ctx,
+        mol,
+        (prep, &dfbs_prep),
+        Operator::erf(omega),
+        ooc_budget,
+        request.into().validated()?,
+    )
+}
+
+/// The short-range (erfc) [`DfK`] fitter alone, for
+/// [`crate::rsh_lr::RshLrExchange::Cosx`]: the long-range part is built by
+/// COSX, so only this band is held (against the whole budget).
+pub fn build_rsh_sr_dfk<'a>(
+    ctx: &'a ParallelContext,
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    aux: &crate::FitBasis,
+    omega: f64,
+    ooc_budget: usize,
+    request: impl Into<RshKRequest>,
+) -> Result<DfK<'a>, FerricError> {
+    install_tier_drop_note();
+    let dfbs_prep = aux.prepare(mol)?;
+    rsh_fitter(
+        ctx,
+        mol,
+        (prep, &dfbs_prep),
+        Operator::erfc(omega),
+        ooc_budget,
+        request.into().validated()?,
+    )
+}
+
+/// Build the geometry-only SR/LR [`DfK`] fitter pair for a range-separated
+/// hybrid: `(K[erfc(ω)], K[erf(ω)])`. Called once before the SCF loop; only
+/// the D-dependent contraction (see `subtract_rsh_exchange`) runs per
+/// iteration. `aux` is the route's pair basis (see `rsh_pair_aux`).
+pub fn build_rsh_dfk_pair<'a>(
+    ctx: &'a ParallelContext,
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    aux: &crate::FitBasis,
+    omega: f64,
+    ooc_budget: usize,
+    request: impl Into<RshKRequest>,
 ) -> Result<(DfK<'a>, DfK<'a>), FerricError> {
-    let aux_name = rsh_pair_aux(df_k_aux);
-    let dfbs_set = ferric_core::basis::bundled(aux_name)?;
-    let dfbs_prep = PreparedBasis::new(mol, &dfbs_set)?;
-    Ok((
-        DfK::new_banded_with_precision(
-            Operator::erfc(omega),
-            prep,
-            &dfbs_prep,
-            ooc_budget,
-            Some(ctx),
+    let request = request.into().validated()?;
+    install_tier_drop_note();
+    let dfbs_prep = aux.prepare(mol)?;
+    let bases = (prep, &dfbs_prep);
+    let request = pair_request(ctx, bases, omega, ooc_budget, request)?;
+    let sr = rsh_fitter(ctx, mol, bases, Operator::erfc(omega), ooc_budget, request)?;
+    // The SR band stays resident for the whole SCF, so the LR fitter is built
+    // against what it leaves: the pair never holds more than the budget
+    // between them. With a pool the pool already says so for the tiers it
+    // gates, but the LR raw tensor's placement and the dress-first choice
+    // read the budget, and against the full budget the LR band was spilled
+    // (C24/def2-SVP CAM-B3LYP: both bands on disk, 417 s of Fock assembly).
+    let lr_budget = budget_beside(ooc_budget, sr.resident_tensor_bytes());
+    let lr = rsh_fitter(ctx, mol, bases, Operator::erf(omega), lr_budget, request)?;
+    Ok((sr, lr))
+}
+
+/// `request` for both fitters of the pair: the local route dropped when
+/// one rank's two pair-major tensors would not fit ([`pair_tensors_fit`]).
+fn pair_request(
+    ctx: &ParallelContext,
+    bases: (&PreparedBasis, &PreparedBasis),
+    omega: f64,
+    budget: usize,
+    mut request: RshKRequest,
+) -> Result<RshKRequest, FerricError> {
+    if request.local.is_some()
+        && !ctx.reduces()
+        && !pair_tensors_fit(bases, omega, budget, request)?
+    {
+        request.local = None;
+    }
+    Ok(request)
+}
+
+/// Whether the pair-major tensors of both halves fit `budget` and the pool
+/// together. A pair-major tensor holds both triangles, so where few pairs are
+/// screened (a compact molecule) it is twice the packed aux-major band: with
+/// only one half fitting, the other would be built against what is left and
+/// spilled, which is slower than two packed bands in memory. Says so when the
+/// answer is no, since the local route was asked for.
+fn pair_tensors_fit(
+    bases: (&PreparedBasis, &PreparedBasis),
+    omega: f64,
+    budget: usize,
+    request: RshKRequest,
+) -> Result<bool, FerricError> {
+    let bytes = |op| DfK::pair_major_bytes(op, bases, request.pair_thresh, request.gc_rotation);
+    let need = bytes(Operator::erfc(omega))?.saturating_add(bytes(Operator::erf(omega))?);
+    let room = ferric_core::memory::pool::global().map_or(usize::MAX, |p| p.available_bytes());
+    let have = budget.min(room);
+    if need <= have {
+        return Ok(true);
+    }
+    eprintln!(
+        "[ferric] ri_k_local: the short- and long-range pair-major tensors ({:.2} GB) do not fit \
+         the memory left ({:.2} GB); range-separated exchange keeps the aux-major route",
+        need as f64 / 1e9,
+        have as f64 / 1e9,
+    );
+    Ok(false)
+}
+
+/// One fitter of the RSH pair ([`build_rsh_dfk_pair`]): the raw tensor placed
+/// beside the band it is dressed into ([`DfK::new_banded_with_precision`]),
+/// or, when raw and band do not fit `budget` together but the band and the
+/// dressing's stream do, raw recomputed in one streamed pass to dress the
+/// band and never held ([`dress_first`]; bitwise the resident dressing).
+fn rsh_fitter<'a>(
+    ctx: &'a ParallelContext,
+    mol: &Molecule,
+    (prep, dfbs): (&PreparedBasis, &PreparedBasis),
+    op: Operator,
+    budget: usize,
+    request: RshKRequest,
+) -> Result<DfK<'a>, FerricError> {
+    use ferric_integrals::three_index_source::ThreeIndexSource;
+    let k_precision = request.precision;
+    if request.local.is_some() && !ctx.reduces() {
+        let tensor = DfK::try_pair_major_attenuated(
+            op,
+            (prep, dfbs),
+            budget,
+            request.pair_thresh,
             k_precision,
-        )?,
-        DfK::new_banded_with_precision(
-            Operator::erf(omega),
-            prep,
-            &dfbs_prep,
-            ooc_budget,
-            Some(ctx),
-            k_precision,
-        )?,
-    ))
+            request.gc_rotation,
+        )?;
+        if let Some((tensor, route)) = tensor {
+            return DfK::from_pair_major(tensor, budget, None)
+                .with_metric_route(route)
+                .with_local_tol(request.local);
+        }
+    }
+    let (p0, p1) = ctx.aux_band(dfbs.nbasis());
+    let beside = DfK::packed_band_bytes(p1 - p0, prep.nbasis(), k_precision);
+    if !dress_first(op, (prep, dfbs), budget, beside, k_precision, false) {
+        return DfK::new_banded_with_precision(op, prep, dfbs, budget, Some(ctx), k_precision);
+    }
+    RSH_DRESS_FIRST_TAKEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let mut raw = ThreeIndexSource::build_dress_stream(op, mol, prep, dfbs, budget)?;
+    DfK::from_full_raw_with_precision(&mut raw, prep, dfbs, op, budget, Some(ctx), k_precision)
+}
+
+static RSH_DRESS_FIRST_TAKEN: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// How many RSH fitters in this process were dressed first ([`rsh_fitter`]).
+/// Test hook.
+#[doc(hidden)]
+pub fn rsh_dress_first_count_for_test() -> usize {
+    RSH_DRESS_FIRST_TAKEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Write every 3-index storage tier drop (a band spilled beside what is
+/// resident, a raw tensor no memory tier holds) to the run log as a
+/// `three_index_tier_drop` note, besides the stderr line. Installed once per
+/// process, by the first DF fitter set-up.
+fn install_tier_drop_note() {
+    ferric_integrals::three_index_source::set_tier_drop_hook(|d| {
+        if let Some(rl) = crate::runlog::log() {
+            rl.note(
+                "three_index_tier_drop",
+                serde_json::json!({
+                    "tensor": d.tensor,
+                    "tier": d.tier,
+                    "bytes": d.bytes,
+                    "budget_bytes": d.budget_bytes,
+                    "reason": d.reason,
+                }),
+            );
+        }
+    });
+}
+
+/// The budget a second resident fitter is built against (DF-K beside RI-J's
+/// tensor, the RSH LR fitter beside the SR band): `budget` less what the first
+/// keeps resident. At least one byte, so a fully spent budget still
+/// selects the smallest (blocked) tiers rather than meaning "unset".
+fn budget_beside(budget: usize, resident: usize) -> usize {
+    budget.saturating_sub(resident).max(1)
+}
+
+/// Bytes RI-J's stored tensor keeps resident (0 for Split-RI-J, the pair
+/// tensor, or a spilled / recomputed source).
+fn ri_j_resident_bytes(df_j: Option<&RiJ<'_>>) -> usize {
+    match df_j {
+        Some(RiJ::Stored(j)) => j.resident_tensor_bytes(),
+        _ => 0,
+    }
 }
 
 /// Contract the RSH exchange for one density and fold it into F in place:
@@ -906,13 +1356,13 @@ pub(crate) fn k_builder_ignored_warning(
 ///   `df_k_aux = ""` (the exact sentinel) or unset are accepted.
 pub(crate) fn cosx_replaces_df_k(
     k_builder: Option<KBuilderKind>,
-    df_k_aux: Option<&str>,
+    df_k_aux: Option<&AuxBasis>,
     k_consumed_w0: bool,
 ) -> Result<bool, FerricError> {
     if k_builder != Some(KBuilderKind::Cosx) || !k_consumed_w0 {
         return Ok(false);
     }
-    if let Some(name) = df_k_aux.filter(|s| !s.is_empty()) {
+    if let Some(name) = df_k_aux.and_then(AuxBasis::fit) {
         return Err(FerricError::General(format!(
             "k_builder = \"cosx\" conflicts with df_k_aux = \"{name}\": both name a builder for the \
              same exchange matrix. COSX is the exchange builder of the RIJCOSX composite (DF-J for \
@@ -945,6 +1395,24 @@ pub(crate) fn exchange_route_when_df_active(
     } else {
         "exchange comes from the direct 4-centre builder"
     }
+}
+
+/// The COSX configuration every COSX build of an SCF runs with (the
+/// iterations' builder and the final-grid pass): the kernel's contraction
+/// rotation follows the SCF's recorded `[scf] gc_rotation` (recorded on
+/// `bounds`, `GcSlot::mode`) unless `cosx_cfg.gc_rotation` fixes it.
+/// Bounds that record no rotation leave the config as it is.
+pub(crate) fn cosx_config_for_scf<B: crate::screening::Bound + ?Sized>(
+    cosx_cfg: &crate::cosx_k::CosxConfig,
+    bounds: &B,
+) -> Result<crate::cosx_k::CosxConfig, FerricError> {
+    let mut cfg = cosx_cfg.clone();
+    if cfg.gc_rotation.is_none() {
+        if let Some(b) = bounds.gc_bounds() {
+            cfg.gc_rotation = Some(b.gc.mode()?);
+        }
+    }
+    Ok(cfg)
 }
 
 /// Construct the pluggable exchange builder named by [`resolve_k_builder`].
@@ -997,12 +1465,13 @@ pub(crate) fn build_pluggable_k<'a, B: crate::screening::Bound + Sync>(
             // Seminumerical exchange is defined against the 1/r kernel only;
             // an attenuated (erf/erfc) or geminal operator has no COSX form
             // here. Refused rather than silently computing Coulomb exchange.
-            if op != Operator::coulomb() {
+            if op != Operator::coulomb() || cosx_cfg.operator != Operator::coulomb() {
                 return Err(FerricError::General(
                     "k_builder = \"cosx\" supports the Coulomb operator only".into(),
                 ));
             }
-            let ck = crate::cosx_k::CosxK::new(ctx, mol, prep, cosx_cfg.clone(), ooc_budget)?;
+            let cfg = cosx_config_for_scf(cosx_cfg, link_bound)?;
+            let ck = crate::cosx_k::CosxK::new(ctx, mol, prep, cfg, ooc_budget)?;
             Ok(Some(Box::new(ck) as Box<dyn KBuilder + 'a>))
         }
         Some(KBuilderKind::Direct) | None => Ok(None),
@@ -1060,6 +1529,279 @@ pub(crate) fn build_open_shell_pluggable_k(
     Ok(q)
 }
 
+/// Whether the pluggable-K route of any of the six SCF variants builds its
+/// exchange from the density CHANGE ΔD on incremental iterations
+/// ([`DeltaFock`]): only for a builder exact under it
+/// ([`KBuilder::incremental_exact`]: LinK yes, COSX no), and then by the same gate as the closed-shell DirectJK incremental build
+/// ([`crate::direct_jk::closed_shell_incremental_enabled`]: on unless the
+/// requested convergence is tighter than the noise the ΔD screen leaves, and
+/// `FERRIC_SCF_INCREMENTAL=0`/`1` forces it), for the open-shell solvers
+/// too. The open-shell DirectJK increment stays opt-in for its own measured
+/// reason (it does not pay there); the pluggable builders' screens are a
+/// separate measurement.
+pub(crate) fn pluggable_k_incremental_enabled(
+    config: &crate::rhf::RhfConfig,
+    builder: Option<&(dyn KBuilder + '_)>,
+) -> bool {
+    builder.is_some_and(KBuilder::incremental_exact)
+        && crate::direct_jk::closed_shell_incremental_enabled(
+            config.energy_conv,
+            config.density_conv,
+            config.integral_thresh,
+        )
+}
+
+/// Incremental (ΔD) accumulation for a builder that is LINEAR in the density
+/// but has no incremental mode of its own: the LinK exchange builder (COSX
+/// is linear too, but not exact under ΔD at its default screens:
+/// [`KBuilder::incremental_exact`]).
+///
+/// On an incremental iteration ([`crate::driver::incremental_iteration`]:
+/// the shared schedule of the DirectJK path, with its periodic full rebuild)
+/// each channel `s` gets `M_s += B(D_s − D_s,last)`; on a full iteration
+/// `M_s = B(D_s)`. Exact by linearity; what changes is the screening: the
+/// builders screen on `|ΔD|`, which falls as the SCF converges, so late
+/// iterations evaluate less (same scheme and caveats as the DirectJK increment,
+/// `RhfJk::new` in `rhf.rs`).
+///
+/// The running matrices live HERE, not in the solver's buffers, so a caller
+/// keeps zeroing its buffers every iteration exactly as before and receives
+/// `M_s` by `assign`. A full iteration builds into a zeroed scratch matrix
+/// and copies it out, which is bit-for-bit the former direct build (both
+/// pluggable builders overwrite their output), so a disabled or full
+/// iteration reproduces the old route exactly.
+///
+/// Anything that changes the BUILDER rather than the density (the COSX grid
+/// switch, a ROHF witness probe's from-scratch Fock) calls
+/// [`Self::invalidate`]; the next build is then a full one.
+#[derive(Debug, Default)]
+pub(crate) struct DeltaFock {
+    enabled: bool,
+    /// The densities that produced `acc`, one per channel; `None` forces a
+    /// full build.
+    last: Option<Vec<Array2<f64>>>,
+    /// The running `M_s`, one per channel.
+    acc: Vec<Array2<f64>>,
+}
+
+impl DeltaFock {
+    /// Whether this schedule ever builds from ΔD.
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub(crate) fn new(enabled: bool) -> Self {
+        DeltaFock {
+            enabled,
+            ..Default::default()
+        }
+    }
+
+    /// Whether iteration `iter` builds from ΔD.
+    pub(crate) fn incremental(&self, iter: usize) -> bool {
+        crate::driver::incremental_iteration(self.enabled, self.last.is_some(), iter)
+    }
+
+    /// Force the next build to be a full one.
+    pub(crate) fn invalidate(&mut self) {
+        self.last = None;
+    }
+
+    /// `out[s] = M_s` after this iteration's update, for densities `ds`
+    /// (one per channel, same order every call). `build(src, scratch)`
+    /// contracts the builder with `src` into the ZEROED `scratch` and returns
+    /// its work count; it is called once per channel. Returns the summed
+    /// work count.
+    pub(crate) fn build(
+        &mut self,
+        iter: usize,
+        ds: &[&Array2<f64>],
+        out: &mut [&mut Array2<f64>],
+        mut build: impl FnMut(&Array2<f64>, &mut Array2<f64>) -> Result<usize, FerricError>,
+    ) -> Result<usize, FerricError> {
+        debug_assert_eq!(ds.len(), out.len());
+        if !self.enabled {
+            let mut q = 0;
+            for (d, o) in ds.iter().zip(out.iter_mut()) {
+                q += build(d, o)?;
+            }
+            return Ok(q);
+        }
+        let incremental = self.incremental(iter);
+        let mut q = 0;
+        let mut scratch = Array2::<f64>::zeros(ds[0].raw_dim());
+        if !incremental {
+            self.acc = ds.iter().map(|d| Array2::zeros(d.raw_dim())).collect();
+        }
+        for (s, (d, o)) in ds.iter().zip(out.iter_mut()).enumerate() {
+            scratch.fill(0.0);
+            if incremental {
+                let last = &self
+                    .last
+                    .as_ref()
+                    .expect("incremental implies a last density")[s];
+                let delta = *d - last;
+                q += build(&delta, &mut scratch)?;
+                self.acc[s] += &scratch;
+            } else {
+                q += build(d, &mut scratch)?;
+                self.acc[s].assign(&scratch);
+            }
+            o.assign(&self.acc[s]);
+        }
+        self.last = Some(ds.iter().map(|d| (*d).clone()).collect());
+        Ok(q)
+    }
+
+    /// [`DeltaFock::build`] for a builder that makes all its matrices from
+    /// the same source densities in one call (LinK's fused J+K walk: `[D]`
+    /// gives `[J, K]`, `[D_α, D_β]` gives `[J, K_α, K_β]`): `out[s] = M_s`
+    /// after this iteration's update. `build(src, scratch)` overwrites every
+    /// scratch matrix from `src` (the densities, or their changes ΔD on an
+    /// incremental iteration; the builder forms any sum itself, and a sum of
+    /// changes is the change of the sum) and returns its work count. The
+    /// running sums are this schedule's channels, one per output.
+    pub(crate) fn build_fused(
+        &mut self,
+        iter: usize,
+        ds: &[&Array2<f64>],
+        out: &mut [&mut Array2<f64>],
+        build: impl FnOnce(&[&Array2<f64>], &mut [&mut Array2<f64>]) -> Result<usize, FerricError>,
+    ) -> Result<usize, FerricError> {
+        if !self.enabled {
+            return build(ds, out);
+        }
+        let incremental = self.incremental(iter);
+        let mut scratch: Vec<Array2<f64>> =
+            out.iter().map(|o| Array2::zeros(o.raw_dim())).collect();
+        let q = {
+            let mut refs: Vec<&mut Array2<f64>> = scratch.iter_mut().collect();
+            if incremental {
+                let last = self
+                    .last
+                    .as_ref()
+                    .expect("incremental implies a last density");
+                let deltas: Vec<Array2<f64>> = ds.iter().zip(last).map(|(d, l)| *d - l).collect();
+                let delta_refs: Vec<&Array2<f64>> = deltas.iter().collect();
+                build(&delta_refs, &mut refs)?
+            } else {
+                build(ds, &mut refs)?
+            }
+        };
+        if incremental {
+            for (a, s) in self.acc.iter_mut().zip(&scratch) {
+                *a += s;
+            }
+        } else {
+            self.acc = scratch;
+        }
+        for (o, a) in out.iter_mut().zip(&self.acc) {
+            o.assign(a);
+        }
+        self.last = Some(ds.iter().map(|d| (*d).clone()).collect());
+        Ok(q)
+    }
+}
+
+/// What the exact short-range build of [`subtract_rsh_exchange_sr_exact`]
+/// runs on.
+pub(crate) struct ExactSr<'r> {
+    pub ctx: &'r ParallelContext,
+    pub prep: &'r PreparedBasis,
+    /// Screening bounds of `erfc(omega)` ([`crate::driver::ScfEnv::sr_exact`]).
+    pub bounds: &'r crate::screening::SchwarzBounds,
+    pub omega: f64,
+    pub thresh: f64,
+    /// The resolved memory budget, which sizes LinK's reduction band.
+    pub budget: usize,
+}
+
+/// K[erfc(ω)] of a symmetric density, exactly, from LinK ([`exact_link_k`]),
+/// and the number of shell quartets it computed.
+pub(crate) fn exact_sr_k(
+    sr: &ExactSr<'_>,
+    d: &Array2<f64>,
+) -> Result<(Array2<f64>, usize), FerricError> {
+    exact_link_k(
+        sr.ctx,
+        sr.prep,
+        sr.bounds,
+        Operator::erfc(sr.omega),
+        (sr.thresh, sr.budget),
+        d,
+    )
+}
+
+/// K[`op`] of a symmetric density, exactly, from LinK on `bounds` (built for
+/// `op`), and the number of shell quartets it computed. `(thresh, budget)`
+/// are the integral threshold and the memory budget.
+///
+/// LinK's significant-pair list is judged without the density, which holds
+/// only for `max|D| <= 1`, so the build runs on `D / s` at `thresh / s` and is
+/// scaled back (`s = max(1, max|D|)`; a total RHF density reaches ~2).
+pub(crate) fn exact_link_k(
+    ctx: &ParallelContext,
+    prep: &PreparedBasis,
+    bounds: &crate::screening::SchwarzBounds,
+    op: Operator,
+    (thresh, budget): (f64, usize),
+    d: &Array2<f64>,
+) -> Result<(Array2<f64>, usize), FerricError> {
+    use crate::fock::KBuilder;
+    let s = d.iter().fold(1.0_f64, |m, x| m.max(x.abs()));
+    let bound = crate::screening::LinkBound::SchwarzRef(bounds);
+    let mut link = crate::link_k::LinkK::new(ctx, prep, &bound, op, thresh / s, budget);
+    let mut k = Array2::<f64>::zeros(d.raw_dim());
+    let quartets = link.build(&(d / s), &mut k)?;
+    k *= s;
+    Ok((k, quartets))
+}
+
+/// [`subtract_rsh_exchange`] with the short-range part built exactly
+/// ([`exact_sr_k`], from the density) and only the long-range part fitted
+/// (`dfk_lr`, from the occupied orbitals when given, as there).
+/// `(d, c_occ, occ_factor)` and `(c_sr, c_lr, scale)` mean what they do there.
+/// Returns the shell quartets the short-range build computed.
+pub(crate) fn subtract_rsh_exchange_sr_exact(
+    sr: ExactSr<'_>,
+    dfk_lr: &mut DfK,
+    (d, c_occ, occ_factor): (&Array2<f64>, Option<&Array2<f64>>, f64),
+    f: &mut Array2<f64>,
+    (c_sr, c_lr, scale): (f64, f64, f64),
+) -> Result<usize, FerricError> {
+    let (k_sr, quartets) = exact_sr_k(&sr, d)?;
+    f.scaled_add(-scale * c_sr, &k_sr);
+    let mut k_lr = Array2::<f64>::zeros(d.raw_dim());
+    let lr_scale = if let Some(c) = c_occ {
+        dfk_lr.build_from_occ(c, &mut k_lr)?;
+        scale * occ_factor
+    } else {
+        rsh_k_of_density(dfk_lr, d, &mut k_lr)?;
+        scale
+    };
+    f.scaled_add(-lr_scale * c_lr, &k_lr);
+    Ok(quartets)
+}
+
+/// K of a density with no orbital factor at hand (the guess iteration, a
+/// smeared density) from one RSH fitter. A pair-major fitter goes through the
+/// density's eigenfactor, the route the Coulomb fitter takes
+/// ([`DfK::build_from_density_factor`]): its density path would unpack the
+/// sparse tensor into dense blocks and run `naux · n³`, which on a 96-atom
+/// chain made the first iteration two thirds of the whole run. The aux-major
+/// fitter keeps its density path.
+pub(crate) fn rsh_k_of_density(
+    dfk: &mut DfK,
+    d: &Array2<f64>,
+    k: &mut Array2<f64>,
+) -> Result<usize, FerricError> {
+    if dfk.is_pair_major() {
+        dfk.build_from_density_factor(d, k)
+    } else {
+        dfk.build(d, k)
+    }
+}
+
 /// `c_occ`: when `Some`, the BARE occupied MO coefficients with
 /// `D = occ_factor · c_occ·c_occᵀ`; both SR and LR exchange are then contracted
 /// via the O(naux·n²·nocc) DF-K half-transform ([`KBuilder::build_from_occ`])
@@ -1097,8 +1839,8 @@ pub(crate) fn subtract_rsh_exchange(
         dfk_lr.build_from_occ(c, &mut k_lr)?;
         scale * occ_factor
     } else {
-        dfk_sr.build(d, &mut k_sr)?;
-        dfk_lr.build(d, &mut k_lr)?;
+        rsh_k_of_density(dfk_sr, d, &mut k_sr)?;
+        rsh_k_of_density(dfk_lr, d, &mut k_lr)?;
         scale
     };
     // In-place: k_sr *= c_sr; k_sr += c_lr·k_lr; f −= eff_scale·k_sr. Same
@@ -1113,6 +1855,26 @@ pub(crate) fn subtract_rsh_exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two halves' tolerances, weighted by the functional's exchange
+    /// coefficients, add up to at most the requested one, and neither is ever
+    /// looser than it.
+    #[test]
+    fn the_rsh_halves_share_one_tolerance() {
+        // CAM-B3LYP, wB97X, HSE06, a weight above one, a negative one.
+        for (sr, lr) in [
+            (0.19, 0.65),
+            (0.157706, 1.0),
+            (0.25, 0.0),
+            (0.0, 1.5),
+            (-0.3, 1.0),
+        ] {
+            let share = RshKRequest::local_share(1e-5, (sr, lr));
+            assert!(share <= 1e-5, "({sr}, {lr}): {share:e}");
+            let total = (sr.abs() + lr.abs()) * share;
+            assert!(total <= 1e-5 * (1.0 + 1e-15), "({sr}, {lr}): {total:e}");
+        }
+    }
 
     /// The band an f32 RI-J conversion counts beside it is placed by the
     /// budget alone: the same figure whether the live DF-K band stayed in core
@@ -1135,6 +1897,8 @@ mod tests {
     #[test]
     fn dress_first_is_bitwise_the_resident_route() {
         use crate::df_k::RiKPrecision;
+        // Dress-first is a placement of the aux-major tensors.
+        let _aux = crate::df_pair::override_pair_layout_for_test(false);
         use crate::fock::{JBuilder, KBuilder};
         use ferric_integrals::three_index_source::ThreeIndexSource;
         assert_eq!(
@@ -1168,17 +1932,18 @@ mod tests {
         ));
         let ctx = ParallelContext::default();
         let op = Operator::coulomb();
+        let jk = crate::FitBasis::default_jk();
         let build = |budget: usize| {
             build_df_jk_impl(
                 &ctx,
                 &mol,
                 op,
                 &prep,
-                (Some(DEFAULT_JK_AUX), Some(DEFAULT_JK_AUX)),
+                (Some(&jk), Some(&jk)),
                 budget,
                 (0.0, ferric_core::gpu::DeviceSite::plain(nao)),
                 RiJPrecision::F32,
-                RiKPrecision::F64,
+                DfKRequest::plain(RiKPrecision::F64),
             )
             .unwrap()
         };
@@ -1329,5 +2094,224 @@ mod tests {
             resolve_k_builder(Some(KBuilderKind::Link), false, false, false, true, 0.0),
             Some(KBuilderKind::Link)
         );
+    }
+}
+
+/// `DeltaFock`'s exactness anchors: K accumulated over ΔD builds equals the
+/// full-density build at a mid-SCF density.
+#[cfg(test)]
+mod delta_fock_tests {
+    use super::*;
+    use crate::cosx_k::{CosxConfig, CosxHalfTransform, CosxK};
+    use crate::link_k::LinkK;
+    use crate::rhf::{solve_rhf, RhfConfig};
+    use crate::screening::SchwarzBounds;
+
+    const WATER: &str =
+        "3\nwater\nO 0.0 0.0 0.117790\nH 0.0 0.755453 -0.471161\nH 0.0 -0.755453 -0.471161\n";
+
+    fn setup() -> (Molecule, PreparedBasis, SchwarzBounds) {
+        let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+        let bs = ferric_core::basis::bundled("cc-pvdz").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let bounds = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
+        (mol, prep, bounds)
+    }
+
+    /// The (unconverged) density after `iters` direct RHF iterations.
+    fn mid_scf_density(
+        mol: &Molecule,
+        prep: &PreparedBasis,
+        bounds: &SchwarzBounds,
+        iters: usize,
+    ) -> Array2<f64> {
+        let cfg = RhfConfig::default().with_max_iter(iters);
+        let r = solve_rhf(
+            &ParallelContext::default(),
+            mol,
+            prep,
+            Operator::coulomb(),
+            bounds,
+            &cfg,
+        )
+        .unwrap();
+        r.density_total
+    }
+
+    /// Drive `DeltaFock` through iterations 1..=9 on a sequence of densities
+    /// (full, seven incremental, then the periodic full rebuild), and return
+    /// the largest `max|K_acc − K_full(D_iter)|` over the incremental
+    /// iterations, plus whether iteration 9 (a full rebuild) is bitwise the
+    /// fresh build.
+    fn drive(kb: &mut dyn KBuilder, ds: &[Array2<f64>]) -> (f64, bool) {
+        drive_with(
+            |src, out| {
+                kb.update_density(src);
+                kb.build(src, out)
+            },
+            ds,
+        )
+    }
+
+    /// [`drive`] for any linear build (`build(D, out)` overwrites `out`).
+    fn drive_with(
+        mut b: impl FnMut(&Array2<f64>, &mut Array2<f64>) -> Result<usize, FerricError>,
+        ds: &[Array2<f64>],
+    ) -> (f64, bool) {
+        let n = ds[0].nrows();
+        let mut delta = DeltaFock::new(true);
+        let mut worst = 0.0f64;
+        let mut last_bitwise = false;
+        for (i, d) in ds.iter().enumerate() {
+            let iter = i + 1;
+            let incremental = delta.incremental(iter);
+            let mut k_acc = Array2::<f64>::zeros((n, n));
+            delta.build(iter, &[d], &mut [&mut k_acc], &mut b).unwrap();
+            let mut k_full = Array2::<f64>::zeros((n, n));
+            b(d, &mut k_full).unwrap();
+            let diff = (&k_acc - &k_full)
+                .iter()
+                .fold(0.0f64, |m, v| m.max(v.abs()));
+            if incremental {
+                worst = worst.max(diff);
+            } else {
+                last_bitwise = k_acc == k_full;
+            }
+        }
+        (worst, last_bitwise)
+    }
+
+    /// Nine distinct mid-SCF densities: iterations 2..=10 of a direct RHF.
+    fn densities(mol: &Molecule, prep: &PreparedBasis, bounds: &SchwarzBounds) -> Vec<Array2<f64>> {
+        (2..=10)
+            .map(|k| mid_scf_density(mol, prep, bounds, k))
+            .collect()
+    }
+
+    /// The DirectJ beside LinK (item c): J from accumulated ΔD equals J from
+    /// the full density to round-off on the same schedule.
+    #[test]
+    fn delta_fock_direct_j_matches_full_build_at_mid_scf() {
+        use crate::fock::JBuilder;
+        let (mol, prep, bounds) = setup();
+        let ds = densities(&mol, &prep, &bounds);
+        let ctx = ParallelContext::default();
+        let mut dj = crate::direct_j::DirectJ::new(&ctx, &prep, &bounds, 1e-12, usize::MAX);
+        let (worst, bitwise) = drive_with(|s, o| dj.build(s, o), &ds);
+        eprintln!("DirectJ: max|J_acc - J_full| over incremental iterations = {worst:.3e}");
+        assert!(worst < 1e-10, "DirectJ ΔD accumulation off by {worst:.3e}");
+        assert!(bitwise);
+    }
+
+    #[test]
+    fn delta_fock_link_matches_full_build_at_mid_scf() {
+        let (mol, prep, bounds) = setup();
+        let ds = densities(&mol, &prep, &bounds);
+        // The densities must actually move, or the test cannot fail.
+        let moved = (&ds[1] - &ds[0]).iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        assert!(moved > 1e-4, "mid-SCF densities barely move ({moved:.2e})");
+        let ctx = ParallelContext::default();
+        let mut link = LinkK::new(&ctx, &prep, &bounds, Operator::coulomb(), 1e-12, usize::MAX);
+        let (worst, bitwise) = drive(&mut link, &ds);
+        eprintln!("LinK: max|K_acc - K_full| over incremental iterations = {worst:.3e}");
+        assert!(worst < 1e-10, "LinK ΔD accumulation off by {worst:.3e}");
+        assert!(
+            bitwise,
+            "the periodic full rebuild must be the plain build bit for bit"
+        );
+    }
+
+    /// COSX with every density-dependent truncation off (no pair screen,
+    /// dense half transforms): linearity is exact, so the bar is round-off.
+    #[test]
+    fn delta_fock_cosx_matches_full_build_in_the_trivial_limit() {
+        let (mol, prep, bounds) = setup();
+        let ds = densities(&mol, &prep, &bounds);
+        let ctx = ParallelContext::default();
+        let cfg = CosxConfig {
+            screen_thresh: None,
+            half_transform: CosxHalfTransform::Dense,
+            ..CosxConfig::default()
+        };
+        let mut cosx = CosxK::new(&ctx, &mol, &prep, cfg, usize::MAX).unwrap();
+        let (worst, bitwise) = drive(&mut cosx, &ds);
+        eprintln!("COSX (unscreened, dense): max|K_acc - K_full| = {worst:.3e}");
+        assert!(worst < 1e-10, "COSX ΔD accumulation off by {worst:.3e}");
+        assert!(
+            bitwise,
+            "the periodic full rebuild must be the plain build bit for bit"
+        );
+    }
+
+    /// COSX at its DEFAULT screens: ΔD screening drops a different set than
+    /// D screening, so the accumulated K differs from the full build by the
+    /// screens' error (measured 1.4e-6), not by round-off. That is why
+    /// `CosxK::incremental_exact` is `false` and the SCF never feeds COSX a
+    /// ΔD. Pinned both ways: below the grid error (~1e-4), and ABOVE
+    /// round-off, so a COSX change that makes ΔD exact fails here and the
+    /// exclusion can be revisited.
+    #[test]
+    fn delta_fock_cosx_default_screens_are_not_exact_under_delta_d() {
+        let (mol, prep, bounds) = setup();
+        let ds = densities(&mol, &prep, &bounds);
+        let ctx = ParallelContext::default();
+        let mut cosx = CosxK::new(&ctx, &mol, &prep, CosxConfig::default(), usize::MAX).unwrap();
+        let (worst, bitwise) = drive(&mut cosx, &ds);
+        eprintln!("COSX (default screens): max|K_acc - K_full| = {worst:.3e}");
+        assert!(worst < 1e-4, "COSX ΔD accumulation off by {worst:.3e}");
+        assert!(
+            worst > 1e-9,
+            "COSX ΔD is now exact ({worst:.3e}): revisit incremental_exact"
+        );
+        assert!(bitwise);
+        assert!(!cosx.incremental_exact());
+    }
+
+    /// Two channels (open shell) and `invalidate`: an invalidated
+    /// accumulator's next build is a full one, bitwise.
+    #[test]
+    fn delta_fock_two_channels_and_invalidate() {
+        let (mol, prep, bounds) = setup();
+        let ds = densities(&mol, &prep, &bounds);
+        let ctx = ParallelContext::default();
+        let mut link = LinkK::new(&ctx, &prep, &bounds, Operator::coulomb(), 1e-12, usize::MAX);
+        let n = ds[0].nrows();
+        let mut delta = DeltaFock::new(true);
+        let half: Vec<Array2<f64>> = ds.iter().map(|d| d * 0.5).collect();
+        let build = |link: &mut LinkK<'_, SchwarzBounds>,
+                     delta: &mut DeltaFock,
+                     iter: usize,
+                     a: &Array2<f64>,
+                     b: &Array2<f64>| {
+            let (mut ka, mut kb) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
+            delta
+                .build(iter, &[a, b], &mut [&mut ka, &mut kb], |src, out| {
+                    link.update_density(src);
+                    link.build(src, out)
+                })
+                .unwrap();
+            (ka, kb)
+        };
+        build(&mut link, &mut delta, 1, &ds[0], &half[0]);
+        let (ka, kb) = build(&mut link, &mut delta, 2, &ds[1], &half[2]);
+        let mut fa = Array2::zeros((n, n));
+        let mut fb = Array2::zeros((n, n));
+        link.update_density(&ds[1]);
+        link.build(&ds[1], &mut fa).unwrap();
+        link.update_density(&half[2]);
+        link.build(&half[2], &mut fb).unwrap();
+        let da = (&ka - &fa).iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let db = (&kb - &fb).iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        assert!(
+            da < 1e-10 && db < 1e-10,
+            "channels mixed: {da:.3e} {db:.3e}"
+        );
+        delta.invalidate();
+        assert!(!delta.incremental(3));
+        let (ka, _) = build(&mut link, &mut delta, 3, &ds[3], &half[3]);
+        let mut f3 = Array2::zeros((n, n));
+        link.update_density(&ds[3]);
+        link.build(&ds[3], &mut f3).unwrap();
+        assert_eq!(ka, f3, "build after invalidate must be the full build");
     }
 }

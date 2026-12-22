@@ -46,7 +46,9 @@ enum Ref {
 /// PBE with RI-J only: a pure functional builds no K.
 fn pbe_geometry_config() -> RhfConfig {
     {
-        let mut c = RhfConfig::default().with_xc("PBE").with_df_j_aux(AUX);
+        let mut c = RhfConfig::default()
+            .with_xc("PBE")
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap());
         c.df_k_aux = None;
         c
     }

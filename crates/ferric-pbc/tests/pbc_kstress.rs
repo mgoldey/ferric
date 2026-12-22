@@ -2026,9 +2026,11 @@ fn nothing_moved_split_k_stress_is_the_unsplit_stress_bitwise() {
 }
 
 /// Typed refusals of the split source: a build and a config that disagree
-/// about the split (either way), and lambda > 1.
+/// about the split (either way). (A split above lambda = 1 is NOT refused: the
+/// stress is the derivative of the split energy at any lambda, anchored by FD
+/// in `pbc_kuks_split.rs`.)
 #[test]
-fn split_stress_refuses_a_mismatched_config_and_lambda_above_one() {
+fn split_stress_refuses_a_mismatched_config() {
     let bs = pyscf_sto3g_h();
     let ks = ksys(h2_cell_g(), &bs, [1, 1, 3]);
     let sp = fitsys_cfg(&ks, split_kcfg(1.0));
@@ -2060,15 +2062,6 @@ fn split_stress_refuses_a_mismatched_config_and_lambda_above_one() {
         e.contains("did not run the range split but the config requests"),
         "{e}"
     );
-    // Matching split build and config is accepted (an SCF on the split build
-    // is not needed: the refusals fire first, the accept path is covered by
-    // the anchors).
-    // lambda = 2 (build and config agree): refused with the reason.
-    let l2 = fitsys_cfg(&ks, split_kcfg(2.0));
-    let e = run(&l2.gdf, &split_kcfg(2.0), &l2.aux)
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("lambda = 2 > 1"), "{e}");
 }
 
 // ----------------------------------- cheap q != 0 split FD (non-ignored)

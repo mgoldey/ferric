@@ -1,4 +1,11 @@
 use ferric_core::mol::Molecule;
+// The method-kind route lists live in `ferric_core::capability`, the one
+// table the CLI's checks and the Python bindings both read.
+pub use ferric_core::capability::X2C_KINDS;
+use ferric_core::capability::{
+    COSX_GRADIENT_KINDS, ENERGY_ONLY_KINDS, OPEN_SHELL_ENERGY_KINDS, OPEN_SHELL_OPTIMIZE_KINDS,
+    OPEN_SHELL_SCF_KINDS, PCM_KINDS, PCM_OPTIMIZE_KINDS,
+};
 use serde::{Deserialize, Serialize};
 
 /// Correlation (RI) auxiliary basis used when `[mp2] auxbasis` / `[rpa]
@@ -12,7 +19,10 @@ pub const DEFAULT_CORRELATION_AUX: &str = "cc-pvdz-ri";
 /// name for it); kept as its own constant so this default is unchanged.
 pub const TDDFT_DEFAULT_AUX: &str = "cc-pvdz-rifit";
 /// JK-fit auxiliary basis the CLI defaults RI-J/RI-K to for KS-DFT and the
-/// RPA/GW/TDDFT references.
+/// RPA/GW/TDDFT references. The runtime default is
+/// [`AuxBasis::default_jk`](ferric_scf::options::AuxBasis::default_jk); this
+/// name is what the generated examples and tests print.
+#[cfg(test)]
 pub const DEFAULT_SCF_JK_AUX: &str = ferric_scf::options::DEFAULT_JK_AUX;
 
 #[derive(Deserialize)]
@@ -243,6 +253,23 @@ pub struct GpuCfg {
     pub precision: Option<String>,
     /// Kernels allowed to run in mixed precision; requires `precision = "mixed"`.
     pub mixed_kernels: Option<Vec<String>>,
+    /// Integral backend for the SCF: `"ferric"` (default, libint on the CPU)
+    /// or `"cuest"` (NVIDIA cuEST on GPU 0: S, T, V and exact direct J/K; XC
+    /// stays on the CPU grid). `"cuest"` needs a binary built with
+    /// `--features cuest` and an sm_80+ GPU, and runs only `task = "energy"`
+    /// for `rhf`/`uhf`/`ksdft` (pure or global-hybrid functionals); anything
+    /// else is a hard error. See crates/ferric-cuest/README.md.
+    pub backend: Option<String>,
+}
+
+/// `[gpu] backend`: `"ferric"` or `"cuest"`.
+fn validate_backend(backend: Option<&str>) -> Result<(), String> {
+    match backend {
+        None | Some("ferric" | "cuest") => Ok(()),
+        Some(b) => Err(format!(
+            "[gpu] backend must be \"ferric\" or \"cuest\", got {b:?}"
+        )),
+    }
 }
 
 impl GpuCfg {
@@ -270,7 +297,7 @@ impl GpuCfg {
                 .parse::<ferric_core::gpu::MixedKernelSet>()
                 .map_err(|e| format!("[gpu] mixed_kernels: {e}"))?;
         }
-        Ok(())
+        validate_backend(self.backend.as_deref())
     }
 
     /// The typed TOML side of the resolution. Call [`GpuCfg::validate`] first
@@ -394,6 +421,10 @@ impl GpuSection {
     pub fn explicit(&self) -> ferric_core::gpu::GpuSettingsExplicit {
         self.as_cfg().explicit()
     }
+    /// `[gpu] backend = "cuest"`.
+    pub fn cuest_backend(&self) -> bool {
+        self.as_cfg().backend.as_deref() == Some("cuest")
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -418,9 +449,52 @@ pub struct MemoryCfg {
     /// `three_index_budget_gb` still parses. Prefer `budget_gb`. When both are
     /// present, `budget_gb` wins.
     pub three_index_budget_gb: Option<f64>,
+    /// Where tensors that do not fit the budget live: `"auto"` (memory when the
+    /// plan fits, else disk, else recomputed; the default), `"memory"` (never use
+    /// disk, refuse when memory does not fit), `"disk"` (every movable tensor on
+    /// disk) or `"recompute"` (every recomputable tensor regenerated per panel,
+    /// the rest on disk). All modes give bit-identical results.
+    ///
+    /// Precedence (highest first): this key / the Python setter, then env
+    /// `FERRIC_STORAGE`, then `"auto"` — the same shape as `budget_gb`.
+    pub storage: Option<String>,
+    /// Directory for the scratch files of disk-backed tensors. Must exist and
+    /// be a directory. Precedence: this key / the Python setter, then env
+    /// `FERRIC_SCRATCH_DIR`, then `$TMPDIR` (else `/tmp`).
+    pub scratch_dir: Option<String>,
+}
+
+/// Parse a `[memory] storage` value; the error names the allowed values.
+pub fn parse_storage_policy(s: &str) -> Result<ferric_tensors::store::StoragePolicy, String> {
+    s.parse().map_err(|e: String| format!("[memory] {e}"))
+}
+
+/// Check that a `[memory] scratch_dir` exists and is a directory.
+pub fn check_scratch_dir(dir: &str) -> Result<std::path::PathBuf, String> {
+    let path = std::path::PathBuf::from(dir);
+    match std::fs::metadata(&path) {
+        Ok(m) if m.is_dir() => Ok(path),
+        Ok(_) => Err(format!("[memory] scratch_dir = {dir:?} is not a directory")),
+        Err(e) => Err(format!(
+            "[memory] scratch_dir = {dir:?} is not usable ({e}); create the directory first"
+        )),
+    }
 }
 
 impl MemoryCfg {
+    /// Install `storage` / `scratch_dir` process-wide (explicit config beats
+    /// env). Absent keys leave the env/default precedence untouched. Call after
+    /// [`MemoryCfg::validate`], before any method runs.
+    pub fn install_storage(&self) -> Result<(), String> {
+        if let Some(s) = &self.storage {
+            ferric_tensors::store::set_storage_policy(Some(parse_storage_policy(s)?));
+        }
+        if let Some(d) = &self.scratch_dir {
+            ferric_tensors::store::set_scratch_dir(Some(check_scratch_dir(d)?));
+        }
+        Ok(())
+    }
+
     /// The effective unified budget in GiB, preferring the new `budget_gb`
     /// field, else the deprecated `three_index_budget_gb`.
     pub fn budget_gb(&self) -> Option<f64> {
@@ -478,6 +552,12 @@ impl MemoryCfg {
     /// a nonzero byte count resolves to the identical value it did before. Only
     /// inputs that today silently mean "auto" begin to error.
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(s) = &self.storage {
+            parse_storage_policy(s)?;
+        }
+        if let Some(d) = &self.scratch_dir {
+            check_scratch_dir(d)?;
+        }
         let Some(gb) = self.budget_gb() else {
             return Ok(()); // absent: auto-detect, as documented.
         };
@@ -583,7 +663,7 @@ pub struct DftCfg {
     /// gradient as for the energy.
     pub grid_radial: Option<usize>,
     /// Lebedev order (angular points per radial shell) on the MAIN DFT grid.
-    /// Omitted = the library default (110). Must be a supported Lebedev order
+    /// Omitted = the library default (302). Must be a supported Lebedev order
     /// (`ferric_dft::prune::SUPPORTED_LEBEDEV_ORDERS`); anything else is an
     /// error here rather than a panic inside the grid build.
     pub grid_angular: Option<usize>,
@@ -598,6 +678,15 @@ pub struct DftCfg {
     /// (the XC grid-response term drops the same points). Applies to the main
     /// grid only; the VV10/NLC grid is uncut.
     pub grid_weight_cut: Option<f64>,
+    /// Atomic partition of the MAIN DFT grid: `"ssf"` (Stratmann-Scuseria-Frisch,
+    /// the default) or `"becke"` (Becke 1988, the default before Dec 2026;
+    /// `"stratmann"` is accepted for `"ssf"`). Omitted = the production
+    /// partition, `ferric_dft::grid::DEFAULT_PARTITION`. Unknown values are a
+    /// hard error. Both use Becke's atomic-size adjustment; they differ in the
+    /// cell smoothing, by about the grid's own quadrature error (see
+    /// `AtomicGridConfig::partition`). Optimize / frequency runs differentiate
+    /// the partition they converged. Same as the Python `grid_partition=` kwarg.
+    pub grid_partition: Option<String>,
     /// Empirical dispersion correction to ADD to the SCF energy.
     ///
     ///   omitted / absent  — no correction. The reported energy is the plain
@@ -627,9 +716,25 @@ impl DftCfg {
     }
 
     /// Whether any main-grid key (`grid_radial`, `grid_angular`,
-    /// `grid_prune`, `grid_weight_cut`) is set.
+    /// `grid_prune`, `grid_weight_cut`, `grid_partition`) is set.
     pub fn sets_any_grid_key(&self) -> bool {
-        self.sets_grid_size() || self.grid_prune.is_some() || self.grid_weight_cut.is_some()
+        self.sets_grid_size()
+            || self.grid_prune.is_some()
+            || self.grid_weight_cut.is_some()
+            || self.grid_partition.is_some()
+    }
+
+    /// `[dft] grid_partition`, strictly parsed: `Ok(None)` when unset (the
+    /// caller then keeps the production partition), the scheme when set, and an
+    /// error for any other value.
+    pub fn grid_partition(&self) -> Result<Option<ferric_dft::becke::PartitionScheme>, String> {
+        self.grid_partition
+            .as_deref()
+            .map(|p| {
+                ferric_dft::becke::PartitionScheme::parse_config_str(p)
+                    .map_err(|e| format!("[dft] grid_partition: {e}"))
+            })
+            .transpose()
     }
 
     /// `[dft] grid_weight_cut`, strictly checked: `Ok(None)` when unset (the
@@ -654,7 +759,7 @@ impl DftCfg {
     /// config's `weight_cut`.
     ///
     /// All four unset returns `None`: the production grid
-    /// (`AtomicGridConfig::production`, 75x110, nwchem-radial, 1e-14 weight
+    /// (`AtomicGridConfig::production`, 75x302, nwchem-radial, 1e-14 weight
     /// cutoff), which every KS path resolves `None` to. Any one set
     /// materialises an explicit config: unset sizes from that grid, and an
     /// unset `grid_prune` / `grid_weight_cut` keeps its scheme / cutoff
@@ -689,12 +794,14 @@ impl DftCfg {
         let weight_cut = self
             .grid_weight_cut
             .map_or(sized.weight_cut, |_| weight_cut);
+        let partition = self.grid_partition()?.unwrap_or(sized.partition);
         validate_grid_sizes(n_radial, n_angular, prune)?;
         Ok(ferric_dft::grid::AtomicGridConfig {
             n_radial,
             n_angular,
             prune,
             weight_cut,
+            partition,
         })
     }
 
@@ -938,6 +1045,10 @@ pub struct PcmCfg {
     pub solvent: Option<String>,
     /// Lebedev order per atomic sphere. Default 110.
     pub lebedev_order: Option<usize>,
+    /// Optical dielectric constant (`n²`) of the nonequilibrium TDDFT
+    /// response. Read by `tda` / `tddft` only; default `n²` of a named
+    /// `solvent`, required with a numeric `epsilon`.
+    pub eps_optical: Option<f64>,
 }
 
 /// A `FerricError`'s message without the variant's "General error: " prefix.
@@ -1008,8 +1119,30 @@ pub struct OptimizeCfg {
     /// before warm start existed). Covers the SCF optimizers and the RI-MP2 /
     /// PDEP-RPA optimizers (the RHF under each step; for PDEP-RPA also the
     /// displaced RHFs of its finite-difference gradient, each started from
-    /// that step's reference RHF).
+    /// that step's reference RHF). With `[cell]`, the k-point RHF / RKS
+    /// optimizers warm-start from the previous step's `D(k)`; `true` on any
+    /// other periodic route is an error ([`periodic_warm_start`]).
     pub scf_warm_start: Option<bool>,
+    /// Periodic (`[cell]`) optimization only: `"fixed"` (the default: atoms move
+    /// at a fixed lattice), `"full"` (lattice shape and volume relax with the
+    /// atoms, driven by the analytic stress) or `"isotropic"` (volume only,
+    /// shape fixed). Strict: [`resolve_cell_relax`].
+    pub cell: Option<String>,
+    /// External pressure `P` in GPa of a variable-cell optimization (default
+    /// 0): the optimizer minimizes the enthalpy `E + P Omega`. Needs
+    /// `cell = "full" | "isotropic"`.
+    pub pressure: Option<f64>,
+    /// Stress convergence threshold in GPa of a variable-cell optimization:
+    /// `max |sigma + P I|` must fall below it, besides the energy and gradient
+    /// thresholds (default [`DEFAULT_STRESS_THRESH_GPA`]). Needs
+    /// `cell = "full" | "isotropic"`.
+    pub stress_thresh: Option<f64>,
+    /// Keep the optimizer state (geometry, gradient, inverse-Hessian
+    /// estimate, trust radius, step count) in a resume file after every step
+    /// and continue from it: `true` for `<input stem>.opt-resume.json` beside
+    /// the input, or a path. Default off. A file written for another
+    /// calculation or build is an error. See `crate::geom_resume`.
+    pub resume: Option<crate::geom_resume::ResumeKey>,
 }
 
 /// `[md]` -- Born-Oppenheimer molecular dynamics (`method.task = "md"`) on
@@ -1290,6 +1423,12 @@ pub struct FrequenciesCfg {
     /// off for the correlated kinds, where `true` is an error (their dipole
     /// derivative is not implemented).
     pub ir_intensities: Option<bool>,
+    /// Finite-difference Hessians: keep each completed displaced gradient in
+    /// a resume file and reuse the stored ones on a later run: `true` for
+    /// `<input stem>.freq-resume.jsonl` beside the input, or a path. Default
+    /// off; an error with an explicitly analytic `hessian`. See
+    /// `crate::geom_resume`.
+    pub resume: Option<crate::geom_resume::ResumeKey>,
 }
 
 /// The `frozen_core` key of a correlation section (`[mp2]`, `[rpa]`, `[gw]`):
@@ -1453,7 +1592,43 @@ impl RiCfg {
     }
 }
 
-pub const LOCAL_KINDS: &[&str] = &["rimp2", "att-rimp2", "drpa", "linlccd", "opmp3"];
+pub const LOCAL_KINDS: &[&str] = &[
+    "rimp2",
+    "att-rimp2",
+    "drpa",
+    "linlccd",
+    "opmp3",
+    "rs-mp2-rpa",
+];
+
+/// The `[mp2]` keys `kind` reads beyond `frozen_core` when it reads a closed
+/// list (`None`: the kind's own validation covers its keys), and the phrase
+/// [`Config::validate_local`] names them by. `local`: a `[local]` run;
+/// `exact_linlccd`: `linlccd_integrals = "exact"`, which fits no aux basis.
+fn mp2_reads(
+    kind: &str,
+    local: bool,
+    exact_linlccd: bool,
+) -> Option<(&'static [&'static str], &'static str)> {
+    const AUX: (&[&str], &str) = (&["auxbasis"], "auxbasis and frozen_core");
+    match (kind, local) {
+        ("drpa" | "rpax", _) | ("rimp2", true) => Some(AUX),
+        ("linlccd", _) if exact_linlccd => Some((
+            &["linlccd_variant", "linlccd_integrals"],
+            "frozen_core, linlccd_variant and linlccd_integrals (the exact route fits no \
+             aux basis)",
+        )),
+        ("linlccd", _) => Some((
+            &["auxbasis", "linlccd_variant", "linlccd_integrals"],
+            "auxbasis, frozen_core, linlccd_variant and linlccd_integrals",
+        )),
+        ("att-rimp2", true) => Some((
+            &["auxbasis", "omega", "att_operator", "att_r0", "att_omega"],
+            "auxbasis and frozen_core",
+        )),
+        _ => None,
+    }
+}
 
 /// `[local] scheme`: the local approximation applied to the method's
 /// amplitudes.
@@ -1536,8 +1711,12 @@ pub struct LocalCfg {
     /// stream. Default 1e-5.
     pub schwarz_skip: Option<f64>,
     /// Integral-direct only: nearest-atom batches merged per integral pass
-    /// (>= 1). Default 4.
+    /// (>= 1). Only meaningful with `eri3_pass = "batches"` (default 4
+    /// there); the default aux-major pass runs at 1 and rejects larger values.
     pub batch_merge: Option<usize>,
+    /// Integral-direct only: stage-3 integral pass, `"aux-major"` (default)
+    /// or `"batches"`.
+    pub eri3_pass: Option<String>,
     /// Integral-direct only: R⁻⁶ pair-gate calibration constant. Omitted =
     /// gate off (every pair kept).
     pub gate_cal: Option<f64>,
@@ -1545,6 +1724,12 @@ pub struct LocalCfg {
     /// Omitted = off. It bounds the plain Eq-8 mask only, so it needs
     /// `fock_screen = false` (an error otherwise).
     pub virt_schwarz_kappa: Option<f64>,
+    /// Integral-direct only: the provable-empty pair skip (book
+    /// §lmp2-direct-pair-skip), `"auto"` (default: on for an attenuated
+    /// positive-definite kernel, off for Coulomb), `"on"`, `"off"` or
+    /// `"audit"` (evaluate the bound on every pair, skip nothing, record
+    /// the bound/actual ratios).
+    pub pair_skip: Option<String>,
     /// `kind = "rimp2"` / `"att-rimp2"` (in-core and integral-direct) and
     /// `"opmp3"` only: the Fock-propagated screen of the amplitude mask (book
     /// §amplitude-lmp2-fock-screen), κ =
@@ -1571,11 +1756,55 @@ pub struct LocalCfg {
     /// occupied localization (finite, >= 0). Default
     /// [`ferric_mp2::boys::LAMBDA_BOYS_DEFAULT`]; 0 = plain Boys.
     pub lambda_boys: Option<f64>,
+    /// `kind = "rimp2"` / `"att-rimp2"` only: the stopping rule of the
+    /// local-MP2 PCG
+    /// (`ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config::cg_energy_target`):
+    /// an energy target in Hartree (finite and > 0), or `"strict"` for the
+    /// earlier relres 1e-6 / 1e-10 Ha rule, bit-identical. Omitted = the 1e-7
+    /// Ha energy target
+    /// (`ferric_mp2::lmp2_amplitude::LMP2_CG_ENERGY_TARGET_DEFAULT`).
+    pub cg_energy_target: Option<CgEnergyTargetSpec>,
     /// `kind = "rimp2"` / `"att-rimp2"` in-core only: compute the Hylleraas
     /// mask certificate (`ferric_mp2::lmp2_mask_certificate`), a rigorous
     /// interval on the amplitude-mask error for the integrals solved.
     /// Default false; an error with `integral_direct = true`.
     pub mask_certificate: Option<bool>,
+}
+
+/// The `[local] cg_energy_target` key (and Python's `cg_energy_target=`): an
+/// energy or a keyword, one key rather than two, the way `frozen_core` takes
+/// a count or `"auto"`.
+///
+/// ```toml
+/// [local]
+/// cg_energy_target = 1e-8       # stop when the solver-error bound is under 1e-8 Ha
+/// cg_energy_target = "strict"   # the relres 1e-6 / 1e-10 Ha rule
+/// ```
+///
+/// Omitted means the 1e-7 Ha default. A non-positive or non-finite energy
+/// and any other word are errors, never a silent fall-through to a default.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum CgEnergyTargetSpec {
+    /// An energy target in Hartree.
+    Ha(f64),
+    /// A keyword; only `"strict"` is accepted.
+    Keyword(String),
+}
+
+impl CgEnergyTargetSpec {
+    /// The library stopping rule this spells, validated.
+    pub fn resolve(&self) -> Result<ferric_mp2::lmp2_amplitude::CgEnergyTarget, String> {
+        use ferric_mp2::lmp2_amplitude::CgEnergyTarget;
+        match self {
+            CgEnergyTargetSpec::Ha(t) => CgEnergyTarget::from_ha(*t),
+            CgEnergyTargetSpec::Keyword(w) => CgEnergyTarget::from_keyword(w),
+        }
+        .map_err(|e| match e {
+            ferric_core::error::FerricError::General(m) => m,
+            e => e.to_string(),
+        })
+    }
 }
 
 /// The integral-direct locality knobs of a local MP2 run, with their
@@ -1595,14 +1824,18 @@ pub struct LocalDirectKnobs {
     /// integral stream, >= 0. Default 1e-5.
     pub schwarz_skip: f64,
     /// `[local] batch_merge`: nearest-atom batches merged per integral pass,
-    /// >= 1. Default 4.
+    /// >= 1 (1 under the aux-major pass, 4 by default under batches).
     pub batch_merge: usize,
+    /// `[local] eri3_pass`: the stage-3 integral pass. Default aux-major.
+    pub eri3_pass: ferric_mp2::lmp2_direct::Eri3Pass,
     /// `[local] gate_cal`: R⁻⁶ pair-gate calibration constant (> 0); `None`
     /// keeps every pair.
     pub gate_cal: Option<f64>,
     /// `[local] virt_schwarz_kappa`: ε-linked Schwarz virtual-candidate
     /// screen κ (> 0); `None` disables the screen.
     pub virt_schwarz_kappa: Option<f64>,
+    /// `[local] pair_skip`: the provable-empty pair skip. Default auto.
+    pub pair_skip: ferric_mp2::lmp2_direct::PairSkip,
 }
 
 /// `virt_schwarz_kappa` bounds the bare integrals (the plain Eq-8 mask) and
@@ -1647,6 +1880,9 @@ pub struct LocalModel {
     /// `None` with `fock_screen = false` (local MP2 only; the dRPA and
     /// LinLCCD paths refuse the key and run the plain mask).
     pub fock_screen: Option<f64>,
+    /// `[local] cg_energy_target`, resolved: the 1e-7 Ha energy target when
+    /// omitted (local MP2 only; the other kinds refuse the key).
+    pub cg_energy_target: ferric_mp2::lmp2_amplitude::CgEnergyTarget,
     /// `[local] mask_certificate`: compute the Hylleraas mask certificate
     /// (in-core local MP2 only). Default false.
     pub mask_certificate: bool,
@@ -1664,13 +1900,15 @@ impl LocalModel {
         eri3_budget_bytes: Option<usize>,
     ) -> ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config {
         ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config {
-            eps: self.eps[0],
-            frozen_core,
-            eri3_budget_bytes,
             fock_screen: self.fock_screen,
             virtual_space: self.virtual_space.clone(),
             lambda_boys: self.lambda_boys,
-            ..Default::default()
+            cg_energy_target: self.cg_energy_target,
+            ..ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config::production(
+                self.eps[0],
+                frozen_core,
+                eri3_budget_bytes,
+            )
         }
     }
 
@@ -1704,7 +1942,9 @@ impl LocalModel {
                 ao_tail: d.ao_tail,
                 schwarz_skip: d.schwarz_skip,
                 batch_merge: d.batch_merge,
+                eri3_pass: d.eri3_pass,
                 virt_schwarz_kappa: d.virt_schwarz_kappa,
+                pair_skip: d.pair_skip,
                 ..ferric_mp2::lmp2_direct::DirectConfig::production()
             });
         (lcfg, dcfg)
@@ -1712,14 +1952,102 @@ impl LocalModel {
 }
 
 impl LocalCfg {
+    /// The integral-direct locality maps: `None` unless `integral_direct = true`
+    /// (and an error if a map key is set without it).
+    fn direct_knobs(&self) -> Result<Option<LocalDirectKnobs>, String> {
+        if self.integral_direct == Some(true) {
+            let pos = |k: &str, v: Option<f64>, d: f64| -> Result<f64, String> {
+                let x = v.unwrap_or(d);
+                if x.is_finite() && x > 0.0 {
+                    Ok(x)
+                } else {
+                    Err(format!("[local] {k} must be finite and > 0 (got {x})"))
+                }
+            };
+            let nonneg = |k: &str, v: Option<f64>, d: f64| -> Result<f64, String> {
+                let x = v.unwrap_or(d);
+                if x.is_finite() && x >= 0.0 {
+                    Ok(x)
+                } else {
+                    Err(format!("[local] {k} must be finite and >= 0 (got {x})"))
+                }
+            };
+            let opt_pos = |k: &str, v: Option<f64>| -> Result<Option<f64>, String> {
+                match v {
+                    Some(x) if !(x.is_finite() && x > 0.0) => {
+                        Err(format!("[local] {k} must be finite and > 0 (got {x})"))
+                    }
+                    other => Ok(other),
+                }
+            };
+            let (eri3_pass, batch_merge) = ferric_mp2::lmp2_direct::DirectConfig::resolve_pass(
+                self.eri3_pass.as_deref(),
+                self.batch_merge,
+            )
+            .map_err(|e| format!("[local] {e}"))?;
+            // The defaults have one home, shared with every other entry
+            // point: `ferric_mp2::lmp2_direct::DirectConfig::production`.
+            let prod = ferric_mp2::lmp2_direct::DirectConfig::production();
+            Ok(Some(LocalDirectKnobs {
+                aux_radius: pos("aux_radius", self.aux_radius, prod.aux_radius_bohr)?,
+                virt_radius: pos(
+                    "virt_radius",
+                    self.virt_radius,
+                    prod.virt_radius_bohr
+                        .expect("production maps carry a virtual radius"),
+                )?,
+                ao_tail: nonneg("ao_tail", self.ao_tail, prod.ao_tail)?,
+                schwarz_skip: nonneg("schwarz_skip", self.schwarz_skip, prod.schwarz_skip)?,
+                batch_merge,
+                eri3_pass,
+                gate_cal: opt_pos("gate_cal", self.gate_cal)?,
+                virt_schwarz_kappa: opt_pos("virt_schwarz_kappa", self.virt_schwarz_kappa)?,
+                pair_skip: match self.pair_skip.as_deref() {
+                    None => prod.pair_skip,
+                    Some(v) => ferric_mp2::lmp2_direct::PairSkip::parse_config_str(v)
+                        .map_err(|e| format!("[local] pair_skip: {e}"))?,
+                },
+            }))
+        } else {
+            if self.sets_direct_knobs() {
+                return Err(
+                    "[local] aux_radius / virt_radius / ao_tail / schwarz_skip / \
+                        batch_merge / eri3_pass / gate_cal / virt_schwarz_kappa / pair_skip are \
+                        the integral-direct \
+                        locality maps and are read only with integral_direct = true; \
+                        without it they would be silently ignored"
+                        .to_string(),
+                );
+            }
+            Ok(None)
+        }
+    }
+
+    /// `(lambda_boys, fock_screen)` with every key the user left out taken
+    /// from the library's production model
+    /// (`AmplitudeLmp2Config::production`, the single source of the
+    /// defaults). `fock_screen = true` asks for the production κ.
+    fn model_defaults(&self, eps: f64) -> (f64, Option<f64>) {
+        use ferric_mp2::lmp2_amplitude::{AmplitudeLmp2Config, FOCK_SCREEN_KAPPA_DEFAULT};
+        let prod = AmplitudeLmp2Config::production(eps, 0, None);
+        let fock_screen = match self.fock_screen {
+            None => prod.fock_screen,
+            Some(true) => prod.fock_screen.or(Some(FOCK_SCREEN_KAPPA_DEFAULT)),
+            Some(false) => None,
+        };
+        (self.lambda_boys.unwrap_or(prod.lambda_boys), fock_screen)
+    }
+
     fn sets_direct_knobs(&self) -> bool {
         self.aux_radius.is_some()
             || self.virt_radius.is_some()
             || self.ao_tail.is_some()
             || self.schwarz_skip.is_some()
             || self.batch_merge.is_some()
+            || self.eri3_pass.is_some()
             || self.gate_cal.is_some()
             || self.virt_schwarz_kappa.is_some()
+            || self.pair_skip.is_some()
     }
 
     fn sets_virtual_thresholds(&self) -> bool {
@@ -1793,8 +2121,10 @@ impl LocalCfg {
                 ("ao_tail", self.ao_tail.is_some()),
                 ("schwarz_skip", self.schwarz_skip.is_some()),
                 ("batch_merge", self.batch_merge.is_some()),
+                ("eri3_pass", self.eri3_pass.is_some()),
                 ("gate_cal", self.gate_cal.is_some()),
                 ("virt_schwarz_kappa", self.virt_schwarz_kappa.is_some()),
+                ("pair_skip", self.pair_skip.is_some()),
                 ("fock_screen", self.fock_screen.is_some()),
                 ("virtual_space", self.virtual_space.is_some()),
                 ("virtual_tau", self.virtual_tau.is_some()),
@@ -1802,6 +2132,7 @@ impl LocalCfg {
                 ("virtual_solve_radius", self.virtual_solve_radius.is_some()),
                 ("virtual_boys_tau", self.virtual_boys_tau.is_some()),
                 ("lambda_boys", self.lambda_boys.is_some()),
+                ("cg_energy_target", self.cg_energy_target.is_some()),
                 ("mask_certificate", self.mask_certificate.is_some()),
             ]
             .into_iter()
@@ -1819,12 +2150,8 @@ impl LocalCfg {
             }
             return Ok(None);
         }
-        let check_eps = |what: &str, e: f64| -> Result<(), String> {
-            if e.is_finite() && e >= 0.0 {
-                Ok(())
-            } else {
-                Err(format!("[local] {what} must be finite and >= 0 (got {e})"))
-            }
+        let check_eps = |what: &str, e: f64| {
+            ferric_mp2::lmp2_amplitude::check_eps(&format!("[local] {what}"), e)
         };
         let (eps, is_sweep) = match (self.eps, &self.eps_sweep) {
             (Some(_), Some(_)) => {
@@ -1862,71 +2189,17 @@ impl LocalCfg {
                 (s, true)
             }
         };
-        let direct = if self.integral_direct == Some(true) {
-            let pos = |k: &str, v: Option<f64>, d: f64| -> Result<f64, String> {
-                let x = v.unwrap_or(d);
-                if x.is_finite() && x > 0.0 {
-                    Ok(x)
-                } else {
-                    Err(format!("[local] {k} must be finite and > 0 (got {x})"))
-                }
-            };
-            let nonneg = |k: &str, v: Option<f64>, d: f64| -> Result<f64, String> {
-                let x = v.unwrap_or(d);
-                if x.is_finite() && x >= 0.0 {
-                    Ok(x)
-                } else {
-                    Err(format!("[local] {k} must be finite and >= 0 (got {x})"))
-                }
-            };
-            let opt_pos = |k: &str, v: Option<f64>| -> Result<Option<f64>, String> {
-                match v {
-                    Some(x) if !(x.is_finite() && x > 0.0) => {
-                        Err(format!("[local] {k} must be finite and > 0 (got {x})"))
-                    }
-                    other => Ok(other),
-                }
-            };
-            if self.batch_merge == Some(0) {
-                return Err("[local] batch_merge must be >= 1".to_string());
-            }
-            // The defaults have one home, shared with every other entry
-            // point: `ferric_mp2::lmp2_direct::DirectConfig::production`.
-            let prod = ferric_mp2::lmp2_direct::DirectConfig::production();
-            Some(LocalDirectKnobs {
-                aux_radius: pos("aux_radius", self.aux_radius, prod.aux_radius_bohr)?,
-                virt_radius: pos(
-                    "virt_radius",
-                    self.virt_radius,
-                    prod.virt_radius_bohr
-                        .expect("production maps carry a virtual radius"),
-                )?,
-                ao_tail: nonneg("ao_tail", self.ao_tail, prod.ao_tail)?,
-                schwarz_skip: nonneg("schwarz_skip", self.schwarz_skip, prod.schwarz_skip)?,
-                batch_merge: self.batch_merge.unwrap_or(prod.batch_merge),
-                gate_cal: opt_pos("gate_cal", self.gate_cal)?,
-                virt_schwarz_kappa: opt_pos("virt_schwarz_kappa", self.virt_schwarz_kappa)?,
-            })
-        } else {
-            if self.sets_direct_knobs() {
-                return Err(
-                    "[local] aux_radius / virt_radius / ao_tail / schwarz_skip / \
-                            batch_merge / gate_cal / virt_schwarz_kappa are the \
-                            integral-direct \
-                            locality maps and are read only with integral_direct = true; \
-                            without it they would be silently ignored"
-                        .to_string(),
-                );
-            }
-            None
-        };
+        let direct = self.direct_knobs()?;
         let virtual_space = self.virtual_space()?;
-        let lambda_boys = self
-            .lambda_boys
-            .unwrap_or(ferric_mp2::boys::LAMBDA_BOYS_DEFAULT);
+        let (lambda_boys, fock_screen) = self.model_defaults(eps[0]);
         ferric_mp2::boys::check_lambda_boys(lambda_boys).map_err(|e| format!("[local] {e}"))?;
-        let fock_on = self.fock_screen.unwrap_or(true);
+        let fock_on = fock_screen.is_some();
         refuse_kappa_under_fock_screen(fock_on, direct.as_ref())?;
+        let cg_energy_target = self
+            .cg_energy_target
+            .as_ref()
+            .map_or(Ok(Default::default()), CgEnergyTargetSpec::resolve)
+            .map_err(|e| format!("[local] {e}"))?;
         let mask_certificate = mask_certificate_in_core(self.mask_certificate, direct.as_ref())?;
         Ok(Some(LocalModel {
             eps,
@@ -1935,7 +2208,8 @@ impl LocalCfg {
             direct,
             virtual_space,
             lambda_boys,
-            fock_screen: fock_on.then_some(ferric_mp2::lmp2_amplitude::FOCK_SCREEN_KAPPA_DEFAULT),
+            fock_screen,
+            cg_energy_target,
             mask_certificate,
         }))
     }
@@ -1980,9 +2254,38 @@ pub struct CcCfg {
     /// memory plan fits the budget, RI otherwise), `"dense"` or `"ri"`.
     /// See `ferric_cc::CcsdLadder`.
     pub ladder: Option<String>,
+    /// Frozen-natural-orbital truncation of the virtual space (`ccsd`,
+    /// `ccsd(t)`): keep the MP2 natural virtuals whose spin-summed
+    /// occupation is at least this, run CC in that space and add the
+    /// ΔMP2 correction. Absent = no truncation (the canonical method).
+    /// `0` keeps every virtual (the exact limit). See `ferric_cc::fno`.
+    pub fno_threshold: Option<f64>,
+    /// FNO truncation by retained occupation: keep the fewest natural
+    /// virtuals holding at least this fraction of the total virtual MP2
+    /// occupation (`0 < f <= 1`; `1` keeps every virtual). Exclusive with
+    /// `fno_threshold`.
+    pub fno_retained: Option<f64>,
 }
 
 impl CcCfg {
+    /// The FNO criterion; a negative, NaN or infinite value, or both keys at
+    /// once, is an error, never a clamp.
+    pub fn fno(&self) -> Result<Option<ferric_cc::fno::FnoCriterion>, String> {
+        use ferric_cc::fno::FnoCriterion;
+        match (self.fno_threshold, self.fno_retained) {
+            (Some(_), Some(_)) => Err("[cc] fno_threshold and fno_retained are exclusive".into()),
+            (Some(t), None) if !(t.is_finite() && t >= 0.0) => Err(format!(
+                "[cc] fno_threshold must be a finite number >= 0, got {t}"
+            )),
+            (None, Some(f)) if !(f.is_finite() && f > 0.0 && f <= 1.0) => {
+                Err(format!("[cc] fno_retained must be in (0, 1], got {f}"))
+            }
+            (Some(t), None) => Ok(Some(FnoCriterion::Occupation(t))),
+            (None, Some(f)) => Ok(Some(FnoCriterion::Retained(f))),
+            (None, None) => Ok(None),
+        }
+    }
+
     /// The parsed ladder; an unknown spelling is an error, never a default.
     pub fn ladder(&self) -> Result<ferric_cc::CcsdLadder, String> {
         match &self.ladder {
@@ -2078,6 +2381,13 @@ pub struct Mp2Cfg {
     /// values are a hard error ([`Mp2Cfg::linlccd_variant`]), and so is the
     /// key on any other kind.
     pub linlccd_variant: Option<String>,
+    /// LinLCCD (`kind = "linlccd"`) integrals: `"ri"` (default, the
+    /// closed-shell spin-adapted RI solver under `[mp2] auxbasis`) or
+    /// `"exact"` (exact four-centre integrals in spin orbitals, the
+    /// reference route; reads no aux basis and has no `[local]` form).
+    /// Unknown values are a hard error ([`Mp2Cfg::linlccd_integrals`]), and
+    /// so is the key on any other kind.
+    pub linlccd_integrals: Option<String>,
     /// κ-regularized MP2 (Lee/Head-Gordon JCTC 2018) for `kind = "rimp2"`:
     /// damps every amplitude by (1 − e^{−κΔ})², κ in inverse Hartree
     /// (κ→∞ recovers plain MP2; the paper's recommended value is ~1.45).
@@ -2139,6 +2449,8 @@ pub struct Mp2Cfg {
     /// SR-MP2 + LR-RPA range-separation kernel (for rs-mp2-rpa):
     ///
     ///   "erf"  (default) — LR=erf(ωr)/r, SR=erfc(ωr)/r, parameterized by `omega` (Å⁻¹).
+    ///   "both"           — `omega_scan` (erf) and `r0_sweep` (terf) in one run: one
+    ///                      SCF and one Coulomb stage for both scans (closed shell).
     ///   "terf"           — tempered Dutoi/Goldey split: LR=terf(r,r0)/r, SR=terfc(r,r0)/r
     ///                      with terf+terfc=Coulomb exactly; parameterized by `r0` (Å).
     ///                      When "terf", `omega` is IGNORED (ω=1/(r0·√2) is derived).
@@ -2191,6 +2503,12 @@ pub struct Mp2Cfg {
     /// one job; exclusive with `formulation`. Pairs with `omega_scan` or runs
     /// alone at the single `omega`.
     pub formulations: Option<Vec<String>>,
+    /// `rs-mp2-rpa` only: which dRPA rings to compute. `"needed"` (default) runs
+    /// only the rings the formulations read; `"all"` also runs the Coulomb dRPA
+    /// for B and the SR/LR rings for T, so plain dRPA, the attenuated MP2 and
+    /// both formulations come from ONE run (one SCF, one Coulomb stage). The
+    /// per-range block printed after the usual lines carries every ring.
+    pub rings: Option<String>,
     /// Bonded (shorter-range) terfc cutoff **r0(1)** in **Å**, used ONLY by
     /// `method.kind = "scs-mp2-2terfc"`. Omitted: 0.75 Å for aug-cc-pVTZ (the
     /// SCS-MP2(2terfc, aTZ) fit, J. Phys. Chem. B 118, 6519 (2014)); any other
@@ -2350,11 +2668,30 @@ pub enum AttRimp2Op {
 }
 
 impl Mp2Cfg {
+    /// `[mp2] attenuator = "both"`: an erf omega_scan and a terf r0_sweep in
+    /// one rs-mp2-rpa run.
+    fn is_both_attenuator(&self) -> bool {
+        self.attenuator.as_deref() == Some("both")
+    }
+
+    /// `attenuator = "both"` needs both of its point lists.
+    fn validate_both_attenuator(&self) -> Result<(), String> {
+        if self.is_both_attenuator() && (self.omega_scan.is_none() || self.r0_sweep.is_none()) {
+            return Err(
+                "[mp2] attenuator = \"both\" needs omega_scan (erf ω, Å⁻¹) and \
+                        r0_sweep (terf r0, Å)"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
     /// `[mp2] omega_scan` / `formulations` (rs-mp2-rpa multi-point run): read by
     /// `method.kind = "rs-mp2-rpa"` only, and exclusive with the single-point
     /// keys they replace. Unknown names, duplicates, empty lists and
     /// non-positive ω are errors, never silently dropped.
     pub fn validate_rs_scan_keys(&self, kind: &str) -> Result<(), String> {
+        self.validate_both_attenuator()?;
         if self.omega_scan.is_none() && self.formulations.is_none() {
             return Ok(());
         }
@@ -2370,9 +2707,14 @@ impl Mp2Cfg {
                     "[mp2] omega_scan must be a non-empty list of finite ω > 0 (Å⁻¹), got {ws:?}"
                 ));
             }
+            // attenuator = "both": omega_scan is the erf scan and r0_sweep the
+            // terf scan of one combined run.
             for (key, set) in [
                 ("omega", self.omega.is_some()),
-                ("r0_sweep", self.r0_sweep.is_some()),
+                (
+                    "r0_sweep",
+                    self.r0_sweep.is_some() && !self.is_both_attenuator(),
+                ),
                 ("terf_omega", self.terf_omega.is_some()),
             ] {
                 if set {
@@ -2403,6 +2745,34 @@ impl Mp2Cfg {
             }
         }
         Ok(())
+    }
+
+    /// `[mp2] rings`: read by `method.kind = "rs-mp2-rpa"` only; `"needed"` or
+    /// `"all"`.
+    pub fn validate_rs_rings(&self, kind: &str) -> Result<(), String> {
+        let Some(r) = &self.rings else {
+            return Ok(());
+        };
+        if kind != "rs-mp2-rpa" {
+            return Err(format!(
+                "[mp2] rings is read by method.kind = \"rs-mp2-rpa\" only; \
+                 kind = \"{kind}\" would silently ignore it"
+            ));
+        }
+        match r.as_str() {
+            "needed" | "all" => Ok(()),
+            other => Err(format!(
+                "[mp2] rings: unknown \"{other}\"; expected \"needed\" or \"all\""
+            )),
+        }
+    }
+
+    /// The parsed `[mp2] rings` (validated by [`Mp2Cfg::validate_rs_rings`]).
+    pub fn rs_rings(&self) -> ferric_rpa::RingSelection {
+        match self.rings.as_deref() {
+            Some("all") => ferric_rpa::RingSelection::All,
+            _ => ferric_rpa::RingSelection::Needed,
+        }
     }
 
     /// The `att-rimp2` short-range operator (`att_operator`), strictly parsed
@@ -2558,6 +2928,17 @@ impl Mp2Cfg {
         }
     }
 
+    /// `[mp2] linlccd_integrals` for `kind = "linlccd"`, parsed strictly by
+    /// the shared [`ferric_cc::linlccd::LinLccdIntegrals::parse_config_str`]:
+    /// `"ri"` (default) or `"exact"`.
+    pub fn linlccd_integrals(&self) -> Result<ferric_cc::linlccd::LinLccdIntegrals, String> {
+        match self.linlccd_integrals.as_deref() {
+            None => Ok(ferric_cc::linlccd::LinLccdIntegrals::Ri),
+            Some(s) => ferric_cc::linlccd::LinLccdIntegrals::parse_config_str(s)
+                .map_err(|e| format!("[mp2] linlccd_integrals: {e}")),
+        }
+    }
+
     /// The `[mp2]` keys this file SET, read from serde's own view of the
     /// struct (a key is set when it serializes at all: `toml` skips `None`
     /// fields and, unlike `serde_json`, keeps a non-finite float such as
@@ -2693,6 +3074,7 @@ impl Mp2Cfg {
             // n_angular = 50, which is this grid's default.
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         };
 
         cfg.frozen_core = self.frozen_core.resolve(mol);
@@ -3026,6 +3408,15 @@ pub struct GwCfg {
     pub pade_npts: Option<usize>,
     /// Newton-step damping for the QP solver.
     pub qp_newton_damp: Option<f64>,
+    /// Real-axis continuation of Σ_c: `"contour"` (unset: contour
+    /// deformation with the real-frequency W for every state), `"hybrid"`
+    /// (Thiele–Padé within 0.6 Ha of ε_F unless its amplification exceeds
+    /// 1e6, contour deformation otherwise) or `"pade"` (Thiele–Padé for
+    /// every state). Unknown values are a hard error.
+    pub qp_continuation: Option<String>,
+    /// Cap on real-frequency W evaluations per QP state under
+    /// a state solved by contour deformation. Unset → 20000.
+    pub contour_max_w_evals: Option<usize>,
     /// Frozen core for the GW self-energy build: an explicit count, or
     /// `"auto"` for the standard small-core count of this molecule (see
     /// [`FrozenCore`]). Must match `[rpa] frozen_core` for self-consistency
@@ -3104,6 +3495,25 @@ impl GwCfg {
             )),
         }
     }
+
+    /// `qp_continuation` and `contour_max_w_evals` resolved: unset gives the
+    /// contour default and [`ferric_gw::DEFAULT_CONTOUR_MAX_W_EVALS`]; an
+    /// unknown continuation or a zero cap is an error.
+    pub fn parse_continuation(&self) -> Result<(ferric_gw::QpContinuation, usize), String> {
+        let cont = self
+            .qp_continuation
+            .as_deref()
+            .map(ferric_gw::QpContinuation::parse)
+            .transpose()
+            .map_err(|e| format!("[gw] {e}"))?
+            .unwrap_or_default();
+        let cap = match self.contour_max_w_evals {
+            Some(0) => return Err("[gw] contour_max_w_evals must be positive".to_string()),
+            Some(n) => n,
+            None => ferric_gw::DEFAULT_CONTOUR_MAX_W_EVALS,
+        };
+        Ok((cont, cap))
+    }
 }
 
 #[derive(Deserialize)]
@@ -3125,6 +3535,47 @@ fn default_multiplicity() -> usize {
 pub struct BasisCfg {
     pub name: Option<String>,
     pub path: Option<String>,
+    /// AO order of a correlated method: `"input"` (default, the atom order
+    /// of `[molecule]`) or `"curve"` (atoms sorted along the spatial curve,
+    /// `PreparedBasis::sorted`). See [`BasisCfg::order_resolved`].
+    #[serde(default)]
+    pub order: Option<String>,
+}
+
+/// Kinds that apply `[basis] order = "curve"`. Empty until the correlated
+/// methods are wired (design `ordering-sparsity.md` Phase 3); until then
+/// `"curve"` is refused rather than silently ignored.
+pub const BASIS_ORDER_CURVE_KINDS: &[&str] = &[];
+
+/// Accepted values of `[basis] order`, in the order errors list them.
+pub const BASIS_ORDERS: &[&str] = &["input", "curve"];
+
+impl BasisCfg {
+    /// Resolve `[basis] order` for `kind`. An unknown value is an error;
+    /// `"curve"` is accepted only for a correlated kind that applies it
+    /// ([`BASIS_ORDER_CURVE_KINDS`]): the SCF-only kinds never do, and a key
+    /// nothing reads would be a silent no-op.
+    pub fn order_resolved(&self, kind: &str) -> Result<ferric_core::layout::SpatialOrder, String> {
+        use ferric_core::layout::{SpatialOrder, DEFAULT_CELL_BOHR};
+        match self.order.as_deref() {
+            None | Some("input") => Ok(SpatialOrder::Input),
+            Some("curve") if SCF_KINDS.contains(&kind) => Err(format!(
+                "[basis] order = \"curve\" is for correlated methods only; \
+                 method.kind = \"{kind}\" is an SCF"
+            )),
+            Some("curve") if !BASIS_ORDER_CURVE_KINDS.contains(&kind) => Err(format!(
+                "[basis] order = \"curve\" is not applied by method.kind = \"{kind}\" \
+                 yet (kinds that apply it: {BASIS_ORDER_CURVE_KINDS:?}); \
+                 use \"input\" or omit the key"
+            )),
+            Some("curve") => Ok(SpatialOrder::Curve {
+                cell_bohr: DEFAULT_CELL_BOHR,
+            }),
+            Some(other) => Err(format!(
+                "[basis] order: unknown value \"{other}\"; expected one of {BASIS_ORDERS:?}"
+            )),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -3226,6 +3677,25 @@ pub struct TddftCfg {
     /// Spin of the excited states: `"singlet"` (default) or `"triplet"`.
     /// Parsed strictly by [`TddftCfg::spin`].
     pub spin: Option<String>,
+    /// With `[pcm]`: `"nonequilibrium"` (default; the response term at
+    /// `[pcm] eps_optical`) or `"equilibrium"` (at the static dielectric).
+    pub pcm_solvation: Option<String>,
+}
+
+impl Config {
+    /// The TDDFT response's PCM model from `[pcm]` (ground-state `pcm`,
+    /// `solvent`, `eps_optical`) and `[tddft] pcm_solvation`: the rules of
+    /// [`ferric_tddft::TddftPcm::from_settings`], shared with Python.
+    pub fn tddft_pcm(&self, pcm: ferric_pcm::PcmConfig) -> Result<ferric_tddft::TddftPcm, String> {
+        let p = self.pcm.as_ref();
+        ferric_tddft::TddftPcm::from_settings(
+            pcm,
+            p.and_then(|p| p.solvent.as_deref()),
+            p.and_then(|p| p.eps_optical),
+            self.tddft.pcm_solvation.as_deref(),
+        )
+        .map_err(|e| format!("[pcm]/[tddft]: {e}"))
+    }
 }
 
 impl TddftCfg {
@@ -3258,6 +3728,7 @@ impl Default for TddftCfg {
             c_hf: None,
             solver: None,
             spin: None,
+            pcm_solvation: None,
         }
     }
 }
@@ -3312,6 +3783,12 @@ pub struct ScfCfg {
     pub energy_conv_set: bool,
     #[serde(default = "default_density_conv")]
     pub density_conv: f64,
+    /// Optional exit test on the largest element of the density change
+    /// (ORCA's `TolMaxP`). Unset (the default): the SCF stops on
+    /// `density_conv` and `energy_conv` alone, as NWChem and PySCF do. Set it
+    /// to `10 × density_conv` for the gate Ferric used before 2026-12-20.
+    #[serde(default)]
+    pub density_max_conv: Option<f64>,
     #[serde(default = "default_diis_size")]
     pub diis_size: usize,
     /// DIIS family: "pulay" (default), "adiis", or "ediis". ADIIS/EDIIS use an
@@ -3387,6 +3864,17 @@ pub struct ScfCfg {
     /// default (`ferric_scf::df_k::RiKPrecision::DEFAULT`). Ignored without
     /// RI-K.
     pub ri_k_precision: Option<String>,
+    /// Local RI-K: a tolerance in Hartree, in (0, 1e-2]. Omitted (the
+    /// default) leaves the route to `FERRIC_RI_K_LOCAL`, which is off unless
+    /// it holds a tolerance. When set, the pair-major RI-K (closed- and
+    /// open-shell global hybrids and Hartree-Fock) builds K from the
+    /// pivoted Cholesky factor of the density, keeping only nearby factor
+    /// elements and orbital columns, under a per-build bound of `tol` on the
+    /// change in the exchange energy (`ferric_scf::df_pair::local`). A build
+    /// whose bound would exceed `tol`, or that would not be cheaper, runs
+    /// the dense K. A range-separated hybrid's two halves share `tol`. No
+    /// effect without RI-K.
+    pub ri_k_local: Option<f64>,
     /// Exchange builder: "direct" (default), "link", or "cosx" (seminumerical
     /// COSX exchange). Honoured by RHF, UHF and ROHF. Ignored with a warning
     /// when DF-J/DF-K is active, when the functional uses no exact exchange, or
@@ -3452,6 +3940,28 @@ pub struct ScfCfg {
     /// `k_builder = "cosx"` consumes no Schwarz table at all, so `screening`
     /// has no effect there — a property of COSX, not a gap in this wiring.
     pub screening: Option<String>,
+    /// Long-range (erf) exchange builder of a range-separated functional:
+    /// `"fitted"` (default, the erf RI-K fitter), `"cosx"` (COSX on the erf
+    /// kernel on the `cosx_grid` grid; `cosx_overlap_fit`, `cosx_backend`,
+    /// `cosx_screen_thresh` and `cosx_half_transform` apply; no final-grid
+    /// pass) or `"link"` (exact erf LinK every iteration). Closed-shell RKS energies only (`ferric_scf::rsh_lr`).
+    pub rsh_lr_exchange: Option<String>,
+    /// Anchored exact long-range correction: `"link"` builds the long-range
+    /// exchange exactly (erf LinK) at an anchor density and at the converged
+    /// density, `rsh_lr_exchange` in between (`ferric_scf::rsh_lr`). Omitted
+    /// = off. Closed-shell RKS energies only.
+    pub rsh_lr_anchor: Option<String>,
+    /// rms ΔD below which the first anchor is set (default 1e-3). Only read
+    /// with `rsh_lr_anchor`.
+    pub rsh_lr_anchor_threshold: Option<f64>,
+    /// Refresh interval `k >= 2` of the adaptively compressed short-range
+    /// exchange of a range-separated hybrid: an exact erfc LinK build once
+    /// every `k` Fock builds, a frozen low-rank operator in between, and the
+    /// converged gate re-checked against an exact Fock matrix
+    /// (`ferric_scf::rsh_sr_ace`). Builds the short range exactly (as
+    /// `rsh_sr_exchange = "link"` does in Python). Omitted = off. Closed-shell
+    /// RKS energies only.
+    pub rsh_sr_ace: Option<usize>,
     /// How the exact four-centre route builds J and K: `"auto"` (default:
     /// hold the AO ERIs in memory when they fit a quarter of the memory
     /// budget), `"direct"` (integral-direct every build) or `"incore"` (always
@@ -3470,6 +3980,26 @@ pub struct ScfCfg {
     /// the GW exact exchange); energies move at the screening-noise level.
     /// Any other value, another case included, is an error.
     pub gc_rotation: Option<String>,
+    /// How the direct four-centre J/K builds digest each computed quartet
+    /// block: `"pair"` (the bra-pair-local digest, the default) or
+    /// `"legacy"` (the 8-fold image scatter of earlier releases, bit for
+    /// bit). Unset leaves it to `FERRIC_JK_DIGEST`, then `"pair"`. The two
+    /// agree to ~1e-14 relative in J and K (~1e-12 Ha in energies). The
+    /// direct builds of the run follow it (the SCF's builders, the
+    /// Newton/stability/response J/K on the same geometry, the KS Z-vector
+    /// response, `[cas] integrals = "direct"` and the GW exact exchange). Any
+    /// other value, another case included, is an error.
+    pub jk_digest: Option<String>,
+    /// Shared-primitive kernel of the contraction-rotated direct J/K walk:
+    /// `"auto"` (the `(ss|ss)` and `(ss|sp)` quartets of generally
+    /// contracted groups from one pass over their union primitives) or
+    /// `"off"` (libint for every quartet, bit for bit). Unset leaves it to
+    /// `FERRIC_GC_KERNEL`, then `"auto"`. Effective only where the rotated
+    /// walk runs (`gc_rotation` not `"off"`, a generally contracted basis)
+    /// with `jk_digest = "pair"`; energies move by about 1e-12 Ha. The
+    /// SCF's closed- and open-shell direct builds follow it. Any other value,
+    /// another case included, is an error.
+    pub gc_kernel: Option<String>,
     /// Relativistic core Hamiltonian: `"x2c1e"` (spin-free X2C-1e, as PySCF
     /// `sfx2c1e()`), or unset for the nonrelativistic one. Energies only
     /// (`task = "energy"`), for the kinds in `X2C_KINDS`; all-electron bases
@@ -3614,11 +4144,13 @@ pub struct ScfCfg {
     /// Set `false` to restore the pre-feature path, which is byte-identical to
     /// before this existed (no DF pre-stage is constructed at all).
     ///
-    /// SCOPE — this is why the default is safe to flip: the pre-stage only
-    /// engages on the closed-shell, non-laddered path (`rimp2` and friends,
-    /// `mol.multiplicity == 1`). `rhf`/`ksdft` go through the convergence
-    /// ladder, which does not compose with `df_guess` and warns rather than
-    /// silently ignoring it; open-shell falls through untouched.
+    /// SCOPE: closed shell only (`mol.multiplicity == 1`; open-shell falls
+    /// through untouched). The correlated kinds (`rimp2` and friends) run it
+    /// before their reference SCF. `rhf`/`ksdft` run it once before the
+    /// convergence ladder (`ferric_scf::ladder::solve_rhf_ladder_with_df_guess`),
+    /// decided by `ferric_scf::ladder::DfGuessPlan::decide`: unset runs it
+    /// only where the SCF has a four-centre build to save and no starting
+    /// point of its own; an explicit `true` that cannot apply is an error.
     /// `None` = not set by the user (defaults ON — see `df_guess_enabled`).
     ///
     /// Deliberately `Option<bool>` rather than `bool`: once `df_guess` defaults
@@ -3731,6 +4263,14 @@ pub struct ScfCfg {
     /// `false`; the run prints and logs that the override was used.
     #[serde(default)]
     pub read_reference_other_build: bool,
+    /// Save AND reuse the reference SCF through one file: when the file
+    /// exists it is read exactly as `read_reference` reads it (a file for
+    /// another calculation is an error; it is never overwritten and the SCF
+    /// is never re-solved in its place); when it does not, the SCF is solved
+    /// and saved there, as `save_reference` does. A job killed in its
+    /// correlated stage then restarts without re-solving the SCF. Mutually
+    /// exclusive with `save_reference` and `read_reference`.
+    pub reference_file: Option<String>,
 }
 
 impl Default for ScfCfg {
@@ -3745,6 +4285,7 @@ impl Default for ScfCfg {
             energy_conv: 1e-3,
             energy_conv_set: false,
             density_conv: 1e-6,
+            density_max_conv: None,
             diis_size: 8,
             diis: None,
             diis_switch_thresh: None,
@@ -3760,10 +4301,17 @@ impl Default for ScfCfg {
             jk_storage: None,
             ri_j_precision: None,
             ri_k_precision: None,
+            ri_k_local: None,
             k_builder: None,
             screening: None,
+            rsh_lr_exchange: None,
+            rsh_lr_anchor: None,
+            rsh_lr_anchor_threshold: None,
+            rsh_sr_ace: None,
             eri: None,
             gc_rotation: None,
+            jk_digest: None,
+            gc_kernel: None,
             relativistic: None,
             cosx_grid: None,
             cosx_final_pass: None,
@@ -3794,6 +4342,7 @@ impl Default for ScfCfg {
             save_reference: None,
             read_reference: None,
             read_reference_other_build: false,
+            reference_file: None,
         }
     }
 }
@@ -3911,7 +4460,7 @@ fn is_gradient_task(task: &str) -> bool {
 /// optimizations and the OO-RI-MP2 optimize, whose analytic gradients
 /// differentiate an exact or an RI-JK reference
 /// (`ferric_mp2::oo_rimp2_gradient::oo_ri_mp2_gradient` for OO-RI-MP2).
-fn scf_jk_governs(kind: &str, task: &str) -> bool {
+pub(crate) fn scf_jk_governs(kind: &str, task: &str) -> bool {
     let mp2_optimize = (MP2_GRADIENT_OPTIMIZE_KINDS.contains(&kind) || kind == "oo-rimp2")
         && is_gradient_task(task);
     SCF_JK_KINDS.contains(&kind) && (task == "energy" || mp2_optimize)
@@ -3963,18 +4512,115 @@ impl OmittedJk {
             why,
         }
     }
+
+    /// The default fitting basis, as a basis (`None` for the exact route).
+    fn fit(&self) -> Result<Option<ferric_scf::FitBasis>, String> {
+        self.aux
+            .map(ferric_scf::FitBasis::bundled)
+            .transpose()
+            .map_err(|e| format!("[scf] jk_aux: {e}"))
+    }
+}
+
+/// The kinds whose `optimize` / `frequencies` gradient re-solves its
+/// reference SCF at each geometry from reduced settings (the J/K route,
+/// `[scf] jk_digest` and `[scf] gc_kernel`; `ferric_mp2::gradient::solve_rhf_reference`,
+/// `ferric_rpa::gradient::RpaGradientRoute`).
+pub const RESOLVING_GRADIENT_KINDS: [&str; 5] = [
+    "rimp2",
+    "scs-mp2",
+    "att-rimp2",
+    "scs-mp2-2terfc",
+    "pdep-rpa",
+];
+
+impl Config {
+    /// The `[scf]` J/K keys this run sets explicitly that its per-geometry
+    /// gradient reference does not carry: on a [`RESOLVING_GRADIENT_KINDS`]
+    /// `optimize` / `frequencies` run, each of `gc_rotation`, `ri_k_local`, `k_builder`,
+    /// `screening`, `eri` (set) and `integral_thresh` (other than the
+    /// default; an explicit default value is indistinguishable and harmless).
+    /// These runs solve no shared SCF before the gradient loop: the
+    /// SCFs the gradient solves at each geometry run without these keys, so
+    /// the energies, gradients and frequencies do not see them; only the
+    /// reference SCF the certificate solves at the final (or, for
+    /// frequencies, the input) geometry does. Empty on every other run.
+    pub fn uncarried_gradient_scf_keys(&self) -> Vec<&'static str> {
+        if !RESOLVING_GRADIENT_KINDS.contains(&self.method.kind.as_str())
+            || !is_gradient_task(&self.method.task)
+        {
+            return Vec::new();
+        }
+        let s = &self.scf;
+        [
+            ("gc_rotation", s.gc_rotation.is_some()),
+            ("ri_k_local", s.ri_k_local.is_some()),
+            ("k_builder", s.k_builder.is_some()),
+            ("screening", s.screening.is_some()),
+            ("eri", s.eri.is_some()),
+            (
+                "integral_thresh",
+                s.integral_thresh != default_integral_thresh(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(key, set)| set.then_some(key))
+        .collect()
+    }
+
+    /// The warning for [`Self::uncarried_gradient_scf_keys`], `None` when
+    /// there is nothing to say.
+    pub fn uncarried_gradient_scf_warning(&self) -> Option<String> {
+        let keys = self.uncarried_gradient_scf_keys();
+        if keys.is_empty() {
+            return None;
+        }
+        let list = keys
+            .iter()
+            .map(|k| format!("[scf] {k}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "{list} {} not reach the SCFs of method.kind = \"{}\" with task = \"{}\": its \
+             gradient re-solves the reference SCF at each geometry from the J/K route \
+             ([scf] jk / jk_aux), [scf] jk_digest and [scf] gc_kernel alone, so the energies \
+             and gradients run \
+             with the defaults; only the certificate's reference SCF (final or input geometry) \
+             reads {}",
+            if keys.len() == 1 { "does" } else { "do" },
+            self.method.kind,
+            self.method.task,
+            if keys.len() == 1 { "it" } else { "them" },
+        ))
+    }
 }
 
 impl ScfCfg {
+    /// The reference-file keys (`save_reference`, `read_reference`,
+    /// `reference_file`, `read_reference_other_build`) as the shared resolver
+    /// the Python drivers use too.
+    pub fn reference_keys(&self) -> crate::reference_io::ReferenceKeys {
+        crate::reference_io::ReferenceKeys {
+            save: self.save_reference.clone(),
+            read: self.read_reference.clone(),
+            reuse: self.reference_file.clone(),
+            other_build: self.read_reference_other_build,
+        }
+    }
+
     /// The first `[scf]` key set that only the four-centre route reads
-    /// (`k_builder`, `eri`, `gc_rotation`, `screening`, `df_increments`, `df_guess = true`,
+    /// (`k_builder`, `eri`, `screening`, `df_increments`, `df_guess = true`,
     /// `df_guess_aux`): with one of them an omitted `jk` stays exact, so an
     /// input that worked on the four-centre default keeps working unchanged.
+    /// Not `jk_digest`, `gc_rotation` or `gc_kernel`: they change only the
+    /// last bits of whatever four-centre builds the route runs (and are inert
+    /// on a fitted one), so they must not move an omitted `jk` off the RI-JK
+    /// default (a `gc_rotation` or `gc_kernel` with no four-centre build to
+    /// act on warns, `gc_rotation_route_warning`).
     fn exact_route_key(&self) -> Option<&'static str> {
         [
             ("k_builder", self.k_builder.is_some()),
             ("eri", self.eri.is_some()),
-            ("gc_rotation", self.gc_rotation.is_some()),
             ("screening", self.screening.is_some()),
             ("df_increments", self.df_increments),
             ("df_guess", self.df_guess == Some(true)),
@@ -4034,17 +4680,28 @@ impl ScfCfg {
     /// Before this, `""` worked but `"exact"`/`"none"`/`"off"` -- which the
     /// Python `run_dft` accepts -- reached `basis::bundled` as basis names and
     /// failed with "unknown bundled basis: exact".
-    pub fn df_j_aux_resolved(&self) -> Option<String> {
-        self.df_j_aux
-            .as_deref()
-            .map(ferric_scf::rhf::normalize_df_aux)
+    pub fn df_j_aux_resolved(&self) -> Result<Option<ferric_scf::options::AuxBasis>, String> {
+        parse_aux_key("df_j_aux", self.df_j_aux.as_deref())
+    }
+
+    /// Both keys, [`ScfCfg::df_j_aux_resolved`] then
+    /// [`ScfCfg::df_k_aux_resolved`].
+    #[allow(clippy::type_complexity)]
+    pub fn df_aux_resolved(
+        &self,
+    ) -> Result<
+        (
+            Option<ferric_scf::options::AuxBasis>,
+            Option<ferric_scf::options::AuxBasis>,
+        ),
+        String,
+    > {
+        Ok((self.df_j_aux_resolved()?, self.df_k_aux_resolved()?))
     }
 
     /// As [`ScfCfg::df_j_aux_resolved`], for `[scf] df_k_aux`.
-    pub fn df_k_aux_resolved(&self) -> Option<String> {
-        self.df_k_aux
-            .as_deref()
-            .map(ferric_scf::rhf::normalize_df_aux)
+    pub fn df_k_aux_resolved(&self) -> Result<Option<ferric_scf::options::AuxBasis>, String> {
+        parse_aux_key("df_k_aux", self.df_k_aux.as_deref())
     }
 
     /// `[scf] jk` / `jk_aux` resolved by the shared `ferric_scf::scf_jk`
@@ -4080,7 +4737,8 @@ impl ScfCfg {
                 return Err(format!(
                     "[scf] jk / jk_aux are wired for task = \"energy\" with method.kind = {} \
                      and for method.kind = \"rimp2\" / \"scs-mp2\" / \"att-rimp2\" / \
-                     \"oo-rimp2\" with task = \"optimize\" or \"frequencies\" only; got \
+                     \"scs-mp2-2terfc\" / \"oo-rimp2\" with task = \"optimize\" or \
+                     \"frequencies\" only; got \
                      kind = \"{kind}\", task = \"{task}\". Use [scf] df_j_aux / df_k_aux / \
                      k_builder there",
                     SCF_JK_KINDS.join(", ")
@@ -4105,9 +4763,8 @@ impl ScfCfg {
                         .to_string(),
                 );
             }
-            let fitted = [self.df_j_aux_resolved(), self.df_k_aux_resolved()]
-                .iter()
-                .any(|a| a.as_deref().is_some_and(|s| !s.is_empty()));
+            let (j, k) = self.df_aux_resolved()?;
+            let fitted = [j, k].iter().flatten().any(|a| a.fit().is_some());
             if kind == "oo-rimp2" && fitted {
                 return Err(
                     "[scf] df_j_aux / df_k_aux are refused for method.kind = \"oo-rimp2\": \
@@ -4127,8 +4784,8 @@ impl ScfCfg {
             ScfJkKeys::CLI,
         )?;
         if self.jk.is_none() {
-            if let Some(aux) = omitted.aux {
-                jk.aux = Some(aux.to_string());
+            if let Some(fit) = omitted.fit()? {
+                jk.aux = Some(fit);
             }
         }
         refuse_scf_jk_for_kind(kind, task, &jk)?;
@@ -4173,7 +4830,7 @@ impl ScfCfg {
         router_allowed: bool,
     ) -> Result<ferric_scf::cosx_k::CosxConfig, String> {
         use ferric_scf::cosx_k::{validate_grid, CosxBackend, CosxConfig, CosxHalfTransform};
-        let is_cosx = self.k_builder_is_cosx() || self.jk.as_deref() == Some("rijcosx");
+        let is_cosx = self.reads_cosx();
         let any_cosx_knob = self.cosx_grid.is_some()
             || self.cosx_final_pass.is_some()
             || self.cosx_final_grid.is_some()
@@ -4189,6 +4846,7 @@ impl ScfCfg {
                 self.k_builder
             ));
         }
+        self.check_lr_cosx_knobs()?;
         let mut cfg = CosxConfig::default();
         let grid = self
             .cosx_grid
@@ -4333,6 +4991,88 @@ impl ScfCfg {
             .transpose()
             .map_err(|e| format!("[scf] {e}"))
     }
+    /// Whether any exchange band is built by COSX (`k_builder = "cosx"`,
+    /// `jk = "rijcosx"` or `rsh_lr_exchange = "cosx"`), so the `cosx_*` keys
+    /// are read.
+    fn reads_cosx(&self) -> bool {
+        self.k_builder_is_cosx() || self.jk.as_deref() == Some("rijcosx") || self.lr_is_cosx()
+    }
+
+    /// `rsh_lr_exchange` parses to `"cosx"` (in any case the parser accepts).
+    fn lr_is_cosx(&self) -> bool {
+        matches!(
+            self.rsh_lr_exchange_resolved(),
+            Ok(Some(ferric_scf::RshLrExchange::Cosx))
+        )
+    }
+
+    /// Refuse the final-grid keys with `rsh_lr_exchange = "cosx"`, whatever
+    /// `k_builder` says: a range-separated functional does not use the
+    /// pluggable K builder, and its long-range COSX band has no final-grid
+    /// pass or schedule, so the keys would be accepted and not run.
+    fn check_lr_cosx_knobs(&self) -> Result<(), String> {
+        let final_keys = self.cosx_final_pass.is_some()
+            || self.cosx_final_grid.is_some()
+            || self.cosx_grid_schedule.is_some();
+        if self.lr_is_cosx() && final_keys {
+            return Err(
+                "[scf] cosx_final_pass / cosx_final_grid / cosx_grid_schedule are not read \
+                 with rsh_lr_exchange = \"cosx\": a range-separated functional does not use \
+                 k_builder, and the long-range COSX band has no final-grid pass or schedule"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The RI precision keys parse, and the `rsh_lr_*` keys parse and name a
+    /// supported route (an anchor on `"link"` is refused: it is already exact).
+    fn check_fit_and_exchange_keys(&self) -> Result<(), String> {
+        self.ri_j_precision_resolved()?;
+        self.ri_k_precision_resolved()?;
+        self.ri_k_local_resolved()?;
+        let exchange = self.rsh_lr_exchange_resolved()?.unwrap_or_default();
+        ferric_scf::rsh_lr::check_route(exchange, self.rsh_lr_anchor_resolved()?)
+            .map_err(|e| format!("[scf] {e}"))
+    }
+
+    /// `[scf] rsh_sr_ace`'s refresh interval, when set.
+    fn check_rsh_sr_ace(&self) -> Result<(), String> {
+        match self.rsh_sr_ace {
+            Some(k) => ferric_scf::rsh_sr_ace::check_refresh(k)
+                .map(drop)
+                .map_err(|e| format!("[scf] {e}")),
+            None => Ok(()),
+        }
+    }
+
+    /// The fit-precision, long-range and short-range exchange keys.
+    fn check_exchange_keys(&self) -> Result<(), String> {
+        self.check_fit_and_exchange_keys()?;
+        self.check_rsh_sr_ace()
+    }
+
+    /// `[scf] rsh_lr_exchange` parsed (`None` when omitted).
+    pub fn rsh_lr_exchange_resolved(&self) -> Result<Option<ferric_scf::RshLrExchange>, String> {
+        self.rsh_lr_exchange
+            .as_deref()
+            .map(ferric_scf::RshLrExchange::parse)
+            .transpose()
+            .map_err(|e| format!("[scf] {e}"))
+    }
+    /// `[scf] rsh_lr_anchor` with `rsh_lr_anchor_threshold` parsed (`None`
+    /// when omitted); a threshold without an anchor is an error.
+    pub fn rsh_lr_anchor_resolved(&self) -> Result<Option<ferric_scf::RshLrAnchor>, String> {
+        match self.rsh_lr_anchor.as_deref() {
+            Some(a) => ferric_scf::RshLrAnchor::parse(a, self.rsh_lr_anchor_threshold)
+                .map(Some)
+                .map_err(|e| format!("[scf] {e}")),
+            None if self.rsh_lr_anchor_threshold.is_some() => Err(
+                "[scf] rsh_lr_anchor_threshold is only read with rsh_lr_anchor = \"link\"".into(),
+            ),
+            None => Ok(None),
+        }
+    }
     /// The `[scf] ri_k_precision` value, strictly parsed (`None` = default).
     pub fn ri_k_precision_resolved(
         &self,
@@ -4340,6 +5080,14 @@ impl ScfCfg {
         self.ri_k_precision
             .as_deref()
             .map(ferric_scf::df_k::RiKPrecision::parse_config_str)
+            .transpose()
+            .map_err(|e| format!("[scf] {e}"))
+    }
+    /// `[scf] ri_k_local` checked: `None` when omitted, an error naming the
+    /// key for a tolerance outside (0, 1e-2] Hartree.
+    pub fn ri_k_local_resolved(&self) -> Result<Option<f64>, String> {
+        self.ri_k_local
+            .map(ferric_scf::df_pair::local::check_tol)
             .transpose()
             .map_err(|e| format!("[scf] {e}"))
     }
@@ -4355,6 +5103,30 @@ impl ScfCfg {
             .map_err(|e| format!("[scf] gc_rotation: {e}"))
     }
 
+    /// `[scf] jk_digest` parsed: `None` when omitted (the variable and the
+    /// default decide), an error naming the key for a value outside
+    /// pair | legacy.
+    pub fn jk_digest_resolved(
+        &self,
+    ) -> Result<Option<ferric_scf::quartet_scatter::JkDigest>, String> {
+        self.jk_digest
+            .as_deref()
+            .map(ferric_scf::quartet_scatter::JkDigest::parse_str)
+            .transpose()
+            .map_err(|e| format!("[scf] jk_digest: {e}"))
+    }
+
+    /// `[scf] gc_kernel` parsed: `None` when omitted (the variable and the
+    /// default decide), an error naming the key for a value outside
+    /// auto | off.
+    pub fn gc_kernel_resolved(&self) -> Result<Option<ferric_scf::direct_jk::GcKernel>, String> {
+        self.gc_kernel
+            .as_deref()
+            .map(ferric_scf::direct_jk::GcKernel::parse_str)
+            .transpose()
+            .map_err(|e| format!("[scf] gc_kernel: {e}"))
+    }
+
     /// Post-parse validation of the `[scf]` string knobs whose resolution is
     /// otherwise deferred to the point of use. Called from [`load_config`] so
     /// every entry point (CLI and `ferric-batch`) fails before any integral is
@@ -4368,36 +5140,41 @@ impl ScfCfg {
         self.mom_reference_resolved()?;
         self.relativistic_resolved()?;
         self.gc_rotation_resolved()?;
+        self.jk_digest_resolved()?;
+        self.gc_kernel_resolved()?;
         if let Some(p) = self.eri_precision {
             (ferric_integrals::engine_pool::ERI_PRECISION_VAR.validate)(&p)
                 .map_err(|e| format!("[scf] eri_precision {p:e}: {e}"))?;
         }
         self.jk_storage_policy()?;
-        self.ri_j_precision_resolved()?;
-        self.ri_k_precision_resolved()?;
+        self.check_exchange_keys()?;
         for (i, rung) in self.ladder.iter().enumerate() {
             rung.use_sad_guess()
                 .map_err(|e| format!("[[scf.ladder]] rung {i}: {e}"))?;
         }
         Ok(())
     }
-    /// Resolve `df_guess_aux` under the config-honesty convention: setting it
-    /// while `df_guess = false` would be a silent no-op, so it is a hard
-    /// error instead (mirrors `cosx_config`'s treatment of `cosx_*` knobs set
-    /// without `k_builder = "cosx"`).
-    /// Is the DF-guess pre-stage active? Defaults ON when the key is absent.
+    /// The `df_guess` request handed to `ferric_scf::ladder::DfGuessPlan::decide`:
+    /// the explicit key, else `Some(false)` under `df_increments`, else `None`
+    /// (unset, which defaults ON).
     ///
     /// `df_increments` takes precedence over a DEFAULTED `df_guess` (it runs
     /// its own DF pre-stage internally, so the two would be redundant); an
     /// EXPLICIT `df_guess = true` alongside `df_increments` is still a hard
     /// error, because that is a user asking for two mutually exclusive things
     /// rather than a default colliding with a request.
-    pub fn df_guess_enabled(&self) -> bool {
-        match self.df_guess {
-            Some(explicit) => explicit,
-            None => !self.df_increments,
-        }
+    pub fn df_guess_request(&self) -> Option<bool> {
+        self.df_guess.or(self.df_increments.then_some(false))
     }
+    /// Is the DF-guess pre-stage active? [`Self::df_guess_request`], with an
+    /// unset key ON.
+    pub fn df_guess_enabled(&self) -> bool {
+        self.df_guess_request().unwrap_or(true)
+    }
+    /// Resolve `df_guess_aux` under the config-honesty convention: setting it
+    /// while `df_guess = false` would be a silent no-op, so it is a hard
+    /// error instead (mirrors `cosx_config`'s treatment of `cosx_*` knobs set
+    /// without `k_builder = "cosx"`).
     pub fn df_guess_aux_resolved(&self) -> Result<Option<String>, String> {
         if !self.df_guess_enabled() && self.df_guess_aux.is_some() {
             return Err(format!(
@@ -4586,11 +5363,11 @@ impl ScfCfg {
                     cfg.max_iter = v;
                 }
                 // Same spelling parser as `[scf] df_j_aux` / `df_k_aux`.
-                if let Some(v) = r.df_j_aux.as_deref() {
-                    cfg.df_j_aux = Some(ferric_scf::rhf::normalize_df_aux(v));
+                if let Some(v) = parse_aux_key("[[scf.ladder]] df_j_aux", r.df_j_aux.as_deref())? {
+                    cfg.df_j_aux = Some(v);
                 }
-                if let Some(v) = r.df_k_aux.as_deref() {
-                    cfg.df_k_aux = Some(ferric_scf::rhf::normalize_df_aux(v));
+                if let Some(v) = parse_aux_key("[[scf.ladder]] df_k_aux", r.df_k_aux.as_deref())? {
+                    cfg.df_k_aux = Some(v);
                 }
                 cfg.stall_window = r.stall_window;
                 cfg.divergence_tol = r.divergence_tol;
@@ -4639,58 +5416,6 @@ fn open_shell_kinds(task: &str) -> &'static [&'static str] {
         _ => OPEN_SHELL_SCF_KINDS,
     }
 }
-
-/// Kinds with an open-shell route for `task = "energy"`.
-const OPEN_SHELL_ENERGY_KINDS: &[&str] = &[
-    "uhf",
-    "rohf",
-    "ksdft",
-    "rimp2",
-    "oo-rimp2",
-    "att-rimp2",
-    "scs-mp2",
-    "scs-mp2-2terfc",
-    "rs-mp2-rpa",
-    "pdep-rpa",
-    "gw",
-    "mp2-v",
-    "tda",
-    "tddft",
-    // The MP2-based double hybrids run on a UKS reference.
-    "b2plyp",
-    "dsd-pbep86",
-    // Spin-blocked UCCSD / UCCSD(T) on a UHF reference.
-    "ccsd",
-    "ccsd(t)",
-];
-
-/// Kinds with an open-shell analytic gradient for `task = "optimize"` and
-/// (by finite differences of it) `task = "frequencies"`; `rimp2` is the
-/// unrestricted RI-MP2 gradient on a UHF reference
-/// (`ferric_mp2::u_rimp2_gradient`), `att-rimp2` its erfc- and
-/// terfc-attenuated forms
-/// (`ferric_mp2::att_rimp2_gradient::total_u_att_rimp2_gradient_on`,
-/// `total_u_terfc_rimp2_gradient_on`), `scs-mp2-2terfc` its two-cutoff
-/// spin-scaled form
-/// (`ferric_mp2::scs_2terfc_gradient::total_u_scs_mp2_2terfc_gradient_on`).
-const OPEN_SHELL_OPTIMIZE_KINDS: &[&str] = &[
-    "uhf",
-    "rohf",
-    "ksdft",
-    "rimp2",
-    "att-rimp2",
-    "scs-mp2-2terfc",
-];
-
-/// Kinds with an open-shell route for every other task.
-const OPEN_SHELL_SCF_KINDS: &[&str] = &["uhf", "rohf", "ksdft"];
-
-/// Correlated `method.kind`s with no nuclear gradient, refused up front by
-/// [`Config::validate_task_compat`] for `optimize`/`frequencies` so the run
-/// stops before the basis is even loaded. (`run_optimize`/`run_frequencies`
-/// also refuse every kind they do not handle, but only after the geometry,
-/// basis and memory pool are set up.)
-const ENERGY_ONLY_KINDS: &[&str] = &["ccd", "ccsd(t)", "eom-ccsd", "drpa"];
 
 /// `method.kind`s whose Kohn-Sham reference is chosen by `[rpa] xc` (the same
 /// list `run()` uses to turn `[rpa] xc` into the SCF functional).
@@ -4857,7 +5582,7 @@ impl Config {
         Option<ferric_scf::options::AuxBasis>,
     ) {
         let kind = self.method.kind.as_str();
-        let jk = || Some(ferric_scf::options::AuxBasis::named(DEFAULT_SCF_JK_AUX));
+        let jk = || Some(ferric_scf::options::AuxBasis::default_jk());
         if let Some(functional) = self.ks_functional() {
             (Some(functional), jk(), jk())
         } else if RPA_XC_KINDS.contains(&kind) && self.rpa.xc.is_some() {
@@ -4998,13 +5723,27 @@ impl Config {
         // GW's Sigma_x - v_xc correction evaluates v_xc on the default grid,
         // so ANY grid key, even one that turns pruning or the cutoff off
         // ("none", 0), would move the reference SCF off that grid.
-        if kind == "gw" && (self.dft.grid_prune.is_some() || self.dft.grid_weight_cut.is_some()) {
+        if kind == "gw"
+            && (self.dft.grid_prune.is_some()
+                || self.dft.grid_weight_cut.is_some()
+                || self.dft.grid_partition.is_some())
+        {
             return Err(
-                "[dft] grid_prune / grid_weight_cut are not supported with method.kind = \
-                 \"gw\": the Sigma_x - v_xc correction evaluates v_xc on the DEFAULT grid, \
-                 so any other reference grid (\"none\" and 0 included) would not match it"
+                "[dft] grid_prune / grid_weight_cut / grid_partition are not supported with \
+                 method.kind = \"gw\": the Sigma_x - v_xc correction evaluates v_xc on the \
+                 DEFAULT grid, so any other reference grid (\"none\" and 0 included) would \
+                 not match it"
                     .to_string(),
             );
+        }
+        // Value first (an error on any kind), then whether a grid reads it.
+        if self.dft.grid_partition()?.is_some() && !self.runs_a_ks_grid() {
+            let p = self.dft.grid_partition.as_deref().unwrap_or_default();
+            return Err(format!(
+                "[dft] grid_partition = \"{p}\" has no Kohn-Sham grid to partition: \
+                 method.kind = \"{kind}\" runs no exchange-correlation functional here, so \
+                 the key would be silently ignored"
+            ));
         }
         // Value first (an error on any kind); a cutoff of 0 asks for nothing,
         // so it is harmless anywhere.
@@ -5067,7 +5806,9 @@ impl Config {
                 "kind = \"{kind}\" accepts an open-shell molecule (on a UHF reference) for \
                  task = \"energy\" only; there is no unrestricted OO-MP2 nuclear gradient"
             ),
-            "linlccd" => "open-shell LinLCCD(hh) is library-only (ferric_cc::linlccd_u::u_linlccd)"
+            "linlccd" => "open-shell LinLCCD is library-only (ferric_cc::linlccd_u::u_linlccd); \
+                 both [mp2] linlccd_integrals routes (the closed-shell RI default and \
+                 \"exact\") need a closed-shell RHF reference"
                 .to_string(),
             "ccsd" | "ccsd(t)" => format!(
                 "kind = \"{kind}\" accepts an open-shell molecule (on a UHF reference) for \
@@ -5078,6 +5819,9 @@ impl Config {
                  kind = \"ccsd\" or \"ccsd(t)\" (spin-blocked UCCSD on a UHF reference)",
                 if kind == "ccd" { "CCD" } else { "EOM-CCSD" }
             ),
+            "rpax" => "RPAx runs on a closed-shell RHF reference only (library: \
+                       ferric_rpa::run_rpax also takes a UHF reference)"
+                .to_string(),
             "drpa" => "dRPA (exact or local) runs on a single restricted occupied space; \
                        no open-shell variant exists in the CLI (open-shell RPA is \
                        kind = \"pdep-rpa\")"
@@ -5134,6 +5878,42 @@ impl Config {
         }
         Ok(())
     }
+    /// The route capability table (`ferric_core::capability::check`) on the
+    /// run as configured: kind, task (`optimize` / `frequencies` need a
+    /// gradient), an open-shell molecule, `[pcm]` and `[scf] relativistic`.
+    /// `try_run` calls it right after [`Config::validate_multiplicity`] and
+    /// the open-shell key check, before the basis is loaded, so the
+    /// tailored messages of those checks (and of `validate_task_compat`)
+    /// come first and this is what is left: chiefly a gradient task on a kind
+    /// with no gradient outside `ENERGY_ONLY_KINDS`, which
+    /// `run_optimize` / `run_frequencies` refused only after the basis and
+    /// memory pool were set up. The message names every kind that runs the
+    /// whole route.
+    pub fn validate_route(&self, multiplicity: usize) -> Result<(), String> {
+        use ferric_core::capability::{capabilities, check, Route, Task};
+        let kind = self.method.kind.as_str();
+        let task = self.method.task.as_str();
+        if capabilities(kind).is_none() || !matches!(task, "energy" | "optimize" | "frequencies") {
+            // Unknown kinds and tasks have their own messages in `try_run`.
+            return Ok(());
+        }
+        let route = Route {
+            kind,
+            task: Task::from_cli(task),
+            open_shell: multiplicity > 1,
+            solvent: self.pcm.is_some(),
+            relativistic: matches!(self.scf.relativistic_resolved(), Ok(Some(_))),
+        };
+        check(&route).map_err(|e| {
+            if route.task.needs_gradient()
+                && !ferric_core::capability::GRADIENT_KINDS.contains(&kind)
+            {
+                format!("method.task = \"{task}\" needs a method.kind with a nuclear gradient: {e}")
+            } else {
+                format!("method.kind = \"{kind}\" (task = \"{task}\"): {e}")
+            }
+        })
+    }
 
     /// Refuse a `[scf]`/`[rpa]` setting that the selected `method.task` path
     /// never reads, or reads inconsistently.
@@ -5173,6 +5953,17 @@ impl Config {
                 ));
             }
         }
+        // The TDHF static polarizability is wired and checked on a Kohn-Sham
+        // reference only. The arm refused a missing `[rpa] xc` too, but only
+        // after the (HF) reference SCF had run.
+        if kind == "tdhf-static-polarizability" && self.rpa.xc.is_none() {
+            return Err(
+                "method.kind = \"tdhf-static-polarizability\" requires [rpa] xc \
+                 (e.g. xc = \"PBE\") -- this path is only wired and checked for a \
+                 Kohn-Sham reference"
+                    .to_string(),
+            );
+        }
         if task != "energy" && ENERGY_ONLY_KINDS.contains(&kind) {
             return Err(format!(
                 "method.kind = \"{kind}\" supports task = \"energy\" only (got \"{task}\"): \
@@ -5195,37 +5986,6 @@ impl Config {
     }
 }
 
-/// `method.kind`s whose optimize / frequencies tasks differentiate COSX
-/// exchange (`ferric_scf::gradient::restricted_scf_gradient` /
-/// `unrestricted_scf_gradient` / `restricted_open_scf_gradient` behind
-/// `optimize_geometry*` and the frequency driver): RHF/RKS, UHF/UKS and
-/// ROHF/ROKS (the library refuses the overlap fit with a functional, and for
-/// ROHF/ROKS, before the SCF). Every other kind's gradient ignores `k_builder`.
-const COSX_GRADIENT_KINDS: &[&str] = &["rhf", "ksdft", "uhf", "rohf"];
-
-/// `method.kind`s whose run honours `[pcm]`: the SCF-only kinds (the
-/// reported energy IS the solvated SCF energy; `solve_rhf`/`solve_uhf`/
-/// `solve_rohf` all fold the IEF-PCM reaction field into the Fock matrix every
-/// iteration) and `pdep-rpa`, whose total is that solvated reference plus the
-/// RPA correlation evaluated on its orbitals (the same scope as the Python
-/// `run_pdep_rpa(solvent=)`; the correlation itself carries no reaction-field
-/// response term).
-const PCM_KINDS: &[&str] = &["rhf", "uhf", "rohf", "ksdft", "pdep-rpa"];
-
-/// The kinds `[scf] relativistic` (X2C-1e) runs with: the SCF energies and
-/// the post-SCF energies that read the reference's orbitals and orbital
-/// energies and never rebuild the core Hamiltonian. Kinds that rebuild it
-/// (OO-RI-MP2, CASSCF, NEVPT2) or are not checked against it are refused.
-pub const X2C_KINDS: &[&str] = &[
-    "rhf", "uhf", "rohf", "ksdft", "rimp2", "scs-mp2", "ccsd", "ccsd(t)",
-];
-
-/// `method.kind`s whose `task = "optimize"` honours `[pcm]`: the SCF kinds,
-/// whose gradients (`restricted_scf_gradient` / `unrestricted_scf_gradient` /
-/// `restricted_open_scf_gradient`) add the analytic IEF-PCM term
-/// (`ferric_pcm::pcm_gradient`).
-const PCM_OPTIMIZE_KINDS: &[&str] = &["rhf", "uhf", "rohf", "ksdft"];
-
 impl Config {
     /// The typed `[gpu]` + `[precision]` request (call after
     /// `validate_loaded_values`; a malformed `[precision]` key reads as unset
@@ -5240,8 +6000,9 @@ impl Config {
     /// Value checks on `[external_potential]` smeared-charge widths and the
     /// `[pcm]` section, run by [`load_config`] so a bad value fails at load
     /// time on every entry point.
-    /// `dfj-f32` in `[precision] mixed_kernels` asks for the f32 RI-J tensor
-    /// (the default since `[scf] ri_j_precision` exists); naming it next to
+    /// `dfj-f32` in `[precision] mixed_kernels` names the f32 RI-J tensor
+    /// (`[scf] ri_j_precision` alone sets the storage: f32 by default with
+    /// RI-J alone, f64 beside a fitted K); naming it next to
     /// `ri_j_precision = "f64"` asks for both precisions and is refused.
     fn check_ri_j_precision_against_mixed_kernels(&self) -> Result<(), String> {
         let gpu_kernels = match &self.gpu {
@@ -5271,6 +6032,8 @@ impl Config {
     /// CLI-wired keys.
     fn validate_loaded_values(&self) -> Result<(), String> {
         self.validate_md()?;
+        self.basis.order_resolved(&self.method.kind)?;
+        crate::geom_resume::validate(self)?;
         self.memory.validate()?;
         self.parallel.validate()?;
         self.gpu.validate()?;
@@ -5280,13 +6043,66 @@ impl Config {
         self.check_ri_j_precision_against_mixed_kernels()?;
         self.validate_guess_basis_keys()?;
         self.mp2.linlccd_variant()?;
+        self.mp2.linlccd_integrals()?;
         self.cc_ladder()?;
+        self.cc_fno()?;
         self.local_model()?;
         self.external_potential.validate()?;
         match &self.pcm {
             Some(pcm) => pcm.to_pcm_config().map(|_| ()),
             None => Ok(()),
         }
+    }
+
+    /// What `[local]` on `method.kind = "rs-mp2-rpa"` does not support, each
+    /// refused by the key that asks for it (`ferric_rpa::rs_mp2_rpa_local`):
+    /// the terf split (the signed long-range factor has no path under
+    /// masking), so `attenuator`, `r0`, `r0_sweep` and `terf_omega`, and a
+    /// canonical reference. `integral_direct`, `virtual_space`, `lambda_boys`,
+    /// `fock_screen` and `eps_sweep` are refused by the shared rules above
+    /// and below; open shell by the closed-shell rule at the end of
+    /// [`Config::validate_local`].
+    fn validate_local_rs_mp2_rpa(&self, model: &LocalModel) -> Result<(), String> {
+        let m = &self.mp2;
+        let terf_keys = [
+            (
+                m.attenuator.as_deref().is_some_and(|a| a != "erf"),
+                "attenuator",
+            ),
+            (m.r0.is_some(), "r0"),
+            (m.r0_sweep.is_some(), "r0_sweep"),
+            (m.terf_omega.is_some(), "terf_omega"),
+        ];
+        // One point, one formulation: the local route is a single-point
+        // approximation, compared against the RI scan point by point.
+        let scan_keys = [
+            (m.omega_scan.is_some(), "omega_scan"),
+            (m.formulations.is_some(), "formulations"),
+        ];
+        if let Some((_, key)) = scan_keys.iter().find(|(set, _)| *set) {
+            return Err(format!(
+                "[local] with method.kind = \"rs-mp2-rpa\" runs one omega and one \
+                 formulation: [mp2] {key} is not supported under [local]. Run the points as \
+                 separate inputs, or remove [local] to scan exactly"
+            ));
+        }
+        if let Some((_, key)) = terf_keys.iter().find(|(set, _)| *set) {
+            return Err(format!(
+                "[local] with method.kind = \"rs-mp2-rpa\" supports the erf split only: \
+                 [mp2] {key} selects the terf split, whose long-range factor is the signed \
+                 [B_C; B_terfc] and has no path under the amplitude mask. Remove [mp2] {key} \
+                 (erf), or remove [local] to run terf exactly"
+            ));
+        }
+        if model.reference {
+            return Err(
+                "[local] reference = true is not supported with method.kind = \"rs-mp2-rpa\": \
+                 there is no canonical reference inside the local run; compare with the same \
+                 input without [local] (the RI scan), which is the eps -> 0 limit"
+                    .to_string(),
+            );
+        }
+        Ok(())
     }
 
     /// The integral-direct-specific `[local]` rules: the kind, and the
@@ -5297,45 +6113,58 @@ impl Config {
         let maps_kind = matches!(kind, "rimp2" | "att-rimp2" | "opmp3");
         if kind != "rimp2" && kind != "att-rimp2" {
             if let Some(l) = self.local.as_ref() {
-                // (key set?, key, what it selects, what the other kinds do instead)
-                let mp2_only: [(bool, &str, &str, &str); 5] = [
+                // The kinds a key applies to: the local MP2, or also the
+                // local OP-MP3 on the MP2 maps.
+                const MP2: &str = "\"rimp2\" or \"att-rimp2\"";
+                const MAPS: &str = "\"rimp2\", \"att-rimp2\" or \"opmp3\"";
+                // (key set?, key, what it selects, what the other kinds do
+                // instead, the kinds it applies to)
+                let mp2_only: [(bool, &str, &str, &str, &str); 6] = [
                     (
                         l.integral_direct.is_some(),
                         "integral_direct",
                         "is the integral-direct local MP2",
                         "",
+                        MP2,
+                    ),
+                    (
+                        // rs-mp2-rpa's local MP2 ranges run the same PCG
+                        l.cg_energy_target.is_some() && kind != "rs-mp2-rpa",
+                        "cg_energy_target",
+                        "sets the energy-error stop of the local-MP2 amplitude solve",
+                        ", which solves to its own tolerance",
+                        MP2,
                     ),
                     (
                         l.mask_certificate.is_some(),
                         "mask_certificate",
                         "is the Hylleraas mask certificate of the local MP2",
                         "",
+                        MP2,
                     ),
                     (
                         l.virtual_space.is_some() && !maps_kind,
                         "virtual_space",
                         "selects the VV-HV build of the local MP2",
                         ", which always uses the dense build",
+                        MAPS,
                     ),
                     (
                         l.fock_screen.is_some() && !maps_kind,
                         "fock_screen",
                         "sets the Fock-propagated mask screen of the local MP2",
                         ", which runs the plain amplitude mask",
+                        MAPS,
                     ),
                     (
                         l.lambda_boys.is_some() && !maps_kind,
                         "lambda_boys",
                         "sets the λ-Boys occupied localization of the local MP2",
                         ", which localizes with plain Boys",
+                        MAPS,
                     ),
                 ];
-                if let Some((_, key, what, instead)) = mp2_only.iter().find(|r| r.0) {
-                    let kinds = if *key == "integral_direct" || *key == "mask_certificate" {
-                        "\"rimp2\" or \"att-rimp2\""
-                    } else {
-                        "\"rimp2\", \"att-rimp2\" or \"opmp3\""
-                    };
+                if let Some((_, key, what, instead, kinds)) = mp2_only.iter().find(|r| r.0) {
                     return Err(format!(
                         "[local] {key} {what} and applies to method.kind = {kinds} only (got \
                          \"{kind}\"{instead})"
@@ -5366,6 +6195,12 @@ impl Config {
         self.cc
             .as_ref()
             .map_or(Ok(ferric_cc::CcsdLadder::Auto), CcCfg::ladder)
+    }
+
+    /// The `[cc] fno_threshold` / `fno_retained` criterion (`None` when the
+    /// section or keys are absent).
+    pub fn cc_fno(&self) -> Result<Option<ferric_cc::fno::FnoCriterion>, String> {
+        self.cc.as_ref().map_or(Ok(None), CcCfg::fno)
     }
 
     /// `[eom]` is read by `eom-ccsd` only, and its values are checked here.
@@ -5403,6 +6238,14 @@ impl Config {
                 "[cc] is read by method.kind = \"ccsd\", \"ccsd(t)\" and \"eom-ccsd\" only; \
                  kind = \"{kind}\" would silently ignore it"
             ));
+        }
+        if kind == "eom-ccsd" && self.cc_fno()?.is_some() {
+            return Err(
+                "[cc] fno_threshold / fno_retained are read by kind = \"ccsd\" and \"ccsd(t)\" only: the \
+                 ΔMP2 correction restores a ground-state correlation energy and says nothing \
+                 about an excitation energy"
+                    .into(),
+            );
         }
         if mult > 1 {
             return Err(format!(
@@ -5556,49 +6399,19 @@ impl Config {
         Ok(())
     }
 
-    /// `[scf] save_reference` / `read_reference` / `read_reference_other_build`:
+    /// `[scf] save_reference` / `read_reference` / `reference_file` /
+    /// `read_reference_other_build` (combinations: `ReferenceKeys::validate`):
     /// only the runs whose reference SCF is the shared one in `try_run` (the
     /// correlated kinds, `task = "energy"`) save or read it. Everything else
     /// solves its SCF elsewhere (its own driver, a convergence ladder, one SCF
     /// per geometry), so the key would be silently ignored there.
     pub fn validate_reference_io(&self) -> Result<(), String> {
         let s = &self.scf;
-        let keys = s.save_reference.is_some() || s.read_reference.is_some();
-        if !keys {
-            if s.read_reference_other_build {
-                return Err("[scf] read_reference_other_build is read only with \
-                            read_reference; it would be silently ignored"
-                    .to_string());
-            }
+        let keys = s.reference_keys();
+        keys.validate(crate::reference_io::Surface::Cli)?;
+        let Some(key) = keys.key() else {
             return Ok(());
-        }
-        let key = if s.read_reference.is_some() {
-            "read_reference"
-        } else {
-            "save_reference"
         };
-        if s.save_reference.is_some() && s.read_reference.is_some() {
-            return Err(
-                "[scf] save_reference and read_reference cannot both be set: \
-                        a read reference is already on disk"
-                    .to_string(),
-            );
-        }
-        if s.read_reference_other_build && s.read_reference.is_none() {
-            return Err("[scf] read_reference_other_build is read only with \
-                        read_reference; it would be silently ignored"
-                .to_string());
-        }
-        for (name, path) in [
-            ("save_reference", s.save_reference.as_deref()),
-            ("read_reference", s.read_reference.as_deref()),
-        ] {
-            if path.is_some_and(|p| p.trim().is_empty()) {
-                return Err(format!(
-                    "[scf] {name} must be a file path, got an empty string"
-                ));
-            }
-        }
         let task = self.method.task.as_str();
         if task != "energy" {
             return Err(format!(
@@ -5631,16 +6444,16 @@ impl Config {
                  ...) only, not kind = \"{kind}\": {why}"
             ));
         }
-        if s.read_reference.is_some() {
+        if keys.may_read() {
             for (set, name) in [
                 (s.check_stability, "check_stability"),
                 (s.stability_descent, "stability_descent"),
             ] {
                 if set {
                     return Err(format!(
-                        "[scf] read_reference cannot be combined with {name}: the stability \
-                         analysis is not stored with the reference, so this run would report \
-                         it as not run"
+                        "[scf] {key} cannot be combined with {name}: the stability \
+                         analysis is not stored with the reference, so a run that reads it \
+                         would report it as not run"
                     ));
                 }
             }
@@ -5661,6 +6474,35 @@ impl Config {
                  solvated energy. Use [pcm] (IEF-PCM, which has one; task = \"optimize\"), \
                  or task = \"energy\" with [cosmo]."
             ));
+        }
+
+        // A solvated reference under linear response needs the solvent's own
+        // response term; it is built for IEF-PCM (`[pcm]`), not for COSMO.
+        // Fixed charges (`[external_potential]`, `[qmmm]`) need none.
+        if self.cosmo.is_some() && matches!(kind, "tda" | "tddft") {
+            return Err(format!(
+                "[cosmo] is not supported with method.kind = \"{kind}\": the roots would come \
+                 from a solvated reference with no solvent response term in the linear-response \
+                 matrices. Use [pcm] (IEF-PCM, with its response term); fixed charges in \
+                 [external_potential] or [qmmm] are supported too."
+            ));
+        }
+        let td = matches!(kind, "tda" | "tddft");
+        if self.pcm.as_ref().is_some_and(|p| p.eps_optical.is_some()) && !td {
+            return Err(format!(
+                "[pcm] eps_optical is the optical dielectric of the TDDFT response and is read \
+                 by kind = \"tda\" / \"tddft\" only; kind = \"{kind}\" would ignore it. Remove it."
+            ));
+        }
+        if self.tddft.pcm_solvation.is_some() && !(td && self.pcm.is_some()) {
+            return Err(
+                "[tddft] pcm_solvation needs [pcm] and kind = \"tda\" or \"tddft\"".to_string(),
+            );
+        }
+        if td {
+            if let Some(p) = &self.pcm {
+                self.tddft_pcm(p.to_pcm_config()?)?;
+            }
         }
 
         self.validate_pcm(kind, task)?;
@@ -5686,6 +6528,7 @@ impl Config {
         }
 
         self.mp2.validate_rs_scan_keys(kind)?;
+        self.mp2.validate_rs_rings(kind)?;
 
         if let Some(w) = self.mp2.terf_omega {
             if kind != "rs-mp2-rpa" || self.mp2.attenuator.as_deref() != Some("terf") {
@@ -5960,6 +6803,33 @@ impl Config {
         Ok(())
     }
 
+    /// The `[mp2]` LinLCCD keys are read by `kind = "linlccd"` only, and its
+    /// exact-integral route has no `[local]` form. Returns whether this run
+    /// is the exact-integral LinLCCD.
+    fn linlccd_key_scope(&self, kind: &str, local: bool) -> Result<bool, String> {
+        for (key, set) in [
+            ("linlccd_variant", self.mp2.linlccd_variant.is_some()),
+            ("linlccd_integrals", self.mp2.linlccd_integrals.is_some()),
+        ] {
+            if set && kind != "linlccd" {
+                return Err(format!(
+                    "[mp2] {key} is read by method.kind = \"linlccd\" only; kind = \
+                     \"{kind}\" would silently ignore it"
+                ));
+            }
+        }
+        let exact = kind == "linlccd"
+            && self.mp2.linlccd_integrals()? == ferric_cc::linlccd::LinLccdIntegrals::Exact;
+        if exact && local {
+            return Err(
+                "[mp2] linlccd_integrals = \"exact\" is the canonical exact-integral \
+                 LinLCCD; [local] runs its own localized RI solver. Remove one of them."
+                    .to_string(),
+            );
+        }
+        Ok(exact)
+    }
+
     /// The kind/task rules of `[local]` and of the `[mp2]` keys a correlated
     /// kind with a local variant does not read. Every refusal is a key the run
     /// would otherwise silently ignore, or a combination no code path
@@ -5971,10 +6841,12 @@ impl Config {
     /// * a local run with `task != "energy"` (no local gradient exists) or an
     ///   open-shell molecule (every local path localizes one restricted
     ///   occupied space);
-    /// * `[mp2] linlccd_variant` on any kind but `linlccd`;
-    /// * any other `[mp2]` key on `drpa`, `linlccd` or a local `rimp2`, which
-    ///   read only `auxbasis` and `frozen_core` (plus `linlccd_variant` for
-    ///   `linlccd`). The set of keys a file wrote comes from serde
+    /// * `[mp2] linlccd_variant` or `linlccd_integrals` on any kind but
+    ///   `linlccd`, and `linlccd_integrals = "exact"` with `[local]`;
+    /// * any other `[mp2]` key on `drpa`, `rpax`, `linlccd` or a local `rimp2`, which
+    ///   read only `auxbasis` and `frozen_core` (plus `linlccd_variant` and
+    ///   `linlccd_integrals` for `linlccd`, and no `auxbasis` on its exact
+    ///   route; [`mp2_reads`]). The set of keys a file wrote comes from serde
     ///   ([`Mp2Cfg::set_keys`]), so a new `[mp2]` field is covered without
     ///   touching this list.
     pub fn validate_local(&self) -> Result<(), String> {
@@ -5992,22 +6864,8 @@ impl Config {
             ));
         }
         let model = self.local_model()?;
-        if self.mp2.linlccd_variant.is_some() && kind != "linlccd" {
-            return Err(format!(
-                "[mp2] linlccd_variant is read by method.kind = \"linlccd\" only; kind = \
-                 \"{kind}\" would silently ignore it"
-            ));
-        }
-        let read: Option<&[&str]> = match (kind, &model) {
-            ("drpa", _) => Some(&["auxbasis"][..]),
-            ("linlccd", _) => Some(&["auxbasis", "linlccd_variant"][..]),
-            ("rimp2", Some(_)) => Some(&["auxbasis"][..]),
-            ("att-rimp2", Some(_)) => {
-                Some(&["auxbasis", "omega", "att_operator", "att_r0", "att_omega"][..])
-            }
-            _ => None,
-        };
-        if let Some(read) = read {
+        let exact_linlccd = self.linlccd_key_scope(kind, model.is_some())?;
+        if let Some((read, reads_phrase)) = mp2_reads(kind, model.is_some(), exact_linlccd) {
             let stray: Vec<String> = self
                 .mp2
                 .set_keys()
@@ -6025,15 +6883,11 @@ impl Config {
                     ""
                 };
                 return Err(format!(
-                    "[mp2] {} {} not read by {what}, which reads only [mp2] auxbasis and \
-                     frozen_core{}; the run would silently ignore {}{kappa_hint}",
+                    "[mp2] {} {} not read by {what}, which reads only [mp2] {}; the run \
+                     would silently ignore {}{kappa_hint}",
                     stray.join(", "),
                     if stray.len() == 1 { "is" } else { "are" },
-                    if kind == "linlccd" {
-                        " and linlccd_variant"
-                    } else {
-                        ""
-                    },
+                    reads_phrase,
                     if stray.len() == 1 { "it" } else { "them" },
                 ));
             }
@@ -6041,6 +6895,9 @@ impl Config {
         let Some(model) = model else {
             return Ok(());
         };
+        if kind == "rs-mp2-rpa" {
+            self.validate_local_rs_mp2_rpa(&model)?;
+        }
         if model.is_sweep && kind != "drpa" {
             return Err(format!(
                 "[local] eps_sweep is supported for method.kind = \"drpa\" only (got \
@@ -6068,13 +6925,30 @@ impl Config {
 }
 
 /// A resolved `df_j_aux`/`df_k_aux` value, or RI-JK via
-/// [`DEFAULT_SCF_JK_AUX`] when the key was omitted (`None`). `Some("")` (the
-/// explicit no-fit sentinel) and a named aux are kept as they are.
-pub fn jk_aux_or_default(aux: &Option<String>) -> Option<String> {
+/// `ferric_scf::options::DEFAULT_JK_AUX` when the key was omitted (`None`). An explicit
+/// no-fit ([`AuxBasis::Off`](ferric_scf::options::AuxBasis::Off)) and a
+/// fitting basis are kept as they are.
+pub fn jk_aux_or_default(
+    aux: &Option<ferric_scf::options::AuxBasis>,
+) -> Option<ferric_scf::options::AuxBasis> {
     Some(
         aux.clone()
-            .unwrap_or_else(|| DEFAULT_SCF_JK_AUX.to_string()),
+            .unwrap_or_else(ferric_scf::options::AuxBasis::default_jk),
     )
+}
+
+/// A written `df_j_aux`/`df_k_aux`-style key through the shared spelling
+/// parser ([`AuxBasis::parse`](ferric_scf::options::AuxBasis::parse)):
+/// "exact"/"none"/"off"/`""` mean no fit, anything else must name a bundled
+/// fitting basis. Omitted stays `None`. The error names `key`.
+pub fn parse_aux_key(
+    key: &str,
+    value: Option<&str>,
+) -> Result<Option<ferric_scf::options::AuxBasis>, String> {
+    value
+        .map(ferric_scf::options::AuxBasis::parse)
+        .transpose()
+        .map_err(|e| format!("{key}: {e}"))
 }
 
 /// One line saying which Coulomb/exchange path an SCF (RHF/RKS, UHF/UKS,
@@ -6166,7 +7040,7 @@ mod compat_guard_tests {
     #[test]
     fn scf_xc_and_aux_defaults_table() {
         use ferric_scf::options::AuxBasis;
-        let jk = || Some(AuxBasis::Named("def2-universal-jkfit".into()));
+        let jk = || Some(AuxBasis::parse("def2-universal-jkfit").unwrap());
         let xc = |s: &str| Some(s.to_string());
         let cases: Vec<(
             &str,
@@ -6247,16 +7121,16 @@ mod compat_guard_tests {
         let cases = [
             (
                 "grid_radial = 99\n",
-                (99, 110, Some(PruneScheme::NwchemRadial), cut),
+                (99, 302, Some(PruneScheme::NwchemRadial), cut),
             ),
             (
-                "grid_angular = 302\n",
-                (75, 302, Some(PruneScheme::NwchemRadial), cut),
+                "grid_angular = 434\n",
+                (75, 434, Some(PruneScheme::NwchemRadial), cut),
             ),
-            ("grid_prune = \"none\"\n", (75, 110, None, cut)),
+            ("grid_prune = \"none\"\n", (75, 302, None, cut)),
             (
                 "grid_weight_cut = 0\n",
-                (75, 110, Some(PruneScheme::NwchemRadial), None),
+                (75, 302, Some(PruneScheme::NwchemRadial), None),
             ),
         ];
         for (keys, want) in cases {
@@ -6404,7 +7278,7 @@ mod compat_guard_tests {
 
         // Every KS SCF kind gets the same RI-JK default, so `uhf` + PBE and
         // `ksdft` + PBE on the same doublet are the same calculation.
-        let jk = Some(ferric_scf::options::AuxBasis::named(DEFAULT_SCF_JK_AUX));
+        let jk = Some(ferric_scf::options::AuxBasis::default_jk());
         assert_eq!(
             cfg("uhf", "energy", pbe).scf_xc_and_aux_defaults(),
             (Some("PBE".to_string()), jk.clone(), jk.clone())
@@ -6417,6 +7291,59 @@ mod compat_guard_tests {
             cfg("uhf", "energy", "").scf_xc_and_aux_defaults(),
             (None, None, None)
         );
+    }
+
+    /// `[cc] fno_threshold` / `fno_retained`: ranges, exclusivity, kind and
+    /// reference scope, all errors rather than clamps.
+    #[test]
+    fn cc_fno_keys_are_strict_and_scoped() {
+        use ferric_cc::fno::FnoCriterion;
+        let with = |kind: &str, mult: usize, body: &str| {
+            let text = format!(
+                "[molecule]\nxyz = \"w.xyz\"\nmultiplicity = {mult}\n[basis]\nname = \"sto-3g\"\n\
+                 [method]\nkind = \"{kind}\"\n{body}"
+            );
+            let cfg: Config = toml::from_str(&text).unwrap();
+            cfg.validate_loaded_values()
+                .and_then(|_| cfg.validate_cli_wired_keys())
+                .and_then(|_| cfg.cc_fno())
+        };
+        for kind in ["ccsd", "ccsd(t)"] {
+            assert_eq!(with(kind, 1, ""), Ok(None));
+            assert_eq!(
+                with(kind, 1, "[cc]\nfno_threshold = 1e-4\n"),
+                Ok(Some(FnoCriterion::Occupation(1e-4)))
+            );
+            assert_eq!(
+                with(kind, 1, "[cc]\nfno_threshold = 0\n"),
+                Ok(Some(FnoCriterion::Occupation(0.0)))
+            );
+            assert_eq!(
+                with(kind, 1, "[cc]\nfno_retained = 0.995\n"),
+                Ok(Some(FnoCriterion::Retained(0.995)))
+            );
+            for bad in [
+                "fno_threshold = -1e-4",
+                "fno_retained = 0",
+                "fno_retained = 1.5",
+                "fno_retained = nan",
+                "fno_threshold = inf",
+            ] {
+                let e = with(kind, 1, &format!("[cc]\n{bad}\n")).unwrap_err();
+                assert!(e.contains("[cc] fno_"), "{bad}: {e}");
+            }
+            let e = with(kind, 1, "[cc]\nfno_threshold = 1e-4\nfno_retained = 0.99\n").unwrap_err();
+            assert!(e.contains("exclusive"), "{e}");
+            let e = with(kind, 3, "[cc]\nfno_retained = 0.99\n").unwrap_err();
+            assert!(e.contains("[cc]"), "{e}");
+        }
+        let e = with("eom-ccsd", 1, "[cc]\nfno_retained = 0.99\n").unwrap_err();
+        assert!(
+            e.contains("fno_threshold / fno_retained") && e.contains("excitation"),
+            "{e}"
+        );
+        let e = with("rimp2", 1, "[cc]\nfno_retained = 0.99\n").unwrap_err();
+        assert!(e.contains("[cc]") && e.contains("rimp2"), "{e}");
     }
 
     /// `[cc]` is read by `ccsd`/`ccsd(t)` only, and its `ladder` is strict.
@@ -6733,10 +7660,16 @@ mod compat_guard_tests {
         // shared default), rs-mp2-rpa's RI-JK, off the governed kinds None.
         let unset = choice("rimp2", "energy", "").unwrap().unwrap();
         assert_eq!(unset.mode, ScfJkMode::RiJk);
-        assert_eq!(unset.aux.as_deref(), Some("def2-universal-jkfit"));
+        assert_eq!(
+            unset.aux.as_ref().map(ferric_scf::FitBasis::label),
+            Some("def2-universal-jkfit")
+        );
         let rs_default = choice("rs-mp2-rpa", "energy", "").unwrap().unwrap();
         assert_eq!(rs_default.mode, ScfJkMode::RiJk);
-        assert_eq!(rs_default.aux.as_deref(), Some("def2-universal-jkfit"));
+        assert_eq!(
+            rs_default.aux.as_ref().map(ferric_scf::FitBasis::label),
+            Some("def2-universal-jkfit")
+        );
         assert_eq!(choice("rhf", "energy", ""), Ok(None));
         // The MP2 optimizations take the same fitted default; an explicit
         // "exact" still wins.
@@ -6747,7 +7680,7 @@ mod compat_guard_tests {
             let opt_default = choice(kind, task, "").unwrap().unwrap();
             assert_eq!(opt_default.mode, ScfJkMode::RiJk, "{kind}");
             assert_eq!(
-                opt_default.aux.as_deref(),
+                opt_default.aux.as_ref().map(ferric_scf::FitBasis::label),
                 Some("def2-universal-jkfit"),
                 "{kind}"
             );
@@ -6770,10 +7703,41 @@ mod compat_guard_tests {
         for task in ["optimize", "frequencies"] {
             let opt = open(task).unwrap().unwrap();
             assert_eq!(opt.mode, ScfJkMode::RiJk, "{task}");
-            assert_eq!(opt.aux.as_deref(), Some("def2-universal-jkfit"), "{task}");
+            assert_eq!(
+                opt.aux.as_ref().map(ferric_scf::FitBasis::label),
+                Some("def2-universal-jkfit"),
+                "{task}"
+            );
         }
         let energy = open("energy").unwrap().unwrap();
         assert_eq!((energy.mode, energy.aux), (ScfJkMode::Exact, None));
+        // `jk_digest`, `gc_rotation` and `gc_kernel` do not move an omitted jk: the
+        // MP2 kinds resolve the same fitted route with or without them.
+        for (kind, task) in [
+            ("rimp2", "energy"),
+            ("rimp2", "optimize"),
+            ("rimp2", "frequencies"),
+            ("scs-mp2", "energy"),
+            ("scs-mp2", "optimize"),
+            ("att-rimp2", "optimize"),
+            ("oo-rimp2", "optimize"),
+            ("mp2-v", "energy"),
+        ] {
+            let none = choice(kind, task, "").unwrap().unwrap();
+            assert_eq!(none.mode, ScfJkMode::RiJk, "{kind} {task}");
+            for key in [
+                "jk_digest = \"pair\"",
+                "jk_digest = \"legacy\"",
+                "gc_rotation = \"off\"",
+                "gc_rotation = \"auto\"",
+                "gc_rotation = \"rot1\"",
+                "gc_kernel = \"auto\"",
+                "gc_kernel = \"off\"",
+            ] {
+                let with = choice(kind, task, &format!("{key}\n")).unwrap().unwrap();
+                assert_eq!(with, none, "{kind} {task} {key}");
+            }
+        }
         // A key only the four-centre route reads keeps an omitted jk exact.
         for key in [
             "k_builder = \"link\"",
@@ -6810,7 +7774,10 @@ mod compat_guard_tests {
             .unwrap()
             .unwrap();
         assert_eq!(rijk.mode, ScfJkMode::RiJk);
-        assert_eq!(rijk.aux.as_deref(), Some("def2-universal-jkfit"));
+        assert_eq!(
+            rijk.aux.as_ref().map(ferric_scf::FitBasis::label),
+            Some("def2-universal-jkfit")
+        );
         let mut rc = ferric_scf::rhf::RhfConfig::default();
         choice(
             "rimp2",
@@ -6820,14 +7787,19 @@ mod compat_guard_tests {
         .unwrap()
         .unwrap()
         .apply(&mut rc);
-        assert_eq!(rc.df_j_aux.as_deref(), Some("cc-pvtz-jkfit"));
+        assert_eq!(
+            rc.df_j_aux
+                .as_ref()
+                .map(ferric_scf::options::AuxBasis::label),
+            Some("cc-pvtz-jkfit")
+        );
         assert_eq!(
             (rc.df_k_aux, rc.k_builder),
             (None, Some(ferric_scf::options::KBuilderKind::Cosx))
         );
         let mut rs = ferric_scf::rhf::RhfConfig::default()
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit");
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         choice("rs-mp2-rpa", "energy", "jk = \"exact\"\n")
             .unwrap()
             .unwrap()
@@ -6979,7 +7951,10 @@ mod compat_guard_tests {
             .unwrap()
             .unwrap();
         assert_eq!(rijk_opt.mode, ScfJkMode::RiJk);
-        assert_eq!(rijk_opt.aux.as_deref(), Some("def2-universal-jkfit"));
+        assert_eq!(
+            rijk_opt.aux.as_ref().map(ferric_scf::FitBasis::label),
+            Some("def2-universal-jkfit")
+        );
         let scs_opt = choice("scs-mp2", "optimize", "jk = \"rijk\"\n")
             .unwrap()
             .unwrap();
@@ -7070,15 +8045,23 @@ mod compat_guard_tests {
             "[scf]\ndf_j_aux = \"exact\"\ndf_k_aux = \"None\"\n\
              [[scf.ladder]]\ndf_j_aux = \"off\"\n",
         );
-        assert_eq!(c.scf.df_j_aux_resolved().as_deref(), Some(""));
-        assert_eq!(c.scf.df_k_aux_resolved().as_deref(), Some(""));
+        use ferric_scf::options::AuxBasis;
+        assert_eq!(c.scf.df_j_aux_resolved(), Ok(Some(AuxBasis::Off)));
+        assert_eq!(c.scf.df_k_aux_resolved(), Ok(Some(AuxBasis::Off)));
         let rungs = c
             .scf
-            .build_ladder(
-                &ferric_scf::rhf::RhfConfig::default().with_df_j_aux("def2-universal-jkfit"),
-            )
+            .build_ladder(&ferric_scf::rhf::RhfConfig::default().with_df_j_aux(
+                ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap(),
+            ))
             .unwrap();
-        assert_eq!(rungs[0].config.df_j_aux.as_deref(), Some(""));
+        assert_eq!(
+            rungs[0]
+                .config
+                .df_j_aux
+                .as_ref()
+                .map(ferric_scf::options::AuxBasis::label),
+            Some("")
+        );
         // Anchors: a basis name and an omitted key are unchanged.
         let named = cfg(
             "rhf",
@@ -7086,10 +8069,22 @@ mod compat_guard_tests {
             "[scf]\ndf_j_aux = \"def2-universal-jkfit\"\n",
         );
         assert_eq!(
-            named.scf.df_j_aux_resolved().as_deref(),
+            named
+                .scf
+                .df_j_aux_resolved()
+                .unwrap()
+                .as_ref()
+                .map(AuxBasis::label),
             Some("def2-universal-jkfit")
         );
-        assert_eq!(cfg("rhf", "energy", "").scf.df_j_aux_resolved(), None);
+        assert_eq!(cfg("rhf", "energy", "").scf.df_j_aux_resolved(), Ok(None));
+        // An unknown name is now refused at the key, not at the first fit.
+        let bad = cfg("rhf", "energy", "[scf]\ndf_j_aux = \"no-such-jkfit\"\n");
+        assert!(bad
+            .scf
+            .df_j_aux_resolved()
+            .unwrap_err()
+            .contains("df_j_aux"));
     }
 
     /// Pre-fix the log printed `RI-JK via ` (empty) for `df_j_aux = ""`.
@@ -7142,6 +8137,33 @@ mod compat_guard_tests {
         assert_eq!(cfg("rimp2", "optimize", "").validate_task_compat(), Ok(()));
     }
 
+    /// Every kind the capability table gives no gradient refuses
+    /// `optimize`/`frequencies` in `validate_route`, before the basis, and the
+    /// message names the kinds that do have one; every kind it gives a
+    /// gradient passes. Before the table, the kinds outside
+    /// `ENERGY_ONLY_KINDS` reached `run_optimize` / `run_frequencies` first.
+    #[test]
+    fn capability_table_refuses_gradient_tasks_up_front() {
+        use ferric_core::capability::{GRADIENT_KINDS, SUPPORTED_METHOD_KINDS};
+        for kind in SUPPORTED_METHOD_KINDS {
+            for task in ["optimize", "frequencies"] {
+                let r = cfg(kind, task, "").validate_route(1);
+                if GRADIENT_KINDS.contains(kind) {
+                    assert_eq!(r, Ok(()), "{kind}/{task}");
+                    continue;
+                }
+                let e = r.expect_err(kind);
+                assert!(
+                    e.contains("needs a method.kind with a nuclear gradient")
+                        && e.contains(&format!("a nuclear gradient for method kind \"{kind}\""))
+                        && e.contains("\"rimp2\"")
+                        && e.contains(task),
+                    "{kind}/{task}: {e}"
+                );
+            }
+        }
+    }
+
     /// `[mp2] linlccd_variant` is strict. Each accepted spelling is checked
     /// to map to its own variant (a parser that returned `Hh` for everything
     /// would pass a bare `is_ok`), and a bad value fails at LOAD (through
@@ -7175,6 +8197,58 @@ mod compat_guard_tests {
                 "{e}"
             );
         }
+    }
+
+    /// `[mp2] linlccd_integrals` is strict, read by `linlccd` only, and the
+    /// exact route reads no aux basis and has no `[local]` form.
+    #[test]
+    fn linlccd_integrals_parses_strictly_and_is_scoped() {
+        use ferric_cc::linlccd::LinLccdIntegrals;
+        let c = |kind: &str, mp2: &str| cfg(kind, "energy", &format!("[mp2]\n{mp2}"));
+        assert_eq!(
+            c("linlccd", "").mp2.linlccd_integrals(),
+            Ok(LinLccdIntegrals::Ri)
+        );
+        for (s, want) in [
+            ("ri", LinLccdIntegrals::Ri),
+            ("exact", LinLccdIntegrals::Exact),
+        ] {
+            let k = c("linlccd", &format!("linlccd_integrals = {s:?}"));
+            assert_eq!(k.mp2.linlccd_integrals(), Ok(want));
+            assert_eq!(k.validate_local(), Ok(()));
+        }
+        for bad in ["RI", "df", "exact4c", ""] {
+            let e = c("linlccd", &format!("linlccd_integrals = {bad:?}"))
+                .validate_loaded_values()
+                .expect_err(bad);
+            assert!(
+                e.contains("linlccd_integrals") && e.contains("'exact'"),
+                "{e}"
+            );
+        }
+        let e = c("rimp2", "linlccd_integrals = \"ri\"")
+            .validate_local()
+            .expect_err("linlccd_integrals on rimp2");
+        assert!(
+            e.contains("linlccd_integrals") && e.contains("\"rimp2\""),
+            "{e}"
+        );
+        let e = c(
+            "linlccd",
+            "linlccd_integrals = \"exact\"\nauxbasis = \"cc-pvdz-ri\"",
+        )
+        .validate_local()
+        .expect_err("auxbasis with the exact route");
+        assert!(e.contains("auxbasis") && e.contains("no aux basis"), "{e}");
+        let e = cfg(
+            "linlccd",
+            "energy",
+            "[mp2]\nlinlccd_integrals = \"exact\"\n\
+             [local]\nscheme = \"amplitude-threshold\"\neps = 1e-4",
+        )
+        .validate_local()
+        .expect_err("[local] with the exact route");
+        assert!(e.contains("exact") && e.contains("[local]"), "{e}");
     }
 
     /// `[local]` rules that do not depend on the kind: the scheme is strict,
@@ -7213,7 +8287,9 @@ mod compat_guard_tests {
                 d.batch_merge,
                 d.virt_schwarz_kappa,
                 d.scratch_budget_bytes,
+                d.slab_budget_bytes,
                 d.eri3_pass,
+                d.pair_skip,
             ),
             (
                 p.aux_radius_bohr,
@@ -7223,7 +8299,9 @@ mod compat_guard_tests {
                 p.batch_merge,
                 p.virt_schwarz_kappa,
                 p.scratch_budget_bytes,
+                p.slab_budget_bytes,
                 p.eri3_pass,
+                p.pair_skip,
             )
         );
         // The production values themselves (a change here is a model change).
@@ -7233,10 +8311,24 @@ mod compat_guard_tests {
                 p.virt_radius_bohr,
                 p.ao_tail,
                 p.schwarz_skip,
-                p.batch_merge
+                p.batch_merge,
+                p.eri3_pass,
             ),
-            (10.0, Some(20.0), 1e-4, 1e-5, 4)
+            (
+                10.0,
+                Some(20.0),
+                1e-4,
+                1e-5,
+                1,
+                ferric_mp2::lmp2_direct::Eri3Pass::AuxMajor
+            )
         );
+        // No drift, field for field: a keyless `[local]` section resolves to
+        // the library's production configs exactly. Debug covers every field,
+        // so a field added later is compared without touching this test.
+        let lib = ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config::production(1e-4, 3, Some(123));
+        assert_eq!(format!("{l:?}"), format!("{lib:?}"));
+        assert_eq!(format!("{d:?}"), format!("{p:?}"));
         assert_eq!(l.eps, 1e-4);
         assert_eq!(l.frozen_core, 3);
         assert_eq!(l.eri3_budget_bytes, Some(123));
@@ -7257,6 +8349,38 @@ mod compat_guard_tests {
         assert!(d.is_none());
         assert_eq!(l.fock_screen, Some(DIRECT_FOCK_SCREEN_KAPPA));
         assert_eq!(l.lambda_boys, ferric_mp2::boys::LAMBDA_BOYS_DEFAULT);
+    }
+
+    #[test]
+    fn local_eri3_pass_resolution_is_strict() {
+        let model = |body: &str| cfg("drpa", "energy", &format!("[local]\n{body}")).local_model();
+        // eri3_pass: aux-major by default (batch_merge 1); an explicit
+        // batch_merge > 1 with it is a hard error naming eri3_pass = "batches";
+        // picking batches defaults batch_merge to 4.
+        {
+            use ferric_mp2::lmp2_direct::Eri3Pass;
+            let pre = "scheme = \"amplitude-threshold\"\neps = 1e-4\nintegral_direct = true\n";
+            for extra in [
+                "batch_merge = 4",
+                "eri3_pass = \"aux-major\"\nbatch_merge = 2",
+            ] {
+                let e = model(&format!("{pre}{extra}")).unwrap_err();
+                assert!(e.contains("eri3_pass = \"batches\""), "{extra}: {e}");
+            }
+            let d = |extra: &str| {
+                model(&format!("{pre}{extra}"))
+                    .unwrap()
+                    .unwrap()
+                    .direct
+                    .unwrap()
+            };
+            let a = d("eri3_pass = \"aux-major\"\nbatch_merge = 1");
+            assert_eq!((a.eri3_pass, a.batch_merge), (Eri3Pass::AuxMajor, 1));
+            let b = d("eri3_pass = \"batches\"");
+            assert_eq!((b.eri3_pass, b.batch_merge), (Eri3Pass::Batches, 4));
+            let b2 = d("eri3_pass = \"batches\"\nbatch_merge = 2");
+            assert_eq!((b2.eri3_pass, b2.batch_merge), (Eri3Pass::Batches, 2));
+        }
     }
 
     #[test]
@@ -7335,6 +8459,7 @@ mod compat_guard_tests {
             ("ao_tail", "1e-3"),
             ("schwarz_skip", "1e-5"),
             ("batch_merge", "4"),
+            ("eri3_pass", "\"batches\""),
             ("gate_cal", "0.7"),
             ("virt_schwarz_kappa", "1.0"),
         ] {
@@ -7357,9 +8482,11 @@ mod compat_guard_tests {
                 virt_radius: 20.0,
                 ao_tail: 1e-4,
                 schwarz_skip: 1e-5,
-                batch_merge: 4,
+                batch_merge: 1,
+                eri3_pass: ferric_mp2::lmp2_direct::Eri3Pass::AuxMajor,
                 gate_cal: None,
                 virt_schwarz_kappa: None,
+                pair_skip: ferric_mp2::lmp2_direct::PairSkip::Auto,
             })
         );
         // The Fock screen is on by default on both paths; fock_screen = false
@@ -7404,6 +8531,9 @@ mod compat_guard_tests {
             "ao_tail = -1e-3",
             "schwarz_skip = nan",
             "batch_merge = 0",
+            "eri3_pass = \"batches\"\nbatch_merge = 0",
+            "eri3_pass = \"Batches\"",
+            "eri3_pass = \"aux_major\"",
             "gate_cal = 0.0",
             "virt_schwarz_kappa = -1.0",
         ] {
@@ -7494,6 +8624,76 @@ mod compat_guard_tests {
         assert!(e.to_string().contains("epsilon"), "{e}");
     }
 
+    /// `[local]` on `rs-mp2-rpa` reads eps and `cg_energy_target` from the
+    /// shared model, requires an explicit eps, and refuses every key the
+    /// route cannot honour BY NAME: the MP2-only direct/virtual/lambda/fock
+    /// keys, the terf split, a canonical reference, a sweep, and open shell.
+    #[test]
+    fn local_rs_mp2_rpa_takes_eps_and_refuses_what_it_cannot_mask() {
+        let at = "[local]\nscheme = \"amplitude-threshold\"\n";
+        let run = |mp2: &str, local: &str| {
+            let body = format!("{mp2}{at}{local}");
+            cfg("rs-mp2-rpa", "energy", &body).validate_local()
+        };
+        run("", "eps = 1e-4\n").unwrap();
+        run(
+            "[mp2]\nomega = 0.42\nformulation = \"coupled-rings\"\n",
+            "eps = 0.0\n",
+        )
+        .unwrap();
+        run("", "eps = 1e-4\ncg_energy_target = \"strict\"\n").unwrap();
+        let e = run("", "").unwrap_err();
+        assert!(e.contains("requires eps"), "{e}");
+        for (mp2, local, key) in [
+            (
+                "",
+                "eps = 1e-4\nintegral_direct = true\n",
+                "integral_direct",
+            ),
+            (
+                "",
+                "eps = 1e-4\nvirtual_space = \"local\"\n",
+                "virtual_space",
+            ),
+            ("", "eps = 1e-4\nlambda_boys = 0.5\n", "lambda_boys"),
+            ("", "eps = 1e-4\nfock_screen = true\n", "fock_screen"),
+            ("", "eps_sweep = [1e-3, 1e-4]\n", "eps_sweep"),
+            ("", "eps = 1e-4\nreference = true\n", "reference"),
+            (
+                "[mp2]\nattenuator = \"terf\"\n",
+                "eps = 1e-4\n",
+                "attenuator",
+            ),
+            ("[mp2]\nr0 = 1.6\n", "eps = 1e-4\n", "r0"),
+            ("[mp2]\nterf_omega = 0.4\n", "eps = 1e-4\n", "terf_omega"),
+            (
+                "[mp2]\nomega_scan = [0.3, 0.4]\n",
+                "eps = 1e-4\n",
+                "omega_scan",
+            ),
+            (
+                "[mp2]\nformulations = [\"delta-lr\"]\n",
+                "eps = 1e-4\n",
+                "formulations",
+            ),
+        ] {
+            let e = run(mp2, local).expect_err(key);
+            assert!(e.contains(key), "{key}: {e}");
+        }
+        // attenuator = "erf" is the default spelled out, not a terf request
+        run("[mp2]\nattenuator = \"erf\"\n", "eps = 1e-4\n").unwrap();
+        let open = format!(
+            "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\nmultiplicity = 3\n\
+             [basis]\nname = \"sto-3g\"\n[method]\nkind = \"rs-mp2-rpa\"\ntask = \"energy\"\n\
+             {at}eps = 1e-4\n"
+        );
+        let e = toml::from_str::<Config>(&open)
+            .unwrap()
+            .validate_local()
+            .unwrap_err();
+        assert!(e.contains("closed-shell only"), "{e}");
+    }
+
     /// `[local]` rules that depend on the kind/task/molecule, and the `[mp2]`
     /// keys the local paths do not read. Each refusal is its own case.
     #[test]
@@ -7555,6 +8755,84 @@ mod compat_guard_tests {
         for kind in ["drpa", "linlccd"] {
             let e = ok(kind).expect_err(kind);
             assert!(e.contains("lambda_boys") && e.contains("plain Boys"), "{e}");
+        }
+    }
+
+    /// `[local] cg_energy_target` is the stopping rule of the local-MP2 PCG:
+    /// omitted, the 1e-7 Ha energy target (the library default); an energy
+    /// or `"strict"` reaches the library config unchanged; a non-positive or
+    /// non-finite energy, any other word, a boolean, the exact method, and
+    /// every non-MP2 kind refuse it.
+    #[test]
+    fn local_cg_energy_target_defaults_to_1e7_takes_strict_and_is_mp2_only() {
+        use ferric_mp2::lmp2_amplitude::{CgEnergyTarget, LMP2_CG_ENERGY_TARGET_DEFAULT};
+        let at = "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n";
+        let model =
+            |kind: &str, extra: &str| cfg(kind, "energy", &format!("{at}{extra}")).local_model();
+        let lib = |m: Result<Option<LocalModel>, String>| {
+            m.unwrap()
+                .unwrap()
+                .rimp2_configs(0, None)
+                .0
+                .cg_energy_target
+        };
+        assert_eq!(
+            lib(model("rimp2", "")),
+            CgEnergyTarget::Ha(LMP2_CG_ENERGY_TARGET_DEFAULT)
+        );
+        assert_eq!(LMP2_CG_ENERGY_TARGET_DEFAULT, 1e-7);
+        assert_eq!(
+            lib(model("rimp2", "cg_energy_target = 1e-8\n")),
+            CgEnergyTarget::Ha(1e-8)
+        );
+        assert_eq!(
+            lib(model("rimp2", "cg_energy_target = \"strict\"\n")),
+            CgEnergyTarget::Strict
+        );
+        for bad in ["0.0", "-1e-7", "nan", "inf"] {
+            let e = model("rimp2", &format!("cg_energy_target = {bad}\n")).unwrap_err();
+            assert!(
+                e.contains("cg_energy_target") && e.contains("> 0") && e.contains("strict"),
+                "{bad}: {e}"
+            );
+        }
+        let e = model("rimp2", "cg_energy_target = \"loose\"\n").unwrap_err();
+        assert!(
+            e.contains("unknown value \"loose\"") && e.contains("strict"),
+            "{e}"
+        );
+        let src = format!(
+            "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n[basis]\nname = \"sto-3g\"\n\
+             [method]\nkind = \"rimp2\"\ntask = \"energy\"\n{at}cg_energy_target = true\n"
+        );
+        assert!(
+            toml::from_str::<Config>(&src).is_err(),
+            "a boolean is not a target"
+        );
+        for set in ["1e-7", "\"strict\""] {
+            let e = cfg(
+                "rimp2",
+                "energy",
+                &format!("[local]\nscheme = \"none\"\ncg_energy_target = {set}\n"),
+            )
+            .local_model()
+            .unwrap_err();
+            assert!(
+                e.contains("cg_energy_target") && e.contains("scheme = \"none\""),
+                "{e}"
+            );
+            let ok = |kind: &str| {
+                cfg(kind, "energy", &format!("{at}cg_energy_target = {set}\n"))
+                    .validate_task_compat()
+            };
+            assert_eq!(ok("rimp2"), Ok(()));
+            for kind in ["drpa", "linlccd", "opmp3"] {
+                let e = ok(kind).expect_err(kind);
+                assert!(
+                    e.contains("cg_energy_target") && e.contains("\"rimp2\" or \"att-rimp2\""),
+                    "{e}"
+                );
+            }
         }
     }
 
@@ -7737,6 +9015,19 @@ fn validate_loaded(cfg: &mut Config, text: &str) -> Result<(), String> {
     if cfg.cell.is_some() {
         let raw: toml::Value = toml::from_str(text).map_err(|e| e.to_string())?;
         cfg.periodic = periodic_plan(cfg, &raw)?;
+    } else {
+        for (key, set) in [
+            ("cell", cfg.optimize.cell.is_some()),
+            ("pressure", cfg.optimize.pressure.is_some()),
+            ("stress_thresh", cfg.optimize.stress_thresh.is_some()),
+        ] {
+            if set {
+                return Err(format!(
+                    "[optimize] {key} relaxes the lattice of a periodic cell and needs a [cell] \
+                     section; a molecule has no lattice"
+                ));
+            }
+        }
     }
     resolve_kind_plans(cfg, text)
 }
@@ -7835,11 +9126,11 @@ pub struct CellCfg {
     pub drpa_energy: Option<String>,
     /// k-point SCF orbital-gradient threshold (`kmesh` only; default 1e-9).
     pub grad_conv: Option<f64>,
-    /// Print the analytic 3x3 stress tensor of the converged k-point SCF
+    /// Print the analytic 3x3 stress tensor of the converged SCF
     /// (Hartree/Bohr^3 and GPa) and write it to the run log's `run_end`
-    /// record. `kmesh` with `task = "energy"` on rhf / uhf / rohf / ksdft
-    /// only; the same functional and J/K allowlists as the Python bindings'
-    /// `with_stress`. Default false.
+    /// record. `task = "energy"` on rhf / uhf / rohf / ksdft, at the Gamma
+    /// point or with `kmesh`; the same functional and J/K allowlists as the
+    /// Python bindings' `with_stress`. Default false.
     pub stress: Option<bool>,
     /// Periodic XC grid radial points (Kohn-Sham routes only; default 75).
     pub n_radial: Option<usize>,
@@ -7986,16 +9277,18 @@ impl PeriodicRoute {
     /// Single k-point capability check: `Ok(())` when a `[cell] kmesh` run
     /// of this route (with `functional` on a Kohn-Sham route) has a driver,
     /// else a typed refusal naming what is not yet supported. This is the
-    /// one place to widen when a k-point driver lands (ROKS meta-GGA and
-    /// range-separated hybrids, hybrid meta-GGA, ...); the dispatcher in
+    /// one place to widen when a k-point driver lands (open-shell hybrid
+    /// meta-GGA derivatives, range-separated meta-GGA derivatives, ...); the dispatcher in
     /// `periodic.rs` must gain the matching arm.
     ///
     /// Energy gate: LDA, GGA, global hybrids and the range-separated hybrids
     /// (HSE06, CAM-B3LYP, wB97X) on every Kohn-Sham route; the pure
-    /// meta-GGAs SCAN / r2SCAN on the RKS, UKS and ROKS routes (UKS / ROKS
-    /// through the library `resolve_kuks_functional` /
-    /// `resolve_kroks_functional`; the ROKS meta-GGA needs `jk = "dense"`,
-    /// checked in [`periodic_plan`]); TPSS on the RKS route only. The
+    /// meta-GGAs SCAN / r2SCAN / TPSS on the RKS, UKS and ROKS routes (UKS /
+    /// ROKS through the library `resolve_kuks_functional` /
+    /// `resolve_kroks_functional`, either J/K); the SCAN0 / TPSSh hybrid
+    /// meta-GGAs and the range-separated LC-TMLYP on RKS, UKS and ROKS (the
+    /// open-shell ones with force and stress since #731) and, closed shell, the
+    /// M06-2X / r2SCAN0 energies (#731). The
     /// force, optimize and stress gates are the separate library allowlist
     /// `ferric_pbc::kxcgrad::check_deriv_functional`.
     pub fn check_kpoint_support(self, functional: Option<&str>) -> Result<(), String> {
@@ -8023,10 +9316,14 @@ impl PeriodicRoute {
                         self.label(),
                         if self == PeriodicRoute::Rks {
                             "LDA, GGA and global-hybrid functionals, the SCAN / r2SCAN / \
-                             TPSS meta-GGAs and range-separated hybrids"
+                             TPSS meta-GGAs, the SCAN0 / TPSSh / M06-2X / r2SCAN0 hybrid \
+                             meta-GGAs, the LC-TMLYP range-separated meta-GGA and \
+                             range-separated hybrids"
                         } else {
-                            "LDA, GGA and global-hybrid functionals, the SCAN / r2SCAN \
-                             meta-GGAs and range-separated hybrids"
+                            "LDA, GGA and global-hybrid functionals, the SCAN / r2SCAN / \
+                             TPSS meta-GGAs, the SCAN0 / TPSSh hybrid meta-GGAs and the \
+                             LC-TMLYP range-separated meta-GGA (energy) and \
+                             range-separated hybrids"
                         }
                     )
                 })
@@ -8055,6 +9352,25 @@ pub enum PeriodicJk {
         gdf_omega_bohr: Option<f64>,
         gdf_omega_auto: bool,
     },
+}
+
+/// Default `[optimize] stress_thresh` (GPa). Read against the force thresholds
+/// it accompanies (`g_max` 4.5e-4 Hartree/Bohr is 0.023 eV/Angstrom): 0.1 GPa
+/// is CASTEP's default stress tolerance and the same order as Quantum ESPRESSO's
+/// `press_conv_thr` (0.05 GPa); it is 100x the ferric stress's agreement with
+/// finite differences of its own energy (1e-7 Hartree/Bohr^3 = 0.003 GPa, the
+/// anchors of `tests/pbc_stress.rs`), so the test is not decided by noise.
+pub const DEFAULT_STRESS_THRESH_GPA: f64 = 0.1;
+
+/// The resolved `[optimize] cell` of a periodic optimization (`cell` is not
+/// `"fixed"`).
+#[derive(Debug, Clone)]
+pub struct CellRelaxPlan {
+    pub mode: ferric_pbc::cellopt::CellMode,
+    /// External pressure, GPa.
+    pub pressure_gpa: f64,
+    /// `max |sigma + P I|` below which the stress counts as converged, GPa.
+    pub stress_thresh_gpa: f64,
 }
 
 /// A fully validated periodic run: what `crate::periodic` executes. Every
@@ -8107,11 +9423,17 @@ pub struct PeriodicPlan {
     /// e.g. `"on (default)"` or `"off (default: kmesh ...)"`.
     pub sr_column_rotation_note: &'static str,
     /// `method.task = "optimize"`: Gamma-point SCF routes (RHF/UHF/ROHF/RKS/
-    /// UKS/ROKS) and k-point RHF/UHF, either J/K, atoms only at a fixed lattice.
+    /// UKS/ROKS) and k-point RHF/UHF, either J/K; atoms at a fixed lattice unless
+    /// `cell_relax` (`[optimize] cell`) relaxes the lattice with them.
     pub optimize: bool,
-    /// `[cell] stress = true`: a k-point `task = "energy"` run also computes
-    /// and prints the analytic stress tensor (the gates of the Python
-    /// `with_stress` path, `ferric_pbc::kxcgrad::check_kpoint_deriv_*`).
+    /// `[optimize] cell = "full" | "isotropic"`: the lattice relaxes with the
+    /// atoms (`None` = fixed lattice, today's optimize bit for bit).
+    pub cell_relax: Option<CellRelaxPlan>,
+    /// `[cell] stress = true`: a `task = "energy"` run (Gamma point or k-point
+    /// mesh) also computes and prints the analytic stress tensor (the gates of
+    /// the Python `with_stress` path: `ferric_pbc::kxcgrad::
+    /// check_kpoint_deriv_*` at a mesh, `ferric_pbc::dft::check_gamma_*_request`
+    /// at the Gamma point).
     pub stress: bool,
 }
 
@@ -8250,12 +9572,9 @@ fn resolve_gdf_omega_auto(
 /// Resolve the opt-in `[cell] range_split` key. Energy runs (Gamma or
 /// kmesh) on jk = "rsgdf" only. `false` is today's construction, which every
 /// route runs, so it is accepted anywhere. An explicit λ must be finite and
-/// > 0.
-fn resolve_range_split(
-    key: Option<RangeSplitKey>,
-    rsgdf: bool,
-    optimize: bool,
-) -> Result<Option<f64>, String> {
+/// > 0. Whether a force or stress may be asked of the split is the library
+/// gate's ([`check_split_deriv_request`]).
+fn resolve_range_split(key: Option<RangeSplitKey>, rsgdf: bool) -> Result<Option<f64>, String> {
     let lambda = match key {
         None | Some(RangeSplitKey::Flag(false)) => return Ok(None),
         Some(RangeSplitKey::Lambda(l)) => cell_positive("range_split", l)?,
@@ -8268,15 +9587,49 @@ fn resolve_range_split(
                 .into(),
         );
     }
-    if optimize {
-        return Err(
-            "[cell] range_split is not supported with method.task = \"optimize\": the \
-             CLI optimizer is not wired to the range-split RS-GDF forces. Use \
-             task = \"energy\" or remove range_split"
-                .into(),
-        );
-    }
     Ok(Some(lambda))
+}
+
+/// The library's range-split derivative gate
+/// (`ferric_pbc::rsgdf::split_gate::check_range_split_deriv`, the one the
+/// Python `with_gradient` / `with_stress` run, so the two cannot diverge) for
+/// a plan whose `jk` carries a split; `what` names the request in this CLI's
+/// vocabulary. No split passes.
+fn check_split_deriv_request(
+    route: PeriodicRoute,
+    functional: Option<&str>,
+    jk: &PeriodicJk,
+    kpoints: bool,
+    deriv: ferric_pbc::kxcgrad::Deriv,
+    what: &str,
+) -> Result<(), String> {
+    use ferric_pbc::rsgdf::split_gate::{
+        check_range_split_deriv, SplitDerivRequest, SplitDerivRoute,
+    };
+    let PeriodicJk::RsGdf {
+        range_split: Some(lambda),
+        ..
+    } = jk
+    else {
+        return Ok(());
+    };
+    let route = match route {
+        PeriodicRoute::Rhf => SplitDerivRoute::Rhf,
+        PeriodicRoute::Uhf => SplitDerivRoute::Uhf,
+        PeriodicRoute::Rohf => SplitDerivRoute::Rohf,
+        PeriodicRoute::Rks => SplitDerivRoute::Rks,
+        PeriodicRoute::Uks => SplitDerivRoute::Uks,
+        PeriodicRoute::Roks => SplitDerivRoute::Roks,
+        // Correlated routes are refused before any derivative gate.
+        PeriodicRoute::Mp2 | PeriodicRoute::Drpa => return Ok(()),
+    };
+    let req = SplitDerivRequest {
+        route,
+        functional,
+        lambda: *lambda,
+        gamma_point: !kpoints,
+    };
+    check_range_split_deriv(&req, &[deriv]).map_err(|e| format!("{what}: {e}"))
 }
 
 /// Resolve the `[cell] sr_column_rotation` key to `(on, note)`. `false` is
@@ -8322,7 +9675,7 @@ fn resolve_sr_knobs(
     kpoints: bool,
     optimize: bool,
 ) -> Result<(PeriodicJk, (bool, &'static str)), String> {
-    let range_split = resolve_range_split(c.range_split, rsgdf, optimize)?;
+    let range_split = resolve_range_split(c.range_split, rsgdf)?;
     let rotation = resolve_sr_column_rotation(c.sr_column_rotation, rsgdf)?;
     let auto = resolve_gdf_omega_auto(c.gdf_omega, kpoints, optimize)?;
     Ok((jk_with_sr_knobs(jk, range_split, auto), rotation))
@@ -8365,10 +9718,22 @@ fn deriv_spin(route: PeriodicRoute) -> ferric_pbc::kxcgrad::DerivSpin {
 /// widening the energy path cannot silently enable an optimize: at a k-point
 /// mesh the library `ferric_pbc::kxcgrad::check_deriv_functional` (per route
 /// and J/K, `rsgdf`); at the Gamma point the library request gates
-/// (`check_gamma_rks_request`: the SCAN / r2SCAN / TPSS force through the
-/// 1x1x1 route on the dense-AFT J/K only; `check_gamma_rks_request` /
-/// `check_gamma_uks_request` / `check_gamma_roks_request`: the validated
-/// range-separated hybrid force on either J/K).
+/// (`check_gamma_rks_request`: the SCAN / r2SCAN / TPSS and SCAN0 / TPSSh force
+/// through the 1x1x1 route on either J/K, closed shell, and the closed-shell
+/// LC-TMLYP force on either J/K; `check_gamma_uks_request` /
+/// `check_gamma_roks_request`: the open-shell SCAN / r2SCAN / TPSS and SCAN0 /
+/// TPSSh force on either J/K, the LC-TMLYP force on the dense-AFT J/K, and the
+/// validated range-separated hybrid force on either J/K).
+/// Whether the periodic optimizer warm-starts this route's SCF from the
+/// previous step's density: the k-point RHF and RKS derivative routes do
+/// (`periodic.rs` `KWarmStart`, read by `k_derivs_rhf` / `k_derivs_rks`);
+/// the Gamma-point routes and the k-point open-shell ones solve each step
+/// from their own guess. `[optimize] scf_warm_start = true` is admitted
+/// exactly where this is true.
+pub(crate) fn periodic_warm_start(route: PeriodicRoute, kpoints: bool) -> bool {
+    kpoints && matches!(route, PeriodicRoute::Rhf | PeriodicRoute::Rks)
+}
+
 fn check_optimize_gate(
     route: PeriodicRoute,
     functional: Option<&str>,
@@ -8392,16 +9757,49 @@ fn check_optimize_gate(
         .map_err(|e| format!("method.task = \"optimize\" with [cell] kmesh: {e}"))
 }
 
-/// `[cell] stress`: the k-point analytic stress of a `task = "energy"` run.
-/// Every refusal names the key. The functional and meta-GGA/J-K gates are the
-/// ones the Python `with_stress` path runs (`ferric_pbc::kxcgrad::
-/// check_kpoint_deriv_functional` / `_cell`), so the two cannot diverge.
+/// The Gamma-point stress gates, the library's own (the ones the Python
+/// `run_*_gamma(with_stress=True)` runs, so the two cannot diverge): the
+/// closed-shell request gate (`check_gamma_rks_request`: validated
+/// range-separated hybrids (LC-TMLYP included) on either J/K, SCAN / r2SCAN /
+/// TPSS and SCAN0 / TPSSh on either J), the
+/// open-shell ones (`check_gamma_uks_request`, `check_gamma_roks_request`:
+/// SCAN / r2SCAN / TPSS and SCAN0 / TPSSh on either J, LC-TMLYP on the
+/// dense-AFT J and the validated range-separated hybrids; no other open-shell
+/// meta-GGA). The ROHF / ROKS stress on RS-GDF
+/// J/K has no native entry: it is the 1x1x1 k-point stress on the SCF's own fit
+/// (`ferric_pbc::gamma_mgga::gamma_{rohf,roks}_stress_jk`, the range-separated
+/// and meta-GGA ROKS twins likewise), so no route is refused for the J/K kind.
+/// Every refusal names the key.
+fn check_gamma_stress_request(
+    route: PeriodicRoute,
+    functional: Option<&str>,
+    rsgdf: bool,
+    what: &str,
+) -> Result<(), String> {
+    use ferric_pbc::kxcgrad::Deriv::Stress;
+    let f = functional.unwrap_or("LDA");
+    let gate = match route {
+        PeriodicRoute::Rks => ferric_pbc::dft::check_gamma_rks_request(f, &[Stress], rsgdf),
+        PeriodicRoute::Uks => ferric_pbc::dft::check_gamma_uks_request(f, &[Stress]),
+        PeriodicRoute::Roks => ferric_pbc::dft::check_gamma_roks_request(f, &[Stress]),
+        _ => Ok(()),
+    };
+    gate.map_err(|e| format!("{what}: {e}"))
+}
+
+/// `[cell] stress`: the analytic stress of a `task = "energy"` run, at the
+/// Gamma point or a k-point mesh. Every refusal names the key. The functional
+/// and meta-GGA/J-K gates are the ones the Python `with_stress` path runs
+/// (`ferric_pbc::kxcgrad::check_kpoint_deriv_functional` / `_cell` at a mesh,
+/// [`check_gamma_stress_request`] at the Gamma point), so the two cannot
+/// diverge.
 fn resolve_stress(
     key: Option<bool>,
     route: PeriodicRoute,
     functional: Option<&str>,
     kpoints: bool,
     optimize: bool,
+    cell_relax: bool,
     jk: &PeriodicJk,
 ) -> Result<bool, String> {
     if key != Some(true) {
@@ -8410,39 +9808,120 @@ fn resolve_stress(
     let what = "[cell] stress = true";
     if route.correlated() {
         return Err(format!(
-            "{what}: periodic {} has no analytic stress (rhf, uhf, rohf, ksdft at a k-point \
-             mesh only)",
+            "{what}: periodic {} has no analytic stress (rhf, uhf, rohf and ksdft only, at \
+             the Gamma point or a k-point mesh)",
             route.label()
         ));
     }
-    if !kpoints {
-        return Err(format!(
-            "{what} needs [cell] kmesh: the CLI wires the k-point stress only (the Gamma-point \
-             stress is available from the Python run_*_gamma with_stress)"
-        ));
-    }
     if optimize {
-        return Err(format!(
-            "{what} is not available with method.task = \"optimize\" (fixed lattice, no \
-             stress relaxation); use task = \"energy\""
-        ));
+        // The stress of an optimization is computed (and printed) only to
+        // relax the lattice, `[optimize] cell`; at a fixed lattice it would be
+        // reported by nothing.
+        if !cell_relax {
+            return Err(format!(
+                "{what} is not available with method.task = \"optimize\" at a fixed lattice \
+                 (the stress would not be used); set [optimize] cell = \"full\" or \
+                 \"isotropic\" to relax the lattice with it (the final stress is printed), or \
+                 use task = \"energy\""
+            ));
+        }
     }
-    if let PeriodicJk::RsGdf {
-        range_split: Some(_),
-        ..
-    } = jk
-    {
-        return Err(format!(
-            "{what} is not available with [cell] range_split: the split RS-GDF stress is not \
-             wired; remove range_split"
-        ));
+    check_stress_gates(route, functional, kpoints, jk, what)?;
+    Ok(true)
+}
+
+/// The analytic-STRESS gates of a periodic route: the range-split request,
+/// then the Gamma request gate or the k-point functional gate (the library's
+/// own, the ones the Python `with_stress` path runs). Shared by `[cell] stress`
+/// and the variable-cell optimization, which needs the force AND the stress.
+fn check_stress_gates(
+    route: PeriodicRoute,
+    functional: Option<&str>,
+    kpoints: bool,
+    jk: &PeriodicJk,
+    what: &str,
+) -> Result<(), String> {
+    check_split_deriv_request(
+        route,
+        functional,
+        jk,
+        kpoints,
+        ferric_pbc::kxcgrad::Deriv::Stress,
+        what,
+    )?;
+    let rsgdf = matches!(jk, PeriodicJk::RsGdf { .. });
+    if !kpoints {
+        return check_gamma_stress_request(route, functional, rsgdf, what);
     }
     if route.kohn_sham() {
         let f = functional.unwrap_or("LDA");
-        let rsgdf = matches!(jk, PeriodicJk::RsGdf { .. });
         ferric_pbc::kxcgrad::check_kpoint_deriv_functional(deriv_spin(route), rsgdf, f, what)?;
     }
-    Ok(true)
+    Ok(())
+}
+
+/// `[optimize] cell` / `pressure` / `stress_thresh` of a periodic optimization.
+/// `None` = a fixed lattice (the default, or `cell = "fixed"`). A variable cell
+/// needs BOTH the analytic force and the analytic stress of its route: the
+/// force gates already ran (`check_optimize_gate`,
+/// `check_split_deriv_request(Force)`); the stress gates run here, and a route
+/// with a force but no stress is refused by name with the library's message.
+fn resolve_cell_relax(
+    cfg: &Config,
+    route: PeriodicRoute,
+    functional: Option<&str>,
+    kpoints: bool,
+    jk: &PeriodicJk,
+) -> Result<Option<CellRelaxPlan>, String> {
+    use ferric_pbc::cellopt::CellMode;
+    let o = &cfg.optimize;
+    let mode = match o.cell.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        None | Some("fixed") => None,
+        Some("full") => Some(CellMode::Full),
+        Some("isotropic") => Some(CellMode::Isotropic),
+        Some(other) => {
+            return Err(format!(
+                "[optimize] cell must be \"fixed\", \"full\" or \"isotropic\", got {other:?}"
+            ))
+        }
+    };
+    let Some(mode) = mode else {
+        for (key, set) in [
+            ("pressure", o.pressure.is_some()),
+            ("stress_thresh", o.stress_thresh.is_some()),
+        ] {
+            if set {
+                return Err(format!(
+                    "[optimize] {key} is read only by a variable-cell optimization; set \
+                     [optimize] cell = \"full\" or \"isotropic\" (the default \"fixed\" moves \
+                     the atoms at a fixed lattice and would ignore it)"
+                ));
+            }
+        }
+        return Ok(None);
+    };
+    let what = format!(
+        "[optimize] cell = \"{}\" (the variable-cell optimization follows the analytic stress)",
+        o.cell.as_deref().unwrap_or_default().to_ascii_lowercase()
+    );
+    check_stress_gates(route, functional, kpoints, jk, &what)?;
+    let pressure_gpa = o.pressure.unwrap_or(0.0);
+    if !pressure_gpa.is_finite() {
+        return Err(format!(
+            "[optimize] pressure must be finite, got {pressure_gpa}"
+        ));
+    }
+    let stress_thresh_gpa = o.stress_thresh.unwrap_or(DEFAULT_STRESS_THRESH_GPA);
+    if !(stress_thresh_gpa.is_finite() && stress_thresh_gpa > 0.0) {
+        return Err(format!(
+            "[optimize] stress_thresh must be finite and > 0 (GPa), got {stress_thresh_gpa}"
+        ));
+    }
+    Ok(Some(CellRelaxPlan {
+        mode,
+        pressure_gpa,
+        stress_thresh_gpa,
+    }))
 }
 
 /// Refuse every section and key the periodic path would not read. The
@@ -8586,14 +10065,13 @@ fn resolve_kmesh(
                  would ignore it"
             ));
         }
-        check_gamma_meta_gga(route, functional, c.range_split, jk)?;
+        check_gamma_meta_gga(route, functional, jk)?;
         return Ok(None);
     };
     if n.contains(&0) {
         return Err(format!("[cell] kmesh = {n:?}: every entry must be >= 1"));
     }
     route.check_kpoint_support(functional)?;
-    check_kpoint_roks_mgga_jk(route, functional, jk)?;
     let centring = match c
         .centring
         .as_deref()
@@ -8612,50 +10090,18 @@ fn resolve_kmesh(
     Ok(Some((n, centring)))
 }
 
-/// The k-point ROKS meta-GGA energy runs on the dense-AFT J/K only (the
-/// library `solve_kroks` refuses RS-GDF for it; this names the key at plan
-/// time). The UKS meta-GGA energy runs on either J/K; its force and stress
-/// gate on the J/K is the library `check_deriv_functional`.
-fn check_kpoint_roks_mgga_jk(
-    route: PeriodicRoute,
-    functional: Option<&str>,
-    jk: &PeriodicJk,
-) -> Result<(), String> {
-    match functional {
-        Some(f)
-            if route == PeriodicRoute::Roks
-                && ferric_pbc::dft::is_meta_gga_name(f)
-                && matches!(jk, PeriodicJk::RsGdf { .. }) =>
-        {
-            Err(format!(
-                "[cell] kmesh with functional {f:?} and jk = \"rsgdf\": the k-point ROKS \
-                 SCAN / r2SCAN energy is validated on the dense-AFT J/K only; set [cell] jk = \
-                 \"dense\""
-            ))
-        }
-        _ => Ok(()),
-    }
-}
-
-/// Gamma-point meta-GGA: closed-shell RKS, SCAN / r2SCAN / TPSS; the UKS and
-/// ROKS routes, the SCAN / r2SCAN energy on the dense-AFT J/K (the library
-/// request gates; the RS-GDF J/K and any other meta-GGA are refused by name,
-/// the force by `check_optimize_gate`). `range_split` with a range-separated
-/// hybrid (RKS, UKS) is refused too. Plan time.
+/// Gamma-point meta-GGA: closed-shell RKS, SCAN / r2SCAN / TPSS, the SCAN0 /
+/// TPSSh / M06-2X / r2SCAN0 hybrids and the range-separated LC-TMLYP (library
+/// `check_gamma_rks_request`); the UKS and ROKS routes, the SCAN / r2SCAN /
+/// TPSS and SCAN0 / TPSSh energy, force and stress on either J/K, and the
+/// LC-TMLYP energy, force and stress on the dense-AFT J/K (the library request
+/// gates; LC-TMLYP on RS-GDF and any other meta-GGA are refused by name).
+/// Plan time.
 fn check_gamma_meta_gga(
     route: PeriodicRoute,
     functional: Option<&str>,
-    range_split: Option<RangeSplitKey>,
     jk: &PeriodicJk,
 ) -> Result<(), String> {
-    let split = matches!(
-        range_split,
-        Some(RangeSplitKey::Flag(true) | RangeSplitKey::Lambda(_))
-    );
-    let ks = matches!(
-        route,
-        PeriodicRoute::Rks | PeriodicRoute::Uks | PeriodicRoute::Roks
-    );
     match functional {
         Some(f)
             if matches!(route, PeriodicRoute::Uks | PeriodicRoute::Roks)
@@ -8670,11 +10116,8 @@ fn check_gamma_meta_gga(
             gate.and_then(|()| ferric_pbc::dft::check_gamma_open_mgga_jk(f, label, rsgdf))
                 .map_err(|e| format!("[dft] functional {f:?} at the Gamma point: {e}"))
         }
-        Some(f) if ks && split => ferric_pbc::gamma_rsh::check_range_split(f, true)
-            .map_err(|e| format!("[cell] range_split at the Gamma point: {e}")),
         Some(f) if route == PeriodicRoute::Rks && ferric_pbc::dft::is_meta_gga_name(f) => {
-            ferric_pbc::dft::resolve_gamma_rks_functional(f)
-                .map(|_| ())
+            ferric_pbc::dft::check_gamma_rks_request(f, &[], false)
                 .map_err(|e| format!("[dft] functional {f:?} at the Gamma point: {e}"))
         }
         _ => Ok(()),
@@ -8967,13 +10410,19 @@ pub fn periodic_plan(cfg: &Config, raw: &toml::Value) -> Result<Option<PeriodicP
                     );
                 }
             }
-            if cfg.optimize.scf_warm_start == Some(true) {
-                return Err(
-                    "[optimize] scf_warm_start: periodic optimization solves each step's SCF \
-                     from its own guess (no warm start is implemented for [cell]); remove the \
-                     key or set it to false"
-                        .into(),
-                );
+            if cfg.optimize.scf_warm_start == Some(true) && !periodic_warm_start(route, kpoints) {
+                return Err(format!(
+                    "[optimize] scf_warm_start = true: the periodic optimizer warm-starts the \
+                     k-point RHF and RKS SCFs only (each step from the previous step's D(k)); \
+                     this {} run ({}) solves each step's SCF from its own guess. Remove the key \
+                     or set it to false",
+                    route.label(),
+                    if kpoints {
+                        "k-point mesh"
+                    } else {
+                        "Gamma point"
+                    }
+                ));
             }
             true
         }
@@ -8986,13 +10435,25 @@ pub fn periodic_plan(cfg: &Config, raw: &toml::Value) -> Result<Option<PeriodicP
     };
     let (jk, (sr_column_rotation, sr_column_rotation_note)) =
         resolve_sr_knobs(c, jk, rsgdf, kpoints, optimize)?;
+    if optimize {
+        check_split_deriv_request(
+            route,
+            functional.as_deref(),
+            &jk,
+            kpoints,
+            ferric_pbc::kxcgrad::Deriv::Force,
+            "method.task = \"optimize\" with [cell] range_split",
+        )?;
+    }
     periodic_raw_key_check(raw, route, kpoints, rsgdf, optimize)?;
+    let cell_relax = resolve_cell_relax(cfg, route, functional.as_deref(), kpoints, &jk)?;
     let stress = resolve_stress(
         c.stress,
         route,
         functional.as_deref(),
         kpoints,
         optimize,
+        cell_relax.is_some(),
         &jk,
     )?;
     let PeriodicScfKnobs {
@@ -9030,6 +10491,7 @@ pub fn periodic_plan(cfg: &Config, raw: &toml::Value) -> Result<Option<PeriodicP
         sr_column_rotation,
         sr_column_rotation_note,
         optimize,
+        cell_relax,
         stress,
     }))
 }
@@ -9152,47 +10614,21 @@ kind = "ccsd"
     }
 
     /// (kind, extra TOML, triplet?, fragments the refusal must contain).
-    /// The open-shell routes take SCAN / r2SCAN only (TPSS is RKS only).
+    /// The open-shell routes take SCAN / r2SCAN / TPSS only.
     type KmeshRefusal = (&'static str, &'static str, bool, &'static [&'static str]);
     const PBE: &str = "[dft]\nfunctional = \"PBE\"";
     const SCAN: &str = "[dft]\nfunctional = \"SCAN\"";
+    const SCAN0: &str = "[dft]\nfunctional = \"SCAN0\"";
     const HSE: &str = "[dft]\nfunctional = \"HSE06\"";
     const TPSS: &str = "[dft]\nfunctional = \"TPSS\"";
+    const RAW_TPSS: &str = "[dft]\nfunctional = \"MGGA_X_TPSS\"";
     const KMESH_REFUSALS: &[KmeshRefusal] = &[
         // Other meta-GGAs stay refused on the UKS route.
         (
             "uhf",
             "[dft]\nfunctional = \"MGGA_X_TPSS\"",
             false,
-            &["kmesh", "meta-GGA", "SCAN / r2SCAN"],
-        ),
-        // TPSS is closed-shell (RKS) only: the UKS routes refuse it and their
-        // supported list does not name it.
-        (
-            "uhf",
-            TPSS,
-            false,
-            &[
-                "kmesh",
-                "k-point UKS supports only the pure SCAN / r2SCAN",
-                "the SCAN / r2SCAN meta-GGAs",
-            ],
-        ),
-        (
-            "ksdft",
-            TPSS,
-            true,
-            &["kmesh", "k-point UKS supports only the pure SCAN / r2SCAN"],
-        ),
-        (
-            "rohf",
-            TPSS,
-            false,
-            &[
-                "kmesh",
-                "k-point ROKS supports only the pure SCAN / r2SCAN",
-                "the SCAN / r2SCAN meta-GGAs",
-            ],
+            &["kmesh", "meta-GGA", "SCAN / r2SCAN / TPSS"],
         ),
     ];
 
@@ -9230,6 +10666,10 @@ kind = "ccsd"
             ("ksdft", SCAN, true, PeriodicRoute::Uks),
             ("uhf", HSE, false, PeriodicRoute::Uks),
             ("ksdft", HSE, true, PeriodicRoute::Uks),
+            // Open-shell TPSS (issue #492).
+            ("uhf", TPSS, false, PeriodicRoute::Uks),
+            ("ksdft", TPSS, true, PeriodicRoute::Uks),
+            ("rohf", TPSS, false, PeriodicRoute::Roks),
             // ROKS range-separated hybrid and SCAN ENERGY (issue #498).
             ("rohf", SCAN, false, PeriodicRoute::Roks),
             ("rohf", HSE, false, PeriodicRoute::Roks),
@@ -9410,10 +10850,196 @@ kind = "ccsd"
         h2(kind, cell, extra).replace("kind = ", "task = \"optimize\"\nkind = ")
     }
 
+    /// `[optimize] cell` text appended to an optimize input.
+    fn vc(kind: &str, cell: &str, extra: &str, optimize: &str) -> String {
+        format!("{}\n[optimize]\n{optimize}\n", opt(kind, cell, extra))
+    }
+
+    /// The `[optimize] cell` / `pressure` / `stress_thresh` keys are strict:
+    /// every value is resolved or refused by name, never ignored.
+    #[test]
+    fn variable_cell_keys_are_strict() {
+        use ferric_pbc::cellopt::CellMode;
+        let p = ok(&vc("rhf", "", "", "cell = \"full\""));
+        let cr = p.cell_relax.as_ref().expect("variable cell");
+        assert_eq!(cr.mode, CellMode::Full);
+        assert_eq!(
+            (cr.pressure_gpa, cr.stress_thresh_gpa),
+            (0.0, DEFAULT_STRESS_THRESH_GPA)
+        );
+        let p = ok(&vc(
+            "rhf",
+            "",
+            "",
+            "cell = \"Isotropic\"\npressure = -2.5\nstress_thresh = 0.01",
+        ));
+        let cr = p.cell_relax.as_ref().expect("variable cell");
+        assert_eq!(cr.mode, CellMode::Isotropic);
+        assert_eq!((cr.pressure_gpa, cr.stress_thresh_gpa), (-2.5, 0.01));
+        // "fixed" and absent are the fixed-lattice optimize.
+        assert!(ok(&vc("rhf", "", "", "cell = \"fixed\""))
+            .cell_relax
+            .is_none());
+        assert!(ok(&opt("rhf", "", "")).cell_relax.is_none());
+        // The knobs the fixed lattice would ignore are refused.
+        for key in ["pressure = 5", "stress_thresh = 0.2"] {
+            for cell in ["", "cell = \"fixed\"\n"] {
+                let e = err(&vc("rhf", "", "", &format!("{cell}{key}")));
+                assert!(
+                    e.starts_with("[optimize] ")
+                        && e.contains("is read only by a variable-cell optimization"),
+                    "{key}: {e}"
+                );
+            }
+        }
+        let e = err(&vc("rhf", "", "", "cell = \"shear\""));
+        assert_eq!(
+            e,
+            "[optimize] cell must be \"fixed\", \"full\" or \"isotropic\", got \"shear\""
+        );
+        for bad in ["0.0", "-1.0", "nan", "inf"] {
+            let e = err(&vc(
+                "rhf",
+                "",
+                "",
+                &format!("cell = \"full\"\nstress_thresh = {bad}"),
+            ));
+            assert!(
+                e.contains("stress_thresh must be finite and > 0"),
+                "{bad}: {e}"
+            );
+        }
+        for bad in ["nan", "inf"] {
+            let e = err(&vc(
+                "rhf",
+                "",
+                "",
+                &format!("cell = \"full\"\npressure = {bad}"),
+            ));
+            assert!(
+                e.contains("[optimize] pressure must be finite"),
+                "{bad}: {e}"
+            );
+        }
+        // Not an optimization: the whole [optimize] section is not read.
+        let e = err(&format!(
+            "{}\n[optimize]\ncell = \"full\"\n",
+            h2("rhf", "", "")
+        ));
+        assert!(e.contains("[optimize] is not read by the periodic"), "{e}");
+        // A molecule has no lattice: each key needs [cell].
+        for key in [
+            "cell = \"full\"",
+            "cell = \"fixed\"",
+            "pressure = 1.0",
+            "stress_thresh = 0.1",
+        ] {
+            let src = format!(
+                "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n[basis]\nname = \"sto-3g\"\n\
+                 [method]\nkind = \"rhf\"\ntask = \"optimize\"\n[optimize]\n{key}\n"
+            );
+            let mut cfg: Config = toml::from_str(&src).unwrap();
+            let e = validate_loaded(&mut cfg, &src).unwrap_err();
+            assert!(
+                e.contains("relaxes the lattice of a periodic cell and needs a [cell] section"),
+                "{key}: {e}"
+            );
+        }
+        // The stress of an optimization is used (and printed) only with a
+        // variable cell: at a fixed lattice `[cell] stress = true` is refused,
+        // naming the key that does what it was probably after.
+        let e = err(&opt("rhf", "stress = true", ""));
+        assert!(
+            e.starts_with("[cell] stress = true is not available with method.task = \"optimize\" at a fixed lattice")
+                && e.contains("[optimize] cell = \"full\" or \"isotropic\""),
+            "{e}"
+        );
+        let p = ok(&vc("rhf", "stress = true", "", "cell = \"full\""));
+        assert!(p.stress && p.optimize && p.cell_relax.is_some());
+    }
+
+    /// A variable-cell optimization needs BOTH the analytic force and the
+    /// analytic stress of its route, through the library's own gates: over every
+    /// route, J/K, mesh and a range of functionals it resolves exactly when the
+    /// fixed-lattice optimize AND the `[cell] stress = true` energy run both do,
+    /// and a route with a force but no stress is refused with the stress gate's
+    /// own sentence.
+    #[test]
+    fn variable_cell_needs_force_and_stress_over_every_route() {
+        let rs = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"";
+        let split = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\nrange_split = true";
+        let mut force_without_stress = Vec::new();
+        let mut n_ok = 0;
+        for (kind, f) in [
+            ("rhf", ""),
+            ("uhf", ""),
+            ("rohf", ""),
+            ("ksdft", "LDA"),
+            ("ksdft", "PBE"),
+            ("ksdft", "PBE0"),
+            ("ksdft", "SCAN"),
+            ("ksdft", "r2SCAN"),
+            ("ksdft", "TPSS"),
+            ("ksdft", "SCAN0"),
+            ("ksdft", "TPSSh"),
+            ("ksdft", "HSE06"),
+            ("ksdft", "HYB_GGA_XC_CAM_B3LYP"),
+            ("ksdft", "HYB_GGA_XC_WB97X"),
+            ("ksdft", "LC-TMLYP"),
+            ("uhf", "PBE"),
+            ("uhf", "SCAN"),
+            ("uhf", "SCAN0"),
+            ("uhf", "HSE06"),
+            ("rohf", "PBE"),
+            ("rohf", "SCAN"),
+            ("rohf", "SCAN0"),
+            ("rohf", "HSE06"),
+        ] {
+            let dft = if f.is_empty() {
+                String::new()
+            } else {
+                format!("[dft]\nfunctional = \"{f}\"")
+            };
+            for jk in ["", rs, split] {
+                for km in ["", "kmesh = [1, 1, 2]"] {
+                    let cell = format!("{jk}\n{km}");
+                    let force = plan(&opt(kind, &cell, &dft)).is_ok();
+                    let stress = plan(&h2(kind, &format!("{cell}\nstress = true"), &dft)).is_ok();
+                    let both = plan(&vc(kind, &cell, &dft, "cell = \"full\""));
+                    let iso = plan(&vc(kind, &cell, &dft, "cell = \"isotropic\"\npressure = 5"));
+                    assert_eq!(
+                        both.is_ok(),
+                        force && stress,
+                        "{kind} {f:?} [{cell}]: force {force}, stress {stress}, variable cell {both:?}"
+                    );
+                    assert_eq!(both.is_ok(), iso.is_ok(), "{kind} {f:?} [{cell}] isotropic");
+                    if let Ok(Some(p)) = &both {
+                        assert!(p.optimize && p.cell_relax.is_some(), "{kind} {f:?}");
+                        n_ok += 1;
+                    }
+                    if force && !stress {
+                        let e = err(&vc(kind, &cell, &dft, "cell = \"full\""));
+                        assert!(
+                            e.starts_with("[optimize] cell = \"full\" (the variable-cell"),
+                            "{e}"
+                        );
+                        force_without_stress.push(format!("{kind} {f:?} [{cell}]: {e}"));
+                    }
+                }
+            }
+        }
+        eprintln!("{n_ok} variable-cell routes resolved");
+        eprintln!("force without stress ({}):", force_without_stress.len());
+        for l in &force_without_stress {
+            eprintln!("  {l}");
+        }
+        assert!(n_ok > 20);
+    }
+
     /// Gamma-point meta-GGA (issues #355, #492): SCAN / r2SCAN / TPSS energies
     /// resolve and optimize passes the plan on the dense J (the force is the
-    /// 1x1x1 route), optimize with `jk = "rsgdf"` is refused before any SCF,
-    /// and any other meta-GGA is refused at plan time.
+    /// 1x1x1 route) and with `jk = "rsgdf"` (the routed RS-GDF force), and any
+    /// other meta-GGA is refused at plan time.
     #[test]
     fn gamma_meta_gga_gates() {
         let rsgdf = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"";
@@ -9421,13 +11047,7 @@ kind = "ccsd"
             let dft = format!("[dft]\nfunctional = \"{f}\"");
             assert_eq!(ok(&h2("ksdft", "", &dft)).route, PeriodicRoute::Rks, "{f}");
             assert!(ok(&opt("ksdft", "", &dft)).optimize, "{f}");
-            let e = err(&opt("ksdft", rsgdf, &dft));
-            assert!(
-                e.contains("method.task = \"optimize\" with [cell]: ")
-                    && e.contains("dense-AFT J only")
-                    && e.contains(f),
-                "{f}: {e}"
-            );
+            assert!(ok(&opt("ksdft", rsgdf, &dft)).optimize, "{f} rsgdf");
         }
         let e = err(&h2("ksdft", "", "[dft]\nfunctional = \"MGGA_X_TPSS\""));
         assert!(
@@ -9436,9 +11056,13 @@ kind = "ccsd"
         );
         // GGA optimize is untouched.
         assert!(ok(&opt("ksdft", "", "[dft]\nfunctional = \"PBE\"")).optimize);
-        // Open-shell (UKS, ROKS) Gamma SCAN: the energy resolves on the dense
-        // J/K (#498); RS-GDF and optimize are refused by name, the force
-        // pointing at the 1x1x1 mesh that has it.
+        // Open-shell (UKS, ROKS) Gamma SCAN: the energy resolves on either J/K
+        // (#498 dense, #492 RS-GDF) and so does optimize (the force is the
+        // routed 1x1x1 UKS / ROKS force on the SCF's own J); the SCAN0 hybrid
+        // runs on either J/K since #731 and the LC-TMLYP hybrid energy stays
+        // dense-AFT only (refused on RS-GDF by name).
+        let scan0 = "[dft]\nfunctional = \"SCAN0\"";
+        let lc = "[dft]\nfunctional = \"HYB_MGGA_XC_LC_TMLYP\"";
         for (kind, route, label) in [
             ("uhf", PeriodicRoute::Uks, "UKS"),
             ("ksdft", PeriodicRoute::Uks, "UKS"),
@@ -9449,19 +11073,48 @@ kind = "ccsd"
                 _ => src,
             };
             assert_eq!(ok(&triplet(h2(kind, "", SCAN))).route, route, "{kind}");
-            let e = err(&triplet(h2(kind, rsgdf, SCAN)));
-            assert!(
-                e.contains("Gamma point")
-                    && e.contains(&format!("Gamma-point {label} meta-GGA energy is validated on the dense-AFT J/K only")),
-                "{kind}: {e}"
+            assert_eq!(
+                ok(&triplet(h2(kind, rsgdf, SCAN))).route,
+                route,
+                "{kind} rsgdf"
             );
-            let e = err(&triplet(opt(kind, "", SCAN)));
             assert!(
-                e.contains("method.task = \"optimize\" with [cell]: ")
-                    && e.contains("force and stress are not implemented")
-                    && e.contains("1x1x1 mesh"),
-                "{kind}: {e}"
+                ok(&triplet(opt(kind, "", SCAN))).optimize,
+                "{kind} optimize"
             );
+            assert!(
+                ok(&triplet(opt(kind, rsgdf, SCAN))).optimize,
+                "{kind} optimize rsgdf"
+            );
+            for src in [
+                triplet(h2(kind, "", scan0)),
+                triplet(h2(kind, rsgdf, scan0)),
+            ] {
+                assert_eq!(ok(&src).route, route, "{kind} SCAN0");
+            }
+            assert!(
+                ok(&triplet(opt(kind, rsgdf, scan0))).optimize,
+                "{kind} SCAN0 optimize rsgdf"
+            );
+            assert_eq!(
+                ok(&triplet(h2(kind, "", lc))).route,
+                route,
+                "{kind} LC-TMLYP"
+            );
+            assert!(
+                ok(&triplet(opt(kind, "", lc))).optimize,
+                "{kind} LC-TMLYP optimize"
+            );
+            for src in [triplet(h2(kind, rsgdf, lc)), triplet(opt(kind, rsgdf, lc))] {
+                let e = err(&src);
+                assert!(
+                    e.contains("Gamma point")
+                        && e.contains(&format!(
+                            "Gamma-point {label} meta-GGA energy is validated on the dense-AFT J/K only"
+                        )),
+                    "{kind} LC-TMLYP rsgdf: {e}"
+                );
+            }
         }
     }
 
@@ -9497,8 +11150,8 @@ kind = "ccsd"
 
     /// Gamma-point range-separated hybrids: the UKS and ROKS energies
     /// resolve; the RKS, UKS and ROKS optimize run on either J/K (#498);
-    /// `range_split` and an unvalidated functional (wB97X) are refused by
-    /// name at plan time.
+    /// an unvalidated functional (wB97X) is refused by name at plan time and
+    /// `range_split` partitions the exchange's full-Coulomb fit.
     #[test]
     fn gamma_open_shell_rsh_gates() {
         let rsgdf = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"";
@@ -9506,11 +11159,8 @@ kind = "ccsd"
             let p = ok(&h2(kind, "", HSE));
             assert!(p.route == route && p.kmesh.is_none(), "{kind}");
             assert_eq!(ok(&h2(kind, rsgdf, HSE)).route, route, "{kind}");
-            let e = err(&h2(kind, &format!("{rsgdf}\nrange_split = true"), HSE));
-            assert!(
-                e.contains("range_split") && e.contains("attenuated K"),
-                "{kind}: {e}"
-            );
+            let p = ok(&h2(kind, &format!("{rsgdf}\nrange_split = true"), HSE));
+            assert!(p.route == route && split_of(&p).is_some(), "{kind}");
         }
         let wb = "[dft]\nfunctional = \"HYB_GGA_XC_WB97X\"";
         for kind in ["ksdft", "uhf", "rohf"] {
@@ -9526,19 +11176,15 @@ kind = "ccsd"
         }
     }
 
-    /// The k-point UKS meta-GGA energy runs on either J/K (#498); the ROKS one
-    /// on the dense-AFT J/K only, refused by name at plan time.
+    /// The k-point UKS and ROKS meta-GGA energies run on either J/K (UKS
+    /// #498, ROKS #492).
     #[test]
-    fn kmesh_roks_meta_gga_needs_dense_jk() {
+    fn kmesh_open_shell_meta_gga_runs_on_either_jk() {
         let rsgdf = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\nkmesh = [1, 1, 2]";
-        let e = err(&h2("rohf", rsgdf, SCAN));
-        assert!(
-            e.contains("jk = \"rsgdf\"")
-                && e.contains("k-point ROKS SCAN / r2SCAN energy is validated on the dense-AFT")
-                && e.contains("set [cell] jk = \"dense\""),
-            "{e}"
-        );
-        assert_eq!(ok(&h2("uhf", rsgdf, SCAN)).route, PeriodicRoute::Uks);
+        for f in [SCAN, TPSS] {
+            assert_eq!(ok(&h2("rohf", rsgdf, f)).route, PeriodicRoute::Roks);
+            assert_eq!(ok(&h2("uhf", rsgdf, f)).route, PeriodicRoute::Uks);
+        }
         assert_eq!(ok(&h2("ksdft", rsgdf, SCAN)).route, PeriodicRoute::Rks);
         assert_eq!(ok(&h2("rohf", rsgdf, HSE)).route, PeriodicRoute::Roks);
         let dense = "kmesh = [1, 1, 2]";
@@ -9602,6 +11248,36 @@ kind = "ccsd"
         }
     }
 
+    /// `[optimize] scf_warm_start = true` is admitted exactly on the routes
+    /// whose periodic optimizer warm-starts (k-point RHF and RKS, fixed lattice
+    /// or variable cell) and refused, naming the route, on the others;
+    /// `false` is accepted everywhere.
+    #[test]
+    fn periodic_scf_warm_start_true_only_where_the_route_warm_starts() {
+        let k = "kmesh = [1, 1, 2]";
+        let pbe = "[dft]\nfunctional = \"PBE\"";
+        for warm in ["scf_warm_start = true", "scf_warm_start = false"] {
+            for relax in ["", "cell = \"full\"\n"] {
+                let o = format!("{relax}{warm}");
+                assert_eq!(ok(&vc("rhf", k, "", &o)).route, PeriodicRoute::Rhf);
+                assert_eq!(ok(&vc("ksdft", k, pbe, &o)).route, PeriodicRoute::Rks);
+            }
+        }
+        for (kind, cell, extra, route, mesh) in [
+            ("rhf", "", "", "RHF", "Gamma point"),
+            ("ksdft", "", pbe, "RKS", "Gamma point"),
+            ("uhf", k, "", "UHF", "k-point mesh"),
+        ] {
+            assert!(ok(&vc(kind, cell, extra, "scf_warm_start = false")).optimize);
+            let e = err(&vc(kind, cell, extra, "scf_warm_start = true"));
+            assert!(
+                e.starts_with("[optimize] scf_warm_start = true")
+                    && e.contains(&format!("this {route} run ({mesh})")),
+                "{kind} {cell}: {e}"
+            );
+        }
+    }
+
     #[test]
     fn k_point_force_allowlist_is_independent_of_the_energy_gate() {
         // The force entry points (CLI optimize / stress gates, Python
@@ -9628,30 +11304,20 @@ kind = "ccsd"
                     );
                 }
                 // Range-separated hybrids: either J/K for every SCF family
-                // (#498); wB97X stays refused.
-                for f in ["HSE06", "HYB_GGA_XC_CAM_B3LYP"] {
+                // (#498); every libxc range-separated GGA hybrid at a k-mesh
+                // (wB97X, #492); VV10 ones stay refused (above).
+                for f in ["HSE06", "HYB_GGA_XC_CAM_B3LYP", "HYB_GGA_XC_WB97X"] {
                     gate(spin, rsgdf, f).unwrap();
                 }
-                assert!(gate(spin, rsgdf, "HYB_GGA_XC_WB97X").is_err());
             }
         }
-        // SCAN / r2SCAN: closed shell on either J/K, UKS and ROKS on dense only.
-        for f in ["SCAN", "r2SCAN"] {
-            gate(DerivSpin::Restricted, true, f).unwrap();
-            for spin in [DerivSpin::Unrestricted, DerivSpin::RestrictedOpen] {
-                gate(spin, false, f).unwrap();
-                assert!(gate(spin, true, f).is_err(), "{spin:?} {f} rsgdf");
+        // SCAN / r2SCAN / TPSS: closed shell, UKS and ROKS on either J/K.
+        for f in ["SCAN", "r2SCAN", "TPSS"] {
+            for spin in spins {
+                for rsgdf in [false, true] {
+                    gate(spin, rsgdf, f).unwrap_or_else(|e| panic!("{spin:?} {rsgdf} {f}: {e}"));
+                }
             }
-        }
-        // TPSS: closed shell on the dense-AFT J/K only.
-        gate(DerivSpin::Restricted, false, "TPSS").unwrap();
-        for (spin, rsgdf) in [
-            (DerivSpin::Restricted, true),
-            (DerivSpin::Unrestricted, false),
-            (DerivSpin::Unrestricted, true),
-            (DerivSpin::RestrictedOpen, false),
-        ] {
-            assert!(gate(spin, rsgdf, "TPSS").is_err(), "{spin:?} {rsgdf} TPSS");
         }
     }
 
@@ -9676,6 +11342,19 @@ kind = "ccsd"
                 assert!(ok(&opt(kind, cell, HSE)).optimize, "{kind} {cell}");
             }
         }
+        // #492: open-shell TPSS and ROKS SCAN on either J/K, and every libxc
+        // range-separated GGA hybrid (wB97X) at a mesh.
+        let wb = "[dft]\nfunctional = \"HYB_GGA_XC_WB97X\"";
+        for kind in ["uhf", "rohf"] {
+            for cell in ["kmesh = [1, 1, 2]", rsgdf] {
+                for f in [TPSS, SCAN, wb] {
+                    assert!(ok(&opt(kind, cell, f)).optimize, "{kind} {cell} {f}");
+                }
+            }
+        }
+        for cell in ["kmesh = [1, 1, 2]", rsgdf] {
+            assert!(ok(&opt("ksdft", cell, wb)).optimize, "{cell}");
+        }
         // UKS, ROKS and ROHF resolve at a mesh with optimize (dense J/K).
         for (kind, dft, route) in [
             ("uhf", "[dft]\nfunctional = \"PBE\"", PeriodicRoute::Uks),
@@ -9689,9 +11368,18 @@ kind = "ccsd"
         // ROHF/ROKS and UKS all take RS-GDF forces.
         assert!(ok(&opt("rohf", rsgdf, "")).optimize);
         assert!(ok(&opt("uhf", rsgdf, "[dft]\nfunctional = \"PBE\"")).optimize);
-        // A range split stays refused with optimize at a mesh.
+        // A range split with optimize at a mesh goes through the library
+        // gate: RHF and UKS pass, the pure meta-GGA is anchored, a hybrid one
+        // is refused by name (the split gate: no anchor for a hybrid meta-GGA).
         let rs = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\nkmesh = [1, 1, 2]\nrange_split = true";
-        assert!(err(&opt("rhf", rs, "")).contains("optimize"));
+        assert!(ok(&opt("rhf", rs, "")).optimize);
+        assert!(ok(&opt("uhf", rs, "[dft]\nfunctional = \"PBE0\"")).optimize);
+        assert!(ok(&opt("uhf", rs, "[dft]\nfunctional = \"SCAN\"")).optimize);
+        let e = err(&opt("uhf", rs, "[dft]\nfunctional = \"SCAN0\""));
+        assert!(
+            e.contains("optimize") && e.contains("SCAN0") && e.contains("meta-GGA"),
+            "{e}"
+        );
     }
 
     /// `[cell] stress = true` (issue #357): the k-point analytic stress of a
@@ -9720,39 +11408,175 @@ kind = "ccsd"
         assert!(ok(&h2("ksdft", km, HSE)).stress);
         assert!(ok(&h2("ksdft", &format!("{rs}\n{km}"), HSE)).stress);
         // Open-shell SCAN has a dense-AFT stress; the open-shell
-        // range-separated stress runs on either J/K (#498); an unvalidated
-        // range-separated hybrid is refused by the stress gate, naming the key.
+        // range-separated stress runs on either J/K (#498); wB97X too since #492.
         assert!(ok(&h2("uhf", km, SCAN)).stress);
         let wb = "[dft]\nfunctional = \"HYB_GGA_XC_WB97X\"";
         for kind in ["uhf", "rohf"] {
             assert!(ok(&h2(kind, km, HSE)).stress, "{kind}");
             assert!(ok(&h2(kind, &format!("{rs}\n{km}"), HSE)).stress, "{kind}");
-            let e = err(&h2(kind, km, wb));
-            assert!(
-                e.contains("[cell] stress = true") && e.contains("validated for HSE06 / CAM-B3LYP"),
-                "{kind}: {e}"
-            );
+            // Every libxc range-separated GGA hybrid at a mesh (#492).
+            assert!(ok(&h2(kind, km, wb)).stress, "{kind}");
+            assert!(ok(&h2(kind, &format!("{rs}\n{km}"), wb)).stress, "{kind}");
+        }
+        assert!(ok(&h2("ksdft", &format!("{rs}\n{km}"), wb)).stress);
+        // Open-shell TPSS and ROKS meta-GGA stress on either J/K (#492).
+        for kind in ["uhf", "rohf"] {
+            for f in ["SCAN", "r2SCAN", "TPSS"] {
+                let dft = format!("[dft]\nfunctional = \"{f}\"");
+                assert!(ok(&h2(kind, km, &dft)).stress, "{kind} {f}");
+                assert!(
+                    ok(&h2(kind, &format!("{rs}\n{km}"), &dft)).stress,
+                    "{kind} {f}"
+                );
+            }
         }
         // The SCAN / r2SCAN stress runs on RS-GDF as on dense J (closed shell).
         for f in ["SCAN", "r2SCAN"] {
             let dft = format!("[dft]\nfunctional = \"{f}\"");
             assert!(ok(&h2("ksdft", &format!("{rs}\n{km}"), &dft)).stress, "{f}");
         }
-        // Split RS-GDF, Gamma point, optimize, correlated routes.
-        let e = err(&h2("rhf", &format!("{rs}\n{km}\nrange_split = true"), ""));
+        // Split RS-GDF (library gate: every route and non-meta-GGA functional at a
+        // mesh, any lambda), Gamma point, optimize, correlated routes.
+        let split = format!("{rs}\n{km}\nrange_split = true");
+        let pbe0 = "[dft]\nfunctional = \"PBE0\"";
+        for (kind, extra) in [
+            ("rhf", ""),
+            ("uhf", ""),
+            ("rohf", ""),
+            ("rhf", pbe0),
+            ("rohf", pbe0),
+            ("uhf", pbe0),
+            ("rhf", pbe),
+            ("uhf", pbe),
+            ("rohf", pbe),
+        ] {
+            assert!(ok(&h2(kind, &split, extra)).stress, "{kind} {extra}");
+        }
+        // The pure meta-GGA is anchored with a split; a hybrid one has no anchor and
+        // the route is named.
+        for kind in ["rhf", "uhf"] {
+            assert!(ok(&h2(kind, &split, SCAN)).stress, "{kind} SCAN");
+        }
+        // The closed-shell SCAN0 / TPSSh are anchored with a split since #731; the
+        // open-shell hybrid has no derivative at all and the range-separated
+        // meta-GGA has no split anchor.
+        assert!(ok(&h2("rhf", &split, SCAN0)).stress, "rhf SCAN0");
+        let e = err(&h2("uhf", &split, SCAN0));
         assert!(
-            e.contains("[cell] stress = true") && e.contains("range_split"),
-            "{e}"
+            e.contains("[cell] stress = true") && e.contains("SCAN0") && e.contains("meta-GGA"),
+            "uhf: {e}"
         );
-        let e = err(&h2("rhf", "stress = true", ""));
-        assert_eq!(
-            e,
-            "[cell] stress = true needs [cell] kmesh: the CLI wires the k-point stress only \
-             (the Gamma-point stress is available from the Python run_*_gamma with_stress)"
+        let e = err(&h2(
+            "rhf",
+            &split,
+            "[dft]\nfunctional = \"HYB_MGGA_XC_LC_TMLYP\"",
+        ));
+        assert!(
+            e.contains("[cell] stress = true")
+                && e.contains("HYB_MGGA_XC_LC_TMLYP")
+                && e.contains("meta-GGA"),
+            "rhf LC-TMLYP: {e}"
         );
+        // lambda is not a rule: the derivative is the split energy's at any lambda.
+        assert!(ok(&h2("rhf", &format!("{rs}\n{km}\nrange_split = 1.5"), "")).stress);
+        // The Gamma point has the stress too, through the library gates the
+        // Python `run_*_gamma(with_stress=True)` runs: every route plans, and
+        // what the library refuses stays refused by name, naming the key.
+        for (kind, extra) in [
+            ("rhf", ""),
+            ("uhf", ""),
+            ("rohf", ""),
+            ("ksdft", ""),
+            ("rhf", pbe),
+            ("uhf", pbe),
+            ("rohf", pbe),
+            ("ksdft", HSE),
+            ("uhf", HSE),
+            // The Gamma ROKS range-separated stress (1x1x1 k-point ROKS stress).
+            ("rohf", HSE),
+            ("ksdft", SCAN),
+            // Gamma open-shell SCAN / r2SCAN stress (routed 1x1x1 UKS / ROKS).
+            ("uhf", SCAN),
+            ("rohf", SCAN),
+            // ... and TPSS (FD-anchored since #492).
+            ("uhf", TPSS),
+            ("rohf", TPSS),
+        ] {
+            assert!(
+                ok(&h2(kind, "stress = true", extra)).stress,
+                "{kind} {extra}"
+            );
+        }
+        for (kind, extra, want) in [
+            // Unvalidated range-separated hybrid.
+            ("ksdft", wb, "validated for HSE06 / CAM-B3LYP"),
+            ("rohf", wb, "validated for HSE06 / CAM-B3LYP"),
+        ] {
+            let e = err(&h2(kind, "stress = true", extra));
+            assert!(
+                e.starts_with("[cell] stress = true: ") && e.contains(want),
+                "{kind} {extra}: {e}"
+            );
+        }
+        // Another open-shell meta-GGA (a raw component name): the energy gate
+        // fires first, at plan time, before the stress key is read.
+        for (kind, want) in [
+            ("uhf", "unsupported at the Gamma-point UKS"),
+            ("rohf", "unsupported at the Gamma-point ROKS"),
+        ] {
+            let e = err(&h2(kind, "stress = true", RAW_TPSS));
+            assert!(e.contains("MGGA_X_TPSS") && e.contains(want), "{kind}: {e}");
+        }
+        // The ROHF / ROKS stress on RS-GDF J/K is the routed 1x1x1 k-point
+        // stress on the SCF's own fit: planned, not refused.
+        for (kind, extra) in [("rohf", ""), ("rohf", pbe)] {
+            assert!(
+                ok(&h2(kind, &format!("{rs}\nstress = true"), extra)).stress,
+                "{kind} {extra}"
+            );
+        }
+        // A range-separated ROKS stress is routed on either J/K too.
+        assert!(ok(&h2("rohf", &format!("{rs}\nstress = true"), HSE)).stress);
+        // A Gamma SCAN / r2SCAN / TPSS stress runs on RS-GDF (the routed RS-GDF
+        // J), closed shell and open shell (UKS, and ROKS: its native RS-GDF
+        // refusal does not apply to the routed meta-GGA stress); only the
+        // LC-TMLYP hybrid, whose open-shell energy is dense-AFT only, is refused.
+        for f in [SCAN, TPSS] {
+            assert!(ok(&h2("ksdft", &format!("{rs}\nstress = true"), f)).stress);
+            for kind in ["uhf", "rohf"] {
+                assert!(
+                    ok(&h2(kind, &format!("{rs}\nstress = true"), f)).stress,
+                    "{kind} {f}"
+                );
+            }
+        }
+        for kind in ["uhf", "rohf"] {
+            // SCAN0 / TPSSh run on RS-GDF since #731; LC-TMLYP does not.
+            assert!(
+                ok(&h2(
+                    kind,
+                    &format!("{rs}\nstress = true"),
+                    "[dft]\nfunctional = \"SCAN0\""
+                ))
+                .stress,
+                "{kind} SCAN0"
+            );
+            let e = err(&h2(
+                kind,
+                &format!("{rs}\nstress = true"),
+                "[dft]\nfunctional = \"HYB_MGGA_XC_LC_TMLYP\"",
+            ));
+            assert!(
+                e.contains("validated on the dense-AFT J/K only"),
+                "{kind}: {e}"
+            );
+        }
         let e = err(&opt("rhf", km, ""));
         assert!(
-            e.contains("[cell] stress = true") && e.contains("optimize"),
+            e.starts_with(
+                "[cell] stress = true is not available with method.task = \"optimize\" at a \
+                 fixed lattice"
+            ) && e.contains("[optimize] cell = \"full\" or \"isotropic\""),
             "{e}"
         );
         let e = err(&h2(
@@ -9762,8 +11586,8 @@ kind = "ccsd"
         ));
         assert_eq!(
             e,
-            "[cell] stress = true: periodic MP2 has no analytic stress (rhf, uhf, rohf, \
-             ksdft at a k-point mesh only)"
+            "[cell] stress = true: periodic MP2 has no analytic stress (rhf, uhf, rohf and \
+             ksdft only, at the Gamma point or a k-point mesh)"
         );
     }
 
@@ -9917,14 +11741,37 @@ kind = "ccsd"
         assert!(e.contains("range_split") && e.contains("rsgdf"), "{e}");
         let e = err(&h2("rhf", "kmesh = [1, 1, 2]\nrange_split = true", ""));
         assert!(e.contains("range_split") && e.contains("rsgdf"), "{e}");
-        // The RS-GDF forces are not wired to the CLI optimizer with a split.
+        // The Gamma-point split force is the library's for every SCF route
+        // (`check_range_split_deriv`), at any lambda; only a hybrid meta-GGA with a
+        // split is refused, naming the route.
         for kind in ["rhf", "uhf", "rohf", "ksdft"] {
-            let e = err(&opt(kind, &format!("{RSGDF}\nrange_split = true"), ""));
-            assert!(
-                e.contains("range_split") && e.contains("optimize"),
-                "{kind}: {e}"
-            );
+            let p = ok(&opt(kind, &format!("{RSGDF}\nrange_split = true"), ""));
+            assert!(p.optimize && split_of(&p).is_some(), "{kind}");
         }
+        let p = ok(&opt("rhf", &format!("{RSGDF}\nrange_split = 2.0"), ""));
+        assert_eq!(split_of(&p), Some(2.0));
+        let km_split = format!("{RSGDF}\nkmesh = [1, 1, 2]\nrange_split = true");
+        assert!(ok(&opt("ksdft", &km_split, SCAN)).optimize);
+        // The closed-shell SCAN0 is anchored with a split (#731); the open-shell
+        // hybrid passes its functional gate (#731) and the split gate refuses it,
+        // naming the route; the range-separated meta-GGA has no split anchor.
+        assert!(ok(&opt("ksdft", &km_split, SCAN0)).optimize);
+        let e = err(&opt("uhf", &km_split, SCAN0));
+        assert!(
+            e.contains(
+                "range_split with a force or stress is not supported on the k-point UKS: SCAN0"
+            ) && e.contains("a hybrid or other meta-GGA with a split has no anchor"),
+            "{e}"
+        );
+        let e = err(&opt(
+            "ksdft",
+            &km_split,
+            "[dft]\nfunctional = \"HYB_MGGA_XC_LC_TMLYP\"",
+        ));
+        assert!(
+            e.contains("HYB_MGGA_XC_LC_TMLYP") && e.contains("meta-GGA"),
+            "{e}"
+        );
         // `false` is the construction every route runs: accepted anywhere.
         let p = ok(&h2("rhf", "range_split = false", ""));
         assert!(matches!(p.jk, PeriodicJk::Dense { .. }));
@@ -10988,6 +12835,21 @@ json = [1, 2]
         );
     }
 
+    /// `[scf] ri_k_local` is off when omitted, takes a tolerance in
+    /// (0, 1e-2] Hartree and refuses anything else at load, naming the key.
+    #[test]
+    fn scf_ri_k_local_takes_a_tolerance_and_refuses_the_rest() {
+        assert_eq!(scf_cfg("").ri_k_local_resolved().unwrap(), None);
+        let cfg = scf_cfg("ri_k_local = 1e-6");
+        assert_eq!(cfg.ri_k_local_resolved().unwrap(), Some(1e-6));
+        for bad in ["0.0", "-1e-6", "0.5"] {
+            let err = scf_cfg(&format!("ri_k_local = {bad}"))
+                .validate()
+                .unwrap_err();
+            assert!(err.contains("ri_k_local"), "{bad}: {err}");
+        }
+    }
+
     #[test]
     fn scf_jk_storage_is_strict() {
         assert_eq!(scf_cfg("").jk_storage_policy().unwrap(), None);
@@ -11265,6 +13127,89 @@ json = [1, 2]
         }
     }
 
+    /// The `[scf]` J/K keys the re-solving gradient routes do not carry are
+    /// named (in a fixed order) on their `optimize` / `frequencies` runs
+    /// only; `jk_digest`, an unset key and a default `integral_thresh` are
+    /// not, and nothing is said for the energy or for other kinds.
+    #[test]
+    fn uncarried_gradient_scf_keys_are_named_on_the_resolving_gradient_runs() {
+        let cfg = |kind: &str, task: &str, scf: &str| {
+            let src = format!(
+                "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n[basis]\nname = \"sto-3g\"\n\
+                 [method]\nkind = \"{kind}\"\ntask = \"{task}\"\n[scf]\n{scf}"
+            );
+            toml::from_str::<Config>(&src).expect("test config must parse")
+        };
+        let all = "gc_rotation = \"off\"\nk_builder = \"link\"\nscreening = \"csam\"\n\
+                   eri = \"direct\"\nintegral_thresh = 1e-11\njk_digest = \"legacy\"\n\
+                   ri_k_local = 1e-6\n";
+        let named = [
+            "gc_rotation",
+            "ri_k_local",
+            "k_builder",
+            "screening",
+            "eri",
+            "integral_thresh",
+        ];
+        for kind in RESOLVING_GRADIENT_KINDS {
+            for task in ["optimize", "frequencies"] {
+                let c = cfg(kind, task, all);
+                assert_eq!(c.uncarried_gradient_scf_keys(), named, "{kind} {task}");
+                let w = c.uncarried_gradient_scf_warning().unwrap();
+                for key in named {
+                    assert!(w.contains(&format!("[scf] {key}")), "{w}");
+                }
+                assert!(!w.contains("[scf] jk_digest,"), "{w}");
+                assert!(w.contains(kind) && w.contains(task), "{w}");
+                let one = cfg(kind, task, "eri = \"direct\"\n");
+                assert_eq!(one.uncarried_gradient_scf_keys(), ["eri"]);
+                assert!(one
+                    .uncarried_gradient_scf_warning()
+                    .unwrap()
+                    .starts_with("[scf] eri does not reach the SCFs"));
+                let quiet = cfg(kind, task, "jk_digest = \"pair\"\n");
+                assert!(quiet.uncarried_gradient_scf_keys().is_empty());
+                assert_eq!(quiet.uncarried_gradient_scf_warning(), None);
+            }
+            assert!(cfg(kind, "energy", all)
+                .uncarried_gradient_scf_keys()
+                .is_empty());
+        }
+        for kind in ["rhf", "oo-rimp2", "uhf"] {
+            assert!(cfg(kind, "optimize", all)
+                .uncarried_gradient_scf_keys()
+                .is_empty());
+        }
+    }
+
+    /// `[scf] jk_digest` passes validation on every geometry run that
+    /// reads it, the `pdep-rpa` and RI-MP2-family gradients included (their
+    /// gradient routes carry it to the reference they re-solve).
+    #[test]
+    fn jk_digest_is_accepted_by_the_correlated_gradient_tasks() {
+        let cfg = |kind: &str, task: &str| {
+            let src = format!(
+                "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n[basis]\nname = \"sto-3g\"\n\
+                 [method]\nkind = \"{kind}\"\ntask = \"{task}\"\n[scf]\njk_digest = \"legacy\"\n"
+            );
+            toml::from_str::<Config>(&src).expect("test config must parse")
+        };
+        for kind in [
+            "pdep-rpa",
+            "rimp2",
+            "scs-mp2",
+            "att-rimp2",
+            "scs-mp2-2terfc",
+            "rhf",
+        ] {
+            for task in ["energy", "optimize", "frequencies"] {
+                if let Err(e) = cfg(kind, task).validate_loaded_values() {
+                    assert!(!e.contains("jk_digest"), "{kind} {task}: {e}");
+                }
+            }
+        }
+    }
+
     // ---- deny_unknown_fields on the nested tables that lacked it ----------
 
     /// `[external_potential]`, its `[[external_potential.point_charges]]`
@@ -11301,6 +13246,43 @@ json = [1, 2]
             };
             assert!(err.contains(key), "error must name `{key}`: {err}");
         }
+    }
+
+    /// `[scf] rsh_lr_exchange = "cosx"` in any accepted spelling reads
+    /// `cosx_grid`, and refuses the final-grid keys even beside
+    /// `k_builder = "cosx"` (which a range-separated functional does not use).
+    #[test]
+    fn lr_cosx_reads_the_grid_and_refuses_the_final_keys() {
+        let parse = |scf: &str| -> Config {
+            toml::from_str(&format!(
+                "[molecule]\nxyz = \"w.xyz\"\n[basis]\nname = \"sto-3g\"\n[method]\nkind = \"rks\"\n[scf]\n{scf}"
+            ))
+            .unwrap()
+        };
+        let grid = "cosx_grid = { radial = 20, angular = 50 }\n";
+        for spelling in ["cosx", "COSX", "Cosx"] {
+            let lr = format!("rsh_lr_exchange = \"{spelling}\"\n");
+            assert!(
+                parse(&format!("{lr}{grid}")).scf.cosx_config(false).is_ok(),
+                "{spelling}"
+            );
+            for kb in ["", "k_builder = \"cosx\"\n"] {
+                for key in [
+                    "cosx_final_pass = true\n",
+                    "cosx_final_grid = { radial = 50, angular = 194 }\n",
+                    "cosx_grid_schedule = true\n",
+                ] {
+                    let e = parse(&format!("{lr}{kb}{key}"))
+                        .scf
+                        .cosx_config(false)
+                        .unwrap_err();
+                    assert!(e.contains("rsh_lr_exchange"), "{spelling} {kb} {key}: {e}");
+                }
+            }
+        }
+        // Without the long-range route the final pass stays a COSX key.
+        let ok = parse("k_builder = \"cosx\"\ncosx_final_pass = true\n");
+        assert!(ok.scf.cosx_config(false).is_ok());
     }
 
     /// `[scf] cosx_fp64_multiplier`: default 0 (router off), `1e5` only when
@@ -11434,7 +13416,7 @@ json = [1, 2]
             ))
             .unwrap()
         };
-        // Defaults: pruned sgx (35,194) plus the sgx (50,302) final pass, fit
+        // Defaults: pruned sgx (35,194) plus the sgx (50,434) final pass, fit
         // on, density-driven screen at the library default.
         let c = parse("k_builder = \"cosx\"\n")
             .scf
@@ -12225,6 +14207,41 @@ kind = "tdhf-static-polarizability"
     }
 
     #[test]
+    fn gw_qp_continuation_is_strict() {
+        use ferric_gw::QpContinuation;
+        let parse = |toml_gw: &str| {
+            let cfg: Config = toml::from_str(&format!(
+                "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n[basis]\nname = \"cc-pvdz\"\n\
+                 [method]\nkind = \"gw\"\n[gw]\n{toml_gw}"
+            ))
+            .unwrap();
+            cfg.gw.parse_continuation()
+        };
+        assert_eq!(
+            parse("").unwrap(),
+            (
+                QpContinuation::Contour,
+                ferric_gw::DEFAULT_CONTOUR_MAX_W_EVALS
+            )
+        );
+        assert_eq!(
+            parse("qp_continuation = \"Pade\"").unwrap().0,
+            QpContinuation::Pade
+        );
+        assert_eq!(
+            parse("qp_continuation = \"contour\"\ncontour_max_w_evals = 50").unwrap(),
+            (QpContinuation::Contour, 50)
+        );
+        assert_eq!(
+            parse("qp_continuation = \"hybrid\"").unwrap().0,
+            QpContinuation::Hybrid
+        );
+        let err = parse("qp_continuation = \"cd\"").unwrap_err();
+        assert!(err.contains("cd"), "error should name the bad value: {err}");
+        assert!(parse("contour_max_w_evals = 0").is_err());
+    }
+
+    #[test]
     fn gw_method_is_case_insensitive() {
         let mut gw = GwCfg::default();
         gw.method = Some("EvGW".to_string());
@@ -12444,6 +14461,63 @@ three_index_budget_gb = 6.0
 "#;
         let cfg: Config = toml::from_str(toml_str).unwrap();
         assert_eq!(cfg.memory.budget_gb(), Some(20.0));
+    }
+
+    fn memory_toml(memory: &str) -> Config {
+        toml::from_str(&format!(
+            "[molecule]\nxyz = \"x.xyz\"\n[basis]\nname = \"cc-pvdz\"\n[method]\nkind = \"rhf\"\n[memory]\n{memory}\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn memory_storage_and_scratch_dir_parse_and_validate() {
+        let dir = std::env::temp_dir();
+        let cfg = memory_toml(&format!(
+            "storage = \"disk\"\nscratch_dir = {:?}",
+            dir.to_str().unwrap()
+        ));
+        assert!(cfg.memory.validate().is_ok());
+        for s in ["auto", "memory", "disk", "recompute", "Disk"] {
+            let c = memory_toml(&format!("storage = \"{s}\""));
+            assert!(c.memory.validate().is_ok(), "{s}");
+        }
+        assert!(memory_toml("").memory.validate().is_ok());
+    }
+
+    #[test]
+    fn memory_storage_unknown_value_names_the_allowed_ones() {
+        let e = memory_toml("storage = \"tape\"")
+            .memory
+            .validate()
+            .unwrap_err();
+        assert!(
+            e.contains("tape")
+                && e.contains("auto")
+                && e.contains("memory")
+                && e.contains("disk")
+                && e.contains("recompute"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn memory_scratch_dir_must_exist_and_be_a_directory() {
+        let e = memory_toml("scratch_dir = \"/nonexistent/ferric/scratch\"")
+            .memory
+            .validate()
+            .unwrap_err();
+        assert!(
+            e.contains("scratch_dir") && e.contains("/nonexistent/ferric/scratch"),
+            "{e}"
+        );
+        // A regular file is not a directory.
+        let file = std::env::current_exe().unwrap();
+        let e = memory_toml(&format!("scratch_dir = {:?}", file.to_str().unwrap()))
+            .memory
+            .validate()
+            .unwrap_err();
+        assert!(e.contains("not a directory"), "{e}");
     }
 
     #[test]
@@ -12721,6 +14795,7 @@ df_increments = true
             "df_increments must take precedence over a DEFAULTED df_guess (it runs its own \
              DF pre-stage), otherwise the two are redundant"
         );
+        assert_eq!(cfg.scf.df_guess_request(), Some(false));
         assert!(cfg.scf.df_increments_aux_resolved().is_ok());
         assert!(cfg.scf.df_guess_aux_resolved().is_ok());
 
@@ -12739,6 +14814,7 @@ df_guess = true
 df_increments = true
 "#;
         let cfg_both: Config = toml::from_str(both).unwrap();
+        assert_eq!(cfg_both.scf.df_guess_request(), Some(true));
         assert!(cfg_both.scf.df_increments_aux_resolved().is_err());
         assert!(cfg_both.scf.df_guess_aux_resolved().is_err());
     }
@@ -12910,13 +14986,25 @@ kind = "rhf"
         // If the user already set df_j_aux/df_k_aux in [scf], the default
         // escalation must not clobber it with def2-universal-jkfit.
         let base = ferric_scf::rhf::RhfConfig::default()
-            .with_df_j_aux("cc-pvdz-jkfit")
-            .with_df_k_aux("cc-pvdz-jkfit");
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap());
         let cfg = ScfCfg::default();
         let built = cfg.build_ladder(&base).unwrap();
         for rung in &built {
-            assert_eq!(rung.config.df_j_aux.as_deref(), Some("cc-pvdz-jkfit"));
-            assert_eq!(rung.config.df_k_aux.as_deref(), Some("cc-pvdz-jkfit"));
+            assert_eq!(
+                rung.config
+                    .df_j_aux
+                    .as_ref()
+                    .map(ferric_scf::options::AuxBasis::label),
+                Some("cc-pvtz-jkfit")
+            );
+            assert_eq!(
+                rung.config
+                    .df_k_aux
+                    .as_ref()
+                    .map(ferric_scf::options::AuxBasis::label),
+                Some("cc-pvtz-jkfit")
+            );
         }
     }
 
@@ -13910,6 +15998,13 @@ mod cli_wired_keys_tests {
                 "[scf]\nread_reference = \"r.npz\"\nread_reference_other_build = true\n",
             );
             reference(&read).unwrap_or_else(|e| panic!("{kind} read: {e}"));
+            let reuse = cfg(
+                kind,
+                "energy",
+                mult,
+                "[scf]\nreference_file = \"r.npz\"\nread_reference_other_build = true\n",
+            );
+            reference(&reuse).unwrap_or_else(|e| panic!("{kind} reuse: {e}"));
         }
         // Neither key: nothing to check.
         reference(&cfg("rhf", "optimize", 1, "")).unwrap();
@@ -13973,6 +16068,48 @@ mod cli_wired_keys_tests {
                 1,
                 "[scf]\nread_reference = \"a\"\nstability_descent = true\n",
                 "stability_descent",
+            ),
+            (
+                "rimp2",
+                "energy",
+                1,
+                "[scf]\nreference_file = \"a\"\nsave_reference = \"b\"\n",
+                "cannot both be set",
+            ),
+            (
+                "rimp2",
+                "energy",
+                1,
+                "[scf]\nreference_file = \"a\"\nread_reference = \"b\"\n",
+                "cannot both be set",
+            ),
+            (
+                "rimp2",
+                "energy",
+                1,
+                "[scf]\nreference_file = \"\"\n",
+                "empty string",
+            ),
+            (
+                "rimp2",
+                "energy",
+                1,
+                "[scf]\nreference_file = \"a\"\ncheck_stability = true\n",
+                "check_stability",
+            ),
+            (
+                "rhf",
+                "energy",
+                1,
+                "[scf]\nreference_file = \"a\"\n",
+                "kind = \"rhf\"",
+            ),
+            (
+                "rimp2",
+                "optimize",
+                1,
+                "[scf]\nreference_file = \"a\"\n",
+                "task = \"energy\" only",
             ),
         ] {
             let e = reference(&cfg(kind, task, mult, extra))
@@ -14304,6 +16441,82 @@ mod cli_wired_keys_tests {
         assert!(gw.validate_dft_section().unwrap_err().contains("gw"));
     }
 
+    // ---- [dft] grid_partition ----
+
+    /// `[dft] grid_partition` parses strictly and lands on the grid config:
+    /// absent keeps the production grid (`None`, whose partition is
+    /// `DEFAULT_PARTITION`); `"becke"` and `"ssf"` (or `"stratmann"`) build the
+    /// production sizes on that partition, and keep it beside the other grid
+    /// keys; an unknown value is an error; and it is refused on a kind with no
+    /// KS grid and on `gw`.
+    #[test]
+    fn grid_partition_parses_strictly() {
+        use ferric_dft::becke::PartitionScheme;
+        let c = cfg("ksdft", "energy", 1, "[dft]\nfunctional = \"PBE\"\n");
+        assert!(c.dft.grid_config(None).unwrap().is_none());
+        assert_eq!(
+            ferric_dft::grid::AtomicGridConfig::production().partition,
+            ferric_dft::grid::DEFAULT_PARTITION
+        );
+        for (value, want) in [
+            ("becke", PartitionScheme::Becke),
+            ("ssf", PartitionScheme::Ssf),
+            ("stratmann", PartitionScheme::Ssf),
+            ("Becke", PartitionScheme::Becke),
+        ] {
+            let c = cfg(
+                "ksdft",
+                "energy",
+                1,
+                &format!("[dft]\nfunctional = \"PBE\"\ngrid_partition = \"{value}\"\n"),
+            );
+            c.validate_dft_section().unwrap();
+            c.validate_cli_wired_keys().unwrap();
+            let g = c.dft.grid_config(None).unwrap().unwrap();
+            let d = ferric_dft::grid::AtomicGridConfig::production();
+            assert_eq!(
+                (g.n_radial, g.n_angular, g.prune, g.weight_cut),
+                (d.n_radial, d.n_angular, d.prune, d.weight_cut),
+                "{value}"
+            );
+            assert_eq!(g.partition, want, "{value}");
+        }
+        // Beside the other grid keys.
+        let c = cfg(
+            "ksdft",
+            "optimize",
+            1,
+            "[dft]\ngrid_radial = 99\ngrid_angular = 434\ngrid_partition = \"becke\"\n",
+        );
+        c.validate_cli_wired_keys().unwrap();
+        let g = c.dft.grid_config(None).unwrap().unwrap();
+        assert_eq!((g.n_radial, g.n_angular), (99, 434));
+        assert_eq!(g.partition, PartitionScheme::Becke);
+        // A size key alone keeps the production partition.
+        let c = cfg("ksdft", "energy", 1, "[dft]\ngrid_angular = 434\n");
+        let g = c.dft.grid_config(None).unwrap().unwrap();
+        assert_eq!(g.partition, ferric_dft::grid::DEFAULT_PARTITION);
+        // Unknown values are errors.
+        let c = cfg(
+            "ksdft",
+            "energy",
+            1,
+            "[dft]\ngrid_partition = \"hirshfeld\"\n",
+        );
+        let e = c.validate_dft_section().unwrap_err();
+        assert!(e.contains("grid_partition"), "{e}");
+        assert!(c.dft.grid_config(None).is_err());
+        // No KS grid to partition, and gw's fixed v_xc grid.
+        let e = cfg("rhf", "energy", 1, "[dft]\ngrid_partition = \"becke\"\n")
+            .validate_dft_section()
+            .unwrap_err();
+        assert!(e.contains("no Kohn-Sham grid"), "{e}");
+        let e = cfg("gw", "energy", 1, "[dft]\ngrid_partition = \"becke\"\n")
+            .validate_dft_section()
+            .unwrap_err();
+        assert!(e.contains("grid_partition"), "{e}");
+    }
+
     // ---- [dft] grid_weight_cut ----
 
     /// `[dft] grid_weight_cut` parses strictly: absent (and `0`) is no cutoff
@@ -14523,6 +16736,24 @@ mod cli_wired_keys_tests {
     }
 
     #[test]
+    fn rs_scan_both_needs_omega_scan_and_r0_sweep() {
+        cfg(
+            "rs-mp2-rpa",
+            "energy",
+            1,
+            "[mp2]\nattenuator = \"both\"\nomega_scan = [0.2]\nr0_sweep = [1.0]\n",
+        )
+        .validate_cli_wired_keys()
+        .unwrap();
+        for body in [
+            "[mp2]\nattenuator = \"both\"\nr0_sweep = [1.0]\n",
+            "[mp2]\nattenuator = \"both\"\nomega_scan = [0.2]\n",
+        ] {
+            refused(&cfg("rs-mp2-rpa", "energy", 1, body), "needs omega_scan");
+        }
+    }
+
+    #[test]
     fn terf_omega_needs_rs_mp2_rpa_with_terf() {
         cfg(
             "rs-mp2-rpa",
@@ -14553,6 +16784,28 @@ mod cli_wired_keys_tests {
                 "[mp2]\nattenuator = \"terf\"\nterf_omega = -1.0\n",
             ),
             "finite and > 0",
+        );
+    }
+
+    #[test]
+    fn rings_is_read_by_rs_mp2_rpa_only_and_strictly_parsed() {
+        for v in ["needed", "all"] {
+            cfg(
+                "rs-mp2-rpa",
+                "energy",
+                1,
+                &format!("[mp2]\nrings = \"{v}\"\n"),
+            )
+            .validate_cli_wired_keys()
+            .unwrap();
+        }
+        refused(
+            &cfg("rs-mp2-rpa", "energy", 1, "[mp2]\nrings = \"some\"\n"),
+            "expected \"needed\" or \"all\"",
+        );
+        refused(
+            &cfg("att-rimp2", "energy", 1, "[mp2]\nrings = \"all\"\n"),
+            "rs-mp2-rpa\" only",
         );
     }
 
@@ -14897,6 +17150,49 @@ mod cli_wired_keys_tests {
 }
 
 #[cfg(test)]
+mod basis_order_tests {
+    use super::*;
+    use ferric_core::layout::SpatialOrder;
+
+    fn cfg(kind: &str, order: Option<&str>) -> Config {
+        let line = order.map_or(String::new(), |o| format!("order = \"{o}\"\n"));
+        let src = format!(
+            "[molecule]\nxyz = \"w.xyz\"\n[basis]\nname = \"sto-3g\"\n{line}\
+             [method]\nkind = \"{kind}\"\n"
+        );
+        toml::from_str::<Config>(&src).unwrap()
+    }
+
+    /// Omitted and `"input"` resolve to the input order on every kind; an
+    /// unknown value, and `"curve"` on an SCF or a not-yet-wired kind, are
+    /// errors naming the key.
+    #[test]
+    fn basis_order_is_validated() {
+        for kind in ["rhf", "rimp2"] {
+            let c = cfg(kind, None);
+            assert_eq!(c.basis.order_resolved(kind).unwrap(), SpatialOrder::Input);
+            let c = cfg(kind, Some("input"));
+            assert_eq!(c.basis.order_resolved(kind).unwrap(), SpatialOrder::Input);
+        }
+        let e = cfg("rimp2", Some("hilbert"))
+            .basis
+            .order_resolved("rimp2")
+            .unwrap_err();
+        assert!(e.contains("[basis]") && e.contains("hilbert"), "{e}");
+        let e = cfg("rhf", Some("curve"))
+            .basis
+            .order_resolved("rhf")
+            .unwrap_err();
+        assert!(e.contains("correlated methods only"), "{e}");
+        let e = cfg("rimp2", Some("curve"))
+            .basis
+            .order_resolved("rimp2")
+            .unwrap_err();
+        assert!(e.contains("not applied"), "{e}");
+    }
+}
+
+#[cfg(test)]
 mod rpa_gradient_default_tests {
     use super::*;
     use ferric_rpa::gradient::RpaGradientMethod;
@@ -14935,5 +17231,35 @@ mod rpa_gradient_default_tests {
         let c = rpa(None, Some(1e-3));
         assert_eq!(c.optimize_trunc_thresh(None), 1e-3);
         assert!(rpa(Some("numeric"), None).requested_gradient().is_err());
+    }
+
+    /// `[scf] rsh_sr_ace` round-trips through the TOML parse and the
+    /// load-time validation: an integer refresh interval of at least 2.
+    #[test]
+    fn rsh_sr_ace_parses_and_validates() {
+        let cfg = |kind: &str, task: &str, extra: &str| {
+            toml::from_str::<Config>(&format!(
+                "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n\
+                 [basis]\nname = \"sto-3g\"\n\
+                 [method]\nkind = \"{kind}\"\ntask = \"{task}\"\n{extra}"
+            ))
+            .expect("test config must parse")
+        };
+        let ok = cfg("ksdft", "energy", "[scf]\nrsh_sr_ace = 3\n");
+        assert_eq!(ok.scf.rsh_sr_ace, Some(3));
+        ok.scf.validate().expect("k = 3 is valid");
+        assert_eq!(cfg("ksdft", "energy", "").scf.rsh_sr_ace, None);
+        for bad in [0, 1] {
+            let c = cfg("ksdft", "energy", &format!("[scf]\nrsh_sr_ace = {bad}\n"));
+            let e = c.scf.validate().expect_err("below 2 must be refused");
+            assert!(e.contains("rsh_sr_ace"), "{e}");
+        }
+        let src = "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n\
+                   [basis]\nname = \"sto-3g\"\n[method]\nkind = \"ksdft\"\n\
+                   [scf]\nrsh_sr_ace = \"3\"\n";
+        assert!(
+            toml::from_str::<Config>(src).is_err(),
+            "a string is not an interval"
+        );
     }
 }

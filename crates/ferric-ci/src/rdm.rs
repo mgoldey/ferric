@@ -44,6 +44,7 @@
 //! the GEMM. Memory: one `n² × block` `D` per worker, [`crate::rdm::BATCH_CHUNKS`] block
 //! results of `n⁴ + n²` doubles, and the outputs; see [`crate::rdm::rdm_memory_elems`].
 
+use crate::granularity::{self, Region};
 use crate::integrals::ActiveSpaceIntegrals;
 use crate::sigma::DirectSigma;
 use ferric_core::FerricError;
@@ -182,10 +183,17 @@ where
     let mut d1 = Array1::<f64>::zeros(n2);
     let chunk_ids: Vec<usize> = (0..n_chunks).collect();
     for batch in chunk_ids.chunks(BATCH_CHUNKS) {
-        let parts: Vec<(Array2<f64>, Array1<f64>)> = batch
-            .par_iter()
-            .map(|&k| block(k * rows, ((k + 1) * rows).min(na)))
-            .collect();
+        // D Dᵀ per block: `rows · nb · n⁴` multiply-adds.
+        let work = (batch.len() * rows)
+            .min(na)
+            .saturating_mul(nb)
+            .saturating_mul(n2 * n2);
+        let parts: Vec<(Array2<f64>, Array1<f64>)> = granularity::run(Region::Rdm, work, |split| {
+            split
+                .apply(batch.par_iter())
+                .map(|&k| block(k * rows, ((k + 1) * rows).min(na)))
+                .collect()
+        });
         for (gk, dk) in parts {
             g += &gk;
             d1 += &dk;

@@ -41,10 +41,20 @@ static TIMING: crate::config::ConfigVar<bool> = crate::config::ConfigVar {
     validate: crate::config::accept_any,
 };
 
+/// `FERRIC_TIMING`, resolved on first use; [`silence`] can fix it off first.
+static ON: OnceLock<bool> = OnceLock::new();
+
 /// Whether stage timing is enabled for this process.
 pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| TIMING.toggle())
+}
+
+/// Turn stage timing off for the rest of this process, whatever
+/// `FERRIC_TIMING` says. Call it before anything is timed: once [`enabled`]
+/// has answered, the answer stands. The CLI calls it on the non-root ranks of
+/// an MPI run, so the timing tables come from rank 0 alone.
+pub fn silence() {
+    let _ = ON.set(false);
 }
 
 /// A scoped one-shot stage timer. Construct with `start`, call `end` when the
@@ -53,34 +63,43 @@ pub fn enabled() -> bool {
 #[derive(Debug)]
 pub struct Stage {
     label: &'static str,
-    t0: Option<Instant>,
+    /// Wall start and the process CPU clock at the start.
+    t0: Option<(Instant, Option<f64>)>,
 }
 
 impl Stage {
-    /// Start timing the stage `label`; reads the clock only when timing is
+    /// Start timing the stage `label`; reads the clocks only when timing is
     /// [`enabled`].
     #[inline]
     pub fn start(label: &'static str) -> Self {
         Stage {
             label,
-            t0: if enabled() {
-                Some(Instant::now())
-            } else {
-                None
-            },
+            t0: enabled().then(|| (Instant::now(), process_cpu_secs())),
         }
     }
 
-    /// Print `[timing] <label> <elapsed> ms` to stderr; prints nothing when
-    /// timing was disabled at [`Stage::start`].
+    /// Print `[timing] <label> <elapsed> ms` to stderr, followed by the
+    /// process CPU seconds spent meanwhile (summed over threads) and their
+    /// ratio to the wall time (`busy`, the mean number of busy cores) where
+    /// that clock exists; prints nothing when timing was disabled at
+    /// [`Stage::start`]. The CPU clock is the whole process's, so a stage
+    /// timed while other work runs concurrently (inside one arm of a join, a
+    /// free-atom guess under `par_iter`) over-reports `busy`.
     #[inline]
     pub fn end(self) {
-        if let Some(t0) = self.t0 {
-            eprintln!(
-                "[timing] {:<48} {:>9.1} ms",
-                self.label,
-                t0.elapsed().as_secs_f64() * 1e3
-            );
+        if let Some((t0, cpu0)) = self.t0 {
+            let secs = t0.elapsed().as_secs_f64();
+            let cpu = cpu0.zip(process_cpu_secs()).map(|(a, b)| b - a);
+            match cpu {
+                Some(cpu) if secs > 0.0 => eprintln!(
+                    "[timing] {:<48} {:>9.1} ms  cpu {:>8.3} s  busy {:>5.2}",
+                    self.label,
+                    secs * 1e3,
+                    cpu,
+                    cpu / secs
+                ),
+                _ => eprintln!("[timing] {:<48} {:>9.1} ms", self.label, secs * 1e3),
+            }
         }
     }
 }

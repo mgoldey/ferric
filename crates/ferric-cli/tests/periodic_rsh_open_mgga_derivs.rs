@@ -5,7 +5,7 @@
 //! * Closed-shell range-separated hybrid FORCES on the dense-AFT J/K
 //!   (`task = "optimize"`; library `kpoint_rks_gradient`,
 //!   `gamma_rsh::gamma_rks_rsh_gradient`) at a k-mesh and at the Gamma point.
-//! * Open-shell UKS SCAN / r2SCAN forces on the dense-AFT J/K
+//! * Open-shell UKS SCAN / r2SCAN forces on the dense-AFT J/K and (SCAN, RS-GDF)
 //!   (`kpoint_uks_gradient`). The matching STRESS anchors (closed-shell
 //!   HSE06, UKS SCAN, closed-shell CAM-B3LYP on RS-GDF) are cases of
 //!   `periodic_kpoint_stress.rs`.
@@ -125,6 +125,27 @@ fn kpoint_rks_cam_b3lyp_rsgdf_force_equals_the_library_bit_for_bit() {
     force_anchor("krks-cam-gdf-opt", cli, lib_krks_force_rsgdf, CAM, "B3LYP");
 }
 
+/// Issue #492: the closed-shell k-point wB97X force (any libxc range-separated
+/// GGA hybrid since the k-point allowlist widened), CLI == library bit for bit
+/// after two optimizer steps, and not the HSE06 force at the same geometry.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn kpoint_rks_wb97x_force_equals_the_library_bit_for_bit() {
+    let wb = "HYB_GGA_XC_WB97X";
+    let cli = optimize("krks-wb97x-opt", "rhf", wb, "[1, 1, 2]");
+    force_anchor("krks-wb97x-opt", cli, lib_krks_force, wb, "HSE06");
+}
+
+/// The same on the RS-GDF J/K (the attenuated fit of `KRsGdf::build_rsh` with
+/// wB97X's `c_lr = 1`).
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn kpoint_rks_wb97x_rsgdf_force_equals_the_library_bit_for_bit() {
+    let wb = "HYB_GGA_XC_WB97X";
+    let cli = optimize_on("krks-wb97x-gdf-opt", "rhf", wb, "[1, 1, 2]", RSGDF);
+    force_anchor("krks-wb97x-gdf-opt", cli, lib_krks_force_rsgdf, wb, "HSE06");
+}
+
 /// CANARY of the weekly k-point UKS HSE06 force anchor: CLI == library bit
 /// for bit at the input geometry (no optimizer step, no sibling). The
 /// K-swap spin defect (`KUSpinMutation::PulayKSwap`) fails it on the bits.
@@ -161,6 +182,28 @@ fn kpoint_uks_r2scan_force_at_the_input_geometry_differs_from_scan() {
     force_anchor(tag, cli, lib_kuks_force, "r2SCAN", "SCAN");
 }
 
+/// Issue #498: the k-point UKS SCAN force on the RS-GDF J/K (library
+/// `kpoint_uks_gradient` on the `KRsGdf` J/K the SCF kept; validated against
+/// FD in `validation_pbc_kuks_mgga_rsgdf.rs`): CLI == library bit for bit at
+/// the input geometry, and the dense-AFT library force there must differ (a
+/// CLI that ignored `jk = "rsgdf"` would match it).
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn kpoint_uks_scan_rsgdf_force_at_the_input_geometry_equals_the_library() {
+    let tag = "kuks-scan-gdf-f0";
+    let cli = optimize_steps(tag, "uhf", "SCAN", "[1, 1, 2]", RSGDF, 0);
+    let (_, x, g) = &cli;
+    let (_, gl) = lib_kuks_force_rsgdf("SCAN", x);
+    assert_eq!(bits(g), bits(&gl), "CLI {g:?} != library {gl:?}");
+    let (_, gd) = lib_kuks_force("SCAN", x);
+    let d = g
+        .iter()
+        .zip(&gd)
+        .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+    eprintln!("UKS SCAN force RS-GDF vs dense: max {d:.2e} Ha/Bohr");
+    assert!(d > 1e-7, "RS-GDF force == dense force: {d:e}");
+}
+
 /// CANARY of the weekly Gamma UKS CAM-B3LYP force anchor (the Gamma UKS
 /// range-separated route, `gamma_uks_any_keep` + `gamma_uks_rsh_gradient`):
 /// CLI == library bit for bit at the input geometry.
@@ -178,9 +221,11 @@ fn gamma_uks_cam_b3lyp_force_at_the_input_geometry_equals_the_library() {
 fn refusals_have_exact_wording() {
     // The closed- and open-shell RSH derivatives of HSE06 / CAM-B3LYP run on
     // either J/K at a k-mesh and at Gamma (anchored above, in
-    // periodic_kpoint_stress.rs and in periodic_open_rsh_derivs.rs, #498).
-    // Range-separated hybrids outside the force/stress validation (wB97X)
-    // are refused by name for derivatives, at a k-mesh and at Gamma (dense).
+    // periodic_kpoint_stress.rs and in periodic_open_rsh_derivs.rs, #498); at a
+    // k-mesh every libxc range-separated GGA hybrid does (wB97X, #492:
+    // periodic_kopen_functionals.rs). Range-separated hybrids outside the
+    // Gamma-point validation (wB97X) are refused by name for Gamma derivatives
+    // (dense).
     let base = Input {
         tag: "",
         kind: "rhf",
@@ -192,48 +237,21 @@ fn refusals_have_exact_wording() {
     };
     let wb = "HYB_GGA_XC_WB97X: the range-separated hybrid force and stress are validated \
               for HSE06 / CAM-B3LYP (HYB_GGA_XC_CAM_B3LYP) only";
-    for (tag, kmesh, prefix) in [
-        (
-            "wb-k-opt",
-            "[1, 1, 2]",
-            "method.task = \"optimize\" with [cell] kmesh: ",
-        ),
-        ("wb-g-opt", "", "method.task = \"optimize\" with [cell]: "),
-    ] {
-        let e = refused(&Input { tag, kmesh, ..base });
-        assert!(e.contains(prefix) && e.contains(wb), "{tag}: {e}");
-    }
     let e = refused(&Input {
-        tag: "wb-k-stress",
-        task: "energy",
-        kmesh: "[1, 1, 2]",
-        cell_extra: "stress = true",
+        tag: "wb-g-opt",
+        kmesh: "",
         ..base
     });
     assert!(
-        e.contains("[cell] stress = true: ") && e.contains(wb),
+        e.contains("method.task = \"optimize\" with [cell]: ") && e.contains(wb),
         "{e}"
     );
-    // ... and for the open-shell UKS force (k-point and Gamma).
-    for (tag, kmesh) in [("wb-uks-k-opt", "[1, 1, 2]"), ("wb-uks-g-opt", "")] {
-        let e = refused(&Input {
-            tag,
-            kind: "uhf",
-            kmesh,
-            ..base
-        });
-        assert!(e.contains("optimize") && e.contains(wb), "{tag}: {e}");
-    }
-    // UKS meta-GGA derivatives on RS-GDF (the ROKS SCAN / r2SCAN ones on
-    // the dense J/K run: periodic_kroks_mgga_derivs.rs).
+    // ... and for the open-shell UKS force at Gamma.
     let e = refused(&Input {
-        tag: "uks-scan-rsgdf",
+        tag: "wb-uks-g-opt",
         kind: "uhf",
-        functional: "SCAN",
-        task: "optimize",
-        kmesh: "[1, 1, 2]",
-        cell_extra: RSGDF,
-        steps: 0,
+        kmesh: "",
+        ..base
     });
-    assert!(e.contains("dense-AFT J/K only"), "{e}");
+    assert!(e.contains("optimize") && e.contains(wb), "{e}");
 }

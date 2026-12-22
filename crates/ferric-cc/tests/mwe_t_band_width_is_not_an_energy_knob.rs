@@ -158,10 +158,11 @@ fn converged(f: &Fixture, spin_orbital: bool) -> CcResult {
 const BUDGETS_SO: [usize; 6] = [69_824, 75_968, 94_400, 168_128, 432_320, 1_292_480];
 
 /// Same construction on the CLOSED-SHELL path, solved backwards from
-/// `ccsd_t_closed_shell::t_band_width`: per (a,b) job = 4240 B and
-/// precomputed = 62400 B at (no, nv) = (5, 8), target widths 1, 2, 5, 17, 40
+/// `ccsd_t_closed_shell::t_band_width`: per (a,b) job = 14880 B (at `c` batch
+/// width 1, which every budget here keeps) and
+/// precomputed = 88000 B at (no, nv) = (5, 8), target widths 1, 2, 5, 17, 40
 /// (40 exceeds the 36-job list, i.e. one chunk).
-const BUDGETS_CS: [usize; 5] = [70_880, 79_360, 104_800, 206_560, 401_600];
+const BUDGETS_CS: [usize; 5] = [117_760, 147_520, 236_800, 593_920, 1_278_400];
 
 /// The effective band width: the raw width capped at the number of triples,
 /// because that is what actually determines the chunk decomposition.

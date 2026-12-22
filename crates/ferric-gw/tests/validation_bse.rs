@@ -40,8 +40,12 @@
 //!   energies or scissor. The generator re-implements ferric's QP solve
 //!   (sigma.rs `solve_qp_for_mo`: textbook Thiele, linearized start with
 //!   Z ∈ [0, 1.5], 4-point derivative h = 0.05, ≤ 30 Newton steps to
-//!   |step| < 1e-7) on PySCF's Σc(ef + iω) at the G0W0 row's matched settings
-//!   (100-point GL W integral, u₀ = 0.5, 18 Padé nodes, no cut).
+//!   |step| < 1e-7, then the largest-weight root) on Σc(ef + iω) at the 18
+//!   Padé nodes from the EXACT dRPA pole sum (`gen_gw.exact_r_drpa`), which
+//!   ferric's product-rule Σc reproduces to 6.6e-11 Ha since 035e2d6c.
+//!   Until 2026-12-03 the generator used PySCF's plain 100-point GL Σc; the
+//!   far-from-ε_F QP energies it gave then moved the raw Ω by up to 2.2e-5 Ha
+//!   (CH2O) once ferric switched to the product rule.
 //! * Frozen core 0 (with frozen_core > 0 the all-MO QP range reaches the
 //!   frozen block and `run_gw` refuses it), ia = i·nvir + a (bse.rs:315-325).
 //! * Oscillator strengths: length gauge, f = ⅔ Ω |√2 Σ X_ia ⟨i|r|a⟩|²

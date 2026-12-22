@@ -38,6 +38,14 @@ mod ffi {
         _private: [u8; 0],
     }
 
+    // Only energies, first and second derivatives (exc/vxc/fxc) may be
+    // declared here. The manylinux PyPI wheel links a libxc configured with
+    // -DDISABLE_KXC=ON (.github/workflows/wheels.yml, build-native-deps,
+    // "libxc" step), which leaves out every third- and fourth-derivative
+    // entry point. A kxc/lxc declaration would still compile and link
+    // against a full libxc, and fail only in the wheel. Needing one means
+    // turning KXC back on in wheels.yml first (about +17 MB in the wheel);
+    // `tests::no_third_or_fourth_derivative_entry_points` enforces this.
     extern "C" {
         /// Allocate an uninitialized libxc functional handle.
         pub fn xc_func_alloc() -> *mut XcFuncOpaque;
@@ -1517,8 +1525,9 @@ pub fn xc_def_from_name(name: &str) -> Result<XcDef, LibxcError> {
 
 /// [`xc_def_from_name_nspin`] with the range-separation parameter ω
 /// OVERRIDDEN (Bohr⁻¹): every component functional carrying an `_omega`
-/// external parameter gets it replaced (all other parameters keep their
-/// libxc defaults), and the definition's CAM ω follows in lockstep so the
+/// external parameter gets it replaced (all other parameters keep the
+/// values the definition applied, or libxc's defaults on a stock handle),
+/// and the definition's CAM ω follows in lockstep so the
 /// SR/LR exchange operators ferric builds agree with the semilocal kernel.
 ///
 /// Errors if NO component has an `_omega` parameter — silently ignoring an
@@ -1543,7 +1552,14 @@ pub fn xc_def_from_name_nspin_omega(
     for f in &mut def.funcs {
         let names = f.ext_param_names();
         if let Some(pos) = names.iter().position(|n| n == "_omega") {
-            let mut values = f.ext_param_defaults();
+            // Start from the parameters already applied (an SRSH-PBE(...) or
+            // wB97X-L-V definition carries non-default ones); libxc's defaults
+            // only for a stock handle. Starting from the defaults would reset
+            // alpha/beta and every fitted coefficient to stock values.
+            let mut values = match f.applied_ext_params() {
+                Some(applied) => applied.to_vec(),
+                None => f.ext_param_defaults(),
+            };
             if values.len() != names.len() {
                 return Err(LibxcError::ExtParamCount {
                     expected: names.len(),
@@ -1756,6 +1772,13 @@ pub fn wb97x_l_v_def(nspin: u32) -> Result<XcDef, LibxcError> {
 /// Build an XC definition from a functional name and spin count, using default ω.
 pub fn xc_def_from_name_nspin(name: &str, nspin: u32) -> Result<XcDef, LibxcError> {
     let upper = name.to_uppercase();
+
+    // SRSH-PBE(alpha=, eps=|beta=, omega=): CAM_PBEH with its external
+    // parameters (crate::srsh). A malformed specification is an error here,
+    // never a fall-through to the libxc name lookup.
+    if let Some(p) = crate::srsh::parse_srsh_name(name)? {
+        return crate::srsh::srsh_pbe_def(p, nspin);
+    }
 
     // ωB97X-L-V: stock ωB97X-V form with the paper's re-fitted coefficients.
     // Checked before the friendly-name layer so it cannot collide with WB97XV.
@@ -1986,6 +2009,52 @@ fn family_from_component_id(id: &str) -> FunctionalFamily {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The PyPI wheel's libxc is built without kxc/lxc (see the comment on
+    /// the `extern "C"` block): no source file in this crate may name a
+    /// libxc third- or fourth-derivative entry point: any identifier that
+    /// starts with `xc_` and contains `_kxc` or `_lxc` (the lda/gga/mgga
+    /// kxc, lxc and combined exc..kxc functions). Scans every `.rs` file
+    /// under `src/` token by token.
+    #[test]
+    fn no_third_or_fourth_derivative_entry_points() {
+        fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("read src dir") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    rs_files(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rs_files(&src, &mut files);
+        assert!(
+            files.iter().any(|f| f.ends_with("libxc.rs")),
+            "scan did not reach libxc.rs under {}",
+            src.display()
+        );
+        let banned = ["_kxc", "_lxc"];
+        let mut hits = Vec::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).expect("read source file");
+            for (lineno, line) in text.lines().enumerate() {
+                for token in line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+                    if token.starts_with("xc_") && banned.iter().any(|b| token.contains(b)) {
+                        hits.push(format!("{}:{}: {token}", file.display(), lineno + 1));
+                    }
+                }
+            }
+        }
+        assert!(
+            hits.is_empty(),
+            "libxc kxc/lxc entry points named in ferric-dft, but the PyPI wheel's libxc is \
+             built with -DDISABLE_KXC=ON (.github/workflows/wheels.yml):\n{}",
+            hits.join("\n")
+        );
+    }
 
     /// The libxc loaded at run time is the pinned major (7;
     /// `scripts/wheels/native-pins.env`). An older libxc still links, since

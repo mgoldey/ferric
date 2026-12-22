@@ -1,0 +1,76 @@
+{
+ "system": "h2o_cas66_ccpvdz",
+ "xyz": "3\nwater optimized HF/cc-pVDZ\nO   0.000000   0.000000   0.117790\nH   0.000000   0.755453  -0.471161\nH   0.000000  -0.755453  -0.471161\n",
+ "xyz_source": "water.xyz",
+ "basis": "cc-pvdz",
+ "e_total_by_start": {
+  "rhf": -76.11348985945747,
+  "rhf_perturbed_seed7": -76.11348985945607,
+  "rhf_perturbed_seed11": -76.1134898594558,
+  "rhf_perturbed_seed13": -76.11348985945652
+ },
+ "n_core": 2,
+ "n_active": 6,
+ "n_elec_active": [
+  3,
+  3
+ ],
+ "e_total": -76.11348985945747,
+ "grad_norm_pyscf": 4.258368363530058e-07,
+ "converged": true,
+ "natural_occupations": [
+  1.9839831302380297,
+  1.977741123002291,
+  1.9765943028244177,
+  0.023353424467506614,
+  0.02291905534566152,
+  0.015408964122093156
+ ],
+ "core_fock_eigenvalues": [
+  -20.544483028244013,
+  -1.058816657259381
+ ],
+ "virtual_fock_eigenvalues": [
+  0.4638241102220772,
+  0.5148336437113009,
+  1.0653852714780045,
+  1.0759184782058724,
+  1.4291769508610679,
+  1.4763134146905077,
+  1.6654168578413202,
+  1.8512858718237768,
+  1.9350522086024826,
+  2.387889362623191,
+  2.390297237422854,
+  3.281851059731786,
+  3.3328024846001125,
+  3.5056501861084994,
+  3.825651832806195,
+  4.0836695720591525
+ ],
+ "s2": 3.1850923615623014e-17,
+ "e_rhf_pyscf_same_integrals": -76.02676799737675,
+ "integral_fingerprint": {
+  "hcore_sum": -328.925804623387,
+  "overlap_sum": 48.34560891085244,
+  "eri_norm": 28.19218451918844,
+  "e_nuc": 9.189193229309746
+ },
+ "settings": {
+  "start": "PySCF RHF on ferric AO integrals, init_guess=1e; lowest of that and 3 starts exp(K) (seeds [7, 11, 13], N(0, 0.05))",
+  "rhf_conv_tol": 1e-12,
+  "rhf_conv_tol_grad": 1e-08,
+  "mc_conv_tol": 1e-12,
+  "mc_conv_tol_grad": 1e-06,
+  "mc_max_cycle_macro": 300,
+  "fcisolver": "direct_spin1",
+  "fcisolver_conv_tol": 1e-14,
+  "fock_for_eigenvalues": "mc.get_fock() (F^I + F^A) in mc.mo_coeff"
+ },
+ "provenance": {
+  "pyscf_version": "2.13.1",
+  "ferric_commit": "90d508a7e7ba1bde6df37a9867d6c0b58debbfeb",
+  "ferric_dirty": false,
+  "generator": "scripts/gen_casscf_refs.py"
+ }
+}

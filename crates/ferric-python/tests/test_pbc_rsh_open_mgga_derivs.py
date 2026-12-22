@@ -15,9 +15,10 @@
   `run_roks_kpts`), the Gamma UKS force and stress (`run_uks_gamma`) and the
   Gamma ROKS force (`run_roks_gamma`); and the Gamma RKS range-separated
   force and stress on RS-GDF (`run_rks_gamma`).
-* What stays refused, by name: the Gamma ROKS range-separated stress (no
-  library entry; the (1, 1, 1) k-point ROKS stress has it) and wB97X
-  derivatives.
+* The Gamma ROKS range-separated stress (`run_roks_gamma(with_stress=True)`,
+  `gamma_rsh::gamma_roks_rsh_stress`, #492: the (1, 1, 1) k-point ROKS stress
+  on the SCF's own exchange), dense AFT and RS-GDF.
+* What stays refused, by name: wB97X derivatives.
 
 Anchors:
 
@@ -535,6 +536,31 @@ GDF_BAR = 1e-6
 # K_GDF_STRESS_BAR = 1e-8 (50x the worst measured, 6x the 1.65e-9 kernel
 # drift), both far below the RS-GDF - dense gap (>= 1.3e-5 force, >= 6.9e-7
 # stress), so the pins can tell an RS-GDF run from a dense one.
+# UKS SCAN force and r2SCAN stress on the RS-GDF J/K (H3 doublet, 1x1x2,
+# cc-pVDZ-RI): the CLI `run_end` values of the input geometry (zero optimizer
+# steps), proven equal to the library BIT FOR BIT in
+# crates/ferric-cli/tests/periodic_rsh_open_mgga_derivs.rs
+# (`kpoint_uks_scan_rsgdf_force_at_the_input_geometry_equals_the_library`) and
+# periodic_kpoint_stress.rs (`uks_r2scan_rsgdf_gamma_centred`).
+KUKS_GDF_E = -1.6228455326479336
+KUKS_GDF_G = [
+    0.00019046888654060618,
+    0.04238120451243264,
+    0.211715449208271,
+    -0.005770800288513134,
+    0.060864541202003734,
+    -0.3562298615109182,
+    0.005580331401972535,
+    -0.10324574571444628,
+    0.14451441230264703,
+]
+KUKS_GDF_R2_E = -1.6207889463767535
+KUKS_GDF_R2_STRESS = [
+    [0.01052022627864287, -0.00007613651583956898, -0.00005228333942011345],
+    [0.000020474487635660015, -0.00322803151490343, 0.0006551327080732779],
+    [-0.00015538930092242183, 0.00043114219488397726, -0.010437169386592459],
+]
+
 E_BAR = 1e-12
 G_BAR = 1e-12
 K_GDF_FORCE_BAR = 1e-7
@@ -648,21 +674,28 @@ def test_gamma_rsh_derivatives_equal_the_one_point_mesh(sto3g):
 
 
 def test_unvalidated_rsh_derivatives_are_refused_by_name(sto3g):
-    # wB97X runs as an energy; its force / stress are not validated.
+    # wB97X runs as an energy at the Gamma point; its force / stress are
+    # validated at a k-mesh only (#492, test_pbc_kopen_functionals.py), so a
+    # 1x1x1 mesh is the way to differentiate it there.
     msg = (
         r"HYB_GGA_XC_WB97X: the range-separated hybrid force and stress are "
         r"validated for HSE06 / CAM-B3LYP \(HYB_GGA_XC_CAM_B3LYP\) only"
     )
     wb = "HYB_GGA_XC_WB97X"
     for kw in ("with_gradient", "with_stress"):
-        with pytest.raises(ValueError, match=rf"^run_rks_kpts: {kw}: .*{msg}"):
-            ferric.run_rks_kpts(
-                _mol(H2), _lat(A), sto3g, wb, (1, 1, 2), **_kw(**{kw: True})
-            )
         with pytest.raises(
             ValueError, match=rf'^run_rks_gamma: functional "{wb}": .*{msg}'
         ):
             ferric.run_rks_gamma(_mol(H2), _lat(A), sto3g, wb, **_kw(**{kw: True}))
+    k = ferric.run_rks_kpts(
+        _mol(H2),
+        _lat(A),
+        sto3g,
+        wb,
+        (1, 1, 1),
+        **_kw(with_gradient=True, with_stress=True),
+    )
+    assert np.abs(k.gradient()).max() > 1e-3 and np.abs(k.stress()).max() > 1e-6
 
 
 @pytest.mark.parametrize("functional", ["SCAN", "r2SCAN"])
@@ -769,11 +802,16 @@ def test_gamma_open_shell_rsh_derivatives_equal_the_one_point_mesh(sto3g):
     # Gamma ROKS force and Gamma UKS stress vs the binding's own (1, 1, 1)
     # k-point ROKS / UKS derivative (dense AFT): an independent construction.
     mol, lat = _mol(H3, 2), _lat(A)
-    g = ferric.run_roks_gamma(mol, lat, sto3g, "HSE06", **_kw(with_gradient=True))
+    g = ferric.run_roks_gamma(
+        mol, lat, sto3g, "HSE06", **_kw(with_gradient=True, with_stress=True)
+    )
     k = ferric.run_roks_kpts(
-        mol, lat, sto3g, "HSE06", (1, 1, 1), **_kw(with_gradient=True)
+        mol, lat, sto3g, "HSE06", (1, 1, 1), **_kw(with_gradient=True, with_stress=True)
     )
     dg = float(np.abs(g.gradient() - k.gradient()).max())
+    dgs = float(np.abs(g.stress() - k.stress()).max())
+    print(f"Gamma vs 1x1x1: ROKS HSE06 stress {dgs:.2e}")
+    assert np.abs(g.stress()).max() > 1e-6 and dgs < GAMMA_BAR
     gs = ferric.run_uks_gamma(mol, lat, sto3g, "HSE06", **_kw(with_stress=True))
     ks = ferric.run_uks_kpts(
         mol, lat, sto3g, "HSE06", (1, 1, 1), **_kw(with_stress=True)
@@ -786,23 +824,71 @@ def test_gamma_open_shell_rsh_derivatives_equal_the_one_point_mesh(sto3g):
 
 def test_open_shell_rsh_derivatives_that_stay_refused(sto3g):
     mol3, lat = _mol(H3, 2), _lat(A)
-    # The Gamma ROKS range-separated stress has no library entry.
-    with pytest.raises(
-        ValueError,
-        match=r'^run_roks_gamma: functional "HSE06": .*HSE06: the Gamma-point ROKS '
-        r"range-separated hybrid stress has no library entry; the k-point ROKS "
-        r"stress on a 1x1x1 mesh \(the Gamma point\) differentiates it, and the "
-        r"Gamma ROKS force is available",
-    ):
-        ferric.run_roks_gamma(mol3, lat, sto3g, "HSE06", **_kw(with_stress=True))
-    # wB97X: energy only, every open-shell derivative refused by name.
+    # wB97X: the k-point open-shell derivatives run (#492); the Gamma ones stay
+    # refused by name (only HSE06 / CAM-B3LYP are validated there; the Gamma
+    # ROKS HSE06 stress runs since #492, test_pbc_gamma_mgga_derivs.py).
     wb = "HYB_GGA_XC_WB97X"
     msg = rf"{wb}: the range-separated hybrid force and stress are validated"
     for kw in ("with_gradient", "with_stress"):
-        for fn in (ferric.run_uks_kpts, ferric.run_roks_kpts):
-            with pytest.raises(ValueError, match=rf"^{fn.__name__}: {kw}: .*{msg}"):
-                fn(mol3, lat, sto3g, wb, (1, 1, 2), **_kw(**{kw: True}))
         with pytest.raises(ValueError, match=rf"^run_uks_gamma: .*{msg}"):
             ferric.run_uks_gamma(mol3, lat, sto3g, wb, **_kw(**{kw: True}))
     with pytest.raises(ValueError, match=rf"^run_roks_gamma: .*{msg}"):
         ferric.run_roks_gamma(mol3, lat, sto3g, wb, **_kw(with_gradient=True))
+    for fn in (ferric.run_uks_kpts, ferric.run_roks_kpts):
+        r = fn(mol3, lat, sto3g, wb, (1, 1, 2), **_kw(with_gradient=True))
+        assert np.abs(r.gradient()).max() > 1e-3
+
+
+def _uks_gdf(functional, atoms, lat=None, **kw):
+    return ferric.run_uks_kpts(
+        _mol(atoms, 2),
+        _lat(A) if lat is None else lat,
+        ferric.BasisSet.bundled("sto-3g"),
+        functional,
+        (1, 1, 2),
+        **_kw(**RSGDF, **kw),
+    )
+
+
+def test_uks_meta_gga_rsgdf_derivatives_equal_the_cli_and_match_fd():
+    """Issue #498: UKS SCAN force and r2SCAN stress on the RS-GDF J/K. The
+    pins are the CLI run_end values (CLI == library bit for bit); then one
+    force and one strain component against central FD of the binding's own
+    RS-GDF energy, and the RS-GDF force must not be the dense one."""
+    h3 = [tuple(float(c) for c in p) for p in H3]
+    r = _uks_gdf("SCAN", h3, with_gradient=True)
+    de = abs(r.energy - KUKS_GDF_E)
+    dg = float(np.abs(r.gradient().ravel() - np.array(KUKS_GDF_G)).max())
+    dense = ferric.run_uks_kpts(
+        _mol(h3, 2),
+        _lat(A),
+        ferric.BasisSet.bundled("sto-3g"),
+        "SCAN",
+        (1, 1, 2),
+        with_gradient=True,
+        **_kw(),
+    )
+    gap = float(np.abs(r.gradient() - dense.gradient()).max())
+    fd = _fd(lambda at: _uks_gdf("SCAN", at).energy, h3, ((0, 2),), FD_H)
+    miss = abs(r.gradient()[0, 2] - fd[0, 2])
+    print(
+        f"UKS SCAN RS-GDF: binding - CLI energy {de:.2e}, force {dg:.2e}; "
+        f"RS-GDF - dense {gap:.2e}; FD miss {miss:.2e}"
+    )
+    assert de < 1e-9 and dg < K_GDF_FORCE_BAR and gap > 1e-6 and miss < FD_BAR
+
+    s = _uks_gdf("r2SCAN", h3, with_stress=True)
+    ds = float(np.abs(s.stress() - np.array(KUKS_GDF_R2_STRESS)).max())
+    sg = s.stress()
+    vol, h = A**3, FD_H
+
+    def energy_zz(eps):
+        f = np.diag([1.0, 1.0, 1.0 + eps])
+        at = [tuple(f @ np.array(p)) for p in h3]
+        return _uks_gdf("r2SCAN", at, lat=_lat(A, A * (1.0 + eps))).energy
+
+    fd_zz = (energy_zz(h) - energy_zz(-h)) / (2.0 * h)
+    sm = abs(vol * sg[2, 2] - fd_zz)
+    print(f"UKS r2SCAN RS-GDF stress: binding - CLI {ds:.2e}; zz FD miss {sm:.2e}")
+    assert abs(s.energy - KUKS_GDF_R2_E) < 1e-9 and ds < K_GDF_STRESS_BAR
+    assert abs(sg[2, 2]) > 1e-3 and sm < 5e-7

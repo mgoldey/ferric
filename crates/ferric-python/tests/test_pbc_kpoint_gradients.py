@@ -22,7 +22,7 @@ stress Hartree/Bohr^3, atoms and lattice in Angstrom in, Bohr derivatives out).
   against FD of the binding's own energies, both exxdiv.
 * RS-GDF with a ROTATING basis (cc-pVDZ: the rotated-column counters are > 0),
   RS-GDF UHF, and a 1x1x3 mesh, against FD.
-* Refusals: range_split with forces/stress (as Gamma), (k-point KS forces
+* Refusals: range_split with forces on an unanchored route, (k-point KS forces
   and stress are in test_pbc_kpoint_ks_gradients.py and
   test_pbc_kpoint_open_shell_and_stress.py).
 """
@@ -257,10 +257,18 @@ def test_krhf_rsgdf_gradient_matches_fd_of_own_energy(basis):
 
 
 def test_refusals(basis):
-    with pytest.raises(ValueError, match="range_split"):
-        _krhf(
-            H2_ATOMS,
+    # A split with forces is the library gate's: RHF and a non-meta-GGA UKS
+    # (PBE0, anchored in test_pbc_range_split_derivs.py) pass; a hybrid meta-GGA
+    # with a split has no anchor and is refused naming the route.
+    with pytest.raises(
+        ValueError, match="SCAN0.*a hybrid or other meta-GGA with a split has no anchor"
+    ):
+        ferric.run_uks_kpts(
+            _mol(H3_ATOMS, 2),
+            _lat(H3_A),
             basis,
+            "SCAN0",
+            (1, 1, 2),
             jk="rsgdf",
             auxbasis="cc-pvdz-ri",
             range_split=True,

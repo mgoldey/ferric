@@ -177,6 +177,72 @@ pub fn band_bytes_after_worker_scratch(
     band_bytes.saturating_sub(scratch)
 }
 
+/// A reduction band whose live set (the collected partials plus the workers'
+/// scratch) is charged to the shared memory pool while the caller holds it.
+pub struct ChargedBand {
+    /// Bytes for the collected partials: pass to [`grouped_deterministic_sum`].
+    pub band_bytes: usize,
+    _charge: ferric_core::memory::pool::Reservation,
+}
+
+/// Size a reduction band from `band_bytes` (see [`resolve_band_bytes`]) and
+/// charge what it holds to the shared pool.
+///
+/// The band and the per-worker scratch were never charged: up to the 512 MiB
+/// band plus every worker's scratch outside the ledger on each K build, so a
+/// gate deciding meanwhile saw memory that was in use. The band is first
+/// capped at what the pool has free, then the scratch comes off it
+/// ([`band_bytes_after_worker_scratch`]); the charge is the live set the width
+/// implies. A pool too full for even one partial still runs (width floors at
+/// one) with an uncharged band rather than failing, and reports the collapse
+/// through [`ferric_core::memory::warn_width_collapsed`] when the uncapped band
+/// was wider.
+///
+/// Neither the pool nor the worker count can change a result: they set only
+/// the band width, and the fold order is the ascending group order whatever
+/// the width ([`grouped_deterministic_sum`]).
+pub fn charge_band(
+    label: &'static str,
+    band_bytes: usize,
+    nbf: usize,
+    per_worker_elems: usize,
+    workers: usize,
+) -> ChargedBand {
+    use ferric_core::memory::pool;
+    let cap = band_bytes.min(pool::global_available_bytes().unwrap_or(usize::MAX));
+    let left = band_bytes_after_worker_scratch(cap, per_worker_elems, workers);
+    let width = band_width(nbf, left);
+    // A pool too full for the workers' scratch collapses the band to one
+    // partial, so the build runs one partial at a time on one core (C12
+    // CAM-B3LYP at a 1.24 GiB budget: fock_assembly 10.7 s at busy 2.2 vs
+    // 4.6 s at 1.40 GiB). Say so, as every other collapsed width does.
+    let full = band_width(
+        nbf,
+        band_bytes_after_worker_scratch(band_bytes, per_worker_elems, workers),
+    );
+    if width == 1 && full > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            label,
+            width,
+            full,
+            cap,
+            "the pool's free memory holds one reduction partial at a time, so one core busy",
+        );
+    }
+    let f64s = std::mem::size_of::<f64>();
+    let live = width.saturating_mul(nbf * nbf * f64s).saturating_add(
+        width
+            .min(workers.max(1))
+            .saturating_mul(per_worker_elems.saturating_mul(f64s)),
+    );
+    let charge =
+        pool::try_reserve_global(label, live).unwrap_or_else(|| pool::Reservation::inert(label));
+    ChargedBand {
+        band_bytes: left,
+        _charge: charge,
+    }
+}
+
 /// Fixed target group count for partitioning a work list ahead of
 /// [`grouped_deterministic_sum`]. The partition MUST be a pure function of the
 /// work list — never of the thread count — because group boundaries determine
@@ -185,10 +251,39 @@ pub fn band_bytes_after_worker_scratch(
 /// per-group nbf² partial allocation over many work items.
 pub const TARGET_GROUPS: usize = 1024;
 
+thread_local! {
+    /// [`with_target_groups`]'s override of [`TARGET_GROUPS`] on this thread.
+    static TARGET_GROUPS_OVERRIDE: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with [`deterministic_group_size`] on THIS thread splitting into at
+/// most `target` groups instead of [`TARGET_GROUPS`]: a test knob, so a small
+/// molecule's work list gets several work units per reduction group (the
+/// production count leaves one bra pair per group below 1024 pairs). The
+/// partition stays a pure function of the work list; the builders compute it
+/// on the thread that calls them, so set it inside a `pool.install` closure,
+/// not around it. Restored when `f` returns or unwinds. Not part of the API.
+#[doc(hidden)]
+pub fn with_target_groups<R>(target: usize, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TARGET_GROUPS_OVERRIDE.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(TARGET_GROUPS_OVERRIDE.with(|c| c.replace(Some(target.max(1)))));
+    f()
+}
+
 /// Thread-count-independent group size for `n_items` work items: `n_items`
-/// split into at most [`TARGET_GROUPS`] equal groups (each ≥ 1 item).
+/// split into at most [`TARGET_GROUPS`] equal groups (each ≥ 1 item), or
+/// the count a test set with [`with_target_groups`].
 pub fn deterministic_group_size(n_items: usize) -> usize {
-    n_items.div_ceil(TARGET_GROUPS).max(1)
+    let target = TARGET_GROUPS_OVERRIDE
+        .with(|c| c.get())
+        .unwrap_or(TARGET_GROUPS);
+    n_items.div_ceil(target).max(1)
 }
 
 /// Deterministic, memory-bounded parallel accumulation.
@@ -425,10 +520,43 @@ where
     )
 }
 
+/// [`ordered_stream_sum_pair`] for any number of matrices per group: group
+/// `g`'s partials `make(g)[i]` are folded onto `accs[i]` in ascending group
+/// order, so the result is bit-identical across thread counts and budgets
+/// (the half partials of the pair J/K digest,
+/// `quartet_scatter::PairSpec`). `make` must return `accs.len()` matrices.
+pub fn ordered_stream_sum_many<F>(
+    accs: &mut [Array2<f64>],
+    n_groups: usize,
+    nbf: usize,
+    band_bytes: usize,
+    make: F,
+    times: Option<&mut StreamTimes>,
+) -> Result<(), FerricError>
+where
+    F: Fn(usize) -> Result<Vec<Array2<f64>>, FerricError> + Sync,
+{
+    let window = band_width(nbf, band_bytes / accs.len().max(1));
+    let mut acc = accs;
+    ordered_stream_sum(
+        &mut acc,
+        n_groups,
+        window,
+        make,
+        |a, parts| {
+            debug_assert_eq!(a.len(), parts.len(), "one partial per accumulator");
+            for (x, p) in a.iter_mut().zip(&parts) {
+                *x += p;
+            }
+        },
+        times,
+    )
+}
+
 /// The engine of [`ordered_stream_sum_pair`]: `fold(acc, make(g))` for
 /// `g = 0, 1, …, n_groups-1` in that order, with the `make` calls run in
 /// parallel and at most `window` partials live at once.
-fn ordered_stream_sum<A, P, F, G>(
+pub(crate) fn ordered_stream_sum<A, P, F, G>(
     acc: &mut A,
     n_groups: usize,
     window: usize,
@@ -472,7 +600,23 @@ where
     let advanced = Condvar::new();
     let lock = || state.lock().unwrap_or_else(|e| e.into_inner());
 
-    let worker = || loop {
+    // A panic in `make` or `fold` unwinds its worker without folding its
+    // group, so peers parked on `advanced` for a window behind that group
+    // would wait for ever, and the scope (which re-raises the panic once
+    // every worker has returned) would never end. While unwinding, the
+    // guard stops them as an `Err` does (under the lock, so no waiter misses
+    // the wake-up). A normal exit does nothing: a peer may still hold a
+    // claimed group to fold.
+    struct WakeOnUnwind<W: Fn()>(W);
+    impl<W: Fn()> Drop for WakeOnUnwind<W> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                (self.0)();
+            }
+        }
+    }
+
+    let worker_loop = || loop {
         if abort.load(Ordering::Relaxed) {
             return;
         }
@@ -525,6 +669,14 @@ where
             advanced.notify_all();
         }
         st.folding = false;
+    };
+    let worker = || {
+        let _wake = WakeOnUnwind(|| {
+            let _st = lock();
+            abort.store(true, Ordering::Relaxed);
+            advanced.notify_all();
+        });
+        worker_loop()
     };
     let workers = rayon::current_num_threads().clamp(1, n_groups.max(1));
     rayon::scope(|s| {
@@ -584,7 +736,8 @@ where
     Ok(())
 }
 
-/// Sum a rank-LOCAL matrix partial across the MPI world, in place.
+/// Sum a rank-LOCAL matrix partial across the MPI world, settling the
+/// rank-local build that made it in the same collective.
 ///
 /// # The contract, and why it is not "Allreduce the output buffer"
 ///
@@ -606,8 +759,14 @@ where
 ///
 /// The reduction must therefore act on the rank-local CONTRIBUTION, before it
 /// touches the caller's buffer. This helper is that operation, and callers must
-/// use it as `reduce_partial_across_ranks(ctx, &mut total)?; *out += &total;` —
-/// never the reverse order.
+/// use it as `let total = reduce_partial_across_ranks(ctx, total, dim, what)?;
+/// *out += &total;` — never the reverse order.
+///
+/// `partial` is the rank-local build's `Result`, not its `?`-ed value: a rank
+/// whose build failed still enters the reduction (with a zero `dim` matrix
+/// that carries the failure, [`reduce_partials_across_ranks`]),
+/// so every rank returns the error together and none is left waiting in it.
+/// A healthy run reduces exactly the bytes it did before.
 ///
 /// A from-scratch build whose caller zeroed the buffer is accidentally immune
 /// (the carry-over is 0, and `N·0 == 0`), but the two orderings are NOT
@@ -616,9 +775,54 @@ where
 /// at a single rank (`ParallelContext::world()` is `None` when `size == 1`).
 pub fn reduce_partial_across_ranks(
     ctx: &ferric_core::parallel::ParallelContext,
-    partial: &mut Array2<f64>,
-) {
-    ctx.all_reduce_sum_array(partial);
+    partial: Result<Array2<f64>, FerricError>,
+    dim: (usize, usize),
+    what: &str,
+) -> Result<Array2<f64>, FerricError> {
+    let [m] = reduce_partials_across_ranks(ctx, partial.map(|m| [m]), dim, what)?;
+    Ok(m)
+}
+
+/// The error of a build whose rank-local steps failed on this rank before
+/// its only collective, the `dim` partial's reduction: the rank still
+/// enters that reduction (carrying the failure, as
+/// [`reduce_partial_across_ranks`] does), so every rank fails with it.
+pub fn fail_reduction(
+    ctx: &ferric_core::parallel::ParallelContext,
+    e: FerricError,
+    dim: (usize, usize),
+    what: &str,
+) -> FerricError {
+    match reduce_partial_across_ranks(ctx, Err(e), dim, what) {
+        Err(e) => e,
+        Ok(_) => unreachable!("a failed partial is an error"),
+    }
+}
+
+/// [`reduce_partial_across_ranks`] for the `N` rank-local partials of one
+/// build (J and K, or J, K_α and K_β), each `dim`: the first reduction
+/// settles the build's outcome
+/// ([`ferric_core::rank_agree::settled_sum_array`]), so after it every rank
+/// holds the same verdict and the rest are plain reductions. A rank whose
+/// build failed enters the first reduction with zero matrices.
+pub fn reduce_partials_across_ranks<const N: usize>(
+    ctx: &ferric_core::parallel::ParallelContext,
+    partials: Result<[Array2<f64>; N], FerricError>,
+    dim: (usize, usize),
+    what: &str,
+) -> Result<[Array2<f64>; N], FerricError> {
+    let (mut ms, local) = match partials {
+        Ok(ms) => (ms, Ok(())),
+        Err(e) => (std::array::from_fn(|_| Array2::zeros(dim)), Err(e)),
+    };
+    let Some((first, rest)) = ms.split_first_mut() else {
+        return crate::rank_agree::agree_ok(ctx, local, what).map(|()| ms);
+    };
+    crate::rank_agree::settled_sum_array(ctx, local, first, what)?;
+    for m in rest {
+        ctx.all_reduce_sum_array(m);
+    }
+    Ok(ms)
 }
 
 #[cfg(test)]
@@ -1017,6 +1221,54 @@ mod tests {
         let (mut a, mut b) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
         let r = ordered_stream_sum_pair(&mut a, &mut b, 40, n, 2 * 2 * per, make, None);
         assert!(r.is_err());
+    }
+
+    /// A panic in a group (`make`) or in a fold reaches the caller and
+    /// leaves no worker waiting for the group it stopped: with a window of
+    /// one, every other worker parks behind group 0, which panics. Run on a
+    /// thread with a deadline, so a regression fails instead of hanging.
+    #[test]
+    fn streamed_fold_propagates_a_panic_without_hanging() {
+        for in_fold in [false, true] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(4)
+                    .build()
+                    .unwrap();
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    pool.install(|| {
+                        let mut acc = 0usize;
+                        ordered_stream_sum(
+                            &mut acc,
+                            16,
+                            1,
+                            |g| {
+                                if g == 0 {
+                                    std::thread::sleep(std::time::Duration::from_millis(50));
+                                    if !in_fold {
+                                        panic!("group 0");
+                                    }
+                                }
+                                Ok(g)
+                            },
+                            |a, p| {
+                                if in_fold && p == 0 {
+                                    panic!("fold of group 0");
+                                }
+                                *a += p;
+                            },
+                            None,
+                        )
+                    })
+                }));
+                let _ = tx.send(r.is_err());
+            });
+            let panicked = rx
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .unwrap_or_else(|_| panic!("in_fold = {in_fold}: the streamed fold hung"));
+            assert!(panicked, "in_fold = {in_fold}: the panic was swallowed");
+        }
     }
 
     #[test]

@@ -1,0 +1,17 @@
+{
+  "pyscf_version": "2.15.1",
+  "cell": "H3 doublet (N_a=2, N_b=1) in the a = 4 Bohr cube, atoms (0.3,0.2,0.1),(0.3,0.2,1.5),(0.3,1.9,0.4), STO-3G H",
+  "settings": "Gamma point, pbc.dft.UKS / pbc.dft.ROKS, AFTDF + UniformGrids 61^3, exxdiv ewald, conv_tol 1e-12, cell.precision 1e-12",
+  "generator": "scripts/gen_pyscf_gamma_open_mgga_hybrid_refs.py",
+  "unit": "Hartree",
+  "rows": {
+    "UKS SCAN0": {
+      "e_tot": -1.5658294624674163,
+      "e_xc": -1.262210897460898
+    },
+    "ROKS SCAN0": {
+      "e_tot": -1.5641558535709108,
+      "e_xc": -1.2584079292960972
+    }
+  }
+}
