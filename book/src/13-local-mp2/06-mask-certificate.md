@@ -310,8 +310,9 @@ Points about the construction:
   $\lVert J_N\rVert^2$ and $\lVert H_F\rVert_{\mathcal W}^2$. A second pass
   applies $\mathcal A$ to $v$ and to $d$ for $\alpha$, $\nu$ and $y$. Pairs
   run in parallel; nothing of size $(n_o n_v)^2$ is stored. The retained
-  entries, the Gram matrix, $\tilde B$ and $t$ are charged to the memory
-  pool.
+  entries, the Gram matrix and every input that stays in memory (the ragged
+  system, $t$, $B$, $\tilde B$ and the metric) are charged to the memory
+  pool; each worker's scratch is not.
 - **$v$ includes $R_K$.** The PCG residual on the kept set enters the
   Radau vector, so $U$ covers the solver error and the mask error
   together, as (@eq:lmp2-mask-certificate-identity) requires.

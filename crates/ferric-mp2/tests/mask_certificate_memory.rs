@@ -99,5 +99,28 @@ fn early_check_counts_the_certificate_at_eps_zero() {
     let (pcg, cert) = (5 * amplitudes, s.naux * s.no * s.nv + 4 * amplitudes);
     assert!(cert > pcg);
     assert_eq!(need(0.0, true) - need(0.0, false), (cert - pcg) * 8);
-    assert_eq!(need(1e-4, true), need(1e-4, false));
+}
+
+/// At eps > 0 the pattern is unknown, but the certificate always holds either
+/// the Gram matrix or an entry for every amplitude beside the whitened factor
+/// (which the pair assembly needs too): the smaller of the two is counted.
+#[test]
+fn early_check_counts_the_certificate_floor_at_finite_eps() {
+    for (naux, floor_words) in [(200, 3 * (5 * 19usize).pow(2)), (100, 100 * 100)] {
+        let s = LocalShapes {
+            nbas: 24,
+            naux,
+            no: 5,
+            nv: 19,
+        };
+        let need = |mask_certificate: bool| {
+            let model = LocalMp2Memory {
+                eps: 1e-4,
+                route: LocalRoute::GlobalFactor,
+                mask_certificate,
+            };
+            local_memory_minimum("test", &model, &s)
+        };
+        assert_eq!(need(true) - need(false), 8 * floor_words, "naux={naux}");
+    }
 }

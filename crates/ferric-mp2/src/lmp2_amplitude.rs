@@ -1376,6 +1376,9 @@ impl crate::local_memory::LocalMemoryModel for LocalMp2Memory {
                 .into();
         }
         if self.eps != 0.0 {
+            if self.mask_certificate {
+                reserve_masked_certificate(s, plan);
+            }
             return "eps-pattern plan-free PCG (charged by the solver)".into();
         }
         let amplitudes = (s.no * s.no).saturating_mul(s.nv * s.nv);
@@ -1391,9 +1394,26 @@ impl crate::local_memory::LocalMemoryModel for LocalMp2Memory {
     }
 }
 
+/// What the mask certificate holds at ε > 0 whatever the pattern: the whitened
+/// factor, and either the naux × naux Gram matrix (some amplitude is far) or a
+/// three-word entry for every amplitude (none is). The rest depends on the
+/// pattern and is charged by the certificate itself.
+fn reserve_masked_certificate(
+    s: &crate::local_memory::LocalShapes,
+    plan: &mut ferric_core::memory::plan::MemoryPlan,
+) {
+    let ov = s.no.saturating_mul(s.nv);
+    let gram = s.naux.saturating_mul(s.naux);
+    let entries = ov.saturating_mul(ov).saturating_mul(3);
+    plan.reserve(
+        "mask certificate (whitened RI factor, Gram matrix or entries)",
+        ov.saturating_mul(s.naux).saturating_add(gram.min(entries)),
+        ferric_core::memory::plan::Lifetime::Transient,
+    );
+}
+
 /// The mask certificate's arrays at ε = 0, after the PCG: the whitened factor,
-/// the amplitudes and one three-word entry per amplitude. At ε > 0 the pattern
-/// is not known before the solve, and the certificate charges them itself.
+/// the amplitudes and one three-word entry per amplitude.
 fn reserve_exact_certificate(
     s: &crate::local_memory::LocalShapes,
     plan: &mut ferric_core::memory::plan::MemoryPlan,
@@ -2907,9 +2927,14 @@ pub fn assemble_ragged_direct_aux(
 
 /// The Hylleraas mask certificate of the in-core solve when
 /// [`AmplitudeLmp2Config::mask_certificate`] is set (τ =
-/// `mask_certificate_tau`, default `eps`), else `None`. `B̃` and the retained
-/// amplitudes `t` are charged to the pool for the stage; the certificate
-/// charges its own arrays. Its `t_s` counts the whitening.
+/// `mask_certificate_tau`, default `eps`), else `None`. Its `t_s` counts the
+/// whitening.
+///
+/// Everything the stage reads is charged to the pool while it runs: `rg`, the
+/// amplitudes `t`, the RI factor with its whitened copy, and the metric. The
+/// certificate charges its own arrays. This is a new charge and not the
+/// solve's: that one also holds the gather plan and four more PCG vectors,
+/// which are freed by now, and there is none after a plan-free solve.
 fn mask_certificate_if_requested(
     cfg: &AmplitudeLmp2Config,
     lb: &LocalizedBasis,
@@ -2922,10 +2947,12 @@ fn mask_certificate_if_requested(
         return Ok(None);
     }
     let t0 = std::time::Instant::now();
-    let held = lb.b_flat.len() + t.iter().map(Array2::len).sum::<usize>();
+    let factors = 2 * lb.b_flat.len() + lb.v2c.len();
     let _charge = crate::rimp2::charge_mo_side(
-        "mask certificate inputs (whitened RI factor and amplitudes)",
-        held * std::mem::size_of::<f64>(),
+        "mask certificate inputs (ragged system, amplitudes, RI factor and its whitened copy, metric)",
+        rg.heap_bytes()
+            + crate::ragged::amplitude_vector_bytes(rg)
+            + factors * std::mem::size_of::<f64>(),
     )?;
     let btilde = whiten_b(&lb.v2c, &lb.b_flat, op)?;
     let mut cert = crate::lmp2_mask_certificate::mask_certificate(
