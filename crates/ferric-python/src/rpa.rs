@@ -382,6 +382,20 @@ pub(crate) fn run_rs_mp2_rpa(
             "terf_omega needs attenuator=\"terf\"; scan an erf split with a list-valued omega",
         ));
     }
+    // A scalar on the other attenuator's axis is not used either; refuse it
+    // as a list is, instead of returning a number for a split nobody asked for.
+    if terf && !both && omegas.is_some() {
+        return Err(crate::errors::input_err(
+            "omega is not used with attenuator=\"terf\" (r0 sets the split, terf_omega the seam \
+             sharpness); drop it, or use attenuator=\"both\" for the erf points as well",
+        ));
+    }
+    if !terf && (r0s.is_some() || terf_omegas.is_some()) {
+        return Err(crate::errors::input_err(
+            "r0 and terf_omega belong to the terf split: pass attenuator=\"terf\" (or \"both\" \
+             with omega), or drop them for the erf split at omega",
+        ));
+    }
     let is_scan = forms_seq || omega_seq || terf_seq || r0_seq || both;
     for (name, v) in [
         ("omega", &omegas),
