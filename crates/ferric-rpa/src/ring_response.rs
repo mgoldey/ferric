@@ -25,6 +25,12 @@
 //! near `naux` = 65,000) a distributed factorization is needed; there is none
 //! here, and [`RingPlan::decide`] or its memory check refuses.
 //!
+//! A rank factors its frequencies side by side, each on one BLAS thread, also
+//! when it has only one: a threaded LU rounds differently, and since the number
+//! of ranks decides how many frequencies a rank has, the bits would follow it.
+//! So with as many ranks as frequencies this step uses one core of each rank,
+//! and ranks beyond that number factor nothing.
+//!
 //! # Memory and traffic
 //!
 //! [`RingPlan`] is a pure function of the shape, the number of ranks and the
@@ -675,6 +681,7 @@ fn gathered_log_dets(
         let summands = assemble(m, owned(me).count(), tiles, (&recv, &offsets));
         drop(recv);
         let summands = summands.and_then(|mut eps| {
+            // One thread each, whatever their number: see the module notes.
             with_blas_threads(1, || {
                 eps.par_iter_mut()
                     .map(|e| {
