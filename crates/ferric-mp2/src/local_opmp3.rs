@@ -27,8 +27,8 @@
 //! # V1 scope
 //!
 //! The pattern solves are ragged (one block per retained pair), but the
-//! residual `R(c1)` is evaluated by the canonical spin-blocked MP3 residual
-//! (`u_mp3_residual`) over the localized orbitals — dense
+//! residual `R(c1)` is the canonical closed-shell one
+//! ([`crate::opmp3_closed_shell`]) over the localized orbitals — dense
 //! `(no·nv)²` amplitudes and RI factors — and only its pattern part is kept.
 //! The cost is therefore that of canonical RI-MP3 plus the solves: no cost
 //! or scaling claim attaches to this module; it is the correctness
@@ -38,19 +38,16 @@ use crate::lmp2_amplitude::{
     checked_vvhv_with_fock, localized_spaces_with_fock, AmplitudeLmp2Config,
 };
 use crate::local_memory::{local_memory_check, LocalMemoryModel, LocalRoute, LocalShapes};
-use crate::opmp3::{w_channels, Opmp3Models, WMatrices};
+use crate::opmp3::{Opmp3Models, WMatrices};
+use crate::opmp3_closed_shell::{dense_energy, dense_peak_bytes, CsOpmp3Shape, DenseClosedShell};
 use crate::opmp3_driver::{Opmp3Config, Opmp3Result, OPMP3_FOCK_THRESH};
 use crate::opmp3_reference::opmp3_reference;
 use crate::ragged::{
     check_swap_closed, kept_fraction, pair_blocks_screened, solve_ragged_rhs, PairBlock, Ragged,
     RaggedSolve,
 };
-use crate::u_mp3::{
-    build_source, channel_energy, doubles_integrals, u_mp3_peak_bytes, SpinBlockedDoubles,
-    UMp3Dims, UMp3Eri,
-};
+use crate::u_mp3::UMp3Dims;
 use crate::u_mp3_eri::SpinOrbitals;
-use crate::u_mp3_residual::mp3_residual;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::FerricError;
 use ferric_integrals::operator::Operator;
@@ -98,8 +95,8 @@ impl LocalOpmp3Result {
 
 /// Local OP-MP3's part of the early memory check
 /// ([`crate::local_memory::local_memory_check`]): it builds its own RI
-/// source, so its smallest tier is the spin-blocked residual stage over the
-/// localized orbitals ([`u_mp3_peak_bytes`], RI), whatever ε.
+/// source, so its smallest tier is the closed-shell residual stage over the
+/// localized orbitals, whatever ε.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LocalOpmp3Memory {
     /// The pattern's ε.
@@ -132,6 +129,15 @@ impl LocalOpmp3Memory {
     }
 }
 
+fn dense_shape(s: &LocalShapes) -> CsOpmp3Shape {
+    CsOpmp3Shape {
+        no: s.no,
+        nv: s.nv,
+        nbas: s.nbas,
+        naux: s.naux,
+    }
+}
+
 impl LocalMemoryModel for LocalOpmp3Memory {
     fn route(&self) -> LocalRoute {
         LocalRoute::OwnIntegrals
@@ -144,7 +150,7 @@ impl LocalMemoryModel for LocalOpmp3Memory {
     fn reserve_minimum(&self, s: &LocalShapes, plan: &mut MemoryPlan) -> String {
         plan.reserve_sized(
             "RI residual stage (source, doubles integrals, amplitudes)",
-            u_mp3_peak_bytes(&self.dims(s), false),
+            dense_peak_bytes(dense_shape(s)),
             1,
             Lifetime::Resident,
             1,
@@ -269,18 +275,6 @@ fn scatter(rg: &Ragged, t: &[Array2<f64>], no: usize, nv: usize) -> Array4<f64> 
     out
 }
 
-/// Closed-shell spin blocks of spatial amplitudes `t[i, j, a, b]`:
-/// `t^αα_ijab = t_ijab − t_ijba`, `t^ββ = t^αα`, `t^αβ = t`.
-fn closed_shell_doubles(t: Array4<f64>) -> SpinBlockedDoubles {
-    let mut aa = t.clone();
-    aa -= &t.view().permuted_axes([0, 1, 3, 2]);
-    SpinBlockedDoubles {
-        bb: aa.clone(),
-        aa,
-        ab: t,
-    }
-}
-
 /// One pattern solve `P A P x = P rhs`; non-convergence is an error.
 fn solve(
     rg: &Ragged,
@@ -367,13 +361,12 @@ pub fn local_opmp3_on(
     let (no, nv) = (sp.no, sp.nv);
     // the residual reads no orbital energy; the Fock diagonals are recorded
     let diag = |f: &Array2<f64>| -> Vec<f64> { f.diag().to_vec() };
-    let spin = SpinOrbitals {
+    let orbs = [SpinOrbitals {
         c_occ: sp.c_locc.clone(),
         c_vir: sp.c_vloc.clone(),
         e_occ: diag(&sp.f_oo),
         e_vir: diag(&sp.f_vv),
-    };
-    let orbs = [spin.clone(), spin];
+    }];
     // Admitted by the early check at the top; debited from the pool here,
     // where the stage begins.
     let shapes = LocalShapes {
@@ -387,13 +380,13 @@ pub fn local_opmp3_on(
         "local OP-MP3 (RI residual stage; occ {no}, vir {nv}, nbas {}, naux {})",
         dims.nbas, dims.naux
     );
-    let peak = u_mp3_peak_bytes(&dims, false);
+    let peak = dense_peak_bytes(dense_shape(&shapes));
     let _peak_charge = crate::rimp2::charge_mo_side(&label, peak)?;
 
     let op = Operator::coulomb();
-    let src = build_source(obs, op, UMp3Eri::Ri { aux }, &orbs)?;
-    let (k, ring) = doubles_integrals(&src)?;
-    let rg = pattern(&k.ab, &sp.f_oo, &sp.f_vv, local.eps, local.fock_screen);
+    let mut run = DenseClosedShell::new((obs, aux, op), &orbs)?;
+    let k = run.pair_integrals();
+    let rg = pattern(&k, &sp.f_oo, &sp.f_vv, local.eps, local.fock_screen);
     check_swap_closed(&rg).map_err(|e| {
         FerricError::General(format!("local OP-MP3: pattern is not swap-closed ({e})"))
     })?;
@@ -401,30 +394,29 @@ pub fn local_opmp3_on(
     let s1 = solve(
         &rg,
         &sp.f_oo,
-        &gather(&rg, &k.ab, -1.0),
+        &gather(&rg, &k, -1.0),
         rtol,
         local.cg_max_iter,
         "c1",
     )?;
-    let c1 = closed_shell_doubles(scatter(&rg, &s1.t, no, nv));
-    let res = mp3_residual(&src, ring, &c1)?;
+    let c1 = scatter(&rg, &s1.t, no, nv);
+    let res = run.residual(&c1)?;
+    let (e3_2n1, w2) = (dense_energy(&c1, &res), run.w(&c1));
+    drop((c1, k));
     let s2 = solve(
         &rg,
         &sp.f_oo,
-        &gather(&rg, &res.ab, -1.0),
+        &gather(&rg, &res, -1.0),
         rtol,
         local.cg_max_iter,
         "c2",
     )?;
-    let c2 = closed_shell_doubles(scatter(&rg, &s2.t, no, nv));
+    drop(res);
+    let c2 = scatter(&rg, &s2.t, no, nv);
 
-    let w = WMatrices {
-        w2: w_channels(&c1, &k),
-        w3: w_channels(&c2, &k),
-    };
+    let w = WMatrices { w2, w3: run.w(&c2) };
     let models = Opmp3Models::evaluate(&w, x_ss)?;
-    let e2 = channel_energy(&c1, &k);
-    let e3 = channel_energy(&c2, &k);
+    let (e2, e3) = (w.w2.energies(), w.w3.energies());
     Ok(LocalOpmp3Result {
         opmp3: Opmp3Result {
             e_scf: r.e_scf,
@@ -439,7 +431,7 @@ pub fn local_opmp3_on(
             peak_bytes: peak,
             scf_iterations: scf.iterations,
         },
-        e3_2n1: channel_energy(&c1, &res).total(),
+        e3_2n1,
         eps: local.eps,
         keep_fraction: kept_fraction(&rg, no, nv),
         n_pairs: rg.pairs.len(),

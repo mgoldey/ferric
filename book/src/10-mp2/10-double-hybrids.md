@@ -211,7 +211,9 @@ let e_corr_scaled = cfg.c_os * sc.e_os + cfg.c_ss * sc.e_ss; // c_OS E_OS + c_SS
   unconverged one.
 - **`u_mp2_double_hybrid` is the same with `u_ri_mp2`.** It takes
   $E_{\mathrm{OS}} = E_{\alpha\beta}$ and
-  $E_{\mathrm{SS}} = E_{\alpha\alpha} + E_{\beta\beta}$.
+  $E_{\mathrm{SS}} = E_{\alpha\alpha} + E_{\beta\beta}$. It refuses ROKS and ROHF
+  orbitals: their singles (section @sec:unrestricted-ri-mp2-singles) have no
+  place in the published energy expressions.
 
 The CLI and Python converge a closed-shell molecule through the KS
 convergence ladder, and a molecule with `multiplicity > 1` (or Python

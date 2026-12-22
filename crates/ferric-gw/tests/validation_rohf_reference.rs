@@ -24,14 +24,15 @@
 //! `--u-g0w0-exact-only`; U-MP2 doubles in
 //! numpy on URPA's Cholesky ovL, cross-checked against PySCF DFUMP2 to ≤2.8e-17).
 //!
-//! # U-MP2: doubles only, NOT ROMP2
+//! # U-MP2: doubles and singles, each compared
 //!
 //! ROHF is not a UHF stationary point: each spin's `f_ia` is non-zero (max |f_ov|
-//! 5.5e-2 Ha on OH, 3.2e-2 on CH3). ROMP2 adds the singles term
-//! `Σ_σ Σ_ia |f_ia^σ|² / (ε_i − ε_a)` (−2.72e-3 Ha OH, −2.43e-3 CH3, recorded as
-//! `romp2_singles`). `u_ri_mp2` computes the doubles-only UMP2 expression on the
-//! semi-canonical orbitals, so that is what is compared; the test asserts ferric
-//! MISSES the ROMP2 total, so a silently-added singles term would fail.
+//! 5.5e-2 Ha on OH, 3.2e-2 on CH3), and the second-order energy has the singles
+//! term `Σ_σ Σ_ia |f_ia^σ|² / (ε_i − ε_a)` (−2.72e-3 Ha OH, −2.43e-3 CH3, recorded
+//! as `romp2_singles`). `u_ri_mp2` reports the doubles (`mp2_corr`) and the
+//! singles (`e_singles`) apart and adds both to `total_energy`; the three are
+//! compared with `ump2_doubles`, `romp2_singles` and `romp2_total`. The doubles
+//! alone must MISS `romp2_total`.
 //!
 //! # Physics hypothesis vs artifact hypothesis
 //!
@@ -55,7 +56,7 @@
 //!
 //! * Legacy: ferric on the raw ROHF must MISS `legacy_effective_fock` (RPA E_c,
 //!   MP2 E_c, QP window) by ≥10× the bar.
-//! * ROMP2: ferric's U-MP2 must MISS `semicanonical/romp2_total`.
+//! * ROMP2: ferric's doubles alone must MISS `semicanonical/romp2_total`.
 //! * Legacy reproduction (`legacy_view_reproduces_*`): ferric fed the legacy view
 //!   explicitly (ROHF MOs + effective-Fock energies for both spins, labelled
 //!   Unrestricted) must MATCH the legacy control — the control is the legacy code
@@ -81,7 +82,7 @@ use ferric_gw::{run_u_gw, GwConfig, GwMethod, QpContinuation, UGwResult};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::rimp2::RiMp2Config;
-use ferric_mp2::u_rimp2::u_ri_mp2;
+use ferric_mp2::u_rimp2::{u_ri_mp2, URiMp2Result};
 use ferric_rpa::config::{Eigensolver, PdepRpaConfig, QuadratureConfig, QuadratureScheme};
 use ferric_rpa::run_u_pdep_rpa;
 use ferric_scf::rhf::RhfConfig;
@@ -109,6 +110,11 @@ const TOL_EPS: f64 = 5e-9;
 const TOL_E_RPA: f64 = 1e-10;
 // U-MP2 E_c (doubles): 8.7e-12.
 const TOL_E_MP2: f64 = 1e-10;
+// The singles are linear in the error of f_ia: 2 |f_ia| δf_ia / Δ per pair,
+// with max |f_ia| = 5.5e-2 Ha, δf_ia at the reference's 1e-8 Ha
+// orbital-gradient threshold and Δ ~ 1 Ha. The terms are 2.4e-3 Ha and more,
+// so a wrong factor or a lost spin is far outside the bar.
+const TOL_E_SINGLES: f64 = 1e-9;
 // U-G0W0 QP energies, against the grid-free `exact` block (exact U-dRPA
 // pole-sum Sigma_c at the Pade nodes, which ferric's product-rule Sigma_c
 // reproduces since eb143ecc). Until 2026-12-03 the bar was on PySCF's plain
@@ -343,7 +349,7 @@ fn rpa(sys: &Sys, scf: &ScfResult) -> f64 {
     res.e_rpa
 }
 
-fn mp2(sys: &Sys, scf: &ScfResult) -> f64 {
+fn mp2(sys: &Sys, scf: &ScfResult) -> URiMp2Result {
     u_ri_mp2(
         &sys.mol,
         &sys.obs,
@@ -353,7 +359,6 @@ fn mp2(sys: &Sys, scf: &ScfResult) -> f64 {
         &RiMp2Config::default(),
     )
     .unwrap_or_else(|e| panic!("{}: u_ri_mp2 failed: {e:?}", sys.label))
-    .mp2_corr
 }
 
 fn gw(sys: &Sys, scf: &ScfResult, orbs: &[usize]) -> UGwResult {
@@ -458,8 +463,27 @@ fn semicanonical_case(system: &str) {
         TOL_E_RPA,
     );
 
-    // U-MP2, doubles only.
-    let e_mp2 = mp2(&sys, &sys.rohf);
+    // U-MP2: doubles, singles, and the total that includes both.
+    let full = mp2(&sys, &sys.rohf);
+    let e_mp2 = full.mp2_corr;
+    let e_singles = full
+        .e_singles
+        .unwrap_or_else(|| panic!("{ctx}: a ROHF reference must report its singles energy"))
+        .total();
+    check_close(
+        &ctx,
+        "ROMP2 singles",
+        e_singles,
+        num_ctx(r, "/semicanonical/romp2_singles", &ctx),
+        TOL_E_SINGLES,
+    );
+    check_close(
+        &ctx,
+        "ROMP2 E_c (total - E_ROHF)",
+        full.total_energy - sys.rohf.energy,
+        num_ctx(r, "/semicanonical/romp2_total", &ctx),
+        TOL_E_SINGLES,
+    );
     check_close(
         &ctx,
         "U-MP2 E_c (doubles)",
@@ -480,7 +504,7 @@ fn semicanonical_case(system: &str) {
     );
     assert_misses(
         &ctx,
-        "U-MP2 vs ROMP2 (doubles + singles)",
+        "doubles alone vs ROMP2 (doubles + singles)",
         &[e_mp2],
         &[num_ctx(r, "/semicanonical/romp2_total", &ctx)],
         TOL_E_MP2,
@@ -535,10 +559,11 @@ fn legacy_case(system: &str) {
         num_ctx(r, "/legacy_effective_fock/urpa/e_corr", &ctx),
         TOL_E_RPA,
     );
+    let mp2_legacy = mp2(&sys, &legacy);
     check_close(
         &ctx,
         "U-MP2 E_c",
-        mp2(&sys, &legacy),
+        mp2_legacy.mp2_corr,
         num_ctx(r, "/legacy_effective_fock/ump2_doubles/e_corr", &ctx),
         TOL_E_MP2,
     );

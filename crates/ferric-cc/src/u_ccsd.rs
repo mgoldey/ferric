@@ -207,6 +207,7 @@ pub(crate) fn spin_counts(
             last_energy: scf.energy,
         });
     }
+    ferric_scf::occupations::require_occupied_first(mol, scf, "coupled cluster")?;
     let nelec = i64::from(mol.nelec());
     let two_s = mol.multiplicity as i64 - 1;
     if nelec < two_s || (nelec + two_s) % 2 != 0 {
@@ -1240,6 +1241,7 @@ pub fn u_ccsd(
     scf: &ScfResult,
     cfg: &CcConfig,
 ) -> Result<UCcsdResult, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, scf, cfg.frozen_core, "UCCSD")?;
     check_ladder_setting(cfg.ladder)?;
     let (nocc, nmo) = uhf_counts(mol, scf)?;
     let no = [

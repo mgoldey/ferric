@@ -68,6 +68,22 @@ fn level_shift_acts_on_the_virtuals_of_the_occupation_mom_kept() {
         held.energy,
         ground.energy
     );
+    // The held state's occupied orbitals are the first ones, although they are
+    // not the lowest: a correlated method reads the first `nocc` columns.
+    let nocc = mol.nelec() as usize / 2;
+    let dev = ferric_scf::occupations::occupied_density_deviation(
+        &held.mos_alpha,
+        &held.density_alpha,
+        nocc,
+    );
+    let (homo, lumo) =
+        ferric_scf::occupations::frontier(&held.eps_alpha[..nocc], &held.eps_alpha[nocc..]);
+    println!("held: |D(C_occ)-D| {dev:.2e}, HOMO {homo:.4}, LUMO {lumo:.4}");
+    assert!(
+        dev < 1e-6,
+        "the first {nocc} orbitals do not build D: {dev:.2e}"
+    );
+    assert!(homo > lumo, "the held state is aufbau: {homo} vs {lumo}");
 
     let shifted = with_mom(0.5);
     println!(

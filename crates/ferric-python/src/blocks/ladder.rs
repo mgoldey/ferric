@@ -22,7 +22,7 @@ use numpy::{
 use pyo3::prelude::*;
 
 /// `(no, nv)` of a `(no, no, nv, nv)` tau, or a `ValueError`.
-fn tau_dims(shape: &[usize]) -> PyResult<(usize, usize)> {
+pub(super) fn tau_dims(shape: &[usize]) -> PyResult<(usize, usize)> {
     match *shape {
         [no, no2, nv, nv2] if no == no2 && nv == nv2 => Ok((no, nv)),
         _ => Err(crate::errors::input_err(format!(
@@ -32,7 +32,7 @@ fn tau_dims(shape: &[usize]) -> PyResult<(usize, usize)> {
 }
 
 /// The packed `(tau+, tau-)` of a `(no, no, nv, nv)` tau.
-fn packed_taus(
+pub(super) fn packed_taus(
     tau: &PyReadonlyArray4<'_, f64>,
     (no, nv): (usize, usize),
 ) -> PyResult<(Array2<f64>, Array2<f64>)> {

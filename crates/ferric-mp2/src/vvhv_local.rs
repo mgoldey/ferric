@@ -34,9 +34,10 @@ use rayon::prelude::*;
 
 use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 
+use crate::boys::LAMBDA_BOYS_SOLVER;
 use crate::lmp2_amplitude::{
-    build_vvhv_traced_dense, canonical_orth, cross_overlap_with_minimal_atoms, eigh, solve_spd,
-    StageTimings, VvHv,
+    boys_error, build_vvhv_traced_dense, canonical_orth, cross_overlap_with_minimal_atoms, eigh,
+    solve_spd, StageTimings, VvHv, LMP2_BOYS_MAX_SWEEPS,
 };
 use crate::lmp2_certificate::CertValue;
 use crate::vvhv_bsr::{
@@ -864,7 +865,15 @@ pub(crate) fn build_vvhv_local_with(
                     .to_dense();
             }
             let mut cl = cl0_b.to_dense();
-            let (sweeps, ev, sc, _converged) = boys_screened(&mut cl, &mut d, cfg.boys_tau, 200);
+            let (sweeps, ev, sc, converged) =
+                boys_screened(&mut cl, &mut d, cfg.boys_tau, LMP2_BOYS_MAX_SWEEPS);
+            if !converged {
+                // the dense build's Newton stage, from the last sweep
+                let dip: [Array2<f64>; 3] = std::array::from_fn(|x| dip_b[x].to_dense());
+                cl = crate::boys::boys_newton_finish(&cl, &dip, &LAMBDA_BOYS_SOLVER)
+                    .map_err(|e| boys_error("valence virtuals, local build", e))?
+                    .0;
+            }
             stats.boys_sweeps = sweeps;
             stats.boys_pairs_evaluated = ev;
             stats.boys_pairs_screened = sc;

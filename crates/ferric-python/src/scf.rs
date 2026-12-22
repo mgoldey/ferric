@@ -350,19 +350,24 @@ impl PyRhfResult {
     fn density<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         PyArray2::from_array(py, &self.scf_data.density_total)
     }
-    /// Molecular orbital energies (Hartree) as a 1D numpy array, ascending order.
+    /// Molecular orbital energies (Hartree) as a 1D numpy array: occupied, then
+    /// virtual, each block ascending (the whole list too, unless maximum
+    /// overlap held a non-aufbau state).
     fn orbital_energies<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_vec(py, self.scf_data.eps_alpha.clone())
     }
-    /// MO coefficient matrix C (n_bf × n_mo), column k = MO k in ascending
-    /// energy order — the same matrix the Rust post-HF drivers consume.
+    /// MO coefficient matrix C (n_bf × n_mo), column k = MO k in the order of
+    /// `orbital_energies()` — the same matrix the Rust post-HF drivers consume.
     fn mo_coefficients<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         PyArray2::from_array(py, &self.scf_data.mos_alpha)
     }
     /// The COSX final-grid pass (`cosx_final_pass=` / `cosx_final_grid=`):
     /// `{"e_scf_grid", "e_final", "npts_scf_grid", "npts_final_grid",
-    /// "gradient_differentiates"}`, or `None` when no pass ran. `energy` is
-    /// `e_final` when it ran.
+    /// "delta_k", "delta_j", "gradient_differentiates"}`, or `None` when no
+    /// pass ran. `energy` is `e_final` when it ran. `delta_k` is the
+    /// final-grid exchange correction; `delta_j` the RIJCOSX exact-J
+    /// correction (`None` without RI-J); `e_final = e_scf_grid + delta_k +
+    /// (delta_j or 0)`.
     #[getter]
     fn cosx_final_pass(&self, py: Python<'_>) -> PyResult<Option<Py<pyo3::types::PyDict>>> {
         cosx_final_dict(py, self.scf_data.cosx_final)
@@ -858,7 +863,7 @@ pub(crate) fn parse_relativistic(
 ///     ``k_builder`` raises ValueError). A grid is ``(radial, angular)`` or
 ///     ``(radial, angular, prune)`` with prune ``"none"`` / ``"sgx"`` /
 ///     ``"nwchem"``. The default is the pruned sgx (35, 194) SCF grid plus one
-///     final pass on the sgx (50, 302) grid.
+///     final pass on the sgx (50, 434) grid.
 ///     stability_descent: when True, check internal (singlet) stability and, at a
 ///     saddle of the orbital Hessian, follow the downhill eigenvector and
 ///     re-converge, keeping the lowest state. Default False.
@@ -1783,7 +1788,8 @@ impl PyUhfResult {
     fn orbital_energies_beta<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_vec(py, self.eps_beta_data.clone())
     }
-    /// α MO coefficients (n_bf x n_mo), column k = α MO k, ascending energy.
+    /// α MO coefficients (n_bf x n_mo), column k = α MO k: occupied, then
+    /// virtual, each block in ascending energy.
     fn mo_coefficients_alpha<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         PyArray2::from_array(py, &self.mos_alpha_data)
     }

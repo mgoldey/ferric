@@ -1347,7 +1347,7 @@ pub fn run_g0w0(
     }
 
     // Σ_x for all active MOs.
-    let sigma_x_all = sigma_x_diag(mo_b);
+    let sigma_x_all = sigma_x_diag(mo_b)?;
 
     // Project B̃ → M[(α,m,n)] (shape M × n_act × n_act).
     let m_proj = project_b_into_pdep(mo_b, v_dressed, gw_cfg.memory_budget_bytes)?;
@@ -1557,7 +1557,7 @@ fn run_evgw0_impl(
             "pdep eigenvalues_freq mode count does not match dressed eigenpotentials".into(),
         ));
     }
-    let sigma_x_all = sigma_x_diag(mo_b);
+    let sigma_x_all = sigma_x_diag(mo_b)?;
     let m_proj = project_b_into_pdep(mo_b, v_dressed, gw_cfg.memory_budget_bytes)?;
     let inv_diel_freq = pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
         FerricError::General(
@@ -1795,7 +1795,7 @@ pub fn run_evgw(
     let mut qp_converged = vec![true; mo_indices.len()];
 
     let first_act = mo_b.first_act;
-    let sigma_x_all = sigma_x_diag(mo_b);
+    let sigma_x_all = sigma_x_diag(mo_b)?;
     let ef = fermi_level(&mo_b.eps_act, mo_b.n_occ_act);
     // KS static shift Σ_x − v_xc, one value per QP MO. Computed ONCE here
     // (outside/before the outer G+W self-consistency loop below) from the

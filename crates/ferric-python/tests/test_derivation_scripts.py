@@ -259,6 +259,24 @@ CASES = [
         ],
     ),
     (
+        "laplace_open_shell_sos_sympy.py",
+        15,
+        [
+            (
+                "return x[i] * y[a]",
+                "return x[i] / y[a]",
+                "FAIL [mixed-spin-factorization]",
+            ),
+            (
+                "off = 2.0 * np.tril(prod, -1).sum()",
+                "off = np.tril(prod, -1).sum()",
+                "FAIL [lower-triangle]",
+            ),
+            ("ymin = g0 + g1", "ymin = 2.0 * g0", "FAIL [range-enumerated]"),
+            ("ymax = w0 + w1", "ymax = 2.0 * w0", "FAIL [range-enumerated]"),
+        ],
+    ),
+    (
         "laplace_local_sympy.py",
         60,
         [
@@ -837,6 +855,21 @@ CASES = [
                 "CBS_POWER = 3  # the X^-3 model",
                 "CBS_POWER = 2  # the X^-3 model",
                 "FAIL H",
+            ),
+        ],
+    ),
+    (
+        "rohf_singles_sympy.py",
+        5,
+        [
+            ("GAP_SIGN = 1.0", "GAP_SIGN = -1.0", "FAIL [S2b]"),
+            ("SEMICANONICAL = True", "SEMICANONICAL = False", "FAIL [S2d]"),
+            ("K_WEIGHT = 1.0", "K_WEIGHT = 0.0", "FAIL [S2a]"),
+            ("CROSS = 0", "CROSS = 1", "FAIL [S1]"),
+            (
+                "MEAN_FIELD_FOLLOWS = False",
+                "MEAN_FIELD_FOLLOWS = True",
+                "FAIL [S3]",
             ),
         ],
     ),

@@ -19,7 +19,7 @@
 //! `book/src/10-mp2/11-opmp3.md#opmp3`,
 //! `scripts/opmp3_identities_sympy.py`).
 
-use crate::u_mp3::{SpinBlockedDoubles, UMp3Result};
+use crate::u_mp3::{SpinBlockedDoubles, UMp3Channels, UMp3Doubles};
 use ferric_core::FerricError;
 use ndarray::{Array2, Array4, ArrayView2};
 use ndarray_linalg::{Eigh, UPLO};
@@ -74,6 +74,16 @@ impl WChannels {
             .sum()
     }
 
+    /// The channel energies `(Tr W^SS_α, Tr W^SS_β, Tr W^OS_α + Tr W^OS_β)`.
+    pub fn energies(&self) -> UMp3Channels {
+        let tr = |m: &Array2<f64>| m.diag().sum();
+        UMp3Channels {
+            aa: tr(&self.ss[0]),
+            bb: tr(&self.ss[1]),
+            ab: tr(&self.os[0]) + tr(&self.os[1]),
+        }
+    }
+
     /// The same channels with every matrix multiplied by `x`.
     pub fn scaled(&self, x: f64) -> WChannels {
         WChannels {
@@ -116,7 +126,7 @@ fn beta_first(t: &Array4<f64>) -> Array4<f64> {
 }
 
 /// The SS and OS channels of `W` built from amplitudes `c` and integrals
-/// `k` (the `⟨ij‖ab⟩` αα / ββ and `(ia|JB)` αβ blocks of [`UMp3Result::ints`]).
+/// `k` (the `⟨ij‖ab⟩` αα / ββ and `(ia|JB)` αβ blocks of [`UMp3Doubles::ints`]).
 ///
 /// A spin with fewer than two occupied orbitals has no same-spin pair, so its
 /// `W^SS` is set to exact zeros (its `c^σσ_iiab` vanish only to rounding).
@@ -138,8 +148,10 @@ pub fn w_channels(c: &SpinBlockedDoubles, k: &SpinBlockedDoubles) -> WChannels {
     }
 }
 
-/// `W^(2)` and `W^(3)` of a [`crate::u_mp3::u_mp3`] result.
-pub fn w_matrices(r: &UMp3Result) -> WMatrices {
+/// `W^(2)` and `W^(3)` from dense amplitudes ([`crate::u_mp3::u_mp3_doubles`]).
+/// The methods accumulate them from the stores instead
+/// ([`crate::u_mp3::u_mp3_w`], [`crate::opmp3_closed_shell::cs_opmp3_w`]).
+pub fn w_matrices(r: &UMp3Doubles) -> WMatrices {
     WMatrices {
         w2: w_channels(&r.c1, &r.ints),
         w3: w_channels(&r.c2, &r.ints),

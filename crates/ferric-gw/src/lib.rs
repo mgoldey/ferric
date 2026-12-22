@@ -251,7 +251,8 @@ pub struct GwResult {
     pub eps_mf: Array1<f64>,
     /// QP energies (final), Ha.
     pub eps_qp: Array1<f64>,
-    /// Exchange self-energy Σ_x (diagonal MO), Ha.
+    /// Exchange self-energy Σ_x (diagonal MO), Ha: every occupied orbital, a
+    /// frozen core included (it is frozen in W and Σ_c only).
     pub sigma_x: Array1<f64>,
     /// Correlation self-energy Σ_c, Ha: evaluated at the final QP energy for
     /// the Newton-solved methods; the static ΔΣ_SEX + Σ_COH for COHSEX.
@@ -308,7 +309,8 @@ pub struct UGwResult {
     pub eps_mf_a: Array1<f64>,
     /// α QP energies (final), Ha.
     pub eps_qp_a: Array1<f64>,
-    /// α exchange self-energy Σ_x (diagonal MO), Ha.
+    /// α exchange self-energy Σ_x (diagonal MO), Ha, over every occupied α
+    /// orbital, frozen ones included.
     pub sigma_x_a: Array1<f64>,
     /// α correlation self-energy Σ_c, Ha: at the final QP energy for the
     /// Newton-solved methods, the static ΔΣ_SEX + Σ_COH for COHSEX.
@@ -320,7 +322,8 @@ pub struct UGwResult {
     pub eps_mf_b: Array1<f64>,
     /// β QP energies (final), Ha.
     pub eps_qp_b: Array1<f64>,
-    /// β exchange self-energy Σ_x (diagonal MO), Ha.
+    /// β exchange self-energy Σ_x (diagonal MO), Ha, over every occupied β
+    /// orbital, frozen ones included.
     pub sigma_x_b: Array1<f64>,
     /// β correlation self-energy Σ_c, Ha (same convention as `sigma_c_a`).
     pub sigma_c_b: Array1<f64>,
@@ -417,6 +420,7 @@ pub fn run_u_gw(
             "run_u_gw: closed-shell ScfResult — use run_gw instead".into(),
         ));
     }
+    ferric_scf::occupations::require_gap(mol, scf, "run_u_gw")?;
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies; UHF borrowed.
     // Everything below (W, B̃, Σ, evGW's shifted reference) sees the same view.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
@@ -629,6 +633,7 @@ pub(crate) fn run_gw_keep_b(
             "ferric-gw: spike supports closed-shell (RHF) only".into(),
         ));
     }
+    ferric_scf::occupations::require_gap(mol, rhf, "run_gw")?;
     // Every state below is a retained MO: a lindep-padded column has no
     // quasiparticle.
     let rhf = &*rhf.retained()?;

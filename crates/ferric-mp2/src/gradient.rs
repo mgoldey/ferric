@@ -259,6 +259,8 @@ fn check_closed_reference(
     config: &RiMp2Config,
 ) -> Result<(), FerricError> {
     ferric_scf::semicanonical::require_hf_stationary(rhf, "RI-MP2 analytic gradient")?;
+    // The Z-vector equation is solved with the orbital-energy gaps as its diagonal.
+    ferric_scf::occupations::require_gap(mol, rhf, "RI-MP2 analytic gradient")?;
     let nocc_total = (mol.nelec() / 2) as usize;
     crate::zvector::check_frozen_core_split(&rhf.eps_alpha, config.frozen_core, nocc_total)
 }
@@ -1028,7 +1030,7 @@ pub fn scs_mp2_gradient_analytical(
 
 /// The RI-MP2 configuration [`crate::scs::scs_mp2`] computes its energy
 /// with.
-fn scs_rimp2_config(config: &crate::scs::ScsMp2Config) -> RiMp2Config {
+pub(crate) fn scs_rimp2_config(config: &crate::scs::ScsMp2Config) -> RiMp2Config {
     RiMp2Config {
         frozen_core: config.frozen_core,
         memory_budget_bytes: config.memory_budget_bytes,
@@ -1036,7 +1038,7 @@ fn scs_rimp2_config(config: &crate::scs::ScsMp2Config) -> RiMp2Config {
     }
 }
 
-fn scs_scaling(config: &crate::scs::ScsMp2Config) -> SpinScaling {
+pub(crate) fn scs_scaling(config: &crate::scs::ScsMp2Config) -> SpinScaling {
     SpinScaling {
         c_os: config.c_os,
         c_ss: config.c_ss,

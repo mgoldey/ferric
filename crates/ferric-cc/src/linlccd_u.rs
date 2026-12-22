@@ -450,6 +450,7 @@ pub fn u_linlccd_blocks(
     cfg: &CcConfig,
     variant: LadderVariant,
 ) -> Result<ULinLccdResult, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, scf, cfg.frozen_core, "U-LinLCCD")?;
     let space = open_shell_space(mol, scf, cfg)?;
     let shape = shape_of(&space, obs, dfbs, cfg);
     if shape.amp_elems() == 0 {

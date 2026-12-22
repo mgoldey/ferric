@@ -356,6 +356,7 @@ pub fn dlpno_linlccd_hh(
     t_cut_pno: f64,
     domains: Option<&PairDomains>,
 ) -> Result<DlpnoLinlccdResult, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "DLPNO-LinLCCD(hh)")?;
     let nocc_total = mol.nelec() as usize / 2;
     let no = ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?;
     let first_occ = cfg.frozen_core;

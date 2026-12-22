@@ -187,7 +187,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `attenuation-basis-limit` | Attenuation and the basis-set limit | D 6 | none | edit |
 | `range-split-cross-term` | The range split is not additive: the cross term | S `mp2_variant_identities.py` claim 4 | `ferric-mp2/src/attenuated.rs::rs_mp2_decomposition` | ready |
 | `mp2-v` | MP2-V: attenuated MP2 with damped VV10 | S `mp2_family_sympy.py`† part E; R mp2-v | `ferric-mp2/src/att_vv10.rs::{att_mp2_vv10,u_att_mp2_vv10}`, `ferric-dft/src/vv10.rs::compute_vv10_damped_energy_and_potentials` | edit |
-| `mp3` | MP3, restricted and spin-blocked unrestricted | S `oomp2_mp3_identities_sympy.py`, `ump3_spin_blocks_sympy.py`; R mp3. W §2b is superseded by the scripts: its ring prefactor was wrong. | `ferric-mp2/src/mp3.rs::{mp3_energy,mp3_energy_from_spin_orbital_blocks}`, `ferric-mp2/src/u_mp3.rs::u_mp3` | ready |
+| `mp3` | MP3, restricted and spin-blocked unrestricted | S `oomp2_mp3_identities_sympy.py`, `ump3_spin_blocks_sympy.py`; R mp3. W §2b is superseded by the scripts: its ring prefactor was wrong. | `ferric-mp2/src/mp3.rs::mp3_energy`, `ferric-mp2/src/u_mp3.rs::u_mp3` | ready |
 | `double-hybrids` | MP2-based double hybrids | R double-hybrid *gap* (owned by another branch); M cc "MP2-based double hybrids" | `ferric-mp2/src/double_hybrid.rs::mp2_double_hybrid` | ready |
 | `opmp3` | Orbital-partitioned Padé MP3 | S `opmp3_identities_sympy.py`; R opmp3 | `ferric-mp2/src/opmp3.rs::{w_channels,pade,op_mp3,sop_mp3,ssd_opmp3}`, `ferric-mp2/src/opmp3_driver.rs::run_opmp3` | ready |
 

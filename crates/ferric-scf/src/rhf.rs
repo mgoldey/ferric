@@ -4042,6 +4042,24 @@ impl RhfState {
             }
         }
         let density_alpha = 0.5 * &d;
+        // A state that does not fill the lowest orbitals of its own F (MOM)
+        // returns its occupied orbitals first, as UHF does. A
+        // symmetry-blocked run keeps its eigenpairs (their irrep labels are
+        // recorded by column; MOM is refused there).
+        let (orb_e, c) = if inp.diag.is_blocked() {
+            (orb_e, c)
+        } else {
+            crate::uhf::exit_mos_building_density(
+                (orb_e, c),
+                crate::uhf::ExitSpin {
+                    f: &f,
+                    s: &inp.env.s,
+                    x: inp.x,
+                    d: &density_alpha,
+                    d_occ: self.d_occ.as_ref(),
+                },
+            )?
+        };
         crate::driver::warn_if_rss_over_at_stage(
             "RHF",
             "converged",
@@ -4096,6 +4114,13 @@ impl RhfState {
                     inp.env.ooc_budget,
                     energy,
                     &[(&d, &jk.k_buf, -0.25 * inp.k_mix.sr)],
+                    // RIJCOSX: `j_buf` holds the fitted J(d) of the same build.
+                    jk.df_j.is_some().then_some(crate::cosx_k::FinalPassJ {
+                        d_total: &d,
+                        j_scf: &jk.j_buf,
+                        bounds: inp.bounds,
+                        thresh: config.integral_thresh,
+                    }),
                 )?;
                 (rec.e_final, Some(rec))
             }

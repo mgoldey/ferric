@@ -27,7 +27,9 @@ The derivations, proofs and measurements for `ferric-scf` are in the ferric book
 | Global and range-separated hybrids; tuning $\omega$ | `hybrids` | [`book/src/09-kohn-sham/04-hybrids.md`](../../book/src/09-kohn-sham/04-hybrids.md) | `scripts/dft_hybrid_rsh_sympy.py` | `ks.rsh.exchange-derivative` |
 | Constrained DFT and the electron-transfer coupling | `cdft` | [`book/src/09-kohn-sham/06-cdft.md`](../../book/src/09-kohn-sham/06-cdft.md) | `scripts/cdft_constraint_coupling_sympy.py` | `ks.cdft.cofactor`, `ks.cdft.coupling`, `ks.cdft.envelope` |
 | $f_{xc}$ response kernels | `fxc` | [`book/src/09-kohn-sham/07-fxc.md`](../../book/src/09-kohn-sham/07-fxc.md) | — | — |
+| Unrestricted RI-MP2 | `unrestricted-ri-mp2` | [`book/src/10-mp2/02-unrestricted-ri-mp2.md`](../../book/src/10-mp2/02-unrestricted-ri-mp2.md) | `scripts/rohf_singles_sympy.py` | `mp2.rohf-singles` |
 | MP2-V: attenuated MP2 with a VV10 tail | `mp2-v` | [`book/src/10-mp2/08-mp2-v.md`](../../book/src/10-mp2/08-mp2-v.md) | — | — |
+| Orbital-partitioned Padé MP3 | `opmp3` | [`book/src/10-mp2/11-opmp3.md`](../../book/src/10-mp2/11-opmp3.md) | — | — |
 | Closed-shell orbital-optimized RI-MP2 | `oo-rimp2` | [`book/src/12-oo-laplace/01-oo-rimp2.md`](../../book/src/12-oo-laplace/01-oo-rimp2.md) | — | — |
 | Amplitude-threshold local MP2 | `amplitude-lmp2` | [`book/src/13-local-mp2/01-amplitude-lmp2.md`](../../book/src/13-local-mp2/01-amplitude-lmp2.md) | — | — |
 | Amplitude-threshold local OP-MP3 | `local-opmp3` | [`book/src/13-local-mp2/04-local-opmp3.md`](../../book/src/13-local-mp2/04-local-opmp3.md) | — | — |

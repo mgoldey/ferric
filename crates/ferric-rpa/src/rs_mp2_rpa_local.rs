@@ -85,6 +85,7 @@ pub fn rs_mp2_lr_rpa_local_on(
     aux.check_restricted_reference(rhf)?;
     aux.check_virtual_orbitals("rs_mp2_lr_rpa_local_on", rhf)?;
     refuse_unsupported(cfg, local, points, formulations)?;
+    ferric_scf::occupations::require_gap(sys.mol(), rhf, "local rs-mp2-rpa")?;
     let session = LocalOperatorSession::new(
         "RS-MP2-RPA",
         (sys.mol(), sys.basis(), sys.basis_set(), aux.basis()),
@@ -112,7 +113,7 @@ pub fn rs_mp2_lr_rpa_local_on(
         for &f in formulations {
             out.push(RsMp2RpaResult {
                 local_eps: Some(local.eps),
-                ..rings.assemble(f, rhf.energy)
+                ..rings.assemble(f, (rhf.energy, None))
             });
         }
     }

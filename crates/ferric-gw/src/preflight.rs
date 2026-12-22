@@ -37,7 +37,7 @@ use ferric_rpa::PdepRpaConfig;
 use ferric_scf::PreparedAux;
 
 use crate::bse::{BseMethod, BseOptions, BseSolver};
-use crate::{budget, GwConfig, GwMethod, QpContinuation};
+use crate::{budget, GwConfig};
 
 /// The sizes a pre-flight reads, taken from the prepared bases and the
 /// molecule (ECP applied) before any SCF.
@@ -96,8 +96,9 @@ fn gb(bytes: usize) -> f64 {
 const RAISE: &str = "raise the budget (memory_budget_gb= in Python, [memory] budget_gb in the \
                      CLI, or FERRIC_MEM_BUDGET_GB)";
 
-/// `b_full` (window rows x active MOs) beside the full-rank stack, against the
-/// budget: the inequality `mo_b::build_window_b` checks after the screening.
+/// `b_full` (window rows x active MOs), with a frozen core the narrowest panel
+/// of its exchange block, and the full-rank stack against the budget: the
+/// inequality `mo_b::build_window_b` checks after the screening.
 fn check_b_full(
     who: &str,
     shape: &Shape,
@@ -109,10 +110,19 @@ fn check_b_full(
     let n_act = shape.nbf.saturating_sub(frozen_core);
     let b_full = budget::b_full_rows_bytes(shape.naux, rows, n_act);
     let stack = full_rank_stack_bytes(shape, pdep_cfg);
-    let need = b_full.saturating_add(stack);
+    let core = budget::core_exchange_bytes(shape.naux, rows, frozen_core.min(1), 1);
+    let need = b_full.saturating_add(stack).saturating_add(core);
     if need <= budget_bytes {
         return Ok(());
     }
+    let core_note = if core > 0 {
+        format!(
+            " plus one frozen orbital's exchange block ({:.2} GB)",
+            gb(core)
+        )
+    } else {
+        String::new()
+    };
     let stack_note = if stack > 0 {
         format!(
             " plus the full-rank inverse-dielectric stack ({} x {n}x{n} = {:.2} GB; \
@@ -126,7 +136,7 @@ fn check_b_full(
     };
     Err(FerricError::MemoryExhausted(format!(
         "{who}: refused before the reference SCF: the dressed MO tensor b_full \
-         ({}x{rows}x{n_act} f64 = {:.2} GB){stack_note} needs {:.2} GB, but the memory budget \
+         ({}x{rows}x{n_act} f64 = {:.2} GB){core_note}{stack_note} needs {:.2} GB, but the memory budget \
          is {:.2} GB (estimated with nbf = {} in place of the MO count). To fit: a larger \
          frozen_core, a smaller orbital or auxiliary basis, or {RAISE}.",
         shape.naux,
@@ -211,7 +221,7 @@ pub fn gw_planes(
     )
 }
 
-/// The plane checks of [`bse`], on a [`Shape`]: the all-MO `b_full` its G0W0
+/// The plane checks of [`bse`], on a [`Shape`]: the all-active-MO `b_full` its G0W0
 /// step builds (beside the full-rank stack), and with the dense solver the
 /// `(ia)` matrices `check_bse_dense_alloc` counts.
 pub fn bse_planes(
@@ -223,15 +233,9 @@ pub fn bse_planes(
 ) -> Result<(), FerricError> {
     let who = method.driver();
     let budget_bytes = ferric_core::memory::resolve_budget_bytes(pdep_cfg.memory_budget_bytes);
-    // The G0W0 step of `run_bse`: every MO, Padé continuation.
-    let gw_cfg = GwConfig {
-        method: GwMethod::G0W0,
-        qp_mos: Some(0..shape.nbf),
-        qp_continuation: QpContinuation::Pade,
-        frozen_core,
-        ..Default::default()
-    };
-    let rows = crate::sigma_rows(&(0..shape.nbf), shape.nocc, &gw_cfg, pdep_cfg);
+    // The G0W0 step of `run_bse`: every active MO.
+    let gw_cfg = crate::bse::bse_gw_config(shape.nbf, frozen_core, pdep_cfg);
+    let rows = crate::sigma_rows(&qp_window(shape, &gw_cfg), shape.nocc, &gw_cfg, pdep_cfg);
     check_b_full(who, shape, rows.len(), frozen_core, pdep_cfg, budget_bytes)?;
     if !matches!(opts.solver, BseSolver::Dense) {
         return Ok(());
@@ -346,6 +350,33 @@ mod tests {
             &BseOptions::default()
         )
         .is_err());
+    }
+
+    /// The BSE `b_full` is square in the active MOs: a frozen core shrinks
+    /// both of its orbital axes, and the bar moves with it.
+    #[test]
+    fn a_frozen_core_shrinks_both_axes_of_the_bse_b_full() {
+        let s = Shape {
+            nbf: 100,
+            naux: 400,
+            nocc: 10,
+        };
+        let davidson = BseOptions {
+            solver: BseSolver::Davidson {
+                n_roots: 4,
+                settings: Default::default(),
+            },
+            pcm: None,
+        };
+        // Beside it, one frozen orbital's column of the exchange block.
+        let at =
+            budget::b_full_rows_bytes(400, 96, 96) + budget::core_exchange_bytes(400, 96, 1, 1);
+        assert!(at < budget::b_full_rows_bytes(400, 100, 96));
+        let fits =
+            |budget, fc| bse_planes(&s, &pdep(1e-4, budget), fc, BseMethod::Tda, &davidson).is_ok();
+        assert!(fits(at, 4));
+        assert!(!fits(at - 1, 4));
+        assert!(!fits(at, 0));
     }
 
     #[test]

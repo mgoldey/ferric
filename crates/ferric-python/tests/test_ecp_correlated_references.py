@@ -208,14 +208,17 @@ def test_double_hybrid_reference_is_run_dft_or_run_uks():
     assert abs(udh.e_ks - ferric.run_uks(hi(1, 2), bs, "B2PLYP").energy) < EREF
 
 
-def test_linlccd_reference_is_run_rhf_and_drpa_refuses_the_ecp():
+def test_linlccd_and_drpa_references_are_run_rhf():
     bs, aux = bases()
     r = ferric.run_linlccd(hi(), bs, aux)
     assert abs(r["rhf_energy"] - rhf().energy) < EREF
-    # The dRPA amplitude solver counts valence virtuals in a localized
-    # basis, which ECP atoms break: it refuses rather than mis-count.
-    with pytest.raises(RuntimeError, match="ECP atoms"):
-        ferric.run_drpa(hi(), bs, aux)
+    # The dRPA amplitude solver at eps = 0, on localized virtuals, against
+    # the canonical plasmon formula.
+    d = ferric.run_drpa(
+        hi(), bs, aux, local="amplitude-threshold", eps=0.0, compute_reference=True
+    )
+    assert abs(d["rhf_energy"] - rhf().energy) < EREF
+    assert abs(d["e_corr"] - d["e_corr_plasmon_canonical"]) < 1e-8
 
 
 def test_tune_omega_references_are_run_dft_and_run_uks():
@@ -270,22 +273,15 @@ def test_a_molecule_reused_from_an_ecp_run_is_all_electron_in_sto3g():
     assert abs(ferric.run_rhf(moved, sto).energy - e_fresh) < 1e-8
 
 
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda bs, aux: ferric.run_rimp2(
-            hi(), bs, aux, local="amplitude-threshold", eps=1e-4
-        ),
-        lambda bs, aux: ferric.run_linlccd(
-            hi(), bs, aux, local="amplitude-threshold", eps=1e-4
-        ),
-        lambda bs, aux: ferric.run_drpa_scan(hi(), bs, aux, [1e-3]),
-        lambda bs, aux: ferric.run_opmp3(
-            hi(), bs, auxbasis=aux, local="amplitude-threshold", eps=1e-4
-        ),
-    ],
-    ids=["local_rimp2", "local_linlccd", "drpa_scan", "local_opmp3"],
-)
-def test_local_correlation_refuses_an_ecp_basis(call):
-    with pytest.raises(RuntimeError, match="ECP atoms"):
-        call(*bases())
+def test_local_correlation_at_eps_zero_is_exact_on_an_ecp_basis():
+    # eps = 0 keeps every amplitude, so each local method equals its canonical
+    # solver if and only if the localized virtuals span the virtual space.
+    bs, aux = bases()
+    kw = {"local": "amplitude-threshold", "eps": 0.0, "compute_reference": True}
+    mp2 = ferric.run_rimp2(hi(), bs, aux, cg_energy_target="strict", **kw)
+    assert abs(mp2.mp2_corr - mp2.local["e_corr_canonical_ri"]) < 1e-8
+    lcc = ferric.run_linlccd(hi(), bs, aux, **kw)
+    assert abs(lcc["e_corr"] - lcc["local"]["e_corr_exact"]) < 1e-8
+    mp3 = ferric.run_opmp3(hi(), bs, auxbasis=aux, **kw)
+    for k, e in mp3.correlation.items():
+        assert abs(e - mp3.local["canonical"][k]) < 1e-8, k

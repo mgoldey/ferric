@@ -49,6 +49,7 @@ pub fn mp2_polarizability_analytic(
     rhf: &ScfResult,
     mp2_config: &RiMp2Config,
 ) -> Result<Mp2Polarizability, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "MP2 polarizability")?;
     analytic_alpha_relaxed(ctx, mol, obs, dfbs, op, bounds, rhf, mp2_config)
 }
 
@@ -224,6 +225,7 @@ pub fn mp2_polarizability_analytic_hf(
     if !matches!(rhf.spin, Spin::Restricted) {
         return Err(FerricError::General("cpks HF α: Restricted only".into()));
     }
+    ferric_scf::occupations::require_gap(mol, rhf, "HF polarizability")?;
     let c = rhf.mos_r();
     let eps = rhf.eps_r();
     let nocc = (mol.nelec() / 2) as usize;

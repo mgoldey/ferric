@@ -1,27 +1,25 @@
-//! The peak `u_mp3` pre-flights and charges is checked against the Rust heap,
-//! through a counting global allocator.
+//! The peak `u_mp3` and `u_mp3_w` pre-flight and charge is checked against
+//! the Rust heap, through a counting global allocator.
 //!
-//! `u_mp3_peak_bytes` is derived by reading the driver, so a misread (a copy
-//! a permutation makes, a block alive one stage longer than it looks) would
-//! sit in both the formula and any re-derivation of it. The live-heap
-//! high-water of the call is the independent construction.
+//! The plan is derived by reading the driver, so a misread (a copy a
+//! permutation makes, a block alive one stage longer than it looks) would sit
+//! in both the plan and any re-derivation of it. The live-heap high-water of
+//! the call is the independent construction.
 //!
-//! # The window, derived
+//! # The window
 //!
-//! `measured − charged` must lie in `[0, SLACK]`:
+//! `measured - charged <= SLACK = 16 KiB`: the heap holds no tensor the plan
+//! leaves out. What the plan excludes is O(n) bookkeeping (orbital energies,
+//! labels, shell lists, the engine pool) and, on a ONE-thread rayon pool, one
+//! worker's transform scratch.
 //!
-//! * `>= 0`: the charge never claims more than the heap held.
-//! * `<= SLACK = 16 KiB`: what the formula deliberately excludes, O(n)
-//!   bookkeeping (orbital-energy vectors, labels, shell lists, the engine
-//!   pool) and, on a ONE-thread rayon pool, one worker's transform scratch
-//!   (`d1·nbas` per aux row, ≤ 24·5 f64 here). Every counted term is larger:
-//!   the smallest held block is OH's ββ OVOV, 4²·19² f64 = 46 KiB.
+//! `measured >= FILL * charged`: the plan is not a loose bound. It is an upper
+//! bound where a stage's parts peak at different moments (the widest ring
+//! product beside the widest kernels, say), so equality is not required;
+//! [`FILL`] = 0.8.
 //!
-//! The fixture is OH ²Π UHF / cc-pVDZ (+ cc-pVDZ-RI), RI and exact.
-//!
-//! Measured 2026-11-14: gap 466 B (RI) and 468 B (exact). Mutation: dropping
-//! one doubles block from the ring stage of `amplitude_stage_elems`
-//! (`5 * s` → `4 * s`) fails here with a gap of 102 066 B.
+//! OH ²Π UHF / cc-pVDZ (+ cc-pVDZ-RI), RI and exact, energies and `W`, at an
+//! ample budget and at the narrowest plan (stores on disk or recomputed).
 //!
 //! Keep this file to ONE test: the counting allocator sees every thread.
 
@@ -33,10 +31,12 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::u_mp3::{u_mp3, UMp3Config, UMp3Eri};
+use ferric_mp2::third_order::Output;
+use ferric_mp2::u_mp3::{u_mp3, u_mp3_plan, u_mp3_w, UMp3Config, UMp3Eri, UMp3SpinReference};
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::uhf::solve_uhf;
+use ferric_tensors::store::StoragePolicy;
 
 struct Counting;
 static LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -85,6 +85,8 @@ unsafe impl GlobalAlloc for Counting {
 static COUNTING: Counting = Counting;
 
 const SLACK: usize = 16 * 1024;
+/// The least part of the charge the heap must reach.
+const FILL: f64 = 0.8;
 const AMPLE: usize = 64_000_000_000;
 
 fn heap_peak<T>(f: impl FnOnce() -> T) -> usize {
@@ -106,7 +108,7 @@ fn charged<T>(f: impl FnOnce() -> T) -> usize {
 }
 
 #[test]
-fn u_mp3_charge_sits_just_under_the_measured_heap_peak() {
+fn u_mp3_charge_covers_the_measured_heap_peak() {
     std::env::set_var("FERRIC_MEM_BUDGET_GB", "64");
     std::env::remove_var("FERRIC_OOC_BUDGET_GB");
     std::env::remove_var("FERRIC_ERI3_BUDGET_GB");
@@ -132,19 +134,48 @@ fn u_mp3_charge_sits_just_under_the_measured_heap_peak() {
         .num_threads(1)
         .build()
         .expect("1-thread pool");
+    let spins = [
+        (uhf.mos_a(), uhf.eps_a(), mol.nelec() as usize / 2 + 1),
+        (uhf.mos_b(), uhf.eps_b(), mol.nelec() as usize / 2),
+    ]
+    .map(|(mos, eps, nocc)| UMp3SpinReference { mos, eps, nocc });
+    let mut failed = Vec::new();
     for (label, eri) in [("RI", UMp3Eri::Ri { aux: &aux }), ("exact", UMp3Eri::Exact)] {
-        let call = || u_mp3(&mol, &obs, op, &uhf, eri, &UMp3Config::default()).unwrap();
-        let measured = one.install(|| heap_peak(call));
-        let charge = one.install(|| charged(call));
-        eprintln!(
-            "U-MP3 {label}: heap high-water {measured} B, charge {charge} B, gap {} B",
-            measured as i64 - charge as i64
-        );
-        assert!(
-            charge <= measured && measured - charge <= SLACK,
-            "U-MP3 {label}: heap high-water {measured} B vs charge {charge} B \
-             (gap {} B, allowed [0, {SLACK}])",
-            measured as i64 - charge as i64
-        );
+        let r = u_mp3(&mol, &obs, op, &uhf, eri, &UMp3Config::default()).unwrap();
+        for output in [Output::Energies, Output::W] {
+            let on = (StoragePolicy::Auto, None);
+            let (_, floor) = u_mp3_plan(r.dims, r.eri, output, 0, on);
+            for budget in [AMPLE, floor.peak_bytes()] {
+                let config = UMp3Config {
+                    memory_budget_bytes: Some(budget),
+                    ..Default::default()
+                };
+                let call = || match output {
+                    Output::Energies => {
+                        let r = u_mp3(&mol, &obs, op, &uhf, eri, &config).unwrap();
+                        r.e3.total()
+                    }
+                    Output::W => {
+                        let r = u_mp3_w(&obs, op, spins, eri, &config).unwrap();
+                        r.e3.total()
+                    }
+                };
+                let measured = one.install(|| heap_peak(call));
+                let charge = one.install(|| charged(call));
+                let gap = measured as i64 - charge as i64;
+                eprintln!(
+                    "U-MP3 {label} {output:?} at {budget} B: heap high-water {measured} B, \
+                     charge {charge} B, gap {gap} B"
+                );
+                assert!(charge <= budget);
+                if gap > SLACK as i64 || (measured as f64) < FILL * charge as f64 {
+                    failed.push(format!("{label} {output:?} at {budget}: gap {gap} B"));
+                }
+            }
+        }
     }
+    assert!(
+        failed.is_empty(),
+        "heap outside the plan's window: {failed:?}"
+    );
 }

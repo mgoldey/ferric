@@ -315,11 +315,13 @@ fn full_plan(
                 Lifetime::Transient,
             );
         }
-        Some(LadderRoute::Ri { block }) => plan.reserve(
-            "RI pp ladder scratch (packed tau+-, a-block panel, Z+- rows)",
-            ri_ladder_undressed_scratch_elems(no, nv, block),
-            Lifetime::Transient,
-        ),
+        Some(LadderRoute::Ri { block }) => {
+            plan.reserve(
+                "RI pp ladder scratch (packed tau+-, a-block panel, Z+- rows)",
+                ri_ladder_undressed_scratch_elems(no, nv, block),
+                Lifetime::Transient,
+            );
+        }
         None => {}
     }
     plan
@@ -473,6 +475,7 @@ pub(crate) fn cs_linlccd(
                 .into(),
         ));
     }
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, cfg.frozen_core, "LinLCCD")?;
     let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
     let first_occ = cfg.frozen_core;
     let no = active_occ(nocc_total, first_occ)?;

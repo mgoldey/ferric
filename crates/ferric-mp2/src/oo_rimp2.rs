@@ -2250,6 +2250,7 @@ pub fn oo_ri_mp2(
         rhf.relativistic,
         "orbital-optimized MP2 (it rebuilds the nonrelativistic core Hamiltonian)",
     )?;
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, config.frozen_core, "OO-MP2")?;
     let nbas = obs.nbasis();
     let nelec = mol.nelec() as usize;
     let nocc_total = nelec / 2;

@@ -1,18 +1,51 @@
-//! Spin-blocked unrestricted MP3 that keeps the first- and second-order
-//! doubles amplitudes `c^(1)` and `c^(2)`.
+//! Spin-blocked unrestricted MP2, MP3 and `W` matrices of the OP-MP3 family,
+//! from tensor stores.
 //!
-//! The amplitudes are held in three spin blocks, as in [`crate::u_rimp2`]:
-//! αα `[i,j,a,b]`, ββ `[I,J,A,B]` and αβ `[i,J,a,B]` (α first). With
+//! The doubles amplitudes are held in three spin blocks: αα `(i<j, a<b)`, ββ
+//! `(I<J, A<B)` and αβ `(iJ, aB)` (α first)
+//! ([`SpinPair`](ferric_tensors::contract::spin_ladder::SpinPair)). With
 //! `D = ε_i + ε_j − ε_a − ε_b`,
 //!
 //! ```text
-//! c^(1) = K / D,   K^σσ_ijab = (ia|jb) − (ib|ja),   K^αβ_iJaB = (ia|JB)
-//! c^(2) = R / D,   R the MP3 doubles residual of c^(1)  (crate::u_mp3_residual)
-//! E^(n) = ¼ Σ c^(n−1)_aa K_aa + ¼ Σ c^(n−1)_bb K_bb + Σ c^(n−1)_ab K_ab
+//! T1 = K / D,   K^σσ_ijab = (ia|jb) − (ib|ja),   K^αβ_iJaB = (ia|JB)
+//! R  = the MP3 doubles residual of T1 (below),   c^(2) = R / D
+//! E2 = ¼ Σ T1_aa K_aa + ¼ Σ T1_bb K_bb + Σ T1_ab K_ab
+//! E3 = ¼ Σ T1_aa R_aa + ¼ Σ T1_bb R_bb + Σ T1_ab R_ab
 //! ```
 //!
-//! so `E^(2)` and `E^(3)` come out per channel: the αα + ββ sum is the
-//! same-spin part and αβ the opposite-spin part (`u_rimp2`'s split).
+//! so `E2` and `E3` come out per channel: the αα + ββ sum is the same-spin
+//! part and αβ the opposite-spin part. `¼ Σ` over a full same-spin block is
+//! the plain sum over its strict pairs.
+//!
+//! # Residual
+//!
+//! In spin orbitals (canonical or semicanonical, doubles only),
+//!
+//! ```text
+//! R_ijab = ½ Σ_cd ⟨ab‖cd⟩ c_ijcd + ½ Σ_kl ⟨kl‖ij⟩ c_klab
+//!        + P(ij) P(ab) Σ_kc ⟨kb‖cj⟩ c_ikac
+//! ```
+//!
+//! with `P(ij)P(ab) X = X_ijab − X_jiab − X_ijba + X_jiba`. Lower case is α,
+//! upper case β; `t` is `T1`, `(pq|rs)` chemist:
+//!
+//! ```text
+//! αα:  Σ_cd (ac|bd) t_ijcd + Σ_kl (ki|lj) t_klab + P(ij)P(ab) X_iajb
+//!      X_iajb = Σ_kc M^α_kc,jb t^αα_ikac + Σ_KC (KC|jb) t^αβ_iKaC
+//! ββ:  the same with α ↔ β; its mixed ring is Σ_kc (kc|JB) t^αβ_kIcA
+//! αβ:  Σ_cD (ac|BD) t_iJcD + Σ_kL (ki|LJ) t_kLaB
+//!      + Σ_kc (kc|JB) t^αα_ikac + Σ_KC M^β_KC,JB t^αβ_iKaC
+//!      + Σ_kc M^α_ia,kc t^αβ_kJcB + Σ_KC (ia|KC) t^ββ_JKBC
+//!      − Σ_kC (ki|BC) t^αβ_kJaC − Σ_Kc (KJ|ac) t^αβ_iKcB
+//! M^σ_kc,jb = (kc|jb) − (kj|bc)
+//! ```
+//!
+//! The rings run over one occupied `k` of spin `σ` at a time (`ring_sweep`).
+//! With `τ` the other spin and the three kernels `M^σ_k`, `g_k = (kc|JB)` and
+//! `J_k = (ki|BC)`, that `k` contributes five products, and the two spins
+//! together give every term above. Proof of the block formulas:
+//! `scripts/ump3_spin_blocks_sympy.py`; derivation:
+//! `book/src/10-mp2/09-mp3.md#mp3-spin-blocked-unrestricted-mp3`.
 //!
 //! # References
 //!
@@ -23,32 +56,48 @@
 //!
 //! # Integrals
 //!
-//! [`UMp3Eri::Ri`](crate::u_mp3::UMp3Eri::Ri) (Coulomb-metric RI, the same B build as [`crate::mp3`]) or
-//! [`UMp3Eri::Exact`](crate::u_mp3::UMp3Eri::Exact) (dense four-centre AO tensor, O(nbas⁴) memory).
+//! [`UMp3Eri::Ri`](crate::u_mp3::UMp3Eri::Ri) (metric RI of `op`) or
+//! [`UMp3Eri::Exact`](crate::u_mp3::UMp3Eri::Exact) (dense four-centre AO tensor,
+//! O(nbas⁴) memory). Both run the same code ([`crate::u_mp3_eri`]).
 //!
 //! # Memory
 //!
-//! The whole call is pre-flighted against the resolved budget before the first
-//! large allocation, with ONE peak ([`u_mp3_peak_bytes`](crate::u_mp3::u_mp3_peak_bytes)) that is both checked
-//! and charged to the shared pool. The largest spin-blocked VVVV piece is at
-//! most `max(nv_α, nv_β)⁴` (exact; the RI path holds one `nv³` slab at a time),
-//! against `(2nv)⁴ = 16 nv⁴` for the spin-orbital [`crate::mp3`]. The returned
-//! [`UMp3Result`](crate::u_mp3::UMp3Result) keeps `K`, `c^(1)` and `c^(2)` and holds a pool charge for
-//! exactly those nine blocks.
+//! `T1` per block and `B_vv` per spin are stores
+//! ([`ferric_tensors::store`]), decided together with, for the `W` matrices,
+//! `R` and its pp ladders. Energies alone keep neither: each block of the pp
+//! ladder is overlapped with `T1` as it is formed, and the other terms a panel
+//! of occupied pairs at a time. The widths are a function of the shape and the
+//! budget ([`crate::third_order`]), so memory, disk and recompute give the same
+//! bits, at any thread count. The whole call is pre-flighted before the first
+//! large allocation, and the peak it checks is the one it charges to the
+//! shared pool ([`u_mp3_plan`](crate::u_mp3::u_mp3_plan)).
 
+use crate::opmp3::{WChannels, WMatrices};
+use crate::opmp3_reference::occupations;
 use crate::rimp2::active_occ;
-use crate::u_mp3_eri::{
-    build_ri_spins, exact_block_transient, EriSource, Space, SpinOrbitals, ALPHA, BETA,
+use crate::third_order::{
+    decide_run, decide_third_order, recompute_elems, setup_elems, third_order_widths, Extents,
+    Output, ThirdOrderJob, Widths,
 };
-use crate::u_mp3_residual::{mp3_residual, perm_std, RingInputs};
+use crate::u_mp3_eri::{
+    exact_block_transient, Integrals, Space, SpinIdx, SpinOrbitals, ALPHA, BETA, VV_SPIN_LABELS,
+};
+use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::pool::Reservation;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_integrals::threeindex;
 use ferric_scf::{ScfResult, Spin};
-use ndarray::{Array4, Zip};
+use ferric_tensors::contract::panels::{form_rows, gemm_acc, row_panels_gemm_acc};
+use ferric_tensors::contract::rings::{last_first, strict_slab, Fixed, SlabPanel, StrictPanel};
+use ferric_tensors::contract::spin_ladder::{
+    hole_matrix, spin_ladder, spin_ladder_block_elems, spin_ladder_into, strict_hole_matrix,
+    LadderOut, SpinLadder, SpinPair,
+};
+use ferric_tensors::store::{placed, PanelStore, Residency, StoragePolicy, StoreWant, Tier};
+use ndarray::{s, Array2, Array4, ArrayView2, ArrayViewMut2};
+use rayon::prelude::*;
 
 /// Which integrals the driver uses.
 #[derive(Debug, Clone, Copy)]
@@ -80,7 +129,7 @@ pub struct UMp3Config {
     pub memory_budget_bytes: Option<usize>,
 }
 
-/// Doubles tensors in the three stored spin blocks.
+/// Doubles tensors in the three spin blocks, every index run in full.
 #[derive(Debug, Clone)]
 pub struct SpinBlockedDoubles {
     /// αα block `[i, j, a, b]`, antisymmetric in `ij` and in `ab`.
@@ -89,18 +138,6 @@ pub struct SpinBlockedDoubles {
     pub bb: Array4<f64>,
     /// αβ block `[i, J, a, B]` (α occupied, β occupied, α virtual, β virtual).
     pub ab: Array4<f64>,
-}
-
-impl SpinBlockedDoubles {
-    /// Elements held by the three blocks.
-    pub fn len(&self) -> usize {
-        self.aa.len() + self.bb.len() + self.ab.len()
-    }
-
-    /// Whether every block is empty.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
 }
 
 /// An energy split by spin channel (Hartree).
@@ -150,12 +187,8 @@ pub struct UMp3Dims {
     pub frozen_core: usize,
 }
 
-/// Result of [`u_mp3`]: channel energies plus the amplitudes and integrals a
-/// W-matrix build (`W_ij = ⅛ Σ_kab c_ikab ⟨jk‖ab⟩ + i↔j`) needs.
-///
-/// Not `Clone`: it holds a pool reservation for the nine tensors (see
-/// [`crate::u_rimp2::UMp2Amplitudes`] for why a clone cannot carry one).
-#[derive(Debug)]
+/// Result of [`u_mp3`]: the channel energies of a run.
+#[derive(Debug, Clone)]
 #[must_use]
 pub struct UMp3Result {
     /// Reference SCF energy (Hartree).
@@ -166,23 +199,12 @@ pub struct UMp3Result {
     pub e3: UMp3Channels,
     /// `e_ref + e2 + e3`.
     pub e_total: f64,
-    /// `⟨ij‖ab⟩` (αα, ββ) and `⟨iJ|aB⟩ = (ia|JB)` (αβ).
-    pub ints: SpinBlockedDoubles,
-    /// First-order amplitudes `c^(1) = K / D`.
-    pub c1: SpinBlockedDoubles,
-    /// Second-order amplitudes `c^(2) = R / D`.
-    pub c2: SpinBlockedDoubles,
-    /// Active occupied orbital energies `[α, β]` used in `D`.
-    pub eps_occ: [Vec<f64>; 2],
-    /// Virtual orbital energies `[α, β]` used in `D`.
-    pub eps_vir: [Vec<f64>; 2],
     /// Orbital counts.
     pub dims: UMp3Dims,
     /// Integrals used.
     pub eri: UMp3EriKind,
     /// Bytes the call pre-flighted and charged at its peak.
     pub peak_bytes: usize,
-    _charge: Reservation,
 }
 
 impl UMp3Result {
@@ -204,20 +226,38 @@ impl std::fmt::Display for UMp3Result {
     }
 }
 
-/// `(nocc_α, nocc_β)` from the electron count and multiplicity.
-fn occupations(mol: &Molecule) -> Result<(usize, usize), FerricError> {
-    let nelec = mol.nelec() as i64;
-    let two_s = mol.multiplicity as i64 - 1;
-    if two_s < 0 || nelec < two_s || (nelec + two_s) % 2 != 0 {
-        return Err(FerricError::General(format!(
-            "u_mp3: {nelec} electrons cannot have multiplicity {}",
-            mol.multiplicity
-        )));
-    }
-    Ok((
-        ((nelec + two_s) / 2) as usize,
-        ((nelec - two_s) / 2) as usize,
-    ))
+/// Result of [`u_mp3_w`]: the `W` matrices and the channel energies, their
+/// traces.
+#[derive(Debug, Clone)]
+#[must_use]
+pub struct UMp3W {
+    /// `W^(2)` and `W^(3)` per spin and channel.
+    pub w: WMatrices,
+    /// Second-order energy by channel.
+    pub e2: UMp3Channels,
+    /// Third-order energy by channel.
+    pub e3: UMp3Channels,
+    /// Orbital counts.
+    pub dims: UMp3Dims,
+    /// Bytes the call pre-flighted and charged at its peak.
+    pub peak_bytes: usize,
+}
+
+/// The integrals and amplitudes of a run as dense spin blocks
+/// ([`u_mp3_doubles`]).
+///
+/// Not `Clone`: it holds a pool reservation for the nine tensors (see
+/// [`crate::u_rimp2::UMp2Amplitudes`] for why a clone cannot carry one).
+#[derive(Debug)]
+#[must_use]
+pub struct UMp3Doubles {
+    /// `⟨ij‖ab⟩` (αα, ββ) and `⟨iJ|aB⟩ = (ia|JB)` (αβ).
+    pub ints: SpinBlockedDoubles,
+    /// First-order amplitudes `c^(1) = K / D`.
+    pub c1: SpinBlockedDoubles,
+    /// Second-order amplitudes `c^(2) = R / D`.
+    pub c2: SpinBlockedDoubles,
+    _charge: Reservation,
 }
 
 /// One spin's active orbitals from full MO coefficients and energies.
@@ -250,6 +290,7 @@ fn reference_orbitals(
     scf: &ScfResult,
     frozen_core: usize,
 ) -> Result<[SpinOrbitals; 2], FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, scf, frozen_core, "MP3")?;
     let (na, nb) = occupations(mol)?;
     if matches!(scf.spin, Spin::Restricted) {
         if na != nb {
@@ -268,238 +309,1116 @@ fn reference_orbitals(
     ])
 }
 
-fn prod(d: [usize; 4]) -> usize {
-    d.iter().fold(1usize, |p, &x| p.saturating_mul(x))
+/// The spin blocks in store order: their spins and their name.
+const BLOCKS: [(SpinIdx, SpinIdx); 3] = [(ALPHA, ALPHA), (BETA, BETA), (ALPHA, BETA)];
+/// The αβ entry of [`BLOCKS`].
+const AB: usize = 2;
+
+const T1_LABELS: [&str; 3] = ["T1 aa (i<j)x(a<b)", "T1 bb (i<j)x(a<b)", "T1 ab (iJ)x(aB)"];
+const R_LABELS: [&str; 3] = [
+    "residual R aa (i<j)x(a<b)",
+    "residual R bb (i<j)x(a<b)",
+    "residual R ab (iJ)x(aB)",
+];
+const Z_LABELS: [&str; 3] = [
+    "pp ladder Z aa, rows (a<b)",
+    "pp ladder Z bb, rows (a<b)",
+    "pp ladder Z ab, rows (B,a)",
+];
+
+/// A spin-blocked run as the planner sees it.
+#[derive(Debug, Clone, Copy)]
+struct OpenJob {
+    dims: UMp3Dims,
+    exact: bool,
+    output: Output,
 }
 
-/// Elements co-resident when the source builds the block of dims `d` (the
-/// output itself for RI, the quarter-transform intermediates for exact).
-fn block_cost(exact: bool, nbas: usize, d: [usize; 4]) -> usize {
-    if exact {
-        exact_block_transient(nbas, d).max(prod(d))
-    } else {
-        prod(d)
-    }
+/// Where the stores of a run live, in the order of [`BLOCKS`] and per spin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UMp3Tiers {
+    /// `T1` per block (memory or disk).
+    pub t1: [Tier; 3],
+    /// `R` per block (memory or disk); unused for energies alone.
+    pub r: [Tier; 3],
+    /// The pp ladders kept while `R` is formed in panels (memory or disk).
+    pub z: [Tier; 3],
+    /// `B_vv` per spin; unused with exact integrals.
+    pub b_vv: [Tier; 2],
 }
 
-/// The RI source build: `3A²` (metric, its Cholesky copy and `L⁻¹`), then
-/// the one-pass dressing ([`crate::mo_factors::dressed_mo_blocks_dense`]):
-/// `V^{-1/2}`, the AO 3-index tensor and all six output blocks, beside the
-/// widest moment of one aux chunk of `q ≤ MO_STREAM_CHUNK` rows. Within a
-/// chunk each spin's `ov` and `oo` share the half-transform `q·o·n`, which
-/// stays cached through that spin's `vv`; the next spin's half is formed
-/// before the previous one is dropped.
-fn ri_build_elems(dm: &UMp3Dims) -> usize {
-    let (a, n) = (dm.naux, dm.nbas);
-    let q = a.min(crate::rimp2::MO_STREAM_CHUNK);
-    let spin = |o: usize, v: usize| {
-        let half = prod3(q, o, n);
-        let widest = (o * v).max(o * o).max(v * v);
-        let blocks = a.saturating_mul(o * v + o * o + v * v);
-        (half, half.saturating_add(q.saturating_mul(widest)), blocks)
-    };
-    let (half_a, chunk_a, out_a) = spin(dm.no_a, dm.nv_a);
-    let (half_b, chunk_b, out_b) = spin(dm.no_b, dm.nv_b);
-    let chunk = chunk_a.max(chunk_b).max(half_a.saturating_add(half_b));
-    prod3(a, a, 1)
-        .saturating_add(prod3(a, n, n))
-        .saturating_add(out_a)
-        .saturating_add(out_b)
-        .saturating_add(chunk)
-        .max(prod3(a, a, 3))
-}
-
-fn prod3(a: usize, b: usize, c: usize) -> usize {
-    a.saturating_mul(b).saturating_mul(c)
-}
-
-/// Peak elements of the amplitude stage on top of the held source, stage by
-/// stage in the order [`u_mp3`] and [`crate::u_mp3_residual::mp3_residual`]
-/// allocate (`s_xy` is one spin block of a doubles tensor, `S` all three):
-///
-/// ```text
-/// ovov αα, ββ, αβ builds   (g, K) pairs accumulate to 2S        + one block build
-/// c^(1)                     3S (g, K, c1)
-/// residual R                4S; ring kernels M^σ in place of g   + one oovv build
-/// ring GEMMs                5S (+ the three T^σσ' copies)        + one product
-/// exchange rings (αβ)       3S (K, c1, R)  + block + its copy, then copy + T + product
-/// hole ladders              3S + oooo block + its copy
-/// particle ladders          3S + (exact: full vvvv block) + slab, its copy, one output
-/// ```
-fn amplitude_stage_elems(dm: &UMp3Dims, exact: bool) -> usize {
-    let (oa, ob, va, vb, n) = (dm.no_a, dm.no_b, dm.nv_a, dm.nv_b, dm.nbas);
-    let bc = |d: [usize; 4]| block_cost(exact, n, d);
-    let (saa, sbb, sab) = (
-        prod([oa, oa, va, va]),
-        prod([ob, ob, vb, vb]),
-        prod([oa, ob, va, vb]),
-    );
-    let s = saa + sbb + sab;
-    let builds = bc([oa, va, oa, va])
-        .max(2 * saa + bc([ob, vb, ob, vb]))
-        .max(2 * (saa + sbb) + bc([oa, va, ob, vb]))
-        .max(3 * s);
-    let ring =
-        (4 * s + bc([oa, oa, va, va]).max(bc([ob, ob, vb, vb]))).max(5 * s + saa.max(sbb).max(sab));
-    let exchange = |d: [usize; 4]| {
-        let z = prod(d);
-        bc(d).max(2 * z).max(z + 2 * sab)
-    };
-    let exch = exchange([oa, oa, vb, vb]).max(exchange([va, va, ob, ob]));
-    let hole = |d: [usize; 4]| bc(d).max(2 * prod(d));
-    let holes = hole([oa, oa, oa, oa])
-        .max(hole([ob, ob, ob, ob]))
-        .max(hole([oa, oa, ob, ob]));
-    // RI: the slab, its [c,d,b] copy and one output; exact: the whole block
-    // with the slab borrowed from it, plus the copy and the output.
-    let ladder = |v1: usize, v2: usize, o12: usize| {
-        let copy_and_out = v1 * v2 * v2 + o12 * v2;
-        if exact {
-            bc([v1, v1, v2, v2]).max(prod([v1, v1, v2, v2]) + copy_and_out)
+impl UMp3Tiers {
+    /// Every store at `tier` (amplitudes that would be recomputed: on disk).
+    pub fn all(tier: Tier) -> Self {
+        let kept = if tier == Tier::Recompute {
+            Tier::Disk
         } else {
-            v1 * v2 * v2 + copy_and_out
+            tier
+        };
+        UMp3Tiers {
+            t1: [kept; 3],
+            r: [kept; 3],
+            z: [kept; 3],
+            b_vv: [tier; 2],
         }
-    };
-    let ladders = ladder(va, va, oa * oa)
-        .max(ladder(va, vb, oa * ob))
-        .max(ladder(vb, vb, ob * ob));
-    builds.max(ring).max(3 * s + exch.max(holes).max(ladders))
+    }
 }
 
-/// Bytes [`u_mp3`] holds at its co-resident peak: the orbital copies, then the
-/// max of the source build and (held source + amplitude stage).
-///
-/// Excluded: O(n) vectors (orbital energies), per-rayon-worker scratch inside
-/// the AO integral and 3-index transforms (it reads the thread count, which
-/// must not decide admission), and an ROHF reference's semicanonical copy,
-/// which is dropped before the gate runs.
-pub fn u_mp3_peak_bytes(dm: &UMp3Dims, exact: bool) -> usize {
-    let n = dm.nbas;
-    let coeffs = n.saturating_mul(dm.no_a + dm.nv_a + dm.no_b + dm.nv_b);
-    let (build, held) = if exact {
-        let ao = n.saturating_pow(4);
-        (ao, ao)
-    } else {
-        let a = dm.naux;
-        let held = a.saturating_mul(
-            dm.no_a * dm.no_a
-                + dm.no_a * dm.nv_a
-                + dm.nv_a * dm.nv_a
-                + dm.no_b * dm.no_b
-                + dm.no_b * dm.nv_b
-                + dm.nv_b * dm.nv_b,
+impl OpenJob {
+    fn no(&self) -> [usize; 2] {
+        [self.dims.no_a, self.dims.no_b]
+    }
+
+    fn nv(&self) -> [usize; 2] {
+        [self.dims.nv_a, self.dims.nv_b]
+    }
+
+    fn pair(&self, q: usize) -> SpinPair {
+        let (no, nv) = (self.no(), self.nv());
+        match q {
+            AB => SpinPair::Mixed { no, nv },
+            s => SpinPair::Same {
+                no: no[s],
+                nv: nv[s],
+            },
+        }
+    }
+
+    fn occ(&self) -> usize {
+        self.dims.no_a.max(self.dims.no_b)
+    }
+
+    fn name(&self) -> &'static str {
+        match self.output {
+            Output::Energies => "U-MP3",
+            Output::W => "U-MP3 + W matrices",
+        }
+    }
+
+    /// Whether the pp ladders are stores of their own.
+    fn keeps_z(&self, w: Widths) -> bool {
+        self.output == Output::W && w.r_in_panels(self.occ())
+    }
+
+    /// The tiers of this run's stores from those of its plan's wants (missing
+    /// ones in memory): `T1`, then `R` and `Z` where kept, `B_vv`.
+    fn tiers(&self, w: Widths, tiers: &[Tier]) -> UMp3Tiers {
+        let mut left = tiers.iter().copied();
+        let mut next = |used: bool| {
+            if used {
+                left.next().unwrap_or(Tier::Memory)
+            } else {
+                Tier::Memory
+            }
+        };
+        let (keeps_r, keeps_z) = (self.output == Output::W, self.keeps_z(w));
+        UMp3Tiers {
+            t1: [0; 3].map(|_| next(true)),
+            r: [0; 3].map(|_| next(keeps_r)),
+            z: [0; 3].map(|_| next(keeps_z)),
+            b_vv: [0; 2].map(|_| next(!self.exact)),
+        }
+    }
+
+    /// The residual panels of a run, grouped by the sweeps over `k` that form
+    /// them: every block in one sweep when none is cut, else one panel of
+    /// `r_occ` first indices of one block each. Empty blocks have none.
+    fn sweeps(&self, w: Widths) -> Vec<Vec<(usize, (usize, usize))>> {
+        let blocks = (0..3).filter(|&q| !self.pair(q).is_empty());
+        if !w.r_in_panels(self.occ()) {
+            return vec![blocks.map(|q| (q, (0, self.pair(q).first()))).collect()];
+        }
+        let step = w.r_occ.max(1);
+        blocks
+            .flat_map(|q| {
+                let n = self.pair(q).first();
+                (0..n)
+                    .step_by(step)
+                    .map(move |i| vec![(q, (i, (i + step).min(n)))])
+            })
+            .filter(|p| self.panel_len(p[0]) > 0)
+            .collect()
+    }
+
+    /// f64 of a residual panel.
+    fn panel_len(&self, (q, (i0, i1)): (usize, (usize, usize))) -> usize {
+        let pair = self.pair(q);
+        (pair.row_start(i1) - pair.row_start(i0)).saturating_mul(pair.cols())
+    }
+
+    /// f64 of the widest residual sweep.
+    fn sweep_len(&self, w: Widths) -> usize {
+        let len = |s: &Vec<(usize, (usize, usize))>| -> usize {
+            s.iter().map(|&p| self.panel_len(p)).sum()
+        };
+        self.sweeps(w).iter().map(len).max().unwrap_or(0)
+    }
+
+    /// Transient f64 of transforming the exact MO block of extents `d` (0 for
+    /// RI, whose GEMM output is charged where it is used).
+    fn transform(&self, d: [usize; 4]) -> usize {
+        if self.exact {
+            exact_block_transient(self.dims.nbas, d)
+        } else {
+            0
+        }
+    }
+
+    /// f64 of the ring stage beside its residual panels: per spin of `k` the
+    /// `J` rows of a batch, the kernels of one `k` with the copy one of them
+    /// is formed through, one product, and the two `T1` slabs.
+    fn ring_elems(&self, w: Widths) -> usize {
+        let (no, nv) = (self.no(), self.nv());
+        let slab = nv[0].max(nv[1]).saturating_pow(2);
+        (0..2)
+            .map(|s| {
+                let ([o, p], [v, u]) = ([no[s], no[1 - s]], [nv[s], nv[1 - s]]);
+                let kb = w.k_batch.clamp(1, o.max(1));
+                let batch = kb.saturating_mul(o).saturating_mul(v * v + u * u);
+                let kernels = (2 * o * v * v)
+                    .saturating_add(v * p * u)
+                    .saturating_add(o * u * u);
+                let product = (v * o * v)
+                    .max(v * p * u)
+                    .max(u * p * u)
+                    .max(u * o * v)
+                    .max(v * o * u);
+                let transform = self
+                    .transform([kb, o, v, v])
+                    .max(self.transform([kb, o, u, u]))
+                    .max(self.transform([1, v, o, v]))
+                    .max(self.transform([1, v, p, u]));
+                batch
+                    .saturating_add(kernels)
+                    .saturating_add(product.max(transform))
+            })
+            .max()
+            .unwrap_or(0)
+            .saturating_add(slab.saturating_mul(2))
+    }
+}
+
+impl ThirdOrderJob for OpenJob {
+    fn extents(&self) -> Extents {
+        let pairs = |q| self.pair(q).cols();
+        Extents {
+            pairs: pairs(0).max(pairs(1)).max(pairs(AB)),
+            nv: self.dims.nv_a.max(self.dims.nv_b),
+            naux: self.dims.naux,
+            t1_rows: (0..3).map(|q| self.pair(q).rows()).max().unwrap_or(0),
+            occ: self.occ(),
+        }
+    }
+
+    /// A store is charged for the whole run, so a stage that ends before a
+    /// store exists is credited its charge, as in
+    /// [`crate::opmp3_closed_shell::cs_opmp3_memory_plan`]. Excluded: O(n)
+    /// vectors, the per-thread half-transforms of the RI setup, the BLAS's own
+    /// packing buffers and an ROHF reference's semicanonical copy.
+    fn plan(&self, w: Widths, budget_bytes: usize, tiers: &[Tier]) -> (MemoryPlan, Vec<StoreWant>) {
+        let UMp3Dims { nbas, naux, .. } = self.dims;
+        let (no, nv) = (self.no(), self.nv());
+        let keeps_r = self.output == Output::W;
+        let in_panels = w.r_in_panels(self.occ());
+        let at = self.tiers(w, tiers);
+        let source = if self.exact { "Exact" } else { "Ri" };
+        let mut plan = MemoryPlan::with_budget_bytes(
+            budget_bytes,
+            format!(
+                "{} ({source} integrals; occ {}a/{}b, vir {}a/{}b, nbas {nbas}, naux {naux}; pp \
+                 ladder panel {} pairs, B_vv panel {} rows, T1 panel {} rows, residual panel {} \
+                 of {}, ring k batch {}, AO rows {})",
+                self.name(),
+                no[0],
+                no[1],
+                nv[0],
+                nv[1],
+                w.pp_rows,
+                w.vv_rows,
+                w.t1_rows,
+                w.r_occ,
+                self.occ(),
+                w.k_batch,
+                w.ao_rows,
+            ),
         );
-        (ri_build_elems(dm), held)
-    };
-    let stage = build.max(held.saturating_add(amplitude_stage_elems(dm, exact)));
-    coeffs.saturating_add(stage).saturating_mul(8)
-}
+        let want = |label: &str, q: usize, panel: usize| {
+            let p = self.pair(q);
+            StoreWant::new(label, p.rows(), p.cols(), panel.clamp(1, p.rows().max(1)))
+        };
+        let t1: Vec<StoreWant> = (0..3).map(|q| want(T1_LABELS[q], q, w.t1_rows)).collect();
+        let mut r = Vec::new();
+        if keeps_r {
+            r.extend((0..3).map(|q| want(R_LABELS[q], q, 1)));
+            r.iter_mut().for_each(|r| r.movable = in_panels);
+        }
+        let mut z = Vec::new();
+        if self.keeps_z(w) {
+            z.extend((0..3).map(|q| {
+                let p = self.pair(q);
+                let panel = SpinLadder::panel_rows(p);
+                StoreWant::new(Z_LABELS[q], p.cols(), p.rows(), panel)
+            }));
+        }
+        let mut vv = Vec::new();
+        if !self.exact {
+            vv.extend(nv.iter().zip(VV_SPIN_LABELS).map(|(&v, label)| {
+                StoreWant::new(label, naux, v.saturating_mul(v), w.vv_rows).recomputable()
+            }));
+        }
+        let charge = |wants: &[StoreWant], at: &[Tier]| -> usize {
+            wants.iter().zip(at).map(|(w, &t)| w.charged_elems(t)).sum()
+        };
+        let t1_charge = charge(&t1, &at.t1);
+        let r_charge = charge(&r, &at.r);
+        let rz_charge = r_charge.saturating_add(charge(&z, &at.z));
 
-/// Bytes the returned [`UMp3Result`] holds: `K`, `c^(1)`, `c^(2)`.
-fn held_result_bytes(dm: &UMp3Dims) -> usize {
-    let s = prod([dm.no_a, dm.no_a, dm.nv_a, dm.nv_a])
-        + prod([dm.no_b, dm.no_b, dm.nv_b, dm.nv_b])
-        + prod([dm.no_a, dm.no_b, dm.nv_a, dm.nv_b]);
-    s.saturating_mul(3).saturating_mul(8)
-}
+        let mos = no[0] + nv[0] + no[1] + nv[1];
+        plan.reserve(
+            "MO coefficients (active occupied + virtual, both spins)",
+            nbas.saturating_mul(mos),
+            Lifetime::Resident,
+        );
+        if self.exact {
+            plan.reserve(
+                "dense AO integrals (mn|ls)",
+                nbas.saturating_pow(4),
+                Lifetime::Resident,
+            );
+        } else {
+            let spins = [0, 1].map(|s| (no[s], nv[s], at.b_vv[s]));
+            let oo_ov: usize = (0..2).map(|s| no[s].saturating_mul(no[s] + nv[s])).sum();
+            plan.reserve(
+                "dressed RI factors B_oo + B_ov, both spins",
+                naux.saturating_mul(oo_ov),
+                Lifetime::Resident,
+            );
+            let mut unborn = t1_charge.saturating_add(rz_charge);
+            let producer = recompute_elems(&spins, (nbas, naux), w);
+            if producer > 0 {
+                plan.reserve(
+                    "B_vv recomputed per read: L^-1, one AO block (P|mn), a chunk of MO rows \
+                     and the dressed panels",
+                    producer,
+                    Lifetime::Resident,
+                );
+                unborn = unborn.saturating_add(producer);
+            }
+            for (want, &t) in vv.iter().zip(&at.b_vv) {
+                if t == Tier::Disk {
+                    unborn = unborn.saturating_add(want.charged_elems(t));
+                }
+            }
+            plan.reserve(
+                "RI setup: metric and its Cholesky factor, then L^-1 + AO rows (P|mn) + a chunk \
+                 of MO rows (+ the B_vv rows being built), less the stores not yet formed",
+                naux.saturating_pow(2)
+                    .saturating_mul(3)
+                    .max(setup_elems(&spins, (nbas, naux), w))
+                    .saturating_sub(unborn),
+                Lifetime::Transient,
+            );
+        }
+        // The rows of one fixed occupied index, and the integrals they come
+        // from, of the widest block.
+        let row = |s: usize, t: usize| {
+            let out = nv[s].saturating_mul(no[t]).saturating_mul(nv[t]);
+            let build = out.max(self.transform([1, nv[s], no[t], nv[t]]));
+            build.saturating_add(out)
+        };
+        let rows = row(0, 0).max(row(1, 1)).max(row(0, 1)).max(row(1, 0));
+        let widest_ov = (0..2).map(|s| no[s].saturating_mul(nv[s])).max();
+        let more = widest_ov.unwrap_or(0).saturating_mul(nv[0].max(nv[1]));
+        plan.reserve(
+            if keeps_r {
+                "T1 and W^(2): per-k (kc|jb), its pair rows and the T1 rows, less the stores not \
+                 yet formed"
+            } else {
+                "T1: per-k (kc|jb) and its pair rows, less the stores not yet formed"
+            },
+            rows.saturating_add(more).saturating_sub(rz_charge),
+            Lifetime::Transient,
+        );
+        let panel = if keeps_r && !in_panels {
+            0 // formed in place
+        } else {
+            match (keeps_r, at.r) {
+                (true, [Tier::Memory, Tier::Memory, Tier::Memory]) => 0,
+                _ => self.sweep_len(w),
+            }
+        };
+        let ladder = |q: usize| {
+            let (s, t) = BLOCKS[q];
+            let vvvv = if self.pair(q).is_empty() {
+                0
+            } else {
+                self.transform([nv[s], nv[s], nv[t], nv[t]])
+            };
+            let block = spin_ladder_block_elems(self.pair(q), w.pp_rows);
+            let held = if self.exact {
+                nv[s].saturating_mul(nv[t]).saturating_pow(2)
+            } else {
+                0
+            };
+            vvvv.max(held.saturating_add(block))
+        };
+        // The ladders come before any residual panel, except those added into
+        // a residual kept whole.
+        let unborn = if keeps_r && !in_panels { 0 } else { r_charge };
+        plan.reserve(
+            "pp ladders: one W panel and its rows (before R when it is formed in panels)",
+            ladder(0)
+                .max(ladder(1))
+                .max(ladder(AB))
+                .saturating_sub(unborn),
+            Lifetime::Transient,
+        );
+        let hole = |(s, t): (usize, usize)| {
+            let n = no[s].saturating_mul(no[t]).saturating_pow(2);
+            let build = n.max(self.transform([no[s], no[s], no[t], no[t]]));
+            build.max(n.saturating_mul(2))
+        };
+        plan.reserve(
+            "R panels + hh ladder (ik|jl): GEMM image and its pair copy",
+            panel.saturating_add(BLOCKS.map(hole).into_iter().max().unwrap_or(0)),
+            Lifetime::Transient,
+        );
+        plan.reserve(
+            "R panels + rings: J of one k batch, the kernels of one k, one product, two T1 slabs",
+            panel.saturating_add(self.ring_elems(w)),
+            Lifetime::Transient,
+        );
+        if keeps_r {
+            plan.reserve(
+                "W^(3): per-k (kc|jb), its pair rows and the R rows",
+                rows.saturating_add(more),
+                Lifetime::Transient,
+            );
+        }
+        let wants = t1.into_iter().chain(r).chain(z).chain(vv).collect();
+        (plan, wants)
+    }
 
-/// `D[i,j,a,b] = e_i + e_j − e_a − e_b`, applied as `x ↦ x / D` in place.
-fn divide_by_denominator(x: &mut Array4<f64>, eo1: &[f64], eo2: &[f64], ev1: &[f64], ev2: &[f64]) {
-    Zip::indexed(x).for_each(|(i, j, a, b), v| {
-        *v /= eo1[i] + eo2[j] - ev1[a] - ev2[b];
-    });
-}
-
-/// `⟨ij‖ab⟩[i,j,a,b] = g[i,a,j,b] − g[i,b,j,a]` from a same-spin ovov block.
-fn antisymmetrize(g: &Array4<f64>) -> Array4<f64> {
-    let mut k = perm_std(g, [0, 2, 1, 3]);
-    k -= &g.view().permuted_axes([0, 2, 3, 1]);
-    k
-}
-
-fn contract(a: &Array4<f64>, b: &Array4<f64>) -> f64 {
-    Zip::from(a).and(b).fold(0.0, |s, &x, &y| s + x * y)
-}
-
-/// `¼ c^αα·k^αα`, `¼ c^ββ·k^ββ` and `c^αβ·k^αβ`: the per-channel energy of
-/// amplitudes `c` against the integrals (or residual) `k`.
-pub(crate) fn channel_energy(c: &SpinBlockedDoubles, k: &SpinBlockedDoubles) -> UMp3Channels {
-    UMp3Channels {
-        aa: 0.25 * contract(&c.aa, &k.aa),
-        bb: 0.25 * contract(&c.bb, &k.bb),
-        ab: contract(&c.ab, &k.ab),
+    fn disk_traffic(&self, w: Widths) -> usize {
+        let nv = self.nv();
+        let occ = self.occ();
+        let r_panels = occ.div_ceil(w.r_occ.max(1));
+        let len: usize = (0..3).map(|q| self.pair(q).len()).sum();
+        let b_vv = |v: usize| self.dims.naux.saturating_mul(v.saturating_mul(v));
+        let blocks = |q: usize| self.pair(q).cols().div_ceil(w.pp_rows.max(1));
+        // Per ladder block: its factors and its amplitudes.
+        let ladders: usize = (0..3)
+            .map(|q| {
+                let (s, t) = BLOCKS[q];
+                let factors = if s == t {
+                    b_vv(nv[s])
+                } else {
+                    b_vv(nv[0]).saturating_add(b_vv(nv[1]))
+                };
+                blocks(q).saturating_mul(factors.saturating_add(self.pair(q).len()))
+            })
+            .sum();
+        // J of both spins of k from each factor, per residual panel.
+        let rings = (2 * r_panels * occ.div_ceil(w.k_batch.max(1)))
+            .saturating_mul(b_vv(nv[0]).saturating_add(b_vv(nv[1])));
+        let t1 = len.saturating_mul(3 + 2 * r_panels);
+        let r_and_z = if self.keeps_z(w) {
+            len.saturating_mul(3 + 1 + r_panels)
+        } else {
+            0
+        };
+        ladders
+            .saturating_add(rings)
+            .saturating_add(t1)
+            .saturating_add(r_and_z)
     }
 }
 
-/// Apply `x ↦ x / D` to all three blocks.
-fn divide_blocks(x: &mut SpinBlockedDoubles, orbs: &[SpinOrbitals; 2]) {
-    let (a, b) = (&orbs[ALPHA], &orbs[BETA]);
-    divide_by_denominator(&mut x.aa, &a.e_occ, &a.e_occ, &a.e_vir, &a.e_vir);
-    divide_by_denominator(&mut x.bb, &b.e_occ, &b.e_occ, &b.e_vir, &b.e_vir);
-    divide_by_denominator(&mut x.ab, &a.e_occ, &b.e_occ, &a.e_vir, &b.e_vir);
+/// The widths and the memory plan, stores included, of a spin-blocked run at
+/// `dims` under `budget_bytes` and `policy`, with `disk_free` scratch bytes
+/// (`None`: ample). `plan.check()` refuses only when even every store out of
+/// memory at the narrowest widths does not fit.
+pub fn u_mp3_plan(
+    dims: UMp3Dims,
+    eri: UMp3EriKind,
+    output: Output,
+    budget_bytes: usize,
+    (policy, disk_free): (StoragePolicy, Option<u64>),
+) -> (Widths, MemoryPlan) {
+    let job = OpenJob {
+        dims,
+        exact: eri == UMp3EriKind::Exact,
+        output,
+    };
+    let w = third_order_widths(&job, budget_bytes);
+    let on = (policy, disk_free);
+    let (plan, _) = decide_third_order(&job, w, budget_bytes, on, &mut |_, _| {});
+    (w, plan)
 }
 
-/// Build the integral source (after the gate).
-pub(crate) fn build_source<'a>(
-    obs: &PreparedBasis,
-    op: Operator,
-    eri: UMp3Eri<'_>,
-    orbs: &'a [SpinOrbitals; 2],
-) -> Result<EriSource<'a>, FerricError> {
-    match eri {
-        UMp3Eri::Exact => Ok(EriSource::Exact {
-            ao: crate::canonical::dense_ao_eri(obs, op)?,
-            nbas: obs.nbasis(),
-            orbs,
-        }),
-        UMp3Eri::Ri { aux } => {
-            let v_inv_sqrt = {
-                let v2c = threeindex::coulomb_metric_2c(op, aux)?;
-                crate::rimp2::cholesky_inverse_sqrt(&v2c)?
-            };
-            let eri3_ao = threeindex::eri3_tensor(op, obs, aux)?;
-            Ok(EriSource::Ri(Box::new(build_ri_spins(
-                &eri3_ao,
-                &v_inv_sqrt,
-                orbs,
-            ))))
+/// `Σ_c x_c y_c` per row of `cols`, the rows in parallel and summed in order.
+fn rows_dot(cols: usize, x: &[f64], y: &[f64]) -> f64 {
+    let rows: Vec<f64> = x
+        .par_chunks(cols.max(1))
+        .zip(y.par_chunks(cols.max(1)))
+        .map(|(x, y)| x.iter().zip(y).map(|(a, b)| a * b).sum())
+        .collect();
+    rows.iter().sum()
+}
+
+/// The `strict(n)` index of the pair `lo < hi`.
+fn strict_index(lo: usize, hi: usize, n: usize) -> usize {
+    SpinPair::Same { no: n, nv: 0 }.row_start(lo) + hi - lo - 1
+}
+
+/// A residual panel of one spin block.
+enum Panel<'r> {
+    Same(SpinIdx, StrictPanel<'r>),
+    Mixed(SlabPanel<'r>),
+}
+
+/// The ring product `t · kern[:, (l, y)]` over the free indices `l0..l1`,
+/// `ny` the extent of `y`.
+fn ring_product(
+    t: ArrayView2<'_, f64>,
+    kern: &Array2<f64>,
+    ny: usize,
+    (l0, l1): (usize, usize),
+) -> Array2<f64> {
+    let mut x = Array2::zeros((t.nrows(), (l1 - l0) * ny));
+    let kern = kern.slice(s![.., l0 * ny..l1 * ny]);
+    gemm_acc(1.0, t, kern, &mut x.view_mut());
+    x
+}
+
+/// Add `X_i = t · kern`, a same-spin ring of spin `s` at fixed `i`, to its
+/// panels (`P(ij)P(ab)` applied).
+fn add_same(
+    panels: &mut [Panel<'_>],
+    (s, i): (SpinIdx, usize),
+    t: ArrayView2<'_, f64>,
+    kern: &Array2<f64>,
+) {
+    for p in panels.iter_mut() {
+        let Panel::Same(spin, p) = p else { continue };
+        if *spin != s {
+            continue;
+        }
+        if let Some(l) = p.columns_of(i) {
+            let x = ring_product(t, kern, p.nv, l);
+            p.add(i, l.0, x.view());
         }
     }
 }
 
-/// The doubles integrals `K` (`⟨ij‖ab⟩` αα / ββ, `(ia|JB)` αβ) of a built
-/// source, and the ovov blocks the residual's ring terms consume. Valid in
-/// any orthonormal orbitals the source was built over (nothing here reads
-/// an orbital energy).
-pub(crate) fn doubles_integrals(
-    src: &EriSource<'_>,
-) -> Result<(SpinBlockedDoubles, RingInputs), FerricError> {
-    let (o, v) = (Space::Occ, Space::Vir);
-    let g_aa = src.block((ALPHA, o, v), (ALPHA, o, v))?;
-    let k_aa = antisymmetrize(&g_aa);
-    let g_bb = src.block((BETA, o, v), (BETA, o, v))?;
-    let k_bb = antisymmetrize(&g_bb);
-    let g_ab = src.block((ALPHA, o, v), (BETA, o, v))?;
-    let k_ab = perm_std(&g_ab, [0, 2, 1, 3]);
-    let ints = SpinBlockedDoubles {
-        aa: k_aa,
-        bb: k_bb,
-        ab: k_ab,
+/// Add `f · t · kern` to the αβ panels: the occupied index `fixed` of its spin
+/// is held, `t`'s row index is a virtual of spin `x`, and `kern`'s columns are
+/// the other occupied and the other virtual index.
+fn add_mixed(
+    panels: &mut [Panel<'_>],
+    fixed: (SpinIdx, usize),
+    (x, f): (SpinIdx, f64),
+    t: ArrayView2<'_, f64>,
+    kern: &Array2<f64>,
+) {
+    let at = match fixed {
+        (ALPHA, i) => Fixed::First(i),
+        (_, j) => Fixed::Second(j),
     };
-    Ok((ints, RingInputs { g_aa, g_bb, g_ab }))
+    for p in panels.iter_mut() {
+        let Panel::Mixed(p) = p else { continue };
+        let ny = if x == ALPHA { p.nv.1 } else { p.nv.0 };
+        if let Some(l) = p.columns_of(at) {
+            let src = ring_product(t, kern, ny, l);
+            p.add(at, x == BETA, f, src.view());
+        }
+    }
 }
 
-/// The amplitudes and energies from a built source.
-fn amplitudes(
-    src: &EriSource<'_>,
-    orbs: &[SpinOrbitals; 2],
-) -> Result<(SpinBlockedDoubles, SpinBlockedDoubles, SpinBlockedDoubles), FerricError> {
-    let (ints, ring) = doubles_integrals(src)?;
-    let mut c1 = ints.clone();
-    divide_blocks(&mut c1, orbs);
-    let mut c2 = mp3_residual(src, ring, &c1)?;
-    divide_blocks(&mut c2, orbs);
-    Ok((ints, c1, c2))
+/// The kernels of one `k` of spin `σ` (`τ` the other spin), each `[c, (l y)]`.
+struct RingKernels {
+    /// `(kc|jb) − (kj|bc)`, all of spin `σ`.
+    m: Option<Array2<f64>>,
+    /// `(kc|JB)`, `J, B` of spin `τ`.
+    g: Option<Array2<f64>>,
+    /// `(ki|BC)` as `[C, (i B)]`, `B, C` of spin `τ`.
+    j: Option<Array2<f64>>,
+}
+
+/// What divides a row of a spin block by `D = ε_i + ε_j − ε_a − ε_b`.
+#[derive(Clone, Copy)]
+struct RowDenominators<'e> {
+    e_a: &'e [f64],
+    e_b: &'e [f64],
+    /// Strict pairs `a < b`.
+    strict: bool,
+}
+
+impl RowDenominators<'_> {
+    /// `x ← x / D` for a row whose occupied energies add to `e_occ`.
+    fn divide(&self, e_occ: f64, row: &mut [f64]) {
+        let mut r = 0;
+        for (a, &e_a) in self.e_a.iter().enumerate() {
+            let first = if self.strict { a + 1 } else { 0 };
+            for &e_b in &self.e_b[first..] {
+                row[r] /= e_occ - e_a - e_b;
+                r += 1;
+            }
+        }
+    }
+}
+
+/// The spin-blocked amplitude stage: integrals, widths, stores and orbital
+/// energies of a run.
+struct OpenRun<'a> {
+    job: OpenJob,
+    ints: Integrals<'a>,
+    /// `[α, β]` occupied and virtual orbital energies.
+    eps: [(&'a [f64], &'a [f64]); 2],
+    widths: Widths,
+    tiers: UMp3Tiers,
+}
+
+impl<'a> OpenRun<'a> {
+    fn new(
+        job: OpenJob,
+        (obs, op, eri): (&'a PreparedBasis, Operator, UMp3Eri<'a>),
+        orbs: &'a [SpinOrbitals; 2],
+        widths: Widths,
+        tiers: UMp3Tiers,
+    ) -> Result<Self, FerricError> {
+        let ints = match eri {
+            UMp3Eri::Exact => Integrals::exact(obs, op, orbs)?,
+            UMp3Eri::Ri { aux } => {
+                let vv = tiers.b_vv.map(|tier| Residency {
+                    tier,
+                    panel_rows: widths.vv_rows,
+                });
+                Integrals::ri((obs, aux, op), orbs, widths, &vv)?
+            }
+        };
+        Ok(OpenRun {
+            job,
+            ints,
+            eps: [0, 1].map(|s| (&orbs[s].e_occ[..], &orbs[s].e_vir[..])),
+            widths,
+            tiers,
+        })
+    }
+
+    /// The virtual energies behind a row of block `q`.
+    fn row_denominators(&self, q: usize) -> RowDenominators<'a> {
+        let (s, t) = BLOCKS[q];
+        RowDenominators {
+            e_a: self.eps[s].1,
+            e_b: self.eps[t].1,
+            strict: s == t,
+        }
+    }
+
+    /// The integrals of block `q` with one occupied index held, a row per
+    /// value of the other: `K_kj` for every `j` of a same-spin block (always
+    /// the first index held; row `k` zero), `K_iJ` for every `J`, or for every
+    /// `i`.
+    fn integral_rows(&self, q: usize, at: Fixed) -> Array2<f64> {
+        let (s, t) = BLOCKS[q];
+        let (nv, cols) = (self.job.nv(), self.job.pair(q).cols());
+        let (k, g, free) = match at {
+            Fixed::First(k) => (k, self.ints.ov_ov((s, k), t), t),
+            Fixed::Second(k) => (k, self.ints.ov_ov((t, k), s), s),
+        };
+        let mut out = Array2::zeros((self.job.no()[free], cols));
+        let rows = out.as_slice_mut().expect("fresh");
+        rows.par_chunks_mut(cols.max(1))
+            .enumerate()
+            .for_each(|(l, row)| {
+                if s == t {
+                    if l == k {
+                        return;
+                    }
+                    let n = nv[s];
+                    let mut r = 0;
+                    for a in 0..n {
+                        for b in a + 1..n {
+                            row[r] = g[[a, l * n + b]] - g[[b, l * n + a]];
+                            r += 1;
+                        }
+                    }
+                    return;
+                }
+                for a in 0..nv[s] {
+                    for b in 0..nv[t] {
+                        row[a * nv[t] + b] = match at {
+                            Fixed::First(_) => g[[a, l * nv[t] + b]],
+                            Fixed::Second(_) => g[[b, l * nv[s] + a]],
+                        };
+                    }
+                }
+            });
+        out
+    }
+
+    /// The rows of the amplitudes `c` of block `q` in the arrangement of
+    /// [`integral_rows`](Self::integral_rows), over the denominators when
+    /// `divide` (a residual).
+    fn amplitude_rows(
+        &self,
+        c: &PanelStore,
+        q: usize,
+        at: Fixed,
+        divide: bool,
+    ) -> Result<Array2<f64>, FerricError> {
+        let (s, t) = BLOCKS[q];
+        let no = self.job.no();
+        let d = self.row_denominators(q);
+        let (k, k_spin, free) = match at {
+            Fixed::First(k) => (k, s, t),
+            Fixed::Second(k) => (k, t, s),
+        };
+        let mut out = Array2::zeros((no[free], self.job.pair(q).cols()));
+        for (l, mut row) in out.outer_iter_mut().enumerate() {
+            let row = row.as_slice_mut().expect("a standard-layout row");
+            let store_row = match (s == t, at) {
+                (true, _) if l == k => continue,
+                (true, _) => strict_index(l.min(k), l.max(k), no[s]),
+                (false, Fixed::First(_)) => k * no[1] + l,
+                (false, Fixed::Second(_)) => l * no[1] + k,
+            };
+            c.read_rows(store_row, row)?;
+            if s == t && l < k {
+                row.iter_mut().for_each(|x| *x = -*x);
+            }
+            if divide {
+                d.divide(self.eps[k_spin].0[k] + self.eps[free].0[l], row);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `T1` of every block, and the second-order energy by channel.
+    fn first_order(&self) -> Result<([PanelStore; 3], UMp3Channels), FerricError> {
+        let mut energy = [0.0; 3];
+        let mut blocks = Vec::with_capacity(3);
+        for q in 0..3 {
+            let pair = self.job.pair(q);
+            let (n, cols) = (pair.rows(), pair.cols());
+            let r = Residency {
+                tier: self.tiers.t1[q],
+                panel_rows: self.widths.t1_rows.clamp(1, n.max(1)),
+            };
+            let mut t1 = PanelStore::new(n, cols, T1_LABELS[q], &placed(n, cols, r))?;
+            let (s, t) = BLOCKS[q];
+            for i in 0..if pair.is_empty() { 0 } else { pair.first() } {
+                let k = self.integral_rows(q, Fixed::First(i));
+                // The stored pairs of i: every J, or j > i.
+                let first = if s == t { i + 1 } else { 0 };
+                let k = k.slice(s![first.., ..]);
+                if k.nrows() == 0 {
+                    continue;
+                }
+                let k = k.to_slice().expect("whole rows are contiguous");
+                let mut row = k.to_vec();
+                let (d, e_i, e_j) = (self.row_denominators(q), self.eps[s].0[i], self.eps[t].0);
+                row.par_chunks_mut(cols)
+                    .zip(&e_j[first..])
+                    .for_each(|(row, &e_j)| d.divide(e_i + e_j, row));
+                energy[q] += rows_dot(cols, k, &row);
+                t1.write_rows(pair.row_start(i), &row)?;
+            }
+            t1.finish_writes();
+            blocks.push(t1);
+        }
+        let blocks = blocks.try_into().map_err(|_| three_blocks())?;
+        Ok((blocks, channels(energy)))
+    }
+
+    /// The hh ladder of a residual panel of block `q`, rows
+    /// `[r0, r0 + data.len() / cols)`.
+    fn hole_ladder(
+        &self,
+        q: usize,
+        t1: &PanelStore,
+        r0: usize,
+        data: &mut [f64],
+    ) -> Result<(), FerricError> {
+        let (s, t) = BLOCKS[q];
+        let no = self.job.no();
+        let img = self.ints.oo_oo(s, t);
+        let v = if s == t {
+            strict_hole_matrix(img.view(), no[s])
+        } else {
+            hole_matrix(img.view(), (no[s], no[t]))
+        };
+        drop(img);
+        let cols = self.job.pair(q).cols();
+        let n = data.len() / cols;
+        let mut out = ArrayViewMut2::from_shape((n, cols), data)
+            .map_err(|e| FerricError::General(format!("hh ladder panel: {e}")))?;
+        row_panels_gemm_acc(v.slice(s![r0..r0 + n, ..]), t1, &mut out)
+    }
+
+    /// The hh ladder and the rings of the residual panels `sweep`, added into
+    /// `data` (one zeroed buffer each).
+    fn form_panels(
+        &mut self,
+        t1: &[PanelStore; 3],
+        sweep: &[(usize, (usize, usize))],
+        data: Vec<&mut [f64]>,
+    ) -> Result<(), FerricError> {
+        let (no, nv) = (self.job.no(), self.job.nv());
+        let mut panels = Vec::with_capacity(sweep.len());
+        for (&(q, range), data) in sweep.iter().zip(data) {
+            let r0 = self.job.pair(q).row_start(range.0);
+            self.hole_ladder(q, &t1[q], r0, data)?;
+            panels.push(match q {
+                AB => Panel::Mixed(SlabPanel {
+                    range,
+                    n2: no[1],
+                    nv: (nv[0], nv[1]),
+                    data,
+                }),
+                s => Panel::Same(
+                    s,
+                    StrictPanel {
+                        range,
+                        no: no[s],
+                        nv: nv[s],
+                        data,
+                    },
+                ),
+            });
+        }
+        for s in [ALPHA, BETA] {
+            self.ring_sweep(t1, s, &mut panels)?;
+        }
+        Ok(())
+    }
+
+    /// The ring terms of every `k` of spin `s` (`σ`; `τ` the other spin):
+    ///
+    /// ```text
+    /// X^σσ_i  += T^σσ_ik M_k          R^στ_iJ[a, B] += T^σσ_ik g_k
+    /// X^ττ_J  += (T^στ_kJ)ᵀ g_k       R^στ_iJ[a, B] += ((T^στ_kJ)ᵀ M_k)ᵀ
+    ///                                 R^στ_iJ[a, B] −= T^στ_kJ J_k
+    /// ```
+    ///
+    /// Only the kernels the panels need are formed.
+    fn ring_sweep(
+        &mut self,
+        t1: &[PanelStore; 3],
+        s: SpinIdx,
+        panels: &mut [Panel<'_>],
+    ) -> Result<(), FerricError> {
+        let t = 1 - s;
+        let (no, nv) = (self.job.no(), self.job.nv());
+        let of = |spin| {
+            let is = |p: &Panel<'_>| matches!(p, Panel::Same(x, _) if *x == spin);
+            panels.iter().any(is)
+        };
+        let (same_s, same_t) = (of(s), of(t));
+        let mixed = panels.iter().any(|p| matches!(p, Panel::Mixed(_)));
+        let (need_m, need_g) = (same_s || mixed, same_t || mixed);
+        if !(need_m || need_g) {
+            return Ok(());
+        }
+        let (has_same, has_mixed) = (!self.job.pair(s).is_empty(), !self.job.pair(AB).is_empty());
+        let kb = self.widths.k_batch.clamp(1, no[s].max(1));
+        let mut buf = Vec::new();
+        let mut slab = Array2::zeros((nv[s], nv[s]));
+        for k0 in (0..no[s]).step_by(kb) {
+            let k1 = (k0 + kb).min(no[s]);
+            let jm = if need_m {
+                Some(self.ints.oo_vv((s, (k0, k1)), s)?)
+            } else {
+                None
+            };
+            let jx = if mixed {
+                Some(self.ints.oo_vv((s, (k0, k1)), t)?)
+            } else {
+                None
+            };
+            for k in k0..k1 {
+                let rows = s![(k - k0) * no[s]..(k - k0 + 1) * no[s], ..];
+                let kern = RingKernels {
+                    m: jm.as_ref().map(|j| {
+                        let mut m = self.ints.ov_ov((s, k), s);
+                        m -= &last_first(j.slice(rows), (no[s], nv[s], nv[s]));
+                        m
+                    }),
+                    g: need_g.then(|| self.ints.ov_ov((s, k), t)),
+                    j: jx
+                        .as_ref()
+                        .map(|j| last_first(j.slice(rows), (no[s], nv[t], nv[t]))),
+                };
+                for i in 0..if has_same { no[s] } else { 0 } {
+                    if !strict_slab(&t1[s], (no[s], nv[s]), (i, k), &mut buf, &mut slab)? {
+                        continue;
+                    }
+                    if let Some(m) = kern.m.as_ref().filter(|_| same_s) {
+                        add_same(panels, (s, i), slab.view(), m);
+                    }
+                    if let Some(g) = kern.g.as_ref().filter(|_| mixed) {
+                        add_mixed(panels, (s, i), (s, 1.0), slab.view(), g);
+                    }
+                }
+                for j in 0..if has_mixed { no[t] } else { 0 } {
+                    let row = if s == ALPHA {
+                        k * no[1] + j
+                    } else {
+                        j * no[1] + k
+                    };
+                    t1[AB].with_rows(row, 1, &mut buf, |v| {
+                        let v = v
+                            .into_shape_with_order((nv[0], nv[1]))
+                            .expect("one row is one slab");
+                        // [c, C]: the virtual of k's spin first.
+                        let v = if s == ALPHA { v } else { v.reversed_axes() };
+                        if let Some(g) = kern.g.as_ref().filter(|_| same_t) {
+                            add_same(panels, (t, j), v.t(), g);
+                        }
+                        if let Some(m) = kern.m.as_ref().filter(|_| mixed) {
+                            add_mixed(panels, (t, j), (t, 1.0), v.t(), m);
+                        }
+                        if let Some(jx) = &kern.j {
+                            add_mixed(panels, (t, j), (s, -1.0), v, jx);
+                        }
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The third-order energy by channel, `Σ R·T1` over the stored pairs, with
+    /// neither the residual nor its ladders kept.
+    fn third_order_energy(&mut self, t1: &[PanelStore; 3]) -> Result<UMp3Channels, FerricError> {
+        let mut energy = [0.0; 3];
+        for (q, e) in energy.iter_mut().enumerate() {
+            let (pair, rows, (s, t)) = (self.job.pair(q), self.widths.pp_rows, BLOCKS[q]);
+            if !pair.is_empty() {
+                let out = LadderOut::Overlap(e);
+                self.ints
+                    .with_vv(s, t, |vv| spin_ladder(vv, pair, &t1[q], rows, out))?;
+            }
+        }
+        let mut data = vec![0.0f64; self.job.sweep_len(self.widths)];
+        let mut buf = Vec::new();
+        for sweep in self.job.sweeps(self.widths) {
+            data.fill(0.0);
+            let parts = self.split_sweep(&sweep, &mut data);
+            self.form_panels(t1, &sweep, parts)?;
+            let mut at = 0;
+            for &(q, (i0, i1)) in &sweep {
+                let pair = self.job.pair(q);
+                for i in i0..i1 {
+                    let (r0, n) = (pair.row_start(i), pair.row_start(i + 1));
+                    let len = (n - r0) * pair.cols();
+                    if len == 0 {
+                        continue;
+                    }
+                    let r = &data[at..at + len];
+                    at += len;
+                    energy[q] += t1[q].with_rows(r0, n - r0, &mut buf, |t| {
+                        let t = t.to_slice().expect("whole rows are contiguous");
+                        rows_dot(pair.cols(), t, r)
+                    })?;
+                }
+            }
+        }
+        Ok(channels(energy))
+    }
+
+    /// One buffer cut into the panels of `sweep`.
+    fn split_sweep<'d>(
+        &self,
+        sweep: &[(usize, (usize, usize))],
+        mut data: &'d mut [f64],
+    ) -> Vec<&'d mut [f64]> {
+        sweep
+            .iter()
+            .map(|&p| {
+                let (head, rest) = std::mem::take(&mut data).split_at_mut(self.job.panel_len(p));
+                data = rest;
+                head
+            })
+            .collect()
+    }
+
+    /// The residual of `T1`, every block kept as a store.
+    fn residual(&mut self, t1: &[PanelStore; 3]) -> Result<[PanelStore; 3], FerricError> {
+        let sweeps = self.job.sweeps(self.widths);
+        let rows = self.widths.pp_rows;
+        if !self.job.keeps_z(self.widths) {
+            // Every block whole, in memory: the ladders go straight in.
+            let mut data = [0, 1, 2].map(|q| vec![0.0f64; self.job.pair(q).len()]);
+            for sweep in &sweeps {
+                let parts = data
+                    .iter_mut()
+                    .filter(|d| !d.is_empty())
+                    .map(|d| &mut d[..])
+                    .collect();
+                self.form_panels(t1, sweep, parts)?;
+            }
+            let mut blocks = Vec::with_capacity(3);
+            for (q, mut data) in data.into_iter().enumerate() {
+                let (pair, (s, t)) = (self.job.pair(q), BLOCKS[q]);
+                if !pair.is_empty() {
+                    let out = &mut data[..];
+                    self.ints
+                        .with_vv(s, t, |vv| spin_ladder_into(vv, pair, &t1[q], rows, out))?;
+                }
+                let (n, cols) = (pair.rows(), pair.cols());
+                blocks.push(PanelStore::from_vec(n, cols, 1, R_LABELS[q], data)?);
+            }
+            return blocks.try_into().map_err(|_| three_blocks());
+        }
+        let mut ladders = Vec::with_capacity(3);
+        for q in 0..3 {
+            let (pair, (s, t)) = (self.job.pair(q), BLOCKS[q]);
+            let what = (self.tiers.z[q], Z_LABELS[q]);
+            ladders.push(if pair.is_empty() {
+                None
+            } else {
+                Some(
+                    self.ints
+                        .with_vv(s, t, |vv| SpinLadder::build(vv, pair, &t1[q], rows, what))?,
+                )
+            });
+        }
+        let mut blocks = Vec::with_capacity(3);
+        for q in 0..3 {
+            let (n, cols) = (self.job.pair(q).rows(), self.job.pair(q).cols());
+            let r = Residency {
+                tier: self.tiers.r[q],
+                panel_rows: 1,
+            };
+            blocks.push(PanelStore::new(n, cols, R_LABELS[q], &placed(n, cols, r))?);
+        }
+        let mut buf = Vec::new();
+        for sweep in &sweeps {
+            for &(q, (i0, i1)) in sweep {
+                let pair = self.job.pair(q);
+                let (r0, r1) = (pair.row_start(i0), pair.row_start(i1));
+                form_rows(&mut blocks[q], (r0, r1 - r0), &mut buf, |data| {
+                    if let Some(z) = &ladders[q] {
+                        z.add_into(r0, data)?;
+                    }
+                    self.form_panels(t1, &[(q, (i0, i1))], vec![data])
+                })?;
+            }
+        }
+        blocks.try_into().map_err(|_| three_blocks())
+    }
+
+    /// The channels of `W` of the amplitudes `c` (over the denominators when
+    /// `divide`): `¼ Σ_k (Y_k + Y_kᵀ)` with `Y_k,ij` the product of the rows of
+    /// `c` and of the integrals at fixed `k`. A spin with fewer than two
+    /// occupied orbitals has no same-spin pair: exact zeros.
+    fn w(&self, c: &[PanelStore; 3], divide: bool) -> Result<WChannels, FerricError> {
+        let no = self.job.no();
+        let channel = |q: usize, n: usize, fixed: Vec<Fixed>| -> Result<Array2<f64>, FerricError> {
+            let mut y = Array2::zeros((n, n));
+            if !self.job.pair(q).is_empty() {
+                for at in fixed {
+                    let k = self.integral_rows(q, at);
+                    let c = self.amplitude_rows(&c[q], q, at, divide)?;
+                    gemm_acc(1.0, c.view(), k.t(), &mut y.view_mut());
+                }
+            }
+            Ok((&y + &y.t()) * 0.25)
+        };
+        let first = |n: usize| (0..n).map(Fixed::First).collect::<Vec<_>>();
+        let second = |n: usize| (0..n).map(Fixed::Second).collect::<Vec<_>>();
+        Ok(WChannels {
+            ss: [
+                channel(0, no[0], first(no[0]))?,
+                channel(1, no[1], first(no[1]))?,
+            ],
+            os: [
+                channel(AB, no[0], second(no[1]))?,
+                channel(AB, no[1], first(no[0]))?,
+            ],
+        })
+    }
+
+    /// The energies alone.
+    fn energies(&mut self) -> Result<[UMp3Channels; 2], FerricError> {
+        let (t1, e2) = self.first_order()?;
+        Ok([e2, self.third_order_energy(&t1)?])
+    }
+
+    /// The `W` matrices.
+    fn w_matrices(&mut self) -> Result<WMatrices, FerricError> {
+        let (t1, _) = self.first_order()?;
+        let w2 = self.w(&t1, false)?;
+        let r = self.residual(&t1)?;
+        drop(t1);
+        let w3 = self.w(&r, true)?;
+        Ok(WMatrices { w2, w3 })
+    }
+
+    /// A stored block with every index run in full, `f(D, x)` applied.
+    fn dense(
+        &self,
+        q: usize,
+        c: &PanelStore,
+        f: impl Fn(f64, f64) -> f64,
+    ) -> Result<Array4<f64>, FerricError> {
+        let ((s, t), no, nv) = (BLOCKS[q], self.job.no(), self.job.nv());
+        let mut out = Array4::zeros((no[s], no[t], nv[s], nv[t]));
+        for i in 0..no[s] {
+            let rows = self.amplitude_rows_or_empty(c, q, i)?;
+            for (j, row) in rows.outer_iter().enumerate() {
+                let e = self.eps[s].0[i] + self.eps[t].0[j];
+                let mut r = 0;
+                for a in 0..nv[s] {
+                    for b in if s == t { a + 1 } else { 0 }..nv[t] {
+                        let x = f(e - self.eps[s].1[a] - self.eps[t].1[b], row[r]);
+                        out[[i, j, a, b]] = x;
+                        if s == t {
+                            out[[i, j, b, a]] = -x;
+                        }
+                        r += 1;
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn amplitude_rows_or_empty(
+        &self,
+        c: &PanelStore,
+        q: usize,
+        i: usize,
+    ) -> Result<Array2<f64>, FerricError> {
+        if self.job.pair(q).is_empty() {
+            let (_, t) = BLOCKS[q];
+            return Ok(Array2::zeros((self.job.no()[t], self.job.pair(q).cols())));
+        }
+        self.amplitude_rows(c, q, Fixed::First(i), false)
+    }
+}
+
+fn three_blocks() -> FerricError {
+    FerricError::General("u_mp3: three spin blocks expected".into())
+}
+
+fn channels([aa, bb, ab]: [f64; 3]) -> UMp3Channels {
+    UMp3Channels { aa, bb, ab }
+}
+
+/// `x[i,j,a,b] ↦ f(D, x)` over the blocks of a store set.
+fn dense_blocks(
+    run: &OpenRun<'_>,
+    c: &[PanelStore; 3],
+    f: impl Fn(f64, f64) -> f64 + Copy,
+) -> Result<SpinBlockedDoubles, FerricError> {
+    Ok(SpinBlockedDoubles {
+        aa: run.dense(0, &c[0], f)?,
+        bb: run.dense(1, &c[1], f)?,
+        ab: run.dense(AB, &c[AB], f)?,
+    })
 }
 
 /// One spin of a reference determinant handed to [`u_mp3_from_orbitals`].
@@ -513,12 +1432,114 @@ pub struct UMp3SpinReference<'a> {
     pub nocc: usize,
 }
 
-/// Spin-blocked MP2 + MP3 from an RHF, UHF or ROHF/ROKS reference, keeping
-/// `c^(1)` and `c^(2)` per spin channel.
+/// The active orbitals of both spins, the operator and the integrals of a run.
+struct Inputs<'a> {
+    obs: &'a PreparedBasis,
+    op: Operator,
+    eri: UMp3Eri<'a>,
+    orbs: [SpinOrbitals; 2],
+    frozen_core: usize,
+}
+
+impl<'a> Inputs<'a> {
+    fn from_orbitals(
+        obs: &'a PreparedBasis,
+        op: Operator,
+        [a, b]: [UMp3SpinReference<'_>; 2],
+        eri: UMp3Eri<'a>,
+        frozen_core: usize,
+    ) -> Result<Self, FerricError> {
+        Ok(Inputs {
+            obs,
+            op,
+            eri,
+            orbs: [
+                spin_orbitals(a.mos, a.eps, a.nocc, frozen_core)?,
+                spin_orbitals(b.mos, b.eps, b.nocc, frozen_core)?,
+            ],
+            frozen_core,
+        })
+    }
+
+    fn kind(&self) -> UMp3EriKind {
+        match self.eri {
+            UMp3Eri::Exact => UMp3EriKind::Exact,
+            UMp3Eri::Ri { .. } => UMp3EriKind::Ri,
+        }
+    }
+
+    fn job(&self, output: Output) -> OpenJob {
+        let [a, b] = &self.orbs;
+        OpenJob {
+            dims: UMp3Dims {
+                no_a: a.n(Space::Occ),
+                no_b: b.n(Space::Occ),
+                nv_a: a.n(Space::Vir),
+                nv_b: b.n(Space::Vir),
+                nbas: self.obs.nbasis(),
+                naux: match self.eri {
+                    UMp3Eri::Exact => 0,
+                    UMp3Eri::Ri { aux } => aux.nbasis(),
+                },
+                frozen_core: self.frozen_core,
+            },
+            exact: self.kind() == UMp3EriKind::Exact,
+            output,
+        }
+    }
+
+    fn run_at(
+        &self,
+        job: OpenJob,
+        widths: Widths,
+        tiers: UMp3Tiers,
+    ) -> Result<OpenRun<'_>, FerricError> {
+        OpenRun::new(
+            job,
+            (self.obs, self.op, self.eri),
+            &self.orbs,
+            widths,
+            tiers,
+        )
+    }
+
+    /// Plan, charge and run `f` on the amplitude stage; its peak beside the
+    /// result.
+    fn planned<R>(
+        &self,
+        output: Output,
+        memory_budget_bytes: Option<usize>,
+        f: impl FnOnce(&mut OpenRun<'_>) -> Result<R, FerricError>,
+    ) -> Result<(R, usize), FerricError> {
+        let job = self.job(output);
+        let d = decide_run(&job, job.name(), memory_budget_bytes)?;
+        let peak = d.plan.peak_bytes();
+        let _charge = crate::rimp2::charge_mo_side(d.plan.label(), peak)?;
+        let tiers = job.tiers(d.widths, &d.tiers);
+        let out = f(&mut self.run_at(job, d.widths, tiers)?)?;
+        Ok((out, peak))
+    }
+
+    fn energies(&self, e_ref: f64, budget: Option<usize>) -> Result<UMp3Result, FerricError> {
+        let ([e2, e3], peak_bytes) = self.planned(Output::Energies, budget, |r| r.energies())?;
+        Ok(UMp3Result {
+            e_ref,
+            e2,
+            e3,
+            e_total: e_ref + e2.total() + e3.total(),
+            dims: self.job(Output::Energies).dims,
+            eri: self.kind(),
+            peak_bytes,
+        })
+    }
+}
+
+/// Spin-blocked MP2 + MP3 energies per spin channel from an RHF, UHF or
+/// ROHF/ROKS reference.
 ///
 /// `op` is the two-electron operator of the correlation integrals (Coulomb
-/// for MP3). Errors before any large allocation when [`u_mp3_peak_bytes`]
-/// exceeds the budget.
+/// for MP3). Errors before any large allocation when even the narrowest plan
+/// ([`u_mp3_plan`]) exceeds the budget.
 pub fn u_mp3(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -527,8 +1548,14 @@ pub fn u_mp3(
     eri: UMp3Eri<'_>,
     config: &UMp3Config,
 ) -> Result<UMp3Result, FerricError> {
-    let orbs = reference_orbitals(mol, scf, config.frozen_core)?;
-    run_on_orbitals(obs, op, orbs, scf.energy, eri, config)
+    let inputs = Inputs {
+        obs,
+        op,
+        eri,
+        orbs: reference_orbitals(mol, scf, config.frozen_core)?,
+        frozen_core: config.frozen_core,
+    };
+    inputs.energies(scf.energy, config.memory_budget_bytes)
 }
 
 /// [`u_mp3`] on explicitly given per-spin orbitals `[α, β]` and reference
@@ -545,70 +1572,104 @@ pub fn u_mp3_from_orbitals(
     eri: UMp3Eri<'_>,
     config: &UMp3Config,
 ) -> Result<UMp3Result, FerricError> {
-    let [a, b] = spins;
-    let orbs = [
-        spin_orbitals(a.mos, a.eps, a.nocc, config.frozen_core)?,
-        spin_orbitals(b.mos, b.eps, b.nocc, config.frozen_core)?,
-    ];
-    run_on_orbitals(obs, op, orbs, e_ref, eri, config)
+    Inputs::from_orbitals(obs, op, spins, eri, config.frozen_core)?
+        .energies(e_ref, config.memory_budget_bytes)
 }
 
-fn run_on_orbitals(
+/// `W^(2)`, `W^(3)` and the channel energies on the orbitals `[α, β]`, used as
+/// given ([`u_mp3_from_orbitals`]).
+pub fn u_mp3_w(
     obs: &PreparedBasis,
     op: Operator,
-    orbs: [SpinOrbitals; 2],
-    e_ref: f64,
+    spins: [UMp3SpinReference<'_>; 2],
     eri: UMp3Eri<'_>,
     config: &UMp3Config,
-) -> Result<UMp3Result, FerricError> {
-    let (exact, naux, kind) = match eri {
-        UMp3Eri::Exact => (true, 0, UMp3EriKind::Exact),
-        UMp3Eri::Ri { aux } => (false, aux.nbasis(), UMp3EriKind::Ri),
+) -> Result<UMp3W, FerricError> {
+    let inputs = Inputs::from_orbitals(obs, op, spins, eri, config.frozen_core)?;
+    let budget = config.memory_budget_bytes;
+    let (w, peak_bytes) = inputs.planned(Output::W, budget, |r| r.w_matrices())?;
+    Ok(UMp3W {
+        e2: w.w2.energies(),
+        e3: w.w3.energies(),
+        w,
+        dims: inputs.job(Output::W).dims,
+        peak_bytes,
+    })
+}
+
+/// The channel energies `[E2, E3]` and the `W` matrices at fixed `widths` with
+/// the stores at `tiers`, without a budget, a plan or a pool charge: each
+/// output by its own path. The same widths give the same bits on any tiers.
+pub fn u_mp3_at(
+    obs: &PreparedBasis,
+    op: Operator,
+    spins: [UMp3SpinReference<'_>; 2],
+    eri: UMp3Eri<'_>,
+    frozen_core: usize,
+    (widths, tiers): (Widths, UMp3Tiers),
+) -> Result<([UMp3Channels; 2], WMatrices), FerricError> {
+    let inputs = Inputs::from_orbitals(obs, op, spins, eri, frozen_core)?;
+    let run = |output| inputs.run_at(inputs.job(output), widths, tiers);
+    let energies = run(Output::Energies)?.energies()?;
+    let w = run(Output::W)?.w_matrices()?;
+    Ok((energies, w))
+}
+
+/// The one-panel widths of a spin-blocked run at `dims`.
+pub fn u_mp3_full_widths(dims: UMp3Dims, eri: UMp3EriKind) -> Widths {
+    let exact = eri == UMp3EriKind::Exact;
+    let output = Output::Energies;
+    let job = OpenJob {
+        dims,
+        exact,
+        output,
     };
-    let dims = UMp3Dims {
-        no_a: orbs[ALPHA].n(Space::Occ),
-        no_b: orbs[BETA].n(Space::Occ),
-        nv_a: orbs[ALPHA].n(Space::Vir),
-        nv_b: orbs[BETA].n(Space::Vir),
-        nbas: obs.nbasis(),
-        naux,
+    Widths::full(job.extents())
+}
+
+/// The integrals, `c^(1)` and `c^(2)` of a reference as dense spin blocks: nine
+/// four-index tensors in memory beside the run that forms them, for
+/// prototypes and tests on small systems. The methods never hold them.
+pub fn u_mp3_doubles(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    op: Operator,
+    scf: &ScfResult,
+    eri: UMp3Eri<'_>,
+    config: &UMp3Config,
+) -> Result<UMp3Doubles, FerricError> {
+    let inputs = Inputs {
+        obs,
+        op,
+        eri,
+        orbs: reference_orbitals(mol, scf, config.frozen_core)?,
         frozen_core: config.frozen_core,
     };
-    let label = format!(
-        "U-MP3 ({kind:?} integrals; occ {}a/{}b, vir {}a/{}b, nbas {}, naux {naux})",
-        dims.no_a, dims.no_b, dims.nv_a, dims.nv_b, dims.nbas
-    );
-    let peak = u_mp3_peak_bytes(&dims, exact);
-    ferric_core::memory::check_alloc(
-        &label,
-        peak,
-        ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
-    )?;
-    let peak_charge = crate::rimp2::charge_mo_side(&label, peak)?;
-
-    let (ints, c1, c2) = {
-        let src = build_source(obs, op, eri, &orbs)?;
-        amplitudes(&src, &orbs)?
+    let d = inputs.job(Output::W).dims;
+    let block = |o1: usize, o2: usize, v1: usize, v2: usize| {
+        [o2, v1, v2].iter().fold(o1, |p, &x| p.saturating_mul(x))
     };
-    let e2 = channel_energy(&c1, &ints);
-    let e3 = channel_energy(&c2, &ints);
-    drop(peak_charge);
-    let held =
-        crate::rimp2::charge_mo_side(&format!("{label} amplitudes"), held_result_bytes(&dims))?;
-    let [a, b] = orbs;
-    Ok(UMp3Result {
-        e_ref,
-        e2,
-        e3,
-        e_total: e_ref + e2.total() + e3.total(),
+    let held = block(d.no_a, d.no_a, d.nv_a, d.nv_a)
+        .saturating_add(block(d.no_b, d.no_b, d.nv_b, d.nv_b))
+        .saturating_add(block(d.no_a, d.no_b, d.nv_a, d.nv_b))
+        .saturating_mul(3 * 8);
+    let budget = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
+    ferric_core::memory::check_alloc("U-MP3 dense doubles", held, budget)?;
+    let charge = crate::rimp2::charge_mo_side("U-MP3 dense doubles", held)?;
+    let left = Some(budget.saturating_sub(held).max(1));
+    let ((ints, c1, c2), _) = inputs.planned(Output::W, left, |run| {
+        let (t1, _) = run.first_order()?;
+        let r = run.residual(&t1)?;
+        Ok((
+            dense_blocks(run, &t1, |d, x| x * d)?,
+            dense_blocks(run, &t1, |_, x| x)?,
+            dense_blocks(run, &r, |d, x| x / d)?,
+        ))
+    })?;
+    Ok(UMp3Doubles {
         ints,
         c1,
         c2,
-        eps_occ: [a.e_occ, b.e_occ],
-        eps_vir: [a.e_vir, b.e_vir],
-        dims,
-        eri: kind,
-        peak_bytes: peak,
-        _charge: held,
+        _charge: charge,
     })
 }

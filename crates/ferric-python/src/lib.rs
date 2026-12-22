@@ -996,6 +996,8 @@ fn cosx_final_dict(
     d.set_item("e_final", f.e_final)?;
     d.set_item("npts_scf_grid", f.npts_scf)?;
     d.set_item("npts_final_grid", f.npts_final)?;
+    d.set_item("delta_k", f.delta_k)?;
+    d.set_item("delta_j", f.delta_j)?;
     d.set_item("gradient_differentiates", "e_scf_grid")?;
     Ok(Some(d.into()))
 }
@@ -2247,6 +2249,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compute_eri3_mo, m)?)?;
     m.add_function(wrap_pyfunction!(compute_metric_2c, m)?)?;
     m.add_function(wrap_pyfunction!(boys_localize, m)?)?;
+    m.add_function(wrap_pyfunction!(boys_localize_with, m)?)?;
     register_device_and_geometry(m)?;
     register_progress(m)?;
     // Tail call (no `?`): the module initialiser sits at its complexity baseline.

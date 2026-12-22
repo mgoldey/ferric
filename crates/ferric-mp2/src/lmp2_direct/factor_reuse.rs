@@ -330,7 +330,7 @@ impl GroupForest {
 }
 
 /// Each group's distinct occupieds → the union of its pairs' candidate sets.
-fn cand_unions(
+pub(super) fn cand_unions(
     group_list: &[(Vec<usize>, Vec<usize>)],
     unique: &[(usize, usize)],
     pair_cands: &[Vec<usize>],
@@ -527,6 +527,7 @@ pub(super) fn stage5_forest(
     group_list: &[(Vec<usize>, Vec<usize>)],
     (path, dcfg): (FitPath, &DirectConfig),
     (gate, base_bytes): (Option<SolveGate>, usize),
+    est: &DirectMemoryEstimate,
 ) -> GroupForest {
     if path != FitPath::Cholesky {
         return GroupForest::roots_only(group_list, ctx.unique, ctx.pair_cands);
@@ -557,8 +558,16 @@ pub(super) fn stage5_forest(
     let can_child = can_parent.clone();
     // What one group's ancestors may retain: the scratch budget, and under a
     // memory gate half of what the budget leaves beside the resident set
-    // (the rest for the pair blocks and the group scratch).
+    // (the rest for the pair blocks and the group scratch). When the
+    // pre-flight is exact the pair blocks are known, so it is what a run of
+    // one group at a time leaves, less the up to three more group scratches a
+    // fit from a parent's factor takes ([`group_scratch_bound`]).
     let cache_budget = match gate {
+        Some(g) if est.exact => {
+            let held = est.fits_peak() + 3 * est.group_scratch_bytes;
+            dcfg.scratch_budget_bytes
+                .min(g.budget_bytes.saturating_sub(held))
+        }
         Some(g) => dcfg
             .scratch_budget_bytes
             .min(g.budget_bytes.saturating_sub(base_bytes) / 2),

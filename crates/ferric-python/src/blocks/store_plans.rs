@@ -8,6 +8,8 @@
 //!   (`ferric_tensors::contract::ladder::ri_store_pack_elems`).
 //! * `cs_ccsd_plan(shape, budget_bytes, ...)`: the ladder route and the tiers
 //!   closed-shell CCSD would take (`ferric_cc::ccsd_closed_shell::cs_ccsd_plan`).
+//! * `u_ccsd_plan`, `u_ccsd_t_plan`, `u_linlccd_plan` and `adc2_plan`: the
+//!   same for the open-shell solvers and ADC(2).
 //! * `cs_t_plan(shape, budget_bytes)`: the same for the closed-shell (T)
 //!   triples (`ferric_cc::ccsd_t_closed_shell::cs_t_plan`).
 //! * `plan_ao_setup(shape, width, budget_bytes, held=0)`: where a method keeps
@@ -17,8 +19,6 @@
 //!   amplitudes by one eigendecomposition (`ferric_cc::linlccd_hh_direct`).
 //! * `linlccd_hh_spin_block(b_ov, w, eps_occ, eps_vir, same_spin, panel=None)`:
 //!   one spin block of the open-shell solution.
-//! * `u_ccsd_plan`, `u_ccsd_t_plan`, `u_linlccd_plan` and `adc2_plan`: the
-//!   same for the open-shell solvers and ADC(2).
 
 use super::memory_plan::PyMemoryPlan;
 use super::store::{tier_name, PyResidency};
@@ -45,7 +45,7 @@ type Want = (String, usize, usize, usize, bool);
 /// stores `(label, rows, cols, panel_rows, recomputable)` in the order they
 /// leave memory; `tiers` (one of "memory", "disk", "recompute" per want, or
 /// empty on the first call, which only counts the wants) is where the plan
-/// may assume they end. Returns `(peak_bytes, tiers)`; MemoryError when even
+/// may assume they end. Returns `(peak_bytes, tiers)`; MemoryBudgetError when even
 /// the deepest tiers the policy allows do not fit.
 #[pyfunction]
 #[pyo3(signature = (plan_for, policy = "auto", disk_free = None))]
@@ -203,7 +203,7 @@ fn u_ccsd_shape((no, nv, nbas, naux): SpinShape, diis_subspace: usize) -> UCcsdS
 /// the `Residency` lists `ovvv` (the `(kd|ac)` blocks, by the spins of
 /// `(a,c)` and `(k,d)`: aa, bb, ba, ab) and `vvvv` (the ladder blocks aa, bb,
 /// ab; `"recompute"` is the RI ladder), and the `MemoryPlan` `plan`.
-/// MemoryError when nothing the storage policy allows fits.
+/// MemoryBudgetError when nothing the storage policy allows fits.
 #[pyfunction]
 #[pyo3(signature = (shape, budget_bytes, diis_subspace=6))]
 fn u_ccsd_plan(
@@ -226,7 +226,7 @@ fn u_ccsd_plan(
 /// of the tier `ao`, the `Residency` list `teup` (the `(te|up)` blocks, by the
 /// spins of `(t,e)` and `(u,p)`: aa, ab, ba, bb), `tile` (occupied orbitals
 /// per tile, None when every block is in memory), `band` (triples formed at
-/// once) and the `MemoryPlan` `plan`. MemoryError when it does not fit.
+/// once) and the `MemoryPlan` `plan`. MemoryBudgetError when it does not fit.
 #[pyfunction]
 fn u_ccsd_t_plan(
     py: Python<'_>,
@@ -247,7 +247,7 @@ fn u_ccsd_t_plan(
 /// `variant` `"full"`, `"hh"` or `"drivers-only"`: a dict of the tiers `ao`
 /// and `diis`, the `Residency` list `vvvv` (aa, bb, ab; None without the pp
 /// ladder), `panels` (virtuals per panel of the direct solution, by block;
-/// None for `"full"`) and the `MemoryPlan` `plan`. MemoryError when it does not fit.
+/// None for `"full"`) and the `MemoryPlan` `plan`. MemoryBudgetError when it does not fit.
 #[pyfunction]
 #[pyo3(signature = (shape, budget_bytes, variant="full", diis_subspace=6))]
 fn u_linlccd_plan<'py>(
@@ -280,7 +280,7 @@ fn u_linlccd_plan<'py>(
 /// `(no, nv, nbas, naux)` and the Davidson space `max_space`
 /// (`ferric_cc::adc2::adc2_plan`): a dict of the tiers `ao` and `theta`,
 /// `band` (occupied orbitals per band of a product) and the `MemoryPlan`
-/// `plan`. MemoryError when it does not fit.
+/// `plan`. MemoryBudgetError when it does not fit.
 #[pyfunction]
 #[pyo3(signature = (shape, budget_bytes, max_space=50))]
 fn adc2_plan(
@@ -330,7 +330,7 @@ fn cs_t_plan(
     let p = t::cs_t_plan(shape, budget_bytes).map_err(|e| from_core(&e))?;
     let panels = nv.div_ceil(p.ovvv.panel_rows.max(1));
     let d = plan_dict(py, p.plan, p.ao)?;
-    d.set_item("ovvv", Py::new(py, PyResidency { inner: p.ovvv })?)?;
+    d.set_item("ovvv", residencies(py, [p.ovvv])?.remove(0))?;
     d.set_item("ovvv_panel_reads", t::t_ovvv_panel_reads(panels))?;
     d.set_item("setup_bytes", p.setup_bytes)?;
     Ok(d)

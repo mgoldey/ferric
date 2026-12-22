@@ -645,56 +645,6 @@ mod tests {
         checks.iter().any(|c| pred(&c.op))
     }
 
-    /// Catches: one weight slab charged per thread, which refused at eight
-    /// threads a pool that ran at one. The gradient has the same bits at every
-    /// width.
-    #[test]
-    fn the_slab_admission_does_not_read_the_thread_count() {
-        use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
-        let _slot = ferric_testkit::pool::CleanSlot::acquire();
-        let mol = mol(WATER, 0, 1);
-        let bs = |name: &str| PreparedBasis::new(&mol, &basis::bundled(name).unwrap()).unwrap();
-        let (obs, aux) = (bs("cc-pvdz"), bs(JKFIT));
-        let n = obs.nbasis();
-        let c = ndarray::Array1::from_shape_fn(aux.nbasis(), |p| 0.1 + 0.03 * (p % 7) as f64);
-        let d = ndarray::Array2::from_shape_fn((n, n), |(i, j)| 1.0 / (1.0 + (i + j) as f64));
-        let w = super::SlabWeights {
-            j: Some((&c, &d)),
-            factors: &[],
-            gammas: &[],
-        };
-        let max = |p: &PreparedBasis| p.shell_dims().iter().copied().max().unwrap();
-        let one = max(&aux) * (n * n + max(&obs) * max(&obs)) * 8;
-        assert!(
-            aux.nshells() > 8,
-            "vacuous: eight threads would not all work"
-        );
-        let at = |threads: usize, capacity: usize| {
-            install_global(MemoryPool::with_capacity_bytes(capacity));
-            let g = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .build()
-                .unwrap()
-                .install(|| {
-                    super::three_center_deriv_pass(3, (&obs, &aux, Operator::coulomb()), &w)
-                });
-            clear_global();
-            g.ok()
-        };
-        let ample = at(1, usize::MAX).unwrap();
-        assert!(ample.iter().any(|x| x.abs() > 1e-3), "vacuous gradient");
-        for threads in [1, 8] {
-            assert!(at(threads, one - 1).is_none(), "{threads} threads");
-            for capacity in [one, 3 * one, 8 * one] {
-                assert_eq!(
-                    at(threads, capacity).as_ref(),
-                    Some(&ample),
-                    "{threads} threads"
-                );
-            }
-        }
-    }
-
     /// FAILS under either mutation in the module doc.
     #[test]
     fn contraction_matches_reference_water_rhf_rijk() {

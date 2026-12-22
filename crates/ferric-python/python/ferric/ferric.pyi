@@ -796,14 +796,11 @@ class AoIntegrals:
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
         cache_gb: float = 1.0,
-        spatial_blocks: bool = False,
     ) -> CosxK:
         """A reusable COSX exchange builder (same grid / overlap_fit /
         operator / omega as cosx_k): the grid, pair bounds, overlap-fit factor
         and, up to cache_gb, the AO values on the grid are built once, and
-        .k(D) equals cosx_k(D, ...) bit for bit. spatial_blocks=True (opt-in)
-        reorders the grid so each block of points is spatially compact; K then
-        differs by the screening error only. The object keeps this
+        .k(D) equals cosx_k(D, ...) bit for bit. The object keeps this
         AoIntegrals alive."""
         ...
     def kinetic(self) -> NDArray[np.float64]: ...
@@ -1626,15 +1623,6 @@ class ShellPairSet:
     def order(self) -> Literal["row_major", "bound_descending"]: ...
     def __len__(self) -> int: ...
 
-def partition_points(
-    points: NDArray[np.float64], max_points: int
-) -> list[NDArray[np.uint32]]:
-    """Split grid points (n, 3) into spatially compact batches of at most
-    max_points by recursive bisection along the longest box axis: the batches
-    of the XC quadrature and of cosx_builder(spatial_blocks=True). Ascending index
-    arrays; every batch but the last is full."""
-    ...
-
 def empty_shell_pairs(ints: AoIntegrals, precision: float = ...) -> NDArray[np.bool_]:
     """Shell pairs libint2 returns null for whatever the other side is: no
     primitive pair of theirs survives its screen at precision (default 1e-14,
@@ -1862,7 +1850,7 @@ class RhfResult:
         ...
 
     def orbital_energies(self) -> NDArray[np.float64]:
-        """Molecular orbital energies (Hartree), ascending order."""
+        """Molecular orbital energies (Hartree): occupied, then virtual, each block ascending."""
         ...
 
     def mo_coefficients(self) -> NDArray[np.float64]:
@@ -2709,13 +2697,21 @@ class RiMp2Result:
 
     @property
     def mp2_corr(self) -> float:
-        """MP2 correlation energy (always negative), Hartree."""
+        """MP2 correlation energy (always negative; the doubles), Hartree."""
+        ...
+
+    @property
+    def e_singles(self) -> float | None:
+        """Singles energy of a ROHF reference, sum |f_ia|^2/(e_i - e_a) over
+        both spins (Hartree; part of total_energy, not of mp2_corr). None for
+        an RHF or UHF reference."""
         ...
 
     @property
     def reference(self) -> str:
-        """The SCF reference: "RHF" (closed-shell RI-MP2) or "UHF"
-        (unrestricted RI-MP2, for multiplicity > 1)."""
+        """The SCF reference: "RHF" (closed-shell RI-MP2), "UHF"
+        (unrestricted RI-MP2, for multiplicity > 1) or "ROHF"
+        (run_rimp2(reference="rohf"))."""
         ...
 
     @property
@@ -2949,6 +2945,12 @@ class SosMp2Result:
 
     @property
     def total_energy(self) -> float: ...
+    @property
+    def reference(self) -> str:
+        """ "RHF" for a singlet, "UHF" for multiplicity > 1 (then
+        ``rhf_energy`` is the UHF energy and ``e_os`` = E_ab)."""
+        ...
+
     @property
     def rhf_energy(self) -> float: ...
     @property
@@ -3190,6 +3192,12 @@ class RsMp2RpaResult:
     def rhf_energy(self) -> float: ...
     @property
     def e_corr(self) -> float: ...
+    @property
+    def e_singles(self) -> float | None:
+        """Second-order singles energy of a ROHF reference (included in
+        ``total_energy``, not in ``e_corr``); None for every other reference."""
+        ...
+
     @property
     def e_corr_naive(self) -> float | None:
         """Diagnostic naive sum (delta-lr only; None for coupled-rings)."""
@@ -3550,6 +3558,12 @@ class PdepRpaResult:
     @property
     def e_rpa(self) -> float: ...
     @property
+    def e_singles(self) -> float | None:
+        """Second-order singles energy of a ROHF reference (included in
+        ``total_energy``, not in ``e_rpa``); None for every other reference."""
+        ...
+
+    @property
     def total_energy(self) -> float: ...
     @property
     def n_eigenpotentials(self) -> int: ...
@@ -3896,7 +3910,9 @@ class BseResult:
 
     @property
     def eps_qp(self) -> NDArray[np.float64]:
-        """GW quasiparticle energies used for the diagonal (Ha)."""
+        """GW quasiparticle energies used for the diagonal (Ha), active orbitals only:
+        ``eps_qp[p]`` is MO ``frozen_core + p``, the HOMO is ``eps_qp[nocc - 1]``.
+        A frozen orbital has no entry."""
         ...
 
     @property
@@ -4280,6 +4296,11 @@ class BoysResult:
     def converged(self) -> bool: ...
     @property
     def iterations(self) -> int: ...
+    @property
+    def newton_iters(self) -> int:
+        """Newton iterations after the sweeps (always 0 from ``boys_localize``)."""
+        ...
+
     def c_loc(self) -> NDArray[np.float64]:
         """Localized MO coefficients (n_bf, n_orb)."""
         ...
@@ -5643,7 +5664,7 @@ def run_rhf(
     ``k_builder`` says. A grid is ``(radial, angular)`` or
     ``(radial, angular, prune)`` with prune ``"none"`` / ``"sgx"`` /
     ``"nwchem"``. With ``k_builder="cosx"`` the default is the pruned sgx
-    (35, 194) SCF grid plus one final pass on the sgx (50, 302) grid; the
+    (35, 194) SCF grid plus one final pass on the sgx (50, 434) grid; the
     long-range band uses the same SCF grid and no final pass.
     stability_descent: when True, check internal (singlet) stability and, at a
     saddle of the orbital Hessian, follow the downhill eigenvector and
@@ -5833,7 +5854,7 @@ def run_uhf(
     ``k_builder`` raises ValueError). A grid is ``(radial, angular)`` or
     ``(radial, angular, prune)`` with prune ``"none"`` / ``"sgx"`` /
     ``"nwchem"``. The default is the pruned sgx (35, 194) SCF grid plus one
-    final pass on the sgx (50, 302) grid.
+    final pass on the sgx (50, 434) grid.
     ``guess`` is ``"minao"`` (default; ``"sad"`` is an alias) or ``"hcore"``. ``stability_descent=True``
     checks internal stability and follows a downhill orbital-Hessian mode off a
     saddle (e.g. O2 triplet/STO-3G, whose default-guess solution is a saddle
@@ -6183,8 +6204,9 @@ def run_optimize(
       orbital steps and the gradient reuse (RI-J stored in f64);
       `frozen_core` must be 0; `oo_max_iter` / `oo_grad_conv` control the orbital loop, the `scf_*` kwargs its starting RHF. An
       orbital optimization that does not converge at some geometry raises.
-    - "scs-mp2": closed-shell SCS-MP2, E_HF + c_os E_os + c_ss E_ss (analytic Z-vector
-      gradient of that energy). `c_os` / `c_ss` default to 6/5 and 1/3 as in
+    - "scs-mp2": SCS-MP2, E_HF + c_os E_os + c_ss E_ss (analytic Z-vector gradient of
+      that energy), on an RHF for a singlet or a UHF for an open shell (the reference
+      follows the multiplicity; reference="uhf" on a singlet and "rohf" raise). `c_os` / `c_ss` default to 6/5 and 1/3 as in
       `run_scs_mp2`; the other kwargs as for "rimp2".
     - "att-rimp2": attenuated RI-MP2, E_HF + E_c[erfc(ωr)/r] on a Coulomb RHF, or on a
       Coulomb UHF for an open shell (reference="uhf", the default at multiplicity > 1;
@@ -6214,7 +6236,7 @@ def run_optimize(
       analytic gradient and 1e-4 for an explicit "fd". `rpa_gradient`, `n_quad`,
       `quadrature` and `trunc_thresh` raise for every other method.
 
-    "rimp2", "att-rimp2" and "scs-mp2-2terfc" also run open shells; the other
+    "rimp2", "scs-mp2", "att-rimp2" and "scs-mp2-2terfc" also run open shells; the other
     correlated methods are closed-shell only. None takes `xc`, `dispersion` or
     `solvent`; any kwarg a method does not read raises ValueError.
 
@@ -6495,10 +6517,10 @@ def run_frequencies(
     `memory_budget_gb` are as in `run_optimize` for the same method, `c_os` / `c_ss`
     (defaults 6/5 and 1/3) read by `"scs-mp2"` and `"scs-mp2-2terfc"` (whose defaults and
     `r0_bonded` / `r0_nonbonded` are those of `run_scs_mp2_2terfc`), `oo_max_iter` /
-    `oo_grad_conv` by `"oo-rimp2"` only. `"rimp2"` and `"scs-mp2-2terfc"` on an
-    open-shell molecule run a UHF reference with the unrestricted gradient (the
-    molecule's multiplicity picks it; `reference="rohf"` raises); `"scs-mp2"` and
-    `"oo-rimp2"` are closed shell only. The SCF-route kwargs
+    `oo_grad_conv` by `"oo-rimp2"` only. `"rimp2"`, `"scs-mp2"` and `"scs-mp2-2terfc"`
+    on an open-shell molecule run a UHF reference with the unrestricted gradient (the
+    molecule's multiplicity picks it; `reference="rohf"` raises); `"oo-rimp2"` is
+    closed shell only. The SCF-route kwargs
     (`xc`, `hessian`, `dispersion`, `multiplicity`, `point_charges`, `external_field`,
     the SCF controls, `scf_eri` and the density-fitting kwargs) and the other methods'
     kwargs raise. No IR intensities.
@@ -6780,6 +6802,7 @@ def run_rimp2(
     reference_file: str | None = None,
     orbitals: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
     reference_energy: float | None = None,
+    reference: str | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     with_gradient=True adds the analytic gradient of total_energy
@@ -6796,6 +6819,12 @@ def run_rimp2(
     RHF reference for a singlet; UHF reference + unrestricted RI-MP2 (UMP2)
     for multiplicity > 1 (`result.reference` says which). `kappa` is
     closed-shell only and raises ValueError on an open-shell molecule.
+    `reference="rohf"` (the CLI's `[mp2] reference`; "uhf" is the default)
+    runs the open-shell molecule on a ROHF reference: the doubles use each
+    spin's semicanonical orbitals, and the singles energy
+    sum |f_ia|^2/(e_i - e_a) is `result.e_singles` and part of
+    `total_energy`. A ValueError on a singlet, with local= or with
+    with_gradient=True.
 
     `local="amplitude-threshold"` with `eps` (required, no default) runs the
     amplitude-threshold local MP2 (closed-shell; eps=0 reproduces the exact
@@ -6889,8 +6918,8 @@ def run_rimp2(
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
-    `local="amplitude-threshold"` refuses an ECP basis set: its localized virtual space
-    cannot count valence virtuals on ECP atoms.
+    `local="amplitude-threshold"` leaves the core an ECP replaces out of the minimal
+    basis that defines its valence virtuals.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
     Pass `"auto"` for the standard small-core count of this molecule (what
@@ -7046,7 +7075,7 @@ def run_opmp3(
     and their defaults are those of ``run_rimp2(local=...)``
     (``fock_screen``, ``lambda_boys``, ``virtual_space`` and its
     thresholds); ``compute_reference=True`` also runs the canonical OP-MP3
-    into ``result.local["canonical"]``. The local run refuses an ECP basis set.
+    into ``result.local["canonical"]``.
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` / `run_rohf` (`run_dft` / `run_roks` for a functional reference)
@@ -7171,13 +7200,16 @@ def run_laplace_sos_mp2(
 ) -> SosMp2Result:
     """Laplace-transform SOS-MP2: E = c_os * E_OS.
 
+    A molecule with multiplicity > 1 runs on a UHF reference
+    (``result.reference``), with ``formulation="mo"`` (the default) only.
+
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
     run_rimp2 (``reference_file`` reads the file when it exists, else solves
     the SCF and saves it there).
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
-    the one `run_rhf` solves.
+    the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
     Pass `"auto"` for the standard small-core count of this molecule (what
@@ -7497,7 +7529,7 @@ def run_rs_mp2_rpa(
     k_builder: str | None = None,
     formulation: str | Sequence[str] | None = None,
     attenuator: str | None = None,
-    r0: float | None = None,
+    r0: float | Sequence[float] | None = None,
     terf_omega: float | Sequence[float] | None = None,
     memory_budget_gb: float | None = None,
     scf_jk: str | None = None,
@@ -7512,6 +7544,7 @@ def run_rs_mp2_rpa(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     rings: str | None = None,
+    n_quad: int | None = None,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
 
@@ -7526,6 +7559,12 @@ def run_rs_mp2_rpa(
     run_rimp2 (``reference_file`` reads the file when it exists, else solves
     the SCF and saves it there).
 
+    `n_quad`: Gauss-Legendre frequency points of every dRPA (default 20).
+
+    A ROHF reference (from `read_reference`) adds its second-order singles
+    energy (`result.e_singles`) to `total_energy`, the same at every omega and
+    r0; `e_corr` stays without it.
+
     RHF reference for a singlet; UHF reference for multiplicity > 1, with the
     spin-summed U-MP2 and U-dRPA (eps = I + Pi_a + Pi_b) and
     dMP2 = E_ab + (D_aa + D_bb)/2 (`result.reference` says which).
@@ -7539,7 +7578,10 @@ def run_rs_mp2_rpa(
     `formulation` each accept a list. A list for either returns a list of
     results, omega-major in the order given, from ONE reference SCF and one
     omega-independent Coulomb stage (each entry is bit-identical to the
-    separate single-omega call). `omega` as a list with attenuator="terf", or
+    separate single-omega call). `r0` accepts a list with attenuator="terf"
+    (one result per r0 and formulation). attenuator="both" runs the erf points
+    of `omega` and the terf points of `r0` in one run (one SCF, one Coulomb
+    stage) on any reference, and returns the erf results, then the terf ones. `omega` as a list with attenuator="terf", or
     `terf_omega` as a list with "erf", is a ValueError; empty lists and
     repeated formulations are ValueErrors. Scalars return one result.
 
@@ -7680,7 +7722,7 @@ def run_dft(
     ``k_builder`` raises ValueError). A grid is ``(radial, angular)`` or
     ``(radial, angular, prune)`` with prune ``"none"`` / ``"sgx"`` /
     ``"nwchem"``. The default is the pruned sgx (35, 194) SCF grid plus one
-    final pass on the sgx (50, 302) grid.
+    final pass on the sgx (50, 434) grid.
     `dispersion` adds a dispersion correction to the SCF energy (and, with
     `with_gradient=True`, its analytic gradient to the gradient):
     `"d3bj"` is D3(BJ) with the damping parameters published for
@@ -8605,6 +8647,7 @@ def run_u_pdep_rpa(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    energy_only: bool = False,
 ) -> PdepRpaResult:
     """Open-shell PDEP-RPA (U-PDEP-RPA): the RPA correlation energy from the
     spin-summed dielectric eps = I + Pi_alpha + Pi_beta, on a UHF reference
@@ -8639,7 +8682,12 @@ def run_u_pdep_rpa(
     a reference-file keyword raises ValueError.
 
     The result is a PdepRpaResult: ``rhf_energy`` holds the UHF / ROHF
-    reference energy, ``total_energy`` = reference + ``e_rpa``. The property
+    reference energy, ``total_energy`` = reference + ``e_rpa``, plus on a ROHF
+    reference its second-order singles energy ``e_singles`` (the plain term,
+    not rSE). ``energy_only=True`` with ``trunc_thresh=0`` skips the static
+    eigensolve and lets both spins' B(P|ia) live on disk or be recomputed
+    when memory is short (``route`` says "aux-basis-log-det"); the
+    eigenpotential arrays are then empty. The property
     bundle, gradient and inverse-dielectric stack are not offered.
     """
     ...
@@ -9257,8 +9305,9 @@ def run_drpa(
     dict (capability "drpa"; schema of ``RhfResult.certificate``; a finite eps
     or an unconverged fixed point is not graded).
 
-    An ECP basis set is refused: the amplitude solver's localized virtual space cannot
-    count valence virtuals on ECP atoms.
+    With an ECP basis set the ECP is applied to the molecule; the amplitude solver
+    leaves the core it replaces out of the minimal basis that defines its valence
+    virtuals.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
     Pass `"auto"` for the standard small-core count of this molecule (what
@@ -9289,8 +9338,9 @@ def run_drpa_scan(
     SCF and one localized assembly. Each dict carries "local" and the
     "certificate" `run_drpa(local=..., eps=...)` returns at that point.
 
-    An ECP basis set is refused: the amplitude solver's localized virtual space cannot
-    count valence virtuals on ECP atoms.
+    With an ECP basis set the ECP is applied to the molecule; the amplitude solver
+    leaves the core it replaces out of the minimal basis that defines its valence
+    virtuals.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
     Pass `"auto"` for the standard small-core count of this molecule (what
@@ -9324,7 +9374,8 @@ def run_rpax(
     molecules, Coulomb/erf/erfc only). Both routes factor J, J' and X' the
     same way, so the second-order term is the MP2 of the chosen route.
 
-    The dict carries ``e_corr`` and ``total_energy`` (None when a channel is
+    The dict carries ``e_corr``, ``e_singles`` (None here: the reference is
+    RHF) and ``total_energy`` (None when a channel is
     unstable, never NaN), ``rhf_energy``, ``second_order`` (equal to RI-MP2),
     ``mp2``, ``route`` (``"ri"`` or ``"exact"``), ``stable``, ``channels`` (``channel``, ``weight``, ``plasmon``,
     ``second_order``, ``min_omega_sq``, ``min_eig_a_plus_b``,
@@ -9366,8 +9417,8 @@ def run_linlccd(
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.
-    `local="amplitude-threshold"` refuses an ECP basis set: its localized virtual space
-    cannot count valence virtuals on ECP atoms.
+    `local="amplitude-threshold"` leaves the core an ECP replaces out of the minimal
+    basis that defines its valence virtuals.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
     Pass `"auto"` for the standard small-core count of this molecule (what
@@ -9521,6 +9572,8 @@ def ri_ov_pair_blocks(
     panel_rows: int | None = None,
     storage: Literal["memory", "disk", "recompute"] = "memory",
     wave: int = 1,
+    minus_left: NDArray[np.float64] | None = None,
+    minus_right: NDArray[np.float64] | None = None,
 ) -> list[NDArray[np.float64]]:
     """The RI pair blocks of the production occupied-panel pair loop, one per
     occupied ``i`` of ``b_left``: ``g_i[a, (j - j0)*nvir_right + b] =
@@ -9531,7 +9584,87 @@ def ri_ov_pair_blocks(
     orbitals per panel (default all: the in-memory GEMM shapes), ``storage``
     the tier the factors are held at, ``wave`` orbitals formed at once. The
     tier and the wave change no bit; the panel height sets the GEMM shapes.
+    ``minus_left`` (with ``minus_right`` when ``b_right`` is given) is a second
+    factor whose blocks are subtracted (a signed interaction): the same
+    orbitals, any aux dimension.
     ValueError on shapes that are not ``nocc x nvir``."""
+    ...
+
+def u_rpa_trace_log_summands(
+    b: tuple[NDArray[np.float64], NDArray[np.float64]],
+    energies: tuple[
+        tuple[Sequence[float], Sequence[float]],
+        tuple[Sequence[float], Sequence[float]],
+    ],
+    freqs: Sequence[float],
+    minus: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
+    panel_rows: int | None = None,
+    storage: Literal["memory", "disk", "recompute"] = "memory",
+    width: int | None = None,
+    batch: int | None = None,
+) -> list[float]:
+    """``ln det eps - tr(eps - I)`` per frequency of the spin-summed dRPA,
+    ``eps(iw) = I + sum_s B_s S_s(w)^2 B_s^T`` with
+    ``S^2 = 2 e_ia/(w^2 + e_ia^2)``, over occupied panels of the aux-major
+    ``b = (b_alpha, b_beta)``. ``energies`` are ``(eps_occ, eps_vir)`` per
+    spin; ``minus`` the subtracted factors of a signed interaction. The tier
+    ``storage`` and the frequencies per sweep ``batch`` change no bit;
+    ``panel_rows`` and ``width`` set the GEMM shapes. The energy is
+    ``sum_k w_k * summand_k / (2 pi)``."""
+    ...
+
+def u_b_ov_store_plan(
+    shape: tuple[int, int, tuple[int, int], tuple[int, int], int],
+    budget_bytes: int,
+    pairs: bool = False,
+    held: bool = False,
+    signed_ring: bool = False,
+) -> dict[str, Any]:
+    """Where both spins' ``B(P|ia)`` of an open-shell dRPA or SR-MP2 + LR-RPA
+    run would live under ``budget_bytes``. ``shape`` is ``(naux, nao,
+    (nocc, nvir) alpha, (nocc, nvir) beta, n_freq)``; ``pairs`` when the MP2
+    pair loops run on them, ``held`` when a Coulomb pair stays beside the
+    current one, ``signed_ring`` for the dRPA of a signed interaction. Keys:
+    ``residency`` and ``held`` (``Residency`` per spin), ``width``, ``batch``,
+    ``ao_budget``, ``peak_bytes``, ``resident_bytes``, ``fill_bytes``,
+    ``pair_bytes``, ``ring_bytes``. MemoryBudgetError when nothing the storage
+    policy allows fits."""
+    ...
+
+def laplace_opposite_spin_range(
+    spins: list[tuple[list[float], list[float]]],
+) -> tuple[float, float]:
+    """The smallest and largest ``e_a + e_b - e_i - e_j`` with ``(i, a)`` of
+    the first and ``(j, b)`` of the last entry of ``spins``, a list of one
+    (closed shell) or two ``(eps_occ, eps_vir)`` pairs: the sums over the two
+    spins of their smallest and largest excitation energies. ValueError when
+    a space is empty or the smallest denominator is not positive."""
+    ...
+
+def laplace_quadrature(
+    n_quad: int, ymin: float, ymax: float
+) -> tuple[list[float], list[float]]:
+    """``(points, weights)`` of the tabulated minimax rule
+    ``1/x ~ sum_k w_k exp(-t_k x)`` on ``[ymin, ymax]``; ``n_quad`` is 3, 5
+    or 7. ValueError otherwise, or when ``ymax/ymin`` exceeds the tables."""
+    ...
+
+def laplace_opposite_spin_energy(
+    spins: list[tuple[NDArray[np.float64], list[float], list[float]]],
+    points: list[float],
+    weights: list[float],
+    panel_rows: int | None = None,
+    storage: Literal["memory", "disk", "recompute"] = "memory",
+    wave: int = 1,
+) -> float:
+    """The unscaled opposite-spin MP2 energy
+    ``-sum_k w_k sum_PQ J_first[P,Q] J_last[P,Q]`` with
+    ``J[P,Q] = sum_ia b[P,ia] b[Q,ia] exp(-t_k (e_a - e_i))``. ``spins`` is a
+    list of one (closed shell) or two ``(b, eps_occ, eps_vir)``, ``b``
+    aux-major ``(naux, nocc*nvir)`` (as ``AoIntegrals.df_mo``). ``panel_rows``
+    occupied orbitals per panel (default all), ``storage`` the tier the
+    factors are held at, ``wave`` points per read of them. The tier and the
+    wave change no bit."""
     ...
 
 def decide_tier_dependent(
@@ -9552,7 +9685,7 @@ def decide_tier_dependent(
     want; empty on the first call) is where the plan may assume they end.
     Rounds deepen the assumption to the tiers chosen until they agree; a
     refusal is retried at the deepest tiers ``policy`` allows. Returns
-    ``(peak_bytes, tiers)``; MemoryError when nothing fits. ``disk_free``:
+    ``(peak_bytes, tiers)``; MemoryBudgetError when nothing fits. ``disk_free``:
     free scratch bytes (None: ample)."""
     ...
 
@@ -9568,40 +9701,6 @@ def cs_ccsd_plan(
     the tiers ``ao`` (setup's 3-index tensor) and ``diis``, the ``Residency``
     ``ovvv`` of the ``(kd|ac)`` integrals and the ``MemoryPlan`` ``plan``.
     MemoryBudgetError when nothing the storage policy allows fits."""
-    ...
-
-def cs_t_plan(
-    shape: tuple[int, int, int, int], budget_bytes: int
-) -> dict[str, Any]:
-    """The plan the closed-shell (T) triples would run under ``budget_bytes``,
-    from the shape ``(no, nv, nbas, naux)`` alone: the ``Residency`` ``ovvv``
-    of the ``(kd|ac)`` integrals, ``ovvv_panel_reads`` (panels one run reads,
-    1 in memory), the tier ``ao`` of the setup's AO 3-index tensor,
-    ``setup_bytes`` and the ``MemoryPlan`` ``plan`` of the triples loop.
-    MemoryBudgetError when nothing the storage policy allows fits."""
-    ...
-
-def plan_ao_setup(
-    shape: tuple[int, int], width: int, budget_bytes: int, held: int = 0
-) -> tuple[str, int, MemoryPlan]:
-    """Where a method keeps the AO 3-index tensor ``(naux, nao**2)`` while it
-    builds dressed blocks of ``width`` MO pairs from it, beside ``held`` f64 of
-    its own: ``(tier, rows, plan)`` with the rows in memory at once. When
-    nothing fits it stays in memory and ``plan`` does not fit."""
-    ...
-
-def linlccd_hh_solve(
-    b_ov: NDArray[np.float64],
-    b_oo: NDArray[np.float64] | None,
-    eps_occ: NDArray[np.float64],
-    eps_vir: NDArray[np.float64],
-    panel: int | None = None,
-) -> tuple[float, NDArray[np.float64]]:
-    """LinLCCD(hh) from the dressed blocks ``b_ov`` ``(naux, o, v)`` and
-    ``b_oo`` ``(naux, o, o)`` (``None``: drivers-only, the MP2 amplitudes):
-    ``(E, T[i, j, a, b])`` by one ``o**2`` eigendecomposition, ``panel``
-    virtuals at a time (``None``: all). ConvergenceError without a gap,
-    ValueError on mismatched shapes."""
     ...
 
 def linlccd_hh_spin_block(
@@ -9632,7 +9731,7 @@ def u_ccsd_plan(
     ``diis``, the ``Residency`` lists ``ovvv`` (``(kd|ac)`` by the spins of
     ``(a,c)`` and ``(k,d)``: aa, bb, ba, ab) and ``vvvv`` (the ladder blocks
     aa, bb, ab; ``"recompute"`` is the RI ladder) and the ``MemoryPlan``
-    ``plan``. MemoryError when nothing the storage policy allows fits."""
+    ``plan``. MemoryBudgetError when nothing the storage policy allows fits."""
     ...
 
 def u_ccsd_t_plan(
@@ -9643,7 +9742,7 @@ def u_ccsd_t_plan(
     tier ``ao``, the ``Residency`` list ``teup`` (``(te|up)`` by the spins of
     ``(t,e)`` and ``(u,p)``: aa, ab, ba, bb), ``tile`` (occupied orbitals per
     tile, None when every block is in memory), ``band`` (triples formed at
-    once) and the ``MemoryPlan`` ``plan``. MemoryError when it does not fit."""
+    once) and the ``MemoryPlan`` ``plan``. MemoryBudgetError when it does not fit."""
     ...
 
 def u_linlccd_plan(
@@ -9656,7 +9755,7 @@ def u_linlccd_plan(
     ``variant`` ``"full"``, ``"hh"`` or ``"drivers-only"``: the tiers ``ao``
     and ``diis``, the ``Residency`` list ``vvvv`` (aa, bb, ab; None without the
     pp ladder), ``panels`` (virtuals per panel of the direct solution, by
-    block; None for ``"full"``) and the ``MemoryPlan`` ``plan``. MemoryError when it does not
+    block; None for ``"full"``) and the ``MemoryPlan`` ``plan``. MemoryBudgetError when it does not
     fit."""
     ...
 
@@ -9667,12 +9766,10 @@ def adc2_plan(
 ) -> dict[str, Any]:
     """The plan of ADC(2) from the shape ``(no, nv, nbas, naux)``: the tiers
     ``ao`` and ``theta``, ``band`` (occupied orbitals per band of a product)
-    and the ``MemoryPlan`` ``plan``. MemoryError when it does not fit."""
+    and the ``MemoryPlan`` ``plan``. MemoryBudgetError when it does not fit."""
     ...
 
-def antisym_pair_rows(
-    b: PanelStore, n: int, r0: int, rows: int
-) -> NDArray[np.float64]:
+def antisym_pair_rows(b: PanelStore, n: int, r0: int, rows: int) -> NDArray[np.float64]:
     """Rows ``r0 .. r0 + rows`` of ``C[a<b][c<d] = (ac|bd) - (ad|bc)``,
     ``(pq|rs) = sum_P b[P, p*n + q] b[P, r*n + s]``, from ``b``
     ``(naux, n*n)``: a producer for :class:`Panels`. The bits of a row depend
@@ -9715,6 +9812,40 @@ def pair_row_sweep(
     ``dims = (nk, nd, nc)``, for ``sum_c S last[i,c]`` ``[a,k,d,i]``,
     ``sum_d S third[i,d]`` ``[a,k,c,i]``, ``sum_dc S pairs[p,q,d,c]``
     ``[a,k,p,q]`` and ``sum_kdc S triples[i,k,d,c]`` ``[a,i]``."""
+    ...
+
+def cs_t_plan(
+    shape: tuple[int, int, int, int], budget_bytes: int
+) -> dict[str, Any]:
+    """The plan the closed-shell (T) triples would run under ``budget_bytes``,
+    from the shape ``(no, nv, nbas, naux)`` alone: the ``Residency`` ``ovvv``
+    of the ``(kd|ac)`` integrals, ``ovvv_panel_reads`` (panels one run reads,
+    1 in memory), the tier ``ao`` of the setup's AO 3-index tensor,
+    ``setup_bytes`` and the ``MemoryPlan`` ``plan`` of the triples loop.
+    MemoryBudgetError when nothing the storage policy allows fits."""
+    ...
+
+def plan_ao_setup(
+    shape: tuple[int, int], width: int, budget_bytes: int, held: int = 0
+) -> tuple[str, int, MemoryPlan]:
+    """Where a method keeps the AO 3-index tensor ``(naux, nao**2)`` while it
+    builds dressed blocks of ``width`` MO pairs from it, beside ``held`` f64 of
+    its own: ``(tier, rows, plan)`` with the rows in memory at once. When
+    nothing fits it stays in memory and ``plan`` does not fit."""
+    ...
+
+def linlccd_hh_solve(
+    b_ov: NDArray[np.float64],
+    b_oo: NDArray[np.float64] | None,
+    eps_occ: NDArray[np.float64],
+    eps_vir: NDArray[np.float64],
+    panel: int | None = None,
+) -> tuple[float, NDArray[np.float64]]:
+    """LinLCCD(hh) from the dressed blocks ``b_ov`` ``(naux, o, v)`` and
+    ``b_oo`` ``(naux, o, o)`` (``None``: drivers-only, the MP2 amplitudes):
+    ``(E, T[i, j, a, b])`` by one ``o**2`` eigendecomposition, ``panel``
+    virtuals at a time (``None``: all). ConvergenceError without a gap,
+    ValueError on mismatched shapes."""
     ...
 
 def ri_store_pack_elems(nv: int, blk: int) -> int:
@@ -10121,6 +10252,27 @@ def boys_localize(
     max_iter: int = 200,
 ) -> BoysResult:
     """Boys (Foster-Boys) localization of given orbitals."""
+    ...
+
+def boys_localize_with(
+    mol: Molecule,
+    basis_set: BasisSet,
+    c_orbs: NDArray[np.float64],
+    max_iter: int = 200,
+    grad_tol: float | None = None,
+    step_tol: float | None = None,
+    newton_iters: int | None = None,
+) -> BoysResult:
+    """`boys_localize` that finishes stalled sweeps and never returns
+    unconverged orbitals: at most `max_iter` Jacobi sweeps, whose result is
+    returned unchanged when they converge, else Newton iterations from the last
+    sweep to a point checked to be a maximum of the Boys functional. The
+    localization of the local correlation methods.
+
+    `grad_tol` (Bohr^2, largest pair gradient), `step_tol` (radians, largest
+    entry of the Newton step) and `newton_iters` (iteration cap) control the
+    Newton stage; None = the values the methods use (1e-8, 1e-8, 30). Raises if
+    neither stage converges."""
     ...
 
 def shell_info(
@@ -11030,6 +11182,20 @@ class PackedLadder:
         into ``out`` ``(n, nv, nv)`` in place."""
         ...
 
+def singles_energy(
+    mo_coeff: NDArray[np.float64],
+    fock: NDArray[np.float64],
+    nocc: int,
+    frozen_core: int = 0,
+) -> float:
+    """``sum_ia |f_ia|^2 / (e_i - e_a)`` of one spin (Hartree), from its MO
+    coefficients ``(nao, nmo)`` (``nocc`` occupied orbitals first) and AO Fock
+    matrix. The occupied and virtual Fock blocks are diagonalized here, so
+    only the two spans matter; ``frozen_core`` drops that many lowest
+    semicanonical occupied orbitals. ROHF-MP2 adds it for both spins to the
+    doubles; it is zero for a converged UHF spin channel."""
+    ...
+
 def ri_ladder_undressed(
     b_vv: PanelStore,
     tau: NDArray[np.float64],
@@ -11048,6 +11214,108 @@ def ri_ladder_undressed_scratch_elems(no: int, nv: int, blk: int) -> int:
 def ladder_block_elems(no: int, nv: int, rows: int) -> int:
     """f64 of scratch of one store-ladder block of ``rows`` packed pairs (the
     ``W`` panel, its ``Z`` rows and the packing rows; not the packed tau)."""
+    ...
+
+def spin_ladder(
+    b_vv: Panels,
+    t: PanelStore,
+    no: int | tuple[int, int],
+    nv: int | tuple[int, int],
+    b_vv_second: Panels | None = None,
+    rows: int | None = None,
+) -> NDArray[np.float64]:
+    """The pp ladder ``Z_ijab = sum_cd (ac|bd) T_ijcd`` of one spin block over
+    its stored pairs, one occupied pair per row as in ``t``: strict pairs
+    ``(i<j)`` x ``(a<b)`` for one count in ``no`` and ``nv``, ``(i,J)`` x
+    ``(a,B)`` for a pair of counts (then ``b_vv_second`` is the second spin's
+    ``(naux, nv*nv)`` factor). ``rows`` virtual pairs are formed at once
+    (default all)."""
+    ...
+
+def spin_ladder_overlap(
+    b_vv: Panels,
+    t: PanelStore,
+    no: int | tuple[int, int],
+    nv: int | tuple[int, int],
+    b_vv_second: Panels | None = None,
+    rows: int | None = None,
+) -> float:
+    """``sum Z T`` of ``spin_ladder`` over the stored pairs; no ladder kept."""
+    ...
+
+def spin_ladder_block_elems(
+    no: int | tuple[int, int], nv: int | tuple[int, int], rows: int
+) -> int:
+    """f64 of scratch one ``rows``-pair block of ``spin_ladder`` holds."""
+    ...
+
+def ri_ladder_overlap(
+    b_vv: Panels, tau: NDArray[np.float64], rows: int | None = None
+) -> tuple[float, float]:
+    """``(plus, minus)`` of the closed-shell ladder ``Z`` of ``tau``: ``sum
+    Z_ijab tau_ijab`` is their sum, ``sum Z_ijab tau_ijba`` their difference."""
+    ...
+
+def hole_matrix(
+    img: NDArray[np.float64],
+    no: int,
+    no_second: int | None = None,
+    strict: bool = False,
+) -> NDArray[np.float64]:
+    """``V[(i j), (k l)] = (ik|jl)`` from ``img[(i k), (j l)]``; ``strict``:
+    ``V[(i<j), (k<l)] = (ik|jl) - (il|jk)``."""
+    ...
+
+def ring_slab_add(
+    panel: NDArray[np.float64],
+    fixed: int,
+    src: NDArray[np.float64],
+    i0: int = 0,
+    second: bool = False,
+    swapped: bool = False,
+    f: float = 1.0,
+) -> None:
+    """Add ``f * src``, a ring product at one fixed occupied index, into the
+    slabs ``panel[i - i0, l, a, b]`` in place. ``fixed`` is ``i`` (``src[a,
+    (l, b)]``, every ``l``), or ``l`` with ``second`` (the panel's ``i``);
+    ``swapped`` reads ``src[b, (l, a)]``."""
+    ...
+
+def ring_strict_add(
+    panel: NDArray[np.float64],
+    dims: tuple[int, int],
+    first: tuple[int, int],
+    i: int,
+    src: NDArray[np.float64],
+) -> None:
+    """Antisymmetrize ``src[a, (l, b)] = X_iajb`` of one ``i`` into the strict
+    pairs of ``dims = (no, nv)`` with first index in ``first``, in place;
+    ``src`` covers the ``l`` of ``ring_strict_columns``."""
+    ...
+
+def ring_strict_columns(
+    no: int, first: tuple[int, int], i: int
+) -> tuple[int, int] | None:
+    """The free occupied range ``ring_strict_add`` needs at ``i``, or None when
+    no pair of the panel holds ``i``."""
+    ...
+
+def strict_slab(t: PanelStore, no: int, nv: int, i: int, k: int) -> NDArray[np.float64]:
+    """The full antisymmetric ``T[i, k]`` ``(nv, nv)`` of a store of strict
+    pairs."""
+    ...
+
+def third_order_plan(
+    shape: tuple[int | tuple[int, int], int | tuple[int, int], int, int | None],
+    budget_bytes: int,
+    output: str = "energies",
+    policy: str = "auto",
+    disk_free: int | None = None,
+) -> tuple[dict[str, int], MemoryPlan]:
+    """The widths and memory plan of an MP3 (``output="energies"``) or OP-MP3
+    (``"w"``) run of ``shape = (no, nv, nbas, naux)``, stores included. Pairs
+    of counts mean an unrestricted reference; ``naux=None`` exact integrals.
+    ``plan.check()`` refuses below the narrowest plan."""
     ...
 
 def form_rows(
@@ -11125,6 +11393,15 @@ def rpa_scale_factors(
     eps_occ: Sequence[float], eps_vir: Sequence[float], omega: float
 ) -> NDArray[np.float64]:
     """``s_ia = sqrt(4 e_ia / (omega^2 + e_ia^2))``, ``ia = i*nvir + a``."""
+    ...
+
+def dielectrics_over_channels(
+    channels: Sequence[tuple[NDArray[np.float64], NDArray[np.float64]]],
+    width: int | None = None,
+) -> NDArray[np.float64]:
+    """``eps_k = I + sum_c sum_panels (B_c,p * s_c,k)(B_c,p * s_c,k)^T`` over
+    ``(b, scales)`` channels (the spins of an unrestricted ``chi_0``), ``b``
+    ``(naux, nov_c)`` and ``scales`` ``(nfreq, nov_c)``."""
     ...
 
 def dielectrics_over_panels(

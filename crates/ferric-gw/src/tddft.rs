@@ -290,6 +290,7 @@ pub fn run_tda_dft(
                 .into(),
         ));
     }
+    ferric_scf::occupations::require_gap(mol, ks, "run_tda_dft")?;
 
     let ks = &*ks.retained()?;
     let nmo = ks.eps_r().len();

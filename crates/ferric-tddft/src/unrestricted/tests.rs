@@ -131,8 +131,13 @@ fn ri_bar(ri: &RiTensors, mix: ExchangeMix, c_j: f64) -> f64 {
     let gamma = naux * f64::EPSILON / (1.0 - naux * f64::EPSILON);
     let sums = |t: &RiTensors| {
         let s_j = maxabs(&t.b_ov.mapv(f64::abs).t().dot(&t.b_ov.mapv(f64::abs)));
-        let vv = t.b_vv.as_ref().expect("built").to_dense();
-        let s_k = maxabs(&t.b_oo.mapv(f64::abs).t().dot(&vv.mapv(f64::abs))).max(s_j);
+        // Without exchange B(P|ab) is not built and no term reads it.
+        let exchange = mix.c_sr != 0.0 || mix.long_range().is_some();
+        assert_eq!(t.b_vv.is_some(), exchange, "{mix:?}");
+        let s_k = t.b_vv.as_ref().map_or(s_j, |vv| {
+            let vv = vv.to_dense().mapv(f64::abs);
+            maxabs(&t.b_oo.mapv(f64::abs).t().dot(&vv)).max(s_j)
+        });
         (s_j, s_k)
     };
     let (s_j, s_k) = sums(ri);
@@ -163,7 +168,7 @@ impl Built {
 }
 
 fn build(c: &Case, xc: Option<&str>) -> Built {
-    let (na, nb) = occupations(&c.mol, &c.scf).unwrap();
+    let (na, nb) = require_gap(&c.mol, &c.scf, "test").unwrap();
     let (mix, def) = resolve_response_xc(xc, None).unwrap();
     let sp = space(&c.scf, na, nb).unwrap();
     let cfg = TddftConfig {
@@ -227,7 +232,7 @@ fn ri_build_elems(t: &RiTensors) -> usize {
 #[test]
 fn two_spin_plan_charges_both_spins_ri_tensors() {
     let c = nh2(None);
-    let (na, nb) = occupations(&c.mol, &c.scf).unwrap();
+    let (na, nb) = require_gap(&c.mol, &c.scf, "test").unwrap();
     let sp = space(&c.scf, na, nb).unwrap();
     let cfg = TddftConfig::default();
     for xc in [None, Some("HYB_GGA_XC_CAM_B3LYP")] {

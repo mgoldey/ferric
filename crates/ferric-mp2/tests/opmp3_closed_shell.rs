@@ -16,6 +16,9 @@
 //!   (RKS) reference has a non-zero `E_NBS`, and the He case has one
 //!   occupied orbital (no same-spin pair: `W^SS = 0` on both routes).
 
+#[path = "common/in_core_mp3_peaks.rs"]
+mod in_core_mp3_peaks;
+
 use ferric_core::basis;
 use ferric_core::linalg::contraction_tolerance;
 use ferric_core::mol::Molecule;
@@ -29,8 +32,9 @@ use ferric_mp2::opmp3_driver::{
     opmp3_on, opmp3_on_route, opmp3_preflight, opmp3_scf, Opmp3Config, Opmp3Integrals,
     Opmp3RefKind, Opmp3Result, Opmp3Route,
 };
+use ferric_mp2::third_order::Output;
 use ferric_mp2::u_mp3::UMp3SpinReference;
-use ferric_mp2::u_mp3::{u_mp3_peak_bytes, UMp3Channels, UMp3Dims};
+use ferric_mp2::u_mp3::{u_mp3_plan, UMp3Channels, UMp3Dims, UMp3EriKind};
 use ferric_scf::PreparedSystem;
 use ferric_tensors::store::{StoragePolicy, Tier};
 
@@ -247,20 +251,28 @@ fn preflight_follows_the_route() {
         naux: 0,
         frozen_core: 1,
     };
-    assert_eq!(exact, u_mp3_peak_bytes(&dims, true));
-    assert!(opmp3_preflight(&mol, nbas, None, 1, exact - 1).is_err());
+    let floor = |b| {
+        let on = (StoragePolicy::Auto, None);
+        let (_, plan) = u_mp3_plan(dims, UMp3EriKind::Exact, Output::W, b, on);
+        plan.peak_bytes()
+    };
+    assert_eq!(exact, floor(usize::MAX));
+    let min = floor(0);
+    assert!(min <= exact);
+    assert!(opmp3_preflight(&mol, nbas, None, 1, min).is_ok());
+    assert!(opmp3_preflight(&mol, nbas, None, 1, min - 1).is_err());
 }
 
 /// S22 #5 (uracil dimer, aug-cc-pVDZ, frozen core 16, aug-cc-pVDZ-RIFIT):
-/// no = 42 active, nv = 382, nbas = 440, naux = 1336. The spin-blocked peak
-/// is the 36.45 GB the CLI refused with; the closed-shell route's minimum
-/// (the narrowest pp panel, every store on disk) and full-width in-memory
+/// no = 42 active, nv = 382, nbas = 440, naux = 1336. The in-core spin-blocked
+/// peak is the 36.45 GB the CLI refused with; the closed-shell route's minimum
+/// (the narrowest pp panel, every store on disk) and widest-block in-memory
 /// peaks are printed; the minimum must be well below it. Computed from shapes
 /// only.
 #[test]
 fn s22_5_preflight_peaks_old_vs_new() {
     let (no, nv, nbas, naux) = (42, 382, 440, 1336);
-    let old = u_mp3_peak_bytes(
+    let old = in_core_mp3_peaks::u_mp3_peak_bytes(
         &UMp3Dims {
             no_a: no,
             no_b: no,
@@ -280,7 +292,8 @@ fn s22_5_preflight_peaks_old_vs_new() {
     let shape = CsOpmp3Shape { no, nv, nbas, naux };
     let (w_min, min) = cs_opmp3_plan(shape, 0);
     let (w_full, full) = cs_opmp3_plan(shape, usize::MAX);
-    assert_eq!((w_min, w_full), (128, nv * (nv + 1) / 2));
+    // Ample memory stops at 32 nv pairs per pp block, not all nv(nv+1)/2.
+    assert_eq!((w_min, w_full), (128, 32 * nv));
     let gb = |b: usize| b as f64 / 1e9;
     eprintln!(
         "S22#5 OP-MP3 peak: spin-blocked {:.2} GB; closed-shell {:.2} GB (narrowest) .. {:.2} GB \

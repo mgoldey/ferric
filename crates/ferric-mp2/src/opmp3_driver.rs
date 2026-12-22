@@ -18,11 +18,12 @@
 //! ([`PreparedAux`](ferric_scf::PreparedAux)), so the reference, the HF Fock
 //! build and the amplitudes all see one molecule and one basis.
 
-use crate::opmp3::{paper_x_ss, w_matrices, Opmp3Models, WMatrices, PAPER_X_SS};
+use crate::opmp3::{paper_x_ss, Opmp3Models, WMatrices, PAPER_X_SS};
 use crate::opmp3_closed_shell::{cs_opmp3_plan, cs_opmp3_w, CsOpmp3Shape};
 use crate::opmp3_reference::{occupations, opmp3_reference, Opmp3Reference};
+use crate::third_order::Output;
 use crate::u_mp3::{
-    u_mp3_from_orbitals, u_mp3_peak_bytes, UMp3Channels, UMp3Config, UMp3Dims, UMp3Eri,
+    u_mp3_plan, u_mp3_w, UMp3Channels, UMp3Config, UMp3Dims, UMp3Eri, UMp3EriKind,
     UMp3SpinReference,
 };
 use ferric_core::mol::Molecule;
@@ -30,6 +31,7 @@ use ferric_core::FerricError;
 use ferric_integrals::operator::Operator;
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::{PreparedAux, PreparedSystem, ScfResult, Spin};
+use ferric_tensors::store::{storage_policy, StoragePolicy};
 
 /// SCF density-change threshold of the reference when none is given. The
 /// correlation energy moves to first order with the orbitals, so the run's
@@ -309,11 +311,10 @@ fn amplitudes(
             })
         }
         (Opmp3Route::SpinBlocked, aux) => {
-            let ump3 = u_mp3_from_orbitals(
+            let u = u_mp3_w(
                 sys.basis(),
                 Operator::coulomb(),
                 [spin(0), spin(1)],
-                r.e_hf,
                 aux.map_or(UMp3Eri::Exact, |aux| UMp3Eri::Ri { aux }),
                 &UMp3Config {
                     frozen_core: config.frozen_core,
@@ -321,11 +322,11 @@ fn amplitudes(
                 },
             )?;
             Ok(Amplitudes {
-                w: w_matrices(&ump3),
-                e2: ump3.e2,
-                e3: ump3.e3,
-                dims: ump3.dims,
-                peak_bytes: ump3.peak_bytes,
+                w: u.w,
+                e2: u.e2,
+                e3: u.e3,
+                dims: u.dims,
+                peak_bytes: u.peak_bytes,
             })
         }
     }
@@ -342,6 +343,12 @@ pub fn opmp3_on_route(
     route: Opmp3Route,
 ) -> Result<Opmp3Result, FerricError> {
     sys.check_reference(scf)?;
+    ferric_scf::occupations::check_perturbative_reference(
+        sys.mol(),
+        scf,
+        config.frozen_core,
+        "OP-MP3",
+    )?;
     let x_ss = config.resolved_x_ss()?;
     if route == Opmp3Route::ClosedShellRi && scf.spin != Spin::Restricted {
         return Err(FerricError::General(format!(
@@ -387,8 +394,8 @@ pub fn opmp3_on_route(
 ///
 /// # Errors
 ///
-/// The route's minimum does not fit (the closed-shell route at pp-panel
-/// width 1; the spin-blocked route's one peak), or impossible occupations.
+/// The route's minimum (every store out of memory at the narrowest widths)
+/// does not fit, or impossible occupations.
 pub fn opmp3_preflight(
     mol: &Molecule,
     nbas: usize,
@@ -418,18 +425,15 @@ pub fn opmp3_preflight(
         naux: naux.unwrap_or(0),
         frozen_core,
     };
-    let peak = u_mp3_peak_bytes(&dims, naux.is_none());
-    let label = format!(
-        "U-MP3 ({} integrals; occ {}a/{}b, vir {}a/{}b, nbas {nbas}, naux {})",
-        if naux.is_some() { "Ri" } else { "Exact" },
-        dims.no_a,
-        dims.no_b,
-        dims.nv_a,
-        dims.nv_b,
-        dims.naux
-    );
-    ferric_core::memory::check_alloc(&label, peak, budget_bytes)?;
-    Ok(peak)
+    let kind = if naux.is_some() {
+        UMp3EriKind::Ri
+    } else {
+        UMp3EriKind::Exact
+    };
+    let on = (storage_policy().unwrap_or(StoragePolicy::Auto), None);
+    let (_, plan) = u_mp3_plan(dims, kind, Output::W, budget_bytes, on);
+    plan.check()?;
+    Ok(plan.peak_bytes())
 }
 
 /// The whole run: [`opmp3_scf`], then [`opmp3_on`].

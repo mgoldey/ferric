@@ -376,6 +376,7 @@ pub fn run_pdep_rpa_pno(
 ) -> Result<(f64, usize, DlpnoRpaTransform), FerricError> {
     use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
 
+    ferric_scf::occupations::require_gap(mol, rhf, "run_pdep_rpa_pno")?;
     let mp2_cfg = RiMp2Config {
         frozen_core: config.frozen_core,
         memory_budget_bytes: config.memory_budget_bytes,

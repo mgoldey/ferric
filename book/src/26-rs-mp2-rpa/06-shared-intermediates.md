@@ -61,9 +61,7 @@ Each tensor lives in its own block and is dropped before the next is
 built, so at most one $\tilde{\mathbf B}$ is resident at a time, for any
 number of $\omega$ points (two with terf: the held Coulomb tensor and the
 current terfc one). With an open-shell reference each operator's tensor is a
-pair, one per spin, and both are resident together; the pre-flight charges
-both (`ferric-rpa/src/budget.rs::scan_charge_unrestricted`, section
-@sec:two-formulations-open-shell). Each operator's set runs three phases on top
+pair, one per spin, on the tensor store (below). Each closed-shell operator's set runs three phases on top
 of the planes it keeps throughout, the metric buffers and one
 $\tilde{\mathbf B}$:
 
@@ -71,7 +69,7 @@ $\tilde{\mathbf B}$:
 |---|---|---|
 | build | the AO tensor $(Q|\mu\nu)_v$ at its storage tier, and one stream chunk | `compute_rpa_intermediates` |
 | spin | the per-worker $n_o n_v^2$ pair blocks | `spin_components_from_b_ov` |
-| dRPA | the per-worker frequency scratch, and the static eigensolve planes only on the eigenbasis route (a truncating threshold, the Laplace or Boys-screened $\chi_0$; the open-shell dRPA always, one spin-summed eigensolve) | `energy_from_intermediates_panelled` |
+| dRPA | the per-worker frequency scratch, and the static eigensolve planes only on the eigenbasis route (a truncating threshold, the Laplace or Boys-screened $\chi_0$) | `energy_from_intermediates_panelled` |
 
 The AO tensor is dropped when $\tilde{\mathbf B}$ is built, before the
 other two phases. The pre-flight charge is the persistent planes plus the
@@ -110,11 +108,16 @@ needed a narrower panel was refused. The driver hands each loop the
 allowance it charged. When the planes alone reach the budget the driver
 refuses before any allocation and names them (`check_scan_resident`).
 
-With an open-shell reference the signed loop is sized the same way, beside
-both spins' planes. The open-shell eigenbasis frequency loop is not
-panelled (`eval_eigenvalues_at_frequencies_unrestricted` runs at full
-width), so the pre-flight charges it at full width; panelling that loop is
-a follow-up. The scan's dRPA calls run with `need_inv_dielectric_freq` and
+With an open-shell reference the plan is
+`ferric-rpa/src/u_b_ov_store.rs::UStorePlan`. It charges both spins' factors
+at the tier each takes (memory, disk or recomputed; with terf the held Coulomb
+pair leaves memory first) and beside them the largest of three stages: the
+fill (the metric and its factor, one MO chunk, the AO source at what is left),
+the pair loop (one worker's $g_i$, more when they fit), and the dRPA (one
+matrix per frequency of a batch, $(2N_{\mathrm{aux}})^2$ for a signed factor,
+and the scaled panels). A PDEP-truncated or GPU run keeps the dense
+factors and the phase charge of `ferric-rpa/src/budget.rs::scan_charge_unrestricted`, whose
+eigenbasis loop runs at full width. The scan's dRPA calls run with `need_inv_dielectric_freq` and
 `run_diagnostics` off: both are side outputs the scan never reports.
 
 Known gaps, recorded as follow-ups: the per-frequency `eigvalsh_dc` copy and

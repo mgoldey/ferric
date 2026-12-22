@@ -185,6 +185,13 @@ fn owned_g1(g1: G1<'_>) -> Result<G1<'static>, FerricError> {
     Ok([[own(aa)?, own(ab)?], [own(ba)?, own(bb)?]])
 }
 
+/// All the rows of a block kept in memory.
+fn whole<'a>(g: &'a Panels<'_>) -> Result<ArrayView2<'a, f64>, FerricError> {
+    g.store()
+        .and_then(PanelStore::as_memory)
+        .ok_or_else(|| FerricError::General("UCCSD(T): integrals not in memory".into()))
+}
+
 /// The integrals of the occupied spin orbitals `[start, end)`, counted alpha
 /// first, copied out of the stores.
 struct Tile {
@@ -336,7 +343,7 @@ impl Kernel<'_> {
     fn x_block(&self, p: So, q: So, r: So, ss: usize, st: usize, su: usize) -> Array3<f64> {
         let (nvs, nvt, nvu) = (self.fixed.nv[ss], self.fixed.nv[st], self.fixed.nv[su]);
         let mut out = Array2::<f64>::zeros((nvs, nvt * nvu));
-        let ((sp, ip), (sq, iq), (sr, ir)) = (p, q, r);
+        let (sp, (sq, iq), (sr, ir)) = (p.0, q, r);
         // term 1: sum_e t2[q,r,s,e] <tu||ep>
         for se in [A, B] {
             let Some(t2qr) = self.fixed.t.pair(q, r, ss, se) else {
@@ -778,13 +785,8 @@ pub fn u_ccsd_t(
         match p.tile {
             Some(tile) => run_tiled(&mut g1, &fixed, &jobs, no, (tile, p.band))?,
             None => {
-                let whole = |g: &'_ Panels<'_>| g.store().and_then(PanelStore::as_memory);
-                let gone = || FerricError::General("UCCSD(T): integrals not in memory".into());
                 let [[aa, ab], [ba, bb]] = &g1;
-                let g = [
-                    [whole(aa).ok_or_else(gone)?, whole(ab).ok_or_else(gone)?],
-                    [whole(ba).ok_or_else(gone)?, whole(bb).ok_or_else(gone)?],
-                ];
+                let g = [[whole(aa)?, whole(ab)?], [whole(ba)?, whole(bb)?]];
                 let k = Kernel {
                     g1: G1View::Whole(g),
                     fixed: &fixed,

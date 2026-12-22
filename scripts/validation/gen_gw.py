@@ -64,7 +64,8 @@ the same object in the Cholesky-RI basis. What is left to match:
     tight Newton (tol 1e-12) on the Pade (PySCF's own object, or the
     textbook fraction for @PBE); both are recorded.
   * Sigma_x: ferric's Sigma_x is density-fitted with the GW aux
-    (cohsex.rs sigma_x_diag: -sum_{P,i} B^P_{mi}^2 over ACTIVE occupieds).
+    (cohsex.rs sigma_x_diag: -sum_{P,i} B^P_{mi}^2 over EVERY occupied orbital,
+    a frozen core included: it is frozen in W and Sigma_c only).
     For an HF reference ferric applies no static shift, and PySCF's
     vk - v_mf is identically 0 for an exact-integral HF (recorded). For a KS
     reference the static shift Sigma_x - v_xc matters, so @PBE runs PySCF
@@ -78,8 +79,15 @@ the same object in the Cholesky-RI basis. What is left to match:
     (1e-14, ferric-dft vxc.rs `DensityFloor::SEMILOCAL`); the @PBE reference
     applies the same floor (FERRIC_DENSITY_FLOOR). The unfloored MO-energy
     shift is recorded as `density_floor_mo_energy_shift_max`.
-  * Frozen core: none, except the explicit `g0w0_hf_fc1` block (PySCF
-    frozen=1; ferric GwConfig.frozen_core = PdepRpaConfig.frozen_core = 1).
+  * Frozen core: none, except the `*_fc1` blocks (PySCF frozen=1; ferric
+    GwConfig.frozen_core = PdepRpaConfig.frozen_core = 1). PySCF `gw_ac` with
+    `vhf_df = False` builds vk = mf.get_veff() - mf.get_j() from the WHOLE
+    density, core included, like its v_mf; W and Sigma_c use the active
+    orbitals. With `vhf_df = True` it sums the ACTIVE occupieds only (gw_ac.py
+    kernel: `Lpq[:, :, :nocc]` of the frozen Lpq) while v_mf stays that of the
+    whole density, so a KS shift there lacks the core exchange. The frozen
+    blocks therefore run PySCF with `vhf_df = False`, and take ferric's
+    density-fitted Sigma_x from the unfrozen Lpq (`full_lpq`).
 
 evGW0 / evGW: PySCF 2.13 has neither. They are built here by iterating PySCF's
 own `gw_ac.get_sigma` (which takes separate G and W orbital energies,
@@ -120,6 +128,9 @@ Only the U-G0W0@UKS/PBE block, leaving every other block untouched:
     ... gen_gw.py --uks-only [oh ch3 nh2]
 Only the grid-free `exact` sub-block of the U-G0W0@UHF rows:
     ... gen_gw.py --uhf-exact-only [oh ch3 nh2 o2 ch2_triplet]
+Only the frozen-core blocks (G0W0@HF's Sigma_x, G0W0@PBE, COHSEX@PBE of h2o;
+U-G0W0 and U-COHSEX @UKS/PBE of oh), leaving every other block untouched:
+    ... gen_gw.py --frozen-core-only [h2o oh]
 Only the COHSEX@PBE block, leaving every other block untouched:
     ... gen_gw.py --cohsex-ks-only [h2o n2]
 """
@@ -310,6 +321,27 @@ def _qp_roots_in_window(f, e0, half=1.0, n=20001):
     return [float(ws[i]) for i in ix if abs(fv[i]) < 0.5 and abs(fv[i + 1]) < 0.5]
 
 
+def full_lpq(gw, mo_coeff, active):
+    """The RI tensor over EVERY MO, in the metric gauge of `gw.Lpq`; its active
+    block must be `active` (the frozen run's own tensor)."""
+    np = _np()
+    from pyscf import lib
+
+    c = np.asarray(mo_coeff)
+    lpq = np.concatenate(
+        [
+            np.einsum(
+                "mp,Lmn,nq->Lpq", c, lib.unpack_tril(np.asarray(b)), c, optimize=True
+            )
+            for b in gw.with_df.loop()
+        ]
+    )
+    nfc = lpq.shape[1] - active.shape[1]
+    d = float(np.max(np.abs(lpq[:, nfc:, nfc:] - active)))
+    assert d < 1e-11, f"unfrozen Lpq differs from GWAC's on the active block: {d:.2e}"
+    return lpq
+
+
 def textbook_continuation(gw, mf, orbs_frz, orbs):
     """ferric's continuation, re-implemented in numpy on PySCF's Sigma_c(iw).
 
@@ -441,7 +473,14 @@ def run_gwac(
     gw.kernel()
     nocc_act = gw.nocc
     lpq = gw.Lpq
+    if frozen:
+        assert not vhf_df, "PySCF's vhf_df=True leaves the frozen core out of vk"
+        lpq_x = full_lpq(gw, mf.mo_coeff, lpq)
+    else:
+        lpq_x = lpq
+    nocc_x = mf.mol.nelectron // 2
     eqp, eqp_native, sc, sx_df, sx_ref, vmf, resid = [], [], [], [], [], [], []
+    sx_act = []
     for ip, (pf, pa) in enumerate(zip(gw.orbs_frz, gw.orbs)):
         shift = float(gw.vk[pf, pf] - gw.vxc[pf, pf])
         e0 = float(mf.mo_energy[pa])
@@ -455,7 +494,8 @@ def run_gwac(
         eqp_native.append(float(gw.mo_energy[pa]))
         sc.append(float(ac.ac_eval(root).real))
         resid.append(abs(f(root)))
-        sx_df.append(float(-np.sum(lpq[:, pf, :nocc_act] ** 2)))
+        sx_df.append(float(-np.sum(lpq_x[:, pa, :nocc_x] ** 2)))
+        sx_act.append(float(-np.sum(lpq[:, pf, :nocc_act] ** 2)))
         sx_ref.append(float(gw.vk[pf, pf]))
         vmf.append(float(gw.vxc[pf, pf]))
     extra = {}
@@ -503,6 +543,9 @@ def run_gwac(
         },
     }
     block.update(extra)
+    if frozen:
+        # Sigma_x without the core: not a self-energy, kept as the control.
+        block["sigma_x_df_active_only"] = sx_act
     return gw, block
 
 
@@ -572,12 +615,14 @@ def cohsex_block(gw, mf, orbs, ks_shift=False):
 
     lpq = gw.Lpq
     nocc = gw.nocc
-    e = np.asarray(mf.mo_energy, dtype=float)
+    e_all = np.asarray(mf.mo_energy, dtype=float)
+    nfc = len(e_all) - lpq.shape[1]
+    e = e_all[nfc:]
     pi0 = get_rho_response(0.0, e, np.ascontiguousarray(lpq[:, :nocc, nocc:]))
     naux = pi0.shape[0]
     wp = np.linalg.inv(np.eye(naux) - pi0) - np.eye(naux)
     out_sex, out_coh, eqp = [], [], []
-    for m in orbs:
+    for m in [p - nfc for p in orbs]:
         lm = lpq[:, m, :]  # (naux, nmo)
         wl = wp @ lm
         diag = np.einsum("Pn,Pn->n", lm, wl)
@@ -588,20 +633,22 @@ def cohsex_block(gw, mf, orbs, ks_shift=False):
         eqp.append(float(e[m]) + dsex + coh)
     block = {
         "orbs": list(orbs),
-        "eps_mf": [float(e[m]) for m in orbs],
+        "eps_mf": [float(e_all[m]) for m in orbs],
         "delta_sigma_sex": out_sex,
         "sigma_coh": out_coh,
         "eps_qp": eqp,
     }
     if ks_shift:
-        assert gw.vhf_df is True, "the KS shift needs the DF Sigma_x (vhf_df = True)"
-        assert list(gw.orbs_frz) == list(orbs), "frozen core is not supported here"
-        sx = [float(gw.vk[m, m]) for m in orbs]
-        sx_df = [float(-np.sum(lpq[:, m, :nocc] ** 2)) for m in orbs]
-        assert max(abs(a - b) for a, b in zip(sx, sx_df)) < 1e-12, (
-            "vk is not the DF Sigma_x"
-        )
-        vxc = [float(gw.vxc[m, m]) for m in orbs]
+        lpq_x = full_lpq(gw, mf.mo_coeff, lpq) if nfc else lpq
+        sx = [float(-np.sum(lpq_x[:, m, : nocc + nfc] ** 2)) for m in orbs]
+        if nfc == 0:
+            assert gw.vhf_df is True, "the KS shift needs the DF Sigma_x"
+            sx_py = [float(gw.vk[m, m]) for m in orbs]
+            assert max(abs(a - b) for a, b in zip(sx, sx_py)) < 1e-12, (
+                "vk is not the DF Sigma_x"
+            )
+            sx = sx_py
+        vxc = [float(gw.vxc[m - nfc, m - nfc]) for m in orbs]
         shift = [a - b for a, b in zip(sx, vxc)]
         block.update(
             {
@@ -911,7 +958,7 @@ def gen_ecp(system):
     )
 
 
-def run_ugwac(mf, aux, orbs, ef_override=None, nw=NW):
+def run_ugwac(mf, aux, orbs, ef_override=None, nw=NW, frozen=None):
     from pyscf.gw.ugw_ac import UGWAC
 
     class _UGWAC(UGWAC):
@@ -920,7 +967,7 @@ def run_ugwac(mf, aux, orbs, ef_override=None, nw=NW):
                 return UGWAC.get_ef(self, mo_energy)
             return ef_override
 
-    gw = _UGWAC(mf, auxbasis=aux)
+    gw = _UGWAC(mf, frozen=frozen, auxbasis=aux)
     gw.nw = nw
     gw.ac_iw_cutoff = None
     gw.ac_pade_npts = PADE_NPTS
@@ -1273,6 +1320,8 @@ def u_textbook_spin(gw, mf, s, orbs, exact_rpa=None):
         )
     )
     nocc_s = gw.nocc[s]
+    nfc = len(mf.mo_energy[s]) - gw.Lpq[s].shape[1]
+    lpq_x = full_lpq(gw, mf.mo_coeff[s], gw.Lpq[s]) if nfc else gw.Lpq[s]
     out = {
         "ef": float(gw.ef),
         "eps_mf": [],
@@ -1289,7 +1338,7 @@ def u_textbook_spin(gw, mf, s, orbs, exact_rpa=None):
     for ip, p in enumerate(orbs_frz):
         pa = orbs[ip]
         e0 = float(mf.mo_energy[s][pa])
-        sx = float(-np.sum(gw.Lpq[s][:, p, :nocc_s] ** 2))
+        sx = float(-np.sum(lpq_x[:, pa, : nocc_s + nfc] ** 2))
         vxc = float(gw.vxc[s, p, p])
         shift = sx - vxc
         ai = a[:, ip]
@@ -1352,7 +1401,8 @@ def u_exact_spin(gw, mf, s, orbs, zn, exact_rpa, tb):
     np = _np()
     om, rho = exact_rpa
     nocc_s = gw.nocc[s]
-    e_s = np.asarray(mf.mo_energy[s])
+    nfc = len(mf.mo_energy[s]) - gw.Lpq[s].shape[1]
+    e_s = np.asarray(mf.mo_energy[s])[nfc:]
     blk = {
         "construction": "U-dRPA Casida on UGWAC's Lpq (exact_u_drpa), pole-sum "
         "Sigma_c; no frequency grid",
@@ -1366,7 +1416,9 @@ def u_exact_spin(gw, mf, s, orbs, zn, exact_rpa, tb):
         "real_axis_top_roots": [],
         "pyscf_nw100_minus_exact_nodes_max": [],
     }
-    for ip, p in enumerate(orbs):
+    if nfc:
+        blk["eps_qp_active_only_exchange"] = []
+    for ip, p in enumerate([q - nfc for q in orbs]):
         f, poles, wts = exact_sigma_c(gw.Lpq[s], e_s, nocc_s, om, rho, p)
         fn = f(zn)
         a = thiele_coeffs(fn[:, None], zn)[:, 0]
@@ -1384,6 +1436,11 @@ def u_exact_spin(gw, mf, s, orbs, zn, exact_rpa, tb):
 
         root, rule = ferric_qp_rule(sc_re, e0, shift)
         w0, _rule0 = ferric_qp_rule(sc_re, e0, 0.0)
+        if nfc:
+            sx_act = float(-np.sum(gw.Lpq[s][:, p, :nocc_s] ** 2))
+            blk["eps_qp_active_only_exchange"].append(
+                ferric_qp_rule(sc_re, e0, sx_act - tb["v_xc"][ip])[0]
+            )
         blk.setdefault("root_rule", []).append(rule)
         blk["sigma_c_iw_nodes_re"].append([float(x) for x in fn.real])
         blk["sigma_c_iw_nodes_im"].append([float(x) for x in fn.imag])
@@ -1457,6 +1514,196 @@ def u_g0w0_uks_pbe_block(mol, aux, orbs, grid=MAIN_GRID):
             "(gw_ac.py has -einsum); not used here"
         ),
     }
+
+
+def u_cohsex_numpy(lpq, energies, nocc, orbs, nfc, shifts):
+    """U-COHSEX (u_cohsex.rs) in numpy on per-spin ACTIVE tensors: W(0) from
+    I + sum_s 2 L D^-1 L^T, dSEX over the active occupied, COH over every active
+    orbital of the spin, plus the static `shifts[s]` (Sigma_x - v_xc)."""
+    np = _np()
+    naux = lpq[0].shape[0]
+    eps = np.eye(naux)
+    for s in range(2):
+        e, no = energies[s], nocc[s]
+        lov = lpq[s][:, :no, no:].reshape(naux, -1)
+        d = (e[None, no:] - e[:no, None]).ravel()
+        eps += 2.0 * (lov / d) @ lov.T
+    wp = np.linalg.inv(eps) - np.eye(naux)
+    out = {}
+    for s, name in ((0, "alpha"), (1, "beta")):
+        sc = []
+        for m in [p - nfc for p in orbs]:
+            lm = lpq[s][:, m, :]
+            diag = np.einsum("Pn,Pn->n", lm, wp @ lm)
+            sc.append(float(-np.sum(diag[: nocc[s]]) + 0.5 * np.sum(diag)))
+        e_mf = [float(energies[s][p - nfc]) for p in orbs]
+        out[name] = {
+            "sigma_c": sc,
+            "static_shift": [float(x) for x in shifts[s]],
+            "eps_qp": [a + b + c for a, b, c in zip(e_mf, sc, shifts[s])],
+        }
+    return out
+
+
+def u_frozen_uks_blocks(mol, aux, stored, grid, frozen):
+    """U-G0W0 and U-COHSEX @UKS/PBE with a frozen core, on the state of the
+    stored all-electron block, whose grid-free QP energies the same functions
+    must reproduce at frozen core 0 first."""
+    np = _np()
+    orbs = stored["orbs"]
+    uks, mf = common.run_open_shell(
+        mol,
+        "uks",
+        conv_tol=CONV_TOL,
+        conv_tol_grad=CONV_TOL_GRAD,
+        mf_factory=uks_pbe_factory(grid=grid),
+        return_mf=True,
+    )
+    d_e = abs(uks["energy"] - stored["uks"]["energy"])
+    assert d_e < 1e-9, f"UKS/PBE energy moved by {d_e:.2e} Ha"
+    na, nb = mol.nelec
+    e = [np.asarray(x, float) for x in mf.mo_energy]
+    ef = [0.5 * (e[0][na - 1] + e[0][na]), 0.5 * (e[1][nb - 1] + e[1][nb])]
+    spins, anchor, lpq = {}, 0.0, None
+    for nfc in (0, frozen):
+        exact = None
+        for s, name in ((0, "alpha"), (1, "beta")):
+            gw = run_ugwac(mf, aux, orbs, ef_override=float(ef[s]), frozen=nfc or None)
+            if exact is None:
+                exact = exact_u_drpa(gw.Lpq, [x[nfc:] for x in e], (na - nfc, nb - nfc))
+            blk = u_textbook_spin(gw, mf, s, orbs, exact_rpa=exact)
+            if nfc == 0:
+                want = stored[name]["exact"]["eps_qp"]
+                got = blk["exact"]["eps_qp"]
+                anchor = max(anchor, max(abs(a - b) for a, b in zip(got, want)))
+            else:
+                spins[name] = blk
+            lpq = gw.Lpq
+    print(f"  frozen core 0 vs the stored exact block: {anchor:.1e} Ha")
+    assert anchor < 1e-7, f"frozen core 0 misses the stored block by {anchor:.2e}"
+    shifts = [
+        [a - b for a, b in zip(spins[n]["sigma_x_df"], spins[n]["v_xc"])]
+        for n in ("alpha", "beta")
+    ]
+    cohsex = u_cohsex_numpy(
+        lpq, [x[frozen:] for x in e], (na - frozen, nb - frozen), orbs, frozen, shifts
+    )
+    head = {
+        "orbs": orbs,
+        "frozen": frozen,
+        "xc": "PBE",
+        "grid": list(grid),
+        "uks_energy": float(uks["energy"]),
+        "frozen_core_0_vs_stored_exact_max": float(anchor),
+        "exchange": "Sigma_x over every occupied orbital of the spin (full_lpq); "
+        "chi0, W and Sigma_c over the active orbitals",
+    }
+    return {**head, **spins}, {**head, **cohsex}
+
+
+def _print_defect(label, orbs, right, wrong):
+    ha = 27.211386245988
+    for p, a, b in zip(orbs, right, wrong):
+        print(
+            f"{label} MO {p}: {a:+.8f} Ha; core exchange left out {(b - a) * ha:+.4f} eV"
+        )
+
+
+def closed_frozen_ks_blocks(mol, mks, aux, stored, frozen):
+    """(G0W0, COHSEX) at `mks` with a frozen core. The all-electron grid-free
+    block `stored` must come out of the same functions first."""
+    orbs = stored["orbs"]
+    d_e = abs(mks.e_tot - stored["rks_energy"])
+    assert d_e < 1e-9, f"RKS energy moved by {d_e:.2e} Ha"
+    gw0, blk0 = run_gwac(mks, aux, orbs, vhf_df=True, continuation="textbook")
+    again = closed_exact_block(gw0, mks, blk0, True)["eps_qp"]
+    anchor = max(abs(a - b) for a, b in zip(again, stored["exact"]["eps_qp"]))
+    print(f"  frozen core 0 vs the stored exact block: {anchor:.1e} Ha")
+    assert anchor < 1e-7, f"frozen core 0 misses the stored block by {anchor:.2e}"
+    # U-COHSEX numpy at alpha = beta is the closed-shell COHSEX.
+    e = _np().asarray(mks.mo_energy, float)
+    no = mol.nelectron // 2
+    zero = [0.0] * len(orbs)
+    u = u_cohsex_numpy([gw0.Lpq] * 2, [e, e], (no, no), orbs, 0, [zero, zero])
+    c0 = cohsex_block(gw0, mks, orbs)["eps_qp"]
+    assert max(abs(a - b) for a, b in zip(u["alpha"]["eps_qp"], c0)) < 1e-10
+
+    gw, blk = run_gwac(mks, aux, orbs, frozen=frozen, continuation="textbook")
+    blk["exact"] = closed_exact_block(gw, mks, blk, True)
+    d_py = blk["exact"]["pyscf_nw100_eps_qp_minus_exact_max"]
+    print(f"  PySCF gw_ac(frozen={frozen}) vs the pole sum, same shift: {d_py:.1e} Ha")
+    blk["rks_energy"] = float(mks.e_tot)
+    blk["xc"] = mks.xc
+    blk["j"] = "exact (no density fitting)"
+    blk["density_floor"] = FERRIC_DENSITY_FLOOR
+    blk["frozen_core_0_vs_stored_exact_max"] = float(anchor)
+    cohsex = cohsex_block(gw, mks, orbs, ks_shift=True)
+    cohsex.update(frozen=frozen, xc=mks.xc, rks_energy=float(mks.e_tot))
+    return blk, cohsex
+
+
+def gen_frozen_core_only(system):
+    """Add/refresh ONLY the frozen-core blocks of `system`/cc-pVDZ."""
+    import json
+
+    basis_name, frozen = "cc-pvdz", 1
+    xyz_rel, mult = (
+        (OPEN[system][0], OPEN[system][1]) if system in OPEN else (CLOSED[system][0], 1)
+    )
+    path = common.reference_path(ROW, system, basis_name)
+    payload = json.loads(path.read_text())
+    aux_name = AUX_FOR[basis_name]
+    mol, symbols, _c, _ll = mol_and_prov_base(
+        common.MOL_DIR / xyz_rel, basis_name, mult=mult
+    )
+    assert payload["nao"] == mol.nao_nr() and payload["aux"] == aux_name
+    aux = aux_dict(aux_name, symbols)
+    if system in OPEN:
+        grid = UKS_GRID.get(system, MAIN_GRID)
+        g, c = u_frozen_uks_blocks(mol, aux, payload["u_g0w0_uks_pbe"], grid, frozen)
+        new = {"u_g0w0_uks_pbe_fc1": g, "u_cohsex_uks_pbe_fc1": c}
+        for s in ("alpha", "beta"):
+            x = g[s]["exact"]
+            _print_defect(
+                f"{system} U-G0W0@UKS/PBE fc1 {s}",
+                g["orbs"],
+                x["eps_qp"],
+                x["eps_qp_active_only_exchange"],
+            )
+    else:
+        mf, _ = rhf_exact(mol)
+        assert abs(mf.e_tot - payload["rhf"]["energy"]) < 1e-9, "RHF state"
+        old = payload["g0w0_hf_fc1"]
+        gw, _blk = run_gwac(mf, aux, old["orbs"], frozen=frozen)
+        lpq_x = full_lpq(gw, mf.mo_coeff, gw.Lpq)
+        hf = dict(old)
+        # QP energies stay as stored: at @HF no shift enters. Only what
+        # `sigma_x_df` means changes (it was the active-only sum).
+        hf["sigma_x_df_active_only"] = _blk["sigma_x_df_active_only"]
+        hf["sigma_x_df"] = [
+            float(-(lpq_x[:, p, : mol.nelectron // 2] ** 2).sum()) for p in old["orbs"]
+        ]
+        g, c = closed_frozen_ks_blocks(
+            mol, rks_pbe_exact(mol), aux, payload["g0w0_pbe"], frozen
+        )
+        new = {"g0w0_hf_fc1": hf, "g0w0_pbe_fc1": g, "cohsex_pbe_fc1": c}
+        x = g["exact"]
+        _print_defect(
+            f"{system} G0W0@PBE fc1",
+            g["orbs"],
+            x["eps_qp"],
+            x["eps_qp_active_only_exchange"],
+        )
+    prov = payload.pop("provenance")
+    payload.update(new)
+    blocks = prov.setdefault("blocks", [])
+    blocks.extend(k for k in new if k not in blocks)
+    prov["frozen_core_generated"] = {
+        "git_head": common.git_head(),
+        "mode": "gen_gw.py --frozen-core-only (other blocks untouched)",
+    }
+    payload["provenance"] = prov
+    common.write_reference(ROW, system, basis_name, payload)
 
 
 def gen_open_uks_only(system):
@@ -1604,9 +1851,11 @@ def closed_exact_block(gw, mf, blk, ks):
     from pyscf.gw.utils.ac_grid import _get_ac_idx, _get_scaled_legendre_roots
 
     lpq = np.asarray(gw.Lpq)
-    e = np.asarray(mf.mo_energy, dtype=float)
+    # The active orbitals; `nfc` maps an absolute MO index to them.
+    nfc = len(mf.mo_energy) - lpq.shape[1]
+    assert nfc == blk.get("frozen", 0), "Lpq and block disagree on the frozen core"
+    e = np.asarray(mf.mo_energy, dtype=float)[nfc:]
     nocc = int(gw.nocc)
-    assert lpq.shape[1] == len(e), "frozen core is not supported here"
     om, rho = exact_r_drpa(lpq, e, nocc)
     # Anchor: the closed-shell Casida equals the spin-duplicated U Casida.
     om_u, rho_u = exact_u_drpa(np.array([lpq, lpq]), [e, e], (nocc, nocc))
@@ -1616,7 +1865,7 @@ def closed_exact_block(gw, mf, blk, ks):
     ef = float(blk["ef"])
     assert abs(ef_now - ef) < 1e-8, f"ef {ef_now} vs stored {ef}"
     zz = ef + 1j * np.array([0.0, 0.3, 2.0])
-    p0 = blk["orbs"][0]
+    p0 = blk["orbs"][0] - nfc
     d_anchor = float(
         np.max(
             np.abs(
@@ -1644,7 +1893,8 @@ def closed_exact_block(gw, mf, blk, ks):
         "root_rule": [],
         "real_axis_top_roots": [],
     }
-    for ip, p in enumerate(blk["orbs"]):
+    controls = {"sigma_x_used": [], "sigma_x_df_active_only": []}
+    for ip, p in enumerate([q - nfc for q in blk["orbs"]]):
         f, poles, wts = exact_sigma_c(lpq, e, nocc, om, rho, p)
         fn = f(zn)
         a = thiele_coeffs(fn[:, None], zn)[:, 0]
@@ -1654,6 +1904,10 @@ def closed_exact_block(gw, mf, blk, ks):
             return thiele_eval(w + 0.0j, zn, a).real
 
         root, rule = ferric_qp_rule(sc_re, float(e[p]), shift)
+        if ks and nfc:
+            for sx_name, roots in controls.items():
+                sh = blk[sx_name][ip] - blk["v_mf"][ip]
+                roots.append(ferric_qp_rule(sc_re, float(e[p]), sh)[0])
         out["sigma_c_iw_nodes_re"].append([float(x) for x in fn.real])
         out["sigma_c_iw_nodes_im"].append([float(x) for x in fn.imag])
         out["eps_qp"].append(root)
@@ -1665,8 +1919,15 @@ def closed_exact_block(gw, mf, blk, ks):
                 for t in exact_real_axis_roots(f, poles, wts, float(e[p]), shift)[:3]
             ]
         )
+    if ks and nfc:
+        # PySCF's own frozen run has the exact (not the fitted) exchange in its
+        # shift: compare it with the pole-sum root at that same shift.
+        out["eps_qp_exact_exchange"] = controls["sigma_x_used"]
+        # The defect: core exchange missing from Sigma_x, present in v_mf.
+        out["eps_qp_active_only_exchange"] = controls["sigma_x_df_active_only"]
+    like = out.get("eps_qp_exact_exchange", out["eps_qp"])
     out["pyscf_nw100_eps_qp_minus_exact_max"] = float(
-        max(abs(x - y) for x, y in zip(out["eps_qp"], blk["eps_qp"]))
+        max(abs(x - y) for x, y in zip(like, blk["eps_qp"]))
     )
     return out
 
@@ -1868,6 +2129,11 @@ def main(argv):
         rest = [a for a in argv if a != "--cohsex-ks-only"]
         for s in rest or sorted({sys_ for sys_, _ in COHSEX_CASES & PBE_CASES}):
             gen_cohsex_ks_only(s)
+        return
+    if "--frozen-core-only" in argv:
+        rest = [a for a in argv if a != "--frozen-core-only"]
+        for s in rest or ["h2o", "oh"]:
+            gen_frozen_core_only(s)
         return
     if "--uks-only" in argv:
         # Add/refresh only the U-G0W0@UKS/PBE block in the existing JSONs.

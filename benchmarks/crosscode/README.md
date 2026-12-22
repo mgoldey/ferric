@@ -21,7 +21,7 @@ same chain). def2-SVP, 24 basis functions per water.
   3e-5). Density fitting with def2-universal-JKFIT (Psi4's def2-svp-jkfit file
   is that set), MP2 fit def2-SVP-RI, all electrons correlated.
 - Exact J/K is each code's usual exact route: ferric direct, PySCF in-core
-  four-index, Psi4 PK, NWChem direct. NWChem has no DF-K or def2-SVP-RI fit set
+  four-index, Psi4 PK (direct in the inputs for n ≥ 16, see the notes), NWChem direct. NWChem has no DF-K or def2-SVP-RI fit set
   in its library, so it appears only in the exact-J/K table.
 
 ## Results (2026-12-19)
@@ -213,6 +213,9 @@ settings as the smaller exact inputs. To repeat it:
 - **Psi4 exact J/K at n = 16 is not representative.** With 12 GB requested it
   was killed for lack of memory; at 6 GB Psi4 switched from in-core PK to its
   out-of-core reordering PK and took 513 s. Its n ≤ 8 numbers are in-core.
+  The committed Psi4 exact inputs for n ≥ 16 now ask for `scf_type direct`
+  instead (at n = 32 PK needs about 350 GB of disk), so they no longer
+  reproduce that 513 s; no direct timing is recorded here yet.
 - **DFT energies:** on the same nominal 75 × 302 grid, PySCF, Psi4 and NWChem
   agree with each other to about 2.5 µHa at 48 atoms, and ferric is about
   1.1 µHa per water lower (17.6 µHa at n = 16). Turning off ferric's grid
@@ -249,6 +252,26 @@ settings as the smaller exact inputs. To repeat it:
 5. Compare against `results.json`, `results-nwchem-rerun.json` and
    `results-nwchem-defaults.json`. Only timings from one machine and one
    session compare; energies should agree to the digits recorded.
+
+### In Docker
+
+`Dockerfile` and `Makefile` here package the same harness. The image differs
+from the setup above in one way that matters for the tables: Psi4 is 1.11 from
+conda-forge (linked to MKL), not Ubuntu's 1.3.2 on OpenBLAS, so its Psi4
+timings are a different series from the 2026-12-19 ones. NWChem is Ubuntu
+24.04's package and PySCF is the version pinned in `uv.lock`.
+
+- `make extract-ferric` builds the repository's top-level `Dockerfile` and
+  copies the ferric binary and its libint2 and libxc out of it into `ferric/`.
+- `make build` builds the harness image around that payload.
+- `make smoke` runs every code on one water with one thread (seconds).
+- `make benchmarks` runs the full set. `THREADS`, `NS`, `CASES`, `CODES`,
+  `RESULTS` and `TIMEOUT` (seconds per run, default 7200) are make variables.
+  A run that fails or times out is recorded with `"ok": false` and is run
+  again the next time; a finished row is skipped.
+
+The container runs as the calling user with an 8 GB `/dev/shm` (NWChem at 96
+atoms aborts in Docker's default 64 MB).
 
 Run outputs (ferric's `.jsonl` event logs, NWChem scratch files, `.log` and
 `.out` files, `logs/`) land beside the inputs and are ignored by git.

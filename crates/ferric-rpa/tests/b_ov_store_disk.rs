@@ -10,8 +10,9 @@
 //!   panelled;
 //! * the exchange variants (RPAx, SOSEX, ...), whose AO source leaves memory
 //!   under `storage = "disk"` / `"recompute"`;
-//! * unrestricted dRPA and SR-MP2 + LR-RPA, ignored until they read the
-//!   storage policy.
+//! * unrestricted dRPA on the static route (its AO source leaves memory) and
+//!   SR-MP2 + LR-RPA (closed shell: the AO source; open shell: both spins'
+//!   `B` too). The open-shell store route has `u_b_ov_store.rs`.
 //!
 //! The panel width and the stream's chunks are functions of the shape and
 //! the budget alone, never of the tier. Every energy test goes through
@@ -52,6 +53,11 @@ const B_OV: &[Moves<'static>] = &[("B(P|ia) [ov panel][P][ia]", Tier::Recompute)
 /// Families whose AO source is what leaves memory; it spills to disk under
 /// `storage = "recompute"` too.
 const AO_SOURCE: &[Moves<'static>] = &[(AO_SPILL_LABEL, Tier::Disk)];
+/// The open-shell scan: the AO source and both spins' `B`.
+const U_SCAN: &[Moves<'static>] = &[
+    (AO_SPILL_LABEL, Tier::Disk),
+    (ferric_rpa::u_b_ov_store::U_B_OV_LABEL, Tier::Recompute),
+];
 
 struct Sys {
     mol: Molecule,
@@ -233,7 +239,6 @@ fn nh2(rohf: bool) -> Sys {
 }
 
 #[test]
-#[ignore = "storage policy not read: run_u_pdep_rpa_fitted builds both spins' B in core from an in-core AO source; run once either is on the store"]
 fn unrestricted_drpa_energy_is_the_same_bits_with_the_ao_source_out_of_memory() {
     for rohf in [false, true] {
         let s = nh2(rohf);
@@ -247,9 +252,11 @@ fn unrestricted_drpa_energy_is_the_same_bits_with_the_ao_source_out_of_memory() 
 }
 
 #[test]
-#[ignore = "storage policy not read: the ranges' B come from compute_rpa_intermediates (rs_mp2_rpa.rs, ClosedCase::build and OpenCase::build); run once they are on the store"]
 fn sr_mp2_lr_rpa_energy_is_the_same_bits_with_the_ao_source_out_of_memory() {
-    for (what, s) in [("RHF", water("6-31g")), ("UHF", nh2(false))] {
+    for (what, s, moves) in [
+        ("RHF", water("6-31g"), AO_SOURCE),
+        ("UHF", nh2(false), U_SCAN),
+    ] {
         for formulation in [
             RsMp2RpaFormulation::DeltaLr,
             RsMp2RpaFormulation::CoupledRings,
@@ -261,7 +268,7 @@ fn sr_mp2_lr_rpa_energy_is_the_same_bits_with_the_ao_source_out_of_memory() {
                 ..Default::default()
             };
             let label = format!("SR-MP2+LR-RPA {formulation:?}, {what}");
-            assert_tiers_agree(&label, AO_SOURCE, || {
+            assert_tiers_agree(&label, moves, || {
                 let r = rs_mp2_lr_rpa(&s.mol, &s.obs, &s.dfbs, &s.rhf, &cfg).unwrap();
                 vec![r.e_corr, r.e_sr_mp2, r.e_mp2_full]
             });

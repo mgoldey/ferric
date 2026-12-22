@@ -587,7 +587,8 @@ pub struct DirectStats {
 /// R  = Σ_blocks [ 8·(4 n²) + n² + 8·(2n + 2nv) + sizeof(PairBlock) ]   pair blocks
 /// V  = Σ_blocks [ 8·n² + sizeof(Array2) ]                              one PCG vector
 /// S  = Σ_i [ 8·rows_i·cols_i + 8·(rows_i + naux + cols_i + nv) ]       strips
-/// assembly peak = max(S + scratch, S + metric + R)
+/// G  = the largest domain group's scratch, one group at a time          fits
+/// assembly peak = max(S + scratch, S + metric + R + G)
 /// solve peak    = R + pcg_vectors · V                                    (gather plan: only
 ///                                                                        what the budget has left)
 /// ```
@@ -609,6 +610,10 @@ pub struct DirectMemoryEstimate {
     pub stage3_scratch_bytes: usize,
     /// The ragged pair system, `R`.
     pub pair_block_bytes: usize,
+    /// Stage-5 scratch of the largest domain group, `G`: what the pair fits
+    /// hold beside everything else when they run one group at a time (more
+    /// groups, and factors kept for reuse, take only what the budget leaves).
+    pub group_scratch_bytes: usize,
     /// ONE amplitude-shaped PCG vector, `V`.
     pub pcg_vector_bytes: usize,
     /// PCG vectors the solve holds at least: all of them in memory, or what is
@@ -619,11 +624,15 @@ pub struct DirectMemoryEstimate {
 }
 
 impl DirectMemoryEstimate {
-    /// Stage 3 (strips + slab scratch) or stage 5 (strips + metric + pair
-    /// blocks), whichever is larger.
+    /// Stage 3 (strips + slab scratch) or stage 5
+    /// ([`fits_peak`](Self::fits_peak)), whichever is larger.
     pub fn assembly_peak(&self) -> usize {
-        (self.strips_bytes + self.stage3_scratch_bytes)
-            .max(self.strips_bytes + self.metric_bytes + self.pair_block_bytes)
+        (self.strips_bytes + self.stage3_scratch_bytes).max(self.fits_peak())
+    }
+
+    /// Stage 5: strips, metric, pair blocks and one group's scratch.
+    pub fn fits_peak(&self) -> usize {
+        self.strips_bytes + self.metric_bytes + self.pair_block_bytes + self.group_scratch_bytes
     }
 
     /// The ragged system plus the PCG iteration vectors.
@@ -637,10 +646,10 @@ impl DirectMemoryEstimate {
     }
 
     /// The peak without the stage-3 slab scratch (which the budget blocks):
-    /// strips + metric + pair blocks during the fits, or the solve. This is
+    /// the pair fits ([`fits_peak`](Self::fits_peak)) or the solve. This is
     /// what the gate compares with the budget.
     pub fn resident_peak(&self) -> usize {
-        (self.strips_bytes + self.metric_bytes + self.pair_block_bytes).max(self.solve_peak())
+        self.fits_peak().max(self.solve_peak())
     }
 }
 
@@ -706,7 +715,7 @@ fn memory_refusal(est: &DirectMemoryEstimate, budget: usize, lead: &str) -> Ferr
     let gb = |b: usize| b as f64 / 1e9;
     FerricError::MemoryExhausted(format!(
         "lmp2_direct: {lead}: resident peak {:.2} GB (pair blocks {:.2} GB + {} PCG amplitude vectors \
-         {:.2} GB; strips {:.2} GB, metric {:.2} GB) is over the memory budget of {:.2} GB. \
+         {:.2} GB; strips {:.2} GB, metric {:.2} GB, pair-fit scratch {:.2} GB) is over the memory budget of {:.2} GB. \
          The pair blocks and these PCG vectors stay resident for the whole solve. Raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB, or shrink the pair blocks: \
          a larger [local] eps, a smaller virt_radius, or the pair gate (gate_cal)",
         gb(est.resident_peak()),
@@ -715,6 +724,7 @@ fn memory_refusal(est: &DirectMemoryEstimate, budget: usize, lead: &str) -> Ferr
         gb(est.pcg_vectors * est.pcg_vector_bytes),
         gb(est.strips_bytes),
         gb(est.metric_bytes),
+        gb(est.group_scratch_bytes),
         gb(budget),
     ))
 }
@@ -724,6 +734,39 @@ fn memory_refusal(est: &DirectMemoryEstimate, budget: usize, lead: &str) -> Ferr
 fn strip_heap_bytes(rows: usize, cols: usize, naux: usize, nv: usize) -> usize {
     let us = std::mem::size_of::<usize>();
     std::mem::size_of::<Strip>() + 8 * rows * cols + us * (rows + naux + cols + nv)
+}
+
+/// [`group_scratch_bound`] of the largest group this process fits, every
+/// candidate kept and no factor reused. `screen_on`: count the Fock screen's
+/// scratch (it is inert at ε = 0).
+fn preflight_group_scratch(
+    maps: &LocalityMaps,
+    dfbs: &PreparedBasis,
+    no: usize,
+    screen_on: bool,
+) -> usize {
+    let unique = kept_pairs(&maps.keep, no);
+    let mine = maps.stripe.as_ref().map(|s| s.mine.as_slice());
+    let cands: Vec<Vec<usize>> = unique
+        .iter()
+        .map(|&(i, j)| {
+            sorted_union([
+                maps.virt_dom[i].iter().copied(),
+                maps.virt_dom[j].iter().copied(),
+            ])
+        })
+        .collect();
+    let groups = own_groups(group_by_domain(pair_domains(&unique, &maps.aux_dom)), mine);
+    let wants = factor_reuse::cand_unions(&groups, &unique, &cands);
+    groups
+        .iter()
+        .zip(&wants)
+        .map(|((dsh, pxs), want)| {
+            let group = (dsh.as_slice(), pxs.as_slice());
+            group_scratch_bound(dfbs, group, want, &cands, screen_on, false)
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// The integral-free pre-flight (see [`DirectMemoryEstimate`]); the stage-3
@@ -774,6 +817,7 @@ fn preflight_memory(
         metric_bytes,
         stage3_scratch_bytes: 0,
         pair_block_bytes,
+        group_scratch_bytes: preflight_group_scratch(maps, dfbs, no, eps > 0.0),
         pcg_vector_bytes,
         pcg_vectors: crate::ragged::pcg_least_vectors(maps.stripe.is_some()),
         exact: eps == 0.0,
@@ -902,7 +946,7 @@ fn store_strips(
     budget: Option<usize>,
 ) -> Result<(), FerricError> {
     use ferric_core::memory::plan::{Lifetime, MemoryPlan};
-    use ferric_tensors::store::{RaggedStore, Tier};
+    use ferric_tensors::store::{RaggedStore, StoragePolicy, Tier};
     let lens: Vec<usize> = strips.iter().map(|st| st.b.len()).collect();
     let mut plan = MemoryPlan::resolve(budget, "lmp2_direct stage 5 (pair fits)");
     plan.reserve("metric blocks", est.metric_bytes / 8, Lifetime::Resident);
@@ -916,15 +960,24 @@ fn store_strips(
     // At ε > 0 the pair-block figure is the candidate-domain bound, loose by
     // construction: it may send the strips to disk, but it must not refuse a
     // run (`BlockCharge` refuses on the blocks actually built). So it is
-    // charged only up to what is left beside the strips' disk footprint.
-    let mut pair_blocks = est.pair_block_bytes / 8;
+    // charged only up to what is left beside the strips where they may go: on
+    // disk, or in memory when the policy keeps them there.
+    let mut pair_blocks = (est.pair_block_bytes + est.group_scratch_bytes) / 8;
     if !est.exact {
+        let least = match crate::local_memory::local_storage_policy()? {
+            StoragePolicy::Memory => Tier::Memory,
+            _ => Tier::Disk,
+        };
         let room = (plan.budget_bytes() / 8)
             .saturating_sub(est.metric_bytes / 8)
-            .saturating_sub(want.charged_elems(Tier::Disk));
+            .saturating_sub(want.charged_elems(least));
         pair_blocks = pair_blocks.min(room);
     }
-    plan.reserve("pair blocks", pair_blocks, Lifetime::Resident);
+    plan.reserve(
+        "pair blocks and one domain group's scratch",
+        pair_blocks,
+        Lifetime::Resident,
+    );
     let tier = crate::local_memory::decide_local_stores(&mut plan, &[want])?[0].tier;
     if tier == Tier::Memory {
         return Ok(());
@@ -4928,7 +4981,13 @@ fn fit_pair_slots(
         },
     };
     let base_bytes = stats.memory.strips_bytes + stats.memory.metric_bytes + stats.own_w_bytes_held;
-    let forest = stage5_forest(&ctx, &group_list, (path, dcfg), (gate, base_bytes));
+    let forest = stage5_forest(
+        &ctx,
+        &group_list,
+        (path, dcfg),
+        (gate, base_bytes),
+        &stats.memory,
+    );
     let (group_out, sched) = run_stage5(
         &ctx,
         Stage5Plan {
@@ -8421,6 +8480,16 @@ mod memory_gate_tests {
         }
     }
 
+    /// [`fixed_slab_maps`] with no scratch for reused factors: near the least
+    /// budget none fits, and a group factored from scratch has its blocks at
+    /// round-off only, so the bits compare across budgets without them.
+    fn no_reuse_maps() -> DirectConfig {
+        DirectConfig {
+            scratch_budget_bytes: 0,
+            ..fixed_slab_maps()
+        }
+    }
+
     fn lcfg(c: &Case, eps: f64, budget: usize) -> AmplitudeLmp2Config {
         AmplitudeLmp2Config {
             eps,
@@ -8490,7 +8559,7 @@ mod memory_gate_tests {
     #[test]
     fn a_budget_below_the_in_memory_solve_runs_with_the_vectors_on_disk() {
         let c = case(6);
-        let d = fixed_slab_maps();
+        let d = no_reuse_maps();
         let (r0, st) = run(&c, 0.0, AMPLE, &d).unwrap();
         let (_, held) = run_under(StoragePolicy::Memory, &c, 0.0, AMPLE, &d).unwrap();
         let (least, whole) = (st.memory.resident_peak(), held.memory.resident_peak());
@@ -8629,7 +8698,8 @@ mod memory_gate_tests {
     }
 
     /// ε = 0 one byte under the exact estimate refuses before any integral;
-    /// 2% over it (the estimate's slack against the heap count) still runs.
+    /// 2% over it (the estimate's slack against the heap count) still runs, to
+    /// the same bits, or to round-off where the ample run reused factors.
     #[test]
     fn eps_zero_over_budget_refuses_up_front() {
         let c = case(6);
@@ -8638,8 +8708,11 @@ mod memory_gate_tests {
         let msg = exhausted(run(&c, 0.0, peak - 1, &maps()));
         assert!(msg.contains("before any integral"), "{msg}");
         assert!(msg.contains("budget_gb") && msg.contains("eps"), "{msg}");
-        let (r1, _) = run(&c, 0.0, peak + peak / 50, &maps()).unwrap();
-        assert_eq!(r1.e_corr.to_bits(), r0.e_corr.to_bits());
+        let tight = |d: &DirectConfig| run(&c, 0.0, peak + peak / 50, d).unwrap().0.e_corr;
+        let (own, _) = run(&c, 0.0, AMPLE, &no_reuse_maps()).unwrap();
+        assert_eq!(tight(&no_reuse_maps()).to_bits(), own.e_corr.to_bits());
+        let dev = (tight(&maps()) - r0.e_corr).abs();
+        assert!(dev < 1e-13, "tight budget {dev:.1e} Eh off");
     }
 
     /// ε > 0: the candidate bound is loose, so the pre-flight must NOT refuse

@@ -20,6 +20,8 @@
 //! | G0W0@HF | H2O, NH3, N2 / cc-pVDZ (cc-pvdz-ri), aug-cc-pVDZ (aug-cc-pvdz-rifit) | the grid-free dRPA pole sum at the Padé nodes (sub-block `exact`), and `gw_ac` itself |
 //! | G0W0@PBE | H2O / cc-pVDZ, aug-cc-pVDZ; N2 / cc-pVDZ | the grid-free `exact` sub-block (`gw_ac`'s Σx(DF) − v_xc, `vhf_df = True`); `gw_ac`'s own QP energies are a must-miss control |
 //! | G0W0@HF, frozen core 1 | H2O / cc-pVDZ | `gw_ac`, `frozen = 1` |
+//! | G0W0@PBE and COHSEX@PBE, frozen core 1 | H2O / cc-pVDZ | the grid-free `exact` sub-block of `g0w0_pbe_fc1`; numpy (`cohsex_pbe_fc1`) |
+//! | U-G0W0@UKS/PBE and U-COHSEX@UKS/PBE, frozen core 1 | OH / cc-pVDZ | the grid-free `exact` sub-block of `u_g0w0_uks_pbe_fc1`; numpy (`u_cohsex_uks_pbe_fc1`) |
 //! | G0W0@HF + ECP | I2, Xe, Ag2 / aug-cc-pVDZ-PP (def2-tzvp-rifit) | the grid-free `exact` sub-block, same inline ECP |
 //! | U-G0W0@UHF | OH, CH3, NH2 / cc-pVDZ, aug-cc-pVDZ; O2 (³Σg⁻), CH2 (³B1) / aug-cc-pVDZ | `ugw_ac` on a stability-checked UHF |
 //! | U-G0W0@UKS/PBE | OH, CH3, NH2 / cc-pVDZ | `ugw_ac` Σc(iω) on a stability-checked exact-J UKS/PBE (the plain integral), and the grid-free U-dRPA pole sum at the same Padé nodes, textbook Thiele, ferric's root rule, Σx − v_xc inside the QP equation (block `u_g0w0_uks_pbe`, sub-block `exact`) |
@@ -111,6 +113,10 @@
 //!   ≫ 0.1 eV while @HF passes.
 //! * If the frozen core leaks into W or Σ: the frozen-core case misses its
 //!   reference by the measured core effect (2.7 meV on the H2O HOMO).
+//! * If the core is frozen in Σx as well, while v_xc is that of the whole
+//!   density: @HF passes (no shift) and the frozen-core KS cases miss by the
+//!   exchange with the core, 0.16–1.19 eV (the `eps_qp_active_only_exchange`
+//!   entries, asserted as must-miss controls).
 //! * If the HARNESS is wrong (geometry, basis, aux, ECP core count, a
 //!   mislabelled file): E_nuc, the AO and aux counts, the SCF energy or the
 //!   Σx anchor fails before any QP energy is compared.
@@ -119,7 +125,8 @@
 //!
 //! 1. SCF: energy and mean-field orbital energies equal PySCF's.
 //! 2. Σx: ferric's DF exchange diagonal equals −Σ_{P,i} L_{P,mi}² from PySCF's
-//!    Lpq with the same aux — an independent construction of the B tensor.
+//!    Lpq with the same aux — an independent construction of the B tensor. The
+//!    sum runs over every occupied orbital, a frozen core included.
 //! 3. QP residual: ferric's returned ε_qp, Σc(ε_qp) and shift satisfy the QP
 //!    equation, and every Newton solve reports convergence.
 //!
@@ -842,9 +849,8 @@ fn pbe_config() -> RhfConfig {
         .with_dft_grid(AtomicGridConfig::default())
 }
 
-fn g0w0_pbe_case(system: &str, basis_name: &str, quadrature_control: bool) {
-    let sys = load_system(system, &format!("{system}.xyz"), basis_name, false);
-    let ctx = format!("{} @PBE", sys.label);
+/// RKS/PBE and its v_xc diagonal, both checked against reference `block`.
+fn rks_pbe(sys: &Sys, block: &str, ctx: &str) -> (ScfResult, ndarray::Array1<f64>) {
     let scf = solve_rhf(
         &sys.ctx,
         &sys.mol,
@@ -856,20 +862,28 @@ fn g0w0_pbe_case(system: &str, basis_name: &str, quadrature_control: bool) {
     .unwrap_or_else(|e| panic!("{ctx}: RKS failed: {e:?}"));
     assert!(scf.converged, "{ctx}: RKS did not converge");
     check_close(
-        &ctx,
+        ctx,
         "E_RKS",
         scf.energy,
-        num_ctx(&sys.r, "/g0w0_pbe/rks_energy", &ctx),
+        num_ctx(&sys.r, &format!("/{block}/rks_energy"), ctx),
         TOL_E_SCF,
     );
     let (vxc, _) = vxc_diagonal_mo(&sys.mol, &sys.obs_bs, "pbe", &scf)
         .unwrap_or_else(|e| panic!("{ctx}: vxc_diagonal_mo: {e:?}"));
-    let orbs = vec_usize(&sys.r, "/g0w0_pbe/orbs", &ctx);
     // The static shift ferric builds must be the reference's Σx(DF) − v_mf.
-    let v_mf_ref = vec_f64(&sys.r, "/g0w0_pbe/v_mf", &ctx);
+    let orbs = vec_usize(&sys.r, &format!("/{block}/orbs"), ctx);
+    let v_mf_ref = vec_f64(&sys.r, &format!("/{block}/v_mf"), ctx);
     for (k, &p) in orbs.iter().enumerate() {
-        check_close(&ctx, &format!("v_xc[{p}]"), vxc[p], v_mf_ref[k], TOL_EPS_MF);
+        check_close(ctx, &format!("v_xc[{p}]"), vxc[p], v_mf_ref[k], TOL_EPS_MF);
     }
+    (scf, vxc)
+}
+
+fn g0w0_pbe_case(system: &str, basis_name: &str, quadrature_control: bool) {
+    let sys = load_system(system, &format!("{system}.xyz"), basis_name, false);
+    let ctx = format!("{} @PBE", sys.label);
+    let (scf, vxc) = rks_pbe(&sys, "g0w0_pbe", &ctx);
+    let orbs = vec_usize(&sys.r, "/g0w0_pbe/orbs", &ctx);
     let qp = window(&orbs, &ctx);
     let res = run_closed(
         &sys,
@@ -1200,6 +1214,56 @@ fn g0w0_hf_frozen_core_h2o_vs_pyscf_gw_ac() {
         &vec_f64(&sys.r, "/g0w0_hf/eps_qp", &sys.label),
         TOL_QP,
         FC_MISS_FACTOR,
+    );
+}
+
+/// G0W0 and COHSEX on PBE orbitals with the O 1s frozen in W and Σc and kept
+/// in Σx. The bars are the all-electron ones: freezing the core removes terms
+/// from the sums on both sides and adds no approximation to the comparison.
+#[test]
+#[ignore = "validation: G0W0"]
+fn gw_pbe_frozen_core_h2o_vs_pole_sum_and_numpy() {
+    let sys = load_system("h2o", "h2o.xyz", "cc-pvdz", false);
+    let ctx = format!("{} @PBE, frozen core 1", sys.label);
+    let (scf, vxc) = rks_pbe(&sys, "g0w0_pbe_fc1", &ctx);
+    let orbs = vec_usize(&sys.r, "/g0w0_pbe_fc1/orbs", &ctx);
+    let run = |method| {
+        let qp = window(&orbs, &ctx);
+        run_closed(&sys, &scf, method, qp, N_QUAD, 1, Some(&vxc))
+    };
+    let g0w0 = run(GwMethod::G0W0);
+    check_g0w0_block(
+        &sys,
+        "g0w0_pbe_fc1",
+        "/exact",
+        &g0w0,
+        Some(&vxc),
+        TOL_QP_PBE,
+    );
+    for (what, field) in [
+        (
+            "the core left out of Σx",
+            "/g0w0_pbe_fc1/exact/eps_qp_active_only_exchange",
+        ),
+        ("the all-electron reference", "/g0w0_pbe/exact/eps_qp"),
+    ] {
+        assert_misses(
+            &ctx,
+            what,
+            g0w0.eps_qp.as_slice().unwrap(),
+            &vec_f64(&sys.r, field, &ctx),
+            TOL_QP_PBE,
+            MUST_MISS_FACTOR,
+        );
+    }
+    let cohsex = run(GwMethod::Cohsex);
+    check_vec(
+        &ctx,
+        "COHSEX eps_qp",
+        &orbs,
+        cohsex.eps_qp.as_slice().unwrap(),
+        &vec_f64(&sys.r, "/cohsex_pbe_fc1/eps_qp", &ctx),
+        TOL_COHSEX_KS,
     );
 }
 
@@ -1607,15 +1671,17 @@ fn u_gw_at_uks(
     scf: &ScfResult,
     orbs: &[usize],
 ) -> (UGwResult, ndarray::Array1<f64>, ndarray::Array1<f64>) {
-    u_gw_at_uks_cont(sys, scf, orbs, QpContinuation::Pade)
+    u_gw_at_uks_with(sys, scf, orbs, (GwMethod::G0W0, QpContinuation::Pade), 0)
 }
 
-/// [`u_gw_at_uks`] with the real-axis continuation chosen.
-fn u_gw_at_uks_cont(
+/// [`u_gw_at_uks`] with the method, the real-axis continuation and the frozen
+/// core chosen.
+fn u_gw_at_uks_with(
     sys: &Sys,
     scf: &ScfResult,
     orbs: &[usize],
-    cont: QpContinuation,
+    (method, cont): (GwMethod, QpContinuation),
+    frozen_core: usize,
 ) -> (UGwResult, ndarray::Array1<f64>, ndarray::Array1<f64>) {
     // V_xc on the SCF's own grid (the reference's: PySCF's gw.vxc uses mf's).
     let (va, vb) = vxc_diagonal_mo_on_grids(
@@ -1634,8 +1700,8 @@ fn u_gw_at_uks_cont(
         &sys.dfbs,
         Operator::coulomb(),
         scf,
-        &pdep_cfg(N_QUAD, 0),
-        &gw_cfg(GwMethod::G0W0, window(orbs, &sys.label), 0).with_qp_continuation(cont),
+        &pdep_cfg(N_QUAD, frozen_core),
+        &gw_cfg(method, window(orbs, &sys.label), frozen_core).with_qp_continuation(cont),
         Some((&va, &vb)),
     )
     .unwrap_or_else(|e| panic!("{}: run_u_gw failed: {e:?}", sys.label));
@@ -1919,6 +1985,58 @@ fn u_g0w0_uks_qp_case(system: &str) {
     }
 }
 
+/// U-G0W0 and U-COHSEX on UKS/PBE orbitals of OH with the O 1s of each spin
+/// frozen in W and Σc and kept in that spin's Σx. The bars are the
+/// all-electron ones (see `gw_pbe_frozen_core_h2o_vs_pole_sum_and_numpy`);
+/// U-COHSEX is closed form, so its bar is that of the orbital energies.
+#[test]
+#[ignore = "validation: U-G0W0"]
+fn u_gw_uks_pbe_frozen_core_oh_vs_pole_sum_and_numpy() {
+    let sys = load_system("oh", "oh.xyz", "cc-pvdz", false);
+    let ctx = format!("{} U-GW@UKS/PBE, frozen core 1", sys.label);
+    let scf = uks_pbe(&sys);
+    let orbs = vec_usize(&sys.r, "/u_g0w0_uks_pbe_fc1/orbs", &ctx);
+    let run = |method| u_gw_at_uks_with(&sys, &scf, &orbs, (method, QpContinuation::Pade), 1).0;
+    let (g0w0, cohsex) = (run(GwMethod::G0W0), run(GwMethod::Cohsex));
+    for (spin, sx, qp, qp_cohsex) in [
+        ("alpha", &g0w0.sigma_x_a, &g0w0.eps_qp_a, &cohsex.eps_qp_a),
+        ("beta", &g0w0.sigma_x_b, &g0w0.eps_qp_b, &cohsex.eps_qp_b),
+    ] {
+        let c = format!("{ctx} {spin}");
+        let r = |field: &str| vec_f64(&sys.r, &format!("/{field}"), &c);
+        let block = format!("u_g0w0_uks_pbe_fc1/{spin}");
+        let check = |what: &str, got: &ndarray::Array1<f64>, want: &[f64], tol: f64| {
+            check_vec(&c, what, &orbs, got.as_slice().unwrap(), want, tol);
+        };
+        check(
+            "sigma_x(DF)",
+            sx,
+            &r(&format!("{block}/sigma_x_df")),
+            TOL_SX,
+        );
+        check(
+            "eps_qp",
+            qp,
+            &r(&format!("{block}/exact/eps_qp")),
+            TOL_QP_UKS,
+        );
+        check(
+            "U-COHSEX eps_qp",
+            qp_cohsex,
+            &r(&format!("u_cohsex_uks_pbe_fc1/{spin}/eps_qp")),
+            TOL_EPS_MF,
+        );
+        assert_misses(
+            &c,
+            "the core left out of Σx",
+            qp.as_slice().unwrap(),
+            &r(&format!("{block}/exact/eps_qp_active_only_exchange")),
+            TOL_QP_UKS,
+            MUST_MISS_FACTOR,
+        );
+    }
+}
+
 #[test]
 #[ignore = "validation: U-G0W0"]
 fn u_g0w0_uks_pbe_oh_sigma_c_vs_pyscf_ugw_ac() {
@@ -2169,9 +2287,22 @@ fn u_g0w0_uks_pbe_contour_vs_exact_real_axis_roots() {
         let sys = load_system(system, &format!("{system}.xyz"), "cc-pvdz", false);
         let scf = uks_pbe(&sys);
         let orbs = vec_usize(&sys.r, "/u_g0w0_uks_pbe/orbs", &sys.label);
-        let (c, _, _) = u_gw_at_uks_cont(&sys, &scf, &orbs, QpContinuation::default());
-        let (pd, _, _) = u_gw_at_uks_cont(&sys, &scf, &orbs, QpContinuation::Pade);
-        let (hy, _, _) = u_gw_at_uks_cont(&sys, &scf, &orbs, QpContinuation::Hybrid);
+        let (c, _, _) = u_gw_at_uks_with(
+            &sys,
+            &scf,
+            &orbs,
+            (GwMethod::G0W0, QpContinuation::default()),
+            0,
+        );
+        let (pd, _, _) =
+            u_gw_at_uks_with(&sys, &scf, &orbs, (GwMethod::G0W0, QpContinuation::Pade), 0);
+        let (hy, _, _) = u_gw_at_uks_with(
+            &sys,
+            &scf,
+            &orbs,
+            (GwMethod::G0W0, QpContinuation::Hybrid),
+            0,
+        );
         let nelec = sys.mol.nelec() as usize;
         let n_a = (nelec + sys.mol.multiplicity - 1) / 2;
         let n_b = nelec - n_a;
@@ -2274,30 +2405,8 @@ fn cohsex_hf_h2o_n2_vs_numpy() {
 fn cohsex_ks_case(system: &str) {
     let sys = load_system(system, &format!("{system}.xyz"), "cc-pvdz", false);
     let ctx = format!("{} COHSEX@PBE", sys.label);
-    let scf = solve_rhf(
-        &sys.ctx,
-        &sys.mol,
-        &sys.obs,
-        Operator::coulomb(),
-        &sys.bounds,
-        &pbe_config(),
-    )
-    .unwrap_or_else(|e| panic!("{ctx}: RKS failed: {e:?}"));
-    assert!(scf.converged, "{ctx}: RKS did not converge");
-    check_close(
-        &ctx,
-        "E_RKS",
-        scf.energy,
-        num_ctx(&sys.r, "/cohsex_pbe/rks_energy", &ctx),
-        TOL_E_SCF,
-    );
-    let (vxc, _) = vxc_diagonal_mo(&sys.mol, &sys.obs_bs, "pbe", &scf)
-        .unwrap_or_else(|e| panic!("{ctx}: vxc_diagonal_mo: {e:?}"));
+    let (scf, vxc) = rks_pbe(&sys, "cohsex_pbe", &ctx);
     let orbs = vec_usize(&sys.r, "/cohsex_pbe/orbs", &ctx);
-    let v_mf_ref = vec_f64(&sys.r, "/cohsex_pbe/v_mf", &ctx);
-    for (k, &p) in orbs.iter().enumerate() {
-        check_close(&ctx, &format!("v_xc[{p}]"), vxc[p], v_mf_ref[k], TOL_EPS_MF);
-    }
     let res = run_closed(
         &sys,
         &scf,

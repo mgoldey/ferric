@@ -146,11 +146,6 @@
       "class": "R",
       "reason": "reported value"
     },
-    "crates/ferric-rpa/src/ao_rpa.rs": {
-      "count": 1,
-      "class": "C",
-      "reason": "hard charge of the non-minimax entry's panels per worker (open)"
-    },
     "crates/ferric-rpa/src/energy.rs": {
       "count": 2,
       "class": "T",

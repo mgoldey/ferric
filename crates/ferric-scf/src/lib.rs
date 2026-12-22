@@ -151,6 +151,9 @@ pub use fock_assembly::{dress_first_count_for_test, rsh_dress_first_count_for_te
 pub use fock_assembly::{resolve_jk_route, JkExchange, JkRoute};
 #[cfg(test)]
 mod ks_vxc_tests;
+/// Which orbitals of an SCF result are occupied: the checks a correlated method
+/// makes on its reference.
+pub mod occupations;
 /// Range-separated hybrid ω-tuning via the IP (ΔSCF Koopmans) condition.
 pub mod omega_tuning;
 /// Significant and density-screened shell-pair lists.
@@ -162,6 +165,8 @@ pub mod qqr;
 pub mod screening;
 /// Semi-canonical orbital transformation for frozen-core post-HF.
 pub mod semicanonical;
+/// The second-order singles energy of a ROHF reference.
+pub mod singles;
 pub use cosmo::{CosmoCavity, CosmoConfig, CosmoResult};
 /// Integral-direct Coulomb (J) matrix builder.
 pub mod direct_j;

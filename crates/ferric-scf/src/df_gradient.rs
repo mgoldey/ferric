@@ -384,6 +384,24 @@ thread_local! {
     static DFG_METRIC_CERTIFIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The RI-J half of the 3-center derivative pass, `Σ_P c_P Σ_μν D_μν ∂(P|μν)`,
+/// under the process pool. Test hook: its admission is tested in a binary of
+/// its own, because the test installs that pool.
+#[doc(hidden)]
+pub fn dfg_3c_j_pass_for_test(
+    natoms: usize,
+    ints: (&PreparedBasis, &PreparedBasis, Operator),
+    c: &ndarray::Array1<f64>,
+    d: &Array2<f64>,
+) -> Result<Array2<f64>, FerricError> {
+    let w = deriv3c::SlabWeights {
+        j: Some((c, d)),
+        factors: &[],
+        gammas: &[],
+    };
+    deriv3c::three_center_deriv_pass(natoms, ints, &w)
+}
+
 /// How many DF-K gradient passes took the full-rank Cholesky route on this
 /// thread so far. Test hook.
 #[doc(hidden)]

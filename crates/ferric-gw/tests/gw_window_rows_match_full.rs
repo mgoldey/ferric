@@ -372,8 +372,15 @@ fn closed_shell_drivers_on_the_window_equal_the_full_build() {
         let pcfg = pdep_cfg(fc);
         let pdep =
             ferric_rpa::run_pdep_rpa(&sys.mol, &sys.obs, &sys.dfbs, op, &sys.scf, &pcfg).unwrap();
-        let full =
-            mo_b::build_full_b(&sys.mol, &sys.obs, &sys.dfbs, op, &sys.scf, fc, None).unwrap();
+        // Every row, with the frozen core's part of Σ_x (`build_full_b` has none).
+        let full = mo_b::build_window_b(
+            GwSystem::new(&sys.mol, &sys.obs, &sys.dfbs, op),
+            &sys.scf,
+            fc,
+            None,
+            fc..nmo,
+        )
+        .unwrap();
         let rows = if cont.may_use_contour() {
             fc..qp.end
         } else {

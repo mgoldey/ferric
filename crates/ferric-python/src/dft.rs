@@ -206,14 +206,15 @@ impl PyDftResult {
         PyArray2::from_array(py, &self.scf_data.density_total)
     }
 
-    /// Kohn-Sham orbital energies (Hartree), ascending: the eigenvalues of
-    /// the converged Fock matrix, one per column of `mo_coefficients()`.
+    /// Kohn-Sham orbital energies (Hartree), one per column of
+    /// `mo_coefficients()`: occupied, then virtual, each block ascending (the
+    /// whole list too, unless maximum overlap held a non-aufbau state).
     fn orbital_energies<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_vec(py, self.scf_data.eps_alpha.clone())
     }
 
-    /// Kohn-Sham MO coefficients C (n_bf x n_mo), column k = MO k in
-    /// ascending energy order (the matrix `eval_mo_on_points` indexes).
+    /// Kohn-Sham MO coefficients C (n_bf x n_mo), column k = MO k in the
+    /// order of `orbital_energies()` (the matrix `eval_mo_on_points` indexes).
     fn mo_coefficients<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         PyArray2::from_array(py, &self.scf_data.mos_alpha)
     }

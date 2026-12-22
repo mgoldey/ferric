@@ -14,7 +14,7 @@
 //! is no longer accepted: a degenerate flip engages the occupation pin
 //! (`uhf::FlipPin`) and the run converges, by the ordinary gate, on the held
 //! non-aufbau state, whose returned MOs build the returned density. A MOM
-//! state keeps main's C and eps.
+//! state returns its occupied orbitals first in the same way.
 //!
 //! CI-only failures this file had (PR #630): the exits moved by 2.4e-8 Ha and
 //! the MOM state came out aufbau on the CI kernels only. The guess Fock leaves
@@ -125,8 +125,8 @@ fn ascending(e: &[f64]) -> bool {
 /// its recorded functional (`ScfResult::xc`, refused against an HF config)
 /// cleared: what is exercised is `uhf_state_refusal`, the backstop that
 /// inspects the RESULT's orbitals — the only guard when a MOM or reordered
-/// state arrives with a config that does not say so (the ferric-cli MOM
-/// references, free-atom proatoms).
+/// state arrives with a config that does not say so (a
+/// restart file, a reference solved elsewhere).
 fn hessian_state_refusal(sys: &Oh, r: &ScfResult, cfg: &RhfConfig) -> String {
     let mut hf = cfg.clone().with_mom_after_iter(0);
     hf.xc = None;
@@ -260,32 +260,38 @@ fn oh_uks_lda_tight_density_conv_converges_on_the_ground_state() {
     );
 }
 
-/// A MOM state is non-aufbau by design: its returned C and eps must be main's
-/// (aufbau eigenpairs of F, eps ascending), NOT reordered to build D. The
-/// exit reorder is reserved for a degenerate-swap acceptance. MOM consumers
-/// (ferric-cli pdep-rpa/gw/mp2-v open-shell references, free-atom proatoms)
-/// and the Hessian's MOM refusal rely on it.
+/// A MOM state that does not fill the lowest orbitals of its own Fock matrix
+/// returns its occupied orbitals first, so a correlated method that reads the
+/// first `n` columns correlates the determinant whose energy was printed. The
+/// occupied β orbital then lies above a virtual one, on which the Hessian
+/// refuses the state.
 #[test]
-fn mom_state_keeps_aufbau_eigenpairs_and_the_hessian_refuses_it() {
+fn mom_state_returns_its_occupied_orbitals_first_and_the_hessian_refuses_it() {
     let sys = oh();
     let cfg = lda(1e-6, 3);
     let r = solve(&sys, &cfg);
     let (da, db) = aufbau_deviation(&r);
+    let eps_b = r.eps_beta.as_ref().unwrap();
     println!(
-        "OH UKS-LDA MOM: E {:.10} in {} iters, |D(C_occ)-D| alpha {da:.2e} beta {db:.2e}",
-        r.energy, r.iterations
+        "OH UKS-LDA MOM: E {:.10} in {} iters, |D(C_occ)-D| alpha {da:.2e} beta {db:.2e}, \
+         eps_beta {:?}",
+        r.energy,
+        r.iterations,
+        &eps_b[..NOCC.1 + 1]
     );
     assert!(r.converged);
-    // MOM holds the hole the aufbau eigenvectors do not, so the returned
-    // (aufbau) β MOs must NOT build D. A small deviation means either the exit
-    // reordered the MOM state (the defect) or MOM stayed aufbau (vacuous).
     assert!(
-        db > 0.5,
-        "β MOs build D ({db:.2e}): MOM exit reordered, or MOM state aufbau (vacuous)"
+        da < 1e-3 && db < 1e-3,
+        "the first orbitals do not build D: alpha {da:.2e}, beta {db:.2e}"
     );
     assert!(
-        ascending(&r.eps_alpha) && ascending(r.eps_beta.as_ref().unwrap()),
-        "MOM exit eigenvalues were reordered"
+        ascending(&eps_b[..NOCC.1]) && ascending(&eps_b[NOCC.1..]),
+        "occupied and virtual blocks must each ascend: {eps_b:?}"
+    );
+    // Not vacuous: the state MOM holds is not the aufbau one.
+    assert!(
+        eps_b[NOCC.1 - 1] > eps_b[NOCC.1],
+        "the held β state is aufbau, so this test checks nothing: {eps_b:?}"
     );
     let why = hessian_state_refusal(&sys, &r, &cfg);
     assert!(

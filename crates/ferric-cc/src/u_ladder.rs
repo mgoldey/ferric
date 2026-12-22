@@ -23,7 +23,7 @@ const LABELS: [&str; 3] = [
 /// Most rows per panel, in units of the virtual count: past it a wider panel
 /// only adds scratch.
 const ROWS_PER_VIRTUAL: usize = 16;
-/// Narrowest panel: one GEMM job.
+/// Narrowest panel: below it the GEMMs that form a row are too small.
 const MIN_ROWS: usize = 16;
 /// Share of the budget one panel with its scratch may take.
 const BUDGET_SHARE: usize = 8;

@@ -189,7 +189,10 @@ pub struct BseResult {
     pub nocc: usize,
     /// Number of virtual orbitals in the BSE window (all virtuals).
     pub nvir: usize,
-    /// GW quasiparticle energies used for the diagonal (active block, Ha).
+    /// GW quasiparticle energies used for the diagonal (Ha), active orbitals
+    /// only: entry `p` is absolute MO `frozen_core + p`, the HOMO is
+    /// `eps_qp[nocc - 1]` and the LUMO `eps_qp[nocc]`. A frozen orbital gets no
+    /// quasiparticle energy and has no entry.
     pub eps_qp: Vec<f64>,
     /// Length-gauge oscillator strengths f_n (dimensionless), same ordering
     /// and length as `omega`. See `tda_oscillator_strengths` for the
@@ -394,6 +397,111 @@ fn warn_suspect_qp_in_diagonal(label: &str, suspect: &[usize], n_total: usize) {
     );
 }
 
+/// The orbital window of a closed-shell BSE / RPAx calculation, the one place
+/// that says what a frozen core removes. With `frozen_core = n` the `n` lowest
+/// occupied orbitals are absent from
+///
+/// 1. the polarizability behind W (`PdepRpaConfig::frozen_core`),
+/// 2. the intermediate states of the G0W0 self-energy and its quasiparticle
+///    window ([`GwConfig::frozen_core`], [`bse_gw_config`]), and
+/// 3. the `(ia)` space of the BSE itself.
+///
+/// The SCF stays all-electron. Absolute MO `p` is active index `p - first_act`,
+/// the index of the dressed RI tensor, of its PDEP projection and of
+/// [`BseResult::eps_qp`].
+#[derive(Debug, Clone, Copy)]
+struct ResponseWindow {
+    /// First active MO, equal to the frozen-core count.
+    first_act: usize,
+    /// Occupied MOs, frozen ones included: the absolute index of the LUMO.
+    nocc_total: usize,
+    /// Active occupied orbitals.
+    nocc: usize,
+    /// Virtual orbitals (none is ever frozen).
+    nvir: usize,
+    /// Every MO of the reference.
+    nmo: usize,
+}
+
+impl ResponseWindow {
+    /// The window of `scf` with `frozen_core` orbitals frozen. An error when
+    /// the freeze or the basis leaves no `(ia)` pair, or when W would be built
+    /// with another frozen core than the self-energy and the `(ia)` space.
+    fn new(
+        who: &str,
+        mol: &Molecule,
+        scf: &ScfResult,
+        pdep_cfg: &PdepRpaConfig,
+        frozen_core: usize,
+    ) -> Result<Self, FerricError> {
+        if pdep_cfg.frozen_core != frozen_core {
+            return Err(FerricError::General(format!(
+                "{who}: frozen_core = {frozen_core} but the screening (PdepRpaConfig) freezes {}; \
+                 W, the self-energy and the (ia) window must freeze the same orbitals",
+                pdep_cfg.frozen_core
+            )));
+        }
+        let nmo = scf.eps_r().len();
+        let nocc_total = (mol.nelec() as usize) / 2;
+        let nocc = ferric_mp2::rimp2::active_occ(nocc_total, frozen_core)?;
+        let nvir = nmo.saturating_sub(nocc_total);
+        if nocc * nvir == 0 {
+            return Err(FerricError::General(format!("{who}: empty (ia) space")));
+        }
+        ferric_scf::occupations::require_gap(mol, scf, who)?;
+        Ok(Self {
+            first_act: frozen_core,
+            nocc_total,
+            nocc,
+            nvir,
+            nmo,
+        })
+    }
+
+    /// Quasiparticle energies by absolute MO index, from a GW run over exactly
+    /// the active MOs (an error otherwise). A frozen orbital has none: its
+    /// entry is NaN, so reading it by a wrong offset cannot pass for a number.
+    fn qp_by_mo(&self, gw: &crate::GwResult) -> Result<Vec<f64>, FerricError> {
+        if !gw.mo_indices.iter().copied().eq(self.first_act..self.nmo) {
+            return Err(FerricError::General(format!(
+                "BSE: GW returned quasiparticle energies for MOs {:?}, not for the active {}..{}",
+                gw.mo_indices, self.first_act, self.nmo
+            )));
+        }
+        let mut eps = vec![f64::NAN; self.first_act];
+        eps.extend(gw.eps_qp.iter().copied());
+        Ok(eps)
+    }
+}
+
+/// The G0W0 step of a BSE: every active MO, `frozen_core..nmo`, so each `(ia)`
+/// pair has a quasiparticle energy and the dressed RI tensor GW hands back
+/// holds every active row. [`crate::preflight::bse`] sizes the same
+/// configuration, with the basis size as `nmo`.
+///
+/// Padé for every state, as before the continuation option: the all-MO
+/// diagonal would put every core and high virtual on contour deformation, at
+/// many real-frequency W builds per state, and the lowest Ω move by
+/// <= 1.1e-7 Ha under QP changes of these MOs ([`flag_suspect_qp`]). Whether
+/// BSE should take the hybrid gate is left open. (That is the
+/// `QpContinuation::Hybrid` option, not a hybrid functional: a KS reference
+/// takes this same continuation.)
+pub(crate) fn bse_gw_config(nmo: usize, frozen_core: usize, pdep_cfg: &PdepRpaConfig) -> GwConfig {
+    GwConfig {
+        method: GwMethod::G0W0,
+        qp_mos: Some(frozen_core..nmo),
+        max_ev_iter: 0,
+        ev_conv_thresh: 1e-4,
+        pade_npts: 0,
+        qp_newton_damp: 1.0,
+        qp_continuation: crate::QpContinuation::Pade,
+        frozen_core,
+        memory_budget_bytes: pdep_cfg.memory_budget_bytes,
+        verbose: pdep_cfg.verbose,
+        ..Default::default()
+    }
+}
+
 /// BSE reads every (p, q) pair of the dressed RI tensor: refuse one that
 /// holds only some rows (its GW window must span every active MO).
 fn full_rows(label: &str, mob: &mo_b::MoB) -> Result<(), FerricError> {
@@ -547,10 +655,11 @@ fn run_bse_on(
 
 /// Run a BSE-TDA singlet calculation on a closed-shell RHF reference.
 ///
-/// Computes G0W0@HF quasiparticle energies for ALL MOs (so every particle–hole
-/// pair has a real QP energy), builds the static-screened TDA matrix, and
-/// returns its eigenvalues. `frozen_core` freezes the lowest `frozen_core`
-/// occupied orbitals out of the (ia) space (and out of GW).
+/// Computes G0W0@HF quasiparticle energies for every active MO (so every
+/// particle–hole pair has a real QP energy), builds the static-screened TDA
+/// matrix, and returns its eigenvalues. The lowest `frozen_core` occupied
+/// orbitals are absent from W, from the sum over states of the self-energy and
+/// from the (ia) space; `pdep_cfg.frozen_core` must be the same number.
 ///
 /// The all-MO QP solve is deliberate and measured. Core and high-virtual QP
 /// energies are individually ill-conditioned (the Thiele/Padé continuation of
@@ -667,30 +776,18 @@ fn run_bse(
         )));
     }
     let rhf = &*rhf.retained()?;
-    let nmo = rhf.eps_r().len();
-    let nocc_total = (mol.nelec() as usize) / 2;
+    let win = ResponseWindow::new(method.driver(), mol, rhf, pdep_cfg, frozen_core)?;
+    let ResponseWindow {
+        first_act,
+        nocc_total,
+        nocc,
+        nvir,
+        nmo,
+    } = win;
+    let n = nocc * nvir;
 
-    // 1. GW@HF for ALL MOs so every (i,a) in the window has a QP energy.
-    let gw_cfg = GwConfig {
-        method: GwMethod::G0W0,
-        qp_mos: Some(0..nmo),
-        max_ev_iter: 0,
-        ev_conv_thresh: 1e-4,
-        pade_npts: 0,
-        qp_newton_damp: 1.0,
-        // Padé for every state, as before the continuation option: the
-        // all-MO diagonal would put every core and high virtual on contour
-        // deformation, at many real-frequency W builds per state, and the
-        // lowest Ω move by <= 1.1e-7 Ha under QP changes of these MOs
-        // (`flag_suspect_qp`). Whether BSE should take the hybrid gate is
-        // left open. (That is the `QpContinuation::Hybrid` option, not a
-        // hybrid functional: a KS reference takes this same continuation.)
-        qp_continuation: crate::QpContinuation::Pade,
-        frozen_core,
-        memory_budget_bytes: pdep_cfg.memory_budget_bytes,
-        verbose: pdep_cfg.verbose,
-        ..Default::default()
-    };
+    // 1. GW for every active MO, so every (i,a) in the window has a QP energy.
+    let gw_cfg = bse_gw_config(nmo, frozen_core, pdep_cfg);
     let (mut gw, mob) = crate::run_gw_keep_b(
         crate::GwSystem::new(mol, obs, dfbs, op),
         rhf,
@@ -715,23 +812,10 @@ fn run_bse(
     );
     warn_suspect_qp_in_diagonal(method.label(), &qp_suspect_mos, gw.mo_indices.len());
 
-    // Map absolute MO index → QP energy.
-    let mut eps_qp_full = rhf.eps_r().to_vec(); // fallback = HF (should be fully overwritten)
-    for (k, &mo) in gw.mo_indices.iter().enumerate() {
-        eps_qp_full[mo] = gw.eps_qp[k];
-    }
+    // QP energies by absolute MO index (NaN on a frozen orbital).
+    let mut eps_qp_full = win.qp_by_mo(&gw)?;
 
-    // 2. Active particle–hole window (frozen-core aware).
-    let first_act = frozen_core;
-    let nocc = ferric_mp2::rimp2::active_occ(nocc_total, frozen_core)?;
-    let nvir = nmo - nocc_total;
-    let n = nocc * nvir;
-    if n == 0 {
-        return Err(FerricError::General(format!(
-            "{}: empty (ia) space",
-            method.driver()
-        )));
-    }
+    // 2. Active particle–hole window.
     // Fail-fast on the dense matrices: the TDA matrix a_mat (:162, one n×n
     // f64 buffer), or for the full problem A, B and the Casida solve's
     // co-resident copies ([`FULL_DENSE_MATS`]).
@@ -803,8 +887,8 @@ fn run_bse(
         );
     }
 
-    // 3. Dressed B̃^P_{pq} over all MO pairs (the one GW built: its window is
-    //    every MO) + projection M[α,p,q] = Σ_P Ṽ_α b̃^P_pq.
+    // 3. Dressed B̃^P_{pq} over all active MO pairs (the one GW built: its
+    //    window is every active MO) + projection M[α,p,q] = Σ_P Ṽ_α b̃^P_pq.
     full_rows(method.label(), &mob)?;
     let (v_dressed, _dev) = w_pdep::redress_with_check(&mob.v_inv_sqrt, &gw.pdep.eigenpotentials)?;
     let m_proj = project_b_into_pdep(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?; // (M, n_act, n_act), local MO indices
@@ -905,7 +989,7 @@ fn run_bse(
             nocc,
             nvir,
         );
-        let eps_qp_act: Vec<f64> = (first_act..nmo).map(|p| eps_qp_full[p]).collect();
+        let eps_qp_act: Vec<f64> = eps_qp_full[first_act..].to_vec();
         return Ok(BseResult {
             method,
             omega,
@@ -1106,7 +1190,7 @@ fn run_bse(
         nvir,
     );
 
-    let eps_qp_act: Vec<f64> = (first_act..nmo).map(|p| eps_qp_full[p]).collect();
+    let eps_qp_act: Vec<f64> = eps_qp_full[first_act..].to_vec();
     Ok(BseResult {
         method,
         omega,
@@ -1678,6 +1762,7 @@ pub fn run_cis_tda(
             "run_cis_tda: closed-shell (RHF) only".into(),
         ));
     }
+    ferric_scf::occupations::require_gap(mol, rhf, "run_cis_tda")?;
     let rhf = &*rhf.retained()?;
     let nmo = rhf.eps_r().len();
     let nocc_total = (mol.nelec() as usize) / 2;
@@ -1844,31 +1929,19 @@ pub fn run_bse_c6(
         ));
     }
     let rhf = &*rhf.retained()?;
-    let nmo = rhf.eps_r().len();
-    let nocc_total = (mol.nelec() as usize) / 2;
+    let win = ResponseWindow::new("run_bse_c6", mol, rhf, pdep_cfg, frozen_core)?;
+    let ResponseWindow {
+        first_act,
+        nocc_total,
+        nocc,
+        nvir,
+        nmo,
+    } = win;
+    let n = nocc * nvir;
     let c = rhf.mos_r();
 
-    // GW@HF for all MOs.
-    let gw_cfg = GwConfig {
-        method: GwMethod::G0W0,
-        qp_mos: Some(0..nmo),
-        max_ev_iter: 0,
-        ev_conv_thresh: 1e-4,
-        pade_npts: 0,
-        qp_newton_damp: 1.0,
-        // Padé for every state, as before the continuation option: the
-        // all-MO diagonal would put every core and high virtual on contour
-        // deformation, at many real-frequency W builds per state, and the
-        // lowest Ω move by <= 1.1e-7 Ha under QP changes of these MOs
-        // (`flag_suspect_qp`). Whether BSE should take the hybrid gate is
-        // left open. (That is the `QpContinuation::Hybrid` option, not a
-        // hybrid functional: a KS reference takes this same continuation.)
-        qp_continuation: crate::QpContinuation::Pade,
-        frozen_core,
-        memory_budget_bytes: pdep_cfg.memory_budget_bytes,
-        verbose: pdep_cfg.verbose,
-        ..Default::default()
-    };
+    // GW@HF for every active MO.
+    let gw_cfg = bse_gw_config(nmo, frozen_core, pdep_cfg);
     let (mut gw, mob) = crate::run_gw_keep_b(
         crate::GwSystem::new(mol, obs, dfbs, op),
         rhf,
@@ -1892,21 +1965,14 @@ pub fn run_bse_c6(
         ),
         gw.mo_indices.len(),
     );
-    let mut eps_qp = rhf.eps_r().to_vec();
-    for (k, &mo) in gw.mo_indices.iter().enumerate() {
-        eps_qp[mo] = gw.eps_qp[k];
-    }
+    let eps_qp = win.qp_by_mo(&gw)?;
 
-    let first_act = frozen_core;
-    let nocc = ferric_mp2::rimp2::active_occ(nocc_total, frozen_core)?;
-    let nvir = nmo - nocc_total;
-    let n = nocc * nvir;
     // Fail-fast on the dense (A±B) + per-frequency sysm buffers (:398-399, :437 —
     // 3 co-resident n×n f64 buffers).
     check_bse_dense_alloc("BSE-C6", n, 3, pdep_cfg.memory_budget_bytes)?;
 
     // Projected screened modes + bare integrals (same path as run_bse_tda),
-    // on the dressed tensor GW built (its window is every MO).
+    // on the dressed tensor GW built (its window is every active MO).
     full_rows("BSE-C6", &mob)?;
     let (v_dressed, _dev) = w_pdep::redress_with_check(&mob.v_inv_sqrt, &gw.pdep.eigenpotentials)?;
     let m_proj = project_b_into_pdep(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?;
@@ -2107,8 +2173,14 @@ pub fn run_bse_c6_ks(
         ));
     }
     let ks = &*ks.retained()?;
-    let nmo = ks.eps_r().len();
-    let nocc_total = (mol.nelec() as usize) / 2;
+    let ResponseWindow {
+        first_act,
+        nocc_total,
+        nocc,
+        nvir,
+        nmo,
+    } = ResponseWindow::new("run_bse_c6_ks", mol, ks, pdep_cfg, frozen_core)?;
+    let n = nocc * nvir;
     let c = ks.mos_r();
     let mut eps = ks.eps_r().to_vec(); // KS orbital energies, used on the diagonal
     for p in nocc_total..nmo {
@@ -2132,10 +2204,6 @@ pub fn run_bse_c6_ks(
         );
     }
 
-    let first_act = frozen_core;
-    let nocc = ferric_mp2::rimp2::active_occ(nocc_total, frozen_core)?;
-    let nvir = nmo - nocc_total;
-    let n = nocc * nvir;
     // Fail-fast on the dense (A±B) + per-frequency sysm buffers (:575-576, :614 —
     // 3 co-resident n×n f64 buffers).
     check_bse_dense_alloc("BSE-C6 (KS)", n, 3, pdep_cfg.memory_budget_bytes)?;
@@ -2602,8 +2670,20 @@ pub fn rpax_static_polarizability_with_screening(
         ));
     }
     let ks = &*ks.retained()?;
-    let nmo = ks.eps_r().len();
-    let nocc_total = (mol.nelec() as usize) / 2;
+    let ResponseWindow {
+        first_act,
+        nocc_total,
+        nocc,
+        nvir,
+        nmo,
+    } = ResponseWindow::new(
+        "run_rpax_static_polarizability",
+        mol,
+        ks,
+        pdep_cfg,
+        frozen_core,
+    )?;
+    let n = nocc * nvir;
     let c = ks.mos_r();
     let mut eps = ks.eps_r().to_vec();
     for p in nocc_total..nmo {
@@ -2618,10 +2698,6 @@ pub fn rpax_static_polarizability_with_screening(
         RpaxScreening::Bare => None,
     };
 
-    let first_act = frozen_core;
-    let nocc = ferric_mp2::rimp2::active_occ(nocc_total, frozen_core)?;
-    let nvir = nmo - nocc_total;
-    let n = nocc * nvir;
     // Fail-fast on the dense (A±B) buffers: apb + amb + sysm co-resident, same
     // 3 n×n f64 buffers as run_bse_c6_ks's per-frequency solve (here there's
     // only ONE "frequency", ω=0, so peak residency is identical).
@@ -3276,12 +3352,7 @@ mod tests {
             trunc_thresh: 0.0,
             ..Default::default()
         };
-        let gw_cfg = GwConfig {
-            method: GwMethod::G0W0,
-            qp_mos: Some(0..nmo),
-            qp_continuation: crate::QpContinuation::Pade,
-            ..Default::default()
-        };
+        let gw_cfg = bse_gw_config(nmo, 0, &pdep_cfg);
         let (gw, mob) = crate::run_gw_keep_b(
             crate::GwSystem::new(&mol, &obs, &dfbs, op),
             &rhf,

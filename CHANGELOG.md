@@ -15,6 +15,13 @@ the files only.
 
 ### Changed
 
+- **MP2 on a ROHF reference includes the singles energy.** `u_ri_mp2`,
+  `attenuated_ri_mp2`, `scs_mp2`, `scs_mp2_2terfc` and `u_att_mp2_vv10` on a
+  ROHF result add `Σ f_ia² / (ε_i − ε_a)` to `total_energy` and report it as
+  `e_singles`; `mp2_corr` stays the doubles. UHF and RHF totals are unchanged.
+  `u_mp2_double_hybrid` refuses ROKS and ROHF orbitals, and the RI-MP2
+  gradients refuse Kohn-Sham and semicanonicalized ROHF references.
+
 - **Exact closed-shell J/K defaults to fused LinK.** With `k_builder`
   unset, an RHF/RKS solve on the exact four-centre route (no RI-J/RI-K,
   Coulomb operator, global hybrid or HF) builds J and K with LinK's fused
@@ -44,6 +51,13 @@ the files only.
   `lindep` run-log record, a `lindep` entry among the certificate's
   approximations, and `n_retained` / `n_dropped` on the Python `RhfResult`,
   `UhfResult` and `DftResult`. Nothing is added when every function is kept.
+- **ROHF-MP2 from the CLI and Python.** `[mp2] reference = "rohf"` and
+  `run_rimp2(reference="rohf")` run open-shell `rimp2` energies on ROHF
+  orbitals; the block `ferric.singles_energy` gives one spin's singles term.
+- **Open-shell SCS-MP2 gradient.** `scs-mp2` takes `task = "optimize"` and
+  `"frequencies"` at `multiplicity > 1` on a UHF reference, as does
+  `run_optimize` / `run_frequencies(method="scs-mp2")`.
+
 - **Route capability table and up-front refusals.** The method-kind route
   lists the CLI checks (gradient, open-shell, IEF-PCM and X2C-1e kinds) moved
   unchanged into `ferric_core::capability`, the one table the CLI and the
@@ -346,6 +360,19 @@ the files only.
   `grid_partition` (`"ssf"` | `"becke"`) is new and works on every KS path
   that takes the other grid keys; analysis grids (cDFT populations,
   Hirshfeld volumes) and the VV10 grid stay on the Becke partition.
+- **COSX energies are more accurate by default.** The final pass now
+  replaces RI-J's fitted Coulomb energy by four-centre J on the converged
+  density when J is fitted (RIJCOSX), and its grid is
+  `{ radial = 50, angular = 434, prune = "sgx" }` (was 302). On PBE0/def2-SVP
+  water chains the RIJCOSX error against exact J and K went from −26.3 to
+  −0.02 µHa per water; COSX itself was already +0.03 µHa per water, so the
+  error was the Coulomb fit. On eight molecules (HF) the worst final-grid
+  error went from 2.5 to 0.44 µHa per atom (butane/def2-SVP −3.4e-5 →
+  −6.1e-6 Ha). Cost: one J-only direct build plus +7–9% whole-SCF wall time.
+  Both halves are energy-only, like the pass itself; gradients and geometry
+  tasks are unchanged. `cosx_final_pass` gains `delta_k` and `delta_j` (the
+  two corrections; `delta_j` is `None` without RI-J) in Python and the run
+  log. `cosx_final_pass = false` restores the SCF-grid, fitted-J energy.
 - **The SCF exit no longer requires the largest density change to be below
   10 × `density_conv`.** It stops on the RMS density change and the energy
   change alone, as NWChem and PySCF do, which saves a Fock build or two per
@@ -372,9 +399,61 @@ the files only.
   lower-triangle packing ran serially; on a 96-atom water chain
   (def2-SVP-RIFIT, 768 bf) the `3c AO (P|mn)` phase drops from 6.3 s to
   3.3 s, bitwise the same tensor.
+- **The Linux wheel's OpenBLAS runs AVX-512 kernels on CPUs that have them.**
+  It is built with runtime dispatch between two kernel sets, Haswell (AVX2)
+  and SkylakeX (AVX-512), the list NumPy and SciPy ship; before, it ran the
+  Haswell set on every CPU. On a 4-core AVX-512 Xeon, RI-MP2 on a 48-atom
+  water chain takes 7.4 s instead of 9.5 s, with the same energy. AMD Zen 4
+  executes AVX-512 at AVX2 width, so expect little change there (not
+  measured). The minimum CPU is unchanged (AVX2 and FMA). Do not set
+  `OPENBLAS_CORETYPE=Haswell` on an AMD CPU with AVX-512 (Zen 4 or later):
+  the AVX2 set's DGEMM crashed on some Zen 4 and Zen 5 CI hosts, while the
+  set the library picks by itself passed on all of them. The bundled OpenBLAS
+  0.3.27 also carries a backport of OpenBLAS #6235 (threaded SYRK and POTRF
+  wrote past their work area for large N), and AMD Excavator CPUs keep the
+  Haswell set (without a patch the new dispatch would give them the SSE3
+  Prescott set).
 
 ### Fixed
 
+- **GW with a frozen core on Kohn–Sham orbitals.** The shift Σx − v_xc took
+  the exchange self-energy Σx from the active orbitals only and v_xc from the
+  whole density, so the exchange with the core was missing. G0W0, evGW₀, evGW
+  and COHSEX quasiparticle energies with `frozen_core > 0` on a DFT reference
+  (closed shell, open shell and MPI) were too high: in the references for
+  cc-pVDZ with the O 1s frozen, by 0.73 eV on the HOMO and 0.39 eV on the LUMO
+  of water with G0W0@PBE, 0.76 and 0.36 eV with G0W0@PBE0, and by 0.70 eV on
+  the α HOMO of OH with U-G0W0@UKS/PBE. Recompute such numbers. Results on
+  Hartree–Fock orbitals, which have no such shift, and all-electron results
+  were right and do not change. Σx now sums every occupied orbital; the core
+  stays frozen in the polarizability, W and Σc.
+- **Reported Σx with a frozen core.** `GwResult.sigma_x`, `UGwResult.sigma_x_a`
+  and `sigma_x_b`, and the Σx column of the CLI table now include the exchange
+  with the frozen orbitals on every reference, Hartree–Fock too, where they
+  held the active orbitals' part (0.030 Ha short on the HOMO of water /
+  cc-pVDZ). In Rust, `sigma_x_diag` returns a `Result` and refuses a tensor
+  from `build_full_b` with a frozen core; use `build_window_b`.
+- **BSE with a frozen core.** `run_bse_tda`, `run_bse_full` and the CLI
+  `"bse-tda"` kind stopped with "qp_mos index 0 is in the frozen-core block"
+  whenever `frozen_core > 0`; they now run, with `xc=` as well. The frozen
+  orbitals are absent from W, from the self-energy sum and from the `(ia)`
+  space, and get no quasiparticle energy: `BseResult.eps_qp[p]` is orbital
+  `frozen_core + p`. Compared with an independent numpy BSE for water /
+  cc-pVDZ with the O 1s frozen, TDA and full, on HF and PBE orbitals. In Rust
+  a `PdepRpaConfig::frozen_core` that differs from the BSE's is refused.
+- **Local correlation on π systems: Boys localization no longer stops at 200
+  sweeps.** Local MP2, OP-MP3, dRPA and LinLCCD failed with "Boys
+  localization did not converge in 200 sweeps" when a soft direction made the
+  Jacobi sweeps creep (valence virtuals of the pyrazine dimer, aug-cc-pVDZ).
+  Runs that miss the sweep limit are now finished by the second-order solver
+  the λ-Boys occupieds use, and the result is checked to be a maximum. Runs
+  whose sweeps converge are unchanged bit for bit. The Boys-screened RPA
+  intermediates use the same solver, and Python has it as
+  `boys_localize_with`.
+- **Local correlation runs on ECP basis sets.** Local MP2, OP-MP3, LinLCCD
+  and dRPA refused atoms with an effective core potential; the minimal basis
+  behind their valence virtuals now leaves out the core the potential
+  replaces (elements up to Xe).
 - **Open-shell SCF that stalls under DIIS now turns on a level shift.** A
   default UHF/UKS run whose DIIS error stops falling (the running minimum of
   `err_max` over five iterations not below 0.9x that of the five before)

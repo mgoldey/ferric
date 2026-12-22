@@ -446,6 +446,7 @@ pub fn rpa_analytic_gradient_from_rhf(
     cfg: &PdepRpaConfig,
     order: RingOrder,
 ) -> Result<RpaAnalyticGradient, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "RPA analytic gradient")?;
     check_analytic_scope(cfg, op)?;
     let mut acc = PhaseAccumulator::new().report_on_drop("RPA analytic gradient");
     let mp2_cfg = RiMp2Config {

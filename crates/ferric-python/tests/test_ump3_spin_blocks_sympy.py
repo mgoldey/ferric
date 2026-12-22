@@ -1,7 +1,7 @@
 """scripts/ump3_spin_blocks_sympy.py must hold, and must fail under each mutation.
 
 The script proves that the spin-blocked unrestricted MP3 of
-``ferric-mp2/src/u_mp3.rs`` and ``u_mp3_residual.rs`` equals the spin-orbital
+``ferric-mp2/src/u_mp3.rs`` equals the spin-orbital
 MP3 (exact sympy polynomial identities per term class) and checks it against
 brute-force Rayleigh-Schroedinger theory. The unmutated run must exit 0. Each
 mutation (dropped alpha-beta exchange ring, halved same-spin particle ladder)

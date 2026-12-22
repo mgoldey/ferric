@@ -283,12 +283,12 @@ pub fn solve(
 /// # Errors
 ///
 /// As [`solve`], and shapes that do not match.
-pub fn solve_spin_block(
+pub fn solve_spin_block<'a>(
     kind: PairKind,
-    b_ov: [ArrayView3<'_, f64>; 2],
+    b_ov: [ArrayView3<'a, f64>; 2],
     w: Option<Array2<f64>>,
-    eo: [&[f64]; 2],
-    ev: [&[f64]; 2],
+    eo: [&'a [f64]; 2],
+    ev: [&'a [f64]; 2],
     rows: usize,
 ) -> Result<(f64, Array2<f64>), FerricError> {
     SpinBlock { kind, b_ov, eo, ev }.solve(w, rows, paired_dot)

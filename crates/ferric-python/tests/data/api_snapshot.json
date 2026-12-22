@@ -134,11 +134,6 @@
        "default": "1.0",
        "kind": "KEYWORD_ONLY",
        "name": "cache_gb"
-      },
-      {
-       "default": "False",
-       "kind": "KEYWORD_ONLY",
-       "name": "spatial_blocks"
       }
      ]
     },
@@ -1499,6 +1494,9 @@
      "kind": "attribute"
     },
     "iterations": {
+     "kind": "attribute"
+    },
+    "newton_iters": {
      "kind": "attribute"
     }
    }
@@ -5030,6 +5028,9 @@
     "e_rpa_dft_diag": {
      "kind": "attribute"
     },
+    "e_singles": {
+     "kind": "attribute"
+    },
     "eigenpotentials": {
      "kind": "attribute"
     },
@@ -5912,6 +5913,9 @@
     "certificate": {
      "kind": "attribute"
     },
+    "e_singles": {
+     "kind": "attribute"
+    },
     "gradient": {
      "kind": "method",
      "signature": [
@@ -5981,6 +5985,9 @@
      "kind": "attribute"
     },
     "e_mp2_full": {
+     "kind": "attribute"
+    },
+    "e_singles": {
      "kind": "attribute"
     },
     "e_sr_mp2": {
@@ -6349,6 +6356,9 @@
      "kind": "attribute"
     },
     "n_quad": {
+     "kind": "attribute"
+    },
+    "reference": {
      "kind": "attribute"
     },
     "rhf_energy": {
@@ -7798,6 +7808,40 @@
     "name": "max_iter"
    }
   ],
+  "boys_localize_with": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "c_orbs"
+   },
+   {
+    "default": "200",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "max_iter"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grad_tol"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "step_tol"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "newton_iters"
+   }
+  ],
   "build_info": [],
   "cdft_coupling": [
    {
@@ -8192,6 +8236,17 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "grid_partition"
+   }
+  ],
+  "dielectrics_over_channels": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "channels"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "width"
    }
   ],
   "dielectrics_over_panels": [
@@ -8592,6 +8647,26 @@
     "name": "memory_budget_gb"
    }
   ],
+  "hole_matrix": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "img"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no_second"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "strict"
+   }
+  ],
   "ladder_block_elems": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -8604,6 +8679,55 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "rows"
+   }
+  ],
+  "laplace_opposite_spin_energy": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "spins"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "points"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "weights"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "panel_rows"
+   },
+   {
+    "default": "'memory'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "storage"
+   },
+   {
+    "default": "1",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "wave"
+   }
+  ],
+  "laplace_opposite_spin_range": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "spins"
+   }
+  ],
+  "laplace_quadrature": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "n_quad"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ymin"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ymax"
    }
   ],
   "linlccd_hh_solve": [
@@ -8872,16 +8996,6 @@
     "name": "same_set"
    }
   ],
-  "partition_points": [
-   {
-    "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "points"
-   },
-   {
-    "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "max_points"
-   }
-  ],
   "plan_ao_setup": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -9001,6 +9115,21 @@
     "name": "blk"
    }
   ],
+  "ri_ladder_overlap": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_vv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "tau"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
+   }
+  ],
   "ri_ladder_panels": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -9112,6 +9241,16 @@
     "default": "1",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "wave"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "minus_left"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "minus_right"
    }
   ],
   "ri_store_pack_elems": [
@@ -9122,6 +9261,76 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "blk"
+   }
+  ],
+  "ring_slab_add": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "panel"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fixed"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "src"
+   },
+   {
+    "default": "0",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "i0"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "second"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "swapped"
+   },
+   {
+    "default": "1.0",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "f"
+   }
+  ],
+  "ring_strict_add": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "panel"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "dims"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "first"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "i"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "src"
+   }
+  ],
+  "ring_strict_columns": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "first"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "i"
    }
   ],
   "route_capabilities": [],
@@ -14215,6 +14424,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "reference_energy"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "reference"
    }
   ],
   "run_rks_gamma": [
@@ -15368,6 +15582,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "rings"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "n_quad"
    }
   ],
   "run_saddle": [
@@ -16275,6 +16494,11 @@
     "default": "False",
     "kind": "KEYWORD_ONLY",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "False",
+    "kind": "KEYWORD_ONLY",
+    "name": "energy_only"
    }
   ],
   "run_uhf": [
@@ -17300,6 +17524,25 @@
     "name": "basis_set"
    }
   ],
+  "singles_energy": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mo_coeff"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fock"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nocc"
+   },
+   {
+    "default": "0",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "frozen_core"
+   }
+  ],
   "spatial_order": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -17308,6 +17551,76 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "frame"
+   }
+  ],
+  "spin_ladder": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_vv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "t"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_vv_second"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
+   }
+  ],
+  "spin_ladder_block_elems": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
+   }
+  ],
+  "spin_ladder_overlap": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_vv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "t"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_vv_second"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
    }
   ],
   "split_ao_source": [
@@ -17343,6 +17656,28 @@
    }
   ],
   "storage_policy": [],
+  "strict_slab": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "t"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "i"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "k"
+   }
+  ],
   "submatrix": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -17355,6 +17690,12 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "cols"
+   }
+  ],
+  "subspace_union": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "spaces"
    }
   ],
   "syrk_upper_accumulate": [
@@ -17370,6 +17711,31 @@
     "default": "1.0",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "beta"
+   }
+  ],
+  "third_order_plan": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shape"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   },
+   {
+    "default": "'energies'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "output"
+   },
+   {
+    "default": "'auto'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "policy"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "disk_free"
    }
   ],
   "tune_omega": [
@@ -17426,6 +17792,31 @@
     "name": "memory_budget_gb"
    }
   ],
+  "u_b_ov_store_plan": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shape"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pairs"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "held"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "signed_ring"
+   }
+  ],
   "u_ccsd_plan": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -17469,6 +17860,45 @@
     "default": "6",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "diis_subspace"
+   }
+  ],
+  "u_rpa_trace_log_summands": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "energies"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "freqs"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "minus"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "panel_rows"
+   },
+   {
+    "default": "'memory'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "storage"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "width"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "batch"
    }
   ],
   "weighted_stats": [

@@ -1124,6 +1124,12 @@ pub(crate) fn solve(
     kernel: LadderKernel,
     singles: Singles,
 ) -> Result<(CcResult, usize), FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(
+        mol,
+        rhf,
+        cfg.frozen_core,
+        "closed-shell CC",
+    )?;
     let shape = cs_shape(mol, obs, dfbs, rhf, cfg)?;
     let (no, nv) = (shape.no, shape.nv); // spatial active occ / virtual
     let first_occ = cfg.frozen_core;

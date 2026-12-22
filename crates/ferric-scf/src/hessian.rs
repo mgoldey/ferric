@@ -369,7 +369,7 @@ pub const CPHF_MAX_ITER: usize = 200;
 /// than this (max-abs, per spin) is refused: the response assumes aufbau
 /// occupations, and a MOM/excited-state result violates that by O(1), while
 /// SCF convergence noise is orders of magnitude below it.
-const OCC_CONSISTENCY_TOL: f64 = 1e-4;
+const OCC_CONSISTENCY_TOL: f64 = crate::occupations::OCCUPATION_DENSITY_TOL;
 
 /// A UHF result whose MOs leave an occupied-virtual Fock element
 /// `max|C_occᵀ F_σ C_vir|` above this (per spin) is refused as non-stationary.
@@ -1478,11 +1478,7 @@ fn non_aufbau_eigenvalues(eps: &[f64], nocc: usize) -> bool {
     if nocc == 0 || nocc >= eps.len() {
         return false;
     }
-    let homo = eps[..nocc]
-        .iter()
-        .copied()
-        .fold(f64::NEG_INFINITY, f64::max);
-    let lumo = eps[nocc..].iter().copied().fold(f64::INFINITY, f64::min);
+    let (homo, lumo) = crate::occupations::frontier(&eps[..nocc], &eps[nocc..]);
     homo > lumo
 }
 
@@ -1517,9 +1513,9 @@ fn uhf_state_refusal(mol: &Molecule, uhf: &ScfResult) -> Option<&'static str> {
             return Some("non-aufbau UHF occupations (e.g. MOM)");
         }
     }
-    // MOs consistent with D can still be non-aufbau: a UKS exit accepted as a
-    // degenerate orbital swap returns C reordered to build D, so an occupied
-    // eigenvalue sits above a virtual one. The response equations assume the
+    // MOs consistent with D can still be non-aufbau: a MOM state, or a UKS
+    // exit accepted as a degenerate orbital swap, returns C with its occupied
+    // orbitals first, so an occupied eigenvalue sits above a virtual one. The response equations assume the
     // aufbau ordering, so refuse that too.
     for (e, n) in [(&uhf.eps_alpha, nocc[0]), (eb, nocc[1])] {
         if non_aufbau_eigenvalues(e, n) {

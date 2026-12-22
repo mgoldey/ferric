@@ -1427,7 +1427,9 @@ fn closed_shell_nocc(mol: &Molecule, scf: &ScfResult) -> Result<usize, FerricErr
             "run_tddft: closed-shell references only; {nelec} electrons is odd"
         )));
     }
-    Ok(nelec / 2)
+    // The response takes the first `nocc` orbitals as occupied and every
+    // `e_a - e_i` as an excitation.
+    Ok(ferric_scf::occupations::require_gap(mol, scf, "run_tddft")?.0)
 }
 
 /// The f_xc kernel for a KS reference (`None` for HF), on `grid` — which must
@@ -2592,10 +2594,11 @@ mod tests {
                 plan_response_memory(&config, TddftSolver::Davidson, shape, Some((&def, npts)));
             let dense =
                 plan_response_memory(&config, TddftSolver::Dense, shape, Some((&def, npts)));
+            let (_, again) = resolve_response_xc(Some(xc), None).unwrap();
             let k = build_kernel_on(
                 &c.mol,
                 &c.obs,
-                Some((def, points)),
+                Some((again.expect("the same functional"), points)),
                 &c.scf,
                 AoCharge::Caller,
             )

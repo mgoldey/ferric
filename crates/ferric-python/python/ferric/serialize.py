@@ -149,7 +149,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "temperature_k weights"
         ),
     ),
-    "BoysResult": _s("converged iterations"),
+    "BoysResult": _s("converged iterations newton_iters"),
     "BseResult": _s(
         (
             "certificate eps_qp iterations method nocc nvir omega "
@@ -367,7 +367,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "alpha_tensor c6_aniso c6_freqs c6_iso c6_molecular_iso "
             "c6_partition c6_source c6_weights certificate chelpg_charges "
             "density_matrix density_second_moment dipole dressed_eigenvectors "
-            "e_rpa e_rpa_dft_diag eigenpotentials eigensolver_converged "
+            "e_rpa e_rpa_dft_diag e_singles eigenpotentials eigensolver_converged "
             "eigenvalues_freq eigenvalues_static electric_field esp_atoms "
             "esp_points esp_surface hirshfeld_charges inv_dielectric_freq "
             "lowdin_charges mo_coeffs mulliken_charges n_eigenpotentials "
@@ -403,15 +403,16 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "RiMp2Result": _s(
         (
-            "certificate jk_auxbasis jk_label local mp2_corr precision reference "
-            "rhf_energy scf_jk scf_precision total_energy"
+            "certificate e_singles jk_auxbasis jk_label local mp2_corr precision "
+            "reference rhf_energy scf_jk scf_precision total_energy"
         ),
         "gradient",
     ),
     "RsMp2RpaResult": _s(
         (
             "certificate e_corr e_corr_naive e_delta_drpa_full e_delta_drpa_sr "
-            "e_dmp2_lr e_drpa_lr e_lr_mp2 e_mp2_full e_sr_mp2 jk_auxbasis jk_label "
+            "e_dmp2_lr e_drpa_lr e_lr_mp2 e_mp2_full e_singles e_sr_mp2 "
+            "jk_auxbasis jk_label "
             "reference rhf_energy scf_jk total_energy"
         ),
     ),
@@ -432,8 +433,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "SortedBasis": _s("nao"),
     "SosMp2Result": _s(
         (
-            "c_os certificate e_os formulation jk_auxbasis jk_label n_quad rhf_energy "
-            "scf_jk sos_corr total_energy"
+            "c_os certificate e_os formulation jk_auxbasis jk_label n_quad reference "
+            "rhf_energy scf_jk sos_corr total_energy"
         ),
     ),
     "SparsePanels": _s("kept_panels panel_rows tier total"),

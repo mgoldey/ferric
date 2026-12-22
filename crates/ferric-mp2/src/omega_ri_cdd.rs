@@ -667,6 +667,7 @@ pub fn omega_ri_cdd_mp2(
             ));
         }
     }
+    ferric_scf::occupations::require_gap(mol, rhf, "omega-RI-CDD MP2")?;
     let nocc_total = mol.nelec() as usize / 2;
     let fc = config.frozen_core;
     let nocc = active_occ(nocc_total, fc)?;
@@ -737,8 +738,8 @@ pub fn omega_ri_cdd_mp2(
     tm.cholesky = t0.elapsed().as_secs_f64();
 
     // Laplace grid: the same range LaplaceMp2::compute_mo fits.
-    let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
-    let ymax = 2.0 * (eps[nmo - 1] - eps[0]);
+    let (ymin, ymax) =
+        crate::laplace_os::opposite_spin_range(&[(&eps[..nocc_total], &eps[nocc_total..nmo])])?;
     let quad = LaplaceQuadrature::new(config.n_quad, ymin, ymax)?;
     let eps_f = 0.5 * (eps[nocc_total] + eps[nocc_total - 1]);
 

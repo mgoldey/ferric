@@ -264,6 +264,32 @@ def test_scs_mp2_equals_the_cli_bit_for_bit(tmp_path, h2):
     assert rec["certificate"]["capability"] == py.certificate["capability"]
 
 
+def test_scs_mp2_open_shell_equals_the_cli_bit_for_bit(tmp_path):
+    oh = ferric.Molecule.from_xyz_string(OH, 0, 2)
+    rec = _cli_frequencies(
+        tmp_path,
+        "scs-mp2",
+        f'[mp2]\nauxbasis = "{AUX}"\n',
+        'jk = "exact"\n',
+        xyz=OH,
+        molecule_extra="multiplicity = 2\n",
+        basis="6-31g",
+    )
+    kw = dict(auxbasis=AUX, scf_jk="exact", delta=5e-3)
+    py = ferric.run_frequencies(oh, "6-31g", method="scs-mp2", **kw)
+    _same(rec, py)
+    assert py.certificate["capability"] == "frequencies:scs-mp2"
+    assert rec["certificate"]["capability"] == py.certificate["capability"]
+    # Unit weights are U-RI-MP2 (energies within round-off of the sum order).
+    unit = ferric.run_frequencies(
+        oh, "6-31g", method="scs-mp2", c_os=1.0, c_ss=1.0, **kw
+    )
+    rimp2 = ferric.run_frequencies(oh, "6-31g", method="rimp2", **kw)
+    assert unit.energy == pytest.approx(rimp2.energy, abs=1e-10)
+    assert unit.frequencies[-1] == pytest.approx(rimp2.frequencies[-1], abs=1e-2)
+    assert abs(py.frequencies[-1] - rimp2.frequencies[-1]) > 1.0
+
+
 def test_scs_mp2_c_os_and_c_ss_reach_the_gradient(tmp_path, h2):
     rec = _cli_frequencies(
         tmp_path,
@@ -338,9 +364,12 @@ def test_mp2_family_frequency_refusals(h2):
         ferric.run_frequencies(
             h2, "cc-pvdz", method="oo-rimp2", auxbasis=AUX, frozen_core=1
         )
-    for method in ("scs-mp2", "oo-rimp2"):
-        with pytest.raises(ValueError, match="closed-shell"):
-            ferric.run_frequencies(oh, "6-31g", method=method, auxbasis=AUX)
+    with pytest.raises(ValueError, match="closed-shell"):
+        ferric.run_frequencies(oh, "6-31g", method="oo-rimp2", auxbasis=AUX)
+    with pytest.raises(ValueError, match="UHF"):
+        ferric.run_frequencies(
+            oh, "6-31g", method="scs-mp2", auxbasis=AUX, reference="rohf"
+        )
     with pytest.raises(ValueError, match="UHF"):
         ferric.run_frequencies(
             oh, "6-31g", method="rimp2", auxbasis=AUX, reference="rohf"

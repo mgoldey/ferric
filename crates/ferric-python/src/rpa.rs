@@ -62,8 +62,13 @@ pub(crate) struct PyRsMp2RpaResult {
     pub(crate) reference: String,
     #[pyo3(get)]
     pub(crate) rhf_energy: f64,
+    /// Correlation energy of the formulation, without `e_singles`.
     #[pyo3(get)]
     pub(crate) e_corr: f64,
+    /// Second-order singles energy of a ROHF reference, in `total_energy`;
+    /// None for RHF and UHF.
+    #[pyo3(get)]
+    pub(crate) e_singles: Option<f64>,
     /// Diagnostic naive sum E_MP2[erfc] + E_dRPA[erf] (formulation A).
     /// Only available when `formulation="delta-lr"`; None for coupled-rings.
     #[pyo3(get)]
@@ -133,8 +138,12 @@ impl PyRsMp2RpaResult {
 
 /// SR-MP2 + LR-dRPA on an RHF reference, or a UHF one for multiplicity > 1
 /// (spin-summed U-MP2 and U-dRPA) (`formulation` "delta-lr" or
-/// "coupled-rings"; `attenuator` "erf" with `omega` in A^-1, or "terf" with
-/// `r0` in A).
+/// "coupled-rings"; `attenuator` "erf" with `omega` in A^-1, "terf" with
+/// `r0` in A, or "both": the erf points of `omega`, then the terf points of
+/// `r0`, from one SCF and one Coulomb stage). `n_quad`: frequency points of
+/// every dRPA (default 20).
+///
+/// On ROHF orbitals (`read_reference`) `total_energy` includes `e_singles`.
 ///
 /// `scf_jk` / `jk_auxbasis` work as in `run_rimp2`, BUT THE DEFAULT DIFFERS:
 /// this entry point has always used RI-JK, so `scf_jk` defaults to "rijk"
@@ -251,7 +260,7 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, n_quad=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rs_mp2_rpa(
     py: Python<'_>,
@@ -263,7 +272,7 @@ pub(crate) fn run_rs_mp2_rpa(
     k_builder: Option<&str>,
     formulation: Option<&Bound<'_, PyAny>>,
     attenuator: Option<&str>,
-    r0: Option<f64>,
+    r0: Option<&Bound<'_, PyAny>>,
     terf_omega: Option<&Bound<'_, PyAny>>,
     memory_budget_gb: Option<f64>,
     scf_jk: Option<&str>,
@@ -278,7 +287,11 @@ pub(crate) fn run_rs_mp2_rpa(
     reference_file: Option<String>,
     read_reference_other_build: bool,
     rings: Option<&str>,
+    n_quad: Option<usize>,
 ) -> PyResult<PyObject> {
+    if n_quad == Some(0) {
+        return Err(crate::errors::input_err("n_quad must be at least 1"));
+    }
     let rings = match rings.unwrap_or("needed") {
         "needed" => ferric_rpa::RingSelection::Needed,
         "all" => ferric_rpa::RingSelection::All,
@@ -328,13 +341,16 @@ pub(crate) fn run_rs_mp2_rpa(
             ))),
         })
         .collect::<PyResult<Vec<_>>>()?;
-    // attenuator: "erf" (default, ω in Å⁻¹) or "terf" (r0 in Å, ω derived).
-    let atten = match attenuator.unwrap_or("erf") {
-        "erf" => ferric_rpa::rs_mp2_rpa::Attenuator::Erf,
-        "terf" => ferric_rpa::rs_mp2_rpa::Attenuator::Terf,
+    // attenuator: "erf" (default, ω in Å⁻¹), "terf" (r0 in Å, ω derived), or
+    // "both": the erf points of `omega` and the terf points of `r0` in one run,
+    // configured as terf.
+    let (atten, both) = match attenuator.unwrap_or("erf") {
+        "erf" => (ferric_rpa::rs_mp2_rpa::Attenuator::Erf, false),
+        "terf" => (ferric_rpa::rs_mp2_rpa::Attenuator::Terf, false),
+        "both" => (ferric_rpa::rs_mp2_rpa::Attenuator::Terf, true),
         other => {
             return Err(crate::errors::input_err(format!(
-                "unknown attenuator \"{other}\"; expected \"erf\" or \"terf\""
+                "unknown attenuator \"{other}\"; expected \"erf\", \"terf\" or \"both\""
             )))
         }
     };
@@ -343,7 +359,20 @@ pub(crate) fn run_rs_mp2_rpa(
     // the other one has no meaning and is refused.
     let (omegas, omega_seq) = rs_scan_axis::<f64>(omega, "omega")?;
     let (terf_omegas, terf_seq) = rs_scan_axis::<f64>(terf_omega, "terf_omega")?;
-    if omega_seq && terf {
+    let (r0s, r0_seq) = rs_scan_axis::<f64>(r0, "r0")?;
+    if both && (omegas.is_none() || r0s.is_none() || terf_seq) {
+        return Err(crate::errors::input_err(
+            "attenuator=\"both\" needs omega (the erf points) and r0 (the terf points); \
+             terf_omega, if given, is one value",
+        ));
+    }
+    if r0_seq && (!terf || terf_seq) {
+        return Err(crate::errors::input_err(
+            "a list-valued r0 scans the terf split: it needs attenuator=\"terf\" or \"both\" \
+             and a scalar terf_omega or none",
+        ));
+    }
+    if omega_seq && terf && !both {
         return Err(crate::errors::input_err(
             "omega is ignored with attenuator=\"terf\"; scan the seam sharpness with a list-valued terf_omega",
         ));
@@ -353,8 +382,12 @@ pub(crate) fn run_rs_mp2_rpa(
             "terf_omega needs attenuator=\"terf\"; scan an erf split with a list-valued omega",
         ));
     }
-    let is_scan = forms_seq || omega_seq || terf_seq;
-    for (name, v) in [("omega", &omegas), ("terf_omega", &terf_omegas)] {
+    let is_scan = forms_seq || omega_seq || terf_seq || r0_seq || both;
+    for (name, v) in [
+        ("omega", &omegas),
+        ("terf_omega", &terf_omegas),
+        ("r0", &r0s),
+    ] {
         if let Some(w) = v
             .as_ref()
             .and_then(|v| v.iter().find(|w| !(w.is_finite() && **w > 0.0)))
@@ -380,7 +413,7 @@ pub(crate) fn run_rs_mp2_rpa(
     let mut cfg = ferric_rpa::RsMp2RpaConfig {
         omega: omegas.as_ref().map_or(0.420, |v| v[0]) * to_bohr,
         attenuator: atten,
-        r0: r0.unwrap_or(3.18 / ANG2BOHR_R0) * ANG2BOHR_R0,
+        r0: r0s.as_ref().map_or(3.18 / ANG2BOHR_R0, |v| v[0]) * ANG2BOHR_R0,
         // terf_omega in Å⁻¹ (same convention as omega); None keeps the
         // Dutoi curvature link ω = 1/(r0·√2). Terf-only.
         terf_omega: terf_omegas.as_ref().map(|v| v[0] * to_bohr),
@@ -390,9 +423,50 @@ pub(crate) fn run_rs_mp2_rpa(
         ..Default::default()
     };
     cfg.drpa.memory_budget_bytes = budget_bytes_from_gb(memory_budget_gb);
+    if let Some(n) = n_quad {
+        cfg.drpa.quadrature.n_points = n;
+    }
+    let r0s_bohr: Vec<f64> = r0s.iter().flatten().map(|r| r * ANG2BOHR_R0).collect();
+    // The terf points of an r0 scan with their configurations.
+    let r0_points = |rs: Vec<ferric_rpa::RsMp2RpaResult>| {
+        rs.into_iter()
+            .enumerate()
+            .map(|(k, r)| {
+                let c = ferric_rpa::RsMp2RpaConfig {
+                    formulation: forms[k % forms.len()],
+                    r0: r0s_bohr[k / forms.len()],
+                    ..cfg.clone()
+                };
+                (c, r)
+            })
+            .collect::<Vec<_>>()
+    };
     // One (config, result) per (point, formulation), point-major.
     let mut points: Vec<(ferric_rpa::RsMp2RpaConfig, ferric_rpa::RsMp2RpaResult)> = Vec::new();
-    if is_scan {
+    if both {
+        let bohr: Vec<f64> = omegas.iter().flatten().map(|w| w * to_bohr).collect();
+        let grid = ferric_rpa::ErfTerfGrid {
+            omegas: &bohr,
+            r0s: &r0s_bohr,
+        };
+        let (erf, terf) =
+            ferric_rpa::rs_mp2_lr_rpa_erf_terf_scan_on(&dfbs, &rhf, &cfg, grid, &forms)
+                .map_err(crate::make_err)?;
+        for (k, r) in erf.into_iter().enumerate() {
+            let c = ferric_rpa::RsMp2RpaConfig {
+                attenuator: ferric_rpa::rs_mp2_rpa::Attenuator::Erf,
+                formulation: forms[k % forms.len()],
+                omega: bohr[k / forms.len()],
+                ..cfg.clone()
+            };
+            points.push((c, r));
+        }
+        points.extend(r0_points(terf));
+    } else if r0_seq {
+        let rs = ferric_rpa::rs_mp2_lr_rpa_r0_scan_on(&dfbs, &rhf, &cfg, &r0s_bohr, &forms)
+            .map_err(crate::make_err)?;
+        points.extend(r0_points(rs));
+    } else if is_scan {
         let axis: Vec<f64> = if terf {
             terf_omegas.clone().ok_or_else(|| {
                 crate::errors::input_err(
@@ -432,6 +506,7 @@ pub(crate) fn run_rs_mp2_rpa(
             reference: crate::mp2::reference_name(&rhf),
             rhf_energy: rhf.energy,
             e_corr: r.e_corr,
+            e_singles: r.e_singles,
             e_corr_naive: r.e_corr_naive,
             e_mp2_full: r.e_mp2_full,
             e_sr_mp2: r.e_sr_mp2,
@@ -495,8 +570,13 @@ fn rs_scan_axis<'py, T: FromPyObject<'py>>(
 pub(crate) struct PyPdepRpaResult {
     #[pyo3(get)]
     pub(crate) rhf_energy: f64,
+    /// Ring correlation energy, without `e_singles`.
     #[pyo3(get)]
     pub(crate) e_rpa: f64,
+    /// Second-order singles energy of a ROHF reference, in `total_energy`;
+    /// None for RHF, UHF and Kohn-Sham references.
+    #[pyo3(get)]
+    pub(crate) e_singles: Option<f64>,
     #[pyo3(get)]
     pub(crate) total_energy: f64,
     #[pyo3(get)]
@@ -1190,7 +1270,8 @@ pub(crate) fn run_pdep_rpa(
         gradient_data,
         rhf_energy: rhf.energy,
         e_rpa: r.e_rpa,
-        total_energy: rhf.energy + r.e_rpa,
+        e_singles: r.e_singles,
+        total_energy: rhf.energy + r.e_corr_total(),
         n_eigenpotentials: r.n_eigenpotentials,
         e_rpa_dft_diag: r.e_rpa_dft_diag,
         eigensolver_converged: r.eigensolver_converged,
@@ -1227,7 +1308,7 @@ pub(crate) fn run_pdep_rpa(
     memory_budget_gb=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
     save_reference=None, read_reference=None, reference_file=None,
-    read_reference_other_build=false,
+    read_reference_other_build=false, energy_only=false,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_pdep_rpa(
@@ -1255,6 +1336,7 @@ pub(crate) fn run_u_pdep_rpa(
     read_reference: Option<String>,
     reference_file: Option<String>,
     read_reference_other_build: bool,
+    energy_only: bool,
 ) -> PyResult<PyPdepRpaResult> {
     use ferric_rpa::config::{Chi0Sparsity, QuadratureConfig, QuadratureScheme, SternheimerConfig};
     const WHO: &str = "run_u_pdep_rpa";
@@ -1355,17 +1437,17 @@ pub(crate) fn run_u_pdep_rpa(
         chi0_sparsity,
         memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         need_inv_dielectric_freq: false,
-        need_eigenvalues_freq: true,
+        need_eigenvalues_freq: !energy_only,
         verbose: false,
     };
     let r = py
         .allow_threads(|| {
-            ferric_rpa::run_u_pdep_rpa_fitted_on(
-                &dfbs,
-                &scf,
-                &cfg,
-                &ferric_mp2::omega_ri::RiFit::Coulomb,
-            )
+            let fit = ferric_mp2::omega_ri::RiFit::Coulomb;
+            if energy_only {
+                ferric_rpa::run_u_pdep_rpa_energy_on(&dfbs, &scf, &cfg, &fit)
+            } else {
+                ferric_rpa::run_u_pdep_rpa_fitted_on(&dfbs, &scf, &cfg, &fit)
+            }
         })
         .map_err(make_err)?;
     if !r.eigensolver_converged {
@@ -1395,7 +1477,8 @@ pub(crate) fn run_u_pdep_rpa(
         gradient_data: None,
         rhf_energy: scf.energy,
         e_rpa: r.e_rpa,
-        total_energy: scf.energy + r.e_rpa,
+        e_singles: r.e_singles,
+        total_energy: scf.energy + r.e_corr_total(),
         n_eigenpotentials: r.n_eigenpotentials,
         e_rpa_dft_diag: r.e_rpa_dft_diag,
         eigensolver_converged: r.eigensolver_converged,
@@ -1496,6 +1579,7 @@ pub(crate) fn run_rpax(
     let d = pyo3::types::PyDict::new(py);
     let e_corr = r.e_corr;
     d.set_item("e_corr", e_corr)?;
+    d.set_item("e_singles", r.e_singles)?;
     d.set_item("total_energy", r.total_energy())?;
     d.set_item("rhf_energy", r.reference_energy)?;
     d.set_item("second_order", r.second_order)?;

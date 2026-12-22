@@ -1,4 +1,4 @@
-//! Which construction evaluates a closed-shell RPA correlation energy.
+//! Which construction evaluates an RPA correlation energy.
 //!
 //! Both routes integrate the same quantity,
 //!
@@ -39,6 +39,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mp2::omega_ri::RiFit;
 use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config, RpaIntermediates};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
@@ -211,6 +212,7 @@ pub fn run_pdep_rpa_energy(
     rhf: &ScfResult,
     config: &PdepRpaConfig,
 ) -> Result<PdepRpaResult, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
     if let Some(reason) = static_route_required(config, mol.atoms.len()) {
         note_static_route(reason);
         return crate::run_pdep_rpa(mol, obs, dfbs, op, rhf, config);
@@ -242,7 +244,11 @@ pub fn run_pdep_rpa_energy(
     let mp2_cfg = RiMp2Config {
         frozen_core: config.frozen_core,
         // The AO tier's budget (what the persistent planes leave).
-        memory_budget_bytes: Some(pool_charge.ao_budget()),
+        memory_budget_bytes: Some(crate::b_ov_store::ao_source_budget(
+            pool_charge.ao_budget(),
+            dfbs.nbasis(),
+            obs.nbasis(),
+        )?),
         ..Default::default()
     };
     let t_setup = crate::timing::Stage::start("pdep:rpa_intermediates(ERI3+metric+MOtransform)");
@@ -251,6 +257,96 @@ pub fn run_pdep_rpa_energy(
     let freq = pool_charge.reserve_drpa_phase()?;
     let (eps_occ, eps_vir) = active_energies(&inter, rhf);
     aux_basis_log_det_energy(&inter, eps_occ, eps_vir, config, freq)
+}
+
+/// [`run_u_pdep_rpa_energy`] on the system `aux` was prepared on (see
+/// [`PreparedAux`]): `scf` is checked against that system first
+/// ([`PreparedAux::check_reference`]).
+pub fn run_u_pdep_rpa_energy_on(
+    aux: &PreparedAux<'_>,
+    scf: &ScfResult,
+    config: &PdepRpaConfig,
+    fit: &RiFit,
+) -> Result<PdepRpaResult, FerricError> {
+    let sys = aux.system();
+    aux.check_reference(scf)?;
+    let bases = (sys.mol(), sys.basis(), aux.basis());
+    run_u_pdep_rpa_energy(bases, sys.op(), scf, config, fit)
+}
+
+/// Energy-only open-shell dRPA (UHF or ROHF reference): the energy of
+/// [`crate::run_u_pdep_rpa_fitted`], by the aux-basis log-det route under the
+/// conditions of [`run_pdep_rpa_energy`] and the Coulomb fit, else by that
+/// function (the reason goes to stderr).
+///
+/// The log-det route keeps both spins' `B(P|ia)` on the tensor store
+/// ([`crate::u_b_ov_store`]): one plan puts them in memory, on disk or
+/// recomputes them, with the same bits on every tier. The spin-summed
+/// `ε̃ = I + Π_α + Π_β` comes from the closed-shell panel loop with two
+/// channels. ROHF singles are reported apart
+/// ([`PdepRpaResult::e_singles`]). The eigenpotential fields are empty (see
+/// [`PdepRpaResult::route`]).
+pub fn run_u_pdep_rpa_energy(
+    (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
+    op: Operator,
+    scf: &ScfResult,
+    config: &PdepRpaConfig,
+    fit: &RiFit,
+) -> Result<PdepRpaResult, FerricError> {
+    let reason = if !fit.is_coulomb() {
+        Some("the fit is not the Coulomb one")
+    } else if config.run_diagnostics {
+        Some("run_diagnostics reads the dense B(P|ia)")
+    } else {
+        static_route_required(config, mol.atoms.len())
+    };
+    // The static route also words the refusal of a restricted reference.
+    if reason.is_some() || matches!(scf.spin, ferric_scf::Spin::Restricted) {
+        if let Some(reason) = reason {
+            note_static_route(reason);
+        }
+        return crate::run_u_pdep_rpa_fitted(mol, obs, dfbs, op, scf, config, fit);
+    }
+    let e_singles = crate::reference_singles(mol, scf, config.frozen_core)?;
+    let view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
+    let (freqs, weights) = quadrature::build_quadrature(&config.quadrature);
+    let store = crate::u_b_ov_store::UStore::new(
+        format!("U-dRPA aux log-det (naux={})", dfbs.nbasis()),
+        (mol, obs, dfbs, &view),
+        config.frozen_core,
+        (Default::default(), freqs.len()),
+        ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
+    )?;
+    crate::refuse_ungapped_spins(store.energies())?;
+    let mut b = store.build(op, false)?;
+    let t = crate::timing::Stage::start("updep:freq_quad(aux-basis logdet, stored B)");
+    let summands = store.trace_log_summands(&mut b, None, &freqs)?;
+    t.end();
+    let e_rpa = energy::rpa_correlation_energy_from_summands(&weights, &summands);
+    let r = aux_route_result(dfbs.nbasis(), e_rpa, (freqs, weights), None);
+    Ok(PdepRpaResult { e_singles, ..r })
+}
+
+/// The [`crate::u_b_ov_store::UStorePlan`] [`run_u_pdep_rpa_energy`] makes for
+/// this system and `config` on the log-det route.
+pub fn u_aux_route_plan(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    config: &PdepRpaConfig,
+) -> Result<crate::u_b_ov_store::UStorePlan, FerricError> {
+    let shape = crate::u_b_ov_store::u_store_shape(
+        (mol, obs, dfbs),
+        [obs.nbasis(); 2],
+        config.frozen_core,
+        config.quadrature.n_points,
+    )?;
+    crate::u_b_ov_store::UStorePlan::decide(
+        "U-dRPA aux log-det",
+        shape,
+        Default::default(),
+        ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
+    )
 }
 
 /// [`run_pdep_rpa_energy`] from pre-built intermediates (the same contract as
@@ -294,6 +390,7 @@ pub(crate) fn energy_from_intermediates_panelled(
     note: bool,
 ) -> Result<PdepRpaResult, FerricError> {
     let (mol, obs, dfbs, op, rhf) = sys;
+    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
     if let Some(reason) = static_route_required(config, mol.atoms.len()) {
         if note {
             note_static_route(reason);
@@ -371,6 +468,7 @@ fn aux_route_result(
 ) -> PdepRpaResult {
     PdepRpaResult {
         e_rpa,
+        e_singles: None,
         n_eigenpotentials: naux,
         eigenvalues_static: Vec::new(),
         eigenpotentials: Array2::zeros((naux, 0)),

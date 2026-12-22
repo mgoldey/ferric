@@ -617,14 +617,25 @@ impl<'s> PreparedAux<'s> {
     }
 
     /// [`PreparedSystem::check_reference`] on [`Self::system`]: `Ok` when
-    /// `scf` can be a reference on the system this basis was prepared on.
+    /// `scf` can be a reference on the system this basis was prepared on. The
+    /// correlated methods also need whole occupations of its first orbitals
+    /// ([`crate::occupations::require_occupied_first`]), which the
+    /// multireference methods on a bare system do not.
     pub fn check_reference(&self, scf: &ScfResult) -> Result<(), FerricError> {
-        self.system.check_reference(scf)
+        self.system.check_reference(scf)?;
+        self.check_occupied_first(scf)
     }
 
-    /// [`PreparedSystem::check_restricted_reference`] on [`Self::system`].
+    /// [`PreparedSystem::check_restricted_reference`] on [`Self::system`], and
+    /// the occupations as in [`Self::check_reference`].
     pub fn check_restricted_reference(&self, scf: &ScfResult) -> Result<(), FerricError> {
-        self.system.check_restricted_reference(scf)
+        self.system.check_restricted_reference(scf)?;
+        self.check_occupied_first(scf)
+    }
+
+    fn check_occupied_first(&self, scf: &ScfResult) -> Result<(), FerricError> {
+        crate::occupations::require_occupied_first(self.system.mol(), scf, "a correlated method")
+            .map(|_| ())
     }
 
     /// [`PreparedSystem::check_virtual_orbitals`] on [`Self::system`].

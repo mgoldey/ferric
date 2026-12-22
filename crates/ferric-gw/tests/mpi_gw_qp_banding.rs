@@ -38,11 +38,12 @@
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
+use ferric_gw::cohsex::sigma_x_diag;
 use ferric_gw::mo_b;
 use ferric_gw::mpi_gw::run_g0w0_mpi;
 use ferric_gw::sigma::run_g0w0;
 use ferric_gw::w_pdep;
-use ferric_gw::GwConfig;
+use ferric_gw::{GwConfig, GwSystem};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_rpa::config::{
@@ -267,6 +268,61 @@ fn mpi_gw_np1_matches_serial_water_g0w0() {
         mpi_res.eps_qp[nocc_idx],
         1e-12,
     );
+}
+
+/// The exchange with a frozen core reaches the MPI route's static shift: with
+/// v_xc set to the all-electron Σ_x the shift is zero, so the quasiparticle
+/// energies are those of the run without a shift (the same check as
+/// `gw_frozen_core_exchange.rs`). The core's part is checked to be
+/// far above the bar.
+#[test]
+fn mpi_gw_frozen_core_shift_includes_the_core_exchange() {
+    let ctx = ParallelContext::default();
+    let (mol, obs, dfbs, rhf, all_electron, _) = prepare_h2o_gw_inputs();
+    let op = Operator::coulomb();
+    let v = sigma_x_diag(&all_electron).unwrap();
+    let qp = 3..6;
+    let pcfg = PdepRpaConfig {
+        frozen_core: 1,
+        ..pdep_cfg()
+    };
+    let gcfg = GwConfig {
+        frozen_core: 1,
+        ..Default::default()
+    };
+    let sys = GwSystem::new(&mol, &obs, &dfbs, op);
+    // The contour continuation reads every active occupied row.
+    let window = mo_b::build_window_b(sys, &rhf, 1, None, 1..qp.end).unwrap();
+    let run = |vxc: Option<&ndarray::Array1<f64>>| {
+        let pdep = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &pcfg).unwrap();
+        let (dressed, _) =
+            w_pdep::redress_with_check(&window.v_inv_sqrt, &pdep.eigenpotentials).unwrap();
+        run_g0w0_mpi(
+            &ctx,
+            &mol,
+            &rhf,
+            &window,
+            &dressed,
+            pdep,
+            qp.clone(),
+            &gcfg,
+            vxc,
+        )
+        .unwrap()
+    };
+    let (none, shifted) = (run(None), run(Some(&v)));
+    for (k, p) in qp.clone().enumerate() {
+        let core: f64 = all_electron
+            .b_full
+            .slice(ndarray::s![.., p, 0])
+            .iter()
+            .map(|x| x * x)
+            .sum();
+        assert!(core > 1e-3, "MO {p}: core exchange {core:e} Ha");
+        assert!((shifted.sigma_x[k] - v[p]).abs() < 1e-11, "MO {p}: sigma_x");
+        let d = (shifted.eps_qp[k] - none.eps_qp[k]).abs();
+        assert!(d < 1e-9, "MO {p}: the shift is not zero ({d:e} Ha)");
+    }
 }
 
 /// Cross-rank correctness at any rank count: every rank's `run_g0w0_mpi` must
