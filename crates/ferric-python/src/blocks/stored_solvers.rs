@@ -27,7 +27,7 @@ use numpy::{PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 
 /// `"memory"` or `"disk"`: where a history lives (it is never recomputable).
-fn history_tier(storage: &str) -> PyResult<Tier> {
+pub(super) fn history_tier(storage: &str) -> PyResult<Tier> {
     match super::store::parse_tier(storage) {
         Ok(t @ (Tier::Memory | Tier::Disk)) => Ok(t),
         _ => Err(crate::errors::input_err(format!(
@@ -107,7 +107,7 @@ fn check_n_roots(n_roots: usize, n: usize) -> PyResult<()> {
 
 /// One call of a Python `matvec` on a block of columns. A Python exception is
 /// left in `raised`, for the caller to re-raise once the solver has returned.
-fn call_matvec(
+pub(super) fn call_matvec(
     matvec: &Bound<'_, PyAny>,
     x: &Array2<f64>,
     raised: &mut Option<PyErr>,

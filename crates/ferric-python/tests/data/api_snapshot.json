@@ -8512,6 +8512,40 @@
     "name": "producer"
    }
   ],
+  "gmres": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "matvec"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "diag"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b"
+   },
+   {
+    "default": "1e-10",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rtol"
+   },
+   {
+    "default": "300",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "max_iter"
+   },
+   {
+    "default": "30",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "restart"
+   },
+   {
+    "default": "'memory'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "storage"
+   }
+  ],
   "gpu_status": [],
   "gw_screened_elements_rows": [
    {
@@ -8887,6 +8921,35 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "same_set"
+   }
+  ],
+  "pcg": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "matvec"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "diag"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rhs"
+   },
+   {
+    "default": "1e-10",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rtol"
+   },
+   {
+    "default": "200",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "max_iter"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "x0"
    }
   ],
   "plan_ao_setup": [

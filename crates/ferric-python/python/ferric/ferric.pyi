@@ -9836,6 +9836,44 @@ class StoreDiis:
         """Forget every stored entry."""
         ...
 
+def pcg(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    diag: NDArray[np.float64],
+    rhs: NDArray[np.float64],
+    rtol: float = 1e-10,
+    max_iter: int = 200,
+    x0: NDArray[np.float64] | None = None,
+) -> tuple[NDArray[np.float64], list[int], list[float]]:
+    """Solve ``A X = rhs`` for a symmetric positive definite ``A`` by
+    preconditioned conjugate gradients, the solver of CPHF, the Z-vector and
+    the local-MP2 amplitudes. Every column of ``rhs`` ``(n, k)`` runs its own
+    recurrence and stops at ``max|residual| <= rtol * max|rhs column|``;
+    ``matvec`` maps the ``(n, m)`` search directions of the columns still
+    running to their products, ``diag`` is the preconditioner diagonal, and
+    ``x0`` (default zero) the start. Returns ``(X (n, k), iterations,
+    max|residual|)``, the last two per column; RuntimeError when a column
+    does not converge or meets a direction with ``p.A p <= 0``."""
+    ...
+
+def gmres(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    diag: NDArray[np.float64],
+    b: NDArray[np.float64],
+    rtol: float = 1e-10,
+    max_iter: int = 300,
+    restart: int = 30,
+    storage: str = "memory",
+) -> tuple[NDArray[np.float64], int, float]:
+    """Solve ``A x = b`` for a general real ``A`` by restarted GMRES with the
+    diagonal right preconditioner ``diag``, the solver of LCCD and of the
+    fitted-COSX Z-vector. ``matvec`` maps an ``(n, 1)`` column to its product.
+    Converged when ``|b - A x| < rtol |b|``, tested on the residual formed
+    from ``A x``. The Krylov basis of ``restart + 1`` vectors lives in memory
+    or on scratch disk (``storage``; the same bits either way). Returns
+    ``(x (n,), iterations, |b - A x| / |b|)``; RuntimeError when it does not
+    converge."""
+    ...
+
 def davidson_symmetric(
     matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
     diag: NDArray[np.float64],
