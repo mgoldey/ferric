@@ -38,7 +38,8 @@
       "drpa-local"
     ],
     "cli:rpax": [
-      "rpax"
+      "rpax",
+      "u-rpax"
     ],
     "cli:dsd-pbep86": [
       "double-hybrid",
@@ -541,6 +542,9 @@
     ],
     "py:run_u_pdep_rpa": [
       "u-pdep-rpa"
+    ],
+    "py:run_u_rpax": [
+      "u-rpax"
     ],
     "py:run_uhf": [
       "uhf",
@@ -1052,6 +1056,14 @@
     "rpax": {
       "book": [
         "book/src/18-rpa/07-rpax-plasmon.md#rpax-plasmon-second-order"
+      ],
+      "scripts": [
+        "scripts/rpax_plasmon_sympy.py"
+      ]
+    },
+    "u-rpax": {
+      "book": [
+        "book/src/18-rpa/07-rpax-plasmon.md#rpax-plasmon-open-shell"
       ],
       "scripts": [
         "scripts/rpax_plasmon_sympy.py"

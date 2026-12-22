@@ -88,7 +88,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_scf::{ScfResult, Spin};
+use ferric_scf::{PreparedAux, ScfResult, Spin};
 use ferric_tensors::contract::panels::{form_rows, gemm_acc, row_panels_gemm_acc};
 use ferric_tensors::contract::rings::{last_first, strict_slab, Fixed, SlabPanel, StrictPanel};
 use ferric_tensors::contract::spin_ladder::{
@@ -754,6 +754,46 @@ pub fn u_mp3_plan(
     let on = (policy, disk_free);
     let (plan, _) = decide_third_order(&job, w, budget_bytes, on, &mut |_, _| {});
     (w, plan)
+}
+
+/// [`u_mp3`]'s admission from the molecule and the basis sizes alone, for a
+/// driver to call BEFORE the reference SCF, so that a refusal comes before it
+/// and not after. The orbital counts are the electron counts of `mol` and its
+/// multiplicity less `frozen_core`, and every basis function counts as an
+/// orbital (a linearly dependent basis drops some, so this can refuse a run
+/// the post-SCF check admits, never the reverse). `naux` is not read for
+/// `exact`.
+///
+/// # Errors
+///
+/// An inconsistent electron count, a frozen core that leaves nothing to
+/// correlate, or a budget below the narrowest plan ([`u_mp3_plan`]).
+pub fn u_mp3_preflight(
+    mol: &Molecule,
+    nbas: usize,
+    naux: usize,
+    frozen_core: usize,
+    exact: bool,
+    budget_bytes: usize,
+) -> Result<(), FerricError> {
+    let (na, nb) = occupations(mol)?;
+    let dims = UMp3Dims {
+        no_a: active_occ(na, frozen_core)?,
+        no_b: active_occ(nb, frozen_core)?,
+        nv_a: nbas.saturating_sub(na),
+        nv_b: nbas.saturating_sub(nb),
+        nbas,
+        naux: if exact { 0 } else { naux },
+        frozen_core,
+    };
+    let kind = if exact {
+        UMp3EriKind::Exact
+    } else {
+        UMp3EriKind::Ri
+    };
+    let policy = ferric_tensors::store::storage_policy().unwrap_or(StoragePolicy::Auto);
+    let (_, plan) = u_mp3_plan(dims, kind, Output::Energies, budget_bytes, (policy, None));
+    plan.check()
 }
 
 /// `Σ_c x_c y_c` per row of `cols`, the rows in parallel and summed in order.
@@ -1556,6 +1596,34 @@ pub fn u_mp3(
         frozen_core: config.frozen_core,
     };
     inputs.energies(scf.energy, config.memory_budget_bytes)
+}
+
+/// The open-shell MP3 of the CLI and Python drivers, the sibling of
+/// [`crate::mp3::mp3_energy_on`]: RI [`u_mp3`] (Coulomb operator, the
+/// system's) on the system `aux` was prepared on, `scf` checked against it
+/// ([`PreparedAux::check_reference`]).
+///
+/// The reference must be a converged UHF result
+/// ([`ferric_scf::semicanonical::require_converged_uhf`]). [`u_mp3`] itself
+/// also takes RHF and ROHF/ROKS orbitals (the doubles-only energy of those is
+/// not the MP3 of their determinant), and a Kohn-Sham result is no
+/// Hartree-Fock reference: this entry refuses all three.
+pub fn u_mp3_on(
+    aux: &PreparedAux<'_>,
+    scf: &ScfResult,
+    config: &UMp3Config,
+) -> Result<UMp3Result, FerricError> {
+    let sys = aux.system();
+    aux.check_reference(scf)?;
+    ferric_scf::semicanonical::require_converged_uhf(scf, "U-MP3")?;
+    u_mp3(
+        sys.mol(),
+        sys.basis(),
+        sys.op(),
+        scf,
+        UMp3Eri::Ri { aux: aux.basis() },
+        config,
+    )
 }
 
 /// [`u_mp3`] on explicitly given per-spin orbitals `[α, β]` and reference

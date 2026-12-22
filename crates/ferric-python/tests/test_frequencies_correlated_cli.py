@@ -335,7 +335,10 @@ def test_mp2_family_frequency_refusals(h2):
     for method in ("rimp2", "scs-mp2", "oo-rimp2"):
         with pytest.raises(ValueError, match="auxbasis"):
             ferric.run_frequencies(h2, "cc-pvdz", method=method)
-        for kw in ({"xc": "pbe"}, {"hessian": "fd"}, {"scf_eri": "direct"}):
+        refused = [{"xc": "pbe"}, {"hessian": "fd"}]
+        if method == "oo-rimp2":
+            refused += [{"scf_eri": "direct"}, {"scf_max_iter": 50}]
+        for kw in refused:
             with pytest.raises(ValueError, match="not read by"):
                 ferric.run_frequencies(h2, "cc-pvdz", method=method, auxbasis=AUX, **kw)
         with pytest.raises(ValueError, match="omega"):

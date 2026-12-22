@@ -41,8 +41,17 @@ implementations:
   `book/src/16-coupled-cluster/08-uccsd.md#uccsd-equations`.
 
 There is no open-shell CCD or EOM-CCSD, and no ROHF-reference CCSD: ROHF
-orbitals are refused. The
-open-shell LinLCCD(hh) is library-only (`ferric_cc::linlccd_u::u_linlccd`).
+orbitals are refused.
+
+LinLCCD takes an open-shell molecule too (`kind = "linlccd"` with
+`multiplicity > 1`, Python `run_linlccd`; energy only): the spin-blocked RI
+solver `ferric_cc::linlccd_u::u_linlccd_on` on a converged UHF reference,
+variants `hh` (default) and `drivers-only` (= U-RI-MP2), which are checked
+against PySCF and an independent numpy solve (OH / 6-31G and cc-pVDZ,
+`crates/ferric-cc/tests/validation_linlccd.rs`). `full`, `linlccd_integrals =
+"exact"` and `[local]` are closed-shell only and refused for an open shell
+(the open-shell `full` has no independent reference). ROHF and Kohn-Sham
+orbitals are refused by name; the memory plan is checked before the SCF.
 
 **Run it.**
 

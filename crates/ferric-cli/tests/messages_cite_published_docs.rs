@@ -40,6 +40,7 @@ fn no_message_cites_a_docs_path() {
     for rel in [
         "crates/ferric-cli/src/lib.rs",
         "crates/ferric-cli/src/config.rs",
+        "crates/ferric-cli/src/methods.rs",
         "crates/ferric-cli/src/bin/ferric-batch.rs",
     ] {
         let src = std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));

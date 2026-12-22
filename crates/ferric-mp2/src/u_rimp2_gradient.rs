@@ -974,7 +974,7 @@ fn u_term_parts(
 /// The total U-RI-MP2 energy `E_UHF + E_UMP2` ([`u_ri_mp2`]) and its analytic
 /// gradient ([`u_rimp2_gradient_analytical`]) at one geometry, the UHF on the
 /// J/K route `scf_jk` (`"exact"` or `"rijk"`; `"rijcosx"` is an error) and
-/// warm-started through `warm`. The UHF is solved at `density_conv = 1e-9`
+/// warm-started through `warm`. The UHF is solved with `scf_jk.reference`
 /// with the molecule's charge and multiplicity. On the fitted route the
 /// declared peak memory ([`crate::gradient_memory::preflight_fitted_gradient_unrestricted`])
 /// is checked against `mp2_config.memory_budget_bytes` before any integral.
@@ -989,7 +989,7 @@ pub fn total_u_rimp2_gradient_on(
     scf_jk: &ScfJk,
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>), FerricError> {
-    let rhf_cfg = RhfConfig::gradient_reference(ext.cloned());
+    let rhf_cfg = scf_jk.reference.config(ext);
     total_u_rimp2_gradient_with(
         mol, obs_basis, aux_basis, op, mp2_config, ext, scf_jk, warm, rhf_cfg,
     )
@@ -1118,7 +1118,7 @@ pub fn u_scs_mp2_gradient_analytical(
 }
 
 /// The total open-shell SCS-MP2 energy ([`scs_mp2`] on the Coulomb UHF of the
-/// molecule's charge and multiplicity, solved here at `density_conv = 1e-9`)
+/// molecule's charge and multiplicity, solved here with `scf_jk.reference`)
 /// and its analytic gradient ([`u_scs_mp2_gradient_analytical`]) at one
 /// geometry, the reference on `scf_jk` (`"exact"` or `"rijk"`) and
 /// warm-started through `warm`: the unrestricted sibling of
@@ -1132,7 +1132,7 @@ pub fn total_u_scs_mp2_gradient_on(
     scf_jk: &ScfJk,
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>), FerricError> {
-    let scf_base = RhfConfig::gradient_reference(ext.cloned());
+    let scf_base = scf_jk.reference.config(ext);
     total_u_scs_mp2_gradient_with(mol, obs_basis, aux_basis, config, scf_jk, warm, scf_base)
 }
 
@@ -1225,18 +1225,9 @@ pub(crate) fn solve_reference(
     let ctx = ferric_core::parallel::ParallelContext::default();
     let obs = PreparedBasis::new(mol, obs_basis)?;
     let dfbs = PreparedBasis::new(mol, aux_basis)?;
-    let mut cfg = scf_base.for_geometry_task();
-    scf_jk.apply(&mut cfg);
-    // The route's J/K digest, when it names one (unset keeps `scf_base`'s):
-    // the UHF records it on `bounds`. Its direct J/K builds follow it; the
-    // open-shell response build keeps the legacy digest.
-    if scf_jk.jk_digest.is_some() {
-        cfg.jk_digest = scf_jk.jk_digest;
-    }
-    // ... and its shared-primitive kernel setting, likewise.
-    if scf_jk.gc_kernel.is_some() {
-        cfg.gc_kernel = scf_jk.gc_kernel;
-    }
+    // The UHF records the J/K digest on `bounds`; its direct J/K builds follow
+    // it, the open-shell response build keeps the legacy digest.
+    let mut cfg = scf_jk.on_route(&scf_base);
     if let (ScfJkMode::RiJk, Some(aux)) = (scf_jk.mode, scf_jk.aux.as_ref()) {
         let shape = crate::gradient_memory::UnrestrictedFittedGradientShape::new(
             mol,
@@ -1251,7 +1242,7 @@ pub(crate) fn solve_reference(
         )?;
         cfg.three_index_budget_bytes = mp2_config.memory_budget_bytes.unwrap_or(0);
     }
-    let bounds = SchwarzBounds::compute(op, &obs)?;
+    let bounds = SchwarzBounds::compute_for_screening(op, &obs, cfg.screening)?;
     let uhf = solve_uhf_warm(&ctx, mol, &obs, &bounds, &cfg, warm)?;
     if !uhf.converged {
         return Err(FerricError::ScfConvergence {

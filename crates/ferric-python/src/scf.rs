@@ -1131,10 +1131,9 @@ pub(crate) enum ScfGradientKind {
 /// derivative of the reported energy. Refused before the SCF: a `fock_hook`
 /// whose settings the hooked solve refuses
 /// ([`ferric_scf::rhf::validate_fock_hook`]); for RHF, `symmetry=True` /
-/// `irrep_nelec` (the result lives in the symmetry frame), `smearing_sigma`
-/// and `mom_after_iter` (the closed-shell energy-weighted density takes the
-/// lowest `nocc` orbitals fully occupied); a COSX setup the gradient cannot
-/// differentiate (`preflight_cosx_*`). A COSX final-grid pass is dropped
+/// `irrep_nelec` (the result lives in the symmetry frame); and what
+/// `preflight_cosx_*` refuses (closed-shell smearing and MOM occupations, a
+/// COSX setup the gradient cannot differentiate). A COSX final-grid pass is dropped
 /// (`gradient_task_config`), so the energy and gradient share the SCF grid.
 pub(crate) fn scf_gradient_config(
     who: &str,
@@ -1154,16 +1153,6 @@ pub(crate) fn scf_gradient_config(
     if matches!(kind, ScfGradientKind::Rhf) {
         if config.symmetry || config.irrep_nelec.is_some() {
             return refuse("symmetry=True / irrep_nelec (the result lives in the symmetry frame)");
-        }
-        if config.smearing_sigma.is_some() {
-            return refuse(
-                "smearing_sigma (the closed-shell gradient assumes integer aufbau occupations)",
-            );
-        }
-        if config.mom_after_iter > 0 {
-            return refuse(
-                "mom_after_iter (the closed-shell gradient assumes the aufbau occupied set)",
-            );
         }
     }
     let preflight = match kind {

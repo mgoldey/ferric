@@ -129,7 +129,7 @@ run_diagnostics = false         # print PDEP diagnostics
 # allow_partial_npz: not read here: only with export_npz
 # c6_source: not read here: only with export_npz (default "ts")
 # c6_partition: not read here: only with export_npz
-# xc: Kohn-Sham reference functional; not read here: bse-tda ignores it
+# xc: Kohn-Sham reference functional; not read here: refused by bse-tda
 
 [gw]
 # method: g0w0 | cohsex | evgw0 | evgw; not read here: gw only

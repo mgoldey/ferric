@@ -546,7 +546,7 @@ fn budget_bytes_from_gb(memory_budget_gb: Option<f64>) -> Option<usize> {
 /// has to guess which stage it caps. `None` leaves the `RhfConfig` default
 /// untouched, so omitting all three is byte-identical to a call that never
 /// had them.
-#[derive(Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 struct ScfConv {
     max_iter: Option<usize>,
     energy_conv: Option<f64>,
@@ -2241,6 +2241,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     cc::register(m)?;
     m.add_function(wrap_pyfunction!(run_pdep_rpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_u_pdep_rpa, m)?)?;
+    m.add_function(wrap_pyfunction!(run_u_rpax, m)?)?;
     m.add_function(wrap_pyfunction!(run_rs_mp2_rpa, m)?)?;
     add_gw_functions(m)?;
     add_capability_functions(m)?;
