@@ -596,17 +596,6 @@ jobs:
         timeout-minutes: 120
         run: |
           set -euo pipefail
-          # `runlog_writer` SPAWNS examples/runlog_probe as a subprocess, to
-          # exercise the JSON writer from a real process it can SIGKILL
-          # mid-stream. Only an explicit `cargo build --example` links that
-          # binary (`cargo test --examples` compiles examples as test targets
-          # and never produces the executable), so it is built here, BEFORE
-          # the archive: .config/nextest.toml's `archive.include` packs it
-          # into the archive and errors if it is absent.
-          # (Its JSON stream joins the debug-info guard's binary list below:
-          # the probe is archived, so it must be checked too.)
-          cargo build -p ferric-scf --example runlog_probe --locked \
-            --message-format=json-render-diagnostics > /tmp/probe-artifacts.json
           # Build the test binaries FIRST, with the same target selection and
           # profile `nextest archive` uses (it runs `cargo test --no-run` with
           # these flags), so the debug-info guard below runs before minutes of
@@ -623,6 +612,23 @@ jobs:
           # printed on stderr as usual.
           cargo test --no-run --workspace --all-targets --locked \
             --message-format=json-render-diagnostics > /tmp/test-artifacts.json
+          # `runlog_writer` SPAWNS examples/runlog_probe as a subprocess, to
+          # exercise the JSON writer from a real process it can SIGKILL
+          # mid-stream. Only an explicit `cargo build --example` links that
+          # binary (`cargo test --examples` compiles examples as test targets
+          # and never produces the executable), so it is built here, BEFORE
+          # the archive: .config/nextest.toml's `archive.include` packs it
+          # into the archive and errors if it is absent.
+          # (Its JSON stream joins the debug-info guard's binary list below:
+          # the probe is archived, so it must be checked too.)
+          # Same profile and same workspace selection (so the same features)
+          # as the test build above, whose libraries it then only links. In
+          # the dev profile it recompiled them all, 3.2 min per run
+          # (51091081467). The timed line shows a return of that.
+          PROBE_T0=$SECONDS
+          cargo build --profile test --workspace --example runlog_probe --locked \
+            --message-format=json-render-diagnostics > /tmp/probe-artifacts.json
+          echo "runlog_probe built in $((SECONDS - PROBE_T0)) s (libraries reused: expect well under 60)"
           # DEBUG-INFO GUARD (#525). The job `env:` above must have taken
           # effect: an archived binary with a .debug_info section means the
           # archive is back to ~2x its size, e.g. because a Cargo.toml profile
@@ -711,7 +717,24 @@ jobs:
           # 2.3 s locally on shard 1's 3.65 GB tar stream),
           # and the nextest list below, which reads these recompressed
           # files, not the originals.
-          for k in $(seq 1 "$SHARDS"); do
+          #
+          # FOUR SHARDS AT A TIME, here and in the two checks below: each is
+          # mostly single-threaded reading, and took 3 min in sequence on 4
+          # vCPUs. `set -e` stops a failing shard's subshell, and `wait` on
+          # each pid then stops the step.
+          each_shard() {
+            local fn=$1 k pid pids=()
+            for k in $(seq 1 "$SHARDS"); do
+              "$fn" "$k" &
+              pids+=("$!")
+              if [ "${#pids[@]}" -eq 4 ] || [ "$k" -eq "$SHARDS" ]; then
+                for pid in "${pids[@]}"; do wait "$pid"; done
+                pids=()
+              fi
+            done
+          }
+          recompress() {
+            k=$1
             A="/tmp/nextest-shard-$k.tar.zst"
             BEFORE_SIZE=$(stat -c %s "$A")
             BEFORE_N=$(tar -I zstd -tf "$A" | wc -l)
@@ -727,24 +750,28 @@ jobs:
             fi
             mv "$A.long" "$A"
             echo "nextest-shard-$k: $BEFORE_SIZE -> $(stat -c %s "$A") bytes with --long=27, $AFTER_N entries, $AFTER_RAW bytes decompressed"
-          done
+          }
+          each_shard recompress
           # EXACTLY-ONCE GUARD (#525). Lists each archive exactly the way its
           # shard will run it, and requires the union of their fast-tier
           # tests to equal the full fast-tier list above, with no test in two
           # archives. Fails closed: a test in no archive would silently stop
           # running; one in two would run twice.
-          SHARD_LISTS=()
-          for k in $(seq 1 "$SHARDS"); do
+          list_shard() {
+            k=$1
             cargo nextest list --archive-file "/tmp/nextest-shard-$k.tar.zst" \
               --workspace-remap . -E "not ($SLOW)" --message-format json > "$PLAN-$k.json"
-            SHARD_LISTS+=("$PLAN-$k.json")
-          done
+          }
+          each_shard list_shard
+          SHARD_LISTS=()
+          for k in $(seq 1 "$SHARDS"); do SHARD_LISTS+=("$PLAN-$k.json"); done
           scripts/ci-shard-plan.sh verify "$PLAN-full.json" "${SHARD_LISTS[@]}"
           # The probe from .config/nextest.toml's archive.include must be in
           # EVERY shard archive (runlog_writer asserts it exists), and every
           # archive holding ferric-cli integration tests must carry the
           # ferric-cli executable they run through CARGO_BIN_EXE_ferric-cli.
-          for k in $(seq 1 "$SHARDS"); do
+          check_members() {
+            k=$1
             MEMBERS="$(tar -I 'zstd --long=27' -tf "/tmp/nextest-shard-$k.tar.zst")"
             grep -q 'target/debug/examples/runlog_probe$' <<<"$MEMBERS" \
               || { echo "::error::nextest-shard-$k lacks examples/runlog_probe (#525)"; exit 1; }
@@ -753,7 +780,8 @@ jobs:
               echo "::error::nextest-shard-$k has ferric-cli tests but not the ferric-cli executable (#525)"
               exit 1
             fi
-          done
+          }
+          each_shard check_members
           # The malloc-perturb job runs 6 binaries; downloading the whole
           # ~15 GB archive for them was slow and sometimes truncated (#525).
           # A second archive holding only those binaries reuses the binaries
