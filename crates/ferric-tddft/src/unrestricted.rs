@@ -12,7 +12,7 @@
 
 use crate::character::{x_minus_y, RootAmplitudes};
 use crate::matvec::ResponseOperator;
-use crate::pcm::PcmKernel;
+use crate::pcm::{DeclaredPcm, PcmKernel};
 use crate::tddft::{
     build_a_matrix, build_b_matrix, build_response_tensors, casida_residuals, commit_plan,
     dense_storage_notice, place_vv, reserve_davidson, reserve_dense_response, reserve_pcm_dense,
@@ -723,17 +723,13 @@ pub(crate) fn run_unrestricted(
             .map(|def| fxc_grid(mol, obs, def, config))
             .transpose()
     })?;
-    // The PCM kernel declares its own planes, so it is built before the
-    // commit and the committed peak holds them.
+    let spaces = [&sp.spins[0], &sp.spins[1]];
     let pcm = match config.pcm.as_ref() {
         Some(p) => {
             if solver == TddftSolver::Dense {
                 reserve_pcm_dense(&mut plan, sp.dim());
             }
-            let spaces = [&sp.spins[0], &sp.spins[1]];
-            Some(acc.time("PCM response setup", || {
-                PcmKernel::build(p, mol, obs, &spaces, &mut plan)
-            })?)
+            Some(DeclaredPcm::new(p, mol, &spaces, &mut plan)?)
         }
         None => None,
     };
@@ -744,6 +740,9 @@ pub(crate) fn run_unrestricted(
         [of_spin[0], of_spin.get(1).copied().flatten()]
     });
     let _charge = commit_plan(&plan)?;
+    let pcm = pcm
+        .map(|d| acc.time("PCM response setup", || d.build(obs, &spaces)))
+        .transpose()?;
     let ri = build_spin_tensors((obs, dfbs), &sp, mix, config, vv, &mut plan, &mut acc)?;
     acc.time("f_xc kernel setup", || {
         grid.as_mut().map(commit_fxc_grid).transpose()
