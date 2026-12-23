@@ -26621,7 +26621,7 @@
   },
   "crates/ferric-integrals/src/three_index_source.rs::dress_rows_packed": {
     "cc": 3.0,
-    "mi": 93.99087916449793
+    "mi": 88.76258233262827
   },
   "crates/ferric-integrals/src/three_index_source.rs::dress_rows_packed::<anonymous>": {
     "cc": 1.0,

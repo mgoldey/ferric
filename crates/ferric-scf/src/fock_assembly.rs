@@ -717,6 +717,19 @@ fn build_df_jk_impl<'a>(
             return Ok((df_j, df_k));
         }
     }
+    let how = (j_pair_thresh, resolved, k_precision);
+    own_basis_fitters(ctx, op, (mol, prep), (j_aux, k_aux), budget, how)
+}
+
+/// RI-J and RI-K on their own bases, either one optional: no shared tensor.
+fn own_basis_fitters<'a>(
+    ctx: &'a ParallelContext,
+    op: Operator,
+    (mol, prep): (&Molecule, &PreparedBasis),
+    (j_aux, k_aux): (Option<&crate::FitBasis>, Option<&crate::FitBasis>),
+    budget: JkBudget,
+    (j_pair_thresh, resolved, k_precision): (f64, ResolvedRiJPrecision, crate::df_k::RiKPrecision),
+) -> Result<(Option<RiJ<'a>>, Option<DfK<'a>>), FerricError> {
     let mut df_j = if let Some(aux_name) = j_aux {
         let dfbs = aux_name.prepare(mol)?;
         Some(j_only_builder(
@@ -731,37 +744,19 @@ fn build_df_jk_impl<'a>(
     } else {
         None
     };
-    let df_k = if let Some(aux_name) = k_aux {
-        let dfbs = aux_name.prepare(mol)?;
-        // RI-J's tensor on its own aux basis stays resident for the whole SCF:
-        // DF-K decides against what it leaves, so the pair cannot hold more
-        // than the budget between them (with a pool, the pool already says so).
-        // The numeric budget loses J's whole tensor where it holds one, wherever
-        // live memory put it.
-        let mut beside_j = budget;
-        beside_j.live = budget_beside(budget.live, ri_j_resident_bytes(df_j.as_ref()));
-        if let Some(name) = j_aux {
-            let naux_j = name.prepare(mol)?.nbasis();
-            let elem = if j_precision == RiJPrecision::F32 {
-                4
-            } else {
-                8
-            };
-            let j = naux_j * packed_len(prep.nbasis()) * elem;
-            let numeric = budget.numeric.bytes;
-            beside_j.numeric.bytes = budget_beside(numeric, budget_placed_band_bytes(j, numeric));
-        }
-        Some(DfK::new_banded_with_precision(
-            op,
-            prep,
-            &dfbs,
-            beside_j,
-            Some(ctx),
-            k_precision,
-        )?)
-    } else {
-        None
-    };
+    let df_k = k_aux
+        .map(|k_aux| {
+            let left = budget_beside_j(
+                (mol, prep),
+                j_aux,
+                resolved.precision,
+                budget,
+                df_j.as_ref(),
+            )?;
+            let dfbs = k_aux.prepare(mol)?;
+            DfK::new_banded_with_precision(op, prep, &dfbs, left, Some(ctx), k_precision)
+        })
+        .transpose()?;
     yield_device_to_k(&mut df_j, &df_k);
     Ok((df_j, df_k))
 }
@@ -1458,6 +1453,32 @@ fn install_tier_drop_note() {
 /// selects the smallest (blocked) tiers rather than meaning "unset".
 fn budget_beside(budget: usize, resident: usize) -> usize {
     budget.saturating_sub(resident).max(1)
+}
+
+/// What RI-J's tensor on its own basis leaves DF-K of `budget`. That tensor
+/// stays resident for the whole SCF, so the pair never holds more than the
+/// budget between them (with a pool, the pool already says so). The live budget
+/// loses what `df_j` keeps resident, the numeric one the whole tensor where it
+/// holds one, wherever live memory put it.
+fn budget_beside_j(
+    (mol, prep): (&Molecule, &PreparedBasis),
+    j_aux: Option<&crate::FitBasis>,
+    j_precision: RiJPrecision,
+    budget: JkBudget,
+    df_j: Option<&RiJ<'_>>,
+) -> Result<JkBudget, FerricError> {
+    let mut left = budget;
+    left.live = budget_beside(budget.live, ri_j_resident_bytes(df_j));
+    if let Some(name) = j_aux {
+        let elem = match j_precision {
+            RiJPrecision::F32 => 4,
+            RiJPrecision::F64 => 8,
+        };
+        let tensor = name.prepare(mol)?.nbasis() * packed_len(prep.nbasis()) * elem;
+        let numeric = budget.numeric.bytes;
+        left.numeric.bytes = budget_beside(numeric, budget_placed_band_bytes(tensor, numeric));
+    }
+    Ok(left)
 }
 
 /// Bytes RI-J's stored tensor keeps resident (0 for Split-RI-J, the pair
