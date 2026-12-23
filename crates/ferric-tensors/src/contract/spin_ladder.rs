@@ -839,8 +839,14 @@ mod tests {
         }
     }
 
+    fn on_threads<T: Send>(n: usize, f: impl FnOnce() -> T + Send) -> T {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(n).build();
+        pool.unwrap().install(f)
+    }
+
     /// Amplitude panels of 128, 256 and all the pair rows (more than 256)
-    /// give the same bits, for the ladder rows and for the overlap; panels that
+    /// give the same bits at 1 and 4 threads, for the ladder rows and for the
+    /// overlap; panels that
     /// cut the blocks move the overlap of one ladder or the other. Fails when
     /// the overlap is added up once per panel.
     #[test]
@@ -888,10 +894,13 @@ mod tests {
                 (z, e.to_bits())
             };
             let whole = at(pair.rows());
-            for panel in [GEMM_K_BLOCK, 2 * GEMM_K_BLOCK] {
-                let got = at(panel);
-                assert!(got.0 == whole.0, "{pair:?}, {panel}: ladder rows");
-                assert_eq!(got.1, whole.1, "{pair:?}, {panel}: overlap");
+            for panel in [GEMM_K_BLOCK, 2 * GEMM_K_BLOCK, pair.rows()] {
+                for threads in [1, 4] {
+                    let got = on_threads(threads, || at(panel));
+                    let what = format!("{pair:?}, {panel} at {threads} threads");
+                    assert!(got.0 == whole.0, "{what}: ladder rows");
+                    assert_eq!(got.1, whole.1, "{what}: overlap");
+                }
             }
             moved += [32, 50, 64, 100]
                 .iter()
@@ -901,8 +910,8 @@ mod tests {
         assert!(moved > 0, "vacuous: no cut of a block moves the overlap");
     }
 
-    /// The overlap has the same bits at every width of the `W` panel, with
-    /// more than two blocks of virtual pairs and of occupied pairs. Fails when
+    /// The overlap has the same bits at every width of the `W` panel and at 1
+    /// and 4 threads, with more than two blocks of virtual pairs and of occupied pairs. Fails when
     /// it is added up once per `W` panel.
     #[test]
     fn w_panels_of_any_width_give_the_same_overlap() {
@@ -939,12 +948,14 @@ mod tests {
             };
             let whole = at(pair.cols());
             assert!(whole.abs() > 1e-6, "vacuous");
-            for rows in [1, 2 * block, 2 * block + 5] {
-                assert_eq!(
-                    at(rows).to_bits(),
-                    whole.to_bits(),
-                    "{pair:?}, {rows} pairs"
-                );
+            for rows in [1, 2 * block, 2 * block + 5, pair.cols()] {
+                for threads in [1, 4] {
+                    assert_eq!(
+                        on_threads(threads, || at(rows)).to_bits(),
+                        whole.to_bits(),
+                        "{pair:?}, {rows} pairs at {threads} threads"
+                    );
+                }
             }
         }
     }

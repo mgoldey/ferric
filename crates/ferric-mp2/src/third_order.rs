@@ -787,6 +787,44 @@ mod tests {
         assert_ne!(third_order_widths(&job, 18_000_000_000).pp_rows, w.pp_rows);
     }
 
+    /// Free memory moves a width only as the last resort: while it holds the
+    /// numeric budget's sums on some tier the run is not recorded as changed;
+    /// 4 GB hold them on none, so the widths are those of 4 GB, recorded as
+    /// changed by live memory.
+    #[test]
+    fn widths_that_free_memory_cuts_are_recorded_as_changed() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::{choices, pool};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let job = crate::opmp3_closed_shell::w_job(S22_7);
+        let numeric = BudgetResolution {
+            bytes: 24_000_000_000,
+            source: BudgetSource::Nominal,
+        };
+        let auto = (StoragePolicy::Auto, None);
+        let at = |live: usize| {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(live));
+            let run = placed_widths(&job, "test", numeric, live, auto).expect("runs");
+            let site = choices::snapshot()
+                .into_iter()
+                .find(|c| c.site == "third-order-widths")
+                .expect("recorded");
+            pool::clear_global();
+            assert!(run.plan.peak_bytes() <= live);
+            (run.widths, site)
+        };
+        let (kept, site) = at(18_000_000_000);
+        assert_eq!(kept.not_whole(job.extents()), None);
+        assert_eq!(site.changed, None);
+        let live = 4_000_000_000;
+        let (cut, site) = at(live);
+        assert!(cut.not_whole(job.extents()).is_some(), "vacuous: {cut:?}");
+        assert_eq!(cut, third_order_widths(&job, live));
+        assert!(site.changed.is_some(), "{site:?}");
+    }
+
     /// Fifteen occupied orbitals are one ring block. A budget that holds no plan
     /// with it whole halves it until one fits, and the record names it; a budget
     /// that does keeps it. (Few auxiliary functions, so that the rings are the

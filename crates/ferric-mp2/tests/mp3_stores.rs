@@ -557,6 +557,79 @@ fn runs_under_budgets_the_in_core_routes_refused() {
     }
 }
 
+/// The least budget from `floor` to `ample` whose widths `at` keep the sums of
+/// `full` (whole panels, whole ring blocks), and those widths.
+fn least_whole_budget(
+    (floor, ample): (usize, usize),
+    full: Widths,
+    at: impl Fn(usize) -> Widths,
+) -> (usize, Widths) {
+    let whole = |w: &Widths| {
+        (w.vv_rows, w.t1_rows, w.k_block) == (full.vv_rows, full.t1_rows, full.k_block)
+    };
+    let step = ((ample - floor) / 256).max(1);
+    (floor..=ample)
+        .step_by(step)
+        .map(|b| (b, at(b)))
+        .find(|(_, w)| whole(w))
+        .expect("the ample budget keeps them")
+}
+
+/// The MP3 energies have the same bits at two budgets that keep every
+/// summation block whole and at 1 and 4 threads; the two budgets give other
+/// blocks of virtual pairs, `k` batches or integral panels.
+#[test]
+fn energies_do_not_follow_the_budget_or_the_threads() {
+    let op = Operator::coulomb();
+    let auto = StoragePolicy::Auto;
+    let check = |what: &str, budgets: [usize; 2], run: &(dyn Fn(usize) -> Vec<u64> + Sync)| {
+        let first = run(budgets[0]);
+        for budget in budgets {
+            for threads in [1, 4] {
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
+                let got = pool.unwrap().install(|| run(budget));
+                assert_eq!(got, first, "{what}: {budget} B at {threads} threads");
+            }
+        }
+    };
+
+    let sys = system(WATER, 1, "rhf");
+    let shape = CsOpmp3Shape {
+        no: 5,
+        nv: 19,
+        nbas: sys.obs.nbasis(),
+        naux: sys.aux.nbasis(),
+    };
+    let plan = |b| cs_mp3_plan(shape, b, auto, None);
+    let ample = plan(usize::MAX);
+    let ends = (plan(0).1.peak_bytes(), ample.1.peak_bytes());
+    let (tight, w) = least_whole_budget(ends, ample.0, |b| plan(b).0);
+    eprintln!("water: {} B {:?}; {tight} B {w:?}", ends.1, ample.0);
+    assert_ne!(w, ample.0, "vacuous: one set of widths");
+    check("water", [ends.1, tight], &|b| {
+        let e = cs_mp3_energies(&sys.obs, &sys.aux, op, sys.closed(), 0, Some(b)).unwrap();
+        bits(&[e.e2, e.e3])
+    });
+
+    let sys = system(OH, 2, "uhf");
+    let run = |b| {
+        let cfg = config(0, b);
+        let eri = sys.eri(UMp3EriKind::Ri);
+        u_mp3(&sys.mol, &sys.obs, op, &sys.scf, eri, &cfg).unwrap()
+    };
+    let dims = run(None).dims;
+    let plan = |b| u_mp3_plan(dims, UMp3EriKind::Ri, Output::Energies, b, (auto, None));
+    let ample = plan(usize::MAX);
+    let ends = (plan(0).1.peak_bytes(), ample.1.peak_bytes());
+    let (tight, w) = least_whole_budget(ends, ample.0, |b| plan(b).0);
+    eprintln!("OH: {} B {:?}; {tight} B {w:?}", ends.1, ample.0);
+    assert_ne!(w, ample.0, "vacuous: one set of widths");
+    check("OH", [ends.1, tight], &|b| {
+        let r = run(Some(b));
+        bits(&[r.e2, r.e3])
+    });
+}
+
 /// No shape the in-core routes admitted is refused: the narrowest plan is
 /// below their peak over a grid of shapes. Toy shapes whose in-core peak is
 /// under [`TOY`] bytes are left out: the narrowest `B_vv` build and pp block
