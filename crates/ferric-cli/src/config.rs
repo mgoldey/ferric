@@ -14637,7 +14637,7 @@ kind = "rhf"
             "stability_iter = 9",
             "max_subspace = 9",
         ] {
-            let e = parse(unknown).unwrap_err().to_string();
+            let e = parse(unknown).err().unwrap().to_string();
             assert!(e.contains("unknown field"), "{unknown}: {e}");
         }
     }
