@@ -26,6 +26,9 @@ REPO = Path(__file__).resolve().parents[3]
 SCRIPTS = REPO / "scripts"
 POLL = "0.05"
 HOLD_OFF = 0.6  # 12 polls
+# A mutant must be SEEN to start early, and on a loaded machine its processes
+# alone can need longer than HOLD_OFF; it is looked for until it shows.
+MUTANT_HOLD_OFF = 8
 LIMIT = 20
 
 pytestmark = pytest.mark.skipif(
@@ -50,6 +53,8 @@ class Box:
 
     def __init__(self, tmp_path, lease_edit=None, shim_edit=None, flock_edit=None):
         self.tmp = tmp_path
+        mutant = lease_edit or shim_edit or flock_edit
+        self.hold_off = MUTANT_HOLD_OFF if mutant else HOLD_OFF
         self.locks = tmp_path / "locks"
         self.events = tmp_path / "events"
         self.shim_dir = tmp_path / "ferric-cargo-shim"
@@ -167,6 +172,13 @@ class Box:
             time.sleep(0.01)
         raise AssertionError(f"never saw {event!r}; events: {self.lines()}")
 
+    def starts_early(self, event):
+        """Whether `event` comes although something still holds it back."""
+        deadline = time.monotonic() + self.hold_off
+        while time.monotonic() < deadline and not self.happened(event):
+            time.sleep(0.01)
+        return self.happened(event)
+
     def wait_until(self, check, what, limit=LIMIT):
         deadline = time.monotonic() + limit
         while time.monotonic() < deadline:
@@ -251,8 +263,7 @@ def compile_waits_for_held_lease(box):
     job = box.lease_job("L")
     box.wait_for("start L")
     c = box.compile("C", hold=False)
-    time.sleep(HOLD_OFF)
-    early = box.happened("start C")
+    early = box.starts_early("start C")
     box.open("L")
     assert box.finish(job)[0] == 0
     rc, out = box.finish(c)
@@ -267,10 +278,10 @@ def pending_lease_vs_later_compile(box):
     job = box.lease_job("L")
     box.wait_lease_requested()
     c = box.compile("C", hold=False)
-    time.sleep(HOLD_OFF)
+    box.starts_early("start C")
     box.open("A")
     box.wait_for("start L")
-    time.sleep(HOLD_OFF)
+    box.starts_early("start C")
     box.open("L")
     for p in (a, job, c):
         assert box.finish(p)[0] == 0
@@ -284,11 +295,9 @@ def lease_vs_inflight_compiles(box):
     b = box.compile("B")
     box.wait_for("start B")
     job = box.lease_job("L")
-    time.sleep(HOLD_OFF)
-    early = box.happened("start L")
+    early = box.starts_early("start L")
     box.open("A")
-    time.sleep(HOLD_OFF)
-    early_one_left = box.happened("start L")
+    early_one_left = box.starts_early("start L")
     box.open("B")
     box.wait_for("start L")
     box.open("L")
@@ -572,12 +581,13 @@ def test_wait_blocks_for_the_lease_then_returns(make_box):
     box.wait_for("start L")
     assert box.finish(box.popen([lease, "wait", "--wait-secs", "0"]))[0] == 75
     w = box.popen([lease, "wait"])
+    said = w.stdout.readline()  # blocks until it says why it waits
+    assert "held by L (pid" in said, said
     time.sleep(HOLD_OFF)
     assert w.poll() is None
     box.open("L")
     box.finish(job)
-    rc, out = box.finish(w)
-    assert rc == 0 and "held by L (pid" in out, out
+    assert box.finish(w)[0] == 0
 
 
 def test_a_lease_under_a_held_compile_lock_refuses_rather_than_deadlocks(make_box):
@@ -778,8 +788,9 @@ def test_mutant_no_reentry_deadlocks_under_its_own_lease(make_box):
     # Two routes pass cargo under a lease: the env and the ancestor check.
     box = make_box(lease_edit=NO_REENTRY, shim_edit=NO_ANCESTOR_SLOT_CHECK)
     job = box.lease_job("L", body="cargo build")
+    box.wait_for("start L")
     time.sleep(HOLD_OFF)
-    assert box.happened("start L") and not box.happened("start cargo")
+    assert not box.happened("start cargo")
     assert job.poll() is None
 
 
@@ -945,8 +956,7 @@ def a_lease_waits_for_exec(box):
     d = box.popen([box.shim_dir / "box-lease", "exec", "--", *box.job_argv("D")])
     box.wait_for("start D")
     job = box.lease_job("L")
-    time.sleep(HOLD_OFF)
-    early = box.happened("start L")
+    early = box.starts_early("start L")
     box.open("D")
     box.wait_for("start L")
     box.open("L")
@@ -1024,8 +1034,7 @@ def test_every_spelling_of_a_heavy_command_waits(make_box, args):
     job = box.lease_job("L")
     box.wait_for("start L")
     c = box.popen(["cargo", *args], STUB_NAME="C")
-    time.sleep(0.3)
-    early = box.happened("start C")
+    early = box.starts_early("start C")
     box.open("L")
     box.finish(job)
     box.finish(c)
@@ -1063,8 +1072,7 @@ def _held_env_is_held_out(box, value):
     job = box.lease_job("L")
     box.wait_for("start L")
     c = box.popen(["cargo", "build"], STUB_NAME="C", FERRIC_HEAVY_LOCK_HELD=value)
-    time.sleep(HOLD_OFF)
-    early = box.happened("start C")
+    early = box.starts_early("start C")
     box.open("L")
     box.finish(job)
     box.finish(c)
@@ -1106,8 +1114,7 @@ def _flock_mentioning_the_name(box):
     box.wait_for("start B")
     other = box.tmp / "other.lock"
     p = box.popen(["flock", other, "cargo", "build", "ferric-compile"], STUB_NAME="C")
-    time.sleep(HOLD_OFF)
-    early = box.happened("start C")
+    early = box.starts_early("start C")
     box.open("A")
     box.open("B")
     for x in (a, b, p):

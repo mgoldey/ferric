@@ -58,10 +58,9 @@ die() { echo "box-lease: $*" >&2; exit 2; }
 # ERE matching the fdinfo line of a held flock on any of the given files. Same source as
 # ferric_cargo_lock_holders, and for the same reason: /proc/locks can name a pid that has exited.
 lock_pattern() {
-    local f maj min ino alt=""
+    local f id alt=""
     for f in "$@"; do
-        read -r maj min ino < <(stat -L -c '%Hd %Ld %i' "$f" 2>/dev/null) || continue
-        alt+=$(printf '|%02x:%02x:%s' "$maj" "$min" "$ino")
+        id=$(ferric_lock_id "$f") && alt+="|$id"
     done
     [[ -n $alt ]] && printf '^lock:.* (%s) ' "${alt#|}"
 }
