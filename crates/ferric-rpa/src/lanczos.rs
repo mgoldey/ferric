@@ -9,8 +9,10 @@
 //! closure `|V| → A·V` (typically `dielectric_matrix` applied to V, returning
 //! ε̃·V, *not* the V^T·ε̃·V projection that Davidson asks for).
 
+use crate::sternheimer::SYRK_SUM_BLOCK;
 use ferric_core::FerricError;
 use ferric_integrals::blas_threads::with_blas_threads;
+use ferric_tensors::grid::Grid;
 use ndarray::{s, Array2};
 use ndarray_linalg::{Eigh, EighInto, QR, UPLO};
 
@@ -31,6 +33,7 @@ use ndarray_linalg::{Eigh, EighInto, QR, UPLO};
 /// `(nov × k)` matvec scratch plus one `(naux × k)` output panel. An explicit
 /// `FERRIC_LANCZOS_PANEL=N` override wins (clamped ≥ 1). Unset budget ⇒ a
 /// conservative default panel so the win applies even without an explicit budget.
+/// A budget never widens the panel past that default ([`DENSE_PANEL`]).
 fn lanczos_panel_width(naux: usize, nov: usize, memory_budget_bytes: Option<usize>) -> usize {
     // Explicit override wins, clamped to [1, naux]. The clamp target depends on
     // naux (not a constant), so this reads the raw value via ConfigVar for
@@ -72,12 +75,17 @@ fn lanczos_panel_width(naux: usize, nov: usize, memory_budget_bytes: Option<usiz
         // scratch to roughly a few hundred MB regardless of naux — enough BLAS-3
         // width to stay efficient, small enough to let benzene/aTZ jobs run
         // concurrently. 256 columns of (nov+naux) doubles ≈ 26 MB at benzene/aTZ.
-        return 256usize.max(1).min(naux.max(1));
+        return DENSE_PANEL.min(naux.max(1));
     }
+    // At most the default width: the GEMMs of the matvec have as many rows as
+    // the panel, so a wider one would move last bits with the budget. One
+    // below it does, and is recorded where the panel is used.
     // Use ~1/2 of the budget for the panel scratch (the assembled A and its
     // eigenvectors, each naux², live for the whole solve and are counted
     // separately by the caller's footprint).
-    ferric_core::memory::plan::WidthRule::up_to(naux).width_within(budget / 2, per_col_bytes)
+    Grid::new(naux, DENSE_PANEL)
+        .whole_or_less(budget / 2 / per_col_bytes)
+        .min(DENSE_PANEL)
 }
 
 /// Full-rank PDEP eigensolve via **paneled dense dielectric assembly**.
@@ -152,6 +160,14 @@ where
     }
 
     let panel = lanczos_panel_width(naux, nov, memory_budget_bytes);
+    if panel < DENSE_PANEL.min(naux) {
+        ferric_core::memory::choices::record_narrowed(
+            "PDEP eigensolve panel",
+            format!("{panel} of {naux} columns"),
+            ferric_core::memory::resolve_budget(memory_budget_bytes),
+            format!("one block of the static dielectric is {DENSE_PANEL} columns"),
+        );
+    }
     if panel == 1 && naux > 1 {
         ferric_core::memory::warn_width_collapsed(
             "PDEP eigensolve panel",
@@ -262,7 +278,17 @@ pub fn full_rank_static_eigs(
     }
     with_blas_threads(opt_in_blas_threads(), || {
         let k = lanczos_panel_width(naux, nov, memory_budget_bytes);
-        let w = (k.saturating_mul(nov.saturating_add(naux)) / naux).clamp(1, widest);
+        // Whole blocks of the SYRK's sum, so the budget moves no bit.
+        let w = Grid::new(widest, SYRK_SUM_BLOCK)
+            .whole_or_less(k.saturating_mul(nov.saturating_add(naux)) / naux);
+        if w < widest.min(SYRK_SUM_BLOCK) {
+            ferric_core::memory::choices::record_narrowed(
+                "PDEP static dielectric panel",
+                format!("{w} of {widest} occupied-virtual columns"),
+                ferric_core::memory::resolve_budget(memory_budget_bytes),
+                format!("one block of its sum is {SYRK_SUM_BLOCK} columns"),
+            );
+        }
         let mut a = Array2::<f64>::zeros((naux, naux));
         let mut scratch = Array2::<f64>::zeros((naux, w));
         crate::sternheimer::dielectric_matrix_of_channels_into(channels, &mut scratch, &mut a);
@@ -2081,20 +2107,11 @@ mod tests {
         );
         assert!(tiny_panel >= 1, "panel width must never be zero");
 
-        // A generous explicit budget must widen the panel beyond 256 (proves
-        // the explicit path isn't just clamping down, it genuinely scales
-        // with the supplied budget in both directions).
+        // A generous explicit budget keeps the default width: the panel is the
+        // row count of the matvec's GEMMs, so a wider one would move last bits.
         let generous_budget_bytes = 8usize * 1024 * 1024 * 1024; // 8 GiB
         let generous_panel = lanczos_panel_width(naux, nov, Some(generous_budget_bytes));
-        assert!(
-            generous_panel > default_panel,
-            "an explicit 8 GiB budget should yield a panel wider than the 256-col default, \
-             got {generous_panel} (default was {default_panel})"
-        );
-        assert!(
-            generous_panel <= naux,
-            "panel width must never exceed naux, got {generous_panel} for naux={naux}"
-        );
+        assert_eq!(generous_panel, default_panel);
     }
 
     /// Narrow 4-column seed on a naux=40 dielectric operator: one Lanczos

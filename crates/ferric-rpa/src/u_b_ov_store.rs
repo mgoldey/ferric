@@ -41,8 +41,9 @@ use crate::energy::{dielectric_trace_log_summand, panel_sizing_workers};
 use crate::panel_freq::{accumulate_channels, OvChannel, OvPanelSource};
 use crate::sternheimer::{
     build_scale_factors_with_prefactor, finish_panelled_dielectric, finish_signed_dielectric,
+    SYRK_SUM_BLOCK,
 };
-use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan, WidthRule};
+use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan};
 use ferric_core::memory::pool::{reserve_global, try_reserve_global, Reservation};
 use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
@@ -50,6 +51,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::rimp2::{mo_stream_scratch_bytes, u_mo_side_worker_bytes, SpinOv};
 use ferric_mp2::u_rimp2::{u_ov_panels, u_pair_energies_from_panels, SpinPanels, URiMp2Components};
+use ferric_tensors::grid::Grid;
 use ferric_tensors::store::{Panels, Residency, StoragePolicy, StoreWant, Tier};
 use ndarray::{s, Array1, Array2, ArrayView2};
 
@@ -57,8 +59,9 @@ use ndarray::{s, Array1, Array2, ArrayView2};
 pub const U_B_OV_LABEL: &str = "U-RPA B(P|ia) occupied panels";
 
 /// Occupied panels of one spin's `B(P|ia)` read as the ov panels of the
-/// frequency loop, `width` columns at a time (the last one of each occupied
-/// panel may be narrower). With `neg` the rows are the stacked factor
+/// frequency loop, `width` columns at a time, starting again at every block of
+/// [`occ_blocks`] (so neither the width nor the occupied panel moves a bit when
+/// both are whole blocks). With `neg` the rows are the stacked factor
 /// `[B₊; B₋]`, copied panel by panel into one buffer.
 pub struct OccOvPanels<'b, 'p> {
     pos: &'b mut Panels<'p>,
@@ -107,6 +110,12 @@ impl<'b, 'p> OccOvPanels<'b, 'p> {
     }
 }
 
+/// The blocks of occupied orbitals the ring's sums start again at: at least
+/// [`SYRK_SUM_BLOCK`] columns `n·nvir` each.
+fn occ_blocks(nocc: usize, nvir: usize) -> Grid {
+    Grid::of_items(nocc, nvir, SYRK_SUM_BLOCK)
+}
+
 fn shape_err(e: ndarray::ShapeError) -> FerricError {
     FerricError::General(format!("occupied ov panel shape: {e}"))
 }
@@ -140,16 +149,21 @@ impl OvPanelSource for OccOvPanels<'_, '_> {
     ) -> Result<(), FerricError> {
         let (n_pos, naux, nvir, width) = (self.n_pos(), self.naux(), self.nvir, self.width);
         let height = self.pos.panel_rows().max(1);
+        let blocks = occ_blocks(self.pos.rows(), nvir);
         let neg = &mut self.neg;
         let mut nbuf = Vec::new();
         let mut stack = Array2::<f64>::zeros((if neg.is_some() { naux } else { 0 }, width));
         self.pos.for_each_panel(|r0, v| {
             let b = aux_major(&v, nvir)?;
-            let (first, ncol) = (r0 * nvir, b.ncols());
+            let first = r0 * nvir;
             let mut read = |minus: Option<ArrayView2<'_, f64>>| -> Result<(), FerricError> {
-                let mut c0 = 0;
-                while c0 < ncol {
-                    let c1 = (c0 + width).min(ncol);
+                let cuts = blocks.within(r0, r0 + v.nrows()).flat_map(|(lo, hi)| {
+                    let (lo, hi) = ((lo - r0) * nvir, (hi - r0) * nvir);
+                    (lo..hi)
+                        .step_by(width)
+                        .map(move |c0| (c0, (c0 + width).min(hi)))
+                });
+                for (c0, c1) in cuts {
                     let part = b.slice(s![.., c0..c1]);
                     match &minus {
                         None => f(first + c0, first + c1, part)?,
@@ -161,7 +175,6 @@ impl OvPanelSource for OccOvPanels<'_, '_> {
                             f(first + c0, first + c1, out.view())?
                         }
                     }
-                    c0 = c1;
                 }
                 Ok(())
             };
@@ -412,7 +425,14 @@ impl UStorePlan {
         let height = if fits_whole {
             nocc_max
         } else {
-            widest_fitting(nocc_max, tall)
+            // Whole blocks of the ring's sums, for both spins (their grids nest).
+            let block = shape
+                .spins
+                .iter()
+                .map(|&(o, v)| occ_blocks(o, v.max(1)).block())
+                .max()
+                .unwrap_or(1);
+            Grid::new(nocc_max, block).whole_or_less(widest_fitting(nocc_max, tall))
         };
         let beside = if fits_whole {
             whole
@@ -432,9 +452,8 @@ impl UStorePlan {
         let full = panel_sizing_workers().min(shape.n_freq.max(1));
         let batch = widest_fitting(full, |n| z.ring(n, nvir_max.min(cols)) <= room);
         let m = z.rows();
-        let width = WidthRule::up_to(cols).width_within(
-            room.saturating_sub(z.ring(batch, 0)),
-            z.scaled(batch).saturating_mul(m),
+        let width = Grid::new(cols, SYRK_SUM_BLOCK).whole_or_less(
+            room.saturating_sub(z.ring(batch, 0)) / z.scaled(batch).saturating_mul(m).max(1),
         );
 
         let spin_names = ["alpha", "beta"];

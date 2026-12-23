@@ -3,9 +3,11 @@
 //! E_c^RPA = (1/2π) Σ_k w_k Σ_α [ln(λ_α(iω_k)) + (1 − λ_α(iω_k))].
 
 use crate::channel::RpaChannel;
+use crate::sternheimer::SYRK_SUM_BLOCK;
 use ferric_core::memory::pool;
 use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
+use ferric_tensors::grid::Grid;
 use ndarray::Array2;
 
 /// Map an eigh/inv failure on the (projected) dielectric to a clean error.
@@ -490,8 +492,9 @@ pub(crate) fn quad_panel_width(
 /// the budget has no room for them, [`frequency_groups`]).
 ///
 /// The panel width k-blocks the DSYRK accumulation of every ε̃(iω)
-/// (`dielectric_matrix_from_projection_into_panelled`), so it changes the
-/// last bits of ε̃(iω) and of everything the loops return from it. It is
+/// (`dielectric_matrix_from_projection_into_panelled`). Whole blocks of
+/// [`SYRK_SUM_BLOCK`] move no bit; a narrower panel changes the last bits of
+/// ε̃(iω) and of everything the loops return from it. It is
 /// therefore sized for this constant, never for the live pool: a function of
 /// the budget and the shape alone at every thread count (the same rule and
 /// constant as `ferric_mp2::laplace`'s `NOMINAL_TASK_WORKERS`). A wider pool gets
@@ -555,7 +558,7 @@ impl PanelAllowance {
     /// this allowance and the process pool have room for, at least one. An
     /// unbudgeted loop reads what the automatic budget leaves now. It may read
     /// live memory because it sets only how many frequencies run at once; the
-    /// panel width, which moves last bits, comes from [`panel_width`].
+    /// panel width comes from [`panel_width`].
     fn workers(self, per_worker_bytes: usize) -> WorkerWidth {
         let free = pool::global_available_bytes().unwrap_or(usize::MAX);
         match self {
@@ -578,8 +581,9 @@ impl PanelAllowance {
 }
 
 /// The panel width `k` with `n_workers·(m·k + m²)·8 ≤ scratch_bytes`, the
-/// full width `nov` when that fits, never below 1: the per-worker scratch of
-/// the frequency loop sized against an allowance for that scratch alone.
+/// full width `nov` when that fits, else whole blocks of [`SYRK_SUM_BLOCK`], so
+/// the width moves no bit. An allowance below one block gives a narrower panel
+/// (never below 1), which [`warn_if_panel_collapsed`] records.
 pub(crate) fn quad_panel_width_beside(
     m: usize,
     nov: usize,
@@ -604,7 +608,7 @@ pub(crate) fn quad_panel_width_beside(
     let out_bytes = m.saturating_mul(m).saturating_mul(8);
     let scratch_for_k = per_worker_budget.saturating_sub(out_bytes);
     let per_col_bytes = m.saturating_mul(8).max(1);
-    ferric_core::memory::plan::WidthRule::up_to(nov).width_within(scratch_for_k, per_col_bytes)
+    Grid::new(nov, SYRK_SUM_BLOCK).whole_or_less(scratch_for_k / per_col_bytes)
 }
 
 /// The panel width of a loop over an `(m, nov)` projection under
@@ -642,12 +646,21 @@ pub fn panelled_frequency_loop_count() -> usize {
 }
 
 /// Called by a frequency loop that runs at `width` of `nov`: counts a
-/// panelled loop and warns
+/// panelled loop, records a width below one block of the SYRK's sum
+/// ([`SYRK_SUM_BLOCK`]; it moves last digits), and warns
 /// ([`ferric_core::memory::warn_width_collapsed`]) when the allowance forced
 /// the narrowest panel.
 pub(crate) fn warn_if_panel_collapsed(width: usize, nov: usize, allowance: PanelAllowance) {
     if width < nov {
         PANELLED_FREQUENCY_LOOPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    if width < nov.min(SYRK_SUM_BLOCK) {
+        ferric_core::memory::choices::record_narrowed(
+            "RPA frequency panel",
+            format!("{width} of {nov} occupied-virtual columns"),
+            ferric_core::memory::resolve_budget(allowance.bytes()),
+            format!("one block of the dielectric's sum is {SYRK_SUM_BLOCK} columns"),
+        );
     }
     if width == 1 && nov > 1 {
         ferric_core::memory::warn_width_collapsed(

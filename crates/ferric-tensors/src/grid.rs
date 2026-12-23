@@ -120,6 +120,19 @@ impl Grid {
         (rows / self.block).max(1) * self.block
     }
 
+    /// [`whole`](Self::whole), or `rows` itself (at least 1) when a block does
+    /// not fit: for a panel that must run at any budget. A width below one
+    /// block cuts the blocks, so its caller records it
+    /// ([`ferric_core::memory::choices::record_narrowed`]).
+    #[must_use]
+    pub fn whole_or_less(&self, rows: usize) -> usize {
+        if rows < self.widest() {
+            rows.max(1)
+        } else {
+            self.whole(rows)
+        }
+    }
+
     /// The whole blocks that contain `[p0, p1)`.
     #[must_use]
     pub fn cover(&self, p0: usize, p1: usize) -> (usize, usize) {
@@ -366,8 +379,12 @@ mod tests {
             c
         };
         let plain = &c0 + &(a.dot(&b) * 2.0);
-        for (run, n) in [(&by_rows as &dyn Fn(usize) -> _, n), (&by_cols, cols)] {
-            let whole: Array2<f64> = run(n);
+        for (run, n) in [
+            (&by_rows as &dyn Fn(usize) -> Array2<f64>, n),
+            (&by_cols as _, cols),
+        ] {
+            let run: &dyn Fn(usize) -> Array2<f64> = run;
+            let whole = run(n);
             assert!((&whole - &plain).mapv(f64::abs).sum() < 1e-11);
             for w in [1, 3, 8, 16, 21] {
                 assert!(run(w) == whole, "panels of {w}");
