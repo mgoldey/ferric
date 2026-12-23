@@ -119,7 +119,6 @@ pub const SYRK_SUM_BLOCK: usize = 256;
 /// result is its bits (`tiled_syrk_is_the_one_call_bits`). Up to `SYRK_TILE`
 /// rows it IS that call. Memory: none beyond `c`.
 pub fn syrk_upper_accumulate(a: ArrayView2<f64>, c: &mut Array2<f64>, beta: f64) {
-    use ferric_core::blas_ffi::dgemm_;
     use ferric_integrals::blas_threads::with_blas_threads;
     use rayon::prelude::*;
     let (m, kdim, lda) = syrk_operand(a, c);
@@ -145,55 +144,78 @@ pub fn syrk_upper_accumulate(a: ArrayView2<f64>, c: &mut Array2<f64>, beta: f64)
             let (r0, r1) = edge(ti);
             let (s0, s1) = edge(tj);
             for (k0, k1) in sums.blocks() {
-                let beta = beta_of(k0);
-                let (k_i32, lda_i32, ldc) = ((k1 - k0) as i32, lda as i32, m as i32);
                 // SAFETY: rows r0..r1 and s0..s1, columns k0..k1 of `a` lie inside it (`lda`
                 // checked by `syrk_operand`); the block of `c` at rows r0..r1,
                 // columns s0..s1 (row-major, leading dimension m) is written by
                 // this task alone; `c` does not alias `a`.
                 unsafe {
-                    let a_ptr = (ap as *const f64).add(k0);
-                    let c_blk = out.at(r0 * m + s0);
-                    if ti == tj {
-                        let n_i32 = (r1 - r0) as i32;
-                        #[allow(clippy::manual_c_str_literals)]
-                        dsyrk_(
-                            b"L\0".as_ptr(),
-                            b"T\0".as_ptr(),
-                            &n_i32,
-                            &k_i32,
-                            &1.0,
-                            a_ptr.add(r0 * lda),
-                            &lda_i32,
-                            &beta,
-                            c_blk,
-                            &ldc,
-                        );
-                    } else {
-                        // Fortran C(p, q) = c[r0+q][s0+p] = Σ_k a[s0+p][k]·a[r0+q][k]:
-                        // the larger index on M, as inside the one-call SYRK.
-                        let (mm, nn) = ((s1 - s0) as i32, (r1 - r0) as i32);
-                        #[allow(clippy::manual_c_str_literals)]
-                        dgemm_(
-                            b"T\0".as_ptr(),
-                            b"N\0".as_ptr(),
-                            &mm,
-                            &nn,
-                            &k_i32,
-                            &1.0,
-                            a_ptr.add(s0 * lda),
-                            &lda_i32,
-                            a_ptr.add(r0 * lda),
-                            &lda_i32,
-                            &beta,
-                            c_blk,
-                            &ldc,
-                        );
-                    }
+                    let a = ((ap as *const f64).add(k0), lda);
+                    let c = (out.at(r0 * m + s0), m);
+                    syrk_tile(a, c, ((r0, r1), (s0, s1)), k1 - k0, beta_of(k0));
                 }
             }
         })
     });
+}
+
+/// `c ← A[rows] A[cols]ᵀ + beta·c` over `k` columns, one BLAS call: a SYRK (the
+/// upper triangle) where `rows == cols`, else a GEMM.
+///
+/// # Safety
+/// `a` is the first element of a row-major matrix of leading dimension `a.1`
+/// that holds the rows `rows` and `cols` with `k` columns; `c` is the first
+/// element of a block `(rows, cols)` of leading dimension `c.1`, which nothing
+/// else reads or writes and which does not alias `a`.
+unsafe fn syrk_tile(
+    (a, lda): (*const f64, usize),
+    (c, ldc): (*mut f64, usize),
+    ((r0, r1), (s0, s1)): ((usize, usize), (usize, usize)),
+    k: usize,
+    beta: f64,
+) {
+    use ferric_core::blas_ffi::dgemm_;
+    let (k, lda_i32, ldc) = (k as i32, lda as i32, ldc as i32);
+    let (rows, cols) = ((r1 - r0) as i32, (s1 - s0) as i32);
+    if r0 == s0 {
+        // SAFETY: the caller's contract.
+        #[allow(clippy::manual_c_str_literals)]
+        unsafe {
+            dsyrk_(
+                b"L\0".as_ptr(),
+                b"T\0".as_ptr(),
+                &rows,
+                &k,
+                &1.0,
+                a.add(r0 * lda),
+                &lda_i32,
+                &beta,
+                c,
+                &ldc,
+            );
+        }
+        return;
+    }
+    // Fortran C(p, q) = c[r0+q][s0+p] = Σ_k a[s0+p][k]·a[r0+q][k]: the larger
+    // index on M, as inside the one-call SYRK.
+    // SAFETY: the caller's contract.
+    #[allow(clippy::manual_c_str_literals)]
+    unsafe {
+        dgemm_(
+            b"T\0".as_ptr(),
+            b"N\0".as_ptr(),
+            &cols,
+            &rows,
+            &k,
+            &1.0,
+            a.add(s0 * lda),
+            &lda_i32,
+            a.add(r0 * lda),
+            &lda_i32,
+            &beta,
+            c,
+            &ldc,
+        );
+    }
 }
 
 /// Copy the upper triangle of a row-major square matrix onto its lower one.

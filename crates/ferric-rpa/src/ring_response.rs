@@ -65,7 +65,7 @@ use ferric_tensors::dist::{
 };
 use ferric_tensors::grid::{Grid, AUX_BLOCK};
 use ferric_tensors::store::{placed, PanelStore, Panels, Residency, StoreWant, Tier};
-use ndarray::{s, Array1, Array2, ArrayView2, ArrayViewMut2};
+use ndarray::{s, Array1, Array2, ArrayView1, ArrayView2, ArrayViewMut2};
 use rayon::prelude::*;
 
 /// The vote (and fault-injection site) that ends each ring.
@@ -553,8 +553,6 @@ fn add_products(
     scales: &[Array1<f64>],
 ) {
     let nov = left.ncols();
-    let rows = Grid::aux(left.nrows());
-    let cols = Grid::aux(right.map_or(0, |r| r.nrows()));
     let width = OV_BLOCK.min(nov).max(1);
     let group = out.len().div_ceil(NOMINAL_PANEL_WORKERS).max(1);
     // BLAS at one thread inside the rayon region, as in `panel_freq`.
@@ -566,40 +564,70 @@ fn add_products(
                 for (tile, scale) in tiles.iter_mut().zip(scales) {
                     for c0 in (0..nov).step_by(width) {
                         let c1 = (c0 + width).min(nov);
-                        let l = left.slice(s![.., c0..c1]);
-                        let f = scale.slice(s![c0..c1]);
-                        let mut x = scratch.slice_mut(s![.., ..c1 - c0]);
-                        if right.is_none() {
-                            scale_columns(l, |k| f[k], &mut x);
-                            for (r0, r1) in rows.blocks() {
-                                let mut own = tile.slice(s![r0..r1, r0..r1]).to_owned();
-                                syrk_upper_accumulate(x.slice(s![r0..r1, ..]), &mut own, 1.0);
-                                tile.slice_mut(s![r0..r1, r0..r1]).assign(&own);
-                            }
-                            if rows.widest() == left.nrows() {
-                                continue;
-                            }
-                        }
-                        scale_columns(l, |k| f[k] * f[k], &mut x);
-                        let (r, cols) = match &right {
-                            Some(r) => (r.slice(s![.., c0..c1]), cols),
-                            None => (l, rows),
-                        };
-                        for (r0, r1) in rows.blocks() {
-                            let x = x.slice(s![r0..r1, ..]);
-                            for (q0, q1) in cols.blocks() {
-                                if right.is_none() && q0 <= r0 {
-                                    continue;
-                                }
-                                let r = r.slice(s![q0..q1, ..]);
-                                let c = tile.slice_mut(s![r0..r1, q0..q1]);
-                                par_gemm_into(1.0, &x, &r.t(), 1.0, c);
-                            }
+                        let cols = s![.., c0..c1];
+                        let (l, f) = (left.slice(cols), scale.slice(s![c0..c1]));
+                        let x = scratch.slice_mut(s![.., ..c1 - c0]);
+                        match &right {
+                            Some(r) => add_pair_product(tile, (l, r.slice(cols)), f, x),
+                            None => add_own_product(tile, l, f, x),
                         }
                     }
                 }
             })
     });
+}
+
+/// `tile += l diag(f²) rᵀ`, with `x` of the shape of `l` as scratch.
+fn add_pair_product(
+    tile: &mut Array2<f64>,
+    (l, r): (ArrayView2<'_, f64>, ArrayView2<'_, f64>),
+    f: ArrayView1<'_, f64>,
+    mut x: ArrayViewMut2<'_, f64>,
+) {
+    scale_columns(l, |k| f[k] * f[k], &mut x);
+    for rows in Grid::aux(l.nrows()).blocks() {
+        for cols in Grid::aux(r.nrows()).blocks() {
+            add_block_product(tile, x.view(), r, (rows, cols));
+        }
+    }
+}
+
+/// The upper triangle of `tile += l diag(f²) lᵀ`, with `x` of the shape of `l`
+/// as scratch.
+fn add_own_product(
+    tile: &mut Array2<f64>,
+    l: ArrayView2<'_, f64>,
+    f: ArrayView1<'_, f64>,
+    mut x: ArrayViewMut2<'_, f64>,
+) {
+    let rows = Grid::aux(l.nrows());
+    scale_columns(l, |k| f[k], &mut x);
+    for (r0, r1) in rows.blocks() {
+        let mut own = tile.slice(s![r0..r1, r0..r1]).to_owned();
+        syrk_upper_accumulate(x.slice(s![r0..r1, ..]), &mut own, 1.0);
+        tile.slice_mut(s![r0..r1, r0..r1]).assign(&own);
+    }
+    if rows.widest() == l.nrows() {
+        return;
+    }
+    scale_columns(l, |k| f[k] * f[k], &mut x);
+    for (r0, r1) in rows.blocks() {
+        for cols in rows.blocks().filter(|&(q0, _)| q0 > r0) {
+            add_block_product(tile, x.view(), l, ((r0, r1), cols));
+        }
+    }
+}
+
+/// `tile[rows, cols] += x[rows] r[cols]ᵀ`, one GEMM.
+fn add_block_product(
+    tile: &mut Array2<f64>,
+    x: ArrayView2<'_, f64>,
+    r: ArrayView2<'_, f64>,
+    ((r0, r1), (q0, q1)): ((usize, usize), (usize, usize)),
+) {
+    let r = r.slice(s![q0..q1, ..]);
+    let c = tile.slice_mut(s![r0..r1, q0..q1]);
+    par_gemm_into(1.0, &x.slice(s![r0..r1, ..]), &r.t(), 1.0, c);
 }
 
 /// One ring: add `channel`'s products for the frequencies `freqs` to this

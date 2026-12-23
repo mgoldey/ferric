@@ -63,26 +63,40 @@ fn with_source(
     second: Option<PyRefMut<'_, PyPanels>>,
     f: impl FnOnce(VvSource<'_, 'static>) -> Result<(), FerricError>,
 ) -> PyResult<()> {
-    let mut b_vv = match source {
-        LadderSource::Factors(b_vv) => b_vv,
-        LadderSource::Blocks(mut v) => {
-            let nv = match pair {
-                SpinPair::Same { nv, .. } => (nv, nv),
-                SpinPair::Mixed { nv, .. } => (nv[0], nv[1]),
-            };
-            if second.is_some() {
-                return Err(input_err("VvBlocks takes no b_vv_second"));
-            }
-            if v.dims != nv {
-                return Err(input_err(format!(
-                    "VvBlocks over {:?} virtual orbitals for a block of {nv:?}",
-                    v.dims
-                )));
-            }
-            let v = &mut *v;
-            return f(VvSource::Blocks(&mut v.inner)).map_err(|e| lift(&v.err, e));
-        }
+    match (source, second) {
+        (LadderSource::Factors(b_vv), second) => with_factors(pair, b_vv, second, f),
+        (LadderSource::Blocks(v), None) => with_blocks(pair, v, f),
+        (LadderSource::Blocks(_), Some(_)) => Err(input_err("VvBlocks takes no b_vv_second")),
+    }
+}
+
+/// [`with_source`] of the integrals themselves.
+fn with_blocks(
+    pair: SpinPair,
+    mut v: PyRefMut<'_, PyVvBlocks>,
+    f: impl FnOnce(VvSource<'_, 'static>) -> Result<(), FerricError>,
+) -> PyResult<()> {
+    let nv = match pair {
+        SpinPair::Same { nv, .. } => (nv, nv),
+        SpinPair::Mixed { nv, .. } => (nv[0], nv[1]),
     };
+    if v.dims != nv {
+        return Err(input_err(format!(
+            "VvBlocks over {:?} virtual orbitals for a block of {nv:?}",
+            v.dims
+        )));
+    }
+    let v = &mut *v;
+    f(VvSource::Blocks(&mut v.inner)).map_err(|e| lift(&v.err, e))
+}
+
+/// [`with_source`] of factors.
+fn with_factors(
+    pair: SpinPair,
+    mut b_vv: PyRefMut<'_, PyPanels>,
+    second: Option<PyRefMut<'_, PyPanels>>,
+    f: impl FnOnce(VvSource<'_, 'static>) -> Result<(), FerricError>,
+) -> PyResult<()> {
     let b_vv = &mut *b_vv;
     match (pair, second) {
         (SpinPair::Same { .. }, None) => {

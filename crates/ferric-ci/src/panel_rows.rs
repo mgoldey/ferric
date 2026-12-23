@@ -64,13 +64,12 @@ pub(crate) fn place(
 }
 
 /// Records a recomputed tensor charged one panel, where the disk tier's two
-/// do not fit.
+/// do not fit. The panels, and so the bits, are those of the disk tier.
 fn note_one_panel(site: &'static str, panel: usize, rows: usize, explicit: Option<usize>) {
-    choices::record_narrowed(
+    choices::record(
         site,
         format!("integrals in panels of {panel} of {rows} rows, one held at a time"),
         resolve_numeric_budget(explicit),
-        "the panel and the read-ahead panel of the disk tier do not fit",
     );
 }
 
@@ -79,9 +78,9 @@ fn note_one_panel(site: &'static str, panel: usize, rows: usize, explicit: Optio
 /// the numeric budget of `explicit` holds the run that way, else the widest
 /// panel it holds. `align` rows are one block of the products over the first
 /// index, so panels of whole blocks move no bit; a budget below one block gives
-/// a narrower panel, at least `min` rows, which does. `live_bytes` can only narrow it, where the
-/// run would otherwise be refused, and that is recorded as a change
-/// ([`choices`]).
+/// a narrower panel, at least `min` rows, which does and is recorded as such.
+/// `live_bytes` can only narrow it, where the run would otherwise be refused;
+/// that is a change only when it cuts a block ([`choices`]).
 pub(crate) fn panel_rows(
     site: &'static str,
     (rows, align, min): (usize, usize, usize),
@@ -111,16 +110,15 @@ pub(crate) fn panel_rows(
             bytes as f64 / 1e9
         )
     };
-    if live < want {
+    let rows_read = want.min(live);
+    if rows_read >= align {
+        choices::record(site, chosen(rows_read), budget);
+    } else if live < want {
         choices::record_changed(site, chosen(live), budget, why(live_bytes));
-        return live;
-    }
-    if want < rows {
-        choices::record_narrowed(site, chosen(want), budget, why(budget.bytes));
     } else {
-        choices::record(site, chosen(want), budget);
+        choices::record_narrowed(site, chosen(want), budget, why(budget.bytes));
     }
-    want
+    rows_read
 }
 
 #[cfg(test)]
@@ -144,6 +142,31 @@ mod tests {
         assert_eq!(at(1, 1 << 20), 4);
         assert_eq!(at(500, 260), 8);
         assert_eq!(at(260, 500), 8);
+    }
+
+    /// Panels of whole blocks move no bit, so their record holds neither a
+    /// change nor a narrowed choice, whoever set their height; a cut block is
+    /// one or the other. FAILS if every panelled run is recorded as changed.
+    #[test]
+    fn only_a_cut_block_is_recorded_as_a_departure() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::{choices, pool};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let peak = |w: usize| 100 + if w >= 40 { 400 } else { 20 * w };
+        let at = |set: usize, live: usize| {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 20));
+            let w = panel_rows("test-rows", (40, 8, 1), (Some(set), live), peak);
+            let c = choices::snapshot().remove(0);
+            pool::clear_global();
+            (w, c.narrowed.is_some(), c.changed.is_some())
+        };
+        assert_eq!(at(500, 1 << 20), (40, false, false));
+        assert_eq!(at(499, 1 << 20), (16, false, false));
+        assert_eq!(at(500, 260), (8, false, false));
+        assert_eq!(at(200, 1 << 20), (5, true, false));
+        assert_eq!(at(500, 200), (5, false, true));
     }
 
     #[test]
