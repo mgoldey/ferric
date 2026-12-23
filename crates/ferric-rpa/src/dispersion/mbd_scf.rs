@@ -251,7 +251,7 @@ pub fn live_free_atom_volume_with(
     // One-thread pool (inline if it cannot be built), as ferric-cli's
     // `run_serial`: rayon coordination dwarfs a one-atom Fock build.
     let density = match rayon::ThreadPoolBuilder::new().num_threads(1).build() {
-        Ok(pool) => pool.install(solve_with_fallback),
+        Ok(pool) => ferric_core::exec::in_pool(&pool, solve_with_fallback),
         Err(_) => solve_with_fallback(),
     }?;
     let v = match quadrature {

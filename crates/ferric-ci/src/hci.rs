@@ -669,6 +669,11 @@ pub struct HciResult {
     /// PT2 determinants with `E_var - H_aa > -1e-6` (intruder-like: the
     /// term is large or of the wrong sign). Reported, not dropped.
     pub pt2_small_denominators: usize,
+    /// Whether the selection ended because a pass selected nothing new. `false`
+    /// means [`HciConfig::max_macro_iter`] passes were spent with the space
+    /// still growing: `e_var` and `e_pt2` are those of the last space, not of
+    /// the converged one.
+    pub converged: bool,
     /// One record per selection pass.
     pub iterations: Vec<HciIteration>,
     /// Selected determinants (index = position in `coeffs`).
@@ -938,7 +943,9 @@ fn pt2(
 ///
 /// Errors: invalid configuration, a space past [`HciConfig::max_dets`] or
 /// [`HciConfig::max_h_nnz`], or a Davidson solve that misses
-/// [`HciConfig::conv_thresh`] (never returned as if converged).
+/// [`HciConfig::conv_thresh`] (never returned as if converged). A selection
+/// that is still growing after [`HciConfig::max_macro_iter`] passes returns
+/// its last space with [`HciResult::converged`] `false`.
 pub fn run_hci(ints: &ActiveSpaceIntegrals, cfg: &HciConfig) -> Result<HciResult, FerricError> {
     let reference = check(ints, cfg)?;
     let mut tm = HciTimings::default();
@@ -956,12 +963,14 @@ pub fn run_hci(ints: &ActiveSpaceIntegrals, cfg: &HciConfig) -> Result<HciResult
     let mut c = vec![1.0f64];
     let mut e_var = h.diag[0];
     let mut iterations = Vec::new();
+    let mut converged = false;
 
     for _ in 0..cfg.max_macro_iter {
         let t = Instant::now();
         let new = select(&kernel, &dets, &c, &index, cfg.eps1, cfg.spin_complete);
         tm.select += t.elapsed().as_secs_f64();
         if new.is_empty() {
+            converged = true;
             break;
         }
         if dets.len() + new.len() > cfg.max_dets {
@@ -1046,6 +1055,7 @@ pub fn run_hci(ints: &ActiveSpaceIntegrals, cfg: &HciConfig) -> Result<HciResult
         n_det: dets.len(),
         n_pt2_det,
         pt2_small_denominators: small,
+        converged,
         iterations,
         dets,
         coeffs: c,

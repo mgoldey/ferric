@@ -21,7 +21,7 @@ Entry point: `run_u_gw` (ferric-gw lib.rs) with `GwMethod::Cohsex` dispatches to
     convention (e_ia = e_i - e_a, eps = I - Pi); this script builds Pi itself
     and asserts it equals PySCF's function.
   * Static weights: w_alpha = 1/lambda_alpha(0) - 1 (w_pdep.rs:86-87). At
-    trunc_thresh = 0 with the Lanczos solver the PDEP basis is the full aux
+    trunc_thresh = 0 with the dense eigensolver the PDEP basis is the full aux
     space, so sum_alpha w_alpha M_alpha,mn^2 = L_mn^T (eps^-1 - I) L_mn, a
     basis-invariant quadratic form (any square root of the Coulomb metric).
     The script evaluates it BOTH ways (matrix inverse, and eigh + weights as
@@ -41,7 +41,7 @@ Entry point: `run_u_gw` (ferric-gw lib.rs) with `GwMethod::Cohsex` dispatches to
     (PdepRpaConfig.quadrature) is not read by COHSEX.
   * Frozen core: none (GwConfig.frozen_core = PdepRpaConfig.frozen_core = 0).
   * QP window: HOMO-2 .. LUMO+2 of the spin with more electrons
-    (lib.rs default_u_qp_range; gen_gw.window), same indices for both spins.
+    (lib.rs default_qp_range; gen_gw.window), same indices for both spins.
   * SCF: exact 4-index UHF, stability-checked (common.run_open_shell), the
     U-G0W0 row's state. Basis and aux: ferric's bundled JSON (common.py), AO
     and aux counts checked against ferric's parser.

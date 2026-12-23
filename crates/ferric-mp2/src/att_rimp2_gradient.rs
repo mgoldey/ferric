@@ -153,7 +153,7 @@ pub fn att_rimp2_gradient_analytical(
 }
 
 /// The total attenuated RI-MP2 energy (`E_HF + s · E_c[erfc]`, Coulomb RHF
-/// solved here at `density_conv = 1e-9`) and its analytic gradient at one
+/// solved here with `scf_jk.reference`) and its analytic gradient at one
 /// geometry, the reference on `scf_jk` (`"exact"` or `"rijk"`, as in
 /// [`crate::gradient::total_rimp2_gradient_on`]) and warm-started through
 /// `warm`.
@@ -251,7 +251,7 @@ pub fn terfc_rimp2_gradient_analytical(
 }
 
 /// The total terfc RI-MP2 energy (`E_HF + E_c[terfc]`, Coulomb RHF solved
-/// here at `density_conv = 1e-9`) and its analytic gradient at one geometry,
+/// here with `scf_jk.reference`) and its analytic gradient at one geometry,
 /// the reference on `scf_jk` (`"exact"` or `"rijk"`) and warm-started
 /// through `warm`. `op` and `ri` as in [`terfc_rimp2_gradient_analytical`].
 #[allow(clippy::too_many_arguments)]
@@ -320,8 +320,8 @@ pub fn u_terfc_rimp2_gradient_analytical(
 }
 
 /// The total open-shell terfc RI-MP2 energy (`E_UHF + E_c[terfc]`, the
-/// Coulomb UHF of the molecule's charge and multiplicity solved here at
-/// `density_conv = 1e-9`) and its analytic gradient at one geometry, the
+/// Coulomb UHF of the molecule's charge and multiplicity solved here with
+/// `scf_jk.reference`) and its analytic gradient at one geometry, the
 /// reference on `scf_jk` (`"exact"` or `"rijk"`) and warm-started through
 /// `warm`. `op` and `ri` as in [`terfc_rimp2_gradient_analytical`].
 #[allow(clippy::too_many_arguments)]
@@ -335,7 +335,7 @@ pub fn total_u_terfc_rimp2_gradient_on(
     scf_jk: &ScfJk,
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>), FerricError> {
-    let scf_base = RhfConfig::gradient_reference(ext.cloned());
+    let scf_base = scf_jk.reference.config(ext);
     total_u_terfc_rimp2_gradient_with(
         mol, obs_basis, aux_basis, op, ri, ext, scf_jk, warm, scf_base,
     )
@@ -456,8 +456,8 @@ pub fn u_att_rimp2_gradient_analytical(
 }
 
 /// The total open-shell attenuated RI-MP2 energy (`E_UHF + s · E_c[erfc]`,
-/// the Coulomb UHF of the molecule's charge and multiplicity solved here at
-/// `density_conv = 1e-9`) and its analytic gradient at one geometry, the
+/// the Coulomb UHF of the molecule's charge and multiplicity solved here with
+/// `scf_jk.reference`) and its analytic gradient at one geometry, the
 /// reference on `scf_jk` (`"exact"` or `"rijk"`, as in
 /// [`crate::u_rimp2_gradient::total_u_rimp2_gradient_on`]) and
 /// warm-started through `warm`.
@@ -470,7 +470,7 @@ pub fn total_u_att_rimp2_gradient_on(
     scf_jk: &ScfJk,
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>), FerricError> {
-    let scf_base = RhfConfig::gradient_reference(ext.cloned());
+    let scf_base = scf_jk.reference.config(ext);
     total_u_att_rimp2_gradient_with(
         mol, obs_basis, aux_basis, config, ext, scf_jk, warm, scf_base,
     )
@@ -630,7 +630,7 @@ mod tests {
         assert_eq!(rhf.df_jk.is_some(), fit, "route not recorded");
         let uhf = lift_to_unrestricted(&rhf);
         let config = att(
-            1.0 * crate::attenuated::BOHR_INV_PER_ANG_INV,
+            1.0 * ferric_core::units::BOHR_INV_PER_ANG_INV,
             1.2,
             frozen_core,
         );
@@ -735,7 +735,7 @@ mod tests {
         .unwrap();
         let d = max_abs_diff(&run(1e-7), &g_mp2);
         let gap = max_abs_diff(
-            &run(0.420 * crate::attenuated::BOHR_INV_PER_ANG_INV),
+            &run(0.420 * ferric_core::units::BOHR_INV_PER_ANG_INV),
             &g_mp2,
         );
         eprintln!("OH: max|g_att(1e-7) - g_UMP2| = {d:.3e}; at 0.420 A^-1: {gap:.3e}");

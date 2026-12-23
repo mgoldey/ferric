@@ -1,4 +1,4 @@
-//! Probe the documented stack-overflow hazard in `lanczos.rs`: does a
+//! Probe the documented stack-overflow hazard in ferric-rpa's `static_eigs.rs`: does a
 //! multi-threaded OpenBLAS `eigh` on a naux-wide matrix overflow a worker stack?
 //!
 //! `lanczos_blas_threads()` pins BLAS to 1 thread and cites two reasons —

@@ -78,7 +78,7 @@ fn setup(system: &str, unrestricted: bool) -> Sys {
 fn cfg() -> PdepRpaConfig {
     PdepRpaConfig {
         trunc_thresh: 0.0,
-        eigensolver: Eigensolver::Lanczos,
+        eigensolver: Eigensolver::Dense,
         quadrature: QuadratureConfig {
             scheme: QuadratureScheme::GaussLegendre,
             n_points: 40,

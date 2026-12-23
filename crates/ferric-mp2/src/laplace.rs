@@ -751,9 +751,17 @@ impl LaplaceMp2 {
     /// Fits the quadrature to the denominators of the closed-shell reference
     /// `rhf` ([`crate::laplace_os::opposite_spin_range`]) over its retained
     /// orbitals: `t_k` and `w_k` of `1/x ≈ Σ_k w_k exp(-t_k x)` on that range.
-    fn fit_closed_shell(&mut self, rhf: &ScfResult, nocc_total: usize) -> Result<(), FerricError> {
+    /// A reference without a positive gap has no such expansion and is refused
+    /// ([`ferric_scf::occupations::require_gap`]).
+    fn fit_closed_shell(
+        &mut self,
+        mol: &Molecule,
+        rhf: &ScfResult,
+        nocc_total: usize,
+    ) -> Result<(), FerricError> {
+        ferric_scf::occupations::require_gap(mol, rhf, "Laplace MP2")?;
         let eps = rhf.eps_r();
-        let nmo = nocc_total + crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
+        let nmo = nocc_total + ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
         let (ymin, ymax) = opposite_spin_range(&[(&eps[..nocc_total], &eps[nocc_total..nmo])])?;
         let q = LaplaceQuadrature::new(self.n_quad, ymin, ymax)?;
         self.points = q.points;
@@ -799,13 +807,15 @@ impl LaplaceMp2 {
         rhf: &ScfResult,
         frozen_core: usize,
     ) -> Result<(f64, f64), FerricError> {
-        let nbas = obs.nbasis();
         let nocc_total = mol.nelec() as usize / 2;
         let nocc = active_occ(nocc_total, frozen_core)?;
-        let nvir = nbas - nocc_total;
 
+        // The quadrature range below reads the highest orbital energy: a
+        // padded orbital (1e6 Ha) would put it off the minimax tables.
+        let rhf = &*rhf.retained()?;
         let eps = rhf.eps_r();
-        self.fit_closed_shell(rhf, nocc_total)?;
+        self.fit_closed_shell(mol, rhf, nocc_total)?;
+        let nvir = eps.len() - nocc_total;
 
         let c = rhf.mos_r();
         let c_occ = c.slice(ndarray::s![.., frozen_core..nocc_total]).to_owned();
@@ -904,11 +914,14 @@ impl LaplaceMp2 {
         let nbas = obs.nbasis();
         let nocc_total = mol.nelec() as usize / 2;
         let nocc = active_occ(nocc_total, frozen_core)?;
-        let nvir = nbas - nocc_total;
         let naux = dfbs.nbasis();
 
+        // The quadrature range below reads the highest orbital energy: a
+        // padded orbital (1e6 Ha) would put it off the minimax tables.
+        let rhf = &*rhf.retained()?;
         let eps = rhf.eps_r();
-        self.fit_closed_shell(rhf, nocc_total)?;
+        self.fit_closed_shell(mol, rhf, nocc_total)?;
+        let nvir = eps.len() - nocc_total;
 
         // Build RI-fitted 3-center integrals: b_ao[P, μ, ν] = Σ_Q V^{-1/2}_{PQ} (Q|μν)
         //
@@ -1295,11 +1308,14 @@ impl LaplaceMp2 {
         let nbas = obs.nbasis();
         let nocc_total = mol.nelec() as usize / 2;
         let nocc = active_occ(nocc_total, frozen_core)?;
-        let nvir = nbas - nocc_total;
         let naux = dfbs.nbasis();
 
+        // The quadrature range below reads the highest orbital energy: a
+        // padded orbital (1e6 Ha) would put it off the minimax tables.
+        let rhf = &*rhf.retained()?;
         let eps = rhf.eps_r();
-        self.fit_closed_shell(rhf, nocc_total)?;
+        self.fit_closed_shell(mol, rhf, nocc_total)?;
+        let nvir = eps.len() - nocc_total;
 
         // Same resident-tensor pre-flight as compute_ao: charge the larger of
         // the dressing stage (eri3_flat + b_flat_ao + metric) and the
@@ -1430,7 +1446,8 @@ impl LaplaceMp2 {
     ) -> Result<(f64, crate::laplace_local::LocalStats), FerricError> {
         let nocc_total = mol.nelec() as usize / 2;
         active_occ(nocc_total, frozen_core)?;
-        self.fit_closed_shell(rhf, nocc_total)?;
+        let rhf = &*rhf.retained()?;
+        self.fit_closed_shell(mol, rhf, nocc_total)?;
         crate::laplace_local::sos_local_energy(
             mol,
             obs,

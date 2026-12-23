@@ -33,7 +33,7 @@
 //!
 //! The group size `X'` is fixed ([`exchange_groups`]), the groups are contiguous
 //! P ranges and their partials are summed in group order, a budget-sized band
-//! at a time ([`fold_groups_in_bands`]), so a product depends on neither the
+//! at a time ([`fold_exchange_groups`]), so a product depends on neither the
 //! rayon thread count, the pool's state, nor any budget that holds one group.
 //! Against the former per-P products
 //! (`K = nvir` then `nocc`, 32 groups) this regroups the sum over P: the
@@ -43,10 +43,12 @@
 //! `K_A` runs the products above once per panel, on that panel's `a`.
 
 use crate::vv_store::VvFactor;
+use ferric_core::exec::{Exec, WorkerWidth};
 use ferric_core::memory::plan::{SumBlocks, PAIR_SUM_BLOCK};
+use ferric_core::memory::{transient_share, Share};
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
-use ferric_dft::lr_kernel::{fold_groups_in_bands, SingletOvFxc};
+use ferric_dft::lr_kernel::SingletOvFxc;
 use ndarray::{Array1, Array2, ArrayView2};
 
 /// The groups of auxiliary functions of the exchange products, and the bytes
@@ -76,6 +78,33 @@ pub(crate) fn exchange_groups(
         per_p.max(1),
     );
     (cut.block, cut.block.saturating_mul(per_p))
+}
+
+/// Form the `ngroups` partials `group(g)` of an exchange product, each working
+/// in `group_bytes`, and hand them to `fold` in ascending `g`.
+///
+/// Whole rounds of the pool run as tiles, each group's GEMMs on its own thread.
+/// The groups left over, or all of them when a quarter of `budget` does not
+/// hold one per thread, run one at a time with their GEMMs in tiles
+/// ([`Exec::full_rounds`]). A group's bits are the same either way: its GEMMs
+/// have fixed column blocks ([`ferric_core::linalg::par_gemm`]).
+fn fold_exchange_groups(
+    ngroups: usize,
+    group_bytes: usize,
+    budget: Option<usize>,
+    group: impl Fn(usize) -> Array2<f64> + Sync + Send,
+    mut fold: impl FnMut(Array2<f64>),
+) {
+    const WHAT: &str = "TDDFT exchange product: group intermediates and partials";
+    let exec = Exec::driver();
+    let free = WorkerWidth::beside_live(group_bytes, 0, budget);
+    let width = free.within(transient_share(free.budget_bytes, Share::Quarter));
+    let tiled = exec.full_rounds(ngroups, &width);
+    let _charge = width.charge_held(WHAT, tiled.max(1));
+    exec.tiles(WHAT, tiled, width, &group, |_, part| fold(part));
+    for g in tiled..ngroups {
+        fold(group(g));
+    }
 }
 
 /// The `ov`, `oo` and `vv` RI blocks of one operator, `(naux, n·m)` each, the
@@ -240,7 +269,6 @@ impl ResponseOperator<'_> {
         });
         let (rows, group_bytes) = exchange_groups(naux, (nocc, nvir), nvec, self.budget);
         let ngroups = naux.div_ceil(rows).max(1);
-        let label = "TDDFT exchange product: group intermediates and partials";
         let group = |g: usize| (g * rows, ((g + 1) * rows).min(naux));
         let (b_ov, b_oo) = (t.b_ov, t.b_oo);
         let mut ka = Array2::<f64>::zeros((nocc, width));
@@ -248,10 +276,10 @@ impl ResponseOperator<'_> {
             t.vv()?.for_each_panel(|a0, b_vv| {
                 let na = b_vv.ncols() / nvir;
                 let mut part = Array2::<f64>::zeros((nocc, nvec * na));
-                fold_groups_in_bands(
-                    label,
+                fold_exchange_groups(
                     ngroups,
                     group_bytes,
+                    self.budget,
                     |g| exchange_a_group((b_oo, b_vv), group(g), &xj, nvec),
                     |o| part += &o,
                 );
@@ -264,10 +292,10 @@ impl ResponseOperator<'_> {
         }
         let mut kb = Array2::<f64>::zeros((nocc, width));
         if want.b {
-            fold_groups_in_bands(
-                label,
+            fold_exchange_groups(
                 ngroups,
                 group_bytes,
+                self.budget,
                 |g| exchange_b_group(b_ov, group(g), &xj, nvec),
                 |o| kb += &o,
             );
@@ -423,6 +451,55 @@ mod tests {
         }
     }
 
+    /// The groups of an exchange product run as tiles in whole rounds of the
+    /// pool and one at a time after them, are folded in order, and give the
+    /// same bits on 1, 2 and 6 threads: 14 groups are 14 + 0, 14 + 0 and
+    /// 12 + 2. FAILS if a group's bits depend on where its GEMMs run, or if the
+    /// left-over groups are dropped or folded first.
+    #[test]
+    fn exchange_groups_fill_the_pool_and_keep_order_and_bits() {
+        use ferric_core::exec::{in_pool, on_driver};
+        let (ngroups, nocc, nvir, nvec) = (14, 5, 13, 3);
+        let naux = ngroups * PAIR_SUM_BLOCK;
+        let f = |r: usize, c: usize| ((r * 31 + c * 17 + 3) as f64).sin();
+        let b_ov = Array2::from_shape_fn((naux, nocc * nvir), |(r, c)| f(r, c));
+        let b_oo = Array2::from_shape_fn((naux, nocc * nocc), |(r, c)| f(r, c + 5));
+        let b_vv = Array2::from_shape_fn((naux, nvir * nvir), |(r, c)| f(r, c + 9));
+        let x = Array2::from_shape_fn((nocc * nvir, nvec), |(r, c)| f(c, r));
+        let mut first: Option<Vec<u64>> = None;
+        for (threads, tiled) in [(1, 14), (2, 14), (6, 12)] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let (seen, (ka, kb)) = in_pool(&pool, || {
+                let mut seen = Vec::new();
+                fold_exchange_groups(
+                    ngroups,
+                    64,
+                    None,
+                    |g| Array2::from_elem((1, 1), (2 * g + usize::from(on_driver())) as f64),
+                    |p| seen.push(p[(0, 0)] as usize),
+                );
+                let vv = VvFactor::whole(b_vv.clone(), nvir, "test vv").unwrap();
+                let op = bare_exchange(&b_ov, &b_oo, &vv, (nocc, nvir));
+                let want = Want { a: true, b: true };
+                (seen, op.exchange(op.coul, &x, want).unwrap())
+            });
+            let want: Vec<usize> = (0..ngroups)
+                .map(|g| 2 * g + usize::from(g >= tiled))
+                .collect();
+            assert_eq!(seen, want, "{threads} threads");
+            let bits: Vec<u64> = ka.iter().chain(&kb).map(|v| v.to_bits()).collect();
+            assert!(ka.iter().any(|v| v.abs() > 1e-3));
+            assert_eq!(
+                first.get_or_insert_with(|| bits.clone()),
+                &bits,
+                "{threads} threads"
+            );
+        }
+    }
+
     /// Catches: a group width that follows the budget (it was every function
     /// that fitted a sixteenth of it, read again at each product and never the
     /// caller's), so that two budgets sum over P in different groups; and a
@@ -488,15 +565,15 @@ mod tests {
             None => VvFactor::whole(b_vv.clone(), nvir, "test vv").unwrap(),
         };
         let run = |rows: Option<usize>, threads: usize| {
-            rayon::ThreadPoolBuilder::new()
+            let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
                 .build()
-                .unwrap()
-                .install(|| {
-                    let vv = factor(rows);
-                    let op = bare_exchange(&b_ov, &b_oo, &vv, (nocc, nvir));
-                    op.exchange(op.coul, &x, want).unwrap()
-                })
+                .unwrap();
+            ferric_core::exec::in_pool(&pool, || {
+                let vv = factor(rows);
+                let op = bare_exchange(&b_ov, &b_oo, &vv, (nocc, nvir));
+                op.exchange(op.coul, &x, want).unwrap()
+            })
         };
         let ((ka1, kb1), (ka4, kb4)) = (run(None, 1), run(None, 4));
         let ((kac, kbc), (kac4, _)) = (run(Some(5), 1), run(Some(5), 4));

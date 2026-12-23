@@ -458,9 +458,11 @@ not included.
 | Carter-Fenk, JPCA 129, 7251 (2025), eqs. 7 and 14 | the method and the hh truncation |
 | `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py` | claims 6, 8, 9 and 11 |
 
-**Known limits (2026-12-17).** The CLI and Python run closed shell only; the
-open-shell solver `u_linlccd` is library-only and the closed-shell RI solver
-refuses an unrestricted reference. The exact-integral route
+**Known limits (2026-12-22).** The CLI and Python reach the open-shell
+solver `u_linlccd` through `u_linlccd_on` for the variants `hh` and
+`drivers-only` on a converged UHF reference (the two with a PySCF and numpy
+reference test); the open-shell `full` has only a recorded value and is not
+exposed, and the closed-shell RI solver refuses an unrestricted reference. The exact-integral route
 (`linlccd_integrals = "exact"`) is reachable from the CLI and the library,
 not from Python. LinLCCD keeps no ring terms by design; the ring-retaining
 linearized doubles is CEPA(0). No program we can run

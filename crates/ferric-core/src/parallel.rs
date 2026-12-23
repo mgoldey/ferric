@@ -345,7 +345,7 @@ impl ParallelContext {
             .map_err(|e| {
                 crate::FerricError::Libint(format!("rank-aware rayon pool build failed: {e}"))
             })?;
-        Ok(pool.install(f))
+        Ok(crate::exec::in_pool(&pool, f))
     }
 
     /// All-reduce-sum `data` in place across the active MPI world. No-op when

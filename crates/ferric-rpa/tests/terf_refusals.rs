@@ -29,15 +29,10 @@ use ferric_rpa::{Chi0Backend, Chi0Sparsity};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::ScfResult;
+use ferric_testkit::paths::use_terf_tables;
 
 const H2: &str = "2\nH2\nH 0 0 0\nH 0 0 0.74\n";
 const OH: &str = "2\nOH\nO 0 0 0\nH 0 0 0.97\n";
-
-fn tables() -> bool {
-    std::env::var("FERRIC_TERF_TABLE_DIR")
-        .map(|d| std::path::Path::new(&d).join("16_4_2.bin").exists())
-        .unwrap_or(false)
-}
 
 struct Sys {
     mol: Molecule,
@@ -205,10 +200,7 @@ fn erf_b_is_not_refused_for_the_same_options() {
 /// are not refused. Needs the terf tables to run to the end.
 #[test]
 fn terf_t_is_not_refused_for_the_same_options() {
-    if !tables() {
-        eprintln!("SKIP terf_t_is_not_refused_for_the_same_options: terf tables absent");
-        return;
-    }
+    use_terf_tables();
     let sys = h2();
     let mut cfg = RsMp2RpaConfig {
         attenuator: Attenuator::Terf,

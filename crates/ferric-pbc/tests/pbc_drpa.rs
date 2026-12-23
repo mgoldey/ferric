@@ -8,7 +8,7 @@
 //!
 //! Triclinic 4H, ONE primitive s (α = 0.5) per H, aux = every periodic pair
 //! product (as in `pbc_mp2.rs`): dRPA from the RS-GDF B through ferric-rpa's
-//! frequency integral (Lanczos eigensolve, log-det summands) must equal dRPA
+//! frequency integral (dense eigensolve, log-det summands) must equal dRPA
 //! from the exact dense pure-AFT `(ia|jb)` through the PLASMON formula
 //! (prototype 1.7e-13 / 3.3e-13; asserted 1e-11). The two sides share no ERI
 //! construction, no MO transform and no energy formula.
@@ -64,7 +64,7 @@
 //! ```text
 //! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-rpa --lib
 //! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-rpa \
-//!     --test pdep_rpa --test lanczos --test freq_quad_parallel \
+//!     --test pdep_rpa --test dense_vs_projected --test freq_quad_parallel \
 //!     --test mwe_rpa_pool_is_inert_without_a_pool --test p5_parallel_determinism
 //! ```
 
@@ -74,11 +74,11 @@ use common::*;
 use ferric_core::basis;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::dense_eri::dense_ao_eri;
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::site_basis::SiteBasis;
-use ferric_mp2::canonical::dense_ao_eri;
-use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+use ferric_mp2::rimp2::compute_rpa_intermediates;
 use ferric_pbc::dense_aft::{
     DenseAftEri, ExxDiv, DEFAULT_DENSE_AFT_MAX_BYTES, DEFAULT_DENSE_AFT_PRECISION,
 };
@@ -853,16 +853,12 @@ fn run_pdep_rpa_from_parts_reproduces_the_molecular_path_bitwise() {
     // Exactly the config gamma_drpa hands to ferric-rpa.
     let cfg = pdep_config(DEFAULT_GAMMA_DRPA_QUAD_POINTS, AMPLE);
     let inter = compute_rpa_intermediates(
-        &mol,
         &obs,
         &dfbs,
         op,
         &rhf,
-        &RiMp2Config {
-            frozen_core: cfg.frozen_core,
-            memory_budget_bytes: cfg.memory_budget_bytes,
-            ..Default::default()
-        },
+        &rhf.orbital_spaces(&mol, cfg.frozen_core).unwrap(),
+        cfg.memory_budget_bytes,
     )
     .unwrap();
     let (nocc, nvir) = (inter.nocc, inter.nvir);
@@ -921,8 +917,8 @@ fn run_pdep_rpa_from_parts_reproduces_the_molecular_path_bitwise() {
     };
     refuse(&c, eo, ev, "Boys sparsity");
     let mut c = cfg.clone();
-    c.eigensolver = Eigensolver::Davidson;
-    refuse(&c, eo, ev, "Davidson");
+    c.eigensolver = Eigensolver::Projected;
+    refuse(&c, eo, ev, "projected eigensolver");
     refuse(&cfg, &eps[..nocc + 1], ev, "wrong occupied count");
     let gapless = vec![ev[0]; nocc];
     refuse(&cfg, &gapless, ev, "zero gap");

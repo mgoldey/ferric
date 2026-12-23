@@ -51,10 +51,10 @@ use crate::rsgdf::kpoint::{KRsGdf, KRsGdfConfig};
 use crate::timing::{PbcTimings, StageClock};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_solve::diis::Diis;
 use ndarray::{s, Array2};
 use ndarray_linalg::{Eigh, UPLO};
 use num_complex::Complex64;
-use std::collections::VecDeque;
 
 /// Coulomb + exchange builder for the k-point SCF: J needs only the
 /// k-summed density (q = 0), K needs every `(k, k')` pair, so one trait
@@ -502,82 +502,34 @@ pub(crate) fn orthogonalizers_with_report(
     Ok((x, report))
 }
 
-/// DIIS over stacked k blocks with real weights.
+/// Relative pivot below which the k-point DIIS equations count as singular.
+const KDIIS_PIVOT_RTOL: f64 = 1e-14;
+
+/// DIIS over stacked k blocks with real weights: the shared [`Diis`] on the
+/// real and imaginary parts of the blocks, whose dot product is
+/// `Σ_blocks Re tr(Aᴴ B)`.
 pub(crate) struct KDiis {
-    cap: usize,
-    focks: VecDeque<Vec<Array2<Complex64>>>,
-    errs: VecDeque<Vec<Array2<Complex64>>>,
+    /// `None` when extrapolation is disabled.
+    diis: Option<Diis>,
 }
 
-/// Real inner product `Σ_blocks Re tr(Aᴴ B)` over stacked k blocks (the DIIS
-/// Gram element).
-fn gram(a: &[Array2<Complex64>], b: &[Array2<Complex64>]) -> f64 {
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| {
-            x.iter()
-                .zip(y.iter())
-                .map(|(p, q)| (p.conj() * q).re)
-                .sum::<f64>()
-        })
-        .sum()
-}
-
-/// Solve the bordered DIIS system on the newest `m` vectors (Gram block
-/// normalised to unit scale); `None` if singular.
-fn diis_coeffs(b: &[Vec<f64>]) -> Option<Vec<f64>> {
-    let m = b.len();
-    let dim = m + 1;
-    let scale = b
+/// The blocks as one real column, `re, im` interleaved in block and row order.
+fn to_column(blocks: &[Array2<Complex64>]) -> Array2<f64> {
+    let v: Vec<f64> = blocks
         .iter()
-        .flat_map(|r| r.iter())
-        .fold(0.0_f64, |a, x| a.max(x.abs()));
-    if !(scale > 0.0) || !scale.is_finite() {
-        return None;
-    }
-    let mut a = vec![0.0_f64; dim * dim];
-    let mut rhs = vec![0.0_f64; dim];
-    for i in 0..m {
-        for j in 0..m {
-            a[i * dim + j] = b[i][j] / scale;
-        }
-        a[i * dim + m] = 1.0;
-        a[m * dim + i] = 1.0;
-    }
-    rhs[m] = 1.0;
-    // Gaussian elimination with partial pivoting.
-    for col in 0..dim {
-        let piv = (col..dim)
-            .max_by(|&x, &y| a[x * dim + col].abs().total_cmp(&a[y * dim + col].abs()))?;
-        if a[piv * dim + col].abs() < 1e-14 {
-            return None;
-        }
-        if piv != col {
-            for c in 0..dim {
-                a.swap(piv * dim + c, col * dim + c);
-            }
-            rhs.swap(piv, col);
-        }
-        for r in (col + 1)..dim {
-            let f = a[r * dim + col] / a[col * dim + col];
-            if f != 0.0 {
-                for c in col..dim {
-                    a[r * dim + c] -= f * a[col * dim + c];
-                }
-                rhs[r] -= f * rhs[col];
-            }
-        }
-    }
-    let mut x = vec![0.0_f64; dim];
-    for r in (0..dim).rev() {
-        let mut acc = rhs[r];
-        for c in (r + 1)..dim {
-            acc -= a[r * dim + c] * x[c];
-        }
-        x[r] = acc / a[r * dim + r];
-    }
-    let c: Vec<f64> = x[..m].to_vec();
-    c.iter().all(|v| v.is_finite()).then_some(c)
+        .flat_map(|b| b.iter().flat_map(|z| [z.re, z.im]))
+        .collect();
+    let n = v.len();
+    Array2::from_shape_vec((n, 1), v).expect("one column")
+}
+
+/// The inverse of [`to_column`], for blocks shaped like `like`.
+fn from_column(column: &Array2<f64>, like: &[Array2<Complex64>]) -> Vec<Array2<Complex64>> {
+    let mut parts = column.iter().copied();
+    let mut next = || parts.next().expect("the column holds every block");
+    like.iter()
+        .map(|b| Array2::from_shape_simple_fn(b.dim(), || Complex64::new(next(), next())))
+        .collect()
 }
 
 impl KDiis {
@@ -585,56 +537,21 @@ impl KDiis {
     /// extrapolation (`step` returns its input).
     pub(crate) fn new(cap: usize) -> Self {
         Self {
-            cap,
-            focks: VecDeque::new(),
-            errs: VecDeque::new(),
+            diis: (cap >= 2).then(|| Diis::new(cap).pivot_rtol(KDIIS_PIVOT_RTOL)),
         }
     }
 
-    /// Pushes the Fock blocks `f` and error blocks `e`, drops the oldest beyond
-    /// `cap`, and returns the DIIS-extrapolated Fock. Returns `f` unchanged when
-    /// fewer than two vectors are stored or every subspace down to size 2 is
-    /// singular (the oldest vector is dropped on each singular attempt).
+    /// The DIIS-extrapolated Fock blocks after adding `f` with error `e`; `f`
+    /// itself while there is nothing to extrapolate from.
     pub(crate) fn step(
         &mut self,
         f: &[Array2<Complex64>],
         e: &[Array2<Complex64>],
     ) -> Vec<Array2<Complex64>> {
-        if self.cap < 2 {
-            return f.to_vec();
+        match &mut self.diis {
+            Some(diis) => from_column(&diis.step(&to_column(f), &to_column(e)), f),
+            None => f.to_vec(),
         }
-        self.focks.push_back(f.to_vec());
-        self.errs.push_back(e.to_vec());
-        while self.focks.len() > self.cap {
-            self.focks.pop_front();
-            self.errs.pop_front();
-        }
-        let len = self.errs.len();
-        if len < 2 {
-            return f.to_vec();
-        }
-        // Newest m vectors, m = len … 2 (drop the oldest on a singular B).
-        for m in (2..=len).rev() {
-            let off = len - m;
-            let b: Vec<Vec<f64>> = (0..m)
-                .map(|i| {
-                    (0..m)
-                        .map(|j| gram(&self.errs[off + i], &self.errs[off + j]))
-                        .collect()
-                })
-                .collect();
-            if let Some(c) = diis_coeffs(&b) {
-                let mut out: Vec<Array2<Complex64>> =
-                    f.iter().map(|x| Array2::zeros(x.dim())).collect();
-                for (i, ci) in c.iter().enumerate() {
-                    for (o, fi) in out.iter_mut().zip(&self.focks[off + i]) {
-                        o.scaled_add(Complex64::new(*ci, 0.0), fi);
-                    }
-                }
-                return out;
-            }
-        }
-        f.to_vec()
     }
 }
 
@@ -1078,15 +995,56 @@ mod tests {
 
     use super::*;
 
+    /// `KDiis` against the minimum of `‖c e₀ + (1 - c) e₁‖²`,
+    /// `c = <e₁, e₁ - e₀> / ‖e₁ - e₀‖²` with `<A, B> = Σ_k Re tr(Aᴴ B)`: the
+    /// phases of the blocks matter, so dropping an imaginary part fails.
     #[test]
-    fn diis_coeffs_sum_to_one_and_reject_singular() {
-        let b = vec![vec![2.0, 0.5], vec![0.5, 1.0]];
-        let c = diis_coeffs(&b).unwrap();
-        assert!((c.iter().sum::<f64>() - 1.0).abs() < 1e-14);
-        // minimiser of cᵀBc on Σc = 1: c ∝ B⁻¹ 1
-        let (d0, d1) = (1.0 - 0.5, 2.0 - 0.5);
-        assert!((c[0] - d0 / (d0 + d1)).abs() < 1e-14, "{c:?}");
-        assert!(diis_coeffs(&[vec![0.0, 0.0], vec![0.0, 0.0]]).is_none());
+    fn kdiis_minimizes_the_stacked_complex_error() {
+        let z = |re: f64, im: f64| Complex64::new(re, im);
+        let row = |v: [Complex64; 2]| Array2::from_shape_vec((1, 2), v.to_vec()).unwrap();
+        let e = [
+            [
+                row([z(1.0, 0.5), z(0.0, -2.0)]),
+                row([z(0.3, 0.0), z(1.0, 1.0)]),
+            ],
+            [
+                row([z(0.2, -1.0), z(0.5, 0.4)]),
+                row([z(-0.6, 0.7), z(0.0, 0.1)]),
+            ],
+        ];
+        let f = [
+            [
+                row([z(1.0, 2.0), z(3.0, 4.0)]),
+                row([z(5.0, 6.0), z(7.0, 8.0)]),
+            ],
+            [
+                row([z(-1.0, 1.0), z(0.0, 2.0)]),
+                row([z(4.0, -3.0), z(0.5, 0.0)]),
+            ],
+        ];
+        let dot = |a: &[Array2<Complex64>], b: &[Array2<Complex64>]| -> f64 {
+            let pairs = a.iter().flatten().zip(b.iter().flatten());
+            pairs.map(|(p, q)| (p.conj() * q).re).sum()
+        };
+        let de: Vec<_> = e[1].iter().zip(&e[0]).map(|(b, a)| b - a).collect();
+        let c = dot(&e[1], &de) / dot(&de, &de);
+
+        let mut diis = KDiis::new(4);
+        assert_eq!(diis.step(&f[0], &e[0]), f[0].to_vec());
+        let got = diis.step(&f[1], &e[1]);
+        for ((g, a), b) in got.iter().zip(&f[0]).zip(&f[1]) {
+            let want = a.mapv(|v| v * c) + b.mapv(|v| v * (1.0 - c));
+            for (g, w) in g.iter().zip(&want) {
+                assert!((g - w).norm() < 1e-13, "{g} against {w}");
+            }
+        }
+        // Two equal errors leave nothing to extrapolate, nor does a history of one.
+        let mut same = KDiis::new(4);
+        same.step(&f[0], &e[0]);
+        assert_eq!(same.step(&f[1], &e[0]), f[1].to_vec());
+        let mut off = KDiis::new(1);
+        off.step(&f[0], &e[0]);
+        assert_eq!(off.step(&f[1], &e[1]), f[1].to_vec());
     }
 
     #[test]

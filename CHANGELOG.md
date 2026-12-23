@@ -45,6 +45,12 @@ the files only.
 
 ### Added
 
+- **Dropped basis functions are reported.** An SCF in a nearly linearly
+  dependent basis drops functions; it now says so: a `lindep` output line
+  (threshold, functions kept and dropped, smallest overlap eigenvalue kept), a
+  `lindep` run-log record, a `lindep` entry among the certificate's
+  approximations, and `n_retained` / `n_dropped` on the Python `RhfResult`,
+  `UhfResult` and `DftResult`. Nothing is added when every function is kept.
 - **ROHF-MP2 from the CLI and Python.** `[mp2] reference = "rohf"` and
   `run_rimp2(reference="rohf")` run open-shell `rimp2` energies on ROHF
   orbitals; the block `ferric.singles_energy` gives one spin's singles term.

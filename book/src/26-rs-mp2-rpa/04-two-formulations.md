@@ -590,7 +590,7 @@ RHF reference; the open-shell row of that page is an anchor, outside the
 
 The grade covers an RHF reference with exact J and K, the erf attenuator at
 the default $\omega$, either formulation, frozen core 0, `trunc_thresh` 0 or
-below, the Lanczos eigensolver, the dense $\chi_0$ backend and sparsity, and
+below, the dense eigensolver, the dense $\chi_0$ backend and sparsity, and
 Gauss–Legendre quadrature with $u_0 = 0.5$ and 20 or 40 points. Runs with
 PDEP truncation (`trunc_thresh` above 0) are outside this scope.
 The terf split is checked by its limits and, for B's long range, by the

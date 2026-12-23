@@ -98,11 +98,11 @@ mod slater_proatom;
 pub use hirshfeld_grid::{
     atomic_effective_volumes_hirshfeld, atomic_effective_volumes_hirshfeld_on_grid,
     estimate_hirshfeld_grid_scan_bytes, estimate_hirshfeld_volume_gradient_bytes,
-    hirshfeld_charges, hirshfeld_i_charges, hirshfeld_volume_density_derivative,
-    hirshfeld_volume_gradient, hirshfeld_volume_grid, hirshfeld_volume_grid_config,
-    mbd_volume_grid, nbf_for_basis, preflight_hirshfeld_grid_scan,
-    preflight_hirshfeld_grid_scan_reserved, HIRSHFELD_GRAD_CHUNK_POINTS,
-    HIRSHFELD_VOLUME_CHUNK_POINTS,
+    hirshfeld_charges, hirshfeld_charges_report, hirshfeld_i_charges, hirshfeld_i_charges_report,
+    hirshfeld_volume_density_derivative, hirshfeld_volume_gradient, hirshfeld_volume_grid,
+    hirshfeld_volume_grid_config, mbd_volume_grid, nbf_for_basis, preflight_hirshfeld_grid_scan,
+    preflight_hirshfeld_grid_scan_reserved, HirshfeldCharges, HirshfeldIConfig, HirshfeldIResult,
+    HIRSHFELD_GRAD_CHUNK_POINTS, HIRSHFELD_VOLUME_CHUNK_POINTS,
 };
 pub use slater_proatom::SlaterProatom;
 
@@ -1147,7 +1147,7 @@ pub fn scf_proatom_provider<'a>(
         // S atom at aug-cc-pVDZ took 179 s with RAYON_NUM_THREADS=8 vs 9.6 s
         // with 1.
         let adens = match rayon::ThreadPoolBuilder::new().num_threads(1).build() {
-            Ok(pool) => pool.install(solve),
+            Ok(pool) => ferric_core::exec::in_pool(&pool, solve),
             Err(_) => solve(),
         }?;
         spherically_averaged_proatom(z, bs, &adens, &radii).ok()

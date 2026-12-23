@@ -1,8 +1,7 @@
 //! Confirms the CLI prints a one-line epistemic-status warning on stderr for
 //! Smoke/Stub-grade `method.kind` values (per docs/VALIDATION.md), and stays
-//! silent for Proven/Proven (narrow) methods. See
-//! `crates/ferric-cli/src/lib.rs`'s `EPISTEMIC_WARNINGS` table (was
-//! main.rs -- moved to a [lib] target so ferric-python could depend on it).
+//! silent for Proven/Proven (narrow) methods. The text is the `warning` column
+//! of the method table (`crates/ferric-cli/src/methods.rs`).
 
 use std::path::PathBuf;
 use std::process::Command;

@@ -21,7 +21,7 @@
 //! If the implementation is BROKEN in the most likely way — a migrated gate
 //! that treats "no pool" as "no memory available" (`try_reserve` returning
 //! `None`, or `global_available_bytes()` unwrapped to 0) — then
-//! `lanczos_panel_width` and `quad_panel_width` would collapse to their
+//! `static_eigs::panel_width` and `quad_panel_width` would collapse to their
 //! minimum widths. Those widths fix the accumulation order of the paneled
 //! `naux x naux` dielectric assembly and of the frequency-quadrature fold, so
 //! the correlation energy would move at ~1e-12..1e-9 Ha. That prediction
@@ -48,7 +48,7 @@ use ferric_scf::screening::SchwarzBounds;
 use ferric_testkit::pool::CleanSlot;
 
 /// A PDEP-RPA correlation energy on water/cc-pVDZ with the cc-pvdz-ri aux
-/// basis. Big enough that the preflight, the Lanczos panel and the frequency
+/// basis. Big enough that the preflight, the eigensolve and the frequency
 /// quadrature all run for real; small enough to be a test.
 fn run_rpa() -> f64 {
     let ctx = ParallelContext::default();
@@ -68,7 +68,6 @@ fn run_rpa() -> f64 {
         },
         frozen_core: 0,
         trunc_thresh: 0.0,
-        eigensolver_conv_thresh: 1e-10,
         ..Default::default()
     };
     run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg)

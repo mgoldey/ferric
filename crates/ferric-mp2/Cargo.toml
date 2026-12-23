@@ -11,6 +11,7 @@ workspace = true
 ferric-core = { path = "../ferric-core" }
 ferric-integrals = { path = "../ferric-integrals" }
 ferric-scf = { path = "../ferric-scf" }
+ferric-solve = { path = "../ferric-solve" }
 # att_vv10.rs (attenuated MP2 + VV10, "MP2-V") needs the VV10 nonlocal
 # functional and the Becke-Lebedev grid it integrates on. NO CYCLE: ferric-dft
 # depends only on ferric-core + ferric-integrals (it takes ferric-scf as a

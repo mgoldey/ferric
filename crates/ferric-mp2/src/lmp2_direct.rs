@@ -3794,7 +3794,7 @@ fn group_owners(
     // The one cost-weighted contiguous split of the distributed stages (the
     // RI-MP2 aux-shell and occupied ownership use it too).
     let sorted: Vec<f64> = order.iter().map(|&g| weight[g]).collect();
-    let cuts = crate::mpi_rimp2::contiguous_cost_split(&sorted, size);
+    let cuts = ferric_tensors::dist::contiguous_cost_split(&sorted, size);
     let mut owner = vec![0usize; group_list.len()];
     for (r, run) in cuts.windows(2).enumerate() {
         for &g in &order[run[0]..run[1]] {

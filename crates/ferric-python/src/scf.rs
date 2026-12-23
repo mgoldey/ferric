@@ -138,18 +138,7 @@ pub(crate) fn scf_exit_summary(r: &ScfResult) -> String {
 /// span of either spin. `None` without a convergence record.
 pub(crate) fn scf_stationarity_tol(r: &ScfResult) -> Option<f64> {
     let c = r.convergence?;
-    let span = |eps: &[f64]| {
-        if eps.is_empty() {
-            0.0
-        } else {
-            let (lo, hi) = eps
-                .iter()
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &e| {
-                    (l.min(e), h.max(e))
-                });
-            hi - lo
-        }
-    };
+    let span = ferric_scf::result::eps_span;
     let span = span(&r.eps_alpha).max(r.eps_beta.as_deref().map_or(0.0, span));
     Some(ferric_scf::result::stationarity_tol(
         c.energy_conv,
@@ -157,6 +146,12 @@ pub(crate) fn scf_stationarity_tol(r: &ScfResult) -> Option<f64> {
         r.mos_alpha.nrows(),
         span,
     ))
+}
+
+/// Orbitals kept and basis functions dropped by the SCF that returned `c`.
+pub(crate) fn retained_and_dropped(c: &Array2<f64>) -> PyResult<(usize, usize)> {
+    let kept = ferric_core::orbitals::retained_mo_count(c).map_err(make_err)?;
+    Ok((kept, c.nrows() - kept))
 }
 
 /// Result of a closed-shell RHF (or `run_ksdft` KS-DFT) calculation.
@@ -301,6 +296,20 @@ pub(crate) fn df_guess_dict(
 
 #[pymethods]
 impl PyRhfResult {
+    /// Molecular orbitals the SCF kept. Below the number of basis functions
+    /// when the basis is nearly linearly dependent; the MO columns after
+    /// these are zero and carry the placeholder energy 1e6.
+    #[getter]
+    fn n_retained(&self) -> PyResult<usize> {
+        retained_and_dropped(&self.scf_data.mos_alpha).map(|(kept, _)| kept)
+    }
+    /// Basis functions the SCF dropped as linearly dependent: 0 for a
+    /// well-conditioned basis. When it is not 0 the certificate's `lindep`
+    /// entry gives the cutoff and the smallest overlap eigenvalue kept.
+    #[getter]
+    fn n_dropped(&self) -> PyResult<usize> {
+        retained_and_dropped(&self.scf_data.mos_alpha).map(|(_, dropped)| dropped)
+    }
     /// The DF-guess pre-stage (`df_guess=`): `{"ran", "reason", "aux",
     /// "df_iterations", "df_converged", "df_energy", "fallback"}`. `ran`
     /// says whether the exact SCF started from the density-fitted
@@ -341,12 +350,14 @@ impl PyRhfResult {
     fn density<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         PyArray2::from_array(py, &self.scf_data.density_total)
     }
-    /// Molecular orbital energies (Hartree) as a 1D numpy array, ascending order.
+    /// Molecular orbital energies (Hartree) as a 1D numpy array: occupied, then
+    /// virtual, each block ascending (the whole list too, unless maximum
+    /// overlap held a non-aufbau state).
     fn orbital_energies<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_vec(py, self.scf_data.eps_alpha.clone())
     }
-    /// MO coefficient matrix C (n_bf × n_mo), column k = MO k in ascending
-    /// energy order — the same matrix the Rust post-HF drivers consume.
+    /// MO coefficient matrix C (n_bf × n_mo), column k = MO k in the order of
+    /// `orbital_energies()` — the same matrix the Rust post-HF drivers consume.
     fn mo_coefficients<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         PyArray2::from_array(py, &self.scf_data.mos_alpha)
     }
@@ -713,6 +724,25 @@ pub(crate) fn parse_eri(s: Option<&str>) -> PyResult<ferric_scf::incore_jk::EriM
     })
 }
 
+/// The kwargs `{prefix}stability_max_iter` / `{prefix}stability_max_subspace`
+/// (the CLI's `stability_max_*` keys): `ValueError` out of range, or when
+/// `runs` is false and no stability eigensolve would read them.
+pub(crate) fn stability_limits(
+    prefix: &str,
+    runs: bool,
+    max_iter: Option<usize>,
+    max_subspace: Option<usize>,
+) -> PyResult<ferric_scf::stability::StabilityLimits> {
+    if !runs && (max_iter.is_some() || max_subspace.is_some()) {
+        return Err(crate::errors::input_err(format!(
+            "{prefix}stability_max_iter and {prefix}stability_max_subspace limit a stability \
+             eigensolve that this call does not run; leave them out or turn the check on"
+        )));
+    }
+    ferric_scf::stability::StabilityLimits::from_keys(max_iter, max_subspace)
+        .map_err(|e| crate::errors::input_err(format!("{prefix}{e}")))
+}
+
 /// Strict parse of a `gc_rotation` kwarg (exactly `"auto"`, `"rot1"` or
 /// `"off"`, as `[scf] gc_rotation`); `None` leaves `RhfConfig::gc_rotation` unset
 /// (`FERRIC_GC_ROTATE`, then `"auto"`), the library default.
@@ -857,6 +887,13 @@ pub(crate) fn parse_relativistic(
 ///     saddle of the orbital Hessian, follow the downhill eigenvector and
 ///     re-converge, keeping the lowest state. Default False.
 ///
+///     stability_max_iter / stability_max_subspace: iterations (default 100) and
+///     vectors held (default 40, at least 4) of that check's eigensolve. One that
+///     reaches them without confirming its lowest eigenvalue goes on once with
+///     twice the iterations and, if the memory budget holds it, twice the
+///     subspace; only then is the check INDETERMINATE. ValueError without
+///     stability_descent=True.
+///
 ///     df_j_aux / df_k_aux: an aux basis name selects RI-J / RI-K; "" / "exact" /
 ///     "none" / "off" / "conventional" select conventional four-centre integrals
 ///     (the same spellings run_dft accepts, also for run_uhf / run_rohf).
@@ -922,6 +959,7 @@ pub(crate) fn parse_relativistic(
     guess_basis=None, guess_projection=None, ri_j_precision=None, dm0=None,
     with_gradient=false, eri=None, relativistic=None, fock_hook_grad=None,
     gc_rotation=None, gc_kernel=None, df_guess=None,
+    stability_max_iter=None, stability_max_subspace=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rhf(
@@ -970,6 +1008,8 @@ pub(crate) fn run_rhf(
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
     df_guess: Option<bool>,
+    stability_max_iter: Option<usize>,
+    stability_max_subspace: Option<usize>,
 ) -> PyResult<PyObject> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_rhf", dm0.is_some(), guess, guess_basis)?;
@@ -1049,6 +1089,12 @@ pub(crate) fn run_rhf(
         .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
         .py()?;
     config.gc_rotation = parse_gc_rotation(gc_rotation)?;
+    config.stability_limits = stability_limits(
+        "",
+        stability_descent == Some(true),
+        stability_max_iter,
+        stability_max_subspace,
+    )?;
     config.gc_kernel = parse_gc_kernel(gc_kernel)?;
     if with_gradient {
         config = scf_gradient_config("run_rhf", ScfGradientKind::Rhf, &config, fock_hook)?;
@@ -1120,10 +1166,9 @@ pub(crate) enum ScfGradientKind {
 /// derivative of the reported energy. Refused before the SCF: a `fock_hook`
 /// whose settings the hooked solve refuses
 /// ([`ferric_scf::rhf::validate_fock_hook`]); for RHF, `symmetry=True` /
-/// `irrep_nelec` (the result lives in the symmetry frame), `smearing_sigma`
-/// and `mom_after_iter` (the closed-shell energy-weighted density takes the
-/// lowest `nocc` orbitals fully occupied); a COSX setup the gradient cannot
-/// differentiate (`preflight_cosx_*`). A COSX final-grid pass is dropped
+/// `irrep_nelec` (the result lives in the symmetry frame); and what
+/// `preflight_cosx_*` refuses (closed-shell smearing and MOM occupations, a
+/// COSX setup the gradient cannot differentiate). A COSX final-grid pass is dropped
 /// (`gradient_task_config`), so the energy and gradient share the SCF grid.
 pub(crate) fn scf_gradient_config(
     who: &str,
@@ -1143,16 +1188,6 @@ pub(crate) fn scf_gradient_config(
     if matches!(kind, ScfGradientKind::Rhf) {
         if config.symmetry || config.irrep_nelec.is_some() {
             return refuse("symmetry=True / irrep_nelec (the result lives in the symmetry frame)");
-        }
-        if config.smearing_sigma.is_some() {
-            return refuse(
-                "smearing_sigma (the closed-shell gradient assumes integer aufbau occupations)",
-            );
-        }
-        if config.mom_after_iter > 0 {
-            return refuse(
-                "mom_after_iter (the closed-shell gradient assumes the aufbau occupied set)",
-            );
         }
     }
     let preflight = match kind {
@@ -1700,6 +1735,20 @@ stored_method_result!(PyUhfResult, total_energy: energy, certificate: certificat
 
 #[pymethods]
 impl PyUhfResult {
+    /// Molecular orbitals the SCF kept. Below the number of basis functions
+    /// when the basis is nearly linearly dependent; the MO columns after
+    /// these are zero and carry the placeholder energy 1e6.
+    #[getter]
+    fn n_retained(&self) -> PyResult<usize> {
+        retained_and_dropped(&self.mos_alpha_data).map(|(kept, _)| kept)
+    }
+    /// Basis functions the SCF dropped as linearly dependent: 0 for a
+    /// well-conditioned basis. When it is not 0 the certificate's `lindep`
+    /// entry gives the cutoff and the smallest overlap eigenvalue kept.
+    #[getter]
+    fn n_dropped(&self) -> PyResult<usize> {
+        retained_and_dropped(&self.mos_alpha_data).map(|(_, dropped)| dropped)
+    }
     #[doc = alias_doc!(energy)]
     #[getter]
     fn total_energy(&self) -> f64 {
@@ -1763,7 +1812,8 @@ impl PyUhfResult {
     fn orbital_energies_beta<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_vec(py, self.eps_beta_data.clone())
     }
-    /// α MO coefficients (n_bf x n_mo), column k = α MO k, ascending energy.
+    /// α MO coefficients (n_bf x n_mo), column k = α MO k: occupied, then
+    /// virtual, each block in ascending energy.
     fn mo_coefficients_alpha<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         PyArray2::from_array(py, &self.mos_alpha_data)
     }
@@ -1823,6 +1873,8 @@ impl PyUhfResult {
 ///                     minimum, exactly as PySCF's own default guess does) and
 ///                     N2+/6-31G. Before this kwarg the repair was unreachable
 ///                     from Python.
+///   stability_max_iter, stability_max_subspace
+///                     The limits of that eigensolve, as in `run_rhf`.
 ///   trah_trigger    None (default) = off. A positive DIIS-error threshold turns
 ///                   on the trust-region augmented-Hessian (TRAH) solver once the
 ///                   DIIS error drops below it. A convergence RESCUE: it wins
@@ -1853,6 +1905,7 @@ impl PyUhfResult {
     fock_hook_grad=None,
     soscf=None, smeared_charges=None, solvent=None, pcm_lebedev_order=None,
     gc_rotation=None, gc_kernel=None,
+    stability_max_iter=None, stability_max_subspace=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_uhf(
@@ -1896,6 +1949,8 @@ pub(crate) fn run_uhf(
     pcm_lebedev_order: Option<usize>,
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
+    stability_max_iter: Option<usize>,
+    stability_max_subspace: Option<usize>,
 ) -> PyResult<PyUhfResult> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_uhf", dm0.is_some(), guess, guess_basis)?;
@@ -1967,6 +2022,12 @@ pub(crate) fn run_uhf(
         .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
         .py()?;
     config.gc_rotation = parse_gc_rotation(gc_rotation)?;
+    config.stability_limits = stability_limits(
+        "",
+        stability_descent == Some(true),
+        stability_max_iter,
+        stability_max_subspace,
+    )?;
     config.gc_kernel = parse_gc_kernel(gc_kernel)?;
     solve_open_shell_entry(
         py,

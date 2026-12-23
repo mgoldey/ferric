@@ -17,7 +17,7 @@
 //!   RS-GDF `B[k, μν]` → `B[k, ia]` ([`crate::mp2::b_ov_from_ao_b`], shared
 //!   with MP2) → a [`ferric_mp2::rimp2::RpaIntermediates`] → ferric-rpa's
 //!   [`ferric_rpa::run_pdep_rpa_from_parts`]: the molecular PDEP-RPA default
-//!   pipeline (full-rank Lanczos eigensolve of ε̃(0), log-det frequency
+//!   pipeline (full-rank dense eigensolve of ε̃(0), log-det frequency
 //!   summands, the same energy integrator) without any molecular basis
 //!   object. Per the prototype:
 //!   - `b_ov` is ALREADY metric-dressed (`B = s^{-1/2} Uᵀ J3ᵀ`); no further
@@ -186,7 +186,7 @@ pub fn pdep_config(quad_points: usize, budget_bytes: usize) -> PdepRpaConfig {
             n_points: quad_points,
             u0: GAMMA_DRPA_QUAD_U0,
         },
-        eigensolver: Eigensolver::Lanczos,
+        eigensolver: Eigensolver::Dense,
         chi0_backend: Chi0Backend::Dense,
         chi0_sparsity: Chi0Sparsity::Dense,
         memory_budget_bytes: Some(budget_bytes),
@@ -396,6 +396,7 @@ pub fn gamma_drpa(
     let nocc_total = (nelec / 2) as usize;
     let nocc = active_occ(nocc_total, cfg.frozen_core)?;
     let first_occ = cfg.frozen_core;
+    let rhf = &*rhf.retained()?;
     let c = rhf.mos_r();
     let eps_in = rhf.eps_r();
     let (nao, nmo) = c.dim();

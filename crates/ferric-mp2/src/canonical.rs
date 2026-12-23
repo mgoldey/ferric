@@ -94,11 +94,11 @@
 //! indexing in the first quarter transform; it would not reduce libint2 work,
 //! which is the ~71% floor. Not attempted -- see the git history for this note.
 
-pub use crate::ao_eri::dense_ao_eri;
 use crate::rimp2::active_occ;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::dense_eri::dense_ao_eri;
 use ferric_integrals::operator::Operator;
 use ferric_scf::ScfResult;
 use ndarray::{Array2, ArrayView2};
@@ -164,12 +164,13 @@ pub fn canonical_mp2(
     rhf: &ScfResult,
     frozen_core: usize,
 ) -> Result<f64, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, frozen_core, "canonical MP2")?;
     let nbas = prep.nbasis();
     let nelec = mol.nelec() as usize;
     let nocc_total = nelec / 2;
     let nocc = active_occ(nocc_total, frozen_core)?;
     let first_occ = frozen_core;
-    let nvir = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
+    let nvir = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
     let eps = rhf.eps_r();
     let c = rhf.mos_r();
 

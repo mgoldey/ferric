@@ -29,7 +29,8 @@ Nor are run_attenuated_rimp2, run_terfc_rimp2, run_scs_mp2,
 run_scs_mp2_2terfc and run_rs_mp2_rpa, which take the same UHF route
 (checked against run_rimp2's UMP2 below). run_ccsd and run_ccsd_t take a UHF
 reference and spin-blocked UCCSD / UCCSD(T) (checked against PySCF in
-test_uccsd.py).
+test_uccsd.py); run_mp3 and run_linlccd likewise take a UHF reference and
+the spin-blocked U-MP3 / LinLCCD (test_open_shell_mp3_linlccd_rpax.py).
 """
 
 from __future__ import annotations
@@ -62,7 +63,6 @@ def triplet_water():
     [
         pytest.param(lambda m, bs, aux: ferric.run_rhf(m, bs), id="run_rhf"),
         pytest.param(lambda m, bs, aux: ferric.run_dft(m, bs, "PBE"), id="run_dft"),
-        pytest.param(lambda m, bs, aux: ferric.run_mp3(m, bs, aux), id="run_mp3"),
         pytest.param(lambda m, bs, aux: ferric.run_ccd(m, bs, aux), id="run_ccd"),
     ],
 )
@@ -80,6 +80,20 @@ def test_triplet_water_ccsd_takes_the_uhf_route(triplet_water, bases):
     r = ferric.run_ccsd(triplet_water, bs, aux)
     assert r.reference == "uhf"
     assert r.spin_components is not None
+
+
+def test_triplet_water_mp3_takes_the_uhf_route(triplet_water, bases):
+    """run_mp3 runs the spin-blocked U-MP3 on the plain UHF `run_uhf` solves.
+
+    Fails if it reverts to the refusal (the call raises "multiplicity 3"), or
+    to the closed-shell kernel (the reference is then the singlet RHF energy).
+    """
+    bs, aux = bases
+    r = ferric.run_mp3(triplet_water, bs, aux)
+    e_uhf = ferric.run_uhf(triplet_water, bs).energy
+    assert abs(r.e_hf - e_uhf) < 1e-6, (r.e_hf, e_uhf)
+    assert r.e_mp2 < 0.0 and r.e_mp3 != 0.0
+    assert abs(r.e_total - (r.e_hf + r.e_mp2 + r.e_mp3)) < 1e-10
 
 
 def test_odd_electron_KS_names_the_multiplicity_not_convergence(bases):

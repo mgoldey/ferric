@@ -16,12 +16,16 @@
 //! which exactly preserves orthonormality.
 
 use crate::engine_pool::EnginePool;
+use crate::newton_cg::solve_newton_system;
 use crate::rhf::PooledPass;
+use crate::rhf_newton::RetainedMos;
 use crate::screening::SchwarzBounds;
 use crate::uhf_newton::{direct_spin_response, AoResponse, KResponse};
+use ferric_core::orbitals::{active_vir, leading_block, leading_columns, pad_mo_columns};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_solve::{Halt, LinearOutcome};
 use ndarray::Array2;
 use std::cell::Cell;
 
@@ -65,7 +69,7 @@ pub struct RohfNewtonInputs<'a> {
     pub bounds: &'a SchwarzBounds,
     /// Current MO coefficients, AO rows by MO columns, columns ordered
     /// closed | open | virtual.
-    pub c: &'a Array2<f64>, // MO coeffs (n × n), columns ordered closed | open | virt
+    pub c: &'a Array2<f64>, // MO coeffs (n × n_mo), columns ordered closed | open | virt
     /// α spin Fock in the MO basis of `c`, current iteration.
     pub f_a_mo: &'a Array2<f64>, // α Fock in MO basis (current iter)
     /// β spin Fock in the MO basis of `c`, current iteration.
@@ -111,6 +115,26 @@ pub struct RohfNewtonInputs<'a> {
     pub k_response: Option<KResponse<'a>>,
 }
 
+impl RohfNewtonInputs<'_> {
+    /// The MO matrix and both spins' MO Focks without the padding of a
+    /// linearly dependent basis (see `RhfNewtonInputs::retained`).
+    pub(crate) fn retained(&self) -> Result<[RetainedMos<'_>; 2], FerricError> {
+        let nocc_a = self.nocc_double + self.nocc_open;
+        let n = nocc_a + active_vir(self.c, nocc_a)?;
+        Ok([self.f_a_mo, self.f_b_mo].map(|f| (leading_columns(self.c, n), leading_block(f, n))))
+    }
+
+    /// These inputs over the MOs `kept` ([`Self::retained`]).
+    pub(crate) fn over<'s>(&'s self, kept: &'s [RetainedMos<'_>; 2]) -> RohfNewtonInputs<'s> {
+        RohfNewtonInputs {
+            c: &kept[0].0,
+            f_a_mo: &kept[0].1,
+            f_b_mo: &kept[1].1,
+            ..*self
+        }
+    }
+}
+
 /// One damped-Newton step on ROHF/ROKS MO coefficients.
 ///
 /// Returns updated C and the κ infinity-norm (a step-size diagnostic).
@@ -124,7 +148,10 @@ pub fn rohf_newton_step(
     cg_max_iter: usize,
     cg_conv: f64,
 ) -> Result<(Array2<f64>, f64), FerricError> {
-    let n = inp.c.nrows();
+    let padded_to = inp.c.ncols();
+    let kept = inp.retained()?;
+    let inp = &inp.over(&kept);
+    let n = inp.c.ncols();
     let nc = inp.nocc_double;
     let no = inp.nocc_open;
     let nocc_a = nc + no;
@@ -180,13 +207,15 @@ pub fn rohf_newton_step(
     // 2026-11-11, CH ²Π/6-31G PBE, 1e-5 Å off-axis, soscf: E settled to 1e-13
     // by iteration 9, not converged in 200).
     if gmax >= cg_conv {
-        let k = (&mut k_vc, &mut k_vo, &mut k_oc);
-        let g = (&g_vc, &g_vo, &g_oc);
-        let diag = (&diag_vc, &diag_vo, &diag_oc);
-        let matvec = |a: &Array2<f64>, b: &Array2<f64>, c: &Array2<f64>| {
-            hessian_matvec(ctx, inp, a, b, c, &pool)
+        let g = [&g_vc, &g_vo, &g_oc];
+        let diag = [&diag_vc, &diag_vo, &diag_oc];
+        let hvp = |[a, b, c]: &[Array2<f64>; 3]| {
+            hessian_matvec(ctx, inp, a, b, c, &pool).map(|(a, b, c)| [a, b, c])
         };
-        let (its, resid) = pcg_refine(matvec, g, diag, k, (cg_max_iter, cg_conv, max_step))?;
+        let start = [k_vc, k_vo, k_oc];
+        let (its, resid);
+        ([k_vc, k_vo, k_oc], its, resid) =
+            pcg_refine(hvp, g, diag, start, (cg_max_iter, cg_conv, max_step))?;
         if crate::rohf::rohf_trace() {
             let kmax = arr_max_abs(&k_vc)
                 .max(arr_max_abs(&k_vo))
@@ -241,160 +270,102 @@ pub fn rohf_newton_step(
     // Cayley unitary U = (I − κ/2)^{−1} (I + κ/2). Apply to C: C ← C·U.
     let c_new = crate::cayley::cayley_rotate(inp.c, &kappa)?;
 
-    Ok((c_new, kmax))
+    Ok((pad_mo_columns(c_new, padded_to), kmax))
 }
 
-/// Preconditioned conjugate-gradient refinement of `(κ_vc, κ_vo, κ_oc)` (on
-/// entry the diagonal guess κ⁰) towards H·κ = −g, `matvec` the product H·p on
-/// the three blocks. No CG step is taken along a direction of non-positive
-/// curvature: there the step goes along p to the `max_step` box and PCG
-/// stops (Steihaug truncation).
-#[allow(clippy::type_complexity)]
-fn pcg_refine<M>(
-    mut matvec: M,
-    (g_vc, g_vo, g_oc): (&Array2<f64>, &Array2<f64>, &Array2<f64>),
-    (diag_vc, diag_vo, diag_oc): (&Array2<f64>, &Array2<f64>, &Array2<f64>),
-    (k_vc, k_vo, k_oc): (&mut Array2<f64>, &mut Array2<f64>, &mut Array2<f64>),
+/// Conjugate gradients for H·κ = −g on the blocks `(κ_vc, κ_vo, κ_oc)` from
+/// `start` (the diagonal guess κ⁰), `hvp` the product H·p. Returns κ, the
+/// products with a search direction, and max|r|. No CG step is taken along a
+/// direction of non-positive curvature: there the step goes along p to the
+/// `max_step` box and the solve ends (Steihaug truncation).
+///
+/// # Errors
+///
+/// A non-finite solve, and what `hvp` fails with.
+fn pcg_refine(
+    hvp: impl FnMut(&[Array2<f64>; 3]) -> Result<[Array2<f64>; 3], FerricError>,
+    g: [&Array2<f64>; 3],
+    diag: [&Array2<f64>; 3],
+    start: [Array2<f64>; 3],
     (cg_max_iter, cg_conv, max_step): (usize, f64, f64),
-) -> Result<(usize, f64), FerricError>
-where
-    M: FnMut(
-        &Array2<f64>,
-        &Array2<f64>,
-        &Array2<f64>,
-    ) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>), FerricError>,
-{
-    // Preconditioned conjugate-gradient solve for H·κ = −g.
+) -> Result<([Array2<f64>; 3], usize, f64), FerricError> {
+    // Steihaug truncation. The exact Hessian is indefinite near a saddle
+    // (e.g. a hole in the wrong shell); on negative curvature the CG step
+    // α = rᵀz/pᵀAp is negative and would move to the model's stationary
+    // point along p, which is a maximum there, so Newton could converge
+    // to the saddle. Instead step along +p to the `max_step` box: the
+    // quadratic model m(κ) = gᵀκ + ½κᵀHκ has slope −rᵀp along p at the
+    // current iterate (its gradient there is g + Hκ = −r) and curvature
+    // pᵀAp < 0, so it decreases monotonically all the way to the box
+    // whenever rᵀp ≥ 0. In PCG that always holds: rᵀp = rᵀz + β·rᵀp_prev
+    // and rᵀp_prev = 0 by CG's orthogonality, so rᵀp = rᵀM⁻¹r > 0 (M is
+    // positive, `build_diag_perspin`). No ± choice is needed, and none
+    // is made.
     //
-    // The orbital Hessian is symmetric (and positive-definite near a
-    // minimum), so PCG converges in O(√κ) iterations, vs Jacobi which
-    // diverges whenever the off-diagonal coupling exceeds the |Δε|
-    // diagonal. Preconditioner M = diag(|Δε| + shift); M^{-1} amplifies
-    // long-wavelength modes the way Jacobi does, but inside the
-    // conjugate-direction machinery the divergence is suppressed.
+    // If κ is already at (or, κ⁰ being unclipped, outside) the box in a
+    // component that +p pushes further out, `box_step` gives t = 0 and
+    // the step is the current iterate, which the caller then clips: the
+    // "keep the iterate" behaviour, a descent step on the first
+    // pass (κ⁰ = −M⁻¹g). MEASURED 2026-11-11 (FERRIC_ROHF_TRACE prints t
+    // per truncation; with the guard then at pᵀAp < −1e-3·|p|²): in the two
+    // saddle tests' full SCFs, 10 of 16 truncations hit t = 0, all in
+    // later SCF iterations. Restarting from κ = 0 along ±p (sign by
+    // gᵀp ≤ 0) to the box instead was measured and not kept: the same
+    // 20 / 22 iterations, 124 / 125 HVPs against 120 / 124.
     //
-    // Standard PCG (Saad, "Iterative Methods", Alg. 9.1) on the packed
-    // (vc, vo, oc) triple.
-    let (h0_vc, h0_vo, h0_oc) = matvec(k_vc, k_vo, k_oc)?;
-    let mut r_vc = sub(&neg(g_vc), &h0_vc);
-    let mut r_vo = sub(&neg(g_vo), &h0_vo);
-    let mut r_oc = sub(&neg(g_oc), &h0_oc);
-
-    let mut z_vc = elemwise_div(&r_vc, diag_vc);
-    let mut z_vo = elemwise_div(&r_vo, diag_vo);
-    let mut z_oc = elemwise_div(&r_oc, diag_oc);
-
-    let mut p_vc = z_vc.clone();
-    let mut p_vo = z_vo.clone();
-    let mut p_oc = z_oc.clone();
-
-    let mut rz_old: f64 = inner(&r_vc, &z_vc) + inner(&r_vo, &z_vo) + inner(&r_oc, &z_oc);
-
-    let resid = |r: (&Array2<f64>, &Array2<f64>, &Array2<f64>)| {
-        arr_max_abs(r.0).max(arr_max_abs(r.1)).max(arr_max_abs(r.2))
-    };
-    let mut its = 0;
-    for _it in 0..cg_max_iter {
-        if resid((&r_vc, &r_vo, &r_oc)) < cg_conv {
-            break;
+    // Every pᵀAp ≤ 0 truncates, including the shallow curvature of the π-hole
+    // orientation modes of off-axis ²Π OH/NO under PBE. MEASURED
+    // 2026-11-11 (Rayleigh quotients pᵀAp/|p|², half-Hessian, Hartree):
+    // those modes sit at −2e-7 .. −1.04e-4 (the XC grid's rotational
+    // variance, up to 3.4e-6 Ha between orientations), the OH/6-31G
+    // σ-hole saddle at −0.08 .. −0.15. Continuing CG through the former
+    // (the guard at −1e-3·|p|²) took steps with α < 0, to the model's
+    // maximum along p, in 9 PCG solves of the convergence suites.
+    // Alternatives on −1e-3·|p|² ≤ pᵀAp ≤ 0, iterations (HVPs) for
+    // NO off-axis Newton / soscf, against 12 (20) / 13 (19) for the
+    // negative-α CG step: stop at the current iterate 92 (460) / 60
+    // (335), a crawl between grid-degenerate orientations; a step
+    // α = rᵀz/(1e-3·|p|²) along +p and stop 26 (138) / 49 (273), and
+    // continue CG 23 (151) / 24 (152); this box step 23 (121) / 24
+    // (124). Any negative curvature PCG meets, however shallow, is
+    // stepped along to the box. A positive pᵀAp, however small, takes the
+    // CG step: α = rᵀz/pᵀAp scales as |p|⁰, so it stays O(1/h) as p
+    // shrinks near convergence. A vanishing p ends PCG without a step.
+    let limits = (cg_max_iter, cg_conv);
+    let outcome = solve_newton_system(hvp, g, diag, start, limits, |php| php > 0.0)?;
+    let (mut s, p, php) = match outcome {
+        // At the cap κ is an inexact Newton step, which the SCF accepts.
+        LinearOutcome::Converged(s) | LinearOutcome::Stopped(s, Halt::MaxIterations) => {
+            return Ok((s.x, s.products, s.residual));
         }
-        its += 1;
-        // Ap = H · p
-        let (ap_vc, ap_vo, ap_oc) = matvec(&p_vc, &p_vo, &p_oc)?;
-        let p_ap: f64 = inner(&p_vc, &ap_vc) + inner(&p_vo, &ap_vo) + inner(&p_oc, &ap_oc);
-        // Steihaug truncation. The exact Hessian is indefinite near a saddle
-        // (e.g. a hole in the wrong shell); on negative curvature the CG step
-        // α = rᵀz/pᵀAp is negative and would move to the model's stationary
-        // point along p, which is a maximum there, so Newton could converge
-        // to the saddle. Instead step along +p to the `max_step` box: the
-        // quadratic model m(κ) = gᵀκ + ½κᵀHκ has slope −rᵀp along p at the
-        // current iterate (its gradient there is g + Hκ = −r) and curvature
-        // pᵀAp < 0, so it decreases monotonically all the way to the box
-        // whenever rᵀp ≥ 0. In PCG that always holds: rᵀp = rᵀz + β·rᵀp_prev
-        // and rᵀp_prev = 0 by CG's orthogonality, so rᵀp = rᵀM⁻¹r > 0 (M is
-        // positive, `build_diag_perspin`). No ± choice is needed, and none
-        // is made.
-        //
-        // If κ is already at (or, κ⁰ being unclipped, outside) the box in a
-        // component that +p pushes further out, `box_step` gives t = 0 and
-        // the step is the current iterate, which the caller then clips: the
-        // "keep the iterate" behaviour, a descent step on the first
-        // pass (κ⁰ = −M⁻¹g). MEASURED 2026-11-11 (FERRIC_ROHF_TRACE prints t
-        // per truncation; with the guard then at pᵀAp < −1e-3·|p|²): in the two
-        // saddle tests' full SCFs, 10 of 16 truncations hit t = 0, all in
-        // later SCF iterations. Restarting from κ = 0 along ±p (sign by
-        // gᵀp ≤ 0) to the box instead was measured and not kept: the same
-        // 20 / 22 iterations, 124 / 125 HVPs against 120 / 124.
-        //
-        // Every pᵀAp ≤ 0 truncates, including the shallow curvature of the π-hole
-        // orientation modes of off-axis ²Π OH/NO under PBE. MEASURED
-        // 2026-11-11 (Rayleigh quotients pᵀAp/|p|², half-Hessian, Hartree):
-        // those modes sit at −2e-7 .. −1.04e-4 (the XC grid's rotational
-        // variance, up to 3.4e-6 Ha between orientations), the OH/6-31G
-        // σ-hole saddle at −0.08 .. −0.15. Continuing CG through the former
-        // (the guard at −1e-3·|p|²) took steps with α < 0, to the model's
-        // maximum along p, in 9 PCG solves of the convergence suites.
-        // Alternatives on −1e-3·|p|² ≤ pᵀAp ≤ 0, iterations (HVPs) for
-        // NO off-axis Newton / soscf, against 12 (20) / 13 (19) for the
-        // negative-α CG step: stop at the current iterate 92 (460) / 60
-        // (335), a crawl between grid-degenerate orientations; a step
-        // α = rᵀz/(1e-3·|p|²) along +p and stop 26 (138) / 49 (273), and
-        // continue CG 23 (151) / 24 (152); this box step 23 (121) / 24
-        // (124). Any negative curvature PCG meets, however shallow, is
-        // stepped along to the box. A positive pᵀAp, however small, takes the
-        // CG step: α = rᵀz/pᵀAp scales as |p|⁰, so it stays O(1/h) as p
-        // shrinks near convergence. A vanishing p ends PCG without a step.
-        let pp = inner(&p_vc, &p_vc) + inner(&p_vo, &p_vo) + inner(&p_oc, &p_oc);
-        if pp == 0.0 {
-            break;
-        }
-        if p_ap <= 0.0 {
-            STEIHAUG_TRUNCATIONS.with(|c| c.set(c.get() + 1));
-            let t = [(&*k_vc, &p_vc), (&*k_vo, &p_vo), (&*k_oc, &p_oc)]
-                .into_iter()
-                .map(|(k, p)| box_step(k, p, max_step))
-                .fold(f64::INFINITY, f64::min);
-            let t = if t.is_finite() { t } else { 0.0 };
-            if crate::rohf::rohf_trace() {
-                eprintln!(
-                    "ROHF Newton: Steihaug truncation, curvature {:.3e}, step t {t:.3e} along p (|p|max {:.2e})",
-                    p_ap / pp,
-                    arr_max_abs(&p_vc).max(arr_max_abs(&p_vo)).max(arr_max_abs(&p_oc))
-                );
-            }
-            k_vc.zip_mut_with(&p_vc, |k, &v| *k += t * v);
-            k_vo.zip_mut_with(&p_vo, |k, &v| *k += t * v);
-            k_oc.zip_mut_with(&p_oc, |k, &v| *k += t * v);
-            break;
-        }
-        let alpha = rz_old / p_ap;
-        if !alpha.is_finite() {
+        LinearOutcome::Stopped(_, Halt::Breakdown { pap, rz }) => {
             return Err(FerricError::General(format!(
-                "ROHF Newton PCG: non-finite step length (rᵀz {rz_old:.3e} / pᵀAp {p_ap:.3e})"
+                "ROHF Newton PCG: non-finite step length (rᵀz {rz:.3e} / pᵀAp {pap:.3e})"
             )));
         }
-        // κ ← κ + α p
-        k_vc.zip_mut_with(&p_vc, |k, &v| *k += alpha * v);
-        k_vo.zip_mut_with(&p_vo, |k, &v| *k += alpha * v);
-        k_oc.zip_mut_with(&p_oc, |k, &v| *k += alpha * v);
-        // r ← r − α (A p)
-        r_vc.zip_mut_with(&ap_vc, |r, &v| *r -= alpha * v);
-        r_vo.zip_mut_with(&ap_vo, |r, &v| *r -= alpha * v);
-        r_oc.zip_mut_with(&ap_oc, |r, &v| *r -= alpha * v);
-        // z = M^{-1} r
-        z_vc = elemwise_div(&r_vc, diag_vc);
-        z_vo = elemwise_div(&r_vo, diag_vo);
-        z_oc = elemwise_div(&r_oc, diag_oc);
-        let rz_new: f64 = inner(&r_vc, &z_vc) + inner(&r_vo, &z_vo) + inner(&r_oc, &z_oc);
-        let beta = rz_new / rz_old;
-        rz_old = rz_new;
-        // p ← z + β p
-        p_vc.zip_mut_with(&z_vc, |p, &v| *p = v + beta * *p);
-        p_vo.zip_mut_with(&z_vo, |p, &v| *p = v + beta * *p);
-        p_oc.zip_mut_with(&z_oc, |p, &v| *p = v + beta * *p);
+        LinearOutcome::Stopped(s, Halt::Curvature { p, pap }) => (s, p, pap),
+    };
+    let pp: f64 = p.iter().map(|p| inner(p, p)).sum();
+    if pp > 0.0 {
+        STEIHAUG_TRUNCATIONS.with(|c| c.set(c.get() + 1));
+        let t =
+            s.x.iter()
+                .zip(&p)
+                .map(|(k, p)| box_step(k, p, max_step))
+                .fold(f64::INFINITY, f64::min);
+        let t = if t.is_finite() { t } else { 0.0 };
+        if crate::rohf::rohf_trace() {
+            eprintln!(
+                "ROHF Newton: Steihaug truncation, curvature {:.3e}, step t {t:.3e} along p (|p|max {:.2e})",
+                php / pp,
+                p.iter().map(arr_max_abs).fold(0.0, f64::max)
+            );
+        }
+        for (k, p) in s.x.iter_mut().zip(&p) {
+            k.scaled_add(t, p);
+        }
     }
-
-    Ok((its, resid((&r_vc, &r_vo, &r_oc))))
+    Ok((s.x, s.products, s.residual))
 }
 
 /// Largest `t ≥ 0` with `|κ_i + t·p_i| ≤ max_step` for every component
@@ -432,7 +403,7 @@ pub(crate) fn gradient_blocks(inp: &RohfNewtonInputs) -> (Array2<f64>, Array2<f6
 }
 
 /// [`gradient_blocks`] from the MO spin Focks alone (`n` = their dimension,
-/// which equals `inp.c.nrows()` for a square MO set). The TRUE orbital
+/// the MO count). The TRUE orbital
 /// gradient is exactly 2 × these blocks (`crate::rohf_trah`).
 pub(crate) fn gradient_blocks_from(
     f_a_mo: &Array2<f64>,
@@ -472,7 +443,7 @@ pub fn hessian_matvec(
     pool: &EnginePool,
 ) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>), FerricError> {
     HVP_CALLS.with(|c| c.set(c.get() + 1));
-    let n = inp.c.nrows();
+    let n = inp.c.ncols();
     let nc = inp.nocc_double;
     let no = inp.nocc_open;
     let nocc_a = nc + no;
@@ -709,17 +680,8 @@ fn build_diag_perspin(
     out
 }
 
-fn elemwise_div(num: &Array2<f64>, den: &Array2<f64>) -> Array2<f64> {
-    num / den
-}
 fn elemwise_div_neg(num: &Array2<f64>, den: &Array2<f64>) -> Array2<f64> {
     -num / den
-}
-fn neg(a: &Array2<f64>) -> Array2<f64> {
-    -a
-}
-fn sub(a: &Array2<f64>, b: &Array2<f64>) -> Array2<f64> {
-    a - b
 }
 fn arr_max_abs(a: &Array2<f64>) -> f64 {
     a.iter().fold(0.0f64, |m, &v| m.max(v.abs()))
@@ -732,14 +694,15 @@ fn inner(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
 mod tests {
     use super::*;
 
-    type Blocks = (Array2<f64>, Array2<f64>, Array2<f64>);
-
-    fn one(x: f64) -> Array2<f64> {
-        Array2::from_elem((1, 1), x)
+    fn blocks(v: [f64; 3]) -> [Array2<f64>; 3] {
+        v.map(|x| Array2::from_elem((1, 1), x))
     }
 
-    fn blocks(v: [f64; 3]) -> Blocks {
-        (one(v[0]), one(v[1]), one(v[2]))
+    /// The product with diag(h).
+    fn diagonal(
+        h: [f64; 3],
+    ) -> impl FnMut(&[Array2<f64>; 3]) -> Result<[Array2<f64>; 3], FerricError> {
+        move |[a, b, c]| Ok([h[0] * a, h[1] * b, h[2] * c])
     }
 
     /// `pcg_refine` on a diagonal operator H = diag(h) over three 1×1 blocks,
@@ -750,19 +713,17 @@ mod tests {
         let model = |k: [f64; 3]| (0..3).map(|i| g[i] * k[i] + 0.5 * h[i] * k[i] * k[i]).sum();
         let k0 = [-g[0] / m[0], -g[1] / m[1], -g[2] / m[2]];
         let (gb, mb) = (blocks(g), blocks(m));
-        let (mut kvc, mut kvo, mut koc) = blocks(k0);
-        let matvec =
-            |a: &Array2<f64>, b: &Array2<f64>, c: &Array2<f64>| Ok((h[0] * a, h[1] * b, h[2] * c));
         let t0 = steihaug_truncations_on_this_thread();
-        pcg_refine(
-            matvec,
-            (&gb.0, &gb.1, &gb.2),
-            (&mb.0, &mb.1, &mb.2),
-            (&mut kvc, &mut kvo, &mut koc),
-            (20, cg_conv, 1.0),
+        let limits = (20, cg_conv, 1.0);
+        let (k, _, _) = pcg_refine(
+            diagonal(h),
+            gb.each_ref(),
+            mb.each_ref(),
+            blocks(k0),
+            limits,
         )
         .unwrap();
-        let k = [kvc[(0, 0)], kvo[(0, 0)], koc[(0, 0)]];
+        let k = k.map(|k| k[(0, 0)]);
         (
             k,
             model(k0),
@@ -780,17 +741,14 @@ mod tests {
     #[test]
     fn pcg_rejects_a_non_finite_step_length() {
         let (gb, mb) = (blocks([1e-4, 0.0, 0.0]), blocks([1.0, 1.0, 1.0]));
-        let (mut kvc, mut kvo, mut koc) = blocks([-1e-4, 0.0, 0.0]);
-        let matvec =
-            |a: &Array2<f64>, b: &Array2<f64>, c: &Array2<f64>| Ok((1e-310 * a, 1.0 * b, 1.0 * c));
         let r = pcg_refine(
-            matvec,
-            (&gb.0, &gb.1, &gb.2),
-            (&mb.0, &mb.1, &mb.2),
-            (&mut kvc, &mut kvo, &mut koc),
+            diagonal([1e-310, 1.0, 1.0]),
+            gb.each_ref(),
+            mb.each_ref(),
+            blocks([-1e-4, 0.0, 0.0]),
             (20, 0.0, 1.0),
         );
-        assert!(r.is_err(), "Ok with κ {:?}", kvc[(0, 0)]);
+        assert!(r.is_err(), "Ok with {r:?}");
     }
 
     /// No CG step is taken along non-positive curvature, however shallow. A

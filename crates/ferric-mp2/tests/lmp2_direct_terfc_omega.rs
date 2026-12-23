@@ -20,8 +20,9 @@
 //!    invariants and the Coulomb-limit check (terfc at huge r0 -> Coulomb)
 //!    carry that load.
 //!
-//! Needs the terf tables; skips (loudly) without FERRIC_TERF_TABLE_DIR:
-//!   FERRIC_TERF_TABLE_DIR=$PWD/terf-tables OPENBLAS_NUM_THREADS=1 \
+//! Needs the terf tables: the committed `terf-tables/`, or FERRIC_TERF_TABLE_DIR;
+//! fails when neither has them.
+//!   OPENBLAS_NUM_THREADS=1 \
 //!     cargo test -p ferric-mp2 --release --test lmp2_direct_terfc_omega -- --nocapture
 
 use ferric_core::basis;
@@ -33,6 +34,7 @@ use ferric_mp2::lmp2_direct::{amplitude_lmp2_direct, DirectConfig};
 use ferric_mp2::rimp2::{ri_mp2, RiMp2Config};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_testkit::paths::use_terf_tables;
 
 const ANG: f64 = ferric_core::units::ANGSTROM_TO_BOHR;
 
@@ -81,14 +83,6 @@ fn trivial_maps() -> DirectConfig {
         schwarz_skip: 0.0,
         ..Default::default()
     }
-}
-
-fn have_tables() -> bool {
-    if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-        eprintln!("SKIPPED: set FERRIC_TERF_TABLE_DIR (repo terf-tables/)");
-        return false;
-    }
-    true
 }
 
 /// (label, r0 Bohr, omega Bohr^-1) for r0 = 1.0 A: linked and sharp.
@@ -147,9 +141,7 @@ fn ri_e(su: &Setup, op: Operator, fc: usize) -> f64 {
 }
 
 fn anchor(xyz: &str, fc: usize) {
-    if !have_tables() {
-        return;
-    }
+    use_terf_tables();
     let su = setup(xyz, "6-31g");
     let e_coul = ri_e(&su, Operator::coulomb(), fc);
     for (label, r0, w) in settings(1.0) {
@@ -215,9 +207,7 @@ fn terfc_omega_direct_matches_ri_mp2_in_the_trivial_limit_c8() {
 /// (both paths share the engine) breaks one of these.
 #[test]
 fn terfc_omega_linked_is_monotone_and_both_settings_reach_coulomb_at_large_r0() {
-    if !have_tables() {
-        return;
-    }
+    use_terf_tables();
     let su = setup("water.xyz", "6-31g");
     let e_coul = ri_e(&su, Operator::coulomb(), 0);
     for ratio in [(0.5f64).sqrt(), 4.0, 8.0, 16.0] {

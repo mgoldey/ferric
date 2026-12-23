@@ -391,14 +391,14 @@ AUX = {"auxbasis": "cc-pvdz-ri"}
         (WATER_MOL, dict(method="att-rimp2", omega=-0.1, **AUX), "omega must be"),
         (
             WATER_MOL,
-            dict(method="att-rimp2", scf_density_conv=1e-8, **AUX),
-            "scf_density_conv",
+            dict(method="att-rimp2", scf_jk="rijk", scf_eri="direct", **AUX),
+            "scf_eri is not read",
         ),
         (WATER_MOL, dict(method="scs-mp2", scf_jk="rijcosx", **AUX), "rijcosx"),
         (
             WATER_MOL,
-            dict(method="scs-mp2", scf_density_conv=1e-8, **AUX),
-            "scf_density_conv",
+            dict(method="scs-mp2", scf_jk="exact", scf_ri_j_precision="f64", **AUX),
+            "scf_ri_j_precision",
         ),
         (WATER_MOL, dict(method="mp3"), "unknown method"),
         (WATER_MOL, dict(reference="rks"), "unknown reference"),
@@ -409,8 +409,8 @@ AUX = {"auxbasis": "cc-pvdz-ri"}
         (WATER_MOL, dict(method="rimp2", solvent="water", **AUX), "solvent"),
         (
             WATER_MOL,
-            dict(method="rimp2", scf_density_conv=1e-8, **AUX),
-            "scf_density_conv",
+            dict(method="pdep-rpa", scf_ri_j_precision="f64", **AUX),
+            "scf_ri_j_precision is not read",
         ),
         (WATER_MOL, dict(method="rimp2", scf_jk="rijcosx", **AUX), "rijcosx"),
         (WATER_MOL, dict(method="rimp2", oo_grad_conv=1e-6, **AUX), "oo_grad_conv"),
@@ -615,3 +615,30 @@ def test_unknown_coordinates_raise(bad):
     water = ferric.Molecule.from_xyz_string(WATER)
     with pytest.raises(ValueError, match='expected "cartesian" or "internal"'):
         ferric.run_optimize(water, "sto-3g", coordinates=bad)
+
+
+# "scs-mp2-2terfc" takes the same path but needs the terf tables, which CI may lack.
+RE_SOLVING = ["rimp2", "scs-mp2", "att-rimp2", "pdep-rpa"]
+
+
+@pytest.mark.parametrize("method", RE_SOLVING)
+@pytest.mark.parametrize("run", [ferric.run_optimize, ferric.run_frequencies])
+def test_correlated_gradient_reference_follows_scf_max_iter(run, method):
+    """These kwargs raised ValueError before the reference SCF read them."""
+    with pytest.raises(ferric.ConvergenceError):
+        run(WATER_MOL, "sto-3g", method=method, scf_max_iter=2, **AUX)
+
+
+@pytest.mark.parametrize("method", ["rimp2", "pdep-rpa"])
+def test_correlated_gradient_reference_follows_scf_density_conv(method):
+    def energies(**kw):
+        r = ferric.run_optimize(
+            WATER_MOL, "sto-3g", method=method, max_steps=2, **AUX, **kw
+        )
+        return r.energy_trace
+
+    default = energies()
+    assert energies(scf_density_conv=1e-9) == default
+    with pytest.warns(RuntimeWarning, match="forces lose accuracy"):
+        loose = energies(scf_density_conv=1e-3)
+    assert loose != default

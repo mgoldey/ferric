@@ -18,8 +18,8 @@
 //! There is no reduction, so no summation order can depend on the split.
 //! Only the work distribution changes: disjoint output slabs over rayon.
 
+use ferric_core::exec::Exec;
 use ndarray::{ArrayD, IxDyn};
-use rayon::prelude::*;
 
 /// Most sources one [`combine4`] call takes (a fixed array keeps the inner
 /// loop allocation-free).
@@ -135,13 +135,9 @@ where
             }
         }
     };
-    let parallel = buf.len() >= PAR_MIN_ELEMS
-        && rayon::current_num_threads() >= 2
-        && rayon::current_thread_index().is_none();
-    if parallel {
-        buf.par_chunks_mut(slab)
-            .enumerate()
-            .for_each(|(row, chunk)| run(row, chunk));
+    if buf.len() >= PAR_MIN_ELEMS && Exec::kernel().fans_out() {
+        let slabs = buf.chunks_mut(slab).enumerate().collect();
+        Exec::kernel().tiles_into(slabs, |(row, chunk): (usize, &mut [f64])| run(row, chunk));
     } else {
         buf.chunks_mut(slab)
             .enumerate()

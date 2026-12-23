@@ -47,7 +47,7 @@
 //! symmetric for each fixed ω. Root `n` is found by Newton iteration on
 //! `f(ω) = θ_n(ω) − ω`, where `θ_n(ω)` is the `n`-th eigenvalue of
 //! `M_eff(ω)` from the symmetric block Davidson of TDA-TDDFT
-//! ([`ferric_tddft::davidson::davidson_tda`]) and
+//! ([`ferric_solve::response::davidson_tda`]) and
 //! `θ_n'(ω) = −⟨y, G y⟩` with `y = (ω − D)⁻¹ M21 x` for unit `x`. Since
 //! `θ' ≤ 0` the Newton step `(θ − ω)/(1 − θ')` never divides by less than 1.
 //! The doubles are never stored between products: one product holds `u`, `y`
@@ -72,6 +72,7 @@
 
 use crate::ccsd_closed_shell::{decide_loop_then_ao, ladder_budget_bytes};
 use crate::eom_ccsd::{ein, perm};
+use ferric_core::davidson::DavidsonSettings;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -82,7 +83,7 @@ use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
-use ferric_tddft::davidson::{davidson_tda, DavidsonSettings};
+use ferric_solve::response::davidson_tda;
 use ferric_tensors::einsum_dyn_into;
 use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};
 use ferric_tensors::store::{
@@ -382,6 +383,7 @@ impl Adc2Operator {
                 "ADC(2) singlets need a closed-shell RHF reference".into(),
             ));
         }
+        ferric_scf::occupations::check_perturbative_reference(mol, rhf, frozen_core, "ADC(2)")?;
         let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
         let no = active_occ(nocc_total, frozen_core)?;
         let nv = nmo - nocc_total;

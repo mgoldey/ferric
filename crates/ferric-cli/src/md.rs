@@ -42,15 +42,6 @@ impl MdObserver for FramePrinter {
     }
 }
 
-/// The SCF reference of `method` (after `Config::dispatch_kind`).
-fn md_spin(method: &str) -> ferric_scf::Spin {
-    match method {
-        "uhf" => ferric_scf::Spin::Unrestricted,
-        "rohf" => ferric_scf::Spin::RestrictedOpen,
-        _ => ferric_scf::Spin::Restricted,
-    }
-}
-
 /// `method.task = "md"`. `load_config` has already checked `[md]` and the
 /// kind (`Config::validate_md`); every failure here is an error (exit 1).
 #[allow(clippy::too_many_arguments)]
@@ -69,7 +60,7 @@ pub(crate) fn run_md(
         .as_ref()
         .ok_or_else(|| md_error("", "method.task = \"md\" needs an [md] section"))?;
     let md = md_cfg.md_config().map_err(|e| md_error("", e))?;
-    let spin = md_spin(method);
+    let spin = crate::methods::entry(method).spin(mol.multiplicity);
     let model = crate::dispersion_gradient_model(cfg, ctx, mol, bs, op, rhf_config, "md", spin)?;
     let (xyz_path, csv_path) = md_cfg.output_paths(toml_path);
     // Rank 0 alone writes the files under MPI (every rank runs the same

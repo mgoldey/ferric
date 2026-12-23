@@ -347,6 +347,8 @@
 
 use crate::stability::{davidson_lowest, StabilityConfig};
 use ferric_core::FerricError;
+use ferric_solve::space::{Dense, VectorSpace};
+use ferric_solve::{pcg, positive, Halt, LinearOutcome, Residual, Rules};
 
 /// Count of TRAH steps actually applied to orbitals, process-wide.
 ///
@@ -973,9 +975,18 @@ fn hard_case_step(
     })
 }
 
-/// Preconditioned CG for (A − σI) x = −b, A symmetric with A − σI positive
+/// Conjugate gradients for (A − σI) x = −b, A symmetric with A − σI positive
 /// semidefinite and b in its range. Preconditioner: diag − σ (positive here
 /// because σ = λ_min < every orbital-gap entry).
+///
+/// The result may be inexact. Started from zero, every iterate of CG lowers the
+/// model and lies inside the longest one, and [`solve_trust_region`] evaluates
+/// `predicted` at the step it returns, so the trust-region ratio judges the
+/// step that is taken whatever its residual.
+///
+/// # Errors
+///
+/// A non-finite solve, and what `a` fails with.
 fn pcg_shifted(
     a: &DynMatvec,
     diag: &[f64],
@@ -984,51 +995,54 @@ fn pcg_shifted(
     cfg: &TrahConfig,
 ) -> Result<Vec<f64>, FerricError> {
     let n = b.len();
-    let dot = |p: &[f64], q: &[f64]| p.iter().zip(q).map(|(x, y)| x * y).sum::<f64>();
-    let prec = |r: &[f64]| -> Vec<f64> {
-        r.iter()
-            .zip(diag)
-            .map(|(ri, di)| ri / (di - sigma).max(1e-3))
-            .collect()
-    };
-    let bnorm = dot(b, b).sqrt();
-    let mut x = vec![0.0f64; n];
+    let rhs: Vec<f64> = b.iter().map(|bi| -bi).collect();
+    let bnorm = Dense.dot(&rhs, &rhs).sqrt();
     if bnorm == 0.0 {
-        return Ok(x);
+        return Ok(vec![0.0; n]);
     }
-    let mut r: Vec<f64> = b.iter().map(|bi| -bi).collect();
-    let mut z = prec(&r);
-    let mut p = z.clone();
-    let mut rz = dot(&r, &z);
     let tol = (cfg.davidson_conv * 1e-2).max(1e-14) * bnorm;
-    for _ in 0..(4 * n).clamp(50, 500) {
-        if dot(&r, &r).sqrt() < tol {
-            return Ok(x);
-        }
-        let mut ap = a(&p)?;
-        for i in 0..n {
-            ap[i] -= sigma * p[i];
-        }
-        let pap = dot(&p, &ap);
-        if pap <= 0.0 {
-            // Semidefinite direction (a further mode degenerate with λ that
-            // b does not touch): nothing more to gain along it.
-            break;
-        }
-        let al = rz / pap;
-        for i in 0..n {
-            x[i] += al * p[i];
-            r[i] -= al * ap[i];
-        }
-        z = prec(&r);
-        let rz_new = dot(&r, &z);
-        let be = rz_new / rz;
-        rz = rz_new;
-        for i in 0..n {
-            p[i] = z[i] + be * p[i];
+    let outcome = pcg(
+        &Dense,
+        |p: &Vec<f64>, ap: &mut Vec<f64>| {
+            *ap = a(p)?;
+            Dense.axpy(-sigma, p, ap);
+            Ok(())
+        },
+        |r: &Vec<f64>, z: &mut Vec<f64>| {
+            for ((z, r), d) in z.iter_mut().zip(r).zip(diag) {
+                *z = r / (d - sigma).max(1e-3);
+            }
+        },
+        rhs,
+        None,
+        Rules {
+            max_iter: (4 * n).clamp(50, 500),
+            stop: |r: &Vec<f64>, _| {
+                let size = Dense.dot(r, r).sqrt();
+                Residual {
+                    size,
+                    met: size < tol,
+                }
+            },
+            curvature: positive,
+        },
+    )?;
+    match outcome {
+        LinearOutcome::Converged(s) => Ok(s.x),
+        // A direction of no curvature: a further mode degenerate with λ that b
+        // does not touch. Nothing more to gain along it.
+        LinearOutcome::Stopped(s, Halt::Curvature { .. }) => Ok(s.x),
+        // A nearly degenerate mode converges slowly; the iterate is an inexact
+        // step (see above).
+        LinearOutcome::Stopped(s, Halt::MaxIterations) => Ok(s.x),
+        LinearOutcome::Stopped(s, Halt::Breakdown { pap, rz }) => {
+            Err(FerricError::General(format!(
+                "TRAH: the hard-case CG solve is not finite after {} steps (pᵀAp {pap:.3e}, \
+                 rᵀz {rz:.3e})",
+                s.iterations
+            )))
         }
     }
-    Ok(x)
 }
 
 /// The lowest augmented-Hessian root, classified.
@@ -1108,6 +1122,8 @@ where
         max_subspace: cfg.davidson_max_vecs,
         ..StabilityConfig::default()
     };
+    // Read as a step only: the trust-region ratio judges it, so whether the
+    // block confirmed the root as the lowest does not matter here.
     let pair = davidson_lowest(n_aug, aug_matvec, &aug_diag, &dav_cfg)?;
 
     // The AH ansatz needs the eigenvector's leading component to be meaningful:
@@ -1334,6 +1350,7 @@ impl TrahState {
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::engine_pool::EnginePool;
+use ferric_core::orbitals::{pad_mo_columns, retained_mo_count};
 use ferric_core::parallel::ParallelContext;
 use ndarray::Array2;
 
@@ -1448,7 +1465,10 @@ pub fn rhf_trah_step(
     radius: f64,
     cfg: &TrahConfig,
 ) -> Result<(Array2<f64>, TrahStep), FerricError> {
-    let n = inp.c.nrows();
+    let padded_to = inp.c.ncols();
+    let kept = inp.retained()?;
+    let inp = &inp.over(&kept);
+    let n = inp.c.ncols();
     let no = inp.nocc;
     let nv = n - no;
 
@@ -1484,7 +1504,7 @@ pub fn rhf_trah_step(
     let k = Array2::from_shape_vec((nv, no), step.kappa.clone())
         .map_err(|e| FerricError::General(format!("TRAH RHF step reshape: {e}")))?;
     let c_new = crate::cayley::apply_cayley_ov(inp.c, &k, no, n)?;
-    Ok((c_new, step))
+    Ok((pad_mo_columns(c_new, padded_to), step))
 }
 
 /// Ratio between AURORA's base curvature operator and TRAH's Hessian matvec.
@@ -1548,7 +1568,10 @@ pub fn rhf_trah_step_aux(
     radius: f64,
     cfg: &TrahConfig,
 ) -> Result<(Array2<f64>, TrahStep), FerricError> {
-    let n = inp.c.nrows();
+    let padded_to = inp.c.ncols();
+    let kept = inp.retained()?;
+    let inp = &inp.over(&kept);
+    let n = inp.c.ncols();
     let no = inp.nocc;
     let nv = n - no;
 
@@ -1592,7 +1615,7 @@ pub fn rhf_trah_step_aux(
     let k = Array2::from_shape_vec((nv, no), step.kappa.clone())
         .map_err(|e| FerricError::General(format!("TRAH aux step reshape: {e}")))?;
     let c_new = crate::cayley::apply_cayley_ov(inp.c, &k, no, n)?;
-    Ok((c_new, step))
+    Ok((pad_mo_columns(c_new, padded_to), step))
 }
 
 /// One closed-shell TRAH step: exact curvature, or (opt-in
@@ -1644,6 +1667,9 @@ pub fn rhf_trah_step_aux_cached(
     radius: f64,
 ) -> Result<(Array2<f64>, TrahStep), FerricError> {
     let (mol, prep, c, nocc, ax) = geom;
+    // The model curvature lives on the retained orbitals, as the step does.
+    let nmo = retained_mo_count(inp.c)?;
+    let c = c.slice_move(ndarray::s![.., ..nmo]);
     if slot.is_none() {
         *slot = Some(crate::aurora::AuxCurvature::new(
             mol,
@@ -1692,7 +1718,10 @@ pub fn uhf_trah_step(
     radius: f64,
     cfg: &TrahConfig,
 ) -> Result<(Array2<f64>, Array2<f64>, TrahStep), FerricError> {
-    let n = inp.c_a.nrows();
+    let padded_to = inp.c_a.ncols();
+    let kept = inp.retained()?;
+    let inp = &inp.over(&kept);
+    let n = inp.c_a.ncols();
     let na = inp.nocc_a;
     let nb = inp.nocc_b;
     let nva = n - na;
@@ -1739,7 +1768,11 @@ pub fn uhf_trah_step(
         .map_err(|e| FerricError::General(format!("TRAH UHF β step reshape: {e}")))?;
     let ca = crate::cayley::apply_cayley_ov(inp.c_a, &ka, na, n)?;
     let cb = crate::cayley::apply_cayley_ov(inp.c_b, &kb, nb, n)?;
-    Ok((ca, cb, step))
+    Ok((
+        pad_mo_columns(ca, padded_to),
+        pad_mo_columns(cb, padded_to),
+        step,
+    ))
 }
 
 #[cfg(test)]

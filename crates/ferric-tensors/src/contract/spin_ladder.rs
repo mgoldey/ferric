@@ -31,7 +31,7 @@ use crate::einsum::GEMM_K_BLOCK;
 use crate::einsum_dyn_into;
 use crate::grid::{Grid, MIN_FREE_EXTENT};
 use crate::store::{placed, PanelStore, Panels, Residency, Tier};
-use ferric_core::blas_threads::with_blas_threads;
+use ferric_core::exec::Exec;
 use ferric_core::memory::plan::sum_blocks;
 use ferric_core::FerricError;
 use ndarray::{s, Array2, ArrayD, ArrayView2, ArrayViewMut2, Axis};
@@ -213,20 +213,19 @@ pub fn spin_ladder(
         t.for_each_panel(|ij0, tp| {
             let ij1 = ij0 + tp.nrows();
             // One GEMM per block of virtual pairs and block of occupied pairs.
-            with_blas_threads(1, || {
-                z.par_chunks_mut(grid.block() * nij)
-                    .zip(c.axis_chunks_iter(Axis(0), grid.block()).into_par_iter())
-                    .map(|(zj, c)| {
-                        let m = c.nrows();
-                        let mut zj = ArrayViewMut2::from_shape((m, nij), zj).map_err(err)?;
-                        for (lo, hi) in Grid::aux(nij).within(ij0, ij1) {
-                            let tp = tp.slice(s![lo - ij0..hi - ij0, ..]);
-                            let mut zj = zj.slice_mut(s![.., lo..hi]);
-                            gemm_acc(1.0, c.slice(s![.., ..ncd]), tp.t(), &mut zj);
-                        }
-                        Ok::<(), FerricError>(())
-                    })
-                    .collect::<Result<Vec<()>, FerricError>>()
+            let tiles: Vec<_> = z
+                .chunks_mut(grid.block() * nij)
+                .zip(c.axis_chunks_iter(Axis(0), grid.block()))
+                .collect();
+            Exec::until_migrated().try_tiles_into(tiles, |(zj, c)| {
+                let m = c.nrows();
+                let mut zj = ArrayViewMut2::from_shape((m, nij), zj).map_err(err)?;
+                for (lo, hi) in Grid::aux(nij).within(ij0, ij1) {
+                    let tp = tp.slice(s![lo - ij0..hi - ij0, ..]);
+                    let mut zj = zj.slice_mut(s![.., lo..hi]);
+                    gemm_acc(1.0, c.slice(s![.., ..ncd]), tp.t(), &mut zj);
+                }
+                Ok::<(), FerricError>(())
             })?;
             if let LadderOut::Overlap(sum) = &mut out {
                 let zv = ArrayView2::from_shape((n, nij), &*z).map_err(err)?;

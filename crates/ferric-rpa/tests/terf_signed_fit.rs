@@ -52,8 +52,7 @@
 //!   (signed dRPA with signature +): the dimer `e_drpa_lr` assertion fails
 //!   (−1.6842 vs −0.0044846 Ha); the energy.rs plasmon unit tests fail too.
 //!
-//! Needs the terf interpolation tables (`FERRIC_TERF_TABLE_DIR`); skips with
-//! a note without them.
+//! Needs the terf interpolation tables (`FERRIC_TERF_TABLE_DIR`); fails without them.
 //!
 //! `paths_without_a_terf_fit_are_unchanged` pins the erf (B and T), terfc
 //! RI-MP2 and terf-T numbers that do not involve a terf fit; the values were
@@ -74,6 +73,7 @@ use ferric_rpa::PdepRpaConfig;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::ScfResult;
+use ferric_testkit::paths::use_terf_tables;
 use ndarray::{Array1, Array2};
 use ndarray_linalg::{Cholesky, Eigh, SolveTriangular, UPLO};
 
@@ -82,12 +82,6 @@ const R0_ANG: f64 = 1.35;
 const CS: [f64; 2] = [2.0, 4.0];
 const QUAD_BAR: f64 = 1e-8;
 const FIT_BAR: f64 = 0.5e-6;
-
-fn tables() -> bool {
-    std::env::var("FERRIC_TERF_TABLE_DIR")
-        .map(|d| std::path::Path::new(&d).join("16_4_2.bin").exists())
-        .unwrap_or(false)
-}
 
 struct Sys {
     mol: Molecule,
@@ -314,10 +308,7 @@ fn evaluate(sys: &Sys) -> Vec<Point> {
 
 #[test]
 fn terf_lr_matches_independent_constructions_ne2() {
-    if !tables() {
-        eprintln!("SKIP terf_lr_matches_independent_constructions_ne2: terf tables absent");
-        return;
-    }
+    use_terf_tables();
     let dim = setup(
         "2\nNe2\nNe 0 0 0\nNe 0 0 3.6\n",
         "aug-cc-pvdz",
@@ -440,11 +431,7 @@ fn paths_without_a_terf_fit_are_unchanged() {
         erf[0].e_lr_mp2,
         PIN_ERF_LR_MP2,
     );
-    if !tables() {
-        eprintln!("SKIP terfc / terf-T pins: terf tables absent");
-        assert!(misses.is_empty(), "{misses:#?}");
-        return;
-    }
+    use_terf_tables();
     let (sc, _) = ferric_mp2::rimp2::ri_mp2_spin_components(
         &sys.mol,
         &sys.obs,

@@ -156,6 +156,7 @@ pub fn ccsd(
     rhf: &ScfResult,
     cfg: &CcConfig,
 ) -> Result<CcResult, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, cfg.frozen_core, "CCSD")?;
     let nbas = obs.nbasis();
     let (nocc_total, nmo) = closed_shell_counts(mol, rhf)?;
     let first_occ = cfg.frozen_core;
@@ -381,7 +382,7 @@ pub(crate) fn solve_spin_orbital(
     eo: &[f64],
     ev: &[f64],
     cfg: &CcConfig,
-    mut diis: ferric_scf::diis::Diis,
+    mut diis: ferric_solve::diis::Diis,
 ) -> Result<CcResult, FerricError> {
     use Axis::{O, V};
     let (no2, nv2) = (eo.len(), ev.len());
@@ -820,6 +821,7 @@ pub fn ccsd_uhf_spin_orbital(
     scf: &ScfResult,
     cfg: &CcConfig,
 ) -> Result<CcResult, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, scf, cfg.frozen_core, "CCSD")?;
     let (nocc, nmo) = crate::u_ccsd::uhf_counts(mol, scf)?;
     let no2 = active_occ(nocc[0], cfg.frozen_core)? + active_occ(nocc[1], cfg.frozen_core)?;
     let nv2 = (nmo[0] - nocc[0]) + (nmo[1] - nocc[1]);

@@ -11,7 +11,6 @@
 //! blocks ([`ferric_dft::lr_kernel::UksOvFxc`]).
 
 use crate::character::{x_minus_y, RootAmplitudes};
-use crate::davidson::{davidson_casida, davidson_tda};
 use crate::matvec::ResponseOperator;
 use crate::pcm::PcmKernel;
 use crate::tddft::{
@@ -32,14 +31,12 @@ use ferric_dft::lr_kernel::{SpinOrbitals, UksOvFxc, FXC_BLOCK_ASYMMETRY_TOL};
 use ferric_dft::xc_batch::{ScreenedFxc, XcBatchConfig, SCREENED_FXC_LABEL};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
+use ferric_scf::occupations::require_gap;
 use ferric_scf::ScfResult;
+use ferric_solve::casida::davidson_casida;
+use ferric_solve::response::davidson_tda;
 use ferric_tensors::store::Residency;
 use ndarray::{s, Array1, Array2, Axis};
-
-/// Largest `|D_σ − C_occ C_occᵀ|` accepted as "the occupied orbitals are the
-/// lowest `n_σ`": a converged density agrees with its own orbitals to the
-/// SCF density threshold, and a non-aufbau occupation differs at O(1).
-const AUFBAU_DENSITY_TOL: f64 = 1e-4;
 
 /// The `(ia)` spaces of the two spins and their offsets.
 pub(crate) struct USpace {
@@ -63,42 +60,6 @@ impl USpace {
             c_vir: o.c_vir.clone(),
         })
     }
-}
-
-/// `(n_α, n_β)` from the molecule's charge and multiplicity, with the
-/// reference's densities checked against its lowest `n_σ` orbitals.
-fn occupations(mol: &Molecule, scf: &ScfResult) -> Result<(usize, usize), FerricError> {
-    let nelec = mol.nelec() as i64;
-    let two_s = mol.multiplicity as i64 - 1;
-    let (na, nb) = ((nelec + two_s) / 2, (nelec - two_s) / 2);
-    if na < 0 || nb < 0 || na + nb != nelec {
-        return Err(FerricError::General(format!(
-            "run_tddft: {nelec} electrons with multiplicity {} has no (n_alpha, n_beta)",
-            mol.multiplicity
-        )));
-    }
-    let (na, nb) = (na as usize, nb as usize);
-    let beta = scf
-        .density_beta
-        .as_ref()
-        .ok_or_else(|| FerricError::General("run_tddft: UHF reference without D_beta".into()))?;
-    for (label, c, d, n) in [
-        ("alpha", scf.mos_a(), &scf.density_alpha, na),
-        ("beta", scf.mos_b(), beta, nb),
-    ] {
-        let occ = c.slice(s![.., ..n]);
-        let dev = (&occ.dot(&occ.t()) - d)
-            .iter()
-            .fold(0.0_f64, |m, &x| m.max(x.abs()));
-        if dev > AUFBAU_DENSITY_TOL {
-            return Err(FerricError::General(format!(
-                "run_tddft: the {label} density is not built from the lowest {n} {label} \
-                 orbitals (max deviation {dev:.2e}); a non-aufbau (e.g. MOM) occupation is \
-                 not supported by the response"
-            )));
-        }
-    }
-    Ok((na, nb))
 }
 
 fn space(scf: &ScfResult, na: usize, nb: usize) -> Result<USpace, FerricError> {
@@ -677,7 +638,7 @@ pub(crate) fn run_unrestricted(
         ));
     }
     let mut acc = PhaseAccumulator::new().report_on_drop("TDDFT (unrestricted)");
-    let (na, nb) = occupations(mol, scf)?;
+    let (na, nb) = require_gap(mol, scf, "run_tddft")?;
     let (mix, xc_def) = resolve_response_xc(config.xc.as_deref(), config.c_hf_override)?;
     let sp = space(scf, na, nb)?;
     let solver = config

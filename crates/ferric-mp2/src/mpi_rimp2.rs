@@ -73,6 +73,11 @@
 //!
 //! ## Collectives
 //!
+//! Ownership and every bulk transfer go through [`ferric_tensors::dist`]: the
+//! transpose and the all-to-all tail are `redistribute`, the ring tail is
+//! `ring`, and the per-`i` partials are a `settled_sum`. The bits do not depend
+//! on the reduction order, since each partial has one contributor.
+//!
 //! Every collective runs from a serial point of this function, in the same
 //! order on every rank, never inside a rayon worker. A rank that fails a local
 //! step (an allocation refusal, a metric that is not positive definite) votes
@@ -94,7 +99,12 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ferric_scf::ScfResult;
-use ndarray::{s, Array2};
+use ferric_tensors::dist::{
+    redistribute, ring, DistPanels, Distribution, Driver, ExchangePlan, Layout, Section,
+    MAX_MESSAGE_ELEMS,
+};
+use ferric_tensors::store::{PanelStore, Panels, Residency};
+use ndarray::{s, Array2, ArrayView2};
 
 /// Refuse [`RiMp2Config`] knobs the MPI path does not implement.
 ///
@@ -188,38 +198,9 @@ pub struct MpiMp2Result {
     pub aux_rows: (usize, usize),
     /// Active occupied indices `[i0, i1)` whose pair energies this rank owns.
     pub occ_rows: (usize, usize),
-}
-
-/// Contiguous split of `weights` into `size` runs of near-equal summed weight:
-/// returns `size + 1` cut points `0 = c_0 <= c_1 <= ... <= c_size = len`, run
-/// `r` being `c_r..c_{r+1}` (possibly empty when there are fewer items than
-/// ranks). Cut `r` is the first index whose prefix sum reaches `r/size` of the
-/// total, so a run's excess over the ideal share is at most one item.
-///
-/// Weights summing to zero (no work anywhere) split on item count instead.
-///
-/// A pure function of `(weights, size)`: every rank computes the same cuts.
-pub fn contiguous_cost_split(weights: &[f64], size: usize) -> Vec<usize> {
-    let size = size.max(1);
-    let n = weights.len();
-    let total: f64 = weights.iter().sum();
-    if n > 0 && (total.is_nan() || total <= 0.0) {
-        return contiguous_cost_split(&vec![1.0; n], size);
-    }
-    let mut cuts = Vec::with_capacity(size + 1);
-    cuts.push(0);
-    let mut prefix = 0.0;
-    let mut k = 0;
-    for r in 1..size {
-        let target = total * r as f64 / size as f64;
-        while k < n && prefix + 0.5 * weights[k] < target {
-            prefix += weights[k];
-            k += 1;
-        }
-        cuts.push(k);
-    }
-    cuts.push(n);
-    cuts
+    /// Payload bytes this rank sent to other ranks in the transpose and the
+    /// tail (0 on the serial path).
+    pub bytes_sent: u64,
 }
 
 /// Aux-shell ownership of the fill: `size` contiguous shell runs balanced on
@@ -229,7 +210,6 @@ pub fn aux_shell_bands(dfbs: &PreparedBasis, size: usize) -> Vec<((usize, usize)
     let dims = dfbs.shell_dims();
     let offs = dfbs.shell_offsets();
     let weights: Vec<f64> = dims.iter().map(|&d| d as f64).collect();
-    let cuts = contiguous_cost_split(&weights, size);
     let start = |s: usize| {
         if s < offs.len() {
             offs[s]
@@ -237,8 +217,10 @@ pub fn aux_shell_bands(dfbs: &PreparedBasis, size: usize) -> Vec<((usize, usize)
             dfbs.nbasis()
         }
     };
-    cuts.windows(2)
-        .map(|w| ((w[0], w[1]), (start(w[0]), start(w[1]))))
+    let shells = Distribution::by_cost(&weights, size).ranges();
+    shells
+        .into_iter()
+        .map(|(s0, s1)| ((s0, s1), (start(s0), start(s1))))
         .collect()
 }
 
@@ -248,10 +230,7 @@ pub fn aux_shell_bands(dfbs: &PreparedBasis, size: usize) -> Vec<((usize, usize)
 pub fn occupied_owners(nocc: usize, nvir: usize, naux: usize, size: usize) -> Vec<(usize, usize)> {
     let dress = naux as f64 / (2.0 * nvir.max(1) as f64);
     let weights: Vec<f64> = (0..nocc).map(|i| (nocc - i) as f64 + dress).collect();
-    contiguous_cost_split(&weights, size)
-        .windows(2)
-        .map(|w| (w[0], w[1]))
-        .collect()
+    Distribution::by_cost(&weights, size).ranges()
 }
 
 /// The `B` columns a rank dresses for the occupied range `own`: its own
@@ -337,7 +316,7 @@ where
             .map_err(|e| FerricError::Libint(format!("rank-aware rayon pool build failed: {e}")))
     };
     Ok(match agree(ctx, "the rank pool", pool)? {
-        Some(pool) => pool.install(f),
+        Some(pool) => ferric_core::exec::in_pool(&pool, f),
         None => f(),
     })
 }
@@ -430,6 +409,7 @@ pub fn run_mpi_ri_mp2(
             aux_shells: (0, dfbs.nshells()),
             aux_rows: (0, dfbs.nbasis()),
             occ_rows: (0, nocc),
+            bytes_sent: 0,
         })
     };
     let mut res = if ctx.reduces() {
@@ -478,7 +458,7 @@ pub fn mpi_ri_mp2_memory_figures(
     let nocc_total = mol.nelec() as usize / 2;
     let nocc = crate::rimp2::active_occ(nocc_total, config.frozen_core)?;
     let shape = (dfbs.nbasis(), nocc, nbas - nocc_total);
-    let mine = world_peaks(dfbs, shape, ctx.size)[ctx.rank];
+    let mine = world_peaks(dfbs, shape, ctx.size)?[ctx.rank];
     let serial = crate::rimp2::mo_side_need(shape.0, shape.1, shape.2, false).0;
     let local = ferric_core::parallel::local_ranks_per_node().max(1);
     let (full, _) = ctx.all_reduce_extremes(mine.full as f64);
@@ -522,11 +502,106 @@ pub fn override_rank_budget(bytes: Option<usize>) {
     RANK_BUDGET_OVERRIDE.store(bytes.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Copy the `[c0, c1)` columns of `m` into a row-major flat buffer.
-fn columns_flat(m: &Array2<f64>, (c0, c1): (usize, usize), out: &mut Vec<f64>) {
-    for row in m.rows() {
-        out.extend(row.slice(s![c0..c1]).iter());
+/// The vote (and fault-injection site) of the transpose.
+const TRANSPOSE: &str = "distributed RI-MP2: the transpose";
+/// The vote of the tail, on either path.
+const TAIL: &str = "distributed RI-MP2: the tail exchange";
+
+/// Occupied range `o` as MO columns `(i, a)`.
+fn occ_columns(o: (usize, usize), nvir: usize) -> (usize, usize) {
+    (o.0 * nvir, o.1 * nvir)
+}
+
+/// The columns of the `j ≥ i` tail an owner of `o` squares, its own first:
+/// none when it owns no occupied.
+fn tail_columns(o: (usize, usize), nvir: usize, width: usize) -> (usize, usize) {
+    if o.0 < o.1 {
+        (o.0 * nvir, width)
+    } else {
+        (0, 0)
     }
+}
+
+/// Every rank's section of a `(naux, width)` matrix held as whole columns
+/// `cols[r]`, in one panel.
+fn column_layout(naux: usize, cols: impl IntoIterator<Item = (usize, usize)>) -> Layout {
+    Layout {
+        sections: cols
+            .into_iter()
+            .map(|c| Section::new((0, naux), c))
+            .collect(),
+        panel_rows: naux,
+    }
+}
+
+/// The transpose: rank `r` holds aux rows `bands[r]` of `(P|ia)` and gets the
+/// columns `dcols[r]` for every `P`.
+fn transpose_plan(
+    (naux, width): (usize, usize),
+    bands: &[(usize, usize)],
+    dcols: &[(usize, usize)],
+) -> Result<ExchangePlan, FerricError> {
+    let rows = bands.iter().map(|&b| Section::new(b, (0, width))).collect();
+    let cols = column_layout(naux, dcols.iter().copied()).sections;
+    ExchangePlan::new(rows, cols, MAX_MESSAGE_ELEMS)
+}
+
+/// The all-to-all tail: rank `r` gets the columns past its own, each from the
+/// rank that owns it. Its own columns do not travel.
+fn tail_plan(
+    (naux, nvir, width): (usize, usize, usize),
+    owners: &[(usize, usize)],
+) -> Result<ExchangePlan, FerricError> {
+    let own = owners.iter().map(|&o| occ_columns(o, nvir));
+    let rest = owners
+        .iter()
+        .map(|&o| (occ_columns(o, nvir).1, tail_columns(o, nvir, width).1));
+    ExchangePlan::new(
+        column_layout(naux, own).sections,
+        column_layout(naux, rest).sections,
+        MAX_MESSAGE_ELEMS,
+    )
+}
+
+/// `m` as an in-memory store of one panel.
+fn one_panel(what: &str, m: Array2<f64>) -> Result<PanelStore, FerricError> {
+    let (rows, cols) = m.dim();
+    let flat = if m.is_standard_layout() {
+        m.into_raw_vec_and_offset().0
+    } else {
+        m.iter().copied().collect()
+    };
+    PanelStore::from_vec(rows, cols, rows.max(1), what, flat)
+}
+
+/// The view of a panel set this module keeps in memory.
+fn in_memory(view: Option<ArrayView2<'_, f64>>) -> Result<ArrayView2<'_, f64>, FerricError> {
+    view.ok_or_else(|| FerricError::General("distributed RI-MP2: a panel left memory".into()))
+}
+
+/// Turn this rank's aux rows of `(P|ia)` into its dressing columns, for every
+/// `P`. Gives `mo_band` away before the receive buffer is copied, so the
+/// two layouts are never live together (while one exchange carries it).
+fn transpose(
+    driver: &Driver<'_>,
+    (naux, width): (usize, usize),
+    bands: &[(usize, usize)],
+    dcols: &[(usize, usize)],
+    mo_band: Array2<f64>,
+) -> Result<DistPanels<'static>, FerricError> {
+    let me = driver.rank();
+    let plan = transpose_plan((naux, width), bands, dcols)?;
+    let rows = Layout {
+        sections: bands.iter().map(|&b| Section::new(b, (0, width))).collect(),
+        panel_rows: naux,
+    };
+    let source = one_panel("RI-MP2 (P|ia) rows", mo_band)
+        .and_then(|m| DistPanels::new(rows, me, Panels::stored(m)))?;
+    let cols = column_layout(naux, dcols.iter().copied());
+    let n = dcols[me].1 - dcols[me].0;
+    redistribute(driver, TRANSPOSE, &plan, source, cols, || {
+        PanelStore::new(naux, n, "RI-MP2 (P|ia) columns", &Residency::memory(naux))
+    })
 }
 
 /// What a narrowed pair loop reports.
@@ -555,8 +630,8 @@ impl RingPairs<'_> {
     /// does.
     fn add(
         &self,
-        mine: ndarray::ArrayView2<f64>,
-        blk: ndarray::ArrayView2<f64>,
+        mine: ArrayView2<f64>,
+        blk: ArrayView2<f64>,
         from: (usize, usize),
         partials: &mut [(f64, f64)],
     ) {
@@ -589,18 +664,30 @@ impl RingPairs<'_> {
 }
 
 /// The `j ≥ i` tail stage of [`distributed`]: everything both tail paths
-/// read, so each is a method instead of a long argument list.
-struct Tail<'a> {
-    ctx: &'a ParallelContext,
+/// read, so each is a method instead of a long argument list. Both end with
+/// the [`TAIL`] vote, so their outcome is the same on every rank.
+struct Tail<'a, 'c> {
+    driver: &'a Driver<'c>,
     owners: &'a [(usize, usize)],
+    /// The columns each rank dressed.
+    dcols: &'a [(usize, usize)],
     naux: usize,
     nvir: usize,
-    /// This rank's owned columns inside its dressing columns.
-    my_cols: (usize, usize),
     pairs: RingPairs<'a>,
 }
 
-impl Tail<'_> {
+impl Tail<'_, '_> {
+    /// This rank's owned columns inside its dressing columns.
+    fn my_cols(&self) -> (usize, usize) {
+        let own = self.pairs.own;
+        if own.0 == own.1 {
+            return (0, 0);
+        }
+        let (c0, c1) = occ_columns(own, self.nvir);
+        let d0 = self.dcols[self.driver.rank()].0;
+        (c0 - d0, c1 - d0)
+    }
+
     /// One all-to-all: rank `r` receives the owned columns of every `s > r`
     /// and squares its whole tail at once.
     fn full(
@@ -609,54 +696,30 @@ impl Tail<'_> {
         acc: &mut PhaseAccumulator,
         dims: (usize, usize, usize, usize),
     ) -> Result<Vec<(f64, f64)>, FerricError> {
-        let (ctx, naux, nvir, my_cols) = (self.ctx, self.naux, self.nvir, self.my_cols);
-        let (rank, own, nocc) = (ctx.rank, self.pairs.own, dims.0);
+        let (naux, nvir, own) = (self.naux, self.nvir, self.pairs.own);
+        let (me, width) = (self.driver.rank(), dims.0 * nvir);
         let tok = acc.begin("tail exchange");
-        let mut send = Vec::new();
-        let counts: Vec<usize> = self
-            .owners
-            .iter()
-            .enumerate()
-            .map(|(r, &o)| {
-                if r < rank && o.0 < o.1 && own.0 < own.1 {
-                    columns_flat(&b_loc, my_cols, &mut send);
-                    naux * (my_cols.1 - my_cols.0)
-                } else {
-                    0
-                }
-            })
-            .collect();
-        let (recv, offsets) = ctx.all_to_all_v(&send, &counts)?;
-        drop(send);
-        let tail_w = (nocc - own.0) * nvir;
-        let mut tail: Array2<f64> =
-            ferric_core::memory::zeros_huge_paged((naux, if own.0 < own.1 { tail_w } else { 0 }));
-        if own.0 < own.1 {
-            let n_own = my_cols.1 - my_cols.0;
-            tail.slice_mut(s![.., 0..n_own])
-                .assign(&b_loc.slice(s![.., my_cols.0..my_cols.1]));
-            for (s_rank, &o) in self.owners.iter().enumerate().skip(rank + 1) {
-                let cols = (o.1 - o.0) * nvir;
-                let piece = &recv[offsets[s_rank]..offsets[s_rank + 1]];
-                if piece.len() != naux * cols {
-                    return Err(FerricError::General(format!(
-                        "distributed RI-MP2: rank {s_rank} sent {} tail values, expected {}",
-                        piece.len(),
-                        naux * cols
-                    )));
-                }
-                if cols > 0 {
-                    let c0 = (o.0 - own.0) * nvir;
-                    let blk = ndarray::ArrayView2::from_shape((naux, cols), piece).expect("shape");
-                    tail.slice_mut(s![.., c0..c0 + cols]).assign(&blk);
-                }
-            }
-        }
-        drop(recv);
+        let plan = tail_plan((naux, nvir, width), self.owners)?;
+        let b_loc = one_panel("RI-MP2 dressed columns", b_loc)?;
+        let dressed = column_layout(naux, self.dcols.iter().copied());
+        let source = DistPanels::new(dressed, me, Panels::view(&b_loc))?;
+        let tails = self.owners.iter().map(|&o| tail_columns(o, nvir, width));
+        let target = column_layout(naux, tails);
+        let (n_tail, (c0, c1)) = (target.sections[me].ncols(), self.my_cols());
+        let tail = redistribute(self.driver, TAIL, &plan, source, target, || {
+            let mut tail = PanelStore::new(naux, n_tail, "RI-MP2 tail", &Residency::memory(naux))?;
+            let mine = in_memory(b_loc.as_memory())?;
+            tail.update_rows(0, naux, &mut Vec::new(), |mut t| {
+                t.slice_mut(s![.., 0..c1 - c0])
+                    .assign(&mine.slice(s![.., c0..c1]));
+            })?;
+            Ok(tail)
+        })?;
         drop(b_loc);
         acc.stop(tok);
 
         let tok = acc.begin("pair energies");
+        let tail = in_memory(tail.as_memory())?;
         let partials = pair_partials_from_blocks(
             |i| {
                 let off = (i - own.0) * nvir;
@@ -679,45 +742,29 @@ impl Tail<'_> {
     /// block, and the blocks arrive in ascending `j`: each per-`i` partial
     /// adds its pairs in the serial `j` order ([`RingPairs::add`]).
     fn ring(&self, b_loc: Array2<f64>) -> Result<Vec<(f64, f64)>, FerricError> {
-        let (ctx, naux, nvir, my_cols) = (self.ctx, self.naux, self.nvir, self.my_cols);
-        let (rank, size, own) = (ctx.rank, ctx.size, self.pairs.own);
-        let n_own = my_cols.1 - my_cols.0;
-        let mut mine = Vec::with_capacity(naux * n_own);
-        columns_flat(&b_loc, my_cols, &mut mine);
+        let (c0, c1) = self.my_cols();
+        let mine = b_loc
+            .slice(s![.., c0..c1])
+            .as_standard_layout()
+            .into_owned();
         drop(b_loc);
-        let mine = Array2::from_shape_vec((naux, n_own), mine).expect("shape");
-        let mut partials = vec![(0.0_f64, 0.0_f64); own.1 - own.0];
-        self.pairs.add(mine.view(), mine.view(), own, &mut partials);
-        // A short block is recorded, not returned: the other ranks are still
-        // in the ring, and [`distributed`] votes on the result after it.
-        let mut bad = None;
-        for k in 1..size {
-            let counts: Vec<usize> = (0..size)
-                .map(|r| if r + k == rank { naux * n_own } else { 0 })
-                .collect();
-            let send: &[f64] = if rank >= k {
-                mine.as_slice().expect("standard layout")
-            } else {
-                &[]
-            };
-            let (recv, _) = ctx.all_to_all_v(send, &counts)?;
-            let Some(&from) = self.owners.get(rank + k) else {
-                continue;
-            };
-            let cols = (from.1 - from.0) * nvir;
-            if recv.len() != naux * cols {
-                bad.get_or_insert(FerricError::General(format!(
-                    "distributed RI-MP2: rank {} sent {} tail values, expected {}",
-                    rank + k,
-                    recv.len(),
-                    naux * cols
-                )));
-                continue;
-            }
-            let blk = ndarray::ArrayView2::from_shape((naux, cols), &recv).expect("shape");
-            self.pairs.add(mine.view(), blk, from, &mut partials);
-        }
-        bad.map_or(Ok(partials), Err)
+        let mine = one_panel("RI-MP2 owned columns", mine)?;
+        let own = in_memory(mine.as_memory())?;
+        let blocks = self.owners.iter().map(|&o| occ_columns(o, self.nvir));
+        let layout = column_layout(self.naux, blocks);
+        let mut panels = DistPanels::new(layout, self.driver.rank(), Panels::view(&mine))?;
+        let mut partials = vec![(0.0_f64, 0.0_f64); self.pairs.own.1 - self.pairs.own.0];
+        ring(
+            self.driver,
+            TAIL,
+            &mut panels,
+            |owner, visitor| owner > visitor,
+            |owner, _, blk| {
+                self.pairs.add(own, blk, self.owners[owner], &mut partials);
+                Ok(())
+            },
+        )?;
+        Ok(partials)
     }
 }
 
@@ -809,21 +856,54 @@ fn panel_peaks(
     PanelPeaks { full, ring, pairs }
 }
 
+/// [`panel_peaks`], raised where a transfer is over MPI's count limit and is
+/// cut into several messages: the source and the target of an exchange are
+/// then live together, and a ring block is assembled beside its last message.
+fn rank_peaks(
+    dims: (usize, usize, usize),
+    bands: &[(usize, usize)],
+    (dcols, owners): (&[(usize, usize)], &[(usize, usize)]),
+    rank: usize,
+) -> Result<PanelPeaks, FerricError> {
+    let (naux, nocc, nvir) = dims;
+    let width = nocc * nvir;
+    let rows = bands[rank].1 - bands[rank].0;
+    let p = |r: usize, c: usize| crate::rimp2::mo_side_alloc_bytes(r, 1, c, false);
+    let mut peaks = panel_peaks(dims, rows, (dcols, owners), rank);
+    let dressed = p(naux, dcols[rank].1 - dcols[rank].0);
+    let transpose = transpose_plan((naux, width), bands, dcols)?;
+    if transpose.rounds() > 1 {
+        let both = p(rows, width) + dressed + transpose.buffer_bytes(rank);
+        peaks.full = peaks.full.max(both);
+        peaks.ring = peaks.ring.max(both);
+    }
+    let tail = tail_plan((naux, nvir, width), owners)?;
+    if tail.rounds() > 1 {
+        let (c0, c1) = tail_columns(owners[rank], nvir, width);
+        let both = dressed + p(naux, c1 - c0) + tail.buffer_bytes(rank);
+        peaks.full = peaks.full.max(both);
+    }
+    let ncols = |o: &(usize, usize)| (o.1 - o.0) * nvir;
+    let block = owners[rank + 1..].iter().map(ncols).max().unwrap_or(0);
+    if naux.saturating_mul(block) > MAX_MESSAGE_ELEMS {
+        let both = p(naux, ncols(&owners[rank])) + p(naux, block) + 8 * MAX_MESSAGE_ELEMS;
+        peaks.ring = peaks.ring.max(both);
+    }
+    Ok(peaks)
+}
+
 /// Every rank's [`PanelPeaks`] in a world of `size` ranks (the partition of
 /// [`distributed`]).
 fn world_peaks(
     dfbs: &PreparedBasis,
     (naux, nocc, nvir): (usize, usize, usize),
     size: usize,
-) -> Vec<PanelPeaks> {
-    let bands = aux_shell_bands(dfbs, size);
+) -> Result<Vec<PanelPeaks>, FerricError> {
+    let bands: Vec<(usize, usize)> = aux_shell_bands(dfbs, size).iter().map(|b| b.1).collect();
     let owners = occupied_owners(nocc, nvir, naux, size);
     let dcols = dressing_columns_all(&owners, nvir, nocc * nvir);
     (0..size)
-        .map(|r| {
-            let rows = bands[r].1 .1 - bands[r].1 .0;
-            panel_peaks((naux, nocc, nvir), rows, (&dcols, &owners), r)
-        })
+        .map(|r| rank_peaks((naux, nocc, nvir), &bands, (&dcols, &owners), r))
         .collect()
 }
 
@@ -881,7 +961,10 @@ fn distributed(
     rhf: &ScfResult,
     config: &RiMp2Config,
 ) -> Result<Route, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, config.frozen_core, "RI-MP2")?;
     let (rank, size) = (ctx.rank, ctx.size);
+    // `on_rank_pool` may run this as the serial body of an installed pool.
+    let driver = Driver::enter_installed(ctx)?;
     let eps = rhf.eps_r();
     let (dims, c_occ, c_vir) = active_mo_blocks(mol, obs, rhf, config.frozen_core)?;
     let (nocc, nvir, _, _) = dims;
@@ -893,24 +976,20 @@ fn distributed(
     let band_budget = budget_bytes / ferric_core::parallel::local_ranks_per_node().max(1);
     let bands = aux_shell_bands(dfbs, size);
     let (aux_shells, aux_rows) = bands[rank];
+    let row_bands: Vec<(usize, usize)> = bands.iter().map(|b| b.1).collect();
     let owners = occupied_owners(nocc, nvir, naux, size);
     let own = owners[rank];
     let dcols = dressing_columns_all(&owners, nvir, width);
 
     // The panels' plan, agreed before any of them exists. The ring runs when
     // some rank's full tail would pass its share (or a test forces it).
-    let peaks = panel_peaks(
-        (naux, nocc, nvir),
-        aux_rows.1 - aux_rows.0,
-        (&dcols, &owners),
-        rank,
-    );
+    let peaks = rank_peaks((naux, nocc, nvir), &row_bands, (&dcols, &owners), rank)?;
     let forced = FORCE_TAIL_RING.load(std::sync::atomic::Ordering::Relaxed);
-    let ring = !ctx.all_true(
+    let by_ring = !ctx.all_true(
         !forced && peaks.full <= band_budget,
         "RI-MP2: the full-band fit",
     );
-    let need = if ring { peaks.ring } else { peaks.full };
+    let need = if by_ring { peaks.ring } else { peaks.full };
     let (most, _) = ctx.all_reduce_extremes(need as f64);
     if !ctx.all_true(need <= band_budget, "RI-MP2: the ring fit") {
         // The serial stage's own check, with the largest need of any rank, so
@@ -995,45 +1074,15 @@ fn distributed(
 
     // Transpose: rank s gets my rows of its dressing columns.
     let tok = acc.begin("transpose (P|ia)");
-    let mut send =
-        Vec::with_capacity(mo_band.nrows() * dcols.iter().map(|c| c.1 - c.0).sum::<usize>());
-    let counts: Vec<usize> = dcols
-        .iter()
-        .map(|&c| {
-            columns_flat(&mo_band, c, &mut send);
-            mo_band.nrows() * (c.1 - c.0)
-        })
-        .collect();
-    drop(mo_band);
-    let (recv, offsets) = ctx.all_to_all_v(&send, &counts)?;
-    drop(send);
-    let wloc = dcols[rank].1 - dcols[rank].0;
-    let mut raw: Array2<f64> = ferric_core::memory::zeros_huge_paged((naux, wloc));
-    let mut placed = Ok(());
-    for (r, &(_, (p0, p1))) in bands.iter().enumerate() {
-        let piece = &recv[offsets[r]..offsets[r + 1]];
-        if piece.len() != (p1 - p0) * wloc {
-            placed = Err(FerricError::General(format!(
-                "distributed RI-MP2: rank {r} sent {} values, expected {}",
-                piece.len(),
-                (p1 - p0) * wloc
-            )));
-            break;
-        }
-        if wloc > 0 {
-            let blk = ndarray::ArrayView2::from_shape((p1 - p0, wloc), piece).expect("shape");
-            raw.slice_mut(s![p0..p1, ..]).assign(&blk);
-        }
-    }
-    drop(recv);
-    agree(ctx, "the transpose", placed)?;
+    let raw = transpose(&driver, (naux, width), &row_bands, &dcols, mo_band)?;
     acc.stop(tok);
 
     // Dress the owned columns with the serial k-chunks.
     let tok = acc.begin("dress B[P,ia]");
     let grid = (MO_STREAM_CHUNK, dressing_tile(nocc, nvir));
+    let wloc = dcols[rank].1 - dcols[rank].0;
     let b_loc: Array2<f64> = if wloc > 0 {
-        crate::mo_factors::dress_mo_rows(&linv, raw.view(), grid)
+        crate::mo_factors::dress_mo_rows(&linv, in_memory(raw.as_memory())?, grid)
     } else {
         ferric_core::memory::zeros_huge_paged((naux, wloc))
     };
@@ -1043,38 +1092,32 @@ fn distributed(
     // The j >= i tail: rank r needs the owned columns of every s >= r. One
     // all-to-all hands every rank its whole tail (fastest; the rank owning
     // i = 0 then holds all of B, twice while the receive buffer lives); the
-    // ring holds one owned block plus one in-flight block instead (`ring`,
+    // ring holds one owned block plus one in-flight block instead (`by_ring`,
     // agreed with the panel plan above). A rank that owns no occupied has no
     // owned columns (and joins both with zero counts).
-    let my_cols = if own.0 < own.1 {
-        (own.0 * nvir - dcols[rank].0, own.1 * nvir - dcols[rank].0)
-    } else {
-        (0, 0)
-    };
     let tail = Tail {
-        ctx,
+        driver: &driver,
         owners: &owners,
+        dcols: &dcols,
         naux,
         nvir,
-        my_cols,
         pairs: RingPairs {
             own,
             nvir,
             eps,
             first_occ: dims.2,
             nocc_total: dims.3,
-            width: peaks.pair_width(ring, band_budget),
+            width: peaks.pair_width(by_ring, band_budget),
         },
     };
-    let partials = if ring {
+    let partials = if by_ring {
         let tok = acc.begin("tail ring + pair energies");
         let p = tail.ring(b_loc);
         acc.stop(tok);
         p
     } else {
         tail.full(b_loc, &mut acc, dims)
-    };
-    let partials = agree(ctx, "the tail exchange", partials)?;
+    }?;
 
     // Each per-i partial has one owner and zeros elsewhere: the all-reduce
     // returns it unchanged, and the i-ordered sum is the serial one.
@@ -1083,7 +1126,7 @@ fn distributed(
         flat[2 * (own.0 + k)] = eo;
         flat[2 * (own.0 + k) + 1] = es;
     }
-    ctx.all_reduce_sum(&mut flat);
+    driver.settled_sum(Ok(()), &mut flat, "distributed RI-MP2: the pair energies")?;
     let all: Vec<(f64, f64)> = flat
         .as_chunks::<2>()
         .0
@@ -1102,50 +1145,16 @@ fn distributed(
         aux_shells,
         aux_rows,
         occ_rows: own,
+        bytes_sent: driver.bytes_sent(),
     }))
 }
 
 #[cfg(test)]
 mod partition_tests {
     use super::{
-        contiguous_cost_split, dressing_columns, dressing_columns_all, occupied_owners,
-        panel_peaks, world_peaks, RingPairs, WorkerWidth,
+        dressing_columns, dressing_columns_all, occupied_owners, panel_peaks, rank_peaks,
+        world_peaks, RingPairs, WorkerWidth,
     };
-
-    #[test]
-    fn cost_split_is_a_contiguous_cover_for_any_size() {
-        let w: Vec<f64> = (0..37).map(|i| 1.0 + (i % 5) as f64).collect();
-        for size in 1..=40 {
-            let c = contiguous_cost_split(&w, size);
-            assert_eq!(c.len(), size + 1);
-            assert_eq!((c[0], c[size]), (0, w.len()));
-            assert!(c.windows(2).all(|p| p[0] <= p[1]), "cuts must not decrease");
-        }
-    }
-
-    #[test]
-    fn cost_split_of_no_work_splits_on_count() {
-        assert_eq!(contiguous_cost_split(&[0.0; 6], 3), vec![0, 2, 4, 6]);
-        assert_eq!(contiguous_cost_split(&[], 3), vec![0, 0, 0, 0]);
-    }
-
-    #[test]
-    fn cost_split_balances_within_one_item() {
-        let w: Vec<f64> = (0..49).map(|i| (49 - i) as f64 + 2.08).collect();
-        let total: f64 = w.iter().sum();
-        let wmax = w.iter().cloned().fold(0.0, f64::max);
-        for size in [2, 3, 6] {
-            let c = contiguous_cost_split(&w, size);
-            for r in 0..size {
-                let run: f64 = w[c[r]..c[r + 1]].iter().sum();
-                assert!(
-                    (run - total / size as f64).abs() <= wmax,
-                    "size {size} run {r}: {run} vs ideal {}",
-                    total / size as f64
-                );
-            }
-        }
-    }
 
     #[test]
     fn occupied_owners_cover_every_index_once() {
@@ -1219,7 +1228,7 @@ mod partition_tests {
         let nocc = mol.nelec() as usize / 2;
         let shape = (dfbs.nbasis(), nocc, obs.nbasis() - nocc);
         for ranks in [2, 6] {
-            let peaks = world_peaks(&dfbs, shape, ranks);
+            let peaks = world_peaks(&dfbs, shape, ranks).unwrap();
             let full = peaks.iter().map(|p| p.full).max().unwrap();
             let ring = peaks.iter().map(|p| p.ring).max().unwrap();
             let serial = crate::rimp2::mo_side_need(shape.0, shape.1, shape.2, false).0;
@@ -1236,6 +1245,21 @@ mod partition_tests {
         }
     }
 
+    /// The stage is the driver of its rank pool, so the einsum GEMMs in it may
+    /// use that pool. FAILS with a plain `install`: they then run on one thread.
+    #[test]
+    fn the_rank_pool_is_entered_as_its_driver() {
+        let ctx = ferric_core::parallel::ParallelContext::default();
+        // Wider than the rank's share, so the stage builds its own pool.
+        let wider = rayon::ThreadPoolBuilder::new()
+            .num_threads(ctx.rayon_threads() + 1)
+            .build()
+            .unwrap();
+        let on_driver = ferric_core::exec::on_driver;
+        assert!(!wider.install(on_driver));
+        assert!(wider.install(|| super::on_rank_pool(&ctx, on_driver).unwrap()));
+    }
+
     /// Catches: the tail route decided by the worker count (the peaks charged
     /// one `g` per thread, so a share that ran the all-to-all at one thread ran
     /// the ring, or the serial stage, at 64), and a pair width that overruns the
@@ -1245,17 +1269,20 @@ mod partition_tests {
         let (naux, nocc, nvir) = (300, 12, 40);
         let owners = occupied_owners(nocc, nvir, naux, 2);
         let dcols = dressing_columns_all(&owners, nvir, nocc * nvir);
+        let (dims, bands) = ((naux, nocc, nvir), [(0, 150), (150, naux)]);
         let on = |threads: usize| {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
                 .build()
                 .unwrap()
-                .install(|| panel_peaks((naux, nocc, nvir), 150, (&dcols, &owners), 0))
+                .install(|| rank_peaks(dims, &bands, (&dcols, &owners), 0).unwrap())
         };
         let peaks = on(1);
         for threads in [4, 64] {
             assert_eq!(on(threads), peaks, "{threads} threads");
         }
+        // One message carries each transfer of this size.
+        assert_eq!(panel_peaks(dims, 150, (&dcols, &owners), 0), peaks);
         for (ring, need) in [(false, peaks.full), (true, peaks.ring)] {
             let (resident, g) = peaks.pairs[usize::from(ring)];
             assert!(g > 0 && resident + g <= need);
@@ -1314,5 +1341,205 @@ mod partition_tests {
             assert!(c0 <= own.0 * nvir && own.1 * nvir <= c1);
         }
         assert_eq!(dressing_columns((5, 5), nvir, width, blk), (0, 0));
+    }
+}
+
+/// The transpose and both tails on fake ranks ([`ferric_tensors::dist::fake`]),
+/// from a made-up `(P|ia)` and with no dressing.
+#[cfg(test)]
+mod fake_rank_tests {
+    use super::*;
+    use ferric_tensors::dist::fake::{run_ranks, FakeComm, Traffic};
+
+    /// A made-up closed shell and its partition over `size` ranks.
+    struct Case {
+        naux: usize,
+        nocc: usize,
+        nvir: usize,
+        eps: Vec<f64>,
+        /// `(P|ia)`, whole.
+        mo: Array2<f64>,
+        bands: Vec<(usize, usize)>,
+        owners: Vec<(usize, usize)>,
+        dcols: Vec<(usize, usize)>,
+    }
+
+    impl Case {
+        fn new((naux, nocc, nvir): (usize, usize, usize), size: usize) -> Self {
+            // Aux bands of unequal length.
+            let cost: Vec<f64> = (0..naux).map(|p| 1.0 + (p % 7) as f64).collect();
+            let owners = occupied_owners(nocc, nvir, naux, size);
+            let eps = (0..nocc)
+                .map(|i| -2.0 + 0.3 * i as f64)
+                .chain((0..nvir).map(|a| 0.2 + 0.05 * a as f64))
+                .collect();
+            Self {
+                naux,
+                nocc,
+                nvir,
+                eps,
+                mo: Array2::from_shape_fn((naux, nocc * nvir), |(p, c)| {
+                    (p as f64 * 1.3 + c as f64 * 0.7).sin() / (1.0 + (p + c) as f64).sqrt()
+                }),
+                bands: Distribution::by_cost(&cost, size).ranges(),
+                dcols: dressing_columns_all(&owners, nvir, nocc * nvir),
+                owners,
+            }
+        }
+
+        fn dims(&self) -> (usize, usize, usize, usize) {
+            (self.nocc, self.nvir, 0, self.nocc)
+        }
+
+        /// The one-process pair partials.
+        fn serial(&self) -> Vec<(f64, f64)> {
+            let b = |i: usize| self.mo.slice(s![.., i * self.nvir..]);
+            pair_partials_from_blocks(
+                |i| b(i).slice(s![.., ..self.nvir]).t().dot(&b(i)),
+                &self.eps,
+                self.dims(),
+                None,
+                0..self.nocc,
+                WorkerWidth::UNBOUNDED,
+            )
+        }
+
+        /// The transpose, a tail and the final sum on one rank.
+        fn run(&self, comm: &FakeComm<'_>, by_ring: bool) -> Result<Rank, FerricError> {
+            let driver = Driver::enter(comm)?;
+            let me = driver.rank();
+            let (p0, p1) = self.bands[me];
+            let band = self.mo.slice(s![p0..p1, ..]).to_owned();
+            let shape = (self.naux, self.nocc * self.nvir);
+            let raw = transpose(&driver, shape, &self.bands, &self.dcols, band)?;
+            let (c0, c1) = self.dcols[me];
+            let b_loc = in_memory(raw.as_memory())?.to_owned();
+            assert_eq!(b_loc, self.mo.slice(s![.., c0..c1]), "transposed bits");
+            let own = self.owners[me];
+            let tail = Tail {
+                driver: &driver,
+                owners: &self.owners,
+                dcols: &self.dcols,
+                naux: self.naux,
+                nvir: self.nvir,
+                pairs: RingPairs {
+                    own,
+                    nvir: self.nvir,
+                    eps: &self.eps,
+                    first_occ: 0,
+                    nocc_total: self.nocc,
+                    width: WorkerWidth::UNBOUNDED,
+                },
+            };
+            let partials = if by_ring {
+                tail.ring(b_loc)?
+            } else {
+                tail.full(b_loc, &mut PhaseAccumulator::new(), self.dims())?
+            };
+            assert_eq!(partials.len(), own.1 - own.0);
+            let mut all = vec![0.0; 2 * self.nocc];
+            for (k, p) in partials.iter().enumerate() {
+                all[2 * (own.0 + k)] = p.0;
+                all[2 * (own.0 + k) + 1] = p.1;
+            }
+            driver.settled_sum(Ok(()), &mut all, "sum")?;
+            Ok(Rank {
+                partials: all,
+                bytes_sent: driver.bytes_sent(),
+            })
+        }
+
+        /// The all-to-all counts rank `me` passed before the stage moved to
+        /// `ferric_tensors::dist`, written out from that code: the transpose,
+        /// then one exchange or `size - 1` ring steps.
+        fn messages_before(&self, me: usize, size: usize, by_ring: bool) -> Vec<Vec<usize>> {
+            let rows = self.bands[me].1 - self.bands[me].0;
+            let own = self.owners[me];
+            let n_own = self.naux * (own.1 - own.0) * self.nvir;
+            let mut calls: Vec<Vec<usize>> =
+                vec![self.dcols.iter().map(|c| rows * (c.1 - c.0)).collect()];
+            if by_ring {
+                calls.extend((1..size).map(|k| {
+                    let to = |r: usize| if r + k == me { n_own } else { 0 };
+                    (0..size).map(to).collect::<Vec<usize>>()
+                }));
+            } else {
+                let to = |(r, o): (usize, &(usize, usize))| {
+                    if r < me && o.0 < o.1 {
+                        n_own
+                    } else {
+                        0
+                    }
+                };
+                calls.push(self.owners.iter().enumerate().map(to).collect());
+            }
+            calls
+        }
+    }
+
+    struct Rank {
+        partials: Vec<f64>,
+        bytes_sent: u64,
+    }
+
+    /// Dressing blocks of several owners overlap in the first shape (350
+    /// columns in blocks of 128); the second has fewer occupieds than ranks and
+    /// fewer aux rows than ranks.
+    const SHAPES: [(usize, usize, usize); 2] = [(23, 5, 70), (4, 1, 9)];
+
+    #[test]
+    fn the_messages_and_energies_are_those_of_the_old_stage() {
+        for shape in SHAPES {
+            for size in [1, 2, 3, 6] {
+                let case = Case::new(shape, size);
+                let serial = case.serial();
+                let scale: f64 = serial.iter().map(|p| p.0.abs() + p.1.abs()).sum();
+                assert!(scale > 1e-6, "vacuous: no correlation energy");
+                for by_ring in [false, true] {
+                    let ranks = run_ranks(size, |c| case.run(c, by_ring).unwrap());
+                    for (me, (got, sent)) in ranks.iter().enumerate() {
+                        let label = format!("{shape:?}, {size} ranks, ring {by_ring}, rank {me}");
+                        let want = Traffic {
+                            exchanges: case.messages_before(me, size, by_ring),
+                            sums: vec![2 * case.nocc],
+                            votes: vec![TRANSPOSE.into(), TAIL.into()],
+                        };
+                        assert_eq!(sent, &want, "{label}");
+                        assert_eq!(got.bytes_sent, want.bytes_sent(me), "{label}");
+                        // The same GEMMs cut by columns. An element of g is a
+                        // sum of naux products, so the two differ by at most
+                        // 2·naux·u ~ 5e-15 of Σ|B||B|; the bar leaves room for
+                        // the cancellation in g and its square.
+                        for (x, y) in got
+                            .partials
+                            .iter()
+                            .zip(serial.iter().flat_map(|p| [p.0, p.1]))
+                        {
+                            assert!((x - y).abs() <= 1e-12 * scale, "{label}: {x} vs {y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_rank_that_fails_a_stage_ends_every_rank_with_an_error() {
+        let size = 3;
+        let case = Case::new(SHAPES[0], size);
+        for site in [TRANSPOSE, TAIL] {
+            for by_ring in [false, true] {
+                let ranks = run_ranks(size, |c| {
+                    use ferric_tensors::dist::Comm;
+                    let _armed = (c.rank() == 1)
+                        .then(|| ferric_core::rank_agree::inject_fault_for_test(site));
+                    case.run(c, by_ring).map(|_| ()).map_err(|e| e.to_string())
+                });
+                for (r, (res, _)) in ranks.iter().enumerate() {
+                    let e = res.as_ref().expect_err("one rank failed");
+                    assert!(e.contains(site), "rank {r}: {e}");
+                }
+            }
+        }
     }
 }

@@ -143,7 +143,7 @@ for chan in [chan_a, chan_b] {
 |---|---|---|
 | 1 | reference | UHF (the CLI); or ROHF, semicanonicalized per spin so each spin's occupied and virtual Fock blocks are diagonal (library input only) |
 | 2 | $B_\alpha$, $B_\beta$ in one auxiliary basis | one intermediates build per spin, the same frozen-core count in each |
-| 3 | static modes of $\tilde{\boldsymbol\varepsilon}^{\mathrm u}(0)$ | the dense full-rank `eigh` (default `Eigensolver::Lanczos`), or Davidson from the identity seed; the matrix-vector product is two closed-shell-shaped applications, $\mathbf v + \boldsymbol\Pi_\alpha\mathbf v + \boldsymbol\Pi_\beta\mathbf v$, prefactor 2 each |
+| 3 | static modes of $\tilde{\boldsymbol\varepsilon}^{\mathrm u}(0)$ | the dense full-rank `eigh` (default `Eigensolver::Dense`), or `Eigensolver::Projected` from the identity seed; the matrix-vector product is two closed-shell-shaped applications, $\mathbf v + \boldsymbol\Pi_\alpha\mathbf v + \boldsymbol\Pi_\beta\mathbf v$, prefactor 2 each |
 | 4 | truncation | the same rule (@eq:pdep-3) |
 | 5 | frequency loop | always the eigenvalue route: per node, the eigenvalues of $\mathbf U^{\mathsf T}\tilde{\boldsymbol\varepsilon}^{\mathrm u}\mathbf U$ and (@eq:rpa-pdep-projection); no log-det branch |
 
@@ -181,7 +181,7 @@ $\tilde{\boldsymbol\varepsilon}^{\mathrm u}(iu_k)$ densely at every node as a ch
 `run_u_pdep_rpa_from_parts` starts from pre-built per-spin intermediates
 instead of a molecule. It accepts only full rank (`trunc_thresh` $= 0$), the
 dense $\chi_0$ (`chi0_sparsity` and `chi0_backend` both `Dense`) and
-`Eigensolver::Lanczos`, and it refuses $\alpha$ and $\beta$ intermediates
+`Eigensolver::Dense`, and it refuses $\alpha$ and $\beta$ intermediates
 with different auxiliary dimensions or different metric factors
 `v_inv_sqrt`: the eigenpotential back-transform reads the $\alpha$ factor,
 so both spins must share one $M$.

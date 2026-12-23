@@ -77,8 +77,8 @@ pub struct PolarizabilityBundle<'a> {
 pub struct C6Provenance<'a> {
     /// Atomic partition, e.g. `"becke"` or `"hirshfeld"`. Mirrors
     /// `ferric_rpa::dispersion::DispersionPartition`; kept as a `&str` here so
-    /// `ferric-export` does not take a dependency on `ferric-rpa` (the
-    /// dependency runs the other way).
+    /// this module stays free of method types (only [`crate::pdep_bundle`]
+    /// reads `ferric-rpa` data).
     pub partition: &'a str,
     /// α(iω) source, e.g. `"ts"`, `"pdep"` or `"mbd"`. Mirrors
     /// `ferric_rpa::dispersion::C6Source`. Equally load-bearing: a TS

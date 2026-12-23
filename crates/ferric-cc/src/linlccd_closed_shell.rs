@@ -473,6 +473,7 @@ pub(crate) fn cs_linlccd(
                 .into(),
         ));
     }
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, cfg.frozen_core, "LinLCCD")?;
     let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
     let first_occ = cfg.frozen_core;
     let no = active_occ(nocc_total, first_occ)?;
@@ -516,7 +517,7 @@ pub(crate) fn cs_linlccd(
     }
     let mut diis = match diis_subspace {
         0 => None,
-        n => Some(ferric_scf::diis::Diis::with_tier(n, diis)),
+        n => Some(ferric_solve::Diis::with_tier(n, diis)),
     };
     let _charge = plan.commit()?;
     if variant.needs_vvvv() && diis_subspace < requested {

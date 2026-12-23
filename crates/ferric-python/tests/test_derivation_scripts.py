@@ -2835,6 +2835,18 @@ CASES = [
                 "triplet = (jp, -xp)",
                 "FAIL [spectrum-vs-spin-orbital]",
             ),
+            (
+                "OPPOSITE_SPIN_EXCHANGE = 0.0",
+                "OPPOSITE_SPIN_EXCHANGE = 1.0",
+                "FAIL [u-plasmon-vs-definition]",
+            ),
+            ("U_WEIGHT = 0.5", "U_WEIGHT = 0.25", "FAIL [u-e2-identity]"),
+            ("U_WEIGHT = 0.5", "U_WEIGHT = 1.0", "FAIL [u-closed-shell-limit]"),
+            (
+                "[-ijab(0, 1, 0, 1), np",
+                "[ijab(0, 1, 0, 1), np",
+                "FAIL [u-spectrum-vs-spin-orbital]",
+            ),
         ],
     ),
     (

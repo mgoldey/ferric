@@ -191,7 +191,7 @@ fn single_determinant_active_space_matches_mp2_h2o() {
     let r = sc_nevpt2(&mol, &prep, &reference, &Nevpt2Config::default()).unwrap();
 
     let nb = prep.nbasis();
-    let eri = ferric_mp2::canonical::dense_ao_eri(&prep, Operator::coulomb()).unwrap();
+    let eri = ferric_integrals::dense_eri::dense_ao_eri(&prep, Operator::coulomb()).unwrap();
     let occ: Vec<usize> = (0..nocc).collect();
     let vir: Vec<usize> = (nocc..nmo).collect();
     let nv = vir.len();

@@ -37,7 +37,7 @@ task = "frequencies"  # energy | optimize | frequencies | md [minimal input]
 [scf]
 max_iter = 200                   # SCF iteration cap
 energy_conv = 1e-3               # energy-change bound, a sanity bound and not the convergence signal
-density_conv = 1e-6              # density-change threshold, the convergence signal
+density_conv = 1e-9              # density-change threshold, the convergence signal
 diis_size = 8                    # DIIS subspace size
 diis = "pulay"                   # pulay | adiis | ediis
 guess = "minao"                  # minao | sad (alias of minao) | hcore
@@ -50,12 +50,11 @@ ri_k_precision = "f64"           # RI-K tensor storage precision: f64 | f32
 jk = "rijk"                      # reference J/K route of the MP2 family: exact | rijk | rijcosx
 jk_aux = "def2-universal-jkfit"  # JK-fit basis of jk = rijk/rijcosx
 level_shift = 0.0                # virtual-block level shift, Hartree
-mom_after_iter = 0               # maximum-overlap pinning after this many iterations; 0 = aufbau
 verbose = false                  # one line per SCF iteration
 check_stability = false          # diagnostic orbital-Hessian check of the converged SCF
-# density_max_conv: exit test on the largest density change (ORCA TolMaxP); not read here: refused: the gradient re-solves its reference SCF with its own convergence settings
+# density_max_conv: exit test on the largest density change (ORCA TolMaxP); unset by default: no max-element test; the density and energy changes gate the exit, with the orbital-gradient check
 # diis_switch_thresh: error level where ADIIS/EDIIS hand over to Pulay; not read here: only with diis = "adiis" or "ediis" (default 1e-1)
-# smearing_sigma: Fermi-Dirac smearing width, Hartree; unset by default: integer occupations
+# smearing_sigma: Fermi-Dirac smearing width, Hartree; not read here: refused: this run does not read it
 # guess_basis: secondary-basis guess: converge in this basis first, then project; unset by default: no secondary-basis guess
 # guess_projection: fock | overlap; not read here: only with guess_basis (default "fock")
 # aurora: AURORA auxiliary-curvature accelerator; not read here: closed-shell rhf only
@@ -82,12 +81,15 @@ check_stability = false          # diagnostic orbital-Hessian check of the conve
 # cosx_fp64_multiplier: COSX precision-router threshold; not read here: only with k_builder = "cosx" or jk = "rijcosx"
 # df_j_aux: RI-J auxiliary basis; "" is exact J; not read here: jk sets the fit on this kind; the two spellings cannot be combined
 # df_k_aux: RI-K auxiliary basis; "" is exact K; not read here: jk sets the fit on this kind; the two spellings cannot be combined
+# mom_after_iter: maximum-overlap pinning after this many iterations; 0 = aufbau; not read here: refused: this run does not read it
 # mom_reference: previous | initial; not read here: UHF/UKS only
 # df_guess: two-stage SCF: DF first, then exact; not read here: skipped: the reference already fits J and K
 # df_guess_aux: aux basis of the DF-guess pre-stage; not read here: only with df_guess
 # df_increments: DF-corrected incremental Fock SCF; not read here: same scope as df_guess
 # df_increments_aux: aux basis of df_increments; not read here: only with df_increments = true (default def2-universal-jkfit)
 # stability_descent: follow a downhill mode at a saddle and re-converge; not read here: rhf, uhf and ksdft energies only
+# stability_max_iter: iterations of the stability eigensolve, extended once before it gives up; not read here: only with check_stability or stability_descent (default 100)
+# stability_max_subspace: vectors of the stability eigensolve before a restart; not read here: only with check_stability or stability_descent (default 40)
 # symmetry: point-group-blocked closed-shell RHF/RKS; not read here: closed-shell rhf/ksdft energies only
 # irrep_nelec: electrons per irrep; not read here: only with symmetry = true
 # save_reference: write the converged reference SCF to this file; not read here: correlated kinds with task = "energy" only

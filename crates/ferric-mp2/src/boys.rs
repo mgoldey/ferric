@@ -8,6 +8,9 @@
 //! union of domains for a given μ index gives the sparsity pattern of the
 //! Laplace pseudo-densities P(t) and Q(t).
 
+use ferric_scf::stability::StabilityLimits;
+use ferric_solve::space::Blocks;
+use ferric_solve::{pcg, positive, Halt, LinearOutcome, Residual, Rules};
 use ndarray::{s, Array2};
 
 /// Result of Boys localization.
@@ -20,11 +23,20 @@ pub struct BoysResult {
     pub centers: Array2<f64>,
     /// Number of sweeps performed.
     pub iterations: usize,
-    /// Whether the localization converged.
+    /// Whether the localization converged: a stationary point of the
+    /// functional within the tolerances.
     pub converged: bool,
     /// Newton iterations after the sweeps ([`boys_localize_with`]; 0 when the
     /// sweeps converged, and always 0 from [`boys_localize`] itself).
     pub newton_iters: usize,
+    /// Why a converged point of the Newton stage could not be confirmed as a
+    /// maximum, which it could be short of: the orbitals are orthonormal and
+    /// span the same space, but may be less local than they could be. `Some`
+    /// only from [`boys_localize_checked`] and
+    /// [`lambda_boys_localize_checked`], which also warn on stderr;
+    /// [`boys_localize_with`] makes it an error. `None` after converged
+    /// sweeps, whose end point is not checked.
+    pub maximum_unconfirmed: Option<String>,
 }
 
 /// Boys localization of occupied orbitals.
@@ -162,21 +174,41 @@ pub fn boys_localize(c_occ: &Array2<f64>, dip: &[Array2<f64>; 3], max_iter: usiz
         iterations,
         converged,
         newton_iters: 0,
+        maximum_unconfirmed: None,
     }
 }
 
+/// Converged Boys orbitals for the local correlation methods: as
 /// [`boys_localize_with`] with the production Newton stage
-/// ([`LAMBDA_BOYS_SOLVER`]): converged Boys orbitals or an error.
+/// ([`LAMBDA_BOYS_SOLVER`]), except that a converged point not confirmed as a
+/// maximum is returned, with a warning on stderr and the reason in
+/// [`BoysResult::maximum_unconfirmed`]. Those methods are exact in any
+/// orthonormal basis of the space when nothing is truncated, so such orbitals
+/// cost locality, not correctness. An unconverged localization is an error.
 pub fn boys_localize_checked(
     c_occ: &Array2<f64>,
     dip: &[Array2<f64>; 3],
     max_iter: usize,
 ) -> Result<BoysResult, ferric_core::FerricError> {
-    boys_localize_with(c_occ, dip, max_iter, &LAMBDA_BOYS_SOLVER)
+    let res = boys_sweeps_then_newton(c_occ, dip, max_iter, &LAMBDA_BOYS_SOLVER)?;
+    warn_unconfirmed_maximum(res.maximum_unconfirmed.as_deref());
+    Ok(res)
+}
+
+/// The warning of a localization returned without a confirmed maximum.
+pub(crate) fn warn_unconfirmed_maximum(why: Option<&str>) {
+    if let Some(why) = why {
+        eprintln!(
+            "WARNING: Boys localization: {why}. The orbitals are orthonormal and span the right \
+             space, but may be less local than the maximum"
+        );
+    }
 }
 
 /// [`boys_localize`], finished by the Newton stage when the sweeps run out,
-/// that refuses an unconverged localization.
+/// that refuses an unconverged localization and a Newton end point that is not
+/// confirmed as a maximum ([`boys_localize_checked`] returns the latter with a
+/// warning).
 ///
 /// When the sweeps converge, their orbitals are returned bit for bit and
 /// nothing else runs. The sweeps are a coordinate ascent: along a direction
@@ -197,11 +229,33 @@ pub fn boys_localize_with(
     max_iter: usize,
     newton: &LambdaBoysSolver,
 ) -> Result<BoysResult, ferric_core::FerricError> {
+    require_confirmed_maximum(boys_sweeps_then_newton(c_occ, dip, max_iter, newton)?)
+}
+
+/// `res`, or an error when its maximum is unconfirmed.
+fn require_confirmed_maximum(res: BoysResult) -> Result<BoysResult, ferric_core::FerricError> {
+    match &res.maximum_unconfirmed {
+        None => Ok(res),
+        Some(why) => Err(ferric_core::FerricError::Convergence(format!(
+            "Boys localization: {why}"
+        ))),
+    }
+}
+
+/// The localization behind [`boys_localize_with`] and
+/// [`boys_localize_checked`], which differ in what they do with an
+/// unconfirmed maximum.
+fn boys_sweeps_then_newton(
+    c_occ: &Array2<f64>,
+    dip: &[Array2<f64>; 3],
+    max_iter: usize,
+    newton: &LambdaBoysSolver,
+) -> Result<BoysResult, ferric_core::FerricError> {
     let res = boys_localize(c_occ, dip, max_iter);
     if res.converged {
         return Ok(res);
     }
-    let (c_loc, newton_iters) = boys_newton_finish(&res.c_loc, dip, newton).map_err(|e| {
+    let end = boys_newton_finish(&res.c_loc, dip, newton, CURVATURE_LIMITS).map_err(|e| {
         ferric_core::FerricError::Convergence(format!(
             "Boys localization did not converge in {} sweeps (max {max_iter}), nor in the \
              Newton stage after them: {e}. The local truncation needs converged localized \
@@ -210,17 +264,38 @@ pub fn boys_localize_with(
         ))
     })?;
     Ok(BoysResult {
-        centers: ferric_integrals::oneelectron::orbital_centroids(dip, &c_loc),
-        c_loc,
+        centers: ferric_integrals::oneelectron::orbital_centroids(dip, &end.orbitals),
+        c_loc: end.orbitals,
         iterations: res.iterations,
         converged: true,
-        newton_iters,
+        newton_iters: end.iters,
+        maximum_unconfirmed: end.maximum_unconfirmed,
     })
 }
 
+/// Where the Newton stage of a Boys localization ended.
+#[derive(Debug)]
+pub(crate) struct BoysNewtonEnd {
+    /// The orbitals ([`boys_newton_finish`]) or the rotation to them
+    /// ([`boys_newton_maximum`]).
+    pub(crate) orbitals: Array2<f64>,
+    /// Newton iterations.
+    pub(crate) iters: usize,
+    /// [`BoysResult::maximum_unconfirmed`].
+    pub(crate) maximum_unconfirmed: Option<String>,
+}
+
+/// Limits of the lowest-curvature eigensolve, before its one extension.
+pub(crate) const CURVATURE_LIMITS: StabilityLimits = StabilityLimits {
+    max_iter: 500,
+    max_subspace: 40,
+};
+
 /// Take orbitals `c` that Jacobi sweeps left short of the Boys maximum to it:
 /// [`lambda_boys_newton`] at λ = 0, then a check that the stationary point is
-/// a maximum. Returns the orbitals and the Newton iterations.
+/// a maximum. The check has `curvature` as its limits and is extended once
+/// beyond them; if it still does not confirm the lowest curvature, the
+/// orbitals come back with the reason, and the caller decides.
 ///
 /// The Newton stage follows the gradient, so by itself it could stop on a
 /// saddle whose uphill direction the gradient does not touch (a symmetric
@@ -233,10 +308,14 @@ pub(crate) fn boys_newton_finish(
     c: &Array2<f64>,
     dip: &[Array2<f64>; 3],
     solver: &LambdaBoysSolver,
-) -> Result<(Array2<f64>, usize), ferric_core::FerricError> {
+    curvature: StabilityLimits,
+) -> Result<BoysNewtonEnd, ferric_core::FerricError> {
     let x: [Array2<f64>; 3] = std::array::from_fn(|k| c.t().dot(&dip[k].dot(c)));
-    let (u, iters) = boys_newton_maximum(&x, solver)?;
-    Ok((c.dot(&u).as_standard_layout().into_owned(), iters))
+    let end = boys_newton_maximum(&x, solver, curvature)?;
+    Ok(BoysNewtonEnd {
+        orbitals: c.dot(&end.orbitals).as_standard_layout().into_owned(),
+        ..end
+    })
 }
 
 /// Most saddle points [`boys_newton_maximum`] leaves before it gives up.
@@ -247,7 +326,8 @@ const BOYS_MAX_SADDLES: usize = 8;
 fn boys_newton_maximum(
     x: &[Array2<f64>; 3],
     solver: &LambdaBoysSolver,
-) -> Result<(Array2<f64>, usize), ferric_core::FerricError> {
+    curvature: StabilityLimits,
+) -> Result<BoysNewtonEnd, ferric_core::FerricError> {
     let n = x[0].nrows();
     let f = Array2::<f64>::zeros((n, n)); // no Fock term: weight λ = 0
     let mut u = Array2::<f64>::eye(n);
@@ -262,28 +342,52 @@ fn boys_newton_maximum(
                 nt.max_grad, solver.grad_tol, nt.step, solver.step_tol
             )));
         }
-        match boys_uphill_from_saddle(x, &f, &nt.u)? {
-            None => return Ok((nt.u, iters)),
-            Some(uphill) => u = uphill,
-        }
+        let maximum_unconfirmed = match boys_uphill_from_saddle(x, &f, &nt.u, curvature)? {
+            Stationary::Maximum => None,
+            Stationary::Unconfirmed(why) => Some(why),
+            Stationary::Saddle { uphill } => {
+                u = uphill;
+                continue;
+            }
+        };
+        return Ok(BoysNewtonEnd {
+            orbitals: nt.u,
+            iters,
+            maximum_unconfirmed,
+        });
     }
     Err(ferric_core::FerricError::Convergence(format!(
         "the Newton stage met more than {BOYS_MAX_SADDLES} saddle points"
     )))
 }
 
-/// `None` when the stationary rotation `u` is a maximum of the Boys
-/// functional, else a rotation with a higher functional, along the direction
-/// of most negative curvature of `−H`.
+/// What a stationary point of the Boys functional is.
+#[derive(Debug)]
+enum Stationary {
+    /// The lowest curvature of `−H` is confirmed, and not negative.
+    Maximum,
+    /// A negative curvature: `uphill` is a rotation with a higher functional.
+    Saddle { uphill: Array2<f64> },
+    /// No negative curvature was found, but the eigensolve did not confirm
+    /// that it found the lowest one; the reason.
+    Unconfirmed(String),
+}
+
+/// Whether the stationary rotation `u` is a maximum of the Boys functional;
+/// at a saddle, a rotation with a higher functional along the direction of
+/// most negative curvature of `−H`.
 fn boys_uphill_from_saddle(
     x0: &[Array2<f64>; 3],
     f0: &Array2<f64>,
     u: &Array2<f64>,
-) -> Result<Option<Array2<f64>>, ferric_core::FerricError> {
-    use ferric_scf::stability::{davidson_lowest, StabilityConfig};
+    curvature: StabilityLimits,
+) -> Result<Stationary, ferric_core::FerricError> {
+    use ferric_scf::stability::{
+        davidson_lowest_confirmed, residual_list, StabilityConfig, SubspaceGrowth,
+    };
     let n = f0.nrows();
     if n < 2 {
-        return Ok(None);
+        return Ok(Stationary::Maximum);
     }
     let (x, f) = rotate_all(x0, f0, u);
     let system = NewtonSystem::new(&x, &f, LAMBDA_BOYS_PLAIN);
@@ -300,30 +404,40 @@ fn boys_uphill_from_saddle(
         k
     };
     let diag: Vec<f64> = pairs.iter().map(|&pq| system.prec[pq]).collect();
-    let low = davidson_lowest(
+    let low = davidson_lowest_confirmed(
+        // Under MPI every rank localizes on its own, so the solve must not
+        // follow what is free on one of them.
+        SubspaceGrowth::Always,
         pairs.len(),
-        |v: &[f64]| {
-            let h = system.apply(&unpack(v));
-            Ok(pairs.iter().map(|&pq| h[pq]).collect())
+        |vs: &[&[f64]]| {
+            let products = vs.iter().map(|v| {
+                let h = system.apply(&unpack(v));
+                pairs.iter().map(|&pq| h[pq]).collect::<Vec<f64>>()
+            });
+            Ok(products.collect())
         },
         &diag,
         &StabilityConfig {
-            max_iter: 500,
+            max_iter: curvature.max_iter,
+            max_subspace: curvature.max_subspace,
             ..Default::default()
         },
     )?;
     // The eigenvalue is a Rayleigh quotient, so a negative one is a saddle
-    // whether or not the solve converged; a positive one needs convergence.
+    // whether or not the solve converged; a positive one needs the whole block
+    // converged, since a lower root may otherwise have been missed.
     if low.eigenvalue >= -system.h_flat.max(low.residual) {
-        return if low.converged {
-            Ok(None)
+        return Ok(if low.lowest_confirmed {
+            Stationary::Maximum
         } else {
-            Err(ferric_core::FerricError::Convergence(format!(
-                "the lowest curvature at the stationary point did not converge ({:.2e}, \
-                 residual {:.2e}), so it is not known to be a maximum",
-                low.eigenvalue, low.residual
-            )))
-        };
+            let extended = low.extension.map(|e| e.note()).unwrap_or_default();
+            Stationary::Unconfirmed(format!(
+                "the lowest curvature at the stationary point is not confirmed ({:.2e}, \
+                 residuals of the tracked roots {}), so it is not known to be a maximum{extended}",
+                low.eigenvalue,
+                residual_list(&low.block_residuals)
+            ))
+        });
     }
     let mut kap = unpack(&low.eigenvector);
     // Both ways along the direction go up. An eigenvector's sign is arbitrary:
@@ -351,7 +465,7 @@ fn boys_uphill_from_saddle(
             (plus, g_plus)
         };
         if g > obj + round {
-            return Ok(Some(best));
+            return Ok(Stationary::Saddle { uphill: best });
         }
         kap *= 0.5;
     }
@@ -469,6 +583,11 @@ pub struct LambdaBoysReport {
     pub objective_end: f64,
     /// Wall seconds of the λ-Boys optimiser alone (the Boys start excluded).
     pub t_s: f64,
+    /// A plain Boys localization of the run (of the occupieds, before the
+    /// λ-Boys stage, or of the valence virtuals) converged to a point that was
+    /// not confirmed as a maximum ([`BoysResult::maximum_unconfirmed`], whose
+    /// reason was printed as a warning).
+    pub maximum_unconfirmed: bool,
 }
 
 /// The λ-Boys objective `G = Σ_x Σ_i (r^x_ii)² + λ Σ_i F_ii²` of
@@ -770,6 +889,19 @@ const NEWTON_CG_RTOL: f64 = 1e-3;
 /// curvature `h` it leaves a step error `‖r‖/h`, and with `h` ~ 1e-7 (the
 /// S22 benzene B + ghost A in STO-3G) `1e-3 ‖γ‖` is a 1e-6 rad error.
 const NEWTON_CG_RTOL_FINAL: f64 = 1e-12;
+/// Iteration cap of that solve in units of the dimension of the system. In
+/// exact arithmetic one unit suffices; with a soft mode rounding delays the
+/// tight residual past it.
+const NEWTON_FINAL_EFFORT: usize = 10;
+
+/// The outcome of one inner solve of the Newton iteration.
+struct Step {
+    kappa: Array2<f64>,
+    /// Products with `−H` on search directions.
+    cg_iters: usize,
+    /// Whether the residual target was reached.
+    solved: bool,
+}
 
 /// The Newton system `(−H) κ = γ` at one point, with its preconditioner
 /// ([`lambda_boys_neg_hessian_diag`]) and its flat-curvature threshold.
@@ -809,72 +941,79 @@ impl<'a> NewtonSystem<'a> {
     }
 
     /// PCG on `(−H) κ = γ` in the complement of `flat`, to the residual
-    /// 2-norm `r_target`. Negative curvature along a search direction (a
-    /// saddle region) ends it with a step to the cap along that direction
-    /// (Steihaug). Returns `(κ, cg iterations)`.
-    fn pcg(&self, gam: &Array2<f64>, r_target: f64, flat: &[Array2<f64>]) -> (Array2<f64>, usize) {
-        let n = self.f.nrows();
-        let max_cg = (n * n.saturating_sub(1) / 2).max(1);
-        let mut kap = Array2::<f64>::zeros((n, n));
-        let mut r = Self::deflate(gam, flat);
-        if antisym_dot(&r, &r).sqrt() <= r_target {
-            return (kap, 0);
-        }
-        let mut z = Self::deflate(&(&r / &self.prec), flat);
-        let mut p = z.clone();
-        let mut rz = antisym_dot(&r, &z);
-        let mut it = 0;
-        while it < max_cg {
-            let ap = Self::deflate(&self.apply(&p), flat);
-            let curv = antisym_dot(&p, &ap);
-            it += 1;
-            if curv <= 0.0 {
-                // G is convex along p: both signs raise its quadratic part,
-                // the sign of ⟨r, p⟩ raises the linear one. Go to the step
-                // cap (Steihaug); the caller's backtracking bounds the move.
-                let sgn = if antisym_dot(&r, &p) < 0.0 { -1.0 } else { 1.0 };
-                let tau = sgn * NEWTON_MAX_STEP / max_abs(&p).max(f64::MIN_POSITIVE);
-                kap.scaled_add(tau, &p);
-                break;
+    /// 2-norm `r_target` in at most `cap` iterations. Negative curvature along
+    /// a search direction (a saddle region) ends it with a step to the cap
+    /// along that direction (Steihaug).
+    fn pcg(&self, gam: &Array2<f64>, r_target: f64, cap: usize, flat: &[Array2<f64>]) -> Step {
+        let outcome = pcg(
+            &Blocks::new(),
+            |[p]: &[Array2<f64>; 1], [ap]: &mut [Array2<f64>; 1]| {
+                *ap = Self::deflate(&self.apply(p), flat);
+                Ok(())
+            },
+            |[r]: &[Array2<f64>; 1], [z]: &mut [Array2<f64>; 1]| {
+                *z = Self::deflate(&(r / &self.prec), flat);
+            },
+            [Self::deflate(gam, flat)],
+            None,
+            Rules {
+                max_iter: cap,
+                stop: |[r]: &[Array2<f64>; 1], _| {
+                    Residual::at_most(antisym_dot(r, r).sqrt(), r_target)
+                },
+                curvature: positive,
+            },
+        )
+        .expect("the operator returns no error");
+        let (s, solved) = match outcome {
+            LinearOutcome::Converged(s) => (s, true),
+            LinearOutcome::Stopped(mut s, Halt::Curvature { p: [p], .. }) => {
+                // G is convex along p: both signs raise its quadratic part, and
+                // +p the linear one, since ⟨r, p⟩ = ⟨r, z⟩ > 0 in CG. Go to the
+                // step cap (Steihaug); the caller's backtracking bounds the move.
+                let tau = NEWTON_MAX_STEP / max_abs(&p).max(f64::MIN_POSITIVE);
+                s.x[0].scaled_add(tau, &p);
+                (s, false)
             }
-            let alpha = rz / curv;
-            kap.scaled_add(alpha, &p);
-            r.scaled_add(-alpha, &ap);
-            if antisym_dot(&r, &r).sqrt() <= r_target {
-                break;
-            }
-            z = Self::deflate(&(&r / &self.prec), flat);
-            let rz_new = antisym_dot(&r, &z);
-            p = &z + &(&p * (rz_new / rz));
-            rz = rz_new;
+            LinearOutcome::Stopped(s, Halt::MaxIterations | Halt::Breakdown { .. }) => (s, false),
+        };
+        let [kappa] = s.x;
+        Step {
+            kappa,
+            cg_iters: s.products,
+            solved,
         }
-        (kap, it)
     }
 
     /// Inexact Newton step for the maximum, [`Self::pcg`] with flat
     /// directions removed: a step whose curvature `κᵀ(−H)κ / κᵀκ` is below
     /// `h_flat` ([`NEWTON_FLAT_REL`]) lies along an exact symmetry of `G`,
     /// where every point is equally a maximum. Its direction is deflated
-    /// and the solve repeated (at most [`NEWTON_MAX_FLAT`] times). Returns
-    /// `(κ, cg iterations)`.
-    fn step(&self, gam: &Array2<f64>, r_target: f64) -> (Array2<f64>, usize) {
+    /// and the solve repeated (at most [`NEWTON_MAX_FLAT`] times), each solve
+    /// with at most `effort · n(n − 1)/2` iterations, `n(n − 1)/2` the dimension
+    /// of the system.
+    fn step(&self, gam: &Array2<f64>, r_target: f64, effort: usize) -> Step {
+        let n = self.f.nrows();
+        let cap = effort * (n * n.saturating_sub(1) / 2).max(1);
         let mut flat: Vec<Array2<f64>> = Vec::new();
         let mut cg_total = 0;
         loop {
-            let (kap, cg) = self.pcg(gam, r_target, &flat);
-            cg_total += cg;
-            let kk = antisym_dot(&kap, &kap);
+            let mut step = self.pcg(gam, r_target, cap, &flat);
+            cg_total += step.cg_iters;
+            step.cg_iters = cg_total;
+            let kap = &step.kappa;
+            let kk = antisym_dot(kap, kap);
             if kk == 0.0 || flat.len() == NEWTON_MAX_FLAT {
-                return (kap, cg_total);
+                return step;
             }
-            let rayleigh = antisym_dot(&kap, &self.apply(&kap)) / kk;
+            let rayleigh = antisym_dot(kap, &self.apply(kap)) / kk;
             if rayleigh.abs() > self.h_flat {
-                return (kap, cg_total);
+                return step;
             }
-            let v = Self::deflate(&kap, &flat);
+            let v = Self::deflate(kap, &flat);
             let vv = antisym_dot(&v, &v).sqrt();
             if vv == 0.0 {
-                return (kap, cg_total);
+                return step;
             }
             flat.push(v / vv);
         }
@@ -944,15 +1083,25 @@ pub fn lambda_boys_newton(
             let noise = lambda_boys_grad_noise(x0, f0, lambda, &u, &gam);
             let g2 = antisym_dot(&gam, &gam).sqrt();
             let system = NewtonSystem::new(&x, &f, lambda);
-            let (mut kap, cg) = system.step(&gam, (NEWTON_CG_RTOL * g2).max(noise));
+            // At the iteration cap this is an inexact move, which the
+            // backtracking judges.
+            let target = (NEWTON_CG_RTOL * g2).max(noise);
+            let Step {
+                kappa: mut kap,
+                cg_iters: cg,
+                ..
+            } = system.step(&gam, target, 1);
             cg_iters += cg;
             let mut step = max_abs(&kap);
             if g_max < solver.grad_tol && step < solver.step_tol {
                 // converged if an accurate solve confirms the distance
-                let (k_fine, cg) = system.step(&gam, (NEWTON_CG_RTOL_FINAL * g2).max(noise));
-                cg_iters += cg;
+                let target = (NEWTON_CG_RTOL_FINAL * g2).max(noise);
+                let fine = system.step(&gam, target, NEWTON_FINAL_EFFORT);
+                let k_fine = fine.kappa;
+                cg_iters += fine.cg_iters;
                 step = max_abs(&k_fine);
-                if step < solver.step_tol {
+                // the size of an unfinished solve bounds no distance
+                if fine.solved && step < solver.step_tol {
                     converged = true;
                     break step;
                 }
@@ -1044,7 +1193,7 @@ pub fn check_lambda_boys(lambda: f64) -> Result<(), ferric_core::FerricError> {
 }
 
 /// λ-Boys localization of occupied orbitals: converged Boys first
-/// ([`boys_localize_with`], its Newton stage under `solver`'s targets), then
+/// ([`boys_localize_checked`], its Newton stage under `solver`'s targets), then
 /// [`lambda_boys_rotation`] from the Boys orbitals with `f_ao` the AO Fock
 /// matrix.
 ///
@@ -1062,12 +1211,15 @@ pub fn lambda_boys_localize_checked(
     solver: &LambdaBoysSolver,
 ) -> Result<(BoysResult, LambdaBoysReport), ferric_core::FerricError> {
     check_lambda_boys(lambda)?;
-    let boys = boys_localize_with(c_occ, dip, boys_max_sweeps, solver)?;
+    let boys = boys_sweeps_then_newton(c_occ, dip, boys_max_sweeps, solver)?;
+    warn_unconfirmed_maximum(boys.maximum_unconfirmed.as_deref());
+    let maximum_unconfirmed = boys.maximum_unconfirmed.is_some();
     if lambda == 0.0 {
         return Ok((
             boys,
             LambdaBoysReport {
                 lambda,
+                maximum_unconfirmed,
                 ..Default::default()
             },
         ));
@@ -1102,6 +1254,7 @@ pub fn lambda_boys_localize_checked(
         objective_start: rot.objective_start,
         objective_end: rot.objective_end,
         t_s: t0.elapsed().as_secs_f64(),
+        maximum_unconfirmed,
     };
     Ok((
         BoysResult {
@@ -1110,6 +1263,7 @@ pub fn lambda_boys_localize_checked(
             iterations: boys.iterations,
             converged: true,
             newton_iters: boys.newton_iters,
+            maximum_unconfirmed: boys.maximum_unconfirmed,
         },
         report,
     ))
@@ -1576,12 +1730,9 @@ mod tests {
         let x: [Array2<f64>; 3] = std::array::from_fn(|k| r.c_loc.t().dot(&dip[k].dot(&r.c_loc)));
         let zero = Array2::<f64>::zeros((nocc, nocc));
         assert!(lambda_boys_max_grad(&x, &zero, 0.0) < 1e-7);
-        assert!(
-            boys_uphill_from_saddle(&x, &zero, &Array2::eye(nocc))
-                .unwrap()
-                .is_none(),
-            "the result is not a maximum"
-        );
+        assert_eq!(r.maximum_unconfirmed, None);
+        let point = boys_uphill_from_saddle(&x, &zero, &Array2::eye(nocc), CURVATURE_LIMITS);
+        assert!(matches!(point, Ok(Stationary::Maximum)), "{point:?}");
     }
 
     /// Sweeps that converge are returned bit for bit: the Newton stage does
@@ -1628,11 +1779,48 @@ mod tests {
         let stay = lambda_boys_newton(&x, &f, 0.0, &Array2::eye(3), &LAMBDA_BOYS_SOLVER).unwrap();
         assert!(stay.converged && stay.iters == 0, "{stay:?}");
         assert_eq!(lambda_boys_objective(&x, &f, 0.0), 25.0);
-        let (u, iters) = boys_newton_maximum(&x, &LAMBDA_BOYS_SOLVER).unwrap();
-        assert!(iters > 0);
-        let (xr, fr) = rotate_all(&x, &f, &u);
+        let end = boys_newton_maximum(&x, &LAMBDA_BOYS_SOLVER, CURVATURE_LIMITS).unwrap();
+        assert!(
+            end.iters > 0 && end.maximum_unconfirmed.is_none(),
+            "{end:?}"
+        );
+        let (xr, fr) = rotate_all(&x, &f, &end.orbitals);
         let g = lambda_boys_objective(&xr, &fr, 0.0);
         assert!((g - 27.0).abs() < 1e-12, "functional {g}");
+    }
+
+    /// A maximum the curvature check cannot confirm: the same orbitals come
+    /// back with the reason, and only the strict entry point refuses them. One
+    /// iteration on 4 vectors, extended to two on 8, cannot settle the 28 pair
+    /// curvatures of 8 orbitals (3.5 to 162 at this maximum).
+    #[test]
+    fn an_unconfirmed_maximum_is_returned_with_its_reason() {
+        let (x, _) = lambda_boys_model(8);
+        let start = boys_localize(&Array2::eye(8), &x, 200);
+        assert!(start.converged);
+        let finish = |limits| boys_newton_finish(&start.c_loc, &x, &LAMBDA_BOYS_SOLVER, limits);
+        let sure = finish(CURVATURE_LIMITS).unwrap();
+        assert_eq!(sure.maximum_unconfirmed, None);
+        let short = StabilityLimits {
+            max_iter: 1,
+            max_subspace: 4,
+        };
+        let unsure = finish(short).unwrap();
+        assert_eq!(unsure.orbitals, sure.orbitals);
+        let why = unsure.maximum_unconfirmed.unwrap();
+        for part in [
+            "not known to be a maximum",
+            "extended once, to 2 iterations",
+        ] {
+            assert!(why.contains(part), "{why}");
+        }
+        let res = BoysResult {
+            maximum_unconfirmed: Some(why.clone()),
+            ..start.clone()
+        };
+        let e = require_confirmed_maximum(res).unwrap_err().to_string();
+        assert!(e.contains(&why), "{e}");
+        assert!(require_confirmed_maximum(start).is_ok());
     }
 
     #[test]

@@ -84,9 +84,9 @@
 //! switched off by `RhfConfig::rohf_occupation_guard = false`, which restores
 //! the pre-F6 loop exactly.
 
-use crate::diis::Diis;
 use crate::driver::ScfMonitor;
 use crate::result::{ScfExit, ScfResult};
+use ferric_solve::diis::Diis;
 use ndarray::{s, Array2};
 
 /// Consecutive iterations in which the open space changed identity before the

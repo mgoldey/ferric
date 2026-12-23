@@ -238,6 +238,6 @@ fn pdep_truncation_sweep() {
     run_system(&methane);
 
     println!("\nNote: t_trunc = Becke grid + per-atom dipoles + M×M freq loop");
-    println!("      t_rpa  = Davidson solver (one-time cost; reusable for many properties)");
+    println!("      t_rpa  = RPA run (one-time cost; reusable for many properties)");
     println!("      In production, run_pdep_rpa once and call truncated C6 with the result.");
 }

@@ -475,6 +475,7 @@ pub fn sos_local_energy(
 ) -> Result<(f64, LocalStats), FerricError> {
     let nocc_total = mol.nelec() as usize / 2;
     let naux = dfbs.nbasis();
+    let rhf = &*rhf.retained()?;
     let eps = rhf.eps_r();
     let c = rhf.mos_r();
     let c_occ = c.slice(s![.., frozen_core..nocc_total]).to_owned();

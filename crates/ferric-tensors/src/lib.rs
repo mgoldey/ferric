@@ -33,6 +33,7 @@ pub use tensor::{MaybeLabeled, Tensor};
 pub mod combine;
 pub use combine::{combine4, combine4_into, compose, PermSrc};
 pub mod contract;
+pub mod dist;
 pub mod einsum;
 pub mod einsum_chain;
 pub mod grid;

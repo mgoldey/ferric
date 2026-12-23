@@ -599,6 +599,9 @@ def run_qmmm(
 
     xc is required for "rks"/"uks" and rejected for "rhf"/"uhf".
 
+    An SCF that does not converge within max_iter raises ConvergenceError, for all four
+    methods; no energy or forces are returned from it.
+
     mm_topology, if given, adds ferric-mm's AMBER-form force field under the additive QM/MM
     convention (MM-MM bonded/nonbonded + QM-MM Lennard-Jones; no QM-MM Coulomb, already inside
     the embedding). QM-MM Lennard-Jones follows the topology's own exclusion rules across the
@@ -1729,6 +1732,20 @@ class RhfResult:
     """Result of a closed-shell RHF (or run_ksdft KS-DFT) calculation."""
 
     @property
+    def n_retained(self) -> int:
+        """Molecular orbitals the SCF kept. Below the number of basis functions
+        when the basis is nearly linearly dependent; the MO columns after these
+        are zero and carry the placeholder energy 1e6."""
+        ...
+
+    @property
+    def n_dropped(self) -> int:
+        """Basis functions the SCF dropped as linearly dependent (0 for a
+        well-conditioned basis). When it is not 0 the certificate's ``lindep``
+        entry gives the cutoff and the smallest overlap eigenvalue kept."""
+        ...
+
+    @property
     def ri_j_precision(self) -> str | None:
         """Storage precision of the RI-J tensor the SCF actually used:
         ``"f32"`` (f64 accumulation; the default with RI-J alone) or
@@ -1862,7 +1879,7 @@ class RhfResult:
         ...
 
     def orbital_energies(self) -> NDArray[np.float64]:
-        """Molecular orbital energies (Hartree), ascending order."""
+        """Molecular orbital energies (Hartree): occupied, then virtual, each block ascending."""
         ...
 
     def mo_coefficients(self) -> NDArray[np.float64]:
@@ -1915,6 +1932,20 @@ class UhfResult:
     ROHF has one MO set: the beta coefficients and energies are the alpha
     ones (energies of the Roothaan effective Fock), and only the occupations
     differ. AOs are in ferric's shell order (see ``AoIntegrals``)."""
+
+    @property
+    def n_retained(self) -> int:
+        """Molecular orbitals the SCF kept. Below the number of basis functions
+        when the basis is nearly linearly dependent; the MO columns after these
+        are zero and carry the placeholder energy 1e6."""
+        ...
+
+    @property
+    def n_dropped(self) -> int:
+        """Basis functions the SCF dropped as linearly dependent (0 for a
+        well-conditioned basis). When it is not 0 the certificate's ``lindep``
+        entry gives the cutoff and the smallest overlap eigenvalue kept."""
+        ...
 
     @property
     def precision(self) -> dict[str, Any]:
@@ -3244,6 +3275,20 @@ class DftResult:
     """Result of a KS-DFT calculation."""
 
     @property
+    def n_retained(self) -> int:
+        """Molecular orbitals the SCF kept. Below the number of basis functions
+        when the basis is nearly linearly dependent; the MO columns after these
+        are zero and carry the placeholder energy 1e6."""
+        ...
+
+    @property
+    def n_dropped(self) -> int:
+        """Basis functions the SCF dropped as linearly dependent (0 for a
+        well-conditioned basis). When it is not 0 the certificate's ``lindep``
+        entry gives the cutoff and the smallest overlap eigenvalue kept."""
+        ...
+
+    @property
     def ri_j_precision(self) -> str | None:
         """Storage precision of the RI-J tensor the SCF actually used:
         ``"f32"`` (f64 accumulation; the default with RI-J alone) or
@@ -3561,7 +3606,8 @@ class PdepRpaResult:
 
     @property
     def eigensolver_converged(self) -> bool:
-        """Whether the static-dielectric eigensolve met its convergence tolerance."""
+        """Whether the static-dielectric eigensolve gave eigenpairs (always, for the
+        one dense diagonalization these runs do)."""
         ...
 
     @property
@@ -3694,6 +3740,14 @@ class PdepRpaResult:
     @property
     def hirshfeld_charges(self) -> NDArray[np.float64] | None:
         """Hirshfeld charges from same-basis free-atom SCF proatoms."""
+        ...
+
+    @property
+    def hirshfeld_fallback_atoms(self) -> list[int] | None:
+        """Atoms (ascending indices) whose Hirshfeld proatom was the crude
+        single-Slater model because their free-atom SCF failed; `[]` when none
+        did, None when the Hirshfeld charges were not computed. A non-empty
+        list is also a RuntimeWarning (see property_warnings)."""
         ...
 
     @property
@@ -5520,6 +5574,8 @@ def run_rhf(
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
     df_guess: bool | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> RhfResult:
     """Closed-shell Restricted Hartree-Fock.
 
@@ -5654,6 +5710,13 @@ def run_rhf(
     saddle of the orbital Hessian, follow the downhill eigenvector and
     re-converge, keeping the lowest state. Default False.
 
+    stability_max_iter / stability_max_subspace: iterations (default 100) and
+    vectors held (default 40, at least 4) of that check's eigensolve. One that
+    reaches them without confirming its lowest eigenvalue goes on once with
+    twice the iterations and, if the memory budget holds it, twice the subspace;
+    only then is the check INDETERMINATE. ValueError without
+    stability_descent=True.
+
     df_j_aux / df_k_aux: an aux basis name selects RI-J / RI-K; "" / "exact" /
     "none" / "off" / "conventional" select conventional four-centre integrals
     (the same spellings run_dft accepts, also for run_uhf / run_rohf).
@@ -5755,6 +5818,8 @@ def run_rhf(
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
     df_guess: Literal[False] | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> SymmetricRhfResult:
     """Closed-shell RHF on the symmetrized geometry (symmetry=True)."""
     ...
@@ -5799,6 +5864,8 @@ def run_uhf(
     pcm_lebedev_order: int | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> UhfResult:
     """Unrestricted Hartree-Fock (open-shell). with_gradient=True: the
     analytic gradient in result.gradient() under run_rhf's rules (a
@@ -5842,7 +5909,8 @@ def run_uhf(
     ``guess`` is ``"minao"`` (default; ``"sad"`` is an alias) or ``"hcore"``. ``stability_descent=True``
     checks internal stability and follows a downhill orbital-Hessian mode off a
     saddle (e.g. O2 triplet/STO-3G, whose default-guess solution is a saddle
-    1.33 mHa above the UHF minimum).
+    1.33 mHa above the UHF minimum). stability_max_iter and
+    stability_max_subspace limit its eigensolve, as in run_rhf.
 
     soscf, smeared_charges, solvent, pcm_lebedev_order: as for run_rhf
     (solve_uhf honours them; with_gradient=True includes the smeared-charge
@@ -5959,6 +6027,8 @@ def run_uks(
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> UhfResult:
     """Unrestricted Kohn-Sham (open-shell DFT): solve_uhf with RhfConfig.xc set,
     the route the CLI takes for kind="ksdft" on an open-shell molecule.
@@ -5984,7 +6054,7 @@ def run_uks(
     soscf (range-separated hybrids stay on DIIS), smeared_charges, solvent /
     pcm_lebedev_order (IEF-PCM, with its gradient), stability_descent (the UKS
     stability analysis; a functional it cannot analyse is skipped with a
-    printed reason), the cosx_* knobs (with k_builder="cosx"), trah_trigger
+    printed reason) with stability_max_iter / stability_max_subspace, the cosx_* knobs (with k_builder="cosx"), trah_trigger
     (not for meta-GGAs or range-separated hybrids), guess_basis /
     guess_projection, mom_reference and fock_hook / fock_hook_grad. Not
     offered: diis, smearing_sigma, aurora (closed-shell solver only), symmetry
@@ -6079,6 +6149,8 @@ def run_cdft(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_ri_j_precision: str | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> CdftResult:
     """Constrained UHF/UKS (Wu-Van Voorhis cDFT) with Becke fragment populations.
 
@@ -6087,6 +6159,8 @@ def run_cdft(
     outer lambda-Newton loop; exceeding ``max_outer`` raises ``RuntimeError``.
     ``stability_descent`` defaults to True (unlike ``run_uhf``): a constrained saddle is
     descended from and the lower constraint-satisfying state kept (skipped for UKS).
+    ``stability_max_iter`` / ``stability_max_subspace`` limit its eigensolve, as in
+    ``run_rhf`` (``ValueError`` with ``stability_descent=False``).
     The weight grid defaults to 99 x 302. Unset SCF knobs take the Rust ``RhfConfig``
     defaults (``max_iter`` 200); ``df_*_aux`` unset = exact J/K.
     """
@@ -6210,8 +6284,9 @@ def run_optimize(
     - "pdep-rpa": closed-shell RHF + RI-dRPA (Coulomb), the CLI's `[rpa]` optimize
       route. Needs `auxbasis`; `frozen_core`, `memory_budget_gb`, `n_quad` (default 16),
       `quadrature` (default "gauss-legendre") as in `run_pdep_rpa`. The reference RHF is
-      exact four-centre, solved at density_conv 1e-9, so the `scf_*`, `scf_jk`,
-      `point_charges` and `external_field` kwargs raise. `rpa_gradient` picks the gradient:
+      exact four-centre and follows `scf_max_iter`, `scf_energy_conv`,
+      `scf_density_conv` (default 1e-9) and `scf_eri`; `scf_jk`, the RI precisions,
+      `point_charges` and `external_field` raise. `rpa_gradient` picks the gradient:
       "analytic" is the RI-dRPA Z-vector gradient (full-rank PDEP basis, dense chi0,
       Coulomb only; with a nonzero `trunc_thresh` it raises); "fd" is the 3-point central
       difference of RHF + RPA at h = 5e-4 Bohr (6 N_atoms energies). Unset, the analytic
@@ -6232,7 +6307,9 @@ def run_optimize(
 
     `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the SCF run at
     every geometry (names and defaults of `run_rhf`'s `max_iter`, `energy_conv`,
-    `density_conv`). `max_steps` / `e_conv` are the geometry steps and energy criterion.
+    `density_conv`). For "rimp2", "scs-mp2", "att-rimp2", "scs-mp2-2terfc" and
+    "pdep-rpa" the `scf_density_conv` default is 1e-9; a looser value warns, since the
+    forces lose accuracy. `max_steps` / `e_conv` are the geometry steps and energy criterion.
 
     `scf_warm_start` (default True): start each geometry's SCF from the previous
     geometry's converged orbitals, re-orthonormalized in the new overlap, instead of the
@@ -6477,8 +6554,9 @@ def run_frequencies(
     `rpa_gradient`, `n_quad`, `quadrature` and `trunc_thresh` are as in
     `run_optimize(method="pdep-rpa")`, including the default that runs the analytic
     gradient wherever it applies. Every SCF-route kwarg (`reference`, `xc`, `hessian`,
-    `dispersion`, `multiplicity`, `point_charges`, `external_field`, the SCF controls and
-    the density-fitting kwargs) raises. The RPA kwargs raise for `method="scf"`.
+    `dispersion`, `multiplicity`, `point_charges`, `external_field` and
+    the density-fitting kwargs) raises; `scf_max_iter`, `scf_energy_conv`,
+    `scf_density_conv` and `scf_eri` control the reference RHF. The RPA kwargs raise for `method="scf"`.
 
     `method="att-rimp2"`: RHF (UHF when the molecule's multiplicity is above 1) + attenuated RI-MP2
     (erfc(omega r)/r correlation) frequencies, central differences of its analytic nuclear gradient
@@ -6487,8 +6565,8 @@ def run_frequencies(
     (inverse Angstrom, default 0.420), `scf_jk` ("exact" or "rijk"; unset is RI-JK
     on the matched JK-fit basis, or four-centre with `scf_eri`), `jk_auxbasis` and
     `memory_budget_gb` are as in `run_optimize(method="att-rimp2")`, and so are
-    `att_operator` / `r0` (`"terfc"` on an RHF or UHF). The SCF-route
-    kwargs raise, `omega`, `att_operator`, `r0`, `scf_jk`, `jk_auxbasis` and
+    `att_operator` / `r0` (`"terfc"` on an RHF or UHF). The SCF
+    controls are as in `run_optimize`; the other SCF-route kwargs raise, `omega`, `att_operator`, `r0`, `scf_jk`, `jk_auxbasis` and
     `memory_budget_gb` raise for the other methods; `reference="rohf"` raises. No IR
     intensities.
 
@@ -6506,12 +6584,14 @@ def run_frequencies(
     molecule's multiplicity picks it; `reference="rohf"` raises); `"oo-rimp2"` is
     closed shell only. The SCF-route kwargs
     (`xc`, `hessian`, `dispersion`, `multiplicity`, `point_charges`, `external_field`,
-    the SCF controls, `scf_eri` and the density-fitting kwargs) and the other methods'
-    kwargs raise. No IR intensities.
+    `df_j_aux`, `df_k_aux`) and the other methods' kwargs raise, and so do the SCF
+    controls (`scf_max_iter`, `scf_energy_conv`, `scf_density_conv`, `scf_eri`, the RI
+    precisions) for `"oo-rimp2"`; the others read them as `run_optimize` does. No IR intensities.
 
     `scf_max_iter`, `scf_energy_conv`, `scf_density_conv` control every SCF of the run
     (`run_rhf`'s `max_iter`, `energy_conv`, `density_conv`); the bare spellings are
-    deprecated aliases that warn.
+    deprecated aliases that warn. The correlated methods default `scf_density_conv` to
+    1e-9 and warn on a looser value.
 
     `scf_ri_j_precision`: RI-J tensor storage, "f32" or "f64"; unset is "f64" here
     (frequency task: the f32 surface jitters between nearby geometries, which a
@@ -6872,6 +6952,10 @@ def run_rimp2(
     sweeps), `["lambda_boys_newton_iters"]`, `["lambda_boys_max_grad"]`,
     `["lambda_boys_newton_step"]` (last Newton step, the predicted distance
     to the maximum in radians) and `["lambda_boys_t_s"]` record it.
+    `["boys_maximum_unconfirmed"]` is True when a plain Boys localization
+    behind the run (occupieds or valence virtuals) converged to a point that
+    could not be confirmed as a maximum: a warning on stderr says why, and the
+    orbitals may be less local than they could be.
 
     Local runs only: `cg_energy_target` (the CLI's `[local]
     cg_energy_target`) is the stopping rule of the amplitude PCG. Omitted
@@ -7007,6 +7091,11 @@ def run_mp3(
     read_reference_other_build: bool = False,
 ) -> Mp3Result:
     """Spin-orbital MP3 via einsum.
+
+    An open-shell molecule (multiplicity > 1) runs the spin-blocked RI U-MP3 on a UHF
+    reference (``e_hf`` is then the UHF energy; ``e_mp2`` and ``e_mp3`` are the second-
+    and third-order terms). Its memory plan is checked before the SCF, and a reference
+    that is not converged UHF (ROHF, Kohn-Sham orbitals) is refused by name.
 
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
@@ -7637,6 +7726,8 @@ def run_dft(
     rsh_lr_anchor_threshold: float | None = None,
     rsh_sr_ace: int | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> DftResult:
     """Kohn-Sham DFT (closed-shell).
 
@@ -7691,7 +7782,8 @@ def run_dft(
     non-convergence RuntimeWarning are RHF-only today (this result has exit_reason and iterations).
 
     diis_size, integral_thresh, eri, guess, smeared_charges, solvent /
-    pcm_lebedev_order, stability_descent, aurora, trah_trigger: as for run_rhf
+    pcm_lebedev_order, stability_descent (with stability_max_iter /
+    stability_max_subspace), aurora, trah_trigger: as for run_rhf
     (solve_rhf honours them with a functional too, on every ladder rung).
     aurora takes effect only for a hybrid with at least the validated
     exact-exchange fraction (the solver keeps other functionals on DIIS);
@@ -7871,6 +7963,8 @@ def run_dft(
     rsh_lr_anchor_threshold: float | None = None,
     rsh_sr_ace: int | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> SymmetricRhfResult:
     """Point-group-blocked closed-shell RKS (see the ``symmetry=True``
     paragraph of the DftResult overload). Same density-fitting defaults:
@@ -7969,6 +8063,8 @@ def run_dft(
     rsh_lr_anchor_threshold: float | None = None,
     rsh_sr_ace: int | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> DftResult | SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...
@@ -9302,6 +9398,36 @@ def run_drpa(
     """
     ...
 
+def run_drpa_distributed(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet,
+    frozen_core: int | str | None = None,
+    n_quad: int | None = None,
+    k_builder: str | None = None,
+    memory_budget_gb: float | None = None,
+    scf_max_iter: int | None = None,
+    scf_energy_conv: float | None = None,
+    scf_density_conv: float | None = None,
+) -> dict[str, object]:
+    """The untruncated closed-shell dRPA@HF energy over MPI ranks, with
+    ``B(P|ia)`` cut by auxiliary rows: no rank holds all of it. Run the script
+    under ``mpirun`` with an MPI build and call this on EVERY rank with the same
+    arguments; every rank returns the same energy. On one rank, or without MPI,
+    it is the serial energy.
+
+    Each rank keeps its rows in memory, on scratch disk or recomputes them, as
+    its share of ``memory_budget_gb`` (per node) allows. The response matrix of
+    a frequency is factored by one rank, which needs ``16 naux**2`` bytes
+    whatever the number of ranks. An error on one rank is raised on every rank.
+
+    Keys: ``e_rpa``, ``total_energy`` (Hartree), ``ranks``, ``distributed``
+    (False on one rank), and for this rank ``aux_rows`` ``(p0, p1)``, ``tier``,
+    ``bytes_sent`` and ``planned_peak_bytes`` (None, or 0 bytes sent, when not
+    distributed). ``n_quad``: imaginary frequencies, default that of the exact
+    dRPA energy. ``frozen_core`` as in ``run_drpa``."""
+    ...
+
 def run_drpa_scan(
     mol: Molecule,
     basis_set: BasisSet,
@@ -9368,6 +9494,45 @@ def run_rpax(
     """
     ...
 
+def run_u_rpax(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet,
+    frozen_core: int | str | None = None,
+    operator: str
+    | tuple[str, float]
+    | tuple[str, float | None, float | None]
+    | None = None,
+    k_builder: str | None = None,
+    memory_budget_gb: float | None = None,
+    scf_max_iter: int | None = None,
+    scf_energy_conv: float | None = None,
+    scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
+) -> dict[str, object]:
+    """Open-shell RPAx (TDHF kernel) correlation energy on a UHF reference.
+
+    The open-shell sibling of ``run_rpax`` (which takes a pre-solved closed-shell
+    ``RhfResult``): this function solves its own UHF reference (multiplicity > 1, or a
+    closed shell treated as UHF), then sums the plasmon energies of the
+    spin-conserving and spin-flip exchange channels, ``ferric_rpa::rpax_on_uhf``. The
+    reference is always converged UHF: ROHF and Kohn-Sham orbitals are refused by name,
+    and the dense (no*nv)^2 memory plan is checked before the SCF.
+
+    ``operator``, the dict keys and the channel records are ``run_rpax``'s, with the
+    channels named ``spin-conserving-exchange`` and ``spin-flip-exchange``;
+    ``uhf_energy`` replaces ``rhf_energy`` and ``route`` is always ``"ri"``.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2. ``scf_df_guess``: run_rimp2's (blocked on an open shell).
+    """
+    ...
+
 def run_linlccd(
     mol: Molecule,
     basis_set: BasisSet,
@@ -9388,7 +9553,7 @@ def run_linlccd(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
 ) -> dict[str, object]:
-    """Linearized ladder CCD, closed-shell. variant: "hh" (default),
+    """Linearized ladder CCD, closed-shell RHF or open-shell UHF. variant: "hh" (default),
 
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
@@ -9398,6 +9563,12 @@ def run_linlccd(
     with eps (required) runs the local approximation (compute_reference adds
     the exact energy as local["e_corr_exact"]). The dict carries "local" and
     "certificate" (capability "linlccd"; schema of ``RhfResult.certificate``).
+
+    An open-shell molecule (multiplicity > 1) runs the spin-blocked RI solver on a UHF
+    reference: variant "hh" or "drivers-only" (the two with an independent reference
+    test; "full" is refused), canonical RI only (``local=`` is refused), the memory plan
+    checked before the SCF; a reference that is not converged UHF is refused by name.
+    "rhf_energy" is then the UHF energy; the dict's "reference" is "rhf" or "uhf".
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.
@@ -9468,6 +9639,22 @@ def certificate_from_blocks(
     ``scf ``), then ``approximations``; ``warnings`` adds to those raised
     (records from different builds raise one). ValueError on no records or
     a malformed record or reference."""
+    ...
+
+def orbital_spaces(
+    mol: Molecule,
+    mo_coeff: NDArray[np.float64],
+    mo_coeff_beta: NDArray[np.float64] | None = None,
+    frozen_core: int = 0,
+) -> list[dict[str, tuple[int, int]]]:
+    """The orbital windows every correlated method starts from, one dict per
+    spin (a single one for a closed shell; give ``mo_coeff_beta`` for an open
+    one). Each maps ``"frozen"``, ``"active_occupied"`` (the correlated
+    orbitals), ``"all_occupied"`` (exchange, v_xc and other density-like
+    quantities) and ``"virtuals"`` to ``(start, stop)`` MO indices. The
+    virtuals stop at the orbitals the SCF retained, not at the number of basis
+    functions. ValueError when the electron count does not fit the reference or
+    ``frozen_core`` leaves nothing to correlate."""
     ...
 
 def mp2_t2_densities(
@@ -9858,6 +10045,61 @@ def pair_row_sweep(
     ``[a,k,p,q]`` and ``sum_kdc S triples[i,k,d,c]`` ``[a,i]``."""
     ...
 
+def distribute_by_cost(costs: list[float], ranks: int) -> list[tuple[int, int]]:
+    """Which panels each of ``ranks`` MPI ranks owns: one contiguous half-open
+    run per rank, near-equal in summed cost (within one panel), possibly empty.
+    ValueError for ``ranks < 1`` or a cost that is negative or not finite."""
+    ...
+
+def exchange_plan(
+    held: list[tuple[int, int, int, int]],
+    wanted: list[tuple[int, int, int, int]],
+    max_elems: int | None = None,
+) -> tuple[int, list[int], list[int]]:
+    """What moving a matrix between two cuts over MPI ranks costs. ``held`` and
+    ``wanted`` give one section ``(row0, row1, col0, col1)`` per rank; the held
+    ones must be disjoint. Returns ``(rounds, bytes_sent, buffer_bytes)``: the
+    number of all-to-all exchanges with at most ``max_elems`` f64 sent and
+    received per rank in each (default: MPI's count limit), the bytes each rank
+    sends to the others, and each rank's largest send plus receive buffer.
+    An error when the ranks do not hold exactly the wanted elements."""
+    ...
+
+def drpa_ring_plan(
+    naux: int,
+    nov: int,
+    n_freq: int,
+    ranks: int,
+    memory_budget_gb: float | None = None,
+    signed: bool = False,
+) -> dict[str, Any]:
+    """How ``run_drpa_distributed`` would divide ``naux`` auxiliary functions,
+    ``nov`` active pairs and ``n_freq`` frequencies over ``ranks`` ranks of
+    ``memory_budget_gb`` each (default: the process budget). ``signed``: the
+    two-part terf factor. Keys: ``panel_rows``, ``freq_batch`` (frequencies per
+    ring), ``planes`` (matrices one rank factors at once), and per rank
+    ``aux_rows``, ``bytes_sent`` and ``peak_bytes``, the last a dict over the
+    storage tiers ``"memory"``, ``"disk"`` and ``"recompute"`` of the rows. A
+    peak over the budget is a run that would be refused. An error when a
+    response matrix is too large to gather on one rank."""
+    ...
+
+def ring_log_det_summands(
+    b_ov: NDArray[np.float64],
+    scales: NDArray[np.float64],
+    ranks: int,
+    widths: tuple[int, int, int] | None = None,
+    n_pos: int | None = None,
+) -> tuple[list[float], list[int]]:
+    """``ln det(1 + Pi_k) - tr Pi_k`` with ``Pi_k = (b_ov * scales[k]) @
+    (b_ov * scales[k]).T`` for each row of ``scales`` ``(n_freq, nov)``, built
+    by the ring of ``run_drpa_distributed`` over ``ranks`` SIMULATED ranks
+    (threads of this process, no MPI), and the bytes each rank sent. ``widths``
+    is ``(panel_rows, freq_batch, planes)``; default one panel per rank, all
+    frequencies in one ring, one matrix at a time. ``n_pos``: rows from there on
+    enter with a minus sign (a signed factor)."""
+    ...
+
 def ri_store_pack_elems(nv: int, blk: int) -> int:
     """f64 elements of the per-job ``nv**2`` packing rows the store pp ladder
     may hold at once at ``a``-block width ``blk``: at most 16 shape-fixed GEMM
@@ -10142,6 +10384,65 @@ class StoreDiis:
         """Forget every stored entry."""
         ...
 
+def pcg(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    diag: NDArray[np.float64],
+    rhs: NDArray[np.float64],
+    rtol: float = 1e-10,
+    max_iter: int = 200,
+    x0: NDArray[np.float64] | None = None,
+) -> tuple[NDArray[np.float64], list[int], list[float]]:
+    """Solve ``A X = rhs`` for a symmetric positive definite ``A`` by
+    preconditioned conjugate gradients, the solver of CPHF, the Z-vector and
+    the local-MP2 amplitudes. Every column of ``rhs`` ``(n, k)`` runs its own
+    recurrence and stops at ``max|residual| <= rtol * max|rhs column|``;
+    ``matvec`` maps the ``(n, m)`` search directions of the columns still
+    running to their products, ``diag`` is the preconditioner diagonal, and
+    ``x0`` (default zero) the start. Returns ``(X (n, k), iterations,
+    max|residual|)``, the last two per column; RuntimeError when a column
+    does not converge or meets a direction with ``p.A p <= 0``."""
+    ...
+
+def gmres(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    diag: NDArray[np.float64],
+    b: NDArray[np.float64],
+    rtol: float = 1e-10,
+    max_iter: int = 300,
+    restart: int = 30,
+    storage: str = "memory",
+) -> tuple[NDArray[np.float64], int, float]:
+    """Solve ``A x = b`` for a general real ``A`` by restarted GMRES with the
+    diagonal right preconditioner ``diag``, the solver of LCCD and of the
+    fitted-COSX Z-vector. ``matvec`` maps an ``(n, 1)`` column to its product.
+    Converged when ``|b - A x| < rtol |b|``, tested on the residual formed
+    from ``A x``. The Krylov basis of ``restart + 1`` vectors lives in memory
+    or on scratch disk (``storage``; the same bits either way). Returns
+    ``(x (n,), iterations, |b - A x| / |b|)``; RuntimeError when it does not
+    converge."""
+    ...
+
+def davidson_symmetric(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    diag: NDArray[np.float64],
+    n_roots: int,
+    conv_tol: float = 1e-6,
+    max_iter: int = 100,
+    max_space: int | None = None,
+    storage: str = "memory",
+) -> tuple[list[float], NDArray[np.float64], list[float], int]:
+    """The lowest ``n_roots`` eigenpairs of a real symmetric operator, by the
+    block Davidson of TDA-TDDFT, BSE and ADC(2): ``matvec`` maps an
+    ``(n, k)`` block of columns to its ``(n, k)`` products, ``diag`` picks
+    the start vectors and is the preconditioner diagonal. Negative
+    eigenvalues count. The subspace and its products live in memory or on
+    scratch disk (``storage``; the same bits either way). Asking for all ``n``
+    roots does not iterate: ``n`` products and one dense ``eigh`` in memory.
+    Returns
+    ``(eigenvalues, vectors (n, n_roots), residuals, iterations)``;
+    RuntimeError when it does not converge."""
+    ...
+
 def davidson_nonsymmetric(
     matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
     diag: NDArray[np.float64],
@@ -10158,6 +10459,99 @@ def davidson_nonsymmetric(
     memory or on scratch disk (``storage``; the same bits either way).
     Returns ``(eigenvalues, vectors (n, n_roots), residuals, iterations)``;
     RuntimeError when it does not converge."""
+    ...
+
+def davidson_casida(
+    apply_pm: Callable[
+        [NDArray[np.float64]], tuple[NDArray[np.float64], NDArray[np.float64]]
+    ],
+    diag: NDArray[np.float64],
+    n_roots: int,
+    conv_tol: float = 1e-6,
+    max_iter: int = 100,
+    max_space: int | None = None,
+    storage: str = "memory",
+) -> tuple[list[float], NDArray[np.float64], list[float], int]:
+    """The lowest ``n_roots`` positive roots of the Casida (TDDFT, BSE)
+    problem: ``apply_pm`` maps an ``(n, k)`` block ``x`` to
+    ``((A + B) x, (A - B) x)``, ``diag`` holds the orbital-energy
+    differences. Returns ``(omega, X + Y (n, n_roots), residuals,
+    iterations)`` with ``(X + Y).(X - Y) = 1``; RuntimeError when it does not
+    converge or when ``A - B`` is not positive definite."""
+    ...
+
+def augmented_hessian_step(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    gradient: NDArray[np.float64],
+    diag: NDArray[np.float64],
+    tol: float = 1e-8,
+    max_iter: int = 40,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], float, int, str]:
+    """The step ``s`` of the lowest eigenpair ``(1, s)`` of
+    ``[[0, g^T], [g, H]]``, which solves ``(H - lam) s = -g`` and goes
+    downhill for an indefinite ``H`` too (the CASSCF orbital step).
+    ``matvec`` maps an ``(n, k)`` block to ``H`` times it; ``diag`` is a
+    positive approximation of ``H``'s diagonal. Returns ``(s, H s, residual,
+    products, end)``; ``end`` is ``"converged"``, or why it stopped short:
+    ``"max_iterations"``, ``"no_new_direction"``, ``"uncoupled"`` (the
+    preconditioned descent ``-g/diag``)."""
+    ...
+
+def lanczos(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    start: NDArray[np.float64],
+    wanted: int | float,
+    centre: float = 0.0,
+    conv_tol: float = 1e-8,
+    max_iter: int = 100,
+    storage: str = "memory",
+) -> tuple[list[float], NDArray[np.float64], list[float], int]:
+    """Eigenpairs of a symmetric operator farthest from ``centre``, by block
+    Lanczos from the columns of ``start``: an ``int`` ``wanted`` asks for that
+    many, a ``float`` for every pair farther than that. Farthest first.
+    ``max_iter`` counts block products. Asking for all ``n`` pairs does not
+    iterate: ``n`` products, as many columns at once as ``start`` has, and one
+    dense ``eigh`` in memory. A large fraction is usually better through
+    ``dense_from_operator`` too. Returns ``(eigenvalues, vectors (n, k),
+    residuals, iterations)``; RuntimeError when it does not converge, or when
+    ``start`` reaches fewer pairs than asked for."""
+    ...
+
+def dense_from_operator(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    dim: int,
+    wanted: int | float,
+    centre: float = 0.0,
+    panel: int = 256,
+) -> tuple[list[float], NDArray[np.float64]]:
+    """The same eigenpairs as ``lanczos``, exact, from one dense ``eigh`` of the
+    matrix assembled ``panel`` identity columns at a time."""
+    ...
+
+def rayleigh_ritz(
+    project: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    dim: int,
+    space: int,
+    wanted: int | float,
+    centre: float = 0.0,
+    start: NDArray[np.float64] | None = None,
+) -> tuple[list[float], NDArray[np.float64], bool]:
+    """Ritz pairs of a symmetric operator known only through ``project``, which
+    maps orthonormal columns ``V`` to ``V^T A V``, on ``space`` vectors:
+    ``start`` completed with unit vectors. Returns ``(eigenvalues, vectors,
+    whole)``. Only ``whole=True`` (``space >= dim``) gives eigenpairs; a
+    projection has no residual to judge a smaller subspace by."""
+    ...
+
+def power_lower_bound(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    start: NDArray[np.float64],
+    steps: int,
+) -> float | None:
+    """A lower bound on the largest eigenvalue of a symmetric positive
+    semidefinite operator: the Rayleigh quotient after ``steps`` steps of power
+    iteration. ``matvec`` maps an ``(n, 1)`` block to its product. ``None``
+    when an iterate vanishes or is not finite."""
     ...
 
 def einsum(
@@ -10230,7 +10624,8 @@ def hirshfeld_charges(
     solved with the same SCF settings as `result` -- the proatom the CLI's
     `[rpa] compute_hirshfeld_charges` uses. proatom="slater": a
     single-exponential Slater proatom (qualitative; warns). Any other value
-    raises ValueError.
+    raises ValueError. With "scf", atoms whose free-atom SCF fails use the
+    Slater proatom and a RuntimeWarning names them.
     """
     ...
 
@@ -10517,7 +10912,8 @@ def boys_localize_with(
     `grad_tol` (Bohr^2, largest pair gradient), `step_tol` (radians, largest
     entry of the Newton step) and `newton_iters` (iteration cap) control the
     Newton stage; None = the values the methods use (1e-8, 1e-8, 30). Raises if
-    neither stage converges."""
+    neither stage converges, or if the Newton end point cannot be confirmed as a
+    maximum."""
     ...
 
 def shell_info(
@@ -10776,7 +11172,8 @@ class CasScfResult:
     stability_verdict: str | None
     """``"STABLE"``, ``"UNSTABLE"`` (a saddle), ``"MARGINAL"`` (``|lambda|``
     at the 1e-6 Ha noise floor) or ``"INDETERMINATE (eigensolver not
-    converged)"``; None without a check."""
+    converged)"`` (also when the eigenvalue found is not negative but was not
+    confirmed as the lowest); None without a check."""
     stability_follow_steps: int
     """Steps taken along negative modes with ``casscf_stability="follow"``."""
     @property
@@ -10837,6 +11234,8 @@ def run_casscf(
     casscf_optimizer: str = "ah",
     casscf_auxbasis: str | None = None,
     casscf_stability: str = "follow",
+    casscf_stability_max_iter: int | None = None,
+    casscf_stability_max_subspace: int | None = None,
 ) -> CasScfResult:
     """Two-step CASSCF from the canonical exact-J/K RHF orbitals:
     ``n_active`` active orbitals above ``n_core`` doubly occupied ones,
@@ -10871,7 +11270,13 @@ def run_casscf(
     unstable after 5 steps is returned with ``converged=False``.
     ``"check"`` computes the eigenvalue only: a saddle is returned, emits a
     ``RuntimeWarning`` and caps the certificate to ``"ungraded"``. ``"off"``
-    skips the check, so the result may be a saddle."""
+    skips the check, so the result may be a saddle.
+    ``casscf_stability_max_iter`` (default 100) and
+    ``casscf_stability_max_subspace`` (default 40, at least 4) limit that
+    check's eigensolve. One that reaches them without confirming its lowest
+    eigenvalue goes on once with twice the iterations and, if the memory budget
+    holds it, twice the subspace; only then is the check INDETERMINATE.
+    ``ValueError`` with ``casscf_stability="off"``."""
     ...
 
 class Nevpt2Result:
@@ -10948,12 +11353,14 @@ def run_nevpt2(
     casscf_optimizer: str = "ah",
     casscf_auxbasis: str | None = None,
     casscf_stability: str = "follow",
+    casscf_stability_max_iter: int | None = None,
+    casscf_stability_max_subspace: int | None = None,
 ) -> Nevpt2Result:
     """Strongly contracted NEVPT2 (Angeli et al., JCP 117, 9138 (2002)) on
     a CASSCF (``reference="casscf"``, the ``run_casscf`` settings) or CAS-CI
     (``reference="casci"``, on the canonical RHF orbitals) reference from
     the exact-J/K RHF; ``casscf_optimizer``, ``casscf_integrals``,
-    ``casscf_auxbasis`` and ``casscf_stability`` as in ``run_casscf`` (``"ri"`` also density-fits the
+    ``casscf_auxbasis``, ``casscf_stability`` and its limits as in ``run_casscf`` (``"ri"`` also density-fits the
     SC-NEVPT2 integrals, and is refused with ``reference="casci"``). Dyall
     zeroth-order Hamiltonian; core and virtual
     orbitals canonical in ``F^I + F^A``, as PySCF ``mrpt.NEVPT``. Raises
@@ -11044,6 +11451,74 @@ def numeric_budget(budget_bytes: int | None = None) -> tuple[int, str]:
     """``(bytes, source)`` of the budget numerical choices are made from: the
     argument, else the one set in the environment, else a fixed nominal figure.
     Never what is free."""
+    ...
+
+def plan_contraction(
+    spec: str,
+    shapes: Sequence[Sequence[int]],
+    budget_bytes: int,
+    placements: Sequence[str | int | tuple[str, int, str]] | None = None,
+    output: str | tuple[str, int, str] | None = None,
+) -> dict[str, Any]:
+    """How a contraction would run within ``budget_bytes``: which one index to
+    split, how wide, what is read and what is held. Runs nothing.
+
+    ``spec`` is an ``einsum`` spec of two or more operands, evaluated left to
+    right; unlike ``einsum``, a step's output may list the right term's free
+    indices first. ``placements`` (default: all in memory) has one entry per
+    operand: ``"memory"``; an int, the earlier operand it is the same tensor
+    as; or ``(index, rows, tier)``, panels of ``rows`` along ``index`` with
+    ``tier`` ``"memory"``, ``"disk"`` or ``"recompute"``. ``output`` is
+    ``"memory"`` (the default) or panels over its first index in memory or on
+    disk.
+
+    Keys: the arguments (``spec``, ``shapes``, ``budget_bytes``,
+    ``placements``, ``output``), ``split`` (None, or ``index``, ``class``, ``extent``, ``width``,
+    ``slices``), ``steps`` (each ``spec``, ``swapped``, ``classes``,
+    ``per_slice``, ``stream``, ``flops``, ``transient_elems``), ``resident``
+    (``(label, f64)`` pairs), ``flops``, ``bytes_read``, ``bytes_recomputed``,
+    ``bytes_written``, ``peak_bytes``, ``fits`` (False: this is the smallest
+    plan and it exceeds the budget), ``memory_plan`` and ``text``. The plan
+    never depends on the thread count. ValueError on a bad spec, shape or
+    placement."""
+    ...
+
+def execute_contraction(
+    plan: dict[str, Any],
+    operands: Sequence[
+        NDArray[np.float64]
+        | PanelStore
+        | Panels
+        | Callable[[int, NDArray[np.float64]], NDArray[np.float64] | None]
+        | int
+    ],
+    out: NDArray[np.float64] | PanelStore | None = None,
+    scale: float = 1.0,
+    beta: float = 0.0,
+    over_budget: bool = False,
+) -> tuple[Any, dict[str, int]]:
+    """Run a plan of ``plan_contraction``: ``out = scale * contraction + beta *
+    out``, sliced and streamed as the plan lists it.
+
+    One entry of ``operands`` per operand, placed as planned: an array for
+    ``"memory"`` (copied first unless C-contiguous); an int for the same tensor
+    as an earlier operand; and for ``(index, rows, tier)`` a ``PanelStore`` or
+    ``Panels`` in any tier, with ``rows`` rows per panel, whose rows run along
+    ``index`` and whose columns are the other indices in the term's order, or a
+    producer ``f(r0, panel)`` that fills (or returns) those rows each time they
+    are needed. The same plan gives the same bits in every tier; a new plan for
+    another tier may cut elsewhere and round differently.
+
+    ``out`` is a writable C-contiguous array (default: a new one) or, for an
+    output planned as panels, a ``PanelStore`` over its first index; one on disk
+    needs ``beta=0``. Returns ``(out, moved)`` with ``bytes_read``,
+    ``bytes_recomputed`` and ``bytes_written``. ValueError when an operand is not
+    as planned or the plan was edited; an exception of a producer propagates.
+
+    MemoryBudgetError when the peak, with the copies of arrays that are not
+    C-contiguous, is over the plan's ``budget_bytes``; ``over_budget=True`` runs
+    it anyway. The peak is reserved in the process's memory pool either way, and
+    refused when the pool cannot hold it."""
     ...
 
 def widest_fitting(max: int, fits: Callable[[int], bool]) -> int:
@@ -11306,6 +11781,13 @@ class VecHistory:
     def combine(
         self, c: Sequence[float], slots: Sequence[int]
     ) -> NDArray[np.float64]: ...
+    def project_out(
+        self, x: NDArray[np.float64], panel: int
+    ) -> NDArray[np.float64]:
+        """The rows of ``x`` less their projection on the entries ``V``,
+        ``x - (x @ V.T) @ V``: one block Gram-Schmidt pass by GEMMs over panels
+        of ``panel`` entries, each removed before the next is applied."""
+        ...
 
 class MetricFactor:
     """The RI dressing ``F`` (``F V F^T = I``) of an operator: ``"cholesky"``

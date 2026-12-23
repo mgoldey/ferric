@@ -93,7 +93,7 @@ on an imaginary-frequency quadrature.
   reference, which it semi-canonicalizes first: each spin uses the orbitals and
   energies of its own Fock matrix, diagonalized in its occupied and virtual
   blocks (see the [anchors](../reference/validation.md#anchors)).
-  It runs the Lanczos (default) and Davidson eigensolvers, PDEP truncation
+  It runs the `Dense` (default) and `Projected` eigensolvers, PDEP truncation
   (`trunc_thresh`), the Dense and Laplace χ₀ backends and `run_diagnostics`
   (full-basis U-RI-dRPA check). It refuses `chi0_sparsity = "boys"`, and
   `"auto"` when that resolves to Boys for the molecule: the Boys-screened χ₀
@@ -102,8 +102,8 @@ on an imaginary-frequency quadrature.
 - **RS-MP2 + LR-RPA**: short-range MP2 plus long-range dRPA, on the
   [MP2 page](./mp2.md#rs-mp2--lr-rpa).
 
-The static eigensolve defaults to **Lanczos**, with a dense path for small
-problems. Geometry optimization with `pdep-rpa` is supported
+The static dielectric matrix is diagonalized once, in full, by a dense
+eigensolver; `trunc_thresh` drops modes after that. Geometry optimization with `pdep-rpa` is supported
 (`task = "optimize"`) on a closed-shell RHF reference.
 The nuclear gradient comes from `[rpa] gradient`: `"analytic"` is
 the RI-dRPA gradient with Z-vector relaxed densities, the exact derivative of
@@ -216,8 +216,12 @@ excitations enter RPAx-II; SO1 is closed shell only. The set is a Rust API.
 RPAx-II alone is the TDHF-kernel (McLachlan–Ball) RPAx energy,
 ½[E_pl(singlet) + 3 E_pl(triplet)] with E_pl = ½(ΣΩ − tr A) per channel, and
 has its own entry points: `ferric_rpa::run_rpax`, the CLI kind `rpax`
-(closed-shell RHF, Coulomb) and Python `run_rpax(mol, basis_set, auxbasis,
-rhf, frozen_core=None, operator=None)`, whose `operator` is `"coulomb"`,
+(Coulomb; RHF, or UHF for `multiplicity > 1`, energy only) and Python
+`run_rpax(mol, basis_set, auxbasis, rhf, frozen_core=None, operator=None)` for
+a closed-shell RHF result and `run_u_rpax(mol, basis_set, auxbasis, ...)` for a
+UHF reference it solves itself (spin-conserving and spin-flip channels; ROHF
+and Kohn-Sham orbitals are refused by name, the memory plan is checked before
+the SCF; `examples/full/rpax-open-shell.toml`). `run_rpax`'s `operator` is `"coulomb"`,
 `("erf"|"erfc", omega)` or `("terf"|"terfc", omega, r0)`. J, J′ and X′ come
 from one factorization: RI in the `[mp2] auxbasis` (the CLI's route and the
 default use), or exact four-centre integrals with Python `auxbasis=None`

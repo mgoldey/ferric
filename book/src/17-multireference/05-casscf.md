@@ -62,7 +62,7 @@ that runs after convergence.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-ci/src/casscf.rs::{run_casscf,optimize,CasScfProblem}`, `ferric-ci/src/casscf_newton.rs::{orbital_hessian,ah_davidson}`, `ferric-ci/src/casscf_stability.rs::stability` |
+| Rust | `ferric-ci/src/casscf.rs::{run_casscf,optimize,CasScfProblem}`, `ferric-ci/src/casscf_newton.rs::orbital_hessian`, `ferric-solve/src/augmented.rs::augmented_hessian_step`, `ferric-ci/src/casscf_stability.rs::stability` |
 | CLI | `method.kind = "casscf"` with `[cas]`, `[cas.ci]` (`examples/water-casscf.toml`, `examples/o2-casscf-triplet.toml`) |
 | Python | `run_casscf` |
 
@@ -423,7 +423,7 @@ Hessian at fixed RDMs.
 | 2 | CAS-CI with RDMs; a root that misses the CI threshold is an error | `run_cas_ci_on_integrals` |
 | 3 | $F^A$, the generalized Fock matrix, $g$ | `generalized_fock` |
 | 4 | converged if $\lVert g\rVert_2 <$ `grad_tol` and $|\Delta E| <$ `energy_tol` at the same iteration | `optimize` |
-| 5 | step $s$: AH Davidson on the fixed-RDM Hessian with trust radius and curvature stretch, or inverse BFGS | `ah_davidson`, `optimize` |
+| 5 | step $s$: AH Davidson on the fixed-RDM Hessian with trust radius and curvature stretch, or inverse BFGS | `augmented_hessian_step`, `optimize` |
 | 6 | $C \leftarrow C\exp(K(s))$ | `rotate`, `expm_antisymmetric` |
 | 7 | after convergence, optional canonicalization and second-order check | `canonicalize`, `stability` |
 
@@ -562,12 +562,12 @@ $\theta$ is the lowest root, and a non-positive curvature is an error. This
 is the Hessian that the finite difference of the analytic CASSCF gradient
 measures (the CI re-solved at each displaced orbital set). The lowest
 eigenpair comes from the block Davidson of
-`ferric_scf::stability::davidson_lowest` (residual $10^{-5}$, noise floor
+`ferric_scf::stability::davidson_lowest_confirmed` (residual $10^{-5}$, noise floor
 $10^{-6}$ Ha), preconditioned by `approx_hessian_diag`.
 
 **Verdicts.** `UNSTABLE` if $\lambda < -10^{-6}$, `MARGINAL` if
 $|\lambda| \le 10^{-6}$, `INDETERMINATE` if Davidson or a CI solve missed
-its threshold, else `STABLE`. `follow` rotates the orbitals by $0.3$ along
+its threshold or the tracked roots did not confirm $\lambda$ as the lowest, else `STABLE`. `follow` rotates the orbitals by $0.3$ along
 the eigenvector (the sign with the lower energy, halving up to 3 times when
 neither lowers it), re-optimizes and checks again, at most 5 times; the
 energy before the first step is kept on the result.
@@ -596,6 +596,7 @@ default.
 | `integrals`; `casscf_integrals` | `auto`, `direct`, `dense`, `ri` | `auto` | integral route; `ri` needs `auxbasis` and is a different Hamiltonian |
 | `integral_thresh`; `casscf_integral_thresh` | | $10^{-12}$ | Schwarz threshold of `direct` |
 | `stability`; `casscf_stability` | `follow`, `check`, `off` | `follow` | second-order check; `off` may return a saddle |
+| `stability_max_iter`, `stability_max_subspace`; `casscf_stability_max_iter`, `casscf_stability_max_subspace` | integer | 100, 40 | limits of the check's Davidson, extended once before `INDETERMINATE` |
 | `canonicalize` | bool | false | canonical core and virtual, natural active orbitals |
 | `auxbasis`; `casscf_auxbasis` | bundled auxiliary basis | none | required by `integrals = "ri"` |
 | `[memory] budget_gb`; `memory_budget_gb` | GB | auto | memory plan of the integrals and the CI |

@@ -2,6 +2,7 @@ use super::{CcConfig, CcResult};
 use crate::ccsd_closed_shell::{self, expand_amplitudes_to_spin_orbital, LadderKernel, Singles};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::active_vir;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -72,6 +73,22 @@ pub fn ccd(
     })
 }
 
+/// Energy-change bar of the spin-orbital CCD loop (Hartree).
+const CCD_ENERGY_CONV: f64 = 1e-10;
+
+/// Bar on the largest amplitude increment `max |R/D - t|` (the DIIS error
+/// vector). An increment this small moves the energy by `~|<ij||ab>|` times
+/// it, well under [`CCD_ENERGY_CONV`] per step once the loop is contracting;
+/// the energy test alone could pass on a step that happened to leave the
+/// energy still while the amplitudes were not.
+const CCD_AMPLITUDE_CONV: f64 = 1e-8;
+
+/// Whether the spin-orbital CCD loop has converged: the energy change AND
+/// the amplitude increment are under their bars. A NaN in either is not.
+fn ccd_converged(d_e: f64, amp_resid: f64) -> bool {
+    d_e < CCD_ENERGY_CONV && amp_resid < CCD_AMPLITUDE_CONV
+}
+
 /// Complete spin-orbital CCD (all residual terms) via `einsum!` + DIIS: the
 /// independent reference [`ccd`] is tested against, at 16 times the memory of
 /// the spin-adapted tensors. No driver calls it.
@@ -103,7 +120,10 @@ pub fn ccd_spinorbital(
     let nocc_total = nelec / 2;
     let no = active_occ(nocc_total, cfg.frozen_core)?;
     let first_occ = cfg.frozen_core;
-    let nv = nbas - nocc_total; // spatial virtual
+    // Retained MOs only: a lindep-padded virtual column is all zeros, and
+    // would only enlarge the amplitudes and ladder blocks.
+    let rhf = &*rhf.retained()?;
+    let nv = active_vir(rhf.mos_r(), nocc_total)?;
 
     let eps = rhf.eps_r();
     let c = rhf.mos_r();
@@ -301,20 +321,6 @@ pub fn ccd_spinorbital(
         // Energy: 0.25 <ij||ab> t_ijab.
         let e_corr: f64 = 0.25 * einsum!("ijab,ijab->", &oovv_t, &t_t);
         let d_e = (e_corr - e_old).abs();
-        if iter > 0 && d_e < 1e-10 {
-            // Reshape spin-orbital t (no2,no2,nv2,nv2) into Array4 stored (i,j,a,b).
-            let t2 = t.clone().into_dimensionality::<ndarray::Ix4>().unwrap();
-            println!(
-                "spin-orbital CCD converged in {} iterations. E_corr = {:.10}",
-                iter, e_corr
-            );
-            return Ok(CcResult {
-                correlation_energy: e_corr,
-                t1: None,
-                t2,
-                ladder_route: None,
-            });
-        }
         e_old = e_corr;
 
         // --- Residual R[i,j,a,b] ---
@@ -380,6 +386,23 @@ pub fn ccd_spinorbital(
         // Jacobi update t_new = R / D; increment is the DIIS error vector.
         let t_new = &r / &d;
         let err = &t_new - &t;
+        // The test reads the SAME increment the DIIS error vector is built
+        // from: the energy alone can sit still while amplitudes still move.
+        let amp_resid = ferric_core::linalg::max_abs_or_nan(err.iter());
+        if iter > 0 && ccd_converged(d_e, amp_resid) {
+            // Reshape spin-orbital t (no2,no2,nv2,nv2) into Array4 stored (i,j,a,b).
+            let t2 = t.clone().into_dimensionality::<ndarray::Ix4>().unwrap();
+            println!(
+                "spin-orbital CCD converged in {} iterations. E_corr = {:.10}",
+                iter, e_corr
+            );
+            return Ok(CcResult {
+                correlation_energy: e_corr,
+                t1: None,
+                t2,
+                ladder_route: None,
+            });
+        }
 
         let t_flat = t_new
             .view()
@@ -412,6 +435,18 @@ mod tests {
     use ferric_integrals::operator::Operator;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
+
+    /// The energy change alone is not convergence: a loop whose energy sits
+    /// still while the amplitudes move (or are NaN) must keep iterating. The
+    /// base tested `|dE| < 1e-10` only and returned in both cases.
+    #[test]
+    fn ccd_convergence_needs_the_amplitudes_too() {
+        assert!(ccd_converged(1e-12, 1e-9));
+        assert!(!ccd_converged(1e-12, 1e-3), "amplitudes still moving");
+        assert!(!ccd_converged(1e-12, f64::NAN), "NaN amplitudes");
+        assert!(!ccd_converged(1e-6, 1e-12), "energy still moving");
+        assert!(!ccd_converged(f64::NAN, 1e-12));
+    }
 
     #[test]
     fn test_ccd_h2_sto3g() {

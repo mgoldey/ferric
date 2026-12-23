@@ -212,7 +212,9 @@ impl<'a> RshResponse<'a> {
 ///   control instead of asserting something about a deleted branch; a control
 ///   that cannot be executed is not a control.
 ///
-/// Returns `(lambda_min, davidson_residual, davidson_converged, scf_energy)`.
+/// Returns `(lambda_min, davidson_residual, confirmed, scf_energy)`;
+/// `confirmed` is [`StabilityResult::lowest_confirmed`](crate::stability::StabilityResult::lowest_confirmed),
+/// which implies that the pair converged.
 ///
 /// # Scope
 ///
@@ -237,7 +239,7 @@ pub fn rsh_uks_lowest_hessian_eigenvalue(
     config: &crate::rhf::RhfConfig,
     plain_coulomb_control: bool,
 ) -> Result<(f64, f64, bool, f64), FerricError> {
-    use crate::stability::{uhf_internal_stability, StabilityConfig};
+    use crate::stability::uhf_internal_stability;
     use crate::uhf::solve_uhf;
 
     let xc = config.xc.as_deref().ok_or_else(|| {
@@ -338,8 +340,13 @@ pub fn rsh_uks_lowest_hessian_eigenvalue(
         j_response: None,
         k_response: None,
     };
-    let st = uhf_internal_stability(ctx, &inputs, &StabilityConfig::default())?;
-    Ok((st.lowest_eigenvalue, st.residual, st.converged, res.energy))
+    let st = uhf_internal_stability(ctx, &inputs, &config.stability_config())?;
+    Ok((
+        st.lowest_eigenvalue,
+        st.residual,
+        st.lowest_confirmed,
+        res.energy,
+    ))
 }
 
 #[cfg(test)]

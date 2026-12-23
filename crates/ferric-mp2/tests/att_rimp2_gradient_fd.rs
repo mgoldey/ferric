@@ -72,10 +72,11 @@
 
 use ferric_core::basis::{self, BasisSet};
 use ferric_core::mol::Molecule;
+use ferric_core::units::BOHR_INV_PER_ANG_INV;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::att_rimp2_gradient::{att_rimp2_gradient_analytical, total_att_rimp2_gradient_on};
-use ferric_mp2::attenuated::{attenuated_ri_mp2, AttenuatedMp2Config, BOHR_INV_PER_ANG_INV};
+use ferric_mp2::attenuated::{attenuated_ri_mp2, AttenuatedMp2Config};
 use ferric_mp2::gradient::rimp2_gradient_analytical;
 use ferric_mp2::rimp2::RiMp2Config;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};

@@ -16,7 +16,7 @@ use ndarray::{Array2, Array4};
 /// Elements held by an amplitude DIIS ring at steady state.
 ///
 /// `Diis::step` copies BOTH of its arguments into SEPARATE histories on
-/// every call (`ferric_scf::diis`, value and error), so a subspace of `n`
+/// every call (`ferric_solve::diis`, value and error), so a subspace of `n`
 /// holds `2n` full-size tensors, not `n`. For the CC
 /// amplitude drivers each argument is one `oovv_elems`
 /// (`(no2·nv2, no2·nv2)`), giving 12 copies at the default
@@ -60,11 +60,11 @@ pub(crate) fn plan_diis(
     label: &str,
     per_tensor_elems: usize,
     subspace: usize,
-) -> Result<ferric_scf::diis::Diis, ferric_core::FerricError> {
+) -> Result<ferric_solve::diis::Diis, ferric_core::FerricError> {
     use ferric_tensors::store::{decide_all, VecHistory};
     let want = VecHistory::want(label, subspace.max(1), per_tensor_elems, 2);
     let tier = decide_all(plan, std::slice::from_ref(&want))?[0].tier;
-    Ok(ferric_scf::diis::Diis::with_tier(subspace.max(1), tier))
+    Ok(ferric_solve::diis::Diis::with_tier(subspace.max(1), tier))
 }
 
 /// Strict ADC(2) singlet excitation energies (closed-shell RHF, RI).
@@ -100,8 +100,6 @@ pub mod dlpno_linlccd;
 pub mod double_hybrid;
 /// EE-EOM-CCSD singlet excitation energies (closed shell, right vectors).
 pub mod eom_ccsd;
-/// Non-symmetric block Davidson for the EOM-CCSD eigenproblem.
-pub mod eom_davidson;
 /// Frozen natural orbitals with a second-order (ΔMP2) correction.
 pub mod fno;
 /// Shared CC helpers: MO integrals, amplitude utilities.
@@ -128,6 +126,9 @@ pub mod u_ccsd;
 pub mod u_ccsd_t;
 /// The pp ladder blocks of an unrestricted reference on the tensor store.
 mod u_ladder;
+
+#[cfg(test)]
+mod einsum_exec_two_terms;
 
 pub use ferric_mp2::local_pno as pno;
 /// Local-correlation machinery, re-exported from `ferric-mp2`.

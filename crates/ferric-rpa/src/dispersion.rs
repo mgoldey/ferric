@@ -498,7 +498,7 @@ pub fn pdep_dynamic_polarizability(
 /// ```
 ///
 /// In the PDEP-truncated path U = `rpa.dressed_eigenvectors` (naux × M, the
-/// Davidson/Lanczos eigenvectors of ε̃(0) in the same dressed basis as B̃) and
+/// eigenvectors of ε̃(0) in the same dressed basis as B̃) and
 /// every ω uses the M × M projection:
 /// ```text
 ///   ε̃_M(ω) = I_M + Uᵀ B̃ diag(4g(ω)) B̃ᵀ U
@@ -528,7 +528,6 @@ pub fn pdep_dynamic_polarizability_truncated(
     partition: DispersionPartition,
 ) -> Result<DynamicPolarizability, FerricError> {
     use ferric_dft::grid::{build_atomic_grid, AtomicGridConfig};
-    use ferric_mp2::rimp2::RiMp2Config;
     use ferric_scf::result::Spin;
 
     let _ = partition; // Becke only for now (same as full path)
@@ -552,12 +551,14 @@ pub fn pdep_dynamic_polarizability_truncated(
 
     // frozen_core = 0: all occupied orbitals respond, matching the full path
     // and every other polarizability path (see pdep_polarizability_becke_dynamic).
-    let mp2_cfg = RiMp2Config {
-        frozen_core: 0,
-        memory_budget_bytes: cfg.memory_budget_bytes,
-        ..Default::default()
-    };
-    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
+    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &rhf.orbital_spaces(mol, 0)?,
+        cfg.memory_budget_bytes,
+    )?;
     let b_ov = &inter.b_ov; // shape (naux, nov) — dressed B̃ = F·(Q|ia)
     let nocc = inter.nocc;
     let nvir = inter.nvir;

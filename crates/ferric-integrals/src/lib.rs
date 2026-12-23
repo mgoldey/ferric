@@ -44,6 +44,8 @@ pub mod csam;
 /// `min{Q_uv Q_ls, M_ul M_vs, M_us M_vl}` bound of Thompson & Ochsenfeld,
 /// JCP 147, 144101 (2017), Eq. (8). Never looser than plain Schwarz.
 pub mod csb;
+/// The dense four-index AO ERI tensor (exact-integral references).
+pub mod dense_eri;
 /// Effective core potential integral evaluation.
 pub mod ecp;
 /// Raw C-ABI bindings to the ECP shim (`shim/ecp_shim.cc`).

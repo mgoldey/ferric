@@ -734,7 +734,7 @@ RI response: $x$, $y$, $c$, $\Gamma_{2c}$ and one worker's panels.
 
 Each loop is charged one worker, so the verdict does not depend on the number
 of cores. A loop then runs as many workers as the budget has room for
-(`ferric-core/src/worker_width.rs::WorkerWidth`). Every worker writes its own
+(`ferric-core/src/exec/width.rs::WorkerWidth`). Every worker writes its own
 block, or its partial is added in index order, so the width changes the speed
 and not the gradient.
 

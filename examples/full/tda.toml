@@ -89,6 +89,8 @@ check_stability = false            # diagnostic orbital-Hessian check of the con
 # df_guess_aux: aux basis of the DF-guess pre-stage; not read here: only with df_guess
 # df_increments_aux: aux basis of df_increments; not read here: only with df_increments = true (default def2-universal-jkfit)
 # stability_descent: follow a downhill mode at a saddle and re-converge; not read here: rhf, uhf and ksdft energies only
+# stability_max_iter: iterations of the stability eigensolve, extended once before it gives up; not read here: only with check_stability or stability_descent (default 100)
+# stability_max_subspace: vectors of the stability eigensolve before a restart; not read here: only with check_stability or stability_descent (default 40)
 # symmetry: point-group-blocked closed-shell RHF/RKS; not read here: closed-shell rhf/ksdft energies only
 # irrep_nelec: electrons per irrep; not read here: only with symmetry = true
 # save_reference: write the converged reference SCF to this file; unset by default: no file is written
@@ -110,7 +112,7 @@ grid_weight_cut = 1e-14       # drop grid points with |weight| below this; 0 = o
 
 [mp2]
 auxbasis = "cc-pvdz-rifit"  # RI auxiliary basis of the correlation
-frozen_core = 0             # frozen occupied orbitals: integer, "auto", true (= auto), false (= 0)
+# frozen_core: frozen occupied orbitals: integer, "auto", true (= auto), false (= 0); not read here: refused: this run does not read it
 # omega: erf/erfc range-separation omega, Angstrom^-1; not read here: att-rimp2 (erfc) and rs-mp2-rpa only
 # linlccd_variant: hh | drivers-only | full; not read here: linlccd only
 # linlccd_integrals: ri | exact; not read here: linlccd only

@@ -13,7 +13,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+use ferric_mp2::rimp2::compute_rpa_intermediates;
 use ferric_rpa::laplace_chi0::{build_laplace_for_gaps, dielectric_matrix_laplace};
 use ferric_rpa::sternheimer::dielectric_matrix;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
@@ -50,12 +50,15 @@ fn h2o_ccpvdz_laplace_matches_dense_at_static() {
         "cc-pvdz-ri",
     );
 
-    let mp2_cfg = RiMp2Config {
-        frozen_core: 0,
-        memory_budget_bytes: None,
-        ..Default::default()
-    };
-    let inter = compute_rpa_intermediates(&mol, &obs, &dfbs, op, &rhf, &mp2_cfg).unwrap();
+    let inter = compute_rpa_intermediates(
+        &obs,
+        &dfbs,
+        op,
+        &rhf,
+        &rhf.orbital_spaces(&mol, 0).unwrap(),
+        None,
+    )
+    .unwrap();
     let b_ov = &inter.b_ov;
     let eps_occ: Vec<f64> = rhf.eps_r()[inter.first_occ..inter.first_occ + inter.nocc].to_vec();
     let eps_vir: Vec<f64> = rhf.eps_r()[inter.nocc_total..inter.nocc_total + inter.nvir].to_vec();

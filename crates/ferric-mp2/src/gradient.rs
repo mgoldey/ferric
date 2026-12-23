@@ -260,6 +260,8 @@ fn check_closed_reference(
     config: &RiMp2Config,
 ) -> Result<(), FerricError> {
     ferric_scf::semicanonical::require_hf_stationary(rhf, "RI-MP2 analytic gradient")?;
+    // The Z-vector equation is solved with the orbital-energy gaps as its diagonal.
+    ferric_scf::occupations::require_gap(mol, rhf, "RI-MP2 analytic gradient")?;
     let nocc_total = (mol.nelec() / 2) as usize;
     crate::zvector::check_frozen_core_split(&rhf.eps_alpha, config.frozen_core, nocc_total)
 }
@@ -359,6 +361,7 @@ fn relaxed_gradient_from_intermediates(
     controls: ZvectorControls,
     acc: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
+    let rhf = &*rhf.retained()?;
     let ctx = ferric_core::parallel::ParallelContext::default();
     let jk = acc.time("J/K route setup", || {
         ResponseJk::for_scf(&ctx, mol, obs, bounds, rhf)
@@ -637,7 +640,12 @@ fn integral_response_gradient_3c2c_timed(
         c_occ: c
             .slice(ndarray::s![.., inter.first_occ..inter.first_occ + nocc])
             .to_owned(),
-        c_vir: c.slice(ndarray::s![.., inter.nocc_total..]).to_owned(),
+        c_vir: c
+            .slice(ndarray::s![
+                ..,
+                inter.nocc_total..inter.nocc_total + inter.nvir
+            ])
+            .to_owned(),
         weight: 2.0,
     };
     ri_response_gradient_channels(
@@ -1228,7 +1236,8 @@ fn energy_is_the_intermediates(config: &RiMp2Config, scaling: SpinScaling) -> bo
 }
 
 /// The Coulomb (`ref_op`) RHF reference of the closed-shell total-gradient
-/// drivers at `density_conv = 1e-9`, on `scf_jk` (`"exact"` or `"rijk"`;
+/// drivers with the settings of `scf_jk.reference` (default: `density_conv =
+/// 1e-9`), on `scf_jk` (`"exact"` or `"rijk"`;
 /// the fitted route's whole peak is checked against
 /// `mp2_config.memory_budget_bytes` before any integral), warm-started
 /// through `warm`, with its prepared bases and Schwarz bounds.
@@ -1256,19 +1265,9 @@ pub(crate) fn solve_rhf_reference(
     // Tight SCF via density_conv (reachable under the ΔP gate); energy_conv left
     // at the loose default — a tight 1e-10 would hang at MaxIter. See total_energy above.
     // A geometry task: an unset RI-J precision resolves to f64 (no effect on
-    // the four-centre route).
-    let mut rhf_cfg = RhfConfig::gradient_reference(ext.cloned()).for_geometry_task();
-    scf_jk.apply(&mut rhf_cfg);
-    // The route's J/K digest, when it names one (unset keeps the base
-    // config's): the SCF records it on `bounds`, which the Z-vector
-    // response reuses.
-    if scf_jk.jk_digest.is_some() {
-        rhf_cfg.jk_digest = scf_jk.jk_digest;
-    }
-    // ... and its shared-primitive kernel setting, likewise.
-    if scf_jk.gc_kernel.is_some() {
-        rhf_cfg.gc_kernel = scf_jk.gc_kernel;
-    }
+    // the four-centre route). The SCF records the J/K digest and kernel on
+    // `bounds`, which the Z-vector response reuses.
+    let mut rhf_cfg = scf_jk.on_route(&scf_jk.reference.config(ext));
     if let (ScfJkMode::RiJk, Some(aux)) = (scf_jk.mode, scf_jk.aux.as_ref()) {
         // The fitted route keeps the reference's RI-J/RI-K tensors through
         // the gradient: check the whole peak before any integral, and size
@@ -1289,7 +1288,7 @@ pub(crate) fn solve_rhf_reference(
         // reference SCF to the end of the gradient.
         rhf_cfg = ferric_scf::raw_handoff::with_fresh_handoff(&rhf_cfg);
     }
-    let bounds = SchwarzBounds::compute(ref_op, &obs)?;
+    let bounds = SchwarzBounds::compute_for_screening(ref_op, &obs, rhf_cfg.screening)?;
     let rhf = solve_rhf_warm(&ctx, mol, &obs, ref_op, &bounds, &rhf_cfg, warm)?;
     if !rhf.converged {
         return Err(FerricError::ScfConvergence {
@@ -1360,6 +1359,7 @@ pub(crate) fn rimp2_terms_gradient_timed(
     acc: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
     check_closed_reference(mol, rhf, config)?;
+    let rhf = &*rhf.retained()?;
     let mut sum: Option<(
         ferric_core::orbitals::OrbitalSpace,
         [Array2<f64>; 3],

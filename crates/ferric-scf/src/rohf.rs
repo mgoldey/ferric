@@ -23,7 +23,6 @@
 //! a/b/c parametrisation), the diagonal blocks reduce to F_c — exactly what
 //! the projector form above produces.
 
-use crate::diis::Diis;
 use crate::fock::{JBuilder, KBuilder};
 use crate::guess::hcore_guess;
 use crate::rank_agree::{agree_ok, stage};
@@ -31,6 +30,7 @@ use crate::result::{ScfResult, Spin};
 use crate::rhf::{validate_injected, InjectedConfigError, PeriodicInjection, RhfConfig};
 use crate::screening::SchwarzBounds;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
+use ferric_solve::diis::Diis;
 
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -832,7 +832,7 @@ pub(crate) fn rohf_spin_density_mos(
         .assign(&v.slice(ndarray::s![.., ..nocc_double]));
     u.slice_mut(ndarray::s![.., nocc_double..])
         .assign(&rest.dot(&w));
-    Ok(crate::uhf::padded(&x.dot(&u), n))
+    Ok(ferric_core::orbitals::pad_mo_columns(x.dot(&u), n))
 }
 
 /// The blocked solve of [`crate::symmetric_open::solve_rohf_symmetric`]: `mol`,
@@ -2500,13 +2500,13 @@ fn roothaan_fock_inner(
 }
 
 /// The ROHF orthogonalizer. When every overlap eigenvalue is at or above
-/// the linear-dependence threshold (`rhf::lindep_thresh`) it is the
+/// the linear-dependence threshold (`FERRIC_LINDEP_THRESH`) it is the
 /// symmetric `S^{-1/2}` (`n x n`); otherwise it is the canonical `X`
 /// (`n x m`, `m` the retained rank) of `rhf::canonical_orthogonalizer`, as
 /// in RHF and UHF, so a near-null overlap mode is dropped rather than
 /// scaled by `1/sqrt(λ)`. [`diagonalize`] and [`core_guess_mos`] accept
 /// either shape.
-pub(crate) fn rohf_orthogonalizer(s: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
+pub fn rohf_orthogonalizer(s: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
     // Serial section (outside any rayon region): serial BLAS thread count.
     with_blas_threads(opt_in_blas_threads(), || {
         crate::blas_probe::record(&crate::blas_probe::ROHF_ORTHOGONALIZER);
@@ -2548,7 +2548,7 @@ pub(crate) fn core_guess_mos(h: &Array2<f64>, x: &Array2<f64>) -> Result<Array2<
 /// ([`rohf_orthogonalizer`]): the symmetric transform when it is square,
 /// `driver::diagonalize_rect` (padded to `n` columns, padded eigenvalues
 /// `1e6`) when it is the rectangular retained-rank `X`.
-pub(crate) fn diagonalize(
+pub fn diagonalize(
     f: &Array2<f64>,
     s_inv_sqrt: &Array2<f64>,
 ) -> Result<(Vec<f64>, Array2<f64>), FerricError> {

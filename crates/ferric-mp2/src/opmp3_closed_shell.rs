@@ -1131,9 +1131,12 @@ pub fn cs_mp3_plan(
 /// (one spin's semicanonical orbitals `spin`, used for both), from RI
 /// factors of `aux`.
 ///
-/// Pre-flighted against the resolved budget (and the global pool, if one is
-/// installed) and the room in the scratch directory, before the first large
-/// allocation ([`cs_opmp3_widths`], [`decide_third_order`]): `T1`, the
+/// The widths come from the numeric budget
+/// ([`ferric_core::memory::numeric_budget`]). Where the stores live, and
+/// whether the run is admitted, is decided against the resolved budget (and
+/// the global pool, if one is installed) and the room in the scratch
+/// directory, before the first large allocation ([`cs_opmp3_widths`],
+/// [`decide_third_order`]): `T1`, the
 /// residual and its packed pp ladder, and last `B_vv` go to scratch disk
 /// (`B_vv` recomputed when the disk has no room) when the in-memory plan does
 /// not fit, and only a budget below the narrowest such plan is refused. Free

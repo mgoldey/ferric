@@ -7,7 +7,7 @@
 //! tiers, and a panel read from disk is byte-identical to the in-memory one.
 
 use super::residency::{Residency, Tier};
-use super::slab_file::SlabFile;
+use super::slab_file::{Chunk, SlabFile};
 use ferric_core::error::FerricError;
 use ndarray::{ArrayView2, ArrayViewMut2};
 
@@ -27,7 +27,29 @@ pub struct PanelStore {
     backend: Backend,
 }
 
-fn shape_err(e: ndarray::ShapeError) -> FerricError {
+/// Whole rows of a tensor, wherever they came from.
+#[derive(Debug)]
+pub enum Rows<'s> {
+    /// In a store's memory.
+    Memory(&'s [f64]),
+    /// Read from disk.
+    Read(Chunk),
+    /// Recomputed.
+    Made(Vec<f64>),
+}
+
+impl Rows<'_> {
+    /// The rows, row-major.
+    pub fn as_slice(&self) -> &[f64] {
+        match self {
+            Rows::Memory(s) => s,
+            Rows::Read(c) => c.rows(),
+            Rows::Made(v) => v,
+        }
+    }
+}
+
+pub(crate) fn shape_err(e: ndarray::ShapeError) -> FerricError {
     FerricError::General(format!("panel shape: {e}"))
 }
 
@@ -123,6 +145,24 @@ impl PanelStore {
         match &self.backend {
             Backend::Memory(v) => ArrayView2::from_shape((self.rows, self.cols), v).ok(),
             Backend::Disk(_) => None,
+        }
+    }
+
+    /// [`as_memory`](Self::as_memory), to write in place.
+    pub fn as_memory_mut(&mut self) -> Option<ArrayViewMut2<'_, f64>> {
+        match &mut self.backend {
+            Backend::Memory(v) => ArrayViewMut2::from_shape((self.rows, self.cols), v).ok(),
+            Backend::Disk(_) => None,
+        }
+    }
+
+    /// Rows `[r0, r0+n)` to hold on to: borrowed in memory, read into their own
+    /// buffer (and no second one) on disk.
+    pub fn load(&self, r0: usize, n: usize) -> Result<Rows<'_>, FerricError> {
+        self.check(r0, n)?;
+        match &self.backend {
+            Backend::Memory(v) => Ok(Rows::Memory(&v[r0 * self.cols..(r0 + n) * self.cols])),
+            Backend::Disk(f) => Ok(Rows::Read(f.read_block(r0, n)?)),
         }
     }
 

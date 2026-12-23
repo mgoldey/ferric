@@ -1646,6 +1646,7 @@ fn following_state_b_instability_reaches_a_lower_energy() {
     let dense_verdict = StabilityResult {
         lowest_eigenvalue: dense2_min,
         converged: true,
+        lowest_confirmed: true,
         residual: 0.0,
         ..eig2.stability.clone()
     };

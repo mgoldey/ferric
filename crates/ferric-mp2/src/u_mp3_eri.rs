@@ -9,7 +9,7 @@
 //! - **RI**: `(pq|rs) = Σ_P B^P_pq B^P_rs` with `B = L⁻¹ (P|pq)`: `B_oo` and
 //!   `B_ov` in memory, `B_vv` as [`Panels`] of aux rows (in memory, on disk,
 //!   or recomputed from the AO integrals on every read).
-//! - **Exact**: the dense AO tensor of [`crate::canonical::dense_ao_eri`],
+//! - **Exact**: the dense AO tensor of [`ferric_integrals::dense_eri::dense_ao_eri`],
 //!   transformed one index at a time ([`exact_mo_block`]).
 
 use crate::mo_factors::MoPair;
@@ -78,7 +78,7 @@ fn rotate_transform(x: ArrayView2<f64>, c: &Array2<f64>) -> Array2<f64> {
 }
 
 /// Exact `(pq|rs) = Σ C_μp C_νq C_λr C_σs (μν|λσ)` from a dense chemist AO
-/// tensor (`ao[((μ·n+ν)·n+λ)·n+σ]`, as [`crate::canonical::dense_ao_eri`]).
+/// tensor (`ao[((μ·n+ν)·n+λ)·n+σ]`, as [`ferric_integrals::dense_eri::dense_ao_eri`]).
 ///
 /// Four quarter transforms, each contracting the leading index and appending
 /// the new one: `[μνλσ] → [νλσ p] → [λσ p q] → [σ p q r] → [p q r s]`. The
@@ -233,7 +233,7 @@ impl<'a> Integrals<'a> {
         orbs: &'a [SpinOrbitals],
     ) -> Result<Self, FerricError> {
         Ok(Integrals::Exact {
-            ao: crate::canonical::dense_ao_eri(obs, op)?,
+            ao: ferric_integrals::dense_eri::dense_ao_eri(obs, op)?,
             nbas: obs.nbasis(),
             orbs,
         })

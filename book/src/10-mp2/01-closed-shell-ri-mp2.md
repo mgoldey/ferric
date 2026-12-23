@@ -324,7 +324,7 @@ Three points about this loop:
   virtual index would give many narrow products instead.
 - **The occupied index is also the parallel index.** Each $i$ is one task,
   and BLAS runs single-threaded inside it. The tasks run in waves
-  (`ferric-core/src/worker_width.rs::ordered_waves`) whose length is the number
+  (`ferric-core/src/exec/width.rs::ordered_waves`) whose length is the number
   of $G^{(i)}$ blocks the memory budget holds, capped at the pool size.
 - **Only pairs $j \ge i$ are visited.** `b_tail` starts at column $i n_v$,
   so the block for $j < i$ is never computed. The off-diagonal pairs carry
@@ -444,7 +444,7 @@ integrals are never stored.
 
 | Option | Effect | Where |
 |---|---|---|
-| `frozen_core` | removes the lowest occupied orbitals from $i, j$. The active count comes from `ferric-mp2/src/rimp2.rs::active_occ`, which returns an error if nothing is left to correlate. | this section |
+| `frozen_core` | removes the lowest occupied orbitals from $i, j$. The active count comes from `ferric-core/src/orbitals.rs::active_occ`, which returns an error if nothing is left to correlate. | this section |
 | `kappa` | multiplies each term by $(1 - e^{-\kappa_{\mathrm{reg}}\Delta_{ij}^{ab}})^2$ | section @sec:scs-and-kappa |
 | operator $\hat w$ | erfc or terfc in both the metric and the three-index integrals | section @sec:attenuated-mp2 |
 | `metric_op` | a metric operator different from $\hat w$; a measurement option | section @sec:robust-fit |

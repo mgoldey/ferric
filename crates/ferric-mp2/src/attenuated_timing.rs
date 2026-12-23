@@ -8,12 +8,12 @@
 mod tests {
     use std::time::Instant;
 
-    use crate::attenuated::BOHR_INV_PER_ANG_INV;
     use crate::mo_factors::{dressed_mo_blocks_dense, MoPair};
     use crate::rimp2::{cholesky_inverse_sqrt, SpinComponents, MO_STREAM_CHUNK};
     use ferric_core::basis;
     use ferric_core::mol::Molecule;
     use ferric_core::parallel::ParallelContext;
+    use ferric_core::units::BOHR_INV_PER_ANG_INV;
     use ferric_integrals::basis_bridge::PreparedBasis;
     use ferric_integrals::operator::Operator;
     use ferric_integrals::qqr3::QqrBounds3;

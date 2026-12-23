@@ -62,13 +62,13 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::{Operator, OperatorKind};
-use ferric_scf::diis::Diis;
 use ferric_scf::response_jk::ResponseJk;
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::scf_jk::{ScfJk, ScfJkMode};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::warm_start::{solve_uhf_warm, ScfWarmStart};
 use ferric_scf::{ScfResult, Spin};
+use ferric_solve::diis::Diis;
 use ndarray::{s, Array2, ArrayViewMut2, Axis};
 
 /// The reason a ROHF/ROKS reference has no unrestricted RI-MP2 gradient here.
@@ -222,8 +222,9 @@ fn check_reference(
             "U-RI-MP2 gradient: no alpha virtual orbital".into(),
         ));
     }
-    // The Lagrangian assumes D_σ = C_occ C_occᵀ of the first nocc_σ MOs (an
-    // aufbau UHF); a MOM / non-aufbau reference has another occupied set.
+    // The Lagrangian assumes D_σ = C_occ C_occᵀ of the first nocc_σ MOs, more
+    // tightly than the energy does, and the Z-vector solve positive gaps.
+    ferric_scf::occupations::require_gap(mol, uhf, "U-RI-MP2 analytic gradient")?;
     let db = uhf
         .density_beta
         .as_ref()
@@ -232,14 +233,11 @@ fn check_reference(
         ("alpha", uhf.mos_a(), &uhf.density_alpha, nocc_a),
         ("beta", uhf.mos_b(), db, nocc_b),
     ] {
-        let co = c.slice(s![.., ..n]);
-        let proj = co.dot(&co.t());
-        let dev = max_abs(&(&proj - d));
+        let dev = ferric_scf::occupations::occupied_density_deviation(c, d, n);
         if dev > 1e-6 * max_abs(d).max(1.0) {
             return Err(FerricError::General(format!(
-                "U-RI-MP2 gradient: the {label} density is not the projector onto the first \
-                 {n} {label} MOs (max|D - C_occ C_occ^T| = {dev:.3e}); a non-aufbau (MOM) \
-                 reference is not supported"
+                "U-RI-MP2 gradient: the {label} density differs from that of the first {n} \
+                 {label} MOs by {dev:.3e}; converge the SCF further (density_conv)"
             )));
         }
     }
@@ -247,7 +245,7 @@ fn check_reference(
 }
 
 fn max_abs(a: &Array2<f64>) -> f64 {
-    a.iter().fold(0.0f64, |m, v| m.max(v.abs()))
+    ferric_core::linalg::max_abs_or_nan(a.iter())
 }
 
 /// The per-spin energy weights `x^α`, `x^β` (`(naux, nocc_σ·nvir_σ)`):
@@ -703,6 +701,7 @@ pub(crate) fn u_terms_gradient_timed(
         overlap_deriv_contract,
     };
     let (nocc_a, nocc_b) = check_reference(mol, uhf, corr, bounds.op, obs)?;
+    let uhf = &*uhf.retained()?;
     for (eps, nocc) in [
         (Some(&uhf.eps_alpha), nocc_a),
         (uhf.eps_beta.as_ref(), nocc_b),
@@ -1012,7 +1011,7 @@ fn u_term_parts(
 /// The total U-RI-MP2 energy `E_UHF + E_UMP2` ([`u_ri_mp2`]) and its analytic
 /// gradient ([`u_rimp2_gradient_analytical`]) at one geometry, the UHF on the
 /// J/K route `scf_jk` (`"exact"` or `"rijk"`; `"rijcosx"` is an error) and
-/// warm-started through `warm`. The UHF is solved at `density_conv = 1e-9`
+/// warm-started through `warm`. The UHF is solved with `scf_jk.reference`
 /// with the molecule's charge and multiplicity. On the fitted route the
 /// declared peak memory ([`crate::gradient_memory::preflight_fitted_gradient_unrestricted`])
 /// is checked against `mp2_config.memory_budget_bytes` before any integral.
@@ -1027,7 +1026,7 @@ pub fn total_u_rimp2_gradient_on(
     scf_jk: &ScfJk,
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>), FerricError> {
-    let rhf_cfg = RhfConfig::gradient_reference(ext.cloned());
+    let rhf_cfg = scf_jk.reference.config(ext);
     total_u_rimp2_gradient_with(
         mol, obs_basis, aux_basis, op, mp2_config, ext, scf_jk, warm, rhf_cfg,
     )
@@ -1156,7 +1155,7 @@ pub fn u_scs_mp2_gradient_analytical(
 }
 
 /// The total open-shell SCS-MP2 energy ([`scs_mp2`] on the Coulomb UHF of the
-/// molecule's charge and multiplicity, solved here at `density_conv = 1e-9`)
+/// molecule's charge and multiplicity, solved here with `scf_jk.reference`)
 /// and its analytic gradient ([`u_scs_mp2_gradient_analytical`]) at one
 /// geometry, the reference on `scf_jk` (`"exact"` or `"rijk"`) and
 /// warm-started through `warm`: the unrestricted sibling of
@@ -1170,7 +1169,7 @@ pub fn total_u_scs_mp2_gradient_on(
     scf_jk: &ScfJk,
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>), FerricError> {
-    let scf_base = RhfConfig::gradient_reference(ext.cloned());
+    let scf_base = scf_jk.reference.config(ext);
     total_u_scs_mp2_gradient_with(mol, obs_basis, aux_basis, config, scf_jk, warm, scf_base)
 }
 
@@ -1263,18 +1262,9 @@ pub(crate) fn solve_reference(
     let ctx = ferric_core::parallel::ParallelContext::default();
     let obs = PreparedBasis::new(mol, obs_basis)?;
     let dfbs = PreparedBasis::new(mol, aux_basis)?;
-    let mut cfg = scf_base.for_geometry_task();
-    scf_jk.apply(&mut cfg);
-    // The route's J/K digest, when it names one (unset keeps `scf_base`'s):
-    // the UHF records it on `bounds`. Its direct J/K builds follow it; the
-    // open-shell response build keeps the legacy digest.
-    if scf_jk.jk_digest.is_some() {
-        cfg.jk_digest = scf_jk.jk_digest;
-    }
-    // ... and its shared-primitive kernel setting, likewise.
-    if scf_jk.gc_kernel.is_some() {
-        cfg.gc_kernel = scf_jk.gc_kernel;
-    }
+    // The UHF records the J/K digest on `bounds`; its direct J/K builds follow
+    // it, the open-shell response build keeps the legacy digest.
+    let mut cfg = scf_jk.on_route(&scf_base);
     if let (ScfJkMode::RiJk, Some(aux)) = (scf_jk.mode, scf_jk.aux.as_ref()) {
         let shape = crate::gradient_memory::UnrestrictedFittedGradientShape::new(
             mol,
@@ -1289,7 +1279,7 @@ pub(crate) fn solve_reference(
         )?;
         cfg.three_index_budget_bytes = mp2_config.memory_budget_bytes.unwrap_or(0);
     }
-    let bounds = SchwarzBounds::compute(op, &obs)?;
+    let bounds = SchwarzBounds::compute_for_screening(op, &obs, cfg.screening)?;
     let uhf = solve_uhf_warm(&ctx, mol, &obs, &bounds, &cfg, warm)?;
     if !uhf.converged {
         return Err(FerricError::ScfConvergence {
@@ -1303,6 +1293,15 @@ pub(crate) fn solve_reference(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `max_abs` gates the U-Z-vector's `max_resid < tol`; a NaN element must
+    /// reach it. The base used `f64::max`, which dropped the NaN.
+    #[test]
+    fn max_abs_keeps_a_nan() {
+        let a = ndarray::arr2(&[[1.0, -3.0], [f64::NAN, 2.0]]);
+        assert!(max_abs(&a).is_nan());
+        assert_eq!(max_abs(&ndarray::arr2(&[[1.0, -3.0], [0.5, 2.0]])), 3.0);
+    }
     use crate::rimp2::SpinScaling;
     use ferric_core::basis;
     use ferric_scf::rhf::solve_rhf;

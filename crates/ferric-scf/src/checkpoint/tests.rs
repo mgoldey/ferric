@@ -1758,6 +1758,7 @@ fn unchecked_settings_do_not_touch_the_identity() {
     c.three_index_budget_bytes = 1;
     c.verbose = true;
     c.check_stability = true;
+    c.stability_limits.max_iter = 9;
     assert_eq!(s.identity(), base.identity());
 }
 

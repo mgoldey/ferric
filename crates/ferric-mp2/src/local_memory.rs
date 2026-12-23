@@ -69,7 +69,7 @@ impl LocalShapes {
     }
 
     /// After the SCF: the virtuals the closed-shell reference `rhf` retains
-    /// ([`crate::rimp2::active_vir`]).
+    /// ([`ferric_core::orbitals::active_vir`]).
     pub fn of_reference(
         mol: &Molecule,
         rhf: &ScfResult,
@@ -81,7 +81,7 @@ impl LocalShapes {
             nbas: rhf.mos_alpha.nrows(),
             naux,
             no: crate::rimp2::active_occ(nocc, frozen_core)?,
-            nv: crate::rimp2::active_vir(&rhf.mos_alpha, nocc)?,
+            nv: ferric_core::orbitals::active_vir(&rhf.mos_alpha, nocc)?,
         })
     }
 }

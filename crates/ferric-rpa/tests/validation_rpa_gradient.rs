@@ -269,13 +269,13 @@ fn load_system(system: &str) -> Sys {
     }
 }
 
-/// Full rank (trunc 0: the Lanczos arm is one dense eigh keeping every mode),
+/// Full rank (trunc 0: the default eigensolver is one dense eigh keeping every mode),
 /// Gauss–Legendre with PySCF's map.
 fn rpa_cfg(n_quad: usize, frozen_core: usize) -> PdepRpaConfig {
     PdepRpaConfig {
         frozen_core,
         trunc_thresh: 0.0,
-        eigensolver: Eigensolver::Lanczos,
+        eigensolver: Eigensolver::Dense,
         quadrature: QuadratureConfig {
             scheme: QuadratureScheme::GaussLegendre,
             n_points: n_quad,

@@ -470,6 +470,7 @@ fn dropped_hard_virtual_misses_every_tier() {
         c_vloc: vvhv.c_vloc.slice(s![.., ..nvir - 1]).to_owned(),
         n_valence: vvhv.n_valence,
         n_hard: vvhv.n_hard - 1,
+        maximum_unconfirmed: vvhv.maximum_unconfirmed,
     };
     for variant in TIERS {
         let e = amplitude_linlccd_with_virtuals(

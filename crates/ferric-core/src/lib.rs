@@ -38,6 +38,7 @@ pub mod ecp;
 pub mod elements;
 /// Unified error type ([`FerricError`]) for the workspace.
 pub mod error;
+pub mod exec;
 /// Classical external potentials: fixed point charges and uniform electric fields.
 pub mod external_potential;
 /// Optional CUDA backend: device discovery, device-memory ledger, f64 GEMM
@@ -83,12 +84,12 @@ pub mod symmetry;
 pub mod timing;
 /// Length units: the one Ångström ↔ Bohr conversion ([`units::ANGSTROM_TO_BOHR`]).
 pub mod units;
-/// Admission and worker width for fan-outs with per-worker scratch, and the
-/// ordered waves they run in.
-pub mod worker_width;
+/// The path [`exec::width`] had before it joined [`exec`]; callers that have
+/// not moved to [`exec::Exec`] still use it.
+pub use exec::width as worker_width;
 
 pub use error::{ErrorCategory, FerricError};
-pub use orbitals::OrbitalSpace;
+pub use orbitals::{OrbitalSpace, OrbitalSpaces};
 
 use std::sync::atomic::AtomicBool;
 /// Global interrupt flag — set by SIGINT handler, checked by SCF/optimization loops.

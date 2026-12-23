@@ -126,7 +126,7 @@ fn symmetric_pseudo_solve(f: &Array2<f64>, c: &Array2<f64>) -> Result<Array2<f64
 }
 
 /// Build the dressed eigenpotentials *and* a consistency check: for the
-/// returned `V_dressed`, the column norms should be 1 (Davidson returns
+/// returned `V_dressed`, the column norms should be 1 (the eigensolve returns
 /// orthonormal vectors in the dressed basis). This is checked separately
 /// in tests.
 pub fn redress_with_check(

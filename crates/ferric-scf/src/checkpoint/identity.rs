@@ -365,6 +365,8 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         // Asks for a post-SCF diagnostic, whose absence on a restored result reads
         // "not checked".
         check_stability: _,
+        // How hard the eigensolve behind a verdict tries.
+        stability_limits: _,
         // A hand-off slot for the gradient that follows: moves no number.
         raw_handoff: _,
         // A record the solver writes of the route it took: moves no number.

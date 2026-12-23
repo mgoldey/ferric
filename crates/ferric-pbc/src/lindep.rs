@@ -18,10 +18,10 @@
 //! which ALSO cuts on raw eigenvalues of the unnormalised real `S` (default
 //! `LINDEP_THRESH = 1e-6`, overridable by `FERRIC_LINDEP_THRESH`), padding
 //! the dropped directions back as zero MO columns with sentinel energy 1e6.
-//! `ScfResult` carries no dropped count; [`LindepReport::from_real_overlap`]
-//! reproduces the diagnostic from `S` for a caller who knows the threshold.
-//! Wiring it into the Gamma result structs is a FOLLOW-UP (the effective
-//! threshold is private to ferric-scf).
+//! What was dropped is read off the result
+//! (`ferric_scf::ScfResult::linear_dependence`);
+//! [`LindepReport::from_real_overlap`] adds the noise-floor check, from `S`
+//! and the threshold.
 //!
 //! # Noise floor
 //!

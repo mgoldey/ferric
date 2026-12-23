@@ -48,8 +48,8 @@ use ferric_core::error::FerricError;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_scf::diis::Diis;
 use ferric_scf::result::ScfResult;
+use ferric_solve::diis::Diis;
 
 use crate::lmp2_amplitude::{
     assemble_basis, assemble_localized, assemble_ragged_direct, checked_vvhv, localized_spaces,
@@ -1082,7 +1082,7 @@ pub fn canonical_plasmon_drpa(
     let nocc_total = (mol.nelec() as usize) / 2;
     let no = active_occ(nocc_total, cfg.frozen_core)?;
     let first = cfg.frozen_core;
-    let nvir = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
+    let nvir = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
 
     let f_ao = rhf.fock_r();
     let c_occ = rhf.mos_r().slice(s![.., first..nocc_total]).to_owned();

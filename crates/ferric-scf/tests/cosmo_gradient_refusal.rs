@@ -114,3 +114,33 @@ fn geometry_optimizers_refuse_cosmo() {
         "optimize_geometry_rohf",
     );
 }
+
+/// The closed-shell gradient builds its energy-weighted density from the
+/// lowest `nocc` orbitals, so smeared or maximum-overlap occupations are
+/// refused by the same shared check, before the SCF. The open-shell gradients
+/// take the occupied sets from the result and keep MOM.
+#[test]
+fn closed_shell_gradients_refuse_smearing_and_mom() {
+    let mut smeared = RhfConfig::default();
+    smeared.smearing_sigma = Some(0.01);
+    let mom = RhfConfig::default().with_mom_after_iter(2);
+    let ctx = ParallelContext::default();
+    for (c, key) in [(&smeared, "smearing_sigma"), (&mom, "mom_after_iter")] {
+        let e = preflight_cosx_restricted(c).unwrap_err().to_string();
+        assert!(e.contains(key), "{e}");
+        let e = optimize_geometry(
+            &ctx,
+            &water(),
+            "sto-3g",
+            Operator::coulomb(),
+            c,
+            &OptimizeConfig::default(),
+        )
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains(key), "{e}");
+    }
+    preflight_cosx_unrestricted(&mom).unwrap();
+    preflight_cosx_restricted_open(&mom).unwrap();
+}

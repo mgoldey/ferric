@@ -18,7 +18,7 @@ The derivations, proofs and measurements for `ferric-scf` are in the ferric book
 | LinK, seminumerical exchange (COSX) and CFMM | `link-cosx-cfmm` | [`book/src/07-hartree-fock/05-link-cosx-cfmm.md`](../../book/src/07-hartree-fock/05-link-cosx-cfmm.md) | `scripts/scf_jk_builders_sympy.py` | `scf.cosx-overlap-fit` |
 | Fock hooks | `fock-hooks` | [`book/src/07-hartree-fock/06-fock-hooks.md`](../../book/src/07-hartree-fock/06-fock-hooks.md) | — | — |
 | Long-range electrostatics on a grid | `grid-lr-coulomb` | [`book/src/07-hartree-fock/07-grid-lr-coulomb.md`](../../book/src/07-hartree-fock/07-grid-lr-coulomb.md) | — | — |
-| DIIS and its variants | `diis` | [`book/src/08-convergence/01-diis.md`](../../book/src/08-convergence/01-diis.md) | `scripts/scf_diis_sympy.py` | `scf.diis-error`, `scf.diis-system` |
+| DIIS and its variants | `diis` | [`book/src/08-convergence/01-diis.md`](../../book/src/08-convergence/01-diis.md) | — | — |
 | Level shift, MOM and smearing | `level-shift-mom-smearing` | [`book/src/08-convergence/02-level-shift-mom-smearing.md`](../../book/src/08-convergence/02-level-shift-mom-smearing.md) | `scripts/scf_diis_sympy.py` | `scf.fermi-level`, `scf.level-shift` |
 | Second-order steps: Newton, augmented Hessian, trust region | `second-order` | [`book/src/08-convergence/03-second-order.md`](../../book/src/08-convergence/03-second-order.md) | `scripts/scf_orbital_hessian_sympy.py` | `scf.ah-step`, `scf.orbital-hessian` |
 | Stability analysis | `stability` | [`book/src/08-convergence/04-stability.md`](../../book/src/08-convergence/04-stability.md) | `scripts/scf_orbital_hessian_sympy.py` | `scf.stability-channels` |

@@ -203,7 +203,7 @@ baseline.
 (`current_num_threads` and the like) or a new rayon chain that ends in a
 `sum`, `product`, `fold` or `reduce`, because no reported number and no memory
 refusal may depend on the core count. Size a fan-out with
-`ferric_core::worker_width` instead, and add collected terms in index order. A
+`ferric_core::exec` instead, and add collected terms in index order. A
 harmless site gets a row in `thread_count_allowlist.json` with its count, class
 and reason; `--update` lowers counts and never raises them; `--list` prints
 every site. It treats reads of free memory (`resolve_budget_bytes(None)`,

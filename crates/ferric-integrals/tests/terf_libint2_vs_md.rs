@@ -9,15 +9,13 @@
 use ferric_core::{basis, mol::Molecule};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::ffi;
+use ferric_testkit::paths::use_terf_tables;
 use std::ffi::CString;
 use std::os::raw::{c_char, c_int, c_void};
 
 #[test]
 fn libint2_terf_matches_md_within_tolerance() {
-    let Ok(dir) = std::env::var("FERRIC_TERF_TABLE_DIR") else {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset");
-        return;
-    };
+    let dir = use_terf_tables();
     let mol = Molecule::load_xyz(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../testdata/molecules/water.xyz"
@@ -25,7 +23,7 @@ fn libint2_terf_matches_md_within_tolerance() {
     .unwrap();
     let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
     let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
-    let cdir = CString::new(dir).unwrap();
+    let cdir = CString::new(dir.to_string_lossy().as_ref()).unwrap();
     let r0 = 2.0_f64;
     let omega = 1.0 / (r0 * 2.0_f64.sqrt());
 

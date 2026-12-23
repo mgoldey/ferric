@@ -10,11 +10,11 @@
 //!   cargo run --release -p ferric-benchmarks --example lanczos_mem_probe -- old   [naux] [nov]
 //!   cargo run --release -p ferric-benchmarks --example lanczos_mem_probe -- new   [naux] [nov]
 //!
-//! `old` = identity-seed block Lanczos (the pre-T12 production path).
-//! `new` = paneled full-rank assembly (`run_lanczos_full_rank`).
+//! `old` = the matrix assembled from one identity block of naux columns.
+//! `new` = assembled in panels of 256 columns (`FERRIC_PDEP_PANEL` overrides).
 //! Defaults: naux=1824, nov=13680 (benzene-dimer / aug-cc-pVTZ-RI class).
 
-use ferric_rpa::{run_lanczos_full_rank, run_lanczos_seeded};
+use ferric_rpa::operator_static_eigs;
 use ndarray::Array2;
 
 fn vm_hwm_kb() -> u64 {
@@ -66,33 +66,23 @@ fn main() {
     let hwm_before = vm_hwm_kb();
     let t0 = std::time::Instant::now();
 
-    let (nev, first) = match mode {
-        "old" => {
-            // Pre-T12 production path: full naux-wide identity seed.
-            let seed = Array2::<f64>::eye(naux);
-            let max_iter = 3 * naux / naux.max(1) + 8;
-            let res = run_lanczos_seeded(seed, &matvec, naux, max_iter, 1e-10, false).unwrap();
-            (
-                res.eigenvalues.len(),
-                res.eigenvalues.first().copied().unwrap_or(0.0),
-            )
-        }
-        "new" => {
-            let res = run_lanczos_full_rank(naux, nov, &matvec, naux).unwrap();
-            (
-                res.eigenvalues.len(),
-                res.eigenvalues.first().copied().unwrap_or(0.0),
-            )
-        }
+    let panel = match mode {
+        "old" => naux,
+        "new" => std::env::var("FERRIC_PDEP_PANEL")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(256),
         other => {
             eprintln!("unknown mode '{other}' (use 'old' or 'new')");
             std::process::exit(2);
         }
     };
+    let res = operator_static_eigs(naux, panel, matvec).unwrap();
+    let nev = res.eigenvalues.len();
+    let first = res.eigenvalues.first().copied().unwrap_or(0.0);
 
     let dt = t0.elapsed().as_secs_f64();
     let hwm_after = vm_hwm_kb();
-    let panel = std::env::var("FERRIC_LANCZOS_PANEL").unwrap_or_else(|_| "auto".into());
     println!(
         "mode={mode} naux={naux} nov={nov} panel={panel} nev={nev} lambda0={first:.6} \
          time={dt:.2}s VmHWM_before={:.2}GB VmHWM_after={:.2}GB",

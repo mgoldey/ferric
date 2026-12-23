@@ -356,6 +356,7 @@ pub fn dlpno_linlccd_hh(
     t_cut_pno: f64,
     domains: Option<&PairDomains>,
 ) -> Result<DlpnoLinlccdResult, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "DLPNO-LinLCCD(hh)")?;
     let nocc_total = mol.nelec() as usize / 2;
     let no = ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?;
     let first_occ = cfg.frozen_core;
@@ -375,12 +376,13 @@ pub fn dlpno_linlccd_hh(
             &owned_domains
         }
     };
+    let rhf = &*rhf.retained()?;
     let (eps, c) = (rhf.eps_r(), rhf.mos_r());
     let sp = Spaces {
         c_occ: c.slice(s![.., first_occ..nocc_total]).to_owned(),
         c_vir: c.slice(s![.., nocc_total..]).to_owned(),
         e_occ: (first_occ..nocc_total).map(|i| eps[i]).collect(),
-        e_vir: (nocc_total..obs.nbasis()).map(|a| eps[a]).collect(),
+        e_vir: eps[nocc_total..].to_vec(),
     };
     let resolve = |label: String| {
         let plan = MemoryPlan::resolve(cfg.memory_budget_bytes, label);
@@ -433,7 +435,7 @@ pub fn dlpno_linlccd_hh(
     let width = WorkerWidth::of_plan(&plan, widest * widest * F64_BYTES)?;
     let _charge = plan.commit()?;
     let overlaps = PairOverlaps::build_in(&basis, tiers[0].tier)?;
-    let mut diis = ferric_scf::diis::Diis::with_tier(subspace, tiers[1].tier);
+    let mut diis = ferric_solve::Diis::with_tier(subspace, tiers[1].tier);
 
     // `r / D̃` in place, block by block.
     let over_denominators = |r: &mut [f64]| {

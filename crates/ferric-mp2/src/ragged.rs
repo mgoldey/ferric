@@ -6,6 +6,7 @@
 
 use crate::ragged_transport::position_map;
 use ferric_core::FerricError;
+use ferric_solve::{pcg_with, CgTrace, CgVectors, LinearOutcome, Residual, Solution};
 use ferric_tensors::store::{RaggedStore, StoreWant, Tier};
 use ndarray::Array2;
 use rayon::prelude::*;
@@ -1013,19 +1014,6 @@ where
     pcg_steered(rg, neg_j_rhs(rg), rtol, max_iter, tier, matvec, |_| None)
 }
 
-/// The CG step coefficients of one ragged PCG solve: `alphas[k]` is the
-/// step length of iteration k, `betas[k]` the direction update that
-/// followed it (absent after the converging step). These are the Lanczos
-/// coefficients of the PRECONDITIONED operator, so they give its Ritz
-/// spectrum for free (see [`lanczos_kappa`]).
-#[derive(Debug, Clone, Default)]
-pub struct CgTrace {
-    /// Step length `α_k` of each iteration, in order.
-    pub alphas: Vec<f64>,
-    /// Direction-update coefficient `β_k` applied before iteration `k+1`.
-    pub betas: Vec<f64>,
-}
-
 /// Everything one ragged PCG solve returns.
 #[derive(Debug, Clone)]
 pub struct RaggedSolve {
@@ -1418,7 +1406,7 @@ pub fn lanczos_kappa(trace: &CgTrace) -> f64 {
     }
 }
 
-/// The PCG loop behind every ragged solve, recording the CG coefficients.
+/// The amplitude solve through a caller's allocating `matvec`.
 pub fn solve_ragged_with_trace<F>(rg: &Ragged, rtol: f64, max_iter: usize, matvec: F) -> RaggedSolve
 where
     F: Fn(&[Array2<f64>], &mut u64) -> Vec<Array2<f64>>,
@@ -1460,33 +1448,161 @@ fn owned_blocks<R: Send>(
         .collect()
 }
 
-/// The PCG loop behind every ragged solve, recording the CG coefficients,
-/// with a continuation rule: on reaching the current tolerance,
-/// `steer(relres)` may name a tighter one and the loop carries on from the
-/// same `t`, `r`, `p`; the direction update is simply the next pass's first
-/// step, so stopping and continuing changes no iterate. A tolerance the
-/// current residual already meets ends the solve. Exhausting `max_iter`
-/// leaves `converged` false.
+/// The vectors of a ragged solve, for [`pcg_with`].
+///
+/// The search direction `p` is in memory (the matvec reads it at random);
+/// `t`, `r` and `ap` are touched a panel of blocks at a time, all blocks at
+/// once in memory. The preconditioned residual `r / denom` is formed where it
+/// is read. Every inner product is the sum, in block order, of per-block sums,
+/// so neither the tier, the panels nor the schedule changes a bit.
+///
+/// Under a [`RaggedShare`] the inner products are summed over the ranks, the
+/// updates touch the blocks this rank owns, and `p` is the one vector every
+/// rank holds whole, since the matvec reads the other ranks' blocks of it.
+struct RaggedCg<'a, F, S> {
+    rg: &'a Ragged,
+    panels: Vec<(usize, usize)>,
+    t: PanelVector,
+    r: PanelVector,
+    ap: PanelVector,
+    p: Vec<Array2<f64>>,
+    /// `r · r / denom`, formed in the pass that updates `r`.
+    rz: f64,
+    bnorm: f64,
+    target: f64,
+    matvec_into: F,
+    steer: S,
+    flops: u64,
+}
+
+impl<F, S> RaggedCg<'_, F, S> {
+    fn sum(&self, per_block: &[f64]) -> f64 {
+        self.rg.sum_over_ranks(per_block.iter().sum())
+    }
+
+    /// The amplitudes; every other vector is freed.
+    fn into_amplitudes(self) -> PanelVector {
+        self.t
+    }
+}
+
+impl<F, S> CgVectors for RaggedCg<'_, F, S>
+where
+    F: FnMut(&[Array2<f64>], usize, &mut [Array2<f64>], &mut u64),
+    S: FnMut(f64) -> Option<f64>,
+{
+    fn product(&mut self) -> Result<f64, FerricError> {
+        let (rg, p) = (self.rg, &self.p);
+        let mut dots = Vec::with_capacity(rg.pairs.len());
+        for &pan in &self.panels {
+            self.ap.write(pan, false, |ab| {
+                (self.matvec_into)(p, pan.0, ab, &mut self.flops);
+                dots.extend(owned_blocks(rg, pan, |k| (&p[k] * &ab[k - pan.0]).sum()));
+            })?;
+        }
+        self.ap.finish_writes();
+        Ok(self.sum(&dots))
+    }
+
+    // `accepts` stays at its default: the sign of the curvature is not tested.
+    // An operator that is not positive shows in the residual and in
+    // `lanczos_kappa` (NaN).
+
+    fn step(&mut self, alpha: f64, _: usize) -> Result<Residual, FerricError> {
+        let (rg, p) = (self.rg, &self.p);
+        let n = rg.pairs.len();
+        let (mut rr, mut rz) = (Vec::with_capacity(n), Vec::with_capacity(n));
+        for &pan in &self.panels {
+            self.t.write(pan, true, |tb| {
+                tb.par_iter_mut()
+                    .enumerate()
+                    .filter(|(k, _)| rg.owns(pan.0 + *k))
+                    .for_each(|(k, tk)| tk.scaled_add(alpha, &p[pan.0 + k]));
+            })?;
+            let r = &mut self.r;
+            self.ap.read(pan, |ab| {
+                r.write(pan, true, |rb| {
+                    rb.par_iter_mut()
+                        .zip(ab.par_iter())
+                        .enumerate()
+                        .filter(|(k, _)| rg.owns(pan.0 + *k))
+                        .for_each(|(_, (rk, apk))| rk.scaled_add(-alpha, apk));
+                    for (x, y) in owned_blocks(rg, pan, |k| {
+                        let rk = &rb[k - pan.0];
+                        ((rk * rk).sum(), over_denominator(rg, k, rk))
+                    }) {
+                        rr.push(x);
+                        rz.push(y);
+                    }
+                })
+            })??;
+        }
+        self.t.finish_writes();
+        self.r.finish_writes();
+        let relres = self.sum(&rr).sqrt() / self.bnorm;
+        self.rz = self.sum(&rz);
+        let met = relres < self.target
+            && match (self.steer)(relres) {
+                Some(tighter) if relres >= tighter => {
+                    self.target = tighter;
+                    false
+                }
+                _ => true,
+            };
+        Ok(Residual { size: relres, met })
+    }
+
+    fn rz(&mut self) -> Result<f64, FerricError> {
+        Ok(self.rz)
+    }
+
+    fn turn(&mut self, beta: f64) -> Result<(), FerricError> {
+        let (rg, p) = (self.rg, &mut self.p);
+        for &pan in &self.panels {
+            self.r.read(pan, |rb| {
+                p[pan.0..pan.1]
+                    .par_iter_mut()
+                    .zip(rb.par_iter())
+                    .zip(rg.pairs[pan.0..pan.1].par_iter())
+                    .enumerate()
+                    .filter(|(k, _)| rg.owns(pan.0 + *k))
+                    .for_each(|(_, ((pk, rk), pb))| {
+                        pb.denom.zip_quotient(pk, rk, |p, z| *p = z + beta * *p);
+                    });
+            })?;
+        }
+        rg.spread(p);
+        Ok(())
+    }
+}
+
+/// `Σ r²/denom` over block `k`, whose residual is `rk`.
+fn over_denominator(rg: &Ragged, k: usize, rk: &Array2<f64>) -> f64 {
+    (rk * &rg.pairs[k].denom.divide(rk)).sum()
+}
+
+/// The solve behind every ragged one, with a continuation rule: on reaching
+/// the current tolerance, `steer(relres)` may name a tighter one and the solve
+/// carries on from the same `t`, `r`, `p`; the direction update is simply the
+/// next pass's first step, so stopping and continuing changes no iterate. A
+/// tolerance the current residual already meets ends the solve. Exhausting
+/// `max_iter` leaves `converged` false.
 ///
 /// `rhs` is the right-hand side `b` of `P A P t = P b`, one block per pair
 /// in `rg.pairs` order with that pair's `(|Da|, |Db|)` shape; it is
 /// pattern-projected here and becomes the initial residual (taken by value:
 /// no second copy). The amplitude equations pass `−J` ([`neg_j_rhs`]).
 ///
-/// The search direction `p` is in memory (the matvec reads it at random);
-/// `t`, `r` and `ap` are at `tier`, touched a panel of blocks at a time, all
-/// blocks at once in memory. Every element has the expression of the textbook
-/// loop (`z = r / denom`, `p = z + β·p`), and every inner product is the sum,
-/// in block order, of per-block sums, so neither the tier, the panels nor the
-/// schedule changes a bit.
+/// The recurrence is the shared one ([`pcg_with`]) on the vectors of
+/// [`RaggedCg`], with `t`, `r` and `ap` at `tier`.
 fn pcg_steered<F, S>(
     rg: &Ragged,
     rhs: Vec<Array2<f64>>,
     rtol: f64,
     max_iter: usize,
     tier: Tier,
-    mut matvec_into: F,
-    mut steer: S,
+    matvec_into: F,
+    steer: S,
 ) -> Result<RaggedSolve, FerricError>
 where
     F: FnMut(&[Array2<f64>], usize, &mut [Array2<f64>], &mut u64),
@@ -1507,7 +1623,6 @@ where
         apply_pattern(b, &pb.pat, pb.db.len());
     }
     let bnorm = rg.dot(&r, &r).sqrt();
-    let mut trace = CgTrace::default();
     if bnorm == 0.0 {
         let mut t = rg.owned_zeros();
         rg.spread(&mut t);
@@ -1517,126 +1632,52 @@ where
             relres: 0.0,
             converged: true,
             flops_per_matvec: 0,
-            trace,
+            trace: CgTrace::default(),
         });
     }
-    let panels = match tier {
-        Tier::Memory => vec![(0, n)],
-        _ => pcg_panels(rg),
+    let rz: Vec<f64> = owned_blocks(rg, (0, n), |k| over_denominator(rg, k, &r[k]));
+    let mut vectors = RaggedCg {
+        rg,
+        panels: match tier {
+            Tier::Memory => vec![(0, n)],
+            _ => pcg_panels(rg),
+        },
+        r: PanelVector::new(rg, r, "ragged PCG residual", tier)?,
+        t: PanelVector::new(rg, rg.owned_zeros(), "ragged PCG amplitudes", tier)?,
+        ap: PanelVector::new(rg, rg.owned_zeros(), "ragged PCG A p", tier)?,
+        p: rg.owned_zeros(),
+        rz: rg.sum_over_ranks(rz.iter().sum()),
+        bnorm,
+        target: rtol,
+        matvec_into,
+        steer,
+        flops: 0,
     };
-    let sum = |per_block: &[f64]| rg.sum_over_ranks(per_block.iter().sum());
-    let mut r = PanelVector::new(rg, r, "ragged PCG residual", tier)?;
-    let mut t = PanelVector::new(rg, rg.owned_zeros(), "ragged PCG amplitudes", tier)?;
-    let mut ap = PanelVector::new(rg, rg.owned_zeros(), "ragged PCG A p", tier)?;
-    // p = z = r / denom, and r·z.
-    let mut p = rg.owned_zeros();
-    let mut dots = Vec::with_capacity(n);
-    for &pan in &panels {
-        r.read(pan, |rb| {
-            p[pan.0..pan.1]
-                .par_iter_mut()
-                .zip(rb.par_iter())
-                .zip(rg.pairs[pan.0..pan.1].par_iter())
-                .for_each(|((pk, rk), pb)| pb.denom.zip_quotient(pk, rk, |p, z| *p = z));
-            dots.extend(owned_blocks(rg, pan, |k| (&rb[k - pan.0] * &p[k]).sum()));
-        })?;
-    }
-    let mut rz = sum(&dots);
-    let mut rz_new = rz;
-    // Under a share `p` is the one vector every rank holds whole: the
-    // matvec reads the other ranks' blocks of it.
-    rg.spread(&mut p);
-    let mut flops_total = 0u64;
-    let (mut it, mut relres) = (0, 1.0);
-    let mut target = rtol;
-    let converged = loop {
-        let mut reached = false;
-        while it < max_iter {
-            if it > 0 {
-                let beta = rz_new / rz;
-                trace.betas.push(beta);
-                for &pan in &panels {
-                    r.read(pan, |rb| {
-                        p[pan.0..pan.1]
-                            .par_iter_mut()
-                            .zip(rb.par_iter())
-                            .zip(rg.pairs[pan.0..pan.1].par_iter())
-                            .enumerate()
-                            .filter(|(k, _)| rg.owns(pan.0 + *k))
-                            .for_each(|(_, ((pk, rk), pb))| {
-                                pb.denom.zip_quotient(pk, rk, |p, z| *p = z + beta * *p);
-                            });
-                    })?;
-                }
-                rg.spread(&mut p);
-                rz = rz_new;
-            }
-            it += 1;
-            dots.clear();
-            for &pan in &panels {
-                ap.write(pan, false, |ab| {
-                    matvec_into(&p, pan.0, ab, &mut flops_total);
-                    dots.extend(owned_blocks(rg, pan, |k| (&p[k] * &ab[k - pan.0]).sum()));
-                })?;
-            }
-            ap.finish_writes();
-            let alpha = rz / sum(&dots);
-            trace.alphas.push(alpha);
-            // t += α p, r −= α A p; then r·r and the next r·z.
-            let (mut rr, mut rz_blocks) = (Vec::with_capacity(n), Vec::with_capacity(n));
-            for &pan in &panels {
-                t.write(pan, true, |tb| {
-                    tb.par_iter_mut()
-                        .enumerate()
-                        .filter(|(k, _)| rg.owns(pan.0 + *k))
-                        .for_each(|(k, tk)| tk.scaled_add(alpha, &p[pan.0 + k]));
-                })?;
-                ap.read(pan, |ab| {
-                    r.write(pan, true, |rb| {
-                        rb.par_iter_mut()
-                            .zip(ab.par_iter())
-                            .enumerate()
-                            .filter(|(k, _)| rg.owns(pan.0 + *k))
-                            .for_each(|(_, (rk, apk))| rk.scaled_add(-alpha, apk));
-                        for (x, y) in owned_blocks(rg, pan, |k| {
-                            let rk = &rb[k - pan.0];
-                            let z = rg.pairs[k].denom.divide(rk);
-                            ((rk * rk).sum(), (rk * &z).sum())
-                        }) {
-                            rr.push(x);
-                            rz_blocks.push(y);
-                        }
-                    })
-                })??;
-            }
-            t.finish_writes();
-            r.finish_writes();
-            relres = sum(&rr).sqrt() / bnorm;
-            rz_new = sum(&rz_blocks);
-            if relres < target {
-                reached = true;
-                break;
-            }
-        }
-        if !reached {
-            break false;
-        }
-        match steer(relres) {
-            Some(tighter) if relres >= tighter => target = tighter,
-            _ => break true,
-        }
+    let start = Residual {
+        size: 1.0,
+        met: false,
     };
-    let flops_per_mv = if it > 0 { flops_total / it as u64 } else { 0 };
-    drop((r, ap, p));
+    let (s, converged) = match pcg_with(&mut vectors, start, max_iter)? {
+        LinearOutcome::Converged(s) => (s, true),
+        LinearOutcome::Stopped(s, _) => (s, false),
+    };
+    let Solution {
+        iterations,
+        products,
+        residual: relres,
+        trace,
+        ..
+    } = s;
+    let flops_per_matvec = vectors.flops / products.max(1) as u64;
     // The energy's matvec reads every block of the amplitudes.
-    let mut t = t.into_blocks()?;
+    let mut t = vectors.into_amplitudes().into_blocks()?;
     rg.spread(&mut t);
     Ok(RaggedSolve {
         t,
-        iterations: it,
+        iterations,
         relres,
         converged,
-        flops_per_matvec: flops_per_mv,
+        flops_per_matvec,
         trace,
     })
 }
@@ -2535,6 +2576,155 @@ mod tests {
         let doubled = solve_ragged_rhs(&rg, &f_oo, &twice, 1e-12, 100);
         let scaled: Vec<Array2<f64>> = base.t.iter().map(|b| b * 2.0).collect();
         assert_eq!(bits(&doubled.t), bits(&scaled));
+    }
+
+    /// All nine pairs of three occupieds over twelve virtuals, Eq-8 masks of
+    /// several sizes, coupled through an off-diagonal `f_oo`.
+    fn coupled_system() -> (Ragged, Array2<f64>) {
+        let (no, nv) = (3, 12);
+        let (fo, fv): (Vec<f64>, Vec<f64>) = (
+            vec![-1.2, -0.9, -0.6],
+            (0..nv).map(|a| 0.2 + 0.25 * a as f64).collect(),
+        );
+        let fock = |e: &[f64], c: f64| {
+            Array2::from_shape_fn((e.len(), e.len()), |(p, q)| {
+                if p == q {
+                    e[p]
+                } else {
+                    c / (1.0 + p.abs_diff(q) as f64)
+                }
+            })
+        };
+        let (f_oo, f_vv) = (fock(&fo, 0.12), fock(&fv, 0.1));
+        let cand: Vec<usize> = (0..nv).collect();
+        let (mut pairs, mut by_i, mut by_j) = (Vec::new(), HashMap::new(), HashMap::new());
+        for i in 0..no {
+            for j in 0..no {
+                let g = Array2::from_shape_fn((nv, nv), |(a, b)| {
+                    let x = (1 + a * (i + 1)) as f64 * 0.7 + (1 + b * (j + 1)) as f64 * 0.7;
+                    0.1 * x.sin() * (-0.3 * (a + b) as f64 - 0.8 * i.abs_diff(j) as f64).exp()
+                });
+                let pb = pair_block_from_g_cand(i, j, &g, &cand, nv, &f_vv, &fo, &fv, 1e-3);
+                let k = pairs.len();
+                pairs.push(pb.expect("a retained element"));
+                by_i.entry(i).or_insert_with(Vec::new).push(k);
+                by_j.entry(j).or_insert_with(Vec::new).push(k);
+            }
+        }
+        let rg = Ragged {
+            pairs,
+            by_i,
+            by_j,
+            share: None,
+        };
+        (rg, f_oo)
+    }
+
+    /// The loop [`pcg_steered`] ran before it moved to [`pcg_with`], in memory
+    /// on one rank: `(t, iterations, relres, converged, trace)`.
+    fn former_pcg(
+        rg: &Ragged,
+        f_oo: &Array2<f64>,
+        (rtol, max_iter): (f64, usize),
+        mut steer: impl FnMut(f64) -> Option<f64>,
+    ) -> (Vec<Array2<f64>>, usize, f64, bool, CgTrace) {
+        let mut r = neg_j_rhs(rg);
+        for (b, pb) in r.iter_mut().zip(&rg.pairs) {
+            apply_pattern(b, &pb.pat, pb.db.len());
+        }
+        let bnorm = rg.dot(&r, &r).sqrt();
+        let quotient = |r: &[Array2<f64>]| -> Vec<Array2<f64>> {
+            let z = r.iter().zip(&rg.pairs);
+            z.map(|(r, pb)| pb.denom.divide(r)).collect()
+        };
+        let mut t = rg.owned_zeros();
+        let mut p = quotient(&r);
+        let mut rz = rg.dot(&r, &p);
+        let (mut rz_new, mut trace) = (rz, CgTrace::default());
+        let (mut it, mut relres, mut target) = (0, 1.0, rtol);
+        let converged = loop {
+            let mut reached = false;
+            while it < max_iter {
+                if it > 0 {
+                    let beta = rz_new / rz;
+                    trace.betas.push(beta);
+                    for ((pk, rk), pb) in p.iter_mut().zip(&r).zip(&rg.pairs) {
+                        pb.denom.zip_quotient(pk, rk, |p, z| *p = z + beta * *p);
+                    }
+                    rz = rz_new;
+                }
+                it += 1;
+                let ap = matvec_indexed(rg, f_oo, &p, &mut 0);
+                let alpha = rz / rg.dot(&p, &ap);
+                trace.alphas.push(alpha);
+                for k in 0..t.len() {
+                    t[k].scaled_add(alpha, &p[k]);
+                    r[k].scaled_add(-alpha, &ap[k]);
+                }
+                relres = rg.dot(&r, &r).sqrt() / bnorm;
+                rz_new = rg.dot(&r, &quotient(&r));
+                if relres < target {
+                    reached = true;
+                    break;
+                }
+            }
+            if !reached {
+                break false;
+            }
+            match steer(relres) {
+                Some(tighter) if relres >= tighter => target = tighter,
+                _ => break true,
+            }
+        };
+        (t, it, relres, converged, trace)
+    }
+
+    /// Catches: the shared recurrence taking another step count or other
+    /// iterates than the loop it replaced (a reordered update, a restart where
+    /// the tolerance tightens, an off-by-one at `max_iter`), and vectors on
+    /// scratch disk giving other bits than vectors in memory.
+    #[test]
+    fn the_shared_recurrence_is_the_former_loop_on_both_tiers() {
+        let (rg, f_oo) = coupled_system();
+        let panels = pcg_panels(&rg);
+        assert!(panels.len() >= 3, "vacuous: {} panels", panels.len());
+        assert!(rg.pairs.iter().any(|pb| pb.pat.contains(&false)));
+        let bits =
+            |t: &[Array2<f64>]| -> Vec<u64> { t.iter().flatten().map(|x| x.to_bits()).collect() };
+        let tighten = |_: f64| Some(1e-10);
+        let stay = |_: f64| None;
+        let rules: [(f64, usize, &dyn Fn(f64) -> Option<f64>); 3] = [
+            (1e-10, 200, &stay),
+            (1e-3, 200, &tighten),
+            (1e-10, 4, &stay),
+        ];
+        let mut steps = Vec::new();
+        for (rtol, max_iter, steer) in rules {
+            let (t, it, relres, converged, trace) = former_pcg(&rg, &f_oo, (rtol, max_iter), steer);
+            for tier in [Tier::Memory, Tier::Disk] {
+                let got = pcg_steered(
+                    &rg,
+                    neg_j_rhs(&rg),
+                    rtol,
+                    max_iter,
+                    tier,
+                    |p, first, ap, flops| matvec_indexed_from(&rg, &f_oo, p, first, ap, flops),
+                    steer,
+                )
+                .unwrap();
+                let label = format!("{tier:?}, rtol {rtol:e}, at most {max_iter}");
+                assert_eq!((got.iterations, got.converged), (it, converged), "{label}");
+                assert_eq!(got.relres.to_bits(), relres.to_bits(), "{label}");
+                assert_eq!(got.trace.alphas, trace.alphas, "{label}");
+                assert_eq!(got.trace.betas, trace.betas, "{label}");
+                assert_eq!(bits(&got.t), bits(&t), "{label}");
+            }
+            steps.push((it, converged));
+        }
+        // The tightened solve is the direct one; the capped one stops short.
+        assert!(steps[0].1 && steps[0].0 > 5, "vacuous: {steps:?}");
+        assert_eq!(steps[1], steps[0]);
+        assert_eq!(steps[2], (4, false));
     }
 
     /// The CG-coefficient κ estimate on an operator with a KNOWN spectrum:

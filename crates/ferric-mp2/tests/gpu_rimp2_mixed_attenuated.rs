@@ -59,6 +59,7 @@ use ferric_mp2::rimp2::{spin_components_from_b_ov_kappa_cpu, SpinComponents};
 use ferric_mp2::rimp2_gpu::{
     spin_components_on_device, u_opposite_spin_on_device_prec, u_same_spin_on_device_prec,
 };
+use ferric_testkit::paths::use_terf_tables;
 use ndarray::Array2;
 
 #[path = "common/rimp2_error_bound.rs"]
@@ -110,26 +111,15 @@ fn erfc_default() -> Operator {
     Operator::erfc(AttenuatedMp2Config::default().omega)
 }
 
-/// The terfc table engine needs `FERRIC_TERF_TABLE_DIR`; without it the terfc
-/// arms are skipped with a printed notice (the erfc arms still run).
-fn terfc_tables() -> bool {
-    let ok = std::env::var("FERRIC_TERF_TABLE_DIR").is_ok();
-    if !ok {
-        eprintln!("SKIP terfc arms: FERRIC_TERF_TABLE_DIR unset");
-    }
-    ok
-}
-
-/// The operators gated here: erfc always, terfc when its tables are present.
+/// The operators gated here: erfc and terfc.
 fn attenuated_ops() -> Vec<(&'static str, Operator)> {
-    let mut v = vec![("erfc", erfc_default())];
-    if terfc_tables() {
-        v.push(("terfc", terfc_default()));
-    }
-    v
+    vec![("erfc", erfc_default()), ("terfc", terfc_default())]
 }
 
+/// The terfc operator at the repository default r0; its engine needs the
+/// committed tables, which this finds (and fails when they are missing).
 fn terfc_default() -> Operator {
+    use_terf_tables();
     Operator::terfc(TERFC_DEFAULT_R0_ANG * ANGSTROM_TO_BOHR)
 }
 
@@ -428,11 +418,9 @@ fn non_widened_callers_stay_f64_under_mixed() {
             let _ = attenuated_ri_mp2(&mol, &obs, &dfbs, &rhf, &c).unwrap();
         }),
     ];
-    if terfc_tables() {
-        widened.push(count(&|| {
-            ri_mp2_spin_components(&mol, &obs, &dfbs, terfc_default(), &rhf, &rcfg).unwrap();
-        }));
-    }
+    widened.push(count(&|| {
+        ri_mp2_spin_components(&mol, &obs, &dfbs, terfc_default(), &rhf, &rcfg).unwrap();
+    }));
     for (k, c) in widened.iter().enumerate() {
         assert_eq!(*c, (nocc, 0), "widened entry {k} did not run mixed");
     }

@@ -99,12 +99,9 @@ fn chain(
         _ => {}
     }
     let spec: String = spec.chars().filter(|c| *c != ' ').collect();
-    let (ins, out) = spec
-        .split_once("->")
-        .ok_or_else(|| TensorError::Spec("einsum spec must contain '->'".into()))?;
-    let terms: Vec<Vec<char>> = ins.split(',').map(|t| t.chars().collect()).collect();
-    check_extents(&spec, &terms, operands)?;
-    let out_term: Vec<char> = out.chars().collect();
+    let (terms, out_term) = split_spec(&spec)?;
+    let shapes: Vec<&[usize]> = operands.iter().map(|op| op.shape()).collect();
+    check_extents(&spec, &terms, &shapes)?;
     let mut acc_term = terms[0].clone();
     let mut acc: Option<ArrayD<f64>> = None;
     let mut dest = Some(dest);
@@ -114,19 +111,9 @@ fn chain(
         let step_out: Vec<char> = if last {
             out_term.clone()
         } else {
-            let later =
-                |c: &char| terms[k + 1..].iter().any(|t| t.contains(c)) || out_term.contains(c);
-            let batch = acc_term.iter().filter(|c| right.contains(c) && later(c));
-            let lfree = acc_term.iter().filter(|c| !right.contains(c) && later(c));
-            let rfree = right.iter().filter(|c| !acc_term.contains(c) && later(c));
-            batch.chain(lfree).chain(rfree).copied().collect()
+            step_output(&acc_term, right, &terms[k + 1..], &out_term)
         };
-        let step_spec = format!(
-            "{},{}->{}",
-            acc_term.iter().collect::<String>(),
-            right.iter().collect::<String>(),
-            step_out.iter().collect::<String>()
-        );
+        let step_spec = binary_spec(&acc_term, right, &step_out);
         let left_view = match &acc {
             Some(a) => a.view(),
             None => operands[0].view(),
@@ -145,23 +132,54 @@ fn chain(
     Ok(acc)
 }
 
+/// The input terms and the output term of a chain spec without spaces.
+pub(crate) fn split_spec(spec: &str) -> Result<(Vec<Vec<char>>, Vec<char>), TensorError> {
+    let (ins, out) = spec
+        .split_once("->")
+        .ok_or_else(|| TensorError::Spec("einsum spec must contain '->'".into()))?;
+    let terms = ins.split(',').map(|t| t.chars().collect()).collect();
+    Ok((terms, out.chars().collect()))
+}
+
+/// The indices of a chain's intermediate `left . right`, in order: batch,
+/// left-free, right-free, each in term order, of those that a `later` term or
+/// the output still carries.
+pub(crate) fn step_output(
+    left: &[char],
+    right: &[char],
+    later: &[Vec<char>],
+    out: &[char],
+) -> Vec<char> {
+    let kept = |c: &char| later.iter().any(|t| t.contains(c)) || out.contains(c);
+    let batch = left.iter().filter(|c| right.contains(c) && kept(c));
+    let lfree = left.iter().filter(|c| !right.contains(c) && kept(c));
+    let rfree = right.iter().filter(|c| !left.contains(c) && kept(c));
+    batch.chain(lfree).chain(rfree).copied().collect()
+}
+
+/// `"left,right->out"`.
+pub(crate) fn binary_spec(left: &[char], right: &[char], out: &[char]) -> String {
+    let term = |t: &[char]| t.iter().collect::<String>();
+    format!("{},{}->{}", term(left), term(right), term(out))
+}
+
 /// Every index has one extent across all terms, and each operand's rank is its
 /// term's length. Checked before any step runs.
-fn check_extents(
+pub(crate) fn check_extents(
     spec: &str,
     terms: &[Vec<char>],
-    operands: &[ArrayViewD<f64>],
+    shapes: &[&[usize]],
 ) -> Result<(), TensorError> {
     let mut extent: HashMap<char, usize> = HashMap::new();
-    for (k, (term, op)) in terms.iter().zip(operands).enumerate() {
-        if term.len() != op.ndim() {
+    for (k, (term, op)) in terms.iter().zip(shapes).enumerate() {
+        if term.len() != op.len() {
             return Err(TensorError::Operand(format!(
                 "operand {k} has {} axes, spec '{spec}' gives it {}",
-                op.ndim(),
+                op.len(),
                 term.len()
             )));
         }
-        for (&c, &n) in term.iter().zip(op.shape()) {
+        for (&c, &n) in term.iter().zip(op.iter()) {
             if let Some(&prev) = extent.get(&c) {
                 if prev != n {
                     return Err(TensorError::Operand(format!(
@@ -176,7 +194,7 @@ fn check_extents(
     Ok(())
 }
 
-fn step_error(spec: &str, k: usize, step_spec: &str, e: TensorError) -> TensorError {
+pub(crate) fn step_error(spec: &str, k: usize, step_spec: &str, e: TensorError) -> TensorError {
     let note = format!(
         "in step {k} of the left-to-right chain for '{spec}' (the binary contraction \
          '{step_spec}')"

@@ -343,6 +343,12 @@ pub fn opmp3_on_route(
     route: Opmp3Route,
 ) -> Result<Opmp3Result, FerricError> {
     sys.check_reference(scf)?;
+    ferric_scf::occupations::check_perturbative_reference(
+        sys.mol(),
+        scf,
+        config.frozen_core,
+        "OP-MP3",
+    )?;
     let x_ss = config.resolved_x_ss()?;
     if route == Opmp3Route::ClosedShellRi && scf.spin != Spin::Restricted {
         return Err(FerricError::General(format!(

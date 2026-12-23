@@ -28,10 +28,10 @@
 //! minimal input in its header and requires identical run logs.
 //!
 //! Which sections a kind reads, and which keys of a section are active on its
-//! default branch, are hand-listed here: the CLI refuses only some unread
-//! keys, so they cannot all be derived from its refusal logic. The CAS and
-//! OP-MP3 kinds are the exception: their section and `[scf]` key lists are
-//! the CLI's own (`crate::cas::READ_SECTIONS`, `crate::opmp3::READ_SECTIONS`).
+//! default branch, are hand-listed here with the reason a key is not written.
+//! The CLI's own lists win: a key the run refuses (`crate::key_table`, and
+//! `READ_SCF_KEYS` of the CAS and OP-MP3 kinds) is never written, whatever its
+//! row says.
 
 use super::*;
 use crate::cas::{CasCfg, CasCiCfg};
@@ -117,6 +117,11 @@ fn targets() -> Vec<Target> {
             "[method]\nkind = \"nevpt2\"\n[cas]\nn_active = 4\nn_elec_active = [2, 2]\n",
         ),
         t("opmp3", W_631, "[method]\nkind = \"opmp3\"\n"),
+        // The open-shell energy routes (a UHF reference): U-MP3, LinLCCD
+        // (`hh` and `drivers-only`) and RPAx.
+        t("mp3-open-shell", OH_STO, "[method]\nkind = \"mp3\"\n"),
+        t("linlccd-open-shell", OH_STO, "[method]\nkind = \"linlccd\"\n"),
+        t("rpax-open-shell", OH_STO, "[method]\nkind = \"rpax\"\n"),
     ]
 }
 
@@ -270,6 +275,7 @@ const OWN_START: &str = "refused: this kind runs its own reference SCF, which re
 const OWN_START_CAS: &str = "refused: this kind runs its own reference SCF, which reads only \
                              max_iter, energy_conv, density_conv, gc_rotation, jk_digest and \
                              gc_kernel";
+const REFUSED: &str = "refused: this run does not read it";
 const COSX: &str = "only with k_builder = \"cosx\" or jk = \"rijcosx\"";
 /// [`COSX`] for a closed-shell range-separated reference, whose long-range
 /// COSX band (`rsh_lr_exchange = "cosx"`) reads the grid and kernel keys.
@@ -284,6 +290,8 @@ const FOUR_CENTRE: &str = "only on a four-centre exchange route; this run fits K
 /// The direct J/K digest is read by a four-centre J build too (`DirectJ`
 /// next to a fitted K); every run this note is printed for fits both.
 const FOUR_CENTRE_JK: &str = "only on a four-centre J or K route; this run fits both";
+const STABILITY_100: &str = "only with check_stability or stability_descent (default 100)";
+const STABILITY_40: &str = "only with check_stability or stability_descent (default 40)";
 const NO_GRID: &str = "only on a run with a Kohn-Sham grid";
 const NPZ: &str = "only with export_npz";
 
@@ -305,15 +313,15 @@ fn keys() -> Vec<Key> {
             n(if c.is(&["opmp3"]) { "1e-10" } else { "1e-3" })
         }),
         key!("scf", "density_conv", "density-change threshold, the convergence signal", |c| {
-            n(if c.is(&["opmp3"]) { "1e-8" } else { "1e-6" })
-        }),
-        key!("scf", "density_max_conv", "exit test on the largest density change (ORCA TolMaxP)", |c| {
-            if c.task != "energy" && c.is(&["rimp2", "scs-mp2", "att-rimp2", "scs-mp2-2terfc", "pdep-rpa"]) {
-                Off("refused: the gradient re-solves its reference SCF with its own convergence settings")
+            n(if c.is(&["opmp3"]) {
+                "1e-8"
+            } else if crate::config::re_solves_reference(&c.kind, &c.task) {
+                "1e-9"
             } else {
-                Unset("no max-element test; the density and energy changes gate the exit, with the orbital-gradient check")
-            }
+                "1e-6"
+            })
         }),
+        key!("scf", "density_max_conv", "exit test on the largest density change (ORCA TolMaxP)", |_| Unset("no max-element test; the density and energy changes gate the exit, with the orbital-gradient check")),
         key!("scf", "diis_size", "DIIS subspace size", |_| n("8")),
         key!("scf", "diis", "pulay | adiis | ediis", |c| if c.mult == 1 { s("pulay") } else { Off("the open-shell SCF runs Pulay DIIS; adiis/ediis are refused") }),
         key!("scf", "diis_switch_thresh", "error level where ADIIS/EDIIS hand over to Pulay", |_| Off("only with diis = \"adiis\" or \"ediis\" (default 1e-1)")),
@@ -376,6 +384,8 @@ fn keys() -> Vec<Key> {
         key!("scf", "df_increments_aux", "aux basis of df_increments", |_| Off("only with df_increments = true (default def2-universal-jkfit)")),
         key!("scf", "check_stability", "diagnostic orbital-Hessian check of the converged SCF", |c| if c.double_hybrid() { Off("the double hybrid's own SCF") } else { n("false") }),
         key!("scf", "stability_descent", "follow a downhill mode at a saddle and re-converge", |c| if c.is(&["rhf", "uhf", "ksdft"]) && c.energy() { n("false") } else { Off("rhf, uhf and ksdft energies only") }),
+        key!("scf", "stability_max_iter", "iterations of the stability eigensolve, extended once before it gives up", |_| Off(STABILITY_100)),
+        key!("scf", "stability_max_subspace", "vectors of the stability eigensolve before a restart", |_| Off(STABILITY_40)),
         key!("scf", "symmetry", "point-group-blocked closed-shell RHF/RKS", |c| if c.is(&["rhf", "ksdft"]) && c.energy() && c.mult == 1 { n("false") } else { Off("closed-shell rhf/ksdft energies only") }),
         key!("scf", "irrep_nelec", "electrons per irrep", |_| Off("only with symmetry = true")),
         key!("scf", "save_reference", "write the converged reference SCF to this file", |c| if c.reference_io() { Unset("no file is written") } else { Off("correlated kinds with task = \"energy\" only") }),
@@ -491,7 +501,7 @@ fn keys() -> Vec<Key> {
         key!("rpa", "u0", "quadrature scale (ignored under minimax)", |_| n("0.5")),
         key!("rpa", "trunc_thresh", "PDEP truncation; 0 = full rank", |c| n(if c.is(&["rs-mp2-rpa"]) { "0.0" } else { "1e-4" })),
         key!("rpa", "gradient", "fd | analytic", |_| Off("pdep-rpa with task = \"optimize\" or \"frequencies\" only")),
-        key!("rpa", "eigensolver_conv_thresh", "PDEP eigensolver convergence (alias davidson_conv_thresh)", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("1e-6") }),
+        key!("rpa", "eigensolver_conv_thresh", "no effect: the static eigensolve does not iterate (alias davidson_conv_thresh)", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("1e-6") }),
         key!("rpa", "chi0_sparsity", "dense | boys[:thresh] | auto[:cutoff[:thresh]], optionally @radius", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s("dense") }),
         key!("rpa", "run_diagnostics", "print PDEP diagnostics", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("false") }),
         key!("rpa", "export_eigpot_prefix", "write <prefix>_eigpot_NNN.cube", |c| if c.is(&["pdep-rpa"]) { Unset("no cube files") } else { Off("pdep-rpa only") }),
@@ -518,7 +528,7 @@ fn keys() -> Vec<Key> {
         key!("rpa", "c6_source", "", |_| Off("only with export_npz (default \"ts\")")),
         key!("rpa", "c6_partition", "", |_| Off("only with export_npz")),
         key!("rpa", "xc", "Kohn-Sham reference functional", |c| {
-            if c.is(&["pdep-rpa", "gw"]) { Unset("Hartree-Fock reference") } else if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { Off("bse-tda ignores it") }
+            if c.is(&["pdep-rpa", "gw"]) { Unset("Hartree-Fock reference") } else if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { Off("refused by bse-tda") }
         }),
         // ---- [gw]
         key!("gw", "method", "g0w0 | cohsex | evgw0 | evgw", |c| c.only(&["gw"], s("g0w0"), "gw only")),
@@ -576,6 +586,8 @@ fn keys() -> Vec<Key> {
         key!("cas", "integral_thresh", "", |_| Off("only with integrals = \"direct\" (default 1e-12)")),
         key!("cas", "auxbasis", "", |_| Off("only with integrals = \"ri\", where it is required")),
         key!("cas", "stability", "follow | check | off", |_| s("follow")),
+        key!("cas", "stability_max_iter", "iterations of the stability eigensolve, extended once before it gives up", |_| n("100")),
+        key!("cas", "stability_max_subspace", "vectors of the stability eigensolve before a restart", |_| n("40")),
         key!("cas", "ci", "the [cas.ci] table below", |_| Off("written as [cas.ci]")),
         key!("cas.ci", "conv_thresh", "CI residual threshold", |_| n("1e-10")),
         key!("cas.ci", "max_subspace", "Davidson subspace before a restart", |_| n("50")),
@@ -660,10 +672,10 @@ fn sections(c: &Ctx) -> Vec<&'static str> {
     if c.is(&mp2_kinds) {
         out.push("mp2");
     }
-    if c.is(LOCAL_KINDS) && c.energy() {
+    if c.is(&methods::kinds(|m| m.local)) && c.energy() {
         out.push("local");
     }
-    if c.is(RI_KINDS) && c.energy() {
+    if c.is(&methods::kinds(|m| m.ri)) && c.energy() {
         out.push("ri");
     }
     if c.is(&["ccsd", "ccsd(t)", "eom-ccsd"]) {
@@ -809,6 +821,8 @@ fn generate(t: &Target) -> String {
         "opmp3" => Some(crate::opmp3::READ_SCF_KEYS),
         _ => None,
     };
+    let run = crate::key_table::Run::of(&cfg);
+    let refused = |sec: &str, key: &str| run.is_some_and(|r| !r.reads(sec).has(key));
     for sec in sections(&ctx) {
         out.push_str(&format!("\n[{sec}]\n"));
         let mut active = Vec::new();
@@ -824,7 +838,10 @@ fn generate(t: &Target) -> String {
                         OWN_START
                     })
                 }
-                _ => (k.line)(&ctx),
+                _ => match (k.line)(&ctx) {
+                    Set(_) | Unset(_) if refused(sec, k.key) => Off(REFUSED),
+                    line => line,
+                },
             };
             match line {
                 Set(v) => {

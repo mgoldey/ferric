@@ -478,6 +478,12 @@ pub struct RhfConfig {
     /// be a wrong-operator verdict. VV10 functionals are likewise skipped with
     /// a reason (see [`crate::stability::ks_reference_is_analysable`]).
     pub check_stability: bool,
+    /// Iteration and subspace limits of every stability eigensolve this
+    /// config asks for: [`Self::check_stability`], the SCF descent and the
+    /// cDFT one. A solve that reaches them is extended once
+    /// ([`crate::stability::davidson_lowest_confirmed`]) before its verdict is
+    /// INDETERMINATE.
+    pub stability_limits: crate::stability::StabilityLimits,
     /// Opt-in point-group symmetry blocking (closed-shell RHF, UHF and ROHF;
     /// no Kohn-Sham). `false`
     /// (default) is bit-identical to a build without symmetry support. `true`
@@ -700,6 +706,7 @@ impl Default for RhfConfig {
             polarizable: None,
             verbose: false,
             check_stability: false,
+            stability_limits: Default::default(),
             symmetry: false,
             irrep_nelec: None,
             screening: crate::screening::ScreeningKind::default(),
@@ -890,6 +897,13 @@ impl RhfConfig {
         self.check_stability = check;
         self
     }
+    /// Settings of a stability eigensolve under this config: the default ones
+    /// with [`Self::stability_limits`] and the memory budget.
+    #[must_use]
+    pub fn stability_config(&self) -> crate::stability::StabilityConfig {
+        self.stability_limits.config(self.three_index_budget_bytes)
+    }
+
     /// Set [`Self::check_stability`] and [`Self::scf_stability_descent`]
     /// from a [`Stability`](crate::options::Stability), as the options
     /// lowering does.
@@ -1094,7 +1108,7 @@ fn stability_rhf<'r>(
         ctx,
         &inputs,
         jk,
-        &crate::stability::StabilityConfig::default(),
+        &config.stability_config(),
     ) {
         Ok(res) => {
             crate::stability::report_stability(&res, config.verbose);
@@ -1134,7 +1148,7 @@ fn stability_rhf<'r>(
             ctx,
             &inputs,
             jk,
-            &crate::stability::StabilityConfig::default(),
+            &config.stability_config(),
         ) {
             Ok(res) => {
                 crate::stability::report_stability(&res, config.verbose);
@@ -4042,6 +4056,24 @@ impl RhfState {
             }
         }
         let density_alpha = 0.5 * &d;
+        // A state that does not fill the lowest orbitals of its own F (MOM)
+        // returns its occupied orbitals first, as UHF does. A
+        // symmetry-blocked run keeps its eigenpairs (their irrep labels are
+        // recorded by column; MOM is refused there).
+        let (orb_e, c) = if inp.diag.is_blocked() {
+            (orb_e, c)
+        } else {
+            crate::uhf::exit_mos_building_density(
+                (orb_e, c),
+                crate::uhf::ExitSpin {
+                    f: &f,
+                    s: &inp.env.s,
+                    x: inp.x,
+                    d: &density_alpha,
+                    d_occ: self.d_occ.as_ref(),
+                },
+            )?
+        };
         crate::driver::warn_if_rss_over_at_stage(
             "RHF",
             "converged",
@@ -4535,8 +4567,13 @@ impl RhfState {
         }
         // `last_c` holds the MOs that produced the current density `d`; it is
         // zeros before iter 2, hence the `iter > 1` gate above.
-        let c_cur = &self.last_c;
-        let f_mo = c_cur.t().dot(&self.f).dot(c_cur);
+        // The rotations run over the MOs the SCF retained, not the zero columns
+        // that pad `last_c` when the basis is linearly dependent.
+        let c_cur = ferric_core::orbitals::retained_mos(&self.last_c)?;
+        if c_cur.ncols() <= nocc {
+            return Ok(false);
+        }
+        let f_mo = c_cur.t().dot(&self.f).dot(&*c_cur);
 
         // Lazily construct the accelerator at the first accelerated step.
         if self.aurora_state.is_none() {
@@ -4562,7 +4599,11 @@ impl RhfState {
 
         let c_new = state.step(c_cur.view(), &f_mo, nocc, self.aurora_first_step)?;
         self.aurora_first_step = false;
-        self.take_orbitals(inp, c_new);
+        drop(c_cur);
+        self.take_orbitals(
+            inp,
+            ferric_core::orbitals::pad_mo_columns(c_new, inp.prep.nbasis()),
+        );
         Ok(true)
     }
 

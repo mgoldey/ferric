@@ -53,7 +53,6 @@ const TOL: f64 = 1e-9;
 fn pdep_cfg() -> PdepRpaConfig {
     PdepRpaConfig {
         frozen_core: 0,
-        eigensolver_conv_thresh: 1e-10,
         need_eigenvalues_freq: false,
         ..Default::default()
     }

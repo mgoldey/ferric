@@ -339,6 +339,7 @@ pub fn local_opmp3_on(
     // core matches the canonical driver's for a KS reference too.
     let mut scf_sc = scf.clone();
     scf_sc.mos_alpha = r.spins[0].mos.clone();
+    scf_sc.eps_alpha = r.spins[0].eps.clone();
     let (vvhv, _, virtual_space) = checked_vvhv_with_fock(
         mol,
         obs,

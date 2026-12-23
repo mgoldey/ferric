@@ -62,9 +62,9 @@
       "reason": "tasks in flight; each output has one independent GEMM"
     },
     "crates/ferric-mp2/src/mpi_rimp2.rs": {
-      "count": 2,
-      "class": "A",
-      "reason": "sizes the rank pool"
+      "count": 3,
+      "class": "AT",
+      "reason": "sizes the rank pool; its test builds a wider one"
     },
     "crates/ferric-mp2/src/orbital_gradient_gemm.rs": {
       "count": 1,
@@ -171,15 +171,15 @@
       "class": "A",
       "reason": "live accumulators; the fold order is the group order"
     },
-    "crates/ferric-tensors/src/combine.rs": {
+    "crates/ferric-tensors/src/contract/plan/tests.rs": {
       "count": 1,
-      "class": "A",
-      "reason": "parallel or serial element-wise work"
+      "class": "T",
+      "reason": "checks that the plan is made in the pool the test asked for"
     },
     "crates/ferric-tensors/src/einsum.rs": {
-      "count": 7,
-      "class": "ADT",
-      "reason": "element-wise and per-batch chunks; the one-thread GEMM branches (last bits unless blas_threads = 1, stated in blas_threads.rs); tests"
+      "count": 2,
+      "class": "T",
+      "reason": "two benches print the thread count"
     }
   },
   "reductions": {
@@ -271,7 +271,7 @@
       "reason": "keep or stream one plane"
     },
     "crates/ferric-gw/src/sigma.rs": {
-      "count": 3,
+      "count": 2,
       "class": "AR",
       "reason": "sweep width over independent states; states per GEMM batch (columns only); printed figure"
     },
@@ -320,15 +320,15 @@
       "class": "H",
       "reason": "admission"
     },
-    "crates/ferric-mp2/src/third_order.rs": {
-      "count": 1,
-      "class": "N",
-      "reason": "the live figure of placed_widths, which records changed widths"
-    },
     "crates/ferric-mp2/src/ragged.rs": {
       "count": 2,
       "class": "B",
       "reason": "precomputed solve plan or the plan-free product (bitwise equal)"
+    },
+    "crates/ferric-mp2/src/third_order.rs": {
+      "count": 1,
+      "class": "N",
+      "reason": "the live figure of placed_widths, which records changed widths"
     },
     "crates/ferric-mp2/src/u_oo_rimp2.rs": {
       "count": 2,

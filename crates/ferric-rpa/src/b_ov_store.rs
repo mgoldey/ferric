@@ -270,6 +270,7 @@ pub(crate) struct StoredPlan {
 pub(crate) fn plan_stored_route(
     mol: &ferric_core::mol::Molecule,
     obs: &ferric_integrals::basis_bridge::PreparedBasis,
+    nmo: usize,
     dfbs: &ferric_integrals::basis_bridge::PreparedBasis,
     config: &crate::config::PdepRpaConfig,
 ) -> Result<Option<StoredPlan>, FerricError> {
@@ -279,7 +280,8 @@ pub(crate) fn plan_stored_route(
         return Ok(None);
     }
     let planes = crate::budget::EnergyRoutePlanes::AuxBasisLogDet;
-    let (shape, charge, allowance) = crate::closed_shell_charge(mol, obs, dfbs, config, planes)?;
+    let (shape, charge, allowance) =
+        crate::closed_shell_charge(mol, obs, nmo, dfbs, config, planes)?;
     let budget = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
     let workers = crate::energy::panel_sizing_workers();
     // The pre-flight charges one worker's scratch; the loop's panels are sized
@@ -393,10 +395,10 @@ pub(crate) fn stored_aux_summands(
     let fc = config.frozen_core;
     let nocc_total = (mol.nelec() as usize) / 2;
     let nocc = ferric_mp2::rimp2::active_occ(nocc_total, fc)?;
-    let nvir = obs.nbasis() - nocc_total;
     let c = rhf.mos_r();
+    let nvir = ferric_core::orbitals::active_vir(c, nocc_total)?;
     let c_occ = c.slice(s![.., fc..fc + nocc]).to_owned();
-    let c_vir = c.slice(s![.., nocc_total..]).to_owned();
+    let c_vir = c.slice(s![.., nocc_total..nocc_total + nvir]).to_owned();
     let m = ferric_mp2::metric_factor::MetricFactor::for_operator(op, dfbs)?.into_matrix()?;
     let budget = ao_source_budget(plan.ao_budget, dfbs.nbasis(), obs.nbasis())?;
     let mut src = ThreeIndexSource::build(op, obs, dfbs, budget)?;

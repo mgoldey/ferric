@@ -86,7 +86,7 @@ impl Sys {
         let op = Operator::coulomb();
         match kind {
             UMp3EriKind::Ri => spin_orbital_mp3::ri_ao_eri(&self.obs, &self.aux, op),
-            UMp3EriKind::Exact => ferric_mp2::canonical::dense_ao_eri(&self.obs, op).unwrap(),
+            UMp3EriKind::Exact => ferric_integrals::dense_eri::dense_ao_eri(&self.obs, op).unwrap(),
         }
     }
 

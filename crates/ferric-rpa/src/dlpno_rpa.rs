@@ -300,40 +300,19 @@ pub fn build_dlpno_rpa_transform(
 /// are integrated by *identical* code — the comparison would be worthless if the two
 /// energies came from different quadrature or eigensolve settings.
 ///
-/// Mirrors [`crate::pno::run_pdep_rpa_osv`]'s integration stage: full-rank identity
-/// seed → Lanczos → log-det trace over the imaginary-frequency quadrature.
+/// Mirrors [`crate::pno::run_pdep_rpa_osv`]'s integration stage: full-rank static
+/// eigensolve → log-det trace over the imaginary-frequency quadrature.
 fn rpa_energy_in_reduced_basis(
     b_ov: &Array2<f64>,
     eps_occ: &[f64],
     eps_vir: &[f64],
-    naux: usize,
     config: &PdepRpaConfig,
 ) -> Result<f64, FerricError> {
-    let seed = Array2::<f64>::eye(naux);
-    let max_iter = if config.eigensolver_max_vecs == 0 {
-        3 * naux
-    } else {
-        config.eigensolver_max_vecs
-    };
-
-    let matvec = |v: &Array2<f64>| -> Array2<f64> {
-        crate::sternheimer::dielectric_apply(v, b_ov, eps_occ, eps_vir, 0.0)
-    };
-    let lz = crate::lanczos::run_lanczos_seeded(
-        seed,
-        matvec,
-        naux,
-        max_iter,
-        config.eigensolver_conv_thresh,
-        config.verbose,
+    let lz = crate::static_eigs::full_rank_dense_static_eigs(
+        b_ov,
+        (eps_occ, eps_vir),
+        config.memory_budget_bytes,
     )?;
-    if !lz.converged {
-        eprintln!(
-            "warning: the DLPNO-RPA energy is best-effort: its Lanczos eigensolve did not \
-             converge ({})",
-            crate::lanczos::lanczos_stall_summary(&lz, config.eigensolver_conv_thresh)
-        );
-    }
 
     let n_keep = config.n_kept_modes(&lz.eigenvalues);
     let v_kept = lz.eigenvectors.slice(s![.., ..n_keep]).to_owned();
@@ -374,14 +353,17 @@ pub fn run_pdep_rpa_pno(
     config: &PdepRpaConfig,
     t_cut_pno: f64,
 ) -> Result<(f64, usize, DlpnoRpaTransform), FerricError> {
-    use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+    use ferric_mp2::rimp2::compute_rpa_intermediates;
 
-    let mp2_cfg = RiMp2Config {
-        frozen_core: config.frozen_core,
-        memory_budget_bytes: config.memory_budget_bytes,
-        ..Default::default()
-    };
-    let inter = compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
+    ferric_scf::occupations::require_gap(mol, rhf, "run_pdep_rpa_pno")?;
+    let inter = compute_rpa_intermediates(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &rhf.orbital_spaces(mol, config.frozen_core)?,
+        config.memory_budget_bytes,
+    )?;
     let eps = rhf.eps_r();
 
     // Boys centers are only needed as diagnostics when no occupied screening is
@@ -393,13 +375,7 @@ pub fn run_pdep_rpa_pno(
     let tr = build_dlpno_rpa_transform(&inter, eps, &domains, t_cut_pno)?;
 
     let eps_occ: Vec<f64> = eps[inter.first_occ..inter.first_occ + inter.nocc].to_vec();
-    let e_c = rpa_energy_in_reduced_basis(
-        &tr.b_ov_pno,
-        &eps_occ,
-        &tr.eps_vir_reduced,
-        inter.naux,
-        config,
-    )?;
+    let e_c = rpa_energy_in_reduced_basis(&tr.b_ov_pno, &eps_occ, &tr.eps_vir_reduced, config)?;
     let n = tr.n_vir_reduced;
     Ok((e_c, n, tr))
 }
@@ -475,7 +451,7 @@ mod tests {
     use ferric_core::parallel::ParallelContext;
     use ferric_integrals::basis_bridge::PreparedBasis;
     use ferric_integrals::operator::Operator;
-    use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+    use ferric_mp2::rimp2::compute_rpa_intermediates;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
     use ferric_scf::ScfResult;
@@ -540,23 +516,18 @@ mod tests {
             },
             frozen_core: 0,
             trunc_thresh: 0.0,
-            eigensolver_conv_thresh: 1e-9,
             ..Default::default()
         }
     }
 
     fn intermediates(r: &Ref) -> RpaIntermediates {
         compute_rpa_intermediates(
-            &r.mol,
             &r.obs,
             &r.dfbs,
             r.op,
             &r.rhf,
-            &RiMp2Config {
-                frozen_core: 0,
-                memory_budget_bytes: None,
-                ..Default::default()
-            },
+            &r.rhf.orbital_spaces(&r.mol, 0).unwrap(),
+            None,
         )
         .unwrap()
     }

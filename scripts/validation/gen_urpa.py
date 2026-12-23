@@ -12,7 +12,7 @@ dielectric
     eps(iw) = I + Pi_a(iw) + Pi_b(iw),
     Pi_s(iw) = B_s diag(2 D / (w^2 + D^2)) B_s^T,   D = e_a - e_i  (spin s)
 (`sternheimer::dielectric_matrix_unrestricted`, prefactor 2 per spin). It
-diagonalizes eps(0) in full (Lanczos arm = one dense eigh), keeps the modes with
+diagonalizes eps(0) in full (one dense eigh), keeps the modes with
 |lambda - 1| > trunc_thresh, and at each quadrature node sums
     E_c = sum_k w_k / (2 pi) sum_alpha [ ln lambda_alpha(iw_k) + 1 - lambda_alpha(iw_k) ]
 over the eigenvalues of the projected eps(iw_k) (`energy::rpa_correlation_energy`).

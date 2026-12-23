@@ -11,7 +11,7 @@
 //!
 //! The CLI's `[rpa] export_npz` path (`export_pdep_npz_bundle` in
 //! `crates/ferric-cli/src/lib.rs`, which calls `write_pdep_npz` in
-//! `crates/ferric-rpa/src/property_bundle.rs`, the code that fills `NpzBundle`
+//! `crates/ferric-export/src/pdep_bundle.rs`, the code that fills `NpzBundle`
 //! and calls `ferric_export::ml::export_npz`) writes arrays
 //! that a FOREIGN reader (`numpy.load`) reads back equal to INDEPENDENTLY
 //! computed values, and no requested field is missing. The companion pytest
@@ -107,7 +107,7 @@
 //!
 //! # MUTATIONS (documented; each must turn this file red)
 //!
-//! * A — `crates/ferric-rpa/src/property_bundle.rs`, in the `NpzBundle`
+//! * A — `crates/ferric-export/src/pdep_bundle.rs`, in the `NpzBundle`
 //!   literal of `write_pdep_npz`: `lowdin: props.lowdin.as_deref(),` →
 //!   `lowdin: props.mulliken.as_deref(),` (Mulliken exported as Löwdin).
 //!   Fails "lowdin_charges integral" by ~0.17 e.

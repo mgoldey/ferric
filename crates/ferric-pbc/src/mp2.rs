@@ -295,6 +295,7 @@ pub fn gamma_mp2(
     let nocc_total = (nelec / 2) as usize;
     let nocc = active_occ(nocc_total, cfg.frozen_core)?;
     let first_occ = cfg.frozen_core;
+    let rhf = &*rhf.retained()?;
     let c = rhf.mos_r();
     let eps_in = rhf.eps_r();
     let (nao, nmo) = c.dim();

@@ -66,7 +66,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi, AO_TENSOR_LABEL};
 use ferric_scf::result::Spin;
-use ferric_scf::ScfResult;
+use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::contract::ladder::{npair_strict, VvSource};
 use ferric_tensors::contract::spin_ladder::{
     add_ladder_rows, hole_ladder_into, hole_matrix, pack_strict, spin_rows_into,
@@ -433,6 +433,97 @@ fn shape_of(
     }
 }
 
+/// The variants the open-shell drivers (CLI and Python) expose: [`LadderVariant::Hh`]
+/// and [`LadderVariant::DriversOnly`], which have an independent reference
+/// test; the open-shell `Full` has only a recorded value. The one place the
+/// refusal and its message live: [`u_linlccd_on`], [`u_linlccd_preflight`]
+/// and the CLI's config check call it.
+///
+/// # Errors
+///
+/// `variant` is [`LadderVariant::Full`].
+pub fn check_exposed_variant(variant: LadderVariant) -> Result<(), FerricError> {
+    if variant == LadderVariant::Full {
+        return Err(FerricError::General(
+            "open-shell LinLCCD: variant \"full\" has no independent reference test and is not \
+             exposed; use \"hh\" or \"drivers-only\""
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The open-shell LinLCCD of the CLI and Python drivers, the sibling of
+/// [`crate::linlccd::linlccd_on`]: the RI solver [`u_linlccd_blocks`] on the
+/// system `aux` was prepared on (Coulomb operator, the system's), `scf`
+/// checked against it ([`PreparedAux::check_reference`]).
+///
+/// The reference must be a converged UHF result
+/// ([`ferric_scf::semicanonical::require_converged_uhf`]); the kernel also
+/// takes semicanonicalized ROHF and Kohn-Sham orbitals for the double
+/// hybrids, whose equations keep the `f_ia` terms this doubles-only method
+/// drops, and this entry refuses them. Only [`LadderVariant::Hh`] and
+/// [`LadderVariant::DriversOnly`] are admitted: they are the variants with an
+/// independent reference test (PySCF and numpy, `tests/validation_linlccd.rs`);
+/// the open-shell `Full` has only a recorded value.
+pub fn u_linlccd_on(
+    aux: &PreparedAux<'_>,
+    scf: &ScfResult,
+    cfg: &CcConfig,
+    variant: LadderVariant,
+) -> Result<ULinLccdResult, FerricError> {
+    check_exposed_variant(variant)?;
+    let sys = aux.system();
+    aux.check_reference(scf)?;
+    ferric_scf::semicanonical::require_converged_uhf(scf, "U-LinLCCD")?;
+    u_linlccd_blocks(
+        sys.mol(),
+        sys.basis(),
+        aux.basis(),
+        sys.op(),
+        scf,
+        cfg,
+        variant,
+    )
+}
+
+/// [`u_linlccd_blocks`]' memory plan from the molecule and the basis sizes
+/// alone, for a driver to call BEFORE the reference SCF: the occupied counts
+/// are the electron counts of `mol` and its multiplicity less
+/// `cfg.frozen_core`, the virtuals fill `nbas`. The shapes do not depend on
+/// the SCF, so a refusal is the one the post-SCF plan returns, a retained
+/// count short of `nbas` (linear dependence) only making the real run smaller.
+///
+/// # Errors
+///
+/// A variant [`check_exposed_variant`] refuses, an inconsistent electron
+/// count, a frozen core that leaves nothing to correlate, or the plan's
+/// breakdown when it does not fit `budget_bytes`.
+pub fn u_linlccd_preflight(
+    mol: &Molecule,
+    nbas: usize,
+    naux: usize,
+    cfg: &CcConfig,
+    variant: LadderVariant,
+    budget_bytes: usize,
+) -> Result<ULinLccdPlan, FerricError> {
+    check_exposed_variant(variant)?;
+    let spaces =
+        ferric_core::orbitals::OrbitalSpaces::unrestricted(mol, [nbas; 2], cfg.frozen_core)?;
+    let spins = spaces.alpha_beta()?;
+    u_linlccd_plan(
+        ULinLccdShape {
+            no: spins.map(|s| s.nocc),
+            nv: spins.map(|s| s.nvir),
+            nbas,
+            naux,
+            diis_subspace: cfg.diis_subspace,
+        },
+        variant,
+        budget_bytes,
+    )
+}
+
 /// Solve the LinLCCD amplitude equations on per-spin orbitals.
 ///
 /// `scf` must be `Spin::Unrestricted`. For a ROHF reference, semi-canonicalize
@@ -452,6 +543,7 @@ pub fn u_linlccd_blocks(
     cfg: &CcConfig,
     variant: LadderVariant,
 ) -> Result<ULinLccdResult, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, scf, cfg.frozen_core, "U-LinLCCD")?;
     let space = open_shell_space(mol, scf, cfg)?;
     let shape = shape_of(&space, obs, dfbs, cfg);
     if shape.amp_elems() == 0 {
@@ -500,7 +592,7 @@ pub fn u_linlccd_blocks(
     ferric_core::memory::warn_if_rss_over("U-LinLCCD MO blocks built", p.plan.budget_bytes(), 1.1);
 
     let mut t: [ArrayD<f64>; 3] = std::array::from_fn(|x| &v[x] / &d[x]);
-    let mut diis = ferric_scf::diis::Diis::with_tier(cfg.diis_subspace.max(1), p.diis);
+    let mut diis = ferric_solve::diis::Diis::with_tier(cfg.diis_subspace.max(1), p.diis);
     let mut e_old = 0.0;
     for iter in 0..cfg.max_iter {
         let e_corr: f64 = v.iter().zip(&t).map(|(v, t)| dot(v, t)).sum();

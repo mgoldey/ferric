@@ -451,6 +451,16 @@ fn lower_sr_ace(
 }
 
 impl ScfOptions {
+    /// These options for the reference SCF of an analytic gradient: an unset
+    /// `density_conv` becomes [`RhfConfig::GRADIENT_REFERENCE_DENSITY_CONV`],
+    /// so with nothing set they lower to [`RhfConfig::gradient_reference`].
+    #[must_use]
+    pub fn for_gradient_reference(mut self) -> Self {
+        self.density_conv
+            .get_or_insert(RhfConfig::GRADIENT_REFERENCE_DENSITY_CONV);
+        self
+    }
+
     /// Lower these options onto [`RhfConfig::default`] (also the
     /// `UhfConfig` / `RohfConfig` aliases). Pure: no I/O, no environment.
     ///
@@ -1881,6 +1891,7 @@ mod tests {
             polarizable: _,               // default (QM/MM)
             verbose: _,                   // lowered
             check_stability: _,           // lowered (stability_descent)
+            stability_limits: _,          // default (not an entry-point knob)
             symmetry: _,                  // lowered
             irrep_nelec: _,               // lowered
             screening: _,                 // lowered

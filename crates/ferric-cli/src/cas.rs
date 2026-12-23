@@ -18,6 +18,7 @@ use ferric_ci::{CasScfConfig, Nevpt2Classes};
 use ferric_core::basis;
 use ferric_core::certificate::BuildStamp;
 use ferric_core::mol::Molecule;
+use ferric_scf::stability::StabilityLimits;
 use ferric_scf::{EcpMolecule, PrepareOptions};
 use serde::Deserialize;
 
@@ -26,7 +27,8 @@ use serde::Deserialize;
 /// same settings (`n_active`, `n_elec_active`, `n_core`, `reference`,
 /// `canonicalize`, `casscf_grad_tol`, `casscf_energy_tol`, `casscf_max_iter`,
 /// `casscf_max_step`, `casscf_integrals`, `casscf_integral_thresh`,
-/// `casscf_auxbasis`, `casscf_optimizer`, `casscf_stability`).
+/// `casscf_auxbasis`, `casscf_optimizer`, `casscf_stability`,
+/// `casscf_stability_max_iter`, `casscf_stability_max_subspace`).
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct CasCfg {
@@ -79,6 +81,15 @@ pub struct CasCfg {
     /// `"check"` (the eigenvalue only; a saddle is returned, capped to not
     /// graded) or `"off"` (no check: the result may be a saddle).
     pub stability: Option<String>,
+    /// Iterations of that check's eigensolve (`max_iter` is the CASSCF's own
+    /// cap). Default `100`. A solve that reaches them without confirming its
+    /// lowest eigenvalue goes on once with twice the iterations and, if the
+    /// memory budget holds it, twice the subspace; only then is the verdict
+    /// INDETERMINATE. An error with `stability = "off"`.
+    pub stability_max_iter: Option<usize>,
+    /// Vectors that eigensolve holds before it restarts, at least 4. Default
+    /// `40`.
+    pub stability_max_subspace: Option<usize>,
     /// `[cas.ci]`: the CAS-CI eigensolver.
     pub ci: Option<CasCiCfg>,
 }
@@ -203,6 +214,11 @@ fn check_cas_keys(cas: &CasCfg, kind: &str, on: Option<Nevpt2On>) -> Result<(), 
             ("integral_thresh", cas.integral_thresh.is_some()),
             ("auxbasis", cas.auxbasis.is_some()),
             ("stability", cas.stability.is_some()),
+            ("stability_max_iter", cas.stability_max_iter.is_some()),
+            (
+                "stability_max_subspace",
+                cas.stability_max_subspace.is_some(),
+            ),
         ];
         if let Some((k, _)) = orbital_keys.iter().find(|(_, set)| *set) {
             return Err(format!(
@@ -293,6 +309,18 @@ pub fn resolve_plan(cfg: &Config, text: &str) -> Result<Option<CasPlan>, String>
         None => d.stability,
         Some(m) => CasScfStabilityMode::parse_config_str(m).map_err(|e| format!("[cas] {e}"))?,
     };
+    let stability_limits =
+        StabilityLimits::from_keys(cas.stability_max_iter, cas.stability_max_subspace)
+            .map_err(|e| format!("[cas] {e}"))?;
+    if stability == CasScfStabilityMode::Off
+        && (cas.stability_max_iter.is_some() || cas.stability_max_subspace.is_some())
+    {
+        return Err(
+            "[cas] stability_max_iter and stability_max_subspace limit the stability \
+             eigensolve, which stability = \"off\" does not run; remove them"
+                .into(),
+        );
+    }
     let scf_keys = written(raw.get("scf"));
     let scf_key = |k: &str| scf_keys.contains(&k);
     Ok(Some(CasPlan {
@@ -314,6 +342,7 @@ pub fn resolve_plan(cfg: &Config, text: &str) -> Result<Option<CasPlan>, String>
             integrals,
             optimizer,
             stability,
+            stability_limits,
             // The direct CASSCF J/K follow the reference SCF's contraction
             // rotation.
             gc_rotation: cfg.scf.gc_rotation_resolved()?,
@@ -358,6 +387,16 @@ fn stability_json(st: Option<&ferric_ci::CasScfStability>) -> serde_json::Value 
             "verdict": s.verdict().label(),
             "noise_floor": s.noise_floor,
             "residual": s.residual,
+            "lowest_confirmed": s.lowest_confirmed,
+            "tracked_residuals": s.block_residuals,
+            "iterations": s.iterations,
+            // The limits the eigensolve was extended to, null when the
+            // configured ones were enough.
+            "extended": s.extension.map(|e| serde_json::json!({
+                "max_iter": e.max_iter,
+                "max_subspace": e.max_subspace,
+                "held_by_memory_budget": e.held_by_budget,
+            })),
             "products": s.products,
             "follow_steps": s.follow_steps,
             "energy_before_follow": s.energy_before_follow,
@@ -446,6 +485,8 @@ pub fn run_cas(cfg: &Config, gpu_flag: bool) -> Result<(), CliError> {
         );
     }
     let rhf = rhf_start(&sys, plan.scf, cas.memory_budget_bytes).map_err(CliError::msg)?;
+    crate::report_lindep(&rhf);
+    let certified = |c| ferric_scf::certificate::with_lindep(c, &rhf).with_build(build_stamp());
     let (na, nb) = cas.n_elec_active;
     let header = |name: &str| {
         println!("{name}/{} on {}", bs.name, cfg.molecule.xyz);
@@ -461,8 +502,8 @@ pub fn run_cas(cfg: &Config, gpu_flag: bool) -> Result<(), CliError> {
     let (energy, converged) = match plan.nevpt2 {
         None => {
             let r = casscf_on(&sys, &rhf, &cas).map_err(CliError::msg)?;
-            let cert = ferric_mp2::certificate::with_anchor_envelope(
-                ferric_ci::certificate::casscf_certificate(&r, &cas).with_build(build_stamp()),
+            let cert = ferric_core::certificate::with_anchor_envelope(
+                certified(ferric_ci::certificate::casscf_certificate(&r, &cas)),
                 "CASSCF",
                 mol,
                 &bs,
@@ -508,13 +549,12 @@ pub fn run_cas(cfg: &Config, gpu_flag: bool) -> Result<(), CliError> {
         }
         Some(on) => {
             let run = nevpt2_on(&sys, &rhf, on, &cas).map_err(CliError::msg)?;
-            let cert = ferric_mp2::certificate::with_anchor_envelope(
-                ferric_ci::certificate::nevpt2_certificate(
+            let cert = ferric_core::certificate::with_anchor_envelope(
+                certified(ferric_ci::certificate::nevpt2_certificate(
                     on,
                     &cas,
                     run.reference_stability.as_ref(),
-                )
-                .with_build(build_stamp()),
+                )),
                 "SC-NEVPT2",
                 mol,
                 &bs,

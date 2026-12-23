@@ -15,6 +15,8 @@ pub mod cube;
 pub mod gto_eval;
 /// NPZ export of ML-ready arrays (MOs, ESP, polarizability, charges).
 pub mod ml;
+/// Writing a PDEP-RPA property bundle (NPZ file, eigenpotential cubes).
+pub mod pdep_bundle;
 
 pub use cube::{export_cube, export_mo_cubes, GridSpec};
 pub use gto_eval::{eval_basis_on_grid, nbasis as eval_nbasis, GtoEvalError};

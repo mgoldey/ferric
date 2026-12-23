@@ -14,8 +14,16 @@ a stale or absent `target/release/libferric.so` silently serves old bindings.
 """
 
 import math
+import os
+from pathlib import Path
 
 import pytest
+
+# The terf/terfc tests read their interpolation tables from here unless the
+# caller names another directory. They fail, never skip, when it has none.
+os.environ.setdefault(
+    "FERRIC_TERF_TABLE_DIR", str(Path(__file__).resolve().parents[3] / "terf-tables")
+)
 
 _IMPORT_HINT = """\
 ferric (the compiled pyo3 extension) is not importable.

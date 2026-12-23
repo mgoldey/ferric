@@ -642,7 +642,7 @@ pub(crate) fn finish_signed_dielectric(out: &mut Array2<f64>, n_pos: usize) {
 /// accumulated through [`accumulate_scaled_projection`] into ONE triangle of
 /// `out` (so the channels are summed before the mirror), `scratch`'s width at
 /// a time: the static-eigensolve assembly of
-/// [`crate::lanczos::full_rank_static_eigs`]. With one channel and a scratch
+/// [`crate::static_eigs::full_rank_static_eigs`]. With one channel and a scratch
 /// at least `nov` wide it is bitwise [`dielectric_matrix_from_projection_into`]
 /// (a `beta = 1` SYRK onto zeros is the `beta = 0` one), panelled it is
 /// [`dielectric_matrix_from_projection_into_panelled`].
@@ -693,7 +693,7 @@ pub fn dielectric_matrix_unrestricted_from_projections_into(
 
 /// Apply the dielectric matrix to a block of trial vectors: returns ε̃ · V.
 ///
-/// Used by the block-Lanczos eigensolver, which needs A·V rather than V^T·A·V.
+/// For what needs A·V rather than V^T·A·V: [`crate::operator_static_eigs`], an iteration.
 pub fn dielectric_apply(
     v_mat: &Array2<f64>,
     b_ov: &Array2<f64>,

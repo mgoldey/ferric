@@ -50,16 +50,16 @@ use crate::character::{x_minus_y, AtomPartitioner};
 pub use crate::character::{
     AtomCharacter, AtomCharacterSet, AtomPartition, Excitation, PairSpin, RootAmplitudes,
 };
-use crate::davidson::{davidson_casida, davidson_tda, DavidsonOutcome, DavidsonSettings};
+use crate::davidson::{DavidsonOutcome, DavidsonSettings};
 use crate::matvec::ExchangeTensors;
 use crate::matvec::ResponseOperator;
 use crate::pcm::PcmKernel;
 pub use crate::pcm::{PcmSolvation, TddftPcm};
 use crate::vv_store::{RebuiltVv, VvFactor};
+use ferric_core::exec::WorkerWidth;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
-use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_dft::fxc::{
     dense_kernel_ao_elems, dense_kernel_density_scratch_planes, kernel_grid, AoCharge,
@@ -82,6 +82,8 @@ use ferric_mp2::mo_factors::{
 };
 use ferric_mp2::rimp2::{eri3_budget_bytes, mo_stream_scratch_bytes, MO_STREAM_CHUNK};
 use ferric_scf::{PreparedAux, ScfResult};
+use ferric_solve::casida::davidson_casida;
+use ferric_solve::response::davidson_tda;
 use ferric_tensors::store::decide_tier_dependent;
 use ferric_tensors::store::{storage_policy, Residency, StoragePolicy, StoreWant, Tier};
 use ndarray::{Array1, Array2};
@@ -1427,7 +1429,9 @@ fn closed_shell_nocc(mol: &Molecule, scf: &ScfResult) -> Result<usize, FerricErr
             "run_tddft: closed-shell references only; {nelec} electrons is odd"
         )));
     }
-    Ok(nelec / 2)
+    // The response takes the first `nocc` orbitals as occupied and every
+    // `e_a - e_i` as an excitation.
+    Ok(ferric_scf::occupations::require_gap(mol, scf, "run_tddft")?.0)
 }
 
 /// The f_xc kernel for a KS reference (`None` for HF), on `grid` — which must
@@ -1716,8 +1720,6 @@ impl OvSpace {
 
     /// The space of `nocc` occupied and `nmo − nocc` virtual columns of `c`.
     pub(crate) fn from_mos(c: &Array2<f64>, nmo: usize, nocc: usize) -> Result<Self, FerricError> {
-        // nmo, not nbasis: the SCF may have dropped near-linearly-dependent
-        // combinations, and the virtual space is what the MOs span.
         let nvir = nmo.saturating_sub(nocc);
         if nocc * nvir == 0 {
             return Err(FerricError::General(
@@ -2207,6 +2209,8 @@ pub fn run_tddft(
     if let Some(p) = config.pcm.as_ref() {
         check_reference_solvent(scf, p)?;
     }
+    // The (ia) space is what the retained MOs span.
+    let scf = &*scf.retained()?;
     match scf.spin {
         ferric_scf::Spin::Unrestricted => {
             if ferric_scf::semicanonical::is_semicanonicalized(scf) {
@@ -2963,7 +2967,7 @@ mod tests {
     }
 
     /// Pure-functional Casida through the Hermitian solve
-    /// ([`crate::davidson::davidson_casida_diagonal_amb`]) returns the general
+    /// ([`ferric_solve::response::davidson_casida_diagonal_amb`]) returns the general
     /// solver's roots, water/cc-pVDZ PBE singlet and triplet with the f_xc
     /// operator, within 1e-10 Ha at conv_tol 1e-8 (both converged roots are
     /// within ‖r‖²/gap ≈ 1e-14 of the operator's eigenvalues), with fewer
@@ -3007,7 +3011,7 @@ mod tests {
                 ..DavidsonSettings::default()
             };
             let general = davidson_casida(|x| op.apply_pm(x, &mut acc), &op.diag, 5, &s).unwrap();
-            let herm = crate::davidson::davidson_casida_diagonal_amb(
+            let herm = ferric_solve::response::davidson_casida_diagonal_amb(
                 |x| op.apply_pm(x, &mut acc).map(|(p, _)| p),
                 &op.diag,
                 5,

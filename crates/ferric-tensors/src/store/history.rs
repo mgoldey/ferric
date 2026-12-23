@@ -11,19 +11,42 @@
 //! lane accumulators of ndarray's `unrolled_fold` across chunks, so a chunked dot
 //! is the same bits as the unchunked one; [`VecHistory::combine`] accumulates each
 //! element as `0 + c_0 v_0 + c_1 v_1 + …` in slot order, as the in-memory DIIS
-//! extrapolation does. Neither depends on the tier or the thread count.
+//! extrapolation does. [`VecHistory::project_out`] is the block form of the two
+//! together, as matrix products over panels of entries; it rounds differently from
+//! them. None depends on the tier or the thread count.
 
 use super::panel::PanelStore;
 use super::residency::{Residency, StoreWant, Tier};
 use ferric_core::error::FerricError;
+use ferric_core::exec::Exec;
+use ndarray::linalg::general_mat_mul;
+use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, Axis};
 use rayon::prelude::*;
 
-/// Elements per stored chunk (8 MB). A multiple of 8 (see [`LaneDot`]).
+/// Most elements per stored chunk (8 MB). A multiple of 8 (see [`LaneDot`]).
 pub const HISTORY_CHUNK: usize = 1 << 20;
 
 /// Elements per rayon task of the element-wise passes. Each element's arithmetic
 /// is independent of it.
 const ELEMENTWISE: usize = 1 << 15;
+
+/// Vectors no longer than this are handled on the calling thread: waking the
+/// pool costs more than the pass. The bits are the same either way.
+const SERIAL_DIM: usize = ELEMENTWISE;
+
+/// Vector elements per task of [`VecHistory::project_out`]: each task is one GEMM
+/// over a whole panel of entries, long enough for BLAS's inner blocking, and a
+/// vector of 1e5 still occupies a dozen cores. Fixed, because it decides how the
+/// inner products are summed.
+const PROJECT_TILE: usize = 1 << 13;
+
+/// Chunk length for vectors of `dim`: `dim` cut into as few chunks as
+/// [`HISTORY_CHUNK`] allows, all but the last equal, so the padding stays under
+/// 8 elements per chunk.
+fn chunk_len(dim: usize) -> usize {
+    let pieces = dim.div_ceil(HISTORY_CHUNK).max(1);
+    (dim.div_ceil(pieces).div_ceil(8) * 8).max(8)
+}
 
 /// `Σ_k x_k y_k` with the eight-lane fold of ndarray 0.16's `unrolled_fold`, fed in
 /// pieces. Feeding a vector in pieces whose lengths are multiples of 8 (except the
@@ -97,7 +120,7 @@ impl VecHistory {
     /// An empty history at `tier`.
     pub fn new(cap: usize, dim: usize, what: &str, tier: Tier) -> Result<Self, FerricError> {
         let cap = cap.max(1);
-        let chunk = HISTORY_CHUNK.min(dim.div_ceil(8) * 8).max(8);
+        let chunk = chunk_len(dim);
         let nchunk = dim.div_ceil(chunk).max(1);
         let store = PanelStore::new(
             cap * nchunk,
@@ -121,8 +144,9 @@ impl VecHistory {
 
     /// f64 the history holds at capacity (its plan charge in memory).
     pub fn capacity_elems(cap: usize, dim: usize) -> usize {
-        let chunk = HISTORY_CHUNK.min(dim.div_ceil(8) * 8).max(8);
-        cap.max(1) * dim.div_ceil(chunk).max(1) * chunk
+        let chunk = chunk_len(dim);
+        let rows = cap.max(1).saturating_mul(dim.div_ceil(chunk).max(1));
+        rows.saturating_mul(chunk)
     }
 
     /// The [`StoreWant`] of `histories` histories of `cap` vectors of length
@@ -131,7 +155,7 @@ impl VecHistory {
     /// [`capacity_elems`](Self::capacity_elems) per history; on disk, two
     /// stored chunks.
     pub fn want(label: impl Into<String>, cap: usize, dim: usize, histories: usize) -> StoreWant {
-        let chunk = HISTORY_CHUNK.min(dim.div_ceil(8) * 8).max(8);
+        let chunk = chunk_len(dim);
         let rows = histories.max(1) * Self::capacity_elems(cap, dim) / chunk;
         StoreWant::new(label, rows, chunk, 1)
     }
@@ -270,40 +294,160 @@ impl VecHistory {
         Ok(d.finish())
     }
 
-    /// `<entry s, v>` for every slot in `slots`: in parallel over slots in memory,
-    /// one slot after another on disk (sequential IO). Same bits either way.
+    /// `<entry s, v>` for every slot in `slots`: in parallel over slots in memory
+    /// (serially for short vectors), one slot after another on disk
+    /// (sequential IO). Same bits either way.
     pub fn dots_with(&self, slots: &[usize], v: &[f64]) -> Result<Vec<f64>, FerricError> {
         match self.tier() {
-            Tier::Memory => slots.par_iter().map(|&s| self.dot_with(s, v)).collect(),
-            // A history is stored, never recomputed (PanelStore refuses Recompute).
-            Tier::Disk | Tier::Recompute => slots.iter().map(|&s| self.dot_with(s, v)).collect(),
+            Tier::Memory if self.dim > SERIAL_DIM => {
+                slots.par_iter().map(|&s| self.dot_with(s, v)).collect()
+            }
+            // Disk, or short vectors in memory. A history is never recomputed
+            // (PanelStore refuses Recompute).
+            _ => slots.iter().map(|&s| self.dot_with(s, v)).collect(),
         }
     }
 
     /// `out = Σ_i c_i · entry(slots_i)`, each element accumulated in slot order
     /// from zero (the in-memory DIIS extrapolation's arithmetic).
     pub fn combine(&self, c: &[f64], slots: &[usize], out: &mut [f64]) -> Result<(), FerricError> {
-        self.check_len(out.len())?;
         debug_assert!(c.len() >= slots.len());
+        let c = ArrayView2::from_shape((slots.len(), 1), &c[..slots.len()]).expect("one column");
+        self.combine_block(c, slots, &mut [out])
+    }
+
+    /// `outs[j] = Σ_i c[(i, j)] · entry(slots_i)`: [`combine`](Self::combine) for
+    /// every column of `c` in one pass over the history, each with the bits it
+    /// has on its own.
+    pub fn combine_block<O: AsMut<[f64]> + Send>(
+        &self,
+        c: ArrayView2<'_, f64>,
+        slots: &[usize],
+        outs: &mut [O],
+    ) -> Result<(), FerricError> {
+        if c.dim() != (slots.len(), outs.len()) {
+            return Err(FerricError::General(format!(
+                "{}: coefficients {:?} for {} entries and {} combinations",
+                self.store.what(),
+                c.dim(),
+                slots.len(),
+                outs.len()
+            )));
+        }
+        for o in outs.iter_mut() {
+            self.check_len(o.as_mut().len())?;
+        }
+        let add = |ci: f64, x: &[f64], y: &mut [f64]| {
+            for (y, &x) in y.iter_mut().zip(x) {
+                *y += ci * x;
+            }
+        };
         let mut buf = Vec::new();
         for k in 0..self.nchunk {
             let r = self.piece(k);
-            let o = &mut out[r];
-            o.iter_mut().for_each(|x| *x = 0.0);
-            for (&ci, &s) in c.iter().zip(slots) {
+            for o in outs.iter_mut() {
+                o.as_mut()[r.clone()].fill(0.0);
+            }
+            for (ci, &s) in c.rows().into_iter().zip(slots) {
                 self.with_piece(s, k, &mut buf, |p| {
-                    o.par_chunks_mut(ELEMENTWISE)
-                        .zip(p.par_chunks(ELEMENTWISE))
-                        .for_each(|(oc, pc)| {
-                            for (y, &x) in oc.iter_mut().zip(pc) {
-                                *y += ci * x;
-                            }
-                        })
+                    if self.dim <= SERIAL_DIM {
+                        for (o, &cij) in outs.iter_mut().zip(ci) {
+                            add(cij, p, &mut o.as_mut()[r.clone()]);
+                        }
+                    } else {
+                        outs.par_iter_mut().enumerate().for_each(|(j, o)| {
+                            o.as_mut()[r.clone()]
+                                .par_chunks_mut(ELEMENTWISE)
+                                .zip(p.par_chunks(ELEMENTWISE))
+                                .for_each(|(oc, pc)| add(ci[j], pc, oc));
+                        });
+                    }
                 })?;
             }
         }
         Ok(())
     }
+
+    /// The most entries that fit in `bytes`, at least one and at most the
+    /// capacity: the panel of [`project_out`](Self::project_out). It depends on
+    /// nothing else, so neither do the bits.
+    pub fn panel_entries(&self, bytes: usize) -> usize {
+        (bytes / (8 * self.nchunk * self.chunk)).clamp(1, self.cap)
+    }
+
+    /// `x_j -= Σ_s v_s <v_s, x_j>` over the live entries `v`, for the vectors
+    /// `x_j` stored one after another in `x`: one block Gram–Schmidt pass.
+    ///
+    /// Panels of `panel` entries are taken in slot order and each is removed
+    /// from all of `x` before the next, by two GEMMs, `C = V Xᵀ` and
+    /// `X -= Cᵀ V`. So an entry's inner products are taken with what the panels
+    /// before it left, and each panel is read once. A panel is a view in memory
+    /// and one buffer on disk.
+    ///
+    /// **Bits.** Both products are cut along the vectors into tiles of a fixed
+    /// length, one single-threaded GEMM each in parallel, and the tiles'
+    /// contributions to `C` are added in order. The result depends on the shape
+    /// and on `panel`, not on the tier or the thread count. It is not the bits
+    /// of [`dots_with`](Self::dots_with) and [`combine`](Self::combine).
+    ///
+    /// # Errors
+    ///
+    /// `x` is not whole vectors; a failed read.
+    pub fn project_out(&self, panel: usize, x: &mut [f64]) -> Result<(), FerricError> {
+        if self.dim == 0 || x.is_empty() {
+            return Ok(());
+        }
+        if x.len() % self.dim != 0 {
+            return Err(FerricError::General(format!(
+                "{}: a block of {} f64 is not whole vectors of {}",
+                self.store.what(),
+                x.len(),
+                self.dim
+            )));
+        }
+        let shape = (x.len() / self.dim, self.dim);
+        let mut x = ArrayViewMut2::from_shape(shape, x).expect("whole vectors");
+        let mut buf = Vec::new();
+        let (m, panel) = (self.len(), panel.max(1));
+        for first in (0..m).step_by(panel) {
+            let n = panel.min(m - first);
+            self.store
+                .with_rows(first * self.nchunk, n * self.nchunk, &mut buf, |rows| {
+                    // An entry's chunks are consecutive rows, padded at its end.
+                    let rows = rows.to_slice().expect("whole rows are contiguous");
+                    let v = ArrayView2::from_shape((n, self.nchunk * self.chunk), rows)
+                        .expect("whole entries");
+                    subtract_projection(v.slice(s![.., ..self.dim]), x.view_mut());
+                })?;
+        }
+        Ok(())
+    }
+}
+
+/// `X -= (X Vᵀ) V` for vectors stored as rows, tiled as
+/// [`VecHistory::project_out`] says.
+fn subtract_projection(v: ArrayView2<'_, f64>, mut x: ArrayViewMut2<'_, f64>) {
+    let tile = Axis(1);
+    let v_tiles: Vec<_> = v.axis_chunks_iter(tile, PROJECT_TILE).collect();
+    // Projections are asked for on a driver and in solvers' own rayon loops.
+    let exec = Exec::until_migrated();
+    let mut parts: Vec<Array2<f64>> = v_tiles
+        .iter()
+        .map(|_| Array2::zeros((v.nrows(), x.nrows())))
+        .collect();
+    let x_tiles = x.axis_chunks_iter(tile, PROJECT_TILE);
+    let jobs: Vec<_> = parts.iter_mut().zip(&v_tiles).zip(x_tiles).collect();
+    exec.tiles_into(jobs, |((c, vt), xt)| {
+        general_mat_mul(1.0, vt, &xt.t(), 0.0, c)
+    });
+    let mut c = Array2::<f64>::zeros((v.nrows(), x.nrows()));
+    for part in &parts {
+        c += part;
+    }
+    let x_tiles = x.axis_chunks_iter_mut(tile, PROJECT_TILE);
+    exec.tiles_into(v_tiles.iter().zip(x_tiles).collect(), |(vt, mut xt)| {
+        general_mat_mul(-1.0, &c.t(), vt, 1.0, &mut xt)
+    });
 }
 
 #[cfg(test)]
@@ -365,5 +509,112 @@ mod tests {
         assert_eq!(results[0], results[1]);
         // The oldest live entry is the 4th pushed; its dot matches the reference.
         assert_eq!(results[0].0[0], reference_dot(&vecs[3], &vecs[6]).to_bits());
+    }
+
+    /// A block combination has the bits of its columns combined one by one, on
+    /// both tiers and for vectors on both sides of the serial cut; and a history
+    /// of vectors just over one chunk is not padded to two.
+    #[test]
+    fn block_combination_and_chunk_padding() {
+        for dim in [37, SERIAL_DIM + 5, HISTORY_CHUNK + 3] {
+            assert!(VecHistory::capacity_elems(3, dim) < 3 * (dim + 16), "{dim}");
+            let v = |s: usize| -> Vec<f64> {
+                (0..dim)
+                    .map(|k| ((s * dim + k) as f64 * 0.013).cos())
+                    .collect()
+            };
+            let c = ndarray::array![[0.5, -1.0], [3.0, 0.25], [-0.75, 1e-3]];
+            let want: Vec<Vec<f64>> = (0..2)
+                .map(|j| {
+                    let mut o = vec![0.0; dim];
+                    for i in 0..3 {
+                        for (o, x) in o.iter_mut().zip(v(i)) {
+                            *o += c[(i, j)] * x;
+                        }
+                    }
+                    o
+                })
+                .collect();
+            for tier in [Tier::Memory, Tier::Disk] {
+                let mut h = VecHistory::new(3, dim, "test history", tier).unwrap();
+                for s in 0..3 {
+                    h.push(&v(s)).unwrap();
+                }
+                let mut outs = vec![vec![1.0; dim]; 2];
+                h.combine_block(c.view(), &[0, 1, 2], &mut outs).unwrap();
+                assert!(outs == want, "dim {dim} {tier:?}");
+                let d = h.dots_with(&[0, 2], &want[0]).unwrap();
+                assert_eq!(d[1].to_bits(), LaneDot::dot(&v(2), &want[0]).to_bits());
+            }
+        }
+    }
+
+    /// A block projection against the same arithmetic in plain loops, over one
+    /// tile, several, and entries of two chunks; and its bits on both tiers and
+    /// on one thread and three.
+    #[test]
+    fn block_projection_is_its_loops_on_every_tier_and_thread_count() {
+        for dim in [37, 2 * PROJECT_TILE + 5, HISTORY_CHUNK + 3] {
+            // About unit length, and not orthogonal to each other.
+            let unit = (2.0 / dim as f64).sqrt();
+            let v = |s: usize| -> Vec<f64> {
+                (0..dim)
+                    .map(|k| unit * ((s * dim + k) as f64 * 0.013).cos())
+                    .collect()
+            };
+            // Two vectors that overlap every entry.
+            let x: Vec<f64> = (0..2)
+                .flat_map(|j| {
+                    let w = [v(0), v(1), v(2), v(3)];
+                    (0..dim).map(move |k| w[j][k] - 0.5 * w[2][k] + 0.25 * w[3][k])
+                })
+                .collect();
+            for panel in [1, 2, 9] {
+                let mut want = x.clone();
+                for first in (0..3).step_by(panel) {
+                    let block: Vec<Vec<f64>> = (first..(first + panel).min(3)).map(v).collect();
+                    for xj in want.chunks_mut(dim) {
+                        let c: Vec<f64> = block
+                            .iter()
+                            .map(|v| v.iter().zip(&*xj).map(|(a, b)| a * b).sum())
+                            .collect();
+                        for (v, c) in block.iter().zip(&c) {
+                            for (o, a) in xj.iter_mut().zip(v) {
+                                *o -= c * a;
+                            }
+                        }
+                    }
+                }
+                // An inner product of vectors no longer than 2 rounds to
+                // `2 dim ε` in either order of summation, and reaches an element
+                // through one of three entries, whose elements are `unit`.
+                let bar = 12.0 * dim as f64 * f64::EPSILON * unit;
+                let moved = want.iter().zip(&x).map(|(a, b)| (a - b).abs());
+                assert!(moved.fold(0.0, f64::max) > 1e3 * bar, "dim {dim}");
+
+                let mut bits: Vec<Vec<u64>> = Vec::new();
+                for (tier, threads) in [(Tier::Memory, 1), (Tier::Memory, 3), (Tier::Disk, 3)] {
+                    let mut h = VecHistory::new(3, dim, "test history", tier).unwrap();
+                    for s in 0..3 {
+                        h.push(&v(s)).unwrap();
+                    }
+                    let mut got = x.clone();
+                    let pool = rayon::ThreadPoolBuilder::new()
+                        .num_threads(threads)
+                        .build()
+                        .unwrap();
+                    pool.install(|| h.project_out(panel, &mut got)).unwrap();
+                    for (a, b) in got.iter().zip(&want) {
+                        assert!((a - b).abs() <= bar, "dim {dim} panel {panel}: {a} {b}");
+                    }
+                    bits.push(got.iter().map(|a| a.to_bits()).collect());
+                }
+                assert!(bits[0] == bits[1] && bits[1] == bits[2], "dim {dim}");
+            }
+        }
+        let mut h = VecHistory::new(4, 1000, "test history", Tier::Memory).unwrap();
+        assert_eq!([0, 16_000, 1 << 30].map(|b| h.panel_entries(b)), [1, 2, 4]);
+        h.push(&[1.0; 1000]).unwrap();
+        assert!(h.project_out(1, &mut [0.0; 999]).is_err());
     }
 }

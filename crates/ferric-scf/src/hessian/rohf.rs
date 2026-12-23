@@ -245,7 +245,7 @@ impl Frame {
             ))
         };
         let [na, nb] = uhf_occupations(mol);
-        let c = rohf.mos_alpha.clone();
+        let c = ferric_core::orbitals::retained_mos(&rohf.mos_alpha)?.into_owned();
         let nmo = c.ncols();
         if na < nb || na > nmo {
             return Err(fail("occupations do not fit the MO count"));

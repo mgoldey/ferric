@@ -35,10 +35,10 @@
 //!   route, precision, block widths and the order of ferric's own sums.
 //! * **Serial width 1** (`blas_threads = 1`, `OPENBLAS_NUM_THREADS` unset):
 //!   every BLAS and LAPACK call runs on one thread, so no cut depends on the
-//!   core count. One cut of ferric's own still does, the even row bands of the
-//!   contraction engine's GEMM (`ferric_tensors::einsum`). That those bands
-//!   round like the whole product is a property of the OpenBLAS kernels it was
-//!   tested on, not something OpenBLAS documents; the tests
+//!   core count. On one thread the contraction engine's GEMM
+//!   (`ferric_tensors::einsum`) skips its row bands. That the bands round like
+//!   the whole product is a property of the OpenBLAS kernels it was tested on,
+//!   not something OpenBLAS documents; the tests
 //!   `every_even_band_width_is_bit_identical` and
 //!   `row_banded_gemm_is_thread_count_independent` check it where they run.
 //! * **Any other width, the default included**: two thread counts can differ
@@ -560,7 +560,7 @@ fn park_if_idle(baseline: c_int) {
 /// Never larger than the pool: a pool OpenBLAS loaded small
 /// (`OPENBLAS_NUM_THREADS=1` before start-up) keeps growing on demand, to the
 /// width of the scopes that ask for more (`goto_set_num_threads`), exactly as
-/// without this; a scope wider than `width` (a Lanczos override, a test)
+/// without this; a scope wider than `width` (the PDEP eigensolve's own variable, a test)
 /// grows it for itself and the next park cuts it back. No result changes:
 /// every call splits its work by the requested count, not the pool size.
 ///

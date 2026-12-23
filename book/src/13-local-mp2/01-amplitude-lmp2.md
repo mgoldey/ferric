@@ -358,11 +358,14 @@ of its directions are virtual. The code builds them in four operations:
 4. Boys-localize them: at most 200 Jacobi sweeps, and if those do not
    converge, the Newton stage of section
    @sec:amplitude-lmp2-lambda-boys-newton at $\lambda = 0$ from the last
-   sweep (`ferric-mp2/src/boys.rs::boys_localize_with`). The valence
+   sweep (`ferric-mp2/src/boys.rs::boys_localize_checked`). The valence
    virtuals of a $\pi$ system have the same soft directions as its
-   occupieds, on which the sweeps creep. The result is accepted only as a
-   maximum: a negative lowest curvature of $-H$ is a saddle, which is left
-   along that direction. Sweeps that converge are kept bit for bit.
+   occupieds, on which the sweeps creep. A negative lowest curvature of
+   $-H$ is a saddle, which is left along that direction. If the eigensolve
+   cannot confirm the lowest curvature, the orbitals are used with a warning
+   and `boys_maximum_unconfirmed` is true in the result: they span the same
+   space, so only locality is at stake. `boys_localize_with` stops
+   there instead. Sweeps that converge are kept bit for bit.
 
 In $n_{\mathrm{min}} - n_{\mathrm{occ}}$ the core cancels: each core orbital
 is one minimal function and one occupied orbital. An ECP takes its
@@ -1455,15 +1458,23 @@ let noise = lambda_boys_grad_noise(x0, f0, lambda, &u, &gam);
 let g2 = antisym_dot(&gam, &gam).sqrt();
 let system = NewtonSystem::new(&x, &f, lambda);
 // κ = (−H)⁻¹ γ by PCG, preconditioned by 16 a_pq
-let (mut kap, cg) = system.step(&gam, (NEWTON_CG_RTOL * g2).max(noise));
+let target = (NEWTON_CG_RTOL * g2).max(noise);
+let Step {
+    kappa: mut kap,
+    cg_iters: cg,
+    ..
+} = system.step(&gam, target, 1);
 cg_iters += cg;
 let mut step = max_abs(&kap);
 if g_max < solver.grad_tol && step < solver.step_tol {
     // converged if an accurate solve confirms the distance
-    let (k_fine, cg) = system.step(&gam, (NEWTON_CG_RTOL_FINAL * g2).max(noise));
-    cg_iters += cg;
+    let target = (NEWTON_CG_RTOL_FINAL * g2).max(noise);
+    let fine = system.step(&gam, target, NEWTON_FINAL_EFFORT);
+    let k_fine = fine.kappa;
+    cg_iters += fine.cg_iters;
     step = max_abs(&k_fine);
-    if step < solver.step_tol {
+    // the size of an unfinished solve bounds no distance
+    if fine.solved && step < solver.step_tol {
         converged = true;
         break step;
     }

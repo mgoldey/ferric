@@ -54,10 +54,7 @@ use ferric_core::{basis, mol::Molecule};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::operator::Operator;
-
-fn tables_available() -> bool {
-    std::env::var("FERRIC_TERF_TABLE_DIR").is_ok()
-}
+use ferric_testkit::paths::use_terf_tables;
 
 fn load(name: &str, basis_name: &str) -> PreparedBasis {
     let mol = Molecule::load_xyz(&format!(
@@ -129,10 +126,7 @@ fn screened_fraction(q: &[Vec<Option<f64>>], thresh: f64) -> (f64, usize) {
 #[test]
 #[ignore = "3-minute O(nsh^4) sweep; results recorded in the module header"]
 fn terfc_schwarz_screening_vs_coulomb() {
-    if !tables_available() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset");
-        return;
-    }
+    use_terf_tables();
     // A chain long enough that short-rangedness has something to bite on: a
     // compact molecule has no far pairs, so ANY operator screens ~nothing and
     // the comparison would be vacuous (see the repo's "do not declare a
@@ -161,10 +155,7 @@ fn terfc_schwarz_screening_vs_coulomb() {
 /// This is the assertion; the sweep above is measurement.
 #[test]
 fn terfc_schwarz_bound_holds_on_a_chain() {
-    if !tables_available() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset");
-        return;
-    }
+    use_terf_tables();
     let prep = load("alkane_10", "cc-pvdz");
     let dims = prep.shell_dims();
     let nsh = dims.len();

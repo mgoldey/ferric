@@ -1,0 +1,238 @@
+//! Block Davidson for the lowest right eigenpairs of a real non-symmetric
+//! operator (EOM-CCSD's similarity-transformed Hamiltonian).
+//!
+//! Rayleigh–Ritz on an orthonormal subspace `V`: `G = Vᵀ A V` is a general
+//! real matrix, diagonalized by LAPACK `dgeev`. A target `(θ, y)` gives the
+//! unit vector `x ∝ V y`, the residual `r = A x − θ x` and
+//! [`Olsen`](crate::Olsen)'s correction. A full subspace is collapsed onto the
+//! span of its lowest Ritz vectors, reusing their images.
+//!
+//! The eigenvalue error of a pair is first order in its residual,
+//! `|Δθ| ≲ ‖r‖ ‖l‖ / |lᵀx|` with `l` the left eigenvector, not second order as
+//! for a symmetric operator: `conv_tol` bounds the error up to that factor.
+//!
+//! A target with an imaginary part (a complex pair of the projected matrix)
+//! counts as unconverged, with an infinite residual, and both its real and its
+//! imaginary Ritz vector join the subspace.
+
+use crate::basis::{apply, orthonormalize, Basis};
+use crate::davidson::{ConvergedBy, NullDirection, Outcome, RitzPairs, Stall, Unconverged};
+use crate::operator::{columns_to_vecs, to_columns, BlockOperator};
+use crate::precond::{Olsen, Preconditioner};
+use crate::vecops::{divide, norm, zip_apply};
+use ferric_core::davidson::{
+    guess_indices, guess_vectors, resolve_space, DavidsonSettings, POSITIVE_ROOT,
+};
+use ferric_core::FerricError;
+use ferric_tensors::store::Tier;
+use ndarray::{Array1, Array2};
+use ndarray_linalg::Eig;
+
+const WHO: &str = "nonsymmetric Davidson";
+
+/// A Ritz value is complex when `|Im θ|` exceeds this times `max(1, |Re θ|)`.
+const COMPLEX_REL: f64 = 1e-10;
+
+const NULL: NullDirection = NullDirection::Relative(1e-10);
+
+/// Vectors the subspace of a solve started from `n_guess` vectors holds at
+/// most: [`resolve_space`]'s cap, with room for the two directions a complex
+/// pair adds per root.
+pub fn nonsymmetric_space(
+    settings: &DavidsonSettings,
+    n_guess: usize,
+    n_roots: usize,
+    dim: usize,
+) -> usize {
+    resolve_space(settings, n_guess, n_roots, dim)
+        .max(n_guess.saturating_add(n_roots.saturating_mul(2)))
+        .min(dim)
+}
+
+/// One Ritz pair of the projected matrix: the real part of its coefficients
+/// and, for a complex value, the imaginary part.
+struct Ritz {
+    theta: f64,
+    re: Vec<f64>,
+    im: Option<Vec<f64>>,
+}
+
+/// The Ritz pairs of `g` above [`POSITIVE_ROOT`], ordered by real part. Of a
+/// conjugate pair only the member with `Im θ > 0` is listed: its vector carries
+/// both real directions.
+fn ritz_pairs(g: &Array2<f64>) -> Result<Vec<Ritz>, FerricError> {
+    let (w, y) = g
+        .eig()
+        .map_err(|e| FerricError::Lapack(format!("{WHO}: subspace diagonalization failed: {e}")))?;
+    let mut order: Vec<usize> = (0..w.len()).collect();
+    order.sort_by(|&a, &b| w[a].re.total_cmp(&w[b].re).then(a.cmp(&b)));
+    let complex = |k: usize| w[k].im.abs() > COMPLEX_REL * w[k].re.abs().max(1.0);
+    Ok(order
+        .into_iter()
+        .filter(|&k| w[k].re > POSITIVE_ROOT && !(complex(k) && w[k].im < 0.0))
+        .map(|k| Ritz {
+            theta: w[k].re,
+            re: y.column(k).iter().map(|c| c.re).collect(),
+            im: complex(k).then(|| y.column(k).iter().map(|c| c.im).collect()),
+        })
+        .collect())
+}
+
+/// The targets of one step and the directions their residuals ask for.
+struct Step {
+    x: Vec<Vec<f64>>,
+    norms: Vec<f64>,
+    corrections: Vec<Vec<f64>>,
+}
+
+fn step(
+    basis: &Basis,
+    targets: &[Ritz],
+    precond: &impl Preconditioner,
+    conv_tol: f64,
+) -> Result<Step, FerricError> {
+    let m = basis.len();
+    let re: Vec<&[f64]> = targets.iter().map(|p| p.re.as_slice()).collect();
+    let im: Vec<&[f64]> = targets.iter().filter_map(|p| p.im.as_deref()).collect();
+    let y = to_columns(m, &re);
+    let mut x = basis.combine(y.view())?;
+    let residuals = basis.combine_image(0, y.view())?;
+    let mut imaginary = basis.combine(to_columns(m, &im).view())?.into_iter();
+    let mut norms = Vec::with_capacity(targets.len());
+    let mut corrections = Vec::new();
+    for ((p, x), mut r) in targets.iter().zip(&mut x).zip(residuals) {
+        let length = norm(x);
+        divide(x, length);
+        divide(&mut r, length);
+        zip_apply(&mut r, x, |ax, x| *ax -= p.theta * x);
+        let size = if p.im.is_some() {
+            corrections.extend(imaginary.next());
+            f64::INFINITY
+        } else {
+            norm(&r)
+        };
+        norms.push(size);
+        // Written so that a NaN norm is not converged.
+        if !(size <= conv_tol) {
+            precond.correct(p.theta, x, &mut r);
+            corrections.push(r);
+        }
+    }
+    Ok(Step {
+        x,
+        norms,
+        corrections,
+    })
+}
+
+/// Collapse `basis` onto the lowest `keep` Ritz vectors (two directions for a
+/// complex one). `incoming` directions are about to be added; only complex
+/// pairs can leave too little room for them.
+fn collapse(
+    basis: &mut Basis,
+    ritz: Vec<Ritz>,
+    keep: usize,
+    incoming: usize,
+) -> Result<(), FerricError> {
+    let capacity = basis.len() + basis.room();
+    let lowest: Vec<Vec<f64>> = ritz
+        .into_iter()
+        .take(keep)
+        .flat_map(|p| std::iter::once(p.re).chain(p.im))
+        .collect();
+    let limit = if lowest.len() > keep {
+        capacity.saturating_sub(incoming).max(1)
+    } else {
+        capacity
+    };
+    basis.collapse(&orthonormalize(None, lowest, NULL, limit)?)
+}
+
+/// The lowest `n_roots` right eigenpairs of `op`, by real part and above
+/// [`POSITIVE_ROOT`], started from the lowest elements of its diagonal `diag`
+/// (each start vector with a small dense part, so the subspace reaches every
+/// symmetry block) and preconditioned by it. The vectors have unit length and
+/// are not orthogonal to each other.
+///
+/// Memory: `V` and `A V` at `tier`, [`nonsymmetric_space`] vectors each, plus,
+/// in memory, up to four vectors per root.
+///
+/// # Errors
+///
+/// A failed or non-finite product, a failed LAPACK call or scratch file, an
+/// empty problem. Not converging is an [`Outcome`], not an error.
+pub fn davidson_nonsymmetric<O: BlockOperator + ?Sized>(
+    op: &mut O,
+    diag: &Array1<f64>,
+    n_roots: usize,
+    settings: &DavidsonSettings,
+    tier: Tier,
+) -> Result<Outcome, FerricError> {
+    let dim = diag.len();
+    let n_roots = n_roots.min(dim);
+    if n_roots == 0 {
+        return Err(FerricError::General(format!(
+            "{WHO}: no root asked for, or an empty problem"
+        )));
+    }
+    let guess = guess_indices(diag, n_roots);
+    let max_space = nonsymmetric_space(settings, guess.len(), n_roots, dim);
+    let diag = diag.as_standard_layout();
+    let precond = Olsen(diag.as_slice().expect("standard layout"));
+
+    let mut basis = Basis::new(WHO, max_space, dim, 1, tier)?;
+    let mut new = columns_to_vecs(&guess_vectors(dim, &guess));
+    let (mut iterations, mut products, mut restarts) = (0, 0, 0);
+    loop {
+        products += new.len();
+        let images = apply(WHO, op, &new)?;
+        basis.extend(&new, &[images])?;
+        iterations += 1;
+
+        let ritz = ritz_pairs(basis.projected(0))?;
+        let targets = &ritz[..ritz.len().min(n_roots)];
+        let found = targets.len();
+        let now = step(&basis, targets, &precond, settings.conv_tol)?;
+        let pairs = RitzPairs {
+            eigenvalues: targets.iter().map(|p| p.theta).collect(),
+            vectors: now.x,
+            residuals: now.norms,
+            iterations,
+            products,
+            restarts,
+            extended: false,
+        };
+        if found == n_roots && now.corrections.is_empty() {
+            return Ok(Outcome::Converged(pairs, ConvergedBy::Residual));
+        }
+        let stopped = |reason| {
+            Ok(Outcome::Unconverged(Unconverged {
+                reason,
+                best: pairs,
+                conv_tol: settings.conv_tol,
+            }))
+        };
+        if iterations >= settings.max_iter {
+            return stopped(Stall::MaxIterations);
+        }
+        if now.corrections.len() > basis.room() {
+            let incoming = now.corrections.len();
+            collapse(&mut basis, ritz, guess.len(), incoming)?;
+            restarts += 1;
+        }
+        new = basis.orthonormalize(now.corrections, NULL, basis.room())?;
+        if new.is_empty() {
+            return stopped(if found < n_roots {
+                Stall::TooFewRoots {
+                    found,
+                    wanted: n_roots,
+                }
+            } else {
+                Stall::NoNewDirection {
+                    space: basis.len(),
+                    dim,
+                }
+            });
+        }
+    }
+}

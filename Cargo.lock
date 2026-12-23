@@ -434,7 +434,7 @@ dependencies = [
  "ferric-integrals",
  "ferric-mp2",
  "ferric-scf",
- "ferric-tddft",
+ "ferric-solve",
  "ferric-tensors",
  "ferric-testkit",
  "ndarray",
@@ -451,6 +451,7 @@ dependencies = [
  "ferric-integrals",
  "ferric-mp2",
  "ferric-scf",
+ "ferric-solve",
  "ferric-tensors",
  "ferric-testkit",
  "ndarray",
@@ -560,6 +561,7 @@ dependencies = [
  "ferric-core",
  "ferric-dft",
  "ferric-integrals",
+ "ferric-rpa",
  "ferric-scf",
  "ndarray",
  "ndarray-npy",
@@ -579,6 +581,7 @@ dependencies = [
  "ferric-quadrature",
  "ferric-rpa",
  "ferric-scf",
+ "ferric-solve",
  "ferric-tensors",
  "ferric-testkit",
  "mpi",
@@ -640,6 +643,7 @@ dependencies = [
  "ferric-integrals",
  "ferric-quadrature",
  "ferric-scf",
+ "ferric-solve",
  "ferric-tensors",
  "ferric-testkit",
  "mpi",
@@ -660,6 +664,7 @@ dependencies = [
  "ferric-mp2",
  "ferric-rpa",
  "ferric-scf",
+ "ferric-solve",
  "ferric-testkit",
  "libc",
  "ndarray",
@@ -709,6 +714,7 @@ dependencies = [
  "ferric-pcm",
  "ferric-rpa",
  "ferric-scf",
+ "ferric-solve",
  "ferric-tddft",
  "ferric-tensors",
  "ferric-xtb",
@@ -735,12 +741,12 @@ version = "0.1.0"
 dependencies = [
  "ferric-core",
  "ferric-dft",
- "ferric-export",
  "ferric-integrals",
  "ferric-mp2",
  "ferric-pcm",
  "ferric-quadrature",
  "ferric-scf",
+ "ferric-solve",
  "ferric-tensors",
  "ferric-testkit",
  "mpi",
@@ -764,6 +770,7 @@ dependencies = [
  "ferric-mm",
  "ferric-pcm",
  "ferric-quadrature",
+ "ferric-solve",
  "ferric-tensors",
  "ferric-testkit",
  "mpi",
@@ -781,6 +788,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferric-solve"
+version = "0.1.0"
+dependencies = [
+ "ferric-core",
+ "ferric-tensors",
+ "ferric-testkit",
+ "ndarray",
+ "ndarray-linalg",
+ "openblas-src",
+ "rayon",
+]
+
+[[package]]
 name = "ferric-tddft"
 version = "0.1.0"
 dependencies = [
@@ -791,6 +811,7 @@ dependencies = [
  "ferric-mp2",
  "ferric-pcm",
  "ferric-scf",
+ "ferric-solve",
  "ferric-tensors",
  "ferric-testkit",
  "ndarray",

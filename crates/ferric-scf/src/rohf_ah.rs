@@ -16,6 +16,7 @@
 
 use crate::engine_pool::EnginePool;
 use crate::rohf_newton::{gradient_blocks, hessian_matvec, RohfNewtonInputs};
+use ferric_core::orbitals::pad_mo_columns;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ndarray::{Array1, Array2};
@@ -103,8 +104,10 @@ pub fn rohf_ah_step(
     davidson_conv: f64,
     davidson_max_vecs: usize,
 ) -> Result<(Array2<f64>, f64), FerricError> {
-    let base = inp.base;
-    let n = base.c.nrows();
+    let padded_to = inp.base.c.ncols();
+    let kept = inp.base.retained()?;
+    let base = &inp.base.over(&kept);
+    let n = base.c.ncols();
     let nc = base.nocc_double;
     let no = base.nocc_open;
     let nocc_a = nc + no;
@@ -291,7 +294,7 @@ pub fn rohf_ah_step(
     // 7. Cayley unitary U = (I − κ/2)^{-1} (I + κ/2). Apply to C: C ← C·U.
     let c_new = crate::cayley::cayley_rotate(base.c, &kappa_mo)?;
 
-    Ok((c_new, kmax))
+    Ok((pad_mo_columns(c_new, padded_to), kmax))
 }
 
 /// Why an AH step falls back to the PCG Newton step.
@@ -371,6 +374,8 @@ const AH_MIN_LEADING_ENTRY: f64 = 1e-10;
 /// the PCG Newton step is taken. A full-bound step along a flat mode would
 /// gain only ½|λ||κ|² while its higher-order terms go unchecked.
 fn ah_kappa_or_fallback(r: &crate::stability::LowestEigenpair) -> AhKappa {
+    // The pair is used as a step, which certifies nothing, so
+    // `lowest_confirmed` is not required.
     if !r.converged {
         return AhKappa::Fallback(AhFallback::Unconverged {
             endgame: r.residual < AH_ENDGAME_RESIDUAL,
@@ -463,6 +468,9 @@ mod tests {
             residual,
             iterations: 5,
             converged,
+            lowest_confirmed: converged,
+            block_residuals: vec![residual],
+            extension: None,
         }
     }
 

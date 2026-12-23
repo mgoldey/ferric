@@ -9,7 +9,7 @@ search cannot tell such a read from a harmless one (a schedule, a timing
 report). So every read outside the files that own threading is listed in
 scripts/thread_count_allowlist.json with its count, its class and the reason
 it is harmless, and a new one fails until it is removed or argued for in
-review. `ferric_core::worker_width` is the shared way to size a fan-out: admit
+review. `ferric_core::exec` is the shared way to size a fan-out: admit
 at one worker, then widen into the rest of the budget.
 
 The same holds for the memory that happens to be free. A route, a precision, a
@@ -76,14 +76,15 @@ LABEL = {
 
 # The files that own the budget and the pools.
 FREE_MEMORY = re.compile(
-    r"crates/ferric-core/src/(?:memory(?:\.rs|/.*)|worker_width\.rs|gpu/pool\.rs)"
+    r"crates/ferric-core/src/(?:memory(?:\.rs|/.*)|exec(?:\.rs|/width\.rs)|gpu/pool\.rs)"
 )
 
 # The files that own threading: they set pools up, or are the shared helper.
 FREE = {
     "crates/ferric-core/src/blas_threads.rs",
     "crates/ferric-core/src/parallel.rs",
-    "crates/ferric-core/src/worker_width.rs",
+    "crates/ferric-core/src/exec.rs",
+    "crates/ferric-core/src/exec/width.rs",
     "crates/ferric-integrals/src/engine_pool.rs",
     "crates/ferric-cli/src/bin/ferric-batch.rs",
     "crates/ferric-cli/src/mpi_launch.rs",
@@ -247,7 +248,7 @@ def bad_rows(allow: dict) -> list[str]:
 
 ADVICE = {
     "reads": (
-        "Size the fan-out with ferric_core::worker_width (admit at one worker, "
+        "Size the fan-out with ferric_core::exec (admit at one worker, "
         "widen into the budget) and keep widths, tiers and hard memory checks "
         "off the thread count."
     ),

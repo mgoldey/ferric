@@ -11,9 +11,8 @@
 //! energies of two slightly different SCF paths (the CLI's ladder rung 0 vs a
 //! bare `solve_rhf`, a DF-guess pre-stage vs none) agree far below that.
 //!
-//! The terf/terfc tests need the interpolation tables and skip cleanly when
-//! `FERRIC_TERF_TABLE_DIR` does not point at them (same policy as
-//! `r0_sweep.rs`).
+//! The terf/terfc tests need the interpolation tables: the committed
+//! `terf-tables/`, or those of `FERRIC_TERF_TABLE_DIR`. They fail without them.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -27,6 +26,7 @@ use ferric_integrals::operator::Operator;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::{SchwarzBounds, ScreeningKind};
 use ferric_scf::ScfResult;
+use ferric_testkit::paths::use_terf_tables;
 
 #[path = "support/cli_bin.rs"]
 mod cli_bin;
@@ -51,15 +51,6 @@ fn workspace_root() -> PathBuf {
         .and_then(|p| p.parent())
         .expect("ferric-cli manifest dir should be workspace_root/crates/ferric-cli")
         .to_path_buf()
-}
-
-fn terf_dir() -> Option<String> {
-    let d = std::env::var("FERRIC_TERF_TABLE_DIR").ok()?;
-    if !d.is_empty() && PathBuf::from(&d).join("16_4_2.bin").exists() {
-        Some(d)
-    } else {
-        None
-    }
 }
 
 /// Run the CLI on `body` (written under `target/`, one file per `tag` so
@@ -913,10 +904,7 @@ fn freq_matches_library(
 /// control: on OH the two surfaces differ.
 #[test]
 fn terfc_gradient_frequencies_match_the_library() {
-    if terf_dir().is_none() {
-        eprintln!("skipping: terf interpolation tables not found");
-        return;
-    }
+    use_terf_tables();
     use ferric_mp2::scs::ScsMp2TerfcConfig;
     let a2b = ferric_core::units::ANGSTROM_TO_BOHR;
     let aux = basis::bundled("cc-pvdz-ri").unwrap();
@@ -1104,11 +1092,7 @@ fn rimp2_rohf_reference_matches_the_library() {
 /// Coulomb RHF. Negative control: the default erfc operator differs.
 #[test]
 fn att_rimp2_terfc_matches_the_library() {
-    let Some(tdir) = terf_dir() else {
-        eprintln!("skipping: terf interpolation tables not found");
-        return;
-    };
-    let _ = tdir; // the CLI child and the library both read the same env var
+    use_terf_tables(); // the CLI child inherits the variable it sets
     let l = lib("water.xyz", 1, "sto-3g");
     let r = rhf(&l, &tight());
     let aux = basis::bundled("cc-pvdz-ri").unwrap();
@@ -1161,10 +1145,7 @@ fn att_rimp2_terfc_matches_the_library() {
 /// Negative control: the explicit 1.05 run differs from the default.
 #[test]
 fn terfc_r0_default_follows_the_basis() {
-    if terf_dir().is_none() {
-        eprintln!("skipping: terf interpolation tables not found");
-        return;
-    }
+    use_terf_tables();
     let mp2 = |r0: &str| {
         format!("{TIGHT}[mp2]\nauxbasis = \"cc-pvdz-ri\"\natt_operator = \"terfc\"\n{r0}")
     };
@@ -1209,11 +1190,7 @@ fn terfc_r0_default_follows_the_basis() {
 /// curvature-linked ω gives a different total.
 #[test]
 fn rs_mp2_rpa_terf_omega_matches_the_library() {
-    let Some(tdir) = terf_dir() else {
-        eprintln!("skipping: terf interpolation tables not found");
-        return;
-    };
-    let _ = tdir; // the CLI child and the library both read the same env var
+    use_terf_tables(); // the CLI child inherits the variable it sets
     const ANG2BOHR: f64 = ferric_core::units::ANGSTROM_TO_BOHR;
     let (r0_ang, w_ang) = (1.2, 2.5);
     let l = lib("water.xyz", 1, "sto-3g");
@@ -1234,7 +1211,7 @@ fn rs_mp2_rpa_terf_omega_matches_the_library() {
         &ferric_rpa::RsMp2RpaConfig {
             attenuator: ferric_rpa::rs_mp2_rpa::Attenuator::Terf,
             r0: r0_ang * ANG2BOHR,
-            terf_omega: Some(w_ang * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV),
+            terf_omega: Some(w_ang * ferric_core::units::BOHR_INV_PER_ANG_INV),
             ..Default::default()
         },
     )
@@ -1497,7 +1474,7 @@ fn omega_ri_rimp2_and_cdd_shifts_match_the_library() {
 fn omega_ri_pdep_rpa_shift_matches_the_library() {
     use ferric_mp2::omega_ri::RiFit;
     let (l, r, dfbs) = omega_ri_lib();
-    let base = format!("{TIGHT}[mp2]\nauxbasis = \"cc-pvdz-ri\"\n");
+    let base = format!("{TIGHT}[rpa]\nauxbasis = \"cc-pvdz-ri\"\n");
     let e_c = value(
         &run_ok(
             "omega_ri_rpa_c",
@@ -1588,10 +1565,7 @@ fn rs_mp2_rpa_reads_n_quad_and_refuses_unread_rpa_keys() {
 /// combined run print the energies of the separate erf and terf runs.
 #[test]
 fn rs_mp2_rpa_both_scan_runs_on_an_open_shell() {
-    let Some(_tdir) = terf_dir() else {
-        eprintln!("skipping: terf interpolation tables not found");
-        return;
-    };
+    use_terf_tables(); // the CLI child inherits the variable it sets
     let run = |tag: &str, mp2: &str| {
         run_ok(
             tag,

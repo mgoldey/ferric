@@ -59,6 +59,7 @@
 use std::os::raw::{c_char, c_int};
 
 use crate::error::FerricError;
+use crate::exec::Exec;
 use ndarray::{Array2, ArrayView2, ArrayViewMut2, Axis};
 
 /// Which triangle of the (symmetric) input holds the data. Mirrors
@@ -302,10 +303,11 @@ pub const PAR_GEMM_COL_BLOCK: usize = 128;
 /// one block's GEMM over a full row of `a` and a column of `b`, so the result
 /// does not depend on the thread count.
 ///
-/// The blocks run at one BLAS thread whatever the caller's count: the fan-out
-/// is wrapped in `with_blas_threads(1, ..)`, so a caller inside a raised
+/// The blocks are [`Exec`](crate::exec::Exec) tiles: they run at one BLAS
+/// thread whatever the caller's count, so a caller inside a raised
 /// serial-section scope (ferric-gw's `mo_b` raises around the RI-MP2 MO
-/// stream) does not multiply rayon workers by BLAS threads.
+/// stream) does not multiply rayon workers by BLAS threads, and inside another
+/// tile they run one after another on its thread, with the same bits.
 pub fn par_gemm(
     alpha: f64,
     a: &ArrayView2<'_, f64>,
@@ -333,9 +335,8 @@ pub fn par_gemm_into(
 }
 
 /// Call `f(b_block, c_block)` for every block of `block` columns (counted from
-/// column 0) of `b` and `c`, in parallel on the rayon pool with BLAS at one
-/// thread: the column fan-out of [`par_gemm`], for a caller that also blocks
-/// its rows.
+/// column 0) of `b` and `c`, as [`Exec`](crate::exec::Exec) tiles: the column
+/// fan-out of [`par_gemm`], for a caller that also blocks its rows.
 ///
 /// # Panics
 /// If `b` and `c` have different column counts.
@@ -343,21 +344,17 @@ pub fn par_columns(
     b: &ArrayView2<'_, f64>,
     mut c: ndarray::ArrayViewMut2<'_, f64>,
     block: usize,
-    f: impl Fn(ArrayView2<'_, f64>, ndarray::ArrayViewMut2<'_, f64>) + Sync,
+    f: impl Fn(ArrayView2<'_, f64>, ndarray::ArrayViewMut2<'_, f64>) + Sync + Send,
 ) {
-    use rayon::prelude::*;
     assert_eq!(b.ncols(), c.ncols(), "par_columns: column counts differ");
     let block = block.max(1);
-    let c_blocks: Vec<_> = c.axis_chunks_iter_mut(Axis(1), block).collect();
-    let b_blocks: Vec<_> = b.axis_chunks_iter(Axis(1), block).collect();
-    crate::blas_threads::with_blas_threads(1, || {
-        c_blocks
-            .into_par_iter()
-            .zip(b_blocks.into_par_iter())
-            .for_each(|(cb, bb)| {
-                par_gemm_probe::record();
-                f(bb, cb)
-            });
+    let blocks: Vec<_> = c
+        .axis_chunks_iter_mut(Axis(1), block)
+        .zip(b.axis_chunks_iter(Axis(1), block))
+        .collect();
+    Exec::until_migrated().tiles_into(blocks, |(cb, bb)| {
+        par_gemm_probe::record();
+        f(bb, cb)
     });
 }
 
@@ -626,7 +623,6 @@ impl CholeskyFactor {
     /// pool at one BLAS thread each (the [`par_gemm`] schedule); the result does
     /// not depend on the thread count. Backward stable like `dpotrs_`.
     pub fn solve_in_place(&self, mut b: ArrayViewMut2<'_, f64>) -> Result<(), FerricError> {
-        use rayon::prelude::*;
         let (n, k) = b.dim();
         if n != self.n {
             return Err(FerricError::Lapack(format!(
@@ -650,32 +646,30 @@ impl CholeskyFactor {
             .collect();
         let (n_i, ld_i) = (n as c_int, ld as c_int);
         let one = 1.0f64;
-        crate::blas_threads::with_blas_threads(1, || {
-            blocks.into_par_iter().for_each(|mut blk| {
-                let m_i = blk.ncols() as c_int;
-                let ptr = blk.as_mut_ptr();
-                for transa in [c"N", c"T"] {
-                    // SAFETY: `ptr` addresses the block's `m` columns of each
-                    // of the `n` rows (column-major m × n, ldb = ld >= m);
-                    // blocks are disjoint, the factor is n × n (lda = n) and
-                    // only read; every dimension fits i32.
-                    unsafe {
-                        crate::blas_ffi::dtrsm_(
-                            c"R".as_ptr().cast::<u8>(),
-                            c"U".as_ptr().cast::<u8>(),
-                            transa.as_ptr().cast::<u8>(),
-                            c"N".as_ptr().cast::<u8>(),
-                            &m_i,
-                            &n_i,
-                            &one,
-                            self.buf.as_ptr(),
-                            &n_i,
-                            ptr,
-                            &ld_i,
-                        );
-                    }
+        Exec::until_migrated().tiles_into(blocks, |mut blk| {
+            let m_i = blk.ncols() as c_int;
+            let ptr = blk.as_mut_ptr();
+            for transa in [c"N", c"T"] {
+                // SAFETY: `ptr` addresses the block's `m` columns of each
+                // of the `n` rows (column-major m × n, ldb = ld >= m);
+                // blocks are disjoint, the factor is n × n (lda = n) and
+                // only read; every dimension fits i32.
+                unsafe {
+                    crate::blas_ffi::dtrsm_(
+                        c"R".as_ptr().cast::<u8>(),
+                        c"U".as_ptr().cast::<u8>(),
+                        transa.as_ptr().cast::<u8>(),
+                        c"N".as_ptr().cast::<u8>(),
+                        &m_i,
+                        &n_i,
+                        &one,
+                        self.buf.as_ptr(),
+                        &n_i,
+                        ptr,
+                        &ld_i,
+                    );
                 }
-            });
+            }
         });
         Ok(())
     }
@@ -775,6 +769,59 @@ pub fn contraction_tolerance(n_terms: usize, factors: usize, abs_sum: f64) -> f6
     let u = f64::EPSILON / 2.0;
     let nu = (n_terms + factors) as f64 * u;
     (nu / (1.0 - nu) + 2.0 * u) * abs_sum
+}
+
+/// `a.max(b)` that PROPAGATES NaN. `f64::max` returns the non-NaN operand, so
+/// `fold(0.0, f64::max)` over a vector holding a NaN reads as the largest
+/// finite element, and a `max_residual < tol` test passes on a broken vector.
+/// Reduce residuals, deviations and gradients with this one:
+/// `v.iter().map(|x| x.abs()).fold(0.0, max_or_nan)`.
+pub fn max_or_nan(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
+}
+
+/// `max |x|` over `values`, `0.0` when empty, NaN when any element is NaN
+/// (see [`max_or_nan`]). The reduction for residuals, gradients and
+/// deviations that a tolerance test reads.
+pub fn max_abs_or_nan<'a>(values: impl IntoIterator<Item = &'a f64>) -> f64 {
+    values.into_iter().fold(0.0, |m, v| max_or_nan(m, v.abs()))
+}
+
+#[cfg(test)]
+mod max_or_nan_tests {
+    use super::{max_abs_or_nan, max_or_nan};
+
+    #[test]
+    fn max_abs_or_nan_reads_signs_empties_and_nans() {
+        assert_eq!(max_abs_or_nan(&[0.5, -2.0, 1.0]), 2.0);
+        assert_eq!(max_abs_or_nan(&[] as &[f64]), 0.0);
+        assert!(max_abs_or_nan(&[1.0, f64::NAN, -3.0]).is_nan());
+        assert!(max_abs_or_nan(&[f64::NAN]).is_nan());
+    }
+
+    #[test]
+    fn a_nan_anywhere_survives_the_reduction_and_fails_a_tolerance_test() {
+        let v = [1e-9, f64::NAN, 3e-9, 2e-9];
+        // The mistake this replaces: the NaN is dropped and 3e-9 passes.
+        assert_eq!(v.iter().copied().fold(0.0, f64::max), 3e-9);
+        for order in [v.to_vec(), v.iter().rev().copied().collect::<Vec<_>>()] {
+            let m = order.iter().copied().fold(0.0, max_or_nan);
+            assert!(m.is_nan());
+            assert!(!(m < 1e-6), "a NaN maximum must fail `max < tol`");
+        }
+    }
+
+    #[test]
+    fn without_a_nan_it_is_the_maximum() {
+        assert_eq!(max_or_nan(1e-9, 1e-12), 1e-9);
+        assert_eq!(max_or_nan(0.0, 2.5), 2.5);
+        assert_eq!([0.5, 2.0, 1.0].iter().copied().fold(0.0, max_or_nan), 2.0);
+        assert_eq!(max_or_nan(f64::INFINITY, 1.0), f64::INFINITY);
+    }
 }
 
 #[cfg(test)]

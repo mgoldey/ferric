@@ -60,9 +60,9 @@ let nvir = active_vir(c, nocc_total)?;                   // n_v, starting at noc
 ```
 
 The count of active occupied orbitals comes from
-`ferric-mp2/src/rimp2.rs::active_occ`, which returns an error when the freeze
+`ferric-core/src/orbitals.rs::active_occ`, which returns an error when the freeze
 covers every occupied orbital. The count of virtual orbitals comes from
-`ferric-mp2/src/rimp2.rs::active_vir`: it is the number of molecular orbitals
+`ferric-core/src/orbitals.rs::active_vir`: it is the number of molecular orbitals
 the reference retains, minus `nocc_total`. When the SCF drops linearly
 dependent combinations, the MO coefficient matrix keeps $N$ columns and the
 dropped ones are zero. Those columns are not orbitals, so $n_v$ can be smaller
@@ -385,7 +385,7 @@ atomic units. The user surfaces do not all agree:
 
 The conversion is one constant. An inverse length in Å$^{-1}$ times
 `BOHR_TO_ANGSTROM` is Bohr$^{-1}$ (`ferric-core/src/units.rs::BOHR_TO_ANGSTROM`;
-the alias `ferric-mp2/src/attenuated.rs::BOHR_INV_PER_ANG_INV`).
+the alias `ferric-core/src/units.rs::BOHR_INV_PER_ANG_INV`).
 The default $\omega = 0.420$ Å$^{-1}$ is $0.222254$ Bohr$^{-1}$ (the
 `Default` of `ferric-mp2/src/attenuated.rs::AttenuatedMp2Config`).
 

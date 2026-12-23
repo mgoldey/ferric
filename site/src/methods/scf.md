@@ -1388,7 +1388,12 @@ gates on the density RMS change instead.
 
 **Near-linear-dependence.** Diffuse (aug-) basis sets on close-packed systems
 can drive the overlap matrix near-singular; the canonical-orthogonalization
-threshold is tunable via `FERRIC_LINDEP_THRESH`.
+threshold (default 1e-6) is tunable via `FERRIC_LINDEP_THRESH`. When functions
+are dropped, the output has a `lindep` line with the threshold, the number of
+functions kept and dropped and the smallest overlap eigenvalue kept; the
+certificate lists the same as a `lindep` approximation, the run log as a
+[`lindep` record](../using/run-logs.md#lindep), and Python results have
+`n_retained` and `n_dropped`.
 
 ### Reusing a reference SCF
 

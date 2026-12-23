@@ -51,11 +51,14 @@
 
 use ferric_core::memory::pool::{self, Reservation};
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::{ActiveOccupied, Virtuals};
 use ferric_core::worker_width::ordered_waves;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_pcm::{tessera_mo_potential_blocks, PcmConfig, PcmContext};
-use ndarray::{s, Array1, Array2, ArrayView2};
+use ferric_solve::space::{Dense, VectorSpace};
+use ferric_solve::{pcg, positive, Halt, LinearOutcome, Residual, Rules};
+use ndarray::{s, Array1, Array2};
 
 /// `(n_tess)^2` matrices alive at once while the response matrix is built
 /// (`ferric_tddft::pcm::PCM_SETUP_MATRICES`).
@@ -268,7 +271,7 @@ fn tessera_sum(
 
 impl PcmBlock {
     /// Build the cavity, `Q_sym` at the response dielectric and `L` for the
-    /// `(ia)` window `mos[:, first_act..nocc_total]` x `mos[:, nocc_total..+nvir]`.
+    /// `(ia)` space of the columns `(occ, vir)` of `mos`.
     /// The setup peak is checked against the budget before any `(n_tess)^2`
     /// matrix exists; the resident planes stay charged to the shared pool for
     /// the life of the returned reservation.
@@ -276,13 +279,12 @@ impl PcmBlock {
         cfg: &BsePcm,
         mol: &Molecule,
         obs: &PreparedBasis,
-        mos: ArrayView2<'_, f64>,
-        window: (usize, usize, usize),
+        mos: &Array2<f64>,
+        (occ, vir): (ActiveOccupied, Virtuals),
         budget: Option<usize>,
         full: bool,
     ) -> Result<(Self, Reservation), FerricError> {
-        let (first_act, nocc_total, nvir) = window;
-        let nocc = nocc_total - first_act;
+        let (nocc, nvir) = (occ.len(), vir.len());
         let n = nocc * nvir;
         let tess = match cfg.pcm.cavity.as_ref() {
             Some(t) => t.clone(),
@@ -346,8 +348,8 @@ impl PcmBlock {
         };
         let ctx = PcmContext::from_tesserae(tess, &resp_cfg)?;
         let q = ctx.response_matrix()?;
-        let c_occ = mos.slice(s![.., first_act..nocc_total]);
-        let c_vir = mos.slice(s![.., nocc_total..nocc_total + nvir]);
+        let c_occ = occ.columns(mos);
+        let c_vir = vir.columns(mos);
         if !cfg.state_specific {
             let mut out =
                 tessera_mo_potential_blocks(ctx.probe(), obs, ctx.tesserae(), &[(c_occ, c_vir)])?;
@@ -574,9 +576,9 @@ impl PcmBlock {
         let ql = self.q.dot(l_pp);
         let f = self.l.t().dot(&ql);
         let fpp = l_pp.dot(&ql);
-        let w0 = bb - 4.0 * g.dot(&pcg(&mv, &g, delta)?);
+        let w0 = bb - 4.0 * g.dot(&solve_static_response(mv, &g, delta)?);
         let gt = &g + &f;
-        let wt = (bb + fpp) - 4.0 * gt.dot(&pcg(&mvf, &gt, delta)?);
+        let wt = (bb + fpp) - 4.0 * gt.dot(&solve_static_response(mvf, &gt, delta)?);
         Ok((fpp, wt - w0))
     }
 
@@ -829,52 +831,59 @@ fn diagonal_columns(plane: &Array2<f64>, n: usize) -> Array2<f64> {
     d
 }
 
-/// Jacobi-preconditioned conjugate gradients for the symmetric positive
-/// definite `m x = rhs`, preconditioner `diag`, to a relative residual of
-/// `1e-10`. Fails on a non-positive curvature (an unstable response) or on
-/// reaching the iteration cap.
-fn pcg(
-    m: &dyn Fn(&Array1<f64>) -> Array1<f64>,
+/// Conjugate gradients for the symmetric positive definite `m x = rhs`,
+/// preconditioner `diag`, to a relative residual of `1e-10`. Fails on a
+/// non-positive curvature (an unstable response) or on reaching the iteration
+/// cap.
+fn solve_static_response(
+    m: impl Fn(&Array1<f64>) -> Array1<f64>,
     rhs: &Array1<f64>,
     diag: &Array1<f64>,
 ) -> Result<Array1<f64>, FerricError> {
-    let norm = rhs.dot(rhs).sqrt();
-    let mut x = Array1::<f64>::zeros(rhs.len());
-    if norm == 0.0 {
-        return Ok(x);
+    let target = 1e-10 * rhs.dot(rhs).sqrt();
+    let outcome = pcg(
+        &Dense,
+        |p: &Vec<f64>, ap: &mut Vec<f64>| {
+            *ap = m(&Array1::from_vec(p.clone())).to_vec();
+            Ok(())
+        },
+        |r: &Vec<f64>, z: &mut Vec<f64>| {
+            for ((z, r), d) in z.iter_mut().zip(r).zip(diag) {
+                *z = r / d;
+            }
+        },
+        rhs.to_vec(),
+        None,
+        Rules {
+            max_iter: 1000,
+            stop: |r: &Vec<f64>, _| Residual::at_most(Dense.dot(r, r).sqrt(), target),
+            curvature: positive,
+        },
+    )?;
+    match outcome {
+        LinearOutcome::Converged(s) => Ok(Array1::from_vec(s.x)),
+        LinearOutcome::Stopped(_, Halt::Curvature { .. }) => Err(FerricError::General(
+            "the coupled static response is not positive definite".into(),
+        )),
+        LinearOutcome::Stopped(s, halt) => Err(FerricError::General(format!(
+            "the coupled static response did not converge: {} after {} iterations, residual \
+             {:.3e} (target {target:.3e})",
+            if matches!(halt, Halt::MaxIterations) {
+                "iteration cap"
+            } else {
+                "not finite"
+            },
+            s.iterations,
+            s.residual
+        ))),
     }
-    let mut r = rhs.clone();
-    let mut z = &r / diag;
-    let mut d = z.clone();
-    let mut rz = r.dot(&z);
-    for _ in 0..1000 {
-        let md = m(&d);
-        let curv = d.dot(&md);
-        if !(curv > 0.0) {
-            return Err(FerricError::General(
-                "the coupled static response is not positive definite".into(),
-            ));
-        }
-        let alpha = rz / curv;
-        x.scaled_add(alpha, &d);
-        r.scaled_add(-alpha, &md);
-        if r.dot(&r).sqrt() <= 1e-10 * norm {
-            return Ok(x);
-        }
-        z = &r / diag;
-        let rz_new = r.dot(&z);
-        d = &z + (rz_new / rz) * &d;
-        rz = rz_new;
-    }
-    Err(FerricError::General(
-        "the coupled static response did not converge".into(),
-    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ferric_core::basis;
+    use ferric_core::orbitals::OrbitalSpace;
     use ferric_core::parallel::ParallelContext;
     use ferric_integrals::operator::Operator;
     use ferric_pcm::tessera_mo_potentials;
@@ -919,12 +928,13 @@ mod tests {
     }
 
     fn block(w: &Water, cfg: &BsePcm, full: bool) -> PcmBlock {
+        let space = OrbitalSpace::checked(w.nocc, w.nocc + w.nvir, 0).unwrap();
         PcmBlock::build(
             cfg,
             &w.mol,
             &w.obs,
-            w.mos.view(),
-            (0, w.nocc, w.nvir),
+            &w.mos,
+            (space.active_occupied(), space.virtuals()),
             None,
             full,
         )

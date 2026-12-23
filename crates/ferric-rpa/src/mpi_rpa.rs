@@ -1,5 +1,10 @@
 //! MPI-distributed RPA imaginary-frequency quadrature (T10, RPA half).
 //!
+//! For the results that need the static eigenbasis: eigenpotentials,
+//! per-frequency eigenvalues, `W(iω)`, truncated energies. An energy with
+//! nothing truncated does not need it, and [`crate::dist_rpa`] computes it
+//! with `B` distributed instead of copied.
+//!
 //! ## Why frequency-point round-robin, not aux-band striping (T8/T9's lever)
 //!
 //! T8 (`ferric-scf::df_j`/`df_k`) and T9 (`ferric-mp2::mpi_rimp2`) both
@@ -45,7 +50,7 @@
 //!
 //! ## What is NOT distributed here
 //!
-//! The Davidson/Lanczos eigensolve that produces `eigenvectors`
+//! The static eigensolve that produces `eigenvectors`
 //! ([`crate::run_pdep_rpa_eigensolve`], Steps 1-5 of
 //! [`crate::run_pdep_rpa_from_intermediates`]) is unchanged and still runs
 //! identically (replicated) on every rank. It operates on the aux-basis
@@ -54,7 +59,7 @@
 //! take an MPI context) — exactly the state `wiki/superpowers/mpi.md`
 //! Section 4 described pre-T10. Distributing the eigensolve itself (or the
 //! upstream RI transform) is a separate, larger lever that would need
-//! Davidson/Lanczos restructured around a distributed matvec; this module
+//! a distributed assembly and `eigh`; this module
 //! only distributes the compute-bound frequency loop that CONSUMES the
 //! eigensolve's small `(naux × M)` output — that loop is what
 //! `wiki/superpowers/mpi.md`'s Section 4 named as remaining ("RPA and GW
@@ -241,7 +246,7 @@ mod inner {
     /// MPI-distributed top-level PDEP-RPA energy calculation.
     ///
     /// Identical to [`crate::run_pdep_rpa_from_intermediates`] through Step 5
-    /// (RI transform, Davidson/Lanczos eigensolve, truncation) — shares
+    /// (RI transform, static eigensolve, truncation) — shares
     /// [`crate::run_pdep_rpa_eigensolve`] verbatim, so those steps are NOT
     /// distributed here (see module docs) and run replicated on every rank,
     /// exactly as they do in the serial path. Only Steps 6/6b (the
@@ -262,8 +267,9 @@ mod inner {
         rhf: &ferric_scf::ScfResult,
         config: &crate::config::PdepRpaConfig,
     ) -> Result<crate::PdepRpaResult, FerricError> {
-        use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+        use ferric_mp2::rimp2::compute_rpa_intermediates;
 
+        ferric_scf::occupations::require_gap(mol, rhf, "run_pdep_rpa_mpi")?;
         if !matches!(config.chi0_backend, crate::config::Chi0Backend::Dense) {
             return Err(FerricError::General(
                 "run_pdep_rpa_mpi: only Chi0Backend::Dense is MPI-distributed (T10 scope); \
@@ -272,12 +278,14 @@ mod inner {
             ));
         }
 
-        let mp2_cfg = RiMp2Config {
-            frozen_core: config.frozen_core,
-            memory_budget_bytes: config.memory_budget_bytes,
-            ..Default::default()
-        };
-        let inter = compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
+        let inter = compute_rpa_intermediates(
+            obs,
+            dfbs,
+            op,
+            rhf,
+            &rhf.orbital_spaces(mol, config.frozen_core)?,
+            config.memory_budget_bytes,
+        )?;
         let b_ov = &inter.b_ov;
         let nocc = inter.nocc;
         let nvir = inter.nvir;

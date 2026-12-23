@@ -10,7 +10,7 @@
 //! of every rank, so the same slab axes and the same bits), and each task
 //! has exactly one owner: a contiguous run of aux shells per rank, balanced
 //! on the task's slab size with
-//! [`contiguous_cost_split`](crate::mpi_rimp2::contiguous_cost_split), a pure
+//! [`contiguous_cost_split`](ferric_tensors::dist::contiguous_cost_split), a pure
 //! function, so every rank knows every owner without talking. The owner
 //! writes a task's rows into PARTIAL strips (the occupied's serial strip
 //! restricted to the owner's aux shells). One ragged all-to-all per round
@@ -446,7 +446,7 @@ pub(super) fn owned_aux_major_pass(
         .iter()
         .map(|(sp, _, ax)| (dims_df[*sp] * ax.nsf * ax.nnf) as f64)
         .collect();
-    let cuts = crate::mpi_rimp2::contiguous_cost_split(&cost, size);
+    let cuts = ferric_tensors::dist::contiguous_cost_split(&cost, size);
     let mut owner_of = vec![usize::MAX; ctx.dfbs.nshells()];
     for (r, run) in cuts.windows(2).enumerate() {
         for t in &tasks[run[0]..run[1]] {

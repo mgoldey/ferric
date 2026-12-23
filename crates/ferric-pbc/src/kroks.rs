@@ -910,9 +910,10 @@ fn run_kroks(
         )));
     }
     // Work arrays: D, J, K, V per spin, F, F_eff, commutators, shifted copy,
-    // MOs, new D (~24 N_k n² in flight), X, DIIS history (Fock + error).
+    // MOs, new D (~24 N_k n² in flight), X, the three real columns of a DIIS
+    // step, DIIS history (Fock + error).
     let per = (nk * n * n) as u64;
-    let n_mats = 26 + 2 * cfg.diis_space as u64;
+    let n_mats = 29 + 2 * cfg.diis_space as u64;
     let mut ledger = Ledger::new(crate::budget::resolve(budget_bytes));
     ledger.reserve(
         &format!(

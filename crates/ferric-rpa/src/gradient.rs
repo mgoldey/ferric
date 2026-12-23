@@ -23,7 +23,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::direct_jk::GcKernel;
 use ferric_scf::quartet_scatter::JkDigest;
+use ferric_scf::result::ScfResult;
 use ferric_scf::rhf::RhfConfig;
+use ferric_scf::scf_jk::ReferenceScf;
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::warm_start::{solve_rhf_warm, ScfWarmStart};
 use ndarray::Array2;
@@ -51,8 +53,8 @@ use crate::{run_pdep_rpa, Chi0Sparsity, PdepRpaConfig, PdepRpaResult};
 ///   underlying machinery needs to rebuild prepared bases at displaced
 ///   geometries.
 /// * `op` — the ERI operator (typically `Operator::coulomb()`).
-/// * `rpa_config` — RPA configuration; truncation threshold and Davidson
-///   parameters are honored at every displaced point.
+/// * `rpa_config` — RPA configuration; truncation threshold and
+///   eigensolver are honored at every displaced point.
 /// * `h` — finite-difference step in Bohr.  Default-recommended: `5e-4`.
 pub fn rpa_correlation_gradient(
     mol: &Molecule,
@@ -106,40 +108,48 @@ pub fn rpa_correlation_gradient_warm(
         rpa_config,
         FdStep {
             h,
-            jk: ReferenceJk::default(),
+            reference: &RhfConfig::gradient_reference(None),
         },
         warm,
     )
 }
 
-/// The direct J/K settings of a gradient route's reference RHFs
-/// ([`RpaGradientRoute::jk_digest`], [`RpaGradientRoute::gc_kernel`]);
-/// `None` leaves each to its variable, then its default.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct ReferenceJk {
-    pub(crate) jk_digest: Option<JkDigest>,
-    pub(crate) gc_kernel: Option<GcKernel>,
-}
-
-/// One finite-difference stencil's step and the direct J/K settings of the
-/// RHFs it solves.
+/// One finite-difference stencil's step and the config of the RHFs it solves.
 #[derive(Debug, Clone, Copy)]
-struct FdStep {
+struct FdStep<'a> {
     /// Step in Bohr.
     h: f64,
-    jk: ReferenceJk,
+    reference: &'a RhfConfig,
 }
 
-/// The reference RHF config of every gradient route (finite difference and
-/// analytic): `density_conv` 1e-9 ([`RhfConfig::gradient_reference`]) and
-/// the route's J/K digest and shared-primitive kernel setting, which the
-/// SCF records on the bounds it is solved on (and the analytic gradient's
-/// Z-vector response reuses).
-pub(crate) fn reference_config(jk: ReferenceJk) -> RhfConfig {
-    let mut cfg = RhfConfig::gradient_reference(None);
-    cfg.jk_digest = jk.jk_digest;
-    cfg.gc_kernel = jk.gc_kernel;
-    cfg
+/// The converged reference RHF of every gradient route (finite difference
+/// and analytic) at `mol` on `config`, solved through `warm`, with the
+/// prepared orbital and RI bases and the Schwarz bounds it ran on (which
+/// record its J/K digest and kernel for the analytic Z-vector response).
+///
+/// `config`'s tight convergence signal is `density_conv` (reachable under
+/// the dP gate); a tight `energy_conv` floors under DF noise and would hang
+/// the SCF at `max_iter`, see `rhf::scf_converged`.
+pub(crate) fn solve_reference(
+    mol: &Molecule,
+    obs_basis: &BasisSet,
+    aux_basis: &BasisSet,
+    op: Operator,
+    config: &RhfConfig,
+    warm: &mut ScfWarmStart,
+) -> Result<(ScfResult, PreparedBasis, PreparedBasis, SchwarzBounds), FerricError> {
+    let ctx = ParallelContext::default();
+    let obs = PreparedBasis::new(mol, obs_basis)?;
+    let dfbs = PreparedBasis::new(mol, aux_basis)?;
+    let bounds = SchwarzBounds::compute_for_screening(op, &obs, config.screening)?;
+    let rhf = solve_rhf_warm(&ctx, mol, &obs, op, &bounds, config, warm)?;
+    if !rhf.converged {
+        return Err(FerricError::ScfConvergence {
+            iterations: rhf.iterations,
+            last_energy: rhf.energy,
+        });
+    }
+    Ok((rhf, obs, dfbs, bounds))
 }
 
 /// [`rpa_correlation_gradient_warm`] at `step`.
@@ -149,7 +159,7 @@ fn fd_correlation_gradient(
     aux_basis: &BasisSet,
     op: Operator,
     rpa_config: &PdepRpaConfig,
-    step: FdStep,
+    step: FdStep<'_>,
     warm: &mut ScfWarmStart,
 ) -> Result<Array2<f64>, FerricError> {
     let h = step.h;
@@ -180,7 +190,7 @@ fn fd_correlation_gradient(
                 aux_basis,
                 op,
                 rpa_config,
-                step.jk,
+                step.reference,
                 &mut stencil,
             )?;
             let e_m = rpa_total_energy(
@@ -189,7 +199,7 @@ fn fd_correlation_gradient(
                 aux_basis,
                 op,
                 rpa_config,
-                step.jk,
+                step.reference,
                 &mut stencil,
             )?;
             grad[(atom, coord)] = (e_p - e_m) / (2.0 * h);
@@ -217,26 +227,10 @@ fn rpa_total_energy(
     aux_basis: &BasisSet,
     op: Operator,
     rpa_config: &PdepRpaConfig,
-    jk: ReferenceJk,
+    reference: &RhfConfig,
     warm: &mut ScfWarmStart,
 ) -> Result<f64, FerricError> {
-    let ctx = ParallelContext::default();
-    let obs = PreparedBasis::new(mol, obs_basis)?;
-    let dfbs = PreparedBasis::new(mol, aux_basis)?;
-    let bounds = SchwarzBounds::compute(op, &obs)?;
-    // Tighten SCF convergence so FD differences are not noise-limited. Under the
-    // ΔP convergence gate the tight signal is density_conv (reachable, ~1e-9);
-    // energy_conv is only a loose "not-descending" bound (floors above 1e-10
-    // under DF noise), so it is left at the default rather than set to 1e-10 —
-    // a tight energy_conv would hang the SCF at MaxIter. See rhf::scf_converged.
-    let rhf_cfg = reference_config(jk);
-    let rhf = solve_rhf_warm(&ctx, mol, &obs, op, &bounds, &rhf_cfg, warm)?;
-    if !rhf.converged {
-        return Err(FerricError::ScfConvergence {
-            iterations: rhf.iterations,
-            last_energy: rhf.energy,
-        });
-    }
+    let (rhf, obs, dfbs, _) = solve_reference(mol, obs_basis, aux_basis, op, reference, warm)?;
     let r = run_pdep_rpa(mol, &obs, &dfbs, op, &rhf, rpa_config)?;
     Ok(rhf.energy + r.e_rpa)
 }
@@ -285,7 +279,7 @@ pub fn total_rpa_gradient_warm(
         rpa_config,
         FdStep {
             h,
-            jk: ReferenceJk::default(),
+            reference: &RhfConfig::gradient_reference(None),
         },
         warm,
     )
@@ -298,23 +292,10 @@ fn fd_total_gradient(
     aux_basis: &BasisSet,
     op: Operator,
     rpa_config: &PdepRpaConfig,
-    step: FdStep,
+    step: FdStep<'_>,
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>), FerricError> {
-    let ctx = ParallelContext::default();
-    let obs = PreparedBasis::new(mol, obs_basis)?;
-    let dfbs = PreparedBasis::new(mol, aux_basis)?;
-    let bounds = SchwarzBounds::compute(op, &obs)?;
-    // Tight SCF via density_conv (reachable under the ΔP gate); energy_conv left
-    // at the loose default — a tight 1e-10 would hang at MaxIter. See above / gradient.rs:149.
-    let rhf_cfg = reference_config(step.jk);
-    let rhf = solve_rhf_warm(&ctx, mol, &obs, op, &bounds, &rhf_cfg, warm)?;
-    if !rhf.converged {
-        return Err(FerricError::ScfConvergence {
-            iterations: rhf.iterations,
-            last_energy: rhf.energy,
-        });
-    }
+    let (rhf, obs, dfbs, _) = solve_reference(mol, obs_basis, aux_basis, op, step.reference, warm)?;
     let r: PdepRpaResult = run_pdep_rpa(mol, &obs, &dfbs, op, &rhf, rpa_config)?;
     let e_tot = rhf.energy + r.e_rpa;
 
@@ -402,11 +383,11 @@ impl RpaGradientMethod {
 
 /// How an RPA gradient driver evaluates the gradient and solves the
 /// reference RHF it re-solves at each geometry (and, for the finite
-/// difference, at each displaced point): the [`RpaGradientMethod`] and the
+/// difference, at each displaced point): the [`RpaGradientMethod`], the
 /// reference's J/K digest and shared-primitive kernel setting (CLI `[scf]
-/// jk_digest`, `[scf] gc_kernel`). A bare [`RpaGradientMethod`] converts with
-/// both unset.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// jk_digest`, `[scf] gc_kernel`) and its other SCF settings. A bare
+/// [`RpaGradientMethod`] converts with all of them at their defaults.
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RpaGradientRoute {
     /// How the gradient is evaluated.
@@ -420,6 +401,8 @@ pub struct RpaGradientRoute {
     /// J/K walk ([`RhfConfig::gc_kernel`]). `None`: `FERRIC_GC_KERNEL`, then
     /// `off`.
     pub gc_kernel: Option<GcKernel>,
+    /// The settings of the reference RHF (convergence, guess, screening, ...).
+    pub reference: ReferenceScf,
 }
 
 impl RpaGradientRoute {
@@ -435,11 +418,33 @@ impl RpaGradientRoute {
         self
     }
 
-    fn reference_jk(&self) -> ReferenceJk {
-        ReferenceJk {
-            jk_digest: self.jk_digest,
-            gc_kernel: self.gc_kernel,
+    /// This route with the reference RHF solved on `config`, its `jk_digest`
+    /// and `gc_kernel` included.
+    ///
+    /// # Errors
+    ///
+    /// An external potential (the RPA gradient has no embedding term) and the
+    /// errors of [`ReferenceScf::new`].
+    pub fn with_reference(mut self, config: &RhfConfig) -> Result<Self, FerricError> {
+        if config.external_potential.is_some() {
+            return Err(FerricError::General(
+                "the RPA gradient has no embedding term: its reference SCF cannot take an \
+                 external potential"
+                    .into(),
+            ));
         }
+        self.reference = ReferenceScf::new(config)?;
+        self.jk_digest = config.jk_digest;
+        self.gc_kernel = config.gc_kernel;
+        Ok(self)
+    }
+
+    /// The config of the reference RHF.
+    fn reference_config(&self) -> RhfConfig {
+        let mut cfg = self.reference.config(None);
+        cfg.jk_digest = self.jk_digest.or(cfg.jk_digest);
+        cfg.gc_kernel = self.gc_kernel.or(cfg.gc_kernel);
+        cfg
     }
 }
 
@@ -449,6 +454,7 @@ impl From<RpaGradientMethod> for RpaGradientRoute {
             method,
             jk_digest: None,
             gc_kernel: None,
+            reference: ReferenceScf::default(),
         }
     }
 }
@@ -467,21 +473,20 @@ pub fn total_rpa_gradient_by(
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>), FerricError> {
     let route = route.into();
-    let jk = route.reference_jk();
-    let method = route.method;
-    match method {
+    let reference = &route.reference_config();
+    match route.method {
         RpaGradientMethod::FiniteDifference { h } => fd_total_gradient(
             mol,
             obs_basis,
             aux_basis,
             op,
             rpa_config,
-            FdStep { h, jk },
+            FdStep { h, reference },
             warm,
         ),
         RpaGradientMethod::Analytic => {
             let r = crate::gradient_analytic::analytic_gradient_warm(
-                mol, obs_basis, aux_basis, op, rpa_config, jk, warm,
+                mol, obs_basis, aux_basis, op, rpa_config, reference, warm,
             )?;
             Ok((r.energy, r.gradient))
         }
@@ -503,7 +508,6 @@ mod tests {
         PdepRpaConfig {
             frozen_core: 0,
             trunc_thresh: 1e-4,
-            eigensolver_conv_thresh: 1e-10,
             quadrature: QuadratureConfig {
                 scheme: QuadratureScheme::GaussLegendre,
                 n_points: 16,

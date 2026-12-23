@@ -77,15 +77,16 @@ impl Fixture {
         )
         .map_err(|e| e.to_string())
     }
-    /// The Davidson plan's peak at subspace `ms`: two bases of `ms` vectors +
-    /// 5 work vectors (diag, x, hx, t, best_vec) + 4 direct-sigma vectors
+    /// The Davidson plan's peak at subspace `ms`: two bases of `ms` vectors
+    /// (each padded to a multiple of 8 doubles: 232) + 5 work vectors (diagonal,
+    /// Ritz vector, correction, projection, one spare) + 4 direct-sigma vectors
     /// (output, transpose, σ1 image, σ3 gather), all N_det doubles, plus the
     /// direct-sigma excitation lists: 15 strings per channel with k(n-k)+k =
     /// 12 replacements each, 16-byte entries (2 doubles), β stored twice:
     /// 2 * (15*12 + 2*15*12) = 1080 doubles; and the α and β determinant
     /// string lists, 15 + 15 u64 bitmasks.
     fn davidson_peak_at(&self, ms: usize) -> usize {
-        (225 * (2 * ms + 5 + 4) + 1080) * 8 + (15 + 15) * 8
+        (232 * 2 * ms + 225 * (5 + 4) + 1080) * 8 + (15 + 15) * 8
     }
     /// The peak at the requested (default) subspace.
     fn davidson_peak(&self) -> usize {

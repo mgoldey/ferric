@@ -95,14 +95,15 @@ fn method_block(kind: &str) -> String {
 /// A well-formed input: `task` inside `[method]`.
 fn toml_for(xyz: &std::path::Path, kind: &str, task: &str, extra: &str) -> String {
     let m = method_block(kind).replacen("[method]\n", &format!("[method]\ntask = \"{task}\"\n"), 1);
-    // `[scf] jk` is read by the MP2 kinds only; pdep-rpa is always four-centre.
-    let jk = if kind == "pdep-rpa" {
-        ""
-    } else {
-        "jk = \"exact\"\n"
+    // The fit keys are read by the MP2 kinds only; the pdep-rpa gradient is
+    // always four-centre.
+    let jk = match (kind, task) {
+        ("pdep-rpa", "energy") => "ri_j_precision = \"f64\"\n",
+        ("pdep-rpa", _) => "",
+        _ => "ri_j_precision = \"f64\"\njk = \"exact\"\n",
     };
     format!(
-        "[molecule]\nxyz = \"{}\"\n[basis]\nname = \"sto-3g\"\n{m}[scf]\nenergy_conv = 1e-12\ndensity_conv = 1e-10\nri_j_precision = \"f64\"\n{jk}{extra}",
+        "[molecule]\nxyz = \"{}\"\n[basis]\nname = \"sto-3g\"\n{m}[scf]\nenergy_conv = 1e-12\ndensity_conv = 1e-10\n{jk}{extra}",
         xyz.display()
     )
 }

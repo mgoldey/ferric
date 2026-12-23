@@ -36,8 +36,8 @@ use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 
 use crate::boys::LAMBDA_BOYS_SOLVER;
 use crate::lmp2_amplitude::{
-    boys_error, canonical_orth, cross_overlap_with_minimal_atoms, eigh, solve_spd, StageTimings,
-    VvHv, LMP2_BOYS_MAX_SWEEPS,
+    boys_error, build_vvhv_traced_dense, canonical_orth, cross_overlap_with_minimal_atoms, eigh,
+    solve_spd, StageTimings, VvHv, LMP2_BOYS_MAX_SWEEPS,
 };
 use crate::lmp2_certificate::CertValue;
 use crate::vvhv_bsr::{
@@ -721,6 +721,22 @@ pub(crate) fn build_vvhv_local_with(
     let s = overlap(obs);
     let nao = obs.nbasis();
     let nocc_total = (mol.nelec() as usize) / 2;
+    let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
+    if nmo < nao {
+        // The domain solves below invert blocks of S and take every AO as a
+        // candidate: neither exists once the SCF dropped a function.
+        eprintln!(
+            "local VV-HV: {} linearly dependent function(s) dropped by the SCF; running the \
+             dense build",
+            nao - nmo
+        );
+        let (vv, hard_aos) = build_vvhv_traced_dense(mol, obs, obs_bs, rhf, f_ao)?;
+        return Ok(LocalVvhv {
+            vv,
+            hard_aos,
+            stats,
+        });
+    }
     let (atom_group, ng) = atom_groups(mol);
     stats.n_groups = ng;
     let a2a = obs.ao_to_atom();
@@ -839,6 +855,7 @@ pub(crate) fn build_vvhv_local_with(
     // F (basis choice): screened Boys of the valence virtuals. The MO dipole
     // matrices come from the block-sparse dipole integrals; pairs whose
     // dipole coupling is below boys_tau·|R_i − R_j| are not rotated.
+    let mut maximum_unconfirmed = false;
     let c_l = match cl0_b {
         Some(cl0_b) => {
             let mut d: [Array2<f64>; 3] = Default::default();
@@ -854,9 +871,16 @@ pub(crate) fn build_vvhv_local_with(
             if !converged {
                 // the dense build's Newton stage, from the last sweep
                 let dip: [Array2<f64>; 3] = std::array::from_fn(|x| dip_b[x].to_dense());
-                cl = crate::boys::boys_newton_finish(&cl, &dip, &LAMBDA_BOYS_SOLVER)
-                    .map_err(|e| boys_error("valence virtuals, local build", e))?
-                    .0;
+                let end = crate::boys::boys_newton_finish(
+                    &cl,
+                    &dip,
+                    &LAMBDA_BOYS_SOLVER,
+                    crate::boys::CURVATURE_LIMITS,
+                )
+                .map_err(|e| boys_error("valence virtuals, local build", e))?;
+                crate::boys::warn_unconfirmed_maximum(end.maximum_unconfirmed.as_deref());
+                maximum_unconfirmed = end.maximum_unconfirmed.is_some();
+                cl = end.orbitals;
             }
             stats.boys_sweeps = sweeps;
             stats.boys_pairs_evaluated = ev;
@@ -1037,6 +1061,7 @@ pub(crate) fn build_vvhv_local_with(
             c_vloc,
             n_valence: n_l,
             n_hard: n_h,
+            maximum_unconfirmed,
         },
         hard_aos,
         stats,
