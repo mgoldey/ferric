@@ -967,7 +967,10 @@ fn npy_data_bytes(element_bytes: u64, shape: &[u64]) -> Option<u64> {
 /// Check one member's header against its zip size before anything allocates from
 /// that header. The NPY reader sizes its buffer from the shape alone, so a 517-byte
 /// file claiming 2^63 bytes aborts the process, which no `Result` can report.
-fn check_member(member: &mut zip::read::ZipFile<'_>, file_len: u64) -> Result<(), CheckpointError> {
+fn check_member<R: std::io::Read>(
+    member: &mut zip::read::ZipFile<'_, R>,
+    file_len: u64,
+) -> Result<(), CheckpointError> {
     use std::io::Read as _;
     let name = member.name().to_string();
     let bad = |why: &str| CheckpointError::Format(format!("member {name}: {why}"));

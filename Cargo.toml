@@ -140,10 +140,10 @@ opt-level = "s"
 opt-level = "s"
 
 [workspace.dependencies]
-ndarray = "0.16"
-ndarray-linalg = { version = "0.17", features = ["openblas-system"] }
+ndarray = "0.17"
+ndarray-linalg = { version = "0.18", features = ["openblas-system"] }
 openblas-src = { version = "0.10", features = ["system", "rustls"] }
-lapack-sys = "0.14"
+lapack-sys = "0.15"
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: parse number-typed JSON f64 correctly rounded (tests compare
 # CLI run-log energies with the library via to_bits). Basis/ECP JSON is unaffected:
