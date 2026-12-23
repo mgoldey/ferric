@@ -394,19 +394,9 @@ impl SpinBlock<'_> {
     ) -> Result<(f64, Array2<f64>), FerricError> {
         let kind = self.kind;
         let (no, nv) = (self.eo.map(<[f64]>::len), self.ev.map(<[f64]>::len));
-        let naux = self.b_ov[0].dim().0;
-        let shapes = [0, 1].map(|s| (naux, no[s], nv[s]));
         let pairs: Vec<(usize, usize)> = kind.pairs(0, no[0], no[1]).collect();
         let (n, cols) = (pairs.len(), kind.below(nv[0], nv[1]));
-        if self.b_ov.map(|b| b.dim()) != shapes
-            || (kind == PairKind::Strict && shapes[0] != shapes[1])
-            || w.as_ref().is_some_and(|w| w.dim() != (n, n))
-        {
-            return Err(FerricError::General(format!(
-                "LinLCCD direct solve: the blocks do not match {no:?} occupied and {nv:?} \
-                 virtual orbitals"
-            )));
-        }
+        self.check_shapes(w.as_ref(), n)?;
         let mut t = Array2::<f64>::zeros((n, cols));
         if n * cols == 0 {
             return Ok((0.0, t));
@@ -435,18 +425,7 @@ impl SpinBlock<'_> {
             } else {
                 t.as_slice_mut().expect("fresh")
             };
-            match &modes.u {
-                Some(u) => {
-                    let g = &mut g[..n * m];
-                    rotate("qp,qr->pr", u, v, g)?;
-                    self.divide(g, &modes.level, (a0, a1));
-                    rotate("pq,qr->pr", u, g, out)?;
-                }
-                None => {
-                    out.copy_from_slice(v);
-                    self.divide(out, &modes.level, (a0, a1));
-                }
-            }
+            self.panel_amplitudes(&modes, (a0, a1), v, &mut g, out)?;
             e += energy(v, out);
             if rows < nv[0] {
                 t.as_slice_mut()
@@ -457,6 +436,44 @@ impl SpinBlock<'_> {
             }
         }
         Ok((e, t))
+    }
+
+    /// The factors, and `w` over `n` pairs, fit the orbital energies.
+    fn check_shapes(&self, w: Option<&Array2<f64>>, n: usize) -> Result<(), FerricError> {
+        let (no, nv) = (self.eo.map(<[f64]>::len), self.ev.map(<[f64]>::len));
+        let naux = self.b_ov[0].dim().0;
+        let shapes = [0, 1].map(|s| (naux, no[s], nv[s]));
+        if self.b_ov.map(|b| b.dim()) != shapes
+            || (self.kind == PairKind::Strict && shapes[0] != shapes[1])
+            || w.is_some_and(|w| w.dim() != (n, n))
+        {
+            return Err(FerricError::General(format!(
+                "LinLCCD direct solve: the blocks do not match {no:?} occupied and {nv:?} \
+                 virtual orbitals"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The amplitudes `out` of the driver columns `v` of the virtuals `a0..a1`;
+    /// the start of `g` is scratch.
+    fn panel_amplitudes(
+        &self,
+        modes: &PairModes,
+        a: (usize, usize),
+        v: &[f64],
+        g: &mut [f64],
+        out: &mut [f64],
+    ) -> Result<(), FerricError> {
+        let Some(u) = &modes.u else {
+            out.copy_from_slice(v);
+            self.divide(out, &modes.level, a);
+            return Ok(());
+        };
+        let g = &mut g[..v.len()];
+        rotate("qp,qr->pr", u, v, g)?;
+        self.divide(g, &modes.level, a);
+        rotate("pq,qr->pr", u, g, out)
     }
 
     /// Every `λ − ε_a − ε_b` must be negative.
