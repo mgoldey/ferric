@@ -49,7 +49,7 @@ use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_factors::cut_panel_bytes;
+use ferric_mp2::mo_factors::{cut_panel_bytes, gathered_pair_bytes};
 use ferric_mp2::rimp2::{mo_stream_scratch_bytes, u_mo_side_worker_bytes, SpinOv};
 use ferric_mp2::u_rimp2::{u_ov_panels, u_pair_energies_from_panels, SpinPanels, URiMp2Components};
 use ferric_tensors::grid::Grid;
@@ -352,6 +352,21 @@ impl Sizes {
         u_mo_side_worker_bytes(oa, va, ob, vb) / F64
     }
 
+    /// The pair loop in panels of `h`: one worker, and the block of right
+    /// orbitals gathered from panels that cut one.
+    fn pair_loop(&self, h: usize) -> usize {
+        self.pair().saturating_add(self.gathered(h))
+    }
+
+    fn gathered(&self, h: usize) -> usize {
+        if !self.load.pairs {
+            return 0;
+        }
+        let of = |(o, v)| gathered_pair_bytes(self.shape.naux, (o, v), h) / F64;
+        let [a, b] = self.shape.spins.map(of);
+        a.max(b)
+    }
+
     /// Rows of the widest dielectric.
     fn rows(&self) -> usize {
         self.shape.naux * (1 + usize::from(self.load.signed_ring))
@@ -434,7 +449,7 @@ impl UStorePlan {
         let tall = |h: usize| {
             z.set(h)
                 .saturating_mul(3 * z.sets())
-                .saturating_add(least.max(z.fill(h)))
+                .saturating_add(least.max(z.fill(h)).max(z.pair_loop(h)))
                 <= avail
         };
         let height = if fits_whole {
@@ -479,7 +494,11 @@ impl UStorePlan {
                 z.fill(height),
                 Lifetime::Transient,
             );
-            p.reserve("pair loop g_i (one worker)", z.pair(), Lifetime::Transient);
+            p.reserve(
+                "pair loop: g_i of one worker, gathered right orbitals",
+                z.pair_loop(height),
+                Lifetime::Transient,
+            );
             p.reserve(
                 &format!("dRPA: {batch} dielectrics of {m}^2, scaled panels of {width} columns"),
                 z.ring(batch, width),
@@ -520,7 +539,11 @@ impl UStorePlan {
         let r = r?;
         let residency = [r[r.len() - 2], r[r.len() - 1]];
         let held = [r[0], r[1]];
-        let transient = z.fill(height).max(z.pair()).max(z.ring(batch, width)) * F64;
+        let transient = z
+            .fill(height)
+            .max(z.pair_loop(height))
+            .max(z.ring(batch, width))
+            * F64;
         let resident_bytes = plan.peak_bytes().saturating_sub(transient);
         // Off memory a sweep costs a read (or a rebuild) of every panel: take
         // as many frequencies per sweep as fit.
@@ -535,7 +558,7 @@ impl UStorePlan {
             batch
         };
         let ring_bytes = z.ring(batch, width).saturating_mul(F64);
-        let (fill_bytes, pair_bytes) = (z.fill(height) * F64, z.pair() * F64);
+        let (fill_bytes, pair_bytes) = (z.fill(height) * F64, z.pair_loop(height) * F64);
         let loops = pair_bytes.max(ring_bytes);
         let pair_width = WorkerWidth::admit(
             &format!("{label} pair loop"),

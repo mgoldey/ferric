@@ -769,7 +769,8 @@ pub(crate) fn mo_transform_pair(
 ///
 /// Each row of `rows` owns its output rows and reads only its own AO slab.
 /// Serial below [`PAR_MO_TRANSFORM_WORK_THRESHOLD`], over rayon with BLAS at
-/// one thread above.
+/// one thread above. No plan counts the scratch of a worker, a half-transformed
+/// block and one of its products: at most `8 · 64 · (nao + nright)` bytes.
 pub(crate) fn mo_transform_pairs_into(
     rows: ndarray::ArrayView3<'_, f64>,
     pairs: &[crate::mo_factors::MoPair<'_>],
@@ -1412,7 +1413,13 @@ pub(crate) struct OvStorePlan {
     /// Whether the pairs have blocks of their own, so that a cut panel forms
     /// nothing beside itself ([`crate::mo_factors::cut_panel_bytes`]).
     own_blocks: bool,
-    /// Bytes the fill of cut panels holds beyond `floor_bytes`.
+    /// Whether the panels go through [`crate::mo_factors::ov_pair_loop`].
+    pair_loop: bool,
+    /// Bytes held beyond `floor_bytes` where panels cut a block: by the fill,
+    /// which forms whole dressing blocks, or by the pair loop, which gathers a
+    /// block of right orbitals. The run is not refused for them, so it can
+    /// hold that much over its budget: a block is cut only below 256 virtuals
+    /// and is then under 512 columns, about 4 MB at 1000 auxiliary functions.
     cut_bytes: usize,
 }
 
@@ -1459,6 +1466,7 @@ impl OvStorePlan {
         let grid = shapes.iter().map(block).max().unwrap_or(1);
         let mut plan = Self::decide_on_grid(label, shapes, per_worker, grid, budget)?;
         plan.own_blocks = false;
+        plan.pair_loop = true;
         let nocc = plan.nocc_max();
         let need = plan.whole_bytes().saturating_add(per_worker);
         crate::mo_factors::note_row_panels(need, plan.panel_rows(), nocc);
@@ -1580,6 +1588,7 @@ impl OvStorePlan {
             shapes: shapes.to_vec(),
             per_worker,
             own_blocks: true,
+            pair_loop: false,
             cut_bytes: 0,
         })
     }
@@ -1600,10 +1609,17 @@ impl OvStorePlan {
         budget: usize,
     ) -> Result<(Self, usize), FerricError> {
         let (whole, regenerated) = self.fill_bytes(src);
-        let cut = (0..self.shapes.len()).any(|k| self.cut_bytes_of(k) > 0);
-        if cut {
+        let gathered = self.gathered_bytes();
+        let formed = (0..self.shapes.len()).any(|k| self.cut_bytes_of(k) > 0);
+        let cut = formed || gathered > 0;
+        if formed {
             self.cut_bytes = whole.saturating_sub(self.floor_bytes);
         }
+        // The pair loop holds no panel being produced for a stored factor,
+        // which `floor_bytes` counts.
+        self.cut_bytes = self
+            .cut_bytes
+            .max(gathered.saturating_sub(self.produced_bytes()));
         let build = budget.saturating_sub(whole);
         let shape = (src.naux, src.nao);
         let Some(regenerated) = regenerated else {
@@ -1674,7 +1690,43 @@ impl OvStorePlan {
                 regenerated = regenerated.max(Some(one));
             }
         }
+        // A right panel is regenerated beside the block it is gathered in.
+        let regenerated = regenerated.map(|r| r.saturating_add(self.gathered_bytes()));
         (joint.max(in_memory.saturating_add(panelled)), regenerated)
+    }
+
+    /// For panels that no [`crate::mo_factors::ov_pair_loop`] reads.
+    pub(crate) fn without_pair_loop(self) -> Self {
+        Self {
+            pair_loop: false,
+            ..self
+        }
+    }
+
+    /// The block of right orbitals the pair loop gathers from cut panels.
+    fn gathered_bytes(&self) -> usize {
+        if !self.pair_loop {
+            return 0;
+        }
+        let of = |(r, &(naux, o, v)): (&Residency, &(usize, usize, usize))| {
+            crate::mo_factors::gathered_pair_bytes(naux, (o, v), r.panel_rows)
+        };
+        let all = self.residency.iter().zip(&self.shapes).map(of);
+        all.max().unwrap_or(0)
+    }
+
+    /// The panels being produced that the decision counts: one of each factor.
+    fn produced_bytes(&self) -> usize {
+        let h = self.panel_rows();
+        if h >= self.nocc_max() {
+            return 0;
+        }
+        let row = |&(naux, _, v): &(usize, usize, usize)| naux.saturating_mul(v).saturating_mul(8);
+        self.shapes
+            .iter()
+            .map(row)
+            .fold(0, usize::saturating_add)
+            .saturating_mul(h)
     }
 
     /// Bytes the run holds at one worker, the fill of cut panels included.

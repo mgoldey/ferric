@@ -116,14 +116,14 @@ impl<'a> MoPair<'a> {
         grid.within(c0, c1).collect()
     }
 
-    /// The blocks of left orbitals the dressing's columns are cut in. They
-    /// divide a width of the pair's own.
+    /// The blocks of left orbitals the dressing's columns are cut in: the
+    /// pair's own, else those of its shape.
     #[must_use]
     pub fn dress_grid(&self) -> Grid {
-        let shape = dress_grid(self.left.ncols(), self.right.ncols());
+        let (nleft, nright) = (self.left.ncols(), self.right.ncols());
         match self.grid {
-            Some(own) if !own.is_multiple_of(shape.block()) => Grid::new(shape.n(), own),
-            _ => shape,
+            Some(own) => Grid::new(nleft, own),
+            None => dress_grid(nleft, nright),
         }
     }
 
@@ -160,6 +160,18 @@ pub fn cut_panel_bytes(naux: usize, (nleft, nright): (usize, usize), rows: usize
         .saturating_mul(nright)
         .saturating_mul(naux)
         .saturating_mul(8)
+}
+
+/// Bytes the pair loop ([`ov_pair_loop_signed`]) gathers a block of right
+/// orbitals in when panels of `rows` of the factor's `nocc` cut the blocks of
+/// [`pair_grid`]; one block at a time. 0 for panels of whole blocks.
+pub fn gathered_pair_bytes(naux: usize, (nocc, nvir): (usize, usize), rows: usize) -> usize {
+    let grid = pair_grid(nocc, nvir);
+    if grid.cut_cover(rows) == 0 {
+        return 0;
+    }
+    let cols = grid.widest().saturating_mul(nvir);
+    naux.saturating_mul(cols).saturating_mul(8)
 }
 
 /// For each pair, the first pair with the same (one and the same array) left
@@ -1578,6 +1590,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The pair loop gathers a block only from panels that cut one.
+    #[test]
+    fn gathered_bytes_are_one_block_of_a_cut_panel() {
+        // 19 virtuals: blocks of 16 orbitals. 300 virtuals: of one.
+        assert_eq!(pair_grid(40, 19).block(), 16);
+        for whole in [16, 32, 40] {
+            assert_eq!(gathered_pair_bytes(7, (40, 19), whole), 0);
+        }
+        for cut in [1, 5, 24] {
+            assert_eq!(gathered_pair_bytes(7, (40, 19), cut), 7 * 16 * 19 * 8);
+        }
+        assert_eq!(gathered_pair_bytes(7, (40, 300), 1), 0);
+    }
+
+    /// A pair with blocks of its own is dressed in them, however many right
+    /// orbitals it has.
+    #[test]
+    fn own_blocks_are_the_dressing_blocks() {
+        let c = Array2::zeros((1, 200));
+        for own in [1, 8, 24] {
+            let pair = MoPair::on_left_grid(&c, &c, own);
+            assert_eq!(pair.dress_grid().block(), own);
+        }
+        assert_eq!(MoPair::new(&c, &c).dress_grid().block(), 1);
     }
 
     /// A factor in panels of any height, and the pair blocks formed from it,
