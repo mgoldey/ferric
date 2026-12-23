@@ -239,6 +239,8 @@ pub(crate) fn transform_ppaa_papa(
     use crate::granularity::{self, Region};
     use rayon::prelude::*;
     let nbas = check_mixed(ao, &[c.nrows(), ca.nrows()])?;
+    // Views of one lifetime, so that they can share an array.
+    let (c, ca) = (c.view(), ca.view());
     let (n, na) = (c.ncols(), ca.ncols());
     let mut ppaa = MoSum::new(n, n * na * na);
     let mut pqua = MoSum::new(n, n * na * na);
