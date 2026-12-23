@@ -1,4 +1,4 @@
-//! The RI-MP2 MO stream's V^-1/2 dressing (`stream_dressed_mo_band_budgeted`)
+//! The RI-MP2 MO stream's V^-1/2 dressing (`stream_dressed_mo_band`)
 //! runs on the rayon pool through `ferric_core::linalg::par_gemm`, and the
 //! RI-MP2 energy and dressed tensor are bit-identical across pool sizes.
 //!

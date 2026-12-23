@@ -11,7 +11,7 @@
 //!    hard charge has to be able to refuse.
 //! 2. **The callers that matter are already charged at a better place.** The
 //!    RI-MP2 energy lane does not come through here at all -- it uses
-//!    `rimp2::stream_dressed_mo_band_budgeted`, which streams aux-blocks and
+//!    `rimp2::stream_dressed_mo_band`, which streams aux-blocks and
 //!    never materialises the dense AO tensor, and whose output IS charged.
 //!    The dense-AO families (CC, EOM, FNO, LinLCCD, MP3, LCCD) charge the AO
 //!    tensor and the dressed blocks in their own memory plans.
@@ -35,6 +35,7 @@
 use crate::rimp2::{DressRows, MO_STREAM_CHUNK};
 use ferric_core::error::FerricError;
 use ferric_core::memory::plan::MemoryPlan;
+use ferric_tensors::grid::MIN_FREE_EXTENT;
 use ferric_tensors::store::{
     decide_all, storage_policy, Panels, Residency, StoragePolicy, StoreWant, Tier,
 };
@@ -159,12 +160,14 @@ pub fn dress_3index(eri3_mo: &Array3<f64>, v_inv_sqrt: &Array2<f64>) -> Array3<f
 /// `[q0, q1)` of `X`, `width` columns).
 ///
 /// This is the dressing half of the canonical MO stream
-/// ([`crate::rimp2::stream_dressed_mo_band_budgeted`]), on an input that is
+/// ([`crate::rimp2::stream_dressed_mo_band`]), on an input that is
 /// already in memory: the same [`MO_STREAM_CHUNK`] k-blocking and the same
 /// [`DressRows`] product, so for the Cholesky factor `L⁻¹` each chunk skips the
 /// output rows above it (half the dense GEMM's flops) and the product runs
-/// over the rayon pool with bits that do not depend on the thread count. For
-/// the same `X` it returns the streamer's bits.
+/// over the rayon pool with bits that do not depend on the thread count. Its
+/// columns have no orbital structure here, so they run in tiles of
+/// [`MIN_FREE_EXTENT`]: for the same `X` it returns the streamer's values, and
+/// its bits where `X` is narrower than one tile.
 fn dress_rows<'a>(
     m: &Array2<f64>,
     rows: &DressRows,
@@ -177,7 +180,13 @@ fn dress_rows<'a>(
     while q0 < naux {
         let q1 = (q0 + MO_STREAM_CHUNK).min(naux);
         let x = chunk_of(q0, q1);
-        rows.chunk(m, (0, nout), (q0, q1), &x.view(), b.view_mut());
+        rows.chunk(
+            (m, MIN_FREE_EXTENT),
+            (0, nout),
+            (q0, q1),
+            &x.view(),
+            b.view_mut(),
+        );
         q0 = q1;
     }
     b

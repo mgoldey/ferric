@@ -20,6 +20,7 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex;
 use ferric_scf::{PreparedAux, ScfResult};
+use ferric_tensors::grid::Grid;
 use ferric_tensors::store::{Panels, Residency, StoreWant, Tier};
 use ndarray::{Array2, Array3};
 use ndarray_linalg::{Cholesky, Eigh, UPLO};
@@ -294,7 +295,7 @@ pub fn mo_side_alloc_bytes(naux: usize, nocc: usize, nvir: usize, include_b_vv: 
 /// Deliberately `reserve` (HARD), not `try_reserve`: by the time this is
 /// called the caller is about to allocate `b_flat`/`b_vv` unconditionally and
 /// has no streaming fallback — the MO-side blocks are dense by construction
-/// and the only knob that would shrink them (`mo_stream_chunk_for`) bounds the
+/// and the stream's chunk ([`MO_STREAM_CHUNK`]) bounds the
 /// TRANSIENT, not the output tensor. So a pool that cannot cover it must
 /// refuse up front with an occupancy breakdown naming the dominant plane,
 /// which is the entire acceptance criterion, rather than walk into the
@@ -323,7 +324,7 @@ pub(crate) fn charge_mo_side(
 /// 1. Its size reads `rayon::current_num_threads()`, which is not a
 ///    configuration. A HARD gate on it would make ADMISSION depend on
 ///    `RAYON_NUM_THREADS` — the same class of nondeterminism that
-///    `mo_stream_chunk_for`'s doc forbids for widths, and that `19ade072`
+///    [`MO_STREAM_CHUNK`]'s doc forbids for widths, and that `19ade072`
 ///    removed from the KS grid batch width. A job that runs on 4 threads and
 ///    is refused on 12 is a refusal the pre-migration tree does not make.
 /// 2. The fallback is real: rayon's work-stealing means the transient is
@@ -647,36 +648,21 @@ pub(crate) const PAR_MO_TRANSFORM_WORK_THRESHOLD: usize = 200_000;
 /// transient). 256 keeps the dressing GEMM's inner dimension wide (k = 256)
 /// while bounding the panel.
 ///
-/// # Why this stays a COMPILE-TIME constant, unlike the other band widths
+/// # Why this is a compile-time constant, not a budget-derived width
 ///
-/// The memory-limits work (2026-07-25) converted ferric's hardcoded band
-/// constants to budget-derived widths — `DIPOLE_BAND_BYTES`, the Lanczos panel
-/// fallback, `max_vecs = 3·naux`. This one is deliberately NOT converted, and
-/// the reason is numerical, not effort.
+/// The dressing step accumulates each chunk into the same output (`β = 1`), so
+/// the chunk is the k-blocking of that sum: another chunk groups the terms
+/// differently and moves the last bits. A width that followed the budget would
+/// make an RI-MP2 energy depend on the memory it was given. The transient is
+/// at most `256 · width · 8` bytes and never larger than the output it fills,
+/// so a smaller one would reclaim little.
 ///
-/// The dressing step below is
-/// `par_gemm(1.0, &msub, &mo_blk.view(), 1.0, &mut b_flat)` — **beta = 1**, i.e.
-/// each chunk accumulates a partial sum into the same output. `MO_STREAM_CHUNK`
-/// is therefore the k-blocking of that reduction, and k-blocking is an
-/// ACCURACY-and-DETERMINISM knob: summing the k axis in fixed-size blocks is a
-/// coarse pairwise summation, so changing the block size changes the rounding.
-/// `three_index_source.rs`'s `DRESS_ROW_BLOCK` documents the measured effect
-/// (every odd split perturbed a GEMM by ~7e-15; k-blocking there was 1.19-3.9x
-/// MORE accurate than full-k).
+/// A multiple of the auxiliary grid's block
+/// ([`ferric_tensors::grid::AUX_BLOCK`]), so a chunk of a triangular factor
+/// starts on a block of output rows.
 ///
-/// A budget-derived width here would make every RI-MP2 energy depend on the
-/// machine's free memory at launch — a silent, unreproducible perturbation of
-/// the last digits. The transient it bounds is only `256 · width · 8` bytes
-/// (a few MB at production width), so there is nothing meaningful to reclaim
-/// even if it were safe.
-///
-/// If this ever does need to shrink under memory pressure, the width must be
-/// pinned per-run and logged (like the resolved budget itself), never derived
-/// from ambient free memory — and it must be EVEN, per `DRESS_ROW_BLOCK`.
-///
-/// NOTE the MO-transform loop that fills `mo_blk` is order-INSENSITIVE (each
-/// `q` writes a disjoint output row, no accumulation), so only the dressing
-/// GEMM constrains this value.
+/// The MO-transform loop that fills the chunk writes one disjoint output row
+/// per `q` and accumulates nothing, so only the dressing constrains this value.
 pub const MO_STREAM_CHUNK: usize = 256;
 
 /// Bytes of the `mo_blk` chunk an unbudgeted [`stream_dressed_mo_band`] holds
@@ -690,105 +676,10 @@ pub fn mo_stream_scratch_bytes(naux: usize, width: usize) -> usize {
         .saturating_mul(8)
 }
 
-/// Smallest budget-derived chunk. Never go below this: the dressing GEMM's
-/// inner dimension is the chunk width, so a very small width both destroys
-/// BLAS3 efficiency and maximizes the number of partial sums accumulated into
-/// `b_flat` (more blocks = more rounding events).
-const MO_STREAM_CHUNK_MIN: usize = 32;
-
-/// `FERRIC_MO_STREAM_TRACE`: log the resolved MO-stream chunk width. Useful
-/// when reconciling last-digit differences between runs at different budgets.
-static MO_STREAM_TRACE: ferric_core::config::ConfigVar<bool> = ferric_core::config::ConfigVar {
-    env_name: "FERRIC_MO_STREAM_TRACE",
-    default: false,
-    parse: ferric_core::config::parse_toggle,
-    validate: ferric_core::config::accept_any,
-};
-
-/// Aux-row chunk for the streamed MO transform, derived from the resolved
-/// memory budget.
-///
-/// The transient this bounds is `chunk · width · 8` bytes (`width = nleft ·
-/// nright`). Each row is charged twice: the second row is an allowance, not
-/// the size of the raw AO slab, which is `nao²` wide per row and belongs to
-/// the source's block (sized by the source tier). A budget share of 1/8 is taken so this transient never crowds out the
-/// `b_flat` output it is filling, which is `naux · width · 8` and typically
-/// far larger.
-///
-/// # This width changes results — deliberately, and reproducibly
-///
-/// The dressing step is
-/// `par_gemm(1.0, &msub, &mo_blk.view(), 1.0, &mut b_flat)` — **beta = 1** — so
-/// the chunk width is the k-blocking of a partial-sum accumulation, and
-/// k-blocking is an accuracy knob, not only a memory one. Changing it perturbs
-/// the last digits (`three_index_source.rs`'s `DRESS_ROW_BLOCK` measured ~7e-15
-/// from an odd-vs-even split; blocked summation is a coarse pairwise sum, so
-/// *more* blocks is usually slightly MORE accurate, not less).
-///
-/// Two properties keep that safe to depend on a budget:
-///
-/// 1. **Deterministic.** The width is a pure function of `(width, budget)`,
-///    and the drivers pass the numeric budget ([`mo_stream_budget`]): the set
-///    one, else the fixed nominal one, never live memory or the thread count.
-/// 2. **Even.** Rounded down to a multiple of 2, floored at
-///    [`MO_STREAM_CHUNK_MIN`]. Odd splits perturb a GEMM on this hardware via a
-///    2-wide SIMD accumulation effect (measured in `DRESS_ROW_BLOCK`'s doc:
-///    every odd block size differed, every even one was exact).
-///
-/// The consequence a user must understand: **two runs of the same system at
-/// different `budget_gb` may differ in the last digits.** That is the price of
-/// letting the budget bound this transient. Runs at the same budget are
-/// bit-identical, and the resolved width is logged under `FERRIC_MO_STREAM_TRACE`.
-/// Test-only re-export of [`mo_stream_chunk_for`] for the budget contracts in
-/// `tests/mwe_mo_stream_chunk_budget.rs`.
-#[doc(hidden)]
-pub fn mo_stream_chunk_for_test(width: usize, budget_bytes: usize) -> usize {
-    mo_stream_chunk_for(width, budget_bytes)
-}
-
-/// Whether the budget-derived `chunk` collapsed to [`MO_STREAM_CHUNK_MIN`]
-/// below the width an ample budget gives for `naux` aux rows.
-pub(crate) fn mo_stream_chunk_collapsed(chunk: usize, naux: usize) -> bool {
-    chunk <= MO_STREAM_CHUNK_MIN && chunk < MO_STREAM_CHUNK.min(naux)
-}
-
-/// The budget the aux chunk of a run's MO stream is sized from: the numeric
-/// one of `explicit`, with the chunk it gives `naux` rows of `width` MO pairs
-/// recorded ([`ferric_core::memory::choices`]). What is live does not enter:
-/// the chunk is a transient of at most [`MO_STREAM_CHUNK`] rows, beside a
-/// factor that the run's admission has already checked.
-pub(crate) fn mo_stream_budget(explicit: Option<usize>, naux: usize, width: usize) -> usize {
-    use ferric_core::memory::choices;
-    const SITE: &str = "mo-stream-chunk";
-    let budget = ferric_core::memory::resolve_numeric_budget(explicit);
-    let (chunk, full) = (
-        mo_stream_chunk_for(width, budget.bytes).min(naux),
-        MO_STREAM_CHUNK.min(naux),
-    );
-    let chosen = format!("{naux} aux rows dressed {chunk} at a time");
-    if chunk < full {
-        choices::record_narrowed(SITE, chosen, budget, format!("{full} do not fit"));
-    } else {
-        choices::record(SITE, chosen, budget);
-    }
-    budget.bytes
-}
-
-pub(crate) fn mo_stream_chunk_for(width: usize, budget_bytes: usize) -> usize {
-    // Two rows of `width` per chunk row: the MO block being filled, and an
-    // allowance. The raw AO slab belongs to the source's block, not to this share.
-    let per_row_bytes = width.max(1).saturating_mul(8).saturating_mul(2);
-    // Never exceed the historical default: a wider chunk buys no accuracy and
-    // only enlarges the transient. Keeping the ceiling at MO_STREAM_CHUNK also
-    // means an ample budget reproduces the pre-existing numerics EXACTLY, so
-    // only memory-constrained runs see any change at all. Even (see property 2
-    // above), never below MO_STREAM_CHUNK_MIN.
-    ferric_core::memory::plan::WidthRule {
-        min: MO_STREAM_CHUNK_MIN,
-        max: MO_STREAM_CHUNK,
-        align: 2,
-    }
-    .width_within(budget_bytes / 8, per_row_bytes)
+/// Rows of `nov` MO pairs a dressing chunk holds: [`MO_STREAM_CHUNK`] whatever
+/// the budget. Kept for `laplace_os.rs`, which still asks per budget.
+pub(crate) const fn mo_stream_chunk_for(_width: usize, _budget_bytes: usize) -> usize {
+    MO_STREAM_CHUNK
 }
 
 /// Canonical streamed + dressed MO 3-index tensor builder: `B^P_{pq} = Σ_Q
@@ -824,14 +715,13 @@ pub fn stream_dressed_mo_band(
     c_right: &Array2<f64>,
     output_band: Option<(usize, usize)>,
 ) -> Result<Array2<f64>, FerricError> {
-    stream_dressed_mo_band_budgeted(src, v_inv_sqrt, c_left, c_right, output_band, None)
+    // Chunks sit at global multiples of the chunk (crate::mo_factors), so the
+    // source's block size, and so its tier, does not change the bits.
+    let pair = [crate::mo_factors::MoPair::new(c_left, c_right)];
+    let mut out =
+        crate::mo_factors::dressed_mo_blocks(src, v_inv_sqrt, &pair, output_band, MO_STREAM_CHUNK)?;
+    Ok(out.pop().expect("one pair in, one block out"))
 }
-
-/// Row alignment of [`DressRows::chunk`]'s start row, counted from the output
-/// band's first row: a multiple of the OpenBLAS DGEMM register-tile heights,
-/// which keeps the skipped product's bits (checked by
-/// `dress_rows_skip_is_the_dense_product_bit_for_bit`).
-const DRESS_ROW_ALIGN: usize = 32;
 
 /// The rows of a dressing matrix that can be nonzero, column by column, so
 /// the MO stream's `b[P,:] += M[P, Qchunk] · mo[Qchunk,:]` skips the rows that
@@ -842,9 +732,10 @@ const DRESS_ROW_ALIGN: usize = 32;
 /// keeps every row.
 ///
 /// Exact: a skipped row receives `Σ 0·x = 0` in the dense product, so leaving
-/// it out changes no value. The kept rows run the same GEMM over the same
-/// chunk columns, from a start row aligned to [`DRESS_ROW_ALIGN`], so they
-/// keep the dense call's bits.
+/// it out changes no value. The rows run in blocks of the auxiliary grid
+/// (counted from global aux row 0), one GEMM each, and a block that is only
+/// partly zero runs whole, so the GEMMs of a kept row do not depend on which
+/// rows are skipped or on the rows the output band holds beyond its block.
 pub(crate) struct DressRows {
     /// `first[q]` = the first row with `M[row, q] != 0`, or `nrows` if none.
     first: Vec<usize>,
@@ -861,12 +752,12 @@ impl DressRows {
     }
 
     /// `b[P - band_p0, :] += m[P, q0..q1] · mo` for the output rows `P` in
-    /// `[band_p0, band_p1)` that can be nonzero for this chunk, through
-    /// [`ferric_core::linalg::par_gemm_into`] (fixed column blocks, so the
-    /// bits do not depend on the thread count).
+    /// `[band_p0, band_p1)` that can be nonzero for this chunk: one GEMM per
+    /// block of the auxiliary grid and `tile` columns, the column tiles over
+    /// the rayon pool.
     pub(crate) fn chunk(
         &self,
-        m: &Array2<f64>,
+        (m, tile): (&Array2<f64>, usize),
         (band_p0, band_p1): (usize, usize),
         (q0, q1): (usize, usize),
         mo: &ndarray::ArrayView2<'_, f64>,
@@ -881,84 +772,19 @@ impl DressRows {
         if row0 == band_p1 {
             return;
         }
-        // Start on a multiple of DRESS_ROW_ALIGN from the band's first row, so
-        // every kept row sits at the same offset inside the BLAS register tile
-        // as in the dense call: a row at another offset can land in an edge
-        // kernel whose summation differs in the last bit.
-        let row0 = band_p0 + (row0 - band_p0) / DRESS_ROW_ALIGN * DRESS_ROW_ALIGN;
+        let grid = Grid::aux(m.nrows());
+        let row0 = grid.cover(row0, band_p1).0.max(band_p0);
         let msub = m.slice(ndarray::s![row0..band_p1, q0..q1]);
         let out = b.slice_mut(ndarray::s![row0 - band_p0.., ..]);
-        ferric_core::linalg::par_gemm_into(1.0, &msub, mo, 1.0, out);
+        grid.par_gemm_rows((row0, tile), 1.0, &msub, mo, 1.0, out);
     }
-}
-
-/// Budget-aware [`stream_dressed_mo_band`].
-///
-/// `memory_budget_bytes = None` keeps the historical fixed
-/// `MO_STREAM_CHUNK`, so every existing caller is bit-identical. `Some(b)`
-/// derives the chunk width from `b` via `mo_stream_chunk_for` — which caps at
-/// `MO_STREAM_CHUNK`, so an ample budget is ALSO bit-identical and only
-/// memory-constrained runs narrow the chunk. See `mo_stream_chunk_for` for
-/// why narrowing changes the last digits and why that is safe to depend on.
-pub fn stream_dressed_mo_band_budgeted(
-    src: &mut ThreeIndexSource,
-    v_inv_sqrt: &Array2<f64>,
-    c_left: &Array2<f64>,
-    c_right: &Array2<f64>,
-    output_band: Option<(usize, usize)>,
-    memory_budget_bytes: Option<usize>,
-) -> Result<Array2<f64>, FerricError> {
-    let naux = src.naux();
-    let (band_p0, band_p1) = output_band.unwrap_or((0, naux));
-    let nleft = c_left.ncols();
-    let nright = c_right.ncols();
-    let width = nleft * nright;
-
-    // Fixed 256 when no budget is supplied (bit-identical to the historical
-    // path); budget-derived, deterministic, and EVEN otherwise.
-    let chunk = match memory_budget_bytes {
-        Some(b) => mo_stream_chunk_for(width, b),
-        None => MO_STREAM_CHUNK,
-    };
-    if MO_STREAM_TRACE.toggle() {
-        eprintln!(
-            "[MO stream] width={width} chunk={chunk} budget={:?} GB -- the chunk \
-             k-blocks a beta=1 accumulation, so pin [memory] budget_gb to pin \
-             the last digits",
-            memory_budget_bytes.map(|b| b as f64 / 1e9),
-        );
-    }
-
-    if let Some(b) = memory_budget_bytes {
-        if mo_stream_chunk_collapsed(chunk, naux) {
-            ferric_core::memory::warn_width_collapsed(
-                "RI MO-stream aux chunk",
-                chunk,
-                MO_STREAM_CHUNK.min(naux),
-                b / 8,
-                "the V^-1/2 dressing runs in its narrowest aux chunks (less BLAS3 reuse; the \
-                 chunk k-blocks the dressing sum, so the last digits differ from an ample budget)",
-            );
-        }
-    }
-    // Chunks sit at global multiples of `chunk` (crate::mo_factors), so the
-    // source's block size, and so its tier, does not change the bits.
-    let pair = [crate::mo_factors::MoPair::new(c_left, c_right)];
-    let mut out = crate::mo_factors::dressed_mo_blocks(
-        src,
-        v_inv_sqrt,
-        &pair,
-        Some((band_p0, band_p1)),
-        chunk,
-    )?;
-    Ok(out.pop().expect("one pair in, one block out"))
 }
 
 /// MO-transform raw AO rows: `mo[q, l·nright + r] = (c_leftᵀ (Q|μν) c_right)[l, r]`
 /// for each row `q` of `rows` (shape `(qc, nao, nao)`), returned as
 /// `(qc, nleft·nright)`.
 ///
-/// The per-row kernel of [`stream_dressed_mo_band_budgeted`] and of the MPI
+/// The per-row kernel of [`stream_dressed_mo_band`] and of the MPI
 /// aux-band fill (`crate::mpi_rimp2`): each row is two BLAS3 products on its
 /// own AO slab and writes its own output row, so a row's bits do not depend
 /// on which other rows share the call, the chunking, or the thread count.
@@ -989,7 +815,10 @@ pub(crate) fn mo_transform_rows_into(
 /// [`mo_transform_rows_into`] for several pairs at once, `outs[k]` for
 /// `pairs[k]`. Pairs with the same (one and the same array) `c_left` share the
 /// first product of each row, which one worker holds for one row at a time
-/// (`nleft·nao`): a row's bits are those of the pair transformed alone.
+/// (one block of [`crate::mo_factors::HALF_BLOCK`] left orbitals by `nao`): a
+/// row's bits are those of the pair transformed alone. A pair that wants some
+/// of its left orbitals runs the whole blocks that hold them, so an orbital's
+/// bits do not depend on the others that are wanted.
 ///
 /// Each row of `rows` owns its output rows and reads only its own AO slab.
 /// Serial below [`PAR_MO_TRANSFORM_WORK_THRESHOLD`], over rayon with BLAS at
@@ -1021,11 +850,22 @@ pub(crate) fn mo_transform_pairs_into(
             // nocc=15 vs nvir=393). PySCF's ao2mo (nr_ao2mo.c), Psi4's DFMP2
             // form_Aia and NWChem's XF3cI_Step12b also take the occupied index
             // first, as does the SCF DF-K build (df_k.rs, build_from_occ_impl).
-            let half = p.left.t().dot(&rows.slice(ndarray::s![q, .., ..]));
-            for k in (first..pairs.len()).filter(|&k| lead[k] == first) {
-                let mo = half.dot(pairs[k].right); // (nleft, nright)
-                let flat = mo.into_shape_with_order(outs[k].len());
-                outs[k].assign(&flat.expect("a GEMM result is contiguous"));
+            let grid = Grid::new(p.left.ncols(), crate::mo_factors::HALF_BLOCK);
+            let (l0, l1) = p.rows();
+            let (c0, c1) = grid.cover(l0, l1);
+            for (b0, b1) in grid.within(c0, c1) {
+                let left = p.left.slice(ndarray::s![.., b0..b1]);
+                let half = left.t().dot(&rows.slice(ndarray::s![q, .., ..]));
+                let (lo, hi) = (b0.max(l0), b1.min(l1));
+                for k in (first..pairs.len()).filter(|&k| lead[k] == first) {
+                    let nright = pairs[k].right.ncols();
+                    let mo = half.dot(pairs[k].right); // (b1 - b0, nright)
+                    let mut out = outs[k]
+                        .slice_mut(ndarray::s![(lo - l0) * nright..(hi - l0) * nright])
+                        .into_shape_with_order((hi - lo, nright))
+                        .expect("an output row is contiguous");
+                    out.assign(&mo.slice(ndarray::s![lo - b0..hi - b0, ..]));
+                }
             }
         }
     };
@@ -1427,14 +1267,8 @@ pub fn ri_mp2_spin_components_fitted(
         mo_side_alloc_bytes(prep.naux, nocc, nvir, false),
     );
     let tok = prep.acc.begin("MO transform B[P,ia]");
-    let b_flat = stream_dressed_mo_band_budgeted(
-        &mut prep.src,
-        &prep.dress,
-        &prep.c_occ,
-        &prep.c_vir,
-        None,
-        Some(prep.stream_budget),
-    )?; // (naux, nocc*nvir)
+    let b_flat =
+        stream_dressed_mo_band(&mut prep.src, &prep.dress, &prep.c_occ, &prep.c_vir, None)?; // (naux, nocc*nvir)
     prep.acc.stop(tok);
     let RiMp2Prep {
         src, dims, mut acc, ..
@@ -1511,10 +1345,7 @@ pub fn ri_mp2_energy_fitted(
             let src = OvSource {
                 naux,
                 nao: obs.nbasis(),
-                chunk: mo_stream_chunk_for(
-                    nocc * nvir,
-                    mo_stream_budget(config.memory_budget_bytes, naux, nocc * nvir),
-                ),
+                chunk: MO_STREAM_CHUNK,
             };
             OvStorePlan::decide("RI-MP2", &[(naux, nocc, nvir)], budget)?.beside_source(src, budget)
         },
@@ -1525,21 +1356,18 @@ pub fn ri_mp2_energy_fitted(
         c_vir,
         dress,
         src,
-        stream_budget,
         admitted: plan,
         mut acc,
         ..
     } = prep;
-    let (nocc, nvir, _, _) = dims;
     let _charge = plan.charge("RI-MP2 B(P|ia), g_i");
-    let chunk = mo_stream_chunk_for(nocc * nvir, stream_budget);
     let src = std::cell::RefCell::new(Some(src));
     let tok = acc.begin("MO transform B(P|ia)");
     let mut b = crate::mo_factors::ov_panels(
         &src,
         &dress,
         &[MoPair::new(&c_occ, &c_vir)],
-        chunk,
+        MO_STREAM_CHUNK,
         &plan.residency,
         "RI-MP2 B(P|ia) occupied panels",
     )?
@@ -1818,8 +1646,6 @@ struct RiMp2Prep<A> {
     c_vir: Array2<f64>,
     dress: Array2<f64>,
     src: ThreeIndexSource,
-    /// The budget of the MO stream's aux chunk ([`mo_stream_budget`]).
-    stream_budget: usize,
     admitted: A,
     acc: ferric_core::timing::ReportOnDrop,
 }
@@ -1894,7 +1720,6 @@ impl<A> RiMp2Prep<A> {
         acc.stop(tok);
 
         let naux = dfbs.nbasis();
-        let stream_budget = mo_stream_budget(config.memory_budget_bytes, naux, nocc * nvir);
         let (admitted, source_budget) = admit(naux, nocc, nvir)?;
         // Rotated shells for a generally contracted basis
         // (rotated_three_index_basis): the raw tensor, its screen and the MO
@@ -1940,7 +1765,6 @@ impl<A> RiMp2Prep<A> {
             c_vir,
             dress,
             src,
-            stream_budget,
             admitted,
             acc,
         })
@@ -2240,7 +2064,7 @@ pub fn spin_components_cpu_at_width(
             // G_i over the j >= i tail only: g_i[a, (j-i)*nvir + b] = (ia|jb).
             let b_i = b_ov.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
             let b_tail = b_ov.slice(ndarray::s![.., i * nvir..]);
-            b_i.t().dot(&b_tail)
+            pair_block(&b_i, &b_tail, (i, nvir))
         },
         eps,
         (nocc, nvir, first_occ, nocc_total),
@@ -2378,10 +2202,56 @@ pub struct SignedBOv<'a> {
     pub neg: &'a Array2<f64>,
 }
 
+/// Fewest columns of a pair-energy GEMM.
+const PAIR_COLUMNS: usize = 256;
+
+/// The blocks of right occupied orbitals (`nvir` columns each) the pair loops
+/// form `g_i` in: whole orbitals, at least [`PAIR_COLUMNS`] columns, a multiple
+/// of the dressing's blocks. The orbitals held at once (all, or a panel off
+/// memory) then change no GEMM.
+pub(crate) fn pair_grid(nocc: usize, nvir: usize) -> Grid {
+    Grid::of_items(nocc, nvir, PAIR_COLUMNS)
+}
+
+/// `g = β g + α b_iᵀ b_r`, one GEMM per block of [`pair_grid`]: `b_r` holds
+/// the columns of the right orbitals from `j0` on, `nvr` each.
+pub(crate) fn pair_gemm(
+    alpha: f64,
+    b_i: &ndarray::ArrayView2<'_, f64>,
+    b_r: &ndarray::ArrayView2<'_, f64>,
+    (j0, nvr): (usize, usize),
+    beta: f64,
+    g: &mut ndarray::ArrayViewMut2<'_, f64>,
+) {
+    let j1 = j0 + b_r.ncols().checked_div(nvr).unwrap_or(0);
+    for (a, b) in pair_grid(j1, nvr).within(j0, j1) {
+        let cols = ndarray::s![.., (a - j0) * nvr..(b - j0) * nvr];
+        ndarray::linalg::general_mat_mul(
+            alpha,
+            &b_i.t(),
+            &b_r.slice(cols),
+            beta,
+            &mut g.slice_mut(cols),
+        );
+    }
+}
+
+/// `b_iᵀ b_r` by [`pair_gemm`].
+pub(crate) fn pair_block(
+    b_i: &ndarray::ArrayView2<'_, f64>,
+    b_r: &ndarray::ArrayView2<'_, f64>,
+    right: (usize, usize),
+) -> Array2<f64> {
+    let mut g = Array2::zeros((b_i.ncols(), b_r.ncols()));
+    pair_gemm(1.0, b_i, b_r, right, 0.0, &mut g.view_mut());
+    g
+}
+
 /// One block of the signed interaction between two signed factors:
-/// `left.pos[:, lcols]ᵀ right.pos[:, rcols] − left.neg[:, lcols]ᵀ right.neg[:, rcols]`.
+/// `left.pos[:, lcols]ᵀ right.pos[:, rcols] − left.neg[:, lcols]ᵀ right.neg[:, rcols]`
+/// with `rcols = j0·nvr..` (`nvr` columns per right orbital).
 ///
-/// With `left = right` and `lcols = i·nvir..(i+1)·nvir`, `rcols = i·nvir..`,
+/// With `left = right`, `lcols = i·nvir..(i+1)·nvir` and `j0 = i`,
 /// this is the `g_i[a, (j−i)·nvir + b] = (ia|jb)` block the RI-MP2 pair loop
 /// reads; with the alpha and beta factors it is the opposite-spin block
 /// `(ia|JB)`. Two GEMMs where a single factor needs one.
@@ -2389,14 +2259,14 @@ pub fn signed_pair_block(
     left: SignedBOv,
     lcols: std::ops::Range<usize>,
     right: SignedBOv,
-    rcols: std::ops::RangeFrom<usize>,
+    (j0, nvr): (usize, usize),
 ) -> Array2<f64> {
     let lp = left.pos.slice(ndarray::s![.., lcols.clone()]);
-    let rp = right.pos.slice(ndarray::s![.., rcols.clone()]);
-    let mut g = lp.t().dot(&rp);
+    let rp = right.pos.slice(ndarray::s![.., j0 * nvr..]);
+    let mut g = pair_block(&lp, &rp, (j0, nvr));
     let ln = left.neg.slice(ndarray::s![.., lcols]);
-    let rn = right.neg.slice(ndarray::s![.., rcols]);
-    ndarray::linalg::general_mat_mul(-1.0, &ln.t(), &rn, 1.0, &mut g);
+    let rn = right.neg.slice(ndarray::s![.., j0 * nvr..]);
+    pair_gemm(-1.0, &ln, &rn, (j0, nvr), 1.0, &mut g.view_mut());
     g
 }
 
@@ -2415,7 +2285,7 @@ pub fn spin_components_from_signed_b_ov(
     assert_eq!(f.pos.ncols(), nocc * nvir, "signed factor: pos width");
     assert_eq!(f.neg.ncols(), nocc * nvir, "signed factor: neg width");
     spin_components_from_blocks(
-        |i| signed_pair_block(f, i * nvir..(i + 1) * nvir, f, i * nvir..),
+        |i| signed_pair_block(f, i * nvir..(i + 1) * nvir, f, (i, nvir)),
         eps,
         dims,
         None,
@@ -3764,46 +3634,6 @@ pub fn ri_mp2_einsum(
 mod tests {
     use super::*;
 
-    /// The chunk of a run follows the set budget, and without one the nominal
-    /// figure whatever memory is free. The two readings straddle the decision:
-    /// fed to the width directly they give different chunks.
-    #[test]
-    fn mo_stream_chunk_reads_the_numeric_budget_not_free_memory() {
-        if ferric_testkit::pool::rerun_in_own_process() {
-            return;
-        }
-        let _slot = ferric_testkit::pool::CleanSlot::acquire();
-        let (naux, width) = (1000, 50 * 300);
-        let (lean, ample) = (200usize << 20, 64usize << 30);
-        assert!(mo_stream_chunk_for(width, lean) < mo_stream_chunk_for(width, ample));
-        let at = |avail: usize| {
-            ferric_core::memory::override_available_ram_for_test(Some(avail));
-            let chunk = mo_stream_chunk_for(width, mo_stream_budget(None, naux, width));
-            ferric_core::memory::override_available_ram_for_test(None);
-            chunk
-        };
-        assert_eq!((at(lean), at(ample)), (MO_STREAM_CHUNK, MO_STREAM_CHUNK));
-        assert_eq!(mo_stream_budget(Some(lean), naux, width), lean);
-    }
-
-    /// The MO-stream collapse report fires exactly when a tight budget pins
-    /// the chunk at its floor below what an ample budget gives, never when
-    /// the aux count itself is at or below the floor.
-    #[test]
-    fn mo_stream_chunk_collapse_is_reported_only_below_the_ample_width() {
-        let width = 50 * 300;
-        let tight = mo_stream_chunk_for(width, 1 << 20);
-        let ample = mo_stream_chunk_for(width, 64 << 30);
-        assert_eq!((tight, ample), (MO_STREAM_CHUNK_MIN, MO_STREAM_CHUNK));
-        assert!(mo_stream_chunk_collapsed(tight, 1000));
-        assert!(!mo_stream_chunk_collapsed(ample, 1000));
-        assert!(!mo_stream_chunk_collapsed(tight, MO_STREAM_CHUNK_MIN));
-        // an intermediate width is narrowed, not collapsed
-        let mid = mo_stream_chunk_for(width, 8 * 2 * 8 * width * 100);
-        assert!(mid > MO_STREAM_CHUNK_MIN && mid < MO_STREAM_CHUNK);
-        assert!(!mo_stream_chunk_collapsed(mid, 1000));
-    }
-
     /// A deterministic pseudo-random (rows, cols) matrix in [-1, 1).
     fn lcg_matrix(rows: usize, cols: usize, seed: u64) -> Array2<f64> {
         let mut s = seed;
@@ -3815,14 +3645,15 @@ mod tests {
         })
     }
 
-    /// The row-skipping dressing gives the dense product's bits: for a lower
-    /// triangular `M` (the Cholesky `L⁻¹`) and for a dense one, over chunks
-    /// that straddle the diagonal and output bands that start above, inside
-    /// and below a chunk. FAILS if a skipped row could be nonzero (a wrong
-    /// `first` row) or the kept rows' GEMM changes.
+    /// The row-skipping dressing gives the bits of the dressing that skips
+    /// nothing, and a band of whole grid blocks the rows of the full output:
+    /// for a lower triangular `M` (the Cholesky `L⁻¹`) and for a dense one,
+    /// over chunks that straddle the diagonal. FAILS if a skipped row could be
+    /// nonzero (a wrong `first` row) or if a GEMM's rows follow the skip or the
+    /// band.
     #[test]
-    fn dress_rows_skip_is_the_dense_product_bit_for_bit() {
-        let (n, width) = (300, 70);
+    fn dress_rows_skip_and_band_keep_every_bit() {
+        let (n, width, tile) = (300, 70, 32);
         let dense = lcg_matrix(n, n, 1);
         let mut lower = dense.clone();
         for i in 0..n {
@@ -3832,22 +3663,20 @@ mod tests {
         }
         let mo_all = lcg_matrix(n, width, 2);
         for m in [&lower, &dense] {
-            let dress = DressRows::of(m);
-            for band in [(0, n), (1, n - 1), (37, 211), (250, n)] {
-                let mut skip = Array2::<f64>::zeros((band.1 - band.0, width));
-                let mut full = skip.clone();
+            let run = |dress: &DressRows, band: (usize, usize)| {
+                let mut out = Array2::<f64>::zeros((band.1 - band.0, width));
                 for (q0, q1) in [(0, 64), (64, 91), (91, 256), (256, n)] {
-                    let mo = mo_all.slice(ndarray::s![q0..q1, ..]).to_owned();
-                    dress.chunk(m, band, (q0, q1), &mo.view(), skip.view_mut());
-                    let msub = m.slice(ndarray::s![band.0..band.1, q0..q1]);
-                    ferric_core::linalg::par_gemm(1.0, &msub, &mo.view(), 1.0, &mut full);
+                    let mo = mo_all.slice(ndarray::s![q0..q1, ..]);
+                    dress.chunk((m, tile), band, (q0, q1), &mo, out.view_mut());
                 }
-                assert!(
-                    skip.iter()
-                        .zip(&full)
-                        .all(|(a, b)| a.to_bits() == b.to_bits()),
-                    "band {band:?}: the row skip changed bits"
-                );
+                out
+            };
+            let all = run(&DressRows { first: vec![0; n] }, (0, n));
+            let want = m.dot(&mo_all);
+            assert!(all.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-11));
+            for band in [(0, n), (128, n), (128, 256), (256, n)] {
+                let rows = all.slice(ndarray::s![band.0..band.1, ..]);
+                assert!(run(&DressRows::of(m), band) == rows, "band {band:?}");
             }
         }
         assert_eq!(DressRows::of(&lower).first[5], 5);

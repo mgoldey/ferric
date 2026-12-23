@@ -31,9 +31,7 @@
 //!
 //! # The contract this pins
 //!
-//! The sibling path already states the correct rule, in
-//! `rimp2::mo_stream_chunk_for`'s doc and `mwe_mo_stream_chunk_budget.rs`
-//! CONTRACT 5: a k-blocking width may derive from the BUDGET (same config →
+//! A k-blocking width may derive from the BUDGET (same config →
 //! same answer) but never from the ambient thread count, free memory, or wall
 //! clock. Pin the budget and the numerics are pinned with it.
 //!

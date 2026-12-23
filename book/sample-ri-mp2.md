@@ -219,13 +219,10 @@ Two choices make the energy independent of the thread count.
 - Each $i$ task returns its partial sums, and the partials are added in
   order of $i$ on one thread. A parallel reduction would combine them in a
   tree whose shape depends on the number of workers.
-- The auxiliary chunk width of the transform is a function of the memory
-  budget and the problem size only
-  (`ferric-mp2/src/rimp2.rs::mo_stream_chunk_for`). The dressing step
-  accumulates into $B$ chunk by chunk, so the width sets the order of a
-  floating-point sum. At an ample budget the width is the constant
-  `MO_STREAM_CHUNK`. Two runs at different `[memory] budget_gb` can differ in
-  the last digits; two runs at the same budget are bit-identical.
+- Every matrix product of the transform, the dressing and the pair loop covers
+  a block of a grid set by the problem size (`ferric-tensors/src/grid.rs::Grid`),
+  and the dressing sums the auxiliary index in chunks of
+  `MO_STREAM_CHUNK` rows. A memory budget changes no bit of the energy.
 
 ## 10.1.5 Memory
 
