@@ -164,7 +164,8 @@ fn ring_log_det_summands(
         run_ranks(ranks, |comm| {
             let driver = Driver::enter(comm)?;
             let fill = |p0: usize, mut out: ArrayViewMut2<'_, f64>| {
-                out.assign(&b.slice(s![p0..p0 + out.nrows(), ..]));
+                let rows = out.nrows();
+                out.assign(&b.slice(s![p0..p0 + rows, ..]));
                 Ok(())
             };
             let residency = Residency::memory(plan.widths().panel_rows);

@@ -394,7 +394,8 @@ impl PyPanels {
         let a: Array2<f64> = a.as_array().to_owned();
         let (rows, cols) = a.dim();
         let p = Panels::build(rows, cols, what, &r, move |r0, mut out| {
-            out.assign(&a.slice(s![r0..r0 + out.nrows(), ..]));
+            let rows = out.nrows();
+            out.assign(&a.slice(s![r0..r0 + rows, ..]));
             Ok(())
         })
         .map_err(make_err)?;

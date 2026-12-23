@@ -101,7 +101,8 @@ impl Case {
                 };
                 let (n, cols) = x.dim();
                 let fill = move |r0: usize, mut v: ndarray::ArrayViewMut2<'_, f64>| {
-                    v.assign(&x.slice(ndarray::s![r0..r0 + v.nrows(), ..]));
+                    let rows = v.nrows();
+                    v.assign(&x.slice(ndarray::s![r0..r0 + rows, ..]));
                     Ok(())
                 };
                 let built = Panels::build(n, cols, "operand", &at, fill)?;

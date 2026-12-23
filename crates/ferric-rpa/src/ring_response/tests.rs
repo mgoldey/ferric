@@ -40,7 +40,8 @@ impl Case {
     }
 
     fn fill(&self, p0: usize, mut out: ArrayViewMut2<'_, f64>) -> Result<(), FerricError> {
-        out.assign(&self.b.slice(s![p0..p0 + out.nrows(), ..]));
+        let rows = out.nrows();
+        out.assign(&self.b.slice(s![p0..p0 + rows, ..]));
         Ok(())
     }
 }

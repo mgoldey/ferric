@@ -101,7 +101,8 @@ fn out_of_core(
     };
     let y = y.view().into_shape_with_order((n, cols)).unwrap();
     let mut y = Panels::build(n, cols, "operand", &at, |r0, mut v| {
-        v.assign(&y.slice(ndarray::s![r0..r0 + v.nrows(), ..]));
+        let rows = v.nrows();
+        v.assign(&y.slice(ndarray::s![r0..r0 + rows, ..]));
         Ok(())
     })?;
     let operands = vec![Source::Memory(x.view()), Source::Panels(&mut y)];
