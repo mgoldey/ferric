@@ -13,6 +13,7 @@ mod cas;
 mod cdft;
 mod config;
 pub mod error;
+mod f12;
 pub mod geom_resume;
 mod gpu_flag;
 mod info_text;
@@ -824,6 +825,7 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
     config.gc_rotation = s.gc_rotation_resolved().map_err(CliError::msg)?;
     config.jk_digest = s.jk_digest_resolved().map_err(CliError::msg)?;
     config.gc_kernel = s.gc_kernel_resolved().map_err(CliError::msg)?;
+    config.ri_k_local = s.ri_k_local_resolved().map_err(CliError::msg)?;
     Ok(config)
 }
 
@@ -1354,6 +1356,8 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
                 "ri_j_task": rhf_config.ri_j_task.as_str(),
                 // As requested (`null` = default).
                 "ri_k_precision": rhf_config.ri_k_precision.map(|p| p.as_str()),
+                // As requested (`null` = FERRIC_RI_K_LOCAL, then off).
+                "ri_k_local": rhf_config.ri_k_local,
                 // The EFFECTIVE J/K route (what the SCF builds), not the
                 // raw `[scf] jk` key: rs-mp2-rpa with no `jk` is "rijk", and
                 // a `k_builder` that density fitting overrides is null.
@@ -3297,6 +3301,86 @@ fn print_lmp2_certificate(cert: &ferric_mp2::lmp2_certificate::Lmp2Certificate) 
     for w in &cert.solver_warnings {
         println!("  PCG solver warning: {w}");
     }
+    if let Some(m) = &cert.mask_certificate {
+        for line in mask_certificate_lines(m) {
+            println!("{line}");
+        }
+    }
+}
+
+/// `x` printed by `fmt` (nearest) and moved one `unit` of the last printed
+/// digit outward when that rounded inward: the printed number is `>= x` for
+/// `up`, `<= x` otherwise. `unit` reads the printed text, whose exponent sets
+/// the last digit in `e` notation.
+fn round_outward(
+    x: f64,
+    up: bool,
+    fmt: impl Fn(f64) -> String,
+    unit: impl Fn(&str) -> f64,
+) -> String {
+    let text = fmt(x);
+    let shown: f64 = text.parse().unwrap_or(f64::NAN);
+    if up && shown < x {
+        fmt(shown + unit(&text))
+    } else if !up && shown > x {
+        fmt(shown - unit(&text))
+    } else {
+        text
+    }
+}
+
+/// [`round_outward`] in `e` notation with `digits` decimals.
+fn sci_outward(x: f64, digits: usize, up: bool) -> String {
+    round_outward(
+        x,
+        up,
+        |v| format!("{v:.digits$e}"),
+        |text| {
+            let exp = text.split_once('e').map_or("0", |(_, e)| e);
+            format!("1e{}", exp.parse::<i32>().unwrap_or(0) - digits as i32)
+                .parse()
+                .unwrap_or(0.0)
+        },
+    )
+}
+
+/// [`round_outward`] with ten decimals (energies, Ha).
+fn energy_outward(x: f64, up: bool) -> String {
+    round_outward(x, up, |v| format!("{v:.10}"), |_| 1e-10)
+}
+
+/// The printout lines of a Hylleraas mask certificate: the bounds and the
+/// interval on the unmasked energy (rounded outward), the corrected energy,
+/// the near set and the cost, and what the interval does and does not cover.
+fn mask_certificate_lines(m: &ferric_mp2::lmp2_mask_certificate::MaskCertificate) -> Vec<String> {
+    vec![
+        format!(
+            "  mask certificate      = error in [{}, {}] Ha, estimate {:.3e} Ha",
+            sci_outward(m.lower_bound, 3, false),
+            sci_outward(m.upper_bound, 3, true),
+            m.error_estimate
+        ),
+        format!(
+            "  unmasked E_corr*      = [{}, {}] Ha; E_corr - estimate = {:.10} Ha",
+            energy_outward(m.e_corr_interval[0], false),
+            energy_outward(m.e_corr_interval[1], true),
+            m.e_corr_corrected
+        ),
+        format!(
+            "  certificate cost      = {:.3} s; near set {} of {} dropped ({} kept); \
+             near/far bound {}/{} Ha",
+            m.t_s,
+            m.n_near,
+            m.n_near + m.n_far,
+            m.n_kept,
+            sci_outward(m.near_upper, 2, true),
+            sci_outward(m.far_upper, 2, true)
+        ),
+        format!(
+            "  certificate bounds    = {}",
+            ferric_mp2::lmp2_mask_certificate::SCOPE
+        ),
+    ]
 }
 
 /// `method.kind = "rimp2"` with `[local] scheme = "amplitude-threshold"`:
@@ -3543,7 +3627,11 @@ fn run_rimp2(
     );
     println!("  MP2 corr   = {:.10} Hartree", mp2_result.mp2_corr);
     println!("  Total      = {:.10} Hartree", mp2_result.total_energy);
-    let cert = print_certificate(&ferric_mp2::certificate::with_rimp2_envelope(
+    let f12_out = f12::run_if_requested(cfg, mol, bs, result, mp2_config.frozen_core)?;
+    if let Some(o) = &f12_out {
+        o.print(mp2_result.mp2_corr, mp2_result.total_energy);
+    }
+    let cert = ferric_mp2::certificate::with_rimp2_envelope(
         {
             let c = ferric_mp2::certificate::rimp2_certificate(
                 scf_cert,
@@ -3562,17 +3650,22 @@ fn run_rimp2(
         mol,
         bs,
         &aux_bs,
-    ));
+    );
+    let cert = f12::certify(cert, f12_out.as_ref());
+    let cert = print_certificate(&cert);
     if let Some(rl) = ferric_scf::runlog::log() {
         // The ANSWER, not the SCF reference `run_end` carries. `scf_converged`
         // travels with it because an MP2 number built on an unconverged
         // reference must not be quoted -- the warning below says so on stderr,
         // and a machine reading the log needs the same signal.
+        let f12_e = f12_out.as_ref().map_or(0.0, |o| o.result.total());
         rl.result(
             "rimp2",
-            mp2_result.total_energy,
+            mp2_result.total_energy + f12_e,
             serde_json::json!({
-                "e_corr": mp2_result.mp2_corr,
+                "e_corr": mp2_result.mp2_corr + f12_e,
+                "e_mp2_corr": mp2_result.mp2_corr,
+                "f12": f12_out.as_ref().map(f12::F12Outcome::to_json),
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,
                 "local": local_json(None),
@@ -10268,7 +10361,32 @@ fn run_tddft_arm(
 
 #[cfg(test)]
 mod local_printout_tests {
-    use super::{local_json, local_reference_lines, model_label, LocalPrint};
+    use super::{
+        energy_outward, local_json, local_reference_lines, model_label, sci_outward, LocalPrint,
+    };
+
+    /// A printed bound must still be one: nearest rounding prints the upper
+    /// bound 1.2344e-4 as 1.234e-4, below it.
+    #[test]
+    fn mask_certificate_bounds_print_rounded_outward() {
+        assert_eq!(sci_outward(1.2344e-4, 3, true), "1.235e-4");
+        assert_eq!(sci_outward(1.2346e-4, 3, false), "1.234e-4");
+        assert_eq!(sci_outward(9.9991e-4, 3, true), "1.000e-3");
+        assert_eq!(sci_outward(0.0, 3, false), "0.000e0");
+        assert_eq!(energy_outward(-0.203_456_789_04, true), "-0.2034567890");
+        assert_eq!(energy_outward(-0.203_456_789_04, false), "-0.2034567891");
+        assert_eq!(energy_outward(-0.203_456_789_06, true), "-0.2034567890");
+        for k in 1..2000 {
+            let x = (f64::from(k) * 0.618_033_988_75).fract() * 10f64.powi(k % 13 - 11);
+            for (x, up) in [(x, true), (x, false), (-x, true), (-x, false)] {
+                for text in [sci_outward(x, 3, up), energy_outward(x, up)] {
+                    let shown: f64 = text.parse().unwrap();
+                    let ok = if up { shown >= x } else { shown <= x };
+                    assert!(ok, "{x:e} printed {text} (up = {up})");
+                }
+            }
+        }
+    }
 
     /// With the opt-in reference OFF the printout must say so and must never
     /// show the library's NaN sentinel or a NaN difference.
@@ -10592,6 +10710,7 @@ mod local_printout_tests {
             eps_trust: "measured ...".into(),
             warnings: vec!["w1".into(), "w2".into()],
             solver_warnings: vec!["s1".into()],
+            mask_certificate: None,
         };
         let local = LocalPrint {
             eps: 1e-4,
@@ -10616,7 +10735,7 @@ mod local_printout_tests {
             }
         }
         let fields = cert.fields();
-        assert_eq!(fields.len(), 29);
+        assert_eq!(fields.len(), 30);
         for (k, v) in &fields {
             assert!(same(&back[*k], v), "field {k}: {} vs {v:?}", back[*k]);
         }

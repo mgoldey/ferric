@@ -40,7 +40,8 @@ XC quadrature). OpenBLAS runs there at one thread. That count is the process
 baseline: `ferric-core/src/blas_threads.rs::init_threading` sets it to one
 unless the user set `OPENBLAS_NUM_THREADS`. A larger value multiplies rayon
 threads by BLAS threads and oversubscribes the machine. That is a user
-choice, and the code does not work around it.
+choice, and the code does not work around it. On Windows the baseline is always
+one, and a larger value gets a warning.
 
 Serial sections run outside any rayon region, where the cores would otherwise
 idle: the per-iteration Fock diagonalization, the DIIS commutator and the
@@ -80,7 +81,9 @@ effective_blas_threads(resolve_serial_blas_threads(
 ```
 
 `effective_blas_threads` clamps a request to the build's `MAX_THREADS`, with a
-one-time warning, so the printed count is the count that runs.
+one-time warning, so the printed count is the count that runs. On Windows it
+returns 1: OpenBLAS's thread server there hangs or crashes when two
+calculations use it at once, so rayon does all the threading.
 
 ### Restoring the count
 
@@ -108,11 +111,7 @@ let restore_to = if outer.0 > 0 {
         Err(b) => b,                            // otherwise: the recorded baseline
     }
 };
-let raised = n > 1;
-if raised {
-    raised_scope_enter();                       // counts raised scopes in the whole process
-}
-let _restore = Restore(restore_to, outer, raised);   // restores on drop, also on panic
+let _restore = Restore(restore_to, outer);   // restores on drop, also on panic
 SCOPE.with(|s| s.set((outer.0 + 1, n)));
 set_count(n);
 f()
@@ -120,19 +119,22 @@ f()
 
 The excerpt starts after the clamp and the debug assertion that `n > 1` is
 never requested on a rayon worker, and the definition of the `Restore` guard
-is removed. When a raised scope (`n > 1`) closes, the guard calls
-`raised_scope_exit`, which counts raised scopes across all threads. The last
-one to close, at a process baseline of 1, parks the OpenBLAS pool
-(`park_blas_pool`): it stops the worker threads, which would otherwise spin in
-`sched_yield` for OpenBLAS's thread timeout and compete with the rayon
-workers that follow a serial section. The next threaded call starts them
-again. The stopped pool is also cut to the serial-section width, only ever
-smaller, so a process whose rayon pool is narrower than the machine (an MPI
-rank, an affinity-limited run) restarts as many workers as its serial
-sections use, not one per logical CPU. `init_threading` makes the same cut
-once at start-up. A baseline above 1 never parks, because parking would only
-respawn a busy pool. No result changes, since every call splits its work by the
-requested count, not the pool size.
+is removed. `set_count` changes OpenBLAS's process-wide count under one lock,
+because two threads growing its worker pool at once corrupt it.
+
+An OpenBLAS worker that runs out of work polls in `sched_yield` for a timeout,
+about 75 ms by default, before it sleeps, and would compete with the rayon
+workers that follow a serial section. At a baseline of 1, `init_threading`
+shortens that timeout once at start-up (`WORKER_TIMEOUT_LOG2`), so the workers
+sleep soon after the section ends. It leaves the timeout alone when
+`OPENBLAS_THREAD_TIMEOUT` is set, and where OpenBLAS does not offer the two
+entry points this needs, as on Windows; idle workers then poll for longer,
+with the same results. The pool is never stopped after start-up.
+Stopping it while another thread's call is still running on it would wait for
+ever, and ferric cannot rule such a call out: the count is process-wide, so
+any thread's BLAS call uses the workers while one thread has it raised. No
+result changes, since every call splits its work by the requested count, not
+the pool size.
 
 **Stack size.** OpenBLAS's threaded LU (`dgetrf_parallel`) takes about
 527 KiB of stack per frame and recurses, 4 frames deep at $n = 113$. That is
@@ -391,7 +393,8 @@ Checked 2026-12-06.
 - A Rust library caller that opens no `PoolScope` has no pool, so each check
   there compares its own allocation with the whole budget. The Python entry
   points each open a scoped pool for the call.
-- `OPENBLAS_NUM_THREADS` above 1 is honored and oversubscribes rayon regions.
+- `OPENBLAS_NUM_THREADS` above 1 is honored and oversubscribes rayon regions,
+  except on Windows, where the count stays 1.
 
 ## Sources
 

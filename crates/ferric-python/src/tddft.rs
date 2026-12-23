@@ -422,7 +422,7 @@ fn check_hartree_kernel(
     solvent=None, pcm_solvation="nonequilibrium", pcm_eps_optical=None, pcm_lebedev_order=None,
     amplitudes=false, atom_character=None, memory_budget_gb=None,
     save_reference=None, read_reference=None, reference_file=None,
-    read_reference_other_build=false, kernel="full", grid_partition=None,
+    read_reference_other_build=false, kernel="full", grid_partition=None, scf_ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tddft(
@@ -460,7 +460,9 @@ pub(crate) fn run_tddft(
     read_reference_other_build: bool,
     kernel: &str,
     grid_partition: Option<&str>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyTddftResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use crate::reference_file::{
         solve_ks_ladder_reference, solve_open_shell_reference, solve_rhf_reference,
         with_read_route, ReferenceFile,
@@ -567,7 +569,9 @@ pub(crate) fn run_tddft(
     scf_cfg.pcm = tddft_pcm.as_ref().map(|p| p.pcm.clone());
     scf_cfg.three_index_budget_bytes = budget.unwrap_or(0);
     let (scf, read_from, grid) = if let Some(xc_name) = functional {
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf_cfg);
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
+            .ri_k_local(scf_ri_k_local)
+            .apply(&mut scf_cfg);
         scf_cfg = ks_jkfit_config(scf_cfg, xc_name, parse_ri_j_precision(scf_ri_j_precision)?);
         let cfg = &mut scf_cfg;
         // Explicit grid kwargs win; with none, a meta-GGA gets the finer
@@ -601,7 +605,9 @@ pub(crate) fn run_tddft(
         };
         (scf, read_from, grid)
     } else {
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf_cfg);
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
+            .ri_k_local(scf_ri_k_local)
+            .apply(&mut scf_cfg);
         let df_guess = crate::scf::reference_plan_for(
             "run_tddft",
             scf_df_guess,

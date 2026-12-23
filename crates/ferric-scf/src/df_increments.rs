@@ -367,6 +367,7 @@ pub fn solve_rhf_with_df_increments(
         crate::fock_assembly::DfKRequest {
             precision: crate::df_k::RiKPrecision::resolve(base.ri_k_precision, prep.nbasis()),
             gc_rotation: base.gc_rotation,
+            ri_k_local: base.ri_k_local,
         },
     )?;
     let mut df_j = df_j_opt.ok_or_else(|| {

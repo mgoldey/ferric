@@ -257,7 +257,7 @@ fn with_continuation(
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false,
-    *, qp_continuation=None, contour_max_w_evals=None, df_j_aux=None, df_k_aux=None))]
+    *, scf_ri_k_local=None, qp_continuation=None, contour_max_w_evals=None, df_j_aux=None, df_k_aux=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_gw(
     py: Python<'_>,
@@ -289,11 +289,13 @@ pub(crate) fn run_gw(
     read_reference: Option<String>,
     reference_file: Option<String>,
     read_reference_other_build: bool,
+    scf_ri_k_local: Option<f64>,
     qp_continuation: Option<&str>,
     contour_max_w_evals: Option<usize>,
     df_j_aux: Option<crate::AuxArg>,
     df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyGwResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
@@ -357,7 +359,7 @@ pub(crate) fn run_gw(
     let cfg = rhf_config_conv(
         k_builder,
         budget_bytes_from_gb(memory_budget_gb),
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
     let (scf, cfg, vxc_diag, read_from) = if let Some(xc_name) = xc {
         // KS reference through the level-shift ladder (a file stores a
@@ -586,7 +588,7 @@ impl PyUGwResult {
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,
     save_reference=None, read_reference=None, reference_file=None,
     read_reference_other_build=false,
-    *, qp_continuation=None, contour_max_w_evals=None, df_j_aux=None, df_k_aux=None,
+    *, scf_ri_k_local=None, qp_continuation=None, contour_max_w_evals=None, df_j_aux=None, df_k_aux=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_gw(
@@ -619,11 +621,13 @@ pub(crate) fn run_u_gw(
     read_reference: Option<String>,
     reference_file: Option<String>,
     read_reference_other_build: bool,
+    scf_ri_k_local: Option<f64>,
     qp_continuation: Option<&str>,
     contour_max_w_evals: Option<usize>,
     df_j_aux: Option<crate::AuxArg>,
     df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyUGwResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
@@ -659,7 +663,7 @@ pub(crate) fn run_u_gw(
     let mut cfg = rhf_config_conv(
         k_builder,
         budget_bytes_from_gb(memory_budget_gb),
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
     // MOM after 5 DIIS iters prevents orbital reordering on open-shell atoms
     // (same precedent as the CLI's "pdep-rpa"/"gw" open-shell dispatch).
@@ -989,7 +993,7 @@ macro_rules! bse_pyfunction {
             solver=None, n_roots=None, davidson_conv_tol=None, davidson_max_iter=None,
             solvent=None, pcm_solvation="nonequilibrium", pcm_eps_optical=None,
             pcm_lebedev_order=None, pcm_state_specific=false,
-            pcm_full_self_energy=false))]
+            pcm_full_self_energy=false, scf_ri_k_local=None))]
         #[allow(clippy::too_many_arguments)]
         pub(crate) fn $name(
             py: Python<'_>,
@@ -1021,7 +1025,9 @@ macro_rules! bse_pyfunction {
             pcm_lebedev_order: Option<usize>,
             pcm_state_specific: bool,
             pcm_full_self_energy: bool,
+            scf_ri_k_local: Option<f64>,
         ) -> PyResult<PyBseResult> {
+            let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
             let bse_solver = parse_bse_solver(solver, n_roots, davidson_conv_tol, davidson_max_iter)?;
             // `solvent=`: the reference SCF is solvated and the response term is added to
             // the kernel, as in `run_tddft`.
@@ -1094,7 +1100,7 @@ macro_rules! bse_pyfunction {
             let mut cfg = rhf_config_conv(
                 k_builder,
                 budget_bytes_from_gb(memory_budget_gb),
-                ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+                ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
             )?;
             cfg.pcm = tddft_pcm.as_ref().map(|p| p.pcm.clone());
             // `scf_ri_j_precision` is read (and parsed) only with a KS reference,
@@ -1412,7 +1418,7 @@ impl PyTdhfStaticPolarizabilityResult {
     scissor=None, frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None))]
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None, scf_ri_k_local=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tdhf_static_polarizability(
     py: Python<'_>,
@@ -1435,7 +1441,9 @@ pub(crate) fn run_tdhf_static_polarizability(
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
     scf_df_guess: Option<bool>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyTdhfStaticPolarizabilityResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
@@ -1452,7 +1460,7 @@ pub(crate) fn run_tdhf_static_polarizability(
     let cfg = rhf_config_conv(
         k_builder,
         budget_bytes_from_gb(memory_budget_gb),
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
     let cfg = ks_jkfit_config(cfg, xc, ri_j_precision);
     let df_guess =

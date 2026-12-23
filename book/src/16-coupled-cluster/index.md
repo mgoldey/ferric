@@ -19,7 +19,9 @@ The chapter covers:
 8. frozen natural orbitals with a ΔMP2 correction, an opt-in truncation of the closed-shell
    CCSD and CCSD(T) virtual space (@sec:fno).
 9. strict ADC(2) singlet excitation energies, whose singles block is the
-   symmetrized CC2 Jacobian at the MP1 amplitudes (@sec:adc2).
+   symmetrized CC2 Jacobian at the MP1 amplitudes (@sec:adc2);
+10. strict ADC(3) singlet excitation energies, a non-symmetric
+    singles+doubles eigenproblem of EOM-CCSD's cost (@sec:adc3).
 
 Every solver reads canonical HF orbitals and RI integrals
 $(pq|rs) = \sum_P B^P_{pq}B^P_{rs}$ (section @sec:factorization-and-metric). The solvers read

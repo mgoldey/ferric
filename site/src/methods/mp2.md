@@ -19,6 +19,33 @@ the identities it relies on are checked by
 for an open shell, below) with 3-centre/2-centre density fitting. Canonical (non-RI) MP2 is also implemented,
 for cross-validation, not production.
 
+**MP2-F12 (`[f12]`).** `kind = "rimp2"` with a `[f12]` section adds the
+explicitly correlated correction: approximation 3C, fixed SP amplitudes, the
+exact Slater geminal (libint2 `stg` and `stg_x_coulomb`, no Gaussian fit), the
+coupling of the F12 pair functions to the conventional doubles, the CABS singles
+correction, and the complementary basis of `ferric-mp2/src/f12.rs::build_cabs`. It is
+closed shell, all-electron and energy only; the reference SCF is the four-centre
+`jk = "exact"` and `[f12] cabs` names the auxiliary set, for example
+`cc-pvdz-f12-optri` with the orbital basis `cc-pvdz-f12` (the `cc-pvtz-f12` and
+`cc-pvqz-f12` sets and their OptRI sets are bundled too). The exponent `gamma` defaults to
+the published value of the F12 orbital basis (0.9, 1.0, 1.1 for DZ, TZ, QZ), and
+`df_aux` density-fits the geminal integrals (robust fit). The run prints the RI-MP2
+energy, the `F12 corr` (doubles), the `CABS singles`, the `MP2-F12 corr` and
+`Total (RI-MP2-F12)`. For water at the geometry of Psi4's `tests/mp2f12-1` the CABS
+singles agree with Psi4 to 2e-10 Ha, and with `geminal = "stg-6g"` (Psi4's six-Gaussian
+correlation factor) the doubles agree to 1e-10 Ha and every pair of its table to 1e-9; the default exact
+Slater geminal is 4e-5 Ha (0.07 percent) from that. The MP2-F12/cc-pVDZ-F12 correlation energy (gamma 0.9,
+the matching cc-pVDZ-F12-OptRI CABS, frozen core, without the CABS singles) lands 0 to 3.5 mEh above the cc-pVTZ/cc-pVQZ $X^{-3}$
+extrapolation of the RI-MP2 correlation energy for H2O, NH3, HF, CH4 and N2, against 9 to 19 mEh for RI-MP2/cc-pVQZ.
+The singles correct the Hartree-Fock basis error and are not part of the correlation energy, although the
+`MP2-F12 corr` line includes them; they depend on the CABS (a RIFIT CABS moves the water singles by about 3 mEh).
+No published MP2-F12 value was available to compare with. Water in cc-pVDZ-F12 costs 8.9 s of CPU with exact integrals and 1.7 s with
+`df_aux = "cc-pvtz-rifit"` (RI-MP2/cc-pVQZ: 2.4 s); dimethyl ether 760 s against 36 s. The
+STG-6G geminal has exact four-index integrals only (about 52 s for the water above). The certificate grade
+is capped at Smoke, or at Proven (narrow) for the STG-6G geminal with exact integrals.
+Derivation and proof: `book/src/10-mp2/12-mp2-f12.md#mp2-f12`. Measurements:
+`reference/mp2-f12/`. Python: `run_rimp2(f12_cabs=, f12_gamma=, f12_df_aux=, f12_geminal=)`.
+
 **Open shells.** `rimp2` and `oo-rimp2` accept an open-shell molecule
 (`multiplicity > 1`) from the CLI for `task = "energy"`, and `rimp2` also for
 `task = "optimize"`: they solve the same plain UHF that `kind = "uhf"` runs,
@@ -637,6 +664,47 @@ until re-measured):
 At `1e-5` the cut skips 55% of the shell triples at C12 and 67% at C16 (51% and 63% at `1e-6`). The pair gate
 (`gate_cal = 0.7`) leaves the C12 result unchanged. At `1e-6` the energy changes by
 1e-10 (C12 linked) to 1.8e-9 (C16 NCP).
+
+### The mask certificate
+
+`[local] mask_certificate = true` (Python `mask_certificate=True`) computes
+an error certificate for the amplitude mask after the in-core local solve.
+The run prints it and logs it as `local.mask_certificate`:
+
+| Field | Meaning |
+|---|---|
+| `lower_bound`, `upper_bound` | lower and upper bound on the mask error `E_P - E*` (Ha, both ≥ 0) |
+| `error_estimate` | point estimate of the same error (not a bound) |
+| `e_corr_interval_lo`, `e_corr_interval_hi` | the interval on `E*` they give |
+| `e_corr_corrected` | `e_corr - error_estimate` |
+| `n_kept`, `n_near`, `n_far` | kept amplitudes, and the dropped ones split at `tau = eps` |
+| `t_s` | the certificate's own cost (s) |
+
+**What it bounds.** `E*` is the energy of the unmasked solve on the same
+integrals: on the in-core path, the canonical RI-MP2 correlation energy.
+The upper bound also covers the PCG solver's error. The inequalities are
+proven in exact arithmetic; the run evaluates them in double precision and
+does not add a bound on that rounding, so do not read meaning into the last
+digits or into a zero-width interval. The printed ends are rounded outward.
+**It does not see the
+RI fit error** against exact four-index integrals, and it is not available
+on the integral-direct path (`integral_direct = true` is refused), whose
+locality maps change the integrals themselves. The domain-fit options
+(`fit_radius_bohr`, `aux_tail_frac`) are refused for the same reason.
+
+Measured on butane and benzene, 6-31G with cc-pVDZ-RI, frozen core
+(`crates/ferric-mp2/tests/lmp2_mask_certificate.rs`, 2026-11-19): on the
+plain integral mask the estimate is 0.91–0.96 of the true error and the
+upper bound 1.09–1.92 of it. With the Fock screen (the default) the
+remaining error is smaller and less concentrated near the threshold, so the
+estimate drops to 0.19–0.65 of the error and the upper bound rises to 4–8×.
+The certificate costs about 0.1 s on these molecules. On octane and
+naphthalene (ε = 1e-3 to 1e-7) every bound encloses the error, the upper
+bound is 1.25–9.3× the error, and the certificate costs 0.45–1.5× the
+masked solve. Those timings are from 2026-11-19 with the strict PCG stop
+(`cg_energy_target = "strict"`); the default stop solves in fewer iterations,
+so the certificate is a larger share of the run there. The derivation
+and the full tables are in the theory book (§lmp2-mask-certificate).
 
 ### Local VV-HV build
 

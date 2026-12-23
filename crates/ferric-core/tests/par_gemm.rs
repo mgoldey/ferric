@@ -73,5 +73,6 @@ fn par_gemm_blocks_run_at_one_blas_thread_under_a_raised_scope() {
     assert_eq!(par_gemm_probe::BLOCKS.load(Ordering::Relaxed), 3);
     let seen = par_gemm_probe::MAX_BLAS_THREADS.load(Ordering::Relaxed);
     assert_eq!(seen, 1, "par_gemm blocks ran at {seen} BLAS threads");
-    assert_eq!(after, 3, "par_gemm did not restore the caller's count");
+    let raised = ferric_core::blas_threads::effective_blas_threads(3);
+    assert_eq!(after, raised, "par_gemm did not restore the caller's count");
 }

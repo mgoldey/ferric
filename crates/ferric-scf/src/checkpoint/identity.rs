@@ -334,6 +334,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         rsh_sr_ace,
         eri,
         gc_rotation,
+        ri_k_local,
         jk_digest,
         gc_kernel,
         // Which converged state the iteration lands in: see `StateSelecting`. Only
@@ -442,6 +443,12 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         // The direct J/K builder's contraction rotation moves cc-pVXZ
         // energies by up to ~1e-11 Ha (screening noise; `tests/gc_rotation.rs`).
         ("gc_rotation", format!("{gc_rotation:?}")),
+        // The pair-major RI-K local route (`df_pair::local`): its tolerance
+        // bounds each K build's exchange-energy error, so another tolerance
+        // is another K. Recorded resolved (config, then `FERRIC_RI_K_LOCAL`,
+        // then `off`), written only when on, so a default file reads in a
+        // build from before the field (which ran the dense route, `off`).
+        ("ri_k_local", ri_k_local_value(*ri_k_local)),
         // The direct J/K digest moves energies by about 1e-12 Ha (summation
         // order; `quartet_scatter::JkDigest`). Recorded resolved (config,
         // then `FERRIC_JK_DIGEST`, then `pair`), so the variable needs no
@@ -518,6 +525,16 @@ fn jk_digest_value(config: Option<crate::quartet_scatter::JkDigest>) -> String {
     }
 }
 
+/// The recorded `ri_k_local`: the tolerance the run's pair-major K uses
+/// (config, else `FERRIC_RI_K_LOCAL`, else `off`). A malformed variable keeps
+/// its raw text (the SCF itself refuses it).
+fn ri_k_local_value(config: Option<f64>) -> String {
+    match crate::df_pair::local::resolve_local_tol(config) {
+        Ok(tol) => crate::df_pair::local::LocalTol(tol).to_string(),
+        Err(_) => std::env::var("FERRIC_RI_K_LOCAL").unwrap_or_default(),
+    }
+}
+
 /// The mark [`jk_digest_value`] puts after a digest neither the config nor
 /// `FERRIC_JK_DIGEST` named.
 const JK_DIGEST_UNSET: &str = " (unset)";
@@ -530,8 +547,10 @@ const JK_DIGEST_UNSET: &str = " (unset)";
 /// `rsh_lr_exchange` / `rsh_lr_anchor`: every earlier build fitted the
 /// long-range band, `Fitted`, with no anchor, `None`;
 /// `rsh_sr_ace`: every earlier build built the short range exactly every
-/// iteration, `None`.
-const ABSENT_IN_OLDER_FILES: [(&str, &str); 6] = [
+/// iteration, `None`;
+/// `ri_k_local`: every earlier build ran the dense pair-major K, `off`.
+const ABSENT_IN_OLDER_FILES: [(&str, &str); 7] = [
+    ("ri_k_local", "off"),
     ("jk_digest", "legacy"),
     ("gc_kernel", "off"),
     ("rsh_sr_exchange", "Fitted"),
@@ -545,7 +564,12 @@ const ABSENT_IN_OLDER_FILES: [(&str, &str); 6] = [
 /// wrote, and that build still reads it (it would see an unknown field as a
 /// mismatch). The comparison reads an absent field as that value on both
 /// sides.
-const OMITTED_AT_DEFAULT: [&str; 3] = ["rsh_lr_exchange", "rsh_lr_anchor", "rsh_sr_ace"];
+const OMITTED_AT_DEFAULT: [&str; 4] = [
+    "rsh_lr_exchange",
+    "rsh_lr_anchor",
+    "rsh_sr_ace",
+    "ri_k_local",
+];
 
 fn omitted_at_default(name: &str, value: &str) -> bool {
     OMITTED_AT_DEFAULT.contains(&name)
@@ -598,8 +622,9 @@ pub(super) const ENV_SWITCHES: [(&str, FieldClass); 12] = [
 /// field, with that field's name: the field records the resolved setting.
 // Read only by the drift test; kept beside ENV_SWITCHES as the record.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(super) const ENV_RECORDED_AS_FIELD: [(&str, &str); 9] = [
+pub(super) const ENV_RECORDED_AS_FIELD: [(&str, &str); 10] = [
     ("FERRIC_JK_DIGEST", "jk_digest"),
+    ("FERRIC_RI_K_LOCAL", "ri_k_local"),
     ("FERRIC_GC_KERNEL", "gc_kernel"),
     ("FERRIC_ERI_PRECISION", "eri_precision"),
     ("FERRIC_ECP_BACKEND", "ecp_backend"),
@@ -616,7 +641,11 @@ pub(super) const ENV_RECORDED_AS_FIELD: [(&str, &str); 9] = [
 /// fails `every_scf_path_environment_variable_is_classified`.
 /// A file that recorded one of these, from before it was moved here, is
 /// compared without it ([`compare_fields`]).
-pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 40] = [
+pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 41] = [
+    (
+        "FERRIC_RI_K_LOCAL_DEBUG",
+        "diagnostic print of the local RI-K plan",
+    ),
     // Threads: unchecked by design (blas_threads=1 is bitwise across counts;
     // otherwise last-bit drift a rerun would reproduce anyway).
     ("FERRIC_BLAS_THREADS", "thread count"),

@@ -99,6 +99,10 @@ pub struct Config {
     /// `method.kind` is computed exactly.
     #[serde(default)]
     pub local: Option<LocalCfg>,
+    /// Optional `[f12]` section: the MP2-F12 correction of `method.kind = "rimp2"`
+    /// (see [`crate::f12::F12Cfg`]). Absent means the plain RI-MP2 energy.
+    #[serde(default)]
+    pub f12: Option<crate::f12::F12Cfg>,
     /// Optional `[ri]` section: the RI fitting metric (see [`RiCfg`]).
     /// Absent means the Coulomb-metric fit, byte-identical to before.
     #[serde(default)]
@@ -1764,6 +1768,11 @@ pub struct LocalCfg {
     /// Ha energy target
     /// (`ferric_mp2::lmp2_amplitude::LMP2_CG_ENERGY_TARGET_DEFAULT`).
     pub cg_energy_target: Option<CgEnergyTargetSpec>,
+    /// `kind = "rimp2"` / `"att-rimp2"` in-core only: compute the Hylleraas
+    /// mask certificate (`ferric_mp2::lmp2_mask_certificate`), an
+    /// interval on the amplitude-mask error for the integrals solved.
+    /// Default false; an error with `integral_direct = true`.
+    pub mask_certificate: Option<bool>,
 }
 
 /// The `[local] cg_energy_target` key (and Python's `cg_energy_target=`): an
@@ -1878,6 +1887,9 @@ pub struct LocalModel {
     /// `[local] cg_energy_target`, resolved: the 1e-7 Ha energy target when
     /// omitted (local MP2 only; the other kinds refuse the key).
     pub cg_energy_target: ferric_mp2::lmp2_amplitude::CgEnergyTarget,
+    /// `[local] mask_certificate`: compute the Hylleraas mask certificate
+    /// (in-core local MP2 only). Default false.
+    pub mask_certificate: bool,
 }
 
 impl LocalModel {
@@ -1921,6 +1933,7 @@ impl LocalModel {
     ) {
         let lcfg = ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config {
             compute_reference: self.reference,
+            mask_certificate: self.mask_certificate,
             pair_gate_cal: self.direct.as_ref().and_then(|d| d.gate_cal),
             ..self.amplitude_config(frozen_core, eri3_budget_bytes)
         };
@@ -2124,6 +2137,7 @@ impl LocalCfg {
                 ("virtual_boys_tau", self.virtual_boys_tau.is_some()),
                 ("lambda_boys", self.lambda_boys.is_some()),
                 ("cg_energy_target", self.cg_energy_target.is_some()),
+                ("mask_certificate", self.mask_certificate.is_some()),
             ]
             .into_iter()
             .filter_map(|(k, set)| set.then_some(k))
@@ -2134,12 +2148,8 @@ impl LocalCfg {
                      silently ignore {}; set scheme = \"amplitude-threshold\" to run the local \
                      approximation, or remove {}",
                     stray.join(", "),
-                    if stray.len() == 1 { "it" } else { "them" },
-                    if stray.len() == 1 {
-                        "the key"
-                    } else {
-                        "the keys"
-                    },
+                    one_or_many(stray.len(), "it", "them"),
+                    one_or_many(stray.len(), "the key", "the keys"),
                 ));
             }
             return Ok(None);
@@ -2194,6 +2204,7 @@ impl LocalCfg {
             .as_ref()
             .map_or(Ok(Default::default()), CgEnergyTargetSpec::resolve)
             .map_err(|e| format!("[local] {e}"))?;
+        let mask_certificate = mask_certificate_in_core(self.mask_certificate, direct.as_ref())?;
         Ok(Some(LocalModel {
             eps,
             is_sweep,
@@ -2203,8 +2214,37 @@ impl LocalCfg {
             lambda_boys,
             fock_screen,
             cg_energy_target,
+            mask_certificate,
         }))
     }
+}
+
+/// `one` for a count of 1, else `many` (error-message grammar).
+fn one_or_many(n: usize, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 {
+        one
+    } else {
+        many
+    }
+}
+
+/// `[local] mask_certificate` (default false), refused with
+/// `integral_direct = true`: the certificate needs the global 3-index tensor
+/// that path never forms, and it does not bound the error of its maps.
+fn mask_certificate_in_core(
+    requested: Option<bool>,
+    direct: Option<&LocalDirectKnobs>,
+) -> Result<bool, String> {
+    let on = requested.unwrap_or(false);
+    if on && direct.is_some() {
+        return Err(
+            "[local] mask_certificate is available on the in-core local MP2 only: it \
+             needs the global 3-index tensor that integral_direct = true never forms, and \
+             it would not bound the error of the integral-direct locality maps"
+                .to_string(),
+        );
+    }
+    Ok(on)
 }
 
 /// `[cc]` — closed-shell CCSD knobs, read by `method.kind = "ccsd"` and
@@ -3867,6 +3907,17 @@ pub struct ScfCfg {
     /// default (`ferric_scf::df_k::RiKPrecision::DEFAULT`). Ignored without
     /// RI-K.
     pub ri_k_precision: Option<String>,
+    /// Local RI-K: a tolerance in Hartree, in (0, 1e-2]. Omitted (the
+    /// default) leaves the route to `FERRIC_RI_K_LOCAL`, which is off unless
+    /// it holds a tolerance. When set, the pair-major RI-K (closed- and
+    /// open-shell global hybrids and Hartree-Fock) builds K from the
+    /// pivoted Cholesky factor of the density, keeping only nearby factor
+    /// elements and orbital columns, under a per-build bound of `tol` on the
+    /// change in the exchange energy (`ferric_scf::df_pair::local`). A build
+    /// whose bound would exceed `tol`, or that would not be cheaper, runs
+    /// the dense K. A range-separated hybrid's two halves share `tol`. No
+    /// effect without RI-K.
+    pub ri_k_local: Option<f64>,
     /// Exchange builder: "direct" (default), "link", or "cosx" (seminumerical
     /// COSX exchange). Honoured by RHF, UHF and ROHF. Ignored with a warning
     /// when DF-J/DF-K is active, when the functional uses no exact exchange, or
@@ -4293,6 +4344,7 @@ impl Default for ScfCfg {
             jk_storage: None,
             ri_j_precision: None,
             ri_k_precision: None,
+            ri_k_local: None,
             k_builder: None,
             screening: None,
             rsh_lr_exchange: None,
@@ -4528,7 +4580,7 @@ pub const RESOLVING_GRADIENT_KINDS: [&str; 5] = [
 impl Config {
     /// The `[scf]` J/K keys this run sets explicitly that its per-geometry
     /// gradient reference does not carry: on a [`RESOLVING_GRADIENT_KINDS`]
-    /// `optimize` / `frequencies` run, each of `gc_rotation`, `k_builder`,
+    /// `optimize` / `frequencies` run, each of `gc_rotation`, `ri_k_local`, `k_builder`,
     /// `screening`, `eri` (set) and `integral_thresh` (other than the
     /// default; an explicit default value is indistinguishable and harmless).
     /// These runs solve no shared SCF before the gradient loop: the
@@ -4545,6 +4597,7 @@ impl Config {
         let s = &self.scf;
         [
             ("gc_rotation", s.gc_rotation.is_some()),
+            ("ri_k_local", s.ri_k_local.is_some()),
             ("k_builder", s.k_builder.is_some()),
             ("screening", s.screening.is_some()),
             ("eri", s.eri.is_some()),
@@ -5020,6 +5073,7 @@ impl ScfCfg {
     fn check_fit_and_exchange_keys(&self) -> Result<(), String> {
         self.ri_j_precision_resolved()?;
         self.ri_k_precision_resolved()?;
+        self.ri_k_local_resolved()?;
         let exchange = self.rsh_lr_exchange_resolved()?.unwrap_or_default();
         ferric_scf::rsh_lr::check_route(exchange, self.rsh_lr_anchor_resolved()?)
             .map_err(|e| format!("[scf] {e}"))
@@ -5069,6 +5123,14 @@ impl ScfCfg {
         self.ri_k_precision
             .as_deref()
             .map(ferric_scf::df_k::RiKPrecision::parse_config_str)
+            .transpose()
+            .map_err(|e| format!("[scf] {e}"))
+    }
+    /// `[scf] ri_k_local` checked: `None` when omitted, an error naming the
+    /// key for a tolerance outside (0, 1e-2] Hartree.
+    pub fn ri_k_local_resolved(&self) -> Result<Option<f64>, String> {
+        self.ri_k_local
+            .map(ferric_scf::df_pair::local::check_tol)
             .transpose()
             .map_err(|e| format!("[scf] {e}"))
     }
@@ -5483,6 +5545,13 @@ impl Config {
                 aux: None,
                 why: "the rs-mp2-rpa default".into(),
             };
+        }
+        if self.f12.is_some() {
+            return OmittedJk::exact(
+                "[f12] needs an exact Fock matrix over the CABS, so orbitals that are its \
+                 eigenfunctions"
+                    .into(),
+            );
         }
         // The open-shell rimp2, scs-mp2, att-rimp2 and scs-mp2-2terfc gradient tasks
         // are the open-shell runs with a fitted default: their UHF, Z-vector
@@ -6113,7 +6182,7 @@ impl Config {
                 const MAPS: &str = "\"rimp2\", \"att-rimp2\" or \"opmp3\"";
                 // (key set?, key, what it selects, what the other kinds do
                 // instead, the kinds it applies to)
-                let mp2_only: [(bool, &str, &str, &str, &str); 5] = [
+                let mp2_only: [(bool, &str, &str, &str, &str); 6] = [
                     (
                         l.integral_direct.is_some(),
                         "integral_direct",
@@ -6127,6 +6196,13 @@ impl Config {
                         "cg_energy_target",
                         "sets the energy-error stop of the local-MP2 amplitude solve",
                         ", which solves to its own tolerance",
+                        MP2,
+                    ),
+                    (
+                        l.mask_certificate.is_some(),
+                        "mask_certificate",
+                        "is the Hylleraas mask certificate of the local MP2",
+                        "",
                         MP2,
                     ),
                     (
@@ -6561,6 +6637,7 @@ impl Config {
 
         self.validate_local()?;
         self.validate_ri(kind, mult)?;
+        crate::f12::validate(self, kind, mult)?;
         self.validate_cc_section(kind, mult)?;
         self.validate_eom_section(kind)?;
 
@@ -12883,6 +12960,21 @@ json = [1, 2]
         );
     }
 
+    /// `[scf] ri_k_local` is off when omitted, takes a tolerance in
+    /// (0, 1e-2] Hartree and refuses anything else at load, naming the key.
+    #[test]
+    fn scf_ri_k_local_takes_a_tolerance_and_refuses_the_rest() {
+        assert_eq!(scf_cfg("").ri_k_local_resolved().unwrap(), None);
+        let cfg = scf_cfg("ri_k_local = 1e-6");
+        assert_eq!(cfg.ri_k_local_resolved().unwrap(), Some(1e-6));
+        for bad in ["0.0", "-1e-6", "0.5"] {
+            let err = scf_cfg(&format!("ri_k_local = {bad}"))
+                .validate()
+                .unwrap_err();
+            assert!(err.contains("ri_k_local"), "{bad}: {err}");
+        }
+    }
+
     #[test]
     fn scf_jk_storage_is_strict() {
         assert_eq!(scf_cfg("").jk_storage_policy().unwrap(), None);
@@ -13174,9 +13266,11 @@ json = [1, 2]
             toml::from_str::<Config>(&src).expect("test config must parse")
         };
         let all = "gc_rotation = \"off\"\nk_builder = \"link\"\nscreening = \"csam\"\n\
-                   eri = \"direct\"\nintegral_thresh = 1e-11\njk_digest = \"legacy\"\n";
+                   eri = \"direct\"\nintegral_thresh = 1e-11\njk_digest = \"legacy\"\n\
+                   ri_k_local = 1e-6\n";
         let named = [
             "gc_rotation",
+            "ri_k_local",
             "k_builder",
             "screening",
             "eri",

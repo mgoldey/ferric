@@ -69,6 +69,9 @@ pub(crate) fn plan_diis(
 
 /// Strict ADC(2) singlet excitation energies (closed-shell RHF, RI).
 pub mod adc2;
+/// Strict ADC(3) singlet excitation energies.
+pub mod adc3;
+mod adc3_terms;
 /// Coupled-cluster doubles (CCD): spin-adapted, and the spin-orbital reference.
 pub mod ccd;
 /// Spin-orbital CCSD: the reference the spin-adapted and unrestricted solvers

@@ -1,6 +1,6 @@
 """Default-XC-grid ladder: PBE0/def2-SVP energy error against a fine flat grid, and wall time.
 
-Six systems (H2O, (H2O)2 and benzene from benchmarks/pyscf-parity, a chain of
+Six systems (H2O, (H2O)2 and benzene from benchmarks/crosscode's parity set, a chain of
 eight waters 2.85 A apart, caffeine and aspirin from RDKit ETKDG + MMFF, seed
 7) x a set of main XC grids. Each grid's energy is compared with the same molecule on a flat,
 uncut 150 x 974 grid; J/K and every other setting are ferric's defaults, so the

@@ -107,7 +107,8 @@
       "kappa-mp2",
       "u-ri-mp2",
       "local-mp2",
-      "omega-ri"
+      "omega-ri",
+      "mp2-f12"
     ],
     "cli:rohf": [
       "rohf",
@@ -946,6 +947,9 @@
     ],
     "py:run_adc2": [
       "adc2"
+    ],
+    "py:run_adc3": [
+      "adc3"
     ]
   },
   "methods": {
@@ -1682,6 +1686,14 @@
         "scripts/opmp3_closed_shell_sympy.py"
       ]
     },
+    "mp2-f12": {
+      "book": [
+        "book/src/10-mp2/12-mp2-f12.md#mp2-f12"
+      ],
+      "scripts": [
+        "scripts/mp2_f12_sympy.py"
+      ]
+    },
     "cosmo": {
       "book": [
         "book/src/22-implicit-solvation/05-conductor-limit-and-cosmo.md#conductor-limit-and-cosmo-cosmo-driver"
@@ -1730,13 +1742,15 @@
         "book/src/13-local-mp2/01-amplitude-lmp2.md#amplitude-lmp2-lambda-boys-newton",
         "book/src/13-local-mp2/02-integral-direct.md#integral-direct-map-errors-eps0",
         "book/src/13-local-mp2/02-integral-direct.md#integral-direct-domain-local-fit",
-        "book/src/13-local-mp2/02-integral-direct.md#integral-direct-pair-skip"
+        "book/src/13-local-mp2/02-integral-direct.md#integral-direct-pair-skip",
+        "book/src/13-local-mp2/06-mask-certificate.md#lmp2-mask-certificate"
       ],
       "scripts": [
         "scripts/lmp2_combined_sympy.py",
         "scripts/lmp2_direct_maps_sympy.py",
         "scripts/lmp2_attenuated_pair_skip_sympy.py",
         "scripts/lmp2_lambda_boys_sympy.py",
+        "scripts/lmp2_mask_certificate_sympy.py",
         "scripts/lmp2_fock_screen_sympy.py",
         "scripts/lmp2_hylleraas_vs_wshg23_sympy.py",
         "scripts/local_mp2_fit_pno_sympy.py",
@@ -1921,6 +1935,12 @@
       "book": [
         "book/src/24-periodic/08-stress.md#stress-strain-moves",
         "book/src/24-periodic/06-kpoint-scf.md#kpoint-scf"
+      ]
+    },
+    "adc3": {
+      "reason": "the equations are PySCF's restricted EE-ADC(3) (radc_ee.py), carried into Rust by scripts/gen_adc3_terms.py one contraction per einsum and checked against PySCF on like-for-like DF integrals (ferric-cc/tests/adc3_anchors.rs); ferric has no derivation of its own and no sympy proof of the third-order terms",
+      "book": [
+        "book/src/16-coupled-cluster/11-adc3.md#adc3"
       ]
     },
     "xtb": {

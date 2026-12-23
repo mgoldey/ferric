@@ -143,6 +143,17 @@ test-group = 'numerics'
 filter = 'binary_id(/^ferric-pbc::pbc_/)'
 slow-timeout = { period = "120s", terminate-after = 8 }
 
+# The MP2-F12 CLI tests (ferric-cli::f12_cli) get the same 960 s cap as the ferric-pbc
+# tests. MEASURED: `water_stg6g_matches_psi4_mp2f12_1` (Psi4 mp2f12-1, exact four-index
+# STG-6G integrals through the Gaussian-geminal engine, which is a workspace crate and so
+# opt-level 0 in this debug build) takes 126 s alone on a quiet 4-core box in a debug
+# build, and was terminated at >480 s on both tries in a loaded test-shard (8) of PR #736
+# (run 46910531943) next to 17 other slow tests. A timeout says nothing about
+# correctness; the test's 1e-8 Ha assertion is unchanged.
+[[profile.ci.overrides]]
+filter = 'binary_id(=ferric-cli::f12_cli)'
+slow-timeout = { period = "120s", terminate-after = 8 }
+
 # ferric-cli's periodic range-separated derivative tests get the same 960 s.
 # MEASURED in PR #736's test-shard (2), tiered step (job 143641103144): its six
 # siblings passed at 365-474 s (gamma_uks_pbe0_split_force_and_stress_equal_the_library
