@@ -1880,8 +1880,10 @@ fn u_mp2_orbital_gradient_kernel(
     assert_eq!(t_aa.dim(), (oa, oa, va, va), "U-MP2 gradient: t_aa shape");
     assert_eq!(t_bb.dim(), (ob, ob, vb, vb), "U-MP2 gradient: t_bb shape");
     assert_eq!(t_ab.dim(), (oa, ob, va, vb), "U-MP2 gradient: t_ab shape");
-    let blk_aa = |i: usize, j: usize| t_aa.slice_move(s![i, j, .., ..]);
-    let blk_bb = |i: usize, j: usize| t_bb.slice_move(s![i, j, .., ..]);
+    let pair_aa =
+        |i: usize, j: usize| [(i, j), (j, i)].map(|(i, j)| t_aa.slice_move(s![i, j, .., ..]));
+    let pair_bb =
+        |i: usize, j: usize| [(i, j), (j, i)].map(|(i, j)| t_bb.slice_move(s![i, j, .., ..]));
     let ab = |i: usize, jj: usize| t_ab.slice_move(s![i, jj, .., ..]);
     let _scratch = charge_pair_scratch("U-MP2 gradient pair scratch", va.max(vb));
 
@@ -1896,24 +1898,10 @@ fn u_mp2_orbital_gradient_kernel(
     // Γ rows: same-spin `k` first, then the αβ `k`.
     let tok = acc.begin("  U-MP2 grad: Γ pair GEMMs");
     let mut gamma_a = Array2::<f64>::zeros((2 * oa, naux * va));
-    pair_gamma_rows(
-        &|i, j| [blk_aa(i, j), blk_aa(j, i)],
-        1.0,
-        1.0,
-        0.5,
-        ba,
-        gamma_a.slice_mut(s![..oa, ..]),
-    );
+    pair_gamma_rows(&pair_aa, 1.0, 1.0, 0.5, ba, gamma_a.slice_mut(s![..oa, ..]));
     cross_gamma_rows(&ab, va, bb, gamma_a.slice_mut(s![oa.., ..]));
     let mut gamma_b = Array2::<f64>::zeros((2 * ob, naux * vb));
-    pair_gamma_rows(
-        &|i, j| [blk_bb(i, j), blk_bb(j, i)],
-        1.0,
-        1.0,
-        0.5,
-        bb,
-        gamma_b.slice_mut(s![..ob, ..]),
-    );
+    pair_gamma_rows(&pair_bb, 1.0, 1.0, 0.5, bb, gamma_b.slice_mut(s![..ob, ..]));
     let ab_t = |k: usize, i: usize| ab(i, k).reversed_axes();
     cross_gamma_rows(&ab_t, vb, ba, gamma_b.slice_mut(s![ob.., ..]));
     acc.stop_nested(tok);
@@ -1944,17 +1932,7 @@ fn u_mp2_orbital_gradient_kernel(
         (va, 2 * oa),
         |i, acc| {
             let (mut same, mut cross) = acc.multi_slice_mut((s![.., ..oa], s![.., oa..]));
-            pair_ooov_term(
-                &|i, j| [blk_aa(i, j), blk_aa(j, i)],
-                1.0,
-                1.0,
-                -0.5,
-                &ooov_a,
-                i,
-                oa,
-                va,
-                &mut same,
-            );
+            pair_ooov_term(&pair_aa, 1.0, 1.0, -0.5, &ooov_a, i, oa, va, &mut same);
             for jj in 0..ob {
                 let o = ooov_ab.slice(s![i * oa..(i + 1) * oa, jj * vb..(jj + 1) * vb]);
                 gemm(-1.0, &ab(i, jj), &o.t(), 1.0, &mut cross);
@@ -1968,17 +1946,7 @@ fn u_mp2_orbital_gradient_kernel(
         |n, acc| {
             let (mut same, mut cross) = acc.multi_slice_mut((s![.., ..ob], s![.., ob..]));
             if n < ob {
-                pair_ooov_term(
-                    &|i, j| [blk_bb(i, j), blk_bb(j, i)],
-                    1.0,
-                    1.0,
-                    -0.5,
-                    &ooov_b,
-                    n,
-                    ob,
-                    vb,
-                    &mut same,
-                );
+                pair_ooov_term(&pair_bb, 1.0, 1.0, -0.5, &ooov_b, n, ob, vb, &mut same);
             } else {
                 let i = n - ob;
                 for jj in 0..ob {

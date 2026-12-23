@@ -3052,9 +3052,9 @@ impl SpinScaling {
 ///
 /// the `T̃ = t` member of [`crate::oo_rimp2::build_mp2_density`]'s family
 /// (`T̃ = 2t − t̄`), through the same tasks: `P_vv = Σ_i A_i A_iᵀ` per slab
-/// `A_i = t2[(i,·), :]`, and `P_oo` per `k` over gathered `A_ik` blocks, so it
-/// runs on occupied slabs in memory, on disk or recomputed with the same bits
-/// (`crate::oo_rimp2::pair_density_panels`). One BLAS thread per GEMM and
+/// `A_i = t2[(i,·), :]`, and `P_oo` per `k` over the `A_ik` blocks. On occupied
+/// slabs, with the same bits on every tier, it is
+/// `crate::oo_rimp2::pair_density_panels`. One BLAS thread per GEMM and
 /// the terms added in index order: thread-count independent.
 pub fn opposite_spin_density(t2: &[f64], nocc: usize, nvir: usize) -> (Array2<f64>, Array2<f64>) {
     let nov = nocc * nvir;
