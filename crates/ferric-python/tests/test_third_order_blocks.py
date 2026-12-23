@@ -176,12 +176,17 @@ def test_strict_slab(tensors):
 def test_third_order_plan():
     ample = 2**62
     closed, opened = (15, 393, 414, 912), ((15, 14), (393, 394), 414, 912)
+    # The least peak, in bytes: a run below it is refused, so it must not grow
+    # unnoticed. It is the RI setup at 16 AO rows (0.36 GB) beside the resident
+    # factors. The plans before the shared planner needed at least 1.31 GB for
+    # the closed-shell W matrices and 4.7 GB for the open shell here.
+    least = {closed: 417_052_512, opened: 461_813_600}
     for shape in (closed, opened):
         for output in ("energies", "w"):
             widths, plan = ferric.third_order_plan(shape, ample, output)
             assert plan.fits() and widths["vv_rows"] == 912 and widths["r_occ"] == 15
             _, floor = ferric.third_order_plan(shape, 0, output)
-            assert floor.peak_bytes < plan.peak_bytes / 100
+            assert floor.peak_bytes == least[shape]
             assert ferric.third_order_plan(shape, floor.peak_bytes, output)[1].fits()
             _, below = ferric.third_order_plan(shape, floor.peak_bytes - 1, output)
             with pytest.raises(ferric.MemoryBudgetError):
