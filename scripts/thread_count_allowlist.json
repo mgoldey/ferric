@@ -337,13 +337,13 @@
     },
     "crates/ferric-mp2/src/mo_factors.rs": {
       "count": 1,
-      "class": "BH",
-      "reason": "storage tier, panel height and admission of b_full and the t2 slabs, which run on fixed GEMM blocks (heights and tiers bitwise equal)"
+      "class": "BHN",
+      "reason": "storage tier, panel height and admission of b_full and the t2 slabs, which run on fixed GEMM blocks (heights and tiers bitwise equal down to one block); below one block of b_full in a short pool the last digits can move, printed and recorded as b-full-blocks"
     },
     "crates/ferric-mp2/src/oo_rimp2.rs": {
       "count": 3,
-      "class": "BT",
-      "reason": "storage tier of the raw 3-index tensor; size of the room kept from the J/K builders (soft); test"
+      "class": "BNT",
+      "reason": "storage tier of the raw 3-index tensor; size of the room kept from the J/K builders, which decides their storage tier and panels, and with them the last digits when the pool is short; test"
     },
     "crates/ferric-mp2/src/oo_rimp2_gradient.rs": {
       "count": 1,
