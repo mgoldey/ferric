@@ -13,7 +13,7 @@
 //! inactive block is needed for the core energy and the effective potential)
 //! by four BLAS3 quarter transforms, O(n_needed·nbas^4) flops for the first.
 //! One panel is the whole `nbas^4` tensor when the budget holds it. The
-//! transforms run on blocks of [`mu_grid`] inside a panel, so the integrals have
+//! transforms run on blocks of `mu_grid` inside a panel, so the integrals have
 //! the same bits at every width of whole blocks.
 //!
 //! CASSCF and SC-NEVPT2 read the AO tensor many times and keep it as an
@@ -190,12 +190,7 @@ pub(crate) fn transform_eri_mixed(
     ao.for_each_panel(|mu0, v| {
         let w = v.nrows();
         let first = first_quarter(v, nbas, c[3])?;
-        for (lo, hi) in mu_grid(nbas).within(mu0, mu0 + w) {
-            let rows = c[0].slice(s![lo..hi, ..]);
-            let x = mu_rows(&first, nbas, w, (lo - mu0, hi - mu0));
-            finish_mixed(x, nbas, (rows, [c[1], c[2]]), &mut sum)?;
-        }
-        Ok(())
+        add_mixed_rows(&first, nbas, (mu0, w), [c[0], c[1], c[2]], &mut sum)
     })?;
     Ok(sum.finish())
 }
@@ -229,11 +224,7 @@ pub(crate) fn mo_eri_direct(
             c,
         )?;
         drop(ao);
-        for (lo, hi) in mu_grid(nbas).within(mu0, mu0 + w) {
-            let c_rows = c.slice(s![lo..hi, ..]);
-            let x = mu_rows(&first, nbas, w, (lo - mu0, hi - mu0));
-            finish_mixed(x, nbas, (c_rows, [c, c]), &mut sum)?;
-        }
+        add_mixed_rows(&first, nbas, (mu0, w), [c, c, c], &mut sum)?;
     }
     Ok(sum.finish())
 }
@@ -329,6 +320,24 @@ fn mu_rows(first: &[f64], nbas: usize, w: usize, (lo, hi): (usize, usize)) -> Ve
         .flat_map(|s| &s[lo * n2..hi * n2])
         .copied()
         .collect()
+}
+
+/// The last three quarters of the `w` AO rows from `mu0`, whose first quarter is
+/// `first`, added to `sum` one block of [`mu_grid`] at a time; `c` in the order
+/// `mu, nu, la`.
+fn add_mixed_rows(
+    first: &[f64],
+    nbas: usize,
+    (mu0, w): (usize, usize),
+    c: [ArrayView2<'_, f64>; 3],
+    sum: &mut MoSum,
+) -> Result<(), FerricError> {
+    for (lo, hi) in mu_grid(nbas).within(mu0, mu0 + w) {
+        let rows = c[0].slice(s![lo..hi, ..]);
+        let x = mu_rows(first, nbas, w, (lo - mu0, hi - mu0));
+        finish_mixed(x, nbas, (rows, [c[1], c[2]]), sum)?;
+    }
+    Ok(())
 }
 
 /// First quarter of one panel `x[mu, (nu la sg)]`: `out[s, (mu nu la)] =

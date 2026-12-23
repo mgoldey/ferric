@@ -70,10 +70,10 @@ pub struct Widths {
     /// Ring `k` per `B_vv` pass: `J_k` of this many `k` is one GEMM
     /// (`M = k_batch·no`) per `B_vv` panel, so `B_vv` is read `⌈no /
     /// k_batch⌉` times in the rings of each residual panel. The run takes
-    /// [`ring_batch`] of it.
+    /// `ring_batch` of it.
     pub k_batch: usize,
     /// Most ring `k` per GEMM of `J_k`: a power of two. [`RING_BLOCK_MAX`]
-    /// leaves the blocks of the shape ([`ring_grid`]); where a whole one does
+    /// leaves the blocks of the shape (`ring_grid`); where a whole one does
     /// not fit the budget it is halved until it does.
     pub k_block: usize,
     /// First indices `i` of the residual `R[i, j]` formed at once; the full

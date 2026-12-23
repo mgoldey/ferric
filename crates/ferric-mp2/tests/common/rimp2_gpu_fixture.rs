@@ -2,6 +2,7 @@
 //! `b_ov` and orbital energies every arm compares on.
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::retained_mo_count;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -92,7 +93,8 @@ pub fn prepare_scf_op(
         .install(|| ri_mp2_spin_components(&mol, &obs, &dfbs, mp2_op, &rhf, &cfg).unwrap());
     let nocc_total = (mol.nelec() as usize) / 2;
     let nocc = nocc_total - frozen;
-    let nvir = obs.nbasis() - nocc_total;
+    // Not `obs.nbasis()`: a near-dependent basis keeps fewer orbitals.
+    let nvir = retained_mo_count(rhf.mos_r()).unwrap() - nocc_total;
     (
         Prepared {
             b_ov,

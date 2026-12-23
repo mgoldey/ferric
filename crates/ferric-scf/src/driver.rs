@@ -1147,6 +1147,7 @@ impl<'a> OpenShellJk<'a> {
         if self.df_k.is_none() && self.direct_k.is_none() {
             return crate::guess::four_centre_guess_jk(ctx, prep, bounds, thresh, d);
         }
+        let _f64 = crate::jk_ladder::f64_scope();
         let n = prep.nbasis();
         let mut j = Array2::<f64>::zeros((n, n));
         let mut k = Array2::<f64>::zeros((n, n));

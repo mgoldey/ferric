@@ -13,17 +13,17 @@
 //!
 //! - the MO transform of an aux row reads only that row
 //!   (`crate::rimp2::mo_transform_rows`), its left orbitals in blocks of
-//!   [`HALF_BLOCK`];
+//!   `HALF_BLOCK`;
 //! - the dressing sums over `Q` in chunks at multiples of `chunk` in the
 //!   GLOBAL aux index (`DressStream` buffers a chunk that straddles two source
 //!   blocks), its output rows in blocks of the auxiliary grid and its columns
-//!   in blocks of whole left orbitals ([`MoPair::dress_grid`]);
+//!   in blocks of whole left orbitals ([`MoPair::dress_grid`](crate::mo_factors::MoPair::dress_grid));
 //! - the pair loop forms `g_i` in blocks of whole right orbitals
-//!   ([`crate::rimp2::pair_grid`]).
+//!   (`pair_grid`).
 //!
 //! A panel that holds part of a block of left orbitals is computed with the
 //! rest of its block and keeps its own part, unless the pair has blocks of its
-//! own ([`MoPair::on_left_grid`]).
+//! own ([`MoPair::on_left_grid`](crate::mo_factors::MoPair::on_left_grid)).
 
 use crate::rimp2::{mo_transform_pairs_into, pair_gemm, pair_grid, DressRows};
 use ferric_core::FerricError;
@@ -164,7 +164,7 @@ pub fn cut_panel_bytes(naux: usize, (nleft, nright): (usize, usize), rows: usize
 
 /// Bytes the pair loop ([`ov_pair_loop_signed`]) gathers a block of right
 /// orbitals in when panels of `rows` of the factor's `nocc` cut the blocks of
-/// [`pair_grid`]; one block at a time. 0 for panels of whole blocks.
+/// `pair_grid`; one block at a time. 0 for panels of whole blocks.
 pub fn gathered_pair_bytes(naux: usize, (nocc, nvir): (usize, usize), rows: usize) -> usize {
     let grid = pair_grid(nocc, nvir);
     if grid.cut_cover(rows) == 0 {
@@ -874,7 +874,7 @@ pub type SharedSource = std::cell::RefCell<Option<ThreeIndexSource>>;
 /// becomes the store, with no copy. A factor in narrower panels is produced a
 /// panel at a time (one pass per panel), and a [`Tier::Recompute`] factor
 /// again on every read. The GEMMs of a panel are those of the whole factor
-/// ([`MoPair::dress_grid`], [`HALF_BLOCK`]): a panel that starts or ends inside
+/// ([`MoPair::dress_grid`], `HALF_BLOCK`): a panel that starts or ends inside
 /// a block of left orbitals forms that block in scratch and keeps its part, so
 /// `residencies[k].panel_rows` changes no bit. A pair with blocks of its own
 /// ([`MoPair::on_left_grid`]) has no such scratch, and keeps its bits in panels
@@ -1027,8 +1027,8 @@ fn panel_data<'a>(
 /// results are consumed in ascending `i`.
 ///
 /// Per panel of `left`, `wave` orbitals at a time, each `g_i` is formed by one
-/// GEMM per block of whole right orbitals ([`crate::rimp2::pair_grid`]), the
-/// GEMMs of the aux-major code ([`crate::rimp2::pair_gemm`]). A block inside
+/// GEMM per block of whole right orbitals (`pair_grid`), the
+/// GEMMs of the aux-major code (`pair_gemm`). A block inside
 /// one `right` panel is read in place; one that spans two panels is gathered
 /// first, so the panel height and the tier change no bit. Off memory, each
 /// `right` panel is read (disk) or regenerated (recompute) once per wave.

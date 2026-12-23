@@ -4,7 +4,7 @@
 //! [`ferric_integrals::dense_eri::AoEriRows`] computes any range of rows from the unique shell quartets
 //! that touch it. A quartet's value goes to the same elements whatever the
 //! range, so rows computed alone have the bits of the whole tensor
-//! ([`dense_ao_eri`]), and [`AoEri`] keeps the tensor in memory, on scratch
+//! ([`dense_ao_eri`](ferric_integrals::dense_eri::dense_ao_eri)), and [`AoEri`](crate::ao_eri::AoEri) keeps the tensor in memory, on scratch
 //! disk or nowhere with one set of bits.
 //!
 //! The whole tensor costs one evaluation of each unique quartet. In panels a

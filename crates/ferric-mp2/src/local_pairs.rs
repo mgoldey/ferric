@@ -499,29 +499,39 @@ impl PairSystem {
                     })
                 })
                 .collect();
-            // Each pair with its mirror, in block order: a run of consecutive
-            // blocks is one write.
-            let mut made: Vec<(usize, Array2<f64>)> = made
-                .into_par_iter()
-                .flatten()
-                .flat_map_iter(|(p, g)| {
-                    let q = self.mirror[p];
-                    let mirrored = (q != p).then(|| (q, g.t().to_owned()));
-                    std::iter::once((p, g)).chain(mirrored)
-                })
-                .collect();
-            made.sort_unstable_by_key(|&(p, _)| p);
-            let (at, blocks): (Vec<usize>, Vec<Array2<f64>>) = made.into_iter().unzip();
-            let mut k0 = 0;
-            for run in at.chunk_by(|p, q| p + 1 == *q) {
-                let k1 = k0 + run.len();
-                write_blocks(&mut out.store, run[0], &blocks[k0..k1], &mut buf)?;
-                k0 = k1;
-            }
+            self.write_with_mirrors(&mut out.store, made, &mut buf)?;
             t0 = t1;
         }
         out.store.finish_writes()?;
         Ok(out)
+    }
+
+    /// Write the blocks `made` (by pair number) and their mirrors, in block order:
+    /// a run of consecutive blocks is one write.
+    fn write_with_mirrors(
+        &self,
+        store: &mut RaggedStore<'static>,
+        made: Vec<Vec<(usize, Array2<f64>)>>,
+        buf: &mut Vec<f64>,
+    ) -> Result<(), FerricError> {
+        let mut made: Vec<(usize, Array2<f64>)> = made
+            .into_par_iter()
+            .flatten()
+            .flat_map_iter(|(p, g)| {
+                let q = self.mirror[p];
+                let mirrored = (q != p).then(|| (q, g.t().to_owned()));
+                std::iter::once((p, g)).chain(mirrored)
+            })
+            .collect();
+        made.sort_unstable_by_key(|&(p, _)| p);
+        let (at, blocks): (Vec<usize>, Vec<Array2<f64>>) = made.into_iter().unzip();
+        let mut k0 = 0;
+        for run in at.chunk_by(|p, q| p + 1 == *q) {
+            let k1 = k0 + run.len();
+            write_blocks(store, run[0], &blocks[k0..k1], buf)?;
+            k0 = k1;
+        }
+        Ok(())
     }
 
     /// `(ia|op|jb)` on the pattern in the RI of `op`'s own metric, for the
@@ -618,24 +628,7 @@ impl PairSystem {
             )));
         }
         self.fill("pair values", at, |(p0, p1), buf| {
-            let dst = &self.rg.pairs[p0..p1];
-            let zeros = |pb: &PairBlock| Array2::zeros((pb.da.len(), pb.db.len()));
-            let mut out: Vec<Array2<f64>> = dst.iter().map(zeros).collect();
-            let (to, of): (Vec<usize>, Vec<usize>) = dst
-                .iter()
-                .enumerate()
-                .filter_map(|(k, pb)| Some((k, *from.index.get(&(pb.i, pb.j))?)))
-                .unzip();
-            let moved = x.map_blocks_into(&of, buf, |n, b| {
-                let (dst, src) = (&dst[to[n]], &from.rg.pairs[of[n]]);
-                let mut block = zeros(dst);
-                gather_into(&mut block, src, dst, 1.0, &b, &mut 0);
-                block
-            })?;
-            for (k, block) in to.into_iter().zip(moved) {
-                out[k] = block;
-            }
-            Ok(out)
+            project_panel(x, &self.rg.pairs[p0..p1], buf)
         })
     }
 
@@ -864,6 +857,33 @@ impl PairValues {
         }
         Ok(out)
     }
+}
+
+/// The values `x` on the blocks `dst` of another system: zero where `x` keeps
+/// nothing.
+fn project_panel(
+    x: &PairValues,
+    dst: &[PairBlock],
+    buf: &mut Vec<f64>,
+) -> Result<Vec<Array2<f64>>, FerricError> {
+    let from = &x.sys;
+    let zeros = |pb: &PairBlock| Array2::zeros((pb.da.len(), pb.db.len()));
+    let mut out: Vec<Array2<f64>> = dst.iter().map(zeros).collect();
+    let (to, of): (Vec<usize>, Vec<usize>) = dst
+        .iter()
+        .enumerate()
+        .filter_map(|(k, pb)| Some((k, *from.index.get(&(pb.i, pb.j))?)))
+        .unzip();
+    let moved = x.map_blocks_into(&of, buf, |n, b| {
+        let (dst, src) = (&dst[to[n]], &from.rg.pairs[of[n]]);
+        let mut block = zeros(dst);
+        gather_into(&mut block, src, dst, 1.0, &b, &mut 0);
+        block
+    })?;
+    for (k, block) in to.into_iter().zip(moved) {
+        out[k] = block;
+    }
+    Ok(out)
 }
 
 /// The dressed RI factor `B[P, i·nv+a]` of `op` for the orbitals

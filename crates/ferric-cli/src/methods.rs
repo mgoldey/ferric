@@ -467,6 +467,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             ],
         ]),
         logs_result: true,
+        preflight: Some(crate::preflight_oo_rimp2),
         energy: Some(Energy::OnReference(|r| {
             let ext = r.rhf_config.external_potential.as_ref();
             crate::run_oo_rimp2(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, ext, r.cert)

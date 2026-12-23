@@ -172,6 +172,28 @@ fn tile_overlap(pair: SpinPair, p0: usize, z: ArrayView2<'_, f64>, t: ArrayView2
     parts.iter().sum()
 }
 
+/// Add the overlap of the ladder rows `z` (virtual pairs from `p0`) with the
+/// amplitude rows `t` (occupied pairs from `ij0`) to `parts`, one entry per
+/// `block` virtual pairs. In the summation blocks of `panels`, so whole-block
+/// panels of any width give the same bits; and per block of virtual pairs, so the
+/// width of the `W` panel moves none either.
+fn add_overlaps(
+    pair: SpinPair,
+    (p0, z): (usize, ArrayView2<'_, f64>),
+    (ij0, t): (usize, ArrayView2<'_, f64>),
+    block: usize,
+    parts: &mut [f64],
+) {
+    for (lo, hi) in sum_blocks(GEMM_K_BLOCK, ij0, ij0 + t.nrows()) {
+        let rows = t.slice(s![lo - ij0..hi - ij0, ..]);
+        let z = z.slice(s![.., lo..hi]);
+        let tiles = z.axis_chunks_iter(Axis(0), block);
+        for (k, (z, part)) in tiles.zip(&mut *parts).enumerate() {
+            *part += tile_overlap(pair, p0 + k * block, z, rows);
+        }
+    }
+}
+
 /// The ladder of the amplitudes `t` (a [`SpinPair`] store) over `vv`, in
 /// blocks of [`block_rows`]`(rows)` virtual pairs, so `rows` never moves a bit.
 /// The factors are read once and the amplitudes once per block.
@@ -230,18 +252,8 @@ pub fn spin_ladder(
                 Ok::<(), FerricError>(())
             })?;
             if let LadderOut::Overlap(_) = &out {
-                let zv = ArrayView2::from_shape((n, nij), &*z).map_err(err)?;
-                // In the summation blocks of `panels`, so whole-block panels
-                // of any width give the same bits; and per block of virtual
-                // pairs, so the width of the `W` panel moves none either.
-                for (lo, hi) in sum_blocks(GEMM_K_BLOCK, ij0, ij1) {
-                    let rows = tp.slice(s![lo - ij0..hi - ij0, ..]);
-                    let z = zv.slice(s![.., lo..hi]);
-                    let tiles = z.axis_chunks_iter(Axis(0), grid.block());
-                    for (k, (z, part)) in tiles.zip(&mut parts).enumerate() {
-                        *part += tile_overlap(pair, p0 + k * grid.block(), z, rows);
-                    }
-                }
+                let z = ArrayView2::from_shape((n, nij), &*z).map_err(err)?;
+                add_overlaps(pair, (p0, z), (ij0, tp), grid.block(), &mut parts);
             }
             Ok(())
         })?;

@@ -582,7 +582,7 @@ fn admit_screened_batch(
 /// [`ferric_core::linalg::par_gemm_into`]), then
 /// `W_{(r,n),k} = Σ_α V[α,(r,n)]·WV_k[α,(r,n)]` column by column, α in
 /// order. So the parallelism is the GEMM's columns, not the number of
-/// states; the rows are taken in batches of [`screened_batch_grid`] states.
+/// states; the rows are taken in batches of `screened_batch_grid` states.
 ///
 /// Exactness: the batch stacks columns (N) only; the sums over `α` and `β`
 /// are the same length either way, so a batched element and a single-state
@@ -590,7 +590,7 @@ fn admit_screened_batch(
 /// sum (`screened_rows_match_a_compensated_reference`); the last bit can
 /// differ between them, as the BLAS kernel may change with N. The batch is
 /// fixed by the shape unless memory does not hold it
-/// ([`admit_screened_batch`]), and the GEMM's fixed column blocks make it
+/// (`admit_screened_batch`), and the GEMM's fixed column blocks make it
 /// independent of the thread count.
 ///
 /// Cost: `2·n_quad·m_modes²·n_rows·n_act` FLOPs, memory one batch

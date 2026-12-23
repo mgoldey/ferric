@@ -65,7 +65,7 @@ pub const U_B_OV_LABEL: &str = "U-RPA B(P|ia) occupied panels";
 
 /// Occupied panels of one spin's `B(P|ia)` read as the ov panels of the
 /// frequency loop, `width` columns at a time, starting again at every block of
-/// [`occ_blocks`] (so neither the width nor the occupied panel moves a bit when
+/// `occ_blocks` (so neither the width nor the occupied panel moves a bit when
 /// both are whole blocks). With `neg` the rows are the stacked factor
 /// `[B₊; B₋]`, copied panel by panel into one buffer.
 pub struct OccOvPanels<'b, 'p> {

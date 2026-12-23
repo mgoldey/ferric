@@ -36,7 +36,7 @@
 //! a scratch of the same width, so for a given `B` the summands have the bits
 //! of the in-core loop at the same `W` (unit tests below).
 //!
-//! The sum over the columns runs in blocks of 256 ([`SYRK_SUM_BLOCK`]). While
+//! The sum over the columns runs in blocks of 256 ([`SYRK_SUM_BLOCK`](crate::sternheimer::SYRK_SUM_BLOCK)). While
 //! `W` is a multiple of that, both `B` and the sum have the bits of the in-core
 //! route, so neither the budget nor the free memory shows in the energy. Where
 //! not even one block fits, `W` is what fits, only the panel's own orbitals are

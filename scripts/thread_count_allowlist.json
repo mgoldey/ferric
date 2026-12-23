@@ -341,9 +341,9 @@
       "reason": "storage tier, panel height and admission of b_full and the t2 slabs, which run on fixed GEMM blocks (heights and tiers bitwise equal)"
     },
     "crates/ferric-mp2/src/oo_rimp2.rs": {
-      "count": 2,
+      "count": 3,
       "class": "BT",
-      "reason": "storage tier of the raw 3-index tensor; test"
+      "reason": "storage tier of the raw 3-index tensor; size of the room kept from the J/K builders (soft); test"
     },
     "crates/ferric-mp2/src/oo_rimp2_gradient.rs": {
       "count": 1,
@@ -421,9 +421,9 @@
       "reason": "narrows the aux chunk the device plan chose, only when the free memory cannot hold it; recorded"
     },
     "crates/ferric-scf/src/df_k_nearby.rs": {
-      "count": 1,
-      "class": "N",
-      "reason": "recorded last resort: integrals and metric factors the pool refuses are formed again (the same K to rounding)"
+      "count": 4,
+      "class": "BN",
+      "reason": "recorded last resort: integrals and metric factors the pool refuses are formed again (the same K to rounding); what is kept beside the scratch of a build; how many groups and metric factors run at once, their sums taken in index order"
     },
     "crates/ferric-scf/src/driver.rs": {
       "count": 1,

@@ -650,6 +650,30 @@ fn check_energy(
     Ok(())
 }
 
+/// The packed rows of `(ac|bd)` over `nv` virtuals, kept where `at` says. They are
+/// formed by the same GEMMs wherever they live. Once they are stored, `B_vv` is
+/// done with; recomputed rows keep it.
+fn packed_ladder_rows(
+    b_vv: PanelStore,
+    nv: usize,
+    at: &Residency,
+) -> Result<Panels<'static>, FerricError> {
+    let of = move |b_vv: &PanelStore, p0: usize, out: ndarray::ArrayViewMut2<'_, f64>| {
+        packed_rows_into(&mut Panels::view(b_vv), nv, p0, out)
+    };
+    let shape = (npair(nv), nv * nv);
+    if at.tier == Tier::Recompute {
+        return Panels::build(shape.0, shape.1, PP_LABEL, at, move |p0, out| {
+            of(&b_vv, p0, out)
+        });
+    }
+    let rows = Panels::build(shape.0, shape.1, PP_LABEL, at, |p0, out| of(&b_vv, p0, out))?;
+    let rows = rows
+        .into_store()
+        .ok_or_else(|| FerricError::General("LCCD: rows not stored".into()))?;
+    Ok(Panels::stored(rows))
+}
+
 /// LCCD / CEPA(0) correlation energy.
 pub fn lccd(
     mol: &Molecule,
@@ -679,25 +703,7 @@ pub fn lccd(
 
     let (bl, b_vv) = build_blocks(mol, obs, dfbs, op, rhf, cfg, at.ao)?;
     let nv = bl.nv;
-    let packed_rows = |b_vv: &PanelStore, p0: usize, out: ndarray::ArrayViewMut2<'_, f64>| {
-        packed_rows_into(&mut Panels::view(b_vv), nv, p0, out)
-    };
-    // The rows are formed by the same GEMMs wherever they live. Once stored,
-    // B_vv is done with.
-    let kept_b_vv;
-    let mut pp = PpLadder::Packed(if at.pp.tier == Tier::Recompute {
-        kept_b_vv = b_vv;
-        Panels::build(npair(nv), nv * nv, PP_LABEL, &at.pp, |p0, out| {
-            packed_rows(&kept_b_vv, p0, out)
-        })?
-    } else {
-        let rows = Panels::build(npair(nv), nv * nv, PP_LABEL, &at.pp, |p0, out| {
-            packed_rows(&b_vv, p0, out)
-        })?;
-        let rows = rows.into_store();
-        drop(b_vv);
-        Panels::stored(rows.ok_or_else(|| FerricError::General("LCCD: rows not stored".into()))?)
-    });
+    let mut pp = PpLadder::Packed(packed_ladder_rows(b_vv, nv, &at.pp)?);
     let d = denominators(&bl)?;
 
     // Stage-seam RSS safety net: every MO block is resident, the Krylov basis

@@ -437,7 +437,7 @@ fn cs_linlccd_run_plan(
         let rows = hh_direct::choose_panels(
             "linlccd-virtual-panels",
             hh_direct::PairKind::All,
-            ([shape.no; 2], [shape.nv; 2]),
+            hh_direct::extents(shape),
             hh_direct::held_elems(shape, variant),
             (cfg.memory_budget_bytes, live),
         );

@@ -14,7 +14,7 @@
 //!   as an XYZ file (Angstrom), atomically and synced, so a killed run or a
 //!   power cut always leaves a complete, usable geometry. Points that come
 //!   within a second of the last write wait for the next one, or for the end
-//!   of the search, which always writes ([`LastGeometry`]). The CLI sets that path on every
+//!   of the search, which always writes (`LastGeometry`). The CLI sets that path on every
 //!   `task = "optimize"` run.
 //! * **Optimizer resume file** (`GeomRestart::resume`): the complete BFGS
 //!   state after every step, atomically. A later run with the same identity
