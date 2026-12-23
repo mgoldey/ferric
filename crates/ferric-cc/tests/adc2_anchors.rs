@@ -39,7 +39,7 @@
 //!   term), (2) passes only if the dense side makes the same mistake (it
 //!   builds `G^½` independently), (3) fails.
 
-use ferric_cc::adc2::{adc2_singlets, Adc2Config, Adc2Operator, Adc2Storage};
+use ferric_cc::adc2::{adc2_plan, adc2_singlets, Adc2Config, Adc2Operator, Adc2Shape, Adc2Storage};
 use ferric_cc::eom_ccsd::EomCcsdOperator;
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -98,6 +98,58 @@ fn operator(c: &Case) -> Adc2Operator {
         },
     )
     .unwrap()
+}
+
+/// Every product and the MP2 energy have the same bits at every band width the
+/// budget can choose.
+#[test]
+fn the_band_width_moves_no_bit() {
+    // Four waters 5 Å apart: 20 occupied orbitals, 32 virtuals, blocks of 8.
+    let mut xyz = String::from("12\nfour waters\n");
+    for k in 0..4 {
+        for atom in WATER.lines().skip(2) {
+            let f: Vec<&str> = atom.split_whitespace().collect();
+            let x: f64 = f[1].parse::<f64>().unwrap() + 5.0 * k as f64;
+            xyz += &format!("{} {x} {} {}\n", f[0], f[2], f[3]);
+        }
+    }
+    let c = case(&xyz, "6-31g", "cc-pvdz-ri");
+    let max_space = 4;
+    let shape = Adc2Shape {
+        no: 20,
+        nv: 32,
+        nbas: c.obs.nbasis(),
+        naux: c.dfbs.nbasis(),
+        max_space,
+    };
+    let run = |budget: usize| -> Vec<u64> {
+        let at = Adc2Storage {
+            max_space,
+            memory_budget_bytes: Some(budget),
+        };
+        let op = Operator::coulomb();
+        let opr = Adc2Operator::new(&c.mol, &c.obs, &c.dfbs, op, &c.rhf, 0, at).unwrap();
+        assert_eq!(opr.sizes(), (shape.no, shape.nv));
+        let x = Array1::from_shape_fn(20 * 32, |k| (0.7 * k as f64).sin());
+        let (sigma, norm) = opr.apply_folded(x.view(), 0.1).unwrap();
+        let m11 = opr.apply_m11(x.view()).unwrap();
+        let scalars = [norm, opr.mp2_correlation_energy()];
+        let all = sigma.iter().chain(&m11).chain(&scalars);
+        all.map(|v| v.to_bits()).collect()
+    };
+    let ample = 1usize << 40;
+    assert_eq!(adc2_plan(shape, ample).unwrap().band, 20);
+    let want = run(ample);
+    let mut seen = vec![20];
+    let mut budget = 1usize << 30;
+    while let Ok(plan) = adc2_plan(shape, budget) {
+        if !seen.contains(&plan.band) {
+            seen.push(plan.band);
+            assert!(run(budget) == want, "band {}", plan.band);
+        }
+        budget -= budget / 50;
+    }
+    assert!(seen.contains(&8), "no band of one block: {seen:?}");
 }
 
 /// `M11` as a dense matrix, one product per column.

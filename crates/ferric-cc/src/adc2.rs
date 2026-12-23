@@ -58,10 +58,11 @@
 //!
 //! Each doubles term of a product is a sum over its first occupied index, so
 //! when `3 no² nv²` does not fit ([`adc2_plan`]) a product runs over bands of
-//! `i`, holding `3 · band · no nv²`, at one more GEMM per band. `Θ` then goes
-//! to scratch disk, or is rebuilt from `B_ov` a band at a time. The energies
-//! have the same bits wherever `Θ` lives, and agree to round-off between band
-//! widths.
+//! `i`, holding `3 · band · no nv²`, and forms the `(i, j)` half of `u` twice.
+//! `Θ` then goes to scratch disk, or is rebuilt from `B_ov` a band at a time.
+//! Every product runs on fixed blocks of whole orbitals ([`Adc2Operator`]'s
+//! `orbital_blocks`) and a band holds whole blocks, so the energies have the same
+//! bits at every band width and wherever `Θ` lives.
 //!
 //! # What is not here
 //!
@@ -84,6 +85,7 @@ use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_solve::response::davidson_tda;
 use ferric_tensors::einsum_dyn_into;
+use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};
 use ferric_tensors::store::{
     storage_policy, PanelStore, Residency, StoragePolicy, StoreWant, Tier,
 };
@@ -247,12 +249,18 @@ pub struct Adc2Plan {
 ///
 /// # Errors
 ///
-/// The plan's breakdown when it does not fit at a band of one orbital with `Θ`
-/// out of memory.
+/// The plan's breakdown when it does not fit at a band of one block of orbitals
+/// with `Θ` out of memory.
 pub fn adc2_plan(shape: Adc2Shape, budget_bytes: usize) -> Result<Adc2Plan, FerricError> {
     let policy = storage_policy()?;
-    let bands =
-        || std::iter::successors(Some(shape.no.max(1)), |&b| (b > 1).then(|| b.div_ceil(2)));
+    let blocks = orbital_blocks(shape.no, shape.nv);
+    // Halved, each rounded to whole blocks.
+    let bands = || {
+        std::iter::successors(Some(shape.no.max(1)), move |&b| {
+            let half = blocks.whole(b.div_ceil(2));
+            (half < b).then_some(half)
+        })
+    };
     let row = shape.no.saturating_mul(shape.nv.saturating_pow(2));
     if matches!(policy, StoragePolicy::Auto | StoragePolicy::Memory) {
         for band in bands() {
@@ -298,6 +306,25 @@ pub struct Adc2Storage {
     pub max_space: usize,
     /// Memory budget override in bytes; `None` takes the process default.
     pub memory_budget_bytes: Option<usize>,
+}
+
+/// The blocks of occupied orbitals the products over `(i a)` run on: at least
+/// 256 rows (or columns) `i a` each.
+fn orbital_blocks(no: usize, nv: usize) -> Grid {
+    Grid::of_items(no, nv, 2 * MIN_FREE_EXTENT)
+}
+
+/// `spec(left, right)` ADDED into the rows `i0..` of `out`.
+fn add_rows(
+    spec: &str,
+    (left, right): (ArrayViewD<'_, f64>, &ArrayD<f64>),
+    i0: usize,
+    out: &mut ArrayD<f64>,
+) -> Result<(), FerricError> {
+    let i1 = i0 + left.shape()[0];
+    let rows = out.slice_axis_mut(Axis(0), Slice::from(i0..i1));
+    einsum_dyn_into(spec, left, right.view(), rows, 1.0, 1.0)
+        .map_err(|e| FerricError::General(format!("ADC(2) {spec}: {e}")))
 }
 
 /// The ADC(2) singlet operator: integrals, MP1 intermediates and the
@@ -436,9 +463,7 @@ impl Adc2Operator {
         let mut e = ArrayD::<f64>::zeros(self.b_ov.raw_dim());
         for (i0, w) in self.bands() {
             let theta = self.form_theta(i0, w)?;
-            let part = ein("ikab,Pkb->Pia", &theta, &self.b_ov)?;
-            e.slice_axis_mut(Axis(1), Slice::from(i0..i0 + w))
-                .assign(&part);
+            self.e_rows("ikab,Pkb->Pia", (i0, w), &theta, &mut e)?;
             if let Some(st) = &mut store {
                 st.write_rows(i0, theta.as_slice().expect("fresh array"))?;
             }
@@ -461,6 +486,59 @@ impl Adc2Operator {
         (0..no).step_by(band).map(move |i0| (i0, band.min(no - i0)))
     }
 
+    /// `E[P, i, a]` of the band `(i0, w)` from its rows `g[i, ..]` and `B_ov`
+    /// under `spec`, one product per orbital block.
+    fn e_rows(
+        &self,
+        spec: &str,
+        (i0, w): (usize, usize),
+        g: &ArrayD<f64>,
+        e: &mut ArrayD<f64>,
+    ) -> Result<(), FerricError> {
+        for (lo, hi) in orbital_blocks(self.no, self.nv).within(i0, i0 + w) {
+            let rows = g.slice_axis(Axis(0), Slice::from(lo - i0..hi - i0));
+            let part = ein(spec, &rows.to_owned(), &self.b_ov)?;
+            e.slice_axis_mut(Axis(1), Slice::from(lo..hi)).assign(&part);
+        }
+        Ok(())
+    }
+
+    /// `half + (i↔j, a↔b)` for the band `(i0, w)`, `half_ijab = Σ_P H^P_ia
+    /// B^P_jb`, built from one GEMM per pair of orbital blocks. The full band
+    /// forms each once; a narrower one forms those of its rows and of its columns.
+    fn symmetric_pairs(
+        &self,
+        h: &ArrayD<f64>,
+        (i0, w): (usize, usize),
+    ) -> Result<ArrayD<f64>, FerricError> {
+        let (no, nv) = (self.no, self.nv);
+        let blocks = orbital_blocks(no, nv);
+        let half = |i: (usize, usize), j: (usize, usize)| {
+            let hi = Self::band_of(h, i.0, i.1 - i.0);
+            let bj = Self::band_of(&self.b_ov, j.0, j.1 - j.0);
+            ein("Pia,Pjb->ijab", &hi, &bj)
+        };
+        let mut y = ArrayD::<f64>::zeros(IxDyn(&[w, no, nv, nv]));
+        for i in blocks.within(i0, i0 + w) {
+            for j in blocks.blocks() {
+                y.slice_mut(s![i.0 - i0..i.1 - i0, j.0..j.1, .., ..])
+                    .assign(&half(i, j)?);
+            }
+        }
+        if w == no {
+            return Ok(&y + &perm(&y, &[1, 0, 3, 2]));
+        }
+        for i in blocks.within(i0, i0 + w) {
+            for j in blocks.blocks() {
+                let mut part = y.slice_mut(s![i.0 - i0..i.1 - i0, j.0..j.1, .., ..]);
+                part += &perm(&half(j, i)?, &[1, 0, 3, 2])
+                    .into_dimensionality::<ndarray::Ix4>()
+                    .expect("[i,j,a,b]");
+            }
+        }
+        Ok(y)
+    }
+
     /// `x[P, i0..i0+w, a]` of a `[P,i,a]` tensor.
     fn band_of(x: &ArrayD<f64>, i0: usize, w: usize) -> ArrayD<f64> {
         x.slice_axis(Axis(1), Slice::from(i0..i0 + w))
@@ -470,15 +548,18 @@ impl Adc2Operator {
 
     /// `Θ[i0..i0+w, j, a, b]` from `B_ov`.
     fn form_theta(&self, i0: usize, w: usize) -> Result<ArrayD<f64>, FerricError> {
-        let mut t = if w == self.no {
-            ein("Pia,Pjb->ijab", &self.b_ov, &self.b_ov)?
-        } else {
-            ein(
+        let mut t = ArrayD::<f64>::zeros(IxDyn(&[w, self.no, self.nv, self.nv]));
+        for (lo, hi) in orbital_blocks(self.no, self.nv).within(i0, i0 + w) {
+            einsum_dyn_into(
                 "Pia,Pjb->ijab",
-                &Self::band_of(&self.b_ov, i0, w),
-                &self.b_ov,
-            )?
-        };
+                self.b_ov.slice_axis(Axis(1), Slice::from(lo..hi)),
+                self.b_ov.view(),
+                t.slice_axis_mut(Axis(0), Slice::from(lo - i0..hi - i0)),
+                1.0,
+                0.0,
+            )
+            .map_err(|e| FerricError::General(format!("ADC(2) theta: {e}")))?;
+        }
         for (k, val) in t.indexed_iter_mut() {
             *val /= self.eo[i0 + k[0]] + self.eo[k[1]] - self.ev[k[2]] - self.ev[k[3]];
         }
@@ -587,16 +668,10 @@ impl Adc2Operator {
         let mut s = ArrayD::<f64>::zeros(IxDyn(&[no, nv]));
         self.each_theta(|i0, theta| {
             let i1 = i0 + theta.shape()[0];
-            for (y, z) in [(&kp, &mut out), (x, &mut s)] {
-                einsum_dyn_into(
-                    "ijab,jb->ia",
-                    theta.view(),
-                    y.view(),
-                    z.slice_axis_mut(Axis(0), Slice::from(i0..i1)),
-                    1.0,
-                    1.0,
-                )
-                .map_err(|e| FerricError::General(format!("ADC(2) theta product: {e}")))?;
+            for (lo, hi) in orbital_blocks(no, nv).within(i0, i1) {
+                let rows = theta.slice_axis(Axis(0), Slice::from(lo - i0..hi - i0));
+                add_rows("ijab,jb->ia", (rows.view(), &kp), lo, &mut out)?;
+                add_rows("ijab,jb->ia", (rows.view(), x), lo, &mut s)?;
             }
             Ok(())
         })?;
@@ -619,13 +694,7 @@ impl Adc2Operator {
         let mut doubles_norm = 0.0;
         for (i0, w) in self.bands() {
             // u_ijab = Σ_P H^P_ia B^P_jb + (i↔j, a↔b).
-            let mut y = if w == no {
-                let half = ein("Pia,Pjb->ijab", &h, &self.b_ov)?;
-                &half + &perm(&half, &[1, 0, 3, 2])
-            } else {
-                ein("Pia,Pjb->ijab", &Self::band_of(&h, i0, w), &self.b_ov)?
-                    + ein("Pia,Pjb->ijab", &Self::band_of(&self.b_ov, i0, w), &h)?
-            };
+            let mut y = self.symmetric_pairs(&h, (i0, w))?;
             for i in 0..w {
                 for j in 0..no {
                     for a in 0..nv {
@@ -639,12 +708,13 @@ impl Adc2Operator {
                 }
             }
             let gy = &y - &(perm(&y, &[0, 1, 3, 2]) * 0.5);
-            doubles_norm += y.iter().zip(gy.iter()).map(|(p, q)| p * q).sum::<f64>();
+            // Each `i` on its own, so the band does not group the sum.
+            for (y, gy) in y.outer_iter().zip(gy.outer_iter()) {
+                doubles_norm += y.iter().zip(gy.iter()).map(|(p, q)| p * q).sum::<f64>();
+            }
             drop(y);
             // E^P_ic = Σ_jd (G y)_ijcd B^P_jd.
-            let part = ein("ijcd,Pjd->Pic", &gy, &self.b_ov)?;
-            e.slice_axis_mut(Axis(1), Slice::from(i0..i0 + w))
-                .assign(&part);
+            self.e_rows("ijcd,Pjd->Pic", (i0, w), &gy, &mut e)?;
         }
         if min_gap < POLE_FLOOR {
             return Err(FerricError::General(format!(
