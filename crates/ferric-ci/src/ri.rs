@@ -34,7 +34,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
-use ferric_integrals::three_index_source::ThreeIndexSource;
+use ferric_integrals::three_index_source::{ThreeIndexSource, AUX_FOLD_GRID};
 use ferric_integrals::threeindex;
 use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2};
@@ -76,8 +76,9 @@ pub struct RiTensor {
 impl RiTensor {
     /// `B = L⁻¹ (Q|mn)` for the orbital basis `prep` and the bundled
     /// auxiliary basis `aux` on `mol`. The 3-index integrals stream from a
-    /// [`ThreeIndexSource`] under `budget_bytes` and are dressed block by
-    /// block into the resident tensor.
+    /// [`ThreeIndexSource`] under `budget_bytes` and are dressed into the
+    /// resident tensor, one GEMM per [`AUX_FOLD_GRID`] aux rows whatever the
+    /// budget.
     pub fn build(
         mol: &Molecule,
         prep: &PreparedBasis,
@@ -94,7 +95,7 @@ impl RiTensor {
         let n2 = nbas * nbas;
         let mut b = Array2::<f64>::zeros((naux, n2));
         let mut src = ThreeIndexSource::build(op, prep, &dfbs, budget_bytes)?;
-        src.for_each_block(|blk| {
+        src.for_each_block_on_grid(AUX_FOLD_GRID, |blk| {
             let qb = blk.data.shape()[0];
             let (q0, q1) = (blk.p0, blk.p0 + qb);
             let raw = blk
@@ -316,6 +317,27 @@ impl RiTensor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fitted tensor has the same bits at every budget, down to one aux
+    /// row per block. Catches: one GEMM per block of the source, whose height
+    /// follows the memory.
+    #[test]
+    fn the_fitted_tensor_does_not_follow_the_budget() {
+        let mol = Molecule::parse_xyz("3\n\nO 0 0 0\nH 0 0 0.96\nH 0.93 0 -0.26\n", 0, 1).unwrap();
+        let prep = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+        let build = |budget| RiTensor::build(&mol, &prep, "cc-pvdz-ri", budget).unwrap();
+        let want = build(usize::MAX);
+        assert!(want.naux() > AUX_FOLD_GRID, "vacuous: one piece");
+        let row = 8 * want.nbas() * want.nbas();
+        for budget in [row, 30 * row, want.naux() * row * 8 / 10] {
+            let got = build(budget);
+            let same = got.b.iter().zip(&want.b);
+            assert!(
+                same.into_iter().all(|(g, w)| g.to_bits() == w.to_bits()),
+                "{budget} B moved a bit"
+            );
+        }
+    }
 
     /// A random symmetric-in-(m,n) tensor and orbitals: every GEMM route
     /// equals its explicit loops.
