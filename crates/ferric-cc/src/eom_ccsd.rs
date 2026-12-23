@@ -66,7 +66,8 @@ use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_solve::{
-    davidson_nonsymmetric, nonsymmetric_space_floor, MatrixOperator, Outcome, Stall, Unconverged,
+    davidson_nonsymmetric, nonsymmetric_space_floor, nonsymmetric_work_vectors, FnOperator,
+    Outcome, Stall, Unconverged,
 };
 use ferric_tensors::contract::ladder::{
     packed_dense_ladder, packed_vacbd, packed_w_elems, ri_ladder_undressed_into, ri_panel_elems,
@@ -268,9 +269,8 @@ fn product_elems(shape: EomShape, route: LadderRoute, workers: usize) -> usize {
         LadderRoute::Ri { block } => ri_panel_elems(nv, block),
     };
     let packing = workers.min(packing_jobs(nv, route)).saturating_mul(nv2);
-    // The block being multiplied and its products, the Ritz vectors and the
-    // preconditioner.
-    let vectors = (2 * shape.n_guess() + shape.n_roots + 1).saturating_mul(shape.dim());
+    let vectors =
+        nonsymmetric_work_vectors(shape.n_guess(), shape.n_roots).saturating_mul(shape.dim());
     no2.saturating_mul(nv2)
         .saturating_mul(10)
         .saturating_add(no2.saturating_mul(no).saturating_mul(nv))
@@ -1026,13 +1026,7 @@ pub fn eom_ccsd_singlets(
         max_iter: cfg.max_iter,
         max_space: cfg.max_space,
     };
-    let mut op = MatrixOperator::new(|x: &Array2<f64>| {
-        let mut out = Array2::<f64>::zeros(x.raw_dim());
-        for (k, col) in x.columns().into_iter().enumerate() {
-            out.column_mut(k).assign(&opr.apply(col)?);
-        }
-        Ok(out)
-    });
+    let mut op = vector_by_vector(|x| opr.apply(x));
     let tier = opr.davidson_tier();
     let sol = match davidson_nonsymmetric(&mut op, &diag, cfg.n_roots, &settings, tier)? {
         Outcome::Converged(pairs, _) => pairs,
@@ -1057,6 +1051,20 @@ pub fn eom_ccsd_singlets(
         iterations: sol.iterations,
         products: sol.products,
         ladder_route: opr.ladder_route(),
+    })
+}
+
+/// `apply` to each vector of a block in turn, as the solver's operator. It copies
+/// neither the block nor its images, which [`nonsymmetric_work_vectors`] counts
+/// once.
+pub(crate) fn vector_by_vector(
+    apply: impl Fn(ArrayView1<'_, f64>) -> Result<Array1<f64>, FerricError>,
+) -> FnOperator<impl FnMut(&[&[f64]]) -> Result<Vec<Vec<f64>>, FerricError>> {
+    FnOperator::new(move |block: &[&[f64]]| {
+        block
+            .iter()
+            .map(|&x| Ok(apply(ArrayView1::from(x))?.into_raw_vec_and_offset().0))
+            .collect()
     })
 }
 

@@ -65,6 +65,7 @@ pub use lanczos::{lanczos, LanczosOptions, DEFAULT_PANEL_BYTES};
 pub use linear::{CgTrace, Halt, LinearOutcome, Solution};
 pub use nonsymmetric::{
     davidson_nonsymmetric, nonsymmetric_space, nonsymmetric_space_floor, nonsymmetric_space_for,
+    nonsymmetric_work_vectors,
 };
 pub use operator::{BlockOperator, FnOperator, MatrixOperator, SymmetricOperator};
 pub use pcg::{pcg, pcg_block, pcg_with, positive, CgVectors, Residual, Rules, System};

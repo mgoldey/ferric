@@ -96,6 +96,7 @@ pub fn run(system: &str, basis_name: &str) {
         0,
         Adc3Storage {
             max_space: 60,
+            work_vectors: 0,
             memory_budget_bytes: None,
         },
     )

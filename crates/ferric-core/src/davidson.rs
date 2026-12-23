@@ -199,6 +199,7 @@ fn orthonormalize_against(v: &Array2<f64>, t: Array2<f64>) -> Array2<f64> {
             kept.push(c);
         }
     }
+    drop(t);
     let dim = v.nrows();
     let mut out = Array2::<f64>::zeros((dim, kept.len()));
     for (k, c) in kept.into_iter().enumerate() {

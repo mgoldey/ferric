@@ -34,8 +34,8 @@
 //! `o² v²` per Davidson vector).
 
 use crate::adc3_terms::{sigma_terms, M11_TERMS};
-use crate::eom_ccsd::{ein, perm, unconverged};
-use ferric_core::davidson::DavidsonSettings;
+use crate::eom_ccsd::{ein, perm, unconverged, vector_by_vector};
+use ferric_core::davidson::{guess_count, guess_floor, DavidsonSettings};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -47,8 +47,8 @@ use ferric_mp2::spinorbital::build_b;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_solve::{
-    davidson_nonsymmetric, nonsymmetric_space_floor, nonsymmetric_space_for, MatrixOperator,
-    Outcome,
+    davidson_nonsymmetric, nonsymmetric_space_floor, nonsymmetric_space_for,
+    nonsymmetric_work_vectors, Outcome,
 };
 use ferric_tensors::store::Tier;
 use ferric_tensors::Axis;
@@ -118,6 +118,9 @@ pub struct Adc3Shape {
     pub naux: usize,
     /// Davidson subspace columns held (vectors and products each).
     pub max_space: usize,
+    /// Vectors the solver holds in memory beside the subspace
+    /// ([`nonsymmetric_work_vectors`]).
+    pub work_vectors: usize,
 }
 
 /// The ADC(3) memory plan (elements of f64).
@@ -125,8 +128,9 @@ pub struct Adc3Shape {
 /// Resident: the dense integral blocks (`vvvv` dominates), three amplitude
 /// sets, `M11`, and the Davidson vectors and products over the whole
 /// singles+doubles space. Transient: the AO 3-index tensor and the RI
-/// factors during setup, and the intermediates of one product (a few
-/// `o² v²`, and the `o v³` of the generated three-operand terms).
+/// factors during setup, and one product: its intermediates (a few `o² v²`,
+/// and the `o v³` of the generated three-operand terms) beside the solver's
+/// block of trial vectors, their images and the Ritz vectors.
 pub fn adc3_memory_plan(shape: Adc3Shape, budget_bytes: usize) -> MemoryPlan {
     let Adc3Shape {
         no,
@@ -134,6 +138,7 @@ pub fn adc3_memory_plan(shape: Adc3Shape, budget_bytes: usize) -> MemoryPlan {
         nbas,
         naux,
         max_space,
+        work_vectors,
     } = shape;
     let sq = |x: usize| x.saturating_mul(x);
     let oovv = sq(no).saturating_mul(sq(nv));
@@ -180,9 +185,10 @@ pub fn adc3_memory_plan(shape: Adc3Shape, budget_bytes: usize) -> MemoryPlan {
         Lifetime::Resident,
     );
     plan.reserve(
-        "one product: o2v2 and ov3 intermediates",
+        "one product: o2v2 and ov3 intermediates + trial vectors",
         oovv.saturating_mul(6)
-            .saturating_add(no.saturating_mul(nv.saturating_pow(3))),
+            .saturating_add(no.saturating_mul(nv.saturating_pow(3)))
+            .saturating_add(dim.saturating_mul(work_vectors)),
         Lifetime::Transient,
     );
     plan
@@ -195,6 +201,9 @@ pub struct Adc3Storage {
     /// at most the matrix dimension; see
     /// [`ferric_solve::nonsymmetric_space_for`].
     pub max_space: usize,
+    /// Vectors the solver holds in memory beside the subspace
+    /// ([`nonsymmetric_work_vectors`]); 0 without a solve.
+    pub work_vectors: usize,
     /// Memory budget override in bytes; `None` takes the process default.
     pub memory_budget_bytes: Option<usize>,
 }
@@ -506,6 +515,8 @@ pub struct Adc3Operator {
     /// budget it was checked against, for [`Self::ensure_space`].
     shape: Adc3Shape,
     budget: usize,
+    /// Bytes of the plan `_charge` covers.
+    planned_bytes: usize,
     _charge: ferric_core::memory::pool::Reservation,
     /// The pool charge for Davidson columns past the planned space, taken by
     /// [`Self::ensure_space`].
@@ -550,6 +561,7 @@ impl Adc3Operator {
             nbas: obs.nbasis(),
             naux: dfbs.nbasis(),
             max_space: storage.max_space.min(nov + nov * nov),
+            work_vectors: storage.work_vectors,
         };
         let pool = ferric_core::memory::pool::global();
         let mut budget = ferric_core::memory::resolve_budget_bytes(storage.memory_budget_bytes);
@@ -561,6 +573,7 @@ impl Adc3Operator {
         if let Some(p) = pool {
             plan = plan.with_pool(&p);
         }
+        let planned_bytes = plan.peak_bytes();
         let charge = plan.commit()?;
 
         let eps = rhf.eps_r();
@@ -632,44 +645,40 @@ impl Adc3Operator {
             e_mp2,
             shape,
             budget,
+            planned_bytes,
             _charge: charge,
             _grown: None,
         })
     }
 
-    /// Make room for a Davidson subspace of `space` columns. A no-op up to
-    /// the planned space. Past it (a degenerate diagonal adds guess vectors)
-    /// the whole plan is checked again at `space` against this operator's
-    /// budget, and the added vectors and products are charged to the global
+    /// Make room for a Davidson subspace of `space` columns and `work_vectors`
+    /// vectors beside it. A no-op up to what is planned. Past it (a degenerate
+    /// diagonal adds guess vectors) the whole plan is checked again against
+    /// this operator's budget, and what it grew by is charged to the global
     /// pool, if one is installed, for as long as the operator lives.
     ///
     /// # Errors
     ///
-    /// The plan at `space` exceeds the budget, or the pool cannot cover the
-    /// added columns.
-    pub fn ensure_space(&mut self, space: usize) -> Result<(), FerricError> {
-        let planned = self.shape.max_space;
-        if space <= planned {
-            return Ok(());
-        }
+    /// The grown plan exceeds the budget, or the pool cannot cover the growth.
+    pub fn ensure_space(&mut self, space: usize, work_vectors: usize) -> Result<(), FerricError> {
         let grown = Adc3Shape {
-            max_space: space,
+            max_space: space.max(self.shape.max_space),
+            work_vectors: work_vectors.max(self.shape.work_vectors),
             ..self.shape
         };
-        adc3_memory_plan(grown, self.budget).check()?;
-        if let Some(pool) = ferric_core::memory::pool::global() {
-            let nov = self.no * self.nv;
-            let dim = nov + nov * nov;
-            let mut extra = MemoryPlan::with_budget_bytes(
-                self.budget,
-                format!("ADC(3) Davidson growth ({planned} -> {space} columns)"),
-            );
-            extra.reserve(
-                "added Davidson vectors and products",
-                dim.saturating_mul(space - planned).saturating_mul(2),
-                Lifetime::Resident,
-            );
-            self._grown = Some(extra.with_pool(&pool).commit()?);
+        let plan = adc3_memory_plan(grown, self.budget);
+        plan.check()?;
+        let added = plan.peak_bytes() - self.planned_bytes;
+        if let (Some(pool), true) = (ferric_core::memory::pool::global(), added > 0) {
+            // The charge of an earlier growth is part of `added`.
+            self._grown = None;
+            self._grown = Some(pool.reserve(
+                &format!(
+                    "ADC(3) Davidson growth (to {} columns and {} vectors beside them)",
+                    grown.max_space, grown.work_vectors
+                ),
+                added,
+            )?);
         }
         self.shape = grown;
         Ok(())
@@ -854,6 +863,10 @@ pub fn adc3_singlets(
         frozen_core,
         Adc3Storage {
             max_space: space,
+            work_vectors: nonsymmetric_work_vectors(
+                guess_floor(cfg.n_roots, usize::MAX),
+                cfg.n_roots,
+            ),
             memory_budget_bytes: cfg.memory_budget_bytes,
         },
     )?;
@@ -867,15 +880,10 @@ pub fn adc3_singlets(
     }
     let diag = opr.diagonal();
     let space = nonsymmetric_space_for(&settings, &diag, cfg.n_roots);
-    opr.ensure_space(space)?;
+    let work_vectors = nonsymmetric_work_vectors(guess_count(&diag, cfg.n_roots), cfg.n_roots);
+    opr.ensure_space(space, work_vectors)?;
     settings.max_space = Some(space);
-    let mut op = MatrixOperator::new(|x: &Array2<f64>| {
-        let mut out = Array2::<f64>::zeros(x.raw_dim());
-        for (k, col) in x.columns().into_iter().enumerate() {
-            out.column_mut(k).assign(&opr.apply(col)?);
-        }
-        Ok(out)
-    });
+    let mut op = vector_by_vector(|x| opr.apply(x));
     // In memory: `adc3_memory_plan` charges the subspace as resident.
     let sol = match davidson_nonsymmetric(&mut op, &diag, cfg.n_roots, &settings, Tier::Memory)? {
         Outcome::Converged(pairs, _) => pairs,

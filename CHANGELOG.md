@@ -15,6 +15,14 @@ the files only.
 
 ### Changed
 
+- **The CLI refuses `[scf] ri_k_local` with a correlated `task = "optimize"` or
+  `"frequencies"`.** The per-geometry SCFs of those runs do not carry the key;
+  it used to be ignored with a warning. Python already refused
+  `scf_ri_k_local` there.
+- **ADC(3) counts the Davidson's block of trial vectors in its memory check.**
+  The vectors beside the subspace were allocated uncounted. A job whose product
+  is its largest working set now needs a larger `[memory] budget_gb` than the
+  old check asked for; the run itself holds less than before.
 - **Closed-shell CCSD, CCD, CCSD(T) and EOM-CCSD refuse an unconverged or
   Kohn-Sham reference.** They drop the `f_ia` terms, so an SCF that stopped at
   `max_iter` gave a correlation energy on non-stationary orbitals and the CLI
@@ -106,8 +114,8 @@ the files only.
   keeps the dense K, two of them go local: 5.0e-9 Ha apart at `1e-3`). An
   explicit setting that an SCF cannot use (exact or COSX K, a pure
   functional) prints one warning per process;
-  Python refuses `scf_ri_k_local` on correlated `optimize` and
-  `frequencies` runs, whose per-geometry SCFs do not carry it.
+  the CLI refuses the key, and Python `scf_ri_k_local`, on correlated
+  `optimize` and `frequencies` runs, whose per-geometry SCFs do not carry it.
   See *SCF: Local RI-K* for the bound, the measured errors per tolerance and
   the related methods.
 - **Local RI-K for range-separated hybrids, under the same `ri_k_local`.** Set,
