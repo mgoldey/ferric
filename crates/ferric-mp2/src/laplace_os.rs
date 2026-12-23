@@ -915,6 +915,47 @@ mod tests {
         assert!((uhf - got).abs() > 1e-6, "UHF {uhf}, ROHF {got}");
     }
 
+    /// The total on ROHF holds the singles energy of SCS-MP2 at the same
+    /// coefficients, unscaled and with the same frozen core; that on UHF has
+    /// none. Catches: a ROHF total of the doubles alone.
+    #[test]
+    fn rohf_total_includes_the_singles_of_scs_mp2() {
+        use crate::scs::{scs_mp2, ScsMp2Config};
+        let sys = Sys::new(OH, 2, "cc-pvdz");
+        let (rohf, uhf) = (sys.rohf(), sys.uhf());
+        for frozen_core in [0, 1] {
+            let sos = |scf: &ScfResult| {
+                let cfg = SosMp2Config {
+                    c_os: 1.3,
+                    n_quad: 7,
+                    frozen_core,
+                    ..Default::default()
+                };
+                let (op, form) = (Operator::coulomb(), SosFormulation::Mo);
+                laplace_sos_mp2(&sys.mol, &sys.obs, &sys.dfbs, op, scf, &cfg, form).unwrap()
+            };
+            let cfg = ScsMp2Config {
+                c_os: 1.3,
+                c_ss: 0.0,
+                frozen_core,
+                ..Default::default()
+            };
+            let scs = scs_mp2(&sys.mol, &sys.obs, &sys.dfbs, &rohf, &cfg).unwrap();
+            let got = sos(&rohf);
+            let singles = got.e_singles.expect("a ROHF reference").total();
+            assert!(singles < -1e-4, "vacuous: {singles}");
+            assert_eq!(singles, scs.e_singles.unwrap().total());
+            assert_eq!(got.total_energy, rohf.energy + got.sos_corr + singles);
+            // The doubles differ by the quadrature error only.
+            let (l, c) = (got.total_energy, scs.total_energy);
+            assert!((l - c).abs() < 1.3e-5, "{l} vs {c}");
+
+            let u = sos(&uhf);
+            assert!(u.e_singles.is_none());
+            assert_eq!(u.total_energy, uhf.energy + u.sos_corr);
+        }
+    }
+
     /// UHF on a closed shell gives the restricted energy; the other
     /// formulations refuse a UHF reference.
     #[test]

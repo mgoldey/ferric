@@ -411,8 +411,9 @@ is the αβ block of U-RI-MP2 to quadrature error. The quadrature covers the
 denominators ε<sub>a</sub> + ε<sub>b</sub> − ε<sub>i</sub> − ε<sub>j</sub> with
 one excitation of each spin. The `mo` formulation keeps the three-index
 factors in memory when the budget allows, and otherwise on disk or recomputed.
-In Rust a ROHF reference is accepted too; its result is the doubles term on
-semi-canonical orbitals, without the singles term of a non-canonical reference.
+In Rust a ROHF reference is accepted too: it runs on its semi-canonical
+orbitals, and its singles energy, which `c_os` does not scale, is part of the
+total (`SosMp2Result::e_singles`).
 Derivation: `book/src/12-oo-laplace/03-laplace-mp2.md#laplace-mp2-open-shell`.
 
 There are four formulations (`sos_formulation`); an open shell takes `mo` only:
