@@ -320,6 +320,190 @@ f32. Two runs peaked 0.1-0.5 GB above the 12.88 GB budget (C24 / def2-SVP
 f64, C48 / 6-31G f32): the budget bounds the three-index tensors and their
 scratch, not the whole process.
 
+### Local RI-K (`ri_k_local`)
+
+Off by default. `[scf] ri_k_local = <tol>` (a tolerance in Hartree, in
+`(0, 1e-2]`; library `RhfConfig::with_ri_k_local`; the environment variable
+`FERRIC_RI_K_LOCAL=<tol>` where no input or keyword reaches the set-up)
+turns it on for the pair-major RI-K route: Hartree–Fock, global hybrids and
+[range-separated hybrids](#range-separated-hybrids-under-ri_k_local), closed
+and open shell. The f32 and device tiers are not covered and keep their
+routes unchanged. With both the key and `FERRIC_RI_K_LOCAL` unset, K is the
+dense route's bit for bit.
+
+In Python the same value is `ri_k_local=` on `run_rhf`, `run_uhf`,
+`run_rohf`, `run_dft`, `run_uks`, `run_roks` and `run_ksdft`, and
+`scf_ri_k_local=` on the drivers that solve an SCF reference first: the
+coupled-cluster, ADC(2), MP2, MP3, LinLCCD, RPA, GW, BSE, TDDFT, double-hybrid,
+CDFT and ω-RI drivers, `run_optimize`, `run_optimize_uhf`,
+`run_frequencies`, `run_saddle`, `run_irc`, `run_aimd` and
+`run_optimize_qmmm`. A bad value raises `ValueError` before any integral.
+`run_casci`, `run_casscf`, `run_nevpt2` and `run_opmp3` do not take it: their
+references always use exact J/K.
+
+When the key is set but an SCF does not build its exchange on the
+pair-major route (exact or COSX K, a pure functional, a set-up that declined
+the pair-major layout), the run prints
+one warning per process that the setting had no effect there. Most
+correlated drivers' references default to exact J/K, so they warn; pass
+`scf_jk="rijk"` where the driver takes it to fit the reference. A DF
+pre-SCF guess ahead of an exact reference does use the local route.
+`FERRIC_RI_K_LOCAL` alone never warns. The `optimize` and `frequencies`
+runs of the correlated methods re-solve their reference at each geometry;
+their gradient does not differentiate the local truncation, so the CLI
+refuses the key and Python refuses `scf_ri_k_local` there.
+
+**What it does.** The occupied factor in `K = Σ_P (B_P C)(B_P C)ᵀ` is
+replaced by the pivoted Cholesky factor `L` of the density, `C Cᵀ = L Lᵀ`
+(Cholesky-decomposed densities, CDD). Its columns are as local as the
+density, so each group of 16 Cholesky vectors half-transforms only the AO
+functions with a Schwarz partner near it and reduces with one DSYRK over
+those. The fit itself (Coulomb metric, global auxiliary index) is the dense
+route's. The two approximations are dropping small elements of `L` and
+dropping half-transformed columns whose norm bound is small.
+
+**The error bound.** Each K build computes a rigorous bound `β` on
+`|tr(P K) − tr(P K̃)|` from the column norms of `B` and the norms of the kept
+and dropped parts of `L`, and takes the loosest of five truncation steps whose
+`β ≤ tol`. Since the exchange energy is `−α tr(P K)` (closed shell) or
+`−(α/2) Σ_σ tr(P_σ K_σ)` (open shell) with `α ≤ 1`, every build's
+exchange-energy error at its density is at most `tol`. When no step meets
+`tol`, or the local build would cost more than 0.6 of the dense one, that
+build runs the dense K. The bound covers the K of each build; the converged
+SCF energy moves by the same amount to first order, which is an empirical
+statement, not a proven one. Newton steps and orbital stability analysis
+that reuse the SCF's exchange builder see the same local K; the bound is on
+the exchange energy, not on their Hessian eigenvalues, so check a marginal
+stability verdict with both the key and `FERRIC_RI_K_LOCAL`
+unset. Analytic SCF gradients (`with_gradient=True`, and the SCF
+`optimize` and `frequencies` runs) differentiate the dense fitted exchange at
+the local SCF's density, so they match the local energy only to the size of
+its error; the bound says nothing about forces. Leave both the key and
+`FERRIC_RI_K_LOCAL` unset for a tight optimization. A signed density (a guess or projector density split
+into positive and negative parts) takes the dense K, since each part's bound
+would be against that part, not the whole. On several MPI ranks each rank holds its share
+of `tol` by its share of the auxiliary rows.
+
+The bound is loose: the measured errors below sit four to six orders of
+magnitude under it. It is also a bound on the whole molecule, not per atom,
+so a larger system is held to a tighter step for the same `tol`.
+
+Measured, PBE0 / def2-SVP / `def2-universal-jkfit`, water chains 2.85 Å
+apart, `energy_conv = 1e-8`, `density_conv = 1e-7`, CLI, 4 threads, local
+minus dense total energy (2026-12-22; whole-run wall times on a shared box,
+so compare within a row):
+
+| waters (atoms) | `tol` 1e-3 | 1e-4 | 1e-5 | 1e-6 | 1e-7 | dense wall | local wall (1e-6) |
+|---|---|---|---|---|---|---|---|
+| 16 (48) | 1.6e-8 | 4.0e-10 | 4.0e-10 | dense (gate) | 4.6e-13 | 7.8 s | 7.2 s |
+| 24 (72) | 4.1e-8 | 5.3e-10 | 5.3e-10 | 1.8e-12 | 1.8e-12 | 21.0 s | 15.8 s |
+| 32 (96) | 5.0e-8 | 7.7e-10 | 9.1e-12 | 9.1e-12 | 1.8e-12 | 53.4 s | 26.3 s |
+| 48 (144) | 1.2e-9 | 1.2e-9 | 2.1e-11 | 1.8e-12 | < 1e-13 | 210 s | 64 s |
+
+- **Extensivity.** At a fixed truncation step the error per water is
+  constant: 2.2-2.5e-11 Ha per water from 48 to 144 atoms (the `1e-4`
+  column).
+- **Size consistency.** Cholesky vectors are grouped only within one
+  connected piece of the Schwarz pair graph, so no group spans fragments
+  too far apart to share a pair. Two 15-water chains (75 occupied orbitals
+  each, not a multiple of the 16-vector group) 500 Å apart, `tol = 1e-3`,
+  tight SCF convergence: local minus dense 2.866e-8 Ha against 2.867e-8 for
+  twice one chain (1e-11 apart). At 60 Å they are 1.1e-9 apart (8.1e-9
+  before the grouping change): the chains' own interaction shifts the
+  density, and elements near the truncation thresholds move. The cost gate
+  is the remaining exception, because it is decided for the whole molecule:
+  a 7-water chain alone keeps the dense K (the local build would cost
+  about 0.9 of it), while two of them go local, so the pair's error is
+  5.0e-9 Ha against 0 for one chain at `tol = 1e-3` (2.6e-11 at `1e-4`, and
+  under 1e-12 at `1e-6`). Every difference stays far inside `tol`; the
+  route is size consistent to within its tolerance, not exactly.
+- **Open shell.** The 16-water chain cation (UKS PBE0, doublet) at
+  `tol = 1e-6`: −8.1e-9 Ha.
+- **Range-separated hybrids.** See the next section.
+- **Compact clusters.** In a 3×3×3 block of 27 waters (81 atoms) every
+  group's support is most of the molecule and the gate keeps the dense K.
+
+The scaling gain is on extended systems: on these chains the reduction grows
+about N² against the dense route's N⁴, so RI-K per iteration at 144 atoms
+went from 14.5 s to 1.5 s in earlier same-box runs. The auxiliary index stays
+global; fitting each pair from nearby auxiliary functions only is separate
+work.
+
+**Related methods.** The closest published method is the LK exchange of
+Aquilante, Pedersen & Lindh (2007, MOLCAS/OpenMolcas): Cholesky orbitals with
+Cholesky or density-fitted integrals and per-element screening bounds. The
+CDD factor and its locality are from Zienau, Clin, Doser & Ochsenfeld (2009),
+and its use inside a density-fitted contraction from RI-CDD-MP2 (Maurer, Clin
+& Ochsenfeld 2014). Local density fitting of the auxiliary index, which this
+route does not do, is in Polly, Werner, Manby & Knowles (2004), Sodt, Subotnik
+& Head-Gordon (2006) and Köppl & Werner (2016); occ-RI-K (Manzer et al. 2015)
+and concentric atomic density fitting (CADF-K, Hollman, Schaefer & Valeev)
+compress K in other ways. The attenuated (erfc) fitting metric (Jung, Sodt,
+Gill & Head-Gordon 2005; used locally by Luenser, Schurkus & Ochsenfeld 2017)
+was tested for this route and not used: at ω = 0.1-0.3 its fit coefficients
+for HF exchange were no more local than the Coulomb metric's (cutting them at
+8 Å cost about 8 mHa on a water chain).
+
+### Range-separated hybrids under `ri_k_local`
+
+A range-separated functional's exchange, `c_sr K[erfc(ωr)/r] + c_lr K[erf(ωr)/r]`,
+is fitted by two tensors. With `ri_k_local` unset both are held aux-major, as
+before, and nothing changes. Set, both are held pair-major and take the local
+route.
+
+- **The fit** is the default route's for each half. The `erfc` tensor is
+  dressed with the certified Cholesky factor. The `erf` metric has near-null
+  modes in every JK-fit basis, so its tensor is dressed with the kept
+  eigenmodes (`λ^{-1/2} Uᵀ`, the same cut as before) and holds only those rows:
+  77% of the auxiliary functions at ω = 0.3 on a water chain.
+- **One tolerance.** Each half is held to `tol / max(1, |c_sr| + |c_lr|)`, so
+  the two bounds, weighted by the functional's coefficients, add up to at most
+  `tol`. As for the Coulomb route, the bound is rigorous for each K build at
+  its density and covers the local truncation only: not the RI fit, and not
+  the pair screen (`integral_thresh`; it moves K by about 2e-12 at the default).
+- **The guess iteration** builds K from the guess density's eigenfactor, as
+  the Coulomb route does, instead of through the `naux · n³` density path.
+- **Both or neither.** A pair-major tensor holds both triangles. When the two
+  do not fit the memory budget together, the run says so and keeps the
+  aux-major route. Runs over several MPI ranks also keep it.
+
+Measured, ωB97X / def2-SVP / `def2-universal-jkfit`, same water chains,
+`energy_conv = 1e-9`, CLI, 4 threads, 15 GB box (2026-12-22). Errors are
+against the pair-major route run dense; the unset route differs from that
+by up to 4e-10 Ha, which is the rounding of its `V^{-1/2}` dressing for `erf`
+(reordering the atoms of a water dimer moves its K by 1.6e-10 relative, and
+the kept-modes one by 7e-14).
+
+| waters (atoms) | error, `tol` 1e-4 | error, 1e-6 | wall, unset | wall, pair-major dense | wall, 1e-6 |
+|---|---|---|---|---|---|
+| 16 (48) | 7.4e-9 | 2.6e-10 | 24 s | 9.4 s | 9.3 s |
+| 24 (72) | 2.2e-8 | 6.3e-12 | 107 s | 32 s | 24 s |
+| 32 (96) | 3.5e-8 | 7.5e-12 | 406 s (spills to disk) | 81 s | 38 s |
+| 48 (144) | 1.3e-9 | 1.3e-11 | not run | 320 s | 91 s |
+
+- **Extensivity.** The bound is on each build's exchange energy for the whole
+  molecule, not per atom; in the table the converged total-energy error also
+  stayed under `tol` as the chain grew, a measured result, not a proven one
+  (see above). Per water, the error at `1e-6` is
+  2.4-2.7e-13 Ha from 72 to 144 atoms (1.6e-11 at 48, one step looser). At
+  `1e-4` it rises from 4.6e-10 at 48 atoms to 1.1e-9 at 96, then falls to
+  2.7e-11 at 144, where the bound needed a tighter step.
+- **Size consistency** holds to within the tolerance, as for the Coulomb
+  route. A group never spans two separated fragments, so at the same schedule
+  step the errors add: two 3-water chains 500 Å apart at `2e-3` move by twice
+  what one moves at `1e-3`, to 2e-13 Ha. At one tolerance for both, the pair
+  has twice the bound and can take a tighter step, so the changes can differ
+  by up to the tolerance. Two 15-water chains 500 Å apart move by 3.07e-8 Ha
+  at `1e-3` and 1.73e-8 at `1e-4`, against 3.12e-8 and 1.77e-8 for twice one,
+  and by 9e-12 against 4.9e-10 at `1e-6`.
+- **Other functionals**, 16 waters at `1e-6`: CAM-B3LYP 1.2e-10 Ha, HSE06
+  1.3e-12 Ha. Open shell: the 12-water cation (UKS ωB97X, doublet) below 1e-12.
+- **Compact clusters** get no locality gain: in an 18-water block (54 atoms)
+  the gate keeps the dense K, and the run still goes from 43 s to 22 s from the
+  pair-major layout and the guess iteration. A 27-water block (81 atoms) needs
+  11.5 GB for the two tensors, did not fit, and ran as before (261 s unset,
+  274 s set).
+
 ## Dispersion correction: D3(BJ)
 
 **What it is.** Grimme's D3 with Becke–Johnson damping, a post-SCF pairwise
@@ -1689,7 +1873,9 @@ in ascending order.
 
 DIIS: Pulay 1980. MOM: Gilbert, Besley & Gill 2008. LinK: Ochsenfeld, White &
 Head-Gordon 1998. COSX: Neese et al. 2009; overlap fit: Izsák & Neese 2011.
-CSB/CSAM screening: Thompson & Ochsenfeld 2017. DFT grids: Becke 1988,
+CSB/CSAM screening: Thompson & Ochsenfeld 2017. Local RI-K: Aquilante,
+Pedersen & Lindh 2007 (LK); Zienau et al. 2009 and Maurer, Clin & Ochsenfeld
+2014 (CDD); related local fitting work in the section above. DFT grids: Becke 1988,
 Treutler & Ahlrichs 1995, Lebedev & Laikov 1999. Functionals through libxc
 (Lehtola et al. 2018): PBE, B3LYP, ωB97X-V, SCAN, r2SCAN, VV10. D3(BJ): Grimme
 et al. 2010, Grimme, Ehrlich & Goerigk 2011. IEF-PCM: Cancès, Mennucci &

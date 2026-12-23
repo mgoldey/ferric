@@ -710,8 +710,8 @@ pub struct RankThreadPlan {
     pub threads: Option<usize>,
     /// The rank's serial-section BLAS width (`None`: rayon's own default
     /// width, unknown here), which its `FERRIC_BLAS_THREADS` warning is about.
-    /// Not applied from here: the serial sections, and the OpenBLAS pool each
-    /// park cuts to them, resolve the same figure from the same sources
+    /// Not applied from here: the serial sections resolve the same figure from
+    /// the same sources
     /// ([`crate::blas_threads::opt_in_blas_threads`]: `FERRIC_BLAS_THREADS`,
     /// else the rayon pool's width, which is `threads`).
     pub serial_blas_threads: Option<usize>,

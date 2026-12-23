@@ -46244,12 +46244,12 @@
     "mi": 155.01840677617037
   },
   "crates/ferric-integrals/src/three_index_source.rs::dress_packed_q_block": {
-    "cc": 2.0,
-    "mi": 94.66860749331116
+    "cc": 3.0,
+    "mi": 85.5250269494812
   },
   "crates/ferric-integrals/src/three_index_source.rs::dress_packed_q_block::<anonymous>": {
-    "cc": 1.0,
-    "mi": 115.87413875372141
+    "cc": 2.0,
+    "mi": 98.9225310606596
   },
   "crates/ferric-integrals/src/three_index_source.rs::dress_pass_cost": {
     "cc": 4.0,

@@ -46,7 +46,7 @@ use rayon::prelude::*;
 /// DF-K path well under the ~97 GB worst case while staying wide enough to
 /// saturate the worker pool for typical thread counts. Overridable via
 /// `FERRIC_REDUCE_BAND_BYTES` for tuning / testing.
-const DEFAULT_BAND_BYTES: usize = 512 * 1024 * 1024;
+pub(crate) const DEFAULT_BAND_BYTES: usize = 512 * 1024 * 1024;
 
 /// Resolve the live-set byte budget for one band of reduction partials from a
 /// FULLY-RESOLVED memory budget (TOML > env > auto — the caller resolves it

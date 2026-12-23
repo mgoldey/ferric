@@ -55,9 +55,9 @@ use crate::matvec::ExchangeTensors;
 use crate::matvec::ResponseOperator;
 use crate::pcm::PcmKernel;
 pub use crate::pcm::{PcmSolvation, TddftPcm};
-use crate::vv_store::{RebuiltVv, VvFactor};
+use crate::vv_store::{vv_blocks, vv_pair, RebuiltVv, VvFactor};
 use ferric_core::exec::WorkerWidth;
-use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::plan::{Lifetime, MemoryPlan, SumBlocks};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
@@ -78,7 +78,8 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_mp2::metric_factor::MetricFactor;
 use ferric_mp2::mo_factors::{
-    ao_source_budget, ao_source_budget_beside, dressed_mo_blocks, usable_source_budget, MoPair,
+    ao_source_budget, ao_source_budget_beside, dressed_mo_blocks, note_grid_panels,
+    usable_source_budget, MoPair, ROW_GRID,
 };
 use ferric_mp2::rimp2::{eri3_budget_bytes, mo_stream_scratch_bytes, MO_STREAM_CHUNK};
 use ferric_scf::{PreparedAux, ScfResult};
@@ -613,16 +614,15 @@ fn stream_ri_set(
 ) -> Result<RiSetBlocks, FerricError> {
     let need = set.need;
     let vv_whole = set.vv_whole(vv);
-    let wanted = [
-        (need.ov, c_occ, c_vir),
-        (need.exchange, c_occ, c_occ),
-        (need.exchange && vv_whole, c_vir, c_vir),
-    ];
-    let pairs: Vec<MoPair<'_>> = wanted
+    let wanted = [(need.ov, c_occ, c_vir), (need.exchange, c_occ, c_occ)];
+    let mut pairs: Vec<MoPair<'_>> = wanted
         .iter()
         .filter(|(want, ..)| *want)
         .map(|&(_, l, r)| MoPair::new(l, r))
         .collect();
+    if need.exchange && vv_whole {
+        pairs.push(vv_pair(c_vir));
+    }
     let beside = ri_tensor_bytes(plan).saturating_add(m.len().saturating_mul(8));
     let (naux_ao, nao) = (m.ncols(), ri.obs.nbasis());
     let left = ao_source_budget_beside(
@@ -849,11 +849,14 @@ pub(crate) fn reserve_ri_set(plan: &mut MemoryPlan, set: &RiSet<'_>, vv: Option<
 /// already declares everything the run holds, with these tensors in memory
 /// ([`reserve_response_tensors`]). When that fits and the policy does not
 /// say otherwise it is left alone; else the tensors go to scratch disk or are
-/// recomputed, all in panels of one height set by the shapes and the budget.
+/// recomputed, all in panels of one height set by the shapes and the budget:
+/// whole blocks of [`ROW_GRID`] virtuals, which move no bit, wherever one block
+/// fits (`explicit`, the run's own budget setting, is for the record of that).
 /// Returns one residency per set, `None` for a set without the tensor.
 pub(crate) fn place_vv(
     plan: &mut MemoryPlan,
     sets: &[RiSet<'_>],
+    explicit: Option<usize>,
 ) -> Result<Vec<Option<Residency>>, FerricError> {
     let policy = storage_policy()?;
     let stored: Vec<RiSet<'_>> = sets.iter().filter(|s| s.need.exchange).copied().collect();
@@ -867,7 +870,7 @@ pub(crate) fn place_vv(
     let rows = if fits {
         usize::MAX
     } else {
-        vv_panel_rows(plan, &stored)
+        vv_panel_rows(plan, &stored, explicit)
     };
     let plan_for = |tiers: &[Tier]| {
         let mut p = plan.clone();
@@ -901,8 +904,9 @@ pub(crate) fn place_vv(
 
 /// Virtuals per panel of the `B(P|ab)` of `sets`: the most whose panels (two
 /// per tensor on disk, one more and its MO chunk while one is produced) fit
-/// what `plan` leaves beside its smallest form, at least 1.
-fn vv_panel_rows(plan: &MemoryPlan, sets: &[RiSet<'_>]) -> usize {
+/// what `plan` leaves beside its smallest form, in whole blocks of
+/// [`ROW_GRID`]; fewer (at least 1) where one block does not fit.
+fn vv_panel_rows(plan: &MemoryPlan, sets: &[RiSet<'_>], explicit: Option<usize>) -> usize {
     let mut least = plan.clone();
     let one = Residency {
         tier: Tier::Recompute,
@@ -920,8 +924,16 @@ fn vv_panel_rows(plan: &MemoryPlan, sets: &[RiSet<'_>]) -> usize {
         nvir = nvir.max(set.nvir);
     }
     let spare = plan.budget_bytes().saturating_sub(least.peak_bytes());
-    ferric_core::memory::plan::WidthRule::up_to(nvir)
-        .width_within(spare, held.saturating_add(produced).max(1))
+    let per_row = held.saturating_add(produced).max(1);
+    let rows = SumBlocks::within(nvir, ROW_GRID, spare, per_row).outer;
+    let block = per_row.saturating_mul(ROW_GRID.min(nvir));
+    note_grid_panels(
+        "tddft-vv-panels",
+        explicit,
+        (rows, ROW_GRID, nvir),
+        least.peak_bytes().saturating_add(block),
+    );
+    rows
 }
 
 /// The erf(ωr)/r tensors of a range-separated hybrid (`book/src/19-tddft/04-rsh.md#rsh-split`):
@@ -1083,7 +1095,7 @@ fn reserve_fxc_block(plan: &mut MemoryPlan, method: TddftMethod, dim: usize) {
 
 /// Subtract `coef · (ij|ab)`, over the RI tensors `t` of one operator, from
 /// the `(ia, jb)` element of `a`.
-fn subtract_exchange_a(
+pub(crate) fn subtract_exchange_a(
     a: &mut Array2<f64>,
     t: ExchangeTensors<'_>,
     nocc: usize,
@@ -1091,18 +1103,21 @@ fn subtract_exchange_a(
     coef: f64,
 ) -> Result<(), FerricError> {
     // (ij|ab) = Σ_P B_oo[P, i*nocc+j] * B_vv[P, a*nvir+b], a panel of `a` at
-    // a time.
+    // a time, one product per block of it (`vv_blocks`).
     t.vv()?.for_each_panel(|a0, b_vv| {
-        let k_ij_ab = t.b_oo.t().dot(&b_vv); // (nocc*nocc, na*nvir)
-        for i in 0..nocc {
-            for da in 0..b_vv.ncols() / nvir {
-                let ia = i * nvir + a0 + da;
-                for j in 0..nocc {
-                    for b_idx in 0..nvir {
-                        let jb = j * nvir + b_idx;
-                        let ij = i * nocc + j;
-                        let ab = da * nvir + b_idx;
-                        a[(ia, jb)] -= coef * k_ij_ab[(ij, ab)];
+        for (lo, hi) in vv_blocks(b_vv.ncols() / nvir) {
+            let block = b_vv.slice(ndarray::s![.., lo * nvir..hi * nvir]);
+            let k_ij_ab = t.b_oo.t().dot(&block); // (nocc*nocc, (hi-lo)*nvir)
+            for i in 0..nocc {
+                for da in 0..hi - lo {
+                    let ia = i * nvir + a0 + lo + da;
+                    for j in 0..nocc {
+                        for b_idx in 0..nvir {
+                            let jb = j * nvir + b_idx;
+                            let ij = i * nocc + j;
+                            let ab = da * nvir + b_idx;
+                            a[(ia, jb)] -= coef * k_ij_ab[(ij, ab)];
+                        }
                     }
                 }
             }
@@ -2255,7 +2270,7 @@ pub fn run_tddft(
         pcm_response(config, (mol, obs), &space, solver, &mut plan, &mut acc)?;
     let need = RiNeed::restricted(mix, coulomb_factor(config.spin));
     let sets = response_sets((dfbs.nbasis(), obs.nbasis()), &space, mix, need, "");
-    let vv = place_vv(&mut plan, &sets)?;
+    let vv = place_vv(&mut plan, &sets, config.memory_budget_bytes)?;
     let _charge = commit_plan(&plan)?;
     let ri = build_response_tensors(
         RiInputs::new(obs, dfbs, config, "").with_vv([vv[0], vv.get(1).copied().flatten()]),
@@ -2452,6 +2467,44 @@ pub fn run_tddft_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Catches: `B(P|ab)` panels of a height that follows the bytes left, which
+    /// cut the exchange GEMMs differently at each budget.
+    #[test]
+    fn vv_panels_are_whole_blocks_wherever_one_fits() {
+        let set = RiSet {
+            labels: &COULOMB_RI_LABELS,
+            naux: 900,
+            nao: 230,
+            nocc: 20,
+            nvir: 205,
+            need: RiNeed::ALL,
+            tag: "",
+        };
+        let rows_at = |budget: usize| {
+            let plan = MemoryPlan::with_budget_bytes(budget, "test");
+            vv_panel_rows(&plan, &[set], Some(budget))
+        };
+        let mut least = MemoryPlan::with_budget_bytes(usize::MAX, "test");
+        let one = Residency {
+            tier: Tier::Recompute,
+            panel_rows: 1,
+        };
+        reserve_ri_set(&mut least, &set, Some(one));
+        // One virtual: two stored rows, a produced one and its MO chunk.
+        let row = 8 * 900 * 205;
+        let per_row = 3 * row + mo_stream_scratch_bytes(900, 205);
+        let at = |rows: usize| least.peak_bytes() + rows * per_row;
+        let mut seen = std::collections::BTreeSet::new();
+        for rows in 16..260 {
+            let got = rows_at(at(rows));
+            assert!(got == 205 || got % ROW_GRID == 0, "{got} where {rows} fit");
+            assert!(got <= rows);
+            seen.insert(got);
+        }
+        assert!(seen.len() > 3, "vacuous: {seen:?}");
+        assert_eq!(rows_at(at(15)), 15, "below one block: what fits");
+    }
 
     #[test]
     fn hf_reference_is_cis_tdhf_with_no_kernel() {

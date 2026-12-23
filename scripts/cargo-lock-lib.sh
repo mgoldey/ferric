@@ -36,10 +36,11 @@
 # processes are not readable and do not appear.
 ferric_cargo_lock_holders() {
     local lock="${1:-$FERRIC_CARGO_LOCK}" dev ino
-    dev="$(stat -L -c '%Hd %Ld' "$lock" 2>/dev/null)" || return 0
-    ino="$(stat -L -c '%i' "$lock")"
-    # shellcheck disable=SC2086  # split "major minor" into two printf args
-    dev="$(printf '%02x:%02x' $dev)"
+    read -r dev ino < <(stat -L -c '%d %i' "$lock" 2>/dev/null) || return 0
+    # Major and minor as glibc packs them in st_dev: stat's own %Hd and %Ld
+    # print "?d" before coreutils 9 (Ubuntu 22.04 has 8.32).
+    dev="$(printf '%02x:%02x' $(((dev >> 8 & 0xfff) | (dev >> 32 & 0xfffff000))) \
+        $(((dev & 0xff) | (dev >> 12 & 0xffffff00))))"
     # printf is a builtin, so a box with many open fds cannot hit ARG_MAX.
     printf '%s\0' /proc/[0-9]*/fdinfo/* \
         | xargs -0 grep -ls -E "^lock:.* $dev:$ino " 2>/dev/null \

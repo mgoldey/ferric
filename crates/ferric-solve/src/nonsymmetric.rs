@@ -21,7 +21,8 @@ use crate::operator::{columns_to_vecs, to_columns, BlockOperator};
 use crate::precond::{Olsen, Preconditioner};
 use crate::vecops::{divide, norm, zip_apply};
 use ferric_core::davidson::{
-    guess_indices, guess_vectors, resolve_space, DavidsonSettings, POSITIVE_ROOT,
+    guess_count, guess_floor, guess_indices, guess_vectors, resolve_space, DavidsonSettings,
+    POSITIVE_ROOT,
 };
 use ferric_core::FerricError;
 use ferric_tensors::store::Tier;
@@ -47,6 +48,28 @@ pub fn nonsymmetric_space(
     resolve_space(settings, n_guess, n_roots, dim)
         .max(n_guess.saturating_add(n_roots.saturating_mul(2)))
         .min(dim)
+}
+
+/// [`nonsymmetric_space`] of a solve for `n_roots` roots of the operator with
+/// diagonal `diag`, its guess vectors (ties at the cut included) counted from
+/// it: what a caller that charges memory for the subspace charges.
+pub fn nonsymmetric_space_for(
+    settings: &DavidsonSettings,
+    diag: &Array1<f64>,
+    n_roots: usize,
+) -> usize {
+    let dim = diag.len();
+    let n_roots = n_roots.min(dim);
+    nonsymmetric_space(settings, guess_count(diag, n_roots), n_roots, dim)
+}
+
+/// [`nonsymmetric_space_for`] before the diagonal is known: exact unless the
+/// diagonal has ties at the edge of the guess set (then
+/// [`nonsymmetric_space_for`] is larger). `dim` may be `usize::MAX` when the
+/// dimension is not known yet either.
+pub fn nonsymmetric_space_floor(settings: &DavidsonSettings, n_roots: usize, dim: usize) -> usize {
+    let n_roots = n_roots.min(dim);
+    nonsymmetric_space(settings, guess_floor(n_roots, dim), n_roots, dim)
 }
 
 /// One Ritz pair of the projected matrix: the real part of its coefficients

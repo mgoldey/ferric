@@ -552,7 +552,9 @@ fn admit_b_fulls(
     })
 }
 
-/// Size and charge the core panels beside every spin's `b_full`.
+/// Size and charge the core panels beside every spin's `b_full`, which are
+/// charged already. The width moves no bit (`dress_b_and_core`), so it takes
+/// what the process pool has free as well as what the budget leaves.
 fn admit_core(
     budget: usize,
     naux: usize,
@@ -561,7 +563,8 @@ fn admit_core(
 ) -> Result<AdmittedCore, FerricError> {
     guard_core_panel(budget, naux, (n_rows, n_act))?;
     let held = crate::budget::b_full_rows_bytes(naux, n_rows, n_act).saturating_mul(n_spins);
-    let room = budget.saturating_sub(held);
+    let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
+    let room = budget.saturating_sub(held).min(free);
     let width = crate::budget::core_exchange_width(naux, n_rows, n_core, n_spins, room);
     let _charge = ferric_core::memory::pool::reserve_global(
         &format!("GW core exchange block ({n_spins}x{naux}x{n_rows}x{width})"),
@@ -629,10 +632,10 @@ fn active_mos(spins: &[SpinOrbitals<'_>]) -> Result<ActiveMos, FerricError> {
 /// holds both spins'), plus the transient `(≤256, n_rows·n_act)` MO chunk per
 /// spin, dwarfed by them.
 ///
-/// With admitted core panels each spin has a second pair `(c_rows, c_core)`,
-/// which shares the first half-transform and leaves the bits of `b_full`
-/// alone. Its block is summed into the rows' core exchange and dropped. Core
-/// orbitals beyond the first panel (a tight budget) take further passes.
+/// With admitted core panels each spin has a second pair `(c_core, c_rows)`,
+/// which leaves the bits of `b_full` alone. Its block is summed into the rows'
+/// core exchange and dropped. Core orbitals beyond the first panel (a tight
+/// budget) take further passes.
 fn build_mo_bs_from_source(
     ao_src: &mut ThreeIndexSource,
     v_inv_sqrt: &Array2<f64>,
@@ -702,6 +705,10 @@ fn build_mo_bs_from_source(
 /// of `c_acts`, and the exchange of its rows with its orbitals `core`,
 /// `width` of them at a time (zeros when `core` is empty). The first panel rides
 /// in the pass that makes the blocks; each further one takes its own.
+///
+/// Every core orbital is transformed, dressed and summed on its own (a left
+/// grid of one, [`MoPair::on_left_grid`]), so `width` sets memory and passes
+/// and moves no bit.
 fn dress_b_and_core(
     ao_src: &mut ThreeIndexSource,
     v_inv_sqrt: &Array2<f64>,
@@ -736,7 +743,7 @@ fn dress_b_and_core(
     let mut pairs = Vec::with_capacity(c_acts.len() + first.len());
     for (k, (l, r)) in c_acts.iter().enumerate() {
         pairs.push(MoPair::new(l, r));
-        pairs.extend(first.get(k).map(|c| MoPair::new(l, c)));
+        pairs.extend(first.get(k).map(|c| MoPair::on_left_grid(c, l, 1)));
     }
     let mut blocks = dressed(&pairs)?.into_iter();
     let (mut b_flats, mut core_blocks) = (Vec::new(), Vec::new());
@@ -753,7 +760,7 @@ fn dress_b_and_core(
             let c_core = panel(o0);
             let pairs: Vec<_> = rows()
                 .zip(&c_core)
-                .map(|(l, c)| MoPair::new(l, c))
+                .map(|(l, c)| MoPair::on_left_grid(c, l, 1))
                 .collect();
             core_blocks = dressed(&pairs)?;
         }
@@ -764,18 +771,21 @@ fn dress_b_and_core(
     Ok((b_flats, core_sx))
 }
 
-/// `sx[r] −= Σ_P Σ_c block[P, r·n_c + c]²`: the exchange of row `r` with the
-/// `n_c` orbitals of a dressed block `(naux, n_rows·n_c)`. In aux order, so
-/// the bits follow the block alone.
+/// `sx[r] −= Σ_P block[P, c·n_rows + r]²` for each orbital `c` of a dressed
+/// block `(naux, n_c·n_rows)` in turn: the exchange of row `r` with it. One sum
+/// over `P` per orbital, so a core cut into several blocks gives the same bits.
 fn add_exchange(sx: &mut Array1<f64>, block: &Array2<f64>) {
-    let n_c = block.ncols().checked_div(sx.len()).unwrap_or(0);
-    if n_c == 0 {
+    let n_rows = sx.len();
+    if n_rows == 0 {
         return;
     }
-    for row in block.rows() {
-        for (x, b) in sx.iter_mut().zip(row.exact_chunks(n_c)) {
-            *x -= b.dot(&b);
+    let mut sum = Array1::<f64>::zeros(n_rows);
+    for c0 in (0..block.ncols()).step_by(n_rows) {
+        sum.fill(0.0);
+        for row in block.slice(s![.., c0..c0 + n_rows]).rows() {
+            sum.zip_mut_with(&row, |x, b| *x += b * b);
         }
+        *sx -= &sum;
     }
 }
 
@@ -935,8 +945,8 @@ mod tests {
         assert_eq!(full[0].eps_act, both[0].eps_act);
     }
 
-    /// The core's part of Σ_x: the same whatever panel width the budget gives
-    /// (to round-off: the partial sums differ), equal to the sum over the core
+    /// The core's part of Σ_x: the same bits whatever panel width the budget
+    /// gives, equal to the sum over the core
     /// columns of an all-electron build, and `b_full` keeps its bits when the
     /// core pair is streamed beside it.
     #[test]
@@ -976,6 +986,7 @@ mod tests {
         let (_, all) = build(0, None, Some(0..nbas));
         assert!(all.core_sigma_x().unwrap().is_none());
 
+        let mut first: Option<Vec<u64>> = None;
         for (width, budget) in [
             (3, usize::MAX),
             (2, b_full + 4 * orbital),
@@ -989,6 +1000,8 @@ mod tests {
                 .zip(plain.b_full.iter())
                 .all(|(x, y)| x.to_bits() == y.to_bits()));
             let sx = got.core_sigma_x().unwrap().unwrap();
+            let bits: Vec<u64> = sx.iter().map(|x| x.to_bits()).collect();
+            assert_eq!(&bits, first.get_or_insert(bits.clone()), "width {width}");
             for (r, &x) in sx.iter().enumerate() {
                 let want: f64 = -all
                     .b_full

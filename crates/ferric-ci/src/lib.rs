@@ -146,6 +146,10 @@ pub struct CasCiConfig {
     /// peak crosses this box between CAS(12,14) (7.2 GB) and CAS(14,16)
     /// (105 GB). See `tests/mwe_casci_has_no_guard.rs`.
     pub memory_budget_bytes: Option<usize>,
+    /// Bytes the caller holds of the same budget for the length of the solve
+    /// (CASSCF: its integrals and Hessians). They come off the ceiling and off
+    /// the numeric budget the subspace is sized from alike.
+    pub held_bytes: usize,
     /// Build the spin-summed 1- and 2-RDMs of the converged root
     /// ([`CasCiResult::rdms`]). Their scratch is charged to the same memory
     /// plan as the Davidson subspace; see [`rdm::rdm_memory_elems`].
@@ -162,8 +166,21 @@ impl Default for CasCiConfig {
             max_subspace: 50,
             max_iter: 200,
             memory_budget_bytes: None,
+            held_bytes: 0,
             compute_rdms: false,
         }
+    }
+}
+
+impl CasCiConfig {
+    /// The explicit ceiling of the solve: the configured budget, less what the
+    /// caller holds of it.
+    fn ceiling(&self) -> Option<usize> {
+        if self.held_bytes == 0 {
+            return self.memory_budget_bytes;
+        }
+        let budget = ferric_core::memory::resolve_budget_bytes(self.memory_budget_bytes);
+        Some(budget.saturating_sub(self.held_bytes).max(1))
     }
 }
 
@@ -422,7 +439,7 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
         // can sit above a tight threshold; a direct eigensolve reaches the
         // rounding floor of `H` itself.
         let mut dense_plan = MemoryPlan::from_global_pool(
-            config.memory_budget_bytes,
+            config.ceiling(),
             format!("CAS-CI dense eigensolve (N_det={ndet})"),
         );
         dense_plan.reserve(
@@ -433,7 +450,7 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
             Lifetime::Transient,
         );
         let _dense_mem = dense_plan.commit()?;
-        let dense = dense_lowest(&ints, &space, dav.iterations, config.memory_budget_bytes)?;
+        let dense = dense_lowest(&ints, &space, dav.iterations, config.ceiling())?;
         let dense_residual = eigen_residual(&direct, &dense);
         if dense_residual < residual_norm {
             dav = dense;
@@ -524,7 +541,7 @@ fn solve_plan(config: &CasCiConfig, (na_str, nb_str): (usize, usize)) -> SolvePl
     // not pass while believing it owns the entire budget when another
     // subsystem is already holding some of it.
     let mut plan = MemoryPlan::from_global_pool(
-        config.memory_budget_bytes,
+        config.ceiling(),
         format!(
             "CAS-CI Davidson subspace (n_active={n_active}, n_elec=({n_alpha},{n_beta}), \
              N_det={ndet}, max_subspace={})",
@@ -599,7 +616,13 @@ fn solve_plan(config: &CasCiConfig, (na_str, nb_str): (usize, usize)) -> SolvePl
     };
     let max_sub = rule.for_site(
         "cas-ci-davidson",
-        (budget, budget.bytes.saturating_sub(plan.peak_bytes())),
+        (
+            budget,
+            budget
+                .bytes
+                .saturating_sub(config.held_bytes)
+                .saturating_sub(plan.peak_bytes()),
+        ),
         room,
         basis_pair_elems(ndet).saturating_mul(F64_BYTES),
         "Davidson vectors",
@@ -752,6 +775,42 @@ mod tests {
         let two_vectors_fewer = SET - 2 * basis_pair_elems(strings.0 * strings.1) * F64_BYTES;
         let less = at(two_vectors_fewer);
         assert_eq!((less.0, less.2), (tight.0 - 2, true));
+    }
+
+    /// Catches: what a caller leaves of a budget passed on as a set one, so
+    /// that with no budget set the subspace followed free memory and the record
+    /// called it explicit.
+    #[test]
+    fn a_callers_share_leaves_the_subspace_on_the_numeric_budget() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::{choices, pool, BudgetSource};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        const SET: usize = 5_500_000;
+        const HELD: usize = 3_000_000;
+        let at = |set: Option<usize>, held: usize| {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 30));
+            let config = CasCiConfig {
+                n_active: 8,
+                n_elec_active: (4, 4),
+                compute_rdms: true,
+                memory_budget_bytes: set,
+                held_bytes: held,
+                ..Default::default()
+            };
+            let p = solve_plan(&config, (70, 70));
+            let source = choices::snapshot()
+                .into_iter()
+                .find(|c| c.site == "cas-ci-davidson")
+                .map(|c| c.budget.source);
+            pool::clear_global();
+            (p.max_sub, source)
+        };
+        let whole = at(Some(SET), 0);
+        assert!(MIN_DAVIDSON_SUBSPACE < whole.0 && whole.0 < 50, "{whole:?}");
+        assert_eq!(at(Some(SET + HELD), HELD), whole);
+        assert_eq!(at(None, HELD), (50, Some(BudgetSource::Nominal)));
     }
 
     // ---- PySCF reference generation --------------------------------------

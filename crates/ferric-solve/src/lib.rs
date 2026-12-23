@@ -63,7 +63,9 @@ pub use diis::Diis;
 pub use gmres::{gmres, GmresOptions};
 pub use lanczos::{lanczos, LanczosOptions, DEFAULT_PANEL_BYTES};
 pub use linear::{CgTrace, Halt, LinearOutcome, Solution};
-pub use nonsymmetric::{davidson_nonsymmetric, nonsymmetric_space};
+pub use nonsymmetric::{
+    davidson_nonsymmetric, nonsymmetric_space, nonsymmetric_space_floor, nonsymmetric_space_for,
+};
 pub use operator::{BlockOperator, FnOperator, MatrixOperator, SymmetricOperator};
 pub use pcg::{pcg, pcg_block, pcg_with, positive, CgVectors, Residual, Rules, System};
 pub use power::power_lower_bound;

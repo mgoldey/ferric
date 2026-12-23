@@ -368,6 +368,15 @@ pub(crate) fn pcg_panels(rg: &Ragged) -> Vec<(usize, usize)> {
     out
 }
 
+/// The panels a solve at `tier` walks: every block at once in memory, else
+/// [`pcg_panels`].
+fn panels_at(rg: &Ragged, tier: Tier) -> Vec<(usize, usize)> {
+    match tier {
+        Tier::Memory => vec![(0, rg.pairs.len())],
+        _ => pcg_panels(rg),
+    }
+}
+
 /// Where the PCG vectors `t`, `r`, `ap` of a solve over `rg` live: in memory
 /// when `budget_bytes` holds them beside the pair blocks and `p`, else on
 /// scratch disk, or as `[memory] storage` says. The iterates are the same
@@ -1448,6 +1457,35 @@ fn owned_blocks<R: Send>(
         .collect()
 }
 
+/// The solve of a zero right-hand side.
+fn zero_solve(rg: &Ragged) -> RaggedSolve {
+    let mut t = rg.owned_zeros();
+    rg.spread(&mut t);
+    RaggedSolve {
+        t,
+        iterations: 0,
+        relres: 0.0,
+        converged: true,
+        flops_per_matvec: 0,
+        trace: CgTrace::default(),
+    }
+}
+
+/// Zero the elements of each owned right-hand-side block outside its pattern.
+fn project_blocks(rg: &Ragged, b: &mut [Array2<f64>]) {
+    for (p, (b, pb)) in b.iter_mut().zip(&rg.pairs).enumerate() {
+        if !rg.owns(p) {
+            continue;
+        }
+        assert_eq!(
+            b.dim(),
+            (pb.da.len(), pb.db.len()),
+            "ragged PCG: rhs block shape"
+        );
+        apply_pattern(b, &pb.pat, pb.db.len());
+    }
+}
+
 /// The vectors of a ragged solve, for [`pcg_with`].
 ///
 /// The search direction `p` is in memory (the matvec reads it at random);
@@ -1611,37 +1649,15 @@ where
     let n = rg.pairs.len();
     assert_eq!(rhs.len(), n, "ragged PCG: one rhs block per pair");
     let mut r = rhs;
-    for (p, (b, pb)) in r.iter_mut().zip(&rg.pairs).enumerate() {
-        if !rg.owns(p) {
-            continue;
-        }
-        assert_eq!(
-            b.dim(),
-            (pb.da.len(), pb.db.len()),
-            "ragged PCG: rhs block shape"
-        );
-        apply_pattern(b, &pb.pat, pb.db.len());
-    }
+    project_blocks(rg, &mut r);
     let bnorm = rg.dot(&r, &r).sqrt();
     if bnorm == 0.0 {
-        let mut t = rg.owned_zeros();
-        rg.spread(&mut t);
-        return Ok(RaggedSolve {
-            t,
-            iterations: 0,
-            relres: 0.0,
-            converged: true,
-            flops_per_matvec: 0,
-            trace: CgTrace::default(),
-        });
+        return Ok(zero_solve(rg));
     }
     let rz: Vec<f64> = owned_blocks(rg, (0, n), |k| over_denominator(rg, k, &r[k]));
     let mut vectors = RaggedCg {
         rg,
-        panels: match tier {
-            Tier::Memory => vec![(0, n)],
-            _ => pcg_panels(rg),
-        },
+        panels: panels_at(rg, tier),
         r: PanelVector::new(rg, r, "ragged PCG residual", tier)?,
         t: PanelVector::new(rg, rg.owned_zeros(), "ragged PCG amplitudes", tier)?,
         ap: PanelVector::new(rg, rg.owned_zeros(), "ragged PCG A p", tier)?,

@@ -53,7 +53,7 @@ use crate::CcResult;
 
 /// Plan label of the EOM Davidson subspace and its products.
 const DAVIDSON_LABEL: &str = "Davidson vectors and products (2 x max_space x dim)";
-use ferric_core::davidson::DavidsonSettings;
+use ferric_core::davidson::{guess_floor, DavidsonSettings};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
 use ferric_core::mol::Molecule;
 use ferric_core::worker_width::WorkerWidth;
@@ -65,7 +65,9 @@ use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
-use ferric_solve::{davidson_nonsymmetric, MatrixOperator, Outcome, Stall, Unconverged};
+use ferric_solve::{
+    davidson_nonsymmetric, nonsymmetric_space_floor, MatrixOperator, Outcome, Stall, Unconverged,
+};
 use ferric_tensors::contract::ladder::{
     packed_dense_ladder, packed_vacbd, packed_w_elems, ri_ladder_undressed_into, ri_panel_elems,
     ri_store_pack_elems,
@@ -158,13 +160,8 @@ impl EomShape {
 
     /// Trial vectors the Davidson solve starts from.
     fn n_guess(&self) -> usize {
-        guess_count(self.n_roots, self.dim())
+        guess_floor(self.n_roots, self.dim())
     }
-}
-
-/// Trial vectors for `n_roots` roots in `dim` dimensions.
-fn guess_count(n_roots: usize, dim: usize) -> usize {
-    (2 * n_roots).max(n_roots + 8).min(dim)
 }
 
 /// The EOM-CCSD memory plan for `shape` and `route`.
@@ -766,6 +763,7 @@ impl EomCcsdOperator {
                 "EOM-CCSD singlets need a closed-shell RHF reference".into(),
             ));
         }
+        crate::helpers::require_hf_reference(rhf, "EOM-CCSD (run solve_rhf)")?;
         let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
         let no = active_occ(nocc_total, frozen_core)?;
         let nv = nmo - nocc_total;
@@ -779,11 +777,11 @@ impl EomCcsdOperator {
         }
         let nov = no * nv;
         let dim = nov + nov * (nov + 1) / 2;
-        let n_guess = guess_count(n_roots, dim);
-        let space = max_space
-            .unwrap_or((n_guess + 10 * n_roots).max(50))
-            .max(n_guess + 2 * n_roots)
-            .min(dim);
+        let settings = DavidsonSettings {
+            max_space,
+            ..Default::default()
+        };
+        let space = nonsymmetric_space_floor(&settings, n_roots, dim);
         let shape = EomShape {
             no,
             nv,
@@ -1038,7 +1036,7 @@ pub fn eom_ccsd_singlets(
     let tier = opr.davidson_tier();
     let sol = match davidson_nonsymmetric(&mut op, &diag, cfg.n_roots, &settings, tier)? {
         Outcome::Converged(pairs, _) => pairs,
-        Outcome::Unconverged(u) => return Err(unconverged(u)),
+        Outcome::Unconverged(u) => return Err(unconverged("EOM", u)),
     };
     let mut r1s = Vec::new();
     let mut r2s = Vec::new();
@@ -1062,14 +1060,14 @@ pub fn eom_ccsd_singlets(
     })
 }
 
-/// The error of an EOM solve that did not converge.
-fn unconverged(u: Unconverged) -> FerricError {
+/// The error of a solve of the method `who` that did not converge.
+pub(crate) fn unconverged(who: &str, u: Unconverged) -> FerricError {
     if u.reason != Stall::MaxIterations {
-        return u.into_error("EOM");
+        return u.into_error(who);
     }
     let r: Vec<String> = (u.best.residuals.iter().map(|r| format!("{r:.2e}"))).collect();
     FerricError::General(format!(
-        "EOM Davidson did not converge in {} iterations: root residuals [{}] against conv_tol \
+        "{who} Davidson did not converge in {} iterations: root residuals [{}] against conv_tol \
          {:e} (inf = a complex Ritz pair). Raise max_iter or max_space",
         u.best.iterations,
         r.join(", "),

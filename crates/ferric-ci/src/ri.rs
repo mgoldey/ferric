@@ -113,7 +113,8 @@ impl RiTensor {
     /// [`Self::build`] at `r`. The 3-index integrals are computed
     /// `DRESS_BLOCK` rows `Q` at a time and never stored; the panel of rows
     /// `P` computes those of every `Q <= P`, so `N` panels cost about `N / 2`
-    /// passes over them, once.
+    /// passes over them, once. The GEMMs write `RI_ROW_ALIGN` rows each, on
+    /// one grid whatever the panel, so `B` has the same bits at every `r`.
     pub(crate) fn build_at(
         mol: &Molecule,
         prep: &PreparedBasis,
@@ -136,12 +137,15 @@ impl RiTensor {
                 let raw = threeindex::eri3_block(op, prep, &dfbs, q0, q1)?
                     .into_shape_with_order((q1 - q0, n2))
                     .map_err(|e| FerricError::General(format!("RI (Q|mn) block shape: {e}")))?;
-                let lo = p0.max(q0);
-                let lb = linv.slice(s![lo..p1, q0..q1]);
-                let mut out = b.slice_mut(s![lo - p0.., ..]);
-                with_blas_threads(opt_in_blas_threads(), || {
-                    general_mat_mul(1.0, &lb, &raw, 1.0, &mut out)
-                });
+                // `p0` and `q0` are multiples of `RI_ROW_ALIGN`.
+                for lo in (p0.max(q0)..p1).step_by(RI_ROW_ALIGN) {
+                    let hi = (lo + RI_ROW_ALIGN).min(p1);
+                    let lb = linv.slice(s![lo..hi, q0..q1]);
+                    let mut out = b.slice_mut(s![lo - p0..hi - p0, ..]);
+                    with_blas_threads(opt_in_blas_threads(), || {
+                        general_mat_mul(1.0, &lb, &raw, 1.0, &mut out)
+                    });
+                }
             }
             Ok(())
         })?
@@ -391,6 +395,30 @@ impl RiTensor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferric_tensors::store::Tier;
+
+    /// The fitted tensor has the same bits in panels of any height, on both
+    /// tiers. Catches: one GEMM per panel, whose height follows the memory.
+    #[test]
+    fn the_fitted_tensor_does_not_follow_the_budget() {
+        let mol = Molecule::parse_xyz("3\n\nO 0 0 0\nH 0 0 0.96\nH 0.93 0 -0.26\n", 0, 1).unwrap();
+        let prep = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+        let whole = RiTensor::build(&mol, &prep, "cc-pvdz-ri").unwrap();
+        assert!(whole.naux() > 2 * RI_ROW_ALIGN, "vacuous: too few pieces");
+        let want = whole.to_dense().unwrap();
+        for tier in [Tier::Memory, Tier::Disk] {
+            for panel_rows in [RI_ROW_ALIGN, 2 * RI_ROW_ALIGN] {
+                let r = Residency { tier, panel_rows };
+                let got = RiTensor::build_at(&mol, &prep, "cc-pvdz-ri", &r).unwrap();
+                let got = got.to_dense().unwrap();
+                let same = got.iter().zip(&want);
+                assert!(
+                    same.into_iter().all(|(g, w)| g.to_bits() == w.to_bits()),
+                    "{tier:?}, {panel_rows} rows: B moved a bit"
+                );
+            }
+        }
+    }
 
     /// A random symmetric-in-(m,n) tensor and orbitals: every GEMM route
     /// equals its explicit loops.
@@ -428,7 +456,6 @@ mod tests {
     /// at most 75 · 7² products of numbers below 1 for one element).
     #[test]
     fn panelled_contractions_match_one_panel_on_both_tiers() {
-        use ferric_tensors::store::Tier;
         let (naux, n) = (2 * RI_ROW_ALIGN + 11, 7);
         let whole = toy(naux, n);
         let b = whole.to_dense().unwrap();

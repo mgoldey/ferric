@@ -955,7 +955,7 @@ impl PyQmmmOptimizeResult {
 /// tensors, and the capacity of the call's shared memory pool). `None` =
 /// `FERRIC_MEM_BUDGET_GB`, else 0.8 x available memory.
 #[pyfunction]
-#[pyo3(signature = (system, basis_name, method=None, xc=None, move_mm=None, mm_topology=None, max_steps=None, e_conv=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_warm_start=None, scf_ri_j_precision=None, initial_hessian=None, trust_update=None, memory_budget_gb=None))]
+#[pyo3(signature = (system, basis_name, method=None, xc=None, move_mm=None, mm_topology=None, max_steps=None, e_conv=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_warm_start=None, scf_ri_j_precision=None, initial_hessian=None, trust_update=None, memory_budget_gb=None, scf_ri_k_local=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_optimize_qmmm(
     py: Python<'_>,
@@ -975,7 +975,9 @@ pub(crate) fn run_optimize_qmmm(
     initial_hessian: Option<&str>,
     trust_update: Option<&str>,
     memory_budget_gb: Option<f64>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyQmmmOptimizeResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use ferric_scf::qmmm::{optimize_qmmm, QmmmMethod, QmmmOptimizeConfig};
     let _pool = crate::memory_scope::enter(memory_budget_gb);
 
@@ -1008,7 +1010,9 @@ pub(crate) fn run_optimize_qmmm(
     let mut scf = RhfConfig::default();
     scf.three_index_budget_bytes = budget_bytes_from_gb(memory_budget_gb).unwrap_or(0);
     geometry_task_scf(&mut scf, scf_ri_j_precision)?;
-    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf);
+    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
+        .ri_k_local(scf_ri_k_local)
+        .apply(&mut scf);
     let mut opt = OptimizeConfig {
         max_steps: max_steps.unwrap_or(100),
         e_conv: e_conv.unwrap_or(1e-6),

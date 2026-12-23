@@ -1112,15 +1112,45 @@ impl TripleIntegrals {
     }
 }
 
-/// Charge a band of `chunk_len` (a,b) jobs of `peak_job` bytes each, narrowed
-/// to what the pool still holds, at least one job.
-fn reserve_band(
+/// Refuse spin-orbital amplitudes: `t1` is `[no, nv]` and `t2` `[no, no, nv, nv]`
+/// here, and a mis-shaped tensor would give a wrong number.
+fn check_spatial_amplitudes(
+    t1: &Array2<f64>,
+    t2: &Array4<f64>,
+    (no, nv): (usize, usize),
+) -> Result<(), FerricError> {
+    if t1.shape() == [no, nv] && t2.shape() == [no, no, nv, nv] {
+        return Ok(());
+    }
+    Err(FerricError::General(format!(
+        "closed-shell CCSD(T) expects SPATIAL amplitudes t1{:?} t2{:?}, got t1{:?} t2{:?} \
+         — pass the ccsd_closed_shell result, not the spin-orbital ccsd one",
+        [no, nv],
+        [no, no, nv, nv],
+        t1.shape(),
+        t2.shape()
+    )))
+}
+
+/// `e_i + e_j + e_k` over every occupied triple, `k` fastest.
+fn occupied_sums(eo: &[f64]) -> Vec<f64> {
+    let mut out = Vec::with_capacity(eo.len().pow(3));
+    for ei in eo {
+        for ej in eo {
+            out.extend(eo.iter().map(|ek| ei + ej + ek));
+        }
+    }
+    out
+}
+
+/// The band of `chunk_len` jobs of `peak_job` bytes each, with its pool charge.
+/// Soft: a pool that cannot hold it narrows the band, down to one job, and
+/// never refuses.
+fn charge_band(
     chunk_len: usize,
-    no: usize,
     peak_job: usize,
+    no: usize,
 ) -> (usize, ferric_core::memory::pool::Reservation) {
-    // SOFT charge: narrowing the band is a real fallback (the None branch
-    // below actually re-sizes and runs), so this must never refuse a job.
     match ferric_core::memory::pool::try_reserve_global(
         &format!("closed-shell CCSD(T) job band (width {chunk_len}, no={no})"),
         chunk_len.saturating_mul(peak_job),
@@ -1145,18 +1175,61 @@ fn reserve_band(
     }
 }
 
-/// `e_i + e_j + e_k` over every ordered occupied triple, `[i,j,k]`.
-fn occupied_sums(eo: &[f64]) -> Vec<f64> {
-    let no = eo.len();
-    let mut eijk = Vec::with_capacity(no * no * no);
-    for i in 0..no {
-        for j in 0..no {
-            for k in 0..no {
-                eijk.push(eo[i] + eo[j] + eo[k]);
-            }
+/// Bytes of the plan's resident reservations.
+fn plan_residents(plan: &MemoryPlan) -> usize {
+    plan.reservations()
+        .iter()
+        .filter(|r| r.lifetime == Lifetime::Resident)
+        .map(|r| r.bytes())
+        .sum()
+}
+
+/// A band of one job means the budget could not fund two, so the loop runs
+/// serially: say so, with what to raise.
+fn warn_serial_band(chunk_len: usize, jobs: usize, no: usize, remaining: usize) {
+    if chunk_len != 1 || jobs <= 1 {
+        return;
+    }
+    eprintln!(
+        "ccsd_t_closed_shell: memory budget floors the triple band at 1 (no={no}, {jobs} (a,b) \
+         jobs, {:.2} GiB remaining after precomputed blocks) — the (T) triples loop will run \
+         effectively serially. Raise the memory budget to widen the band.",
+        remaining as f64 / (1024.0 * 1024.0 * 1024.0),
+    );
+}
+
+/// Add one panel triple's part of every `(a, b)` job to `partials` (the
+/// lexicographic order of [`virtual_pairs`]), `chunk_len` jobs at a time.
+fn panel_triple_partials(
+    kin: &KernelInputs<'_>,
+    [ra, rb, rc]: [std::ops::Range<usize>; 3],
+    chunk_len: usize,
+    partials: &mut [f64],
+) {
+    let nv = kin.nv;
+    // `(a, b)` is entry `first_of(a) + b - a`.
+    let first_of = |a: usize| a * nv - a * a.saturating_sub(1) / 2;
+    let todo: Vec<(usize, usize)> = ra
+        .flat_map(|a| (a.max(rb.start)..rb.end).map(move |b| (a, b)))
+        .collect();
+    for chunk in todo.chunks(chunk_len) {
+        // BLAS pinned to 1 EXPLICITLY: the kernel's GEMMs run inside this
+        // rayon region, and `opt_in_blas_threads`'s self-guard only fires
+        // when called FROM a worker — this wrap runs on the caller thread,
+        // so it would pass the user's `FERRIC_BLAS_THREADS` straight
+        // through. Mirrors the spin-orbital sibling in ccsd_t.rs.
+        let sums: Vec<f64> = with_blas_threads(1, || {
+            chunk
+                .par_iter()
+                .map(|&(a, b)| {
+                    pair_job_energy(kin, (a, b), rc.clone(), partials[first_of(a) + b - a])
+                })
+                .collect()
+        });
+        for (&(a, b), sum) in chunk.iter().zip(sums) {
+            partials[first_of(a) + b - a] = sum;
         }
     }
-    eijk
 }
 
 /// Compute the spin-adapted (closed-shell) CCSD(T) perturbative-triples
@@ -1184,23 +1257,13 @@ pub fn ccsd_t_closed_shell(
         FerricError::General("closed-shell CCSD(T) requires T1 amplitudes".into())
     })?;
 
+    crate::helpers::require_hf_reference(rhf, "closed-shell CCSD(T) (run solve_rhf)")?;
     let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
     let first_occ = cfg.frozen_core;
     let no = active_occ(nocc_total, first_occ)?;
     let nv = nmo - nocc_total;
 
-    // Reject spin-orbital amplitudes loudly rather than computing a wrong
-    // number from a mis-shaped tensor. (t1 is [no,nv], t2 is [no,no,nv,nv].)
-    if t1.shape() != [no, nv] || cc.t2.shape() != [no, no, nv, nv] {
-        return Err(FerricError::General(format!(
-            "closed-shell CCSD(T) expects SPATIAL amplitudes t1{:?} t2{:?}, got t1{:?} t2{:?} \
-             — pass the ccsd_closed_shell result, not the spin-orbital ccsd one",
-            [no, nv],
-            [no, no, nv, nv],
-            t1.shape(),
-            cc.t2.shape()
-        )));
-    }
+    check_spatial_amplitudes(t1, &cc.t2, (no, nv))?;
 
     // Fewer than 1 occupied or 1 virtual spatial orbital leaves no triple at
     // all. NOTE: unlike the spin-orbital path there is NO `no < 3` shortcut —
@@ -1306,13 +1369,7 @@ pub fn ccsd_t_closed_shell(
     // narrow the band for no reason AND make the soft gate below unreachable
     // by construction (a width derived from `available/2` can never fail to
     // fit in `available`). See the spin-orbital sibling.
-    let held = plan
-        .reservations()
-        .iter()
-        .filter(|r| r.lifetime == Lifetime::Resident)
-        .map(|r| r.bytes())
-        .sum::<usize>()
-        .saturating_sub(peak_job_bytes(no, nv, 1));
+    let held = plan_residents(&plan).saturating_sub(peak_job_bytes(no, nv, 1));
     let remaining = budget.saturating_sub(held);
     // The None branch calls [`t_band_width`], not an inline copy -- see the
     // spin-orbital sibling for why the single implementation matters. The
@@ -1324,20 +1381,8 @@ pub fn ccsd_t_closed_shell(
     let chunk_len = chunk_len.min(jobs.len()).max(1);
     // One job's working set at the chosen `c` batch width.
     let peak_job = peak_job_bytes(no, nv, nc.max(1));
-    let (chunk_len, _band_charge) = reserve_band(chunk_len, no, peak_job);
-    // Same floored-band warning as the spin-orbital sibling: width 1 means the
-    // budget could not fund a two-job band, so the loop is effectively
-    // serial — actionable (raise [memory] budget_gb), not a hang.
-    if chunk_len == 1 && jobs.len() > 1 {
-        eprintln!(
-            "ccsd_t_closed_shell: memory budget floors the triple band at 1 \
-             (no={no}, {} (a,b) jobs, {:.2} GiB remaining after precomputed \
-             blocks) — the (T) triples loop will run effectively serially. \
-             Raise the memory budget to widen the band.",
-            jobs.len(),
-            remaining as f64 / (1024.0 * 1024.0 * 1024.0),
-        );
-    }
+    let (chunk_len, _band_charge) = charge_band(chunk_len, peak_job, no);
+    warn_serial_band(chunk_len, jobs.len(), no, remaining);
     let clock = KernelClock::new();
     let reader = || -> Result<Panels<'_>, FerricError> {
         match (&ovvv, &b_ov, &b_vv) {
@@ -1350,8 +1395,6 @@ pub fn ccsd_t_closed_shell(
     // One partial per job, carried across the panel triples, then folded in
     // ascending `(a,b)` order.
     let mut partials = vec![0.0f64; jobs.len()];
-    // `jobs` is lexicographic: `(a, b)` is entry `first_of(a) + b - a`.
-    let first_of = |a: usize| a * nv - a * a.saturating_sub(1) / 2;
     let tok = phases.begin("triples loop");
     for_each_panel_triple(&mut readers, |panels| {
         let range = |(r0, p): &(usize, ArrayView2<'_, f64>)| *r0..*r0 + p.nrows();
@@ -1370,27 +1413,7 @@ pub fn ccsd_t_closed_shell(
             nc,
             clock: &clock,
         };
-        let todo: Vec<(usize, usize)> = ra
-            .flat_map(|a| (a.max(rb.start)..rb.end).map(move |b| (a, b)))
-            .collect();
-        for chunk in todo.chunks(chunk_len) {
-            // BLAS pinned to 1 EXPLICITLY: the kernel's GEMMs run inside this
-            // rayon region, and `opt_in_blas_threads`'s self-guard only fires
-            // when called FROM a worker — this wrap runs on the caller thread,
-            // so it would pass the user's `FERRIC_BLAS_THREADS` straight
-            // through. Mirrors the spin-orbital sibling in ccsd_t.rs.
-            let sums: Vec<f64> = with_blas_threads(1, || {
-                chunk
-                    .par_iter()
-                    .map(|&(a, b)| {
-                        pair_job_energy(&kin, (a, b), rc.clone(), partials[first_of(a) + b - a])
-                    })
-                    .collect()
-            });
-            for (&(a, b), sum) in chunk.iter().zip(sums) {
-                partials[first_of(a) + b - a] = sum;
-            }
-        }
+        panel_triple_partials(&kin, [ra, rb, rc], chunk_len, &mut partials);
         Ok(())
     })?;
     let et = partials.iter().fold(0.0f64, |et, p| et + p);

@@ -1,0 +1,44 @@
+# Monthly and grouped, to keep CI load low: each PR runs the full matrix.
+# Security updates are not bound by this schedule.
+#
+# Not covered on purpose: the Dockerfiles (ubuntu release is a portability
+# choice), benchmarks/crosscode (pinned so timings stay comparable) and
+# plugins/avogadro-ferric (lower bounds only, no lockfile).
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      # A 0.x "minor" bump can break the API, and these move in lockstep.
+      pyo3:
+        patterns: ["pyo3*", "numpy"]
+      ndarray:
+        patterns: ["ndarray*"]
+      cargo-minor-patch:
+        patterns: ["*"]
+        exclude-patterns: ["pyo3*", "numpy", "ndarray*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: uv
+    directories:
+      - /
+      - /crates/ferric-python
+    schedule:
+      interval: monthly
+    # The floors in pyproject.toml are deliberate (see the comments there).
+    versioning-strategy: lockfile-only
+    groups:
+      python:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]

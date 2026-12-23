@@ -76,8 +76,8 @@ use crate::opmp3::{WChannels, WMatrices};
 use crate::opmp3_reference::occupations;
 use crate::rimp2::active_occ;
 use crate::third_order::{
-    decide_run, decide_third_order, recompute_elems, setup_elems, third_order_widths, Extents,
-    Output, ThirdOrderJob, Widths,
+    decide_run_beside, decide_third_order, recompute_elems, setup_elems, third_order_widths,
+    Extents, Output, ThirdOrderJob, Widths,
 };
 use crate::u_mp3_eri::{
     exact_block_transient, Integrals, Space, SpinIdx, SpinOrbitals, ALPHA, BETA, VV_SPIN_LABELS,
@@ -1538,11 +1538,11 @@ impl<'a> Inputs<'a> {
     fn planned<R>(
         &self,
         output: Output,
-        memory_budget_bytes: Option<usize>,
+        (memory_budget_bytes, held): (Option<usize>, usize),
         f: impl FnOnce(&mut OpenRun<'_>) -> Result<R, FerricError>,
     ) -> Result<(R, usize), FerricError> {
         let job = self.job(output);
-        let d = decide_run(&job, job.name(), memory_budget_bytes)?;
+        let d = decide_run_beside(&job, job.name(), memory_budget_bytes, held)?;
         let peak = d.plan.peak_bytes();
         let _charge = crate::rimp2::charge_mo_side(d.plan.label(), peak)?;
         let tiers = job.tiers(d.widths, &d.tiers);
@@ -1551,7 +1551,8 @@ impl<'a> Inputs<'a> {
     }
 
     fn energies(&self, e_ref: f64, budget: Option<usize>) -> Result<UMp3Result, FerricError> {
-        let ([e2, e3], peak_bytes) = self.planned(Output::Energies, budget, |r| r.energies())?;
+        let ([e2, e3], peak_bytes) =
+            self.planned(Output::Energies, (budget, 0), |r| r.energies())?;
         Ok(UMp3Result {
             e_ref,
             e2,
@@ -1644,7 +1645,7 @@ pub fn u_mp3_w(
     config: &UMp3Config,
 ) -> Result<UMp3W, FerricError> {
     let inputs = Inputs::from_orbitals(obs, op, spins, eri, config.frozen_core)?;
-    let budget = config.memory_budget_bytes;
+    let budget = (config.memory_budget_bytes, 0);
     let (w, peak_bytes) = inputs.planned(Output::W, budget, |r| r.w_matrices())?;
     Ok(UMp3W {
         e2: w.w2.energies(),
@@ -1714,8 +1715,8 @@ pub fn u_mp3_doubles(
     let budget = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
     ferric_core::memory::check_alloc("U-MP3 dense doubles", held, budget)?;
     let charge = crate::rimp2::charge_mo_side("U-MP3 dense doubles", held)?;
-    let left = Some(budget.saturating_sub(held).max(1));
-    let ((ints, c1, c2), _) = inputs.planned(Output::W, left, |run| {
+    let beside = (config.memory_budget_bytes, held);
+    let ((ints, c1, c2), _) = inputs.planned(Output::W, beside, |run| {
         let (t1, _) = run.first_order()?;
         let r = run.residual(&t1)?;
         Ok((

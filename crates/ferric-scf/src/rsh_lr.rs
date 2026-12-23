@@ -366,7 +366,7 @@ impl<'a> RshLr<'a> {
                     dfk.build_from_occ(c, &mut k)?;
                     k *= 2.0;
                 } else {
-                    dfk.build(d, &mut k)?;
+                    crate::fock_assembly::rsh_k_of_density(&mut dfk, d, &mut k)?;
                 }
             }
         }

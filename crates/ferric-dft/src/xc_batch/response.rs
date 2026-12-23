@@ -241,6 +241,13 @@ fn reserve_fxc(bytes: usize, no_pool_budget: &dyn Fn() -> usize) -> Result<Reser
     }
 }
 
+/// Bytes the per-point data of a polarized kernel on `npts` points is charged
+/// for.
+pub(crate) fn polarized_fxc_bytes(npts: usize) -> usize {
+    let per_pt = 8 * (std::mem::size_of::<PointHessian>() / 8 + 3 + 6 + 1) + 2;
+    per_pt.saturating_mul(npts)
+}
+
 impl<'g> ScreenedFxc<'g> {
     /// Restricted reference: the closed-shell total density `d`
     /// (ρ_α = ρ_β = ρ/2). `xc_pol` is the functional resolved with
@@ -364,8 +371,7 @@ impl<'g> ScreenedFxc<'g> {
         let grid = screened.points(grid);
         let (has_gga, has_mgga) = families(xc_pol);
         let floor = DensityFloor::for_xc(xc_pol);
-        let per_pt = 8 * (std::mem::size_of::<PointHessian>() / 8 + 3 + 6 + 1) + 2;
-        let charge = reserve_fxc(per_pt * grid.len(), no_pool_budget)?;
+        let charge = reserve_fxc(polarized_fxc_bytes(grid.len()), no_pool_budget)?;
         let exec = Exec::auto();
         let (ia, ib) = (DensityInput::Dense(d_a), DensityInput::Dense(d_b));
         let pts = with_blas_threads(exec.blas, || {

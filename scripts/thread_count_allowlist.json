@@ -11,6 +11,11 @@
       "class": "T",
       "reason": "test"
     },
+    "crates/ferric-ci/src/hci.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "PT2 groups in flight; the groups are fixed and merged in ascending order"
+    },
     "crates/ferric-cli/src/cas.rs": {
       "count": 1,
       "class": "R",
@@ -156,6 +161,11 @@
       "class": "AT",
       "reason": "band and group width, folded in group order; test"
     },
+    "crates/ferric-scf/src/df_pair_local.rs": {
+      "count": 1,
+      "class": "B",
+      "reason": "soft charge of the half-transformed blocks, cannot refuse"
+    },
     "crates/ferric-scf/src/direct_jk.rs": {
       "count": 1,
       "class": "R",
@@ -225,6 +235,11 @@
     }
   },
   "memory": {
+    "crates/ferric-cc/src/adc3.rs": {
+      "count": 1,
+      "class": "H",
+      "reason": "admission of the memory plan; the subspace comes from the configuration and the shape"
+    },
     "crates/ferric-cc/src/ccsd_closed_shell.rs": {
       "count": 1,
       "class": "N",
@@ -244,6 +259,11 @@
       "count": 1,
       "class": "N",
       "reason": "the live figure of choose_run_route, which records a changed ladder"
+    },
+    "crates/ferric-ci/src/hci.rs": {
+      "count": 2,
+      "class": "H",
+      "reason": "room for the PT2 tables: sets how many fixed groups run at once, or refuses naming pt2_batches"
     },
     "crates/ferric-cli/src/bin/ferric-batch.rs": {
       "count": 1,
@@ -270,6 +290,11 @@
       "class": "B",
       "reason": "keep or stream one plane"
     },
+    "crates/ferric-gw/src/mo_b.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "width of the core exchange panels; each block of the fixed grid is its own GEMM, so no width moves a bit"
+    },
     "crates/ferric-gw/src/sigma.rs": {
       "count": 3,
       "class": "AR",
@@ -286,9 +311,9 @@
       "reason": "admission of the pair tables"
     },
     "crates/ferric-integrals/src/three_index_source.rs": {
-      "count": 1,
+      "count": 2,
       "class": "B",
-      "reason": "storage tier of one tensor"
+      "reason": "storage tier of one tensor; spill block, read-back and pass heights, which cut fixed-grid folds and move no bit"
     },
     "crates/ferric-integrals/src/three_index_source/dressed_packed.rs": {
       "count": 1,
@@ -329,6 +354,11 @@
       "count": 2,
       "class": "B",
       "reason": "precomputed solve plan or the plan-free product (bitwise equal)"
+    },
+    "crates/ferric-mp2/src/third_order.rs": {
+      "count": 1,
+      "class": "BN",
+      "reason": "live figure beside the numeric budget: storage tier, and narrower widths printed and recorded when free memory holds no tier"
     },
     "crates/ferric-mp2/src/u_oo_rimp2.rs": {
       "count": 2,
@@ -396,9 +426,9 @@
       "reason": "test"
     },
     "crates/ferric-scf/src/fock_assembly.rs": {
-      "count": 1,
+      "count": 2,
       "class": "N",
-      "reason": "J by Split-RI-J when free memory does not hold the tensor the numeric budget does, recorded as a change"
+      "reason": "J by Split-RI-J when free memory does not hold the tensor the numeric budget does, recorded as a change; the local route of range-separated RI-K, a change recorded with choices"
     },
     "crates/ferric-scf/src/gradient/deriv_walk.rs": {
       "count": 1,

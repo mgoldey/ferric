@@ -823,7 +823,22 @@ impl DressRows {
         (band_p0, band_p1): (usize, usize),
         (q0, q1): (usize, usize),
         mo: &ndarray::ArrayView2<'_, f64>,
+        b: ndarray::ArrayViewMut2<'_, f64>,
+    ) {
+        self.chunk_periodic(m, (band_p0, band_p1), (q0, q1), mo, b, usize::MAX);
+    }
+
+    /// [`chunk`](Self::chunk) with the GEMM's column blocks starting over at
+    /// every multiple of `period` columns
+    /// ([`ferric_core::linalg::par_gemm_periodic_into`]).
+    pub(crate) fn chunk_periodic(
+        &self,
+        m: &Array2<f64>,
+        (band_p0, band_p1): (usize, usize),
+        (q0, q1): (usize, usize),
+        mo: &ndarray::ArrayView2<'_, f64>,
         mut b: ndarray::ArrayViewMut2<'_, f64>,
+        period: usize,
     ) {
         let row0 = self.first[q0..q1]
             .iter()
@@ -841,7 +856,7 @@ impl DressRows {
         let row0 = band_p0 + (row0 - band_p0) / DRESS_ROW_ALIGN * DRESS_ROW_ALIGN;
         let msub = m.slice(ndarray::s![row0..band_p1, q0..q1]);
         let out = b.slice_mut(ndarray::s![row0 - band_p0.., ..]);
-        ferric_core::linalg::par_gemm_into(1.0, &msub, mo, 1.0, out);
+        ferric_core::linalg::par_gemm_periodic_into(1.0, &msub, mo, 1.0, out, period);
     }
 }
 
@@ -922,27 +937,26 @@ pub(crate) fn mo_transform_rows(
     c_left: &Array2<f64>,
     c_right: &Array2<f64>,
 ) -> Array2<f64> {
-    let mut mo = Array2::zeros((rows.shape()[0], c_left.ncols() * c_right.ncols()));
-    mo_transform_rows_into(rows, c_left, c_right, mo.view_mut());
+    mo_transform_pair(rows, crate::mo_factors::MoPair::new(c_left, c_right))
+}
+
+/// [`mo_transform_rows`] of one pair, on its own grid of left orbitals.
+pub(crate) fn mo_transform_pair(
+    rows: ndarray::ArrayView3<'_, f64>,
+    pair: crate::mo_factors::MoPair<'_>,
+) -> Array2<f64> {
+    let mut mo = Array2::zeros((rows.shape()[0], pair.width()));
+    mo_transform_pairs_into(rows, &[pair], &mut [mo.view_mut()]);
     mo
 }
 
-/// [`mo_transform_rows`] written over `out` `(qc, nleft·nright)`: no second
-/// copy of the rows beside the caller's.
-pub(crate) fn mo_transform_rows_into(
-    rows: ndarray::ArrayView3<'_, f64>,
-    c_left: &Array2<f64>,
-    c_right: &Array2<f64>,
-    out: ndarray::ArrayViewMut2<'_, f64>,
-) {
-    let pair = [crate::mo_factors::MoPair::new(c_left, c_right)];
-    mo_transform_pairs_into(rows, &pair, &mut [out]);
-}
-
-/// [`mo_transform_rows_into`] for several pairs at once, `outs[k]` for
-/// `pairs[k]`. Pairs with the same (one and the same array) `c_left` share the
+/// [`mo_transform_rows`] for several pairs at once, written over `outs[k]`
+/// `(qc, nleft·nright)` for `pairs[k]`. Pairs with the same (one and the same array) `c_left` share the
 /// first product of each row, which one worker holds for one row at a time
 /// (`nleft·nao`): a row's bits are those of the pair transformed alone.
+///
+/// Both products run one GEMM per block of the pair's left grid
+/// ([`crate::mo_factors::MoPair::on_left_grid`]; one block for a plain pair).
 ///
 /// Each row of `rows` owns its output rows and reads only its own AO slab.
 /// Serial below [`PAR_MO_TRANSFORM_WORK_THRESHOLD`], over rayon with BLAS at
@@ -964,6 +978,20 @@ pub(crate) fn mo_transform_pairs_into(
         }
     }
     let lead = crate::mo_factors::shared_left(pairs);
+    // Each leading pair's left coefficients per grid block, copied so that a
+    // block has one memory layout whatever panel it was sliced from.
+    let lefts: Vec<Vec<(usize, usize, Array2<f64>)>> = pairs
+        .iter()
+        .enumerate()
+        .map(|(k, p)| {
+            if lead[k] != k {
+                return Vec::new();
+            }
+            p.left_blocks()
+                .map(|(l0, l1)| (l0, l1, p.left.slice(ndarray::s![.., l0..l1]).to_owned()))
+                .collect()
+        })
+        .collect();
     let transform_row = |q: usize, outs: &mut [ndarray::ArrayViewMut1<'_, f64>]| {
         for (first, p) in pairs.iter().enumerate().filter(|&(k, _)| lead[k] == k) {
             // Contract the SMALLER MO index (c_left, typically nocc) first:
@@ -974,11 +1002,27 @@ pub(crate) fn mo_transform_pairs_into(
             // nocc=15 vs nvir=393). PySCF's ao2mo (nr_ao2mo.c), Psi4's DFMP2
             // form_Aia and NWChem's XF3cI_Step12b also take the occupied index
             // first, as does the SCF DF-K build (df_k.rs, build_from_occ_impl).
-            let half = p.left.t().dot(&rows.slice(ndarray::s![q, .., ..]));
-            for k in (first..pairs.len()).filter(|&k| lead[k] == first) {
-                let mo = half.dot(pairs[k].right); // (nleft, nright)
-                let flat = mo.into_shape_with_order(outs[k].len());
-                outs[k].assign(&flat.expect("a GEMM result is contiguous"));
+            let ao = rows.slice(ndarray::s![q, .., ..]);
+            if let [_] = lefts[first][..] {
+                // One block: every pair that shares the half-transform.
+                let half = p.left.t().dot(&ao);
+                for k in (first..pairs.len()).filter(|&k| lead[k] == first) {
+                    let mo = half.dot(pairs[k].right); // (nleft, nright)
+                    let flat = mo.into_shape_with_order(outs[k].len());
+                    outs[k].assign(&flat.expect("a GEMM result is contiguous"));
+                }
+                continue;
+            }
+            for (l0, l1, left) in &lefts[first] {
+                let half = left.t().dot(&ao);
+                for k in (first..pairs.len()).filter(|&k| lead[k] == first) {
+                    let mo = half.dot(pairs[k].right);
+                    let nr = pairs[k].right.ncols();
+                    let flat = mo.into_shape_with_order((l1 - l0) * nr);
+                    outs[k]
+                        .slice_mut(ndarray::s![l0 * nr..l1 * nr])
+                        .assign(&flat.expect("a GEMM result is contiguous"));
+                }
             }
         }
     };
@@ -1340,34 +1384,48 @@ pub fn ri_mp2_spin_components_fitted(
     config: &RiMp2Config,
     fit: &RiFit,
 ) -> Result<(SpinComponents, Array2<f64>), FerricError> {
-    let budget = eri3_budget_bytes(config.memory_budget_bytes);
+    let inputs = RiMp2Inputs {
+        mol,
+        obs,
+        dfbs,
+        op,
+        rhf,
+        config,
+        fit,
+    };
+    ri_mp2_spin_components_within(inputs, eri3_budget_bytes(config.memory_budget_bytes))
+}
+
+/// [`ri_mp2_spin_components_fitted`] within `budget` bytes (see
+/// [`ri_mp2_energy_within`]).
+fn ri_mp2_spin_components_within(
+    inputs: RiMp2Inputs<'_>,
+    budget: usize,
+) -> Result<(SpinComponents, Array2<f64>), FerricError> {
+    let RiMp2Inputs {
+        obs,
+        op,
+        rhf,
+        config,
+        fit,
+        ..
+    } = inputs;
     // Gate the MO side BEFORE b_flat allocates: the AO-tensor budget check
     // inside ThreeIndexSource::build covers naux*nao^2 only.
-    let mut prep = RiMp2Prep::new(
-        RiMp2Inputs {
-            mol,
-            obs,
-            dfbs,
-            op,
-            rhf,
-            config,
-            fit,
-        },
-        |naux, nocc, nvir| {
-            let width = check_mo_side_alloc("RI-MP2", naux, nocc, nvir, false, budget)?;
-            // `b_flat` is filled out of the source; the `g_i` workers start
-            // after it is dropped.
-            let left = crate::mo_factors::ao_source_budget_beside(
-                budget,
-                mo_side_alloc_bytes(naux, nocc, nvir, false),
-                naux,
-                nocc * nvir,
-            );
-            let shape = (naux, obs.nbasis());
-            let source = crate::mo_factors::usable_source_budget(left, shape, budget);
-            Ok((width, source))
-        },
-    )?;
+    let mut prep = RiMp2Prep::new(inputs, |naux, nocc, nvir| {
+        let width = check_mo_side_alloc("RI-MP2", naux, nocc, nvir, false, budget)?;
+        // `b_flat` is filled out of the source; the `g_i` workers start
+        // after it is dropped.
+        let left = crate::mo_factors::ao_source_budget_beside(
+            budget,
+            mo_side_alloc_bytes(naux, nocc, nvir, false),
+            naux,
+            nocc * nvir,
+        );
+        let shape = (naux, obs.nbasis());
+        let source = crate::mo_factors::usable_source_budget(left, shape, budget);
+        Ok((width, source))
+    })?;
     let width = prep.admitted;
     let (nocc, nvir, _, _) = prep.dims;
     // DEBIT the shared pool for b_flat, AFTER `src` has taken its own charge
@@ -1446,33 +1504,49 @@ pub fn ri_mp2_energy_fitted(
     config: &RiMp2Config,
     fit: &RiFit,
 ) -> Result<SpinComponents, FerricError> {
+    let inputs = RiMp2Inputs {
+        mol,
+        obs,
+        dfbs,
+        op,
+        rhf,
+        config,
+        fit,
+    };
+    ri_mp2_energy_within(inputs, eri3_budget_bytes(config.memory_budget_bytes))
+}
+
+/// [`ri_mp2_energy_fitted`] admitted and placed within `budget` bytes, whatever
+/// `inputs.config` resolves to: a figure the caller read from live memory (the
+/// MPI ranks' agreed one). The widths that move bits still come from the
+/// configuration's numeric budget ([`mo_stream_budget`]).
+pub(crate) fn ri_mp2_energy_within(
+    inputs: RiMp2Inputs<'_>,
+    budget: usize,
+) -> Result<SpinComponents, FerricError> {
+    let RiMp2Inputs {
+        obs,
+        op,
+        rhf,
+        config,
+        fit,
+        ..
+    } = inputs;
     if device_in_play() {
         // The device kernels read the aux-major factor.
-        return Ok(ri_mp2_spin_components_fitted(mol, obs, dfbs, op, rhf, config, fit)?.0);
+        return Ok(ri_mp2_spin_components_within(inputs, budget)?.0);
     }
-    let budget = eri3_budget_bytes(config.memory_budget_bytes);
-    let prep = RiMp2Prep::new(
-        RiMp2Inputs {
-            mol,
-            obs,
-            dfbs,
-            op,
-            rhf,
-            config,
-            fit,
-        },
-        |naux, nocc, nvir| {
-            let src = OvSource {
-                naux,
-                nao: obs.nbasis(),
-                chunk: mo_stream_chunk_for(
-                    nocc * nvir,
-                    mo_stream_budget(config.memory_budget_bytes, naux, nocc * nvir),
-                ),
-            };
-            OvStorePlan::decide("RI-MP2", &[(naux, nocc, nvir)], budget)?.beside_source(src, budget)
-        },
-    )?;
+    let prep = RiMp2Prep::new(inputs, |naux, nocc, nvir| {
+        let src = OvSource {
+            naux,
+            nao: obs.nbasis(),
+            chunk: mo_stream_chunk_for(
+                nocc * nvir,
+                mo_stream_budget(config.memory_budget_bytes, naux, nocc * nvir),
+            ),
+        };
+        OvStorePlan::decide("RI-MP2", &[(naux, nocc, nvir)], budget)?.beside_source(src, budget)
+    })?;
     let RiMp2Prep {
         dims,
         c_occ,
@@ -1578,7 +1652,47 @@ impl OvStorePlan {
         per_worker: usize,
         budget: usize,
     ) -> Result<Self, FerricError> {
-        use ferric_core::memory::plan::{Lifetime, MemoryPlan, WidthRule};
+        let plan = Self::decide_on_grid(label, shapes, per_worker, 1, budget)?;
+        let nocc = plan.nocc_max();
+        let need = plan.whole_bytes().saturating_add(per_worker);
+        crate::mo_factors::note_row_panels(need, plan.panel_rows(), nocc);
+        Ok(plan)
+    }
+
+    /// Occupied orbitals of the widest factor.
+    fn nocc_max(&self) -> usize {
+        self.shapes.iter().map(|s| s.1).max().unwrap_or(0).max(1)
+    }
+
+    /// Bytes of every factor whole.
+    fn whole_bytes(&self) -> usize {
+        let one = |&(naux, o, v): &(usize, usize, usize)| {
+            naux.saturating_mul(o).saturating_mul(v).saturating_mul(8)
+        };
+        self.shapes.iter().map(one).fold(0, usize::saturating_add)
+    }
+
+    /// Occupied orbitals per panel (all of a factor that has fewer).
+    pub(crate) fn panel_rows(&self) -> usize {
+        self.residency
+            .iter()
+            .map(|r| r.panel_rows)
+            .max()
+            .unwrap_or(1)
+    }
+
+    /// [`decide_with`](Self::decide_with) in panels of whole blocks of `grid`
+    /// occupied orbitals wherever one block fits, for factors built on that
+    /// grid ([`crate::mo_factors::MoPair::on_left_grid`]). The caller records
+    /// the choice ([`crate::mo_factors::note_grid_panels`]).
+    pub(crate) fn decide_on_grid(
+        label: &str,
+        shapes: &[(usize, usize, usize)],
+        per_worker: usize,
+        grid: usize,
+        budget: usize,
+    ) -> Result<Self, FerricError> {
+        use ferric_core::memory::plan::{Lifetime, MemoryPlan, SumBlocks};
         let row = |&(naux, _, v): &(usize, usize, usize)| naux.saturating_mul(v);
         let whole: usize = shapes
             .iter()
@@ -1599,10 +1713,8 @@ impl OvStorePlan {
         let panel_rows = if whole <= avail {
             nocc_max
         } else {
-            WidthRule::up_to(nocc_max).width_within(avail, 3 * row_bytes)
+            SumBlocks::within(nocc_max, grid, avail, 3 * row_bytes).outer
         };
-        let need = whole.saturating_add(per_worker);
-        crate::mo_factors::note_row_panels(need, panel_rows, nocc_max);
         let mut plan = MemoryPlan::with_budget_bytes(budget, label);
         plan.reserve(
             &format!("{label} pair-loop g_i (one worker)"),
@@ -1781,14 +1893,14 @@ struct RiMp2Prep<A> {
 /// The molecule, bases, operator, SCF result, settings and fit of one
 /// closed-shell RI-MP2 energy, as `RiMp2Prep::new` takes them.
 #[derive(Clone, Copy)]
-struct RiMp2Inputs<'a> {
-    mol: &'a Molecule,
-    obs: &'a PreparedBasis,
-    dfbs: &'a PreparedBasis,
-    op: Operator,
-    rhf: &'a ScfResult,
-    config: &'a RiMp2Config,
-    fit: &'a RiFit,
+pub(crate) struct RiMp2Inputs<'a> {
+    pub(crate) mol: &'a Molecule,
+    pub(crate) obs: &'a PreparedBasis,
+    pub(crate) dfbs: &'a PreparedBasis,
+    pub(crate) op: Operator,
+    pub(crate) rhf: &'a ScfResult,
+    pub(crate) config: &'a RiMp2Config,
+    pub(crate) fit: &'a RiFit,
 }
 
 impl<A> RiMp2Prep<A> {
@@ -3705,6 +3817,47 @@ pub fn ri_mp2_einsum(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Catches: a live reading of memory handed down as a set budget, which
+    /// narrowed the stream chunk (and with it the dressing's k-blocks) and
+    /// recorded the choice as the user's.
+    #[test]
+    fn a_live_budget_beside_an_unset_one_leaves_the_stream_chunk() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::{choices, pool, BudgetSource};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let (mol, obs, dfbs, rhf) = store_tests::water();
+        let cfg = RiMp2Config::default();
+        let run = |budget: usize| {
+            let inputs = RiMp2Inputs {
+                mol: &mol,
+                obs: &obs,
+                dfbs: &dfbs,
+                op: Operator::coulomb(),
+                rhf: &rhf,
+                config: &cfg,
+                fit: &RiFit::Coulomb,
+            };
+            ri_mp2_energy_within(inputs, budget).unwrap().e_total
+        };
+        let (naux, nov) = (dfbs.nbasis(), 5 * (obs.nbasis() - 5));
+        // Read as the numeric budget, it would cut the chunk.
+        let tight = 900_000;
+        assert!(mo_stream_chunk_for(nov, tight) < mo_stream_chunk_for(nov, 1 << 33));
+        assert!(naux > mo_stream_chunk_for(nov, tight), "vacuous");
+        let ample = run(1 << 33);
+        // The record lives in the pool.
+        pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 33));
+        let e = run(tight);
+        assert!((e - ample).abs() < 1e-12, "{e} vs {ample}");
+        let chunk = choices::snapshot()
+            .into_iter()
+            .find(|c| c.site == "mo-stream-chunk")
+            .expect("recorded");
+        assert_eq!(chunk.budget.source, BudgetSource::Nominal);
+    }
 
     /// The chunk of a run follows the set budget, and without one the nominal
     /// figure whatever memory is free. The two readings straddle the decision:
