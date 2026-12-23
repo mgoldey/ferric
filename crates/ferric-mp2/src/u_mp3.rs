@@ -1765,3 +1765,43 @@ pub fn u_mp3_doubles(
         _charge: charge,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ring product formed in panels of the free index has the bits of the
+    /// whole one, whether or not a panel cuts a block, for amplitude slabs in
+    /// either memory order (the rings pass `t` and `tᵀ`).
+    #[test]
+    fn ring_products_do_not_depend_on_the_panel() {
+        let mat = |m: usize, n: usize, seed: f64| {
+            Array2::from_shape_fn((m, n), |(i, j)| {
+                ((i * 37 + j * 11) as f64 * 0.731 + seed).sin() / (1.0 + (i + j) as f64)
+            })
+        };
+        let (nl, k) = (53, 41);
+        // Free rows of one block: 128 / 19 rounded up to 8; 128 / 3 to 64, over the axis.
+        for (ny, m, block) in [(19, 37, 8), (3, 37, 64), (19, 1, 8)] {
+            assert_eq!(Grid::of_items(nl, ny, MIN_FREE_EXTENT).block(), block);
+            let kern = mat(k, nl * ny, 1.1);
+            let rows = mat(m, k, 0.3);
+            let turned = rows.t().as_standard_layout().into_owned();
+            for (order, t) in [("row-major", rows.view()), ("column-major", turned.t())] {
+                let whole = ring_product(t, &kern, ny, (0, nl));
+                let off = (&whole - &rows.dot(&kern)).mapv(f64::abs).sum();
+                assert!(off < 1e-11, "{order} t, ny {ny}, m {m}: off by {off:e}");
+                for w in [1, 3, 8, 13, 16, 40] {
+                    for l0 in (0..nl).step_by(w) {
+                        let l1 = (l0 + w).min(nl);
+                        let part = ring_product(t, &kern, ny, (l0, l1));
+                        assert!(
+                            part == whole.slice(s![.., l0 * ny..l1 * ny]),
+                            "{order} t, ny {ny}, m {m}: panel {l0}..{l1}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
