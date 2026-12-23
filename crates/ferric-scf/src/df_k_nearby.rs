@@ -517,8 +517,9 @@ impl NearbyK {
     }
 
     /// Reserve up to `want` bytes in all, within the numeric budget: what is
-    /// kept and what is formed again follows from it. Free memory has a say
-    /// only when the process pool refuses that, and the record then names it.
+    /// kept and what is formed again follows from it. When the process pool
+    /// refuses that, the record says so: as a budget too small when the pool
+    /// is that budget, else as a change by live memory.
     fn grow(&mut self, want: usize) {
         use ferric_core::memory::pool::{global_available_bytes, try_reserve_global};
         const LABEL: &str = "nearby-aux RI-K (P|mu nu)";
@@ -536,12 +537,20 @@ impl NearbyK {
             self.charges.push(r);
             self.charged += less;
         }
-        ferric_core::memory::choices::record_changed(
+        use ferric_core::memory::{choices, pool::global};
+        let (site, chosen) = (
             "nearby-aux RI-K",
             "integrals and metric factors beyond the free memory formed again in every build",
-            self.budget,
-            format!("{more} more bytes do not fit in the free memory"),
         );
+        // A pool of the budget itself is short only of what the run holds
+        // beside this, which repeats at the same budget.
+        if global().is_some_and(|p| p.capacity_bytes() <= self.budget.bytes) {
+            let why = format!("{more} more bytes do not fit beside what the run already holds");
+            choices::record_narrowed(site, chosen, self.budget, why);
+        } else {
+            let why = format!("{more} more bytes do not fit in the free memory");
+            choices::record_changed(site, chosen, self.budget, why);
+        }
     }
 
     /// The builds of one SCF: while the density still moves by more than
