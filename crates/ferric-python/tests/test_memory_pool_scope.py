@@ -276,8 +276,7 @@ def test_two_threads_share_the_first_calls_pool(sys_dz):
     Thread A's hook holds A inside its SCF until thread B's hook has run, so
     the two calls overlap for certain. B sees A's capacity and two live
     scopes; when both return, nothing is installed. Energies are the serial
-    ones to rounding, not bit for bit: the BLAS thread count is process-wide, so
-    one call's count changes how the other's GEMMs are split (4e-14 Ha on Linux).
+    ones.
     """
     mol, bs, _ = sys_dz
     a_in, b_seen = threading.Event(), threading.Event()
@@ -317,4 +316,4 @@ def test_two_threads_share_the_first_calls_pool(sys_dz):
     assert states["b"]["capacity_bytes"] == 3 * 2**30, "B installed its own pool"
     assert states["b"]["live_scopes"] == 2
     serial = _hooked_rhf(mol, bs)
-    assert energies == pytest.approx({"a": serial, "b": serial}, abs=1e-11)
+    assert energies["a"] == serial and energies["b"] == serial

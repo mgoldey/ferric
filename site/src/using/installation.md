@@ -20,8 +20,8 @@ Earlier releases carry one wheel per CPython (`cp3NN-cp3NN`).
 | Platform | Wheel | Source build |
 |---|---|---|
 | Linux x86_64 | yes | yes (the reference platform) |
-| macOS arm64 (Apple Silicon) | yes | tested in CI (platform-tests) |
-| Windows x86_64 | yes | tested in CI (platform-tests; clang-cl, not cl.exe) |
+| macOS arm64 (Apple Silicon) | yes | tested in CI, nightly and before each release (platform-tests) |
+| Windows x86_64 | yes | tested in CI, nightly and before each release (platform-tests; clang-cl, not cl.exe) |
 | Linux aarch64, macOS x86_64 | no | not tested |
 
 **CPU requirement (x86_64 wheels).** The x86_64 wheels need a CPU with AVX2

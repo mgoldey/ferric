@@ -350,6 +350,7 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch @ 2026-09-16
         with:
           components: clippy
+          targets: x86_64-pc-windows-msvc,aarch64-apple-darwin
 
       # Restore and save are separate steps: a red test step must not cost
       # the next run a full cold rebuild. Keyed on Cargo.lock so a dependency
@@ -399,6 +400,12 @@ jobs:
         # run locally, with the resulting Cargo.lock diff committed -- not
         # dropping --locked.
         run: cargo check --workspace --all-targets --locked
+
+      # platform-tests.yml no longer runs on pull requests; this keeps Rust that
+      # only compiles on Linux out of them.
+      - name: Check for Windows and macOS
+        timeout-minutes: 20
+        run: scripts/check-other-platforms.sh
 
       # FAST TIER, mirroring scripts/ci-gate.sh's CI_GATE_SLOW_TESTS. Slow
       # integration binaries are deferred, not deleted -- see "Slow tests

@@ -228,6 +228,14 @@ every push. Locally:
 box-lease run --label ledger -- scripts/check_anchor_mutations.py --scratch DIR [--anchor RHF ...]
 ```
 
+## macOS and Windows, checked from Linux
+
+- `check-other-platforms.sh` type-checks the workspace for both targets without
+  a cross compiler or libint2; its header says what it cannot see.
+- `ci_platform_due.py` lets the nightly `platform-tests.yml` skip when nothing
+  relevant changed since the last commit both systems tested.
+- `ci-pytest-shard.sh` runs one shard of the Python suite, on any system.
+
 ## What belongs in git
 
 - **Reference generators** (`gen_pyscf_*.py`, `cc/`, `cpks/`, `minimax/`): scripts
