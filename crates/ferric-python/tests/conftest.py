@@ -21,6 +21,13 @@ from pathlib import Path
 
 import pytest
 
+# The terfc methods read their tables from this directory. Set here, before any
+# test module is imported, so that no test's tables depend on which files were
+# collected before it.
+_TABLES = Path(__file__).resolve().parents[3] / "terf-tables"
+if not os.environ.get("FERRIC_TERF_TABLE_DIR") and (_TABLES / "16_4_2.bin").is_file():
+    os.environ["FERRIC_TERF_TABLE_DIR"] = str(_TABLES)
+
 _IMPORT_HINT = """\
 ferric (the compiled pyo3 extension) is not importable.
 
@@ -103,6 +110,19 @@ def pytest_ignore_collect(collection_path, config):
         print(f"\nSKIPPING {collection_path.name}:\n{_IMPORT_ERROR}\n")
         return True
     return None
+
+
+def pytest_runtest_setup(item):
+    """`@pytest.mark.needs_terf`: skip without the tables, but fail in CI
+    (FERRIC_REQUIRE_TERF_TABLES), whose checkout always has them."""
+    if item.get_closest_marker("needs_terf") is None:
+        return
+    tables = os.environ.get("FERRIC_TERF_TABLE_DIR", "")
+    if not (Path(tables) / "16_4_2.bin").is_file():
+        required = os.environ.get("FERRIC_REQUIRE_TERF_TABLES")
+        (pytest.fail if required else pytest.skip)(
+            f"no terfc table 16_4_2.bin in FERRIC_TERF_TABLE_DIR={tables!r}"
+        )
 
 
 # ── Windows' rules for open files, on Linux ──

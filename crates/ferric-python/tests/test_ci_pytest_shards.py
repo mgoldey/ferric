@@ -5,6 +5,7 @@ platform-tests.yml. A file lost between shards would be a test that silently
 stopped running there. Extension-free (conftest.EXTENSION_FREE).
 """
 
+import ast
 import os
 import re
 import subprocess
@@ -229,3 +230,72 @@ def test_every_platform_job_prints_the_cpu_model():
     assert len(testing) == 3
     for job in testing:
         assert "run: bash scripts/ci-cpu-model.sh" in job
+
+
+# --- a file must not depend on the files collected before it -----------------
+
+
+def import_time_environment(source):
+    """Statements outside any function that change this process's environment."""
+    found, todo = [], list(ast.parse(source).body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        todo += ast.iter_child_nodes(node)
+        if isinstance(node, ast.Call):
+            target = node.func
+            changes = ast.unparse(target) == "os.putenv" or (
+                ast.unparse(target).startswith("os.environ.")
+                and target.attr in ("setdefault", "update", "pop", "clear")
+            )
+        else:
+            changes = (
+                isinstance(node, ast.Subscript)
+                and ast.unparse(node.value) == "os.environ"
+                and not isinstance(node.ctx, ast.Load)
+            )
+        if changes:
+            found.append(ast.unparse(node))
+    return found
+
+
+def test_no_test_file_changes_the_environment_when_imported():
+    """Every file after it in the same process would see the change, so the shard
+    split would decide what they test. conftest.py sets what all of them need."""
+    for path in sorted(Path(__file__).parent.glob("test_*.py")):
+        assert import_time_environment(path.read_text(encoding="utf-8")) == [], (
+            path.name
+        )
+
+
+def test_the_terf_table_setdefault_is_found():
+    """test_result_classes_smoke.py had it: the terfc tests of every file that
+    sorts before it were skipped, always."""
+    old = (
+        'if TABLES.is_dir():\n    os.environ.setdefault("FERRIC_TERF_TABLE_DIR", "x")\n'
+    )
+    assert import_time_environment(old)
+    assert import_time_environment('os.environ["A"] = "1"\n')
+    assert not import_time_environment(f"def f():\n    if TABLES:\n        {old[29:]}")
+    assert not import_time_environment('a = os.environ["A"], os.environ.get("B")\n')
+
+
+@pytest.mark.parametrize(("required", "outcome"), [("", "1 skipped"), ("1", "1 error")])
+def test_missing_terfc_tables_skip_but_fail_in_ci(tmp_path, required, outcome):
+    (tmp_path / "test_x.py").write_text(
+        "import pytest\n@pytest.mark.needs_terf\ndef test_x(): pass\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "conftest", "test_x.py"],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(__file__).parent),
+            "FERRIC_TERF_TABLE_DIR": str(tmp_path),
+            "FERRIC_REQUIRE_TERF_TABLES": required,
+        },
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert outcome in out, out
