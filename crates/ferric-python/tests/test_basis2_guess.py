@@ -79,7 +79,9 @@ def test_unconverged_secondary_is_reported_not_raised():
     # and converges to the default-guess state. max_iter holds for both stages:
     # the target needs 21, and how long the oscillation lasts depends on the
     # BLAS kernel (144-149 iterations on Haswell, over 200 on Prescott and
-    # Sandybridge), so the default 200 does not make the secondary fail.
+    # Sandybridge), so the default 200 does not make the secondary
+    # fail. 60 leaves margin both ways: three times what the target needs, less
+    # than half of 144.
     cn = ferric.Molecule.from_xyz_string("2\n\nC 0 0 0\nN 0 0 1.172\n", 0, 2)
     adz = ferric.BasisSet.bundled("aug-cc-pvdz")
     ref = ferric.run_uhf(cn, adz, **TIGHT)
