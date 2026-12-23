@@ -24,7 +24,8 @@ the files only.
   two panels each such tensor is already charged. The local MP2 solver moves its
   vectors a panel at a time instead of a pair block at a time.
 - **ADC(2) multiplies its stored doubles tensor by a block of trial vectors at
-  once.** Energies change at rounding level.
+  once.** Energies change at rounding level. A memory budget too small for one
+  block of occupied orbitals halves the block, and the run says so.
 - **The CLI refuses `[scf] ri_k_local` with a correlated `task = "optimize"` or
   `"frequencies"`.** The per-geometry SCFs of those runs do not carry the key;
   it used to be ignored with a warning. Python already refused

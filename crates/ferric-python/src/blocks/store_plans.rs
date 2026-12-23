@@ -279,8 +279,8 @@ fn u_linlccd_plan<'py>(
 /// The plan ADC(2) would run under `budget_bytes`, from the shape
 /// `(no, nv, nbas, naux)` and the Davidson space `max_space`
 /// (`ferric_cc::adc2::adc2_plan`): a dict of the tiers `ao` and `theta`,
-/// `band` (occupied orbitals per band of a product) and the `MemoryPlan`
-/// `plan`. MemoryBudgetError when it does not fit.
+/// `band` (occupied orbitals per band of a product), `block` (occupied orbitals
+/// per GEMM, which alone can move the last digits) and the `MemoryPlan` `plan`. MemoryBudgetError when it does not fit.
 #[pyfunction]
 #[pyo3(signature = (shape, budget_bytes, max_space=50))]
 fn adc2_plan(
@@ -301,6 +301,7 @@ fn adc2_plan(
     let d = plan_dict(py, p.plan, p.ao)?;
     d.set_item("theta", tier_name(p.theta))?;
     d.set_item("band", p.band)?;
+    d.set_item("block", p.block)?;
     Ok(d)
 }
 
