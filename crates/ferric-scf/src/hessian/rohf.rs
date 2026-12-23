@@ -506,16 +506,9 @@ impl Response<'_> {
         Ok(rhs)
     }
 
-    /// Column `H[·, y]` of the response and the CPHF statistics.
-    fn column(&self, y: usize) -> Result<(Array1<f64>, usize, f64), FerricError> {
-        let fr = self.frame;
-        let rhs = self.rhs(y)?;
-        let (kvec, iterations, residual) = pcg(|v| self.apply(v), &rhs, &fr.precond())?;
-        let mut kvec = kvec;
-        if self.mutation == RohfMutation::DropOcBlock {
-            fr.drop_oc(&mut kvec);
-        }
-        let kmax = max_abs(&kvec);
+    /// The first-order orbital rotation `κ` must be small.
+    fn check_rotation(&self, kvec: &Array2<f64>) -> Result<(), FerricError> {
+        let kmax = max_abs(kvec);
         let bound = if self.mutation == RohfMutation::ProbeKappaBound {
             0.1
         } else {
@@ -529,9 +522,17 @@ impl Response<'_> {
                  this state is not meaningful"
             )));
         }
-        let kappa = fr.kappa_matrix(&kvec);
-        let (s_mo, _) = self.overlap_densities(y)?;
-        let u = &kappa - &(0.5 * &s_mo);
+        Ok(())
+    }
+
+    /// `D_σ^y` (AO) of the generator `U = κ − ½ S^y_MO`, and its `G_σ`.
+    fn density_response(
+        &self,
+        kappa: &Array2<f64>,
+        s_mo: &Array2<f64>,
+    ) -> Result<([Array2<f64>; 2], [Array2<f64>; 2]), FerricError> {
+        let fr = self.frame;
+        let u = kappa - &(0.5 * s_mo);
         let dy = [0, 1].map(|s| {
             let n = &fr.n[s];
             fr.to_ao(&Array2::from_shape_fn(u.dim(), |(p, q)| {
@@ -539,11 +540,27 @@ impl Response<'_> {
             }))
         });
         let gy = if self.mutation == RohfMutation::DropOverlapDensityG {
-            let dk = fr.kappa_densities(&kappa).map(|m| fr.to_ao(&m));
-            self.g_of(&kappa, &dk)?
+            let dk = fr.kappa_densities(kappa).map(|m| fr.to_ao(&m));
+            self.g_of(kappa, &dk)?
         } else {
             self.g_of(&u, &dy)?
         };
+        Ok((dy, gy))
+    }
+
+    /// Column `H[·, y]` of the response and the CPHF statistics.
+    fn column(&self, y: usize) -> Result<(Array1<f64>, usize, f64), FerricError> {
+        let fr = self.frame;
+        let rhs = self.rhs(y)?;
+        let (kvec, iterations, residual) = pcg(|v| self.apply(v), &rhs, &fr.precond())?;
+        let mut kvec = kvec;
+        if self.mutation == RohfMutation::DropOcBlock {
+            fr.drop_oc(&mut kvec);
+        }
+        self.check_rotation(&kvec)?;
+        let kappa = fr.kappa_matrix(&kvec);
+        let (s_mo, _) = self.overlap_densities(y)?;
+        let (dy, gy) = self.density_response(&kappa, &s_mo)?;
         let fy = self.first.with_f1(y, |f| [0, 1].map(|s| &f[s] + &gy[s]))?;
         let w = self.w_response(&dy, &fy);
 
