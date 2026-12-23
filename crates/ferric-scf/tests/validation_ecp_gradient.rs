@@ -24,8 +24,8 @@
 //! | CH3I | I | def2-SVP | RKS/PBE |
 //! | CH2I• | I | def2-SVP | UKS/PBE, ROKS/PBE |
 //!
-//! KS cases: exact four-centre J on both sides, ferric's default (75,110)
-//! Becke grid = PySCF `atom_grid=(75,110)`, `prune=None`, Becke radii
+//! KS cases: exact four-centre J on both sides, the flat (75,110)
+//! Becke grid, named = PySCF `atom_grid=(75,110)`, `prune=None`, Becke radii
 //! adjustment (the KS-energy row's recipe; both codes size an ECP atom's grid
 //! by its bare Z). RKS/UKS compare to PySCF's analytic gradient with
 //! `grid_response=True`; ROKS to a 5-point FD (h = 2e-3 Bohr) of PySCF's ROKS
@@ -114,7 +114,10 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::gradient::{ecp_gradient, rhf_gradient, uhf_gradient};
-use ferric_scf::ks_gradient::{ks_gradient_closed, ks_gradient_roks, ks_gradient_uks};
+use ferric_scf::ks_gradient::{
+    ks_gradient_closed_with_exchange_on_grids, ks_gradient_roks_with_exchange_on_grids,
+    ks_gradient_uks_with_exchange_on_grids, KsGradGrids,
+};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::rohf::solve_rohf;
 use ferric_scf::screening::SchwarzBounds;
@@ -330,6 +333,15 @@ fn uhf_config() -> RhfConfig {
         .with_stability(ferric_scf::options::Stability::Descend)
 }
 
+/// The references' flat (75,110) Becke grid; the gradient takes it separately
+/// from the SCF's `dft_grid`.
+fn ks_grids() -> KsGradGrids {
+    KsGradGrids {
+        main: ferric_dft::grid::AtomicGridConfig::default(),
+        ..Default::default()
+    }
+}
+
 /// KS config: PBE with EXACT four-centre J, to match plain PySCF KS. The
 /// closed-shell solver auto-defaults a functional to RI-J, so it opts out with
 /// `Some("")`; the open-shell solvers read `df_j_aux` verbatim, so `None` is
@@ -337,6 +349,7 @@ fn uhf_config() -> RhfConfig {
 fn ks_config(kind: Kind) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_xc(KS_XC)
+        .with_dft_grid(ks_grids().main)
         .with_max_iter(500)
         .with_energy_conv(1e-10)
         .with_density_conv(1e-9)
@@ -417,9 +430,42 @@ fn gradient(
     match kind {
         Kind::Rhf => rhf_gradient(mol, prep, op, bounds, res, None),
         Kind::Uhf => uhf_gradient(mol, prep, op, bounds, res, None),
-        Kind::Rks => ks_gradient_closed(mol, prep, bs, op, bounds, KS_XC, res, None),
-        Kind::Uks => ks_gradient_uks(mol, prep, bs, op, bounds, KS_XC, res, None),
-        Kind::Roks => ks_gradient_roks(mol, prep, bs, op, bounds, KS_XC, res, None),
+        Kind::Rks => ks_gradient_closed_with_exchange_on_grids(
+            mol,
+            prep,
+            bs,
+            op,
+            bounds,
+            KS_XC,
+            res,
+            None,
+            None,
+            &ks_grids(),
+        ),
+        Kind::Uks => ks_gradient_uks_with_exchange_on_grids(
+            mol,
+            prep,
+            bs,
+            op,
+            bounds,
+            KS_XC,
+            res,
+            None,
+            None,
+            &ks_grids(),
+        ),
+        Kind::Roks => ks_gradient_roks_with_exchange_on_grids(
+            mol,
+            prep,
+            bs,
+            op,
+            bounds,
+            KS_XC,
+            res,
+            None,
+            None,
+            &ks_grids(),
+        ),
     }
     .expect("analytic gradient")
 }
