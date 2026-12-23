@@ -13,6 +13,7 @@
 //! ```
 
 use ferric_cc::adc2::{adc2_singlets, Adc2Config};
+use ferric_cc::adc3::{adc3_singlets, Adc3Config};
 use ferric_cc::dlpno_linlccd::{dense_linlccd_hh, dlpno_linlccd_hh};
 use ferric_cc::fno::{fno_reference_raw, FnoConfig, FnoCriterion};
 use ferric_cc::linlccd::{linlccd, linlccd_spin_orbital, LadderVariant};
@@ -178,6 +179,18 @@ fn adc2_refuses_an_unconverged_reference() {
     refused(
         adc2_singlets(&s.mol, &s.obs, &s.dfbs, op, &s.short, 0, &cfg),
         "adc2_singlets",
+    );
+}
+
+#[test]
+fn adc3_refuses_an_unconverged_reference() {
+    let s = setup();
+    let op = Operator::coulomb();
+    let cfg = Adc3Config::default();
+    assert!(adc3_singlets(&s.mol, &s.obs, &s.dfbs, op, &s.good, 0, &cfg).is_ok());
+    refused(
+        adc3_singlets(&s.mol, &s.obs, &s.dfbs, op, &s.short, 0, &cfg),
+        "adc3_singlets",
     );
 }
 

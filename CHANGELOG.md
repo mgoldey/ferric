@@ -24,7 +24,7 @@ the files only.
   for UCCSD (the spin-orbital `ccsd` and `ccsd_t` included). The same
   unconverged-reference refusal now applies to closed-shell LinLCCD (RI, spin-
   orbital, amplitude-threshold and DLPNO-hh routes; the exact-integral route
-  already refused), ADC(2) and the FNO truncation, which printed an energy on
+  already refused), ADC(2), ADC(3) and the FNO truncation, which printed an energy on
   an unconverged SCF without a warning; Python already refused it through
   `into_converged`. LinLCCD still takes a Kohn-Sham reference. The DLPNO-CCSD
   and DLPNO-CCSD(T) modules have no driver that takes an SCF result.
