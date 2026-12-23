@@ -397,7 +397,7 @@ impl VecHistory {
         if self.dim == 0 || x.is_empty() {
             return Ok(());
         }
-        if x.len() % self.dim != 0 {
+        if !x.len().is_multiple_of(self.dim) {
             return Err(FerricError::General(format!(
                 "{}: a block of {} f64 is not whole vectors of {}",
                 self.store.what(),

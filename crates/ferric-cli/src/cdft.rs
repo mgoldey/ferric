@@ -616,7 +616,7 @@ mod tests {
             .unwrap_err();
         assert!(e.contains("[scf] stability_max_iter"), "{e}");
         let own = format!("{HEAD}[method]\nkind = \"uhf\"\n[cdft]\nstability_max_iter = 9\n");
-        let e = toml::from_str::<Config>(&own).unwrap_err().to_string();
+        let e = toml::from_str::<Config>(&own).err().unwrap().to_string();
         assert!(e.contains("unknown field"), "{e}");
     }
 

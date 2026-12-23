@@ -7889,11 +7889,11 @@
   },
   "crates/ferric-ci/src/integrals.rs::check_mixed": {
     "cc": 4.0,
-    "mi": 100.60890913663488
+    "mi": 100.98863983871229
   },
   "crates/ferric-ci/src/integrals.rs::check_mixed::<anonymous>": {
     "cc": 1.0,
-    "mi": 155.01840677617037
+    "mi": 156.27079806218674
   },
   "crates/ferric-ci/src/integrals.rs::dense_ao_eri": {
     "cc": 1.0,
@@ -8116,16 +8116,20 @@
     "mi": 128.65859399993212
   },
   "crates/ferric-ci/src/integrals.rs::transform_eri_mixed": {
-    "cc": 5.0,
-    "mi": 93.87668470319113
+    "cc": 6.0,
+    "mi": 93.32306572271025
   },
   "crates/ferric-ci/src/integrals.rs::transform_eri_mixed::<anonymous>": {
+    "cc": 1.0,
+    "mi": 157.8484854211024
+  },
+  "crates/ferric-ci/src/integrals.rs::transform_eri_mixed::<anonymous>#1": {
     "cc": 2.0,
     "mi": 115.18803765657324
   },
   "crates/ferric-ci/src/integrals.rs::transform_ppaa_papa": {
     "cc": 14.0,
-    "mi": 62.728980229627226
+    "mi": 61.89502605293356
   },
   "crates/ferric-ci/src/integrals.rs::transform_ppaa_papa::<anonymous>": {
     "cc": 7.0,
@@ -9745,7 +9749,7 @@
   },
   "crates/ferric-cli/src/cdft.rs::stability_limits_are_the_scf_ones": {
     "cc": 2.0,
-    "mi": 94.45170531941126
+    "mi": 94.32486976316564
   },
   "crates/ferric-cli/src/cdft.rs::stability_limits_are_the_scf_ones::<anonymous>": {
     "cc": 1.0,
@@ -12813,7 +12817,7 @@
   },
   "crates/ferric-cli/src/config.rs::scf_stability_limit_keys_parse_and_are_scoped": {
     "cc": 8.0,
-    "mi": 68.52714161454347
+    "mi": 68.48451842508175
   },
   "crates/ferric-cli/src/config.rs::scf_stability_limit_keys_parse_and_are_scoped::<anonymous>": {
     "cc": 1.0,
@@ -13827,6 +13831,10 @@
     "cc": 2.0,
     "mi": 101.29866428226288
   },
+  "crates/ferric-cli/src/lib.rs::a_frozen_core_of_every_occupied_orbital_is_refused": {
+    "cc": 3.0,
+    "mi": 105.01719597744442
+  },
   "crates/ferric-cli/src/lib.rs::a_written_tight_energy_conv_warns": {
     "cc": 1.0,
     "mi": 108.35549548101511
@@ -13858,6 +13866,10 @@
   "crates/ferric-cli/src/lib.rs::all_keys_toml_matches_old_literal": {
     "cc": 2.0,
     "mi": 108.84744499425702
+  },
+  "crates/ferric-cli/src/lib.rs::an_odd_electron_count_is_refused": {
+    "cc": 2.0,
+    "mi": 103.95905333150212
   },
   "crates/ferric-cli/src/lib.rs::apply_scf_jk": {
     "cc": 3.0,
@@ -13918,6 +13930,10 @@
   "crates/ferric-cli/src/lib.rs::bse_tda_pdep_config::<anonymous>#1": {
     "cc": 1.0,
     "mi": 153.0837736153568
+  },
+  "crates/ferric-cli/src/lib.rs::cases": {
+    "cc": 1.0,
+    "mi": 105.31685355728055
   },
   "crates/ferric-cli/src/lib.rs::cert_value_json": {
     "cc": 9.0,
@@ -15243,6 +15259,14 @@
     "cc": 2.0,
     "mi": 95.24533055809066
   },
+  "crates/ferric-cli/src/lib.rs::run#1": {
+    "cc": 2.0,
+    "mi": 104.31977440312171
+  },
+  "crates/ferric-cli/src/lib.rs::run#1::<anonymous>": {
+    "cc": 1.0,
+    "mi": 157.8484854211024
+  },
   "crates/ferric-cli/src/lib.rs::run_att_rimp2": {
     "cc": 11.0,
     "mi": 56.263401530479854
@@ -15541,7 +15565,7 @@
   },
   "crates/ferric-cli/src/lib.rs::run_pdep_rpa": {
     "cc": 25.0,
-    "mi": 38.387794648573205
+    "mi": 38.2752936312925
   },
   "crates/ferric-cli/src/lib.rs::run_pdep_rpa::<anonymous>": {
     "cc": 1.0,
@@ -15930,6 +15954,10 @@
   "crates/ferric-cli/src/lib.rs::water": {
     "cc": 1.0,
     "mi": 116.02649599661547
+  },
+  "crates/ferric-cli/src/lib.rs::water#1": {
+    "cc": 1.0,
+    "mi": 113.7867498175284
   },
   "crates/ferric-cli/src/lib.rs::written_ordinary_values_do_not_warn": {
     "cc": 2.0,
@@ -88921,7 +88949,7 @@
   },
   "crates/ferric-python/src/dft.rs::run_ksdft": {
     "cc": 1.0,
-    "mi": 58.59684248049513
+    "mi": 58.183726585846046
   },
   "crates/ferric-python/src/dft.rs::run_open_ks": {
     "cc": 36.0,
@@ -94185,7 +94213,7 @@
   },
   "crates/ferric-python/src/scf.rs::scf_gradient_config": {
     "cc": 13.0,
-    "mi": 75.99826609574605
+    "mi": 76.9866717300026
   },
   "crates/ferric-python/src/scf.rs::scf_gradient_config::<anonymous>": {
     "cc": 1.0,
@@ -140385,7 +140413,7 @@
   },
   "crates/ferric-tensors/src/contract/execute.rs::impl:Run<'_, 'a, 'p>::load": {
     "cc": 12.0,
-    "mi": 81.35562287044138
+    "mi": 81.41617833792859
   },
   "crates/ferric-tensors/src/contract/execute.rs::impl:Run<'_, 'a, 'p>::operand": {
     "cc": 13.0,
@@ -140661,23 +140689,23 @@
   },
   "crates/ferric-tensors/src/contract/execute/tests.rs::operands_that_are_not_as_planned_are_errors": {
     "cc": 5.0,
-    "mi": 61.078608857195974
+    "mi": 55.0570787247368
   },
   "crates/ferric-tensors/src/contract/execute/tests.rs::operands_that_are_not_as_planned_are_errors::<anonymous>": {
     "cc": 1.0,
     "mi": 122.86513479330583
   },
   "crates/ferric-tensors/src/contract/execute/tests.rs::operands_that_are_not_as_planned_are_errors::<anonymous>#1": {
-    "cc": 1.0,
-    "mi": 120.12649931381256
-  },
-  "crates/ferric-tensors/src/contract/execute/tests.rs::operands_that_are_not_as_planned_are_errors::<anonymous>#2": {
     "cc": 2.0,
     "mi": 109.75397670946515
   },
-  "crates/ferric-tensors/src/contract/execute/tests.rs::operands_that_are_not_as_planned_are_errors::<anonymous>#2::<anonymous>": {
+  "crates/ferric-tensors/src/contract/execute/tests.rs::operands_that_are_not_as_planned_are_errors::<anonymous>#1::<anonymous>": {
     "cc": 1.0,
     "mi": 160.0060069647112
+  },
+  "crates/ferric-tensors/src/contract/execute/tests.rs::operands_that_are_not_as_planned_are_errors::accepted": {
+    "cc": 1.0,
+    "mi": 104.5212547613918
   },
   "crates/ferric-tensors/src/contract/execute/tests.rs::random_cases": {
     "cc": 6.0,
@@ -144649,7 +144677,7 @@
   },
   "crates/ferric-tensors/src/store/history.rs::impl:VecHistory::project_out": {
     "cc": 7.0,
-    "mi": 77.78236903122232
+    "mi": 77.82384769554687
   },
   "crates/ferric-tensors/src/store/history.rs::impl:VecHistory::project_out::<anonymous>": {
     "cc": 1.0,
@@ -144977,7 +145005,7 @@
   },
   "crates/ferric-tensors/src/store/panels.rs::impl:Panels<'p>::load": {
     "cc": 11.0,
-    "mi": 78.3604239348087
+    "mi": 76.67370429976182
   },
   "crates/ferric-tensors/src/store/panels.rs::impl:Panels<'p>::npanels": {
     "cc": 1.0,
