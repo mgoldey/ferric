@@ -18,12 +18,15 @@
 //!   caller makes the next block.
 
 use super::os::{self, Advice};
-use super::stream::{stream_panels, stream_unpacked, waiting, Lane, STREAM_MIN_BYTES};
+use super::stream::{
+    stream_panels, stream_unpacked, waiting, Lane, STREAM_BUFFER_BYTES, STREAM_MIN_BYTES,
+};
 use super::{scratch, trace};
 use ferric_core::error::FerricError;
 use std::fs::File;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
 /// Alignment of `O_DIRECT` offsets, lengths and buffers.
@@ -33,6 +36,10 @@ pub const DIRECT_ALIGN: usize = 4096;
 /// [`DIRECT_ALIGN`] longer than its rows, which no charge counts, and a run of
 /// blocks shorter than a page would read each page several times.
 pub const DIRECT_MIN: usize = 16 * DIRECT_ALIGN;
+
+/// Bytes of a file that blocks written on an IO thread may leave in the page
+/// cache before the thread waits for the disk and drops them.
+const CACHED_MOST: u64 = STREAM_BUFFER_BYTES as u64;
 
 /// Largest piece of a direct [`SlabFile::read_rows`]: the aligned buffer it
 /// reads through is this big (and two alignments) at most. Not charged.
@@ -51,6 +58,9 @@ struct Disk {
     /// The first write or write-back that failed. Its data is lost, so the file
     /// is of no use from then on.
     failed: OnceLock<String>,
+    /// What IO threads wrote since the last [`Disk::evict`]: the bytes, and the
+    /// range they lie in.
+    cached: Mutex<(u64, Range<u64>)>,
 }
 
 impl Disk {
@@ -72,17 +82,35 @@ impl Disk {
         self.check_intact()
     }
 
-    /// Write `data` at byte `off`. On an IO thread (`behind`) the pages of a large
-    /// block leave the page cache at once: the cache is charged to the cgroup, and
-    /// a file larger than the budget must not collect there.
+    /// Write `data` at byte `off`. The page cache is charged to the cgroup, and a
+    /// file larger than the budget must not collect there: on an IO thread
+    /// (`behind`) a large block starts on its way to the disk at once, and every
+    /// [`CACHED_MOST`] bytes the thread waits for them and drops their pages.
     fn write_out(&self, off: u64, data: &[f64], behind: bool) -> Result<(), FerricError> {
         self.check_intact()?;
         let bytes: &[u8] = bytemuck::cast_slice(data);
         self.keep_failure("write", os::write_all_at(&self.file, bytes, off))?;
         if behind && bytes.len() >= STREAM_MIN_BYTES {
-            self.evict(off, bytes.len() as u64)?;
+            let len = bytes.len() as u64;
+            self.keep_failure("write-back", os::start_write_back(&self.file, off, len))?;
+            if let Some(r) = self.note_cached(off..off + len) {
+                self.evict(r.start, r.end - r.start)?;
+            }
         }
         Ok(())
+    }
+
+    /// Count the written `block`; the range to drop once there is enough of it.
+    fn note_cached(&self, block: Range<u64>) -> Option<Range<u64>> {
+        let mut c = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
+        let (held, range) = &mut *c;
+        *range = if *held == 0 {
+            block.clone()
+        } else {
+            range.start.min(block.start)..range.end.max(block.end)
+        };
+        *held += block.end - block.start;
+        (*held >= CACHED_MOST).then(|| range.clone())
     }
 
     /// Write back a range (`len == 0`: to the end) and drop its pages, which
@@ -92,6 +120,7 @@ impl Disk {
         let r = os::write_back_range(&self.file, off, len);
         self.keep_failure("write-back", r)?;
         os::fadvise(&self.file, off, len, Advice::DontNeed);
+        *self.cached.lock().unwrap_or_else(PoisonError::into_inner) = (0, 0..0);
         Ok(())
     }
 }
@@ -185,6 +214,7 @@ impl SlabFile {
                 file,
                 what: what.to_string(),
                 failed: OnceLock::new(),
+                cached: Mutex::new((0, 0..0)),
             }),
             direct: None,
             rows,
@@ -359,8 +389,8 @@ impl SlabFile {
         Ok(())
     }
 
-    /// Write back and drop the written pages from the page cache, mid-write. A
-    /// block an IO thread writes leaves the cache as it is written; this is for the
+    /// Write back and drop the written pages from the page cache, mid-write. IO
+    /// threads drop what they wrote themselves as it adds up; this is for the
     /// blocks a caller writes itself.
     ///
     /// # Errors
@@ -597,6 +627,7 @@ impl SlabFile {
                 file: full.expect("/dev/full"),
                 what: "test full disk".into(),
                 failed: OnceLock::new(),
+                cached: Mutex::new((0, 0..0)),
             }),
             direct: None,
             rows,
@@ -852,6 +883,29 @@ mod tests {
         assert!(f.write_behind(rows, &data[..2 * len]).is_err());
         // dropped with a block on its way
         f.write_behind(0, &data).unwrap();
+    }
+
+    /// Blocks written on the IO thread collect in the page cache up to
+    /// `CACHED_MOST`, in any order, and no further: one wait for many blocks.
+    /// Catches: a wait for every block, and pages that are never dropped.
+    #[test]
+    fn blocks_written_behind_leave_the_cache_together() {
+        let (blocks, len) = (20, 1 << 19); // 4 MiB a block, 80 MiB in all
+        let mut f = SlabFile::create(blocks, len, "test slab").unwrap();
+        let data = filled(1, len);
+        let held = |f: &SlabFile| f.disk.cached.lock().unwrap().0 / (8 * len as u64);
+        let mut seen = Vec::new();
+        for b in (0..blocks).rev() {
+            f.write_behind(b, &data).unwrap();
+            f.settle().unwrap();
+            seen.push(held(&f));
+        }
+        // The 16th block makes it 64 MiB.
+        let want: Vec<u64> = (1..16).chain(0..=4).collect();
+        assert_eq!(seen, want);
+        f.finish_writes().unwrap();
+        assert_eq!(held(&f), 0);
+        assert_eq!(f.read_block(3, 1).unwrap().rows(), data);
     }
 
     /// Every call on `f` that reads or writes fails with `first`.

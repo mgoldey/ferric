@@ -57,6 +57,18 @@ fn run_extra(
     budget_gb: f64,
     extra: &str,
 ) -> (Output, usize) {
+    run_in("cc-pvdz", tag, kind, (charge, mult), budget_gb, extra)
+}
+
+/// [`run_extra`] in another orbital basis.
+fn run_in(
+    basis: &str,
+    tag: &str,
+    kind: &str,
+    (charge, mult): (i32, usize),
+    budget_gb: f64,
+    extra: &str,
+) -> (Output, usize) {
     let dir = std::env::temp_dir().join(format!("ferric_rimp2_preflight_{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create scratch dir");
     let (toml, log) = (
@@ -69,7 +81,7 @@ fn run_extra(
         format!(
             "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\ncharge = {charge}\n\
              multiplicity = {mult}\n\
-             [basis]\nname = \"cc-pvdz\"\n\
+             [basis]\nname = \"{basis}\"\n\
              [method]\nkind = \"{kind}\"\n\
              [memory]\nbudget_gb = {budget_gb:.12e}\n{extra}"
         ),
@@ -216,4 +228,41 @@ fn linlccd_that_cannot_fit_is_refused_before_the_scf() {
         "linlccd at an ample budget",
         &run_extra("lin_ample", "linlccd", 0, 1, 1.0, mp2),
     );
+}
+
+/// RI-JK takes what the pool has free, and the gradient of the orbital
+/// optimization needs its part: at these budgets the builders left too little,
+/// and the run stopped in its first gradient, after the SCF. The energies are
+/// those of an ample budget. Half of what the gradient needs alone is refused
+/// before the SCF.
+#[test]
+fn oo_rimp2_with_rijk_leaves_its_gradient_room_or_is_refused_before_the_scf() {
+    let extra = "[scf]\njk = \"rijk\"\n[mp2]\nauxbasis = \"cc-pvdz-ri\"\n";
+    let energy = |out: &Output| {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let line = text.lines().find(|l| l.trim_start().starts_with("Total "));
+        let value = line.and_then(|l| l.split_whitespace().nth(2));
+        value.unwrap_or_else(|| panic!("{text}")).to_string()
+    };
+    for (basis, state, tight) in [("cc-pvtz", (0, 1), 0.005), ("cc-pvdz", (1, 2), 0.002)] {
+        let kind = "oo-rimp2";
+        let ample = run_in(basis, "oo_ample", kind, state, 1.0, extra);
+        assert_ran("oo-rimp2 at an ample budget", &ample);
+        let short = run_in(basis, "oo_tight", kind, state, tight, extra);
+        assert_ran("oo-rimp2 at a tight budget", &short);
+        assert_eq!(energy(&short.0), energy(&ample.0), "{basis}");
+    }
+    let (mut mol, nbas, naux) = shapes();
+    let closed =
+        floor(|b| ferric_mp2::oo_rimp2::oo_ri_mp2_preflight(&mol, nbas, naux, 0, b).is_ok());
+    (mol.charge, mol.multiplicity) = (1, 2);
+    let open =
+        floor(|b| ferric_mp2::u_oo_rimp2::u_oo_ri_mp2_preflight(&mol, nbas, naux, 0, b).is_ok());
+    for (state, need) in [((0, 1), closed), ((1, 2), open)] {
+        let gb = 0.5 * need as f64 / GIB;
+        let (out, iters) = run_in("cc-pvdz", "oo_least", "oo-rimp2", state, gb, extra);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains("refused before the SCF"));
+        assert_eq!(iters, 0, "{stderr}");
+    }
 }

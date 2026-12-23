@@ -6648,6 +6648,36 @@ fn preflight_ri_mp2_mo_side(
     })
 }
 
+/// Refuse, before the SCF, an `oo-rimp2` run whose orbital gradient cannot fit
+/// the memory budget.
+fn preflight_oo_rimp2(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    let mol = sys.mol();
+    let (_, dfbs) = correlation_aux(cfg, sys)?;
+    let check = if mol.multiplicity > 1 {
+        ferric_mp2::u_oo_rimp2::u_oo_ri_mp2_preflight
+    } else {
+        ferric_mp2::oo_rimp2::oo_ri_mp2_preflight
+    };
+    check(
+        mol,
+        sys.basis().nbasis(),
+        dfbs.basis().nbasis(),
+        cfg.mp2.frozen_core.resolve(mol),
+        ferric_core::memory::resolve_budget_bytes(budget),
+    )
+    .map_err(|e| {
+        CliError::verbatim(format!(
+            "error: method.kind = \"oo-rimp2\": the orbital gradient does not fit the memory \
+             budget; refused before the SCF.\n{e}\nhint: a smaller [mp2] auxbasis, more frozen \
+             core ([mp2] frozen_core) or a larger [memory] budget_gb."
+        ))
+    })
+}
+
 /// `method.kind = "wb97x-l-v"`. The ωB97X-L-V double hybrid.
 ///
 /// Unlike every other correlated arm, this one converges its own Kohn-Sham

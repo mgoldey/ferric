@@ -92,8 +92,33 @@ pub fn write_back(file: &File) -> std::io::Result<()> {
 pub fn write_back_range(file: &File, off: u64, len: u64) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     {
-        match sync_range(file, off, len) {
+        let flags = libc::SYNC_FILE_RANGE_WAIT_BEFORE
+            | libc::SYNC_FILE_RANGE_WRITE
+            | libc::SYNC_FILE_RANGE_WAIT_AFTER;
+        match sync_range(file, off, len, flags) {
             Err(e) if not_supported(&e) => file.sync_data(),
+            r => r,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (file, off, len);
+        Ok(())
+    }
+}
+
+/// Start writing the dirty pages of `[off, off + len)` to the disk, without
+/// waiting: a later [`write_back_range`] of them has less to wait for. Does
+/// nothing where the system does not know the call.
+///
+/// # Errors
+///
+/// As [`write_back`].
+pub fn start_write_back(file: &File, off: u64, len: u64) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        match sync_range(file, off, len, libc::SYNC_FILE_RANGE_WRITE) {
+            Err(e) if not_supported(&e) => Ok(()),
             r => r,
         }
     }
@@ -114,18 +139,14 @@ fn not_supported(e: &std::io::Error) -> bool {
     )
 }
 
-/// `sync_file_range` of `[off, off + len)` (`len == 0`: to the end): write, and
-/// wait.
+/// `sync_file_range` of `[off, off + len)` (`len == 0`: to the end).
 #[cfg(target_os = "linux")]
-fn sync_range(file: &File, off: u64, len: u64) -> std::io::Result<()> {
+fn sync_range(file: &File, off: u64, len: u64, flags: libc::c_uint) -> std::io::Result<()> {
     use std::os::unix::io::AsRawFd;
     #[cfg(test)]
     if let Some(code) = take_next_error(file) {
         return Err(std::io::Error::from_raw_os_error(code));
     }
-    let flags = libc::SYNC_FILE_RANGE_WAIT_BEFORE
-        | libc::SYNC_FILE_RANGE_WRITE
-        | libc::SYNC_FILE_RANGE_WAIT_AFTER;
     // SAFETY: the descriptor comes from a live `File` borrowed for the whole
     // call, which takes no pointer.
     let (fd, off, len) = (file.as_raw_fd(), off as libc::off64_t, len as libc::off64_t);
