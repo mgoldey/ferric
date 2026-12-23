@@ -1131,7 +1131,12 @@ fn orbital_gradient_solver_frame(
         nvir,
     } = *orb;
     // The run's J/K builders and whatever else the pool holds are live too.
-    let budget_bytes = crate::mo_factors::budget_in_pool(budget_bytes, ao.source_bytes());
+    // What they leave narrows the panels and refuses nothing: either stage's
+    // least still runs wherever the budget itself holds it.
+    let [b_least, t2_least] = gradient_stage_least_bytes(ao.naux(), point.c_sc.ncols(), orb)?;
+    let least = b_least.max(t2_least).saturating_add(ao.source_bytes());
+    let budget_bytes = crate::mo_factors::budget_in_pool(budget_bytes, ao.source_bytes())
+        .max(least.min(budget_bytes));
     let b = acc.time("gradient: b_full and its B blocks", || {
         let beside = b_block_stage_bytes(ao.naux(), orb);
         gradient_b_blocks(ao, &point.c_sc, orb, beside, budget_bytes, rss_probe)
@@ -1187,26 +1192,38 @@ fn b_block_stage_bytes(naux: usize, orb: &OrbitalSpace) -> usize {
         .saturating_mul(8)
 }
 
-/// Bytes the orbital gradient charges at its narrowest beside the AO source and
-/// the J/K builders: its intermediates, and the t2 slabs one row at a time.
-fn gradient_least_bytes(naux: usize, orb: &OrbitalSpace) -> (usize, usize) {
-    let (nocc, nvir) = (orb.nocc, orb.nvir);
-    let kernel = gradient_intermediate_elems(nocc, nvir, naux, orb.nocc_total + nvir);
-    let slab = nvir.saturating_mul(nocc).saturating_mul(nvir);
-    (
-        kernel.saturating_mul(8),
-        slab.saturating_mul(8 * T2_LIVE_PANELS),
-    )
+/// Bytes the two stages of the orbital gradient hold at their narrowest beside
+/// the AO source and the J/K builders: the B blocks copied out of the least
+/// panels of `b_full`, and the intermediates with the t2 slabs one row at a time.
+fn gradient_stage_least_bytes(
+    naux: usize,
+    nmo: usize,
+    orb: &OrbitalSpace,
+) -> Result<[usize; 2], FerricError> {
+    Ok([
+        b_full_least_bytes(naux, nmo)?.saturating_add(b_block_stage_bytes(naux, orb)),
+        t2_stage_bytes(naux, orb).saturating_add(t2_least_slab_bytes(orb)),
+    ])
+}
+
+/// Bytes of the t2 slabs live at once, one occupied row each.
+fn t2_least_slab_bytes(orb: &OrbitalSpace) -> usize {
+    orb.nvir
+        .saturating_mul(orb.nocc)
+        .saturating_mul(orb.nvir)
+        .saturating_mul(8 * T2_LIVE_PANELS)
 }
 
 /// Refuse an [`oo_ri_mp2`] run whose orbital gradient cannot fit `budget_bytes`,
 /// from the molecule and the basis sizes alone: for a driver to call before the
 /// reference SCF. Every basis function counts as an orbital, so for a linearly
-/// dependent basis this is an upper bound.
+/// dependent basis this is an upper bound. The AO source and the J/K builders
+/// are not counted, so a budget between this and the least one that runs is
+/// refused only after the SCF.
 ///
 /// # Errors
 ///
-/// The gradient's intermediates do not fit; the message names their bytes.
+/// A stage of the gradient does not fit; the message names its bytes.
 pub fn oo_ri_mp2_preflight(
     mol: &Molecule,
     nbas: usize,
@@ -1218,7 +1235,13 @@ pub fn oo_ri_mp2_preflight(
     let nocc = active_occ(nocc_total, frozen_core)?;
     let nvir = nbas.saturating_sub(nocc_total);
     let label = "OO-RI-MP2 gradient intermediates";
-    check_gradient_intermediates_alloc(label, nocc, nvir, naux, nbas, budget_bytes)
+    check_gradient_intermediates_alloc(label, nocc, nvir, naux, nbas, budget_bytes)?;
+    let orb = OrbitalSpace::new(nocc, nvir, nocc_total, frozen_core);
+    let [b_full, t2] = gradient_stage_least_bytes(naux, nbas, &orb)?;
+    let what = "OO-RI-MP2 gradient B blocks and the least panels of b_full";
+    ferric_core::memory::check_alloc(what, b_full, budget_bytes)?;
+    let what = "OO-RI-MP2 gradient intermediates and the least t2 slabs";
+    ferric_core::memory::check_alloc(what, t2, budget_bytes)
 }
 
 /// Panels of t2 slabs live at once in a sweep ([`for_each_pair_batch`]): the one
@@ -2447,12 +2470,16 @@ pub fn oo_ri_mp2(
     let ctx = ferric_core::parallel::ParallelContext::default();
     // The J/K builders keep what the pool has free: the gradient's least stays
     // reserved while they choose their tiers.
-    let (kernel, slabs) = gradient_least_bytes(dfbs.nbasis(), &orb);
+    let naux = dfbs.nbasis();
+    let kernel = gradient_intermediate_elems(orb.nocc, orb.nvir, naux, nmo).saturating_mul(8);
+    let [b_least, t2_least] = gradient_stage_least_bytes(naux, nmo, &orb)?;
     let label = "OO-RI-MP2 gradient intermediates";
-    let gradient_room = (
-        crate::rimp2::charge_mo_side(label, kernel)?,
-        crate::rimp2::charge_mo_side_soft("OO-RI-MP2 t2 (one row at a time)", slabs),
-    );
+    let kernel_room = crate::rimp2::charge_mo_side(label, kernel)?;
+    // The rest of the larger stage, or as much of it as is free.
+    let rest = b_least.max(t2_least).saturating_sub(kernel);
+    let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(rest);
+    let label = "OO-RI-MP2 gradient, the rest of its larger stage";
+    let rest_room = crate::rimp2::charge_mo_side_soft(label, rest.min(free));
     let jk = OoJk::for_reference(
         &ctx,
         mol,
@@ -2463,7 +2490,7 @@ pub fn oo_ri_mp2(
         ferric_scf::reduce::resolve_band_bytes(budget_bytes),
         config.difference_jk,
     )?;
-    drop(gradient_room);
+    drop((kernel_room, rest_room));
 
     // Start from converged RHF orbitals. `c` is the solver's own frame; it is
     // kept continuous across iterations (DIIS mixes successive `c`s), while

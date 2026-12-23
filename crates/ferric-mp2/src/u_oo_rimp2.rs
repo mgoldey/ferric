@@ -451,7 +451,8 @@ fn u_oo_least_bytes(naux: usize, sp: &USpaces) -> usize {
 
 /// Refuse a [`u_oo_ri_mp2`] run whose amplitudes and gradient cannot fit
 /// `budget_bytes`, as [`crate::oo_rimp2::oo_ri_mp2_preflight`] does for a closed
-/// shell.
+/// shell. The AO source and the J/K builders are not counted, so a budget
+/// between this and the least one that runs is refused only after the SCF.
 ///
 /// # Errors
 ///
@@ -463,7 +464,7 @@ pub fn u_oo_ri_mp2_preflight(
     frozen_core: usize,
     budget_bytes: usize,
 ) -> Result<(), FerricError> {
-    let two_s = mol.multiplicity as usize - 1;
+    let two_s = mol.multiplicity - 1;
     let nocc_total_a = (mol.nelec() as usize + two_s) / 2;
     let nocc_total_b = nocc_total_a - two_s;
     let sp = USpaces {
