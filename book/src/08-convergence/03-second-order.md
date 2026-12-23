@@ -1,6 +1,6 @@
 # Second-order steps: Newton, augmented Hessian, trust region {#second-order}
 
-<!-- status: ready; registry: rhf, uhf, rohf -->
+<!-- status: ready; registry: rhf, uhf, rohf, augmented-hessian-step -->
 
 DIIS sees only errors, which are first derivatives of the energy. Near a
 point where the energy is flat along some rotation, or curves downward
