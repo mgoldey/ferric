@@ -611,6 +611,12 @@ pub struct RhfConfig {
     /// per-build bound on the exchange-energy error of K against the dense
     /// route; a range-separated functional's two halves share it. `None` (the default) leaves it to `FERRIC_RI_K_LOCAL`, then off.
     pub ri_k_local: Option<f64>,
+    /// `[scf] ri_k_local_aux`: with [`ri_k_local`](Self::ri_k_local) set, fit
+    /// each group of density vectors with nearby auxiliary functions only
+    /// ([`crate::df_k_nearby`]), at the same tolerance, on molecules extended
+    /// enough for it to pay. `false` (the default) leaves it to
+    /// `FERRIC_RI_K_LOCAL_AUX`, then off.
+    pub ri_k_local_aux: Option<bool>,
     /// How the direct four-centre J/K builds digest each quartet block
     /// ([`crate::quartet_scatter::JkDigest`]): the SCF's, and, through the
     /// record the SCF leaves on its bounds, the Newton, stability and
@@ -718,6 +724,7 @@ impl Default for RhfConfig {
             k_builder_route: Default::default(),
             gc_rotation: None,
             ri_k_local: None,
+            ri_k_local_aux: None,
             jk_digest: None,
             gc_kernel: None,
             relativistic: None,
@@ -806,6 +813,23 @@ impl RhfConfig {
     #[must_use]
     pub fn with_ri_k_local(mut self, tol: f64) -> Self {
         self.ri_k_local = Some(tol);
+        self
+    }
+
+    /// Whether the run is set to build response K (Newton, augmented-Hessian or
+    /// TRAH steps, a stability check or descent) on the SCF's exchange builder.
+    pub fn builds_response_k(&self) -> bool {
+        self.newton_trigger > 0.0
+            || self.ah_trigger > 0.0
+            || self.trah_trigger.is_some()
+            || self.scf_stability_descent
+            || self.check_stability
+    }
+
+    /// Set [`ri_k_local_aux`](Self::ri_k_local_aux).
+    #[must_use]
+    pub fn with_ri_k_local_aux(mut self, on: bool) -> Self {
+        self.ri_k_local_aux = Some(on);
         self
     }
 
@@ -3564,13 +3588,14 @@ impl<'a> RhfJk<'a> {
             // 2 ulp (rel 5e-16, dfk_occ_single harness) and full SCF matches
             // in both energy and iteration count.
             let t = phases.begin("jk:df_k");
+            let k = &mut self.k_buf;
             match d_occ {
                 Some(c_occ) => {
-                    dfk.build_from_occ(c_occ, &mut self.k_buf)?;
+                    dfk.scf_build(|dfk| dfk.build_from_occ(c_occ, k))?;
                     self.k_buf *= 2.0;
                 }
                 None => {
-                    dfk.build_from_density_factor(d, &mut self.k_buf)?;
+                    dfk.scf_build(|dfk| dfk.build_from_density_factor(d, k))?;
                 }
             }
             phases.stop_nested(t);

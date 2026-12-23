@@ -295,6 +295,13 @@ impl JkBudget {
         }
     }
 
+    /// Half of each: J beside a K that keeps the other half.
+    fn halved(mut self) -> Self {
+        self.live /= 2;
+        self.numeric.bytes /= 2;
+        self
+    }
+
     /// One explicit budget for both.
     pub fn explicit(bytes: usize) -> Self {
         Self {
@@ -355,6 +362,13 @@ pub(crate) struct DfKRequest {
     /// ([`crate::df_pair::local`]); `None` defers to the test override and
     /// `FERRIC_RI_K_LOCAL`, which default to off.
     pub ri_k_local: Option<f64>,
+    /// `[scf] ri_k_local_aux`: K by nearby auxiliary fits
+    /// ([`crate::df_k_nearby`]) at that tolerance, else
+    /// `FERRIC_RI_K_LOCAL_AUX`, else off.
+    pub ri_k_local_aux: Option<bool>,
+    /// The run will ask this builder for response K too
+    /// ([`crate::rhf::RhfConfig::builds_response_k`]).
+    pub response: bool,
 }
 
 #[cfg(test)]
@@ -365,6 +379,8 @@ impl DfKRequest {
             precision,
             gc_rotation: None,
             ri_k_local: None,
+            ri_k_local_aux: None,
+            response: false,
         }
     }
 }
@@ -489,6 +505,25 @@ fn build_df_jk_impl<'a>(
             // V^{-1/2}-dressed copy, so raw survives and is then MOVED into DfJ,
             // which does retain it (it applies V^{-1} every iteration).
             //
+            // K by nearby auxiliary fits, when asked for and worth it: no shared
+            // tensor, J by its own builder.
+            if let Some(k) = nearby_k(ctx, op, (prep, &dfbs), j_pair_thresh, k_request)? {
+                // A stored J tensor grows as N² and K's integrals as N: J keeps
+                // it only while it takes half the budget at most, and is
+                // built directly (Split-RI-J) beyond that.
+                let df_j = j_only_builder(
+                    ctx,
+                    mol,
+                    op,
+                    (prep, &dfbs),
+                    budget.halved(),
+                    j_pair_thresh,
+                    resolved,
+                )?;
+                let left = budget_beside(ooc_budget, ri_j_resident_bytes(Some(&df_j)));
+                let df_k = DfK::from_nearby(k.with_budget(left), left);
+                return Ok((Some(df_j), Some(df_k)));
+            }
             // The pair-major tensor first, on any rank count (spread over the
             // ranks on several, `PairMajor::build_on`): the route, and with it
             // the RI-J precision it implies, must not depend on how many ranks
@@ -703,6 +738,40 @@ fn build_df_jk_impl<'a>(
     };
     yield_device_to_k(&mut df_j, &df_k);
     Ok((df_j, df_k))
+}
+
+/// The nearby-aux K of a run that asks for one (`[scf] ri_k_local_aux`) and
+/// can take it: one rank, the plain Coulomb operator, f64 storage, no planned
+/// Newton step or stability check (their iterative solvers need one linear
+/// operator, and this K picks its domains anew for every density), and a
+/// molecule extended enough for it to pay
+/// ([`NearbyK::pays`](crate::df_k_nearby::NearbyK::pays)). `None` leaves the
+/// other routes to decide, `ri_k_local`'s included.
+fn nearby_k(
+    ctx: &ParallelContext,
+    op: Operator,
+    (prep, dfbs): (&PreparedBasis, &PreparedBasis),
+    thresh: f64,
+    k: DfKRequest,
+) -> Result<Option<crate::df_k_nearby::NearbyK>, FerricError> {
+    // Every rank resolves the setting (the variables may differ between them):
+    // one vote, so a bad value on one rank fails on all of them.
+    let tol = ferric_core::rank_agree::agree_ok(
+        ctx,
+        crate::df_k_nearby::resolve_nearby_tol(k.ri_k_local_aux, k.ri_k_local),
+        "nearby-aux RI-K tolerance",
+    )?;
+    let Some(tol) = tol else { return Ok(None) };
+    if ctx.size > 1
+        || k.response
+        || op.kind != ferric_integrals::operator::OperatorKind::Coulomb
+        || op.is_composite()
+        || k.precision != crate::df_k::RiKPrecision::F64
+    {
+        return Ok(None);
+    }
+    let k = crate::df_k_nearby::NearbyK::new(op, prep, dfbs, thresh, tol, 0)?;
+    Ok(k.pays().then(|| k.for_scf()))
 }
 
 /// The default shared RI-JK route: RI-J and DF-K on one pair-major dressed

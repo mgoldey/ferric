@@ -332,6 +332,7 @@ fn keys() -> Vec<Key> {
         }),
         key!("scf", "ri_k_precision", "RI-K tensor storage precision: f64 | f32", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { s("f64") } else { Off("only with RI-K") }),
         key!("scf", "ri_k_local", "local RI-K tolerance in Hartree, (0, 1e-2] (omitted: FERRIC_RI_K_LOCAL, then off)", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { Unset("off") } else { Off("only with RI-K") }),
+        key!("scf", "ri_k_local_aux", "with ri_k_local: fit with nearby auxiliary functions only (omitted: FERRIC_RI_K_LOCAL_AUX, then off)", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { Unset("off") } else { Off("only with RI-K") }),
         key!("scf", "k_builder", "exchange builder: direct | link | cosx", |c| if c.exact_k() { s("direct") } else { Off(FOUR_CENTRE) }),
         key!("scf", "screening", "four-centre screening: schwarz | csb | csam", |c| if c.exact_k() { s("schwarz") } else { Off(FOUR_CENTRE) }),
         key!("scf", "rsh_lr_exchange", "long-range exchange builder of a range-separated hybrid: fitted | cosx | link", |c| c.rsh_lr(s("fitted"))),

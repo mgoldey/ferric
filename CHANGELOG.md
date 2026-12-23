@@ -115,6 +115,22 @@ the files only.
   107 s -> 24 s, 96 atoms 406 s -> 38 s, energies within 1.3e-11 Ha of the
   dense pair-major route up to 144 atoms.
 
+- **Nearby auxiliary fits for local RI-K, opt-in (`[scf] ri_k_local_aux`).**
+  With `ri_k_local` set, `true` (library `RhfConfig::with_ri_k_local_aux`;
+  Python `ri_k_local_aux=` on `run_rhf`, `run_uhf`, `run_rohf`, `run_dft`,
+  `run_uks`, `run_roks` and `run_ksdft`; or `FERRIC_RI_K_LOCAL_AUX=1`) fits
+  each group of density vectors with the auxiliary functions near it only
+  (local density fitting, Polly et al. 2004, on Cholesky vectors) and forms no
+  three-index tensor of the molecule for K. The energy never falls below the
+  global fit's by more than the bound on the density's truncation. Half of the
+  tolerance is that bound, which is rigorous; the other half is held against a
+  measured estimate of the fit's loss, which is not. PBE0 / def2-SVP water
+  chains, 4 threads, 15 GB of memory: 288 atoms in 263 s at `tol = 1e-6`, where
+  the global fit needs 230 GB of disk. At 192 atoms 110 s -> 73 s at `1e-5`
+  (+6.7e-7 Ha) and no gain at `1e-6`. Smaller or compact molecules keep the
+  global fit.
+  See *SCF: Nearby auxiliary fits*.
+
 - **Route capability table and up-front refusals.** The method-kind route
   lists the CLI checks (gradient, open-shell, IEF-PCM and X2C-1e kinds) moved
   unchanged into `ferric_core::capability`, the one table the CLI and the
