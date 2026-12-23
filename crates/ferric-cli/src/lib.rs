@@ -7145,6 +7145,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
         result,
         cert: scf_cert,
         proatom,
+        ..
     } = run;
     let (mol, prep) = (sys.mol(), sys.basis());
     let aux_name = cfg
