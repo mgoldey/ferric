@@ -260,12 +260,7 @@ pub struct Adc2Plan {
 /// The plan's breakdown when it does not fit at a band of one block of orbitals
 /// with `Θ` out of memory.
 pub fn adc2_plan(shape: Adc2Shape, budget_bytes: usize) -> Result<Adc2Plan, FerricError> {
-    let whole = orbital_block(shape.no, shape.nv);
-    plan_at(
-        shape,
-        budget_bytes,
-        fitting_block(&shape, budget_bytes, whole)?,
-    )
+    plan_at(shape, budget_bytes, budget_block(&shape, budget_bytes)?)
 }
 
 /// The bands to try with blocks of `block` orbitals, widest first: halved, each
@@ -278,19 +273,28 @@ fn bands_of(no: usize, block: usize) -> impl Iterator<Item = usize> {
     })
 }
 
-/// `block`, or the first halving of it ([`Grid::halved`]) at which some band
-/// fits with `Θ` and the AO tensor at the least the storage policy allows; 1
-/// when none does. From the shape, the policy and `budget_bytes` only.
-fn fitting_block(
-    shape: &Adc2Shape,
-    budget_bytes: usize,
-    block: usize,
-) -> Result<usize, FerricError> {
-    let least = match storage_policy()? {
+/// The block a budget asks for: [`orbital_block`], halved until a band fits with
+/// `Θ` and the AO tensor on disk, the dearer of the two tiers outside memory. So
+/// a disk run and a recompute run of one budget have the same block and the same
+/// bits. A policy that keeps both in memory halves it further where it must.
+fn budget_block(shape: &Adc2Shape, budget_bytes: usize) -> Result<usize, FerricError> {
+    let whole = orbital_block(shape.no, shape.nv);
+    let shared = fitting_block(shape, budget_bytes, whole, Tier::Disk);
+    Ok(fitting_block(shape, budget_bytes, shared, least_tier()?))
+}
+
+/// The cheapest tier the storage policy allows.
+fn least_tier() -> Result<Tier, FerricError> {
+    Ok(match storage_policy()? {
         StoragePolicy::Memory => Tier::Memory,
         StoragePolicy::Disk => Tier::Disk,
         StoragePolicy::Auto | StoragePolicy::Recompute => Tier::Recompute,
-    };
+    })
+}
+
+/// `block`, or the first halving of it ([`Grid::halved`]) at which some band
+/// fits with `Θ` and the AO tensor at `tier`; 1 when none does.
+fn fitting_block(shape: &Adc2Shape, budget_bytes: usize, block: usize, tier: Tier) -> usize {
     let fits = |band: usize| {
         let mut plan = base_plan(shape, band, budget_bytes);
         let ao_row = shape.nbas.saturating_mul(shape.nbas);
@@ -301,15 +305,15 @@ fn fitting_block(
                 Lifetime::Transient,
             ),
         ] {
-            plan.reserve(&want.label, want.charged_elems(least), life);
+            plan.reserve(&want.label, want.charged_elems(tier), life);
         }
         plan.check().is_ok()
     };
     let grids = std::iter::successors(Some(Grid::new(shape.no, block)), Grid::halved);
-    Ok(grids
+    grids
         .map(|g| g.widest().max(1))
         .find(|&b| bands_of(shape.no, b).any(fits))
-        .unwrap_or(1))
+        .unwrap_or(1)
 }
 
 /// `Θ` in panels of `band` occupied orbitals.
@@ -368,8 +372,9 @@ fn plan_run(
     const SITE: &str = "adc2-orbital-block";
     let numeric = resolve_numeric_budget(explicit);
     let full = orbital_block(shape.no, shape.nv);
-    let want = fitting_block(&shape, numeric.bytes, full)?;
-    let run = plan_at(shape, live_bytes, fitting_block(&shape, live_bytes, want)?)?;
+    let want = budget_block(&shape, numeric.bytes)?;
+    let block = fitting_block(&shape, live_bytes, want, least_tier()?);
+    let run = plan_at(shape, live_bytes, block)?;
     let chosen = format!(
         "ADC(2): products over blocks of {} of {} occupied orbitals",
         run.block, shape.no
