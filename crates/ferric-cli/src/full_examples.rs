@@ -276,6 +276,8 @@ const OWN_START_CAS: &str = "refused: this kind runs its own reference SCF, whic
                              max_iter, energy_conv, density_conv, gc_rotation, jk_digest and \
                              gc_kernel";
 const REFUSED: &str = "refused: this run does not read it";
+const UNUSED: &str =
+    "this run does not use it: a warning at the default, an error at another value";
 const COSX: &str = "only with k_builder = \"cosx\" or jk = \"rijcosx\"";
 /// [`COSX`] for a closed-shell range-separated reference, whose long-range
 /// COSX band (`rsh_lr_exchange = "cosx"`) reads the grid and kernel keys.
@@ -832,7 +834,7 @@ fn generate(t: &Target) -> String {
         _ => None,
     };
     let run = crate::key_table::Run::of(&cfg);
-    let refused = |sec: &str, key: &str| run.is_some_and(|r| !r.reads(sec).has(key));
+    let unread = |sec: &str, key: &str| run.is_some_and(|r| !r.reads(sec).has(key));
     for sec in sections(&ctx) {
         out.push_str(&format!("\n[{sec}]\n"));
         let mut active = Vec::new();
@@ -849,7 +851,8 @@ fn generate(t: &Target) -> String {
                     })
                 }
                 _ => match (k.line)(&ctx) {
-                    Set(_) | Unset(_) if refused(sec, k.key) => Off(REFUSED),
+                    Set(_) if unread(sec, k.key) => Off(UNUSED),
+                    Unset(_) if unread(sec, k.key) => Off(REFUSED),
                     line => line,
                 },
             };
