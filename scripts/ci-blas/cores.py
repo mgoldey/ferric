@@ -13,6 +13,9 @@ from pathlib import Path
 
 
 MAPS = Path("/proc/self/maps")  # Linux only
+# Another wheel's copy: numpy's and scipy's in `<package>.libs`, PySCF's in
+# `pyscf/lib`. Ferric's is in `ferric*.libs` or is the system's.
+OTHERS = re.compile(r"/(?:site|dist)-packages/(?!ferric[^/]*\.libs/)")
 
 
 def loaded() -> dict[str, str]:
@@ -36,7 +39,7 @@ def main() -> int:
             importlib.import_module(module)
     bad = 0
     for path, core in loaded().items():
-        ours = not re.search(r"/(numpy|scipy)\.libs/", path)
+        ours = not OTHERS.search(path)
         print(f"{core:12} {path}")
         if ours and core.lower() == "cooperlake":
             print(f"::error::ferric's OpenBLAS runs Cooperlake kernels: {path}")

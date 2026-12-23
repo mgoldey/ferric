@@ -80,16 +80,25 @@ def test_the_system_library_alone_still_gets_the_variable(tmp_path):
 
 
 @pytest.mark.parametrize(("core", "status"), [("Cooperlake", 1), ("Haswell", 0)])
+@pytest.mark.parametrize(
+    "ferrics",
+    [
+        "/lib/x86_64-linux-gnu/libopenblas.so.0",
+        "/v/lib/python3.12/site-packages/ferric.libs/libopenblas-1a.so.0",
+    ],
+)
 def test_cooperlake_in_ferrics_library_fails_the_step(
-    monkeypatch, capsys, core, status
+    monkeypatch, capsys, ferrics, core, status
 ):
     monkeypatch.syspath_prepend(str(REPO / "scripts" / "ci-blas"))
     import cores
 
-    numpys = {"/v/numpy.libs/libscipy_openblas64_-4b.so": "Cooperlake"}
-    monkeypatch.setattr(
-        cores, "loaded", lambda: {"/lib/libopenblas.so.0": core, **numpys}
-    )
+    site = "/v/lib/python3.12/site-packages"
+    others = {
+        f"{site}/numpy.libs/libscipy_openblas64_-4b.so": "Cooperlake",
+        f"{site}/pyscf/lib/libopenblas-r0-f6.3.3.so": "Cooperlake",
+    }
+    monkeypatch.setattr(cores, "loaded", lambda: {ferrics: core, **others})
     monkeypatch.setattr(cores.importlib, "import_module", lambda name: None)
     assert cores.main() == status
     assert ("::error::" in capsys.readouterr().out) == bool(status)
