@@ -181,7 +181,10 @@ impl<'p> Panels<'p> {
     /// what a producer is called on.
     pub fn load(&mut self, r0: usize, n: usize) -> Result<Rows<'_>, FerricError> {
         let (cols, step, end) = (self.cols, self.panel_rows, r0.saturating_add(n));
-        if end > self.rows || r0 % step != 0 || (n % step != 0 && end != self.rows) {
+        if end > self.rows
+            || !r0.is_multiple_of(step)
+            || (!n.is_multiple_of(step) && end != self.rows)
+        {
             return Err(FerricError::General(format!(
                 "rows {r0}..{end} of {} are not whole panels of {step}",
                 self.rows
