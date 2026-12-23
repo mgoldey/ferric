@@ -9,8 +9,9 @@ use ferric_core::FerricError;
 use ferric_mp2::lmp2_amplitude::LocalMp2Memory;
 use ferric_mp2::lmp2_mask_certificate::{mask_certificate, MaskCertificate, MaskCertificateInputs};
 use ferric_mp2::local_memory::{local_memory_check, local_memory_minimum, LocalRoute, LocalShapes};
-use ferric_mp2::ragged::{pcg_least_vectors, PairBlock, Ragged};
+use ferric_mp2::ragged::{pcg_least_vectors, Denominators, PairBlock, Ragged};
 use ndarray::{array, Array2};
+use std::sync::Arc;
 
 /// One occupied and two virtual orbitals with one kept amplitude; `tau = inf`
 /// leaves the other three in the far set, so the Gram matrix (1 x 1) is built.
@@ -18,16 +19,22 @@ fn one_kept_of_four() -> Result<MaskCertificate, FerricError> {
     let one = |x: f64| Array2::from_elem((1, 1), x);
     let f_vv = array![[1.5, 0.1], [0.1, 2.0]];
     let btilde = array![[1.0, 0.5]];
+    let fvv = Arc::new(one(1.5));
     let rg = Ragged::from_pairs(vec![PairBlock {
         i: 0,
         j: 0,
         da: vec![0],
         db: vec![0],
         pat: vec![true],
-        fvv_aa: one(1.5),
-        fvv_bb: one(1.5),
+        fvv_aa: Arc::clone(&fvv),
+        fvv_bb: fvv,
+        fvv_of_mirror: false,
         j_blk: one(1.0),
-        denom: one(4.0),
+        denom: Denominators {
+            row: vec![1.5],
+            col: vec![1.5],
+            occ: [-0.5, -0.5],
+        },
         pos_da: vec![0],
         pos_db: vec![0],
     }]);
