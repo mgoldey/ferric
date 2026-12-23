@@ -1277,9 +1277,9 @@ pub(crate) fn local_rhf_reference(
 /// The converged UHF reference of the open-shell branches of `run_mp3`,
 /// `run_linlccd` and `run_u_rpax`, with the SCF configuration that solved it
 /// (for the certificate) and the read-route provenance of a reference file.
-/// The DF-guess rule is `who`'s (an open shell blocks the pre-stage), the
-/// solve is `PreparedSystem::solve_reference`, which is UHF above
-/// multiplicity 1, and the file keywords store it as the CLI's do.
+/// The DF-guess rule is `who`'s (an unrestricted reference blocks the
+/// pre-stage), the solve is `PreparedSystem::solve_uhf` whatever the
+/// multiplicity, and the file keywords store it as the CLI's do.
 pub(crate) fn uhf_reference(
     sys: &PreparedSystem,
     k_builder: Option<&str>,
@@ -1293,8 +1293,9 @@ pub(crate) fn uhf_reference(
     Option<String>,
 )> {
     let config = rhf_config_conv(k_builder, budget_bytes_from_gb(memory_budget_gb), conv)?;
-    let df_guess = crate::scf::reference_plan(who, scf_df_guess, &config, sys.mol())?;
-    let (scf, read_from) = solve_reference(file, sys, &config, &df_guess)?;
+    crate::scf::reference_plan_for(who, scf_df_guess, &config, sys.mol(), true)?;
+    let (scf, read_from) =
+        solve_open_shell_reference(file, sys, &config, ferric_scf::Spin::Unrestricted)?;
     Ok((scf, config, read_from))
 }
 

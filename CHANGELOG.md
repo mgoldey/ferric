@@ -29,10 +29,6 @@ the files only.
   so a budget no longer falls to a fraction of the free memory because files were
   read before. It stays within 0.8 of the kernel's `MemAvailable`. A set budget
   (`memory_budget_gb`, `[memory] budget_gb`, `FERRIC_MEM_BUDGET_GB`) is unchanged.
-- **A scratch disk that fills up or fails stops the run.** Writing the cached
-  pages back to disk ignored its errors, so a full disk could go unnoticed until
-  the data was read. The error now names the tensor. In Python,
-  `finish_writes()` of `PanelStore` and `RaggedStore` raises it.
 - **Tensors on scratch disk are read ahead and written behind.** One disk thread
   reads the next panel and writes the last one while a panel is computed, in the
   two panels each such tensor is already charged. The local MP2 solver moves its
@@ -530,6 +526,12 @@ the files only.
 
 ### Fixed
 
+- **RPAx takes the memory it is charged.** Beside the stored matrices, a run held
+  19 matrices of the size of the excitation space and was charged for 10. It now
+  frees each one after its last use, holds 8 and is charged for 8, so an `rpax`
+  run needs a smaller budget than before. Energies are unchanged. In Rust,
+  `RingProblem::energies_within` (SOSEX, SO1, SO2, RPAx-I, RPAx-II, RPAX2) now
+  charges the stored matrices too, so its smallest budget is larger.
 - **Open-shell RPAx no longer refuses radicals because of fitting error or SCF
   noise.** `A - B` and `A + B` of a UHF reference both have zero modes (the spin
   rotation of every radical, the pi hole of OH), and the run was refused or not
