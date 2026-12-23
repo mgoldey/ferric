@@ -720,7 +720,7 @@ pub(crate) fn run_unrestricted(
         }
         None => None,
     };
-    let vv = place_vv(&mut plan, &sets)?;
+    let vv = place_vv(&mut plan, &sets, config.memory_budget_bytes)?;
     let per_spin = vv.len() / 2;
     let vv = [0, 1].map(|s| {
         let of_spin = &vv[s * per_spin..(s + 1) * per_spin];

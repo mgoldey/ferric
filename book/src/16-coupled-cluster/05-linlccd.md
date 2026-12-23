@@ -313,9 +313,11 @@ panel because $T_{ij}^{ba} = T_{ji}^{ab}$.
 > <!-- verified: id=cc.linlccd.hh-direct; script=scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py; claim=9; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-cc/src/linlccd_hh_direct.rs::solve; rust_test=ferric-cc/tests/linlccd_closed_shell.rs::closed_shell_matches_spin_orbital_every_variant; registry=linlccd -->
 
 **Memory.** The direct solution holds $T$ ($n_o^2n_v^2$, the result), $B_{ov}$,
-$U$ ($n_o^4$) and the panel buffers: two more arrays of the size of $T$ when
-they fit, else three of $n_o^2\,n_v$ times the panel height, which the budget
-sets. At $n_o = 30$, $n_v = 900$ that runs in 8 GB, 5.8 GB of it $T$.
+$U$ ($n_o^4$) and the panel buffers: three arrays of $n_o^2\,n_v$ times the
+panel height, or two of the size of $T$ when one panel holds every virtual.
+The height is $\max(32, 8192/n_v)$, so the energy does not change with the
+memory budget; only a budget too small for one such panel lowers it, and the
+run then says so. At $n_o = 30$, $n_v = 900$ that runs in 8 GB, 5.8 GB of it $T$.
 
 For `full`, every $n_o^2n_v^2$ tensor is 16 times smaller than its
 spin-orbital counterpart, no antisymmetrized block is stored, and `Full`

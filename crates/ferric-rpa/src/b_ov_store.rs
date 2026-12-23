@@ -273,20 +273,69 @@ pub(crate) fn plan_stored_route(
     dfbs: &ferric_integrals::basis_bridge::PreparedBasis,
     config: &crate::config::PdepRpaConfig,
 ) -> Result<Option<StoredPlan>, FerricError> {
-    use ferric_core::memory::plan::{Lifetime, MemoryPlan, WidthRule};
-    use ferric_tensors::store::{decide_all, storage_policy, StoragePolicy};
+    use ferric_tensors::store::{storage_policy, StoragePolicy};
     if config.run_diagnostics {
         return Ok(None);
     }
     let planes = crate::budget::EnergyRoutePlanes::AuxBasisLogDet;
     let (shape, charge, allowance) = crate::closed_shell_charge(mol, obs, dfbs, config, planes)?;
     let budget = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
-    let in_core_fits = charge.total <= budget;
-    match storage_policy()? {
+    // The route sets the panel width, so it is decided at the nominal worker
+    // count whatever the pool; the in-core run charges its live workers.
+    let in_core_need = in_core_need(shape, config, planes);
+    let in_core_fits = in_core_need <= budget;
+    let policy = storage_policy()?;
+    match policy {
         StoragePolicy::Memory => return Ok(None),
         StoragePolicy::Auto if in_core_fits => return Ok(None),
         _ => {}
     }
+    let live_fits = charge.total <= budget;
+    let plan = stored_plan(config, (shape, &charge, allowance), (in_core_need, budget));
+    match plan {
+        // No store plan holds the nominal workers' scratch, but the in-core
+        // loop holds this pool's: run it rather than refuse.
+        Err(_) if policy == StoragePolicy::Auto && live_fits => Ok(None),
+        p => p.map(Some),
+    }
+}
+
+/// What the in-core route needs at the nominal worker count
+/// ([`crate::energy::NOMINAL_PANEL_WORKERS`]).
+fn in_core_need(
+    shape: crate::budget::PeakEstimateShape,
+    config: &crate::config::PdepRpaConfig,
+    planes: crate::budget::EnergyRoutePlanes,
+) -> usize {
+    let nominal = crate::budget::PeakEstimateShape {
+        n_workers: crate::energy::NOMINAL_PANEL_WORKERS,
+        ..shape
+    };
+    let budget = ferric_core::memory::resolve_budget(config.memory_budget_bytes);
+    crate::closed_shell_charge_of(
+        nominal,
+        planes,
+        crate::frequency_loop_is_panelled(config),
+        (budget.bytes, budget.explicit_bytes()),
+    )
+    .0
+    .total
+}
+
+/// The store route's plan for a run whose in-core route needs `in_core_need`
+/// of the `budget` bytes ([`plan_stored_route`]).
+fn stored_plan(
+    config: &crate::config::PdepRpaConfig,
+    (shape, charge, allowance): (
+        crate::budget::PeakEstimateShape,
+        &crate::budget::ScanCharge,
+        crate::energy::PanelAllowance,
+    ),
+    (in_core_need, budget): (usize, usize),
+) -> Result<StoredPlan, FerricError> {
+    use ferric_core::memory::plan::{Lifetime, MemoryPlan, WidthRule};
+    use ferric_tensors::store::decide_all;
+    let in_core_fits = in_core_need <= budget;
     let (m, nvir) = (shape.naux, shape.nvir);
     let nov = shape.nocc.saturating_mul(nvir);
     let workers = crate::energy::panel_sizing_workers();
@@ -333,7 +382,7 @@ pub(crate) fn plan_stored_route(
         if numeric.source == BudgetSource::Nominal && !in_core_fits {
             let why = format!(
                 "the full-width loop needs {:.3} GB, more than the {:.3} GB budget",
-                charge.total as f64 / 1e9,
+                in_core_need as f64 / 1e9,
                 budget as f64 / 1e9
             );
             choices::record_changed(SITE, chosen, numeric, why);
@@ -347,12 +396,12 @@ pub(crate) fn plan_stored_route(
     plan.check()?;
     let ao_budget = budget.saturating_sub(plan.peak_bytes()).max(1);
     let _charge = ferric_core::memory::pool::reserve_global(plan.label(), plan.peak_bytes())?;
-    Ok(Some(StoredPlan {
+    Ok(StoredPlan {
         residency,
         width,
         ao_budget,
         _charge,
-    }))
+    })
 }
 
 /// The closed-shell aux-basis log-det dRPA energy on the store route `plan`:
@@ -412,6 +461,44 @@ mod tests {
     }
 
     const TIERS: [Tier; 3] = [Tier::Memory, Tier::Disk, Tier::Recompute];
+
+    /// Catches: the store route taken at eight threads and the in-core one at
+    /// one, on the same input and set budget, where only the scratch of the
+    /// live workers decides whether the in-core plan fits.
+    #[test]
+    fn the_storage_route_does_not_read_the_thread_count() {
+        let planes = crate::budget::EnergyRoutePlanes::AuxBasisLogDet;
+        let shape = |n_workers: usize| crate::budget::PeakEstimateShape {
+            naux: 400,
+            nocc: 10,
+            nvir: 60,
+            n_quad: 16,
+            n_workers,
+            n_keep: 400,
+            grid: None,
+            nao: 70,
+            need_inv_dielectric: false,
+        };
+        let mut live_differs = false;
+        for mb in 1..60usize {
+            let budget = mb << 20;
+            let config = crate::config::PdepRpaConfig {
+                memory_budget_bytes: Some(budget),
+                ..Default::default()
+            };
+            let fits = |n: usize| in_core_need(shape(n), &config, planes) <= budget;
+            assert_eq!(fits(1), fits(8), "{mb} MiB");
+            let live = |n: usize| {
+                let at = (budget, Some(budget));
+                crate::closed_shell_charge_of(shape(n), planes, true, at)
+                    .0
+                    .total
+                    <= budget
+            };
+            live_differs |= live(1) != live(8);
+        }
+        assert!(live_differs, "vacuous: the live charge decides the same");
+    }
 
     /// The panel-outer loop over a stored `B`, on every tier, gives the bits
     /// of the in-core frequency-outer loop at the same panel width, for a
