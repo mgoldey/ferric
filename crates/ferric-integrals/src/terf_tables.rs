@@ -4,8 +4,8 @@
 //! wins, whether or not it holds usable tables:
 //!
 //! 1. an explicit directory argument;
-//! 2. the environment variable [`TABLE_DIR_ENV`];
-//! 3. the process-wide default of [`set_default_table_dir`], which
+//! 2. the environment variable [`TABLE_DIR_ENV`](crate::terf_tables::TABLE_DIR_ENV);
+//! 3. the process-wide default of [`set_default_table_dir`](crate::terf_tables::set_default_table_dir), which
 //!    `import ferric` points at the `ferric-terf-tables` package when that is
 //!    installed.
 //!

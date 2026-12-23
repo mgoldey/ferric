@@ -3840,7 +3840,7 @@ mod tests {
         if ferric_testkit::pool::rerun_in_own_process() {
             return;
         }
-        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let _slot = ferric_testkit::pool::UnsetBudget::acquire();
         let (mol, obs, dfbs, rhf) = store_tests::water();
         let cfg = RiMp2Config::default();
         let run = |budget: usize| {

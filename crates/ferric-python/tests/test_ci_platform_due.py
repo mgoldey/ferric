@@ -72,6 +72,11 @@ def test_every_relevant_path_exists():
         assert (REPO / path).exists(), path
 
 
+@pytest.mark.parametrize("folder", ["terf-tables", "site", "plugins"])
+def test_folders_that_the_python_tests_read_are_relevant(folder):
+    assert folder in due.RELEVANT
+
+
 def test_the_workflow_runs_nightly_by_hand_and_when_called():
     triggers = PLATFORM.split("\non:\n", 1)[1].split("\n\n", 1)[0]
     assert re.findall(r"^  (\w+):", triggers, re.M) == [

@@ -78,7 +78,7 @@
 //! Every width ([`CsOpmp3Widths`](crate::opmp3_closed_shell::CsOpmp3Widths)) is a
 //! function of the shape and the numeric budget only, never of the tier or the
 //! thread count, so memory, disk and recompute give the same bits, at any
-//! thread count ([`decide_run`] records the runs whose free memory does not
+//! thread count ([`decide_run`](crate::third_order::decide_run) records the runs whose free memory does not
 //! hold those widths). Sums over aux rows run in blocks of [`GEMM_K_BLOCK`](ferric_tensors::einsum::GEMM_K_BLOCK)
 //! rows, so panels of whole blocks give the same bits at any width. On a budget
 //! where everything fits in memory the panels are the full extents (one panel

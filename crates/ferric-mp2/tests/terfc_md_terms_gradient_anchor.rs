@@ -9,10 +9,21 @@
 //! value kernel also drops the primitive triples of a shell triple whose
 //! proven bounds sum to at most the engine's precision (the primitive screen
 //! of `book/src/04-operators/02-terf-table-engine.md`). So they differ by
-//! rounding and by that screen. Nothing else changes: the Coulomb RHF, the
-//! Z-vector and the four-centre term do not touch the table engine, so both
-//! runs share the reference bit for bit
-//! and the gradients differ only through the terf/terfc integrals.
+//! rounding and by that screen. Nothing else changes: the Coulomb RHF and
+//! the four-centre term do not touch the table engine, so both runs share
+//! the reference bit for bit and the gradients differ only through the
+//! terf/terfc integrals.
+//!
+//! # Exact J/K
+//!
+//! Every case runs its reference on exact J/K. An RI-JK reference would hide
+//! the kernels behind its own rounding: the relaxed density differs in its
+//! last bits between the two runs, and the fitted J/K derivative amplifies
+//! that. Measured for benzene / 6-31G, frozen core 6: `max|Δg|` is 3.3e-13 to
+//! 8.1e-13 on RI-JK, depending on the OpenBLAS kernels alone (above 1e-12 on
+//! a CI runner), against 2e-14 to 5e-14 on exact J/K. The terfc gradient on
+//! an RI-JK reference is checked by finite differences in
+//! `terfc_rimp2_gradient_fd.rs`.
 //!
 //! # Bar (derived)
 //!
@@ -24,14 +35,30 @@
 //! `N ≈ naux · nbf² ≈ 2e6`) that is `2e-16 · 1.4e3 ≈ 3e-13` Ha/Bohr; the
 //! Z-vector solve passes it on with the conditioning of the orbital
 //! Hessian. The bar is `1e-12` Ha/Bohr per component. The screen is not in
-//! this estimate: its bound per integral times `N` does not guarantee the bar,
-//! which is checked, not proven, for it. The energy is a sum
-//! of the same kind over `B[P,ia]` and moves by less than one unit in the
-//! last place of `|E| ≈ 1e2`; its bar is `1e-12` Ha. Measured: `|ΔE| = 0`
-//! and `max|Δg|` 3.1e-15 (H2O), 3.5e-15 (CH3F), 3.4e-13 (benzene); both
-//! paths are deterministic (a repeated run is bit-identical). A kernel error
-//! (a wrong term, sign or offset) moves the integrals by `O(1)` of their
-//! size and the gradient by `1e-4` or more.
+//! this estimate: its bound per integral times `N` does not guarantee the bar.
+//! Measured on benzene, it does not show: with the screen off, at its
+//! `1e-14` and at `1e-12` per integral, `max|Δg|` stays between 2e-14 and
+//! 6e-14; at `1e-10` it is 9.5e-14. The energy is a sum of the same kind over
+//! `B[P,ia]` and moves by less than one unit in the last place of
+//! `|E| ≈ 1e2`; its bar is `1e-12` Ha. Measured: `|ΔE| = 0` and `max|Δg|`
+//! 4.5e-15 (H2O), 4.7e-15 (CH3F), 3.5e-14 (benzene); both paths are
+//! deterministic (a repeated run is bit-identical).
+//!
+//! # What makes this test fail (measured)
+//!
+//! - One wrong sign in the derivative kernel (the d/dA_x block of the
+//!   (d|pp) shell class): `max|Δg|` 4.1e-5 (H2O), 1.9e-3 (CH3F), 9.2e-3
+//!   (benzene).
+//! - One Hermite term dropped in the same block: 1.1e-6, 4.0e-6, 1.1e-4.
+//!   OH lies on the z axis, where the x gradient is zero by symmetry, and
+//!   does not move under either fault.
+//! - The value kernel's primitive screen loosened from `1e-14`: at `1e-9`
+//!   (largest error of one benzene integral 4.7e-11) the CH3F energy moves by
+//!   1.14e-12 Ha; at `1e-8` (1.2e-9) the gradients move by 1.2e-12 (benzene)
+//!   to 3.9e-12 (CH3F). At `1e-10` (5.5e-12) benzene passes. At the
+//!   production `1e-14` the largest error is 4.6e-16, so a screen that is
+//!   wrong by less than about `1e-10` per integral is not seen here;
+//!   `terfc_md_terms_vs_reference.rs` compares the integrals themselves.
 //!
 //! The switch is process-wide, so this file holds a single test.
 
@@ -64,20 +91,11 @@ fn exact() -> ScfJk {
     ScfJk::exact()
 }
 
-fn rijk() -> ScfJk {
-    ScfJk::rijk(ferric_scf::FitBasis::bundled("def2-universal-jkfit").unwrap())
-}
-
 fn bs(name: &str) -> BasisSet {
     basis::bundled(name).unwrap()
 }
 
-fn closed(
-    xyz: &'static str,
-    obs: &'static str,
-    fc: usize,
-    jk: ScfJk,
-) -> impl Fn() -> (f64, Array2<f64>) {
+fn closed(xyz: &'static str, obs: &'static str, fc: usize) -> impl Fn() -> (f64, Array2<f64>) {
     move || {
         let mol = Molecule::parse_xyz(xyz, 0, 1).unwrap();
         let ri = RiMp2Config {
@@ -91,7 +109,7 @@ fn closed(
             Operator::terfc(R0),
             &ri,
             None,
-            &jk,
+            &exact(),
             &mut ScfWarmStart::new(false),
         )
         .unwrap()
@@ -128,17 +146,11 @@ fn terfc_gradients_on_term_list_kernels_match_the_reference_kernels() {
     )
     .unwrap();
     let benzene: &'static str = Box::leak(benzene.into_boxed_str());
+    compare("H2O / cc-pVDZ", &closed(WATER, "cc-pvdz", 0));
+    compare("CH3F / cc-pVDZ, frozen core 2", &closed(CH3F, "cc-pvdz", 2));
     compare(
-        "H2O / cc-pVDZ, exact J/K",
-        &closed(WATER, "cc-pvdz", 0, exact()),
-    );
-    compare(
-        "CH3F / cc-pVDZ, frozen core 2",
-        &closed(CH3F, "cc-pvdz", 2, exact()),
-    );
-    compare(
-        "benzene / 6-31G, RI-JK, frozen core 6",
-        &closed(benzene, "6-31g", 6, rijk()),
+        "benzene / 6-31G, frozen core 6",
+        &closed(benzene, "6-31g", 6),
     );
     compare("OH doublet (UHF) / 6-31G", &|| {
         let mol = Molecule::parse_xyz(OH, 0, 2).unwrap();

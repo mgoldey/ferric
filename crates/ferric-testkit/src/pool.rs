@@ -14,7 +14,7 @@
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use ferric_core::memory::pool::clear_global;
+use ferric_core::memory::{pool::clear_global, ENV_LEGACY_ERI3, ENV_LEGACY_OOC, ENV_UNIFIED};
 
 /// The binary-wide lock behind [`CleanSlot`]. A poisoned lock (an earlier
 /// test panicked while holding it) is recovered, so one failure does not
@@ -33,7 +33,8 @@ pub fn pool_lock() -> MutexGuard<'static, ()> {
 /// Holds [`pool_lock`] and clears the global pool on acquire and on drop.
 ///
 /// It touches only the pool: it does not read, set or restore any environment
-/// variable. A test that sets one (`FERRIC_*`) must restore it itself.
+/// variable. A test that sets one (`FERRIC_*`) must restore it itself; a test of
+/// the unset budget takes an [`UnsetBudget`] instead.
 #[must_use = "the lock is released when the slot is dropped"]
 pub struct CleanSlot(#[allow(dead_code)] MutexGuard<'static, ()>);
 
@@ -48,6 +49,40 @@ impl CleanSlot {
 impl Drop for CleanSlot {
     fn drop(&mut self) {
         clear_global();
+    }
+}
+
+/// A [`CleanSlot`] with no memory budget set: the budget variables
+/// (`FERRIC_MEM_BUDGET_GB` and its two legacy names, which CI sets) are removed
+/// until it is dropped, so a test of the unset case states that case itself.
+///
+/// The environment belongs to the process: take it only in a test that runs
+/// alone, after [`rerun_in_own_process`] or in a single-test file of `tests/`.
+#[must_use = "the variables come back when it is dropped"]
+pub struct UnsetBudget {
+    was: [(&'static str, Option<std::ffi::OsString>); 3],
+    _slot: CleanSlot,
+}
+
+impl UnsetBudget {
+    pub fn acquire() -> Self {
+        let slot = CleanSlot::acquire();
+        let was = [ENV_UNIFIED, ENV_LEGACY_OOC, ENV_LEGACY_ERI3].map(|v| {
+            let old = std::env::var_os(v);
+            std::env::remove_var(v);
+            (v, old)
+        });
+        Self { was, _slot: slot }
+    }
+}
+
+impl Drop for UnsetBudget {
+    fn drop(&mut self) {
+        for (v, old) in &self.was {
+            if let Some(old) = old {
+                std::env::set_var(v, old);
+            }
+        }
     }
 }
 

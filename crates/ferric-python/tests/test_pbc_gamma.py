@@ -361,8 +361,11 @@ def test_nonpositive_rsgdf_budget_is_a_hard_error(h2, basis, bad):
 
 
 def test_tiny_rsgdf_budget_is_refused(h2, basis):
-    # ~11 bytes cannot hold the n x n matrices the builder reserves first.
-    with pytest.raises(RuntimeError, match="RsGdf"):
+    # memory_budget_gb bounds the whole run, so ~11 bytes are refused by its
+    # first step, the core Hamiltonian. The RS-GDF builder's own refusals:
+    # crates/ferric-pbc/tests/pbc_rsgdf.rs.
+    refusal = r"periodic_hcore n×n matrices .*320 bytes; 10 of the 10 byte budget"
+    with pytest.raises(RuntimeError, match=refusal):
         ferric.run_rhf_gamma(
             h2,
             _cubic_angstrom(A_BOHR),

@@ -148,7 +148,7 @@ $S^{ij,kl} = \tilde Q_{ij}^{\mathsf T}\tilde Q_{kl}$ (`pair_overlap`,
 `dlpno_ccsd_kernel.rs`) this is $S^{ij,kl}\,\tilde t^{kl}\,(S^{ij,kl})^{\mathsf T}$,
 and the iteration is
 
-$$\tilde R^{ij} = \tilde V^{ij} + \sum_{k\le l} S^{ij,kl}\Big[(ik|jl)\,\tilde t^{kl} + (1-\delta_{kl})(il|jk)\,\tilde t^{kl\,\mathsf T}\Big](S^{ij,kl})^{\mathsf T},\qquad
+$$\tilde R^{ij} = \tilde V^{ij} + \sum_{k\le l} S^{ij,kl}\Big[(ik|jl)\,\tilde t^{kl} + (1-\delta_{kl})(il|jk)\,\tilde t^{kl\,\mathsf T}\Big]\,(S^{ij,kl})^{\mathsf T},\qquad
 \tilde t^{ij} \leftarrow -\tilde R^{ij} / \tilde\Delta^{ij},$$
 
 $$E_c = \sum_{i\le j} (2-\delta_{ij}) \sum_{\tilde a\tilde b} \tilde V^{ij}_{\tilde a\tilde b}\big(2\tilde t^{ij}_{\tilde a\tilde b}-\tilde t^{ij}_{\tilde b\tilde a}\big),\qquad \tilde V^{ij} = \tilde Q_{ij}^{\mathsf T}\,(ia|jb)\,\tilde Q_{ij}.$$

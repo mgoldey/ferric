@@ -1,14 +1,16 @@
 //! The numerical choices of a run: which route, storage precision, subspace
-//! or width each site took from its [`numeric_budget`](super::numeric_budget),
+//! or width each site took from its `numeric_budget`,
 //! and which of them live memory forced it to change.
 //!
 //! A choice made from the numeric budget repeats on any machine; one that live
 //! memory changed does not, so it is printed and recorded. The record lives in
-//! the process pool ([`MemoryPool`](super::pool::MemoryPool)), one per run, and the
+//! the process pool ([`MemoryPool`](crate::memory::pool::MemoryPool)), one per run, and the
 //! certificate carries it
 //! ([`Certificate::with_run_choices`](crate::certificate::Certificate::with_run_choices)).
 //! With no pool installed nothing is kept (a changed choice is still printed).
 //! Calls that share one pool share one record.
+
+use std::borrow::Cow;
 
 use super::{pool, BudgetResolution, BudgetSource};
 
@@ -16,7 +18,7 @@ use super::{pool, BudgetResolution, BudgetSource};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
     /// What was decided, e.g. `"eri-auto"`.
-    pub site: &'static str,
+    pub site: Cow<'static, str>,
     /// What it took.
     pub chosen: String,
     /// The budget it was decided from.
@@ -66,7 +68,7 @@ impl Choice {
 /// Record that `site` took `chosen`, decided from `budget`.
 pub fn record(site: &'static str, chosen: impl Into<String>, budget: BudgetResolution) {
     keep(Choice {
-        site,
+        site: site.into(),
         chosen: chosen.into(),
         budget,
         narrowed: None,
@@ -86,7 +88,7 @@ pub fn record_narrowed(
     why: impl Into<String>,
 ) {
     let choice = Choice {
-        site,
+        site: site.into(),
         chosen: chosen.into(),
         budget,
         narrowed: Some(why.into()),
@@ -111,7 +113,7 @@ pub fn record_changed(
     why: impl Into<String>,
 ) {
     let choice = Choice {
-        site,
+        site: site.into(),
         chosen: chosen.into(),
         budget,
         narrowed: None,
@@ -142,7 +144,7 @@ pub fn record_fitted(
     why: impl Into<String>,
 ) {
     let choice = Choice {
-        site,
+        site: site.into(),
         chosen: chosen.into(),
         budget,
         narrowed: None,
@@ -158,13 +160,13 @@ pub const MORE_MEMORY: &str = "A run with more memory can differ in the last dig
 
 /// Print `c` and what it means, once per process for each site and choice.
 fn say_once(c: &Choice, effect: &str) {
-    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<(&'static str, String)>>> =
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<(Cow<'static, str>, String)>>> =
         std::sync::Mutex::new(None);
     let first = SEEN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(Default::default)
-        .insert((c.site, c.chosen.clone()));
+        .insert((c.site.clone(), c.chosen.clone()));
     if first {
         eprintln!("ferric WARNING [{}]: {}. {effect}", c.site, c.describe());
     }
@@ -181,6 +183,31 @@ fn keep(c: Choice) {
             None => all.push(c),
         });
     }
+}
+
+/// Run `f`, a stage that only starts the calculation the record describes (the
+/// fitted pre-stage of an exact SCF), and keep the choices it records under
+/// `"<stage> <site>"`: what it chose can still move the last digits, but it is
+/// not how the calculation itself was done.
+pub fn in_stage<R>(stage: &str, f: impl FnOnce() -> R) -> R {
+    let Some(pool) = pool::global() else {
+        return f();
+    };
+    let before = pool.with_choices(std::mem::take);
+    let out = f();
+    for mut c in pool.with_choices(|all| std::mem::replace(all, before)) {
+        c.site = format!("{stage} {}", c.site).into();
+        keep(c);
+    }
+    out
+}
+
+/// Record the choices of an earlier run whose result this one uses (an SCF
+/// reference read from a file), so this run's certificate names them as the
+/// run that made them did. Nothing is printed: a choice live memory changed
+/// is a certificate warning.
+pub fn restore(choices: Vec<Choice>) {
+    choices.into_iter().for_each(keep);
 }
 
 /// The choices recorded in the process pool so far, in the order first made;

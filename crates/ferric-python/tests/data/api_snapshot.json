@@ -8965,7 +8965,7 @@
     "name": "r0"
    },
    {
-    "default": "64",
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "direct_block"
    },
@@ -8973,6 +8973,11 @@
     "default": "'B(P|pq)'",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "what"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "build_rows"
    }
   ],
   "dressed_mo_blocks": [
@@ -9960,6 +9965,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "out"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
    }
   ],
   "ri_ladder_scratch_elems": [
@@ -10048,6 +10058,16 @@
     "default": "1",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "wave"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "minus_left"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "minus_right"
    }
   ],
   "ri_store_pack_elems": [
@@ -15464,6 +15484,11 @@
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "reference"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
    },
    {
@@ -16667,6 +16692,11 @@
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "n_quad"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
    }
   ],
@@ -17610,6 +17640,11 @@
     "default": "False",
     "kind": "KEYWORD_ONLY",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "False",
+    "kind": "KEYWORD_ONLY",
+    "name": "energy_only"
    },
    {
     "default": "None",

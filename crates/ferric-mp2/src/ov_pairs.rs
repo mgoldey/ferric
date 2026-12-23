@@ -2,8 +2,8 @@
 //! `B(P|ia)` panels on the tensor store.
 //!
 //! A pair-local method (per-pair natural orbitals, pair screening) needs each
-//! pair's `nvir × nvir` integral block once, to compress it. [`ov_pair_blocks`]
-//! hands them out from the RI-MP2 pair loop ([`ov_pair_loop`]), so no
+//! pair's `nvir × nvir` integral block once, to compress it. [`ov_pair_blocks`](crate::ov_pairs::ov_pair_blocks)
+//! hands them out from the RI-MP2 pair loop ([`ov_pair_loop`](crate::mo_factors::ov_pair_loop)), so no
 //! `o²v²` array is ever formed: the factor lives where the budget and the
 //! storage policy put it, and one worker holds the blocks of one `i`.
 

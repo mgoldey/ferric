@@ -337,7 +337,7 @@ struct OpenJob {
     output: Output,
 }
 
-/// Where the stores of a run live, in the order of [`BLOCKS`] and per spin.
+/// Where the stores of a run live, in the order of `BLOCKS` and per spin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UMp3Tiers {
     /// `T1` per block (memory or disk).

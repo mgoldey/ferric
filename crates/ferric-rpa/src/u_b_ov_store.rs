@@ -20,7 +20,7 @@
 //!
 //! # Plan
 //!
-//! One [`UStorePlan`] decides every factor that is alive at once: both spins,
+//! One [`UStorePlan`](crate::u_b_ov_store::UStorePlan) decides every factor that is alive at once: both spins,
 //! and for a terf scan the held Coulomb pair beside the terfc one. Panel
 //! height, frequency panel width and the first batch of frequencies follow
 //! (shape, budget) alone, so the tier changes no bit. Per stage it charges

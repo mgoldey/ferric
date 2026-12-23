@@ -34,10 +34,10 @@
 //! ([`pool::MemoryPool::set_budget_bytes`](crate::memory::pool::MemoryPool::set_budget_bytes)) and ranks just below `explicit`,
 //! so a call that passes `None` sees it too.
 //!
-//! The auto tier is read once per process and kept ([`resolve_budget`]), so a
+//! The auto tier is read once per process and kept ([`resolve_budget`](crate::memory::resolve_budget)), so a
 //! run is consistent with itself. Admission still reads live memory: the pool
 //! is opened at the smaller of the kept and the live figure, and
-//! [`budget_left_now`] is live.
+//! [`budget_left_now`](crate::memory::budget_left_now) is live.
 //!
 //! # Admission and numerical choices
 //!
@@ -45,10 +45,10 @@
 //! it may decide only what cannot change a number: whether a job is admitted,
 //! and which storage tier (memory, disk, recompute) holds a tensor. A route,
 //! a storage precision, a subspace size or a width that cuts a sum is decided
-//! from the shape and [`numeric_budget`]: the set budget, else the fixed
-//! [`NOMINAL_BUDGET_BYTES`]. When live memory cannot take that choice, the
+//! from the shape and [`numeric_budget`](crate::memory::numeric_budget): the set budget, else the fixed
+//! [`NOMINAL_BUDGET_BYTES`](crate::memory::NOMINAL_BUDGET_BYTES). When live memory cannot take that choice, the
 //! data moves to disk or is recomputed; only where that is impossible does
-//! the choice change, and [`choices`] then records it.
+//! the choice change, and [`choices`](crate::memory::choices) then records it.
 //!
 //! # Under MPI
 //!
@@ -266,6 +266,23 @@ impl BudgetSource {
             BudgetSource::Device => "GPU ([gpu] memory_gb, else 80% of the card)",
         }
     }
+
+    /// The source whose [`Self::label`] is `label`, for a record read back
+    /// from a file; `None` when no source has it.
+    pub fn from_label(label: &str) -> Option<Self> {
+        [
+            BudgetSource::Explicit,
+            BudgetSource::UnifiedEnv,
+            BudgetSource::LegacyOocEnv,
+            BudgetSource::LegacyEri3Env,
+            BudgetSource::AutoDetected,
+            BudgetSource::Fallback,
+            BudgetSource::Nominal,
+            BudgetSource::Device,
+        ]
+        .into_iter()
+        .find(|s| s.label() == label)
+    }
 }
 
 /// A resolved budget plus the source it came from.
@@ -334,7 +351,7 @@ fn env_gib_bytes(var: &str) -> Option<usize> {
 /// agreed ones, the same on every rank.
 ///
 /// With `explicit` unset, the budget the run was opened with counts as the
-/// explicit one ([`run_or`]). The auto-detected tier is the first reading of
+/// explicit one (`run_or`). The auto-detected tier is the first reading of
 /// this process, kept: it does not fall as the process allocates or as other
 /// jobs come and go. It may decide admission and storage tiers only; size
 /// anything that can change a number from [`numeric_budget`].

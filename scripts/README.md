@@ -251,6 +251,9 @@ box-lease run --label ledger -- scripts/check_anchor_mutations.py --scratch DIR 
 - `ci_platform_due.py` lets the nightly `platform-tests.yml` skip when nothing
   relevant changed since the last commit both systems tested.
 - `ci-pytest-shard.sh` runs one shard of the Python suite, on any system.
+- `ci-blas-coretype.sh` is sourced by CI steps that run NumPy: where a forced
+  `OPENBLAS_CORETYPE` crashes NumPy's OpenBLAS, `ci-blas/` gives it to the
+  system's library alone.
 
 ## What belongs in git
 
