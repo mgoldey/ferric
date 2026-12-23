@@ -22,8 +22,7 @@
 //!   IS `naux / block_p`.
 //!
 //! k-blocking a reduction is a float reassociation: it is a coarse pairwise
-//! summation whose grouping changes the rounding. `three_index_source.rs`'s
-//! `DRESS_ROW_BLOCK` measured ~7e-15 per odd-vs-even split on this hardware.
+//! summation whose grouping changes the rounding.
 //!
 //! So the same molecule, basis and `[memory] budget_gb` returned different last
 //! digits under `RAYON_NUM_THREADS=1` and `RAYON_NUM_THREADS=12` — the energy
