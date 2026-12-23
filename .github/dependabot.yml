@@ -11,11 +11,11 @@ updates:
     schedule:
       interval: monthly
     groups:
-      # A 0.x "minor" bump can break the API, and these move in lockstep.
-      pyo3:
-        patterns: ["pyo3*", "numpy"]
+      # A 0.x "minor" bump can break the API, and these move in lockstep: the
+      # numpy crate names the ndarray versions it accepts and the pyo3 version
+      # it is built for, so the three cannot move separately.
       ndarray:
-        patterns: ["ndarray*"]
+        patterns: ["ndarray*", "pyo3*", "numpy"]
       cargo-minor-patch:
         patterns: ["*"]
         exclude-patterns: ["pyo3*", "numpy", "ndarray*"]
