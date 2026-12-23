@@ -34,7 +34,8 @@ pub fn use_terf_tables_in(root: &Path) -> PathBuf {
         let dir = set.clone().unwrap_or_else(|| root.join("terf-tables"));
         assert!(
             dir.join("16_4_2.bin").is_file(),
-            "no terfc tables in {}",
+            "no terfc tables in {}: they are committed, so unset {var} to use the \
+             checkout's, and restore missing files with `git checkout -- terf-tables`",
             dir.display()
         );
         if set.is_none() {

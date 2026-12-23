@@ -3158,8 +3158,6 @@ jobs:
         # step adds is the line coverage of ferric's Python files, and Python
         # 3.11 against the shards' 3.12. Blocking: under continue-on-error 13
         # tests failed here every night and nothing showed it.
-        env:
-          FERRIC_REQUIRE_TERF_TABLES: "1"
         run: |
           uv run --no-sync pytest crates/ferric-python/tests/ --ignore=crates/ferric-python/tests/test_derivation_scripts.py \
             --cov=ferric --cov-report=lcov:python-ext-coverage.lcov -q
