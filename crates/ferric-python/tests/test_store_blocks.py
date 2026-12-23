@@ -88,7 +88,8 @@ def test_sum_blocks_keep_their_block_at_every_budget_that_holds_one():
     assert len({total(c) for c in cuts}) == 1
     # One sum per held span instead differs: the terms are not benign.
     held = {
-        sum(float(np.add.accumulate(terms[a:b])[-1]) for a, b in c.spans()) for c in cuts
+        sum(float(np.add.accumulate(terms[a:b])[-1]) for a, b in c.spans())
+        for c in cuts
     }
     assert len(held) > 1
     tight = ferric.SumBlocks(1000, 10 * 8, 8, block=64)

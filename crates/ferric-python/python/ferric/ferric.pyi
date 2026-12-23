@@ -10088,9 +10088,7 @@ def cs_ccsd_plan(
     MemoryBudgetError when nothing the storage policy allows fits."""
     ...
 
-def cs_t_plan(
-    shape: tuple[int, int, int, int], budget_bytes: int
-) -> dict[str, Any]:
+def cs_t_plan(shape: tuple[int, int, int, int], budget_bytes: int) -> dict[str, Any]:
     """The plan the closed-shell (T) triples would run under ``budget_bytes``,
     from the shape ``(no, nv, nbas, naux)`` alone: the ``Residency`` ``ovvv``
     of the ``(kd|ac)`` integrals, ``ovvv_panel_reads`` (panels one run reads,
@@ -11980,9 +11978,7 @@ class VecHistory:
     def combine(
         self, c: Sequence[float], slots: Sequence[int]
     ) -> NDArray[np.float64]: ...
-    def project_out(
-        self, x: NDArray[np.float64], panel: int
-    ) -> NDArray[np.float64]:
+    def project_out(self, x: NDArray[np.float64], panel: int) -> NDArray[np.float64]:
         """The rows of ``x`` less their projection on the entries ``V``,
         ``x - (x @ V.T) @ V``: one block Gram-Schmidt pass by GEMMs over panels
         of ``panel`` entries, each removed before the next is applied."""
