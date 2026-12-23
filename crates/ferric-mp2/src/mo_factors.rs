@@ -18,9 +18,10 @@
 //! and a dense tensor gives the bits [`crate::mo_transform::DressedRi`]
 //! always gave (chunks of `MO_STREAM_CHUNK` from row 0).
 
-use crate::rimp2::{mo_transform_pairs_into, mo_transform_rows, DressRows};
+use crate::rimp2::{mo_transform_pairs_into, DressRows};
 use ferric_core::FerricError;
 use ferric_integrals::three_index_source::ThreeIndexSource;
+use ferric_tensors::grid::Grid;
 use ferric_tensors::store::{PanelStore, Panels, Residency, Tier};
 use ndarray::{
     s, Array2, ArrayBase, ArrayView2, ArrayView3, ArrayViewMut2, CowArray, DataMut, Ix2, OwnedRepr,
@@ -34,12 +35,36 @@ pub struct MoPair<'a> {
     pub left: &'a Array2<f64>,
     /// Right MO coefficients `(nao, nright)`.
     pub right: &'a Array2<f64>,
+    /// Left orbitals per GEMM ([`Self::in_left_blocks`]).
+    left_grid: Grid,
 }
 
 impl<'a> MoPair<'a> {
     /// `(left, right)`.
     pub fn new(left: &'a Array2<f64>, right: &'a Array2<f64>) -> Self {
-        MoPair { left, right }
+        let left_grid = Grid::new(left.ncols(), left.ncols());
+        MoPair {
+            left,
+            right,
+            left_grid,
+        }
+    }
+
+    /// Transform and dress `block` left orbitals at a time, counted from this
+    /// pair's first, each block in GEMMs of its own. A panel of whole blocks
+    /// then runs the calls the whole tensor runs for those orbitals, with the
+    /// same extents, so the panel height changes no bit on any BLAS kernel.
+    #[must_use]
+    pub fn in_left_blocks(self, block: usize) -> Self {
+        MoPair {
+            left_grid: Grid::new(self.left.ncols(), block),
+            ..self
+        }
+    }
+
+    /// The left orbitals `[l0, l1)` of each set of GEMMs.
+    pub(crate) fn left_blocks(&self) -> impl Iterator<Item = (usize, usize)> {
+        self.left_grid.blocks()
     }
 
     /// Columns of the flattened block.
@@ -49,14 +74,17 @@ impl<'a> MoPair<'a> {
 }
 
 /// For each pair, the first pair with the same (one and the same array) left
-/// coefficients: pairs that share them (`ov` and `oo` share `c_occ`) share the
+/// coefficients in the same blocks: pairs that share them (`ov` and `oo` share `c_occ`) share the
 /// first half-transform `c_leftᵀ (Q|μν)` of each row
 /// ([`crate::rimp2::mo_transform_pairs_into`]).
 pub(crate) fn shared_left(pairs: &[MoPair<'_>]) -> Vec<usize> {
     (0..pairs.len())
         .map(|k| {
             (0..k)
-                .find(|&j| std::ptr::eq(pairs[j].left, pairs[k].left))
+                .find(|&j| {
+                    std::ptr::eq(pairs[j].left, pairs[k].left)
+                        && pairs[j].left_grid == pairs[k].left_grid
+                })
                 .unwrap_or(k)
         })
         .collect()
@@ -143,8 +171,18 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
 
     fn dress_into(&mut self, q0: usize, k: usize, mo: ArrayView2<'_, f64>) {
         let q1 = q0 + mo.nrows();
-        self.dress
-            .chunk(self.m, self.band, (q0, q1), &mo, self.out[k].view_mut());
+        let mut dress = |cols: std::ops::Range<usize>| {
+            let out = self.out[k].slice_mut(s![.., cols.clone()]);
+            let mo = mo.slice(s![.., cols]);
+            self.dress.chunk(self.m, self.band, (q0, q1), &mo, out);
+        };
+        match self.pairs.get(k) {
+            Some(p) => {
+                let nr = p.right.ncols();
+                p.left_blocks().for_each(|(l0, l1)| dress(l0 * nr..l1 * nr));
+            }
+            None => dress(0..self.widths[k]),
+        }
     }
 
     fn flush(&mut self) {
@@ -168,7 +206,9 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
         let pairs = self.pairs;
         let whole = |k: usize, r: std::ops::Range<usize>| {
             let rows = ao.slice(s![r, .., ..]);
-            CowArray::from(mo_transform_rows(rows, pairs[k].left, pairs[k].right))
+            let mut mo = Array2::zeros((rows.shape()[0], pairs[k].width()));
+            mo_transform_pairs_into(rows, &pairs[k..=k], &mut [mo.view_mut()]);
+            CowArray::from(mo)
         };
         let shared = shared_left(pairs).iter().enumerate().any(|(k, &l)| k != l);
         self.feed_with(q0, ao.shape()[0], (!shared).then_some(whole), |r, outs| {
@@ -229,7 +269,9 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
             let take = (self.chunk - at % self.chunk).min(n - r);
             let end = at + take;
             let closes = end.is_multiple_of(self.chunk) || end == self.m.ncols();
-            let direct = mo_of.as_ref().filter(|_| self.pend_len == 0 && closes);
+            // Once a chunk buffer exists it takes every chunk, so a pass
+            // holds one chunk, not a second beside it.
+            let direct = mo_of.as_ref().filter(|_| self.pend.is_empty() && closes);
             if let Some(mo_of) = direct {
                 // The rest of a global chunk (or of the aux basis, whose last
                 // chunk is short) lies inside this block: dress it directly.
@@ -539,23 +581,79 @@ pub fn rows_residency(
     resident: usize,
     budget: usize,
 ) -> Result<Residency, FerricError> {
-    let RowPanelShape {
-        rows,
-        cols,
-        align,
-        live,
-        recomputable,
-    } = shape;
-    use ferric_core::memory::plan::{Lifetime, MemoryPlan, WidthRule};
-    let align = align.max(1);
-    let row_bytes = cols.saturating_mul(8).max(1);
-    let avail = budget.saturating_sub(resident);
-    let panel_rows = if rows.saturating_mul(row_bytes) <= avail {
-        rows.max(1)
+    let whole = shape.rows.saturating_mul(shape.row_bytes());
+    let panel_rows = if whole <= budget.saturating_sub(resident) {
+        shape.rows.max(1)
     } else {
-        let w = WidthRule::up_to(rows.max(1)).width_within(avail, live.max(1) * row_bytes);
-        (w / align * align).max(align).min(rows.max(1))
+        shape.panel_within(budget.saturating_sub(resident))
     };
+    Ok(place_rows(label, shape, panel_rows, resident, budget)?.0)
+}
+
+/// [`rows_residency`] with the bytes to charge for it: the whole tensor in
+/// memory, else every panel that is live at once.
+///
+/// A tensor that leaves memory (the storage policy can move one that fits) is
+/// read in panels, and its height is then the one whose live panels fit. Only
+/// for a tensor on a fixed grid of rows, whose bits do not follow the height.
+pub(crate) fn rows_placement(
+    label: &str,
+    shape: RowPanelShape,
+    resident: usize,
+    budget: usize,
+) -> Result<(Residency, usize), FerricError> {
+    let avail = budget.saturating_sub(resident);
+    let whole = shape.rows.saturating_mul(shape.row_bytes());
+    let narrow = shape.panel_within(avail);
+    if whole <= avail {
+        let placed = place_rows(label, shape, shape.rows.max(1), resident, budget)?;
+        if placed.0.tier == Tier::Memory || narrow >= shape.rows {
+            return Ok(placed);
+        }
+    }
+    place_rows(label, shape, narrow, resident, budget)
+}
+
+/// `budget` narrowed to what the pool has free beside `charged` bytes of it
+/// that this run already holds.
+pub(crate) fn budget_in_pool(budget: usize, charged: usize) -> usize {
+    match ferric_core::memory::pool::global_available_bytes() {
+        Some(free) => budget.min(charged.saturating_add(free)),
+        None => budget,
+    }
+}
+
+impl RowPanelShape {
+    fn row_bytes(&self) -> usize {
+        self.cols.saturating_mul(8).max(1)
+    }
+
+    /// The widest multiple of `align` rows whose `live` panels fit in `avail`
+    /// bytes, at least one `align`.
+    fn panel_within(&self, avail: usize) -> usize {
+        use ferric_core::memory::plan::WidthRule;
+        let (rows, align) = (self.rows.max(1), self.align.max(1));
+        let per_row = self.live.max(1).saturating_mul(self.row_bytes());
+        let w = WidthRule::up_to(rows).width_within(avail, per_row);
+        // Every row is whole blocks too, however short the last block is.
+        if w >= rows {
+            return rows;
+        }
+        (w / align * align).max(align).min(rows)
+    }
+}
+
+/// The tier of `shape` in panels of `panel_rows`, and what it holds in bytes.
+fn place_rows(
+    label: &str,
+    shape: RowPanelShape,
+    panel_rows: usize,
+    resident: usize,
+    budget: usize,
+) -> Result<(Residency, usize), FerricError> {
+    use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+    let RowPanelShape { rows, cols, .. } = shape;
+    let row_bytes = shape.row_bytes();
     let need = rows.saturating_mul(row_bytes).saturating_add(resident);
     note_row_panels(need, panel_rows, rows.max(1));
     let mut plan = MemoryPlan::with_budget_bytes(budget, label);
@@ -564,18 +662,22 @@ pub fn rows_residency(
         resident / 8,
         Lifetime::Resident,
     );
+    let held = plan.peak_bytes();
     if panel_rows < rows {
+        // `decide_all` counts the two panels a disk store reads.
+        let panels = shape.live.saturating_sub(2).max(1);
         plan.reserve(
-            &format!("{label}: panel being read or produced ({panel_rows} rows)"),
-            panel_rows.saturating_mul(cols),
+            &format!("{label}: {panels} panel(s) being produced or copied ({panel_rows} rows)"),
+            panels.saturating_mul(panel_rows).saturating_mul(cols),
             Lifetime::Transient,
         );
     }
     let mut want = ferric_tensors::store::StoreWant::new(label, rows, cols, panel_rows);
-    if recomputable {
+    if shape.recomputable {
         want = want.recomputable();
     }
-    Ok(ferric_tensors::store::decide_all(&mut plan, &[want])?[0])
+    let residency = ferric_tensors::store::decide_all(&mut plan, &[want])?[0];
+    Ok((residency, plan.peak_bytes().saturating_sub(held)))
 }
 
 /// The block `B[P, l, r]` for `l` in `lrows` and `r` in `rcols` of a
@@ -648,7 +750,9 @@ pub type SharedSource = std::cell::RefCell<Option<ThreeIndexSource>>;
 /// panel at a time (one pass per panel, `c_left[:, l0..l1]`), and a
 /// [`Tier::Recompute`] factor again on every read. Narrower panels change the
 /// shapes of the transform and dressing GEMMs, so `residencies[k].panel_rows`
-/// must follow (shape, budget) alone (the tier then changes no bit).
+/// must follow (shape, budget) alone (the tier then changes no bit), unless the
+/// pair is cut by [`MoPair::in_left_blocks`]: then no panel of whole blocks
+/// changes a bit, and one that cuts a block is an error.
 pub fn ov_panels<'p>(
     src: &'p SharedSource,
     m: &'p Array2<f64>,
@@ -722,6 +826,14 @@ pub fn ov_panels_by<'p>(
         if slot.is_none() {
             let pair = pairs[k];
             let (nl, nr) = (pair.left.ncols(), pair.right.ncols());
+            let grid = pair.left_grid;
+            let h = residencies[k].panel_rows;
+            if grid.block() < nl && !grid.is_whole(0, h) {
+                return Err(FerricError::General(format!(
+                    "{what}: panels of {h} rows cut the {}-row GEMM blocks",
+                    grid.block()
+                )));
+            }
             let blocks = blocks.clone();
             *slot = Some(Panels::build(
                 nl,
@@ -734,7 +846,11 @@ pub fn ov_panels_by<'p>(
                     let panel = view.as_slice_mut().expect("a whole panel is contiguous");
                     let b = ArrayViewMut2::from_shape((naux, n * nr), panel)
                         .map_err(|e| FerricError::General(format!("dressed panel: {e}")))?;
-                    blocks(&[MoPair::new(&left, pair.right)], vec![b])
+                    let mut panel = MoPair::new(&left, pair.right);
+                    if grid.block() < nl {
+                        panel = panel.in_left_blocks(grid.block());
+                    }
+                    blocks(&[panel], vec![b])
                 },
             )?);
         }
@@ -1143,6 +1259,7 @@ pub fn mo_blocks_dense(eri3_ao: ArrayView3<'_, f64>, pairs: &[MoPair<'_>]) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rimp2::mo_transform_rows;
     use ndarray::Array3;
 
     /// The source and the streamed tensor fit the budget together at every

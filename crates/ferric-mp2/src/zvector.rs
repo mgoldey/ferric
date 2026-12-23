@@ -267,24 +267,39 @@ pub(crate) fn lagrangian_imat_timed(
     let c = rhf.mos_r();
 
     // RI-MP2 Lagrangian matrix Imat (all-MO), from the shared x_ov / b_full.
-    // b_full and its AO source share what the intermediates, x_ov and its
-    // transpose (`imat_shared_bytes`, the same size) leave.
-    let (source, residency) = crate::oo_rimp2::BFullSource::build_with_b_full(
+    // b_full and its AO source share what the intermediates, x_ov and one
+    // worker of the loops below leave: those have no smaller tier, so they are
+    // charged first, and the worker's room is handed to the loops in turn.
+    let explicit = inter.memory_budget_bytes;
+    let x_bytes = match inter.x_ov_given {
+        Some(_) => 0,
+        None => imat_shared_bytes(inter.naux, nocc, nvir),
+    };
+    let one_worker = x_ov_width(inter.naux, nocc, nvir, explicit)
+        .bytes_at(1)
+        .max(imat_width(inter.naux, &orb, explicit).bytes_at(1));
+    let _x_charge = crate::rimp2::charge_mo_side("MP2 Lagrangian x_ov", x_bytes)?;
+    let worker_room = crate::rimp2::charge_mo_side("MP2 Lagrangian worker", one_worker)?;
+    let (source, mut placed) = crate::oo_rimp2::BFullSource::build_with_b_full(
         (prep, dfbs, op),
         metric,
         c.ncols(),
         inter
             .resident_bytes()
-            .saturating_add(imat_shared_bytes(inter.naux, nocc, nvir).saturating_mul(2)),
+            .saturating_add(x_bytes)
+            .saturating_add(one_worker),
         budget_bytes,
     )?;
     let mut b_full = acc.time("zvec: b_full (P|pq) transform", || {
-        source.panels(c, &residency)
+        source.panels(c, &placed.residency)
     })?;
+    source.release_after_build(&mut placed);
+    drop(worker_room);
     let x_ov = acc.time("zvec: x_ov", || inter.x_ov())?;
     let imat = acc.time("zvec: Imat", || {
-        let width = imat_width(inter.naux, &orb, inter.memory_budget_bytes);
-        let _charge = width.charge_soft(IMAT_WIDTH, b_full.rows().div_ceil(IMAT_ROW_BLOCK));
+        let width = imat_width(inter.naux, &orb, explicit);
+        let blocks = b_full.rows().div_ceil(IMAT_ROW_BLOCK);
+        let _charge = width.charge("MP2 Lagrangian Imat workers", IMAT_WIDTH, blocks)?;
         build_imat_ri_panels(&x_ov, &mut b_full, &orb, width)
     })?;
     Ok(imat)

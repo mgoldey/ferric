@@ -974,11 +974,17 @@ pub(crate) fn mo_transform_pairs_into(
             // nocc=15 vs nvir=393). PySCF's ao2mo (nr_ao2mo.c), Psi4's DFMP2
             // form_Aia and NWChem's XF3cI_Step12b also take the occupied index
             // first, as does the SCF DF-K build (df_k.rs, build_from_occ_impl).
-            let half = p.left.t().dot(&rows.slice(ndarray::s![q, .., ..]));
-            for k in (first..pairs.len()).filter(|&k| lead[k] == first) {
-                let mo = half.dot(pairs[k].right); // (nleft, nright)
-                let flat = mo.into_shape_with_order(outs[k].len());
-                outs[k].assign(&flat.expect("a GEMM result is contiguous"));
+            for (l0, l1) in p.left_blocks() {
+                let left = p.left.slice(ndarray::s![.., l0..l1]);
+                let half = left.t().dot(&rows.slice(ndarray::s![q, .., ..]));
+                for k in (first..pairs.len()).filter(|&k| lead[k] == first) {
+                    let nr = pairs[k].right.ncols();
+                    let mo = half.dot(pairs[k].right); // (l1 - l0, nright)
+                    let flat = mo.into_shape_with_order((l1 - l0) * nr);
+                    outs[k]
+                        .slice_mut(ndarray::s![l0 * nr..l1 * nr])
+                        .assign(&flat.expect("a GEMM result is contiguous"));
+                }
             }
         }
     };
@@ -2674,7 +2680,7 @@ impl Mp2Intermediates {
             None => {
                 use crate::zvector::{build_x_ov_weighted_panels, x_ov_width, X_OV_WIDTH};
                 let width = x_ov_width(self.naux, self.nocc, self.nvir, self.memory_budget_bytes);
-                let _charge = width.charge_soft(X_OV_WIDTH, self.nocc);
+                let _charge = width.charge("RI-MP2 x_ov workers", X_OV_WIDTH, self.nocc)?;
                 std::borrow::Cow::Owned(build_x_ov_weighted_panels(
                     &mut self.t2_panels()?,
                     &self.b_ov,
@@ -2693,13 +2699,14 @@ impl Mp2Intermediates {
         self.t2.panels(&self.b_ov)
     }
 
-    /// Bytes these intermediates hold in memory: the `B` blocks, the
-    /// densities and the amplitudes when they are a memory store.
+    /// Bytes these intermediates hold in memory: the `B` blocks, the metric
+    /// factor, the densities and the amplitudes when they are a memory store.
     pub fn resident_bytes(&self) -> usize {
         let elems = [
             Some(self.b_ov.len()),
             self.b_oo.as_ref().map(Array2::len),
             self.b_vv.as_ref().map(Array2::len),
+            Some(self.v_inv_sqrt.len()),
             Some(self.p_oo.len() + self.p_vv.len()),
             Some(self.t2.memory_elems()),
         ];
@@ -2752,11 +2759,11 @@ impl Mp2Intermediates {
             self.p_oo *= c_ss;
             self.p_vv *= c_ss;
         } else {
-            let (os_oo, os_vv) = crate::oo_rimp2::pair_density_panels(
-                &mut self.t2_panels()?,
-                self.nocc,
-                self.nvir,
+            let (os_oo, os_vv) = self.t2.densities(
+                &self.b_ov,
                 crate::oo_rimp2::PairDensity::OppositeSpin,
+                self.resident_bytes(),
+                eri3_budget_bytes(self.memory_budget_bytes),
             )?;
             self.p_oo = c_ss * &self.p_oo + (c_os - c_ss) * &os_oo;
             self.p_vv = c_ss * &self.p_vv + (c_os - c_ss) * &os_vv;
@@ -2778,16 +2785,25 @@ pub struct T2Slabs {
     residency: Residency,
     eps: Vec<f64>,
     space: OrbitalSpace,
+    /// What the slabs hold: the whole array in memory, else the panels read.
+    _charge: ferric_core::memory::pool::Reservation,
+}
+
+/// Bytes [`T2Slabs::densities`] needs beside the slabs with one worker.
+fn density_floor_bytes(space: &OrbitalSpace) -> usize {
+    let (results, worker) = crate::oo_rimp2::pair_density_bytes(space.nocc, space.nvir);
+    results.saturating_add(worker)
 }
 
 impl T2Slabs {
-    /// Decide where the amplitudes live against `budget` beside `resident`
-    /// bytes (the intermediates' `B` blocks) and build them from `b_ov`.
+    /// Decide where the amplitudes live against `budget` and the pool's free
+    /// room, beside `resident` bytes this run has charged and the scratch of
+    /// [`Self::densities`], charge them, and build them from `b_ov`.
     ///
     /// Panel height: every occupied orbital when the whole `nov²` array fits
     /// (one panel: [`crate::oo_rimp2::compute_t2`]'s bits); else the widest
-    /// height whose three panels fit (two on disk, one being gathered or
-    /// produced). [`decide_all`](ferric_tensors::store::decide_all) then puts
+    /// height whose four panels fit (two read from disk, and the two the
+    /// densities gather a batch in). [`decide_all`](ferric_tensors::store::decide_all) then puts
     /// them in memory, on disk, or recomputed (the want is recomputable: `b_ov`
     /// stays resident beside them).
     pub(crate) fn build(
@@ -2798,25 +2814,70 @@ impl T2Slabs {
         budget: usize,
     ) -> Result<Self, FerricError> {
         let (nocc, nvir) = (space.nocc, space.nvir);
-        let residency = crate::mo_factors::rows_residency(
-            "RI-MP2 t2 occupied slabs",
+        let label = "RI-MP2 t2 occupied slabs";
+        let budget = crate::mo_factors::budget_in_pool(budget, resident);
+        let (residency, _) = crate::mo_factors::rows_placement(
+            label,
             crate::mo_factors::RowPanelShape {
                 rows: nocc,
                 cols: nvir * nocc * nvir,
                 align: 1,
-                live: 3,
+                live: T2_LIVE_PANELS,
                 recomputable: true,
             },
-            resident,
+            resident.saturating_add(density_floor_bytes(&space)),
             budget,
         )?;
+        let held = Self::held_bytes(&residency, &space);
+        let _charge = ferric_core::memory::pool::reserve_global(label, held)?;
         let store = crate::oo_rimp2::t2_panels(b_ov, eps, space, &residency)?.into_store();
         Ok(Self {
             store,
             residency,
             eps: eps.to_vec(),
             space,
+            _charge,
         })
+    }
+
+    /// Bytes read or produced panels hold, or the whole array in memory.
+    fn held_bytes(residency: &Residency, space: &OrbitalSpace) -> usize {
+        let slab = (space.nvir * space.nvir).saturating_mul(space.nocc);
+        let panel = residency.panel_rows.min(space.nocc);
+        let rows = match residency.tier {
+            Tier::Memory => space.nocc,
+            Tier::Disk => (2 * panel).min(space.nocc),
+            Tier::Recompute => panel,
+        };
+        rows.saturating_mul(slab).saturating_mul(8)
+    }
+
+    /// `(P_oo, P_vv)` of `kind`, charged with the batch it gathers and with as
+    /// many workers as `budget` and the pool leave room for beside `resident`
+    /// charged bytes; refused below one worker.
+    pub(crate) fn densities(
+        &self,
+        b_ov: &Array2<f64>,
+        kind: crate::oo_rimp2::PairDensity,
+        resident: usize,
+        budget: usize,
+    ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
+        use crate::oo_rimp2::{pair_density_bytes, pair_density_panels, DENSITY_WIDTH};
+        let OrbitalSpace { nocc, nvir, .. } = self.space;
+        let gathered = match self.residency.tier {
+            Tier::Memory => 0,
+            _ => 2 * self.residency.panel_rows.min(nocc) * nvir * nocc * nvir * 8,
+        };
+        let (results, worker) = pair_density_bytes(nocc, nvir);
+        let label = "MP2 pair densities";
+        let width = WorkerWidth::admit_in_pool(
+            label,
+            results.saturating_add(gathered),
+            worker,
+            budget.saturating_sub(resident),
+        )?;
+        let _charge = width.charge(label, DENSITY_WIDTH, nocc)?;
+        pair_density_panels(&mut self.panels(b_ov)?, nocc, nvir, kind, width)
     }
 
     /// Flat amplitudes held in memory as one panel (an empty `t2` for
@@ -2835,6 +2896,7 @@ impl T2Slabs {
             residency,
             eps: Vec::new(),
             space,
+            _charge: ferric_core::memory::pool::Reservation::inert("MP2 t2 (the caller's)"),
         }
     }
 
@@ -2876,6 +2938,10 @@ impl T2Slabs {
         Ok(out)
     }
 }
+
+/// Panels of `t2` live at once in [`T2Slabs::densities`], the most any reader
+/// holds: two read from disk, and the batch's rows and columns.
+const T2_LIVE_PANELS: usize = 4;
 
 /// Spin-component scaling `(c_os, c_ss)` of the closed-shell MP2
 /// correlation energy, `E = c_os E_os + c_ss E_ss` (SCS-MP2; `(1, 1)` is
@@ -2958,6 +3024,7 @@ pub fn opposite_spin_density(t2: &[f64], nocc: usize, nvir: usize) -> (Array2<f6
         nvir,
         crate::oo_rimp2::MP2_DENSITY_SLAB_ELEMS,
         crate::oo_rimp2::PairDensity::OppositeSpin,
+        WorkerWidth::UNBOUNDED,
     )
 }
 
@@ -3319,9 +3386,6 @@ fn compute_mp2_intermediates_impl(
     let c = rhf.mos_r();
     let nvir = active_vir(c, nocc_total)?;
 
-    let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-
     let c_occ = c
         .slice(ndarray::s![.., first_occ..first_occ + nocc])
         .to_owned();
@@ -3340,7 +3404,7 @@ fn compute_mp2_intermediates_impl(
     // times b_ov, so it is the largest MO-side term at any production shape
     // (1.87 GB at benzene/aug-cc-pVTZ, 8.34 GB at danuglipron/def2-SVP).
     let budget = eri3_budget_bytes(config.memory_budget_bytes);
-    let width = check_mo_side_alloc("RI-MP2 intermediates", naux, nocc, nvir, with_oo_vv, budget)?;
+    check_mo_side_alloc("RI-MP2 intermediates", naux, nocc, nvir, with_oo_vv, budget)?;
     // DEBIT the shared pool, and keep the guard: it is moved into the returned
     // `Mp2Intermediates` below so it lives exactly as long as the tensors do.
     // Taken BEFORE the AO source is built: these blocks have no other tier and
@@ -3355,15 +3419,25 @@ fn compute_mp2_intermediates_impl(
     // over-estimating-guard bug ("charge peak_bytes(), not the sum of
     // transients that never coexist"). The transient is charged separately and
     // softly at the RI-MP2 energy lane, where it is actually live.
-    let blocks_bytes = intermediates_block_bytes(naux, nocc, nvir, with_oo_vv);
+    //
+    // V^{-1/2} and the densities stay as long as the blocks do.
+    let metric_bytes = naux.saturating_mul(naux).saturating_mul(8);
+    let blocks_bytes = intermediates_block_bytes(naux, nocc, nvir, with_oo_vv)
+        .saturating_add(metric_bytes)
+        .saturating_add((nocc * nocc + nvir * nvir).saturating_mul(8));
     let blocks_charge = charge_mo_side(
         if with_oo_vv {
-            "RI-MP2 intermediates b_ov+b_oo+b_vv"
+            "RI-MP2 intermediates b_ov+b_oo+b_vv, V^-1/2 and densities"
         } else {
-            "RI-MP2 intermediates b_ov"
+            "RI-MP2 intermediates b_ov, V^-1/2 and densities"
         },
         blocks_bytes,
     )?;
+    // V itself lives only until it is factored.
+    let v_inv_sqrt = {
+        let _charge = charge_mo_side("RI-MP2 metric (P|Q)", metric_bytes)?;
+        cholesky_inverse_sqrt(&threeindex::coulomb_metric_2c(op, dfbs)?)?
+    };
     // Budget-aware raw (P|μν) source: in core when it fits beside the blocks,
     // spilled in aux-blocks otherwise (the same bits). The MO blocks below
     // each stream it and dress with V^{-1/2} on the fly
@@ -3373,6 +3447,11 @@ fn compute_mp2_intermediates_impl(
     } else {
         nocc * nvir
     };
+    // The stream's MO chunk is charged first: the source has smaller tiers.
+    let chunk_charge = charge_mo_side(
+        "RI-MP2 intermediates MO chunk",
+        mo_stream_scratch_bytes(naux, widest),
+    )?;
     let mut src = crate::mo_factors::ao_source(
         op,
         obs,
@@ -3401,26 +3480,33 @@ fn compute_mp2_intermediates_impl(
     // The B blocks are all that is read from here on: release the AO tensor
     // before the energy workers and the t2 slabs are allocated.
     drop(src);
+    drop(chunk_charge);
 
     // Energy via i-blocked wide GEMMs (BLAS3), same path as the main RI-MP2
     // lane — replaces the per-element O(naux) double-dot quadruple loop.
     let eps = rhf.eps_r();
-    let sc = dispatch_spin_components(
-        &b_ov,
-        eps,
-        (nocc, nvir, first_occ, nocc_total),
-        None,
-        false,
-        width,
-    );
+    let sc = {
+        let label = mo_side_label("RI-MP2 intermediates", naux, nocc, nvir);
+        let free = budget.saturating_sub(blocks_bytes);
+        let width = WorkerWidth::admit_in_pool(&label, 0, mo_side_worker_bytes(nocc, nvir), free)?;
+        let _charge = width.charge(&label, G_I_WIDTH, nocc)?;
+        dispatch_spin_components(
+            &b_ov,
+            eps,
+            (nocc, nvir, first_occ, nocc_total),
+            None,
+            false,
+            width,
+        )
+    };
     let (e_os, e_ss) = (sc.e_os, sc.e_ss);
 
     // The amplitudes as occupied slabs where the plan puts them (in memory as
     // one nov² buffer when it fits: compute_t2's bits).
     let space = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
     let t2 = T2Slabs::build(&b_ov, rhf.eps_r(), space, blocks_bytes, budget)?;
-    let (p_oo, p_vv) =
-        crate::oo_rimp2::build_mp2_density_panels(&mut t2.panels(&b_ov)?, nocc, nvir)?;
+    let mp2 = crate::oo_rimp2::PairDensity::Mp2;
+    let (p_oo, p_vv) = t2.densities(&b_ov, mp2, blocks_bytes + t2.memory_elems() * 8, budget)?;
 
     Ok(Mp2Intermediates {
         t2,
@@ -5073,8 +5159,8 @@ pub(crate) mod store_tests {
         };
         let flat = compute_t2(&b, &eps, nocc, nvir, nocc + 1, 1);
         let bits = |a: &Array2<f64>| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let mut first: Option<Vec<Vec<u64>>> = None;
         for panel in [nocc, 1, 3] {
-            let mut first: Option<Vec<Vec<u64>>> = None;
             for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
                 let res = Residency {
                     tier,
@@ -5082,8 +5168,14 @@ pub(crate) mod store_tests {
                 };
                 let mut t = t2_panels(&b, &eps, space, &res).unwrap();
                 let (p_oo, p_vv) = build_mp2_density_panels(&mut t, nocc, nvir).unwrap();
-                let (o_oo, o_vv) =
-                    pair_density_panels(&mut t, nocc, nvir, PairDensity::OppositeSpin).unwrap();
+                let (o_oo, o_vv) = pair_density_panels(
+                    &mut t,
+                    nocc,
+                    nvir,
+                    PairDensity::OppositeSpin,
+                    WorkerWidth::beside(8, 0, 0),
+                )
+                .unwrap();
                 let x_mp2 = crate::zvector::build_x_ov_weighted_panels(
                     &mut t,
                     &b,
@@ -5152,12 +5244,11 @@ pub(crate) mod store_tests {
 
     /// `b_full` as MO-row panels: one panel in memory is the whole tensor
     /// ([`crate::oo_rimp2::compute_b_full_mo`]) bit for bit, and
-    /// Imat from it is the whole-tensor build's bits. At any panel
-    /// height the tier changes no bit; the same values in narrower panels
-    /// give the one-panel bits (the consumers never re-associate a sum); the
-    /// narrower transforms agree with the whole one to rounding.
+    /// Imat from it is the whole-tensor build's bits. No tier and no panel of
+    /// whole blocks changes a bit: every build runs the same GEMMs. A panel
+    /// that would cut a block is refused.
     #[test]
-    fn b_full_panels_and_imat_bits_follow_the_panel_height_only() {
+    fn b_full_and_imat_bits_do_not_depend_on_the_panels() {
         use crate::oo_rimp2::{compute_b_full_mo, BFullSource};
         use crate::zvector::{build_imat_ri, build_imat_ri_panels};
         use ferric_tensors::store::PanelStore;
@@ -5216,14 +5307,13 @@ pub(crate) mod store_tests {
 
         let source = BFullSource::build(&obs, &dfbs, op, None, usize::MAX).unwrap();
         for h in [nmo, 8, 16] {
-            let mut first: Option<Vec<u64>> = None;
             for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
                 let res = Residency {
                     tier,
                     panel_rows: h,
                 };
                 let mut b = source.panels(c, &res).unwrap();
-                if h == nmo && tier != Tier::Recompute {
+                if h == nmo {
                     let mut got = Vec::new();
                     b.for_each_panel(|_, v| {
                         got.extend(v.iter().map(|x| x.to_bits()));
@@ -5237,16 +5327,17 @@ pub(crate) mod store_tests {
                     );
                 }
                 let imat = consume(&mut b);
-                if h == nmo {
-                    assert_eq!(bits(&imat), bits(&want_imat), "{tier:?}: one-panel Imat");
-                }
-                for (x, y) in imat.iter().zip(want_imat.iter()) {
-                    assert!((x - y).abs() <= 1e-11 * y.abs().max(1.0), "{h}: {x} vs {y}");
-                }
-                let got = bits(&imat);
-                let first = first.get_or_insert_with(|| got.clone());
-                assert_eq!(&got, first, "{tier:?} panel {h}");
+                assert_eq!(bits(&imat), bits(&want_imat), "{tier:?} panel {h}");
             }
         }
+        let cut = Residency {
+            tier: Tier::Memory,
+            panel_rows: 12,
+        };
+        let refused = source
+            .panels(c, &cut)
+            .err()
+            .expect("12 rows cut an 8-row block");
+        assert!(refused.to_string().contains("cut the 8-row"), "{refused}");
     }
 }
