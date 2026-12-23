@@ -281,7 +281,9 @@ pub fn rsh_uks_lowest_hessian_eigenvalue(
         )));
     }
 
-    let budget = crate::rhf::resolve_three_index_budget(config.three_index_budget_bytes);
+    let set = config.three_index_budget_bytes;
+    let live = crate::rhf::resolve_three_index_budget(set);
+    let budget = crate::fock_assembly::JkBudget::new(live, set);
     let aux = config
         .df_k_aux
         .as_ref()
@@ -289,17 +291,19 @@ pub fn rsh_uks_lowest_hessian_eigenvalue(
         .cloned()
         .unwrap_or_else(crate::FitBasis::default_jk);
     let dfbs_prep = aux.prepare(mol)?;
-    let sr = RefCell::new(DfK::new(
+    let sr = RefCell::new(DfK::new_with_precision(
         ferric_integrals::operator::Operator::erfc(k_mix.omega),
         prep,
         &dfbs_prep,
         budget,
+        crate::df_k::RiKPrecision::F64,
     )?);
-    let lr = RefCell::new(DfK::new(
+    let lr = RefCell::new(DfK::new_with_precision(
         ferric_integrals::operator::Operator::erf(k_mix.omega),
         prep,
         &dfbs_prep,
         budget,
+        crate::df_k::RiKPrecision::F64,
     )?);
     let rsh = RshResponse::new(&sr, &lr, k_mix.sr, k_mix.lr, k_mix.omega);
 
@@ -334,7 +338,7 @@ pub fn rsh_uks_lowest_hessian_eigenvalue(
         },
         fxc: Some(&*fxc),
         thresh: config.integral_thresh,
-        ooc_budget: budget,
+        ooc_budget: live,
         j_response: None,
         k_response: None,
     };

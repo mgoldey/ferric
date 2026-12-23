@@ -1725,7 +1725,13 @@ pub fn solve_rks_fixed_grid_dfjk(
         )),
     };
     let k: Box<dyn KBuilder + '_> = match k_dfbs {
-        Some(aux) => Box::new(crate::df_k::DfK::new(op, prep, aux, budget)?),
+        Some(aux) => Box::new(crate::df_k::DfK::new_with_precision(
+            op,
+            prep,
+            aux,
+            crate::fock_assembly::JkBudget::new(budget, config.three_index_budget_bytes),
+            crate::df_k::RiKPrecision::F64,
+        )?),
         None => Box::new(crate::direct_k::DirectK::new(
             ctx,
             prep,

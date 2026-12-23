@@ -314,6 +314,14 @@ impl JkBudget {
     }
 }
 
+/// `live` bytes, and the numeric budget of the run or the environment. A caller
+/// with a budget of its own gives both ([`JkBudget::new`]).
+impl From<usize> for JkBudget {
+    fn from(live: usize) -> Self {
+        Self::new(live, 0)
+    }
+}
+
 /// The record of numerical choices names the fitted J/K route under this.
 pub(crate) const RI_JK_ROUTE: &str = "ri-jk-route";
 /// That record's text for Split-RI-J.
@@ -595,7 +603,7 @@ fn build_df_jk_impl<'a>(
                     &mut raw,
                     &dfbs,
                     op,
-                    ooc_budget,
+                    budget,
                     Some(ctx),
                     k_precision,
                     metric,
@@ -702,7 +710,7 @@ fn build_df_jk_impl<'a>(
                 op,
                 prep,
                 &dfbs,
-                ooc_budget,
+                budget,
                 Some(ctx),
                 k_precision,
             )?);
@@ -728,11 +736,26 @@ fn build_df_jk_impl<'a>(
         // RI-J's tensor on its own aux basis stays resident for the whole SCF:
         // DF-K decides against what it leaves, so the pair cannot hold more
         // than the budget between them (with a pool, the pool already says so).
+        // The numeric budget loses J's whole tensor where it holds one, wherever
+        // live memory put it.
+        let mut beside_j = budget;
+        beside_j.live = budget_beside(budget.live, ri_j_resident_bytes(df_j.as_ref()));
+        if let Some(name) = j_aux {
+            let naux_j = name.prepare(mol)?.nbasis();
+            let elem = if j_precision == RiJPrecision::F32 {
+                4
+            } else {
+                8
+            };
+            let j = naux_j * packed_len(prep.nbasis()) * elem;
+            let numeric = budget.numeric.bytes;
+            beside_j.numeric.bytes = budget_beside(numeric, budget_placed_band_bytes(j, numeric));
+        }
         Some(DfK::new_banded_with_precision(
             op,
             prep,
             &dfbs,
-            budget_beside(ooc_budget, ri_j_resident_bytes(df_j.as_ref())),
+            beside_j,
             Some(ctx),
             k_precision,
         )?)
@@ -1171,7 +1194,8 @@ pub struct RshKRequest {
     /// `[scf] gc_rotation`, unresolved. Read only with `local`.
     pub gc_rotation: Option<crate::direct_jk::GcRotate>,
     /// `RhfConfig::three_index_budget_bytes`, 0 when unset: the budget the
-    /// local route is chosen from ([`JkBudget::new`]). Read only with `local`.
+    /// local route and the height of a spilled dressing's matrix products are
+    /// chosen from ([`JkBudget::new`]).
     pub config_budget: usize,
 }
 
@@ -1222,6 +1246,7 @@ pub fn build_rsh_lr_dfk<'a>(
     ooc_budget: usize,
     request: impl Into<RshKRequest>,
 ) -> Result<DfK<'a>, FerricError> {
+    let request = request.into().validated()?;
     install_tier_drop_note();
     let dfbs_prep = aux.prepare(mol)?;
     rsh_fitter(
@@ -1229,8 +1254,8 @@ pub fn build_rsh_lr_dfk<'a>(
         mol,
         (prep, &dfbs_prep),
         Operator::erf(omega),
-        ooc_budget,
-        request.into().validated()?,
+        JkBudget::new(ooc_budget, request.config_budget),
+        request,
     )
 }
 
@@ -1246,6 +1271,7 @@ pub fn build_rsh_sr_dfk<'a>(
     ooc_budget: usize,
     request: impl Into<RshKRequest>,
 ) -> Result<DfK<'a>, FerricError> {
+    let request = request.into().validated()?;
     install_tier_drop_note();
     let dfbs_prep = aux.prepare(mol)?;
     rsh_fitter(
@@ -1253,8 +1279,8 @@ pub fn build_rsh_sr_dfk<'a>(
         mol,
         (prep, &dfbs_prep),
         Operator::erfc(omega),
-        ooc_budget,
-        request.into().validated()?,
+        JkBudget::new(ooc_budget, request.config_budget),
+        request,
     )
 }
 
@@ -1276,14 +1302,22 @@ pub fn build_rsh_dfk_pair<'a>(
     let dfbs_prep = aux.prepare(mol)?;
     let bases = (prep, &dfbs_prep);
     let request = pair_request(ctx, bases, omega, ooc_budget, request)?;
-    let sr = rsh_fitter(ctx, mol, bases, Operator::erfc(omega), ooc_budget, request)?;
+    let budget = JkBudget::new(ooc_budget, request.config_budget);
+    let sr = rsh_fitter(ctx, mol, bases, Operator::erfc(omega), budget, request)?;
     // The SR band stays resident for the whole SCF, so the LR fitter is built
     // against what it leaves: the pair never holds more than the budget
     // between them. With a pool the pool already says so for the tiers it
     // gates, but the LR raw tensor's placement and the dress-first choice
     // read the budget, and against the full budget the LR band was spilled
     // (C24/def2-SVP CAM-B3LYP: both bands on disk, 417 s of Fock assembly).
-    let lr_budget = budget_beside(ooc_budget, sr.resident_tensor_bytes());
+    // The numeric budget loses the band where it holds one, wherever live
+    // memory put it.
+    let (p0, p1) = ctx.aux_band(dfbs_prep.nbasis());
+    let band = DfK::packed_band_bytes(p1 - p0, prep.nbasis(), request.precision);
+    let mut lr_budget = budget;
+    lr_budget.live = budget_beside(budget.live, sr.resident_tensor_bytes());
+    let numeric = budget.numeric.bytes;
+    lr_budget.numeric.bytes = budget_beside(numeric, budget_placed_band_bytes(band, numeric));
     let lr = rsh_fitter(ctx, mol, bases, Operator::erf(omega), lr_budget, request)?;
     Ok((sr, lr))
 }
@@ -1357,7 +1391,7 @@ fn rsh_fitter<'a>(
     mol: &Molecule,
     (prep, dfbs): (&PreparedBasis, &PreparedBasis),
     op: Operator,
-    budget: usize,
+    budget: JkBudget,
     request: RshKRequest,
 ) -> Result<DfK<'a>, FerricError> {
     use ferric_integrals::three_index_source::ThreeIndexSource;
@@ -1366,24 +1400,24 @@ fn rsh_fitter<'a>(
         let tensor = DfK::try_pair_major_attenuated(
             op,
             (prep, dfbs),
-            JkBudget::new(budget, request.config_budget),
+            JkBudget::new(budget.live, request.config_budget),
             request.pair_thresh,
             k_precision,
             request.gc_rotation,
         )?;
         if let Some((tensor, route)) = tensor {
-            return DfK::from_pair_major(tensor, budget, None)
+            return DfK::from_pair_major(tensor, budget.live, None)
                 .with_metric_route(route)
                 .with_local_tol(request.local);
         }
     }
     let (p0, p1) = ctx.aux_band(dfbs.nbasis());
     let beside = DfK::packed_band_bytes(p1 - p0, prep.nbasis(), k_precision);
-    if !dress_first(op, (prep, dfbs), budget, beside, k_precision, false) {
+    if !dress_first(op, (prep, dfbs), budget.live, beside, k_precision, false) {
         return DfK::new_banded_with_precision(op, prep, dfbs, budget, Some(ctx), k_precision);
     }
     RSH_DRESS_FIRST_TAKEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let mut raw = ThreeIndexSource::build_dress_stream(op, mol, prep, dfbs, budget)?;
+    let mut raw = ThreeIndexSource::build_dress_stream(op, mol, prep, dfbs, budget.live)?;
     DfK::from_full_raw_with_precision(&mut raw, prep, dfbs, op, budget, Some(ctx), k_precision)
 }
 

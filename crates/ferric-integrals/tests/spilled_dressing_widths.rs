@@ -11,6 +11,7 @@ use std::sync::Arc;
 use ferric_core::basis;
 use ferric_core::memory::choices::{snapshot, Choice};
 use ferric_core::memory::pool::{clear_global, install_resolved_global, reserve_global};
+use ferric_core::memory::{BudgetResolution, BudgetSource};
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -125,4 +126,22 @@ fn a_spilled_dressing_has_one_height_per_budget_and_charges_it() {
     let (_, _, c) = run(&mut disk, ample, needed * 6 / 10);
     assert!(c.chosen != whole && c.changed.is_some(), "{c:?}");
     assert!(c.describe().contains("CHANGED BY LIVE MEMORY"));
+
+    // A caller's own budget, smaller than the run's: the height is that
+    // budget's, and free memory is not blamed for it.
+    install_resolved_global(Some(ample));
+    let numeric = BudgetResolution {
+        bytes: tight,
+        source: BudgetSource::Explicit,
+    };
+    let mut d =
+        ThreeIndexSource::build_dressed_band_at(&mut memory, &m, (tight, numeric), (0, naux))
+            .unwrap();
+    assert!(d.is_spilled_for_test());
+    let all = snapshot();
+    clear_global();
+    let c = all.iter().find(|c| c.site == "ri-k-spilled-dressing");
+    let c = c.expect("the height is recorded");
+    assert!(c.narrowed.is_some() && c.changed.is_none(), "{c:?}");
+    assert_eq!((fingerprint(&mut d), c.chosen.clone()), narrow.unwrap());
 }

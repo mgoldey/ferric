@@ -82,6 +82,7 @@
 //! implemented.
 
 use crate::fock::KBuilder;
+use crate::fock_assembly::JkBudget;
 use crate::rank_agree::agree_ok;
 use ferric_core::blas_ffi::{dsymm_, dsyrk_};
 use ferric_core::config::{ThreadOverride, ThreadOverrideGuard};
@@ -1550,10 +1551,10 @@ impl<'a> DfK<'a> {
         op: Operator,
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
-        budget_bytes: usize,
+        budget: impl Into<JkBudget>,
         precision: RiKPrecision,
     ) -> Result<Self, FerricError> {
-        Self::new_banded_with_precision(op, obs, dfbs, budget_bytes, None, precision)
+        Self::new_banded_with_precision(op, obs, dfbs, budget, None, precision)
     }
 
     /// Build the DF-K cache, striping the aux band across the MPI ranks of `ctx`.
@@ -1575,10 +1576,11 @@ impl<'a> DfK<'a> {
         op: Operator,
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
-        budget_bytes: usize,
+        budget: impl Into<JkBudget>,
         ctx: Option<&'a ParallelContext>,
         precision: RiKPrecision,
     ) -> Result<Self, FerricError> {
+        let budget: JkBudget = budget.into();
         let naux = dfbs.nbasis();
         let (p0, p1) = match ctx {
             Some(c) => c.aux_band(naux),
@@ -1594,18 +1596,10 @@ impl<'a> DfK<'a> {
         // square band of a device mode reserves nothing, as on the shared
         // RI-JK route).
         let beside = Self::packed_band_bytes(p1 - p0, obs.nbasis(), precision);
-        let mut raw = ThreeIndexSource::build_beside(op, obs, dfbs, budget_bytes, beside)?;
+        let mut raw = ThreeIndexSource::build_beside(op, obs, dfbs, budget.live, beside)?;
         let v = coulomb_metric_2c(op, dfbs)?;
         let (factor, route) = dfk_metric_factor(op, dfbs, &v, None, ctx)?;
-        Self::from_raw(
-            &mut raw,
-            dfbs,
-            (factor, route),
-            budget_bytes,
-            ctx,
-            (p0, p1),
-            precision,
-        )
+        Self::from_raw(&mut raw, (factor, route), budget, ctx, (p0, p1), precision)
     }
 
     /// Same as [`DfK::new_banded`] but dresses an ALREADY-BUILT full raw
@@ -1637,12 +1631,12 @@ impl<'a> DfK<'a> {
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
         op: Operator,
-        budget_bytes: usize,
+        budget: impl Into<JkBudget>,
         ctx: Option<&'a ParallelContext>,
         precision: RiKPrecision,
     ) -> Result<Self, FerricError> {
         let _ = obs;
-        Self::from_full_raw_with_metric(raw, dfbs, op, budget_bytes, ctx, precision, None)
+        Self::from_full_raw_with_metric(raw, dfbs, op, budget, ctx, precision, None)
     }
 
     /// [`DfK::from_full_raw_with_precision`] reusing `metric`, the metric of
@@ -1652,7 +1646,7 @@ impl<'a> DfK<'a> {
         raw: &mut ThreeIndexSource,
         dfbs: &PreparedBasis,
         op: Operator,
-        budget_bytes: usize,
+        budget: impl Into<JkBudget>,
         ctx: Option<&'a ParallelContext>,
         precision: RiKPrecision,
         metric: Option<MetricWork>,
@@ -1669,9 +1663,8 @@ impl<'a> DfK<'a> {
         };
         Self::from_raw(
             raw,
-            dfbs,
             (factor, route),
-            budget_bytes,
+            budget.into(),
             ctx,
             (p0, p1),
             precision,
@@ -1684,14 +1677,13 @@ impl<'a> DfK<'a> {
     /// spilled layouts.
     fn from_raw(
         raw: &mut ThreeIndexSource,
-        dfbs: &PreparedBasis,
         (v_inv_sqrt, metric_route): (Array2<f64>, DfkMetricRoute),
-        budget_bytes: usize,
+        budget: JkBudget,
         ctx: Option<&'a ParallelContext>,
         (p0, p1): (usize, usize),
         precision: RiKPrecision,
     ) -> Result<Self, FerricError> {
-        let naux = dfbs.nbasis();
+        let budget_bytes = budget.live;
         let nao = raw.nao();
         let requested = effective_precision(precision);
         let t_st = ferric_core::timing::Stage::start("dfk:dress");
@@ -1767,12 +1759,9 @@ impl<'a> DfK<'a> {
                          pool); the f64 tensor is rounded to f32 as each K build reads it"
                     );
                 }
-                let d = if p0 == 0 && p1 == naux {
-                    // Full band: identical call to the serial path (byte-identical B).
-                    ThreeIndexSource::build_dressed(raw, &v_inv_sqrt, budget_bytes)?
-                } else {
-                    ThreeIndexSource::build_dressed_band(raw, &v_inv_sqrt, budget_bytes, p0, p1)?
-                };
+                let budgets = (budget.live, budget.numeric);
+                let d =
+                    ThreeIndexSource::build_dressed_band_at(raw, &v_inv_sqrt, budgets, (p0, p1))?;
                 let read_as = if rounded {
                     RiKPrecision::F32
                 } else {
@@ -2961,9 +2950,8 @@ mod tests {
         let naux = dfbs.nbasis();
         DfK::from_raw(
             &mut raw,
-            dfbs,
             factor,
-            usize::MAX,
+            usize::MAX.into(),
             None,
             (0, naux),
             RiKPrecision::F64,
