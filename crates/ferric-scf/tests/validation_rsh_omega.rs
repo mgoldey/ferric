@@ -229,6 +229,7 @@ fn tune_config(omega_lo: f64, omega_hi: f64) -> OmegaTuneConfig {
         omega_tol: TUNE_TOL,
         max_evals: TUNE_MAX_EVALS,
         scf: RhfConfig::default()
+            .with_dft_grid(ferric_dft::grid::AtomicGridConfig::default())
             .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
             .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
             .with_max_iter(500)
