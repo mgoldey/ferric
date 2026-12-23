@@ -6168,7 +6168,7 @@ fn run_rpax(
     println!("  E_corr(RPAx)          = {e_corr:.10} Ha");
     println!("  total energy          = {e_total:.10} Ha");
     let cert = print_certificate(&ferric_rpa::certificate::rpax_certificate(
-        scf_cert, &aux_name, fc, &op,
+        scf_cert, &aux_name, fc, &op, &r,
     ));
     if let Some(rl) = ferric_scf::runlog::log() {
         let channels: Vec<serde_json::Value> = r

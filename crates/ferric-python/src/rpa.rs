@@ -1605,7 +1605,7 @@ pub(crate) fn run_rpax(
         .allow_threads(|| ferric_rpa::run_rpax(sys.mol(), sys.basis(), ints, op, &scf, fc, None))
         .map_err(make_err)?;
     let certificate =
-        ferric_rpa::certificate::rpax_certificate(&rhf.certificate_data, &aux_label, fc, &op);
+        ferric_rpa::certificate::rpax_certificate(&rhf.certificate_data, &aux_label, fc, &op, &r);
     rpax_dict(py, &r, (route, "rhf_energy"), &certificate)
 }
 
@@ -1744,6 +1744,7 @@ pub(crate) fn run_u_rpax(
         &auxbasis.inner.name,
         fc,
         &op,
+        &r,
     );
     rpax_dict(py, &r, ("ri", "uhf_energy"), &certificate)
 }

@@ -286,7 +286,10 @@ fn rpax_matches_the_library() {
     for (tag, xyz) in [("rpax_oh", OH), ("rpax_nh2", NH2)] {
         let cli = run_ok_on(xyz, tag, "rpax", "");
         assert!(
-            cli.stdout.contains("UHF energy") && cli.stdout.contains("spin-conserving"),
+            cli.stdout.contains("UHF energy")
+                && cli
+                    .stdout
+                    .contains("1/2 [E_pl(spin-conserving) + E_pl(spin-flip)]"),
             "{}",
             cli.stdout
         );
