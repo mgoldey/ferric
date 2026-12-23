@@ -12336,22 +12336,39 @@ solvent = \"water\"
 
     /// Seeded random `[scf]` tables across kinds, tasks and router states:
     /// wherever the new lowering accepts the config, it equals the old
-    /// literal.
+    /// literal. A table with a bad value compares only the error text, and how
+    /// many are bad shifts with every new key, so the test draws at least
+    /// `CASES` tables and goes on until `COMPARED` configs were compared.
     #[test]
     fn random_scf_tables_match_old_literal() {
+        const CASES: usize = 192;
+        const COMPARED: usize = 384;
         let mut r = Rng(0x5eed_0c11_0007);
-        let mut ok = 0;
-        let cases = 192;
-        for case in 0..cases {
+        let (mut ok, mut case) = (0, 0);
+        // The stability limits of the compared tables.
+        let mut limits = [(); 2].map(|()| std::collections::BTreeSet::new());
+        while case < CASES || ok < COMPARED {
+            assert!(
+                case < 2 * CASES,
+                "only {ok} combinations compared in {case} tables"
+            );
             let (kind, extra) = r.pick(KINDS);
             let text = header(kind, &format!("{extra}{}", random_toml(&mut r)));
-            ok += check_all(&text, &format!("case {case}"));
+            let compared = check_all(&text, &format!("case {case}"));
+            if compared > 0 {
+                let scf = parse(&text).scf;
+                limits[0].extend(scf.stability_max_iter);
+                limits[1].extend(scf.stability_max_subspace);
+            }
+            ok += compared;
+            case += 1;
         }
-        // Most cases must reach the comparison, or the test proves little.
-        let total = cases * TASKS.len() * 2;
-        assert!(
-            ok * 4 >= total,
-            "only {ok} of {total} combinations compared"
-        );
+        eprintln!("{ok} combinations compared in {case} tables, limits {limits:?}");
+        for (key, values) in ["stability_max_iter", "stability_max_subspace"]
+            .iter()
+            .zip(&limits)
+        {
+            assert!(values.len() > 5, "{key} hardly varied: {values:?}");
+        }
     }
 }

@@ -5880,9 +5880,10 @@ impl Config {
         }
         if task != "energy" && ENERGY_ONLY_KINDS.contains(&kind) {
             return Err(format!(
-                "method.kind = \"{kind}\" supports task = \"energy\" only (got \"{task}\"): \
-                 it has no nuclear gradient, and optimize/frequencies are built from analytic \
-                 gradients. Use task = \"energy\"."
+                "method.kind = \"{kind}\" supports task = \"energy\" only (got \"{task}\" with \
+                 multiplicity = {}): it has no nuclear gradient, for closed or open shells, and \
+                 optimize/frequencies are built from analytic gradients. Use task = \"energy\".",
+                self.molecule.multiplicity
             ));
         }
         self.validate_cli_wired_keys()?;
