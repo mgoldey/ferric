@@ -509,6 +509,57 @@ fn pt2_batches_give_the_same_pt2() {
     assert!((a.e_pt2.unwrap() - b.e_pt2.unwrap()).abs() < 1e-12);
 }
 
+/// The PT2 of a pool too small for the tables of all 64 groups has the bits of
+/// one that holds them, at 1 and 4 threads, and a pool too small for one group
+/// beside the merged table is refused. Catches: every group's table held until
+/// the last is formed, with nothing charged.
+#[test]
+fn pt2_merges_early_in_a_small_pool_with_the_same_bits() {
+    if ferric_testkit::pool::rerun_in_own_process() {
+        return;
+    }
+    use ferric_core::memory::pool;
+    let _slot = ferric_testkit::pool::CleanSlot::acquire();
+    let ints = random_integrals(7, 31, 0.15);
+    let mut cfg = HciConfig::new(3, 3, 0.03);
+    cfg.eps2 = 0.0;
+    let run = |capacity: usize, threads: usize| {
+        pool::install_global(pool::MemoryPool::with_capacity_bytes(capacity));
+        let r = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| run_hci(&ints, &cfg));
+        let peak = pool::global().unwrap().peak_bytes();
+        pool::clear_global();
+        r.map(|r| (r.e_pt2.unwrap().to_bits(), r.n_pt2_det, r.n_det, peak))
+    };
+    let (e, n_pt2, n_det, _) = run(1 << 30, 4).unwrap();
+    assert!(n_det >= 128 && n_pt2 > 100, "vacuous: {n_det}, {n_pt2}");
+    let mut ran = Vec::new();
+    let mut refused = 0;
+    for kb in (8..2048).step_by(24) {
+        for threads in [1, 4] {
+            match run(kb << 10, threads) {
+                Ok(r) => {
+                    assert_eq!((r.0, r.1), (e, n_pt2), "{kb} KiB, {threads} threads");
+                    assert!(r.3 > 0 && r.3 <= kb << 10, "charged {} of {kb} KiB", r.3);
+                    ran.push(r.3);
+                }
+                Err(err) => {
+                    assert!(err.to_string().contains("HCI PT2"), "{err}");
+                    refused += 1;
+                }
+            }
+        }
+    }
+    let (lo, hi) = (ran.iter().min().unwrap(), ran.iter().max().unwrap());
+    assert!(
+        refused > 0 && lo < hi,
+        "vacuous: {refused} refused, {lo}..{hi} B"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Anchor 4: convergence on a molecule
 // ---------------------------------------------------------------------------

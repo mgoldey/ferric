@@ -590,8 +590,11 @@ pub struct HciConfig {
     /// Matrix elements with `|H| <= h_tol` are not stored. `0` stores every
     /// nonzero element (exact in the space).
     pub h_tol: f64,
-    /// Passes over the space in the PT2 (each keeps `1 / pt2_batches` of
-    /// the PT2 determinants in memory).
+    /// Passes over the space in the PT2. Each holds one table of `1 /
+    /// pt2_batches` of the PT2 determinants, and beside it the tables of the
+    /// groups of selected determinants not yet added to it: two per thread,
+    /// fewer where memory is short, one at least. A determinant reached from
+    /// several of those groups is held once in each.
     pub pt2_batches: usize,
     /// Starting determinant; `None` = lowest orbitals occupied.
     pub reference: Option<Det>,
@@ -859,11 +862,76 @@ fn pt2_hash(t: &Det) -> u64 {
     (t.alpha.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ t.beta.wrapping_mul(0xc2b2_ae3d_27d4_eb4f)) >> 20
 }
 
+/// Bytes of a hash table of determinants and their numerators.
+fn pt2_table_bytes(m: &DetMap<f64>) -> usize {
+    // A power of two of buckets, at most 7/8 of them full; one control byte
+    // each beside the entry.
+    let buckets = match m.capacity() {
+        0 => return 0,
+        n if n < 8 => (n + 1).next_power_of_two(),
+        n => (n * 8 / 7).next_power_of_two(),
+    };
+    buckets * (std::mem::size_of::<(Det, f64)>() + 1)
+}
+
+/// Groups whose tables are formed before they are added to the merged one,
+/// which holds `held` bytes: at most `most`, as many as `room` bytes hold when
+/// each takes `group` bytes and the merged table doubles, at least one.
+///
+/// # Errors
+///
+/// The merged table and one group do not fit.
+fn pt2_wave(most: usize, held: usize, group: usize, room: usize) -> Result<usize, FerricError> {
+    let least = held.saturating_add(group);
+    if least > room {
+        return Err(FerricError::General(format!(
+            "HCI PT2: the determinant tables need at least {:.3} GB, {:.3} GB are free; raise \
+             pt2_batches or the memory budget",
+            least as f64 / 1e9,
+            room as f64 / 1e9
+        )));
+    }
+    let spare = room.saturating_sub(held.saturating_mul(2));
+    Ok((spare / group.max(1)).clamp(1, most.max(1)))
+}
+
+/// An upper bound of [`pt2_table_bytes`] of one group of `dets` determinants
+/// with `(na, nb)` electrons in `n` orbitals: every single and double
+/// excitation of each, all distinct and past the cutoff, and no more than the
+/// determinants there are. Loose by the factor the cutoff and the overlaps
+/// save, so it sizes the first wave and never refuses a run.
+fn pt2_group_bound(n: usize, (na, nb): (usize, usize), dets: usize) -> usize {
+    let (va, vb) = (n - na, n - nb);
+    let two = |k: usize| k * k.saturating_sub(1) / 2;
+    let excitations = na * va + nb * vb + two(na) * two(va) + two(nb) * two(vb) + na * va * nb * vb;
+    let choose = |k: usize| (0..k).fold(1.0f64, |c, i| c * (n - i) as f64 / (i + 1) as f64);
+    // Saturates at usize::MAX.
+    let all = (choose(na) * choose(nb)).ceil() as usize;
+    let entries = dets.saturating_mul(excitations).min(all);
+    // At most 16/7 buckets per entry, and the least table of every shard.
+    let buckets = (entries.saturating_mul(16) / 7).saturating_add(4 * PT2_SHARDS);
+    buckets.saturating_mul(std::mem::size_of::<(Det, f64)>() + 1)
+}
+
+/// Bytes the PT2 tables may take: the budget, or what the pool has free.
+fn pt2_room() -> usize {
+    let budget = ferric_core::memory::resolve_budget_bytes(None);
+    ferric_core::memory::pool::global_available_bytes().map_or(budget, |free| free.min(budget))
+}
+
 /// Deterministic Epstein–Nesbet PT2 of the space (`dets`, `c`, `e_var`).
 /// Returns `(E_PT2, number of PT2 determinants, small-denominator count)`.
 ///
-/// The bits do not depend on the thread count: each numerator adds its groups
-/// in ascending order, and the energy its shards.
+/// The bits do not depend on the thread count or on the memory: each numerator
+/// adds its groups in ascending order, and the energy its shards. The groups
+/// are formed in waves ([`pt2_wave`]) and each wave is added to the merged
+/// table before the next, so the wave's size sets the memory only. The first
+/// wave is sized by a bound ([`pt2_group_bound`]), the later ones by the
+/// largest group so far.
+///
+/// # Errors
+///
+/// The tables do not fit in memory ([`pt2_wave`]).
 fn pt2(
     kernel: &HciKernel<'_>,
     dets: &[Det],
@@ -872,7 +940,7 @@ fn pt2(
     e_var: f64,
     eps2: f64,
     batches: usize,
-) -> (f64, usize, usize) {
+) -> Result<(f64, usize, usize), FerricError> {
     let group = dets.len().div_ceil(PT2_GROUPS).max(1);
     // `Σ_i H_ai c_i` over one group's `i`, by shard of `a`.
     let numerators = |g: usize, batch: usize| -> Vec<DetMap<f64>> {
@@ -892,16 +960,10 @@ fn pt2(
         }
         shards
     };
-    // One shard: its groups added in order, then its part of the energy. The
-    // map's iteration order follows from its insertions, which are fixed.
-    let shard_energy = |groups: Vec<DetMap<f64>>| -> (f64, usize, usize) {
-        let mut groups = groups.into_iter();
-        let mut acc = groups.next().unwrap_or_default();
-        for g in groups {
-            for (t, v) in g {
-                *acc.entry(t).or_insert(0.0) += v;
-            }
-        }
+    // One shard's part of the energy. The map's iteration order follows from
+    // its insertions, which are fixed.
+    let shard_energy = |acc: Option<DetMap<f64>>| -> (f64, usize, usize) {
+        let acc = acc.unwrap_or_default();
         let (mut e, mut small) = (0.0, 0);
         for (t, num) in &acc {
             let den = e_var - kernel.diagonal(*t);
@@ -910,34 +972,79 @@ fn pt2(
         }
         (e, acc.len(), small)
     };
+    let n_groups = dets.len().div_ceil(group);
+    let most = (2 * rayon::current_num_threads()).clamp(4, PT2_GROUPS);
     let (mut e, mut n_det, mut n_small) = (0.0, 0, 0);
     for batch in 0..batches {
-        let by_group: Vec<Vec<DetMap<f64>>> = (0..dets.len().div_ceil(group))
-            .into_par_iter()
-            .map(|g| numerators(g, batch))
-            .collect();
-        let mut by_shard: Vec<Vec<DetMap<f64>>> = (0..PT2_SHARDS)
-            .map(|_| Vec::with_capacity(by_group.len()))
-            .collect();
-        for shards in by_group {
-            for (to, m) in by_shard.iter_mut().zip(shards) {
-                to.push(m);
+        // One table per shard: the first group's, the later ones added to it.
+        let mut merged: Vec<Option<DetMap<f64>>> = (0..PT2_SHARDS).map(|_| None).collect();
+        let (mut g0, mut group_bytes) = (0, 0);
+        // What a group takes is known after the first wave; until then a bound.
+        let electrons = dets.first().map_or((0, 0), |d| {
+            (d.alpha.count_ones() as usize, d.beta.count_ones() as usize)
+        });
+        let bound = pt2_group_bound(kernel.ints.n_active, electrons, group);
+        let mut charge = None;
+        while g0 < n_groups {
+            drop(charge.take());
+            let held: usize = merged.iter().flatten().map(pt2_table_bytes).sum();
+            let room = pt2_room();
+            let expected = if g0 == 0 {
+                bound.min(room)
+            } else {
+                group_bytes
+            };
+            let wave = pt2_wave(most, held, expected, room)?.min(n_groups - g0);
+            charge = Some(ferric_core::memory::pool::reserve_global(
+                "HCI PT2 determinant tables",
+                held.saturating_add(wave.saturating_mul(expected)),
+            )?);
+            let by_group: Vec<Vec<DetMap<f64>>> = (g0..g0 + wave)
+                .into_par_iter()
+                .map(|g| numerators(g, batch))
+                .collect();
+            for g in &by_group {
+                group_bytes = group_bytes.max(g.iter().map(pt2_table_bytes).sum());
             }
+            let mut by_shard: Vec<Vec<DetMap<f64>>> =
+                (0..PT2_SHARDS).map(|_| Vec::with_capacity(wave)).collect();
+            for shards in by_group {
+                for (to, m) in by_shard.iter_mut().zip(shards) {
+                    to.push(m);
+                }
+            }
+            merged
+                .par_iter_mut()
+                .zip(by_shard)
+                .for_each(|(acc, groups)| {
+                    for g in groups {
+                        match acc {
+                            None => *acc = Some(g),
+                            Some(acc) => {
+                                for (t, v) in g {
+                                    *acc.entry(t).or_insert(0.0) += v;
+                                }
+                            }
+                        }
+                    }
+                });
+            g0 += wave;
         }
-        let parts: Vec<(f64, usize, usize)> = by_shard.into_par_iter().map(shard_energy).collect();
+        let parts: Vec<(f64, usize, usize)> = merged.into_par_iter().map(shard_energy).collect();
+        drop(charge);
         for (de, n, small) in parts {
             e += de;
             n_det += n;
             n_small += small;
         }
     }
-    (e, n_det, n_small)
+    Ok((e, n_det, n_small))
 }
 
 /// Run heat-bath selected CI with the deterministic PT2 on `ints`.
 ///
 /// Errors: invalid configuration, a space past [`HciConfig::max_dets`] or
-/// [`HciConfig::max_h_nnz`], or a Davidson solve that misses
+/// [`HciConfig::max_h_nnz`], PT2 tables that do not fit in memory, or a Davidson solve that misses
 /// [`HciConfig::conv_thresh`] (never returned as if converged).
 pub fn run_hci(ints: &ActiveSpaceIntegrals, cfg: &HciConfig) -> Result<HciResult, FerricError> {
     let reference = check(ints, cfg)?;
@@ -1033,7 +1140,7 @@ pub fn run_hci(ints: &ActiveSpaceIntegrals, cfg: &HciConfig) -> Result<HciResult
 
     let (e_pt2, n_pt2_det, small) = if cfg.pt2 {
         let t = Instant::now();
-        let (e, n, s) = pt2(&kernel, &dets, &c, &index, e_var, cfg.eps2, cfg.pt2_batches);
+        let (e, n, s) = pt2(&kernel, &dets, &c, &index, e_var, cfg.eps2, cfg.pt2_batches)?;
         tm.pt2 = t.elapsed().as_secs_f64();
         (Some(e), n, s)
     } else {
@@ -1147,6 +1254,59 @@ pub fn run_hci_scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The wave is as wide as the room allows, never empty, and a room below
+    /// the merged table and one group is refused with the figure.
+    #[test]
+    fn pt2_waves_narrow_and_then_refuse() {
+        let gb = 1_000_000_000;
+        assert_eq!(pt2_wave(12, 0, 0, gb).unwrap(), 12, "nothing measured yet");
+        assert_eq!(pt2_wave(12, gb, gb, 100 * gb).unwrap(), 12);
+        assert_eq!(pt2_wave(12, gb, gb, 7 * gb).unwrap(), 5);
+        assert_eq!(pt2_wave(12, 3 * gb, gb, 4 * gb).unwrap(), 1);
+        let e = pt2_wave(12, 3 * gb, gb, 4 * gb - 1).unwrap_err();
+        assert!(e.to_string().contains("4.000 GB"), "{e}");
+        assert!(e.to_string().contains("pt2_batches"), "{e}");
+    }
+
+    /// The bound of the first wave holds the table of every determinant within
+    /// two excitations of a group. Catches: a missing excitation class, and
+    /// buckets counted as entries.
+    #[test]
+    fn the_first_wave_is_bounded_from_above() {
+        let n = 6;
+        let half: Vec<u64> = (0..1u64 << n).filter(|s| s.count_ones() == 3).collect();
+        let r = half[0];
+        let mut m = DetMap::<f64>::default();
+        for &alpha in &half {
+            for &beta in &half {
+                let away = ((alpha ^ r).count_ones() + (beta ^ r).count_ones()) / 2;
+                if (1..=2).contains(&away) {
+                    m.insert(Det { alpha, beta }, 0.0);
+                }
+            }
+        }
+        assert_eq!(m.len(), 2 * 9 + 2 * 9 + 81, "singles and doubles");
+        assert!(pt2_group_bound(n, (3, 3), 1) >= pt2_table_bytes(&m));
+        // Never more than the 400 determinants there are.
+        let most = 25 * (400 * 16 / 7 + 4 * PT2_SHARDS);
+        assert_eq!(pt2_group_bound(n, (3, 3), 1000), most);
+        assert!(pt2_group_bound(64, (32, 32), usize::MAX) > 1 << 60);
+    }
+
+    /// The figure behind the waves is what the allocator is asked for, within
+    /// the few bytes of the table's trailing control group.
+    #[test]
+    fn the_table_figure_follows_the_entries() {
+        let mut m = DetMap::<f64>::default();
+        assert_eq!(pt2_table_bytes(&m), 0);
+        for k in 0..2000u64 {
+            m.insert(Det { alpha: k, beta: 1 }, 0.0);
+            let slots = pt2_table_bytes(&m) / 25;
+            assert!(slots.is_power_of_two() && slots > m.len());
+            assert!(m.len() < 8 || slots * 7 / 8 == m.capacity(), "{}", m.len());
+        }
+    }
 
     #[test]
     fn spin_squared_of_single_determinants() {
