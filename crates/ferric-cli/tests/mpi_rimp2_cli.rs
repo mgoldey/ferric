@@ -79,7 +79,10 @@ fn mpi_rimp2_cli_runs_the_stage_distributed_water() {
         "every rank joins the one stage"
     );
 
+    // Only the root reads the log. A rank that left before it would exit without
+    // MPI_Finalize, and mpirun then kills the root at work.
     if !ctx.is_root() {
+        ctx.all_true(true, "test: every rank done");
         return;
     }
     let text = std::fs::read_to_string(&log).unwrap();
@@ -107,4 +110,5 @@ fn mpi_rimp2_cli_runs_the_stage_distributed_water() {
         (e_corr - E_CORR_NP1).abs() <= E_CORR_TOL,
         "rimp2 e_corr {e_corr:.15} vs single-rank {E_CORR_NP1:.15}"
     );
+    ctx.all_true(true, "test: every rank done");
 }
