@@ -1630,24 +1630,33 @@ fn rpax_dict(
     d.set_item("stable", e_corr.is_some())?;
     let channels = pyo3::types::PyList::empty(py);
     for c in &r.channels {
-        let cd = pyo3::types::PyDict::new(py);
-        cd.set_item("channel", &c.channel)?;
-        cd.set_item("weight", c.weight)?;
-        cd.set_item("plasmon", c.plasmon)?;
-        cd.set_item("second_order", c.second_order)?;
-        cd.set_item("min_omega_sq", c.stability.min_omega_sq)?;
-        cd.set_item("min_eig_a_plus_b", c.stability.min_eig_a_plus_b)?;
-        cd.set_item("min_eig_a_minus_b", c.stability.min_eig_a_minus_b)?;
-        cd.set_item("zero_modes_a_plus_b", c.stability.zero_modes_a_plus_b)?;
-        cd.set_item("zero_modes_a_minus_b", c.stability.zero_modes_a_minus_b)?;
-        cd.set_item("max_abs_zero_mode", c.stability.max_abs_zero_mode)?;
-        cd.set_item("zero_mode_overlap", c.stability.zero_mode_overlap)?;
-        cd.set_item("stable", c.stability.stable)?;
-        channels.append(cd)?;
+        channels.append(rpax_channel_dict(py, c)?)?;
     }
     d.set_item("channels", channels)?;
     d.set_item("certificate", certificate_dict(py, certificate)?)?;
     Ok(d.unbind())
+}
+
+/// One entry of `channels` in [`rpax_dict`]: the energies of the channel and the
+/// spectrum its stability was judged on.
+fn rpax_channel_dict<'py>(
+    py: Python<'py>,
+    c: &ferric_rpa::RpaxChannel,
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    let cd = pyo3::types::PyDict::new(py);
+    cd.set_item("channel", &c.channel)?;
+    cd.set_item("weight", c.weight)?;
+    cd.set_item("plasmon", c.plasmon)?;
+    cd.set_item("second_order", c.second_order)?;
+    cd.set_item("min_omega_sq", c.stability.min_omega_sq)?;
+    cd.set_item("min_eig_a_plus_b", c.stability.min_eig_a_plus_b)?;
+    cd.set_item("min_eig_a_minus_b", c.stability.min_eig_a_minus_b)?;
+    cd.set_item("zero_modes_a_plus_b", c.stability.zero_modes_a_plus_b)?;
+    cd.set_item("zero_modes_a_minus_b", c.stability.zero_modes_a_minus_b)?;
+    cd.set_item("max_abs_zero_mode", c.stability.max_abs_zero_mode)?;
+    cd.set_item("zero_mode_overlap", c.stability.zero_mode_overlap)?;
+    cd.set_item("stable", c.stability.stable)?;
+    Ok(cd)
 }
 
 /// Open-shell RPAx (TDHF kernel) correlation energy on a UHF reference it solves itself: the
