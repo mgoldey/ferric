@@ -291,6 +291,45 @@ impl RiTensor {
             .map_err(|e| FerricError::General(format!("RI J shape: {e}")))
     }
 
+    /// `k += Σ_P B_P D B_P` over the panel `b` of `B` from row `p0`, in blocks of
+    /// `K_AUX_BLOCK` rows summed in order.
+    fn add_exchange(
+        &self,
+        (p0, b): (usize, ArrayView2<'_, f64>),
+        d: &Array2<f64>,
+        k: &mut Array2<f64>,
+    ) -> Result<(), FerricError> {
+        let n = self.nbas;
+        let nrow = b.nrows();
+        let rows = self.rows(b)?;
+        // T[(P, m), l] = Σ_s B[P, m, s] D[s, l].
+        let mut t = Array2::<f64>::zeros((nrow * n, n));
+        with_blas_threads(opt_in_blas_threads(), || {
+            self.orbital_rows()
+                .gemm_rows(p0 * n, 1.0, &rows, &d.view(), 0.0, &mut t.view_mut())
+        });
+        let blocks: Vec<(usize, usize)> = (0..nrow)
+            .step_by(K_AUX_BLOCK)
+            .map(|p0| (p0, (p0 + K_AUX_BLOCK).min(nrow)))
+            .collect();
+        let parts: Vec<Array2<f64>> = blocks
+            .par_iter()
+            .map(|&(p0, p1)| {
+                let mut k = Array2::<f64>::zeros((n, n));
+                for p in p0..p1 {
+                    let tp = t.slice(s![p * n..(p + 1) * n, ..]);
+                    let bp = rows.slice(s![p * n..(p + 1) * n, ..]);
+                    gemm(1.0, &tp, &bp, 1.0, &mut k);
+                }
+                k
+            })
+            .collect();
+        for part in parts {
+            *k += &part;
+        }
+        Ok(())
+    }
+
     /// `J[D]`, `K[D]` for a general symmetric `D`:
     /// `K = Σ_P B_P D B_P` over fixed blocks of `K_AUX_BLOCK` auxiliary
     /// functions, summed in order (the oracle path of the orbital Hessian).
@@ -303,34 +342,7 @@ impl RiTensor {
         // the blocks of K are the same at any panel width.
         self.b.for_each_panel(|p0, b| {
             self.add_coulomb((p0, b), &dv, &mut j);
-            let nrow = b.nrows();
-            let rows = self.rows(b)?;
-            // T[(P, m), l] = Σ_s B[P, m, s] D[s, l].
-            let mut t = Array2::<f64>::zeros((nrow * n, n));
-            with_blas_threads(opt_in_blas_threads(), || {
-                self.orbital_rows()
-                    .gemm_rows(p0 * n, 1.0, &rows, &d.view(), 0.0, &mut t.view_mut())
-            });
-            let blocks: Vec<(usize, usize)> = (0..nrow)
-                .step_by(K_AUX_BLOCK)
-                .map(|p0| (p0, (p0 + K_AUX_BLOCK).min(nrow)))
-                .collect();
-            let parts: Vec<Array2<f64>> = blocks
-                .par_iter()
-                .map(|&(p0, p1)| {
-                    let mut k = Array2::<f64>::zeros((n, n));
-                    for p in p0..p1 {
-                        let tp = t.slice(s![p * n..(p + 1) * n, ..]);
-                        let bp = rows.slice(s![p * n..(p + 1) * n, ..]);
-                        gemm(1.0, &tp, &bp, 1.0, &mut k);
-                    }
-                    k
-                })
-                .collect();
-            for part in parts {
-                k += &part;
-            }
-            Ok(())
+            self.add_exchange((p0, b), d, &mut k)
         })?;
         Ok((self.square(j)?, k))
     }

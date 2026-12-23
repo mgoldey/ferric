@@ -11,7 +11,7 @@ use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::pool::reserve_global;
 use ferric_core::FerricError;
 use ferric_tensors::contract::execute::{contract, Dest, Source};
-use ferric_tensors::contract::plan::{plan, ContractPlan, Placement, Placements};
+use ferric_tensors::contract::plan::{plan, ContractPlan, Placement, Placements, PlanStep, Split};
 use ferric_tensors::store::{Panels, Residency, Tier};
 use ferric_tensors::TensorError;
 use ndarray::{ArrayD, IxDyn};
@@ -67,6 +67,31 @@ fn plan_of(d: &Bound<'_, PyDict>) -> PyResult<ContractPlan> {
     plan(&spec, &shapes, &places, get("budget_bytes")?.extract()?).map_err(input_err)
 }
 
+/// The index a plan splits, for `split` of [`plan_contraction`].
+fn split_dict<'py>(py: Python<'py>, s: &Split) -> PyResult<Bound<'py, PyDict>> {
+    let split = PyDict::new(py);
+    split.set_item("index", s.index)?;
+    split.set_item("class", s.class.to_string())?;
+    split.set_item("extent", s.extent)?;
+    split.set_item("width", s.width)?;
+    split.set_item("slices", s.slices)?;
+    Ok(split)
+}
+
+/// One pairwise product of a plan, for `steps` of [`plan_contraction`].
+fn step_dict<'py>(py: Python<'py>, s: &PlanStep) -> PyResult<Bound<'py, PyDict>> {
+    let step = PyDict::new(py);
+    let classes: Vec<(char, String)> = s.classes.iter().map(|x| (x.0, x.1.to_string())).collect();
+    step.set_item("spec", &s.spec)?;
+    step.set_item("swapped", s.swapped)?;
+    step.set_item("classes", classes)?;
+    step.set_item("per_slice", s.per_slice)?;
+    step.set_item("stream", s.stream)?;
+    step.set_item("flops", s.flops)?;
+    step.set_item("transient_elems", s.transient_elems)?;
+    Ok(step)
+}
+
 /// How a contraction would run within `budget_bytes`
 /// (`ferric_tensors::contract::plan::plan`): which one index to split, how
 /// wide, what is read and what is held. Runs nothing. See the stub for the
@@ -99,29 +124,11 @@ fn plan_contraction<'py>(
 
     match &p.split {
         None => d.set_item("split", py.None())?,
-        Some(s) => {
-            let split = PyDict::new(py);
-            split.set_item("index", s.index)?;
-            split.set_item("class", s.class.to_string())?;
-            split.set_item("extent", s.extent)?;
-            split.set_item("width", s.width)?;
-            split.set_item("slices", s.slices)?;
-            d.set_item("split", split)?;
-        }
+        Some(s) => d.set_item("split", split_dict(py, s)?)?,
     }
     let steps = PyList::empty(py);
     for s in &p.steps {
-        let step = PyDict::new(py);
-        let classes: Vec<(char, String)> =
-            s.classes.iter().map(|x| (x.0, x.1.to_string())).collect();
-        step.set_item("spec", &s.spec)?;
-        step.set_item("swapped", s.swapped)?;
-        step.set_item("classes", classes)?;
-        step.set_item("per_slice", s.per_slice)?;
-        step.set_item("stream", s.stream)?;
-        step.set_item("flops", s.flops)?;
-        step.set_item("transient_elems", s.transient_elems)?;
-        steps.append(step)?;
+        steps.append(step_dict(py, s)?)?;
     }
     d.set_item("steps", steps)?;
     d.set_item("resident", p.resident.clone())?;
