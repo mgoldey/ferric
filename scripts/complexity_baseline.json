@@ -9043,6 +9043,10 @@
     "cc": 1.0,
     "mi": 123.08147397747578
   },
+  "crates/ferric-ci/src/panel_rows.rs::note_one_panel": {
+    "cc": 1.0,
+    "mi": 110.67463769046915
+  },
   "crates/ferric-ci/src/panel_rows.rs::panel_rows": {
     "cc": 11.0,
     "mi": 72.02464804863223
@@ -9068,8 +9072,8 @@
     "mi": 111.30977798568861
   },
   "crates/ferric-ci/src/panel_rows.rs::place": {
-    "cc": 3.0,
-    "mi": 82.12076302432143
+    "cc": 4.0,
+    "mi": 76.01917700297747
   },
   "crates/ferric-ci/src/panel_rows.rs::place::<anonymous>": {
     "cc": 1.0,
@@ -148857,23 +148861,27 @@
   },
   "crates/ferric-testkit/src/tiers.rs::assert_same_bits": {
     "cc": 2.0,
-    "mi": 99.79735513681194
+    "mi": 97.57849591048054
   },
   "crates/ferric-testkit/src/tiers.rs::assert_same_bits::<anonymous>": {
     "cc": 1.0,
-    "mi": 152.48082321907071
+    "mi": 151.3341179849265
   },
   "crates/ferric-testkit/src/tiers.rs::assert_tiers_agree": {
     "cc": 2.0,
     "mi": 85.71993109440234
   },
-  "crates/ferric-testkit/src/tiers.rs::bits": {
-    "cc": 2.0,
-    "mi": 129.05226618459503
+  "crates/ferric-testkit/src/tiers.rs::changed_numbers": {
+    "cc": 3.0,
+    "mi": 108.49103198969496
   },
-  "crates/ferric-testkit/src/tiers.rs::bits::<anonymous>": {
+  "crates/ferric-testkit/src/tiers.rs::changed_numbers::<anonymous>": {
     "cc": 1.0,
-    "mi": 157.8484854211024
+    "mi": 150.63975474327898
+  },
+  "crates/ferric-testkit/src/tiers.rs::changed_numbers::<anonymous>#1": {
+    "cc": 1.0,
+    "mi": 150.0272829578658
   },
   "crates/ferric-testkit/src/tiers.rs::family": {
     "cc": 4.0,
