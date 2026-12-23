@@ -2916,8 +2916,9 @@ CASES = [
     ),
     (
         "rpax_plasmon_sympy.py",
-        15,
+        30,
         [
+            ("PAIR_WEIGHT = 1.0", "PAIR_WEIGHT = 2.0", "FAIL [z-two-vectors-limit]"),
             ("MB_HALF = 0.5", "MB_HALF = 1.0", "FAIL [e2-identity]"),
             (
                 "TRIPLET_MULT = 3.0",

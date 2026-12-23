@@ -89,7 +89,7 @@ fn run(name: &str, xyz: &str, charge: i32, mult: usize, obs: &str, aux: &str) ->
         .iter()
         .map(|c| {
             json!({"channel": c.channel, "dim": c.dim, "min_eig_a_minus_b": c.min_eig_a_minus_b,
-                   "min_eig_a_plus_b": c.min_eig_a_plus_b, "zero_modes": c.zero_modes, "stable": c.stable})
+                   "min_eig_a_plus_b": c.min_eig_a_plus_b, "zero_modes": c.zero_modes(), "stable": c.stable})
         })
         .collect();
     let out = json!({

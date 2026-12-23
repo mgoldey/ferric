@@ -17,7 +17,7 @@
 //! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --release --test open_shell_mp3_linlccd_rpax
 //! ```
 //!
-//! OH radical (doublet), STO-3G, `cc-pvdz-ri`. Both sides solve the same
+//! OH radical (doublet), and NH2 for RPAx, STO-3G, `cc-pvdz-ri`. Both sides solve the same
 //! exact-integral UHF (`[scf] df_guess = false`, `density_conv = 1e-10`), so
 //! what is left between them is reduction-order round-off, far under the 1e-9
 //! bar. The knobs a mis-wiring would drop move the answer by far more than the
@@ -52,6 +52,7 @@ use cli_bin::ferric_cli_bin;
 
 const TOL: f64 = 1e-9;
 const OH: &str = "testdata/molecules/oh.xyz";
+const NH2: &str = "testdata/molecules/nh2.xyz";
 const SCF: &str = "[scf]\nmax_iter = 200\ndensity_conv = 1e-10\ndf_guess = false\n";
 
 /// See `ccsd_dispatch.rs`: resolved at RUN time for `cargo nextest archive`.
@@ -104,12 +105,17 @@ impl Run {
 
 /// OH doublet, STO-3G, `kind` with `[mp2]` = `mp2` and `task`.
 fn run_cli(tag: &str, kind: &str, task: &str, mp2: &str, extra: &str) -> Run {
+    run_cli_on(OH, tag, kind, task, mp2, extra)
+}
+
+/// [`run_cli`] on the doublet of the file `xyz`.
+fn run_cli_on(xyz: &str, tag: &str, kind: &str, task: &str, mp2: &str, extra: &str) -> Run {
     let root = workspace_root();
     let toml_path = root.join("target").join(format!("u_mlr_{tag}.toml"));
     let log_path = root.join("target").join(format!("u_mlr_{tag}.jsonl"));
     let _ = std::fs::remove_file(&log_path);
     let body = format!(
-        "[molecule]\nxyz = \"{OH}\"\nmultiplicity = 2\n\n[basis]\nname = \"sto-3g\"\n\n\
+        "[molecule]\nxyz = \"{xyz}\"\nmultiplicity = 2\n\n[basis]\nname = \"sto-3g\"\n\n\
          [method]\nkind = \"{kind}\"\ntask = \"{task}\"\n\n{SCF}\n\
          [mp2]\nauxbasis = \"cc-pvdz-ri\"\n{mp2}\n{extra}"
     );
@@ -137,7 +143,12 @@ fn run_cli(tag: &str, kind: &str, task: &str, mp2: &str, extra: &str) -> Run {
 }
 
 fn run_ok(tag: &str, kind: &str, mp2: &str) -> Run {
-    let r = run_cli(tag, kind, "energy", mp2, "");
+    run_ok_on(OH, tag, kind, mp2)
+}
+
+/// [`run_ok`] on the doublet of the file `xyz`.
+fn run_ok_on(xyz: &str, tag: &str, kind: &str, mp2: &str) -> Run {
+    let r = run_cli_on(xyz, tag, kind, "energy", mp2, "");
     assert!(
         r.ok,
         "{kind} must run.\nstdout:\n{}\nstderr:\n{}",
@@ -151,8 +162,13 @@ fn run_ok(tag: &str, kind: &str, mp2: &str) -> Run {
 /// The library side: OH doublet, STO-3G, the exact-integral UHF with the
 /// CLI's SCF settings above.
 fn library_uhf() -> (PreparedSystem, ferric_scf::result::ScfResult) {
-    let mol = Molecule::load_xyz_with_charge(workspace_root().join(OH).to_str().unwrap(), 0, 2)
-        .expect("load OH");
+    library_uhf_on(OH)
+}
+
+/// [`library_uhf`] on the doublet of the file `xyz`.
+fn library_uhf_on(xyz: &str) -> (PreparedSystem, ferric_scf::result::ScfResult) {
+    let mol = Molecule::load_xyz_with_charge(workspace_root().join(xyz).to_str().unwrap(), 0, 2)
+        .expect("load the doublet");
     let sys = PreparedSystem::new(mol, &basis::bundled("sto-3g").unwrap()).expect("prepare");
     let uhf = sys
         .solve_uhf(
@@ -259,47 +275,84 @@ fn linlccd_matches_the_library() {
 }
 
 /// `kind = "rpax"` == `ferric_rpa::run_rpax` on the UHF reference; its second
-/// order is the U-RI-MP2 energy of the same integrals.
+/// order is the U-RI-MP2 energy of the same integrals. Both molecules have the
+/// spin rotation as a zero mode of `A - B` and `A + B` in the spin-flip
+/// channel. OH (2Pi) has one more in the spin-conserving channel: its pi hole
+/// turns from px to py at no cost, and STO-3G has no function that would lift
+/// that in `A - B`. The fitting basis puts it at -2.4e-5 Eh (exact integrals:
+/// 0), which is not an instability.
 #[test]
 fn rpax_matches_the_library() {
-    let cli = run_ok("rpax", "rpax", "");
-    assert!(
-        cli.stdout.contains("UHF energy") && cli.stdout.contains("spin-conserving"),
-        "{}",
-        cli.stdout
-    );
-    let (sys, uhf) = library_uhf();
-    let aux = sys
-        .prepare_aux(&basis::bundled("cc-pvdz-ri").unwrap())
-        .unwrap();
-    let r = ferric_rpa::run_rpax(
-        sys.mol(),
-        sys.basis(),
-        ferric_rpa::RingIntegrals::Ri(aux.basis()),
-        sys.op(),
-        &uhf,
-        0,
-        None,
+    for (tag, xyz) in [("rpax_oh", OH), ("rpax_nh2", NH2)] {
+        let cli = run_ok_on(xyz, tag, "rpax", "");
+        assert!(
+            cli.stdout.contains("UHF energy") && cli.stdout.contains("spin-conserving"),
+            "{}",
+            cli.stdout
+        );
+        let (sys, uhf) = library_uhf_on(xyz);
+        let aux = sys
+            .prepare_aux(&basis::bundled("cc-pvdz-ri").unwrap())
+            .unwrap();
+        let r = ferric_rpa::run_rpax(
+            sys.mol(),
+            sys.basis(),
+            ferric_rpa::RingIntegrals::Ri(aux.basis()),
+            sys.op(),
+            &uhf,
+            0,
+            None,
+        )
+        .expect("library run_rpax");
+        let e = r.energy().expect("stable channels");
+        close(cli.e("e_corr"), e, "RPAx correlation");
+        close(cli.total(), uhf.energy + e, "RPAx total");
+        close(cli.e("second_order"), r.second_order, "RPAx second order");
+        let mp3 = u_mp3(
+            sys.mol(),
+            sys.basis(),
+            sys.op(),
+            &uhf,
+            UMp3Eri::Ri { aux: aux.basis() },
+            &UMp3Config::default(),
+        )
+        .expect("library u_mp3");
+        close(
+            r.second_order,
+            mp3.e2.total(),
+            "RPAx second order vs U-RI-MP2",
+        );
+        let zeros = |c: &Value| {
+            (
+                c["zero_modes_a_minus_b"].as_u64().unwrap(),
+                c["zero_modes_a_plus_b"].as_u64().unwrap(),
+            )
+        };
+        let logged = &cli.result()["components"]["channels"];
+        let pi_hole = u64::from(xyz == OH);
+        assert_eq!(zeros(&logged[0]), (pi_hole, pi_hole), "{tag}: {logged}");
+        assert_eq!(zeros(&logged[1]), (1, 1), "{tag}: {logged}");
+        assert!(cli.stdout.contains("zero mode(s)"), "{}", cli.stdout);
+    }
+}
+
+/// OH at 1.6 Angstrom: the UHF the default guess reaches is a saddle point, with
+/// eigenvalues of `A + B` near -0.22 Eh. Its pi-hole zero mode is still there,
+/// and must not carry the run past the instability.
+#[test]
+fn rpax_refuses_an_unstable_reference() {
+    let xyz = "target/u_mlr_oh_stretched.xyz";
+    std::fs::write(
+        workspace_root().join(xyz),
+        "2\nstretched OH\nO 0 0 0\nH 0 0 1.6\n",
     )
-    .expect("library run_rpax");
-    let e = r.energy().expect("stable channels");
-    close(cli.e("e_corr"), e, "RPAx correlation");
-    close(cli.total(), uhf.energy + e, "RPAx total");
-    close(cli.e("second_order"), r.second_order, "RPAx second order");
-    let mp3 = u_mp3(
-        sys.mol(),
-        sys.basis(),
-        sys.op(),
-        &uhf,
-        UMp3Eri::Ri { aux: aux.basis() },
-        &UMp3Config::default(),
-    )
-    .expect("library u_mp3");
-    close(
-        r.second_order,
-        mp3.e2.total(),
-        "RPAx second order vs U-RI-MP2",
-    );
+    .expect("write the stretched OH");
+    let r = run_cli_on(xyz, "rpax_unstable", "rpax", "energy", "", "");
+    assert!(!r.ok, "an unstable channel gave an energy:\n{}", r.stdout);
+    for channel in ["spin-conserving-exchange", "spin-flip-exchange"] {
+        let part = format!("{channel} channel unstable: min eig(A-B) = ");
+        assert!(r.stderr.contains(&part), "no {part:?} in:\n{}", r.stderr);
+    }
 }
 
 /// Unknown keys are rejected, the gradient tasks are refused, and the

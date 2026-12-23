@@ -81,6 +81,26 @@ spin.
       U6  [u-closed-shell-limit] equal spins give E_pl(sc) = E_pl(S) +
           E_pl(T), E_pl(sf) = 2 E_pl(T) and the closed-shell E_RPAx.
 
+Zero modes of A - B AND A + B
+(`book/src/18-rpa/07-rpax-plasmon.md#rpax-plasmon-zero-modes`). Code
+transcribed: solve_paired_zeros takes P = A - B and Q = A + B with their near-zero
+eigenvalues set to 0, pairs the null vectors by the SVD of V_-^T V_+, and
+returns 1/2 (sum Omega - 1/2 tr(P + Q)) and T = Y X^-1. The claim is that both
+are the eps -> 0 limit of A + eps, which has no zero mode.
+
+  Z1  (sympy) [z-shared-limit] one null vector of both, 2x2: the energy and T
+      tend to those of the complement, T = 0 on the vector (B v = 0).
+      [z-amplitude-not-unique] with eps in A - B and kappa eps in A + B the energy
+      has the same limit, but T -> (1 - sqrt(kappa))/(1 + sqrt(kappa)) on the vector.
+  Z2  (sympy) [z-two-vectors-limit] null vectors u of P and w of Q at cosine c,
+      2x2 with general p, q, c: Omega of the zero mode is eps/c + O(eps^2),
+      the other tends to c sqrt(p q), and T(eps) to the T the rule builds from
+      X - Y = u, X + Y = w. B u and B w are not zero.
+  Z3  Numerical [z-spin-rotation-limit], 3x3 with null vectors (u, -w) and
+      (u, w), the form of the spin rotation: rule against the shifted problem.
+  Z4  Numerical [z-projection-is-wrong] taking the two vectors out as if
+      B v = 0 held changes the Z3 energy.
+
 Mutations (each turns the named check red):
   - MB_HALF, the McLachlan-Ball 1/2, 0.5 -> 1.0                 [e2-identity]
   - TRIPLET_MULT, the triplet multiplicity, 3.0 -> 1.0          [plasmon-vs-definition]
@@ -90,6 +110,8 @@ Mutations (each turns the named check red):
   - U_WEIGHT, the weight of an open-shell channel, 0.5 -> 0.25  [u-e2-identity]
   - U_WEIGHT, 0.5 -> 1.0 (no McLachlan-Ball 1/2)                [u-closed-shell-limit]
   - the sign of the alpha -> beta block of the spin-flip A'     [u-spectrum-vs-spin-orbital]
+  - PAIR_WEIGHT, the weight of X + Y against X - Y in a pair,
+    1.0 -> 2.0                                                  [z-two-vectors-limit]
   (Flipping the sign of a channel's B is not a mutation: (A+B)(A-B) and
   (A-B)(A+B) have one spectrum, and E2 reads B^2.)
 
@@ -117,6 +139,7 @@ MB_HALF = 0.5  # RingProblem::rpax weight = 2 * rpax_ii_weight = MB_HALF * multi
 TRIPLET_MULT = 3.0
 U_WEIGHT = 0.5  # 2 * rpax_ii_weight of the spin-conserving and spin-flip blocks
 OPPOSITE_SPIN_EXCHANGE = 0.0  # exchange between unlike spins: none
+PAIR_WEIGHT = 1.0  # X + Y = PAIR_WEIGHT * v_+ where X - Y = v_- (Omega -> 0)
 
 
 # ------------------------------------------------------------ S. symbolic
@@ -541,6 +564,145 @@ def numerical_checks():
     )
 
 
+# ------------------------------------------------------------ Z. zero modes
+def paired_zeros(p, q, tol=1e-9):
+    """exchange_variants.rs solve_paired_zeros on matrices with exact zeros."""
+    (w_m, v_m), (w_p, v_p) = np.linalg.eigh(p), np.linalg.eigh(q)
+    w_m, w_p = np.where(abs(w_m) < tol, 0.0, w_m), np.where(abs(w_p) < tol, 0.0, w_p)
+    null_m, null_p = v_m[:, w_m == 0.0], v_p[:, w_p == 0.0]
+    g, cos, ht = np.linalg.svd(null_m.T @ null_p)
+    assert len(cos) == null_m.shape[1] == null_p.shape[1] and cos.min() > tol
+    s = (v_m * np.sqrt(w_m)) @ v_m.T
+    w, z = np.linalg.eigh(s @ q @ s)
+    k = len(cos)
+    om = np.sqrt(w[k:])
+    plus = np.hstack([PAIR_WEIGHT * null_p @ ht.T, s @ z[:, k:]])
+    minus = np.hstack([null_m @ g, (q @ s @ z[:, k:]) / om])
+    t = (plus - minus) @ np.linalg.inv(plus + minus)
+    return 0.5 * (om.sum() - 0.5 * (w_m.sum() + w_p.sum())), t
+
+
+def shifted(p, q, eps):
+    """The same channel with A -> A + eps: positive definite, no zero mode."""
+    one = np.eye(len(p))
+    p, q = p + eps * one, q + eps * one
+    a, b = 0.5 * (p + q), 0.5 * (q - p)
+    e, _, t = solve_ring(np.zeros(len(p)), a, b)
+    return e, t
+
+
+def shifted_limit(p, q):
+    """(E, T) of `shifted` extrapolated to eps = 0 through eight shifts,
+    large enough that round-off in the shifted T stays under 1e-10."""
+    eps = [4e-3 * k for k in range(1, 9)]
+    c = [np.prod([y / (y - x) for y in eps if y != x]) for x in eps]
+    pts = [shifted(p, q, x) for x in eps]
+    return sum(k * e for k, (e, _) in zip(c, pts)), sum(
+        k * t for k, (_, t) in zip(c, pts)
+    )
+
+
+def zero_mode_limits():
+    eps, p, q, y = sp.symbols("epsilon p q y", positive=True)
+    # Z1: the common null vector decouples; its own 1x1 problem is A = eps, B = 0.
+    a, b = eps, sp.Integer(0)
+    om = sp.sqrt((a - b) * (a + b))
+    t = sp.simplify((om - (a - b)) / (om + (a - b)))
+    check(
+        "z-shared-limit",
+        sp.limit((om - a) / 2, eps, 0) == 0 and sp.limit(t, eps, 0) == 0,
+        f"plasmon term {sp.simplify((om - a) / 2)}, T = {t}",
+    )
+    # The same mode with eps in A - B and k eps in A + B: Omega (X + Y) =
+    # (A - B)(X - Y) and Omega (X - Y) = (A + B)(X + Y).
+    k = sp.symbols("kappa", positive=True)
+    om, a = sp.sqrt(eps * k * eps), (eps + k * eps) / 2
+    minus = k * eps / om  # X - Y with X + Y = 1
+    t = sp.simplify((1 - minus) / (1 + minus))
+    want = (1 - sp.sqrt(k)) / (1 + sp.sqrt(k))
+    check(
+        "z-amplitude-not-unique",
+        sp.simplify(eps * minus - om) == 0
+        and sp.limit((om - a) / 2, eps, 0) == 0
+        and sp.simplify(t - want) == 0,
+        f"plasmon term -> 0 for every kappa, T = {t}",
+    )
+    # Z2: P = p u_perp u_perp^T, Q = q w_perp w_perp^T, cosine c between the null
+    # vectors u and w. c = (1 - x^2)/(1 + x^2) with x = 1/(1 + y) covers 0 < c < 1
+    # and keeps everything rational.
+    x = 1 / (1 + y)
+    c, s = sp.factor((1 - x**2) / (1 + x**2)), sp.factor(2 * x / (1 + x**2))
+    u, w = sp.Matrix([1, 0]), sp.Matrix([c, s])
+    u_p, w_p = sp.Matrix([0, 1]), sp.Matrix([-s, c])
+    pm, qm = p * u_p * u_p.T, q * w_p * w_p.T
+    pe, qe = pm + eps * sp.eye(2), qm + eps * sp.eye(2)
+    tr, det = sp.simplify((pe * qe).trace()), sp.factor((pe * qe).det())
+    # Omega_0^2 Omega_1^2 = det and Omega_0^2 + Omega_1^2 = tr.
+    big_sq = sp.simplify(tr.subs(eps, 0))
+    small_sq = sp.simplify(sp.limit(det / eps**2, eps, 0) / big_sq)  # over eps^2
+    ok = (
+        sp.simplify(big_sq - p * q * c**2) == 0
+        and sp.simplify(small_sq - 1 / c**2) == 0
+    )
+    # T = (H - 1)(H + 1)^-1 with H = (X + Y)(X - Y)^-1, the positive definite
+    # root of H Q H = P: the geometric mean of P and Q^-1, closed in 2x2.
+    root_p, root_q = sp.sqrt(p + eps), sp.sqrt(q + eps)  # sqrt(det) over sqrt(eps)
+    h = (pe + root_p / root_q * qe.adjugate()) / sp.sqrt(tr + 2 * eps * root_p * root_q)
+    at = {
+        p: sp.Rational(7, 5),
+        q: sp.Rational(3, 4),
+        y: sp.Rational(5, 2),
+        eps: sp.Rational(1, 9),
+    }
+    ok = ok and all(abs(sp.N(z, 30)) < 1e-25 for z in (h * qe * h - pe).subs(at))
+    # The rule: X - Y = u with X + Y = w on the zero mode; X + Y = P^1/2 z,
+    # X - Y = Q (X + Y) / Omega on the other, P^1/2 z along u_perp.
+    plus = sp.Matrix.hstack(sp.Rational(PAIR_WEIGHT) * w, u_p)
+    minus = sp.Matrix.hstack(u, qm * u_p / (c * sp.sqrt(p * q)))
+    diff = (plus * minus.inv() - h.subs(eps, 0)).applyfunc(sp.simplify)
+    b0 = (qm - pm) / 2
+    b_vanishes = any((b0 * v).applyfunc(sp.simplify) == sp.zeros(2, 1) for v in (u, w))
+    check(
+        "z-two-vectors-limit",
+        ok and diff == sp.zeros(2, 2) and not b_vanishes,
+        f"Omega_1 -> c sqrt(p q), Omega_0 -> eps / c; H: rule - limit = {list(diff)}",
+    )
+
+
+def zero_mode_numbers():
+    # Null vectors (u, -w), (u, w) with |u| != |w|: B does not vanish on them.
+    v_m, v_p = np.array([0.9, 0.4, -0.35]), np.array([0.9, 0.4, 0.35])
+    v_m, v_p = v_m / np.linalg.norm(v_m), v_p / np.linalg.norm(v_p)
+
+    def with_null(v, seed):
+        m = np.random.default_rng(seed).standard_normal((3, 3))
+        keep = np.eye(3) - np.outer(v, v)
+        return keep @ (np.eye(3) + 0.2 * (m + m.T)) @ keep
+
+    p, q = with_null(v_m, 5), with_null(v_p, 6)
+    (e, t), (e0, t0) = paired_zeros(p, q), shifted_limit(p, q)
+    b = 0.5 * (q - p)
+    check(
+        "z-spin-rotation-limit",
+        abs(e - e0) < 1e-10
+        and np.max(np.abs(t - t0)) < 1e-10
+        and np.linalg.norm(b @ v_m) > 1e-2,
+        f"E rule {e:.12f}, eps -> 0 {e0:.12f}; max |dT| {np.max(np.abs(t - t0)):.1e}; |B v| = {np.linalg.norm(b @ v_m):.3f}",
+    )
+    # Projecting the (wrong) common vector out of both.
+    v = v_m + v_p
+    keep = np.eye(3) - np.outer(v, v) / (v @ v)
+    basis = np.linalg.svd(keep)[0][:, :2]
+    e_cut, _ = shifted(basis.T @ p @ basis, basis.T @ q @ basis, 0.0)
+    check(
+        "z-projection-is-wrong",
+        abs(e_cut - e0) > 1e-3,
+        f"projected {e_cut:.6f} vs {e0:.6f}",
+    )
+
+
+zero_mode_limits()
+zero_mode_numbers()
 spin_adaptation()
 one_mode()
 per_element()

@@ -6143,6 +6143,9 @@ fn run_rpax(
             "  {:<21} = {e} (weight {}; E2 {:.10}; min Omega^2 {w2})",
             c.channel, c.weight, c.second_order
         );
+        if let Some(note) = c.stability.zero_mode_note() {
+            println!("  note: {note}");
+        }
     }
     println!("  second order (= MP2)  = {:.10} Ha", r.second_order);
     let e_corr = r.energy()?;
@@ -6163,6 +6166,10 @@ fn run_rpax(
                     "plasmon": c.plasmon,
                     "second_order": c.second_order,
                     "min_omega_sq": c.stability.min_omega_sq,
+                    "zero_modes_a_plus_b": c.stability.zero_modes_a_plus_b,
+                    "zero_modes_a_minus_b": c.stability.zero_modes_a_minus_b,
+                    "max_abs_zero_mode": c.stability.max_abs_zero_mode,
+                    "zero_mode_overlap": c.stability.zero_mode_overlap,
                 })
             })
             .collect();
