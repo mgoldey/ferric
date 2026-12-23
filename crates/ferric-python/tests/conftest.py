@@ -113,6 +113,13 @@ def pytest_ignore_collect(collection_path, config):
     return None
 
 
+def pytest_runtest_logstart(nodeid):
+    """Leave the running test's name for scripts/ci-pytest-shard.sh, which
+    prints it when a signal kills pytest."""
+    if path := os.environ.get("FERRIC_LAST_TEST_FILE"):
+        Path(path).write_text(nodeid, encoding="utf-8")
+
+
 def pytest_runtest_setup(item):
     """`@pytest.mark.needs_terf`: skip without the tables, but fail in CI
     (FERRIC_REQUIRE_TERF_TABLES), whose checkout always has them."""

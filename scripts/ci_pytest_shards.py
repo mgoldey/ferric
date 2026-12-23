@@ -209,6 +209,9 @@ def main():
         else:
             sys.stdout.write(text)
         return 0
+    if not Path(args.junit).is_file():
+        # pytest writes the report when it ends, whether tests failed or not.
+        raise SystemExit(f"::error::pytest died before it wrote {args.junit}")
     missing = missing_results(mine, report_times(args.junit))
     for f in missing:
         print(f"::error::{f} is in this shard but left no result in {args.junit}")

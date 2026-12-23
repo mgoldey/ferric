@@ -1727,6 +1727,7 @@ jobs:
           set -euo pipefail
           export FERRIC_CLI="$PWD/wheelhouse/target/release/ferric-cli"
           chmod +x "$FERRIC_CLI"
+          sudo sysctl -w "kernel.core_pattern=$PWD/core.%p"
           scripts/ci-pytest-shard.sh ${{ matrix.shard }} ${{ matrix.of }} linux
 
       - name: Upload test logs
@@ -1738,6 +1739,7 @@ jobs:
             shard-files.txt
             pytest.log
             pytest-junit.xml
+            gdb.log
           retention-days: 14
 
   slow-tests:
