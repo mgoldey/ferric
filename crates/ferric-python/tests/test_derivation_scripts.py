@@ -1564,6 +1564,72 @@ CASES = [
         ],
     ),
     (
+        "lmp2_mask_certificate_sympy.py",
+        10,
+        [
+            (
+                "rQ = gv[2:, :] + Apq.T * tP",
+                "rQ = gv[2:, :]",
+                "FAIL [C1 Schur identity]",
+            ),
+            (
+                "Sc2 = Aqq - Apq.T * App.inv() * Apq",
+                "Sc2 = Aqq",
+                "FAIL [C2 inverse block]",
+            ),
+            (
+                "    m = 2 * np.eye(len(g)) - sw\n    t_ex = -np.linalg.solve(am, g)\n    e_ex",
+                "    m = np.eye(len(g))\n    t_ex = -np.linalg.solve(am, g)\n    e_ex",
+                "FAIL [C3 numeric]",
+            ),
+            (
+                "    return 2 * (ev.min() - eo.max())",
+                "    return 2 * (np.diag(fvv).min() - np.diag(foo).max())",
+                "FAIL [C4 node above lambda_min]",
+            ),
+            (
+                "ru, cu = quad(am, m, r, 1.0 * node(foo, fvv, eo, ev))",
+                "ru, cu = quad(am, m, r, 1.5 * node(foo, fvv, eo, ev))",
+                "FAIL [C5 enclosure]",
+            ),
+            (
+                "    beta2 = nu / mu0 - alpha * alpha",
+                "    beta2 = 0.0 * (nu / mu0 - alpha * alpha)",
+                "FAIL [C5: lanczos form",
+            ),
+            (
+                "        lb = x * x / y\n",
+                "        lb = 2 * x\n",
+                "FAIL [C6 lower bound]",
+            ),
+            (
+                "    ub = (np.sqrt(e1) + np.sqrt(e2)) ** 2",
+                "    ub = e1 + e2",
+                "FAIL [C7 split bound]",
+            ),
+            (
+                "    g_far2 = (\n        max(g_tot - np.sum(g[p] ** 2) - np.sum(g[near] ** 2), 0.0) if far.any() else 0.0\n    )",
+                "    g_far2 = 0.0",
+                "FAIL [C8: upper]",
+            ),
+            (
+                "    r = g + h\n",
+                "    r = g + np.where(p, h, 0.0)\n",
+                "FAIL [C8: upper]",
+            ),
+            (
+                "    if alpha - a <= 1e-14 * abs(alpha):",
+                "    if False:",
+                "FAIL [C8: one mode]",
+            ),
+            (
+                "    return mu0 * (a + s) / (a * (alpha + s))",
+                "    return mu0 * (a + s) / (alpha * (a + s) - beta2)",
+                "FAIL [C9 cancellation]",
+            ),
+        ],
+    ),
+    (
         "lmp2_lambda_boys_sympy.py",
         25,
         [
@@ -2025,6 +2091,39 @@ CASES = [
                 "return xk * xl / (xk + xl)",
                 "FAIL C4 Gaussian S",
             ),
+        ],
+    ),
+    (
+        "mp2_f12_sympy.py",
+        15,
+        [
+            (
+                "C_SINGLET = sp.Rational(1, 2)  # Kato",
+                "C_SINGLET = sp.Rational(1, 4)  # Kato",
+                "FAIL [cusp]",
+            ),
+            (
+                "KERNEL_F2_EXPONENT = 2  #",
+                "KERNEL_F2_EXPONENT = 1  #",
+                "FAIL [kernels]",
+            ),
+            (
+                "COMMUTATOR_COEFF = sp.Rational(1, 2)  # commutator",
+                "COMMUTATOR_COEFF = sp.Rational(1, 4)  # commutator",
+                "FAIL [commutator]",
+            ),
+            ("SPIN_FACTOR = 2.0  #", "SPIN_FACTOR = 1.0  #", "FAIL [spin]"),
+            (
+                "REMOVE_OCC_CABS = True  #",
+                "REMOVE_OCC_CABS = False  #",
+                "FAIL [Q-projector]",
+            ),
+            ("B_IV_SIGN = 1.0  #", "B_IV_SIGN = -1.0  #", "FAIL [3C-vs-dense]"),
+            ("B_TAU_COEFF = 1.0  #", "B_TAU_COEFF = 0.5  #", "FAIL [b-identity]"),
+            ("SINGLES_FACTOR = 2.0  #", "SINGLES_FACTOR = 1.0  #", "FAIL [singles]"),
+            ("ROBUST_LAST = 1.0  #", "ROBUST_LAST = 0.0  #", "FAIL [df-robust]"),
+            ("COUPLING2_SIGN = -1.0  #", "COUPLING2_SIGN = 1.0  #", "FAIL [coupling2]"),
+            ("GAUSS_DELTA_ZETA = 1  #", "GAUSS_DELTA_ZETA = 2  #", "FAIL [cgtg]"),
         ],
     ),
     (
@@ -2900,6 +2999,18 @@ MUTATIONS = [
     for script, timeout, muts in CASES
     for old, new, marker in muts
 ]
+
+
+def test_mask_certificate_markers_are_failure_messages():
+    """A bare check id such as "C6" is also in the section title and the PASS
+    line, so a mutation that failed a LATER check would satisfy it. Every
+    marker of this script is the message of one assertion instead."""
+    script = "lmp2_mask_certificate_sympy.py"
+    src = (SCRIPTS / script).read_text()
+    markers = [m[-1] for m in MUTATIONS if m[0] == script]
+    assert len(markers) == 12
+    for marker in markers:
+        assert marker.startswith("FAIL [") and src.count(marker) >= 1, marker
 
 
 @pytest.mark.parametrize(

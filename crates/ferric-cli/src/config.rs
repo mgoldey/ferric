@@ -99,6 +99,10 @@ pub struct Config {
     /// `method.kind` is computed exactly.
     #[serde(default)]
     pub local: Option<LocalCfg>,
+    /// Optional `[f12]` section: the MP2-F12 correction of `method.kind = "rimp2"`
+    /// (see [`crate::f12::F12Cfg`]). Absent means the plain RI-MP2 energy.
+    #[serde(default)]
+    pub f12: Option<crate::f12::F12Cfg>,
     /// Optional `[ri]` section: the RI fitting metric (see [`RiCfg`]).
     /// Absent means the Coulomb-metric fit, byte-identical to before.
     #[serde(default)]
@@ -1764,6 +1768,11 @@ pub struct LocalCfg {
     /// Ha energy target
     /// (`ferric_mp2::lmp2_amplitude::LMP2_CG_ENERGY_TARGET_DEFAULT`).
     pub cg_energy_target: Option<CgEnergyTargetSpec>,
+    /// `kind = "rimp2"` / `"att-rimp2"` in-core only: compute the Hylleraas
+    /// mask certificate (`ferric_mp2::lmp2_mask_certificate`), an
+    /// interval on the amplitude-mask error for the integrals solved.
+    /// Default false; an error with `integral_direct = true`.
+    pub mask_certificate: Option<bool>,
 }
 
 /// The `[local] cg_energy_target` key (and Python's `cg_energy_target=`): an
@@ -1878,6 +1887,9 @@ pub struct LocalModel {
     /// `[local] cg_energy_target`, resolved: the 1e-7 Ha energy target when
     /// omitted (local MP2 only; the other kinds refuse the key).
     pub cg_energy_target: ferric_mp2::lmp2_amplitude::CgEnergyTarget,
+    /// `[local] mask_certificate`: compute the Hylleraas mask certificate
+    /// (in-core local MP2 only). Default false.
+    pub mask_certificate: bool,
 }
 
 impl LocalModel {
@@ -1921,6 +1933,7 @@ impl LocalModel {
     ) {
         let lcfg = ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config {
             compute_reference: self.reference,
+            mask_certificate: self.mask_certificate,
             pair_gate_cal: self.direct.as_ref().and_then(|d| d.gate_cal),
             ..self.amplitude_config(frozen_core, eri3_budget_bytes)
         };
@@ -2124,6 +2137,7 @@ impl LocalCfg {
                 ("virtual_boys_tau", self.virtual_boys_tau.is_some()),
                 ("lambda_boys", self.lambda_boys.is_some()),
                 ("cg_energy_target", self.cg_energy_target.is_some()),
+                ("mask_certificate", self.mask_certificate.is_some()),
             ]
             .into_iter()
             .filter_map(|(k, set)| set.then_some(k))
@@ -2134,12 +2148,8 @@ impl LocalCfg {
                      silently ignore {}; set scheme = \"amplitude-threshold\" to run the local \
                      approximation, or remove {}",
                     stray.join(", "),
-                    if stray.len() == 1 { "it" } else { "them" },
-                    if stray.len() == 1 {
-                        "the key"
-                    } else {
-                        "the keys"
-                    },
+                    one_or_many(stray.len(), "it", "them"),
+                    one_or_many(stray.len(), "the key", "the keys"),
                 ));
             }
             return Ok(None);
@@ -2194,6 +2204,7 @@ impl LocalCfg {
             .as_ref()
             .map_or(Ok(Default::default()), CgEnergyTargetSpec::resolve)
             .map_err(|e| format!("[local] {e}"))?;
+        let mask_certificate = mask_certificate_in_core(self.mask_certificate, direct.as_ref())?;
         Ok(Some(LocalModel {
             eps,
             is_sweep,
@@ -2203,8 +2214,37 @@ impl LocalCfg {
             lambda_boys,
             fock_screen,
             cg_energy_target,
+            mask_certificate,
         }))
     }
+}
+
+/// `one` for a count of 1, else `many` (error-message grammar).
+fn one_or_many(n: usize, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 {
+        one
+    } else {
+        many
+    }
+}
+
+/// `[local] mask_certificate` (default false), refused with
+/// `integral_direct = true`: the certificate needs the global 3-index tensor
+/// that path never forms, and it does not bound the error of its maps.
+fn mask_certificate_in_core(
+    requested: Option<bool>,
+    direct: Option<&LocalDirectKnobs>,
+) -> Result<bool, String> {
+    let on = requested.unwrap_or(false);
+    if on && direct.is_some() {
+        return Err(
+            "[local] mask_certificate is available on the in-core local MP2 only: it \
+             needs the global 3-index tensor that integral_direct = true never forms, and \
+             it would not bound the error of the integral-direct locality maps"
+                .to_string(),
+        );
+    }
+    Ok(on)
 }
 
 /// `[cc]` — closed-shell CCSD knobs, read by `method.kind = "ccsd"` and
@@ -5466,6 +5506,13 @@ impl Config {
                 why: "the rs-mp2-rpa default".into(),
             };
         }
+        if self.f12.is_some() {
+            return OmittedJk::exact(
+                "[f12] needs an exact Fock matrix over the CABS, so orbitals that are its \
+                 eigenfunctions"
+                    .into(),
+            );
+        }
         // The open-shell rimp2, att-rimp2 and scs-mp2-2terfc gradient tasks
         // are the open-shell runs with a fitted default: their UHF, Z-vector
         // and two-electron derivative all share the RI-JK route, as the
@@ -6083,7 +6130,7 @@ impl Config {
                 const MAPS: &str = "\"rimp2\", \"att-rimp2\" or \"opmp3\"";
                 // (key set?, key, what it selects, what the other kinds do
                 // instead, the kinds it applies to)
-                let mp2_only: [(bool, &str, &str, &str, &str); 5] = [
+                let mp2_only: [(bool, &str, &str, &str, &str); 6] = [
                     (
                         l.integral_direct.is_some(),
                         "integral_direct",
@@ -6097,6 +6144,13 @@ impl Config {
                         "cg_energy_target",
                         "sets the energy-error stop of the local-MP2 amplitude solve",
                         ", which solves to its own tolerance",
+                        MP2,
+                    ),
+                    (
+                        l.mask_certificate.is_some(),
+                        "mask_certificate",
+                        "is the Hylleraas mask certificate of the local MP2",
+                        "",
                         MP2,
                     ),
                     (
@@ -6522,6 +6576,7 @@ impl Config {
 
         self.validate_local()?;
         self.validate_ri(kind, mult)?;
+        crate::f12::validate(self, kind, mult)?;
         self.validate_cc_section(kind, mult)?;
         self.validate_eom_section(kind)?;
 

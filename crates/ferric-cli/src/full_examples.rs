@@ -474,6 +474,7 @@ fn keys() -> Vec<Key> {
         key!("local", "virtual_boys_tau", "", |_| Off("only with virtual_space = \"local\"")),
         key!("local", "lambda_boys", "", |_| Off("only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2, opmp3)")),
         key!("local", "cg_energy_target", "stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or \"strict\" (relres 1e-6 tightened to a 1e-10 Ha bound)", |_| Off("only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2)")),
+        key!("local", "mask_certificate", "", |_| Off("only with scheme = \"amplitude-threshold\" in core (rimp2, att-rimp2)")),
         // ---- [cc] / [eom]
         key!("cc", "ladder", "particle-particle ladder: auto | dense | ri", |_| s("auto")),
         key!("cc", "fno_threshold", "frozen natural orbitals: keep MP2 natural virtuals with occupation >= this, add DeltaMP2 (0 = all)", |c| if c.is(&["eom-ccsd"]) { Off("ccsd and ccsd(t) only") } else { Unset("the canonical virtual space; exclusive with fno_retained") }),
@@ -610,8 +611,15 @@ const RS_RPA: &str = "rs-mp2-rpa reads only trunc_thresh from [rpa]";
 
 /// Sections that switch a feature on: their absence is the default, so no
 /// full file writes them.
-pub(super) const FEATURE_SECTIONS: &[&str] =
-    &["cosmo", "pcm", "external_potential", "qmmm", "cell", "cdft"];
+pub(super) const FEATURE_SECTIONS: &[&str] = &[
+    "cosmo",
+    "pcm",
+    "external_potential",
+    "qmmm",
+    "cell",
+    "cdft",
+    "f12",
+];
 
 /// The sections a run reads, in file order.
 fn sections(c: &Ctx) -> Vec<&'static str> {

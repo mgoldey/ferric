@@ -99,7 +99,7 @@ fn precheck_named(driver: &[&str], blas: &[&str]) -> Result<(), GpuError> {
         for n in names {
             // SAFETY: loading a system shared library runs its constructors; these
             // are NVIDIA's own driver/cuBLAS libraries, the same ones cudarc will dlopen.
-            match unsafe { libloading::Library::new(n) } {
+            match unsafe { libloading::Library::new(*n) } {
                 Ok(_) => return Ok(()),
                 Err(e) => last = e.to_string(),
             }

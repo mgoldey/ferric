@@ -25,6 +25,7 @@ The derivations, proofs and measurements for `ferric-integrals` are in the ferri
 | Direct and incremental J/K builds | `direct-and-incremental` | [`book/src/07-hartree-fock/03-direct-and-incremental.md`](../../book/src/07-hartree-fock/03-direct-and-incremental.md) | — | — |
 | Closed-shell RI-MP2 energy | `closed-shell-ri-mp2` | [`book/src/10-mp2/01-closed-shell-ri-mp2.md`](../../book/src/10-mp2/01-closed-shell-ri-mp2.md) | — | — |
 | Attenuated MP2: erfc and terfc | `attenuated-mp2` | [`book/src/10-mp2/04-attenuated-mp2.md`](../../book/src/10-mp2/04-attenuated-mp2.md) | `scripts/mp2_family_sympy.py` | `mp2.att.terfc-kernel` |
+| MP2-F12: explicitly correlated corrections | `mp2-f12` | [`book/src/10-mp2/12-mp2-f12.md`](../../book/src/10-mp2/12-mp2-f12.md) | `scripts/mp2_f12_sympy.py` | `mp2f12.cgtg` |
 | The four-step algorithm, 2014 and now | `four-step-algorithm` | [`book/src/11-rimp2-algorithms/01-four-step-algorithm.md`](../../book/src/11-rimp2-algorithms/01-four-step-algorithm.md) | — | — |
 | The memory budget, the admission checks and the shared pool | `memory-budget` | [`book/src/11-rimp2-algorithms/04-memory-budget.md`](../../book/src/11-rimp2-algorithms/04-memory-budget.md) | — | — |
 | Amplitude-threshold local MP2 | `amplitude-lmp2` | [`book/src/13-local-mp2/01-amplitude-lmp2.md`](../../book/src/13-local-mp2/01-amplitude-lmp2.md) | — | — |

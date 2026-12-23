@@ -348,10 +348,40 @@ On a kind outside the four above the section is an error.
 | `metric` | string | `"coulomb"` | `coulomb` `erfc` | Any other value is an error. |
 | `omega_bohr` | float | none | Bohr⁻¹, > 0 | Required by `erfc` and refused with `coulomb`. The papers recommend `0.1`. ω → 0 recovers the Coulomb fit. |
 
+## `[f12]`
+
+The explicitly correlated MP2-F12 correction to `method.kind = "rimp2"`
+(approximation 3C, fixed SP amplitudes, exact Slater geminal or its STG-6G fit; derivation in
+book section `book/src/10-mp2/12-mp2-f12.md#mp2-f12`). The run prints the
+RI-MP2 energy, then the F12 pair functional, the coupling to the conventional doubles,
+`second-order coupling` (included in the coupling), `F12 corr` (the pair functional plus the coupling, the F12 doubles), `CABS singles`, `MP2-F12 corr` and
+`Total (RI-MP2-F12)`, and logs the parts under `components.f12` in the run-log
+`result` (its `energy` is the F12 total). Without the section the run is the
+plain RI-MP2 energy, unchanged.
+
+The section is closed shell and `task = "energy"` only, needs an all-electron
+basis, and cannot be combined with `[local]` or `[ri]`. The reference SCF uses
+`[scf] jk = "exact"` when `jk` is omitted; any other value is an error. The
+frozen core of `[mp2] frozen_core` applies to the correlated pairs and leaves
+the core orbitals in the projector and in the singles. The conventional part of the
+run still reads `[mp2] auxbasis`. The certificate grade is capped at Smoke, except for
+`geminal = "stg-6g"` with exact integrals, which is capped at Proven (narrow): water in
+cc-pVDZ-F12 (gamma = 1.0, one frozen core) equals Psi4's `tests/mp2f12-1` in every pair to 1e-9 Ha
+and in the doubles to 1e-8 (one molecule and basis). Psi4's `F12_BETA` equals `gamma` at 1.0 only: at other values Psi4 leaves out the `1/gamma` of the geminal, and its doubles differ (by 2.1 mEh for HF at 0.9). Psi4's six-Gaussian
+correlation factor is `geminal = "stg-6g"`; the default exact Slater factor is 4e-5 Ha (0.07 percent)
+from it on that water.
+
+| Key | Type | Default | Allowed values | Notes |
+|---|---|---|---|---|
+| `cabs` | string | **required** | a bundled name | The auxiliary basis the complementary basis is built from, e.g. `cc-pvdz-f12-optri` (the matching OptRI set: `cc-pvdz-f12-optri`, `cc-pvtz-f12-optri`, `cc-pvqz-f12-optri`). A RIFIT set is accepted and makes the singles larger. |
+| `gamma` | float | the published value of `[basis] name` | Bohr⁻¹, > 0 | Slater exponent of the geminal `-exp(-gamma r12)/gamma`. The default is 0.9, 1.0 and 1.1 for `cc-pvdz-f12`, `cc-pvtz-f12` and `cc-pvqz-f12` (Peterson, Adler and Werner, JCP 128, 084102 (2008)); any other basis needs it written. |
+| `geminal` | string | `"slater"` | `slater`, `stg-6g` | The correlation factor: the exact Slater geminal, or Tew and Klopper's six-Gaussian fit of it with the coefficients and exponents Psi4 uses (exponents scaled by gamma squared). `stg-6g` has exact four-index integrals only, so it cannot be combined with `df_aux`. |
+| `df_aux` | string | none (exact four-index integrals) | a bundled name | Density-fit the geminal integrals with a robust fit in this auxiliary basis. `cc-pvtz-rifit` and `cc-pvqz-rifit` reproduce the exact doubles to a few microhartree for water and methanol in cc-pVDZ-F12 (5 to 20 times less CPU); a small set such as `cc-pvdz-ri` does not represent the CABS products. |
+
 ## `[local]`
 
 The local approximation of a correlated method. `method.kind` names the
-method (`rimp2`, `drpa`, `linlccd`, `opmp3` (RI integrals only) or, integral-direct only, `att-rimp2`); this section says whether and how its
+method (`rimp2`, `drpa`, `linlccd`, `att-rimp2`, `opmp3` (RI integrals only)); this section says whether and how its
 amplitudes are truncated. Without it (or with `scheme = "none"`) the method is
 computed exactly. On any other kind the section is an error. The local runs
 are closed shell and `task = "energy"` only, and every printout and run-log
@@ -366,7 +396,7 @@ scheme, `eps` and kept fraction. See
 | `eps` | float | **required** with `amplitude-threshold` | ≥ 0, finite | The threshold is part of the model and has no default. `0` keeps every amplitude and reproduces the exact method. An error with `scheme = "none"`. |
 | `eps_sweep` | array of floats | none | each ≥ 0 | `drpa` only. Several ε on one SCF and one localized assembly; sorted and de-duplicated, one result block per point. Instead of `eps`, not with it. |
 | `reference` | bool | `false` | | Also compute the exact method (canonical RI-MP2, canonical plasmon dRPA, exact LinLCCD, canonical OP-MP3) and print the local error against it. Costs the full exact calculation. An error with `scheme = "none"`. |
-| `integral_direct` | bool | `false` | | `rimp2` only. The integral-direct local MP2: never forms the global 3-index tensor. |
+| `integral_direct` | bool | `false` | | `rimp2` / `att-rimp2` only. The integral-direct local MP2: never forms the global 3-index tensor. |
 | `aux_radius` | float | `10.0` | Bohr, > 0 | Integral-direct only (an error otherwise). Aux fit-domain radius. |
 | `virt_radius` | float | `20.0` | Bohr, > 0 | Integral-direct only. Virtual domain radius. |
 | `ao_tail` | float | `1e-4` | ≥ 0 | Integral-direct only. `0.0` keeps every shell. |
@@ -384,6 +414,7 @@ scheme, `eps` and kept fraction. See
 | `virtual_boys_tau` | float | `1e-8` | ≥ 0 | `virtual_space = "local"` only. Boys pair screen; `0` rotates every pair. |
 | `lambda_boys` | float | `10.0` | Bohr²/Ha², finite, ≥ 0 | `rimp2` / `att-rimp2` / `opmp3` only (an error on `drpa` / `linlccd`, which localize with plain Boys). Weight λ of Σᵢ Fᵢᵢ² in the λ-Boys occupied localization, started from the converged Boys orbitals; `0` is plain Boys. The ε = 0 energy does not depend on it. The printout's `occupied localization` line and the run log's `local.lambda_boys*` fields record it. |
 | `cg_energy_target` | float or `"strict"` | `1e-7` | Ha, finite, > 0; or `"strict"` | `rimp2` / `att-rimp2` only (an error on the other kinds). Stop of the amplitude PCG: the relative residual that puts the solver-error bound `3‖PJ‖²·relres²/λ_min` at a quarter of this energy, never above relres 1e-4. `"strict"` is the earlier rule (relres 1e-6, tightened while the bound exceeds 1e-10 Ha), bit-identical to it ([MP2: local](../methods/mp2.md)). Python `cg_energy_target=`. |
+| `mask_certificate` | bool | `false` | | `rimp2` / `att-rimp2` in core only (an error with `integral_direct = true` and on any other kind). Also compute the Hylleraas mask certificate: a lower and an upper bound on the error the amplitude mask makes, a point estimate of it, and the corrected energy. It bounds the mask error for the RI integrals the run solves, so its interval is on the canonical RI-MP2 energy, not on the exact-integral MP2 energy. Printed as `mask certificate` lines and logged as `local.mask_certificate`. See [the mask certificate](../methods/mp2.md#the-mask-certificate). |
 
 ## `[rpa]`
 

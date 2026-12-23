@@ -5821,6 +5821,21 @@
     "certificate": {
      "kind": "attribute"
     },
+    "f12_correction": {
+     "kind": "attribute"
+    },
+    "f12_coupling": {
+     "kind": "attribute"
+    },
+    "f12_doubles": {
+     "kind": "attribute"
+    },
+    "f12_gamma": {
+     "kind": "attribute"
+    },
+    "f12_singles": {
+     "kind": "attribute"
+    },
     "gradient": {
      "kind": "method",
      "signature": [
@@ -13698,6 +13713,31 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mask_certificate"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "f12_cabs"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "f12_gamma"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "f12_df_aux"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "f12_geminal"
    }
   ],
   "run_rks_gamma": [

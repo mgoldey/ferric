@@ -1,0 +1,5 @@
+3
+Psi4 tests/mp2f12-1 water, cc-pVDZ-F12 reference geometry (Bohr converted to Angstrom)
+O 0.0 0.0 0.1172999998
+H 0.0 0.7572000002 -0.4692000002
+H 0.0 -0.7572000002 -0.4692000002

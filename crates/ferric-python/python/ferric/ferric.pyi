@@ -2618,6 +2618,34 @@ class ConformerEnsemble:
 class RiMp2Result:
     """Result of a run_rimp2 calculation."""
 
+    @property
+    def f12_correction(self) -> float | None:
+        """The MP2-F12 correction (Hartree, negative: doubles plus CABS
+        singles) included in ``total_energy`` when ``run_rimp2`` got
+        ``f12_cabs``, else None."""
+        ...
+
+    @property
+    def f12_doubles(self) -> float | None:
+        """The F12 doubles part of ``f12_correction``, else None."""
+        ...
+
+    @property
+    def f12_coupling(self) -> float | None:
+        """The part of ``f12_doubles`` that couples the F12 pair functions to
+        the conventional doubles (first order in the MP2 amplitudes), else None."""
+        ...
+
+    @property
+    def f12_singles(self) -> float | None:
+        """The CABS singles part of ``f12_correction``, else None."""
+        ...
+
+    @property
+    def f12_gamma(self) -> float | None:
+        """The Slater exponent (Bohr^-1) of the F12 correction, else None."""
+        ...
+
     def gradient(self) -> NDArray[np.float64] | None:
         """Analytic nuclear gradient of total_energy (natoms, 3; Hartree/Bohr;
         the Molecule's atom order) if run_rimp2 had with_gradient=True, else
@@ -6785,8 +6813,32 @@ def run_rimp2(
     orbitals: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
     reference_energy: float | None = None,
     scf_ri_k_local: float | None = None,
+    mask_certificate: bool | None = None,
+    f12_cabs: BasisSet | None = None,
+    f12_gamma: float | None = None,
+    f12_df_aux: BasisSet | None = None,
+    f12_geminal: Literal["slater", "stg-6g"] | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
+    `f12_cabs` (a BasisSet, e.g. ``ferric.basis("cc-pvdz-f12-optri")``) adds the
+    explicitly correlated MP2-F12 correction (approximation 3C, fixed SP
+    amplitudes, exact Slater geminal; the CLI's ``[f12]`` section): the
+    complementary basis is built from it, ``f12_gamma`` (Bohr^-1) is the Slater
+    exponent (default: the published 0.9 / 1.0 / 1.1 of cc-pvdz-f12 /
+    cc-pvtz-f12 / cc-pvqz-f12; any other orbital basis needs it), and
+    ``f12_df_aux`` (a BasisSet) density-fits the geminal integrals (robust
+    fit); absent they are exact four-index integrals. ``f12_geminal`` is
+    ``"slater"`` (default, the exact Slater geminal) or ``"stg-6g"`` (Tew and
+    Klopper's six-Gaussian fit of it, the geminal of Psi4 and MPQC; exact
+    four-index integrals only, so not with ``f12_df_aux``). The correction is
+    included in ``total_energy`` and reported as ``f12_correction`` (doubles
+    ``f12_doubles`` plus CABS singles ``f12_singles``);
+    ``mp2_corr`` stays the conventional RI-MP2 correlation energy. Closed-shell
+    energies on the four-centre reference only: an open shell, ``with_gradient``,
+    ``kappa``, ``local=``, a fitted ``scf_jk`` or an ECP basis raise ValueError.
+    The certificate grade is capped at Smoke, or at Proven (narrow) for
+    ``f12_geminal="stg-6g"`` with exact integrals (water matches Psi4 to 1e-8 Ha).
+
     with_gradient=True adds the analytic gradient of total_energy
     (result.gradient(), natoms x 3, Hartree/Bohr; Z-vector relaxed density
     plus the RI 3c/2c response), point charges included. Closed-shell exact
@@ -6877,6 +6929,18 @@ def run_rimp2(
     C8-C16 alkanes (cc-pVDZ, eps 1e-4 to 1e-5), the default takes 8-9 PCG
     iterations where "strict" takes 11-13 and moves the energy by at most
     3.4e-9 Ha. A ValueError on the exact method.
+
+    Local in-core runs only: `mask_certificate=True` also computes the
+    Hylleraas mask certificate, `result.local["mask_certificate"]` (None
+    otherwise): `lower_bound` and `upper_bound` on the error the
+    amplitude mask makes, the point estimate `error_estimate` (not a bound),
+    the interval `e_corr_interval_lo` / `e_corr_interval_hi` on the
+    unmasked correlation energy, `e_corr_corrected` (e_corr minus the
+    estimate), the near-set counters and its cost `t_s`. It bounds the mask
+    error for the RI integrals solved (so the interval is on the canonical
+    RI-MP2 energy), not the RI error; the inequalities hold in exact
+    arithmetic and f64 rounding is not included. A ValueError with
+    `integral_direct=True` and on the exact method.
 
     `scf_jk` sets how the reference SCF builds J/K: "exact" (default,
     four-centre), "rijk" (RI-J + RI-K) or "rijcosx" (RI-J + COSX K), fitted on
