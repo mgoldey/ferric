@@ -1,10 +1,8 @@
 """`ri_j_precision` / `scf_ri_j_precision`: the RI-J tensor storage precision.
 
-The default is f32 for single points and f64 for the geometry and frequency
-drivers (run_optimize*, run_frequencies, run_saddle, run_irc: the f32 surface
-jitters between nearby geometries); "f32" and "f64" are honoured as given on
+The default is f64 for every task; "f32" and "f64" are honoured as given on
 every surface and reported by the result (`ri_j_precision`, the certificate's
-`ri-j` entry, which also says why); "f64" is the pre-2026-11-07 default;
+`ri-j` entry, which also says why);
 anything else raises ValueError before any integral.
 """
 
@@ -23,20 +21,20 @@ def _ri_j_detail(r, name="ri-j"):
     return a["detail"]
 
 
-def test_run_dft_default_is_f32_and_explicit_values_are_honoured():
+def test_run_dft_default_is_f64_and_explicit_values_are_honoured():
     bs = ferric.BasisSet.bundled("sto-3g")
     d = ferric.run_dft(_water(), bs, "PBE")
     f32 = ferric.run_dft(_water(), bs, "PBE", ri_j_precision="f32")
     f64 = ferric.run_dft(_water(), bs, "PBE", ri_j_precision="f64")
-    assert d.ri_j_precision == "f32"
+    assert d.ri_j_precision == "f64"
     assert f32.ri_j_precision == "f32"
     assert f64.ri_j_precision == "f64"
-    assert _ri_j_detail(d).endswith("f32 tensor storage (requested f32: default)")
+    assert _ri_j_detail(d).endswith("f64 tensor storage (requested f64: default)")
     assert _ri_j_detail(f64).endswith("f64 tensor storage (requested f64: explicit)")
-    assert d.e_scf == f32.e_scf
-    assert d.e_scf != f64.e_scf
+    assert d.e_scf == f64.e_scf
+    assert d.e_scf != f32.e_scf
     # The f32 shift is the µEh-scale storage error, not a different method.
-    assert abs(d.e_scf - f64.e_scf) < 1e-5
+    assert abs(d.e_scf - f32.e_scf) < 1e-5
 
 
 def test_run_rhf_honours_the_kwarg_and_reports_no_precision_without_ri_j():
@@ -46,9 +44,41 @@ def test_run_rhf_honours_the_kwarg_and_reports_no_precision_without_ri_j():
     )
     assert r.ri_j_precision == "f64"
     r = ferric.run_rhf(_water(), bs, df_j_aux="def2-universal-jkfit")
-    assert r.ri_j_precision == "f32"
+    assert r.ri_j_precision == "f64"
     # Exact Coulomb: no RI-J tensor, nothing to report.
     assert ferric.run_rhf(_water(), bs).ri_j_precision is None
+
+
+@pytest.mark.parametrize("waters, tight_gb", [(1, 8e-6), (6, 1e-3)])
+def test_size_and_budget_change_neither_precision_nor_energy(waters, tight_gb):
+    """PBE RI-J of a small and a larger molecule, with room and with a budget
+    below the stored f64 tensor. With the f32 default (before 2026-12-23) the
+    runs with room stored f32 and the tight ones ran f64."""
+    lines = [
+        f"{el} {x + 3.0 * i} {y} {z}"
+        for i in range(waters)
+        for el, x, y, z in (
+            ("O", 0.0, 0.0, 0.1173),
+            ("H", 0.0, 0.7572, -0.4692),
+            ("H", 0.0, -0.7572, -0.4692),
+        )
+    ]
+    mol = ferric.Molecule.from_xyz_string(f"{len(lines)}\n\n" + "\n".join(lines) + "\n")
+    bs = ferric.BasisSet.bundled("sto-3g")
+    roomy, tight = (
+        ferric.run_dft(
+            mol, bs, "PBE", energy_conv=1e-11, density_conv=1e-9, memory_budget_gb=gb
+        )
+        for gb in (3.0, tight_gb)
+    )
+    for r in (roomy, tight):
+        assert r.ri_j_precision == "f64"
+        assert _ri_j_detail(r).endswith("(requested f64: default)")
+    names = [
+        [a["name"] for a in r.certificate["approximations"]] for r in (roomy, tight)
+    ]
+    assert names[0] == names[1]
+    assert abs(roomy.e_scf - tight.e_scf) < 1e-9
 
 
 @pytest.mark.parametrize("bad", ["F32", "single", "fp64", ""])
@@ -74,7 +104,7 @@ def test_frequencies_default_to_f64_and_honour_an_explicit_f32():
     f64 = ferric.run_frequencies(_water(), "sto-3g", xc="PBE", scf_ri_j_precision="f64")
     # A task certificate carries its reference SCF's entries as "scf <name>".
     assert _ri_j_detail(d, "scf ri-j").endswith(
-        "f64 tensor storage (requested f64: geometry-task default)"
+        "f64 tensor storage (requested f64: default)"
     )
     assert _ri_j_detail(f32, "scf ri-j").endswith(
         "f32 tensor storage (requested f32: explicit)"
@@ -85,9 +115,9 @@ def test_frequencies_default_to_f64_and_honour_an_explicit_f32():
     assert d.energy == f64.energy
     assert d.energy != f32.energy
     assert d.frequencies == f64.frequencies
-    # The same molecule as a single point keeps the f32 default.
+    # The same molecule as a single point has the same default.
     sp = ferric.run_dft(_water(), ferric.BasisSet.bundled("sto-3g"), "PBE")
-    assert sp.ri_j_precision == "f32"
+    assert sp.ri_j_precision == "f64"
 
 
 def test_qmmm_optimize_defaults_to_f64_and_honours_an_explicit_f32():

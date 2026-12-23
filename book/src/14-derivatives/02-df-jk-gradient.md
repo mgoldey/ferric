@@ -129,8 +129,8 @@ $10^{-6}$ Ha/Bohr convergence bar would stop at the wrong place.
 > <!-- verified: id=df.grad.jk; script=scripts/df_jk_gradient_sympy.py; claim=D1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/df_gradient.rs::{df_jk_gradient_core,truncated_inverse_divided_difference}; rust_test=ferric-scf/tests/df_jk_gradient.rs::hf_ri_jk_gradient_matches_fd_of_ri_energy; registry=hf-gradient -->
 
 The check on water in cc-pVDZ with def2-universal-jkfit, from the `589b50832`
-build. Every fitted run stores the RI-J tensor in f64; energy-only runs
-default to f32 (section @sec:ri-j-ri-k-split-ri-j), and an f32 energy in the
+build. Every fitted run stores the RI-J tensor in f64, the default (section
+@sec:ri-j-ri-k-split-ri-j); an f32 energy in the
 finite difference would put the rounding error into the comparison. The fitted
 gradient matches the central difference of the fitted energy to 1.3e-7
 Ha/Bohr; the four-centre gradient misses it by 2.5e-6:
@@ -147,7 +147,7 @@ aux = "def2-universal-jkfit"
 
 def run(x, grad=False, fitted=True):
     mol = ferric.Molecule.from_arrays(sym, x, units="bohr")
-    # f64 RI-J storage on every run: energy-only runs default to f32
+    # f64 RI-J storage on every run (the default)
     kw = dict(df_j_aux=aux, df_k_aux=aux, ri_j_precision="f64") if fitted else {}
     return ferric.run_rhf(mol, bs, energy_conv=1e-11, density_conv=1e-9, with_gradient=grad, **kw)
 

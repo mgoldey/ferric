@@ -14399,10 +14399,6 @@
     "cc": 2.0,
     "mi": 129.71699971644642
   },
-  "crates/ferric-cli/src/full_examples.rs::impl:Ctx::fitted_k": {
-    "cc": 2.0,
-    "mi": 128.4791718100114
-  },
   "crates/ferric-cli/src/full_examples.rs::impl:Ctx::is": {
     "cc": 1.0,
     "mi": 130.25997049358904
@@ -14452,8 +14448,8 @@
     "mi": 151.43298211165683
   },
   "crates/ferric-cli/src/full_examples.rs::keys": {
-    "cc": 74.0,
-    "mi": 6.327241521845522
+    "cc": 73.0,
+    "mi": 6.5760761410353865
   },
   "crates/ferric-cli/src/full_examples.rs::minimal_value": {
     "cc": 4.0,
@@ -16988,8 +16984,8 @@
     "mi": 107.0800999188241
   },
   "crates/ferric-cli/src/lib.rs::try_run": {
-    "cc": 112.0,
-    "mi": -14.915678594227302
+    "cc": 111.0,
+    "mi": -14.278033016896828
   },
   "crates/ferric-cli/src/lib.rs::try_run::<anonymous>": {
     "cc": 1.0,
@@ -17029,7 +17025,7 @@
   },
   "crates/ferric-cli/src/lib.rs::try_scf_config": {
     "cc": 36.0,
-    "mi": 33.509206130640536
+    "mi": 33.756539179159304
   },
   "crates/ferric-cli/src/lib.rs::try_scf_config::<anonymous>": {
     "cc": 1.0,
@@ -23291,6 +23287,14 @@
     "cc": 1.0,
     "mi": 156.27079806218674
   },
+  "crates/ferric-core/src/gpu/mod.rs::mixed_kernel_named": {
+    "cc": 4.0,
+    "mi": 111.03011090917153
+  },
+  "crates/ferric-core/src/gpu/mod.rs::mixed_kernel_named::<anonymous>": {
+    "cc": 1.0,
+    "mi": 153.42889531439928
+  },
   "crates/ferric-core/src/gpu/mod.rs::planned_pool_capacity": {
     "cc": 2.0,
     "mi": 116.28293922612349
@@ -23637,7 +23641,7 @@
   },
   "crates/ferric-core/src/gpu/provenance.rs::impl:PrecisionProbe::finish": {
     "cc": 16.0,
-    "mi": 63.25444631888902
+    "mi": 63.531376139309685
   },
   "crates/ferric-core/src/gpu/provenance.rs::impl:PrecisionProbe::finish::<anonymous>": {
     "cc": 1.0,
@@ -48573,7 +48577,7 @@
   },
   "crates/ferric-integrals/src/three_index_source/f32_store.rs::impl:F32Declined::is_placement": {
     "cc": 1.0,
-    "mi": 131.43582292676948
+    "mi": 119.21362832635782
   },
   "crates/ferric-integrals/src/three_index_source/f32_store.rs::impl:F32Rounding::round": {
     "cc": 5.0,
@@ -48746,14 +48750,6 @@
   "crates/ferric-integrals/src/three_index_source/f32_store.rs::impl:ThreeIndexSource::ri_j_f32_bytes": {
     "cc": 1.0,
     "mi": 131.48880540428874
-  },
-  "crates/ferric-integrals/src/three_index_source/f32_store.rs::impl:ThreeIndexSource::ri_j_f32_fits": {
-    "cc": 5.0,
-    "mi": 94.9292758464226
-  },
-  "crates/ferric-integrals/src/three_index_source/f32_store.rs::impl:ThreeIndexSource::ri_j_f32_fits::<anonymous>": {
-    "cc": 1.0,
-    "mi": 157.8484854211024
   },
   "crates/ferric-integrals/src/three_index_source/f32_store.rs::impl:ThreeIndexSource::ri_j_f32_screen": {
     "cc": 4.0,
@@ -53017,7 +53013,7 @@
   },
   "crates/ferric-mp2/src/gradient.rs::solve_rhf_reference": {
     "cc": 10.0,
-    "mi": 64.19267582768113
+    "mi": 64.45609626580398
   },
   "crates/ferric-mp2/src/gradient.rs::test_3c2c_assembly_bit_identical_across_thread_counts": {
     "cc": 6.0,
@@ -94589,7 +94585,7 @@
   },
   "crates/ferric-python/src/mp2.rs::run_oo_rimp2": {
     "cc": 21.0,
-    "mi": 43.99743651786174
+    "mi": 44.11970124915496
   },
   "crates/ferric-python/src/mp2.rs::run_oo_rimp2::<anonymous>": {
     "cc": 1.0,
@@ -94609,7 +94605,7 @@
   },
   "crates/ferric-python/src/mp2.rs::run_rimp2_exact": {
     "cc": 12.0,
-    "mi": 57.624981565654906
+    "mi": 57.82622638963154
   },
   "crates/ferric-python/src/mp2.rs::run_rimp2_exact::<anonymous>": {
     "cc": 1.0,
@@ -97445,7 +97441,7 @@
   },
   "crates/ferric-python/src/scf.rs::scf_gradient_config": {
     "cc": 13.0,
-    "mi": 76.9866717300026
+    "mi": 78.06707199688108
   },
   "crates/ferric-python/src/scf.rs::scf_gradient_config::<anonymous>": {
     "cc": 1.0,
@@ -107181,7 +107177,7 @@
   },
   "crates/ferric-scf/src/certificate.rs::approximations": {
     "cc": 29.0,
-    "mi": 43.33902838292302
+    "mi": 43.81748655737643
   },
   "crates/ferric-scf/src/certificate.rs::approximations::<anonymous>": {
     "cc": 1.0,
@@ -112036,8 +112032,8 @@
     "mi": 106.81902145384107
   },
   "crates/ferric-scf/src/df_increments.rs::solve_rhf_with_df_increments": {
-    "cc": 38.0,
-    "mi": 17.289428131955106
+    "cc": 36.0,
+    "mi": 18.488901467336916
   },
   "crates/ferric-scf/src/df_increments.rs::solve_rhf_with_df_increments::<anonymous>": {
     "cc": 1.0,
@@ -112572,20 +112568,16 @@
     "mi": 129.86396239303022
   },
   "crates/ferric-scf/src/df_j.rs::impl:DfJ<'a>#1::stored_fits": {
-    "cc": 8.0,
-    "mi": 83.75545966759569
+    "cc": 3.0,
+    "mi": 100.43845052802003
   },
   "crates/ferric-scf/src/df_j.rs::impl:DfJ<'a>#1::stored_fits::<anonymous>": {
     "cc": 1.0,
-    "mi": 149.2160814060205
+    "mi": 149.4596360787913
   },
   "crates/ferric-scf/src/df_j.rs::impl:DfJ<'a>#1::stored_fits::<anonymous>#1": {
     "cc": 1.0,
     "mi": 150.44530305195448
-  },
-  "crates/ferric-scf/src/df_j.rs::impl:DfJ<'a>#1::stored_fits::<anonymous>#2": {
-    "cc": 1.0,
-    "mi": 149.4596360787913
   },
   "crates/ferric-scf/src/df_j.rs::impl:DfJ<'a>#1::try_new_f32": {
     "cc": 7.0,
@@ -112621,11 +112613,11 @@
   },
   "crates/ferric-scf/src/df_j.rs::impl:RiJPrecision::resolve": {
     "cc": 1.0,
-    "mi": 130.05470681704293
+    "mi": 131.9159298954054
   },
   "crates/ferric-scf/src/df_j.rs::impl:RiJPrecisionSource::as_str": {
-    "cc": 7.0,
-    "mi": 104.66740497678559
+    "cc": 4.0,
+    "mi": 113.89646153754194
   },
   "crates/ferric-scf/src/df_j.rs::impl:RiJTask::as_str": {
     "cc": 3.0,
@@ -112684,8 +112676,8 @@
     "mi": 107.5146437819979
   },
   "crates/ferric-scf/src/df_j.rs::note_f32_declined": {
-    "cc": 6.0,
-    "mi": 84.24167567530458
+    "cc": 4.0,
+    "mi": 90.3517990058715
   },
   "crates/ferric-scf/src/df_j.rs::note_f32_streamed": {
     "cc": 3.0,
@@ -112812,8 +112804,8 @@
     "mi": 157.8484854211024
   },
   "crates/ferric-scf/src/df_j.rs::resolve_ri_j_precision": {
-    "cc": 8.0,
-    "mi": 86.91929372520698
+    "cc": 5.0,
+    "mi": 93.99259998217536
   },
   "crates/ferric-scf/src/df_j.rs::ri_j_pair_screen_for_test": {
     "cc": 1.0,
@@ -112866,18 +112858,6 @@
   "crates/ferric-scf/src/df_j.rs::unpack_symmetric": {
     "cc": 3.0,
     "mi": 103.35612112455483
-  },
-  "crates/ferric-scf/src/df_j.rs::with_request_source": {
-    "cc": 3.0,
-    "mi": 113.6514806406908
-  },
-  "crates/ferric-scf/src/df_j.rs::with_request_source::<anonymous>": {
-    "cc": 1.0,
-    "mi": 154.40593499075717
-  },
-  "crates/ferric-scf/src/df_j.rs::with_request_source::<anonymous>#1": {
-    "cc": 1.0,
-    "mi": 156.27079806218674
   },
   "crates/ferric-scf/src/df_j.rs::zero_pair_threshold_is_byte_identical_to_the_unscreened_build": {
     "cc": 1.0,
@@ -113571,6 +113551,14 @@
     "cc": 1.0,
     "mi": 98.4493673222122
   },
+  "crates/ferric-scf/src/df_k.rs::device_named": {
+    "cc": 1.0,
+    "mi": 108.08994568563422
+  },
+  "crates/ferric-scf/src/df_k.rs::device_wants_square": {
+    "cc": 3.0,
+    "mi": 129.23032948828995
+  },
   "crates/ferric-scf/src/df_k.rs::df_k_bit_identical_across_thread_counts": {
     "cc": 5.0,
     "mi": 70.50355082967816
@@ -113821,7 +113809,7 @@
   },
   "crates/ferric-scf/src/df_k.rs::impl:DfK<'a>#2::from_raw": {
     "cc": 24.0,
-    "mi": 47.736060269533766
+    "mi": 47.71153192216747
   },
   "crates/ferric-scf/src/df_k.rs::impl:DfK<'a>#2::hold_distributed_bands": {
     "cc": 8.0,
@@ -113861,7 +113849,7 @@
   },
   "crates/ferric-scf/src/df_k.rs::impl:DfK<'a>#2::packed_band_bytes": {
     "cc": 6.0,
-    "mi": 100.73286128031813
+    "mi": 97.86657248370773
   },
   "crates/ferric-scf/src/df_k.rs::impl:DfK<'a>#2::precision": {
     "cc": 1.0,
@@ -113881,7 +113869,7 @@
   },
   "crates/ferric-scf/src/df_k.rs::impl:DfK<'a>#2::try_distributed_aux": {
     "cc": 21.0,
-    "mi": 46.48847642737198
+    "mi": 46.46946360911579
   },
   "crates/ferric-scf/src/df_k.rs::impl:DfK<'a>#2::try_distributed_aux::<anonymous>": {
     "cc": 4.0,
@@ -114052,12 +114040,8 @@
     "mi": 107.25497716652696
   },
   "crates/ferric-scf/src/df_k.rs::impl:RiKPrecision::resolve": {
-    "cc": 3.0,
-    "mi": 110.15154028193736
-  },
-  "crates/ferric-scf/src/df_k.rs::impl:RiKPrecision::resolve::<anonymous>": {
-    "cc": 2.0,
-    "mi": 119.67923769696074
+    "cc": 1.0,
+    "mi": 133.18100188654878
   },
   "crates/ferric-scf/src/df_k.rs::j_from_packed": {
     "cc": 6.0,
@@ -117809,11 +117793,11 @@
   },
   "crates/ferric-scf/src/driver.rs::build_df_fitters": {
     "cc": 12.0,
-    "mi": 60.12405410332792
+    "mi": 61.00153403368262
   },
   "crates/ferric-scf/src/driver.rs::build_df_fitters::<anonymous>": {
     "cc": 1.0,
-    "mi": 89.27549951789365
+    "mi": 92.22636249519611
   },
   "crates/ferric-scf/src/driver.rs::build_df_fitters::<anonymous>#1": {
     "cc": 1.0,
@@ -118209,7 +118193,7 @@
   },
   "crates/ferric-scf/src/driver.rs::rsh_exchange": {
     "cc": 12.0,
-    "mi": 61.71000560602384
+    "mi": 61.77957186094396
   },
   "crates/ferric-scf/src/driver.rs::rsh_exchange::<anonymous>": {
     "cc": 1.0,
@@ -118356,8 +118340,8 @@
     "mi": 135.5476318918851
   },
   "crates/ferric-scf/src/fock_assembly.rs::auto_may_split": {
-    "cc": 3.0,
-    "mi": 106.69832679370428
+    "cc": 2.0,
+    "mi": 110.75398867611932
   },
   "crates/ferric-scf/src/fock_assembly.rs::budget_beside": {
     "cc": 1.0,
@@ -118368,16 +118352,12 @@
     "mi": 117.06608322111407
   },
   "crates/ferric-scf/src/fock_assembly.rs::build_df_jk": {
-    "cc": 6.0,
-    "mi": 69.69132572825927
-  },
-  "crates/ferric-scf/src/fock_assembly.rs::build_df_jk::<anonymous>": {
-    "cc": 1.0,
-    "mi": 105.1894609810395
+    "cc": 5.0,
+    "mi": 70.89448499610695
   },
   "crates/ferric-scf/src/fock_assembly.rs::build_df_jk_impl": {
     "cc": 39.0,
-    "mi": 27.079472138465405
+    "mi": 27.090127879899057
   },
   "crates/ferric-scf/src/fock_assembly.rs::build_open_shell_pluggable_k": {
     "cc": 3.0,
@@ -118489,11 +118469,11 @@
   },
   "crates/ferric-scf/src/fock_assembly.rs::dress_first_is_bitwise_the_resident_route": {
     "cc": 7.0,
-    "mi": 51.45356675356291
+    "mi": 51.43668716494925
   },
   "crates/ferric-scf/src/fock_assembly.rs::dress_first_is_bitwise_the_resident_route::<anonymous>": {
     "cc": 1.0,
-    "mi": 94.47145241509973
+    "mi": 94.33416402251963
   },
   "crates/ferric-scf/src/fock_assembly.rs::dress_first_is_bitwise_the_resident_route::<anonymous>#1": {
     "cc": 1.0,
@@ -118556,8 +118536,8 @@
     "mi": 112.13923062603973
   },
   "crates/ferric-scf/src/fock_assembly.rs::free_memory_changes_the_fitted_jk_algorithm_and_not_the_matrices": {
-    "cc": 16.0,
-    "mi": 51.84934339155005
+    "cc": 15.0,
+    "mi": 52.93525004184541
   },
   "crates/ferric-scf/src/fock_assembly.rs::free_memory_changes_the_fitted_jk_algorithm_and_not_the_matrices::<anonymous>": {
     "cc": 1.0,
@@ -118565,7 +118545,7 @@
   },
   "crates/ferric-scf/src/fock_assembly.rs::free_memory_changes_the_fitted_jk_algorithm_and_not_the_matrices::<anonymous>#1": {
     "cc": 7.0,
-    "mi": 73.98970624586644
+    "mi": 73.95705048038076
   },
   "crates/ferric-scf/src/fock_assembly.rs::free_memory_changes_the_fitted_jk_algorithm_and_not_the_matrices::<anonymous>#1::<anonymous>": {
     "cc": 2.0,
@@ -118655,10 +118635,6 @@
     "cc": 3.0,
     "mi": 129.4039623930302
   },
-  "crates/ferric-scf/src/fock_assembly.rs::impl:JkRoute::fits_k": {
-    "cc": 1.0,
-    "mi": 134.05168511513583
-  },
   "crates/ferric-scf/src/fock_assembly.rs::impl:JkRoute::matches_record": {
     "cc": 7.0,
     "mi": 111.73641153906613
@@ -118709,7 +118685,7 @@
   },
   "crates/ferric-scf/src/fock_assembly.rs::j_only_builder": {
     "cc": 15.0,
-    "mi": 60.11606025386921
+    "mi": 60.42778991867664
   },
   "crates/ferric-scf/src/fock_assembly.rs::j_route_text": {
     "cc": 4.0,
@@ -118737,7 +118713,7 @@
   },
   "crates/ferric-scf/src/fock_assembly.rs::note_auto_split": {
     "cc": 8.0,
-    "mi": 80.18337362825011
+    "mi": 81.36178968579668
   },
   "crates/ferric-scf/src/fock_assembly.rs::note_df_k_built": {
     "cc": 3.0,
@@ -118839,13 +118815,9 @@
     "cc": 1.0,
     "mi": 109.03348511971552
   },
-  "crates/ferric-scf/src/fock_assembly.rs::split_differs": {
-    "cc": 2.0,
-    "mi": 114.87105343405966
-  },
   "crates/ferric-scf/src/fock_assembly.rs::split_j_for_shared_raw": {
     "cc": 6.0,
-    "mi": 86.27642199050001
+    "mi": 86.56808721708543
   },
   "crates/ferric-scf/src/fock_assembly.rs::subtract_rsh_exchange": {
     "cc": 6.0,
@@ -119045,7 +119017,7 @@
   },
   "crates/ferric-scf/src/frequencies.rs::harmonic_frequencies": {
     "cc": 13.0,
-    "mi": 62.52066400241104
+    "mi": 63.04328997034622
   },
   "crates/ferric-scf/src/frequencies.rs::harmonic_frequencies::<anonymous>": {
     "cc": 2.0,
@@ -119057,7 +119029,7 @@
   },
   "crates/ferric-scf/src/frequencies.rs::harmonic_frequencies_analytic": {
     "cc": 9.0,
-    "mi": 81.71562879402101
+    "mi": 83.06641085883365
   },
   "crates/ferric-scf/src/frequencies.rs::harmonic_frequencies_analytic::<anonymous>": {
     "cc": 1.0,
@@ -119065,7 +119037,7 @@
   },
   "crates/ferric-scf/src/frequencies.rs::harmonic_frequencies_analytic_rohf": {
     "cc": 10.0,
-    "mi": 75.17064111878345
+    "mi": 76.12385721915497
   },
   "crates/ferric-scf/src/frequencies.rs::harmonic_frequencies_analytic_rohf::<anonymous>": {
     "cc": 1.0,
@@ -119073,7 +119045,7 @@
   },
   "crates/ferric-scf/src/frequencies.rs::harmonic_frequencies_analytic_uhf": {
     "cc": 9.0,
-    "mi": 81.78450397312109
+    "mi": 83.13528603793372
   },
   "crates/ferric-scf/src/frequencies.rs::harmonic_frequencies_analytic_uhf::<anonymous>": {
     "cc": 1.0,
@@ -119089,11 +119061,11 @@
   },
   "crates/ferric-scf/src/frequencies.rs::harmonic_frequencies_ks_moving_grid": {
     "cc": 11.0,
-    "mi": 72.23304164658789
+    "mi": 73.0639930156662
   },
   "crates/ferric-scf/src/frequencies.rs::harmonic_frequencies_uks_moving_grid": {
     "cc": 9.0,
-    "mi": 80.09847817069776
+    "mi": 81.29902731958805
   },
   "crates/ferric-scf/src/frequencies.rs::harmonic_frequencies_with_geometric_correction": {
     "cc": 9.0,
@@ -119105,7 +119077,7 @@
   },
   "crates/ferric-scf/src/frequencies.rs::harmonic_frequencies_with_scf_correction": {
     "cc": 18.0,
-    "mi": 56.767147150918916
+    "mi": 57.193487545660375
   },
   "crates/ferric-scf/src/frequencies.rs::harmonic_frequencies_with_scf_correction::<anonymous>": {
     "cc": 8.0,
@@ -121201,7 +121173,7 @@
   },
   "crates/ferric-scf/src/guess.rs::free_atom_density": {
     "cc": 13.0,
-    "mi": 47.92613208856224
+    "mi": 48.389020722155934
   },
   "crates/ferric-scf/src/guess.rs::free_atom_density::<anonymous>": {
     "cc": 1.0,
@@ -121209,7 +121181,7 @@
   },
   "crates/ferric-scf/src/guess.rs::free_atom_density::<anonymous>#1": {
     "cc": 6.0,
-    "mi": 62.03341222667247
+    "mi": 62.78703647995775
   },
   "crates/ferric-scf/src/guess.rs::free_atom_density::<anonymous>#1::<anonymous>": {
     "cc": 1.0,
@@ -129041,7 +129013,7 @@
   },
   "crates/ferric-scf/src/optimize.rs::optimize_geometry_rohf_with_scf_correction": {
     "cc": 4.0,
-    "mi": 81.56153811928401
+    "mi": 82.7620872681743
   },
   "crates/ferric-scf/src/optimize.rs::optimize_geometry_rohf_with_scf_correction::<anonymous>": {
     "cc": 2.0,
@@ -129057,7 +129029,7 @@
   },
   "crates/ferric-scf/src/optimize.rs::optimize_geometry_uhf_with_scf_correction": {
     "cc": 4.0,
-    "mi": 81.56153811928401
+    "mi": 82.7620872681743
   },
   "crates/ferric-scf/src/optimize.rs::optimize_geometry_uhf_with_scf_correction::<anonymous>": {
     "cc": 2.0,
@@ -129097,7 +129069,7 @@
   },
   "crates/ferric-scf/src/optimize.rs::optimize_rhf": {
     "cc": 4.0,
-    "mi": 76.92022768902073
+    "mi": 77.87344378939225
   },
   "crates/ferric-scf/src/optimize.rs::optimize_rhf::<anonymous>": {
     "cc": 2.0,
@@ -131765,7 +131737,7 @@
   },
   "crates/ferric-scf/src/qmmm.rs::optimize_qmmm": {
     "cc": 25.0,
-    "mi": 43.55459025386621
+    "mi": 43.81801069198906
   },
   "crates/ferric-scf/src/qmmm.rs::optimize_qmmm::<anonymous>": {
     "cc": 2.0,
@@ -134573,7 +134545,7 @@
   },
   "crates/ferric-scf/src/rhf.rs::impl:RhfConfig#1::resolved_ri_j_precision": {
     "cc": 1.0,
-    "mi": 104.12649069876204
+    "mi": 119.21362832635782
   },
   "crates/ferric-scf/src/rhf.rs::impl:RhfConfig#1::stability_config": {
     "cc": 1.0,

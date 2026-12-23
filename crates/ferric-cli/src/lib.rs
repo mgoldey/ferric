@@ -185,12 +185,10 @@ pub fn unsupported_method_message(method: &str) -> String {
 /// `config_doc_tests.rs`.
 pub const SUPPORTED_TASKS: &[&str] = &["energy", "optimize", "frequencies", "md"];
 
-/// The RI-J storage default's task class for a `method.task`: `optimize`,
-/// `frequencies` and `md` are [`RiJTask::Geometry`](ferric_scf::df_j::RiJTask) (an
-/// unset `[scf] ri_j_precision` resolves to f64), everything else `Energy`
-/// (f32 with RI-J alone, f64 beside a fitted K:
-/// [`resolve_ri_j_precision`](ferric_scf::df_j::resolve_ri_j_precision)). An
-/// explicit `ri_j_precision` wins either way.
+/// The task class the run log and the checkpoint record for a `method.task`:
+/// `optimize`, `frequencies` and `md` are
+/// [`RiJTask::Geometry`](ferric_scf::df_j::RiJTask), everything else `Energy`.
+/// It changes no setting.
 pub fn ri_j_task_for(task: &str) -> ferric_scf::df_j::RiJTask {
     match task {
         "optimize" | "frequencies" | "md" => ferric_scf::df_j::RiJTask::Geometry,
@@ -610,7 +608,7 @@ struct ScfConfigInputs<'a> {
     /// The input file, named in a refused `[scf] k_builder` as load-time
     /// errors name it.
     input_path: &'a str,
-    /// `method.task`: selects the RI-J precision default ([`ri_j_task_for`]).
+    /// `method.task`: the recorded task class ([`ri_j_task_for`]).
     task: &'a str,
     /// The `[gpu]` side of the COSX fp64 router: `precision = "mixed"` with
     /// `cosx-kern` allowed (`GpuSettings::mixed_allows(MixedKernel::CosxKern)`).
@@ -660,7 +658,7 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
     let guess_basis = s.guess_basis_config().map_err(CliError::msg)?;
     let diis_flavor = s.diis_flavor().map_err(CliError::msg)?;
     let cosx = s.cosx_config(cosx_router_allowed).map_err(CliError::msg)?;
-    // Validated in `load_config`; `None` = the default for `ri_j_task`.
+    // Validated in `load_config`; `None` = the f64 default.
     let ri_j_precision = s.ri_j_precision_resolved().map_err(CliError::msg)?;
     // Validated in `load_config`; `None` = the library default.
     let ri_k_precision = s.ri_k_precision_resolved().map_err(CliError::msg)?;
@@ -820,9 +818,6 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
     } else {
         options
     };
-    // The one place the CLI picks the RI-J default by task: optimize and
-    // frequencies resolve an unset precision to f64 (the f32 surface is
-    // jagged), an energy run to f32; an explicit value always wins.
     let mut config = options.into_rhf_config(ri_j_task_for(task))?;
     // Fields `ScfOptions` does not carry, owned by other sections. `[cdft]`
     // fills the constraint fields in `cdft::run` (it starts from this config),
@@ -1315,25 +1310,12 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // The header's request-side estimate; the run's `ri_j_tensor` note records
     // the precision the tensor was stored at. The functional class comes
     // from the exact exchange of the functional the SCF converges.
-    let spin = if mol.multiplicity > 1 {
-        ferric_scf::Spin::Unrestricted
-    } else {
-        ferric_scf::Spin::Restricted
-    };
-    // The J/K route of that SCF: the config's, with the functional it
-    // converges (a double hybrid's own RI-JK reference).
-    let mut scf_config = rhf_config.clone();
-    scf_config.xc = scf_functional(method, &rhf_config).map(str::to_string);
-    let ri_j_resolved = rhf_config.resolved_ri_j_precision(
-        ferric_scf::df_j::ri_j_site_for_functional(prep.nbasis(), scf_config.xc.as_deref()),
-        ferric_scf::resolve_jk_route(
-            &scf_config,
-            ferric_scf::JkExchange::from_config(&scf_config),
-            spin,
-        )
-        .ok()
-        .as_ref(),
-    );
+    // The functional that SCF converges (a double hybrid's own RI-JK reference).
+    let ri_j_resolved =
+        rhf_config.resolved_ri_j_precision(ferric_scf::df_j::ri_j_site_for_functional(
+            prep.nbasis(),
+            scf_functional(method, &rhf_config),
+        ));
     if let Some(rl) = ferric_scf::runlog::log() {
         ferric_scf::runlog::set_build_identity(
             ferric_build_info::VERSION,
@@ -1352,8 +1334,8 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
                 "df_j_aux": rhf_config.df_j_aux.as_ref().map(ferric_scf::options::AuxBasis::label),
                 "df_k_aux": rhf_config.df_k_aux.as_ref().map(ferric_scf::options::AuxBasis::label),
                 // As requested (`null` = default), the precision that
-                // resolves to and why (`explicit`, `geometry-task default`,
-                // ...); the run's `ri_j_tensor` note records the precision
+                // resolves to and why (`explicit`, `mixed_kernels`,
+                // `default`); the run's `ri_j_tensor` note records the precision
                 // the tensor was stored at.
                 "ri_j_precision": rhf_config.ri_j_precision.map(|p| p.as_str()),
                 "ri_j_precision_resolved": ri_j_resolved.precision.as_str(),
@@ -7023,9 +7005,9 @@ fn double_hybrid_notices(method: &str, d3bj: bool, open_shell: bool) -> Vec<Stri
          validation_udh_pyscf.rs); the closed-shell grid and storage shifts are not measured \
          for it."
     } else {
-        "The energy is validated against PySCF on the flat (75, 110) Becke grid with f64 RI-J \
-         storage; the finer default grid (75, 302 pruned, SSF partition) and f32 RI-J storage \
-         shift the total by a measured {shift} Ha at most on the validation systems."
+        "The energy is validated against PySCF on the flat (75, 110) Becke grid; the finer \
+         default grid (75, 302 pruned, SSF partition), measured with f32 RI-J storage, \
+         shifts the total by a measured {shift} Ha at most on the validation systems."
     };
     let scope = scope.replace("{shift}", shift);
     vec![format!(

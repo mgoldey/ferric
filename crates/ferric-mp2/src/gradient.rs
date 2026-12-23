@@ -1265,8 +1265,7 @@ pub(crate) fn solve_rhf_reference(
     let dfbs = PreparedBasis::new(mol, aux_basis)?;
     // Tight SCF via density_conv (reachable under the ΔP gate); energy_conv left
     // at the loose default — a tight 1e-10 would hang at MaxIter. See total_energy above.
-    // A geometry task: an unset RI-J precision resolves to f64 (no effect on
-    // the four-centre route). The SCF records the J/K digest and kernel on
+    // The SCF records the J/K digest and kernel on
     // `bounds`, which the Z-vector response reuses.
     let mut rhf_cfg = scf_jk.on_route(&scf_jk.reference.config(ext));
     if let (ScfJkMode::RiJk, Some(aux)) = (scf_jk.mode, scf_jk.aux.as_ref()) {

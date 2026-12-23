@@ -631,9 +631,9 @@ pub(crate) fn warn_rhf_not_converged(
 ///                   For either, "" / "exact" / "none" / "off" /
 ///                   "conventional" select conventional four-centre integrals
 ///                   (the same spellings run_dft accepts). Omitted = no DF.
-///   ri_j_precision  storage of the RI-J three-index tensor: "f32" (default;
-///                   f64 accumulation, half the memory) or "f64" (bit-identical
-///                   to the default before 2026-11-07). Anything else raises
+///   ri_j_precision  storage of the RI-J three-index tensor: "f64" (default,
+///                   for every task, size and memory) or "f32" (f64
+///                   accumulation, half the memory; only when named). Anything else raises
 ///                   ValueError. Ignored without RI-J. The result's
 ///                   `ri_j_precision` says what was used. Same as the CLI
 ///                   `[scf] ri_j_precision`; drivers with more than one
@@ -855,10 +855,7 @@ pub(crate) fn parse_relativistic(
 ///     Hartree/Bohr). It differentiates the SCF the run built: exact or
 ///     density-fitted J/K, COSX exchange (the final-grid pass is dropped, so
 ///     energy and gradient share the SCF grid), point charges / smeared charges
-///     / external field and IEF-PCM solvent. A gradient run is a geometry task:
-///     an unset ri_j_precision is "f64" (an explicit one is kept), so pass
-///     ri_j_precision="f64" to energy-only runs that must lie on the same
-///     surface (finite differences, line searches). An unconverged SCF raises
+///     / external field and IEF-PCM solvent. An unconverged SCF raises
 ///     RuntimeError, and so do occupations smearing_sigma leaves fractional.
 ///     ValueError before the SCF: symmetry=True / irrep_nelec, a fock_hook
 ///     without fock_hook_grad, and the COSX setups the gradient cannot
@@ -938,18 +935,16 @@ pub(crate) fn parse_relativistic(
 ///     "none" / "off" / "conventional" select conventional four-centre integrals
 ///     (the same spellings run_dft accepts, also for run_uhf / run_rohf).
 ///
-///     ri_j_precision: storage of the RI-J three-index tensor, "f32" (the default:
-///     half the memory, f64 accumulation) or "f64" (bit-identical to the default
-///     before 2026-11-07); any other value raises ValueError, and it is ignored
-///     without RI-J. The same setting is ``ri_j_precision`` on run_uhf / run_rohf /
+///     ri_j_precision: storage of the RI-J three-index tensor, "f64" (the default,
+///     whatever the task, the functional, the size or the memory) or "f32" (half the
+///     memory, f64 accumulation; only when named, and then at every size); any other
+///     value raises ValueError, and it is ignored without RI-J. The same setting is ``ri_j_precision`` on run_uhf / run_rohf /
 ///     run_dft / run_ksdft / run_qmmm and ``scf_ri_j_precision`` on drivers with
 ///     more than one iterative stage (run_cdft, run_frequencies, the MP2 family,
 ///     GW, TDDFT, ...). Gradients, Hessians, optimisation and frequencies follow
 ///     the SCF's value; ``result.ri_j_precision`` and the certificate's ``ri-j``
-///     entry say what was used and why. The geometry and frequency drivers
-///     (run_optimize, run_optimize_uhf, run_optimize_qmmm, run_frequencies,
-///     run_saddle, run_irc) default to "f64" instead (the f32 energy surface
-///     jitters between nearby geometries); an explicit "f32" is honoured there.
+///     entry say what was used and why. The f32 energy surface jitters between
+///     nearby geometries: do not name it for geometry work.
 ///
 ///     ri_k_precision: storage of the RI-K (DF-K) V^{-1/2}-dressed three-index
 ///     tensor, "f64" (default) or "f32" (strict). Both hold
@@ -1241,9 +1236,7 @@ pub(crate) fn scf_gradient_config(
         ScfGradientKind::Rohf => ferric_scf::gradient::preflight_cosx_restricted_open(config),
     };
     preflight.map_err(|e| crate::errors::input_err_msg(&e, format!("{who}: {e}")))?;
-    // A gradient is a geometry task: an unset RI-J precision resolves to f64
-    // (the f32 RI-J energy surface is jagged between nearby geometries), an
-    // explicit one is kept.
+    // A gradient is a geometry task.
     Ok(ferric_scf::gradient::gradient_task_config(config)
         .into_owned()
         .for_geometry_task())

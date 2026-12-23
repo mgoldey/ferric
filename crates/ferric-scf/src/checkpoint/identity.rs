@@ -423,7 +423,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         ("df_j_aux", aux_identity(df_j_aux.as_ref())),
         ("df_k_aux", aux_identity(df_k_aux.as_ref())),
         ("ri_j_precision", format!("{ri_j_precision:?}")),
-        // Picks the default of an unset `ri_j_precision` (f64 for geometry).
+        // The task label.
         ("ri_j_task", format!("{ri_j_task:?}")),
         // As requested (like the aux names): resolving it would read the GPU
         // mode, which has its own field.

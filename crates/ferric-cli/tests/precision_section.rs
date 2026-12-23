@@ -89,9 +89,8 @@ fn water(kind: &str, extra: &str) -> String {
     )
 }
 
-/// Pins the f64 RI-J tensor. RI-J storage defaults to f32 (c316c5dad), which the
-/// precision record lists as the mixed `dfj-f32` kernel; tests about other
-/// kernels or the `[precision]` section pin f64 so the record shows only those.
+/// Pins the f64 RI-J tensor (the default), so the record shows only the
+/// kernels a test is about.
 const F64_RIJ: &str = "[scf]\nri_j_precision = \"f64\"\n";
 
 fn f64_record() -> serde_json::Value {
@@ -119,9 +118,7 @@ fn an_f64_section_and_its_alias_are_bit_identical_to_no_section() {
         let mut energies = Vec::new();
         for (arm, extra) in &arms {
             let tag = format!("bitid_{}_{arm}", kind.replace('-', "_"));
-            // RI-J storage defaults to f32 (recorded as the `dfj-f32` kernel);
-            // this test is about the `[precision]` section, so every arm pins
-            // the f64 RI-J tensor.
+            // Every arm pins the f64 RI-J tensor (the default).
             let body = format!("{dft}{extra}{F64_RIJ}");
             let (out, recs) = run(&tag, &water(kind, &body), true);
             assert!(out.status.success(), "{kind}/{arm}: {}", stderr(&out));

@@ -115,14 +115,9 @@ fn below_the_gate_auto_is_the_cpu_run() {
         let r = run(WATER, "def2-svp", xc, k_aux);
         assert!(r.nbf < ferric_core::gpu::gate::AUTO_MIN_NBF_DF_K);
         assert_eq!((r.d_dfj, r.d_dfk), (0, 0), "{xc}: a device build ran");
-        // f32 for RI-J alone, f64 beside a fitted K (`resolve_ri_j_precision`).
-        let cpu_default = if k_aux {
-            RiJPrecision::F64
-        } else {
-            RiJPrecision::F32
-        };
         assert_eq!(
-            r.ri_j, cpu_default,
+            r.ri_j,
+            RiJPrecision::DEFAULT,
             "{xc}: RI-J layout is not the CPU default"
         );
         if k_aux {

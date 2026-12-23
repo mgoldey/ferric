@@ -138,7 +138,7 @@ fn ri_jk_rhf(ctx: &ParallelContext, mol: &Molecule, obs: &PreparedBasis) -> (f64
 /// settings gave a different energy on 2+ ranks than on one (water/cc-pVDZ:
 /// 6.3e-7 Ha, C12H26/cc-pVDZ 2.3e-6 Ha), because one rank took the pair-major
 /// route (f64 RI-J whatever was asked) and several the aux-major one, which
-/// honours the default f32 RI-J request. The route, and with it the RI-J
+/// honours an f32 RI-J request. The route, and with it the RI-J
 /// precision, must not depend on the rank count.
 ///
 /// Asserts, for water on a segmented basis (def2-SVP) and a generally

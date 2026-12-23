@@ -227,18 +227,15 @@ with the second-order term from the cheap builder (see
 Pass `df_j_aux="exact"` for conventional four-centre Coulomb when you
 compare against an exact-Coulomb code. `run_uks`, `run_roks`, `run_optimize` and
 `run_frequencies` with `xc=` take the same default for RKS, UKS and ROKS alike, so a
-geometry run and a single point of the same input use the same J/K. The RI-J tensor is stored as f32 by
-default (half the memory; about 1e-7 Ha per atom of energy shift, see
-[RI-J tensor precision](../methods/scf.md#ri-j-tensor-precision));
-`ri_j_precision="f64"` restores the f64 tensor bit for bit, any other value
-than `"f32"`/`"f64"` raises `ValueError`, and `dft.ri_j_precision` says which
-was used. Drivers with more than one iterative stage (`run_frequencies`,
-`run_cdft`, the MP2 family, GW, TDDFT, ...) spell it `scf_ri_j_precision`.
-The geometry and frequency drivers (`run_optimize`, `run_optimize_uhf`,
-`run_optimize_qmmm`, `run_frequencies`, `run_saddle`, `run_irc`) default to
-the f64 tensor instead, because the f32 energy surface jitters between nearby
-geometries; `scf_ri_j_precision="f32"` there is still honoured, and the
-certificate's `ri-j` entry says which was requested and why.
+geometry run and a single point of the same input use the same J/K. The RI-J tensor is stored in f64,
+whatever the task, the system size or the memory. `ri_j_precision="f32"` stores
+it in f32 at every size (half the memory; about 1e-7 Ha per atom of energy
+shift, see [RI-J tensor precision](../methods/scf.md#ri-j-tensor-precision)),
+any other value than `"f32"`/`"f64"` raises `ValueError`, and
+`dft.ri_j_precision` says which was used. Drivers with more than one iterative
+stage (`run_frequencies`, `run_cdft`, the MP2 family, GW, TDDFT, ...) spell it
+`scf_ri_j_precision`. The certificate's `ri-j` entry says which was requested
+and why.
 The RI-K tensor (hybrids, HF with `df_k_aux`) is a second three-index
 tensor beside RI-J's. `df_j_aux` and `df_k_aux` are independent, so each
 tensor is sized by its own auxiliary basis: RI-K's has
@@ -889,7 +886,7 @@ capability is Python-only. How well each one is validated is on
 
 | Name | Purpose | CLI |
 |---|---|---|
-| `run_rhf` | Closed-shell RHF with the full SCF knob set, point charges, field and IEF-PCM solvent; `with_gradient=True` adds the analytic gradient (an unset `ri_j_precision` is then `"f64"`). | `rhf` |
+| `run_rhf` | Closed-shell RHF with the full SCF knob set, point charges, field and IEF-PCM solvent; `with_gradient=True` adds the analytic gradient. | `rhf` |
 | `run_uhf` | Unrestricted HF; α/β counts come from the molecule's charge and multiplicity. `with_gradient=True` as for `run_rhf`. | `uhf` |
 | `run_rohf` | Restricted open-shell HF (Guest–Saunders coupling); returns a `UhfResult`. `with_gradient=True` as for `run_rhf`. | `rohf` |
 | `run_dft` | Closed-shell Kohn–Sham DFT (LDA/GGA/hybrid/RSH/meta-GGA, pure or hybrid, by name), optional dispersion (`dispersion="d3bj"` or `"mbd"`, added to the energy and, with `with_gradient=True`, to the gradient) and analytic gradient. | `ksdft` |

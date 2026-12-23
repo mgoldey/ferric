@@ -53,15 +53,14 @@ than rounding, so a dataset should set them on purpose.
 
 | Default | Value | Effect on a dataset |
 |---|---|---|
-| RI-J tensor storage, single points | f32 (`[scf] ri_j_precision`) | the energy surface jitters by up to about 1e-6 Ha between nearby geometries (`site/src/reference/input.md`) |
-| RI-J tensor storage, `optimize` / `frequencies` tasks | f64 | smooth surface |
+| RI-J tensor storage | f64 for every task (`[scf] ri_j_precision`) | smooth surface; a named f32 tensor jitters by up to about 1e-6 Ha between nearby geometries (`site/src/reference/input.md`) |
 | Python `run_rhf` `density_conv` | 1e-6, with the largest element gated at 10× | sets the density, hence every property's, convergence |
 | Python `run_rhf` `energy_conv` | 1e-3 | a sanity bound, not the convergence target |
 | CLI `pdep-rpa` reference | RI-JK (`def2-universal-jkfit`) | differs from Python's exact-J/K default by the fitting error (section @sec:npz-bundle-every-array-computed) |
 
 For energy and force labels on a set of nearby geometries (a scan, an MD
-trajectory, a conformer set), set `ri_j_precision = "f64"` explicitly. The
-f32 default is chosen for single points, and its jitter is the size of the
+trajectory, a conformer set), keep `ri_j_precision` at its f64 default. The
+jitter of an f32 tensor is the size of the
 energy differences such a dataset is meant to resolve.
 
 ## Which quantity carries which grade {#reproducibility-and-grades-quantity-carries-grade}
@@ -113,7 +112,7 @@ still be a poor target. That choice belongs to the model builder.
 | `site/src/using/sharp-bits.md`, `site/src/using/python.md` | the two BLAS counts and their effect |
 | `site/src/reference/architecture.md`, "Determinism" | the fixed reduction order |
 | `crates/ferric-core/src/blas_threads.rs` | the setters and their precedence |
-| `site/src/reference/input.md`, `[scf] ri_j_precision` | the f32/f64 defaults and the jitter figure |
+| `site/src/reference/input.md`, `[scf] ri_j_precision` | the f64 default and the jitter figure of f32 |
 | `crates/ferric-python/python/ferric/ferric.pyi`, `run_rhf` | the Python SCF thresholds |
 | `site/src/reference/validation.md` | every figure in @sec:reproducibility-and-grades-quantity-carries-grade |
 

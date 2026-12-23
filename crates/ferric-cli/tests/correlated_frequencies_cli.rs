@@ -10,10 +10,8 @@
 //! involved) reproduces.
 //!
 //! Both runs converge the SCF to energy_conv 1e-12 / density_conv 1e-10: the
-//! default 1e-6 energy criterion alone puts ~1e-2 of noise on the stencil, and
-//! the energy task would otherwise take the f32 RI-J tensor (jitter ~1e-6 Ha,
-//! ~1e-2 on a second difference at this step); geometry tasks use f64. The J/K
-//! route is pinned to `exact` because the energy task defaults to RI-JK while
+//! default 1e-6 energy criterion alone puts ~1e-2 of noise on the stencil. The
+//! J/K route is pinned to `exact` because the energy task defaults to RI-JK while
 //! the analytic gradients here differentiate the four-centre reference.
 //!
 //! Bar, derived from the two stencils: the gradient stencil (`delta = 5e-3`

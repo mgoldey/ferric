@@ -10,7 +10,7 @@
 //! # Measured crossover
 //!
 //! Per-build time of the SCF's RI-J (`jk:ri_j`) and DF-K (`jk:df_k`) rows of
-//! `FERRIC_TIMING`, CPU default (`off`: f32 RI-J tensor, packed DF-K) against
+//! `FERRIC_TIMING`, CPU (`off`: f32 RI-J tensor, the default then, packed DF-K) against
 //! `on`, RHF, n-alkanes, aux `def2-universal-jkfit`, GTX 1080 against 6 CPU
 //! cores. `nbf` is the basis size, `naux` the aux size, `nocc` the occupied
 //! count; the DF-K FLOP count per build is `3 * naux * nocc * nbf^2` (the
@@ -37,9 +37,8 @@
 //!
 //! # RI-J against the f64 CPU tensor
 //!
-//! A geometry or frequency task (and an explicit `ri_j_precision = "f64"`)
-//! keeps the f64 tensor on the CPU, which is slower per build than the f32
-//! default. Same protocol, `task = "optimize"` with `max_steps = 1` (two SCFs
+//! The default f64 tensor on the CPU is slower per build than the f32 one of
+//! the table above. Same protocol, `task = "optimize"` with `max_steps = 1` (two SCFs
 //! and a gradient; `jk:ri_j` rows summed over all builds), RHF, `off` against
 //! `on`, 2 interleaved runs per cell, foreign load 0.25-0.50 cores:
 //!
@@ -131,8 +130,7 @@ pub struct DeviceSite {
     /// pure or range-separated functional ([`DeviceSite::scf`]), whose J
     /// build overlaps the XC digest on the CPU.
     pub jxc_overlap: bool,
-    /// The CPU RI-J tensor is f64 (a geometry or frequency task, or an
-    /// explicit `ri_j_precision = "f64"`), not the f32 default.
+    /// The CPU RI-J tensor is f64 (the default), not a named f32 one.
     pub cpu_f64: bool,
 }
 

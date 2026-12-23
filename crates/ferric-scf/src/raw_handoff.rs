@@ -4,7 +4,7 @@
 //! When RI-J and RI-K share one auxiliary basis (the default for a hybrid),
 //! the SCF builds the raw tensor once: DF-K dresses from it and RI-J keeps it,
 //! unscreened (a source shared with DF-K is never pair-screened, see
-//! `fock_assembly::build_df_jk`) and in f64 on a geometry task. A pure
+//! `fock_assembly::build_df_jk`) and in f64 unless f32 is named. A pure
 //! functional fits no K, and its RI-J tensor is kept the same way when it is
 //! held in memory in f64: whole, or pair-screened. A J-only build pair-screens
 //! its tensor once the screen drops pairs (sulfamethoxazole/def2-TZVP keeps 78%

@@ -188,8 +188,8 @@ RI-MP2 fit error is PySCF DF-MP2 minus conventional MP2 at the same orbitals
 four-centre RI-MP2 matches PySCF DF-MP2 to 6e-8 Ha on both systems. The
 matched set halves the total shift relative to def2-universal-jkfit and stays
 below the fit error; both shifts are positive, so they add: on propane/cc-pVTZ
-the deviation from conventional MP2 grows from 91 to 155 µHa. The CLI's
-default f32 RI-J storage moves the fitted octane energy by 2.7 µHa (cc-pVDZ)
+the deviation from conventional MP2 grows from 91 to 155 µHa. Named
+f32 RI-J storage (`ri_j_precision = "f32"`) moves the fitted octane energy by 2.7 µHa (cc-pVDZ)
 and 3.9 µHa (cc-pVTZ), toward the four-centre value. On butane/cc-pVDZ the
 default moves `rimp2`, `scs-mp2`, `att-rimp2`, `laplace-sos-mp2` and
 `oo-rimp2` alike, by +30 to +32 µHa.

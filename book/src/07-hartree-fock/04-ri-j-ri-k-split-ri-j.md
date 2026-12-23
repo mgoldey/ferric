@@ -119,12 +119,12 @@ energies coincide for RI-J with one density.
 >
 > <!-- verified: id=scf.rij-fit; script=scripts/scf_jk_builders_sympy.py; claim=N1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/df_j.rs::DfJ; registry=rhf -->
 
-**f32 storage** (`ri_j_precision = "f32"`, the single-point default). Each
+**f32 storage** (`ri_j_precision = "f32"`, opt-in). Each
 $(P|\mu\nu)$ is rounded to f32 once; $w$, $\gamma$, $c$, the solve and $J$
 are f64. This halves the stored tensor, the largest object of an RI-J run
 (section @sec:three-index-sources). The SCF converges on the operator of the rounded tensor, so the
-energy carries an error first order in the rounding. Geometry and frequency
-tasks default to f64.
+energy carries an error first order in the rounding. The default is f64 for
+every task and size.
 
 Water in cc-pVDZ with def2-universal-jkfit for both fits, from the `3f612e0b3`
 build, shows the fitting errors and the f32 rounding side by side. RI-J alone
@@ -147,7 +147,8 @@ e_rij64 = ferric.run_rhf(mol, bs, df_j_aux=aux,
                          ri_j_precision="f64").energy          # fitted J only
 e_rijk64 = ferric.run_rhf(mol, bs, df_j_aux=aux, df_k_aux=aux,
                           ri_j_precision="f64").energy         # fitted, f64 tensor
-e_rijk32 = ferric.run_rhf(mol, bs, df_j_aux=aux, df_k_aux=aux).energy  # f32 RI-J default
+e_rijk32 = ferric.run_rhf(mol, bs, df_j_aux=aux, df_k_aux=aux,
+                          ri_j_precision="f32").energy         # f32 RI-J tensor
 print(f"direct              {e_direct:.10f}")
 print(f"RI-J (f64) - direct  {e_rij64 - e_direct:.2e}")
 print(f"RI-JK (f64) - direct {e_rijk64 - e_direct:.2e}")
@@ -302,7 +303,7 @@ response form $G + G^{\mathsf T}$ is claim F1 of
 |---|---|---|---|
 | once per geometry | $(P\vert\mu\nu)$ packed, Cholesky of $V$ | $B = M(P\vert\mu\nu)$, $M = L^{-1}$ or the truncated $V^{-1/2}$ | Cholesky of $V$ only |
 | per build | $\gamma = (P\vert\mu\nu)\,w$, solve $Vc = \gamma$, $J = (\mu\nu\vert P)c$ | one of the three routes | recompute the integrals, contract $D$ and $c$ in Hermite form |
-| storage | $N_{\rm aux}N(N+1)/2$, f32 by default | $N_{\rm aux}N(N+1)/2$ f64 (packed; f32 with `ri_k_precision = "f32"`), in core or spilled | none |
+| storage | $N_{\rm aux}N(N+1)/2$ f64 (f32 with `ri_j_precision = "f32"`) | $N_{\rm aux}N(N+1)/2$ f64 (packed; f32 with `ri_k_precision = "f32"`), in core or spilled | none |
 
 Where the tensor lives (in core, packed, spilled to disk) is the subject of
 section @sec:three-index-sources.
@@ -499,7 +500,7 @@ tensor) and `crates/ferric-scf/tests/dfj_f32_storage.rs` (f32 storage).
 | Option | Effect |
 |---|---|
 | `df_j_aux`, `df_k_aux` | the auxiliary basis, a bundled name or (Python) a `BasisSet`; `""` turns fitting off, except `df_k_aux` for a range-separated functional, which is refused because its long-range exchange is built only by RI-K |
-| `ri_j_precision = "f32"` / `"f64"` | RI-J tensor storage |
+| `ri_j_precision = "f32"` / `"f64"` | RI-J tensor storage (f64 default) |
 | `ri_k_precision = "f32"` / `"f64"` | RI-K dressed-tensor storage (f64 default) |
 | `jk_storage = "auto"`, `"memory"`, `"disk"`, `"direct"`, `"split"` | where the tensor lives, or Split-RI-J |
 | a range-separated hybrid | two RI-K fitters, $\mathrm{erfc}(\omega r)/r$ and $\mathrm{erf}(\omega r)/r$, on one auxiliary basis |

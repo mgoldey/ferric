@@ -143,8 +143,8 @@ facts make a trajectory frame usable as a label directly.
   @sec:training-labels-nuclear-gradients-forces (`rhf`, `uhf`, `rohf` or
   `ksdft`), with the grade and agreement given there.
 - The CLI `task = "md"` and the Python `run_aimd` mark their SCF as a
-  geometry task, so an unset `ri_j_precision` resolves to f64
-  (`ferric-cli/src/lib.rs::ri_j_task_for`). The f32 jitter of section
+  geometry task (`ferric-cli/src/lib.rs::ri_j_task_for`), and the default
+  `ri_j_precision` is f64 for every task. The f32 jitter of section
   @sec:reproducibility-and-grades-precision-convergence-defaults-move does
   not enter the trajectory's energies.
 

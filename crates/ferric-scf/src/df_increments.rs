@@ -350,20 +350,7 @@ pub fn solve_rhf_with_df_increments(
         Some(&fit),
         crate::fock_assembly::JkBudget::new(ooc_budget, base.three_index_budget_bytes),
         0.0,
-        // The increments correct an EXACT reference Fock matrix, so their DF
-        // error is what the scheme measures: f64 unless asked otherwise.
-        match base.ri_j_precision {
-            Some(precision) => crate::df_j::ResolvedRiJPrecision {
-                precision,
-                source: crate::df_j::RiJPrecisionSource::Explicit,
-                site: ferric_core::gpu::DeviceSite::plain(prep.nbasis()),
-            },
-            None => crate::df_j::ResolvedRiJPrecision {
-                precision: crate::df_j::RiJPrecision::F64,
-                source: crate::df_j::RiJPrecisionSource::PathDefault,
-                site: ferric_core::gpu::DeviceSite::plain(prep.nbasis()),
-            },
-        },
+        base.resolved_ri_j_precision(ferric_core::gpu::DeviceSite::plain(prep.nbasis())),
         crate::fock_assembly::DfKRequest {
             precision: crate::df_k::RiKPrecision::resolve(base.ri_k_precision, prep.nbasis()),
             gc_rotation: base.gc_rotation,

@@ -15,6 +15,16 @@ the files only.
 
 ### Changed
 
+- **The RI-J tensor is f64 unless f32 is named.** An energy with RI-J alone (a
+  pure or range-separated functional, RIJCOSX) stored it in f32 by default, and
+  a tensor that did not fit memory changed to Split-RI-J in f64, so the energy
+  could move by up to ~1e-5 Ha with the size of the molecule or the free memory.
+  An unset `ri_j_precision` is now f64 for every task, functional, size, budget
+  and device, in Rust, the CLI and Python. Energies of those runs move by about
+  1e-7 Ha per atom, and the stored tensor takes twice the memory. `ri_j_precision
+  = "f32"`, or `dfj-f32` in `[precision] mixed_kernels` (which used to change
+  nothing), asks for f32 and gets it at every size and under every
+  `jk_storage` tier, `disk` and `direct` included.
 - **MPI: a set memory budget is per rank in RI-MP2 too.** Distributed RI-MP2
   divided the budget among the ranks of a node once more: with a set budget each
   rank planned with the figure divided by the ranks, with an automatic one with

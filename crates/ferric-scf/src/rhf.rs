@@ -98,20 +98,19 @@ pub struct RhfConfig {
     /// basis, which would introduce mHa-scale error in K.
     pub df_k_aux: Option<crate::options::AuxBasis>,
     /// Storage precision of the RI-J raw 3-index tensor (`[scf]
-    /// ri_j_precision`, Python `ri_j_precision=`): `None` = the default for
-    /// [`Self::ri_j_task`]
-    /// ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision): f32
-    /// for a single point, f64 for a geometry/frequency task or when a
-    /// `[gpu]` mode may build J on the device), `Some(F64)` the f64 tensor
-    /// (bit-identical to the pre-2026-11-07 default), `Some(F32)` f32 storage
-    /// with f64 accumulation; an explicit value always wins. Ignored without
+    /// ri_j_precision`, Python `ri_j_precision=`): `None` = the f64 tensor,
+    /// for every task, functional, system size and memory budget, unless
+    /// `dfj-f32` is named in `[precision] mixed_kernels`
+    /// ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision));
+    /// `Some(F32)` f32 storage with f64 accumulation, at every size; an
+    /// explicit value always wins. Ignored without
     /// RI-J. What was used is recorded in
     /// [`DfJkRoute::ri_j_precision`](crate::result::DfJkRoute::ri_j_precision),
     /// which the gradient and Hessian follow.
     pub ri_j_precision: Option<crate::df_j::RiJPrecision>,
-    /// What this SCF's energy is used for, which picks the default of an
-    /// unset [`Self::ri_j_precision`]: [`RiJTask::Energy`](crate::df_j::RiJTask)
-    /// (default, f32) or `Geometry` (f64). The geometry and frequency drivers
+    /// What this SCF's energy is used for: a label for the run log and the
+    /// checkpoint ([`RiJTask`](crate::df_j::RiJTask)); it changes no number.
+    /// The geometry and frequency drivers
     /// (`optimize_geometry*`, `harmonic_frequencies*`, `optimize_qmmm`, the
     /// CLI `task = "optimize"`/`"frequencies"`, Python `run_optimize*`,
     /// `run_frequencies`, `run_saddle`, `run_irc`) set `Geometry` through
@@ -742,22 +741,12 @@ impl RhfConfig {
     }
 
     /// The RI-J storage precision this config's SCF requests on `site`, and
-    /// why ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision) of
-    /// [`Self::ri_j_task`], [`Self::ri_j_precision`] and whether `route`, the
-    /// SCF's J/K route, fits the exchange too
-    /// ([`JkRoute::fits_k`](crate::fock_assembly::JkRoute::fits_k)); `None`
-    /// counts as RI-J alone).
+    /// why ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision)).
     pub fn resolved_ri_j_precision(
         &self,
         site: ferric_core::gpu::DeviceSite,
-        route: Option<&crate::fock_assembly::JkRoute>,
     ) -> crate::df_j::ResolvedRiJPrecision {
-        crate::df_j::resolve_ri_j_precision(
-            self.ri_j_task,
-            self.ri_j_precision,
-            site,
-            route.is_some_and(crate::fock_assembly::JkRoute::fits_k),
-        )
+        crate::df_j::resolve_ri_j_precision(self.ri_j_precision, site)
     }
 
     /// This config marked as a geometry/frequency task

@@ -329,7 +329,7 @@ fn dh_tight() -> DoubleHybridConfig {
 /// attenuated metrics with def2-universal-jkfit (the only RSH-K path).
 fn ks_config(exact_j: bool) -> RhfConfig {
     let mut cfg = RhfConfig::default()
-        // The PySCF RI-J reference fits J in f64. The f32 RI-J default moves
+        // The PySCF RI-J reference fits J in f64. The f32 RI-J tensor moves
         // the energy by 1e-7..1e-6 Ha, above TOL_E_KS. The exact-J runs ignore
         // the field.
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)

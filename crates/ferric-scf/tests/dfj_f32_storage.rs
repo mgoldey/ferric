@@ -1,7 +1,6 @@
 //! `dfj-f32`: the CPU RI-J raw tensor STORED as f32 (one nearest rounding per
 //! integral), both passes accumulated in f64 against f64 vectors. CPU only, no
-//! device. The DEFAULT since 2026-11-07 (`RiJPrecision`, `[scf]
-//! ri_j_precision`); the tests pass the precision per builder and hold `LOCK`
+//! device. Opt-in (`RiJPrecision`, `[scf] ri_j_precision = "f32"`); the tests pass the precision per builder and hold `LOCK`
 //! (the `set_dfj_f32_for_test` override hook and the mutation seams are
 //! process-wide).
 //!
@@ -41,9 +40,9 @@
 //!    is not sharp for an ill-conditioned jkfit metric; the measured smoothness
 //!    of `E_J` is ~1e-13, `df_j_energy_is_smooth_in_the_density`). Not vacuous:
 //!    `|ΔE| > bar`. The 2·|dE_exit| termination terms follow `gpu_jk_ladder.rs`.
-//!  * f32 by default: an unset precision resolves to f32 (CPU build) and builds
-//!    the f32 tier; an explicit f64 is bit-identical to the forced-off f64 path and
-//!    moves no `dfj-f32` counter; the parser is strict.
+//!  * f64 by default: an unset precision is bit-identical to the forced-off f64
+//!    path and moves no `dfj-f32` counter; a named f32 builds the f32 tier; the
+//!    parser is strict.
 use ferric_core::basis;
 use ferric_core::gpu::config::{GpuSettings, GpuSettingsExplicit, PrecisionExplicit};
 use ferric_core::gpu::mixed_host::{gamma, U32, U64};
@@ -626,7 +625,7 @@ fn the_f32_tier_charges_half_the_f64_bytes() {
 /// The f32 RI-J tensor a pool cannot hold: J still reads the f32 values, from
 /// an f64 source through the same rounding, and has the bits of the J read
 /// from the held tensor, packed and pair-screened, from the SCF constructor
-/// and from the response one. Catches: a tight memory turning the default f32
+/// and from the response one. Catches: a tight memory turning an f32
 /// RI-J into f64 (1e-7 to 1e-5 Ha), and a streamed pass cut into other chunks.
 /// The two capacities straddle the tensor (one run holds it, one does not),
 /// and the f64 J differs, so equal bits are not automatic.
@@ -675,15 +674,13 @@ fn a_pool_too_small_for_the_f32_tensor_keeps_its_j_bit_for_bit() {
     }
 }
 
-/// f32 by default since 2026-11-07: an unset precision resolves to f32 on a
-/// CPU build and builds the f32 tier (one `dfj-f32` count per build); an
-/// explicit f64 builds the f64 tier and is bit-identical to the forced-off
-/// test hook (the pre-change default code path) and moves no `dfj-f32`
-/// counter. The `[precision]` settings no longer gate it (their default still
-/// does not name `dfj-f32`; naming it with `mode = mixed` still resolves, GPU
-/// off), and the parser is strict.
+/// f64 by default: an unset precision resolves to f64 and is bit-identical to
+/// the forced-off test hook, with no `dfj-f32` count; a named f32 builds the
+/// f32 tier (one count per build). The default `[precision]` settings do not
+/// name `dfj-f32`, naming it with `mode = mixed` resolves with the GPU off,
+/// and the parser is strict.
 #[test]
-fn f32_by_default_and_f64_opt_out_is_the_old_path() {
+fn f64_by_default_and_f32_only_when_named() {
     let _g = lock();
     let none = |_: &str| None::<String>;
     let (s, _) = GpuSettings::resolve(GpuSettingsExplicit::default(), none).unwrap();
@@ -707,9 +704,8 @@ fn f32_by_default_and_f64_opt_out_is_the_old_path() {
     }
 
     set_dfj_f32_for_test(None);
-    #[cfg(not(feature = "gpu"))]
-    assert_eq!(RiJPrecision::resolve(None, SITE), RiJPrecision::F32);
-    assert_eq!(RiJPrecision::DEFAULT, RiJPrecision::F32);
+    assert_eq!(RiJPrecision::resolve(None, SITE), RiJPrecision::F64);
+    assert_eq!(RiJPrecision::DEFAULT, RiJPrecision::F64);
     for p in [RiJPrecision::F32, RiJPrecision::F64] {
         assert_eq!(RiJPrecision::resolve(Some(p), SITE), p, "explicit {p} wins");
         assert_eq!(RiJPrecision::parse_config_str(p.as_str()).unwrap(), p);
@@ -740,28 +736,18 @@ fn f32_by_default_and_f64_opt_out_is_the_old_path() {
     };
     let bits = |m: &Array2<f64>| m.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
 
-    // The default builds f32 (the GPU feature resolves to f64, so the counter
-    // baseline is only read on the CPU build).
-    #[cfg(not(feature = "gpu"))]
     let k0 = kernel_counters()[MixedKernel::DfjF32.index()];
-    let mut by_default = new(RiJPrecision::resolve(None, SITE));
+    let mut named = new(RiJPrecision::F32);
     let mut j0 = Array2::zeros((n, n));
-    by_default.build(&d, &mut j0).unwrap();
-    #[cfg(not(feature = "gpu"))]
-    {
-        assert!(by_default.is_f32_storage());
-        assert_eq!(by_default.precision(), RiJPrecision::F32);
-        let k1 = kernel_counters()[MixedKernel::DfjF32.index()];
-        assert_eq!(
-            k1.since(&k0).mixed,
-            1,
-            "a default build is one dfj-f32 call"
-        );
-    }
+    named.build(&d, &mut j0).unwrap();
+    assert!(named.is_f32_storage());
+    assert_eq!(named.precision(), RiJPrecision::F32);
+    let k1 = kernel_counters()[MixedKernel::DfjF32.index()];
+    assert_eq!(k1.since(&k0).mixed, 1, "a build is one dfj-f32 call");
 
-    // Explicit f64 == the forced-off hook, bit for bit, and counts nothing.
+    // The default (f64) == the forced-off hook, bit for bit, and counts nothing.
     let k0 = kernel_counters()[MixedKernel::DfjF32.index()];
-    let mut explicit = new(RiJPrecision::F64);
+    let mut explicit = new(RiJPrecision::resolve(None, SITE));
     assert!(!explicit.is_f32_storage());
     assert_eq!(explicit.precision(), RiJPrecision::F64);
     let mut forced_off = {
@@ -777,12 +763,9 @@ fn f32_by_default_and_f64_opt_out_is_the_old_path() {
     forced_off.build(&d, &mut j2).unwrap();
     assert!(
         bits(&j1) == bits(&j2),
-        "explicit f64 differs from the f64 path"
+        "the default differs from the f64 path"
     );
-    assert!(
-        bits(&j0) != bits(&j1),
-        "the f32 default left J bit-identical"
-    );
+    assert!(bits(&j0) != bits(&j1), "f32 storage left J bit-identical");
     let k1 = kernel_counters()[MixedKernel::DfjF32.index()];
     assert_eq!(k1.since(&k0).mixed, 0, "an f64 build counted dfj-f32");
 }

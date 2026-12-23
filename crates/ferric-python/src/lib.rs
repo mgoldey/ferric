@@ -1215,8 +1215,8 @@ fn parse_diis_flavor(diis: Option<&str>) -> PyResult<ferric_scf::diis::DiisFlavo
 }
 
 /// Parse the `ri_j_precision` / `scf_ri_j_precision` kwarg (strict: `"f32"`
-/// or `"f64"`, anything else is a `ValueError`; `None` = the default: f32,
-/// f64 on the geometry entry points, see [`geometry_task_scf`]).
+/// or `"f64"`, anything else is a `ValueError`; `None` = the f64
+/// default).
 fn parse_ri_j_precision(s: Option<&str>) -> PyResult<Option<ferric_scf::df_j::RiJPrecision>> {
     s.map(ferric_scf::df_j::RiJPrecision::parse_config_str)
         .transpose()
@@ -1225,9 +1225,8 @@ fn parse_ri_j_precision(s: Option<&str>) -> PyResult<Option<ferric_scf::df_j::Ri
 
 /// The geometry/frequency entry points' (`run_optimize*`, `run_frequencies`,
 /// `run_saddle`, `run_irc`) one call on their SCF config: mark it a geometry
-/// task, so an unset `scf_ri_j_precision` resolves to f64 (the f32 RI-J
-/// energy surface is jagged between nearby geometries), and apply an explicit
-/// `scf_ri_j_precision`, which always wins. The certificate's `ri-j` entry
+/// task (a label) and apply an explicit `scf_ri_j_precision` (unset is f64, as
+/// everywhere). The certificate's `ri-j` entry
 /// records the precision and why.
 fn geometry_task_scf(cfg: &mut RhfConfig, scf_ri_j_precision: Option<&str>) -> PyResult<()> {
     cfg.ri_j_task = ferric_scf::df_j::RiJTask::Geometry;
@@ -1600,7 +1599,7 @@ fn parse_saddle_hessian(
 /// `run_frequencies`, warm FD Hessians are noisier at equal convergence).
 ///
 /// `scf_ri_j_precision` (`"f32"` or `"f64"`; RI-J runs with `xc`): unset is
-/// `"f64"`, as for every geometry task (the f32 RI-J surface jitters between
+/// `"f64"`, as for every task (the f32 RI-J surface jitters between
 /// nearby geometries); an explicit `"f32"` is honoured.
 ///
 /// `memory_budget_gb`: memory budget in GiB for every SCF on the path, as in
@@ -1870,7 +1869,7 @@ fn run_saddle(
 /// every SCF.
 ///
 /// `scf_ri_j_precision` (`"f32"` or `"f64"`; RI-J runs with `xc`): unset is
-/// `"f64"`, as for every geometry task (the f32 RI-J surface jitters between
+/// `"f64"`, as for every task (the f32 RI-J surface jitters between
 /// nearby geometries); an explicit `"f32"` is honoured.
 ///
 /// `memory_budget_gb`: memory budget in GiB for every SCF on the path, as in

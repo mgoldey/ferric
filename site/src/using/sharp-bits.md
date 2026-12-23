@@ -188,6 +188,16 @@ The CLI runs the `method.kind`s in the
 wheel. Clone the repository and run
 from its root; see [Installation](./installation.md#what-the-wheel-does-not-contain).
 
+## Precision and approximation do not follow size or memory
+
+RI-J and RI-K tensors are f64 unless you name f32 (`[scf] ri_j_precision`,
+`ri_k_precision`, `[precision] mixed_kernels`), for a small molecule and a large
+one, with much memory or little. A tensor that does not fit is spilled,
+recomputed or replaced by Split-RI-J at the same precision; the run gets slower,
+not different. Energies of pure functionals moved by about 1e-7 Ha per atom when
+f64 became the default for them too (December 2026); `ri_j_precision = "f32"`
+gives the old numbers.
+
 ## `[memory] budget_gb` does not cap the whole process
 
 **What happens:** a job's resident memory can exceed `budget_gb`, and a job
