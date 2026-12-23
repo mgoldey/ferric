@@ -83,7 +83,7 @@ check_stability = false          # diagnostic orbital-Hessian check of the conve
 # cosx_fp64_multiplier: COSX precision-router threshold; not read here: only with k_builder = "cosx" or jk = "rijcosx"
 # df_j_aux: RI-J auxiliary basis; "" is exact J; not read here: jk sets the fit on this kind; the two spellings cannot be combined
 # df_k_aux: RI-K auxiliary basis; "" is exact K; not read here: jk sets the fit on this kind; the two spellings cannot be combined
-# mom_after_iter: maximum-overlap pinning after this many iterations; 0 = aufbau; not read here: refused: this run does not read it
+# mom_after_iter: maximum-overlap pinning after this many iterations; 0 = aufbau; not read here: this run does not use it: a warning at the default, an error at another value
 # mom_reference: previous | initial; not read here: UHF/UKS only
 # df_guess: two-stage SCF: DF first, then exact; not read here: skipped: the reference already fits J and K
 # df_guess_aux: aux basis of the DF-guess pre-stage; not read here: only with df_guess

@@ -114,7 +114,7 @@ grid_weight_cut = 1e-14       # drop grid points with |weight| below this; 0 = o
 
 [mp2]
 auxbasis = "cc-pvdz-rifit"  # RI auxiliary basis of the correlation
-# frozen_core: frozen occupied orbitals: integer, "auto", true (= auto), false (= 0); not read here: refused: this run does not read it
+# frozen_core: frozen occupied orbitals: integer, "auto", true (= auto), false (= 0); not read here: this run does not use it: a warning at the default, an error at another value
 # omega: erf/erfc range-separation omega, Angstrom^-1; not read here: att-rimp2 (erfc) and rs-mp2-rpa only
 # linlccd_variant: hh | drivers-only | full; not read here: linlccd only
 # linlccd_integrals: ri | exact; not read here: linlccd only
