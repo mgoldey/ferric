@@ -300,6 +300,76 @@ pub fn stream_panels(
     })
 }
 
+/// `take(state, k, panel)` then `work(state, k)` for every panel of `spans` in
+/// `file`, in order, with ONE buffer: `take` copies or unpacks what `work`
+/// needs into `state`, and the next panel is read into the same buffer while
+/// `work` runs. For a consumer that is charged one panel as it lies in the file
+/// beside the form it works on.
+pub(super) fn stream_unpacked<S>(
+    file: &SlabFile,
+    spans: &[(usize, usize)],
+    state: &mut S,
+    mut take: impl FnMut(&mut S, usize, &[f64]) -> Result<(), FerricError>,
+    mut work: impl FnMut(&mut S, usize) -> Result<(), FerricError>,
+) -> Result<(), FerricError> {
+    let widest = spans.iter().map(|&(_, n)| n).max().unwrap_or(0);
+    let mut buf = file.buffer(widest);
+    if spans.len() < 2 || widest.saturating_mul(8) < STREAM_MIN_BYTES {
+        for (k, &(e0, n)) in spans.iter().enumerate() {
+            let start = waiting(|| file.read_start(e0, n, &mut buf))?;
+            take(state, k, &buf[start..start + n])?;
+            work(state, k)?;
+        }
+        return Ok(());
+    }
+    let (to_caller, filled) = mpsc::channel::<(usize, Vec<f64>)>();
+    let (to_disk, free) = mpsc::channel::<Vec<f64>>();
+    std::thread::scope(|s| {
+        let io = s.spawn(move || -> Result<(), FerricError> {
+            for &(e0, n) in spans {
+                let Ok(mut buf) = free.recv() else {
+                    return Ok(()); // the caller stopped
+                };
+                let start = file.read_start(e0, n, &mut buf)?;
+                if to_caller.send((start, buf)).is_err() {
+                    return Ok(());
+                }
+            }
+            Ok(())
+        });
+        // The reader has left if a send fails; its error comes from the join.
+        let mut reading = to_disk.send(buf).is_ok();
+        let mut pass = |k: usize, n: usize| -> Result<bool, FerricError> {
+            let Ok((start, buf)) = waiting(|| filled.recv()) else {
+                return Ok(false);
+            };
+            take(state, k, &buf[start..start + n])?;
+            // The last buffer has no taker; every other is read into while
+            // `work` runs.
+            let _ = to_disk.send(buf);
+            work(state, k)?;
+            Ok(true)
+        };
+        let mut res = Ok(());
+        for (k, &(_, n)) in spans.iter().enumerate() {
+            if !reading {
+                break;
+            }
+            match pass(k, n) {
+                Ok(more) => reading = more,
+                Err(e) => {
+                    res = Err(e);
+                    break;
+                }
+            }
+        }
+        drop((filled, to_disk));
+        let io = waiting(|| io.join())
+            .unwrap_or_else(|_| Err(FerricError::General("the scratch IO thread died".into())));
+        res.and(io)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,5 +556,60 @@ mod tests {
             sum
         });
         assert!(sum > 0.0);
+    }
+
+    /// One buffer: the next panel is read once `take` gave it back, while `work`
+    /// runs, and not before. Every panel arrives, in order.
+    #[test]
+    fn an_unpacked_pass_reads_ahead_with_one_buffer() {
+        use std::time::{Duration, Instant};
+        let f = file(1.0);
+        let start = f.io_calls().reads;
+        let mut at = std::collections::HashSet::new();
+        let mut got: (Vec<f64>, Vec<f64>) = Default::default();
+        stream_unpacked(
+            &f,
+            &spans(6),
+            &mut got,
+            |got, k, p| {
+                std::thread::sleep(Duration::from_millis(5));
+                assert_eq!(f.io_calls().reads, start + k as u64 + 1);
+                at.insert(p.as_ptr() as usize / 8192);
+                got.0.clear();
+                got.0.extend_from_slice(p);
+                Ok(())
+            },
+            |got, k| {
+                let more = spans(6).len() > k + 1;
+                let t = Instant::now();
+                while more && f.io_calls().reads < start + k as u64 + 2 {
+                    assert!(t.elapsed() < Duration::from_secs(30), "no read-ahead");
+                    std::thread::yield_now();
+                }
+                let (panel, all) = got;
+                all.extend_from_slice(panel);
+                Ok(())
+            },
+        )
+        .unwrap();
+        let bits: Vec<u64> = got.1.iter().map(|x| x.to_bits()).collect();
+        assert_eq!(bits, whole(&f));
+        assert!(at.len() <= 2, "more than one buffer: {at:?}");
+        for stop in [0, 1] {
+            let e = stream_unpacked(
+                &f,
+                &spans(6),
+                &mut (),
+                |(), k, _| match (stop, k) {
+                    (0, 2) => Err(FerricError::General("halt".into())),
+                    _ => Ok(()),
+                },
+                |(), k| match (stop, k) {
+                    (1, 2) => Err(FerricError::General("halt".into())),
+                    _ => Ok(()),
+                },
+            );
+            assert!(e.unwrap_err().to_string().contains("halt"));
+        }
     }
 }

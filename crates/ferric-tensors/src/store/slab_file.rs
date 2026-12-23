@@ -16,7 +16,7 @@
 //!   caller makes the next block.
 
 use super::os::{self, Advice};
-use super::stream::{stream_panels, waiting, Lane, STREAM_MIN_BYTES};
+use super::stream::{stream_panels, stream_unpacked, waiting, Lane, STREAM_MIN_BYTES};
 use super::{scratch, trace};
 use ferric_core::error::FerricError;
 use std::fs::File;
@@ -519,6 +519,28 @@ impl SlabFile {
         let spans = blocks.map(|r0| (r0 * self.len, step.min(self.rows - r0) * self.len));
         let lane = Lane::read(self, spans.collect());
         stream_panels(vec![lane], true, |k, rows, _| f(k * step, rows[0]))
+    }
+
+    /// Every row in blocks of `step`, in order, for a caller that unpacks them:
+    /// `take(state, r0, rows)`, then `work(state, r0)`, while which the next
+    /// block is read into the same buffer. Holds one block.
+    pub fn stream_unpacked<S>(
+        &self,
+        step: usize,
+        state: &mut S,
+        mut take: impl FnMut(&mut S, usize, &[f64]) -> Result<(), FerricError>,
+        mut work: impl FnMut(&mut S, usize) -> Result<(), FerricError>,
+    ) -> Result<(), FerricError> {
+        let step = step.max(1);
+        let blocks = (0..self.rows).step_by(step);
+        let spans = blocks.map(|r0| (r0 * self.len, step.min(self.rows - r0) * self.len));
+        stream_unpacked(
+            self,
+            &spans.collect::<Vec<_>>(),
+            state,
+            |s, k, rows| take(s, k * step, rows),
+            |s, k| work(s, k * step),
+        )
     }
 
     /// A file every write to which fails for want of space, and whose reads give
