@@ -1209,11 +1209,10 @@ pub fn rpax_peak_bytes_dims(dims: &[(usize, usize)], naux: usize, op: Operator) 
 }
 
 /// [`rpax_peak_bytes_dims`] of the open-shell [`rpax_on_uhf`] run from the
-/// molecule and the basis sizes alone, for a driver to call BEFORE the
-/// reference SCF: the occupied counts are the electron counts of `mol` and
-/// its multiplicity less `frozen_core`, the virtuals fill `nbas`. A linearly
-/// dependent basis can be refused here and admitted after the SCF, never the
-/// reverse.
+/// molecule and the sizes alone, for a driver to call BEFORE the reference
+/// SCF: the occupied counts are the electron counts of `mol` and its
+/// multiplicity less `frozen_core`, the virtuals fill `nmo`, the orbitals the
+/// SCF will keep ([`ferric_scf::lindep::retained_orbitals`]).
 ///
 /// # Errors
 ///
@@ -1221,13 +1220,13 @@ pub fn rpax_peak_bytes_dims(dims: &[(usize, usize)], naux: usize, op: Operator) 
 /// correlate, or a peak over `budget_bytes`.
 pub fn rpax_preflight_uhf(
     mol: &Molecule,
-    nbas: usize,
+    nmo: usize,
     naux: usize,
     frozen_core: usize,
     op: Operator,
     budget_bytes: usize,
 ) -> Result<(), FerricError> {
-    let spaces = ferric_core::orbitals::OrbitalSpaces::unrestricted(mol, [nbas; 2], frozen_core)?;
+    let spaces = ferric_core::orbitals::OrbitalSpaces::unrestricted(mol, [nmo; 2], frozen_core)?;
     let dims = spaces.alpha_beta()?.map(|s| (s.nocc, s.nvir));
     ferric_core::memory::check_alloc(
         &format!("rpax (active occupied, virtual per spin {dims:?}, naux {naux})"),

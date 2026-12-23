@@ -29,6 +29,30 @@ pub fn with_duplicate_shell(bs: &BasisSet, z: i32) -> BasisSet {
     out
 }
 
+/// cc-pVDZ (H, N, O) with a hydrogen s shell entered twice, as the
+/// Gaussian-94 text `[basis] path` reads: one exact copy on every hydrogen.
+///
+/// # Panics
+///
+/// If the bundled cc-pVDZ does not load.
+pub fn doubled_cc_pvdz_g94() -> String {
+    let bs = ferric_core::basis::bundled("cc-pvdz").expect("cc-pvdz");
+    let bs = with_duplicate_shell(&bs, 1);
+    let mut text = String::new();
+    for (symbol, z) in [("H", 1), ("N", 7), ("O", 8)] {
+        text += &format!("{symbol} 0\n");
+        for sh in &bs.shells[&z] {
+            let l = ["S", "P", "D"][sh.l as usize];
+            text += &format!("{l} {} 1.00\n", sh.exponents.len());
+            for (a, c) in sh.exponents.iter().zip(&sh.coefficients) {
+                text += &format!("{a:e} {c:e}\n");
+            }
+        }
+        text += "****\n";
+    }
+    text
+}
+
 /// A water molecule for the comparisons of this module.
 pub fn water() -> Molecule {
     Molecule::parse_xyz(

@@ -1716,7 +1716,7 @@ pub(crate) fn run_u_rpax(
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     ferric_rpa::rpax_preflight_uhf(
         sys.mol(),
-        sys.basis().nbasis(),
+        ferric_scf::lindep::retained_orbitals(sys.basis()).map_err(make_err)?,
         dfbs.basis().nbasis(),
         fc,
         op,
