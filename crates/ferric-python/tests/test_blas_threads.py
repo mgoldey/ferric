@@ -49,10 +49,12 @@ def _loaded_openblas():
 
     with open("/proc/self/maps") as fh:
         paths = {ln.split()[-1] for ln in fh if "openblas" in ln and "/" in ln}
-    # numpy, scipy and PySCF wheels load their own copies from `<package>.libs`.
-    others = re.compile(r"/(?!ferric)[^/]+\.libs/")
-    (path,) = (p for p in paths if not others.search(p))
-    lib = ctypes.CDLL(path)
+    # Other wheels load their own copies: numpy and scipy from `<package>.libs`,
+    # PySCF from `pyscf/lib`. Ferric's is in `ferric*.libs` or the system's.
+    others = re.compile(r"/(?:site|dist)-packages/(?!ferric[^/]*\.libs/)")
+    ours = [p for p in paths if not others.search(p)]
+    assert len(ours) == 1, sorted(paths)
+    lib = ctypes.CDLL(ours[0])
     lib.openblas_get_config.restype = ctypes.c_char_p
     return lib
 

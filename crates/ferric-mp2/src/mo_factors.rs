@@ -426,7 +426,7 @@ pub fn ao_source_budget_beside(budget: usize, beside: usize, naux: usize, width:
         .saturating_sub(crate::rimp2::mo_stream_scratch_bytes(naux, width))
 }
 
-/// `source_budget` raised to two blocks of [`MIN_SPLIT_SOURCE_ROWS`] aux rows
+/// `source_budget` raised to two blocks of `MIN_SPLIT_SOURCE_ROWS` aux rows
 /// (never above `budget`): for a source beside tensors that have no smaller
 /// tier, where the exact remainder can be nothing. The run is admitted on
 /// those tensors, so a spilled source streams in blocks of a few rows rather

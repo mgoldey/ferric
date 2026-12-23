@@ -330,7 +330,10 @@ pub(crate) fn optimize_restart(
     let last_geometry = ferric_core::parallel::writes_artifacts()
         .then(|| toml_path.with_extension(LAST_GEOMETRY_EXT));
     if let Some(p) = &last_geometry {
-        println!("Last geometry after every step: {}", p.display());
+        println!(
+            "Last geometry, at most once a second and at the end: {}",
+            p.display()
+        );
     }
     let resume = match resolve(cfg.optimize.resume.as_ref(), toml_path, OPT_RESUME_EXT) {
         None => None,

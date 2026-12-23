@@ -24,8 +24,8 @@
 //! (`#linlccd-hh-direct-open-shell` there): the opposite-spin block, with
 //! `V = (ia|JB)` and `W = (ik|JL)` over all pairs, and per spin the
 //! antisymmetrized block over `i<j`, `a<b`, with `V = (ia|jb) − (ib|ja)` and
-//! `W = (ik|jl) − (il|jk)`. [`solve_spin_block`] does each; the closed-shell
-//! [`solve`] is the all-pairs block with both factors equal and its own energy
+//! `W = (ik|jl) − (il|jk)`. [`solve_spin_block`](crate::linlccd_hh_direct::solve_spin_block) does each; the closed-shell
+//! [`solve`](crate::linlccd_hh_direct::solve) is the all-pairs block with both factors equal and its own energy
 //! formula.
 //!
 //! # Memory
@@ -41,8 +41,8 @@
 //! Every GEMM and every partial sum of the energy runs on one panel, so its
 //! height moves the last digits. It is every virtual when the buffers fit the
 //! numeric budget (one GEMM over the panel is the fastest on several threads),
-//! else the first halving that fits ([`panel_rows`]); free memory lowers it
-//! further only where the run would otherwise be refused. [`choose_panels`]
+//! else the first halving that fits (`panel_rows`); free memory lowers it
+//! further only where the run would otherwise be refused. `choose_panels`
 //! records it.
 
 use crate::linlccd::{LadderVariant, LinLccdShape};

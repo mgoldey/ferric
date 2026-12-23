@@ -252,6 +252,7 @@ fn walk(
     let mut steps = 0;
     // Mass-weighted length of the step that reached the next point.
     let mut last_len = 0.0;
+    let last_geometry = crate::geom_restart::LastGeometry::new(config.last_geometry.clone());
 
     for _ in 0..config.max_steps {
         set_cart_from_mass_weighted(&mut mol, &q, sm);
@@ -274,7 +275,7 @@ fn walk(
             } else {
                 "irc-reverse"
             },
-            config.last_geometry.as_deref(),
+            &last_geometry,
             &mol,
             crate::geom_restart::GeomPoint {
                 step: steps,

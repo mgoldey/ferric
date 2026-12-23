@@ -623,7 +623,9 @@ fn with_df_pre_stage<T>(
         )),
         _ => df_pre_stage_config(base, aux, tight).and_then(|mut df_cfg| {
             df_cfg.init_guess_density = start.cloned();
-            solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
+            ferric_core::memory::choices::in_stage("df-guess", || {
+                solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
+            })
         }),
     };
     t.end();

@@ -41,8 +41,13 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     env:
+      # Haswell except where scripts/ci-blas-coretype.sh unsets it: the steps
+      # source that, and docker's `-e NAME` passes a variable only if it is set.
+      # The image's OpenBLAS 0.3.26 then picks its Cooperlake kernels, which are
+      # wrong only up to 0.3.20.
+      OPENBLAS_CORETYPE: Haswell
       # Read by the Makefile.
-      EXTRA_RUN_FLAGS: -e OPENBLAS_CORETYPE=Haswell
+      EXTRA_RUN_FLAGS: -e OPENBLAS_CORETYPE
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,16 +57,19 @@ jobs:
         run: make -C benchmarks/crosscode extract-ferric build
 
       - name: Energy parity
-        run: make -C benchmarks/crosscode parity THREADS="$(nproc)"
+        run: |
+          source scripts/ci-blas-coretype.sh
+          make -C benchmarks/crosscode parity THREADS="$(nproc)"
 
       - name: Water-chain timings
         if: ${{ !cancelled() }}
         env:
           NS: ${{ inputs.full && '1,2,4,8,16,32' || '1,2,4,8' }}
           TIMEOUT: ${{ inputs.full && '7200' || '1800' }}
-        run: >-
-          make -C benchmarks/crosscode ci-timings
-          THREADS="$(nproc)" NS="$NS" TIMEOUT="$TIMEOUT"
+        run: |
+          source scripts/ci-blas-coretype.sh
+          make -C benchmarks/crosscode ci-timings \
+            THREADS="$(nproc)" NS="$NS" TIMEOUT="$TIMEOUT"
 
       - name: Publish tables to job summary
         if: ${{ !cancelled() }}

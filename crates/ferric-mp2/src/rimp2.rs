@@ -3840,7 +3840,7 @@ mod tests {
         if ferric_testkit::pool::rerun_in_own_process() {
             return;
         }
-        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let _slot = ferric_testkit::pool::UnsetBudget::acquire();
         let (mol, obs, dfbs, rhf) = store_tests::water();
         let cfg = RiMp2Config::default();
         let run = |budget: usize| {
@@ -5265,8 +5265,11 @@ pub(crate) mod store_tests {
                             WorkerWidth::UNBOUNDED,
                         )),
                     ];
-                    // P_oo reads A_ik as A_kiᵀ, which the flat routine does not
-                    // assume: equal to rounding. The rest to the bit.
+                    // P_oo reads A_ik as A_kiᵀ. The flat routine does not use
+                    // that symmetry and stays so on purpose: as an independent
+                    // check it is worth more than as a copy that agrees to the
+                    // bit. So equal to rounding here; the rest, and every tier
+                    // against the others, to the bit.
                     for (m, w) in [(&p_oo, &w_oo), (&o_oo, &v_oo)] {
                         let d = m.iter().zip(w).map(|(a, b)| (a - b).abs());
                         assert!(d.fold(0.0, f64::max) < 1e-14, "{tier:?}: P_oo");

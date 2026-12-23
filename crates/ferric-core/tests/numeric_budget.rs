@@ -127,6 +127,32 @@ fn a_choice_changed_by_live_memory_stays_in_the_record() {
     assert!(global().is_none() && choices::snapshot().is_empty());
 }
 
+/// Catches: a pre-stage's choice recorded as the calculation's own (a fitted
+/// guess named as the J/K route of an exact SCF), or one that hides it.
+#[test]
+fn a_stages_choices_are_kept_under_its_name() {
+    let _s = CleanSlot::acquire();
+    unset_env();
+    let run = PoolScope::enter(Some(GIB));
+    let b = resolve_numeric_budget(None);
+    choices::record("route", "exact", b);
+    let out = choices::in_stage("guess", || {
+        assert!(choices::snapshot().is_empty());
+        choices::record_changed("route", "fitted", b, "0.1 GB free");
+        7
+    });
+    assert_eq!(out, 7);
+    choices::record("route", "exact again", b);
+    let all = choices::snapshot();
+    let seen: Vec<_> = all.iter().map(|c| (&*c.site, &*c.chosen)).collect();
+    assert_eq!(seen, [("route", "exact again"), ("guess route", "fitted")]);
+    // Read back from a file, they are the same record.
+    drop(run);
+    let _run = PoolScope::enter(Some(GIB));
+    choices::restore(all.clone());
+    assert_eq!(choices::snapshot(), all);
+}
+
 /// Catches: an outer width that moves a block edge, so that two budgets sum in
 /// different blocks.
 #[test]

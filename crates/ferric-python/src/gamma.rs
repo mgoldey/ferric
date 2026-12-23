@@ -560,7 +560,8 @@ pub(crate) fn parse_gamma_options(
 ///   auxbasis     RS-GDF aux basis (BasisSet or bundled name); rsgdf only.
 ///   max_eri_gb   cap on the dense ERI tensor in GiB (> 0; default 0.5);
 ///                dense only.
-///   memory_budget_gb  RS-GDF memory budget in GiB (> 0); rsgdf only.
+///   memory_budget_gb  memory budget of the whole run in GiB (> 0), core
+///                Hamiltonian and RS-GDF; rsgdf only.
 ///   max_iter, density_conv   SCF controls (defaults 200, 1e-10). The guess
 ///                is the core-Hamiltonian guess on the lattice S/h (the
 ///                molecular SAD guess is not periodic).

@@ -23,6 +23,10 @@ parallel workers inside one job would mix.
         in one directory are added up, and directories are averaged after
         scaling to the same total, because Windows runners come in two speeds.
 
+The Linux shards run on every pull request, so take the durations from them. The
+present ones are estimates from the nightly of 2026-12-22 (ubuntu, one serial
+run): replace them with the junit reports of the first green ci.yml run.
+
 A file with no measured duration gets the mean, so a new test file is always
 assigned; `files` warns when over 10 % have none. Standard library only.
 """
@@ -205,6 +209,9 @@ def main():
         else:
             sys.stdout.write(text)
         return 0
+    if not Path(args.junit).is_file():
+        # pytest writes the report when it ends, whether tests failed or not.
+        raise SystemExit(f"::error::pytest died before it wrote {args.junit}")
     missing = missing_results(mine, report_times(args.junit))
     for f in missing:
         print(f"::error::{f} is in this shard but left no result in {args.junit}")

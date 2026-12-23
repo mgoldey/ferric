@@ -70,6 +70,7 @@ EXTENSION_FREE = frozenset(
         "test_select_proofs.py",
         "test_shared_workflows.py",
         "test_ci_apt_install.py",
+        "test_ci_blas_coretype.py",
         "test_ci_changes.py",
         "test_ci_gate_clears_the_lock_before_every_stage.py",
         "test_ci_gate_clippy_scope.py",
@@ -112,6 +113,13 @@ def pytest_ignore_collect(collection_path, config):
         print(f"\nSKIPPING {collection_path.name}:\n{_IMPORT_ERROR}\n")
         return True
     return None
+
+
+def pytest_runtest_logstart(nodeid):
+    """Leave the running test's name for scripts/ci-pytest-shard.sh, which
+    prints it when a signal kills pytest."""
+    if path := os.environ.get("FERRIC_LAST_TEST_FILE"):
+        Path(path).write_text(nodeid, encoding="utf-8")
 
 
 def pytest_runtest_setup(item):

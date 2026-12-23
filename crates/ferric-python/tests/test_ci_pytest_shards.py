@@ -297,3 +297,33 @@ def test_missing_terfc_tables_fail(tmp_path):
         text=True,
     ).stdout
     assert "1 error" in out and "git checkout -- terf-tables" in out, out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="kills a process by a signal")
+def test_a_killed_pytest_is_named_with_its_last_test(tmp_path):
+    """A crash leaves no report. The shard must fail and say which test ran, not
+    stop on the missing file."""
+    (tmp_path / "scripts").symlink_to(REPO / "scripts")
+    python = tmp_path / "python"
+    python.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1 $2" = "-m pytest" ]; then\n'
+        '  printf "test_x.py::test_y[a]" > "$FERRIC_LAST_TEST_FILE"\n'
+        "  ulimit -c 0; kill -SEGV $$\n"
+        "fi\n"
+        f'[ "$1 $2" = "-m pip" ] || exec "{sys.executable}" "$@"\n'
+    )
+    python.chmod(0o755)
+    run = subprocess.run(
+        ["bash", "scripts/ci-pytest-shard.sh", "1", "3", "test"],
+        cwd=tmp_path,
+        env={**os.environ, "VPY": str(python), "GITHUB_STEP_SUMMARY": "summary.md"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode != 0
+    assert "pytest died (exit 139) in test_x.py::test_y[a]" in run.stdout, run.stdout
+    assert "test_x.py::test_y[a]" in (tmp_path / "summary.md").read_text()
+    assert "pytest died before it wrote" in run.stderr
+    assert "FileNotFoundError" not in run.stderr

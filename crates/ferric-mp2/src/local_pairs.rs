@@ -7,13 +7,13 @@
 //! virtuals. This module splits the drivers' ragged system
 //! ([`crate::ragged::Ragged`]) into its two halves:
 //!
-//! * [`PairSystem`]: the pattern (kept pairs, each pair's virtual list and
+//! * [`PairSystem`](crate::local_pairs::PairSystem): the pattern (kept pairs, each pair's virtual list and
 //!   element mask) and the localized Fock data. Built from the Eq-8 threshold
-//!   of a dressed factor ([`PairSystem::from_factor`]), from an explicit pair
-//!   and virtual list ([`PairSystem::from_pattern`]), or by thresholding any
-//!   values on an existing pattern ([`PairSystem::with_threshold`]).
-//! * [`PairValues`]: one number per retained `(i, j, a, b)`, integrals or
-//!   amplitudes, in a [`RaggedStore`] in memory or on scratch disk.
+//!   of a dressed factor ([`PairSystem::from_factor`](crate::local_pairs::PairSystem::from_factor)), from an explicit pair
+//!   and virtual list ([`PairSystem::from_pattern`](crate::local_pairs::PairSystem::from_pattern)), or by thresholding any
+//!   values on an existing pattern ([`PairSystem::with_threshold`](crate::local_pairs::PairSystem::with_threshold)).
+//! * [`PairValues`](crate::local_pairs::PairValues): one number per retained `(i, j, a, b)`, integrals or
+//!   amplitudes, in a [`RaggedStore`](ferric_tensors::store::RaggedStore) in memory or on scratch disk.
 //!
 //! With `x_ij[a, b]` the value of `(ia|jb)`, the system applies and inverts
 //! the local MP2 operator
