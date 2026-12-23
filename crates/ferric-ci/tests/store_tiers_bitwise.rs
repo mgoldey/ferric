@@ -76,11 +76,19 @@ fn numbers(r: &CasScfResult) -> Vec<f64> {
     v
 }
 
-/// The smallest budget `run` accepts on the disk tier, to one byte. A refusal
-/// must be the memory plan's.
+/// What the positions of [`numbers`] are, for a failing comparison.
+const NUMBERS: &str = "0: energy, 1: |g|, 2..: orbital coefficients";
+
+/// [`floor_budget_on`] the disk tier.
 fn floor_budget(run: impl Fn(usize) -> Result<(), FerricError>) -> usize {
+    floor_budget_on(StoragePolicy::Disk, run)
+}
+
+/// The smallest budget `run` accepts under `policy`, to one byte. A refusal
+/// must be the memory plan's.
+fn floor_budget_on(policy: StoragePolicy, run: impl Fn(usize) -> Result<(), FerricError>) -> usize {
     let _g = policy_lock();
-    let fits = |b: usize| match placed_under(StoragePolicy::Disk, || run(b)).0 {
+    let fits = |b: usize| match placed_under(policy, || run(b)).0 {
         Ok(()) => true,
         Err(FerricError::MemoryExhausted(_)) => false,
         Err(e) => panic!("budget {b}: {e}"),
@@ -106,7 +114,11 @@ fn casscf_has_the_same_bits_on_every_tier() {
             (CasScfIntegrals::Dense, AO),
             (CasScfIntegrals::Ri { aux: AUX }, RI),
         ] {
-            let what = format!("CASSCF {} {}", integrals.as_str(), optimizer.as_str());
+            let what = format!(
+                "CASSCF {} {} ({NUMBERS})",
+                integrals.as_str(),
+                optimizer.as_str()
+            );
             let cfg = config(integrals, optimizer);
             assert_tiers_agree(&what, moves, || numbers(&casscf(&s, &cfg)));
         }
@@ -131,7 +143,7 @@ fn casscf_under_a_tight_budget_runs_in_panels() {
             CasScfProblem::new(&s.mol, &s.prep, nmo, &cfg).map(|_| ())
         });
         cfg.memory_budget_bytes = Some(floor);
-        let what = format!("CASSCF {} at {floor} B", integrals.as_str());
+        let what = format!("CASSCF {} at {floor} B ({NUMBERS})", integrals.as_str());
         let tight = assert_off_memory_tiers_agree(&what, moves, || numbers(&casscf(&s, &cfg)));
         assert!(
             (tight[0] - ample).abs() < BAR,
@@ -172,5 +184,46 @@ fn nevpt2_has_the_same_bits_on_every_tier_and_budget() {
         for (a, b) in tight.iter().zip(&ample) {
             assert!((a - b).abs() < BAR, "{what}: {tight:?} vs {ample:?}");
         }
+    }
+}
+
+/// Recomputing holds one panel where the disk tier holds two, so it runs in
+/// budgets that refuse the disk tier, by charging what it holds.
+#[test]
+fn recomputed_integrals_fit_below_the_least_budget_of_the_disk_tier() {
+    let s = water();
+    let nmo = s.rhf.mos_r().ncols();
+    let cfg = config(CasScfIntegrals::Dense, CasScfOptimizer::AugmentedHessian);
+    let r = casscf(&s, &cfg);
+    let reference = Nevpt2Reference::from_casscf(&r, &cfg).unwrap();
+    let scf = |b: usize| {
+        let cfg = CasScfConfig {
+            memory_budget_bytes: Some(b),
+            ..cfg
+        };
+        CasScfProblem::new(&s.mol, &s.prep, nmo, &cfg).map(|_| ())
+    };
+    let pt2 = |b: usize| {
+        let c = Nevpt2Config {
+            memory_budget_bytes: Some(b),
+            integrals: Nevpt2Integrals::Dense,
+            ..Default::default()
+        };
+        sc_nevpt2(&s.mol, &s.prep, &reference, &c).map(|_| ())
+    };
+    let runs: [(&str, &dyn Fn(usize) -> Result<(), FerricError>); 2] =
+        [("CASSCF", &scf), ("SC-NEVPT2", &pt2)];
+    for (what, run) in runs {
+        let floor = |p: StoragePolicy| floor_budget_on(p, run);
+        let (disk, again) = (floor(StoragePolicy::Disk), floor(StoragePolicy::Recompute));
+        let auto = floor(StoragePolicy::Auto);
+        eprintln!(
+            "{what} dense: least budget {disk} B on disk, {again} B recomputed, {auto} B auto"
+        );
+        assert!(
+            again < disk,
+            "{what}: {again} B recomputed, {disk} B on disk"
+        );
+        assert!(auto <= again, "{what}: {auto} B auto, {again} B recomputed");
     }
 }

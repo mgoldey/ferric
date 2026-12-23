@@ -62,14 +62,29 @@ fn bits(v: &[f64]) -> Vec<u64> {
 
 fn assert_same_bits(what: &str, p: StoragePolicy, got: &[f64], want: &[f64]) {
     assert_eq!(got.len(), want.len(), "{what}: {p:?} result length");
-    let worst = got
-        .iter()
-        .zip(want)
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f64::max);
+    let changed: Vec<(usize, f64)> = (0..got.len())
+        .filter(|&i| got[i].to_bits() != want[i].to_bits())
+        .map(|i| (i, (got[i] - want[i]).abs()))
+        .collect();
+    let worst = changed.iter().fold(
+        (0, 0.0),
+        |m: (usize, f64), c| {
+            if c.1 > m.1 {
+                *c
+            } else {
+                m
+            }
+        },
+    );
     assert!(
-        bits(got) == bits(want),
-        "{what}: storage {p:?} changed bits (largest difference {worst:e})"
+        changed.is_empty(),
+        "{what}: storage {p:?} changed {} of {} numbers; largest difference {:e} in number {}; \
+         the first (number, difference): {:?}",
+        changed.len(),
+        got.len(),
+        worst.1,
+        worst.0,
+        &changed[..changed.len().min(4)]
     );
 }
 
