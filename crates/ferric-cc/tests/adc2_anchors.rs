@@ -152,6 +152,76 @@ fn the_band_width_moves_no_bit() {
     assert!(seen.contains(&8), "no band of one block: {seen:?}");
 }
 
+/// A block of vectors has the same bits with `Θ` in memory, on disk and rebuilt,
+/// agrees with its columns one by one, and reads a stored `Θ` once for
+/// `naux / 3 = 28` vectors, a band per call. Catches: a pass per vector (30 times
+/// the reads), a group or a panel that follows the tier.
+#[test]
+fn a_block_of_vectors_reads_theta_once_and_has_one_result_on_every_tier() {
+    use ferric_tensors::store::{trace::record_io, Tier};
+    let c = case(WATER, "6-31g", "cc-pvdz-ri");
+    let (no, nv) = operator(&c).sizes();
+    let shape = Adc2Shape {
+        no,
+        nv,
+        nbas: c.obs.nbasis(),
+        naux: c.dfbs.nbasis(),
+        max_space: 50,
+    };
+    let n = 30;
+    assert!((n / 2..n).contains(&(shape.naux / 3)), "not two passes");
+    let x = Array2::from_shape_fn((no * nv, n), |(k, j)| ((3 * k + 7 * j) as f64).sin());
+    let bits = |x: &Array2<f64>| -> Vec<u64> { x.iter().map(|x| x.to_bits()).collect() };
+    let run = |budget: usize| {
+        record_io(|| {
+            let storage = Adc2Storage {
+                max_space: 50,
+                memory_budget_bytes: Some(budget),
+            };
+            let op = Operator::coulomb();
+            let opr = Adc2Operator::new(&c.mol, &c.obs, &c.dfbs, op, &c.rhf, 0, storage).unwrap();
+            let m11 = opr.apply_m11_block(x.view()).unwrap();
+            (m11, opr.apply_folded_block(x.view(), 0.3).unwrap())
+        })
+    };
+    // Every (tier, band) the budget can choose.
+    let mut plans: Vec<(Tier, usize)> = Vec::new();
+    let mut results = Vec::new();
+    let mut budget = 1usize << 30;
+    while let Ok(plan) = adc2_plan(shape, budget) {
+        let at = (plan.theta, plan.band);
+        if !plans.contains(&at) {
+            plans.push(at);
+            let (got, files) = run(budget);
+            if plan.theta == Tier::Disk {
+                let bands = no.div_ceil(plan.band) as u64;
+                let theta = files.iter().find(|f| f.what.starts_with("theta"));
+                let calls = theta.expect("theta on disk").calls;
+                // two products of two passes each
+                assert_eq!((calls.writes, calls.reads), (bands, 4 * bands), "{at:?}");
+            }
+            results.push((bits(&got.0), bits(&got.1), got));
+        }
+        budget -= budget / 50;
+    }
+    assert!(plans.iter().any(|p| p.0 == Tier::Disk), "{plans:?}");
+    for (r, at) in results.iter().zip(&plans) {
+        assert!(
+            r.0 == results[0].0 && r.1 == results[0].1,
+            "{at:?} of {plans:?}"
+        );
+    }
+    let (m11, folded) = &results[0].2;
+    let opr = operator(&c);
+    let bar = |x: &Array2<f64>| 1e-12 * x.iter().fold(1.0f64, |m, x| m.max(x.abs()));
+    for (k, col) in x.columns().into_iter().enumerate() {
+        let off = &opr.apply_m11(col).unwrap() - &m11.column(k);
+        assert!(off.iter().all(|d| d.abs() < bar(m11)), "column {k}");
+        let off = &opr.apply_folded(col, 0.3).unwrap().0 - &folded.column(k);
+        assert!(off.iter().all(|d| d.abs() < bar(folded)), "column {k}");
+    }
+}
+
 /// `M11` as a dense matrix, one product per column.
 fn dense_m11(opr: &Adc2Operator) -> Array2<f64> {
     let (no, nv) = opr.sizes();

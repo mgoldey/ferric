@@ -15,6 +15,16 @@ the files only.
 
 ### Changed
 
+- **A scratch disk that fills up or fails stops the run.** Writing the cached
+  pages back to disk ignored its errors, so a full disk could go unnoticed until
+  the data was read. The error now names the tensor. In Python,
+  `finish_writes()` of `PanelStore` and `RaggedStore` raises it.
+- **Tensors on scratch disk are read ahead and written behind.** One disk thread
+  reads the next panel and writes the last one while a panel is computed, in the
+  two panels each such tensor is already charged. The local MP2 solver moves its
+  vectors a panel at a time instead of a pair block at a time.
+- **ADC(2) multiplies its stored doubles tensor by a block of trial vectors at
+  once.** Energies change at rounding level.
 - **The CLI refuses `[scf] ri_k_local` with a correlated `task = "optimize"` or
   `"frequencies"`.** The per-geometry SCFs of those runs do not carry the key;
   it used to be ignored with a warning. Python already refused
