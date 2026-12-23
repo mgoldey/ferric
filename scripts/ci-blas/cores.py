@@ -1,13 +1,16 @@
-"""Print the kernels each loaded OpenBLAS chose; fail if ferric's are wrong.
+"""Print the kernels each OpenBLAS chose; fail if ferric's are wrong.
 
 Run by ci-blas-coretype.sh. Ubuntu 22.04's OpenBLAS 0.3.20, which ferric links
-in CI, multiplies matrices wrongly with its Cooperlake kernels (see ci.yml).
+in CI, multiplies matrices wrongly with its Cooperlake kernels (see ci.yml). And
+tests compare ferric-cli with the extension bit for bit: both need one kernel.
 """
 
 import contextlib
 import ctypes
 import importlib
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -32,17 +35,39 @@ def loaded() -> dict[str, str]:
     return cores
 
 
+def of_cli() -> tuple[str, str] | None:
+    """The ferric-cli that the tests start, and the core it runs."""
+    default = Path(__file__).parents[2] / "target" / "release" / "ferric-cli"
+    cli = os.environ.get("FERRIC_CLI") or str(default)
+    if not Path(cli).is_file():
+        return None
+    # From level 2 on, OpenBLAS names its core on stderr when it is loaded.
+    env = {**os.environ, "OPENBLAS_VERBOSE": "2"}
+    run = subprocess.run([cli, "--version"], env=env, capture_output=True, text=True)
+    core = re.search(r"^Core: (\S+)", run.stderr, flags=re.M)
+    return (cli, core[1]) if core else None
+
+
 def main() -> int:
     # A job may do without one; a broken ferric is for the steps that need it.
     for module in ("ferric", "numpy.linalg", "scipy.linalg"):
         with contextlib.suppress(ImportError):
             importlib.import_module(module)
     bad = 0
+    ferrics = set()
     for path, core in loaded().items():
         ours = not OTHERS.search(path)
         print(f"{core:12} {path}")
+        if ours:
+            ferrics.add(core.lower())
         if ours and core.lower() == "cooperlake":
             print(f"::error::ferric's OpenBLAS runs Cooperlake kernels: {path}")
+            bad = 1
+    if cli := of_cli():
+        path, core = cli
+        print(f"{core:12} {path}")
+        if ferrics and core.lower() not in ferrics:
+            print(f"::error::{path} runs {core} kernels, the extension {ferrics}")
             bad = 1
     return bad
 

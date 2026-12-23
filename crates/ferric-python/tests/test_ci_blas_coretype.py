@@ -100,8 +100,81 @@ def test_cooperlake_in_ferrics_library_fails_the_step(
     }
     monkeypatch.setattr(cores, "loaded", lambda: {ferrics: core, **others})
     monkeypatch.setattr(cores.importlib, "import_module", lambda name: None)
+    monkeypatch.setattr(cores, "of_cli", lambda: None)
     assert cores.main() == status
     assert ("::error::" in capsys.readouterr().out) == bool(status)
+
+
+# What a program without the variable runs on Zen 5 with OpenBLAS 0.3.20, and how
+# OpenBLAS says so.
+FAKE_CLI = """#!/bin/bash
+echo "Core: ${OPENBLAS_CORETYPE:-Barcelona}" >&2
+"""
+
+
+@pytest.fixture
+def zen5(tmp_path):
+    """Run Python code as a step does on Zen 5, with a stand-in for ferric-cli."""
+    (tmp_path / "ctypes.py").write_text("def CDLL(name): pass\n")
+    cli = tmp_path / "ferric-cli"
+    cli.write_text(FAKE_CLI)
+    cli.chmod(0o755)
+    before = (
+        f'export OPENBLAS_CORETYPE=Haswell FERRIC_CLI="{cli.as_posix()}" '
+        f'PYTHONPATH="{tmp_path.as_posix()}"'
+    )
+
+    def run(code):
+        after = shlex.join([Path(sys.executable).as_posix(), "-c", code]) + " 2>&1"
+        amd = ("AuthenticAMD", "AMD EPYC 9V45", "avx512f")
+        return _choice(tmp_path, amd, before=before, after=after)[1].splitlines()[1:]
+
+    return run
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in is a bash script")
+def test_programs_that_python_starts_get_the_variable(zen5):
+    """Main's run of 2026-12-23 on EPYC 9V45: the extension ran Haswell kernels and
+    ferric-cli Barcelona, and 14 tests that compare their bits failed."""
+    code = """if True:
+        import os, subprocess, sys
+        cli = os.environ["FERRIC_CLI"]
+        show = "import os; print('python', os.environ.get('OPENBLAS_CORETYPE'))"
+        run = lambda *a, **kw: subprocess.run(a, check=True, **kw)
+        run(cli)
+        run(cli, env=dict(os.environ))
+        run("bash", "-c", cli)
+        subprocess.Popen([cli]).wait()
+        # Never Python, not even one that skips sitecustomize or runs under bash.
+        run(sys.executable, "-c", show)
+        run(sys.executable, "-I", "-c", show)
+        run("bash", "-c", f'{sys.executable} -c "{show}"')
+        # Nor a child whose environment does not lead to sitecustomize.
+        run("bash", "-c", "echo bare ${OPENBLAS_CORETYPE-None}", env={"PATH": os.environ["PATH"]})
+        print("here", os.environ.get("OPENBLAS_CORETYPE"))
+    """
+    assert sorted(zen5(code)) == sorted(
+        ["Core: Haswell"] * 4 + ["python None"] * 3 + ["bare None", "here None"]
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in is a bash script")
+@pytest.mark.parametrize(("core", "status"), [("Haswell", 0), ("Zen", 1)])
+def test_a_cli_with_other_kernels_than_the_extension_fails_the_step(zen5, core, status):
+    """cores.py asks ferric-cli itself, started as the tests start it."""
+    scripts = (REPO / "scripts" / "ci-blas").as_posix()
+    code = f"""if True:
+        import sys, types
+        sys.path.insert(0, {scripts!r})
+        import cores
+        cores.loaded = lambda: {{"/lib/libopenblas.so.0": {core!r}}}
+        cores.importlib = types.SimpleNamespace(import_module=lambda name: None)
+        print("status", cores.main())
+    """
+    out = zen5(code)
+    assert out[1].startswith("Haswell ") and out[1].endswith("/ferric-cli")
+    assert ("::error::" in "".join(out)) == bool(status)
+    assert out[-1] == f"status {status}"
 
 
 def test_nothing_is_set_where_nothing_was_set(tmp_path):

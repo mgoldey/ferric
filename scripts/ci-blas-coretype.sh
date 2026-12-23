@@ -9,8 +9,10 @@
 # variable also reaches the OpenBLAS inside the NumPy and SciPy wheels, whose
 # Haswell DGEMM crashes on AMD CPUs with AVX-512 (Zen 4 and later). There it is
 # unset (not emptied: OpenBLAS would read "" as the name of a core), and
-# ci-blas/sitecustomize.py gives it to Ubuntu's library alone. Without that,
-# 0.3.20 runs its Barcelona (SSE) kernels on Zen 5, a family it does not know.
+# ci-blas/sitecustomize.py gives it to Ubuntu's library alone, in Python and in
+# the programs that Python starts (ferric-cli). Without that, 0.3.20 runs its
+# Barcelona (SSE) kernels on Zen 5, a family it does not know. A ferric program
+# started by the step's own shell does not get it.
 #
 # Changes nothing where the variable is not set (macOS, Windows).
 # CPUINFO: another file in place of /proc/cpuinfo, for the test.
