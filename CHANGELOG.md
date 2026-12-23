@@ -489,6 +489,11 @@ the files only.
 
 ### Fixed
 
+- **RI-K with nearby auxiliary fits (`[scf] ri_k_local_aux`): tight memory no
+  longer changes the fit in open-shell runs.** Making room for one spin's
+  metric factors threw away the other spin's fitting domains too, and the next
+  build chose new ones from the density of that iteration. Only the factors go
+  now. The option is off by default.
 - **GW with a frozen core on Kohn–Sham orbitals.** The shift Σx − v_xc took
   the exchange self-energy Σx from the active orbitals only and v_xc from the
   whole density, so the exchange with the core was missing. G0W0, evGW₀, evGW

@@ -271,6 +271,42 @@ fn the_nearby_k_does_not_depend_on_threads_or_memory() {
     assert!(off <= 1e-12 * max_abs(&one), "one byte: off by {off:e}");
 }
 
+/// Two densities in turn, as the spins of an open shell come, the first one
+/// moving: its groups keep the domains they began with, so what the memory has
+/// no room for (the other spin's metric factors) must not take them along.
+#[test]
+fn alternating_densities_keep_their_domains_whatever_the_memory() {
+    let s = system(&chain(10));
+    let n = s.obs.nbasis();
+    let b = banded_factor(n, 40, 6.0);
+    let run = |first: &Array2<f64>, last: &Array2<f64>, budget: usize| {
+        let mut k = nearby(&s, 1e-3, budget);
+        for _ in 0..3 {
+            nearby_k(&mut k, first, 1);
+            nearby_k(&mut k, &b, 1);
+        }
+        let out = nearby_k(&mut k, last, 1);
+        (out, k.report())
+    };
+    // Changes large enough to put atoms in another distance band.
+    for (from, to) in [(5.0, 9.0), (3.0, 4.0)] {
+        let (a, moved) = (banded_factor(n, 50, from), banded_factor(n, 50, to));
+        let ((all, r), (little, r1)) = (run(&a, &moved, usize::MAX), run(&a, &moved, 1));
+        let (fresh, r2) = run(&moved, &moved, usize::MAX);
+        assert_eq!((r.radius, r.radius), (r1.radius, r2.radius));
+        let other = max_abs(&(&fresh - &all));
+        assert!(
+            other > 1e-8,
+            "vacuous: the domains did not move ({other:e})"
+        );
+        let off = max_abs(&(&little - &all));
+        assert!(
+            off <= 1e-12 * max_abs(&all),
+            "{from} to {to}: off by {off:e}"
+        );
+    }
+}
+
 /// Metric blocks and factors together stay within their third of the memory
 /// charged, whatever the budget; what does not fit is formed where it is read.
 #[test]

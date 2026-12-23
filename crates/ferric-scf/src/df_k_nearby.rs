@@ -1261,7 +1261,7 @@ impl NearbyK {
         let mut todo: Vec<(&Group, Vec<usize>)> = Vec::new();
         for g in &plan.groups {
             match self.fits.get_mut(&g.pivots) {
-                Some(f) if f.covers(radius) => f.used = now,
+                Some(f) if f.covers(radius) && f.linv.is_some() => f.used = now,
                 Some(f) => todo.push((g, f.band.clone())),
                 None => todo.push((g, g.band.clone())),
             }
@@ -1281,6 +1281,7 @@ impl NearbyK {
             .collect();
         self.fetch_metric(&keys)?;
         // Factors of other densities go first when there is no room for these.
+        // Their bands stay: a domain never depends on the memory there is.
         let size = |key: &Vec<u32>| -> usize {
             let d: usize = key.iter().map(|&x| self.aux[x as usize].len()).sum();
             8 * d * d
@@ -1289,7 +1290,10 @@ impl NearbyK {
         let room = self.fit_room();
         let mut held = self.fit_bytes();
         if held + sizes.iter().sum::<usize>() > room {
-            self.fits.retain(|_, f| f.used == now);
+            self.fits
+                .values_mut()
+                .filter(|f| f.used != now)
+                .for_each(|f| f.linv = None);
             held = self.fit_bytes();
         }
         let keep: Vec<bool> = sizes
