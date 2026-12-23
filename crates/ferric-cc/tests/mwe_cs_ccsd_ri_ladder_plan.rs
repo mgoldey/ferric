@@ -157,12 +157,13 @@ fn ladder_scratch_terms_are_charged_exactly() {
     let (pv, pvm) = (NV * (NV + 1) / 2, NV * (NV - 1) / 2);
     let packed_tau = po * pv + pom * pvm;
     for blk in [1usize, 7, NV] {
-        // Pair rows (a, b >= a) of the first block.
-        let rows: usize = (0..blk).map(|a| NV - a).sum();
-        // A block is a fixed number of pairs, so the last ones, whose `a` have
-        // the fewest, touch the most `a`: k + 1 of them at k(k + 1)/2 >= rows.
-        let k = (0..NV).find(|k| k * (k + 1) / 2 >= rows).unwrap_or(NV);
-        let packing = (16 + (k + 1).min(NV)) * NV * NV;
+        // Pair rows (a, b >= a) of the first `blk` values of `a`, cut to whole
+        // blocks of 128 pairs unless they are all of them.
+        let asked: usize = (0..blk).map(|a| NV - a).sum();
+        let rows = if asked == pv { pv } else { asked / 128 * 128 };
+        assert!(blk == NV || (rows > 0 && rows < asked), "blk={blk}");
+        // One unpacked row for each of the at most 16 packing jobs.
+        let packing = rows.min(16) * NV * NV;
         let block = rows * NV * NV + rows * (po + pom) + packing;
         let want = packed_tau + block + 2 * NO.pow(3) * NV;
         assert_eq!(
