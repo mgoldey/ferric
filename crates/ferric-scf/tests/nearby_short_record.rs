@@ -1,6 +1,8 @@
 //! What nearby-aux RI-K records when the pool does not hold what its budget
 //! allows. One test: it installs the process-global pool.
 
+// Only the builders of it are used here.
+#[allow(dead_code)]
 mod nearby_support;
 
 use ferric_core::memory::choices;
