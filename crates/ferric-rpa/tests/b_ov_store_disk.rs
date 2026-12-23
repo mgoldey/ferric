@@ -84,12 +84,13 @@ fn water(obs: &str) -> Sys {
 }
 
 /// `B(P|ia)` streamed from the AO source into ov panels has the same bits in
-/// memory, on disk and recomputed, at a width of whole occupied rows and at
-/// a ragged one; and it is the one-pass build's `B` to rounding (the panel
-/// streams fewer occupied orbitals, a GEMM of another shape).
+/// memory, on disk and recomputed, and it is the one-pass build's `B`: to the
+/// bit in panels of whole blocks of the sum over them (256 columns), which cut
+/// an orbital here, and to rounding in narrower ones, which form their own
+/// orbitals alone.
 #[test]
 fn stored_b_ov_is_the_same_bits_on_every_tier() {
-    let s = water("cc-pvdz");
+    let s = water("aug-cc-pvtz");
     let fc = 1;
     let nocc_total = 5;
     let c = s.rhf.mos_r();
@@ -104,7 +105,8 @@ fn stored_b_ov_is_the_same_bits_on_every_tier() {
     let mut src = ThreeIndexSource::build(op, &s.obs, &s.dfbs, 1 << 30).unwrap();
     let one_pass =
         ferric_mp2::rimp2::stream_dressed_mo_band(&mut src, &m, &c_occ, &c_vir, None).unwrap();
-    for width in [2 * nvir, nvir + 5] {
+    assert!(4 * nvir > 256 && 256 % nvir != 0, "one block, cut orbitals");
+    for width in [4 * nvir, 256, 2 * nvir, nvir + 5] {
         let mut dense = Vec::new();
         for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
             let r = Residency {
@@ -139,6 +141,9 @@ fn stored_b_ov_is_the_same_bits_on_every_tier() {
              {same}/{} elements bit-identical",
             one_pass.len()
         );
+        if width >= 256 {
+            assert_eq!(same, one_pass.len(), "W = {width}");
+        }
         // Rounding of an nao-long sum twice over: far below 1e-12 of |B|.
         assert!(worst <= 1e-12 * scale, "W = {width}: {worst:e}");
     }
