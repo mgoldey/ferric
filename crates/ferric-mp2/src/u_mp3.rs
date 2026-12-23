@@ -1024,7 +1024,7 @@ impl<'a> OpenRun<'a> {
                     }
                 }
             });
-        out
+        Ok(out)
     }
 
     /// The rows of the amplitudes `c` of block `q` in the arrangement of
@@ -1198,12 +1198,18 @@ impl<'a> OpenRun<'a> {
             for k in k0..k1 {
                 let rows = s![(k - k0) * no[s]..(k - k0 + 1) * no[s], ..];
                 let kern = RingKernels {
-                    m: jm.as_ref().map(|j| {
-                        let mut m = self.ints.ov_ov((s, k), s);
-                        m -= &last_first(j.slice(rows), (no[s], nv[s], nv[s]));
-                        m
-                    }),
-                    g: need_g.then(|| self.ints.ov_ov((s, k), t)),
+                    m: match &jm {
+                        Some(j) => {
+                            let mut m = self.ints.ov_ov((s, k), s)?;
+                            m -= &last_first(j.slice(rows), (no[s], nv[s], nv[s]));
+                            Some(m)
+                        }
+                        None => None,
+                    },
+                    g: match need_g {
+                        true => Some(self.ints.ov_ov((s, k), t)?),
+                        false => None,
+                    },
                     j: jx
                         .as_ref()
                         .map(|j| last_first(j.slice(rows), (no[s], nv[t], nv[t]))),

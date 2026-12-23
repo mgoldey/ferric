@@ -8,7 +8,7 @@ use ferric_core::FerricError;
 use ferric_mp2::exact_mo::{mo_pass_elems, MoPass};
 use ferric_tensors::contract::ladder::{VvBlock, VvBlocks};
 use ndarray::{s, Array2, Array4, ArrayView4};
-use numpy::{PyArray4, PyArrayMethods, PyReadonlyArray2, PyReadonlyArray4};
+use numpy::{PyArray4, PyReadonlyArray2, PyReadonlyArray4};
 use pyo3::prelude::*;
 use std::rc::Rc;
 
