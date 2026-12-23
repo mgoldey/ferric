@@ -445,6 +445,25 @@ pub enum JkExit<E> {
     RedoInF64,
 }
 
+/// Holds the J/K kernels on this thread to f64 until it drops: for a build that
+/// belongs to an SCF but not to its iterations (the open-shell guess). Without a
+/// scope such a build would run mixed uncounted, and the device exchange tensor,
+/// uploaded by whichever build comes first, would lack the f64 copy that the
+/// ladder's f64 builds read.
+pub(crate) fn f64_scope() -> F64Scope {
+    F64Scope(SCOPE.with(|s| s.replace(Some(false))))
+}
+
+/// See [`f64_scope`].
+#[must_use = "the scope holds only while this guard is alive"]
+pub(crate) struct F64Scope(Option<bool>);
+
+impl Drop for F64Scope {
+    fn drop(&mut self) {
+        SCOPE.with(|s| s.set(self.0));
+    }
+}
+
 /// The scope of one J/K build (see [`JkLadder::begin_build`]). On drop it
 /// restores the previous scope and, when a device kernel ran mixed inside it,
 /// keeps the build for the exit veto.

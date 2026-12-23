@@ -522,6 +522,11 @@ the files only.
 
 ### Fixed
 
+- **Open-shell SCF with fitted exchange on a GPU: the exchange tensor keeps its
+  f64 copy.** The build for the starting guess ran outside the mixed-precision
+  ladder and uploaded the tensor in f32 only, so the ladder's f64 exchange builds
+  could not use the device. Converged energies are unchanged to rounding.
+
 - **A failed write of a scratch file stops the run.** An error while the
   written pages of a disk-backed tensor went to disk (a full disk, an I/O
   error) was ignored, and the lost rows then read back as zeros, so the run
