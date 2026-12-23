@@ -62,6 +62,8 @@ pub struct RingRun {
     pub tier: Tier,
     /// The widths, the same on every rank.
     pub widths: RingWidths,
+    /// The memory budget in bytes each rank planned with, the same on every rank.
+    pub budget_bytes: usize,
     /// Payload bytes this rank sent to other ranks (rows and tiles; not the
     /// sums that share the metric factor and the summands).
     pub bytes_sent: u64,
@@ -158,7 +160,7 @@ fn shared_factors(
 
 /// The exact (untruncated) dRPA energy of `op` over the ranks of `comm`, whose
 /// ranks all pass the same system, `rhf` and configuration.
-/// `budget_bytes` is this rank's own share of memory; the smallest one counts.
+/// `budget_bytes` is this rank's own budget; the smallest one counts.
 /// Collective, from the one thread that drives `comm`. The signed factor of
 /// terf is supported.
 ///
@@ -294,6 +296,7 @@ pub fn ring_drpa_energy(
             aux_rows: ring_plan.rows(me),
             tier,
             widths: ring_plan.widths(),
+            budget_bytes: budget,
             bytes_sent: driver.bytes_sent(),
             planned_peak_bytes: memory.peak_bytes(),
         }),
@@ -318,8 +321,8 @@ fn voted<T>(
 /// routes). Collective: every rank calls it with the same arguments, outside
 /// any rayon region. `rhf` is replaced by rank 0's.
 ///
-/// `config.memory_budget_bytes` is per node, as elsewhere: each rank plans with
-/// its share.
+/// `config.memory_budget_bytes` is per rank, as everywhere; an unset budget is
+/// this rank's share of its node's memory (`ferric_core::memory`, "Under MPI").
 pub fn run_pdep_rpa_energy_mpi(
     ctx: &ParallelContext,
     (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
@@ -355,8 +358,7 @@ pub fn run_pdep_rpa_energy_mpi(
         let run = || replicated_energy(ctx, (mol, obs, dfbs), op, &rhf, config);
         return on_rank_pool(ctx, run)?.map(replicated);
     }
-    let budget = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes)
-        / ferric_core::parallel::local_ranks_per_node().max(1);
+    let budget = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
     on_rank_pool(ctx, || {
         ring_drpa_energy(ctx, (mol, obs, dfbs), op, &rhf, config, budget)
     })?

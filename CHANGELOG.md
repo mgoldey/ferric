@@ -15,6 +15,14 @@ the files only.
 
 ### Changed
 
+- **MPI: a set memory budget is per rank in RI-MP2 too.** Distributed RI-MP2
+  divided the budget among the ranks of a node once more: with a set budget each
+  rank planned with the figure divided by the ranks, with an automatic one with
+  the node's memory divided twice. Each rank now uses up to the full set figure
+  (`[memory] budget_gb`, `FERRIC_MEM_BUDGET_GB`), as every other method does. If
+  you set a total for the node, divide it by the ranks per node. The CLI under
+  `mpirun` now also prints the warning that the ranks' set budgets exceed the
+  node's memory; it was skipped there.
 - **The automatic memory budget in a memory-limited cgroup counts more of the
   page cache as free.** Besides the inactive file cache, half of the active cache
   that no process has mapped and half of the reclaimable slab now count as room,

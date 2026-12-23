@@ -9660,7 +9660,9 @@ def run_drpa_distributed(
     it is the serial energy.
 
     Each rank keeps its rows in memory, on scratch disk or recomputes them, as
-    its share of ``memory_budget_gb`` (per node) allows. The response matrix of
+    ``memory_budget_gb`` allows: it is per rank, so ``N`` ranks on one node may
+    use ``N`` times as much. Unset, each rank takes its share of the node's free
+    memory. The response matrix of
     a frequency is factored by one rank, which needs ``16 naux**2`` bytes
     whatever the number of ranks. An error on one rank is raised on every rank.
 

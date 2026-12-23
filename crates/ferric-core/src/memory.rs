@@ -343,19 +343,35 @@ pub fn resolve_budget(explicit: Option<usize>) -> BudgetResolution {
     let warn = |msg: &str| {
         warn_once(&FALLBACK_WARNED, msg, |m| eprintln!("{m}"));
     };
+    let sharers = node_sharers();
     if let Some(a) = AGREED_BUDGET.get() {
         // The agreed figures are already this rank's share.
-        return resolve_tiers(explicit, a.env, || a.detected(), warn);
+        let r = resolve_tiers(explicit, a.env, || a.detected(), warn);
+        warn_over_node(r, sharers);
+        return r;
     }
     let r = resolve_budget_with(explicit, || kept_reading().available(), warn);
-    let sharers = node_sharers();
-    if sharers > 1 {
-        if let Some(msg) = node_oversubscription_warning(r, sharers, sys::total_ram_bytes()) {
-            static OVERSUBSCRIBED_WARNED: AtomicBool = AtomicBool::new(false);
-            warn_once(&OVERSUBSCRIBED_WARNED, &msg, |m| eprintln!("{m}"));
-        }
-    }
+    warn_over_node(r, sharers);
     share_among_ranks(r, sharers)
+}
+
+/// Set once [`node_oversubscription_warning`] has been printed in this process.
+static OVERSUBSCRIBED_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// Print [`node_oversubscription_warning`] for `r`, once per process.
+fn warn_over_node(r: BudgetResolution, sharers: usize) {
+    if sharers <= 1 {
+        return;
+    }
+    if let Some(msg) = node_oversubscription_warning(r, sharers, sys::total_ram_bytes()) {
+        warn_once(&OVERSUBSCRIBED_WARNED, &msg, |m| eprintln!("{m}"));
+    }
+}
+
+/// Whether this process has printed [`node_oversubscription_warning`].
+#[doc(hidden)]
+pub fn warned_over_node() -> bool {
+    OVERSUBSCRIBED_WARNED.load(Ordering::Relaxed)
 }
 
 /// `explicit`, or the budget the run in progress was opened with

@@ -274,7 +274,8 @@ fn mpi_rpa_cross_rank_agreement_water() {
 }
 
 /// The distributed energy (`B(P|ia)` by auxiliary rows) against the serial one
-/// at this rank count, on every rank, and its report of the ring.
+/// at this rank count, on every rank, and its report of the ring. A budget is
+/// per rank: the ranks' plans add up to the node's budget.
 #[test]
 fn mpi_rpa_aux_rows_match_serial_water() {
     use ferric_rpa::dist_rpa::run_pdep_rpa_energy_mpi;
@@ -297,6 +298,15 @@ fn mpi_rpa_aux_rows_match_serial_water() {
     assert!((got.result.e_rpa - serial.e_rpa).abs() < 1e-11);
     assert_eq!(got.ring.is_some(), ctx.size > 1);
     assert_all_ranks_agree(&ctx, "water aux rows", got.result.e_rpa, 1e-12);
+    if ctx.size == 1 {
+        return;
+    }
+    ferric_testkit::mpi_budget::assert_plans_fill_the_node(&ctx, "dRPA", |budget| {
+        let cfg = ferric_rpa::exact_drpa_config(1, budget);
+        let got = run_pdep_rpa_energy_mpi(&ctx, (&mol, &obs, &dfbs), op, &rhf, &cfg).unwrap();
+        assert!((got.result.e_rpa - serial.e_rpa).abs() < 1e-11);
+        got.ring.unwrap().budget_bytes
+    });
 }
 
 /// Benzene: bigger aux basis / more quadrature-relevant frequency points,
