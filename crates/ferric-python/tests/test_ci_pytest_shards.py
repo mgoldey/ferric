@@ -1,0 +1,192 @@
+"""Every Python test file runs in exactly one shard of the platform tests.
+
+`scripts/ci_pytest_shards.py` splits the suite for platform-tests.yml. A file
+lost between shards would be a test that silently stopped running on Windows
+and macOS. Extension-free (conftest.EXTENSION_FREE).
+"""
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+SCRIPT = REPO / "scripts" / "ci_pytest_shards.py"
+WORKFLOW = (REPO / ".github" / "workflows" / "platform-tests.yml").read_text(
+    encoding="utf-8"
+)
+
+sys.path.insert(0, str(SCRIPT.parent))
+import ci_pytest_shards as shards  # noqa: E402
+
+MATRIX = [
+    (os, int(k), int(n))
+    for os, k, n in re.findall(
+        r"\{ os: ([\w-]+), platform: [\w-]+, shard: (\d+), of: (\d+) \}", WORKFLOW
+    )
+]
+
+
+def run(*args):
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *map(str, args)], capture_output=True, text=True
+    )
+
+
+def listed(k, n):
+    out = run("files", "--shard", k, "--of", n)
+    assert out.returncode == 0, out.stderr
+    return out.stdout.split()
+
+
+def test_each_os_runs_every_test_file_exactly_once():
+    """The shards the workflow really starts, against the files on disk."""
+    on_disk = {
+        p.relative_to(REPO).as_posix() for p in Path(__file__).parent.rglob("test_*.py")
+    }
+    expected = on_disk - {"crates/ferric-python/tests/test_derivation_scripts.py"}
+    systems = {os for os, _, _ in MATRIX}
+    assert systems == {"windows-2025", "macos-15"}
+    for system in systems:
+        mine = [(k, n) for os, k, n in MATRIX if os == system]
+        assert sorted(mine) == [(k, len(mine)) for k in range(1, len(mine) + 1)]
+        ran = [f for k, n in mine for f in listed(k, n)]
+        assert len(ran) == len(set(ran))
+        assert set(ran) == expected
+
+
+def test_the_one_excluded_file_runs_in_book_yml():
+    book = (REPO / ".github" / "workflows" / "book.yml").read_text(encoding="utf-8")
+    assert len(shards.EXCLUDED) == 1
+    for f in shards.EXCLUDED:
+        assert (REPO / f).exists() and f in book
+
+
+def test_a_new_file_is_assigned_and_the_order_is_repeatable():
+    durations = {"a": 100.0, "b": 60.0, "c": 50.0}
+    split, _ = shards.assign(["a", "b", "c", "new"], durations, 2)
+    assert sorted(f for s in split for f in s) == ["a", "b", "c", "new"]
+    assert split == shards.assign(["new", "c", "b", "a"], durations, 2)[0]
+
+
+def test_the_measured_durations_balance_the_shards():
+    files, durations = shards.test_files(), shards.read_durations()
+    for n in {n for _, _, n in MATRIX}:
+        loads = shards.assign(files, durations, n)[1]
+        assert max(loads) < 1.1 * sum(loads) / n
+
+
+@pytest.mark.parametrize(
+    ("split", "why"),
+    [
+        ([["a"], ["b"]], "lost ['c']"),
+        ([["a", "b"], ["b", "c"]], "twice ['b']"),
+        ([["a", "b", "c"], ["d"]], "extra ['d']"),
+        ([["a", "b", "c"], []], "shard(s) [2] have no test file"),
+    ],
+)
+def test_a_bad_split_is_refused(split, why):
+    with pytest.raises(SystemExit) as err:
+        shards.check_partition(["a", "b", "c"], split)
+    assert why in str(err.value)
+
+
+def test_more_shards_than_files_and_a_shard_out_of_range_fail():
+    assert run("files", "--shard", 1, "--of", 5000).returncode != 0
+    assert run("files", "--shard", 4, "--of", 3).returncode != 0
+    assert run("files", "--shard", 0, "--of", 3).returncode != 0
+
+
+def _junit(path, files, seconds=1.0):
+    cases = []
+    for f in files:
+        dotted = f.removesuffix(".py").replace("/", ".")
+        cases.append(
+            f'<testcase classname="{dotted}.TestX" name="t" time="{seconds}"/>'
+        )
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"<testsuites><testsuite>{''.join(cases)}</testsuite></testsuites>")
+    return path
+
+
+def test_a_file_that_left_no_result_fails_the_shard(tmp_path):
+    files = listed(1, 3)
+    report = tmp_path / "junit.xml"
+    ok = run("verify", _junit(report, files), "--shard", 1, "--of", 3)
+    assert ok.returncode == 0, ok.stdout
+    plain = next(
+        f for f in files if "mark.validation" not in (REPO / f).read_text("utf-8")
+    )
+    _junit(report, [f for f in files if f != plain])
+    bad = run("verify", report, "--shard", 1, "--of", 3)
+    assert bad.returncode == 1 and plain in bad.stdout
+    # Nothing collected at all, and no report at all.
+    _junit(report, [])
+    assert run("verify", report, "--shard", 1, "--of", 3).returncode == 1
+    gone = run("verify", tmp_path / "none.xml", "--shard", 1, "--of", 3)
+    assert gone.returncode != 0
+
+
+def test_only_a_file_of_validation_tests_may_leave_no_result():
+    def f(name):
+        return f"{shards.TESTS}/{name}.py"
+
+    mixed = [f("test_hirshfeld_proatom"), f("test_pbc_heavy_anchors")]
+    only = [f("test_cas_cli"), f("test_validation_npz_export")]
+    assert shards.missing_results(mixed + only, {}) == mixed
+
+
+@pytest.mark.parametrize(
+    "source, only",
+    [
+        ("@pytest.mark.validation\ndef test_a(): ...", True),
+        ("pytestmark = [pytest.mark.validation]\ndef test_a(): ...", True),
+        ("@pytest.mark.validation\nclass TestA:\n def test_a(self): ...", True),
+        ("@pytest.mark.validation\ndef test_a(): ...\ndef test_b(): ...", False),
+        (
+            "class TestA:\n @pytest.mark.validation\n def test_a(self): ...\n"
+            " def test_b(self): ...",
+            False,
+        ),
+        ("# pytest.mark.validation\ndef test_a(): ...", False),
+        ("def test_a(): ...", False),
+    ],
+)
+def test_validation_only_reads_the_marks(source, only):
+    assert shards.validation_only(source) is only
+
+
+def test_a_module_skipped_as_a_whole_counts_as_seen(tmp_path):
+    report = tmp_path / "junit.xml"
+    report.write_text(
+        '<testsuite><testcase classname="" name="crates.ferric-python.tests.test_rdkit"'
+        ' time="0.0"><skipped/></testcase></testsuite>'
+    )
+    assert list(shards.report_times(report)) == [f"{shards.TESTS}/test_rdkit.py"]
+
+
+def test_durations_add_shards_and_average_runs_at_equal_speed(tmp_path):
+    a, b = f"{shards.TESTS}/test_a.py", f"{shards.TESTS}/test_b.py"
+    # Run 1 in two shards; run 2 on a runner half as fast.
+    reports = [
+        _junit(tmp_path / "r1" / "s1.xml", [a], 10),
+        _junit(tmp_path / "r1" / "s2.xml", [b], 30),
+        _junit(tmp_path / "r2" / "s1.xml", [a, b, b, b], 20),
+    ]
+    out = shards.average_durations(reports)
+    assert out == pytest.approx({a: 15.0, b: 45.0})
+
+
+def test_the_workflow_verifies_each_shard():
+    job = WORKFLOW.split("\n  python:\n", 1)[1]
+    assert "pytest @shard-files.txt" in job
+    assert "ci_pytest_shards.py verify pytest-junit.xml" in job
+
+
+def test_every_platform_job_prints_the_cpu_model():
+    jobs = re.split(r"^  [a-z][\w-]*:$", WORKFLOW.split("\njobs:\n")[1], flags=re.M)[1:]
+    assert len(jobs) == 3
+    for job in jobs:
+        assert "run: bash scripts/ci-cpu-model.sh" in job

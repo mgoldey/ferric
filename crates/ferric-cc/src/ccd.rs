@@ -21,8 +21,9 @@ use super::helpers::{closed_shell_counts, commit_expansion, expansion_plan, p_ab
 /// [`ccd`] on the system `aux` was prepared on (see [`PreparedAux`]):
 /// `rhf` is checked against that system first
 /// ([`PreparedAux::check_reference`]).
-/// The reference must be a closed-shell restricted (RHF / RKS) result
-/// ([`PreparedAux::check_restricted_reference`]).
+/// The reference must be a converged closed-shell restricted Hartree-Fock
+/// result ([`PreparedAux::check_restricted_reference`]); a Kohn-Sham result
+/// is refused.
 pub fn ccd_on(
     aux: &PreparedAux<'_>,
     rhf: &ScfResult,
@@ -53,6 +54,7 @@ pub fn ccd(
     rhf: &ScfResult,
     cfg: &CcConfig,
 ) -> Result<CcResult, FerricError> {
+    crate::helpers::require_hf_reference(rhf, "CCD (run solve_rhf)")?;
     let (nocc, nmo) = closed_shell_counts(mol, rhf)?;
     let (no, nv) = (active_occ(nocc, cfg.frozen_core)?, nmo - nocc);
     let plan = expansion_plan("CCD", (no * nv).pow(2), (2 * no, 2 * nv), cfg)?;

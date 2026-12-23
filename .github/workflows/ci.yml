@@ -135,14 +135,111 @@ env:
   FERRIC_REQUIRE_PATCHED_BOYS: "1"
 
 jobs:
+  # ── WHAT THIS RUN NEEDS ────────────────────────────────────────────────────
+  #
+  # The heavy jobs cost ~350 runner-minutes. A pull request in which every
+  # changed file is on scripts/ci_changes.py's list (files no heavy job reads)
+  # skips them; anything else, and every push, schedule and manual run, gets
+  # them all. FAILS OPEN: each heavy job tests `heavy != 'false'` under
+  # `!cancelled()`, so if this job breaks they run.
+  #
+  # A skipped job's check reads "skipped", as the nightly jobs' checks already
+  # do on every pull request, and GitHub accepts that for a required check.
+  # test-shard is the exception: a skipped matrix reports ONE check,
+  # `test-shard`, not `test-shard (1)`..`(8)`. No check is required today.
+  # `ci-complete` covers every job, but do NOT require it as things are: a PR
+  # that touches only `paths-ignore` files never starts this workflow, so the
+  # check would stay pending and block the merge.
+  changes:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      heavy: ${{ steps.decide.outputs.heavy }}
+    steps:
+      # Depth 2: the PR's merge commit and its first parent, the base branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Decide
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci_changes.py --event "$EVENT" | tee -a "$GITHUB_OUTPUT"
+
+  # The tests of CI's own scripts and configuration, on every run. The Linux
+  # jobs run no Python suite per pull request, so a scripts/ change was first
+  # tested by the nightly.
+  #
+  # The two Rust files are integration tests of ferric-integrals and
+  # ferric-cli that use only std, so plain rustc builds them in seconds with no
+  # libint2. The first one is REQUIRED here: scripts/ci_changes.py lets a
+  # change to wheels.yml or the Dockerfile skip the heavy jobs because this
+  # job still runs the one test that reads them. The second reads ci.yml, and
+  # reports a broken edit in a minute instead of after the build.
+  ci-scripts:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Rust tests that read the CI configuration
+        run: |
+          set -euo pipefail
+          for t in crates/ferric-integrals/tests/boys_override_ci_config.rs \
+                   crates/ferric-cli/tests/ci_validation_tier_guard.rs; do
+            CARGO_MANIFEST_DIR="$PWD/$(dirname "$(dirname "$t")")" \
+              rustc --edition 2021 --test -o "$RUNNER_TEMP/guard" "$t"
+            "$RUNNER_TEMP/guard"
+          done
+
+      - name: Tests of the CI scripts
+        run: |
+          set -euo pipefail
+          python3 -m pip install -q "pytest==9.1.1"
+          python3 -m pytest -q -rs -p no:cacheprovider \
+            crates/ferric-python/tests/test_ci_*.py \
+            crates/ferric-python/tests/test_shared_workflows.py
+
+  # One check for "everything this run needed has passed": a heavy job may be
+  # skipped only when `changes` said so.
+  ci-complete:
+    if: ${{ !cancelled() }}
+    needs:
+      - changes
+      - ci-scripts
+      - lint
+      - build-tests
+      - test-shard
+      - malloc-perturb
+      - mpi
+      - rpa-research
+      - fmt
+      - pre-commit
+      - python-quality
+      - complexity
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Every job passed, or was skipped on purpose
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci_changes.py --check-needs
+
   lint:
     name: lint (check, clippy, rustdoc)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.heavy != 'false' }}
     runs-on: ubuntu-22.04
     # Generous only to cover a cold cargo cache; the steady
     # state is ~8 min including setup.
     timeout-minutes: 170
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The ubuntu-22.04 image ships toolchains this job never uses (.NET,
       # Android SDK, GHC, CodeQL, Swift). Deleting them freed 21 GB (87 ->
@@ -175,33 +272,7 @@ jobs:
           echo "--- after"; df -h / | tail -1
 
       - name: Install system dependencies
-        run: |
-          # The runner image ships third-party apt sources that ferric does not
-          # depend on. When one serves a stale index, `apt-get update` exits 100
-          # and this step fails before any ferric code compiles -- see runs
-          # 34384861042 / 34385792258, where dl.google.com/linux/chrome-stable
-          # returned a Hash Sum mismatch (their Release file was ~7.5h ahead of
-          # the Packages.gz it indexed).
-          #
-          # Match on CONTENT, not filename: deleting google-chrome.list was not
-          # enough, because the runner also defines the same repo elsewhere
-          # (sources.list / a .sources file). Drop every apt source that
-          # mentions dl.google.com wherever it is defined, so this does not
-          # depend on the image's naming.
-          sudo grep -rlE 'dl\.google\.com' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null \
-            | xargs -r sudo rm -fv
-          # Anything still listing it (e.g. an inline entry we cannot delete
-          # wholesale) gets commented out.
-          sudo sed -i -E 's|^([^#].*dl\.google\.com.*)$|# \1|' /etc/apt/sources.list 2>/dev/null || true
-          echo "--- remaining apt sources ---"
-          grep -rhE '^[^#]' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null | grep -vE '^\s*$' || true
-          # NOTE: deliberately no `|| true` on apt-get update itself -- a genuine
-          # failure to reach the Ubuntu archive must still fail the job.
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake g++ gfortran \
-            libeigen3-dev libopenblas-dev liblapack-dev pkg-config \
-            libboost-dev patchelf zstd
+        run: scripts/ci-apt-install.sh
 
       - name: Runner hardware / BLAS
         run: |
@@ -280,7 +351,7 @@ jobs:
       # registry + git sources are a few hundred MB and are kept.
       - name: Restore cargo cache
         id: cache-cargo
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -451,7 +522,7 @@ jobs:
         # Consumed by docs.yml, which cannot build these itself. Retention is
         # short on purpose: this is a build-to-build handoff, not an archive.
         if: ${{ github.ref == 'refs/heads/main' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: api-docs
           path: target/doc
@@ -470,6 +541,8 @@ jobs:
   # extraction, which is exactly what makes hand-rolled schemes fail when the
   # runner path differs.
   build-tests:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.heavy != 'false' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 170
     # When the archives were uploaded (epoch s). test-shard/malloc-perturb
@@ -508,7 +581,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_STRIP: debuginfo
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The ubuntu-22.04 image ships toolchains this job never uses (.NET,
       # Android SDK, GHC, CodeQL, Swift). Deleting them freed 21 GB (87 ->
@@ -541,33 +614,7 @@ jobs:
           echo "--- after"; df -h / | tail -1
 
       - name: Install system dependencies
-        run: |
-          # The runner image ships third-party apt sources that ferric does not
-          # depend on. When one serves a stale index, `apt-get update` exits 100
-          # and this step fails before any ferric code compiles -- see runs
-          # 34384861042 / 34385792258, where dl.google.com/linux/chrome-stable
-          # returned a Hash Sum mismatch (their Release file was ~7.5h ahead of
-          # the Packages.gz it indexed).
-          #
-          # Match on CONTENT, not filename: deleting google-chrome.list was not
-          # enough, because the runner also defines the same repo elsewhere
-          # (sources.list / a .sources file). Drop every apt source that
-          # mentions dl.google.com wherever it is defined, so this does not
-          # depend on the image's naming.
-          sudo grep -rlE 'dl\.google\.com' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null \
-            | xargs -r sudo rm -fv
-          # Anything still listing it (e.g. an inline entry we cannot delete
-          # wholesale) gets commented out.
-          sudo sed -i -E 's|^([^#].*dl\.google\.com.*)$|# \1|' /etc/apt/sources.list 2>/dev/null || true
-          echo "--- remaining apt sources ---"
-          grep -rhE '^[^#]' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null | grep -vE '^\s*$' || true
-          # NOTE: deliberately no `|| true` on apt-get update itself -- a genuine
-          # failure to reach the Ubuntu archive must still fail the job.
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake g++ gfortran \
-            libeigen3-dev libopenblas-dev liblapack-dev pkg-config \
-            libboost-dev patchelf zstd
+        run: scripts/ci-apt-install.sh
 
       - name: Runner hardware / BLAS
         run: |
@@ -646,7 +693,7 @@ jobs:
       # registry + git sources are a few hundred MB and are kept.
       - name: Restore cargo cache
         id: cache-cargo
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -655,7 +702,7 @@ jobs:
           restore-keys: cargo-v3-${{ runner.os }}-
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@26e9283f268b880168bdbd2c545dfcd60ec2c6ab # v2.87.13
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest
 
@@ -663,21 +710,6 @@ jobs:
         timeout-minutes: 120
         run: |
           set -euo pipefail
-          # `runlog_writer` SPAWNS examples/runlog_probe as a subprocess, to
-          # exercise the JSON writer from a real process it can SIGKILL
-          # mid-stream. Only an explicit `cargo build --example` links that
-          # binary (`cargo test --examples` compiles examples as test targets
-          # and never produces the executable), so it is built here, BEFORE
-          # the archive: .config/nextest.toml's `archive.include` packs it
-          # into the archive and errors if it is absent.
-          # (Its JSON stream joins the debug-info guard's binary list below:
-          # the probe is archived, so it must be checked too.)
-          # ferric-rpa's `hirshfeld_fallback_warning` reads the warning text of
-          # examples/hirshfeld_warning_probe the same way and FAILS when the
-          # binary is missing, so it is built, and archived, with the other.
-          cargo build -p ferric-scf -p ferric-rpa \
-            --example runlog_probe --example hirshfeld_warning_probe --locked \
-            --message-format=json-render-diagnostics > /tmp/probe-artifacts.json
           # Build the test binaries FIRST, with the same target selection and
           # profile `nextest archive` uses (it runs `cargo test --no-run` with
           # these flags), so the debug-info guard below runs before minutes of
@@ -694,6 +726,27 @@ jobs:
           # printed on stderr as usual.
           cargo test --no-run --workspace --all-targets --locked \
             --message-format=json-render-diagnostics > /tmp/test-artifacts.json
+          # `runlog_writer` SPAWNS examples/runlog_probe as a subprocess, to
+          # exercise the JSON writer from a real process it can SIGKILL
+          # mid-stream. Only an explicit `cargo build --example` links that
+          # binary (`cargo test --examples` compiles examples as test targets
+          # and never produces the executable), so it is built here, BEFORE
+          # the archive: .config/nextest.toml's `archive.include` packs it
+          # into the archive and errors if it is absent.
+          # (Its JSON stream joins the debug-info guard's binary list below:
+          # the probe is archived, so it must be checked too.)
+          # ferric-rpa's `hirshfeld_fallback_warning` reads the warning text of
+          # examples/hirshfeld_warning_probe the same way and FAILS when the
+          # binary is missing, so it is built, and archived, with the other.
+          # Same profile and same workspace selection (so the same features)
+          # as the test build above, whose libraries it then only links. In
+          # the dev profile it recompiled them all, 3.2 min per run
+          # (51091081467). The timed line shows a return of that.
+          PROBE_T0=$SECONDS
+          cargo build --profile test --workspace --locked \
+            --example runlog_probe --example hirshfeld_warning_probe \
+            --message-format=json-render-diagnostics > /tmp/probe-artifacts.json
+          echo "probe examples built in $((SECONDS - PROBE_T0)) s (libraries reused: expect well under 60)"
           # DEBUG-INFO GUARD (#525). The job `env:` above must have taken
           # effect: an archived binary with a .debug_info section means the
           # archive is back to ~2x its size, e.g. because a Cargo.toml profile
@@ -782,7 +835,24 @@ jobs:
           # 2.3 s locally on shard 1's 3.65 GB tar stream),
           # and the nextest list below, which reads these recompressed
           # files, not the originals.
-          for k in $(seq 1 "$SHARDS"); do
+          #
+          # FOUR SHARDS AT A TIME, here and in the two checks below: each is
+          # mostly single-threaded reading, and took 3 min in sequence on 4
+          # vCPUs. `set -e` stops a failing shard's subshell, and `wait` on
+          # each pid then stops the step.
+          each_shard() {
+            local fn=$1 k pid pids=()
+            for k in $(seq 1 "$SHARDS"); do
+              "$fn" "$k" &
+              pids+=("$!")
+              if [ "${#pids[@]}" -eq 4 ] || [ "$k" -eq "$SHARDS" ]; then
+                for pid in "${pids[@]}"; do wait "$pid"; done
+                pids=()
+              fi
+            done
+          }
+          recompress() {
+            k=$1
             A="/tmp/nextest-shard-$k.tar.zst"
             BEFORE_SIZE=$(stat -c %s "$A")
             BEFORE_N=$(tar -I zstd -tf "$A" | wc -l)
@@ -798,33 +868,40 @@ jobs:
             fi
             mv "$A.long" "$A"
             echo "nextest-shard-$k: $BEFORE_SIZE -> $(stat -c %s "$A") bytes with --long=27, $AFTER_N entries, $AFTER_RAW bytes decompressed"
-          done
+          }
+          each_shard recompress
           # EXACTLY-ONCE GUARD (#525). Lists each archive exactly the way its
           # shard will run it, and requires the union of their fast-tier
           # tests to equal the full fast-tier list above, with no test in two
           # archives. Fails closed: a test in no archive would silently stop
           # running; one in two would run twice.
-          SHARD_LISTS=()
-          for k in $(seq 1 "$SHARDS"); do
+          list_shard() {
+            k=$1
             cargo nextest list --archive-file "/tmp/nextest-shard-$k.tar.zst" \
               --workspace-remap . -E "not ($SLOW)" --message-format json > "$PLAN-$k.json"
-            SHARD_LISTS+=("$PLAN-$k.json")
-          done
+          }
+          each_shard list_shard
+          SHARD_LISTS=()
+          for k in $(seq 1 "$SHARDS"); do SHARD_LISTS+=("$PLAN-$k.json"); done
           scripts/ci-shard-plan.sh verify "$PLAN-full.json" "${SHARD_LISTS[@]}"
-          # The probe from .config/nextest.toml's archive.include must be in
-          # EVERY shard archive (runlog_writer asserts it exists), and every
+          # The probes from .config/nextest.toml's archive.include must be in
+          # EVERY shard archive (their tests assert that they exist), and every
           # archive holding ferric-cli integration tests must carry the
           # ferric-cli executable they run through CARGO_BIN_EXE_ferric-cli.
-          for k in $(seq 1 "$SHARDS"); do
+          check_members() {
+            k=$1
             MEMBERS="$(tar -I 'zstd --long=27' -tf "/tmp/nextest-shard-$k.tar.zst")"
-            grep -q 'target/debug/examples/runlog_probe$' <<<"$MEMBERS" \
-              || { echo "::error::nextest-shard-$k lacks examples/runlog_probe (#525)"; exit 1; }
+            for probe in runlog_probe hirshfeld_warning_probe; do
+              grep -q "target/debug/examples/$probe\$" <<<"$MEMBERS" \
+                || { echo "::error::nextest-shard-$k lacks examples/$probe (#525)"; exit 1; }
+            done
             if grep -q '^ferric-cli::' "$PLAN/$k.ids" \
                 && ! grep -q 'target/debug/ferric-cli$' <<<"$MEMBERS"; then
               echo "::error::nextest-shard-$k has ferric-cli tests but not the ferric-cli executable (#525)"
               exit 1
             fi
-          done
+          }
+          each_shard check_members
           # The malloc-perturb job runs 6 binaries; downloading the whole
           # ~15 GB archive for them was slow and sometimes truncated (#525).
           # A second archive holding only those binaries reuses the binaries
@@ -869,7 +946,7 @@ jobs:
       # at the default level 6 spends upload time for nothing. One artifact
       # per shard; test-shard downloads `nextest-shard-${{ matrix.partition }}`.
       - name: Upload shard archive 1
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-shard-1
           path: /tmp/nextest-shard-1.tar.zst
@@ -877,7 +954,7 @@ jobs:
           compression-level: 0
 
       - name: Upload shard archive 2
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-shard-2
           path: /tmp/nextest-shard-2.tar.zst
@@ -885,7 +962,7 @@ jobs:
           compression-level: 0
 
       - name: Upload shard archive 3
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-shard-3
           path: /tmp/nextest-shard-3.tar.zst
@@ -893,7 +970,7 @@ jobs:
           compression-level: 0
 
       - name: Upload shard archive 4
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-shard-4
           path: /tmp/nextest-shard-4.tar.zst
@@ -901,7 +978,7 @@ jobs:
           compression-level: 0
 
       - name: Upload shard archive 5
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-shard-5
           path: /tmp/nextest-shard-5.tar.zst
@@ -909,7 +986,7 @@ jobs:
           compression-level: 0
 
       - name: Upload shard archive 6
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-shard-6
           path: /tmp/nextest-shard-6.tar.zst
@@ -917,7 +994,7 @@ jobs:
           compression-level: 0
 
       - name: Upload shard archive 7
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-shard-7
           path: /tmp/nextest-shard-7.tar.zst
@@ -925,7 +1002,7 @@ jobs:
           compression-level: 0
 
       - name: Upload shard archive 8
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-shard-8
           path: /tmp/nextest-shard-8.tar.zst
@@ -933,7 +1010,7 @@ jobs:
           compression-level: 0
 
       - name: Upload the canary archive
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: canary-archive
           path: /tmp/canary-archive.tar.zst
@@ -958,7 +1035,7 @@ jobs:
 
       - name: Save cargo cache
         if: always() && steps.cache-cargo.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -1012,6 +1089,7 @@ jobs:
   # cargo registry entry.
   test-shard:
     needs: build-tests
+    if: ${{ !cancelled() && needs.build-tests.result == 'success' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     # actions: read -- scripts/ci-download-artifact.sh reads this run's
@@ -1026,71 +1104,20 @@ jobs:
       matrix:
         partition: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # A pull_request run checks out the PR's MERGE commit; depth 2
           # brings its first parent, the base branch tip, which is what
           # "Tiered tests" below diffs against.
           fetch-depth: 2
 
-      # The ubuntu-22.04 image ships toolchains this job never uses (.NET,
-      # Android SDK, GHC, CodeQL, Swift). Deleting them freed 21 GB (87 ->
-      # 109 GB free, run 40542404911); it was added when the runner had only
-      # ~14 GB free. `df` before/after so the next
-      # disk-space failure is visible in the log instead of a mystery.
-      - name: Free runner disk space
-        run: |
-          echo "--- before"; df -h / | tail -1
-          # NOTE /usr/local/share/boost is deleted here, and libint2's
-          # engine.impl.h does `#include <boost/preprocessor.hpp>`. That is why
-          # `libboost-dev` is in the apt list below and must stay there: without
-          # it the shim compile dies with "boost/preprocessor.hpp: No such file
-          # or directory", and only on runner images that were relying on the
-          # bundled boost this step removes. Observed 2026-08-29 -- the same
-          # workflow passed hours earlier on an older image, so this fails
-          # intermittently as GitHub rolls images, which makes it look like a
-          # branch-specific failure when it is not.
-          #
-          # Why the apt package is sufficient even though crates/ferric-integrals/
-          # build.rs never passes -I/usr/include: libboost-dev pulls in
-          # libboost<ver>-dev, which owns /usr/include/boost/preprocessor.hpp,
-          # and /usr/include is the compiler's DEFAULT system include path. That
-          # is also why the build works on a developer box and not on the runner
-          # -- a local machine usually has boost installed already.
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost \
-            "$AGENT_TOOLSDIRECTORY/CodeQL" 2>/dev/null || true
-          sudo docker image prune --all --force > /dev/null 2>&1 || true
-          echo "--- after"; df -h / | tail -1
-
+      # No "Free runner disk space" step: it took 2.0 min (median of 32) and
+      # every shard had 86 GB free before it. A shard holds two extractions of
+      # an eighth of the test binaries, and shard 1 a doctest build; the whole
+      # workspace build in build-tests peaks at ~26 GB. "Disk left" at the end
+      # shows the margin.
       - name: Install system dependencies
-        run: |
-          # The runner image ships third-party apt sources that ferric does not
-          # depend on. When one serves a stale index, `apt-get update` exits 100
-          # and this step fails before any ferric code compiles -- see runs
-          # 34384861042 / 34385792258, where dl.google.com/linux/chrome-stable
-          # returned a Hash Sum mismatch (their Release file was ~7.5h ahead of
-          # the Packages.gz it indexed).
-          #
-          # Match on CONTENT, not filename: deleting google-chrome.list was not
-          # enough, because the runner also defines the same repo elsewhere
-          # (sources.list / a .sources file). Drop every apt source that
-          # mentions dl.google.com wherever it is defined, so this does not
-          # depend on the image's naming.
-          sudo grep -rlE 'dl\.google\.com' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null \
-            | xargs -r sudo rm -fv
-          # Anything still listing it (e.g. an inline entry we cannot delete
-          # wholesale) gets commented out.
-          sudo sed -i -E 's|^([^#].*dl\.google\.com.*)$|# \1|' /etc/apt/sources.list 2>/dev/null || true
-          echo "--- remaining apt sources ---"
-          grep -rhE '^[^#]' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null | grep -vE '^\s*$' || true
-          # NOTE: deliberately no `|| true` on apt-get update itself -- a genuine
-          # failure to reach the Ubuntu archive must still fail the job.
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake g++ gfortran \
-            libeigen3-dev libopenblas-dev liblapack-dev pkg-config \
-            libboost-dev patchelf zstd
+        run: scripts/ci-apt-install.sh
 
       - name: Runner hardware / BLAS
         run: |
@@ -1169,7 +1196,7 @@ jobs:
       # registry + git sources are a few hundred MB and are kept.
       - name: Restore cargo cache
         id: cache-cargo
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -1178,7 +1205,7 @@ jobs:
           restore-keys: cargo-v3-${{ runner.os }}-
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@26e9283f268b880168bdbd2c545dfcd60ec2c6ab # v2.87.13
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest
 
@@ -1248,7 +1275,7 @@ jobs:
       # the archive itself.
       - name: Fall back to download-artifact if the scripted download failed
         if: steps.download.outcome != 'success'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 6
         continue-on-error: true
         with:
@@ -1382,6 +1409,10 @@ jobs:
         if: matrix.partition == 1
         run: cargo test --workspace --doc --locked
 
+      - name: Disk left
+        if: always()
+        run: df -h / | tail -1
+
   # Allocator-perturbation canary (#433 item 4). The Boys/Tenno table-edge
   # defects (#437, #440, #445) were out-of-bounds READS of libint2 tables:
   # the stale bytes past the table were benign under the default allocator and
@@ -1418,6 +1449,7 @@ jobs:
   # job still runs ONE invocation per MALLOC_PERTURB_ value (3 total).
   malloc-perturb:
     needs: build-tests
+    if: ${{ !cancelled() && needs.build-tests.result == 'success' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     # actions: read -- scripts/ci-download-artifact.sh reads this run's
@@ -1428,7 +1460,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Same runtime environment as test-shard: the archived binaries link
       # libopenblas/liblapack from apt and libint2.so / libxc.so by ABSOLUTE
@@ -1443,16 +1475,7 @@ jobs:
           df -h / | tail -1
 
       - name: Install system dependencies
-        run: |
-          # Same stale-third-party-source workaround as test-shard.
-          sudo grep -rlE 'dl\.google\.com' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null \
-            | xargs -r sudo rm -fv
-          sudo sed -i -E 's|^([^#].*dl\.google\.com.*)$|# \1|' /etc/apt/sources.list 2>/dev/null || true
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake g++ gfortran \
-            libeigen3-dev libopenblas-dev liblapack-dev pkg-config \
-            libboost-dev patchelf zstd
+        run: scripts/ci-apt-install.sh
 
       - name: Install libint2
         run: scripts/install-libint.sh "$LIBINT2_PREFIX"
@@ -1465,7 +1488,7 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch @ 2026-09-16
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@26e9283f268b880168bdbd2c545dfcd60ec2c6ab # v2.87.13
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest
 
@@ -1486,7 +1509,7 @@ jobs:
 
       - name: Fall back to download-artifact if the scripted download failed
         if: steps.download.outcome != 'success'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 3
         continue-on-error: true
         with:
@@ -1569,7 +1592,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_STRIP: debuginfo
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Same step as build-tests; see its comment for the libboost-dev
       # dependency on what this deletes.
@@ -1583,16 +1606,7 @@ jobs:
           echo "--- after"; df -h / | tail -1
 
       - name: Install system dependencies
-        run: |
-          # Same third-party-apt-source guard as build-and-test above.
-          sudo grep -rlE 'dl\.google\.com' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null \
-            | xargs -r sudo rm -fv
-          sudo sed -i -E 's|^([^#].*dl\.google\.com.*)$|# \1|' /etc/apt/sources.list 2>/dev/null || true
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake g++ gfortran \
-            libeigen3-dev libopenblas-dev liblapack-dev pkg-config \
-            libboost-dev patchelf zstd
+        run: scripts/ci-apt-install.sh
 
       # libint2: conda-forge 2.13.1 (prebuilt, second-derivative integrals),
       # installed by the same script developers use; see scripts/install-libint.sh
@@ -1606,7 +1620,7 @@ jobs:
 
       - name: Restore cargo cache
         # No target/ (see the push job's restore step); v3 key to match.
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -1675,7 +1689,7 @@ jobs:
           fi
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@26e9283f268b880168bdbd2c545dfcd60ec2c6ab # v2.87.13
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest
 
@@ -1782,7 +1796,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -1797,18 +1811,7 @@ jobs:
           echo "--- after"; df -h / | tail -1
 
       - name: Install system dependencies
-        run: |
-          # Same third-party-apt-source guard as build-and-test above, plus
-          # libboost-dev for the shim (the disk-space step deletes
-          # /usr/local/share/boost).
-          sudo grep -rlE 'dl\.google\.com' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null \
-            | xargs -r sudo rm -fv
-          sudo sed -i -E 's|^([^#].*dl\.google\.com.*)$|# \1|' /etc/apt/sources.list 2>/dev/null || true
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake g++ gfortran \
-            libeigen3-dev libopenblas-dev liblapack-dev pkg-config \
-            libboost-dev patchelf zstd
+        run: scripts/ci-apt-install.sh
 
       # libint2: conda-forge 2.13.1 (prebuilt, second-derivative integrals),
       # installed by the same script developers use; see scripts/install-libint.sh
@@ -1821,7 +1824,7 @@ jobs:
         uses: ./.github/actions/install-libxc
 
       - name: Restore cargo cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -1830,7 +1833,7 @@ jobs:
           restore-keys: cargo-v3-${{ runner.os }}-
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@26e9283f268b880168bdbd2c545dfcd60ec2c6ab # v2.87.13
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest
 
@@ -1937,7 +1940,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -1951,16 +1954,7 @@ jobs:
           echo "--- after"; df -h / | tail -1
 
       - name: Install system dependencies
-        run: |
-          # Same as the `validation` job.
-          sudo grep -rlE 'dl\.google\.com' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null \
-            | xargs -r sudo rm -fv
-          sudo sed -i -E 's|^([^#].*dl\.google\.com.*)$|# \1|' /etc/apt/sources.list 2>/dev/null || true
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake g++ gfortran \
-            libeigen3-dev libopenblas-dev liblapack-dev pkg-config \
-            libboost-dev patchelf zstd
+        run: scripts/ci-apt-install.sh
 
       - name: Install libint2
         run: scripts/install-libint.sh "$LIBINT2_PREFIX"
@@ -1970,7 +1964,7 @@ jobs:
         uses: ./.github/actions/install-libxc
 
       - name: Restore cargo cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -1979,7 +1973,7 @@ jobs:
           restore-keys: cargo-v3-${{ runner.os }}-
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@26e9283f268b880168bdbd2c545dfcd60ec2c6ab # v2.87.13
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest
 
@@ -2020,6 +2014,8 @@ jobs:
   # striped but never summed, which no compile-time assert can anticipate.
   mpi:
     name: mpi (OpenMPI, cross-rank correctness at np 1/2/3)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.heavy != 'false' }}
     runs-on: ubuntu-22.04
     # Well under build-and-test's 170. The cargo build here is a subset of the
     # workspace (ferric-scf/-mp2/-rpa/-gw test targets and their deps, not
@@ -2029,7 +2025,7 @@ jobs:
     # headroom is almost entirely for a cold cargo build.
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Free runner disk space
         run: |
@@ -2042,29 +2038,19 @@ jobs:
 
       - name: Install system dependencies
         run: |
-          # Same third-party-apt-source guard as build-and-test above (see
-          # that step for why matching on CONTENT rather than filename).
-          sudo grep -rlE 'dl\.google\.com' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null \
-            | xargs -r sudo rm -fv
-          sudo sed -i -E 's|^([^#].*dl\.google\.com.*)$|# \1|' /etc/apt/sources.list 2>/dev/null || true
-          sudo apt-get update
-          # Beyond build-and-test's list, THREE extra packages, all required:
-          #   libopenmpi-dev  -- the MPI implementation itself. HARDCODED to
+          # FOUR packages beyond the common list, all required:
+          #   libopenmpi-dev, openmpi-bin -- the MPI implementation itself. HARDCODED to
           #     OpenMPI by deliberate choice (see the ABI note in
           #     .github/workflows/wheels.yml): OpenMPI and MPICH/Intel MPI are
           #     NOT ABI-compatible, so this pins which one ferric's MPI path
           #     is built and tested against.
-          #   clang / libclang-dev -- the `mpi` crate (rsmpi 0.7) runs bindgen
+          #   clang / libclang-dev -- the `mpi` crate (rsmpi 0.8) runs bindgen
           #     over <mpi.h> in its build script, and bindgen dlopen's
           #     libclang at build time. Without these the build fails inside
           #     the `mpi` crate, BEFORE any ferric code compiles, with a
           #     "Unable to find libclang" message that looks nothing like an
           #     MPI problem.
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake g++ gfortran \
-            libeigen3-dev libopenblas-dev liblapack-dev pkg-config \
-            libboost-dev patchelf zstd \
-            libopenmpi-dev openmpi-bin clang libclang-dev
+          scripts/ci-apt-install.sh libopenmpi-dev openmpi-bin clang libclang-dev
 
       - name: MPI toolchain identification
         # Printed, not asserted. Which OpenMPI minor the runner image ships is
@@ -2086,7 +2072,7 @@ jobs:
         uses: ./.github/actions/install-libxc
 
       - name: Restore cargo cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -2648,10 +2634,12 @@ jobs:
   # would bit-rot unseen. Standalone (no `needs:`), same setup as the `mpi` job.
   rpa-research:
     name: ferric-rpa research feature
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.heavy != 'false' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Free runner disk space
         run: |
@@ -2661,15 +2649,7 @@ jobs:
           sudo docker image prune --all --force > /dev/null 2>&1 || true
 
       - name: Install system dependencies
-        run: |
-          sudo grep -rlE 'dl\.google\.com' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null \
-            | xargs -r sudo rm -fv
-          sudo sed -i -E 's|^([^#].*dl\.google\.com.*)$|# \1|' /etc/apt/sources.list 2>/dev/null || true
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake g++ gfortran \
-            libeigen3-dev libopenblas-dev liblapack-dev pkg-config \
-            libxc-dev libboost-dev patchelf zstd
+        run: scripts/ci-apt-install.sh libxc-dev
 
       - name: Install libint2
         run: scripts/install-libint.sh "$LIBINT2_PREFIX"
@@ -2678,7 +2658,7 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch @ 2026-09-16
 
       - name: Restore cargo cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -2707,7 +2687,7 @@ jobs:
     # native build below it.
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Action-SHA-vs-Rust-version distinction: see build-and-test's
       # toolchain step. `rustfmt` is requested explicitly -- the `stable`
@@ -2870,7 +2850,7 @@ jobs:
     # and the Python coverage step takes 33-54 min after it.
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Free runner disk space
         # Same rationale as build-and-test's step of the same name.
@@ -2883,18 +2863,7 @@ jobs:
           echo "--- after"; df -h / | tail -1
 
       - name: Install system dependencies
-        run: |
-          # Same third-party-apt-source guard as build-and-test above, plus
-          # libboost-dev for the same shim/shim.cc reason (see that job's
-          # "Free runner disk space" step).
-          sudo grep -rlE 'dl\.google\.com' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null \
-            | xargs -r sudo rm -fv
-          sudo sed -i -E 's|^([^#].*dl\.google\.com.*)$|# \1|' /etc/apt/sources.list 2>/dev/null || true
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake g++ gfortran \
-            libeigen3-dev libopenblas-dev liblapack-dev pkg-config \
-            libboost-dev patchelf zstd
+        run: scripts/ci-apt-install.sh
 
       # libint2: conda-forge 2.13.1 (prebuilt, second-derivative integrals),
       # installed by the same script developers use; see scripts/install-libint.sh
@@ -2907,7 +2876,7 @@ jobs:
         uses: ./.github/actions/install-libxc
 
       - name: Restore cargo cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -2916,7 +2885,7 @@ jobs:
           restore-keys: cargo-v3-${{ runner.os }}-
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@26e9283f268b880168bdbd2c545dfcd60ec2c6ab # v2.87.13
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-llvm-cov
 
@@ -2951,7 +2920,7 @@ jobs:
 
       - name: Upload Rust coverage artifact
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-coverage-lcov
           path: lcov.info
@@ -3134,7 +3103,7 @@ jobs:
 
       - name: Upload Python extension coverage artifact
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-ext-coverage-lcov
           path: python-ext-coverage.lcov
@@ -3172,7 +3141,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Free runner disk space
         run: |
@@ -3182,15 +3151,7 @@ jobs:
           sudo docker image prune --all --force > /dev/null 2>&1 || true
 
       - name: Install system dependencies
-        run: |
-          sudo grep -rlE 'dl\.google\.com' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null \
-            | xargs -r sudo rm -fv
-          sudo sed -i -E 's|^([^#].*dl\.google\.com.*)$|# \1|' /etc/apt/sources.list 2>/dev/null || true
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake g++ gfortran \
-            libeigen3-dev libopenblas-dev liblapack-dev pkg-config \
-            libboost-dev patchelf zstd
+        run: scripts/ci-apt-install.sh
 
       - name: Install libint2
         run: scripts/install-libint.sh "$LIBINT2_PREFIX"
@@ -3206,7 +3167,7 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch @ 2026-09-16
 
       - name: Restore cargo cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -3240,7 +3201,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The PR-only report below needs the merge-base with the base branch.
           fetch-depth: 0
@@ -3300,7 +3261,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Same setup as anchor-mutations (see build-tests for the comments).
       - name: Free runner disk space
@@ -3311,15 +3272,7 @@ jobs:
           sudo docker image prune --all --force > /dev/null 2>&1 || true
 
       - name: Install system dependencies
-        run: |
-          sudo grep -rlE 'dl\.google\.com' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null \
-            | xargs -r sudo rm -fv
-          sudo sed -i -E 's|^([^#].*dl\.google\.com.*)$|# \1|' /etc/apt/sources.list 2>/dev/null || true
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake g++ gfortran \
-            libeigen3-dev libopenblas-dev liblapack-dev pkg-config \
-            libboost-dev patchelf zstd
+        run: scripts/ci-apt-install.sh
 
       - name: Install libint2
         run: scripts/install-libint.sh "$LIBINT2_PREFIX"
@@ -3331,7 +3284,7 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch @ 2026-09-16
 
       - name: Restore cargo cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry

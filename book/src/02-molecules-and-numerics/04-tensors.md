@@ -166,7 +166,7 @@ while k0 < k {
     let lb = left.slice(ndarray::s![.., k0..k1]);      // A[:, k0..k1]
     let rb = right.slice(ndarray::s![k0..k1, ..]);     // B[k0..k1, :]
     let b = if k0 == 0 { beta } else { 1.0 };          // first block applies beta to C
-    general_mat_mul(alpha, &lb, &rb, b, out);          // C = alpha A_blk B_blk + b C
+    gemm(alpha, &lb, &rb, b, out);                     // C = alpha A_blk B_blk + b C
     k0 = k1;
 }
 ```

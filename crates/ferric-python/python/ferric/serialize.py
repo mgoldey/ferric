@@ -133,6 +133,12 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "newton_iterations products residuals rhf_energy singles_weight"
         ),
     ),
+    "Adc3Result": _s(
+        (
+            "certificate excitation_energies iterations mp2_correlation_energy "
+            "products residuals rhf_energy singles_weight"
+        ),
+    ),
     "AoIntegrals": _s("nao nelec"),
     "_NativeProgram": _s("buffer_allocs calls nbytes"),
     "AttenuatedMp2Result": _s(
@@ -411,8 +417,9 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "RiMp2Result": _s(
         (
-            "certificate e_singles jk_auxbasis jk_label local mp2_corr precision "
-            "reference rhf_energy scf_jk scf_precision total_energy"
+            "certificate e_singles f12_correction f12_coupling f12_doubles f12_gamma "
+            "f12_singles jk_auxbasis jk_label local mp2_corr precision reference "
+            "rhf_energy scf_jk scf_precision total_energy"
         ),
         "gradient",
     ),

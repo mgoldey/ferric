@@ -8,7 +8,8 @@ mod former;
 use ferric_core::davidson::{guess_count, DavidsonSettings};
 use ferric_core::FerricError;
 use ferric_solve::{
-    davidson_nonsymmetric, nonsymmetric_space, ConvergedBy, MatrixOperator, Outcome, Stall,
+    davidson_nonsymmetric, nonsymmetric_space, nonsymmetric_space_floor, nonsymmetric_space_for,
+    ConvergedBy, MatrixOperator, Outcome, Stall,
 };
 use ferric_tensors::store::Tier;
 use ndarray::{Array1, Array2};
@@ -158,4 +159,37 @@ fn a_failed_or_non_finite_product_is_an_error() {
     let mut nan = MatrixOperator::new(|x: &Array2<f64>| Ok(x * f64::NAN));
     let e = davidson_nonsymmetric(&mut nan, &diag, 1, &s, Tier::Memory).unwrap_err();
     assert!(e.to_string().contains("not finite"), "{e}");
+}
+
+/// The subspace a caller charges for: the floor rule matches the solver's
+/// rule on a non-degenerate diagonal, a degenerate edge of the guess set
+/// only adds columns, and both respect the floor and the dimension cap.
+/// MUTATION: drop the `n_guess + 2 n_roots` floor of `nonsymmetric_space` →
+/// the `Some(1)` assertions fail.
+#[test]
+fn subspace_size_matches_the_solver_rule() {
+    let space = |d: &Array1<f64>, n, m| nonsymmetric_space_for(&settings(m, 100), d, n);
+    let floor = |dim, n, m| nonsymmetric_space_floor(&settings(m, 100), n, dim);
+    let dim = 1000;
+    let distinct = Array1::from_shape_fn(dim, |k| 0.1 + 1e-3 * k as f64);
+    // 5 roots: 13 guesses, so at least 13 + 10 columns whatever is asked.
+    assert_eq!(space(&distinct, 5, Some(1)), 23);
+    assert_eq!(floor(dim, 5, Some(1)), 23);
+    assert_eq!(floor(usize::MAX, 5, Some(1)), 23);
+    assert_eq!(space(&distinct, 5, None), 63);
+    assert_eq!(floor(dim, 5, None), 63);
+    // Twenty equal values straddling the 13th guess pull them all in.
+    let mut degenerate = distinct.clone();
+    for k in 10..30 {
+        degenerate[k] = 0.05;
+    }
+    for k in 0..10 {
+        degenerate[k] = 0.0;
+    }
+    assert_eq!(space(&degenerate, 5, Some(1)), 30 + 10);
+    assert!(space(&degenerate, 5, None) >= floor(dim, 5, None));
+    // The dimension caps everything.
+    let small = Array1::from_shape_fn(15, |k| k as f64);
+    assert_eq!(space(&small, 5, None), 15);
+    assert_eq!(floor(15, 5, Some(1)), 15);
 }

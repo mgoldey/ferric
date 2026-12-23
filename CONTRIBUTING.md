@@ -413,6 +413,26 @@ decisions, including optimizations that were tried and rejected.
   gate, and (if `pre-commit` is on your PATH) also installs the pre-commit
   hooks described in "Code quality" above. Install it after cloning.
 
+### What CI runs on a pull request
+
+- `ci.yml` runs all its heavy jobs (lint, build, tests, MPI) unless **every**
+  changed file is on the list in `scripts/ci_changes.py`. The list holds files that no build or test job reads,
+  such as the wheel workflows and `benchmarks/crosscode/`. The `changes` job
+  prints the decision.
+- Pushes to `main`, schedules and manual runs always run all heavy jobs. The
+  `slow-tests` job runs on the nightly schedule and `validation` weekly, as before.
+- `ci-complete` is the one check that says the run passed. It accepts a skipped
+  job only when `changes` asked for the skip.
+- To add a path to the list, show that no crate, test, script or action used by
+  those jobs reads it. `test_ci_changes.py` checks the Rust sources and `ci.yml`.
+- When the run warns "stale shard weights", regenerate them from three recent
+  green runs: `scripts/ci-shard-weights.sh <run-id> <run-id> <run-id>`.
+- `platform-tests.yml` runs the Python suite on Windows (3 shards) and macOS (2),
+  split by test file. A new test file needs no registration. The "stale pytest
+  durations" warning means `scripts/ci-pytest-durations.tsv` needs regenerating
+  from the `python-tests-*` artifacts of recent green runs, with
+  `scripts/ci_pytest_shards.py durations`.
+
 ## Releasing
 
 A release is a `vX.Y.Z` tag (canonical PEP 440: `v0.1.0`, `v0.1.0rc13`); the

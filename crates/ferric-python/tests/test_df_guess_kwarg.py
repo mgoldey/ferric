@@ -190,6 +190,10 @@ def _adc2(mol, bs, aux, **kw):
     return ferric.run_adc2(mol, bs, aux, n_roots=1, **kw).rhf_energy
 
 
+def _adc3(mol, bs, aux, **kw):
+    return ferric.run_adc3(mol, bs, aux, n_roots=1, **kw).rhf_energy
+
+
 def _pdep(mol, bs, aux, **kw):
     return ferric.run_pdep_rpa(mol, bs, aux, n_quad=4, **kw).rhf_energy
 
@@ -203,6 +207,7 @@ DRIVERS = [
     (_rimp2, {"scf_jk": "rijk"}, "no four-centre"),
     (_eom_ccsd, {"mol": "nh2"}, "closed-shell solve only"),
     (_adc2, {"mol": "nh2"}, "closed-shell solve only"),
+    (_adc3, {"mol": "nh2"}, "closed-shell solve only"),
     (
         _pdep,
         {"df_j_aux": "def2-universal-jkfit", "df_k_aux": "def2-universal-jkfit"},
@@ -210,7 +215,7 @@ DRIVERS = [
     ),
     (_gw, {"xc": "PBE"}, "no four-centre"),
 ]
-IDS = ["run_rimp2", "run_eom_ccsd", "run_adc2", "run_pdep_rpa", "run_gw"]
+IDS = ["run_rimp2", "run_eom_ccsd", "run_adc2", "run_adc3", "run_pdep_rpa", "run_gw"]
 
 
 @pytest.mark.parametrize("run, blocker, needle", DRIVERS, ids=IDS)

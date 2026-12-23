@@ -5,14 +5,15 @@
 //! ([`ferric_mp2::mo_factors::ov_panels`]). Its one reader is the exchange
 //! `(ij|ab)`, dense or matrix-free, whose elements with different `a` are
 //! independent: a panel fills its own rows of the result, and nothing is
-//! summed across panels. In memory the tensor is one panel and the products
-//! are the unpanelled ones.
+//! summed across panels. The tensor is built and read in blocks of
+//! [`ROW_GRID`] virtuals, one set of GEMMs each, so panels of whole blocks give
+//! the bits of the tensor held whole.
 //!
 //! `B(P|ia)` and `B(P|ij)` stay in memory: they are smaller by `nvir/nocc`
 //! and its square.
 
 use ferric_core::FerricError;
-use ferric_mp2::mo_factors::{ov_panels, MoPair, SharedSource};
+use ferric_mp2::mo_factors::{ov_panels, MoPair, SharedSource, ROW_GRID};
 use ferric_mp2::rimp2::MO_STREAM_CHUNK;
 use ferric_tensors::store::{PanelStore, Panels, Residency, Tier};
 use ndarray::{Array2, ArrayView2};
@@ -41,6 +42,17 @@ impl RebuiltVv {
     }
 }
 
+/// The pair every `B(P|ab)` is streamed from, whole or in panels.
+pub(crate) fn vv_pair(c_vir: &Array2<f64>) -> MoPair<'_> {
+    MoPair::on_left_grid(c_vir, c_vir, ROW_GRID)
+}
+
+/// The column ranges of a panel of `na` virtuals, one per block of
+/// [`ROW_GRID`]: `(a_lo, a_hi)` counted from the panel's first virtual.
+pub(crate) fn vv_blocks(na: usize) -> impl Iterator<Item = (usize, usize)> {
+    ferric_core::memory::plan::sum_blocks(ROW_GRID, 0, na)
+}
+
 fn vv_panels<'p>(
     src: &'p SharedSource,
     m: &'p Array2<f64>,
@@ -48,7 +60,7 @@ fn vv_panels<'p>(
     at: &Residency,
     label: &str,
 ) -> Result<Panels<'p>, FerricError> {
-    let pairs = [MoPair::new(c_vir, c_vir)];
+    let pairs = [vv_pair(c_vir)];
     Ok(ov_panels(
         src,
         m,

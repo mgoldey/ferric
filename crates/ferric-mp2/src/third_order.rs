@@ -558,9 +558,23 @@ pub fn decide_run<J: ThirdOrderJob>(
     what: &str,
     memory_budget_bytes: Option<usize>,
 ) -> Result<Decided, FerricError> {
+    decide_run_beside(job, what, memory_budget_bytes, 0)
+}
+
+/// [`decide_run`] beside `held` bytes the caller keeps of the same budget:
+/// they come off the numeric budget and the live one alike, so the widths
+/// still do not follow free memory.
+pub(crate) fn decide_run_beside<J: ThirdOrderJob>(
+    job: &J,
+    what: &str,
+    memory_budget_bytes: Option<usize>,
+    held: usize,
+) -> Result<Decided, FerricError> {
     let live = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
+    let live = live.saturating_sub(held);
     let live = ferric_core::memory::pool::global().map_or(live, |p| live.min(p.available_bytes()));
-    let numeric = ferric_core::memory::resolve_numeric_budget(memory_budget_bytes);
+    let mut numeric = ferric_core::memory::resolve_numeric_budget(memory_budget_bytes);
+    numeric.bytes = numeric.bytes.saturating_sub(held);
     let free = ferric_tensors::store::scratch::free_bytes(&scratch_dir());
     let on = (storage_policy()?, free);
     let run = placed_widths(job, what, numeric, live, on)?;
@@ -683,6 +697,39 @@ mod tests {
             nbas: 536,
             naux: 1621,
         };
+
+    /// Catches: what a caller leaves of an unset budget (live free memory)
+    /// passed on as a set one, which sized the widths and was recorded as the
+    /// user's.
+    #[test]
+    fn bytes_held_beside_a_run_come_off_the_numeric_budget() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::{choices, pool, NOMINAL_BUDGET_BYTES};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let job = crate::opmp3_closed_shell::w_job(crate::opmp3_closed_shell::CsOpmp3Shape {
+            no: 5,
+            nv: 20,
+            nbas: 25,
+            naux: 90,
+        });
+        const HELD: usize = 1 << 20;
+        let mut taken = Vec::new();
+        for free in [1usize << 30, 1 << 31] {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(free));
+            decide_run_beside(&job, "test", None, HELD).unwrap();
+            let site = choices::snapshot()
+                .into_iter()
+                .find(|c| c.site == "third-order-widths")
+                .expect("recorded");
+            pool::clear_global();
+            assert_eq!(site.budget.source, BudgetSource::Nominal);
+            assert_eq!(site.budget.bytes, NOMINAL_BUDGET_BYTES - HELD);
+            taken.push(site.chosen);
+        }
+        assert_eq!(taken[0], taken[1]);
+    }
 
     /// The panels of `B_vv` and `T1` are whole summation blocks at every budget
     /// that holds one, so those sums do not follow the budget; two budgets here

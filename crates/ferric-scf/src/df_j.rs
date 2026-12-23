@@ -676,14 +676,17 @@ impl<'a> DfJ<'a> {
             None,
             f32_rounding(),
             &crate::rank_agree::f32_vote(ctx),
-        )?;
+        );
         // The rank-local rest (the metric and its factor, or the f64 build)
         // is agreed: the caller's next collective (a CPHF J/K reduction)
-        // must find every rank.
+        // must find every rank. A build that failed here has already cast
+        // its vote (`voted`), so its error is not returned at once: it goes
+        // into the agreement the other ranks reach after their fallback.
         let rest = match built {
-            Ok(source) => coulomb_metric_2c(op, dfbs)
+            Err(e) => Err(e),
+            Ok(Ok(source)) => coulomb_metric_2c(op, dfbs)
                 .and_then(|v| Self::from_source_and_metric(source, v, budget_bytes, None)),
-            Err(why) if why.is_placement() => {
+            Ok(Err(why)) if why.is_placement() => {
                 ThreeIndexSource::build_band(op, obs, dfbs, budget_bytes, 0, naux).and_then(|s| {
                     note_f32_streamed(&why, &s);
                     let v = coulomb_metric_2c(op, dfbs)?;
@@ -691,7 +694,7 @@ impl<'a> DfJ<'a> {
                     Self::from_source_and_metric(s, v, budget_bytes, None)
                 })
             }
-            Err(why) => {
+            Ok(Err(why)) => {
                 note_f32_declined(&why);
                 Self::new(op, obs, dfbs, budget_bytes)
             }
@@ -2060,7 +2063,8 @@ mod tests {
 
     /// The tier of a raw tensor (unpacked, packed, spilled) does not move a bit
     /// of J, for one density and for several, while the sum over all `n²`
-    /// columns that the unpacked tier used to take does move it.
+    /// columns that the unpacked tier used to take does move it. J itself has
+    /// one budget throughout: only the tensor's sets the tier.
     #[test]
     fn j_has_the_same_bits_whether_the_tensor_was_built_unpacked_packed_or_spilled() {
         let mol = alkane(3);
@@ -2088,7 +2092,7 @@ mod tests {
                 raw.is_spilled_for_test(),
             ));
             let mut dfj =
-                DfJ::from_source(raw, op, &dfbs, budget, None, RiJPrecision::F64).unwrap();
+                DfJ::from_source(raw, op, &dfbs, 1 << 30, None, RiJPrecision::F64).unwrap();
             let mut one = Array2::zeros((n, n));
             dfj.build(&ds[0], &mut one).unwrap();
             let many = dfj.build_many(&refs).unwrap();

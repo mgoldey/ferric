@@ -133,7 +133,7 @@ not a defect. Neither scheme is the more accurate one. For (H2O)4 against the
 partition is 1.37 uHa low on 75 x 302 and the Treutler one 2.18 uHa high; on
 99 x 590 they are -0.09 and -0.03 uHa. ferric keeps Becke's adjustment: the
 cDFT populations are defined on this partition (book section on the Becke
-partition), and `benchmarks/pyscf-parity` already matches it on the PySCF side.
+partition), and `benchmarks/crosscode` already matches it on the PySCF side.
 The SSF partition uses the same Becke adjustment.
 
 ## Run

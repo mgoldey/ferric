@@ -31,6 +31,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_quadrature::LaplaceQuadrature;
+use ferric_scf::singles::{rohf_singles_energy, SinglesEnergy};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ndarray::{Array2, ArrayView2};
@@ -417,10 +418,13 @@ impl Default for SosMp2Config {
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct SosMp2Result {
-    /// `E_SCF + sos_corr`.
+    /// `E_SCF + sos_corr + e_singles`.
     pub total_energy: f64,
-    /// The scaled correlation energy `c_os * e_os`.
+    /// The scaled correlation energy `c_os * e_os` (doubles).
     pub sos_corr: f64,
+    /// Unscaled singles energy of a ROHF reference
+    /// ([`rohf_singles_energy`]); `None` for every other reference.
+    pub e_singles: Option<SinglesEnergy>,
     /// The UNSCALED Laplace opposite-spin correlation energy. Comparable
     /// directly against `ri_mp2_spin_components(..).e_os`.
     pub e_os: f64,
@@ -1233,8 +1237,8 @@ impl LaplaceMp2 {
     /// is used through its semi-canonical orbitals
     /// ([`ferric_scf::semicanonical::unrestricted_reference`]) and **the result
     /// is the doubles term only**. An ROHF reference also has a non-zero singles
-    /// term `Σ_σ Σ_ia |f^σ_ia|² / (ε_i - ε_a)`, which is not added here and
-    /// which `c_os` does not scale. For Kohn-Sham orbitals see the notes of the
+    /// term `Σ_σ Σ_ia |f^σ_ia|² / (ε_i - ε_a)`, which `c_os` does not scale;
+    /// [`laplace_sos_mp2`] adds it to the total. For Kohn-Sham orbitals see the notes of the
     /// RI-MP2 entry points: the numbers are those of the given orbitals and
     /// orbital energies.
     ///
@@ -1557,7 +1561,8 @@ impl SosFormulation {
 /// opposite-spin MP2 expression.
 ///
 /// [`SosFormulation::Mo`] also takes UHF and ROHF references (see
-/// [`LaplaceMp2::compute_sos_mo`]; ROHF is the doubles term only).
+/// [`LaplaceMp2::compute_sos_mo`]). The total of a ROHF reference includes its
+/// singles energy, unscaled, as in [`crate::scs::scs_mp2`].
 /// `formulation` selects the MO or AO algebra; both compute the same quantity
 /// and agree to quadrature/RI round-off (this is asserted in the module tests).
 /// With `c_os = 1.0` the returned `e_os` reproduces
@@ -1582,8 +1587,8 @@ pub fn laplace_sos_mp2(
 /// `scf` is checked against that system first
 /// ([`PreparedAux::check_reference`]).
 /// [`SosFormulation::Mo`] takes a restricted, unrestricted or restricted
-/// open-shell reference (the last without the singles term, see
-/// [`LaplaceMp2::compute_sos_mo`]); the other formulations need a closed-shell
+/// open-shell reference (the last with its singles energy in the total); the
+/// other formulations need a closed-shell
 /// restricted (RHF / RKS) result.
 /// A system with no virtual orbitals is refused
 /// ([`PreparedAux::check_virtual_orbitals`]).
@@ -1687,9 +1692,11 @@ fn sos_mp2_dispatch(
         }
     };
     let sos_corr = config.c_os * e_os;
+    let e_singles = rohf_singles_energy(mol, rhf, config.frozen_core)?;
     Ok(SosMp2Result {
-        total_energy: rhf.energy + sos_corr,
+        total_energy: rhf.energy + sos_corr + SinglesEnergy::total_or_zero(e_singles),
         sos_corr,
+        e_singles,
         e_os,
         c_os: config.c_os,
         n_quad: config.n_quad,

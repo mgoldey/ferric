@@ -56,7 +56,7 @@ use crate::ccsd_closed_shell::{
 };
 use crate::helpers::{commit_expansion, expansion_plan};
 use crate::linlccd::LadderVariant;
-use crate::linlccd_hh_direct::{buffer_elems, panel_rows, solve_spin_block, PairKind};
+use crate::linlccd_hh_direct::{buffer_elems, note_panels, panel_rows, solve_spin_block, PairKind};
 use crate::u_ccsd::{chem, spin_counts, take_stores, tr, RiBlock, SpinSpace};
 use crate::{u_ladder, CcConfig, CcResult};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
@@ -121,12 +121,19 @@ pub struct ULinLccdPlan {
     /// Virtuals `a` per panel of the direct solve, by block (aa, bb, ab); None
     /// for `Full`.
     pub panel_virtuals: Option<[usize; 3]>,
+    /// f64 the direct solve holds beside its panel buffers; 0 for `Full`.
+    held_elems: usize,
     /// Where each pp-ladder block lives (aa, bb, ab); `Full` only.
     pub vvvv: Option<[Residency; 3]>,
 }
 
 /// The spins of the two electrons of each block: aa, bb, ab.
 const BLOCK_SPINS: [[usize; 2]; 3] = [[0, 0], [1, 1], [0, 1]];
+
+/// `n` of the two spins of block `x`.
+fn of_block(n: [usize; 2], x: usize) -> [usize; 2] {
+    BLOCK_SPINS[x].map(|s| n[s])
+}
 
 fn block_kind(x: usize) -> PairKind {
     if x == 2 {
@@ -164,7 +171,7 @@ fn direct_plan(
     };
     let held = t.saturating_add(b_ov).saturating_add(w);
     let spare = (budget_bytes / F64_BYTES).saturating_sub(held);
-    let of = |n: [usize; 2], x: usize| BLOCK_SPINS[x].map(|s| n[s]);
+    let of = of_block;
     let rows = [0, 1, 2].map(|x| panel_rows(block_kind(x), of(no, x), of(nv, x), spare));
     let buffers = (0..3)
         .map(|x| buffer_elems(block_kind(x), of(no, x), of(nv, x), rows[x]))
@@ -213,6 +220,7 @@ fn direct_plan(
         ao,
         diis: Tier::Memory,
         panel_virtuals: Some(rows),
+        held_elems: held,
         vvvv: None,
     })
 }
@@ -254,6 +262,7 @@ pub fn u_linlccd_plan(
             ao,
             diis: at[0].tier,
             panel_virtuals: None,
+            held_elems: 0,
             vvvv: Some(vvvv),
         })
     };
@@ -581,6 +590,20 @@ pub fn u_linlccd_blocks(
             .then(|| hh_operands(next(), space.no))
             .transpose()?;
         let rows = p.panel_virtuals.expect("the direct plan sets it");
+        let sites = [
+            "u-linlccd-aa-virtual-panels",
+            "u-linlccd-bb-virtual-panels",
+            "u-linlccd-ab-virtual-panels",
+        ];
+        for (x, site) in sites.into_iter().enumerate() {
+            note_panels(
+                site,
+                cfg.memory_budget_bytes,
+                block_kind(x),
+                (of_block(shape.no, x), of_block(shape.nv, x)),
+                (rows[x], p.held_elems),
+            );
+        }
         return solve_directly(&space, &b_ov, hh, rows);
     };
     let v = drivers(b_ov)?;

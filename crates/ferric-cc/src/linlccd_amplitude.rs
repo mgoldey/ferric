@@ -170,6 +170,7 @@ pub fn amplitude_linlccd(
     cfg: &AmplitudeLinLccdConfig,
     variant: LadderVariant,
 ) -> Result<AmplitudeLinLccdResult, FerricError> {
+    crate::helpers::require_converged_reference(rhf)?;
     linlccd_memory_check((mol, dfbs, rhf), cfg, variant)?;
     let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "linlccd_amplitude")?;
     amplitude_linlccd_with_virtuals(mol, obs, dfbs, op, rhf, cfg, variant, &vvhv)
@@ -456,6 +457,7 @@ pub fn amplitude_linlccd_direct(
     dcfg: &DirectConfig,
     variant: LadderVariant,
 ) -> Result<(AmplitudeLinLccdResult, DirectStats), FerricError> {
+    crate::helpers::require_converged_reference(rhf)?;
     let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "linlccd_amplitude(direct)")?;
     amplitude_linlccd_direct_with_virtuals(mol, obs, dfbs, op, rhf, cfg, dcfg, variant, &vvhv)
 }

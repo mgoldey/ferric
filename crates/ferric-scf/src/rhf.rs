@@ -612,6 +612,11 @@ pub struct RhfConfig {
     /// Changes energies at the screening-noise level (~1e-11 Ha), not
     /// bitwise; `Off` is the unrotated builder.
     pub gc_rotation: Option<crate::direct_jk::GcRotate>,
+    /// `[scf] ri_k_local`: turns on the pair-major RI-K local route
+    /// ([`crate::df_pair::local`]) with this tolerance in Hartree, a rigorous
+    /// per-build bound on the exchange-energy error of K against the dense
+    /// route; a range-separated functional's two halves share it. `None` (the default) leaves it to `FERRIC_RI_K_LOCAL`, then off.
+    pub ri_k_local: Option<f64>,
     /// How the direct four-centre J/K builds digest each quartet block
     /// ([`crate::quartet_scatter::JkDigest`]): the SCF's, and, through the
     /// record the SCF leaves on its bounds, the Newton, stability and
@@ -719,6 +724,7 @@ impl Default for RhfConfig {
             eri_route: Default::default(),
             k_builder_route: Default::default(),
             gc_rotation: None,
+            ri_k_local: None,
             jk_digest: None,
             gc_kernel: None,
             relativistic: None,
@@ -802,6 +808,13 @@ impl RhfConfig {
     // The `with_*` setters each write exactly one field (`with_stability`
     // the pair it names) and nothing else; `construction_oracle` checks that
     // one setter at a time.
+
+    /// Set [`ri_k_local`](Self::ri_k_local).
+    #[must_use]
+    pub fn with_ri_k_local(mut self, tol: f64) -> Self {
+        self.ri_k_local = Some(tol);
+        self
+    }
 
     /// Set [`gc_rotation`](Self::gc_rotation).
     #[must_use]

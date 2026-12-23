@@ -125,8 +125,11 @@ fn known_spectra_with_every_restart_rule() {
     }
 }
 
-/// `A x = D x + u (u·x)`, `D_k` rising from 0.3: a long operator without a
-/// matrix. Serial, so the solver is all that could depend on the threads.
+/// `A x = D x + u (u·x) + t (x_(i-1) + x_(i+1))`, `D_k` rising from 0.3: a long
+/// operator without a matrix. Serial, so the solver is all that could depend on
+/// the threads. The neighbour coupling `t` is as large as the spacing of the
+/// lowest `D_k`: without it the Olsen correction all but solves the rest (a
+/// diagonal plus a rank-one term) and the solve ends in six iterations.
 fn long_operator(x: &[&[f64]]) -> Result<Vec<Vec<f64>>, FerricError> {
     let u = |i: usize| 0.02 * (0.7 * i as f64).cos() / (1.0 + 1e-3 * i as f64);
     Ok(x.iter()
@@ -134,7 +137,10 @@ fn long_operator(x: &[&[f64]]) -> Result<Vec<Vec<f64>>, FerricError> {
             let s: f64 = v.iter().enumerate().map(|(i, x)| u(i) * x).sum();
             v.iter()
                 .enumerate()
-                .map(|(i, x)| long_diag(i) * x + u(i) * s)
+                .map(|(i, x)| {
+                    let near = if i > 0 { v[i - 1] } else { 0.0 } + v.get(i + 1).unwrap_or(&0.0);
+                    long_diag(i) * x + u(i) * s + 0.05 * near
+                })
                 .collect()
         })
         .collect())

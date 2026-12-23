@@ -331,6 +331,7 @@ pub fn linlccd_spin_orbital(
     cfg: &CcConfig,
     variant: LadderVariant,
 ) -> Result<CcResult, FerricError> {
+    crate::helpers::require_converged_reference(rhf)?;
     ferric_scf::occupations::check_perturbative_reference(mol, rhf, cfg.frozen_core, "LinLCCD")?;
     let nbas = obs.nbasis();
     let nocc_total = mol.nelec() as usize / 2;

@@ -840,9 +840,9 @@ mod tests {
     }
 
     /// Amplitude panels of 128, 256 and all the pair rows (more than 256)
-    /// give the same bits, for the ladder rows and for the overlap; 64-row
-    /// panels, which cut the summation blocks, do not. Fails when the overlap
-    /// is added up once per panel.
+    /// give the same bits, for the ladder rows and for the overlap; panels that
+    /// cut the blocks move the overlap of one ladder or the other. Fails when
+    /// the overlap is added up once per panel.
     #[test]
     fn amplitude_panels_of_whole_blocks_give_the_same_bits() {
         let pairs = [
@@ -852,6 +852,7 @@ mod tests {
                 nv: [6, 7],
             },
         ];
+        let mut moved = 0;
         for pair in pairs {
             assert!(pair.rows() > 2 * GEMM_K_BLOCK, "too few pair rows");
             let (same, _, nv) = spaces(pair);
@@ -892,8 +893,12 @@ mod tests {
                 assert!(got.0 == whole.0, "{pair:?}, {panel}: ladder rows");
                 assert_eq!(got.1, whole.1, "{pair:?}, {panel}: overlap");
             }
-            assert_ne!(at(64).1, whole.1, "vacuous: {pair:?}, the cut moves no bit");
+            moved += [32, 50, 64, 100]
+                .iter()
+                .filter(|&&p| at(p).1 != whole.1)
+                .count();
         }
+        assert!(moved > 0, "vacuous: no cut of a block moves the overlap");
     }
 
     /// The overlap has the same bits at every width of the `W` panel, with

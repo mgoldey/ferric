@@ -416,18 +416,22 @@ pub fn run_mpi_ri_mp2(
         let rhf = share_reference(ctx, rhf);
         // `Serial`: some rank's panels do not fit its share but the serial
         // stage fits the budget, so every rank runs the serial stage (the
-        // replicated pre-distribution behaviour) under the AGREED budget,
-        // which fixes its chunking: the same bits on every rank.
+        // replicated pre-distribution behaviour) within the AGREED budget,
+        // which moves no bit: every rank gets the same energy.
         on_rank_pool(ctx, || {
             match distributed(ctx, mol, obs, dfbs, op, &rhf, config)? {
                 Route::Distributed(r) => Ok(r),
                 Route::Serial(budget) => {
-                    let config = &RiMp2Config {
-                        memory_budget_bytes: Some(budget),
-                        ..config.clone()
+                    let inputs = crate::rimp2::RiMp2Inputs {
+                        mol,
+                        obs,
+                        dfbs,
+                        op,
+                        rhf: &rhf,
+                        config,
+                        fit: &RiFit::Coulomb,
                     };
-                    let sc =
-                        ri_mp2_energy_fitted(mol, obs, dfbs, op, &rhf, config, &RiFit::Coulomb)?;
+                    let sc = crate::rimp2::ri_mp2_energy_within(inputs, budget)?;
                     serial_result(sc, &rhf)
                 }
             }
@@ -943,8 +947,8 @@ fn agreed_budget(ctx: &ParallelContext, config: &RiMp2Config) -> usize {
 enum Route {
     /// The stage ran distributed.
     Distributed(MpiMp2Result),
-    /// Every rank agreed to run the serial stage instead, at this (agreed)
-    /// budget.
+    /// Every rank agreed to run the serial stage instead, within this (agreed)
+    /// budget ([`agreed_budget`]).
     Serial(usize),
 }
 

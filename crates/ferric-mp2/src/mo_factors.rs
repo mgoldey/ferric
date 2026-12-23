@@ -22,7 +22,8 @@
 //!   ([`crate::rimp2::pair_grid`]).
 //!
 //! A panel that holds part of a block of left orbitals is computed with the
-//! rest of its block and keeps its own part.
+//! rest of its block and keeps its own part, unless the pair has blocks of its
+//! own ([`MoPair::on_left_grid`]).
 
 use crate::rimp2::{mo_transform_pairs_into, pair_gemm, pair_grid, DressRows};
 use ferric_core::FerricError;
@@ -49,13 +50,38 @@ pub struct MoPair<'a> {
     /// The left orbitals `[l0, l1)` wanted (all of `left`'s columns from
     /// [`new`](Self::new)).
     rows: (usize, usize),
+    /// Left orbitals per block of GEMMs, where the pair has a width of its own
+    /// ([`Self::on_left_grid`]).
+    grid: Option<usize>,
 }
+
+/// Rows per GEMM block of a factor whose panels are cut along a free orbital
+/// index ([`MoPair::on_left_grid`]): wide enough for the half-transform's
+/// GEMM to outweigh its packing.
+pub const ROW_GRID: usize = 16;
 
 impl<'a> MoPair<'a> {
     /// `(left, right)`, every left orbital.
     pub fn new(left: &'a Array2<f64>, right: &'a Array2<f64>) -> Self {
-        let rows = (0, left.ncols());
-        MoPair { left, right, rows }
+        MoPair {
+            left,
+            right,
+            rows: (0, left.ncols()),
+            grid: None,
+        }
+    }
+
+    /// `(left, right)` with every GEMM of the transform and the dressing run
+    /// on blocks of `grid` left orbitals counted from the first. Panels
+    /// ([`ov_panels`]) of whole blocks have the bits of the whole factor, with
+    /// no scratch beside them. A panel that cuts a block runs on its own rows
+    /// alone, which moves rounding, so its caller records it
+    /// ([`note_grid_panels`]).
+    pub fn on_left_grid(left: &'a Array2<f64>, right: &'a Array2<f64>, grid: usize) -> Self {
+        MoPair {
+            grid: Some(grid.max(1)),
+            ..Self::new(left, right)
+        }
     }
 
     /// The left orbitals `[l0, l1)` of this pair: the same rows, bit for bit,
@@ -77,10 +103,39 @@ impl<'a> MoPair<'a> {
         (self.rows.1 - self.rows.0) * self.right.ncols()
     }
 
-    /// The blocks of left orbitals the dressing's columns are cut in.
+    /// The blocks of left orbitals the half-transform runs on, over the wanted
+    /// ones: whole blocks of [`HALF_BLOCK`] that contain them, or, for a pair
+    /// with a width of its own, those blocks cut at the wanted rows.
+    pub(crate) fn left_blocks(&self) -> Vec<(usize, usize)> {
+        let (l0, l1) = self.rows;
+        let grid = Grid::new(self.left.ncols(), self.grid.unwrap_or(HALF_BLOCK));
+        let (c0, c1) = match self.grid {
+            Some(_) => (l0, l1),
+            None => grid.cover(l0, l1),
+        };
+        grid.within(c0, c1).collect()
+    }
+
+    /// The blocks of left orbitals the dressing's columns are cut in. They
+    /// divide a width of the pair's own.
     #[must_use]
     pub fn dress_grid(&self) -> Grid {
-        dress_grid(self.left.ncols(), self.right.ncols())
+        let shape = dress_grid(self.left.ncols(), self.right.ncols());
+        match self.grid {
+            Some(own) if !own.is_multiple_of(shape.block()) => Grid::new(shape.n(), own),
+            _ => shape,
+        }
+    }
+
+    /// The left orbitals to form for a panel of the wanted ones: whole blocks
+    /// of the dressing, or the wanted ones alone for a pair with a width of its
+    /// own.
+    fn formed_rows(&self) -> (usize, usize) {
+        let (l0, l1) = self.rows;
+        match self.grid {
+            Some(_) => (l0, l1),
+            None => self.dress_grid().cover(l0, l1),
+        }
     }
 
     /// Columns of one dressing GEMM.
@@ -97,15 +152,16 @@ pub(crate) fn dress_grid(nleft: usize, nright: usize) -> Grid {
 }
 
 /// For each pair, the first pair with the same (one and the same array) left
-/// coefficients and the same rows of them: pairs that share them (`ov` and `oo` share `c_occ`) share the
-/// first half-transform `c_leftᵀ (Q|μν)` of each row
+/// coefficients, the same rows of them and the same blocks: pairs that share
+/// them (`ov` and `oo` share `c_occ`) share the first half-transform `c_leftᵀ (Q|μν)` of each row
 /// ([`crate::rimp2::mo_transform_pairs_into`]).
 pub(crate) fn shared_left(pairs: &[MoPair<'_>]) -> Vec<usize> {
     (0..pairs.len())
         .map(|k| {
             (0..k)
                 .find(|&j| {
-                    std::ptr::eq(pairs[j].left, pairs[k].left) && pairs[j].rows == pairs[k].rows
+                    std::ptr::eq(pairs[j].left, pairs[k].left)
+                        && (pairs[j].rows, pairs[j].grid) == (pairs[k].rows, pairs[k].grid)
                 })
                 .unwrap_or(k)
         })
@@ -573,6 +629,32 @@ pub(crate) fn note_row_panels(need: usize, panel_rows: usize, rows: usize) {
     }
 }
 
+/// Record at `site` how the `rows` of a factor on a grid of `grid` rows
+/// ([`MoPair::on_left_grid`]) were cut. Panels of whole blocks give the same
+/// bits at every height; only a run that did not get one block, which with
+/// everything beside it takes `need` bytes, can differ in the last digits, and
+/// that is a change by live memory when the numeric budget would have held it.
+pub fn note_grid_panels(
+    site: &'static str,
+    explicit: Option<usize>,
+    (panel_rows, grid, rows): (usize, usize, usize),
+    need: usize,
+) {
+    use ferric_core::memory::choices;
+    let budget = ferric_core::memory::resolve_numeric_budget(explicit);
+    let block = grid.clamp(1, rows.max(1));
+    if panel_rows >= block {
+        return choices::record(site, format!("factor rows in blocks of {block}"), budget);
+    }
+    let chosen = format!("factor in panels of {panel_rows} of {rows} rows");
+    let why = format!("a block of {block} rows needs {:.3} GB", need as f64 / 1e9);
+    if need <= budget.bytes {
+        choices::record_changed(site, chosen, budget, why);
+    } else {
+        choices::record_narrowed(site, chosen, budget, why);
+    }
+}
+
 /// The shape and panel policy of a row-panelled f64 tensor, as
 /// [`rows_residency`] takes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -715,7 +797,9 @@ pub type SharedSource = std::cell::RefCell<Option<ThreeIndexSource>>;
 /// again on every read. The GEMMs of a panel are those of the whole factor
 /// ([`MoPair::dress_grid`], [`HALF_BLOCK`]): a panel that starts or ends inside
 /// a block of left orbitals forms that block in scratch and keeps its part, so
-/// `residencies[k].panel_rows` changes no bit.
+/// `residencies[k].panel_rows` changes no bit. A pair with blocks of its own
+/// ([`MoPair::on_left_grid`]) has no such scratch, and keeps its bits in panels
+/// of whole blocks.
 pub fn ov_panels<'p>(
     src: &'p SharedSource,
     m: &'p Array2<f64>,
@@ -790,7 +874,6 @@ pub fn ov_panels_by<'p>(
         if slot.is_none() {
             let pair = pairs[k];
             let (first, nl, nr) = (pair.rows.0, nleft(&pair), pair.right.ncols());
-            let grid = pair.dress_grid();
             let blocks = blocks.clone();
             *slot = Some(Panels::build(
                 nl,
@@ -803,9 +886,10 @@ pub fn ov_panels_by<'p>(
                     let mut b = ArrayViewMut2::from_shape((naux, n * nr), panel)
                         .map_err(|e| FerricError::General(format!("dressed panel: {e}")))?;
                     let (l0, l1) = (first + l0, first + l0 + n);
-                    let (c0, c1) = grid.cover(l0, l1);
+                    let wanted = pair.with_rows(l0, l1);
+                    let (c0, c1) = wanted.formed_rows();
                     if (c0, c1) == (l0, l1) {
-                        return blocks(&[pair.with_rows(l0, l1)], vec![b]);
+                        return blocks(&[wanted], vec![b]);
                     }
                     let mut whole = zeroed(naux, (c1 - c0) * nr);
                     blocks(&[pair.with_rows(c0, c1)], vec![whole.view_mut()])?;
@@ -1344,6 +1428,45 @@ mod tests {
         let mut s = DressStream::new(&m, &pairs, (0, naux), chunk);
         s.feed(0, eri.slice(s![0..3, .., ..])).unwrap();
         assert!(s.feed(4, eri.slice(s![4..6, .., ..])).is_err());
+    }
+
+    /// A factor on a left grid has the same bits in panels of any whole number
+    /// of blocks, on every tier, as in one pass; the counts and widths here
+    /// leave GEMM edges inside and between the panels.
+    #[test]
+    fn panels_of_whole_grid_blocks_have_the_bits_of_the_whole_factor() {
+        let (naux, nao, chunk) = (45, 37, 20);
+        let mut seed = 5u64;
+        let eri = Array3::from_shape_fn((naux, nao, nao), |_| lcg(&mut seed));
+        let m = Array2::from_shape_fn((naux, naux), |_| lcg(&mut seed));
+        let cl = Array2::from_shape_fn((nao, 29), |_| lcg(&mut seed));
+        let cr = Array2::from_shape_fn((nao, 31), |_| lcg(&mut seed));
+        let blocks = |jp: &[MoPair<'_>], out: Vec<ArrayViewMut2<'_, f64>>| {
+            let got = dressed_mo_blocks_dense(eri.view(), &m, jp, chunk);
+            for (mut o, g) in out.into_iter().zip(&got) {
+                o.assign(g);
+            }
+            Ok(())
+        };
+        for grid in [1usize, 3, 8] {
+            let pair = [MoPair::on_left_grid(&cl, &cr, grid)];
+            let whole = dressed_mo_blocks_dense(eri.view(), &m, &pair, chunk).remove(0);
+            for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
+                for panel_rows in [grid, 2 * grid, 3 * grid, 29] {
+                    let at = [Residency { tier, panel_rows }];
+                    let mut p = ov_panels_by(blocks, naux, &pair, &at, "test")
+                        .unwrap()
+                        .remove(0);
+                    let got = panel_block(&mut p, 31, (0, 29), (0, 31)).unwrap();
+                    assert!(
+                        got.iter()
+                            .zip(&whole)
+                            .all(|(x, y)| x.to_bits() == y.to_bits()),
+                        "grid {grid}, panels of {panel_rows}, {tier:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// Pairs sharing their left coefficients share the half-transform and

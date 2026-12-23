@@ -78,6 +78,16 @@ pub struct DavidsonOutcome {
     pub products: usize,
 }
 
+/// Guess vectors for `n_roots` roots in `dim` dimensions before ties of the
+/// diagonal at the cut are taken in: `max(2 n_roots, n_roots + 8)`, at most
+/// `dim`.
+pub fn guess_floor(n_roots: usize, dim: usize) -> usize {
+    n_roots
+        .saturating_mul(2)
+        .max(n_roots.saturating_add(8))
+        .min(dim)
+}
+
 /// Number of guess vectors for `n_roots` roots in `dim` dimensions with
 /// diagonal `diag`, and their indices (lowest diagonal first, ties at the
 /// cut included).
@@ -85,7 +95,7 @@ pub fn guess_indices(diag: &Array1<f64>, n_roots: usize) -> Vec<usize> {
     let dim = diag.len();
     let mut order: Vec<usize> = (0..dim).collect();
     order.sort_by(|&a, &b| diag[a].total_cmp(&diag[b]).then(a.cmp(&b)));
-    let mut n = (2 * n_roots).max(n_roots + 8).min(dim);
+    let mut n = guess_floor(n_roots, dim);
     while n < dim && (diag[order[n]] - diag[order[n - 1]]).abs() <= 1e-8 {
         n += 1;
     }
@@ -138,11 +148,7 @@ fn splitmix_unit(seed: u64) -> f64 {
 /// cannot overflow.
 pub fn workspace_columns(settings: &DavidsonSettings, n_roots: usize, dim: usize) -> usize {
     let n_roots = n_roots.min(dim);
-    let n_guess = n_roots
-        .saturating_mul(2)
-        .max(n_roots.saturating_add(8))
-        .min(dim);
-    resolve_space(settings, n_guess, n_roots, dim)
+    resolve_space(settings, guess_floor(n_roots, dim), n_roots, dim)
         .saturating_add(n_roots.saturating_mul(2))
         .min(dim)
 }
@@ -193,6 +199,7 @@ fn orthonormalize_against(v: &Array2<f64>, t: Array2<f64>) -> Array2<f64> {
             kept.push(c);
         }
     }
+    drop(t);
     let dim = v.nrows();
     let mut out = Array2::<f64>::zeros((dim, kept.len()));
     for (k, c) in kept.into_iter().enumerate() {
