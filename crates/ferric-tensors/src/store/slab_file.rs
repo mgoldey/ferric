@@ -9,7 +9,8 @@
 //!   unbounded spill cache OOM-kills a job whose heap is within budget.
 //! * Reads use a second `O_DIRECT` handle when the filesystem allows it (measured
 //!   on the dev SATA SSD: 515 MB/s direct vs 359 MB/s buffered, and no cache
-//!   growth), else buffered `pread`s whose pages are dropped right after.
+//!   growth) and the block is no shorter than [`DIRECT_MIN`], else buffered
+//!   `pread`s whose pages are dropped right after.
 //! * [`read_ahead`] overlaps the read of block N+1 with the consumer's work on
 //!   block N on a helper thread, and checks that every row arrived.
 
@@ -20,6 +21,11 @@ use std::fs::File;
 
 /// Alignment of `O_DIRECT` offsets, lengths and buffers.
 pub const DIRECT_ALIGN: usize = 4096;
+
+/// Fewest bytes of a direct read. The buffer of one is up to three
+/// [`DIRECT_ALIGN`] longer than its rows, which no charge counts, and a run of
+/// blocks shorter than a page would read each page several times.
+pub const DIRECT_MIN: usize = 16 * DIRECT_ALIGN;
 
 fn io_err<'a>(what: &'a str, op: &'a str) -> impl Fn(std::io::Error) -> FerricError + 'a {
     move |e| FerricError::General(format!("{what}: scratch {op}: {e}"))
@@ -140,6 +146,15 @@ impl SlabFile {
             .map(|_| direct)
     }
 
+    /// Drop the pages of a buffered read from the page cache (advisory). The
+    /// first page goes whole, since the kernel skips partial ones and the rows
+    /// before it were read already; a partial last page stays for the next read.
+    fn drop_read_pages(&self, off: usize, len: usize) {
+        let off_a = off / DIRECT_ALIGN * DIRECT_ALIGN;
+        let len = (off + len - off_a) as u64;
+        os::fadvise(&self.file, off_a as u64, len, Advice::DontNeed);
+    }
+
     /// Read rows `[r0, r0+n)` into a fresh buffer; the rows start at element
     /// `start` of the returned `Vec` (direct reads land at an aligned address
     /// inside an over-allocated buffer).
@@ -147,7 +162,7 @@ impl SlabFile {
         self.check_range(r0, n, n * self.len)?;
         let off = r0 * self.len * 8;
         let len = n * self.len * 8;
-        let Some(direct) = self.direct.as_ref() else {
+        let Some(direct) = self.direct.as_ref().filter(|_| len >= DIRECT_MIN) else {
             let mut buf = vec![0.0_f64; n * self.len];
             os::read_exact_at(
                 &self.file,
@@ -155,8 +170,7 @@ impl SlabFile {
                 off as u64,
             )
             .map_err(io_err(&self.what, "read"))?;
-            // The range is copied out: drop its pages (advisory).
-            os::fadvise(&self.file, off as u64, len as u64, Advice::DontNeed);
+            self.drop_read_pages(off, len);
             let len = buf.len();
             return Ok(Chunk {
                 r0,
@@ -201,10 +215,10 @@ impl SlabFile {
         let n = out.len().checked_div(self.len).unwrap_or(0);
         self.check_range(r0, n, out.len())?;
         if self.direct.is_none() {
-            let off = (r0 * self.len * 8) as u64;
-            os::read_exact_at(&self.file, bytemuck::cast_slice_mut(out), off)
+            let off = r0 * self.len * 8;
+            os::read_exact_at(&self.file, bytemuck::cast_slice_mut(out), off as u64)
                 .map_err(io_err(&self.what, "read"))?;
-            os::fadvise(&self.file, off, (out.len() * 8) as u64, Advice::DontNeed);
+            self.drop_read_pages(off, out.len() * 8);
             return Ok(());
         }
         let c = self.read_block(r0, n)?;
@@ -344,6 +358,29 @@ mod tests {
         })
         .unwrap();
         assert_eq!(seen, vec![0, 8, 16, 24, 32]);
+    }
+
+    /// A block shorter than `DIRECT_MIN` is held in a buffer of its rows alone,
+    /// a longer one in at most three alignments more; the rows are the same.
+    #[test]
+    fn short_blocks_are_read_without_padding() {
+        let (rows, len) = (300, 225); // 1.8 kB rows, 540 kB in all
+        let data = filled(rows, len);
+        let mut f = SlabFile::create(rows, len, "test slab").unwrap();
+        f.write_rows(0, &data).unwrap();
+        f.finish_writes();
+        let most = DIRECT_MIN / (8 * len);
+        for (n, padding) in [(1, 0), (2, 0), (most, 0), (most + 1, 3 * DIRECT_ALIGN / 8)] {
+            for r0 in (0..=rows - n).step_by(n) {
+                let c = f.read_block(r0, n).unwrap();
+                assert_eq!(c.rows(), &data[r0 * len..(r0 + n) * len]);
+                assert!(
+                    c.buf.len() <= n * len + padding,
+                    "{n} rows at {r0}: {} f64",
+                    c.buf.len()
+                );
+            }
+        }
     }
 
     #[test]

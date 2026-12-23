@@ -469,10 +469,18 @@ impl OpenJob {
 
     /// f64 of the ring stage beside its residual panels: per spin of `k` the
     /// `J` rows of a batch, the kernels of one `k` with the copy one of them
-    /// is formed through, one product, and the two `T1` slabs.
+    /// is formed through, one product (and the block of it a panel's edge cuts),
+    /// and the two `T1` slabs.
     fn ring_elems(&self, w: Widths) -> usize {
         let (no, nv) = (self.no(), self.nv());
         let slab = nv[0].max(nv[1]).saturating_pow(2);
+        // A residual panel's edge cuts a block of the product, which is then
+        // formed whole beside it ([`ring_product`]).
+        let in_panels = w.r_in_panels(self.occ());
+        let cut = |l: usize, y: usize| match ring_items(l, y) {
+            g if in_panels && g.block() > 1 => g.widest(),
+            _ => 0,
+        };
         (0..2)
             .map(|s| {
                 let ([o, p], [v, u]) = ([no[s], no[1 - s]], [nv[s], nv[1 - s]]);
@@ -481,11 +489,12 @@ impl OpenJob {
                 let kernels = (2 * o * v * v)
                     .saturating_add(v * p * u)
                     .saturating_add(o * u * u);
-                let product = (v * o * v)
-                    .max(v * p * u)
-                    .max(u * p * u)
-                    .max(u * o * v)
-                    .max(v * o * u);
+                // `m` rows, `l` free occupied and `y` virtual indices.
+                let product = [(v, o, v), (v, p, u), (u, p, u), (u, o, v), (v, o, u)]
+                    .map(|(m, l, y)| m * y * (l + cut(l, y)))
+                    .into_iter()
+                    .max()
+                    .unwrap_or(0);
                 batch.saturating_add(kernels).saturating_add(product)
             })
             .max()
@@ -841,6 +850,12 @@ enum Panel<'r> {
     Mixed(SlabPanel<'r>),
 }
 
+/// The blocks of the free occupied indices `l` of a ring product with `ny`
+/// virtual ones each.
+fn ring_items(nl: usize, ny: usize) -> Grid {
+    Grid::of_items(nl, ny, MIN_FREE_EXTENT)
+}
+
 /// The ring product `t · kern[:, (l, y)]` over the free indices `l0..l1`,
 /// `ny` the extent of `y`, in the GEMMs of the whole product
 /// ([`Grid::gemm_cols_of`]).
@@ -851,7 +866,7 @@ pub(crate) fn ring_product(
     (l0, l1): (usize, usize),
 ) -> Array2<f64> {
     let mut x = Array2::zeros((t.nrows(), (l1 - l0) * ny));
-    let items = Grid::of_items(kern.ncols() / ny.max(1), ny, MIN_FREE_EXTENT);
+    let items = ring_items(kern.ncols() / ny.max(1), ny);
     let cols = Grid::new(kern.ncols(), items.block() * ny);
     cols.gemm_cols_of(l0 * ny, 1.0, &t, &kern.view(), 0.0, x.view_mut());
     x
@@ -1783,7 +1798,7 @@ mod tests {
         let (nl, k) = (53, 41);
         // Free rows of one block: 128 / 19 rounded up to 8; 128 / 3 to 64, over the axis.
         for (ny, m, block) in [(19, 37, 8), (3, 37, 64), (19, 1, 8)] {
-            assert_eq!(Grid::of_items(nl, ny, MIN_FREE_EXTENT).block(), block);
+            assert_eq!(ring_items(nl, ny).block(), block);
             let kern = mat(k, nl * ny, 1.1);
             let rows = mat(m, k, 0.3);
             let turned = rows.t().as_standard_layout().into_owned();

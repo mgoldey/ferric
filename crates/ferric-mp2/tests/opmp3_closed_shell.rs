@@ -36,6 +36,7 @@ use ferric_mp2::third_order::Output;
 use ferric_mp2::u_mp3::UMp3SpinReference;
 use ferric_mp2::u_mp3::{u_mp3_plan, UMp3Channels, UMp3Dims, UMp3EriKind};
 use ferric_scf::PreparedSystem;
+use ferric_tensors::contract::ladder::PAIR_BLOCK;
 use ferric_tensors::store::{StoragePolicy, Tier};
 
 const WATER: &str = "3\n\nO 0 0 0.117\nH 0 0.757 -0.467\nH 0 -0.757 -0.467\n";
@@ -292,8 +293,12 @@ fn s22_5_preflight_peaks_old_vs_new() {
     let shape = CsOpmp3Shape { no, nv, nbas, naux };
     let (w_min, min) = cs_opmp3_plan(shape, 0);
     let (w_full, full) = cs_opmp3_plan(shape, usize::MAX);
-    // Ample memory stops at 32 nv pairs per pp block, not all nv(nv+1)/2.
-    assert_eq!((w_min, w_full), (128, 32 * nv));
+    // Ample memory stops at 32 nv pairs per pp block, not all nv(nv+1)/2, in
+    // whole blocks of pairs.
+    assert_eq!(
+        (w_min, w_full),
+        (PAIR_BLOCK, 32 * nv - 32 * nv % PAIR_BLOCK)
+    );
     let gb = |b: usize| b as f64 / 1e9;
     eprintln!(
         "S22#5 OP-MP3 peak: spin-blocked {:.2} GB; closed-shell {:.2} GB (narrowest) .. {:.2} GB \

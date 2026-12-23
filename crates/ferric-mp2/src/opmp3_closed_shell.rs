@@ -1475,11 +1475,13 @@ mod tests {
 
     /// S22 #7/#15 at 4 GB (decimal, and the 4 GiB `budget_gb = 4` means):
     /// refused at 7.51 GB while `R` had to be whole in memory, admitted with
-    /// it formed in panels on disk. The floor is 2.74 GB. From shapes only.
+    /// it formed in panels on disk. The floor is 2.71 GB: the narrowest pp block
+    /// is packed in at most `PP_PACK_JOBS` pieces, each with one `nv²` row of
+    /// scratch. From shapes only.
     #[test]
     fn s22_7_is_admitted_at_4_gb() {
         let floor = cs_opmp3_plan_auto(S22_7, 0).1.peak_bytes();
-        assert!((2.73e9..2.75e9).contains(&(floor as f64)), "floor {floor}");
+        assert!((2.70e9..2.72e9).contains(&(floor as f64)), "floor {floor}");
         for budget in [4_000_000_000, 4usize << 30] {
             let l = cs_opmp3_layout_with(S22_7, budget, StoragePolicy::Auto, None);
             eprintln!(
