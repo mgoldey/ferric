@@ -41,9 +41,9 @@ B is $E_{\mathrm{MP2}}[\mathrm C] - 2E_{\mathrm{OS}}[\mathrm{lr}] + E_{\mathrm{d
 (@eq:two-formulations-1). Write its first two terms with amplitudes, and
 solve for both sets of amplitudes on the same $K$:
 
-$$ E_{\mathrm{MP2}}[\mathrm C](K) = -\langle(2-\mathcal S)\,t_{\mathrm C}(K),\,J_{\mathrm C}\rangle, \qquad E_{\mathrm{dMP2}}[\mathrm{lr}](K) = -2\,\langle t_l(K),\,J_l\rangle, \label{eq:matched-local-terms} $$
+$$ E_{\mathrm{MP2}}[\mathrm C]{}(K) = -\langle(2-\mathcal S)\,t_{\mathrm C}(K),\,J_{\mathrm C}\rangle, \qquad E_{\mathrm{dMP2}}[\mathrm{lr}]{}(K) = -2\,\langle t_l(K),\,J_l\rangle, \label{eq:matched-local-terms} $$
 
-$$ E^{\mathrm B}_c(K) = E_{\mathrm{MP2}}[\mathrm C](K) - E_{\mathrm{dMP2}}[\mathrm{lr}](K) + E_{\mathrm{dRPA}}[\mathrm{lr}] . \label{eq:matched-local-energy} $$
+$$ E^{\mathrm B}_c(K) = E_{\mathrm{MP2}}[\mathrm C]{}(K) - E_{\mathrm{dMP2}}[\mathrm{lr}]{}(K) + E_{\mathrm{dRPA}}[\mathrm{lr}] . \label{eq:matched-local-energy} $$
 
 The dRPA term is not truncated. The subtraction has no $\mathcal S$: the
 second-order ring is direct only (@eq:rsrpa-ring2-2eos), so the long-range
@@ -76,7 +76,7 @@ padded with zeros, so that $d_x = \mathcal GJ_x$. Three facts are enough.
 
 Apply this to each term. The missing energy is
 
-$$ e_{\mathrm C} = E_{\mathrm{MP2}}[\mathrm C](K) - E_{\mathrm{MP2}}[\mathrm C] = \langle(2-\mathcal S)\,d_{\mathrm C},\,\mathcal A\,d_{\mathrm C}\rangle \ge 0, \qquad e_l = E_{\mathrm{dMP2}}[\mathrm{lr}](K) - E_{\mathrm{dMP2}}[\mathrm{lr}] = 2\,\langle d_l,\,\mathcal A\,d_l\rangle \ge 0 . $$
+$$ e_{\mathrm C} = E_{\mathrm{MP2}}[\mathrm C]{}(K) - E_{\mathrm{MP2}}[\mathrm C] = \langle(2-\mathcal S)\,d_{\mathrm C},\,\mathcal A\,d_{\mathrm C}\rangle \ge 0, \qquad e_l = E_{\mathrm{dMP2}}[\mathrm{lr}]{}(K) - E_{\mathrm{dMP2}}[\mathrm{lr}] = 2\,\langle d_l,\,\mathcal A\,d_l\rangle \ge 0 . $$
 
 The first is the truncation error (@eq:lmp2-combined-truncation-error) in
 other symbols. Now put $d_{\mathrm C} = d_s + d_l$ into $e_{\mathrm C}$ and
