@@ -52,6 +52,7 @@ mod cosx_builder;
 mod df_batches;
 mod dist;
 mod eigensolvers;
+mod exact_mo;
 mod gemm_batches;
 mod grid_lr;
 mod jk_general;
@@ -4350,6 +4351,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     mo_factors::register(m)?;
     ladder::register(m)?;
     third_order::register(m)?;
+    exact_mo::register(m)?;
     pair_rows::register(m)?;
     laplace_os::register(m)?;
     rpa_panels::register(m)?;
