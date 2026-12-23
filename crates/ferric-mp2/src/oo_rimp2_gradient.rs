@@ -234,7 +234,7 @@ pub fn oo_ri_mp2_gradient(
 
     // --- Assemble (same signs as plain RI-MP2's mp2_relaxed_lagrangian_gradient).
     let tok = acc.begin("1e, ECP and overlap derivatives");
-    let zero_w = Array2::<f64>::zeros((nmo, nmo));
+    let zero_w = Array2::<f64>::zeros((c.nrows(), c.nrows()));
     let mut grad = oneelectron_gradient(mol, obs, &dm1_total_ao, &zero_w, ext)?;
     // ECP: V_ECP enters the energy as a plain one-electron operator (through
     // `hcore_ecp_with_external` in `oo_ri_mp2`), so its derivative is

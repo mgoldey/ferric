@@ -275,8 +275,9 @@ impl OoRiMp2AoTensors {
 /// MO rows of `b_full` transformed and dressed per set of GEMMs, a multiple of
 /// the Imat GEMM block ([`b_full_row_block`]).
 ///
-/// The least budget holds three panels of one block, so the width weighs that
-/// against speed. On benzene/cc-pVTZ (264 orbitals) blocks of 24 add 19% to
+/// A budget that does not hold three panels of one block runs in panels and
+/// blocks of [`crate::zvector::IMAT_ROW_BLOCK`] rows, which is recorded: that
+/// moves the last digits. On benzene/cc-pVTZ (264 orbitals) blocks of 24 add 19% to
 /// the build of `b_full`, itself 0.6% of an RI-MP2 gradient with direct J/K;
 /// blocks of 96 add 3% to 8%, but three of them are the whole tensor.
 pub(crate) const B_FULL_ROW_BLOCK: usize = 3 * crate::zvector::IMAT_ROW_BLOCK;
@@ -285,9 +286,9 @@ pub(crate) const B_FULL_ROW_BLOCK: usize = 3 * crate::zvector::IMAT_ROW_BLOCK;
 /// build is a moment there, and the least panel matters more.
 const B_FULL_SMALL_NMO: usize = 96;
 
-/// The row block of `b_full` on `nmo` orbitals: from the shape alone, so no
-/// budget moves a bit.
-pub(crate) fn b_full_row_block(nmo: usize) -> usize {
+/// The row block of `b_full` on `nmo` orbitals wherever three panels of it fit:
+/// from the shape alone.
+fn b_full_row_block(nmo: usize) -> usize {
     if nmo <= B_FULL_SMALL_NMO {
         crate::zvector::IMAT_ROW_BLOCK
     } else {
@@ -295,14 +296,56 @@ pub(crate) fn b_full_row_block(nmo: usize) -> usize {
     }
 }
 
-/// The pair of `b_full` on `c`, on the grid every build of it runs on.
-fn b_full_pair(c: &Array2<f64>) -> crate::mo_factors::MoPair<'_> {
-    crate::mo_factors::MoPair::on_left_grid(c, c, b_full_row_block(c.ncols()))
+/// The row block of `b_full` in panels of `panel_rows`: only a budget that does
+/// not hold [`b_full_row_block`] gives a lower panel ([`b_full_shape`]).
+fn b_full_block_of(panel_rows: usize, nmo: usize) -> usize {
+    let block = b_full_row_block(nmo);
+    if panel_rows < block.min(nmo) {
+        crate::zvector::IMAT_ROW_BLOCK
+    } else {
+        block
+    }
+}
+
+/// The row block of `b_full` whose three panels fit in `avail` bytes, or the
+/// least one.
+fn b_full_block_within(naux: usize, nmo: usize, avail: usize) -> usize {
+    let block = b_full_row_block(nmo);
+    if b_full_panels_bytes(naux, nmo, block) <= avail {
+        block
+    } else {
+        crate::zvector::IMAT_ROW_BLOCK
+    }
+}
+
+/// The live panels of `block` rows.
+fn b_full_panels_bytes(naux: usize, nmo: usize, block: usize) -> usize {
+    (B_FULL_LIVE_PANELS * block.min(nmo))
+        .saturating_mul(naux)
+        .saturating_mul(nmo)
+        .saturating_mul(8)
+}
+
+/// Record the blocks a placed `b_full` runs in beside `resident` bytes.
+fn note_b_full_blocks(naux: usize, nmo: usize, panel_rows: usize, resident: usize) {
+    let block = b_full_row_block(nmo);
+    crate::mo_factors::note_grid_panels(
+        "b-full-blocks",
+        None,
+        (panel_rows, block, nmo),
+        b_full_panels_bytes(naux, nmo, block).saturating_add(resident),
+    );
+}
+
+/// The pair of `b_full` on `c`, on the grid a build in panels of `panel_rows`
+/// runs on.
+fn b_full_pair(c: &Array2<f64>, panel_rows: usize) -> crate::mo_factors::MoPair<'_> {
+    crate::mo_factors::MoPair::on_left_grid(c, c, b_full_block_of(panel_rows, c.ncols()))
 }
 
 /// An error for panels of `rows` MO rows that cut a GEMM block of `b_full`.
 fn check_b_full_panel(rows: usize, nmo: usize) -> Result<(), FerricError> {
-    let block = b_full_row_block(nmo);
+    let block = b_full_block_of(rows, nmo);
     if Grid::new(nmo, block).is_whole(0, rows) {
         return Ok(());
     }
@@ -319,7 +362,9 @@ fn check_b_full_panel(rows: usize, nmo: usize) -> Result<(), FerricError> {
 /// take one pass each with `c[:, p0..p1]`, and recomputed panels again on
 /// every read. Every build transforms and dresses the same blocks of
 /// [`b_full_row_block`] rows, so all have the bits of [`compute_b_full_mo`];
-/// a panel height that cuts such a block is refused.
+/// panels lower than one block run in blocks of
+/// [`crate::zvector::IMAT_ROW_BLOCK`] rows, the same bits on every tier. A panel
+/// height that cuts a block is refused.
 pub fn b_full_panels<'p>(
     src: &'p crate::mo_factors::SharedSource,
     m: &'p Array2<f64>,
@@ -330,7 +375,7 @@ pub fn b_full_panels<'p>(
     Ok(crate::mo_factors::ov_panels(
         src,
         m,
-        &[b_full_pair(c)],
+        &[b_full_pair(c, residency.panel_rows)],
         crate::rimp2::MO_STREAM_CHUNK,
         std::slice::from_ref(residency),
         B_FULL_LABEL,
@@ -346,7 +391,8 @@ fn b_full_whole(
     c: &Array2<f64>,
 ) -> Result<Array2<f64>, FerricError> {
     let chunk = crate::rimp2::MO_STREAM_CHUNK;
-    let mut out = crate::mo_factors::dressed_mo_blocks(src, m, &[b_full_pair(c)], None, chunk)?;
+    let mut out =
+        crate::mo_factors::dressed_mo_blocks(src, m, &[b_full_pair(c, c.ncols())], None, chunk)?;
     Ok(out.pop().expect("one pair in, one block out"))
 }
 
@@ -451,10 +497,11 @@ impl<'m> BFullSource<'m> {
         let split = split_b_full((naux, obs.nbasis(), nmo), resident, budget);
         let (residency, held) = crate::mo_factors::rows_placement(
             B_FULL_LABEL,
-            b_full_shape(naux, nmo),
+            b_full_shape(naux, nmo, budget.saturating_sub(split.beside)),
             split.beside,
             budget,
         )?;
+        note_b_full_blocks(naux, nmo, residency.panel_rows, split.beside);
         let chunk = b_full_chunk_bytes(naux, nmo, &residency);
         let charge = crate::rimp2::charge_mo_side(B_FULL_LABEL, held.saturating_add(chunk))?;
         let source = Self::build(obs, dfbs, op, metric, split.source_budget)?;
@@ -545,7 +592,8 @@ pub const B_FULL_LABEL: &str = "RI b_full (P|pq) MO rows";
 /// Where `b_full` (`nmo` rows of `naux·nmo` f64) lives beside `resident`
 /// bytes under `budget`, through [`crate::mo_factors::rows_residency`]:
 /// whole when it fits; else panels whose height is a multiple of
-/// [`b_full_row_block`] (so the transform, the dressing and
+/// [`b_full_row_block`], or of the Imat GEMM block where three panels of that
+/// do not fit (so the transform, the dressing and
 /// [`crate::zvector::build_imat_ri_panels`] run the GEMMs of the whole tensor) with three panels live (two on disk, one read
 /// or produced); recomputable from the AO source. `resident` includes the AO
 /// source: [`split_b_full`] says what it holds.
@@ -555,14 +603,19 @@ pub fn b_full_residency(
     resident: usize,
     budget: usize,
 ) -> Result<Residency, FerricError> {
-    crate::mo_factors::rows_residency(B_FULL_LABEL, b_full_shape(naux, nmo), resident, budget)
+    let shape = b_full_shape(naux, nmo, budget.saturating_sub(resident));
+    let r = crate::mo_factors::rows_residency(B_FULL_LABEL, shape, resident, budget)?;
+    note_b_full_blocks(naux, nmo, r.panel_rows, resident);
+    Ok(r)
 }
 
-fn b_full_shape(naux: usize, nmo: usize) -> crate::mo_factors::RowPanelShape {
+/// `b_full` in panels of whole blocks, the ones that fit in `avail` bytes. The
+/// height, and with it the block, follows the bytes alone, never the tier.
+fn b_full_shape(naux: usize, nmo: usize, avail: usize) -> crate::mo_factors::RowPanelShape {
     crate::mo_factors::RowPanelShape {
         rows: nmo,
         cols: naux * nmo,
-        align: b_full_row_block(nmo),
+        align: b_full_block_within(naux, nmo, avail),
         live: B_FULL_LIVE_PANELS,
         recomputable: true,
     }
@@ -585,14 +638,10 @@ const B_FULL_LIVE_PANELS: usize = 3;
 /// live panels, or the whole tensor under `storage = "memory"`.
 pub(crate) fn b_full_least_bytes(naux: usize, nmo: usize) -> Result<usize, FerricError> {
     use ferric_tensors::store::{storage_policy, StoragePolicy};
-    let rows = match storage_policy()? {
-        StoragePolicy::Memory => nmo,
-        _ => B_FULL_LIVE_PANELS * b_full_row_block(nmo).min(nmo),
-    };
-    Ok(rows
-        .saturating_mul(naux)
-        .saturating_mul(nmo)
-        .saturating_mul(8))
+    Ok(match storage_policy()? {
+        StoragePolicy::Memory => nmo.saturating_mul(naux).saturating_mul(nmo) * 8,
+        _ => b_full_panels_bytes(naux, nmo, crate::zvector::IMAT_ROW_BLOCK),
+    })
 }
 
 /// How `budget` divides between the AO source `(naux, nao²)` and the `b_full`
@@ -606,12 +655,17 @@ pub fn split_b_full(
     budget: usize,
 ) -> crate::mo_factors::SourceSplit {
     let row = naux.saturating_mul(nmo).saturating_mul(8);
+    // Whole blocks come before a larger source block.
+    let room = budget
+        .saturating_sub(resident)
+        .saturating_sub(crate::mo_factors::least_source_bytes(naux, nao));
+    let block = b_full_block_within(naux, nmo, room);
     crate::mo_factors::split_ao_source(
         (naux, nao),
         crate::mo_factors::StreamedBytes {
             whole: nmo.saturating_mul(row),
             chunk: crate::rimp2::mo_stream_scratch_bytes(naux, nmo.saturating_mul(nmo)),
-            floor: row.saturating_mul(B_FULL_LIVE_PANELS * b_full_row_block(nmo).min(nmo)),
+            floor: b_full_panels_bytes(naux, nmo, block),
         },
         resident,
         budget,
@@ -2795,6 +2849,51 @@ mod tests {
         let r = b_full_residency(naux, nmo, 0, 55 * row).unwrap();
         assert_eq!(r.tier, ferric_tensors::store::Tier::Disk);
         assert_eq!(r.panel_rows, 16);
+    }
+
+    /// Three panels of 24 rows are not the least `b_full` runs in: below them it
+    /// takes panels of 8, 16 rows, in blocks of 8. A height is the same on disk
+    /// and recomputed, and so are the bits. FAILS if a block of 24 is the least
+    /// panel, or if a tier dresses a low panel on another grid.
+    #[test]
+    fn b_full_panels_below_one_block_run_in_imat_blocks() {
+        use ferric_tensors::store::Tier;
+        let _g = crate::rimp2::store_tests::POLICY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (_, obs, dfbs, op, ..) = setup_h2();
+        let (nao, naux, nmo) = (obs.nbasis(), dfbs.nbasis(), 100usize);
+        let row = naux * nmo * 8;
+        for (rows, height) in [(24, 8), (47, 8), (48, 16), (71, 16), (72, 24), (99, 24)] {
+            let r = b_full_residency(naux, nmo, 0, rows * row).unwrap();
+            assert_eq!(r.panel_rows, height, "{rows} rows");
+        }
+        assert_eq!(b_full_least_bytes(naux, nmo).unwrap(), 24 * row);
+        // More orbitals than functions: only the shape matters here.
+        let c = Array2::from_shape_fn((nao, nmo), |(m, p)| ((m * 7 + p * 3) as f64).sin());
+        let ao = OoRiMp2AoTensors::build(&obs, &dfbs, op).unwrap();
+        let whole = compute_b_full_mo_with(&ao, &c).unwrap();
+        for height in [8, 16, 24] {
+            let of = |tier| {
+                let r = Residency {
+                    tier,
+                    panel_rows: height,
+                };
+                let mut out = Vec::new();
+                ao.b_full_panels(&c, &r)
+                    .unwrap()
+                    .for_each_panel(|_, b| {
+                        out.extend(b.iter().copied());
+                        Ok::<(), FerricError>(())
+                    })
+                    .unwrap();
+                out
+            };
+            let (disk, again) = (of(Tier::Disk), of(Tier::Recompute));
+            assert_eq!(disk.len(), whole.len());
+            let same = |(x, y): (&f64, &f64)| x.to_bits() == y.to_bits();
+            assert!(disk.iter().zip(&again).all(same), "{height} rows");
+        }
     }
 
     /// The run's AO source leaves room for the narrowest panels of either

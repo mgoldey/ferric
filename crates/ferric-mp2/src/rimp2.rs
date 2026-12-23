@@ -3851,7 +3851,8 @@ mod tests {
             ri_mp2_energy_within(inputs, budget).unwrap().e_total
         };
         let (naux, nvir) = (dfbs.nbasis(), obs.nbasis() - 5);
-        let tight = 900_000;
+        // One byte short of the whole factor beside one worker.
+        let tight = naux * 5 * nvir * 8 + mo_side_worker_bytes(5, nvir) - 1;
         let plan = OvStorePlan::decide("RI-MP2", &[(naux, 5, nvir)], tight).unwrap();
         assert!(plan.panel_rows() < 5, "vacuous: {plan:?}");
         let (tight, ample) = (run(tight), run(1 << 33));

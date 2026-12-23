@@ -178,6 +178,13 @@ impl Grid {
         Some(Self::new(self.n, 1 << below))
     }
 
+    /// This grid, then its [`halved`](Self::halved) ones while a block holds at
+    /// least `least` elements: the blocks a panel falls back to when a budget
+    /// does not hold a whole one, widest first.
+    pub fn down_to(self, least: usize) -> impl Iterator<Item = Self> {
+        std::iter::successors(Some(self), move |g| g.halved().filter(|h| h.block >= least))
+    }
+
     /// The whole blocks that contain `[p0, p1)`.
     #[must_use]
     pub fn cover(&self, p0: usize, p1: usize) -> (usize, usize) {

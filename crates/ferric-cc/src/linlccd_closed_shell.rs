@@ -439,7 +439,7 @@ fn cs_linlccd_run_plan(
         },
         &|p| {
             let route = p.pp_route.map_or_else(String::new, describe_route);
-            format!("{route}, {} DIIS vectors", p.diis_subspace)
+            (format!("{route}, {} DIIS vectors", p.diis_subspace), None)
         },
     )
 }

@@ -32,7 +32,8 @@
 //! it never uses spin blocks.
 
 use crate::ccsd_closed_shell::{
-    aux_store, decide_loop_then_ao, diis_jacobi_step, ladder_budget_bytes,
+    aux_store, decide_loop_then_ao, describe_panels, diis_jacobi_step, ladder_budget_bytes,
+    plan_in_panels, plan_numeric_choice,
 };
 use crate::{u_ladder, CcConfig, CcsdLadder};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
@@ -539,7 +540,19 @@ fn asym_oovv(x: &ArrayD<f64>) -> ArrayD<f64> {
 /// `V[(i<j),(m<n)] = (W_mnij - W_mnji - W_nmij + W_nmji) / 2`: with it
 /// `Sum_{m<n} V tau_mnab` is what the antisymmetrizer makes of
 /// `Sum_mn W_mnij tau_mnab / 4`.
-fn strict_hole_operand(w: &ArrayD<f64>) -> Array2<f64> {
+///
+/// `W_mnij = (mi|nj) + t_je (ne|mi) - t_ie (ne|mj) + tau_ijef (me|nf) / 2` from
+/// one spin's `(oo|oo)`, `(ov|oo)` and `(ov|ov)`. Formed where the ladder reads
+/// it, so only one spin's operand is held, and only beside the ladder.
+fn strict_hole_operand(
+    [oooo, ovoo, ovov]: [&ArrayD<f64>; 3],
+    t1: &ArrayD<f64>,
+    tau: &ArrayD<f64>,
+) -> Array2<f64> {
+    let mut w = ein("je,nemi->mnij", &[t1, ovoo]);
+    w = &w - &tr(&w, &[0, 1, 3, 2]);
+    w += &tr(oooo, &[0, 2, 1, 3]);
+    w += &(0.5 * ein("ijef,menf->mnij", &[tau, ovov]));
     let no = w.shape()[0];
     let pairs: Vec<(usize, usize)> = (0..no)
         .flat_map(|i| (i + 1..no).map(move |j| (i, j)))
@@ -765,13 +778,7 @@ fn update_amps(t: &Amps, e: &UEris, st: &mut UStores<'_>) -> Result<Amps, Ferric
 
     // --- alpha (oo|oo), (ov|oo), (ov|ov) ---
     let fova;
-    let hh_aa;
     {
-        let mut w = ein("je,nemi->mnij", &[t1a, &e.ovoo]);
-        w = &w - &tr(&w, &[0, 1, 3, 2]);
-        w += &tr(&e.oooo, &[0, 2, 1, 3]);
-        w += &(0.5 * ein("ijef,menf->mnij", &[&tauaa, &e.ovov]));
-        hh_aa = strict_hole_operand(&w);
         let ovoo = &e.ovoo - &tr(&e.ovoo, &[2, 1, 0, 3]);
         fooa += &ein("ne,nemi->mi", &[t1a, &ovoo]);
         u1a += &(0.5 * ein("mnae,meni->ia", &[t2aa, &ovoo]));
@@ -790,13 +797,7 @@ fn update_amps(t: &Amps, e: &UEris, st: &mut UStores<'_>) -> Result<Amps, Ferric
     }
     // --- beta ---
     let fovb;
-    let hh_bb;
     {
-        let mut w = ein("je,nemi->mnij", &[t1b, &e.ovoo_b]);
-        w = &w - &tr(&w, &[0, 1, 3, 2]);
-        w += &tr(&e.oooo_b, &[0, 2, 1, 3]);
-        w += &(0.5 * ein("ijef,menf->mnij", &[&taubb, &e.ovov_b]));
-        hh_bb = strict_hole_operand(&w);
         let ovoo = &e.ovoo_b - &tr(&e.ovoo_b, &[2, 1, 0, 3]);
         foob += &ein("ne,nemi->mi", &[t1b, &ovoo]);
         u1b += &(0.5 * ein("mnae,meni->ia", &[t2bb, &ovoo]));
@@ -911,15 +912,16 @@ fn update_amps(t: &Amps, e: &UEris, st: &mut UStores<'_>) -> Result<Amps, Ferric
     // and hh into one set of rows [(a<b), (i<j)].
     let [c_aa, c_bb, c_ab] = &mut st.vvvv;
     let [p_aa, p_bb, p_ab] = u_ladder::spin_pairs([noa, nob], [nva, nvb]);
-    let same = |c: &mut Panels<'_>, pair: SpinPair, tau: ArrayD<f64>, hh: Array2<f64>| {
+    let same = |c: &mut Panels<'_>, pair: SpinPair, t1, (tau, ints): (ArrayD<f64>, _)| {
+        let hh = strict_hole_operand(ints, t1, &tau);
         let t = pack_strict(&tau)?;
         drop(tau);
         let mut z = stored_spin_ladder(c, pair, t.view())?;
         hole_ladder_rows_into(hh.view(), t.view(), z.view_mut())?;
         Ok::<_, FerricError>(z)
     };
-    let z_aa = same(c_aa, p_aa, tauaa, hh_aa)?;
-    let z_bb = same(c_bb, p_bb, taubb, hh_bb)?;
+    let z_aa = same(c_aa, p_aa, t1a, (tauaa, [&e.oooo, &e.ovoo, &e.ovov]))?;
+    let z_bb = same(c_bb, p_bb, t1b, (taubb, [&e.oooo_b, &e.ovoo_b, &e.ovov_b]))?;
     let z_ab = stored_spin_ladder(c_ab, p_ab, pair_matrix(&tauab)?)?;
     drop(tauab);
     let out = u2ab.as_slice_mut().expect("standard layout");
@@ -1065,6 +1067,22 @@ impl PanelWidths {
         }
     }
 
+    /// The widths a run may take, widest first: [`within`](Self::within), then
+    /// one block of every tensor, then halves of the blocks.
+    fn candidates(shape: &UCcsdShape, budget_bytes: usize) -> Vec<Self> {
+        let UCcsdShape { no, nv, .. } = *shape;
+        let ovvv = OVVV_CASES.map(|(s, t)| crate::ovvv_store::narrow_rows(nv[s], no[t]));
+        let ovvv: Vec<_> = u_ladder::halves_together(ovvv).collect();
+        let vvvv: Vec<_> = u_ladder::narrow_rows(nv).collect();
+        let narrow = (0..ovvv.len().max(vvvv.len())).map(|k| Self {
+            ovvv: ovvv[k.min(ovvv.len() - 1)],
+            vvvv: vvvv[k.min(vvvv.len() - 1)],
+        });
+        std::iter::once(Self::within(shape, budget_bytes))
+            .chain(narrow)
+            .collect()
+    }
+
     /// The store requests that are not empty, each with its slot (`0..4` the
     /// `(kd|ac)` blocks, `4..7` the ladder blocks), in the order they leave
     /// memory.
@@ -1127,12 +1145,8 @@ fn u_ccsd_base_plan(shape: &UCcsdShape, widths: &PanelWidths, mut plan: MemoryPl
         Lifetime::Resident,
     );
     plan.reserve(
-        "W_ovvo intermediates (six spin blocks), same-spin hh operands",
-        sum(&[
-            sum(&[qa, qb, qab, qab, qx, qy]),
-            npair_strict(oa).saturating_pow(2),
-            npair_strict(ob).saturating_pow(2),
-        ]),
+        "W_ovvo intermediates (six spin blocks)",
+        sum(&[qa, qb, qab, qab, qx, qy]),
         Lifetime::Resident,
     );
     let largest = [qa, qab, qb, qx, qy].into_iter().fold(0, usize::max);
@@ -1144,8 +1158,9 @@ fn u_ccsd_base_plan(shape: &UCcsdShape, widths: &PanelWidths, mut plan: MemoryPl
         Lifetime::Transient,
     );
     plan.reserve(
-        "pp ladder scratch (packed tau, Z, one panel's (ac|bd))",
-        u_ladder::scratch_elems(no, nv, widths.vvvv),
+        "ladder scratch (packed tau, Z, one panel's (ac|bd), one spin's hh operand)",
+        u_ladder::scratch_elems(no, nv, widths.vvvv)
+            .saturating_add(npair_strict(oa.max(ob)).saturating_pow(2)),
         Lifetime::Transient,
     );
     plan
@@ -1193,7 +1208,7 @@ pub struct UCcsdPlan {
 /// Decide where the tensors of a UCCSD run live: everything in memory when it
 /// fits, else the DIIS history, the `(kd|ac)` blocks and the ladder blocks out
 /// in that order, first in panels a share of the budget wide and, when that
-/// does not fit, in the narrowest ones.
+/// does not fit, in single blocks of their GEMMs and then in halves of them.
 ///
 /// # Errors
 ///
@@ -1201,17 +1216,20 @@ pub struct UCcsdPlan {
 /// (or, under `storage = "memory"`, in it).
 pub fn u_ccsd_plan(shape: UCcsdShape, budget_bytes: usize) -> Result<UCcsdPlan, FerricError> {
     let policy = storage_policy()?;
-    let attempt = |widths: PanelWidths| {
+    let declare = |widths: &PanelWidths| {
         let empty = MemoryPlan::with_budget_bytes(budget_bytes, plan_label(&shape));
-        let mut plan = u_ccsd_base_plan(&shape, &widths, empty);
-        let blocks = widths.wants(&shape, policy);
         let mut wants = vec![VecHistory::want(
             crate::DIIS_LABEL,
             shape.diis_subspace.max(1),
             u_amp_elems(shape.no, shape.nv),
             2,
         )];
-        wants.extend(blocks.iter().map(|(_, w)| w.clone()));
+        wants.extend(widths.wants(&shape, policy).into_iter().map(|(_, w)| w));
+        (u_ccsd_base_plan(&shape, widths, empty), wants)
+    };
+    let attempt = |widths: &PanelWidths| {
+        let (mut plan, wants) = declare(widths);
+        let blocks = widths.wants(&shape, policy);
         let (at, ao) = decide_loop_then_ao(&mut plan, &wants, shape.naux, shape.nbas)?;
         let mut slots = [Residency::memory(1); 7];
         for ((slot, _), r) in blocks.iter().zip(&at[1..]) {
@@ -1226,11 +1244,34 @@ pub fn u_ccsd_plan(shape: UCcsdShape, budget_bytes: usize) -> Result<UCcsdPlan, 
             vvvv: [v0, v1, v2],
         })
     };
-    let wide = attempt(PanelWidths::within(&shape, budget_bytes));
-    if wide.is_ok() || policy == StoragePolicy::Memory {
-        return wide;
-    }
-    attempt(PanelWidths::within(&shape, 0))
+    let widths = PanelWidths::candidates(&shape, budget_bytes);
+    plan_in_panels(shape.nbas, widths, &declare, &attempt)
+}
+
+/// [`u_ccsd_plan`] in `live` bytes, with the panels that cut a block recorded
+/// ([`plan_numeric_choice`]).
+fn u_ccsd_run_plan(
+    shape: UCcsdShape,
+    explicit: Option<usize>,
+    live: usize,
+) -> Result<UCcsdPlan, FerricError> {
+    plan_numeric_choice(
+        "uccsd-panels",
+        explicit,
+        live,
+        &|_: Option<&UCcsdPlan>, bytes| u_ccsd_plan(shape, bytes),
+        &|p| {
+            let cut = |x: usize| {
+                let ((s, t), at) = (OVVV_CASES[x], p.ovvv[x]);
+                let block = crate::ovvv_store::block_rows(shape.nv[s], shape.no[t]);
+                let out = at.tier != Tier::Memory && at.panel_rows < block;
+                out.then_some((OVVV_LABELS[x], at.panel_rows, block))
+            };
+            let mut cuts: Vec<_> = (0..4).filter_map(cut).collect();
+            cuts.extend(u_ladder::cut_blocks(shape.nv, &p.vvvv));
+            describe_panels("the stores in whole blocks", &cuts)
+        },
+    )
 }
 
 /// Refuse a pp-ladder setting other than [`CcsdLadder::Auto`]: UCCSD has no
@@ -1290,7 +1331,7 @@ pub fn u_ccsd(
     };
     let pool = ferric_core::memory::pool::global();
     let budget = ladder_budget_bytes(cfg.memory_budget_bytes, pool.as_ref());
-    let mut p = u_ccsd_plan(shape, budget)?;
+    let mut p = u_ccsd_run_plan(shape, cfg.memory_budget_bytes, budget)?;
     if let Some(pool) = &pool {
         p.plan = p.plan.with_pool(pool);
     }

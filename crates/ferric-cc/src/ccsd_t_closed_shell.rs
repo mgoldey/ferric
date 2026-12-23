@@ -171,7 +171,8 @@
 //! dot product stay those of the per-`c` GEMMs). `nc` is a function of the shape
 //! ([`t_c_batch_width`]) that keeps the job's raw blocks within `RAW_BATCH_BYTES`,
 //! so the per-triple fold reads them from cache; a batch is a block of the grid of
-//! `c`, and `ovvv` panels hold whole batches, so the budget moves no GEMM. The
+//! `c`, and `ovvv` panels hold whole batches, so the budget moves no GEMM while it
+//! holds one batch (below that the batch is halved, and recorded). The
 //! reduction is the spin-orbital sibling's chunk-then-collect-then-serial-fold
 //! idiom: the band is a pure function of `(no, nv)` and the byte budget (never
 //! `rayon::current_num_threads()`), every GEMM runs on one BLAS thread, and job
@@ -179,7 +180,7 @@
 //! bit-identical at any thread count (asserted by
 //! `thread_count_bit_identical_h2o_ccpvdz` below).
 
-use super::ccsd_closed_shell::aux_store;
+use super::ccsd_closed_shell::{aux_store, ladder_budget_bytes, plan_numeric_choice};
 use super::{CcConfig, CcResult};
 use ferric_core::linalg::gemm;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
@@ -320,17 +321,16 @@ const C_BATCH_MAX: usize = 8;
 /// `c` values per batched raw-`W` GEMM: as many as [`RAW_BATCH_BYTES`] holds, 1
 /// to [`C_BATCH_MAX`]. A batch is a block of the grid of `c` counted from zero
 /// (cut at `c = b`) and a function of the shape alone, so every GEMM is the same
-/// at every memory budget.
+/// at every memory budget that holds one batch ([`CsTPlan::c_batch`] below that).
 pub fn t_c_batch_width(no: usize, nv: usize) -> usize {
     (RAW_BATCH_BYTES / (12 * no.pow(3) * 8).max(1))
         .clamp(1, C_BATCH_MAX)
         .min(nv.max(1))
 }
 
-/// The jobs a band byte budget holds, floored at 1. A function of
-/// `(no, nv, band budget)` only.
-fn band_jobs(no: usize, nv: usize, band_budget_bytes: usize) -> usize {
-    (band_budget_bytes / t_per_job_bytes(no, nv).max(1)).max(1)
+/// The jobs of `job` bytes a band byte budget holds, floored at 1.
+fn band_jobs(job: usize, band_budget_bytes: usize) -> usize {
+    (band_budget_bytes / job.max(1)).max(1)
 }
 
 /// The band budget of the UNPOOLED path: half of what is left after the
@@ -347,25 +347,27 @@ fn unpooled_band_budget(held: usize, budget_bytes: usize) -> usize {
 /// composition is named rather than open-coded.
 pub fn t_band_width(no: usize, nv: usize, budget_bytes: usize) -> usize {
     let held = precomputed_block_bytes(no, nv);
-    band_jobs(no, nv, unpooled_band_budget(held, budget_bytes))
+    let job = t_per_job_bytes(no, nv);
+    band_jobs(job, unpooled_band_budget(held, budget_bytes))
 }
 
-/// The band width [`ccsd_t_closed_shell`] will use RIGHT NOW,
+/// The band width [`ccsd_t_closed_shell`] will use RIGHT NOW, for jobs of `job` bytes,
 /// given the process-global pool's current state -- the exact expression the
 /// driver evaluates. Spatial analogue of `ccsd_t::t_band_width_now`; see that
 /// function for why the pooled branch reads the LEDGER and never live RSS,
 /// and why the driver calls this instead of inlining it.
-fn t_band_now(no: usize, nv: usize, held: usize, budget_bytes: usize) -> usize {
+fn t_band_now(job: usize, held: usize, budget_bytes: usize) -> usize {
     match ferric_core::memory::pool::global_available_bytes() {
-        Some(free) => band_jobs(no, nv, free),
-        None => band_jobs(no, nv, unpooled_band_budget(held, budget_bytes)),
+        Some(free) => band_jobs(job, free),
+        None => band_jobs(job, unpooled_band_budget(held, budget_bytes)),
     }
 }
 
 /// The band width [`ccsd_t_closed_shell`] will use RIGHT NOW with `ovvv` in
 /// memory (see `t_band_now`).
 pub fn t_band_width_now(no: usize, nv: usize, budget_bytes: usize) -> usize {
-    t_band_now(no, nv, precomputed_block_bytes(no, nv), budget_bytes)
+    let held = precomputed_block_bytes(no, nv);
+    t_band_now(t_per_job_bytes(no, nv), held, budget_bytes)
 }
 
 /// The floor [`ccsd_t_closed_shell`] charges before it allocates: the
@@ -404,23 +406,63 @@ pub struct CsTPlan {
     pub plan: MemoryPlan,
     /// Peak bytes of the setup, before the chemist blocks exist.
     pub setup_bytes: usize,
+    /// `c` values per batched GEMM: [`t_c_batch_width`], or a half of it where
+    /// the budget does not hold a job and three panels of a whole batch.
+    pub c_batch: usize,
+}
+
+/// The `c` batch of a run: the widest of [`t_c_batch_width`] and its halves whose
+/// job and three panels of `ovvv` fit with the tensor recomputed, the tier with
+/// the most beside it, or 1. So the disk and the recompute tier run the same
+/// GEMMs at every budget. Under `storage = "memory"`, the whole tensor instead.
+fn c_batch_within(shape: CsTShape, policy: StoragePolicy, budget_bytes: usize) -> usize {
+    let CsTShape { no, nv, naux, .. } = shape;
+    let row = no.saturating_mul(nv).saturating_mul(nv);
+    let small = small_block_bytes(no, nv);
+    let kept = kept_factor_elems(no, nv, naux).saturating_mul(F64_BYTES);
+    let setup = naux
+        .saturating_mul(setup_width(no, nv))
+        .saturating_mul(F64_BYTES);
+    let fits = |nc: &usize| {
+        let loop_bytes = small.saturating_add(peak_job_bytes(no, nv, *nc));
+        let (rows, loop_bytes) = match policy {
+            StoragePolicy::Memory => (nv, loop_bytes),
+            _ => (
+                nc.saturating_mul(3).min(nv),
+                loop_bytes.saturating_add(kept),
+            ),
+        };
+        let panels = row.saturating_mul(rows).saturating_mul(F64_BYTES);
+        panels.saturating_add(loop_bytes.max(setup)) <= budget_bytes
+    };
+    Grid::new(nv, t_c_batch_width(no, nv))
+        .down_to(1)
+        .map(|g| g.whole(1))
+        .find(fits)
+        .unwrap_or(1)
+}
+
+/// Pairs of the blocks `B_ov`, `B_oo` and `B_vv`.
+fn setup_width(no: usize, nv: usize) -> usize {
+    no.saturating_mul(no.saturating_add(nv))
+        .saturating_add(nv.saturating_mul(nv))
 }
 
 /// Rows per panel when `ovvv` is out of memory: a third of what the loop's
 /// other tensors and a band of [`MIN_BAND_JOBS`] jobs leave (the band never
 /// takes more than half of it). `B_ov` and `B_vv`, which only the recompute
 /// tier keeps, always count, so every tier uses the same height. Whole `c`
-/// batches ([`t_c_batch_width`]), at least one.
-fn t_panel_rows(shape: CsTShape, budget_bytes: usize) -> usize {
+/// batches of `c_batch`, at least one.
+fn t_panel_rows(shape: CsTShape, c_batch: usize, budget_bytes: usize) -> usize {
     let CsTShape { no, nv, naux, .. } = shape;
-    let job = t_per_job_bytes(no, nv);
+    let job = peak_job_bytes(no, nv, c_batch);
     let spare = budget_bytes
         .saturating_sub(small_block_bytes(no, nv))
         .saturating_sub(job)
         .saturating_sub(kept_factor_elems(no, nv, naux).saturating_mul(F64_BYTES));
     let band = job.saturating_mul(MIN_BAND_JOBS - 1).min(spare / 2);
     let three_rows = 3 * F64_BYTES * no * nv * nv;
-    Grid::new(nv, t_c_batch_width(no, nv)).whole((spare - band) / three_rows.max(1))
+    Grid::new(nv, c_batch).whole((spare - band) / three_rows.max(1))
 }
 
 /// f64 of `B_ov` and `B_vv`, which a recomputed `ovvv` is rebuilt from.
@@ -437,22 +479,30 @@ pub fn t_ovvv_panel_reads(panels: usize) -> usize {
 }
 
 /// Decide where `ovvv` and the AO tensor live under `budget_bytes` and the
-/// storage policy. Refuses only when three batches of rows of `ovvv` do not fit beside
-/// the blocks that stay and one job.
+/// storage policy. Refuses only when three rows of `ovvv` do not fit beside
+/// the blocks that stay and one job of a single `c`.
 ///
 /// The setup (AO tensor and dressed blocks) never refuses: the CCSD run whose
 /// amplitudes come in built the same blocks under its own plan. When it is
 /// over the budget even so, its AO tensor is recomputed a few rows at a time.
 pub fn cs_t_plan(shape: CsTShape, budget_bytes: usize) -> Result<CsTPlan, FerricError> {
+    let c_batch = c_batch_within(shape, storage_policy()?, budget_bytes);
+    cs_t_plan_at(shape, c_batch, budget_bytes)
+}
+
+/// [`cs_t_plan`] in batches of `c_batch`.
+fn cs_t_plan_at(
+    shape: CsTShape,
+    c_batch: usize,
+    budget_bytes: usize,
+) -> Result<CsTPlan, FerricError> {
     let CsTShape { no, nv, nbas, naux } = shape;
     let policy = storage_policy()?;
-    let rows = t_panel_rows(shape, budget_bytes);
+    let rows = t_panel_rows(shape, c_batch, budget_bytes);
     let row = no.saturating_mul(nv).saturating_mul(nv);
     let small = small_block_bytes(no, nv) / F64_BYTES;
-    let job = t_per_job_bytes(no, nv) / F64_BYTES;
-    let width = no
-        .saturating_mul(no.saturating_add(nv))
-        .saturating_add(nv.saturating_mul(nv));
+    let job = peak_job_bytes(no, nv, c_batch) / F64_BYTES;
+    let width = setup_width(no, nv);
     let label = format!("closed-shell CCSD(T) (no={no}, nv={nv} spatial)");
     let plan_for = |tiers: &[Tier]| {
         let tier = tiers.first().copied().unwrap_or(Tier::Memory);
@@ -523,7 +573,33 @@ pub fn cs_t_plan(shape: CsTShape, budget_bytes: usize) -> Result<CsTPlan, Ferric
         ao,
         plan,
         setup_bytes: setup.peak_bytes(),
+        c_batch,
     })
+}
+
+/// [`cs_t_plan`] in `live` bytes, with the `c` batch it runs in recorded.
+fn cs_t_run_plan(
+    shape: CsTShape,
+    explicit: Option<usize>,
+    live: usize,
+) -> Result<CsTPlan, FerricError> {
+    let whole = t_c_batch_width(shape.no, shape.nv);
+    plan_numeric_choice(
+        "ccsd-t-c-batch",
+        explicit,
+        live,
+        &|p: Option<&CsTPlan>, bytes| match p {
+            Some(p) => cs_t_plan_at(shape, p.c_batch, bytes),
+            None => cs_t_plan(shape, bytes),
+        },
+        &|p| {
+            let small = p.c_batch < whole;
+            (
+                format!("triples in batches of {} c", p.c_batch),
+                small.then(|| format!("it does not hold a batch of {whole}")),
+            )
+        },
+    )
 }
 
 /// Aux rows of the AO tensor built at a time when the setup is over the
@@ -1276,10 +1352,7 @@ pub fn ccsd_t_closed_shell(
     // bounded separately and is not counted into this floor.
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes);
     let pool = ferric_core::memory::pool::global();
-    let ceiling = match &pool {
-        Some(p) => budget.min(p.available_bytes()),
-        None => budget,
-    };
+    let ceiling = ladder_budget_bytes(cfg.memory_budget_bytes, pool.as_ref());
     let shape = CsTShape {
         no,
         nv,
@@ -1291,7 +1364,8 @@ pub fn ccsd_t_closed_shell(
         ao,
         plan,
         setup_bytes,
-    } = cs_t_plan(shape, ceiling)?;
+        c_batch: nc,
+    } = cs_t_run_plan(shape, cfg.memory_budget_bytes, ceiling)?;
     // HARD charge, held to the end of the function, which is where the blocks
     // die: past the plan there is no smaller way to run.
     let _floor_charge = ferric_core::memory::pool::reserve_global(
@@ -1365,14 +1439,14 @@ pub fn ccsd_t_closed_shell(
     // narrow the band for no reason AND make the soft gate below unreachable
     // by construction (a width derived from `available/2` can never fail to
     // fit in `available`). See the spin-orbital sibling.
-    let held = plan_residents(&plan).saturating_sub(t_per_job_bytes(no, nv));
+    let job = peak_job_bytes(no, nv, nc);
+    let held = plan_residents(&plan).saturating_sub(job);
     let remaining = budget.saturating_sub(held);
     // The None branch calls [`t_band_width`], not an inline copy -- see the
     // spin-orbital sibling for why the single implementation matters. The
     // width is capped at the job count: a wider band holds no more jobs, so
     // charging for it would reserve bytes nothing can use.
-    let chunk_len = t_band_now(no, nv, held, budget);
-    let nc = t_c_batch_width(no, nv);
+    let chunk_len = t_band_now(job, held, budget);
     #[cfg(test)]
     let nc = TEST_NC.with(|c| c.get()).unwrap_or(nc);
     let chunk_len = chunk_len.min(jobs.len()).max(1);
