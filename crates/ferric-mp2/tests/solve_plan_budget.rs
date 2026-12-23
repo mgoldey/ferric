@@ -521,15 +521,19 @@ fn the_pcg_vectors_charge_covers_the_heap_and_disk_keeps_the_bits() {
     let (rg, f_oo) = (&c.rg, &c.f_oo);
     let vector = amplitude_vector_bytes(rg);
     let run = |tier| {
+        // Recorded on the thread that solves, which drops the files.
         peak_counted(|| {
-            solve_ragged_into(rg, 1e-10, 200, tier, |p, first, out, flops| {
-                matvec_indexed_from(rg, f_oo, p, first, out, flops)
+            record_io(|| {
+                solve_ragged_into(rg, 1e-10, 200, tier, |p, first, out, flops| {
+                    matvec_indexed_from(rg, f_oo, p, first, out, flops)
+                })
+                .unwrap()
             })
-            .unwrap()
         })
     };
-    let (held, high) = run(Tier::Memory);
-    let ((moved, low), files) = record_io(|| run(Tier::Disk));
+    let ((held, none), high) = run(Tier::Memory);
+    assert!(none.is_empty(), "{none:?}");
+    let ((moved, files), low) = run(Tier::Disk);
     // At most 17 panels (each two hold over an eighth of the vector), and
     // per iteration four reads and three writes of each: hundreds of calls, not
     // one per pair block.

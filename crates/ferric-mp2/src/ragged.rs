@@ -2802,9 +2802,13 @@ mod tests {
     /// All nine pairs of three occupieds over twelve virtuals, Eq-8 masks of
     /// several sizes, coupled through an off-diagonal `f_oo`.
     fn coupled_system() -> (Ragged, Array2<f64>) {
-        let (no, nv) = (3, 12);
+        coupled_system_of(&[-1.2, -0.9, -0.6])
+    }
+
+    fn coupled_system_of(fo: &[f64]) -> (Ragged, Array2<f64>) {
+        let (no, nv) = (fo.len(), 12);
         let (fo, fv): (Vec<f64>, Vec<f64>) = (
-            vec![-1.2, -0.9, -0.6],
+            fo.to_vec(),
             (0..nv).map(|a| 0.2 + 0.25 * a as f64).collect(),
         );
         let fock = |e: &[f64], c: f64| {
@@ -2960,7 +2964,8 @@ mod tests {
     #[test]
     fn a_panel_is_one_read_or_write_per_vector() {
         use ferric_tensors::store::trace::record_io;
-        let (rg, f_oo) = coupled_system();
+        // 25 blocks: half a buffer, an eighth of a vector, holds several.
+        let (rg, f_oo) = coupled_system_of(&[-1.4, -1.2, -1.0, -0.8, -0.6]);
         let blocks = rg.pairs.len();
         for panel_elems in [usize::MAX, 0] {
             let at = PcgPlace {
