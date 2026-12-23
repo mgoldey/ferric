@@ -121,6 +121,13 @@ env:
   # SkylakeX/Cooperlake DGEMM setup in 0.3.21 (OpenBLAS #3631; see also
   # OpenBLAS #5267). Haswell also keeps the
   # bit-identity tests' goldens, which were taken on Haswell kernels.
+  # NOT for NumPy and SciPy: the OpenBLAS inside their wheels reads the same
+  # variable, and its Haswell DGEMM crashes on AMD CPUs with AVX-512 (PR 844:
+  # SIGSEGV in numpy.linalg.eigh on EPYC 9V74 and 9V45, on the latter shown
+  # without ferric). Every step that runs them sources
+  # scripts/ci-blas-coretype.sh: on those CPUs it gives the variable to the
+  # distro's library alone. That one still needs it on Zen 5 (family 1Ah), which
+  # 0.3.20 does not know: unforced it runs its Barcelona (SSE) kernels there.
   # The 'Runner hardware / BLAS' step below prints the CPU model and the
   # active BLAS/LAPACK alternatives so the next such drift is diagnosable.
   OPENBLAS_CORETYPE: Haswell
@@ -1653,6 +1660,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install -q dist/*.whl -r scripts/ci-pytest-requirements.txt
+          source scripts/ci-blas-coretype.sh python
           python -c "import ferric; print(ferric.build_info())"
           python -m pytest -q -rs -p no:cacheprovider \
             crates/ferric-python/tests/test_api_snapshot.py \
@@ -2081,6 +2089,7 @@ jobs:
           # (right for a dev box, wrong here: zero tests run would read as a
           # pass). Import first so a broken build fails this step loudly.
           uv run --no-sync python -c "import ferric"
+          source scripts/ci-blas-coretype.sh uv run --no-sync python
           FERRIC_CLI="$PWD/target/release/ferric-cli" OPENBLAS_NUM_THREADS=1 \
             uv run --no-sync pytest -m validation crates/ferric-python/tests/ --ignore=crates/ferric-python/tests/test_derivation_scripts.py -q
 
@@ -2789,6 +2798,7 @@ jobs:
           python3 -m venv /tmp/mpi-venv
           /tmp/mpi-venv/bin/pip install --quiet maturin numpy pytest
           VIRTUAL_ENV=/tmp/mpi-venv /tmp/mpi-venv/bin/maturin develop --release --features mpi
+          source scripts/ci-blas-coretype.sh /tmp/mpi-venv/bin/python
           /tmp/mpi-venv/bin/python -m pytest -q \
             crates/ferric-python/tests/test_parallel.py \
             crates/ferric-python/tests/test_mpi_world.py
@@ -3151,6 +3161,7 @@ jobs:
         env:
           FERRIC_REQUIRE_TERF_TABLES: "1"
         run: |
+          source scripts/ci-blas-coretype.sh uv run --no-sync python
           uv run --no-sync pytest crates/ferric-python/tests/ --ignore=crates/ferric-python/tests/test_derivation_scripts.py \
             --cov=ferric --cov-report=lcov:python-ext-coverage.lcov -q
 
@@ -3167,6 +3178,7 @@ jobs:
           FERRIC_TEST_EMITTED_RUST: "1"
           OPENBLAS_NUM_THREADS: "1"
         run: |
+          source scripts/ci-blas-coretype.sh
           uv run --no-sync pytest crates/ferric-python/tests/test_tensor_program.py \
             -k test_emitted_rust_compiles_and_matches -q -rs -p no:cacheprovider
 
@@ -3177,7 +3189,9 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           OPENBLAS_NUM_THREADS: "1"
-        run: uv run --no-sync pytest plugins/avogadro-ferric/tests -q
+        run: |
+          source scripts/ci-blas-coretype.sh
+          uv run --no-sync pytest plugins/avogadro-ferric/tests -q
 
       # NEVER RUN IN CI BEFORE THIS STEP WAS ADDED (2026-12-22), nor tried with
       # these package versions: the first nightly is the notebooks' first run.
@@ -3191,6 +3205,7 @@ jobs:
           FERRIC_RUN_NOTEBOOKS: "1"
         run: |
           set -euo pipefail
+          source scripts/ci-blas-coretype.sh
           uv pip install nbclient==0.11.0 nbformat==5.11.1 ipykernel==7.4.0 py3Dmol==2.5.5
           uv run --no-sync python -c "import ferric, nbclient, nbformat, ipykernel, py3Dmol"
           uv run --no-sync pytest crates/ferric-python/tests/test_notebooks.py -q -rs
@@ -3235,6 +3250,7 @@ jobs:
           OPENBLAS_NUM_THREADS: "1"
         run: |
           set -uo pipefail
+          source scripts/ci-blas-coretype.sh
           WHEEL="$PWD/$(ls dist-abi3/ferric-*-cp310-abi3-*.whl)"
           FILES=(
             test_api_snapshot.py test_build_info.py test_qcschema.py

@@ -17,6 +17,8 @@ PATH="$(dirname "$VPY"):$PATH"
 export PATH
 # The checkout holds the terfc tables: a test that misses them must not skip.
 export FERRIC_REQUIRE_TERF_TABLES=1
+# shellcheck source=scripts/ci-blas-coretype.sh
+source "$(dirname "${BASH_SOURCE[0]}")/ci-blas-coretype.sh" "$VPY" || exit 1
 
 # A crash or a changed result has to be traced to package versions.
 "$VPY" -V
