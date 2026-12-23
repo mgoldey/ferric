@@ -147,7 +147,7 @@ impl<'a> MoPair<'a> {
 /// The blocks of left orbitals (`nright` columns each) the columns of a
 /// dressed `(naux, nleft·nright)` factor are cut in: whole orbitals, at least
 /// [`MIN_FREE_EXTENT`] columns.
-pub(crate) fn dress_grid(nleft: usize, nright: usize) -> Grid {
+pub fn dress_grid(nleft: usize, nright: usize) -> Grid {
     Grid::of_items(nleft, nright, MIN_FREE_EXTENT)
 }
 
