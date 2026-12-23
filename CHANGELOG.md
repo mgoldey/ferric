@@ -40,6 +40,19 @@ the files only.
   `"frequencies"`.** The per-geometry SCFs of those runs do not carry the key;
   it used to be ignored with a warning. Python already refused
   `scf_ri_k_local` there.
+- **The CLI refuses a key the run does not read**, such as `[mp2] c_os` with
+  `rimp2` or `[mp2] auxbasis` with `pdep-rpa` (its key is `[rpa] auxbasis`), and
+  names the run that reads it. Most were ignored silently. An unread key written
+  at its default value has no effect: the run warns and goes on.
+- **Correlated methods refuse a reference with fractional occupations**
+  (`smearing_sigma`), and those that need a positive gap (RPA, GW, BSE,
+  closed-shell TDDFT, Laplace and local MP2, MP2 gradients and polarizabilities)
+  refuse one without it. MP2, MP3 and coupled cluster run without a gap and warn
+  about small or negative denominators; open-shell TDDFT runs and warns.
+- **A closed-shell SCF gradient is refused when the converged occupations are
+  fractional.** It took the lowest orbitals as fully occupied, which is not the
+  derivative of the energy there. Smearing or maximum overlap with whole
+  occupations runs as before.
 - **ADC(3) counts the Davidson's block of trial vectors in its memory check.**
   The vectors beside the subspace were allocated uncounted. A job whose product
   is its largest working set now needs a larger `[memory] budget_gb` than the
@@ -544,6 +557,11 @@ the files only.
   `A + B` of the channel they use share a zero mode, its amplitude depends on how
   the zero is reached: SO2 of OH/STO-3G spans 47 mEh. The refusal says so. dRPA,
   SOSEX, RPAx, RPAx-I, RPAx-II and RPAX2 are not affected.
+- **Open-shell SCF with fitted exchange on a GPU: the exchange tensor keeps its
+  f64 copy.** The build for the starting guess ran outside the mixed-precision
+  ladder and uploaded the tensor in f32 only, so the ladder's f64 exchange builds
+  could not use the device. Converged energies are unchanged to rounding.
+
 - **A failed write of a scratch file stops the run.** An error while the
   written pages of a disk-backed tensor went to disk (a full disk, an I/O
   error) was ignored, and the lost rows then read back as zeros, so the run

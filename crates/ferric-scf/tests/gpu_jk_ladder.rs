@@ -315,7 +315,12 @@ fn scf(sys: &System, arm: Arm, k: Kernels) -> Run {
         Kind::Rohf => solve_rohf(&ctx, &sys.mol, &sys.obs, op, &bounds, &cfg),
     }
     .unwrap_or_else(|e| panic!("{} {arm:?}: {e:?}", sys.label));
-    assert!(res.converged, "{} {arm:?}: not converged", sys.label);
+    // The two-way mutant may stall for good: its test reads the iteration count.
+    assert!(
+        res.converged || arm == Arm::TwoWay,
+        "{} {arm:?}: not converged",
+        sys.label
+    );
     Run {
         res,
         ladder: counters(LadderSite::Jk).since(&l0),
@@ -990,9 +995,9 @@ fn open_shell_ladder_exits_in_f64() {
 /// returning to mixed and the SCF stalled. With it the mixed SCF converges
 /// within a few iterations of the f64 one, and its energy within the f64 bar.
 /// The iteration counts are MEASUREMENTS on this device (GTX 1080; this file's
-/// `density_conv` 1e-9): f64 16, ladder 17, two-way 53 (173 before the
-/// factored first build: the stalled mutant's count is chaotic, it hangs on
-/// the last bits of K). The bounds leave slack on both sides: ladder ≤ f64 +
+/// `density_conv` 1e-9): f64 14, ladder 17, two-way not converged after 200.
+/// The stalled mutant's count is chaotic (53 and 173 in earlier versions): it
+/// hangs on the last bits of K. The bounds leave slack on both sides: ladder ≤ f64 +
 /// 10, two-way ≥ 2·f64 and ≥ ladder + 10.
 #[test]
 fn a_diffuse_basis_does_not_stall_the_ladder_and_the_two_way_mutant_does() {

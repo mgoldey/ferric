@@ -217,6 +217,34 @@ pub fn refuse_ungapped(
     }
 }
 
+/// For a method that needs no gap (a response eigenproblem): a warning on
+/// stderr (rank 0) for each spin with an occupied orbital at or above a
+/// virtual one, whose excitations into it have negative energies.
+///
+/// # Errors
+///
+/// A reference without the orbitals its electron count needs.
+pub fn warn_ungapped(mol: &Molecule, scf: &ScfResult, who: &str) -> Result<(), FerricError> {
+    for b in spin_blocks(mol, scf, who)? {
+        let (occ, vir) = b.eps.split_at(b.nocc);
+        if occ.is_empty() || vir.is_empty() {
+            continue;
+        }
+        let Some((homo, lumo)) = ungapped(occ, vir) else {
+            continue;
+        };
+        if ferric_core::parallel::ParallelContext::default().is_root() {
+            eprintln!(
+                "WARNING: {who}: the reference is not aufbau: the highest occupied {} orbital \
+                 ({homo:.6} Ha) lies at or above the lowest virtual one ({lumo:.6} Ha). \
+                 Excitations to states below the reference have negative energies",
+                b.label
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The checks of a method that divides by `ε_i + ε_j − ε_a − ε_b` without
 /// needing its sign (MP2, coupled cluster), for the method `who`:
 /// [`require_occupied_first`]; the `frozen_core` orbitals are core orbitals

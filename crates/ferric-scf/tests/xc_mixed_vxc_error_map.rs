@@ -116,6 +116,8 @@ fn a_meta_gga_never_runs_mixed() {
 fn loose_cfg() -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_xc("PBE")
+        // The grid of the evaluator the UKS test rebuilds V_xc on.
+        .with_dft_grid(AtomicGridConfig::default())
         .with_density_conv(LOOSE_CONV)
         .with_energy_conv(1e-2)
         .with_df_j_aux(ferric_scf::options::AuxBasis::Off);

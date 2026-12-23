@@ -859,10 +859,10 @@ pub(crate) fn parse_relativistic(
 ///     an unset ri_j_precision is "f64" (an explicit one is kept), so pass
 ///     ri_j_precision="f64" to energy-only runs that must lie on the same
 ///     surface (finite differences, line searches). An unconverged SCF raises
-///     RuntimeError. ValueError before the SCF: symmetry=True / irrep_nelec,
-///     a fock_hook without fock_hook_grad, smearing_sigma, mom_after_iter, and
-///     the COSX setups the gradient cannot differentiate. Ghost atoms raise
-///     RuntimeError.
+///     RuntimeError, and so do occupations smearing_sigma leaves fractional.
+///     ValueError before the SCF: symmetry=True / irrep_nelec, a fock_hook
+///     without fock_hook_grad, and the COSX setups the gradient cannot
+///     differentiate. Ghost atoms raise RuntimeError.
 ///
 ///     fock_hook_grad=grad (with fock_hook and with_gradient=True; otherwise
 ///     ValueError): grad(D, mol) returns the hook's EXPLICIT nuclear derivative
@@ -1214,10 +1214,9 @@ pub(crate) enum ScfGradientKind {
 /// derivative of the reported energy. Refused before the SCF: a `fock_hook`
 /// whose settings the hooked solve refuses
 /// ([`ferric_scf::rhf::validate_fock_hook`]); for RHF, `symmetry=True` /
-/// `irrep_nelec` (the result lives in the symmetry frame); and what
-/// `preflight_cosx_*` refuses (closed-shell smearing and MOM occupations, a
-/// COSX setup the gradient cannot differentiate). A COSX final-grid pass is dropped
-/// (`gradient_task_config`), so the energy and gradient share the SCF grid.
+/// `irrep_nelec` (the result lives in the symmetry frame); and a COSX setup
+/// the gradient cannot differentiate (`preflight_cosx_*`). A COSX final-grid
+/// pass is dropped (`gradient_task_config`), so the energy and gradient share the SCF grid.
 pub(crate) fn scf_gradient_config(
     who: &str,
     kind: ScfGradientKind,

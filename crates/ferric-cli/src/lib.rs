@@ -219,6 +219,23 @@ fn warn_if_epistemically_unproven(method: &str) {
     }
 }
 
+/// Warn (stderr and the run log's `warning` note) about the keys the input
+/// writes at their default that the run does not read.
+fn warn_unused_default_keys(cfg: &Config) {
+    let Some(text) = key_table::unused_defaults_warning(cfg) else {
+        return;
+    };
+    if ParallelContext::default().is_root() {
+        eprintln!("warning: {text}");
+    }
+    if let Some(rl) = ferric_scf::runlog::log() {
+        rl.note(
+            "warning",
+            serde_json::json!({ "kind": "unused_default_keys", "text": text }),
+        );
+    }
+}
+
 /// Warn (stderr and the run log's `warning` note) about an explicit
 /// `[scf] density_conv` that loosens a correlated gradient's reference.
 fn warn_loose_gradient_density_conv(cfg: &Config) {
@@ -1387,6 +1404,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
             }),
         );
     }
+    warn_unused_default_keys(&cfg);
     warn_loose_gradient_density_conv(&cfg);
     warn_gc_rotation_without_four_centre(&cfg, &rhf_config, mol.multiplicity > 1);
 
@@ -4119,7 +4137,7 @@ fn run_att_rimp2(
         run_att_rimp2_terfc(cfg, bs, &dfbs, aux_name, result, budget_bytes, scf_cert)?;
         return Ok(());
     }
-    let omega_ang_inv = cfg.mp2.omega.unwrap_or(0.420);
+    let omega_ang_inv = cfg.mp2.omega_per_angstrom();
     let att_config = AttenuatedMp2Config {
         omega: omega_ang_inv * ferric_core::units::BOHR_INV_PER_ANG_INV,
         scaling: 1.0,
@@ -4288,15 +4306,15 @@ fn run_rs_mp2_rpa(
         };
         return run_rs_mp2_rpa_scan(&ctx);
     }
-    let omega_ang_inv = cfg.mp2.omega.unwrap_or(0.420);
-    let formulation = match cfg.mp2.formulation.as_deref().unwrap_or("delta-lr") {
+    let omega_ang_inv = cfg.mp2.omega_per_angstrom();
+    let formulation = match cfg.mp2.formulation_name() {
         "delta-lr" => ferric_rpa::RsMp2RpaFormulation::DeltaLr,
         "coupled-rings" => ferric_rpa::RsMp2RpaFormulation::CoupledRings,
         other => {
             return Err(CliError::msg(format!("unknown [mp2] formulation = \"{other}\"; expected \"delta-lr\" or \"coupled-rings\"")));
         }
     };
-    let attenuator = match cfg.mp2.attenuator.as_deref().unwrap_or("erf") {
+    let attenuator = match cfg.mp2.attenuator_name() {
         "erf" => ferric_rpa::rs_mp2_rpa::Attenuator::Erf,
         "terf" => ferric_rpa::rs_mp2_rpa::Attenuator::Terf,
         other => {
@@ -4742,10 +4760,7 @@ fn rs_scan_formulations(cfg: &Config) -> Result<Vec<ferric_rpa::RsMp2RpaFormulat
     };
     match &cfg.mp2.formulations {
         Some(v) => v.iter().map(|f| parse(f, "formulations entry")).collect(),
-        None => Ok(vec![parse(
-            cfg.mp2.formulation.as_deref().unwrap_or("delta-lr"),
-            "formulation =",
-        )?]),
+        None => Ok(vec![parse(cfg.mp2.formulation_name(), "formulation =")?]),
     }
 }
 
@@ -4756,7 +4771,7 @@ fn rs_scan_attenuator(
     cfg: &Config,
 ) -> Result<(ferric_rpa::rs_mp2_rpa::Attenuator, bool), CliError> {
     use ferric_rpa::rs_mp2_rpa::Attenuator;
-    match cfg.mp2.attenuator.as_deref().unwrap_or("erf") {
+    match cfg.mp2.attenuator_name() {
         "erf" => Ok((Attenuator::Erf, false)),
         "terf" => Ok((Attenuator::Terf, false)),
         "both" => Ok((Attenuator::Terf, true)),
@@ -4812,7 +4827,7 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
         .mp2
         .omega_scan
         .clone()
-        .unwrap_or_else(|| vec![cfg.mp2.omega.unwrap_or(0.420)]);
+        .unwrap_or_else(|| vec![cfg.mp2.omega_per_angstrom()]);
     let r0_ang = cfg
         .mp2
         .r0
@@ -7015,7 +7030,7 @@ fn run_omega_ri_cdd(
     let cdd_cfg = OmegaRiCddConfig {
         fit: cfg.ri_fit().map_err(CliError::msg)?,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
-        n_quad: cfg.mp2.n_quad.unwrap_or(7),
+        n_quad: cfg.mp2.laplace_points(),
         orbitals: PseudoOrbitals::Cholesky {
             tol: cfg.mp2.cdd_tol.unwrap_or(0.0),
         },
@@ -7090,7 +7105,7 @@ fn run_laplace_mp2(
         .unwrap_or(config::DEFAULT_CORRELATION_AUX);
     let aux_bs = basis::bundled(aux_name)?;
     let dfbs = sys.prepare_aux(&aux_bs)?;
-    let n_quad = cfg.mp2.n_quad.unwrap_or(7);
+    let n_quad = cfg.mp2.laplace_points();
     let lap_result = laplace_ri_mp2_on(
         &dfbs,
         result,
@@ -7183,7 +7198,7 @@ fn run_laplace_sos_mp2(
     let sos_cfg = SosMp2Config {
         c_os: cfg.mp2.c_os.unwrap_or(1.3),
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
-        n_quad: cfg.mp2.n_quad.unwrap_or(7),
+        n_quad: cfg.mp2.laplace_points(),
         memory_budget_bytes: budget_bytes,
         domain_cutoff_bohr: cfg.mp2.domain_cutoff_bohr,
     };
@@ -7282,7 +7297,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
         quadrature: QuadratureConfig {
             scheme,
             n_points: cfg.rpa.n_quad.unwrap_or(20),
-            u0: cfg.rpa.u0.unwrap_or(0.5),
+            u0: cfg.rpa.quadrature_scale(),
         },
         sternheimer: SternheimerConfig::default(),
         run_diagnostics: cfg.rpa.run_diagnostics,
@@ -7389,12 +7404,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
         );
     }
     if let Some(prefix) = cfg.rpa.export_eigpot_prefix.as_deref() {
-        let d = ferric_export::pdep_bundle::EigpotCubeSpec::default();
-        let spec = ferric_export::pdep_bundle::EigpotCubeSpec {
-            spacing: cfg.rpa.cube_spacing.unwrap_or(d.spacing),
-            margin: cfg.rpa.cube_margin.unwrap_or(d.margin),
-            count: cfg.rpa.export_eigpot_count.unwrap_or(d.count),
-        };
+        let spec = eigpot_cube_spec(&cfg.rpa);
         ferric_export::pdep_bundle::export_eigenpotential_cubes(
             prefix,
             &spec,
@@ -7435,10 +7445,21 @@ fn print_pdep_route_and_modes(r: &ferric_rpa::PdepRpaResult) {
     }
 }
 
+/// The `[rpa]` cube keys, unset ones at the exporter's defaults.
+pub(crate) fn eigpot_cube_spec(r: &config::RpaCfg) -> ferric_export::pdep_bundle::EigpotCubeSpec {
+    let d = ferric_export::pdep_bundle::EigpotCubeSpec::default();
+    ferric_export::pdep_bundle::EigpotCubeSpec {
+        spacing: r.cube_spacing.unwrap_or(d.spacing),
+        margin: r.cube_margin.unwrap_or(d.margin),
+        count: r.export_eigpot_count.unwrap_or(d.count),
+    }
+}
+
 /// The `[rpa]` property switches as a [`ferric_rpa::property_bundle::PdepPropertyRequest`]
 /// (every `compute_*` defaults on except the ESP surface shell).
-fn pdep_property_request(cfg: &Config) -> ferric_rpa::property_bundle::PdepPropertyRequest {
-    let r = &cfg.rpa;
+pub(crate) fn pdep_property_request(
+    r: &config::RpaCfg,
+) -> ferric_rpa::property_bundle::PdepPropertyRequest {
     let d = ferric_rpa::property_bundle::PdepPropertyRequest::default();
     ferric_rpa::property_bundle::PdepPropertyRequest {
         esp: r.compute_esp.unwrap_or(d.esp),
@@ -7479,7 +7500,7 @@ fn export_pdep_npz_bundle(
     // REQUESTED-and-failed set, rather than counting absent fields in the
     // finished bundle, keeps a deliberately disabled property
     // (`compute_c6 = false`) from reading as a failure.
-    let props = compute_pdep_properties(inputs, &pdep_property_request(cfg), &mut StdReporter)
+    let props = compute_pdep_properties(inputs, &pdep_property_request(&cfg.rpa), &mut StdReporter)
         .map_err(|e| match e {
             PropertyBundleError::Config(e) => {
                 CliError::verbatim(format!("config error: [rpa] {e}"))
@@ -7517,7 +7538,7 @@ fn export_pdep_npz_bundle(
     // `alpha_atomic` on 476 of 500 molecules that way). The file is still
     // written before this check: a partial bundle is salvageable. Only the
     // exit status changes.
-    let allow_partial = cfg.rpa.allow_partial_npz.unwrap_or(false);
+    let allow_partial = cfg.rpa.allows_partial_npz();
     let n_failed = props.gaps.len() + usize::from(write_failed);
     // `allow_partial_npz` accepts gaps in a bundle that was written; a bundle
     // that was not written at all is always an error.
@@ -7628,10 +7649,6 @@ fn gw_configs(
         .rpa
         .parse_quadrature()
         .map_err(|e| CliError::verbatim(format!("config error: {e}")))?;
-    let gw_method = cfg
-        .gw
-        .parse_method()
-        .map_err(|e| CliError::verbatim(format!("config error: {e}")))?;
     // frozen_core must match between the PDEP (W) build and the GW self-
     // energy (Σ) build for self-consistency (see GwConfig::frozen_core
     // doc). [gw].frozen_core is the source of truth when set; otherwise
@@ -7651,7 +7668,7 @@ fn gw_configs(
             // GW's own default (40), not pdep-rpa's 20: see
             // ferric_gw::DEFAULT_N_QUAD for the calibration.
             n_points: cfg.rpa.n_quad.unwrap_or(ferric_gw::DEFAULT_N_QUAD),
-            u0: cfg.rpa.u0.unwrap_or(0.5),
+            u0: cfg.rpa.quadrature_scale(),
         },
         sternheimer: SternheimerConfig::default(),
         run_diagnostics: cfg.rpa.run_diagnostics,
@@ -7668,24 +7685,16 @@ fn gw_configs(
         need_inv_dielectric_freq: true,
         need_eigenvalues_freq: true,
     };
-    let (qp_continuation, contour_max_w_evals) = cfg
-        .gw
-        .parse_continuation()
-        .map_err(|e| CliError::verbatim(format!("config error: {e}")))?;
     let gw_cfg = ferric_gw::GwConfig {
-        method: gw_method,
-        qp_mos: cfg.gw.qp_mos.map(|[lo, hi]| lo..hi),
-        max_ev_iter: cfg.gw.max_ev_iter.unwrap_or(20),
-        ev_conv_thresh: cfg.gw.ev_conv_thresh.unwrap_or(1e-4),
-        pade_npts: cfg.gw.pade_npts.unwrap_or(0),
-        qp_newton_damp: cfg.gw.qp_newton_damp.unwrap_or(1.0),
-        qp_continuation,
-        contour_max_w_evals,
         frozen_core: gw_frozen_core,
         memory_budget_bytes: budget_bytes,
         // Reuse the single CLI-wide `--verbose`/`-v` flag / `[scf]
         // verbose` TOML key rather than adding a parallel `[gw] verbose`.
         verbose: cfg.scf.verbose,
+        ..cfg
+            .gw
+            .solver_config()
+            .map_err(|e| CliError::verbatim(format!("config error: {e}")))?
     };
     Ok((rpa_cfg, gw_cfg))
 }
@@ -7718,7 +7727,7 @@ fn bse_tda_pdep_config(
         quadrature: QuadratureConfig {
             scheme,
             n_points: cfg.rpa.n_quad.unwrap_or(20),
-            u0: cfg.rpa.u0.unwrap_or(0.5),
+            u0: cfg.rpa.quadrature_scale(),
         },
         sternheimer: SternheimerConfig::default(),
         run_diagnostics: cfg.rpa.run_diagnostics,
@@ -8156,7 +8165,7 @@ fn run_tdhf_static_polarizability(
         .frozen_core
         .unwrap_or(cfg.rpa.frozen_core)
         .resolve(mol);
-    let scissor = cfg.gw.scissor.unwrap_or(0.0);
+    let scissor = cfg.gw.scissor_shift();
     cfg.rpa.warn_unused_conv_thresh();
     let rpa_cfg = PdepRpaConfig {
         frozen_core,
@@ -8165,7 +8174,7 @@ fn run_tdhf_static_polarizability(
         quadrature: QuadratureConfig {
             scheme,
             n_points: cfg.rpa.n_quad.unwrap_or(20),
-            u0: cfg.rpa.u0.unwrap_or(0.5),
+            u0: cfg.rpa.quadrature_scale(),
         },
         sternheimer: SternheimerConfig::default(),
         run_diagnostics: cfg.rpa.run_diagnostics,
@@ -8656,25 +8665,16 @@ fn run_frequencies_correlated(
             "[dft] dispersion is not applied to method.kind = \"{method}\" frequencies"
         )));
     }
-    let mut fcfg = FrequencyConfig {
+    let fcfg = FrequencyConfig {
         fd_resume,
-        ..FrequencyConfig::default()
+        ..cfg.frequencies.stencil_config().map_err(CliError::msg)?
     };
-    if let Some(d) = cfg.frequencies.delta {
-        if !(d.is_finite() && d > 0.0) {
-            return Err(CliError::msg(format!(
-                "[frequencies] delta must be finite and > 0 (got {d})"
-            )));
-        }
-        fcfg.delta = d;
-    }
-    fcfg.scf_warm_start = cfg.frequencies.scf_warm_start.unwrap_or(false);
 
     // (E, dE/dR) at a geometry, and the certificate's gradient label.
     let (mut surface, label) = surface(run)?;
 
     // Refuse a bad thermochemistry key or an IR request before any SCF.
-    thermo_ir::thermo_config(cfg)?;
+    thermo_ir::thermo_config(&cfg.frequencies)?;
     thermo_ir::ir_requested(method, cfg, None)?;
     // `[scf] df_guess = false` turns the displaced SCFs' density-fitted
     // pre-stage off (`ScfWarmStart::with_df_guess`).
@@ -8746,7 +8746,7 @@ fn run_frequencies(
     rhf_config: &RhfConfig,
     budget_bytes: Option<usize>,
 ) -> Result<(), CliError> {
-    use ferric_scf::frequencies::{FrequencyConfig, HessianMethod};
+    use ferric_scf::frequencies::FrequencyConfig;
 
     let resume_scf = geom_resume::ResumeScf {
         method,
@@ -8781,29 +8781,15 @@ fn run_frequencies(
         }
     };
 
-    let mut fcfg = FrequencyConfig {
+    let fcfg = FrequencyConfig {
         reference,
+        hessian: cfg.frequencies.hessian_method().map_err(CliError::msg)?,
         fd_resume,
-        ..Default::default()
+        ..cfg.frequencies.stencil_config().map_err(CliError::msg)?
     };
-    if let Some(d) = cfg.frequencies.delta {
-        if !(d.is_finite() && d > 0.0) {
-            return Err(CliError::msg(format!(
-                "[frequencies] delta must be finite and > 0 (got {d})"
-            )));
-        }
-        fcfg.delta = d;
-    }
-    if let Some(w) = cfg.frequencies.scf_warm_start {
-        fcfg.scf_warm_start = w;
-    }
-    if let Some(h) = cfg.frequencies.hessian.as_deref() {
-        fcfg.hessian = HessianMethod::parse_config_str(h)
-            .map_err(|e| CliError::msg(format!("[frequencies] hessian: {e}")))?;
-    }
 
     // Refuse a bad thermochemistry key before any SCF.
-    thermo_ir::thermo_config(cfg)?;
+    thermo_ir::thermo_config(&cfg.frequencies)?;
     let (res, at_reference) =
         frequencies_maybe_dispersion(cfg, ctx, mol, bs, op, rhf_config, &fcfg)?;
 
@@ -9412,7 +9398,7 @@ fn rpa_gradient_setup(
         quadrature: QuadratureConfig {
             scheme,
             n_points: cfg.rpa.n_quad.unwrap_or(16),
-            u0: cfg.rpa.u0.unwrap_or(0.5),
+            u0: cfg.rpa.quadrature_scale(),
         },
         sternheimer: SternheimerConfig::default(),
         run_diagnostics: false,
@@ -9458,21 +9444,7 @@ fn run_optimize(
     rhf_config: &RhfConfig,
     budget_bytes: Option<usize>,
 ) -> Result<(), CliError> {
-    let (initial_hessian, trust_update) = cfg.optimize.search_options()?;
     let opt_config = OptimizeConfig {
-        max_steps: cfg.optimize.max_steps.unwrap_or(100),
-        g_max_thresh: cfg.optimize.g_max_thresh.unwrap_or(4.5e-4),
-        g_rms_thresh: cfg.optimize.g_rms_thresh.unwrap_or(3.0e-4),
-        e_conv: cfg.optimize.e_conv.unwrap_or(1e-6),
-        trust_radius: cfg.optimize.trust_radius.unwrap_or(0.1),
-        initial_hessian,
-        trust_update,
-        coord_system: match cfg.optimize.coordinates.as_deref() {
-            None => Default::default(),
-            Some(s) => crate::config::parse_coord_system(s)
-                .map_err(|e| CliError::verbatim(format!("error in [optimize]: {e}")))?,
-        },
-        scf_warm_start: cfg.optimize.scf_warm_start.unwrap_or(true),
         restart: geom_resume::optimize_restart(
             cfg,
             toml_path,
@@ -9485,6 +9457,7 @@ fn run_optimize(
                 rhf_config,
             },
         )?,
+        ..cfg.optimize.search_config()?
     };
     if let Err(e) = ferric_scf::optimize::refuse_internal_coordinates_in_fixed_frame(
         opt_config.coord_system,
@@ -10196,7 +10169,7 @@ fn att_rimp2_gradient_config(
     budget_bytes: Option<usize>,
 ) -> AttenuatedMp2Config {
     AttenuatedMp2Config {
-        omega: cfg.mp2.omega.unwrap_or(0.420) * ferric_core::units::BOHR_INV_PER_ANG_INV,
+        omega: cfg.mp2.omega_per_angstrom() * ferric_core::units::BOHR_INV_PER_ANG_INV,
         scaling: 1.0,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         screen_thresh: None,
