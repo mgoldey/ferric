@@ -119,6 +119,17 @@ pub fn screened_cache_bytes(n_states: usize, n_act: usize, n_quad: usize) -> usi
         .saturating_mul(F64_BYTES)
 }
 
+/// One batch of `sigma::screened_elements_rows`, `batch` states wide: the
+/// gathered `V` and the product `W̃·V` of `(m_modes, batch·n_act)`, and the
+/// batch's elements at every frequency with one column of them.
+pub fn screened_batch_bytes(m_modes: usize, batch: usize, n_act: usize, n_quad: usize) -> usize {
+    m_modes
+        .saturating_mul(2)
+        .saturating_add(n_quad.saturating_add(1))
+        .saturating_mul(batch.max(1).saturating_mul(n_act))
+        .saturating_mul(F64_BYTES)
+}
+
 /// The dense BSE/TDHF `A` (and, off-TDA, `B`) matrices, shape `(nov, nov)`.
 ///
 /// `n_matrices` is how many are co-resident: 1 for TDA, 2 for the full
