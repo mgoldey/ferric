@@ -423,7 +423,7 @@ The text also has 2205 distinct backticked snake_case names that are not in this
 | `ferric-gw/src/sigma.rs::run_evgw0` | function | [20.6](20-gw-bse/06-eigenvalue-self-consistency.md) |
 | `ferric-gw/src/sigma.rs::run_evgw0_impl` | function | [20.6](20-gw-bse/06-eigenvalue-self-consistency.md) |
 | `ferric-gw/src/sigma.rs::run_g0w0` | function | [20.3](20-gw-bse/03-correlation-self-energy.md) |
-| `ferric-gw/src/sigma.rs::screened_elements_rows` | function | [20.2](20-gw-bse/02-screened-interaction.md) |
+| `ferric-gw/src/sigma.rs::screened_rows_by` | function | [20.2](20-gw-bse/02-screened-interaction.md) |
 | `ferric-gw/src/sigma.rs::sigma_c_at_z` | function | [20.3](20-gw-bse/03-correlation-self-energy.md) |
 | `ferric-gw/src/sigma.rs::sigma_c_at_z_product` | function | [20.3](20-gw-bse/03-correlation-self-energy.md), [20.5](20-gw-bse/05-continuation-and-qp-equation.md) |
 | `ferric-gw/src/sigma.rs::sigma_c_from_screened` | function | [20.3](20-gw-bse/03-correlation-self-energy.md) |
