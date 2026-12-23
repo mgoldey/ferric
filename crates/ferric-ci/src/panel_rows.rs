@@ -22,11 +22,11 @@ pub(crate) fn panelled_bytes(want: &StoreWant) -> usize {
 /// reads `w` rows at a time, `want(w)` the tensor; `later_bytes` is the least
 /// that has to stay free of both for what the run allocates under its own
 /// plan afterwards (a CI solve, the RDMs), which decides with them but is not
-/// in the returned plan. `(rows, align)` and `explicit` are those of
+/// in the returned plan. `(rows, align, min)` and `explicit` are those of
 /// [`panel_rows`].
 pub(crate) fn place(
     site: &'static str,
-    shape: (usize, usize),
+    shape: (usize, usize, usize),
     explicit: Option<usize>,
     (plan_for, later_bytes): (impl Fn(usize) -> MemoryPlan, usize),
     want: impl Fn(usize) -> StoreWant,
@@ -54,13 +54,14 @@ pub(crate) fn place(
 /// Rows per panel, at most `rows` and a multiple of `align` below that, of a
 /// run whose peak is `peak(w)` bytes at `w` rows per panel. All the rows when
 /// the numeric budget of `explicit` holds the run that way, else the widest
-/// panel it holds: a panel cuts sums over the first index, so its width comes
-/// from the shape and the budget. `live_bytes` can only narrow it, where the
+/// panel it holds. `align` rows are one block of the products over the first
+/// index, so panels of whole blocks move no bit; a budget below one block gives
+/// a narrower panel, at least `min` rows, which does. `live_bytes` can only narrow it, where the
 /// run would otherwise be refused, and that is recorded as a change
 /// ([`choices`]).
 pub(crate) fn panel_rows(
     site: &'static str,
-    (rows, align): (usize, usize),
+    (rows, align, min): (usize, usize, usize),
     (explicit, live_bytes): (Option<usize>, usize),
     peak: impl Fn(usize) -> usize,
 ) -> usize {
@@ -68,7 +69,8 @@ pub(crate) fn panel_rows(
     let align = align.clamp(1, rows);
     let at = |bytes: usize| match widest_fitting(rows, |w| peak(w) <= bytes) {
         w if w >= rows => rows,
-        w => (w / align * align).max(align),
+        w if w < align => w.max(min).max(1),
+        w => w / align * align,
     };
     let budget = resolve_numeric_budget(explicit);
     let (want, live) = (at(budget.bytes), at(live_bytes));
@@ -110,7 +112,7 @@ mod tests {
         // when it is cut.
         let peak = |w: usize| 100 + if w >= 40 { 400 } else { (20 * w).min(400) };
         let at =
-            |set: usize, live: usize| panel_rows("test-rows", (40, 4), (Some(set), live), peak);
+            |set: usize, live: usize| panel_rows("test-rows", (40, 4, 4), (Some(set), live), peak);
         assert_eq!(at(500, 1 << 20), 40);
         // 499 - 100 bytes hold 19 rows twice: 16 with the alignment.
         assert_eq!(at(499, 1 << 20), 16);
