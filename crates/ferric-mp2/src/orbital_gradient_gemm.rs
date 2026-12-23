@@ -238,13 +238,7 @@ pub(crate) fn charge_pair_scratch(
 }
 
 /// `out = p·A − q·Aᵀ + p·Bᵀ − q·B` for square `nvir × nvir` blocks.
-fn pair_combination(
-    out: &mut Array2<f64>,
-    a: ArrayView2<'_, f64>,
-    b: ArrayView2<'_, f64>,
-    p: f64,
-    q: f64,
-) {
+fn pair_combination(out: &mut Array2<f64>, [a, b]: [ArrayView2<'_, f64>; 2], p: f64, q: f64) {
     Zip::from(out)
         .and(&a)
         .and(a.t())
@@ -260,10 +254,10 @@ fn pair_combination(
 ///   Γ_k = alpha · Σ_j B_j · M_kjᵀ,   M_kj = p·A_kj − q·A_kjᵀ + p·A_jkᵀ − q·A_jk
 /// ```
 ///
-/// where `A_kj = block(k, j)` is an `nvir × nvir` amplitude block and
+/// where `[A_kj, A_jk] = pair(k, j)` are `nvir × nvir` amplitude blocks and
 /// `B_j = b.bov_occ(j)`. One task per `k`, the `j` sum in order inside it.
 pub(crate) fn pair_gamma_rows<'t>(
-    block: &(impl Fn(usize, usize) -> ArrayView2<'t, f64> + Sync),
+    pair: &(impl Fn(usize, usize) -> [ArrayView2<'t, f64>; 2] + Sync),
     p: f64,
     q: f64,
     alpha: f64,
@@ -271,14 +265,14 @@ pub(crate) fn pair_gamma_rows<'t>(
     gamma: ArrayViewMut2<'_, f64>,
 ) {
     assert_eq!(gamma.nrows(), b.nocc, "pair_gamma_rows: gamma");
-    pair_gamma_rows_from(0, block, p, q, alpha, b, gamma);
+    pair_gamma_rows_from(0, pair, p, q, alpha, b, gamma);
 }
 
 /// The rows `k0..k0 + gamma.nrows()` of [`pair_gamma_rows`]: each row is the
 /// same task as there, so a batch of rows gives the same bits as the whole.
 pub(crate) fn pair_gamma_rows_from<'t>(
     k0: usize,
-    block: &(impl Fn(usize, usize) -> ArrayView2<'t, f64> + Sync),
+    pair: &(impl Fn(usize, usize) -> [ArrayView2<'t, f64>; 2] + Sync),
     p: f64,
     q: f64,
     alpha: f64,
@@ -302,7 +296,7 @@ pub(crate) fn pair_gamma_rows_from<'t>(
                     .expect("gamma row is contiguous");
                 let mut m = Array2::<f64>::zeros((nvir, nvir));
                 for j in 0..nocc {
-                    pair_combination(&mut m, block(k, j), block(j, k), p, q);
+                    pair_combination(&mut m, pair(k, j), p, q);
                     gemm(alpha, &b.bov_occ(j), &m.t(), 1.0, &mut g);
                 }
             });
@@ -371,12 +365,12 @@ pub(crate) fn contract_vv_gamma(
 ///   N_ij = p·A_ij − q·A_ji + p·A_jiᵀ − q·A_ijᵀ
 /// ```
 ///
-/// with `A_ij = block(i, j)` (`nvir × nvir`) and `ooov[(i,k),(j,y)] = (ik|jy)`.
+/// with `[A_ij, A_ji] = pair(i, j)` (`nvir × nvir`) and `ooov[(i,k),(j,y)] = (ik|jy)`.
 // Two coefficient pairs plus the block source, the integrals and the target
 // are all distinct inputs.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pair_ooov_term<'t>(
-    block: &(impl Fn(usize, usize) -> ArrayView2<'t, f64> + Sync),
+    pair: &(impl Fn(usize, usize) -> [ArrayView2<'t, f64>; 2] + Sync),
     p: f64,
     q: f64,
     alpha: f64,
@@ -391,7 +385,7 @@ pub(crate) fn pair_ooov_term<'t>(
     for j in 0..nocc {
         // N_ij = p·A_ij − q·A_ijᵀ + p·A_jiᵀ − q·A_ji, the same combination as
         // M_kj in `pair_gamma_rows` with (k, j) -> (i, j).
-        pair_combination(&mut n, block(i, j), block(j, i), p, q);
+        pair_combination(&mut n, pair(i, j), p, q);
         let o = ooov.slice(s![rows.clone(), j * nvir..(j + 1) * nvir]);
         gemm(alpha, &n, &o.t(), 1.0, acc);
     }

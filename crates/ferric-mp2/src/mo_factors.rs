@@ -785,9 +785,9 @@ fn place_rows(
         Lifetime::Resident,
     );
     let held = plan.peak_bytes();
-    if panel_rows < rows {
-        // `decide_all` counts the two panels a disk store reads.
-        let panels = shape.live.saturating_sub(2).max(1);
+    // `decide_all` counts the two panels a disk store reads.
+    let panels = shape.live.saturating_sub(2);
+    if panel_rows < rows && panels > 0 {
         plan.reserve(
             &format!("{label}: {panels} panel(s) being produced or copied ({panel_rows} rows)"),
             panels.saturating_mul(panel_rows).saturating_mul(cols),

@@ -2836,7 +2836,7 @@ fn t2_shape(space: &OrbitalSpace) -> crate::mo_factors::RowPanelShape {
         rows: space.nocc,
         cols: space.nvir * space.nocc * space.nvir,
         align: 1,
-        live: T2_LIVE_PANELS,
+        live: crate::oo_rimp2::T2_LIVE_PANELS,
         recomputable: true,
     }
 }
@@ -2854,8 +2854,7 @@ impl T2Slabs {
     ///
     /// Panel height: every occupied orbital when the whole `nov²` array fits
     /// (one panel: [`crate::oo_rimp2::compute_t2`]'s bits); else the widest
-    /// height whose four panels fit (two read from disk, and the two the
-    /// densities gather a batch in). [`decide_all`](ferric_tensors::store::decide_all) then puts
+    /// height whose two panels fit (the one in use and the one being read). [`decide_all`](ferric_tensors::store::decide_all) then puts
     /// them in memory, on disk, or recomputed (the want is recomputable: `b_ov`
     /// stays resident beside them).
     pub(crate) fn build(
@@ -2894,8 +2893,7 @@ impl T2Slabs {
         rows.saturating_mul(slab).saturating_mul(8)
     }
 
-    /// `(P_oo, P_vv)` of `kind`, charged with the batch it gathers and with as
-    /// many workers as `budget` and the pool leave room for beside `resident`
+    /// `(P_oo, P_vv)` of `kind`, charged with as many workers as `budget` and the pool leave room for beside `resident`
     /// charged bytes; refused below one worker.
     pub(crate) fn densities(
         &self,
@@ -2906,18 +2904,10 @@ impl T2Slabs {
     ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
         use crate::oo_rimp2::{pair_density_bytes, pair_density_panels, DENSITY_WIDTH};
         let OrbitalSpace { nocc, nvir, .. } = self.space;
-        let gathered = match self.residency.tier {
-            Tier::Memory => 0,
-            _ => 2 * self.residency.panel_rows.min(nocc) * nvir * nocc * nvir * 8,
-        };
         let (results, worker) = pair_density_bytes(nocc, nvir);
         let label = "MP2 pair densities";
-        let width = WorkerWidth::admit_in_pool(
-            label,
-            results.saturating_add(gathered),
-            worker,
-            budget.saturating_sub(resident),
-        )?;
+        let width =
+            WorkerWidth::admit_in_pool(label, results, worker, budget.saturating_sub(resident))?;
         let _charge = width.charge(label, DENSITY_WIDTH, nocc)?;
         pair_density_panels(&mut self.panels(b_ov)?, nocc, nvir, kind, width)
     }
@@ -2980,10 +2970,6 @@ impl T2Slabs {
         Ok(out)
     }
 }
-
-/// Panels of `t2` live at once in [`T2Slabs::densities`], the most any reader
-/// holds: two read from disk, and the batch's rows and columns.
-const T2_LIVE_PANELS: usize = 4;
 
 /// Spin-component scaling `(c_os, c_ss)` of the closed-shell MP2
 /// correlation energy, `E = c_os E_os + c_ss E_ss` (SCS-MP2; `(1, 1)` is
@@ -5237,7 +5223,7 @@ pub(crate) mod store_tests {
                 if panel == nocc {
                     let (w_oo, w_vv) = build_mp2_density(&flat, nocc, nvir);
                     let (v_oo, v_vv) = opposite_spin_density(&flat, nocc, nvir);
-                    let want = vec![
+                    let want = [
                         bits(&w_oo),
                         bits(&w_vv),
                         bits(&v_oo),
@@ -5259,7 +5245,15 @@ pub(crate) mod store_tests {
                             WorkerWidth::UNBOUNDED,
                         )),
                     ];
-                    assert_eq!(got, want, "{tier:?}: one panel vs the flat routines");
+                    // P_oo reads A_ik as A_kiᵀ, which the flat routine does not
+                    // assume: equal to rounding. The rest to the bit.
+                    for (m, w) in [(&p_oo, &w_oo), (&o_oo, &v_oo)] {
+                        let d = m.iter().zip(w).map(|(a, b)| (a - b).abs());
+                        assert!(d.fold(0.0, f64::max) < 1e-14, "{tier:?}: P_oo");
+                    }
+                    for k in [1, 3, 4, 5] {
+                        assert_eq!(got[k], want[k], "{tier:?}: item {k} vs the flat routines");
+                    }
                     let mut all = Vec::new();
                     t.for_each_panel(|_, v| {
                         all.extend(v.iter().map(|x| x.to_bits()));
