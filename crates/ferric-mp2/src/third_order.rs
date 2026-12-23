@@ -36,7 +36,8 @@ pub struct Extents {
     pub pairs: usize,
     /// The virtual count, the unit of the widest pp block.
     pub nv: usize,
-    /// Auxiliary functions.
+    /// Auxiliary functions; with exact integrals the basis functions, which
+    /// `ao_rows` cuts and `vv_rows` cuts the virtuals of.
     pub naux: usize,
     /// Rows of the longest `T1` store.
     pub t1_rows: usize,
@@ -57,7 +58,9 @@ pub struct Widths {
     /// [`PAIR_BLOCK`]; full is all of them, or 32 `nv` when that is fewer.
     pub pp_rows: usize,
     /// Aux rows per `B_vv` panel: the rows of the pp-ladder `W` and the ring
-    /// `J_k` sums over `P` held at once.
+    /// `J_k` sums over `P` held at once. With exact integrals, the virtuals
+    /// `a` per panel of `(ac|bd)`, in blocks of the same size
+    /// ([`crate::exact_mo::FIRST_BLOCK`]).
     pub vv_rows: usize,
     /// Occupied-pair rows per `T1` panel: those of the hh-ladder sum held at
     /// once.
@@ -71,7 +74,8 @@ pub struct Widths {
     /// extent forms it whole.
     pub r_occ: usize,
     /// AO aux rows `(P|μν)` held at once in the RI setup; `naux` holds the
-    /// dense tensor, fewer are integral-direct blocks.
+    /// dense tensor, fewer are integral-direct blocks. With exact integrals,
+    /// the rows `μ` per panel of the AO tensor, which move no bit.
     pub ao_rows: usize,
     /// `B_vv` aux rows dressed per pass over the AO rows (a stored `B_vv`).
     pub build_rows: usize,
@@ -209,8 +213,8 @@ pub trait ThirdOrderJob {
 
     /// The whole-run plan at `w` WITHOUT its stores, assuming they end at
     /// `tiers` (parallel to the wants; missing ones in memory), and the stores
-    /// in the order they leave memory. The virtual-pair factors are the
-    /// recomputable ones.
+    /// in the order they leave memory. The virtual-pair factors (or the AO
+    /// tensor they would come from) are the recomputable ones.
     fn plan(&self, w: Widths, budget_bytes: usize, tiers: &[Tier]) -> (MemoryPlan, Vec<StoreWant>);
 
     /// f64 read from and written to disk at `w` with every store on disk:

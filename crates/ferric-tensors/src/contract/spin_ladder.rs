@@ -658,6 +658,7 @@ pub fn hole_ladder_panel_into(
 
 #[cfg(test)]
 mod tests {
+    use super::super::ladder::VvBlocks;
     use super::*;
 
     fn f(x: usize) -> f64 {
@@ -885,9 +886,10 @@ mod tests {
         }
     }
 
-    /// Dense integrals give the ladder their own factors give.
+    /// Integrals formed in panels of `a` give the ladder their own factors
+    /// give, with the same bits in every panel, each panel formed once.
     #[test]
-    fn a_dense_source_gives_the_factored_ladder() {
+    fn an_integral_source_gives_the_factored_ladder() {
         for pair in PAIRS {
             let (same, _, nv) = spaces(pair);
             let (b1, b2) = (factor(1, nv[0]), factor(if same { 1 } else { 900 }, nv[1]));
@@ -896,11 +898,29 @@ mod tests {
             let flat = t.iter().copied().collect();
             let ts = PanelStore::from_vec(pair.rows(), pair.cols(), 3, "test T", flat).unwrap();
             let v = b1.t().dot(&b2); // [(b d), (a c)]
-            let mut z = vec![0.0; pair.len()];
-            spin_ladder_into(VvSource::Dense(v.view()), pair, &ts, 4, &mut z).unwrap();
-            for (x, y) in z.iter().zip(&want) {
-                assert!((x - y).abs() < 1e-12, "{pair:?}: {x} vs {y}");
+            let (nd, nc) = (nv[0], nv[1]);
+            let mut seen: Vec<Vec<u64>> = Vec::new();
+            for panel in [nc, 1, 3] {
+                let mut z = vec![0.0; pair.len()];
+                let mut formed = Vec::new();
+                let mut blocks = VvBlocks::new(nc, panel, |a0, a1| {
+                    formed.push(a0);
+                    let block = Array2::from_shape_fn(((a1 - a0) * nd * nd, nc), |(r, c)| {
+                        v[[r % (nd * nd), (a0 + r / (nd * nd)) * nc + c]]
+                    });
+                    Ok(vec![((a0, a1), block.into_raw_vec_and_offset().0)])
+                });
+                spin_ladder_into(VvSource::Blocks(&mut blocks), pair, &ts, 4, &mut z).unwrap();
+                drop(blocks);
+                // The last `a` of a strict pair a < b has no row.
+                let outer = if same { nc - 1 } else { nc };
+                assert_eq!(formed, (0..outer).step_by(panel).collect::<Vec<_>>());
+                for (x, y) in z.iter().zip(&want) {
+                    assert!((x - y).abs() < 1e-12, "{pair:?}: {x} vs {y}");
+                }
+                seen.push(z.iter().map(|x| x.to_bits()).collect());
             }
+            assert!(seen.iter().all(|z| *z == seen[0]), "{pair:?}");
         }
     }
 

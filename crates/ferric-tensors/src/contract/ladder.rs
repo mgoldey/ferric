@@ -814,17 +814,99 @@ pub enum VvSource<'x, 'p> {
         /// The factor of the inner index.
         inner: &'x mut Panels<'p>,
     },
-    /// The integrals themselves, `[(b d), (a c)]`.
-    Dense(ArrayView2<'x, f64>),
+    /// The integrals themselves, a panel of `a` at a time.
+    Blocks(&'x mut VvBlocks<'p>),
+}
+
+/// `(ac|bd)` for the `a` of a range `[a0, a1)`, as rows `[a, (b d), c]`.
+pub type VvBlock = ((usize, usize), Vec<f64>);
+
+/// The integrals `(ac|bd)` formed in panels of the outer index `a`, one panel
+/// held at a time. A ladder reads its pairs in order of `a`, so each panel is
+/// formed once per ladder whatever its block of pairs.
+pub struct VvBlocks<'p> {
+    outer: usize,
+    panel: usize,
+    produce: Box<dyn FnMut(usize, usize) -> Result<Vec<VvBlock>, FerricError> + 'p>,
+    held: Vec<VvBlock>,
+}
+
+impl<'p> VvBlocks<'p> {
+    /// `outer` indices `a` in panels of `panel`; `produce(a0, a1)` gives the
+    /// blocks that cover a panel. Its bits must not depend on the panel (or
+    /// `panel` must be whole blocks of it).
+    pub fn new(
+        outer: usize,
+        panel: usize,
+        produce: impl FnMut(usize, usize) -> Result<Vec<VvBlock>, FerricError> + 'p,
+    ) -> Self {
+        VvBlocks {
+            outer,
+            panel: panel.clamp(1, outer.max(1)),
+            produce: Box::new(produce),
+            held: Vec::new(),
+        }
+    }
+
+    /// Hold the panel of `a`, and return its end.
+    fn hold(&mut self, a: usize) -> Result<usize, FerricError> {
+        let a0 = a / self.panel * self.panel;
+        let a1 = (a0 + self.panel).min(self.outer);
+        if self.block_of(a).is_none() {
+            // The old panel goes before the new one is formed.
+            self.held = Vec::new();
+            self.held = (self.produce)(a0, a1)?;
+        }
+        Ok(a1)
+    }
+
+    fn block_of(&self, a: usize) -> Option<&VvBlock> {
+        self.held
+            .iter()
+            .find(|((lo, hi), _)| (*lo..*hi).contains(&a))
+    }
+
+    /// As [`VvSource::fill`].
+    fn fill(
+        &mut self,
+        jobs: &[RowJob],
+        (nd, nc): (usize, usize),
+        slots: &mut [&mut [f64]],
+    ) -> Result<(), FerricError> {
+        let mut at = 0;
+        while at < jobs.len() {
+            let a1 = self.hold(jobs[at].0)?;
+            let n = jobs[at..].iter().take_while(|job| job.0 < a1).count();
+            // `b` and `d` run over the same orbitals.
+            let row = nd * nc;
+            let sources: Option<Vec<&[f64]>> = jobs[at..at + n]
+                .iter()
+                .map(|&(a, b0, b1)| {
+                    let ((lo, _), v) = self.block_of(a)?;
+                    let first = (a - lo) * nd;
+                    v.get((first + b0) * row..(first + b1) * row)
+                })
+                .collect();
+            let sources = sources.ok_or_else(|| {
+                FerricError::General(format!("ladder integrals: no block holds a panel to {a1}"))
+            })?;
+            slots[at..at + n]
+                .par_iter_mut()
+                .zip(sources)
+                .for_each(|(slot, src)| slot.copy_from_slice(src));
+            at += n;
+        }
+        Ok(())
+    }
 }
 
 impl VvSource<'_, '_> {
-    /// `(columns of the inner factor, columns of the outer one)`.
-    fn cols(&self) -> (usize, usize) {
+    /// Whether the source is of `nd` inner and `nc` outer virtual orbitals.
+    fn is_over(&self, (nd, nc): (usize, usize)) -> bool {
         match self {
-            VvSource::Same(b) => (b.cols(), b.cols()),
-            VvSource::Mixed { outer, inner } => (inner.cols(), outer.cols()),
-            VvSource::Dense(v) => v.dim(),
+            VvSource::Same(b) => (b.cols(), b.cols()) == (nd * nd, nc * nc),
+            VvSource::Mixed { outer, inner } => (inner.cols(), outer.cols()) == (nd * nd, nc * nc),
+            VvSource::Blocks(v) => v.outer == nc,
         }
     }
 
@@ -851,8 +933,8 @@ impl VvSource<'_, '_> {
                     outer.with_panel(p0 / step, &mut buf, |_, l| f(&r, &l))?
                 })
             }
-            VvSource::Dense(_) => Err(FerricError::General(
-                "RI ladder: dense integrals have no factor panels".into(),
+            VvSource::Blocks(_) => Err(FerricError::General(
+                "RI ladder: integrals have no factor panels".into(),
             )),
         }
     }
@@ -865,16 +947,8 @@ impl VvSource<'_, '_> {
         (nd, nc): (usize, usize),
         slots: &mut [&mut [f64]],
     ) -> Result<(), FerricError> {
-        if let VvSource::Dense(v) = self {
-            jobs.par_iter()
-                .zip(slots.par_iter_mut())
-                .for_each(|(&(a, b0, _), slot)| {
-                    for (bd, row) in slot.chunks_exact_mut(nc.max(1)).enumerate() {
-                        let src = v.slice(s![b0 * nd + bd, a * nc..(a + 1) * nc]);
-                        row.iter_mut().zip(src).for_each(|(x, &y)| *x = y);
-                    }
-                });
-            return Ok(());
+        if let VvSource::Blocks(v) = self {
+            return v.fill(jobs, (nd, nc), slots);
         }
         let mut beta = 0.0;
         self.for_each_factor_panel(|r, l| {
@@ -909,10 +983,9 @@ pub(crate) fn w_block(
     (p0, n): (usize, usize),
     buf: &mut [f64],
 ) -> Result<(), FerricError> {
-    if src.cols() != (nd * nd, nc * nc) {
+    if !src.is_over((nd, nc)) {
         return Err(FerricError::General(format!(
-            "RI ladder: vv factors with {:?} columns are not (nv²) for nv = {nd}, {nc}",
-            src.cols()
+            "RI ladder: the vv factors are not over nv = {nd}, {nc} virtual orbitals"
         )));
     }
     let jobs = block_jobs(p0, n, pairs);

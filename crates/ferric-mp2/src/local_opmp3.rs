@@ -385,7 +385,7 @@ pub fn local_opmp3_on(
 
     let op = Operator::coulomb();
     let mut run = DenseClosedShell::new((obs, aux, op), &orbs)?;
-    let k = run.pair_integrals();
+    let k = run.pair_integrals()?;
     let rg = pattern(&k, &sp.f_oo, &sp.f_vv, local.eps, local.fock_screen);
     check_swap_closed(&rg).map_err(|e| {
         FerricError::General(format!("local OP-MP3: pattern is not swap-closed ({e})"))
@@ -401,7 +401,7 @@ pub fn local_opmp3_on(
     )?;
     let c1 = scatter(&rg, &s1.t, no, nv);
     let res = run.residual(&c1)?;
-    let (e3_2n1, w2) = (dense_energy(&c1, &res), run.w(&c1));
+    let (e3_2n1, w2) = (dense_energy(&c1, &res), run.w(&c1)?);
     drop((c1, k));
     let s2 = solve(
         &rg,
@@ -414,7 +414,10 @@ pub fn local_opmp3_on(
     drop(res);
     let c2 = scatter(&rg, &s2.t, no, nv);
 
-    let w = WMatrices { w2, w3: run.w(&c2) };
+    let w = WMatrices {
+        w2,
+        w3: run.w(&c2)?,
+    };
     let models = Opmp3Models::evaluate(&w, x_ss)?;
     let (e2, e3) = (w.w2.energies(), w.w3.energies());
     Ok(LocalOpmp3Result {

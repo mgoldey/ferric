@@ -328,6 +328,8 @@ fn spin_blocked_tiers_are_bitwise_equal_at_every_width() {
                 r: [m, d, m],
                 z: [d, m, d],
                 b_vv: [m, Tier::Recompute],
+                mo: [d, m, d, m, m, d, m, d],
+                ao: d,
             },
         ];
         let (reference, _) = run(full, memory);
@@ -339,11 +341,18 @@ fn spin_blocked_tiers_are_bitwise_equal_at_every_width() {
         let (e, _) = run(cut_orbitals(full), memory);
         assert_eq!(bits(&e), bits(&reference), "{kind} {eri:?}: orbital blocks");
         let cut = cut_widths(full);
-        // Exact integrals have no `B_vv` to recompute, and each run repeats
-        // the AO transforms: two widths and two placements do.
-        let (widths, tiers) = match eri {
-            UMp3EriKind::Exact => (vec![full, cut[0]], vec![tiers[0], tiers[2]]),
-            _ => (vec![full, cut[0], cut[1]], tiers.to_vec()),
+        // Exact integrals: panels of the AO tensor move no bit on any tier
+        // (`cut[0]` also cuts the panels of virtuals, which does).
+        let widths = match eri {
+            UMp3EriKind::Exact => {
+                let ao_rows = Widths { ao_rows: 5, ..full };
+                for t in [memory, tiers[0], tiers[1]] {
+                    let (e, _) = run(ao_rows, t);
+                    assert_eq!(bits(&e), bits(&reference), "AO panels, {t:?}");
+                }
+                vec![full, cut[0]]
+            }
+            _ => vec![full, cut[0], cut[1]],
         };
         for w in widths {
             let (e, wm) = run(w, memory);

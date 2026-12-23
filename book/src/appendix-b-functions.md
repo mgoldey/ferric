@@ -677,6 +677,7 @@ The text also has 2161 distinct backticked snake_case names that are not in this
 | `ferric-mp2/src/drpa_amplitude.rs::canonical_plasmon_drpa` | function | [18.1](18-rpa/01-drpa-three-ways.md) |
 | `ferric-mp2/src/drpa_amplitude.rs::fock_super` | function | [18.1](18-rpa/01-drpa-three-ways.md) |
 | `ferric-mp2/src/drpa_amplitude.rs::riccati_masked_solve` | function | [18.1](18-rpa/01-drpa-three-ways.md), [18.6](18-rpa/06-local-drpa.md) |
+| `ferric-mp2/src/exact_mo.rs::MoPass` | type | [10.9](10-mp2/09-mp3.md) |
 | `ferric-mp2/src/f12.rs::Cabs` | type | [6.4](06-density-fitting/04-cabs.md) |
 | `ferric-mp2/src/f12.rs::build_cabs` | function | [6.4](06-density-fitting/04-cabs.md) |
 | `ferric-mp2/src/f12.rs::cabs_dimension_is_complement` | test | [6.4](06-density-fitting/04-cabs.md) |
@@ -920,7 +921,6 @@ The text also has 2161 distinct backticked snake_case names that are not in this
 | `ferric-mp2/src/u_mp3.rs::u_mp3` | function | [1.2](01-second-quantization/02-wick.md), [10.9](10-mp2/09-mp3.md) |
 | `ferric-mp2/src/u_mp3.rs::u_mp3_doubles` | function | [10.9](10-mp2/09-mp3.md) |
 | `ferric-mp2/src/u_mp3.rs::u_mp3_plan` | function | [10.9](10-mp2/09-mp3.md) |
-| `ferric-mp2/src/u_mp3_eri.rs::exact_mo_block` | function | [10.9](10-mp2/09-mp3.md) |
 | `ferric-mp2/src/u_oo_rimp2.rs::compute_uhf_energy` | function | [12.2](12-oo-laplace/02-unrestricted-oo-rimp2.md) |
 | `ferric-mp2/src/u_oo_rimp2.rs::u_gradient_solver_frame` | function | [12.2](12-oo-laplace/02-unrestricted-oo-rimp2.md) |
 | `ferric-mp2/src/u_oo_rimp2.rs::u_oo_gradient_matches_fd_on_and_off_reference_oh_631g` | test | [12.2](12-oo-laplace/02-unrestricted-oo-rimp2.md) |

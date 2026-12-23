@@ -671,7 +671,7 @@ fn first_order(
     let mut t1 = PanelStore::new(no * no, nv * nv, T1_LABEL, &placed(no * no, nv * nv, r))?;
     let mut col = Array2::<f64>::zeros((no, nv * nv));
     for k in 0..no {
-        let kk = ints.ov_ov_last(k);
+        let kk = ints.ov_ov_last(k)?;
         for j in 0..no {
             for a in 0..nv {
                 for b in 0..nv {
@@ -758,7 +758,7 @@ fn third_order_w(
     let mut y = YAccumulator::new(no);
     for k in 0..no {
         second_order_column(r, (eo, ev), k, &mut col, &mut bufs)?;
-        y.add(col.view(), &ints.ov_ov_last(k));
+        y.add(col.view(), &ints.ov_ov_last(k)?);
     }
     Ok(y.channels())
 }
@@ -773,12 +773,12 @@ struct RingKernels {
 
 impl RingKernels {
     /// From `J_k`'s rows `jraw` (`[j, (b, c)]`, [`Integrals::oo_vv`]).
-    fn new(ints: &Integrals<'_>, k: usize, jraw: ArrayView2<'_, f64>) -> Self {
+    fn new(ints: &Integrals<'_>, k: usize, jraw: ArrayView2<'_, f64>) -> Result<Self, FerricError> {
         let (no, nv) = ints.dims(0);
-        let g = ints.ov_ov((0, k), 0);
+        let g = ints.ov_ov((0, k), 0)?;
         let j = last_first(jraw, (no, nv, nv));
         let m = &g * 2.0 - &j;
-        RingKernels { g, j, m }
+        Ok(RingKernels { g, j, m })
     }
 }
 
@@ -800,7 +800,7 @@ fn ring_terms(
         let jb = ints.oo_vv((0, (k0, k1)), 0)?;
         for k in k0..k1 {
             let jraw = jb.slice(s![(k - k0) * no..(k - k0 + 1) * no, ..]);
-            ring_k_terms(r, t1, (k, &mut buf), &RingKernels::new(ints, k, jraw))?;
+            ring_k_terms(r, t1, (k, &mut buf), &RingKernels::new(ints, k, jraw)?)?;
         }
     }
     Ok(())
@@ -1215,16 +1215,16 @@ impl<'a> DenseClosedShell<'a> {
     }
 
     /// `K[i,j,a,b] = (ia|jb)`.
-    pub(crate) fn pair_integrals(&self) -> Array4<f64> {
+    pub(crate) fn pair_integrals(&self) -> Result<Array4<f64>, FerricError> {
         let (no, nv) = self.ints.dims(0);
         let mut k = Array4::zeros((no, no, nv, nv));
         let len = no * nv * nv;
         let data = k.as_slice_mut().expect("fresh");
         for (i, row) in data.chunks_mut(len.max(1)).enumerate() {
-            let g = self.ints.ov_ov((0, i), 0); // [a, (j b)]
+            let g = self.ints.ov_ov((0, i), 0)?; // [a, (j b)]
             slabs((i, i + 1), (no, nv), row).add(Fixed::First(i), false, 1.0, g.view());
         }
-        k
+        Ok(k)
     }
 
     /// The residual of `t`, `[i,j,a,b]`, every term included.
@@ -1252,7 +1252,7 @@ impl<'a> DenseClosedShell<'a> {
     }
 
     /// The channels of `W` of the amplitudes `t`.
-    pub(crate) fn w(&self, t: &Array4<f64>) -> WChannels {
+    pub(crate) fn w(&self, t: &Array4<f64>) -> Result<WChannels, FerricError> {
         let (no, nv) = self.ints.dims(0);
         let mut y = YAccumulator::new(no);
         for k in 0..no {
@@ -1260,9 +1260,9 @@ impl<'a> DenseClosedShell<'a> {
             let col = col
                 .into_shape_with_order((no, nv * nv))
                 .expect("fresh copy");
-            y.add(col.view(), &self.ints.ov_ov_last(k));
+            y.add(col.view(), &self.ints.ov_ov_last(k)?);
         }
-        y.channels()
+        Ok(y.channels())
     }
 }
 
