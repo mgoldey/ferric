@@ -1068,7 +1068,7 @@ impl<'a> OpenRun<'a> {
         let ints = match eri {
             UMp3Eri::Exact => {
                 let at = (tiers.ao, tiers.mo);
-                Integrals::Exact(ExactIntegrals::new((obs, op), orbs, widths, at)?)
+                Integrals::Exact(Box::new(ExactIntegrals::new((obs, op), orbs, widths, at)?))
             }
             UMp3Eri::Ri { aux } => {
                 let vv = tiers.b_vv.map(|tier| Residency {
