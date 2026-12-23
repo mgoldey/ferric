@@ -140,17 +140,18 @@ symmetrizing would hide it, so the run stops.
 ## Grid sensitivity {#kernel-grid-sensitivity}
 
 The kernel is evaluated point by point on the grid, so the roots inherit
-the grid's quadrature error. For B3LYP, ferric's pruned default grid and
-PySCF's flat grid give roots up to $8.1\times10^{-4}$ eV apart; on the same
-flat grid they agree to $2.8\times10^{-6}$ eV.
+the grid's quadrature error. For B3LYP, ferric on its default grid and PySCF
+on a flat 75 × 110 grid give roots up to $1.8\times10^{-3}$ eV apart; on the
+same flat grid they agree to $2.8\times10^{-6}$ eV. The error is mostly the
+75 × 110 grid's: for NH3/PBE/6-31G it is $2.2\times10^{-3}$ eV from a flat
+200 × 974 grid, and the default grid is $1.7\times10^{-5}$ eV from it.
 
-Meta-GGAs are more sensitive. The production scheme's radial thinning
-(H 50, O 66 shells) moves r2SCAN roots by up to $1.8\times10^{-3}$ eV,
-against $1.6\times10^{-7}$ eV for PBE. That shift is grid error, not a
+Meta-GGAs are more sensitive. At 75 × 110, the production scheme's radial
+thinning (H 50, O 66 shells) moves r2SCAN roots by up to
+$1.8\times10^{-3}$ eV, against $1.6\times10^{-7}$ eV for PBE. That shift is grid error, not a
 defect of the kernel. PySCF run on ferric's own pruned
-coordinates and weights agrees with ferric to $6\times10^{-8}$ eV (the
-comment on `kernel_grid` in `crates/ferric-tddft/tests/validation_tddft.rs`;
-`site/src/methods/rpa-gw.md`, "Meta-GGA response needs a finer grid"). The
+coordinates and weights agrees with ferric to $6\times10^{-8}$ eV
+(`site/src/methods/rpa-gw.md`, "Meta-GGA response needs a finer grid"). The
 finer meta-GGA default of section @sec:kernel-gate is the fix, and the table below
 measures it.
 
@@ -159,10 +160,9 @@ TDDFT excitation energies".
 
 | Quantity | Value | Test |
 |---|---|---|
-| B3LYP roots vs PySCF, default pruned grid (grid error) | $\le 8.1\times10^{-4}$ eV | `crates/ferric-tddft/tests/validation_tddft.rs` |
-| the same on the reference's flat 75 × 110 grid (implementation error at a fixed grid) | $\le 2.8\times10^{-6}$ eV | the same |
-| r2SCAN water roots, 150 × 434 default vs flat 150 × 590 | $9.2\times10^{-5}$ eV (6-31G), $5.5\times10^{-6}$ eV (aug-cc-pVDZ) | `water_631g_r2scan_default_grid_matches_fine_flat_grid` in the same file |
-| r2SCAN on 75 × 110 vs flat 150 × 590 (grid error; against PySCF on one flat 75 × 110 grid the roots agree to $2.1\times10^{-6}$ eV) | $2.1\times10^{-3}$ eV | the same |
+| B3LYP roots vs PySCF on the reference's flat 75 × 110 grid (implementation error at a fixed grid) | $\le 2.8\times10^{-6}$ eV | `crates/ferric-tddft/tests/validation_tddft.rs` |
+| r2SCAN water roots, 150 × 434 default vs flat 200 × 974 | $7.8\times10^{-5}$ eV (6-31G), $1.0\times10^{-5}$ eV (aug-cc-pVDZ) | `water_631g_r2scan_default_grid_matches_fine_flat_grid` in the same file |
+| r2SCAN on the default KS grid (75 × 302) vs flat 200 × 974 (grid error; against PySCF on one flat 75 × 110 grid the roots agree to $2.1\times10^{-6}$ eV) | $1.4\times10^{-3}$ eV | the same |
 
 ## The Hartree-only kernel (direct RPA) {#kernel-hartree}
 

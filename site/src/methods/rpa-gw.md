@@ -681,9 +681,8 @@ error. ω is not tuned for you: tune it (for example by the J² condition on
 
 Grade: Proven (narrow): water, formaldehyde and NH3 at 6-31G and
 aug-cc-pVDZ with HF, LDA, PBE and B3LYP match PySCF `TDA`/`TDDFT` to at most
-8.1e-4 eV on the default pruned grid (2.8e-6 eV for B3LYP/aug-cc-pVDZ on the
-reference's flat grid), test bar 1e-3 eV, and water/6-31G r2SCAN matches on the flat
-75 × 110 grid (`ferric-tddft/tests/validation_tddft.rs`). Range-separated
+4.0e-6 eV on the reference's flat 75 × 110 grid, test bar 1e-3 eV (2e-5 eV for
+B3LYP/aug-cc-pVDZ), and so does water/6-31G r2SCAN (`ferric-tddft/tests/validation_tddft.rs`). Range-separated
 hybrids (CAM-B3LYP, ωB97X) and triplets (HF, LDA, PBE, B3LYP, r2SCAN,
 CAM-B3LYP, ωB97X) match PySCF `get_ab` on water, C2H4 and benzene at 6-31G
 on the flat 75 × 110 grid to at most 4.4e-7 eV, bar 2e-5 eV
@@ -701,7 +700,7 @@ an unrestricted reference is certified Smoke.
 (SCAN, r2SCAN, TPSS) with no `[dft]` grid key (Python: no `grid_*` kwarg)
 runs its reference SCF and its f_xc kernel on 150 × 434 with the default
 `nwchem-radial` pruning and 1e-14 weight cut. Every other functional keeps
-the production 75 × 110 grid. Any grid key replaces the meta-GGA default.
+the production 75 × 302 grid. Any grid key replaces the meta-GGA default.
 The run prints the grid it used (CLI: the `TDDFT grid` line; Python:
 `TddftResult.grid`).
 
@@ -709,11 +708,12 @@ On the same grid, ferric and PySCF agree: fed ferric's own coordinates and
 weights, PySCF reproduces ferric's r2SCAN excitation energies to 6e-8 eV and
 its SCF energy to 1e-12 Ha. The grid itself is the error. Largest deviation
 of the five lowest TDA roots from a flat 150 × 590 grid (Casida roots follow the
-same pattern):
+same pattern), every grid on the Becke partition, where 75 × 110 was the
+production grid until Dec 2026:
 
 | Grid (`nwchem-radial` unless noted) | Points (water) | r2SCAN water/6-31G | r2SCAN water/aug-cc-pVDZ | r2SCAN H2CO/6-31G | r2SCAN H2S/6-31G | SCAN water/6-31G |
 |---|---|---|---|---|---|---|
-| 75 × 110 (production) | 13 914 | 2.1e-3 | 1.0e-3 | 3.9e-3 | 5.5e-3 | 4.2e-2 |
+| 75 × 110 (production until Dec 2026) | 13 914 | 2.1e-3 | 1.0e-3 | 3.9e-3 | 5.5e-3 | 4.2e-2 |
 | 99 × 302 | 43 044 | 3.9e-4 | 2.0e-4 | 5.0e-4 | 3.9e-4 | 1.7e-2 |
 | 99 × 302, `nwchem` (angular only) | 58 720 | 3.5e-4 | 1.5e-4 | 3.5e-4 | 3.8e-4 | 1.2e-2 |
 | 99 × 434 | 60 102 | 8.4e-4 | 2.1e-4 | 3.2e-4 | 4.0e-4 | 3.5e-2 |
@@ -726,9 +726,14 @@ All values in eV. 150 × 434 is the smallest grid tested with every r2SCAN
 case at or below 1e-4 eV (H2CO: 9.96e-5 TDA, 1.02e-4 Casida); the margin is
 comparable to the reference's own distance from flat 200 × 590 (2-4e-5 eV).
 
-PBE on the production grid is 4.4e-4 eV from flat 150 × 590, and radial
-pruning moves it by 1.6e-7 eV. For r2SCAN the radial shells the production
-grid removes from H (50) and O (66) shift the roots; the radial count matters
+Today's grids use the SSF partition. For water r2SCAN, against flat 200 × 974
+(whose Becke and SSF partitions agree to 6.4e-7 eV; flat 150 × 590 is 4.1e-5 eV
+from it at 6-31G), the 150 × 434 default is 7.8e-5 eV (6-31G) and 1.0e-5 eV
+(aug-cc-pVDZ) off, and the production 75 × 302 grid 1.4e-3 and 7.6e-4 eV.
+
+PBE on that 75 × 110 grid is 4.4e-4 eV from flat 150 × 590, and radial
+pruning moves it by 1.6e-7 eV. For r2SCAN the radial shells its
+pruning removes from H (50) and O (66) shift the roots; the radial count matters
 more than the angular order (99 × 434 is worse than 99 × 302). SCAN is not
 grid-converged even at flat 150 × 590 (1.2e-3 eV from 200 × 590), so no grid
 here gets its roots to 1e-4 eV; the 150 × 434 default is 3.6e-3 eV from
