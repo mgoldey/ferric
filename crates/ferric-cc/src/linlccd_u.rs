@@ -58,7 +58,7 @@ use crate::ccsd_closed_shell::{
 use crate::helpers::{commit_expansion, expansion_plan};
 use crate::linlccd::LadderVariant;
 use crate::linlccd_hh_direct::{
-    buffer_elems, choose_panels, panel_rows, solve_spin_block, PairKind,
+    buffer_elems, choose_panels, panel_rows, solve_spin_block, Extents, PairKind,
 };
 use crate::u_ccsd::{chem, spin_counts, take_stores, tr, RiBlock, SpinSpace};
 use crate::{u_ladder, CcConfig, CcResult};
@@ -136,6 +136,14 @@ fn of_block(n: [usize; 2], x: usize) -> [usize; 2] {
     BLOCK_SPINS[x].map(|s| n[s])
 }
 
+fn extents_of(shape: &ULinLccdShape, x: usize) -> Extents {
+    Extents {
+        naux: shape.naux,
+        no: of_block(shape.no, x),
+        nv: of_block(shape.nv, x),
+    }
+}
+
 fn block_kind(x: usize) -> PairKind {
     if x == 2 {
         PairKind::All
@@ -179,9 +187,14 @@ fn run_plan(
     ];
     let held = direct_held_elems(&shape, variant);
     let most = std::array::from_fn(|x| {
-        let extents = (of_block(shape.no, x), of_block(shape.nv, x));
         let budgets = (cfg.memory_budget_bytes, live);
-        choose_panels(sites[x], block_kind(x), extents, held, budgets)
+        choose_panels(
+            sites[x],
+            block_kind(x),
+            extents_of(&shape, x),
+            held,
+            budgets,
+        )
     });
     direct_plan(shape, variant, live, most)
 }
@@ -216,10 +229,9 @@ fn direct_plan(
     };
     let held = direct_held_elems(&shape, variant);
     let spare = (budget_bytes / F64_BYTES).saturating_sub(held);
-    let of = of_block;
-    let rows = [0, 1, 2].map(|x| panel_rows(block_kind(x), (of(no, x), of(nv, x)), spare, most[x]));
+    let rows = [0, 1, 2].map(|x| panel_rows(block_kind(x), extents_of(&shape, x), spare, most[x]));
     let buffers = (0..3)
-        .map(|x| buffer_elems(block_kind(x), of(no, x), of(nv, x), rows[x]))
+        .map(|x| buffer_elems(block_kind(x), extents_of(&shape, x), rows[x]))
         .max()
         .unwrap_or(0);
 
