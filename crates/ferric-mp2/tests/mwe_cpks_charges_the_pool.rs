@@ -11,7 +11,8 @@
 //!
 //! The analytic relaxed MP2 α (`mp2_polarizability_analytic`) builds no nmo⁴
 //! tensor; it charges the pool through the RI-MP2 intermediates
-//! (b_ov + b_oo + b_vv, held while `compute_b_full_mo` builds its AO tensor).
+//! (B_ov, V^-1/2 and the amplitudes), x_ov, and b_full with the chunk and the AO
+//! source it is streamed from.
 //!
 //! # Artifact hypothesis (stated before measuring)
 //!
@@ -115,12 +116,12 @@ impl Fixture {
             OMEGA,
         )
     }
-    /// The RI-MP2 intermediates the relaxed-α path charges, from the shapes:
-    /// b_ov + b_oo + b_vv (no frozen core).
-    fn intermediates_bytes(&self) -> usize {
+    /// What the relaxed-α path holds across the b_full build, from the shapes:
+    /// B_ov, V^-1/2, the amplitudes, x_ov and b_full (no frozen core).
+    fn held_bytes(&self) -> usize {
         let nocc = (self.mol.nelec() / 2) as usize;
-        let (nvir, naux) = (self.nmo() - nocc, self.dfbs.nbasis());
-        naux * (nocc * nvir + nocc * nocc + nvir * nvir) * 8
+        let (nov, naux) = (nocc * (self.nmo() - nocc), self.dfbs.nbasis());
+        (2 * naux * nov + naux * naux + nov * nov) * 8 + self.b_full_bytes()
     }
     fn run_analytic(&self) -> Result<[[f64; 3]; 3], ferric_core::FerricError> {
         let cfg = RiMp2Config {
@@ -239,13 +240,11 @@ fn the_bse_gate0_path_refuses_just_under_its_peak() {
     assert!(err.contains("BSE gate-0 residuals"), "{err}");
 }
 
-/// The relaxed-α path charges its RI-MP2 intermediates at their true size and
-/// holds them across the AO build: the high-water is at least that charge PLUS
-/// the AO path's own peak (inter is alive while `compute_b_full_mo` runs). An
-/// inert or token charge peaks at the AO path alone. Every reservation is
-/// released on return, and an ample pool moves no bit of α.
+/// The relaxed-α path charges what it holds: the high-water is at least the
+/// arrays live together while b_full is built, from the shapes. Every
+/// reservation is released on return, and an ample pool moves no bit of α.
 #[test]
-fn the_relaxed_alpha_path_charges_its_intermediates() {
+fn the_relaxed_alpha_path_charges_what_it_holds() {
     let _s = CleanSlot::acquire();
     let f = fixture();
     let no_pool = f.run_analytic().expect("no pool must run");
@@ -256,23 +255,22 @@ fn the_relaxed_alpha_path_charges_its_intermediates() {
     clear_global();
     assert_eq!(bits(&no_pool), bits(&with_pool));
     assert_eq!(outstanding, 0, "a reservation outlived the call");
-    let floor = f.intermediates_bytes() + f.ao_path_peak();
+    let held = f.held_bytes();
     assert!(
-        peak >= floor,
-        "pool high-water {peak} B < intermediates {} B + AO path peak {} B",
-        f.intermediates_bytes(),
-        f.ao_path_peak()
+        peak >= held,
+        "pool high-water {peak} B < {held} B held together"
     );
 }
 
-/// Reachability boundary: room for exactly the measured high-water admits.
-/// One byte less no longer holds the in-core AO tensor beside the
-/// intermediates and `b_full`; the tensor takes a smaller tier and α is the
-/// same. What cannot shrink is the charge itself: room for the RI-MP2
-/// intermediates admits (the planes beside them are soft) and one byte less
-/// refuses.
+/// The least room the relaxed-α path is admitted in, bytes.
+const RELAXED_ALPHA_LEAST: usize = 170_376;
+
+/// Room for exactly the high-water admits, and so does every smaller room down
+/// to [`RELAXED_ALPHA_LEAST`]: the tensors that have a smaller tier or narrower
+/// panels take it, and α keeps its bits. One byte less is refused, because no
+/// tier or width makes the least plan smaller.
 #[test]
-fn the_relaxed_alpha_path_is_gated_by_its_intermediates() {
+fn the_relaxed_alpha_path_is_gated_by_its_least_plan() {
     let _s = CleanSlot::acquire();
     let f = fixture();
     let pool = MemoryPool::with_capacity_bytes(AMPLE);
@@ -280,18 +278,20 @@ fn the_relaxed_alpha_path_is_gated_by_its_intermediates() {
     let ample = f.run_analytic().expect("ample pool");
     let peak = pool.peak_bytes();
     clear_global();
-    let full = with_room(peak, || f.run_analytic()).expect("room for the full peak must admit");
-    assert_eq!(bits(&ample), bits(&full));
-    let lean = with_room(peak - 1, || f.run_analytic())
-        .expect("one byte under the in-core peak the AO tensor takes a smaller tier");
-    for (a, b) in full.iter().flatten().zip(lean.iter().flatten()) {
-        assert!(
-            (a - b).abs() <= 1e-10 * a.abs().max(1.0),
-            "the smaller tier moved alpha: {full:?} vs {lean:?}"
-        );
+    let runs = |room: usize| with_room(room, || f.run_analytic());
+    if runs(RELAXED_ALPHA_LEAST).is_err() || runs(RELAXED_ALPHA_LEAST - 1).is_ok() {
+        let (mut lo, mut hi) = (1, peak);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match runs(mid) {
+                Ok(_) => hi = mid,
+                Err(_) => lo = mid + 1,
+            }
+        }
+        panic!("the least room is {hi} B, not {RELAXED_ALPHA_LEAST} B");
     }
-    let floor = f.intermediates_bytes();
-    with_room(floor, || f.run_analytic()).expect("room for the intermediates admits");
-    let refused = with_room(floor - 1, || f.run_analytic());
-    assert!(refused.is_err(), "admitted under the charge: {refused:?}");
+    for room in [peak, peak - 1, RELAXED_ALPHA_LEAST] {
+        let got = runs(room).unwrap_or_else(|e| panic!("{room} B: {e}"));
+        assert_eq!(bits(&ample), bits(&got), "{room} B moved alpha");
+    }
 }

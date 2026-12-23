@@ -49,6 +49,7 @@ use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mp2::mo_factors::cut_panel_bytes;
 use ferric_mp2::rimp2::{mo_stream_scratch_bytes, u_mo_side_worker_bytes, SpinOv};
 use ferric_mp2::u_rimp2::{u_ov_panels, u_pair_energies_from_panels, SpinPanels, URiMp2Components};
 use ferric_tensors::grid::Grid;
@@ -296,6 +297,14 @@ impl Sizes {
             .map(|(o, v)| o.min(h).saturating_mul(v).saturating_mul(self.shape.naux))
     }
 
+    /// The whole dressing blocks a panel of `h` that cuts one is formed in:
+    /// one spin at a time.
+    fn cut(&self, h: usize) -> usize {
+        let of = |(o, v)| cut_panel_bytes(self.shape.naux, (o, v), h) / F64;
+        let [a, b] = self.shape.spins.map(of);
+        a.max(b)
+    }
+
     /// Both spins' panels of `h` occupied orbitals.
     fn set(&self, h: usize) -> usize {
         let [a, b] = self.panels(h);
@@ -305,7 +314,11 @@ impl Sizes {
     /// The MO chunk of a fill in panels of `h`: both spins in one pass when
     /// they are whole, else one spin's panel.
     fn chunk(&self, h: usize) -> usize {
-        let cols = self.shape.spins.map(|(o, v)| o.min(h).saturating_mul(v));
+        // A cut panel is formed as whole blocks, which the chunk spans.
+        let cols = self.shape.spins.map(|(o, v)| {
+            let formed = cut_panel_bytes(1, (o, v), h) / F64;
+            formed.max(o.min(h).saturating_mul(v))
+        });
         let width = if h >= self.nocc_max {
             cols[0].saturating_add(cols[1])
         } else {
@@ -322,7 +335,7 @@ impl Sizes {
             0
         } else {
             let [a, b] = self.panels(h);
-            a.max(b).saturating_mul(2)
+            a.max(b).saturating_mul(2).saturating_add(self.cut(h))
         };
         metric
             .saturating_mul(2)
@@ -370,6 +383,7 @@ impl Sizes {
         metric
             .saturating_add(self.chunk(h))
             .saturating_add(a.max(b).saturating_mul(2))
+            .saturating_add(self.cut(h))
     }
 }
 

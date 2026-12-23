@@ -57,7 +57,7 @@ use crate::pcm::PcmKernel;
 pub use crate::pcm::{PcmSolvation, TddftPcm};
 use crate::vv_store::{vv_blocks, vv_pair, RebuiltVv, VvFactor};
 use ferric_core::exec::WorkerWidth;
-use ferric_core::memory::plan::{Lifetime, MemoryPlan, SumBlocks};
+use ferric_core::memory::plan::{Lifetime, MemoryPlan, WidthRule};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
@@ -85,6 +85,7 @@ use ferric_mp2::rimp2::{eri3_budget_bytes, mo_stream_scratch_bytes, MO_STREAM_CH
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_solve::casida::davidson_casida;
 use ferric_solve::response::davidson_tda;
+use ferric_tensors::grid::Grid;
 use ferric_tensors::store::decide_tier_dependent;
 use ferric_tensors::store::{storage_policy, Residency, StoragePolicy, StoreWant, Tier};
 use ndarray::{Array1, Array2};
@@ -925,7 +926,8 @@ fn vv_panel_rows(plan: &MemoryPlan, sets: &[RiSet<'_>], explicit: Option<usize>)
     }
     let spare = plan.budget_bytes().saturating_sub(least.peak_bytes());
     let per_row = held.saturating_add(produced).max(1);
-    let rows = SumBlocks::within(nvir, ROW_GRID, spare, per_row).outer;
+    let fit = WidthRule::up_to(nvir).width_within(spare, per_row);
+    let rows = Grid::new(nvir, ROW_GRID).whole_or_less(fit);
     let block = per_row.saturating_mul(ROW_GRID.min(nvir));
     note_grid_panels(
         "tddft-vv-panels",

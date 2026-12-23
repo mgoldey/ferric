@@ -22,8 +22,12 @@ pub(crate) fn panelled_bytes(want: &StoreWant) -> usize {
 /// reads `w` rows at a time, `want(w)` the tensor; `later_bytes` is the least
 /// that has to stay free of both for what the run allocates under its own
 /// plan afterwards (a CI solve, the RDMs), which decides with them but is not
-/// in the returned plan. `(rows, align, min)` and `explicit` are those of
-/// [`panel_rows`].
+/// in the returned plan. The plan charges a tensor read in panels alike on
+/// disk and recomputed ([`panelled_bytes`]): widths taken from what it leaves
+/// (the Davidson subspace of the CI) are then the same on every tier. Where the
+/// disk tier's charge does not fit, a recomputed tensor is charged what it
+/// holds and the run goes on, recorded ([`choices`]).
+/// `(rows, align, min)` and `explicit` are those of [`panel_rows`].
 pub(crate) fn place(
     site: &'static str,
     shape: (usize, usize, usize),
@@ -47,8 +51,27 @@ pub(crate) fn place(
     );
     let r = decide_all(&mut with_later, std::slice::from_ref(&want))?[0];
     let mut plan = plan_for(panel);
-    plan.reserve(&want.label, want.charged_elems(r.tier), Lifetime::Resident);
+    let alike = want
+        .charged_elems(r.tier)
+        .max(panelled_bytes(&want).div_ceil(F64_BYTES));
+    plan.reserve(&want.label, alike, Lifetime::Resident);
+    if plan.peak_bytes().saturating_add(later_bytes) > plan.budget_bytes() {
+        // Only the tier the run got fits: charge what that one holds.
+        plan.reserve(&want.label, want.charged_elems(r.tier), Lifetime::Resident);
+        note_one_panel(site, panel, want.rows, explicit);
+    }
     Ok((plan, r))
+}
+
+/// Records a recomputed tensor charged one panel, where the disk tier's two
+/// do not fit.
+fn note_one_panel(site: &'static str, panel: usize, rows: usize, explicit: Option<usize>) {
+    choices::record_narrowed(
+        site,
+        format!("integrals in panels of {panel} of {rows} rows, one held at a time"),
+        resolve_numeric_budget(explicit),
+        "the panel and the read-ahead panel of the disk tier do not fit",
+    );
 }
 
 /// Rows per panel, at most `rows` and a multiple of `align` below that, of a

@@ -103,7 +103,7 @@ fn pair_blocks<T: Send>(
     let wave_bytes = plan
         .width
         .bytes_at(plan.width.run_width(WIDTH))
-        .max(plan.floor_bytes);
+        .max(plan.held_bytes());
     let _charge = crate::rimp2::charge_mo_side_soft(job.label, wave_bytes.saturating_add(beside));
 
     let (src_op, dress) =

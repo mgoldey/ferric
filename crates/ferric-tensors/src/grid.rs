@@ -185,6 +185,22 @@ impl Grid {
         (p0 / self.block * self.block, hi.min(self.n))
     }
 
+    /// Rows of the widest [`cover`](Self::cover) among panels of `rows` stepped
+    /// from zero, or 0 when no panel cuts a block: the scratch of a caller that
+    /// forms the cover whole and keeps its own part.
+    #[must_use]
+    pub fn cut_cover(&self, rows: usize) -> usize {
+        let rows = rows.max(1);
+        if self.is_whole(0, rows) {
+            return 0;
+        }
+        let covers = (0..self.n).step_by(rows).map(|p0| {
+            let (lo, hi) = self.cover(p0, (p0 + rows).min(self.n));
+            hi - lo
+        });
+        covers.max().unwrap_or(0)
+    }
+
     /// Fill `out` with rows `[p0, p0 + out.nrows())`, calling
     /// `fill(lo, hi, block)` once per whole block. A block that `out` holds in
     /// full is filled in place; one that it holds in part is filled in scratch
@@ -344,6 +360,18 @@ mod tests {
         Array2::from_shape_fn((m, n), |(i, j)| {
             ((i * 37 + j * 11) as f64 * 0.731 + seed).sin() / (1.0 + (i + j) as f64)
         })
+    }
+
+    /// A panel's scratch is the widest cover of any panel that cuts a block.
+    #[test]
+    fn cut_cover_is_the_widest_cover_of_a_cutting_panel() {
+        let g = Grid::new(20, 8);
+        assert_eq!([8, 16, 20, 40].map(|r| g.cut_cover(r)), [0; 4]);
+        // Panels of 5: 5..10 lies in blocks 0..16.
+        assert_eq!(g.cut_cover(5), 16);
+        assert_eq!(g.cut_cover(2), 8);
+        // One panel of the last, short block alone.
+        assert_eq!(Grid::new(3, 8).cut_cover(1), 3);
     }
 
     #[test]

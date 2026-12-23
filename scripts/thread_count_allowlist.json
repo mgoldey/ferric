@@ -335,6 +335,11 @@
       "class": "AT",
       "reason": "partials held at a time by the response J/K, folded in group order; tests"
     },
+    "crates/ferric-mp2/src/mo_factors.rs": {
+      "count": 1,
+      "class": "BH",
+      "reason": "storage tier, panel height and admission of b_full and the t2 slabs, which run on fixed GEMM blocks (heights and tiers bitwise equal)"
+    },
     "crates/ferric-mp2/src/oo_rimp2.rs": {
       "count": 2,
       "class": "BT",
