@@ -1,6 +1,6 @@
 //! Preconditioned conjugate gradients for a symmetric `A x = b`.
 //!
-//! One recurrence ([`Recurrence`]) over a [`VectorSpace`], driven for one
+//! One recurrence (`Recurrence`) over a [`VectorSpace`], driven for one
 //! system ([`pcg`]) or for several in lockstep ([`pcg_block`]), where the
 //! operator sees all search directions at once. A caller that stores its
 //! vectors itself runs the same recurrence through [`pcg_with`]. What callers differ in is

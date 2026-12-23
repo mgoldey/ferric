@@ -169,7 +169,7 @@
 //! GEMMs batched `nc` values of `c` at a time (`raw_w_batch`: M or N grows to
 //! `nc·2·no`, `nc·no²` or `nc·no`, the contraction length and every element's
 //! dot product stay those of the per-`c` GEMMs). `nc` is a function of the shape
-//! ([`t_c_batch_width`]) that keeps the job's raw blocks within `RAW_BATCH_BYTES`,
+//! ([`t_c_batch_width`](crate::ccsd_t_closed_shell::t_c_batch_width)) that keeps the job's raw blocks within `RAW_BATCH_BYTES`,
 //! so the per-triple fold reads them from cache; a batch is a block of the grid of
 //! `c`, and `ovvv` panels hold whole batches, so the budget moves no GEMM while it
 //! holds one batch (below that the batch is halved, and recorded). The
@@ -318,8 +318,8 @@ const RAW_BATCH_BYTES: usize = 2 << 20;
 /// and panels of `ovvv` hold whole batches.
 const C_BATCH_MAX: usize = 8;
 
-/// `c` values per batched raw-`W` GEMM: as many as [`RAW_BATCH_BYTES`] holds, 1
-/// to [`C_BATCH_MAX`]. A batch is a block of the grid of `c` counted from zero
+/// `c` values per batched raw-`W` GEMM: as many as `RAW_BATCH_BYTES` holds, 1
+/// to `C_BATCH_MAX`. A batch is a block of the grid of `c` counted from zero
 /// (cut at `c = b`) and a function of the shape alone, so every GEMM is the same
 /// at every memory budget that holds one batch ([`CsTPlan::c_batch`] below that).
 pub fn t_c_batch_width(no: usize, nv: usize) -> usize {

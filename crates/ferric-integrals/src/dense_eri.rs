@@ -1,5 +1,5 @@
-//! The exact AO integrals `(μν|λσ)`: the whole tensor ([`dense_ao_eri`]) or
-//! any range of its rows ([`AoEriRows`]), row `μ`, column `(ν n + λ) n + σ`.
+//! The exact AO integrals `(μν|λσ)`: the whole tensor ([`dense_ao_eri`](crate::dense_eri::dense_ao_eri)) or
+//! any range of its rows ([`AoEriRows`](crate::dense_eri::AoEriRows)), row `μ`, column `(ν n + λ) n + σ`.
 
 use crate::basis_bridge::PreparedBasis;
 use crate::engine::Engine;

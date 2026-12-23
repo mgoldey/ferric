@@ -732,7 +732,7 @@ fn slab_of(t2: &[f64], i: usize, nov: usize, nvir: usize) -> &[f64] {
 /// ([`crate::oo_rimp2::t2_panels`]): the same per-`i` GEMM from the same slab,
 /// so the same bits on every tier and at every panel height. In memory the
 /// slabs are read in place; off memory each panel is read (or regenerated)
-/// once. `width` bounds the workers ([`x_ov_width`]) and nothing else.
+/// once. `width` bounds the workers (`x_ov_width`) and nothing else.
 pub fn build_x_ov_weighted_panels(
     t2: &mut ferric_tensors::store::Panels<'_>,
     b_ov: &Array2<f64>,

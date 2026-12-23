@@ -1469,7 +1469,7 @@ pub fn cgroup_v2_room_at(root: &std::path::Path, rel: &str, own_rss: usize) -> O
 /// One cgroup level's room for this process: its limit, the smaller of
 /// `memory.max` and `memory.high`, less what the level holds for OTHERS
 /// (`memory.current` less the `reclaimable` part of it,
-/// [`cgroup_reclaimable_bytes`], less this process's `own_rss`), at most the
+/// `cgroup_reclaimable_bytes`, less this process's `own_rss`), at most the
 /// limit. `None` when the level sets no limit. Without a `memory.current`
 /// reading, the limit itself.
 ///

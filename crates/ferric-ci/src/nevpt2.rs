@@ -54,7 +54,7 @@
 //! (ir) and `O(n_c^2 n_v^2)` (ijrs). Everything is reserved through one
 //! [`MemoryPlan`] before the AO block is built. The AO block (or the RI
 //! tensor) leaves memory when the budget is tight or `[memory] storage` says
-//! so ([`AoEri`], [`RiTensor`]); a run whose other arrays do not fit is a
+//! so ([`AoEri`](ferric_mp2::ao_eri::AoEri), [`RiTensor`](crate::ri::RiTensor)); a run whose other arrays do not fit is a
 //! [`FerricError::MemoryExhausted`] before any large allocation.
 
 use crate::casscf::{dense_jk, CasScfConfig, CasScfResult};

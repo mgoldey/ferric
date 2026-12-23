@@ -2504,7 +2504,7 @@ fn roothaan_fock_inner(
 /// symmetric `S^{-1/2}` (`n x n`); otherwise it is the canonical `X`
 /// (`n x m`, `m` the retained rank) of `rhf::canonical_orthogonalizer`, as
 /// in RHF and UHF, so a near-null overlap mode is dropped rather than
-/// scaled by `1/sqrt(λ)`. [`diagonalize`] and [`core_guess_mos`] accept
+/// scaled by `1/sqrt(λ)`. [`diagonalize`] and `core_guess_mos` accept
 /// either shape.
 pub fn rohf_orthogonalizer(s: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
     // Serial section (outside any rayon region): serial BLAS thread count.

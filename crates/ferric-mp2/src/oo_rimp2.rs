@@ -361,9 +361,9 @@ fn check_b_full_panel(rows: usize, nmo: usize) -> Result<(), FerricError> {
 /// stored (memory or disk) is one pass with the whole `c`; narrower panels
 /// take one pass each with `c[:, p0..p1]`, and recomputed panels again on
 /// every read. Every build transforms and dresses the same blocks of
-/// [`b_full_row_block`] rows, so all have the bits of [`compute_b_full_mo`];
+/// `b_full_row_block` rows, so all have the bits of [`compute_b_full_mo`];
 /// panels lower than one block run in blocks of
-/// [`crate::zvector::IMAT_ROW_BLOCK`] rows, the same bits on every tier. A panel
+/// `IMAT_ROW_BLOCK` rows, the same bits on every tier. A panel
 /// height that cuts a block is refused.
 pub fn b_full_panels<'p>(
     src: &'p crate::mo_factors::SharedSource,
@@ -592,7 +592,7 @@ pub const B_FULL_LABEL: &str = "RI b_full (P|pq) MO rows";
 /// Where `b_full` (`nmo` rows of `naux·nmo` f64) lives beside `resident`
 /// bytes under `budget`, through [`crate::mo_factors::rows_residency`]:
 /// whole when it fits; else panels whose height is a multiple of
-/// [`b_full_row_block`], or of the Imat GEMM block where three panels of that
+/// `b_full_row_block`, or of the Imat GEMM block where three panels of that
 /// do not fit (so the transform, the dressing and
 /// [`crate::zvector::build_imat_ri_panels`] run the GEMMs of the whole tensor) with three panels live (two on disk, one read
 /// or produced); recomputable from the AO source. `resident` includes the AO
