@@ -10017,9 +10017,7 @@ def pair_row_sweep(
     ``[a,k,p,q]`` and ``sum_kdc S triples[i,k,d,c]`` ``[a,i]``."""
     ...
 
-def cs_t_plan(
-    shape: tuple[int, int, int, int], budget_bytes: int
-) -> dict[str, Any]:
+def cs_t_plan(shape: tuple[int, int, int, int], budget_bytes: int) -> dict[str, Any]:
     """The plan the closed-shell (T) triples would run under ``budget_bytes``,
     from the shape ``(no, nv, nbas, naux)`` alone: the ``Residency`` ``ovvv``
     of the ``(kd|ac)`` integrals, ``ovvv_panel_reads`` (panels one run reads,

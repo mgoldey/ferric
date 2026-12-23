@@ -727,9 +727,7 @@ def pair_basis_linlccd(mirror=lambda t: t.T):
         x.T @ np.einsum("Pa,Pb->ab", bov[:, i], bov[:, j]) @ x
         for x, (i, j) in zip(q, pairs)
     ]
-    d = [
-        eo[i] + eo[j] - x[:, None] - x[None, :] for x, (i, j) in zip(eps, pairs)
-    ]
+    d = [eo[i] + eo[j] - x[:, None] - x[None, :] for x, (i, j) in zip(eps, pairs)]
     t = [x / y for x, y in zip(v, d)]
     for _ in range(400):
         new = []
@@ -777,9 +775,7 @@ def open_shell_system():
     orbitals, different orbitals for the two spins."""
     b = 0.12 * rng.normal(size=(2, 11, 6, 6))
     b = b + b.transpose(0, 1, 3, 2)
-    e = np.array(
-        [[-2.0, -1.2, -0.7, 0.4, 0.9, 1.6], [-1.9, -0.9, 0.2, 0.6, 1.1, 1.8]]
-    )
+    e = np.array([[-2.0, -1.2, -0.7, 0.4, 0.9, 1.6], [-1.9, -0.9, 0.2, 0.6, 1.1, 1.8]])
     return b, e, (3, 2)
 
 
