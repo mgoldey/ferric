@@ -547,15 +547,14 @@ fn lccd_energy(t: &Array4<f64>, bl: &LccdBlocks) -> f64 {
     e
 }
 
-/// LCCD / CEPA(0) correlation energy.
-pub fn lccd(
+/// The memory plan of [`lccd`]: the tier of its Krylov basis, the AO tensor's
+/// placement and the pool charge.
+fn plan_lccd(
     mol: &Molecule,
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    op: Operator,
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
     rhf: &ScfResult,
     cfg: &LccdConfig,
-) -> Result<LccdResult, FerricError> {
+) -> Result<(Tier, AoTier, Option<ferric_core::memory::pool::Reservation>), FerricError> {
     // Fail-fast size guard. This module had NO memory accounting at all — no
     // `check_alloc`, no `resolve_budget_bytes`, nothing — which matters most
     // for the GMRES Krylov basis: `gmres` holds a `VecHistory` of
@@ -574,72 +573,82 @@ pub fn lccd(
     // cycles, so it must be charged at full width); `d`, `t_mp2`, `t`, `x`,
     // `rhs`, `w` and the per-iteration `precond`/`apply_operator` outputs are
     // the same `no²·nv²` shape and co-resident, charged as one aggregate.
-    let (krylov_tier, ao, _charge) = {
-        let nocc_total = (mol.nelec() as usize) / 2;
-        let no = active_occ(nocc_total, cfg.frozen_core)?;
-        let nv = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
-        let amp = no.saturating_pow(2).saturating_mul(nv.saturating_pow(2));
-        let mut plan = MemoryPlan::resolve(
-            cfg.memory_budget_bytes,
-            format!(
-                "LCCD/CEPA(0) (no={no}, nv={nv}, GMRES restart={})",
-                cfg.restart
-            ),
-        );
-        plan.reserve("g_vvvv (ac|bd)", nv.saturating_pow(4), Lifetime::Resident);
-        plan.reserve("g_oooo (ik|jl)", no.saturating_pow(4), Lifetime::Resident);
-        plan.reserve(
-            "j_ovov (ia|jb) + g_oovv (ij|ab)",
-            amp.saturating_mul(2),
-            Lifetime::Resident,
-        );
-        let amplitudes = amp.saturating_mul(9);
-        plan.reserve(
-            "d/t_mp2/t/x/rhs/w amplitude working set (x8), Krylov read buffer",
-            amplitudes,
-            Lifetime::Resident,
-        );
-        // Before the amplitudes exist: the dressed blocks beside the MO blocks
-        // formed from them, and, earlier still, beside the AO tensor. Only
-        // what is above the amplitudes is extra.
-        let naux = dfbs.nbasis();
-        let width = no
-            .saturating_mul(no.saturating_add(nv))
-            .saturating_add(nv.saturating_mul(nv));
-        plan.reserve(
-            "dressed B_ov/B_oo/B_vv beside the MO blocks",
-            naux.saturating_mul(width).saturating_sub(amplitudes),
-            Lifetime::Transient,
-        );
-        let mo_blocks = nv
-            .saturating_pow(4)
-            .saturating_add(no.saturating_pow(4))
-            .saturating_add(amp.saturating_mul(2));
-        let setup = AoSetup {
-            label: "setup: eri3_ao (P|mn) + dressed B_ov/B_oo/B_vv",
-            naux,
-            nao: obs.nbasis(),
-            beside: dressed_setup_elems(naux, width),
-            later: mo_blocks.saturating_add(amplitudes),
-        };
-        setup.reserve_least(&mut plan)?;
-        // The Krylov basis is the one tensor that can live on scratch disk:
-        // in memory when the plan fits, else read back one vector at a time.
-        let basis = VecHistory::want(
-            "GMRES Krylov basis v[0..=restart]",
-            cfg.restart.max(1) + 1,
-            amp,
-            1,
-        );
-        let tier = decide_all(&mut plan, &[basis])?[0].tier;
-        // The AO tensor takes what the solve leaves the setup; a store
-        // decided above keeps its tier.
-        let ao = setup.decide(&mut plan)?;
-        plan.check()?;
-        // Soft: the plan is the gate, the pool records what this run holds.
-        let charge = ferric_core::memory::pool::try_reserve_global(plan.label(), plan.peak_bytes());
-        (tier, ao, charge)
+    let nocc_total = (mol.nelec() as usize) / 2;
+    let no = active_occ(nocc_total, cfg.frozen_core)?;
+    let nv = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
+    let amp = no.saturating_pow(2).saturating_mul(nv.saturating_pow(2));
+    let mut plan = MemoryPlan::resolve(
+        cfg.memory_budget_bytes,
+        format!(
+            "LCCD/CEPA(0) (no={no}, nv={nv}, GMRES restart={})",
+            cfg.restart
+        ),
+    );
+    plan.reserve("g_vvvv (ac|bd)", nv.saturating_pow(4), Lifetime::Resident);
+    plan.reserve("g_oooo (ik|jl)", no.saturating_pow(4), Lifetime::Resident);
+    plan.reserve(
+        "j_ovov (ia|jb) + g_oovv (ij|ab)",
+        amp.saturating_mul(2),
+        Lifetime::Resident,
+    );
+    let amplitudes = amp.saturating_mul(9);
+    plan.reserve(
+        "d/t_mp2/t/x/rhs/w amplitude working set (x8), Krylov read buffer",
+        amplitudes,
+        Lifetime::Resident,
+    );
+    // Before the amplitudes exist: the dressed blocks beside the MO blocks
+    // formed from them, and, earlier still, beside the AO tensor. Only
+    // what is above the amplitudes is extra.
+    let naux = dfbs.nbasis();
+    let width = no
+        .saturating_mul(no.saturating_add(nv))
+        .saturating_add(nv.saturating_mul(nv));
+    plan.reserve(
+        "dressed B_ov/B_oo/B_vv beside the MO blocks",
+        naux.saturating_mul(width).saturating_sub(amplitudes),
+        Lifetime::Transient,
+    );
+    let mo_blocks = nv
+        .saturating_pow(4)
+        .saturating_add(no.saturating_pow(4))
+        .saturating_add(amp.saturating_mul(2));
+    let setup = AoSetup {
+        label: "setup: eri3_ao (P|mn) + dressed B_ov/B_oo/B_vv",
+        naux,
+        nao: obs.nbasis(),
+        beside: dressed_setup_elems(naux, width),
+        later: mo_blocks.saturating_add(amplitudes),
     };
+    setup.reserve_least(&mut plan)?;
+    // The Krylov basis is the one tensor that can live on scratch disk:
+    // in memory when the plan fits, else read back one vector at a time.
+    let basis = VecHistory::want(
+        "GMRES Krylov basis v[0..=restart]",
+        cfg.restart.max(1) + 1,
+        amp,
+        1,
+    );
+    let tier = decide_all(&mut plan, &[basis])?[0].tier;
+    // The AO tensor takes what the solve leaves the setup; a store
+    // decided above keeps its tier.
+    let ao = setup.decide(&mut plan)?;
+    plan.check()?;
+    // Soft: the plan is the gate, the pool records what this run holds.
+    let charge = ferric_core::memory::pool::try_reserve_global(plan.label(), plan.peak_bytes());
+    Ok((tier, ao, charge))
+}
+
+/// LCCD / CEPA(0) correlation energy.
+pub fn lccd(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    cfg: &LccdConfig,
+) -> Result<LccdResult, FerricError> {
+    let (krylov_tier, ao, _charge) = plan_lccd(mol, (obs, dfbs), rhf, cfg)?;
 
     let bl = build_blocks(mol, obs, dfbs, op, rhf, cfg, ao)?;
     let d = denominators(&bl)?;

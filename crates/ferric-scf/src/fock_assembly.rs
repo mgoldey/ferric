@@ -369,6 +369,15 @@ impl DfKRequest {
     }
 }
 
+/// The J route as the certificate words it.
+fn j_route_text(j: &RiJ<'_>) -> String {
+    match j {
+        RiJ::Pair(_) => "J and K from the pair-major tensor".to_string(),
+        RiJ::Split(_) => SPLIT_J.to_string(),
+        RiJ::Stored(s) => format!("J from the {} tensor", s.precision()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_df_jk<'a>(
     ctx: &'a ParallelContext,
@@ -403,12 +412,7 @@ pub(crate) fn build_df_jk<'a>(
     }
     note_df_k_built(out.1.is_some());
     if let Some(j) = out.0.as_ref() {
-        let j = match j {
-            RiJ::Pair(_) => "J and K from the pair-major tensor".to_string(),
-            RiJ::Split(_) => SPLIT_J.to_string(),
-            RiJ::Stored(s) => format!("J from the {} tensor", s.precision()),
-        };
-        ferric_core::memory::choices::record(RI_JK_ROUTE, j, budget.numeric);
+        ferric_core::memory::choices::record(RI_JK_ROUTE, j_route_text(j), budget.numeric);
     }
     if let (Some(j), Some(rl)) = (out.0.as_ref(), crate::runlog::log()) {
         rl.note(
@@ -985,6 +989,17 @@ enum SplitReason {
     FreeMemory,
 }
 
+/// What the energy may differ by when Split-RI-J (f64) replaces a tensor of
+/// `precision`; empty for an f64 one.
+fn split_differs(precision: RiJPrecision) -> &'static str {
+    if crate::df_j::dfj_f32_wanted(precision) {
+        ". The energy can differ by the f32 storage error (up to ~1e-5 Ha) from a run that \
+         held the f32 tensor; ri_j_precision = \"f64\" removes that"
+    } else {
+        ""
+    }
+}
+
 /// `auto` chose Split-RI-J: say so once per build (stderr and the run log,
 /// whose `ri_j_tensor` record then shows an f32 request stored as f64).
 ///
@@ -1005,12 +1020,7 @@ fn note_auto_split(why: SplitReason, budget: JkBudget, precision: RiJPrecision) 
         SplitReason::Budget => "the RI-J tensor does not fit the memory budget",
         SplitReason::FreeMemory => "the RI-J tensor does not fit the free memory",
     };
-    let differs = if crate::df_j::dfj_f32_wanted(precision) {
-        ". The energy can differ by the f32 storage error (up to ~1e-5 Ha) from a run that \
-         held the f32 tensor; ri_j_precision = \"f64\" removes that"
-    } else {
-        ""
-    };
+    let differs = split_differs(precision);
     eprintln!(
         "[jk_storage] auto{}: {reason}; J by Split-RI-J (f64, recomputed in contracted form \
          each build, no stored J tensor){differs}",
