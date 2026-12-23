@@ -646,6 +646,7 @@ dependencies = [
  "ferric-solve",
  "ferric-tensors",
  "ferric-testkit",
+ "libc",
  "mpi",
  "ndarray",
  "ndarray-linalg",

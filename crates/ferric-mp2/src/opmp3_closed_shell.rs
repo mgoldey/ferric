@@ -1504,4 +1504,77 @@ mod tests {
         assert_eq!(l.widths, CsOpmp3Widths::full(S22_7));
         assert_eq!(l.tiers, Some(CsOpmp3Tiers::MEMORY));
     }
+
+    /// Set in the child process of the test below, which limits its own files.
+    #[cfg(unix)]
+    const FILE_LIMIT_ENV: &str = "FERRIC_TEST_T1_FILE_LIMIT";
+
+    /// From here on this process cannot write a file past `bytes`: such a write
+    /// is the error `EFBIG`, as one on a full disk is `ENOSPC`.
+    #[cfg(unix)]
+    fn limit_file_size(bytes: usize) {
+        // SAFETY: plain calls on a local struct. SIGXFSZ, which would end the
+        // process, is ignored first.
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let mut l: libc::rlimit = std::mem::zeroed();
+            assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut l), 0);
+            l.rlim_cur = bytes as libc::rlim_t;
+            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &l), 0);
+        }
+    }
+
+    /// `T1` on disk where the very last row, and nothing before it, cannot be
+    /// written. A helper thread writes it, so the failure is first seen when the
+    /// writes are finished: that has to be an error of [`first_order`], not a
+    /// panic. The limit holds for a whole process, hence the child.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_last_write_of_t1_is_an_error() {
+        use ferric_tensors::store::stream::STREAM_MIN_BYTES;
+        if std::env::var_os(FILE_LIMIT_ENV).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "opmp3_closed_shell::tests::a_failed_last_write_of_t1_is_an_error",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(FILE_LIMIT_ENV, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{text}\n{err}");
+            assert!(text.contains("1 passed"), "the child ran no test: {text}");
+            return;
+        }
+        let (no, nv) = (2, 182);
+        let row = nv * nv * 8;
+        assert!(row >= STREAM_MIN_BYTES, "written by the caller itself");
+        let b = Array2::from_shape_fn((3, no * nv), |(p, ia)| ((p + 7 * ia) as f64).sin());
+        let ints = Integrals::of_b_ov((no, nv), b).unwrap();
+        let (eo, ev) = (vec![-0.5; no], vec![0.5; nv]);
+        let disk = Residency {
+            tier: Tier::Disk,
+            panel_rows: 1,
+        };
+        let run = |limit: Option<usize>| {
+            let mut columns = 0;
+            let t1 = first_order(&ints, (&eo, &ev), disk, |_, _| {
+                columns += 1;
+                // The file has its full size by now; only a write can fail.
+                if let Some(bytes) = limit {
+                    limit_file_size(bytes);
+                }
+            });
+            (t1.map(|t| t.tier()), columns)
+        };
+        let (whole, _) = run(None);
+        assert_eq!(whole.unwrap(), Tier::Disk);
+        let (cut, columns) = run(Some((no * no - 1) * row));
+        let err = cut.expect_err("the last row cannot be written").to_string();
+        assert_eq!(columns, no, "failed before the last column: {err}");
+        assert!(err.contains(T1_LABEL) && err.contains("write"), "{err}");
+    }
 }

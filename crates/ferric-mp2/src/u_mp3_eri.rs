@@ -296,3 +296,23 @@ impl<'a> Integrals<'a> {
         }
     }
 }
+
+#[cfg(test)]
+impl Integrals<'_> {
+    /// A closed-shell RI source of which only `B_ov` (`[P, (i a)]`) is there.
+    pub(crate) fn of_b_ov(
+        (no, nv): (usize, usize),
+        b_ov: Array2<f64>,
+    ) -> Result<Self, FerricError> {
+        use ferric_tensors::store::PanelStore;
+        assert_eq!(b_ov.ncols(), no * nv);
+        let empty = PanelStore::from_vec(0, 0, 1, VV_LABEL, Vec::new())?;
+        Ok(Integrals::Ri(vec![SpinFactors {
+            no,
+            nv,
+            b_oo: Array2::zeros((0, 0)),
+            b_ov,
+            b_vv: Panels::stored(empty),
+        }]))
+    }
+}
