@@ -1,0 +1,423 @@
+//! The fixed grid of blocks every budget-sized product runs on.
+//!
+//! A memory budget sets how many rows a panel holds. It must not set which
+//! GEMMs run: a BLAS kernel picks its edge code, its small-matrix path and its
+//! accumulation order from the extents of the call, so the same element
+//! computed in a GEMM of 200 rows and in one of 64 can differ in its last bits.
+//! (On one kernel a split at even rows may happen to change nothing; another
+//! kernel need not.) The same holds for a sum cut at panel edges.
+//!
+//! The cure is a [`Grid`]: blocks of one fixed size, counted from the axis's
+//! first element, a function of the shape alone. Every GEMM covers one whole
+//! block and every sum adds whole blocks in order. A panel then only says how
+//! many blocks are held at once:
+//!
+//! - a panel of whole blocks ([`Grid::whole`]) runs the blocks it holds
+//!   ([`Grid::within`]);
+//! - a panel that cuts a block computes the whole block in scratch and keeps
+//!   its own part ([`Grid::fill_rows`], [`Grid::par_gemm_rows_of`],
+//!   [`Grid::gemm_cols_of`]).
+//!
+//! | panel edge cuts | must be on the grid because |
+//! |---|---|
+//! | the contracted axis | partial sums are grouped by panel |
+//! | the output rows or columns | the kernel's edge code depends on the extent |
+//! | nothing (whole rows copied) | free: copies carry no rounding |
+//!
+//! The blocks are wide enough that the extra calls cost little against one
+//! GEMM over the axis, and narrow enough to be a workable smallest panel.
+
+use ferric_core::memory::plan::sum_blocks;
+use ndarray::linalg::general_mat_mul;
+use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
+
+/// Rows of an auxiliary-index block: the contraction block of
+/// [`einsum`](mod@crate::einsum), so a panel of whole blocks here is also a panel of whole
+/// partial sums in the contraction that reads it.
+pub const AUX_BLOCK: usize = crate::einsum::GEMM_K_BLOCK;
+
+/// Fewest rows (or columns) of a free-axis block. Below it the packing of the
+/// other operand is no longer spread over enough of the product.
+pub const MIN_FREE_EXTENT: usize = 128;
+
+/// Blocks of `block` elements covering `0..n`, counted from zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grid {
+    n: usize,
+    block: usize,
+}
+
+impl Grid {
+    /// Blocks of `block` (at least 1) over `0..n`.
+    #[must_use]
+    pub fn new(n: usize, block: usize) -> Self {
+        Self {
+            n,
+            block: block.max(1),
+        }
+    }
+
+    /// The grid of an auxiliary index: blocks of [`AUX_BLOCK`].
+    #[must_use]
+    pub fn aux(naux: usize) -> Self {
+        Self::new(naux, AUX_BLOCK)
+    }
+
+    /// Blocks of whole items, each `per_item` rows of the GEMM, holding at
+    /// least `min_extent` rows (e.g. occupied orbitals of `nvir` columns).
+    ///
+    /// The items per block are a power of two, so the grids of two item widths
+    /// (the two spins of an open shell) or of two extents nest.
+    #[must_use]
+    pub fn of_items(n: usize, per_item: usize, min_extent: usize) -> Self {
+        let items = min_extent.div_ceil(per_item.max(1));
+        Self::new(n, items.max(1).next_power_of_two())
+    }
+
+    /// Extent of the axis.
+    #[must_use]
+    pub fn n(&self) -> usize {
+        self.n
+    }
+
+    /// Elements per block; the last block may hold fewer.
+    #[must_use]
+    pub fn block(&self) -> usize {
+        self.block
+    }
+
+    /// The largest block that occurs: `block`, or `n` when that is fewer.
+    #[must_use]
+    pub fn widest(&self) -> usize {
+        self.block.min(self.n)
+    }
+
+    /// Every block `[lo, hi)`.
+    pub fn blocks(&self) -> impl Iterator<Item = (usize, usize)> {
+        sum_blocks(self.block, 0, self.n)
+    }
+
+    /// `[p0, p1)` cut at the block edges. The pieces are whole blocks when
+    /// [`is_whole`](Self::is_whole) holds.
+    pub fn within(&self, p0: usize, p1: usize) -> impl Iterator<Item = (usize, usize)> {
+        sum_blocks(self.block, p0, p1.min(self.n))
+    }
+
+    /// Whether `[p0, p1)` starts and ends on block edges (or at `n`).
+    #[must_use]
+    pub fn is_whole(&self, p0: usize, p1: usize) -> bool {
+        p0.is_multiple_of(self.block) && (p1 >= self.n || p1.is_multiple_of(self.block))
+    }
+
+    /// The widest panel of whole blocks in `rows`: at least one block, at most
+    /// `n` (and at least 1). A panel of this height, stepped from zero, always
+    /// covers whole blocks.
+    #[must_use]
+    pub fn whole(&self, rows: usize) -> usize {
+        if rows >= self.n {
+            return self.n.max(1);
+        }
+        (rows / self.block).max(1) * self.block
+    }
+
+    /// The whole blocks that contain `[p0, p1)`.
+    #[must_use]
+    pub fn cover(&self, p0: usize, p1: usize) -> (usize, usize) {
+        let hi = p1.div_ceil(self.block).saturating_mul(self.block);
+        (p0 / self.block * self.block, hi.min(self.n))
+    }
+
+    /// Fill `out` with rows `[p0, p0 + out.nrows())`, calling
+    /// `fill(lo, hi, block)` once per whole block. A block that `out` holds in
+    /// full is filled in place; one that it holds in part is filled in scratch
+    /// (one block of `out`'s columns) and its rows copied, so each row has the
+    /// bits it has in every other panel. `fill` may overwrite its block or add
+    /// to it: the scratch arrives with the values of `out`'s rows, and zeros in
+    /// the others.
+    ///
+    /// # Panics
+    /// If the rows of `out` run past the axis.
+    pub fn fill_rows<E>(
+        &self,
+        p0: usize,
+        mut out: ArrayViewMut2<'_, f64>,
+        mut fill: impl FnMut(usize, usize, ArrayViewMut2<'_, f64>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let p1 = p0 + out.nrows();
+        assert!(p1 <= self.n, "rows {p0}..{p1} of an axis of {}", self.n);
+        let mut scratch: Option<Array2<f64>> = None;
+        for (lo, hi) in self.within(p0, p1) {
+            let mut rows = out.slice_mut(s![lo - p0..hi - p0, ..]);
+            let (b0, b1) = self.cover(lo, hi);
+            if (b0, b1) == (lo, hi) {
+                fill(lo, hi, rows)?;
+                continue;
+            }
+            let shape = (self.widest(), rows.ncols());
+            let whole = scratch.get_or_insert_with(|| Array2::zeros(shape));
+            let mut whole = whole.slice_mut(s![..b1 - b0, ..]);
+            let own = s![lo - b0..hi - b0, ..];
+            whole.fill(0.0);
+            whole.slice_mut(own).assign(&rows);
+            fill(b0, b1, whole.view_mut())?;
+            rows.assign(&whole.slice(own));
+        }
+        Ok(())
+    }
+
+    /// `c = alpha·a·b + beta·c`, one GEMM per block of rows; row 0 of `a` and
+    /// `c` is element `p0` of the axis.
+    ///
+    /// The bits are those of any other panel only where the panel holds the
+    /// block in full: hand it whole blocks.
+    pub fn gemm_rows(
+        &self,
+        p0: usize,
+        alpha: f64,
+        a: &ArrayView2<'_, f64>,
+        b: &ArrayView2<'_, f64>,
+        beta: f64,
+        c: &mut ArrayViewMut2<'_, f64>,
+    ) {
+        for (lo, hi) in self.within(p0, p0 + a.nrows()) {
+            let rows = s![lo - p0..hi - p0, ..];
+            general_mat_mul(alpha, &a.slice(rows), b, beta, &mut c.slice_mut(rows));
+        }
+    }
+
+    /// [`gemm_rows`](Self::gemm_rows) over the rayon pool: one task per `cols`
+    /// output columns (counted from column 0), BLAS at one thread.
+    pub fn par_gemm_rows(
+        &self,
+        (p0, cols): (usize, usize),
+        alpha: f64,
+        a: &ArrayView2<'_, f64>,
+        b: &ArrayView2<'_, f64>,
+        beta: f64,
+        c: ArrayViewMut2<'_, f64>,
+    ) {
+        ferric_core::linalg::par_columns(b, c, cols, |bb, mut cb| {
+            self.gemm_rows(p0, alpha, a, &bb, beta, &mut cb);
+        });
+    }
+
+    /// Rows `[p0, p0 + c.nrows())` of `alpha·a·b + beta·c`, with ALL rows of
+    /// the axis in `a`: [`par_gemm_rows`](Self::par_gemm_rows) for a panel that
+    /// starts or ends anywhere. A block cut by the panel's edge is computed
+    /// whole, in scratch of one block by `cols` per task.
+    pub fn par_gemm_rows_of(
+        &self,
+        (p0, cols): (usize, usize),
+        alpha: f64,
+        a: &ArrayView2<'_, f64>,
+        b: &ArrayView2<'_, f64>,
+        beta: f64,
+        c: ArrayViewMut2<'_, f64>,
+    ) {
+        assert_eq!(a.nrows(), self.n, "par_gemm_rows_of: `a` holds the axis");
+        ferric_core::linalg::par_columns(b, c, cols, |bb, cb| {
+            let Ok(()) = self.fill_rows(p0, cb, |lo, hi, mut block| {
+                general_mat_mul(alpha, &a.slice(s![lo..hi, ..]), &bb, beta, &mut block);
+                Ok::<(), std::convert::Infallible>(())
+            });
+        });
+    }
+
+    /// Columns `[p0, p0 + c.ncols())` of `alpha·a·b + beta·c`, with ALL columns
+    /// of the axis in `b`: one GEMM per block of columns, whole blocks at the
+    /// panel's edges too (scratch of `c`'s rows by one block).
+    pub fn gemm_cols_of(
+        &self,
+        p0: usize,
+        alpha: f64,
+        a: &ArrayView2<'_, f64>,
+        b: &ArrayView2<'_, f64>,
+        beta: f64,
+        c: ArrayViewMut2<'_, f64>,
+    ) {
+        assert_eq!(b.ncols(), self.n, "gemm_cols_of: `b` holds the axis");
+        // (a b)ᵀ = bᵀ aᵀ: the columns are the rows of the transpose.
+        let Ok(()) = self.fill_rows(p0, c.reversed_axes(), |lo, hi, block| {
+            let mut block = block.reversed_axes();
+            general_mat_mul(alpha, a, &b.slice(s![.., lo..hi]), beta, &mut block);
+            Ok::<(), std::convert::Infallible>(())
+        });
+    }
+
+    /// `c = alpha·a·b + beta·c`, summed one GEMM per block of the contracted
+    /// axis; column 0 of `a` and row 0 of `b` are element `p0` of it.
+    pub fn gemm_sum(
+        &self,
+        p0: usize,
+        alpha: f64,
+        a: &ArrayView2<'_, f64>,
+        b: &ArrayView2<'_, f64>,
+        beta: f64,
+        c: &mut ArrayViewMut2<'_, f64>,
+    ) {
+        let mut beta = beta;
+        for (lo, hi) in self.within(p0, p0 + b.nrows()) {
+            let (l, h) = (lo - p0, hi - p0);
+            general_mat_mul(
+                alpha,
+                &a.slice(s![.., l..h]),
+                &b.slice(s![l..h, ..]),
+                beta,
+                c,
+            );
+            beta = 1.0;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mat(m: usize, n: usize, seed: f64) -> Array2<f64> {
+        Array2::from_shape_fn((m, n), |(i, j)| {
+            ((i * 37 + j * 11) as f64 * 0.731 + seed).sin() / (1.0 + (i + j) as f64)
+        })
+    }
+
+    #[test]
+    fn panels_of_whole_blocks_cover_the_axis_once() {
+        for n in [0, 1, 7, 8, 9, 31] {
+            let g = Grid::new(n, 8);
+            for want in [0, 1, 7, 8, 15, 16, 40] {
+                let w = g.whole(want);
+                assert!(w >= 1 && w <= n.max(1));
+                let mut got = Vec::new();
+                for p0 in (0..n).step_by(w) {
+                    let p1 = (p0 + w).min(n);
+                    assert!(g.is_whole(p0, p1), "n={n} want={want} {p0}..{p1}");
+                    got.extend(g.within(p0, p1));
+                }
+                assert_eq!(got, g.blocks().collect::<Vec<_>>(), "n={n} want={want}");
+            }
+        }
+    }
+
+    #[test]
+    fn cover_is_the_whole_blocks_around_a_range() {
+        let g = Grid::new(20, 8);
+        assert_eq!(g.cover(3, 4), (0, 8));
+        assert_eq!(g.cover(8, 9), (8, 16));
+        assert_eq!(g.cover(7, 17), (0, 20));
+        assert!(!g.is_whole(3, 8) && g.is_whole(16, 20));
+    }
+
+    #[test]
+    fn items_are_grouped_to_the_smallest_extent() {
+        assert_eq!(Grid::of_items(30, 5, 128).block(), 32);
+        assert_eq!(Grid::of_items(30, 400, 128).block(), 1);
+        assert_eq!(Grid::of_items(3, 0, 128).widest(), 3);
+    }
+
+    /// Every panel height, whole blocks or not, gives the same rows, and
+    /// `fill` only ever sees whole blocks.
+    #[test]
+    fn filled_rows_do_not_depend_on_the_panel() {
+        let (n, k, cols) = (53, 41, 29);
+        let (a, b) = (mat(n, k, 0.3), mat(k, cols, 1.1));
+        let g = Grid::new(n, 16);
+        let run = |w: usize| {
+            let mut c = Array2::<f64>::zeros((n, cols));
+            for p0 in (0..n).step_by(w) {
+                let p1 = (p0 + w).min(n);
+                g.fill_rows(p0, c.slice_mut(s![p0..p1, ..]), |lo, hi, mut out| {
+                    assert!(g.is_whole(lo, hi) && hi - lo <= g.widest());
+                    general_mat_mul(1.0, &a.slice(s![lo..hi, ..]), &b, 0.0, &mut out);
+                    Ok::<(), ()>(())
+                })
+                .unwrap();
+            }
+            c
+        };
+        let whole = run(n);
+        for w in [1, 5, 16, 17, 32, 48] {
+            assert!(run(w) == whole, "panel height {w}");
+        }
+        let err = (&whole - &a.dot(&b)).mapv(f64::abs).sum();
+        assert!(err < 1e-12, "{err}");
+    }
+
+    /// A panel at any offset, cut by rows or by columns, has the bits of the
+    /// whole product, added to what it held.
+    #[test]
+    fn panels_at_any_offset_have_the_bits_of_the_whole() {
+        let (n, k, cols) = (53, 41, 29);
+        let (a, b, c0) = (mat(n, k, 0.3), mat(k, cols, 1.1), mat(n, cols, 0.7));
+        let (rows, right) = (Grid::new(n, 16), Grid::new(cols, 8));
+        let by_rows = |w: usize| {
+            let mut c = c0.clone();
+            for p0 in (0..n).step_by(w) {
+                let c = c.slice_mut(s![p0..(p0 + w).min(n), ..]);
+                rows.par_gemm_rows_of((p0, 10), 2.0, &a.view(), &b.view(), 1.0, c);
+            }
+            c
+        };
+        let by_cols = |w: usize| {
+            let mut c = c0.clone();
+            for p0 in (0..cols).step_by(w) {
+                let c = c.slice_mut(s![.., p0..(p0 + w).min(cols)]);
+                right.gemm_cols_of(p0, 2.0, &a.view(), &b.view(), 1.0, c);
+            }
+            c
+        };
+        let plain = &c0 + &(a.dot(&b) * 2.0);
+        for (run, n) in [(&by_rows as &dyn Fn(usize) -> _, n), (&by_cols, cols)] {
+            let whole: Array2<f64> = run(n);
+            assert!((&whole - &plain).mapv(f64::abs).sum() < 1e-11);
+            for w in [1, 3, 8, 16, 21] {
+                assert!(run(w) == whole, "panels of {w}");
+            }
+        }
+    }
+
+    /// Rows and sums on the grid have the same bits for every panel of whole
+    /// blocks.
+    #[test]
+    fn gemms_on_the_grid_do_not_depend_on_the_panel() {
+        let (n, k, cols) = (70, 61, 23);
+        let (a, b) = (mat(n, k, 0.3), mat(k, cols, 1.1));
+        let (rows, sum) = (Grid::new(n, 16), Grid::new(k, 16));
+        let run = |rw: usize, kw: usize| {
+            let mut c = Array2::<f64>::zeros((n, cols));
+            for p0 in (0..n).step_by(rows.whole(rw)) {
+                let p1 = (p0 + rows.whole(rw)).min(n);
+                rows.gemm_rows(
+                    p0,
+                    1.0,
+                    &a.slice(s![p0..p1, ..]),
+                    &b.view(),
+                    1.0,
+                    &mut c.slice_mut(s![p0..p1, ..]),
+                );
+            }
+            let mut par = Array2::<f64>::zeros((n, cols));
+            rows.par_gemm_rows((0, 7), 1.0, &a.view(), &b.view(), 0.0, par.view_mut());
+            let err = (&par - &c).mapv(f64::abs).sum();
+            assert!(err < 1e-12, "{err}");
+            let mut d = Array2::<f64>::zeros((n, cols));
+            for q0 in (0..k).step_by(sum.whole(kw)) {
+                let q1 = (q0 + sum.whole(kw)).min(k);
+                sum.gemm_sum(
+                    q0,
+                    1.0,
+                    &a.slice(s![.., q0..q1]),
+                    &b.slice(s![q0..q1, ..]),
+                    1.0,
+                    &mut d.view_mut(),
+                );
+            }
+            (c, d)
+        };
+        let whole = run(n, k);
+        for w in [1, 16, 32, 48] {
+            assert!(run(w, w) == whole, "panels of {w}");
+        }
+        let err = (&whole.0 - &whole.1).mapv(f64::abs).sum();
+        assert!(err < 1e-12, "{err}");
+    }
+}
