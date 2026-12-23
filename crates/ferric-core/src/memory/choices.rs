@@ -1,10 +1,10 @@
 //! The numerical choices of a run: which route, storage precision, subspace
-//! or width each site took from its [`numeric_budget`](super::numeric_budget),
+//! or width each site took from its [`numeric_budget`](crate::memory::numeric_budget),
 //! and which of them live memory forced it to change.
 //!
 //! A choice made from the numeric budget repeats on any machine; one that live
 //! memory changed does not, so it is printed and recorded. The record lives in
-//! the process pool ([`MemoryPool`](super::pool::MemoryPool)), one per run, and the
+//! the process pool ([`MemoryPool`](crate::memory::pool::MemoryPool)), one per run, and the
 //! certificate carries it
 //! ([`Certificate::with_run_choices`](crate::certificate::Certificate::with_run_choices)).
 //! With no pool installed nothing is kept (a changed choice is still printed).

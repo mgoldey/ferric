@@ -1190,7 +1190,7 @@ pub struct RshKRequest {
     pub gc_rotation: Option<crate::direct_jk::GcRotate>,
     /// `RhfConfig::three_index_budget_bytes`, 0 when unset: the budget the
     /// local route and the height of a spilled dressing's matrix products are
-    /// chosen from ([`JkBudget::new`]).
+    /// chosen from (`JkBudget::new`).
     pub config_budget: usize,
 }
 

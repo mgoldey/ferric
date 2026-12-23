@@ -4,10 +4,10 @@
 //! Such a method holds the dressed factors `B_oo`, `B_ov` and reads `B_vv`,
 //! the first-order amplitudes `T1` and, when it needs it whole, the residual
 //! `R` through [`ferric_tensors::store`]. It describes itself with
-//! [`ThirdOrderJob`]: its extents, its memory plan at given widths, and what
-//! those widths read from disk. [`third_order_widths`] then picks every width
+//! [`ThirdOrderJob`](crate::third_order::ThirdOrderJob): its extents, its memory plan at given widths, and what
+//! those widths read from disk. [`third_order_widths`](crate::third_order::third_order_widths) then picks every width
 //! from the shape and the budget alone (never the tier or the thread count),
-//! and [`decide_third_order`] places the stores.
+//! and [`decide_third_order`](crate::third_order::decide_third_order) places the stores.
 
 use crate::panel_contract::AoRows;
 use crate::rimp2::MO_STREAM_CHUNK;
@@ -340,7 +340,7 @@ impl<J: ThirdOrderJob> Room<'_, J> {
 ///
 /// 2 to 4 are first tried with panels of at least one summation block
 /// ([`GEMM_K_BLOCK`]), whose bits do not follow the budget; 4 only while that
-/// leaves pp blocks of [`PP_ROWS_FOR_WHOLE_BLOCKS`] pairs.
+/// leaves pp blocks of `PP_ROWS_FOR_WHOLE_BLOCKS` pairs.
 ///
 /// Then the widths that one stage alone holds take what is left. Below all of
 /// them, the narrowest plan of 4 (the store decision may still fit it by

@@ -16,9 +16,9 @@
 //! three blocks above are the doubles on those orbitals. Because a ROHF
 //! determinant is not a UHF stationary point, `f_ia^σ ≠ 0` and the second-order
 //! energy has a single-excitation term `E_S = Σ_σ Σ_ia |f_ia^σ|² / (ε_i − ε_a)`
-//! ([`ferric_scf::singles`]). [`u_ri_mp2`] reports it apart from the doubles
+//! ([`ferric_scf::singles`]). [`u_ri_mp2`](crate::u_rimp2::u_ri_mp2) reports it apart from the doubles
 //! (`URiMp2Result::e_singles`) and adds it to `total_energy`. `mp2_corr` and
-//! [`ri_mp2_spin_components_any`] are doubles only. A UHF reference has no such
+//! [`ri_mp2_spin_components_any`](crate::u_rimp2::ri_mp2_spin_components_any) are doubles only. A UHF reference has no such
 //! term, and a Kohn-Sham one (UKS, ROKS) gets none.
 
 use crate::rimp2::{compute_rpa_intermediates_spin, RiMp2Config, RpaIntermediates, SpinOv};

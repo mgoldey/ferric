@@ -21,9 +21,9 @@
 //! terms needs adapting; the ring-retaining closed-shell LCCD/CEPA(0) is
 //! `ferric_mp2::lccd_cepa0`, a different method.
 //!
-//! [`LadderVariant::Hh`] and [`LadderVariant::DriversOnly`] are solved
+//! [`LadderVariant::Hh`](crate::linlccd::LadderVariant::Hh) and [`LadderVariant::DriversOnly`](crate::linlccd::LadderVariant::DriversOnly) are solved
 //! directly, without iterating ([`crate::linlccd_hh_direct`]). What follows
-//! is [`LadderVariant::Full`], whose pp ladder couples every `(a,b)`.
+//! is [`LadderVariant::Full`](crate::linlccd::LadderVariant::Full), whose pp ladder couples every `(a,b)`.
 //!
 //! # Contractions
 //!

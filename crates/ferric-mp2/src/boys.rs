@@ -184,7 +184,7 @@ pub fn boys_localize_checked(
 /// `h_max`, the error falls by only a fixed factor per sweep, which tends to
 /// 1 as `h/h_max` falls. π systems have such directions, in the valence
 /// virtuals as in the occupieds, and can need more than `max_iter` sweeps.
-/// [`boys_newton_finish`] then goes on from the last sweep. `newton` gives its
+/// `boys_newton_finish` then goes on from the last sweep. `newton` gives its
 /// targets and iteration cap; `newton.jacobi_sweeps` is not used here.
 ///
 /// The refusal: the local methods mask by the localized orbitals' domains;

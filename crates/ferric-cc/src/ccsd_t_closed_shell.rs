@@ -149,7 +149,7 @@
 //! with those three in memory, and every triple of a panel triple is done
 //! before the next read: nothing is read per triple. With `p = nv/w` panels
 //! that is `p + p(p-1)/2 + (p³-p)/6` panel reads in all
-//! ([`t_ovvv_panel_reads`]), about `p²/6` times the tensor. At the shape above:
+//! ([`t_ovvv_panel_reads`](crate::ccsd_t_closed_shell::t_ovvv_panel_reads)), about `p²/6` times the tensor. At the shape above:
 //!
 //! | rows `w` | three panels | read | at 2 GB/s | at 0.5 GB/s |
 //! |---|---|---|---|---|

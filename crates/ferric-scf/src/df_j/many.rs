@@ -63,7 +63,7 @@ fn lockstep_band(n: usize, cols: usize, band_bytes: usize) -> usize {
 
 impl DfJ<'_> {
     /// The Coulomb matrices of every density of `ds`, in order: an f64 tensor
-    /// of any tier in lockstep passes cut by [`lockstep_cut`], an f32 or device
+    /// of any tier in lockstep passes cut by `lockstep_cut`, an f32 or device
     /// one (or a single density) by one [`DfJ::build`] per density. A budget
     /// that holds fewer densities than one GEMM takes narrows the GEMM, printed
     /// and recorded: the last digits then follow the budget.

@@ -57,7 +57,7 @@
 //! # Memory
 //!
 //! Each doubles term of a product is a sum over its first occupied index, so
-//! when `3 no² nv²` does not fit ([`adc2_plan`]) a product runs over bands of
+//! when `3 no² nv²` does not fit ([`adc2_plan`](crate::adc2::adc2_plan)) a product runs over bands of
 //! `i`, holding `3 · band · no nv²`, at one more GEMM per band. `Θ` then goes
 //! to scratch disk, or is rebuilt from `B_ov` a band at a time. The energies
 //! have the same bits wherever `Θ` lives, and agree to round-off between band
