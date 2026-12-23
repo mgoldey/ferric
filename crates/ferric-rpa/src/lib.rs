@@ -439,13 +439,19 @@ pub(crate) struct RpaPoolCharge {
     /// the panel width is sized for, whatever the pool.
     nominal_scratch: usize,
     allowance: energy::PanelAllowance,
+    /// Rows and columns of `B(P|ia)`.
+    b_shape: (usize, usize),
 }
 
 impl RpaPoolCharge {
     fn new(
         _persistent: ferric_core::memory::pool::Reservation,
         label: String,
-        (charge, allowance): (budget::ScanCharge, energy::PanelAllowance),
+        (shape, charge, allowance): (
+            budget::PeakEstimateShape,
+            budget::ScanCharge,
+            energy::PanelAllowance,
+        ),
     ) -> Self {
         // `drpa_soft` is one worker's scratch.
         let nominal_scratch = charge
@@ -458,6 +464,7 @@ impl RpaPoolCharge {
             charge,
             nominal_scratch,
             allowance,
+            b_shape: (shape.naux, shape.nocc.saturating_mul(shape.nvir)),
         }
     }
 
@@ -478,10 +485,10 @@ impl RpaPoolCharge {
     ///
     /// The static eigensolve planes (hard) are reserved. The loop keeps its
     /// allowance when the pool has room for the scratch of the nominal worker
-    /// count, and otherwise runs panelled to what the pool has left: the panel
-    /// width moves the last bits of the dielectric, so the choice reads the
-    /// shape and the budget, never the live workers. The loop itself charges the
-    /// scratch of the workers it runs.
+    /// count, and otherwise runs panelled to what the pool has left. Panels of
+    /// whole blocks move no bit; one below a block does, and is recorded as a
+    /// change. The choice never reads the live workers. The loop itself charges
+    /// the scratch of the workers it runs.
     pub(crate) fn reserve_drpa_phase(&mut self) -> Result<energy::PanelAllowance, FerricError> {
         self.reserve_drpa_phase_in(ferric_core::memory::pool::global())
     }
@@ -504,20 +511,30 @@ impl RpaPoolCharge {
             Some(rest) if rest < self.nominal_scratch => rest,
             _ => return Ok(self.allowance),
         };
-        ferric_core::memory::choices::record_changed(
-            "rpa-frequency-panel",
-            "narrower occupied-virtual panels",
-            ferric_core::memory::resolve_numeric_budget(None),
-            format!(
-                "the panels of the numeric budget need {:.3} GB of scratch, {:.3} GB free",
-                self.nominal_scratch as f64 / 1e9,
-                rest as f64 / 1e9
-            ),
-        );
-        Ok(match rest {
+        let allowance = match rest {
             0 => energy::PanelAllowance::NoRoom,
             rest => energy::PanelAllowance::Scratch(rest),
-        })
+        };
+        self.note_narrowed(allowance, rest);
+        Ok(allowance)
+    }
+
+    /// Record the panels of `allowance`, `rest` bytes of the pool.
+    fn note_narrowed(&self, allowance: energy::PanelAllowance, rest: usize) {
+        use ferric_core::memory::{choices, resolve_numeric_budget};
+        let (naux, nov) = self.b_shape;
+        let width = energy::panel_width(naux, nov, energy::panel_sizing_workers(), allowance);
+        let chosen = format!("panels of {width} of {nov} occupied-virtual columns");
+        let budget = resolve_numeric_budget(None);
+        if width >= nov.min(crate::sternheimer::SYRK_SUM_BLOCK) {
+            return choices::record(energy::FREQUENCY_PANEL_SITE, chosen, budget);
+        }
+        let why = format!(
+            "the panels of the numeric budget need {:.3} GB of scratch, {:.3} GB free",
+            self.nominal_scratch as f64 / 1e9,
+            rest as f64 / 1e9
+        );
+        choices::record_changed(energy::FREQUENCY_PANEL_SITE, chosen, budget, why);
     }
 }
 
@@ -712,7 +729,11 @@ pub(crate) fn preflight_check_closed_shell(
         &format!("{label} [in-core]"),
         charge.persistent,
     )?;
-    Ok(RpaPoolCharge::new(_persistent, label, (charge, allowance)))
+    Ok(RpaPoolCharge::new(
+        _persistent,
+        label,
+        (shape, charge, allowance),
+    ))
 }
 
 /// Vectors in the subspace of [`Eigensolver::Projected`]: what the caller asked
@@ -2317,6 +2338,54 @@ mod drpa_phase_tests {
         }
     }
 
+    /// A frequency panel that the pool narrows to whole blocks of its sum moves
+    /// no bit and is a plain note; one below a block is a change, and the loop's
+    /// own note does not hide that. FAILS if every narrowed loop is recorded as
+    /// changed, or a cut one as the user's budget.
+    #[test]
+    fn only_a_cut_frequency_panel_is_recorded_as_a_change() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::{choices, pool};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let mol = Molecule::parse_xyz("2\nH2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
+        let prepared = |name: &str| {
+            PreparedBasis::new(&mol, &ferric_core::basis::bundled(name).unwrap()).unwrap()
+        };
+        let (obs, dfbs) = (prepared("cc-pvdz"), prepared("cc-pvdz-ri"));
+        let config = PdepRpaConfig {
+            memory_budget_bytes: Some(1 << 30),
+            ..Default::default()
+        };
+        let planes = budget::EnergyRoutePlanes::AuxBasisLogDet;
+        let (mut shape, charge, set) =
+            closed_shell_charge(&mol, &obs, obs.nbasis(), &dfbs, &config, planes).unwrap();
+        (shape.naux, shape.nocc, shape.nvir) = (100, 10, 100);
+        let workers = energy::panel_sizing_workers();
+        let scratch = |columns: usize| workers * 100 * (columns + 100) * 8;
+        let at = |columns: usize| {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 30));
+            let mut held = RpaPoolCharge::new(
+                Reservation::inert("planes"),
+                "t".into(),
+                (shape, charge, set),
+            );
+            held.nominal_scratch = usize::MAX;
+            let room = MemoryPool::with_capacity_bytes(scratch(columns));
+            let tier = held.reserve_drpa_phase_in(Some(room)).unwrap();
+            let width = energy::panel_width(100, 1000, workers, tier);
+            energy::warn_if_panel_collapsed(width, 1000, tier);
+            let c = choices::snapshot();
+            pool::clear_global();
+            assert_eq!(c.len(), 1, "{c:?}");
+            (width, c[0].narrowed.is_some(), c[0].changed.is_some())
+        };
+        assert_eq!(at(1000), (1000, false, false));
+        assert_eq!(at(600), (512, false, false));
+        assert_eq!(at(100), (100, false, true));
+    }
+
     /// Catches: the panel tier, or the pre-flight charge, decided by the
     /// scratch of the live workers, so that a pool with room for two workers'
     /// scratch but not eight ran full width at two threads and panelled at
@@ -2344,11 +2413,11 @@ mod drpa_phase_tests {
                 .install(|| {
                     // Its own pool: other tests of this binary read the process one.
                     let pool = MemoryPool::with_capacity_bytes(room);
-                    let (_, c, allowance) = charge();
+                    let (shape, c, allowance) = charge();
                     let mut held = RpaPoolCharge::new(
                         Reservation::inert("planes"),
                         "t".into(),
-                        (c, allowance),
+                        (shape, c, allowance),
                     );
                     let tier = held.reserve_drpa_phase_in(Some(pool)).unwrap();
                     (

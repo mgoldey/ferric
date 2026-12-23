@@ -293,6 +293,25 @@ impl Sizes {
         }
     }
 
+    /// The tallest panels of which three per factor fit in `avail` f64 beside
+    /// the fill and the smallest loop, whole blocks of the ring's sums for both
+    /// spins (their grids nest), at least one orbital. The blocks formed around
+    /// a cut panel are left out where not even one orbital fits beside them.
+    fn panel_height(&self, avail: usize) -> usize {
+        let least = self.pair().max(self.ring(1, 1));
+        let holds = |z: &Self, h: usize| {
+            z.set(h)
+                .saturating_mul(3 * z.sets())
+                .saturating_add(least.max(z.fill(h)).max(z.pair_loop(h)))
+                <= avail
+        };
+        let admit = self.least();
+        let sizes = if holds(self, 1) { self } else { &admit };
+        let [a, b] = (self.shape.spins).map(|(o, v)| occ_blocks(o, v.max(1)).block());
+        Grid::new(self.nocc_max, a.max(b))
+            .whole_or_less(widest_fitting(self.nocc_max, |h| holds(sizes, h)))
+    }
+
     /// These sizes without the blocks formed around a cut panel: what a run is
     /// admitted on.
     fn least(&self) -> Self {
@@ -466,27 +485,10 @@ impl UStorePlan {
         let whole = z.sets().saturating_mul(z.set(nocc_max));
         let fits_whole = whole.saturating_add(least.max(z.fill(nocc_max))) <= avail;
         let admit = z.least();
-        let holds = |z: &Sizes, h: usize| {
-            z.set(h)
-                .saturating_mul(3 * z.sets())
-                .saturating_add(least.max(z.fill(h)).max(z.pair_loop(h)))
-                <= avail
-        };
-        // The formed blocks are left out where not even one orbital fits beside
-        // them.
-        let sizes = if holds(&z, 1) { &z } else { &admit };
-        let tall = |h: usize| holds(sizes, h);
         let height = if fits_whole {
             nocc_max
         } else {
-            // Whole blocks of the ring's sums, for both spins (their grids nest).
-            let block = shape
-                .spins
-                .iter()
-                .map(|&(o, v)| occ_blocks(o, v.max(1)).block())
-                .max()
-                .unwrap_or(1);
-            Grid::new(nocc_max, block).whole_or_less(widest_fitting(nocc_max, tall))
+            z.panel_height(avail)
         };
         let beside = if fits_whole {
             whole

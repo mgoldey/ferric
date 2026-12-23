@@ -495,7 +495,8 @@ pub struct Decided {
 /// under `on` (the policy and the free scratch bytes). Where they fit on no
 /// tier, first the panels of `B_vv` and `T1` shrink to a block or two, which
 /// moves no bits (a store whose one panel is all of it gains nothing from
-/// disk); only then the widths are those of `live`. Recorded either way
+/// disk); only then the widths are those of `live`. Recorded either way, as a
+/// change where a summation block is cut
 /// ([`ferric_core::memory::choices`]).
 fn placed_widths<J: ThirdOrderJob>(
     job: &J,
@@ -541,8 +542,13 @@ fn placed_widths<J: ThirdOrderJob>(
     }
     let run = decide(third_order_widths(job, live))?;
     let free = live as f64 / 1e9;
-    let why = format!("{free:.3} GB free do not hold {}", text(widths));
-    choices::record_changed(SITE, text(run.widths), numeric, why);
+    match run.widths.not_whole(e) {
+        None => choices::record(SITE, text(run.widths), numeric),
+        Some(cut) => {
+            let why = format!("{free:.3} GB free do not hold {}: {cut}", text(widths));
+            choices::record_changed(SITE, text(run.widths), numeric, why);
+        }
+    }
     Ok(run)
 }
 
