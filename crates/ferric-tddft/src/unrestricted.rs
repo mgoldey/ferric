@@ -31,7 +31,7 @@ use ferric_dft::lr_kernel::{SpinOrbitals, UksOvFxc, FXC_BLOCK_ASYMMETRY_TOL};
 use ferric_dft::xc_batch::{ScreenedFxc, XcBatchConfig, SCREENED_FXC_LABEL};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
-use ferric_scf::occupations::require_gap;
+use ferric_scf::occupations::{require_occupied_first, warn_ungapped};
 use ferric_scf::ScfResult;
 use ferric_solve::casida::davidson_casida;
 use ferric_solve::response::davidson_tda;
@@ -688,7 +688,9 @@ pub(crate) fn run_unrestricted(
         ));
     }
     let mut acc = PhaseAccumulator::new().report_on_drop("TDDFT (unrestricted)");
-    let (na, nb) = require_gap(mol, scf, "run_tddft")?;
+    // No positive gap is needed: `A` may have negative diagonal elements.
+    let (na, nb) = require_occupied_first(mol, scf, "run_tddft")?;
+    warn_ungapped(mol, scf, "run_tddft")?;
     let (mix, xc_def) = resolve_response_xc(config.xc.as_deref(), config.c_hf_override)?;
     let sp = space(scf, na, nb)?;
     let solver = config
