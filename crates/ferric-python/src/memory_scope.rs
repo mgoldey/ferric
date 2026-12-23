@@ -53,7 +53,7 @@ pub(crate) fn charge(
 /// `capacity_bytes`, `outstanding_bytes`, `peak_bytes`, `occupancy` (`None` when no pool
 /// is installed) and `live_scopes`.
 #[pyfunction]
-pub(crate) fn _memory_pool_state(py: Python<'_>) -> PyResult<PyObject> {
+pub(crate) fn _memory_pool_state(py: Python<'_>) -> PyResult<Py<PyAny>> {
     let d = pyo3::types::PyDict::new(py);
     let pool = ferric_core::memory::pool::global();
     d.set_item("installed", pool.is_some())?;

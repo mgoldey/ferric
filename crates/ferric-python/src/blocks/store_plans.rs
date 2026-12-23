@@ -404,7 +404,7 @@ fn linlccd_hh_solve<'py>(
     }
     let rows = panel.unwrap_or(nv);
     let (e, t) = py
-        .allow_threads(|| {
+        .detach(|| {
             let boo = boo.map(|b| b.into_dyn());
             ferric_cc::linlccd_hh_direct::solve(bov.into_dyn(), boo, (&eo, &ev), rows)
         })
@@ -447,7 +447,7 @@ fn linlccd_hh_spin_block<'py>(
     let ev = eps_vir.map(|e| e.as_array().to_vec());
     let rows = panel.unwrap_or(usize::MAX);
     let (e, t) = py
-        .allow_threads(|| {
+        .detach(|| {
             solve_spin_block(
                 kind,
                 [b[0].view(), b[1].view()],

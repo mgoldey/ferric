@@ -52,7 +52,7 @@ pub(crate) struct PyGwResult {
 impl PyGwResult {
     #[doc = method_certificate_doc!()]
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     #[getter]
@@ -397,7 +397,7 @@ pub(crate) fn run_gw(
     // built above), so nothing Python-borrowed crosses the boundary; safe to
     // release the GIL for the expensive GW compute.
     let r = py
-        .allow_threads(|| run_gw_on(&dfbs, &scf, vxc_diag.as_ref(), &pdep_cfg, &gw_cfg))
+        .detach(|| run_gw_on(&dfbs, &scf, vxc_diag.as_ref(), &pdep_cfg, &gw_cfg))
         .map_err(make_err)?;
     if !r.outer_converged {
         eprintln!(
@@ -490,7 +490,7 @@ pub(crate) struct PyUGwResult {
 impl PyUGwResult {
     #[doc = method_certificate_doc!()]
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     #[getter]
@@ -863,7 +863,7 @@ impl PyBseResult {
 impl PyBseResult {
     #[doc = method_certificate_doc!()]
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     #[getter]
@@ -1348,7 +1348,7 @@ pub(crate) struct PyTdhfStaticPolarizabilityResult {
 impl PyTdhfStaticPolarizabilityResult {
     #[doc = method_certificate_doc!()]
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     /// Cartesian alpha_ij(0) tensor (3x3, a.u.), i,j in {x,y,z}.

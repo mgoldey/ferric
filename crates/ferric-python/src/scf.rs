@@ -335,7 +335,7 @@ impl PyRhfResult {
     /// `warnings` (one per element, basis or functional outside the solver's
     /// energy anchor among them; those do not change the grade).
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// Analytic nuclear gradient `dE/dR` as an (natoms, 3) array in
@@ -388,7 +388,7 @@ impl PyRhfResult {
     /// process-wide, so a concurrent calculation in this process is counted
     /// too (sequential runs are exact). See `configure_precision`.
     #[getter]
-    fn precision(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn precision(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         precision_dict(py, &self.scf_data.precision)
     }
     /// Validation certificate of this result (the dict form of
@@ -1052,7 +1052,7 @@ pub(crate) fn run_rhf(
     ri_k_local_aux: Option<bool>,
     stability_max_iter: Option<usize>,
     stability_max_subspace: Option<usize>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_rhf", dm0.is_some(), guess, guess_basis)?;
     let hook = parse_fock_hook("run_rhf", fock_hook, fock_hook_grad, with_gradient)?;
@@ -1274,7 +1274,7 @@ pub(crate) fn scf_gradient(
     }
     let (mol, prep, op, bounds) = (sys.mol(), sys.basis(), sys.op(), sys.bounds());
     let basis = prep.basis_set();
-    py.allow_threads(|| match kind {
+    py.detach(|| match kind {
         ScfGradientKind::Rhf => restricted_scf_gradient(mol, prep, basis, op, bounds, config, r),
         ScfGradientKind::Uhf => unrestricted_scf_gradient(mol, prep, basis, op, bounds, config, r),
         ScfGradientKind::Rohf => {
@@ -1320,7 +1320,7 @@ pub(crate) fn solve_rhf_with_gradient(
     let (mol, prep) = (sys.mol(), sys.basis());
     let (r, pre) = match &hooked {
         None => py
-            .allow_threads(|| sys.solve_rhf_planned(&config, &plan))
+            .detach(|| sys.solve_rhf_planned(&config, &plan))
             .map_err(make_err)?,
         Some(h) => {
             let (r, term) = blocks::solve_rhf_hooked(py, sys, &config, h.hook)?;
@@ -1439,12 +1439,10 @@ pub(crate) fn solve_symmetric_outcome(
     who: &'static str,
     sys: &PreparedSystem,
     config: &RhfConfig,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let (ctx, mol, prep, op, bounds) = (sys.ctx(), sys.mol(), sys.basis(), sys.op(), sys.bounds());
     let sym = py
-        .allow_threads(|| {
-            ferric_scf::symmetric::solve_rhf_symmetric(ctx, mol, prep, op, bounds, config)
-        })
+        .detach(|| ferric_scf::symmetric::solve_rhf_symmetric(ctx, mol, prep, op, bounds, config))
         .map_err(symmetry_err(who))?;
     warn_rhf_not_converged(py, sym.scf_in_frame(), config);
     Ok(Py::new(py, PySymmetricRhfResult::from_solution(sym))?.into_any())
@@ -1465,7 +1463,7 @@ pub(crate) fn solve_rhf_outcome(
     fock_hook: Option<&Bound<'_, PyAny>>,
     user_set_energy_conv: bool,
     plan: ferric_scf::ladder::DfGuessPlan,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let (mol, prep) = (sys.mol(), sys.basis());
     if let Some(hook) = fock_hook {
         let (r, term) = blocks::solve_rhf_hooked(py, sys, &config, hook)?;
@@ -1487,7 +1485,7 @@ pub(crate) fn solve_rhf_outcome(
         return solve_symmetric_outcome(py, "run_rhf", sys, &config);
     }
     let (r, pre) = py
-        .allow_threads(|| sys.solve_rhf_planned(&config, &plan))
+        .detach(|| sys.solve_rhf_planned(&config, &plan))
         .map_err(make_err)?;
     let info = DfGuessInfo { plan, pre };
     wrap_rhf_result(py, mol, prep.basis_set(), r, config, false, Some(info))
@@ -1503,7 +1501,7 @@ pub(crate) fn wrap_rhf_result(
     config: RhfConfig,
     fock_hooked: bool,
     df_guess_info: Option<DfGuessInfo>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     warn_rhf_not_converged(py, &r, &config);
     let mut result = PyRhfResult::from_scf(mol, basis, r, config, fock_hooked);
     result.df_guess_info = df_guess_info;
@@ -1803,7 +1801,7 @@ impl PyUhfResult {
     /// A UHF/UKS result solved without `stability_descent=True` carries the
     /// "internal stability not checked" warning.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// The COSX final-grid pass record (see `RhfResult.cosx_final_pass`).
@@ -1821,7 +1819,7 @@ impl PyUhfResult {
     }
     /// Precision provenance of this SCF (see `RhfResult.precision`).
     #[getter]
-    fn precision(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn precision(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         precision_dict(py, &self.precision)
     }
     /// First-order energy change of one plain Roothaan step from the converged

@@ -125,7 +125,7 @@ impl PyVvBlocks {
         let err: ErrSlot = Rc::default();
         let slot = err.clone();
         let produce = move |a0: usize, a1: usize| -> Result<Vec<VvBlock>, FerricError> {
-            let block = Python::with_gil(|py| -> PyResult<Vec<f64>> {
+            let block = Python::attach(|py| -> PyResult<Vec<f64>> {
                 let v = producer.call1(py, (a0, a1))?;
                 let v = v.bind(py).extract::<PyReadonlyArray4<'_, f64>>()?;
                 let v = v.as_array();

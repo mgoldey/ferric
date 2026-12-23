@@ -77,7 +77,7 @@ impl PyStoreDiis {
             )));
         }
         let d = &mut self.inner;
-        let out = py.allow_threads(|| d.try_step(&v, &e)).py()?;
+        let out = py.detach(|| d.try_step(&v, &e)).py()?;
         Ok(PyArray2::from_owned_array(py, out))
     }
 
@@ -128,7 +128,7 @@ pub(super) fn call_matvec(
 /// `f(x)` for a Python `f` from one array to another.
 pub(super) fn call_array(f: &Bound<'_, PyAny>, x: &Array2<f64>) -> PyResult<Array2<f64>> {
     let out = f.call1((PyArray2::from_array(f.py(), x),))?;
-    let a = out.downcast::<PyArray2<f64>>()?.readonly();
+    let a = out.cast::<PyArray2<f64>>()?.readonly();
     Ok(a.as_array().to_owned())
 }
 

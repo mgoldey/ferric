@@ -673,10 +673,12 @@ impl AuxArg {
     }
 }
 
-impl<'py> FromPyObject<'py> for AuxArg {
-    fn extract_bound(ob: &Bound<'py, PyAny>) -> PyResult<Self> {
+impl<'a, 'py> FromPyObject<'a, 'py> for AuxArg {
+    type Error = PyErr;
+
+    fn extract(ob: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
         use ferric_scf::options::AuxBasis;
-        if let Ok(b) = ob.downcast::<PyBasisSet>() {
+        if let Ok(b) = ob.cast::<PyBasisSet>() {
             let set = b.get().inner.clone();
             return Ok(Self(AuxBasis::Fit(ferric_scf::FitBasis::new(set))));
         }
@@ -881,7 +883,7 @@ fn resolve_cosx_kwargs_lr(
 fn precision_dict(
     py: Python<'_>,
     r: &ferric_core::gpu::provenance::PrecisionRecord,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let json = py.import("json")?;
     Ok(json
         .call_method1("loads", (r.to_json().to_string(),))?
@@ -989,7 +991,7 @@ fn task_reference_certificate(
 fn certificate_dict(
     py: Python<'_>,
     c: &ferric_core::certificate::Certificate,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let json = py.import("json")?;
     Ok(json
         .call_method1("loads", (c.to_json().to_string(),))?
@@ -1521,7 +1523,7 @@ impl PySaddleResult {
     /// and the Hessian construction are approximations; a gradient that did not
     /// converge, or a result that is not a first-order saddle, is a warning.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     /// A first-order transition state: gradient converged AND exactly one

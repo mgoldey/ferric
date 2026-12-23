@@ -291,7 +291,7 @@ pub(crate) fn set_default_terf_table_dir(path: Option<std::path::PathBuf>) {
 pub(crate) fn gpu_status(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyDict>> {
     use ferric_core::gpu::{gpu_compiled, settings, status, GpuStatus};
     // The first call may probe the device (FERRIC_GPU=auto|on); release the GIL.
-    let (mode, st) = py.allow_threads(|| (settings().mode.to_string(), status()));
+    let (mode, st) = py.detach(|| (settings().mode.to_string(), status()));
     let d = pyo3::types::PyDict::new(py);
     d.set_item("compiled", gpu_compiled())?;
     d.set_item("mode", mode)?;
@@ -463,7 +463,7 @@ pub(crate) fn configure_gpu<'py>(
         precision_section: Default::default(),
     };
     // The device probe may take a while; release the GIL.
-    py.allow_threads(|| ferric_core::gpu::install(explicit).map(|_| ()))
+    py.detach(|| ferric_core::gpu::install(explicit).map(|_| ()))
         .map_err(|e| {
             if e.starts_with(ferric_core::gpu::SETTINGS_ALREADY_INSTALLED) {
                 pyo3::exceptions::PyRuntimeError::new_err(format!(

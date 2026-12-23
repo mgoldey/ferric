@@ -29,7 +29,7 @@ fn subspace_union<'py>(
         )));
     }
     let q = py
-        .allow_threads(|| ferric_mp2::local_pno::subspace_union("subspace_union", n, &spaces))
+        .detach(|| ferric_mp2::local_pno::subspace_union("subspace_union", n, &spaces))
         .map_err(make_err)?;
     Ok(PyArray2::from_owned_array(py, q))
 }

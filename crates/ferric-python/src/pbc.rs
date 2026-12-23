@@ -885,7 +885,7 @@ pub(crate) fn parse_range_split(
         return Ok(None);
     };
     // bool first: Python's bool is an int, so `extract::<f64>` accepts it.
-    let lambda = if let Ok(b) = v.downcast::<pyo3::types::PyBool>() {
+    let lambda = if let Ok(b) = v.cast::<pyo3::types::PyBool>() {
         if !b.is_true() {
             return Ok(None);
         }
@@ -1508,7 +1508,7 @@ impl PyGammaOpenShellResult {
     /// capabilities have no validation-page row, so `grade` is `"ungraded"`;
     /// `approximations` record the J/K route, `exxdiv` and the k-point mesh.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// Stage timings and counters (see `timings_dict`).
@@ -1854,7 +1854,7 @@ fn run_open_shell(
         _ => gamma_dense_preflight(&s, false)?,
     }
     let (p, e_nuc, timings_data) = py
-        .allow_threads(|| open_shell_driver(&s, &o))
+        .detach(|| open_shell_driver(&s, &o))
         .map_err(pbc_err(s.fname))?;
     Ok(PyGammaOpenShellResult {
         method: o.method.name().into(),
@@ -2333,7 +2333,7 @@ impl PyGammaRksResult {
     /// capabilities have no validation-page row, so `grade` is `"ungraded"`;
     /// `approximations` record the J/K route, `exxdiv` and the k-point mesh.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// Stage timings and counters (see `timings_dict`).
@@ -2533,7 +2533,7 @@ fn run_rks_gamma(
     gamma_rks_preflight(&s, functional)?;
     let scf = gamma_scf_config(max_iter, density_conv);
     let (r, derivs, e_nuc, timings_data) = py
-        .allow_threads(|| rks_driver(&s, functional, grid, scf))
+        .detach(|| rks_driver(&s, functional, grid, scf))
         .map_err(pbc_err(fname))?;
     Ok(PyGammaRksResult {
         functional: functional.to_string(),
@@ -2623,7 +2623,7 @@ impl PyGammaCorrelationResult {
     /// capabilities have no validation-page row, so `grade` is `"ungraded"`;
     /// `approximations` record the J/K route, `exxdiv` and the k-point mesh.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// Stage timings and counters (see `timings_dict`); the correlation
@@ -2744,7 +2744,7 @@ fn run_gamma_corr(
 ) -> PyResult<PyGammaCorrelationResult> {
     gamma_dense_preflight(&s, false)?;
     let (rhf, c, timings_data) = py
-        .allow_threads(|| gamma_corr_driver(&s, &o))
+        .detach(|| gamma_corr_driver(&s, &o))
         .map_err(pbc_err(s.fname))?;
     Ok(PyGammaCorrelationResult {
         method: if o.drpa_quad.is_some() { "drpa" } else { "mp2" }.into(),
@@ -3030,7 +3030,7 @@ impl PyKpointScfResult {
     /// capabilities have no validation-page row, so `grade` is `"ungraded"`;
     /// `approximations` record the J/K route, `exxdiv` and the k-point mesh.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// Coarse stage timings (`"k hcore"`, `"k J/K build"`, `"k SCF"`) and
@@ -3470,7 +3470,7 @@ fn run_rhf_kpts(
     let KScfPrep { p, mesh: m, scf } = kpoint_scf_prep(&a, &kw, &k)?;
     let s = p.s;
     let (r, madelung, derivs) = py
-        .allow_threads(|| krhf_driver(&s, &m, scf))
+        .detach(|| krhf_driver(&s, &m, scf))
         .map_err(pbc_err(fname))?;
     let like = KScfLike {
         energy: r.energy,
@@ -3728,7 +3728,7 @@ impl PyKpointRksResult {
     /// capabilities have no validation-page row, so `grade` is `"ungraded"`;
     /// `approximations` record the J/K route, `exxdiv` and the k-point mesh.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// Stage timings and counters (see `timings_dict`).
@@ -3890,7 +3890,7 @@ fn run_rks_kpts(
         scf,
     } = kpoint_scf_prep(&a, &kw, &k)?;
     let (r, madelung, derivs) = py
-        .allow_threads(|| krks_driver(&s, &m, functional, grid, scf))
+        .detach(|| krks_driver(&s, &m, functional, grid, scf))
         .map_err(pbc_err(fname))?;
     let n = m.n();
     Ok(PyKpointRksResult {
@@ -4198,14 +4198,14 @@ fn kpoint_open_entry(
     let out = match &method {
         OpenMethod::Uhf => {
             let (r, derivs) = py
-                .allow_threads(|| kuhf_driver(&s, &m, scf, start))
+                .detach(|| kuhf_driver(&s, &m, scf, start))
                 .map_err(pbc_err(fname))?;
             let parts = k_open_parts!(&r, "uhf", start_name, derivs, None, None);
             open_kpoint_result(&s, &m, parts)
         }
         OpenMethod::Uks(f) => {
             let (r, derivs) = py
-                .allow_threads(|| kuks_driver(&s, &m, f, grid, scf, start))
+                .detach(|| kuks_driver(&s, &m, f, grid, scf, start))
                 .map_err(pbc_err(fname))?;
             let ks = Some((
                 f.to_string(),
@@ -4220,7 +4220,7 @@ fn kpoint_open_entry(
         OpenMethod::Rohf | OpenMethod::Roks(_) => {
             let functional = method.kind().functional();
             let (r, derivs) = py
-                .allow_threads(|| kroks_driver(&s, &m, functional, grid, scf, start, level_shift))
+                .detach(|| kroks_driver(&s, &m, functional, grid, scf, start, level_shift))
                 .map_err(pbc_err(fname))?;
             let ks = functional.map(|f| {
                 (
@@ -4448,7 +4448,7 @@ impl PyKpointCorrelationResult {
     /// capabilities have no validation-page row, so `grade` is `"ungraded"`;
     /// `approximations` record the J/K route, `exxdiv` and the k-point mesh.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// Coarse stage timings (`"k hcore"`, `"k J/K build"`, `"k SCF"`,
@@ -4656,7 +4656,7 @@ fn run_kcorr(
     o: KCorrOpts,
 ) -> PyResult<PyKpointCorrelationResult> {
     let (_, out) = py
-        .allow_threads(|| kcorr_driver(&s, &mesh, &o))
+        .detach(|| kcorr_driver(&s, &mesh, &o))
         .map_err(pbc_err(s.fname))?;
     Ok(out)
 }

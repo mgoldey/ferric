@@ -118,7 +118,7 @@ stored_method_result!(PyRsMp2RpaResult, total_energy: total_energy, certificate:
 impl PyRsMp2RpaResult {
     #[doc = method_certificate_doc!()]
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     fn __repr__(&self) -> String {
@@ -289,7 +289,7 @@ pub(crate) fn run_rs_mp2_rpa(
     rings: Option<&str>,
     scf_ri_k_local: Option<f64>,
     n_quad: Option<usize>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     if n_quad == Some(0) {
         return Err(crate::errors::input_err("n_quad must be at least 1"));
     }
@@ -556,7 +556,7 @@ pub(crate) fn run_rs_mp2_rpa(
 
 /// A scalar-or-sequence keyword: `(values, was_sequence)`; `None` is absent.
 /// A sequence must be non-empty.
-fn rs_scan_axis<'py, T: FromPyObject<'py>>(
+fn rs_scan_axis<'py, T: pyo3::conversion::FromPyObjectOwned<'py>>(
     obj: Option<&Bound<'py, PyAny>>,
     name: &str,
 ) -> PyResult<(Option<Vec<T>>, bool)> {
@@ -645,7 +645,7 @@ stored_method_result!(PyPdepRpaResult, total_energy: total_energy, certificate: 
 impl PyPdepRpaResult {
     #[doc = method_certificate_doc!()]
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// Analytic nuclear gradient of `total_energy` (RHF + RI-dRPA) as an
@@ -1242,7 +1242,7 @@ pub(crate) fn run_pdep_rpa(
     }
     let gradient_data = if with_gradient {
         Some(
-            py.allow_threads(|| pdep_rpa_total_gradient(&dfbs, &rhf, &cfg))
+            py.detach(|| pdep_rpa_total_gradient(&dfbs, &rhf, &cfg))
                 .map_err(make_err)?,
         )
     } else {
@@ -1467,7 +1467,7 @@ pub(crate) fn run_u_pdep_rpa(
         need_eigenvalues_freq: !energy_only,
     };
     let r = py
-        .allow_threads(|| {
+        .detach(|| {
             let fit = ferric_mp2::omega_ri::RiFit::Coulomb;
             if energy_only {
                 ferric_rpa::run_u_pdep_rpa_energy_on(&dfbs, &scf, &cfg, &fit)
@@ -1602,7 +1602,7 @@ pub(crate) fn run_rpax(
         ),
     };
     let r = py
-        .allow_threads(|| ferric_rpa::run_rpax(sys.mol(), sys.basis(), ints, op, &scf, fc, None))
+        .detach(|| ferric_rpa::run_rpax(sys.mol(), sys.basis(), ints, op, &scf, fc, None))
         .map_err(make_err)?;
     let certificate =
         ferric_rpa::certificate::rpax_certificate(&rhf.certificate_data, &aux_label, fc, &op, &r);
@@ -1732,7 +1732,7 @@ pub(crate) fn run_u_rpax(
         reference_file.as_ref(),
     )?;
     let r = py
-        .allow_threads(|| {
+        .detach(|| {
             ferric_rpa::rpax_on_uhf(&dfbs, op, &uhf, fc, budget_bytes_from_gb(memory_budget_gb))
         })
         .map_err(make_err)?;

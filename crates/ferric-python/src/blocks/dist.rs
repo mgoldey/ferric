@@ -160,7 +160,7 @@ fn ring_log_det_summands(
     let plan = RingPlan::with_widths(&shape, ranks, widths, usize::MAX);
     let finish = n_pos.map_or(Finish::Dielectric, |n_pos| Finish::Signed { n_pos });
     let scales: Vec<Array1<f64>> = scales.outer_iter().map(|r| r.to_owned()).collect();
-    let out = py.allow_threads(|| {
+    let out = py.detach(|| {
         run_ranks(ranks, |comm| {
             let driver = Driver::enter(comm)?;
             let fill = |p0: usize, mut out: ArrayViewMut2<'_, f64>| {

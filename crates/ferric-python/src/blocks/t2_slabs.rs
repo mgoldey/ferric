@@ -66,7 +66,7 @@ pub(super) fn mp2_t2_densities<'py>(
     let space = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
     let scaling = SpinScaling { c_os, c_ss };
     let (p_oo, p_vv, x_ov) = py
-        .allow_threads(|| {
+        .detach(|| {
             let res = Residency {
                 tier,
                 panel_rows: panel_rows.unwrap_or(nocc).max(1),

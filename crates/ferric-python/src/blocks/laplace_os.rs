@@ -87,7 +87,7 @@ pub(super) fn laplace_opposite_spin_energy(
         }
         owned.push((b, occ, vir));
     }
-    py.allow_threads(|| {
+    py.detach(|| {
         let mut factors = Vec::with_capacity(owned.len());
         for (b, occ, vir) in &owned {
             let residency = Residency {

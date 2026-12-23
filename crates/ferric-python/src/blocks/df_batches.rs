@@ -361,7 +361,7 @@ impl PyDfMoBatches {
         }
         let i1 = (i0 + slf.plan.batch).min(k1);
         let this: &PyDfMoBatches = &slf;
-        let b = py.allow_threads(|| this.batch(i0, i1)).map_err(make_err)?;
+        let b = py.detach(|| this.batch(i0, i1)).map_err(make_err)?;
         slf.next_row = i1;
         Ok(Some((i0, i1, PyArray3::from_owned_array(py, b))))
     }
@@ -471,7 +471,7 @@ pub(super) fn df_mo_batches(
     let (c1, c2) = (checked_coeffs(c1, n, "c1")?, checked_coeffs(c2, n, "c2")?);
     let obs = &ints.prep;
     let (v_is, half) = py
-        .allow_threads(|| -> Result<_, FerricError> {
+        .detach(|| -> Result<_, FerricError> {
             let v = coulomb_metric_2c(op, &dfbs)?;
             let v_is = ferric_mp2::rimp2::metric_inverse_sqrt(&v, op)?;
             drop(v);

@@ -63,7 +63,7 @@ impl PyCosxK {
         let desc = format!("CosxK(nao={}, grid={label})", prep.nbasis());
         let nao = prep.nbasis();
         let mut ck = py
-            .allow_threads(|| CosxK::new(ctx_ref, mol, prep, cfg, 0))
+            .detach(|| CosxK::new(ctx_ref, mol, prep, cfg, 0))
             .map_err(make_err)?;
         ck.set_basis_cache_bytes(cache_bytes);
         Ok(Self {
@@ -127,7 +127,7 @@ impl PyCosxK {
         }
         let n = self.nao;
         let ks = py
-            .allow_threads(|| -> Result<Vec<Array2<f64>>, ferric_core::FerricError> {
+            .detach(|| -> Result<Vec<Array2<f64>>, ferric_core::FerricError> {
                 let mut ck = self.lock();
                 let mut sum = [0.0; 5];
                 let ks = ds

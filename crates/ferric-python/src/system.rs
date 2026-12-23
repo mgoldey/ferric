@@ -34,7 +34,7 @@ pub(crate) fn ecp_molecule(mol: &PyMolecule, basis_set: &PyBasisSet) -> Molecule
 /// `f` with the GIL released (the integral work of preparing a system or a
 /// fitting basis touches no Python object).
 fn without_gil<T: Send>(py: Python<'_>, f: impl FnOnce() -> T + Send) -> T {
-    py.allow_threads(f)
+    py.detach(f)
 }
 
 /// `PreparedSystem::new` on a copy of `mol`, for a binding returning

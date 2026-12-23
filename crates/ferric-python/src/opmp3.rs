@@ -44,7 +44,7 @@ fn channels_dict<'py>(py: Python<'py>, w: &WChannels) -> PyResult<Bound<'py, pyo
 impl PyOpmp3Result {
     /// Validation certificate (see `RhfResult.certificate`).
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     /// The reference SCF energy as converged (the KS energy for DFT).
@@ -233,7 +233,7 @@ pub(crate) fn run_opmp3(
         )
     });
     let (scf, inner, local_run) = py
-        .allow_threads(|| {
+        .detach(|| {
             let scf = opmp3_scf(&sys, &config)?;
             let canonical = || opmp3_on(&sys, &scf, integrals, &config);
             match (&lcfg, aux.as_ref()) {

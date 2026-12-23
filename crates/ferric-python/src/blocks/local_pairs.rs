@@ -86,7 +86,7 @@ impl PyLocalizedSpaces {
         let shapes = LocalShapes::of_reference(&this.mol, &scf, 0, fc).map_err(input_err)?;
         let (nocc, nmo) = (fc + shapes.no, fc + shapes.no + shapes.nv);
         let (sp, (u_occ, u_vir)) = py
-            .allow_threads(|| -> Result<_, FerricError> {
+            .detach(|| -> Result<_, FerricError> {
                 let (mol, prep) = (&this.mol, &this.prep);
                 let (vvhv, _) = checked_vvhv(mol, prep, &this.bs, &scf, "LocalizedSpaces")?;
                 let sp = localized_spaces_lambda(mol, prep, &scf, fc, &vvhv, lambda_boys)?;
@@ -200,7 +200,7 @@ impl PyLocalizedSpaces {
         let dfbs = this.aux_prep(aux)?;
         let c = (&self.sp.c_locc, &self.sp.c_vloc);
         let b = py
-            .allow_threads(|| dressed_local_factor((&this.prep, &dfbs), op, c, budget))
+            .detach(|| dressed_local_factor((&this.prep, &dfbs), op, c, budget))
             .map_err(pair_err)?;
         this.log
             .note(this.op_use("local_factor", operator, omega, Some(aux)));
@@ -248,7 +248,7 @@ impl PyLocalPairs {
     ) -> PyResult<PyPairBlocks> {
         let _pool = crate::memory_scope::enter(self.at.gb);
         let (sys, at) = (&self.sys, self.at.place());
-        let x = py.allow_threads(|| make(sys, at)).map_err(pair_err)?;
+        let x = py.detach(|| make(sys, at)).map_err(pair_err)?;
         Ok(PyPairBlocks { x, at: self.at })
     }
     fn check_block(&self, p: usize) -> PyResult<()> {
@@ -282,7 +282,7 @@ impl PyLocalPairs {
         add_mirrors: bool,
     ) -> PyResult<Self> {
         let (f_oo, f_vv) = (matrix(&f_oo), matrix(&f_vv));
-        py.allow_threads(|| {
+        py.detach(|| {
             let (p, v) = (pairs.as_deref(), virtuals.as_deref());
             PairSystem::from_pattern(f_oo, f_vv, p, v, add_mirrors, None)
         })
@@ -301,7 +301,7 @@ impl PyLocalPairs {
         eps: f64,
     ) -> PyResult<Self> {
         let (f_oo, f_vv, b) = (matrix(&f_oo), matrix(&f_vv), b.as_array());
-        py.allow_threads(|| PairSystem::from_factor(b, f_oo, f_vv, eps, None))
+        py.detach(|| PairSystem::from_factor(b, f_oo, f_vv, eps, None))
             .map(Self::wrap)
             .map_err(pair_err)
     }
@@ -323,7 +323,7 @@ impl PyLocalPairs {
         let sp = spaces.get();
         let b = sp.dressed(py, aux, (operator, omega, r0), None)?;
         let (f_oo, f_vv) = (sp.sp.f_oo.clone(), sp.sp.f_vv.clone());
-        py.allow_threads(|| PairSystem::from_factor(b.view(), f_oo, f_vv, eps, None))
+        py.detach(|| PairSystem::from_factor(b.view(), f_oo, f_vv, eps, None))
             .map(Self::wrap)
             .map_err(pair_err)
     }
@@ -338,7 +338,7 @@ impl PyLocalPairs {
     ) -> PyResult<Self> {
         let x = &x.get().x;
         let sys = py
-            .allow_threads(|| self.sys.with_threshold(x, eps))
+            .detach(|| self.sys.with_threshold(x, eps))
             .map_err(pair_err)?;
         Ok(Self { sys, at: self.at })
     }
@@ -489,7 +489,7 @@ impl PyLocalPairs {
         let _pool = crate::memory_scope::enter(self.at.gb);
         let (rhs, at) = (&rhs.get().x, self.at.place());
         let (x, i) = py
-            .allow_threads(|| self.sys.solve(rhs, rtol, max_iter, at))
+            .detach(|| self.sys.solve(rhs, rtol, max_iter, at))
             .map_err(pair_err)?;
         let d = PyDict::new(py);
         d.set_item("converged", i.converged)?;
@@ -550,22 +550,20 @@ impl PyPairBlocks {
     fn swap(&self, py: Python<'_>) -> PyResult<Self> {
         let _pool = crate::memory_scope::enter(self.at.gb);
         let x = py
-            .allow_threads(|| self.x.swap(self.at.place()))
+            .detach(|| self.x.swap(self.at.place()))
             .map_err(pair_err)?;
         Ok(Self { x, at: self.at })
     }
     /// `sum x_ij[a,b] y_ij[a,b]` over the ordered pairs of one pattern.
     fn dot(&self, py: Python<'_>, other: &Bound<'_, PyPairBlocks>) -> PyResult<f64> {
         let y = &other.get().x;
-        py.allow_threads(|| self.x.dot(y)).map_err(pair_err)
+        py.detach(|| self.x.dot(y)).map_err(pair_err)
     }
     /// The dense `[i, j, a, b]` array, zero off the pattern. For checks:
     /// MemoryBudgetError when it exceeds the budget.
     fn to_dense<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray4<f64>>> {
         let budget = self.at.place().budget_bytes;
-        let x = py
-            .allow_threads(|| self.x.to_dense(budget))
-            .map_err(pair_err)?;
+        let x = py.detach(|| self.x.to_dense(budget)).map_err(pair_err)?;
         Ok(PyArray4::from_owned_array(py, x))
     }
     fn __add__(&self, py: Python<'_>, other: &Bound<'_, PyPairBlocks>) -> PyResult<Self> {

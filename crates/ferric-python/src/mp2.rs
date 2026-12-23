@@ -88,7 +88,7 @@ impl PyRiMp2Result {
     /// correlation operator, the reference's approximations as `scf <name>`,
     /// and for a local run the local-scheme cap and warnings.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// Analytic nuclear gradient of `total_energy` as an (natoms, 3) array in
@@ -103,12 +103,12 @@ impl PyRiMp2Result {
     /// `rimp2-energy` kernel): `{"precision": "f64", "counter_scope": "process", "kernels": []}` for an
     /// all-f64 run. See `RhfResult.precision` for the schema.
     #[getter]
-    fn precision(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn precision(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         precision_dict(py, &self.precision_rec)
     }
     /// Precision provenance of the reference SCF (see `RhfResult.precision`).
     #[getter]
-    fn scf_precision(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn scf_precision(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         precision_dict(py, &self.scf_precision_rec)
     }
     /// The local model: `None` for the exact RI-MP2, else a dict with
@@ -1118,7 +1118,7 @@ pub(crate) fn run_rimp2_exact(
     // owned clones/locals built above, so nothing Python-borrowed crosses
     // the closure boundary.
     let r = py
-        .allow_threads(|| {
+        .detach(|| {
             rimp2_energies(
                 raw_mol,
                 &ebasis,
@@ -2407,7 +2407,7 @@ stored_method_result!(PyOoRiMp2Result, total_energy: total_energy, certificate: 
 impl PyOoRiMp2Result {
     #[doc = method_certificate_doc!()]
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// Analytic nuclear gradient of `total_energy` as an (natoms, 3) array in
@@ -2614,7 +2614,7 @@ pub(crate) fn oo_rimp2_gradient(
             ),
         ));
     }
-    py.allow_threads(|| ferric_mp2::oo_rimp2_gradient::oo_ri_mp2_gradient_on(dfbs, r, 0, None))
+    py.detach(|| ferric_mp2::oo_rimp2_gradient::oo_ri_mp2_gradient_on(dfbs, r, 0, None))
         .map_err(make_err)
 }
 
@@ -2642,7 +2642,7 @@ stored_method_result!(PyMp3Result, total_energy: e_total, certificate: certifica
 impl PyMp3Result {
     #[doc = method_certificate_doc!()]
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     fn __repr__(&self) -> String {
@@ -2832,7 +2832,7 @@ stored_method_result!(PyLaplaceMp2Result, total_energy: total_energy, certificat
 impl PyLaplaceMp2Result {
     #[doc = method_certificate_doc!()]
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     fn __repr__(&self) -> String {
@@ -3003,7 +3003,7 @@ stored_method_result!(PySosMp2Result, total_energy: total_energy, certificate: c
 impl PySosMp2Result {
     #[doc = method_certificate_doc!()]
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     fn __repr__(&self) -> String {
@@ -3203,7 +3203,7 @@ stored_method_result!(PyAttenuatedMp2Result, total_energy: total_energy, certifi
 impl PyAttenuatedMp2Result {
     #[doc = method_certificate_doc!()]
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     fn __repr__(&self) -> String {
@@ -3514,7 +3514,7 @@ stored_method_result!(PyScsMp2Result, total_energy: total_energy, certificate: c
 impl PyScsMp2Result {
     #[doc = method_certificate_doc!()]
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     fn __repr__(&self) -> String {
@@ -3784,7 +3784,7 @@ stored_method_result!(PyMp2VResult, total_energy: total_energy, certificate: cer
 impl PyMp2VResult {
     #[doc = method_certificate_doc!()]
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     fn __repr__(&self) -> String {

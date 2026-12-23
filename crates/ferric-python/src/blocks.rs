@@ -683,7 +683,7 @@ impl PyAoIntegrals {
         let obs = &self.prep;
         let band = df_batches::check_aux_range(aux_range, dfbs.nbasis(), "df_mo")?;
         let b = py
-            .allow_threads(|| -> Result<Array3<f64>, FerricError> {
+            .detach(|| -> Result<Array3<f64>, FerricError> {
                 if aux_range.is_some() {
                     return df_batches::df_mo_band(op, obs, &dfbs, &c1, &c2, band);
                 }
@@ -764,7 +764,7 @@ impl PyAoIntegrals {
         let zero = Array2::<f64>::zeros((self.prep.nbasis(), self.prep.nbasis()));
         let (mol, bs) = (&self.mol, &self.bs);
         let map = py
-            .allow_threads(|| {
+            .detach(|| {
                 FockResponse::new(mol, bs, Some(&spec), (&zero, &zero), aux_ref(&aux), false)
             })
             .map_err(make_err)?;
@@ -786,10 +786,8 @@ impl PyAoIntegrals {
             super::budget_bytes_from_gb(memory_budget_gb).unwrap_or(0),
         );
         let (mol, prep, abs) = (&self.mol, &self.prep, &aux.inner);
-        py.allow_threads(|| {
-            ferric_scf::hessian::blocks::df_jk_hessian(mol, prep, abs, op, budget, d)
-        })
-        .map_err(make_err)
+        py.detach(|| ferric_scf::hessian::blocks::df_jk_hessian(mol, prep, abs, op, budget, d))
+            .map_err(make_err)
     }
 
     /// dV_nn/dR: `oneelectron_gradient` at D = W = 0 is exactly its
@@ -867,7 +865,7 @@ impl PyAoIntegrals {
         let n_other = self.aux_prep(other)?.nbasis();
         let (mol, bs, other_bs) = (&self.mol, &self.bs, &other.inner);
         let cx = py
-            .allow_threads(|| ferric_integrals::cabs::cross_overlap(mol, bs, other_bs))
+            .detach(|| ferric_integrals::cabs::cross_overlap(mol, bs, other_bs))
             .map_err(make_err)?;
         if cx.nobs != self.prep.nbasis() || cx.nri != n_other {
             return Err(make_err(FerricError::Basis(format!(
@@ -938,7 +936,7 @@ impl PyAoIntegrals {
         cosx_builder::check_symmetric(&d)?;
         let (mol, prep) = (&self.mol, &self.prep);
         let k = py
-            .allow_threads(|| -> Result<Array2<f64>, FerricError> {
+            .detach(|| -> Result<Array2<f64>, FerricError> {
                 let ctx = ParallelContext::default();
                 let mut ck = ferric_scf::cosx_k::CosxK::new(&ctx, mol, prep, cfg, 0)?;
                 cosx_builder::build_one(&mut ck, &d, unit_scale)
@@ -1051,7 +1049,7 @@ impl PyAoIntegrals {
             )));
         }
         let prep = &self.prep;
-        let eri = py.allow_threads(|| dense_eri(op, prep)).map_err(make_err)?;
+        let eri = py.detach(|| dense_eri(op, prep)).map_err(make_err)?;
         self.log.note(self.op_use("eri", operator, omega, None));
         Ok(PyArray4::from_owned_array(py, eri))
     }
@@ -1079,7 +1077,7 @@ impl PyAoIntegrals {
         }
         let (prep, w) = (&self.prep, row_stop - row_start);
         let rows = py
-            .allow_threads(|| -> Result<Array4<f64>, FerricError> {
+            .detach(|| -> Result<Array4<f64>, FerricError> {
                 let mut out = Array2::<f64>::zeros((w, n.pow(3)));
                 ferric_integrals::dense_eri::AoEriRows::new(prep, op)?
                     .fill(row_start, out.view_mut())?;
@@ -1107,7 +1105,7 @@ impl PyAoIntegrals {
         let dfbs = self.aux_prep(aux)?;
         let obs = &self.prep;
         let t = py
-            .allow_threads(|| crate::integrals::eri3_checked(op, obs, &dfbs, memory_budget_gb))
+            .detach(|| crate::integrals::eri3_checked(op, obs, &dfbs, memory_budget_gb))
             .map_err(make_err)?;
         self.log
             .note(self.op_use("eri3", operator, omega, Some(aux)));
@@ -1183,7 +1181,7 @@ impl PyAoIntegrals {
             .saturating_mul(8);
         let obs = &this.prep;
         let t = py
-            .allow_threads(|| -> Result<Array3<f64>, FerricError> {
+            .detach(|| -> Result<Array3<f64>, FerricError> {
                 let _charge = crate::memory_scope::charge(
                     &format!(
                         "3-index (P|mn) block ({}, {}, {})",
@@ -1229,7 +1227,7 @@ impl PyAoIntegrals {
         let op = parse_operator(operator, omega)?;
         let dfbs = self.aux_prep(aux)?;
         let m = py
-            .allow_threads(|| coulomb_metric_2c(op, &dfbs))
+            .detach(|| coulomb_metric_2c(op, &dfbs))
             .map_err(make_err)?;
         self.log
             .note(self.op_use("eri2", operator, omega, Some(aux)));
@@ -1253,7 +1251,7 @@ impl PyAoIntegrals {
         let op = parse_operator(operator, omega)?;
         let prep = &self.prep;
         let q = py
-            .allow_threads(|| ferric_integrals::schwarz::schwarz(op, prep))
+            .detach(|| ferric_integrals::schwarz::schwarz(op, prep))
             .map_err(make_err)?;
         self.log.note(self.op_use("schwarz", operator, omega, None));
         Ok(PyArray2::from_owned_array(py, q))
@@ -1284,7 +1282,7 @@ impl PyAoIntegrals {
         let op = parse_operator(operator, omega)?;
         let prep = &self.prep;
         let x = py
-            .allow_threads(|| ferric_integrals::csam::csam_x_table(op, prep))
+            .detach(|| ferric_integrals::csam::csam_x_table(op, prep))
             .map_err(make_err)?;
         self.log.note(self.op_use("csam_x", operator, omega, None));
         Ok(PyArray2::from_owned_array(py, x))
@@ -1308,7 +1306,7 @@ impl PyAoIntegrals {
         let op = parse_operator(operator, omega)?;
         let prep = &self.prep;
         let m = py
-            .allow_threads(|| ferric_integrals::csb::csb_m_table(op, prep))
+            .detach(|| ferric_integrals::csb::csb_m_table(op, prep))
             .map_err(make_err)?;
         self.log.note(self.op_use("csb_m", operator, omega, None));
         Ok(PyArray2::from_owned_array(py, m))
@@ -1356,7 +1354,7 @@ impl PyAoIntegrals {
         let stacked = ds.stacked;
         let kind = jk_screening(screening, stacked, hermi)?;
         let mats = ds.mats;
-        let (js, ks) = py.allow_threads(|| -> PyResult<(Vec<Array2<f64>>, Vec<Array2<f64>>)> {
+        let (js, ks) = py.detach(|| -> PyResult<(Vec<Array2<f64>>, Vec<Array2<f64>>)> {
             if !stacked && hermi == Hermi::Symmetric {
                 let bounds =
                     SchwarzBounds::compute_for_screening(op, prep, kind).map_err(make_err)?;
@@ -1434,7 +1432,7 @@ impl PyAoIntegrals {
         let stacked = ds.stacked;
         let kind = ScreeningKind::parse_config_str(screening).map_err(crate::errors::input_err)?;
         let mats = ds.mats;
-        let js = py.allow_threads(|| -> PyResult<Vec<Array2<f64>>> {
+        let js = py.detach(|| -> PyResult<Vec<Array2<f64>>> {
             let zero = || Array2::<f64>::zeros((n, n));
             if kind == ScreeningKind::Csam && operator == "erfc" {
                 // Refused by the table itself (naming "csb"), before the
@@ -1524,7 +1522,7 @@ impl PyAoIntegrals {
         }
         let prep = &self.prep;
         let (k, quartets) = py
-            .allow_threads(|| -> Result<(Array2<f64>, usize), FerricError> {
+            .detach(|| -> Result<(Array2<f64>, usize), FerricError> {
                 let ctx = ParallelContext::default();
                 let sb = SchwarzBounds::compute_for_screening(op, prep, kind)?;
                 let bound = LinkBound::SchwarzRef(&sb);
@@ -1599,7 +1597,7 @@ impl PyAoIntegrals {
         }
         let prep = &self.prep;
         let out = py
-            .allow_threads(|| ao2mo_transform(op, prep, path, [&c[0], &c[1], &c[2], &c[3]]))
+            .detach(|| ao2mo_transform(op, prep, path, [&c[0], &c[1], &c[2], &c[3]]))
             .map_err(make_err)?;
         self.log.note(self.op_use("ao2mo", operator, omega, None));
         Ok(PyArray4::from_owned_array(py, out))
@@ -1709,9 +1707,7 @@ impl PyAoIntegrals {
     }
     /// Nuclear-repulsion gradient dV_nn/dR, shape (natoms, 3), Hartree/Bohr.
     fn grad_nuclear_repulsion<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        let g = py
-            .allow_threads(|| self.nuclear_gradient())
-            .map_err(make_err)?;
+        let g = py.detach(|| self.nuclear_gradient()).map_err(make_err)?;
         self.note("grad_nuclear_repulsion");
         Ok(PyArray2::from_owned_array(py, g))
     }
@@ -1725,7 +1721,7 @@ impl PyAoIntegrals {
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let d = checked_density(density, self.prep.nbasis())?;
         let g = py
-            .allow_threads(|| -> Result<Array2<f64>, FerricError> {
+            .detach(|| -> Result<Array2<f64>, FerricError> {
                 let zero = Array2::<f64>::zeros(d.dim());
                 let (mol, prep) = (&self.mol, &self.prep);
                 let mut g = ferric_scf::gradient::oneelectron_gradient(mol, prep, &d, &zero, None)?;
@@ -1748,7 +1744,7 @@ impl PyAoIntegrals {
         let w = checked_square(w, self.prep.nbasis(), "W")?;
         let prep = &self.prep;
         let g = py
-            .allow_threads(|| ferric_scf::gradient::overlap_deriv_contract(prep, &w))
+            .detach(|| ferric_scf::gradient::overlap_deriv_contract(prep, &w))
             .map_err(make_err)?;
         self.note("grad_overlap");
         Ok(PyArray2::from_owned_array(py, g))
@@ -1781,7 +1777,7 @@ impl PyAoIntegrals {
         let d = checked_density(density, self.prep.nbasis())?;
         let prep = &self.prep;
         let (gj, gk) = match aux {
-            None => py.allow_threads(|| -> Result<_, FerricError> {
+            None => py.detach(|| -> Result<_, FerricError> {
                 let bounds = SchwarzBounds::compute(op, prep)?;
                 let gj = ferric_scf::gradient::twoelectron_j_gradient(prep, op, &bounds, &d)?;
                 // twoelectron_gradient = gJ - ½gK (Γ = ½DD - ¼DD exchange).
@@ -1795,7 +1791,7 @@ impl PyAoIntegrals {
                 );
                 let dfbs = self.aux_prep(aux)?;
                 let natoms = self.mol.atoms.len();
-                py.allow_threads(|| -> Result<_, FerricError> {
+                py.detach(|| -> Result<_, FerricError> {
                     use ferric_scf::df_gradient::{df_jk_gradient, df_k_gradient_any};
                     let gj = df_jk_gradient(natoms, prep, &dfbs, op, Some(&d), &[], budget)?;
                     let gk = df_k_gradient_any(natoms, prep, &dfbs, op, &d, budget)?;
@@ -1827,7 +1823,7 @@ impl PyAoIntegrals {
         let d = checked_density(density, self.prep.nbasis())?;
         let (mol, prep) = (&self.mol, &self.prep);
         let h = py
-            .allow_threads(|| ferric_scf::hessian::blocks::hess_hcore(mol, prep, &d))
+            .detach(|| ferric_scf::hessian::blocks::hess_hcore(mol, prep, &d))
             .map_err(make_err)?;
         self.note("hess_hcore");
         Ok(PyArray2::from_owned_array(py, h))
@@ -1842,7 +1838,7 @@ impl PyAoIntegrals {
         let w = checked_square(w, self.prep.nbasis(), "W")?;
         let (natoms, prep) = (self.mol.atoms.len(), &self.prep);
         let h = py
-            .allow_threads(|| ferric_scf::hessian::blocks::hess_overlap(prep, natoms, &w))
+            .detach(|| ferric_scf::hessian::blocks::hess_overlap(prep, natoms, &w))
             .map_err(make_err)?;
         self.note("hess_overlap");
         Ok(PyArray2::from_owned_array(py, h))
@@ -1871,7 +1867,7 @@ impl PyAoIntegrals {
         let (natoms, prep) = (self.mol.atoms.len(), &self.prep);
         let (hj, hk) = match aux {
             None => py
-                .allow_threads(|| -> Result<_, FerricError> {
+                .detach(|| -> Result<_, FerricError> {
                     let bounds = SchwarzBounds::compute(op, prep)?;
                     ferric_scf::hessian::blocks::hess_jk(prep, op, &bounds, natoms, &d)
                 })
@@ -1894,7 +1890,7 @@ impl PyAoIntegrals {
     fn hcore_deriv<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<f64>>> {
         let (mol, prep) = (&self.mol, &self.prep);
         let m = py
-            .allow_threads(|| ferric_scf::hessian::blocks::hcore_deriv(mol, prep))
+            .detach(|| ferric_scf::hessian::blocks::hcore_deriv(mol, prep))
             .map_err(make_err)?;
         self.note("hcore_deriv");
         Ok(PyArray3::from_owned_array(py, stack(m, prep.nbasis())))
@@ -1903,7 +1899,7 @@ impl PyAoIntegrals {
     fn overlap_deriv<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<f64>>> {
         let (natoms, prep) = (self.mol.atoms.len(), &self.prep);
         let m = py
-            .allow_threads(|| ferric_scf::hessian::blocks::overlap_deriv(prep, natoms))
+            .detach(|| ferric_scf::hessian::blocks::overlap_deriv(prep, natoms))
             .map_err(make_err)?;
         self.note("overlap_deriv");
         Ok(PyArray3::from_owned_array(py, stack(m, prep.nbasis())))
@@ -1930,7 +1926,7 @@ impl PyAoIntegrals {
         let (natoms, prep) = (self.mol.atoms.len(), &self.prep);
         let (j, k) = match aux {
             None => py
-                .allow_threads(|| -> Result<_, FerricError> {
+                .detach(|| -> Result<_, FerricError> {
                     let bounds = SchwarzBounds::compute(op, prep)?;
                     ferric_scf::hessian::blocks::jk_deriv(prep, op, &bounds, natoms, &d)
                 })
@@ -1981,7 +1977,7 @@ impl PyAoIntegrals {
         // `py` comes from with_gil (the GIL is already held here), which keeps
         // this method at seven arguments.
         let build = || ferric_dft::ks::KsXc::new(mol, bs, functional, &grids.main, &grids.nlc);
-        let closed = Python::with_gil(|py| py.allow_threads(build))
+        let closed = Python::attach(|py| py.detach(build))
             .map_err(|e| crate::errors::input_err(format!("functional '{functional}': {e}")))?;
         let k = closed.k_mix();
         let x = PyXcFunctional {
@@ -2025,13 +2021,13 @@ impl PyAoIntegrals {
         let map = self.veff_map(py, mix, aux, memory_budget_gb)?;
         let half = 0.5 * &d;
         let [g, _] = py
-            .allow_threads(|| map.fock([&half, &half], true))
+            .detach(|| map.fock([&half, &half], true))
             .map_err(make_err)?;
         let mut e = 0.5 * (&d * &g).sum();
         let mut v = g;
         if let Some(x) = &xc {
             let x: &PyXcFunctional = x;
-            let (e_xc, v_xc) = py.allow_threads(|| x.xc_closed(&d));
+            let (e_xc, v_xc) = py.detach(|| x.xc_closed(&d));
             e += e_xc;
             v += &v_xc;
         }
@@ -2061,7 +2057,7 @@ impl PyAoIntegrals {
         let mix = xc.as_ref().map_or((1.0, 1.0, 0.0), |x| x.exchange_mix);
         let map = self.veff_map(py, mix, aux, memory_budget_gb)?;
         let [mut va, mut vb] = py
-            .allow_threads(|| map.fock([&da, &db], false))
+            .detach(|| map.fock([&da, &db], false))
             .map_err(make_err)?;
         let mut e = 0.5 * ((&da * &va).sum() + (&db * &vb).sum());
         if let Some(x) = xc.as_mut() {
@@ -2103,7 +2099,7 @@ impl PyAoIntegrals {
         let used = self.xc_use("cphf", xc.as_deref(), aux);
         let aux = response_aux(aux, memory_budget_gb);
         let fock = py
-            .allow_threads(|| {
+            .detach(|| {
                 FockResponse::new(mol, bs, spec.as_ref(), (&half, &half), aux_ref(&aux), true)
             })
             .map_err(make_err)?;
@@ -2146,9 +2142,7 @@ impl PyAoIntegrals {
         let used = self.xc_use("ucphf", xc.as_deref(), aux);
         let aux = response_aux(aux, memory_budget_gb);
         let fock = py
-            .allow_threads(|| {
-                FockResponse::new(mol, bs, spec.as_ref(), (&da, &db), aux_ref(&aux), true)
-            })
+            .detach(|| FockResponse::new(mol, bs, spec.as_ref(), (&da, &db), aux_ref(&aux), true))
             .map_err(make_err)?;
         self.log.note(used);
         Ok(PyUcphf {
@@ -2176,7 +2170,7 @@ impl PyAoIntegrals {
         let dfbs = self.aux_prep(aux)?;
         let obs = &self.prep;
         let b = py
-            .allow_threads(|| ferric_scf::split_rij::SplitRiJ::new(op, obs, &dfbs, integral_thresh))
+            .detach(|| ferric_scf::split_rij::SplitRiJ::new(op, obs, &dfbs, integral_thresh))
             .map_err(make_err)?;
         self.log.note(
             self.op_use("split_ri_j", "coulomb", None, Some(aux))
@@ -2222,9 +2216,7 @@ impl PyAoIntegrals {
         let budget = super::budget_bytes_from_gb(memory_budget_gb);
         let prep = &self.prep;
         let inner = py
-            .allow_threads(|| {
-                ferric_scf::grid_lr::GridLrCoulomb::new(prep, omega, h, margin, eps, budget)
-            })
+            .detach(|| ferric_scf::grid_lr::GridLrCoulomb::new(prep, omega, h, margin, eps, budget))
             .map_err(|e| match e {
                 FerricError::MemoryExhausted(_) => make_err(e),
                 other => crate::errors::input_err(other),
@@ -2264,7 +2256,7 @@ impl PyAoIntegrals {
         let dfbs = self.aux_prep(aux)?;
         let obs = &self.prep;
         let (j, k) = py
-            .allow_threads(|| -> Result<_, FerricError> {
+            .detach(|| -> Result<_, FerricError> {
                 let mut raw = ThreeIndexSource::build(op, obs, &dfbs, budget)?;
                 let k = DfK::from_full_raw(&mut raw, obs, &dfbs, op, budget, None)?;
                 // RI-J needs a Cholesky of the metric, which the erf metric of
@@ -2292,7 +2284,7 @@ impl PyAoIntegrals {
     fn pvp<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let prep = &self.prep;
         let w = py
-            .allow_threads(|| ferric_integrals::pvp::pvp_nuclear(prep))
+            .detach(|| ferric_integrals::pvp::pvp_nuclear(prep))
             .map_err(make_err)?;
         self.note("pvp");
         Ok(PyArray2::from_owned_array(py, w))
@@ -2311,7 +2303,7 @@ impl PyAoIntegrals {
         let c = c.unwrap_or(ferric_scf::x2c::LIGHT_SPEED);
         let (mol, bs) = (&self.mol, &self.bs);
         let h = py
-            .allow_threads(|| ferric_scf::x2c::x2c1e_hcore(mol, bs, c))
+            .detach(|| ferric_scf::x2c::x2c1e_hcore(mol, bs, c))
             .map_err(|e| match e {
                 FerricError::Basis(_) | FerricError::General(_) => crate::errors::input_err(e),
                 other => make_err(other),
@@ -2328,7 +2320,7 @@ impl PyAoIntegrals {
     /// so far (`uses`: block, operator, aux basis, XC functional and grid,
     /// block approximations, call count). Compose records into a
     /// certificate with `ferric.certificate_from_blocks`.
-    fn provenance(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn provenance(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         provenance::json_to_py(py, &self.log.snapshot().to_json().to_string())
     }
     fn __repr__(&self) -> String {
@@ -2532,7 +2524,7 @@ impl PySplitRiJ {
         let b = &self.inner;
         let nao = self.nao;
         let js = py
-            .allow_threads(|| -> Result<Vec<Array2<f64>>, FerricError> {
+            .detach(|| -> Result<Vec<Array2<f64>>, FerricError> {
                 ds.mats
                     .iter()
                     .map(|d| {
@@ -2651,7 +2643,7 @@ impl PyXcFunctional {
         density: PyReadonlyArray2<'py, f64>,
     ) -> PyResult<(f64, Bound<'py, PyArray2<f64>>)> {
         let d = checked_density(density, self.prep.nbasis())?;
-        let (e, v) = py.allow_threads(|| self.xc_closed(&d));
+        let (e, v) = py.detach(|| self.xc_closed(&d));
         Ok((e, PyArray2::from_owned_array(py, v)))
     }
     /// `(E_xc, V_a, V_b)` for symmetric per-spin densities.
@@ -2664,7 +2656,7 @@ impl PyXcFunctional {
         let n = self.prep.nbasis();
         let (d_a, d_b) = (checked_density(d_a, n)?, checked_density(d_b, n)?);
         self.open()?;
-        let (e, v_a, v_b) = py.allow_threads(|| self.xc_open(&d_a, &d_b))?;
+        let (e, v_a, v_b) = py.detach(|| self.xc_open(&d_a, &d_b))?;
         Ok((
             e,
             PyArray2::from_owned_array(py, v_a),
@@ -2686,7 +2678,7 @@ impl PyXcFunctional {
         let d = checked_density(density, self.prep.nbasis())?;
         let (mol, prep, name, cfg) = self.hessian_inputs()?;
         let h = py
-            .allow_threads(|| ferric_scf::hessian::xc_blocks::hess_xc(mol, prep, name, cfg, &d))
+            .detach(|| ferric_scf::hessian::xc_blocks::hess_xc(mol, prep, name, cfg, &d))
             .map_err(make_err)?;
         Ok(PyArray2::from_owned_array(py, h))
     }
@@ -2702,7 +2694,7 @@ impl PyXcFunctional {
         let d = checked_density(density, n)?;
         let (mol, prep, name, cfg) = self.hessian_inputs()?;
         let v = py
-            .allow_threads(|| ferric_scf::hessian::xc_blocks::vxc_deriv(mol, prep, name, cfg, &d))
+            .detach(|| ferric_scf::hessian::xc_blocks::vxc_deriv(mol, prep, name, cfg, &d))
             .map_err(make_err)?;
         Ok(PyArray3::from_owned_array(py, stack(v, n)))
     }
@@ -2720,7 +2712,7 @@ impl PyXcFunctional {
         let (d_a, d_b) = (checked_density(d_a, n)?, checked_density(d_b, n)?);
         let (mol, prep, name, cfg) = self.hessian_inputs()?;
         let h = py
-            .allow_threads(|| {
+            .detach(|| {
                 ferric_scf::hessian::xc_blocks::hess_xc_polarized(
                     mol,
                     prep,
@@ -2746,7 +2738,7 @@ impl PyXcFunctional {
         let (d_a, d_b) = (checked_density(d_a, n)?, checked_density(d_b, n)?);
         let (mol, prep, name, cfg) = self.hessian_inputs()?;
         let [va, vb] = py
-            .allow_threads(|| {
+            .detach(|| {
                 ferric_scf::hessian::xc_blocks::vxc_deriv_polarized(
                     mol,
                     prep,
@@ -2770,7 +2762,7 @@ impl PyXcFunctional {
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let d = checked_density(density, self.prep.nbasis())?;
         let g = py
-            .allow_threads(|| {
+            .detach(|| {
                 ferric_scf::ks_gradient::xc_gradient_closed(
                     &self.mol,
                     &self.prep,
@@ -2793,7 +2785,7 @@ impl PyXcFunctional {
         let n = self.prep.nbasis();
         let (d_a, d_b) = (checked_density(d_a, n)?, checked_density(d_b, n)?);
         let g = py
-            .allow_threads(|| {
+            .detach(|| {
                 ferric_scf::ks_gradient::xc_gradient_open(
                     &self.mol,
                     &self.prep,
@@ -2822,7 +2814,7 @@ impl PyXcFunctional {
         let spec = self.spec();
         let (h, h1) = (0.5 * &d, 0.5 * &d1);
         let [v, _] = py
-            .allow_threads(|| -> Result<_, FerricError> {
+            .detach(|| -> Result<_, FerricError> {
                 let k = spec.kernel(&self.mol, &self.prep, (&h, &h))?;
                 Ok(apply_kernel(&k, (&h1, &h1)))
             })
@@ -2844,7 +2836,7 @@ impl PyXcFunctional {
         let (d1_a, d1_b) = (checked_density(d1_a, n)?, checked_density(d1_b, n)?);
         let spec = self.spec();
         let [va, vb] = py
-            .allow_threads(|| -> Result<_, FerricError> {
+            .detach(|| -> Result<_, FerricError> {
                 let k = spec.kernel(&self.mol, &self.prep, (&d_a, &d_b))?;
                 Ok(apply_kernel(&k, (&d1_a, &d1_b)))
             })
@@ -3423,7 +3415,7 @@ fn response_matvec<'py>(
     u: Vec<PyReadonlyArray2<'py, f64>>,
 ) -> PyResult<Vec<Bound<'py, PyArray2<f64>>>> {
     let u = checked_rotations(&resp.frames, u)?;
-    let out = py.allow_threads(|| resp.apply(&u)).map_err(make_err)?;
+    let out = py.detach(|| resp.apply(&u)).map_err(make_err)?;
     Ok(out
         .into_iter()
         .map(|a| PyArray2::from_owned_array(py, a))
@@ -3440,7 +3432,7 @@ fn response_solve<'py>(
     check_tol(tol)?;
     let rhs = checked_rotations(&resp.frames, rhs)?;
     let (x, _, _) = py
-        .allow_threads(|| resp.solve(&rhs, tol, max_iter))
+        .detach(|| resp.solve(&rhs, tol, max_iter))
         .map_err(make_err)?;
     Ok(x.into_iter()
         .map(|a| PyArray2::from_owned_array(py, a))
@@ -3650,8 +3642,8 @@ pub(crate) fn checked_dm0_spin(
              for a closed-shell total density D pass (D / 2, D / 2)"
         ))
     };
-    let is_pair = dm0.downcast::<pyo3::types::PyTuple>().is_ok()
-        || dm0.downcast::<pyo3::types::PyList>().is_ok();
+    let is_pair =
+        dm0.cast::<pyo3::types::PyTuple>().is_ok() || dm0.cast::<pyo3::types::PyList>().is_ok();
     if !is_pair || dm0.len()? != 2 {
         return Err(pair());
     }
@@ -3754,7 +3746,7 @@ impl PyFockHook {
     }
 
     /// Call the callable with `args` plus the trailing geometry, if set.
-    fn call_with<'py>(&self, py: Python<'py>, args: Vec<Bound<'py, PyAny>>) -> PyResult<PyObject> {
+    fn call_with<'py>(&self, py: Python<'py>, args: Vec<Bound<'py, PyAny>>) -> PyResult<Py<PyAny>> {
         call_with_geometry(py, &self.callable, args, self.geometry.as_ref())
     }
 
@@ -3835,7 +3827,7 @@ impl PyFockHook {
 
     /// The closed-shell `FnMut` the SCF calls.
     pub(crate) fn call(&mut self, d: &Array2<f64>) -> Result<(f64, Array2<f64>), FerricError> {
-        let r = Python::with_gil(|py| self.eval(py, d));
+        let r = Python::attach(|py| self.eval(py, d));
         if let Ok((_, v)) = &r {
             self.last_sum_abs_dv = sum_abs_product(d, v);
         }
@@ -3848,7 +3840,7 @@ impl PyFockHook {
         d_a: &Array2<f64>,
         d_b: &Array2<f64>,
     ) -> Result<(f64, Array2<f64>, Array2<f64>), FerricError> {
-        let r = Python::with_gil(|py| self.eval_spin(py, d_a, d_b));
+        let r = Python::attach(|py| self.eval_spin(py, d_a, d_b));
         if let Ok((_, v_a, v_b)) = &r {
             self.last_sum_abs_dv = sum_abs_product(d_a, v_a) + sum_abs_product(d_b, v_b);
         }
@@ -3881,7 +3873,7 @@ fn call_with_geometry<'py>(
     callable: &Py<PyAny>,
     mut args: Vec<Bound<'py, PyAny>>,
     geometry: Option<&Py<PyAny>>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     if let Some(g) = geometry {
         args.push(g.bind(py).clone());
     }
@@ -4038,12 +4030,12 @@ pub(crate) fn solve_open_shell(
         }
     };
     let Some(hook) = fock_hook else {
-        let r = py.allow_threads(|| solve(None)).map_err(make_err)?;
+        let r = py.detach(|| solve(None)).map_err(make_err)?;
         return Ok((r, 0.0));
     };
     ferric_scf::rhf::validate_fock_hook(config).map_err(crate::errors::input_err)?;
     let mut h = PyFockHook::new(hook, prep.nbasis())?;
-    let r = py.allow_threads(|| {
+    let r = py.detach(|| {
         let mut f = |d_a: &Array2<f64>, d_b: &Array2<f64>| h.call_spin(d_a, d_b);
         solve(Some(&mut f))
     });
@@ -4066,7 +4058,7 @@ pub(crate) fn solve_rhf_hooked(
     let (ctx, mol, prep, op, bounds) = (sys.ctx(), sys.mol(), sys.basis(), sys.op(), sys.bounds());
     ferric_scf::rhf::validate_fock_hook(config).map_err(crate::errors::input_err)?;
     let mut h = PyFockHook::new(hook, prep.nbasis())?;
-    let r = py.allow_threads(|| {
+    let r = py.detach(|| {
         let mut f = |d: &Array2<f64>| h.call(d);
         ferric_scf::rhf::solve_rhf_with_hook(ctx, mol, prep, op, bounds, config, &mut f)
     });
@@ -4103,7 +4095,7 @@ pub(crate) fn solve_ks_ladder(
     match hooked {
         None => {
             let (lr, pre) = py
-                .allow_threads(|| sys.solve_rhf_ladder_planned(ladder, plan))
+                .detach(|| sys.solve_rhf_ladder_planned(ladder, plan))
                 .map_err(make_err)?;
             let cfg = ladder
                 .get(lr.rung_reached)
@@ -4154,7 +4146,7 @@ fn solve_hooked_ladder(
         ferric_scf::rhf::validate_fock_hook(cfg).map_err(crate::errors::input_err)?;
     }
     let mut h = PyFockHook::new(hook, prep.nbasis())?;
-    let r = py.allow_threads(|| {
+    let r = py.detach(|| {
         let mut f = |d: &Array2<f64>| h.call(d);
         let mut carried: Option<Array2<f64>> = None;
         let mut best = None;
@@ -4232,7 +4224,7 @@ fn out_array<'py>(
     out: &Bound<'py, PyAny>,
 ) -> PyResult<numpy::PyReadwriteArrayDyn<'py, f64>> {
     use numpy::{PyArrayMethods, PyUntypedArrayMethods};
-    let arr = out.downcast::<PyArrayDyn<f64>>().map_err(|_| {
+    let arr = out.cast::<PyArrayDyn<f64>>().map_err(|_| {
         crate::errors::input_err(format!(
             "{what}: out must be a float64 numpy.ndarray (C-contiguous, writable)"
         ))
@@ -4284,7 +4276,7 @@ fn einsum(
     scale: f64,
     out: Option<&Bound<'_, PyAny>>,
     beta: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let views: Vec<_> = operands.iter().map(|a| a.as_array()).collect();
     let Some(out_obj) = out else {
         if beta != 0.0 {
@@ -4293,7 +4285,7 @@ fn einsum(
             ));
         }
         let res = py
-            .allow_threads(|| ferric_tensors::einsum_chain_dyn(spec, &views, scale))
+            .detach(|| ferric_tensors::einsum_chain_dyn(spec, &views, scale))
             .map_err(crate::errors::input_err)?;
         if res.ndim() == 0 {
             let v = *res
@@ -4307,7 +4299,7 @@ fn einsum(
     let mut guard = out_array("einsum", out_obj)?;
     {
         let out_view = guard.as_array_mut();
-        py.allow_threads(|| ferric_tensors::einsum_chain_into(spec, &views, out_view, scale, beta))
+        py.detach(|| ferric_tensors::einsum_chain_into(spec, &views, out_view, scale, beta))
             .map_err(crate::errors::input_err)?;
     }
     drop(guard);

@@ -139,7 +139,7 @@ pub(super) fn ri_ov_pair_blocks<'py>(
         ));
     }
     let blocks = py
-        .allow_threads(|| {
+        .detach(|| {
             let nocc_l = bl.ncols() / nvir_left;
             let nocc_r = right.as_ref().map_or(nocc_l, |r| r.0.ncols() / r.1);
             let res = |n: usize| Residency {
@@ -234,7 +234,7 @@ pub(super) fn u_rpa_trace_log_summands<'py>(
         ));
     }
     let eps = e.map(|(eo, ev)| (eo.as_slice(), ev.as_slice()));
-    py.allow_threads(|| {
+    py.detach(|| {
         let res = eps.map(|(eo, _)| Residency {
             tier,
             panel_rows: panels.1.unwrap_or(eo.len()).max(1),
