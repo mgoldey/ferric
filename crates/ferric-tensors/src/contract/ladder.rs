@@ -985,9 +985,9 @@ pub fn ri_ladder_packed_blocks(
     for_w_blocks(src, PairRows::Upper(nv), (nv, nv), rows, |p0, n, w| {
         pack_pair_rows(nv, p0, w);
         let c = ArrayView2::from_shape((n, nvv), &*w).map_err(err)?;
-        let zp = ArrayViewMut2::from_shape((n, po), &mut zp[..n * po]).map_err(err)?;
-        let zm = ArrayViewMut2::from_shape((n, pom), &mut zm[..n * pom]).map_err(err)?;
-        packed_ladder_tiles(&c, (tp, tm), zp, zm)?;
+        let zp_view = ArrayViewMut2::from_shape((n, po), &mut zp[..n * po]).map_err(err)?;
+        let zm_view = ArrayViewMut2::from_shape((n, pom), &mut zm[..n * pom]).map_err(err)?;
+        packed_ladder_tiles(&c, (tp, tm), zp_view, zm_view)?;
         sink(p0, &zp[..n * po], &zm[..n * pom])
     })
 }
