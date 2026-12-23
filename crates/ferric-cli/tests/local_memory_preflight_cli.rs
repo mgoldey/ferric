@@ -46,9 +46,12 @@ fn workspace_root() -> PathBuf {
 const REFUSAL: &str = "with [local]: the local run does not fit the memory budget";
 
 struct Run {
+    stdout: String,
     stderr: String,
     ok: bool,
     scf_started: bool,
+    /// The run log's `result` record.
+    result: Option<serde_json::Value>,
 }
 
 /// Run water/6-31G under `kind` with `body` (the method sections) at a budget
@@ -78,19 +81,22 @@ fn run(tag: &str, kind: &str, body: &str, budget: usize) -> Run {
         .env_remove("FERRIC_MEM_BUDGET_GB")
         .output()
         .expect("failed to run ferric-cli binary");
-    let scf_started = std::fs::read_to_string(&log_path)
+    let records: Vec<serde_json::Value> = std::fs::read_to_string(&log_path)
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .any(|v| {
-            v["record"]
-                .as_str()
-                .is_some_and(|r| r.ends_with("scf_iter"))
-        });
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let scf_started = records.iter().any(|v| {
+        v["record"]
+            .as_str()
+            .is_some_and(|r| r.ends_with("scf_iter"))
+    });
     Run {
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         ok: out.status.success(),
         scf_started,
+        result: records.into_iter().find(|v| v["record"] == "result"),
     }
 }
 
@@ -208,4 +214,47 @@ fn every_local_kind_is_refused_before_the_scf_and_admitted_at_its_minimum() {
         );
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A budget in which only the mask certificate does not fit: exit 0 with the
+/// energy of an ample run, a warning, and the reason in the run log.
+///
+/// The budget is the early check's minimum with the certificate. That minimum
+/// admits the SCF and the solve (the test above, without the certificate) but
+/// counts only what the certificate holds whatever the pattern, not the ragged
+/// system and the amplitudes it also reads, so the certificate is refused.
+#[test]
+fn a_certificate_that_does_not_fit_leaves_a_successful_run() {
+    let body = format!("{MP2}{}mask_certificate = true\n", local("1e-4"));
+    let run = |tag: &str, budget: usize| run(tag, "rimp2", &body, budget);
+    let min = reported_minimum(&run("cert_one_byte", 1).stderr);
+    let (tight, ample) = (run("cert_tight", min), run("cert_ample", 1 << 30));
+    for r in [&tight, &ample] {
+        assert!(r.ok, "stdout:\n{}\nstderr:\n{}", r.stdout, r.stderr);
+    }
+    let components = |r: &Run| r.result.as_ref().expect("result record")["components"].clone();
+    let (t, a) = (components(&tight), components(&ample));
+    let e_corr = t["e_corr"].as_f64().expect("e_corr");
+    assert_eq!(Some(e_corr), a["e_corr"].as_f64());
+    let printed = format!("{e_corr:.8}");
+    assert!(tight.stdout.contains(&printed), "{}", tight.stdout);
+
+    assert!(a["local"]["mask_certificate"].is_object());
+    assert!(a["local"]["mask_certificate_not_computed"].is_null());
+    assert!(t["local"]["mask_certificate"].is_null());
+    let why = t["local"]["mask_certificate_not_computed"]
+        .as_str()
+        .expect("the reason is logged");
+    assert!(why.starts_with("not computed: "), "{why}");
+    let warned = |r: &Run| {
+        r.stderr
+            .contains("warning: lmp2_amplitude: mask certificate")
+    };
+    assert!(
+        warned(&tight) && tight.stderr.contains(why),
+        "{}",
+        tight.stderr
+    );
+    assert!(!warned(&ample), "{}", ample.stderr);
+    assert!(tight.stdout.contains(why), "{}", tight.stdout);
 }
