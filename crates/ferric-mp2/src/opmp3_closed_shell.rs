@@ -684,7 +684,7 @@ fn first_order(
         each(col.view(), &kk);
         write_pair_column(&mut t1, no, k, col.view())?;
     }
-    t1.finish_writes().unwrap();
+    t1.finish_writes()?;
     Ok(t1)
 }
 
