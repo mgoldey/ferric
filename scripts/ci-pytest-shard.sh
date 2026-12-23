@@ -17,7 +17,7 @@ PATH="$(dirname "$VPY"):$PATH"
 export PATH
 # The checkout holds the terfc tables: a test that misses them must not skip.
 export FERRIC_REQUIRE_TERF_TABLES=1
-"$VPY" -m pytest @shard-files.txt -q -rs -p no:cacheprovider --durations=25 \
+"$VPY" -m pytest @shard-files.txt -q -rfEs -p no:cacheprovider --durations=25 \
   --junitxml=pytest-junit.xml 2>&1 | tee pytest.log
 rc=${PIPESTATUS[0]}
 {
