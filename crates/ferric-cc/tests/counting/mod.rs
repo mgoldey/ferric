@@ -74,7 +74,7 @@ pub fn charged_run<T: Send>(
     set_storage_policy(Some(policy));
     let base = LIVE.load(SeqCst);
     HIGH.store(base, SeqCst);
-    let r = one.install(f);
+    let r = ferric_core::exec::in_pool(&one, f);
     let high = HIGH.load(SeqCst) - base;
     set_storage_policy(None);
     clear_global();
