@@ -125,13 +125,12 @@ struct Setup {
 }
 
 /// The reference SCF exactly as the CLI/Python `run_tddft` builds it: RI-J/K
-/// with def2-universal-jkfit, default (75, 110) grid, the named functional.
+/// with def2-universal-jkfit and the named functional, but on the reference's
+/// grid ([`reference_grid`]).
 fn setup(refj: &Value, xc: Option<&str>) -> Setup {
-    setup_on(refj, xc, kernel_grid(xc))
-}
-
-/// [`setup`] on an explicit SCF grid.
-fn setup_on(refj: &Value, xc: Option<&str>, grid: AtomicGridConfig) -> Setup {
+    let grid = &refj["grid"];
+    assert_eq!(grid["atom_grid"], serde_json::json!([75, 110]));
+    assert!(grid["prune"].is_null() && grid["radii_adjust"] == "becke");
     let xyz = format!(
         "{}/../../{}",
         env!("CARGO_MANIFEST_DIR"),
@@ -149,7 +148,7 @@ fn setup_on(refj: &Value, xc: Option<&str>, grid: AtomicGridConfig) -> Setup {
     // density_conv 1e-8: far below what moves an excitation energy by 1e-6 eV;
     // energy_conv stays at its default (a sanity bound, not a target).
     let mut cfg = RhfConfig::default()
-        .with_dft_grid(grid)
+        .with_dft_grid(reference_grid())
         .with_df_j_aux(ferric_scf::options::AuxBasis::parse(SCF_JK_AUX).unwrap())
         .with_df_k_aux(ferric_scf::options::AuxBasis::parse(SCF_JK_AUX).unwrap())
         // The PySCF reference SCF fits J in f64. The f32 RI-J default moves
@@ -172,22 +171,11 @@ fn setup_on(refj: &Value, xc: Option<&str>, grid: AtomicGridConfig) -> Setup {
     }
 }
 
-/// The SCF and f_xc grid. The production (pruned) grid for every case but
-/// the meta-GGAs (pure and hybrid), which run on the reference's own flat
-/// (75, 110) grid. The
-/// production scheme's radial thinning (H 50, O 66 shells) moves r2SCAN roots
-/// by up to 1.8e-3 eV (PBE: 1.6e-7). That is grid error, not a ferric defect:
-/// PySCF on ferric's own pruned coordinates and weights agrees to 6e-8 eV
-/// (site/src/methods/rpa-gw.md, "Meta-GGA response needs a finer grid").
-fn kernel_grid(xc: Option<&str>) -> AtomicGridConfig {
-    match xc {
-        Some("r2SCAN" | "TPSSh" | "M06-2X") => AtomicGridConfig {
-            n_radial: 75,
-            n_angular: 110,
-            ..Default::default()
-        },
-        _ => AtomicGridConfig::production(),
-    }
+/// The references' SCF and f_xc grid: flat (75, 110) on the Becke partition. The
+/// comparisons then hold no grid error, which on the KS default grid is up to
+/// 2.2e-3 eV (NH3/6-31G), nearly all of it the reference grid's own.
+fn reference_grid() -> AtomicGridConfig {
+    AtomicGridConfig::default()
 }
 
 fn run(
@@ -197,22 +185,10 @@ fn run(
     n_roots: usize,
     solver: TddftSolver,
 ) -> TddftResult {
-    run_on(s, xc, method, n_roots, kernel_grid(xc), solver)
-}
-
-/// [`run`] with an explicit f_xc grid (the one the reference SCF used).
-fn run_on(
-    s: &Setup,
-    xc: Option<&str>,
-    method: TddftMethod,
-    n_roots: usize,
-    grid: AtomicGridConfig,
-    solver: TddftSolver,
-) -> TddftResult {
     let cfg = TddftConfig {
         n_roots,
         method,
-        grid,
+        grid: reference_grid(),
         xc: xc.map(str::to_string),
         solver,
         ..Default::default()
@@ -419,7 +395,7 @@ validation_case!(
     Some("r2SCAN")
 );
 // Hybrid meta-GGAs: the τ kernel plus c_HF·K from libxc's fraction (TPSSh
-// 0.10, M06-2X 0.54), on the same flat (75, 110) grid as r2SCAN.
+// 0.10, M06-2X 0.54).
 validation_case!(water_631g_tpssh, "water", "6-31g", "TPSSh", Some("TPSSh"));
 validation_case!(water_631g_m062x, "water", "6-31g", "M06-2X", Some("M06-2X"));
 validation_case!(water_augdz_hf, "water", "aug-cc-pvdz", "HF", None);
@@ -487,17 +463,12 @@ validation_case!(
 /// ferric builds.
 fn same_grid_b3lyp_tda_dev(mol: &str) -> f64 {
     let refj = load_ref(mol, "aug-cc-pvdz");
-    let flat = || AtomicGridConfig {
-        n_radial: 75,
-        n_angular: 110,
-        ..Default::default()
-    };
     let xc = Some("B3LYP");
-    let s = setup_on(&refj, xc, flat());
+    let s = setup(&refj, xc);
     let w_ref = f64s(&refj["cases"]["B3LYP"]["tda"]["omega_ev"]);
     let mut worst = 0.0_f64;
     for solver in SOLVERS {
-        let tda = run_on(&s, xc, TddftMethod::Tda, N_CHECK, flat(), solver);
+        let tda = run(&s, xc, TddftMethod::Tda, N_CHECK, solver);
         let max_dev = (0..N_CHECK)
             .map(|k| (tda.excitation_energies[k] * HARTREE_TO_EV - w_ref[k]).abs())
             .fold(0.0_f64, f64::max);
@@ -519,8 +490,7 @@ fn same_grid_b3lyp_tda_dev(mol: &str) -> f64 {
 /// | formaldehyde | 8.499e-4 eV | 2.8e-6 eV |
 ///
 /// 2e-5 eV is 7x above the worst fixed value and 34x below the smallest
-/// floor-defect value. (On the production pruned grid formaldehyde sits at
-/// 8.1e-4 eV: grid error, which this comparison removes.)
+/// floor-defect value.
 const SAME_GRID_BAR_EV: f64 = 2e-5;
 
 /// XC density-floor regression, water/aug-cc-pVDZ/B3LYP on the reference's
@@ -552,7 +522,7 @@ fn h2co_augdz_b3lyp_same_grid_tda_keeps_the_density_tail() {
 
 /// (a) Anchor against the PySCF-validated library path, independent of any
 /// external reference: `run_tddft` TDA must reproduce
-/// `ferric_gw::tddft::run_tda_dft` (same reference, same RI aux, same default
+/// `ferric_gw::tddft::run_tda_dft` (same reference, same RI aux, same
 /// grid, shared f_xc block). At HF that path is bit-identical to `run_cis_tda`
 /// (its own anchor), so this is also the CIS check.
 ///
@@ -578,7 +548,7 @@ fn tda_matches_the_validated_library_tda_path() {
             &s.scf,
             xc,
             &TdaDftConfig {
-                grid: kernel_grid(xc),
+                grid: reference_grid(),
                 ..Default::default()
             },
         )
@@ -617,14 +587,15 @@ fn tda_matches_the_validated_library_tda_path() {
 /// (d) The meta-GGA response default grid
 /// (`ferric_dft::grid::response_default_grid`, what the CLI and Python pick
 /// for a meta-GGA TDA run with no grid key) puts the five lowest r2SCAN TDA
-/// roots of water/6-31G within `META_GGA_TOL_EV` of a flat 150 x 590 grid.
-/// The reference is ferric on that grid: on a shared grid ferric and PySCF
-/// agree to 6e-8 eV (site/src/methods/rpa-gw.md), and 150 x 590 itself sits
-/// 2.4e-5 eV from flat 200 x 590 here. Negative control: the production
-/// grid misses the same bar (2.1e-3 eV), so the comparison can tell them
-/// apart.
+/// roots of water/6-31G within `META_GGA_TOL_EV` of a flat 200 x 974 grid
+/// (measured: 7.8e-5 eV). The reference is ferric on that grid: on a shared
+/// grid ferric and PySCF agree to 6e-8 eV (site/src/methods/rpa-gw.md). A flat
+/// 150 x 590 grid is too coarse a reference for this bar: it is itself 4.1e-5 eV
+/// from 200 x 974, whose Becke and SSF partitions agree to 6.4e-7 eV. Negative
+/// control: the production grid misses the same bar (1.4e-3 eV), so the
+/// comparison can tell them apart.
 #[test]
-#[ignore = "validation: meta-GGA TDA grid (flat 150x590 reference SCF)"]
+#[ignore = "validation: meta-GGA TDA grid (flat 200x974 reference SCF)"]
 fn water_631g_r2scan_default_grid_matches_fine_flat_grid() {
     const META_GGA_TOL_EV: f64 = 1e-4;
     let xyz = format!(
@@ -669,21 +640,21 @@ fn water_631g_r2scan_default_grid_matches_fine_flat_grid() {
             .fold(0.0_f64, f64::max)
     };
     let reference = roots(AtomicGridConfig {
-        n_radial: 150,
-        n_angular: 590,
+        n_radial: 200,
+        n_angular: 974,
         ..Default::default()
     });
     let default_grid = ferric_dft::grid::response_default_grid(Some(xc))
         .expect("r2SCAN is a meta-GGA: it must get the response grid");
     let dev = max_dev(&roots(default_grid), &reference);
     let dev_prod = max_dev(&roots(AtomicGridConfig::production()), &reference);
-    println!("r2SCAN water/6-31G TDA: default grid {dev:.2e} eV, production {dev_prod:.2e} eV");
+    println!("r2SCAN water/6-31G TDA: default grid {dev:.3e} eV, production {dev_prod:.3e} eV");
     assert!(
         dev_prod > META_GGA_TOL_EV,
         "negative control: the production grid ({dev_prod:.2e} eV) must miss the bar"
     );
     assert!(
         dev < META_GGA_TOL_EV,
-        "meta-GGA response grid: {dev:.2e} eV from flat 150x590 (bar {META_GGA_TOL_EV:.0e})"
+        "meta-GGA response grid: {dev:.2e} eV from flat 200x974 (bar {META_GGA_TOL_EV:.0e})"
     );
 }

@@ -9431,8 +9431,8 @@ def run_tddft(
     meta-GGA (SCAN, r2SCAN, TPSS, or a hybrid such as TPSSh, M06-2X) runs
     on 150x434 nwchem-radial (default
     weight cut), every other functional on the production 75x302
-    nwchem-radial grid. On 75x110, r2SCAN water roots sit up to 2.1e-3 eV
-    from a flat 150x590 grid; on 150x434, within 1e-4 eV. Any grid_* kwarg
+    nwchem-radial grid. There r2SCAN water roots sit up to 1.4e-3 eV
+    from a flat 200x974 grid; on 150x434, within 1e-4 eV. Any grid_* kwarg
     replaces that default. With functional=None a grid_* kwarg is a
     ValueError. TddftResult.grid reports the grid used.
 
