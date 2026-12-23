@@ -420,6 +420,11 @@
       "class": "N",
       "reason": "narrows the aux chunk the device plan chose, only when the free memory cannot hold it; recorded"
     },
+    "crates/ferric-scf/src/df_k_nearby.rs": {
+      "count": 1,
+      "class": "N",
+      "reason": "recorded last resort: integrals and metric factors the pool refuses are formed again (the same K to rounding)"
+    },
     "crates/ferric-scf/src/driver.rs": {
       "count": 1,
       "class": "T",

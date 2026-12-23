@@ -476,7 +476,7 @@ mod tests {
     fn stored(b: &Array2<f64>, nbas: usize, r: Residency) -> RiTensor {
         let mut store = PanelStore::new(b.nrows(), b.ncols(), RI_LABEL, &r).unwrap();
         store.write_rows(0, b.as_slice().unwrap()).unwrap();
-        store.finish_writes();
+        store.finish_writes().unwrap();
         RiTensor { b: store, nbas }
     }
 

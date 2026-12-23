@@ -13,8 +13,6 @@ with C the Coulomb integrals, L = C - erfc the long-range ones and s = C - L.
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -233,15 +231,7 @@ def test_memory_and_disk_tiers_agree_bitwise(sys):
     assert run("memory") == run("disk")
 
 
-def _terf_tables_present() -> bool:
-    d = os.environ.get("FERRIC_TERF_TABLE_DIR", "")
-    return bool(d) and (Path(d) / "16_4_2.bin").is_file()
-
-
-@pytest.mark.skipif(
-    not _terf_tables_present(),
-    reason="terfc interpolation tables absent (set FERRIC_TERF_TABLE_DIR)",
-)
+@pytest.mark.needs_terf
 def test_terf_is_coulomb_minus_terfc(sys):
     pairs = _truncated(sys)
     c = pairs.integrals(sys.sp, sys.aux)

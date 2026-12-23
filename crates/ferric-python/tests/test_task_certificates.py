@@ -1,6 +1,8 @@
 """`.certificate` on run_optimize / run_optimize_uhf / run_frequencies results
 and per scan point on run_drpa_scan / run_mp2_v_scan."""
 
+import pytest
+
 import ferric
 
 _H2 = "2\n\nH 0 0 0\nH 0 0 0.80\n"
@@ -89,6 +91,7 @@ def test_drpa_scan_has_a_certificate_per_point_equal_to_run_drpa():
         assert c["grade"] == "ungraded"  # finite eps is not graded
 
 
+@pytest.mark.needs_terf
 def test_mp2_v_scan_has_a_certificate_per_arm_equal_to_run_mp2_v():
     h2 = ferric.Molecule.from_xyz_string(_H2)
     bs, aux = ferric.BasisSet.bundled("sto-3g"), ferric.BasisSet.bundled("cc-pvdz-ri")

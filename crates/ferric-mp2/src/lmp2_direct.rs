@@ -990,7 +990,7 @@ fn store_strips(
             b.as_standard_layout().as_slice().expect("standard layout"),
         )?;
     }
-    store.finish_writes();
+    store.finish_writes()?;
     let store = std::sync::Arc::new(store);
     for (k, st) in strips.iter_mut().enumerate() {
         st.disk = Some((std::sync::Arc::clone(&store), k));

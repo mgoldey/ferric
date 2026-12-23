@@ -330,7 +330,7 @@ impl SpinLadder {
             store.write_rows(p0, z.as_slice().expect("whole rows are contiguous"))
         };
         spin_ladder(vv, pair, t, rows, LadderOut::Rows(&mut write))?;
-        store.finish_writes();
+        store.finish_writes()?;
         Ok(SpinLadder { pair, store })
     }
 
@@ -785,7 +785,7 @@ mod tests {
                     };
                     let mut ts = PanelStore::new(pair.rows(), pair.cols(), "test T", &r).unwrap();
                     ts.write_rows(0, t.as_slice().unwrap()).unwrap();
-                    ts.finish_writes();
+                    ts.finish_writes().unwrap();
                     let (mut p1, mut p2) = (panels(&b1, tier, pr), panels(&b2, tier, pr));
                     let mut run = |out: LadderOut<'_>| {
                         let vv = if same {

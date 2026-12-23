@@ -45,6 +45,8 @@ HEAVY_JOBS = {
     "build-tests",
     "test-shard",
     "malloc-perturb",
+    "python-wheel",
+    "python-shard",
     "mpi",
     "rpa-research",
 }

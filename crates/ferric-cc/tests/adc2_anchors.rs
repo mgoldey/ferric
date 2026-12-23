@@ -100,8 +100,9 @@ fn operator(c: &Case) -> Adc2Operator {
     .unwrap()
 }
 
-/// Every product and the MP2 energy have the same bits at every band width the
-/// budget can choose.
+/// Every product and the MP2 energy have the same bits at every band width of
+/// one orbital block, agree to round-off between blocks, and the least budget is
+/// that of a band of one orbital.
 #[test]
 fn the_band_width_moves_no_bit() {
     // Four waters 5 Å apart: 20 occupied orbitals, 32 virtuals, blocks of 8.
@@ -138,18 +139,113 @@ fn the_band_width_moves_no_bit() {
         all.map(|v| v.to_bits()).collect()
     };
     let ample = 1usize << 40;
-    assert_eq!(adc2_plan(shape, ample).unwrap().band, 20);
-    let want = run(ample);
+    let plan = adc2_plan(shape, ample).unwrap();
+    assert_eq!((plan.band, plan.block), (20, 8));
+    let values = |bits: &[u64]| -> Vec<f64> { bits.iter().map(|&b| f64::from_bits(b)).collect() };
+    let first = run(ample);
+    // (block, its bits) and every band seen
+    let mut per_block = vec![(8, first.clone())];
     let mut seen = vec![20];
+    let mut worst = 0.0f64;
     let mut budget = 1usize << 30;
+    let mut least = plan;
     while let Ok(plan) = adc2_plan(shape, budget) {
+        least = plan.clone();
         if !seen.contains(&plan.band) {
             seen.push(plan.band);
-            assert!(run(budget) == want, "band {}", plan.band);
+            let got = run(budget);
+            match per_block.iter().find(|(b, _)| *b == plan.block) {
+                Some((b, want)) => assert!(&got == want, "band {} in blocks of {b}", plan.band),
+                None => {
+                    for (x, y) in values(&got).iter().zip(values(&first)) {
+                        worst = worst.max((x - y).abs());
+                    }
+                    per_block.push((plan.block, got));
+                }
+            }
         }
         budget -= budget / 50;
     }
     assert!(seen.contains(&8), "no band of one block: {seen:?}");
+    let blocks: Vec<usize> = per_block.iter().map(|(b, _)| *b).collect();
+    eprintln!("ADC(2) bands {seen:?}, blocks {blocks:?}: at most {worst:.1e} between blocks");
+    assert_eq!(blocks, [8, 4, 2, 1]);
+    assert_eq!((least.band, least.block), (1, 1), "{least:?}");
+    assert!(worst < 1e-12, "{worst:e} between orbital blocks");
+}
+
+/// A block of vectors has the same bits with `Θ` in memory, on disk and rebuilt
+/// at one orbital block, agrees with its columns one by one, and reads a stored
+/// `Θ` once for `naux / 3 = 28` vectors, a band per call. Catches: a pass per vector (30 times
+/// the reads), a group or a panel that follows the tier.
+#[test]
+fn a_block_of_vectors_reads_theta_once_and_has_one_result_on_every_tier() {
+    use ferric_tensors::store::{trace::record_io, Tier};
+    let c = case(WATER, "6-31g", "cc-pvdz-ri");
+    let (no, nv) = operator(&c).sizes();
+    let shape = Adc2Shape {
+        no,
+        nv,
+        nbas: c.obs.nbasis(),
+        naux: c.dfbs.nbasis(),
+        max_space: 50,
+    };
+    let n = 30;
+    assert!((n / 2..n).contains(&(shape.naux / 3)), "not two passes");
+    let x = Array2::from_shape_fn((no * nv, n), |(k, j)| ((3 * k + 7 * j) as f64).sin());
+    let bits = |x: &Array2<f64>| -> Vec<u64> { x.iter().map(|x| x.to_bits()).collect() };
+    let run = |budget: usize| {
+        record_io(|| {
+            let storage = Adc2Storage {
+                max_space: 50,
+                memory_budget_bytes: Some(budget),
+            };
+            let op = Operator::coulomb();
+            let opr = Adc2Operator::new(&c.mol, &c.obs, &c.dfbs, op, &c.rhf, 0, storage).unwrap();
+            let m11 = opr.apply_m11_block(x.view()).unwrap();
+            (m11, opr.apply_folded_block(x.view(), 0.3).unwrap())
+        })
+    };
+    // Every (tier, band) the budget can choose.
+    let mut plans: Vec<(Tier, usize, usize)> = Vec::new();
+    let mut results = Vec::new();
+    let mut budget = 1usize << 30;
+    while let Ok(plan) = adc2_plan(shape, budget) {
+        let at = (plan.theta, plan.band, plan.block);
+        if !plans.contains(&at) {
+            plans.push(at);
+            let (got, files) = run(budget);
+            if plan.theta == Tier::Disk {
+                let bands = no.div_ceil(plan.band) as u64;
+                let theta = files.iter().find(|f| f.what.starts_with("theta"));
+                let calls = theta.expect("theta on disk").calls;
+                // two products of two passes each
+                assert_eq!((calls.writes, calls.reads), (bands, 4 * bands), "{at:?}");
+            }
+            results.push((bits(&got.0), bits(&got.1), got));
+        }
+        budget -= budget / 50;
+    }
+    assert!(plans.iter().any(|p| p.0 == Tier::Disk), "{plans:?}");
+    let mut compared = 0;
+    for (k, (r, at)) in results.iter().zip(&plans).enumerate() {
+        let Some(first) = plans[..k].iter().position(|p| p.2 == at.2) else {
+            continue;
+        };
+        compared += usize::from(plans[first].0 != at.0);
+        let same = r.0 == results[first].0 && r.1 == results[first].1;
+        assert!(same, "{at:?} and {:?}", plans[first]);
+    }
+    assert!(compared > 0, "no two tiers at one block: {plans:?}");
+    let (m11, folded) = &results[0].2;
+    let opr = operator(&c);
+    let bar = |x: &Array2<f64>| 1e-12 * x.iter().fold(1.0f64, |m, x| m.max(x.abs()));
+    for (k, col) in x.columns().into_iter().enumerate() {
+        let off = &opr.apply_m11(col).unwrap() - &m11.column(k);
+        assert!(off.iter().all(|d| d.abs() < bar(m11)), "column {k}");
+        let off = &opr.apply_folded(col, 0.3).unwrap().0 - &folded.column(k);
+        assert!(off.iter().all(|d| d.abs() < bar(folded)), "column {k}");
+    }
 }
 
 /// `M11` as a dense matrix, one product per column.

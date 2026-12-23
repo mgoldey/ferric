@@ -462,7 +462,7 @@ fn measure_io(sample: &[f64], pair: usize, band: usize, max_bytes: usize) -> Opt
     ferric_tensors::store::os::write_back(file.file()).ok()?;
     let write_s = t.elapsed().as_secs_f64().max(1e-9);
     // Cold read: drop the written pages and open the direct handle first.
-    file.finish_writes();
+    file.finish_writes().ok()?;
     let t = Instant::now();
     file.read_block(0, io_rows).ok()?;
     let read_s = t.elapsed().as_secs_f64().max(1e-9);

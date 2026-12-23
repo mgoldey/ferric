@@ -310,7 +310,7 @@ mod tests {
         };
         let mut t = PanelStore::new(npair_strict(no), cols, "test R", &r).unwrap();
         t.write_rows(0, &all).unwrap();
-        t.finish_writes();
+        t.finish_writes().unwrap();
         let (mut buf, mut slab) = (Vec::new(), Array2::zeros((nv, nv)));
         for i in 0..no {
             for j in 0..no {

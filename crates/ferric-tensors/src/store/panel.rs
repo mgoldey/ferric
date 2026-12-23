@@ -8,6 +8,7 @@
 
 use super::residency::{Residency, Tier};
 use super::slab_file::{Chunk, SlabFile};
+use super::stream::{stream_panels, Lane};
 use ferric_core::error::FerricError;
 use ndarray::{ArrayView2, ArrayViewMut2};
 
@@ -166,7 +167,50 @@ impl PanelStore {
         }
     }
 
-    /// Write whole rows starting at `r0`.
+    /// The element ranges of the row ranges `panels`.
+    fn spans(&self, panels: &[(usize, usize)]) -> Result<Vec<(usize, usize)>, FerricError> {
+        let span = |&(r0, r1): &(usize, usize)| {
+            self.check(r0, r1.saturating_sub(r0))?;
+            Ok((r0 * self.cols, r1.saturating_sub(r0) * self.cols))
+        };
+        panels.iter().map(span).collect()
+    }
+
+    /// The panels of [`for_each_panel`](Self::for_each_panel), `(r0, r1)`.
+    fn panels(&self) -> Vec<(usize, usize)> {
+        let step = self.panel_rows;
+        let r0 = (0..self.rows).step_by(step);
+        r0.map(|r0| (r0, (r0 + step).min(self.rows))).collect()
+    }
+
+    /// The rows `(r0, r1)` of each of `panels`, to read in a pass
+    /// ([`stream_panels`]) beside other tensors.
+    pub fn read_lane(&self, panels: &[(usize, usize)]) -> Result<Lane<'_>, FerricError> {
+        let spans = self.spans(panels)?;
+        Ok(match &self.backend {
+            Backend::Memory(v) => Lane::memory(v, spans),
+            Backend::Disk(f) => Lane::read(f, spans),
+        })
+    }
+
+    /// The rows `(r0, r1)` of each of `panels`, which are disjoint, to update in a
+    /// pass, or without `keep` to overwrite whole.
+    pub fn write_lane(
+        &mut self,
+        panels: &[(usize, usize)],
+        keep: bool,
+    ) -> Result<Lane<'_>, FerricError> {
+        let spans = self.spans(panels)?;
+        Ok(match &mut self.backend {
+            Backend::Memory(v) => Lane::memory_mut(v, spans),
+            Backend::Disk(f) => Lane::write(f, keep, spans),
+        })
+    }
+
+    /// Write whole rows starting at `r0`. On disk, rows that fit one of the two
+    /// panels the store is charged are written by a helper thread while the
+    /// caller goes on ([`SlabFile::write_behind`]); an error may then come from
+    /// the next call, at the latest from [`finish_writes`](Self::finish_writes).
     pub fn write_rows(&mut self, r0: usize, data: &[f64]) -> Result<(), FerricError> {
         let n = data.len().checked_div(self.cols).unwrap_or(0);
         if n * self.cols != data.len() {
@@ -183,15 +227,27 @@ impl PanelStore {
                 v[r0 * self.cols..(r0 + n) * self.cols].copy_from_slice(data);
                 Ok(())
             }
-            Backend::Disk(f) => f.write_rows(r0, data),
+            Backend::Disk(f) => {
+                let spare = (self.panel_rows * self.cols).min(self.rows * self.cols / 2);
+                if data.len() <= spare {
+                    f.write_behind(r0, data)
+                } else {
+                    f.write_rows(r0, data)
+                }
+            }
         }
     }
 
     /// Mark the end of a write phase (flushes and drops the page cache on disk; a
     /// no-op in memory).
-    pub fn finish_writes(&mut self) {
-        if let Backend::Disk(f) = &mut self.backend {
-            f.finish_writes();
+    ///
+    /// # Errors
+    ///
+    /// A write to disk failed, now or before: some of the rows are lost.
+    pub fn finish_writes(&mut self) -> Result<(), FerricError> {
+        match &mut self.backend {
+            Backend::Disk(f) => f.finish_writes(),
+            _ => Ok(()),
         }
     }
 
@@ -226,13 +282,10 @@ impl PanelStore {
                 ))
             }
             Backend::Disk(file) => {
-                buf.resize(n * self.cols, 0.0);
-                file.read_rows(r0, &mut buf[..n * self.cols])?;
-                Ok(f(ArrayView2::from_shape(
-                    (n, self.cols),
-                    &buf[..n * self.cols],
-                )
-                .map_err(shape_err)?))
+                let rows = file.read_into(r0, n, buf)?;
+                Ok(f(
+                    ArrayView2::from_shape((n, self.cols), rows).map_err(shape_err)?
+                ))
             }
         }
     }
@@ -255,13 +308,9 @@ impl PanelStore {
                 Ok(())
             }
             Backend::Disk(file) => {
-                buf.resize(n * cols, 0.0);
-                file.read_rows(r0, &mut buf[..n * cols])?;
-                f(
-                    ArrayViewMut2::from_shape((n, cols), &mut buf[..n * cols])
-                        .map_err(shape_err)?,
-                );
-                file.write_rows(r0, &buf[..n * cols])
+                let rows = file.read_into(r0, n, buf)?;
+                f(ArrayViewMut2::from_shape((n, cols), &mut *rows).map_err(shape_err)?);
+                file.write_rows(r0, rows)
             }
         }
     }
@@ -272,43 +321,49 @@ impl PanelStore {
         &self,
         mut f: impl FnMut(usize, ArrayView2<'_, f64>) -> Result<(), FerricError>,
     ) -> Result<(), FerricError> {
-        let (cols, step) = (self.cols, self.panel_rows);
-        match &self.backend {
-            Backend::Memory(v) => {
-                let mut r0 = 0;
-                while r0 < self.rows {
-                    let n = step.min(self.rows - r0);
-                    let s = &v[r0 * cols..(r0 + n) * cols];
-                    f(r0, ArrayView2::from_shape((n, cols), s).map_err(shape_err)?)?;
-                    r0 += n;
-                }
-                Ok(())
-            }
-            Backend::Disk(file) => file.stream(step, |r0, s| {
-                f(
-                    r0,
-                    ArrayView2::from_shape((s.len() / cols, cols), s).map_err(shape_err)?,
-                )
-            }),
-        }
+        let (cols, panels) = (self.cols, self.panels());
+        stream_panels(vec![self.read_lane(&panels)?], true, |k, rows, _| {
+            let (r0, r1) = panels[k];
+            f(
+                r0,
+                ArrayView2::from_shape((r1 - r0, cols), rows[0]).map_err(shape_err)?,
+            )
+        })
     }
 
-    /// `f(r0, panel)` with write-back, for every panel in order.
+    /// `f(r0, panel)` with write-back, for every panel in order: one pass over the
+    /// file, the panel before `f`'s being written and the next one read meanwhile.
     pub fn for_each_panel_mut(
         &mut self,
         mut f: impl FnMut(usize, ArrayViewMut2<'_, f64>) -> Result<(), FerricError>,
     ) -> Result<(), FerricError> {
-        let (rows, step) = (self.rows, self.panel_rows);
-        let mut buf = Vec::new();
-        let mut r0 = 0;
-        while r0 < rows {
-            let n = step.min(rows - r0);
-            let mut res = Ok(());
-            self.update_rows(r0, n, &mut buf, |p| res = f(r0, p))?;
-            res?;
-            r0 += n;
-        }
-        Ok(())
+        self.sweep_mut(true, &mut f)
+    }
+
+    /// `f(r0, panel)` fills every panel in order; it finds arbitrary values and
+    /// must overwrite them all. On disk a panel is written while `f` fills the
+    /// next one.
+    pub fn fill_panels(
+        &mut self,
+        mut f: impl FnMut(usize, ArrayViewMut2<'_, f64>) -> Result<(), FerricError>,
+    ) -> Result<(), FerricError> {
+        self.sweep_mut(false, &mut f)
+    }
+
+    fn sweep_mut(
+        &mut self,
+        keep: bool,
+        f: &mut dyn FnMut(usize, ArrayViewMut2<'_, f64>) -> Result<(), FerricError>,
+    ) -> Result<(), FerricError> {
+        let (cols, panels) = (self.cols, self.panels());
+        stream_panels(vec![self.write_lane(&panels, keep)?], true, |k, _, rows| {
+            let (r0, r1) = panels[k];
+            let rows = &mut *rows[0];
+            f(
+                r0,
+                ArrayViewMut2::from_shape((r1 - r0, cols), rows).map_err(shape_err)?,
+            )
+        })
     }
 
     /// The whole matrix as an owned row-major `Vec` (reads it all from disk).
@@ -351,7 +406,7 @@ mod tests {
         for mut s in both(rows, cols, 5) {
             s.write_rows(0, &data[..9 * cols]).unwrap();
             s.write_rows(9, &data[9 * cols..]).unwrap();
-            s.finish_writes();
+            s.finish_writes().unwrap();
             // The same operations on the same bits must give the same bits on
             // either tier.
             let mut buf = Vec::new();

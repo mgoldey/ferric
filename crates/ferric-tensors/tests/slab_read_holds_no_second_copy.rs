@@ -36,7 +36,7 @@ fn a_row_read_holds_no_second_copy_of_the_rows() {
     let data: Vec<f64> = (0..rows * len).map(|k| (k as f64).sin()).collect();
     let mut f = SlabFile::create(rows, len, "test slab").unwrap();
     f.write_rows(0, &data).unwrap();
-    f.finish_writes();
+    f.finish_writes().unwrap();
     let mut out = vec![0.0; data.len()];
     for r0 in [0, 1, 150] {
         let part = &mut out[r0 * len..];

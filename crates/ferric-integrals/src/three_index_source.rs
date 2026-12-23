@@ -968,7 +968,7 @@ fn dress_band_to_spill(
             .ok_or_else(|| FerricError::General("dress out: non-contiguous".into()))?;
         file.write_rows(a0, slice)?;
         // The cgroup-charged page cache must not hold the whole (>budget) file.
-        file.drop_written_pages();
+        file.drop_written_pages()?;
     }
     Ok(())
 }
@@ -1865,12 +1865,12 @@ impl ThreeIndexSource {
                 row += b;
                 // Evict just-written pages so the cgroup-charged page cache does
                 // not accumulate the whole (>budget) file.
-                file.drop_written_pages();
+                file.drop_written_pages()?;
             }
             Ok(())
         })?;
 
-        file.finish_writes();
+        file.finish_writes()?;
         drop(build_charge);
         // The spilled tensor lives on DISK; what is RESIDENT is what a
         // read-back pass holds, so that is what is charged.
@@ -2295,7 +2295,7 @@ impl ThreeIndexSource {
         let backend = match (out_incore, file) {
             (Some(arr), _) => Backend::InCore(arr),
             (None, Some(mut f)) => {
-                f.finish_writes();
+                f.finish_writes()?;
                 Backend::DiskSpill {
                     file: f,
                     scratch: unallocated_block(nao),
@@ -2978,9 +2978,10 @@ fn stream_recompute(
 /// `for_each_block` for the disk spill: the file holds the PACKED triangle;
 /// read that, then expand into `scratch` so the yielded view keeps its
 /// historical `(b, nao, nao)` shape and every consumer is untouched.
-/// Unpacked streaming over the spill file. Synchronous (no read-ahead): the
-/// charged footprint is the one unpacked block plus its packed read buffer, and a
-/// read-ahead block would be a third. Each read drops its pages from the cache.
+/// Unpacked streaming over the spill file. The charged footprint is the one
+/// unpacked block and one packed buffer: the next block is read into that buffer
+/// while `f` works on this one ([`SlabFile::stream_unpacked`]). Each read drops its
+/// pages from the cache.
 fn stream_spill(
     file: &SlabFile,
     scratch: &mut Array3<f64>,
@@ -2990,18 +2991,22 @@ fn stream_spill(
     step: usize,
     mut f: impl FnMut(AuxBlock<'_>) -> Result<(), FerricError>,
 ) -> Result<(), FerricError> {
-    for i in 0..band.div_ceil(step) {
-        let l0 = i * step;
-        let l1 = (l0 + step).min(band);
-        let b = l1 - l0;
-        unpack_lower_triangle(file.read_block(l0, b)?.rows(), nao, b, scratch);
-        let view = scratch.slice(ndarray::s![0..b, .., ..]);
-        f(AuxBlock {
-            p0: band_p0 + l0,
-            data: view,
-        })?;
-    }
-    Ok(())
+    debug_assert_eq!(file.rows(), band);
+    let rows = |l0: usize| step.min(band - l0);
+    file.stream_unpacked(
+        step,
+        scratch,
+        |scratch, l0, packed| {
+            unpack_lower_triangle(packed, nao, rows(l0), scratch);
+            Ok(())
+        },
+        |scratch, l0| {
+            f(AuxBlock {
+                p0: band_p0 + l0,
+                data: scratch.slice(ndarray::s![0..rows(l0), .., ..]),
+            })
+        },
+    )
 }
 
 #[cfg(test)]
@@ -4557,5 +4562,41 @@ mod tests {
             maxdiff == 0.0,
             "in-core raw block != dense eri3, maxdiff={maxdiff}"
         );
+    }
+
+    /// The K read-back reads the next packed block while the consumer works on
+    /// this one, one read a block, and yields the unpacked rows bit for bit.
+    /// Catches: the read waiting for the consumer (the test would time out).
+    #[test]
+    fn the_spill_read_back_reads_ahead_and_keeps_the_bits() {
+        use std::time::{Duration, Instant};
+        // 8 rows of 40 kB: over the size from which reads go to the background.
+        let (nao, band, step, p0) = (100, 30, 8, 5);
+        let pair = packed_len(nao);
+        let packed: Vec<f64> = (0..band * pair).map(|k| (k as f64 * 0.37).sin()).collect();
+        let mut file = SlabFile::create(band, pair, "test spill").unwrap();
+        file.write_rows(0, &packed).unwrap();
+        file.finish_writes().unwrap();
+        let before = file.io_calls().reads;
+        let (mut scratch, mut rows) = (Array3::zeros((step, nao, nao)), 0);
+        stream_spill(&file, &mut scratch, nao, band, p0, step, |blk| {
+            assert_eq!(blk.p0, p0 + rows);
+            let read = (rows / step + 1) as u64;
+            rows += blk.data.shape()[0];
+            let t = Instant::now();
+            while rows < band && file.io_calls().reads < before + read + 1 {
+                assert!(t.elapsed() < Duration::from_secs(30), "no read-ahead");
+                std::thread::yield_now();
+            }
+            for ((l, m, n), x) in blk.data.indexed_iter() {
+                let (hi, lo) = (m.max(n), m.min(n));
+                let at = (blk.p0 - p0 + l) * pair + hi * (hi + 1) / 2 + lo;
+                assert_eq!(x.to_bits(), packed[at].to_bits());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(rows, band);
+        assert_eq!(file.io_calls().reads - before, band.div_ceil(step) as u64);
     }
 }

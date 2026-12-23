@@ -23,7 +23,26 @@ pub struct Placed {
     pub panel_rows: usize,
 }
 
+/// Read and write calls on scratch files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IoCalls<T = u64> {
+    /// Reads.
+    pub reads: T,
+    /// Writes.
+    pub writes: T,
+}
+
+/// The calls on one scratch file, noted when it is dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileIo {
+    /// The file's label.
+    pub what: String,
+    /// Its reads and writes, from every thread.
+    pub calls: IoCalls,
+}
+
 thread_local! {
+    static IO: RefCell<Option<Vec<FileIo>>> = const { RefCell::new(None) };
     static RECORD: RefCell<Option<Vec<Placed>>> = const { RefCell::new(None) };
 }
 
@@ -60,6 +79,39 @@ pub fn record<T>(f: impl FnOnce() -> T) -> (T, Vec<Placed>) {
     let out = f();
     let placed = RECORD.with(|r| r.borrow_mut().take()).unwrap_or_default();
     (out, placed)
+}
+
+/// Note the calls on a file that is being dropped; a no-op outside
+/// [`record_io`].
+pub(super) fn note_io(what: &str, calls: IoCalls) {
+    // `try_with`: a file may be dropped while its thread shuts down.
+    let _ = IO.try_with(|r| {
+        if let Some(v) = r.borrow_mut().as_mut() {
+            v.push(FileIo {
+                what: what.to_string(),
+                calls,
+            });
+        }
+    });
+}
+
+/// `f()` and the calls on every scratch file this thread dropped during it, in
+/// order: a test's guard against a store read or written in small pieces. The
+/// calls of all threads count; files that outlive `f` are not listed. Not
+/// nested, like [`record`].
+pub fn record_io<T>(f: impl FnOnce() -> T) -> (T, Vec<FileIo>) {
+    /// Stops recording even when `f` panics.
+    struct Stop;
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            IO.with(|r| *r.borrow_mut() = None);
+        }
+    }
+    IO.with(|r| *r.borrow_mut() = Some(Vec::new()));
+    let _stop = Stop;
+    let out = f();
+    let files = IO.with(|r| r.borrow_mut().take()).unwrap_or_default();
+    (out, files)
 }
 
 #[cfg(test)]

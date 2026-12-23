@@ -86,6 +86,7 @@ def test_n_quad_reaches_the_rings():
     assert abs(few.e_drpa_lr - default.e_drpa_lr) > 1e-10
 
 
+@pytest.mark.needs_terf
 def test_open_shell_both_scan_matches_the_separate_scans_bitwise():
     mol = ferric.Molecule.from_xyz_string("2\n\nO 0 0 0\nH 0 0 0.97\n", multiplicity=2)
     _, bs, aux = _args()

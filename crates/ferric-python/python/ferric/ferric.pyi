@@ -1336,6 +1336,19 @@ class RaggedStore:
     def tier(self) -> Literal["memory", "disk", "recompute"]: ...
     def row_len(self, r: int) -> int: ...
     def write_row(self, r: int, row: NDArray[np.float64]) -> None: ...
+    def write_rows(self, r0: int, n: int, rows: NDArray[np.float64]) -> None:
+        """Write rows r0..r0+n, packed as rows() returns them: one write on
+        disk."""
+        ...
+    @property
+    def io_calls(self) -> tuple[int, int]:
+        """(reads, writes) made on the scratch file so far; (0, 0) off disk."""
+        ...
+    @staticmethod
+    def row_panels(lens: Sequence[int], max_elems: int) -> list[tuple[int, int]]:
+        """Consecutive rows of lens packed into panels (r0, r1): as many rows
+        as fit max_elems elements, at least one."""
+        ...
     def finish_writes(self) -> None: ...
     def row(self, r: int) -> NDArray[np.float64]: ...
     def rows(self, r0: int, n: int) -> NDArray[np.float64]: ...
@@ -5644,6 +5657,7 @@ def run_rhf(
     gc_kernel: Literal["auto", "off"] | None = None,
     df_guess: bool | None = None,
     ri_k_local: float | None = None,
+    ri_k_local_aux: bool | None = None,
     stability_max_iter: int | None = None,
     stability_max_subspace: int | None = None,
 ) -> RhfResult:
@@ -5692,6 +5706,15 @@ def run_rhf(
     bit. No effect without RI-K. Same kwarg on
     run_uhf, run_rohf, run_dft, run_uks and run_roks; a value outside the
     range raises ValueError.
+
+    ri_k_local_aux=True (default None: FERRIC_RI_K_LOCAL_AUX, then off; the
+    CLI's [scf] ri_k_local_aux), with ri_k_local set, also fits each group of
+    density vectors with nearby auxiliary functions only, on molecules
+    extended enough for it to pay. Half of ri_k_local then bounds the
+    truncation of the density and half is held against a measured estimate of
+    the fit's loss, not a proven bound. Same kwarg on run_uhf, run_rohf,
+    run_dft, run_uks, run_roks and run_ksdft; True without a tolerance raises
+    ValueError. Gradients use the global fit.
 
     df_guess=None | True | False (the CLI's [scf] df_guess) runs a
     density-fitted SCF on def2-universal-jkfit first and starts the exact SCF
@@ -5900,6 +5923,7 @@ def run_rhf(
     gc_kernel: Literal["auto", "off"] | None = None,
     df_guess: Literal[False] | None = None,
     ri_k_local: float | None = None,
+    ri_k_local_aux: bool | None = None,
     stability_max_iter: int | None = None,
     stability_max_subspace: int | None = None,
 ) -> SymmetricRhfResult:
@@ -5947,6 +5971,7 @@ def run_uhf(
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
     ri_k_local: float | None = None,
+    ri_k_local_aux: bool | None = None,
     stability_max_iter: int | None = None,
     stability_max_subspace: int | None = None,
 ) -> UhfResult:
@@ -6041,6 +6066,7 @@ def run_rohf(
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
     ri_k_local: float | None = None,
+    ri_k_local_aux: bool | None = None,
 ) -> UhfResult:
     """Restricted Open-Shell Hartree-Fock. with_gradient=True: the analytic
     gradient in result.gradient() under run_rhf's rules (a fock_hook needs
@@ -6112,6 +6138,7 @@ def run_uks(
     gc_kernel: Literal["auto", "off"] | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
+    ri_k_local_aux: bool | None = None,
     stability_max_iter: int | None = None,
     stability_max_subspace: int | None = None,
 ) -> UhfResult:
@@ -6191,6 +6218,7 @@ def run_roks(
     gc_kernel: Literal["auto", "off"] | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
+    ri_k_local_aux: bool | None = None,
 ) -> UhfResult:
     """Restricted open-shell Kohn-Sham: solve_rohf with RhfConfig.xc set, the
     route the CLI takes for kind="rohf" with [dft] functional.
@@ -7873,6 +7901,7 @@ def run_dft(
     rsh_sr_ace: int | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
+    ri_k_local_aux: bool | None = None,
     stability_max_iter: int | None = None,
     stability_max_subspace: int | None = None,
 ) -> DftResult:
@@ -8111,6 +8140,7 @@ def run_dft(
     rsh_sr_ace: int | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
+    ri_k_local_aux: bool | None = None,
     stability_max_iter: int | None = None,
     stability_max_subspace: int | None = None,
 ) -> SymmetricRhfResult:
@@ -8212,6 +8242,7 @@ def run_dft(
     rsh_sr_ace: int | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
+    ri_k_local_aux: bool | None = None,
     stability_max_iter: int | None = None,
     stability_max_subspace: int | None = None,
 ) -> DftResult | SymmetricRhfResult:
@@ -8273,6 +8304,7 @@ def run_ksdft(
     relativistic: Literal["x2c1e"] | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
+    ri_k_local_aux: bool | None = None,
 ) -> DftResult:
     """Kohn-Sham DFT (closed-shell). Alias of run_dft (same grid_* kwargs,
     grid_weight_cut included).
@@ -8326,6 +8358,7 @@ def run_ksdft(
     relativistic: Literal["x2c1e"] | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
+    ri_k_local_aux: bool | None = None,
 ) -> SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...
@@ -8362,6 +8395,7 @@ def run_ksdft(
     relativistic: Literal["x2c1e"] | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
+    ri_k_local_aux: bool | None = None,
 ) -> DftResult | SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...

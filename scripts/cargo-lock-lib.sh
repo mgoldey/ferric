@@ -24,6 +24,17 @@
 : "${FERRIC_CARGO_LOCK:=/tmp/ferric-cargo.lock}"
 : "${FERRIC_CARGO_LOCK_WAIT_SECS:=14400}"
 
+# Print "MAJOR:MINOR:INODE" of file $1 as /proc/PID/fdinfo writes it in a "lock:"
+# line; fails if there is no such file. Major and minor come from %d, packed as
+# glibc's st_dev: stat's own %Hd and %Ld print "?d" before coreutils 9 (Ubuntu
+# 22.04 has 8.32), and then no holder is ever found.
+ferric_lock_id() {
+    local dev ino
+    read -r dev ino < <(stat -L -c '%d %i' "$1" 2>/dev/null) || return 1
+    printf '%02x:%02x:%s' $(((dev >> 8 & 0xfff) | (dev >> 32 & 0xfffff000))) \
+        $(((dev & 0xff) | (dev >> 12 & 0xffffff00))) "$ino"
+}
+
 # Print the pids that HOLD the flock on $1, one per line, lowest first.
 #
 # /proc/locks cannot answer this. It records the pid that CALLED flock(2), and
@@ -35,15 +46,11 @@
 # are the live holders (every process sharing that open file). Other users'
 # processes are not readable and do not appear.
 ferric_cargo_lock_holders() {
-    local lock="${1:-$FERRIC_CARGO_LOCK}" dev ino
-    read -r dev ino < <(stat -L -c '%d %i' "$lock" 2>/dev/null) || return 0
-    # Major and minor as glibc packs them in st_dev: stat's own %Hd and %Ld
-    # print "?d" before coreutils 9 (Ubuntu 22.04 has 8.32).
-    dev="$(printf '%02x:%02x' $(((dev >> 8 & 0xfff) | (dev >> 32 & 0xfffff000))) \
-        $(((dev & 0xff) | (dev >> 12 & 0xffffff00))))"
+    local lock="${1:-$FERRIC_CARGO_LOCK}" id
+    id=$(ferric_lock_id "$lock") || return 0
     # printf is a builtin, so a box with many open fds cannot hit ARG_MAX.
     printf '%s\0' /proc/[0-9]*/fdinfo/* \
-        | xargs -0 grep -ls -E "^lock:.* $dev:$ino " 2>/dev/null \
+        | xargs -0 grep -ls -E "^lock:.* $id " 2>/dev/null \
         | cut -d/ -f3 | sort -nu
 }
 

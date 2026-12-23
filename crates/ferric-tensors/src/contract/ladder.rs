@@ -1201,8 +1201,8 @@ impl PackedLadder {
             plus.write_rows(p0, zp)?;
             minus.write_rows(p0, zm)
         })?;
-        plus.finish_writes();
-        minus.finish_writes();
+        plus.finish_writes()?;
+        minus.finish_writes()?;
         Ok(PackedLadder {
             no,
             nv,

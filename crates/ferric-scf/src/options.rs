@@ -1903,6 +1903,7 @@ mod tests {
             eri: _,                       // lowered
             gc_rotation: _,               // default (not an entry-point knob)
             ri_k_local: _,                // default (CLI [scf] ri_k_local sets it directly)
+            ri_k_local_aux: _,            // default (CLI [scf] ri_k_local_aux sets it directly)
             jk_digest: _,                 // default (not an entry-point knob)
             gc_kernel: _,                 // default (not an entry-point knob)
             eri_route: _,                 // default (solver output)

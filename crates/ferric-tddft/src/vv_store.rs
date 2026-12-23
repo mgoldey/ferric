@@ -147,7 +147,7 @@ impl VvFactor {
                 .collect();
             st.write_rows(a0, &panel).unwrap();
         }
-        st.finish_writes();
+        st.finish_writes().unwrap();
         VvFactor::Stored(st)
     }
 }

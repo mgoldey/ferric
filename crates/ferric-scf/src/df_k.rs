@@ -314,6 +314,10 @@ enum Dressed {
     Rounded(ThreeIndexSource),
     /// The pair-major tensor shared with RI-J.
     Pair(std::sync::Arc<crate::df_pair::PairMajor>),
+    /// No tensor: groups of density vectors fitted with nearby auxiliary
+    /// functions ([`crate::df_k_nearby`]). Every K goes through the occupied
+    /// path.
+    Nearby(Box<crate::df_k_nearby::NearbyK>),
 }
 
 /// How an f32 band is rounded.
@@ -350,6 +354,7 @@ impl Dressed {
         match self {
             Dressed::Source(s) | Dressed::Rounded(s) => s.nao(),
             Dressed::Pair(t) => t.nao(),
+            Dressed::Nearby(t) => t.nao(),
         }
     }
 
@@ -357,13 +362,14 @@ impl Dressed {
         match self {
             Dressed::Source(s) | Dressed::Rounded(s) => s.band_naux(),
             Dressed::Pair(t) => t.rows().1 - t.rows().0,
+            Dressed::Nearby(t) => t.naux(),
         }
     }
 
     fn dressed_packed(&self) -> Option<DressedRows<'_>> {
         match self {
             Dressed::Source(s) => s.dressed_packed(),
-            Dressed::Rounded(_) | Dressed::Pair(_) => None,
+            Dressed::Rounded(_) | Dressed::Pair(_) | Dressed::Nearby(_) => None,
         }
     }
 
@@ -371,6 +377,7 @@ impl Dressed {
         match self {
             Dressed::Source(s) | Dressed::Rounded(s) => s.resident_tensor_bytes(),
             Dressed::Pair(t) => t.bytes(),
+            Dressed::Nearby(t) => t.bytes(),
         }
     }
 
@@ -382,6 +389,7 @@ impl Dressed {
                 ThreeIndexSource::dressed_band_bytes(s.band_naux(), s.nao(), layout)
             }
             Dressed::Pair(t) => t.bytes(),
+            Dressed::Nearby(t) => t.bytes(),
         }
     }
 
@@ -397,7 +405,7 @@ impl Dressed {
     fn scratch_bytes(&self) -> usize {
         match self {
             Dressed::Source(s) | Dressed::Rounded(s) => s.scratch_bytes(),
-            Dressed::Pair(_) => 0,
+            Dressed::Pair(_) | Dressed::Nearby(_) => 0,
         }
     }
 
@@ -406,7 +414,7 @@ impl Dressed {
     fn is_incore(&self) -> bool {
         match self {
             Dressed::Source(s) => s.is_incore(),
-            Dressed::Rounded(_) | Dressed::Pair(_) => false,
+            Dressed::Rounded(_) | Dressed::Pair(_) | Dressed::Nearby(_) => false,
         }
     }
 
@@ -415,7 +423,7 @@ impl Dressed {
     fn incore_flat(&self) -> Option<ndarray::ArrayView2<'_, f64>> {
         match self {
             Dressed::Source(s) => s.incore_flat(),
-            Dressed::Rounded(_) | Dressed::Pair(_) => None,
+            Dressed::Rounded(_) | Dressed::Pair(_) | Dressed::Nearby(_) => None,
         }
     }
 
@@ -456,6 +464,13 @@ impl Dressed {
                 });
             }
             Dressed::Pair(t) => t,
+            Dressed::Nearby(_) => {
+                return Err(FerricError::General(
+                    "nearby-aux RI-K holds no fitted tensor to stream (unset ri_k_local_aux \
+                     for this calculation)"
+                        .into(),
+                ))
+            }
         };
         // The held rows only (this rank's band on several ranks), named by
         // their place in the whole fit as the aux-major band's blocks are.
@@ -539,6 +554,37 @@ impl<'a> DfK<'a> {
             #[cfg(feature = "gpu")]
             device: crate::df_k_gpu::DeviceSlot::default(),
         }
+    }
+
+    /// DF-K by nearby auxiliary fits ([`crate::df_k_nearby`]), one rank.
+    pub(crate) fn from_nearby(k: crate::df_k_nearby::NearbyK, budget_bytes: usize) -> Self {
+        let local_tol = Some(k.tol());
+        DfK {
+            dressed: Dressed::Nearby(Box::new(k)),
+            ctx: None,
+            budget_bytes,
+            precision: RiKPrecision::F64,
+            layout: DressedLayout::PackedF64,
+            nominal_layout: DressedLayout::PackedF64,
+            metric_route: DfkMetricRoute::Cholesky,
+            local_tol,
+            #[cfg(feature = "gpu")]
+            device: crate::df_k_gpu::DeviceSlot::default(),
+        }
+    }
+
+    /// Run `build`, one K build of an SCF iteration, as such: the nearby-aux
+    /// builder may be loose there while the density moves
+    /// ([`crate::df_k_nearby::NearbyK::for_scf`]), and nowhere else.
+    pub(crate) fn scf_build<R>(&mut self, build: impl FnOnce(&mut Self) -> R) -> R {
+        if let Dressed::Nearby(t) = &mut self.dressed {
+            t.in_scf(true);
+        }
+        let built = build(self);
+        if let Dressed::Nearby(t) = &mut self.dressed {
+            t.in_scf(false);
+        }
+        built
     }
 
     /// Whether the dressed tensor is the pair-major one ([`crate::df_pair`]).
@@ -796,7 +842,7 @@ impl<'a> DfK<'a> {
     pub fn pair_rows_for_test(&self) -> Option<usize> {
         match &self.dressed {
             Dressed::Pair(t) => Some(t.rows().1 - t.rows().0),
-            Dressed::Source(_) | Dressed::Rounded(_) => None,
+            Dressed::Source(_) | Dressed::Rounded(_) | Dressed::Nearby(_) => None,
         }
     }
 
@@ -1036,6 +1082,34 @@ const DENSITY_FACTOR_REL_CUT: f64 = 1e-11;
 /// cheaper than the density path or `D` is not symmetric (see
 /// [`DfK::build_from_density_factor`]).
 fn density_factor(d: &Array2<f64>) -> Option<(Array2<f64>, Array2<f64>)> {
+    density_factor_up_to(d, 3 * d.nrows() / 4)
+}
+
+/// K of any symmetric `d` on the nearby-aux builder, which has no tensor to run
+/// the density path on: `D = X₊X₊ᵀ − X₋X₋ᵀ`, whatever its rank. A positive
+/// semidefinite `d` is an SCF's own; the two parts of a signed one are not.
+fn nearby_density_k(
+    t: &mut crate::df_k_nearby::NearbyK,
+    d: &Array2<f64>,
+    k: &mut Array2<f64>,
+) -> Result<usize, FerricError> {
+    let (x_pos, x_neg) = density_factor_up_to(d, d.nrows()).ok_or_else(|| {
+        FerricError::General("nearby-aux RI-K builds K from symmetric densities only".into())
+    })?;
+    if x_neg.ncols() == 0 {
+        t.build_k_occ(&x_pos, k)?;
+        return Ok(0);
+    }
+    let mut k_neg = Array2::<f64>::zeros(k.raw_dim());
+    t.in_scf(false);
+    t.build_k_occ(&x_pos, k)?;
+    t.build_k_occ(&x_neg, &mut k_neg)?;
+    *k -= &k_neg;
+    Ok(0)
+}
+
+/// [`density_factor`] keeping at most `most` columns.
+fn density_factor_up_to(d: &Array2<f64>, most: usize) -> Option<(Array2<f64>, Array2<f64>)> {
     let n = d.nrows();
     if n == 0 || d.ncols() != n {
         return None;
@@ -1064,7 +1138,7 @@ fn density_factor(d: &Array2<f64>) -> Option<(Array2<f64>, Array2<f64>)> {
     let cut = DENSITY_FACTOR_REL_CUT * lmax;
     let pos: Vec<usize> = (0..n).filter(|&i| evals[i] > cut).collect();
     let neg: Vec<usize> = (0..n).filter(|&i| evals[i] < -cut).collect();
-    if 4 * (pos.len() + neg.len()) > 3 * n {
+    if pos.len() + neg.len() > most {
         return None;
     }
     let columns = |idx: &[usize]| {
@@ -2072,6 +2146,10 @@ impl DfK<'_> {
         d: &Array2<f64>,
         k: &mut Array2<f64>,
     ) -> Result<usize, FerricError> {
+        if matches!(self.dressed, Dressed::Nearby(_)) {
+            // It has no density path, and tells an SCF's density from others.
+            return self.build_impl(d, k);
+        }
         match density_factor(d) {
             Some((x_pos, x_neg)) if x_neg.ncols() > 0 => self.build_signed_dense(&x_pos, &x_neg, k),
             Some((x_pos, _)) => self.build_from_occ_impl(&x_pos, k).map(|_| 0),
@@ -2127,6 +2205,9 @@ impl DfK<'_> {
     fn build_impl(&mut self, d: &Array2<f64>, k: &mut Array2<f64>) -> Result<usize, FerricError> {
         let n = self.dressed.nao();
         k.fill(0.0);
+        if let Dressed::Nearby(t) = &mut self.dressed {
+            return nearby_density_k(t, d, k);
+        }
         // Aux-chunk width: wide enough that the (n, c·n)×(c·n, n) contraction
         // below runs at BLAS3 efficiency even for small n, capped so per-task
         // scratch (3·c·n² doubles) stays modest for large n.
@@ -2274,6 +2355,11 @@ impl DfK<'_> {
         // avoid a zero-width reshape edge case.
         if nocc == 0 {
             self.settle_k(Ok(()), k)?;
+            return Ok(0);
+        }
+
+        if let Dressed::Nearby(t) = &mut self.dressed {
+            t.build_k_occ(c_occ, k)?;
             return Ok(0);
         }
 

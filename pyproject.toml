@@ -170,5 +170,6 @@ ferric-terf-tables = { path = "terf-tables" }
 # pre-existing unregistered marker in the tree into a collection error.
 markers = [
     "validation: compares against a committed external reference; weekly tier, run with -m validation",
+    "needs_terf: runs a terf/terfc method, which reads the tables in FERRIC_TERF_TABLE_DIR (conftest.py)",
 ]
 addopts = '-m "not validation"'

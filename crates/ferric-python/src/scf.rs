@@ -763,6 +763,17 @@ pub(crate) fn parse_ri_k_local(tol: Option<f64>) -> PyResult<Option<f64>> {
         .map_err(crate::errors::input_err)
 }
 
+/// Check a `ri_k_local_aux` kwarg (as `[scf] ri_k_local_aux`) beside its
+/// `ri_k_local`; `None` leaves it to `FERRIC_RI_K_LOCAL_AUX`, then off. `true`
+/// without a tolerance, here or in `FERRIC_RI_K_LOCAL`, is an error.
+pub(crate) fn parse_ri_k_local_aux(on: Option<bool>, tol: Option<f64>) -> PyResult<Option<bool>> {
+    if on == Some(true) {
+        ferric_scf::df_k_nearby::resolve_nearby_tol(on, tol)
+            .map_err(|e| crate::errors::input_err(format!("ri_k_local_aux: {e}")))?;
+    }
+    Ok(on)
+}
+
 /// Strict parse of a `gc_kernel` kwarg (exactly `"auto"` or `"off"`, as
 /// `[scf] gc_kernel`); `None` leaves `RhfConfig::gc_kernel` unset
 /// (`FERRIC_GC_KERNEL`, then `"off"`), the library default.
@@ -829,6 +840,15 @@ pub(crate) fn parse_relativistic(
 ///     bit. No effect without RI-K. Same kwarg on
 ///     run_uhf, run_rohf, run_dft, run_uks and run_roks; a value outside the
 ///     range raises ValueError.
+///
+///     ri_k_local_aux=True (default None: FERRIC_RI_K_LOCAL_AUX, then off; the
+///     CLI's [scf] ri_k_local_aux), with ri_k_local set, also fits each group of
+///     density vectors with nearby auxiliary functions only, on molecules
+///     extended enough for it to pay. Half of ri_k_local then bounds the
+///     truncation of the density and half is held against a measured estimate of
+///     the fit's loss, not a proven bound. Same kwarg on run_uhf, run_rohf,
+///     run_dft, run_uks, run_roks and run_ksdft; True without a tolerance raises
+///     ValueError. Gradients use the global fit.
 ///
 ///     with_gradient=True (default False) also returns the analytic nuclear
 ///     gradient of the reported energy in result.gradient() (natoms x 3,
@@ -978,7 +998,7 @@ pub(crate) fn parse_relativistic(
     fock_hook=None,
     guess_basis=None, guess_projection=None, ri_j_precision=None, dm0=None,
     with_gradient=false, eri=None, relativistic=None, fock_hook_grad=None,
-    gc_rotation=None, gc_kernel=None, df_guess=None, ri_k_local=None,
+    gc_rotation=None, gc_kernel=None, df_guess=None, ri_k_local=None, ri_k_local_aux=None,
     stability_max_iter=None, stability_max_subspace=None,
 ))]
 #[allow(clippy::too_many_arguments)]
@@ -1029,6 +1049,7 @@ pub(crate) fn run_rhf(
     gc_kernel: Option<&str>,
     df_guess: Option<bool>,
     ri_k_local: Option<f64>,
+    ri_k_local_aux: Option<bool>,
     stability_max_iter: Option<usize>,
     stability_max_subspace: Option<usize>,
 ) -> PyResult<PyObject> {
@@ -1044,6 +1065,7 @@ pub(crate) fn run_rhf(
     // Checked before the system is prepared (Schwarz bounds): a bad value
     // fails before any integral work.
     let ri_k_local = parse_ri_k_local(ri_k_local)?;
+    let ri_k_local_aux = parse_ri_k_local_aux(ri_k_local_aux, ri_k_local)?;
     let sys = prepare(py, mol, basis_set)?;
     let (emol, prep) = (sys.mol(), sys.basis());
     let init_guess_density = blocks::checked_dm0(dm0, prep, emol.nelec() as f64, "run_rhf")?;
@@ -1121,6 +1143,7 @@ pub(crate) fn run_rhf(
     )?;
     config.gc_kernel = parse_gc_kernel(gc_kernel)?;
     config.ri_k_local = ri_k_local;
+    config.ri_k_local_aux = ri_k_local_aux;
     if with_gradient {
         config = scf_gradient_config("run_rhf", ScfGradientKind::Rhf, &config, fock_hook)?;
         if hook.as_ref().is_some_and(FockHook::lacks_grad) {
@@ -1927,7 +1950,7 @@ impl PyUhfResult {
     dm0=None, with_gradient=false, mom_reference=None, eri=None, relativistic=None,
     fock_hook_grad=None,
     soscf=None, smeared_charges=None, solvent=None, pcm_lebedev_order=None,
-    gc_rotation=None, gc_kernel=None, ri_k_local=None,
+    gc_rotation=None, gc_kernel=None, ri_k_local=None, ri_k_local_aux=None,
     stability_max_iter=None, stability_max_subspace=None,
 ))]
 #[allow(clippy::too_many_arguments)]
@@ -1973,6 +1996,7 @@ pub(crate) fn run_uhf(
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
     ri_k_local: Option<f64>,
+    ri_k_local_aux: Option<bool>,
     stability_max_iter: Option<usize>,
     stability_max_subspace: Option<usize>,
 ) -> PyResult<PyUhfResult> {
@@ -1990,6 +2014,7 @@ pub(crate) fn run_uhf(
     // Checked before the system is prepared (Schwarz bounds): a bad value
     // fails before any integral work.
     let ri_k_local = parse_ri_k_local(ri_k_local)?;
+    let ri_k_local_aux = parse_ri_k_local_aux(ri_k_local_aux, ri_k_local)?;
     let sys = prepare(py, mol, basis_set)?;
     let dm0 = match dm0 {
         Some(d) => {
@@ -2057,6 +2082,7 @@ pub(crate) fn run_uhf(
     )?;
     config.gc_kernel = parse_gc_kernel(gc_kernel)?;
     config.ri_k_local = ri_k_local;
+    config.ri_k_local_aux = ri_k_local_aux;
     solve_open_shell_entry(
         py,
         blocks::OpenShell::Uhf,
@@ -2105,7 +2131,7 @@ pub(crate) fn run_uhf(
     with_gradient=false, eri=None, relativistic=None, fock_hook_grad=None,
     guess=None, soscf=None, smeared_charges=None, solvent=None, pcm_lebedev_order=None,
     cosx_grid=None, cosx_final_pass=None, cosx_final_grid=None, cosx_overlap_fit=None,
-    gc_rotation=None, gc_kernel=None, ri_k_local=None,
+    gc_rotation=None, gc_kernel=None, ri_k_local=None, ri_k_local_aux=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rohf(
@@ -2147,6 +2173,7 @@ pub(crate) fn run_rohf(
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
     ri_k_local: Option<f64>,
+    ri_k_local_aux: Option<bool>,
 ) -> PyResult<PyUhfResult> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_rohf", dm0.is_some(), guess, guess_basis)?;
@@ -2155,6 +2182,7 @@ pub(crate) fn run_rohf(
     // Checked before the system is prepared (Schwarz bounds): a bad value
     // fails before any integral work.
     let ri_k_local = parse_ri_k_local(ri_k_local)?;
+    let ri_k_local_aux = parse_ri_k_local_aux(ri_k_local_aux, ri_k_local)?;
     let sys = prepare(py, mol, basis_set)?;
     let dm0 = match dm0 {
         Some(d) => {
@@ -2214,6 +2242,7 @@ pub(crate) fn run_rohf(
     config.gc_rotation = parse_gc_rotation(gc_rotation)?;
     config.gc_kernel = parse_gc_kernel(gc_kernel)?;
     config.ri_k_local = ri_k_local;
+    config.ri_k_local_aux = ri_k_local_aux;
     solve_open_shell_entry(
         py,
         blocks::OpenShell::Rohf,

@@ -60,9 +60,11 @@
 //! when `3 no² nv²` does not fit ([`adc2_plan`]) a product runs over bands of
 //! `i`, holding `3 · band · no nv²`, and forms the `(i, j)` half of `u` twice.
 //! `Θ` then goes to scratch disk, or is rebuilt from `B_ov` a band at a time.
-//! Every product runs on fixed blocks of whole orbitals ([`Adc2Operator`]'s
-//! `orbital_blocks`) and a band holds whole blocks, so the energies have the same
-//! bits at every band width and wherever `Θ` lives.
+//! Every product runs on blocks of whole orbitals ([`orbital_block`]) and a band
+//! holds whole blocks, so the energies have the same bits at every band width
+//! and wherever `Θ` lives. A budget too small for one block halves it, down to
+//! one orbital; the run says so, and its energies agree with the others to
+//! round-off.
 //!
 //! # What is not here
 //!
@@ -74,6 +76,7 @@ use crate::ccsd_closed_shell::{decide_loop_then_ao, ladder_budget_bytes};
 use crate::eom_ccsd::{ein, perm};
 use ferric_core::davidson::DavidsonSettings;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::{choices, resolve_numeric_budget};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -84,11 +87,11 @@ use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_solve::response::davidson_tda;
-use ferric_tensors::einsum_dyn_into;
 use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};
 use ferric_tensors::store::{
     storage_policy, PanelStore, Residency, StoragePolicy, StoreWant, Tier,
 };
+use ferric_tensors::{einsum_dyn, einsum_dyn_into};
 use ndarray::{s, Array1, Array2, ArrayD, ArrayViewD, Axis, Ix2, IxDyn, Slice};
 
 /// Controls of an ADC(2) singlet solve.
@@ -241,55 +244,110 @@ pub struct Adc2Plan {
     pub theta: Tier,
     /// Occupied orbitals per band of a product: `no` when it fits.
     pub band: usize,
+    /// Occupied orbitals per GEMM: [`orbital_block`] when a band of that many
+    /// fits. Two plans with the same block give the same bits.
+    pub block: usize,
 }
 
 /// Decide the band width and where `Θ` and the AO tensor live: all of them in
 /// memory with the products in one piece when that fits, then the widest band
-/// that keeps `Θ` in memory, then the widest one with `Θ` out of it.
+/// that keeps `Θ` in memory, then the widest one with `Θ` out of it. A band holds
+/// whole blocks of [`orbital_block`] orbitals; only when not even one fits is the
+/// block halved, down to one orbital.
 ///
 /// # Errors
 ///
 /// The plan's breakdown when it does not fit at a band of one block of orbitals
 /// with `Θ` out of memory.
 pub fn adc2_plan(shape: Adc2Shape, budget_bytes: usize) -> Result<Adc2Plan, FerricError> {
-    let policy = storage_policy()?;
-    let blocks = orbital_blocks(shape.no, shape.nv);
-    // Halved, each rounded to whole blocks.
-    let bands = || {
-        std::iter::successors(Some(shape.no.max(1)), move |&b| {
-            let half = blocks.whole(b.div_ceil(2));
-            (half < b).then_some(half)
-        })
+    let whole = orbital_block(shape.no, shape.nv);
+    plan_at(
+        shape,
+        budget_bytes,
+        fitting_block(&shape, budget_bytes, whole)?,
+    )
+}
+
+/// The bands to try with blocks of `block` orbitals, widest first: halved, each
+/// rounded to whole blocks.
+fn bands_of(no: usize, block: usize) -> impl Iterator<Item = usize> {
+    let blocks = Grid::new(no, block);
+    std::iter::successors(Some(no.max(1)), move |&b| {
+        let half = blocks.whole(b.div_ceil(2));
+        (half < b).then_some(half)
+    })
+}
+
+/// `block`, or the first halving of it ([`Grid::halved`]) at which some band
+/// fits with `Θ` and the AO tensor at the least the storage policy allows; 1
+/// when none does. From the shape, the policy and `budget_bytes` only.
+fn fitting_block(
+    shape: &Adc2Shape,
+    budget_bytes: usize,
+    block: usize,
+) -> Result<usize, FerricError> {
+    let least = match storage_policy()? {
+        StoragePolicy::Memory => Tier::Memory,
+        StoragePolicy::Disk => Tier::Disk,
+        StoragePolicy::Auto | StoragePolicy::Recompute => Tier::Recompute,
     };
+    let fits = |band: usize| {
+        let mut plan = base_plan(shape, band, budget_bytes);
+        let ao_row = shape.nbas.saturating_mul(shape.nbas);
+        for (want, life) in [
+            (theta_want(shape, band), Lifetime::Resident),
+            (
+                StoreWant::new(AO_TENSOR_LABEL, shape.naux, ao_row, 1).recomputable(),
+                Lifetime::Transient,
+            ),
+        ] {
+            plan.reserve(&want.label, want.charged_elems(least), life);
+        }
+        plan.check().is_ok()
+    };
+    let grids = std::iter::successors(Some(Grid::new(shape.no, block)), Grid::halved);
+    Ok(grids
+        .map(|g| g.widest().max(1))
+        .find(|&b| bands_of(shape.no, b).any(fits))
+        .unwrap_or(1))
+}
+
+/// `Θ` in panels of `band` occupied orbitals.
+fn theta_want(shape: &Adc2Shape, band: usize) -> StoreWant {
     let row = shape.no.saturating_mul(shape.nv.saturating_pow(2));
+    StoreWant::new(THETA_LABEL, shape.no, row, band).recomputable()
+}
+
+/// The plan with blocks of `block` orbitals.
+fn plan_at(shape: Adc2Shape, budget_bytes: usize, block: usize) -> Result<Adc2Plan, FerricError> {
+    let policy = storage_policy()?;
     if matches!(policy, StoragePolicy::Auto | StoragePolicy::Memory) {
-        for band in bands() {
+        for band in bands_of(shape.no, block) {
             let mut plan = base_plan(&shape, band, budget_bytes);
-            plan.reserve(
-                THETA_LABEL,
-                shape.no.saturating_mul(row),
-                Lifetime::Resident,
-            );
+            let theta = theta_want(&shape, band).charged_elems(Tier::Memory);
+            plan.reserve(THETA_LABEL, theta, Lifetime::Resident);
             if let Ok((_, ao)) = decide_loop_then_ao(&mut plan, &[], shape.naux, shape.nbas) {
                 return Ok(Adc2Plan {
                     plan,
                     ao,
                     theta: Tier::Memory,
                     band,
+                    block,
                 });
             }
         }
     }
     let mut last = Err(FerricError::General("ADC(2): no band to plan".into()));
-    for band in bands() {
+    for band in bands_of(shape.no, block) {
         let mut plan = base_plan(&shape, band, budget_bytes);
-        let want = StoreWant::new(THETA_LABEL, shape.no, row, band).recomputable();
+        let want = theta_want(&shape, band);
         last = decide_loop_then_ao(&mut plan, &[want], shape.naux, shape.nbas).map(|(at, ao)| {
             Adc2Plan {
                 plan,
                 ao,
                 theta: at[0].tier,
                 band,
+                block,
             }
         });
         if last.is_ok() {
@@ -297,6 +355,36 @@ pub fn adc2_plan(shape: Adc2Shape, budget_bytes: usize) -> Result<Adc2Plan, Ferr
         }
     }
     last
+}
+
+/// The plan of a run, recorded ([`choices`]). The block, which can move the last
+/// digits, comes from the numeric budget; `live_bytes` decides the rest, and
+/// halves the block further only when the run would otherwise be refused.
+fn plan_run(
+    shape: Adc2Shape,
+    explicit: Option<usize>,
+    live_bytes: usize,
+) -> Result<Adc2Plan, FerricError> {
+    const SITE: &str = "adc2-orbital-block";
+    let numeric = resolve_numeric_budget(explicit);
+    let full = orbital_block(shape.no, shape.nv);
+    let want = fitting_block(&shape, numeric.bytes, full)?;
+    let run = plan_at(shape, live_bytes, fitting_block(&shape, live_bytes, want)?)?;
+    let chosen = format!(
+        "ADC(2): products over blocks of {} of {} occupied orbitals",
+        run.block, shape.no
+    );
+    if run.block < want {
+        let free = live_bytes as f64 / 1e9;
+        let why = format!("{free:.3} GB free do not hold blocks of {want}");
+        choices::record_changed(SITE, chosen, numeric, why);
+    } else if want < full {
+        let why = format!("blocks of {full} do not fit");
+        choices::record_narrowed(SITE, chosen, numeric, why);
+    } else {
+        choices::record(SITE, chosen, numeric);
+    }
+    Ok(run)
 }
 
 /// What the memory plan of an [`Adc2Operator`] is charged against.
@@ -308,23 +396,14 @@ pub struct Adc2Storage {
     pub memory_budget_bytes: Option<usize>,
 }
 
-/// The blocks of occupied orbitals the products over `(i a)` run on: at least
-/// 256 rows (or columns) `i a` each.
-fn orbital_blocks(no: usize, nv: usize) -> Grid {
-    Grid::of_items(no, nv, 2 * MIN_FREE_EXTENT)
-}
-
-/// `spec(left, right)` ADDED into the rows `i0..` of `out`.
-fn add_rows(
-    spec: &str,
-    (left, right): (ArrayViewD<'_, f64>, &ArrayD<f64>),
-    i0: usize,
-    out: &mut ArrayD<f64>,
-) -> Result<(), FerricError> {
-    let i1 = i0 + left.shape()[0];
-    let rows = out.slice_axis_mut(Axis(0), Slice::from(i0..i1));
-    einsum_dyn_into(spec, left, right.view(), rows, 1.0, 1.0)
-        .map_err(|e| FerricError::General(format!("ADC(2) {spec}: {e}")))
+/// Occupied orbitals per GEMM of the products over `(i a)`: enough for 256 rows
+/// (or columns) `i a`, or for a quarter of them all in a small basis, rounded up
+/// to a power of two and never more than `no`.
+pub fn orbital_block(no: usize, nv: usize) -> usize {
+    let quarter = no.saturating_mul(nv).div_ceil(4);
+    Grid::of_items(no, nv, quarter.min(2 * MIN_FREE_EXTENT))
+        .widest()
+        .max(1)
 }
 
 /// The ADC(2) singlet operator: integrals, MP1 intermediates and the
@@ -341,6 +420,8 @@ pub struct Adc2Operator {
     theta: Option<PanelStore>,
     /// Occupied orbitals per band of `Θ` and of a product.
     band: usize,
+    /// Occupied orbitals per GEMM.
+    block: usize,
     /// `Ξ + Ξᵀ` (`no × no`).
     x_oo: ArrayD<f64>,
     /// `Υ + Υᵀ` (`nv × nv`).
@@ -407,7 +488,8 @@ impl Adc2Operator {
             ao,
             theta: theta_tier,
             band,
-        } = adc2_plan(shape, budget)?;
+            block,
+        } = plan_run(shape, memory_budget_bytes, budget)?;
         if let Some(p) = &pool {
             plan = plan.with_pool(p);
         }
@@ -433,6 +515,7 @@ impl Adc2Operator {
             b_vv: b_vv.into_inner(),
             theta: None,
             band,
+            block,
             x_oo: ArrayD::zeros(IxDyn(&[no, no])),
             x_vv: ArrayD::zeros(IxDyn(&[nv, nv])),
             e_mp2: 0.0,
@@ -469,7 +552,7 @@ impl Adc2Operator {
             }
         }
         if let Some(st) = &mut store {
-            st.finish_writes();
+            st.finish_writes()?;
         }
         self.theta = store;
         let xi = ein("Pia,Pja->ij", &e, &self.b_ov)? * -0.5;
@@ -478,6 +561,11 @@ impl Adc2Operator {
         self.x_vv = &ups + &perm(&ups, &[1, 0]);
         self.e_mp2 = e.iter().zip(self.b_ov.iter()).map(|(x, y)| x * y).sum();
         Ok(())
+    }
+
+    /// The blocks of the first occupied index, one GEMM each.
+    fn blocks(&self) -> Grid {
+        Grid::new(self.no, self.block)
     }
 
     /// The bands `(first, width)` of the first occupied index.
@@ -495,7 +583,7 @@ impl Adc2Operator {
         g: &ArrayD<f64>,
         e: &mut ArrayD<f64>,
     ) -> Result<(), FerricError> {
-        for (lo, hi) in orbital_blocks(self.no, self.nv).within(i0, i0 + w) {
+        for (lo, hi) in self.blocks().within(i0, i0 + w) {
             let rows = g.slice_axis(Axis(0), Slice::from(lo - i0..hi - i0));
             let part = ein(spec, &rows.to_owned(), &self.b_ov)?;
             e.slice_axis_mut(Axis(1), Slice::from(lo..hi)).assign(&part);
@@ -512,7 +600,7 @@ impl Adc2Operator {
         (i0, w): (usize, usize),
     ) -> Result<ArrayD<f64>, FerricError> {
         let (no, nv) = (self.no, self.nv);
-        let blocks = orbital_blocks(no, nv);
+        let blocks = self.blocks();
         let half = |i: (usize, usize), j: (usize, usize)| {
             let hi = Self::band_of(h, i.0, i.1 - i.0);
             let bj = Self::band_of(&self.b_ov, j.0, j.1 - j.0);
@@ -549,16 +637,17 @@ impl Adc2Operator {
     /// `Θ[i0..i0+w, j, a, b]` from `B_ov`.
     fn form_theta(&self, i0: usize, w: usize) -> Result<ArrayD<f64>, FerricError> {
         let mut t = ArrayD::<f64>::zeros(IxDyn(&[w, self.no, self.nv, self.nv]));
-        for (lo, hi) in orbital_blocks(self.no, self.nv).within(i0, i0 + w) {
-            einsum_dyn_into(
-                "Pia,Pjb->ijab",
+        for (lo, hi) in self.blocks().within(i0, i0 + w) {
+            // One block beside the band; the GEMM gives [i,a,j,b].
+            let part = einsum_dyn(
+                "Pia,Pjb->iajb",
                 self.b_ov.slice_axis(Axis(1), Slice::from(lo..hi)),
                 self.b_ov.view(),
-                t.slice_axis_mut(Axis(0), Slice::from(lo - i0..hi - i0)),
                 1.0,
-                0.0,
             )
             .map_err(|e| FerricError::General(format!("ADC(2) theta: {e}")))?;
+            t.slice_axis_mut(Axis(0), Slice::from(lo - i0..hi - i0))
+                .assign(&part.view().permuted_axes(IxDyn(&[0, 2, 1, 3])));
         }
         for (k, val) in t.indexed_iter_mut() {
             *val /= self.eo[i0 + k[0]] + self.eo[k[1]] - self.ev[k[2]] - self.ev[k[3]];
@@ -578,24 +667,26 @@ impl Adc2Operator {
         Ok(t)
     }
 
-    /// `f(i0, Θ[i0..i0+w, j, a, b])` over every band.
+    /// `f(i0, Θ[i0..i0+w, j, a, b])` over every band; from disk the next band is
+    /// read meanwhile.
     fn each_theta(
         &self,
         mut f: impl FnMut(usize, ArrayViewD<'_, f64>) -> Result<(), FerricError>,
     ) -> Result<(), FerricError> {
-        let mut buf = Vec::new();
-        for (i0, w) in self.bands() {
-            match &self.theta {
-                Some(st) => st.with_rows(i0, w, &mut buf, |rows| {
-                    let rows = rows
-                        .into_shape_with_order(IxDyn(&[w, self.no, self.nv, self.nv]))
-                        .map_err(|e| FerricError::General(format!("ADC(2) theta: {e}")))?;
-                    f(i0, rows)
-                })??,
-                None => f(i0, self.form_theta(i0, w)?.view())?,
+        let Some(st) = &self.theta else {
+            for (i0, w) in self.bands() {
+                f(i0, self.form_theta(i0, w)?.view())?;
             }
-        }
-        Ok(())
+            return Ok(());
+        };
+        // The store's panels are the bands.
+        st.for_each_panel(|i0, rows| {
+            let dims = [rows.nrows(), self.no, self.nv, self.nv];
+            let rows = rows
+                .into_shape_with_order(IxDyn(&dims))
+                .map_err(|e| FerricError::General(format!("ADC(2) theta: {e}")))?;
+            f(i0, rows)
+        })
     }
 
     /// `(no, nv)`: active occupied and virtual counts.
@@ -650,43 +741,89 @@ impl Adc2Operator {
         Ok((j, kp))
     }
 
-    /// `M11 x` for `x[i,a]`.
-    fn m11(&self, x: &ArrayD<f64>) -> Result<ArrayD<f64>, FerricError> {
-        let (no, nv) = (self.no, self.nv);
-        let mut out = ArrayD::<f64>::zeros(IxDyn(&[no, nv]));
-        for i in 0..no {
-            for a in 0..nv {
-                out[[i, a]] = (self.ev[a] - self.eo[i]) * x[[i, a]];
+    /// Vectors that share a pass over `Θ`: at most [`M11_VECTORS`], and no more
+    /// than have room (six `no nv` matrices each) in the two `naux no nv` factors
+    /// the plan charges a product, which do not exist during the pass. From the
+    /// shape alone: the width of a GEMM can move a bit.
+    fn vectors_per_pass(&self) -> usize {
+        M11_VECTORS.min(self.b_ov.shape()[0] / 3).max(1)
+    }
+
+    /// `M11 x` for the columns `ks` of `x`, into the same columns of `out`: one
+    /// pass over `Θ`, one GEMM per orbital block over all the vectors.
+    fn m11_into(
+        &self,
+        x: ndarray::ArrayView2<f64>,
+        ks: std::ops::Range<usize>,
+        out: &mut ndarray::Array2<f64>,
+    ) -> Result<(), FerricError> {
+        let (no, nv, n) = (self.no, self.nv, ks.len());
+        // (x, K' x) of every vector, and the same two times Θ.
+        let mut right = ArrayD::<f64>::zeros(IxDyn(&[no, nv, 2 * n]));
+        for (m, k) in ks.clone().enumerate() {
+            let x = self.unflatten(x.column(k))?;
+            // CIS: (ε_a − ε_i) x_ia + 2 (ia|jb) x_jb − (ij|ab) x_jb.
+            let (j, kp) = self.k_prime(&x)?;
+            let q = ein("Pab,jb->Pja", &self.b_vv, &x)?;
+            let kx = ein("Pij,Pja->ia", &self.b_oo, &q)?;
+            let mut sigma = &(j * 2.0) - &kx;
+            for ((ia, s), x) in sigma.indexed_iter_mut().zip(&x) {
+                *s += (self.ev[ia[1]] - self.eo[ia[0]]) * x;
             }
+            // δ_ab (Ξ + Ξᵀ)_ij x_jb + δ_ij x_ib (Υ + Υᵀ)_ba.
+            sigma += &ein("ij,ja->ia", &self.x_oo, &x)?;
+            sigma += &ein("ib,ba->ia", &x, &self.x_vv)?;
+            out.column_mut(k).assign(&flatten(sigma));
+            right.index_axis_mut(Axis(2), m).assign(&x);
+            right.index_axis_mut(Axis(2), n + m).assign(&kp);
         }
-        // CIS: 2 (ia|jb) x_jb − (ij|ab) x_jb.
-        let (j, kp) = self.k_prime(x)?;
-        let q = ein("Pab,jb->Pja", &self.b_vv, x)?;
-        let kx = ein("Pij,Pja->ia", &self.b_oo, &q)?;
-        out = out + &(j * 2.0) - &kx;
-        // Θ K' x + K' Θ x (Θ is symmetric as an (ia, jb) matrix).
-        let mut s = ArrayD::<f64>::zeros(IxDyn(&[no, nv]));
+        let mut dressed = ArrayD::<f64>::zeros(right.raw_dim());
         self.each_theta(|i0, theta| {
             let i1 = i0 + theta.shape()[0];
-            for (lo, hi) in orbital_blocks(no, nv).within(i0, i1) {
-                let rows = theta.slice_axis(Axis(0), Slice::from(lo - i0..hi - i0));
-                add_rows("ijab,jb->ia", (rows.view(), &kp), lo, &mut out)?;
-                add_rows("ijab,jb->ia", (rows.view(), x), lo, &mut s)?;
+            for (lo, hi) in self.blocks().within(i0, i1) {
+                einsum_dyn_into(
+                    "ijab,jbn->ian",
+                    theta.slice_axis(Axis(0), Slice::from(lo - i0..hi - i0)),
+                    right.view(),
+                    dressed.slice_axis_mut(Axis(0), Slice::from(lo..hi)),
+                    1.0,
+                    0.0,
+                )
+                .map_err(|e| FerricError::General(format!("ADC(2) theta product: {e}")))?;
             }
             Ok(())
         })?;
-        let (_, kps) = self.k_prime(&s)?;
-        out += &kps;
-        // δ_ab (Ξ + Ξᵀ)_ij x_jb + δ_ij x_ib (Υ + Υᵀ)_ba.
-        out += &ein("ij,ja->ia", &self.x_oo, x)?;
-        out += &ein("ib,ba->ia", x, &self.x_vv)?;
+        drop(right);
+        // Θ K' x + K' Θ x (Θ is symmetric as an (ia, jb) matrix).
+        for (m, k) in ks.enumerate() {
+            let (_, kps) = self.k_prime(&dressed.index_axis(Axis(2), m).to_owned())?;
+            let both = &kps + &dressed.index_axis(Axis(2), n + m);
+            let mut sigma = out.column_mut(k);
+            sigma += &flatten(both);
+        }
+        Ok(())
+    }
+
+    /// `M11 x` for every column of `x`, [`vectors_per_pass`](Self::vectors_per_pass)
+    /// to a pass.
+    fn m11(&self, x: ndarray::ArrayView2<f64>) -> Result<ndarray::Array2<f64>, FerricError> {
+        let mut out = ndarray::Array2::<f64>::zeros(x.raw_dim());
+        let step = self.vectors_per_pass();
+        for k0 in (0..x.ncols()).step_by(step) {
+            self.m11_into(x, k0..(k0 + step).min(x.ncols()), &mut out)?;
+        }
         Ok(out)
     }
 
     /// `M11 x + M21ᵀ G (ω − D)⁻¹ M21 x` and `⟨y, G y⟩`.
-    fn folded(&self, x: &ArrayD<f64>, omega: f64) -> Result<Folded, FerricError> {
+    /// `sigma` is `M11 x`.
+    fn folded(
+        &self,
+        x: &ArrayD<f64>,
+        mut sigma: ArrayD<f64>,
+        omega: f64,
+    ) -> Result<Folded, FerricError> {
         let (no, nv) = (self.no, self.nv);
-        let mut sigma = self.m11(x)?;
         // H^P_ia = Σ_c x_ic B^P_ca − Σ_k B^P_ik x_ka.
         let h = &ein("ic,Pca->Pia", x, &self.b_vv)? - &ein("Pik,ka->Pia", &self.b_oo, x)?;
         let mut e = ArrayD::<f64>::zeros(self.b_ov.raw_dim());
@@ -737,8 +874,43 @@ impl Adc2Operator {
     ///
     /// A wrong vector length or a contraction failure.
     pub fn apply_m11(&self, x: ndarray::ArrayView1<f64>) -> Result<Array1<f64>, FerricError> {
-        let xd = self.unflatten(x)?;
-        Ok(flatten(self.m11(&xd)?))
+        let x = x.insert_axis(Axis(1));
+        Ok(self.apply_m11_block(x)?.remove_axis(Axis(1)))
+    }
+
+    /// [`apply_m11`](Self::apply_m11) on every column of `x`, up to
+    /// [`M11_VECTORS`] of them to a pass over `Θ`. A column agrees with its own
+    /// product to round-off.
+    ///
+    /// # Errors
+    ///
+    /// As [`apply_m11`](Self::apply_m11).
+    pub fn apply_m11_block(
+        &self,
+        x: ndarray::ArrayView2<f64>,
+    ) -> Result<ndarray::Array2<f64>, FerricError> {
+        self.check_rows(x.nrows())?;
+        self.m11(x)
+    }
+
+    /// `M_eff(ω) x` for every column of `x`, with the passes over `Θ` of
+    /// [`apply_m11_block`](Self::apply_m11_block).
+    ///
+    /// # Errors
+    ///
+    /// As [`apply_folded`](Self::apply_folded).
+    pub fn apply_folded_block(
+        &self,
+        x: ndarray::ArrayView2<f64>,
+        omega: f64,
+    ) -> Result<ndarray::Array2<f64>, FerricError> {
+        let mut out = self.apply_m11_block(x)?;
+        for (x, mut sigma) in x.columns().into_iter().zip(out.columns_mut()) {
+            let m11 = self.unflatten(sigma.view())?;
+            let f = self.folded(&self.unflatten(x)?, m11, omega)?;
+            sigma.assign(&flatten(f.sigma));
+        }
+        Ok(out)
     }
 
     /// `M_eff(ω) x` for a flattened `x`, and `⟨y, G y⟩`.
@@ -751,8 +923,8 @@ impl Adc2Operator {
         x: ndarray::ArrayView1<f64>,
         omega: f64,
     ) -> Result<(Array1<f64>, f64), FerricError> {
-        let xd = self.unflatten(x)?;
-        let f = self.folded(&xd, omega)?;
+        let sigma = self.unflatten(self.apply_m11(x)?.view())?;
+        let f = self.folded(&self.unflatten(x)?, sigma, omega)?;
         Ok((flatten(f.sigma), f.doubles_norm))
     }
 
@@ -787,19 +959,26 @@ impl Adc2Operator {
         Ok(u.iter().copied().collect())
     }
 
-    fn unflatten(&self, x: ndarray::ArrayView1<f64>) -> Result<ArrayD<f64>, FerricError> {
-        if x.len() != self.no * self.nv {
+    fn check_rows(&self, n: usize) -> Result<(), FerricError> {
+        if n != self.no * self.nv {
             return Err(FerricError::General(format!(
-                "ADC(2) product: vector length {} != {}",
-                x.len(),
+                "ADC(2) product: vector length {n} != {}",
                 self.no * self.nv
             )));
         }
+        Ok(())
+    }
+
+    fn unflatten(&self, x: ndarray::ArrayView1<f64>) -> Result<ArrayD<f64>, FerricError> {
+        self.check_rows(x.len())?;
         x.to_owned()
             .into_shape_with_order(IxDyn(&[self.no, self.nv]))
             .map_err(|e| FerricError::General(format!("ADC(2) reshape: {e}")))
     }
 }
+
+/// Most vectors that share a pass over `Θ`: 64 columns to a GEMM.
+pub const M11_VECTORS: usize = 32;
 
 /// Smallest `|ω − D_ijab|` the folded product divides by.
 const POLE_FLOOR: f64 = 1e-6;
@@ -888,13 +1067,8 @@ pub fn adc2_singlets(
 
     // Newton starting points: the roots of M11 alone (no doubles coupling).
     let start = {
-        let apply = |v: &Array2<f64>| -> Result<Array2<f64>, FerricError> {
-            let mut out = Array2::<f64>::zeros(v.raw_dim());
-            for (k, col) in v.columns().into_iter().enumerate() {
-                out.column_mut(k).assign(&opr.apply_m11(col)?);
-            }
-            Ok(out)
-        };
+        let apply =
+            |v: &Array2<f64>| -> Result<Array2<f64>, FerricError> { opr.apply_m11_block(v.view()) };
         let sol = davidson_tda(apply, &diag, cfg.n_roots, &settings)?;
         products += sol.products;
         sol.eigenvalues
@@ -911,11 +1085,7 @@ pub fn adc2_singlets(
         for it in 1..=cfg.max_newton {
             let w = omega;
             let apply = |v: &Array2<f64>| -> Result<Array2<f64>, FerricError> {
-                let mut out = Array2::<f64>::zeros(v.raw_dim());
-                for (k, col) in v.columns().into_iter().enumerate() {
-                    out.column_mut(k).assign(&opr.apply_folded(col, w)?.0);
-                }
-                Ok(out)
+                opr.apply_folded_block(v.view(), w)
             };
             let sol = davidson_tda(apply, &diag, n + 1, &settings)?;
             products += sol.products;

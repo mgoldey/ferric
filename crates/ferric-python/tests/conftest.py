@@ -13,17 +13,20 @@ is sufficient to pick up binding changes -- no reinstall step -- but equally tha
 a stale or absent `target/release/libferric.so` silently serves old bindings.
 """
 
+import errno
 import math
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
-# The terf/terfc tests read their interpolation tables from here unless the
-# caller names another directory. They fail, never skip, when it has none.
-os.environ.setdefault(
-    "FERRIC_TERF_TABLE_DIR", str(Path(__file__).resolve().parents[3] / "terf-tables")
-)
+# The terfc methods read their tables from this directory. Set here, before any
+# test module is imported, so that no test's tables depend on which files were
+# collected before it.
+_TABLES = Path(__file__).resolve().parents[3] / "terf-tables"
+if not os.environ.get("FERRIC_TERF_TABLE_DIR") and (_TABLES / "16_4_2.bin").is_file():
+    os.environ["FERRIC_TERF_TABLE_DIR"] = str(_TABLES)
 
 _IMPORT_HINT = """\
 ferric (the compiled pyo3 extension) is not importable.
@@ -58,6 +61,11 @@ EXTENSION_FREE = frozenset(
     {
         "test_derivation_registry.py",
         "test_book_build.py",
+        "test_pyi_covers_every_binding.py",
+        "test_exception_sites_are_typed.py",
+        "test_too_many_arguments_ratchet.py",
+        "test_python_does_not_import_above.py",
+        "test_docs_qmmm_page_is_current.py",
         "test_select_proofs.py",
         "test_shared_workflows.py",
         "test_ci_apt_install.py",
@@ -66,6 +74,8 @@ EXTENSION_FREE = frozenset(
         "test_ci_gate_clippy_scope.py",
         "test_ci_gate_test_scope.py",
         "test_ci_gate_timeout_starts_after_the_lock.py",
+        "test_ci_portability.py",
+        "test_ci_platform_due.py",
         "test_ci_pytest_shards.py",
         "test_ci_shard_weights.py",
         "test_ci_test_scope.py",
@@ -101,6 +111,65 @@ def pytest_ignore_collect(collection_path, config):
         print(f"\nSKIPPING {collection_path.name}:\n{_IMPORT_ERROR}\n")
         return True
     return None
+
+
+def pytest_runtest_setup(item):
+    """`@pytest.mark.needs_terf`: skip without the tables, but fail in CI
+    (FERRIC_REQUIRE_TERF_TABLES), whose checkout always has them."""
+    if item.get_closest_marker("needs_terf") is None:
+        return
+    tables = os.environ.get("FERRIC_TERF_TABLE_DIR", "")
+    if not (Path(tables) / "16_4_2.bin").is_file():
+        required = os.environ.get("FERRIC_REQUIRE_TERF_TABLES")
+        (pytest.fail if required else pytest.skip)(
+            f"no terfc table 16_4_2.bin in FERRIC_TERF_TABLE_DIR={tables!r}"
+        )
+
+
+# ── Windows' rules for open files, on Linux ──
+
+
+def _in_use(path):
+    """Whether this process has `path` open or mapped."""
+    path = os.path.realpath(path)
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            if os.readlink(f"/proc/self/fd/{fd}") == path:
+                return True
+        except OSError:  # the descriptor listdir itself used
+            continue
+    maps = Path("/proc/self/maps").read_text(encoding="utf-8", errors="replace")
+    return any(ln.partition("/")[2] == path[1:] for ln in maps.splitlines())
+
+
+@pytest.fixture(autouse=sys.platform == "linux")
+def windows_file_rules(monkeypatch):
+    """Refuse from Python what Windows refuses: `os.fsync` of a read-only
+    descriptor (EBADF), and `os.replace`/`os.rename` from or onto a file that is
+    still open or mapped (WinError 32). `ferric.mo.stream_ov` did both, and only
+    the Windows job saw it. Rust's own file calls are not covered."""
+    import fcntl  # not on Windows
+
+    fsync = os.fsync
+
+    def checked_fsync(fd):
+        flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+        if flags & os.O_ACCMODE == os.O_RDONLY:
+            raise OSError(errno.EBADF, "Windows: fsync of a read-only descriptor")
+        return fsync(fd)
+
+    def checked(move):
+        def moved(src, dst, **kw):
+            for p in (src, dst):
+                if _in_use(p):
+                    raise PermissionError(errno.EACCES, "Windows: file in use", str(p))
+            return move(src, dst, **kw)
+
+        return moved
+
+    monkeypatch.setattr(os, "fsync", checked_fsync)
+    monkeypatch.setattr(os, "replace", checked(os.replace))
+    monkeypatch.setattr(os, "rename", checked(os.rename))
 
 
 # ── Physical constants, duplicated deliberately ──
