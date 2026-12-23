@@ -7,10 +7,12 @@
 //! one binary shares.
 
 use ferric_core::basis;
-use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
+use ferric_core::memory::pool::{
+    clear_global, install_global, install_resolved_global, MemoryPool,
+};
 use ferric_core::memory::{
-    reset_width_collapse_warnings, width_collapse_was_reported, BudgetResolution, BudgetSource,
-    NOMINAL_BUDGET_BYTES,
+    choices, reset_width_collapse_warnings, width_collapse_was_reported, BudgetResolution,
+    BudgetSource, NOMINAL_BUDGET_BYTES,
 };
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -37,6 +39,14 @@ fn cphf_block_width_follows_the_band_bytes_and_the_pool() {
     assert_eq!(width(1).unwrap(), 1, "at least one coordinate");
     install_global(MemoryPool::with_capacity_bytes(2 * unit + 100));
     assert_eq!(width(1 << 30).unwrap(), 2, "narrowed to the pool");
+    let recorded = || choices::snapshot().pop().expect("the width is recorded");
+    assert!(recorded().changed.is_some(), "{:?}", recorded());
+    clear_global();
+    // A pool that is the set budget is as short at every run.
+    install_resolved_global(Some(2 * unit + 100));
+    assert_eq!(width(1 << 30).unwrap(), 2);
+    let c = recorded();
+    assert!(c.narrowed.is_some() && c.changed.is_none(), "{c:?}");
     clear_global();
     reset_width_collapse_warnings();
     install_global(MemoryPool::with_capacity_bytes(unit + 100));

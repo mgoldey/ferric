@@ -3,8 +3,11 @@
 //! Process state (environment, the pool slot, the RAM override) is shared, so
 //! every test holds [`CleanSlot`].
 
-use ferric_core::memory::plan::{sum_blocks, SumBlocks};
-use ferric_core::memory::pool::{clear_global, global, install_resolved_global, PoolScope};
+use ferric_core::memory::plan::{sum_blocks, SumBlocks, WidthRule};
+use ferric_core::memory::pool::{
+    clear_global, global, install_global, install_resolved_global, reserve_global, MemoryPool,
+    PoolScope,
+};
 use ferric_core::memory::{
     choices, numeric_budget, override_available_ram_for_test, resolve_budget,
     resolve_numeric_budget, BudgetSource, ENV_LEGACY_ERI3, ENV_LEGACY_OOC, ENV_UNIFIED,
@@ -125,6 +128,33 @@ fn a_choice_changed_by_live_memory_stays_in_the_record() {
     assert_eq!(post.routes.len(), 2, "{:?}", post.routes);
     drop(run);
     assert!(global().is_none() && choices::snapshot().is_empty());
+}
+
+/// Catches: a width that a full pool cuts recorded as a change by live memory
+/// where the pool is the budget itself, so that it is as short at every run; or
+/// not recorded as one in any other pool.
+#[test]
+fn a_cut_width_is_a_change_only_in_a_pool_that_is_not_the_budget() {
+    let _s = CleanSlot::acquire();
+    unset_env();
+    let budget = resolve_numeric_budget(Some(GIB));
+    const FREE: usize = 1024;
+    for (capacity, changed) in [(GIB / 2, true), (GIB, false), (2 * GIB, true)] {
+        install_global(MemoryPool::with_capacity_bytes(capacity));
+        let _held = reserve_global("held", capacity - FREE).unwrap();
+        choices::record_short("direct", "less", budget, "two things");
+        let rule = WidthRule::up_to(100);
+        let width = rule.for_site("width", (budget, GIB), FREE, 64, "vectors");
+        let sum = SumBlocks::for_site("sum", 1000, 256, (Some(GIB), 1), 64);
+        assert_eq!((width, sum.block), (16, 16), "vacuous");
+        let all = choices::snapshot();
+        assert_eq!(all.len(), 3, "{all:?}");
+        for c in &all {
+            let is = (c.changed.is_some(), c.narrowed.is_some());
+            assert_eq!(is, (changed, !changed), "pool of {capacity}: {c:?}");
+        }
+        clear_global();
+    }
 }
 
 /// Catches: a pre-stage's choice recorded as the calculation's own (a fitted

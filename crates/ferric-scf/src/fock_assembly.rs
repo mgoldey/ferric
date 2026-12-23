@@ -1345,12 +1345,8 @@ fn pair_tensors_fit(
         );
         choices::record_narrowed(site, chosen, numeric, why);
     } else {
-        let why = format!(
-            "the two pair-major tensors need {:.2} GB and {:.2} GB are free",
-            gb(need),
-            gb(have)
-        );
-        choices::record_changed(site, chosen, numeric, why);
+        let what = format!("the {:.2} GB of the two pair-major tensors", gb(need));
+        choices::record_short(site, chosen, numeric, &what);
     }
     Ok(false)
 }

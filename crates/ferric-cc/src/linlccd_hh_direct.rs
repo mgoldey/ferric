@@ -182,18 +182,21 @@ pub(crate) fn choose_panels(
     let want = at(budget.bytes, nv[0]);
     let rows = at(live, want);
     let chosen = format!("panels of {rows} of {} virtuals", nv[0]);
-    let why = |rows: usize, bytes: usize| {
+    let gb = |rows: usize| {
         let need = held.saturating_add(buffer_elems(kind, extents, rows));
-        format!(
-            "panels of {rows} need {:.3} GB, {:.3} GB are there",
-            need.saturating_mul(F64_BYTES) as f64 / 1e9,
-            bytes as f64 / 1e9
-        )
+        need.saturating_mul(F64_BYTES) as f64 / 1e9
     };
     if rows < want {
-        choices::record_changed(site, chosen, budget, why(want, live));
+        let what = format!("the {:.3} GB of panels of {want}", gb(want));
+        choices::record_short(site, chosen, budget, &what);
     } else if want < nv[0] {
-        choices::record_narrowed(site, chosen, budget, why(nv[0], budget.bytes));
+        let why = format!(
+            "panels of {} need {:.3} GB, {:.3} GB are there",
+            nv[0],
+            gb(nv[0]),
+            budget.bytes as f64 / 1e9
+        );
+        choices::record_narrowed(site, chosen, budget, why);
     } else {
         choices::record(site, chosen, budget);
     }

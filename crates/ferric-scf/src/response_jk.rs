@@ -343,7 +343,7 @@ impl<'a> ResponseJk<'a> {
     /// route, and when the numeric budget does not hold its
     /// `naux · n · o` f64 (the caller then keeps the density path,
     /// [`Self::jk_with_pool`], which gives the same `K` to rounding). A pool
-    /// without that room gives `None` too, recorded as a change: the half
+    /// without that room gives `None` too, and is recorded so: the half
     /// transform has no other storage tier.
     pub fn occupied_half_transform(
         &self,
@@ -367,11 +367,11 @@ impl<'a> ResponseJk<'a> {
             return Ok(None);
         }
         if ferric_core::memory::pool::global_available_bytes().is_some_and(|free| free < bytes) {
-            let why = format!(
-                "the occupied half transform needs {:.3} GB, more than the free memory",
+            let what = format!(
+                "{:.3} GB of the occupied half transform",
                 bytes as f64 / 1e9
             );
-            choices::record_changed(SITE, DENSITY, budget, why);
+            choices::record_short(SITE, DENSITY, budget, &what);
             return Ok(None);
         }
         choices::record(SITE, "K from the occupied half transform", budget);

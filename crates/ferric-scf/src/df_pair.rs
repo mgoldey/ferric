@@ -1598,14 +1598,11 @@ impl PairMajor {
             .then(|| ferric_core::memory::pool::try_reserve_global(PAIR_TENSOR_LABEL, held))
             .flatten();
         let Some(charge) = charge else {
-            ferric_core::memory::choices::record_changed(
+            ferric_core::memory::choices::record_short(
                 crate::fock_assembly::RI_JK_ROUTE,
                 "the aux-major tensors",
                 budget.numeric,
-                format!(
-                    "the pair-major tensor needs {:.3} GB, more than the free memory",
-                    need as f64 / 1e9
-                ),
+                &format!("{:.3} GB of the pair-major tensor", need as f64 / 1e9),
             );
             return Ok(None);
         };

@@ -515,12 +515,12 @@ impl RpaPoolCharge {
             0 => energy::PanelAllowance::NoRoom,
             rest => energy::PanelAllowance::Scratch(rest),
         };
-        self.note_narrowed(allowance, rest);
+        self.note_narrowed(allowance);
         Ok(allowance)
     }
 
-    /// Record the panels of `allowance`, `rest` bytes of the pool.
-    fn note_narrowed(&self, allowance: energy::PanelAllowance, rest: usize) {
+    /// Record the panels of `allowance`.
+    fn note_narrowed(&self, allowance: energy::PanelAllowance) {
         use ferric_core::memory::{choices, resolve_numeric_budget};
         let (naux, nov) = self.b_shape;
         let width = energy::panel_width(naux, nov, energy::panel_sizing_workers(), allowance);
@@ -529,12 +529,11 @@ impl RpaPoolCharge {
         if width >= nov.min(crate::sternheimer::SYRK_SUM_BLOCK) {
             return choices::record(energy::FREQUENCY_PANEL_SITE, chosen, budget);
         }
-        let why = format!(
-            "the panels of the numeric budget need {:.3} GB of scratch, {:.3} GB free",
-            self.nominal_scratch as f64 / 1e9,
-            rest as f64 / 1e9
+        let what = format!(
+            "{:.3} GB of panel scratch",
+            self.nominal_scratch as f64 / 1e9
         );
-        choices::record_changed(energy::FREQUENCY_PANEL_SITE, chosen, budget, why);
+        choices::record_short(energy::FREQUENCY_PANEL_SITE, chosen, budget, &what);
     }
 }
 
@@ -2339,9 +2338,10 @@ mod drpa_phase_tests {
     }
 
     /// A frequency panel that the pool narrows to whole blocks of its sum moves
-    /// no bit and is a plain note; one below a block is a change, and the loop's
-    /// own note does not hide that. FAILS if every narrowed loop is recorded as
-    /// changed, or a cut one as the user's budget.
+    /// no bit and is a plain note; one below a block is a change unless the pool
+    /// is the budget itself, and the loop's own note does not hide that. FAILS if
+    /// every narrowed loop is recorded as changed, or a cut one in a pool smaller
+    /// than the budget as the user's budget.
     #[test]
     fn only_a_cut_frequency_panel_is_recorded_as_a_change() {
         if ferric_testkit::pool::rerun_in_own_process() {
@@ -2364,8 +2364,8 @@ mod drpa_phase_tests {
         (shape.naux, shape.nocc, shape.nvir) = (100, 10, 100);
         let workers = energy::panel_sizing_workers();
         let scratch = |columns: usize| workers * 100 * (columns + 100) * 8;
-        let at = |columns: usize| {
-            pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 30));
+        let at_in = |capacity: usize, columns: usize| {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(capacity));
             let mut held = RpaPoolCharge::new(
                 Reservation::inert("planes"),
                 "t".into(),
@@ -2381,9 +2381,12 @@ mod drpa_phase_tests {
             assert_eq!(c.len(), 1, "{c:?}");
             (width, c[0].narrowed.is_some(), c[0].changed.is_some())
         };
+        let at = |columns: usize| at_in(1 << 30, columns);
         assert_eq!(at(1000), (1000, false, false));
         assert_eq!(at(600), (512, false, false));
         assert_eq!(at(100), (100, false, true));
+        let budget = ferric_core::memory::resolve_numeric_budget(None).bytes;
+        assert_eq!(at_in(budget, 100), (100, true, false));
     }
 
     /// Catches: the panel tier, or the pre-flight charge, decided by the

@@ -708,8 +708,8 @@ fn resolve_grad_batch_size(
 /// [`resolve_grad_batch_size`] for a whole-grid gradient about to run at the
 /// width (Hessian-level AO planes, grid response on) against
 /// [`grad_working_budget`]. A width that the pool made narrower than the
-/// numeric budget's is recorded as a change
-/// ([`ferric_core::memory::choices`]); one collapsed to one point is reported
+/// numeric budget's is recorded
+/// ([`ferric_core::memory::choices::record_short`]); one collapsed to one point is reported
 /// ([`ferric_core::memory::warn_width_collapsed`]).
 fn running_grad_batch_size(nbf: usize, npts: usize, natoms: usize, is_uks: bool) -> usize {
     use ferric_core::memory::{choices, pool, resolve_numeric_budget};
@@ -719,14 +719,13 @@ fn running_grad_batch_size(nbf: usize, npts: usize, natoms: usize, is_uks: bool)
         resolve_grad_batch_size(nbf, npts, natoms, kind, is_uks, true, bytes)
     };
     let width = at(budget);
-    if let Some(free) = pool::global_available_bytes() {
+    if pool::global().is_some() {
         const SITE: &str = "xc-gradient-batch";
         let numeric = resolve_numeric_budget(None);
         let want = at(numeric.bytes);
         let chosen = format!("{width} of {npts} grid points per batch");
         if width < want {
-            let why = format!("{:.3} GB free do not hold {want}", free as f64 / 1e9);
-            choices::record_changed(SITE, chosen, numeric, why);
+            choices::record_short(SITE, chosen, numeric, &format!("batches of {want}"));
         } else {
             choices::record(SITE, chosen, numeric);
         }
