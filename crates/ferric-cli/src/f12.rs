@@ -278,6 +278,53 @@ pub fn run_if_requested(
     run(cfg, mol, obs, result, frozen_core).map(Some)
 }
 
+/// The CABS auxiliary set and the library settings an `[f12]` section asks for.
+fn correction_config(
+    cfg: &Config,
+    f: &F12Cfg,
+    obs: &BasisSet,
+    frozen_core: usize,
+) -> Result<(BasisSet, F12Config), CliError> {
+    let gamma = f.resolve_gamma(&obs.name).map_err(CliError::msg)?;
+    let cabs = basis::bundled(&f.cabs).map_err(CliError::msg)?;
+    let fcfg = F12Config {
+        gamma,
+        frozen_core,
+        precision: 1e-14,
+        geminal: f
+            .geminal
+            .as_deref()
+            .map(Geminal::parse)
+            .transpose()
+            .map_err(CliError::msg)?
+            .unwrap_or_default(),
+        fit_aux: f
+            .df_aux
+            .as_deref()
+            .map(basis::bundled)
+            .transpose()
+            .map_err(CliError::msg)?,
+        memory_budget_bytes: cfg.memory.budget_bytes(),
+    };
+    Ok((cabs, fcfg))
+}
+
+/// Refuse, before the SCF, an `[f12]` run whose dense arrays exceed the memory
+/// budget (the check the correction repeats after the SCF).
+pub fn preflight(cfg: &Config, mol: &Molecule, obs: &BasisSet) -> Result<(), CliError> {
+    let Some(f) = cfg.f12.as_ref() else {
+        return Ok(());
+    };
+    let (cabs, fcfg) = correction_config(cfg, f, obs, cfg.mp2.frozen_core.resolve(mol))?;
+    ferric_mp2::f12_memory::mp2_f12_preflight(mol, obs, &cabs, &fcfg).map_err(|e| {
+        CliError::verbatim(format!(
+            "error: [f12]: the MP2-F12 tensors do not fit the memory budget; refused before \
+             the SCF.\n{e}\nhint: a smaller [basis] or [f12] cabs set, or a larger [memory] \
+             budget_gb. [f12] df_aux and frozen core save time, not peak memory."
+        ))
+    })
+}
+
 /// Run the correction for the converged RHF `result`.
 pub fn run(
     cfg: &Config,
@@ -296,27 +343,8 @@ pub fn run(
              all-electron orbitals)",
         ));
     }
-    let gamma = f.resolve_gamma(&obs.name).map_err(CliError::msg)?;
-    let cabs = basis::bundled(&f.cabs).map_err(CliError::msg)?;
+    let (cabs, fcfg) = correction_config(cfg, f, obs, frozen_core)?;
     let nocc = (mol.nelec() / 2) as usize;
-    let fcfg = F12Config {
-        gamma,
-        frozen_core,
-        precision: 1e-14,
-        geminal: f
-            .geminal
-            .as_deref()
-            .map(Geminal::parse)
-            .transpose()
-            .map_err(CliError::msg)?
-            .unwrap_or_default(),
-        fit_aux: f
-            .df_aux
-            .as_deref()
-            .map(basis::bundled)
-            .transpose()
-            .map_err(CliError::msg)?,
-    };
     let fcfg_geminal = fcfg.geminal;
     let r = mp2_f12_correction(mol, obs, &cabs, result.mos_r(), result.eps_r(), nocc, &fcfg)?;
     Ok(F12Outcome {

@@ -331,6 +331,10 @@ pub(crate) fn rimp2_energies(
     let dfbs = sys.prepare_aux(auxbasis)?;
     acc.stop(tok);
     let (mol, op) = (sys.mol(), sys.op());
+    let f12 = f12.map(|req| (req, req.config(mp2_config)));
+    if let Some((req, cfg)) = &f12 {
+        ferric_mp2::f12_memory::mp2_f12_preflight(mol, basis_set, &req.cabs, cfg)?;
+    }
     let tok = acc.begin("reference (solve or read)");
     let (scf, read_from) = solve_reference(reference_file, &sys, rhf_config, df_guess)?;
     acc.stop(tok);
@@ -345,15 +349,8 @@ pub(crate) fn rimp2_energies(
     acc.stop(tok);
     let tok = acc.begin("MP2-F12 correction");
     let f12_result = match f12 {
-        Some(req) => {
+        Some((req, cfg)) => {
             let nocc = (mol.nelec() / 2) as usize;
-            let cfg = ferric_mp2::f12_mp2::F12Config {
-                gamma: req.gamma,
-                frozen_core: mp2_config.frozen_core,
-                fit_aux: req.fit.clone(),
-                geminal: req.geminal,
-                ..Default::default()
-            };
             Some(ferric_mp2::f12_mp2::mp2_f12_correction(
                 mol,
                 basis_set,
@@ -448,6 +445,20 @@ pub(crate) struct F12Request {
     pub(crate) gamma: f64,
     pub(crate) fit: Option<basis::BasisSet>,
     pub(crate) geminal: ferric_mp2::f12_mp2::Geminal,
+}
+
+impl F12Request {
+    /// The library settings, with the frozen core and memory budget of the RI-MP2 run.
+    fn config(&self, mp2: &RiMp2Config) -> ferric_mp2::f12_mp2::F12Config {
+        ferric_mp2::f12_mp2::F12Config {
+            gamma: self.gamma,
+            frozen_core: mp2.frozen_core,
+            fit_aux: self.fit.clone(),
+            geminal: self.geminal,
+            memory_budget_bytes: mp2.memory_budget_bytes,
+            ..Default::default()
+        }
+    }
 }
 
 /// The raw `f12_*` keywords of `run_rimp2`.

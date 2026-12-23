@@ -6318,6 +6318,7 @@ pub(crate) fn preflight_correlation(
     preflight_linlccd(cfg, sys, budget)?;
     preflight_opmp3(cfg, sys, budget)?;
     preflight_local(cfg, sys, method, budget)?;
+    f12::preflight(cfg, sys.mol(), sys.basis_set())?;
     preflight_ri_mp2_mo_side(cfg, sys, method, budget)
 }
 
