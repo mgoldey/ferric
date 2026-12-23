@@ -21,7 +21,7 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex;
 use ferric_scf::{PreparedAux, ScfResult};
-use ferric_tensors::grid::Grid;
+use ferric_tensors::grid::{Grid, AUX_BLOCK, DRESS_ROWS};
 use ferric_tensors::store::{Panels, Residency, StoreWant, Tier};
 use ndarray::{Array2, Array3};
 use ndarray_linalg::{Cholesky, Eigh, UPLO};
@@ -679,28 +679,41 @@ pub fn stream_dressed_mo_band(
 /// keeps every row.
 ///
 /// Exact: a skipped row receives `Σ 0·x = 0` in the dense product, so leaving
-/// it out changes no value. The rows run in blocks of the auxiliary grid
+/// it out changes no value. The rows run in blocks of a fixed height
 /// (counted from global aux row 0), one GEMM each, and a block that is only
 /// partly zero runs whole, so the GEMMs of a kept row do not depend on which
 /// rows are skipped or on the rows the output band holds beyond its block.
 pub(crate) struct DressRows {
     /// `first[q]` = the first row with `M[row, q] != 0`, or `nrows` if none.
     first: Vec<usize>,
+    /// Output rows per GEMM.
+    height: usize,
 }
 
 impl DressRows {
+    /// GEMMs of [`DRESS_ROWS`] output rows, for an output held whole.
     pub(crate) fn of(m: &Array2<f64>) -> Self {
+        Self::of_height(m, DRESS_ROWS)
+    }
+
+    /// GEMMs of one auxiliary block, for an output that may be held in panels
+    /// of whole auxiliary blocks: the same bits whatever the panel height.
+    pub(crate) fn in_aux_panels(m: &Array2<f64>) -> Self {
+        Self::of_height(m, AUX_BLOCK)
+    }
+
+    fn of_height(m: &Array2<f64>, height: usize) -> Self {
         let first = m
             .columns()
             .into_iter()
             .map(|col| col.iter().position(|&x| x != 0.0).unwrap_or(m.nrows()))
             .collect();
-        Self { first }
+        Self { first, height }
     }
 
     /// `b[P - band_p0, :] += m[P, q0..q1] · mo` for the output rows `P` in
     /// `[band_p0, band_p1)` that can be nonzero for this chunk: one GEMM per
-    /// block of the auxiliary grid and `tile` columns, the column tiles over
+    /// block of `height` rows and `tile` columns, the column tiles over
     /// the rayon pool.
     pub(crate) fn chunk(
         &self,
@@ -719,7 +732,7 @@ impl DressRows {
         if row0 == band_p1 {
             return;
         }
-        let grid = Grid::aux(m.nrows());
+        let grid = Grid::new(m.nrows(), self.height);
         let row0 = grid.cover(row0, band_p1).0.max(band_p0);
         let msub = m.slice(ndarray::s![row0..band_p1, q0..q1]);
         let out = b.slice_mut(ndarray::s![row0 - band_p0.., ..]);
@@ -3902,12 +3915,19 @@ mod tests {
                 }
                 out
             };
-            let all = run(&DressRows { first: vec![0; n] }, (0, n));
+            let every_row = DressRows {
+                first: vec![0; n],
+                height: AUX_BLOCK,
+            };
+            let all = run(&every_row, (0, n));
             let want = m.dot(&mo_all);
             assert!(all.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-11));
             for band in [(0, n), (128, n), (128, 256), (256, n)] {
                 let rows = all.slice(ndarray::s![band.0..band.1, ..]);
-                assert!(run(&DressRows::of(m), band) == rows, "band {band:?}");
+                assert!(
+                    run(&DressRows::in_aux_panels(m), band) == rows,
+                    "band {band:?}"
+                );
             }
         }
         assert_eq!(DressRows::of(&lower).first[5], 5);

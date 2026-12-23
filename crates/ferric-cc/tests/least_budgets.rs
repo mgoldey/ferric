@@ -5,6 +5,7 @@
 //!
 //! Shapes only; no integral is computed.
 
+use ferric_cc::adc2::{adc2_plan, Adc2Shape};
 use ferric_cc::ccsd_closed_shell::{cs_ccsd_plan, CsCcsdShape};
 use ferric_cc::ccsd_t_closed_shell::{cs_t_plan, CsTShape};
 use ferric_cc::linlccd::LadderVariant;
@@ -18,6 +19,13 @@ use StoragePolicy::{Auto, Disk, Recompute};
 
 /// `(method, shape, storage policy, bytes)`.
 const LEAST: &[(&str, &str, StoragePolicy, usize)] = &[
+    ("adc2", "small", Auto, 4_552_728),
+    ("adc2", "mid", Auto, 55_213_920),
+    ("adc2", "large", Auto, 2_742_401_024),
+    ("adc2", "small", Disk, 4_642_616),
+    ("adc2", "mid", Disk, 56_390_048),
+    ("adc2", "small", Recompute, 4_552_728),
+    ("adc2", "mid", Recompute, 55_213_920),
     ("cs_ccsd", "small", Auto, 10_977_592),
     ("cs_t", "small", Auto, 3_695_400),
     ("cs_ccsd", "mid", Auto, 333_174_016),
@@ -102,6 +110,16 @@ fn plan(method: &str, size: &str, budget: usize) -> Result<(), FerricError> {
     let (no, nv, nbas, naux) = closed(size);
     let u = open(size);
     match method {
+        "adc2" => {
+            let shape = Adc2Shape {
+                no,
+                nv,
+                nbas,
+                naux,
+                max_space: 50,
+            };
+            adc2_plan(shape, budget).map(|_| ())
+        }
         "cs_ccsd" => cs_ccsd_plan(cs_ccsd_shape(size), &ri_block_1(), budget).map(|_| ()),
         "cs_t" => cs_t_plan(CsTShape { no, nv, nbas, naux }, budget).map(|_| ()),
         "u_ccsd" => u_ccsd_plan(u, budget).map(|_| ()),
