@@ -1333,7 +1333,7 @@ pub(crate) fn run_pdep_rpa(
     memory_budget_gb=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
     save_reference=None, read_reference=None, reference_file=None,
-    read_reference_other_build=false, energy_only=false, scf_ri_k_local=None,
+    read_reference_other_build=false, scf_ri_k_local=None, energy_only=false,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_pdep_rpa(
@@ -1361,8 +1361,8 @@ pub(crate) fn run_u_pdep_rpa(
     read_reference: Option<String>,
     reference_file: Option<String>,
     read_reference_other_build: bool,
-    energy_only: bool,
     scf_ri_k_local: Option<f64>,
+    energy_only: bool,
 ) -> PyResult<PyPdepRpaResult> {
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use ferric_rpa::config::{Chi0Sparsity, QuadratureConfig, QuadratureScheme, SternheimerConfig};

@@ -8961,8 +8961,8 @@ def run_u_pdep_rpa(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
-    energy_only: bool = False,
     scf_ri_k_local: float | None = None,
+    energy_only: bool = False,
 ) -> PdepRpaResult:
     """Open-shell PDEP-RPA (U-PDEP-RPA): the RPA correlation energy from the
     spin-summed dielectric eps = I + Pi_alpha + Pi_beta, on a UHF reference
@@ -12203,7 +12203,10 @@ def exact_mo_pass(
     ...
 
 def exact_mo_pass_elems(
-    nbas: int, held: int, rest: list[tuple[int, list[tuple[int, int]]]], keep: bool = True
+    nbas: int,
+    held: int,
+    rest: list[tuple[int, list[tuple[int, int]]]],
+    keep: bool = True,
 ) -> int:
     """f64 ``exact_mo_pass`` holds at its widest for ``held`` orbitals ``a``,
     ``rest`` the counts ``(q, [(p, r), ...])``, without the AO panels;
