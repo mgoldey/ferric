@@ -1147,13 +1147,7 @@ fn orbital_gradient_solver_frame(
     let space = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
     let (t2_res, t2_bytes) = crate::mo_factors::rows_placement(
         "OO-RI-MP2 t2 occupied slabs",
-        crate::mo_factors::RowPanelShape {
-            rows: nocc,
-            cols: nvir * nocc * nvir,
-            align: 1,
-            live: T2_LIVE_PANELS,
-            recomputable: true,
-        },
+        t2_slab_shape(orb),
         t2_stage_bytes(b.naux, orb).saturating_add(ao.source_bytes()),
         budget_bytes,
     )?;
@@ -1195,6 +1189,8 @@ fn b_block_stage_bytes(naux: usize, orb: &OrbitalSpace) -> usize {
 /// Bytes the two stages of the orbital gradient hold at their narrowest beside
 /// the AO source and the J/K builders: the B blocks copied out of the least
 /// panels of `b_full`, and the intermediates with the t2 slabs one row at a time.
+/// Room for the panels read ahead from disk is in it: a run that recomputes them
+/// needs less ([`gradient_floor_bytes`]).
 fn gradient_stage_least_bytes(
     naux: usize,
     nmo: usize,
@@ -1206,6 +1202,33 @@ fn gradient_stage_least_bytes(
     ])
 }
 
+/// The least bytes either stage of [`gradient_stage_least_bytes`] is admitted
+/// in, on the tier that holds least.
+fn gradient_floor_bytes(
+    naux: usize,
+    nmo: usize,
+    orb: &OrbitalSpace,
+) -> Result<[usize; 2], FerricError> {
+    let policy = ferric_tensors::store::storage_policy()?;
+    let b_full = b_full_shape(naux, nmo, 0).least_bytes(policy);
+    let t2 = t2_slab_shape(orb).least_bytes(policy);
+    Ok([
+        b_full.saturating_add(b_block_stage_bytes(naux, orb)),
+        t2.saturating_add(t2_stage_bytes(naux, orb)),
+    ])
+}
+
+/// The t2 slabs of the gradient, one occupied row and up.
+fn t2_slab_shape(orb: &OrbitalSpace) -> crate::mo_factors::RowPanelShape {
+    crate::mo_factors::RowPanelShape {
+        rows: orb.nocc,
+        cols: orb.nvir * orb.nocc * orb.nvir,
+        align: 1,
+        live: T2_LIVE_PANELS,
+        recomputable: true,
+    }
+}
+
 /// Bytes of the t2 slabs live at once, one occupied row each.
 fn t2_least_slab_bytes(orb: &OrbitalSpace) -> usize {
     orb.nvir
@@ -1215,9 +1238,9 @@ fn t2_least_slab_bytes(orb: &OrbitalSpace) -> usize {
 }
 
 /// Refuse an [`oo_ri_mp2`] run whose orbital gradient cannot fit `budget_bytes`,
-/// from the molecule and the basis sizes alone: for a driver to call before the
-/// reference SCF. Every basis function counts as an orbital, so for a linearly
-/// dependent basis this is an upper bound. The AO source and the J/K builders
+/// from the molecule and the sizes alone: for a driver to call before the
+/// reference SCF. `nmo` is the orbitals the SCF will keep
+/// ([`ferric_scf::lindep::retained_orbitals`]). The AO source and the J/K builders
 /// are not counted, so a budget between this and the least one that runs is
 /// refused only after the SCF.
 ///
@@ -1226,18 +1249,18 @@ fn t2_least_slab_bytes(orb: &OrbitalSpace) -> usize {
 /// A stage of the gradient does not fit; the message names its bytes.
 pub fn oo_ri_mp2_preflight(
     mol: &Molecule,
-    nbas: usize,
+    nmo: usize,
     naux: usize,
     frozen_core: usize,
     budget_bytes: usize,
 ) -> Result<(), FerricError> {
     let nocc_total = mol.nelec() as usize / 2;
     let nocc = active_occ(nocc_total, frozen_core)?;
-    let nvir = nbas.saturating_sub(nocc_total);
+    let nvir = nmo.saturating_sub(nocc_total);
     let label = "OO-RI-MP2 gradient intermediates";
-    check_gradient_intermediates_alloc(label, nocc, nvir, naux, nbas, budget_bytes)?;
+    check_gradient_intermediates_alloc(label, nocc, nvir, naux, nmo, budget_bytes)?;
     let orb = OrbitalSpace::new(nocc, nvir, nocc_total, frozen_core);
-    let [b_full, t2] = gradient_stage_least_bytes(naux, nbas, &orb)?;
+    let [b_full, t2] = gradient_floor_bytes(naux, nmo, &orb)?;
     let what = "OO-RI-MP2 gradient B blocks and the least panels of b_full";
     ferric_core::memory::check_alloc(what, b_full, budget_bytes)?;
     let what = "OO-RI-MP2 gradient intermediates and the least t2 slabs";
@@ -2797,6 +2820,29 @@ mod tests {
             }
         }
         ((p_oo, p_vv), (s_oo, s_vv))
+    }
+
+    /// The check before the SCF asks for what the placements ask for: at
+    /// the floor of a stage it is admitted, one number below it is not.
+    /// FAILS if the check counts the panel a disk store reads ahead, which a
+    /// recomputing run does not hold: it then refuses budgets that run.
+    #[test]
+    fn the_early_check_is_the_floor_of_the_placements() {
+        let _g = crate::rimp2::store_tests::POLICY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for (naux, nmo, nocc) in [(84, 24, 5), (146, 58, 5), (60, 10, 2)] {
+            let orb = OrbitalSpace::new(nocc, nmo - nocc, nocc, 0);
+            let [b, t2] = gradient_floor_bytes(naux, nmo, &orb).unwrap();
+            let b_full =
+                |budget| b_full_residency(naux, nmo, b_block_stage_bytes(naux, &orb), budget);
+            let slabs = |budget| {
+                let resident = t2_stage_bytes(naux, &orb);
+                crate::mo_factors::rows_placement("t2", t2_slab_shape(&orb), resident, budget)
+            };
+            assert!(b_full(b).is_ok() && b_full(b - 8).is_err(), "{nmo}");
+            assert!(slabs(t2).is_ok() && slabs(t2 - 8).is_err(), "{nmo}");
+        }
     }
 
     /// `b_full` that does not fit goes to disk, in panels as wide as the three

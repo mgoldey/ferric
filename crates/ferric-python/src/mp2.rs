@@ -2536,7 +2536,7 @@ pub(crate) fn run_oo_rimp2(
     let (mol, op) = (sys.mol(), sys.op());
     ferric_mp2::oo_rimp2::oo_ri_mp2_preflight(
         mol,
-        sys.basis().nbasis(),
+        ferric_scf::lindep::retained_orbitals(sys.basis()).map_err(make_err)?,
         dfbs.basis().nbasis(),
         frozen_core.unwrap_or(0),
         ferric_core::memory::resolve_budget_bytes(budget_bytes_from_gb(memory_budget_gb)),

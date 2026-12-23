@@ -11,6 +11,7 @@ use crate::result::ScfResult;
 use ferric_core::linalg::{eigvalsh_dc, Uplo};
 use ferric_core::orbitals::{leading_columns, retained_mo_count};
 use ferric_core::FerricError;
+use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 
 /// The functions an SCF dropped ([`ScfResult::linear_dependence`]).
@@ -24,6 +25,17 @@ pub struct LinearDependence {
     pub cutoff: f64,
     /// The smallest overlap eigenvalue kept.
     pub smallest_kept: f64,
+}
+
+/// Orbitals an SCF in `obs` keeps, known before it runs: the overlap
+/// eigenvalues at or above the cutoff, counted by the SCF's own orthogonalizer.
+///
+/// # Errors
+///
+/// The overlap cannot be diagonalized.
+pub fn retained_orbitals(obs: &PreparedBasis) -> Result<usize, FerricError> {
+    let s = ferric_integrals::oneelectron::overlap(obs);
+    Ok(crate::rhf::canonical_orthogonalizer(&s)?.ncols())
 }
 
 /// One `lindep` output line: the cutoff, then what the cut kept. Molecular
