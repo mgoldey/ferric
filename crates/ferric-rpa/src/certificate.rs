@@ -73,20 +73,23 @@ pub fn pdep_rpa_certificate(
 }
 
 /// RPAx (`method.kind = "rpax"`, [`crate::run_rpax`]): the dense plasmon
-/// formula over the singlet and triplet exchange-kernel channels, with
-/// nothing truncated. No energy anchor: the evidence is the identities and
+/// formula over the two exchange-kernel channels of `r` (singlet and triplet,
+/// or spin-conserving and spin-flip of an open shell), with nothing truncated. No energy anchor: the evidence is the identities and
 /// the prototype comparison in `tests/rpa_exchange_variants.rs`.
 pub fn rpax_certificate(
     reference: &Certificate,
     aux: &str,
     frozen_core: usize,
     op: &ferric_integrals::operator::Operator,
+    r: &crate::RpaxResult,
 ) -> Certificate {
+    let sum = if r.unrestricted {
+        "1/2 [E_pl(spin-conserving) + E_pl(spin-flip)]"
+    } else {
+        "1/2 [E_pl(singlet) + 3 E_pl(triplet)]"
+    };
     ferric_scf::certificate::ri_correlation_certificate("rpax", reference, aux, frozen_core, op)
-        .with_route(
-            "rpa-energy",
-            "dense plasmon formula, 1/2 [E_pl(singlet) + 3 E_pl(triplet)]",
-        )
+        .with_route("rpa-energy", format!("dense plasmon formula, {sum}"))
 }
 
 /// Exact dRPA (`method.kind = "drpa"` without `[local]`) on the frequency

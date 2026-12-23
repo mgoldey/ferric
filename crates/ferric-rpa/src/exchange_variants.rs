@@ -2616,9 +2616,34 @@ mod tests {
             }
         }
         let r = restricted_toy().rpax(None).unwrap();
-        let w: Vec<f64> = r.channels.iter().map(|c| c.weight).collect();
-        assert_eq!(w, [0.5, 1.5]);
         let u = unrestricted_copy_toy().rpax(None).unwrap();
+        // The certificate names the sum that was taken.
+        for (x, names, weights, sum) in [
+            (
+                &r,
+                ["singlet-exchange", "triplet-exchange"],
+                [0.5, 1.5],
+                "1/2 [E_pl(singlet) + 3 E_pl(triplet)]",
+            ),
+            (
+                &u,
+                ["spin-conserving-exchange", "spin-flip-exchange"],
+                [0.5, 0.5],
+                "1/2 [E_pl(spin-conserving) + E_pl(spin-flip)]",
+            ),
+        ] {
+            let channels = x.channels.iter().map(|c| (c.channel.as_str(), c.weight));
+            assert!(channels.eq(names.into_iter().zip(weights)));
+            let c = crate::certificate::rpax_certificate(
+                &ferric_core::certificate::Certificate::for_method_kind("rhf"),
+                "aux",
+                0,
+                &Operator::coulomb(),
+                x,
+            );
+            let route = c.routes.iter().find(|r| r.name == "rpa-energy").unwrap();
+            assert_eq!(route.detail, format!("dense plasmon formula, {sum}"));
+        }
         assert!((u.e_corr.unwrap() - r.e_corr.unwrap()).abs() < 1e-10);
     }
 
