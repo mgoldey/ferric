@@ -208,10 +208,11 @@ def test_stability_descent_on_run_uks(nh2, sto3g):
 def test_stability_descent_on_run_dft(water, sto3g):
     """The stability analysis runs (its orbital-Hessian products are extra
     RI-J builds on the certificate's counter) on a stable minimum, which it
-    leaves where it is."""
+    leaves where it is. The counter counts f32 builds only, so f32 is named."""
     run = ks("dft")
-    plain = run(water, sto3g, **TIGHT)
-    checked = run(water, sto3g, stability_descent=True, **TIGHT)
+    kw = {"ri_j_precision": "f32", **TIGHT}
+    plain = run(water, sto3g, **kw)
+    checked = run(water, sto3g, stability_descent=True, **kw)
     assert _ri_j_calls(checked) > _ri_j_calls(plain)
     assert checked.energy == plain.energy
 
