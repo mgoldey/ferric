@@ -285,12 +285,11 @@ impl CasScfIntegrals {
                     return direct;
                 }
                 if bytes > live_bytes / 2 {
-                    let why = format!(
-                        "the dense integrals need {:.3} GB, more than half of the {:.3} GB free",
-                        bytes as f64 / 1e9,
-                        live_bytes as f64 / 1e9
+                    let what = format!(
+                        "{:.3} GB of dense integrals and as much again for the CI solve",
+                        bytes as f64 / 1e9
                     );
-                    choices::record_changed(SITE, direct.as_str(), budget, why);
+                    choices::record_short(SITE, direct.as_str(), budget, &what);
                     return direct;
                 }
                 choices::record(SITE, CasScfIntegrals::Dense.as_str(), budget);

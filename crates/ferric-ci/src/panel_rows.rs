@@ -80,7 +80,7 @@ fn note_one_panel(site: &'static str, panel: usize, rows: usize, explicit: Optio
 /// index, so panels of whole blocks move no bit; a budget below one block gives
 /// a narrower panel, at least `min` rows, which does and is recorded as such.
 /// `live_bytes` can only narrow it, where the run would otherwise be refused;
-/// that is a change only when it cuts a block ([`choices`]).
+/// that is recorded only when it cuts a block ([`choices::record_short`]).
 pub(crate) fn panel_rows(
     site: &'static str,
     (rows, align, min): (usize, usize, usize),
@@ -103,20 +103,20 @@ pub(crate) fn panel_rows(
             format!("integrals in panels of {w} of {rows} rows")
         }
     };
-    let why = |bytes: usize| {
-        format!(
-            "the run needs {:.3} GB with one panel, {:.3} GB are there",
-            peak(rows) as f64 / 1e9,
-            bytes as f64 / 1e9
-        )
-    };
     let rows_read = want.min(live);
     if rows_read >= align {
         choices::record(site, chosen(rows_read), budget);
     } else if live < want {
-        choices::record_changed(site, chosen(live), budget, why(live_bytes));
+        let gb = peak(want) as f64 / 1e9;
+        let what = format!("the {gb:.3} GB of the run with panels of {want} rows");
+        choices::record_short(site, chosen(live), budget, &what);
     } else {
-        choices::record_narrowed(site, chosen(want), budget, why(budget.bytes));
+        let why = format!(
+            "the run needs {:.3} GB with one panel, {:.3} GB are there",
+            peak(rows) as f64 / 1e9,
+            budget.bytes as f64 / 1e9
+        );
+        choices::record_narrowed(site, chosen(want), budget, why);
     }
     rows_read
 }
@@ -146,7 +146,8 @@ mod tests {
 
     /// Panels of whole blocks move no bit, so their record holds neither a
     /// change nor a narrowed choice, whoever set their height; a cut block is
-    /// one or the other. FAILS if every panelled run is recorded as changed.
+    /// one or the other, and a change only in a pool that is not the budget.
+    /// FAILS if every panelled run is recorded as changed.
     #[test]
     fn only_a_cut_block_is_recorded_as_a_departure() {
         if ferric_testkit::pool::rerun_in_own_process() {
@@ -155,18 +156,20 @@ mod tests {
         use ferric_core::memory::{choices, pool};
         let _slot = ferric_testkit::pool::CleanSlot::acquire();
         let peak = |w: usize| 100 + if w >= 40 { 400 } else { 20 * w };
-        let at = |set: usize, live: usize| {
-            pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 20));
+        let in_pool = |capacity: usize, set: usize, live: usize| {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(capacity));
             let w = panel_rows("test-rows", (40, 8, 1), (Some(set), live), peak);
             let c = choices::snapshot().remove(0);
             pool::clear_global();
             (w, c.narrowed.is_some(), c.changed.is_some())
         };
+        let at = |set: usize, live: usize| in_pool(1 << 20, set, live);
         assert_eq!(at(500, 1 << 20), (40, false, false));
         assert_eq!(at(499, 1 << 20), (16, false, false));
         assert_eq!(at(500, 260), (8, false, false));
         assert_eq!(at(200, 1 << 20), (5, true, false));
         assert_eq!(at(500, 200), (5, false, true));
+        assert_eq!(in_pool(500, 500, 200), (5, true, false));
     }
 
     #[test]

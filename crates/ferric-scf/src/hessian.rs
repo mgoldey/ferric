@@ -3904,8 +3904,7 @@ fn record_cphf_block(width: usize, full: usize, ample: usize) {
     let chosen = format!("{width} coordinates per lockstep block");
     let budget = ferric_core::memory::resolve_numeric_budget(None);
     if width < full {
-        let why = format!("the free memory does not hold {full}");
-        choices::record_changed(SITE, chosen, budget, why);
+        choices::record_short(SITE, chosen, budget, &format!("blocks of {full}"));
     } else if width < ample {
         let why = format!("the J/K share of the budget does not hold {ample}");
         choices::record_narrowed(SITE, chosen, budget, why);
