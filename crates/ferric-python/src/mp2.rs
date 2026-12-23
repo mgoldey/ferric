@@ -2533,6 +2533,14 @@ pub(crate) fn run_oo_rimp2(
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let (mol, op) = (sys.mol(), sys.op());
+    ferric_mp2::oo_rimp2::oo_ri_mp2_preflight(
+        mol,
+        sys.basis().nbasis(),
+        dfbs.basis().nbasis(),
+        frozen_core.unwrap_or(0),
+        ferric_core::memory::resolve_budget_bytes(budget_bytes_from_gb(memory_budget_gb)),
+    )
+    .map_err(make_err)?;
     let df_guess =
         crate::scf::reference_plan("run_oo_rimp2", scf_df_guess, &rhf_config, sys.mol())?;
     let rhf = sys

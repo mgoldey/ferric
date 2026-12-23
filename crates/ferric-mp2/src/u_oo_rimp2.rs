@@ -439,6 +439,49 @@ fn u_point_bytes(naux: usize, sp: &USpaces) -> usize {
         .saturating_add(naux.saturating_mul(ov).saturating_mul(8))
 }
 
+/// Bytes [`u_oo_ri_mp2`] charges at least beside the AO source and the J/K
+/// builders: a point's amplitudes with its gradient's intermediates.
+fn u_oo_least_bytes(naux: usize, sp: &USpaces) -> usize {
+    crate::u_rimp2::u_gradient_intermediate_elems(naux, sp.nocc_a, sp.nvir_a, sp.nocc_b, sp.nvir_b)
+        .saturating_mul(8)
+        .saturating_add(u_amplitude_bytes(
+            sp.nocc_a, sp.nvir_a, sp.nocc_b, sp.nvir_b,
+        ))
+}
+
+/// Refuse a [`u_oo_ri_mp2`] run whose amplitudes and gradient cannot fit
+/// `budget_bytes`, as [`crate::oo_rimp2::oo_ri_mp2_preflight`] does for a closed
+/// shell.
+///
+/// # Errors
+///
+/// They do not fit; the message names their bytes.
+pub fn u_oo_ri_mp2_preflight(
+    mol: &Molecule,
+    nbas: usize,
+    naux: usize,
+    frozen_core: usize,
+    budget_bytes: usize,
+) -> Result<(), FerricError> {
+    let two_s = mol.multiplicity as usize - 1;
+    let nocc_total_a = (mol.nelec() as usize + two_s) / 2;
+    let nocc_total_b = nocc_total_a - two_s;
+    let sp = USpaces {
+        nocc_total_a,
+        nocc_total_b,
+        nocc_a: active_occ(nocc_total_a, frozen_core)?,
+        nocc_b: active_occ(nocc_total_b, frozen_core)?,
+        nvir_a: nbas.saturating_sub(nocc_total_a),
+        nvir_b: nbas.saturating_sub(nocc_total_b),
+        first_occ: frozen_core,
+    };
+    ferric_core::memory::check_alloc(
+        "U-OO-RI-MP2 amplitudes and gradient intermediates",
+        u_oo_least_bytes(naux, &sp),
+        budget_bytes,
+    )
+}
+
 /// Bytes of both spins' gradient B blocks.
 fn u_gradient_b_bytes(naux: usize, sp: &USpaces) -> usize {
     GradientB::elems(naux, sp.nocc_a, sp.nvir_a)
@@ -705,6 +748,11 @@ fn u_gradient_solver_frame(
         // their charges are hard.
         let b_bytes = u_gradient_b_bytes(naux, sp);
         let _b_charge = crate::rimp2::charge_mo_side("U-OO-RI-MP2 gradient B blocks", b_bytes)?;
+        // The J/K builders are live too.
+        let charged = u_point_bytes(naux, sp)
+            .saturating_add(b_bytes)
+            .saturating_add(ao.source_bytes());
+        let budget_bytes = crate::mo_factors::budget_in_pool(budget_bytes, charged);
         // One spin's `b_full` at a time, placed beside the point and both
         // spins' blocks. The amplitudes and the blocks passed their own
         // checks: `b_full` takes its smallest form, not a refusal, when they
@@ -972,7 +1020,12 @@ pub fn u_oo_ri_mp2(
     // is built at what they leave (`u_oo_source_budget`).
     let source_budget = u_oo_source_budget((dfbs.nbasis(), nbas), &sp, budget_bytes);
     let ao = OoRiMp2AoTensors::build_with_budget(obs, dfbs, op, source_budget)?;
+    // The J/K builders keep what the pool has free: the least of the point and
+    // its gradient stays reserved while they choose their tiers.
+    let least = u_oo_least_bytes(dfbs.nbasis(), &sp);
+    let room = crate::rimp2::charge_mo_side("U-OO-RI-MP2 amplitudes and gradient", least)?;
     let jk = UOoJk::for_reference(&ctx, mol, obs, bounds, uhf, budget_bytes)?;
+    drop(room);
     let jk_route = jk.fitted_route().cloned();
 
     let eval = |ca: &Array2<f64>, cb: &Array2<f64>, label: &str| {
