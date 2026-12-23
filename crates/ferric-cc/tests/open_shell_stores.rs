@@ -49,33 +49,59 @@ fn same_bits_on_every_tier(what: &str, f: impl Fn() -> Vec<f64>) -> Vec<f64> {
 
 #[test]
 fn open_shell_and_adc2_stores() {
-    uccsd_and_linlccd();
+    // An `ovvv` panel is whole blocks of virtuals. Vinyl has 35 and 36 of them
+    // and blocks of 32, so two panels.
+    uccsd_and_linlccd(&Doublet {
+        xyz: "5\n\nC 0.0 0.0 0.0\nC 0.0 0.0 1.31\nH 0.0 0.93 -0.57\n\
+              H 0.0 -0.93 -0.57\nH 0.0 0.75 2.10\n",
+        basis: ["cc-pvdz", "cc-pvdz-ri"],
+        frozen_core: 2,
+        no: [6, 5],
+        in_panels: true,
+    });
+    // One block holds all the virtuals of OH: only a halved one leaves memory.
+    uccsd_and_linlccd(&Doublet {
+        xyz: "2\n\nO 0.0 0.0 0.0\nH 0.0 0.0 0.9697\n",
+        basis: ["cc-pvtz", "cc-pvtz-rifit"],
+        frozen_core: 1,
+        no: [4, 3],
+        in_panels: false,
+    });
     adc2_and_ccd();
 }
 
-/// OH/cc-pVTZ, one frozen core orbital per spin.
-fn uccsd_and_linlccd() {
-    // Holds every tensor and reads them in several panels; before the stores
-    // a UCCSD of this size needed 91 MB.
+struct Doublet {
+    xyz: &'static str,
+    /// Orbital and auxiliary set.
+    basis: [&'static str; 2],
+    frozen_core: usize,
+    /// Correlated occupied orbitals per spin.
+    no: [usize; 2],
+    /// Whether an ample budget reads `ovvv` in several panels.
+    in_panels: bool,
+}
+
+fn uccsd_and_linlccd(system: &Doublet) {
+    // Holds every tensor.
     const AMPLE: usize = 60_000_000;
     const TIGHT: usize = 20_000_000;
-    let mol = Molecule::parse_xyz("2\n\nO 0.0 0.0 0.0\nH 0.0 0.0 0.9697\n", 0, 2).unwrap();
+    let mol = Molecule::parse_xyz(system.xyz, 0, 2).unwrap();
     let basis = |n| PreparedBasis::new(&mol, &ferric_core::basis::bundled(n).unwrap()).unwrap();
-    let (obs, aux) = (basis("cc-pvtz"), basis("cc-pvtz-rifit"));
+    let (obs, aux) = (basis(system.basis[0]), basis(system.basis[1]));
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let scf_cfg = RhfConfig::default().with_density_conv(1e-8);
     let uhf = solve_uhf(&ParallelContext::default(), &mol, &obs, &bounds, &scf_cfg).unwrap();
     let cfg = |budget| CcConfig {
-        frozen_core: 1,
+        frozen_core: system.frozen_core,
         energy_conv: 1e-11,
         max_iter: 100,
         memory_budget_bytes: Some(budget),
         ..Default::default()
     };
     let shape = UCcsdShape {
-        no: [4, 3],
-        nv: [obs.nbasis() - 5, obs.nbasis() - 4],
+        no: system.no,
+        nv: system.no.map(|no| obs.nbasis() - system.frozen_core - no),
         nbas: obs.nbasis(),
         naux: aux.nbasis(),
         diis_subspace: cfg(AMPLE).diis_subspace,
@@ -100,7 +126,11 @@ fn uccsd_and_linlccd() {
             )
         });
         for r in at.ovvv {
-            assert!(r.tier == tier && r.panel_rows < shape.nv[0], "{p:?}: {r:?}");
+            assert_eq!(r.tier, tier, "{p:?}");
+            assert!(
+                !system.in_panels || r.panel_rows < shape.nv[0],
+                "{p:?}: {r:?}"
+            );
         }
         for r in at.vvvv.into_iter().chain(l.vvvv.unwrap()) {
             assert!(

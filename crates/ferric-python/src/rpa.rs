@@ -260,7 +260,7 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, n_quad=None, scf_ri_k_local=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rs_mp2_rpa(
     py: Python<'_>,
@@ -287,8 +287,8 @@ pub(crate) fn run_rs_mp2_rpa(
     reference_file: Option<String>,
     read_reference_other_build: bool,
     rings: Option<&str>,
-    n_quad: Option<usize>,
     scf_ri_k_local: Option<f64>,
+    n_quad: Option<usize>,
 ) -> PyResult<PyObject> {
     if n_quad == Some(0) {
         return Err(crate::errors::input_err("n_quad must be at least 1"));
@@ -1333,7 +1333,7 @@ pub(crate) fn run_pdep_rpa(
     memory_budget_gb=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
     save_reference=None, read_reference=None, reference_file=None,
-    read_reference_other_build=false, energy_only=false, scf_ri_k_local=None,
+    read_reference_other_build=false, scf_ri_k_local=None, energy_only=false,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_pdep_rpa(
@@ -1361,8 +1361,8 @@ pub(crate) fn run_u_pdep_rpa(
     read_reference: Option<String>,
     reference_file: Option<String>,
     read_reference_other_build: bool,
-    energy_only: bool,
     scf_ri_k_local: Option<f64>,
+    energy_only: bool,
 ) -> PyResult<PyPdepRpaResult> {
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use ferric_rpa::config::{Chi0Sparsity, QuadratureConfig, QuadratureScheme, SternheimerConfig};

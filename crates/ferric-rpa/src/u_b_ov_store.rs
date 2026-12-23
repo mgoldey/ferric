@@ -31,7 +31,11 @@
 //! * the dRPA: `naux²` per frequency of a batch and one scaled panel per
 //!   frequency group;
 //!
-//! beside the factors at their tiers. A batch is at most eight frequencies
+//! beside the factors at their tiers. The whole blocks that the fill and the
+//! pair loop form around a panel that cuts one count towards the panel height
+//! and are charged, but refuse no run: one that holds no panel beside them runs
+//! at one orbital per panel and holds that much over its budget. A block is cut
+//! only below 256 virtual orbitals, so it is a few hundred columns. A batch is at most eight frequencies
 //! with every factor in memory (as many `naux²` as the in-core loop holds on
 //! eight workers) and as many as fit otherwise, so that a factor on disk is
 //! read, or a recomputed one regenerated, as few times as the budget allows.
@@ -261,7 +265,7 @@ pub struct UStorePlan {
     pub resident_bytes: usize,
     /// Extra bytes of the fill, the pair loop and the dRPA.
     pub fill_bytes: usize,
-    /// One worker's `g_i` and the block gathered from cut panels.
+    /// One worker's `g_i` and the blocks formed around cut panels.
     pub pair_bytes: usize,
     /// Accumulators and scaled panels of one batch.
     pub ring_bytes: usize,
@@ -274,6 +278,8 @@ struct Sizes {
     shape: UStoreShape,
     load: UStoreLoad,
     nocc_max: usize,
+    /// Count the whole blocks formed around a panel that cuts one.
+    blocks: bool,
 }
 
 impl Sizes {
@@ -283,6 +289,35 @@ impl Sizes {
             shape,
             load,
             nocc_max,
+            blocks: true,
+        }
+    }
+
+    /// The tallest panels of which three per factor fit in `avail` f64 beside
+    /// the fill and the smallest loop, whole blocks of the ring's sums for both
+    /// spins (their grids nest), at least one orbital. The blocks formed around
+    /// a cut panel are left out where not even one orbital fits beside them.
+    fn panel_height(&self, avail: usize) -> usize {
+        let least = self.pair().max(self.ring(1, 1));
+        let holds = |z: &Self, h: usize| {
+            z.set(h)
+                .saturating_mul(3 * z.sets())
+                .saturating_add(least.max(z.fill(h)).max(z.pair_loop(h)))
+                <= avail
+        };
+        let admit = self.least();
+        let sizes = if holds(self, 1) { self } else { &admit };
+        let [a, b] = (self.shape.spins).map(|(o, v)| occ_blocks(o, v.max(1)).block());
+        Grid::new(self.nocc_max, a.max(b))
+            .whole_or_less(widest_fitting(self.nocc_max, |h| holds(sizes, h)))
+    }
+
+    /// These sizes without the blocks formed around a cut panel: what a run is
+    /// admitted on.
+    fn least(&self) -> Self {
+        Self {
+            blocks: false,
+            ..*self
         }
     }
 
@@ -300,6 +335,9 @@ impl Sizes {
     /// The whole dressing blocks a panel of `h` that cuts one is formed in:
     /// one spin at a time.
     fn cut(&self, h: usize) -> usize {
+        if !self.blocks {
+            return 0;
+        }
         let of = |(o, v)| cut_panel_bytes(self.shape.naux, (o, v), h) / F64;
         let [a, b] = self.shape.spins.map(of);
         a.max(b)
@@ -316,7 +354,7 @@ impl Sizes {
     fn chunk(&self, h: usize) -> usize {
         // A cut panel is formed as whole blocks, which the chunk spans.
         let cols = self.shape.spins.map(|(o, v)| {
-            let formed = cut_panel_bytes(1, (o, v), h) / F64;
+            let formed = usize::from(self.blocks) * cut_panel_bytes(1, (o, v), h) / F64;
             formed.max(o.min(h).saturating_mul(v))
         });
         let width = if h >= self.nocc_max {
@@ -359,7 +397,7 @@ impl Sizes {
     }
 
     fn gathered(&self, h: usize) -> usize {
-        if !self.load.pairs {
+        if !self.load.pairs || !self.blocks {
             return 0;
         }
         let of = |(o, v)| gathered_pair_bytes(self.shape.naux, (o, v), h) / F64;
@@ -446,23 +484,11 @@ impl UStorePlan {
         let least = z.pair().max(z.ring(1, 1));
         let whole = z.sets().saturating_mul(z.set(nocc_max));
         let fits_whole = whole.saturating_add(least.max(z.fill(nocc_max))) <= avail;
-        let tall = |h: usize| {
-            z.set(h)
-                .saturating_mul(3 * z.sets())
-                .saturating_add(least.max(z.fill(h)).max(z.pair_loop(h)))
-                <= avail
-        };
+        let admit = z.least();
         let height = if fits_whole {
             nocc_max
         } else {
-            // Whole blocks of the ring's sums, for both spins (their grids nest).
-            let block = shape
-                .spins
-                .iter()
-                .map(|&(o, v)| occ_blocks(o, v.max(1)).block())
-                .max()
-                .unwrap_or(1);
-            Grid::new(nocc_max, block).whole_or_less(widest_fitting(nocc_max, tall))
+            z.panel_height(avail)
         };
         let beside = if fits_whole {
             whole
@@ -491,12 +517,12 @@ impl UStorePlan {
             let mut p = MemoryPlan::with_budget_bytes(budget, label);
             p.reserve(
                 "fill: metric and its factor, MO chunk, panel being produced",
-                z.fill(height),
+                admit.fill(height),
                 Lifetime::Transient,
             );
             p.reserve(
-                "pair loop: g_i of one worker, gathered right orbitals",
-                z.pair_loop(height),
+                "pair loop: g_i of one worker",
+                admit.pair_loop(height),
                 Lifetime::Transient,
             );
             p.reserve(
@@ -507,7 +533,7 @@ impl UStorePlan {
             if tiers.contains(&Tier::Recompute) {
                 p.reserve(
                     "recomputed B(P|ia): metric factor, MO chunk, two more panels",
-                    z.regenerated(height),
+                    admit.regenerated(height),
                     Lifetime::Resident,
                 );
             }
@@ -539,12 +565,19 @@ impl UStorePlan {
         let r = r?;
         let residency = [r[r.len() - 2], r[r.len() - 1]];
         let held = [r[0], r[1]];
-        let transient = z
+        let transient = admit
             .fill(height)
-            .max(z.pair_loop(height))
+            .max(admit.pair_loop(height))
             .max(z.ring(batch, width))
             * F64;
         let resident_bytes = plan.peak_bytes().saturating_sub(transient);
+        // A recomputed factor forms its blocks again at every read.
+        let recomputed = r.iter().any(|r| r.tier == Tier::Recompute);
+        let formed = z
+            .regenerated(height)
+            .saturating_sub(admit.regenerated(height))
+            * F64;
+        let formed = if recomputed { formed } else { 0 };
         // Off memory a sweep costs a read (or a rebuild) of every panel: take
         // as many frequencies per sweep as fit.
         let off = r.iter().any(|r| r.tier != Tier::Memory);
@@ -558,18 +591,24 @@ impl UStorePlan {
             batch
         };
         let ring_bytes = z.ring(batch, width).saturating_mul(F64);
-        let (fill_bytes, pair_bytes) = (z.fill(height) * F64, z.pair_loop(height) * F64);
+        let ring_bytes = ring_bytes.saturating_add(formed);
+        let fill_bytes = z.fill(height) * F64;
+        let pair_bytes = (z.pair_loop(height) * F64).saturating_add(formed);
         let loops = pair_bytes.max(ring_bytes);
         let pair_width = WorkerWidth::admit(
             &format!("{label} pair loop"),
-            // One gathered block for the whole loop, a `g_i` per worker.
-            resident_bytes.saturating_add(z.gathered(height) * F64),
+            // One gathered block for the whole loop, a `g_i` per worker; the
+            // block takes only what one worker leaves.
+            pair_bytes
+                .saturating_sub(z.pair() * F64)
+                .saturating_add(resident_bytes)
+                .min(budget.saturating_sub(z.pair() * F64))
+                .max(resident_bytes),
             z.pair() * F64,
             budget,
         )?;
         // A recomputed factor keeps the source through the loops; otherwise it
         // stands beside the fill alone.
-        let recomputed = r.iter().any(|r| r.tier == Tier::Recompute);
         let beside_source = resident_bytes.saturating_add(if recomputed {
             fill_bytes.max(loops)
         } else {
@@ -594,6 +633,24 @@ impl UStorePlan {
             ring_bytes,
         })
     }
+}
+
+/// Say, and keep in the record of choices, that a run holds more than its budget:
+/// the blocks formed around panels that cut one ([`UStorePlan::peak_bytes`]).
+fn note_over_budget(label: &str, peak: usize, budget: usize) {
+    use ferric_core::memory::{choices, resolve_numeric_budget};
+    let over = peak.saturating_sub(budget);
+    if over == 0 {
+        return;
+    }
+    let text = format!(
+        "{:.3} MB over the {:.3} MB budget, for whole blocks around the narrowest panels \
+         (the energy is not affected)",
+        over as f64 / 1e6,
+        budget as f64 / 1e6
+    );
+    eprintln!("note: {label}: runs {text}. A larger budget avoids this.");
+    choices::record("u-rpa-memory", text, resolve_numeric_budget(Some(budget)));
 }
 
 /// The factors of one operator, alpha then beta.
@@ -633,6 +690,7 @@ impl<'a> UStore<'a> {
         let nmo = spaces.alpha_beta()?.map(|s| s.nmo());
         let shape = u_store_shape((mol, obs, dfbs), nmo, frozen_core, n_freq)?;
         let plan = UStorePlan::decide(&label, shape, load, budget)?;
+        note_over_budget(&label, plan.peak_bytes, budget);
         let _factors = reserve_global(&format!("{label} [B(P|ia)]"), plan.resident_bytes)?;
         Ok(Self {
             obs,

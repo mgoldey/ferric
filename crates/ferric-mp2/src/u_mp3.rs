@@ -472,8 +472,23 @@ impl OpenJob {
     /// is formed through, one product (and the block of it a panel's edge cuts),
     /// and the two `T1` slabs.
     fn ring_elems(&self, w: Widths) -> usize {
-        let (no, nv) = (self.no(), self.nv());
+        let nv = self.nv();
         let slab = nv[0].max(nv[1]).saturating_pow(2);
+        let of = |s| self.ring_spin_elems(s, w);
+        of(ALPHA)
+            .max(of(BETA))
+            .saturating_add(slab.saturating_mul(2))
+    }
+
+    /// [`ring_elems`](Self::ring_elems) of `k` of spin `s`, without the slabs.
+    fn ring_spin_elems(&self, s: SpinIdx, w: Widths) -> usize {
+        let (no, nv) = (self.no(), self.nv());
+        let ([o, p], [v, u]) = ([no[s], no[1 - s]], [nv[s], nv[1 - s]]);
+        let kb = ring_batch(o, &w);
+        let batch = kb.saturating_mul(o).saturating_mul(v * v + u * u);
+        let kernels = (2 * o * v * v)
+            .saturating_add(v * p * u)
+            .saturating_add(o * u * u);
         // A residual panel's edge cuts a block of the product, which is then
         // formed whole beside it ([`ring_product`]).
         let in_panels = w.r_in_panels(self.occ());
@@ -481,25 +496,13 @@ impl OpenJob {
             g if in_panels && g.block() > 1 => g.widest(),
             _ => 0,
         };
-        (0..2)
-            .map(|s| {
-                let ([o, p], [v, u]) = ([no[s], no[1 - s]], [nv[s], nv[1 - s]]);
-                let kb = ring_batch(o, &w);
-                let batch = kb.saturating_mul(o).saturating_mul(v * v + u * u);
-                let kernels = (2 * o * v * v)
-                    .saturating_add(v * p * u)
-                    .saturating_add(o * u * u);
-                // `m` rows, `l` free occupied and `y` virtual indices.
-                let product = [(v, o, v), (v, p, u), (u, p, u), (u, o, v), (v, o, u)]
-                    .map(|(m, l, y)| m * y * (l + cut(l, y)))
-                    .into_iter()
-                    .max()
-                    .unwrap_or(0);
-                batch.saturating_add(kernels).saturating_add(product)
-            })
+        // `m` rows, `l` free occupied and `y` virtual indices.
+        let product = [(v, o, v), (v, p, u), (u, p, u), (u, o, v), (v, o, u)]
+            .map(|(m, l, y)| m * y * (l + cut(l, y)))
+            .into_iter()
             .max()
-            .unwrap_or(0)
-            .saturating_add(slab.saturating_mul(2))
+            .unwrap_or(0);
+        batch.saturating_add(kernels).saturating_add(product)
     }
 }
 
@@ -926,6 +929,100 @@ struct RingKernels {
     j: Option<Array2<f64>>,
 }
 
+/// Which residual blocks the panels of a sweep hold, for `k` of spin `σ`.
+#[derive(Clone, Copy)]
+struct RingNeeds {
+    /// A panel of `X^σσ`.
+    same_s: bool,
+    /// A panel of `X^ττ`.
+    same_t: bool,
+    /// A panel of `R^στ`.
+    mixed: bool,
+}
+
+impl RingNeeds {
+    fn of(panels: &[Panel<'_>], s: SpinIdx) -> Self {
+        let same = |spin| {
+            let is = |p: &Panel<'_>| matches!(p, Panel::Same(x, _) if *x == spin);
+            panels.iter().any(is)
+        };
+        RingNeeds {
+            same_s: same(s),
+            same_t: same(1 - s),
+            mixed: panels.iter().any(|p| matches!(p, Panel::Mixed(_))),
+        }
+    }
+
+    /// Whether the kernels `M_k` are needed.
+    fn m(self) -> bool {
+        self.same_s || self.mixed
+    }
+
+    /// Whether the kernels `g_k` are needed.
+    fn g(self) -> bool {
+        self.same_t || self.mixed
+    }
+}
+
+/// The rings of one `k` of spin `s` with `T^σσ`, `t1` its block over `(no, nv)`
+/// orbitals; `buf` and `slab` are scratch.
+fn add_same_spin_rings(
+    (t1, dims): (&PanelStore, (usize, usize)),
+    (s, k): (SpinIdx, usize),
+    (kern, need): (&RingKernels, RingNeeds),
+    (buf, slab): (&mut Vec<f64>, &mut Array2<f64>),
+    panels: &mut [Panel<'_>],
+) -> Result<(), FerricError> {
+    for i in 0..dims.0 {
+        if !strict_slab(t1, dims, (i, k), buf, slab)? {
+            continue;
+        }
+        if let Some(m) = kern.m.as_ref().filter(|_| need.same_s) {
+            add_same(panels, (s, i), slab.view(), m);
+        }
+        if let Some(g) = kern.g.as_ref().filter(|_| need.mixed) {
+            add_mixed(panels, (s, i), (s, 1.0), slab.view(), g);
+        }
+    }
+    Ok(())
+}
+
+/// The rings of one `k` of spin `s` with `T^στ`, `t1` its block over the
+/// orbitals `(no, nv)` of both spins; `buf` is scratch.
+fn add_mixed_spin_rings(
+    (t1, no, nv): (&PanelStore, [usize; 2], [usize; 2]),
+    (s, k): (SpinIdx, usize),
+    (kern, need): (&RingKernels, RingNeeds),
+    buf: &mut Vec<f64>,
+    panels: &mut [Panel<'_>],
+) -> Result<(), FerricError> {
+    let t = 1 - s;
+    for j in 0..no[t] {
+        let row = if s == ALPHA {
+            k * no[1] + j
+        } else {
+            j * no[1] + k
+        };
+        t1.with_rows(row, 1, buf, |v| {
+            let v = v
+                .into_shape_with_order((nv[0], nv[1]))
+                .expect("one row is one slab");
+            // [c, C]: the virtual of k's spin first.
+            let v = if s == ALPHA { v } else { v.reversed_axes() };
+            if let Some(g) = kern.g.as_ref().filter(|_| need.same_t) {
+                add_same(panels, (t, j), v.t(), g);
+            }
+            if let Some(m) = kern.m.as_ref().filter(|_| need.mixed) {
+                add_mixed(panels, (t, j), (t, 1.0), v.t(), m);
+            }
+            if let Some(jx) = &kern.j {
+                add_mixed(panels, (t, j), (s, -1.0), v, jx);
+            }
+        })?;
+    }
+    Ok(())
+}
+
 /// What divides a row of a spin block by `D = ε_i + ε_j − ε_a − ε_b`.
 #[derive(Clone, Copy)]
 struct RowDenominators<'e> {
@@ -1184,14 +1281,8 @@ impl<'a> OpenRun<'a> {
     ) -> Result<(), FerricError> {
         let t = 1 - s;
         let (no, nv) = (self.job.no(), self.job.nv());
-        let of = |spin| {
-            let is = |p: &Panel<'_>| matches!(p, Panel::Same(x, _) if *x == spin);
-            panels.iter().any(is)
-        };
-        let (same_s, same_t) = (of(s), of(t));
-        let mixed = panels.iter().any(|p| matches!(p, Panel::Mixed(_)));
-        let (need_m, need_g) = (same_s || mixed, same_t || mixed);
-        if !(need_m || need_g) {
+        let need = RingNeeds::of(panels, s);
+        if !(need.m() || need.g()) {
             return Ok(());
         }
         let (has_same, has_mixed) = (!self.job.pair(s).is_empty(), !self.job.pair(AB).is_empty());
@@ -1200,69 +1291,34 @@ impl<'a> OpenRun<'a> {
         let mut buf = Vec::new();
         let mut slab = Array2::zeros((nv[s], nv[s]));
         for k0 in (0..no[s]).step_by(kb) {
-            let k1 = (k0 + kb).min(no[s]);
-            let jm = if need_m {
-                Some(self.ints.oo_vv((s, (k0, k1)), s, block)?)
-            } else {
-                None
+            let ks = (s, (k0, (k0 + kb).min(no[s])));
+            let mut j_of = |wanted: bool, spin| {
+                let j = || self.ints.oo_vv(ks, spin, block);
+                wanted.then(j).transpose()
             };
-            let jx = if mixed {
-                Some(self.ints.oo_vv((s, (k0, k1)), t, block)?)
-            } else {
-                None
-            };
-            for k in k0..k1 {
+            let (jm, jx) = (j_of(need.m(), s)?, j_of(need.mixed, t)?);
+            for k in k0..ks.1 .1 {
                 let rows = s![(k - k0) * no[s]..(k - k0 + 1) * no[s], ..];
-                let kern = RingKernels {
-                    m: match &jm {
-                        Some(j) => {
-                            let mut m = self.ints.ov_ov((s, k), s)?;
-                            m -= &last_first(j.slice(rows), (no[s], nv[s], nv[s]));
-                            Some(m)
-                        }
-                        None => None,
-                    },
-                    g: match need_g {
-                        true => Some(self.ints.ov_ov((s, k), t)?),
-                        false => None,
-                    },
-                    j: jx
-                        .as_ref()
-                        .map(|j| last_first(j.slice(rows), (no[s], nv[t], nv[t]))),
+                let j_k = |j: &Array2<f64>, n: usize| last_first(j.slice(rows), (no[s], n, n));
+                let m = match &jm {
+                    Some(j) => {
+                        let mut m = self.ints.ov_ov((s, k), s)?;
+                        m -= &j_k(j, nv[s]);
+                        Some(m)
+                    }
+                    None => None,
                 };
-                for i in 0..if has_same { no[s] } else { 0 } {
-                    if !strict_slab(&t1[s], (no[s], nv[s]), (i, k), &mut buf, &mut slab)? {
-                        continue;
-                    }
-                    if let Some(m) = kern.m.as_ref().filter(|_| same_s) {
-                        add_same(panels, (s, i), slab.view(), m);
-                    }
-                    if let Some(g) = kern.g.as_ref().filter(|_| mixed) {
-                        add_mixed(panels, (s, i), (s, 1.0), slab.view(), g);
-                    }
+                let g = need.g().then(|| self.ints.ov_ov((s, k), t)).transpose()?;
+                let j = jx.as_ref().map(|j| j_k(j, nv[t]));
+                let kern = RingKernels { m, g, j };
+                if has_same {
+                    let t1 = (&t1[s], (no[s], nv[s]));
+                    let scratch = (&mut buf, &mut slab);
+                    add_same_spin_rings(t1, (s, k), (&kern, need), scratch, panels)?;
                 }
-                for j in 0..if has_mixed { no[t] } else { 0 } {
-                    let row = if s == ALPHA {
-                        k * no[1] + j
-                    } else {
-                        j * no[1] + k
-                    };
-                    t1[AB].with_rows(row, 1, &mut buf, |v| {
-                        let v = v
-                            .into_shape_with_order((nv[0], nv[1]))
-                            .expect("one row is one slab");
-                        // [c, C]: the virtual of k's spin first.
-                        let v = if s == ALPHA { v } else { v.reversed_axes() };
-                        if let Some(g) = kern.g.as_ref().filter(|_| same_t) {
-                            add_same(panels, (t, j), v.t(), g);
-                        }
-                        if let Some(m) = kern.m.as_ref().filter(|_| mixed) {
-                            add_mixed(panels, (t, j), (t, 1.0), v.t(), m);
-                        }
-                        if let Some(jx) = &kern.j {
-                            add_mixed(panels, (t, j), (s, -1.0), v, jx);
-                        }
-                    })?;
+                if has_mixed {
+                    let t1 = (&t1[AB], no, nv);
+                    add_mixed_spin_rings(t1, (s, k), (&kern, need), &mut buf, panels)?;
                 }
             }
         }

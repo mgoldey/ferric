@@ -1609,17 +1609,7 @@ impl OvStorePlan {
         budget: usize,
     ) -> Result<(Self, usize), FerricError> {
         let (whole, regenerated) = self.fill_bytes(src);
-        let gathered = self.gathered_bytes();
-        let formed = (0..self.shapes.len()).any(|k| self.cut_bytes_of(k) > 0);
-        let cut = formed || gathered > 0;
-        if formed {
-            self.cut_bytes = whole.saturating_sub(self.floor_bytes);
-        }
-        // The pair loop holds no panel being produced for a stored factor,
-        // which `floor_bytes` counts.
-        self.cut_bytes = self
-            .cut_bytes
-            .max(gathered.saturating_sub(self.produced_bytes()));
+        let cut = self.charge_cuts(whole);
         let build = budget.saturating_sub(whole);
         let shape = (src.naux, src.nao);
         let Some(regenerated) = regenerated else {
@@ -1652,6 +1642,22 @@ impl OvStorePlan {
         )?;
         let source = crate::mo_factors::usable_source_budget(source, shape, budget);
         Ok((self, source))
+    }
+
+    /// Set `cut_bytes` from a fill of `whole` bytes, and return whether a panel
+    /// cuts a block of the dressing or of the pair loop.
+    fn charge_cuts(&mut self, whole: usize) -> bool {
+        let gathered = self.gathered_bytes();
+        let formed = (0..self.shapes.len()).any(|k| self.cut_bytes_of(k) > 0);
+        if formed {
+            self.cut_bytes = whole.saturating_sub(self.floor_bytes);
+        }
+        // The pair loop holds no panel being produced for a stored factor,
+        // which `floor_bytes` counts.
+        self.cut_bytes = self
+            .cut_bytes
+            .max(gathered.saturating_sub(self.produced_bytes()));
+        formed || gathered > 0
     }
 
     /// Bytes beside the source while [`crate::mo_factors::ov_panels`] fills
@@ -3851,7 +3857,8 @@ mod tests {
             ri_mp2_energy_within(inputs, budget).unwrap().e_total
         };
         let (naux, nvir) = (dfbs.nbasis(), obs.nbasis() - 5);
-        let tight = 900_000;
+        // One byte short of the whole factor beside one worker.
+        let tight = naux * 5 * nvir * 8 + mo_side_worker_bytes(5, nvir) - 1;
         let plan = OvStorePlan::decide("RI-MP2", &[(naux, 5, nvir)], tight).unwrap();
         assert!(plan.panel_rows() < 5, "vacuous: {plan:?}");
         let (tight, ample) = (run(tight), run(1 << 33));

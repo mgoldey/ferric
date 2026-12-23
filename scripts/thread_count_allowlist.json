@@ -251,7 +251,7 @@
       "reason": "triples held at a time, added in index order"
     },
     "crates/ferric-cc/src/ccsd_t_closed_shell.rs": {
-      "count": 2,
+      "count": 1,
       "class": "AH",
       "reason": "c batches cut GEMM columns, triples are added in index order; admission of the driver"
     },

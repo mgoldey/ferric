@@ -514,6 +514,7 @@ The Claim column is the one claim of the script that the box binds and the check
 | atomic-charges | 21.2 | `scripts/atomic_charges_sympy.py` |
 | att-rimp2-gradient | 15.2, 27.6 | `scripts/att_rimp2_gradient_sympy.py` |
 | attenuated-mp2 | 10.4, 10.6, 10.7 | `scripts/mp2_variant_identities.py`, `scripts/mp2_family_sympy.py` |
+| augmented-hessian-step | 8.3 | `scripts/scf_orbital_hessian_sympy.py` |
 | bse-full | 20.8 | `scripts/bse_full_sympy.py` |
 | bse-tda | 20.8 | `scripts/gw_bse_rpax_sympy.py`, `scripts/tddft_response_sympy.py` |
 | casci | 17.1, 17.2, 17.3, 17.4 | `scripts/casci_slater_condon_phases_sympy.py`, `scripts/ci_rdm_casscf_gradient_sympy.py` |

@@ -358,7 +358,7 @@ fn choose_run_route(
             }
             None => choose_route(shape, bytes),
         },
-        &|p| crate::ccsd_closed_shell::describe_route(p.0),
+        &|p| (crate::ccsd_closed_shell::describe_route(p.0), None),
     )
 }
 

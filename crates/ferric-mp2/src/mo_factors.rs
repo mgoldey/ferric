@@ -440,7 +440,7 @@ pub fn usable_source_budget(
 }
 
 /// Two blocks of [`MIN_SPLIT_SOURCE_ROWS`] raw aux rows, or the whole tensor.
-fn least_source_bytes(naux: usize, nao: usize) -> usize {
+pub(crate) fn least_source_bytes(naux: usize, nao: usize) -> usize {
     (2 * MIN_SPLIT_SOURCE_ROWS)
         .min(naux)
         .saturating_mul(nao)
@@ -634,10 +634,9 @@ pub(crate) fn dress_mo_rows(
 /// ([`ferric_core::memory::choices`]): whole when `need` bytes fit, else in
 /// panels of `panel_rows` of `rows`.
 ///
-/// The cut changes no bit: the GEMMs that make and read the panels run on
-/// grids of the shape. A panel cannot be kept whole where memory does not hold
-/// it, so live memory decides here, and a run whose numeric budget would have
-/// held the whole tensor says so.
+/// Live memory may decide here, because the cut changes no bit: the GEMMs that
+/// make and read the panels run on grids of the shape. A caller whose panels
+/// can cut a block of its own says so itself ([`note_grid_panels`]).
 pub(crate) fn note_row_panels(need: usize, panel_rows: usize, rows: usize) {
     use ferric_core::memory::choices;
     const SITE: &str = "mo-row-panels";
@@ -646,12 +645,8 @@ pub(crate) fn note_row_panels(need: usize, panel_rows: usize, rows: usize) {
         return choices::record(SITE, "factors in one panel", budget);
     }
     let chosen = format!("factors in panels of {panel_rows} of {rows} rows");
-    let why = format!("the whole needs {:.3} GB", need as f64 / 1e9);
-    if need <= budget.bytes {
-        choices::record_changed(SITE, chosen, budget, why);
-    } else {
-        choices::record_narrowed(SITE, chosen, budget, why);
-    }
+    let whole = format!("the whole needs {:.3} GB", need as f64 / 1e9);
+    choices::record(SITE, format!("{chosen}, {whole}"), budget);
 }
 
 /// Record at `site` how the `rows` of a factor on a grid of `grid` rows
@@ -1201,7 +1196,6 @@ impl<'b, 'p> HeldPair<'b, 'p> {
         (alpha, beta): (f64, f64),
         gs: &mut [Array2<f64>],
     ) -> Result<(), FerricError> {
-        use rayon::prelude::*;
         let (shape, naux, pr) = (self.shape, self.naux, self.pr);
         let PairShape { nr, nvl, nvr, .. } = shape;
         let i0 = kl * shape.pl;
@@ -1213,47 +1207,21 @@ impl<'b, 'p> HeldPair<'b, 'p> {
         for kj in shape.j_lo(w0) / pr..nr.div_ceil(pr) {
             let j0 = kj * pr;
             let j1 = (j0 + pr).min(nr);
-            let (left, rbuf) = (&mut *self.f.left, &mut self.rbuf);
-            let (ld, rd): (&[f64], &[f64]) = if self.lmem {
-                let st = left.store().expect("in memory");
-                let ld = stored_panel(st, kl, &mut nobuf)?;
-                let rd = match self.f.right.as_deref_mut() {
-                    Some(r) => panel_data(r, kj, rbuf)?,
-                    None => stored_panel(st, kj, rbuf)?,
-                };
-                (ld, rd)
-            } else {
-                let rd = match self.f.right.as_deref_mut() {
-                    Some(r) => panel_data(r, kj, rbuf)?,
-                    None if kj == kl => &self.lbuf[..],
-                    None => panel_data(left, kj, rbuf)?,
-                };
-                (&self.lbuf[..], rd)
-            };
+            let (ld, rd) = self.panels((kl, kj), &mut nobuf)?;
             let bl = ArrayView2::from_shape((naux, (i1 - i0) * nvl), ld).expect("left panel shape");
             let br =
                 ArrayView2::from_shape((naux, (j1 - j0) * nvr), rd).expect("right panel shape");
-            // `right` holds the orbitals `[a, b)`, inside one block of the grid.
-            let add =
-                |right: ArrayView2<'_, f64>, (a, b): (usize, usize), gs: &mut [Array2<f64>]| {
-                    gs.par_iter_mut().enumerate().for_each(|(k, g)| {
-                        let i = w0 + k;
-                        let lo = shape.j_lo(i);
-                        let from = lo.max(a);
-                        if from >= b {
-                            return;
-                        }
-                        let b_i = bl.slice(s![.., (i - i0) * nvl..(i - i0 + 1) * nvl]);
-                        let b_r = right.slice(s![.., (from - a) * nvr..(b - a) * nvr]);
-                        let mut out = g.slice_mut(s![.., (from - lo) * nvr..(b - lo) * nvr]);
-                        pair_gemm(alpha, &b_i, &b_r, (from, nvr), beta, &mut out);
-                    });
-                };
+            let wave = PairWave {
+                shape,
+                left: (i0, bl),
+                w0,
+                scale: (alpha, beta),
+            };
             for (a, b) in grid.within(j0, j1) {
                 let part = br.slice(s![.., (a - j0) * nvr..(b - j0) * nvr]);
                 let (b0, b1) = grid.cover(a, b);
                 if (b0, b1) == (a, b) {
-                    add(part, (a, b), gs);
+                    wave.add(part, (a, b), gs);
                     continue;
                 }
                 let held =
@@ -1263,11 +1231,67 @@ impl<'b, 'p> HeldPair<'b, 'p> {
                 if b == b1 {
                     // Orbitals before the first panel read are stale, and
                     // below every `j_lo` of this wave.
-                    add(held.slice(s![.., ..(b1 - b0) * nvr]), (b0, b1), gs);
+                    wave.add(held.slice(s![.., ..(b1 - b0) * nvr]), (b0, b1), gs);
                 }
             }
         }
         Ok(())
+    }
+
+    /// The held left panel `kl` and the right panel `kj`; `nobuf` stays empty.
+    fn panels<'s>(
+        &'s mut self,
+        (kl, kj): (usize, usize),
+        nobuf: &'s mut Vec<f64>,
+    ) -> Result<(&'s [f64], &'s [f64]), FerricError> {
+        let (left, rbuf) = (&mut *self.f.left, &mut self.rbuf);
+        if self.lmem {
+            let st = left.store().expect("in memory");
+            let rd = match self.f.right.as_deref_mut() {
+                Some(r) => panel_data(r, kj, rbuf)?,
+                None => stored_panel(st, kj, rbuf)?,
+            };
+            return Ok((stored_panel(st, kl, nobuf)?, rd));
+        }
+        let rd = match self.f.right.as_deref_mut() {
+            Some(r) => panel_data(r, kj, rbuf)?,
+            None if kj == kl => &self.lbuf[..],
+            None => panel_data(left, kj, rbuf)?,
+        };
+        Ok((&self.lbuf[..], rd))
+    }
+}
+
+/// A wave of `g_i` over one held left panel.
+struct PairWave<'a> {
+    shape: PairShape,
+    /// The first orbital of the left panel, and the panel.
+    left: (usize, ArrayView2<'a, f64>),
+    /// The orbital `i` of the first `g_i`.
+    w0: usize,
+    /// `(alpha, beta)`.
+    scale: (f64, f64),
+}
+
+impl PairWave<'_> {
+    /// Add the right orbitals `[a, b)`, inside one block of the grid, to every
+    /// `g_i`.
+    fn add(&self, right: ArrayView2<'_, f64>, (a, b): (usize, usize), gs: &mut [Array2<f64>]) {
+        use rayon::prelude::*;
+        let PairShape { nvl, nvr, .. } = self.shape;
+        let ((i0, left), (alpha, beta)) = (&self.left, self.scale);
+        gs.par_iter_mut().enumerate().for_each(|(k, g)| {
+            let i = self.w0 + k;
+            let lo = self.shape.j_lo(i);
+            let from = lo.max(a);
+            if from >= b {
+                return;
+            }
+            let b_i = left.slice(s![.., (i - i0) * nvl..(i - i0 + 1) * nvl]);
+            let b_r = right.slice(s![.., (from - a) * nvr..(b - a) * nvr]);
+            let mut out = g.slice_mut(s![.., (from - lo) * nvr..(b - lo) * nvr]);
+            pair_gemm(alpha, &b_i, &b_r, (from, nvr), beta, &mut out);
+        });
     }
 }
 
@@ -1604,6 +1628,36 @@ mod tests {
             assert_eq!(gathered_pair_bytes(7, (40, 19), cut), 7 * 16 * 19 * 8);
         }
         assert_eq!(gathered_pair_bytes(7, (40, 300), 1), 0);
+    }
+
+    /// Row panels run the GEMMs of the whole factor, so the record of a run in
+    /// panels holds no departure; a panel below a block of its caller's grid is
+    /// a change where the numeric budget held the block, else a narrowed
+    /// choice. FAILS if every panelled factor is recorded as changed.
+    #[test]
+    fn only_a_cut_block_is_recorded_as_a_departure() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::{choices, pool};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let of = |note: &dyn Fn()| {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 20));
+            note();
+            let c = choices::snapshot().remove(0);
+            pool::clear_global();
+            (c.narrowed.is_some(), c.changed.is_some())
+        };
+        for need in [1usize << 10, 1 << 50] {
+            assert_eq!(of(&|| note_row_panels(need, 3, 40)), (false, false));
+            assert_eq!(of(&|| note_row_panels(need, 40, 40)), (false, false));
+        }
+        let grid = |rows: usize, need: usize| {
+            of(&|| note_grid_panels("test-grid", Some(1 << 20), (rows, 16, 40), need))
+        };
+        assert_eq!(grid(16, 1 << 50), (false, false));
+        assert_eq!(grid(8, 1 << 50), (true, false));
+        assert_eq!(grid(8, 1 << 10), (false, true));
     }
 
     /// A pair with blocks of its own is dressed in them, however many right

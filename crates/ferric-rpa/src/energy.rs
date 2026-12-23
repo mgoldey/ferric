@@ -645,6 +645,11 @@ pub fn panelled_frequency_loop_count() -> usize {
     PANELLED_FREQUENCY_LOOPS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The site of the occupied-virtual panel width in the record of choices. One
+/// for the loops and for the charge that narrows them, so that a width live
+/// memory cut stays recorded as that.
+pub(crate) const FREQUENCY_PANEL_SITE: &str = "rpa-frequency-panel";
+
 /// Called by a frequency loop that runs at `width` of `nov`: counts a
 /// panelled loop, records a width below one block of the SYRK's sum
 /// ([`SYRK_SUM_BLOCK`]; it moves last digits), and warns
@@ -656,7 +661,7 @@ pub(crate) fn warn_if_panel_collapsed(width: usize, nov: usize, allowance: Panel
     }
     if width < nov.min(SYRK_SUM_BLOCK) {
         ferric_core::memory::choices::record_narrowed(
-            "RPA frequency panel",
+            FREQUENCY_PANEL_SITE,
             format!("{width} of {nov} occupied-virtual columns"),
             ferric_core::memory::resolve_budget(allowance.bytes()),
             format!("one block of the dielectric's sum is {SYRK_SUM_BLOCK} columns"),

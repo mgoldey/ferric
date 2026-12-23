@@ -6,7 +6,10 @@
 //!
 //! The panel width cannot change a bit either (each element sees the same
 //! additions in the same order), so the runs under a budget that forces
-//! panels are compared with the ample ones exactly.
+//! panels are compared with the ample ones exactly. A budget also sets how many
+//! coordinates the CPHF solves in one block, and that width does move the J/K
+//! rounding, so those runs pin the block; `a_tight_budget_moves_the_hessian_at_rounding_only`
+//! leaves it to the budget and bounds what it does.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -15,7 +18,10 @@ use ferric_dft::grid::AtomicGridConfig;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::hessian::rij_support::FIRST_ORDER_LABELS;
-use ferric_scf::hessian::{rhf_hessian, rks_moving_grid_hessian, rohf_hessian, uhf_hessian};
+use ferric_scf::hessian::{
+    rhf_hessian, rks_moving_grid_hessian, rohf_hessian, uhf_hessian, with_cphf_block_for_test,
+};
+use ferric_scf::incore_jk::{store_for, EriMode};
 use ferric_scf::options::AuxBasis;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::rohf::solve_rohf;
@@ -52,13 +58,22 @@ struct Sys {
     cfg: RhfConfig,
 }
 
-/// Water or the NH2 doublet in 6-31G with a converged reference.
-fn system(kind: Ref) -> Sys {
-    let mol = match kind {
+/// Water, or the NH2 doublet for the open-shell references.
+fn molecule(kind: Ref) -> Molecule {
+    match kind {
         Ref::Uhf | Ref::Rohf => Molecule::parse_xyz(NH2, 0, 2),
         _ => Molecule::parse_xyz(WATER, 0, 1),
     }
-    .unwrap();
+    .unwrap()
+}
+
+/// [`molecule`] in 6-31G with a converged reference.
+fn system(kind: Ref) -> Sys {
+    converged(kind, molecule(kind), EriMode::Auto)
+}
+
+/// `mol` in 6-31G with its converged reference, its exact J/K from `eri`.
+fn converged(kind: Ref, mol: Molecule, eri: EriMode) -> Sys {
     let prep = PreparedBasis::new(&mol, &basis::bundled("6-31g").unwrap()).unwrap();
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
@@ -69,6 +84,7 @@ fn system(kind: Ref) -> Sys {
         .with_density_conv(1e-9)
         .with_df_j_aux(AuxBasis::Off)
         .with_df_k_aux(AuxBasis::Off);
+    cfg.eri = eri;
     match kind {
         Ref::RhfRiJ => {
             cfg = cfg.with_df_j_aux(AuxBasis::parse("def2-universal-jkfit").unwrap());
@@ -121,6 +137,25 @@ fn hessian(s: &Sys, bytes: usize) -> Vec<f64> {
         .collect()
 }
 
+/// A budget of two and a half coordinate sets of first-order matrices.
+fn tight_bytes(s: &Sys) -> usize {
+    let n = s.prep.nbasis();
+    8 * 9 * n * n * 5 / 2
+}
+
+/// What the CPHF block may move an element of the Hessian by, Eh/bohr²: about
+/// 20 times the largest difference measured on the route. In core: 5.6e-17 (RHF
+/// water; 0 for UHF and ROHF NH2 and for butane). Direct: 2.0e-15 (butane, one
+/// coordinate against 42; 7.7e-16 at the tight budget, 0 for the small
+/// molecules). Were every element of butane off by the direct bar, a mode at
+/// 100 cm⁻¹ with the mass of one proton would move by about 2e-7 cm⁻¹.
+fn block_bar(eri: EriMode) -> f64 {
+    match eri {
+        EriMode::Incore => 1e-15,
+        _ => 4e-14,
+    }
+}
+
 fn no_second_derivatives() -> bool {
     let order = ferric_integrals::engine::libint_max_deriv_order();
     if order < 2 {
@@ -145,7 +180,7 @@ fn every_hessian_has_the_same_bits_on_every_tier() {
 
 /// A budget of two and a half coordinate sets does not hold the matrices: the
 /// run builds them one atom at a time on disk, by itself, with the ample
-/// run's bits.
+/// run's bits. The CPHF block is pinned to all nine coordinates in both.
 #[test]
 fn a_tight_budget_builds_atom_panels_on_disk() {
     if no_second_derivatives() {
@@ -153,19 +188,19 @@ fn a_tight_budget_builds_atom_panels_on_disk() {
     }
     for kind in [Ref::Rhf, Ref::Uhf, Ref::Rohf] {
         let s = system(kind);
-        let n = s.prep.nbasis();
-        let tight = 8 * 9 * n * n * 5 / 2;
+        let tight = tight_bytes(&s);
+        let run = |bytes: usize| with_cphf_block_for_test(9, || hessian(&s, bytes));
         let what = format!("{kind:?} Hessian at {tight} B");
-        let cut = assert_off_memory_tiers_agree(&what, STORES, || hessian(&s, tight));
+        let cut = assert_off_memory_tiers_agree(&what, STORES, || run(tight));
         let _g = policy_lock();
-        let (auto, placed) = placed_under(StoragePolicy::Auto, || hessian(&s, tight));
+        let (auto, placed) = placed_under(StoragePolicy::Auto, || run(tight));
         assert!(
             placed
                 .iter()
                 .any(|p| p.what == FIRST_ORDER_LABELS[0] && p.tier == Tier::Disk),
             "{what}: {placed:?}"
         );
-        let (ample, placed) = placed_under(StoragePolicy::Auto, || hessian(&s, 1 << 30));
+        let (ample, placed) = placed_under(StoragePolicy::Auto, || run(1 << 30));
         assert!(placed.is_empty(), "{placed:?}");
         for (label, h) in [("disk", &cut), ("auto", &auto)] {
             assert!(
@@ -173,6 +208,76 @@ fn a_tight_budget_builds_atom_panels_on_disk() {
                     .zip(&ample)
                     .all(|(a, b)| a.to_bits() == b.to_bits()),
                 "{what}, {label}: differs from the ample run"
+            );
+        }
+    }
+}
+
+/// Largest absolute difference of two Hessians, Eh/bohr^2.
+fn largest_difference(a: &[f64], b: &[f64]) -> f64 {
+    a.iter()
+        .zip(b)
+        .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()))
+}
+
+/// The two exact J/K routes of the CPHF. The in-core store screens nothing; the
+/// direct pass screens the densities of a block together.
+const ROUTES: [EriMode; 2] = [EriMode::Incore, EriMode::Direct];
+
+/// The CPHF of `s` runs on `eri`: it uses the store its bounds carry.
+fn assert_route(s: &Sys, eri: EriMode) {
+    let stored = store_for(&s.bounds, &s.prep).unwrap().is_some();
+    assert_eq!(stored, eri == EriMode::Incore, "{eri:?} was not taken");
+}
+
+/// The same tight budget with the CPHF block left to it: one coordinate per
+/// J/K pass instead of nine, so the last digits of the response move.
+#[test]
+fn a_tight_budget_moves_the_hessian_at_rounding_only() {
+    if no_second_derivatives() {
+        return;
+    }
+    for eri in ROUTES {
+        for kind in [Ref::Rhf, Ref::Uhf, Ref::Rohf] {
+            let s = converged(kind, molecule(kind), eri);
+            assert_route(&s, eri);
+            let _g = policy_lock();
+            let run = |bytes: usize| placed_under(StoragePolicy::Auto, || hessian(&s, bytes)).0;
+            let diff = largest_difference(&run(tight_bytes(&s)), &run(1 << 30));
+            eprintln!("{kind:?} {eri:?}: tight against ample budget {diff:.3e} Eh/bohr^2");
+            assert!(
+                diff <= block_bar(eri),
+                "{kind:?} {eri:?}: {diff:e} Eh/bohr^2"
+            );
+        }
+    }
+}
+
+/// The comparison of `a_tight_budget_moves_the_hessian_at_rounding_only` on
+/// butane, where the screen drops quartets: the block of a tight budget and one
+/// coordinate at a time, against all 42.
+#[test]
+#[ignore = "about a minute in release"]
+fn the_cphf_block_moves_the_butane_hessian_at_rounding_only() {
+    if no_second_derivatives() {
+        return;
+    }
+    for eri in ROUTES {
+        let mol = Molecule::load_xyz("../../testdata/molecules/alkane_4.xyz").unwrap();
+        let s = converged(Ref::Rhf, mol, eri);
+        assert_route(&s, eri);
+        let _g = policy_lock();
+        let run = |bytes: usize| placed_under(StoragePolicy::Auto, || hessian(&s, bytes)).0;
+        let ample = run(1 << 30);
+        let n = s.prep.nbasis();
+        let tight = run(8 * 3 * s.mol.atoms.len() * n * n * 5 / 2);
+        let one = with_cphf_block_for_test(1, || run(1 << 30));
+        for (label, h) in [("tight budget", &tight), ("one coordinate", &one)] {
+            let diff = largest_difference(h, &ample);
+            eprintln!("butane {eri:?}, {n} functions, {label}: {diff:.3e} Eh/bohr^2");
+            assert!(
+                diff <= block_bar(eri),
+                "{eri:?} {label}: {diff:e} Eh/bohr^2"
             );
         }
     }

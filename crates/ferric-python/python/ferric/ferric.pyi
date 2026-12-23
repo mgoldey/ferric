@@ -6987,13 +6987,13 @@ def run_rimp2(
     reference_file: str | None = None,
     orbitals: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
     reference_energy: float | None = None,
-    reference: str | None = None,
     scf_ri_k_local: float | None = None,
     mask_certificate: bool | None = None,
     f12_cabs: BasisSet | None = None,
     f12_gamma: float | None = None,
     f12_df_aux: BasisSet | None = None,
     f12_geminal: Literal["slater", "stg-6g"] | None = None,
+    reference: str | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     `f12_cabs` (a BasisSet, e.g. ``ferric.basis("cc-pvdz-f12-optri")``) adds the
@@ -7790,8 +7790,8 @@ def run_rs_mp2_rpa(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     rings: str | None = None,
-    n_quad: int | None = None,
     scf_ri_k_local: float | None = None,
+    n_quad: int | None = None,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
 
@@ -8961,8 +8961,8 @@ def run_u_pdep_rpa(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
-    energy_only: bool = False,
     scf_ri_k_local: float | None = None,
+    energy_only: bool = False,
 ) -> PdepRpaResult:
     """Open-shell PDEP-RPA (U-PDEP-RPA): the RPA correlation energy from the
     spin-summed dielectric eps = I + Pi_alpha + Pi_beta, on a UHF reference
@@ -12203,7 +12203,10 @@ def exact_mo_pass(
     ...
 
 def exact_mo_pass_elems(
-    nbas: int, held: int, rest: list[tuple[int, list[tuple[int, int]]]], keep: bool = True
+    nbas: int,
+    held: int,
+    rest: list[tuple[int, list[tuple[int, int]]]],
+    keep: bool = True,
 ) -> int:
     """f64 ``exact_mo_pass`` holds at its widest for ``held`` orbitals ``a``,
     ``rest`` the counts ``(q, [(p, r), ...])``, without the AO panels;

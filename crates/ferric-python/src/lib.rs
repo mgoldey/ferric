@@ -107,6 +107,7 @@ mod tensor_plan;
 use cdft::*;
 use conformers::*;
 use dft::*;
+use dist_rpa::*;
 use gamma::*;
 use geometry::*;
 use gw::*;
@@ -2218,7 +2219,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lowdin_charges, m)?)?;
     m.add_function(wrap_pyfunction!(run_drpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_drpa_scan, m)?)?;
-    m.add_function(wrap_pyfunction!(dist_rpa::run_drpa_distributed, m)?)?;
+    m.add_function(wrap_pyfunction!(run_drpa_distributed, m)?)?;
     m.add_function(wrap_pyfunction!(run_rpax, m)?)?;
     m.add_function(wrap_pyfunction!(run_linlccd, m)?)?;
     m.add_function(wrap_pyfunction!(tune_omega, m)?)?;

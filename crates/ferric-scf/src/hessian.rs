@@ -3805,7 +3805,11 @@ struct CphfSolution {
 /// [`ferric_core::memory::warn_width_collapsed`]. Never reads the thread count.
 /// Each coordinate runs the same PCG recurrence at any width; the exact J/K
 /// pass screens the block's densities together, so the width moves the
-/// response only at J/K rounding (`*_cphf_block_matches_one_coordinate_blocks`).
+/// response only at J/K rounding (`*_cphf_block_matches_one_coordinate_blocks`),
+/// and with it the Hessian: by at most 2.0e-15 Eh/bohr² between 1 and all 42
+/// coordinates of butane in 6-31G (`tests/hessian_store_tiers.rs`). A screen
+/// that ignores the densities would make the width inert, but computes more
+/// quartets, and more so for longer chains. The width is in the run record.
 ///
 /// Under MPI the width is agreed over `ctx`: it sets how many lockstep
 /// blocks, so how many J/K collectives, the CPHF runs, and each rank's budget
@@ -3824,7 +3828,10 @@ fn cphf_block(
     use crate::rank_agree::{agree_ok, agree_plan, fault_point, stage::CPHF_BLOCK};
     use ferric_core::memory::pool;
     let unit = (2 * per_coord * nbf * nbf * std::mem::size_of::<f64>()).max(1);
-    let full = (band_bytes / unit).clamp(1, ncoord.max(1));
+    let fits = |bytes: usize| (bytes / unit).clamp(1, ncoord.max(1));
+    let full = CPHF_BLOCK_PIN
+        .with(std::cell::Cell::get)
+        .map_or_else(|| fits(band_bytes), |w| w.clamp(1, ncoord.max(1)));
     let free = pool::global_available_bytes();
     let mine = free.map_or(full, |a| full.min(a / unit).max(1));
     // The narrowest rank's width (exact in f64: at most the coordinate count).
@@ -3842,14 +3849,7 @@ fn cphf_block(
             )?,
         ),
     };
-    if width < full {
-        ferric_core::memory::choices::record_changed(
-            "cphf-block",
-            format!("{width} coordinates per lockstep block"),
-            ferric_core::memory::resolve_numeric_budget(None),
-            format!("the free memory does not hold {full}"),
-        );
-    }
+    record_cphf_block(width, full, fits(crate::reduce::DEFAULT_BAND_BYTES));
     if width == 1 && full > 1 {
         ferric_core::memory::warn_width_collapsed(
             CPHF_BLOCK_PLANE,
@@ -3860,6 +3860,47 @@ fn cphf_block(
         );
     }
     Ok((width, charge))
+}
+
+/// Put the lockstep block `width` in the run record: the budget chose `full`
+/// coordinates, and an ample one chooses `ample`. The width moves the response
+/// at J/K rounding, so a run that differs in its last digits can be traced to it.
+fn record_cphf_block(width: usize, full: usize, ample: usize) {
+    use ferric_core::memory::choices;
+    const SITE: &str = "cphf-block";
+    let chosen = format!("{width} coordinates per lockstep block");
+    let budget = ferric_core::memory::resolve_numeric_budget(None);
+    if width < full {
+        let why = format!("the free memory does not hold {full}");
+        choices::record_changed(SITE, chosen, budget, why);
+    } else if width < ample {
+        let why = format!("the J/K share of the budget does not hold {ample}");
+        choices::record_narrowed(SITE, chosen, budget, why);
+    } else {
+        choices::record(SITE, chosen, budget);
+    }
+}
+
+thread_local! {
+    /// [`with_cphf_block_for_test`]'s width on this thread.
+    static CPHF_BLOCK_PIN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with `width` coordinates per CPHF lockstep block on this thread
+/// (capped at the coordinate count), whatever the budget gives. Test hook:
+/// the width follows the budget and moves the response at J/K rounding, so a
+/// test of what else the budget moves pins it. Restored when `f` returns or
+/// unwinds.
+#[doc(hidden)]
+pub fn with_cphf_block_for_test<R>(width: usize, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CPHF_BLOCK_PIN.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(CPHF_BLOCK_PIN.with(|c| c.replace(Some(width))));
+    f()
 }
 
 /// PySCF `cphf.solve_withs1` for every coordinate, with conjugate gradient in

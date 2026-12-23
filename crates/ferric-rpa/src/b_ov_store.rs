@@ -385,10 +385,14 @@ fn stored_plan(
     let ao_budget = budget.saturating_sub(plan.peak_bytes()).max(1);
     {
         use ferric_core::memory::{choices, resolve_numeric_budget, BudgetSource};
-        const SITE: &str = "rpa-frequency-panel";
+        const SITE: &str = crate::energy::FREQUENCY_PANEL_SITE;
         let numeric = resolve_numeric_budget(config.memory_budget_bytes);
         let chosen = format!("panels of {width} of {nov} occupied-virtual columns");
-        if numeric.source == BudgetSource::Nominal && !in_core_fits {
+        // Panels of whole blocks of the sum over them move no bit.
+        let block = crate::sternheimer::SYRK_SUM_BLOCK;
+        if width >= nov || width.is_multiple_of(block) {
+            choices::record(SITE, chosen, numeric);
+        } else if numeric.source == BudgetSource::Nominal && !in_core_fits {
             let why = format!(
                 "the full-width loop needs {:.3} GB, more than the {:.3} GB budget",
                 in_core_need as f64 / 1e9,
@@ -396,7 +400,8 @@ fn stored_plan(
             );
             choices::record_changed(SITE, chosen, numeric, why);
         } else {
-            choices::record(SITE, chosen, numeric);
+            let why = format!("its panels are not whole blocks of {block} columns");
+            choices::record_narrowed(SITE, chosen, numeric, why);
         }
     }
     Ok(StoredPlan {
