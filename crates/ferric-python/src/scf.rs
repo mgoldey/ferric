@@ -1185,10 +1185,8 @@ pub(crate) fn scf_gradient_config(
         ferric_scf::rhf::validate_fock_hook(config)
             .map_err(|e| crate::errors::input_err_msg(&e, format!("{who}: {e}")))?;
     }
-    if matches!(kind, ScfGradientKind::Rhf) {
-        if config.symmetry || config.irrep_nelec.is_some() {
-            return refuse("symmetry=True / irrep_nelec (the result lives in the symmetry frame)");
-        }
+    if matches!(kind, ScfGradientKind::Rhf) && (config.symmetry || config.irrep_nelec.is_some()) {
+        return refuse("symmetry=True / irrep_nelec (the result lives in the symmetry frame)");
     }
     let preflight = match kind {
         ScfGradientKind::Rhf => ferric_scf::gradient::preflight_cosx_restricted(config),

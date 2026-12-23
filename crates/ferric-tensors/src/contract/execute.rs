@@ -330,7 +330,7 @@ impl<'a, 'p> Run<'_, 'a, 'p> {
         let rows = match self.tensor(k)? {
             Tensor::Memory(_) => return bad(format!("operand {k} has no panels")),
             Tensor::Stored(s) => {
-                let s: &'a PanelStore = *s; // outlives this borrow of `self`
+                let s: &'a PanelStore = s; // outlives this borrow of `self`
                 s.load(r0, n)?
             }
             Tensor::Recomputed(p) => {
