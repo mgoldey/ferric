@@ -205,7 +205,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         (
             "certificate converged cosx_final_pass df_guess dispersion_model "
             "e_dispersion e_scf e_xc energy exit_reason fock_hooked guess_basis iterations "
-            "one_step_energy_drop precision ri_j_precision ri_k_precision rsh_lr "
+            "n_dropped n_retained one_step_energy_drop precision "
+            "ri_j_precision ri_k_precision rsh_lr "
             "stationarity_tol total_energy volume_ratios"
         ),
         "density mo_coefficients orbital_energies gradient",
@@ -383,7 +384,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "density_matrix density_second_moment dipole dressed_eigenvectors "
             "e_rpa e_rpa_dft_diag e_singles eigenpotentials eigensolver_converged "
             "eigenvalues_freq eigenvalues_static electric_field esp_atoms "
-            "esp_points esp_surface hirshfeld_charges inv_dielectric_freq "
+            "esp_points esp_surface hirshfeld_charges "
+            "hirshfeld_fallback_atoms inv_dielectric_freq "
             "lowdin_charges mo_coeffs mulliken_charges n_eigenpotentials "
             "orbital_centers orbital_energies orbital_spreads property_gaps "
             "property_warnings quad_freqs quad_weights resp_charges rhf_energy "
@@ -396,7 +398,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "QmmmOptimizeResult": _s("certificate converged energy steps"),
     "QmmmResult": _s("certificate converged e_pol energy iterations mm_energy"),
     "QmmmSystem": _s(""),
-    "RaggedStore": _s("n_rows panel_rows tier total"),
+    "RaggedStore": _s("io_calls n_rows panel_rows tier total"),
     "RangeTerms": _s("dmp2 e_mp2 e_os e_ss e_ss_split ring"),
     "Residency": _s("panel_rows tier"),
     "ResponseModes": _s(
@@ -410,7 +412,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "certificate computed_quartets conv_thresholds converged "
             "convergence_summary cosx_final_pass df_guess energy exit_reason final_de "
             "final_diis_err_max final_dp_max final_dp_rms guess_basis "
-            "iterations one_step_energy_drop precision ri_j_precision "
+            "iterations n_dropped n_retained one_step_energy_drop "
+            "precision ri_j_precision "
             "ri_k_precision stationarity_tol total_energy unmet_criteria"
         ),
         "density mo_coefficients orbital_energies gradient",
@@ -492,7 +495,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "UhfResult": _s(
         (
             "certificate computed_quartets converged cosx_final_pass energy "
-            "guess_basis iterations one_step_energy_drop precision "
+            "guess_basis iterations n_dropped n_retained "
+            "one_step_energy_drop precision "
             "stationarity_tol total_energy"
         ),
         (
