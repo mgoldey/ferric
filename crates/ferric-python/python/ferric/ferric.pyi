@@ -5495,7 +5495,7 @@ def run_rhf(
     gc_kernel: Literal["auto", "off"] | None = None,
     df_guess: bool | None = None,
     ri_k_local: float | None = None,
-    ri_k_local_aux: bool = False,
+    ri_k_local_aux: bool | None = None,
 ) -> RhfResult:
     """Closed-shell Restricted Hartree-Fock.
 
@@ -5543,14 +5543,14 @@ def run_rhf(
     run_uhf, run_rohf, run_dft, run_uks and run_roks; a value outside the
     range raises ValueError.
 
-    ri_k_local_aux=True (default False: FERRIC_RI_K_LOCAL_AUX, then off; the
+    ri_k_local_aux=True (default None: FERRIC_RI_K_LOCAL_AUX, then off; the
     CLI's [scf] ri_k_local_aux), with ri_k_local set, also fits each group of
     density vectors with nearby auxiliary functions only, on molecules
     extended enough for it to pay. Half of ri_k_local then bounds the
     truncation of the density and half is held against a measured estimate of
     the fit's loss, not a proven bound. Same kwarg on run_uhf, run_rohf,
     run_dft, run_uks, run_roks and run_ksdft; True without a tolerance raises
-    ValueError.
+    ValueError. Gradients use the global fit.
 
     df_guess=None | True | False (the CLI's [scf] df_guess) runs a
     density-fitted SCF on def2-universal-jkfit first and starts the exact SCF
@@ -5752,7 +5752,7 @@ def run_rhf(
     gc_kernel: Literal["auto", "off"] | None = None,
     df_guess: Literal[False] | None = None,
     ri_k_local: float | None = None,
-    ri_k_local_aux: bool = False,
+    ri_k_local_aux: bool | None = None,
 ) -> SymmetricRhfResult:
     """Closed-shell RHF on the symmetrized geometry (symmetry=True)."""
     ...
@@ -5798,7 +5798,7 @@ def run_uhf(
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
     ri_k_local: float | None = None,
-    ri_k_local_aux: bool = False,
+    ri_k_local_aux: bool | None = None,
 ) -> UhfResult:
     """Unrestricted Hartree-Fock (open-shell). with_gradient=True: the
     analytic gradient in result.gradient() under run_rhf's rules (a
@@ -5890,7 +5890,7 @@ def run_rohf(
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
     ri_k_local: float | None = None,
-    ri_k_local_aux: bool = False,
+    ri_k_local_aux: bool | None = None,
 ) -> UhfResult:
     """Restricted Open-Shell Hartree-Fock. with_gradient=True: the analytic
     gradient in result.gradient() under run_rhf's rules (a fock_hook needs
@@ -5962,7 +5962,7 @@ def run_uks(
     gc_kernel: Literal["auto", "off"] | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
-    ri_k_local_aux: bool = False,
+    ri_k_local_aux: bool | None = None,
 ) -> UhfResult:
     """Unrestricted Kohn-Sham (open-shell DFT): solve_uhf with RhfConfig.xc set,
     the route the CLI takes for kind="ksdft" on an open-shell molecule.
@@ -6040,7 +6040,7 @@ def run_roks(
     gc_kernel: Literal["auto", "off"] | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
-    ri_k_local_aux: bool = False,
+    ri_k_local_aux: bool | None = None,
 ) -> UhfResult:
     """Restricted open-shell Kohn-Sham: solve_rohf with RhfConfig.xc set, the
     route the CLI takes for kind="rohf" with [dft] functional.
@@ -7644,7 +7644,7 @@ def run_dft(
     rsh_sr_ace: int | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
-    ri_k_local_aux: bool = False,
+    ri_k_local_aux: bool | None = None,
 ) -> DftResult:
     """Kohn-Sham DFT (closed-shell).
 
@@ -7880,7 +7880,7 @@ def run_dft(
     rsh_sr_ace: int | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
-    ri_k_local_aux: bool = False,
+    ri_k_local_aux: bool | None = None,
 ) -> SymmetricRhfResult:
     """Point-group-blocked closed-shell RKS (see the ``symmetry=True``
     paragraph of the DftResult overload). Same density-fitting defaults:
@@ -7980,7 +7980,7 @@ def run_dft(
     rsh_sr_ace: int | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
-    ri_k_local_aux: bool = False,
+    ri_k_local_aux: bool | None = None,
 ) -> DftResult | SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...
@@ -8040,7 +8040,7 @@ def run_ksdft(
     relativistic: Literal["x2c1e"] | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
-    ri_k_local_aux: bool = False,
+    ri_k_local_aux: bool | None = None,
 ) -> DftResult:
     """Kohn-Sham DFT (closed-shell). Alias of run_dft (same grid_* kwargs,
     grid_weight_cut included).
@@ -8094,7 +8094,7 @@ def run_ksdft(
     relativistic: Literal["x2c1e"] | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
-    ri_k_local_aux: bool = False,
+    ri_k_local_aux: bool | None = None,
 ) -> SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...
@@ -8131,7 +8131,7 @@ def run_ksdft(
     relativistic: Literal["x2c1e"] | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
     ri_k_local: float | None = None,
-    ri_k_local_aux: bool = False,
+    ri_k_local_aux: bool | None = None,
 ) -> DftResult | SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...

@@ -616,7 +616,7 @@ pub struct RhfConfig {
     /// ([`crate::df_k_nearby`]), at the same tolerance, on molecules extended
     /// enough for it to pay. `false` (the default) leaves it to
     /// `FERRIC_RI_K_LOCAL_AUX`, then off.
-    pub ri_k_local_aux: bool,
+    pub ri_k_local_aux: Option<bool>,
     /// How the direct four-centre J/K builds digest each quartet block
     /// ([`crate::quartet_scatter::JkDigest`]): the SCF's, and, through the
     /// record the SCF leaves on its bounds, the Newton, stability and
@@ -724,7 +724,7 @@ impl Default for RhfConfig {
             k_builder_route: Default::default(),
             gc_rotation: None,
             ri_k_local: None,
-            ri_k_local_aux: false,
+            ri_k_local_aux: None,
             jk_digest: None,
             gc_kernel: None,
             relativistic: None,
@@ -829,7 +829,7 @@ impl RhfConfig {
     /// Set [`ri_k_local_aux`](Self::ri_k_local_aux).
     #[must_use]
     pub fn with_ri_k_local_aux(mut self, on: bool) -> Self {
-        self.ri_k_local_aux = on;
+        self.ri_k_local_aux = Some(on);
         self
     }
 

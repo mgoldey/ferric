@@ -319,7 +319,7 @@ pub(crate) struct DfKRequest {
     /// `[scf] ri_k_local_aux`: K by nearby auxiliary fits
     /// ([`crate::df_k_nearby`]) at that tolerance, else
     /// `FERRIC_RI_K_LOCAL_AUX`, else off.
-    pub ri_k_local_aux: bool,
+    pub ri_k_local_aux: Option<bool>,
     /// The run will ask this builder for response K too
     /// ([`crate::rhf::RhfConfig::builds_response_k`]).
     pub response: bool,
@@ -333,7 +333,7 @@ impl DfKRequest {
             precision,
             gc_rotation: None,
             ri_k_local: None,
-            ri_k_local_aux: false,
+            ri_k_local_aux: None,
             response: false,
         }
     }
@@ -690,7 +690,13 @@ fn nearby_k(
     thresh: f64,
     k: DfKRequest,
 ) -> Result<Option<crate::df_k_nearby::NearbyK>, FerricError> {
-    let tol = crate::df_k_nearby::resolve_nearby_tol(k.ri_k_local_aux, k.ri_k_local)?;
+    // Every rank resolves the setting (the variables may differ between them):
+    // one vote, so a bad value on one rank fails on all of them.
+    let tol = ferric_core::rank_agree::agree_ok(
+        ctx,
+        crate::df_k_nearby::resolve_nearby_tol(k.ri_k_local_aux, k.ri_k_local),
+        "nearby-aux RI-K tolerance",
+    )?;
     let Some(tol) = tol else { return Ok(None) };
     if ctx.size > 1
         || k.response

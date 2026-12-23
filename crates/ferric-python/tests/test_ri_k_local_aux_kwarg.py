@@ -44,6 +44,15 @@ def test_it_needs_a_tolerance(name):
         run(name, ri_k_local_aux=True)
 
 
+def test_false_turns_it_off_whatever_the_variable_holds(monkeypatch):
+    monkeypatch.setenv("FERRIC_RI_K_LOCAL_AUX", "1")
+    monkeypatch.delenv("FERRIC_RI_K_LOCAL", raising=False)
+    # Left to the variable, it is on and lacks a tolerance.
+    with pytest.raises(Exception, match="ri_k_local_aux"):
+        run("run_rhf")
+    run("run_rhf", ri_k_local_aux=False)
+
+
 def test_a_small_molecule_keeps_its_route():
     local = run("run_rhf", ri_k_local=1e-6)
     assert run("run_rhf", ri_k_local=1e-6, ri_k_local_aux=True) == local

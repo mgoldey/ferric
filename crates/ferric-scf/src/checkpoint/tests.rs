@@ -1221,7 +1221,10 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
             s.config.ri_k_local = Some(if inherited == Some(1e-6) { 1e-5 } else { 1e-6 });
         }),
         ("ri_k_local_aux", Route, |s| {
-            s.config.ri_k_local_aux = !s.config.ri_k_local_aux;
+            // The setting the unset baseline does not resolve to, whatever the
+            // variables this process inherited.
+            let inherited = crate::df_k_nearby::resolve_nearby_tol(None, None);
+            s.config.ri_k_local_aux = Some(!matches!(inherited, Ok(Some(_))));
         }),
         ("jk_digest", Route, |s| {
             // The digest the unset baseline does not resolve to, whatever
@@ -1437,7 +1440,7 @@ fn each_identity_mismatch_is_one_named_error_or_the_documented_guess_outcome() {
 fn off_default_lr_route() -> Scenario {
     let mut s = Scenario::water(Spin::Restricted);
     s.config.ri_k_local = Some(1e-6);
-    s.config.ri_k_local_aux = true;
+    s.config.ri_k_local_aux = Some(true);
     s.config.rsh_lr_exchange = crate::RshLrExchange::Cosx;
     s.config.rsh_lr_anchor = Some(crate::RshLrAnchor::default());
     s.config.rsh_sr_ace = Some(3);
@@ -2325,7 +2328,7 @@ fn every_scf_path_environment_variable_is_classified() {
     // defaults, so they are set here.)
     let mut s = iodomethane();
     s.config.ri_k_local = Some(1e-6);
-    s.config.ri_k_local_aux = true;
+    s.config.ri_k_local_aux = Some(true);
     let identity = ScfIdentity::new(&s.mol, &s.basis, s.spin, &s.op, &s.config).unwrap();
     for (variable, field) in ENV_RECORDED_AS_FIELD {
         assert!(

@@ -546,12 +546,12 @@ fn ri_k_local_value(config: Option<f64>) -> String {
 /// The recorded `ri_k_local_aux`: `on` when the config or
 /// `FERRIC_RI_K_LOCAL_AUX` asks for nearby auxiliary fits, else `off`. A
 /// setting the SCF refuses keeps the variable's raw text.
-fn ri_k_local_aux_value(aux: bool, tol: Option<f64>) -> String {
+fn ri_k_local_aux_value(aux: Option<bool>, tol: Option<f64>) -> String {
     match crate::df_k_nearby::resolve_nearby_tol(aux, tol) {
         Ok(Some(_)) => "on".into(),
         Ok(None) => "off".into(),
         Err(_) => format!(
-            "refused: {aux} {}",
+            "refused: {aux:?} {}",
             std::env::var("FERRIC_RI_K_LOCAL_AUX").unwrap_or_default()
         ),
     }

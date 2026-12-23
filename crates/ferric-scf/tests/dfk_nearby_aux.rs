@@ -16,7 +16,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::df_k_nearby::{resolve_nearby_tol, NearbyK};
 use ferric_scf::df_pair::local::{
-    override_local_force_for_test, override_local_untruncated_for_test, pivoted_cholesky_of_factor,
+    override_local_force_for_test, override_local_tol_for_test,
+    override_local_untruncated_for_test, pivoted_cholesky_of_factor,
 };
 use ferric_scf::df_pair::PairMajor;
 use ferric_scf::options::AuxBasis;
@@ -64,8 +65,10 @@ fn system_of(xyz: &str, multiplicity: usize) -> System {
     }
 }
 
-/// The dense K of the global fit (no pair screened).
+/// The dense K of the global fit (no pair screened), whatever
+/// `FERRIC_RI_K_LOCAL` this process inherited.
 fn dense_k(s: &System, c: &Array2<f64>) -> Array2<f64> {
+    let _t = override_local_tol_for_test(None);
     let op = Operator::coulomb();
     let v = ferric_integrals::threeindex::coulomb_metric_2c(op, &s.dfbs).unwrap();
     let linv = ferric_core::linalg::cholesky_inverse_lower(&v).unwrap();
@@ -151,7 +154,11 @@ fn a_smaller_domain_only_removes_exchange() {
     let lost = trace(&p, &left);
     assert!(lost > 1e-7 && lost <= 5e-4, "lost {lost:e}, {r:?}");
     assert!(lowest(&got) >= -noise, "indefinite K");
-    assert!(lowest(&left) >= -noise, "K exceeds the global fit");
+    let low = lowest(&left);
+    assert!(
+        low >= -noise,
+        "K exceeds the global fit: {low:e}, noise {noise:e}"
+    );
 }
 
 /// The energy lost is within the tolerance, and within the two parts the
@@ -264,6 +271,28 @@ fn the_nearby_k_does_not_depend_on_threads_or_memory() {
     assert!(off <= 1e-12 * max_abs(&one), "one byte: off by {off:e}");
 }
 
+/// Metric blocks and factors together stay within their third of the memory
+/// charged, whatever the budget; what does not fit is formed where it is read.
+#[test]
+fn kept_metric_data_stays_within_its_share_of_the_budget() {
+    let s = system(&chain(6));
+    let c = banded_factor(s.obs.nbasis(), 30, 6.0);
+    let run = |budget: usize| {
+        let mut k = nearby(&s, 1e-5, budget);
+        let m = nearby_k(&mut k, &c, 2);
+        (m, k.report())
+    };
+    let (all, free) = run(usize::MAX);
+    for part in [3, 10, 100] {
+        let budget = free.fit_bytes / part;
+        let (m, r) = run(budget);
+        assert!(r.reserved_bytes <= budget, "{r:?}");
+        assert!(3 * r.fit_bytes <= r.reserved_bytes, "{r:?}");
+        let off = max_abs(&(&m - &all));
+        assert!(off <= 1e-12 * max_abs(&all), "1/{part}: off by {off:e}");
+    }
+}
+
 /// Two chains 60 Å apart: the exchange lost is the sum of the parts' own, and
 /// no domain reaches across. The 33 vectors of a chain do not fill its groups,
 /// so a group that took vectors of both chains would show.
@@ -302,8 +331,10 @@ fn hartree_fock_energies_lie_above_the_global_fit_by_at_most_the_tolerance() {
     let base = RhfConfig::default()
         .with_density_conv(1e-7)
         .with_df_j_aux(aux())
-        .with_df_k_aux(aux());
+        .with_df_k_aux(aux())
+        .with_ri_k_local_aux(false);
     let tol = 1e-5;
+    let _t = override_local_tol_for_test(None);
     // The chain is shorter than the gate asks for.
     let _f = override_local_force_for_test(true);
     let near = base.clone().with_ri_k_local(tol).with_ri_k_local_aux(true);
@@ -363,7 +394,8 @@ fn second_order_runs_keep_the_global_fit() {
         .with_density_conv(1e-7)
         .with_df_j_aux(AuxBasis::parse(AUX).unwrap())
         .with_df_k_aux(AuxBasis::parse(AUX).unwrap())
-        .with_ri_k_local(1e-3);
+        .with_ri_k_local(1e-3)
+        .with_ri_k_local_aux(false);
     let near = base.clone().with_ri_k_local_aux(true);
     let e = [base, near].map(|cfg| {
         solve_rhf(&ParallelContext::default(), &mol, &s.obs, op, &bounds, &cfg)
@@ -376,7 +408,9 @@ fn second_order_runs_keep_the_global_fit() {
 /// Off unless asked for, and no tolerance is guessed.
 #[test]
 fn the_nearby_fit_needs_the_switch_and_a_tolerance() {
-    assert_eq!(resolve_nearby_tol(false, Some(1e-6)).unwrap(), None);
-    assert_eq!(resolve_nearby_tol(true, Some(1e-6)).unwrap(), Some(1e-6));
-    assert!(resolve_nearby_tol(true, None).is_err());
+    let near = |aux, tol| resolve_nearby_tol(Some(aux), tol);
+    assert_eq!(near(false, Some(1e-6)).unwrap(), None);
+    assert_eq!(near(true, Some(1e-6)).unwrap(), Some(1e-6));
+    let _t = override_local_tol_for_test(None);
+    assert!(near(true, None).is_err());
 }

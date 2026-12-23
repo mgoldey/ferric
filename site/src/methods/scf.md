@@ -509,8 +509,8 @@ the kept-modes one by 7e-14).
 
 Off by default. `[scf] ri_k_local_aux = true` beside `ri_k_local = <tol>`
 (library `RhfConfig::with_ri_k_local_aux`; `FERRIC_RI_K_LOCAL_AUX=1` with
-`FERRIC_RI_K_LOCAL`) also makes the fit local. Without a tolerance it is an
-error. It covers Hartree–Fock and global hybrids, closed and open shell, on one
+`FERRIC_RI_K_LOCAL`) also makes the fit local. `false` turns it off whatever the
+variable holds. Without a tolerance it is an error. It covers Hartree–Fock and global hybrids, closed and open shell, on one
 MPI rank; range-separated hybrids keep the `ri_k_local` route.
 
 **What it does.** Local RI-K still lets every group of density vectors meet
@@ -585,6 +585,13 @@ is as fast at `1e-6` and has the smaller error.
 - **Smoothness.** Moving one water of a 16-water chain by 0.2 Å in 0.02 Å steps
   at `tol = 1e-5` changes the error from 4.05e-7 to 3.96e-7 Ha, with no step
   above 3e-9 Ha.
+- **Forces.** Analytic gradients and Hessians use the global fit, at its cost,
+  on the nearby SCF's density, so they match the nearby energy only to the size
+  of its error. On the 48-water chain (RHF/def2-SVP, `tol = 1e-5`, energy
+  +2.3e-6 Ha) no gradient component moves by more than 1.4e-7 Ha/Bohr from the
+  global fit's. Along one oxygen coordinate, central differences of the two
+  energies differ from the two gradients by amounts 1.6e-7 Ha/Bohr apart.
+  Nothing bounds this; leave the key unset for a tight optimization.
 - **Open shell.** The 16-water chain cation (UKS PBE0, doublet) at
   `tol = 1e-5`: +2.5e-6 Ha, 79 iterations against 73.
 

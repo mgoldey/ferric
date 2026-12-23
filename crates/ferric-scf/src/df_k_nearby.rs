@@ -73,7 +73,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::{for_each_with_engine, EnginePool, DF_ERI_PRECISION};
 use ferric_integrals::operator::Operator;
-use ndarray::{Array2, ArrayView2};
+use ndarray::{s, Array1, Array2, ArrayView2};
 use rayon::prelude::*;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
@@ -140,15 +140,18 @@ static RI_K_LOCAL_AUX: ferric_core::config::ConfigVar<bool> = ferric_core::confi
 };
 
 /// The tolerance of a run's nearby-aux K, `None` when it is off: the config's
-/// `ri_k_local_aux` or `FERRIC_RI_K_LOCAL_AUX` turns it on, and the tolerance
-/// is `ri_k_local`'s ([`crate::df_pair::local::resolve_local_tol`]), without
-/// which it is an error.
-pub fn resolve_nearby_tol(aux: bool, tol: Option<f64>) -> Result<Option<f64>, FerricError> {
-    let on = aux
-        || RI_K_LOCAL_AUX
+/// `ri_k_local_aux`, or when unset `FERRIC_RI_K_LOCAL_AUX`, turns it on, and
+/// the tolerance is `ri_k_local`'s
+/// ([`crate::df_pair::local::resolve_local_tol`]), without which it is an
+/// error.
+pub fn resolve_nearby_tol(aux: Option<bool>, tol: Option<f64>) -> Result<Option<f64>, FerricError> {
+    let on = match aux {
+        Some(on) => on,
+        None => RI_K_LOCAL_AUX
             .get()
             .map(|r| r.value)
-            .map_err(|e| FerricError::General(format!("FERRIC_RI_K_LOCAL_AUX: {e}")))?;
+            .map_err(|e| FerricError::General(format!("FERRIC_RI_K_LOCAL_AUX: {e}")))?,
+    };
     if !on {
         return Ok(None);
     }
@@ -179,6 +182,8 @@ pub struct NearbyReport {
     /// Bytes of stored three-centre integrals, and all bytes reserved.
     pub stored_bytes: usize,
     pub reserved_bytes: usize,
+    /// Bytes of kept metric blocks and factors.
+    pub fit_bytes: usize,
     /// Contractions this build ran: more than one when it had to widen.
     pub passes: usize,
     /// The density was still moving, so the fit was held to `LOOSE` times
@@ -1056,6 +1061,7 @@ impl NearbyK {
         }
         self.report.stored_bytes = self.stored_bytes();
         self.report.reserved_bytes = self.charged;
+        self.report.fit_bytes = self.fit_bytes();
         if direct {
             self.drop_blocks();
         }
@@ -1325,7 +1331,8 @@ impl NearbyK {
     }
 
     /// Compute the metric blocks among the atoms of each of `keys` that are not
-    /// held yet.
+    /// held yet, as far as they take at most half of the metric data's room;
+    /// [`metric_of`](Self::metric_of) forms the others where it reads them.
     fn fetch_metric(&mut self, keys: &[Vec<u32>]) -> Result<(), FerricError> {
         let mut blocks: BTreeSet<(u32, u32)> = BTreeSet::new();
         for key in keys {
@@ -1337,7 +1344,15 @@ impl NearbyK {
                 }
             }
         }
-        let blocks: Vec<(u32, u32)> = blocks.into_iter().collect();
+        let mut held: usize = self.metric.values().map(|v| v.len() * 8).sum();
+        let room = self.fit_room() / 2;
+        let blocks: Vec<(u32, u32)> = blocks
+            .into_iter()
+            .take_while(|&(x, y)| {
+                held += 8 * self.aux[x as usize].len() * self.aux[y as usize].len();
+                held <= room
+            })
+            .collect();
         let made: Vec<std::sync::Mutex<Vec<f64>>> =
             blocks.iter().map(|_| std::sync::Mutex::default()).collect();
         for_each_with_engine(
@@ -1383,14 +1398,18 @@ impl NearbyK {
     }
 
     /// Row-major lower `Λ⁻¹` of the metric of the atoms `key`, in that order.
+    /// A metric with (numerically) dependent functions keeps those that come
+    /// first ([`independent_inverse_lower`]).
     fn factor_of(&self, key: impl Iterator<Item = u32>) -> Result<Array2<f64>, FerricError> {
         let key: Vec<u32> = key.collect();
-        let linv = cholesky_inverse_lower(&self.metric_of(&key))?;
+        let v = self.metric_of(&key)?;
+        let linv = cholesky_inverse_lower(&v).unwrap_or_else(|_| independent_inverse_lower(&v));
         Ok(linv.as_standard_layout().into_owned())
     }
 
     /// The metric of the atoms `key`, in that order.
-    fn metric_of(&self, key: &[u32]) -> Array2<f64> {
+    fn metric_of(&self, key: &[u32]) -> Result<Array2<f64>, FerricError> {
+        let mut eng: Option<Engine> = None;
         let mut at = Vec::with_capacity(key.len());
         let mut n = 0;
         for &x in key {
@@ -1403,7 +1422,18 @@ impl NearbyK {
                 if y > x {
                     continue;
                 }
-                let blk = &self.metric[&(x, y)];
+                let made;
+                let blk = match self.metric.get(&(x, y)) {
+                    Some(b) => b,
+                    None => {
+                        if eng.is_none() {
+                            eng = Some(Engine::new_2center(self.op, &self.dfbs, DF_ERI_PRECISION)?);
+                        }
+                        let eng = eng.as_mut().expect("made above");
+                        made = self.metric_block(eng, x as usize, y as usize);
+                        &made
+                    }
+                };
                 let ny = self.aux[y as usize].len();
                 for (r, row) in blk.chunks(ny).enumerate() {
                     for (c, &val) in row.iter().enumerate() {
@@ -1413,7 +1443,7 @@ impl NearbyK {
                 }
             }
         }
-        v
+        Ok(v)
     }
 
     /// `Z_gᵀ Z_g` over the group's columns (lower triangle in row-major
@@ -1593,6 +1623,37 @@ fn budget_cut(errors: impl Iterator<Item = f64>, budget: f64) -> (f64, f64) {
     (cut, sum)
 }
 
+/// Smallest squared norm, relative to its own, of what a function adds to those
+/// before it that [`independent_inverse_lower`] keeps.
+const DEPENDENT: f64 = 1e-12;
+
+/// `X`, lower triangular, for a metric `v` whose Cholesky factor breaks down:
+/// Gram-Schmidt in the metric, where a function that depends on those before it
+/// gets a zero row. `Xᵀ X` fits in the span of the rest, and the leading rows
+/// are the factor of the leading functions, as for `Λ⁻¹`.
+fn independent_inverse_lower(v: &Array2<f64>) -> Array2<f64> {
+    let n = v.nrows();
+    let mut x = Array2::<f64>::zeros((n, n));
+    for j in 0..n {
+        let vj = v.slice(s![..j, j]);
+        let mut row = Array1::<f64>::zeros(j);
+        let mut left = v[(j, j)];
+        if j > 0 {
+            let done = x.slice(s![..j, ..j]);
+            let c = done.dot(&vj);
+            left -= c.dot(&c);
+            row = -done.t().dot(&c);
+        }
+        if left <= DEPENDENT * v[(j, j)] {
+            continue;
+        }
+        let scale = 1.0 / left.sqrt();
+        x.slice_mut(s![j, ..j]).assign(&(row * scale));
+        x[(j, j)] = scale;
+    }
+    x
+}
+
 /// `z ← Λ⁻¹ z` for the columns of `z` (`n` rows), `linv` the row-major lower
 /// `Λ⁻¹`, of which the leading `n × n` part is read. Row `p` of the result
 /// reads the first `p + 1` rows only.
@@ -1665,6 +1726,34 @@ mod tests {
             partners[b as usize].push((a, id as u32));
         }
         assert_eq!(pieces(&partners), [0, 1, 0, 1, 0, 5]);
+    }
+
+    /// With a function that repeats a mix of others, the factor still whitens
+    /// the rest and reproduces the metric, and its leading rows are the factor
+    /// of the leading functions.
+    #[test]
+    fn a_dependent_function_is_left_out_of_the_fit() {
+        let (n, dep) = (12, 7);
+        // An SPD metric, then row and column `dep` = f1 - 2 f4.
+        let m = Array2::from_shape_fn((n, n), |(i, j)| ((3 * i + 7 * j * j) % 11) as f64 - 5.0);
+        let spd = m.dot(&m.t()) + Array2::<f64>::eye(n) * 3.0;
+        let mut t = Array2::<f64>::eye(n);
+        t[(dep, dep)] = 0.0;
+        (t[(dep, 1)], t[(dep, 4)]) = (1.0, -2.0);
+        let v = t.dot(&spd).dot(&t.t());
+        let x = independent_inverse_lower(&v);
+        assert!(x.row(dep).iter().all(|&a| a == 0.0));
+        let mut one = Array2::<f64>::eye(n);
+        one[(dep, dep)] = 0.0;
+        let max = |a: Array2<f64>| a.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        assert!(max(x.dot(&v).dot(&x.t()) - one) < 1e-10);
+        assert!(max(v.dot(&x.t()).dot(&x).dot(&v) - &v) < 1e-9);
+        let lead = independent_inverse_lower(&v.slice(s![..9, ..9]).to_owned());
+        assert_eq!(lead, x.slice(s![..9, ..9]));
+        // On a positive definite metric it is the Cholesky one.
+        assert!(
+            max(independent_inverse_lower(&spd) - cholesky_inverse_lower(&spd).unwrap()) < 1e-10
+        );
     }
 
     /// Nothing over the budget is dropped, equal errors stay or go together,
