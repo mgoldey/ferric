@@ -655,7 +655,8 @@ fn flat(x: &mut ArrayD<f64>) -> &mut [f64] {
 }
 
 /// `(ia|jb)` at `[(i,j)][(a,b)]`, kept at `at`: one GEMM image `[i,a,j,b]` per
-/// panel (whole `i`), gathered into the panel's rows.
+/// block of `i` inside a panel (whole `i`; the panels follow the shape), gathered
+/// into the panel's rows.
 fn driver_store(
     b_ov: &ArrayD<f64>,
     (no, nv): (usize, usize),

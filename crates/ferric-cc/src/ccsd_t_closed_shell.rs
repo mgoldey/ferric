@@ -168,12 +168,12 @@
 //! pair `a<=b`, which runs its `c = b..nv` triples serially, their raw-`W`
 //! GEMMs batched `nc` values of `c` at a time (`raw_w_batch`: M or N grows to
 //! `nc·2·no`, `nc·no²` or `nc·no`, the contraction length and every element's
-//! dot product stay those of the per-`c` GEMMs, so `nc` never moves a bit).
-//! `nc` is the widest that keeps `min(jobs, MIN_BAND_JOBS)` jobs in the band
-//! and the job's raw blocks within `RAW_BATCH_BYTES` (`job_shape`), so the
-//! per-triple fold reads them from cache; the reduction is the
-//! spin-orbital sibling's chunk-then-collect-then-serial-fold idiom: band
-//! and `nc` are pure functions of `(no, nv)` and the byte budget (never
+//! dot product stay those of the per-`c` GEMMs). `nc` is a function of the shape
+//! ([`t_c_batch_width`]) that keeps the job's raw blocks within `RAW_BATCH_BYTES`,
+//! so the per-triple fold reads them from cache; a batch is a block of the grid of
+//! `c`, and `ovvv` panels hold whole batches, so the budget moves no GEMM. The
+//! reduction is the spin-orbital sibling's chunk-then-collect-then-serial-fold
+//! idiom: the band is a pure function of `(no, nv)` and the byte budget (never
 //! `rayon::current_num_threads()`), every GEMM runs on one BLAS thread, and job
 //! partials are folded serially in ascending `(a,b)` order, so the result is
 //! bit-identical at any thread count (asserted by
@@ -192,6 +192,7 @@ use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
+use ferric_tensors::grid::Grid;
 use ferric_tensors::store::decide_tier_dependent;
 use ferric_tensors::store::{storage_policy, PanelStore, Panels, Residency, StoragePolicy, Tier};
 use ferric_tensors::Tensor;
@@ -299,10 +300,8 @@ fn small_block_bytes(no: usize, nv: usize) -> usize {
         .saturating_mul(8)
 }
 
-/// `(a,b)` jobs a band keeps in flight before the `c` batch may widen: the
-/// batch only grows while the band still holds this many jobs (or every
-/// job), so wider GEMMs never cost the rayon band its parallelism. A fixed
-/// count, not the thread count, so the decomposition stays deterministic.
+/// `(a,b)` jobs kept in flight before an `ovvv` panel on disk may widen. A fixed
+/// count, not the thread count, so the panels stay deterministic.
 const MIN_BAND_JOBS: usize = 64;
 
 /// Bytes of raw `W` blocks one job keeps between its batched GEMMs and the
@@ -311,25 +310,27 @@ const MIN_BAND_JOBS: usize = 64;
 /// reads them from DRAM, which cost more than the wider GEMMs saved. On
 /// benzene/cc-pVDZ (no=15, nv=93, 2 threads) the triples loop took 18.5 s at
 /// nc=1, 15.7 s at nc=4 and 8, 16.4 s at nc=16 and 23.0 s at nc=nv. A fixed
-/// constant, so `nc` stays a function of shape and budget.
+/// constant, so `nc` stays a function of the shape.
 const RAW_BATCH_BYTES: usize = 2 << 20;
 
-/// The widest `c` batch whose raw blocks fit [`RAW_BATCH_BYTES`] (at least 1).
-fn cache_c_batch(no: usize) -> usize {
-    (RAW_BATCH_BYTES / (12 * no.pow(3) * 8).max(1)).max(1)
+/// The widest `c` batch: the timings of [`RAW_BATCH_BYTES`] are flat from 4 to 8,
+/// and panels of `ovvv` hold whole batches.
+const C_BATCH_MAX: usize = 8;
+
+/// `c` values per batched raw-`W` GEMM: as many as [`RAW_BATCH_BYTES`] holds, 1
+/// to [`C_BATCH_MAX`]. A batch is a block of the grid of `c` counted from zero
+/// (cut at `c = b`) and a function of the shape alone, so every GEMM is the same
+/// at every memory budget.
+pub fn t_c_batch_width(no: usize, nv: usize) -> usize {
+    (RAW_BATCH_BYTES / (12 * no.pow(3) * 8).max(1))
+        .clamp(1, C_BATCH_MAX)
+        .min(nv.max(1))
 }
 
-/// `(c batch width, band width in jobs)` from a band byte budget: the widest
-/// `nc` (up to `nv` and [`cache_c_batch`]) at which a band of
-/// `min(jobs, MIN_BAND_JOBS)` jobs fits, then as many jobs at that `nc` as
-/// fit, floored at 1. A function of `(no, nv, band budget)` only.
-fn job_shape(no: usize, nv: usize, band_budget_bytes: usize) -> (usize, usize) {
-    let keep = (nv * (nv + 1) / 2).clamp(1, MIN_BAND_JOBS);
-    let nc = ferric_core::memory::plan::widest_fitting(nv.min(cache_c_batch(no)), |nc| {
-        peak_job_bytes(no, nv, nc).saturating_mul(keep) <= band_budget_bytes
-    });
-    let per_job = peak_job_bytes(no, nv, nc).max(1);
-    (nc, (band_budget_bytes / per_job).max(1))
+/// The jobs a band byte budget holds, floored at 1. A function of
+/// `(no, nv, band budget)` only.
+fn band_jobs(no: usize, nv: usize, band_budget_bytes: usize) -> usize {
+    (band_budget_bytes / t_per_job_bytes(no, nv).max(1)).max(1)
 }
 
 /// The band budget of the UNPOOLED path: half of what is left after the
@@ -346,44 +347,37 @@ fn unpooled_band_budget(held: usize, budget_bytes: usize) -> usize {
 /// composition is named rather than open-coded.
 pub fn t_band_width(no: usize, nv: usize, budget_bytes: usize) -> usize {
     let held = precomputed_block_bytes(no, nv);
-    job_shape(no, nv, unpooled_band_budget(held, budget_bytes)).1
+    band_jobs(no, nv, unpooled_band_budget(held, budget_bytes))
 }
 
-/// The `c` batch width of the raw-`W` GEMMs on the UNBUDGETED path (see
-/// [`t_band_width`]).
-pub fn t_c_batch_width(no: usize, nv: usize, budget_bytes: usize) -> usize {
-    let held = precomputed_block_bytes(no, nv);
-    job_shape(no, nv, unpooled_band_budget(held, budget_bytes)).0
-}
-
-/// `(c batch width, band width)` [`ccsd_t_closed_shell`] will use RIGHT NOW,
+/// The band width [`ccsd_t_closed_shell`] will use RIGHT NOW,
 /// given the process-global pool's current state -- the exact expression the
 /// driver evaluates. Spatial analogue of `ccsd_t::t_band_width_now`; see that
 /// function for why the pooled branch reads the LEDGER and never live RSS,
 /// and why the driver calls this instead of inlining it.
-fn t_job_shape_now(no: usize, nv: usize, held: usize, budget_bytes: usize) -> (usize, usize) {
+fn t_band_now(no: usize, nv: usize, held: usize, budget_bytes: usize) -> usize {
     match ferric_core::memory::pool::global_available_bytes() {
-        Some(free) => job_shape(no, nv, free),
-        None => job_shape(no, nv, unpooled_band_budget(held, budget_bytes)),
+        Some(free) => band_jobs(no, nv, free),
+        None => band_jobs(no, nv, unpooled_band_budget(held, budget_bytes)),
     }
 }
 
 /// The band width [`ccsd_t_closed_shell`] will use RIGHT NOW with `ovvv` in
-/// memory (see `t_job_shape_now`).
+/// memory (see `t_band_now`).
 pub fn t_band_width_now(no: usize, nv: usize, budget_bytes: usize) -> usize {
-    t_job_shape_now(no, nv, precomputed_block_bytes(no, nv), budget_bytes).1
+    t_band_now(no, nv, precomputed_block_bytes(no, nv), budget_bytes)
 }
 
 /// The floor [`ccsd_t_closed_shell`] charges before it allocates: the
-/// precomputed blocks and one job at `c` batch width 1.
+/// precomputed blocks and one job.
 pub fn t_floor_bytes(no: usize, nv: usize) -> usize {
-    precomputed_block_bytes(no, nv).saturating_add(peak_job_bytes(no, nv, 1))
+    precomputed_block_bytes(no, nv).saturating_add(t_per_job_bytes(no, nv))
 }
 
-/// Bytes one in-flight `(a,b)` job's working set holds at `c` batch width 1
-/// (the narrowest; [`t_c_batch_width`] gives the width a run uses).
+/// Bytes one in-flight `(a,b)` job's working set holds at its `c` batch
+/// ([`t_c_batch_width`]).
 pub fn t_per_job_bytes(no: usize, nv: usize) -> usize {
-    peak_job_bytes(no, nv, 1)
+    peak_job_bytes(no, nv, t_c_batch_width(no, nv))
 }
 
 /// The sizes a closed-shell (T) run is planned from.
@@ -415,17 +409,18 @@ pub struct CsTPlan {
 /// Rows per panel when `ovvv` is out of memory: a third of what the loop's
 /// other tensors and a band of [`MIN_BAND_JOBS`] jobs leave (the band never
 /// takes more than half of it). `B_ov` and `B_vv`, which only the recompute
-/// tier keeps, always count, so every tier uses the same height.
+/// tier keeps, always count, so every tier uses the same height. Whole `c`
+/// batches ([`t_c_batch_width`]), at least one.
 fn t_panel_rows(shape: CsTShape, budget_bytes: usize) -> usize {
     let CsTShape { no, nv, naux, .. } = shape;
-    let job = peak_job_bytes(no, nv, 1);
+    let job = t_per_job_bytes(no, nv);
     let spare = budget_bytes
         .saturating_sub(small_block_bytes(no, nv))
         .saturating_sub(job)
         .saturating_sub(kept_factor_elems(no, nv, naux).saturating_mul(F64_BYTES));
     let band = job.saturating_mul(MIN_BAND_JOBS - 1).min(spare / 2);
     let three_rows = 3 * F64_BYTES * no * nv * nv;
-    ((spare - band) / three_rows.max(1)).clamp(1, nv.max(1))
+    Grid::new(nv, t_c_batch_width(no, nv)).whole((spare - band) / three_rows.max(1))
 }
 
 /// f64 of `B_ov` and `B_vv`, which a recomputed `ovvv` is rebuilt from.
@@ -442,7 +437,7 @@ pub fn t_ovvv_panel_reads(panels: usize) -> usize {
 }
 
 /// Decide where `ovvv` and the AO tensor live under `budget_bytes` and the
-/// storage policy. Refuses only when three rows of `ovvv` do not fit beside
+/// storage policy. Refuses only when three batches of rows of `ovvv` do not fit beside
 /// the blocks that stay and one job.
 ///
 /// The setup (AO tensor and dressed blocks) never refuses: the CCSD run whose
@@ -454,7 +449,7 @@ pub fn cs_t_plan(shape: CsTShape, budget_bytes: usize) -> Result<CsTPlan, Ferric
     let rows = t_panel_rows(shape, budget_bytes);
     let row = no.saturating_mul(nv).saturating_mul(nv);
     let small = small_block_bytes(no, nv) / F64_BYTES;
-    let job = peak_job_bytes(no, nv, 1) / F64_BYTES;
+    let job = t_per_job_bytes(no, nv) / F64_BYTES;
     let width = no
         .saturating_mul(no.saturating_add(nv))
         .saturating_add(nv.saturating_mul(nv));
@@ -731,8 +726,8 @@ struct KernelInputs<'a> {
 /// | 2: `(b,c,a)`, `(c,b,a)` | M | N over `t2l` / M |
 ///
 /// Every GEMM keeps its contraction length (`nv` or `no`) and its operands'
-/// values; only M or N grows, so each element is the same dot product as the
-/// per-`c` GEMM it replaces (pinned: `c_batched_kernel_is_bit_identical_to_the_per_c_kernel`).
+/// values; only M or N grows, so each element is the same dot product as in the
+/// per-`c` GEMM it replaces (on OpenBLAS's Haswell kernel bit for bit: `c_batched_kernel_is_bit_identical_to_the_per_c_kernel`).
 struct RawBlocks {
     /// Stacked term-1 left operand of pair 0, `(2·no, nv)`, fixed per job.
     a0: Array2<f64>,
@@ -1044,7 +1039,8 @@ fn pair_job_energy(
     let mut sum = sum;
     let mut c0 = b.max(cs.start);
     while c0 < cs.end {
-        let nc = k.nc.min(cs.end - c0);
+        // To the end of the block of `nc` that `c0` is in.
+        let nc = (k.nc - c0 % k.nc).min(cs.end - c0);
         raw_w_batch(k, &mut raw, (a, b), c0, nc);
         for cc in 0..nc {
             let c = c0 + cc;
@@ -1260,13 +1256,14 @@ pub fn ccsd_t_closed_shell(
         .filter(|r| r.lifetime == Lifetime::Resident)
         .map(|r| r.bytes())
         .sum::<usize>()
-        .saturating_sub(peak_job_bytes(no, nv, 1));
+        .saturating_sub(t_per_job_bytes(no, nv));
     let remaining = budget.saturating_sub(held);
     // The None branch calls [`t_band_width`], not an inline copy -- see the
     // spin-orbital sibling for why the single implementation matters. The
     // width is capped at the job count: a wider band holds no more jobs, so
     // charging for it would reserve bytes nothing can use.
-    let (nc, chunk_len) = t_job_shape_now(no, nv, held, budget);
+    let chunk_len = t_band_now(no, nv, held, budget);
+    let nc = t_c_batch_width(no, nv);
     #[cfg(test)]
     let nc = TEST_NC.with(|c| c.get()).unwrap_or(nc);
     let chunk_len = chunk_len.min(jobs.len()).max(1);

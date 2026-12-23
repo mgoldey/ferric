@@ -2,17 +2,20 @@
 //! three-index factors one row `a` at a time, and the one-pass sweep that
 //! contracts such a tensor with several operands.
 //!
-//! The row index `a` is free in every contraction, so a panel of rows only
-//! splits the rows of each GEMM: no sum crosses a panel edge, and one read of
-//! the tensor (from memory, from disk, or rebuilt) serves every term.
+//! The row index `a` is free in every contraction, so no sum crosses a panel
+//! edge, and one read of the tensor (from memory, from disk, or rebuilt) serves
+//! every term.
 //!
 //! # Bits
 //!
 //! [`factor_rows_into`] runs one GEMM per row and aux panel, so a row's bits
-//! do not depend on the panel it is built in. The aux panels come from the
-//! factors' own panel widths, which callers fix from (shape, budget).
+//! do not depend on the panel it is built in; its aux panels are the factors'
+//! own, whole blocks of [`GEMM_K_BLOCK`](crate::einsum::GEMM_K_BLOCK) rows.
+//! [`sweep`] runs one GEMM per block of [`row_grid`], so panels of whole blocks
+//! ([`Grid::whole`]) give the same bits at every width.
 
 use crate::einsum_dyn_into;
+use crate::grid::{Grid, MIN_FREE_EXTENT};
 use crate::store::{PanelStore, Panels};
 use ferric_core::blas_threads::with_blas_threads;
 use ferric_core::FerricError;
@@ -75,6 +78,13 @@ pub fn factor_rows_into(
     Ok(())
 }
 
+/// The blocks of rows `a` (`na` of them, `nk` the extent of `k`) that
+/// [`sweep`] forms its GEMMs of.
+#[must_use]
+pub fn row_grid(na: usize, nk: usize) -> Grid {
+    Grid::of_items(na, nk, MIN_FREE_EXTENT)
+}
+
 /// What [`sweep`] contracts `S[a][k][d][c]` with, all C-contiguous.
 pub struct SweepOperands<'t> {
     /// `(i, c)`.
@@ -118,7 +128,7 @@ fn rows_into(
 ///
 /// `third` is one small GEMM per `(a, k)` in rayon jobs, because its contracted
 /// index sits between free ones; gathering the panel into another order would
-/// need a second panel. The other three are one GEMM per panel.
+/// need a second panel. The other three are one GEMM per block of [`row_grid`].
 pub fn sweep(
     s: &mut Panels<'_>,
     (nk, nd, nc): (usize, usize, usize),
@@ -174,9 +184,12 @@ pub fn sweep(
             .as_slice()
             .ok_or_else(|| FerricError::General("pair-row sweep: panel not contiguous".into()))?;
         let s4 = ArrayViewD::from_shape(IxDyn(&[w, nk, nd, nc]), flat).map_err(shape_err)?;
-        rows_into("akdc,ic->akdi", a0, &s4, ops.last, &mut out.last)?;
-        rows_into("akdc,pqdc->akpq", a0, &s4, ops.pairs, &mut out.pairs)?;
-        rows_into("akdc,ikdc->ai", a0, &s4, ops.triples, &mut out.triples)?;
+        for (lo, hi) in row_grid(na, nk).within(a0, a0 + w) {
+            let s4 = s4.slice_axis(Axis(0), Slice::from(lo - a0..hi - a0));
+            rows_into("akdc,ic->akdi", lo, &s4, ops.last, &mut out.last)?;
+            rows_into("akdc,pqdc->akpq", lo, &s4, ops.pairs, &mut out.pairs)?;
+            rows_into("akdc,ikdc->ai", lo, &s4, ops.triples, &mut out.triples)?;
+        }
         if slab == 0 {
             return Ok(());
         }
@@ -344,6 +357,25 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Panels of whole [`row_grid`] blocks give the same bits at every width.
+    #[test]
+    fn sweep_bits_do_not_depend_on_the_panel_width() {
+        let c = case(40, [41, 18, 7, 11]);
+        let grid = row_grid(41, 18);
+        assert_eq!(grid.block(), 8);
+        let bits = |rows: usize| -> Vec<u64> {
+            let t = run(&c, Tier::Disk, rows, 40, Tier::Memory);
+            parts(&t)
+                .iter()
+                .flat_map(|x| x.iter().map(|v| v.to_bits()))
+                .collect()
+        };
+        let want = bits(41);
+        for ask in [1, 17, 30] {
+            assert!(bits(grid.whole(ask)) == want, "{ask} rows asked for");
         }
     }
 
