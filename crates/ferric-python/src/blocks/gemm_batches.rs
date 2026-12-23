@@ -66,7 +66,9 @@ fn gw_screened_elements_rows<'py>(
             bad.dim()
         )));
     }
-    let out = py.allow_threads(|| ferric_gw::sigma::screened_elements_rows(&rows, &m, &w));
+    let out = py
+        .allow_threads(|| ferric_gw::sigma::screened_elements_rows(&rows, &m, &w))
+        .map_err(|e| crate::errors::from_core(&e))?;
     Ok(out.iter().map(|a| a.to_pyarray(py)).collect())
 }
 
