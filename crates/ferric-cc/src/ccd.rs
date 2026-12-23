@@ -1,4 +1,5 @@
 use super::{CcConfig, CcResult};
+use crate::ccsd_closed_shell::{self, expand_amplitudes_to_spin_orbital, LadderKernel, Singles};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -14,13 +15,14 @@ use ndarray::{ArrayD, IxDyn};
 
 // Permutation antisymmetrizers P(ij)/P(ab)/P(ij)P(ab) on the i,j,a,b axes are
 // shared with the CCSD residual builder — see `helpers.rs`.
-use super::helpers::{p_ab, p_ij, p_ij_ab};
+use super::helpers::{closed_shell_counts, commit_expansion, expansion_plan, p_ab, p_ij, p_ij_ab};
 
 /// [`ccd`] on the system `aux` was prepared on (see [`PreparedAux`]):
 /// `rhf` is checked against that system first
 /// ([`PreparedAux::check_reference`]).
-/// The reference must be a closed-shell restricted (RHF / RKS) result
-/// ([`PreparedAux::check_restricted_reference`]).
+/// The reference must be a converged closed-shell restricted Hartree-Fock
+/// result ([`PreparedAux::check_restricted_reference`]); a Kohn-Sham result
+/// is refused.
 pub fn ccd_on(
     aux: &PreparedAux<'_>,
     rhf: &ScfResult,
@@ -31,12 +33,18 @@ pub fn ccd_on(
     ccd(sys.mol(), sys.basis(), aux.basis(), sys.op(), rhf, cfg)
 }
 
-/// Compute the CCD correlation energy.
+/// The RI-CCD correlation energy of a closed-shell reference.
 ///
-/// Delegates to [`ccd_spinorbital`], the complete spin-orbital CCD (all residual
-/// terms, `einsum!` + DIIS). The previous closed-shell implementation was
-/// incomplete (pp+hh ladders only) and converged only for H2; this is the
-/// validated full residual that converges on real molecules.
+/// Runs the spin-adapted solver of [`crate::ccsd_closed_shell`] with its
+/// singles held at zero, which leaves the CCD equations: every other term of
+/// its doubles residual carries a `t1`. So the pp ladder, the stores and the
+/// memory plan are that solver's, `cfg.ladder` included. `t2` comes back over
+/// interleaved spin orbitals, as [`ccd_spinorbital`] returns it.
+///
+/// # Errors
+///
+/// An open-shell molecule, a plan over budget (before any integral is built),
+/// or `FerricError::Convergence`.
 pub fn ccd(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -45,10 +53,30 @@ pub fn ccd(
     rhf: &ScfResult,
     cfg: &CcConfig,
 ) -> Result<CcResult, FerricError> {
-    ccd_spinorbital(mol, obs, dfbs, op, rhf, cfg)
+    crate::helpers::require_hf_reference(rhf, "CCD (run solve_rhf)")?;
+    let (nocc, nmo) = closed_shell_counts(mol, rhf)?;
+    let (no, nv) = (active_occ(nocc, cfg.frozen_core)?, nmo - nocc);
+    let plan = expansion_plan("CCD", (no * nv).pow(2), (2 * no, 2 * nv), cfg)?;
+    let (r, _) = ccsd_closed_shell::solve(
+        (mol, obs, dfbs, op),
+        rhf,
+        cfg,
+        LadderKernel::Production,
+        Singles::Zero,
+    )?;
+    let _charge = commit_expansion(plan)?;
+    let (_, t2) =
+        expand_amplitudes_to_spin_orbital(&ArrayD::zeros(IxDyn(&[no, nv])), &r.t2.into_dyn());
+    Ok(CcResult {
+        t1: None,
+        t2: t2.into_dimensionality().expect("rank 4"),
+        ..r
+    })
 }
 
-/// Complete spin-orbital CCD (all residual terms) via `einsum!` + DIIS.
+/// Complete spin-orbital CCD (all residual terms) via `einsum!` + DIIS: the
+/// independent reference [`ccd`] is tested against, at 16 times the memory of
+/// the spin-adapted tensors. No driver calls it.
 ///
 /// Amplitudes `t[i,j,a,b]` (spin-orbital, antisymmetric in ij and ab).
 /// Residual (all integrals antisymmetrized `<pq||rs>`):
@@ -435,27 +463,30 @@ mod tests {
             memory_budget_bytes: Some(ferric_core::memory::gib_to_bytes(1e-6)),
             ..Default::default()
         };
-        let err = match ccd(&mol, &obs, &dfbs, op, &rhf, &cc_cfg) {
-            Err(e) => e,
-            Ok(_) => panic!("CCD should fail fast under tiny budget"),
-        };
-        let msg = err.to_string();
-        assert!(
-            msg.contains("CCD") && msg.contains("budget is"),
-            "unexpected: {msg}"
-        );
-        // The plan's breakdown must NAME the terms, not just report a total —
-        // that breakdown is the whole reason `check_alloc` was replaced by a
-        // `MemoryPlan` here (a bare "needs X GB" is what made the historical
-        // incidents slow to diagnose).
-        assert!(msg.contains("memory plan"), "no plan breakdown: {msg}");
-        assert!(
-            msg.contains("v_vvvv"),
-            "breakdown must name the ladder: {msg}"
-        );
+        // The driver refuses the amplitudes it returns; the spin-orbital
+        // reference refuses its VVVV ladder.
+        let driver = ccd(&mol, &obs, &dfbs, op, &rhf, &cc_cfg);
+        let reference = ccd_spinorbital(&mol, &obs, &dfbs, op, &rhf, &cc_cfg);
+        for (run, term) in [(driver, "t2 over spin orbitals"), (reference, "v_vvvv")] {
+            let err = match run {
+                Err(e) => e,
+                Ok(_) => panic!("CCD should fail fast under tiny budget"),
+            };
+            let msg = err.to_string();
+            assert!(
+                msg.contains("CCD") && msg.contains("budget is"),
+                "unexpected: {msg}"
+            );
+            // The plan's breakdown must NAME the terms, not just report a
+            // total (a bare "needs X GB" is slow to diagnose).
+            assert!(msg.contains("memory plan"), "no plan breakdown: {msg}");
+            assert!(msg.contains(term), "breakdown must name {term}: {msg}");
+        }
     }
 
-    /// `eri3_ao` must be charged by the guard.
+    /// `eri3_ao` must be charged by the guard of the spin-orbital reference
+    /// (the driver's own plan is the spin-adapted solver's, whose charge
+    /// `cs_ccsd_charge_covers_the_heap` measures).
     ///
     /// The regression: this file's guard charged only the VVVV ladder and
     /// silently omitted the dense AO 3-center tensor, even though the sibling
@@ -490,7 +521,7 @@ mod tests {
             // Only the guard's verdict matters: a budget error is a REFUSAL,
             // anything else (including a converged/unconverged energy) means
             // the guard let it through.
-            match ccd(&mol, &obs, &dfbs, op, &rhf, &cfg) {
+            match ccd_spinorbital(&mol, &obs, &dfbs, op, &rhf, &cfg) {
                 Err(e) => !e.to_string().contains("budget is"),
                 Ok(_) => true,
             }
@@ -550,7 +581,8 @@ mod tests {
         );
     }
 
-    /// The DIIS amplitude/error history must be charged.
+    /// The DIIS amplitude/error history must be charged by the spin-orbital
+    /// reference.
     ///
     /// `Diis::step` copies BOTH its arguments into separate ring histories
     /// every call, so a subspace of n holds 2n full `oovv`-shaped tensors —
@@ -612,7 +644,7 @@ mod tests {
             memory_budget_bytes: Some(budget_between),
             ..Default::default()
         };
-        let refused = match ccd(&mol, &obs, &dfbs, op, &rhf, &cfg) {
+        let refused = match ccd_spinorbital(&mol, &obs, &dfbs, op, &rhf, &cfg) {
             Err(e) => e.to_string().contains("budget is"),
             Ok(_) => false,
         };

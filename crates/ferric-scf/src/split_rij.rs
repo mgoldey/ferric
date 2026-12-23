@@ -1152,7 +1152,7 @@ impl SplitRiJ {
             c2s,
             c2s_abs,
             thresh,
-            total_shell_pairs: nsh * (nsh + 1) / 2,
+            total_shell_pairs: packed_len(nsh),
             kept_blocks,
             total_blocks,
             v_chol,

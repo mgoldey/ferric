@@ -47,19 +47,30 @@
 //! t1-dressed `W_abcd`; the t1 terms are contracted with `τ` separately (see
 //! `dense_ladder`).
 //!
-//! The RI route ([`crate::ri_ladder`]) rebuilds the needed `(ac|bd)` entries
-//! from the RI 3-index blocks in `blk·nv³` panels: at most one `nv⁴`-sized
-//! panel at full width, and narrower panels when the budget requires. It is an
-//! exact algebraic refactor over the same `B`, not an approximation; the two
-//! routes differ only by the reassociation of the sums. It pays for the memory
-//! in time: the rebuild is redone every iteration.
+//! The RI route ([`crate::ri_ladder`]) rebuilds the same packed `(ac|bd)` rows
+//! from the RI 3-index blocks in blocks of `a`, narrower when the budget
+//! requires, and never holds them all. Both routes take the t1 terms from the
+//! same `Y` tensor, so they differ only in where the packed rows come from
+//! and in how their GEMMs are cut (round-off). The RI route pays for the
+//! memory in time: the rebuild is redone every iteration.
 //!
-//! [`CcsdLadder::Auto`] (the default) takes the dense route when its memory
-//! plan fits the budget and the RI route otherwise (see [`plan_ladder`](crate::ccsd_closed_shell::plan_ladder));
-//! `Dense` and `Ri` force one route.
+//! [`CcsdLadder::Auto`] (the default) takes the dense route when the packed
+//! block fits the budget and the RI route otherwise (see
+//! [`plan_ladder`](crate::ccsd_closed_shell::plan_ladder)); `Dense` and `Ri`
+//! force one route.
 //!
-//! See [`crate::ri_ladder`] for the factorization, the blocking, and the
-//! measured dense-vs-RI peak-RSS table.
+//! ## What leaves memory under a tight budget
+//!
+//! Three tensors sit on the tensor store ([`ferric_tensors::store`]): the AO
+//! 3-index tensor (setup only), the DIIS history, and `ovvv`. They leave
+//! memory in that order, and before the ladder gives up its packed block:
+//! one sweep over `ovvv` per iteration (`8·no·nv³` bytes) is much cheaper than
+//! rebuilding `(ac|bd)` (`naux·nv⁴` flops). `ovvv` goes to scratch disk, or
+//! is rebuilt from the RI blocks panel by panel when the disk has no room.
+//! [`cs_ccsd_plan`](crate::ccsd_closed_shell::cs_ccsd_plan) makes the
+//! decision; the energy has the same bits wherever the three live. What stays
+//! in core is the RI blocks, the packed block on the dense route, and about
+//! seventeen `no²·nv²` tensors.
 //!
 //! ## Measured performance (H2O/cc-pVDZ, no=5, nv=19; OPENBLAS_NUM_THREADS=1)
 //! Per-iteration wall time is dominated by the VVVV ladder (`abcd,ijcd->ijab`).
@@ -78,10 +89,16 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{plan_ao_tensor, AoTier, DressedRi};
+use ferric_mp2::mo_transform::{plan_ao_tensor, AoTier, DressedRi, AO_TENSOR_LABEL};
 use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::{ri_ov_oo_vv, transpose_b};
 use ferric_scf::{PreparedAux, ScfResult};
+use ferric_tensors::contract::ladder::{
+    packed_dense_ladder, packed_ladder_scratch_elems, packed_vacbd, packed_w_elems,
+};
+use ferric_tensors::store::{
+    decide_all, storage_policy, PanelStore, Residency, StoragePolicy, StoreWant, Tier, VecHistory,
+};
 use ferric_tensors::{
     combine4, combine4_into, compose, einsum, permute_to_owned, Axis, PermSrc, Tensor,
 };
@@ -124,14 +141,17 @@ pub struct CsCcsdShape {
 pub enum LadderRoute {
     /// In-core `nv⁴` ladder.
     Dense,
-    /// Integral-direct ladder with `a`-block width `block`.
+    /// The packed `(ac|bd)` rows rebuilt from the RI blocks, `block` values
+    /// of `a` at a time.
     Ri {
-        /// Width of each `a` block of the `blk·nv³` panel.
+        /// Width of each `a` block.
         block: usize,
     },
 }
 
-/// A resolved route together with the (unchecked) plan that charges it.
+/// A resolved route together with the (unchecked) plan that charges it. For
+/// closed-shell CCSD the plan charges each tensor-store tensor where it has to
+/// live for the route to fit, so its `check()` is the route's feasibility.
 #[derive(Debug, Clone)]
 pub struct LadderChoice {
     /// The route the driver will take.
@@ -140,33 +160,32 @@ pub struct LadderChoice {
     pub plan: MemoryPlan,
 }
 
-/// Build the closed-shell CCSD [`MemoryPlan`] for one ladder route.
+/// The closed-shell CCSD [`MemoryPlan`] for one ladder route with every tensor
+/// in memory. [`cs_ccsd_plan`] is the plan a run commits, with the AO tensor,
+/// the DIIS history and `ovvv` moved out when this one does not fit.
 ///
 /// Lifetimes are chosen deliberately in BOTH directions (an over-estimating
 /// guard refuses jobs that would have fit, which is also a bug):
 ///
-/// * `eri3_ao` is TRANSIENT: held inside the `DressedRi` the `b_*` blocks are streamed from, and dropped
-///   explicitly before the chemist blocks are formed. When the setup stage does not fit it moves
-///   to scratch disk and is re-charged at two read blocks (`plan_ao_tensor`, at commit).
-/// * The dressed `b_*` blocks and the chemist blocks are RESIDENT, and so is
-///   one more `no·nv³` + `no²·nv²` + `no³·nv` buffer for the operand layout
-///   gathered from them per use (an `ovvv` layout is `no·nv³`, the size the
-///   pre-plan guard missed outright). The layouts the solve HOLDS for the
-///   whole loop when there is room are charged separately, by a sub-plan
-///   under what this one leaves (`commit_hoist`).
+/// * `eri3_ao` is TRANSIENT: held inside the `DressedRi` the `b_*` blocks are
+///   streamed from, and dropped before the chemist blocks are formed.
+/// * The dressed `b_*` blocks, `ovvv` and the chemist blocks are RESIDENT, and
+///   so is one more `no²·nv²` + `no³·nv` buffer for the operand layout
+///   gathered from the chemist blocks per use. `ovvv` has no such buffer: the
+///   sweep (`ovvv_store`) reads it in the order it is stored. The layouts the
+///   solve HOLDS for the whole loop when there is room are charged separately,
+///   by a sub-plan under what this one leaves (`commit_hoist`).
 /// * The `no²·nv²` working set is one aggregate reservation: same shape,
-///   co-resident within an iteration.
+///   co-resident within an iteration. The assembly of `Wvoov` holds three more
+///   than that, one TRANSIENT.
 /// * Dense: the pair-packed `(ac|bd)` ladder block (`nv²·nv(nv+1)/2`, about
 ///   half an `nv⁴`) is resident. It is built from `b_vv` one `a` at a time,
 ///   so no `nv⁴` chemist block exists at any point. The ladder call's scratch
-///   (the `no·nv³` ovvv reorder, `Y`, `x1`, the packed `τ±`/`Z±` and the
-///   `no²·nv²` result) is one transient.
-/// * RI: no `nv⁴` block. The ladder call's scratch is ONE transient,
-///   because its parts coexist: `Bx` and `L = B_vv + Bx` (`2·naux·nv²`), the
-///   panel (at most `blk·nv³`), the packed `τ±`/`Z±` and the `no²·nv²`
-///   output `Z`.
-///   The ladder reads the dressed `b_vv`/`b_ov` in place, so they are not
-///   charged twice.
+///   (`Y`, `x1`, the packed `τ±`/`Z±` and the `no²·nv²` result) is one
+///   transient.
+/// * RI: no `nv⁴` block. The ladder call's scratch is one transient: `Y` and
+///   what [`ferric_tensors::contract::ladder::ri_ladder_undressed_scratch_elems`] counts (its
+///   result is accumulated straight into the residual).
 pub fn cs_ccsd_memory_plan(
     shape: CsCcsdShape,
     route: LadderRoute,
@@ -198,11 +217,11 @@ fn labelled_plan(
         diis_subspace,
     } = shape;
     let nv2 = nv.saturating_pow(2);
-    let nv3 = nv.saturating_pow(3);
     let no2 = no.saturating_pow(2);
+    let pair = no2.saturating_mul(nv2);
     let mut plan = MemoryPlan::with_budget_bytes(budget_bytes, label);
     plan.reserve(
-        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
+        AO_TENSOR_LABEL,
         naux.saturating_mul(nbas).saturating_mul(nbas),
         Lifetime::Transient,
     );
@@ -216,10 +235,9 @@ fn labelled_plan(
         ),
         Lifetime::Resident,
     );
-    plan.reserve("ovvv (ia|bc)", no.saturating_mul(nv3), Lifetime::Resident);
     plan.reserve(
-        "ovvv-sized operand layout, gathered per use",
-        no.saturating_mul(nv3),
+        crate::ovvv_store::OVVV_LABEL,
+        no.saturating_mul(nv).saturating_mul(nv2),
         Lifetime::Resident,
     );
     plan.reserve(
@@ -240,6 +258,13 @@ fn labelled_plan(
         no2.saturating_mul(nv2).saturating_mul(8),
         Lifetime::Resident,
     );
+    plan.reserve(
+        "Wvoov assembly beside the working set (3 x no^2*nv^2)",
+        pair.saturating_mul(3),
+        Lifetime::Transient,
+    );
+    // Y_kaij and the reorder of it that x1 is formed from.
+    let y = no2.saturating_mul(no).saturating_mul(nv).saturating_mul(2);
     // DIIS ring on the PACKED (t1,t2) vector: see `crate::diis_history_elems`.
     plan.reserve(
         CS_CCSD_DIIS_LABEL,
@@ -252,30 +277,26 @@ fn labelled_plan(
     );
     match route {
         LadderRoute::Dense => {
-            // Built one `a` at a time from `b_vv` (`ri_ladder::packed_vacbd`):
+            // Built one `a` at a time from `b_vv` (`packed_vacbd`):
             // no `nv⁴` chemist block is ever formed.
             plan.reserve(
                 "packed (ac|bd) ladder block (C+|C-, pairs a<=b)",
-                crate::ri_ladder::packed_w_elems(nv),
+                packed_w_elems(nv),
                 Lifetime::Resident,
             );
             plan.reserve(
-                "dense ladder scratch (ovvv reorder, Y, x1, packed tau+-/Z+-, Z)",
-                no.saturating_mul(nv3)
-                    .saturating_add(no2.saturating_mul(no).saturating_mul(nv))
-                    .saturating_add(no2.saturating_mul(nv2).saturating_mul(2))
-                    .saturating_add(crate::ri_ladder::packed_ladder_scratch_elems(no, nv)),
+                "dense ladder scratch (Y, x1, packed tau+-/Z+-, Z)",
+                pair.saturating_mul(2)
+                    .saturating_add(y)
+                    .saturating_add(packed_ladder_scratch_elems(no, nv)),
                 Lifetime::Transient,
             );
         }
         LadderRoute::Ri { block } => {
             plan.reserve(
-                "RI ladder scratch (Bx + L, blk*nv^3 panel, packed tau+-/Z+-, Z)",
-                naux.saturating_mul(nv2)
-                    .saturating_mul(2)
-                    .saturating_add(block.saturating_mul(nv3))
-                    .saturating_add(crate::ri_ladder::packed_ladder_scratch_elems(no, nv))
-                    .saturating_add(no2.saturating_mul(nv2)),
+                "RI ladder scratch (Y, packed tau+-, a-block panel, Z+- rows)",
+                ferric_tensors::contract::ladder::ri_ladder_undressed_scratch_elems(no, nv, block)
+                    .saturating_add(y),
                 Lifetime::Transient,
             );
         }
@@ -283,21 +304,238 @@ fn labelled_plan(
     plan
 }
 
+/// The DIIS history's store request (values and errors).
+fn diis_want(shape: CsCcsdShape) -> StoreWant {
+    let (no, nv) = (shape.no, shape.nv);
+    let amplitudes = no
+        .saturating_mul(nv)
+        .saturating_add(no.saturating_pow(2).saturating_mul(nv.saturating_pow(2)));
+    VecHistory::want(
+        CS_CCSD_DIIS_LABEL,
+        shape.diis_subspace.max(1),
+        amplitudes,
+        2,
+    )
+}
+
+/// Where the loop's two store tensors live in one attempt at fitting a route.
+#[derive(Debug, Clone, Copy)]
+struct StoreStage {
+    diis: Tier,
+    ovvv: Tier,
+    ovvv_rows: usize,
+}
+
+/// The attempts, in the order a route tries them: everything in memory, then
+/// the DIIS history out, then `ovvv` too, then `ovvv` rebuilt in its
+/// narrowest panels. The panel rows depend on the shape and the budget only.
+fn store_stages(shape: CsCcsdShape, budget_bytes: usize) -> [StoreStage; 4] {
+    let ovvv_rows = crate::ovvv_store::panel_rows(shape.no, shape.nv, budget_bytes);
+    let stage = |diis, ovvv| StoreStage {
+        diis,
+        ovvv,
+        ovvv_rows,
+    };
+    [
+        stage(Tier::Memory, Tier::Memory),
+        stage(Tier::Disk, Tier::Memory),
+        stage(Tier::Disk, Tier::Disk),
+        StoreStage {
+            ovvv_rows: crate::ovvv_store::min_panel_rows(shape.nv),
+            ..stage(Tier::Disk, Tier::Recompute)
+        },
+    ]
+}
+
+/// `plan` with the store tensors charged as in `stage`. Unless nothing may
+/// leave memory, the AO tensor is charged at one recomputed row: it lives in
+/// the setup only and takes what the rest leaves there.
+fn staged(
+    mut plan: MemoryPlan,
+    shape: CsCcsdShape,
+    stage: StoreStage,
+    policy: StoragePolicy,
+) -> MemoryPlan {
+    if policy != StoragePolicy::Memory {
+        plan.reserve(
+            AO_TENSOR_LABEL,
+            shape.nbas.saturating_mul(shape.nbas),
+            Lifetime::Transient,
+        );
+    }
+    let ovvv = crate::ovvv_store::want(shape.no, shape.nv, stage.ovvv_rows);
+    for (want, tier) in [(diis_want(shape), stage.diis), (ovvv, stage.ovvv)] {
+        plan.reserve(&want.label, want.charged_elems(tier), Lifetime::Resident);
+    }
+    plan
+}
+
+/// What [`staged_ladder`] resolved.
+pub(crate) struct StagedLadder<S> {
+    /// The route and its plan at `stage`.
+    pub choice: LadderChoice,
+    /// Where the store tensors live.
+    pub stage: S,
+    /// Least memory the dense route needs, for the messages.
+    pub dense_peak: usize,
+}
+
+/// Resolve the ladder with the store tensors free to leave memory:
+/// `stages` are the places they may take, in the order to try them, and
+/// `plan_for(route, stage, label)` is the solver's plan there. Each route
+/// takes the first stage at which it fits (the RI route: at block width 1, so
+/// a wide block never pushes a tensor out), else the last, and the RI block is
+/// then the widest that still fits that stage. Shared by closed-shell CCSD and
+/// closed-shell LinLCCD (`crate::linlccd_closed_shell`).
+pub(crate) fn staged_ladder<S: Copy>(
+    nv: usize,
+    cfg: &CcConfig,
+    stages: &[S],
+    plan_for: &dyn Fn(LadderRoute, S, Option<String>) -> MemoryPlan,
+) -> Result<StagedLadder<S>, FerricError> {
+    let first_fit = |route: LadderRoute| {
+        let fits = |s: &&S| plan_for(route, **s, None).check().is_ok();
+        *stages
+            .iter()
+            .find(fits)
+            .unwrap_or(&stages[stages.len() - 1])
+    };
+    let dense = first_fit(LadderRoute::Dense);
+    let ri = first_fit(LadderRoute::Ri {
+        block: cfg.ri_ladder_block.unwrap_or(1),
+    });
+    let stage_of = |route: LadderRoute| match route {
+        LadderRoute::Dense => dense,
+        LadderRoute::Ri { .. } => ri,
+    };
+    let choice = resolve_ladder(nv, cfg, &|route, label| {
+        plan_for(route, stage_of(route), label)
+    })?;
+    Ok(StagedLadder {
+        stage: stage_of(choice.route),
+        choice,
+        dense_peak: plan_for(LadderRoute::Dense, dense, None).peak_bytes(),
+    })
+}
+
+/// [`staged_ladder`] over the [`store_stages`] `policy` allows.
+fn staged_ccsd_ladder(
+    shape: CsCcsdShape,
+    cfg: &CcConfig,
+    budget_bytes: usize,
+    policy: StoragePolicy,
+) -> Result<StagedLadder<StoreStage>, FerricError> {
+    let stages = store_stages(shape, budget_bytes);
+    let allowed = match policy {
+        StoragePolicy::Memory => &stages[..1],
+        // Forced disk never recomputes.
+        StoragePolicy::Disk => &stages[..3],
+        StoragePolicy::Auto | StoragePolicy::Recompute => &stages[..],
+    };
+    staged_ladder(shape.nv, cfg, allowed, &|route, stage, label| {
+        let plan = match label {
+            Some(label) => labelled_plan(shape, route, budget_bytes, label),
+            None => cs_ccsd_memory_plan(shape, route, budget_bytes),
+        };
+        staged(plan, shape, stage, policy)
+    })
+}
+
 /// Resolve [`CcConfig::ladder`] and [`CcConfig::ri_ladder_block`] into a route
 /// and its plan, against an already-resolved `budget_bytes`.
 ///
-/// `Auto` takes Dense exactly when the dense plan passes `check()`, else RI.
-/// The returned plan is NOT yet checked: the caller commits it, so an
-/// unaffordable explicit route fails with that route's own breakdown.
+/// `Auto` takes Dense exactly when the dense plan passes `check()` with the
+/// DIIS history and `ovvv` out of memory if need be (only in memory under
+/// `storage = "memory"`), else RI. The returned plan is NOT yet checked, so an
+/// unaffordable explicit route fails with that route's own breakdown;
+/// [`cs_ccsd_plan`] turns it into the plan a run commits.
 pub fn plan_ladder(
     shape: CsCcsdShape,
     cfg: &CcConfig,
     budget_bytes: usize,
 ) -> Result<LadderChoice, FerricError> {
-    resolve_ladder(shape.nv, cfg, &|route, label| match label {
-        Some(label) => labelled_plan(shape, route, budget_bytes, label),
-        None => cs_ccsd_memory_plan(shape, route, budget_bytes),
+    Ok(staged_ccsd_ladder(shape, cfg, budget_bytes, storage_policy()?)?.choice)
+}
+
+/// The plan of one closed-shell CCSD run: the ladder route, and where the
+/// tensors on the tensor store live.
+#[derive(Debug, Clone)]
+pub struct CsCcsdPlan {
+    /// The ladder route.
+    pub route: LadderRoute,
+    /// The plan, with every store tensor charged at its tier. It fits.
+    pub plan: MemoryPlan,
+    /// Where the AO 3-index tensor of the setup lives.
+    pub ao: AoTier,
+    /// Where the DIIS history lives.
+    pub diis: Tier,
+    /// Where `ovvv` lives, and the rows of `a` per panel.
+    pub ovvv: Residency,
+}
+
+/// Resolve the ladder route ([`plan_ladder`]) and decide where the AO tensor,
+/// the DIIS history and `ovvv` live. Refuses, with the plan's breakdown, only
+/// when the route does not fit with all three out of memory (or, under
+/// `storage = "memory"`, in it).
+pub fn cs_ccsd_plan(
+    shape: CsCcsdShape,
+    cfg: &CcConfig,
+    budget_bytes: usize,
+) -> Result<CsCcsdPlan, FerricError> {
+    let policy = storage_policy()?;
+    let StagedLadder {
+        choice,
+        stage,
+        dense_peak,
+    } = staged_ccsd_ladder(shape, cfg, budget_bytes, policy)?;
+    let route = choice.route;
+    let label = choice.plan.label().to_string();
+    let mut plan = labelled_plan(shape, route, budget_bytes, label);
+    let wants = [
+        diis_want(shape),
+        crate::ovvv_store::want(shape.no, shape.nv, stage.ovvv_rows),
+    ];
+    let (tiers, ao) = decide_loop_then_ao(&mut plan, &wants, shape.naux, shape.nbas)?;
+    note_auto_fallback(
+        "closed-shell CCSD",
+        cfg.ladder,
+        route,
+        dense_peak,
+        budget_bytes,
+    );
+    Ok(CsCcsdPlan {
+        route,
+        plan,
+        ao,
+        diis: tiers[0].tier,
+        ovvv: tiers[1],
     })
+}
+
+/// Decide the stores of an amplitude loop, then the AO 3-index tensor of the
+/// setup before it. The AO tensor is dropped before the loop, so it is charged
+/// at one recomputed row while the loop's stores are decided (unless nothing
+/// may leave memory) and then takes what they leave the setup. On success
+/// `plan` fits. Shared by the closed-shell and the unrestricted CCSD.
+pub(crate) fn decide_loop_then_ao(
+    plan: &mut MemoryPlan,
+    wants: &[StoreWant],
+    naux: usize,
+    nbas: usize,
+) -> Result<(Vec<Residency>, AoTier), FerricError> {
+    let row = nbas.saturating_mul(nbas);
+    if storage_policy()? != StoragePolicy::Memory {
+        plan.reserve(AO_TENSOR_LABEL, row, Lifetime::Transient);
+    }
+    let tiers = decide_all(plan, wants)?;
+    plan.reserve(
+        AO_TENSOR_LABEL,
+        naux.saturating_mul(row),
+        Lifetime::Transient,
+    );
+    let ao = plan_ao_tensor(plan, naux, nbas)?;
+    plan.check()?;
+    Ok((tiers, ao))
 }
 
 /// [`plan_ladder`] for any closed-shell solver with a particle-particle ladder
@@ -385,6 +623,84 @@ pub(crate) fn note_auto_fallback(
     }
 }
 
+/// Plan a solver whose ladder route (and block, and DIIS depth) moves its last
+/// digits: choose them from the numeric budget, then place that choice in the
+/// `live` bytes.
+///
+/// `plan_at(None, bytes)` is the solver's own planner, `plan_at(Some(p), bytes)`
+/// the same with the choices of `p` pinned; `describe` names those choices.
+/// Where `live` does not hold the numeric choice, or the numeric budget holds
+/// none, the choice is made from `live` and recorded as a change
+/// ([`ferric_core::memory::choices`]), so no run is refused that `live` admits.
+/// A set budget too small for every route refuses as before, since `live` is
+/// never more.
+pub(crate) fn plan_numeric_choice<P>(
+    site: &'static str,
+    explicit: Option<usize>,
+    live: usize,
+    plan_at: &dyn Fn(Option<&P>, usize) -> Result<P, FerricError>,
+    describe: &dyn Fn(&P) -> String,
+) -> Result<P, FerricError> {
+    use ferric_core::memory::choices;
+    let budget = ferric_core::memory::resolve_numeric_budget(explicit);
+    let nominal = plan_at(None, budget.bytes).ok();
+    let placed = nominal.as_ref().and_then(|p| plan_at(Some(p), live).ok());
+    let p = match placed {
+        Some(p) => p,
+        None => plan_at(None, live)?,
+    };
+    let (chosen, wanted) = (describe(&p), nominal.as_ref().map(describe));
+    if wanted.as_ref() == Some(&chosen) {
+        choices::record(site, chosen, budget);
+    } else {
+        let wanted = wanted.unwrap_or_else(|| "no route".into());
+        let free = live as f64 / 1e9;
+        let why = format!("the numeric budget holds {wanted}, the {free:.3} GB free do not match");
+        choices::record_changed(site, chosen, budget, why);
+    }
+    Ok(p)
+}
+
+/// A ladder route in the record of numerical choices.
+pub(crate) fn describe_route(route: LadderRoute) -> String {
+    match route {
+        LadderRoute::Dense => "the dense ladder".into(),
+        LadderRoute::Ri { block } => format!("the RI ladder in blocks of {block}"),
+    }
+}
+
+/// `cfg` with the ladder pinned to `route`.
+pub(crate) fn pinned_to(cfg: &CcConfig, route: LadderRoute) -> CcConfig {
+    let (ladder, ri_ladder_block) = match route {
+        LadderRoute::Dense => (CcsdLadder::Dense, None),
+        LadderRoute::Ri { block } => (CcsdLadder::Ri, Some(block)),
+    };
+    CcConfig {
+        ladder,
+        ri_ladder_block,
+        ..cfg.clone()
+    }
+}
+
+/// [`cs_ccsd_plan`] with the route and block of the numeric budget, placed in
+/// `live` bytes ([`plan_numeric_choice`]).
+fn cs_ccsd_run_plan(
+    shape: CsCcsdShape,
+    cfg: &CcConfig,
+    live: usize,
+) -> Result<CsCcsdPlan, FerricError> {
+    plan_numeric_choice(
+        "ccsd-ladder",
+        cfg.memory_budget_bytes,
+        live,
+        &|pin: Option<&CsCcsdPlan>, bytes| match pin {
+            Some(p) => cs_ccsd_plan(shape, &pinned_to(cfg, p.route), bytes),
+            None => cs_ccsd_plan(shape, cfg, bytes),
+        },
+        &|p| describe_route(p.route),
+    )
+}
+
 /// The ceiling `plan_ladder` sizes against: the resolved budget, narrowed to
 /// what the global pool has left when one is installed (the same `min` that
 /// `MemoryPlan::with_pool` applies, so sizing and committing agree).
@@ -409,6 +725,8 @@ fn cs_shape(
     cfg: &CcConfig,
 ) -> Result<CsCcsdShape, FerricError> {
     let nbas = obs.nbasis();
+    // The equations have no occupied-virtual Fock term.
+    crate::helpers::require_hf_reference(rhf, "closed-shell CCSD (run solve_rhf)")?;
     let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
     Ok(CsCcsdShape {
         no: active_occ(nocc_total, cfg.frozen_core)?,
@@ -431,57 +749,32 @@ pub fn closed_shell_ladder_route(
     let shape = cs_shape(mol, obs, dfbs, rhf, cfg)?;
     let pool = ferric_core::memory::pool::global();
     let budget = ladder_budget_bytes(cfg.memory_budget_bytes, pool.as_ref());
-    Ok(plan_ladder(shape, cfg, budget)?.route)
+    Ok(cs_ccsd_run_plan(shape, cfg, budget)?.route)
 }
 
-/// The plan label of closed-shell CCSD's DIIS history ([`crate::plan_diis`]).
+/// The plan label of closed-shell CCSD's DIIS history.
 const CS_CCSD_DIIS_LABEL: &str =
     "DIIS packed (t1,t2) amplitude + error history (2 x diis_subspace)";
 
-/// What [`commit_ladder_plan`] fixed: the route, the committed plan, where the
-/// AO tensor and the DIIS history live, and the pool charge.
-struct CommittedPlan {
-    route: LadderRoute,
-    plan: MemoryPlan,
-    ao: AoTier,
-    diis: ferric_scf::diis::Diis,
-    charge: ferric_core::memory::pool::Reservation,
-}
-
-/// Resolve the route and COMMIT its plan against the process-global pool
-/// (`check()` plus a debit plus an RAII guard; see `MemoryPlan::commit`).
-/// Before committing, the AO tensor ([`plan_ao_tensor`]) and the DIIS
-/// history ([`crate::plan_diis`]) move to scratch disk if the plan does not
-/// fit with them in memory.
+/// [`cs_ccsd_run_plan`] COMMITTED against the process-global pool (`check()` plus
+/// a debit plus an RAII guard; see `MemoryPlan::commit`).
 ///
-/// HARD, because every other reservation is a dense tensor with no streaming
-/// fallback in the driver. The caller holds the returned guard until the
-/// tensors it charges for die, and keeps the plan for its RSS stage seams.
-fn commit_ladder_plan(shape: CsCcsdShape, cfg: &CcConfig) -> Result<CommittedPlan, FerricError> {
+/// HARD, because what [`cs_ccsd_plan`] leaves in memory are dense tensors with
+/// no streaming fallback in the driver. The caller holds the returned guard
+/// until the tensors it charges for die, and keeps the plan for its RSS stage
+/// seams.
+fn commit_ladder_plan(
+    shape: CsCcsdShape,
+    cfg: &CcConfig,
+) -> Result<(CsCcsdPlan, ferric_core::memory::pool::Reservation), FerricError> {
     let pool = ferric_core::memory::pool::global();
     let budget = ladder_budget_bytes(cfg.memory_budget_bytes, pool.as_ref());
-    let LadderChoice { route, mut plan } = plan_ladder(shape, cfg, budget)?;
-    let dense_peak = cs_ccsd_memory_plan(shape, LadderRoute::Dense, budget).peak_bytes();
-    note_auto_fallback("closed-shell CCSD", cfg.ladder, route, dense_peak, budget);
+    let mut p = cs_ccsd_run_plan(shape, cfg, budget)?;
     if let Some(pool) = pool {
-        plan = plan.with_pool(&pool);
+        p.plan = p.plan.with_pool(&pool);
     }
-    let ao = plan_ao_tensor(&mut plan, shape.naux, shape.nbas)?;
-    let (no, nv) = (shape.no, shape.nv);
-    let diis = crate::plan_diis(
-        &mut plan,
-        CS_CCSD_DIIS_LABEL,
-        no * nv + no * no * nv * nv,
-        shape.diis_subspace,
-    )?;
-    let charge = plan.commit()?;
-    Ok(CommittedPlan {
-        route,
-        plan,
-        ao,
-        diis,
-        charge,
-    })
+    let charge = p.plan.commit()?;
+    Ok((p, charge))
 }
 
 /// `[a,k,i,c] -> [a,i,k,c]`: the order the ring GEMMs read `Wvoov` in.
@@ -525,8 +818,6 @@ struct Hoist {
     /// The `no²·nv²`-class integral layouts, the shared per-iteration
     /// `t2`/`tau1` layouts and the (small) `ovoo` layouts.
     pairs: bool,
-    /// The `no·nv³` `ovvv` layouts.
-    ovvv: bool,
     _charge: Option<ferric_core::memory::pool::Reservation>,
 }
 
@@ -534,10 +825,9 @@ struct Hoist {
 const HOIST_PAIR_INTEGRAL_LAYOUTS: usize = 7; // ovov x5, ovvo, oovv
 const HOIST_PAIR_AMPLITUDE_LAYOUTS: usize = 5; // t2 x4, tau1
 const HOIST_OVOO_LAYOUTS: usize = 3;
-const HOIST_OVVV_LAYOUTS: usize = 4;
 
 /// The extra plan for holding the layouts, under what `plan` leaves.
-fn hoist_plan(plan: &MemoryPlan, shape: CsCcsdShape, ovvv: bool) -> MemoryPlan {
+fn hoist_plan(plan: &MemoryPlan, shape: CsCcsdShape) -> MemoryPlan {
     let (no, nv) = (shape.no, shape.nv);
     let pair = no.saturating_pow(2).saturating_mul(nv.saturating_pow(2));
     let mut p = plan.sub_plan("closed-shell CCSD hoisted operand layouts");
@@ -558,43 +848,30 @@ fn hoist_plan(plan: &MemoryPlan, shape: CsCcsdShape, ovvv: bool) -> MemoryPlan {
             .saturating_mul(HOIST_OVOO_LAYOUTS),
         Lifetime::Resident,
     );
-    if ovvv {
-        p.reserve(
-            "ovvv layouts (no*nv^3 each)",
-            no.saturating_mul(nv.saturating_pow(3))
-                .saturating_mul(HOIST_OVVV_LAYOUTS),
-            Lifetime::Resident,
-        );
-    }
     p
 }
 
-/// Hold as many layouts as the budget left over by the solve's own plan
-/// allows: all of them, then all but the `ovvv` ones, then none (every
-/// operand is then gathered per use, as `einsum!` always did). The result is
-/// the same bits in every case; only the time differs, so a refusal here is
-/// a note, not an error.
+/// Hold the layouts when the budget left over by the solve's own plan allows,
+/// else none (every operand is then gathered per use, as `einsum!` always
+/// did). The result is the same bits either way; only the time differs, so a
+/// refusal here is a note, not an error.
 fn commit_hoist(plan: &MemoryPlan, shape: CsCcsdShape) -> Hoist {
-    for ovvv in [true, false] {
-        if let Ok(charge) = hoist_plan(plan, shape, ovvv).commit() {
-            return Hoist {
-                pairs: true,
-                ovvv,
-                _charge: Some(charge),
-            };
-        }
+    let want = hoist_plan(plan, shape);
+    if let Ok(charge) = want.commit() {
+        return Hoist {
+            pairs: true,
+            _charge: Some(charge),
+        };
     }
-    let want = hoist_plan(plan, shape, true).peak_bytes();
     eprintln!(
         "note: closed-shell CCSD keeps gathering its operand layouts per use: holding them \
          needs {:.2} GB beyond the solve's plan, which leaves {:.2} GB (same energy, slower \
          iterations)",
-        want as f64 / 1e9,
+        want.peak_bytes() as f64 / 1e9,
         plan.remaining() as f64 / 1e9
     );
     Hoist {
         pairs: false,
-        ovvv: false,
         _charge: None,
     }
 }
@@ -612,22 +889,17 @@ struct IntLayouts<'a> {
     ovoo_0312: Gathered<'a>,
     ovoo_0231: Gathered<'a>,
     ovoo_0132: Gathered<'a>,
-    ovvv_0213: Gathered<'a>,
-    ovvv_1203: Gathered<'a>,
-    ovvv_2013: Gathered<'a>,
-    ovvv_0231: Gathered<'a>,
 }
 
 impl<'a> IntLayouts<'a> {
     fn new(
         ovov: &'a ArrayD<f64>,
-        ovvv: &'a ArrayD<f64>,
         ovvo: &'a ArrayD<f64>,
         oovv: &'a ArrayD<f64>,
         ovoo: &'a ArrayD<f64>,
         hoist: &Hoist,
     ) -> Self {
-        let (p, v) = (hoist.pairs, hoist.ovvv);
+        let p = hoist.pairs;
         Self {
             ovov_0213: Gathered::new(ovov, [0, 2, 1, 3], p),
             ovov_1023: Gathered::new(ovov, [1, 0, 2, 3], p),
@@ -639,16 +911,15 @@ impl<'a> IntLayouts<'a> {
             ovoo_0312: Gathered::new(ovoo, [0, 3, 1, 2], p),
             ovoo_0231: Gathered::new(ovoo, [0, 2, 3, 1], p),
             ovoo_0132: Gathered::new(ovoo, [0, 1, 3, 2], p),
-            ovvv_0213: Gathered::new(ovvv, [0, 2, 1, 3], v),
-            ovvv_1203: Gathered::new(ovvv, [1, 2, 0, 3], v),
-            ovvv_2013: Gathered::new(ovvv, [2, 0, 1, 3], v),
-            ovvv_0231: Gathered::new(ovvv, [0, 2, 3, 1], v),
         }
     }
 }
 
 /// The dense-route particle-particle ladder `Σ_cd W_abcd τ_ij^cd` in
-/// `[i,j,a,b]` order, with `W_abcd = (ac|bd) − Σ_k (kd|ac) t1_kb − Σ_k (kc|bd) t1_ka`
+/// `[i,j,a,b]` order from whole in-memory operands. The solver computes the
+/// same three steps, with `Y` taken from its `ovvv` sweep (`add_ladder`); this
+/// form is for the kernel tests. With
+/// `W_abcd = (ac|bd) − Σ_k (kd|ac) t1_kb − Σ_k (kc|bd) t1_ka`
 /// distributed over the sum instead of formed:
 ///
 /// ```text
@@ -662,7 +933,7 @@ impl<'a> IntLayouts<'a> {
 /// `τ_ijcd = τ_jidc` (rename `c↔d`), so ONE `Y` GEMM serves both, and the
 /// t1 term is `x1[a,i,j,b] + x1[b,j,i,a]` with `x1 = Σ_k Y_kaij t1_kb`.
 ///
-/// `c` is the loop-invariant packed `(ac|bd)` block ([`crate::ri_ladder::packed_vacbd`]),
+/// `c` is the loop-invariant packed `(ac|bd)` block ([`packed_vacbd`]),
 /// built once before the iterations; the `(ac|bd)·τ` term is the pair-packed
 /// contraction. The t1 terms cost `no³·nv³` against the `no·nv⁴` of forming
 /// `W`, and `no²·nv²` memory. The value equals the unpacked `W`-then-contract
@@ -682,7 +953,7 @@ pub fn dense_ladder(
     // Σ_k t1_kb Y_kaij at [a,i,j,b].
     let x1: ArrayD<f64> = einsum!("kaij,kb->aijb", &y, t1);
     drop(y);
-    crate::ri_ladder::packed_dense_ladder(c, tau, Some(&x1))
+    packed_dense_ladder(c, tau, Some(&x1))
 }
 
 /// The unpacked dense ladder the solver ran before the pair packing
@@ -743,39 +1014,55 @@ pub enum LadderKernel {
     Reference,
 }
 
-/// The dense route's resident ladder operand, by kernel.
-enum DenseOperand {
-    Production(Array2<f64>),
-    Reference(Tensor<4>),
+/// What a solve contracts `τ` with in the particle-particle ladder.
+enum LadderOperand {
+    /// The resident packed `(ac|bd)` rows ([`packed_vacbd`]).
+    Packed(Array2<f64>),
+    /// The same rows rebuilt from `B_vv`, this many `a` at a time.
+    Rebuilt { block: usize },
+    /// The unpacked `(ac|bd)` and `(kd|ac)` at `[k,a,d,c]` of
+    /// [`dense_ladder_reference`] (tests).
+    Reference {
+        vacbd: Tensor<4>,
+        ovvv_0213: ArrayD<f64>,
+    },
 }
 
-/// The particle-particle ladder `Σ_cd W_abcd τ_ij^cd`, in `[i,j,a,b]` order,
-/// by whichever route `plan_ladder` fixed: [`dense_ladder`] over the resident
-/// packed `(ac|bd)` block, or the blocked integral-direct RI contraction. Same
-/// value either way, up to reassociation.
-fn ladder_term(
-    dense: Option<&DenseOperand>,
-    route: LadderRoute,
-    lay: &IntLayouts,
-    b_vv: &ArrayD<f64>,
-    b_ov: &ArrayD<f64>,
-    t1: &ArrayD<f64>,
-    tau: &ArrayD<f64>,
-) -> Result<ArrayD<f64>, FerricError> {
-    match (dense, route) {
-        (Some(DenseOperand::Production(c)), _) => dense_ladder(c, &lay.ovvv_0213.get(), t1, tau),
-        (Some(DenseOperand::Reference(v)), _) => {
-            Ok(dense_ladder_reference(v, &lay.ovvv_0213.get(), t1, tau))
+/// `x1[a,i,j,b] = Σ_k Y_kaij t1_kb` from the sweep's `Y` at `[a,k,j,i]`.
+fn ladder_x1(y: &ArrayD<f64>, t1: &ArrayD<f64>) -> ArrayD<f64> {
+    let y = perm(y, &[1, 0, 3, 2]);
+    einsum!("kaij,kb->aijb", &y, t1)
+}
+
+/// Add the particle-particle ladder `Σ_cd W_abcd τ_ij^cd` to `r2`
+/// (`[i,j,a,b]`). `y` is the sweep's `Σ_cd (kd|ac) τ_ijcd`, which carries both
+/// t1 terms of `W` (see [`dense_ladder`]).
+fn add_ladder(
+    op: &LadderOperand,
+    b_vv: &PanelStore,
+    y: &ArrayD<f64>,
+    (t1, tau): (&ArrayD<f64>, &ArrayD<f64>),
+    r2: &mut ArrayD<f64>,
+) -> Result<(), FerricError> {
+    let z = match op {
+        LadderOperand::Rebuilt { block } => {
+            ferric_tensors::contract::ladder::ri_ladder_undressed_into(b_vv, tau, *block, r2)?;
+            let x1 = ladder_x1(y, t1);
+            const X: [usize; 4] = [1, 2, 0, 3];
+            combine4_into(
+                r2,
+                &[PermSrc::new(&x1, X), PermSrc::new(&x1, compose(X, T_IJAB))],
+                |r, v| (r - v[0]) - v[1],
+            );
+            return Ok(());
         }
-        (None, LadderRoute::Ri { block }) => {
-            crate::ri_ladder::ri_ladder_contract(b_vv, b_ov, t1, tau, block)
+        LadderOperand::Packed(c) => packed_dense_ladder(c, tau, Some(&ladder_x1(y, t1)))?,
+        LadderOperand::Reference { vacbd, ovvv_0213 } => {
+            dense_ladder_reference(vacbd, ovvv_0213, t1, tau)
         }
-        (None, LadderRoute::Dense) => Err(FerricError::General(
-            "closed-shell CCSD: the dense route has no (ac|bd) block -- internal \
-             inconsistency in the ladder configuration"
-                .into(),
-        )),
-    }
+    };
+    combine4_into(r2, &[PermSrc::id(&z)], |r, v| r + v[0]);
+    Ok(())
 }
 
 /// Spin-adapted closed-shell (RHF-reference) CCSD via `einsum!` + DIIS.
@@ -808,6 +1095,37 @@ pub fn ccsd_closed_shell_with_kernel(
     cfg: &CcConfig,
     kernel: LadderKernel,
 ) -> Result<(CcResult, usize), FerricError> {
+    let sys = (mol, obs, dfbs, op);
+    solve(sys, rhf, cfg, kernel, Singles::Solved)
+}
+
+/// Whether the singles amplitudes are solved for or held at zero.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Singles {
+    /// CCSD.
+    Solved,
+    /// CCD: the doubles equations at `t1 = 0`.
+    Zero,
+}
+
+impl Singles {
+    fn method(self) -> &'static str {
+        match self {
+            Self::Solved => "CCSD",
+            Self::Zero => "CCD",
+        }
+    }
+}
+
+/// The solver of [`ccsd_closed_shell`] and of [`crate::ccd::ccd`]; also
+/// returns the iteration count.
+pub(crate) fn solve(
+    (mol, obs, dfbs, op): (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
+    rhf: &ScfResult,
+    cfg: &CcConfig,
+    kernel: LadderKernel,
+    singles: Singles,
+) -> Result<(CcResult, usize), FerricError> {
     let shape = cs_shape(mol, obs, dfbs, rhf, cfg)?;
     let (no, nv) = (shape.no, shape.nv); // spatial active occ / virtual
     let first_occ = cfg.frozen_core;
@@ -822,13 +1140,16 @@ pub fn ccsd_closed_shell_with_kernel(
 
     // Fail-fast size guard: the plan and the route are one decision (see
     // `cs_ccsd_memory_plan`, `plan_ladder`). `_charge` lives to the end.
-    let CommittedPlan {
-        route,
-        plan,
-        ao,
-        diis,
-        charge: _charge,
-    } = commit_ladder_plan(shape, cfg)?;
+    let (
+        CsCcsdPlan {
+            route,
+            plan,
+            ao,
+            diis: diis_tier,
+            ovvv: ovvv_at,
+        },
+        _charge,
+    ) = commit_ladder_plan(shape, cfg)?;
     if kernel == LadderKernel::Reference && route != LadderRoute::Dense {
         return Err(FerricError::General(format!(
             "closed-shell CCSD: the reference ladder kernel runs on the dense route only \
@@ -854,27 +1175,38 @@ pub fn ccsd_closed_shell_with_kernel(
     // --- chemist-notation MO integral blocks (pq|rs) = Σ_P B^P_pq B^P_rs ---
     // Layouts match PySCF `eris.*` (chemist / Mulliken order):
     //   oooo=(ij|kl) ovov=(ia|jb) oovv=(ij|ab) ovvo=(ia|bj)
-    //   ovoo=(ia|jk) ovvv=(ia|bc) vvvv=(ab|cd)
+    //   ovoo=(ia|jk) vvvv=(ab|cd)
+    // ovvv is on the tensor store, below.
     let tok = phases.begin("setup: chemist blocks (no vvvv)");
     let oooo: ArrayD<f64> = einsum!("Pij,Pkl->ijkl", &b_oo, &b_oo);
     let ovov: ArrayD<f64> = einsum!("Pia,Pjb->iajb", &b_ov, &b_ov);
     let oovv: ArrayD<f64> = einsum!("Pij,Pab->ijab", &b_oo, &b_vv);
     let ovvo: ArrayD<f64> = einsum!("Pia,Pbj->iabj", &b_ov, &b_vo);
     let ovoo: ArrayD<f64> = einsum!("Pia,Pjk->iajk", &b_ov, &b_oo);
-    let ovvv: ArrayD<f64> = einsum!("Pia,Pbc->iabc", &b_ov, &b_vv);
     phases.stop(tok);
     // The dense route's loop-invariant ladder operand: the pair-packed
     // (ac|bd) block, built from b_vv one `a` at a time.
     let tok = phases.begin("setup: (ac|bd) (dense route)");
-    let dense = match (route, kernel) {
-        (LadderRoute::Ri { .. }, _) => None,
-        (LadderRoute::Dense, LadderKernel::Production) => Some(DenseOperand::Production(
-            crate::ri_ladder::packed_vacbd(&b_vv)?,
-        )),
+    let ladder = match (route, kernel) {
+        (LadderRoute::Ri { block }, _) => LadderOperand::Rebuilt { block },
+        (LadderRoute::Dense, LadderKernel::Production) => {
+            LadderOperand::Packed(packed_vacbd(&b_vv)?)
+        }
         (LadderRoute::Dense, LadderKernel::Reference) => {
-            Some(DenseOperand::Reference(vacbd_block(&b_vv)))
+            let kdac: ArrayD<f64> = einsum!("Pkd,Pac->kdac", &b_ov, &b_vv);
+            LadderOperand::Reference {
+                vacbd: vacbd_block(&b_vv),
+                ovvv_0213: perm(&kdac, &[0, 2, 1, 3]),
+            }
         }
     };
+    phases.stop(tok);
+
+    // (kd|ac) at [a][k][d][c], in memory, on disk or rebuilt per panel.
+    let tok = phases.begin("setup: ovvv");
+    let b_vv = aux_store(b_vv.into_inner())?;
+    let b_ov = aux_store(b_ov.into_inner())?;
+    let mut ovvv = crate::ovvv_store::build(&b_ov, &b_vv, (no, nv), &ovvv_at)?;
     phases.stop(tok);
 
     // Every GEMM operand the iteration reads from a loop-invariant integral
@@ -884,7 +1216,7 @@ pub fn ccsd_closed_shell_with_kernel(
     // reads them in place. Same values to the same dgemm calls: bit-identical.
     let tok = phases.begin("setup: hoisted operand layouts");
     let hoist = commit_hoist(&plan, shape);
-    let lay = IntLayouts::new(&ovov, &ovvv, &ovvo, &oovv, &ovoo, &hoist);
+    let lay = IntLayouts::new(&ovov, &ovvo, &oovv, &ovoo, &hoist);
     phases.stop(tok);
 
     // Stage-seam RSS safety net. Everything the plan above declared as resident
@@ -930,11 +1262,22 @@ pub fn ccsd_closed_shell_with_kernel(
     let mut tau1 = tau_t1t1(&t1);
     let mut tau = combine4(&[PermSrc::id(&t2), PermSrc::id(&tau1)], |v| v[0] + v[1]);
 
-    let mut diis = diis;
+    let mut diis = ferric_scf::diis::Diis::with_tier(shape.diis_subspace.max(1), diis_tier);
     let mut e_old = 0.0;
     phases.stop(tok);
 
     for iter in 0..cfg.max_iter {
+        // Every ovvv contraction of this pass, from one sweep over the store.
+        let tok = phases.begin("iter: ovvv sweep");
+        let from_ovvv = crate::ovvv_store::sweep(&mut ovvv, &t1, &tau)?;
+        let lvv_ovvv = from_ovvv.lvv();
+        let crate::ovvv_store::OvvvTerms {
+            voov: ovvv_voov,
+            vovo: ovvv_vovo,
+            y: ovvv_y,
+            r1: ovvv_r1,
+        } = from_ovvv;
+        phases.stop(tok);
         let tok = phases.begin("iter: F + L intermediates");
         // Amplitude layouts several GEMMs of this pass read (each is exactly
         // the gather `einsum!` would make for them): shared, not re-gathered.
@@ -1003,14 +1346,7 @@ pub fn ccsd_closed_shell_with_kernel(
             &f_oo + &(2.0 * &a1) - &a2
         };
         // Lvv (Lac) = Fvv + 2 (kd|ac) t1_kd - (kc|ad) t1_kd
-        //   (kd|ac)=ovvv[k,d,a,c]; (kc|ad)=ovvv[k,c,a,d], held at [c,a,k,d] by
-        //   `ovvv_1203`.
-        let ovvv_cakd = lay.ovvv_1203.get();
-        let lvv: ArrayD<f64> = {
-            let a1: ArrayD<f64> = einsum!("kdac,kd->ac", &ovvv, &t1); // left-free (a,c) legal
-            let a2: ArrayD<f64> = perm(&einsum!("cakd,kd->ca", &*ovvv_cakd, &t1), &[1, 0]);
-            &fvv + &(2.0 * &a1) - &a2
-        };
+        let lvv: ArrayD<f64> = &fvv + &lvv_ovvv;
         // NO orbital-energy diagonal shift. PySCF's cc_Foo/cc_Fvv/Loo/Lvv ADD the
         // bare Fock (foo/fvv) then SUBTRACT mo_e_o/mo_e_v; for canonical RHF the
         // Fock diagonal IS the orbital energies, so the two exactly cancel. We
@@ -1052,24 +1388,8 @@ pub fn ccsd_closed_shell_with_kernel(
             let a2: ArrayD<f64> = einsum!("iakc,kc->ia", &*lay.oovv_1203.get(), &t1);
             r1 = r1 + &(2.0 * &a1) - &a2;
         }
-        {
-            // 2 (kd|ac) t2[ik,cd] - (kc|ad) t2[ik,cd]: (kd|ac) at [a,k,d,c] and
-            // (kc|ad) at [a,k,c,d] are both `ovvv_2013`.
-            let ovvv_a = lay.ovvv_2013.get();
-            let a1: ArrayD<f64> = perm(&einsum!("akdc,ikcd->ai", &*ovvv_a, &t2), &[1, 0]);
-            let a2: ArrayD<f64> = perm(&einsum!("akcd,ikcd->ai", &*ovvv_a, &t2), &[1, 0]);
-            drop(ovvv_a);
-            r1 = r1 + &(2.0 * &a1) - &a2;
-            // + 2 (kd|ac) t1_kd t1_ic - (kc|ad) t1_kd t1_ic
-            //   = sum_c ( sum_kd (kd|ac) t1_kd ) t1_ic = sum_c W_ac t1_ic.
-            let w1: ArrayD<f64> = einsum!("kdac,kd->ac", &ovvv, &t1); // left-free (a,c) legal
-            let z1: ArrayD<f64> = perm(&einsum!("ac,ic->ai", &w1, &t1), &[1, 0]);
-            // sum_kd (kc|ad) t1_kd: left-free (c,a) -> 'ca'; permute to (a,c).
-            let w2b = perm(&einsum!("cakd,kd->ca", &*ovvv_cakd, &t1), &[1, 0]); // -> [a,c]
-            let z2: ArrayD<f64> = perm(&einsum!("ac,ic->ai", &w2b, &t1), &[1, 0]);
-            r1 = r1 + &(2.0 * &z1) - &z2;
-        }
-        drop(ovvv_cakd);
+        // The four ovvv terms: [2 (kd|ac) - (kc|ad)] (t2[ik,cd] + t1_ic t1_kd).
+        r1 += &perm(&ovvv_r1, &[1, 0]);
         {
             // - 2 (lc|ki) t2[kl,ac] + (kc|li) t2[kl,ac]: t2[k,l,a,c] at
             // [l,c,k,a] is `t2_1302`, at [k,c,l,a] is `t2_0312`.
@@ -1129,8 +1449,8 @@ pub fn ccsd_closed_shell_with_kernel(
         // Assembled straight into [a,i,k,c] (`AIKC` of the [a,k,i,c] order),
         // the layout both ring GEMMs read it in.
         let wvoov: ArrayD<f64> = {
-            // (kc|ad) t1_id: left-free (k,c,a)->'kcai'; to (a,k,i,c) by [2,0,3,1].
-            let a1: ArrayD<f64> = einsum!("kcad,id->kcai", &ovvv, &t1);
+            // (kc|ad) t1_id is the sweep's `ovvv_voov` at [a,k,c,i]; to
+            // (a,k,i,c) by [0,1,3,2].
             // -(kc|li) t1_la: (kc|li) at [k,c,i,l] is `ovoo_0132`; 'kcia' by [3,0,2,1].
             let a2: ArrayD<f64> = einsum!("kcil,la->kcia", &*lay.ovoo_0132.get(), &t1);
             // -0.5 (ld|kc) t2[il,da]: t2[i,l,d,a] at [l,d,i,a] is `t2_1203`; 'kcia'.
@@ -1139,6 +1459,7 @@ pub fn ccsd_closed_shell_with_kernel(
             // at [l,d,i,a] is `t2_1302`; 'ckia' by [3,1,2,0].
             let ov_ckld = lay.ovov_1203.get();
             let a5: ArrayD<f64> = einsum!("ckld,ldia->ckia", &*ov_ckld, &*t2_1302.get());
+            drop(ov_ckld);
             // -(ld|kc) t1_id t1_la: tau1[i,l,d,a] at [l,d,i,a] is `tau1_1203`.
             let a6: ArrayD<f64> = einsum!("ldkc,ldia->kcia", &ovov, &*tau1_1203.get());
             // +(ld|kc) t2[il,ad]: t2[i,l,a,d] at [l,d,i,a] is `t2_1302`.
@@ -1147,7 +1468,7 @@ pub fn ccsd_closed_shell_with_kernel(
             let kcia = compose([3, 0, 2, 1], AIKC);
             combine4(
                 &[
-                    PermSrc::new(&a1, compose([2, 0, 3, 1], AIKC)),
+                    PermSrc::new(&ovvv_voov, compose([0, 1, 3, 2], AIKC)),
                     PermSrc::new(&a2, kcia),
                     PermSrc::new(&ovvo, compose([2, 0, 3, 1], AIKC)),
                     PermSrc::new(&a4, kcia),
@@ -1167,8 +1488,7 @@ pub fn ccsd_closed_shell_with_kernel(
         // Assembled straight into [a,i,k,c] (`AICK... ` the [0,3,1,2] gather of
         // [a,k,c,i]), the layout both ring GEMMs read it in.
         let wvovo: ArrayD<f64> = {
-            // (kd|ac) t1_id: (kd|ac) at [k,a,c,d] is `ovvv_0231`; 'kaci' by [1,0,2,3].
-            let a1: ArrayD<f64> = einsum!("kacd,id->kaci", &*lay.ovvv_0231.get(), &t1);
+            // (kd|ac) t1_id is the sweep's `ovvv_vovo`, already at [a,k,c,i].
             // -(lc|ki) t1_la: left-free (c,k,i)->'ckia'; to (a,k,c,i) by [3,1,0,2].
             let a2: ArrayD<f64> = einsum!("lcki,la->ckia", &ovoo, &t1);
             // -0.5 (lc|kd) t2[il,da]: (lc|kd) at [c,k,l,d] is `ovov_1203`,
@@ -1181,7 +1501,7 @@ pub fn ccsd_closed_shell_with_kernel(
             let ckia = compose([3, 1, 0, 2], AKCI_TO_AIKC);
             combine4(
                 &[
-                    PermSrc::new(&a1, compose([1, 0, 2, 3], AKCI_TO_AIKC)),
+                    PermSrc::new(&ovvv_vovo, AKCI_TO_AIKC),
                     PermSrc::new(&a2, ckia),
                     PermSrc::new(&oovv, compose([2, 0, 3, 1], AKCI_TO_AIKC)),
                     PermSrc::new(&a4, ckia),
@@ -1190,7 +1510,7 @@ pub fn ccsd_closed_shell_with_kernel(
                 |v| (((v[0] - v[1]) + v[2]) - 0.5 * v[3]) - v[4],
             )
         };
-        drop(tau1_1203);
+        drop((tau1_1203, ovvv_vovo));
         phases.stop(tok);
 
         // ======================= T2 equation (Eq. 36) ==========================
@@ -1200,23 +1520,14 @@ pub fn ccsd_closed_shell_with_kernel(
         //        + tmpL + tmpL^T - tmpO - tmpO^T + ring terms,
         // with X^T = X.transpose(1,0,3,2) (the `t_ijab` partner).
         let tok = phases.begin("iter: T2 t1-driven + (ia|jb)");
-        // tmp2[a,b,i,c] = ovvv.transpose(1,3,0,2) - (ki|bc) t1_ka
+        // tmpA[a,b,i,j] = (ia|bc) t1_jc - (ki|bc) t1_ka t1_jc
         //   PySCF: tmp2 = einsum('kibc,ka->abic', oovv, -t1)
-        //          tmp2 += ovvv.conj().transpose(1,3,0,2)
-        //   einsum('kibc,ka->ibca') then perm [3,1,0,2] gives (a,b,i,c); the
-        //   ovvv term is result[p,q,r,s] = ovvv[r,p,s,q].
+        //          tmp2 += ovvv.conj().transpose(1,3,0,2), then tmp2 . t1.
+        //   The first term is the sweep's `ovvv_voov` at [b,i,a,j]; the second
+        //   goes through (ki|bc) t1_jc, which has no nv^3 intermediate.
         let tmp_a: ArrayD<f64> = {
-            let e: ArrayD<f64> = einsum!("kibc,ka->ibca", &oovv, &t1);
-            let tmp2 = combine4(
-                &[
-                    PermSrc::new(&ovvv, [1, 3, 0, 2]),
-                    PermSrc::new(&e, [3, 1, 0, 2]),
-                ],
-                |v| v[0] - v[1],
-            );
-            drop(e);
-            // tmp[i,j,a,b] = einsum('abic,jc->abij') then perm [2,3,0,1].
-            einsum!("abic,jc->abij", &tmp2, &t1)
+            let kibj: ArrayD<f64> = einsum!("kibc,jc->kibj", &oovv, &t1);
+            einsum!("kibj,ka->ibja", &kibj, &t1)
         };
         // tmp2b[a,k,i,j] = (kc|ai) t1_jc + ovoo.transpose(1,3,0,2)
         //   PySCF: tmp2 = einsum('kcai,jc->akij', ovvo, t1); tmp2 += ovoo.transpose(1,3,0,2)
@@ -1238,18 +1549,24 @@ pub fn ccsd_closed_shell_with_kernel(
             einsum!("aijk,kb->aijb", &tmp2, &t1)
         };
         // r2 = tmpA + tmpA^T - tmpB - tmpB^T + ovov.transpose(0,2,1,3).
+        // Axis orders that present each piece at [i,j,a,b].
+        const A_OVVV: [usize; 4] = [1, 3, 2, 0];
+        const A_OOVV: [usize; 4] = [0, 2, 3, 1];
+        const B: [usize; 4] = [1, 2, 0, 3];
         let ov_ijab = lay.ovov_0213.get();
         let mut r2 = combine4(
             &[
-                PermSrc::new(&tmp_a, [2, 3, 0, 1]),
-                PermSrc::new(&tmp_a, compose([2, 3, 0, 1], T_IJAB)),
-                PermSrc::new(&tmp_b, [1, 2, 0, 3]),
-                PermSrc::new(&tmp_b, compose([1, 2, 0, 3], T_IJAB)),
+                PermSrc::new(&ovvv_voov, A_OVVV),
+                PermSrc::new(&tmp_a, A_OOVV),
+                PermSrc::new(&ovvv_voov, compose(A_OVVV, T_IJAB)),
+                PermSrc::new(&tmp_a, compose(A_OOVV, T_IJAB)),
+                PermSrc::new(&tmp_b, B),
+                PermSrc::new(&tmp_b, compose(B, T_IJAB)),
                 PermSrc::id(&ov_ijab),
             ],
-            |v| (((v[0] + v[1]) - v[2]) - v[3]) + v[4],
+            |v| ((((v[0] - v[1]) + (v[2] - v[3])) - v[4]) - v[5]) + v[6],
         );
-        drop((tmp_a, tmp_b, ov_ijab));
+        drop((tmp_a, tmp_b, ov_ijab, ovvv_voov));
         phases.stop(tok);
         {
             // + einsum('klij,klab->ijab', Woooo, tau): legal.
@@ -1258,10 +1575,9 @@ pub fn ccsd_closed_shell_with_kernel(
             phases.stop(tok);
             // + einsum('abcd,ijcd->ijab', Wvvvv, tau): the pp ladder.
             let tok = phases.begin("iter: T2 pp ladder");
-            let a2 = ladder_term(dense.as_ref(), route, &lay, &b_vv, &b_ov, &t1, &tau)?;
-            combine4_into(&mut r2, &[PermSrc::id(&a1), PermSrc::id(&a2)], |r, v| {
-                (r + v[0]) + v[1]
-            });
+            combine4_into(&mut r2, &[PermSrc::id(&a1)], |r, v| r + v[0]);
+            drop(a1);
+            add_ladder(&ladder, &b_vv, &ovvv_y, (&t1, &tau), &mut r2)?;
             phases.stop(tok);
         }
         let tok = phases.begin("iter: T2 Lvv/Loo terms");
@@ -1332,6 +1648,9 @@ pub fn ccsd_closed_shell_with_kernel(
         // The DIIS error is the increment t_new - t (t is last pass's
         // extrapolated amplitude, which is what the history holds).
         let tok = phases.begin("iter: update + DIIS");
+        if singles == Singles::Zero {
+            r1.fill(0.0);
+        }
         (t1, t2) = diis_step_two(&mut diis, &r1, &dia, &t1, &r2, &dijab, &t2)?;
         drop(r2);
         phases.stop(tok);
@@ -1352,8 +1671,10 @@ pub fn ccsd_closed_shell_with_kernel(
             let t2_out = t2.into_dimensionality::<ndarray::Ix4>().unwrap();
             let t1_out = t1.into_dimensionality::<ndarray::Ix2>().unwrap();
             println!(
-                "closed-shell CCSD converged in {} iterations. E_corr = {:.10}",
-                iter, e_corr
+                "closed-shell {} converged in {} iterations. E_corr = {:.10}",
+                singles.method(),
+                iter,
+                e_corr
             );
             return Ok((
                 CcResult {
@@ -1368,9 +1689,10 @@ pub fn ccsd_closed_shell_with_kernel(
         e_old = e_corr;
     }
 
-    Err(FerricError::Convergence(
-        "closed-shell CCSD did not converge".into(),
-    ))
+    Err(FerricError::Convergence(format!(
+        "closed-shell {} did not converge",
+        singles.method()
+    )))
 }
 
 /// [`ccsd_closed_shell`] on the system `aux` was prepared on; see [`PreparedAux`] for
@@ -1383,6 +1705,14 @@ pub fn ccsd_closed_shell_on(
     aux.check_reference(rhf)?;
     let sys = aux.system();
     ccsd_closed_shell(sys.mol(), sys.basis(), aux.basis(), sys.op(), rhf, cfg)
+}
+
+/// `B[P,p,q]` as an in-memory store of `naux` rows, moved rather than copied.
+pub(crate) fn aux_store(b: ArrayD<f64>) -> Result<PanelStore, FerricError> {
+    let naux = b.shape()[0];
+    let cols = b.shape()[1] * b.shape()[2];
+    let (data, _) = b.into_raw_vec_and_offset();
+    PanelStore::from_vec(naux, cols, naux, "B(P|pq)", data)
 }
 
 /// Build the outer-product `tau1[p,q,r,s] = t1[p,r] * t1[q,s]` in the axis order
@@ -1590,60 +1920,164 @@ mod tests {
         (mol, obs, dfbs, op, rhf)
     }
 
-    /// The `ovvv` block AND an `ovvv`-sized operand layout must be charged by
-    /// the pre-flight plan.
-    ///
-    /// The regression: a guard charging `3·nv⁴ + naux·nbas²` and nothing
-    /// else would omit `ovvv` (`no·nv³`) — built below the guard and, with an
-    /// interleaved layout of it gathered per use, live for the whole
-    /// iteration loop — entirely from the estimate. At `no/nv = 1/8` each copy is
-    /// `nv⁴/8`, the same order as the `nv⁴` term the guard was built around.
-    ///
-    /// The test does NOT re-derive the plan's arithmetic — that would
-    /// reintroduce exactly the second-estimator drift this pass removes.
-    /// Instead it probes the guard with a budget of exactly `2·no·nv³·8`, a
-    /// size computed from the INPUT dimensions: since the driver allocates
-    /// those two copies PLUS `vvvv`, the `b_*` blocks and the amplitudes, a
-    /// correct guard must refuse that budget. A guard charging
-    /// neither copy would accept it.
-    #[test]
-    fn cs_ccsd_guard_charges_ovvv_and_its_clone() {
-        let (mol, obs, dfbs, op, rhf) = setup(
-            "3\n\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n",
-            "cc-pvdz",
-            "cc-pvdz-ri",
-        );
+    const WATER: &str = "3\n\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n";
 
-        // Every route allocates `ovvv` and its clone, so every route (and
-        // Auto) must charge them.
-        let accepts = |bytes: usize, ladder: CcsdLadder| -> bool {
-            let cfg = CcConfig {
-                frozen_core: 0,
-                max_iter: 1,
-                memory_budget_bytes: Some(bytes),
-                ladder,
-                ..Default::default()
-            };
-            match ccsd_closed_shell(&mol, &obs, &dfbs, op, &rhf, &cfg) {
-                Err(e) => !e.to_string().contains("budget is"),
-                Ok(_) => true,
-            }
+    /// Water/cc-pVDZ (+ RIFIT), all electrons.
+    const WATER_DZ: CsCcsdShape = CsCcsdShape {
+        no: 5,
+        nv: 19,
+        nbas: 24,
+        naux: 84,
+        diis_subspace: 6,
+    };
+
+    fn ladder_cfg(ladder: CcsdLadder) -> CcConfig {
+        CcConfig {
+            ladder,
+            ..Default::default()
+        }
+    }
+
+    /// Smallest budget at which `ladder` runs under `policy`.
+    fn floor(shape: CsCcsdShape, ladder: CcsdLadder, policy: StoragePolicy) -> usize {
+        let cfg = ladder_cfg(ladder);
+        let ok = |b: usize| {
+            let s = staged_ccsd_ladder(shape, &cfg, b, policy).unwrap();
+            s.choice.plan.check().is_ok()
         };
+        let (mut lo, mut hi) = (0usize, 1usize << 50);
+        assert!(ok(hi), "fixture: an enormous budget was refused");
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if ok(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        hi
+    }
 
-        // Dimensions read off the inputs, exactly as the driver derives them.
-        let nbas = obs.nbasis();
-        let nocc_total = crate::helpers::closed_shell_counts(&mol, &rhf).unwrap().0;
-        let (no, nv) = (nocc_total, nbas - nocc_total);
-        let ovvv_pair_bytes = 2 * no * nv.pow(3) * 8;
-
+    /// `ovvv` is charged whole when nothing may leave memory, and by its
+    /// narrowest panel (two rows) when it may: the two floors differ by at
+    /// least the rows that left.
+    #[test]
+    fn cs_ccsd_charges_ovvv_where_it_lives() {
+        let shape = WATER_DZ;
+        let row = shape.no * shape.nv * shape.nv;
+        let plan = cs_ccsd_memory_plan(shape, LadderRoute::Dense, usize::MAX / 4);
+        let charged = plan
+            .reservations()
+            .iter()
+            .find(|r| r.label.contains("ovvv"))
+            .expect("the plan names ovvv");
+        assert_eq!(charged.elems, shape.nv * row);
         for ladder in [CcsdLadder::Dense, CcsdLadder::Ri, CcsdLadder::Auto] {
+            let held = floor(shape, ladder, StoragePolicy::Memory);
+            let free = floor(shape, ladder, StoragePolicy::Auto);
             assert!(
-                !accepts(ovvv_pair_bytes, ladder),
-                "{ladder:?}: the guard accepted a budget of exactly {ovvv_pair_bytes} bytes — \
-                 the size of ovvv and its clone alone, with nothing left for the ladder, \
-                 the b_* blocks or the amplitudes. Those copies are still uncharged"
+                held - free >= (shape.nv - 2) * row * 8,
+                "{ladder:?}: floor {held} in memory, {free} with the store free"
             );
         }
+    }
+
+    /// The dense route is kept by moving the store tensors out, in the order
+    /// DIIS then `ovvv`, before `Auto` gives up the packed block; the RI block
+    /// takes what is left once a stage is fixed.
+    #[test]
+    fn cs_ccsd_auto_moves_the_stores_before_the_ladder() {
+        let shape = CsCcsdShape {
+            no: 15,
+            nv: 393,
+            nbas: 414,
+            naux: 1512,
+            diis_subspace: 6,
+        };
+        let auto = ladder_cfg(CcsdLadder::Auto);
+        let at = |b, policy| staged_ccsd_ladder(shape, &auto, b, policy).unwrap().choice;
+        let held = floor(shape, CcsdLadder::Dense, StoragePolicy::Memory);
+        let free = floor(shape, CcsdLadder::Dense, StoragePolicy::Auto);
+        assert!(free < held);
+        assert_eq!(at(held, StoragePolicy::Memory).route, LadderRoute::Dense);
+        for b in [held - 1, free] {
+            assert_eq!(at(b, StoragePolicy::Auto).route, LadderRoute::Dense, "{b}");
+        }
+        for (b, policy) in [
+            (held - 1, StoragePolicy::Memory),
+            (free - 1, StoragePolicy::Auto),
+        ] {
+            let c = at(b, policy);
+            assert!(matches!(c.route, LadderRoute::Ri { .. }), "{b} {policy:?}");
+            c.plan.check().unwrap();
+        }
+    }
+
+    /// The run's route comes from its budget, not from what is free: at two
+    /// live readings on either side of the in-memory dense need (the lean one
+    /// moves stores to disk) it is the same route, for a budget that chooses
+    /// the dense ladder and for one that chooses the RI ladder. Less memory
+    /// than the dense route's floor changes it.
+    #[test]
+    fn cs_ccsd_route_does_not_follow_free_memory() {
+        let shape = WATER_DZ;
+        let held = floor(shape, CcsdLadder::Dense, StoragePolicy::Memory);
+        let least = floor(shape, CcsdLadder::Dense, StoragePolicy::Auto);
+        assert!(least < held - 1, "vacuous: nothing can leave memory");
+        let route = |set: usize, live: usize| {
+            let cfg = CcConfig {
+                memory_budget_bytes: Some(set),
+                ..ladder_cfg(CcsdLadder::Auto)
+            };
+            let p = cs_ccsd_run_plan(shape, &cfg, live).unwrap();
+            assert!(p.plan.peak_bytes() <= live);
+            p.route
+        };
+        // The dense budget, and live readings that straddle its in-memory need.
+        for live in [held - 1, 10 * held] {
+            assert_eq!(route(2 * held, live), LadderRoute::Dense, "{live}");
+        }
+        // One byte under the dense floor: the RI ladder in one block width,
+        // whatever more is free.
+        let ri = route(least - 1, least - 1);
+        assert!(matches!(ri, LadderRoute::Ri { .. }), "{ri:?}");
+        assert_eq!(route(least - 1, 10 * held), ri);
+        assert!(matches!(route(2 * held, least - 1), LadderRoute::Ri { .. }));
+    }
+
+    /// Water/cc-pVDZ on the RI ladder at a budget the solver used to refuse:
+    /// with the DIIS history and the AO tensor already out of memory, `ovvv`,
+    /// its reordered copy and the `2 naux nv^2` of the t1-dressed ladder kept
+    /// the old floor at 2.68 MB. It now runs at its own floor, with `ovvv` out
+    /// of memory, to the same energy (to round-off: the budget narrows the
+    /// panels), and is refused one byte below.
+    #[test]
+    fn cs_ccsd_runs_under_a_budget_it_used_to_refuse() {
+        const OLD_FLOOR: usize = 2_677_848;
+        let (mol, obs, dfbs, op, rhf) = setup(WATER, "cc-pvdz", "cc-pvdz-ri");
+        assert_eq!(
+            (obs.nbasis(), dfbs.nbasis()),
+            (WATER_DZ.nbas, WATER_DZ.naux),
+            "fixture shape"
+        );
+        let tight = floor(WATER_DZ, CcsdLadder::Ri, StoragePolicy::Auto);
+        assert!(tight < OLD_FLOOR, "floor {tight}");
+        let run = |bytes: usize| {
+            let cfg = CcConfig {
+                frozen_core: 0,
+                max_iter: 100,
+                energy_conv: 1e-10,
+                memory_budget_bytes: Some(bytes),
+                ..ladder_cfg(CcsdLadder::Ri)
+            };
+            ccsd_closed_shell(&mol, &obs, &dfbs, op, &rhf, &cfg)
+        };
+        let ample = run(1 << 34).unwrap().correlation_energy;
+        let got = run(tight).unwrap().correlation_energy;
+        assert!(ample.abs() > 0.1, "vacuous");
+        assert!((got - ample).abs() < 1e-10, "{got} vs {ample}");
+        let msg = run(tight - 1).expect_err("below the floor").to_string();
+        assert!(msg.contains("budget is"), "{msg}");
     }
 
     /// The refusal message must NAME the dominant term, not just report a
@@ -1723,10 +2157,8 @@ mod tests {
     /// `Auto` takes Dense under an ample budget and RI under one the dense
     /// plan does not fit, and the two give the same energy.
     ///
-    /// The tight budget is found from the plan itself (the smallest budget the
-    /// dense plan accepts, minus one byte), so this does not restate the
-    /// plan's arithmetic. It is then checked to be one the RI plan accepts:
-    /// otherwise the test would be asserting a refusal, not a route.
+    /// The tight budget is one byte under the dense route's floor, found from
+    /// the plan itself, so this does not restate the plan's arithmetic.
     #[test]
     fn cs_ccsd_auto_picks_dense_when_it_fits_and_ri_otherwise() {
         let (mol, obs, dfbs, op, rhf) = setup(
@@ -1748,20 +2180,7 @@ mod tests {
             naux: dfbs.nbasis(),
             diis_subspace: base.diis_subspace,
         };
-        let dense_ok = |b: usize| {
-            cs_ccsd_memory_plan(shape, LadderRoute::Dense, b)
-                .check()
-                .is_ok()
-        };
-        let (mut lo, mut hi) = (0usize, 1usize << 40);
-        while lo + 1 < hi {
-            let mid = lo + (hi - lo) / 2;
-            if dense_ok(mid) {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
-        }
+        let hi = floor(shape, CcsdLadder::Dense, StoragePolicy::Auto);
         let tight = hi - 1;
         let with_budget = |b: usize| CcConfig {
             memory_budget_bytes: Some(b),
@@ -1839,77 +2258,22 @@ mod tests {
     /// The DIIS ring on the PACKED (t1,t2) vector must be charged.
     ///
     /// `diis_step_two` concatenates t1 (no*nv) and t2 (no²*nv²) into one
-    /// column before calling `Diis::step`, which clones that single argument
-    /// into two separate histories every call — a subspace of n holds 2n
-    /// full-size copies of the COMBINED vector. This reconstructs the sum of
-    /// every OTHER plan reservation from the basis dimensions (their
-    /// formulas are pinned by the tests above; this test isolates the DIIS
-    /// term) and bisects a budget strictly between "holds everything else"
-    /// and "also holds the ring".
+    /// column, and `Diis::step` clones it into two histories, so a subspace of
+    /// n holds 2n vectors in memory. The plans of two depths differ by exactly
+    /// the vectors between them.
     #[test]
     fn cs_ccsd_guard_charges_diis_history() {
-        let (mol, obs, dfbs, op, rhf) = setup(
-            "3\n\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n",
-            "cc-pvdz",
-            "cc-pvdz-ri",
-        );
-
-        let nbas = obs.nbasis();
-        let naux = dfbs.nbasis();
-        let nocc_total = crate::helpers::closed_shell_counts(&mol, &rhf).unwrap().0;
-        let (no, nv) = (nocc_total, nbas - nocc_total);
-        let (no2, nv2, nv3) = (no.pow(2), nv.pow(2), nv.pow(3));
-
-        let eri3_ao = naux * nbas * nbas;
-        let b_blocks = naux * (no * nv * 2 + no2 + nv2);
-        let vacbd = nv2 * nv * (nv + 1) / 2;
-        let ovvv_pair = 2 * no * nv3;
-        let chemist_blocks = no2 * no2 + no2 * nv2 * 3 + no2 * no * nv;
-        let ovov_ovoo_clones = no2 * nv2 + no2 * no * nv;
-        let t2_working_set = no2 * nv2 * 8;
-        let (po, pom) = (no * (no + 1) / 2, no * (no - 1) / 2);
-        let (pv, pvm) = (nv * (nv + 1) / 2, nv * (nv - 1) / 2);
-        let packed_scratch = po * pv + pom * pvm + pv * (po + pom);
-        let ladder_scratch = no * nv3 + no2 * no * nv + 2 * no2 * nv2 + packed_scratch;
-        let largest_transient = eri3_ao.max(ladder_scratch);
-        let non_diis_elems = b_blocks
-            + vacbd
-            + ovvv_pair
-            + chemist_blocks
-            + ovov_ovoo_clones
-            + t2_working_set
-            + largest_transient;
-        let non_diis_bytes = non_diis_elems * 8;
-
-        let diis_subspace = 4;
-        let packed_elems = no * nv + no2 * nv2;
-        let diis_bytes = crate::diis_history_elems(packed_elems, diis_subspace) * 8;
-
-        // Holds everything else with room to spare, but less than an eighth
-        // of the DIIS ring (one of its 2 x 4 vectors) on top: must be refused
-        // once the ring is charged. On scratch disk the ring still charges
-        // two stored chunks (two vectors here), so that tier does not fit
-        // either.
-        let budget_between = non_diis_bytes + diis_bytes / 8 - 8;
-
-        let cfg = CcConfig {
-            frozen_core: 0,
-            max_iter: 1,
-            diis_subspace,
-            memory_budget_bytes: Some(budget_between),
-            ladder: CcsdLadder::Dense,
-            ..Default::default()
-        };
-        let refused = match ccsd_closed_shell(&mol, &obs, &dfbs, op, &rhf, &cfg) {
-            Err(e) => e.to_string().contains("budget is"),
-            Ok(_) => false,
-        };
-        assert!(
-            refused,
-            "a budget covering every non-DIIS reservation plus only a \
-             eighth of the DIIS ring (subspace={diis_subspace}) was \
-             accepted — the packed (t1,t2) ring is still uncharged"
-        );
+        let packed = 5 * 19 + 5 * 5 * 19 * 19;
+        for route in [LadderRoute::Dense, LadderRoute::Ri { block: 1 }] {
+            let peak = |diis_subspace| {
+                let shape = CsCcsdShape {
+                    diis_subspace,
+                    ..WATER_DZ
+                };
+                cs_ccsd_memory_plan(shape, route, usize::MAX / 4).peak_bytes()
+            };
+            assert_eq!(peak(4) - peak(1), 3 * 2 * packed * 8, "{route:?}");
+        }
     }
 
     /// `expand_amplitudes_to_spin_orbital` must reproduce the SPIN-ORBITAL
@@ -2666,7 +3030,7 @@ mod tests {
 
         // Shared inputs, built exactly as the driver builds them.
         let vvvv: ArrayD<f64> = einsum!("Pab,Pcd->abcd", &b_vv, &b_vv);
-        let c = crate::ri_ladder::packed_vacbd(&b_vv).unwrap();
+        let c = packed_vacbd(&b_vv).unwrap();
         let ovvv: ArrayD<f64> = einsum!("Pia,Pbc->iabc", &b_ov, &b_vv);
         let ovvv_0213 = perm(&ovvv, &[0, 2, 1, 3]);
 

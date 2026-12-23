@@ -5,6 +5,7 @@
 //! [`super`]. `ferric_rpa::properties` re-exports every public item here.
 
 use ferric_core::mol::Molecule;
+use ferric_core::worker_width::{try_ordered_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ndarray::Array2;
 
@@ -651,7 +652,6 @@ pub fn hirshfeld_volume_gradient(
     de_dv: &[f64],
 ) -> Result<Array2<f64>, FerricError> {
     use ferric_integrals::ao_grid::{collect_shells, eval_shell_and_grad};
-    use rayon::prelude::*;
 
     const LABEL: &str = "hirshfeld_volume_gradient";
     check_axis_aligned_grid(LABEL, grid)?;
@@ -695,16 +695,19 @@ pub fn hirshfeld_volume_gradient(
     let chunk_starts: Vec<usize> = (0..npts).step_by(chunk).collect();
     let n_chunks = chunk_starts.len();
 
-    // Thread count enters only the memory estimate (how many chunks can be
-    // in flight), never the partition or the fold.
-    let workers = rayon::current_num_threads().max(1).min(n_chunks.max(1));
-    let est = estimate_hirshfeld_volume_gradient_bytes(nbf, natoms, chunk, n_chunks, workers);
-    let label = format!(
-        "{LABEL} (nbf={nbf}, npts={npts}, natoms={natoms}, chunk={chunk}, workers={workers})"
-    );
-    ferric_core::memory::check_alloc(&label, est, ferric_core::memory::resolve_budget_bytes(None))?;
+    // Admitted with one chunk in flight; the budget then sets how many run at
+    // once, never the partition or the fold.
+    let at =
+        |workers| estimate_hirshfeld_volume_gradient_bytes(nbf, natoms, chunk, n_chunks, workers);
+    let label = format!("{LABEL} (nbf={nbf}, npts={npts}, natoms={natoms}, chunk={chunk})");
+    let width = WorkerWidth::admit_in_pool(
+        &label,
+        at(0),
+        at(1).saturating_sub(at(0)),
+        ferric_core::memory::resolve_budget_bytes(None),
+    )?;
     // Held for the whole call: every buffer it charges is live until return.
-    let _charge = ferric_core::memory::pool::reserve_global(&label, est)?;
+    let _charge = width.charge(&label, LABEL, n_chunks)?;
 
     let d_sym = {
         let mut d = density.to_owned();
@@ -734,148 +737,151 @@ pub fn hirshfeld_volume_gradient(
     let (n_y, n_z) = (grid.n_y, grid.n_z);
     let origin = grid.origin;
 
-    let partials: Vec<Vec<[f64; 3]>> = chunk_starts
-        .par_iter()
-        .map(|&g0| -> Result<Vec<[f64; 3]>, FerricError> {
-            let g1 = (g0 + chunk).min(npts);
-            let c = g1 - g0;
-            // Lattice coordinates, same arithmetic as the energy loops.
-            let pts: Vec<[f64; 3]> = (g0..g1)
-                .map(|g| {
-                    let ix = g / (n_y * n_z);
-                    let rem = g % (n_y * n_z);
-                    let iy = rem / n_z;
-                    let iz = rem % n_z;
-                    [
-                        origin[0] + ix as f64 * hx,
-                        origin[1] + iy as f64 * hy,
-                        origin[2] + iz as f64 * hz,
-                    ]
-                })
-                .collect();
+    let chunk_partial = |g0: usize| -> Result<Vec<[f64; 3]>, FerricError> {
+        let g1 = (g0 + chunk).min(npts);
+        let c = g1 - g0;
+        // Lattice coordinates, same arithmetic as the energy loops.
+        let pts: Vec<[f64; 3]> = (g0..g1)
+            .map(|g| {
+                let ix = g / (n_y * n_z);
+                let rem = g % (n_y * n_z);
+                let iy = rem / n_z;
+                let iz = rem % n_z;
+                [
+                    origin[0] + ix as f64 * hx,
+                    origin[1] + iy as f64 * hy,
+                    origin[2] + iz as f64 * hz,
+                ]
+            })
+            .collect();
 
-            // χ and ∇χ for this chunk, serially (no nested parallelism, so at
-            // most `workers` chunks are ever resident).
-            let mut chi = Array2::<f64>::zeros((nbf, c));
-            let mut dchi: [Array2<f64>; 3] = std::array::from_fn(|_| Array2::zeros((nbf, c)));
-            let mut buf = [0.0f64; 15];
-            let mut gbuf = [[0.0f64; 15]; 3];
-            for (gc, p) in pts.iter().enumerate() {
-                let mut row0 = 0usize;
-                for (sh, &n) in shells.iter().zip(&shell_nf) {
-                    buf.fill(0.0);
-                    for row in gbuf.iter_mut() {
-                        row.fill(0.0);
-                    }
-                    eval_shell_and_grad(
-                        sh,
-                        p[0] - sh.center[0],
-                        p[1] - sh.center[1],
-                        p[2] - sh.center[2],
-                        &mut buf[..n],
-                        &mut gbuf,
-                    )
-                    .map_err(|e| FerricError::General(format!("{LABEL}: {e}")))?;
-                    for i in 0..n {
-                        chi[(row0 + i, gc)] = buf[i];
-                        for k in 0..3 {
-                            dchi[k][(row0 + i, gc)] = gbuf[k][i];
-                        }
-                    }
-                    row0 += n;
+        // χ and ∇χ for this chunk, serially (no nested parallelism, so at
+        // most one wave of chunks is ever resident).
+        let mut chi = Array2::<f64>::zeros((nbf, c));
+        let mut dchi: [Array2<f64>; 3] = std::array::from_fn(|_| Array2::zeros((nbf, c)));
+        let mut buf = [0.0f64; 15];
+        let mut gbuf = [[0.0f64; 15]; 3];
+        for (gc, p) in pts.iter().enumerate() {
+            let mut row0 = 0usize;
+            for (sh, &n) in shells.iter().zip(&shell_nf) {
+                buf.fill(0.0);
+                for row in gbuf.iter_mut() {
+                    row.fill(0.0);
                 }
-            }
-            let d_chi = d_sym.dot(&chi);
-
-            let mut rho = vec![0.0_f64; c];
-            for mu in 0..nbf {
-                for gc in 0..c {
-                    rho[gc] += chi[(mu, gc)] * d_chi[(mu, gc)];
+                eval_shell_and_grad(
+                    sh,
+                    p[0] - sh.center[0],
+                    p[1] - sh.center[1],
+                    p[2] - sh.center[2],
+                    &mut buf[..n],
+                    &mut gbuf,
+                )
+                .map_err(|e| FerricError::General(format!("{LABEL}: {e}")))?;
+                for i in 0..n {
+                    chi[(row0 + i, gc)] = buf[i];
+                    for k in 0..3 {
+                        dchi[k][(row0 + i, gc)] = gbuf[k][i];
+                    }
                 }
+                row0 += n;
             }
+        }
+        let d_chi = d_sym.dot(&chi);
 
-            let mut local = vec![[0.0_f64; 3]; natoms];
-            let mut q = vec![0.0_f64; c];
-            let mut rho0 = vec![0.0_f64; natoms];
-            let mut drho0 = vec![0.0_f64; natoms];
-            let mut dvec = vec![[0.0_f64; 3]; natoms];
-            let mut rr = vec![0.0_f64; natoms];
+        let mut rho = vec![0.0_f64; c];
+        for mu in 0..nbf {
             for gc in 0..c {
-                let p = pts[gc];
-                let mut s = 0.0;
-                for a in 0..natoms {
-                    let d = [p[0] - pos[a][0], p[1] - pos[a][1], p[2] - pos[a][2]];
-                    let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-                    let (v, dvdr) = match &pro[a] {
-                        Some(pa) => pa.value_and_deriv(r),
-                        None => slater[a].value_and_deriv(r),
-                    };
-                    dvec[a] = d;
-                    rr[a] = r;
-                    rho0[a] = v;
-                    drho0[a] = dvdr;
-                    s += v;
-                }
-                let den = s + eps_floor;
-                let mut qg = 0.0;
-                for a in 0..natoms {
-                    qg += de_dv[a] * (rho0[a] / den) * rr[a] * rr[a] * rr[a];
-                }
-                q[gc] = qg;
-                let rho_g = rho[gc];
-                for b in 0..natoms {
-                    let r = rr[b];
-                    let d = dvec[b];
-                    let r3 = r * r * r;
-                    // (ii): g_B = −ρ⁰_B'(r_B) d_B / r_B. At the nucleus the
-                    // Slater proatom has a cusp and d_B/r_B no direction; a
-                    // lattice point there is common (the bounding-box lattice
-                    // puts an atom that is extreme in x, y and z on a point)
-                    // and sits at r ~ 1e-16, not 0, so the guard is a distance:
-                    // zero is the symmetric subgradient a central difference
-                    // sees. The tabulated proatom is even in r, so its term
-                    // vanishes there anyway.
-                    if r > NUCLEUS_TOL {
-                        let f = dv * rho_g * (de_dv[b] * r3 - qg) / den * (-drho0[b] / r);
-                        for k in 0..3 {
-                            local[b][k] += f * d[k];
-                        }
-                    }
-                    // (iii)
-                    let f3 = -3.0 * dv * rho_g * de_dv[b] * (rho0[b] / den) * r;
-                    for k in 0..3 {
-                        local[b][k] += f3 * d[k];
-                    }
-                }
+                rho[gc] += chi[(mu, gc)] * d_chi[(mu, gc)];
             }
+        }
 
-            // (i): −2 dV q Σ_{μ on B} ∇χ_μ (D_s χ)_μ.
-            for mu in 0..nbf {
-                let b = ao_atom[mu];
-                let mut acc = [0.0_f64; 3];
-                for gc in 0..c {
-                    let t = q[gc] * d_chi[(mu, gc)];
+        let mut local = vec![[0.0_f64; 3]; natoms];
+        let mut q = vec![0.0_f64; c];
+        let mut rho0 = vec![0.0_f64; natoms];
+        let mut drho0 = vec![0.0_f64; natoms];
+        let mut dvec = vec![[0.0_f64; 3]; natoms];
+        let mut rr = vec![0.0_f64; natoms];
+        for gc in 0..c {
+            let p = pts[gc];
+            let mut s = 0.0;
+            for a in 0..natoms {
+                let d = [p[0] - pos[a][0], p[1] - pos[a][1], p[2] - pos[a][2]];
+                let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                let (v, dvdr) = match &pro[a] {
+                    Some(pa) => pa.value_and_deriv(r),
+                    None => slater[a].value_and_deriv(r),
+                };
+                dvec[a] = d;
+                rr[a] = r;
+                rho0[a] = v;
+                drho0[a] = dvdr;
+                s += v;
+            }
+            let den = s + eps_floor;
+            let mut qg = 0.0;
+            for a in 0..natoms {
+                qg += de_dv[a] * (rho0[a] / den) * rr[a] * rr[a] * rr[a];
+            }
+            q[gc] = qg;
+            let rho_g = rho[gc];
+            for b in 0..natoms {
+                let r = rr[b];
+                let d = dvec[b];
+                let r3 = r * r * r;
+                // (ii): g_B = −ρ⁰_B'(r_B) d_B / r_B. At the nucleus the
+                // Slater proatom has a cusp and d_B/r_B no direction; a
+                // lattice point there is common (the bounding-box lattice
+                // puts an atom that is extreme in x, y and z on a point)
+                // and sits at r ~ 1e-16, not 0, so the guard is a distance:
+                // zero is the symmetric subgradient a central difference
+                // sees. The tabulated proatom is even in r, so its term
+                // vanishes there anyway.
+                if r > NUCLEUS_TOL {
+                    let f = dv * rho_g * (de_dv[b] * r3 - qg) / den * (-drho0[b] / r);
                     for k in 0..3 {
-                        acc[k] += t * dchi[k][(mu, gc)];
+                        local[b][k] += f * d[k];
                     }
                 }
+                // (iii)
+                let f3 = -3.0 * dv * rho_g * de_dv[b] * (rho0[b] / den) * r;
                 for k in 0..3 {
-                    local[b][k] += -2.0 * dv * acc[k];
+                    local[b][k] += f3 * d[k];
                 }
             }
-            Ok(local)
-        })
-        .collect::<Result<Vec<_>, FerricError>>()?;
+        }
+
+        // (i): −2 dV q Σ_{μ on B} ∇χ_μ (D_s χ)_μ.
+        for mu in 0..nbf {
+            let b = ao_atom[mu];
+            let mut acc = [0.0_f64; 3];
+            for gc in 0..c {
+                let t = q[gc] * d_chi[(mu, gc)];
+                for k in 0..3 {
+                    acc[k] += t * dchi[k][(mu, gc)];
+                }
+            }
+            for k in 0..3 {
+                local[b][k] += -2.0 * dv * acc[k];
+            }
+        }
+        Ok(local)
+    };
 
     // Serial fold in ascending chunk order — the determinism anchor.
     let mut out = Array2::<f64>::zeros((natoms, 3));
-    for part in &partials {
-        for (b, row) in part.iter().enumerate() {
-            for k in 0..3 {
-                out[(b, k)] += row[k];
+    try_ordered_waves(
+        n_chunks,
+        width.wave_len(LABEL, n_chunks),
+        || (),
+        |_, k| chunk_partial(chunk_starts[k]),
+        |_, part| {
+            for (b, row) in part.iter().enumerate() {
+                for k in 0..3 {
+                    out[(b, k)] += row[k];
+                }
             }
-        }
-    }
+        },
+    )?;
     Ok(out)
 }
 
@@ -896,8 +902,8 @@ pub fn hirshfeld_volume_density_derivative(
     grid: &ferric_integrals::ao_grid::GridSpec,
     de_dv: &[f64],
 ) -> Result<Array2<f64>, FerricError> {
+    use ferric_core::memory::plan::F64_BYTES;
     use ferric_integrals::ao_grid::{collect_shells, eval_shell};
-    use rayon::prelude::*;
 
     const LABEL: &str = "hirshfeld_volume_density_derivative";
     check_axis_aligned_grid(LABEL, grid)?;
@@ -924,29 +930,28 @@ pub fn hirshfeld_volume_density_derivative(
     let chunk = HIRSHFELD_GRAD_CHUNK_POINTS;
     let chunk_starts: Vec<usize> = (0..npts).step_by(chunk).collect();
     let n_chunks = chunk_starts.len();
-    let workers = rayon::current_num_threads().max(1).min(n_chunks.max(1));
     // Chunks are summed in HIRSHFELD_V_GROUPS fixed contiguous groups (a
     // constant, not the thread count, so the fold order and the result do not
     // depend on it). Resident: per in-flight group χ, q·χ (2·nbf·chunk) and a
     // GEMM temporary (nbf²); one nbf² accumulator per group; the output.
+    // Admitted with one group in flight.
     const HIRSHFELD_V_GROUPS: usize = 16;
-    let est = {
-        const F64_BYTES: usize = 8;
-        let nbf2 = nbf.saturating_mul(nbf);
-        let per = nbf
-            .saturating_mul(2)
+    let groups: Vec<&[usize]> = chunk_starts
+        .chunks(n_chunks.div_ceil(HIRSHFELD_V_GROUPS).max(1))
+        .collect();
+    let label = format!("{LABEL} (nbf={nbf}, npts={npts}, chunk={chunk})");
+    let nbf2 = nbf.saturating_mul(nbf);
+    let width = WorkerWidth::admit_in_pool(
+        &label,
+        nbf2.saturating_mul(HIRSHFELD_V_GROUPS + 1)
+            .saturating_mul(F64_BYTES),
+        nbf.saturating_mul(2)
             .saturating_mul(chunk)
             .saturating_add(nbf2)
-            .saturating_mul(F64_BYTES);
-        per.saturating_mul(workers.min(HIRSHFELD_V_GROUPS))
-            .saturating_add(
-                nbf2.saturating_mul(HIRSHFELD_V_GROUPS + 1)
-                    .saturating_mul(F64_BYTES),
-            )
-    };
-    let label = format!("{LABEL} (nbf={nbf}, npts={npts}, chunk={chunk}, workers={workers})");
-    ferric_core::memory::check_alloc(&label, est, ferric_core::memory::resolve_budget_bytes(None))?;
-    let _charge = ferric_core::memory::pool::reserve_global(&label, est)?;
+            .saturating_mul(F64_BYTES),
+        ferric_core::memory::resolve_budget_bytes(None),
+    )?;
+    let _charge = width.charge(&label, LABEL, groups.len())?;
 
     let mut by_z: std::collections::BTreeMap<i32, Option<RadialProatom>> =
         std::collections::BTreeMap::new();
@@ -967,7 +972,6 @@ pub fn hirshfeld_volume_density_derivative(
     let (n_y, n_z) = (grid.n_y, grid.n_z);
     let origin = grid.origin;
 
-    let per_group = n_chunks.div_ceil(HIRSHFELD_V_GROUPS).max(1);
     let chunk_contrib = |g0: usize| -> Result<Array2<f64>, FerricError> {
         let g1 = (g0 + chunk).min(npts);
         let c = g1 - g0;
@@ -1017,21 +1021,20 @@ pub fn hirshfeld_volume_density_derivative(
         }
         Ok(qchi.dot(&chi.t()))
     };
-    let partials: Vec<Array2<f64>> = chunk_starts
-        .par_chunks(per_group)
-        .map(|group| -> Result<Array2<f64>, FerricError> {
+    let mut out = Array2::<f64>::zeros((nbf, nbf));
+    try_ordered_waves(
+        groups.len(),
+        width.wave_len(LABEL, groups.len()),
+        || (),
+        |_, k| -> Result<Array2<f64>, FerricError> {
             let mut acc = Array2::<f64>::zeros((nbf, nbf));
-            for &g0 in group {
+            for &g0 in groups[k] {
                 acc += &chunk_contrib(g0)?;
             }
             Ok(acc)
-        })
-        .collect::<Result<Vec<_>, FerricError>>()?;
-
-    let mut out = Array2::<f64>::zeros((nbf, nbf));
-    for part in &partials {
-        out += part;
-    }
+        },
+        |_, part| out += &part,
+    )?;
     Ok(out)
 }
 

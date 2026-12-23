@@ -55,6 +55,16 @@ OO-RI-MP2. `[mp2] kappa` is refused on an open shell. From Python,
 `result.reference` says which, and `kappa` raises); `run_oo_rimp2` is closed
 shell only.
 
+**ROHF-MP2.** `[mp2] reference = "rohf"` (Python `run_rimp2(reference="rohf")`)
+runs the open-shell `rimp2` energy on ROHF orbitals, which avoids the spin
+contamination of UHF. Each spin's orbitals are semicanonicalized first. The
+occupied-virtual Fock block of a spin does not vanish on ROHF orbitals, so the
+second-order energy has a singles term, `Σ f_ia² / (ε_i − ε_a)`; it is printed
+as `E(singles)` (`result.e_singles`) beside the doubles and is part of the
+total. Derivation in
+`book/src/10-mp2/02-unrestricted-ri-mp2.md#unrestricted-ri-mp2-singles`. The
+route is energy only.
+
 **Open-shell geometry optimization.** `kind = "rimp2"`, `task = "optimize"` on
 an open-shell molecule, and Python `run_optimize(method="rimp2")` on one (or
 with `reference="uhf"`), optimize on the UHF + U-RI-MP2 surface with an
@@ -66,8 +76,10 @@ for the closed-shell optimization, and the fitted gradient checks its peak
 memory first; `jk = "exact"` gives the four-centre reference. A ROHF
 reference is refused (`reference="rohf"` in Python): its gradient needs the
 ROHF Z-vector and the semicanonicalization response, which are not built.
-`oo-rimp2` and `scs-mp2` optimize closed shells only, and the open-shell
-`rimp2` has no analytic Hessian (`task = "frequencies"` is closed shell). The
+`scs-mp2` runs the same way, on the same gradient with the same-spin and
+opposite-spin products weighted by `c_ss` and `c_os`. `oo-rimp2` optimizes
+closed shells only. The open-shell kinds have no analytic Hessian;
+`task = "frequencies"` takes central differences of the gradient. The
 gradient matches a finite difference of the U-RI-MP2 energy on OH, NH2 and O2
 in 6-31G on both routes, and a closed-shell molecule written as a UHF gives
 the restricted gradient (see the [anchors](../reference/validation.md#anchors));
@@ -105,7 +117,10 @@ The gradient matches finite differences of ferric's own energy on OH and NH2
 and of PySCF's UHF + DF-UMP2 energy on an erfc fit (see the
 [anchors](../reference/validation.md#anchors)).
 
-The other MP2-family kinds (`mp3`, `laplace-mp2`, `laplace-sos-mp2`) and
+`laplace-sos-mp2` and `run_laplace_sos_mp2` take a UHF reference when
+`multiplicity > 1`, for the energy and in the `mo` formulation only.
+
+The other MP2-family kinds (`mp3`, `laplace-mp2`) and
 their Python drivers are closed shell only: set `multiplicity = 1`. `mp2-v` switches to a UHF reference
 when `multiplicity > 1` (CLI, energy only); Python `run_mp2_v` is closed shell
 only.
@@ -121,7 +136,7 @@ mHa.
 
 In the CLI an omitted `[scf] jk` gives a closed-shell energy of these kinds,
 a closed-shell `rimp2`, `scs-mp2` or `oo-rimp2` optimization, and an
-open-shell `rimp2` optimization,
+open-shell `rimp2` or `scs-mp2` optimization,
 `"rijk"` on the JK-fit set matched to the orbital basis: `cc-pvtz-jkfit` for
 cc-pVDZ and cc-pVTZ, `cc-pvqz-jkfit` for cc-pVQZ, `aug-cc-pvXz-jkfit` for
 aug-cc-pVXZ, `def2-universal-jkfit` for every other basis. The reference stays
@@ -223,9 +238,10 @@ replaced by a short-range one. Two forms are implemented:
   range and decays to zero beyond roughly \\( 1/\omega \\).
 - **terfc**: a short-range operator that is Coulombic inside a cutoff radius
   \\( r_0 \\) and attenuated outside it, with a controlled curvature
-  (Dutoi & Head-Gordon 2008). It needs precomputed interpolation tables
-  (`FERRIC_TERF_TABLE_DIR`, generated under `terf-tables/`); without them the
-  run errors rather than substituting another operator.
+  (Dutoi & Head-Gordon 2008). It needs interpolation tables:
+  `pip install "ferric[terf]"`, or see
+  [The terf and terfc tables](../using/installation.md#the-terf-and-terfc-tables).
+  Without them the run errors rather than substituting another operator.
 
 **Why.** MP2's error for non-covalent interactions has two parts that partly
 cancel in small basis sets: basis-set superposition error, and an error in the
@@ -298,7 +314,7 @@ Both run on an RHF or a UHF reference. terfc is `[mp2] att_operator =
 terfc terms share one Z-vector. Python takes `method="scs-mp2-2terfc"` with
 `r0_bonded=`, `r0_nonbonded=` (Å), `c_os=` and `c_ss=`. The terf and terfc
 derivative integrals come from the interpolation tables, so a terfc gradient
-needs `FERRIC_TERF_TABLE_DIR` too. `mp2-v` has no gradient. Derivations:
+needs the tables too. `mp2-v` has no gradient. Derivations:
 `book/src/15-correlated-gradients/02-rimp2-gradient.md#rimp2-gradient-attenuated-erfc-ri-mp2` (erfc), §9.5 (terfc), §9.6
 (SCS-MP2(2terfc)), §15.1 (open-shell erfc), §15.2 (open-shell terfc and
 SCS-MP2(2terfc)).
@@ -333,6 +349,7 @@ by a fitted dispersion term. Two formulations:
 
 **Run it.** `method.kind = "rs-mp2-rpa"` (`examples/water-rs-mp2-rpa.toml`,
 `[mp2] formulation`); Python `run_rs_mp2_rpa(..., omega=0.420, formulation="delta-lr")`.
+`attenuator = "terf"` needs the [terf tables](../using/installation.md#the-terf-and-terfc-tables).
 
 **Scanning ω.** `omega_scan` and `formulations` run several points in one job
 (`examples/water-rs-mp2-rpa-scan.toml`): the SCF and the ω-independent
@@ -413,8 +430,20 @@ c<sub>OS</sub> = 1.3 by default) with a minimax Laplace quadrature
 no c<sub>SS</sub>: dropping the same-spin term is what lets the denominator
 factorize. With c<sub>OS</sub> = 1.0 it reproduces the opposite-spin component
 of RI-MP2 to quadrature error, and it matches PySCF `DFMP2`'s opposite-spin
-energy at the same aux basis (see the validation page). Four formulations
-(`sos_formulation`):
+energy at the same aux basis (see the validation page).
+
+An open shell (`examples/oh-laplace-sos-mp2.toml`) runs on UHF: each
+quadrature point needs one auxiliary-basis matrix per spin, and E<sub>OS</sub>
+is the αβ block of U-RI-MP2 to quadrature error. The quadrature covers the
+denominators ε<sub>a</sub> + ε<sub>b</sub> − ε<sub>i</sub> − ε<sub>j</sub> with
+one excitation of each spin. The `mo` formulation keeps the three-index
+factors in memory when the budget allows, and otherwise on disk or recomputed.
+In Rust a ROHF reference is accepted too: it runs on its semi-canonical
+orbitals, and its singles energy, which `c_os` does not scale, is part of the
+total (`SosMp2Result::e_singles`).
+Derivation: `book/src/12-oo-laplace/03-laplace-mp2.md#laplace-mp2-open-shell`.
+
+There are four formulations (`sos_formulation`); an open shell takes `mo` only:
 
 - `mo` (default) and `ao` are both exact and agree to round-off; this is the graded method.
 - `ao-sparse` restricts each Boys-localized orbital's pseudo-density to an AO

@@ -270,13 +270,30 @@ def test_a_nested_call_joins_the_outer_pool_and_keeps_its_own_budget(sys_dz):
     assert e_hooked == _hooked_rhf(mol, bs, memory_budget_gb=4.0)
 
 
-def test_two_threads_share_the_first_calls_pool(sys_dz):
+@pytest.fixture
+def blas_threads(request):
+    ferric.set_blas_threads(request.param)
+    yield
+    ferric.set_blas_threads(None)
+
+
+# A serial section raises the process's BLAS thread count, and a GEMM of the
+# other call that runs meanwhile is split by it. Measured on water/cc-pVDZ, six
+# calls at once (2026-12-22): 240 of 240 energies equal the serial one with one
+# thread, 196 of 240 with four, the rest within 1.1e-13 Ha.
+@pytest.mark.parametrize(
+    ("blas_threads", "tolerance"),
+    [(1, 0.0), (None, 1e-12)],
+    ids=["one-blas-thread", "default"],
+    indirect=["blas_threads"],
+)
+def test_two_threads_share_the_first_calls_pool(sys_dz, blas_threads, tolerance):
     """Documented: concurrent calls share ONE ledger, the first call's.
 
     Thread A's hook holds A inside its SCF until thread B's hook has run, so
     the two calls overlap for certain. B sees A's capacity and two live
     scopes; when both return, nothing is installed. Energies are the serial
-    ones.
+    ones, bit for bit with one BLAS thread.
     """
     mol, bs, _ = sys_dz
     a_in, b_seen = threading.Event(), threading.Event()
@@ -316,4 +333,5 @@ def test_two_threads_share_the_first_calls_pool(sys_dz):
     assert states["b"]["capacity_bytes"] == 3 * 2**30, "B installed its own pool"
     assert states["b"]["live_scopes"] == 2
     serial = _hooked_rhf(mol, bs)
-    assert energies["a"] == serial and energies["b"] == serial
+    assert abs(energies["a"] - serial) <= tolerance
+    assert abs(energies["b"] - serial) <= tolerance

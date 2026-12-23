@@ -118,8 +118,8 @@
 use crate::budget::{bytes_of, Ledger};
 use crate::dense_aft::ExxDiv;
 use crate::drpa::{drpa_from_b_ov, validate_quad_points, GAMMA_DRPA_QUAD_U0};
+use crate::hcore::gvector_list_bytes;
 use crate::hcore::kpoint::hermitize;
-use crate::hcore::{gvector_list_bytes, G_CHUNK_BYTES};
 use crate::kdense_aft::KDenseAftConfig;
 use crate::kpts::KPointMesh;
 use crate::kscf::{eigh_herm, KScfResult};
@@ -330,7 +330,7 @@ impl KDenseAftPairs {
                         general_mat_mul(one, &a, &ah, one, &mut *gref);
                         Ok(())
                     };
-                let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+                let chunk_budget = ledger.g_chunk_budget();
                 pair_ft_residues_chunked(
                     cell,
                     prep,

@@ -1334,8 +1334,21 @@ jobs:
     uses: ./.github/workflows/native-deps-macwin.yml
 
   wheels-macwin:
-    needs: native-deps-macwin
+    needs: [native-deps-macwin, terf-tables-wheel]
     uses: ./.github/workflows/wheels-macwin.yml
+
+  # The macOS and Windows test suites run nightly on main, not on pull requests,
+  # so a tag can hold a commit they have not seen: publish waits for them here.
+  # Nightly wheel runs leave them to platform-tests.yml's own schedule.
+  platform-tests:
+    needs: native-deps-macwin
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/platform-tests.yml
+    with:
+      require-natives: true
 
   # Allocator-perturbation canary in the RELEASE toolchain (#433 item 4).
   # ci.yml's malloc-perturb job runs on ubuntu-22.04 against libint2 2.13.1
@@ -1503,8 +1516,14 @@ jobs:
   # only step in this workflow that proves the auditwheel/patchelf-repaired
   # .so actually loads and produces a correct number outside the build
   # container -- everything above only proves it COMPILED.
+  # The pure-data ferric-terf-tables wheel, for smoke-test and wheels-macwin's
+  # smoke. Its artifact is `terf-tables-wheel`, which no publish pattern of
+  # this file matches; terf-tables-publish.yml uploads the package.
+  terf-tables-wheel:
+    uses: ./.github/workflows/terf-tables-wheel.yml
+
   smoke-test:
-    needs: build-wheels
+    needs: [build-wheels, terf-tables-wheel]
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     strategy:
@@ -1805,6 +1824,7 @@ jobs:
             scripts/check_doc_snippets.py
             scripts/check_wheel_openblas_threads.py
             scripts/check_wheel_openblas_kernels.py
+            scripts/wheels/terf_smoke.py
           sparse-checkout-cone-mode: false
 
       - name: Docs snippets -- run the marked Python examples and compare output
@@ -1812,6 +1832,27 @@ jobs:
           set -euo pipefail
           source /tmp/smoke-venv/bin/activate
           python3 docs-src/scripts/check_doc_snippets.py --root docs-src
+
+      # `ferric[terf]`: without the table package a terfc job must fail with
+      # the install command; with it, the same job must run with no
+      # environment variable. --no-index: the package comes from this run's
+      # artifact, never from PyPI.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: terf-tables-wheel
+          path: terf-dist
+
+      - name: Smoke test -- terfc without and with the ferric[terf] extra
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          set -euo pipefail
+          source /tmp/smoke-venv/bin/activate
+          whl="$(ls "$PWD"/dist/*.whl)"
+          smoke="$PWD/docs-src/scripts/wheels/terf_smoke.py"
+          (cd /tmp && python3 "$smoke" missing)
+          pip install --no-index --find-links terf-dist "${whl}[terf]"
+          (cd /tmp && python3 "$smoke" installed)
 
       # The wheel's OpenBLAS must allow OPENBLAS_MAX_THREADS threads (the
       # 0.1.0rc11 wheel allowed 4: NUM_THREADS was the build runner's cores).
@@ -2289,7 +2330,7 @@ jobs:
   # cheapest available brake on an accidental tag push publishing a bad
   # wheel -- consider turning that on before the first real release.
   publish:
-    needs: [build-wheels, build-sdist, smoke-test, wheels-macwin, release-check]
+    needs: [build-wheels, build-sdist, smoke-test, wheels-macwin, platform-tests, release-check]
     # THIS GUARD IS THE ONLY THING STANDING BETWEEN A NIGHTLY CRON RUN AND A
     # REAL PYPI UPLOAD -- treat any change near it as a publish-safety change,
     # not a cosmetic one. On a `schedule` (or `workflow_dispatch`) event,

@@ -9,7 +9,7 @@ use ferric_core::FerricError;
 use ferric_mp2::lmp2_amplitude::LocalMp2Memory;
 use ferric_mp2::lmp2_mask_certificate::{mask_certificate, MaskCertificate, MaskCertificateInputs};
 use ferric_mp2::local_memory::{local_memory_minimum, LocalRoute, LocalShapes};
-use ferric_mp2::ragged::{PairBlock, Ragged};
+use ferric_mp2::ragged::{pcg_least_vectors, PairBlock, Ragged};
 use ndarray::{array, Array2};
 
 /// One occupied and two virtual orbitals with one kept amplitude; `tau = inf`
@@ -78,7 +78,8 @@ fn certificate_arrays_are_charged_to_the_pool() {
 
 /// At eps = 0 every amplitude is kept, so the early check knows the
 /// certificate's size before the SCF: the whitened factor plus four words per
-/// amplitude (the amplitude and its entry), against the PCG's five.
+/// amplitude (the amplitude and its entry). Without it the largest transient is
+/// the smallest solve's vectors or the factor beside the pair assembly.
 #[test]
 fn early_check_counts_the_certificate_at_eps_zero() {
     let s = LocalShapes {
@@ -96,9 +97,11 @@ fn early_check_counts_the_certificate_at_eps_zero() {
         local_memory_minimum("test", &model, &s)
     };
     let amplitudes = (s.no * s.nv).pow(2);
-    let (pcg, cert) = (5 * amplitudes, s.naux * s.no * s.nv + 4 * amplitudes);
-    assert!(cert > pcg);
-    assert_eq!(need(0.0, true) - need(0.0, false), (cert - pcg) * 8);
+    let factor = s.naux * s.no * s.nv;
+    let without = factor.max(pcg_least_vectors(false) * amplitudes);
+    let cert = factor + 4 * amplitudes;
+    assert!(cert > without);
+    assert_eq!(need(0.0, true) - need(0.0, false), (cert - without) * 8);
 }
 
 /// At eps > 0 the pattern is unknown, but the certificate always holds either

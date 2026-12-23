@@ -102,9 +102,10 @@ pub use nevpt2::{
 pub use rdm::CasCiRdms;
 pub use rdm3::{hole_rdms, nevpt_rdms, HoleRdms, NevptRdms};
 
-use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::plan::{Lifetime, MemoryPlan, WidthRule, F64_BYTES};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_scf::ScfResult;
@@ -143,6 +144,10 @@ pub struct CasCiConfig {
     /// peak crosses this box between CAS(12,14) (7.2 GB) and CAS(14,16)
     /// (105 GB). See `tests/mwe_casci_has_no_guard.rs`.
     pub memory_budget_bytes: Option<usize>,
+    /// Bytes the caller holds of the same budget for the length of the solve
+    /// (CASSCF: its integrals and Hessians). They come off the ceiling and off
+    /// the numeric budget the subspace is sized from alike.
+    pub held_bytes: usize,
     /// Build the spin-summed 1- and 2-RDMs of the converged root
     /// ([`CasCiResult::rdms`]). Their scratch is charged to the same memory
     /// plan as the Davidson subspace; see [`rdm::rdm_memory_elems`].
@@ -159,8 +164,21 @@ impl Default for CasCiConfig {
             max_subspace: 50,
             max_iter: 200,
             memory_budget_bytes: None,
+            held_bytes: 0,
             compute_rdms: false,
         }
+    }
+}
+
+impl CasCiConfig {
+    /// The explicit ceiling of the solve: the configured budget, less what the
+    /// caller holds of it.
+    fn ceiling(&self) -> Option<usize> {
+        if self.held_bytes == 0 {
+            return self.memory_budget_bytes;
+        }
+        let budget = ferric_core::memory::resolve_budget_bytes(self.memory_budget_bytes);
+        Some(budget.saturating_sub(self.held_bytes).max(1))
     }
 }
 
@@ -336,6 +354,139 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
     let ndet = na_str.saturating_mul(nb_str);
 
     // ---- Memory pre-flight --------------------------------------------
+    let solve = solve_plan(config, (na_str, nb_str));
+    let (max_sub, requested) = (solve.max_sub, solve.requested);
+    let floor = MIN_DAVIDSON_SUBSPACE.min(requested);
+    // Not charged: per-rayon-worker scratch of `O(n_str)` doubles (σ1/σ2
+    // row coefficients, the σ3 accumulator), under 0.3 MB per worker even at
+    // CAS(14,16) where the subspace above is 105 GB.
+    // Held for the whole solve below: both bases and the work vectors are
+    // live for davidson_lowest's entire call, and are dropped when it
+    // returns, so the guard's scope matches exactly.
+    //
+    // `_mem` MUST stay a named binding. `let _ = plan.commit()?` drops the
+    // reservation immediately, crediting the pool before Davidson allocates,
+    // and no test catches it: nothing else reserves from the pool during the
+    // solve, and outstanding bytes are not observable mid-run (the pool's
+    // high-water mark survives the drop).
+    let _mem = solve.plan.commit()?;
+    if max_sub == floor && floor < requested {
+        ferric_core::memory::warn_width_collapsed(
+            "CAS-CI Davidson subspace",
+            max_sub,
+            requested,
+            solve.room,
+            "the solve collapses its subspace more often (same root to conv_thresh, \
+             more iterations)",
+        );
+    }
+
+    // ---- Determinant space --------------------------------------------
+    let space = hamiltonian::DeterminantSpace {
+        alpha_strings: strings::enumerate_strings(n_active, n_alpha),
+        beta_strings: strings::enumerate_strings(n_active, n_beta),
+    };
+    debug_assert_eq!(space.n_det(), ndet);
+
+    // ---- Diagonal + Davidson solve ------------------------------------
+    let diag = hamiltonian::hamiltonian_diagonal(&ints, &space);
+    let direct = sigma::DirectSigma::new(&ints, &space);
+    let matvec = |c: &[f64]| direct.apply(c);
+    let mut dav = davidson::davidson_lowest(
+        ndet,
+        matvec,
+        &diag,
+        config.conv_thresh,
+        max_sub,
+        config.max_iter,
+    )?;
+    let mut residual_norm = eigen_residual(&direct, &dav);
+    if !(dav.converged && residual_norm < config.conv_thresh) && ndet <= DENSE_SOLVE_MAX_DETS {
+        // Davidson's residual floor is set by its Gram-Schmidt round-off and
+        // can sit above a tight threshold; a direct eigensolve reaches the
+        // rounding floor of `H` itself.
+        let mut dense_plan = MemoryPlan::from_global_pool(
+            config.ceiling(),
+            format!("CAS-CI dense eigensolve (N_det={ndet})"),
+        );
+        dense_plan.reserve(
+            "dense CI Hamiltonian, eigenvectors and eigenvalues",
+            ndet.saturating_mul(ndet)
+                .saturating_mul(2)
+                .saturating_add(ndet),
+            Lifetime::Transient,
+        );
+        let _dense_mem = dense_plan.commit()?;
+        let dense = dense_lowest(&ints, &space, dav.iterations, config.ceiling())?;
+        let dense_residual = eigen_residual(&direct, &dense);
+        if dense_residual < residual_norm {
+            dav = dense;
+            residual_norm = dense_residual;
+            dav.converged = residual_norm < config.conv_thresh;
+        }
+    }
+
+    acc.stop(tok);
+    let rdms = if config.compute_rdms {
+        let (per_worker, _, _) = rdm::rdm_memory_elems(n_active, na_str, nb_str);
+        let width = solve.rdm_width(ndet, per_worker)?;
+        Some(acc.time("RDMs", || {
+            rdm::spin_summed_rdms_at_width(&direct, &dav.eigenvector, width)
+        })?)
+    } else {
+        None
+    };
+    drop(direct);
+
+    Ok(CasCiResult {
+        e_total: dav.eigenvalue,
+        e_active: dav.eigenvalue - ints.e_core,
+        e_core: ints.e_core,
+        n_determinants: ndet,
+        ci_vector: dav.eigenvector,
+        converged: dav.converged,
+        iterations: dav.iterations,
+        residual_norm,
+        rdms,
+        integrals: ints,
+    })
+}
+
+/// The memory plan of one CAS-CI run and the Davidson subspace it leaves room
+/// for. A function of the shapes and the budget only.
+struct SolvePlan {
+    plan: MemoryPlan,
+    /// Vectors per Davidson basis.
+    max_sub: usize,
+    /// The subspace the configuration asks for.
+    requested: usize,
+    /// Bytes the other reservations leave for the bases.
+    room: usize,
+}
+
+impl SolvePlan {
+    /// The RDM blocks' width: the bases are gone when the RDMs are built, so
+    /// the blocks may use their bytes. Cannot refuse once `plan` committed.
+    fn rdm_width(&self, ndet: usize, per_worker_elems: usize) -> Result<WorkerWidth, FerricError> {
+        let one = per_worker_elems.saturating_mul(F64_BYTES);
+        let bases = ndet
+            .saturating_mul(self.max_sub)
+            .saturating_mul(2 * F64_BYTES);
+        WorkerWidth::admit(
+            "CAS-CI RDMs",
+            self.plan
+                .peak_bytes()
+                .saturating_sub(bases.saturating_add(one)),
+            one,
+            self.plan.budget_bytes(),
+        )
+    }
+}
+
+fn solve_plan(config: &CasCiConfig, (na_str, nb_str): (usize, usize)) -> SolvePlan {
+    let n_active = config.n_active;
+    let (n_alpha, n_beta) = config.n_elec_active;
+    let ndet = na_str.saturating_mul(nb_str);
     // Davidson holds TWO bases (v_basis + hv_basis), each up to max_subspace
     // vectors of ndet doubles, plus five ndet work vectors (counted below).
     // ndet grows combinatorially with the active space, so at the default
@@ -351,7 +502,7 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
     // not pass while believing it owns the entire budget when another
     // subsystem is already holding some of it.
     let mut plan = MemoryPlan::from_global_pool(
-        config.memory_budget_bytes,
+        config.ceiling(),
         format!(
             "CAS-CI Davidson subspace (n_active={n_active}, n_elec=({n_alpha},{n_beta}), \
              N_det={ndet}, max_subspace={})",
@@ -398,11 +549,10 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
         // Built after the Davidson solve, but charged on top of it: the
         // plan has no stage ordering between Resident reservations.
         let (per_worker, transient, resident) = rdm::rdm_memory_elems(n_active, na_str, nb_str);
-        plan.reserve_per_worker(
-            "RDM block D = E_rs C",
-            per_worker,
-            rdm::rdm_concurrent_blocks(na_str, nb_str, rayon::current_num_threads()),
-        );
+        // One worker's block: how many more run is decided after the solve
+        // (`rdm_width`), so neither the verdict nor the subspace below reads
+        // the thread count.
+        plan.reserve_per_worker("RDM block D = E_rs C", per_worker, 1);
         plan.reserve(
             "RDM block results (one batch)",
             transient,
@@ -411,108 +561,44 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
         plan.reserve("RDM accumulators and dm1/dm2", resident, Lifetime::Resident);
     }
     // The subspace takes what the reservations above leave, capped by the
-    // requested `max_subspace` (so an ample budget runs exactly as asked) and
+    // requested `max_subspace` (so an ample budget runs exactly as asked), at
+    // the numeric budget where live memory holds that many, and
     // never below `MIN_DAVIDSON_SUBSPACE`: a budget that cannot hold the
     // floor fails the commit below. Reserved last so `fit_width` sees
     // everything else.
     let requested = config.max_subspace.max(2).min(ndet);
     let floor = MIN_DAVIDSON_SUBSPACE.min(requested);
     let room = plan.remaining();
-    let max_sub = requested.min(plan.fit_width(ndet.saturating_mul(2), 1).max(floor));
+    let budget = ferric_core::memory::resolve_numeric_budget(config.memory_budget_bytes);
+    let rule = WidthRule {
+        min: floor,
+        max: requested,
+        align: 1,
+    };
+    let max_sub = rule.for_site(
+        "cas-ci-davidson",
+        (
+            budget,
+            budget
+                .bytes
+                .saturating_sub(config.held_bytes)
+                .saturating_sub(plan.peak_bytes()),
+        ),
+        room,
+        ndet.saturating_mul(2 * F64_BYTES),
+        "Davidson vectors",
+    );
     plan.reserve(
         &format!("Davidson v_basis + hv_basis ({max_sub} vectors each)"),
         ndet.saturating_mul(max_sub).saturating_mul(2),
         Lifetime::Resident,
     );
-    // Not charged: per-rayon-worker scratch of `O(n_str)` doubles (σ1/σ2
-    // row coefficients, the σ3 accumulator), under 0.3 MB per worker even at
-    // CAS(14,16) where the subspace above is 105 GB.
-    // Held for the whole solve below: both bases and the work vectors are
-    // live for davidson_lowest's entire call, and are dropped when it
-    // returns, so the guard's scope matches exactly.
-    //
-    // `_mem` MUST stay a named binding. `let _ = plan.commit()?` drops the
-    // reservation immediately, crediting the pool before Davidson allocates,
-    // and no test catches it: nothing else reserves from the pool during the
-    // solve, and outstanding bytes are not observable mid-run (the pool's
-    // high-water mark survives the drop).
-    let _mem = plan.commit()?;
-    if max_sub == floor && floor < requested {
-        ferric_core::memory::warn_width_collapsed(
-            "CAS-CI Davidson subspace",
-            max_sub,
-            requested,
-            room,
-            "the solve collapses its subspace more often (same root to conv_thresh, \
-             more iterations)",
-        );
-    }
-
-    // ---- Determinant space --------------------------------------------
-    let space = hamiltonian::DeterminantSpace {
-        alpha_strings: strings::enumerate_strings(n_active, n_alpha),
-        beta_strings: strings::enumerate_strings(n_active, n_beta),
-    };
-    debug_assert_eq!(space.n_det(), ndet);
-
-    // ---- Diagonal + Davidson solve ------------------------------------
-    let diag = hamiltonian::hamiltonian_diagonal(&ints, &space);
-    let direct = sigma::DirectSigma::new(&ints, &space);
-    let matvec = |c: &[f64]| direct.apply(c);
-    let mut dav = davidson::davidson_lowest(
-        ndet,
-        matvec,
-        &diag,
-        config.conv_thresh,
+    SolvePlan {
+        plan,
         max_sub,
-        config.max_iter,
-    )?;
-    let mut residual_norm = eigen_residual(&direct, &dav);
-    if !(dav.converged && residual_norm < config.conv_thresh) && ndet <= DENSE_SOLVE_MAX_DETS {
-        // Davidson's residual floor is set by its Gram-Schmidt round-off and
-        // can sit above a tight threshold; a direct eigensolve reaches the
-        // rounding floor of `H` itself.
-        let mut dense_plan = MemoryPlan::from_global_pool(
-            config.memory_budget_bytes,
-            format!("CAS-CI dense eigensolve (N_det={ndet})"),
-        );
-        dense_plan.reserve(
-            "dense CI Hamiltonian, eigenvectors and eigenvalues",
-            ndet.saturating_mul(ndet)
-                .saturating_mul(2)
-                .saturating_add(ndet),
-            Lifetime::Transient,
-        );
-        let _dense_mem = dense_plan.commit()?;
-        let dense = dense_lowest(&ints, &space, dav.iterations, config.memory_budget_bytes)?;
-        let dense_residual = eigen_residual(&direct, &dense);
-        if dense_residual < residual_norm {
-            dav = dense;
-            residual_norm = dense_residual;
-            dav.converged = residual_norm < config.conv_thresh;
-        }
+        requested,
+        room,
     }
-
-    acc.stop(tok);
-    let rdms = if config.compute_rdms {
-        Some(acc.time("RDMs", || rdm::spin_summed_rdms(&direct, &dav.eigenvector))?)
-    } else {
-        None
-    };
-    drop(direct);
-
-    Ok(CasCiResult {
-        e_total: dav.eigenvalue,
-        e_active: dav.eigenvalue - ints.e_core,
-        e_core: ints.e_core,
-        n_determinants: ndet,
-        ci_vector: dav.eigenvector,
-        converged: dav.converged,
-        iterations: dav.iterations,
-        residual_norm,
-        rdms,
-        integrals: ints,
-    })
 }
 
 /// Smallest Davidson subspace the memory budget may shrink
@@ -574,6 +660,118 @@ mod tests {
     use ferric_integrals::operator::Operator;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
+
+    /// Catches: the RDM blocks of every worker charged beside the Davidson
+    /// bases, so that a wider pool shrank the subspace (which moves the energy
+    /// within its tolerance) or refused the run.
+    #[test]
+    fn the_davidson_subspace_does_not_read_the_thread_count() {
+        // CAS(8,8): 70 strings per spin, two RDM blocks of about 2 MB each.
+        let strings: (usize, usize) = (70, 70);
+        assert_eq!(strings.0.div_ceil(rdm::chunk_rows(strings.1)), 2);
+        let config = CasCiConfig {
+            n_active: 8,
+            n_elec_active: (4, 4),
+            compute_rdms: true,
+            // Room for one block and part of the 50 requested vectors, not
+            // for two blocks and the same part.
+            memory_budget_bytes: Some(5_500_000),
+            ..Default::default()
+        };
+        let at = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let p = solve_plan(&config, strings);
+                    (p.max_sub, p.requested, p.plan.peak_bytes())
+                })
+        };
+        let one = at(1);
+        assert!(
+            MIN_DAVIDSON_SUBSPACE < one.0 && one.0 < one.1,
+            "vacuous: {one:?} is at a clamp"
+        );
+        assert_eq!(at(8), one);
+    }
+
+    /// The subspace of a set budget is the same whatever the pool has free
+    /// beside it, at a size strictly between the floor and the request; where
+    /// the pool holds fewer vectors, the run takes those and says so.
+    #[test]
+    fn the_davidson_subspace_does_not_read_free_memory() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::{choices, pool};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        const SET: usize = 5_500_000;
+        let strings = (70, 70);
+        let config = CasCiConfig {
+            n_active: 8,
+            n_elec_active: (4, 4),
+            compute_rdms: true,
+            memory_budget_bytes: Some(SET),
+            ..Default::default()
+        };
+        // The subspace, and whether live memory changed it.
+        let at = |free: usize| {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(free));
+            let p = solve_plan(&config, strings);
+            let mut site = choices::snapshot();
+            site.retain(|c| c.site == "cas-ci-davidson");
+            pool::clear_global();
+            assert_eq!(site.len(), 1);
+            (p.max_sub, p.requested, site[0].changed.is_some())
+        };
+        let (tight, ample) = (at(SET), at(1 << 30));
+        assert!(
+            MIN_DAVIDSON_SUBSPACE < tight.0 && tight.0 < tight.1,
+            "vacuous: {tight:?} is at a clamp"
+        );
+        assert_eq!(tight, ample);
+        assert!(!tight.2);
+        let two_vectors_fewer = SET - 4 * 70 * 70 * F64_BYTES;
+        let less = at(two_vectors_fewer);
+        assert_eq!((less.0, less.2), (tight.0 - 2, true));
+    }
+
+    /// Catches: what a caller leaves of a budget passed on as a set one, so
+    /// that with no budget set the subspace followed free memory and the record
+    /// called it explicit.
+    #[test]
+    fn a_callers_share_leaves_the_subspace_on_the_numeric_budget() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::{choices, pool, BudgetSource};
+        let _slot = ferric_testkit::pool::UnsetBudget::acquire();
+        const SET: usize = 5_500_000;
+        const HELD: usize = 3_000_000;
+        let at = |set: Option<usize>, held: usize| {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 30));
+            let config = CasCiConfig {
+                n_active: 8,
+                n_elec_active: (4, 4),
+                compute_rdms: true,
+                memory_budget_bytes: set,
+                held_bytes: held,
+                ..Default::default()
+            };
+            let p = solve_plan(&config, (70, 70));
+            let source = choices::snapshot()
+                .into_iter()
+                .find(|c| c.site == "cas-ci-davidson")
+                .map(|c| c.budget.source);
+            pool::clear_global();
+            (p.max_sub, source)
+        };
+        let whole = at(Some(SET), 0);
+        assert!(MIN_DAVIDSON_SUBSPACE < whole.0 && whole.0 < 50, "{whole:?}");
+        assert_eq!(at(Some(SET + HELD), HELD), whole);
+        assert_eq!(at(None, HELD), (50, Some(BudgetSource::Nominal)));
+    }
 
     // ---- PySCF reference generation --------------------------------------
     // All reference energies below were generated with PySCF 2.13.0, using the

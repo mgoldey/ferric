@@ -9,6 +9,9 @@
 //! This module is the only place in the workspace that does file IO for tensor
 //! data. ferric-integrals' 3-index spill is a client of [`SlabFile`].
 
+// A test aid: which stores a run put off memory.
+pub mod trace;
+
 pub mod history;
 pub mod os;
 pub mod panel;
@@ -17,14 +20,18 @@ pub mod ragged;
 pub mod residency;
 pub mod scratch;
 pub mod slab_file;
+pub mod sparse;
+pub mod tile_map;
 
 pub use history::{LaneDot, VecHistory};
 pub use panel::PanelStore;
 pub use panels::{Panels, Producer};
 pub use ragged::{RaggedStore, RowProducer};
 pub use residency::{
-    decide_all, decide_all_with, move_notice, set_storage_policy, storage_policy, Residency,
-    StoragePolicy, StoreWant, Tier,
+    decide_all, decide_all_with, decide_tier_dependent, move_notice, placed, set_storage_policy,
+    storage_policy, Residency, StoragePolicy, StoreWant, Tier,
 };
 pub use scratch::{scratch_dir, set_scratch_dir};
 pub use slab_file::{read_ahead, Chunk, SlabFile};
+pub use sparse::{ColumnRun, PanelRuns, PanelRunsMut, SparsePanels, TileRows};
+pub use tile_map::{ColRun, RowExtents, TileMap, Tiling};

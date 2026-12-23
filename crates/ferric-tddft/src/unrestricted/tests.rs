@@ -131,7 +131,13 @@ fn ri_bar(ri: &RiTensors, mix: ExchangeMix, c_j: f64) -> f64 {
     let gamma = naux * f64::EPSILON / (1.0 - naux * f64::EPSILON);
     let sums = |t: &RiTensors| {
         let s_j = maxabs(&t.b_ov.mapv(f64::abs).t().dot(&t.b_ov.mapv(f64::abs)));
-        let s_k = maxabs(&t.b_oo.mapv(f64::abs).t().dot(&t.b_vv.mapv(f64::abs))).max(s_j);
+        // Without exchange B(P|ab) is not built and no term reads it.
+        let exchange = mix.c_sr != 0.0 || mix.long_range().is_some();
+        assert_eq!(t.b_vv.is_some(), exchange, "{mix:?}");
+        let s_k = t.b_vv.as_ref().map_or(s_j, |vv| {
+            let vv = vv.to_dense().mapv(f64::abs);
+            maxabs(&t.b_oo.mapv(f64::abs).t().dot(&vv)).max(s_j)
+        });
         (s_j, s_k)
     };
     let (s_j, s_k) = sums(ri);
@@ -171,10 +177,21 @@ fn build(c: &Case, xc: Option<&str>) -> Built {
     };
     let mut plan = MemoryPlan::resolve(None, "test");
     let mut acc = PhaseAccumulator::new();
-    let ri = build_spin_tensors(&c.obs, &c.dfbs, &sp, mix, &cfg, &mut plan, &mut acc).unwrap();
-    let grid = def
-        .as_ref()
-        .map(|d| fxc_grid(&c.mol, &c.obs, d, &cfg).unwrap());
+    let ri = build_spin_tensors(
+        (&c.obs, &c.dfbs),
+        &sp,
+        mix,
+        &cfg,
+        IN_MEMORY,
+        &mut plan,
+        &mut acc,
+    )
+    .unwrap();
+    let grid = def.as_ref().map(|d| {
+        let mut g = fxc_grid(&c.mol, &c.obs, d, &cfg).unwrap();
+        commit_fxc_grid(&mut g).unwrap();
+        g
+    });
     Built {
         sp,
         ri,
@@ -185,14 +202,31 @@ fn build(c: &Case, xc: Option<&str>) -> Built {
     }
 }
 
+/// Every `B(P|ab)` in memory.
+const IN_MEMORY: [[Option<ferric_tensors::store::Residency>; 2]; 2] = [[None; 2]; 2];
+
+/// Elements of one spin's `B(P|ab)`, 0 when it is not built.
+fn vv_elems(t: &RiTensors) -> usize {
+    t.b_vv.as_ref().map_or(0, |b| b.to_dense().len())
+}
+
 /// Elements of one spin's RI tensors, the erf set included.
 fn ri_elems(t: &RiTensors) -> usize {
-    t.b_ov.len() + t.b_oo.len() + t.b_vv.len() + t.lr.as_deref().map_or(0, ri_elems)
+    t.b_ov.len() + t.b_oo.len() + vv_elems(t) + t.lr.as_deref().map_or(0, ri_elems)
+}
+
+/// Elements the widest of one spin's RI sets holds while it is built, beside
+/// the tensors: the metric factor and one 256-row MO chunk of each tensor.
+fn ri_build_elems(t: &RiTensors) -> usize {
+    let naux = t.b_ov.nrows();
+    let chunk = naux.min(256) * (t.b_ov.ncols() + t.b_oo.ncols() + vv_elems(t) / naux);
+    (naux * naux + chunk).max(t.lr.as_deref().map_or(0, ri_build_elems))
 }
 
 /// The unrestricted run declares BOTH spins' RI tensors in its one plan: the
 /// plan's peak is exactly the bytes of the α and β tensors that are resident
-/// together, Coulomb-only (HF) and with the erf set (CAM-B3LYP exchange).
+/// together plus the widest set's build scratch, Coulomb-only (HF) and with
+/// the erf set (CAM-B3LYP exchange).
 ///
 /// Mutation (applied and reverted, 2026-12-05): passing the same tag for both
 /// spins in `build_spin_tensors` (the pre-fix labels) charges only the β
@@ -207,9 +241,19 @@ fn two_spin_plan_charges_both_spins_ri_tensors() {
         let (mix, _) = resolve_response_xc(xc, None).unwrap();
         let mut plan = MemoryPlan::with_budget_bytes(usize::MAX, "test");
         let mut acc = PhaseAccumulator::new();
-        let ri = build_spin_tensors(&c.obs, &c.dfbs, &sp, mix, &cfg, &mut plan, &mut acc).unwrap();
+        let ri = build_spin_tensors(
+            (&c.obs, &c.dfbs),
+            &sp,
+            mix,
+            &cfg,
+            IN_MEMORY,
+            &mut plan,
+            &mut acc,
+        )
+        .unwrap();
         assert_eq!(ri[0].lr.is_some(), xc.is_some(), "{xc:?}: erf set");
-        let held = (ri_elems(&ri[0]) + ri_elems(&ri[1])) * 8;
+        let build = ri_build_elems(&ri[0]).max(ri_build_elems(&ri[1]));
+        let held = (ri_elems(&ri[0]) + ri_elems(&ri[1]) + build) * 8;
         assert_eq!(plan.peak_bytes(), held, "{xc:?}:\n{}", plan.report());
     }
 }
@@ -234,7 +278,7 @@ fn restricted_dense(c: &Case, xc: Option<&str>, spin: ResponseSpin) -> (Array2<f
     let kernel =
         build_kernel(&c.mol, &c.obs, def, &AtomicGridConfig::production(), &c.scf).unwrap();
     let c_j = coulomb_factor(spin);
-    let mut a = build_a_matrix(c.scf.eps_r(), nocc, space.nvir, &ri, mix, c_j);
+    let mut a = build_a_matrix(c.scf.eps_r(), nocc, space.nvir, &ri, mix, c_j).unwrap();
     let mut b = build_b_matrix(nocc, space.nvir, &ri, mix, c_j);
     add_fxc_block(
         kernel.as_ref(),
@@ -361,7 +405,8 @@ fn closed_shell_through_the_unrestricted_route_is_singlets_plus_triplets() {
                     &u.ri[0],
                     u.mix,
                     2.0,
-                )),
+                )
+                .unwrap()),
         );
         let e_bar = 2.0 * ri_bar(&u.ri[0], u.mix, 2.0)
             + 3.0 * ferric_dft::lr_kernel::FXC_BLOCK_ASYMMETRY_TOL * k_scale;

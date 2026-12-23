@@ -37,9 +37,9 @@
 //! same answer) but never from the ambient thread count, free memory, or wall
 //! clock. Pin the budget and the numerics are pinned with it.
 //!
-//! Note what is deliberately NOT asserted here: that the width is independent
-//! of the budget. It is not, and that is by design — the budget is what bounds
-//! the transient. Only the *ambient* dependence is the bug.
+//! The ceiling tracks the budget (CONTRACT 3). The summation blocks are fixed
+//! and the ceiling only decides whether one fits
+//! (`laplace_energy_is_thread_independent.rs` checks that).
 //!
 //! Arithmetic only — no SCF, no integrals, no allocation.
 

@@ -6,14 +6,7 @@ Numbers are checked in the per-method test files."""
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 import pytest
-
-REPO = Path(__file__).resolve().parents[3]
-if (REPO / "terf-tables").is_dir():
-    os.environ.setdefault("FERRIC_TERF_TABLE_DIR", str(REPO / "terf-tables"))
 
 ferric = pytest.importorskip("ferric")
 

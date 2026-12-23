@@ -25,11 +25,13 @@
 //! Häser & Almlöf, J. Chem. Phys. 96, 489 (1992).
 //! Takatsuka, Ten-no, Hackbusch, J. Chem. Phys. 129, 044112 (2008).
 
+use ferric_core::memory::plan::{sum_blocks, SumBlocks, PAIR_SUM_BLOCK};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_quadrature::LaplaceQuadrature;
+use ferric_scf::singles::{rohf_singles_energy, SinglesEnergy};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ndarray::Array2;
@@ -38,6 +40,7 @@ use crate::boys::{
     boys_localize_checked, build_domains, build_pseudo_density_occ_sparse,
     build_pseudo_density_vir_sparse,
 };
+use crate::laplace_os::{opposite_spin_range, sos_j_square_trace};
 use crate::rimp2::active_occ;
 
 /// Effective per-task memory budget for the quadrature-point closures.
@@ -75,40 +78,16 @@ use crate::rimp2::active_occ;
 /// actionable fix (raise the budget), matching how the floored-band warnings in
 /// `ferric-cc`'s (T) drivers read.
 ///
-/// **3. The ENERGY depended on `RAYON_NUM_THREADS`.** This is the reason the
-/// divisor is now a constant. The division used to be by
-/// `rayon::current_num_threads()`, and this function's return value sizes two
-/// panel widths that each k-block a floating-point accumulation:
+/// **3. The energy depended on `RAYON_NUM_THREADS`, then on the budget.** The
+/// divisor was the live worker count, and the share sized the two blocks of
+/// the floating-point sums over μ ([`laplace_ao_coulomb_energy`]) and `P`
+/// ([`laplace_exchange_energy`]). The divisor is now a constant and the blocks
+/// are fixed ([`coulomb_block`], [`exchange_block`]): the share decides only
+/// whether one block fits, so every budget that holds one gives the same bits.
 ///
-/// * `block_mu` (`compute_ao`, `compute_sos_ao`) blocks
-///   `j_mat += &m_panel.dot(&n_panel.t())` in [`laplace_ao_coulomb_energy`] —
-///   a partial-sum accumulation over the μ axis, so the number of partial sums
-///   is `nbas / block_mu`.
-/// * `block_p` blocks `(0..naux).step_by(block_p).map(..).sum()` in
-///   [`laplace_exchange_energy`] — the number of partial sums IS
-///   `naux / block_p`.
-///
-/// k-blocking a reduction is a float reassociation — a coarse pairwise
-/// summation whose grouping changes the rounding, measured at ~7e-15 per
-/// odd-vs-even split by `three_index_source.rs`'s `DRESS_ROW_BLOCK`. So the same
-/// molecule, basis and `budget_gb` returned different last digits under
-/// `RAYON_NUM_THREADS=1` (share = total) and `=12` (share = total/12): a 12x
-/// swing in both widths, from ambient machine state that is not part of the
-/// configuration.
-///
-/// `rimp2::mo_stream_chunk_for` states the rule this now follows, and
-/// `mwe_mo_stream_chunk_budget.rs` CONTRACT 5 pins it for that path: a width
-/// that k-blocks a reduction may derive from the BUDGET — same config, same
-/// answer — but never from the ambient thread count, free memory, or wall
-/// clock. `mwe_laplace_width_is_thread_independent.rs` pins it here.
-///
-/// The cost of the constant divisor is honest and bounded: on a box with more
-/// than [`NOMINAL_TASK_WORKERS`] active workers the aggregate peak can exceed
-/// the budget by `n_workers / NOMINAL_TASK_WORKERS`, so an over-subscribed run
-/// warns (below). The alternative — keeping the ambient divisor — buys budget
-/// precision by making the reported energy unreproducible, which is the worse
-/// trade: a memory bound that is 8x loose is a performance problem, an energy
-/// that moves with the thread count is a correctness one.
+/// With more than [`NOMINAL_TASK_WORKERS`] active workers the aggregate can
+/// exceed the share this ceiling assumes, so an over-subscribed run warns
+/// (below).
 /// Smallest per-task ceiling that still lets the blocked panels make
 /// meaningful progress.
 const MIN_PER_TASK: usize = 64 * 1024 * 1024;
@@ -116,9 +95,9 @@ const MIN_PER_TASK: usize = 64 * 1024 * 1024;
 /// The worker count the per-task share is computed against.
 ///
 /// A FIXED constant, not `rayon::current_num_threads()`. See defect 3 in
-/// [`per_task_budget_bytes`]'s doc: this divisor sizes two k-blocking widths, so
-/// an ambient divisor made the reported energy a function of
-/// `RAYON_NUM_THREADS`. 8 is the nominal shared-box worker count on the
+/// [`per_task_budget_bytes`]'s doc: this divisor decides whether a whole
+/// summation block fits, so an ambient one could make the reported energy a
+/// function of `RAYON_NUM_THREADS`. 8 is the nominal shared-box worker count on the
 /// machines ferric is developed and benchmarked on; a run with more active
 /// workers than this warns via [`warn_if_task_workers_exceed_nominal`] rather
 /// than silently re-sizing the panels.
@@ -156,11 +135,10 @@ fn warn_if_task_workers_exceed_nominal(explicit: Option<usize>, stage: &str) {
         "ferric WARNING [Laplace-MP2 {stage}]: {workers} rayon workers are active but the \
          per-task panel ceiling is sized for {NOMINAL_TASK_WORKERS} ({:.2} GiB each, from a \
          {:.2} GiB budget), so the aggregate per-point peak may reach {:.2} GiB — ABOVE the \
-         budget. The ceiling is deliberately NOT divided by the live worker count: it sizes a \
-         k-blocking width, and an ambient divisor would make the reported energy depend on \
+         budget. The ceiling is not divided by the live worker count: it decides whether a \
+         whole summation block fits, and the reported energy must not depend on \
          RAYON_NUM_THREADS. To bring the peak back under the budget, lower RAYON_NUM_THREADS \
-         to {NOMINAL_TASK_WORKERS} or raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB \
-         (either leaves the energy unchanged only if you keep the budget fixed).",
+         to {NOMINAL_TASK_WORKERS} or raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB.",
         gib(share),
         gib(total),
         gib(share.saturating_mul(workers)),
@@ -181,25 +159,29 @@ pub fn per_task_budget_bytes_for_test(explicit: Option<usize>) -> usize {
     per_task_budget_bytes(explicit)
 }
 
-/// The two panel widths [`per_task_budget_bytes`] sizes, for tests.
-///
-/// Returns `(block_mu, block_p)` for the given shape, computed with the SAME
-/// expressions as `compute_ao` and [`laplace_exchange_energy`].
-///
-/// # Why a test needs these and not just the byte ceiling
-///
-/// Both widths end in a `clamp(1, ..)` at full width. A budget large enough to
-/// reach that clamp yields full width at EVERY worker count, so a thread-
-/// invariance test run at such a budget passes whether or not the divisor is
-/// ambient — it measures the clamp, not the mechanism. Measured on
-/// water/cc-pVDZ (nbas=24, naux=84): full width needs only a 0.7 MiB share, far
-/// below the 64 MiB [`MIN_PER_TASK`] floor, so on water these widths can never
-/// bind and the defect is unreachable at that scale.
-///
-/// A test must therefore assert its own regime is one where the widths actually
-/// vary. Benzene/cc-pVDZ at a 0.5 GiB budget is the smallest such point:
-/// `block_p` was 362/181/120/45 at 1/2/3/12 workers under the ambient divisor,
-/// and is a constant 45 now.
+/// AO rows per block of the Coulomb Gram sum in [`laplace_ao_coulomb_energy`]:
+/// [`PAIR_SUM_BLOCK`] whatever the budget, narrower (and recorded) only where a
+/// worker's share of the numeric budget does not hold one block's two
+/// `(naux, block · nbas)` panels.
+fn coulomb_block(explicit: Option<usize>, naux: usize, nbas: usize) -> usize {
+    let row = naux.saturating_mul(nbas).saturating_mul(2 * 8);
+    let budget = (explicit, NOMINAL_TASK_WORKERS);
+    SumBlocks::for_site("laplace-coulomb", nbas, PAIR_SUM_BLOCK, budget, row).block
+}
+
+/// Aux functions per block of the exchange sum in [`laplace_exchange_energy`]:
+/// [`PAIR_SUM_BLOCK`], under the same rule as [`coulomb_block`], for one
+/// `(block · nocc, naux · nocc)` image.
+fn exchange_block(explicit: Option<usize>, naux: usize, nocc: usize) -> usize {
+    let row = naux
+        .saturating_mul(nocc.saturating_mul(nocc))
+        .saturating_mul(8);
+    let budget = (explicit, NOMINAL_TASK_WORKERS);
+    SumBlocks::for_site("laplace-exchange", naux, PAIR_SUM_BLOCK, budget, row).block
+}
+
+/// `(coulomb_block, exchange_block)` of a shape, for tests. A test that the
+/// blocks do not move must first show that they are below the full extent.
 #[doc(hidden)]
 pub fn laplace_panel_widths_for_test(
     explicit: Option<usize>,
@@ -207,15 +189,10 @@ pub fn laplace_panel_widths_for_test(
     nbas: usize,
     nocc: usize,
 ) -> (usize, usize) {
-    let task_budget = per_task_budget_bytes(explicit);
-    let mu_row_bytes = naux.max(1) * nbas.max(1) * 8 * 2;
-    let block_mu = (task_budget / mu_row_bytes.max(1)).clamp(1, nbas.max(1));
-    // Mirrors laplace_exchange_energy: rows = naux*nocc, one P contributes
-    // nocc rows x (naux*nocc) cols x 8 bytes to y_blk.
-    let rows = naux.max(1) * nocc.max(1);
-    let row_bytes = rows.max(1) * nocc.max(1) * 8;
-    let block_p = (task_budget / row_bytes.max(1)).clamp(1, naux.max(1));
-    (block_mu, block_p)
+    (
+        coulomb_block(explicit, naux, nbas),
+        exchange_block(explicit, naux, nocc),
+    )
 }
 
 /// Per-nonzero storage cost of a [`SparseBSlice`] entry: a `u16` column index
@@ -401,7 +378,8 @@ impl std::fmt::Display for LaplaceMp2Result {
 pub struct SosMp2Config {
     /// Opposite-spin scaling coefficient. Jung/Head-Gordon (JCP 121, 9793
     /// (2004)) fitted c_os = 1.3 for SOS-MP2; c_os = 1.0 recovers the bare
-    /// opposite-spin MP2 energy `ri_mp2_spin_components(..).e_os` (up to the
+    /// opposite-spin MP2 energy `ri_mp2_spin_components(..).e_os`, or the
+    /// `e_ab` of `u_ri_mp2` for an open shell (up to the
     /// Laplace quadrature error) and is what the validation tests use.
     pub c_os: f64,
     /// Number of frozen core orbitals.
@@ -441,10 +419,13 @@ impl Default for SosMp2Config {
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct SosMp2Result {
-    /// `E_SCF + sos_corr`.
+    /// `E_SCF + sos_corr + e_singles`.
     pub total_energy: f64,
-    /// The scaled correlation energy `c_os * e_os`.
+    /// The scaled correlation energy `c_os * e_os` (doubles).
     pub sos_corr: f64,
+    /// Unscaled singles energy of a ROHF reference
+    /// ([`rohf_singles_energy`]); `None` for every other reference.
+    pub e_singles: Option<SinglesEnergy>,
     /// The UNSCALED Laplace opposite-spin correlation energy. Comparable
     /// directly against `ri_mp2_spin_components(..).e_os`.
     pub e_os: f64,
@@ -487,29 +468,18 @@ pub(crate) fn laplace_exchange_energy(
     naux: usize,
     nocc: usize,
     nvir: usize,
-    budget_bytes: usize,
+    block_p: usize,
 ) -> f64 {
     // X[(P,i), a]: same buffer as b_t, reinterpreted (naux*nocc) × nvir.
     let x = b_t
         .view()
         .into_shape_with_order((naux * nocc, nvir))
         .expect("b_t is contiguous (naux, nocc*nvir)");
-    let rows = naux * nocc;
 
-    // The intermediate `y_blk = x_blk.dot(&x.t())` has shape
-    // (block_p*nocc) × (naux*nocc), so its true footprint is
-    //   block_p * nocc * (naux*nocc) * 8  =  block_rows × (naux·nocc) × 8.
-    // Choose block_p (whole P's — the occupied-swap contraction needs the full
-    // (P,Q) nocc×nocc sub-block inside one Y_blk) so that footprint fits the
-    // per-task budget, clamped to [1, naux].
-    // Bytes contributed to y_blk by one P of the block = nocc rows × ncol cols × 8.
-    let row_bytes = rows.max(1) * nocc.max(1) * 8;
-    let block_p = (budget_bytes / row_bytes.max(1)).clamp(1, naux.max(1));
-
-    (0..naux)
-        .step_by(block_p)
-        .map(|p0| {
-            let p_end = (p0 + block_p).min(naux);
+    // Whole P's per block (`exchange_block`): the occupied swap needs the full
+    // (P,Q) nocc×nocc sub-block inside one Y_blk.
+    sum_blocks(block_p, 0, naux)
+        .map(|(p0, p_end)| {
             let x_blk = x.slice(ndarray::s![p0 * nocc..p_end * nocc, ..]);
             // Y_blk[(P,i),(Q,j)] = G_PQ[i,j], shape (block*nocc) × (naux*nocc):
             // one wide GEMM with inner dimension nvir.
@@ -565,8 +535,8 @@ pub(crate) fn laplace_exchange_energy(
 /// which is `J_PQ` for the τ-weighted amplitudes. No MO transform is needed,
 /// which is the whole point of the AO path.
 ///
-/// The μ axis is blocked to `block_mu` rows so the two panel buffers stay within
-/// the per-task budget; the P and Q (aux) axes stay full so the Gram
+/// The μ axis is summed in blocks of `block_mu` rows ([`coulomb_block`]), which
+/// bounds the two panel buffers; the P and Q (aux) axes stay full so the Gram
 /// accumulates exactly across panels.
 ///
 /// Extracted verbatim from `compute_ao`'s per-point closure so the SOS AO path
@@ -702,47 +672,6 @@ fn dress_with_metric(v_inv_sqrt: &Array2<f64>, x: &ndarray::ArrayView2<'_, f64>)
     out
 }
 
-/// Column-block width of the SOS-MP2 `J` lower triangle. Fixed (not derived
-/// from the thread count) so the blocking, and hence every bit of the trace,
-/// is the same on any pool.
-const SOS_J_COL_BLOCK: usize = 128;
-
-/// `Σ_PQ J_PQ²` for the symmetric `J = b bᵀ`, from its lower triangle.
-///
-/// `J` is built in fixed `SOS_J_COL_BLOCK`-wide column blocks: block `[q0, q1)`
-/// is the GEMM `b[q0.., :] · b[q0..q1, :]ᵀ`, rows `P ≥ q0` only, so the work is
-/// about half of the full `naux² · nov` product. Each block's squares are summed
-/// serially (diagonal once, strictly-lower twice, the upper part of the diagonal
-/// tile skipped) and the block sums are folded in block order, so the result
-/// does not depend on the pool size. The blocks are a nested rayon fan-out: the
-/// caller's quadrature points are fewer than the pool's threads.
-pub(crate) fn sos_j_square_trace(b: &Array2<f64>) -> f64 {
-    let naux = b.nrows();
-    let starts: Vec<usize> = (0..naux).step_by(SOS_J_COL_BLOCK).collect();
-    let block_sums: Vec<f64> = starts
-        .par_iter()
-        .map(|&q0| {
-            let q1 = (q0 + SOS_J_COL_BLOCK).min(naux);
-            let rows = b.slice(ndarray::s![q0.., ..]);
-            let cols = b.slice(ndarray::s![q0..q1, ..]);
-            let mut tile = Array2::<f64>::zeros((naux - q0, q1 - q0));
-            ndarray::linalg::general_mat_mul(1.0, &rows, &cols.t(), 0.0, &mut tile);
-            let mut s = 0.0;
-            for (r, row) in tile.rows().into_iter().enumerate() {
-                for (c, &x) in row.iter().enumerate() {
-                    if r > c {
-                        s += 2.0 * (x * x);
-                    } else if r == c {
-                        s += x * x;
-                    }
-                }
-            }
-            s
-        })
-        .collect();
-    block_sums.iter().sum()
-}
-
 /// Test oracle for [`sos_j_square_trace`]: the full `J = b bᵀ` GEMM and the
 /// sum of all `naux²` squares in row-major order.
 #[cfg(test)]
@@ -812,7 +741,8 @@ impl LaplaceMp2 {
     /// Create a Laplace-MP2 builder from orbital energies.
     ///
     /// Selects minimax quadrature points for the range [ymin, ymax] where
-    /// ymin = 2*(LUMO - HOMO) and ymax = 2*(eps_max - eps_min).
+    /// ymin = 2*(LUMO - HOMO) and ymax = 2*(eps_max - eps_min) (for two spins,
+    /// the sum of each spin's own values).
     /// Points are from Takatsuka, Ten-no, Hackbusch (JCP 129, 044112, 2008)
     /// via the Helmich-Paris laplace-minimax library.
     pub fn new(n_quad: usize) -> Self {
@@ -825,13 +755,13 @@ impl LaplaceMp2 {
         }
     }
 
-    /// Initialize quadrature for orbital energy range [ymin, ymax].
-    ///
-    /// ymin = 2*(LUMO - HOMO), ymax = 2*(eps_max_vir - eps_min_occ).
-    /// The exponents (t) and weights (w) approximate 1/x on [ymin, ymax] as
-    /// 1/x ≈ Σ_k w_k exp(-t_k x). Points are scaled: t_actual = t_table / ymin,
-    /// w_actual = w_table / ymin.
-    fn init_quadrature(&mut self, ymin: f64, ymax: f64) -> Result<(), FerricError> {
+    /// Fits the quadrature to the denominators of the closed-shell reference
+    /// `rhf` ([`crate::laplace_os::opposite_spin_range`]) over its retained
+    /// orbitals: `t_k` and `w_k` of `1/x ≈ Σ_k w_k exp(-t_k x)` on that range.
+    fn fit_closed_shell(&mut self, rhf: &ScfResult, nocc_total: usize) -> Result<(), FerricError> {
+        let eps = rhf.eps_r();
+        let nmo = nocc_total + crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
+        let (ymin, ymax) = opposite_spin_range(&[(&eps[..nocc_total], &eps[nocc_total..nmo])])?;
         let q = LaplaceQuadrature::new(self.n_quad, ymin, ymax)?;
         self.points = q.points;
         self.weights = q.weights;
@@ -859,10 +789,7 @@ impl LaplaceMp2 {
         let naux = dfbs.nbasis();
 
         let eps = rhf.eps_r();
-        let nmo = eps.len();
-        let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
-        let ymax = 2.0 * (eps[nmo - 1] - eps[0]);
-        self.init_quadrature(ymin, ymax)?;
+        self.fit_closed_shell(rhf, nocc_total)?;
 
         let c = rhf.mos_r();
         let c_occ = c.slice(ndarray::s![.., frozen_core..nocc_total]).to_owned();
@@ -900,7 +827,7 @@ impl LaplaceMp2 {
         );
 
         warn_if_task_workers_exceed_nominal(self.memory_budget_bytes, "MO quadrature");
-        let k_budget = per_task_budget_bytes(self.memory_budget_bytes);
+        let block_p = exchange_block(self.memory_budget_bytes, naux, nocc);
 
         // 2. Parallel quadrature over points. The per-point terms are
         // collected (in point order) and summed serially: a rayon `.sum()`
@@ -922,7 +849,7 @@ impl LaplaceMp2 {
                 let e_coul = sos_j_square_trace(&b_t);
 
                 // Exchange: single blocked wide GEMM instead of the dense (naux·nocc)² Gram.
-                let e_exch = laplace_exchange_energy(&b_t, naux, nocc, nvir, k_budget);
+                let e_exch = laplace_exchange_energy(&b_t, naux, nocc, nvir, block_p);
 
                 -w * (2.0 * e_coul - e_exch)
             })
@@ -938,7 +865,7 @@ impl LaplaceMp2 {
     ///   Boys-localizes the occupied MOs and restricts P(t) to spatial domains,
     ///   enabling linear-scaling pseudo-densities for large molecules.
     /// - K term: MO basis, blocked wide-GEMM Gram contraction — O(naux² × nocc² × nvir)
-    ///   FLOPs but executed as (naux·nocc)×nvir GEMM blocks with a ~64 MiB intermediate cap,
+    ///   FLOPs but executed as (naux·nocc)×nvir GEMM blocks of a fixed number of aux functions,
     ///   with the un-weighted (P|ia) amplitudes hoisted out of the quadrature loop.
     // Distinct inputs (system, two bases, operator, reference, and two locality
     // knobs); nothing to bundle beyond what `self` already holds.
@@ -960,10 +887,7 @@ impl LaplaceMp2 {
         let naux = dfbs.nbasis();
 
         let eps = rhf.eps_r();
-        let nmo = eps.len();
-        let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
-        let ymax = 2.0 * (eps[nmo - 1] - eps[0]);
-        self.init_quadrature(ymin, ymax)?;
+        self.fit_closed_shell(rhf, nocc_total)?;
 
         // Build RI-fitted 3-center integrals: b_ao[P, μ, ν] = Σ_Q V^{-1/2}_{PQ} (Q|μν)
         //
@@ -1100,15 +1024,20 @@ impl LaplaceMp2 {
         let occ_scale: Vec<f64> = (0..nocc).map(|i| eps[frozen_core + i]).collect();
         let vir_scale: Vec<f64> = (0..nvir).map(|a| eps[nocc_total + a]).collect();
 
-        // Per-task memory ceiling. Both the J-term panels and the K-term Gram
-        // are allocated INSIDE the per-point par_iter, so every buffer is
-        // multiplied by the active rayon thread count — the budget is already
-        // divided by that count in per_task_budget_bytes().
+        // Both the J-term panels and the K-term image are allocated inside the
+        // per-point par_iter, so every worker holds a set.
+        // Fixed summation blocks, so the budget moves no bits: AO rows of the
+        // J-term panels, aux functions of the K-term image. Blocking over μ
+        // keeps the P and Q (aux) axes full. Decided before the charge below,
+        // which counts the live workers.
+        let block_mu = coulomb_block(self.memory_budget_bytes, naux, nbas);
+        let block_p = exchange_block(self.memory_budget_bytes, naux, nocc);
         warn_if_task_workers_exceed_nominal(self.memory_budget_bytes, "AO quadrature");
         let task_budget = per_task_budget_bytes(self.memory_budget_bytes);
         // DEBIT the shared pool for the AGGREGATE per-worker panel set, i.e.
         // the thing `warn_if_task_workers_exceed_nominal` warns about but
-        // cannot act on.
+        // cannot act on. An upper bound: a worker holds one fixed summation
+        // block of either term, which fits its share.
         //
         // SOFT, for the reason that function's doc gives: the aggregate is
         // `task_budget x live worker count`, and the live worker count is not
@@ -1121,24 +1050,11 @@ impl LaplaceMp2 {
         //
         // The None branch genuinely streams: nothing below reads this guard,
         // and the quadrature loop already makes progress at whatever
-        // concurrency rayon supplies. Critically, `task_budget` itself is
-        // computed from `per_task_budget_bytes` -- the configured budget over
-        // a COMPILE-TIME `NOMINAL_TASK_WORKERS`, never from the ledger -- so
-        // charging here cannot feed back into `block_mu` or `block_p` and move
-        // an energy.
+        // concurrency rayon supplies.
         let _panel_charge = crate::rimp2::charge_mo_side_soft(
             "Laplace-MP2 AO per-worker quadrature panels",
             task_budget.saturating_mul(rayon::current_num_threads().max(1)),
         );
-        // J-term panel width over the μ (leading AO) axis. Each open μ-row of the
-        // M and N panels is (naux · nbas · 8) bytes; hold two panels (M, N), so
-        //   block_mu · naux · nbas · 8 · 2 ≤ task_budget.
-        // Blocking over μ keeps the P and Q (aux) axes full so the Gram
-        //   J[P,Q] = Σ_μν M^P_μν N^Q_μν = Σ_{μ-panel} Σ_ν M_panel N_panel^T
-        // accumulates exactly across panels. Clamp to [1, nbas].
-        let mu_row_bytes = naux.max(1) * nbas.max(1) * 8 * 2;
-        let block_mu = (task_budget / mu_row_bytes.max(1)).clamp(1, nbas.max(1));
-
         // Parallel over quadrature points — each point is independent. The
         // J-term panel fill (mat_mul_flat_rows/mat_mul_t_rows) is hand-rolled
         // sparse-times-dense, not BLAS. The two GEMMs that do run per point
@@ -1185,7 +1101,7 @@ impl LaplaceMp2 {
                 // (Y = X Xᵀ, X = b_t viewed as (naux·nocc)×nvir) instead of the
                 // naux² tiny nocc×nocc GEMMs the previous loop used.
                 let b_t = weighted_b_mo(&b_mo_flat, &occ_scale, &vir_scale, nocc, nvir, t);
-                let e_exch_k = laplace_exchange_energy(&b_t, naux, nocc, nvir, task_budget);
+                let e_exch_k = laplace_exchange_energy(&b_t, naux, nocc, nvir, block_p);
 
                 let e_ss_k = e_os_k - e_exch_k;
                 Ok((-w * e_os_k, -w * e_ss_k))
@@ -1266,10 +1182,32 @@ impl LaplaceMp2 {
     /// factorization of the denominator removes that coupling. Dropping SS is
     /// what leaves a product of independent contractions.
     ///
-    /// Cost, in tensor dimensions rather than time: the τ-weighting is
-    /// `naux·nocc·nvir` elements, `J = B(t)B(t)ᵀ` is formed on its lower
-    /// triangle only (about half of the `naux² · nocc·nvir` product, see
-    /// `sos_j_square_trace`), and the energy is a sum over those entries. No
+    /// # Open shells
+    ///
+    /// With `(i, a)` of spin alpha and `(j, b)` of spin beta the same steps give
+    /// `E_OS ≈ -Σ_k w_k Σ_PQ J^α_PQ(t_k) J^β_PQ(t_k)`, one matrix per spin; the
+    /// closed shell is `J^α = J^β`. The quadrature is fitted to the denominators
+    /// `ε_a + ε_b - ε_i - ε_j` of that mixed-spin pair, whose range is the sum of
+    /// the two spins' own ranges
+    /// ([`crate::laplace_os::opposite_spin_range`]).
+    ///
+    /// `scf` may be restricted, unrestricted, or restricted open-shell; the last
+    /// is used through its semi-canonical orbitals
+    /// ([`ferric_scf::semicanonical::unrestricted_reference`]) and **the result
+    /// is the doubles term only**. An ROHF reference also has a non-zero singles
+    /// term `Σ_σ Σ_ia |f^σ_ia|² / (ε_i - ε_a)`, which `c_os` does not scale;
+    /// [`laplace_sos_mp2`] adds it to the total. For Kohn-Sham orbitals see the notes of the
+    /// RI-MP2 entry points: the numbers are those of the given orbitals and
+    /// orbital energies.
+    ///
+    /// # Cost and memory
+    ///
+    /// `J_σ = B_σ(t) B_σ(t)ᵀ` is formed on its lower triangle only (about half
+    /// of the `naux² · nocc·nvir` product), and the energy is a sum over those
+    /// entries. The factors `B_σ(P|ia)` are occupied panels in memory, on disk or
+    /// recomputed, as [`Self::memory_budget_bytes`] allows; beside them each
+    /// quadrature point holds one `naux²` matrix per spin and a weighted copy
+    /// of a few orbitals. No
     /// `nocc²nvir²` object and no `naux²nocc²` Gram is ever formed — those
     /// belong to the same-spin term this method omits.
     pub fn compute_sos_mo(
@@ -1278,61 +1216,13 @@ impl LaplaceMp2 {
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
         op: Operator,
-        rhf: &ScfResult,
+        scf: &ScfResult,
         frozen_core: usize,
     ) -> Result<f64, FerricError> {
-        let nbas = obs.nbasis();
-        let nocc_total = mol.nelec() as usize / 2;
-        let nocc = active_occ(nocc_total, frozen_core)?;
-        let nvir = nbas - nocc_total;
-        let naux = dfbs.nbasis();
-
-        let eps = rhf.eps_r();
-        let nmo = eps.len();
-        let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
-        let ymax = 2.0 * (eps[nmo - 1] - eps[0]);
-        self.init_quadrature(ymin, ymax)?;
-
-        let c = rhf.mos_r();
-        let c_occ = c.slice(ndarray::s![.., frozen_core..nocc_total]).to_owned();
-        let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
-
-        // (P|ia) RI amplitudes, dressed with V^{-1/2} — identical construction
-        // to `compute_mo` (the AO tensor held within the eri3 budget).
-        let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-        let v_inv_sqrt = crate::rimp2::cholesky_inverse_sqrt(&v2c)?;
-        let eri3_mo = crate::rimp2::eri3_mo_ov_blocked(
-            op,
-            obs,
-            dfbs,
-            &c_occ,
-            &c_vir,
-            crate::rimp2::eri3_budget_bytes(self.memory_budget_bytes),
-        )?;
-        let eri3_mo_flat = eri3_mo.into_shape_with_order((naux, nocc * nvir)).unwrap();
-        let b_flat = dress_with_metric(&v_inv_sqrt, &eri3_mo_flat.view());
-        drop(eri3_mo_flat);
-
-        let occ_scale: Vec<f64> = (0..nocc).map(|i| eps[frozen_core + i]).collect();
-        let vir_scale: Vec<f64> = (0..nvir).map(|a| eps[nocc_total + a]).collect();
-
-        // Parallel over quadrature points. Only the J (Coulomb) trace survives —
-        // the `laplace_exchange_energy` call that `compute_mo` makes here is the
-        // same-spin piece and is deliberately absent. The per-point terms are
-        // collected and summed in point order: a rayon `.sum()` splits the
-        // reduction by thread count and moves the last bits.
-        let per_point: Vec<f64> = self
-            .points
-            .par_iter()
-            .zip(self.weights.par_iter())
-            .map(|(&t, &w)| {
-                let b_t = weighted_b_mo(&b_flat, &occ_scale, &vir_scale, nocc, nvir, t);
-                -w * sos_j_square_trace(&b_t)
-            })
-            .collect();
-        let e_os: f64 = per_point.iter().sum();
-
-        Ok(e_os)
+        let (energy, quad) =
+            crate::laplace_os::reference_energy(mol, obs, dfbs, op, scf, frozen_core, self)?;
+        (self.points, self.weights) = quad.map_or_else(Default::default, |q| (q.points, q.weights));
+        Ok(energy)
     }
 
     /// Laplace SOS-MP2, AO formulation via pseudo-densities. Returns the
@@ -1384,10 +1274,7 @@ impl LaplaceMp2 {
         let naux = dfbs.nbasis();
 
         let eps = rhf.eps_r();
-        let nmo = eps.len();
-        let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
-        let ymax = 2.0 * (eps[nmo - 1] - eps[0]);
-        self.init_quadrature(ymin, ymax)?;
+        self.fit_closed_shell(rhf, nocc_total)?;
 
         // Same resident-tensor pre-flight as compute_ao: charge the larger of
         // the dressing stage (eri3_flat + b_flat_ao + metric) and the
@@ -1403,7 +1290,8 @@ impl LaplaceMp2 {
                      two co-resident naux*nbas^2 tensors during the metric dressing, or \
                      b_ao co-resident with a worst-case-dense b_sparse during sparsification, \
                      plus the naux^2 metric) but the budget is {:.2} GB. Raise \
-                     [memory] budget_gb / FERRIC_MEM_BUDGET_GB, or use compute_sos_mo.",
+                     [memory] budget_gb / FERRIC_MEM_BUDGET_GB, or use the \"mo\" formulation \
+                     (compute_sos_mo), which moves its tensors to disk.",
                     peak_bytes as f64 / 1e9,
                     budget as f64 / 1e9,
                 )));
@@ -1465,9 +1353,7 @@ impl LaplaceMp2 {
         drop(b_ao);
 
         warn_if_task_workers_exceed_nominal(self.memory_budget_bytes, "SOS AO quadrature");
-        let task_budget = per_task_budget_bytes(self.memory_budget_bytes);
-        let mu_row_bytes = naux.max(1) * nbas.max(1) * 8 * 2;
-        let block_mu = (task_budget / mu_row_bytes.max(1)).clamp(1, nbas.max(1));
+        let block_mu = coulomb_block(self.memory_budget_bytes, naux, nbas);
 
         // Parallel over quadrature points. Same nested-BLAS-under-rayon caveat
         // as compute_ao: run with OPENBLAS_NUM_THREADS=1.
@@ -1515,10 +1401,7 @@ impl LaplaceMp2 {
     ) -> Result<(f64, crate::laplace_local::LocalStats), FerricError> {
         let nocc_total = mol.nelec() as usize / 2;
         active_occ(nocc_total, frozen_core)?;
-        let eps = rhf.eps_r();
-        let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
-        let ymax = 2.0 * (eps[eps.len() - 1] - eps[0]);
-        self.init_quadrature(ymin, ymax)?;
+        self.fit_closed_shell(rhf, nocc_total)?;
         crate::laplace_local::sos_local_energy(
             mol,
             obs,
@@ -1627,6 +1510,9 @@ impl SosFormulation {
 /// Laplace SOS-MP2: `E = c_os · E_OS`, with `E_OS` from the Laplace-transformed
 /// opposite-spin MP2 expression.
 ///
+/// [`SosFormulation::Mo`] also takes UHF and ROHF references (see
+/// [`LaplaceMp2::compute_sos_mo`]). The total of a ROHF reference includes its
+/// singles energy, unscaled, as in [`crate::scs::scs_mp2`].
 /// `formulation` selects the MO or AO algebra; both compute the same quantity
 /// and agree to quadrature/RI round-off (this is asserted in the module tests).
 /// With `c_os = 1.0` the returned `e_os` reproduces
@@ -1648,28 +1534,34 @@ pub fn laplace_sos_mp2(
 }
 
 /// [`laplace_sos_mp2_with_basis`] on the system `aux` was prepared on (see [`PreparedAux`]):
-/// `rhf` is checked against that system first
+/// `scf` is checked against that system first
 /// ([`PreparedAux::check_reference`]).
-/// The reference must be a closed-shell restricted (RHF / RKS) result
-/// ([`PreparedAux::check_restricted_reference`]).
+/// [`SosFormulation::Mo`] takes a restricted, unrestricted or restricted
+/// open-shell reference (the last with its singles energy in the total); the
+/// other formulations need a closed-shell
+/// restricted (RHF / RKS) result.
 /// A system with no virtual orbitals is refused
 /// ([`PreparedAux::check_virtual_orbitals`]).
 pub fn laplace_sos_mp2_on(
     aux: &PreparedAux<'_>,
-    rhf: &ScfResult,
+    scf: &ScfResult,
     config: &SosMp2Config,
     formulation: SosFormulation,
 ) -> Result<SosMp2Result, FerricError> {
     let sys = aux.system();
-    aux.check_restricted_reference(rhf)?;
-    aux.check_virtual_orbitals("laplace_sos_mp2_on", rhf)?;
+    if formulation == SosFormulation::Mo {
+        aux.check_reference(scf)?;
+    } else {
+        aux.check_restricted_reference(scf)?;
+    }
+    aux.check_virtual_orbitals("laplace_sos_mp2_on", scf)?;
     laplace_sos_mp2_with_basis(
         sys.mol(),
         sys.basis(),
         sys.basis_set(),
         aux.basis(),
         sys.op(),
-        rhf,
+        scf,
         config,
         formulation,
     )
@@ -1708,6 +1600,13 @@ fn sos_mp2_dispatch(
             config.c_os
         )));
     }
+    if formulation != SosFormulation::Mo && rhf.spin != ferric_scf::Spin::Restricted {
+        return Err(FerricError::General(format!(
+            "laplace_sos_mp2: the {formulation:?} formulation needs a closed-shell restricted \
+             reference, not {:?}; the \"mo\" formulation takes open shells",
+            rhf.spin
+        )));
+    }
     let mut laplace = LaplaceMp2::new(config.n_quad);
     laplace.memory_budget_bytes = config.memory_budget_bytes;
     let e_os = match formulation {
@@ -1743,9 +1642,11 @@ fn sos_mp2_dispatch(
         }
     };
     let sos_corr = config.c_os * e_os;
+    let e_singles = rohf_singles_energy(mol, rhf, config.frozen_core)?;
     Ok(SosMp2Result {
-        total_energy: rhf.energy + sos_corr,
+        total_energy: rhf.energy + sos_corr + SinglesEnergy::total_or_zero(e_singles),
         sos_corr,
+        e_singles,
         e_os,
         c_os: config.c_os,
         n_quad: config.n_quad,
@@ -3152,7 +3053,7 @@ mod tests {
         let b_flat = dress_with_metric(&v_inv_sqrt, &eri3_mo_flat.view());
         let occ_scale: Vec<f64> = (0..nocc).map(|i| eps[i]).collect();
         let vir_scale: Vec<f64> = (0..nvir).map(|a| eps[nocc + a]).collect();
-        let k_budget = per_task_budget_bytes(None);
+        let block_p = exchange_block(None, naux, nocc);
 
         let mut e_oracle = 0.0;
         let mut bar = 0.0;
@@ -3160,7 +3061,7 @@ mod tests {
         for (&t, &w) in laplace.points.iter().zip(laplace.weights.iter()) {
             let b_t = weighted_b_mo(&b_flat, &occ_scale, &vir_scale, nocc, nvir, t);
             let s_old = sos_j_square_trace_full_gemm(&b_t);
-            let e_exch = laplace_exchange_energy(&b_t, naux, nocc, nvir, k_budget);
+            let e_exch = laplace_exchange_energy(&b_t, naux, nocc, nvir, block_p);
             e_oracle += -w * (2.0 * s_old - e_exch);
             bar += 2.0 * w.abs() * sos_j_trace_bound(&b_t);
             abs_terms += (w * (2.0 * s_old - e_exch)).abs();

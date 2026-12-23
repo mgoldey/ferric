@@ -9,7 +9,8 @@
 //!   [`spatial_order`](crate::layout::spatial_order): a generalized Hilbert curve on a
 //!   rectangular grid of fixed cells; integer keys, ties by input index, so
 //!   an order is a pure function of the points and the frame.
-//! * [`IndexRuns`](crate::layout::IndexRuns): a sorted index set stored as runs, with its inverse map.
+//! * [`IndexRuns`](crate::layout::IndexRuns): a sorted index set stored as runs, with its inverse map;
+//!   [`submatrix`](crate::layout::submatrix) gathers a block by runs.
 //!
 //! Bits: none of these do arithmetic on data. A permutation changes downstream
 //! results only through summation order.
@@ -22,7 +23,7 @@ pub use curve::{
     curve_cells, rows_as_points, spatial_order, CurveFrame, SpatialOrder, DEFAULT_CELL_BOHR,
 };
 pub use permutation::Permutation;
-pub use runs::IndexRuns;
+pub use runs::{submatrix, IndexRuns};
 
 /// Repeat each block label over its block: element `j` of block `b` gets
 /// `labels[b]`, blocks laid out contiguously in order. With shell → atom labels

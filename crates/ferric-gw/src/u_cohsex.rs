@@ -33,8 +33,8 @@ pub fn run_u_cohsex(
     let w_static = w_pdep::static_weights(&pdep.eigenvalues_static);
     assert_eq!(w_static.len(), m_modes);
 
-    let sigma_x_a_all = sigma_x_diag(mo_b_a);
-    let sigma_x_b_all = sigma_x_diag(mo_b_b);
+    let sigma_x_a_all = sigma_x_diag(mo_b_a)?;
+    let sigma_x_b_all = sigma_x_diag(mo_b_b)?;
     // Spin-summed pre-flight BEFORE either half exists: both projections (and
     // both co-resident b_full tensors) are live together from here through
     // `cohsex_pieces` below, but each `project_b_into_pdep` gates only against

@@ -37,6 +37,29 @@ pub fn b_full_rows_bytes(naux: usize, n_rows: usize, n_act: usize) -> usize {
         .saturating_mul(F64_BYTES)
 }
 
+/// One panel of the dressed core block `(naux, n_rows, n_core)` of every spin
+/// channel, `width` of its frozen orbitals wide: what `mo_b` holds beside
+/// `b_full` while it sums the core's part of Σ_x.
+pub fn core_exchange_bytes(naux: usize, n_rows: usize, width: usize, n_spins: usize) -> usize {
+    b_full_rows_bytes(naux, n_rows, width).saturating_mul(n_spins)
+}
+
+/// How many of the `n_core` frozen orbitals [`core_exchange_bytes`] covers at
+/// once when `room` bytes are left beside `b_full`: all of them when they fit
+/// in half of it (the other half stays with the AO source streamed in the same
+/// pass), else as many as do, and at least one. Shapes and the budget alone
+/// decide it. Each further panel costs one more pass over the AO source.
+pub fn core_exchange_width(
+    naux: usize,
+    n_rows: usize,
+    n_core: usize,
+    n_spins: usize,
+    room: usize,
+) -> usize {
+    ferric_core::memory::plan::WidthRule::up_to(n_core.max(1))
+        .width_within(room / 2, core_exchange_bytes(naux, n_rows, 1, n_spins))
+}
+
 /// The projected tensor `m_proj`, shape `(m_modes, n_act, n_act)`.
 ///
 /// `m_modes == naux` at the default full rank (`trunc_thresh = 0`), so this is
@@ -60,11 +83,8 @@ pub fn m_proj_rows_bytes(m_modes: usize, n_rows: usize, n_act: usize) -> usize {
 ///
 /// ferric-gw does NOT charge this -- `ferric_integrals::three_index_source`
 /// hard-charges it itself, inside `ThreeIndexSource::build`, and charging it
-/// twice would double-count. But ferric-gw must still SUBTRACT it when
-/// deciding whether one of its own charges may be taken, which is what
-/// `b_full_fits_beside_the_ao_source` is for. The rule from the ferric-rpa
-/// migration, verbatim: whatever you decline to CHARGE because another crate
-/// charges it, you must also decline to SPEND.
+/// twice would double-count. `mo_b::build_mo_bs` charges `b_full` first and
+/// builds the source at what is left, so it spills when both do not fit.
 pub fn ao_source_bytes(naux: usize, nao: usize) -> usize {
     naux.saturating_mul(nao)
         .saturating_mul(nao)
@@ -162,26 +182,13 @@ pub fn contour_worker_scratch_bytes(m_modes: usize, n_vir: usize) -> usize {
 /// May a ferric-gw plane of `want` bytes be taken, given that the AO 3-index
 /// source is about to be (or already is) charged by ferric-integrals?
 ///
-/// # The defect this shape avoids
+/// `pending_hard` is what other crates have yet to charge. Bytes already
+/// outstanding must not be passed: `available_bytes()` has been debited for
+/// them, and subtracting them again refuses a job that fits.
 ///
-/// This is the ferric-rpa starvation bug transplanted to GW's ordering. In
-/// `mo_b::build_mo_bs_from_source` the order is:
-///
-/// ```text
-///   1. ThreeIndexSource::build          HARD, by ferric-integrals
-///   2. b_full                           this crate's charge
-/// ```
-///
-/// so in GW the mandatory integrals plane asks FIRST and its bytes are already
-/// outstanding when `b_full` asks. The starvation risk therefore runs the
-/// other way and the naive fix (subtract the AO bytes again) would DOUBLE-
-/// count them: `available_bytes()` has already been debited.
-///
-/// `build_full_b_both_spins` is where it matters. One AO source is built and
-/// both spins' `b_full` are charged before its one pass, so at the β charge
-/// the pool holds the AO source AND α's `b_full`; a gate that re-subtracted `ao_source_bytes` there would refuse a
-/// job that fits. Hence this helper takes `already_charged`: the caller passes
-/// the AO bytes only when they are NOT yet outstanding.
+/// `mo_b::build_mo_bs` needs no such question: it charges every spin's
+/// `b_full` first and builds the AO source, which can spill, at what they
+/// leave.
 ///
 /// Returns `true` when the plane fits. `None` from `global_available_bytes`
 /// (no pool) is `true` unconditionally -- the trivial limit.

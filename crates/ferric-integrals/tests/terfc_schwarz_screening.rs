@@ -28,23 +28,10 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::schwarz::{bound_inflation, schwarz, schwarz3_aux};
+use ferric_testkit::paths::use_terf_tables;
 use ndarray::Array2;
-use std::sync::Once;
 
 const ANG: f64 = ferric_core::units::ANGSTROM_TO_BOHR;
-
-fn ensure_tables() -> bool {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-            let d = concat!(env!("CARGO_MANIFEST_DIR"), "/../../terf-tables");
-            if std::path::Path::new(d).is_dir() {
-                std::env::set_var("FERRIC_TERF_TABLE_DIR", d);
-            }
-        }
-    });
-    std::env::var("FERRIC_TERF_TABLE_DIR").is_ok()
-}
 
 fn terfc_ang(r0_ang: f64, omega_inv_ang: f64) -> Operator {
     Operator::terfc_with_omega(r0_ang * ANG, omega_inv_ang / ANG)
@@ -166,10 +153,7 @@ fn inflation_is_exactly_one_for_table_free_operators_and_small_for_terfc() {
 /// d shells (cc-pVDZ methane + RI aux), all triples, all four operators.
 #[test]
 fn terfc_schwarz_never_undershoots_triples_with_d_shells() {
-    if !ensure_tables() {
-        eprintln!("SKIP: terf tables absent");
-        return;
-    }
+    use_terf_tables();
     let obs = prep("methane.xyz", "cc-pvdz");
     let dfbs = prep("methane.xyz", "cc-pvdz-ri");
     check_set("methane/cc-pVDZ", &obs, &dfbs);
@@ -180,9 +164,7 @@ fn terfc_schwarz_never_undershoots_triples_with_d_shells() {
 #[test]
 #[ignore = "ethane/cc-pVDZ, ~6 s release"]
 fn terfc_schwarz_never_undershoots_triples_ethane() {
-    if !ensure_tables() {
-        return;
-    }
+    use_terf_tables();
     let obs = prep("alkane_2.xyz", "cc-pvdz");
     let dfbs = prep("alkane_2.xyz", "cc-pvdz-ri");
     check_set("ethane/cc-pVDZ", &obs, &dfbs);
@@ -191,10 +173,7 @@ fn terfc_schwarz_never_undershoots_triples_ethane() {
 /// Diffuse shells (aug-cc-pVDZ water).
 #[test]
 fn terfc_schwarz_never_undershoots_triples_with_diffuse_shells() {
-    if !ensure_tables() {
-        eprintln!("SKIP: terf tables absent");
-        return;
-    }
+    use_terf_tables();
     let obs = prep("water.xyz", "aug-cc-pvdz");
     let dfbs = prep("water.xyz", "cc-pvdz-ri");
     check_set("water/aug-cc-pVDZ", &obs, &dfbs);
@@ -204,10 +183,7 @@ fn terfc_schwarz_never_undershoots_triples_with_diffuse_shells() {
 /// the same table would rely on. Water/cc-pVDZ, every shell quartet.
 #[test]
 fn terfc_schwarz_never_undershoots_quartets() {
-    if !ensure_tables() {
-        eprintln!("SKIP: terf tables absent");
-        return;
-    }
+    use_terf_tables();
     let obs = prep("water.xyz", "cc-pvdz");
     // linked and sharpest only: ~7 s release for the pair (13.7 s for all four)
     let ops = operators();
@@ -250,10 +226,7 @@ fn terfc_schwarz_never_undershoots_quartets() {
 ///    seams and must be caught where it undershoots.
 #[test]
 fn mutants_are_caught_by_the_validity_check() {
-    if !ensure_tables() {
-        eprintln!("SKIP: terf tables absent");
-        return;
-    }
+    use_terf_tables();
     let obs = prep("methane.xyz", "cc-pvdz");
     let dfbs = prep("methane.xyz", "cc-pvdz-ri");
     let mut erfc_caught = 0;
@@ -304,10 +277,7 @@ fn mutants_are_caught_by_the_validity_check() {
 /// pins that the inflation is applied exactly once and nothing else rescales Q.
 #[test]
 fn bound_is_attained_to_rounding_on_diagonal_blocks() {
-    if !ensure_tables() {
-        eprintln!("SKIP: terf tables absent");
-        return;
-    }
+    use_terf_tables();
     let obs = prep("water.xyz", "cc-pvdz");
     let op = terfc_ang(0.991, 1.3663);
     let q = schwarz(op, &obs).unwrap();
@@ -365,9 +335,7 @@ fn check_budget(label: &str, obs: &PreparedBasis, dfbs: &PreparedBasis) {
 /// Budget on methane/cc-pVDZ (d shells), 18 operators.
 #[test]
 fn terfc_schwarz_budget_across_r0_and_seam_sharpness() {
-    if !ensure_tables() {
-        return;
-    }
+    use_terf_tables();
     let obs = prep("methane.xyz", "cc-pvdz");
     let dfbs = prep("methane.xyz", "cc-pvdz-ri");
     check_budget("methane/cc-pVDZ", &obs, &dfbs);
@@ -377,9 +345,7 @@ fn terfc_schwarz_budget_across_r0_and_seam_sharpness() {
 #[test]
 #[ignore = "water aug-cc-pVDZ, aug-cc-pVTZ (f), def2-TZVP, def2-QZVP (g): 80 s release"]
 fn terfc_schwarz_budget_diffuse_and_high_l() {
-    if !ensure_tables() {
-        return;
-    }
+    use_terf_tables();
     for (orb, aux) in [
         ("aug-cc-pvdz", "cc-pvdz-ri"),
         ("aug-cc-pvtz", "cc-pvdz-ri"),

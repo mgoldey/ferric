@@ -352,3 +352,27 @@ fn scs_unit_scaling_is_the_rimp2_gradient_bit_for_bit() {
         );
     }
 }
+
+/// The RI-MP2 and SCS-MP2 gradients differentiate a Hartree-Fock reference:
+/// the RHF result passes, the same result tagged with a functional (what a
+/// Kohn-Sham SCF returns) is refused before any correlated work.
+#[test]
+fn kohn_sham_reference_is_refused() {
+    let aux = basis::bundled(AUX).unwrap();
+    let op = Operator::coulomb();
+    let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let p = point(&mol, &basis::bundled("6-31g").unwrap(), &aux, None);
+    let mp2 = RiMp2Config::default();
+    let scs = scs_config((1.2, 1.0 / 3.0), 0);
+    let mut ks = p.rhf.clone();
+    ks.xc = Some("PBE".into());
+    let rimp2 = |r: &ScfResult| {
+        rimp2_gradient_analytical(&mol, &p.prep, &p.dfbs, op, &p.bounds, r, &mp2, None)
+    };
+    assert!(rimp2(&p.rhf).is_ok());
+    let scs = scs_mp2_gradient_analytical(&mol, &p.prep, &p.dfbs, op, &p.bounds, &ks, &scs, None);
+    for g in [rimp2(&ks), scs] {
+        let e = g.unwrap_err().to_string();
+        assert!(e.contains("Kohn-Sham") && e.contains("PBE"), "{e}");
+    }
+}

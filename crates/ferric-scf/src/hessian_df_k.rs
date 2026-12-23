@@ -288,6 +288,7 @@ use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::Triangle;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ndarray::{s, Array1, Array2, Array3, Axis};
@@ -1231,57 +1232,53 @@ fn shell_partial(
     } else {
         Vec::new()
     };
-    for s1 in 0..obs.nshells() {
-        for s2 in 0..=s1 {
-            let Some(deriv) = eng.compute_eri3_deriv(obs, dfbs, sp, s1, s2) else {
-                continue;
-            };
-            let (n1, n2) = (od[s1], od[s2]);
-            let bs = np * n1 * n2;
-            let atoms = [atom_p, o_at[s1], o_at[s2]];
-            let x1 = x.slice(s![oo[s1]..oo[s1] + n1, ..]);
-            let x2 = x.slice(s![oo[s2]..oo[s2] + n2, ..]);
-            for (centre, &atom) in atoms.iter().enumerate() {
-                for q in 0..3 {
-                    let xi = 3 * atom + q;
-                    for p in 0..np {
-                        let off = (3 * centre + q) * bs + p * n1 * n2;
-                        let dm =
-                            ndarray::ArrayView2::from_shape((n1, n2), &deriv[off..off + n1 * n2])
-                                .expect("block shape");
-                        // L_x[P] += X1ᵀ Dm X2 (+ transpose for s1 != s2)
-                        let y = x1.t().dot(&dm).dot(&x2);
-                        let mut row = lxp.row_mut(xi);
-                        let seg =
-                            &mut row.as_slice_mut().expect("contiguous")[p * m2..(p + 1) * m2];
-                        for i in 0..m {
-                            for j in 0..m {
-                                let v = if s1 != s2 {
-                                    y[(i, j)] + y[(j, i)]
-                                } else {
-                                    y[(i, j)]
-                                };
-                                seg[i * m + j] += v;
+    for (s1, s2) in Triangle::Lower.pairs(obs.nshells()) {
+        let Some(deriv) = eng.compute_eri3_deriv(obs, dfbs, sp, s1, s2) else {
+            continue;
+        };
+        let (n1, n2) = (od[s1], od[s2]);
+        let bs = np * n1 * n2;
+        let atoms = [atom_p, o_at[s1], o_at[s2]];
+        let x1 = x.slice(s![oo[s1]..oo[s1] + n1, ..]);
+        let x2 = x.slice(s![oo[s2]..oo[s2] + n2, ..]);
+        for (centre, &atom) in atoms.iter().enumerate() {
+            for q in 0..3 {
+                let xi = 3 * atom + q;
+                for p in 0..np {
+                    let off = (3 * centre + q) * bs + p * n1 * n2;
+                    let dm = ndarray::ArrayView2::from_shape((n1, n2), &deriv[off..off + n1 * n2])
+                        .expect("block shape");
+                    // L_x[P] += X1ᵀ Dm X2 (+ transpose for s1 != s2)
+                    let y = x1.t().dot(&dm).dot(&x2);
+                    let mut row = lxp.row_mut(xi);
+                    let seg = &mut row.as_slice_mut().expect("contiguous")[p * m2..(p + 1) * m2];
+                    for i in 0..m {
+                        for j in 0..m {
+                            let v = if s1 != s2 {
+                                y[(i, j)] + y[(j, i)]
+                            } else {
+                                y[(i, j)]
+                            };
+                            seg[i * m + j] += v;
+                        }
+                    }
+                    if with_k1 && !(mutants.omit_aux_centre_kx && centre == 0) {
+                        let tp = &t[p];
+                        let r1 = dm.dot(&tp.slice(s![oo[s2]..oo[s2] + n2, ..]));
+                        let mut k1row = k1p.row_mut(xi);
+                        let kseg = k1row.as_slice_mut().expect("contiguous");
+                        for a in 0..n1 {
+                            let base = (oo[s1] + a) * n;
+                            for lam in 0..n {
+                                kseg[base + lam] += r1[(a, lam)];
                             }
                         }
-                        if with_k1 && !(mutants.omit_aux_centre_kx && centre == 0) {
-                            let tp = &t[p];
-                            let r1 = dm.dot(&tp.slice(s![oo[s2]..oo[s2] + n2, ..]));
-                            let mut k1row = k1p.row_mut(xi);
-                            let kseg = k1row.as_slice_mut().expect("contiguous");
-                            for a in 0..n1 {
-                                let base = (oo[s1] + a) * n;
+                        if s1 != s2 {
+                            let r2 = dm.t().dot(&tp.slice(s![oo[s1]..oo[s1] + n1, ..]));
+                            for b2 in 0..n2 {
+                                let base = (oo[s2] + b2) * n;
                                 for lam in 0..n {
-                                    kseg[base + lam] += r1[(a, lam)];
-                                }
-                            }
-                            if s1 != s2 {
-                                let r2 = dm.t().dot(&tp.slice(s![oo[s1]..oo[s1] + n1, ..]));
-                                for b2 in 0..n2 {
-                                    let base = (oo[s2] + b2) * n;
-                                    for lam in 0..n {
-                                        kseg[base + lam] += r2[(b2, lam)];
-                                    }
+                                    kseg[base + lam] += r2[(b2, lam)];
                                 }
                             }
                         }

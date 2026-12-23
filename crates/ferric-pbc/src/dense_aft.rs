@@ -27,7 +27,7 @@
 
 use crate::budget::{bytes_of, Ledger};
 use crate::ewald::madelung_constant;
-use crate::hcore::{gvector_list_bytes, half_gvectors, G_CHUNK_BYTES};
+use crate::hcore::{gvector_list_bytes, half_gvectors};
 use crate::lattice::Cell;
 use crate::pair_ft::{pair_ft_bytes_per_g, pair_ft_chunked};
 use crate::timing::{CallClock, PbcTimings, StageClock};
@@ -174,7 +174,7 @@ impl DenseAftEri {
         let gv = half_gvectors(cell, gcut)?;
         let vol = cell.volume();
         let mut eri = Array2::<f64>::zeros((n2, n2));
-        let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+        let chunk_budget = ledger.g_chunk_budget();
         let resident_bytes = ledger.resident();
         // a_re, a_im, b_re, b_im: 4 real nao² columns per G.
         let staging_per_g = n2.saturating_mul(32);

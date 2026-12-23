@@ -1,7 +1,20 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// Set to skip every C++ step: `cargo check` never links, so the Rust code of
+/// this crate and of all above it type-checks for macOS and Windows on a Linux
+/// machine with neither a cross compiler nor libint2 (scripts/check-other-platforms.sh).
+/// Anything that links with it set fails at the missing shim symbols.
+const CHECK_ONLY_VAR: &str = "FERRIC_CHECK_WITHOUT_CXX";
+
 fn main() {
+    println!("cargo:rerun-if-env-changed={CHECK_ONLY_VAR}");
+    if std::env::var_os(CHECK_ONLY_VAR).is_some() {
+        println!("cargo:rustc-env=FERRIC_LIBINT_ROOT=none");
+        println!("cargo:rustc-env=FERRIC_LIBINT_LINKAGE=none");
+        return;
+    }
+
     let local_prefix = match std::env::var("LIBINT2_PREFIX") {
         Ok(p) => p,
         Err(_) => {

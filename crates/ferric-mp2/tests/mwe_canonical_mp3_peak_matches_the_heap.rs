@@ -16,13 +16,16 @@
 //! * `<= SLACK = 16 KiB`: what the peak formulas deliberately exclude. The
 //!   largest item is `matrixmultiply`'s packing buffer for the k-blocked
 //!   (128-wide) scalar `einsum!` contractions, `128·(8+4)` f64 = 12 288 B
-//!   (mr=8, nr=4), which is live while MP3 sits at its amplitude-stage peak.
+//!   (mr=8, nr=4).
 //!   The rest is O(n) bookkeeping (labels, shell-pair lists, `eo`/`ev`),
 //!   measured at ~0.2-0.6 KiB.
 //!
+//! MP3's plan is an upper bound where a stage's parts peak at different
+//! moments, so its lower edge is [`FILL`] of the charge, not the charge. It is
+//! checked with everything in memory and at the narrowest plan.
+//!
 //! The fixture is water/cc-pVDZ + cc-pVDZ-RI, where every counted term is
-//! larger than `SLACK` (smallest: MP3's einsum copy of `b_vo`, A·no·nv = 84·5·19
-//! f64 = 63 840 B; canonical's `c_occ + c_vir`, 24·24 f64 = 4 608 B, is the
+//! larger than `SLACK` (canonical's `c_occ + c_vir`, 24·24 f64 = 4 608 B, is the
 //! one exception and is pinned exactly by the pool test instead), so dropping
 //! or double-counting any one of them leaves the window.
 //!
@@ -42,8 +45,10 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mp2::opmp3_closed_shell::{cs_mp3_plan, CsOpmp3Shape};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_tensors::store::StoragePolicy;
 
 struct Counting;
 static LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -92,6 +97,8 @@ unsafe impl GlobalAlloc for Counting {
 static COUNTING: Counting = Counting;
 
 const SLACK: usize = 16 * 1024;
+/// The least part of MP3's charge the heap must reach.
+const FILL: f64 = 0.8;
 const AMPLE: usize = 64_000_000_000;
 
 /// Live-heap high-water of `f`, above the heap live when it starts.
@@ -155,13 +162,31 @@ fn canonical_and_mp3_charges_sit_just_under_the_measured_heap_peak() {
         .build()
         .expect("1-thread pool");
     let canonical = || ferric_mp2::canonical::canonical_mp2(&mol, &obs, op, &rhf, 0).unwrap();
-    let mp3 = || ferric_mp2::mp3::mp3_energy(&mol, &obs, &dfbs, op, &rhf, 0, None).unwrap();
 
     let measured = one.install(|| heap_peak(canonical));
     let charge = one.install(|| charged(canonical));
     assert_in_window("canonical MP2", measured, charge);
 
-    let measured = one.install(|| heap_peak(mp3));
-    let charge = one.install(|| charged(mp3));
-    assert_in_window("MP3", measured, charge);
+    let no = mol.nelec() as usize / 2;
+    let shape = CsOpmp3Shape {
+        no,
+        nv: obs.nbasis() - no,
+        nbas: obs.nbasis(),
+        naux: dfbs.nbasis(),
+    };
+    let (_, floor) = cs_mp3_plan(shape, 0, StoragePolicy::Auto, None);
+    for budget in [AMPLE, floor.peak_bytes()] {
+        let mp3 = || {
+            let b = Some(budget);
+            ferric_mp2::mp3::mp3_energy(&mol, &obs, &dfbs, op, &rhf, 0, b).unwrap()
+        };
+        let measured = one.install(|| heap_peak(mp3));
+        let charge = one.install(|| charged(mp3));
+        eprintln!("MP3 at {budget} B: heap high-water {measured} B, charge {charge} B");
+        assert!(charge <= budget);
+        assert!(
+            measured <= charge + SLACK && measured as f64 >= FILL * charge as f64,
+            "MP3 at {budget} B: heap high-water {measured} B vs charge {charge} B"
+        );
+    }
 }

@@ -87,6 +87,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::Triangle;
 use ferric_mm::{MmEnergy, MmTopology};
 use ndarray::Array2;
 
@@ -1308,60 +1309,58 @@ pub fn electric_field_at_points(
                     //   dM/dR_probe_d = -<μ|(r-R)_d/|r-R|³|ν>
                     //   E^elec_d      = -Σ_μν D_μν · dM/dR_probe_d
                     let mut e_elec = [0.0_f64; 3];
-                    for s1 in 0..nsh {
-                        for s2 in 0..=s1 {
-                            let n1 = dims[s1];
-                            let n2 = dims[s2];
-                            let block_sz = n1 * n2;
-                            let total = nderiv * block_sz;
-                            if buf.len() < total {
-                                buf.resize(total, 0.0);
-                            }
-                            // SAFETY: buf is pre-sized to nderiv * block_sz; handle_mut()/handle()
-                            // are live pointers; shell indices are in range. Shim returns written >= 0.
-                            let written = unsafe {
-                                ffi::scf_compute_1e_deriv_block(
-                                    eng.handle_mut(),
-                                    prep.handle(),
-                                    s1 as c_int,
-                                    s2 as c_int,
-                                    buf.as_mut_ptr(),
-                                )
-                            };
-                            assert!(
-                                written >= 0,
-                                "libint2 internal error in nuclear deriv block \
-                                 ({s1},{s2}): status {written}"
-                            );
-                            if written == 0 {
-                                continue;
-                            }
-                            let o1 = offs[s1];
-                            let o2 = offs[s2];
-                            for d in 0..3 {
-                                let blk_off = (6 + d) * block_sz;
-                                let mut acc = 0.0_f64;
-                                if s1 == s2 {
-                                    for i in 0..n1 {
-                                        for j in 0..n2 {
-                                            acc += density[(o1 + i, o2 + j)]
-                                                * buf[blk_off + i * n2 + j];
-                                        }
-                                    }
-                                } else {
-                                    // Off-diagonal shell pair: D and the operator
-                                    // are both symmetric in (μ,ν), so the (s2,s1)
-                                    // partner contributes equally => factor 2.
-                                    for i in 0..n1 {
-                                        for j in 0..n2 {
-                                            acc += 2.0
-                                                * density[(o1 + i, o2 + j)]
-                                                * buf[blk_off + i * n2 + j];
-                                        }
+                    for (s1, s2) in Triangle::Lower.pairs(nsh) {
+                        let n1 = dims[s1];
+                        let n2 = dims[s2];
+                        let block_sz = n1 * n2;
+                        let total = nderiv * block_sz;
+                        if buf.len() < total {
+                            buf.resize(total, 0.0);
+                        }
+                        // SAFETY: buf is pre-sized to nderiv * block_sz; handle_mut()/handle()
+                        // are live pointers; shell indices are in range. Shim returns written >= 0.
+                        let written = unsafe {
+                            ffi::scf_compute_1e_deriv_block(
+                                eng.handle_mut(),
+                                prep.handle(),
+                                s1 as c_int,
+                                s2 as c_int,
+                                buf.as_mut_ptr(),
+                            )
+                        };
+                        assert!(
+                            written >= 0,
+                            "libint2 internal error in nuclear deriv block \
+                             ({s1},{s2}): status {written}"
+                        );
+                        if written == 0 {
+                            continue;
+                        }
+                        let o1 = offs[s1];
+                        let o2 = offs[s2];
+                        for d in 0..3 {
+                            let blk_off = (6 + d) * block_sz;
+                            let mut acc = 0.0_f64;
+                            if s1 == s2 {
+                                for i in 0..n1 {
+                                    for j in 0..n2 {
+                                        acc +=
+                                            density[(o1 + i, o2 + j)] * buf[blk_off + i * n2 + j];
                                     }
                                 }
-                                e_elec[d] -= acc;
+                            } else {
+                                // Off-diagonal shell pair: D and the operator
+                                // are both symmetric in (μ,ν), so the (s2,s1)
+                                // partner contributes equally => factor 2.
+                                for i in 0..n1 {
+                                    for j in 0..n2 {
+                                        acc += 2.0
+                                            * density[(o1 + i, o2 + j)]
+                                            * buf[blk_off + i * n2 + j];
+                                    }
+                                }
                             }
+                            e_elec[d] -= acc;
                         }
                     }
 

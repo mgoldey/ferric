@@ -33,9 +33,11 @@ first source that is set wins:
 | 4 | 0.8 times the detected available memory |
 | 5 | `DEFAULT_BUDGET_BYTES` = 2 GiB, with a one-time warning |
 
-Source 4 reads the available memory at the time of the call, so the same
-input can resolve to a different budget on a busier machine. A run whose
-last digits matter should set `budget_gb` (section @sec:streaming-transform-reproducibility).
+Source 4 is read once per process, so the same input can resolve to a
+different budget on a busier machine. That budget admits the job and places
+its tensors; the chunk width of the transform comes from the numeric budget
+(section @sec:determinism-and-memory-memory-budget), which is a fixed figure when no
+budget is set.
 
 ## What the run holds {#memory-budget-run-holds}
 

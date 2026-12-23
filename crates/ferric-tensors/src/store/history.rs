@@ -218,7 +218,7 @@ impl VecHistory {
                 self.store.write_rows(row, &padded)?;
             }
         }
-        self.store.finish_writes();
+        self.store.finish_writes()?;
         self.next_slot = (self.next_slot + 1) % self.cap;
         self.total_pushed += 1;
         Ok(slot)

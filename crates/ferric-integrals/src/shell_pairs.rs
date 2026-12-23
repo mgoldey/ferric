@@ -2,7 +2,8 @@
 //!
 //! A [`ShellPairSet`] is the kept subset of a basis's shell pairs, built once
 //! from a bound table (a [`crate::schwarz::ShellBounds`] table, or any square
-//! table of pair factors) under a [`PairCut`], or from a caller predicate. It
+//! table of pair factors) under a [`PairCut`], or from a caller predicate. A
+//! loop that visits every pair and keeps no list walks [`Triangle::pairs`]. It
 //! replaces the per-module `for s1 { for s2 in 0..=s1 }` list builders of the
 //! RI-J and DF-K pair screens, split-RI-J, the direct-JK bra lists, the
 //! derivative quartet walk, the LinK significant pairs, PCM, the Python bra
@@ -23,6 +24,7 @@
 //! stores.
 
 use ndarray::ArrayView2;
+use std::sync::Arc;
 
 /// Which shell pairs a set enumerates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +33,24 @@ pub enum Triangle {
     Lower,
     /// Every ordered pair `(s1, s2)` (the LinK and pair-major DF-K lists).
     Full,
+}
+
+impl Triangle {
+    /// How many partners `s2` (from 0) row `s1` has over `nsh` shells.
+    #[inline]
+    fn row_len(self, nsh: usize, s1: usize) -> usize {
+        match self {
+            Triangle::Lower => s1 + 1,
+            Triangle::Full => nsh,
+        }
+    }
+
+    /// Every pair of the triangle over `nsh` shells, row-major, without
+    /// building a list: the walk of a loop that visits all pairs once, in the
+    /// order of [`ShellPairSet::all`].
+    pub fn pairs(self, nsh: usize) -> impl Iterator<Item = (usize, usize)> {
+        (0..nsh).flat_map(move |s1| (0..self.row_len(nsh, s1)).map(move |s2| (s1, s2)))
+    }
 }
 
 /// The order of the kept pairs.
@@ -147,11 +167,7 @@ impl ShellPairSet {
         let mut row_start = Vec::with_capacity(nsh + 1);
         row_start.push(0);
         for s1 in 0..nsh {
-            let end = match tri {
-                Triangle::Lower => s1 + 1,
-                Triangle::Full => nsh,
-            };
-            for s2 in 0..end {
+            for s2 in 0..tri.row_len(nsh, s1) {
                 if keep(s1, s2) {
                     s1v.push(s1 as u32);
                     s2v.push(s2 as u32);
@@ -330,6 +346,56 @@ impl ShellPairSet {
     }
 }
 
+/// The shell pairs of a basis whose libint2 primitive-pair list is empty at an
+/// engine's precision ([`crate::engine::Engine::empty_pairs`]).
+///
+/// libint2 returns null for every integral with such a pair on one side,
+/// whatever is on the other, so a loop may skip the pair once for all its
+/// partners and leave its output untouched, exactly as if it had called the
+/// engine. A pair that is not listed can still give a null for some partners.
+///
+/// Cheap to clone (shared storage).
+#[derive(Clone, Debug, Default)]
+pub struct EmptyPairs {
+    /// By [`packed_index`]; `None` when nothing is known to be empty.
+    lower: Option<Arc<[bool]>>,
+}
+
+impl EmptyPairs {
+    /// No pair is known to be empty.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// From one flag per pair of the packed lower triangle.
+    pub(crate) fn from_lower(flags: Vec<bool>) -> Self {
+        Self {
+            lower: flags.contains(&true).then(|| flags.into()),
+        }
+    }
+
+    /// Whether the pair of shells `s1`, `s2` (either order) is empty.
+    #[inline]
+    pub fn contains(&self, s1: usize, s2: usize) -> bool {
+        match &self.lower {
+            Some(f) => f[packed_index(s1.max(s2), s1.min(s2))],
+            None => false,
+        }
+    }
+
+    /// Number of empty pairs `s2 ≤ s1`.
+    pub fn len(&self) -> usize {
+        self.lower
+            .as_ref()
+            .map_or(0, |f| f.iter().filter(|&&e| e).count())
+    }
+
+    /// Whether no pair is empty.
+    pub fn is_empty(&self) -> bool {
+        self.lower.is_none()
+    }
+}
+
 /// The packed lower-triangle index of `(p, q)`, `p ≥ q`: `p (p + 1) / 2 + q`.
 #[inline(always)]
 pub fn packed_index(p: usize, q: usize) -> usize {
@@ -373,6 +439,21 @@ mod tests {
             assert_eq!(packed_index(a, b), k);
         }
         assert!(s.bounds().is_none());
+    }
+
+    #[test]
+    fn the_walk_is_the_unscreened_set() {
+        for tri in [Triangle::Lower, Triangle::Full] {
+            for n in [0, 1, 6] {
+                let walk: Vec<_> = tri.pairs(n).collect();
+                assert_eq!(walk, ShellPairSet::all(n, tri).to_vec(), "{tri:?} {n}");
+            }
+        }
+        // Row-major, written out: the order every ported loop summed in.
+        let lower: Vec<_> = Triangle::Lower.pairs(3).collect();
+        assert_eq!(lower, [(0, 0), (1, 0), (1, 1), (2, 0), (2, 1), (2, 2)]);
+        let full: Vec<_> = Triangle::Full.pairs(2).collect();
+        assert_eq!(full, [(0, 0), (0, 1), (1, 0), (1, 1)]);
     }
 
     #[test]

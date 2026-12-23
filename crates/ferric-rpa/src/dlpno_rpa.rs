@@ -83,22 +83,11 @@
 use crate::PdepRpaConfig;
 use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::FerricError;
-use ferric_mp2::local_pno::{build_pno_transforms, PnoTransforms};
-use ferric_mp2::oo_rimp2::compute_t2_and_integrals;
+use ferric_mp2::local_pno::{build_pno_transforms, subspace_union, PnoTransforms};
+use ferric_mp2::oo_rimp2::compute_t2;
 use ferric_mp2::pair_domains::{complete_pair_domains, PairDomains};
 use ferric_mp2::rimp2::RpaIntermediates;
 use ndarray::{s, Array2};
-
-/// Tolerance on the union-projector eigenvalues that decides which directions are in
-/// the span of a per-orbital union of PNO subspaces.
-///
-/// `M^i = Σ_j P^{ij} (P^{ij})ᵀ` is a sum of orthogonal projectors, so a direction
-/// orthogonal to all of them has eigenvalue exactly 0 (rounding noise in practice).
-/// The span's eigenvalues are not bounded below by 1: two nearly parallel subspace
-/// directions at angle θ give `1 ± cos θ` (≈ 5e-5 at θ = 0.01). The tolerance drops
-/// the rounding-noise directions outside the span and any direction so nearly
-/// dependent (θ ≲ 1.4e-4, `1 − cos θ < 1e-8`) that it would be ill-conditioned.
-const UNION_RANK_TOL: f64 = 1e-8;
 
 /// Shared reduced virtual basis built from TRUE per-pair PNOs.
 ///
@@ -150,7 +139,7 @@ impl DlpnoRpaTransform {
 ///
 /// The amplitudes are the semicanonical first-order (MP2) ones built from the same
 /// `B^P_{ia}` tensor the RPA dielectric uses, via
-/// [`ferric_mp2::oo_rimp2::compute_t2_and_integrals`] — the identical source
+/// [`ferric_mp2::oo_rimp2::compute_t2`] — the identical source
 /// [`crate::pno::build_dnv_transform`] draws on, so the OSV/PNO comparison differs
 /// only in which pair densities are diagonalized.
 ///
@@ -173,14 +162,13 @@ pub fn build_pair_pnos(
         )));
     }
 
-    let (t2, _eri) = compute_t2_and_integrals(
+    let t2 = compute_t2(
         &inter.b_ov,
         eps,
         nocc,
         nvir,
         inter.nocc_total,
         inter.first_occ,
-        inter.naux,
     );
     let nov = nocc * nvir;
 
@@ -199,10 +187,7 @@ pub fn build_pair_pnos(
 /// Per-occupied-orbital union of the PNO subspaces of every pair containing `i`.
 ///
 /// Returns an orthonormal `(nvir × k_i)` basis whose range is
-/// `span{ range(P^{ij}) : (i,j) or (j,i) retained }`. Obtained by eigendecomposing
-/// `M^i = Σ_j P^{ij} (P^{ij})ᵀ`, a sum of orthogonal projectors whose out-of-span
-/// eigenvalues are exactly 0; the rank test against [`UNION_RANK_TOL`] removes those
-/// and any nearly dependent direction (see that constant).
+/// `span{ range(P^{ij}) : (i,j) or (j,i) retained }` ([`subspace_union`]).
 ///
 /// An occupied orbital appearing in no retained pair cannot happen through
 /// [`build_pair_domains`][ferric_mp2::pair_domains::build_pair_domains] (diagonal
@@ -213,43 +198,21 @@ fn union_subspace_for_orbital(
     i: usize,
     nvir: usize,
 ) -> Result<Array2<f64>, FerricError> {
-    let mut m = Array2::<f64>::zeros((nvir, nvir));
-    let mut n_contributing = 0usize;
-    for pair in &pnos.pairs {
-        if pair.ij.0 != i && pair.ij.1 != i {
-            continue;
-        }
-        n_contributing += 1;
-        let p = &pair.transform;
-        // M += P Pᵀ  (the orthogonal projector onto this pair's PNO space).
-        m = m + p.dot(&p.t());
-    }
-    if n_contributing == 0 {
+    let mut touching = pnos
+        .pairs
+        .iter()
+        .filter(|p| p.ij.0 == i || p.ij.1 == i)
+        .map(|p| &p.transform)
+        .peekable();
+    if touching.peek().is_none() {
         // No pair touches this orbital: keep everything rather than zero its response.
         return Ok(Array2::<f64>::eye(nvir));
     }
-
-    let (eigs, vecs) = eigh_dc(&m, Uplo::Upper).map_err(|e| {
-        FerricError::General(format!(
-            "PNO union eigh failed for occupied orbital {i}: {e}"
-        ))
-    })?;
-    let keep: Vec<usize> = (0..nvir).filter(|&k| eigs[k] > UNION_RANK_TOL).collect();
-    if keep.is_empty() {
-        return Err(FerricError::General(format!(
-            "PNO union subspace for occupied orbital {i} came out empty (largest \
-             projector eigenvalue {:.3e}); this should be impossible for a sum of \
-             orthogonal projectors over {n_contributing} pairs",
-            eigs.iter().cloned().fold(f64::NEG_INFINITY, f64::max)
-        )));
-    }
-    let mut basis = Array2::<f64>::zeros((nvir, keep.len()));
-    for (slot, &k) in keep.iter().enumerate() {
-        for a in 0..nvir {
-            basis[(a, slot)] = vecs[(a, k)];
-        }
-    }
-    Ok(basis)
+    subspace_union(
+        &format!("PNO union of occupied orbital {i}"),
+        nvir,
+        touching,
+    )
 }
 
 /// Build a shared, semicanonical reduced virtual basis from TRUE per-pair PNOs.
@@ -289,27 +252,8 @@ pub fn build_dlpno_rpa_transform(
     }
 
     // --- Shared basis: range of Σ_i Q^i (Q^i)ᵀ, again a sum of projectors. ---
-    let mut acc = Array2::<f64>::zeros((nvir, nvir));
-    for q_i in &per_orbital {
-        acc = acc + q_i.dot(&q_i.t());
-    }
-    let (acc_eigs, acc_vecs) = eigh_dc(&acc, Uplo::Upper)
-        .map_err(|e| FerricError::General(format!("DLPNO-RPA shared-basis eigh failed: {e}")))?;
-    let keep: Vec<usize> = (0..nvir)
-        .filter(|&k| acc_eigs[k] > UNION_RANK_TOL)
-        .collect();
-    if keep.is_empty() {
-        return Err(FerricError::General(
-            "DLPNO-RPA: shared reduced virtual basis is empty".into(),
-        ));
-    }
-    let n_vir_reduced = keep.len();
-    let mut q = Array2::<f64>::zeros((nvir, n_vir_reduced));
-    for (slot, &k) in keep.iter().enumerate() {
-        for a in 0..nvir {
-            q[(a, slot)] = acc_vecs[(a, k)];
-        }
-    }
+    let q = subspace_union("DLPNO-RPA shared virtual basis", nvir, &per_orbital)?;
+    let n_vir_reduced = q.ncols();
 
     // --- Semicanonicalize: RPA denominators are only valid in a Fock-diagonal
     // basis, and PNOs are not Fock eigenvectors. Build F_vir in the reduced basis

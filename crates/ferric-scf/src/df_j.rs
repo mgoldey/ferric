@@ -101,6 +101,7 @@ use ferric_core::timing::Stage;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::packed_len;
 use ferric_integrals::three_index_source::{
     F32Declined, F32Rounding, PairScreen, ThreeIndexSource,
 };
@@ -459,31 +460,17 @@ pub(crate) fn with_request_source<T>(source: RiJPrecisionSource, f: impl FnOnce(
 /// count it in the precision provenance (`f32_range` for a value beyond the
 /// f32 range, `cpu_f64` otherwise).
 ///
-/// A tensor declined because it does not fit is a budget decision that
-/// changes the energy (by the f32 storage error, ~1e-7–1e-5 Ha on small
-/// molecules), so the notice says so and how to make the result
-/// budget-independent.
+/// Not for a tensor that only does not fit: its values are still the f32 ones
+/// ([`note_f32_streamed`]).
 fn note_f32_declined(why: &F32Declined) {
     // Says whether the user asked for f32 or it is the default they never set.
     let requested = match REQUEST_SOURCE.with(std::cell::Cell::get) {
         Some(RiJPrecisionSource::Explicit) | None => "",
         Some(_) => " (default)",
     };
-    let budget_note = match why {
-        F32Declined::DoesNotFit { .. } => {
-            "; the energy therefore follows the memory budget (it differs from an f32 run by \
-             the f32 storage error): set ri_j_precision = \"f64\" for results that do not \
-             depend on the budget"
-        }
-        F32Declined::OtherRank => {
-            "; that rank's own notice says why, and the energy is the f64 one on every rank: \
-             set ri_j_precision = \"f64\" for results that do not depend on the ranks' budgets"
-        }
-        _ => "",
-    };
     eprintln!(
         "[ferric] RI-J: ri_j_precision = \"f32\"{requested} but the tensor stays f64 \
-         ({why}){budget_note}"
+         ({why})"
     );
     // The run log's `ri_j_tensor` record names the requested and the stored
     // precision; this one says why they differ.
@@ -494,10 +481,33 @@ fn note_f32_declined(why: &F32Declined) {
         );
     }
     let reason = match why {
-        F32Declined::OutOfRange { .. } => MixedFallback::F32Range,
+        F32Declined::OutOfRange { .. } | F32Declined::OtherRankOutOfRange => {
+            MixedFallback::F32Range
+        }
         _ => MixedFallback::CpuF64,
     };
     note_mixed_fallback(MixedKernel::DfjF32, reason);
+}
+
+/// The f32 tensor is not held (`why`): say once per builder that its values are
+/// read through the rounding from `source` instead, which costs time each
+/// iteration and changes no digit.
+fn note_f32_streamed(why: &F32Declined, source: &ThreeIndexSource) {
+    let from = if source.is_resident() {
+        "the f64 tensor in memory"
+    } else {
+        "an f64 tensor on disk or recomputed"
+    };
+    eprintln!(
+        "[ferric] RI-J: the f32 tensor is not held ({why}); the same f32 values are read from \
+         {from} in every J build. The energy does not depend on this"
+    );
+    if let Some(rl) = crate::runlog::log() {
+        rl.note(
+            "ri_j_f32_streamed",
+            serde_json::json!({ "reason": why.to_string(), "resident": source.is_resident() }),
+        );
+    }
 }
 
 /// ε of pass 1 on the f32 tensor: `|d̂_P − (Bw)_P| ≤ ε·(|B||w|)_P` (plus the
@@ -625,8 +635,8 @@ impl<'a> DfJ<'a> {
     /// a Hessian or a CPKS solve use it so that they read the same rounded
     /// integrals as the SCF whose [`RiJPrecision`] they follow. f32 is the
     /// unscreened packed f32 tier (one rounding to nearest of each integral of
-    /// the f64 packed tier); when it does not fit, the f64 tier is used and the
-    /// notice is printed. No f64 exit pass is enabled.
+    /// the f64 packed tier); when it does not fit, the same values are rounded
+    /// from the f64 tier as they are read. No f64 exit pass is enabled.
     pub fn new_with_precision(
         op: Operator,
         obs: &PreparedBasis,
@@ -640,10 +650,11 @@ impl<'a> DfJ<'a> {
     /// [`DfJ::new_with_precision`] whose f32 decision the ranks of `ctx`
     /// agree on (`None`: this rank's alone, exactly `new_with_precision`), and
     /// whose outcome they agree on after it (a rank that fails fails every rank).
-    /// Every rank builds the whole tensor against its own budget, and one
-    /// rank that cannot hold the f32 tensor (or meets a value beyond the f32
-    /// range) keeps every rank's f64, so a response J that the ranks combine
-    /// reads one set of rounded integrals. Collective over `ctx` when f32 is
+    /// Every rank builds the whole tensor against its own budget. One that
+    /// cannot hold the f32 tensor makes every rank read the rounded values from
+    /// its f64 source; one that meets a value beyond the f32 range keeps every
+    /// rank's f64. Either way a response J that the ranks combine
+    /// reads one set of integrals. Collective over `ctx` when f32 is
     /// asked for: every rank calls it, at the same point.
     pub fn new_with_precision_on(
         ctx: Option<&ParallelContext>,
@@ -665,14 +676,25 @@ impl<'a> DfJ<'a> {
             None,
             f32_rounding(),
             &crate::rank_agree::f32_vote(ctx),
-        )?;
+        );
         // The rank-local rest (the metric and its factor, or the f64 build)
         // is agreed: the caller's next collective (a CPHF J/K reduction)
-        // must find every rank.
+        // must find every rank. A build that failed here has already cast
+        // its vote (`voted`), so its error is not returned at once: it goes
+        // into the agreement the other ranks reach after their fallback.
         let rest = match built {
-            Ok(source) => coulomb_metric_2c(op, dfbs)
+            Err(e) => Err(e),
+            Ok(Ok(source)) => coulomb_metric_2c(op, dfbs)
                 .and_then(|v| Self::from_source_and_metric(source, v, budget_bytes, None)),
-            Err(why) => {
+            Ok(Err(why)) if why.is_placement() => {
+                ThreeIndexSource::build_band(op, obs, dfbs, budget_bytes, 0, naux).and_then(|s| {
+                    note_f32_streamed(&why, &s);
+                    let v = coulomb_metric_2c(op, dfbs)?;
+                    let s = s.read_as_ri_j_f32(None, f32_rounding());
+                    Self::from_source_and_metric(s, v, budget_bytes, None)
+                })
+            }
+            Ok(Err(why)) => {
                 note_f32_declined(&why);
                 Self::new(op, obs, dfbs, budget_bytes)
             }
@@ -680,7 +702,7 @@ impl<'a> DfJ<'a> {
         crate::rank_agree::agree_on(ctx, rest, "RI-J response set-up")
     }
 
-    /// The precision this builder's tensor is actually stored at.
+    /// The precision of the integrals this builder reads.
     pub fn precision(&self) -> RiJPrecision {
         if self.source.is_ri_j_f32() {
             RiJPrecision::F32
@@ -728,9 +750,10 @@ impl<'a> DfJ<'a> {
     /// straight into the f32 tier (pair-screened when the screen drops pairs,
     /// else packed; the device path is then not used, so the screen is not
     /// skipped for it), sized at 4 bytes per element, and the f64 exit pass is
-    /// enabled. When the f32 tensor does not fit, or `jk_storage` is
-    /// `disk`/`direct`, the request is reported (stderr and provenance
-    /// fallback count) and the f64 placement below is used.
+    /// enabled. When the f32 tensor does not fit, the f64 placement below is
+    /// read through the same rounding and screen (the J of the f32 tensor, bit
+    /// for bit). Under `jk_storage` `disk`/`direct` the request is reported
+    /// (stderr and provenance fallback count) and the f64 values are used.
     ///
     /// `site` is the SCF's RI-J site ([`ResolvedRiJPrecision::site`]): the
     /// f64 tier keeps every pair only when the device gate takes J on it, and
@@ -760,54 +783,59 @@ impl<'a> DfJ<'a> {
         let v = crate::rank_agree::fault_point(stage).and_then(|()| coulomb_metric_2c(op, dfbs));
         let mut v = crate::rank_agree::agree_on(ctx, v, stage)?;
         if dfj_f32_wanted(precision) {
-            match Self::try_new_f32(op, (obs, dfbs), budget_bytes, band, ctx, pair_thresh, v)? {
+            let bases = (mol, obs, dfbs);
+            match Self::try_new_f32(op, bases, budget_bytes, band, ctx, pair_thresh, v)? {
                 // The f32 tensor never goes to the device: no site to route by.
                 Ok(me) => return Ok(me),
                 Err(back) => v = back,
             }
         }
-        let screen = (pair_thresh, site);
+        let screen = pair_screen_for(op, obs, &v, pair_thresh, site);
         let t = Stage::start("dfj:f64-tensor");
-        let source = jk_source(op, mol, (obs, dfbs), budget_bytes, band, screen, &v)?;
+        let source = jk_source(op, (mol, obs, dfbs), budget_bytes, band, screen)?;
         t.end();
         let mut me = Self::from_source_and_metric(source, v, budget_bytes, ctx)?;
         me.route_device_by(site);
         Ok(me)
     }
 
-    /// Would [`new_for_jk`](Self::new_for_jk) (single rank, full aux range)
-    /// hold its tensor in memory under `jk_storage = "auto"`, in any tier it
-    /// could pick: the f32 tier when `precision` asks for it, then the
-    /// pair-screened, packed or dense f64 tiers? The same fit checks the
-    /// builders run, without building. `v` is the operator's aux metric and
-    /// `site` the SCF's RI-J site, as for `new_for_jk`.
-    pub(crate) fn stored_fits_in_memory(
+    /// Does each of `rooms`, `(budget, pool_free)` bytes, hold the tensor of
+    /// [`new_for_jk`](Self::new_for_jk) (single rank, full aux range) in any
+    /// memory tier: the f32 tier when `precision` asks for it, then the
+    /// pair-screened, packed or dense f64 tiers? A `pool_free` of `usize::MAX`
+    /// asks the budget alone. `screen` is what the pair screen needs
+    /// (the threshold, the SCF's RI-J site and the operator's aux metric, as
+    /// for `new_for_jk`), `None` for a tensor that keeps every pair.
+    pub(crate) fn stored_fits<const N: usize>(
         op: Operator,
         (obs, dfbs): (&PreparedBasis, &PreparedBasis),
-        budget_bytes: usize,
-        (pair_thresh, site): (f64, DeviceSite),
-        v: &Array2<f64>,
+        rooms: [(usize, usize); N],
+        screen: Option<(f64, DeviceSite, &Array2<f64>)>,
         precision: RiJPrecision,
-    ) -> bool {
+    ) -> [bool; N] {
         let (nao, rows) = (obs.nbasis(), dfbs.nbasis());
+        let mut held = [false; N];
         if dfj_f32_wanted(precision) {
-            let screen = pair_screen_with(op, obs, v, pair_thresh, false);
-            if ThreeIndexSource::ri_j_f32_fits_in_memory(nao, rows, screen.as_deref(), budget_bytes)
-            {
-                return true;
+            let s = screen.and_then(|(t, _, v)| pair_screen_with(op, obs, v, t, false));
+            held = rooms.map(|room| ThreeIndexSource::ri_j_f32_fits(nao, rows, s.as_deref(), room));
+        }
+        if held.contains(&false) {
+            let s = screen.and_then(|(t, site, v)| pair_screen_for(op, obs, v, t, site));
+            for (held, room) in held.iter_mut().zip(rooms) {
+                *held = *held || ThreeIndexSource::ri_j_fits(nao, rows, s.as_deref(), room);
             }
         }
-        let screen = pair_screen_for(op, obs, v, pair_thresh, site);
-        ThreeIndexSource::ri_j_fits_in_memory(nao, rows, screen.as_deref(), budget_bytes)
+        held
     }
 
     /// The `dfj-f32` build of [`new_for_jk`](Self::new_for_jk): the tensor built
-    /// straight into f32, or the metric handed back
-    /// (`Err`, counted, with a notice) when the f32 tier declines, so the caller
+    /// straight into f32, or, where it does not fit, the f64 source read
+    /// through the same rounding and screen. The metric is handed back
+    /// (`Err`, counted, with a notice) when the values cannot be f32, so the caller
     /// builds the f64 tensor without recomputing or copying the metric.
     fn try_new_f32(
         op: Operator,
-        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        (mol, obs, dfbs): (&ferric_core::mol::Molecule, &PreparedBasis, &PreparedBasis),
         budget_bytes: usize,
         band: (usize, usize),
         ctx: Option<&'a ParallelContext>,
@@ -815,21 +843,27 @@ impl<'a> DfJ<'a> {
         v: Array2<f64>,
     ) -> Result<Result<Self, Array2<f64>>, FerricError> {
         let screen = pair_screen_with(op, obs, &v, pair_thresh, false);
-        // Agreed over the ranks before anything is charged or built: one
-        // short rank keeps every rank's band f64.
+        // Agreed over the ranks before anything is charged or built: with one
+        // short rank every rank rounds its rows as it reads them.
         let t = Stage::start("dfj:f32-tensor");
         let built = ThreeIndexSource::build_ri_j_f32_voted(
             op,
             (obs, dfbs),
             budget_bytes,
             band,
-            screen,
+            screen.clone(),
             f32_rounding(),
             &crate::rank_agree::f32_vote(ctx),
         )?;
         t.end();
         match built {
             Ok(source) => Self::from_source_and_metric(source, v, budget_bytes, ctx).map(Ok),
+            Err(why) if why.is_placement() => {
+                let s = jk_source(op, (mol, obs, dfbs), budget_bytes, band, screen.clone())?;
+                note_f32_streamed(&why, &s);
+                let s = s.read_as_ri_j_f32(screen, f32_rounding());
+                Self::from_source_and_metric(s, v, budget_bytes, ctx).map(Ok)
+            }
             Err(why) => {
                 note_f32_declined(&why);
                 Ok(Err(v))
@@ -855,8 +889,9 @@ impl<'a> DfJ<'a> {
     /// the sharing on exactly that.
     ///
     /// With `precision` f32 the adopted f64 tensor is converted to the f32
-    /// tier (`ThreeIndexSource::into_ri_j_f32`) and dropped; a conversion that
-    /// does not fit keeps the f64 tensor and is reported.
+    /// tier (`ThreeIndexSource::into_ri_j_f32`) and dropped; where the f32
+    /// tensor does not fit beside it, it is kept and read through the same
+    /// rounding.
     pub fn from_source(
         source: ThreeIndexSource,
         op: Operator,
@@ -869,9 +904,8 @@ impl<'a> DfJ<'a> {
     }
 
     /// [`DfJ::from_source`] when the caller already holds `beside_bytes`
-    /// (the dressed DF-K band of a shared RI-JK set-up): an f32 conversion
-    /// must fit the budget left beside them, so the stored precision depends
-    /// on the budget and the shapes only, never on the pool's state.
+    /// (the dressed DF-K band of a shared RI-JK set-up): an f32 tensor is
+    /// held only when it fits the budget left beside them.
     pub(crate) fn from_source_beside(
         source: ThreeIndexSource,
         op: Operator,
@@ -887,10 +921,17 @@ impl<'a> DfJ<'a> {
                 f32_rounding(),
                 &crate::rank_agree::f32_vote(ctx),
             )?;
-            if let Some(why) = declined {
-                note_f32_declined(&why);
+            match declined {
+                Some(why) if why.is_placement() => {
+                    note_f32_streamed(&why, &s);
+                    s.read_as_ri_j_f32(None, f32_rounding())
+                }
+                Some(why) => {
+                    note_f32_declined(&why);
+                    s
+                }
+                None => s,
             }
-            s
         } else {
             source
         };
@@ -904,8 +945,7 @@ impl<'a> DfJ<'a> {
     /// tensor fits the budget left beside `beside_bytes` already held (the
     /// dressed DF-K band) and the pool. Otherwise `source` is handed back
     /// unchanged (`Ok(Err(source))`) and nothing is reported: the caller then
-    /// takes its own route (Split-RI-J, or the stored f64 tensor with the
-    /// notice of [`DfJ::from_source`]).
+    /// hands it to [`DfJ::from_source`], which reads it through the rounding.
     ///
     /// The values are those of [`DfJ::from_source`] on a resident tensor (the
     /// rounding of the same integrals), so J is too.
@@ -963,6 +1003,10 @@ impl<'a> DfJ<'a> {
             ))
         })?;
         t.end();
+        // An unpacked in-core tensor is packed here, once: every f64 tier then
+        // contracts the same packed rows in the same chunks, so J has the same
+        // bits wherever the tensor fits, over half the columns.
+        let source = source.into_packed(budget_bytes)?;
         // Store ctx only when it actually implies a reduction (>1 rank); a size-1
         // ctx behaves exactly like None (full band, no all_reduce).
         let ctx = ctx.filter(|c| c.size > 1);
@@ -1034,19 +1078,16 @@ impl DfJ<'_> {
 }
 
 /// The f64 raw tensor `new_for_jk` holds: the pair-screened in-core tier when
-/// [`pair_screen_for`] screens and the compressed band fits, otherwise the full
-/// tensor under `[scf] jk_storage`. `v` is the operator's aux metric, `site`
-/// the SCF's RI-J site.
+/// `screen` drops pairs and the compressed band fits, otherwise the full
+/// tensor under `[scf] jk_storage`.
 fn jk_source(
     op: Operator,
-    mol: &ferric_core::mol::Molecule,
-    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+    (mol, obs, dfbs): (&ferric_core::mol::Molecule, &PreparedBasis, &PreparedBasis),
     budget_bytes: usize,
     band: (usize, usize),
-    (pair_thresh, site): (f64, DeviceSite),
-    v: &Array2<f64>,
+    screen: Option<std::sync::Arc<PairScreen>>,
 ) -> Result<ThreeIndexSource, FerricError> {
-    if let Some(screen) = pair_screen_for(op, obs, v, pair_thresh, site) {
+    if let Some(screen) = screen {
         let built = ThreeIndexSource::build_pair_screened_for_jk(
             op,
             obs,
@@ -1233,7 +1274,7 @@ fn pass2_block(
 /// doubled, written without the intermediate halving, so a non-symmetric `D`
 /// gives exactly the contraction the unpacked path computes.
 pub(crate) fn packed_density_weights(d: &Array2<f64>, n: usize) -> Array1<f64> {
-    let mut w = Array1::<f64>::zeros(n * (n + 1) / 2);
+    let mut w = Array1::<f64>::zeros(packed_len(n));
     let mut k = 0usize;
     for mu in 0..n {
         for nu in 0..mu {
@@ -1286,23 +1327,20 @@ pub(crate) fn unpack_symmetric(packed: &[f64], n: usize, j: &mut Array2<f64>) {
 }
 
 impl DfJ<'_> {
-    /// Two-pass J over the packed in-core tensor.
+    /// Two-pass J over the packed rows of every unscreened f64 tier (in core,
+    /// spilled, recomputed).
     ///
-    /// Same structure and determinism as the unpacked path (pass 1: disjoint
-    /// per-chunk GEMV slices of `d_P`; pass 2: `grouped_deterministic_sum` over
-    /// the same fixed chunks) but every GEMV runs over `n(n+1)/2` columns, so
-    /// the resident tensor and the per-iteration bytes are half. Chunk edges
-    /// depend only on the band height and `n`, never on the thread count.
-    ///
-    /// The result equals the unpacked path to summation-order rounding: the
-    /// packed dot product adds each off-diagonal pair `B[μν] (D[μν] + D[νμ])`
-    /// where the unpacked one adds `B[μν] D[μν] + B[νμ] D[νμ]`.
+    /// Pass 1: disjoint per-chunk GEMV slices of `d_P`; pass 2: the ordered
+    /// fold of the same fixed chunks. Every GEMV runs over `n(n+1)/2` columns,
+    /// each off-diagonal pair once with `D[μν] + D[νμ]`: half the terms, and so
+    /// half the rounding bound, of a sum over all `n²`. Chunk edges depend only
+    /// on the band height and `n`, never on the tier or the thread count.
     fn build_packed(&mut self, d: &Array2<f64>, j: &mut Array2<f64>) -> Result<(), FerricError> {
         let naux = self.source.naux();
         let n = self.source.nao();
         let chunk = chunk_width(n);
         let w = packed_density_weights(d, n);
-        let pair = n * (n + 1) / 2;
+        let pair = packed_len(n);
 
         let mut d_p = Array1::<f64>::zeros(naux);
         let pass1 = self.source.for_each_packed_block(chunk, |blk| {
@@ -1385,86 +1423,69 @@ impl DfJ<'_> {
         self.settle_j(pass2, j)
     }
 
-    /// Pass 1 over the f32 tensor: `d_P = Σ_k f64(B̂_Pk) w_k` for this rank's
+    /// Pass 1 over the f32 rows: `d_P = Σ_k f64(B̂_Pk) w_k` for this rank's
     /// band, written at the GLOBAL aux index into a zero `naux` vector (no
-    /// reduction yet). One fixed-order dot per row: deterministic, thread-count
-    /// independent.
-    fn f32_pass1(&self, w: &[f64]) -> Result<Array1<f64>, FerricError> {
-        let (data, _) = self
-            .source
-            .ri_j_f32()
-            .ok_or_else(|| FerricError::General("DF-J: source is not f32".into()))?;
-        let cols = data.ncols();
-        if w.len() != cols {
-            return Err(FerricError::General(format!(
-                "DF-J f32: {} weights for {cols} stored columns",
-                w.len()
-            )));
-        }
-        let flat = data
-            .as_slice()
-            .ok_or_else(|| FerricError::General("DF-J f32 tensor not contiguous".into()))?;
-        let p0 = self.source.band().0;
-        let band: Vec<f64> = flat
-            .par_chunks(cols.max(1))
-            .with_min_len(chunk_width(self.source.nao()))
-            .map(|row| dot_f32_f64(row, w))
-            .collect();
+    /// reduction yet). One fixed-order dot per row, so the bits depend on
+    /// neither the thread count nor how the source cuts its blocks.
+    fn f32_pass1(&mut self, w: &[f64]) -> Result<Array1<f64>, FerricError> {
+        let chunk = chunk_width(self.source.nao());
         let mut d_p = Array1::<f64>::zeros(self.source.naux());
-        d_p.slice_mut(ndarray::s![p0..p0 + band.len()])
-            .assign(&Array1::from(band));
+        self.source.for_each_ri_j_f32_block(chunk, |p0, rows| {
+            let part: Vec<f64> = rows
+                .par_chunks(w.len().max(1))
+                .with_min_len(chunk)
+                .map(|row| dot_f32_f64(row, w))
+                .collect();
+            d_p.slice_mut(ndarray::s![p0..p0 + part.len()])
+                .assign(&Array1::from(part));
+            Ok(())
+        })?;
         Ok(d_p)
     }
 
-    /// Pass 2 over the f32 tensor: `acc_k = Σ_P f64(B̂_Pk) c_P` over this rank's
-    /// band (`c` is the FULL `naux` vector), in the fixed aux chunks of the f64
-    /// tiers through the ordered column fold (deterministic).
-    fn f32_pass2(&self, c: &Array1<f64>) -> Result<Vec<f64>, FerricError> {
-        let (data, _) = self
-            .source
-            .ri_j_f32()
-            .ok_or_else(|| FerricError::General("DF-J: source is not f32".into()))?;
-        let (b, cols) = data.dim();
-        let flat = data
-            .as_slice()
-            .ok_or_else(|| FerricError::General("DF-J f32 tensor not contiguous".into()))?;
-        let p0 = self.source.band().0;
+    /// Pass 2 over the f32 rows: `acc_k = Σ_P f64(B̂_Pk) c_P` over this rank's
+    /// band (`c` is the FULL `naux` vector, `cols` the stored columns), in the
+    /// fixed aux chunks of the f64 tiers through the ordered column fold
+    /// (deterministic; a block holds whole chunks).
+    fn f32_pass2(&mut self, c: &Array1<f64>, cols: usize) -> Result<Vec<f64>, FerricError> {
         let c = c
             .as_slice()
             .ok_or_else(|| FerricError::General("DF-J c not contiguous".into()))?;
-        let c_band = &c[p0..p0 + b];
         let n = self.source.nao();
-        let chunk = chunk_width(n);
+        let (chunk, band) = (chunk_width(n), pass2_band(n, self.budget_bytes));
         let mut acc = vec![0.0_f64; cols];
-        crate::reduce::grouped_deterministic_fold_columns(
-            &mut acc,
-            b.div_ceil(chunk),
-            pass2_band(n, self.budget_bytes),
-            &mut Vec::new(),
-            |ci, y| {
-                let q0 = ci * chunk;
-                let q1 = (q0 + chunk).min(b);
-                f32_rows_t_dot(&flat[q0 * cols..q1 * cols], cols, &c_band[q0..q1], y);
-            },
-        );
+        let mut scratch = Vec::new();
+        self.source.for_each_ri_j_f32_block(chunk, |p0, rows| {
+            let b = rows.len() / cols.max(1);
+            let c_blk = &c[p0..p0 + b];
+            crate::reduce::grouped_deterministic_fold_columns(
+                &mut acc,
+                b.div_ceil(chunk),
+                band,
+                &mut scratch,
+                |ci, y| {
+                    let q0 = ci * chunk;
+                    let q1 = (q0 + chunk).min(b);
+                    f32_rows_t_dot(&rows[q0 * cols..q1 * cols], cols, &c_blk[q0..q1], y);
+                },
+            );
+            Ok(())
+        })?;
         Ok(acc)
     }
 
-    /// The packed or pair weights of `d` for the f32 tensor's columns.
-    fn f32_weights(&self, d: &Array2<f64>) -> Result<Array1<f64>, FerricError> {
-        let (_, screen) = self
-            .source
-            .ri_j_f32()
-            .ok_or_else(|| FerricError::General("DF-J: source is not f32".into()))?;
-        Ok(match screen {
+    /// The packed or pair weights of `d` for the f32 columns.
+    fn f32_weights(&self, d: &Array2<f64>) -> Vec<f64> {
+        match self.source.ri_j_f32_screen() {
             None => packed_density_weights(d, self.source.nao()),
             Some(s) => pair_density_weights(d, s.cols()),
-        })
+        }
+        .to_vec()
     }
 
-    /// Write the f32 tensor's per-column accumulator into the full `j`.
+    /// Write the f32 per-column accumulator into the full `j`.
     fn f32_scatter(&self, acc: &[f64], j: &mut Array2<f64>) {
-        match self.source.ri_j_f32().and_then(|(_, s)| s) {
+        match self.source.ri_j_f32_screen() {
             None => unpack_symmetric(acc, self.source.nao(), j),
             Some(s) => scatter_pair_cols(acc, s.cols(), j),
         }
@@ -1473,21 +1494,21 @@ impl DfJ<'_> {
     /// Two-pass J over the f32 tensor (module docs, "f32 tensor storage"): the
     /// same structure as the packed and pair-screened f64 builds, f32 entries,
     /// f64 vectors and accumulation. Counts one mixed `dfj-f32` call.
-    fn build_f32(&self, d: &Array2<f64>, j: &mut Array2<f64>) -> Result<(), FerricError> {
-        let pass1 = self
-            .f32_weights(d)
-            .and_then(|w| self.f32_pass1(w.as_slice().unwrap_or(&[])));
+    fn build_f32(&mut self, d: &Array2<f64>, j: &mut Array2<f64>) -> Result<(), FerricError> {
+        let w = self.f32_weights(d);
+        let pass1 = self.f32_pass1(&w);
         let d_p = self.settle_d_p(pass1)?;
         let pass2 = self
             .solve_metric(&d_p)
-            .and_then(|c_p| self.f32_pass2(&c_p))
+            .and_then(|c_p| self.f32_pass2(&c_p, w.len()))
             .map(|acc| self.f32_scatter(&acc, j));
         self.settle_j(pass2, j)?;
         note_kernel_mixed(MixedKernel::DfjF32);
         Ok(())
     }
 
-    /// Is the raw tensor stored as f32 (`dfj-f32`)?
+    /// Does J read the integrals rounded to f32 (`dfj-f32`), from the f32
+    /// tensor or from an f64 one through the same rounding?
     pub fn is_f32_storage(&self) -> bool {
         self.source.is_ri_j_f32()
     }
@@ -1517,7 +1538,7 @@ impl DfJ<'_> {
 
     /// Is the raw tensor the packed f64 in-core tier (read by unpacking)?
     pub fn is_packed_raw(&self) -> bool {
-        self.source.resident_f64_bytes().is_some() && self.source.incore_flat().is_none()
+        self.source.packed_flat().is_some()
     }
 
     /// GLOBAL number of auxiliary functions.
@@ -1549,13 +1570,13 @@ impl DfJ<'_> {
     /// pass 2 on the GIVEN full `c`, scattered into the full `J`. Test hook.
     #[doc(hidden)]
     pub fn f32_passes_for_test(
-        &self,
+        &mut self,
         d: &Array2<f64>,
         c: &Array1<f64>,
     ) -> Result<(Array1<f64>, Array2<f64>), FerricError> {
-        let w = self.f32_weights(d)?;
-        let d_p = self.f32_pass1(w.as_slice().unwrap_or(&[]))?;
-        let acc = self.f32_pass2(c)?;
+        let w = self.f32_weights(d);
+        let d_p = self.f32_pass1(&w)?;
+        let acc = self.f32_pass2(c, w.len())?;
         let n = self.source.nao();
         let mut j = Array2::<f64>::zeros((n, n));
         self.f32_scatter(&acc, &mut j);
@@ -1640,80 +1661,7 @@ impl JBuilder for DfJ<'_> {
             self.build_pair_screened(d, j)?;
             return Ok(0);
         }
-        if self.source.supports_packed_stream() {
-            self.build_packed(d, j)?;
-            return Ok(0);
-        }
-        let naux = self.source.naux();
-        let n = self.source.nao();
-        let chunk = chunk_width(n);
-
-        let d_flat = d
-            .view()
-            .into_shape_with_order(n * n)
-            .map_err(|e| FerricError::General(format!("D reshape: {e}")));
-
-        // Pass 1: d_P = Σ_{μν} B[P,μν] D[μν]. Each block is split into
-        // rayon-parallel aux-chunks; every chunk's GEMV writes a disjoint
-        // slice of d_p (indexed by aux row P), so no reduction/ordering is
-        // needed — the result is bit-identical regardless of thread count by
-        // construction.
-        let mut d_p = ndarray::Array1::<f64>::zeros(naux);
-        let pass1 = d_flat.and_then(|d_flat| {
-            self.source.for_each_block(|blk| {
-                let b = blk.data.shape()[0];
-                let flat = blk
-                    .data
-                    .into_shape_with_order((b, n * n))
-                    .map_err(|e| FerricError::General(format!("blk reshape: {e}")))?;
-                let n_chunks = b.div_ceil(chunk);
-                let parts: Vec<(usize, usize, ndarray::Array1<f64>)> = (0..n_chunks)
-                    .into_par_iter()
-                    .map(|ci| -> Result<_, FerricError> {
-                        let q0 = ci * chunk;
-                        let q1 = (q0 + chunk).min(b);
-                        let sub = flat.slice(ndarray::s![q0..q1, ..]);
-                        let part = sub.dot(&d_flat); // (q1-q0,)
-                        Ok((q0, q1, part))
-                    })
-                    .collect::<Result<Vec<_>, FerricError>>()?;
-                for (q0, q1, part) in parts {
-                    d_p.slice_mut(ndarray::s![blk.p0 + q0..blk.p0 + q1])
-                        .assign(&part);
-                }
-                Ok(())
-            })
-        });
-
-        let d_p = self.settle_d_p(pass1.map(|()| d_p))?;
-
-        // c_P = V^{-1} d_P by Cholesky solve (full d_P → identical c_P on
-        // every rank). Pass 2's steps are settled in the J reduction.
-        let pass2 = self.solve_metric(&d_p).and_then(|c_p| {
-            // Pass 2: J[μν] = Σ_P B[P,μν] c_P. This IS a true reduction (every P
-            // contributes to every μν), so accumulate through the ordered column
-            // fold, over rayon-parallel aux-chunks within each block.
-            let band = pass2_band(n, self.budget_bytes);
-            let mut scratch = Vec::new();
-            let mut acc = vec![0.0_f64; n * n];
-            self.source.for_each_block(|blk| {
-                let b = blk.data.shape()[0];
-                let flat = blk
-                    .data
-                    .into_shape_with_order((b, n * n))
-                    .map_err(|e| FerricError::General(format!("blk reshape: {e}")))?;
-                let c_blk = c_p.slice(ndarray::s![blk.p0..blk.p0 + b]);
-                pass2_block(&mut acc, flat, c_blk, chunk, band, &mut scratch);
-                Ok(())
-            })?;
-            let acc = ndarray::ArrayView2::from_shape((n, n), &acc)
-                .map_err(|e| FerricError::General(format!("J reshape: {e}")))?;
-            j.assign(&acc);
-            Ok(())
-        });
-
-        self.settle_j(pass2, j)?;
-
+        self.build_packed(d, j)?;
         Ok(0)
     }
 
@@ -1744,8 +1692,7 @@ mod tests {
             PreparedBasis::new(&mol, &basis::bundled("def2-universal-jkfit").unwrap()).unwrap();
         let op = Operator::coulomb();
         let budget = 1usize << 30;
-        let need =
-            ThreeIndexSource::ri_j_f32_bytes(dfbs.nbasis(), obs.nbasis() * (obs.nbasis() + 1) / 2);
+        let need = ThreeIndexSource::ri_j_f32_bytes(dfbs.nbasis(), packed_len(obs.nbasis()));
         let stream =
             || ThreeIndexSource::build_dress_stream(op, &mol, &obs, &dfbs, budget).unwrap();
         assert!(
@@ -1823,11 +1770,10 @@ mod tests {
         }
     }
 
-    /// The unpacked path places a block by its global aux index. An in-core band
-    /// starting past zero is the case where getting that wrong shows, in pass 1 and in
-    /// pass 2: without a reduction, this J is exactly the band's own contribution.
+    /// J places a block by its global aux index. An in-core band starting past
+    /// zero is the case where getting that wrong shows, in pass 1 and in pass 2: without a reduction, this J is exactly the band's own contribution.
     #[test]
-    fn unpacked_j_uses_the_global_aux_index_of_a_band() {
+    fn j_uses_the_global_aux_index_of_a_band() {
         let mol = alkane(2);
         let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
         let dfbs =
@@ -1839,10 +1785,6 @@ mod tests {
         let d = dense_density(n, false);
 
         let mut full = DfJ::new(op, &obs, &dfbs, usize::MAX).unwrap();
-        assert!(
-            !full.source.supports_packed_stream(),
-            "not the unpacked path"
-        );
         let mut b = Array2::<f64>::zeros((naux, n * n));
         full.source
             .for_each_block(|blk| {
@@ -1867,7 +1809,7 @@ mod tests {
         }
 
         let src = ThreeIndexSource::build_band(op, &obs, &dfbs, usize::MAX, p0, naux).unwrap();
-        assert!(!src.supports_packed_stream(), "not the unpacked path");
+        assert!(src.is_incore());
         let mut band =
             DfJ::from_source(src, op, &dfbs, usize::MAX, None, RiJPrecision::F64).unwrap();
         let mut j = Array2::<f64>::zeros((n, n));
@@ -2098,7 +2040,86 @@ mod tests {
         d
     }
 
-    /// Packed J vs the unpacked in-core J on the same raw tensor.
+    /// J over all `n²` columns in the same aux chunks: the order a tensor held
+    /// unpacked used to be contracted in.
+    fn j_over_square_rows(dfj: &DfJ<'_>, raw: &ThreeIndexSource, d: &Array2<f64>) -> Array2<f64> {
+        let (n, naux) = (raw.nao(), raw.naux());
+        assert!(raw.is_incore());
+        let chunk = chunk_width(n);
+        let flat = raw.incore_flat().unwrap();
+        let w = Array1::from_iter(d.iter().copied());
+        let mut d_p = Array1::<f64>::zeros(naux);
+        for q0 in (0..naux).step_by(chunk) {
+            let at = ndarray::s![q0..(q0 + chunk).min(naux), ..];
+            let part = flat.slice(at).dot(&w);
+            d_p.slice_mut(ndarray::s![q0..q0 + part.len()])
+                .assign(&part);
+        }
+        let c = dfj.solve_metric(&d_p).unwrap();
+        let mut acc = vec![0.0_f64; n * n];
+        pass2_block(&mut acc, flat, c.view(), chunk, 4, &mut Vec::new());
+        Array2::from_shape_vec((n, n), acc).unwrap()
+    }
+
+    /// The tier of a raw tensor (unpacked, packed, spilled) does not move a bit
+    /// of J, for one density and for several, while the sum over all `n²`
+    /// columns that the unpacked tier used to take does move it. J itself has
+    /// one budget throughout: only the tensor's sets the tier.
+    #[test]
+    fn j_has_the_same_bits_whether_the_tensor_was_built_unpacked_packed_or_spilled() {
+        let mol = alkane(3);
+        let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+        let dfbs =
+            PreparedBasis::new(&mol, &basis::bundled("def2-universal-jkfit").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let n = obs.nbasis();
+        // No short mantissas: a density of few bits sums exactly in any order.
+        let ds: Vec<Array2<f64>> = (0..3)
+            .map(|k| {
+                Array2::from_shape_fn((n, n), |(a, b)| ((a * 7 + b * 3 + k) as f64 * 0.37).sin())
+            })
+            .collect();
+        let refs: Vec<&Array2<f64>> = ds.iter().collect();
+        let bits = |j: &Array2<f64>| j.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        for budget in [usize::MAX, packed_tier_budget(&obs, &dfbs), n * n * 8 * 40] {
+            let raw = ThreeIndexSource::build(op, &obs, &dfbs, budget).unwrap();
+            seen.push((
+                raw.is_incore(),
+                raw.is_packed_incore_for_test(),
+                raw.is_spilled_for_test(),
+            ));
+            let mut dfj =
+                DfJ::from_source(raw, op, &dfbs, 1 << 30, None, RiJPrecision::F64).unwrap();
+            let mut one = Array2::zeros((n, n));
+            dfj.build(&ds[0], &mut one).unwrap();
+            let many = dfj.build_many(&refs).unwrap();
+            out.push((bits(&one), many.iter().map(bits).collect::<Vec<_>>()));
+        }
+        assert_eq!(
+            seen,
+            [
+                (true, false, false),
+                (false, true, false),
+                (false, false, true)
+            ],
+            "every tier must be reached"
+        );
+        assert!(out[0] == out[1], "unpacked and packed tiers differ");
+        assert!(out[0] == out[2], "in-core and spilled tiers differ");
+
+        let raw = ThreeIndexSource::build(op, &obs, &dfbs, usize::MAX).unwrap();
+        let dfj = DfJ::new(op, &obs, &dfbs, usize::MAX).unwrap();
+        let square = j_over_square_rows(&dfj, &raw, &ds[0]);
+        assert!(
+            bits(&square) != out[0].0,
+            "vacuous: the sum over n² columns has the same bits"
+        );
+    }
+
+    /// Packed J vs J over the square rows of the same raw tensor.
     ///
     /// Tolerance: the two paths differ only in summation order. A dot product
     /// of m terms of size |B||D| carries a rounding error of at most
@@ -2112,15 +2133,13 @@ mod tests {
         let op = Operator::coulomb();
         let n = obs.nbasis();
         let d = dense_density(n, symmetric);
-        let mut j_ref = Array2::zeros((n, n));
-        let mut ref_j = DfJ::new(op, &obs, &dfbs, usize::MAX).unwrap();
-        assert!(ref_j.source.is_incore());
-        ref_j.build(&d, &mut j_ref).unwrap();
+        let raw = ThreeIndexSource::build(op, &obs, &dfbs, usize::MAX).unwrap();
         let mut j_packed = Array2::zeros((n, n));
         let budget = packed_tier_budget(&obs, &dfbs);
         let mut pj = DfJ::new(op, &obs, &dfbs, budget).unwrap();
         assert!(pj.source.is_packed_incore_for_test(), "must be packed tier");
         pj.build(&d, &mut j_packed).unwrap();
+        let j_ref = j_over_square_rows(&pj, &raw, &d);
         let scale = j_ref.iter().fold(1.0_f64, |a, v| a.max(v.abs()));
         let diff = (&j_packed - &j_ref)
             .iter()

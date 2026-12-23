@@ -340,9 +340,11 @@ impl<'a> ResponseJk<'a> {
     /// The occupied half transform `L_P = B_P C_o` of the fitted route's RI-K
     /// tensor ([`crate::df_k::DfK::occupied_half_transform`]), built once per
     /// response solve for [`Self::jk_factored`]. `None` on the four-centre
-    /// route, and when the global memory pool has no room for its
+    /// route, and when the numeric budget does not hold its
     /// `naux · n · o` f64 (the caller then keeps the density path,
-    /// [`Self::jk_with_pool`], which gives the same `K` to rounding).
+    /// [`Self::jk_with_pool`], which gives the same `K` to rounding). A pool
+    /// without that room gives `None` too, recorded as a change: the half
+    /// transform has no other storage tier.
     pub fn occupied_half_transform(
         &self,
         c_occ: ArrayView2<'_, f64>,
@@ -355,13 +357,24 @@ impl<'a> ResponseJk<'a> {
         }
         let mut k = f.k.borrow_mut();
         let bytes = k.occupied_half_transform_bytes(c_occ.ncols());
-        if ferric_core::memory::pool::global_available_bytes().is_some_and(|free| free < bytes) {
-            crate::raw_handoff::note(&format!(
-                "factored response K declined: {:.2} GB half transform does not fit the pool",
-                bytes as f64 / 1e9
-            ));
+        use ferric_core::memory::choices;
+        const SITE: &str = "response-exchange";
+        const DENSITY: &str = "K from the response density";
+        // The run's set budget reaches here through the pool.
+        let budget = ferric_core::memory::resolve_numeric_budget(None);
+        if bytes > budget.bytes {
+            choices::record(SITE, DENSITY, budget);
             return Ok(None);
         }
+        if ferric_core::memory::pool::global_available_bytes().is_some_and(|free| free < bytes) {
+            let why = format!(
+                "the occupied half transform needs {:.3} GB, more than the free memory",
+                bytes as f64 / 1e9
+            );
+            choices::record_changed(SITE, DENSITY, budget, why);
+            return Ok(None);
+        }
+        choices::record(SITE, "K from the occupied half transform", budget);
         Ok(Some(k.occupied_half_transform(c_occ)?))
     }
 
@@ -824,6 +837,9 @@ mod tests {
     /// of another factor.
     #[test]
     fn factored_response_jk_is_the_density_path_to_rounding() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
         let (mol, prep, bounds, scf) = setup(true);
         let ctx = ParallelContext::default();
         let jk = ResponseJk::for_scf(&ctx, &mol, &prep, &bounds, &scf).unwrap();
@@ -853,6 +869,12 @@ mod tests {
                 "{what}: {diff:.3e} vs max {scale:.3e}"
             );
         }
+        // A pool without room for it leaves the density path compared above.
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        ferric_core::memory::pool::install_global(
+            ferric_core::memory::pool::MemoryPool::with_capacity_bytes(1),
+        );
+        assert!(jk.occupied_half_transform(c_occ).unwrap().is_none());
         let exact = ResponseJk::exact(&ctx, &prep, &bounds);
         assert!(exact.occupied_half_transform(c_occ).unwrap().is_none());
         assert!(exact.jk_factored(&half, &x).is_err());

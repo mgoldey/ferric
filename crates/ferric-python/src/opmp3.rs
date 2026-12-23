@@ -148,8 +148,7 @@ impl PyOpmp3Result {
 /// `auxbasis=None` runs exact four-centre integrals (the paper's choice).
 /// `local="amplitude-threshold"` with `eps=` runs the local OP-MP3
 /// (`ferric_mp2::local_opmp3`; RI, closed shell) with the CLI `[local]`
-/// rules and defaults (`fock_screen`, `lambda_boys`, `virtual_space`); it
-/// refuses an ECP basis set, as `run_rimp2(local=...)` does.
+/// rules and defaults (`fock_screen`, `lambda_boys`, `virtual_space`).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` / `run_rohf` (`run_dft` / `run_roks` for a functional reference) solves.

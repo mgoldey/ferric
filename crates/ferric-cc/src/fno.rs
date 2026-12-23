@@ -49,13 +49,14 @@
 
 use crate::CcConfig;
 use ferric_core::linalg::{eigh_dc, Uplo};
+use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
+use ferric_core::worker_width::{ordered_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::DressedRi;
-use ferric_mp2::rimp2::active_occ;
-use ferric_mp2::worker_width::{ordered_waves, WorkerWidth};
+use ferric_mp2::mo_transform::{AoSetup, AoTier, DressedRi};
+use ferric_mp2::rimp2::{active_occ, MO_STREAM_CHUNK};
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::{s, Array2, Array3};
 
@@ -221,7 +222,9 @@ pub fn fno_reference_raw(
 /// coefficient blocks, and the output reference (a clone of the SCF result,
 /// counted as six `nbas²` matrices plus the new MO matrix). On top of that,
 /// the largest of three phases:
-/// - the AO three-index tensor with its occupied half- and full transforms;
+/// - the AO three-index tensor (its panels only when it is on disk or
+///   recomputed, `plan_fno`), the dressed ov block streamed out of it and the
+///   stream's MO chunk;
 /// - the undressed and dressed (transposed) `B` factors together;
 /// - `B` with everything the pair passes and the density step hold: per
 ///   worker `K`, `t`, `X`, a density accumulator and a rotated pair block
@@ -238,12 +241,28 @@ fn fno_peak_bytes(nbas: usize, naux: usize, no: usize, nv: usize, workers: usize
 /// The peak at one worker: everything but the extra workers' pair
 /// scratch.
 fn fno_resident_bytes(nbas: usize, naux: usize, no: usize, nv: usize) -> usize {
-    let nmo = no + nv;
-    let persistent = 2 * naux * naux + nbas * (no + 2 * nv) + nbas * nmo + 6 * nbas * nbas;
-    let ao = naux * nbas * nbas + naux * no * nbas + naux * no * nv;
+    let ao = naux * nbas * nbas + ao_phase_blocks(naux, no, nv);
+    fno_persistent_elems(nbas, naux, no, nv)
+        .saturating_add(ao.max(later_phases(naux, no, nv)))
+        .saturating_mul(std::mem::size_of::<f64>())
+}
+
+/// f64 live for the whole call.
+fn fno_persistent_elems(nbas: usize, naux: usize, no: usize, nv: usize) -> usize {
+    2 * naux * naux + nbas * (no + 2 * nv) + nbas * (no + nv) + 6 * nbas * nbas
+}
+
+/// f64 beside the AO tensor: the dressed ov block and its MO chunk.
+fn ao_phase_blocks(naux: usize, no: usize, nv: usize) -> usize {
+    (naux + MO_STREAM_CHUNK.min(naux)) * no * nv
+}
+
+/// f64 of the larger of the two phases after the AO tensor is gone, at one
+/// worker.
+fn later_phases(naux: usize, no: usize, nv: usize) -> usize {
     let dress = 2 * naux * no * nv;
     let pairs = naux * no * nv + 19 * nv * nv;
-    (persistent + ao.max(dress).max(pairs)).saturating_mul(std::mem::size_of::<f64>())
+    dress.max(pairs)
 }
 
 /// One pair-pass task's scratch: `K`, `t`, `X`, its density accumulator and a
@@ -273,6 +292,64 @@ fn check_fno_memory(
         fno_worker_bytes(nv),
         ferric_core::memory::resolve_budget_bytes(budget),
     )
+}
+
+/// Where the AO three-index tensor lives, the plan of the phase that holds
+/// it, and the worker width of the pair passes.
+struct FnoPlan {
+    ao: AoTier,
+    ao_phase: MemoryPlan,
+    width: WorkerWidth,
+}
+
+/// Put the AO tensor in memory, on disk or recomputed
+/// ([`AoSetup::decide`]: `[memory] storage`, then the budget) and admit the
+/// run. With the tensor in memory the verdict and the width are
+/// [`check_fno_memory`]'s; out of memory it is charged at its panels, which
+/// are gone before the pair passes, so the width reads the later phases only.
+fn plan_fno(
+    nbas: usize,
+    naux: usize,
+    no: usize,
+    nv: usize,
+    budget: Option<usize>,
+) -> Result<FnoPlan, FerricError> {
+    let label = format!("FNO MP2 virtual density (nbas={nbas}, naux={naux}, no={no}, nv={nv})");
+    let mut ao_phase = MemoryPlan::resolve(budget, label.clone());
+    if let Some(pool) = ferric_core::memory::pool::global() {
+        ao_phase = ao_phase.with_pool(&pool);
+    }
+    let persistent = fno_persistent_elems(nbas, naux, no, nv);
+    ao_phase.reserve(
+        "metric, orbitals and the output reference",
+        persistent,
+        Lifetime::Resident,
+    );
+    let ao = AoSetup {
+        label: "eri3_ao (P|mn) + dressed B_ov",
+        naux,
+        nao: nbas,
+        beside: ao_phase_blocks(naux, no, nv),
+        later: 0,
+    }
+    .decide(&mut ao_phase)?;
+    let width = match ao {
+        AoTier::Dense => check_fno_memory(nbas, naux, no, nv, budget)?,
+        AoTier::Panels(_) => WorkerWidth::admit(
+            &label,
+            persistent
+                .saturating_add(later_phases(naux, no, nv))
+                .saturating_mul(std::mem::size_of::<f64>())
+                .saturating_sub(fno_worker_bytes(nv)),
+            fno_worker_bytes(nv),
+            ferric_core::memory::resolve_budget_bytes(budget),
+        )?,
+    };
+    Ok(FnoPlan {
+        ao,
+        ao_phase,
+        width,
+    })
 }
 
 /// What [`WorkerWidth::run_width`] reports a collapse of, for the FNO pair
@@ -305,6 +382,7 @@ fn fno_reference_impl(
     check_config(fno)?;
     #[cfg(not(test))]
     let _ = fault;
+    crate::helpers::require_converged_reference(rhf)?;
     let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
     let no = active_occ(nocc_total, cfg.frozen_core)?;
     let nv = nmo - nocc_total;
@@ -318,12 +396,22 @@ fn fno_reference_impl(
         ));
     }
 
-    let width = check_fno_memory(nbas, dfbs.nbasis(), no, nv, cfg.memory_budget_bytes)?;
+    let FnoPlan {
+        ao,
+        ao_phase,
+        width,
+    } = plan_fno(nbas, dfbs.nbasis(), no, nv, cfg.memory_budget_bytes)?;
 
     // Dressed RI factors B^P_ia, laid out [i][P][a] so each i is a matrix.
     let c_occ = c.slice(s![.., first_occ..nocc_total]).to_owned();
     let c_vir = c.slice(s![.., nocc_total..nocc_total + nv]).to_owned();
-    let b_pia = DressedRi::new(op, obs, dfbs)?.block(&c_occ, &c_vir)?;
+    // Soft pool charge of the AO phase; the admission above is the hard one.
+    let ao_charge = ferric_core::memory::pool::try_reserve_global(
+        "FNO AO phase (AO tensor + dressed B_ov)",
+        ao_phase.peak_bytes(),
+    );
+    let b_pia = DressedRi::with_tier(op, obs, dfbs, ao)?.block(&c_occ, &c_vir)?;
+    drop(ao_charge);
     let b_ipa: Array3<f64> = b_pia
         .view()
         .permuted_axes([1, 0, 2])
@@ -344,8 +432,8 @@ fn fno_reference_impl(
     let exchange = 1.0;
 
     // The pair passes hold `B` and, per live task, five nv² of scratch: a
-    // soft pool charge at the width they run at (the AO tensor and the
-    // undressed factor are gone by now, and took their own charges).
+    // soft pool charge at the width they run at (the AO tensor is gone by
+    // now, with its charge).
     let wave = width.run_width(FNO_PAIR_WIDTH);
     let _pairs_charge = ferric_core::memory::pool::try_reserve_global(
         "FNO pair passes (B + per-task scratch)",
@@ -825,6 +913,19 @@ mod tests {
         assert!(fno_peak_bytes(101, 5, 1, 100, 1) >= 10 * 100 * 100 * 8 + 5 * 100 * 8);
         // The default budget admits the water case (the other tests run it).
         assert!(check_fno_memory(nbas, naux, 4, 19, None).is_ok());
+    }
+
+    /// The AO phase is the tensor, the dressed block and one MO chunk; no
+    /// `naux·no·nbas` half transform of the whole tensor is ever held.
+    #[test]
+    fn the_ao_phase_charges_what_the_stream_holds() {
+        let (nbas, naux, no, nv) = (536usize, 1621usize, 49usize, 468usize);
+        let persistent =
+            2 * naux * naux + nbas * (no + 2 * nv) + nbas * (no + nv) + 6 * nbas * nbas;
+        assert_eq!(
+            fno_resident_bytes(nbas, naux, no, nv),
+            8 * (persistent + naux * nbas * nbas + (naux + 256) * no * nv)
+        );
     }
 
     /// The admission is a function of the shapes and the budget: the same

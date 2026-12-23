@@ -22,13 +22,9 @@
 use ferric_core::{basis, mol::Molecule};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::{Engine, TerfLibint2Braket};
+use ferric_testkit::paths::use_terf_tables;
 
 const TABLES: [&str; 4] = ["16_4_2.bin", "8_10_5.bin", "4_20_20.bin", "2_20_80.bin"];
-
-fn shipped_dir() -> String {
-    std::env::var("FERRIC_TERF_TABLE_DIR")
-        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../terf-tables").into())
-}
 
 /// A copy of the shipped tables with every value doubled (the 16-byte header,
 /// four i32 dimensions, untouched).
@@ -71,7 +67,7 @@ fn terf_engine_uses_its_own_tables_after_another_directory_loads() {
     let (r0, omega) = (2.0_f64, 0.35_f64);
     let bk = TerfLibint2Braket::XxXx;
     let np = obs.max_nprim() as usize;
-    let shipped = shipped_dir();
+    let shipped = use_terf_tables().display().to_string();
     let doubled = doubled_tables(&shipped);
 
     let mut a = Engine::new_terf_libint2(r0, omega, bk, np, 1, 0.0, Some(&shipped)).unwrap();

@@ -31,12 +31,13 @@
 //! `(ε_a + ε_b − η̃_ij) t̃_ij^ab = −ṽ_ij^ab`, showing *why* it is regular: the hh ladder
 //! widens the effective gap in an **amplitude-independent** way. That dressed form is
 //! interpretive; like the paper's own implementation we solve the equations
-//! self-consistently rather than diagonalizing the n_o²×n_o² hh super-Fock matrix.
+//! self-consistently in the spin-orbital solvers; the closed-shell solver
+//! diagonalizes the n_o²×n_o² hh super-Fock matrix ([`crate::linlccd_hh_direct`]).
 //!
 //! LinLCCD(hh) is size-consistent, size-extensive, and orbital-invariant.
 //!
-//! Relative to [`crate::ccd`], this module builds strictly fewer integral blocks: the
-//! `(2n_v)⁴` VVVV tensor that dominates CCD's memory is never formed for
+//! Relative to [`crate::ccd::ccd_spinorbital`], this module builds strictly fewer
+//! integral blocks: the `(2n_v)⁴` VVVV tensor that dominates its memory is never formed for
 //! [`crate::linlccd::LadderVariant::Hh`], nor is OVVO.
 //! `book/src/16-coupled-cluster/05-linlccd.md#linlccd-equations` derives the
 //! working equations and the integral blocks each variant builds.
@@ -329,6 +330,7 @@ pub fn linlccd_spin_orbital(
     cfg: &CcConfig,
     variant: LadderVariant,
 ) -> Result<CcResult, FerricError> {
+    crate::helpers::require_converged_reference(rhf)?;
     let nbas = obs.nbasis();
     let nocc_total = mol.nelec() as usize / 2;
     let no = ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?;

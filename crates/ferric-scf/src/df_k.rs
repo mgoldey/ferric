@@ -82,6 +82,7 @@
 //! implemented.
 
 use crate::fock::KBuilder;
+use crate::fock_assembly::JkBudget;
 use crate::rank_agree::agree_ok;
 use ferric_core::blas_ffi::{dsymm_, dsyrk_};
 use ferric_core::config::{ThreadOverride, ThreadOverrideGuard};
@@ -90,6 +91,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::packed_len;
 use ferric_integrals::three_index_source::{
     DressedLayout, DressedRows, F32Rounding, PackedDressOutcome, ThreeIndexSource,
 };
@@ -118,7 +120,8 @@ pub use response::{factored_pass_width, OccHalfTransform};
 ///
 /// With a `[gpu]` mode that may build K on the device, the square f64 tensor
 /// the device upload reads is kept. A tensor that does not fit in core is
-/// spilled (packed f64 on disk) as before, whatever this says. What was used
+/// spilled in f64, and an f32 request then rounds each block as it is read, so
+/// memory never changes the precision of K. What was used
 /// is recorded in [`crate::result::DfJkRoute::ri_k_precision`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RiKPrecision {
@@ -277,8 +280,8 @@ pub struct DfK<'a> {
     /// The memory budget this source was built under — also caps the K
     /// reduction band scratch via `resolve_band_bytes`.
     budget_bytes: usize,
-    /// The storage precision the dressed tensor actually has (after any
-    /// fallback): `F32` only for the packed f32 tier.
+    /// The precision the dressed values are read at: `F32` for the packed f32
+    /// tier and for an f64 band rounded on reading.
     precision: RiKPrecision,
     /// The layout the dressed band was built in (square f64 when the packed
     /// dressing was not taken, whatever the reason), resident or spilled.
@@ -307,12 +310,24 @@ pub struct DfK<'a> {
 enum Dressed {
     /// The aux-major source (packed, square or spilled).
     Source(ThreeIndexSource),
+    /// An f32 band that did not fit in memory: the f64 source, each block
+    /// rounded as it is read.
+    Rounded(ThreeIndexSource),
     /// The pair-major tensor shared with RI-J.
     Pair(std::sync::Arc<crate::df_pair::PairMajor>),
     /// No tensor: groups of density vectors fitted with nearby auxiliary
     /// functions ([`crate::df_k_nearby`]). Every K goes through the occupied
     /// path.
     Nearby(Box<crate::df_k_nearby::NearbyK>),
+}
+
+/// How an f32 band is rounded.
+fn dfk_rounding() -> F32Rounding {
+    if truncate_dfk_f32() {
+        F32Rounding::TowardZero
+    } else {
+        F32Rounding::Nearest
+    }
 }
 
 /// Bytes one unpacked block of the pair-major tensor may take.
@@ -338,7 +353,7 @@ fn pair_unpack_block_bytes() -> usize {
 impl Dressed {
     fn nao(&self) -> usize {
         match self {
-            Dressed::Source(s) => s.nao(),
+            Dressed::Source(s) | Dressed::Rounded(s) => s.nao(),
             Dressed::Pair(t) => t.nao(),
             Dressed::Nearby(t) => t.nao(),
         }
@@ -346,7 +361,7 @@ impl Dressed {
 
     fn band_naux(&self) -> usize {
         match self {
-            Dressed::Source(s) => s.band_naux(),
+            Dressed::Source(s) | Dressed::Rounded(s) => s.band_naux(),
             Dressed::Pair(t) => t.rows().1 - t.rows().0,
             Dressed::Nearby(t) => t.naux(),
         }
@@ -355,13 +370,13 @@ impl Dressed {
     fn dressed_packed(&self) -> Option<DressedRows<'_>> {
         match self {
             Dressed::Source(s) => s.dressed_packed(),
-            Dressed::Pair(_) | Dressed::Nearby(_) => None,
+            Dressed::Rounded(_) | Dressed::Pair(_) | Dressed::Nearby(_) => None,
         }
     }
 
     fn resident_tensor_bytes(&self) -> usize {
         match self {
-            Dressed::Source(s) => s.resident_tensor_bytes(),
+            Dressed::Source(s) | Dressed::Rounded(s) => s.resident_tensor_bytes(),
             Dressed::Pair(t) => t.bytes(),
             Dressed::Nearby(t) => t.bytes(),
         }
@@ -371,7 +386,7 @@ impl Dressed {
     /// own size whatever `layout` says.
     fn band_bytes(&self, layout: DressedLayout) -> usize {
         match self {
-            Dressed::Source(s) => {
+            Dressed::Source(s) | Dressed::Rounded(s) => {
                 ThreeIndexSource::dressed_band_bytes(s.band_naux(), s.nao(), layout)
             }
             Dressed::Pair(t) => t.bytes(),
@@ -380,7 +395,7 @@ impl Dressed {
     }
 
     fn release_scratch(&mut self) {
-        if let Dressed::Source(s) = self {
+        if let Dressed::Source(s) | Dressed::Rounded(s) = self {
             s.release_scratch();
         }
     }
@@ -390,7 +405,7 @@ impl Dressed {
     #[cfg(test)]
     fn scratch_bytes(&self) -> usize {
         match self {
-            Dressed::Source(s) => s.scratch_bytes(),
+            Dressed::Source(s) | Dressed::Rounded(s) => s.scratch_bytes(),
             Dressed::Pair(_) | Dressed::Nearby(_) => 0,
         }
     }
@@ -400,7 +415,7 @@ impl Dressed {
     fn is_incore(&self) -> bool {
         match self {
             Dressed::Source(s) => s.is_incore(),
-            Dressed::Pair(_) | Dressed::Nearby(_) => false,
+            Dressed::Rounded(_) | Dressed::Pair(_) | Dressed::Nearby(_) => false,
         }
     }
 
@@ -409,7 +424,7 @@ impl Dressed {
     fn incore_flat(&self) -> Option<ndarray::ArrayView2<'_, f64>> {
         match self {
             Dressed::Source(s) => s.incore_flat(),
-            Dressed::Pair(_) | Dressed::Nearby(_) => None,
+            Dressed::Rounded(_) | Dressed::Pair(_) | Dressed::Nearby(_) => None,
         }
     }
 
@@ -422,6 +437,33 @@ impl Dressed {
     ) -> Result<(), FerricError> {
         let t = match self {
             Dressed::Source(s) => return s.for_each_block(f),
+            Dressed::Rounded(s) => {
+                use rayon::prelude::*;
+                let mode = dfk_rounding();
+                // Whole chunks, so the K partials are those of the block.
+                let step = 8 * ferric_integrals::three_index_source::df_chunk_width(s.nao());
+                return s.for_each_block(|blk| {
+                    for q0 in (0..blk.data.shape()[0]).step_by(step) {
+                        let q1 = (q0 + step).min(blk.data.shape()[0]);
+                        let part = blk.data.slice(ndarray::s![q0..q1, .., ..]);
+                        let _charge = ferric_core::memory::pool::try_reserve_global(
+                            "DF-K rows rounded to f32",
+                            part.len() * 8,
+                        );
+                        let mut rows = part.to_owned();
+                        rows.as_slice_mut()
+                            .ok_or_else(|| FerricError::General("DF-K rows not contiguous".into()))?
+                            .par_iter_mut()
+                            .with_min_len(4096)
+                            .for_each(|x| *x = f64::from(mode.round(*x)));
+                        f(ferric_integrals::three_index_source::AuxBlock {
+                            p0: blk.p0 + q0,
+                            data: rows.view(),
+                        })?;
+                    }
+                    Ok(())
+                });
+            }
             Dressed::Pair(t) => t,
             Dressed::Nearby(_) => {
                 return Err(FerricError::General(
@@ -572,7 +614,8 @@ impl<'a> DfK<'a> {
     /// plain (not composite) Coulomb one, K is stored at f64 and not on the
     /// device, DF-K would try the Cholesky factor ([`attempts_cholesky`]:
     /// `FERRIC_DFK_METRIC=auto`, as on an energy run),
-    /// the tensor fits `budget_bytes` and the pool, and the Cholesky route
+    /// the numeric budget holds the tensor and so do `budget.live` and the
+    /// pool (a refusal by the last two is recorded), and the Cholesky route
     /// certifies the metric. `thresh` is the Schwarz threshold of the pair
     /// screen (`[scf] integral_thresh`); `gc_rotation` the configured
     /// contraction rotation (`[scf] gc_rotation`), resolved against
@@ -593,7 +636,7 @@ impl<'a> DfK<'a> {
         ctx: &ParallelContext,
         op: Operator,
         (obs, dfbs): (&PreparedBasis, &PreparedBasis),
-        budget_bytes: usize,
+        budget: crate::fock_assembly::JkBudget,
         thresh: f64,
         precision: RiKPrecision,
         gc_rotation: Option<crate::direct_jk::GcRotate>,
@@ -643,14 +686,7 @@ impl<'a> DfK<'a> {
             }));
         }
         let level = level?.level();
-        let plan = PairMajor::plan_on(
-            ctx,
-            op,
-            (obs, dfbs),
-            (q_aux_max, thresh),
-            level,
-            budget_bytes,
-        );
+        let plan = PairMajor::plan_on(ctx, op, (obs, dfbs), (q_aux_max, thresh), level, budget);
         // Exactly one vote per decision on every rank, whatever it decided:
         // a rank whose plan failed (the rotation, the Schwarz bounds) fails
         // with the others instead of leaving them in the vote.
@@ -672,7 +708,7 @@ impl<'a> DfK<'a> {
     /// operator, for the local exchange route ([`crate::df_pair::local`]):
     /// `None` when the run keeps the aux-major tensor (another operator, the
     /// `FERRIC_DF_LAYOUT=aux` opt-out, f32 storage, a device K, a square-tensor
-    /// request, or a tensor that does not fit `budget_bytes` and the pool).
+    /// request, or a tensor that does not fit `budget` and the pool).
     /// One rank. The fit is the aux-major route's: `erfc` is dressed with the
     /// certified Cholesky factor as there, and `erf`, whose metric has
     /// near-null modes in every JK-fit basis, with the kept eigenmodes
@@ -682,7 +718,7 @@ impl<'a> DfK<'a> {
     pub(crate) fn try_pair_major_attenuated(
         op: Operator,
         (obs, dfbs): (&PreparedBasis, &PreparedBasis),
-        budget_bytes: usize,
+        budget: crate::fock_assembly::JkBudget,
         thresh: f64,
         precision: RiKPrecision,
         gc_rotation: Option<crate::direct_jk::GcRotate>,
@@ -714,7 +750,7 @@ impl<'a> DfK<'a> {
                 (obs, dfbs),
                 (q_aux_max, thresh),
                 level,
-                (budget_bytes, rows),
+                (budget, rows),
             )
         };
         // Sized for every aux function first: a tensor that does not fit is
@@ -779,8 +815,9 @@ impl<'a> DfK<'a> {
         tol: Option<f64>,
     ) -> Result<Option<Self>, FerricError> {
         let budget = usize::MAX / 4;
+        let route = crate::fock_assembly::JkBudget::explicit(budget);
         let tensor =
-            Self::try_pair_major_attenuated(op, bases, budget, thresh, RiKPrecision::F64, None)?;
+            Self::try_pair_major_attenuated(op, bases, route, thresh, RiKPrecision::F64, None)?;
         tensor
             .map(|(t, route)| {
                 Self::from_pair_major(t, budget, None)
@@ -806,7 +843,7 @@ impl<'a> DfK<'a> {
     pub fn pair_rows_for_test(&self) -> Option<usize> {
         match &self.dressed {
             Dressed::Pair(t) => Some(t.rows().1 - t.rows().0),
-            Dressed::Source(_) | Dressed::Nearby(_) => None,
+            Dressed::Source(_) | Dressed::Rounded(_) | Dressed::Nearby(_) => None,
         }
     }
 
@@ -826,7 +863,7 @@ impl<'a> DfK<'a> {
                 &ctx,
                 op,
                 (obs, dfbs),
-                budget,
+                crate::fock_assembly::JkBudget::explicit(budget),
                 thresh,
                 RiKPrecision::F64,
                 None,
@@ -1514,10 +1551,10 @@ impl<'a> DfK<'a> {
         op: Operator,
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
-        budget_bytes: usize,
+        budget: impl Into<JkBudget>,
         precision: RiKPrecision,
     ) -> Result<Self, FerricError> {
-        Self::new_banded_with_precision(op, obs, dfbs, budget_bytes, None, precision)
+        Self::new_banded_with_precision(op, obs, dfbs, budget, None, precision)
     }
 
     /// Build the DF-K cache, striping the aux band across the MPI ranks of `ctx`.
@@ -1539,10 +1576,11 @@ impl<'a> DfK<'a> {
         op: Operator,
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
-        budget_bytes: usize,
+        budget: impl Into<JkBudget>,
         ctx: Option<&'a ParallelContext>,
         precision: RiKPrecision,
     ) -> Result<Self, FerricError> {
+        let budget: JkBudget = budget.into();
         let naux = dfbs.nbasis();
         let (p0, p1) = match ctx {
             Some(c) => c.aux_band(naux),
@@ -1558,18 +1596,10 @@ impl<'a> DfK<'a> {
         // square band of a device mode reserves nothing, as on the shared
         // RI-JK route).
         let beside = Self::packed_band_bytes(p1 - p0, obs.nbasis(), precision);
-        let mut raw = ThreeIndexSource::build_beside(op, obs, dfbs, budget_bytes, beside)?;
+        let mut raw = ThreeIndexSource::build_beside(op, obs, dfbs, budget.live, beside)?;
         let v = coulomb_metric_2c(op, dfbs)?;
         let (factor, route) = dfk_metric_factor(op, dfbs, &v, None, ctx)?;
-        Self::from_raw(
-            &mut raw,
-            dfbs,
-            (factor, route),
-            budget_bytes,
-            ctx,
-            (p0, p1),
-            precision,
-        )
+        Self::from_raw(&mut raw, (factor, route), budget, ctx, (p0, p1), precision)
     }
 
     /// Same as [`DfK::new_banded`] but dresses an ALREADY-BUILT full raw
@@ -1601,12 +1631,12 @@ impl<'a> DfK<'a> {
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
         op: Operator,
-        budget_bytes: usize,
+        budget: impl Into<JkBudget>,
         ctx: Option<&'a ParallelContext>,
         precision: RiKPrecision,
     ) -> Result<Self, FerricError> {
         let _ = obs;
-        Self::from_full_raw_with_metric(raw, dfbs, op, budget_bytes, ctx, precision, None)
+        Self::from_full_raw_with_metric(raw, dfbs, op, budget, ctx, precision, None)
     }
 
     /// [`DfK::from_full_raw_with_precision`] reusing `metric`, the metric of
@@ -1616,7 +1646,7 @@ impl<'a> DfK<'a> {
         raw: &mut ThreeIndexSource,
         dfbs: &PreparedBasis,
         op: Operator,
-        budget_bytes: usize,
+        budget: impl Into<JkBudget>,
         ctx: Option<&'a ParallelContext>,
         precision: RiKPrecision,
         metric: Option<MetricWork>,
@@ -1633,9 +1663,8 @@ impl<'a> DfK<'a> {
         };
         Self::from_raw(
             raw,
-            dfbs,
             (factor, route),
-            budget_bytes,
+            budget.into(),
             ctx,
             (p0, p1),
             precision,
@@ -1648,14 +1677,13 @@ impl<'a> DfK<'a> {
     /// spilled layouts.
     fn from_raw(
         raw: &mut ThreeIndexSource,
-        dfbs: &PreparedBasis,
         (v_inv_sqrt, metric_route): (Array2<f64>, DfkMetricRoute),
-        budget_bytes: usize,
+        budget: JkBudget,
         ctx: Option<&'a ParallelContext>,
         (p0, p1): (usize, usize),
         precision: RiKPrecision,
     ) -> Result<Self, FerricError> {
-        let naux = dfbs.nbasis();
+        let budget_bytes = budget.live;
         let nao = raw.nao();
         let requested = effective_precision(precision);
         let t_st = ferric_core::timing::Stage::start("dfk:dress");
@@ -1677,11 +1705,7 @@ impl<'a> DfK<'a> {
                 RiKPrecision::F32 => DressedLayout::PackedF32,
                 RiKPrecision::F64 => DressedLayout::PackedF64,
             };
-            let rounding = if truncate_dfk_f32() {
-                F32Rounding::TowardZero
-            } else {
-                F32Rounding::Nearest
-            };
+            let rounding = dfk_rounding();
             match ThreeIndexSource::build_dressed_band_packed(
                 raw,
                 &v_inv_sqrt,
@@ -1726,24 +1750,24 @@ impl<'a> DfK<'a> {
             Some((src, RiKPrecision::F32)) => (src, RiKPrecision::F32, DressedLayout::PackedF32),
             Some((src, RiKPrecision::F64)) => (src, RiKPrecision::F64, DressedLayout::PackedF64),
             None => {
-                if requested == RiKPrecision::F32 && !device_may_take_k(nao) {
-                    ferric_core::gpu::stats::note_mixed_fallback(
-                        ferric_core::gpu::MixedKernel::DfkF32,
-                        ferric_core::gpu::stats::MixedFallback::CpuF64,
-                    );
+                // Read at the nominal precision, whatever memory did.
+                let rounded = nominal_layout == DressedLayout::PackedF32;
+                if rounded {
                     eprintln!(
-                        "[ferric] RI-K: ri_k_precision = \"f32\" but the dressed tensor stays \
-                         f64 (it is not held in memory as a packed band: the raw tensor is not \
-                         resident, or the band does not fit the budget and the pool)"
+                        "[ferric] RI-K: the f32 dressed tensor is not held in memory (the raw \
+                         tensor is not resident, or the band does not fit the budget and the \
+                         pool); the f64 tensor is rounded to f32 as each K build reads it"
                     );
                 }
-                let d = if p0 == 0 && p1 == naux {
-                    // Full band: identical call to the serial path (byte-identical B).
-                    ThreeIndexSource::build_dressed(raw, &v_inv_sqrt, budget_bytes)?
+                let budgets = (budget.live, budget.numeric);
+                let d =
+                    ThreeIndexSource::build_dressed_band_at(raw, &v_inv_sqrt, budgets, (p0, p1))?;
+                let read_as = if rounded {
+                    RiKPrecision::F32
                 } else {
-                    ThreeIndexSource::build_dressed_band(raw, &v_inv_sqrt, budget_bytes, p0, p1)?
+                    RiKPrecision::F64
                 };
-                (d, RiKPrecision::F64, DressedLayout::Square)
+                (d, read_as, DressedLayout::Square)
             }
         };
         // The caller owns `raw`; DfK retains only the dressed tensor. Dressing
@@ -1763,6 +1787,8 @@ impl<'a> DfK<'a> {
 
     /// A DF-K over the dressed band `dressed`, stored at `stored` in
     /// `layout` (`nominal`: the layout the request and the inputs determine).
+    /// A DF-K on `dressed`, held in `layout` and read at `stored`: an f32
+    /// request on a band that is not the packed f32 one rounds it on reading.
     fn from_dressed(
         dressed: ThreeIndexSource,
         (stored, layout, nominal_layout): (RiKPrecision, DressedLayout, DressedLayout),
@@ -1771,7 +1797,11 @@ impl<'a> DfK<'a> {
         ctx: Option<&'a ParallelContext>,
     ) -> Self {
         DfK {
-            dressed: Dressed::Source(dressed),
+            dressed: if stored == RiKPrecision::F32 && layout != DressedLayout::PackedF32 {
+                Dressed::Rounded(dressed)
+            } else {
+                Dressed::Source(dressed)
+            },
             ctx: ctx.filter(|c| c.size > 1),
             budget_bytes,
             precision: stored,
@@ -1834,7 +1864,7 @@ impl<'a> DfK<'a> {
         // request also holds the f32 band from the start: it is allocated
         // while both f64 bands are still live (the conversion's peak, 20
         // bytes per element), so the pool must have that peak, not 16.
-        let elems = (band.1 - band.0).saturating_mul(nao * (nao + 1) / 2);
+        let elems = (band.1 - band.0).saturating_mul(packed_len(nao));
         let mut conversion = None;
         let held = crate::df_aux_dist::reserve_agreed(
             ctx,
@@ -1946,11 +1976,7 @@ impl<'a> DfK<'a> {
         let mut held = Some(held);
         let (dressed, stored, layout_kind) = if requested == RiKPrecision::F32 {
             drop(conversion);
-            let rounding = if truncate_dfk_f32() {
-                F32Rounding::TowardZero
-            } else {
-                F32Rounding::Nearest
-            };
+            let rounding = dfk_rounding();
             match ThreeIndexSource::from_packed_band_f32(
                 dressed,
                 shape,
@@ -2060,7 +2086,8 @@ impl<'a> DfK<'a> {
         self.dressed.band_bytes(self.nominal_layout)
     }
 
-    /// The storage precision of the dressed tensor (after any fallback).
+    /// The precision the dressed values are read at (f64 for an f32 request
+    /// only on a device mode or for a value beyond the f32 range).
     pub fn precision(&self) -> RiKPrecision {
         self.precision
     }
@@ -2923,9 +2950,8 @@ mod tests {
         let naux = dfbs.nbasis();
         DfK::from_raw(
             &mut raw,
-            dfbs,
             factor,
-            usize::MAX,
+            usize::MAX.into(),
             None,
             (0, naux),
             RiKPrecision::F64,

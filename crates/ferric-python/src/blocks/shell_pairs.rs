@@ -1,8 +1,11 @@
-//! `ShellBounds`, `ShellPairSet`, `packed_index` and `packed_len`: the shared
+//! `ShellBounds`, `ShellPairSet`, `empty_shell_pairs`, `packed_index` and
+//! `packed_len`: the shared
 //! shell-pair bounds, pair lists and packed index of
 //! [`ferric_integrals::shell_pairs`], for prototyping screens in Python.
 
 use super::{make_err, parse_operator, PyAoIntegrals, PyBasisSet};
+use ferric_integrals::engine::Engine;
+use ferric_integrals::operator::Operator;
 use ferric_integrals::schwarz::{BoundFlavor, ShellBounds};
 use ferric_integrals::shell_pairs::{PairCut, PairOrder, ShellPairSet, Triangle};
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2};
@@ -251,6 +254,30 @@ impl PyShellPairSet {
     }
 }
 
+/// Shell pairs libint2 returns null for whatever the other side is: no
+/// primitive pair of theirs survives its screen at `precision` (0 = no
+/// screen). Boolean, shape (nshell, nshell), symmetric. The 3-index fills skip
+/// these pairs at the density-fitting precision, 1e-14; terf/terfc integrals
+/// are not evaluated through this screen.
+#[pyfunction]
+#[pyo3(signature = (ints, precision=1e-14))]
+fn empty_shell_pairs<'py>(
+    py: Python<'py>,
+    ints: PyRef<'py, PyAoIntegrals>,
+    precision: f64,
+) -> PyResult<Bound<'py, PyArray2<bool>>> {
+    if !(precision.is_finite() && precision >= 0.0) {
+        return Err(crate::errors::input_err(format!(
+            "precision must be finite and >= 0, got {precision}"
+        )));
+    }
+    let eng = Engine::new_2e(Operator::coulomb(), &ints.prep, precision).map_err(make_err)?;
+    let empty = eng.empty_pairs(&ints.prep);
+    let n = ints.prep.nshells();
+    let mask = ndarray::Array2::from_shape_fn((n, n), |(a, b)| empty.contains(a, b));
+    Ok(PyArray2::from_owned_array(py, mask))
+}
+
 /// The packed lower-triangle index of `(p, q)`, `p >= q`: `p (p + 1) / 2 + q`.
 #[pyfunction]
 fn packed_index(p: usize, q: usize) -> PyResult<usize> {
@@ -272,6 +299,7 @@ fn packed_len(n: usize) -> usize {
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyShellBounds>()?;
     m.add_class::<PyShellPairSet>()?;
+    m.add_function(wrap_pyfunction!(empty_shell_pairs, m)?)?;
     m.add_function(wrap_pyfunction!(packed_index, m)?)?;
     m.add_function(wrap_pyfunction!(packed_len, m)?)
 }

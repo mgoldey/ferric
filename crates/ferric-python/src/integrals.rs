@@ -63,7 +63,7 @@ pub(crate) fn eri3_checked(
 /// (unlike the run_* wrappers, which take Angstrom units). omega in Bohr^-1,
 /// r0 in Bohr. "terfc"/"terf" with omega=None use the Dutoi-linked
 /// omega = 1/(r0*sqrt2); an explicit omega decouples them (tables cover
-/// (omega*r0)^2 <= 80; needs FERRIC_TERF_TABLE_DIR).
+/// (omega*r0)^2 <= 80; needs the terf tables).
 pub(crate) fn resolve_operator(
     name: &str,
     omega: Option<f64>,
@@ -141,6 +141,42 @@ pub(crate) struct PyBoysResult {
     pub(crate) converged: bool,
     #[pyo3(get)]
     pub(crate) iterations: usize,
+    /// Newton iterations after the sweeps (always 0 from `boys_localize`).
+    #[pyo3(get)]
+    pub(crate) newton_iters: usize,
+}
+
+impl From<ferric_mp2::boys::BoysResult> for PyBoysResult {
+    fn from(res: ferric_mp2::boys::BoysResult) -> Self {
+        Self {
+            c_loc_data: res.c_loc,
+            centers_data: res.centers,
+            converged: res.converged,
+            iterations: res.iterations,
+            newton_iters: res.newton_iters,
+        }
+    }
+}
+
+/// The checked orbitals `c_orbs` and the AO dipole matrices of a
+/// localization.
+fn boys_inputs(
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    c_orbs: &numpy::PyReadonlyArray2<f64>,
+) -> PyResult<(ndarray::Array2<f64>, [ndarray::Array2<f64>; 3])> {
+    let emol = ecp_molecule(mol, basis_set);
+    let obs = PreparedBasis::new(&emol, &basis_set.inner).map_err(make_err)?;
+    let c = c_orbs.as_array().to_owned();
+    if c.nrows() != obs.nbasis() {
+        return Err(crate::errors::input_err(format!(
+            "c_orbs rows must equal n_bf={} (got {})",
+            obs.nbasis(),
+            c.nrows()
+        )));
+    }
+    let dip = ferric_integrals::oneelectron::dipole(&obs, [0.0, 0.0, 0.0]).map_err(make_err)?;
+    Ok((c, dip))
 }
 
 #[pymethods]
@@ -182,24 +218,70 @@ pub(crate) fn boys_localize(
     c_orbs: numpy::PyReadonlyArray2<f64>,
     max_iter: usize,
 ) -> PyResult<PyBoysResult> {
-    let emol = ecp_molecule(mol, basis_set);
-    let obs = PreparedBasis::new(&emol, &basis_set.inner).map_err(make_err)?;
-    let c = c_orbs.as_array().to_owned();
-    if c.nrows() != obs.nbasis() {
-        return Err(crate::errors::input_err(format!(
-            "c_orbs rows must equal n_bf={} (got {})",
-            obs.nbasis(),
-            c.nrows()
-        )));
+    let (c, dip) = boys_inputs(mol, basis_set, &c_orbs)?;
+    Ok(ferric_mp2::boys::boys_localize(&c, &dip, max_iter).into())
+}
+
+/// `boys_localize` that finishes stalled sweeps and never returns
+/// unconverged orbitals: at most `max_iter` Jacobi sweeps, whose result is
+/// returned unchanged when they converge, else Newton iterations from the
+/// last sweep to a point checked to be a maximum of the Boys functional. The
+/// localization of the local correlation methods.
+///
+/// `grad_tol` (Bohr^2, largest pair gradient), `step_tol` (radians, largest
+/// entry of the Newton step) and `newton_iters` (iteration cap) control the
+/// Newton stage; None = the values the methods use (1e-8, 1e-8, 30). Raises
+/// if neither stage converges. Returns BoysResult{c_loc(), centers(),
+/// converged, iterations, newton_iters}.
+#[pyfunction]
+#[pyo3(signature = (mol, basis_set, c_orbs, max_iter=200, grad_tol=None, step_tol=None, newton_iters=None))]
+pub(crate) fn boys_localize_with(
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    c_orbs: numpy::PyReadonlyArray2<f64>,
+    max_iter: usize,
+    grad_tol: Option<f64>,
+    step_tol: Option<f64>,
+    newton_iters: Option<usize>,
+) -> PyResult<PyBoysResult> {
+    let production = ferric_mp2::boys::LAMBDA_BOYS_SOLVER;
+    let solver = ferric_mp2::boys::LambdaBoysSolver {
+        grad_tol: grad_tol.unwrap_or(production.grad_tol),
+        step_tol: step_tol.unwrap_or(production.step_tol),
+        newton_iters: newton_iters.unwrap_or(production.newton_iters),
+        ..production
+    };
+    for (name, tol) in [("grad_tol", solver.grad_tol), ("step_tol", solver.step_tol)] {
+        if !(tol.is_finite() && tol > 0.0) {
+            return Err(crate::errors::input_err(format!(
+                "{name} must be finite and > 0 (got {tol})"
+            )));
+        }
     }
-    let dip = ferric_integrals::oneelectron::dipole(&obs, [0.0, 0.0, 0.0]).map_err(make_err)?;
-    let res = ferric_mp2::boys::boys_localize(&c, &dip, max_iter);
-    Ok(PyBoysResult {
-        c_loc_data: res.c_loc,
-        centers_data: res.centers,
-        converged: res.converged,
-        iterations: res.iterations,
-    })
+    let (c, dip) = boys_inputs(mol, basis_set, &c_orbs)?;
+    let res =
+        ferric_mp2::boys::boys_localize_with(&c, &dip, max_iter, &solver).map_err(make_err)?;
+    Ok(res.into())
+}
+
+/// Directory the terf / terfc interpolation tables are read from, or `None`:
+/// `FERRIC_TERF_TABLE_DIR` if set, else the one given to
+/// `set_default_terf_table_dir`. `import ferric` sets that to the
+/// `ferric-terf-tables` package when it is installed
+/// (`pip install "ferric[terf]"`). The directory is not checked here; a
+/// calculation that needs the tables raises an error naming what is missing.
+#[pyfunction]
+pub(crate) fn terf_table_dir() -> Option<std::ffi::OsString> {
+    ferric_integrals::terf_tables::table_dir().map(std::path::PathBuf::into_os_string)
+}
+
+/// Set the terf / terfc table directory used when `FERRIC_TERF_TABLE_DIR` is
+/// not set; `None` clears it. Process-wide. No file is read, and the
+/// environment is not changed.
+#[pyfunction]
+#[pyo3(signature = (path))]
+pub(crate) fn set_default_terf_table_dir(path: Option<std::path::PathBuf>) {
+    ferric_integrals::terf_tables::set_default_table_dir(path);
 }
 
 /// Report the CUDA backend's state without touching a device unless

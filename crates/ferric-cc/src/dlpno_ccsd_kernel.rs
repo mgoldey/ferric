@@ -27,7 +27,7 @@
 //!
 //! | Stage | What | Status |
 //! |-------|------|--------|
-//! | A | [`crate::dlpno_ccsd_kernel::PairIndex`] + [`crate::dlpno_ccsd_kernel::pair_overlap`] + [`crate::dlpno_ccsd_kernel::PairOverlaps`] | done, tested |
+//! | A | [`crate::dlpno_ccsd_virtual::PairPnoBasis::pair_index`] + [`crate::dlpno_ccsd_kernel::pair_overlap`] + [`crate::dlpno_ccsd_kernel::PairOverlaps`] | done, tested |
 //! | B | `kcld,ilcd->ki` (`F_oo`) in the PNO basis, S-inserted | done, exact to ~1e-15 |
 //! | C | the remaining pair-coupling contractions: `F_vv`, `W_oooo`, `W_voov`/`W_vovo`, `L`-driven `t2` terms | done, each tested |
 //! | D | a full PNO-basis residual + iteration reproducing dense CCSD | **NOT done** — see "What is not here" |
@@ -67,59 +67,13 @@
 
 use crate::dlpno_ccsd_virtual::{PairPno, PairPnoBasis};
 use ferric_core::FerricError;
+use ferric_mp2::pair_domains::PairIndex;
 use ferric_tensors::store::{RaggedStore, StoreWant, Tier};
 use ndarray::{Array2, Array4, ArrayView2, CowArray, Ix2};
-use std::collections::HashMap;
 
 // =====================================================================
 // STAGE A — pair indexing and pair-pair overlaps
 // =====================================================================
-
-/// Lookup from an occupied pair `(i,j)` to its entry in [`PairPnoBasis::pairs`].
-///
-/// [`PairDomains`](ferric_mp2::pair_domains::PairDomains) stores each pair once
-/// with `i <= j`, but the CCSD residual is indexed over the full `nocc²` grid.
-/// The mirror `(j,i)` resolves to the **same** basis, exactly as
-/// [`crate::dlpno_ccsd_virtual::pno_ccsd_energy`] treats it: the pair density
-/// `D^{ji}` is the symmetrized transpose of `D^{ij}`, so the two share PNOs.
-///
-/// Screened-out pairs simply have no entry — [`PairIndex::get`] returns `None`
-/// and every contraction here skips them, which is the same zero-amplitude
-/// convention as [`crate::dlpno_ccsd::apply_pair_mask`].
-#[derive(Debug, Clone)]
-pub struct PairIndex {
-    map: HashMap<(usize, usize), usize>,
-    nocc: usize,
-}
-
-impl PairIndex {
-    /// Build the index. Registers both `(i,j)` and `(j,i)` for every pair.
-    pub fn new(basis: &PairPnoBasis, nocc: usize) -> Result<Self, FerricError> {
-        let mut map = HashMap::new();
-        for (p, pair) in basis.pairs.iter().enumerate() {
-            let (i, j) = pair.ij;
-            if i >= nocc || j >= nocc {
-                return Err(FerricError::General(format!(
-                    "PairIndex::new: pair ({i},{j}) out of range for nocc = {nocc}"
-                )));
-            }
-            map.insert((i, j), p);
-            map.insert((j, i), p);
-        }
-        Ok(Self { map, nocc })
-    }
-
-    /// Index into [`PairPnoBasis::pairs`] for occupied pair `(i,j)`, or `None`
-    /// when the pair was screened out.
-    pub fn get(&self, i: usize, j: usize) -> Option<usize> {
-        self.map.get(&(i, j)).copied()
-    }
-
-    /// Number of occupied orbitals this index spans.
-    pub fn nocc(&self) -> usize {
-        self.nocc
-    }
-}
 
 /// The pair-pair overlap `S^{P,Q} = Q_P ᵀ Q_Q`, shape `(npno_P × npno_Q)`.
 ///
@@ -578,16 +532,17 @@ pub fn pno_foo_direct(
         for i in 0..nocc {
             let mut acc = 0.0;
             for l in 0..nocc {
-                let (Some(p_kl), Some(p_il)) = (index.get(k, l), index.get(i, l)) else {
+                let (Some((p_kl, t_kl)), Some((p_il, t_il))) = (index.get(k, l), index.get(i, l))
+                else {
                     continue;
                 };
                 // The integral block ĝ^{kl} is stored for the ORDERED pair as it
                 // sits in `basis.pairs`; (k,l) and (l,k) share a basis but NOT the
                 // same integral, so the block must be re-formed for this
-                // orientation. `oriented_ovov` does that from the stored one.
-                let g = oriented_ovov(g_pno, basis, p_kl, k, l);
+                // orientation. `oriented` does that from the stored one.
+                let g = oriented(g_pno.get(p_kl), t_kl);
                 let s = overlaps.get(p_kl, p_il)?;
-                let t = oriented_amp(t2_pno, basis, p_il, i, l);
+                let t = oriented(&t2_pno[p_il], t_il);
                 // tr[ ĝᵀ · (S t̃ Sᵀ) ] summed elementwise.
                 let conv = s.dot(&t).dot(&s.t());
                 acc += g.iter().zip(conv.iter()).map(|(x, y)| x * y).sum::<f64>();
@@ -643,45 +598,20 @@ pub fn dense_foo_direct(ovov: &Array4<f64>, t2: &Array4<f64>) -> Result<Array2<f
 // (D^{ji} is the symmetrized transpose of D^{ij}, same eigenvectors) but the
 // stored *blocks* are not symmetric, so the orientation must be applied
 // explicitly. Getting this wrong is a plausible-but-wrong energy, not a crash,
-// which is why it lives in two named functions rather than inline transposes.
+// which is why it lives in one named function rather than inline transposes.
 
-/// `t̃^{(x,y)}` for the requested orientation, from the block stored for the
-/// canonical `(i,j)` ordering.
+/// The block of an ordered pair, from the block stored for `(i,j)`, `i <= j`,
+/// and [`PairIndex::get`]'s `transposed`.
 ///
-/// `t2[i,j,a,b] = t2[j,i,b,a]` is a structural identity of closed-shell CCSD, so
-/// the mirror block is the transpose in the shared basis.
-fn oriented_amp(
-    t2_pno: &[Array2<f64>],
-    basis: &PairPnoBasis,
-    p: usize,
-    x: usize,
-    _y: usize,
-) -> Array2<f64> {
-    let (i, _j) = basis.pairs[p].ij;
-    if x == i {
-        t2_pno[p].clone()
+/// Serves both the amplitudes (`t2[i,j,a,b] = t2[j,i,b,a]`, a structural
+/// identity of closed-shell CCSD) and the integrals `ĝ^{(x,y)}[c̄,d̄] =
+/// (x c̄ | y d̄)` (`(kc|ld) = (ld|kc)`). Either holds in the PNO basis because
+/// both orientations are rotated by the same `Q`.
+fn oriented(stored: &Array2<f64>, transposed: bool) -> Array2<f64> {
+    if transposed {
+        stored.t().to_owned()
     } else {
-        t2_pno[p].t().to_owned()
-    }
-}
-
-/// `ĝ^{(x,y)}[c̄,d̄] = (x c̄ | y d̄)` for the requested orientation.
-///
-/// `(kc|ld) = (ld|kc)`, so the mirror of the stored block is its transpose —
-/// the same relation as for the amplitudes, and it holds in the PNO basis
-/// because both orientations are rotated by the same `Q`.
-fn oriented_ovov(
-    g_pno: &PairOvov,
-    basis: &PairPnoBasis,
-    p: usize,
-    x: usize,
-    _y: usize,
-) -> Array2<f64> {
-    let (k, _l) = basis.pairs[p].ij;
-    if x == k {
-        g_pno.get(p).clone()
-    } else {
-        g_pno.get(p).t().to_owned()
+        stored.clone()
     }
 }
 
@@ -716,16 +646,17 @@ pub fn pno_foo_exchange(
         for i in 0..nocc {
             let mut acc = 0.0;
             for l in 0..nocc {
-                let (Some(p_kl), Some(p_il)) = (index.get(k, l), index.get(i, l)) else {
+                let (Some((p_kl, t_kl)), Some((p_il, t_il))) = (index.get(k, l), index.get(i, l))
+                else {
                     continue;
                 };
                 // (kd|lc): the same block with its virtual labels swapped, i.e.
                 // ĝ transposed. Both orientations share Q, so the transpose is
                 // taken AFTER the rotation, which is legitimate precisely
                 // because Qᵀ (Gᵀ) Q = (Qᵀ G Q)ᵀ.
-                let g = oriented_ovov(g_pno, basis, p_kl, k, l).t().to_owned();
+                let g = oriented(g_pno.get(p_kl), t_kl).t().to_owned();
                 let s = overlaps.get(p_kl, p_il)?;
-                let t = oriented_amp(t2_pno, basis, p_il, i, l);
+                let t = oriented(&t2_pno[p_il], t_il);
                 let conv = s.dot(&t).dot(&s.t());
                 acc += g.iter().zip(conv.iter()).map(|(x, y)| x * y).sum::<f64>();
             }
@@ -798,11 +729,13 @@ pub fn pno_fvv_direct(
     let mut a = Array2::<f64>::zeros((nvir, nvir));
     for k in 0..nocc {
         for l in 0..nocc {
-            let Some(p) = index.get(k, l) else { continue };
+            let Some((p, tr)) = index.get(k, l) else {
+                continue;
+            };
             let q = &basis.pairs[p].transform;
-            let g = oriented_ovov(g_pno, basis, p, k, l); // ĝ[c̄,d̄]
-            let t = oriented_amp(t2_pno, basis, p, k, l); // t̃[ā,d̄]
-                                                          // M[c̄,ā] = Σ_d̄ ĝ[c̄,d̄] t̃[ā,d̄]
+            let g = oriented(g_pno.get(p), tr); // ĝ[c̄,d̄]
+            let t = oriented(&t2_pno[p], tr); // t̃[ā,d̄]
+                                              // M[c̄,ā] = Σ_d̄ ĝ[c̄,d̄] t̃[ā,d̄]
             let m = g.dot(&t.t());
             a = a + q.dot(&m).dot(&q.t());
         }
@@ -864,17 +797,17 @@ pub fn pno_woooo_amp(
     let mut w = Array4::<f64>::zeros((nocc, nocc, nocc, nocc));
     for k in 0..nocc {
         for l in 0..nocc {
-            let Some(p_kl) = index.get(k, l) else {
+            let Some((p_kl, t_kl)) = index.get(k, l) else {
                 continue;
             };
-            let g = oriented_ovov(g_pno, basis, p_kl, k, l);
+            let g = oriented(g_pno.get(p_kl), t_kl);
             for i in 0..nocc {
                 for j in 0..nocc {
-                    let Some(p_ij) = index.get(i, j) else {
+                    let Some((p_ij, t_ij)) = index.get(i, j) else {
                         continue;
                     };
                     let s = overlaps.get(p_kl, p_ij)?;
-                    let t = oriented_amp(t2_pno, basis, p_ij, i, j);
+                    let t = oriented(&t2_pno[p_ij], t_ij);
                     let conv = s.dot(&t).dot(&s.t());
                     w[[k, l, i, j]] = g.iter().zip(conv.iter()).map(|(x, y)| x * y).sum::<f64>();
                 }
@@ -948,14 +881,15 @@ pub fn pno_wvoov_amp(
         for i in 0..nocc {
             let mut acc = Array2::<f64>::zeros((nvir, nvir)); // [c, a]
             for l in 0..nocc {
-                let (Some(p_lk), Some(p_il)) = (index.get(l, k), index.get(i, l)) else {
+                let (Some((p_lk, t_lk)), Some((p_il, t_il))) = (index.get(l, k), index.get(i, l))
+                else {
                     continue;
                 };
                 // ĝ^{lk}[d̄,c̄] = (l d̄ | k c̄) — the (l,k) orientation.
-                let g = oriented_ovov(g_pno, basis, p_lk, l, k);
+                let g = oriented(g_pno.get(p_lk), t_lk);
                 let s = overlaps.get(p_lk, p_il)?; // [d̄, d̃]
-                let t = oriented_amp(t2_pno, basis, p_il, i, l); // [ā, d̃]
-                                                                 // M[c̄, ā] = Σ_{d̄,d̃} ĝ[d̄,c̄] S[d̄,d̃] t̃[ā,d̃]
+                let t = oriented(&t2_pno[p_il], t_il); // [ā, d̃]
+                                                       // M[c̄, ā] = Σ_{d̄,d̃} ĝ[d̄,c̄] S[d̄,d̃] t̃[ā,d̃]
                 let sd = s.dot(&t.t()); // [d̄, ā]
                 let m = g.t().dot(&sd); // [c̄, ā]
                                         // back-transform: Q_lk on c̄, Q_il on ā — DIFFERENT matrices.
@@ -1025,20 +959,21 @@ pub fn pno_wvovo_amp(
         for i in 0..nocc {
             let mut acc = Array2::<f64>::zeros((nvir, nvir)); // [c, a]
             for l in 0..nocc {
-                let (Some(p_lk), Some(p_il)) = (index.get(l, k), index.get(i, l)) else {
+                let (Some((p_lk, t_lk)), Some((p_il, t_il))) = (index.get(l, k), index.get(i, l))
+                else {
                     continue;
                 };
                 // ĝ^{lk}[c̄,d̄] = (l c̄ | k d̄).
-                let g = oriented_ovov(g_pno, basis, p_lk, l, k);
+                let g = oriented(g_pno.get(p_lk), t_lk);
                 let s = overlaps.get(p_lk, p_il)?; // [d̄, d̃]
-                                                   // t̃[d̃, ā]. NOTE: NO transpose. `oriented_amp` returns the block
+                                                   // t̃[d̃, ā]. NOTE: NO transpose. `oriented` returns the block
                                                    // indexed [first-virtual, second-virtual] of `t2[i,l,·,·]`, and
                                                    // this contraction wants `t2[i,l,d,a]` — the summed `d` IS the
                                                    // first slot here, unlike `pno_wvoov_amp`'s `t2[i,l,a,d]`. An
                                                    // erroneous `.t()` here was MEASURED at 9.1e-1 deviation against
                                                    // the dense oracle (scale 2.8) — it does not shrink the answer,
                                                    // it silently produces a different one.
-                let t = oriented_amp(t2_pno, basis, p_il, i, l);
+                let t = oriented(&t2_pno[p_il], t_il);
                 let sd = s.dot(&t); // [d̄, ā]
                 let m = g.dot(&sd); // [c̄, ā]
                 let q_c = &basis.pairs[p_lk].transform;
@@ -1120,11 +1055,11 @@ pub fn pno_loo_t2_term(
         let npno = pair.transform.ncols();
         let mut r = Array2::<f64>::zeros((npno, npno));
         for k in 0..nocc {
-            let Some(p_kj) = index.get(k, j) else {
+            let Some((p_kj, t_kj)) = index.get(k, j) else {
                 continue;
             };
             let s = overlaps.get(p_ij, p_kj)?;
-            let t = oriented_amp(t2_pno, basis, p_kj, k, j);
+            let t = oriented(&t2_pno[p_kj], t_kj);
             let conv = s.dot(&t).dot(&s.t());
             r = r - loo[(k, i)] * &conv;
         }
@@ -1189,6 +1124,9 @@ impl FlopCount {
     /// The dense column is computed for the SAME pair list, so the comparison
     /// isolates *virtual* truncation and does not silently credit the pair
     /// screen — that is [`ferric_mp2::pair_domains`]'s separate claim.
+    ///
+    /// # Panics
+    /// If the basis holds a pair outside `i <= j < nocc`.
     pub fn of(basis: &PairPnoBasis, nocc: usize) -> Self {
         let nv = basis.nvir;
         let npno: Vec<usize> = basis.pairs.iter().map(|p| p.transform.ncols()).collect();
@@ -1209,14 +1147,16 @@ impl FlopCount {
         // out of the comparison (both columns use the same triple count).
         let mut foo_pno = 0usize;
         let mut foo_n = 0usize;
-        let idx = pair_map(basis, nocc);
+        let index = basis
+            .pair_index(nocc)
+            .expect("a pair list is i <= j < nocc, each pair once");
         for k in 0..nocc {
             for i in 0..nocc {
                 for l in 0..nocc {
-                    let (Some(a), Some(b)) = (idx.get(&(k, l)), idx.get(&(i, l))) else {
+                    let (Some((a, _)), Some((b, _))) = (index.get(k, l), index.get(i, l)) else {
                         continue;
                     };
-                    foo_pno += conv(npno[*a], npno[*b]);
+                    foo_pno += conv(npno[a], npno[b]);
                     foo_n += 1;
                 }
             }
@@ -1228,10 +1168,11 @@ impl FlopCount {
             for l in 0..nocc {
                 for i in 0..nocc {
                     for j in 0..nocc {
-                        let (Some(a), Some(b)) = (idx.get(&(k, l)), idx.get(&(i, j))) else {
+                        let (Some((a, _)), Some((b, _))) = (index.get(k, l), index.get(i, j))
+                        else {
                             continue;
                         };
-                        w_pno += conv(npno[*a], npno[*b]);
+                        w_pno += conv(npno[a], npno[b]);
                         w_n += 1;
                     }
                 }
@@ -1243,8 +1184,10 @@ impl FlopCount {
         for (p_ij, pair) in basis.pairs.iter().enumerate() {
             let (_, j) = pair.ij;
             for k in 0..nocc {
-                let Some(b) = idx.get(&(k, j)) else { continue };
-                l_pno += conv(npno[p_ij], npno[*b]);
+                let Some((b, _)) = index.get(k, j) else {
+                    continue;
+                };
+                l_pno += conv(npno[p_ij], npno[b]);
                 l_n += 1;
             }
         }
@@ -1286,16 +1229,6 @@ impl FlopCount {
         }
         s
     }
-}
-
-fn pair_map(basis: &PairPnoBasis, _nocc: usize) -> HashMap<(usize, usize), usize> {
-    let mut m = HashMap::new();
-    for (p, pair) in basis.pairs.iter().enumerate() {
-        let (i, j) = pair.ij;
-        m.insert((i, j), p);
-        m.insert((j, i), p);
-    }
-    m
 }
 
 #[cfg(test)]
@@ -1376,7 +1309,7 @@ mod tests {
         })
         .unwrap();
         let overlaps = PairOverlaps::build(&basis);
-        let index = PairIndex::new(&basis, nocc).unwrap();
+        let index = basis.pair_index(nocc).unwrap();
         let g_pno = PairOvov::build(&ovov, &basis).unwrap();
         let t2_pno = t2_to_pno(&t2, &basis).unwrap();
         Fixture {
@@ -1524,15 +1457,17 @@ mod tests {
             Array2::from_shape_fn((nvir, nvir), |(a, b)| t2[[i, j, a, b]])
         })
         .unwrap();
-        let idx = PairIndex::new(&basis, nocc).unwrap();
+        let idx = basis.pair_index(nocc).unwrap();
 
         for &(i, j) in &screened.pairs {
+            let (p, transposed) = idx.get(i, j).expect("retained pair has an entry");
+            assert_eq!(basis.pairs[p].ij, (i, j));
+            assert!(!transposed);
             assert_eq!(
-                idx.get(i, j),
                 idx.get(j, i),
+                Some((p, i != j)),
                 "mirror ({j},{i}) resolves elsewhere"
             );
-            assert!(idx.get(i, j).is_some());
         }
         let mut n_missing = 0;
         for i in 0..nocc {
@@ -2114,7 +2049,7 @@ mod tests {
         assert!(basis.is_complete(), "t_cut_pno = 0 must keep every virtual");
 
         let overlaps = PairOverlaps::build(&basis);
-        let index = PairIndex::new(&basis, nocc).unwrap();
+        let index = basis.pair_index(nocc).unwrap();
         let g_pno = PairOvov::build(&ovov, &basis).unwrap();
         let t2_pno = t2_to_pno(&t2, &basis).unwrap();
 

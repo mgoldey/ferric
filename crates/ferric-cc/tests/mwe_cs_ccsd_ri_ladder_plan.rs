@@ -6,11 +6,14 @@
 //! Same trap as `mwe_ccsd_charges_both_vvvv_blocks.rs`: at any shape small
 //! enough to execute, `eri3_ao` sets every accept/refuse threshold and the
 //! `nv⁴` and ladder-scratch terms are inert. So the arithmetic is exercised
-//! through `cs_ccsd_memory_plan` / `plan_ladder` at a production shape, by
-//! bisecting for the smallest accepted budget rather than re-deriving the sum.
+//! through `cs_ccsd_memory_plan` (every tensor in memory) and `plan_ladder`
+//! (the DIIS history, `ovvv` and the AO tensor free to leave it) at a
+//! production shape.
 
 use ferric_cc::ccsd_closed_shell::{cs_ccsd_memory_plan, plan_ladder, CsCcsdShape, LadderRoute};
 use ferric_cc::{CcConfig, CcsdLadder};
+use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_tensors::contract::ladder::ri_ladder_undressed_scratch_elems;
 
 /// benzene/aug-cc-pVTZ-scale, the fixture the spin-orbital plan test uses.
 const NO: usize = 21;
@@ -33,13 +36,8 @@ fn nv4_bytes() -> usize {
     NV.pow(4) * F64
 }
 
-/// Smallest budget a route's plan accepts, by bisection on `check()`.
-fn smallest_accepted(route: LadderRoute, diis_subspace: usize) -> usize {
-    let ok = |b: usize| {
-        cs_ccsd_memory_plan(shape(diis_subspace), route, b)
-            .check()
-            .is_ok()
-    };
+/// Smallest budget `ok` accepts, by bisection.
+fn smallest(ok: impl Fn(usize) -> bool) -> usize {
     let (mut lo, mut hi) = (0usize, usize::MAX / 4);
     assert!(ok(hi), "fixture is broken: an enormous budget was refused");
     while lo + 1 < hi {
@@ -53,6 +51,38 @@ fn smallest_accepted(route: LadderRoute, diis_subspace: usize) -> usize {
     hi
 }
 
+/// Smallest budget a route's all-in-memory plan accepts.
+fn smallest_accepted(route: LadderRoute, diis_subspace: usize) -> usize {
+    smallest(|b| {
+        cs_ccsd_memory_plan(shape(diis_subspace), route, b)
+            .check()
+            .is_ok()
+    })
+}
+
+/// Smallest budget `ladder` runs at with the store tensors free to move.
+fn floor(ladder: CcsdLadder) -> usize {
+    smallest(|b| {
+        let c = plan_ladder(shape(6), &cfg(ladder), b).unwrap();
+        c.plan.check().is_ok()
+    })
+}
+
+/// Elements of the one reservation whose label contains `what`.
+fn charged(plan: &MemoryPlan, what: &str) -> usize {
+    let hits: Vec<_> = plan
+        .reservations()
+        .iter()
+        .filter(|r| r.label.contains(what))
+        .collect();
+    assert_eq!(hits.len(), 1, "{what}: {hits:?}");
+    hits[0].elems
+}
+
+fn in_memory(route: LadderRoute) -> MemoryPlan {
+    cs_ccsd_memory_plan(shape(6), route, usize::MAX / 4)
+}
+
 fn cfg(ladder: CcsdLadder) -> CcConfig {
     CcConfig {
         ladder,
@@ -60,18 +90,18 @@ fn cfg(ladder: CcsdLadder) -> CcConfig {
     }
 }
 
-/// Packed `(ac|bd)` block: `nv(nv+1)/2` pair rows of `nv²` (`ri_ladder::packed_w_elems`).
+/// Packed `(ac|bd)` block: `nv(nv+1)/2` pair rows of `nv²` (`contract::ladder::packed_w_elems`).
 fn packed_w_bytes() -> usize {
     NV * (NV + 1) / 2 * NV * NV * F64
 }
 
-/// The dense route's per-call ladder scratch: ovvv reorder `no·nv³`, `Y`
-/// `no³·nv`, `x1` and the result `2·no²·nv²`, and the packed `τ±`/`Z±`.
-fn dense_scratch_bytes() -> usize {
-    (NO * NV.pow(3) + NO.pow(3) * NV + 2 * NO * NO * NV * NV + packed_scratch_elems()) * F64
+/// The dense route's per-call ladder scratch: `Y` and its reorder
+/// `2·no³·nv`, `x1` and the result `2·no²·nv²`, and the packed `τ±`/`Z±`.
+fn dense_scratch_elems() -> usize {
+    2 * NO.pow(3) * NV + 2 * NO * NO * NV * NV + packed_scratch_elems()
 }
 
-/// `τ⁺`, `τ⁻`, `Z⁺`, `Z⁻` of the pair-packed ladder (`ri_ladder::packed_ladder_scratch_elems`).
+/// `τ⁺`, `τ⁻`, `Z⁺`, `Z⁻` of the pair-packed ladder (`contract::ladder::packed_ladder_scratch_elems`).
 fn packed_scratch_elems() -> usize {
     let (po, pom) = (NO * (NO + 1) / 2, NO * (NO - 1) / 2);
     let (pv, pvm) = (NV * (NV + 1) / 2, NV * (NV - 1) / 2);
@@ -115,89 +145,102 @@ fn ri_route_charges_no_nv4_block() {
     );
 }
 
-/// CONTRACT 3: the `blk·nv³` panel is charged per unit of width. At this
-/// shape the ladder scratch is the largest transient at every width, so the
-/// threshold moves by exactly one `nv³` panel per unit of `blk`.
+/// CONTRACT 3: each route's ladder scratch is charged in full, term by term,
+/// and neither charges an `naux·nv²` transient or an `ovvv` reorder.
 #[test]
-fn ri_panel_is_charged_per_unit_of_block_width() {
-    let nv3 = NV.pow(3) * F64;
-    let t1 = smallest_accepted(LadderRoute::Ri { block: 1 }, 6);
-    let t2 = smallest_accepted(LadderRoute::Ri { block: 2 }, 6);
-    let tn = smallest_accepted(LadderRoute::Ri { block: NV }, 6);
+fn ladder_scratch_terms_are_charged_exactly() {
     assert_eq!(
-        t2 - t1,
-        nv3,
-        "one more unit of width must cost one nv^3 panel"
+        charged(&in_memory(LadderRoute::Dense), "dense ladder scratch"),
+        dense_scratch_elems()
     );
-    assert_eq!(
-        tn - t1,
-        (NV - 1) * nv3,
-        "width nv must cost nv-1 more panels than width 1"
-    );
-}
-
-/// CONTRACT 3b: the block-independent RI scratch is charged in full —
-/// `Bx` and `L` (`2·naux·nv²`), the packed `τ±`/`Z±` and the `no²·nv²`
-/// output `Z`. Both routes share every other reservation, so the RI
-/// threshold minus the dense threshold's shared part (dense threshold less
-/// its packed block and its ladder scratch, which dominates `eri3_ao` here)
-/// is exactly the RI scratch. Halving or dropping any fixed term moves this
-/// difference.
-#[test]
-fn ri_fixed_scratch_terms_are_charged_exactly() {
-    let shared =
-        smallest_accepted(LadderRoute::Dense, 6) - packed_w_bytes() - dense_scratch_bytes();
-    for blk in [1usize, 7] {
-        let ri = smallest_accepted(LadderRoute::Ri { block: blk }, 6);
-        let want =
-            (2 * NAUX * NV * NV + blk * NV.pow(3) + packed_scratch_elems() + NO * NO * NV * NV)
-                * F64;
-        assert_eq!(ri - shared, want, "blk={blk}: RI scratch charge");
+    let (po, pom) = (NO * (NO + 1) / 2, NO * (NO - 1) / 2);
+    let (pv, pvm) = (NV * (NV + 1) / 2, NV * (NV - 1) / 2);
+    let packed_tau = po * pv + pom * pvm;
+    for blk in [1usize, 7, NV] {
+        // Pair rows (a, b >= a) of the first block.
+        let rows: usize = (0..blk).map(|a| NV - a).sum();
+        // A block is a fixed number of pairs, so the last ones, whose `a` have
+        // the fewest, touch the most `a`: k + 1 of them at k(k + 1)/2 >= rows.
+        let k = (0..NV).find(|k| k * (k + 1) / 2 >= rows).unwrap_or(NV);
+        let packing = (16 + (k + 1).min(NV)) * NV * NV;
+        let block = rows * NV * NV + rows * (po + pom) + packing;
+        let want = packed_tau + block + 2 * NO.pow(3) * NV;
+        assert_eq!(
+            charged(
+                &in_memory(LadderRoute::Ri { block: blk }),
+                "RI ladder scratch"
+            ),
+            want,
+            "blk={blk}"
+        );
     }
 }
 
-/// CONTRACT 4: `plan_ladder` sizes the RI block from the plan — at the exact
-/// threshold of width `k` it picks `k`, one byte under it picks `k - 1`, and
-/// the plan it returns passes `check()` at that budget.
+/// CONTRACT 3b: one `ovvv`, whole, when everything is in memory: no operand
+/// layout of that size beside it on either route.
+#[test]
+fn ovvv_is_charged_once() {
+    for route in [LadderRoute::Dense, LadderRoute::Ri { block: 1 }] {
+        assert_eq!(charged(&in_memory(route), "ovvv"), NO * NV.pow(3));
+    }
+}
+
+/// CONTRACT 4: `plan_ladder` sizes the RI block from the plan: the plan it
+/// returns fits, and with the scratch of one more row of width it would not.
 #[test]
 fn ri_block_width_is_the_widest_the_plan_fits() {
-    for k in [2usize, 17, 200, NV] {
-        let at = smallest_accepted(LadderRoute::Ri { block: k }, 6);
-        for (budget, want) in [(at, k), (at - 1, k - 1)] {
-            let c = plan_ladder(shape(6), &cfg(CcsdLadder::Ri), budget).unwrap();
-            assert_eq!(c.route, LadderRoute::Ri { block: want }, "budget {budget}");
+    let ri_floor = floor(CcsdLadder::Ri);
+    let y = 2 * NO.pow(3) * NV;
+    let mut widths = Vec::new();
+    for budget in [ri_floor, ri_floor * 2, ri_floor * 4, ri_floor * 8] {
+        let c = plan_ladder(shape(6), &cfg(CcsdLadder::Ri), budget).unwrap();
+        let LadderRoute::Ri { block } = c.route else {
+            panic!("{:?}", c.route)
+        };
+        c.plan.check().unwrap();
+        let held: usize = c
+            .plan
+            .reservations()
+            .iter()
+            .filter(|r| r.lifetime != Lifetime::Transient)
+            .map(|r| r.bytes())
+            .sum();
+        if block < NV {
+            let wider = (ri_ladder_undressed_scratch_elems(NO, NV, block + 1) + y) * F64;
             assert!(
-                c.plan.check().is_ok(),
-                "chosen plan must fit budget {budget}"
+                held + wider > budget,
+                "budget {budget}: block {block} could grow"
             );
         }
+        widths.push(block);
     }
-    let floor = smallest_accepted(LadderRoute::Ri { block: 1 }, 6);
-    let c = plan_ladder(shape(6), &cfg(CcsdLadder::Ri), floor - 1).unwrap();
+    assert!(widths[3] > widths[0], "vacuous: {widths:?}");
+    let c = plan_ladder(shape(6), &cfg(CcsdLadder::Ri), ri_floor - 1).unwrap();
     assert!(
         c.plan.check().is_err(),
-        "below the blk=1 threshold the RI plan must refuse, not run at an unaffordable width"
+        "below its floor the RI plan must refuse, not run at an unaffordable width"
     );
 }
 
-/// CONTRACT 5: Auto takes Dense exactly when the dense plan fits, RI (at the
-/// widest fitting block) just below that, and RI's refusal when nothing fits.
+/// CONTRACT 5: Auto takes Dense exactly when the dense route fits with the
+/// store tensors free to move, RI just below that, and RI's refusal when
+/// nothing fits.
 #[test]
 fn auto_switches_at_the_dense_threshold() {
-    let dense = smallest_accepted(LadderRoute::Dense, 6);
+    let dense = floor(CcsdLadder::Dense);
+    assert!(dense < smallest_accepted(LadderRoute::Dense, 6));
     let auto = |b| plan_ladder(shape(6), &cfg(CcsdLadder::Auto), b).unwrap();
     assert_eq!(auto(dense).route, LadderRoute::Dense);
     let below = auto(dense - 1);
-    // The packed dense block (about nv^4/2) undercuts the full-width RI panel
-    // (nv^4), so just below the dense threshold RI runs at a narrower width.
     assert!(
-        matches!(below.route, LadderRoute::Ri { block } if block < NV),
+        matches!(below.route, LadderRoute::Ri { .. }),
         "just below the dense threshold: {:?}",
         below.route
     );
     assert!(below.plan.check().is_ok());
-    let floor = smallest_accepted(LadderRoute::Ri { block: 1 }, 6);
-    let starved = auto(floor - 1);
+    let ri_floor = floor(CcsdLadder::Ri);
+    assert!(4 * ri_floor < dense, "RI {ri_floor}, dense {dense}");
+    let starved = auto(ri_floor - 1);
     assert!(matches!(starved.route, LadderRoute::Ri { block: 1 }));
     let msg = starved.plan.check().unwrap_err().to_string();
     assert!(
@@ -244,22 +287,11 @@ fn pinned_block_width_is_validated() {
     );
 }
 
-/// CONTRACT 8 (reachability): at this shape the `nv⁴` and ladder terms, not
-/// `eri3_ao`, set the thresholds above — otherwise contracts 1-3 could pass
-/// with those reservations deleted.
+/// CONTRACT 8 (reachability): at this shape the packed block, not `eri3_ao`,
+/// sets the dense thresholds above.
 #[test]
-fn ladder_terms_dominate_eri3_at_this_shape() {
-    let eri3 = NAUX * NBAS * NBAS * F64;
-    let ri_fixed = (2 * NAUX * NV * NV + 2 * NV.pow(3) + NO * NO * NV * NV) * F64;
-    assert!(
-        packed_w_bytes() > 5 * eri3,
-        "the packed nv^4/2 block must dominate eri3_ao"
-    );
-    assert!(
-        dense_scratch_bytes() > eri3,
-        "the dense ladder scratch must exceed eri3_ao"
-    );
-    assert!(ri_fixed > eri3, "the blk=1 RI scratch must exceed eri3_ao");
+fn the_packed_block_dominates_eri3_at_this_shape() {
+    assert!(packed_w_bytes() > 5 * NAUX * NBAS * NBAS * F64);
 }
 
 /// The config spelling is strict.

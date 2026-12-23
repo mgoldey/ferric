@@ -33,10 +33,10 @@ mo_energy, mo_occ set; converged) and runs:
   * U-MP2 WITHOUT singles: numpy on the same per-spin Cholesky ovL tensors,
         E = sum_s 1/2 sum_ijab (ia|jb)[(ia|jb) - (ib|ja)] / D  +  sum (ia|JB)^2 / D,
     i.e. the doubles-only UMP2 expression on semi-canonical ROHF orbitals --
-    what ferric's u_ri_mp2 computes. Cross-checked against PySCF DFUMP2 on the
+    what ferric's u_ri_mp2 reports as `mp2_corr`. Cross-checked against PySCF DFUMP2 on the
     same object and DF. This is NOT ROMP2: ROHF is not a UHF stationary point,
     so f_ia^s != 0 and ROMP2 adds sum_s sum_ia |f_ia^s|^2 / (e_i - e_a); that
-    singles term is recorded as a diagnostic (`romp2_singles`), not compared.
+    singles term is `romp2_singles`, and ferric's `URiMp2Result::e_singles`.
 
 CONTROL ("legacy"): the pre-fix ferric treatment -- ROHF MOs and PySCF's
 ROHF mo_energy (eigenvalues of the Roothaan EFFECTIVE Fock) for BOTH spins --
@@ -332,7 +332,7 @@ def gen(system):
     sc, sc_diag = semicanonicalize(mol, mf)
     (ca, ea, fov_a), (cb, eb, fov_b) = sc
     semi = uhf_object(mol, mf, ca, cb, ea, eb)
-    # ROMP2 singles on the semi-canonical orbitals (diagnostic, NOT compared).
+    # ROMP2 singles on the semi-canonical orbitals (compared with ferric's e_singles).
     singles = 0.0
     for fov, e, nocc in ((fov_a, ea, na), (fov_b, eb, nb)):
         den = e[:nocc, None] - e[None, nocc:]

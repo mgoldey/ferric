@@ -72,10 +72,10 @@ in turn:
 <!-- excerpt: ferric-tddft/src/tddft.rs::build_a_matrix -->
 ```rust
 if mix.c_sr != 0.0 {
-    subtract_exchange_a(&mut a, ri.tensors(), nocc, nvir, mix.c_sr);
+    subtract_exchange_a(&mut a, ri.tensors(), nocc, nvir, mix.c_sr)?;
 }
 if let (Some(lr), Some(dc)) = (ri.lr.as_deref(), mix.long_range()) {
-    subtract_exchange_a(&mut a, lr.tensors(), nocc, nvir, dc);
+    subtract_exchange_a(&mut a, lr.tensors(), nocc, nvir, dc)?;
 }
 ```
 
@@ -152,7 +152,11 @@ $(\mathbf A+\mathbf B)x$ and $-\Delta c\,(K^\omega_A - K^\omega_B)$ in
 $(\mathbf A-\mathbf B)x$, contracted exactly as the Coulomb-metric exchange.
 The second tensor set adds $N_{\rm aux}(n_o^2+n_v^2)$ resident doubles, and
 $N_{\rm aux}n_on_v$ more for Casida; the memory plan declares them before
-the erf tensors are built.
+the erf tensors are built. The $N_{\rm aux}n_v^2$ tensor of each set, here and
+for the Coulomb set alone, is on the tensor store: when it does not fit, or
+`[memory] storage` says so, a product reads it from scratch disk or rebuilds it
+a few virtuals at a time, once per call. Excitation energies have the same bits
+wherever it lives.
 
 > **Verified equation @eq:td-rsh-split** · the range-separated exchange split
 >

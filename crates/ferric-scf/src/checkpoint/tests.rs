@@ -268,6 +268,32 @@ fn rsh_lr_record(spin: Spin) -> Option<crate::rsh_lr::RshLrRecord> {
     })
 }
 
+/// A plain choice and one that departs from the budget's in both ways.
+fn run_choices() -> Vec<ferric_core::memory::choices::Choice> {
+    use ferric_core::memory::{choices::Choice, BudgetResolution, BudgetSource};
+    let plain = Choice {
+        site: "ri-jk-route".into(),
+        chosen: "J and K from the pair-major tensor".to_string(),
+        budget: BudgetResolution {
+            bytes: 3 << 30,
+            source: BudgetSource::UnifiedEnv,
+        },
+        narrowed: None,
+        changed: None,
+    };
+    let departed = Choice {
+        site: "ri-j-block".into(),
+        budget: BudgetResolution {
+            bytes: 12_345,
+            source: BudgetSource::Nominal,
+        },
+        narrowed: Some("48 rows do not fit".to_string()),
+        changed: Some("0.1 GB free".to_string()),
+        ..plain.clone()
+    };
+    vec![plain, departed]
+}
+
 fn final_state(spin: Spin, nao: usize) -> FinalState {
     let open = spin != Spin::Restricted;
     FinalState {
@@ -291,6 +317,7 @@ fn final_state(spin: Spin, nao: usize) -> FinalState {
         k_builder_route: Some(crate::options::KBuilderKind::Link),
         writer_threads: Some(3),
         rsh_lr: rsh_lr_record(spin),
+        run_choices: run_choices(),
         not_stored: Vec::new(),
     }
 }
@@ -357,6 +384,7 @@ fn same_final(a: &FinalState, b: &FinalState) -> bool {
         && a.k_builder_route == b.k_builder_route
         && a.writer_threads == b.writer_threads
         && a.rsh_lr == b.rsh_lr
+        && a.run_choices == b.run_choices
         && a.not_stored == b.not_stored
 }
 
@@ -570,6 +598,8 @@ fn from_result_carries_every_stored_field_to_disk() {
         state.writer_threads = Some(3);
         state.eri_route = Some(eri_route());
         state.k_builder_route = Some(crate::options::KBuilderKind::Link);
+        assert_eq!(state.run_choices, []);
+        state.run_choices = run_choices();
         let back = round_trip(&ck);
         assert!(same_state(&final_ck(spin), &back), "{spin:?}");
         let state = back.final_state.unwrap();
@@ -1052,26 +1082,23 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         ("FERRIC_JK_STORAGE", Route, |s| {
             s.process.env[5] = Some("disk".to_string());
         }),
-        ("FERRIC_TERF_TABLE_DIR", Route, |s| {
-            s.process.env[6] = Some("/elsewhere".to_string());
-        }),
         ("FERRIC_DF_GUESS_TIGHT", StateSelecting, |s| {
-            s.process.env[7] = Some("0".to_string());
+            s.process.env[6] = Some("0".to_string());
         }),
         ("FERRIC_DFK_METRIC", Route, |s| {
-            s.process.env[8] = Some("eigh".to_string());
+            s.process.env[7] = Some("eigh".to_string());
         }),
         ("FERRIC_GC_ROTATE", Route, |s| {
-            s.process.env[9] = Some("off".to_string());
+            s.process.env[8] = Some("off".to_string());
         }),
         ("FERRIC_GPU_MIXED_K_PANEL", Route, |s| {
-            s.process.env[10] = Some("1000000000".to_string());
+            s.process.env[9] = Some("1000000000".to_string());
         }),
         ("FERRIC_DF_LAYOUT", Route, |s| {
-            s.process.env[11] = Some("aux".to_string());
+            s.process.env[10] = Some("aux".to_string());
         }),
         ("FERRIC_SEG_KERNEL", Route, |s| {
-            s.process.env[12] = Some("off".to_string());
+            s.process.env[11] = Some("off".to_string());
         }),
         ("use_sad_guess", StateSelecting, |s| {
             s.config.use_sad_guess = false;
@@ -1539,6 +1566,34 @@ fn a_file_without_jk_digest_compares_as_legacy() {
     let mut older_current = current(JkDigest::Legacy);
     older_current.fields.retain(|f| f.name != "jk_digest");
     assert!(ck2.check(&older_current, &build, CLASSES_SKIP).is_err());
+}
+
+/// A file that recorded `FERRIC_TERF_TABLE_DIR` (set or unset) before it left
+/// the identity still loads, in both modes and without a message; an unknown
+/// field that was never retired is still refused.
+#[test]
+fn a_file_that_recorded_the_terf_table_directory_still_loads() {
+    let current = Scenario::water(Spin::Restricted).identity();
+    let build = clean_build();
+    let with = |name: &str, value: Option<&str>| {
+        let mut ck = final_ck(Spin::Restricted);
+        ck.identity = current.clone();
+        ck.identity.fields.push(IdentityField {
+            name: name.to_string(),
+            class: FieldClass::Route,
+            value: format!("{value:?}"),
+        });
+        ck
+    };
+    for value in [None, Some("/elsewhere/terf-tables")] {
+        let ck = with("FERRIC_TERF_TABLE_DIR", value);
+        for mode in [CLASSES_SKIP, ReadMode::Guess] {
+            let ok = ck.check(&current, &build, mode).unwrap();
+            assert!(ok.warnings.is_empty() && ok.logged.is_empty(), "{value:?}");
+        }
+    }
+    let other = with("FERRIC_NEVER_CLASSIFIED", None);
+    assert!(other.check(&current, &build, CLASSES_SKIP).is_err());
 }
 
 /// `gc_kernel` is recorded resolved: an unset key is the setting the run
@@ -2146,11 +2201,6 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
         ("FERRIC_SHELLPAIR_CACHE", "0", "FERRIC_SHELLPAIR_CACHE"),
         ("FERRIC_DFK_FORCE_DENSITY", "1", "FERRIC_DFK_FORCE_DENSITY"),
         ("FERRIC_JK_STORAGE", "disk", "FERRIC_JK_STORAGE"),
-        (
-            "FERRIC_TERF_TABLE_DIR",
-            "/elsewhere",
-            "FERRIC_TERF_TABLE_DIR",
-        ),
         ("FERRIC_DF_GUESS_TIGHT", "0", "FERRIC_DF_GUESS_TIGHT"),
         ("FERRIC_DFK_METRIC", "eigh", "FERRIC_DFK_METRIC"),
         ("FERRIC_GC_ROTATE", "off", "FERRIC_GC_ROTATE"),
@@ -2179,6 +2229,15 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
             .map(|a| a.name.as_str())
             .collect();
         assert_eq!(moved, [name], "{variable}={value}");
+    }
+    // The terf tables are not an SCF setting: the same tables in two
+    // directories, or found without the variable, are one identity.
+    for dir in ["/one/terf-tables", "/two/terf-tables"] {
+        assert_eq!(
+            key(&[("FERRIC_TERF_TABLE_DIR", dir)]).fields,
+            base.fields,
+            "FERRIC_TERF_TABLE_DIR={dir}"
+        );
     }
     // FERRIC_DFK_METRIC is recorded parsed: unset, `auto` and ` AUTO ` are one
     // identity.
@@ -2959,6 +3018,7 @@ fn golden_ck() -> Checkpoint {
         state.precision_json = None;
         state.eri_route = None;
         state.k_builder_route = None;
+        state.run_choices = Vec::new();
         state.writer_threads = None;
     }
     ck

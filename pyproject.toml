@@ -103,6 +103,12 @@ rdkit = [
 qcschema = [
     "qcelemental>=0.27",
 ]
+# The terf/terfc interpolation tables (terf-tables/, about 39 MiB), which the
+# terfc and terf methods read. The major version of the package is the file
+# format this ferric reads.
+terf = [
+    "ferric-terf-tables>=1.0,<2",
+]
 
 [tool.ruff]
 # Matches the floor established in `requires-python` above (see that
@@ -149,6 +155,11 @@ no-build-isolation-package = ["ferric"]
 # poetry-core 1.x renders it as `(>=3,<5)` (the published PKG-INFO).
 build-constraint-dependencies = ["poetry-core<2"]
 
+[tool.uv.sources]
+# In a checkout, `uv lock` / `uv sync --extra terf` take the tables from the
+# tree instead of PyPI. pip and the built wheel's metadata ignore this.
+ferric-terf-tables = { path = "terf-tables" }
+
 
 [tool.pytest.ini_options]
 # The validation tier (external-reference comparisons, design
@@ -159,5 +170,6 @@ build-constraint-dependencies = ["poetry-core<2"]
 # pre-existing unregistered marker in the tree into a collection error.
 markers = [
     "validation: compares against a committed external reference; weekly tier, run with -m validation",
+    "needs_terf: runs a terf/terfc method, which reads the tables in FERRIC_TERF_TABLE_DIR (conftest.py)",
 ]
 addopts = '-m "not validation"'

@@ -64,10 +64,11 @@
 use crate::granularity::{self, Region};
 use crate::hamiltonian::DeterminantSpace;
 use crate::integrals::ActiveSpaceIntegrals;
-use crate::rdm::{rdm_concurrent_blocks, rdm_memory_elems, spin_summed_rdms, BATCH_CHUNKS};
+use crate::rdm::{rdm_memory_elems, spin_summed_rdms_at_width, BATCH_CHUNKS};
 use crate::sigma::DirectSigma;
 use crate::strings;
-use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ndarray::{s, Array2, Array4, Array6, ArrayView2};
 use rayon::prelude::*;
@@ -107,18 +108,6 @@ pub struct HoleRdms {
 pub fn l_block_rows(n_active: usize, n_beta_str: usize) -> usize {
     let dets = (L_BLOCK_ELEMS / n_active.pow(4).max(1)).max(1);
     (dets / n_beta_str.max(1)).max(1)
-}
-
-/// Number of `L` blocks built at once on `threads` rayon workers. At least 1.
-pub fn nevpt_rdm_concurrent_blocks(
-    n_active: usize,
-    n_alpha_str: usize,
-    n_beta_str: usize,
-    threads: usize,
-) -> usize {
-    let rows = l_block_rows(n_active, n_beta_str);
-    let n_chunks = n_alpha_str.div_ceil(rows);
-    threads.min(BATCH_CHUNKS).min(n_chunks).max(1)
 }
 
 /// Element counts `(per_worker, resident)` of [`nevpt_rdms`], in `f64`
@@ -207,7 +196,6 @@ pub fn nevpt_rdms(
         )));
     }
 
-    let threads = rayon::current_num_threads();
     let mut plan = MemoryPlan::from_global_pool(
         memory_budget_bytes,
         format!("NEVPT RDMs (n_active={n}, n_elec=({n_alpha},{n_beta}), N_det={ndet})"),
@@ -229,19 +217,13 @@ pub fn nevpt_rdms(
         Lifetime::Resident,
     );
     let (w12, t12, r12) = rdm_memory_elems(n, na, nb);
-    plan.reserve_per_worker(
-        "RDM block D = E_rs C",
-        w12,
-        rdm_concurrent_blocks(na, nb, threads),
-    );
+    // Both fan-outs are charged at one worker and widen into what the budget
+    // leaves (`WorkerWidth::of_plan`), so the thread count refuses nothing.
+    plan.reserve_per_worker("RDM block D = E_rs C", w12, 1);
     plan.reserve("RDM block results (one batch)", t12, Lifetime::Transient);
     plan.reserve("RDM accumulators and dm1/dm2", r12, Lifetime::Resident);
     let (w3, r3) = nevpt_rdm_memory_elems(n, na, nb);
-    plan.reserve_per_worker(
-        "L = E_dc X_ba block and its n^4 x 3n^2 result",
-        w3,
-        nevpt_rdm_concurrent_blocks(n, na, nb, threads),
-    );
+    plan.reserve_per_worker("L = E_dc X_ba block and its n^4 x 3n^2 result", w3, 1);
     plan.reserve(
         "X, W, R, R' vectors, accumulators and dm3/f3ca/f3ac",
         r3,
@@ -256,7 +238,8 @@ pub fn nevpt_rdms(
         beta_strings: strings::enumerate_strings(n, n_beta),
     };
     let direct = DirectSigma::new(ints, &space);
-    let low = spin_summed_rdms(&direct, c)?;
+    let width_of = |elems: usize| WorkerWidth::of_plan(&plan, elems.saturating_mul(F64_BYTES));
+    let low = spin_summed_rdms_at_width(&direct, c, width_of(w12)?)?;
 
     // X[S, qp] = (E_qp C)(S): an entry E_pq|S⟩ = ε|T⟩ gives ⟨S|E_qp|T⟩ = ε.
     // Replacements per determinant: the α and β single-replacement lists.
@@ -321,7 +304,14 @@ pub fn nevpt_rdms(
 
     let rows = l_block_rows(n, nb);
     let n_chunks = na.div_ceil(rows);
-    let batch = nevpt_rdm_concurrent_blocks(n, na, nb, threads);
+    // A block's result is part of its worker's charge, so at most the run
+    // width of them is held.
+    let batch = match n_chunks {
+        0 | 1 => 1,
+        _ => width_of(w3)?
+            .run_width("NEVPT 3-RDM blocks")
+            .min(BATCH_CHUNKS),
+    };
     let mut g3 = Array2::<f64>::zeros((n2 * n2, n2));
     let mut f3 = Array2::<f64>::zeros((n2 * n2, 2 * n2));
     let chunk_ids: Vec<usize> = (0..n_chunks).collect();

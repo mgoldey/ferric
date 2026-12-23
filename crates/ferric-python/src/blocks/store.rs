@@ -107,7 +107,7 @@ fn park(slot: &ErrSlot, e: PyErr) -> FerricError {
 
 /// The Rust producer that calls the Python `producer(r0, panel)` (module
 /// docs): GIL taken per panel, numpy panel copied into the store's.
-fn py_producer(
+pub(super) fn py_producer(
     producer: Py<PyAny>,
     cols: usize,
     slot: ErrSlot,
@@ -581,8 +581,8 @@ impl PyPanelStore {
         with_slice(&data, |s| self.inner.write_rows(r0, s)).map_err(make_err)
     }
     /// End a write phase (flush and drop the page cache on disk).
-    fn finish_writes(&mut self) {
-        self.inner.finish_writes();
+    fn finish_writes(&mut self) -> PyResult<()> {
+        self.inner.finish_writes().map_err(make_err)
     }
     /// Rows `[r0, r0 + n)` as a `(n, cols)` copy.
     fn read_rows<'py>(

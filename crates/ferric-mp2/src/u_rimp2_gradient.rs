@@ -37,10 +37,16 @@
 //!
 //! Both J/K routes of the closed-shell gradient are supported: four-centre and
 //! RI-JK on one auxiliary basis, read from the reference's recorded route.
+//! SCS-MP2 ([`u_scs_mp2_gradient_analytical`](crate::u_rimp2_gradient::u_scs_mp2_gradient_analytical))
+//! is the same gradient with the same-spin and opposite-spin products weighted
+//! by `c_ss` and `c_os`.
 //! A ROHF reference is refused (see [`u_rimp2_gradient_analytical`](crate::u_rimp2_gradient::u_rimp2_gradient_analytical)).
 
-use crate::gradient::{ri_response_gradient_channels, RiResponseChannel};
+use crate::gradient::{
+    ri_response_gradient_channels, scs_rimp2_config, scs_scaling, RiResponseChannel,
+};
 use crate::rimp2::{RiMp2Config, SpinScaling};
+use crate::scs::{scs_mp2, ScsMp2Config};
 use crate::u_rimp2::{
     build_u_mp2_density, build_u_mp2_density_scaled, compute_u_mp2_amplitudes, u_ri_mp2,
     UMp2Amplitudes,
@@ -106,7 +112,8 @@ impl SpinOrbitals<'_> {
 
 /// One correlation term an unrestricted gradient differentiates,
 /// `c_os · E_αβ[op] + c_ss · (E_αα + E_ββ)[op]` (`scaling`): `(Coulomb,
-/// (1, 1))` for U-RI-MP2, `(erfc(ωr)/r, (s, s))` for attenuated U-RI-MP2
+/// (1, 1))` for U-RI-MP2, `(Coulomb, (c_os, c_ss))` for SCS-MP2,
+/// `(erfc(ωr)/r, (s, s))` for attenuated U-RI-MP2
 /// and `(terfc, (1, 1))` for terfc U-RI-MP2 ([`crate::att_rimp2_gradient`]);
 /// SCS-MP2(2terfc) is a sum of two terms ([`crate::scs_2terfc_gradient`]).
 /// `op` is the operator of the `(P|ia)` integrals, of the RI metric and of
@@ -129,8 +136,9 @@ impl UCorrelation {
 }
 
 /// Refuse a reference the unrestricted RI-MP2 gradient does not
-/// differentiate: anything but a converged, aufbau UHF with at least one
-/// electron of each spin, an X2C reference, a non-Coulomb reference, or a
+/// differentiate: anything but a converged, aufbau UHF (no ROHF orbitals, raw
+/// or semicanonicalized, and no Kohn-Sham result: its Z-vector and Lagrangian
+/// are the Hartree-Fock ones) with at least one electron of each spin, an X2C reference, a non-Coulomb reference, or a
 /// correlation operator other than Coulomb, erfc or terfc.
 fn check_reference(
     mol: &Molecule,
@@ -151,6 +159,7 @@ fn check_reference(
             ))
         }
     }
+    ferric_scf::semicanonical::require_hf_stationary(uhf, "U-RI-MP2 analytic gradient")?;
     if !uhf.converged {
         return Err(FerricError::ScfConvergence {
             iterations: uhf.iterations,
@@ -530,7 +539,8 @@ fn solve_u_zvector(
 ///
 /// # Errors
 ///
-/// A ROHF/ROKS reference ([`ROHF_REFUSAL`]); a restricted, unconverged,
+/// A ROHF/ROKS reference ([`ROHF_REFUSAL`]), semicanonicalized or not; a
+/// Kohn-Sham reference; a restricted, unconverged,
 /// non-aufbau or X2C reference; a non-Coulomb operator; no beta electron;
 /// a COSX or otherwise unsupported J/K route; a Z-vector that misses
 /// `max |r| < 1e-8` in 50 iterations; any integral error.
@@ -887,15 +897,10 @@ fn u_term_parts(
     // (`book/src/15-correlated-gradients/07-u-rimp2-gradient.md#u-rimp2-gradient-energy-weights`).
     let imat = {
         let tok = acc.begin("Imat^σ (b_full per spin)");
-        let ao = crate::oo_rimp2::OoRiMp2AoTensors::build_with_budget(
-            obs,
-            dfbs,
-            op,
-            crate::rimp2::eri3_budget_bytes(config.memory_budget_bytes),
-        )?;
         // b^σ_full as MO-row panels placed beside the amplitudes, both
-        // spins' b_ov and x^σ: whole in memory when it fits (the bits of
-        // the whole tensor), else on disk or recomputed, the same bits.
+        // spins' b_ov and x^σ, the transpose of one x^σ and the AO source:
+        // whole in memory when it fits (the bits of the whole tensor), else
+        // on disk or recomputed, the same bits.
         let resident = [
             amps.inter_a.b_ov.len(),
             amps.inter_b.b_ov.len(),
@@ -904,15 +909,24 @@ fn u_term_parts(
             amps.t_ab.len(),
             x_a.len(),
             x_b.len(),
+            x_a.len().max(x_b.len()),
         ]
         .into_iter()
         .fold(0usize, usize::saturating_add)
         .saturating_mul(8);
         let budget = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
+        let nmo = spins[0].c.ncols().max(spins[1].c.ncols());
+        let split = crate::oo_rimp2::split_b_full((naux, obs.nbasis(), nmo), resident, budget);
+        let ao = crate::oo_rimp2::OoRiMp2AoTensors::build_with_budget(
+            obs,
+            dfbs,
+            op,
+            split.source_budget,
+        )?;
         let mut out = Vec::with_capacity(2);
         for (s, x) in [(0usize, &x_a), (1, &x_b)] {
             let c = spins[s].c;
-            let res = crate::oo_rimp2::b_full_residency(ao.naux(), c.ncols(), resident, budget)?;
+            let res = crate::oo_rimp2::b_full_residency(naux, c.ncols(), split.beside, budget)?;
             let mut b_full = ao.b_full_panels(c, &res)?;
             out.push(0.5 * crate::zvector::build_imat_ri_panels(x, &mut b_full, &spins[s].orb)?);
         }
@@ -1045,6 +1059,147 @@ pub fn total_u_rimp2_energy_with(
         scf_base,
     )?;
     let e = u_ri_mp2(mol, &obs, &dfbs, op, &uhf, mp2_config)?.total_energy;
+    Ok((e, uhf))
+}
+
+/// The correlation term of SCS-MP2 `config`: Coulomb, `(c_os, c_ss)`.
+///
+/// # Errors
+///
+/// A coefficient that is not finite.
+fn scs_correlation(config: &ScsMp2Config) -> Result<UCorrelation, FerricError> {
+    if !(config.c_os.is_finite() && config.c_ss.is_finite()) {
+        return Err(FerricError::General(format!(
+            "SCS-MP2 gradient: c_os and c_ss must be finite (got {}, {})",
+            config.c_os, config.c_ss
+        )));
+    }
+    Ok(UCorrelation {
+        op: Operator::coulomb(),
+        scaling: scs_scaling(config),
+    })
+}
+
+/// `dE/dR`, `(natoms, 3)`, of the open-shell SCS-MP2 total
+/// [`scs_mp2`] reports for `config` on the converged, aufbau Coulomb UHF
+/// `uhf`: `E_UHF + c_os E_αβ + c_ss (E_αα + E_ββ)`. The Lagrangian is that of
+/// [`u_rimp2_gradient_analytical`] with the same-spin and opposite-spin
+/// products of the energy weights and the unrelaxed densities scaled
+/// (`book/src/15-correlated-gradients/07-u-rimp2-gradient.md#u-rimp2-gradient-terfc-scs-mp2-2terfc`);
+/// `c_os = c_ss = 1` is that gradient. `ext` and the reference's J/K routes as
+/// there.
+///
+/// # Errors
+///
+/// The errors of [`u_rimp2_gradient_analytical`] (a ROHF, Kohn-Sham,
+/// restricted, unconverged, non-aufbau or X2C reference among them) and a
+/// coefficient that is not finite.
+pub fn u_scs_mp2_gradient_analytical(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    bounds: &SchwarzBounds,
+    uhf: &ScfResult,
+    config: &ScsMp2Config,
+    ext: Option<&ExternalPotential>,
+) -> Result<Array2<f64>, FerricError> {
+    let mut acc = PhaseAccumulator::new().report_on_drop("U-SCS-MP2 gradient");
+    u_correlated_gradient_timed(
+        mol,
+        obs,
+        dfbs,
+        scs_correlation(config)?,
+        bounds,
+        uhf,
+        &scs_rimp2_config(config),
+        ext,
+        ZvectorControls::DEFAULT,
+        &mut acc,
+    )
+}
+
+/// The total open-shell SCS-MP2 energy ([`scs_mp2`] on the Coulomb UHF of the
+/// molecule's charge and multiplicity, solved here at `density_conv = 1e-9`)
+/// and its analytic gradient ([`u_scs_mp2_gradient_analytical`]) at one
+/// geometry, the reference on `scf_jk` (`"exact"` or `"rijk"`) and
+/// warm-started through `warm`: the unrestricted sibling of
+/// [`crate::gradient::total_scs_mp2_gradient_on`].
+pub fn total_u_scs_mp2_gradient_on(
+    mol: &Molecule,
+    obs_basis: &BasisSet,
+    aux_basis: &BasisSet,
+    config: &ScsMp2Config,
+    ext: Option<&ExternalPotential>,
+    scf_jk: &ScfJk,
+    warm: &mut ScfWarmStart,
+) -> Result<(f64, Array2<f64>), FerricError> {
+    let scf_base = RhfConfig::gradient_reference(ext.cloned());
+    total_u_scs_mp2_gradient_with(mol, obs_basis, aux_basis, config, scf_jk, warm, scf_base)
+}
+
+/// [`total_u_scs_mp2_gradient_on`] with the UHF solved on `scf_base` (before
+/// the geometry-task and `scf_jk` adjustments), whose external potential the
+/// gradient differentiates: the finite-difference tests use it to converge
+/// every reference far below the default.
+#[doc(hidden)]
+pub fn total_u_scs_mp2_gradient_with(
+    mol: &Molecule,
+    obs_basis: &BasisSet,
+    aux_basis: &BasisSet,
+    config: &ScsMp2Config,
+    scf_jk: &ScfJk,
+    warm: &mut ScfWarmStart,
+    scf_base: RhfConfig,
+) -> Result<(f64, Array2<f64>), FerricError> {
+    let corr = scs_correlation(config)?;
+    let ri = scs_rimp2_config(config);
+    let ext = scf_base.external_potential.clone();
+    let (uhf, obs, dfbs, bounds) = solve_reference(
+        mol, obs_basis, aux_basis, corr.op, &ri, scf_jk, warm, scf_base,
+    )?;
+    let mut acc = PhaseAccumulator::new().report_on_drop("U-SCS-MP2 energy + gradient");
+    let energy = acc.time("scs_mp2 energy", || {
+        scs_mp2(mol, &obs, &dfbs, &uhf, config).map(|r| r.total_energy)
+    })?;
+    let grad = u_correlated_gradient_timed(
+        mol,
+        &obs,
+        &dfbs,
+        corr,
+        &bounds,
+        &uhf,
+        &ri,
+        ext.as_ref(),
+        ZvectorControls::DEFAULT,
+        &mut acc,
+    )?;
+    Ok((energy, grad))
+}
+
+/// The open-shell SCS-MP2 energy on the reference of
+/// [`total_u_scs_mp2_gradient_with`] (same SCF settings and route), without
+/// the gradient: the finite-difference reference of the tests. Returns the
+/// UHF too, so a test can check its convergence.
+#[doc(hidden)]
+pub fn total_u_scs_mp2_energy_with(
+    mol: &Molecule,
+    obs_basis: &BasisSet,
+    aux_basis: &BasisSet,
+    config: &ScsMp2Config,
+    scf_jk: &ScfJk,
+    scf_base: RhfConfig,
+) -> Result<(f64, ScfResult), FerricError> {
+    let (uhf, obs, dfbs, _) = solve_reference(
+        mol,
+        obs_basis,
+        aux_basis,
+        Operator::coulomb(),
+        &scs_rimp2_config(config),
+        scf_jk,
+        &mut ScfWarmStart::new(false),
+        scf_base,
+    )?;
+    let e = scs_mp2(mol, &obs, &dfbs, &uhf, config)?.total_energy;
     Ok((e, uhf))
 }
 
@@ -1288,5 +1443,31 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{err}").contains("needs a UHF reference"), "{err}");
+
+        // The same orbitals as an unrestricted-form result, and a UHF result
+        // carrying a functional, are refused too; the UHF result is not.
+        let gradient = |r: &ScfResult| {
+            u_rimp2_gradient_analytical(
+                &mol,
+                &obs,
+                &dfbs,
+                op,
+                &bounds,
+                r,
+                &RiMp2Config::default(),
+                None,
+            )
+        };
+        let semi = ferric_scf::semicanonical::unrestricted_reference(&mol, &rohf).unwrap();
+        assert_eq!(semi.spin, Spin::Unrestricted);
+        let err = gradient(&semi).unwrap_err().to_string();
+        assert!(err.contains("semicanonicalized"), "{err}");
+        let uhf =
+            ferric_scf::uhf::solve_uhf(&ctx, &mol, &obs, &bounds, &RhfConfig::default()).unwrap();
+        assert!(gradient(&uhf).is_ok());
+        let mut ks = uhf.clone();
+        ks.xc = Some("PBE".into());
+        let err = gradient(&ks).unwrap_err().to_string();
+        assert!(err.contains("Kohn-Sham"), "{err}");
     }
 }

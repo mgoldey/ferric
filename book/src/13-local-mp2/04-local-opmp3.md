@@ -216,7 +216,8 @@ localization and any integral (and, from the CLI, before the SCF), the run
 takes the early memory check of every local method
 (section @sec:amplitude-lmp2-reproducibility-memory); local OP-MP3 builds its
 own RI source, so its planes there are the localized spaces and the
-spin-blocked residual stage (`u_mp3_peak_bytes`, RI), whatever $\varepsilon$
+closed-shell residual stage
+(`ferric-mp2/src/opmp3_closed_shell.rs::dense_peak_bytes`), whatever $\varepsilon$
 (`LocalOpmp3Memory`). The exact-J/K reference SCF keeps an in-core ERI
 store whenever one fits the budget. The run releases it after the
 reference's HF Fock build (`ferric-scf/src/incore_jk.rs::release_store`),
@@ -229,35 +230,39 @@ the second route to $E^{(3)}$:
     let s1 = solve(
         &rg,
         &sp.f_oo,
-        &gather(&rg, &k.ab, -1.0),
+        &gather(&rg, &k, -1.0),
         rtol,
         local.cg_max_iter,
         "c1",
     )?;
-    let c1 = closed_shell_doubles(scatter(&rg, &s1.t, no, nv));
-    let res = mp3_residual(&src, ring, &c1)?;
+    let c1 = scatter(&rg, &s1.t, no, nv);
+    let res = run.residual(&c1)?;
+    let (e3_2n1, w2) = (dense_energy(&c1, &res), run.w(&c1));
+    drop((c1, k));
     let s2 = solve(
         &rg,
         &sp.f_oo,
-        &gather(&rg, &res.ab, -1.0),
+        &gather(&rg, &res, -1.0),
         rtol,
         local.cg_max_iter,
         "c2",
     )?;
-    let c2 = closed_shell_doubles(scatter(&rg, &s2.t, no, nv));
+    drop(res);
+    let c2 = scatter(&rg, &s2.t, no, nv);
 ```
 
-and, in the result, `e3_2n1: channel_energy(&c1, &res).total(),`.
+`c1` is the $\alpha\beta$ block, which fixes the other two for a closed shell
+(section @sec:opmp3-closed-shell-ri).
 
 | Code | Equation |
 |---|---|
 | `rg` (from `pattern`, swap closure checked) | the kept set $K$ and projector $P$ |
-| `solve(.., &gather(&rg, &k.ab, -1.0), ..)` | $P\mathcal AP\,c^{(1)} = -PJ$ (@eq:local-opmp3-masked) |
-| `mp3_residual(&src, ring, &c1)` | $R(c^{(1)})$ with untruncated integrals |
-| `solve(.., &gather(&rg, &res.ab, -1.0), ..)` | $P\mathcal AP\,c^{(2)} = -PR$ |
-| `channel_energy(&c1, &res)` | $\langle Gc^{(1)}, R(c^{(1)})\rangle$, the right side of (@eq:local-opmp3-2n1) |
+| `solve(.., &gather(&rg, &k, -1.0), ..)` | $P\mathcal AP\,c^{(1)} = -PJ$ (@eq:local-opmp3-masked) |
+| `run.residual(&c1)` | $R(c^{(1)})$ with untruncated integrals |
+| `solve(.., &gather(&rg, &res, -1.0), ..)` | $P\mathcal AP\,c^{(2)} = -PR$ |
+| `dense_energy(&c1, &res)` | $\langle Gc^{(1)}, R(c^{(1)})\rangle$, the right side of (@eq:local-opmp3-2n1) |
 
-The residual $R(c^{(1)})$ is the canonical spin-blocked MP3 residual
+The residual $R(c^{(1)})$ is the canonical closed-shell MP3 residual
 evaluated over the localized orbitals with dense amplitudes, of which only
 the pattern part is kept. That makes the first version a correctness
 reference, not a fast method: its cost is canonical RI-MP3 plus the two

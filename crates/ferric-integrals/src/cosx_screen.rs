@@ -97,7 +97,7 @@ use std::f64::consts::PI;
 
 use crate::basis_bridge::PreparedBasis;
 use crate::md3c1e::{ferric_cart2sph, prim_norm, MAX_L};
-use crate::shell_pairs::packed_index;
+use crate::shell_pairs::{packed_index, packed_len, Triangle};
 
 /// Screening policy for the per-grid-point shell-pair sweep.
 ///
@@ -192,22 +192,40 @@ impl PrimTerm {
     }
 }
 
+/// The coarse (one-sqrt) half of [`PairBounds`]: one fixed-size record per
+/// shell pair `(s1 >= s2)`, enough for every bound over a REGION of points
+/// ([`Self::coarse_estimate_sphere`], [`Self::coarse_estimate_box`]).
+///
+/// A K builder that screens per batch needs nothing else, and
+/// [`CoarseBounds::build`] never stores the primitive-pair terms, which take
+/// several times the memory ([`CoarseBounds::bytes_for`] is all it holds).
+/// [`PairBounds`] dereferences to it.
+pub struct CoarseBounds {
+    nsh: usize,
+    /// By [`packed_index`].
+    coarse: Vec<Coarse>,
+    /// `Some(ω)`: every estimate is the erfc-attenuated one.
+    erfc_omega: Option<f64>,
+}
+
 /// Per-shell-pair screening data, precomputed once per geometry.
 ///
 /// Holds, for each shell pair `(s1, s2)` with `s1 >= s2`, the list of
-/// primitive-pair terms of the Hölder bound described in the module doc,
-/// plus their total weight (the bound's value at `R = 0`, an upper bound for
-/// every point).
+/// primitive-pair terms of the Hölder bound described in the module doc, for
+/// the per-POINT estimates, plus the [`CoarseBounds`] whose methods it
+/// dereferences to.
 pub struct PairBounds {
-    nsh: usize,
     /// `term_start[packed_index(s1,s2)] .. term_start[packed_index(s1,s2)+1]` indexes `terms`.
     term_start: Vec<u32>,
     terms: Vec<PrimTerm>,
-    /// Per pair, the single-sqrt coarse bound's data (see [`PairBounds::coarse_estimate`]).
-    coarse: Vec<Coarse>,
-    /// `Some(ω)` after [`PairBounds::attenuate_erfc`]: every estimate is the
-    /// erfc-attenuated one.
-    erfc_omega: Option<f64>,
+    coarse: CoarseBounds,
+}
+
+impl std::ops::Deref for PairBounds {
+    type Target = CoarseBounds;
+    fn deref(&self) -> &CoarseBounds {
+        &self.coarse
+    }
 }
 
 /// Per-shell-pair data for the coarse (one-sqrt) bound: every product centre
@@ -278,211 +296,206 @@ fn m_k(k: usize, p: f64) -> f64 {
     }
 }
 
-impl PairBounds {
-    /// Build the pair bounds for `prep`. Errors on `l > 4` (the shared
-    /// normalization table stops there, as does the MD kernel).
-    pub fn build(prep: &PreparedBasis) -> Result<Self, FerricError> {
-        Self::build_with(prep, false)
+/// Refuse an ω the erfc attenuation is not defined for.
+fn check_omega(omega: f64) -> Result<(), FerricError> {
+    if omega.is_finite() && omega > 0.0 {
+        return Ok(());
     }
+    Err(FerricError::General(format!(
+        "cosx_screen: erfc attenuation needs a finite omega > 0 (got {omega})"
+    )))
+}
 
-    /// [`PairBounds::build`] for a basis whose contractions are NOT
-    /// unit-normalized: each is scaled by `s(c)^{-1/2}` first, as libint and
-    /// [`crate::md3c1e::Md3c1e::new_renormalized`] do. The bound must see the
-    /// coefficients the kernel uses: on raw contractions with `s(c) < 1` the
-    /// plain build would underestimate.
-    pub fn build_renormalized(prep: &PreparedBasis) -> Result<Self, FerricError> {
-        Self::build_with(prep, true)
+/// Tighten one pair's `terms` and its coarse record `c` for
+/// `erfc(ω|r - C|)/|r - C|` (module doc, "Short-range (erfc) attenuation").
+fn attenuate_pair(terms: &mut [PrimTerm], c: &mut Coarse, omega: f64) {
+    // ω²q/(ω²+q) and ω²/(ω²+q) as q/(1+r), 1/(1+r) with r = q/ω/ω, so a
+    // huge ω never squares to infinity (limits q and 1, not NaN).
+    let att = |q: f64| {
+        let r = q / omega / omega;
+        (q / (1.0 + r), 1.0 - (1.0 / (1.0 + r)).sqrt())
+    };
+    let mut sum_c = 0.0_f64;
+    let mut a_min = f64::INFINITY;
+    for t in terms {
+        // g0 = ½ sqrt(π/p)
+        let p = std::f64::consts::PI / (4.0 * t.g0 * t.g0);
+        (t.a0, t.c0) = att(p);
+        (t.a1, t.c1) = att(0.5 * p);
+        sum_c += t.beta0 * t.c0 + t.beta1 * t.c1;
+        a_min = a_min.min(t.a1);
     }
+    c.sum_c = sum_c * COARSE_SLACK;
+    c.a_min = if a_min.is_finite() { a_min } else { 0.0 };
+}
 
-    fn build_with(prep: &PreparedBasis, renormalize: bool) -> Result<Self, FerricError> {
-        let nsh = prep.nshells();
-        let shells = prep.located_shells();
-        let npair = nsh * (nsh + 1) / 2;
-        let mut term_start = Vec::with_capacity(npair + 1);
-        let mut terms = Vec::new();
-        let mut coarse = Vec::with_capacity(npair);
+/// One shell as the bound sees it.
+struct BoundShell {
+    l: usize,
+    center: [f64; 3],
+    exps: Vec<f64>,
+    /// `|coefficient|`, normalization included.
+    coefs: Vec<f64>,
+    sfac: f64,
+}
 
-        struct Sh {
-            l: usize,
-            center: [f64; 3],
-            exps: Vec<f64>,
-            coefs: Vec<f64>,
-            sfac: f64,
+/// The shells of `prep`, their contractions scaled by `s(c)^{-1/2}` when
+/// `renormalize`. Errors on `l > MAX_L`.
+fn bound_shells(prep: &PreparedBasis, renormalize: bool) -> Result<Vec<BoundShell>, FerricError> {
+    let mut sh = Vec::with_capacity(prep.nshells());
+    for (s, ls) in prep.located_shells().iter().enumerate() {
+        if ls.l < 0 || ls.l as usize > MAX_L {
+            return Err(FerricError::Basis(format!(
+                "cosx_screen: shell {s} has l={} (supported 0..={MAX_L})",
+                ls.l
+            )));
         }
-        let mut sh = Vec::with_capacity(nsh);
-        for (s, ls) in shells.iter().enumerate() {
-            if ls.l < 0 || ls.l as usize > MAX_L {
-                return Err(FerricError::Basis(format!(
-                    "cosx_screen: shell {s} has l={} (supported 0..={MAX_L})",
-                    ls.l
-                )));
+        if ls.exponents.len() != ls.coefficients.len() {
+            return Err(FerricError::Basis(format!(
+                "cosx_screen: shell {s} exponent/coefficient length mismatch"
+            )));
+        }
+        let l = ls.l as usize;
+        let scale = if renormalize {
+            crate::contraction_rotation::contraction_scale(ls.l, ls.exponents, ls.coefficients)
+                .map_err(|e| FerricError::Basis(format!("cosx_screen: shell {s}: {e}")))?
+        } else {
+            1.0
+        };
+        sh.push(BoundShell {
+            l,
+            center: ls.center,
+            exps: ls.exponents.to_vec(),
+            coefs: ls
+                .exponents
+                .iter()
+                .zip(ls.coefficients)
+                .map(|(&a, &c)| (c * scale * prim_norm(a, l)).abs())
+                .collect(),
+            sfac: pure_factor(l, ls.pure),
+        });
+    }
+    Ok(sh)
+}
+
+/// Clear `terms` and write the primitive-pair terms of the pair `(sa, sb)`
+/// into it, heaviest first; returns the pair's coarse record. Coulomb kernel.
+fn pair_terms(sa: &BoundShell, sb: &BoundShell, terms: &mut Vec<PrimTerm>) -> Coarse {
+    terms.clear();
+    let (la, lb) = (sa.l, sb.l);
+    let q = [
+        sa.center[0] - sb.center[0],
+        sa.center[1] - sb.center[1],
+        sa.center[2] - sb.center[2],
+    ];
+    let ab2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
+    let ab = ab2.sqrt();
+    let sfac = sa.sfac * sb.sfac;
+    let mut tot = 0.0_f64;
+    let mut sum_bg = 0.0_f64;
+    for (&a, &ca) in sa.exps.iter().zip(&sa.coefs) {
+        for (&b, &cb) in sb.exps.iter().zip(&sb.coefs) {
+            let p = a + b;
+            let kab = (-(a * b / p) * ab2).exp();
+            let w = ca * cb * kab * sfac;
+            if w == 0.0 {
+                continue;
             }
-            if ls.exponents.len() != ls.coefficients.len() {
-                return Err(FerricError::Basis(format!(
-                    "cosx_screen: shell {s} exponent/coefficient length mismatch"
-                )));
+            let cen = [
+                (a * sa.center[0] + b * sb.center[0]) / p,
+                (a * sa.center[1] + b * sb.center[1]) / p,
+                (a * sa.center[2] + b * sb.center[2]) / p,
+            ];
+            // d_A = |P-A| = b/p |A-B|, d_B = a/p |A-B|.
+            let da = b / p * ab;
+            let db = a / p * ab;
+            // q_k: coefficients of rho^k in (rho+d_A)^{la} (rho+d_B)^{lb}.
+            let mut qk = [0.0_f64; 2 * MAX_L + 1];
+            for m in 0..=la {
+                let ca_m = binom(la, m) * da.powi((la - m) as i32);
+                for n in 0..=lb {
+                    qk[m + n] += ca_m * binom(lb, n) * db.powi((lb - n) as i32);
+                }
             }
-            let l = ls.l as usize;
-            let scale = if renormalize {
-                crate::contraction_rotation::contraction_scale(ls.l, ls.exponents, ls.coefficients)
-                    .map_err(|e| FerricError::Basis(format!("cosx_screen: shell {s}: {e}")))?
-            } else {
-                1.0
-            };
-            sh.push(Sh {
-                l,
-                center: ls.center,
-                exps: ls.exponents.to_vec(),
-                coefs: ls
-                    .exponents
-                    .iter()
-                    .zip(ls.coefficients)
-                    .map(|(&a, &c)| (c * scale * prim_norm(a, l)).abs())
-                    .collect(),
-                sfac: pure_factor(l, ls.pure),
+            let beta0 = w * (2.0 * PI / p) * qk[0];
+            let mut s1k = 0.0_f64;
+            for (k, &qv) in qk.iter().enumerate().skip(1) {
+                if qv != 0.0 {
+                    s1k += qv * m_k(k, p);
+                }
+            }
+            let beta1 = w * (4.0 * PI / p) * s1k;
+            let g0 = 0.5 * (PI / p).sqrt();
+            let g1 = 0.5 * (2.0 * PI / p).sqrt();
+            tot += beta0 + beta1;
+            sum_bg += beta0 * g0 + beta1 * g1;
+            terms.push(PrimTerm {
+                cen,
+                beta0: beta0 * ROUNDING_SLACK,
+                beta1: beta1 * ROUNDING_SLACK,
+                g0,
+                g1,
+                a0: 0.0,
+                c0: 1.0,
+                a1: 0.0,
+                c1: 1.0,
             });
         }
+    }
+    // Heaviest terms first so the early-exit in `exceeds` usually
+    // needs one term for a kept pair.
+    terms.sort_by(|x, y| {
+        (y.beta0 + y.beta1)
+            .partial_cmp(&(x.beta0 + x.beta1))
+            .expect("finite weights")
+    });
+    Coarse {
+        mid: [
+            0.5 * (sa.center[0] + sb.center[0]),
+            0.5 * (sa.center[1] + sb.center[1]),
+            0.5 * (sa.center[2] + sb.center[2]),
+        ],
+        half: 0.5 * ab,
+        total: tot * ROUNDING_SLACK * COARSE_SLACK,
+        sum_bg: sum_bg * ROUNDING_SLACK * COARSE_SLACK,
+        sum_c: tot * ROUNDING_SLACK * COARSE_SLACK,
+        a_min: 0.0,
+    }
+}
 
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                term_start.push(terms.len() as u32);
-                let (sa, sb) = (&sh[s1], &sh[s2]);
-                let (la, lb) = (sa.l, sb.l);
-                let q = [
-                    sa.center[0] - sb.center[0],
-                    sa.center[1] - sb.center[1],
-                    sa.center[2] - sb.center[2],
-                ];
-                let ab2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
-                let ab = ab2.sqrt();
-                let sfac = sa.sfac * sb.sfac;
-                let mut tot = 0.0_f64;
-                let mut sum_bg = 0.0_f64;
-                for (&a, &ca) in sa.exps.iter().zip(&sa.coefs) {
-                    for (&b, &cb) in sb.exps.iter().zip(&sb.coefs) {
-                        let p = a + b;
-                        let kab = (-(a * b / p) * ab2).exp();
-                        let w = ca * cb * kab * sfac;
-                        if w == 0.0 {
-                            continue;
-                        }
-                        let cen = [
-                            (a * sa.center[0] + b * sb.center[0]) / p,
-                            (a * sa.center[1] + b * sb.center[1]) / p,
-                            (a * sa.center[2] + b * sb.center[2]) / p,
-                        ];
-                        // d_A = |P-A| = b/p |A-B|, d_B = a/p |A-B|.
-                        let da = b / p * ab;
-                        let db = a / p * ab;
-                        // q_k: coefficients of rho^k in (rho+d_A)^{la} (rho+d_B)^{lb}.
-                        let mut qk = [0.0_f64; 2 * MAX_L + 1];
-                        for m in 0..=la {
-                            let ca_m = binom(la, m) * da.powi((la - m) as i32);
-                            for n in 0..=lb {
-                                qk[m + n] += ca_m * binom(lb, n) * db.powi((lb - n) as i32);
-                            }
-                        }
-                        let beta0 = w * (2.0 * PI / p) * qk[0];
-                        let mut s1k = 0.0_f64;
-                        for (k, &qv) in qk.iter().enumerate().skip(1) {
-                            if qv != 0.0 {
-                                s1k += qv * m_k(k, p);
-                            }
-                        }
-                        let beta1 = w * (4.0 * PI / p) * s1k;
-                        let g0 = 0.5 * (PI / p).sqrt();
-                        let g1 = 0.5 * (2.0 * PI / p).sqrt();
-                        tot += beta0 + beta1;
-                        sum_bg += beta0 * g0 + beta1 * g1;
-                        terms.push(PrimTerm {
-                            cen,
-                            beta0: beta0 * ROUNDING_SLACK,
-                            beta1: beta1 * ROUNDING_SLACK,
-                            g0,
-                            g1,
-                            a0: 0.0,
-                            c0: 1.0,
-                            a1: 0.0,
-                            c1: 1.0,
-                        });
-                    }
-                }
-                // Heaviest terms first so the early-exit in `exceeds` usually
-                // needs one term for a kept pair.
-                let lo = *term_start.last().expect("pushed above") as usize;
-                terms[lo..].sort_by(|x, y| {
-                    (y.beta0 + y.beta1)
-                        .partial_cmp(&(x.beta0 + x.beta1))
-                        .expect("finite weights")
-                });
-                coarse.push(Coarse {
-                    mid: [
-                        0.5 * (sa.center[0] + sb.center[0]),
-                        0.5 * (sa.center[1] + sb.center[1]),
-                        0.5 * (sa.center[2] + sb.center[2]),
-                    ],
-                    half: 0.5 * ab,
-                    total: tot * ROUNDING_SLACK * COARSE_SLACK,
-                    sum_bg: sum_bg * ROUNDING_SLACK * COARSE_SLACK,
-                    sum_c: tot * ROUNDING_SLACK * COARSE_SLACK,
-                    a_min: 0.0,
-                });
-            }
+impl CoarseBounds {
+    /// Bounds for `prep` alone, without the per-point terms. `renormalize` as
+    /// [`PairBounds::build_renormalized`]; `erfc_omega` as
+    /// [`PairBounds::attenuate_erfc`]. Every estimate equals the one of the
+    /// [`PairBounds`] built the same way, bit for bit.
+    pub fn build(
+        prep: &PreparedBasis,
+        renormalize: bool,
+        erfc_omega: Option<f64>,
+    ) -> Result<Self, FerricError> {
+        if let Some(w) = erfc_omega {
+            check_omega(w)?;
         }
-        term_start.push(terms.len() as u32);
+        let sh = bound_shells(prep, renormalize)?;
+        let mut coarse = Vec::with_capacity(packed_len(sh.len()));
+        let mut terms = Vec::new();
+        for (s1, s2) in Triangle::Lower.pairs(sh.len()) {
+            let mut c = pair_terms(&sh[s1], &sh[s2], &mut terms);
+            if let Some(w) = erfc_omega {
+                attenuate_pair(&mut terms, &mut c, w);
+            }
+            coarse.push(c);
+        }
         Ok(Self {
-            nsh,
-            term_start,
-            terms,
+            nsh: sh.len(),
             coarse,
-            erfc_omega: None,
+            erfc_omega,
         })
     }
 
-    /// Bound the short-range kernel `erfc(ω|r - C|)/|r - C|` instead of
-    /// `1/|r - C|` (module doc, "Short-range (erfc) attenuation"): every
-    /// estimate becomes the min of the Coulomb one and the Gaussian-decaying
-    /// one, so it still never underestimates the erfc block and never exceeds
-    /// the Coulomb bound. Errors on a non-finite or non-positive ω, or when
-    /// already attenuated.
-    pub fn attenuate_erfc(mut self, omega: f64) -> Result<Self, FerricError> {
-        if !(omega.is_finite() && omega > 0.0) {
-            return Err(FerricError::General(format!(
-                "cosx_screen: erfc attenuation needs a finite omega > 0 (got {omega})"
-            )));
-        }
-        if self.erfc_omega.is_some() {
-            return Err(FerricError::General(
-                "cosx_screen: pair bounds are already erfc-attenuated".into(),
-            ));
-        }
-        // ω²q/(ω²+q) and ω²/(ω²+q) as q/(1+r), 1/(1+r) with r = q/ω/ω, so a
-        // huge ω never squares to infinity (limits q and 1, not NaN).
-        let att = |q: f64| {
-            let r = q / omega / omega;
-            (q / (1.0 + r), 1.0 - (1.0 / (1.0 + r)).sqrt())
-        };
-        for idx in 0..self.coarse.len() {
-            let (lo, hi) = (
-                self.term_start[idx] as usize,
-                self.term_start[idx + 1] as usize,
-            );
-            let mut sum_c = 0.0_f64;
-            let mut a_min = f64::INFINITY;
-            for t in &mut self.terms[lo..hi] {
-                // g0 = ½ sqrt(π/p)
-                let p = std::f64::consts::PI / (4.0 * t.g0 * t.g0);
-                (t.a0, t.c0) = att(p);
-                (t.a1, t.c1) = att(0.5 * p);
-                sum_c += t.beta0 * t.c0 + t.beta1 * t.c1;
-                a_min = a_min.min(t.a1);
-            }
-            let c = &mut self.coarse[idx];
-            c.sum_c = sum_c * COARSE_SLACK;
-            c.a_min = if a_min.is_finite() { a_min } else { 0.0 };
-        }
-        self.erfc_omega = Some(omega);
-        Ok(self)
+    /// Bytes [`Self::build`] keeps for a basis of `nsh` shells.
+    pub fn bytes_for(nsh: usize) -> usize {
+        packed_len(nsh).saturating_mul(std::mem::size_of::<Coarse>())
     }
 
     /// `Some(ω)` when the bounds are erfc-attenuated ([`PairBounds::attenuate_erfc`]).
@@ -493,11 +506,6 @@ impl PairBounds {
     /// Number of shells this was built for.
     pub fn nshells(&self) -> usize {
         self.nsh
-    }
-
-    /// Number of primitive-pair terms across all shell pairs (cost proxy).
-    pub fn nterms(&self) -> usize {
-        self.terms.len()
     }
 
     /// The bound's value at `R = 0` for pair `(s1, s2)` — an upper bound for
@@ -552,7 +560,7 @@ impl PairBounds {
     /// `R_c = max(0, d(M, box) - |AB|/2)`, with `d(M, box)` the EXACT distance
     /// from the pair midpoint to the box (0 when `M` is inside it).
     ///
-    /// Same validity argument as [`PairBounds::coarse_estimate_sphere`]: every
+    /// Same validity argument as [`CoarseBounds::coarse_estimate_sphere`]: every
     /// product centre `P_ij` lies on the segment `AB`, so
     /// `|P_ij - r| >= |M - r| - |AB|/2 >= d(M, box) - |AB|/2` for every `r` in
     /// the box, and every term of the bound is non-increasing in its `R`.
@@ -582,7 +590,7 @@ impl PairBounds {
     /// Anchored by `tests/cosx_screen_box_anchors.rs`: never underestimates
     /// inside its box, never exceeds ITS OWN CIRCUMSCRIBING sphere's value,
     /// degenerates to `total` less often than the centroid ball, and reproduces
-    /// [`PairBounds::coarse_estimate`] bitwise when `lo == hi`.
+    /// [`CoarseBounds::coarse_estimate`] bitwise when `lo == hi`.
     #[inline]
     pub fn coarse_estimate_box(&self, s1: usize, s2: usize, lo: &[f64; 3], hi: &[f64; 3]) -> f64 {
         let (s1, s2) = if s1 >= s2 { (s1, s2) } else { (s2, s1) };
@@ -597,7 +605,7 @@ impl PairBounds {
         c.at(rc, self.erfc_omega.is_some())
     }
 
-    /// DIAGNOSTIC twin of [`PairBounds::coarse_estimate_box`] with the pair
+    /// DIAGNOSTIC twin of [`CoarseBounds::coarse_estimate_box`] with the pair
     /// extent `|AB|/2` set to zero. Not a valid bound (it can underestimate);
     /// it exists only so a diagnostic can attribute a degenerate query to the
     /// REGION reaching the pair midpoint (still degenerate here) rather than
@@ -619,6 +627,76 @@ impl PairBounds {
         let dz = (c.mid[2] - hi[2]).max(lo[2] - c.mid[2]).max(0.0);
         let rc = (dx * dx + dy * dy + dz * dz).sqrt();
         c.at(rc, self.erfc_omega.is_some())
+    }
+}
+
+impl PairBounds {
+    /// Build the pair bounds for `prep`. Errors on `l > 4` (the shared
+    /// normalization table stops there, as does the MD kernel).
+    pub fn build(prep: &PreparedBasis) -> Result<Self, FerricError> {
+        Self::build_with(prep, false)
+    }
+
+    /// [`PairBounds::build`] for a basis whose contractions are NOT
+    /// unit-normalized: each is scaled by `s(c)^{-1/2}` first, as libint and
+    /// [`crate::md3c1e::Md3c1e::new_renormalized`] do. The bound must see the
+    /// coefficients the kernel uses: on raw contractions with `s(c) < 1` the
+    /// plain build would underestimate.
+    pub fn build_renormalized(prep: &PreparedBasis) -> Result<Self, FerricError> {
+        Self::build_with(prep, true)
+    }
+
+    fn build_with(prep: &PreparedBasis, renormalize: bool) -> Result<Self, FerricError> {
+        let sh = bound_shells(prep, renormalize)?;
+        let npair = packed_len(sh.len());
+        let mut term_start = Vec::with_capacity(npair + 1);
+        let mut terms = Vec::new();
+        let mut coarse = Vec::with_capacity(npair);
+        let mut pair = Vec::new();
+        for (s1, s2) in Triangle::Lower.pairs(sh.len()) {
+            term_start.push(terms.len() as u32);
+            coarse.push(pair_terms(&sh[s1], &sh[s2], &mut pair));
+            terms.extend_from_slice(&pair);
+        }
+        term_start.push(terms.len() as u32);
+        Ok(Self {
+            term_start,
+            terms,
+            coarse: CoarseBounds {
+                nsh: sh.len(),
+                coarse,
+                erfc_omega: None,
+            },
+        })
+    }
+
+    /// Bound the short-range kernel `erfc(ω|r - C|)/|r - C|` instead of
+    /// `1/|r - C|` (module doc, "Short-range (erfc) attenuation"): every
+    /// estimate becomes the min of the Coulomb one and the Gaussian-decaying
+    /// one, so it still never underestimates the erfc block and never exceeds
+    /// the Coulomb bound. Errors on a non-finite or non-positive ω, or when
+    /// already attenuated.
+    pub fn attenuate_erfc(mut self, omega: f64) -> Result<Self, FerricError> {
+        check_omega(omega)?;
+        if self.coarse.erfc_omega.is_some() {
+            return Err(FerricError::General(
+                "cosx_screen: pair bounds are already erfc-attenuated".into(),
+            ));
+        }
+        for (idx, c) in self.coarse.coarse.iter_mut().enumerate() {
+            let (lo, hi) = (
+                self.term_start[idx] as usize,
+                self.term_start[idx + 1] as usize,
+            );
+            attenuate_pair(&mut self.terms[lo..hi], c, omega);
+        }
+        self.coarse.erfc_omega = Some(omega);
+        Ok(self)
+    }
+
+    /// Number of primitive-pair terms across all shell pairs (cost proxy).
+    pub fn nterms(&self) -> usize {
+        self.terms.len()
     }
 
     /// `estimate(s1, s2, r) >= threshold`, evaluated cheaply: an O(1)

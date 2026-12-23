@@ -1211,8 +1211,12 @@ fn stability_rhf<'r>(
 /// itself — env fallback lives entirely in the unified resolver, so TOML can
 /// never be silently overridden by `FERRIC_OOC_BUDGET_GB` (it previously was).
 pub fn resolve_three_index_budget(config_bytes: usize) -> usize {
-    let explicit = (config_bytes != 0).then_some(config_bytes);
-    ferric_core::memory::resolve_budget_bytes(explicit)
+    ferric_core::memory::resolve_budget_bytes(set_three_index_budget(config_bytes))
+}
+
+/// [`RhfConfig::three_index_budget_bytes`] as a budget: `None` when unset (0).
+pub(crate) fn set_three_index_budget(config_bytes: usize) -> Option<usize> {
+    (config_bytes != 0).then_some(config_bytes)
 }
 
 /// Pure stall-detector arithmetic, extracted from the `solve_rhf` loop so it can

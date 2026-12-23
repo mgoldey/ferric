@@ -18,7 +18,7 @@ what `ccsd`, `ccsd(t)` and `eom-ccsd` run.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-cc/src/ccsd_closed_shell.rs::{ccsd_closed_shell,expand_amplitudes_to_spin_orbital,plan_ladder}`, `ferric-cc/src/ri_ladder.rs::ri_ladder_contract` |
+| Rust | `ferric-cc/src/ccsd_closed_shell.rs::{ccsd_closed_shell,expand_amplitudes_to_spin_orbital,plan_ladder}`, `ferric-tensors/src/contract/ladder.rs::ri_ladder_undressed_into` |
 | CLI | `method.kind = "ccsd"` (`examples/water-ccsd.toml`), `[cc] ladder` |
 | Python | `run_ccsd(ladder=)` |
 
@@ -201,9 +201,9 @@ with the spin-orbital `ccsd` on the same integrals and with PySCF
 | Step | Quantity | Cost | Function |
 |---|---|---|---|
 | 1 | RHF; $B^P_{ov}, B^P_{oo}, B^P_{vv}$ | $N_{\rm aux}N^2n$ | `build_b` |
-| 2 | chemist blocks $(oo|oo)$, $(ov|oo)$, $(ov|ov)$, $(oo|vv)$, $(ov|vo)$, $(ov|vv)$; $(ac|bd)$ only on the dense route | $N_{\rm aux}n_on_v^3$ | |
+| 2 | chemist blocks $(oo|oo)$, $(ov|oo)$, $(ov|ov)$, $(oo|vv)$, $(ov|vo)$, and $(ov|vv)$ (in memory, on disk, or rebuilt per panel); $(ac|bd)$ only on the dense route | $N_{\rm aux}n_on_v^3$ | |
 | 3 | per iteration: $F$, $L$ and $W$ intermediates (Eqs. 37–45) | $n_o^3n_v^3$ | |
-| 4 | the pp ladder $\sum_{cd}W_{abcd}\tau_{ij}^{cd}$ | $n_o^2n_v^4$ | `dense_ladder` or `ri_ladder_contract` |
+| 4 | the pp ladder $\sum_{cd}W_{abcd}\tau_{ij}^{cd}$ | $n_o^2n_v^4$ | `packed_dense_ladder` or `ri_ladder_undressed_into` |
 | 5 | $t \leftarrow r/(-\Delta)$, joint DIIS on $(t_1, t_2)$ | | `diis_step_two` |
 | 6 | energy; stop when it changes by less than $\min(\texttt{energy\_conv}, 10^{-9})$ | $n_o^2n_v^2$ | |
 
@@ -222,7 +222,9 @@ $$ Y'_{kbij} = \sum_{cd}(kc|bd)\,\tau_{ij}^{cd} = Y_{kbji}, \qquad
 Y_{kaij} = \sum_{cd}(kd|ac)\,\tau_{ij}^{cd}, $$
 
 so one $Y$ serves both, and the $t_1$ part of the ladder is
-$-x_{aijb} - x_{bjia}$ with $x_{aijb} = \sum_k Y_{kaij}t_k^b$:
+$-x_{aijb} - x_{bjia}$ with $x_{aijb} = \sum_k Y_{kaij}t_k^b$. The solver takes
+$Y$ from the pass over $(ov|vv)$ described below; written with the whole
+integral block in memory, the ladder is
 
 <!-- excerpt: ferric-cc/src/ccsd_closed_shell.rs::dense_ladder -->
 ```rust
@@ -231,7 +233,7 @@ $-x_{aijb} - x_{bjia}$ with $x_{aijb} = \sum_k Y_{kaij}t_k^b$:
     // Σ_k t1_kb Y_kaij at [a,i,j,b].
     let x1: ArrayD<f64> = einsum!("kaij,kb->aijb", &y, t1);
     drop(y);
-    crate::ri_ladder::packed_dense_ladder(c, tau, Some(&x1))
+    packed_dense_ladder(c, tau, Some(&x1))
 ```
 
 - The $t_1$ terms are reassociated. $\sum_{cd}(kd|ac)\tau_{ij}^{cd}$ is
@@ -271,8 +273,25 @@ the solver $\tau$ is pair-symmetric to round-off, and the result agrees with
 the unpacked contraction to $8\times10^{-17}$ Ha in the energy
 (`tests/cs_ccsd_packed_ladder.rs`).
 
-**The RI route.** The dressed RI factors make the $t_1$ terms part of the
-integral. Define the $t_1$-dressed block
+**One pass over $(ov|vv)$.** Six terms of an iteration contract the
+$n_on_v^3$ integrals $(kd|ac)$: the $t_1$ parts of $L_{ac}$, of the two ring
+intermediates and of the $t_2$ equation, the $\tau$ term of the $t_1$ equation,
+and $Y$. Because $(ac|$ is symmetric, one of the two virtuals of that pair can
+be called $a$ in all six so that $a$ is never summed. The integrals are stored
+by $a$, and one pass over panels of $a$ (`ovvv_store.rs`) gives every term;
+no sum crosses a panel edge. That is what lets the block live on scratch disk,
+at $8n_on_v^3$ bytes read per iteration, or be rebuilt panel by panel from
+$B^P_{ov}B^P_{vv}$, with the same bits as in memory.
+
+**The RI route.** `ri_ladder_undressed_into` rebuilds the packed $C^\pm$ rows
+of the bare $(ac|bd) = \sum_P B^P_{ac}B^P_{bd}$ for a block of the first index
+$a$ (pairs $b\ge a$ only), contracts them with $\tau^\pm$, and goes on to the
+next block. The $t_1$ terms come from $Y$, as on the dense route.
+
+**The $t_1$-dressed form.** The dressed RI factors can also absorb the $t_1$
+terms into the integral. The solver does not run this form; the tests use it
+(`ri_ladder_contract`) as an independent construction of the same ladder,
+because it needs no $(ov|vv)$ integrals. Define the $t_1$-dressed block
 $B^P_{x,bd} = -\sum_k B^P_{kd}t_k^b$. Substitute $(pq|rs) = \sum_P B^P_{pq}B^P_{rs}$
 into each term of $W_{abcd}$:
 
@@ -289,17 +308,16 @@ and add them:
 $$ W_{abcd} = \sum_P\big[(B_{vv}+B_x)^P_{ac}B^P_{vv,bd} + B^P_{vv,ac}B^P_{x,bd}\big] . $$
 
 There is no $B_xB_x$ term, which would be the absent $t_1^2$ piece. This is
-an exact rewriting over the same $B$, so the two routes agree to round-off.
-`ri_ladder_contract` rebuilds the packed $C^\pm$ rows of $W_{abcd}$ in
-panels of the first index $a$ (pairs $b\ge a$ only) and contracts each with
-$\tau^\pm$ before the next. Both routes contract the same algebra over the
-same $B$:
+an exact rewriting over the same $B$, so it agrees with both routes to
+round-off, at twice the integral work of the bare rows.
+
+The two routes contract the same algebra over the same $B$:
 
 | Route | Holds | Rebuilds per iteration |
 |---|---|---|
 | `dense` | the packed $C^\pm$ rows of $(ac|bd)$, $\tfrac12 n_v^3(n_v+1)$ elements, built one $a$ at a time from $B_{vv}$ | nothing; the $t_1$ terms are contracted with $\tau$ separately |
-| `ri` | $B_{vv}$ and $B_x = -\sum_k B_{ov,kd}t_k^b$, $N_{\rm aux}n_v^2$ each | the packed rows of $W_{abcd}$ in panels of at most $a_{\rm blk}\cdot n_v^3$, one rayon job per $a$ |
-| `auto` (default) | dense when its `MemoryPlan` fits the budget, otherwise RI | |
+| `ri` | $B_{vv}$, $N_{\rm aux}n_v^2$ | the packed rows of $(ac|bd)$ in blocks of at most $a_{\rm blk}\cdot n_v^3$ |
+| `auto` (default) | dense when its `MemoryPlan` fits the budget, with the DIIS history and $(ov|vv)$ on disk if need be; otherwise RI | |
 
 The term-by-term factorization is also in the module documentation of
 `ri_ladder.rs`. The route taken is printed (`ladder = dense (auto)`), logged
@@ -343,9 +361,10 @@ panels, and pays for it in time, since it rebuilds the integrals every
 iteration (measured numbers in `site/src/methods/cc.md`). `auto` takes the
 faster route whenever it fits.
 
-**Reproducibility.** Under `auto` the route depends on the memory budget,
-and without an explicit `[memory] budget_gb` that is 0.8 times the RAM
-available at start-up. The energy agrees to round-off either way; the time
+**Reproducibility.** Under `auto` the route depends on the numeric budget
+(section @sec:determinism-and-memory-memory-budget): the one that is set, else a
+fixed 8 GiB. Only a run whose free memory does not hold that route takes
+another, with a warning. The energy agrees to round-off either way; the time
 does not. Set `ladder` or the budget for reproducible timings. Both ladder
 routes are bit-identical at any thread count: each job owns its own packed
 rows and its own rows of $Z^\pm$, so nothing is reduced across threads.
@@ -372,6 +391,5 @@ rows and its own rows of $Z^\pm$, so nothing is reduced across threads.
 | Hirata, Podeszwa, Tobita and Bartlett, JCP 120, 2581 (2004), Eqs. 35–45 | the factorization the code transcribes |
 | `site/src/methods/cc.md`, "Particle-particle ladder: dense or RI" | measured memory and time of the two routes |
 
-**Known limits (2026-11-15).** Closed shell only; the RI route still holds
-the $n_on_v^3$ $(ia|bc)$ block, so it lowers the $n_v^4$ ceiling without
-removing every large tensor.
+**Known limits.** Closed shell only. The RI factors and about seventeen
+$n_o^2n_v^2$ tensors stay in memory on both routes.

@@ -132,6 +132,10 @@ impl Fixture {
     fn refusal_window_capacity(&self) -> usize {
         self.ao_bytes() + self.b_flat_bytes() / 2
     }
+    /// At a configured budget wider than the pool. The AO source is sized
+    /// beside `b_ov` from the budget, so at a budget equal to the pool it
+    /// packs and the two no longer overlap past the pool; with a wider budget
+    /// it stays unpacked, which is the overlap under test.
     fn run(&self) -> Result<f64, ferric_core::FerricError> {
         ri_mp2(
             &self.mol,
@@ -139,7 +143,7 @@ impl Fixture {
             &self.dfbs,
             Operator::coulomb(),
             &self.rhf,
-            &RiMp2Config::default(),
+            &RiMp2Config::default().with_memory_budget_bytes(64_000_000_000),
         )
         .map(|r| r.mp2_corr)
     }

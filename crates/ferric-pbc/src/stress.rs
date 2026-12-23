@@ -113,7 +113,7 @@ use crate::grad::{
 };
 use crate::hcore::{
     gvector_list_bytes, half_gvectors, hcore_pair_images, lr_gcut, sr_attraction_strain,
-    PeriodicHcore, PeriodicHcoreConfig, G_CHUNK_BYTES, ONE_E_ENGINE_PRECISION,
+    PeriodicHcore, PeriodicHcoreConfig, ONE_E_ENGINE_PRECISION,
 };
 use crate::lattice::Cell;
 use crate::pair_ft::{pair_ft_strain_chunked, PairFtStrainTerms};
@@ -842,7 +842,7 @@ fn ks_stress(
             ks.ao_threshold,
             StressDensity::Polarized(&da, &db),
             cfg.mutation,
-            &mut ledger,
+            &ledger,
         )?;
         let v_b = xs.v_b.take().ok_or_else(|| {
             FerricError::General(format!("{who}: the polarized XC pass returned no V_beta"))
@@ -875,7 +875,7 @@ fn ks_stress(
             ks.ao_threshold,
             StressDensity::Closed(&d),
             cfg.mutation,
-            &mut ledger,
+            &ledger,
         )?;
         let mut jm = Array2::<f64>::zeros((n, n));
         jk.build_j(&d, &mut jm)?;
@@ -1103,7 +1103,7 @@ fn assemble(
         gvector_list_bytes(cell, gcut_lr)?,
     )?;
     let gv_lr = half_gvectors(cell, gcut_lr)?;
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     let mut e_vlr = 0.0_f64;
     let mut s_vlr = ZERO3;
     let mut n_chunks = pair_ft_strain_chunked(
@@ -1400,7 +1400,7 @@ fn dense_eri_strain(
         gvector_list_bytes(cell, gcut)?,
     )?;
     let gv = half_gvectors(cell, gcut)?;
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     let mut s_acc = ZERO3;
     let mut e = 0.0_f64;
     let n_chunks = pair_ft_strain_chunked(
@@ -1524,8 +1524,12 @@ fn xc_stress(
     ao_threshold: f64,
     dens_in: StressDensity<'_>,
     mutation: Option<StressMutation>,
-    ledger: &mut Ledger,
+    ledger: &Ledger,
 ) -> Result<XcStress, FerricError> {
+    // A copy: the grid and the chunks are gone when this returns, and what the
+    // chunks reserve follows the thread count, so it must not narrow the
+    // caller's later G-vector chunks.
+    let ledger = &mut ledger.clone();
     let (xc_def, _) = resolve_periodic_functional(functional)?;
     let xc_pol = match dens_in {
         StressDensity::Closed(_) => None,

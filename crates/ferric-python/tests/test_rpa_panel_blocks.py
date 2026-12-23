@@ -99,3 +99,15 @@ def test_b_ov_built_from_the_ao_source(sys, tier, source):
 def test_b_ov_want(sys):
     w = ferric.BOvPanels.want(30, 12, 5)
     assert (w.rows, w.cols, w.panel_rows, w.recomputable) == (3, 150, 1, True)
+
+
+def test_channels_sum_into_one_dielectric(sys):
+    *_, b, eo, ev = sys
+    s = _scales(eo, ev)
+    b2, s2 = 0.5 * b[:, :8], s[:, :8]
+    ref = _eps(b, s) + _eps(b2, s2) - np.eye(len(b))
+    for width in (None, 5):
+        got = ferric.dielectrics_over_channels([(b, s), (b2, s2)], width)
+        np.testing.assert_allclose(got, ref, rtol=0, atol=1e-12 * np.abs(ref).max())
+    one = ferric.dielectrics_over_channels([(b, s)], 5)
+    assert np.array_equal(one, ferric.dielectrics_over_panels(b, s, 5))

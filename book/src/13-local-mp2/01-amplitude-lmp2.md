@@ -83,12 +83,12 @@ $F_{aa} + F_{bb} - f_{ii} - f_{jj} = \Delta_{ij}^{ab}$, and $R = 0$ gives back
 $t = -J/\Delta$ and the energy of equation (@eq:closed-shell-ri-mp2-3).
 
 The code applies $\mathcal A$ without ever forming it.
-`ferric-mp2/src/ragged.rs::matvec_indexed_into` runs a closure in parallel
+`ferric-mp2/src/ragged.rs::matvec_indexed_from` runs a closure in parallel
 over output pairs $p = (i,j)$. The closure body, copied unchanged,
 with the flop-count setup before it and the write into the output slot
 after it removed:
 
-<!-- excerpt: ferric-mp2/src/ragged.rs::matvec_indexed_into -->
+<!-- excerpt: ferric-mp2/src/ragged.rs::matvec_indexed_from -->
 ```rust
 let mut r = pb.fvv_aa.dot(&t[p_idx]);
 r += &t[p_idx].dot(&pb.fvv_bb);
@@ -355,12 +355,22 @@ of its directions are virtual. The code builds them in four operations:
    $P_{\mathrm{occ}} = C_{\mathrm{occ}}C_{\mathrm{occ}}^{\mathsf T}S$ over
    all $n_{\mathrm{occ}}$ occupied orbitals: $T_v = (1 - P_{\mathrm{occ}})\,T$.
 3. Orthonormalize $T_v$ canonically, keeping $n_{\mathrm{val}}$ columns.
-4. Boys-localize them.
+4. Boys-localize them: at most 200 Jacobi sweeps, and if those do not
+   converge, the Newton stage of section
+   @sec:amplitude-lmp2-lambda-boys-newton at $\lambda = 0$ from the last
+   sweep (`ferric-mp2/src/boys.rs::boys_localize_with`). The valence
+   virtuals of a $\pi$ system have the same soft directions as its
+   occupieds, on which the sweeps creep. The result is accepted only as a
+   maximum: a negative lowest curvature of $-H$ is a saddle, which is left
+   along that direction. Sweeps that converge are kept bit for bit.
 
-The count $n_{\mathrm{min}} - n_{\mathrm{occ}}$ uses an all-electron
-minimal basis, so it is wrong on an atom whose core is an ECP. The code
-refuses such a molecule (`refuse_ecp_atoms`) instead of counting core
-functions as valence virtuals.
+In $n_{\mathrm{min}} - n_{\mathrm{occ}}$ the core cancels: each core orbital
+is one minimal function and one occupied orbital. An ECP takes its
+$n_{\mathrm{core}}/2$ orbitals out of $n_{\mathrm{occ}}$, so the same
+closed subshells are left out of the minimal basis of that element
+(`ferric-mp2/src/lmp2_amplitude.rs::minimal_valence_shells`). HI with a
+28-electron ECP then has $14 - 13 = 1$ valence virtual, the σ*, where the
+all-electron minimal basis would give $28 - 13 = 15$.
 
 **Hard virtuals.** The remaining
 $n_{\mathrm{AO}} - n_{\mathrm{occ}} - n_{\mathrm{val}}$ virtuals carry
@@ -1549,7 +1559,13 @@ four reproduce canonical RI-MP2 to $4\times10^{-12}$ Ha.
   at $\varepsilon = 0$: the PCG vectors; the plan-free matvec is the
   smallest tier). Planes whose size depends on the pattern at
   $\varepsilon > 0$ are charged by the solvers when the pattern exists, so
-  a tight budget runs the cheaper tier and is not refused for them. A
+  a tight budget runs the cheaper tier and is not refused for them. The
+  PCG holds four amplitude-shaped vectors beside the pair blocks ($T$, the
+  residual, the search direction $p$ and $Ap$). When they do not fit the
+  budget, or `[memory] storage` is `"disk"` or `"recompute"`, all but $p$
+  go to scratch disk and are read a quarter at a time, which leaves two
+  vectors' worth in memory and gives the same bits
+  (`ferric-mp2/src/ragged.rs::pcg_tier`); `"memory"` keeps all four. A
   refusal names the tier, the bytes it needs and the budget. The check
   admits a run at exactly the minimum it reports
   (`crates/ferric-mp2/tests/local_memory_check.rs`,

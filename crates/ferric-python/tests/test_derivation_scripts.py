@@ -259,6 +259,24 @@ CASES = [
         ],
     ),
     (
+        "laplace_open_shell_sos_sympy.py",
+        15,
+        [
+            (
+                "return x[i] * y[a]",
+                "return x[i] / y[a]",
+                "FAIL [mixed-spin-factorization]",
+            ),
+            (
+                "off = 2.0 * np.tril(prod, -1).sum()",
+                "off = np.tril(prod, -1).sum()",
+                "FAIL [lower-triangle]",
+            ),
+            ("ymin = g0 + g1", "ymin = 2.0 * g0", "FAIL [range-enumerated]"),
+            ("ymax = w0 + w1", "ymax = 2.0 * w0", "FAIL [range-enumerated]"),
+        ],
+    ),
+    (
         "laplace_local_sympy.py",
         60,
         [
@@ -841,6 +859,21 @@ CASES = [
         ],
     ),
     (
+        "rohf_singles_sympy.py",
+        5,
+        [
+            ("GAP_SIGN = 1.0", "GAP_SIGN = -1.0", "FAIL [S2b]"),
+            ("SEMICANONICAL = True", "SEMICANONICAL = False", "FAIL [S2d]"),
+            ("K_WEIGHT = 1.0", "K_WEIGHT = 0.0", "FAIL [S2a]"),
+            ("CROSS = 0", "CROSS = 1", "FAIL [S1]"),
+            (
+                "MEAN_FIELD_FOLLOWS = False",
+                "MEAN_FIELD_FOLLOWS = True",
+                "FAIL [S3]",
+            ),
+        ],
+    ),
+    (
         "double_hybrid_sympy.py",
         5,
         [
@@ -1379,6 +1412,33 @@ CASES = [
         ],
     ),
     (
+        "terf_primitive_screen_sympy.py",
+        15,
+        [
+            (
+                "C_BATHTUB = 1.5 * (4.0",
+                "C_BATHTUB = 0.375 * (4.0",
+                "FAIL [bathtub]",
+            ),
+            (
+                "nxt = [shift * x for x in c] + [0.0]  # x -> x + shift",
+                "nxt = [0.0 * x for x in c] + [0.0]",
+                "FAIL [bound]",
+            ),
+            (
+                "m_scale = 1 if m == 0 else sp.sqrt(2)",
+                "m_scale = sp.sqrt(2)",
+                "FAIL [harmonics]",
+            ),
+            (
+                "terf = (sp.erf(w * (r - r0)) + sp.erf(w * (r + r0))) / 2",
+                "terf = (sp.erf(w * (r + r0)) - sp.erf(w * (r - r0))) / 2",
+                "FAIL [kernel]",
+            ),
+            ("cut = tau / n_triples", "cut = tau", "FAIL [total]"),
+        ],
+    ),
+    (
         "screening_bounds_sympy.py",
         15,
         [
@@ -1873,6 +1933,21 @@ CASES = [
                 "[[w[a, b, c, d] - w[a, b, d, c] for (c, d) in v_lt]",
                 "[[w[a, b, c, d] + w[a, b, d, c] for (c, d) in v_lt]",
                 "[FAIL] claim 8",
+            ),
+            (
+                "2.0 * x - x.transpose(1, 0, 2, 3)",
+                "2.0 * x - x",
+                "[FAIL] claim 9",
+            ),
+            (
+                "weight = 1.0 if i == j else 2.0",
+                "weight = 1.0",
+                "[FAIL] claim 10",
+            ),
+            (
+                "v = v - np.array([[g[j, a - a0, i, c]",
+                "v = v + np.array([[g[j, a - a0, i, c]",
+                "[FAIL] claim 11",
             ),
         ],
     ),

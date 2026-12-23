@@ -238,29 +238,24 @@ pub struct XcGeometry<'a> {
 }
 
 impl<'a> XcGeometry<'a> {
-    /// The AOs of each atom must be contiguous (they are, shell by shell).
+    /// Fails if `prep` was built for a molecule with a different atom count.
     pub fn new(mol: &'a Molecule, prep: &'a PreparedBasis) -> Result<Self, FerricError> {
-        let offsets = prep.shell_offsets();
-        let mut ao_atom = Vec::with_capacity(prep.nbasis());
-        for (sh, &atom) in prep.shell_to_atom().iter().enumerate() {
-            ao_atom.resize(ao_atom.len() + offsets[sh + 1] - offsets[sh], atom);
-        }
-        let mut ranges = vec![(usize::MAX, 0usize); mol.atoms.len()];
-        for (mu, &a) in ao_atom.iter().enumerate() {
-            let r = &mut ranges[a];
-            if r.0 == usize::MAX {
-                r.0 = mu;
-            } else if r.1 != mu {
-                return Err(FerricError::General(
-                    "fixed-grid XC derivatives need the AOs of each atom to be contiguous".into(),
-                ));
-            }
-            r.1 = mu + 1;
+        let ranges: Vec<(usize, usize)> = prep
+            .atom_ao_ranges()
+            .into_iter()
+            .map(|r| (r.start, r.end))
+            .collect();
+        if ranges.len() != mol.atoms.len() {
+            return Err(FerricError::General(format!(
+                "fixed-grid XC derivatives: the basis has {} atoms, the molecule {}",
+                ranges.len(),
+                mol.atoms.len()
+            )));
         }
         Ok(XcGeometry {
             mol,
             bs: prep.basis_set(),
-            ao_atom,
+            ao_atom: prep.ao_to_atom(),
             ranges,
         })
     }
@@ -1730,7 +1725,13 @@ pub fn solve_rks_fixed_grid_dfjk(
         )),
     };
     let k: Box<dyn KBuilder + '_> = match k_dfbs {
-        Some(aux) => Box::new(crate::df_k::DfK::new(op, prep, aux, budget)?),
+        Some(aux) => Box::new(crate::df_k::DfK::new_with_precision(
+            op,
+            prep,
+            aux,
+            crate::fock_assembly::JkBudget::new(budget, config.three_index_budget_bytes),
+            crate::df_k::RiKPrecision::F64,
+        )?),
         None => Box::new(crate::direct_k::DirectK::new(
             ctx,
             prep,

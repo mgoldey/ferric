@@ -1,399 +1,192 @@
-//! DLPNO-LinLCCD(hh) — **a closed amplitude iteration in per-pair PNO bases.**
+//! DLPNO-LinLCCD(hh): a closed amplitude iteration in per-pair PNO bases.
 //!
-//! This is the thing [`crate::dlpno_ccsd_kernel`] explicitly did not do. That
-//! module's "Stage D" — a residual and an iteration that never leave the
-//! per-pair virtual spaces — was left undone for two named reasons: CCSD's
-//! singles channel has no pair-shaped home, and its `ovvv`/`vvvv` blocks are the
-//! engineering bulk of a production DLPNO code.
-//!
-//! **Neither reason applies to LinLCCD(hh)**, and that is the whole argument for
-//! this module. Read [`crate::linlccd`]'s residual: for
-//! [`LadderVariant::Hh`](crate::linlccd::LadderVariant::Hh) it is three lines.
+//! The hh-only LinLCCD equations of a closed shell, in spatial orbitals, are
+//! one linear equation per occupied pair whose virtual labels `a, b` are
+//! spectators (`book/src/16-coupled-cluster/05-linlccd.md`):
 //!
 //! ```text
-//!   R = <ij||ab>  +  ½ Σ_kl <kl||ij> t[k,l,a,b]        (the hh ladder)
-//!   t_new = R / D                                      (Jacobi)
+//!   (e_i + e_j − e_a − e_b) t_ij^ab = (ia|jb) + Σ_kl (ik|jl) t_kl^ab
 //! ```
 //!
-//! No `t1`. No `tau`. No `ovvv`. No `vvvv` — the block is never even built. The
-//! equation is **linear in T2**, and the only virtual-index structure it has is
-//! `[a,b]` carried untouched from `t` to `R`. So every quantity in the iteration
-//! is *pair-shaped*, which is exactly the shape
-//! [`crate::dlpno_ccsd_kernel`] established stays compressed end-to-end.
-//!
-//! # The one contraction, and its S-insertion
-//!
-//! The hh ladder couples occupied pair `(k,l)` to occupied pair `(i,j)` through
-//! `<kl||ij>`, summing nothing over virtuals — the virtual labels `a,b` are
-//! spectators. In a per-pair basis those spectators live in *different* spaces on
-//! the two sides, so the amplitude must be converted from `(k,l)`'s PNOs into
-//! `(i,j)`'s by the pair-pair overlap `S^{ij,kl} = Q_ijᵀ Q_kl`:
+//! No singles, no `ovvv`, no `vvvv`: everything in the iteration is
+//! pair-shaped. In the semicanonical PNO basis `Q_ij` of each pair the ladder
+//! couples pairs through the overlap `S^{ij,kl} = Q_ijᵀ Q_kl`:
 //!
 //! ```text
-//!   R̃^{ij}[ã,b̃] = ṽ^{ij}[ã,b̃] + ½ Σ_kl <kl||ij> · ( S^{ij,kl} t̃^{kl} (S^{ij,kl})ᵀ )[ã,b̃]
+//!   D̃^ij t̃^ij = Ṽ^ij + Σ_kl (ik|jl) S^{ij,kl} t̃^kl S^{ij,kl}ᵀ
 //! ```
 //!
-//! This is the same conversion [`crate::dlpno_ccsd_kernel::pno_loo_t2_term`]
-//! performs — a `t2`-shaped output driven by an occupied-space matrix — and it is
-//! structurally identical to the `pno_woooo`-style pattern that module solved. The
-//! derivation is the resolution of identity between two pairs' virtual spaces:
-//! writing `t[k,l,a,b] = Σ_ãb̃ Q_kl[a,ã] t̃^{kl}[ã,b̃] Q_kl[b,b̃]` and projecting the
-//! result onto `Q_ij`, the `a` sum gives `Σ_a Q_ij[a,ã] Q_kl[a,c̃] = S^{ij,kl}[ã,c̃]`.
+//! Pairs are stored once, `i ≤ j`. The closed-shell symmetry
+//! `t_lk^ab = t_kl^ba` makes the other orientation the transpose, so an
+//! unordered pair `kl` contributes
+//! `S [ (ik|jl) t̃ + (il|jk) t̃ᵀ ] Sᵀ`. At `t_cut_pno = 0` every `Q` is
+//! orthogonal, `S` is orthogonal, and the equations are the exact ones in a
+//! rotated basis. Derivation and proof script:
+//! `book/src/16-coupled-cluster/07-local-cc.md#local-cc-dlpno-linlccd-hh`.
 //!
-//! At `t_cut_pno = 0` every `Q` is square orthogonal, so every `S` is orthogonal
-//! and the insertion collapses to the dense contraction. That is the exactness
-//! contract, and it is pinned at every stage below.
+//! # Memory
 //!
-//! # Spin orbitals
+//! No `o²v²` array exists. The dressed factor `B(P|ia)` is on the tensor store
+//! ([`ferric_mp2::ov_pairs`]); each worker forms the integrals of one `i`
+//! (`o·v²`), and per pair keeps only the PNO transform (`v·npno`) and the
+//! rotated integrals (`npno²`). The iteration holds three vectors of
+//! `Σ npno²` (integrals, amplitudes, new amplitudes), the DIIS history and the
+//! overlap cache `S^{ij,kl}` (`(Σ npno)²`), the largest object of the method;
+//! the last two leave memory by the budget and the storage policy, with the
+//! same bits.
 //!
-//! [`crate::linlccd`] is a **spin-orbital** method: `no2 = 2·no`, `nv2 = 2·nv`,
-//! even index = α, odd = β. The PNO machinery in
-//! [`crate::dlpno_ccsd_virtual`] is written against a generic
-//! `(nocc, nvir, eps_vir)` and is agnostic to what those indices *mean*, so it is
-//! used here over the **spin-orbital** indices directly: `nvir = nv2`, `eps_vir`
-//! the spin-orbital virtual energies, and [`ferric_mp2::pair_domains::PairDomains`] built over `no2`
-//! occupied spin orbitals whose centers are the spatial centers duplicated.
+//! # The pair density is the closed-shell one
 //!
-//! That choice is deliberate and is what makes the amplitude blocks map 1:1 onto
-//! `t[i,j,:,:]` with no re-indexing. It also means the antisymmetry
-//! `t[i,j,a,b] = −t[i,j,b,a] = −t[j,i,a,b]` is the structural identity in play —
-//! **not** the closed-shell `t[i,j,a,b] = t[j,i,b,a]` that
-//! [`crate::dlpno_ccsd_virtual::t2_from_pno`] assumes. So this module does its own
-//! per-pair transforms rather than reusing `t2_to_pno`/`t2_from_pno`, whose mirror
-//! convention is wrong for a spin-orbital tensor. Reusing them would have been a
-//! plausible-but-wrong energy; see [`crate::dlpno_linlccd::so_t2_to_pno`].
-//!
-//! # Staging
-//!
-//! | Stage | What | Exactness test |
-//! |-------|------|----------------|
-//! | 1 | [`crate::dlpno_linlccd::pno_hh_ladder`] — the hh ladder with `S` inserted | `tests::stage1_hh_ladder_is_exact_at_zero_truncation` |
-//! | 2 | [`crate::dlpno_linlccd::dlpno_linlccd_hh`] — a **CLOSED iteration** | `tests::stage2_closed_iteration_reproduces_dense_water_sto3g` |
-//! | 3 | [`crate::dlpno_linlccd::HhFlopCount`] — structural cost as a function of `npno` | `tests::stage3_cost_strictly_decreases_with_truncation` |
-//!
-//! # SEMICANONICALIZATION
-//!
-//! Jacobi denominators use [`crate::dlpno_ccsd_virtual::PairPno::eps`] — the eigenvalues of `Q ᵀ diag(ε_v) Q`
-//! — via [`crate::dlpno_ccsd_kernel::pno_denominators`]. The diagonal-only
-//! shortcut `f_aa = Σ_c Q_ca² ε_c` is a MEASURED 0.117 Ha error in the DLPNO-MP2
-//! sibling and is not available here.
-//!
-//! # No wall clock
-//!
-//! Cost is claimed **structurally**: [`crate::dlpno_linlccd::HhFlopCount`] is a pure function of the
-//! per-pair `npno`, performs no arithmetic, and its dense column uses the same
-//! pair list so the ratio isolates *virtual* truncation. It also reports the
-//! **transform overhead** separately, because for the DLPNO-(T) sibling the
-//! transform cost more than the kernel it saved.
+//! PNOs diagonalize `T Tᵀ + Tᵀ T` of the spatial MP2 amplitudes of the pair
+//! ([`ferric_mp2::local_pno::pno_for_pair`]), so `t_cut_pno` means the same as
+//! in the other local methods of the crate. The Jacobi denominators use the
+//! eigenvalues of `Qᵀ diag(ε_v) Q`; its diagonal alone is a measured 0.117 Ha
+//! error in the DLPNO-MP2 sibling.
 
-use crate::dlpno_ccsd_kernel::{pno_denominators, PairIndex, PairOverlaps};
+use crate::dlpno_ccsd_kernel::PairOverlaps;
 use crate::dlpno_ccsd_virtual::{PairPno, PairPnoBasis};
 use crate::linlccd::LadderVariant;
 use crate::{CcConfig, CcResult};
+use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
 use ferric_core::mol::Molecule;
+use ferric_core::worker_width::{tile_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::DressedRi;
-use ferric_mp2::pair_domains::{complete_pair_domains, PairDomains};
-use ferric_mp2::spinorbital::{asym_oovv, asym_same, ri_b};
+use ferric_mp2::local_memory::decide_local_stores;
+use ferric_mp2::local_pno::{check_t_cut_pno, pno_for_pair};
+use ferric_mp2::ov_pairs::{ov_pair_blocks, OvPairBlocks};
+use ferric_mp2::pair_domains::{complete_pair_domains, PairDomains, PairIndex};
 use ferric_scf::ScfResult;
-use ferric_tensors::{einsum, Axis};
-use ndarray::{Array2, Array4, ArrayD};
+use ferric_tensors::store::{Tier, VecHistory};
+use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 // =====================================================================
-// Spin-orbital amplitude <-> PNO transforms
+// The hh ladder in the PNO basis
 // =====================================================================
-//
-// These are the spin-orbital analogues of `dlpno_ccsd_virtual::t2_to_pno` /
-// `t2_from_pno`.
-//
-// MEASURED, on a valid antisymmetric spin-orbital tensor: the DOUBLE mirror
-// `t[j,i,b,a]` is the same in both conventions, because spin-orbital `t` is
-// antisymmetric SEPARATELY in the occupied and the virtual pair:
-//
-//   t[j,i,a,b] = -t[i,j,a,b]      (occupied swap)
-//   t[i,j,b,a] = -t[i,j,a,b]      (virtual swap)
-//   t[j,i,b,a] = +t[i,j,a,b]      (BOTH — the two minus signs cancel)
-//
-// So `dlpno_ccsd_virtual::t2_from_pno`'s `t2[j,i,b,a] = +t2[i,j,a,b]` fill is
-// numerically CORRECT for a spin-orbital tensor too. An earlier version of this
-// module wrote a minus there on the reasoning that "spin orbitals are
-// antisymmetric", and every mirror block came back at exactly 2x its own
-// magnitude with the wrong sign (MEASURED: dev 5.2e-1 against scale 2.6e-1 on a
-// no2=4/nv2=4 probe, i.e. -x vs +x). The blocks stored as (i,j) with i<=j were
-// simultaneously exact to 3.3e-16, which is precisely the failure signature that
-// would have produced a plausible-but-wrong energy had the residual not been
-// compared elementwise.
-//
-// These helpers therefore exist NOT because the sign differs but because the
-// SHAPE contract does: `t2_from_pno` is documented against closed-shell spatial
-// amplitudes, and relying on a coincidence of conventions across two methods
-// with different physics is exactly the kind of implicit coupling that breaks
-// silently when either side is edited. `so_t2_from_pno` states the spin-orbital
-// derivation in its own right and `stage1_mirror_convention_is_derived` pins it.
 
-/// Rotate a spin-orbital `t[i,j,a,b]` into the per-pair PNO bases.
-///
-/// Returns one `(npno × npno)` block per pair in [`PairPnoBasis::pairs`] order:
-/// `t̃^{ij} = Q̃_ijᵀ t[i,j,:,:] Q̃_ij`. Occupied indices here are **spin
-/// orbitals**, so `basis` must have been built over `no2` of them.
-///
-/// # Errors
-///
-/// [`FerricError::General`] when the virtual dimensions disagree with
-/// `basis.nvir` or a pair index is out of range.
-pub fn so_t2_to_pno(
-    t: &Array4<f64>,
-    basis: &PairPnoBasis,
-) -> Result<Vec<Array2<f64>>, FerricError> {
-    let (no_i, no_j, nv_a, nv_b) = t.dim();
-    if nv_a != basis.nvir || nv_b != basis.nvir {
-        return Err(FerricError::General(format!(
-            "so_t2_to_pno: virtual dims ({nv_a}, {nv_b}) disagree with nvir = {}",
-            basis.nvir
-        )));
-    }
-    let mut out = Vec::with_capacity(basis.pairs.len());
+/// Start of each pair's `npno × npno` block in a packed pair vector, in
+/// [`PairPnoBasis::pairs`] order, with the total length last.
+pub fn pair_offsets(basis: &PairPnoBasis) -> Vec<usize> {
+    let mut off = Vec::with_capacity(basis.pairs.len() + 1);
+    off.push(0usize);
     for p in &basis.pairs {
-        let (i, j) = p.ij;
-        if i >= no_i || j >= no_j {
-            return Err(FerricError::General(format!(
-                "so_t2_to_pno: pair ({i},{j}) out of range for occupied dims ({no_i}, {no_j})"
-            )));
-        }
-        let blk = t.slice(ndarray::s![i, j, .., ..]).to_owned();
-        out.push(p.transform.t().dot(&blk).dot(&p.transform));
+        off.push(off[off.len() - 1] + p.transform.ncols().pow(2));
     }
-    Ok(out)
+    off
 }
 
-/// Back-transform per-pair PNO blocks into a dense spin-orbital `t[i,j,a,b]`.
+/// `woo[i·no + k, j·no + l] = (ik|jl)` from the dressed `B(P|ij)` as
+/// `(naux, no²)`: the operand layout of [`pno_hh_ladder`].
+pub fn hh_integrals(b_oo: &Array2<f64>) -> Array2<f64> {
+    b_oo.t().dot(b_oo)
+}
+
+/// The hh ladder `x̃^ij = Σ_kl (ik|jl) S^{ij,kl} t̃^kl S^{ij,kl}ᵀ` over the
+/// ordered pairs `kl` of the basis, `t` and `out` packed as [`pair_offsets`]
+/// says. The virtual indices never leave the PNO spaces. Pairs absent from
+/// `basis` contribute zero.
 ///
-/// The inverse of [`so_t2_to_pno`] only when nothing was truncated.
-///
-/// The `(j,i)` mirror is filled with `t[j,i,b,a] = +t[i,j,a,b]`: spin-orbital `t`
-/// is antisymmetric separately in the occupied and the virtual pair, so swapping
-/// BOTH applies two minus signs that cancel. Writing a minus here — the naive
-/// reading of "spin orbitals are antisymmetric" — puts every mirror block in at
-/// twice its magnitude with the wrong sign; see the module-level note for the
-/// measured signature.
+/// One wide GEMM `Y Zᵀ` per output pair, `Y = [S (ik|jl) t̃ + ...]_kl` and
+/// `Z = [S]_kl` side by side, its operands filled block by block in parallel;
+/// one block row `S^{ij,·}` of the overlap cache is read at a time.
 ///
 /// # Errors
 ///
-/// [`FerricError::General`] on block-count or block-shape disagreement.
-pub fn so_t2_from_pno(
-    blocks: &[Array2<f64>],
-    basis: &PairPnoBasis,
-    no2: usize,
-) -> Result<Array4<f64>, FerricError> {
-    if blocks.len() != basis.pairs.len() {
-        return Err(FerricError::General(format!(
-            "so_t2_from_pno: got {} blocks for {} pairs",
-            blocks.len(),
-            basis.pairs.len()
-        )));
-    }
-    let nvir = basis.nvir;
-    let mut t = Array4::<f64>::zeros((no2, no2, nvir, nvir));
-    for (p, blk) in basis.pairs.iter().zip(blocks.iter()) {
-        let (i, j) = p.ij;
-        let npno = p.transform.ncols();
-        if blk.dim() != (npno, npno) {
-            return Err(FerricError::General(format!(
-                "so_t2_from_pno: block for pair ({i},{j}) is {:?}, expected ({npno}, {npno})",
-                blk.dim()
-            )));
-        }
-        if i >= no2 || j >= no2 {
-            return Err(FerricError::General(format!(
-                "so_t2_from_pno: pair ({i},{j}) out of range for no2 = {no2}"
-            )));
-        }
-        let dense = p.transform.dot(blk).dot(&p.transform.t());
-        for a in 0..nvir {
-            for b in 0..nvir {
-                t[[i, j, a, b]] = dense[(a, b)];
-                // Occupied swap AND virtual swap: two sign flips that cancel.
-                t[[j, i, b, a]] = dense[(a, b)];
-            }
-        }
-    }
-    Ok(t)
-}
-
-/// `t̃^{(x,y)}` for the requested orientation of a stored pair block.
-///
-/// `basis.pairs` holds each pair once as `(i,j)` with `i <= j`; the hh ladder
-/// runs over the full `no2²` grid and asks for both orientations.
-///
-/// The virtual labels `a,b` are **spectators** in the hh ladder — they are
-/// carried untouched from `t` to the output — so the requested `(l,k)` block is
-/// the occupied swap ALONE:
-///
-/// ```text
-///   t[l,k,a,b] = −t[k,l,a,b]        (NO transpose: a,b keep their slots)
-/// ```
-///
-/// Writing `−blocks[p].t()` here instead would additionally swap the virtuals,
-/// which is a *different* tensor and, because the double swap is the identity,
-/// silently equals `+blocks[p]` — i.e. it drops the sign entirely. Both the
-/// transpose and the sign have to be right, and they are not independent.
-///
-/// Note this holds in the PNO basis because both orientations share `Q`, so
-/// `Q ᵀ(−X)Q = −(Q ᵀXQ)`.
-fn so_oriented_amp(
-    blocks: &[Array2<f64>],
-    basis: &PairPnoBasis,
-    p: usize,
-    x: usize,
-) -> Array2<f64> {
-    let (i, j) = basis.pairs[p].ij;
-    if x == i || i == j {
-        blocks[p].clone()
-    } else {
-        -&blocks[p]
-    }
-}
-
-// =====================================================================
-// STAGE 1 — the hh ladder in the PNO basis
-// =====================================================================
-
-/// The hh ladder `x[i,j,ã,b̃] = Σ_{kl} <kl||ij> · t[k,l,a,b]`, evaluated entirely
-/// in per-pair PNO bases and returned **pair-shaped**.
-///
-/// This is the whole kernel of LinLCCD(hh). The dense original is
-/// `einsum!("klij,klab->ijab", oooo, t)`. Here it becomes, per retained pair
-/// `(i,j)`:
-///
-/// ```text
-///   x̃^{ij} = Σ_{kl} <kl||ij> · S^{ij,kl} t̃^{kl} (S^{ij,kl})ᵀ
-/// ```
-///
-/// The virtual indices never leave the PNO spaces and never touch `nvir` — the
-/// output is `npno²` per pair, not `nv2²`. That is the structural difference from
-/// [`crate::dlpno_ccsd_kernel::pno_fvv_direct`] and friends, whose free virtual
-/// indices forced a canonical-basis assembly.
-///
-/// `oooo` is the antisymmetrized spin-orbital `<kl||ij>` at `[k,l,i,j]`, exactly
-/// as [`crate::linlccd`] builds it. Pairs absent from `basis` contribute zero,
-/// matching the screened-amplitude convention.
-///
-/// # Errors
-///
-/// [`FerricError::General`] on block-count or `oooo`-dimension disagreement.
+/// [`FerricError::General`] on a wrong `t`/`out` length or `woo` shape; IO
+/// errors of the overlap cache.
 pub fn pno_hh_ladder(
-    t_pno: &[Array2<f64>],
-    oooo: &ArrayD<f64>,
+    t: &[f64],
+    woo: &Array2<f64>,
     basis: &PairPnoBasis,
     overlaps: &PairOverlaps,
-    index: &PairIndex,
-) -> Result<Vec<Array2<f64>>, FerricError> {
-    if t_pno.len() != basis.pairs.len() {
+    out: &mut [f64],
+) -> Result<(), FerricError> {
+    pno_hh_ladder_at_width(t, woo, basis, overlaps, out, WorkerWidth::UNBOUNDED)
+}
+
+/// [`pno_hh_ladder`] with at most `width` pairs' amplitude scratch live.
+fn pno_hh_ladder_at_width(
+    t: &[f64],
+    woo: &Array2<f64>,
+    basis: &PairPnoBasis,
+    overlaps: &PairOverlaps,
+    out: &mut [f64],
+    width: WorkerWidth,
+) -> Result<(), FerricError> {
+    let off = pair_offsets(basis);
+    let dim = off[off.len() - 1];
+    if t.len() != dim || out.len() != dim || overlaps.n_pairs() != basis.pairs.len() {
         return Err(FerricError::General(format!(
-            "pno_hh_ladder: got {} amplitude blocks for {} pairs",
-            t_pno.len(),
+            "pno_hh_ladder: vectors of {} and {} elements and overlaps of {} pairs for a basis \
+             of {} pairs and {dim} elements",
+            t.len(),
+            out.len(),
+            overlaps.n_pairs(),
             basis.pairs.len()
         )));
     }
-    let no2 = index.nocc();
-    if oooo.ndim() != 4 || oooo.shape().iter().any(|&d| d != no2) {
+    let no = basis.pairs.iter().map(|p| p.ij.1 + 1).max().unwrap_or(0);
+    let nocc = (woo.nrows() as f64).sqrt().round() as usize;
+    if woo.nrows() != woo.ncols() || nocc * nocc != woo.nrows() || nocc < no {
         return Err(FerricError::General(format!(
-            "pno_hh_ladder: oooo is {:?}, expected all dims = {no2}",
-            oooo.shape()
+            "pno_hh_ladder: (ik|jl) is {:?}, expected (no², no²) with no >= {no}",
+            woo.dim()
         )));
     }
-
-    // One block row S^{ij,·} per output pair, in pair order: the overlap
-    // cache's panel, streamed (with read-ahead) when it lives on disk.
-    //
-    // Per output pair the sum over (k,l) is ONE wide GEMM:
-    // x = Σ_kl (v_kl S_kl T_kl) S_klᵀ = Y·Zᵀ, with Y = [v_kl S_kl T_kl]_kl and
-    // Z = [S_kl]_kl laid side by side (inner dimension Σ npno_kl over the
-    // contributing kl). Only the (npno_ij × npno_kl × npno_kl) products S·T
-    // stay per kl; their sum is the GEMM.
-    let mut out = Vec::with_capacity(basis.pairs.len());
+    let npno: Vec<usize> = basis.pairs.iter().map(|p| p.transform.ncols()).collect();
+    let total: usize = npno.iter().sum();
+    let widest = npno.iter().copied().max().unwrap_or(0);
+    // Yᵀ and Zᵀ, whose blocks are whole rows.
+    let mut yt = vec![0.0f64; total * widest];
+    let mut zt = vec![0.0f64; total * widest];
     overlaps.for_each_block_row(|p_ij, s_row| {
-        let pair = &basis.pairs[p_ij];
-        let (i, j) = pair.ij;
-        let npno = pair.transform.ncols();
-        let mut terms: Vec<(usize, usize, f64)> = Vec::new();
-        for k in 0..no2 {
-            for l in 0..no2 {
-                let v = oooo[[k, l, i, j]];
-                if v == 0.0 {
-                    continue;
-                }
-                if let Some(p_kl) = index.get(k, l) {
-                    terms.push((k, p_kl, v));
-                }
-            }
+        let (i, j) = basis.pairs[p_ij].ij;
+        let m = npno[p_ij];
+        let mut jobs = Vec::with_capacity(npno.len());
+        let (mut y, mut z) = (&mut yt[..total * m], &mut zt[..total * m]);
+        for (q, &n) in npno.iter().enumerate() {
+            let (yq, yr) = std::mem::take(&mut y).split_at_mut(n * m);
+            let (zq, zr) = std::mem::take(&mut z).split_at_mut(n * m);
+            jobs.push((q, yq, zq));
+            (y, z) = (yr, zr);
         }
-        let width: usize = terms
-            .iter()
-            .map(|&(_, p_kl, _)| basis.pairs[p_kl].transform.ncols())
-            .sum();
-        let mut y = Array2::<f64>::zeros((npno, width));
-        let mut z = Array2::<f64>::zeros((npno, width));
-        let mut c0 = 0;
-        for &(k, p_kl, v) in &terms {
-            let s = s_row.get(p_kl);
-            let w = s.ncols();
-            let t = so_oriented_amp(t_pno, basis, p_kl, k);
-            ndarray::linalg::general_mat_mul(
-                v,
-                &s,
-                &t,
-                0.0,
-                &mut y.slice_mut(ndarray::s![.., c0..c0 + w]),
-            );
-            z.slice_mut(ndarray::s![.., c0..c0 + w]).assign(&s);
-            c0 += w;
-        }
-        out.push(y.dot(&z.t()));
+        let wave = width.wave_len("DLPNO hh ladder pairs", jobs.len());
+        let fill = |_: &mut (), (q, yq, zq): (usize, &mut [f64], &mut [f64])| {
+            let n = npno[q];
+            let (k, l) = basis.pairs[q].ij;
+            let direct = woo[(i * nocc + k, j * nocc + l)];
+            let swapped = if k == l {
+                0.0
+            } else {
+                woo[(i * nocc + l, j * nocc + k)]
+            };
+            let tq = &t[off[q]..off[q + 1]];
+            // Xᵀ of X = (ik|jl) t̃ + (il|jk) t̃ᵀ.
+            let xt = Array2::from_shape_fn((n, n), |(c, d)| {
+                direct * tq[d * n + c] + swapped * tq[c * n + d]
+            });
+            let sq = s_row.get(q);
+            let mut yq = ArrayViewMut2::from_shape((n, m), yq).expect("block shape");
+            ndarray::linalg::general_mat_mul(1.0, &xt, &sq.t(), 0.0, &mut yq);
+            ArrayViewMut2::from_shape((n, m), zq)
+                .expect("block shape")
+                .assign(&sq.t());
+            Ok::<(), FerricError>(())
+        };
+        tile_waves(jobs, wave, || (), fill)?;
+        let y = ArrayView2::from_shape((total, m), &yt[..total * m]).expect("operand shape");
+        let z = ArrayView2::from_shape((total, m), &zt[..total * m]).expect("operand shape");
+        let mut x = ArrayViewMut2::from_shape((m, m), &mut out[off[p_ij]..off[p_ij + 1]])
+            .expect("block shape");
+        ndarray::linalg::general_mat_mul(1.0, &y.t(), &z, 0.0, &mut x);
         Ok(())
-    })?;
-    Ok(out)
-}
-
-/// Dense oracle for [`pno_hh_ladder`]: `Σ_{kl} <kl||ij> t[k,l,a,b]`.
-///
-/// Written as explicit loops rather than `einsum!` so the index convention cannot
-/// drift between oracle and implementation. This is exactly what
-/// [`crate::linlccd`] runs as `einsum!("klij,klab->ijab", oooo, &t_t)`.
-pub fn dense_hh_ladder(oooo: &ArrayD<f64>, t: &Array4<f64>) -> Result<Array4<f64>, FerricError> {
-    let no2 = oooo.shape()[0];
-    let (t_i, t_j, nv2, nv_b) = t.dim();
-    if t_i != no2 || t_j != no2 || nv2 != nv_b {
-        return Err(FerricError::General(format!(
-            "dense_hh_ladder: t is {:?}, expected ({no2}, {no2}, nv, nv)",
-            t.dim()
-        )));
-    }
-    let mut x = Array4::<f64>::zeros((no2, no2, nv2, nv2));
-    for i in 0..no2 {
-        for j in 0..no2 {
-            for k in 0..no2 {
-                for l in 0..no2 {
-                    let v = oooo[[k, l, i, j]];
-                    if v == 0.0 {
-                        continue;
-                    }
-                    for a in 0..nv2 {
-                        for b in 0..nv2 {
-                            x[[i, j, a, b]] += v * t[[k, l, a, b]];
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Ok(x)
+    })
 }
 
 // =====================================================================
-// STAGE 2 — the CLOSED iteration
+// The closed iteration
 // =====================================================================
 
 /// What a converged DLPNO-LinLCCD(hh) run reports, beyond the energy.
@@ -406,49 +199,162 @@ pub struct DlpnoLinlccdResult {
     pub iterations: usize,
     /// Whether the energy-change criterion was met.
     pub converged: bool,
-    /// Fraction of virtuals retained, `Σ npno / (n_pairs · nv2)`.
+    /// Fraction of virtuals retained, `Σ npno / (n_pairs · nv)`.
     pub virtual_retention: f64,
-    /// Structural cost counts — no timings.
+    /// Structural cost counts, no timings.
     pub flops: HhFlopCount,
-    /// `max |S Sᵀ − 1|` over all pair-pair overlaps: the ONLY approximation the
+    /// `max |S Sᵀ − 1|` over all pair-pair overlaps: the only approximation the
     /// S-insertion introduces, and zero to round-off at `t_cut_pno = 0`.
     pub max_nonorthogonality: f64,
     /// Where the `S^{P,Q}` overlap cache lived: in memory, or on scratch disk or
-    /// recomputed per block row because the budget left by the setup could not
-    /// hold it. The energy is bitwise the same on every tier.
-    pub overlaps_tier: ferric_tensors::store::Tier,
+    /// recomputed per block row. The energy is bitwise the same on every tier.
+    pub overlaps_tier: Tier,
 }
 
-/// **THE PRIZE: a closed DLPNO iteration.**
+/// The per-pair basis and rotated integrals, and `(ik|jl)`.
+struct PairSetup {
+    basis: PairPnoBasis,
+    /// `Ṽ^ij`, packed as [`pair_offsets`].
+    v: Vec<f64>,
+    woo: Array2<f64>,
+}
+
+/// The orbital spaces of one run.
+struct Spaces {
+    c_occ: Array2<f64>,
+    c_vir: Array2<f64>,
+    e_occ: Vec<f64>,
+    e_vir: Vec<f64>,
+}
+
+/// `v²` arrays one pair-loop task holds at its widest: the amplitudes, the
+/// pair density (two products, their sum, its symmetrized copy), the
+/// eigenvectors with the eigensolver's copy and workspace (4), and the PNO
+/// transform with its semicanonical rotation.
+const TASK_SQUARES: usize = 11;
+
+/// The PNO basis and `Ṽ^ij` of every pair of `domains`, each pair's dense
+/// `(ia|jb)` block formed, compressed and dropped inside one task.
+fn pair_setup(
+    ints: (&PreparedBasis, &PreparedBasis, Operator),
+    sp: &Spaces,
+    domains: &PairDomains,
+    t_cut_pno: f64,
+    budget: usize,
+) -> Result<PairSetup, FerricError> {
+    check_t_cut_pno(t_cut_pno)?;
+    let (no, nv) = (sp.e_occ.len(), sp.e_vir.len());
+    let slots = PairIndex::new(no, &domains.pairs)?;
+    let n_pairs = domains.pairs.len();
+    let square = nv.saturating_mul(nv).saturating_mul(8);
+    // Kept per pair: the transform and Ṽ. Known up front only when nothing is
+    // truncated; otherwise the running total is checked as pairs arrive.
+    let kept = n_pairs.saturating_mul(2).saturating_mul(square);
+    let woo_bytes = no.saturating_pow(4).saturating_mul(8);
+    let untruncated = t_cut_pno == 0.0;
+    let job = OvPairBlocks {
+        label: "DLPNO-LinLCCD(hh) setup",
+        obs: ints.0,
+        dfbs: ints.1,
+        op: ints.2,
+        c_occ: &sp.c_occ,
+        c_vir: &sp.c_vir,
+        task_bytes: TASK_SQUARES.saturating_mul(square),
+        beside_bytes: if untruncated { kept } else { 0 }.max(woo_bytes),
+        budget_bytes: budget,
+    };
+    let over = AtomicBool::new(false);
+    let task = |i: usize, g: ArrayView2<'_, f64>| {
+        let mut out: Vec<(usize, PairPno, Array2<f64>)> = Vec::new();
+        for j in i..no {
+            let Some((slot, _)) = slots.get(i, j) else {
+                continue;
+            };
+            if over.load(Relaxed) {
+                break;
+            }
+            let v = g.slice(s![.., (j - i) * nv..(j - i + 1) * nv]);
+            let e_ij = sp.e_occ[i] + sp.e_occ[j];
+            let raw = {
+                let mut t = v.to_owned();
+                for ((a, b), x) in t.indexed_iter_mut() {
+                    *x /= e_ij - sp.e_vir[a] - sp.e_vir[b];
+                }
+                pno_for_pair((i, j), &t, nv, t_cut_pno)?
+            };
+            let p = PairPno::semicanonical(&raw, &sp.e_vir)?;
+            let v = p.transform.t().dot(&v).dot(&p.transform);
+            out.push((slot, p, v));
+        }
+        Ok::<_, FerricError>(out)
+    };
+    let mut blocks: Vec<Option<(PairPno, Array2<f64>)>> = (0..n_pairs).map(|_| None).collect();
+    let mut failed = None;
+    let mut held = 0usize;
+    let b_oo = ov_pair_blocks(&job, task, |_, part| match part {
+        Ok(part) => {
+            for (slot, p, v) in part {
+                held += 8 * (p.transform.len() + v.len());
+                blocks[slot] = Some((p, v));
+            }
+            if held > budget {
+                over.store(true, Relaxed);
+            }
+        }
+        Err(e) => failed = failed.take().or(Some(e)),
+    })?;
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    if over.load(Relaxed) {
+        return Err(FerricError::General(format!(
+            "DLPNO-LinLCCD(hh) setup: the PNO transforms and integrals of {n_pairs} pairs pass \
+             the memory budget of {budget} bytes at t_cut_pno = {t_cut_pno:e}"
+        )));
+    }
+    let woo = hh_integrals(&b_oo);
+    drop(b_oo);
+    let mut pairs = Vec::with_capacity(n_pairs);
+    let mut packed = Vec::with_capacity(blocks.iter().flatten().map(|b| b.1.len()).sum());
+    for b in &mut blocks {
+        let (p, v) = b.take().expect("the pair loop visits every pair i <= j");
+        packed.extend(v.iter());
+        pairs.push(p);
+    }
+    Ok(PairSetup {
+        basis: PairPnoBasis {
+            pairs,
+            nvir: nv,
+            t_cut_pno,
+        },
+        v: packed,
+        woo,
+    })
+}
+
+/// The DLPNO-LinLCCD(hh) correlation energy: the amplitude equations of the
+/// module header, solved in per-pair PNO bases from the first iterate to the
+/// last by Jacobi steps with DIIS.
 ///
-/// Solves the LinLCCD(hh) amplitude equations with the amplitudes living in
-/// per-pair PNO bases from the first iterate to the last. Nothing is
-/// back-transformed to the canonical `nv2²` virtual space inside the loop —
-/// residual, Jacobi update, DIIS error vector, and energy are all evaluated on
-/// `npno²` blocks.
+/// `t_cut_pno = 0.0` gives the exact LinLCCD(hh) energy. `domains` may screen
+/// the occupied pair list (over the active **spatial** occupied orbitals);
+/// `None` keeps every pair.
 ///
-/// The loop, term for term against [`crate::linlccd`]'s:
+/// # Choosing `t_cut_pno`
 ///
-/// ```text
-///   E    = ¼ Σ_(ij) Σ_ãb̃ ṽ^{ij}[ã,b̃] t̃^{ij}[ã,b̃]      (over the FULL no2² grid)
-///   R̃^ij = ṽ^{ij} + ½ ( S t̃ Sᵀ contracted with <kl||ij> )
-///   t̃_new = R̃ / D̃                                      D̃ from PairPno::eps
-/// ```
-///
-/// At `t_cut_pno = 0` this reproduces `linlccd(.., LadderVariant::Hh)` exactly,
-/// because every `S` is orthogonal and every trace is invariant under the shared
-/// rotation.
-///
-/// # Arguments
-///
-/// `t_cut_pno = 0.0` gives the exact baseline. `domains` may screen the occupied
-/// pair list; passing `None` builds complete domains over all `no2` occupied spin
-/// orbitals.
+/// Use 1e-8 or tighter. A pair has one PNO space, shared by both electrons.
+/// Against separate spaces for the two electrons of an opposite-spin pair, at
+/// equal amplitude storage, the shared space has 2 to 3 times less error at
+/// 1e-8 and 1.5 to 2.8 times more at 1e-6 and looser, so a threshold tuned for
+/// the other definition does not carry over. Measured on water (6-31G*,
+/// cc-pVTZ) and ethylene (6-31G*), all electrons correlated, where 1e-8 leaves
+/// 1.5e-5 to 2.2e-5 Eh and 1e-6 leaves 4e-4 to 1.7e-3 Eh.
 ///
 /// # Errors
 ///
-/// [`FerricError::General`] on any shape disagreement, propagated eigensolver
-/// failures, and [`FerricError::Convergence`] when `cfg.max_iter` is exhausted.
+/// [`FerricError::General`] on domains of the wrong size, a negative
+/// threshold, a budget that not even disk panels fit, or an eigensolver
+/// failure; [`FerricError::Convergence`] when `cfg.max_iter` is exhausted.
 #[allow(clippy::too_many_arguments)]
 pub fn dlpno_linlccd_hh(
     mol: &Molecule,
@@ -460,313 +366,165 @@ pub fn dlpno_linlccd_hh(
     t_cut_pno: f64,
     domains: Option<&PairDomains>,
 ) -> Result<DlpnoLinlccdResult, FerricError> {
-    // ---- Integrals and spin-orbital blocks: IDENTICAL provenance to linlccd ----
-    let nbas = obs.nbasis();
-    let nelec = mol.nelec() as usize;
-    let nocc_total = nelec / 2;
+    crate::helpers::require_converged_reference(rhf)?;
+    let nocc_total = mol.nelec() as usize / 2;
     let no = ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?;
     let first_occ = cfg.frozen_core;
-    let nv = nbas - nocc_total;
-    let (no2, nv2) = (2 * no, 2 * nv);
-
-    // ---- MEMORY PRE-FLIGHT: the setup, not the iteration ----
-    //
-    // WHY THIS EXISTS. Everything this module *claims* about memory is about the
-    // ITERATION, and that claim is true: `HhFlopCount::of` and
-    // `PairPnoBasis::virtual_retention` describe per-pair `npno²` blocks, and the
-    // loop below never leaves them. What neither describes is the SETUP that has
-    // to run before the first PNO exists — which materializes several dense
-    // canonical tensors on the full `no2²·nv2²` and `naux·nbas²` grids.
-    //
-    // That gap is a real production incident, not a hypothetical: the LNO-coupled
-    // path reported a predicted 0.055 GB working set and peaked at 7.3 GB, because
-    // the number it reported was the compressed pair-shaped one while the
-    // allocator was serving the dense setup. `CcConfig::memory_budget_bytes` was
-    // threaded into this crate but never read here, so nothing reconciled the two
-    // and the only feedback was the OOM killer.
-    //
-    // A `MemoryPlan` closes it by making the estimate and the allocation the same
-    // statement: every dense block below is declared here, BEFORE the first one is
-    // allocated, and `check()` reports a per-reservation breakdown naming the term
-    // that blew up rather than a bare total. Lifetimes are read off the code, not
-    // guessed:
-    //
-    //   * `eri3_ao` is Transient — explicitly `drop`ped once `oooo` is built.
-    //   * `g_iajb` / `g_ijkl` are Transient — scoped to the block that folds them
-    //     into `v_oovv` / `oooo`.
-    //   * `v_oovv` AND `v4` are BOTH Resident: `v4` is a `.clone()` of `v_oovv`
-    //     into a static-rank view and `v_oovv` is never dropped, so the pair is
-    //     genuinely co-resident. Declaring only one would under-estimate by a
-    //     factor of two on the largest term in the method.
-    //   * `t_guess` is Resident — the closure handed to `PairPnoBasis::build`
-    //     borrows it, so it outlives the whole PNO construction.
-    //
-    // Deliberately NOT declared: the per-pair PNO blocks themselves. They are
-    // bounded by the dense terms already counted (`Σ_pairs npno² ≤ n_pairs·nv2²`)
-    // and adding them would over-estimate — and an over-estimating guard is also
-    // a bug, since it refuses jobs that would have fit.
-    let naux = dfbs.nbasis();
-    let no2_sq = no2.saturating_mul(no2);
-    let nv2_sq = nv2.saturating_mul(nv2);
-    let oovv_elems = no2_sq.saturating_mul(nv2_sq);
-    let mut plan = ferric_core::memory::plan::MemoryPlan::resolve(
-        cfg.memory_budget_bytes,
-        format!("DLPNO-LinLCCD(hh) setup (no={no}, nv={nv} spatial, naux={naux})"),
-    );
-    {
-        use ferric_core::memory::plan::Lifetime::{Resident, Transient};
-        plan.reserve(
-            "eri3_ao (P|mu nu)",
-            naux.saturating_mul(nbas).saturating_mul(nbas),
-            Transient,
-        );
-        plan.reserve("g_iajb (ia|jb)", (no * nv).saturating_pow(2), Transient);
-        plan.reserve("g_ijkl (ij|kl)", no.saturating_pow(4), Transient);
-        plan.reserve(
-            "b_ov B(P|ia)",
-            naux.saturating_mul(no).saturating_mul(nv),
-            Resident,
-        );
-        plan.reserve("v_oovv <ij||ab>", oovv_elems, Resident);
-        plan.reserve("v4 <ij||ab> (clone)", oovv_elems, Resident);
-        plan.reserve("oooo <ij||kl>", no2_sq.saturating_mul(no2_sq), Resident);
-        plan.reserve("t_guess t2[i,j,a,b]", oovv_elems, Resident);
-    }
-    // The DIIS ring, which no plan charged.
-    //
-    // `Diis::step` clones BOTH arguments into SEPARATE histories every call
-    // (diis.rs:231-233), and each is one full amplitude tensor, so the
-    // steady-state history is 2 x diis_subspace copies -- 12 at the default 6,
-    // against the 5 the working-set line above reserves. At benzene/cc-pVDZ
-    // that is 5.9 GB uncharged versus 2.4 GB charged.
-    //
-    // Reserved BEFORE check() on purpose: the ring is filled by the iteration
-    // loop below, which runs after the gate, so charging it later would be
-    // charging it too late to refuse anything.
-    plan.reserve(
-        "DIIS amplitude + error history (2 x diis_subspace)",
-        crate::diis_history_elems(oovv_elems, cfg.diis_subspace),
-        ferric_core::memory::plan::Lifetime::Resident,
-    );
-    // COMMIT against the process-global pool rather than merely CHECK against
-    // a ceiling every other subsystem may re-read in full. With no pool
-    // installed this is exactly the old `check()` plus an inert guard.
-    //
-    // HARD: the dominant reservations here are dense `oovv`-shaped tensors and
-    // the DIIS ring, none of which this driver streams. `_charge` is held to
-    // the end of the function, where they die.
-    if let Some(pool) = ferric_core::memory::pool::global() {
-        plan = plan.with_pool(&pool);
-    }
-    let _charge = plan.commit()?;
-
-    let eps = rhf.eps_r();
-    let c = rhf.mos_r();
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + no])
-        .to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
-
-    let ri = DressedRi::new(op, obs, dfbs)?;
-
-    let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
-    let v_oovv = {
-        let g_iajb: ArrayD<f64> = einsum!("Pia,Pjb->iajb", &b_ov, &b_ov);
-        asym_oovv(&g_iajb, no, nv)
-    };
-    let oooo = {
-        let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
-        let g_ijkl: ArrayD<f64> = einsum!("Pij,Pkl->ijkl", &b_oo, &b_oo);
-        asym_same(&g_ijkl, no)
-    };
-    drop(ri);
-
-    // Spin-orbital energies: even = alpha, odd = beta (linlccd's convention).
-    let mut eo = vec![0.0f64; no2];
-    let mut ev = vec![0.0f64; nv2];
-    for i in 0..no {
-        eo[2 * i] = eps[first_occ + i];
-        eo[2 * i + 1] = eps[first_occ + i];
-    }
-    for a in 0..nv {
-        ev[2 * a] = eps[nocc_total + a];
-        ev[2 * a + 1] = eps[nocc_total + a];
-    }
-
-    let v4 = v_oovv
-        .clone()
-        .into_dimensionality::<ndarray::Ix4>()
-        .map_err(|e| FerricError::General(format!("dlpno_linlccd_hh: oovv reshape: {e}")))?;
-
-    // ---- MP2 guess, in the canonical basis, used to DEFINE the PNOs ----
-    let t_guess = Array4::<f64>::from_shape_fn((no2, no2, nv2, nv2), |(i, j, a, b)| {
-        v4[[i, j, a, b]] / (eo[i] + eo[j] - ev[a] - ev[b])
-    });
-
-    // ---- Pair domains over SPIN-ORBITAL occupieds ----
-    // Default: complete domains. Centers are a synthetic line — they are used
-    // only for the distance screen, which is disabled at infinite cutoff, and
-    // are carried for diagnostics.
     let owned_domains;
     let domains: &PairDomains = match domains {
-        Some(d) => {
-            if d.nocc != no2 {
-                return Err(FerricError::General(format!(
-                    "dlpno_linlccd_hh: domains were built for nocc = {} but this system has \
-                     no2 = {no2} occupied SPIN orbitals — domains for this method must be \
-                     built over spin orbitals, not spatial ones",
-                    d.nocc
-                )));
-            }
-            d
+        Some(d) if d.nocc != no => {
+            return Err(FerricError::General(format!(
+                "dlpno_linlccd_hh: domains were built for nocc = {} but this system has {no} \
+                 active occupied spatial orbitals",
+                d.nocc
+            )));
         }
+        Some(d) => d,
         None => {
-            let centers =
-                Array2::<f64>::from_shape_fn(
-                    (no2, 3),
-                    |(i, ax)| {
-                        if ax == 0 {
-                            i as f64
-                        } else {
-                            0.0
-                        }
-                    },
-                );
-            owned_domains = complete_pair_domains(&centers)?;
+            // The centers only feed the distance screen, which is off here.
+            owned_domains = complete_pair_domains(&Array2::zeros((no, 3)))?;
             &owned_domains
         }
     };
+    let (eps, c) = (rhf.eps_r(), rhf.mos_r());
+    let sp = Spaces {
+        c_occ: c.slice(s![.., first_occ..nocc_total]).to_owned(),
+        c_vir: c.slice(s![.., nocc_total..]).to_owned(),
+        e_occ: (first_occ..nocc_total).map(|i| eps[i]).collect(),
+        e_vir: (nocc_total..obs.nbasis()).map(|a| eps[a]).collect(),
+    };
+    let resolve = |label: String| {
+        let plan = MemoryPlan::resolve(cfg.memory_budget_bytes, label);
+        match ferric_core::memory::pool::global() {
+            Some(pool) => plan.with_pool(&pool),
+            None => plan,
+        }
+    };
+    let budget = resolve("DLPNO-LinLCCD(hh) setup".into()).budget_bytes();
+    let PairSetup { basis, v, woo } = pair_setup((obs, dfbs, op), &sp, domains, t_cut_pno, budget)?;
 
-    // ---- The semicanonical per-pair PNO basis ----
-    let basis = PairPnoBasis::build(domains, nv2, &ev, t_cut_pno, |i, j| {
-        Array2::from_shape_fn((nv2, nv2), |(a, b)| t_guess[[i, j, a, b]])
-    })?;
-    // The `S^{P,Q}` cache is the worst-scaling allocation on this path
-    // (`O(nocc⁴·nvir²)`) and is NOT covered by the setup plan above, whose terms
-    // are all canonical-grid. Charge it against what the setup plan LEFT, rather
-    // than against the whole budget: the dense blocks declared above are still
-    // resident here, and two guards that each pass in isolation are exactly how
-    // a composed peak escapes both. When the remainder cannot hold it, it lives
-    // on scratch disk or is recomputed, and the hh ladder streams it one block
-    // row at a time.
-    let overlaps = PairOverlaps::build_within_budget(&basis, plan.remaining())?;
-    let index = PairIndex::new(&basis, no2)?;
-    let denoms = pno_denominators(&basis, &eo)?;
+    // The iteration, planned on the PNO sizes now known.
+    let npno: Vec<usize> = basis.pairs.iter().map(|p| p.transform.ncols()).collect();
+    let (total, widest) = (
+        npno.iter().sum::<usize>(),
+        npno.iter().copied().max().unwrap_or(0),
+    );
+    let off = pair_offsets(&basis);
+    let dim = v.len();
+    let mut plan = resolve(format!(
+        "DLPNO-LinLCCD(hh) iteration ({} pairs, {total} PNOs)",
+        npno.len()
+    ));
+    let transforms = total.saturating_mul(sp.e_vir.len());
+    plan.reserve("PNO transforms", transforms, Lifetime::Resident);
+    plan.reserve("(ik|jl)", woo.len(), Lifetime::Resident);
+    plan.reserve("V, T and new T per pair", 3 * dim, Lifetime::Resident);
+    plan.reserve(
+        "hh ladder operands of one pair",
+        (2 * total).saturating_mul(widest),
+        Lifetime::Resident,
+    );
+    // One worker is the floor; the ladder widens into what the budget leaves.
+    plan.reserve_per_worker("hh ladder pair amplitudes", widest * widest, 1);
+    let subspace = cfg.diis_subspace.max(1);
+    let tiers = decide_local_stores(
+        &mut plan,
+        &[
+            PairOverlaps::want(&basis),
+            VecHistory::want(crate::DIIS_LABEL, subspace, dim, 2),
+        ],
+    )?;
+    if tiers[0].tier == Tier::Recompute {
+        plan.reserve(
+            "PNO transforms held by the overlap producer",
+            transforms,
+            Lifetime::Resident,
+        );
+    }
+    let width = WorkerWidth::of_plan(&plan, widest * widest * F64_BYTES)?;
+    let _charge = plan.commit()?;
+    let overlaps = PairOverlaps::build_in(&basis, tiers[0].tier)?;
+    let mut diis = ferric_scf::diis::Diis::with_tier(subspace, tiers[1].tier);
 
-    // ---- Per-pair driver integrals, rotated in ONCE, outside the loop ----
-    let v_pno = so_t2_to_pno(&v4, &basis)?;
+    // `r / D̃` in place, block by block.
+    let over_denominators = |r: &mut [f64]| {
+        for (p, w) in basis.pairs.iter().zip(off.windows(2)) {
+            let e_ij = sp.e_occ[p.ij.0] + sp.e_occ[p.ij.1];
+            let n = p.eps.len();
+            for (k, x) in r[w[0]..w[1]].iter_mut().enumerate() {
+                *x /= e_ij - p.eps[k / n] - p.eps[k % n];
+            }
+        }
+    };
+    let column = |x: Vec<f64>| Array2::from_shape_vec((dim, 1), x).expect("one column");
+    fn flat(x: &mut Array2<f64>) -> &mut [f64] {
+        x.as_slice_mut().expect("a column is contiguous")
+    }
+    let mut t = column(v.clone());
+    over_denominators(flat(&mut t));
+    let mut new = column(vec![0.0; dim]);
 
-    // ---- Amplitudes: PNO-basis from here on. Nothing leaves. ----
-    let mut t_pno: Vec<Array2<f64>> = v_pno
-        .iter()
-        .zip(denoms.iter())
-        .map(|(v, d)| v / d)
-        .collect();
-
-    // DIIS over the concatenated per-pair blocks.
-    let dim: usize = basis.pairs.iter().map(|p| p.transform.ncols().pow(2)).sum();
-    let mut diis = ferric_scf::diis::Diis::new(cfg.diis_subspace.max(1));
-    let mut e_old = 0.0;
-    let mut converged = false;
-    let mut iterations = cfg.max_iter;
-    let mut e_corr = 0.0;
-
+    let (mut e_old, mut e_corr) = (0.0f64, 0.0f64);
+    let mut converged_at = None;
     for iter in 0..cfg.max_iter {
-        // Energy: E = ¼ Σ_ijab <ij||ab> t[i,j,a,b], over the FULL no2² grid.
-        // `basis.pairs` holds each pair once, so the off-diagonal mirror must be
-        // counted too. Both v and t mirror with the SAME sign flip, so the
-        // product is mirror-invariant and the mirror simply doubles the term.
-        e_corr = 0.25 * pno_energy(&v_pno, &t_pno, &basis);
-        let d_e = (e_corr - e_old).abs();
-        if iter > 0 && d_e < cfg.energy_conv {
-            converged = true;
-            iterations = iter;
+        e_corr = pno_energy(&v, flat(&mut t), &basis, &off);
+        if iter > 0 && (e_corr - e_old).abs() < cfg.energy_conv {
+            converged_at = Some(iter);
             break;
         }
         e_old = e_corr;
-
-        // Residual: driver + ½ hh ladder, all pair-shaped.
-        let ladder = pno_hh_ladder(&t_pno, &oooo, &basis, &overlaps, &index)?;
-        let r: Vec<Array2<f64>> = v_pno
-            .iter()
-            .zip(ladder.iter())
-            .map(|(v, x)| v + 0.5 * x)
-            .collect();
-
-        // Jacobi update on SEMICANONICAL denominators.
-        let t_new: Vec<Array2<f64>> = r.iter().zip(denoms.iter()).map(|(ri, d)| ri / d).collect();
-
-        // DIIS on the flattened per-pair concatenation.
-        let mut flat = Array2::<f64>::zeros((dim, 1));
-        let mut err = Array2::<f64>::zeros((dim, 1));
-        let mut off = 0;
-        for (new, old) in t_new.iter().zip(t_pno.iter()) {
-            for (k, (&n, &o)) in new.iter().zip(old.iter()).enumerate() {
-                flat[(off + k, 0)] = n;
-                err[(off + k, 0)] = n - o;
-            }
-            off += new.len();
+        pno_hh_ladder_at_width(flat(&mut t), &woo, &basis, &overlaps, flat(&mut new), width)?;
+        for (x, &vx) in flat(&mut new).iter_mut().zip(&v) {
+            *x += vx;
         }
-        let ext = diis.step(&flat, &err);
-
-        let mut off = 0;
-        for (blk, pair) in t_pno.iter_mut().zip(basis.pairs.iter()) {
-            let n = pair.transform.ncols();
-            for a in 0..n {
-                for b in 0..n {
-                    blk[(a, b)] = ext[(off + a * n + b, 0)];
-                }
-            }
-            off += n * n;
+        over_denominators(flat(&mut new));
+        // The old amplitudes' buffer becomes the error vector.
+        for (o, &n) in flat(&mut t).iter_mut().zip(new.iter()) {
+            *o = n - *o;
         }
+        diis.try_step_in_place(&mut new, &t)?;
+        std::mem::swap(&mut t, &mut new);
     }
-
-    if !converged {
+    let Some(iterations) = converged_at else {
         return Err(FerricError::Convergence(format!(
             "DLPNO-LinLCCD(hh) did not converge in {} iterations (last dE = {:.3e})",
             cfg.max_iter,
             (e_corr - e_old).abs()
         )));
-    }
+    };
 
     Ok(DlpnoLinlccdResult {
         correlation_energy: e_corr,
         iterations,
-        converged,
+        converged: true,
         virtual_retention: basis.virtual_retention(),
-        flops: HhFlopCount::of(&basis, no2),
+        flops: HhFlopCount::of(&basis),
         max_nonorthogonality: overlaps.max_nonorthogonality()?,
         overlaps_tier: overlaps.tier(),
     })
 }
 
-/// `Σ_ijab <ij||ab> t[i,j,a,b]` over the full `no2²` grid, from PNO blocks.
-///
-/// `basis.pairs` holds each pair once with `i <= j`; the dense sum runs over both
-/// orientations. Both `v` and `t` flip sign under the occupied swap
-/// (`X[j,i,a,b] = −X[i,j,a,b]` for both, being antisymmetrized), so the mirror
-/// term equals the stored one and off-diagonal pairs count twice.
-fn pno_energy(v_pno: &[Array2<f64>], t_pno: &[Array2<f64>], basis: &PairPnoBasis) -> f64 {
+/// `Σ_ij Σ_ab (ia|jb)(2 t_ij^ab − t_ij^ba)` over ordered pairs, from the packed
+/// blocks of the pairs `i ≤ j`: the `(j, i)` term equals the `(i, j)` one.
+fn pno_energy(v: &[f64], t: &[f64], basis: &PairPnoBasis, off: &[usize]) -> f64 {
     let mut e = 0.0;
-    for (p, pair) in basis.pairs.iter().enumerate() {
-        let (i, j) = pair.ij;
-        let w = if i == j { 1.0 } else { 2.0 };
-        let s: f64 = v_pno[p]
-            .iter()
-            .zip(t_pno[p].iter())
-            .map(|(a, b)| a * b)
-            .sum();
-        e += w * s;
+    for (p, w) in basis.pairs.iter().zip(off.windows(2)) {
+        let n = p.eps.len();
+        let (vb, tb) = (&v[w[0]..w[1]], &t[w[0]..w[1]]);
+        let mut sum = 0.0;
+        for a in 0..n {
+            for b in 0..n {
+                sum += vb[a * n + b] * (2.0 * tb[a * n + b] - tb[b * n + a]);
+            }
+        }
+        e += if p.ij.0 == p.ij.1 { sum } else { 2.0 * sum };
     }
     e
 }
 
-/// A dense LinLCCD(hh) reference that shares this module's PNO-independent path.
-///
-/// Returned so a caller can difference the two on its own system rather than
-/// trusting a threshold. This runs the *same* integrals through the *dense*
-/// residual, so any difference from [`dlpno_linlccd_hh`] at `t_cut_pno = 0` is
-/// attributable to the PNO machinery alone and not to a different integral build.
+/// The exact LinLCCD(hh) reference for [`dlpno_linlccd_hh`] at
+/// `t_cut_pno = 0`: the in-memory spin-orbital solver, which shares neither the
+/// spin adaptation, the pair blocks nor the solver with this module.
 pub fn dense_linlccd_hh(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -775,11 +533,11 @@ pub fn dense_linlccd_hh(
     rhf: &ScfResult,
     cfg: &CcConfig,
 ) -> Result<CcResult, FerricError> {
-    crate::linlccd::linlccd(mol, obs, dfbs, op, rhf, cfg, LadderVariant::Hh)
+    crate::linlccd::linlccd_spin_orbital(mol, obs, dfbs, op, rhf, cfg, LadderVariant::Hh)
 }
 
 // =====================================================================
-// STAGE 3 — structural cost. NO WALL CLOCK.
+// Structural cost, no wall clock
 // =====================================================================
 
 /// FLOP and working-set counts for the hh-ladder iteration, as **pure functions
@@ -796,18 +554,18 @@ pub fn dense_linlccd_hh(
 /// kernel-versus-kernel *and* transform-versus-kernel, both.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HhFlopCount {
-    /// `Σ_pairs npno²` versus `n_pairs · nv2²` — the amplitude working set,
+    /// `Σ_pairs npno²` versus `n_pairs · nv²` — the amplitude working set,
     /// which is also the residual, driver, and denominator working set.
     pub amplitude_elements: (usize, usize),
-    /// Largest single per-pair block, `max npno²` versus `nv2²`.
+    /// Largest single per-pair block, `max npno²` versus `nv²`.
     pub max_pair_block: (usize, usize),
-    /// The hh ladder itself: per `(pair, k, l)` with both sides retained, the
+    /// The hh ladder itself: per output pair and stored pair, the
     /// conversion `S t̃ Sᵀ` plus the scaled accumulation.
     pub ladder_flops: (usize, usize),
     /// Building the PNO basis and rotating the driver integrals in — the
     /// **overhead** the ladder saving has to beat. One eigendecomposition of an
-    /// `nv2×nv2` pair density plus an `nv2×nv2` semicanonical Fock solve plus two
-    /// `nv2`-sided rotations, per pair.
+    /// `nv×nv` pair density plus an `nv×nv` semicanonical Fock solve plus two
+    /// `nv`-sided rotations, per pair.
     ///
     /// Paid **once**, versus `ladder_flops` paid **per iteration** — so the honest
     /// comparison is `transform_flops` against `n_iter · ladder_flops`, which
@@ -816,8 +574,8 @@ pub struct HhFlopCount {
 }
 
 impl HhFlopCount {
-    /// Derive the counts from a basis and an occupied spin-orbital count.
-    pub fn of(basis: &PairPnoBasis, no2: usize) -> Self {
+    /// Derive the counts from a basis.
+    pub fn of(basis: &PairPnoBasis) -> Self {
         let nv = basis.nvir;
         let npno: Vec<usize> = basis.pairs.iter().map(|p| p.transform.ncols()).collect();
         let n_pairs = npno.len();
@@ -826,26 +584,17 @@ impl HhFlopCount {
         let amp_dense = n_pairs * nv * nv;
         let max_pno = npno.iter().map(|&n| n * n).max().unwrap_or(0);
 
-        // Conversion S(m×n) · t̃(n×n) · Sᵀ(n×m): m·n² + m²·n, plus m² for the
-        // scaled accumulation. The dense analogue is the same expression at
-        // m = n = nv2 — which is what the ORIGINAL einsum does per (k,l,i,j).
-        let conv = |m: usize, n: usize| m * n * n + m * m * n + m * m;
-        let dense_conv = conv(nv, nv);
-
-        let idx = pair_lookup(basis);
+        // Per (output pair, stored pair): the scaled sum of the block and its
+        // transpose (2n²), S(m×n)·X(n×n) (m·n²), and the block's share of the
+        // wide GEMM Y Zᵀ (m²·n). The dense analogue is m = n = nv.
+        let conv = |m: usize, n: usize| 2 * n * n + m * n * n + m * m * n;
         let mut lad_pno = 0usize;
-        let mut lad_n = 0usize;
-        for (p_ij, _pair) in basis.pairs.iter().enumerate() {
-            for k in 0..no2 {
-                for l in 0..no2 {
-                    let Some(&p_kl) = idx.get(&(k, l)) else {
-                        continue;
-                    };
-                    lad_pno += conv(npno[p_ij], npno[p_kl]);
-                    lad_n += 1;
-                }
+        for &m in &npno {
+            for &n in &npno {
+                lad_pno += conv(m, n);
             }
         }
+        let lad_dense = n_pairs * n_pairs * conv(nv, nv);
 
         // Per pair: pair density T Tᵀ + Tᵀ T (2·nv³), its eigendecomposition
         // (~9·nv³ for a symmetric QR/DC solve), the semicanonical Fock build
@@ -867,7 +616,7 @@ impl HhFlopCount {
         Self {
             amplitude_elements: (amp_pno, amp_dense),
             max_pair_block: (max_pno, nv * nv),
-            ladder_flops: (lad_pno, lad_n * dense_conv),
+            ladder_flops: (lad_pno, lad_dense),
             transform_flops: transform,
         }
     }
@@ -923,33 +672,20 @@ impl HhFlopCount {
     }
 }
 
-fn pair_lookup(basis: &PairPnoBasis) -> std::collections::HashMap<(usize, usize), usize> {
-    let mut m = std::collections::HashMap::new();
-    for (p, pair) in basis.pairs.iter().enumerate() {
-        let (i, j) = pair.ij;
-        m.insert((i, j), p);
-        m.insert((j, i), p);
-    }
-    m
-}
-
-/// Accessor used by tests and callers wanting the per-pair PNO count directly.
-pub fn pair_npno(p: &PairPno) -> usize {
-    p.transform.ncols()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dlpno_ccsd_virtual::{t2_from_pno, t2_to_pno};
     use ferric_core::basis;
     use ferric_core::parallel::ParallelContext;
+    use ferric_mp2::local_memory::with_storage_policy;
+    use ferric_mp2::mo_transform::DressedRi;
+    use ferric_mp2::spinorbital::ri_b;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
-
-    // ------------------------------------------------------------------
-    // Small real systems only. Every claim here is EXACTNESS or a COUNT,
-    // neither of which needs size, and the box is contested.
-    // ------------------------------------------------------------------
+    use ferric_tensors::store::StoragePolicy;
+    use ferric_tensors::Axis;
+    use ndarray::Array4;
 
     struct Sys {
         mol: Molecule,
@@ -965,10 +701,9 @@ mod tests {
         let obs = PreparedBasis::new(&mol, &basis::bundled(obs_name).unwrap()).unwrap();
         let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
         let op = Operator::coulomb();
-        let ctx = ParallelContext::default();
         let bounds = SchwarzBounds::compute(op, &obs).unwrap();
         let rhf = solve_rhf(
-            &ctx,
+            &ParallelContext::default(),
             &mol,
             &obs,
             op,
@@ -994,408 +729,226 @@ mod tests {
         }
     }
 
-    /// The spin-orbital pieces of a system, for the stage-1 fixtures.
-    struct Blocks {
-        oooo: ArrayD<f64>,
+    fn run(s: &Sys, c: &CcConfig, t_cut: f64) -> Result<DlpnoLinlccdResult, FerricError> {
+        dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, c, t_cut, None)
+    }
+
+    /// `(ik|jl)` and the MP2 amplitudes as dense arrays, built apart from the
+    /// module's own setup.
+    struct Dense {
+        woo: Array2<f64>,
         t: Array4<f64>,
-        no2: usize,
-        nv2: usize,
+        no: usize,
+        nv: usize,
         ev: Vec<f64>,
     }
 
-    fn blocks(s: &Sys) -> Blocks {
-        let nbas = s.obs.nbasis();
+    fn dense(s: &Sys) -> Dense {
         let no = s.mol.nelec() as usize / 2;
-        let nv = nbas - no;
-        let (no2, nv2) = (2 * no, 2 * nv);
-        let eps = s.rhf.eps_r();
-        let c = s.rhf.mos_r();
-        let c_occ = c.slice(ndarray::s![.., ..no]).to_owned();
-        let c_vir = c.slice(ndarray::s![.., no..]).to_owned();
-
+        let nv = s.obs.nbasis() - no;
+        let (eps, c) = (s.rhf.eps_r(), s.rhf.mos_r());
+        let c_occ = c.slice(s![.., ..no]).to_owned();
+        let c_vir = c.slice(s![.., no..]).to_owned();
         let ri = DressedRi::new(s.op, &s.obs, &s.dfbs).unwrap();
-        let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
-        let g_iajb: ArrayD<f64> = einsum!("Pia,Pjb->iajb", &b_ov, &b_ov);
-        let v_oovv = asym_oovv(&g_iajb, no, nv);
-        let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
-        let g_ijkl: ArrayD<f64> = einsum!("Pij,Pkl->ijkl", &b_oo, &b_oo);
-        let oooo = asym_same(&g_ijkl, no);
-
-        let mut eo = vec![0.0; no2];
-        let mut ev = vec![0.0; nv2];
-        for i in 0..no {
-            eo[2 * i] = eps[i];
-            eo[2 * i + 1] = eps[i];
-        }
-        for a in 0..nv {
-            ev[2 * a] = eps[no + a];
-            ev[2 * a + 1] = eps[no + a];
-        }
-        let v4 = v_oovv.into_dimensionality::<ndarray::Ix4>().unwrap();
-        let t = Array4::from_shape_fn((no2, no2, nv2, nv2), |(i, j, a, b)| {
-            v4[[i, j, a, b]] / (eo[i] + eo[j] - ev[a] - ev[b])
+        let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V).into_inner();
+        let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O).into_inner();
+        let naux = s.dfbs.nbasis();
+        let g = |i: usize, a: usize, j: usize, b: usize| -> f64 {
+            (0..naux).map(|p| b_ov[[p, i, a]] * b_ov[[p, j, b]]).sum()
+        };
+        let t = Array4::from_shape_fn((no, no, nv, nv), |(i, j, a, b)| {
+            g(i, a, j, b) / (eps[i] + eps[j] - eps[no + a] - eps[no + b])
         });
-        Blocks {
-            oooo,
+        let woo = Array2::from_shape_fn((no * no, no * no), |(ik, jl)| {
+            (0..naux)
+                .map(|p| b_oo[[p, ik / no, ik % no]] * b_oo[[p, jl / no, jl % no]])
+                .sum()
+        });
+        Dense {
+            woo,
             t,
-            no2,
-            nv2,
-            ev,
+            no,
+            nv,
+            ev: (0..nv).map(|a| eps[no + a]).collect(),
         }
     }
 
-    fn so_centers(no2: usize) -> Array2<f64> {
-        Array2::from_shape_fn((no2, 3), |(i, ax)| if ax == 0 { i as f64 } else { 0.0 })
+    /// `Σ_kl (ik|jl) t_kl^ab` by explicit loops over the ordered pairs.
+    fn loop_hh_ladder(d: &Dense) -> Array4<f64> {
+        let (no, nv) = (d.no, d.nv);
+        Array4::from_shape_fn((no, no, nv, nv), |(i, j, a, b)| {
+            let mut x = 0.0;
+            for k in 0..no {
+                for l in 0..no {
+                    x += d.woo[(i * no + k, j * no + l)] * d.t[[k, l, a, b]];
+                }
+            }
+            x
+        })
     }
 
-    fn build_basis(b: &Blocks, t_cut: f64) -> PairPnoBasis {
-        let d = complete_pair_domains(&so_centers(b.no2)).unwrap();
-        PairPnoBasis::build(&d, b.nv2, &b.ev, t_cut, |i, j| {
-            Array2::from_shape_fn((b.nv2, b.nv2), |(a, bb)| b.t[[i, j, a, bb]])
+    fn build_basis(d: &Dense, t_cut: f64) -> PairPnoBasis {
+        let domains = complete_pair_domains(&Array2::zeros((d.no, 3))).unwrap();
+        PairPnoBasis::build(&domains, d.nv, &d.ev, t_cut, |i, j| {
+            d.t.slice(s![i, j, .., ..]).to_owned()
         })
         .unwrap()
     }
 
-    // =================== STAGE 1 ===================
+    /// The PNO ladder of the dense amplitudes, back in the canonical basis.
+    fn ladder_through_pnos(d: &Dense, basis: &PairPnoBasis) -> Array4<f64> {
+        let t: Vec<f64> = t2_to_pno(&d.t, basis)
+            .unwrap()
+            .iter()
+            .flat_map(|b| b.iter().copied().collect::<Vec<_>>())
+            .collect();
+        let mut x = vec![0.0; t.len()];
+        pno_hh_ladder(&t, &d.woo, basis, &PairOverlaps::build(basis), &mut x).unwrap();
+        let off = pair_offsets(basis);
+        let blocks: Vec<Array2<f64>> = basis
+            .pairs
+            .iter()
+            .enumerate()
+            .map(|(p, pair)| {
+                let n = pair.transform.ncols();
+                Array2::from_shape_vec((n, n), x[off[p]..off[p + 1]].to_vec()).unwrap()
+            })
+            .collect();
+        t2_from_pno(&blocks, basis, d.no).unwrap()
+    }
 
-    /// **STAGE 1, THE LOAD-BEARING RESULT.** The hh ladder, rewritten with a
-    /// pair-pair overlap inserted on both virtual indices, must reproduce the
-    /// dense `einsum!("klij,klab->ijab", …)` at `t_cut_pno = 0`.
-    ///
-    /// If this fails, nothing downstream is worth attempting. Compared
-    /// elementwise against the dense oracle after back-transforming, because a
-    /// wrong `S` orientation or a dropped antisymmetry sign gives a plausible
-    /// tensor of the right shape rather than a crash.
+    fn max_dev(x: &Array4<f64>, y: &Array4<f64>) -> f64 {
+        x.iter()
+            .zip(y)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max)
+    }
+
+    // =================== STAGE 1: the ladder ===================
+
+    /// At `t_cut_pno = 0` the ladder with an overlap on both virtual indices
+    /// is the dense one, elementwise. The amplitudes are not symmetric in
+    /// `ab` for `i != j`, so a dropped transpose of the `(l, k)` orientation
+    /// fails here.
     #[test]
     fn stage1_hh_ladder_is_exact_at_zero_truncation() {
-        let s = water("sto-3g");
-        let b = blocks(&s);
-        let basis = build_basis(&b, 0.0);
-        assert!(basis.is_complete(), "t_cut_pno = 0 must keep every virtual");
-
-        let overlaps = PairOverlaps::build(&basis);
-        let index = PairIndex::new(&basis, b.no2).unwrap();
-        let t_pno = so_t2_to_pno(&b.t, &basis).unwrap();
-
-        let pno = pno_hh_ladder(&t_pno, &b.oooo, &basis, &overlaps, &index).unwrap();
-        let got = so_t2_from_pno(&pno, &basis, b.no2).unwrap();
-        let want = dense_hh_ladder(&b.oooo, &b.t).unwrap();
-
-        let worst = got
-            .iter()
-            .zip(want.iter())
-            .map(|(x, y)| (x - y).abs())
-            .fold(0.0f64, f64::max);
-        let scale = want.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-        eprintln!(
-            "stage 1 (water/STO-3G, no2={}, nv2={}): max |hh(dense) - hh(PNO)| = {worst:.3e} \
-             (scale {scale:.3e})",
-            b.no2, b.nv2
-        );
-        assert!(
-            scale > 1e-4,
-            "the hh ladder is ~zero ({scale:.3e}) — the check is vacuous"
-        );
-        assert!(
-            worst < 1e-12,
-            "S-inserted hh ladder is NOT exact: {worst:.3e}"
-        );
+        for name in ["sto-3g", "6-31g"] {
+            let d = dense(&water(name));
+            let basis = build_basis(&d, 0.0);
+            assert!(basis.is_complete(), "t_cut_pno = 0 must keep every virtual");
+            let want = loop_hh_ladder(&d);
+            let scale = want.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+            assert!(scale > 1e-4, "{name}: the ladder is ~zero ({scale:.3e})");
+            let swapped = d.t.view().permuted_axes([1, 0, 2, 3]).to_owned();
+            assert!(max_dev(&swapped, &d.t) > 1e-4, "{name}: t is symmetric");
+            let worst = max_dev(&ladder_through_pnos(&d, &basis), &want);
+            assert!(worst < 1e-12, "{name}: max deviation {worst:.3e}");
+        }
     }
 
-    /// The same contract on a system where the PNO rotation is genuinely
-    /// non-trivial. STO-3G water has `nv2 = 4`; 6-31G gives `nv2 = 16`, where the
-    /// per-pair rotations mix real structure.
+    /// Catches: pair tasks that write another pair's block when a tight budget
+    /// runs them in waves. Same bits at every admitted width.
     #[test]
-    fn stage1_hh_ladder_is_exact_water_631g() {
-        let s = water("6-31g");
-        let b = blocks(&s);
-        let basis = build_basis(&b, 0.0);
-        let overlaps = PairOverlaps::build(&basis);
-        let index = PairIndex::new(&basis, b.no2).unwrap();
-        let t_pno = so_t2_to_pno(&b.t, &basis).unwrap();
-
-        let got = so_t2_from_pno(
-            &pno_hh_ladder(&t_pno, &b.oooo, &basis, &overlaps, &index).unwrap(),
-            &basis,
-            b.no2,
-        )
-        .unwrap();
-        let want = dense_hh_ladder(&b.oooo, &b.t).unwrap();
-        let worst = got
+    fn stage1_hh_ladder_has_the_same_bits_at_any_width() {
+        let d = dense(&water("6-31g"));
+        let basis = build_basis(&d, 0.0);
+        assert!(basis.pairs.len() > 8, "vacuous: eight threads, few pairs");
+        let t: Vec<f64> = t2_to_pno(&d.t, &basis)
+            .unwrap()
             .iter()
-            .zip(want.iter())
-            .map(|(x, y)| (x - y).abs())
-            .fold(0.0f64, f64::max);
-        eprintln!(
-            "stage 1 (water/6-31G, no2={}, nv2={}): max deviation = {worst:.3e}",
-            b.no2, b.nv2
-        );
-        assert!(worst < 1e-12, "hh ladder not exact at 6-31G: {worst:.3e}");
+            .flat_map(|b| b.iter().copied().collect::<Vec<_>>())
+            .collect();
+        let overlaps = PairOverlaps::build(&basis);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(8)
+            .build()
+            .unwrap();
+        let ladder = |width: WorkerWidth| {
+            let mut x = vec![0.0; t.len()];
+            pool.install(|| {
+                pno_hh_ladder_at_width(&t, &d.woo, &basis, &overlaps, &mut x, width).unwrap()
+            });
+            x
+        };
+        let want = ladder(WorkerWidth::UNBOUNDED);
+        assert!(want.iter().any(|x| x.abs() > 1e-4), "vacuous ladder");
+        for workers in [1, 3] {
+            let width = WorkerWidth::admit("t", 0, 8, 8 * workers).unwrap();
+            assert_eq!(ladder(width), want, "{workers} workers");
+        }
     }
 
-    /// The PREMISE that makes stage 1 non-vacuous: the off-diagonal pair-pair
-    /// overlaps must be genuinely non-trivial rotations.
-    ///
-    /// If every pair happened to share PNOs, `S = 1`, the insertion would never
-    /// be exercised, and the exactness test would pass without testing anything.
+    /// The overlaps of the exactness test are real rotations, not identities.
     #[test]
     fn stage1_pair_overlaps_are_nontrivial() {
-        let s = water("6-31g");
-        let b = blocks(&s);
-        let basis = build_basis(&b, 0.0);
+        let basis = build_basis(&dense(&water("6-31g")), 0.0);
         let overlaps = PairOverlaps::build(&basis);
-
-        assert!(
-            overlaps.max_nonorthogonality().unwrap() < 1e-10,
-            "S must be orthogonal at zero truncation"
-        );
+        assert!(overlaps.max_nonorthogonality().unwrap() < 1e-10);
         let mut worst = 0.0f64;
         for p in 0..overlaps.n_pairs() {
-            for q in 0..overlaps.n_pairs() {
-                if p == q {
-                    continue;
-                }
+            for q in (0..overlaps.n_pairs()).filter(|&q| q != p) {
                 let sm = overlaps.get(p, q).unwrap();
-                for a in 0..sm.nrows() {
-                    for c in 0..sm.ncols() {
-                        let want = if a == c { 1.0 } else { 0.0 };
-                        worst = worst.max((sm[(a, c)] - want).abs());
-                    }
+                for ((a, c), x) in sm.indexed_iter() {
+                    worst = worst.max((x - f64::from(a == c)).abs());
                 }
             }
         }
-        eprintln!("stage 1: max |S^(P!=Q) - 1| = {worst:.3e} (must be LARGE)");
         assert!(
             worst > 1e-2,
-            "premise failed: pair overlaps are ~identity ({worst:.3e}), so the S-insertion \
-             is never exercised and stage 1 is vacuous"
+            "S^(P,Q) is ~identity ({worst:.3e}): stage 1 is vacuous"
         );
     }
 
-    /// The mirror convention, pinned by an elementwise round trip over the WHOLE
-    /// tensor including mirrors.
-    ///
-    /// This is the test that caught the module's one real bug: an earlier
-    /// `so_t2_from_pno` wrote `t[j,i,b,a] = −t[i,j,a,b]`, and every mirror block
-    /// came back at twice its magnitude with the wrong sign while the stored
-    /// `i <= j` blocks stayed exact to 3.3e-16. A scalar check would have seen a
-    /// plausible number.
-    #[test]
-    fn stage1_spin_orbital_round_trip_is_exact() {
-        let s = water("6-31g");
-        let b = blocks(&s);
-        let basis = build_basis(&b, 0.0);
-
-        let back = so_t2_from_pno(&so_t2_to_pno(&b.t, &basis).unwrap(), &basis, b.no2).unwrap();
-        let worst =
-            b.t.iter()
-                .zip(back.iter())
-                .map(|(x, y)| (x - y).abs())
-                .fold(0.0f64, f64::max);
-        let scale = b.t.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-        eprintln!(
-            "stage 1: spin-orbital round trip max deviation = {worst:.3e} (scale {scale:.3e})"
-        );
-        assert!(scale > 1e-4, "t is ~zero — the round trip check is vacuous");
-        assert!(
-            worst < 1e-12,
-            "spin-orbital round trip is not exact: {worst:.3e}"
-        );
-    }
-
-    /// The mirror algebra `so_oriented_amp` and `so_t2_from_pno` rest on, pinned
-    /// against the ACTUAL amplitudes rather than asserted in a doc comment.
-    ///
-    /// Three separate claims, because they are the three ways to get this wrong
-    /// and only the third is the one a "spin orbitals are antisymmetric" reflex
-    /// gets right:
-    ///
-    /// 1. occupied swap alone FLIPS sign — what the hh ladder's orientation needs;
-    /// 2. virtual swap alone FLIPS sign;
-    /// 3. **both** swaps KEEP sign — the two flips cancel, so the double mirror
-    ///    is `+`, which is why the closed-shell fill in
-    ///    [`crate::dlpno_ccsd_virtual::t2_from_pno`] is numerically fine here and
-    ///    why writing a minus in `so_t2_from_pno` was a bug rather than a
-    ///    convention difference.
-    ///
-    /// (3) is not a sign FLIP: asserting one puts every mirror block at twice its
-    /// magnitude with the wrong sign.
-    #[test]
-    fn stage1_mirror_convention_is_derived() {
-        let s = water("sto-3g");
-        let b = blocks(&s);
-        let (mut occ, mut vir, mut both, mut scale) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-        for i in 0..b.no2 {
-            for j in 0..b.no2 {
-                for a in 0..b.nv2 {
-                    for c in 0..b.nv2 {
-                        let x = b.t[[i, j, a, c]];
-                        scale = scale.max(x.abs());
-                        occ = occ.max((b.t[[j, i, a, c]] + x).abs());
-                        vir = vir.max((b.t[[i, j, c, a]] + x).abs());
-                        both = both.max((b.t[[j, i, c, a]] - x).abs());
-                    }
-                }
-            }
-        }
-        eprintln!(
-            "stage 1 mirror algebra (scale {scale:.3e}): |t[j,i,a,b]+t| = {occ:.3e}, \
-             |t[i,j,b,a]+t| = {vir:.3e}, |t[j,i,b,a]-t| = {both:.3e}"
-        );
-        assert!(scale > 1e-4, "t is ~zero — the derivation check is vacuous");
-        assert!(occ < 1e-14, "occupied swap does not flip sign: {occ:.3e}");
-        assert!(vir < 1e-14, "virtual swap does not flip sign: {vir:.3e}");
-        assert!(
-            both < 1e-14,
-            "the DOUBLE swap must KEEP sign, deviation {both:.3e}"
-        );
-    }
-
-    /// Truncation must actually change the ladder — an inert knob would make the
-    /// stage-3 cost curve fictional.
     #[test]
     fn stage1_truncation_changes_the_ladder() {
-        let s = water("6-31g");
-        let b = blocks(&s);
-        let b0 = build_basis(&b, 0.0);
-        let bt = build_basis(&b, 1e-5);
-        assert!(
-            !bt.is_complete(),
-            "test premise: 1e-5 must truncate something"
+        let d = dense(&water("6-31g"));
+        let cut = build_basis(&d, 1e-5);
+        assert!(!cut.is_complete(), "1e-5 must truncate something");
+        let dev = max_dev(
+            &ladder_through_pnos(&d, &cut),
+            &ladder_through_pnos(&d, &build_basis(&d, 0.0)),
         );
-
-        let go = |basis: &PairPnoBasis| {
-            let ov = PairOverlaps::build(basis);
-            let ix = PairIndex::new(basis, b.no2).unwrap();
-            let tp = so_t2_to_pno(&b.t, basis).unwrap();
-            so_t2_from_pno(
-                &pno_hh_ladder(&tp, &b.oooo, basis, &ov, &ix).unwrap(),
-                basis,
-                b.no2,
-            )
-            .unwrap()
-        };
-        let x0 = go(&b0);
-        let xt = go(&bt);
-        let dev = x0
-            .iter()
-            .zip(xt.iter())
-            .map(|(x, y)| (x - y).abs())
-            .fold(0.0f64, f64::max);
-        eprintln!(
-            "stage 1: truncated ladder (retention {:.3}) differs by {dev:.3e}",
-            bt.virtual_retention()
-        );
-        assert!(
-            dev > 1e-14,
-            "truncation had no effect on the ladder — the knob is inert"
-        );
+        assert!(dev > 1e-8, "truncation moved the ladder by only {dev:.3e}");
     }
 
-    /// Bad inputs must error rather than produce a plausible wrong number.
     #[test]
     fn stage1_invalid_inputs_are_rejected() {
-        let s = water("sto-3g");
-        let b = blocks(&s);
-        let basis = build_basis(&b, 0.0);
-        let overlaps = PairOverlaps::build(&basis);
-        let index = PairIndex::new(&basis, b.no2).unwrap();
-        let t_pno = so_t2_to_pno(&b.t, &basis).unwrap();
-
-        // Wrong block count.
-        assert!(pno_hh_ladder(
-            &t_pno[..t_pno.len() - 1],
-            &b.oooo,
-            &basis,
-            &overlaps,
-            &index
-        )
-        .is_err());
-        // oooo with the wrong dimension.
-        let bad = ArrayD::<f64>::zeros(ndarray::IxDyn(&[b.no2 + 1; 4]));
-        assert!(pno_hh_ladder(&t_pno, &bad, &basis, &overlaps, &index).is_err());
-        // Wrong virtual dims into the transform.
-        let bad_t = Array4::<f64>::zeros((b.no2, b.no2, b.nv2 + 1, b.nv2 + 1));
-        assert!(so_t2_to_pno(&bad_t, &basis).is_err());
+        let d = dense(&water("sto-3g"));
+        let basis = build_basis(&d, 0.0);
+        let s = PairOverlaps::build(&basis);
+        let n = pair_offsets(&basis).pop().unwrap();
+        let (t, mut x) = (vec![0.0; n], vec![0.0; n]);
+        assert!(pno_hh_ladder(&t[1..], &d.woo, &basis, &s, &mut x).is_err());
+        assert!(pno_hh_ladder(&t, &d.woo, &basis, &s, &mut x[1..]).is_err());
+        let small = Array2::zeros((1, 1));
+        assert!(pno_hh_ladder(&t, &small, &basis, &s, &mut x).is_err());
     }
 
-    // =================== STAGE 2 — THE PRIZE ===================
+    // =================== STAGE 2: the closed iteration ===================
 
-    /// **THE PRIZE.** A CLOSED iteration — driver, hh ladder, Jacobi update, and
-    /// DIIS all with amplitudes living in per-pair PNO bases — must converge to
-    /// the same correlation energy as dense `linlccd(.., LadderVariant::Hh)`.
-    ///
-    /// Nothing else in this codebase has achieved a closed DLPNO iteration:
-    /// [`crate::dlpno_ccsd_kernel`] proved the S-insertion contraction-by-
-    /// contraction but stopped short of an iteration, for reasons that do not
-    /// apply to this method (no t1, no ovvv, no vvvv, linear in T2).
-    ///
-    /// The comparison is against the dense solver's OWN reported energy through
-    /// its OWN integral path, so a mis-built block would show as a real
-    /// difference rather than as a self-consistent synthetic pass.
+    /// The closed PNO iteration at `t_cut_pno = 0` against the in-memory
+    /// spin-orbital solver, which has its own integrals, residual and spin
+    /// treatment. Both stop at |dE| < 1e-10.
     #[test]
-    fn stage2_closed_iteration_reproduces_dense_water_sto3g() {
-        let s = water("sto-3g");
-        let c = cfg();
-        let dense = dense_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c).unwrap();
-        let pno = dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c, 0.0, None).unwrap();
-
-        let dev = (pno.correlation_energy - dense.correlation_energy).abs();
-        eprintln!(
-            "STAGE 2 (water/STO-3G): dense E_corr = {:.14}, DLPNO E_corr = {:.14}, |dE| = {dev:.3e} \
-             ({} iters, retention {:.3}, max|SSᵀ-1| = {:.3e})",
-            dense.correlation_energy,
-            pno.correlation_energy,
-            pno.iterations,
-            pno.virtual_retention,
-            pno.max_nonorthogonality
-        );
-        assert!(
-            dense.correlation_energy.abs() > 1e-4,
-            "E_corr is ~zero — the comparison is vacuous"
-        );
-        assert_eq!(
-            pno.virtual_retention, 1.0,
-            "t_cut_pno = 0 must keep every virtual"
-        );
-        assert!(
-            dev < 1e-9,
-            "CLOSED PNO iteration must reproduce dense LinLCCD(hh): {:.14} vs {:.14}",
-            pno.correlation_energy,
-            dense.correlation_energy
-        );
+    fn stage2_closed_iteration_reproduces_the_spin_orbital_solver() {
+        for name in ["sto-3g", "6-31g"] {
+            let (s, c) = (water(name), cfg());
+            let want = dense_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c)
+                .unwrap()
+                .correlation_energy;
+            let got = run(&s, &c, 0.0).unwrap();
+            let dev = (got.correlation_energy - want).abs();
+            eprintln!("{name}: exact {want:.14}, DLPNO off by {dev:.3e}");
+            assert!(want.abs() > 1e-4, "{name}: E_corr is ~zero");
+            assert_eq!(got.virtual_retention, 1.0);
+            assert!(dev < 1e-9, "{name}: {} vs {want}", got.correlation_energy);
+        }
     }
 
-    /// The same contract at 6-31G, where the per-pair rotations are non-trivial
-    /// (`nv2 = 16` rather than STO-3G's 4) and a partially wrong transform could
-    /// not pass by luck.
-    #[test]
-    fn stage2_closed_iteration_reproduces_dense_water_631g() {
-        let s = water("6-31g");
-        let c = cfg();
-        let dense = dense_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c).unwrap();
-        let pno = dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c, 0.0, None).unwrap();
-
-        let dev = (pno.correlation_energy - dense.correlation_energy).abs();
-        eprintln!(
-            "STAGE 2 (water/6-31G): dense E_corr = {:.14}, DLPNO E_corr = {:.14}, |dE| = {dev:.3e} \
-             ({} iters, retention {:.3})",
-            dense.correlation_energy, pno.correlation_energy, pno.iterations, pno.virtual_retention
-        );
-        assert!(
-            dev < 1e-9,
-            "closed PNO iteration is not exact at 6-31G: {dev:.3e}"
-        );
-    }
-
-    /// The iteration must actually iterate. If the hh ladder contributed nothing,
-    /// the "closed iteration" would be a one-shot MP2 and stage 2 would be
-    /// pinning the driver term alone.
     #[test]
     fn stage2_the_ladder_actually_contributes() {
-        let s = water("6-31g");
-        let c = cfg();
-        let hh = dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c, 0.0, None).unwrap();
+        let (s, c) = (water("6-31g"), cfg());
+        let hh = run(&s, &c, 0.0).unwrap();
         let mp2 = crate::linlccd::linlccd(
             &s.mol,
             &s.obs,
@@ -1407,397 +960,135 @@ mod tests {
         )
         .unwrap();
         let shift = (hh.correlation_energy - mp2.correlation_energy).abs();
-        eprintln!(
-            "stage 2: E(hh) = {:.12}, E(drivers only / MP2) = {:.12}, ladder shift = {shift:.3e}, \
-             iters = {}",
-            hh.correlation_energy, mp2.correlation_energy, hh.iterations
-        );
-        assert!(
-            hh.iterations > 1,
-            "the iteration converged in {} steps — it never iterated",
-            hh.iterations
-        );
+        assert!(hh.iterations > 1);
         assert!(
             shift > 1e-5,
-            "the hh ladder shifted the energy by only {shift:.3e} — stage 2 would be pinning \
-             the driver term alone"
+            "the ladder shifted the energy by only {shift:.3e}"
         );
     }
 
-    /// Domains built over SPATIAL orbitals must be REJECTED, not silently
-    /// misinterpreted.
-    ///
-    /// This method's `PairDomains` are over spin orbitals (`no2`), a genuine
-    /// difference from every other consumer of that type. A spatial-domain object
-    /// has half as many occupieds and would produce a plausible wrong energy, so
-    /// the mismatch is a hard error.
+    /// Domains count spatial orbitals; ones built over spin orbitals are
+    /// refused, not misread.
     #[test]
-    fn stage2_spatial_domains_are_rejected() {
-        let s = water("sto-3g");
-        let c = cfg();
-        let no = s.mol.nelec() as usize / 2;
-        let spatial = complete_pair_domains(&so_centers(no)).unwrap();
-        let r = dlpno_linlccd_hh(
-            &s.mol,
-            &s.obs,
-            &s.dfbs,
-            s.op,
-            &s.rhf,
-            &c,
-            0.0,
-            Some(&spatial),
-        );
-        assert!(
-            r.is_err(),
-            "spatial domains must be rejected, got {:?}",
-            r.map(|x| x.correlation_energy)
-        );
+    fn stage2_domains_of_the_wrong_size_are_rejected() {
+        let (s, c) = (water("sto-3g"), cfg());
+        let spin = complete_pair_domains(&Array2::zeros((10, 3))).unwrap();
+        let r = dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c, 0.0, Some(&spin));
+        assert!(r.unwrap_err().to_string().contains("spatial"));
     }
 
-    /// Truncation must move the energy — an inert knob makes the stage-3 curve
-    /// meaningless.
+    /// A screened pair list drops exactly the energy of the missing pairs at
+    /// first order: fewer pairs, smaller |E|.
+    #[test]
+    fn stage2_a_screened_pair_list_runs() {
+        let (s, c) = (water("sto-3g"), cfg());
+        let mut d = complete_pair_domains(&Array2::zeros((5, 3))).unwrap();
+        d.pairs.retain(|&(i, j)| i == j);
+        let diag = dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c, 0.0, Some(&d));
+        let (diag, all) = (diag.unwrap(), run(&s, &c, 0.0).unwrap());
+        assert!(diag.correlation_energy < 0.0);
+        assert!(diag.correlation_energy.abs() < all.correlation_energy.abs());
+    }
+
     #[test]
     fn stage2_truncation_changes_the_converged_energy() {
-        let s = water("6-31g");
-        let c = cfg();
-        let e0 = dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c, 0.0, None).unwrap();
-        let et = dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c, 1e-5, None).unwrap();
+        let (s, c) = (water("6-31g"), cfg());
+        let (e0, et) = (run(&s, &c, 0.0).unwrap(), run(&s, &c, 1e-5).unwrap());
+        assert!(et.virtual_retention < 1.0, "1e-5 must truncate");
         assert!(
-            et.virtual_retention < 1.0,
-            "test premise: 1e-5 must truncate"
-        );
-        let d = (et.correlation_energy - e0.correlation_energy).abs();
-        eprintln!(
-            "stage 2: E(exact) = {:.12}, E(t_cut=1e-5, retention {:.3}) = {:.12}, dE = {:+.3e}",
-            e0.correlation_energy,
-            et.virtual_retention,
-            et.correlation_energy,
-            et.correlation_energy - e0.correlation_energy
-        );
-        assert!(
-            d > 1e-12,
-            "truncation had no effect on the converged energy"
-        );
-        assert!(
-            et.correlation_energy.abs() < e0.correlation_energy.abs(),
-            "truncation must REDUCE |E_corr|: {:.12} vs {:.12}",
+            et.correlation_energy.abs() + 1e-8 < e0.correlation_energy.abs(),
+            "truncation must reduce |E_corr|: {:.12} vs {:.12}",
             et.correlation_energy,
             e0.correlation_energy
         );
     }
 
-    // =================== STAGE 3 — cost, structurally ===================
+    // =================== STAGE 3: structural cost ===================
 
-    /// The cost of the ladder and the working set must STRICTLY DECREASE as
-    /// `t_cut_pno` rises, while the dense count stays fixed.
-    ///
-    /// This is the module's entire cost claim: a count derived from `npno` alone,
-    /// with no arithmetic performed and no clock consulted.
+    /// The cost falls with the threshold and the dense column does not move.
     #[test]
     fn stage3_cost_strictly_decreases_with_truncation() {
-        let s = water("6-31g");
-        let b = blocks(&s);
-        let mut prev: Option<HhFlopCount> = None;
-        for &t_cut in &[0.0, 1e-6, 1e-5, 1e-4] {
-            let basis = build_basis(&b, t_cut);
-            let f = HhFlopCount::of(&basis, b.no2);
-            eprintln!(
-                "stage 3: t_cut = {t_cut:.0e}  retention {:.4}\n{}",
-                basis.virtual_retention(),
-                f.table()
-            );
-            if let Some(p) = &prev {
-                assert_eq!(
-                    p.amplitude_elements.1, f.amplitude_elements.1,
-                    "the dense column must not move with the threshold"
-                );
-                assert_eq!(p.ladder_flops.1, f.ladder_flops.1);
-                assert!(
-                    f.amplitude_elements.0 <= p.amplitude_elements.0,
-                    "working set grew with a tighter threshold"
-                );
-                assert!(f.ladder_flops.0 <= p.ladder_flops.0, "ladder flops grew");
-            }
-            prev = Some(f);
+        let d = dense(&water("6-31g"));
+        let counts: Vec<HhFlopCount> = [0.0, 1e-6, 1e-5, 1e-4]
+            .iter()
+            .map(|&c| HhFlopCount::of(&build_basis(&d, c)))
+            .collect();
+        for w in counts.windows(2) {
+            assert_eq!(w[0].amplitude_elements.1, w[1].amplitude_elements.1);
+            assert_eq!(w[0].ladder_flops.1, w[1].ladder_flops.1);
+            assert!(w[1].amplitude_elements.0 <= w[0].amplitude_elements.0);
+            assert!(w[1].ladder_flops.0 <= w[0].ladder_flops.0);
         }
-        // And the loosest threshold must have STRICTLY beaten the exact one.
-        let f0 = HhFlopCount::of(&build_basis(&b, 0.0), b.no2);
-        let ft = HhFlopCount::of(&build_basis(&b, 1e-4), b.no2);
-        assert!(
-            ft.ladder_flops.0 < f0.ladder_flops.0,
-            "truncation bought no ladder flops: {} vs {}",
-            ft.ladder_flops.0,
-            f0.ladder_flops.0
-        );
-        assert!(ft.amplitude_elements.0 < f0.amplitude_elements.0);
-        assert_eq!(
-            f0.ratios()[0],
-            1.0,
-            "zero truncation must be exactly the dense count"
-        );
+        assert!(counts[3].ladder_flops.0 < counts[0].ladder_flops.0);
+        assert!(counts[3].amplitude_elements.0 < counts[0].amplitude_elements.0);
+        // Nothing truncated: exactly the dense count, no saving to amortize.
+        assert_eq!(counts[0].ratios(), [1.0; 3]);
+        assert_eq!(counts[0].transform_vs_kernel(10), None);
+        assert!(counts[0].transform_flops > 0);
     }
 
-    /// **THE MOST IMPORTANT NUMBER IN THE REPORT.** The one-off PNO transform
-    /// cost versus the per-iteration kernel saving.
-    ///
-    /// The DLPNO-(T) sibling measured a transform costing 1.76× the kernel it
-    /// saved *even at zero truncation* — a pure loss. This test does not assert a
-    /// direction, because the honest answer might be that this method loses too;
-    /// it asserts only that the number is REPORTED and computed from the counts
-    /// rather than assumed. The eprintln is the deliverable.
-    #[test]
-    fn stage3_transform_overhead_is_reported() {
-        let s = water("6-31g");
-        let b = blocks(&s);
-        // Iteration count from a real converged run, so the amortization is not
-        // a guess.
-        let c = cfg();
-        let run = dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c, 0.0, None).unwrap();
-        let n_iter = run.iterations.max(1);
+    // =================== Memory ===================
 
-        eprintln!("stage 3: converged in {n_iter} iterations at t_cut_pno = 0");
-        for &t_cut in &[0.0, 1e-6, 1e-5, 1e-4] {
-            let basis = build_basis(&b, t_cut);
-            let f = HhFlopCount::of(&basis, b.no2);
-            let saved = f.ladder_flops.1 as i128 - f.ladder_flops.0 as i128;
-            match f.transform_vs_kernel(n_iter) {
-                Some(r) => eprintln!(
-                    "  t_cut = {t_cut:.0e}  retention {:.4}  ladder saved {saved} flops/iter  \
-                     transform {} flops  transform/(n_iter*saved) = {r:.3}  {}",
-                    basis.virtual_retention(),
-                    f.transform_flops,
-                    if r < 1.0 {
-                        "PAYS FOR ITSELF"
-                    } else {
-                        "NET LOSS"
-                    }
-                ),
-                None => eprintln!(
-                    "  t_cut = {t_cut:.0e}  retention {:.4}  ladder saved NOTHING — the \
-                     transform ({} flops) is pure overhead",
-                    basis.virtual_retention(),
-                    f.transform_flops
-                ),
-            }
-        }
-        // At zero truncation the ladder saves nothing by construction, so the
-        // ratio must be None. That is the honest baseline: the transform is
-        // pure overhead until the threshold does something.
-        let f0 = HhFlopCount::of(&build_basis(&b, 0.0), b.no2);
-        assert_eq!(
-            f0.transform_vs_kernel(n_iter),
-            None,
-            "at t_cut_pno = 0 the ladder cost equals dense, so there is no saving to amortize"
-        );
-        assert!(
-            f0.transform_flops > 0,
-            "the transform must have a nonzero cost"
-        );
-    }
-
-    /// The accuracy/cost curve on a real system, reported as data.
-    ///
-    /// Not an assertion about where the sweet spot is — that is a measurement,
-    /// and this test's job is to produce it reproducibly. The only assertions are
-    /// monotonicity of the cost and that the exact end of the curve is exact.
-    #[test]
-    fn stage3_accuracy_cost_curve_water_631g() {
-        let s = water("6-31g");
-        let c = cfg();
-        let dense = dense_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c)
-            .unwrap()
-            .correlation_energy;
-        eprintln!("stage 3 accuracy/cost curve — water/6-31G, dense E_corr = {dense:.12}");
-        eprintln!(
-            "  t_cut_pno   retention   E_corr           dE (Ha)      ladder ratio  amp ratio"
-        );
-
-        let mut prev_flops = usize::MAX;
-        for &t_cut in &[0.0, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3] {
-            let r =
-                dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c, t_cut, None).unwrap();
-            let ratios = r.flops.ratios();
-            eprintln!(
-                "  {t_cut:9.0e}   {:.4}     {:.12}  {:+.3e}    {:.4}        {:.4}",
-                r.virtual_retention,
-                r.correlation_energy,
-                r.correlation_energy - dense,
-                ratios[2],
-                ratios[0]
-            );
-            if t_cut == 0.0 {
-                assert!(
-                    (r.correlation_energy - dense).abs() < 1e-9,
-                    "the exact end of the curve is not exact: {:.3e}",
-                    r.correlation_energy - dense
-                );
-            }
-            assert!(
-                r.flops.ladder_flops.0 <= prev_flops,
-                "ladder cost is not monotone in t_cut_pno"
-            );
-            prev_flops = r.flops.ladder_flops.0;
-        }
-    }
-
-    // ==================================================================
-    // MEMORY BUDGET — the 0.055 GB vs 7.3 GB gap, pinned in both directions
-    // ==================================================================
-    //
-    // `CcConfig::memory_budget_bytes` was threaded through this crate but never
-    // read by the DLPNO family. The reported cost was pair-shaped
-    // (`HhFlopCount`, `virtual_retention`) while the setup allocated on the dense
-    // canonical grid, so the LNO-coupled sibling predicted 0.055 GB and peaked at
-    // 7.3 GB with nothing in between to notice. These two tests pin BOTH
-    // failure directions, because only pinning the first produces the opposite
-    // defect: a guard that refuses jobs which would have fit.
-
-    /// A budget far below the dense setup must be refused BEFORE allocating, and
-    /// the message must name the term that blew up — a bare total is what made
-    /// the historical incidents slow to diagnose.
-    #[test]
-    fn tiny_budget_is_refused_and_the_breakdown_names_the_largest_term() {
-        let s = water("sto-3g");
-        let cfg = CcConfig {
-            // 1 kB: smaller than any block this method forms.
-            memory_budget_bytes: Some(1_000),
+    fn with_budget(bytes: usize) -> CcConfig {
+        CcConfig {
+            memory_budget_bytes: Some(bytes),
             ..cfg()
-        };
-        let err = dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &cfg, 0.0, None)
+        }
+    }
+
+    #[test]
+    fn tiny_budget_is_refused_by_name() {
+        let err = run(&water("sto-3g"), &with_budget(1_000), 0.0)
             .unwrap_err()
             .to_string();
-        assert!(
-            err.contains("DLPNO-LinLCCD(hh) setup"),
-            "must name the method: {err}"
-        );
-        assert!(
-            err.contains("v_oovv") || err.contains("t_guess") || err.contains("v4"),
-            "breakdown must name a dense setup term: {err}"
-        );
-        assert!(
-            err.contains("budget"),
-            "must say what the ceiling was: {err}"
-        );
+        assert!(err.contains("DLPNO-LinLCCD(hh) setup"), "{err}");
+        assert!(err.contains("budget"), "{err}");
     }
 
-    /// AN OVER-ESTIMATING GUARD IS ALSO A BUG. A budget that comfortably holds
-    /// the real working set must still run to the same energy as the unguarded
-    /// path — the guard may not cost a single job that would have fit.
+    /// The overlap cache is charged beside the rest of the iteration: some
+    /// budget admits the run with the cache out of memory, with the bits of
+    /// the ample run. The budgets are found by search, so the test repeats no
+    /// byte count of the plan.
     #[test]
-    fn ample_budget_still_runs_and_is_unchanged() {
-        let s = water("sto-3g");
-        let base = cfg();
-        let reference =
-            dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &base, 0.0, None).unwrap();
-
-        // 4 GB is ample for water/STO-3G by orders of magnitude, and is an
-        // EXPLICIT budget, so it does not depend on the ambient env/cgroup.
-        let cfg = CcConfig {
-            memory_budget_bytes: Some(ferric_core::memory::gib_to_bytes(4.0)),
-            ..base
-        };
-        let guarded =
-            dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &cfg, 0.0, None).unwrap();
-
-        assert_eq!(
-            guarded.correlation_energy, reference.correlation_energy,
-            "the budget guard must not perturb the numerics"
-        );
-        assert_eq!(guarded.iterations, reference.iterations);
-    }
-
-    /// The setup plan and the `PairOverlaps` cache must COMPOSE.
-    ///
-    /// The overlap cache is charged against `plan.remaining()`, not against the
-    /// whole budget, because the dense setup blocks are still resident when it is
-    /// built. Two guards that each pass in isolation are exactly how a composed
-    /// peak escapes both — the first of the three defects `MemoryPlan`'s module
-    /// docs enumerate. Since the cache can live on scratch disk or be recomputed,
-    /// a remainder too small for it moves it out of memory (under the default
-    /// `auto` policy) instead of refusing, and the energy does not change by a
-    /// bit.
-    ///
-    /// The boundary is found by search rather than by a hand-mirrored byte count:
-    /// re-deriving the plan's arithmetic in the test would reintroduce the second
-    /// estimator whose drift is the defect under repair.
-    #[test]
-    fn overlap_cache_is_charged_against_the_setup_plans_remainder() {
-        use ferric_mp2::local_memory::with_storage_policy;
-        use ferric_tensors::store::{StoragePolicy, Tier};
-        let s = water("sto-3g");
-        let base = cfg();
-        let run = |bytes: usize| {
-            let c = CcConfig {
-                memory_budget_bytes: Some(bytes),
-                ..base.clone()
-            };
-            with_storage_policy(StoragePolicy::Auto, || {
-                dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c, 0.0, None)
-            })
-        };
+    fn overlap_cache_leaves_memory_before_the_run_is_refused() {
+        let s = water("6-31g");
+        let at =
+            |bytes| with_storage_policy(StoragePolicy::Auto, || run(&s, &with_budget(bytes), 0.0));
         let ample = ferric_core::memory::gib_to_bytes(4.0);
-        let reference = run(ample).unwrap();
+        let reference = at(ample).unwrap();
         assert_eq!(reference.overlaps_tier, Tier::Memory);
-
-        // Walk the budget up from "nothing fits" and record where the cache
-        // lives. Somewhere below the fully-ample budget the setup must fit while
-        // the overlap cache does not fit in memory beside it; if it never does,
-        // the overlaps are being charged against the whole budget and the
-        // guards are not composing.
-        let mut saw_overlaps_out = false;
-        let mut probe = 1_024usize;
+        let mut probe = 65_536usize;
         while probe < ample {
-            match run(probe) {
-                Ok(r) if r.overlaps_tier != Tier::Memory => {
-                    assert_eq!(
-                        r.correlation_energy.to_bits(),
-                        reference.correlation_energy.to_bits(),
-                        "leaving memory must not perturb the energy"
-                    );
-                    saw_overlaps_out = true;
-                    break;
-                }
-                Ok(_) => break, // everything fits in memory from here up
-                Err(e) => {
-                    let err = e.to_string();
-                    assert!(
-                        err.contains("DLPNO-LinLCCD(hh) setup") || err.contains("PairOverlaps"),
-                        "the only two guards on this path are the setup plan and the \
-                         overlap cache; got: {err}"
-                    );
+            match at(probe) {
+                Err(e) => assert!(e.to_string().contains("DLPNO-LinLCCD(hh)"), "{e}"),
+                Ok(r) => {
+                    assert_ne!(r.overlaps_tier, Tier::Memory, "first admitted at {probe}");
+                    // The factor's panels are narrower here, so rounding of
+                    // the setup may differ; the tiers at ONE budget may not.
+                    let d = (r.correlation_energy - reference.correlation_energy).abs();
+                    assert!(d < 1e-9, "{d:.3e}");
+                    return;
                 }
             }
-            probe = probe * 5 / 4;
+            probe = probe * 9 / 8;
         }
-        assert!(
-            saw_overlaps_out,
-            "no budget moved the overlap cache out of memory while admitting the setup — the \
-             S^(P,Q) cache is not being charged against the setup plan's remainder"
-        );
+        panic!("no budget below {ample} admitted the run");
     }
 
-    /// Memory, disk and recompute tiers of the `S^{P,Q}` cache give the same
-    /// DLPNO-LinLCCD energy to the bit (water/STO-3G, a real truncation so the
-    /// blocks are rectangular and of different sizes).
+    /// The stores of the iteration on every tier: the same energy to the bit
+    /// (a real truncation, so blocks are rectangular and of different sizes).
     #[test]
     fn overlap_cache_memory_disk_and_recompute_energies_are_bitwise_equal() {
-        use ferric_mp2::local_memory::with_storage_policy;
-        use ferric_tensors::store::{StoragePolicy, Tier};
-        let s = water("sto-3g");
-        let c = cfg();
-        let run = |policy| {
-            with_storage_policy(policy, || {
-                dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c, 1e-5, None)
-            })
-            .unwrap()
-        };
-        let mem = run(StoragePolicy::Memory);
+        let (s, c) = (water("6-31g"), cfg());
+        let at = |policy| with_storage_policy(policy, || run(&s, &c, 1e-5)).unwrap();
+        let mem = at(StoragePolicy::Memory);
         assert_eq!(mem.overlaps_tier, Tier::Memory);
+        assert!(mem.virtual_retention < 1.0);
         for (policy, tier) in [
             (StoragePolicy::Disk, Tier::Disk),
             (StoragePolicy::Recompute, Tier::Recompute),
         ] {
-            let r = run(policy);
+            let r = at(policy);
             assert_eq!(r.overlaps_tier, tier);
             assert_eq!(
                 mem.correlation_energy.to_bits(),

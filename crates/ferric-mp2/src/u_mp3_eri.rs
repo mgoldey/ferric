@@ -1,23 +1,28 @@
-//! Spatial chemist MO integral blocks for the spin-blocked unrestricted MP3
-//! driver ([`crate::u_mp3`]).
+//! The MO integrals of the third-order doubles methods
+//! ([`crate::opmp3_closed_shell`], [`crate::u_mp3`]), one ring kernel or one
+//! ladder at a time.
 //!
-//! Every block is `(pq|rs)` with `p, q` of one spin and `r, s` of one spin
-//! (chemist integrals vanish otherwise), returned as a standard-layout
-//! `[p, q, r, s]` array. Two sources give the same blocks:
+//! Every integral is `(pq|rs)` with `p, q` of one spin and `r, s` of one spin
+//! (chemist integrals vanish otherwise). A closed shell has one spin entry, a
+//! spin-blocked reference two. Two sources give the same integrals:
 //!
-//! - **RI**: `(pq|rs) = Σ_P B^P_pq B^P_rs` with `B = V^{-1/2} (P|pq)` in the
-//!   Coulomb metric, the same build [`crate::mp3::mp3_energy`] uses
-//!   ([`crate::rimp2::cholesky_inverse_sqrt`], [`crate::mo_factors`]).
+//! - **RI**: `(pq|rs) = Σ_P B^P_pq B^P_rs` with `B = L⁻¹ (P|pq)`: `B_oo` and
+//!   `B_ov` in memory, `B_vv` as [`Panels`](ferric_tensors::store::Panels) of aux rows (in memory, on disk,
+//!   or recomputed from the AO integrals on every read).
 //! - **Exact**: the dense AO tensor of [`crate::canonical::dense_ao_eri`],
 //!   transformed one index at a time ([`exact_mo_block`](crate::u_mp3_eri::exact_mo_block)).
-//!
-//! The particle-particle ladder never asks for a whole VVVV block from the RI
-//! source: `EriSource::for_each_vvvv_slab` hands out one `(a c|b d)` slab per
-//! first index `a`, so the RI path holds `O(nv³)` there, not `O(nv⁴)`.
 
+use crate::mo_factors::MoPair;
+use crate::panel_contract::{dressed_blocks_from, dressed_factor_panels_built, AoRows};
+use crate::third_order::Widths;
 use ferric_core::FerricError;
-use ndarray::linalg::general_mat_mul;
-use ndarray::{s, Array2, Array3, Array4, ArrayView2, ArrayView3, ArrayViewMut2};
+use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::operator::Operator;
+use ferric_tensors::contract::ladder::VvSource;
+use ferric_tensors::contract::panels::{aux_panels_tgemm_acc, gemm_acc};
+use ferric_tensors::store::{Panels, Residency, Tier};
+use ndarray::{s, Array2, Array4, ArrayView2};
+use std::rc::Rc;
 
 /// Occupied or virtual orbital space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,19 +66,6 @@ impl SpinOrbitals {
     pub fn n(&self, space: Space) -> usize {
         self.coeffs(space).ncols()
     }
-}
-
-/// `c += alpha · a · b`, skipping empty products (a zero-width spin channel).
-pub(crate) fn gemm_acc(
-    alpha: f64,
-    a: ArrayView2<f64>,
-    b: ArrayView2<f64>,
-    c: &mut ArrayViewMut2<f64>,
-) {
-    if a.nrows() == 0 || a.ncols() == 0 || b.ncols() == 0 {
-        return;
-    }
-    general_mat_mul(alpha, &a, &b, 1.0, c);
 }
 
 /// `xᵀ · c` for `x` viewed as `(n, rest)`: contracts the leading index and
@@ -146,157 +138,261 @@ pub fn exact_block_transient(nbas: usize, d: [usize; 4]) -> usize {
         .max(y3.saturating_add(y4))
 }
 
-/// Dressed RI blocks of one spin: `B^P_oo`, `B^P_ov`, `B^P_vv`, each `[P, p, q]`.
-#[derive(Debug)]
-pub(crate) struct RiSpin {
-    oo: Array3<f64>,
-    ov: Array3<f64>,
-    vv: Array3<f64>,
+/// Plan label of the `B_vv` store of a closed shell.
+pub(crate) const VV_LABEL: &str = "B_vv (P|ab), rows P";
+/// Plan labels of the two spins' `B_vv` stores. A plan keeps one entry per
+/// label, so they must differ.
+pub(crate) const VV_SPIN_LABELS: [&str; 2] = ["B_vv aa (P|ab), rows P", "B_vv bb (P|ab), rows P"];
+
+/// The dressed RI factors of one spin, `naux` rows `P` each.
+pub(crate) struct SpinFactors<'a> {
+    no: usize,
+    nv: usize,
+    /// `[P, (i j)]`.
+    b_oo: Array2<f64>,
+    /// `[P, (i a)]`.
+    b_ov: Array2<f64>,
+    /// `[P, (a b)]`.
+    b_vv: Panels<'a>,
 }
 
-impl RiSpin {
-    fn get(&self, x: Space, y: Space) -> Result<&Array3<f64>, FerricError> {
-        match (x, y) {
-            (Space::Occ, Space::Occ) => Ok(&self.oo),
-            (Space::Occ, Space::Vir) => Ok(&self.ov),
-            (Space::Vir, Space::Vir) => Ok(&self.vv),
-            (Space::Vir, Space::Occ) => Err(FerricError::General(
-                "u_mp3: RI blocks are stored (oo, ov, vv); a (vo| pair was requested".into(),
-            )),
-        }
-    }
-}
-
-/// Build both spins' dressed RI blocks (ov, oo, vv) from the AO 3-index tensor
-/// and the metric `V^{-1/2}`, all six in one pass over the AO rows
-/// ([`crate::mo_factors::dressed_mo_blocks_dense`]).
-pub(crate) fn build_ri_spins(
-    eri3_ao: &Array3<f64>,
-    v_inv_sqrt: &Array2<f64>,
-    orbs: &[SpinOrbitals; 2],
-) -> [RiSpin; 2] {
-    use crate::mo_factors::MoPair;
-    let [a, b] = [&orbs[ALPHA], &orbs[BETA]];
-    let pairs = [
-        MoPair::new(&a.c_occ, &a.c_vir),
-        MoPair::new(&a.c_occ, &a.c_occ),
-        MoPair::new(&a.c_vir, &a.c_vir),
-        MoPair::new(&b.c_occ, &b.c_vir),
-        MoPair::new(&b.c_occ, &b.c_occ),
-        MoPair::new(&b.c_vir, &b.c_vir),
-    ];
-    let naux = eri3_ao.shape()[0];
-    let mut blocks = crate::mo_factors::dressed_mo_blocks_dense(
-        eri3_ao.view(),
-        v_inv_sqrt,
-        &pairs,
-        crate::rimp2::MO_STREAM_CHUNK,
-    )
-    .into_iter()
-    .zip(&pairs)
-    .map(|(blk, p)| {
-        blk.into_shape_with_order((naux, p.left.ncols(), p.right.ncols()))
-            .expect("a standard-layout dressed block")
-    });
-    let mut spin = || RiSpin {
-        ov: blocks.next().expect("six blocks"),
-        oo: blocks.next().expect("six blocks"),
-        vv: blocks.next().expect("six blocks"),
-    };
-    let alpha = spin();
-    let beta = spin();
-    [alpha, beta]
-}
-
-/// Where the 4-index blocks come from.
-#[derive(Debug)]
-pub(crate) enum EriSource<'a> {
-    /// RI factors per spin.
-    Ri(Box<[RiSpin; 2]>),
-    /// Dense AO tensor plus the orbitals to transform with.
+/// Where the MO integrals come from (see the module notes).
+pub(crate) enum Integrals<'a> {
+    /// Factors per spin.
+    Ri(Vec<SpinFactors<'a>>),
+    /// The dense AO tensor and the orbitals per spin to transform it with.
     Exact {
         ao: Vec<f64>,
         nbas: usize,
-        orbs: &'a [SpinOrbitals; 2],
+        orbs: &'a [SpinOrbitals],
     },
 }
 
-/// One side of a chemist integral: spin and the two orbital spaces.
-pub(crate) type Pair = (SpinIdx, Space, Space);
+/// Occupied `k` of spin `s`, and the spin of the other electron.
+pub(crate) type KOfSpin = (SpinIdx, usize);
 
-/// `B` viewed as `[P, pq]` (standard layout from [`build_ri_spins`]).
-fn as_aux_matrix(b: &Array3<f64>) -> ArrayView2<'_, f64> {
-    let (p, d1, d2) = b.dim();
-    b.view()
-        .into_shape_with_order((p, d1 * d2))
-        .expect("dressed B is standard layout")
-}
+impl<'a> Integrals<'a> {
+    /// The factors of `op` for every spin of `orbs`, dressed with the inverse
+    /// Cholesky factor of its metric, from the AO rows of `w.ao_rows` at a
+    /// time: `B_ov` and `B_oo` of every spin in one pass, then each `B_vv` at
+    /// `vv` ([`dressed_factor_panels_built`]).
+    pub(crate) fn ri(
+        (obs, aux, op): (&'a PreparedBasis, &'a PreparedBasis, Operator),
+        orbs: &[SpinOrbitals],
+        w: Widths,
+        vv: &[Residency],
+    ) -> Result<Self, FerricError> {
+        let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, aux)?;
+        let m = Rc::new(crate::rimp2::cholesky_inverse_sqrt(&v2c)?);
+        drop(v2c);
+        // One set of AO rows feeds every factor: a recomputed one keeps it.
+        let recompute = vv.iter().any(|r| r.tier == Tier::Recompute);
+        let tier = if recompute {
+            Tier::Recompute
+        } else {
+            Tier::Memory
+        };
+        let ao = Rc::new(AoRows::for_rows((op, obs, aux), w.ao_rows, tier)?);
+        let pairs: Vec<MoPair<'_>> = orbs
+            .iter()
+            .flat_map(|o| {
+                [
+                    MoPair::new(&o.c_occ, &o.c_vir),
+                    MoPair::new(&o.c_occ, &o.c_occ),
+                ]
+            })
+            .collect();
+        let mut blocks = dressed_blocks_from(&ao, &m, &pairs)?.into_iter();
+        let mut spins = Vec::with_capacity(orbs.len());
+        let labels: &[&str] = if orbs.len() == 1 {
+            &[VV_LABEL]
+        } else {
+            &VV_SPIN_LABELS
+        };
+        for ((o, &r), label) in orbs.iter().zip(vv).zip(labels) {
+            let mut next = || blocks.next().expect("two blocks per spin");
+            let (b_ov, b_oo) = (next(), next());
+            let vir = (o.c_vir.clone(), o.c_vir.clone());
+            let on = (Rc::clone(&ao), Rc::clone(&m));
+            spins.push(SpinFactors {
+                no: o.n(Space::Occ),
+                nv: o.n(Space::Vir),
+                b_oo,
+                b_ov,
+                b_vv: dressed_factor_panels_built(on.0, on.1, vir, label, (r, w.build_rows))?,
+            });
+        }
+        Ok(Integrals::Ri(spins))
+    }
 
-impl EriSource<'_> {
-    /// `(pq|rs)` as a standard-layout `[p, q, r, s]` array.
-    pub(crate) fn block(&self, l: Pair, r: Pair) -> Result<Array4<f64>, FerricError> {
+    /// The exact integrals of `op` over `orbs`.
+    pub(crate) fn exact(
+        obs: &PreparedBasis,
+        op: Operator,
+        orbs: &'a [SpinOrbitals],
+    ) -> Result<Self, FerricError> {
+        Ok(Integrals::Exact {
+            ao: crate::canonical::dense_ao_eri(obs, op)?,
+            nbas: obs.nbasis(),
+            orbs,
+        })
+    }
+
+    /// Active occupied and virtual orbitals of spin `s`.
+    pub(crate) fn dims(&self, s: SpinIdx) -> (usize, usize) {
         match self {
-            EriSource::Ri(spins) => {
-                let bl = spins[l.0].get(l.1, l.2)?;
-                let br = spins[r.0].get(r.1, r.2)?;
-                let (d1, d2, d3, d4) = (bl.dim().1, bl.dim().2, br.dim().1, br.dim().2);
-                let mut out = Array2::zeros((d1 * d2, d3 * d4));
+            Integrals::Ri(f) => (f[s].no, f[s].nv),
+            Integrals::Exact { orbs, .. } => (orbs[s].n(Space::Occ), orbs[s].n(Space::Vir)),
+        }
+    }
+
+    /// `(kc|jb)` as `[c, (j b)]`: `k, c` of spin `s` and `j, b` of spin `t`.
+    pub(crate) fn ov_ov(&self, (s, k): KOfSpin, t: SpinIdx) -> Array2<f64> {
+        match self {
+            Integrals::Ri(f) => {
+                let nv = f[s].nv;
+                let mut g = Array2::zeros((nv, f[t].b_ov.ncols()));
                 gemm_acc(
                     1.0,
-                    as_aux_matrix(bl).t(),
-                    as_aux_matrix(br),
+                    f[s].b_ov.slice(s![.., k * nv..(k + 1) * nv]).t(),
+                    f[t].b_ov.view(),
+                    &mut g.view_mut(),
+                );
+                g
+            }
+            Integrals::Exact { ao, nbas, orbs } => {
+                let (l, r) = (&orbs[s], &orbs[t]);
+                let ck = l.c_occ.slice(s![.., k..k + 1]).to_owned();
+                into_matrix(exact_mo_block(
+                    ao,
+                    *nbas,
+                    [&ck, &l.c_vir, &r.c_occ, &r.c_vir],
+                ))
+            }
+        }
+    }
+
+    /// `(ja|kb)` of one spin as `[(j a), b]`: [`ov_ov`](Self::ov_ov) with the
+    /// pair `k, b` last, as the closed-shell amplitude columns read it.
+    pub(crate) fn ov_ov_last(&self, k: usize) -> Array2<f64> {
+        match self {
+            Integrals::Ri(f) => {
+                let f = &f[0];
+                let mut out = Array2::zeros((f.b_ov.ncols(), f.nv));
+                gemm_acc(
+                    1.0,
+                    f.b_ov.t(),
+                    f.b_ov.slice(s![.., k * f.nv..(k + 1) * f.nv]),
                     &mut out.view_mut(),
                 );
-                Ok(out
-                    .into_shape_with_order((d1, d2, d3, d4))
-                    .expect("block shape"))
+                out
             }
-            EriSource::Exact { ao, nbas, orbs } => Ok(exact_mo_block(
-                ao,
-                *nbas,
-                [
-                    orbs[l.0].coeffs(l.1),
-                    orbs[l.0].coeffs(l.2),
-                    orbs[r.0].coeffs(r.1),
-                    orbs[r.0].coeffs(r.2),
-                ],
+            Integrals::Exact { .. } => {
+                let g = self.ov_ov((0, k), 0);
+                g.t().as_standard_layout().into_owned()
+            }
+        }
+    }
+
+    /// `(kj|bc)` for `k` in `ks` as `[(k j), (b c)]`: `k, j` of spin `s` and
+    /// `b, c` of spin `t`. RI: one GEMM `B_oo[:, ks, :]ᵀ B_vv` per `B_vv` aux
+    /// panel (one `B_vv` pass for the whole batch).
+    pub(crate) fn oo_vv(
+        &mut self,
+        (s, ks): (SpinIdx, (usize, usize)),
+        t: SpinIdx,
+    ) -> Result<Array2<f64>, FerricError> {
+        let (no, _) = self.dims(s);
+        match self {
+            Integrals::Ri(f) => {
+                let (b_oo, b_vv) = if s == t {
+                    let SpinFactors { b_oo, b_vv, .. } = &mut f[s];
+                    (&*b_oo, b_vv)
+                } else {
+                    let (lo, hi) = f.split_at_mut(s.max(t));
+                    if s < t {
+                        (&lo[s].b_oo, &mut hi[0].b_vv)
+                    } else {
+                        (&hi[0].b_oo, &mut lo[t].b_vv)
+                    }
+                };
+                let lhs = b_oo.slice(s![.., ks.0 * no..ks.1 * no]);
+                let mut out = Array2::zeros((lhs.ncols(), b_vv.cols()));
+                aux_panels_tgemm_acc(lhs, b_vv, &mut out.view_mut())?;
+                Ok(out)
+            }
+            Integrals::Exact { ao, nbas, orbs } => {
+                let (l, r) = (&orbs[s], &orbs[t]);
+                let ck = l.c_occ.slice(s![.., ks.0..ks.1]).to_owned();
+                Ok(into_matrix(exact_mo_block(
+                    ao,
+                    *nbas,
+                    [&ck, &l.c_occ, &r.c_vir, &r.c_vir],
+                )))
+            }
+        }
+    }
+
+    /// `(ik|jl)` as `[(i k), (j l)]`: `i, k` of spin `s` and `j, l` of spin
+    /// `t`.
+    pub(crate) fn oo_oo(&self, s: SpinIdx, t: SpinIdx) -> Array2<f64> {
+        match self {
+            Integrals::Ri(f) => {
+                let (l, r) = (&f[s].b_oo, &f[t].b_oo);
+                let mut img = Array2::zeros((l.ncols(), r.ncols()));
+                gemm_acc(1.0, l.t(), r.view(), &mut img.view_mut());
+                img
+            }
+            Integrals::Exact { ao, nbas, orbs } => {
+                let (l, r) = (&orbs[s].c_occ, &orbs[t].c_occ);
+                into_matrix(exact_mo_block(ao, *nbas, [l, l, r, r]))
+            }
+        }
+    }
+
+    /// `f` on the source of the ladder integrals `(ac|bd)`, `b, d` of spin `s`
+    /// and `a, c` of spin `t`. The exact ones are held whole while `f` runs.
+    pub(crate) fn with_vv<R>(
+        &mut self,
+        s: SpinIdx,
+        t: SpinIdx,
+        f: impl FnOnce(VvSource<'_, 'a>) -> Result<R, FerricError>,
+    ) -> Result<R, FerricError> {
+        match self {
+            Integrals::Ri(spins) if s == t => f(VvSource::Same(&mut spins[s].b_vv)),
+            Integrals::Ri(spins) => {
+                let (lo, hi) = spins.split_at_mut(s.max(t));
+                let (first, second) = (&mut lo[s.min(t)].b_vv, &mut hi[0].b_vv);
+                let (inner, outer) = if s < t {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                f(VvSource::Mixed { outer, inner })
+            }
+            Integrals::Exact { ao, nbas, orbs } => {
+                let (l, r) = (&orbs[s].c_vir, &orbs[t].c_vir);
+                let v = into_matrix(exact_mo_block(ao, *nbas, [l, l, r, r]));
+                f(VvSource::Dense(v.view()))
+            }
+        }
+    }
+
+    /// The `B_vv` panels of the only spin of a closed-shell RI source, for the
+    /// pair-packed ladder.
+    pub(crate) fn b_vv(&mut self) -> Result<&mut Panels<'a>, FerricError> {
+        match self {
+            Integrals::Ri(f) => Ok(&mut f[0].b_vv),
+            Integrals::Exact { .. } => Err(FerricError::General(
+                "the closed-shell third-order route is RI only".into(),
             )),
         }
     }
+}
 
-    /// Call `f(a, slab)` for every virtual `a` of spin `s1`, with
-    /// `slab[c, b, d] = (a c | b d)`, `a, c ∈ vir(s1)` and `b, d ∈ vir(s2)`.
-    pub(crate) fn for_each_vvvv_slab(
-        &self,
-        s1: SpinIdx,
-        s2: SpinIdx,
-        f: &mut dyn FnMut(usize, ArrayView3<f64>),
-    ) -> Result<(), FerricError> {
-        match self {
-            EriSource::Ri(spins) => {
-                let b1 = &spins[s1].vv;
-                let b2 = &spins[s2].vv;
-                let (_, na, nc) = b1.dim();
-                let (_, nb, nd) = b2.dim();
-                let b2m = as_aux_matrix(b2);
-                for a in 0..na {
-                    let b1a = b1.slice(s![.., a, ..]);
-                    let mut slab = Array2::zeros((nc, nb * nd));
-                    gemm_acc(1.0, b1a.t(), b2m, &mut slab.view_mut());
-                    let slab = slab
-                        .into_shape_with_order((nc, nb, nd))
-                        .expect("slab shape");
-                    f(a, slab.view());
-                }
-                Ok(())
-            }
-            EriSource::Exact { .. } => {
-                let g = self.block((s1, Space::Vir, Space::Vir), (s2, Space::Vir, Space::Vir))?;
-                for a in 0..g.dim().0 {
-                    f(a, g.slice(s![a, .., .., ..]));
-                }
-                Ok(())
-            }
-        }
-    }
+/// `[p, q, r, s]` as `[(p q), (r s)]`.
+fn into_matrix(b: Array4<f64>) -> Array2<f64> {
+    let (n0, n1, n2, n3) = b.dim();
+    b.into_shape_with_order((n0 * n1, n2 * n3))
+        .expect("standard layout")
 }

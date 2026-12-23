@@ -21,7 +21,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_dft::grid::AtomicGridConfig;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_scf::cosx_k::{
-    block_group_len, CosxConfig, CosxHalfTransform, CosxK, COSX_BLOCK_POINTS,
+    block_group_len, CosxBackend, CosxConfig, CosxHalfTransform, CosxK, COSX_BLOCK_POINTS,
 };
 use ferric_scf::fock::KBuilder;
 use ndarray::Array2;
@@ -126,6 +126,75 @@ fn cosx_k_is_bitwise_independent_of_block_grouping_and_pool_size() {
                      element {first_diff:?}: {} vs {}",
                     f64::from_bits(reference[first_diff.unwrap_or(0)]),
                     f64::from_bits(k[first_diff.unwrap_or(0)]),
+                );
+            }
+        }
+    }
+}
+
+/// `K` at the least budget that admits one kernel task, and at one with room
+/// for a few, is bitwise the ample-budget `K` at 1 and 8 threads; the verdict
+/// is the same at both. Catches a buffer charged or run per thread, and a wave
+/// folded out of order.
+#[test]
+fn cosx_k_is_the_same_at_a_budget_for_one_task_at_any_thread_count() {
+    let mol = Molecule::parse_xyz(WATER, 0, 1).expect("water");
+    let prep = PreparedBasis::new(&mol, &bundled("6-31g").expect("6-31g")).expect("prep");
+    let n = prep.nbasis();
+    let (d, _) = density(n, 5);
+    for backend in [CosxBackend::Md3c1e, CosxBackend::CosxA] {
+        let cfg = || CosxConfig {
+            grid: AtomicGridConfig {
+                n_radial: 10,
+                n_angular: 50,
+                ..Default::default()
+            },
+            backend,
+            screen_thresh: None,
+            half_transform: CosxHalfTransform::Dense,
+            ..CosxConfig::flat_reference()
+        };
+        let k_at = |threads: usize, budget: usize| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("rayon pool");
+            pool.install(|| {
+                let ctx = ParallelContext::default();
+                let mut kb = CosxK::new(&ctx, &mol, &prep, cfg(), budget).ok()?;
+                let mut k = Array2::zeros((n, n));
+                kb.build(&d, &mut k).expect("build");
+                Some(k)
+            })
+        };
+        let ample: Array2<f64> = k_at(1, usize::MAX).expect("ample");
+        assert!(ample.iter().any(|x| x.abs() > 1e-3), "vacuous K");
+        // The least budget admitted at 8 threads (0 would mean "unset").
+        let admits = |budget: usize| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(8)
+                .build()
+                .expect("rayon pool");
+            pool.install(|| {
+                CosxK::new(&ParallelContext::default(), &mol, &prep, cfg(), budget).is_ok()
+            })
+        };
+        let (mut lo, mut hi) = (1usize, 1usize << 34);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if admits(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        for threads in [1, 8] {
+            assert!(k_at(threads, hi - 1).is_none(), "{backend:?} {threads}");
+            for budget in [hi, hi + hi / 8] {
+                assert_eq!(
+                    k_at(threads, budget).as_ref(),
+                    Some(&ample),
+                    "{backend:?} {threads}"
                 );
             }
         }

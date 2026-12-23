@@ -1101,32 +1101,20 @@ fn precision_code(p: RiJPrecision) -> f64 {
 
 /// An explicit f32 RI-J request that ONE rank's budget cannot hold (rank
 /// `size − 1` runs on a 3-index budget of half its f32 band; the others on
-/// the default) is declined on EVERY rank: the ranks' bands of one tensor
-/// are stored at one precision, so J is the f64 one and not a sum of f32 and
-/// f64 band partials, and the record says f64 on every rank. Before, the
-/// short rank kept f64 and the others f32 (the decision read each rank's own
-/// budget): the ranks' certificates disagreed (f32 on one, f64 on the
-/// other) and J summed f32 and f64 band partials, an energy that is neither
-/// (water/def2-SVP at np 2: 1.0e-6 Ha from the f64 energy).
-///
-/// The precision decision reads the budget only, never the pool (a pool
-/// cannot make one rank decline it; `F32Declined::DoesNotFit`), so the
-/// rank-different input here is the budget, which an unset budget resolves
-/// per rank from its own `MemAvailable`.
+/// the default) is still f32 on EVERY rank: where the tensor does not fit, the
+/// rows are read from an f64 source through the same rounding, so memory never
+/// picks the integrals. Catches: one rank summing f64 rows into the others'
+/// f32 partials (water/def2-SVP at np 2: 1.0e-6 Ha from the f64 energy), and
+/// one short rank turning every rank to f64.
 ///
 /// Asserts, on the pair layout, the aux layout's per-rank builders and its
-/// distributed fill (where the decline comes after the fill, beside the
-/// dressed band): with the default budget on
-/// every rank the world stores f32 on every rank and gives the one-rank f32
-/// energy to 1e-10 Ha (the request is honoured where it fits, so the test is
-/// not vacuous); with the short rank every rank stores f64, the certificate
-/// says "f64 tensor storage (requested f32: explicit)" on every rank, the
-/// ranks agree to the bit and the energy is the one-rank f64 energy to
-/// 1e-10 Ha (the bound of the band-sum order, as in
-/// `mpi_pair_major_ri_j_precision_is_the_same_on_every_layout`). At np 1 the
-/// one rank is the short one: its own decline, recorded the same way.
+/// distributed fill: with the default budget and with the short rank every
+/// rank reads f32, the ranks agree to the bit and the energy is the one-rank
+/// f32 energy to 1e-10 Ha (the bound of the band-sum order, as in
+/// `mpi_pair_major_ri_j_precision_is_the_same_on_every_layout`), which is not
+/// the f64 one. At np 1 the short budget is the whole run's.
 #[test]
-fn mpi_pair_major_an_f32_ri_j_one_rank_cannot_hold_is_f64_on_every_rank() {
+fn mpi_pair_major_an_f32_ri_j_one_rank_cannot_hold_is_f32_on_every_rank() {
     let _watchdog = Watchdog::start(std::time::Duration::from_secs(300));
     let world = ParallelContext::default();
     let one = ParallelContext::for_rank(0, 1);
@@ -1141,7 +1129,7 @@ fn mpi_pair_major_an_f32_ri_j_one_rank_cannot_hold_is_f64_on_every_rank() {
     let (p0, p1) = world.aux_band(naux);
     let f32_band = (p1 - p0) * n * (n + 1) / 2 * 4;
     // Half its f32 band: every tensor of the short rank spills, so both
-    // layouts fall to the per-rank builders, whose f32 build declines there.
+    // layouts fall to the per-rank builders, whose f32 tensor does not fit there.
     let short_budget = if short_rank { f32_band / 2 } else { 0 };
     for pair in [true, false] {
         let route = if pair { "pair" } else { "aux" };
@@ -1185,12 +1173,15 @@ fn mpi_pair_major_an_f32_ri_j_one_rank_cannot_hold_is_f64_on_every_rank() {
             one_f32.energy
         );
         assert!(
-            p_hi == 64.0 && p_lo == 64.0,
-            "{route}: the ranks stored f32 and f64 ({p_lo} .. {p_hi}) although one rank \
-             cannot hold f32"
+            (one_f32.energy - one_f64.energy).abs() > 1e-9,
+            "{route}: f32 and f64 RI-J agree: the energies cannot tell them apart"
         );
         assert!(
-            short
+            p_hi == 32.0 && p_lo == 32.0,
+            "{route}: the ranks read f{p_lo} .. f{p_hi}, expected f32 on every rank"
+        );
+        assert!(
+            !short
                 .ri_j_detail
                 .ends_with("f64 tensor storage (requested f32: explicit)"),
             "{route}: the certificate says {}",
@@ -1201,11 +1192,11 @@ fn mpi_pair_major_an_f32_ri_j_one_rank_cannot_hold_is_f64_on_every_rank() {
             "{route}: the ranks disagree ({e_lo:.15} .. {e_hi:.15})"
         );
         assert!(
-            (short.energy - one_f64.energy).abs() <= 1e-10,
-            "{route}: {} ranks give {:.15}, one-rank f64 {:.15}",
+            (short.energy - one_f32.energy).abs() <= 1e-10,
+            "{route}: {} ranks give {:.15}, one rank {:.15}",
             world.size,
             short.energy,
-            one_f64.energy
+            one_f32.energy,
         );
     }
 }
@@ -1214,7 +1205,7 @@ fn mpi_pair_major_an_f32_ri_j_one_rank_cannot_hold_is_f64_on_every_rank() {
 /// of the distributed aux-major fill, `DfJ::from_source_beside`), voted over
 /// the ranks: with rank `size − 1`'s budget below its f32 band, and the
 /// others' ample, EVERY rank keeps its f64
-/// band; the short rank says why (`DoesNotFit`), the others that another
+/// band (to be read through the rounding); the short rank says why (`DoesNotFit`), the others that another
 /// rank declined (`OtherRank`). With every budget ample every rank converts.
 #[test]
 fn mpi_pair_major_an_f32_conversion_one_rank_cannot_hold_keeps_every_band_f64() {

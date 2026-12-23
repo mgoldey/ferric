@@ -80,6 +80,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::Triangle;
 use ndarray::Array2;
 
 // =====================================================================
@@ -1086,17 +1087,15 @@ impl CfmmJ {
             ferric_core::memory::resolve_budget_bytes(None),
         )?;
         let mut pairs = Vec::with_capacity(nsh * nsh);
-        for s1 in 0..nsh {
-            for s2 in 0..nsh {
-                let c = pair_center(&shells[s1], &shells[s2]);
-                let e = pair_extent(&shells[s1], &shells[s2], cfg.extent_thresh);
-                pairs.push(ShellPair {
-                    s1,
-                    s2,
-                    center: c,
-                    extent: e,
-                });
-            }
+        for (s1, s2) in Triangle::Full.pairs(nsh) {
+            let c = pair_center(&shells[s1], &shells[s2]);
+            let e = pair_extent(&shells[s1], &shells[s2], cfg.extent_thresh);
+            pairs.push(ShellPair {
+                s1,
+                s2,
+                center: c,
+                extent: e,
+            });
         }
 
         // The bounding box must cover PAIR centers, which all lie within the

@@ -62,6 +62,10 @@ $N_{\mathrm{aux}}n_{\mathrm{bas}}^2$ while the ladder integrals are built,
 the hh Gram $n_o^4$, and for `Full` the whitened $N_{\mathrm{aux}}n_v^2$
 block. The same planes are debited from the memory pool when they are
 built.
+The solve streams its output pair by pair, and its vectors follow the same
+rule as local MP2's: all in memory, or all but the search direction on
+scratch disk when the budget beside the ladder blocks and the pair blocks is
+short, with the same bits.
 
 **The trivial limit.** $\epsilon = 0$ keeps every amplitude, the masked
 equations are the full spatial equations, and the solve reproduces exact
@@ -105,19 +109,24 @@ derived (anchors below).
 iteration in per-pair PNO bases. The pair natural orbitals of pair $(i,j)$
 are the virtual combinations its MP2 amplitudes occupy; keeping only the
 strongly occupied ones gives each pair a small virtual space of its own.
-Spin-orbital indices are used throughout, so pairs run over $2n_o$ occupied
-spin orbitals.
+All indices are spatial, and each pair is stored once, $i\le j$; the
+closed-shell symmetry $t_{ji}^{ab}=t_{ij}^{ba}$ makes the other orientation
+its transpose.
 
-**PNOs.** From the canonical MP2 guess
-$t_{ij}^{ab} = -\langle ij\|ab\rangle/\Delta_{ij}^{ab}$, each retained pair
+The integrals $(ia|jb)$ of one pair are formed, compressed to the pair's
+basis and dropped (`ferric_mp2::ov_pairs::ov_pair_blocks`, from $B^P_{ia}$ on
+the tensor store), so no array of size $n_o^2n_v^2$ is formed at any point.
+
+**PNOs.** From the MP2 amplitudes
+$t_{ij}^{ab} = -(ia|jb)/\Delta_{ij}^{ab}$, each retained pair
 gets the pair density (`ferric_mp2::local_pno::pno_for_pair`)
 
 $$D^{ij} = T^{ij} T^{ij\,\mathsf T} + T^{ij\,\mathsf T} T^{ij},\qquad (T^{ij})_{ab} = t_{ij}^{ab},$$
 
 and keeps the eigenvectors with $|n| \ge t_{\mathrm{cut,pno}}$
 (`local_pno.rs`); if none survives, the largest one is kept. $D^{ij}$
-carries no $1/(1+\delta_{ij})$ normalization and, in the spin-orbital basis,
-no closed-shell $\tilde T = 2T - T^{\mathsf T}$, so $t_{\mathrm{cut,pno}}$
+carries no $1/(1+\delta_{ij})$ normalization and uses $T$ where ORCA uses
+$\tilde T = 2T - T^{\mathsf T}$, so $t_{\mathrm{cut,pno}}$
 values are not interchangeable with ORCA's `TCutPNO`.
 
 **Semicanonicalization.** The kept columns $Q_{ij}$ do not diagonalize the
@@ -128,7 +137,7 @@ $\tilde\varepsilon^{ij}_{\tilde a}$ (`PairPnoBasis::build`,
 `dlpno_ccsd_virtual.rs`), so the Fock part of the pair's equations is
 diagonal again and the Jacobi update applies. The denominators are
 $\tilde\Delta^{ij}_{\tilde a\tilde b} = \tilde\varepsilon^{ij}_{\tilde a}+\tilde\varepsilon^{ij}_{\tilde b}-\varepsilon_i-\varepsilon_j$
-(`pno_denominators`, `dlpno_ccsd_kernel.rs`, which stores $-\tilde\Delta$).
+(formed as they are used, never stored).
 
 **Iteration.** The hole–hole ladder couples pair $(i,j)$ to every pair
 $(k,l)$, whose amplitude lives in a different PNO basis. Express
@@ -139,18 +148,48 @@ $S^{ij,kl} = \tilde Q_{ij}^{\mathsf T}\tilde Q_{kl}$ (`pair_overlap`,
 `dlpno_ccsd_kernel.rs`) this is $S^{ij,kl}\,\tilde t^{kl}\,(S^{ij,kl})^{\mathsf T}$,
 and the iteration is
 
-$$\tilde R^{ij} = \tilde v^{ij} + \tfrac12\sum_{kl}\langle kl\|ij\rangle\, S^{ij,kl}\,\tilde t^{kl}\,(S^{ij,kl})^{\mathsf T},\qquad
+$$\tilde R^{ij} = \tilde V^{ij} + \sum_{k\le l} S^{ij,kl}\Big[(ik|jl)\,\tilde t^{kl} + (1-\delta_{kl})(il|jk)\,\tilde t^{kl\,\mathsf T}\Big]\,(S^{ij,kl})^{\mathsf T},\qquad
 \tilde t^{ij} \leftarrow -\tilde R^{ij} / \tilde\Delta^{ij},$$
 
-$$E_c = \tfrac14\sum_{i\le j} w_{ij} \sum_{\tilde a\tilde b} \tilde v^{ij}_{\tilde a\tilde b}\tilde t^{ij}_{\tilde a\tilde b},\qquad w_{ii}=1,\ w_{i<j}=2.$$
+$$E_c = \sum_{i\le j} (2-\delta_{ij}) \sum_{\tilde a\tilde b} \tilde V^{ij}_{\tilde a\tilde b}\big(2\tilde t^{ij}_{\tilde a\tilde b}-\tilde t^{ij}_{\tilde b\tilde a}\big),\qquad \tilde V^{ij} = \tilde Q_{ij}^{\mathsf T}\,(ia|jb)\,\tilde Q_{ij}.$$
 
-Only the $i\le j$ block is stored, so the energy counts each $i<j$ pair
-twice; $t_{lk} = -t_{kl}$ with $a,b$ in place (`so_oriented_amp`) supplies
-the other orientation inside the ladder.
+The second term in the bracket is the $(l,k)$ orientation of a stored pair.
+
+> **Derivation.** Start from the spatial hh-only equations (section
+> @sec:local-cc),
+> $-\Delta_{ij}^{ab}t_{ij}^{ab} = (ia|jb)+\sum_{kl}(ik|jl)\,t_{kl}^{ab}$, whose
+> virtual indices are spectators of the sum.
+>
+> 1. Fold the ordered sum onto $k\le l$: for $k<l$ the term $(l,k)$ is
+>    $(il|jk)\,t_{lk}^{ab} = (il|jk)\,t_{kl}^{ba}$, the coefficient with $k,l$
+>    exchanged times the transposed matrix.
+> 2. Multiply by $\tilde Q_{ij}^{\mathsf T}$ and $\tilde Q_{ij}$. The Fock
+>    part becomes $\varepsilon_i+\varepsilon_j-\tilde\varepsilon^{ij}_{\tilde a}-\tilde\varepsilon^{ij}_{\tilde b}$
+>    because $\tilde Q_{ij}$ diagonalizes the projected virtual Fock matrix.
+> 3. Insert $t^{kl} = \tilde Q_{kl}\tilde t^{kl}\tilde Q_{kl}^{\mathsf T}$;
+>    each virtual index picks up one $S^{ij,kl}$.
+> 4. In the energy the $(j,i)$ term equals the $(i,j)$ term under
+>    $a\leftrightarrow b$, hence the weight $2-\delta_{ij}$.
+>
+> Step 3 is exact when $\tilde Q_{kl}$ is square; otherwise it is the
+> truncation.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py`, claim 10 |
+> | Negative control | claim 10: the $(l,k)$ orientation without its transpose |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-cc/src/dlpno_linlccd.rs::{pno_hh_ladder,dlpno_linlccd_hh}` |
+> | Code test | `stage2_closed_iteration_reproduces_the_spin_orbital_solver` in `crates/ferric-cc/src/dlpno_linlccd.rs` |
 
 **The trivial limit.** At $t_{\mathrm{cut,pno}} = 0$ every $\tilde Q_{ij}$
 is square and orthogonal, so every $S^{ij,kl}$ is orthogonal, the projection
 loses nothing, and the iteration reproduces `linlccd(.., Hh)`.
+
+**Memory.** The largest object is the cache of all $S^{ij,kl}$,
+$(\sum_{i\le j} n^{ij}_{\rm PNO})^2$ numbers. It and the DIIS history are held in
+memory, on scratch disk or (the overlaps) recomputed, by `[memory] storage`
+and the budget, with the same energy to the bit.
 
 ## DLPNO-CCSD pair screen and PNO energy {#local-cc-dlpno-ccsd-pair-screen}
 

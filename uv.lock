@@ -518,10 +518,14 @@ reference = [
     { name = "pymbd" },
     { name = "pyscf" },
 ]
+terf = [
+    { name = "ferric-terf-tables" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "ase", marker = "extra == 'ase'", specifier = ">=3.23" },
+    { name = "ferric-terf-tables", marker = "extra == 'terf'", directory = "terf-tables" },
     { name = "h5py", marker = "extra == 'dev'", specifier = ">=3.9" },
     { name = "ipython", marker = "extra == 'dev'", specifier = ">=8.18" },
     { name = "matplotlib", marker = "extra == 'dev'", specifier = ">=3.8" },
@@ -534,7 +538,12 @@ requires-dist = [
     { name = "scipy", marker = "extra == 'dev'", specifier = ">=1.11" },
     { name = "sympy", marker = "extra == 'dev'", specifier = ">=1.14.0" },
 ]
-provides-extras = ["dev", "reference", "build", "ase"]
+provides-extras = ["dev", "reference", "build", "ase", "terf"]
+
+[[package]]
+name = "ferric-terf-tables"
+version = "1.0.0"
+source = { directory = "terf-tables" }
 
 [[package]]
 name = "fonttools"

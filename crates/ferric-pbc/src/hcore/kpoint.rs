@@ -74,7 +74,7 @@ use super::{
     gvector_list_bytes, max_pair_exponent, nonzero_nuclei, nucleus_radius_m, pair_bound,
     pair_images, pair_radius, prim_shells, segment_distance, sr_candidates, sr_engine_pool,
     st_engine_pools, NucCand, PeriodicHcoreConfig, PrimShell, SrBound, ERI3_ENGINE_PRECISION,
-    G_CHUNK_BYTES, ONE_E_ENGINE_PRECISION,
+    ONE_E_ENGINE_PRECISION,
 };
 use crate::budget::{bytes_of, Ledger};
 use crate::ewald::{default_ewald_omega, ewald_nuclear_repulsion};
@@ -367,7 +367,7 @@ fn periodic_hcore_kpts_impl(
     let pos = cell.positions();
     let vol = cell.volume();
     let mut v_lr: Vec<Array2<Complex64>> = (0..nk).map(|_| czero(n)).collect();
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     let accumulate =
         |_g0: usize, gs: &[[f64; 3]], q: &[Array3<Complex64>]| -> Result<(), FerricError> {
             for (g, gvec) in gs.iter().enumerate() {

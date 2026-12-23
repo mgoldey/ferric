@@ -237,6 +237,8 @@
     ],
     "optimize:scs-mp2": [
       "scs-mp2-gradient",
+      "u-ri-mp2-gradient",
+      "scs-2terfc-gradient",
       "geometry-search"
     ],
     "optimize:scs-mp2-2terfc": [
@@ -252,6 +254,9 @@
     "py:hirshfeld_polarizability": [
       "rpa-polarizability-c6",
       "atomic-charges"
+    ],
+    "py:laplace_opposite_spin_energy": [
+      "laplace-sos-mp2"
     ],
     "py:run_attenuated_rimp2": [
       "attenuated-mp2",
@@ -937,6 +942,9 @@
       "omega-ri",
       "omega-ri-cdd-mp2"
     ],
+    "py:singles_energy": [
+      "u-ri-mp2"
+    ],
     "py:run_adc2": [
       "adc2"
     ],
@@ -1189,9 +1197,11 @@
     },
     "laplace-sos-mp2": {
       "book": [
-        "book/src/12-oo-laplace/03-laplace-mp2.md#laplace-mp2"
+        "book/src/12-oo-laplace/03-laplace-mp2.md#laplace-mp2",
+        "book/src/12-oo-laplace/03-laplace-mp2.md#laplace-mp2-open-shell"
       ],
       "scripts": [
+        "scripts/laplace_open_shell_sos_sympy.py",
         "scripts/mp2_family_sympy.py",
         "scripts/mp2_variant_identities.py"
       ]
@@ -1539,11 +1549,13 @@
     },
     "u-ri-mp2": {
       "book": [
-        "book/src/10-mp2/02-unrestricted-ri-mp2.md#unrestricted-ri-mp2-energy"
+        "book/src/10-mp2/02-unrestricted-ri-mp2.md#unrestricted-ri-mp2-energy",
+        "book/src/10-mp2/02-unrestricted-ri-mp2.md#unrestricted-ri-mp2-singles"
       ],
       "scripts": [
         "scripts/mp2_variant_identities.py",
-        "scripts/mp2_family_sympy.py"
+        "scripts/mp2_family_sympy.py",
+        "scripts/rohf_singles_sympy.py"
       ]
     },
     "uhf": {

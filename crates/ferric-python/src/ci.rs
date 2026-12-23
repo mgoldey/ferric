@@ -166,6 +166,7 @@ fn run_casci(
         max_subspace,
         max_iter,
         memory_budget_bytes: budget,
+        held_bytes: 0,
         compute_rdms,
     };
     let r = py

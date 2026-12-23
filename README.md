@@ -178,7 +178,9 @@ that run and tabulate them, the measured results and the caveats are in
 
 The wheel includes adapters for common Python tools. Each optional dependency
 is an extra (`pip install "ferric[ase]"`, `"ferric[rdkit]"`,
-`"ferric[qcschema]"`) or a plain `pip install` of that package.
+`"ferric[qcschema]"`) or a plain `pip install` of that package. The methods
+that use the terf or terfc operator need their interpolation tables:
+`pip install "ferric[terf]"`.
 
 - **ASE:** `ferric.ase.FerricCalculator` returns energies, forces and, for 3-D
   periodic cells, stress from ferric's analytic derivatives, so ASE's

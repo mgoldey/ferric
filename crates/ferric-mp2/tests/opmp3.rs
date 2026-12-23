@@ -4,8 +4,8 @@
 //!
 //! 1. EXACTNESS FIRST, the series limit: on an RHF H2O reference the traces
 //!    `Tr W^(2) + Tr W^(3)` (every model with the resummation switched off)
-//!    equal MP2 + MP3 of the closed-shell spin-orbital `mp3.rs` (RI), an
-//!    independent contraction code; and on H2O RHF and OH UHF the traces of
+//!    equal MP2 + MP3 of the closed-shell `mp3.rs` (RI), another contraction
+//!    code; and on H2O RHF and OH UHF the traces of
 //!    every channel equal the `u_mp3` channel energies (`Tr W^SS = E_αα +
 //!    E_ββ`, `Tr W^OS = E_αβ`, Eq. 11b).
 //! 2. The Padé's Taylor coefficients: `f(x) = OP-MP3(x)` has `f(0) = E2`,
@@ -75,7 +75,9 @@ use ferric_mp2::mp3::mp3_energy;
 use ferric_mp2::opmp3::{op_mp3, w_matrices, Opmp3Models, WMatrices};
 use ferric_mp2::opmp3_driver::{opmp3_on, run_opmp3, Opmp3Config, Opmp3Integrals, Opmp3RefKind};
 use ferric_mp2::opmp3_reference::opmp3_reference;
-use ferric_mp2::u_mp3::{u_mp3, UMp3Config, UMp3Eri, UMp3Result};
+use ferric_mp2::u_mp3::{
+    u_mp3, u_mp3_doubles, UMp3Config, UMp3Dims, UMp3Doubles, UMp3Eri, UMp3Result,
+};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::rohf::solve_rohf;
 use ferric_scf::screening::SchwarzBounds;
@@ -182,6 +184,19 @@ fn ri_u_mp3(sys: &Sys) -> UMp3Result {
     .expect("u_mp3")
 }
 
+/// The dense integrals and amplitudes of the same run.
+fn ri_doubles(sys: &Sys) -> UMp3Doubles {
+    u_mp3_doubles(
+        &sys.mol,
+        &sys.obs,
+        Operator::coulomb(),
+        &sys.scf,
+        UMp3Eri::Ri { aux: &sys.aux },
+        &UMp3Config::default(),
+    )
+    .expect("u_mp3_doubles")
+}
+
 fn traces_equal_channel_energies(label: &str, r: &UMp3Result, w: &WMatrices) {
     for (n, wn, e) in [(2, &w.w2, &r.e2), (3, &w.w3, &r.e3)] {
         let tr_ss: f64 = (0..2).map(|s| wn.ss[s].diag().sum()).sum();
@@ -207,7 +222,7 @@ fn traces_equal_channel_energies(label: &str, r: &UMp3Result, w: &WMatrices) {
 fn series_limit_equals_mp3_and_traces_equal_channel_energies() {
     let h2o = system("h2o", "rhf");
     let r = ri_u_mp3(&h2o);
-    let w = w_matrices(&r);
+    let w = w_matrices(&ri_doubles(&h2o));
     traces_equal_channel_energies("H2O RHF", &r, &w);
     let rs = mp3_energy(
         &h2o.mol,
@@ -233,7 +248,7 @@ fn series_limit_equals_mp3_and_traces_equal_channel_energies() {
     );
     let oh = system("oh", "uhf");
     let r = ri_u_mp3(&oh);
-    traces_equal_channel_energies("OH UHF", &r, &w_matrices(&r));
+    traces_equal_channel_energies("OH UHF", &r, &w_matrices(&ri_doubles(&oh)));
 }
 
 /// `Σ_σ Tr (W3 W2⁻¹)^(n−1) W3` for n = 1..=4, per spin block.
@@ -265,7 +280,7 @@ fn taylor_coefficients(w: &WMatrices) -> [f64; 4] {
 fn pade_taylor_coefficients_are_e2_e3_and_the_second_order_term() {
     for (name, kind) in [("h2o", "rhf"), ("oh", "uhf")] {
         let sys = system(name, kind);
-        let w = w_matrices(&ri_u_mp3(&sys));
+        let w = w_matrices(&ri_doubles(&sys));
         let (e2, e3) = (w.w2.trace(), w.w3.trace());
         let c = taylor_coefficients(&w);
         let h = 1e-3;
@@ -316,9 +331,9 @@ fn spin_orbital(blocks: &ferric_mp2::u_mp3::SpinBlockedDoubles, d: [usize; 4]) -
 #[test]
 fn eq18_channels_equal_the_k_spin_split_of_spin_orbital_eq11a() {
     let oh = system("oh", "uhf");
-    let r = ri_u_mp3(&oh);
+    let r = ri_doubles(&oh);
     let w = w_matrices(&r);
-    let dm = r.dims;
+    let dm: UMp3Dims = ri_u_mp3(&oh).dims;
     let d = [dm.no_a, dm.no_b, dm.nv_a, dm.nv_b];
     let g = spin_orbital(&r.ints, d);
     let no = dm.no_a + dm.no_b;

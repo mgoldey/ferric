@@ -54,26 +54,39 @@
 //! and `G y` (`3 no² nv²`) and the work is `O(no² nv² naux)`, the RI-CC2
 //! scaling. The singles weight of a converged root is `1/(1 − θ')`.
 //!
+//! # Memory
+//!
+//! Each doubles term of a product is a sum over its first occupied index, so
+//! when `3 no² nv²` does not fit ([`adc2_plan`](crate::adc2::adc2_plan)) a product runs over bands of
+//! `i`, holding `3 · band · no nv²`, at one more GEMM per band. `Θ` then goes
+//! to scratch disk, or is rebuilt from `B_ov` a band at a time. The energies
+//! have the same bits wherever `Θ` lives, and agree to round-off between band
+//! widths.
+//!
 //! # What is not here
 //!
 //! No transition moments (so no oscillator strengths), no triplets, no
 //! ADC(2)-x (its first-order doubles-doubles block, with the `vvvv` ladder,
 //! breaks the folding) and no ADC(3). Closed-shell RHF reference only.
 
-use crate::eom_ccsd::{ein, perm, theta_of};
+use crate::ccsd_closed_shell::{decide_loop_then_ao, ladder_budget_bytes};
+use crate::eom_ccsd::{ein, perm};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{transform_3center_oo, transform_3center_ov, transform_3center_vv};
-use ferric_mp2::rimp2::{active_occ, cholesky_inverse_sqrt};
-use ferric_mp2::spinorbital::build_b;
+use ferric_mp2::mo_transform::{AoTier, DressedRi, AO_TENSOR_LABEL};
+use ferric_mp2::rimp2::active_occ;
+use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tddft::davidson::{davidson_tda, DavidsonSettings};
-use ferric_tensors::Axis;
-use ndarray::{s, Array1, Array2, ArrayD, Ix2, IxDyn};
+use ferric_tensors::einsum_dyn_into;
+use ferric_tensors::store::{
+    storage_policy, PanelStore, Residency, StoragePolicy, StoreWant, Tier,
+};
+use ndarray::{s, Array1, Array2, ArrayD, ArrayViewD, Axis, Ix2, IxDyn, Slice};
 
 /// Controls of an ADC(2) singlet solve.
 #[derive(Debug, Clone, PartialEq)]
@@ -144,26 +157,40 @@ pub struct Adc2Shape {
     pub max_space: usize,
 }
 
-/// The ADC(2) memory plan (elements of f64).
+const THETA_LABEL: &str = "theta = 2t - t_ba";
+
+/// The ADC(2) memory plan (elements of f64) with every tensor in memory.
 ///
 /// Resident: the RI blocks, `Θ` (`no² nv²`) and the Davidson vectors and
-/// products (`2·max_space·no·nv`). Transient: the AO 3-index tensor, the
-/// setup (`(ia|jb)` and `t`, `2 no² nv²`) and one product (`u`, `y`, `G y`,
-/// `3 no² nv²`, plus two `naux no nv` dressed factors).
+/// products (`2·max_space·no·nv`). Transient: the AO 3-index tensor and one
+/// product (`u`, `y`, `G y`, `3 no² nv²`, plus two `naux no nv` dressed
+/// factors), which also covers forming `Θ`. [`adc2_plan`] is the plan a run
+/// commits.
 pub fn adc2_memory_plan(shape: Adc2Shape, budget_bytes: usize) -> MemoryPlan {
+    let mut plan = base_plan(&shape, shape.no, budget_bytes);
+    let Adc2Shape { no, nv, .. } = shape;
+    plan.reserve(
+        THETA_LABEL,
+        no.saturating_pow(2).saturating_mul(nv.saturating_pow(2)),
+        Lifetime::Resident,
+    );
+    plan
+}
+
+/// The plan without `Θ`, for products over `band` occupied orbitals at a time.
+fn base_plan(shape: &Adc2Shape, band: usize, budget_bytes: usize) -> MemoryPlan {
     let Adc2Shape {
         no,
         nv,
         nbas,
         naux,
         max_space,
-    } = shape;
-    let oovv = no.saturating_pow(2).saturating_mul(nv.saturating_pow(2));
+    } = *shape;
     let nov = no.saturating_mul(nv);
     let mut plan =
         MemoryPlan::with_budget_bytes(budget_bytes, format!("ADC(2) singlets (no={no}, nv={nv})"));
     plan.reserve(
-        "eri3_ao (P|mn)",
+        AO_TENSOR_LABEL,
         naux.saturating_mul(nbas).saturating_mul(nbas),
         Lifetime::Transient,
     );
@@ -175,24 +202,92 @@ pub fn adc2_memory_plan(shape: Adc2Shape, budget_bytes: usize) -> MemoryPlan {
         ),
         Lifetime::Resident,
     );
-    plan.reserve("theta = 2t - t_ba", oovv, Lifetime::Resident);
     plan.reserve(
         "Davidson vectors and products (2 x max_space x no nv)",
         nov.saturating_mul(max_space).saturating_mul(2),
         Lifetime::Resident,
     );
+    // A narrower band copies its rows of both dressed factors.
+    let factor_copies = if band < no {
+        naux.saturating_mul(band)
+            .saturating_mul(nv)
+            .saturating_mul(2)
+    } else {
+        0
+    };
     plan.reserve(
-        "setup: (ia|jb) and t",
-        oovv.saturating_mul(2),
-        Lifetime::Transient,
-    );
-    plan.reserve(
-        "one product: u, y, G y and two dressed RI factors",
-        oovv.saturating_mul(3)
-            .saturating_add(naux.saturating_mul(nov).saturating_mul(2)),
+        "one product: u, y, G y of one band and two dressed RI factors",
+        band.saturating_mul(nv)
+            .saturating_mul(nov)
+            .saturating_mul(3)
+            .saturating_add(naux.saturating_mul(nov).saturating_mul(2))
+            .saturating_add(factor_copies),
         Lifetime::Transient,
     );
     plan
+}
+
+/// The plan of one ADC(2) operator.
+#[derive(Debug, Clone)]
+pub struct Adc2Plan {
+    /// The plan, charged for the choices below. It fits.
+    pub plan: MemoryPlan,
+    /// Where the AO 3-index tensor of the setup lives.
+    pub ao: AoTier,
+    /// Where `Θ` lives, in panels of [`band`](Self::band) rows.
+    pub theta: Tier,
+    /// Occupied orbitals per band of a product: `no` when it fits.
+    pub band: usize,
+}
+
+/// Decide the band width and where `Θ` and the AO tensor live: all of them in
+/// memory with the products in one piece when that fits, then the widest band
+/// that keeps `Θ` in memory, then the widest one with `Θ` out of it.
+///
+/// # Errors
+///
+/// The plan's breakdown when it does not fit at a band of one orbital with `Θ`
+/// out of memory.
+pub fn adc2_plan(shape: Adc2Shape, budget_bytes: usize) -> Result<Adc2Plan, FerricError> {
+    let policy = storage_policy()?;
+    let bands =
+        || std::iter::successors(Some(shape.no.max(1)), |&b| (b > 1).then(|| b.div_ceil(2)));
+    let row = shape.no.saturating_mul(shape.nv.saturating_pow(2));
+    if matches!(policy, StoragePolicy::Auto | StoragePolicy::Memory) {
+        for band in bands() {
+            let mut plan = base_plan(&shape, band, budget_bytes);
+            plan.reserve(
+                THETA_LABEL,
+                shape.no.saturating_mul(row),
+                Lifetime::Resident,
+            );
+            if let Ok((_, ao)) = decide_loop_then_ao(&mut plan, &[], shape.naux, shape.nbas) {
+                return Ok(Adc2Plan {
+                    plan,
+                    ao,
+                    theta: Tier::Memory,
+                    band,
+                });
+            }
+        }
+    }
+    let mut last = Err(FerricError::General("ADC(2): no band to plan".into()));
+    for band in bands() {
+        let mut plan = base_plan(&shape, band, budget_bytes);
+        let want = StoreWant::new(THETA_LABEL, shape.no, row, band).recomputable();
+        last = decide_loop_then_ao(&mut plan, &[want], shape.naux, shape.nbas).map(|(at, ao)| {
+            Adc2Plan {
+                plan,
+                ao,
+                theta: at[0].tier,
+                band,
+            }
+        });
+        if last.is_ok() {
+            break;
+        }
+    }
+    last
 }
 
 /// What the memory plan of an [`Adc2Operator`] is charged against.
@@ -214,7 +309,10 @@ pub struct Adc2Operator {
     b_ov: ArrayD<f64>,
     b_oo: ArrayD<f64>,
     b_vv: ArrayD<f64>,
-    theta: ArrayD<f64>,
+    /// `Θ[i][j,a,b]`; `None` when it is rebuilt from `b_ov` as it is read.
+    theta: Option<PanelStore>,
+    /// Occupied orbitals per band of `Θ` and of a product.
+    band: usize,
     /// `Ξ + Ξᵀ` (`no × no`).
     x_oo: ArrayD<f64>,
     /// `Υ + Υᵀ` (`nv × nv`).
@@ -257,6 +355,7 @@ impl Adc2Operator {
                 "ADC(2) singlets need a closed-shell RHF reference".into(),
             ));
         }
+        crate::helpers::require_converged_reference(rhf)?;
         let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
         let no = active_occ(nocc_total, frozen_core)?;
         let nv = nmo - nocc_total;
@@ -273,14 +372,15 @@ impl Adc2Operator {
             max_space,
         };
         let pool = ferric_core::memory::pool::global();
-        let mut budget = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
+        let budget = ladder_budget_bytes(memory_budget_bytes, pool.as_ref());
+        let Adc2Plan {
+            mut plan,
+            ao,
+            theta: theta_tier,
+            band,
+        } = adc2_plan(shape, budget)?;
         if let Some(p) = &pool {
-            budget = budget.min(p.available_bytes());
-        }
-        let mut plan = adc2_memory_plan(shape, budget);
-        plan.check()?;
-        if let Some(p) = pool {
-            plan = plan.with_pool(&p);
+            plan = plan.with_pool(p);
         }
         let charge = plan.commit()?;
 
@@ -291,51 +391,128 @@ impl Adc2Operator {
         let eo: Vec<f64> = (frozen_core..nocc_total).map(|p| eps[p]).collect();
         let ev: Vec<f64> = (nocc_total..nmo).map(|p| eps[p]).collect();
 
-        let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-        let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-        let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
-        use Axis::{O, V};
-        let b_ov = build_b(
-            &transform_3center_ov(&eri3_ao, &c_occ, &c_vir),
-            &v_inv_sqrt,
-            O,
-            V,
-        )
-        .into_inner();
-        let b_oo = build_b(&transform_3center_oo(&eri3_ao, &c_occ), &v_inv_sqrt, O, O).into_inner();
-        let b_vv = build_b(&transform_3center_vv(&eri3_ao, &c_vir), &v_inv_sqrt, V, V).into_inner();
-        drop(eri3_ao);
-
-        // v[i,j,a,b] = (ia|jb); t = v / (ε_i + ε_j − ε_a − ε_b).
-        let v = ein("Pia,Pjb->ijab", &b_ov, &b_ov)?;
-        let mut t = v.clone();
-        for (idx, val) in t.indexed_iter_mut() {
-            *val /= eo[idx[0]] + eo[idx[1]] - ev[idx[2]] - ev[idx[3]];
-        }
-        let theta = theta_of(&t);
-        drop(t);
-        let e_mp2 = theta.iter().zip(v.iter()).map(|(x, y)| x * y).sum::<f64>();
-        // Ξ_ij = −½ Σ_kab Θ_ikab (ja|kb) = −½ Σ Θ[i,k,a,b] v[j,k,a,b].
-        let xi = ein("ikab,jkab->ij", &theta, &v)? * -0.5;
-        // Υ_ab = −½ Σ_ijc Θ_ijbc (ia|jc) = −½ Σ Θ[i,j,b,c] v[i,j,a,c].
-        let ups = ein("ijbc,ijac->ab", &theta, &v)? * -0.5;
-        drop(v);
-        let x_oo = &xi + &perm(&xi, &[1, 0]);
-        let x_vv = &ups + &perm(&ups, &[1, 0]);
-        Ok(Self {
+        let ri = DressedRi::with_tier(op, obs, dfbs, ao)?;
+        let (b_ov, b_oo, b_vv) = ri_ov_oo_vv(&ri, &c_occ, &c_vir)?;
+        drop(ri);
+        let mut opr = Self {
             no,
             nv,
             eo,
             ev,
-            b_ov,
-            b_oo,
-            b_vv,
-            theta,
-            x_oo,
-            x_vv,
-            e_mp2,
+            b_ov: b_ov.into_inner(),
+            b_oo: b_oo.into_inner(),
+            b_vv: b_vv.into_inner(),
+            theta: None,
+            band,
+            x_oo: ArrayD::zeros(IxDyn(&[no, no])),
+            x_vv: ArrayD::zeros(IxDyn(&[nv, nv])),
+            e_mp2: 0.0,
             _charge: charge,
-        })
+        };
+        opr.build_theta(theta_tier)?;
+        Ok(opr)
+    }
+
+    /// Form `Θ` a band at a time, storing it unless `tier` is `Recompute`, and
+    /// from `E^P_ia = Σ_kb Θ_ikab B^P_kb` the contractions with `(ia|jb)`:
+    /// `Ξ_ij = −½ Σ_Pa E^P_ia B^P_ja`, `Υ_ab = −½ Σ_Pi E^P_ib B^P_ia` and
+    /// `E(MP2) = Σ_Pia E^P_ia B^P_ia`.
+    fn build_theta(&mut self, tier: Tier) -> Result<(), FerricError> {
+        let (no, nv) = (self.no, self.nv);
+        let mut store = match tier {
+            Tier::Recompute => None,
+            _ => Some(PanelStore::new(
+                no,
+                no * nv * nv,
+                THETA_LABEL,
+                &Residency {
+                    tier,
+                    panel_rows: self.band,
+                },
+            )?),
+        };
+        let mut e = ArrayD::<f64>::zeros(self.b_ov.raw_dim());
+        for (i0, w) in self.bands() {
+            let theta = self.form_theta(i0, w)?;
+            let part = ein("ikab,Pkb->Pia", &theta, &self.b_ov)?;
+            e.slice_axis_mut(Axis(1), Slice::from(i0..i0 + w))
+                .assign(&part);
+            if let Some(st) = &mut store {
+                st.write_rows(i0, theta.as_slice().expect("fresh array"))?;
+            }
+        }
+        if let Some(st) = &mut store {
+            st.finish_writes()?;
+        }
+        self.theta = store;
+        let xi = ein("Pia,Pja->ij", &e, &self.b_ov)? * -0.5;
+        let ups = ein("Pia,Pib->ab", &self.b_ov, &e)? * -0.5;
+        self.x_oo = &xi + &perm(&xi, &[1, 0]);
+        self.x_vv = &ups + &perm(&ups, &[1, 0]);
+        self.e_mp2 = e.iter().zip(self.b_ov.iter()).map(|(x, y)| x * y).sum();
+        Ok(())
+    }
+
+    /// The bands `(first, width)` of the first occupied index.
+    fn bands(&self) -> impl Iterator<Item = (usize, usize)> + 'static {
+        let (no, band) = (self.no, self.band.max(1));
+        (0..no).step_by(band).map(move |i0| (i0, band.min(no - i0)))
+    }
+
+    /// `x[P, i0..i0+w, a]` of a `[P,i,a]` tensor.
+    fn band_of(x: &ArrayD<f64>, i0: usize, w: usize) -> ArrayD<f64> {
+        x.slice_axis(Axis(1), Slice::from(i0..i0 + w))
+            .as_standard_layout()
+            .into_owned()
+    }
+
+    /// `Θ[i0..i0+w, j, a, b]` from `B_ov`.
+    fn form_theta(&self, i0: usize, w: usize) -> Result<ArrayD<f64>, FerricError> {
+        let mut t = if w == self.no {
+            ein("Pia,Pjb->ijab", &self.b_ov, &self.b_ov)?
+        } else {
+            ein(
+                "Pia,Pjb->ijab",
+                &Self::band_of(&self.b_ov, i0, w),
+                &self.b_ov,
+            )?
+        };
+        for (k, val) in t.indexed_iter_mut() {
+            *val /= self.eo[i0 + k[0]] + self.eo[k[1]] - self.ev[k[2]] - self.ev[k[3]];
+        }
+        // 2t − t_ba in place: one band, inside what the plan charges.
+        let nv = self.nv;
+        let flat = t.as_slice_mut().expect("GEMM output is contiguous");
+        for block in flat.chunks_exact_mut(nv * nv) {
+            for a in 0..nv {
+                for b in a + 1..nv {
+                    let (p, q) = (block[a * nv + b], block[b * nv + a]);
+                    block[a * nv + b] = 2.0 * p - q;
+                    block[b * nv + a] = 2.0 * q - p;
+                }
+            }
+        }
+        Ok(t)
+    }
+
+    /// `f(i0, Θ[i0..i0+w, j, a, b])` over every band.
+    fn each_theta(
+        &self,
+        mut f: impl FnMut(usize, ArrayViewD<'_, f64>) -> Result<(), FerricError>,
+    ) -> Result<(), FerricError> {
+        let mut buf = Vec::new();
+        for (i0, w) in self.bands() {
+            match &self.theta {
+                Some(st) => st.with_rows(i0, w, &mut buf, |rows| {
+                    let rows = rows
+                        .into_shape_with_order(IxDyn(&[w, self.no, self.nv, self.nv]))
+                        .map_err(|e| FerricError::General(format!("ADC(2) theta: {e}")))?;
+                    f(i0, rows)
+                })??,
+                None => f(i0, self.form_theta(i0, w)?.view())?,
+            }
+        }
+        Ok(())
     }
 
     /// `(no, nv)`: active occupied and virtual counts.
@@ -349,10 +526,21 @@ impl Adc2Operator {
     }
 
     /// The MP1 amplitudes `t[i,j,a,b]`, recovered from `Θ = 2t − t_ba` as
-    /// `t = (2Θ + Θ_ba)/3`.
-    pub fn mp1_amplitudes(&self) -> ndarray::Array4<f64> {
-        let t = (&(&self.theta * 2.0) + &perm(&self.theta, &[0, 1, 3, 2])) / 3.0;
-        t.into_dimensionality::<ndarray::Ix4>().expect("rank 4")
+    /// `t = (2Θ + Θ_ba)/3`: a `no² nv²` tensor the plan does not charge.
+    ///
+    /// # Errors
+    ///
+    /// `Θ` could not be read back.
+    pub fn mp1_amplitudes(&self) -> Result<ndarray::Array4<f64>, FerricError> {
+        let mut t = ndarray::Array4::<f64>::zeros((self.no, self.no, self.nv, self.nv));
+        self.each_theta(|i0, theta| {
+            let swapped = theta.view().permuted_axes(IxDyn(&[0, 1, 3, 2]));
+            let part = (&(&theta * 2.0) + &swapped) / 3.0;
+            t.slice_mut(s![i0..i0 + part.shape()[0], .., .., ..])
+                .assign(&part);
+            Ok(())
+        })?;
+        Ok(t)
     }
 
     /// Orbital-energy differences `ε_a − ε_i`, flattened `ia` (the
@@ -394,8 +582,22 @@ impl Adc2Operator {
         let kx = ein("Pij,Pja->ia", &self.b_oo, &q)?;
         out = out + &(j * 2.0) - &kx;
         // Θ K' x + K' Θ x (Θ is symmetric as an (ia, jb) matrix).
-        out += &ein("ijab,jb->ia", &self.theta, &kp)?;
-        let s = ein("ijab,jb->ia", &self.theta, x)?;
+        let mut s = ArrayD::<f64>::zeros(IxDyn(&[no, nv]));
+        self.each_theta(|i0, theta| {
+            let i1 = i0 + theta.shape()[0];
+            for (y, z) in [(&kp, &mut out), (x, &mut s)] {
+                einsum_dyn_into(
+                    "ijab,jb->ia",
+                    theta.view(),
+                    y.view(),
+                    z.slice_axis_mut(Axis(0), Slice::from(i0..i1)),
+                    1.0,
+                    1.0,
+                )
+                .map_err(|e| FerricError::General(format!("ADC(2) theta product: {e}")))?;
+            }
+            Ok(())
+        })?;
         let (_, kps) = self.k_prime(&s)?;
         out += &kps;
         // δ_ab (Ξ + Ξᵀ)_ij x_jb + δ_ij x_ib (Υ + Υᵀ)_ba.
@@ -410,21 +612,37 @@ impl Adc2Operator {
         let mut sigma = self.m11(x)?;
         // H^P_ia = Σ_c x_ic B^P_ca − Σ_k B^P_ik x_ka.
         let h = &ein("ic,Pca->Pia", x, &self.b_vv)? - &ein("Pik,ka->Pia", &self.b_oo, x)?;
-        // u_ijab = Σ_P H^P_ia B^P_jb + (i↔j, a↔b).
-        let half = ein("Pia,Pjb->ijab", &h, &self.b_ov)?;
-        let mut y = &half + &perm(&half, &[1, 0, 3, 2]);
-        drop(half);
+        let mut e = ArrayD::<f64>::zeros(self.b_ov.raw_dim());
         let mut min_gap = f64::INFINITY;
-        for i in 0..no {
-            for j in 0..no {
-                for a in 0..nv {
-                    for b in 0..nv {
-                        let den = omega - (self.ev[a] + self.ev[b] - self.eo[i] - self.eo[j]);
-                        min_gap = min_gap.min(den.abs());
-                        y[[i, j, a, b]] /= den;
+        let mut doubles_norm = 0.0;
+        for (i0, w) in self.bands() {
+            // u_ijab = Σ_P H^P_ia B^P_jb + (i↔j, a↔b).
+            let mut y = if w == no {
+                let half = ein("Pia,Pjb->ijab", &h, &self.b_ov)?;
+                &half + &perm(&half, &[1, 0, 3, 2])
+            } else {
+                ein("Pia,Pjb->ijab", &Self::band_of(&h, i0, w), &self.b_ov)?
+                    + ein("Pia,Pjb->ijab", &Self::band_of(&self.b_ov, i0, w), &h)?
+            };
+            for i in 0..w {
+                for j in 0..no {
+                    for a in 0..nv {
+                        for b in 0..nv {
+                            let den =
+                                omega - (self.ev[a] + self.ev[b] - self.eo[i0 + i] - self.eo[j]);
+                            min_gap = min_gap.min(den.abs());
+                            y[[i, j, a, b]] /= den;
+                        }
                     }
                 }
             }
+            let gy = &y - &(perm(&y, &[0, 1, 3, 2]) * 0.5);
+            doubles_norm += y.iter().zip(gy.iter()).map(|(p, q)| p * q).sum::<f64>();
+            drop(y);
+            // E^P_ic = Σ_jd (G y)_ijcd B^P_jd.
+            let part = ein("ijcd,Pjd->Pic", &gy, &self.b_ov)?;
+            e.slice_axis_mut(Axis(1), Slice::from(i0..i0 + w))
+                .assign(&part);
         }
         if min_gap < POLE_FLOOR {
             return Err(FerricError::General(format!(
@@ -432,13 +650,7 @@ impl Adc2Operator {
                  energy ε_a + ε_b − ε_i − ε_j; the folded singles problem is singular there"
             )));
         }
-        let gy = &y - &(perm(&y, &[0, 1, 3, 2]) * 0.5);
-        let doubles_norm = y.iter().zip(gy.iter()).map(|(p, q)| p * q).sum::<f64>();
-        drop(y);
-        // M21ᵀ (G y): 2 Σ_P [Σ_c E^P_ic B^P_ac − Σ_k B^P_ki E^P_ka],
-        // E^P_ic = Σ_jd (G y)_ijcd B^P_jd.
-        let e = ein("ijcd,Pjd->Pic", &gy, &self.b_ov)?;
-        drop(gy);
+        // M21ᵀ (G y): 2 Σ_P [Σ_c E^P_ic B^P_ac − Σ_k B^P_ki E^P_ka].
         let back = &ein("Pic,Pac->ia", &e, &self.b_vv)? - &ein("Pki,Pka->ia", &self.b_oo, &e)?;
         sigma += &(back * 2.0);
         Ok(Folded {

@@ -70,6 +70,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::ffi;
 use ferric_integrals::operator::Operator;
+use ferric_testkit::paths::use_terf_tables;
 use std::collections::BTreeMap;
 use std::os::raw::c_int;
 
@@ -82,32 +83,8 @@ const TOL_MD_VS_LIBINT: f64 = 1e-10;
 /// The FD step (Bohr) of the five-point central differences.
 const FD_STEP: f64 = 2e-3;
 
-/// Points `FERRIC_TERF_TABLE_DIR` at the repository's `terf-tables/` unless
-/// it is set already; a missing table set is a failure, never a skip.
-fn tables() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let probe = "16_4_2.bin";
-        if let Ok(d) = std::env::var("FERRIC_TERF_TABLE_DIR") {
-            assert!(
-                std::path::Path::new(&d).join(probe).is_file(),
-                "FERRIC_TERF_TABLE_DIR={d} has no {probe}"
-            );
-            return;
-        }
-        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../terf-tables");
-        assert!(
-            repo.join(probe).is_file(),
-            "terfc tables not found at {}",
-            repo.display()
-        );
-        // Set once, before any engine reads the variable.
-        std::env::set_var("FERRIC_TERF_TABLE_DIR", &repo);
-    });
-}
-
 fn water(basis: &str) -> (Molecule, PreparedBasis) {
-    tables();
+    use_terf_tables();
     let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
     let p = PreparedBasis::new(&mol, &basis::bundled(basis).unwrap()).unwrap();
     (mol, p)

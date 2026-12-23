@@ -265,22 +265,33 @@ fn the_relaxed_alpha_path_charges_its_intermediates() {
     );
 }
 
-/// Reachability boundary: room for exactly the measured high-water admits;
-/// one byte less refuses, so the charge gates the path.
+/// Reachability boundary: room for exactly the measured high-water admits.
+/// One byte less no longer holds the in-core AO tensor beside the
+/// intermediates and `b_full`; the tensor takes a smaller tier and α is the
+/// same. What cannot shrink is the charge itself: room for the RI-MP2
+/// intermediates admits (the planes beside them are soft) and one byte less
+/// refuses.
 #[test]
-fn the_relaxed_alpha_path_refuses_one_byte_under_its_peak() {
+fn the_relaxed_alpha_path_is_gated_by_its_intermediates() {
     let _s = CleanSlot::acquire();
     let f = fixture();
     let pool = MemoryPool::with_capacity_bytes(AMPLE);
     install_global(pool.clone());
-    f.run_analytic().expect("ample pool");
+    let ample = f.run_analytic().expect("ample pool");
     let peak = pool.peak_bytes();
     clear_global();
-    with_room(peak, || f.run_analytic()).expect("room for the full peak must admit");
-    let refused = with_room(peak - 1, || f.run_analytic());
-    assert!(
-        refused.is_err(),
-        "{} B free admitted: {refused:?}",
-        peak - 1
-    );
+    let full = with_room(peak, || f.run_analytic()).expect("room for the full peak must admit");
+    assert_eq!(bits(&ample), bits(&full));
+    let lean = with_room(peak - 1, || f.run_analytic())
+        .expect("one byte under the in-core peak the AO tensor takes a smaller tier");
+    for (a, b) in full.iter().flatten().zip(lean.iter().flatten()) {
+        assert!(
+            (a - b).abs() <= 1e-10 * a.abs().max(1.0),
+            "the smaller tier moved alpha: {full:?} vs {lean:?}"
+        );
+    }
+    let floor = f.intermediates_bytes();
+    with_room(floor, || f.run_analytic()).expect("room for the intermediates admits");
+    let refused = with_room(floor - 1, || f.run_analytic());
+    assert!(refused.is_err(), "admitted under the charge: {refused:?}");
 }

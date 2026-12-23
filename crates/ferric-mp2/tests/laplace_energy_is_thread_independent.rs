@@ -37,10 +37,7 @@
 //! A looser tolerance would pass while the defect was live: the perturbation is
 //! ~1e-15 relative, so any `assert_relative_eq!` with a physics-scale epsilon
 //! cannot see it. And it is the correct bar on the merits — the thread count is
-//! not a physical parameter, so there is no accuracy tradeoff to make. Note the
-//! contrast with the BUDGET, where a change legitimately may move the last
-//! digits (`rimp2::mo_stream_chunk_for`'s doc spells this out); this test holds
-//! the budget FIXED and varies only the pool.
+//! not a physical parameter, so there is no accuracy tradeoff to make.
 //!
 //! # Choosing a regime where the mechanism is not inert
 //!
@@ -109,6 +106,43 @@ fn the_laplace_correlation_energy_is_bit_identical_across_worker_counts() {
             (got - reference).abs()
         );
     }
+}
+
+/// The budget is not a physical parameter either: the summation blocks are
+/// fixed, so 0.5 GiB and 4 GiB give the same bits. With budget-derived blocks
+/// the exchange sum had 45 aux functions per block at the first and 362 at the
+/// second.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn the_laplace_correlation_energy_is_bit_identical_across_budgets() {
+    let f = fixture();
+    let ample = Some(4usize << 30);
+    let widths = ferric_mp2::laplace::laplace_panel_widths_for_test(ample, NAUX, NBAS, NOCC);
+    assert!(
+        widths.0 < NBAS && widths.1 < NAUX,
+        "a block is the whole sum: {widths:?}"
+    );
+    let (small, large) = (energy_with(&f, 5, 2, BUDGET), energy_with(&f, 5, 2, ample));
+    assert_eq!(
+        small.to_bits(),
+        large.to_bits(),
+        "{small:.17e} {large:.17e}"
+    );
+}
+
+/// The blocks are the same at every budget that holds one, and a budget that
+/// does not narrows them instead of exceeding its share.
+#[test]
+fn the_summation_blocks_do_not_move_with_the_budget() {
+    let at =
+        |b: usize| ferric_mp2::laplace::laplace_panel_widths_for_test(Some(b), NAUX, NBAS, NOCC);
+    let fixed = at(512 << 20);
+    for gib in [1usize, 4, 64] {
+        assert_eq!(at(gib << 30), fixed, "{gib} GiB");
+    }
+    // One worker's share of 64 MiB is 8 MiB: 10 rows of 420 x 114 x 16 bytes,
+    // 5 aux functions of 420 x 21^2 x 8 bytes.
+    assert_eq!(at(64 << 20), (10, 5));
 }
 
 /// CONTRACT 3 (reachability guard): at this fixture and budget, at least one

@@ -93,7 +93,7 @@ use super::{
     RsGdf, Stage, ENGINE_PRECISION,
 };
 use crate::budget::{bytes_of, Ledger};
-use crate::hcore::{gvector_list_bytes, half_gvectors, G_CHUNK_BYTES};
+use crate::hcore::{gvector_list_bytes, half_gvectors};
 use crate::lattice::Cell;
 use crate::ordered::{window_budget, Stored};
 use crate::pair_ft::{pair_ft_deriv_chunked_ordered, DEFAULT_PAIR_FT_THRESH};
@@ -437,7 +437,7 @@ pub(crate) fn fit_derivatives_with(
         gvector_list_bytes(cell, gcut)?,
     )?;
     let gv = half_gvectors(cell, gcut)?;
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     let inflight = lr_inflight(ledger, chunk_budget, inflight_cap)?;
     let lr = lr_pass(
         plan.as_ref(),

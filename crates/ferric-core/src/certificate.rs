@@ -407,9 +407,12 @@ impl Certificate {
 
     /// The certificate of a post-SCF `kind` (MP2, CC, RPA, GW, ...) computed
     /// on the SCF result that `reference` certifies:
-    /// [`Self::for_method_kind`]`(kind)`, then [`Self::with_reference`].
+    /// [`Self::for_method_kind`]`(kind)`, then [`Self::with_reference`] and
+    /// [`Self::with_run_choices`].
     pub fn for_post_scf(kind: &str, reference: &Certificate) -> Self {
-        Self::for_method_kind(kind).with_reference(reference)
+        Self::for_method_kind(kind)
+            .with_reference(reference)
+            .with_run_choices()
     }
 
     /// The certificate of a `task` (`"optimize"`, `"frequencies"`) run with
@@ -516,6 +519,29 @@ impl Certificate {
             name: name.into(),
             detail: detail.into(),
         });
+        self
+    }
+
+    /// Add the numerical choices the run has recorded
+    /// ([`crate::memory::choices`]) as routes, one per site, with the budget
+    /// each was decided from; a choice live memory changed is a warning too. A
+    /// choice the SCF reference already carries is not repeated.
+    pub fn with_run_choices(mut self) -> Self {
+        for c in crate::memory::choices::snapshot() {
+            let detail = c.describe();
+            let scf = format!("scf {}", c.site);
+            if self
+                .routes
+                .iter()
+                .any(|r| (r.name == c.site || r.name == scf) && r.detail == detail)
+            {
+                continue;
+            }
+            if c.changed.is_some() {
+                self.push_warning(format!("{}: {detail}", c.site));
+            }
+            self = self.with_route(c.site, detail);
+        }
         self
     }
 

@@ -10,6 +10,7 @@
 //! | call | Linux | macOS (other unix) | Windows |
 //! |------|-------|--------------------|---------|
 //! | [`fadvise`] | `posix_fadvise` | no-op (Apple has no `posix_fadvise`) | no-op |
+//! | [`write_back`] | `sync_file_range` | no-op | no-op |
 //! | [`open_direct_handle`] | `O_DIRECT` via `/proc/self/fd` | `None` (buffered reads) | `None` |
 //! | [`read_at`] / [`read_exact_at`] | `pread` (`FileExt`) | `pread` | `seek_read` |
 //! | [`write_all_at`] | `pwrite` (`FileExt`) | `pwrite` | `seek_write` |
@@ -58,6 +59,76 @@ pub fn fadvise(file: &File, off: u64, len: u64, advice: Advice) {
     {
         let _ = (file, off, len, advice);
     }
+}
+
+/// Write the dirty pages of `file` to its disk and wait for them, so that
+/// [`Advice::DontNeed`] can drop them (it drops clean pages only).
+///
+/// Linux writes the DATA pages alone (`sync_file_range`). `fdatasync` would also
+/// commit the filesystem's journal and flush the drive's cache, which makes the
+/// file survive a power cut; an unlinked scratch file has no use for that, and
+/// each of its many small files would wait for the whole filesystem's commit.
+/// Only a system that does not know the call gets the `fdatasync`: Linux reports
+/// a failed write once per open file, so a second call after any other error
+/// could answer that all is well. Elsewhere nothing is
+/// done: [`fadvise`] is a no-op there, so nothing needs the pages clean. Reads,
+/// direct ones included, see the written data either way: the kernel keeps them
+/// coherent with the page cache.
+///
+/// # Errors
+///
+/// The pages could not be written. Their data is lost, and the same file may
+/// report nothing the next time it is asked.
+pub fn write_back(file: &File) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        match sync_range(file) {
+            Err(e) if not_supported(&e) => file.sync_data(),
+            r => r,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = file;
+        Ok(())
+    }
+}
+
+/// The system or the filesystem has no `sync_file_range` (as opposed to a write
+/// that failed).
+#[cfg(target_os = "linux")]
+fn not_supported(e: &std::io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+    )
+}
+
+/// `sync_file_range` of the whole file: write, and wait.
+#[cfg(target_os = "linux")]
+fn sync_range(file: &File) -> std::io::Result<()> {
+    #[cfg(test)]
+    if let Some(code) = NEXT_WRITE_BACK_ERROR.take() {
+        return Err(std::io::Error::from_raw_os_error(code));
+    }
+    use std::os::unix::io::AsRawFd;
+    let flags = libc::SYNC_FILE_RANGE_WAIT_BEFORE
+        | libc::SYNC_FILE_RANGE_WRITE
+        | libc::SYNC_FILE_RANGE_WAIT_AFTER;
+    // SAFETY: the descriptor comes from a live `File` borrowed for the whole
+    // call, which takes no pointer. Offset 0 and length 0 are the whole file.
+    if unsafe { libc::sync_file_range(file.as_raw_fd(), 0, 0, flags) } == 0 {
+        return Ok(());
+    }
+    Err(std::io::Error::last_os_error())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    /// The error number this thread's next [`write_back`] meets, reported once as
+    /// the kernel does.
+    pub(super) static NEXT_WRITE_BACK_ERROR: std::cell::Cell<Option<i32>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// A second, read-only `O_DIRECT` handle on the same open file, or `None`

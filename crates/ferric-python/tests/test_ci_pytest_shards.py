@@ -1,15 +1,18 @@
-"""Every Python test file runs in exactly one shard of the platform tests.
+"""Every Python test file runs in exactly one shard, on every system.
 
-`scripts/ci_pytest_shards.py` splits the suite for platform-tests.yml. A file
-lost between shards would be a test that silently stopped running on Windows
-and macOS. Extension-free (conftest.EXTENSION_FREE).
+`scripts/ci_pytest_shards.py` splits the suite for ci.yml (Linux) and
+platform-tests.yml. A file lost between shards would be a test that silently
+stopped running there. Extension-free (conftest.EXTENSION_FREE).
 """
 
+import ast
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
+import conftest
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
@@ -17,6 +20,7 @@ SCRIPT = REPO / "scripts" / "ci_pytest_shards.py"
 WORKFLOW = (REPO / ".github" / "workflows" / "platform-tests.yml").read_text(
     encoding="utf-8"
 )
+CI = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
 sys.path.insert(0, str(SCRIPT.parent))
 import ci_pytest_shards as shards  # noqa: E402
@@ -24,7 +28,8 @@ import ci_pytest_shards as shards  # noqa: E402
 MATRIX = [
     (os, int(k), int(n))
     for os, k, n in re.findall(
-        r"\{ os: ([\w-]+), platform: [\w-]+, shard: (\d+), of: (\d+) \}", WORKFLOW
+        r"\{ os: ([\w.-]+), (?:platform: [\w-]+, )?shard: (\d+), of: (\d+) \}",
+        WORKFLOW + CI,
     )
 ]
 
@@ -48,7 +53,7 @@ def test_each_os_runs_every_test_file_exactly_once():
     }
     expected = on_disk - {"crates/ferric-python/tests/test_derivation_scripts.py"}
     systems = {os for os, _, _ in MATRIX}
-    assert systems == {"windows-2025", "macos-15"}
+    assert systems == {"windows-2025", "macos-15", "ubuntu-22.04"}
     for system in systems:
         mine = [(k, n) for os, k, n in MATRIX if os == system]
         assert sorted(mine) == [(k, len(mine)) for k in range(1, len(mine) + 1)]
@@ -179,14 +184,148 @@ def test_durations_add_shards_and_average_runs_at_equal_speed(tmp_path):
     assert out == pytest.approx({a: 15.0, b: 45.0})
 
 
-def test_the_workflow_verifies_each_shard():
-    job = WORKFLOW.split("\n  python:\n", 1)[1]
-    assert "pytest @shard-files.txt" in job
-    assert "ci_pytest_shards.py verify pytest-junit.xml" in job
+def test_both_workflows_run_and_verify_each_shard_with_one_script():
+    script = (REPO / "scripts" / "ci-pytest-shard.sh").read_text(encoding="utf-8")
+    assert "pytest @shard-files.txt" in script
+    assert "ci_pytest_shards.py verify pytest-junit.xml" in script
+    call = "scripts/ci-pytest-shard.sh ${{ matrix.shard }} ${{ matrix.of }}"
+    for workflow, job in ((WORKFLOW, "python"), (CI, "python-shard")):
+        assert call in workflow.split(f"\n  {job}:\n", 1)[1]
+        assert workflow.count("-r scripts/ci-pytest-requirements.txt") >= 1
+
+
+@pytest.mark.parametrize("failing", [0, 1])
+def test_the_script_reports_a_failing_test(tmp_path, failing):
+    """`tee` and the summary must not swallow pytest's status."""
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "ci_pytest_shards.py").write_text(
+        "import sys\n"
+        "if sys.argv[1] == 'files': open(sys.argv[-1], 'w').write('test_x.py\\n')\n"
+    )
+    (tmp_path / "test_x.py").write_text(f"def test_x():\n    assert not {failing}\n")
+    script = REPO / "scripts" / "ci-pytest-shard.sh"
+    out = subprocess.run(
+        ["bash", str(script), "1", "2", "here"],
+        cwd=tmp_path,
+        env={**os.environ, "VPY": sys.executable, "GITHUB_STEP_SUMMARY": "summary"},
+        capture_output=True,
+        text=True,
+    )
+    assert out.returncode == failing, out.stdout + out.stderr
+    assert "### pytest (here, shard 1/2)" in (tmp_path / "summary").read_text()
+
+
+def test_ci_scripts_runs_only_files_that_need_no_build():
+    """conftest skips any other file there in silence: the job has no wheel."""
+    job = CI.split("\n  ci-scripts:\n", 1)[1].split("\n  # One check for", 1)[0]
+    listed = re.findall(r"tests/(test_\w+\.py)", job)
+    listed += [p.name for p in Path(__file__).parent.glob("test_ci_*.py")]
+    assert "test_exception_sites_are_typed.py" in listed
+    assert set(listed) - conftest.EXTENSION_FREE == set()
 
 
 def test_every_platform_job_prints_the_cpu_model():
     jobs = re.split(r"^  [a-z][\w-]*:$", WORKFLOW.split("\njobs:\n")[1], flags=re.M)[1:]
-    assert len(jobs) == 3
-    for job in jobs:
+    testing = [job for job in jobs if "matrix.os" in job]
+    assert len(testing) == 3
+    for job in testing:
         assert "run: bash scripts/ci-cpu-model.sh" in job
+
+
+# --- a file must not depend on the files collected before it -----------------
+
+
+def import_time_environment(source):
+    """Statements outside any function that change this process's environment."""
+    found, todo = [], list(ast.parse(source).body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        todo += ast.iter_child_nodes(node)
+        if isinstance(node, ast.Call):
+            target = node.func
+            changes = ast.unparse(target) == "os.putenv" or (
+                ast.unparse(target).startswith("os.environ.")
+                and target.attr in ("setdefault", "update", "pop", "clear")
+            )
+        else:
+            changes = (
+                isinstance(node, ast.Subscript)
+                and ast.unparse(node.value) == "os.environ"
+                and not isinstance(node.ctx, ast.Load)
+            )
+        if changes:
+            found.append(ast.unparse(node))
+    return found
+
+
+def test_no_test_file_changes_the_environment_when_imported():
+    """Every file after it in the same process would see the change, so the shard
+    split would decide what they test. conftest.py sets what all of them need."""
+    for path in sorted(Path(__file__).parent.glob("test_*.py")):
+        assert import_time_environment(path.read_text(encoding="utf-8")) == [], (
+            path.name
+        )
+
+
+def test_the_terf_table_setdefault_is_found():
+    """test_result_classes_smoke.py had it: the terfc tests of every file that
+    sorts before it were skipped, always."""
+    old = (
+        'if TABLES.is_dir():\n    os.environ.setdefault("FERRIC_TERF_TABLE_DIR", "x")\n'
+    )
+    assert import_time_environment(old)
+    assert import_time_environment('os.environ["A"] = "1"\n')
+    assert not import_time_environment(f"def f():\n    if TABLES:\n        {old[29:]}")
+    assert not import_time_environment('a = os.environ["A"], os.environ.get("B")\n')
+
+
+@pytest.mark.parametrize(("required", "outcome"), [("", "1 skipped"), ("1", "1 error")])
+def test_missing_terfc_tables_skip_but_fail_in_ci(tmp_path, required, outcome):
+    (tmp_path / "test_x.py").write_text(
+        "import pytest\n@pytest.mark.needs_terf\ndef test_x(): pass\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "conftest", "test_x.py"],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(__file__).parent),
+            "FERRIC_TERF_TABLE_DIR": str(tmp_path),
+            "FERRIC_REQUIRE_TERF_TABLES": required,
+        },
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert outcome in out, out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="kills a process by a signal")
+def test_a_killed_pytest_is_named_with_its_last_test(tmp_path):
+    """A crash leaves no report. The shard must fail and say which test ran, not
+    stop on the missing file."""
+    (tmp_path / "scripts").symlink_to(REPO / "scripts")
+    python = tmp_path / "python"
+    python.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1 $2" = "-m pytest" ]; then\n'
+        '  printf "test_x.py::test_y[a]" > "$FERRIC_LAST_TEST_FILE"\n'
+        "  ulimit -c 0; kill -SEGV $$\n"
+        "fi\n"
+        f'[ "$1 $2" = "-m pip" ] || exec "{sys.executable}" "$@"\n'
+    )
+    python.chmod(0o755)
+    run = subprocess.run(
+        ["bash", "scripts/ci-pytest-shard.sh", "1", "3", "test"],
+        cwd=tmp_path,
+        env={**os.environ, "VPY": str(python), "GITHUB_STEP_SUMMARY": "summary.md"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode != 0
+    assert "pytest died (exit 139) in test_x.py::test_y[a]" in run.stdout, run.stdout
+    assert "test_x.py::test_y[a]" in (tmp_path / "summary.md").read_text()
+    assert "pytest died before it wrote" in run.stderr
+    assert "FileNotFoundError" not in run.stderr

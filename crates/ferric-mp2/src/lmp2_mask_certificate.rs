@@ -538,10 +538,13 @@ pub fn mask_certificate(inp: &MaskCertificateInputs<'_>) -> Result<MaskCertifica
         ent.push(entries);
         _charges.push(charge);
     }
+    // Added in pair order, so the bounds do not follow the thread count.
     let s2 = (0..no * no)
         .into_par_iter()
         .map(|ij| pass_two(inp.f_oo, inp.f_vv, &ent, no, nv, ij / no, ij % no))
-        .reduce(Sums2::default, |a, b| Sums2 {
+        .collect::<Vec<_>>()
+        .into_iter()
+        .fold(Sums2::default(), |a, b| Sums2 {
             alpha: a.alpha + b.alpha,
             nu: a.nu + b.nu,
             y: a.y + b.y,

@@ -207,6 +207,22 @@ reports per-function regressions against the tree at REF, so a branch sees its
 own regressions and not the functions main grew. Neither mode writes a
 baseline.
 
+`thread_count_ratchet.py` fails on a new read of the thread count
+(`current_num_threads` and the like) or a new rayon chain that ends in a
+`sum`, `product`, `fold` or `reduce`, because no reported number and no memory
+refusal may depend on the core count. Size a fan-out with
+`ferric_core::worker_width` instead, and add collected terms in index order. A
+harmless site gets a row in `thread_count_allowlist.json` with its count, class
+and reason; `--update` lowers counts and never raises them; `--list` prints
+every site. It treats reads of free memory (`resolve_budget_bytes(None)`,
+`available_bytes()` and the like) the same way: they may admit a job or pick a
+storage tier, while a route, precision, subspace or summation block comes from
+`ferric_core::memory::numeric_budget`.
+
+`time_nominal_budget.py` times RHF on an alkane with the in-core or the direct
+four-centre route, for calibrating `ferric_core::memory::NOMINAL_BUDGET_BYTES`.
+Run it on an idle machine, under the box lease.
+
 ## Mutation ledger runner (`check_anchor_mutations.py`)
 
 `testdata/mutations/ledger.json` has one production-code patch per
@@ -227,6 +243,17 @@ every push. Locally:
 ```
 box-lease run --label ledger -- scripts/check_anchor_mutations.py --scratch DIR [--anchor RHF ...]
 ```
+
+## macOS and Windows, checked from Linux
+
+- `check-other-platforms.sh` type-checks the workspace for both targets without
+  a cross compiler or libint2; its header says what it cannot see.
+- `ci_platform_due.py` lets the nightly `platform-tests.yml` skip when nothing
+  relevant changed since the last commit both systems tested.
+- `ci-pytest-shard.sh` runs one shard of the Python suite, on any system.
+- `ci-blas-coretype.sh` is sourced by CI steps that run NumPy: where a forced
+  `OPENBLAS_CORETYPE` crashes NumPy's OpenBLAS, `ci-blas/` gives it to the
+  system's library alone.
 
 ## What belongs in git
 

@@ -1,0 +1,18 @@
+# Laplace SOS-MP2 on an open shell: the OH doublet on a UHF reference. The
+# opposite-spin energy pairs an alpha with a beta excitation, one auxiliary
+# matrix per spin and quadrature point. Only sos_formulation = "mo" (the
+# default) takes an open shell.
+[molecule]
+xyz = "testdata/molecules/oh.xyz"
+multiplicity = 2
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "laplace-sos-mp2"
+
+[mp2]
+auxbasis = "cc-pvdz-ri"
+c_os = 1.3
+n_quad = 7

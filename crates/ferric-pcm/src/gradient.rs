@@ -23,6 +23,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::ffi;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::Triangle;
 use ferric_integrals::site_basis::SiteBasis;
 use ndarray::{Array1, Array2};
 use ndarray_linalg::Solve;
@@ -297,34 +298,32 @@ fn potential_term_point(
     let offs = prep.shell_offsets();
     let sh2at = prep.shell_to_atom();
     let nt = tess.len();
-    for s1 in 0..prep.nshells() {
-        for s2 in 0..=s1 {
-            let Some(blk) = eng.compute_1e_deriv_block_n(prep, s1, s2, nt) else {
-                continue;
-            };
-            let (n1, n2) = (dims[s1], dims[s2]);
-            let bsz = n1 * n2;
-            let fac = if s1 == s2 { 1.0 } else { 2.0 };
-            let mut site = vec![[0.0_f64; 3]; nt];
-            for a in 0..n1 {
-                for b in 0..n2 {
-                    let idx = a * n2 + b;
-                    let pv = fac * density[(offs[s1] + a, offs[s2] + b)];
+    for (s1, s2) in Triangle::Lower.pairs(prep.nshells()) {
+        let Some(blk) = eng.compute_1e_deriv_block_n(prep, s1, s2, nt) else {
+            continue;
+        };
+        let (n1, n2) = (dims[s1], dims[s2]);
+        let bsz = n1 * n2;
+        let fac = if s1 == s2 { 1.0 } else { 2.0 };
+        let mut site = vec![[0.0_f64; 3]; nt];
+        for a in 0..n1 {
+            for b in 0..n2 {
+                let idx = a * n2 + b;
+                let pv = fac * density[(offs[s1] + a, offs[s2] + b)];
+                for ax in 0..3 {
+                    g[(sh2at[s1], ax)] += pv * blk[ax * bsz + idx];
+                    g[(sh2at[s2], ax)] += pv * blk[(3 + ax) * bsz + idx];
+                }
+                for (kk, sk) in site.iter_mut().enumerate() {
                     for ax in 0..3 {
-                        g[(sh2at[s1], ax)] += pv * blk[ax * bsz + idx];
-                        g[(sh2at[s2], ax)] += pv * blk[(3 + ax) * bsz + idx];
-                    }
-                    for (kk, sk) in site.iter_mut().enumerate() {
-                        for ax in 0..3 {
-                            sk[ax] += pv * blk[(6 + 3 * kk + ax) * bsz + idx];
-                        }
+                        sk[ax] += pv * blk[(6 + 3 * kk + ax) * bsz + idx];
                     }
                 }
             }
-            for (t, sk) in tess.iter().zip(site.iter()) {
-                for ax in 0..3 {
-                    g[(t.atom_index, ax)] += sk[ax];
-                }
+        }
+        for (t, sk) in tess.iter().zip(site.iter()) {
+            for ax in 0..3 {
+                g[(t.atom_index, ax)] += sk[ax];
             }
         }
     }

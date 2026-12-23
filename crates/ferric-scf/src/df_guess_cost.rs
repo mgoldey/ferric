@@ -16,6 +16,7 @@
 use crate::screening::SchwarzBounds;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::shell_pairs::{packed_len, Triangle};
 
 /// The two work counts the pre-stage decision compares.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -141,16 +142,14 @@ pub fn estimate(
 ) -> PreStageCost {
     let dims = prep.shell_dims();
     let nsh = dims.len().min(bounds.nshells);
-    let mut pairs: Vec<(f64, f64)> = Vec::with_capacity(nsh * (nsh + 1) / 2);
-    for p in 0..nsh {
-        for q in 0..=p {
-            let qpq = bounds.q[[p, q]];
-            if qpq <= 0.0 {
-                continue;
-            }
-            let w = (dims[p] * dims[q]) as f64;
-            pairs.push((qpq, w));
+    let mut pairs: Vec<(f64, f64)> = Vec::with_capacity(packed_len(nsh));
+    for (p, q) in Triangle::Lower.pairs(nsh) {
+        let qpq = bounds.q[[p, q]];
+        if qpq <= 0.0 {
+            continue;
         }
+        let w = (dims[p] * dims[q]) as f64;
+        pairs.push((qpq, w));
     }
     pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut prefix = Vec::with_capacity(pairs.len() + 1);

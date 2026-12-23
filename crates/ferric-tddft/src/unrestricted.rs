@@ -16,9 +16,10 @@ use crate::matvec::ResponseOperator;
 use crate::pcm::PcmKernel;
 use crate::tddft::{
     build_a_matrix, build_b_matrix, build_response_tensors, casida_residuals, commit_plan,
-    reserve_davidson, reserve_dense_response, reserve_pcm_dense, reserve_response_tensors,
-    resolve_response_xc, select_roots, solve_casida, solve_tda, tda_residuals, ExchangeMix,
-    KernelTerms, OvSpace, PcmResponseRecord, RiInputs, RiNeed, RiTensors, Roots,
+    place_vv, reserve_davidson, reserve_dense_response, reserve_pcm_dense,
+    reserve_response_tensors, resolve_response_xc, response_sets, select_roots, solve_casida,
+    solve_tda, tda_residuals, ExchangeMix, KernelTerms, OvSpace, PcmResponseRecord, RiInputs,
+    RiNeed, RiSet, RiTensors, Roots,
 };
 use crate::{TddftConfig, TddftMethod, TddftResult, TddftSolver};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
@@ -32,6 +33,7 @@ use ferric_dft::xc_batch::{ScreenedFxc, XcBatchConfig, SCREENED_FXC_LABEL};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_scf::ScfResult;
+use ferric_tensors::store::Residency;
 use ndarray::{s, Array1, Array2, Axis};
 
 /// Largest `|D_σ − C_occ C_occᵀ|` accepted as "the occupied orbitals are the
@@ -217,6 +219,7 @@ fn spin_operator<'a>(
             .map(|(lr, dc)| (lr.tensors(), dc)),
         fxc: None,
         pcm: None,
+        budget: None,
     }
 }
 
@@ -284,8 +287,8 @@ fn dense_matrices(
     let [oa, ob] = &sp.spins;
     let mut a = Array2::<f64>::zeros((n, n));
     let blocks = [
-        build_a_matrix(scf.eps_a(), oa.nocc, oa.nvir, &ri[0], mix, 1.0),
-        build_a_matrix(scf.eps_b(), ob.nocc, ob.nvir, &ri[1], mix, 1.0),
+        build_a_matrix(scf.eps_a(), oa.nocc, oa.nvir, &ri[0], mix, 1.0)?,
+        build_a_matrix(scf.eps_b(), ob.nocc, ob.nvir, &ri[1], mix, 1.0)?,
     ];
     fill_blocks(&mut a, blocks, ri, d);
     let mut b = (method == TddftMethod::Casida).then(|| {
@@ -561,22 +564,22 @@ pub(crate) const SPIN_TAGS: [&str; 2] = [" [alpha]", " [beta]"];
 /// Both spins' RI tensors (Coulomb, and erf for a range-separated hybrid),
 /// each spin charged to `plan` under its own [`SPIN_TAGS`] labels: the plan
 /// replaces a re-declared label, and both spins' tensors are resident for the
-/// whole run.
+/// whole run. `vv[σ]` is where spin σ's `B(P|ab)` live (`place_vv`).
 pub(crate) fn build_spin_tensors(
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
     sp: &USpace,
     mix: ExchangeMix,
     config: &TddftConfig,
+    vv: [[Option<Residency>; 2]; 2],
     plan: &mut MemoryPlan,
     acc: &mut PhaseAccumulator,
 ) -> Result<[RiTensors; 2], FerricError> {
     let [a, b] = &sp.spins;
     let need = RiNeed::unrestricted(mix);
-    let ri = |tag: &'static str| RiInputs::new(obs, dfbs, config, tag);
+    let ri = |s: usize| RiInputs::new(obs, dfbs, config, SPIN_TAGS[s]).with_vv(vv[s]);
     Ok([
-        build_response_tensors(ri(SPIN_TAGS[0]), a, mix, need, plan, acc)?,
-        build_response_tensors(ri(SPIN_TAGS[1]), b, mix, need, plan, acc)?,
+        build_response_tensors(ri(0), a, mix, need, plan, acc)?,
+        build_response_tensors(ri(1), b, mix, need, plan, acc)?,
     ])
 }
 
@@ -588,15 +591,15 @@ fn fxc_batch_config() -> XcBatchConfig {
 }
 
 /// The screened grid (`config.grid`, the reference SCF's) the unrestricted
-/// f_xc response is evaluated on; its AO storage is decided against the
-/// run's budget and charged, as the SCF's is.
+/// f_xc response is evaluated on. Its AO storage is not decided yet:
+/// [`place_vv_beside_fxc`] plans it and [`commit_fxc_grid`] charges it.
 pub(crate) fn fxc_grid(
     mol: &Molecule,
     obs: &PreparedBasis,
     def: &XcDef,
     config: &TddftConfig,
 ) -> Result<FxcResponseGrid, FerricError> {
-    let g = FxcResponseGrid::new(
+    FxcResponseGrid::new_deferred(
         mol,
         obs.basis_set(),
         def,
@@ -604,7 +607,57 @@ pub(crate) fn fxc_grid(
         config.memory_budget_bytes,
         fxc_batch_config(),
     )
-    .map_err(|e| e.into_ferric("run_tddft: f_xc response grid"))?;
+    .map_err(|e| e.into_ferric("run_tddft: f_xc response grid"))
+}
+
+/// Label of the grid's working set in the plan of an unrestricted run.
+const FXC_GRID_LABEL: &str = "f_xc response grid: AO blocks recomputed (working set)";
+
+/// Place `B(P|ab)` ([`place_vv`]) beside the f_xc response, which is charged by
+/// its own constructors after `plan` is committed and is not left in it.
+///
+/// The per-point kernel data has no smaller form, so a plan that does not hold
+/// it is refused here. The grid's AO blocks can be recomputed; their working
+/// set is kept free where `B(P|ab)` can make room for it, and runs uncharged
+/// (with the grid's own warning) where it cannot.
+fn place_vv_beside_fxc(
+    plan: &mut MemoryPlan,
+    sets: &[RiSet<'_>],
+    explicit: Option<usize>,
+    grid: Option<&FxcResponseGrid>,
+) -> Result<Vec<Option<Residency>>, FerricError> {
+    let Some(g) = grid else {
+        return place_vv(plan, sets, explicit);
+    };
+    let elems = |bytes: usize| bytes.div_ceil(8);
+    let kernel = elems(g.polarized_bytes());
+    plan.reserve(SCREENED_FXC_LABEL, kernel, Lifetime::Resident);
+    plan.reserve(
+        FXC_GRID_LABEL,
+        elems(g.least_storage_bytes()),
+        Lifetime::Resident,
+    );
+    let placed = place_vv(plan, sets, explicit)
+        .and_then(|vv| plan.check().map(|()| vv))
+        .or_else(|_| {
+            plan.reserve(FXC_GRID_LABEL, 0, Lifetime::Resident);
+            let vv = place_vv(plan, sets, explicit)?;
+            plan.check()?;
+            Ok(vv)
+        });
+    plan.reserve(SCREENED_FXC_LABEL, 0, Lifetime::Resident);
+    plan.reserve(FXC_GRID_LABEL, 0, Lifetime::Resident);
+    placed
+}
+
+/// Decide and charge the AO storage of `g` with the kernel data's room held
+/// back, so resident AO blocks never take it.
+pub(crate) fn commit_fxc_grid(g: &mut FxcResponseGrid) -> Result<(), FerricError> {
+    let kernel =
+        ferric_core::memory::pool::reserve_global(SCREENED_FXC_LABEL, g.polarized_bytes())?;
+    g.commit_storage()
+        .map_err(|e| FerricError::General(format!("run_tddft: f_xc response grid: {e}")))?;
+    drop(kernel);
     if ferric_core::timing::enabled() {
         let st = g.screening_stats();
         eprintln!(
@@ -621,7 +674,7 @@ pub(crate) fn fxc_grid(
             g.charged_bytes() as f64 / 1e9
         );
     }
-    Ok(g)
+    Ok(())
 }
 
 /// The polarized f_xc response at the reference `(D_α, D_β)` on `grid`:
@@ -690,19 +743,22 @@ pub(crate) fn run_unrestricted(
         TddftSolver::Dense => reserve_dense_u(&mut plan, config.method, &sp, xc_def.is_some()),
         _ => reserve_davidson(&mut plan, config, sp.dim()),
     }
-    for (spin, tag) in sp.spins.iter().zip(SPIN_TAGS) {
-        reserve_response_tensors(
-            &mut plan,
-            dfbs.nbasis(),
-            spin,
-            mix,
-            RiNeed::unrestricted(mix),
-            tag,
-        );
-    }
-    // The f_xc kernel ([`fxc_grid`], [`fxc_kernel`]) is not in the plan: its grid's AO storage
-    // and per-product working set, and its per-point kernel data, are
-    // charged by their own constructors (the SCF's), after this commit.
+    let sets: Vec<_> = sp
+        .spins
+        .iter()
+        .zip(SPIN_TAGS)
+        .flat_map(|(spin, tag)| {
+            let shape = (dfbs.nbasis(), obs.nbasis());
+            response_sets(shape, spin, mix, RiNeed::unrestricted(mix), tag)
+        })
+        .collect();
+    reserve_response_tensors(&mut plan, &sets);
+    let mut grid = acc.time("f_xc kernel setup", || {
+        xc_def
+            .as_ref()
+            .map(|def| fxc_grid(mol, obs, def, config))
+            .transpose()
+    })?;
     // The PCM kernel declares its own planes, so it is built before the
     // commit and the committed peak holds them.
     let pcm = match config.pcm.as_ref() {
@@ -717,13 +773,16 @@ pub(crate) fn run_unrestricted(
         }
         None => None,
     };
+    let vv = place_vv_beside_fxc(&mut plan, &sets, config.memory_budget_bytes, grid.as_ref())?;
+    let per_spin = vv.len() / 2;
+    let vv = [0, 1].map(|s| {
+        let of_spin = &vv[s * per_spin..(s + 1) * per_spin];
+        [of_spin[0], of_spin.get(1).copied().flatten()]
+    });
     let _charge = commit_plan(&plan)?;
-    let ri = build_spin_tensors(obs, dfbs, &sp, mix, config, &mut plan, &mut acc)?;
-    let grid = acc.time("f_xc kernel setup", || {
-        xc_def
-            .as_ref()
-            .map(|def| fxc_grid(mol, obs, def, config))
-            .transpose()
+    let ri = build_spin_tensors((obs, dfbs), &sp, mix, config, vv, &mut plan, &mut acc)?;
+    acc.time("f_xc kernel setup", || {
+        grid.as_mut().map(commit_fxc_grid).transpose()
     })?;
     let kernel = acc.time("f_xc kernel setup", || {
         grid.as_ref()
@@ -736,7 +795,10 @@ pub(crate) fn run_unrestricted(
         .map(|k| UksOvFxc::screened(k, sp.orbitals()));
     let ur = match solver {
         TddftSolver::Davidson => {
-            let op = u_operator(&sp, scf, &ri, mix, fxc, pcm.as_ref());
+            let mut op = u_operator(&sp, scf, &ri, mix, fxc, pcm.as_ref());
+            for spin in &mut op.spins {
+                spin.budget = config.memory_budget_bytes;
+            }
             solve_davidson_u(config, &op, &mut acc)?
         }
         _ => solve_dense_u(

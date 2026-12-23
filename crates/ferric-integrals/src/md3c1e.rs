@@ -108,6 +108,7 @@ use std::sync::OnceLock;
 use crate::basis_bridge::PreparedBasis;
 use crate::cosx_a::{CosxPoint, CosxScreen, PairBounds};
 use crate::ecp;
+use crate::shell_pairs::{packed_len, Triangle};
 
 mod f32_block;
 use f32_block::F32Scratch;
@@ -1333,13 +1334,11 @@ impl Md3c1e {
             contraction: 0.0,
             prim_pairs: 0.0,
         };
-        for s1 in 0..self.shells.len() {
-            for s2 in 0..=s1 {
-                let f = self.pair_flops_with(s1, s2, &mut scr);
-                total.r_tensor += f.r_tensor;
-                total.contraction += f.contraction;
-                total.prim_pairs += f.prim_pairs;
-            }
+        for (s1, s2) in Triangle::Lower.pairs(self.shells.len()) {
+            let f = self.pair_flops_with(s1, s2, &mut scr);
+            total.r_tensor += f.r_tensor;
+            total.contraction += f.contraction;
+            total.prim_pairs += f.prim_pairs;
         }
         total
     }
@@ -1359,12 +1358,10 @@ impl Md3c1e {
     /// [`crate::shell_pairs::packed_index`]`(s1, s2)`, sharing one scratch.
     pub fn pair_flops_table(&self) -> Vec<u64> {
         let mut scr = self.scratch();
-        let mut t = Vec::with_capacity(self.shells.len() * (self.shells.len() + 1) / 2);
-        for s1 in 0..self.shells.len() {
-            for s2 in 0..=s1 {
-                let f = self.pair_flops_with(s1, s2, &mut scr);
-                t.push((f.r_tensor + f.contraction) as u64);
-            }
+        let mut t = Vec::with_capacity(packed_len(self.shells.len()));
+        for (s1, s2) in Triangle::Lower.pairs(self.shells.len()) {
+            let f = self.pair_flops_with(s1, s2, &mut scr);
+            t.push((f.r_tensor + f.contraction) as u64);
         }
         t
     }

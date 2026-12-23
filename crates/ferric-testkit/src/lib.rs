@@ -6,10 +6,10 @@
 //!
 //! # Dependency direction
 //!
-//! `ferric-testkit` depends on `ferric-core` only. So `ferric-core` itself,
-//! and any crate `ferric-core` depends on, cannot use it: a dev-dependency
+//! `ferric-testkit` depends on `ferric-core` and `ferric-tensors` only. So
+//! those two, and any crate they depend on, cannot use it: a dev-dependency
 //! back onto a crate's own dependency would give the unit tests two copies of
-//! `ferric-core` (the one under test and the one the testkit links). Every
+//! the crate (the one under test and the one the testkit links). Every other
 //! crate above `ferric-core` can. Helpers that need a higher crate
 //! (`ferric-integrals`, `ferric-scf`) do not belong here for that reason;
 //! keep those next to the tests that use them.
@@ -26,9 +26,13 @@
 //!   `testdata/reference`.
 //! * [`paths`]: the workspace root and `testdata` locations.
 //! * [`molecules`]: the standard molecules loaded from `testdata/molecules`.
+//! * [`tiers`]: a result is bitwise the same with its tensors in memory, on
+//!   scratch disk and recomputed, and the stores really moved.
 
 pub mod compare;
+pub mod heap;
 pub mod molecules;
 pub mod paths;
 pub mod pool;
 pub mod reference;
+pub mod tiers;

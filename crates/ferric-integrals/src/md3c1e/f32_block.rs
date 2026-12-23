@@ -89,6 +89,7 @@
 //! `tests/md3c1e_f32_error.rs`).
 
 use super::*;
+use crate::shell_pairs::Triangle;
 
 /// How the sum across primitive pairs of one shell pair is carried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -582,26 +583,24 @@ impl Md3c1e {
         let mut counts = RoutedCounts::default();
         let mut block = std::mem::take(&mut scr.block);
         let result = (|| {
-            for s1 in 0..nsh {
-                for s2 in 0..=s1 {
-                    counts.total += 1;
-                    let r = route(s1, s2);
-                    if r == PairRoute::Drop {
-                        continue;
-                    }
-                    counts.kept += 1;
-                    let need = self.shells[s1].nfun * self.shells[s2].nfun * pts.len();
-                    block.resize(need, 0.0);
-                    if r == PairRoute::F32 {
-                        match self.pair_block_f32(s1, s2, pts, scr, sum, &mut block[..need])? {
-                            BlockPrecision::F32 => counts.f32_blocks += 1,
-                            BlockPrecision::F64Fallback => counts.f32_fallbacks += 1,
-                        }
-                    } else {
-                        self.pair_block(s1, s2, pts, scr, &mut block[..need])?;
-                    }
-                    f(s1, s2, &block[..need]);
+            for (s1, s2) in Triangle::Lower.pairs(nsh) {
+                counts.total += 1;
+                let r = route(s1, s2);
+                if r == PairRoute::Drop {
+                    continue;
                 }
+                counts.kept += 1;
+                let need = self.shells[s1].nfun * self.shells[s2].nfun * pts.len();
+                block.resize(need, 0.0);
+                if r == PairRoute::F32 {
+                    match self.pair_block_f32(s1, s2, pts, scr, sum, &mut block[..need])? {
+                        BlockPrecision::F32 => counts.f32_blocks += 1,
+                        BlockPrecision::F64Fallback => counts.f32_fallbacks += 1,
+                    }
+                } else {
+                    self.pair_block(s1, s2, pts, scr, &mut block[..need])?;
+                }
+                f(s1, s2, &block[..need]);
             }
             Ok(())
         })();

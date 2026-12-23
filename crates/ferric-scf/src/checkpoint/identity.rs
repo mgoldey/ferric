@@ -612,14 +612,13 @@ fn omitted_at_default(name: &str, value: &str) -> bool {
 /// `FERRIC_*` variable the SCF-path crates read is in exactly one of this list,
 /// [`ENV_RECORDED_AS_FIELD`] and [`ENV_NOT_IN_IDENTITY`]
 /// (`checkpoint::tests::every_scf_path_environment_variable_is_classified`).
-pub(super) const ENV_SWITCHES: [(&str, FieldClass); 13] = [
+pub(super) const ENV_SWITCHES: [(&str, FieldClass); 12] = [
     ("FERRIC_SCF_INCREMENTAL", FieldClass::Route),
     ("FERRIC_SCF_UHF_INCREMENTAL", FieldClass::Route),
     ("FERRIC_SCF_COMBINED_JK", FieldClass::Route),
     ("FERRIC_SHELLPAIR_CACHE", FieldClass::Route),
     ("FERRIC_DFK_FORCE_DENSITY", FieldClass::Route),
     ("FERRIC_JK_STORAGE", FieldClass::Route),
-    ("FERRIC_TERF_TABLE_DIR", FieldClass::Route),
     ("FERRIC_DF_GUESS_TIGHT", FieldClass::StateSelecting),
     ("FERRIC_DFK_METRIC", FieldClass::Route),
     // Recorded parsed (see `env_switch_value`); the config field
@@ -666,9 +665,9 @@ pub(super) const ENV_RECORDED_AS_FIELD: [(&str, &str); 11] = [
 /// identity, each with the reason. Adding a variable to the code without
 /// classifying it here, in [`ENV_SWITCHES`] or in [`ENV_RECORDED_AS_FIELD`]
 /// fails `every_scf_path_environment_variable_is_classified`.
-// Read only by the drift test; kept beside ENV_SWITCHES as the record.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 40] = [
+/// A file that recorded one of these, from before it was moved here, is
+/// compared without it ([`compare_fields`]).
+pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 41] = [
     (
         "FERRIC_RI_K_LOCAL_DEBUG",
         "diagnostic print of the local RI-K plan",
@@ -688,6 +687,13 @@ pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 40] = [
     (
         "FERRIC_SCRATCH_DIR",
         "spill directory; tiers are bitwise equal",
+    ),
+    // Where the terf/terfc tables are. The reference SCF is Coulomb
+    // (`PreparedSystem::op`), its range-separated parts are erf/erfc, and the
+    // terfc damping of VV10 is analytic, so no SCF reads a table.
+    (
+        "FERRIC_TERF_TABLE_DIR",
+        "directory of the terf tables, which no SCF reads",
     ),
     // MPI: the reduction band size and launcher hints.
     ("FERRIC_REDUCE_BAND_BYTES", "MPI reduction band size"),
@@ -1016,8 +1022,10 @@ fn compare_fields(file: &ScfIdentity, current: &ScfIdentity) -> Vec<Mismatch> {
         .chain(current_by_name.keys())
         .copied()
         .collect();
+    let excluded = |name: &str| ENV_NOT_IN_IDENTITY.iter().any(|(n, _)| *n == name);
     names
         .into_iter()
+        .filter(|name| !excluded(name))
         .filter_map(|name| {
             let (a, b) = (file_by_name.get(name), current_by_name.get(name));
             let class = b.or(a).map(|f| f.class)?;

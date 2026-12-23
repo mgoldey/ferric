@@ -117,6 +117,8 @@ NOT_SERIALIZED: dict[str, frozenset[str]] = {
     # to_dict(result.full) etc.
     "RsMp2RpaResult": frozenset({"full", "lr", "sr"}),
     "SortedBasis": frozenset({"aos", "atoms", "molecule", "shells"}),
+    # Tiling objects.
+    "TileMap": frozenset({"cols", "rows"}),
 }
 
 # The result schema (roadmap item 13), generated from the reflected field set
@@ -153,7 +155,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "temperature_k weights"
         ),
     ),
-    "BoysResult": _s("converged iterations"),
+    "BoysResult": _s("converged iterations newton_iters"),
     "BseResult": _s(
         (
             "certificate eps_qp iterations method nocc nvir omega "
@@ -312,6 +314,13 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "LaplaceMp2Result": _s(
         "certificate e_os e_ss jk_auxbasis jk_label mp2_corr scf_jk total_energy"
     ),
+    "LocalPairs": _s("kept_fraction n_kept n_occ n_pairs n_vir pairs"),
+    "LocalizedSpaces": _s(
+        (
+            "c_occ c_vir f_oo f_vv n_occ n_vir occ_centers occ_spreads u_occ u_vir "
+            "vir_centers"
+        ),
+    ),
     "MbdRsscsResult": _s(
         (
             "alpha_0_rsscs alpha_0_ts beta c6_rsscs c6_ts energy omega_rsscs "
@@ -361,6 +370,9 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "Opmp3Result": _s("certificate correlation e_hf e_nbs e_scf local max_ov x_ss"),
     "OptimizeResult": _s("certificate converged energy energy_trace steps"),
     "OrbitalSet": _s("c centers order spreads"),
+    "PackedLadder": _s("no nv tier"),
+    "PairBlocks": _s("tier"),
+    "PairIndex": _s("nocc"),
     "PanelStore": _s("cols panel_rows rows tier what"),
     "Panels": _s("cols npanels panel_rows rows tier"),
     "PdepRpaResult": _s(
@@ -369,7 +381,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "alpha_tensor c6_aniso c6_freqs c6_iso c6_molecular_iso "
             "c6_partition c6_source c6_weights certificate chelpg_charges "
             "density_matrix density_second_moment dipole dressed_eigenvectors "
-            "e_rpa e_rpa_dft_diag eigenpotentials eigensolver_converged "
+            "e_rpa e_rpa_dft_diag e_singles eigenpotentials eigensolver_converged "
             "eigenvalues_freq eigenvalues_static electric_field esp_atoms "
             "esp_points esp_surface hirshfeld_charges inv_dielectric_freq "
             "lowdin_charges mo_coeffs mulliken_charges n_eigenpotentials "
@@ -405,8 +417,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "RiMp2Result": _s(
         (
-            "certificate f12_correction f12_coupling f12_doubles f12_gamma f12_singles "
-            "jk_auxbasis jk_label local mp2_corr precision reference "
+            "certificate e_singles f12_correction f12_coupling f12_doubles f12_gamma "
+            "f12_singles jk_auxbasis jk_label local mp2_corr precision reference "
             "rhf_energy scf_jk scf_precision total_energy"
         ),
         "gradient",
@@ -414,7 +426,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "RsMp2RpaResult": _s(
         (
             "certificate e_corr e_corr_naive e_delta_drpa_full e_delta_drpa_sr "
-            "e_dmp2_lr e_drpa_lr e_lr_mp2 e_mp2_full e_sr_mp2 jk_auxbasis jk_label "
+            "e_dmp2_lr e_drpa_lr e_lr_mp2 e_mp2_full e_singles e_sr_mp2 "
+            "jk_auxbasis jk_label "
             "reference rhf_energy scf_jk total_energy"
         ),
     ),
@@ -435,13 +448,15 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "SortedBasis": _s("nao"),
     "SosMp2Result": _s(
         (
-            "c_os certificate e_os formulation jk_auxbasis jk_label n_quad rhf_energy "
-            "scf_jk sos_corr total_energy"
+            "c_os certificate e_os formulation jk_auxbasis jk_label n_quad reference "
+            "rhf_energy scf_jk sos_corr total_energy"
         ),
     ),
+    "SparsePanels": _s("kept_panels panel_rows tier total"),
     "SplitRiJ": _s("memory_bytes naux"),
     "StoreDiis": _s(""),
     "StoreWant": _s("cols label movable panel_rows recomputable rows"),
+    "SumBlocks": _s("block outer"),
     "SymmetricRhfResult": _s(
         (
             "converged energy iterations max_symmetrization_shift "
@@ -464,6 +479,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         ),
     ),
     "TdhfStaticPolarizabilityResult": _s("certificate iso nocc nvir tensor"),
+    "TileMap": _s("kept_elems kept_fraction"),
+    "Tiling": _s("edges n"),
     "UGwResult": _s(
         (
             "certificate eps_mf_a eps_mf_b eps_qp_a eps_qp_b mo_indices "

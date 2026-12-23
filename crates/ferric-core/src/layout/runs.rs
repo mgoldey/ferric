@@ -1,6 +1,7 @@
 //! [`IndexRuns`]: a sorted index set stored as maximal runs, with the inverse
 //! (global → local position) map by binary search.
 
+use ndarray::{s, Array2, ArrayView2};
 use std::ops::Range;
 
 /// A set of indices from `0..n`, stored as ascending, disjoint, maximal
@@ -68,6 +69,18 @@ impl IndexRuns {
             .filter_map(|(i, &m)| m.then_some(i))
             .collect();
         Self::from_sorted(&ids, mask.len())
+    }
+
+    /// The points within `r` of `centre` (`|p - centre|² <= r²`, so the
+    /// boundary is a member), as indices over `0..points.len()`. An infinite
+    /// `r` keeps every finite point; a negative or NaN `r` keeps none.
+    pub fn within(points: &[[f64; 3]], centre: [f64; 3], r: f64) -> Self {
+        let r2 = if r >= 0.0 { r * r } else { f64::NAN };
+        let mask: Vec<bool> = points
+            .iter()
+            .map(|p| (0..3).map(|k| (p[k] - centre[k]).powi(2)).sum::<f64>() <= r2)
+            .collect();
+        Self::from_mask(&mask)
     }
 
     fn from_runs_unchecked(runs: Vec<Range<u32>>, n: usize) -> Self {
@@ -159,6 +172,26 @@ impl IndexRuns {
     }
 }
 
+/// The dense block `a[rows, cols]`, copied run by run.
+///
+/// # Panics
+/// If a universe differs from the matching dimension of `a`.
+pub fn submatrix(a: ArrayView2<f64>, rows: &IndexRuns, cols: &IndexRuns) -> Array2<f64> {
+    assert_eq!(
+        a.dim(),
+        (rows.universe(), cols.universe()),
+        "submatrix: array shape and index universes differ"
+    );
+    let mut out = Array2::zeros((rows.len(), cols.len()));
+    for (gr, lr) in rows.runs_with_local() {
+        for (gc, lc) in cols.runs_with_local() {
+            out.slice_mut(s![lr..lr + gr.len(), lc..lc + gc.len()])
+                .assign(&a.slice(s![gr.clone(), gc]));
+        }
+    }
+    out
+}
+
 fn to_u32(n: usize) -> u32 {
     u32::try_from(n).expect("IndexRuns index exceeds u32")
 }
@@ -206,6 +239,37 @@ mod tests {
         assert_eq!(
             IndexRuns::from_mask(&mask),
             IndexRuns::from_sorted(&[1, 2, 4], 5)
+        );
+    }
+
+    #[test]
+    fn within_includes_the_boundary_and_handles_extreme_radii() {
+        let pts: Vec<[f64; 3]> = [0.0, 3.0, 1.0, 2.0, -2.0]
+            .iter()
+            .map(|&x| [1.0 + x, 0.0, -1.0])
+            .collect();
+        let c = [1.0, 0.0, -1.0];
+        let of = |r: f64| IndexRuns::within(&pts, c, r).iter().collect::<Vec<_>>();
+        assert_eq!(of(2.0), vec![0, 2, 3, 4]);
+        assert_eq!(of(0.0), vec![0]);
+        assert_eq!(of(f64::INFINITY), vec![0, 1, 2, 3, 4]);
+        assert!(of(-1.0).is_empty());
+        assert!(of(f64::NAN).is_empty());
+        assert_eq!(IndexRuns::within(&pts, c, 1.0).universe(), 5);
+    }
+
+    #[test]
+    fn submatrix_matches_elementwise_indexing() {
+        let a = Array2::from_shape_fn((7, 6), |(i, j)| (10 * i + j) as f64);
+        let (r, c) = ([0, 1, 4, 6], [1, 2, 3, 5]);
+        let (rows, cols) = (IndexRuns::from_sorted(&r, 7), IndexRuns::from_sorted(&c, 6));
+        assert_eq!(
+            submatrix(a.view(), &rows, &cols),
+            Array2::from_shape_fn((4, 4), |(i, j)| a[(r[i], c[j])])
+        );
+        assert_eq!(
+            submatrix(a.view(), &IndexRuns::empty(7), &cols).dim(),
+            (0, 4)
         );
     }
 

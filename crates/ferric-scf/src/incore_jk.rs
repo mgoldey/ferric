@@ -82,13 +82,14 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
 use ferric_core::memory::pool::Reservation;
 use ferric_core::parallel::ParallelContext;
+use ferric_core::worker_width::{ordered_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_integrals::shell_pairs::packed_index;
+use ferric_integrals::shell_pairs::{packed_index, packed_len};
 use ndarray::{s, Array2, ArrayView2};
 use rayon::prelude::*;
 
@@ -98,10 +99,13 @@ use crate::screening::SchwarzBounds;
 /// The accepted `[scf] eri` spellings, in the order error messages list them.
 pub const ERI_MODES: &[&str] = &["auto", "direct", "incore"];
 
-/// `auto` takes the store when it fits in `budget / AUTO_BUDGET_DIVISOR`: the
-/// store stays resident for the SCF and every response build that follows on
-/// the same bounds (a correlated method's own tensors among them), so it may
-/// claim a quarter of the budget, not all of it.
+/// `auto` takes the store when it fits in `budget / AUTO_BUDGET_DIVISOR`, the
+/// budget being the numeric one
+/// ([`ferric_core::memory::resolve_numeric_budget`]: the user's, else a fixed
+/// figure), because the store and the direct builders give energies about
+/// 1e-10 Ha apart. The store stays resident for the SCF and every response
+/// build that follows on the same bounds (a correlated method's own tensors
+/// among them), so it may claim a quarter of the budget, not all of it.
 pub const AUTO_BUDGET_DIVISOR: usize = 4;
 
 /// `auto` takes the store only when at least this fraction of the integrals
@@ -165,7 +169,7 @@ pub fn k_l_block(n: usize) -> usize {
 /// How the exact four-centre route builds J and K (`[scf] eri`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EriMode {
-    /// The in-core store when it fits [`AUTO_BUDGET_DIVISOR`] of the budget
+    /// The in-core store when it fits [`AUTO_BUDGET_DIVISOR`] of the numeric budget
     /// and the route is exact four-centre J and K; direct otherwise.
     #[default]
     Auto,
@@ -210,7 +214,7 @@ pub fn store_elems(n: usize) -> Option<usize> {
 /// `r` holds `(r|s)` for `s = 0..=r` at `row_start(r) + s`.
 #[inline(always)]
 fn row_start(r: usize) -> usize {
-    r * (r + 1) / 2
+    packed_index(r, 0)
 }
 
 /// The identity of the geometry and basis a store (or a contraction
@@ -254,6 +258,8 @@ pub struct IncoreEri {
     quartets: usize,
     build_seconds: f64,
     _charge: Reservation,
+    /// How many K slab blocks the budget holds beside the store.
+    k_width: WorkerWidth,
     /// The contraction rotation the integrals were computed in
     /// ([`crate::direct_jk::gc_rotation`]): the store holds the ERIs of the
     /// rotated shells, and every J/K is `T X'[Tᵀ D T] Tᵀ`. `None`: the
@@ -284,7 +290,7 @@ fn gather_prefix_slab(store: &IncoreEri, m: usize, l0: usize, nl: usize, out: &m
         let blk = &mut out[dl * n * n..(dl + 1) * n * n];
         blk.fill(0.0);
         for a in 0..n {
-            let base = a * (a + 1) / 2;
+            let base = packed_index(a, 0);
             if base > r {
                 break;
             }
@@ -330,7 +336,8 @@ fn pair_weighted_densities(ds: &[&Array2<f64>], n: usize, np: usize) -> Array2<f
 impl IncoreEri {
     /// The memory plan of a store for `prep` against `budget_bytes` (and the
     /// process pool when one is installed): the store itself, resident, and
-    /// one K slab block per worker.
+    /// one worker's K slab block ([`IncoreEri::exchange`] runs as many as the
+    /// budget leaves room for).
     pub fn plan(prep: &PreparedBasis, budget_bytes: usize) -> Result<MemoryPlan, FerricError> {
         let n = prep.nbasis();
         let elems = store_elems(n).ok_or_else(|| {
@@ -338,11 +345,7 @@ impl IncoreEri {
         })?;
         let mut plan = MemoryPlan::from_global_pool(Some(budget_bytes), "in-core ERI store");
         plan.reserve("in-core ERI (pq|rs)", elems, Lifetime::Resident);
-        plan.reserve_per_worker(
-            "in-core K slab block",
-            k_l_block(n) * n * n,
-            rayon::current_num_threads().max(1),
-        );
+        plan.reserve_per_worker("in-core K slab block", k_l_block(n) * n * n, 1);
         Ok(plan)
     }
 
@@ -373,7 +376,8 @@ impl IncoreEri {
         let stage = ferric_core::timing::Stage::start("incore:eri-build");
         let prep = rot.as_ref().map_or(parent, |r| &r.basis.prep);
         let n = prep.nbasis();
-        let npair = n * (n + 1) / 2;
+        let npair = packed_len(n);
+        let k_width = WorkerWidth::of_plan(plan, k_l_block(n) * n * n * F64_BYTES)?;
         let mut eri = plan.alloc_vec("in-core ERI (pq|rs)", row_start(npair))?;
         let pool = crate::engine_pool::EnginePool::new(
             op,
@@ -455,6 +459,7 @@ impl IncoreEri {
             quartets: quartets.load(Ordering::SeqCst),
             build_seconds: t0.elapsed().as_secs_f64(),
             _charge: charge,
+            k_width,
             rot,
         })
     }
@@ -516,6 +521,7 @@ impl IncoreEri {
             quartets: self.quartets,
             build_seconds: 0.0,
             _charge: Reservation::inert("in-core ERI abs copy"),
+            k_width: self.k_width,
             rot: None,
         })
     }
@@ -666,27 +672,28 @@ impl IncoreEri {
             .assign(&vectorised_densities(ds, n, false));
         dmat.slice_mut(s![.., m..])
             .assign(&vectorised_densities(ds, n, true));
-        let parts: Vec<Array2<f64>> = (0..n)
-            .into_par_iter()
-            .map_init(
-                || vec![0.0f64; klb * n2],
-                |slab, t| {
-                    let mut kr = Array2::<f64>::zeros((n, 2 * m));
-                    let mut l0 = 0;
-                    while l0 < n {
-                        let nl = klb.min(n - l0);
-                        gather_prefix_slab(self, t, l0, nl, slab);
-                        let v = ArrayView2::from_shape((nl * n, n), &slab[..nl * n2])
-                            .expect("slab block is (nl n) x n");
-                        let dblk = dmat.slice(s![l0 * n..(l0 + nl) * n, ..]);
-                        ndarray::linalg::general_mat_mul(1.0, &v.t(), &dblk, 1.0, &mut kr);
-                        l0 += nl;
-                    }
-                    self.remove_diagonal_pair_terms(t, ds, &mut kr);
-                    kr
-                },
-            )
-            .collect();
+        let mut parts: Vec<Array2<f64>> = Vec::with_capacity(n);
+        ordered_waves(
+            n,
+            self.k_width.wave_len("in-core K slab blocks", n),
+            |t| {
+                let mut slab = vec![0.0f64; klb * n2];
+                let mut kr = Array2::<f64>::zeros((n, 2 * m));
+                let mut l0 = 0;
+                while l0 < n {
+                    let nl = klb.min(n - l0);
+                    gather_prefix_slab(self, t, l0, nl, &mut slab);
+                    let v = ArrayView2::from_shape((nl * n, n), &slab[..nl * n2])
+                        .expect("slab block is (nl n) x n");
+                    let dblk = dmat.slice(s![l0 * n..(l0 + nl) * n, ..]);
+                    ndarray::linalg::general_mat_mul(1.0, &v.t(), &dblk, 1.0, &mut kr);
+                    l0 += nl;
+                }
+                self.remove_diagonal_pair_terms(t, ds, &mut kr);
+                kr
+            },
+            |_, kr| parts.push(kr),
+        );
         let mut out = vec![Array2::<f64>::zeros((n, n)); m];
         for (t, kr) in parts.iter().enumerate() {
             for (i, k) in out.iter_mut().enumerate() {
@@ -733,7 +740,7 @@ impl IncoreEri {
                     let r = packed_index(t.max(l), t.min(l));
                     let row = &self.eri[row_start(r)..=row_start(r) + r];
                     for a in 0..n {
-                        let base = a * (a + 1) / 2;
+                        let base = packed_index(a, 0);
                         if base > r {
                             break;
                         }
@@ -974,11 +981,53 @@ impl EriRoute {
     }
 }
 
+/// The site of the `eri = "auto"` decision in the record of numerical choices.
+const ERI_AUTO_SITE: &str = "eri-auto";
+
+/// Does `eri = "auto"` take the store planned in `plan`? The numeric budget
+/// decides (`config`'s when set). A store it takes and live memory does not
+/// hold has no other tier (every J/K contracts all of it), so that switch to
+/// the direct builders is printed and recorded as a change.
+///
+/// The one decision [`store_would_serve`] and [`attach_for_scf`] share.
+fn auto_takes_store(prep: &PreparedBasis, config: &RhfConfig, plan: &MemoryPlan) -> bool {
+    use ferric_core::memory::choices;
+    let set = crate::rhf::set_three_index_budget(config.three_index_budget_bytes);
+    let budget = ferric_core::memory::resolve_numeric_budget(set);
+    let bytes = store_elems(prep.nbasis())
+        .unwrap_or(usize::MAX)
+        .saturating_mul(F64_BYTES);
+    if bytes > budget.bytes / AUTO_BUDGET_DIVISOR {
+        choices::record(ERI_AUTO_SITE, "integral-direct J/K", budget);
+        if config.verbose {
+            eprintln!(
+                "[ferric] SCF J/K: direct four-centre ([scf] eri = \"auto\": the in-core store \
+                 needs {:.3} GB, more than 1/{AUTO_BUDGET_DIVISOR} of the {:.3} GB numeric budget)",
+                bytes as f64 / 1e9,
+                budget.bytes as f64 / 1e9
+            );
+        }
+        return false;
+    }
+    if let Err(e) = plan.commit() {
+        choices::record_changed(
+            ERI_AUTO_SITE,
+            "integral-direct J/K",
+            budget,
+            format!("the in-core ERI store does not fit the free memory: {e}"),
+        );
+        return false;
+    }
+    choices::record(ERI_AUTO_SITE, "in-core ERI store", budget);
+    true
+}
+
 /// Whether [`attach_for_scf`] would serve an exact closed-shell SCF on
 /// `bounds` from the in-core store: `eri = "incore"`, or `auto` on one rank
-/// with a store already attached, or one the Schwarz fraction and the budget
-/// admit. Read before the route is fixed, so the default exchange builder
-/// ([`crate::options::KBuilderKind`]) can leave such runs on the store.
+/// with a store already attached, or one the Schwarz fraction and
+/// [`auto_takes_store`] admit. Read before the route is fixed, so the default
+/// exchange builder ([`crate::options::KBuilderKind`]) can leave such runs on
+/// the store.
 pub(crate) fn store_would_serve(
     ctx: &ParallelContext,
     prep: &PreparedBasis,
@@ -1010,10 +1059,7 @@ pub(crate) fn store_would_serve(
     let Ok(plan) = IncoreEri::plan(prep, budget_bytes) else {
         return false;
     };
-    let store_bytes = store_elems(prep.nbasis())
-        .unwrap_or(usize::MAX)
-        .saturating_mul(8);
-    store_bytes <= plan.budget_bytes() / AUTO_BUDGET_DIVISOR
+    auto_takes_store(prep, config, &plan)
 }
 
 /// The exact four-centre builder for an SCF, with the in-core store attached
@@ -1124,25 +1170,10 @@ pub fn attach_for_scf(
         }
     }
     let plan = IncoreEri::plan(prep, budget_bytes)?;
-    let store_bytes = store_elems(prep.nbasis())
-        .unwrap_or(usize::MAX)
-        .saturating_mul(8);
-    if mode == EriMode::Auto && store_bytes > plan.budget_bytes() / AUTO_BUDGET_DIVISOR {
-        if config.verbose {
-            eprintln!(
-                "[ferric] SCF J/K: direct four-centre ([scf] eri = \"auto\": the in-core store \
-                 needs {:.3} GB, more than 1/{AUTO_BUDGET_DIVISOR} of the {:.3} GB budget)",
-                store_bytes as f64 / 1e9,
-                plan.budget_bytes() as f64 / 1e9
-            );
-        }
+    if mode == EriMode::Auto && !auto_takes_store(prep, config, &plan) {
         return clear();
     }
-    let charge = match (mode, plan.commit()) {
-        (_, Ok(c)) => c,
-        (EriMode::Auto, Err(_)) => return clear(),
-        (_, Err(e)) => return Err(e),
-    };
+    let charge = plan.commit()?;
     let store = Arc::new(IncoreEri::build_in(
         ctx, prep, rot, bounds.op, &plan, charge,
     )?);
@@ -1156,6 +1187,7 @@ pub fn attach_for_scf(
             route.build_seconds
         );
     }
+    warn_keys_idle_on_store(config);
     if let Some(log) = crate::runlog::log() {
         log.note(
             "eri_store",
@@ -1172,6 +1204,40 @@ pub fn attach_for_scf(
         );
     }
     Ok(Some(store))
+}
+
+/// Say, once per process and set of keys, that `jk_digest` or
+/// `gc_kernel = "auto"` set in `config` does nothing for J/K served from the
+/// store: both act on direct builds only. The run log gets a `warning` note.
+fn warn_keys_idle_on_store(config: &RhfConfig) {
+    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let digest = config
+        .jk_digest
+        .map(|d| format!("[scf] jk_digest = \"{}\"", d.as_str()));
+    let kernel = (config.gc_kernel == Some(crate::direct_jk::GcKernel::Auto))
+        .then(|| "[scf] gc_kernel = \"auto\"".to_string());
+    let keys: Vec<String> = digest.into_iter().chain(kernel).collect();
+    if keys.is_empty() {
+        return;
+    }
+    let keys = keys.join(" and ");
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.contains(&keys) {
+        return;
+    }
+    let text = format!(
+        "{keys} has no effect on this SCF: J and K come from the in-core ERI store, and the key \
+         acts on direct four-centre builds only ([scf] eri = \"direct\", or eri = \"auto\" when \
+         the store exceeds 1/{AUTO_BUDGET_DIVISOR} of the memory budget)"
+    );
+    eprintln!("warning: {text}");
+    if let Some(log) = crate::runlog::log() {
+        log.note(
+            "warning",
+            serde_json::json!({"kind": "key_idle_on_eri_store", "text": text}),
+        );
+    }
+    said.push(keys);
 }
 
 /// The fraction of the four-index integrals `(ab|cd)` (over all ordered
@@ -1248,6 +1314,91 @@ fn dot(x: &[f64], y: &[f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Catches: a K slab charged per thread, which refused `eri = "incore"` at
+    /// eight threads under a budget that ran at one. K has the same bits at
+    /// every width.
+    #[test]
+    fn the_store_is_admitted_with_one_k_slab_at_any_thread_count() {
+        let mol = ferric_testkit::molecules::water_xyz();
+        let bs = ferric_core::basis::bundled("6-31g").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let n = prep.nbasis();
+        assert!(n > 8 && n < PACKED_K_MIN_N, "vacuous: the slab route");
+        let one = k_l_block(n) * n * n * 8;
+        let least = store_elems(n).unwrap() * 8 + one;
+        let d = Array2::from_shape_fn((n, n), |(i, j)| 1.0 / (1.0 + (i + 2 * j) as f64));
+        let exchange = |threads: usize, budget: usize| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                // Its own budget, not the process pool.
+                let mut plan = MemoryPlan::with_budget_bytes(budget, "in-core ERI store");
+                for r in IncoreEri::plan(&prep, usize::MAX)?.reservations() {
+                    plan.reserve_sized(&r.label, r.elems, F64_BYTES, r.lifetime, r.workers);
+                }
+                let ctx = ParallelContext::default();
+                let op = Operator::coulomb();
+                let store = IncoreEri::build(&ctx, &prep, op, &plan, Reservation::inert("t"))?;
+                store.exchange(&[&d])
+            })
+        };
+        let ample: Vec<Array2<f64>> = exchange(1, usize::MAX).unwrap();
+        assert!(ample[0].iter().any(|x| x.abs() > 1e-3), "vacuous K");
+        for threads in [1, 8] {
+            assert!(exchange(threads, least - 1).is_err());
+            for budget in [least, least + 2 * one] {
+                assert_eq!(exchange(threads, budget).unwrap(), ample, "{threads}");
+            }
+        }
+    }
+
+    /// `eri = "auto"` under two free memories that both hold the store, one of
+    /// them less than [`AUTO_BUDGET_DIVISOR`] stores, takes the store in both.
+    /// Catches: the free memory choosing between two routes whose energies
+    /// differ by about 1e-10 Ha. A memory that cannot hold the store goes
+    /// direct and records a change; a set budget below the divisor goes direct
+    /// as an ordinary choice.
+    #[test]
+    fn auto_takes_the_store_whatever_memory_is_free() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::{choices, pool};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let mol = ferric_testkit::molecules::water_xyz();
+        let bs = ferric_core::basis::bundled("6-31g").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let n = prep.nbasis();
+        let store = store_elems(n).unwrap() * F64_BYTES;
+        let least = store + k_l_block(n) * n * n * F64_BYTES;
+        let tight = AUTO_BUDGET_DIVISOR * store - 1;
+        assert!(tight >= least, "vacuous: the tight memory must hold it");
+        let ctx = ParallelContext::default();
+        // Held, what was recorded, and whether the record is a change.
+        let run = |capacity: usize, set: usize| {
+            let bounds = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(capacity));
+            let config = RhfConfig {
+                three_index_budget_bytes: set,
+                ..Default::default()
+            };
+            let held = attach_for_scf(&ctx, &prep, &bounds, &config, capacity, (true, 0.0))
+                .unwrap()
+                .is_some();
+            let mut site = choices::snapshot();
+            site.retain(|c| c.site == ERI_AUTO_SITE);
+            pool::clear_global();
+            assert_eq!(site.len(), 1);
+            (held, site[0].changed.is_some())
+        };
+        assert_eq!(run(1 << 30, 0), (true, false));
+        assert_eq!(run(tight, 0), (true, false));
+        assert_eq!(run(least - 1, 0), (false, true));
+        assert_eq!(run(1 << 30, tight), (false, false));
+    }
 
     /// The K block: the whole of `l` up to n = 16 (the old fixed 16, so those
     /// sizes keep their bits), an L1-sized slab above, one `l` from n = 64.

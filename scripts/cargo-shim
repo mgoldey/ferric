@@ -74,10 +74,11 @@ export RUST_TEST_THREADS=${RUST_TEST_THREADS:-3} RAYON_NUM_THREADS=${RAYON_NUM_T
 # Does an ancestor hold one of these flocks? Read from fdinfo, the actual lock, never from a command
 # line that merely mentions it.
 ancestor_holds() {
-  local f alt="" maj min ino p=$PPID stat
+  local f alt="" id p=$PPID stat
+  # shellcheck source=scripts/cargo-lock-lib.sh
+  source "$SELF_DIR/cargo-lock-lib.sh" || exit 127
   for f in "$@"; do
-    read -r maj min ino < <(stat -L -c '%Hd %Ld %i' "$f" 2>/dev/null) || continue
-    alt+=$(printf '|%02x:%02x:%s' "$maj" "$min" "$ino")
+    id=$(ferric_lock_id "$f") && alt+="|$id"
   done
   [ -n "$alt" ] || return 1
   while [ "${p:-0}" -gt 1 ]; do

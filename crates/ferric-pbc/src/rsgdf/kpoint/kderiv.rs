@@ -161,7 +161,7 @@ use super::{
     subtract_g0_three_index, KPairWalk, KRsGdf, KRsGdfConfig, KRsGdfMutation,
 };
 use crate::budget::{bytes_of, Ledger};
-use crate::hcore::{gvector_list_bytes, G_CHUNK_BYTES};
+use crate::hcore::gvector_list_bytes;
 use crate::kpts::{lattice_coords, unit_root, KPointMesh};
 use crate::kscf::eigh_herm;
 use crate::lattice::Cell;
@@ -1257,7 +1257,7 @@ fn rebuild_q(
         })
         .collect();
     let (kv, half) = lr_kvectors(st.cell, mesh, iq, trim, ctx.gcut)?;
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     let n_chunks = lr_accumulate_q_any(
         st,
         ctx.plan,
@@ -1598,7 +1598,7 @@ fn q_class_pass(
     // --- LR on the FULL {G + q} set.
     let kfull = lr_full_set(ctx, q)?;
     acc.n_k_lr += kfull.len();
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     acc.n_chunks += k_lr_q(ctx, &kfull, q, (&zr, &wm), chunk_budget, acc)?;
     Ok(())
 }

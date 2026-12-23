@@ -209,13 +209,6 @@ pub fn build_pair_domains_by_energy(
     t_cut_pairs: f64,
     coupling_cutoff_bohr: f64,
 ) -> Result<PairDomains, FerricError> {
-    if centers.ncols() != 3 {
-        return Err(FerricError::General(format!(
-            "Boys centers must be (nocc, 3); got ({}, {})",
-            centers.nrows(),
-            centers.ncols()
-        )));
-    }
     if centers.nrows() != pair_energies.nocc {
         return Err(FerricError::General(format!(
             "build_pair_domains_by_energy: centers has {} rows but pair energies were \
@@ -229,57 +222,14 @@ pub fn build_pair_domains_by_energy(
             "t_cut_pairs must be >= 0 (got {t_cut_pairs}); use 0.0 to disable screening"
         )));
     }
-    if coupling_cutoff_bohr < 0.0 {
-        return Err(FerricError::General(format!(
-            "coupling cutoff must be >= 0 (got {coupling_cutoff_bohr}); use f64::INFINITY \
-             to disable screening"
-        )));
-    }
-    let nocc = centers.nrows();
-
-    // --- Pair list: i <= j, kept on estimated energy. Diagonals always kept. ---
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
-    for i in 0..nocc {
-        for j in i..nocc {
-            if i == j || pair_energies.e_ij(i, j).abs() >= t_cut_pairs {
-                pairs.push((i, j));
-            }
-        }
-    }
-
-    // --- Coupling screen: unchanged, geometric on pair centroids. ---
-    let centroid = |p: (usize, usize)| -> [f64; 3] {
-        std::array::from_fn(|ax| 0.5 * (centers[(p.0, ax)] + centers[(p.1, ax)]))
-    };
-    let cents: Vec<[f64; 3]> = pairs.iter().map(|&p| centroid(p)).collect();
-
-    let coup_cut_sq = coupling_cutoff_bohr * coupling_cutoff_bohr;
-    let mut coupled: Vec<Vec<usize>> = Vec::with_capacity(pairs.len());
-    for p in 0..pairs.len() {
-        let mut row = Vec::new();
-        for q in 0..pairs.len() {
-            if p == q {
-                row.push(q);
-                continue;
-            }
-            let d: f64 = (0..3).map(|ax| (cents[p][ax] - cents[q][ax]).powi(2)).sum();
-            if d <= coup_cut_sq {
-                row.push(q);
-            }
-        }
-        coupled.push(row);
-    }
-
-    Ok(PairDomains {
-        nocc,
-        pairs,
-        coupled,
-        centers: centers.to_owned(),
+    PairDomains::from_criterion(
+        centers,
+        |i, j| pair_energies.e_ij(i, j).abs() >= t_cut_pairs,
         // The distance screen was not applied; record that honestly rather than
         // stuffing the energy threshold into a field documented as Bohr.
-        pair_cutoff: f64::INFINITY,
-        coupling_cutoff: coupling_cutoff_bohr,
-    })
+        f64::INFINITY,
+        coupling_cutoff_bohr,
+    )
 }
 
 #[cfg(test)]

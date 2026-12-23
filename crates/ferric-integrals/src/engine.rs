@@ -9,6 +9,8 @@ use crate::capability::{require_libint_class, LibintClass};
 use crate::ffi;
 use crate::ffi::CAtom;
 use crate::operator::{Operator, OperatorKind};
+use crate::shell_pairs::EmptyPairs;
+use crate::terf_tables::TableDir;
 use ferric_core::external_potential::PointCharge;
 use ferric_core::FerricError;
 use std::os::raw::{c_int, c_void};
@@ -30,6 +32,44 @@ fn operator_kind_to_ffi(kind: OperatorKind) -> Result<c_int, FerricError> {
             kind
         ))),
     }
+}
+
+/// Create the shim's terf or terfc table engine for `op`. The payload (tables,
+/// `r0`, `omega`) carries no center count, so the shim's 3-center constructor
+/// serves the 2-, 3- and 4-center values and the derivatives; only the caller's
+/// buffers differ. `what` names the caller in errors. The handle is non-null
+/// and owned by the caller.
+fn new_table_handle(
+    op: Operator,
+    max_nprim: c_int,
+    max_l: c_int,
+    precision: f64,
+    what: &str,
+) -> Result<*mut c_void, FerricError> {
+    let is_terf = matches!(op.kind, OperatorKind::Terf);
+    let what = format!("{} {what}", if is_terf { "terf" } else { "terfc" });
+    let tables = TableDir::resolve(None, &what)?;
+    let create = if is_terf {
+        ffi::scf_engine_create_terf_3center
+    } else {
+        ffi::scf_engine_create_terfc_3center
+    };
+    // SAFETY: scalar arguments and a NUL-terminated path that outlives the
+    // call. The shim catches every C++ exception; null is checked below.
+    let h = unsafe {
+        create(
+            op.distance,
+            op.omega,
+            max_nprim,
+            max_l,
+            precision,
+            tables.as_ptr(),
+        )
+    };
+    if h.is_null() {
+        return Err(tables.load_error(&what));
+    }
+    Ok(h)
 }
 
 /// An integral evaluation engine backed by a libint2 engine handle.
@@ -86,42 +126,11 @@ impl Engine {
     pub fn new_2e(op: Operator, prep: &PreparedBasis, precision: f64) -> Result<Self, FerricError> {
         let max_fn = prep.shell_dims().iter().copied().max().unwrap_or(1);
 
-        // Exact terfc/terf go through the standalone table engine, not libint2 --
-        // the same dispatch `new_2center` makes. The engine payload carries no
-        // center count (the shim's `_2center` constructor is literally a
-        // pass-through to `_3center`), so the 3-center constructor serves the
-        // 4-center path too; only the buffer sizing differs.
+        // Exact terfc/terf go through the standalone table engine, not libint2.
         if matches!(op.kind, OperatorKind::Terfc | OperatorKind::Terf) {
+            let what = "4-center engine";
+            let h = new_table_handle(op, prep.max_nprim(), prep.max_l(), precision, what)?;
             let is_terf = matches!(op.kind, OperatorKind::Terf);
-            // SAFETY: FFI call to create a terfc/terf table engine. Null-checked
-            // below; the handle is owned by this Engine and destroyed in Drop.
-            let h = unsafe {
-                if is_terf {
-                    ffi::scf_engine_create_terf_3center(
-                        op.distance,
-                        op.omega,
-                        prep.max_nprim(),
-                        prep.max_l(),
-                        precision,
-                        std::ptr::null(),
-                    )
-                } else {
-                    ffi::scf_engine_create_terfc_3center(
-                        op.distance,
-                        op.omega,
-                        prep.max_nprim(),
-                        prep.max_l(),
-                        precision,
-                        std::ptr::null(),
-                    )
-                }
-            };
-            if h.is_null() {
-                let name = if is_terf { "terf" } else { "terfc" };
-                return Err(FerricError::Libint(
-                    format!("{name} 4-center engine not available (tables missing? set FERRIC_TERF_TABLE_DIR)"),
-                ));
-            }
             let n4 = max_fn * max_fn * max_fn * max_fn;
             return Ok(Engine {
                 handles: vec![(1.0, h)],
@@ -392,6 +401,34 @@ impl Engine {
         self.compute_quartet_checked(prep, sh1, sh2, sh3, sh4)
             .ok()
             .flatten()
+    }
+
+    /// The shell pairs of `prep` for which this two-electron engine returns
+    /// null whatever the other side is, because libint2 keeps no primitive
+    /// pair of theirs at this engine's precision. Read from libint2's own
+    /// pair data at the engine's own settings, and memoized on `prep`.
+    ///
+    /// [`EmptyPairs::none`] for the terf/terfc engines, which do not evaluate
+    /// through libint2's primitive screen (or, for the libint2-native one, can
+    /// refuse a call), for one-electron engines, and for a composite operator
+    /// whose components are screened differently.
+    pub fn empty_pairs(&self, prep: &PreparedBasis) -> EmptyPairs {
+        if self.can_refuse() {
+            return EmptyPairs::none();
+        }
+        let mut key: Option<(u64, c_int)> = None;
+        for &(_, h) in &self.handles {
+            let (mut ln_prec, mut method) = (0.0f64, 0 as c_int);
+            // SAFETY: `h` is a valid engine handle owned by this Engine; the
+            // shim writes the two locals.
+            let status = unsafe { ffi::scf_engine_shell_pair_screen(h, &mut ln_prec, &mut method) };
+            let this = (ln_prec.to_bits(), method);
+            if status != 0 || key.is_some_and(|k| k != this) {
+                return EmptyPairs::none();
+            }
+            key = Some(this);
+        }
+        key.map_or_else(EmptyPairs::none, |k| prep.empty_pairs(k))
     }
 
     /// True for the terf/terfc table engines, whose 4-center path can REFUSE a
@@ -876,6 +913,11 @@ impl Engine {
     }
 
     /// Create a 3-center integral engine for density fitting: (P|mu nu).
+    ///
+    /// `precision` controls primitive screening. For libint2 operators it is
+    /// libint2's estimate-based threshold. For the exact terf/terfc table
+    /// engine it is a proven bound: dropped primitives change any one integral
+    /// by at most `precision`. 0 evaluates every primitive in both.
     pub fn new_3center(
         op: Operator,
         obs: &PreparedBasis,
@@ -889,36 +931,8 @@ impl Engine {
 
         // Exact terfc/terf go through the standalone table engine, not libint2.
         if matches!(op.kind, OperatorKind::Terfc | OperatorKind::Terf) {
+            let h = new_table_handle(op, max_nprim, max_l, precision, "3-center engine")?;
             let is_terf = matches!(op.kind, OperatorKind::Terf);
-            // SAFETY: FFI call to create a terfc/terf table engine. `std::ptr::null()`
-            // for table_dir falls back to FERRIC_TERF_TABLE_DIR. Null-checked below.
-            let h = unsafe {
-                if is_terf {
-                    ffi::scf_engine_create_terf_3center(
-                        op.distance,
-                        op.omega,
-                        max_nprim,
-                        max_l,
-                        precision,
-                        std::ptr::null(),
-                    )
-                } else {
-                    ffi::scf_engine_create_terfc_3center(
-                        op.distance,
-                        op.omega,
-                        max_nprim,
-                        max_l,
-                        precision,
-                        std::ptr::null(),
-                    )
-                }
-            };
-            if h.is_null() {
-                let name = if is_terf { "terf" } else { "terfc" };
-                return Err(FerricError::Libint(
-                    format!("{name} 3-center engine not available (tables missing? set FERRIC_TERF_TABLE_DIR)"),
-                ));
-            }
             return Ok(Engine {
                 handles: vec![(1.0, h)],
                 buf: vec![0.0; max_fn_df * max_fn_obs * max_fn_obs],
@@ -972,36 +986,9 @@ impl Engine {
 
         // Exact terfc/terf go through the standalone table engine, not libint2.
         if matches!(op.kind, OperatorKind::Terfc | OperatorKind::Terf) {
+            let what = "2-center engine";
+            let h = new_table_handle(op, dfbs.max_nprim(), dfbs.max_l(), precision, what)?;
             let is_terf = matches!(op.kind, OperatorKind::Terf);
-            // SAFETY: FFI call to create a terfc/terf 2-center table engine.
-            // Null-checked below.
-            let h = unsafe {
-                if is_terf {
-                    ffi::scf_engine_create_terf_2center(
-                        op.distance,
-                        op.omega,
-                        dfbs.max_nprim(),
-                        dfbs.max_l(),
-                        precision,
-                        std::ptr::null(),
-                    )
-                } else {
-                    ffi::scf_engine_create_terfc_2center(
-                        op.distance,
-                        op.omega,
-                        dfbs.max_nprim(),
-                        dfbs.max_l(),
-                        precision,
-                        std::ptr::null(),
-                    )
-                }
-            };
-            if h.is_null() {
-                let name = if is_terf { "terf" } else { "terfc" };
-                return Err(FerricError::Libint(
-                    format!("{name} 2-center engine not available (tables missing? set FERRIC_TERF_TABLE_DIR)"),
-                ));
-            }
             return Ok(Engine {
                 handles: vec![(1.0, h)],
                 buf: vec![0.0; max_fn * max_fn],
@@ -1665,36 +1652,8 @@ impl Engine {
                  reaches the table depth {TERF_TABLE_DEPTH}"
             )));
         }
-        // SAFETY: FFI call to create a terfc/terf table engine; a null
-        // table_dir falls back to FERRIC_TERF_TABLE_DIR. Null-checked below;
-        // the handle is owned by this Engine and destroyed in Drop.
-        let h = unsafe {
-            if is_terf {
-                ffi::scf_engine_create_terf_3center(
-                    op.distance,
-                    op.omega,
-                    max_nprim,
-                    max_l,
-                    precision,
-                    std::ptr::null(),
-                )
-            } else {
-                ffi::scf_engine_create_terfc_3center(
-                    op.distance,
-                    op.omega,
-                    max_nprim,
-                    max_l,
-                    precision,
-                    std::ptr::null(),
-                )
-            }
-        };
-        if h.is_null() {
-            return Err(FerricError::Libint(format!(
-                "{name} {what} derivative engine not available (tables missing? set \
-                 FERRIC_TERF_TABLE_DIR)"
-            )));
-        }
+        let what = format!("{what} derivative engine");
+        let h = new_table_handle(op, max_nprim, max_l, precision, &what)?;
         Ok(Engine {
             handles: vec![(1.0, h)],
             buf: vec![0.0; len],
@@ -1960,6 +1919,42 @@ impl Engine {
             "reference eri3 ({sh_p}|{sh1},{sh2}): status {written}"
         );
         Some(out)
+    }
+
+    /// `(evaluated, total)` primitive triples of [`Self::compute_eri3`] for one
+    /// shell triple on a terf/terfc table engine: the rest are dropped by the
+    /// primitive screen at the engine's precision. `None` on any other engine.
+    #[doc(hidden)]
+    pub fn debug_eri3_prims(
+        &mut self,
+        obs: &PreparedBasis,
+        dfbs: &PreparedBasis,
+        sh_p: usize,
+        sh1: usize,
+        sh2: usize,
+    ) -> Option<(usize, usize)> {
+        if !self.is_terfc {
+            return None;
+        }
+        let mut total: c_int = 0;
+        // SAFETY: a live terf/terfc table handle; the shim checks the shell
+        // indices and writes one c_int.
+        let kept = unsafe {
+            ffi::scf_debug_md_eri3_prims(
+                self.handles[0].1,
+                obs.handle(),
+                dfbs.handle(),
+                sh_p as c_int,
+                sh1 as c_int,
+                sh2 as c_int,
+                &mut total,
+            )
+        };
+        assert!(
+            kept >= 0,
+            "eri3 primitive count ({sh_p}|{sh1},{sh2}): status {kept}"
+        );
+        Some((kept as usize, total as usize))
     }
 
     /// The reference McMurchie-Davidson derivative kernel of a terf/terfc
@@ -2466,7 +2461,7 @@ impl Engine {
     ///   [`TerfLibint2Braket::libint_max_l`];
     /// - `omega` not finite and > 0, `r0` not finite, `max_nprim` < 1.
     ///
-    /// `table_dir: None` falls back to `FERRIC_TERF_TABLE_DIR`.
+    /// `table_dir: None` takes the directory [`crate::terf_tables`] finds.
     #[allow(clippy::too_many_arguments)]
     pub fn new_terf_libint2(
         r0: f64,
@@ -2500,17 +2495,15 @@ impl Engine {
         let Ok(max_nprim_c) = c_int::try_from(max_nprim) else {
             return err(format!("max_nprim {max_nprim} overflows c_int"));
         };
-        let cdir = match table_dir.map(std::ffi::CString::new).transpose() {
-            Ok(c) => c,
-            Err(e) => return err(format!("terf table dir: {e}")),
-        };
+        let what = format!("libint2 terf {braket:?} engine");
+        let tables = TableDir::resolve(table_dir.map(std::path::Path::new), &what)?;
         // libint2's Engine ctor asserts libint2::initialized(); every other
         // constructor gets that from a PreparedBasis built first, this one
         // takes no basis, so initialize here.
         crate::basis_bridge::ensure_init();
         let mut status: c_int = 0;
-        // SAFETY: scalar arguments, a nullable NUL-terminated path that outlives
-        // the call, and a live out-param. The shim catches every C++ exception.
+        // SAFETY: scalar arguments, a NUL-terminated path that outlives the
+        // call, and a live out-param. The shim catches every C++ exception.
         // The returned handle is owned by this Engine and destroyed in Drop.
         let h = unsafe {
             ffi::scf_engine_create_terf_libint2(
@@ -2520,11 +2513,14 @@ impl Engine {
                 max_nprim_c,
                 max_l as c_int,
                 precision,
-                cdir.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+                tables.as_ptr(),
                 &mut status,
             )
         };
         if h.is_null() {
+            if status == ffi::SCF_EUNSUPPORTED {
+                return Err(tables.load_error(&what));
+            }
             let worst_m = i64::from(braket.rank()) * i64::from(max_l);
             return err(match status {
                 ffi::SCF_EINVAL if max_l > braket.max_l() => format!(
@@ -2538,9 +2534,6 @@ impl Engine {
                      at this braket",
                     braket.libint_max_l()
                 ),
-                ffi::SCF_EUNSUPPORTED => {
-                    "terf tables could not be loaded (set FERRIC_TERF_TABLE_DIR)".to_string()
-                }
                 s => format!("construction failed (shim status {s})"),
             });
         }

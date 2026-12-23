@@ -13,11 +13,11 @@ GIL is held), and that the validation errors and their order are unchanged.
 from __future__ import annotations
 
 import threading
-import time
 from pathlib import Path
 
 import numpy as np
 import pytest
+from gil_probe import assert_releases_gil
 
 ferric = pytest.importorskip("ferric", reason="the compiled extension is not built")
 
@@ -134,8 +134,8 @@ def test_errors_are_unchanged(water, basis, results, tmp_path):
         )
 
 
-# One call of each must be long enough that a reader frozen by a held GIL
-# stands out, on any runner. On water/cc-pVDZ a call took 0.18 s on a fast
+# One call of each must be long enough for `gil_probe`, on any
+# runner. On water/cc-pVDZ a call took 0.18 s on a fast
 # macOS CI runner, under the 0.2 s bar, so the reference is the water dimer
 # (S22-02) in cc-pVDZ: 1.5-5 s per call on a loaded 4-core machine (load
 # ~14), where water took 0.4-1.1 s, so about 0.5 s or more on that runner.
@@ -151,21 +151,6 @@ SLOW = {
         str(path), m, b, r, spacing=0.15
     ),
 }
-
-# How the test tells a held GIL from a released one. Counting the reader's
-# iterations between "call started" and "call returned" does not separate
-# them: a thread switch right after the call returns lets the reader run a
-# full switch interval (5 ms) before the consumer can mark the end, so the
-# previous build, which holds the GIL, still scored ~15-75k reads "during"
-# the call next to ~0.4-1.3M with it released. What does separate them is the
-# longest pause between two reader iterations, measured over the reader's
-# whole life (it starts before the call and stops after it): with the GIL
-# held the reader is frozen for the whole call (pause / duration measured
-# 0.94-1.0 on the previous build), with it released it pauses only when the
-# OS deschedules it while the call's worker threads fill the cores (0.07-0.13
-# s, a ratio of at most 0.13). The bar is half the call's duration.
-MAX_PAUSE_FRACTION = 0.5
-
 
 WATER_DIMER = (
     "6\nS22-02 water dimer\n"
@@ -188,53 +173,7 @@ def slow_reference():
 @pytest.mark.parametrize("prop", list(SLOW))
 def test_gil_is_released_during_the_call(tmp_path, slow_reference, prop):
     mol, bs, r = slow_reference
-    fn = SLOW[prop]
-    stop = threading.Event()
-    errors: list[BaseException] = []
-    out = {"pause": 0.0, "reads": 0, "duration": 0.0}
-
-    ready = threading.Event()
-
-    def consumer():
-        try:
-            # Start only once the reader has its first timestamp, so the
-            # measured interval covers the whole call.
-            if not ready.wait(timeout=30):
-                raise RuntimeError("the reader never took its first timestamp")
-            t0 = time.perf_counter()
-            fn(mol, bs, r, tmp_path / "slow.cube")
-            out["duration"] = time.perf_counter() - t0
-        except BaseException as exc:  # noqa: BLE001 - reported below
-            errors.append(exc)
-        finally:
-            stop.set()
-
-    def reader():
-        # One loop from before the call to after it: a reader frozen by a
-        # held GIL may resume only after the call, so the pause must be
-        # measured across the start of the call too.
-        last = time.perf_counter()
-        ready.set()
-        while not stop.is_set():
-            r.density()
-            now = time.perf_counter()
-            out["pause"] = max(out["pause"], now - last)
-            out["reads"] += 1
-            last = now
-        # A reader frozen by a held GIL may wake only after the consumer has
-        # set `stop`: record that last interval too, or the pause across the
-        # call would never be measured.
-        out["pause"] = max(out["pause"], time.perf_counter() - last)
-
-    threads = [threading.Thread(target=reader), threading.Thread(target=consumer)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert not errors, errors[0]
-    # The call must be long enough for a frozen reader to stand out.
-    assert out["duration"] >= 0.2, out
-    assert out["pause"] < MAX_PAUSE_FRACTION * out["duration"], out
+    assert_releases_gil(lambda: SLOW[prop](mol, bs, r, tmp_path / "slow.cube"))
 
 
 def test_basis_error_beats_points_error(results):

@@ -746,6 +746,41 @@ fn attenuated_scs_and_rs_kinds_run_on_a_uhf_triplet() {
         (e_scs - e_ump2).abs() < 1e-9,
         "scs(1,1) {e_scs} vs UMP2 {e_ump2}"
     );
+    // Laplace SOS with c_os = 1 is the opposite-spin part of the same UMP2
+    // energy, to the error of the 7-point quadrature.
+    let scs_os = run_toml(
+        "scs_os_triplet",
+        &body_at(
+            water,
+            3,
+            "sto-3g",
+            "scs-mp2",
+            "energy",
+            "[mp2]\nauxbasis = \"cc-pvdz-ri\"\nc_os = 1.0\nc_ss = 0.0\n",
+        ),
+    );
+    let sos = run_toml(
+        "laplace_sos_triplet",
+        &body_at(
+            water,
+            3,
+            "sto-3g",
+            "laplace-sos-mp2",
+            "energy",
+            "[mp2]\nauxbasis = \"cc-pvdz-ri\"\nc_os = 1.0\n",
+        ),
+    );
+    assert_runs(&scs_os, "scs-mp2(1,0) on triplet water");
+    assert_runs(&sos, "laplace-sos-mp2 on triplet water");
+    assert!(String::from_utf8_lossy(&sos.stdout).contains("UHF energy"));
+    let (e_sos, e_os) = (
+        stdout_value(&sos, "Total  "),
+        stdout_value(&scs_os, "Total  "),
+    );
+    assert!(
+        (e_sos - e_os).abs() < 1e-5 && (e_os - e_ump2).abs() > 1e-4,
+        "laplace {e_sos} vs canonical opposite spin {e_os} (UMP2 {e_ump2})"
+    );
     let att = run_toml(
         "att_triplet",
         &body_at(water, 3, "sto-3g", "att-rimp2", "energy", mp2),

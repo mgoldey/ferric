@@ -304,6 +304,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/wheels/smoke.py
+            scripts/wheels/terf_smoke.py
             scripts/check_wheel_openblas_threads.py
             scripts/check_doc_snippets.py
             site/src
@@ -338,6 +339,23 @@ jobs:
           grep -qxF "$want" version.txt || { echo "::error::ferric --version lacks the line: $want"; exit 1; }
           python smoke.py --all 2>&1 | tee smoke.log
           grep -E '^CASE |^SMOKE ' smoke.log >> "$GITHUB_STEP_SUMMARY"
+
+      # wheels.yml's job `terf-tables-wheel` uploads this artifact before it
+      # calls this workflow.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: terf-tables-wheel
+          path: terf-dist
+
+      # The same check as wheels.yml smoke-test.
+      - name: Smoke test -- terfc without and with the ferric[terf] extra
+        run: |
+          set -euo pipefail
+          whl="$(ls dist/*.whl)"
+          cp src/scripts/wheels/terf_smoke.py "$RUNNER_TEMP/"
+          (cd "$RUNNER_TEMP" && python terf_smoke.py missing)
+          python -m pip install --no-index --find-links terf-dist "${whl}[terf]"
+          (cd "$RUNNER_TEMP" && python terf_smoke.py installed)
 
       - name: Docs snippets -- run the marked Python examples and compare output
         run: python src/scripts/check_doc_snippets.py --root src

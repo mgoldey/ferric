@@ -22,13 +22,14 @@
 #include <limits>
 
 #ifdef _WIN32
+#include <filesystem>
 // Declared here rather than via <windows.h>, whose min/max macros break Eigen.
 extern "C" __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(
     const char *name, char *buffer, unsigned long size);
 #endif
 
 // Environment lookup for the shim's knobs (FERRIC_SHELLPAIR_CACHE,
-// FERRIC_TERF_TABLE_DIR, ...). On Windows the CRT's getenv reads a copy of the
+// FERRIC_TERF_PTS_DIV, ...). On Windows the CRT's getenv reads a copy of the
 // environment taken at process start, so a variable set later through Rust's
 // std::env::set_var or the Win32 API (Python's os.environ also updates that
 // block) was invisible to the shim. GetEnvironmentVariableA reads the live
@@ -819,6 +820,54 @@ int scf_compute_eri_quartet_view(scf_engine *eng, const scf_basis *bs,
     }
     *out = result;
     return bs->nfunc[sh1] * bs->nfunc[sh2] * bs->nfunc[sh3] * bs->nfunc[sh4];
+  } catch (const std::exception &ex) {
+    std::fprintf(stderr, "%s: %s\n", __func__, ex.what());
+    return SCF_EINTERNAL;
+  } catch (...) {
+    return SCF_EINTERNAL;
+  }
+}
+
+int scf_engine_shell_pair_screen(const scf_engine *eng, double *ln_prec, int *method) {
+    if (!eng || !ln_prec || !method) return SCF_EINVAL;
+    if (static_cast<int>(eng->engine.oper()) <
+        static_cast<int>(Operator::first_2body_oper)) {
+        return SCF_EINVAL;
+    }
+    *ln_prec = ln_precision_of(eng->engine);
+    *method = static_cast<int>(eng->engine.screening_method());
+    return SCF_OK;
+}
+
+int scf_basis_empty_shell_pairs(const scf_basis *bs, double ln_prec, int method,
+                                unsigned char *empty) {
+    if (!bs || !empty) return SCF_EINVAL;
+    const auto m = static_cast<libint2::ScreeningMethod>(method);
+    // The two methods ShellPair::init takes without a Schwarz evaluator, and
+    // the only ones a compute() call without precomputed pair data accepts.
+    if (m != libint2::ScreeningMethod::Original &&
+        m != libint2::ScreeningMethod::Conservative) {
+        return SCF_EINVAL;
+    }
+  try {
+    ShellPair pair;
+    const size_t nsh = bs->bs.size();
+    size_t k = 0;
+    for (size_t i = 0; i < nsh; ++i) {
+        for (size_t j = 0; j <= i; ++j, ++k) {
+            // libint2 may build the pair in either order (it swaps by angular
+            // momentum) and the last bit of ln_scr depends on the order, so a
+            // pair counts as empty only if both orders are.
+            pair.init(bs->bs[i], bs->bs[j], ln_prec, m);
+            bool none = pair.primpairs.empty();
+            if (none) {
+                pair.init(bs->bs[j], bs->bs[i], ln_prec, m);
+                none = pair.primpairs.empty();
+            }
+            empty[k] = none ? 1 : 0;
+        }
+    }
+    return SCF_OK;
   } catch (const std::exception &ex) {
     std::fprintf(stderr, "%s: %s\n", __func__, ex.what());
     return SCF_EINTERNAL;
@@ -1933,7 +1982,13 @@ namespace {
 // pts is used to set the grid spacing (delta = 1/pts) and S_max/s_max.
 bool load_terfc_table(const std::string &path, int pts, double S_max, double s_max,
                       TerfcTable &out) {
+#ifdef _WIN32
+    // The path is UTF-8 (ferric-integrals/src/terf_tables.rs); a narrow path
+    // would be read in the ANSI code page.
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+#else
     std::ifstream f(path, std::ios::binary);
+#endif
     if (!f) return false;
     int32_t hdr[4];
     f.read(reinterpret_cast<char *>(hdr), sizeof(hdr));
@@ -1969,12 +2024,11 @@ bool load_terfc_table(const std::string &path, int pts, double S_max, double s_m
     return true;
 }
 
-// Table directory resolution: explicit arg > env FERRIC_TERF_TABLE_DIR.
-std::string resolve_table_dir(const char *table_dir) {
-    if (table_dir && table_dir[0] != '\0') return std::string(table_dir);
-    const char *env = ferric_getenv("FERRIC_TERF_TABLE_DIR");
-    if (env && env[0] != '\0') return std::string(env);
-    return std::string();
+// The caller's table directory, empty if null. The lookup (argument,
+// FERRIC_TERF_TABLE_DIR, process default) is in ferric-integrals'
+// src/terf_tables.rs; the shim gets its result.
+std::string table_dir_arg(const char *table_dir) {
+    return table_dir ? std::string(table_dir) : std::string();
 }
 
 // Process-global cache of the loaded table set, keyed by directory.
@@ -1983,6 +2037,7 @@ std::shared_ptr<TerfcTableSet> g_terfc_tables;   // last loaded set
 std::string                    g_terfc_dir;      // its directory
 
 std::shared_ptr<TerfcTableSet> get_terfc_tables(const std::string &dir) {
+    if (dir.empty()) return nullptr;
     std::lock_guard<std::mutex> lock(terfc_tables_mutex);
     if (g_terfc_tables && g_terfc_dir == dir) return g_terfc_tables;
     auto set = std::make_shared<TerfcTableSet>();
@@ -3678,14 +3733,16 @@ void compute_cart_eri2_deriv(const Shell &shP, const Shell &shQ, MdKernel kernel
 //     so R[t'+t, u'+u, v'+v] = R[off_P + off_K] and each integral is a double
 //     loop over two short lists. Lists of the orbital pair are built once per
 //     primitive pair, those of the aux shell once per call. The terms keep the
-//     reference loop order and products, so a single-kernel value (Coulomb or
-//     terf) is bit-identical to compute_cart_eri3.
+//     reference loop order and products.
 //  2. terfc = Coulomb - terf is formed on the seeds of the R recurrence,
 //     R^n_000 = (-2 theta)^n F_n - (-2 phi)^n G_n. The recurrence
 //     R^n_{t+1,u,v} = t R^{n+1}_{t-1,u,v} + X_PQ R^{n+1}_{t,u,v} is linear in
 //     its seeds and does not involve the exponent, so one recurrence and one
 //     contraction give the difference (the reference runs two full passes).
 //  3. Scratch is thread-local and reused, so a call allocates only its output.
+//
+//  The value kernel also drops primitive triples that provably cannot matter
+//  (`eri3_values`); the derivative kernel evaluates every triple.
 // --------------------------------------------------------------------------
 namespace md_terms {
 
@@ -3802,10 +3859,50 @@ inline void contract(const TermLists &P, const TermLists &K, const double *R,
     }
 }
 
+// Primitive screen (derivation and proof:
+// book/src/04-operators/02-terf-table-engine.md, "Primitive screening";
+// scripts/terf_primitive_screen_sympy.py).
+//
+// For a kernel with 0 <= K(r) <= 1/r (Coulomb, terf, terfc) and charges f, g,
+//   |(f|K|g)| <= min(N_f V_g, V_f N_g),
+// N >= int |h|, V = C N^(2/3) M^(1/3) >= sup of the potential of |h|,
+// M >= sup |h|, C = (3/2)(4 pi / 3)^(1/3). Only the size of the kernel enters,
+// never its derivatives. Cartesian monomials and libint2's real solid harmonics
+// are both <= r^l, so one bound covers the block before and after the
+// cart->pure transform.
+struct ChargeNorms {
+    double n = 0.0;   // N
+    double v = 0.0;   // V
+};
+
+// N and V of sum_k c[k] rho^k exp(-q rho^2), k = 0..deg, c[k] >= 0.
+ChargeNorms charge_norms(const double *c, int deg, double q) {
+    // C = 2.41799..., rounded up to cover the rounding of this function.
+    constexpr double C = 2.418;
+    // Radial moments 2 pi Gamma((k+3)/2) q^-(k+3)/2 by m_k = m_{k-2} (k+1)/(2q).
+    double m2 = std::pow(M_PI / q, 1.5);     // m_0
+    double m1 = 2.0 * M_PI / (q * q);        // m_1
+    double n = c[0] * m2, sup = c[0];
+    for (int k = 1; k <= deg; ++k) {
+        double mk = m1;
+        if (k >= 2) {
+            mk = m2 * (k + 1) / (2.0 * q);
+            m2 = m1;
+            m1 = mk;
+        }
+        if (c[k] == 0.0) continue;
+        n += c[k] * mk;
+        sup += c[k] * std::pow(k / (2.0 * M_E * q), 0.5 * k);
+    }
+    return {n, C * std::cbrt(n * n * sup)};
+}
+
 // Per-thread scratch of one kernel call.
 struct Scratch {
     std::vector<double> Rn;                  // (L+1) levels of an (L+1)^3 cube
     HermiteE Ex, Ey, Ez;                     // orbital pair
+    std::vector<ChargeNorms> auxn;           // |c_P| times the norms, per aux primitive
+    std::vector<char> keep;                  // per aux primitive: triple survives
     TermLists kval, kd[3];                   // ket lists: value, d/dA_{x,y,z}
     std::vector<TermLists> pval, pd[3];      // aux lists per aux primitive
     std::vector<std::array<int, 3>> compP, compA, compB;
@@ -3885,9 +3982,15 @@ const double *kernel_R(MdKernel kernel, int L, double theta2, double PQx, double
 }
 
 // Cartesian (P|AB) values under `kernel`, row-major [ncP][ncA][ncB].
-void eri3_values(const Shell &shP, const Shell &shA, const Shell &shB, MdKernel kernel,
-                 const TerfcTableSet *tables, double omega, double r0,
-                 std::vector<double> &out) {
+//
+// `precision` is the largest absolute error the primitive screen may put into
+// any one contracted integral, Cartesian or pure: a primitive triple is dropped
+// when its bound, contraction coefficients included, is below precision / (number
+// of primitive triples). 0 keeps every triple. The decision reads the three
+// shells and `precision` only. Returns the number of triples evaluated.
+int eri3_values(const Shell &shP, const Shell &shA, const Shell &shB, MdKernel kernel,
+                const TerfcTableSet *tables, double omega, double r0, double precision,
+                std::vector<double> &out) {
     Scratch &s = scratch();
     const int lP = shP.contr[0].l, lA = shA.contr[0].l, lB = shB.contr[0].l;
     const int L = lP + lA + lB;
@@ -3911,6 +4014,28 @@ void eri3_values(const Shell &shP, const Shell &shA, const Shell &shB, MdKernel 
                   s.pval[pp]);
     }
 
+    // !(x > 0) also sends a NaN precision to "keep everything".
+    const double cut =
+        !(precision > 0.0)
+            ? 0.0
+            : precision / ((double)nprimP * shA.alpha.size() * shB.alpha.size());
+    s.keep.assign(nprimP, 1);
+    double poly[TERFC_DIMM];   // coefficients of rho^k, k <= lA + lB or lP
+    double AB = 0.0;
+    if (cut > 0.0) {
+        AB = std::sqrt((AO[0] - BO[0]) * (AO[0] - BO[0]) + (AO[1] - BO[1]) * (AO[1] - BO[1]) +
+                       (AO[2] - BO[2]) * (AO[2] - BO[2]));
+        std::fill(poly, poly + lP, 0.0);
+        poly[lP] = 1.0;
+        s.auxn.resize(nprimP);
+        for (size_t pp = 0; pp < nprimP; ++pp) {
+            ChargeNorms h = charge_norms(poly, lP, shP.alpha[pp]);
+            const double c = std::fabs(shP.contr[0].coeff[pp]);
+            s.auxn[pp] = {c * h.n, c * h.v};
+        }
+    }
+
+    int evaluated = 0;
     for (size_t pa = 0; pa < shA.alpha.size(); ++pa) {
         const double a = shA.alpha[pa];
         const double ca = shA.contr[0].coeff[pa];
@@ -3922,12 +4047,39 @@ void eri3_values(const Shell &shP, const Shell &shA, const Shell &shB, MdKernel 
             const double Qy = (a * AO[1] + b * BO[1]) / q;
             const double Qz = (a * AO[2] + b * BO[2]) / q;
             const double cab = ca * cb;
+            if (cut > 0.0) {
+                // |g| <= exp(-mu AB^2) (rho + |QA|)^lA (rho + |QB|)^lB exp(-q rho^2).
+                poly[0] = 1.0;
+                int deg = 0;
+                auto times_shifted = [&](double shift, int l) {
+                    for (int i = 0; i < l; ++i) {
+                        poly[deg + 1] = poly[deg];
+                        for (int k = deg; k > 0; --k) poly[k] = shift * poly[k] + poly[k - 1];
+                        poly[0] *= shift;
+                        ++deg;
+                    }
+                };
+                times_shifted(b / q * AB, lA);
+                times_shifted(a / q * AB, lB);
+                const ChargeNorms g = charge_norms(poly, deg, q);
+                const double pre = std::fabs(cab) * std::exp(-a * b / q * AB * AB);
+                bool any = false;
+                for (size_t pp = 0; pp < nprimP; ++pp) {
+                    const ChargeNorms &h = s.auxn[pp];
+                    const double bound = pre * std::min(h.n * g.v, h.v * g.n);
+                    s.keep[pp] = !(bound < cut);
+                    any |= s.keep[pp] != 0;
+                }
+                if (!any) continue;   // the whole primitive pair, before its E tables
+            }
             build_hermite_E(a, b, AO[0], BO[0], lA, lB, s.Ex);
             build_hermite_E(a, b, AO[1], BO[1], lA, lB, s.Ey);
             build_hermite_E(a, b, AO[2], BO[2], lA, lB, s.Ez);
             ket_lists(s.compA, s.compB, {&s.Ex, a, false}, {&s.Ey, a, false},
                       {&s.Ez, a, false}, S, s.kval);
             for (size_t pp = 0; pp < nprimP; ++pp) {
+                if (!s.keep[pp]) continue;
+                ++evaluated;
                 const double p = shP.alpha[pp];
                 const double cP = shP.contr[0].coeff[pp];
                 const double theta2 = p * q / (p + q);
@@ -3939,6 +4091,7 @@ void eri3_values(const Shell &shP, const Shell &shA, const Shell &shB, MdKernel 
             }
         }
     }
+    return evaluated;
 }
 
 // The 9 first-derivative blocks of (P|AB) under `kernel`, the layout of
@@ -4452,7 +4605,7 @@ void transform_cart_to_pure4(const Shell &shA, const Shell &shB,
 extern "C" double scf_terfc_debug_interp_G(const char *dir, double S, double s,
                                            int m, int n) {
     try {
-        auto set = get_terfc_tables(resolve_table_dir(dir));
+        auto set = get_terfc_tables(table_dir_arg(dir));
         if (!set) return std::nan("");
         double out = 0.0;
         if (!interp_G(*set, S, s, m, n, out)) return std::nan("");
@@ -4510,7 +4663,7 @@ extern "C" int scf_terfc_debug_coulomb_eri3(const scf_basis *obs,
         if (eri3_Ltot_exceeds_tables(shPsh, shAsh, shBsh)) return SCF_EINVAL;
         std::vector<double> cart;
         md_terms::eri3_values(shPsh, shAsh, shBsh, MdKernel::Coulomb, nullptr, 0.0, 0.0,
-                              cart);
+                              /*precision=*/0.0, cart);
         int n = dfbs->nfunc[shP] * obs->nfunc[sh1] * obs->nfunc[sh2];
         std::vector<double> pureout;
         transform_cart_to_pure3(shPsh, shAsh, shBsh, cart, pureout);
@@ -4584,9 +4737,7 @@ extern "C" scf_engine *scf_engine_create_terfc_3center(double r0, double omega,
     (void)max_nprim;
     std::lock_guard<std::mutex> lock(libint_ctor_mutex);
     try {
-        std::string dir = resolve_table_dir(table_dir);
-        if (dir.empty()) return nullptr;
-        auto tables = get_terfc_tables(dir);
+        auto tables = get_terfc_tables(table_dir_arg(table_dir));
         if (!tables) return nullptr;
         auto *out = new (std::nothrow) scf_engine{Engine()};
         if (!out) return nullptr;
@@ -4633,7 +4784,8 @@ extern "C" int scf_compute_terfc_eri3(scf_engine *eng, const scf_basis *obs,
             return scf_debug_md_reference_eri3(eng, obs, dfbs, shP, sh1, sh2, out);
         std::vector<double> cart;
         md_terms::eri3_values(shPsh, shAsh, shBsh, MdKernel::Terfc,
-                              eng->terfc_tables.get(), eng->omega, eng->r0, cart);
+                              eng->terfc_tables.get(), eng->omega, eng->r0,
+                              eng->precision, cart);
         int n = dfbs->nfunc[shP] * obs->nfunc[sh1] * obs->nfunc[sh2];
         std::vector<double> pureout;
         transform_cart_to_pure3(shPsh, shAsh, shBsh, cart, pureout);
@@ -4733,12 +4885,12 @@ extern "C" int scf_compute_terf_eri3(scf_engine *eng, const scf_basis *obs,
         // terf is the SAME Cartesian block terfc subtracts from Coulomb --
         // return it directly (no combine), so terf + terfc = coulomb exactly.
         if (eri3_Ltot_exceeds_tables(shPsh, shAsh, shBsh)) return SCF_EINVAL;
-        // Bit-identical to compute_cart_eri3 (md_terms keeps its arithmetic).
         if (md_terms::use_reference.load(std::memory_order_relaxed))
             return scf_debug_md_reference_eri3(eng, obs, dfbs, shP, sh1, sh2, out);
         std::vector<double> cart_terf;
         md_terms::eri3_values(shPsh, shAsh, shBsh, MdKernel::Terf,
-                              eng->terfc_tables.get(), eng->omega, eng->r0, cart_terf);
+                              eng->terfc_tables.get(), eng->omega, eng->r0,
+                              eng->precision, cart_terf);
         int n = dfbs->nfunc[shP] * obs->nfunc[sh1] * obs->nfunc[sh2];
         std::vector<double> pureout;
         transform_cart_to_pure3(shPsh, shAsh, shBsh, cart_terf, pureout);
@@ -4996,6 +5148,31 @@ extern "C" int scf_debug_md_reference_eri3(scf_engine *eng, const scf_basis *obs
     }
 }
 
+// Primitive triples the value kernel evaluates for one shell triple at the
+// engine's precision; `total` receives the number there are.
+extern "C" int scf_debug_md_eri3_prims(scf_engine *eng, const scf_basis *obs,
+                                       const scf_basis *dfbs, int shP, int sh1, int sh2,
+                                       int *total) {
+    try {
+        if (!eng || !eng->is_terfc || !eng->terfc_tables || !obs || !dfbs || !total)
+            return SCF_EINVAL;
+        if (shP < 0 || sh1 < 0 || sh2 < 0 || shP >= (int)dfbs->bs.size() ||
+            sh1 >= (int)obs->bs.size() || sh2 >= (int)obs->bs.size())
+            return SCF_EINVAL;
+        const Shell &sP = dfbs->bs[shP];
+        const Shell &sA = obs->bs[sh1];
+        const Shell &sB = obs->bs[sh2];
+        if (eri3_Ltot_exceeds_tables(sP, sA, sB)) return SCF_EINVAL;
+        *total = (int)(sP.alpha.size() * sA.alpha.size() * sB.alpha.size());
+        std::vector<double> cart;
+        return md_terms::eri3_values(
+            sP, sA, sB, eng->is_terf_complement ? MdKernel::Terf : MdKernel::Terfc,
+            eng->terfc_tables.get(), eng->omega, eng->r0, eng->precision, cart);
+    } catch (...) {
+        return SCF_EINTERNAL;
+    }
+}
+
 extern "C" int scf_debug_md_reference_eri3_deriv(scf_engine *eng, const scf_basis *obs,
                                                  const scf_basis *dfbs, int shP, int sh1,
                                                  int sh2, double *out, int out_len) {
@@ -5066,7 +5243,7 @@ extern "C" int scf_terf_gm_eval_matches_terf_aux(const char *table_dir,
                                                  int *mismatches,
                                                  double *worst_abs_diff) {
     try {
-        auto set = get_terfc_tables(resolve_table_dir(table_dir));
+        auto set = get_terfc_tables(table_dir_arg(table_dir));
         if (!set) return SCF_EINVAL;
         int compared = 0, bad = 0;
         double worst = 0.0;
@@ -5205,7 +5382,7 @@ extern "C" scf_engine *scf_engine_create_terf_libint2(double r0, double omega,
     }
     std::lock_guard<std::mutex> lock(libint_ctor_mutex);
     try {
-        auto tables = get_terfc_tables(resolve_table_dir(table_dir));
+        auto tables = get_terfc_tables(table_dir_arg(table_dir));
         if (!tables) {                     // tables missing => fail loudly
             st = SCF_EUNSUPPORTED;
             return nullptr;
@@ -5271,7 +5448,7 @@ extern "C" int scf_terf_libint2_hook_probe(const char *table_dir, double rho,
                                            double r0, double *Gm, int gm_len) {
     try {
         if (!Gm || mmax < 0 || gm_len < mmax + 1) return SCF_EINVAL;
-        auto set = get_terfc_tables(resolve_table_dir(table_dir));
+        auto set = get_terfc_tables(table_dir_arg(table_dir));
         if (!set) return SCF_EUNSUPPORTED;
         TerfHookTablesScope scope(set.get());   // what libint2's caller publishes
         try {
@@ -5364,7 +5541,7 @@ extern "C" int scf_terf_libint2_vs_md_eri3(const scf_basis *obs,
 extern "C" int scf_terf_interp_accuracy(const char *table_dir, int mmax,
                                         double *worst_rel) {
     try {
-        auto set = get_terfc_tables(resolve_table_dir(table_dir));
+        auto set = get_terfc_tables(table_dir_arg(table_dir));
         if (!set) return SCF_EINVAL;
         int n = 0; double worst = 0.0;
         double A[TERFC_DIMM], G[TERFC_DIMM];

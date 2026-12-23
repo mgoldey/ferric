@@ -215,6 +215,7 @@ use ferric_integrals::engine_pool::EnginePool;
 use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::ffi;
 use ferric_integrals::operator::{Operator, OperatorKind};
+use ferric_integrals::shell_pairs::Triangle;
 use ndarray::{s, Array1, Array2, ArrayView2};
 
 mod rohf;
@@ -1463,7 +1464,7 @@ fn state_refusal(reference: Reference, mol: &Molecule, uhf: &ScfResult) -> Optio
 /// PySCF's FD Hessian on NH2/cc-pVDZ). `hessian::rohf_hessian` is the Hessian for these results
 /// (it maps them back to ROHF orbitals).
 fn semicanonical_refusal(uhf: &ScfResult) -> Option<&'static str> {
-    uhf.rohf_spin_focks.is_some().then_some(
+    crate::semicanonical::is_semicanonicalized(uhf).then_some(
         "a semicanonicalized ROHF/ROKS result (UHF-form orbitals that are not a UHF \
          stationary point: the per-spin occupied-virtual Fock blocks do not vanish; use \
          rohf_hessian, which maps it back)",
@@ -2304,15 +2305,13 @@ fn contract_external_deriv2(
     for chunk in extra.chunks(EXTERNAL_CHUNK) {
         eng.set_point_charges_only(chunk)?;
         let mut centres = vec![EXTERNAL_CENTRE; 2 + chunk.len()];
-        for s1 in 0..prep.nshells() {
-            for s2 in 0..=s1 {
-                centres[0] = sh2at[s1];
-                centres[1] = sh2at[s2];
-                let wv = pair_weights(weight, offs[s1], dims[s1], offs[s2], dims[s2], s1 != s2);
-                let blocks = eng.compute_1e_deriv2_block(prep, s1, s2, chunk.len());
-                let vals = contract_blocks(blocks, &wv);
-                scatter_unique_pairs(&mut h, &vals, &centres);
-            }
+        for (s1, s2) in Triangle::Lower.pairs(prep.nshells()) {
+            centres[0] = sh2at[s1];
+            centres[1] = sh2at[s2];
+            let wv = pair_weights(weight, offs[s1], dims[s1], offs[s2], dims[s2], s1 != s2);
+            let blocks = eng.compute_1e_deriv2_block(prep, s1, s2, chunk.len());
+            let vals = contract_blocks(blocks, &wv);
+            scatter_unique_pairs(&mut h, &vals, &centres);
         }
     }
     Ok(h)
@@ -2346,15 +2345,13 @@ fn contract_1e_deriv2(
     let offs = prep.shell_offsets();
     let sh2at = prep.shell_to_atom();
     let mut h = Array2::<f64>::zeros((3 * natoms, 3 * natoms));
-    for s1 in 0..prep.nshells() {
-        for s2 in 0..=s1 {
-            centres[0] = sh2at[s1];
-            centres[1] = sh2at[s2];
-            let wv = pair_weights(weight, offs[s1], dims[s1], offs[s2], dims[s2], s1 != s2);
-            let blocks = eng.compute_1e_deriv2_block(prep, s1, s2, n_charges);
-            let vals = contract_blocks(blocks, &wv);
-            scatter_unique_pairs(&mut h, &vals, &centres);
-        }
+    for (s1, s2) in Triangle::Lower.pairs(prep.nshells()) {
+        centres[0] = sh2at[s1];
+        centres[1] = sh2at[s2];
+        let wv = pair_weights(weight, offs[s1], dims[s1], offs[s2], dims[s2], s1 != s2);
+        let blocks = eng.compute_1e_deriv2_block(prep, s1, s2, n_charges);
+        let vals = contract_blocks(blocks, &wv);
+        scatter_unique_pairs(&mut h, &vals, &centres);
     }
     Ok(h)
 }
@@ -2580,23 +2577,21 @@ fn deriv1_1e_matrices(
     let offs = prep.shell_offsets();
     let sh2at = prep.shell_to_atom();
     let mut mats = vec![Array2::<f64>::zeros((nbf, nbf)); 3 * natoms];
-    for s1 in 0..prep.nshells() {
-        for s2 in 0..=s1 {
-            centres[0] = sh2at[s1];
-            centres[1] = sh2at[s2];
-            let Some(blocks) = eng.compute_1e_deriv_block_n(prep, s1, s2, n_charges) else {
+    for (s1, s2) in Triangle::Lower.pairs(prep.nshells()) {
+        centres[0] = sh2at[s1];
+        centres[1] = sh2at[s2];
+        let Some(blocks) = eng.compute_1e_deriv_block_n(prep, s1, s2, n_charges) else {
+            continue;
+        };
+        let n = dims[s1] * dims[s2];
+        for (k, &atom) in centres.iter().enumerate() {
+            if atom == EXTERNAL_CENTRE {
                 continue;
-            };
-            let n = dims[s1] * dims[s2];
-            for (k, &atom) in centres.iter().enumerate() {
-                if atom == EXTERNAL_CENTRE {
-                    continue;
-                }
-                for a in 0..3 {
-                    let src = &blocks[(3 * k + a) * n..(3 * k + a + 1) * n];
-                    let pair = (offs[s1], dims[s1], offs[s2], dims[s2]);
-                    scatter_pair_block(&mut mats[3 * atom + a], src, pair, s1 != s2);
-                }
+            }
+            for a in 0..3 {
+                let src = &blocks[(3 * k + a) * n..(3 * k + a + 1) * n];
+                let pair = (offs[s1], dims[s1], offs[s2], dims[s2]);
+                scatter_pair_block(&mut mats[3 * atom + a], src, pair, s1 != s2);
             }
         }
     }
@@ -4176,6 +4171,14 @@ fn cphf_block(
             )?,
         ),
     };
+    if width < full {
+        ferric_core::memory::choices::record_changed(
+            "cphf-block",
+            format!("{width} coordinates per lockstep block"),
+            ferric_core::memory::resolve_numeric_budget(None),
+            format!("the free memory does not hold {full}"),
+        );
+    }
     if width == 1 && full > 1 {
         ferric_core::memory::warn_width_collapsed(
             CPHF_BLOCK_PLANE,
@@ -5073,6 +5076,19 @@ pub mod blocks {
     }
 }
 
+/// The width [`cphf_block`] admits on one rank and the name it charges it
+/// under. Test hook: `tests/cphf_block_follows_the_pool.rs` installs the
+/// process pool, so it runs in a binary of its own.
+#[doc(hidden)]
+pub fn cphf_block_width_for_test(
+    (nbf, per_coord, ncoord): (usize, usize, usize),
+    band_bytes: usize,
+) -> (Result<usize, FerricError>, &'static str) {
+    let one = ParallelContext::for_rank(0, 1);
+    let width = cphf_block(&one, nbf, per_coord, ncoord, band_bytes).map(|(w, _)| w);
+    (width, CPHF_BLOCK_PLANE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5570,43 +5586,6 @@ mod tests {
             diff <= bar,
             "RHF CPHF block response differs by {diff:.3e} > {bar:.3e}"
         );
-    }
-
-    /// The lockstep block width comes from the band bytes it is given (the
-    /// run's budget), capped at the coordinate count, narrowed to the pool's
-    /// free bytes with a reported collapse, and refused by name below one
-    /// coordinate. The former fixed 32 MiB would give 9 at the first bar.
-    #[test]
-    fn cphf_block_width_follows_the_band_bytes_and_the_pool() {
-        use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
-        let _s = ferric_testkit::pool::CleanSlot::acquire();
-        let (nbf, per, ncoord) = (10, 2, 9);
-        let unit = 2 * per * nbf * nbf * 8;
-        clear_global();
-        let one = ParallelContext::for_rank(0, 1);
-        let width = |band: usize| cphf_block(&one, nbf, per, ncoord, band).map(|(w, _)| w);
-        assert_eq!(width(4 * unit).unwrap(), 4, "band bytes set the width");
-        assert_eq!(width(1 << 30).unwrap(), ncoord, "capped at the coordinates");
-        assert_eq!(width(1).unwrap(), 1, "at least one coordinate");
-        install_global(MemoryPool::with_capacity_bytes(2 * unit + 100));
-        assert_eq!(width(1 << 30).unwrap(), 2, "narrowed to the pool");
-        clear_global();
-        ferric_core::memory::reset_width_collapse_warnings();
-        install_global(MemoryPool::with_capacity_bytes(unit + 100));
-        assert_eq!(width(1 << 30).unwrap(), 1);
-        assert!(
-            ferric_core::memory::width_collapse_was_reported(CPHF_BLOCK_PLANE),
-            "a collapse to one coordinate must be reported"
-        );
-        clear_global();
-        install_global(MemoryPool::with_capacity_bytes(unit / 2));
-        match width(1 << 30) {
-            Err(FerricError::MemoryExhausted(msg)) => {
-                assert!(msg.contains(CPHF_BLOCK_PLANE), "{msg}")
-            }
-            other => panic!("expected a refusal naming the block, got {other:?}"),
-        }
-        clear_global();
     }
 
     /// [`rhf_cphf_block_matches_one_coordinate_blocks`] for the coupled UHF

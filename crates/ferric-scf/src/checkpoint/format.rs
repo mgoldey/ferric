@@ -5,6 +5,7 @@ use super::{Checkpoint, CheckpointError, FinalState, OrbitalState, FORMAT_VERSIO
 use crate::incore_jk::{EriMode, EriRoute};
 use crate::result::{ConvergenceReport, DfJkRoute, DiisFallback, GradientVetoes, ScfExit, Spin};
 use crate::rsh_lr::RshLrRecord;
+use ferric_core::memory::{choices::Choice, BudgetResolution, BudgetSource};
 use ferric_integrals::operator::{Operator, OperatorKind};
 use ndarray::{arr1, Array1, Array2, ArrayD, Ix1, Ix2, IxDyn};
 use ndarray_npy::{NpzReader, NpzWriter};
@@ -328,7 +329,60 @@ struct FinalMeta {
     /// build from before the field wrote and reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rsh_lr: Option<RshLrRecord>,
+    /// Absent in checkpoints written before the field existed, and not
+    /// written when the solve recorded no choice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    run_choices: Vec<ChoiceMeta>,
     not_stored: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChoiceMeta {
+    site: String,
+    chosen: String,
+    budget_bytes: usize,
+    /// `BudgetSource::label`.
+    budget_source: String,
+    narrowed: Option<String>,
+    changed: Option<String>,
+}
+
+fn choice_to_meta(c: &Choice) -> ChoiceMeta {
+    let Choice {
+        site,
+        chosen,
+        budget,
+        narrowed,
+        changed,
+    } = c;
+    ChoiceMeta {
+        site: site.to_string(),
+        chosen: chosen.clone(),
+        budget_bytes: budget.bytes,
+        budget_source: budget.source.label().to_string(),
+        narrowed: narrowed.clone(),
+        changed: changed.clone(),
+    }
+}
+
+fn choice_from_meta(m: ChoiceMeta) -> Result<Choice, CheckpointError> {
+    let source = BudgetSource::from_label(&m.budget_source).ok_or_else(|| {
+        CheckpointError::Format(format!(
+            "run_choices: unknown budget source {:?}",
+            m.budget_source
+        ))
+    })?;
+    Ok(Choice {
+        site: m.site.into(),
+        chosen: m.chosen,
+        budget: BudgetResolution {
+            bytes: m.budget_bytes,
+            source,
+        },
+        narrowed: m.narrowed,
+        changed: m.changed,
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -686,6 +740,7 @@ fn final_to_meta(state: &FinalState) -> FinalMeta {
         k_builder_route: state.k_builder_route.map(k_builder_to_meta),
         writer_threads: state.writer_threads,
         rsh_lr: state.rsh_lr,
+        run_choices: state.run_choices.iter().map(choice_to_meta).collect(),
         not_stored: state.not_stored.clone(),
     }
 }
@@ -1065,6 +1120,11 @@ fn decode_final(
         k_builder_route: meta.k_builder_route.map(k_builder_from_meta).transpose()?,
         writer_threads: meta.writer_threads,
         rsh_lr: meta.rsh_lr,
+        run_choices: meta
+            .run_choices
+            .into_iter()
+            .map(choice_from_meta)
+            .collect::<Result<_, _>>()?,
         not_stored: meta.not_stored,
     })
 }

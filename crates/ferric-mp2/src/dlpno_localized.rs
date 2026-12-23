@@ -59,7 +59,8 @@
 //! With `t_cut_pairs = 0` every pair is retained and the energy equals the
 //! canonical RI-MP2 energy (the energy is invariant to the occupied rotation).
 
-use crate::boys::boys_localize;
+use crate::boys::boys_localize_checked;
+use crate::pair_domains::PairIndex;
 use crate::pair_energy_screen::build_pair_domains_by_energy;
 use crate::rimp2::SpinComponents;
 use ferric_core::FerricError;
@@ -229,42 +230,13 @@ pub fn localize_occupied_boys_blocks(
     let mut centers = Array2::<f64>::zeros((nocc, 3));
     for r in blocks {
         let cb = c_occ.slice(s![.., r.clone()]).to_owned();
-        let res = boys_localize(&cb, dip, 400);
-        if !res.converged {
-            return Err(FerricError::General(format!(
-                "Boys localization of block {r:?} did not converge in {} sweeps",
-                res.iterations
-            )));
-        }
+        let res = boys_localize_checked(&cb, dip, 400)
+            .map_err(|e| FerricError::General(format!("block {r:?}: {e}")))?;
         let ub = cb.t().dot(s_ao).dot(&res.c_loc);
         u.slice_mut(s![r.clone(), r.clone()]).assign(&ub);
         centers.slice_mut(s![r.clone(), ..]).assign(&res.centers);
     }
     Ok((u, centers))
-}
-
-/// Index of a unique pair; `(a, b)` with `a > b` resolves to the transpose.
-struct PairIndex {
-    nocc: usize,
-    slot: Vec<Option<usize>>,
-}
-
-impl PairIndex {
-    fn new(nocc: usize, pairs: &[(usize, usize)]) -> Self {
-        let mut slot = vec![None; nocc * nocc];
-        for (p, &(i, j)) in pairs.iter().enumerate() {
-            slot[i * nocc + j] = Some(p);
-        }
-        Self { nocc, slot }
-    }
-    /// `(pair slot, transposed)` for the ordered pair `(a, b)`, if retained.
-    fn get(&self, a: usize, b: usize) -> Option<(usize, bool)> {
-        if a <= b {
-            self.slot[a * self.nocc + b].map(|p| (p, false))
-        } else {
-            self.slot[b * self.nocc + a].map(|p| (p, true))
-        }
-    }
 }
 
 /// `(ia|jb)` for the pair, from the rotated RI tensor.
@@ -374,7 +346,7 @@ pub fn dlpno_mp2_localized_from_b_ov(
     let pe = estimate_pairs(b_loc, f_occ, eps_vir, nocc, nvir)?;
     let domains = build_pair_domains_by_energy(centers, &pe, cfg.t_cut_pairs, f64::INFINITY)?;
     let pairs = domains.pairs.clone();
-    let idx = PairIndex::new(nocc, &pairs);
+    let idx = PairIndex::new(nocc, &pairs)?;
     let mut discarded = 0.0;
     for i in 0..nocc {
         for j in i..nocc {
@@ -609,7 +581,7 @@ mod tests {
             .flat_map(|i| (i..nocc).map(move |j| (i, j)))
             .filter(|&(i, j)| !(i == 0 && j == 3) && !(i == 1 && j == 4))
             .collect();
-        let idx = PairIndex::new(nocc, &pairs);
+        let idx = PairIndex::new(nocc, &pairs).unwrap();
         let mut block = |fortran: bool| {
             let v: Vec<f64> = (0..nvir * nvir).map(|_| lcg(&mut s)).collect();
             if fortran {

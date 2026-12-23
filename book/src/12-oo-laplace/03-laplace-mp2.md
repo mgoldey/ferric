@@ -22,7 +22,8 @@ The code uses the rewrite in two ways:
   method.
 - **Truncated**, with localized orbitals (section @sec:local-laplace-sos).
 
-Both kinds are closed shell (RHF) and energy only.
+Both kinds are energy only. `laplace-mp2` is closed shell (RHF). `laplace-sos-mp2`
+also takes open shells in its default MO formulation (@sec:laplace-mp2-open-shell).
 
 The plan:
 
@@ -30,7 +31,8 @@ The plan:
 2. Factorize the energy at fixed $t$, in the MO basis (@sec:laplace-mp2-factorized-energy) and in the
    AO basis (@sec:laplace-mp2-ao-form-coulomb-term).
 3. Drop the same-spin term and see what that saves (@sec:laplace-mp2-sos-mp2).
-4. Read the algorithm, the kernel, the memory rules and the anchors.
+4. Write the opposite-spin energy for two spins (@sec:laplace-mp2-open-shell).
+5. Read the algorithm, the kernel, the memory rules and the anchors.
 
 | Index | Range | Code name |
 |---|---|---|
@@ -149,13 +151,15 @@ n_q=7 R= 1000.0 delta=7.15e-05 extrema=15 (expect 15)
 rescaled max error / table max error = 2.702703  (1/y_min = 2.702703)
 ```
 
-**The range.** Every driver sets
+**The range.** Every closed-shell driver sets
 
 $$ y_{\min} = 2(\varepsilon_{\mathrm{LUMO}} - \varepsilon_{\mathrm{HOMO}}), \qquad y_{\max} = 2(\varepsilon_{n_{\mathrm{mo}}} - \varepsilon_1) . $$
 
 The smallest denominator excites two electrons from the HOMO into the
 LUMO, which gives $y_{\min}$. No denominator exceeds twice the full orbital
-energy spread, which gives $y_{\max}$. $\varepsilon_1$ is the lowest orbital
+energy spread, which gives $y_{\max}$. $n_{\mathrm{mo}}$ counts the orbitals
+the SCF retained: the columns padded in for dropped linear dependences carry
+no orbital. $\varepsilon_1$ is the lowest orbital
 energy, a frozen-core orbital when `frozen_core > 0`. The range is then
 wider than the active $\Delta_{ij}^{ab}$ need, which is safe.
 
@@ -249,10 +253,10 @@ supply $1/\Delta$ point by point.
 > | Proof | `scripts/mp2_variant_identities.py`, claim 3 |
 > | Negative control | the half-exponent $-\tfrac12t \to -t$ must fail |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/laplace.rs::sos_j_square_trace`, `ferric-mp2/src/laplace.rs::laplace_exchange_energy` |
+> | Code | `ferric-mp2/src/laplace_os.rs::sos_j_square_trace`, `ferric-mp2/src/laplace.rs::laplace_exchange_energy` |
 > | Code test | `laplace_mp2_h2o_ccpvdz_vs_pyscf_dfmp2` in `crates/ferric-mp2/tests/validation_laplace_mp2.rs`: the MO energy, Coulomb and exchange, against the quadrature-isolated numpy reference, at most $3.1\times10^{-11}$ Ha |
 >
-> <!-- verified: id=laplace.factorization; script=scripts/mp2_variant_identities.py; claim=3; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/laplace.rs::sos_j_square_trace, ferric-mp2/src/laplace.rs::laplace_exchange_energy; rust_test=ferric-mp2/tests/validation_laplace_mp2.rs::laplace_mp2_h2o_ccpvdz_vs_pyscf_dfmp2 -->
+> <!-- verified: id=laplace.factorization; script=scripts/mp2_variant_identities.py; claim=3; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/laplace_os.rs::sos_j_square_trace, ferric-mp2/src/laplace.rs::laplace_exchange_energy; rust_test=ferric-mp2/tests/validation_laplace_mp2.rs::laplace_mp2_h2o_ccpvdz_vs_pyscf_dfmp2 -->
 
 ## The AO form of the Coulomb term {#laplace-mp2-ao-form-coulomb-term}
 
@@ -368,15 +372,105 @@ n_quad=5: E_OS = -0.1524478826  error = -7.67e-06
 n_quad=7: E_OS = -0.1524402626  error = -4.94e-08
 ```
 
+## Two spins {#laplace-mp2-open-shell}
+
+For an unrestricted reference the opposite-spin energy pairs an $\alpha$
+excitation $(i,a)$ with a $\beta$ excitation $(j,b)$. Each spin has its own
+orbitals and orbital energies, marked by a bar for $\beta$:
+
+$$ E_{\mathrm{OS}} = -\sum_{ia}\sum_{\bar\jmath\bar b}\frac{(ia|\bar\jmath\bar b)^2}{x_{i\bar\jmath}^{a\bar b}}, \qquad x_{i\bar\jmath}^{a\bar b} = (\varepsilon_a - \varepsilon_i) + (\varepsilon_{\bar b} - \varepsilon_{\bar\jmath}) . $$
+
+**The factorization.** The auxiliary functions do not carry a spin, so
+$(ia|\bar\jmath\bar b) = \sum_P B^P_{ia}B^P_{\bar\jmath\bar b}$. Write the square with
+two auxiliary indices and split $e^{-tx}$ over the two excitations, as in
+@sec:laplace-mp2-factorized-energy:
+
+$$ \sum_{ia\bar\jmath\bar b}(ia|\bar\jmath\bar b)^2e^{-tx} = \sum_{PQ}\Big[\sum_{ia}B^P_{ia}B^Q_{ia}e^{-t(\varepsilon_a-\varepsilon_i)}\Big]\Big[\sum_{\bar\jmath\bar b}B^P_{\bar\jmath\bar b}B^Q_{\bar\jmath\bar b}e^{-t(\varepsilon_{\bar b}-\varepsilon_{\bar\jmath})}\Big] . $$
+
+The brackets are the matrix $J$ of each spin, so
+
+$$ E_{\mathrm{OS}} \approx -\sum_k w_k\sum_{PQ}J^\alpha_{PQ}(t_k)\,J^\beta_{PQ}(t_k) . \label{eq:laplace-open-shell} $$
+
+With equal spins this is $-\sum_kw_k\sum_{PQ}J_{PQ}^2$ of
+(@eq:laplace-factorization). The code has one kernel with a list of spins: one
+entry for a closed shell, two for an open one. Each spin adds one contraction
+of the cost of $J$; nothing couples the two spins before the final trace.
+
+**The range.** The grid must cover every $x_{i\bar\jmath}^{a\bar b}$. For spin
+$\sigma$ let $g_\sigma = \min_a\varepsilon_a - \max_i\varepsilon_i$ and
+$W_\sigma = \max_a\varepsilon_a - \min_i\varepsilon_i$, so that
+$g_\sigma \le \varepsilon_a - \varepsilon_i \le W_\sigma$ with both ends attained. The two
+excitations are chosen independently, so their sum has the extremes
+
+$$ y_{\min} = g_\alpha + g_\beta, \qquad y_{\max} = W_\alpha + W_\beta , \label{eq:laplace-open-shell-range} $$
+
+both attained as well. The range $[2g_\alpha, 2W_\alpha]$ of one spin is the
+wrong one. If $g_\beta < g_\alpha$ the smallest denominator is
+$2g_\alpha - (g_\alpha - g_\beta)$, below its lower end, and those terms, the
+largest of the sum, are integrated with weights that were not fitted there.
+For a closed shell (@eq:laplace-open-shell-range) is the range of
+@sec:laplace-mp2-quadrature. A reference with $y_{\min} \le 0$, an occupied
+orbital above a virtual one, is refused: $1/x$ has no such expansion there.
+
+**An empty channel.** If one spin has no occupied or no virtual orbital
+(the hydrogen atom), the sum is empty and $E_{\mathrm{OS}} = 0$.
+
+**References.** A UHF reference is used as it is. An ROHF reference is first
+rotated to the semi-canonical orbitals of each spin
+(`ferric_scf::semicanonical::unrestricted_reference`), because the formula
+needs each spin's Fock matrix diagonal within the occupied and within the
+virtual space. There the occupied-virtual block $f^\sigma_{ia}$ does not
+vanish, and second-order perturbation theory has the further singles term
+$\sum_\sigma\sum_{ia}|f^\sigma_{ia}|^2/(\varepsilon_i - \varepsilon_a)$
+(`ferric_scf::singles::rohf_singles_energy`). It is part of the total energy, is
+reported apart from $c_{\mathrm{OS}}E_{\mathrm{OS}}$, and is not scaled:
+$c_{\mathrm{OS}}$ was fitted for closed-shell and unrestricted opposite-spin
+energies.
+
+The `ao`, `ao-sparse` and `local` formulations are closed shell and refuse
+an open-shell reference.
+
+> **Verified equation @eq:laplace-open-shell** · opposite-spin energy of two spins
+>
+> At fixed $t$ and for any factors and orbital energies of two spins of
+> different size, $\sum_{PQ}J^\alpha_{PQ}J^\beta_{PQ} = \sum(ia|\bar\jmath\bar b)^2e^{-tx}$.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/laplace_open_shell_sos_sympy.py`, checks 1 to 4 |
+> | Negative control | $J^\beta$ replaced by $J^\alpha$ gives a different polynomial; the sign of the virtual exponent changed must fail |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/laplace_os.rs::opposite_spin_energy` |
+> | Code test | `the_kernel_is_the_four_index_sum_at_any_tier_panel_and_wave` and `uhf_matches_the_opposite_spin_u_ri_mp2_energy_and_converges` in `crates/ferric-mp2/src/laplace_os.rs` |
+>
+> <!-- verified: id=laplace.open-shell; script=scripts/laplace_open_shell_sos_sympy.py; claim=mixed-spin-factorization; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/laplace_os.rs::opposite_spin_energy; rust_test=ferric-mp2/src/laplace_os.rs::uhf_matches_the_opposite_spin_u_ri_mp2_energy_and_converges -->
+
+> **Verified equation @eq:laplace-open-shell-range** · range of the mixed-spin denominators
+>
+> $g_\alpha + g_\beta \le x \le W_\alpha + W_\beta$, with equality at the frontier
+> and at the outermost orbitals.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/laplace_open_shell_sos_sympy.py`, checks 5 to 7 |
+> | Negative control | twice the range of the $\alpha$ spin misses denominators, and its grid breaks the energy bound of @sec:laplace-mp2-quadrature that the mixed-spin grid satisfies |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/laplace_os.rs::opposite_spin_range` |
+> | Code test | `the_range_spans_the_mixed_spin_denominators` in `crates/ferric-mp2/src/laplace_os.rs` |
+>
+> <!-- verified: id=laplace.open-shell.range; script=scripts/laplace_open_shell_sos_sympy.py; claim=range-enumerated; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/laplace_os.rs::opposite_spin_range; rust_test=ferric-mp2/src/laplace_os.rs::the_range_spans_the_mixed_spin_denominators -->
+
 ## The algorithm {#laplace-mp2-algorithm}
 
 | Step | Quantity | Function |
 |---|---|---|
-| 1 | $y_{\min}$, $y_{\max}$, the grid (@eq:laplace-mp2-2) | `LaplaceMp2::init_quadrature`, `LaplaceQuadrature::new` |
+| 1 | $y_{\min}$, $y_{\max}$, the grid (@eq:laplace-mp2-2, @eq:laplace-open-shell-range) | `opposite_spin_range`, `LaplaceQuadrature::new` |
 | 2 | $V$, $M = L^{-1}$ | `coulomb_metric_2c`, `cholesky_inverse_sqrt` |
-| 3 | MO path: $B^P_{ia}$, blocked transform then dressing | `eri3_mo_ov_blocked`, `dress_with_metric` |
+| 3 | `compute_mo`: $B^P_{ia}$, blocked transform then dressing | `eri3_mo_ov_blocked`, `dress_with_metric` |
+| 3 (SOS) | $B^P_{ia}$ of each spin in occupied panels, one pass over the AO integrals when they fit | `ov_panels` |
 | 3′ | AO path: dressed $B^P_{\mu\nu}$, stored sparse (threshold $10^{-12}$) | `compute_ao`, `compute_sos_ao` |
-| 4 | per point, in parallel over $k$: $B(t_k)$, then $\sum J^2$ and (full MP2) $\sum G\cdot G$ | `weighted_b_mo`, `sos_j_square_trace`, `laplace_exchange_energy` |
+| 4 | `compute_mo`, per point: $B(t_k)$, then $\sum J^2$ and $\sum G\cdot G$ | `weighted_b_mo`, `sos_j_square_trace`, `laplace_exchange_energy` |
+| 4 (SOS) | per panel and point: the panel's share of $J^\sigma(t_k)$; then the trace (@eq:laplace-open-shell) | `accumulate_j`, `lower_dot` |
 | 4′ | AO path, per point: $\underline P(t_k)$, $\underline Q(t_k)$, the trace (@eq:laplace-ao-trace) | `laplace_ao_coulomb_energy` |
 | 5 | $-\sum_k w_k(\ldots)$ | per-point terms collected, then summed in point order |
 
@@ -385,14 +479,15 @@ Which path each entry point takes:
 | Entry | Coulomb term | Exchange term |
 |---|---|---|
 | `laplace-mp2` (`laplace_ri_mp2` → `compute_ao(.., None)`) | AO trace (@eq:laplace-ao-trace) | MO $G\cdot G$ |
-| `laplace-sos-mp2`, `mo` (default) | MO $J = B(t)B(t)^{\mathsf T}$ (`compute_sos_mo`) | none |
+| `laplace-sos-mp2`, `mo` (default), closed or open shell | MO $J^\sigma = B^\sigma(t)B^\sigma(t)^{\mathsf T}$ (`compute_sos_mo`) | none |
 | `laplace-sos-mp2`, `ao` | AO trace (`compute_sos_ao(.., None)`) | none |
 | `LaplaceMp2::compute_mo` | MO | MO; library and tests only, the MO side of the MO ≡ AO checks |
 
 Only the scaling depends on $t$. $B^P_{ia}$ is built once (step 3); each
 point rescales a copy by a diagonal factor, which takes $n_o + n_v$
 exponentials and one pass over the tensor, before the contractions of
-step 4.
+step 4. The SOS kernel rescales a few occupied orbitals at a time, so its copy
+stays near the size of $J$.
 
 ## The kernel {#laplace-mp2-kernel}
 
@@ -417,25 +512,36 @@ driver, with the code's comments replaced by the equation terms:
 | `e_coul` | $\sum_{PQ}J_{PQ}(t_k)^2$ |
 | `e_exch` | $\sum_{PQ}\sum_{ij}G_{PQ}[i,j]G_{PQ}[j,i]$ |
 
-`compute_mo` ends in a rayon `.sum()`, which adds the per-point terms in a
-tree whose shape depends on the thread count. The production drivers do
-not. `ferric-mp2/src/laplace.rs::LaplaceMp2::compute_sos_mo` drops the exchange term, collects
-the terms in point order and adds them on one thread, for the reason of
-section @sec:pair-kernel-parallel-loop-fixed-summation:
+The per-point terms are collected and added on one thread in point order,
+for the reason of section @sec:pair-kernel-parallel-loop-fixed-summation.
+
+The SOS energy, `ferric-mp2/src/laplace_os.rs::opposite_spin_energy`, has no exchange
+term, so nothing needs all of $B(t)$ at once. It reads the factors a panel of
+occupied orbitals at a time and adds each panel to $J^\sigma(t_k)$ of every point
+in flight. The core of `accumulate_j` is one GEMM per block of 128 columns,
+rows on and below the diagonal only:
 
 ```rust
-.map(|(&t, &w)| {
-    let b_t = weighted_b_mo(&b_flat, &occ_scale, &vir_scale, nocc, nvir, t); // B^P_ia(t_k)
-    -w * sos_j_square_trace(&b_t)                                            // -w_k J^2
-})
-.collect();
-let e_os: f64 = per_point.iter().sum();                                      // in point order
+general_mat_mul(
+    1.0,
+    &bt.slice(s![q0.., ..]),              // B^P_ia(t_k), P >= q0
+    &bt.slice(s![q0..q0 + n, ..]).t(),    // B^Q_ia(t_k), Q in the block
+    1.0,                                  // added to the earlier panels
+    &mut tile.slice_mut(s![q0.., ..]),    // J^sigma_PQ(t_k)
+);
 ```
 
-`compute_ao` and `compute_sos_ao` collect the same way. With three to seven
-points the tree of `compute_mo` happens not to split differently in
-practice, so no bit moves today. The block widths do not depend on
-`RAYON_NUM_THREADS` either, so with `[parallel] blas_threads = 1` the SOS
+and after the last panel the energy takes `lower_dot` of the first and the
+last spin's matrix, which for a closed shell are the same one:
+
+```rust
+for (j, &w) in js.iter().zip(ws) {
+    energy -= w * lower_dot(&j[0], &j[j.len() - 1]);   // -w_k J^alpha . J^beta
+}
+```
+
+`compute_ao` and `compute_sos_ao` also add in point order. The block widths do
+not depend on `RAYON_NUM_THREADS`, so with `[parallel] blas_threads = 1` the SOS
 energy is bit-identical across thread counts, which
 `crates/ferric-cli/tests/thread_count_determinism.rs` checks in separate
 processes.
@@ -449,6 +555,7 @@ Three points about it:
   negative control of verified equation @eq:laplace-identity changes this $\tfrac12$ to 1.
 - **The symmetric $J$.** `sos_j_square_trace` forms only the lower triangle
   of $J = B(t)B(t)^{\mathsf T}$ and counts each off-diagonal square twice.
+  `accumulate_j` and `lower_dot` do the same for two matrices.
 - **The exchange blocks.** `laplace_exchange_energy` reads `b_t` as an
   $(N_{\mathrm{aux}}n_o)\times n_v$ matrix $X$. It forms
   $Y = X_{\mathrm{blk}}X^{\mathsf T}$ in blocks of whole auxiliary indices $P$,
@@ -457,7 +564,7 @@ Three points about it:
 ## Reproducibility and memory {#laplace-mp2-reproducibility-memory}
 
 - **Fixed blocking.** The $J$ lower triangle is built in fixed blocks of
-  `SOS_J_COL_BLOCK` = 128 columns, and the block sums are folded in order.
+  `J_COL_BLOCK` = 128 columns, and the block sums are folded in order.
   The per-task memory share is the budget divided by the compile-time
   constant `NOMINAL_TASK_WORKERS` = 8, not by the live pool size. Block
   widths do not depend on `RAYON_NUM_THREADS`, so the Laplace contractions
@@ -471,7 +578,16 @@ Three points about it:
   $n_{\mathrm{workers}}/8$. The code warns when that happens
   (`warn_if_task_workers_exceed_nominal`). The per-task share has a
   64 MiB floor (`MIN_PER_TASK`), which depends on nothing ambient.
-- **MO path.** It holds $B_{ov}$ ($N_{\mathrm{aux}}n_on_v$) and one weighted
+- **SOS, MO path.** The factors of all spins, $N_{\mathrm{aux}}\sum_\sigma
+  n_o^\sigma n_v^\sigma$ numbers, are kept in memory when they fit beside one point's
+  matrices, else on scratch disk or recomputed from the AO integrals, in panels
+  of occupied orbitals. Each point in flight holds
+  $N_{\mathrm{aux}}^2$ per spin and a weighted copy of about the same size. A tight
+  budget lowers the number of points in flight, and each further group of
+  points reads the factors again. The panel height follows the shapes and
+  the budget, so memory, disk and recompute give the same bits. The dense AO
+  tensor is never required; the AO source spills when it does not fit.
+- **`compute_mo`.** It holds $B_{ov}$ ($N_{\mathrm{aux}}n_on_v$) and one weighted
   copy per point in flight.
 - **AO path.** It holds two $N_{\mathrm{aux}}N^2$ tensors at once, plus the
   sparsified copy. It fails fast when `laplace_dressing_peak_bytes` exceeds
@@ -516,13 +632,15 @@ Each produces an error far above its bar against the quadrature-isolated
 reference.
 
 Both kinds are graded Proven. For SOS the grade covers the `mo` and `ao`
-formulations only. Frozen core is not covered by the PySCF reference.
+formulations on RHF references only. Frozen core is not covered by the PySCF reference.
 
 **Known limits (2026-11-15).**
 
 - Only `n_quad` = 3, 5, 7 are tabulated. There is no error-controlled choice
   of the number of points.
 - $y_{\max}$ includes frozen-core energies, which widens $R$.
+- Open shells: MO formulation only. There is no
+  external reference for them; the test compares with U-RI-MP2.
 - The AO path is dense; no reduced scaling has been measured for it.
 - `build_pseudo_density_occ` and `build_pseudo_density_vir` are scalar
   triple loops, not GEMMs.
@@ -531,6 +649,7 @@ formulations only. Frozen core is not covered by the PySCF reference.
 
 | Source | Used for |
 |---|---|
+| `scripts/laplace_open_shell_sos_sympy.py` | verified equations @eq:laplace-open-shell, @eq:laplace-open-shell-range |
 | `scripts/mp2_family_sympy.py`, part F; `scripts/mp2_variant_identities.py`, claim 3 | verified equations @eq:laplace-identity, @eq:laplace-factorization, @eq:laplace-ao-trace |
 | M. Häser and J. Almlöf, J. Chem. Phys. 96, 489 (1992) (as listed in `site/src/reference/references.md`) | the Laplace-transformed denominator |
 | A. Takatsuka, S. Ten-no and W. Hackbusch, J. Chem. Phys. 129, 044112 (2008) | the minimax tables |

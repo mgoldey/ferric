@@ -61,6 +61,13 @@ def test_scalar_calls_return_one_result():
         ({"omega": [0.2], "attenuator": "terf"}, "terf_omega"),
         ({"terf_omega": [0.2, 0.4]}, "attenuator"),
         ({"omega": [0.2, -1.0]}, "omega"),
+        ({"omega": 0.6, "attenuator": "terf"}, "omega is not used"),
+        ({"r0": 2.0}, "belong to the terf split"),
+        ({"terf_omega": 0.5}, "belong to the terf split"),
+        ({"r0": 2.0, "attenuator": "erf"}, "belong to the terf split"),
+        ({"r0": [1.0, 2.0]}, "r0"),
+        ({"attenuator": "both", "omega": 0.42}, "r0"),
+        ({"n_quad": 0}, "n_quad"),
         ({"formulation": ["delta-lr", "delta-lr"]}, "twice"),
     ],
 )
@@ -68,3 +75,30 @@ def test_scan_misuse_is_a_value_error(kwargs, needle):
     mol, bs, aux = _args()
     with pytest.raises(ValueError, match=needle):
         ferric.run_rs_mp2_rpa(mol, bs, aux, **kwargs)
+
+
+def test_n_quad_reaches_the_rings():
+    mol, bs, aux = _args()
+    default = ferric.run_rs_mp2_rpa(mol, bs, aux)
+    assert ferric.run_rs_mp2_rpa(mol, bs, aux, n_quad=20).e_corr == default.e_corr
+    few = ferric.run_rs_mp2_rpa(mol, bs, aux, n_quad=6)
+    assert few.e_mp2_full == default.e_mp2_full
+    assert abs(few.e_drpa_lr - default.e_drpa_lr) > 1e-10
+
+
+@pytest.mark.needs_terf
+def test_open_shell_both_scan_matches_the_separate_scans_bitwise():
+    mol = ferric.Molecule.from_xyz_string("2\n\nO 0 0 0\nH 0 0 0.97\n", multiplicity=2)
+    _, bs, aux = _args()
+    both = ferric.run_rs_mp2_rpa(
+        mol, bs, aux, omega=_OMEGAS, r0=[1.2], attenuator="both", formulation=_FORMS
+    )
+    erf = ferric.run_rs_mp2_rpa(mol, bs, aux, omega=_OMEGAS, formulation=_FORMS)
+    terf = ferric.run_rs_mp2_rpa(
+        mol, bs, aux, r0=[1.2], attenuator="terf", formulation=_FORMS
+    )
+    assert len(both) == 6 and both[0].reference == "UHF"
+    for got, ref in zip(both, erf + terf):
+        assert got.e_singles is None
+        for name in _FIELDS:
+            assert getattr(got, name) == getattr(ref, name), name

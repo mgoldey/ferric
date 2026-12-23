@@ -129,16 +129,19 @@ use std::time::Instant;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::timing::{PhaseAccumulator, PhaseToken};
+use ferric_core::worker_width::{tile_waves, try_ordered_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_dft::grid::{build_atomic_grid_pruned, AtomicGridConfig};
 use ferric_integrals::ao_grid::AoEvalPlan;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::contraction_rotation::RotatedBasis;
-use ferric_integrals::cosx_a::{a_matrix_at_point_with, CosxScreen, PairBounds};
+use ferric_integrals::cosx_a::{a_matrix_at_point_with, CosxScreen};
+use ferric_integrals::cosx_screen::CoarseBounds;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::ffi;
 use ferric_integrals::md3c1e::{Md3c1e, Md3c1eScratch, PointKernel, PrimPairSum, MAX_LTOT};
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::Triangle;
 use ndarray::Array2;
 use ndarray_linalg::{Cholesky, Diag, SolveTriangular, UPLO};
 use rayon::prelude::*;
@@ -435,7 +438,7 @@ pub struct CosxConfig {
     /// ```
     ///
     /// where `bound_A` is the Hölder pair bound of `ferric_integrals::cosx_screen`
-    /// (`PairBounds::coarse_estimate_sphere` over the batch's bounding sphere;
+    /// (`CoarseBounds::coarse_estimate_sphere` over the batch's bounding sphere;
     /// never underestimates `max|A^g_{mu,nu}|`, anchored there over all
     /// `(la, lb)` to `(4, 4)`). The `max` over BOTH shells is required because
     /// the block feeds `G_{s1} += A F_{s2}` AND the mirror `G_{s2} += A F_{s1}`;
@@ -1068,7 +1071,9 @@ pub struct CosxK<'a> {
     cfg: CosxConfig,
     points: Vec<[f64; 3]>,
     sqrt_w: Vec<f64>,
-    bounds: Option<PairBounds>,
+    /// The pair screen's data, one record per shell pair (md3c1e with a
+    /// `screen_thresh`; the cosx_a backend runs unscreened).
+    bounds: Option<CoarseBounds>,
     /// Analytic AO overlap `S`, only when `overlap_fit`.
     s_ao: Option<Array2<f64>>,
     /// Geometry-only; built during the first `build` and reused.
@@ -1097,6 +1102,8 @@ pub struct CosxK<'a> {
     /// Grid blocks whose kernel sub-batches share one parallel region
     /// ([`block_group_len`]). Scheduling only: `K` does not depend on it.
     block_group: usize,
+    /// Kernel tasks whose buffers the budget holds at once (`check_budget`).
+    width: WorkerWidth,
     /// `FERRIC_TIMING` phase table over every build of this builder, printed
     /// on drop (inert when timing is off). A `Mutex` only because the kernel
     /// closures borrow `self` across threads; it is locked at phase
@@ -1193,7 +1200,19 @@ impl<'a> CosxK<'a> {
         }
         let points: Vec<[f64; 3]> = grid.iter().map(|p| p.xyz).collect();
         let sqrt_w: Vec<f64> = grid.iter().map(|p| p.weight.abs().sqrt()).collect();
-        let block_group = check_budget(prep.nbasis(), cfg.backend, cfg.half_transform, mem_budget)?;
+        // The kernel shells are the parent's, rotated or not: same count.
+        let bounds_bytes = if screens_pairs(&cfg) {
+            CoarseBounds::bytes_for(prep.nshells())
+        } else {
+            0
+        };
+        let (block_group, width) = check_budget(
+            prep.nbasis(),
+            cfg.backend,
+            cfg.half_transform,
+            bounds_bytes,
+            mem_budget,
+        )?;
         if let CosxHalfTransform::Sparse { eps_ao, eps_d } = cfg.half_transform {
             if !(eps_ao >= 0.0 && eps_ao.is_finite() && eps_d >= 0.0 && eps_d.is_finite()) {
                 return Err(FerricError::General(format!(
@@ -1243,17 +1262,15 @@ impl<'a> CosxK<'a> {
             (Some(k), true) => k.pair_flops_table(),
             _ => Vec::new(),
         };
-        let bounds = match cfg.screen_thresh {
-            Some(_) if rotated => Some(PairBounds::build_renormalized(kprep)?),
-            Some(_) => Some(PairBounds::build(kprep)?),
-            None => None,
-        };
         // The short-range kernel decays as a Gaussian beyond ~1/ω: bound it
         // so (the Coulomb 1/R bound is valid but keeps pairs erfc kills).
-        let bounds = match (bounds, point_kernel) {
-            (Some(b), PointKernel::Erfc { omega }) => Some(b.attenuate_erfc(omega)?),
-            (b, _) => b,
+        let erfc_omega = match point_kernel {
+            PointKernel::Erfc { omega } => Some(omega),
+            _ => None,
         };
+        let bounds = screens_pairs(&cfg)
+            .then(|| CoarseBounds::build(kprep, rotated, erfc_omega))
+            .transpose()?;
         let s_ao = cfg
             .overlap_fit
             .then(|| ferric_integrals::oneelectron::overlap(prep));
@@ -1284,6 +1301,7 @@ impl<'a> CosxK<'a> {
             last: CosxTimings::default(),
             xcache: Mutex::new(XCache::default()),
             block_group,
+            width,
             phases: Mutex::new(phases),
             sub_stats: Mutex::new(SubBatchStats::default()),
             class_stats: Mutex::new([ClassStat::default(); MAX_LTOT + 1]),
@@ -1386,15 +1404,6 @@ impl<'a> CosxK<'a> {
         Ok(x)
     }
 
-    /// Screen arguments for the A-build (`None` bounds + vacuous screen unless
-    /// `screen_thresh` is set).
-    fn screen_args(&self) -> (Option<&PairBounds>, CosxScreen) {
-        match self.cfg.screen_thresh {
-            None => (None, CosxScreen::none()),
-            Some(t) => (self.bounds.as_ref(), CosxScreen::at(t)),
-        }
-    }
-
     /// cosx_a backend: per-point dense `A^g` then a GEMV, parallel over
     /// points; each point owns one contiguous row of `G^T` `(B, nbf)`, returned
     /// transposed as a `(nbf, B)` view of the same memory (so the block GEMM
@@ -1407,17 +1416,22 @@ impl<'a> CosxK<'a> {
         acc: &BlockCounters,
     ) -> Result<Array2<f64>, FerricError> {
         let nbf = self.prep.nbasis();
-        let (bounds, screen) = self.screen_args();
         let prep = self.prep;
         let mut gt = Array2::<f64>::zeros((pts.len(), nbf));
         let rows = gt
             .as_slice_mut()
             .expect("freshly allocated standard layout");
-        rows.par_chunks_mut(nbf).enumerate().try_for_each(
-            |(g, row)| -> Result<(), FerricError> {
+        let rows: Vec<(usize, &mut [f64])> = rows.chunks_mut(nbf).enumerate().collect();
+        let wave = self.width.wave_len(COSX_WIDTH, rows.len());
+        tile_waves(
+            rows,
+            wave,
+            || (),
+            |_, (g, row)| -> Result<(), FerricError> {
                 let t0 = Instant::now();
-                let pt = engines
-                    .with(|eng| a_matrix_at_point_with(eng, prep, &pts[g], bounds, screen))?;
+                let pt = engines.with(|eng| {
+                    a_matrix_at_point_with(eng, prep, &pts[g], None, CosxScreen::none())
+                })?;
                 let t1 = Instant::now();
                 let col = pt.a.dot(&f.column(g));
                 row.copy_from_slice(col.as_slice().expect("dot result contiguous"));
@@ -1491,15 +1505,20 @@ impl<'a> CosxK<'a> {
                 (0..pts.len().div_ceil(COSX_SUB_BATCH_POINTS)).map(move |c| (b, c))
             })
             .collect();
-        let ys: Vec<SubBatchOut> = tasks
-            .par_iter()
-            .map(|&(b, c)| {
+        let mut ys: Vec<SubBatchOut> = Vec::with_capacity(tasks.len());
+        try_ordered_waves(
+            tasks.len(),
+            self.width.wave_len(COSX_WIDTH, tasks.len()),
+            || (),
+            |_, i| {
+                let (b, c) = tasks[i];
                 let pts = items[b].0;
                 let c0 = c * COSX_SUB_BATCH_POINTS;
                 let sub = &pts[c0..(c0 + COSX_SUB_BATCH_POINTS).min(pts.len())];
                 self.sub_batch(kern, scratch, sub, &f_std[b].view(), c0, acc)
-            })
-            .collect::<Result<_, _>>()?;
+            },
+            |_, y| ys.push(y),
+        )?;
         self.tstop(tok);
         if ferric_core::timing::enabled() {
             let mut st = self.sub_stats.lock().expect("sub-batch stats lock");
@@ -1723,18 +1742,16 @@ impl<'a> CosxK<'a> {
                 let mut scr = kern.scratch();
                 let mut blk = Vec::new();
                 let mut sab = Vec::new();
-                for s1 in 0..kern.nshells() {
-                    for s2 in 0..=s1 {
-                        let r = screen.as_mut().map(|sc| sc.classify(s1, s2));
-                        if r != Some(Route::F32) {
-                            continue;
-                        }
-                        let need = kern.shell_dim(s1) * kern.shell_dim(s2) * n;
-                        blk.resize(need, 0.0);
-                        sab.resize(need, 0.0);
-                        kern.pair_block_f32_bound(s1, s2, sub, &mut scr, sum, &mut blk, &mut sab)?;
-                        accumulate_pair(kern, s1, s2, n, &blk, &fabs, &mut y);
+                for (s1, s2) in Triangle::Lower.pairs(kern.nshells()) {
+                    let r = screen.as_mut().map(|sc| sc.classify(s1, s2));
+                    if r != Some(Route::F32) {
+                        continue;
                     }
+                    let need = kern.shell_dim(s1) * kern.shell_dim(s2) * n;
+                    blk.resize(need, 0.0);
+                    sab.resize(need, 0.0);
+                    kern.pair_block_f32_bound(s1, s2, sub, &mut scr, sum, &mut blk, &mut sab)?;
+                    accumulate_pair(kern, s1, s2, n, &blk, &fabs, &mut y);
                 }
                 Ok(y)
             })
@@ -2744,7 +2761,7 @@ impl Region {
     /// The tightest valid geometric bound for this region: the smaller of the
     /// ball and the box bounds, both of which hold over every point in it.
     #[inline]
-    fn bound(&self, bounds: &PairBounds, s1: usize, s2: usize) -> f64 {
+    fn bound(&self, bounds: &CoarseBounds, s1: usize, s2: usize) -> f64 {
         let sph = bounds.coarse_estimate_sphere(s1, s2, &self.centre, self.radius);
         let bx = bounds.coarse_estimate_box(s1, s2, &self.lo, &self.hi);
         sph.min(bx)
@@ -2760,7 +2777,7 @@ impl Region {
 /// is preserved by construction: every group's bound is applied only to points
 /// in that group, and the union is what survives.
 struct BatchScreen<'b> {
-    bounds: &'b PairBounds,
+    bounds: &'b CoarseBounds,
     thresh: f64,
     /// Router threshold `fp64_multiplier * thresh`; `0.0` = router off.
     tau: f64,
@@ -2874,6 +2891,12 @@ fn note_cosx_precision(f32_blocks: usize, f32_fallbacks: usize) {
     }
 }
 
+/// Whether `cfg` screens shell pairs per sub-batch (and so holds pair bounds):
+/// the md3c1e backend with a `screen_thresh`; cosx_a refuses a positive one.
+fn screens_pairs(cfg: &CosxConfig) -> bool {
+    cfg.backend == CosxBackend::Md3c1e && cfg.screen_thresh.is_some()
+}
+
 /// Refuse a router multiplier that cannot act (the repo's dead-knob rule).
 fn check_router(cfg: &CosxConfig) -> Result<(), FerricError> {
     let m = cfg.fp64_multiplier;
@@ -2917,24 +2940,30 @@ fn shell_fmax_range(kern: &Md3c1e, f: &[f64], n: usize, g0: usize, g1: usize) ->
         .collect()
 }
 
-/// Fail fast if one block's scratch does not fit the budget. The per-thread
-/// footprint is one dense `A^g` (nbf^2) for cosx_a, or `Y` + `F` sub-batch
+/// What [`WorkerWidth::run_width`] reports a collapse of, for the kernel tasks.
+const COSX_WIDTH: &str = "COSX kernel tasks";
+
+/// The grid blocks per kernel region and the kernel tasks that may run at
+/// once, or an error when one block with ONE task does not fit the budget (the
+/// verdict does not read the thread count).
+///
+/// The per-task footprint is one dense `A^g` (nbf^2) for cosx_a, or `Y` + `F` sub-batch
 /// planes (2 nbf x `COSX_SUB_BATCH_POINTS`) for md3c1e. The sparse half
 /// transform adds, at its dense worst case, two more planes (`X[A]`, `G[B]`)
 /// and two squares (`D[Λ,A]`, `D_occ`); its gathered products are bounded by
-/// the planes already counted.
+/// the planes already counted. `bounds_bytes` is what the pair screen keeps.
 fn check_budget(
     nbf: usize,
     backend: CosxBackend,
     half: CosxHalfTransform,
+    bounds_bytes: usize,
     mem_budget: usize,
-) -> Result<usize, FerricError> {
+) -> Result<(usize, WorkerWidth), FerricError> {
     let budget = if mem_budget == 0 {
         ferric_core::memory::resolve_budget_bytes(None)
     } else {
         mem_budget
     };
-    let threads = rayon::current_num_threads().max(1) + 1;
     let (n_planes, n_squares) = match half {
         CosxHalfTransform::Dense => (3usize, 5usize),
         CosxHalfTransform::Sparse { .. } => (5, 7),
@@ -2943,7 +2972,7 @@ fn check_budget(
         .saturating_mul(COSX_BLOCK_POINTS)
         .saturating_mul(nbf)
         .saturating_mul(8);
-    let per_thread = match backend {
+    let per_task = match backend {
         CosxBackend::CosxA => nbf.saturating_mul(nbf).saturating_mul(8),
         CosxBackend::Md3c1e => 2usize
             .saturating_mul(nbf)
@@ -2955,18 +2984,19 @@ fn check_budget(
         .saturating_mul(nbf)
         .saturating_mul(nbf)
         .saturating_mul(8);
-    let needed = planes
-        .saturating_add(squares)
-        .saturating_add(threads.saturating_mul(per_thread));
-    if needed > budget {
-        return Err(FerricError::General(format!(
-            "CosxK: one grid block needs {:.2} GB (nbf={nbf}, {COSX_BLOCK_POINTS} pts x {n_planes} planes + {threads} per-thread {} buffers) \
-             but the memory budget is {:.2} GB — raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB or use fewer threads",
-            needed as f64 / 1e9,
+    let resident = planes.saturating_add(squares).saturating_add(bounds_bytes);
+    let width = WorkerWidth::admit(COSX_WIDTH, resident, per_task, budget).map_err(|_| {
+        FerricError::General(format!(
+            "CosxK: one grid block needs {:.2} GB (nbf={nbf}, {COSX_BLOCK_POINTS} pts x {n_planes} planes + one {} task buffer + {:.2} GB pair bounds) \
+             but the memory budget is {:.2} GB — raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB",
+            resident.saturating_add(per_task) as f64 / 1e9,
             backend.as_str(),
+            bounds_bytes as f64 / 1e9,
             budget as f64 / 1e9
-        )));
-    }
+        ))
+    })?;
+    let threads = rayon::current_num_threads().max(1);
+    let needed = width.bytes_at(width.width.min(threads));
     // Each further block in a group holds its planes plus two nbf^2 products
     // (`S_num`'s term and `X G^T`) until the serial fold.
     let per_block = planes.saturating_add(
@@ -2976,7 +3006,7 @@ fn check_budget(
             .saturating_mul(8),
     );
     let fit = 1 + (budget - needed) / per_block.max(1);
-    let full = block_group_len(rayon::current_num_threads());
+    let full = block_group_len(threads);
     if fit == 1 && full > 1 {
         ferric_core::memory::warn_width_collapsed(
             "COSX grid-block group",
@@ -2986,7 +3016,7 @@ fn check_budget(
             "one grid block per kernel region, so at most four cores busy",
         );
     }
-    Ok(full.min(fit))
+    Ok((full.min(fit), width))
 }
 
 /// Kernel tasks wanted per rayon thread in one region: enough that the
@@ -3288,7 +3318,7 @@ mod tests {
             ferric_core::mol::Molecule::parse_xyz("2\nh2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
         let bs = ferric_core::basis::bundled("sto-3g").unwrap();
         let prep = PreparedBasis::new(&mol, &bs).unwrap();
-        let bounds = PairBounds::build(&prep).unwrap();
+        let bounds = CoarseBounds::build(&prep, false, None).unwrap();
         // A single-group screen over a small ball, built from the points whose
         // Region reproduces the old (centre, radius) pair exactly.
         let pts = [[0.0, 0.0, 0.2], [0.0, 0.0, 1.2]];
@@ -3339,7 +3369,7 @@ mod tests {
             ferric_core::mol::Molecule::parse_xyz("2\nh2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
         let bs = ferric_core::basis::bundled("sto-3g").unwrap();
         let prep = PreparedBasis::new(&mol, &bs).unwrap();
-        let bounds = PairBounds::build(&prep).unwrap();
+        let bounds = CoarseBounds::build(&prep, false, None).unwrap();
         let region = Region::of(&[[0.0, 0.0, 0.2], [0.0, 0.0, 1.2]]);
         let est = region.bound(&bounds, 1, 0);
         // Two identical regions; group 0 has p0 = 0.5 est, group 1 p1 = 3 est
@@ -3539,8 +3569,38 @@ mod tests {
     fn budget_check_errors_when_too_small_and_passes_when_ample() {
         for b in [CosxBackend::Md3c1e, CosxBackend::CosxA] {
             for h in [CosxHalfTransform::Dense, CosxHalfTransform::SPARSE_DEFAULT] {
-                assert!(check_budget(100, b, h, 1).is_err());
-                assert!(check_budget(100, b, h, usize::MAX).is_ok());
+                assert!(check_budget(100, b, h, 0, 1).is_err());
+                assert!(check_budget(100, b, h, 0, usize::MAX).is_ok());
+                // What the pair screen keeps counts against the budget.
+                assert!(check_budget(100, b, h, 1 << 30, 1 << 30).is_err());
+                assert!(check_budget(100, b, h, 0, 1 << 30).is_ok());
+            }
+        }
+    }
+
+    /// Catches: a buffer charged per thread, which refused at eight threads a
+    /// budget that ran at one. The width is a function of the budget.
+    #[test]
+    fn the_verdict_and_the_width_do_not_read_the_thread_count() {
+        let h = CosxHalfTransform::Dense;
+        for (b, one) in [
+            (CosxBackend::CosxA, 100 * 100 * 8),
+            (CosxBackend::Md3c1e, 2 * 100 * COSX_SUB_BATCH_POINTS * 8),
+        ] {
+            // Three planes and five squares.
+            let resident = (3 * COSX_BLOCK_POINTS * 100 + 5 * 100 * 100) * 8;
+            for threads in [1, 8] {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap();
+                pool.install(|| {
+                    assert!(check_budget(100, b, h, 0, resident + one - 1).is_err());
+                    for tasks in [1, 3] {
+                        let (_, w) = check_budget(100, b, h, 0, resident + tasks * one).unwrap();
+                        assert_eq!(w.width, tasks, "{threads} threads");
+                    }
+                });
             }
         }
     }
@@ -3558,13 +3618,14 @@ mod tests {
                 let (mut lo, mut hi) = (1usize, 1usize << 40);
                 while lo < hi {
                     let mid = lo + (hi - lo) / 2;
-                    if check_budget(100, b, h, mid).is_ok() {
+                    if check_budget(100, b, h, 0, mid).is_ok() {
                         hi = mid;
                     } else {
                         lo = mid + 1;
                     }
                 }
-                assert_eq!(check_budget(100, b, h, lo).ok(), Some(1));
+                let got = check_budget(100, b, h, 0, lo).expect("the least admitted budget");
+                assert_eq!((got.0, got.1.width), (1, 1));
             });
         assert!(ferric_core::memory::width_collapse_was_reported(
             "COSX grid-block group"

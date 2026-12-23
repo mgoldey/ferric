@@ -239,6 +239,13 @@ fn ch3_spin_blocked_matches_spin_orbital() {
     spin_blocked_matches_spin_orbital("CH3", CH3, 2, 0);
 }
 
+/// Two more alpha than beta electrons, so no block of one spin has the shape
+/// of the other's.
+#[test]
+fn triplet_nh_spin_blocked_matches_spin_orbital() {
+    spin_blocked_matches_spin_orbital("NH", "2\n\nN 0.0 0.0 0.0\nH 0.0 0.0 1.0362\n", 3, 0);
+}
+
 /// RHF orbitals presented as a UHF reference with identical spin sets.
 fn as_unrestricted(rhf: &ScfResult) -> ScfResult {
     let mut u = rhf.clone();

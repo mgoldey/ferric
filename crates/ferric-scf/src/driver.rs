@@ -385,6 +385,7 @@ fn rsh_exchange<'a>(
             .map(|tol| crate::fock_assembly::RshKRequest::local_share(tol, (k_mix.sr, k_mix.lr))),
         pair_thresh: config.integral_thresh,
         gc_rotation: config.gc_rotation,
+        config_budget: config.three_index_budget_bytes,
     };
     // `rsh_lr_exchange = "cosx"`: the long-range band comes from COSX on the
     // erf kernel (`crate::rsh_lr`), so its fitter is not built.
@@ -635,7 +636,7 @@ pub(crate) fn build_df_fitters<'a>(
             prep,
             jk_route.j_aux.as_ref(),
             jk_route.k_aux.as_ref(),
-            env.ooc_budget,
+            crate::fock_assembly::JkBudget::new(env.ooc_budget, config.three_index_budget_bytes),
             config.integral_thresh,
             config.resolved_ri_j_precision(
                 crate::df_j::ri_j_site(prep.nbasis(), xc_k_mix),

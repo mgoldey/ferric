@@ -15,6 +15,37 @@ the files only.
 
 ### Changed
 
+- **Closed-shell CCSD, CCD, CCSD(T) and EOM-CCSD refuse an unconverged or
+  Kohn-Sham reference.** They drop the `f_ia` terms, so an SCF that stopped at
+  `max_iter` gave a correlation energy on non-stationary orbitals and the CLI
+  exited successfully; UCCSD already refused it. They now return the
+  `ScfConvergence` error (the CLI prints `SCF did not converge` and exits
+  non-zero), and a Kohn-Sham result passed from the Rust API is an error as
+  for UCCSD (the spin-orbital `ccsd` and `ccsd_t` included). The same
+  unconverged-reference refusal now applies to closed-shell LinLCCD (RI, spin-
+  orbital, amplitude-threshold and DLPNO-hh routes; the exact-integral route
+  already refused), ADC(2), ADC(3) and the FNO truncation, which printed an energy on
+  an unconverged SCF without a warning; Python already refused it through
+  `into_converged`. LinLCCD still takes a Kohn-Sham reference. The DLPNO-CCSD
+  and DLPNO-CCSD(T) modules have no driver that takes an SCF result.
+- **`run_rs_mp2_rpa` refuses a scalar for the other attenuator.** `omega` with
+  `attenuator="terf"`, and `r0` or `terf_omega` with `"erf"`, are a
+  `ValueError` as the list forms already were; they used to be ignored and
+  returned the energy of the default split.
+- **MPI: a failing rank no longer strands the others.** An error while one
+  rank builds the f32 RI-J tensor (`DfJ::new_with_precision_on`) and a stack
+  charge or projection refused on one rank in `run_g0w0_mpi` now go through
+  the agreement the other ranks enter, so every rank returns an error. Neither
+  of these two MPI fixes has a fault-injection test: no fault site sits inside
+  the f32 build or the GW stack charge and projection.
+
+- **MP2 on a ROHF reference includes the singles energy.** `u_ri_mp2`,
+  `attenuated_ri_mp2`, `scs_mp2`, `scs_mp2_2terfc` and `u_att_mp2_vv10` on a
+  ROHF result add `Σ f_ia² / (ε_i − ε_a)` to `total_energy` and report it as
+  `e_singles`; `mp2_corr` stays the doubles. UHF and RHF totals are unchanged.
+  `u_mp2_double_hybrid` refuses ROKS and ROHF orbitals, and the RI-MP2
+  gradients refuse Kohn-Sham and semicanonicalized ROHF references.
+
 - **Exact closed-shell J/K defaults to fused LinK.** With `k_builder`
   unset, an RHF/RKS solve on the exact four-centre route (no RI-J/RI-K,
   Coulomb operator, global hybrid or HF) builds J and K with LinK's fused
@@ -37,6 +68,13 @@ the files only.
   (H2O)8 / def2-SVP (16%) now runs direct, 7.5 s to 5.0 s.
 
 ### Added
+
+- **ROHF-MP2 from the CLI and Python.** `[mp2] reference = "rohf"` and
+  `run_rimp2(reference="rohf")` run open-shell `rimp2` energies on ROHF
+  orbitals; the block `ferric.singles_energy` gives one spin's singles term.
+- **Open-shell SCS-MP2 gradient.** `scs-mp2` takes `task = "optimize"` and
+  `"frequencies"` at `multiplicity > 1` on a UHF reference, as does
+  `run_optimize` / `run_frequencies(method="scs-mp2")`.
 
 - **Local RI-K, opt-in, with a stated error bound (`[scf] ri_k_local`).**
   Set to a tolerance in Hartree (`(0, 1e-2]`; library
@@ -451,6 +489,56 @@ the files only.
 
 ### Fixed
 
+- **A failed write of a scratch file stops the run.** An error while the
+  written pages of a disk-backed tensor went to disk (a full disk, an I/O
+  error) was ignored, and the lost rows then read back as zeros, so the run
+  went on with a wrong tensor. The first such error is now kept and returned by
+  every later read and write of that file and by the call that ends its write
+  phase. Linux only: elsewhere the pages are not written back explicitly.
+
+- **RI-K with nearby auxiliary fits (`[scf] ri_k_local_aux`): tight memory no
+  longer changes the fit in open-shell runs.** Making room for one spin's
+  metric factors threw away the other spin's fitting domains too, and the next
+  build chose new ones from the density of that iteration. Only the factors go
+  now. The option is off by default.
+- **GW with a frozen core on Kohn–Sham orbitals.** The shift Σx − v_xc took
+  the exchange self-energy Σx from the active orbitals only and v_xc from the
+  whole density, so the exchange with the core was missing. G0W0, evGW₀, evGW
+  and COHSEX quasiparticle energies with `frozen_core > 0` on a DFT reference
+  (closed shell, open shell and MPI) were too high: in the references for
+  cc-pVDZ with the O 1s frozen, by 0.73 eV on the HOMO and 0.39 eV on the LUMO
+  of water with G0W0@PBE, 0.76 and 0.36 eV with G0W0@PBE0, and by 0.70 eV on
+  the α HOMO of OH with U-G0W0@UKS/PBE. Recompute such numbers. Results on
+  Hartree–Fock orbitals, which have no such shift, and all-electron results
+  were right and do not change. Σx now sums every occupied orbital; the core
+  stays frozen in the polarizability, W and Σc.
+- **Reported Σx with a frozen core.** `GwResult.sigma_x`, `UGwResult.sigma_x_a`
+  and `sigma_x_b`, and the Σx column of the CLI table now include the exchange
+  with the frozen orbitals on every reference, Hartree–Fock too, where they
+  held the active orbitals' part (0.030 Ha short on the HOMO of water /
+  cc-pVDZ). In Rust, `sigma_x_diag` returns a `Result` and refuses a tensor
+  from `build_full_b` with a frozen core; use `build_window_b`.
+- **BSE with a frozen core.** `run_bse_tda`, `run_bse_full` and the CLI
+  `"bse-tda"` kind stopped with "qp_mos index 0 is in the frozen-core block"
+  whenever `frozen_core > 0`; they now run, with `xc=` as well. The frozen
+  orbitals are absent from W, from the self-energy sum and from the `(ia)`
+  space, and get no quasiparticle energy: `BseResult.eps_qp[p]` is orbital
+  `frozen_core + p`. Compared with an independent numpy BSE for water /
+  cc-pVDZ with the O 1s frozen, TDA and full, on HF and PBE orbitals. In Rust
+  a `PdepRpaConfig::frozen_core` that differs from the BSE's is refused.
+- **Local correlation on π systems: Boys localization no longer stops at 200
+  sweeps.** Local MP2, OP-MP3, dRPA and LinLCCD failed with "Boys
+  localization did not converge in 200 sweeps" when a soft direction made the
+  Jacobi sweeps creep (valence virtuals of the pyrazine dimer, aug-cc-pVDZ).
+  Runs that miss the sweep limit are now finished by the second-order solver
+  the λ-Boys occupieds use, and the result is checked to be a maximum. Runs
+  whose sweeps converge are unchanged bit for bit. The Boys-screened RPA
+  intermediates use the same solver, and Python has it as
+  `boys_localize_with`.
+- **Local correlation runs on ECP basis sets.** Local MP2, OP-MP3, LinLCCD
+  and dRPA refused atoms with an effective core potential; the minimal basis
+  behind their valence virtuals now leaves out the core the potential
+  replaces (elements up to Xe).
 - **Calculations in several Python threads no longer hang or crash.** At
   the default BLAS settings two calculations running at once could wait for
   ever, or crash, in OpenBLAS's worker pool: ferric stopped the pool after

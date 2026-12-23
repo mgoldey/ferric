@@ -66,6 +66,9 @@
 //!   attaches; the measured record (C16/erfc/ε=1e-3 crossover, aux-domain
 //!   saturation) is in `wiki/amplitude-threshold-lmp2.md` §§23–26.
 
+use ferric_core::layout::{
+    rows_as_points, spatial_order, submatrix, CurveFrame, IndexRuns, Permutation, DEFAULT_CELL_BOHR,
+};
 use ferric_scf::PreparedAux;
 use ndarray::{s, Array2, ArrayView2, Axis};
 use std::collections::HashMap;
@@ -82,7 +85,7 @@ use ferric_scf::result::ScfResult;
 use crate::boys::boys_localize_checked;
 use crate::ragged::{
     check_swap_closed, lanczos_kappa, matvec_indexed, matvec_planned, pair_blocks_screened,
-    solve_ragged_budgeted_steered, BudgetedSolve, MatvecPath, PairBlock, Ragged, SolvePlan,
+    solve_ragged_stored_steered, BudgetedSolve, MatvecPath, PairBlock, Ragged, SolvePlan,
 };
 use crate::rimp2::{
     active_occ, eri3_budget_bytes, eri3_mo_ov_blocked, metric_inverse_sqrt, ri_mp2, RiMp2Config,
@@ -704,6 +707,47 @@ pub struct VvHv {
     pub n_hard: usize,
 }
 
+impl VvHv {
+    /// The same orbitals with the valence and the hard block each ordered
+    /// along the spatial curve of `mol` ([`spatial_order`] of the dipole
+    /// centroids), valence still first. A pair's virtual domain is then few
+    /// long index runs, which is what the PCG gathers copy
+    /// ([`crate::ragged::gather_into`]).
+    ///
+    /// A relabelling only: no element, domain or energy depends on the order
+    /// beyond summation round-off. The blocks are sorted apart because their
+    /// domains have different radii, so mixing them would cut the runs.
+    pub fn sorted(self, mol: &Molecule, obs: &PreparedBasis) -> Result<Self, FerricError> {
+        let nv = self.c_vloc.ncols();
+        let mut centers = Array2::<f64>::zeros((nv, 3));
+        for (x, dm) in dipole(obs, [0.0; 3])?.iter().enumerate() {
+            for (a, v) in column_expectations(dm, &self.c_vloc)
+                .into_iter()
+                .enumerate()
+            {
+                centers[(a, x)] = v;
+            }
+        }
+        let centers = rows_as_points(centers.view());
+        let atoms: Vec<[f64; 3]> = mol.atoms.iter().map(|a| [a.x, a.y, a.zpos]).collect();
+        let frame = CurveFrame::around(&atoms, DEFAULT_CELL_BOHR)?;
+        let (valence, hard) = centers.split_at(self.n_valence);
+        let mut order = spatial_order(valence, &frame).order();
+        order.extend(
+            spatial_order(hard, &frame)
+                .order()
+                .into_iter()
+                .map(|k| self.n_valence + k),
+        );
+        let sorted = Permutation::from_order(order)?.gather_axis(self.c_vloc.view(), Axis(1));
+        Ok(Self {
+            c_vloc: sorted.as_standard_layout().into_owned(),
+            n_valence: self.n_valence,
+            n_hard: self.n_hard,
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // small dense-linear-algebra helpers (nao-scale eigh via ndarray-linalg)
 // ---------------------------------------------------------------------------
@@ -839,32 +883,103 @@ pub fn pivoted_cholesky_order(m: &Array2<f64>, rank: usize) -> Result<Vec<usize>
 // projected-minimal cross overlap via a combined basis
 // ---------------------------------------------------------------------------
 
-/// Refuse a molecule with ECP-substituted atoms. The valence-virtual count is
-/// `n_min − n_occ` with STO-3G, an ALL-ELECTRON minimal basis, while `n_occ`
-/// excludes the ECP core, so the count is wrong on such atoms (HI in
-/// aug-cc-pVDZ-PP: 28 STO-3G functions − 13 occupied = 15, which counts the
-/// ECP core's functions as valence virtuals). STO-3G stopped at Ar until PR #596, so
-/// these molecules used to fail here on a missing element; they still fail,
-/// now with the reason.
-fn refuse_ecp_atoms(mol: &Molecule, obs_bs: &BasisSet) -> Result<(), FerricError> {
-    let ecp_atom = mol
-        .atoms
+/// Closed s, p and d subshells of the core an ECP of `n_core` electrons
+/// replaces, or `None` for a count that is not one of these cores. Every core
+/// an element up to Xe (the end of STO-3G) can have is listed: He, Ne, Ar,
+/// Ar 3d¹⁰, Kr, Kr 4d¹⁰.
+fn ecp_core_subshells(n_core: i32) -> Option<[usize; 3]> {
+    Some(match n_core {
+        0 => [0, 0, 0],
+        2 => [1, 0, 0],
+        10 => [2, 1, 0],
+        18 => [3, 2, 0],
+        28 => [3, 2, 1],
+        36 => [4, 3, 1],
+        46 => [4, 3, 2],
+        _ => return None,
+    })
+}
+
+/// The STO-3G shells of element `z` without the core subshells the ECP of
+/// `obs_bs` replaces (all of them when it has no ECP for `z`).
+///
+/// # Why the valence-virtual count is then right
+///
+/// The all-electron minimal basis has one function per occupied or valence
+/// atomic orbital, `n_min = Σ_A (n_core,A + n_val,A)`, and the all-electron
+/// occupied space holds every core orbital, `n_occ = n_core + n_occ,val`. The
+/// valence virtuals are the difference `n_min − n_occ = n_val − n_occ,val`:
+/// the core cancels. An ECP of `n_core` electrons on atom A takes
+/// `n_core/2` orbitals out of `n_occ` (`Molecule::nelec` counts what is
+/// left), so the same `n_core/2` functions have to leave `n_min` for the
+/// cancellation to hold. They are the core's closed subshells: the lowest
+/// `n` of each `l` ([`ecp_core_subshells`]; `Σ_l (2l+1) n_l = n_core/2`).
+/// Left in, they would each add a spurious valence virtual: HI with a
+/// 28-electron ECP gives 28 − 13 = 15 instead of 14 − 13 = 1, the σ*.
+///
+/// STO-3G has one contracted shell per subshell, and within one `l` its
+/// largest exponent falls as `n` rises (checked for every element, H to Xe),
+/// so the core shells of an `l` are its tightest ones.
+///
+/// The choice is per element, so a ghost of an ECP element carries the same
+/// functions as the real atom, as a counterpoise calculation needs.
+fn minimal_valence_shells(
+    z: i32,
+    shells: &[ferric_core::basis::Shell],
+    obs_bs: &BasisSet,
+) -> Result<Vec<ferric_core::basis::Shell>, FerricError> {
+    let n_core = obs_bs.ecp_for_element(z).map_or(0, |e| e.n_core);
+    let core = ecp_core_subshells(n_core).ok_or_else(|| {
+        FerricError::Basis(format!(
+            "lmp2_amplitude: the ECP of basis {:?} replaces {n_core} electrons of Z={z}, \
+             which is not a closed-subshell core this code knows; the valence virtuals \
+             cannot be counted. Use the exact (non-local) method",
+            obs_bs.name
+        ))
+    })?;
+    let tightest =
+        |sh: &ferric_core::basis::Shell| sh.exponents.iter().fold(0.0f64, |m, &e| m.max(e));
+    let kept: Vec<_> = shells
         .iter()
-        .find(|a| !a.ghost && (a.n_core_ecp > 0 || obs_bs.ecp_for_element(a.z).is_some()));
-    match ecp_atom {
-        None => Ok(()),
-        Some(a) => Err(FerricError::Basis(format!(
-            "lmp2_amplitude: the VV-HV localized virtuals project an all-electron \
-             STO-3G minimal basis and cannot count valence virtuals on ECP atoms \
-             ({} carries an ECP in basis {:?}); use an all-electron basis or the \
-             exact (non-local) method",
-            a.symbol, obs_bs.name
-        ))),
+        .filter(|sh| {
+            // its place among the shells of the same l, tightest first
+            let rank = shells
+                .iter()
+                .filter(|o| o.l == sh.l && tightest(o) > tightest(sh))
+                .count();
+            rank >= core.get(sh.l as usize).copied().unwrap_or(0)
+        })
+        .cloned()
+        .collect();
+    let dropped = shells.len() - kept.len();
+    if dropped != core.iter().sum::<usize>() {
+        return Err(FerricError::Basis(format!(
+            "lmp2_amplitude: STO-3G has no shell for part of the {n_core}-electron core of Z={z}"
+        )));
     }
+    Ok(kept)
+}
+
+/// Refuse a molecule whose electron count does not match the ECPs of its
+/// basis (`Molecule::apply_ecp` not called, or called with another basis):
+/// the occupied count, and with it the valence-virtual count, would be wrong.
+fn check_ecp_applied(mol: &Molecule, obs_bs: &BasisSet) -> Result<(), FerricError> {
+    for a in mol.atoms.iter().filter(|a| !a.ghost) {
+        let n_core = obs_bs.ecp_for_element(a.z).map_or(0, |e| e.n_core);
+        if a.n_core_ecp != n_core {
+            return Err(FerricError::Basis(format!(
+                "lmp2_amplitude: {} has {} core electrons replaced by an ECP but basis {:?} \
+                 replaces {n_core}; call Molecule::apply_ecp with this basis",
+                a.symbol, a.n_core_ecp, obs_bs.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Overlap block ⟨obs AO | minimal AO⟩ computed by preparing ONE combined
-/// basis (obs shells then STO-3G shells per element) and slicing the full
+/// basis (obs shells then the [`minimal_valence_shells`] of STO-3G per
+/// element) and slicing the full
 /// overlap — ferric has no cross-basis 1e path, and per-atom shell order
 /// follows the merged `Vec<Shell>` order (basis_bridge walks
 /// `bs.for_element` per atom), so membership is reconstructible exactly.
@@ -883,7 +998,7 @@ pub(crate) fn cross_overlap_with_minimal_atoms(
     obs: &PreparedBasis,
     obs_bs: &BasisSet,
 ) -> Result<(Array2<f64>, usize, Vec<usize>), FerricError> {
-    refuse_ecp_atoms(mol, obs_bs)?;
+    check_ecp_applied(mol, obs_bs)?;
     let min_bs = ferric_core::basis::bundled("sto-3g")
         .map_err(|e| FerricError::General(format!("lmp2_amplitude: bundled sto-3g: {e}")))?;
     let mut merged: HashMap<i32, Vec<ferric_core::basis::Shell>> = HashMap::new();
@@ -900,7 +1015,7 @@ pub(crate) fn cross_overlap_with_minimal_atoms(
             .for_element(z)
             .ok_or_else(|| FerricError::Basis(format!("no sto-3g shells for Z={z}")))?;
         let mut v: Vec<ferric_core::basis::Shell> = o.to_vec();
-        v.extend(m.iter().cloned());
+        v.extend(minimal_valence_shells(z, m, obs_bs)?);
         n_obs_shells.insert(z, o.len());
         merged.insert(z, v);
     }
@@ -948,18 +1063,6 @@ pub(crate) fn cross_overlap_with_minimal_atoms(
         }
     }
     Ok((s_x, nmin, min_atom))
-}
-
-/// Per-AO parent-atom map for the orbital basis.
-pub(crate) fn ao_to_atom(prep: &PreparedBasis) -> Vec<usize> {
-    let mut out = vec![0usize; prep.nbasis()];
-    for (sh, &ai) in prep.shell_to_atom().iter().enumerate() {
-        let off = prep.shell_offsets()[sh];
-        for f in 0..prep.shell_dims()[sh] {
-            out[off + f] = ai;
-        }
-    }
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1021,6 +1124,32 @@ pub(crate) fn build_vvhv_traced_dense(
     build_vvhv_traced(mol, obs, obs_bs, rhf, rhf.fock_r(), solve_spd)
 }
 
+/// The orthonormal valence virtuals before their Boys localization,
+/// (nao, `n_min − n_occ`): the STO-3G functions projected into the working
+/// basis (`S⁻¹ S_x`), minus the span of all occupieds `c_occ`, canonically
+/// orthonormalized in the overlap `s`.
+fn valence_virtual_start(
+    (mol, obs, obs_bs): (&Molecule, &PreparedBasis, &BasisSet),
+    c_occ: &Array2<f64>,
+    s: &Array2<f64>,
+    solve: SpdSolve,
+) -> Result<Array2<f64>, FerricError> {
+    let nocc_total = c_occ.ncols();
+    let (s_x, nmin) = cross_overlap_with_minimal(mol, obs, obs_bs)?;
+    let t = solve(s, &s_x)?; // S⁻¹ S_x : projected minimal in obs AO space
+    let q_occ = c_occ.dot(&c_occ.t().dot(s));
+    let tv = &t - &q_occ.dot(&t);
+    let n_l = nmin.checked_sub(nocc_total).ok_or_else(|| {
+        FerricError::General(format!(
+            "lmp2_amplitude: minimal basis ({nmin}) smaller than nocc ({nocc_total})"
+        ))
+    })?;
+    if n_l == 0 {
+        return Ok(Array2::<f64>::zeros((s.nrows(), 0)));
+    }
+    canonical_orth(&tv, s, n_l)
+}
+
 fn build_vvhv_traced(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -1035,18 +1164,10 @@ fn build_vvhv_traced(
     let c_occ_all = rhf.mos_r().slice(s![.., ..nocc_total]).to_owned();
 
     // valence virtuals: projected STO-3G minus the occupied span
-    let (s_x, nmin) = cross_overlap_with_minimal(mol, obs, obs_bs)?;
-    let t = solve(&s, &s_x)?; // S⁻¹ S_x : projected minimal in obs AO space
-    let q_occ = c_occ_all.dot(&c_occ_all.t().dot(&s));
-    let tv = &t - &q_occ.dot(&t);
-    let n_l = nmin.checked_sub(nocc_total).ok_or_else(|| {
-        FerricError::General(format!(
-            "lmp2_amplitude: minimal basis ({nmin}) smaller than nocc ({nocc_total})"
-        ))
-    })?;
+    let cl = valence_virtual_start((mol, obs, obs_bs), &c_occ_all, &s, solve)?;
+    let n_l = cl.ncols();
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
     let c_l = if n_l > 0 {
-        let cl = canonical_orth(&tv, &s, n_l)?;
         boys_localize_checked(&cl, &dip, LMP2_BOYS_MAX_SWEEPS)
             .map_err(|e| boys_error("valence virtuals", e))?
             .c_loc
@@ -1076,7 +1197,7 @@ fn build_vvhv_traced(
         }
         let mut xn = Array2::<f64>::zeros((nao, keep_cols.len()));
         let mut parents = Vec::with_capacity(keep_cols.len());
-        let a2a = ao_to_atom(obs);
+        let a2a = obs.ao_to_atom();
         for (k, &(c, nrm)) in keep_cols.iter().enumerate() {
             xn.column_mut(k).assign(&(x.column(c).mapv(|v| v / nrm)));
             parents.push(a2a[c]);
@@ -1318,7 +1439,7 @@ pub fn amplitude_lmp2(
 /// ([`crate::local_memory::local_memory_check`]). In core it runs on the
 /// global RI factor (with per-pair domain fits when `fit_radius_bohr` is
 /// set, which form no global whitened copy); at ε = 0 the PCG holds its
-/// [`crate::ragged::PCG_RESIDENT_VECTORS`] amplitude vectors beside the full
+/// [`crate::ragged::pcg_least_vectors`] amplitude vectors beside the full
 /// pair space, while the gather plan is optional (the plan-free matvec is
 /// the smallest tier). At ε > 0 the ragged sets scale with the pattern and
 /// the integral-direct strips with the locality maps; both are charged when
@@ -1384,7 +1505,7 @@ impl crate::local_memory::LocalMemoryModel for LocalMp2Memory {
         let amplitudes = (s.no * s.no).saturating_mul(s.nv * s.nv);
         plan.reserve(
             "exact PCG amplitude vectors",
-            crate::ragged::PCG_RESIDENT_VECTORS.saturating_mul(amplitudes),
+            crate::ragged::pcg_least_vectors(false).saturating_mul(amplitudes),
             ferric_core::memory::plan::Lifetime::Transient,
         );
         if self.mask_certificate {
@@ -1563,7 +1684,8 @@ pub fn checked_vvhv_with(
 /// pseudo-canonicalizes the hard virtuals supplied by the caller
 /// ([`build_vvhv_with_fock`], [`crate::vvhv_local::build_vvhv_local_with_fock`]):
 /// the seam for a reference whose Fock operator is not `rhf.fock_r()`.
-/// The construction check is the same.
+/// The construction check is the same. The virtuals come back in the order of
+/// [`VvHv::sorted`], here for every local method at once.
 pub fn checked_vvhv_with_fock(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -1594,6 +1716,7 @@ pub fn checked_vvhv_with_fock(
             (loc.vv, report)
         }
     };
+    let vv = vv.sorted(mol, obs)?;
     let nocc_total = (mol.nelec() as usize) / 2;
     verify_vvhv(obs, rhf, nocc_total, &vv.c_vloc, full, who)?;
     Ok((vv, t0.elapsed().as_secs_f64(), report))
@@ -1787,7 +1910,7 @@ pub(crate) const LMP2_BOYS_MAX_SWEEPS: usize = 200;
 /// unchanged, but every locality map (pair gate, aux/virtual domains, AO
 /// supports, integral batches) is built from their centroids and supports,
 /// so a localization stopped short silently changes the truncation.
-fn boys_error(what: &str, e: FerricError) -> FerricError {
+pub(crate) fn boys_error(what: &str, e: FerricError) -> FerricError {
     FerricError::Convergence(format!("amplitude LMP2 ({what}): {e}"))
 }
 
@@ -1967,7 +2090,7 @@ pub fn assemble_localized(
             let btilde = vis.dot(&lb.b_flat); // (naux, no*nv)
             btilde.t().dot(&btilde) // (no*nv, no*nv)
         }
-        Some(r) => domain_fit_j(&lb.b_flat, &lb.v2c, mol, dfbs, &lb.occ_centers, no, nv, r)?,
+        Some(r) => DomainFit::new(&lb, mol, dfbs, r).dense()?,
     };
     Ok(LocalizedProblem {
         j_dense,
@@ -1982,97 +2105,87 @@ pub fn assemble_localized(
     })
 }
 
+/// Position of each function's parent atom (`mol` positions), Bohr.
+fn function_points(mol: &Molecule, prep: &PreparedBasis) -> Vec<[f64; 3]> {
+    prep.ao_to_atom()
+        .into_iter()
+        .map(|ai| {
+            let at = &mol.atoms[ai];
+            [at.x, at.y, at.zpos]
+        })
+        .collect()
+}
+
 /// Per-pair domain-local same-kernel RI fit: J_ij = A_{i,D} V_DD⁻¹ A_{j,D}
 /// with D = aux functions within `radius` Bohr of either pair centroid.
 /// With one shared domain and the same-kernel metric the Dunlap robust
 /// correction cancels identically (first-order fit error is zero by
 /// construction) — the formulation the ferric domain-fitting lane validated.
-#[allow(clippy::too_many_arguments)]
-fn domain_fit_j(
-    b_flat: &Array2<f64>, // (naux, no*nv), UNWHITENED (P|ia)
-    v: &Array2<f64>,
-    mol: &Molecule,
-    dfbs: &PreparedBasis,
-    occ_centers: &Array2<f64>,
-    no: usize,
+struct DomainFit<'a> {
+    /// (naux, no*nv), UNWHITENED (P|ia).
+    b_flat: &'a Array2<f64>,
+    v: &'a Array2<f64>,
     nv: usize,
     radius: f64,
-) -> Result<Array2<f64>, FerricError> {
-    let naux = b_flat.nrows();
-    // aux function -> parent atom position
-    let aux_atom = ao_to_atom(dfbs);
-    let mut aux_xyz = Array2::<f64>::zeros((naux, 3));
-    for (p, &ai) in aux_atom.iter().enumerate() {
-        let at = &mol.atoms[ai];
-        aux_xyz[(p, 0)] = at.x;
-        aux_xyz[(p, 1)] = at.y;
-        aux_xyz[(p, 2)] = at.zpos;
+    /// Per occupied: the aux functions within `radius` of its centroid.
+    aux_of: Vec<IndexRuns>,
+}
+
+impl<'a> DomainFit<'a> {
+    fn new(lb: &'a LocalizedBasis, mol: &Molecule, dfbs: &PreparedBasis, radius: f64) -> Self {
+        let aux = function_points(mol, dfbs);
+        let aux_of = rows_as_points(lb.occ_centers.view())
+            .into_iter()
+            .map(|c| IndexRuns::within(&aux, c, radius))
+            .collect();
+        Self {
+            b_flat: &lb.b_flat,
+            v: &lb.v2c,
+            nv: lb.nv,
+            radius,
+            aux_of,
+        }
     }
-    let r2 = radius * radius;
-    let mut j_dense = Array2::<f64>::zeros((no * nv, no * nv));
-    for i in 0..no {
-        for j in i..no {
-            let blk = domain_fit_pair(b_flat, v, &aux_xyz, occ_centers, i, j, nv, r2, radius)?;
-            for a in 0..nv {
-                for b in 0..nv {
-                    j_dense[(i * nv + a, j * nv + b)] = blk[(a, b)];
-                    j_dense[(j * nv + b, i * nv + a)] = blk[(a, b)];
+
+    /// One pair's fit block J_ij (nv, nv).
+    fn pair(&self, i: usize, j: usize) -> Result<Array2<f64>, FerricError> {
+        use ndarray_linalg::InverseC;
+        let dom = self.aux_of[i].union(&self.aux_of[j]);
+        if dom.is_empty() {
+            return Err(FerricError::General(format!(
+                "lmp2_amplitude: empty aux domain for pair ({i},{j}) at radius {} Bohr",
+                self.radius
+            )));
+        }
+        // SPD same-kernel metric: Cholesky-based inverse (faster + tighter than LU)
+        let vdd_inv = submatrix(self.v.view(), &dom, &dom).invc().map_err(|e| {
+            FerricError::General(format!("lmp2_amplitude V_DD Cholesky inverse: {e}"))
+        })?;
+        let nv = self.nv;
+        let rows_of = |k: usize| {
+            let bk = self.b_flat.slice(s![.., k * nv..(k + 1) * nv]);
+            submatrix(bk, &dom, &IndexRuns::full(nv))
+        };
+        Ok(rows_of(i).t().dot(&vdd_inv.dot(&rows_of(j))))
+    }
+
+    /// Every pair's block, as the dense (no*nv, no*nv) matrix.
+    fn dense(&self) -> Result<Array2<f64>, FerricError> {
+        let (no, nv) = (self.aux_of.len(), self.nv);
+        let mut j_dense = Array2::<f64>::zeros((no * nv, no * nv));
+        for i in 0..no {
+            for j in i..no {
+                let blk = self.pair(i, j)?;
+                for a in 0..nv {
+                    for b in 0..nv {
+                        j_dense[(i * nv + a, j * nv + b)] = blk[(a, b)];
+                        j_dense[(j * nv + b, i * nv + a)] = blk[(a, b)];
+                    }
                 }
             }
         }
+        Ok(j_dense)
     }
-    Ok(j_dense)
-}
-
-/// One pair's domain-local same-kernel fit block J_ij (nv, nv) — see
-/// [`domain_fit_j`] for the formulation notes.
-#[allow(clippy::too_many_arguments)]
-fn domain_fit_pair(
-    b_flat: &Array2<f64>,
-    v: &Array2<f64>,
-    aux_xyz: &Array2<f64>,
-    occ_centers: &Array2<f64>,
-    i: usize,
-    j: usize,
-    nv: usize,
-    r2: f64,
-    radius: f64,
-) -> Result<Array2<f64>, FerricError> {
-    use ndarray_linalg::InverseC;
-    let naux = b_flat.nrows();
-    let dist2 = |p: usize, k: usize| -> f64 {
-        (0..3)
-            .map(|x| (aux_xyz[(p, x)] - occ_centers[(k, x)]).powi(2))
-            .sum()
-    };
-    let dom: Vec<usize> = (0..naux)
-        .filter(|&p| dist2(p, i) <= r2 || dist2(p, j) <= r2)
-        .collect();
-    if dom.is_empty() {
-        return Err(FerricError::General(format!(
-            "lmp2_amplitude: empty aux domain for pair ({i},{j}) at radius {radius} Bohr"
-        )));
-    }
-    let d = dom.len();
-    let mut vdd = Array2::<f64>::zeros((d, d));
-    for (r_, &pp) in dom.iter().enumerate() {
-        for (c_, &qq) in dom.iter().enumerate() {
-            vdd[(r_, c_)] = v[(pp, qq)];
-        }
-    }
-    // SPD same-kernel metric: Cholesky-based inverse (faster + tighter than LU)
-    let vdd_inv = vdd
-        .invc()
-        .map_err(|e| FerricError::General(format!("lmp2_amplitude V_DD Cholesky inverse: {e}")))?;
-    let mut a_i = Array2::<f64>::zeros((d, nv));
-    let mut a_j = Array2::<f64>::zeros((d, nv));
-    for (r_, &pp) in dom.iter().enumerate() {
-        for a in 0..nv {
-            a_i[(r_, a)] = b_flat[(pp, i * nv + a)];
-            a_j[(r_, a)] = b_flat[(pp, j * nv + a)];
-        }
-    }
-    Ok(a_i.t().dot(&vdd_inv.dot(&a_j)))
 }
 
 /// The integral-free R⁻⁶ pair gate (paper's linked gate): returns the
@@ -2396,7 +2509,7 @@ pub fn solve_under_rtol_policy(
         } => (start, CgRtolSource::Strict, Some((floor, target_ha))),
     };
     let (mut rtol_used, mut tightened) = (start, false);
-    let b = solve_ragged_budgeted_steered(
+    let b = solve_ragged_stored_steered(
         rg,
         f_oo,
         start,
@@ -2410,7 +2523,7 @@ pub fn solve_under_rtol_policy(
             tightened = true;
             Some(next)
         },
-    );
+    )?;
     let (e_hylleraas, r_true) = hylleraas_energy_and_residual(rg, f_oo, b.plan(), &b.solve.t)?;
     let true_relres = if rhs_norm > 0.0 {
         r_true / rhs_norm
@@ -2552,7 +2665,11 @@ fn incore_candidates(
 /// [`metric_inverse_sqrt`] picks for `op`: for the Cholesky operators by one
 /// triangular solve ([`crate::rimp2::cholesky_whiten`], no explicit `L⁻¹`
 /// and half the flops of the GEMM), else the symmetric eigh factor (erf).
-fn whiten_b(v2c: &Array2<f64>, b: &Array2<f64>, op: Operator) -> Result<Array2<f64>, FerricError> {
+pub(crate) fn whiten_b(
+    v2c: &Array2<f64>,
+    b: &Array2<f64>,
+    op: Operator,
+) -> Result<Array2<f64>, FerricError> {
     use ferric_integrals::operator::OperatorKind;
     match op.kind {
         OperatorKind::ErfCoulomb | OperatorKind::Terf => Ok(metric_inverse_sqrt(v2c, op)?.dot(b)),
@@ -2573,12 +2690,26 @@ struct PairMaskCtx<'a> {
 }
 
 /// Where one pair's integrals come from.
-enum PairGram<'a> {
+pub(crate) enum PairGram<'a> {
     /// The scaled square `scale·(B̃_iᵀB̃_j)[a, b]` over every virtual.
     Square(ArrayView2<'a, f64>),
     /// The unscaled whitened factor columns `B̃_i`, `B̃_j` (rows = the aux
     /// functions used); the products are formed on the candidate subset.
     Factors(ArrayView2<'a, f64>, ArrayView2<'a, f64>),
+}
+
+impl PairGram<'_> {
+    /// The scaled block on `cand × cand`.
+    pub(crate) fn on_candidates(&self, cand: &[usize], scale: f64) -> Array2<f64> {
+        match self {
+            PairGram::Square(g) => g.select(Axis(0), cand).select(Axis(1), cand),
+            PairGram::Factors(bi, bj) => scaled_tdot(
+                bi.select(Axis(1), cand).view(),
+                bj.select(Axis(1), cand).view(),
+                scale,
+            ),
+        }
+    }
 }
 
 /// `scale · aᵀ b`.
@@ -2637,14 +2768,7 @@ fn pair_blocks_of(
             c.eps,
         );
     }
-    let g = match gram {
-        PairGram::Square(g) => g.select(Axis(0), cand).select(Axis(1), cand),
-        PairGram::Factors(bi, bj) => scaled_tdot(
-            bi.select(Axis(1), cand).view(),
-            bj.select(Axis(1), cand).view(),
-            sc,
-        ),
-    };
+    let g = gram.on_candidates(cand, sc);
     pair_blocks_screened(i, j, &g, cand, nv, c.f_vv, c.fo, c.fv, c.eps, c.fock_screen)
 }
 
@@ -2655,6 +2779,64 @@ fn pair_blocks_of(
 fn gram_partner_block(nv: usize) -> usize {
     const WIDE_GRAM_BYTES: usize = 32 << 20;
     (WIDE_GRAM_BYTES / (8 * nv * nv).max(1)).clamp(1, 32)
+}
+
+/// The tasks of [`with_pair_grams`]: `unique` (sorted by `i`) cut into runs of
+/// one occupied `i` and at most [`gram_partner_block`] partners. A function of
+/// the problem only.
+pub(crate) fn gram_tasks(unique: &[(usize, usize)], nv: usize) -> Vec<&[(usize, usize)]> {
+    let mut tasks = Vec::new();
+    let mut start = 0;
+    while start < unique.len() {
+        let i = unique[start].0;
+        let len = unique[start..].iter().take_while(|p| p.0 == i).count();
+        tasks.extend(unique[start..start + len].chunks(gram_partner_block(nv)));
+        start += len;
+    }
+    tasks
+}
+
+/// `f((i, j), candidates, gram)` for every pair of one [`gram_tasks`] task, in
+/// order, with the integrals of the dressed factor `bt` `(naux, no·nv)`.
+///
+/// The square blocks of the task's occupied `i` are formed by ONE wide
+/// product `B̃_iᵀ [B̃_j …]` over its partners and sliced per pair, instead of a
+/// gathered GEMM per pair. A partner whose candidate set is under half the
+/// virtuals keeps its own narrow products, which are cheaper than its square.
+pub(crate) fn with_pair_grams<C: AsRef<[usize]>, T>(
+    bt: ArrayView2<'_, f64>,
+    blk: &[(usize, usize)],
+    cands: &[C],
+    nv: usize,
+    scale: f64,
+    mut f: impl FnMut((usize, usize), &[usize], PairGram<'_>) -> T,
+) -> Vec<T> {
+    let cols = |k: usize| s![.., k * nv..(k + 1) * nv];
+    let b_i = bt.slice(cols(blk[0].0));
+    let square = |c: &C| 2 * c.as_ref().len() >= nv;
+    let n_sq = cands.iter().filter(|c| square(c)).count();
+    let mut rhs = Array2::<f64>::zeros((bt.nrows(), n_sq * nv));
+    let mut w = 0;
+    for (&(_, j), c) in blk.iter().zip(cands) {
+        if square(c) {
+            rhs.slice_mut(cols(w)).assign(&bt.slice(cols(j)));
+            w += 1;
+        }
+    }
+    let g_sq = scaled_tdot(b_i, rhs.view(), scale);
+    let mut w = 0;
+    blk.iter()
+        .zip(cands)
+        .map(|(&(i, j), c)| {
+            let gram = if square(c) {
+                w += 1;
+                PairGram::Square(g_sq.slice(cols(w - 1)))
+            } else {
+                PairGram::Factors(b_i, bt.slice(cols(j)))
+            };
+            f((i, j), c.as_ref(), gram)
+        })
+        .collect()
 }
 
 /// The aux rows of pair (i, j) under the ε-linked tail bound: the smallest
@@ -2698,7 +2880,7 @@ pub fn assemble_ragged_direct_aux(
     aux_tail_frac: Option<f64>,
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, usize, f64, usize), FerricError> {
-    let (no, nv) = (lb.no, lb.nv);
+    let no = lb.no;
     let (f_oo, f_vv) = (&lb.f_oo, &lb.f_vv);
     let mut n_pairs_gated = 0usize;
     let keep_pair: Option<Vec<bool>> = pair_gate_cal.map(|cal| {
@@ -2707,28 +2889,61 @@ pub fn assemble_ragged_direct_aux(
         keep
     });
 
-    let fo: Vec<f64> = (0..no).map(|i| f_oo[(i, i)]).collect();
-    let fv: Vec<f64> = (0..nv).map(|a| f_vv[(a, a)]).collect();
-    let (btilde, aux_xyz) = match fit_radius_bohr {
+    let (btilde, domain_fit) = match fit_radius_bohr {
         None => {
             let t = ferric_core::timing::Stage::start("lmp2:whiten B");
             let bt = whiten_b(&lb.v2c, &lb.b_flat, op)?;
             t.end();
             (Some(bt), None)
         }
-        Some(_) => {
-            let aux_atom = ao_to_atom(dfbs);
-            let naux = lb.b_flat.nrows();
-            let mut xyz = Array2::<f64>::zeros((naux, 3));
-            for (pp, &ai) in aux_atom.iter().enumerate() {
-                let at = &mol.atoms[ai];
-                xyz[(pp, 0)] = at.x;
-                xyz[(pp, 1)] = at.y;
-                xyz[(pp, 2)] = at.zpos;
-            }
-            (None, Some(xyz))
-        }
+        Some(r) => (None, Some(DomainFit::new(lb, mol, dfbs, r))),
     };
+    let (rg, aux_dom_mean, aux_dom_max) = assemble_pairs(
+        (btilde.as_ref().map(|b| b.view()), domain_fit.as_ref()),
+        (f_oo, f_vv),
+        keep_pair.as_deref(),
+        (eps, scale),
+        aux_tail_frac,
+        fock_screen,
+    )?;
+    Ok((rg, n_pairs_gated, aux_dom_mean, aux_dom_max))
+}
+
+/// The Eq-8 ragged system of a caller-supplied dressed factor `b`
+/// `(rows, no·nv)`, `(ia|jb) = Σ_P b[P, i·nv+a] b[P, j·nv+b]`, with the
+/// localized Fock blocks `(f_oo, f_vv)`: [`assemble_ragged_direct`] after its
+/// whitening, with every pair a candidate.
+pub fn assemble_ragged_on_factor(
+    b: ArrayView2<'_, f64>,
+    (f_oo, f_vv): (&Array2<f64>, &Array2<f64>),
+    eps: f64,
+) -> Result<Ragged, FerricError> {
+    let ov = f_oo.nrows() * f_vv.nrows();
+    if b.ncols() != ov {
+        return Err(FerricError::General(format!(
+            "the dressed factor has {} columns, expected no*nv = {ov}",
+            b.ncols()
+        )));
+    }
+    assemble_pairs((Some(b), None), (f_oo, f_vv), None, (eps, 1.0), None, None).map(|r| r.0)
+}
+
+/// The pair stage of [`assemble_ragged_direct_aux`], from the whitened factor
+/// or the per-pair domain fits (exactly one of `source` is `Some`), over the
+/// pairs `keep_pair` (`no × no`; `None`: all) keeps. Returns `(ragged, mean and
+/// largest number of aux functions used per pair)`.
+fn assemble_pairs(
+    source: (Option<ArrayView2<'_, f64>>, Option<&DomainFit<'_>>),
+    (f_oo, f_vv): (&Array2<f64>, &Array2<f64>),
+    keep_pair: Option<&[bool]>,
+    (eps, scale): (f64, f64),
+    aux_tail_frac: Option<f64>,
+    fock_screen: Option<f64>,
+) -> Result<(Ragged, f64, usize), FerricError> {
+    let (btilde, domain_fit) = source;
+    let (no, nv) = (f_oo.nrows(), f_vv.nrows());
+    let fo: Vec<f64> = (0..no).map(|i| f_oo[(i, i)]).collect();
+    let fv: Vec<f64> = (0..nv).map(|a| f_vv[(a, a)]).collect();
     // Schwarz on the SCALED integrals: |scale·J| <= (√s·q)_ia (√s·q)_jb
     let sq = scale.sqrt();
     let q: Option<(Vec<f64>, Vec<f64>)> = btilde.as_ref().map(|bt| {
@@ -2775,7 +2990,7 @@ pub fn assemble_ragged_direct_aux(
     let tail_budget = aux_tail_frac.map(|f| f * eps);
     let unique: Vec<(usize, usize)> = (0..no)
         .flat_map(|i| (i..no).map(move |j| (i, j)))
-        .filter(|&(i, j)| keep_pair.as_ref().map_or(true, |kp| kp[i * no + j]))
+        .filter(|&(i, j)| keep_pair.map_or(true, |kp| kp[i * no + j]))
         .collect();
     let ctx = PairMaskCtx {
         f_vv,
@@ -2794,57 +3009,19 @@ pub fn assemble_ragged_direct_aux(
     type PairOut = (Vec<PairBlock>, usize);
     let t_pairs = ferric_core::timing::Stage::start("lmp2:pair blocks");
     let per_pair: Vec<PairOut> = match (&btilde, &n_block, tail_budget) {
-        // Every pair reads all of B̃: the square blocks of one occupied i are
-        // formed by ONE wide product `B̃_iᵀ [B̃_j …]` over a fixed block of its
-        // partners and sliced per pair, instead of a gathered GEMM per pair.
-        // A partner whose candidate set is under half the virtuals keeps its
-        // two rectangular products, which are cheaper than its square. The
-        // tasks (i, partner block) are a function of the problem only, and
-        // are collected in `unique` order.
+        // Every pair reads all of B̃, through the wide products of
+        // `with_pair_grams`; collected in `unique` order.
         (Some(bt), None, _) => {
-            let naux = bt.nrows();
-            let mut tasks: Vec<&[(usize, usize)]> = Vec::new();
-            let mut start = 0;
-            while start < unique.len() {
-                let i = unique[start].0;
-                let len = unique[start..].iter().take_while(|p| p.0 == i).count();
-                tasks.extend(unique[start..start + len].chunks(gram_partner_block(nv)));
-                start += len;
-            }
-            let per_task: Vec<Vec<PairOut>> = tasks
+            let per_task: Vec<Vec<PairOut>> = gram_tasks(&unique, nv)
                 .par_iter()
                 .map(|blk| {
-                    let i = blk[0].0;
-                    let cols = |k: usize| s![.., k * nv..(k + 1) * nv];
-                    let b_i = bt.slice(cols(i));
-                    let cands: Vec<Vec<usize>> = blk.iter().map(|&(_, j)| cands_of(i, j)).collect();
-                    let square = |c: &Vec<usize>| 2 * c.len() >= nv;
-                    let n_sq = cands.iter().filter(|c| square(c)).count();
-                    let mut rhs = Array2::<f64>::zeros((naux, n_sq * nv));
-                    let mut w = 0;
-                    for (&(_, j), c) in blk.iter().zip(&cands) {
-                        if square(c) {
-                            rhs.slice_mut(cols(w)).assign(&bt.slice(cols(j)));
-                            w += 1;
+                    let cands: Vec<Vec<usize>> = blk.iter().map(|&(i, j)| cands_of(i, j)).collect();
+                    with_pair_grams(bt.view(), blk, &cands, nv, scale, |(i, j), cand, gram| {
+                        if cand.is_empty() {
+                            return (Vec::new(), 0);
                         }
-                    }
-                    let g_sq = scaled_tdot(b_i, rhs.view(), scale);
-                    let mut w = 0;
-                    blk.iter()
-                        .zip(&cands)
-                        .map(|(&(_, j), cand)| {
-                            if cand.is_empty() {
-                                return (Vec::new(), 0);
-                            }
-                            let gram = if square(cand) {
-                                w += 1;
-                                PairGram::Square(g_sq.slice(cols(w - 1)))
-                            } else {
-                                PairGram::Factors(b_i, bt.slice(cols(j)))
-                            };
-                            (pair_blocks_of(i, j, cand, gram, &ctx), naux)
-                        })
-                        .collect()
+                        (pair_blocks_of(i, j, cand, gram, &ctx), bt.nrows())
+                    })
                 })
                 .collect();
             per_task.into_iter().flatten().collect()
@@ -2870,25 +3047,14 @@ pub fn assemble_ragged_direct_aux(
             .collect(),
         // per-pair domain-local fit: every virtual is a candidate
         (None, _, _) => {
-            let (xyz, radius) = match (&aux_xyz, fit_radius_bohr) {
-                (Some(x), Some(r)) => (x, r),
-                _ => unreachable!("btilde/aux_xyz exactly one is Some"),
+            let Some(fit) = &domain_fit else {
+                unreachable!("exactly one of btilde and domain_fit is Some")
             };
             let fitted: Vec<Result<PairOut, FerricError>> = unique
                 .par_iter()
                 .map(|&(i, j)| {
                     let cand = cands_of(i, j);
-                    let mut g = domain_fit_pair(
-                        &lb.b_flat,
-                        &lb.v2c,
-                        xyz,
-                        &lb.occ_centers,
-                        i,
-                        j,
-                        nv,
-                        radius * radius,
-                        radius,
-                    )?;
+                    let mut g = fit.pair(i, j)?;
                     if scale != 1.0 {
                         g.mapv_inplace(|x| scale * x);
                     }
@@ -2917,12 +3083,7 @@ pub fn assemble_ragged_direct_aux(
         aux_sizes.iter().sum::<usize>() as f64 / aux_sizes.len() as f64
     };
     let aux_dom_max = aux_sizes.iter().copied().max().unwrap_or(0);
-    Ok((
-        Ragged::from_pairs(pairs),
-        n_pairs_gated,
-        aux_dom_mean,
-        aux_dom_max,
-    ))
+    Ok((Ragged::from_pairs(pairs), aux_dom_mean, aux_dom_max))
 }
 
 /// The Hylleraas mask certificate of the in-core solve when
@@ -3398,15 +3559,23 @@ mod tests {
     }
 
     /// Solver honesty: an occupied Boys localization that hits its sweep cap
-    /// is an error, not a silently used half-localized basis. C4/6-31G with a
-    /// one-sweep cap must refuse (the occupieds need many sweeps from the
-    /// canonical start); the production cap must succeed on the same system,
-    /// so the refusal is the cap and not something else.
+    /// and has no Newton iterations to finish it is an error, not a silently
+    /// used half-localized basis. C4/6-31G with a one-sweep cap must refuse
+    /// (the occupieds need many sweeps from the canonical start); the
+    /// production cap must succeed on the same system, so the refusal is the
+    /// cap and not something else.
     #[test]
     fn unconverged_occupied_boys_is_an_error() {
         let (mol, obs, bs, rhf) = c4_631g();
         let vvhv = build_vvhv(&mol, &obs, &bs, &rhf).unwrap();
-        let err = localized_spaces_capped(&mol, &obs, &rhf, rhf.fock_r(), 4, &vvhv, 1, 0.0.into())
+        let no_newton = crate::boys::LambdaBoysSpec {
+            lambda: 0.0,
+            solver: crate::boys::LambdaBoysSolver {
+                newton_iters: 0,
+                ..crate::boys::LAMBDA_BOYS_SOLVER
+            },
+        };
+        let err = localized_spaces_capped(&mol, &obs, &rhf, rhf.fock_r(), 4, &vvhv, 1, no_newton)
             .expect_err("a one-sweep Boys localization must be refused");
         let msg = err.to_string();
         assert!(
@@ -3421,9 +3590,264 @@ mod tests {
             4,
             &vvhv,
             LMP2_BOYS_MAX_SWEEPS,
-            0.0.into()
+            no_newton
         )
         .is_ok());
+    }
+
+    /// The second pyrazine of the S22x5 pyrazine dimer at 1.2 times the
+    /// equilibrium distance, with the first as ghosts (Å).
+    const PYRAZINE_B_GHOST_A: &str = "20
+pyrazine B + ghost A
+@C 0.39565304 1.05943214 -0.69613900
+@C 0.39565304 1.05943214 0.69613900
+@N -0.00326336 0.00022738 1.41448000
+@C -0.39184736 -1.05969731 0.69672900
+@C -0.39184736 -1.05969731 -0.69672900
+@N -0.00326336 0.00022738 -1.41448000
+@H 0.71898338 1.93337025 -1.24728000
+@H 0.71898338 1.93337025 1.24728000
+@H -0.71315225 -1.93436275 1.24756000
+@H -0.71315225 -1.93436275 -1.24756000
+C 4.44236747 0.64313200 1.13004500
+C 3.90662250 -0.64268943 1.13063100
+N 3.63360143 -1.30673885 0.00000000
+C 3.90662250 -0.64268943 -1.13063100
+C 4.44236747 0.64313200 -1.13004500
+N 4.71985240 1.30597985 0.00000000
+H 4.65332561 1.15247121 2.06186400
+H 3.68688698 -1.14774434 2.06239900
+H 3.68688698 -1.14774434 -2.06239900
+H 4.65332561 1.15247121 -2.06186400
+";
+
+    /// RHF of `mol`, its overlap, dipoles and valence virtuals before the
+    /// Boys localization.
+    type ValenceStart = (
+        PreparedBasis,
+        ScfResult,
+        Array2<f64>,
+        [Array2<f64>; 3],
+        Array2<f64>,
+    );
+    fn valence_start_of(mol: &Molecule, bs: &BasisSet, cfg: &RhfConfig) -> ValenceStart {
+        let obs = PreparedBasis::new(mol, bs).unwrap();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let rhf = solve_rhf(&ParallelContext::default(), mol, &obs, op, &bounds, cfg).unwrap();
+        let nocc = (mol.nelec() as usize) / 2;
+        let s_ao = overlap(&obs);
+        let c_occ = rhf.mos_r().slice(s![.., ..nocc]).to_owned();
+        let start = valence_virtual_start((mol, &obs, bs), &c_occ, &s_ao, solve_spd).unwrap();
+        let dip = dipole(&obs, [0.0; 3]).unwrap();
+        (obs, rhf, s_ao, dip, start)
+    }
+
+    /// Largest coefficient difference between two sets of localized orbitals,
+    /// each column of `a` matched to the column of `b` it overlaps most, up to
+    /// sign (a difference linear in the rotation angle).
+    fn worst_matched_column(a: &Array2<f64>, b: &Array2<f64>, s_ao: &Array2<f64>) -> f64 {
+        let o = a.t().dot(&s_ao.dot(b));
+        let mut worst = 0.0f64;
+        for i in 0..o.nrows() {
+            let j = (0..o.ncols())
+                .max_by(|&p, &q| o[(i, p)].abs().total_cmp(&o[(i, q)].abs()))
+                .unwrap();
+            let sg = o[(i, j)].signum();
+            for (x, y) in a.column(i).iter().zip(b.column(j)) {
+                worst = worst.max((x - sg * y).abs());
+            }
+        }
+        worst
+    }
+
+    /// The Newton stage reaches the maximum the sweeps go to: pyrazine's
+    /// valence virtuals (6-31G, no ghosts) with the sweeps cut at three
+    /// quarters of what they need, against sweeps run to convergence. The
+    /// production build agrees with one or the other.
+    ///
+    /// Bar: the sweeps stop at a rotation of 1e-8 rad per sweep with the
+    /// error falling by a factor ρ per sweep, so they are within about
+    /// 1e-8/(1 − ρ) of the maximum, and N sweeps to fall from order 1 to
+    /// 1e-8 give 1/(1 − ρ) ≈ N/18; `1e-8 N` leaves a factor of 18.
+    #[test]
+    fn newton_stage_reaches_the_jacobi_maximum_of_pyrazine_valence_virtuals() {
+        let monomer: String = format!(
+            "10\npyrazine B\n{}\n",
+            PYRAZINE_B_GHOST_A
+                .lines()
+                .skip(12)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let mol = Molecule::parse_xyz(&monomer, 0, 1).unwrap();
+        let bs = ferric_core::basis::bundled("6-31g").unwrap();
+        let cfg = RhfConfig::default().with_energy_conv(1e-10);
+        let (obs, rhf, s_ao, dip, start) = valence_start_of(&mol, &bs, &cfg);
+        assert_eq!(start.ncols(), 13, "10 sigma* and 3 pi* orbitals");
+        let full = crate::boys::boys_localize(&start, &dip, 20_000);
+        assert!(
+            full.converged && full.iterations >= 8,
+            "{}",
+            full.iterations
+        );
+        let cut = full.iterations - full.iterations / 4;
+        assert!(!crate::boys::boys_localize(&start, &dip, cut).converged);
+        let newton = boys_localize_checked(&start, &dip, cut).unwrap();
+        let dev = worst_matched_column(&newton.c_loc, &full.c_loc, &s_ao);
+        let rel = boys_functional(&newton.c_loc, &dip) / boys_functional(&full.c_loc, &dip) - 1.0;
+        eprintln!(
+            "pyrazine VV: {} sweeps, or {cut} + {} Newton; orbitals {dev:.2e}, functional {rel:+.2e}",
+            full.iterations, newton.newton_iters
+        );
+        assert!(newton.newton_iters > 0);
+        assert!(rel.abs() < 1e-12, "functional differs by {rel:+.2e}");
+        assert!(dev < 1e-8 * full.iterations.max(100) as f64, "{dev:.2e}");
+        let vv = build_vvhv(&mol, &obs, &bs, &rhf).unwrap();
+        let built = vv.c_vloc.slice(s![.., ..13]).to_owned();
+        assert!(boys_functional(&built, &dip) >= boys_functional(&full.c_loc, &dip) - 1e-9);
+    }
+
+    /// Valence virtuals whose sweeps converge are the plain sweeps' bit for
+    /// bit (benzene, against the frozen column sweep), through the production
+    /// build.
+    #[test]
+    fn converged_valence_virtuals_are_the_plain_sweeps_bit_for_bit() {
+        let (mol, obs, bs, rhf) = rhf_631g("benzene.xyz");
+        let nocc = (mol.nelec() as usize) / 2;
+        let c_occ = rhf.mos_r().slice(s![.., ..nocc]).to_owned();
+        let s_ao = overlap(&obs);
+        let start = valence_virtual_start((&mol, &obs, &bs), &c_occ, &s_ao, solve_spd).unwrap();
+        let dip = dipole(&obs, [0.0; 3]).unwrap();
+        let plain = boys_column_oracle(&start, &dip, LMP2_BOYS_MAX_SWEEPS);
+        assert!(plain.converged && plain.iterations > 1);
+        let vv = build_vvhv(&mol, &obs, &bs, &rhf).unwrap();
+        let built = vv.c_vloc.slice(s![.., ..vv.n_valence]).to_owned();
+        assert_eq!(bits(&built), bits(&plain.c_loc));
+    }
+
+    /// The reported failure: pyrazine B with ghost A, aug-cc-pVDZ, RI-JK. The
+    /// sweeps do not converge in 200; the Newton stage does, to a stationary
+    /// point at least as high, reproducibly, in the same span.
+    #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+    #[test]
+    fn stalled_pyrazine_valence_virtuals_converge_through_the_newton_stage() {
+        let mol = Molecule::parse_xyz(PYRAZINE_B_GHOST_A, 0, 1).unwrap();
+        let bs = ferric_core::basis::bundled("aug-cc-pvdz").unwrap();
+        let jk = || ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap();
+        let cfg = RhfConfig::default()
+            .with_df_j_aux(jk())
+            .with_df_k_aux(jk())
+            .with_max_iter(400)
+            .with_density_conv(1e-9);
+        let (_obs, _rhf, s_ao, dip, start) = valence_start_of(&mol, &bs, &cfg);
+        let plain = crate::boys::boys_localize(&start, &dip, LMP2_BOYS_MAX_SWEEPS);
+        assert!(!plain.converged, "the sweeps converge: nothing is tested");
+        let r = boys_localize_checked(&start, &dip, LMP2_BOYS_MAX_SWEEPS).unwrap();
+        let gain = boys_functional(&r.c_loc, &dip) - boys_functional(&plain.c_loc, &dip);
+        let moved = worst_matched_column(&plain.c_loc, &r.c_loc, &s_ao);
+        eprintln!(
+            "pyrazine B + ghost A: {} valence virtuals, {} Newton iterations, functional \
+             {gain:+.3e} Bohr^2 above the last sweep, orbitals moved {moved:.2e}",
+            start.ncols(),
+            r.newton_iters
+        );
+        assert!(r.newton_iters > 0 && gain > -1e-9);
+        // same input, same bits
+        let again = boys_localize_checked(&start, &dip, LMP2_BOYS_MAX_SWEEPS).unwrap();
+        assert_eq!(bits(&r.c_loc), bits(&again.c_loc));
+        // a stationary point: more sweeps from it have nothing to do
+        let polish = crate::boys::boys_localize(&r.c_loc, &dip, 1);
+        let dev = worst_matched_column(&polish.c_loc, &r.c_loc, &s_ao);
+        assert!(dev < 1e-7, "one more sweep moves the orbitals by {dev:.2e}");
+        // still orthonormal, in the span of the start
+        let p = start.t().dot(&s_ao.dot(&r.c_loc));
+        let ptp = p.t().dot(&p) - Array2::<f64>::eye(start.ncols());
+        assert!(ptp.iter().all(|v| v.abs() < 1e-10));
+    }
+
+    /// The core subshells dropped for an ECP hold exactly its electrons, for
+    /// every ECP the bundled sets put on an element STO-3G covers, and are
+    /// tighter than every shell of the same l that stays.
+    #[test]
+    fn ecp_core_shells_hold_the_ecp_electrons() {
+        let min_bs = ferric_core::basis::bundled("sto-3g").unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for name in ["aug-cc-pvdz-pp", "def2-svp"] {
+            let bs = ferric_core::basis::bundled(name).unwrap();
+            for z in 1..=54 {
+                let all = min_bs.for_element(z).unwrap();
+                let kept = minimal_valence_shells(z, all, &bs).unwrap();
+                let nf = |v: &[ferric_core::basis::Shell]| -> usize {
+                    v.iter().map(|s| (2 * s.l + 1) as usize).sum()
+                };
+                let n_core = bs.ecp_for_element(z).map_or(0, |e| e.n_core);
+                assert_eq!(2 * (nf(all) - nf(&kept)), n_core as usize, "{name} Z={z}");
+                if n_core == 0 {
+                    assert_eq!(kept.as_slice(), all);
+                } else {
+                    seen.insert(n_core);
+                }
+                let top = |s: &ferric_core::basis::Shell| {
+                    s.exponents.iter().fold(0.0f64, |m, &e| m.max(e))
+                };
+                for d in all.iter().filter(|s| !kept.contains(s)) {
+                    assert!(kept.iter().all(|k| k.l != d.l || top(k) < top(d)));
+                }
+            }
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), [10, 28]);
+        assert!(ecp_core_subshells(12).is_none());
+    }
+
+    /// HBr (10-electron ECP) and HI (28) in aug-cc-pVDZ-PP have one valence
+    /// virtual, the σ*, and the whole VV-HV space is the complement of the
+    /// occupieds: `C_v C_vᵀ + C_o C_oᵀ = S⁻¹`. HBr all-electron (aug-cc-pVDZ)
+    /// has the same count. A molecule the ECP was not applied to is refused.
+    #[test]
+    fn valence_virtual_count_on_ecp_atoms() {
+        for (sym, r, basis, n_core) in [
+            ("Br", 1.414, "aug-cc-pvdz-pp", 10),
+            ("I", 1.609, "aug-cc-pvdz-pp", 28),
+            ("Br", 1.414, "aug-cc-pvdz", 0),
+        ] {
+            let bs = ferric_core::basis::bundled(basis).unwrap();
+            let bare =
+                Molecule::parse_xyz(&format!("2\nHX\n{sym} 0 0 0\nH 0 0 {r}\n"), 0, 1).unwrap();
+            let mut mol = bare.clone();
+            mol.apply_ecp(&bs);
+            assert_eq!(mol.atoms[0].n_core_ecp, n_core);
+            let obs = PreparedBasis::new(&mol, &bs).unwrap();
+            let op = Operator::coulomb();
+            let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+            let cfg = RhfConfig::default().with_energy_conv(1e-10);
+            let rhf =
+                solve_rhf(&ParallelContext::default(), &mol, &obs, op, &bounds, &cfg).unwrap();
+            let vv = build_vvhv(&mol, &obs, &bs, &rhf).unwrap();
+            assert_eq!(vv.n_valence, 1, "H{sym}/{basis}");
+            let nocc = (mol.nelec() as usize) / 2;
+            assert_eq!(vv.n_valence + vv.n_hard + nocc, obs.nbasis());
+            let s_ao = overlap(&obs);
+            let c_o = rhf.mos_r().slice(s![.., ..nocc]).to_owned();
+            let p = c_o.dot(&c_o.t()) + vv.c_vloc.dot(&vv.c_vloc.t());
+            let dev = max_abs_dev(&p.dot(&s_ao), &Array2::eye(obs.nbasis()));
+            assert!(
+                dev < 1e-9,
+                "H{sym}/{basis}: resolution of identity {dev:.2e}"
+            );
+            // the σ* has its centroid on the bond axis
+            let dip = dipole(&obs, [0.0; 3]).unwrap();
+            let sigma = vv.c_vloc.slice(s![.., ..1]).to_owned();
+            for d in &dip[..2] {
+                assert!(column_expectations(d, &sigma)[0].abs() < 1e-6);
+            }
+            if n_core > 0 {
+                let e = cross_overlap_with_minimal(&bare, &obs, &bs)
+                    .unwrap_err()
+                    .to_string();
+                assert!(e.contains("apply_ecp"), "{e}");
+            }
+        }
     }
 
     /// λ-Boys exactness anchors on C4/6-31G (frozen core 4, cc-pvdz-ri):
@@ -3742,6 +4166,7 @@ mod tests {
             centers,
             iterations,
             converged,
+            newton_iters: 0,
         }
     }
 
@@ -3789,7 +4214,7 @@ mod tests {
             }
             let mut xn = Array2::<f64>::zeros((nao, keep_cols.len()));
             let mut parents = Vec::with_capacity(keep_cols.len());
-            let a2a = ao_to_atom(obs);
+            let a2a = obs.ao_to_atom();
             for (k, &(c, nrm)) in keep_cols.iter().enumerate() {
                 xn.column_mut(k).assign(&(x.column(c).mapv(|v| v / nrm)));
                 parents.push(a2a[c]);
@@ -4014,6 +4439,61 @@ mod tests {
             ((new - old) / old).abs() <= 1e-13,
             "lambda {new:.17e} vs {old:.17e}"
         );
+    }
+
+    /// [`VvHv::sorted`] on C8H18/6-31G: a relabelling within each block, the
+    /// same integral-direct LMP2 energy as the unsorted space to 1e-12 Ha
+    /// (tight CG, so the two differ by summation round-off only), and longer
+    /// column runs in the PCG gathers.
+    #[test]
+    fn sorted_virtuals_keep_the_energy_and_lengthen_the_gather_runs() {
+        use crate::lmp2_direct::{
+            amplitude_lmp2_direct_with_virtuals, assemble_ragged_direct_local, DirectConfig,
+        };
+        let (mol, obs, bs, rhf) = rhf_631g("alkane_8.xyz");
+        let aux_bs = ferric_core::basis::bundled("cc-pvdz-ri").unwrap();
+        let dfbs = PreparedBasis::new(&mol, &aux_bs).unwrap();
+        let op = Operator::coulomb();
+        let plain = build_vvhv(&mol, &obs, &bs, &rhf).unwrap();
+        let sorted = plain.clone().sorted(&mol, &obs).unwrap();
+
+        assert_eq!(sorted.n_valence, plain.n_valence);
+        let nl = plain.n_valence;
+        let mut taken = vec![false; plain.c_vloc.ncols()];
+        let mut moved = 0;
+        for (k, col) in sorted.c_vloc.columns().into_iter().enumerate() {
+            let old = (0..taken.len())
+                .find(|&a| !taken[a] && plain.c_vloc.column(a) == col)
+                .expect("every sorted column is an input column");
+            taken[old] = true;
+            assert_eq!(old < nl, k < nl, "column {old} left its block");
+            moved += usize::from(old != k);
+        }
+        assert!(moved > 0, "the input was already sorted: vacuous");
+
+        let cfg = AmplitudeLmp2Config {
+            eps: 1e-3,
+            frozen_core: 8,
+            pair_gate_cal: Some(0.7),
+            ..AmplitudeLmp2Config::strict_cg()
+        };
+        let dcfg = DirectConfig::production();
+        let run = |v: &VvHv| {
+            let (r, _) =
+                amplitude_lmp2_direct_with_virtuals(&mol, &obs, &dfbs, op, &rhf, &cfg, &dcfg, v)
+                    .unwrap();
+            assert!(r.cg_converged);
+            let sp = localized_spaces(&mol, &obs, &rhf, 8, v).unwrap();
+            let gate = cfg.pair_gate_cal;
+            let (rg, _, _) =
+                assemble_ragged_direct_local(&mol, &obs, &dfbs, op, &sp, cfg.eps, 1.0, gate, &dcfg)
+                    .unwrap();
+            (r.e_corr, crate::ragged::mean_gather_run(&rg))
+        };
+        let ((e0, run0), (e1, run1)) = (run(&plain), run(&sorted));
+        eprintln!("E {e0:.14} {e1:.14}; mean gather run {run0:.2} -> {run1:.2}");
+        assert!((e1 - e0).abs() <= 1e-12, "order moved E by {:.3e}", e1 - e0);
+        assert!(run1 > run0, "runs {run0:.2} -> {run1:.2}");
     }
 
     /// End to end: the integral-direct LMP2 energy through every fix

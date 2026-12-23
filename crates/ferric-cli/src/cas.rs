@@ -399,10 +399,8 @@ pub fn run_cas(cfg: &Config, gpu_flag: bool) -> Result<(), CliError> {
                 .map_err(CliError::msg)?
         }
     };
-    let resolution = ferric_core::memory::resolve_budget(cas.memory_budget_bytes);
-    ferric_core::memory::pool::install_global(
-        ferric_core::memory::pool::MemoryPool::with_capacity_bytes(resolution.bytes),
-    );
+    let (resolution, _) =
+        ferric_core::memory::pool::install_resolved_global(cas.memory_budget_bytes);
     eprintln!("[ferric] {}", resolution.audit_line());
     let sys = ecp
         .prepare(PrepareOptions::default())

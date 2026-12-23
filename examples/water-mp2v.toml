@@ -23,8 +23,8 @@
 #    not have.
 #
 # The default `mp2v_attenuator = "terfc"` REQUIRES the Dutoi/Goldey
-# interpolation tables: set FERRIC_TERF_TABLE_DIR to the directory holding the
-# generated *.bin tables (see terf-tables/). Without them the run hard-errors
+# interpolation tables: `pip install "ferric[terf]"`, or for a cargo build set
+# FERRIC_TERF_TABLE_DIR to the repository's terf-tables/. Without them the run hard-errors
 # rather than silently substituting a different operator. Set
 # `mp2v_attenuator = "erfc"` for a table-free CONTROL run — but note the fitted
 # (r0, b, C) do NOT transfer to erfc, so that combination is unparameterized.

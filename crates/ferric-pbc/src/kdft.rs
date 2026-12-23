@@ -59,8 +59,8 @@
 use crate::budget::{bytes_of, Ledger};
 use crate::dft::{dist3, PeriodicDftError};
 use crate::dft::{
-    image_translations, shell_extent, PeriodicGrid, PeriodicGridConfig, PeriodicXcConfig, CHUNK,
-    SORT_BOX,
+    image_translations, shell_extent, sort_box_order, PeriodicGrid, PeriodicGridConfig,
+    PeriodicXcConfig, CHUNK,
 };
 use crate::hcore::kpoint::periodic_hcore_kpts;
 use crate::kdense_aft::KDenseAftEri;
@@ -202,15 +202,7 @@ fn build_k_chunks(
     let r_ao = ext.iter().copied().fold(0.0, f64::max);
 
     let pts = grid.points();
-    let mut order: Vec<usize> = (0..npts).collect();
-    let key = |p: &[f64; 3]| {
-        [
-            (p[0] / SORT_BOX).floor() as i64,
-            (p[1] / SORT_BOX).floor() as i64,
-            (p[2] / SORT_BOX).floor() as i64,
-        ]
-    };
-    order.sort_by_key(|&i| key(&pts[i].xyz));
+    let order = sort_box_order(pts);
     let trans = image_translations(cell, pts, r_ao, ledger)?;
     // e^{ik·L} per (translation, k).
     let phases: Vec<Vec<Complex64>> = trans

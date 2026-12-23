@@ -48,6 +48,7 @@ use std::os::raw::c_int;
 use crate::basis_bridge::PreparedBasis;
 use crate::engine::Engine;
 use crate::ffi::{self, CAtom};
+use crate::shell_pairs::Triangle;
 
 // Screening policy and shell-pair bounds live in `cosx_screen` (shared with
 // `md3c1e`); re-exported here so existing `cosx_a::{CosxScreen, PairBounds}`
@@ -105,30 +106,28 @@ pub fn a_matrix_at_point_with(
     let mut pairs_kept = 0usize;
     let mut pairs_total = 0usize;
 
-    for s1 in 0..nsh {
-        for s2 in 0..=s1 {
-            pairs_total += 1;
-            if !screen.is_vacuous() {
-                if let Some(b) = bounds {
-                    if !b.exceeds(s1, s2, r, screen.threshold) {
-                        continue;
-                    }
+    for (s1, s2) in Triangle::Lower.pairs(nsh) {
+        pairs_total += 1;
+        if !screen.is_vacuous() {
+            if let Some(b) = bounds {
+                if !b.exceeds(s1, s2, r, screen.threshold) {
+                    continue;
                 }
             }
-            pairs_kept += 1;
+        }
+        pairs_kept += 1;
 
-            let block = eng.compute_1e_block(prep, s1, s2);
-            let n1 = dims[s1];
-            let n2 = dims[s2];
-            let o1 = offs[s1];
-            let o2 = offs[s2];
-            for i in 0..n1 {
-                for j in 0..n2 {
-                    // Negate: libint2 gives -1/|r-r_g|, COSX wants +1/|r-r_g|.
-                    let v = -block[i * n2 + j];
-                    a[(o1 + i, o2 + j)] = v;
-                    a[(o2 + j, o1 + i)] = v;
-                }
+        let block = eng.compute_1e_block(prep, s1, s2);
+        let n1 = dims[s1];
+        let n2 = dims[s2];
+        let o1 = offs[s1];
+        let o2 = offs[s2];
+        for i in 0..n1 {
+            for j in 0..n2 {
+                // Negate: libint2 gives -1/|r-r_g|, COSX wants +1/|r-r_g|.
+                let v = -block[i * n2 + j];
+                a[(o1 + i, o2 + j)] = v;
+                a[(o2 + j, o1 + i)] = v;
             }
         }
     }

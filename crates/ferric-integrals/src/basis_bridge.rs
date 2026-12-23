@@ -5,12 +5,13 @@
 
 use crate::ao_grid::LocatedShell;
 use crate::ffi::{self, CAtom, CShell};
+use crate::shell_pairs::{packed_len, EmptyPairs};
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use std::collections::HashMap;
 use std::os::raw::{c_int, c_void};
-use std::sync::Once;
+use std::sync::{Mutex, Once};
 
 static LIBINT_INIT: Once = Once::new();
 
@@ -43,10 +44,17 @@ pub struct PreparedBasis {
     nshells: usize,
     max_nprim: i32,
     max_l: i32,
+    /// [`Self::empty_pairs`] per primitive screen asked for (one or two in a
+    /// run: the density-fitting and the 4-centre precision).
+    empty_pairs: Mutex<Vec<(PairScreenKey, EmptyPairs)>>,
 }
 
+/// `(ln(precision) bits, libint2 ScreeningMethod)`: all that decides which
+/// primitive pairs of a basis libint2 keeps.
+pub(crate) type PairScreenKey = (u64, c_int);
+
 // SAFETY: PreparedBasis owns its libint2 handle exclusively and all fields
-// are immutable after construction. The C++ BasisSet is a read-only data
+// but the mutex-guarded `empty_pairs` memo are immutable after construction. The C++ BasisSet is a read-only data
 // structure (shell metadata, no mutable scratch), so concurrent &-access
 // from multiple threads is sound. The handle is destroyed in Drop
 // (single-owner, no aliasing).
@@ -346,7 +354,37 @@ impl PreparedBasis {
             nshells,
             max_nprim: mp,
             max_l: ml,
+            empty_pairs: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The shell pairs with no libint2 primitive pair under the primitive
+    /// screen `key`, built once per screen and basis (one byte per pair).
+    /// Empty (nothing to skip) for a screening method libint2 cannot build
+    /// pair data for on its own.
+    pub(crate) fn empty_pairs(&self, key: PairScreenKey) -> EmptyPairs {
+        let mut memo = self.empty_pairs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, hit)) = memo.iter().find(|(k, _)| *k == key) {
+            return hit.clone();
+        }
+        let mut mask = vec![0u8; packed_len(self.nshells)];
+        // SAFETY: valid handle; `mask` holds the nshells(nshells+1)/2 bytes
+        // the shim writes.
+        let status = unsafe {
+            ffi::scf_basis_empty_shell_pairs(
+                self.handle,
+                f64::from_bits(key.0),
+                key.1,
+                mask.as_mut_ptr(),
+            )
+        };
+        let set = if status == 0 {
+            EmptyPairs::from_lower(mask.into_iter().map(|b| b != 0).collect())
+        } else {
+            EmptyPairs::none()
+        };
+        memo.push((key, set.clone()));
+        set
     }
 
     /// Get the underlying basis set used to build this prepared basis.

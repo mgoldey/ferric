@@ -30,7 +30,11 @@ def water():
 
 
 def test_matches_pymbd_with_identical_inputs(water):
-    pymbd = pytest.importorskip("pymbd")
+    pymbd = pytest.importorskip(
+        "pymbd",
+        reason="pymbd needs libmbd built from source, so CI does not install it; "
+        "ferric-rpa's validation_mbd_rsscs.rs compares with its committed numbers",
+    )
     import numpy as np
 
     res = ferric.mbd_rsscs_energy(water, RATIOS, functional="PBE")

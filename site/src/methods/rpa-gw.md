@@ -322,7 +322,9 @@ The starting point is HF by default or a KS functional (`[rpa] xc`). From a
 KS starting point the static term Σx − v_xc enters the G0W0, evGW₀ and evGW
 quasiparticle equation (for U-GW, each spin's own equation with that spin's
 v_xc), so Σc is evaluated at the shifted root; COHSEX and U-COHSEX, which are
-static, add it to the quasiparticle energy.
+static, add it to the quasiparticle energy. `[gw] frozen_core` freezes the
+lowest occupied orbitals in the polarizability, W and Σc; Σx always sums every
+occupied orbital, because v_xc is that of the whole density.
 
 **Run it.** `method.kind = "gw"` with `[gw] method = "g0w0"`
 (`examples/water-g0w0-pbe.toml`, open shell `examples/oh-ugw.toml`); Python
@@ -376,6 +378,8 @@ not the method's error against experiment.
 | G0W0@HF, G0W0@PBE, U-G0W0@UHF, ECP, COHSEX, evGW₀, evGW quasiparticle energies (HOMO−2 to LUMO+2) | H2O, NH3, N2, OH, CH3, NH2, O2, CH2, I2, Xe, Ag2 / cc-pVDZ, aug-cc-pVDZ(-PP) | PySCF `gw_ac`/`ugw_ac` at matched settings (`[rpa] n_quad = 100`, `trunc_thresh = 0`); see [What is validated](../reference/validation.md) | `ferric-gw/tests/validation_gw.rs` |
 | G0W0@PBE HOMO IP | H2O / cc-pVDZ | PySCF `gw_ac`, 11.1714 eV; asserted to <0.1 eV | `ferric-gw/tests/g0w0_pbe_h2o.rs` |
 | U-G0W0@UKS/PBE quasiparticle energies, Σx − v_xc inside each spin's equation | OH, CH3, NH2 / cc-pVDZ | grid-free U-dRPA pole sum at the Padé nodes, continued and solved in numpy with ferric's root rule: ≤2.7e-8 Ha on every orbital; the U-G0W0@UHF rows use the same reference (≤1.2e-5 Ha) | `ferric-gw/tests/validation_gw.rs`, `validation_gw_defaults.rs` |
+| G0W0@PBE, G0W0@PBE0, COHSEX@PBE (H2O), U-G0W0@UKS/PBE and U-COHSEX@UKS/PBE (OH) with the O 1s frozen | H2O, OH / cc-pVDZ | the same pole sum over the active orbitals, with Σx over every occupied orbital; numpy COHSEX | `ferric-gw/tests/validation_gw.rs`, `gw_hybrid_reference.rs` |
+| Zero shift when v_xc is the exchange, for any frozen core (G0W0, evGW₀, evGW, COHSEX, closed and open shell) | H2O / 6-31G, OH / STO-3G | internal: equal to the run without a shift to 1e-9 Ha (evGW₀ and evGW 3e-5 Ha) | `ferric-gw/tests/gw_frozen_core_exchange.rs` |
 | Σx − v_xc placement in U-GW (inside the quasiparticle equation; none for a UHF reference) | OH / STO-3G | internal: shifted residual, bit-identity of the no-shift path | `ferric-gw/tests/u_gw_ks_shift.rs` |
 | U-G0W0@UHF α-HOMO IP | OH / cc-pVDZ | ~13–14 eV window, brackets experiment 13.02 eV | `ferric-gw/tests/oh_u_g0w0.rs` |
 
@@ -402,6 +406,15 @@ which matches PySCF only at `[rpa] n_quad = 100` and `trunc_thresh = 0`; the
 defaults are coarser. The core and high-virtual quasiparticle energies are
 ill-conditioned, which moves the lowest five excitations by at most
 2.2e-7 Ha.
+
+**Frozen core.** `[gw] frozen_core` (Python `frozen_core=`) removes the lowest
+occupied orbitals from the polarizability behind W, from the sum over states
+of the self-energy and from the particle–hole space; the SCF stays
+all-electron. A frozen orbital gets no quasiparticle energy, so `eps_qp[p]` is
+orbital `frozen_core + p`. Freezing the O 1s of water / cc-pVDZ raises the
+lowest five singlets by 0.08 to 0.10 mHa in the reference calculation. The
+tests cover that one system, with one frozen orbital, on HF orbitals and (in
+Python, `xc=`) on PBE orbitals.
 
 ## TDDFT and TDA
 

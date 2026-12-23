@@ -247,31 +247,37 @@ fn choose_route(shape: EomShape, budget: usize) -> Result<(LadderRoute, MemoryPl
     if dense.check().is_ok() {
         return Ok((LadderRoute::Dense, dense));
     }
-    let fits = |block| {
+    let block = ferric_core::memory::plan::widest_fitting(shape.nv, |block| {
         eom_memory_plan(shape, LadderRoute::Ri { block }, budget)
             .check()
             .is_ok()
-    };
-    let nv = shape.nv.max(1);
-    let block = if fits(nv) {
-        nv
-    } else if !fits(1) {
-        1
-    } else {
-        let (mut lo, mut hi) = (1usize, nv);
-        while lo + 1 < hi {
-            let mid = lo + (hi - lo) / 2;
-            if fits(mid) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        lo
-    };
+    });
     let plan = eom_memory_plan(shape, LadderRoute::Ri { block }, budget);
     plan.check()?;
     Ok((LadderRoute::Ri { block }, plan))
+}
+
+/// [`choose_route`] with the route and block of the numeric budget, placed in
+/// `live` bytes.
+fn choose_run_route(
+    shape: EomShape,
+    explicit: Option<usize>,
+    live: usize,
+) -> Result<(LadderRoute, MemoryPlan), FerricError> {
+    crate::ccsd_closed_shell::plan_numeric_choice(
+        "eom-ccsd-ladder",
+        explicit,
+        live,
+        &|pin: Option<&(LadderRoute, MemoryPlan)>, bytes| match pin {
+            Some(&(route, _)) => {
+                let plan = eom_memory_plan(shape, route, bytes);
+                plan.check()?;
+                Ok((route, plan))
+            }
+            None => choose_route(shape, bytes),
+        },
+        &|p| crate::ccsd_closed_shell::describe_route(p.0),
+    )
 }
 
 // ------------------------------------------------------------ tensor helpers
@@ -666,6 +672,7 @@ impl EomCcsdOperator {
                 "EOM-CCSD singlets need a closed-shell RHF reference".into(),
             ));
         }
+        crate::helpers::require_hf_reference(rhf, "EOM-CCSD (run solve_rhf)")?;
         let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
         let no = active_occ(nocc_total, frozen_core)?;
         let nv = nmo - nocc_total;
@@ -697,7 +704,7 @@ impl EomCcsdOperator {
         if let Some(p) = &pool {
             budget = budget.min(p.available_bytes());
         }
-        let (route, mut plan) = choose_route(shape, budget)?;
+        let (route, mut plan) = choose_run_route(shape, memory_budget_bytes, budget)?;
         if let Some(p) = pool {
             plan = plan.with_pool(&p);
         }

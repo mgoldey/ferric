@@ -207,8 +207,7 @@ use crate::ewald::{
 };
 use crate::hcore::{
     gvector_list_bytes, half_gvectors, hcore_pair_images, lr_gcut, sr_attraction_gradient,
-    PeriodicHcore, PeriodicHcoreConfig, GAUSSIAN_NUCLEUS_EXPONENT, G_CHUNK_BYTES,
-    ONE_E_ENGINE_PRECISION,
+    PeriodicHcore, PeriodicHcoreConfig, GAUSSIAN_NUCLEUS_EXPONENT, ONE_E_ENGINE_PRECISION,
 };
 use crate::lattice::Cell;
 use crate::ordered::{ordered_units, window_budget, Stored};
@@ -1008,7 +1007,7 @@ fn rks_gradient(
         XcDensity::Closed(&d),
         &aoat,
         cfg.mutation,
-        &mut ledger,
+        &ledger,
     )?;
     let n = prep.nbasis();
     let mut jm = Array2::<f64>::zeros((n, n));
@@ -1148,7 +1147,7 @@ fn uks_gradient(
         XcDensity::Polarized(&da, &db),
         &aoat,
         cfg.mutation,
-        &mut ledger,
+        &ledger,
     )?;
     let v_b = xg.v_b.take().ok_or_else(|| {
         FerricError::General(format!("{who}: the polarized XC pass returned no V_beta"))
@@ -1581,7 +1580,7 @@ fn ro_gradient(
                 XcDensity::Polarized(&da, &db),
                 &aoat,
                 cfg.mutation,
-                &mut ledger,
+                &ledger,
             )?;
             let v_b = xg.v_b.take().ok_or_else(|| {
                 FerricError::General(format!("{who}: the polarized XC pass returned no V_beta"))
@@ -1597,7 +1596,7 @@ fn ro_gradient(
                     XcDensity::Closed(&dt),
                     &aoat,
                     cfg.mutation,
-                    &mut ledger,
+                    &ledger,
                 )?;
                 xg.ao = xr.ao;
                 xg.point = xr.point;
@@ -2029,7 +2028,7 @@ fn assemble(
     let gv_lr = half_gvectors(cell, gcut_lr)?;
     let mut g_vlr_basis = Array2::<f64>::zeros((natoms, 3));
     let mut g_vlr_nuc = Array2::<f64>::zeros((natoms, 3));
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     let mut n_chunks = pair_ft_deriv_chunked(
         cell,
         prep,
@@ -2288,7 +2287,7 @@ fn dense_eri_gradient(
         gvector_list_bytes(cell, gcut_eri)?,
     )?;
     let gv_eri = half_gvectors(cell, gcut_eri)?;
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     let n_chunks = pair_ft_deriv_chunked(
         cell,
         prep,
@@ -2539,8 +2538,12 @@ fn xc_gradient(
     dens_in: XcDensity<'_>,
     aoat: &[usize],
     mutation: Option<GradMutation>,
-    ledger: &mut Ledger,
+    ledger: &Ledger,
 ) -> Result<XcGradient, FerricError> {
+    // A copy: the grid and the chunks are gone when this returns, and what the
+    // chunks reserve follows the thread count, so it must not narrow the
+    // caller's later G-vector chunks.
+    let ledger = &mut ledger.clone();
     let (xc_def, _) = resolve_periodic_functional(functional)?;
     let xc_pol = match dens_in {
         XcDensity::Closed(_) => None,

@@ -291,6 +291,14 @@ pub fn decide_local_stores(
     }
 }
 
+/// The policy [`decide_local_stores`] decides under on this thread.
+pub fn local_storage_policy() -> Result<ferric_tensors::store::StoragePolicy, FerricError> {
+    match STORAGE_OVERRIDE.with(std::cell::Cell::get) {
+        Some(policy) => Ok(policy),
+        None => ferric_tensors::store::storage_policy(),
+    }
+}
+
 thread_local! {
     static STORAGE_OVERRIDE: std::cell::Cell<Option<ferric_tensors::store::StoragePolicy>> =
         const { std::cell::Cell::new(None) };

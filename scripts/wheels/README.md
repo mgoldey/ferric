@@ -16,6 +16,7 @@ wheels are built by `wheels.yml` itself and use only `add_licenses.py` and
 | `native-pins.env` | native-deps, platform-tests | Source pins: libint2, OpenBLAS (per platform), libxc, Eigen, and the cache version |
 | `native-cache-key.sh` | native-deps, platform-tests | The single definition of the native-deps cache keys |
 | `smoke.py` | wheels (smoke job) | Checks an installed wheel: the Linux smoke cases, plus energies compared with Linux, each case in its own process |
+| `terf_smoke.py` | wheels (smoke jobs) | Checks the `ferric[terf]` extra: a terfc job names the install command without the table package and runs with it |
 
 ## The native-deps prefix
 

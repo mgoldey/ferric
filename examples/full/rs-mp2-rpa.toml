@@ -27,7 +27,6 @@ multiplicity = 1                      # 2S + 1
 
 [basis]
 name = "sto-3g"  # bundled basis name, case-insensitive (required unless path is set) [minimal input]
-order = "input"  # AO order of a correlated method: input | curve
 # path: Gaussian-94 basis file; not read here: read only when name is absent
 
 [method]
@@ -108,6 +107,7 @@ attenuator = "erf"        # erf | terf
 # linlccd_variant: hh | drivers-only | full; not read here: linlccd only
 # linlccd_integrals: ri | exact; not read here: linlccd only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
+# reference: uhf | rohf; not read here: open-shell rimp2 energies only
 # c_os: opposite-spin scale; not read here: scs-mp2, scs-mp2-2terfc and laplace-sos-mp2 only
 # c_ss: same-spin scale; not read here: scs-mp2 and scs-mp2-2terfc only
 # n_quad: Laplace quadrature points: 3 | 5 | 7; not read here: laplace-mp2 and laplace-sos-mp2 only
@@ -165,16 +165,16 @@ scheme = "none"  # none | amplitude-threshold
 # mask_certificate: not read here: only with scheme = "amplitude-threshold" in core (rimp2, att-rimp2)
 
 [rpa]
-trunc_thresh = 0.0  # PDEP truncation; 0 = full rank
-# auxbasis: RI auxiliary basis; not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
-# frozen_core: as [mp2] frozen_core; not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
-# n_quad: frequency quadrature points; not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
-# quadrature: gauss-legendre | minimax | chebyshev-tan; not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
-# u0: quadrature scale (ignored under minimax); not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
+n_quad = 20                    # frequency quadrature points
+quadrature = "gauss-legendre"  # gauss-legendre | minimax | chebyshev-tan
+u0 = 0.5                       # quadrature scale (ignored under minimax)
+trunc_thresh = 0.0             # PDEP truncation; 0 = full rank
+# auxbasis: RI auxiliary basis; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
+# frozen_core: as [mp2] frozen_core; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
 # gradient: fd | analytic; not read here: pdep-rpa with task = "optimize" or "frequencies" only
-# eigensolver_conv_thresh: PDEP eigensolver convergence (alias davidson_conv_thresh); not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
-# chi0_sparsity: dense | boys[:thresh] | auto[:cutoff[:thresh]], optionally @radius; not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
-# run_diagnostics: print PDEP diagnostics; not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
+# eigensolver_conv_thresh: PDEP eigensolver convergence (alias davidson_conv_thresh); not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
+# chi0_sparsity: dense | boys[:thresh] | auto[:cutoff[:thresh]], optionally @radius; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
+# run_diagnostics: print PDEP diagnostics; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
 # export_eigpot_prefix: write <prefix>_eigpot_NNN.cube; not read here: pdep-rpa only
 # export_eigpot_count: not read here: only with export_eigpot_prefix (default 10)
 # cube_spacing: not read here: only with export_eigpot_prefix (default 0.2 Bohr)
@@ -198,7 +198,7 @@ trunc_thresh = 0.0  # PDEP truncation; 0 = full rank
 # allow_partial_npz: not read here: only with export_npz
 # c6_source: not read here: only with export_npz (default "ts")
 # c6_partition: not read here: only with export_npz
-# xc: Kohn-Sham reference functional; not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
+# xc: Kohn-Sham reference functional; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
 
 [memory]
 storage = "auto"  # tensor storage: auto | memory | disk | recompute

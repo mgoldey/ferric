@@ -95,19 +95,23 @@ pub mod sternheimer;
 pub mod sternheimer_sparse;
 /// Stage timing instrumentation for PDEP-RPA.
 pub mod timing;
+/// Both spins' `B(P|ia)` on the tensor store (open-shell log-det dRPA and
+/// SR-MP2 + LR-RPA scan).
+pub mod u_b_ov_store;
 
 pub use lanczos::{run_lanczos_full_rank, run_lanczos_seeded, LanczosResult};
 pub use rs_mp2_rpa::{
-    rs_mp2_lr_rpa, rs_mp2_lr_rpa_erf_terf_scan, rs_mp2_lr_rpa_erf_terf_scan_on, rs_mp2_lr_rpa_on,
-    rs_mp2_lr_rpa_points, rs_mp2_lr_rpa_points_on, rs_mp2_lr_rpa_r0_scan, rs_mp2_lr_rpa_r0_scan_on,
-    rs_mp2_lr_rpa_scan, rs_mp2_lr_rpa_scan_on, ErfTerfGrid, RangeTerms, RingSelection,
-    RsMp2RpaConfig, RsMp2RpaFormulation, RsMp2RpaResult, ScanPoint,
+    open_scan_plan, rs_mp2_lr_rpa, rs_mp2_lr_rpa_erf_terf_scan, rs_mp2_lr_rpa_erf_terf_scan_on,
+    rs_mp2_lr_rpa_on, rs_mp2_lr_rpa_points, rs_mp2_lr_rpa_points_on, rs_mp2_lr_rpa_r0_scan,
+    rs_mp2_lr_rpa_r0_scan_on, rs_mp2_lr_rpa_scan, rs_mp2_lr_rpa_scan_on, ErfTerfGrid, RangeTerms,
+    RingSelection, RsMp2RpaConfig, RsMp2RpaFormulation, RsMp2RpaResult, ScanPoint,
 };
 
 pub use energy_route::{
     aux_route_charge, aux_route_charge_bytes, aux_route_charge_bytes_on, aux_route_charge_on,
     exact_drpa_config, run_pdep_rpa_energy, run_pdep_rpa_energy_from_intermediates,
-    run_pdep_rpa_energy_on, RpaEnergyRoute, EXACT_DRPA_QUAD_POINTS,
+    run_pdep_rpa_energy_on, run_u_pdep_rpa_energy, run_u_pdep_rpa_energy_on, RpaEnergyRoute,
+    EXACT_DRPA_QUAD_POINTS,
 };
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -223,22 +227,11 @@ fn build_atom_seed(dfbs: &PreparedBasis) -> Result<Array2<f64>, FerricError> {
 
     let naux = dfbs.nbasis();
     let natoms = dfbs.natoms();
-    let shell_to_atom = dfbs.shell_to_atom();
-    let shell_offsets = dfbs.shell_offsets();
 
     let n_seed_cols = 4 * natoms;
     let mut seed = Array2::<f64>::zeros((naux, n_seed_cols));
 
-    for atom in 0..natoms {
-        // Collect aux-function indices for this atom
-        let mut aux_indices: Vec<usize> = Vec::new();
-        for (sh, &a) in shell_to_atom.iter().enumerate() {
-            if a == atom {
-                for p in shell_offsets[sh]..shell_offsets[sh + 1] {
-                    aux_indices.push(p);
-                }
-            }
-        }
+    for (atom, aux_indices) in dfbs.atom_ao_ranges().into_iter().enumerate() {
         if aux_indices.is_empty() {
             continue;
         }
@@ -247,7 +240,7 @@ fn build_atom_seed(dfbs: &PreparedBasis) -> Result<Array2<f64>, FerricError> {
 
         // Isotropic: 1/sqrt(n) for each aux function on this atom
         let inv_norm = n_on_atom.sqrt().recip();
-        for &p in &aux_indices {
+        for p in aux_indices.clone() {
             seed[(p, 4 * atom)] = inv_norm;
         }
 
@@ -256,7 +249,7 @@ fn build_atom_seed(dfbs: &PreparedBasis) -> Result<Array2<f64>, FerricError> {
         // seeding the x/y/z directional response components.
         for dim in 0..3usize {
             let mut col: Array1<f64> = Array1::zeros(naux);
-            for (k, &p) in aux_indices.iter().enumerate() {
+            for (k, p) in aux_indices.clone().enumerate() {
                 if k % 3 == dim {
                     col[p] = 1.0;
                 }
@@ -317,8 +310,15 @@ fn build_boys_screened_seed(sb: &ScreenedBov) -> Result<Array2<f64>, FerricError
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct PdepRpaResult {
-    /// RPA correlation energy in Hartree.
+    /// RPA (ring) correlation energy in Hartree. Never includes
+    /// [`e_singles`](Self::e_singles).
     pub e_rpa: f64,
+    /// The second-order singles energy of a ROHF reference, Hartree
+    /// ([`ferric_scf::singles::rohf_singles_energy`]: each spin's own
+    /// Hartree-Fock Fock matrix, active occupied orbitals). `None` for every
+    /// other reference. The total correlation energy is
+    /// [`e_corr_total`](Self::e_corr_total).
+    pub e_singles: Option<f64>,
     /// Number of eigenpotentials retained after truncation.
     pub n_eigenpotentials: usize,
     /// Static dielectric eigenvalues λ_α(0), length M.
@@ -376,6 +376,12 @@ pub struct PdepRpaResult {
 }
 
 impl PdepRpaResult {
+    /// The total correlation energy, `e_rpa` plus the singles energy of a
+    /// ROHF reference.
+    pub fn e_corr_total(&self) -> f64 {
+        self.e_rpa + self.e_singles.unwrap_or(0.0)
+    }
+
     /// The dimension of the static problem (the dressed auxiliary basis
     /// size), i.e. how many eigenpotentials there were to keep:
     /// `dressed_eigenvectors.nrows()`. `eigenvalues_static` holds only the
@@ -424,10 +430,32 @@ pub(crate) struct RpaPoolCharge {
     _drpa: Vec<ferric_core::memory::pool::Reservation>,
     label: String,
     charge: budget::ScanCharge,
+    /// `charge.drpa_soft` at [`energy::NOMINAL_PANEL_WORKERS`]: the scratch
+    /// the panel width is sized for, whatever the pool.
+    nominal_scratch: usize,
     allowance: energy::PanelAllowance,
 }
 
 impl RpaPoolCharge {
+    fn new(
+        _persistent: ferric_core::memory::pool::Reservation,
+        label: String,
+        n_workers: usize,
+        (charge, allowance): (budget::ScanCharge, energy::PanelAllowance),
+    ) -> Self {
+        // `drpa_soft` is one worker's scratch times the workers that hold it.
+        let nominal_scratch = (charge.drpa_soft / energy::frequency_scratch_workers(n_workers))
+            .saturating_mul(energy::NOMINAL_PANEL_WORKERS);
+        Self {
+            _persistent,
+            _drpa: Vec::new(),
+            label,
+            charge,
+            nominal_scratch,
+            allowance,
+        }
+    }
+
     /// The budget the AO tier is chosen at: what the run's budget leaves
     /// after the persistent planes and the stream chunk. Hand it to
     /// `ThreeIndexSource::build` through `RiMp2Config::memory_budget_bytes`
@@ -445,8 +473,19 @@ impl RpaPoolCharge {
     ///
     /// The static eigensolve planes (hard) are reserved; the per-worker
     /// frequency scratch (soft) is taken when the pool has it, and the loop
-    /// otherwise runs panelled to what the pool has left.
+    /// otherwise runs panelled to what the pool has left. Whether it does is
+    /// decided at the nominal worker count, since the panel width moves the
+    /// last bits of the dielectric; only the live workers' scratch is charged.
     pub(crate) fn reserve_drpa_phase(&mut self) -> Result<energy::PanelAllowance, FerricError> {
+        self.reserve_drpa_phase_in(ferric_core::memory::pool::global())
+    }
+
+    /// [`Self::reserve_drpa_phase`] with the soft scratch taken from `scratch`
+    /// (the process pool in production).
+    fn reserve_drpa_phase_in(
+        &mut self,
+        scratch: Option<ferric_core::memory::pool::MemoryPool>,
+    ) -> Result<energy::PanelAllowance, FerricError> {
         use ferric_core::memory::pool;
         if self.charge.drpa_hard > 0 {
             self._drpa.push(pool::reserve_global(
@@ -455,19 +494,36 @@ impl RpaPoolCharge {
             )?);
         }
         let soft_label = format!("{} [freq scratch]", self.label);
-        match pool::global() {
+        match scratch {
             // Unbudgeted: the pool is inert, the loop sizes itself.
             None => Ok(self.allowance),
-            Some(p) => match p.try_reserve(&soft_label, self.charge.drpa_soft) {
+            Some(p) => match (p.available_bytes() >= self.nominal_scratch)
+                .then(|| p.try_reserve(&soft_label, self.charge.drpa_soft))
+                .flatten()
+            {
                 Some(r) => {
                     self._drpa.push(r);
                     Ok(self.allowance)
                 }
                 // Declined: the loop still runs, panelled to what is left.
-                None => Ok(match p.available_bytes() {
-                    0 => energy::PanelAllowance::NoRoom,
-                    rest => energy::PanelAllowance::Scratch(rest),
-                }),
+                None => {
+                    let rest = p.available_bytes();
+                    ferric_core::memory::choices::record_changed(
+                        "rpa-frequency-panel",
+                        "narrower occupied-virtual panels",
+                        ferric_core::memory::resolve_numeric_budget(None),
+                        format!(
+                            "the panels of the numeric budget need {:.3} GB of scratch, {:.3} GB \
+                             free",
+                            self.nominal_scratch as f64 / 1e9,
+                            rest as f64 / 1e9
+                        ),
+                    );
+                    Ok(match rest {
+                        0 => energy::PanelAllowance::NoRoom,
+                        rest => energy::PanelAllowance::Scratch(rest),
+                    })
+                }
             },
         }
     }
@@ -664,60 +720,27 @@ pub(crate) fn preflight_check_closed_shell(
         &format!("{label} [in-core]"),
         charge.persistent,
     )?;
-    Ok(RpaPoolCharge {
+    Ok(RpaPoolCharge::new(
         _persistent,
-        _drpa: Vec::new(),
         label,
-        charge,
-        allowance,
-    })
+        shape.n_workers,
+        (charge, allowance),
+    ))
 }
 
-/// Default Davidson subspace cap, derived from the memory budget.
+/// The cap on the static eigensolve's subspace: the user's
+/// `eigensolver_max_vecs`, else `3 · naux`, from the shape alone.
 ///
-/// The basis is `naux × max_vecs` doubles, and the expansion/Ritz/QR buffers
-/// bring roughly 4 co-resident copies, so a quarter of the budget is allotted
-/// and divided by `4 · naux · 8`.
-///
-/// Capped at the historical `3 · naux`, so an ample budget reproduces the
-/// previous behavior exactly and only memory-constrained runs shrink the
-/// subspace. Floored at a small multiple so Davidson always has room to build a
-/// meaningful subspace — a cap of 1 or 2 would converge nothing.
-///
-/// Shrinking the subspace changes the converged eigenpairs only within
-/// `eigensolver_conv_thresh` (Davidson restarts from the current Ritz vectors
-/// when the basis fills, so the iterates, not the convergence criterion,
-/// depend on the cap); mostly it changes the iteration count. That is the
-/// difference from the MO-stream chunk, which k-blocks an accumulation.
-/// Pure: the Davidson arms report a cap at its floor
-/// ([`warn_if_davidson_collapsed`]).
-fn davidson_default_max_vecs(naux: usize, budget_bytes: usize) -> usize {
-    let per_vec_bytes = naux.max(1).saturating_mul(8).saturating_mul(4);
-    let share = budget_bytes / 4;
-    let derived = (share / per_vec_bytes.max(1)).max(DAVIDSON_MIN_VECS);
-    derived.min(3 * naux.max(1))
-}
-
-/// The floor of [`davidson_default_max_vecs`].
-const DAVIDSON_MIN_VECS: usize = 8;
-
-/// Called by a Davidson eigensolve that runs with the budget-derived cap
-/// `max_vecs` (not a user's `eigensolver_max_vecs`): warns when the budget
-/// forced the floor.
-fn warn_if_davidson_collapsed(config: &PdepRpaConfig, naux: usize, max_vecs: usize) {
-    if config.eigensolver_max_vecs == 0
-        && max_vecs == DAVIDSON_MIN_VECS
-        && 3 * naux > DAVIDSON_MIN_VECS
-    {
-        ferric_core::memory::warn_width_collapsed(
-            "PDEP Davidson subspace",
-            max_vecs,
-            3 * naux,
-            ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
-            "the Davidson subspace restarts at its minimum size; the eigenpairs still \
-             converge to eigensolver_conv_thresh, but can move within that threshold \
-             with the budget (set eigensolver_max_vecs to fix the subspace)",
-        );
+/// The cap decides how many eigenpairs come back when the seed is narrower
+/// than the space ([`davidson::run_davidson_seeded`] returns what it has at the
+/// cap; the seeded Lanczos stops after `cap / block` steps), so a cap below
+/// `naux` is a rank truncation of the RPA energy. Memory must not choose one.
+/// Neither solver holds more than `naux` orthonormal vectors, the order of the
+/// `2 · naux²` doubles the pre-flight check charges.
+fn eigensolver_max_vecs(config: &PdepRpaConfig, naux: usize) -> usize {
+    match config.eigensolver_max_vecs {
+        0 => 3 * naux.max(1),
+        set => set,
     }
 }
 
@@ -833,8 +856,13 @@ pub fn run_pdep_rpa_fitted(
     // path requires.
     let mp2_cfg = RiMp2Config {
         frozen_core: config.frozen_core,
-        // The AO tier's budget (what the persistent planes leave).
-        memory_budget_bytes: Some(pool_charge.ao_budget()),
+        // The AO tier's budget (what the persistent planes leave), out of
+        // memory under `storage = "disk"` / `"recompute"`.
+        memory_budget_bytes: Some(b_ov_store::ao_source_budget(
+            pool_charge.ao_budget(),
+            dfbs.nbasis(),
+            obs.nbasis(),
+        )?),
         ..Default::default()
     };
     let _t_setup = crate::timing::Stage::start("pdep:rpa_intermediates(ERI3+metric+MOtransform)");
@@ -891,25 +919,7 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     let eps_vir: Vec<f64> = rhf.eps_r()[nocc_total..nocc_total + nvir].to_vec();
 
     // Step 3: Run Davidson at ω=0.
-    // The default subspace cap was a fixed 3·naux, bounding the Davidson basis
-    // at naux·(3·naux)·8 bytes — 0.21 GB at naux=2976, 0.60 GB at naux=5000,
-    // and ~4x that with the co-resident expansion/Ritz/QR buffers. It grows as
-    // naux², and this file's own note asked for it to be gated on the budget
-    // "if Davidson becomes the hot path at larger naux". Doing that now rather
-    // than waiting: it is the same unguarded-subspace shape as CAS-CI's
-    // Davidson, which crossed a 23 GB box.
-    //
-    // An explicit `eigensolver_max_vecs` still wins outright — a user who names
-    // a subspace size gets it. Only the DEFAULT is budget-derived, and it is
-    // capped at the historical 3·naux so an ample budget is unchanged.
-    let max_vecs = if config.eigensolver_max_vecs == 0 {
-        davidson_default_max_vecs(
-            naux,
-            ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
-        )
-    } else {
-        config.eigensolver_max_vecs
-    };
+    let max_vecs = eigensolver_max_vecs(config, naux);
 
     // NOTE: these are references, not `b_ov.clone()` /
     // `eps_occ.clone()` / `eps_vir.clone()` owned copies moved into the
@@ -1013,7 +1023,6 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     let davidson_result = match (config.eigensolver, screened_bov_opt.as_ref()) {
         // --- Sparse Boys-screened path ---
         (Eigensolver::Davidson, Some(sb)) => {
-            warn_if_davidson_collapsed(config, naux, max_vecs);
             // Seed: localized-occupied → aux projection. Columns of the per-
             // orbital tile summed over virtuals and scattered back to full
             // naux via p_lists, then QR-orthonormalized. This is the "Boys
@@ -1069,7 +1078,6 @@ pub(crate) fn run_pdep_rpa_eigensolve(
         }
         // --- Dense legacy path ---
         (Eigensolver::Davidson, None) => {
-            warn_if_davidson_collapsed(config, naux, max_vecs);
             if use_atom_seed {
                 let seed = build_atom_seed(dfbs)?;
                 let laplace_q = laplace_for_davidson.as_ref();
@@ -1390,6 +1398,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
 
     Ok(PdepRpaResult {
         e_rpa,
+        e_singles: None,
         n_eigenpotentials: stage.n_keep,
         eigenvalues_static: stage.eigenvalues_static,
         eigenpotentials: stage.eigenpotentials_aux,
@@ -1627,6 +1636,7 @@ pub fn run_pdep_rpa_from_parts(
     }
     Ok(PdepRpaResult {
         e_rpa,
+        e_singles: None,
         n_eigenpotentials: n_keep,
         eigenvalues_static,
         eigenpotentials: eigenpotentials_aux,
@@ -1652,6 +1662,33 @@ fn ungapped(eps_occ: &[f64], eps_vir: &[f64]) -> Option<(f64, f64)> {
     (!gapped).then_some((homo, lumo))
 }
 
+/// Refuse a spin channel (alpha, beta: occupied and virtual energies) without a
+/// finite, positive gap. An empty channel passes.
+pub(crate) fn refuse_ungapped_spins(spins: [(&[f64], &[f64]); 2]) -> Result<(), FerricError> {
+    // χ₀'s scale factors are sqrt(2 e_ia / (ω² + e_ia²)): a non-positive or
+    // non-finite e_ia makes them NaN, which would surface only as an opaque
+    // LAPACK failure in the full-rank eigh. Refuse it here with the gap, as
+    // `run_u_pdep_rpa_from_parts` already does. (A ROHF/ROKS reference whose
+    // returned orbitals and stored spin Focks belonged to different
+    // determinants produced exactly this; see `OccupationGuard::exit_labels`.)
+    for (label, (eo, ev)) in ["alpha", "beta"].into_iter().zip(spins) {
+        if eo.is_empty() || ev.is_empty() {
+            continue;
+        }
+        if let Some((homo, lumo)) = ungapped(eo, ev) {
+            return Err(FerricError::General(format!(
+                "run_u_pdep_rpa: {label} orbital energies are not gapped (HOMO {homo}, LUMO \
+                 {lumo}, gap {}); every e_ia = ε_a − ε_i must be finite and > 0 for χ₀. On a \
+                 ROHF/ROKS reference these are the semi-canonical energies of the SCF's own \
+                 spin Fock, so a negative gap means the reference's occupied block is not \
+                 the lowest of its spin Fock (a non-aufbau state)",
+                lumo - homo
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Open-shell PDEP-RPA energy (UHF or ROHF reference).
 ///
 /// Dispatches on `rhf.spin`:
@@ -1675,6 +1712,18 @@ fn ungapped(eps_occ: &[f64], eps_vir: &[f64]) -> Option<(f64, f64)> {
 /// * `run_diagnostics`: fills `e_rpa_dft_diag` with the full-basis
 ///   [`diagnostics::u_ri_drpa_energy`] (no eigensolver, no truncation).
 /// * `need_inv_dielectric_freq`: Dense backend only.
+///
+/// # ROHF singles
+///
+/// On ROHF orbitals (Hartree-Fock, not ROKS) the result carries the
+/// second-order singles energy in [`PdepRpaResult::e_singles`], apart from the
+/// ring energy `e_rpa`; their sum is [`PdepRpaResult::e_corr_total`]. It is the plain
+/// second-order term, not the renormalized one (rSE). A UHF reference has none
+/// (Brillouin), and a ROKS or UKS one gets none: there it would need the
+/// Hartree-Fock Fock matrix of the Kohn-Sham orbitals.
+///
+/// For the energy alone, [`run_u_pdep_rpa_energy`] also runs with both spins'
+/// `B(P|ia)` on disk or recomputed.
 ///
 /// # Refused (config honesty: errors, never silent)
 ///
@@ -1754,20 +1803,37 @@ pub fn run_u_pdep_rpa_fitted(
             mol.atoms.len()
         )));
     }
+    let e_singles = reference_singles(mol, rhf, config.frozen_core)?;
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies; UHF borrowed.
     let rhf_view = ferric_scf::semicanonical::unrestricted_reference(mol, rhf)?;
     let rhf: &ScfResult = &rhf_view;
 
-    let (est, freq, label) = u_pdep_preflight(mol, obs, dfbs, config)?;
+    let UPdepPreflight {
+        bytes,
+        ao_budget,
+        freq,
+        label,
+    } = u_pdep_preflight(mol, obs, dfbs, config)?;
     ferric_core::memory::check_alloc(
         &label,
-        est,
+        bytes,
         ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
     )?;
 
     let mp2_cfg = RiMp2Config {
         frozen_core: config.frozen_core,
-        memory_budget_bytes: config.memory_budget_bytes,
+        // The AO tier's budget (what both spins' planes leave), out of memory
+        // under `storage = "disk"` / `"recompute"`. An omega-RI fit gates its
+        // own planes on this field and keeps the whole budget.
+        memory_budget_bytes: Some(b_ov_store::ao_source_budget(
+            if fit.is_coulomb() {
+                ao_budget.max(1)
+            } else {
+                ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes)
+            },
+            dfbs.nbasis(),
+            obs.nbasis(),
+        )?),
         ..Default::default()
     };
     let _t_setup = crate::timing::Stage::start("updep:rpa_intermediates(ERI3+metric+MOtransform)");
@@ -1777,24 +1843,44 @@ pub fn run_u_pdep_rpa_fitted(
         compute_rpa_intermediates_spin_fitted(mol, obs, dfbs, op, rhf, &mp2_cfg, false, fit)?;
     _t_setup.end();
     debug_assert_eq!(inter_a.naux, inter_b.naux);
-    u_pdep_rpa_from_intermediates(&inter_a, &inter_b, rhf, (config, freq))
+    let r = u_pdep_rpa_from_intermediates(&inter_a, &inter_b, rhf, (config, freq))?;
+    Ok(PdepRpaResult { e_singles, ..r })
 }
 
-/// The U-PDEP-RPA pre-flight figure, the frequency loop's panel allowance
-/// and the check's label, from cheap shape values only.
+/// The singles energy an RPA correlation energy on `scf` includes
+/// ([`ferric_scf::singles::rohf_singles_energy`]): `Some` for ROHF orbitals
+/// only.
+pub(crate) fn reference_singles(
+    mol: &Molecule,
+    scf: &ScfResult,
+    frozen_core: usize,
+) -> Result<Option<f64>, FerricError> {
+    Ok(ferric_scf::singles::rohf_singles_energy(mol, scf, frozen_core)?.map(|e| e.total()))
+}
+
+/// What the U-PDEP-RPA pre-flight decides, from cheap shape values only.
+struct UPdepPreflight {
+    /// The figure checked against the budget.
+    bytes: usize,
+    /// What the AO source may hold beside both spins' planes.
+    ao_budget: usize,
+    /// The frequency loop's panel allowance.
+    freq: energy::PanelAllowance,
+    /// The check's label.
+    label: String,
+}
+
 fn u_pdep_preflight(
     mol: &Molecule,
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
     config: &PdepRpaConfig,
-) -> Result<(usize, energy::PanelAllowance, String), FerricError> {
+) -> Result<UPdepPreflight, FerricError> {
     // Pre-flight peak-memory gate (M2-style fail-fast, see budget.rs). Cheap
     // shape values only. Open-shell replicates compute_rpa_intermediates_spin's
-    // internal nocc_total/nocc/nvir formula for BOTH spins and estimates each
-    // spin's RpaIntermediates build additively (they are NOT built
-    // concurrently below — inter_a then inter_b, sequentially — but both
-    // b_ov's are retained afterward for the spin-summed dielectric, so the
-    // conservative sum-of-both-spins estimate matches what stays resident).
+    // internal nocc_total/nocc/nvir formula for BOTH spins: both spins'
+    // planes stay resident through the spin-summed dielectric, while the AO
+    // tensor lives through the builds only (`u_pdep_charge`).
     let nbas = obs.nbasis();
     let naux = dfbs.nbasis();
     let nelec_total = mol.nelec() as usize;
@@ -1837,14 +1923,17 @@ fn u_pdep_preflight(
         nao: 0,
         need_inv_dielectric: false,
     };
-    let est_a = budget::estimate_peak_bytes(shape_a);
-    let est_b = budget::estimate_peak_bytes(shape_b);
-    let (est, freq) = u_pdep_charge((est_a, est_b), (shape_a, shape_b), config);
+    let (bytes, ao_budget, freq) = u_pdep_charge((shape_a, shape_b), config);
     let label = format!(
         "U-PDEP-RPA preflight (naux={naux}, nocc_a={nocc_a}, nvir_a={nvir_a}, \
          nocc_b={nocc_b}, nvir_b={nvir_b}, n_workers={n_workers})"
     );
-    Ok((est, freq, label))
+    Ok(UPdepPreflight {
+        bytes,
+        ao_budget,
+        freq,
+        label,
+    })
 }
 
 /// The bytes the U-PDEP-RPA pre-flight ([`run_u_pdep_rpa`]) checks against
@@ -1856,51 +1945,67 @@ pub fn u_pdep_charge_bytes(
     dfbs: &PreparedBasis,
     config: &PdepRpaConfig,
 ) -> Result<usize, FerricError> {
-    Ok(u_pdep_preflight(mol, obs, dfbs, config)?.0)
+    Ok(u_pdep_preflight(mol, obs, dfbs, config)?.bytes)
 }
 
-/// The U-PDEP-RPA ceiling-check figure and the frequency loop's panel
-/// allowance, from the per-spin full-width estimates `est_σ`
-/// ([`budget::estimate_peak_bytes`]) and their shapes.
+/// The U-PDEP-RPA ceiling-check figure, the AO source's budget and the
+/// frequency loop's panel allowance.
 ///
-/// Unbudgeted (no SET budget: config, kwarg or environment) the loop runs at
-/// full width and the figure is `est_a + est_b`, as before. Under a set budget
-/// the dense loop panels like the closed-shell one: its per-worker scratch is
-/// sized against what the budget leaves beside the resident planes (both
-/// spins' hard planes and the AO tensor, [`budget::panel_budget_beside`]) and
-/// charged at that width ([`budget::unrestricted_quad_scratch_bytes_at_width`]:
-/// one shared panel and two `naux²` planes per worker), so a panelled run fits
-/// the figure it is checked against. The Laplace-chi0 loop is not panelled:
-/// full width under any budget.
+/// Charged by phase ([`budget::scan_charge_unrestricted`], without its pair
+/// loop): both spins' metric and `b_ov` planes for the whole run, and beside
+/// them the larger of the build (AO tensor at the tier it takes, stream chunk)
+/// and the dRPA (one spin-summed eigensolve, both projections, the loop's
+/// per-worker scratch, and the inverse-dielectric stack when asked for).
+///
+/// Without a SET budget (config, kwarg or environment) the loop runs at full
+/// width. Under one the dense loop panels like the closed-shell one: its
+/// scratch is sized against what the budget leaves beside the planes resident
+/// through it ([`budget::panel_budget_beside`]) and charged at that width. The
+/// Laplace-chi0 loop is not panelled and keeps the figure of every plane at
+/// once ([`budget::estimate_peak_bytes`] per spin).
 fn u_pdep_charge(
-    (est_a, est_b): (usize, usize),
     (shape_a, shape_b): (budget::PeakEstimateShape, budget::PeakEstimateShape),
     config: &PdepRpaConfig,
-) -> (usize, energy::PanelAllowance) {
-    let full = (
-        est_a.saturating_add(est_b),
-        energy::PanelAllowance::Unbudgeted,
-    );
-    let explicit = ferric_core::memory::resolve_budget(config.memory_budget_bytes).explicit_bytes();
-    if explicit.is_none() || !frequency_loop_is_panelled(config) {
-        return full;
+) -> (usize, usize, energy::PanelAllowance) {
+    let resolved = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
+    if !frequency_loop_is_panelled(config) {
+        let all = budget::estimate_peak_bytes(shape_a)
+            .saturating_add(budget::estimate_peak_bytes(shape_b));
+        return (all, resolved, energy::PanelAllowance::Unbudgeted);
     }
-    let hard = budget::estimate_peak_split(shape_a)
-        .0
-        .saturating_add(budget::estimate_peak_split(shape_b).0);
-    let resident = hard.saturating_add(budget::ao_tensor_bytes(shape_a));
+    // The retained inverse stack: one per run, charged on alpha.
+    let stack = budget::estimate_peak_bytes(shape_a).saturating_sub(budget::estimate_peak_bytes(
+        budget::PeakEstimateShape {
+            need_inv_dielectric: false,
+            ..shape_a
+        },
+    ));
+    let resident = budget::scan_persistent_bytes(shape_a)
+        .saturating_add(budget::scan_persistent_bytes(shape_b))
+        .saturating_add(budget::unrestricted_static_eigensolve_bytes((
+            shape_a, shape_b,
+        )))
+        .saturating_add(stack);
+    let explicit = ferric_core::memory::resolve_budget(config.memory_budget_bytes).explicit_bytes();
     let allowance = budget::panel_budget_beside(explicit, resident);
-    let nov = (shape_a.nocc.saturating_mul(shape_a.nvir))
-        .max(shape_b.nocc.saturating_mul(shape_b.nvir))
-        .max(1);
+    let nov = |s: budget::PeakEstimateShape| s.nocc.saturating_mul(s.nvir);
     let width = energy::unrestricted_panel_width(
         shape_a.n_keep.min(shape_a.naux),
-        nov,
+        nov(shape_a).max(nov(shape_b)).max(1),
         energy::panel_sizing_workers(),
         allowance,
     );
-    let scratch = budget::unrestricted_quad_scratch_bytes_at_width((shape_a, shape_b), width);
-    (resident.saturating_add(scratch), allowance)
+    let stream = |s| ferric_mp2::rimp2::mo_stream_scratch_bytes(shape_a.naux, nov(s));
+    let c = budget::scan_charge_unrestricted(
+        (shape_a, shape_b),
+        resolved,
+        width,
+        stream(shape_a).max(stream(shape_b)),
+    );
+    let build = c.ao_resident.saturating_add(c.stream_scratch);
+    let drpa = resident.saturating_add(c.drpa_soft);
+    let total = drpa.max(c.persistent.saturating_add(build));
+    (total, c.ao_budget, allowance)
 }
 
 /// The part of [`run_u_pdep_rpa`] after the two spin intermediates are built:
@@ -1928,30 +2033,7 @@ pub(crate) fn u_pdep_rpa_from_intermediates(
     let eps_vir_b: Vec<f64> =
         eps_b_full[inter_b.nocc_total..inter_b.nocc_total + inter_b.nvir].to_vec();
 
-    // χ₀'s scale factors are sqrt(2 e_ia / (ω² + e_ia²)): a non-positive or
-    // non-finite e_ia makes them NaN, which would surface only as an opaque
-    // LAPACK failure in the full-rank eigh. Refuse it here with the gap, as
-    // `run_u_pdep_rpa_from_parts` already does. (A ROHF/ROKS reference whose
-    // returned orbitals and stored spin Focks belonged to different
-    // determinants produced exactly this; see `OccupationGuard::exit_labels`.)
-    for (label, eo, ev) in [
-        ("alpha", &eps_occ_a, &eps_vir_a),
-        ("beta", &eps_occ_b, &eps_vir_b),
-    ] {
-        if eo.is_empty() || ev.is_empty() {
-            continue;
-        }
-        if let Some((homo, lumo)) = ungapped(eo, ev) {
-            return Err(FerricError::General(format!(
-                "run_u_pdep_rpa: {label} orbital energies are not gapped (HOMO {homo}, LUMO \
-                 {lumo}, gap {}); every e_ia = ε_a − ε_i must be finite and > 0 for χ₀. On a \
-                 ROHF/ROKS reference these are the semi-canonical energies of the SCF's own \
-                 spin Fock, so a negative gap means the reference's occupied block is not \
-                 the lowest of its spin Fock (a non-aufbau state)",
-                lumo - homo
-            )));
-        }
-    }
+    refuse_ungapped_spins([(&eps_occ_a, &eps_vir_a), (&eps_occ_b, &eps_vir_b)])?;
 
     // Everything below reads only the two intermediates, the four energy
     // slices and `config` (no mol/obs/dfbs/rhf), so it is shared verbatim with
@@ -2159,16 +2241,7 @@ fn u_pdep_rpa_core(
         ));
     }
 
-    let max_vecs = if config.eigensolver_max_vecs == 0 {
-        // Budget-derived default, capped at the historical 3·naux (see the
-        // closed-shell path above).
-        davidson_default_max_vecs(
-            naux,
-            ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
-        )
-    } else {
-        config.eigensolver_max_vecs
-    };
+    let max_vecs = eigensolver_max_vecs(config, naux);
 
     // Build per-spin Laplace quadratures if the Laplace χ₀ backend is
     // selected. Each spin has its own gap range so we keep two quadratures.
@@ -2248,7 +2321,6 @@ fn u_pdep_rpa_core(
             }
         }
         (Eigensolver::Davidson, lap_opt) => {
-            warn_if_davidson_collapsed(config, naux, max_vecs);
             let lap = lap_opt;
             davidson::run_davidson_static(
                 naux,
@@ -2345,6 +2417,7 @@ fn u_pdep_rpa_core(
 
     Ok(PdepRpaResult {
         e_rpa,
+        e_singles: None,
         n_eigenpotentials: n_keep,
         eigenvalues_static,
         eigenpotentials: eigenpotentials_aux,
@@ -2357,4 +2430,97 @@ fn u_pdep_rpa_core(
         eigensolver_converged: davidson_result.converged,
         route: RpaEnergyRoute::StaticEigenbasis,
     })
+}
+
+#[cfg(test)]
+mod drpa_phase_tests {
+    use super::*;
+    use ferric_core::memory::pool::{MemoryPool, Reservation};
+
+    /// The static eigensolve finds every eigenpair from a narrow seed whatever
+    /// the budget. Catches: a subspace cap taken from the budget, which at
+    /// 1 MB gave 8 vectors here and so an RPA energy from 8 of the 60 modes.
+    #[test]
+    fn the_rank_of_the_static_eigensolve_does_not_follow_the_budget() {
+        use ndarray_linalg::{EigValsh, UPLO};
+        let naux = 60;
+        // 1 + B B^T: symmetric, every eigenvalue at least 1, none degenerate.
+        let b = Array2::from_shape_fn((naux, naux), |(i, j)| {
+            ((i * 7 + j * 13) as f64).sin() / (1.0 + i.abs_diff(j) as f64)
+        });
+        let a = Array2::<f64>::eye(naux) + b.dot(&b.t());
+        let mut want = a.eigvalsh(UPLO::Upper).unwrap().to_vec();
+        want.reverse();
+        let seed =
+            Array2::from_shape_fn((naux, 4), |(i, j)| ((i + 1) * (j + 2)) as f64).mapv(f64::cos);
+        let solve = |cap: usize| {
+            davidson::run_davidson_seeded(
+                seed.clone(),
+                |v: &Array2<f64>, _| v.t().dot(&a.dot(v)),
+                1e-8,
+                cap,
+                naux,
+                false,
+            )
+            .unwrap()
+            .eigenvalues
+        };
+        assert_eq!(solve(8).len(), 8, "vacuous: the cap does not cut the rank");
+        for budget in [None, Some(1 << 20), Some(1 << 40)] {
+            let config = PdepRpaConfig {
+                eigensolver: Eigensolver::Davidson,
+                memory_budget_bytes: budget,
+                ..Default::default()
+            };
+            let got = solve(eigensolver_max_vecs(&config, naux));
+            assert_eq!(got.len(), naux, "{budget:?}");
+            for (g, w) in got.iter().zip(&want) {
+                assert!((g - w).abs() < 1e-10 * want[0], "{budget:?}: {g} vs {w}");
+            }
+        }
+    }
+
+    /// Catches: the panel tier decided by the scratch of the live workers, so
+    /// that a pool with room for two workers' scratch but not eight ran full
+    /// width at two threads and panelled at eight (other last bits of ε̃).
+    #[test]
+    fn the_panel_tier_does_not_read_the_thread_count() {
+        let (naux, nocc, nvir) = (40, 5, 30);
+        let nov = nocc * nvir;
+        let charge = |n_workers: usize| {
+            let shape = budget::PeakEstimateShape {
+                naux,
+                nocc,
+                nvir,
+                n_quad: 16,
+                n_workers,
+                n_keep: naux,
+                grid: None,
+                nao: 0,
+                need_inv_dielectric: false,
+            };
+            let c = closed_shell_charge_of(
+                shape,
+                budget::EnergyRoutePlanes::AuxBasisLogDet,
+                true,
+                (1 << 30, None),
+            );
+            RpaPoolCharge::new(Reservation::inert("planes"), "t".into(), n_workers, c)
+        };
+        let (two, eight) = (charge(2).charge.drpa_soft, charge(8).charge.drpa_soft);
+        assert_eq!(eight, 4 * two);
+        let allowance = |n_workers: usize, room: usize| {
+            // Its own pool: other tests of this binary read the process one.
+            let pool = MemoryPool::with_capacity_bytes(room);
+            charge(n_workers).reserve_drpa_phase_in(Some(pool)).unwrap()
+        };
+        let room = 2 * two;
+        assert!(two < room && room < eight, "vacuous budget");
+        let tight = allowance(2, room);
+        assert_eq!(tight, allowance(8, room));
+        let width = energy::panel_width(naux, nov, energy::panel_sizing_workers(), tight);
+        assert!(width < nov, "vacuous: width {width} of {nov}");
+        assert_eq!(allowance(2, eight), energy::PanelAllowance::Unbudgeted);
+        assert_eq!(allowance(8, eight), energy::PanelAllowance::Unbudgeted);
+    }
 }

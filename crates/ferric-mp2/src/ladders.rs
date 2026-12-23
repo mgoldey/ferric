@@ -12,6 +12,10 @@
 //! Moved verbatim from `ferric_cc::linlccd_amplitude` (ferric-cc depends on
 //! ferric-mp2, not the reverse); the per-pair arithmetic order is unchanged,
 //! so LinLCCD energies are bit-identical.
+//!
+//! The output is streamed by pair, so it can be asked for one run of blocks
+//! at a time (the PCG with its vectors on disk does). The amplitudes `t` are
+//! read at random and stay in memory.
 
 use ndarray::Array2;
 use rayon::prelude::*;
@@ -52,27 +56,40 @@ fn apply_pp_block(rp: &mut Array2<f64>, m: &Array2<f64>, nda: usize, ndb: usize,
     }
 }
 
+impl PpSource<'_> {
+    /// Bytes of the factors behind the source.
+    pub fn heap_bytes(&self) -> usize {
+        8 * match self {
+            PpSource::None => 0,
+            PpSource::GlobalWhitened { bvv_t, .. } => bvv_t.len(),
+            PpSource::Fitted(f) => f.iter().map(|f| f.a_rows.len() + f.gb.len()).sum(),
+        }
+    }
+}
+
 /// Add the hh ladder (`oo`, when given) and the pp ladder (`pp`) applied to
-/// `t` into `r`, then pattern-project every block of `r`; `flops` gets the
-/// ladder multiply-adds.
+/// `t` into `r`, the blocks `first..first + r.len()` of the output, then
+/// pattern-project every block of `r`; `flops` gets the ladder multiply-adds.
 ///
-/// Each output block is computed wholly inside ONE rayon task keyed by the
-/// OUTPUT pair (disjoint writes only), with the serial loop's per-block
-/// arithmetic order, then added to `r[p]` in pair order — deterministic and
-/// bit-identical under any schedule.
+/// Each output block is computed and added wholly inside ONE rayon task keyed
+/// by the OUTPUT pair (disjoint writes only), with the serial loop's per-block
+/// arithmetic order: deterministic and bit-identical under any schedule. A
+/// task holds one block beside `r`.
 pub fn apply_ladders_into(
     rg: &Ragged,
     t: &[Array2<f64>],
     oo: Option<&OoGram>,
     pp: &PpSource<'_>,
+    first: usize,
     r: &mut [Array2<f64>],
     flops: &mut u64,
 ) {
-    let ladder: Vec<(Array2<f64>, u64)> = rg
-        .pairs
-        .par_iter()
+    *flops += r
+        .par_iter_mut()
         .enumerate()
-        .map(|(p, pb)| {
+        .map(|(k, out)| {
+            let p = first + k;
+            let pb = &rg.pairs[p];
             let mut rp = Array2::<f64>::zeros((pb.da.len(), pb.db.len()));
             let mut fl = 0u64;
             // hh: out_ij += Σ_(k,l) (ik|jl) · gather(T_kl). For a FIXED
@@ -120,12 +137,9 @@ pub fn apply_ladders_into(
                     apply_pp_block(&mut rp, &m, nda, ndb, &t[p]);
                 }
             }
-            (rp, fl)
+            *out += &rp;
+            apply_pattern(out, &pb.pat, pb.db.len());
+            fl
         })
-        .collect();
-    for (p, (contrib, fl)) in ladder.into_iter().enumerate() {
-        r[p] += &contrib;
-        *flops += fl;
-        apply_pattern(&mut r[p], &rg.pairs[p].pat, rg.pairs[p].db.len());
-    }
+        .sum::<u64>();
 }

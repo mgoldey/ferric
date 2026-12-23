@@ -9,7 +9,7 @@
 //!
 //! References: `testdata/reference/validation/bse_full/<system>_<basis>.json`
 //! from `scripts/validation/gen_bse_full.py` (H2O cc-pVDZ and aug-cc-pVDZ, NH3
-//! cc-pVDZ). PySCF has no BSE, so the reference is an INDEPENDENT numpy BSE
+//! cc-pVDZ, and H2O cc-pVDZ with the O 1s frozen, `h2o_cc-pvdz_fc1.json`). PySCF has no BSE, so the reference is an INDEPENDENT numpy BSE
 //! (PySCF RHF, `gw_ac`'s density-fitted Lpq, the exact dRPA pole-sum Sigma_c
 //! for the QP energies; nothing in it calls ferric) that stores the QP-free
 //! kernels `K_A = A - diag` and `B`. This test puts FERRIC'S OWN QP energies
@@ -27,12 +27,27 @@
 //! to PySCF; the only BSE-specific ingredient not so tied is the screened
 //! exchange `(ib|W|aj)` of B (the same W object as the graded BSE-TDA's A).
 //!
+//! `run_bse_tda` is compared the same way (`K_A` alone, no `B`).
+//!
+//! # Frozen core
+//!
+//! `frozen_core = 1` removes the O 1s from W, from the sum over states of
+//! Sigma_c and from the (ia) space. The generator applies that to PySCF's
+//! density-fitted Lpq, checks its quasiparticle energies against PySCF
+//! `gw_ac(frozen=1)` (<= 1.7e-7 Ha) and its A/B/Casida conventions against
+//! `get_ab(frozen=1)` and `TDHF(frozen=1)`. `h2o_cc_pvdz_frozen_core` uses the
+//! bars of the all-electron cases, since freezing the core adds no
+//! approximation of its own to the comparison, and also compares the
+//! quasiparticle energies of HOMO-2..LUMO+2 (`TOL_QP`). The core moves the
+//! lowest five Omega by 8e-5 to 1.1e-4 Ha, 5e4 times `TOL_OMEGA`.
+//!
 //! # NOT validated
 //!
 //! * Against a published BSE code (MOLGW, BerkeleyGW, Turbomole): none was
 //!   available. Absolute numbers inherit the BSE-TDA row's status: G0W0@HF
-//!   quasiparticles, static W, no frozen core in the references.
-//! * Systems beyond water and ammonia; frozen core > 0; triplets; open shell
+//!   quasiparticles, static W.
+//! * Systems beyond water and ammonia; a frozen core on anything but water /
+//!   cc-pVDZ (on a Kohn-Sham reference: `validation_bse_ks.rs`); triplets; open shell
 //!   (refused).
 //! * The QP energies themselves (compared in `validation_bse.rs` and
 //!   `validation_gw.rs`; here only consumed).
@@ -72,6 +87,11 @@ const TOL_OMEGA: f64 = 2e-9;
 const TOL_OMEGA_DEGENERATE: f64 = 5e-7;
 /// Oscillator strengths (group sums).
 const TOL_F: f64 = 3e-8;
+/// Omega on each side's own QP energies (loose: far-from-gap QP energies are
+/// ill-conditioned, see validation_bse.rs).
+const TOL_OMEGA_RAW: f64 = 2e-6;
+/// QP energies of HOMO-2..LUMO+2, the bar of the G0W0 row (validation_gw.rs).
+const TOL_QP: f64 = 1e-6;
 const TOL_E_SCF: f64 = 1e-9;
 const TOL_ENUC: f64 = 1e-9;
 const TOL_EPS_MF: f64 = 3e-8;
@@ -241,6 +261,7 @@ fn check_vec(ctx: &str, what: &str, got: &[f64], want: &[f64], tol: f64) -> f64 
 
 struct Sys {
     label: String,
+    frozen: usize,
     r: Value,
     mol: Molecule,
     obs: PreparedBasis,
@@ -248,9 +269,17 @@ struct Sys {
     scf: ScfResult,
 }
 
-fn load_system(system: &str, basis_name: &str) -> Sys {
-    let r = reference(system, basis_name);
-    let label = format!("{system}/{basis_name}");
+fn load_system(system: &str, basis_name: &str, frozen: usize) -> Sys {
+    let (r, label) = if frozen == 0 {
+        (
+            reference(system, basis_name),
+            format!("{system}/{basis_name}"),
+        )
+    } else {
+        let r = reference(system, &format!("{basis_name}_fc{frozen}"));
+        assert_eq!(r["frozen"].as_u64(), Some(frozen as u64), "wrong reference");
+        (r, format!("{system}/{basis_name} fc{frozen}"))
+    };
     let xyz = workspace_root().join(MOL_DIR).join(format!("{system}.xyz"));
     let mol = Molecule::load_xyz_with_charge(xyz.to_str().unwrap(), 0, 1)
         .unwrap_or_else(|e| panic!("{}: {e:?}", xyz.display()));
@@ -306,12 +335,13 @@ fn load_system(system: &str, basis_name: &str) -> Sys {
     check_vec(
         &label,
         "eps_mf",
-        scf.eps_r(),
+        &scf.eps_r()[frozen..],
         &vec_f64(&r, "/qp/eps_mf", &label),
         TOL_EPS_MF,
     );
     Sys {
         label,
+        frozen,
         r,
         mol,
         obs,
@@ -321,9 +351,9 @@ fn load_system(system: &str, basis_name: &str) -> Sys {
 }
 
 /// The G0W0 row's like-for-like PDEP settings: full rank, 100-point GL.
-fn pdep_cfg() -> PdepRpaConfig {
+fn pdep_cfg(frozen_core: usize) -> PdepRpaConfig {
     PdepRpaConfig {
-        frozen_core: 0,
+        frozen_core,
         trunc_thresh: 0.0,
         eigensolver: Eigensolver::Lanczos,
         quadrature: QuadratureConfig {
@@ -352,11 +382,12 @@ fn casida(a: &Array2<f64>, b: &Array2<f64>) -> (Vec<f64>, Array2<f64>) {
     (w, xpy)
 }
 
-/// Lowest `n` Omega and length-gauge f of (K_A + diag(eps_qp), `b`).
+/// Lowest `n` Omega and length-gauge f of (K_A + diag(eps_qp), `b`), or of the
+/// Tamm-Dancoff problem when `b` is `None`. `eps_qp` is active-indexed.
 fn reference_spectrum(
     sys: &Sys,
     ka: &Array2<f64>,
-    b: &Array2<f64>,
+    b: Option<&Array2<f64>>,
     eps_qp: &[f64],
     n: usize,
 ) -> (Vec<f64>, Vec<f64>) {
@@ -370,7 +401,13 @@ fn reference_spectrum(
             a[(i * nvir + v, i * nvir + v)] += eps_qp[nocc + v] - eps_qp[i];
         }
     }
-    let (w, x) = casida(&a, b);
+    let (w, x) = match b {
+        Some(b) => casida(&a, b),
+        None => {
+            let (w, x) = a.eigh(UPLO::Upper).expect("eigh(A)");
+            (w.to_vec(), x)
+        }
+    };
     let dip: Vec<Vec<f64>> = (0..3)
         .map(|d| vec_f64(r, &format!("/dipole_ia/values/{d}"), &sys.label))
         .collect();
@@ -408,14 +445,20 @@ fn run_full(sys: &Sys) -> BseResult {
         &sys.dfbs,
         Operator::coulomb(),
         &sys.scf,
-        &pdep_cfg(),
-        0,
+        &pdep_cfg(sys.frozen),
+        sys.frozen,
     )
     .unwrap_or_else(|e| panic!("{}: run_bse_full failed: {e:?}", sys.label))
 }
 
-fn case(system: &str, basis_name: &str, tol_omega: f64) {
-    let sys = load_system(system, basis_name);
+/// Compares ferric's full and TDA spectra with the reference and returns them.
+fn case(
+    system: &str,
+    basis_name: &str,
+    frozen: usize,
+    tol_omega: f64,
+) -> (Sys, BseResult, BseResult) {
+    let sys = load_system(system, basis_name, frozen);
     let ctx = format!("{} BSE-full", sys.label);
     let r = &sys.r;
     let nocc = r["nocc"].as_u64().unwrap() as usize;
@@ -430,7 +473,7 @@ fn case(system: &str, basis_name: &str, tol_omega: f64) {
     // Anchor: the stored kernels read back, with the reference's own QP
     // energies, reproduce the stored spectrum.
     let eps_ref = vec_f64(r, "/qp/eps_qp", &ctx);
-    let (om_back, f_back) = reference_spectrum(&sys, &ka, &b, &eps_ref, n);
+    let (om_back, f_back) = reference_spectrum(&sys, &ka, Some(&b), &eps_ref, n);
     check_vec(&ctx, "kernel read-back Omega", &om_back, &om_ref, 1e-10);
     check_vec(
         &ctx,
@@ -446,7 +489,7 @@ fn case(system: &str, basis_name: &str, tol_omega: f64) {
     assert!(full.omega.len() >= n, "{ctx}: too few states");
 
     // The headline: ferric vs the stored kernels on ferric's own QP energies.
-    let (om_k, f_k) = reference_spectrum(&sys, &ka, &b, &full.eps_qp, n);
+    let (om_k, f_k) = reference_spectrum(&sys, &ka, Some(&b), &full.eps_qp, n);
     check_vec(
         &ctx,
         "Omega (ferric QP on the diagonal)",
@@ -461,9 +504,8 @@ fn case(system: &str, basis_name: &str, tol_omega: f64) {
         &group_sums(&f_k, &gs),
         TOL_F,
     );
-    // Raw Omega against the generator's own QP energies (loose: far-from-gap
-    // QP energies are ill-conditioned, see validation_bse.rs).
-    check_vec(&ctx, "Omega raw", &full.omega[..n], &om_ref, 2e-6);
+    // Raw Omega against the generator's own QP energies.
+    check_vec(&ctx, "Omega raw", &full.omega[..n], &om_ref, TOL_OMEGA_RAW);
 
     // Negative controls.
     let tda_ref = vec_f64(r, "/bse_tda/omega", &ctx);
@@ -484,11 +526,35 @@ fn case(system: &str, basis_name: &str, tol_omega: f64) {
         &sys.dfbs,
         Operator::coulomb(),
         &sys.scf,
-        &pdep_cfg(),
-        0,
+        &pdep_cfg(frozen),
+        frozen,
     )
     .unwrap();
     assert_eq!(tda.method, BseMethod::Tda);
+    assert_eq!((tda.nocc, tda.nvir), (nocc, nvir), "{ctx}: TDA window");
+    let (om_t, f_t) = reference_spectrum(&sys, &ka, None, &tda.eps_qp, n);
+    check_vec(
+        &ctx,
+        "TDA Omega (ferric QP on the diagonal)",
+        &tda.omega[..n],
+        &om_t,
+        tol_omega,
+    );
+    let tda_gs = groups(r, "/bse_tda/groups", &ctx);
+    check_vec(
+        &ctx,
+        "TDA f (groups, ferric QP on the diagonal)",
+        &group_sums(&tda.oscillator_strength[..n], &tda_gs),
+        &group_sums(&f_t, &tda_gs),
+        TOL_F,
+    );
+    check_vec(
+        &ctx,
+        "TDA Omega raw",
+        &tda.omega[..n],
+        &tda_ref[..n],
+        TOL_OMEGA_RAW,
+    );
     miss("run_bse_tda vs reference full", &tda.omega, &om_ref);
     // The same QP energies on both paths, and the coupling lowers Omega.
     assert_eq!(
@@ -504,24 +570,57 @@ fn case(system: &str, basis_name: &str, tol_omega: f64) {
         full.omega[0] * HA_TO_EV,
         tda.omega[0] * HA_TO_EV
     );
+    (sys, full, tda)
 }
 
 #[test]
 #[ignore = "validation: BSE full"]
 fn h2o_cc_pvdz() {
-    case("h2o", "cc-pvdz", TOL_OMEGA);
+    let _ = case("h2o", "cc-pvdz", 0, TOL_OMEGA);
 }
 
 #[test]
 #[ignore = "validation: BSE full"]
 fn h2o_aug_cc_pvdz() {
-    case("h2o", "aug-cc-pvdz", TOL_OMEGA);
+    let _ = case("h2o", "aug-cc-pvdz", 0, TOL_OMEGA);
 }
 
 #[test]
 #[ignore = "validation: BSE full"]
 fn nh3_cc_pvdz() {
-    case("nh3", "cc-pvdz", TOL_OMEGA_DEGENERATE);
+    let _ = case("nh3", "cc-pvdz", 0, TOL_OMEGA_DEGENERATE);
+}
+
+/// Water with the O 1s frozen. The quasiparticle energies are compared by
+/// absolute orbital, so an index offset misses by the orbital spacing
+/// (>= 0.05 Ha), and the all-electron reference must be missed, by the size
+/// of the core effect and not more.
+#[test]
+#[ignore = "validation: BSE full"]
+fn h2o_cc_pvdz_frozen_core() {
+    let (sys, full, tda) = case("h2o", "cc-pvdz", 1, TOL_OMEGA);
+    let ctx = format!("{} vs all-electron", sys.label);
+    let homo = full.nocc - 1;
+    let eps_ref = vec_f64(&sys.r, "/qp/eps_qp", &ctx);
+    assert_eq!(full.eps_qp.len(), eps_ref.len(), "{ctx}: active orbitals");
+    check_vec(
+        &ctx,
+        "eps_qp HOMO-2..LUMO+2",
+        &full.eps_qp[homo - 2..homo + 4],
+        &eps_ref[homo - 2..homo + 4],
+        TOL_QP,
+    );
+    let all = reference("h2o", "cc-pvdz");
+    for (what, got) in [("bse_full", &full), ("bse_tda", &tda)] {
+        let want = vec_f64(&all, &format!("/{what}/omega"), &ctx);
+        let d = max_diff(&got.omega[..want.len()], &want);
+        eprintln!("{ctx}: {what} moved by {d:.3e} Ha");
+        assert!(
+            d > MUST_MISS_FACTOR * TOL_OMEGA_RAW,
+            "{ctx}: {what}: {d:.2e}"
+        );
+        assert!(d < 1e-3, "{ctx}: {what}: a core effect of {d:.2e} Ha");
+    }
 }
 
 #[test]

@@ -1,0 +1,72 @@
+name: Publish the terf tables
+
+# Uploads `ferric-terf-tables` (terf-tables/) to PyPI. The package has its own
+# version, which changes only when the tables or their packaging change, so it
+# is not part of a ferric release. Two ways to publish, both deliberate:
+#   - push the tag `terf-tables-v<version>`, <version> being the one in
+#     terf-tables/pyproject.toml (wheels.yml's `v*` does not match it);
+#   - run this workflow by hand on main with `publish` ticked. Without the tick
+#     it builds and checks the wheel only.
+#
+# PyPI refuses a version it already has, so an unchanged version cannot be
+# uploaded twice.
+#
+# PyPI side: a trusted publisher for the project `ferric-terf-tables` naming
+# this repository, this file and the `pypi` environment.
+
+on:
+  push:
+    tags:
+      - 'terf-tables-v*'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Upload to PyPI (off = build and check only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/terf-tables-wheel.yml
+
+  publish:
+    needs: build
+    # Publish-safety guard: a terf-tables tag, or a manual run on main that
+    # asked for the upload. Nothing else reaches the job below.
+    if: >-
+      startsWith(github.ref, 'refs/tags/terf-tables-v')
+      || (github.event_name == 'workflow_dispatch'
+          && github.ref == 'refs/heads/main' && inputs.publish)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write  # OIDC trusted publishing -- no PYPI_API_TOKEN secret
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: terf-tables-wheel
+          path: dist
+
+      - name: Sanity-check what is about to be uploaded
+        run: |
+          set -euo pipefail
+          ls -l dist
+          test "$(ls dist | wc -l)" -eq 1
+          name="$(ls dist)"
+          case "$name" in
+            ferric_terf_tables-*-py3-none-any.whl) ;;
+            *) echo "::error::unexpected file $name"; exit 1 ;;
+          esac
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            want="ferric_terf_tables-${GITHUB_REF#refs/tags/terf-tables-v}-py3-none-any.whl"
+            [ "$name" = "$want" ] || { echo "::error::$name does not match the tag ($want)"; exit 1; }
+          fi
+
+      - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        with:
+          packages-dir: dist/

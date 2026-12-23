@@ -36,7 +36,7 @@
 //!   Lᵀ(I + Π(0))⁻¹L with Π(0) = 4 Σ_ia L_ia L_iaᵀ/(ε_a − ε_i) on the HF
 //!   energies (G0W0 never rebuilds W), all occupied × all virtual.
 //! * QP energies: `run_bse_tda` always runs its own G0W0@HF for EVERY MO
-//!   (`qp_mos: Some(0..nmo)`, bse.rs:208-226). It takes no external QP
+//!   (`bse::bse_gw_config`). It takes no external QP
 //!   energies or scissor. The generator re-implements ferric's QP solve
 //!   (sigma.rs `solve_qp_for_mo`: textbook Thiele, linearized start with
 //!   Z ∈ [0, 1.5], 4-point derivative h = 0.05, ≤ 30 Newton steps to
@@ -46,8 +46,8 @@
 //!   Until 2026-12-03 the generator used PySCF's plain 100-point GL Σc; the
 //!   far-from-ε_F QP energies it gave then moved the raw Ω by up to 2.2e-5 Ha
 //!   (CH2O) once ferric switched to the product rule.
-//! * Frozen core 0 (with frozen_core > 0 the all-MO QP range reaches the
-//!   frozen block and `run_gw` refuses it), ia = i·nvir + a (bse.rs:315-325).
+//! * Frozen core 0 here (frozen core 1: `validation_bse_full.rs`, TDA and
+//!   full), ia = i·nvir + a (bse.rs:315-325).
 //! * Oscillator strengths: length gauge, f = ⅔ Ω |√2 Σ X_ia ⟨i|r|a⟩|²
 //!   (bse.rs:111-183).
 //!

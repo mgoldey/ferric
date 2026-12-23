@@ -4,6 +4,13 @@
 //! "Active" = MO indices `frozen_core..nmo`. The frozen-core indices are
 //! excluded from the (m,n) pair list to match the PDEP intermediates that
 //! were built with the same frozen_core.
+//!
+//! Freezing the core removes it from χ₀, W and Σ_c, not from the exchange:
+//! Σ_x sums every occupied orbital, as the mean field's v_xc is that of the
+//! whole density. The builds for a Σ driver ([`build_window_b`](crate::mo_b::build_window_b),
+//! [`build_window_b_both_spins`](crate::mo_b::build_window_b_both_spins)) therefore also sum the core's part of Σ_x,
+//! from the dressed block `(P | m core)` of the same pass over the AO source.
+//! Only its per-row sums are kept.
 
 use crate::GwSystem;
 use ferric_core::mol::Molecule;
@@ -14,9 +21,9 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex;
 use ferric_mp2::metric_factor::MetricFactor;
-use ferric_mp2::mo_factors::{dressed_mo_blocks, MoPair};
+use ferric_mp2::mo_factors::{ao_source_budget_beside, dressed_mo_blocks, MoPair};
 use ferric_scf::{ScfResult, Spin};
-use ndarray::{s, Array2, Array3};
+use ndarray::{s, Array1, Array2, Array3};
 
 /// Dressed RI integrals over the full active-MO square.
 ///
@@ -53,6 +60,9 @@ pub struct MoB {
     pub n_occ_act: usize,
     /// Mean-field orbital energies on the active block, length n_act.
     pub eps_act: Vec<f64>,
+    /// `−Σ_{c frozen} Σ_P B̃^P_{mc}²` for every row, when the build summed it
+    /// ([`MoB::core_sigma_x`]).
+    core_sigma_x: Option<Array1<f64>>,
     /// The pool charge for `b_full`, held for exactly the tensor's lifetime.
     ///
     /// Storing the RAII guard IN the struct that owns the buffer is what turns
@@ -110,7 +120,7 @@ impl MoB {
     /// charge would make the pool tests measure a different object from the
     /// one production uses.
     ///
-    /// HARD, for the reason `build_mo_bs_from_source` documents at length:
+    /// HARD, for the reason `charge_b_full` documents at length:
     /// `b_full` has no streamed alternative.
     pub fn from_parts(
         b_full: Array3<f64>,
@@ -131,12 +141,29 @@ impl MoB {
             first_act,
             n_occ_act,
             eps_act,
+            core_sigma_x: None,
             _charge,
         })
     }
 }
 
 impl MoB {
+    /// The frozen core's part of Σ_x for every row, `None` without a frozen
+    /// core. An error when there is one and the build left it out
+    /// ([`build_full_b`], [`MoB::from_parts`]): Σ_x of the active orbitals
+    /// alone is not the exchange self-energy.
+    pub(crate) fn core_sigma_x(&self) -> Result<Option<&Array1<f64>>, FerricError> {
+        if self.first_act > 0 && self.core_sigma_x.is_none() {
+            return Err(FerricError::General(format!(
+                "GW: this dressed MO tensor was built without the exchange with its {} frozen \
+                 core orbitals; build it with build_window_b or build_window_b_both_spins \
+                 (qp_mos = frozen_core..nmo keeps every row)",
+                self.first_act
+            )));
+        }
+        Ok(self.core_sigma_x.as_ref())
+    }
+
     /// Number of rows `b_full` holds.
     pub fn n_rows(&self) -> usize {
         self.rows.len()
@@ -221,7 +248,33 @@ fn guard_b_full_at(
     Ok(())
 }
 
+/// Refuse a budget that cannot hold `b_full` beside the narrowest core panel
+/// ([`crate::budget::core_exchange_width`] never goes below one orbital). A
+/// `m_proj` of `naux / n_act` modes is already larger than that panel.
+fn guard_core_panel(
+    budget: usize,
+    naux: usize,
+    (n_rows, n_act): (usize, usize),
+) -> Result<(), FerricError> {
+    let need = crate::budget::b_full_rows_bytes(naux, n_rows, n_act)
+        .saturating_add(crate::budget::core_exchange_bytes(naux, n_rows, 1, 1));
+    if need > budget {
+        return Err(FerricError::General(format!(
+            "build_window_b: the dressed MO tensor b_full ({naux}×{n_rows}×{n_act}) beside one \
+             frozen orbital's exchange block ({naux}×{n_rows}) = {:.2} GB exceeds the memory \
+             budget ({:.2} GB). Use a smaller basis or raise the budget.",
+            need as f64 / 1e9,
+            budget as f64 / 1e9,
+        )));
+    }
+    Ok(())
+}
+
 /// Build B̃^P_{mn} over the full active-MO square (closed-shell RHF reference).
+///
+/// With a frozen core the result does not carry the core's part of Σ_x (the
+/// response methods that use this build read none); a Σ driver needs
+/// [`build_window_b`].
 pub fn build_full_b(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -247,8 +300,8 @@ pub fn build_full_b(
 ///
 /// What a Σ driver needs: Σ_x, Σ_c and COHSEX of state `m` read only row `m`
 /// of `b_full` (and of the projection `m_proj` built from it), with the sums
-/// over `n` along the full second axis. BSE reads every pair and keeps
-/// [`build_full_b`].
+/// over `n` along the full second axis. With a frozen core the build also sums
+/// the core's part of Σ_x for the same rows (see the module doc).
 pub fn build_window_b(
     sys: GwSystem<'_>,
     rhf: &ScfResult,
@@ -349,10 +402,8 @@ fn build_full_b_with_mos(
     memory_budget_bytes: Option<usize>,
     qp_mos: Option<std::ops::Range<usize>>,
 ) -> Result<MoB, FerricError> {
-    let (v_inv_sqrt, mut ao_src) = metric_and_source(obs, dfbs, op, memory_budget_bytes)?;
-    let mut built = build_mo_bs_from_source(
-        &mut ao_src,
-        &v_inv_sqrt,
+    let mut built = build_mo_bs(
+        (obs, dfbs, op),
         &[SpinOrbitals {
             c,
             eps_full,
@@ -365,37 +416,189 @@ fn build_full_b_with_mos(
     Ok(built.pop().expect("one spin in, one MoB out"))
 }
 
-/// The Cholesky dressing `L⁻¹` of `op`'s metric and the aux-blocked AO
-/// source, the two inputs of [`build_mo_bs_from_source`].
+/// One MoB per spin channel of `spins`: admit and charge the `b_full`s, then
+/// build the metric dressing and the AO source beside them and stream
+/// ([`build_mo_bs_from_source`]).
 ///
-/// Cholesky whatever the operator: `redress_eigenpotentials`
-/// (`crate::w_pdep`) back-substitutes through the triangular factor, and maps
-/// an erf PDEP basis onto it ([`MetricFactor::cholesky`]).
+/// The `b_full`s have no other tier and the AO source has (it streams from
+/// disk), so they are charged first and the source gets what they leave
+/// ([`ao_source_budget_beside`]). The other order held the whole AO tensor
+/// first and refused budgets a spilled source runs in.
 ///
-/// The AO 3-index tensor is streamed aux-blocked under the SAME budget the
-/// `b_full` guard uses, rather than materialized as the dense
-/// `(naux, nbf, nbf)` tensor (~37 GB at dimer/aTZ). The explicit budget is
-/// threaded in (`resolve_budget_bytes(None)` would discard it).
-fn metric_and_source(
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    op: Operator,
+/// The dressing is the Cholesky factor `L⁻¹` whatever the operator:
+/// `redress_eigenpotentials` (`crate::w_pdep`) back-substitutes through the
+/// triangular factor, and maps an erf PDEP basis onto it
+/// ([`MetricFactor::cholesky`]).
+fn build_mo_bs(
+    (obs, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),
+    spins: &[SpinOrbitals<'_>],
+    frozen_core: usize,
     memory_budget_bytes: Option<usize>,
-) -> Result<(Array2<f64>, ThreeIndexSource), FerricError> {
+    qp_mos: Option<std::ops::Range<usize>>,
+) -> Result<Vec<MoB>, FerricError> {
+    let (naux, nbas) = (dfbs.nbasis(), obs.nbasis());
+    let adm = admit_b_fulls(
+        (naux, nbas),
+        spins,
+        frozen_core,
+        memory_budget_bytes,
+        qp_mos,
+    )?;
+
     let t = crate::timing::Stage::start("gw:mo_b:metric(V^-1/2)");
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
     let v_inv_sqrt = MetricFactor::cholesky(&v2c)?.into_matrix()?;
     t.end();
+
     let t = crate::timing::Stage::start("gw:mo_b:ao_source(ERI3)");
-    // Under `storage = "disk"` or `"recompute"` the source takes its spill tier.
-    let budget = ferric_rpa::b_ov_store::ao_source_budget(
+    let budget = ao_source_budget_beside(
         ferric_core::memory::resolve_budget_bytes(memory_budget_bytes),
-        dfbs.nbasis(),
-        obs.nbasis(),
-    )?;
-    let ao_src = ThreeIndexSource::build(op, obs, dfbs, budget)?;
+        adm.bytes(naux),
+        naux,
+        adm.stream_width(nbas),
+    );
+    // Under `storage = "disk"` or `"recompute"` the source takes its spill tier.
+    let budget = ferric_rpa::b_ov_store::ao_source_budget(budget, naux, nbas)?;
+    let mut ao_src = ThreeIndexSource::build(op, obs, dfbs, budget)?;
     t.end();
-    Ok((v_inv_sqrt, ao_src))
+    build_mo_bs_from_source(&mut ao_src, &v_inv_sqrt, spins, frozen_core, adm)
+}
+
+/// The `b_full`s of one build, admitted against the budget and charged to the
+/// pool, not yet allocated.
+struct AdmittedB {
+    /// The kept rows, as active-MO indices.
+    rows: std::ops::Range<usize>,
+    n_act: usize,
+    /// One pool charge per spin channel, moved into its [`MoB`].
+    charges: Vec<ferric_core::memory::pool::Reservation>,
+    /// The panels of the frozen core's exchange, when the build sums it.
+    core: Option<AdmittedCore>,
+}
+
+/// The core block `(naux, n_rows, frozen_core)` of every spin, in panels of
+/// `width` frozen orbitals; one panel per spin is live at a time.
+struct AdmittedCore {
+    width: usize,
+    /// The pool charge of the live panels, released when the sums are done.
+    _charge: ferric_core::memory::pool::Reservation,
+}
+
+impl AdmittedB {
+    /// Bytes of every channel's `b_full` and of the live core panels.
+    fn bytes(&self, naux: usize) -> usize {
+        let (n_rows, spins) = (self.rows.len(), self.charges.len());
+        crate::budget::b_full_rows_bytes(naux, n_rows, self.n_act)
+            .saturating_mul(spins)
+            .saturating_add(crate::budget::core_exchange_bytes(
+                naux,
+                n_rows,
+                self.core_width(),
+                spins,
+            ))
+    }
+
+    /// Frozen orbitals per core panel; 0 when no core exchange is summed.
+    fn core_width(&self) -> usize {
+        self.core.as_ref().map_or(0, |c| c.width)
+    }
+
+    /// f64 per aux row of the stream's transient MO chunk: every pair's
+    /// columns, and with a core panel the half-transform `(n_rows, nbas)` the
+    /// two pairs of a spin share.
+    fn stream_width(&self, nbas: usize) -> usize {
+        let (n_rows, core) = (self.rows.len(), self.core_width());
+        let shared_half = if core > 0 { n_rows * nbas } else { 0 };
+        self.charges.len() * n_rows * (self.n_act + core) + shared_half
+    }
+}
+
+/// Validate the row window and every spin's occupied count, then guard and
+/// charge each spin's `b_full`, before anything is allocated. A row window
+/// (`qp_mos`) marks a build for a Σ driver: with a frozen core it also admits
+/// the core's exchange panels.
+///
+/// The ceiling check (`guard_b_full_rows`) runs first: it decides whether the
+/// job is admissible at all, and it is the only gate on the unbudgeted path,
+/// where the pool is inert. Deleting it in favour of the pool would RELAX the
+/// guard for every caller that does not install a pool -- which today is
+/// every caller except the CLI. Then the shared ledger is debited (see
+/// `charge_b_full` for why it is hard).
+fn admit_b_fulls(
+    (naux, nmo): (usize, usize),
+    spins: &[SpinOrbitals<'_>],
+    frozen_core: usize,
+    memory_budget_bytes: Option<usize>,
+    qp_mos: Option<std::ops::Range<usize>>,
+) -> Result<AdmittedB, FerricError> {
+    let n_act = nmo.saturating_sub(frozen_core);
+    let with_core = frozen_core > 0 && qp_mos.is_some();
+    // The kept rows, as active-MO indices (`None`: all of them).
+    let rows = match qp_mos {
+        None => 0..n_act,
+        Some(r) => {
+            if r.start < frozen_core {
+                return Err(FerricError::General(format!(
+                    "qp_mos index {} is in the frozen-core block",
+                    r.start
+                )));
+            }
+            if r.end > nmo || r.start > r.end {
+                return Err(FerricError::General(format!(
+                    "build_window_b: qp_mos {r:?} is not a range of the {nmo} MOs"
+                )));
+            }
+            (r.start - frozen_core)..(r.end - frozen_core)
+        }
+    };
+    let mut charges = Vec::with_capacity(spins.len());
+    for sp in spins {
+        if frozen_core > sp.nocc_total {
+            return Err(FerricError::General(
+                "build_full_b: frozen_core exceeds occupied count".into(),
+            ));
+        }
+        guard_b_full_rows(naux, rows.len(), n_act, "build_full_b", memory_budget_bytes)?;
+        charges.push(charge_b_full(naux, rows.len(), n_act)?);
+    }
+    let core = if with_core {
+        let budget = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
+        Some(admit_core(
+            budget,
+            naux,
+            (rows.len(), n_act),
+            (frozen_core, spins.len()),
+        )?)
+    } else {
+        None
+    };
+    Ok(AdmittedB {
+        rows,
+        n_act,
+        charges,
+        core,
+    })
+}
+
+/// Size and charge the core panels beside every spin's `b_full`, which are
+/// charged already. The width moves no bit (`dress_b_and_core`), so it takes
+/// what the process pool has free as well as what the budget leaves.
+fn admit_core(
+    budget: usize,
+    naux: usize,
+    (n_rows, n_act): (usize, usize),
+    (n_core, n_spins): (usize, usize),
+) -> Result<AdmittedCore, FerricError> {
+    guard_core_panel(budget, naux, (n_rows, n_act))?;
+    let held = crate::budget::b_full_rows_bytes(naux, n_rows, n_act).saturating_mul(n_spins);
+    let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
+    let room = budget.saturating_sub(held).min(free);
+    let width = crate::budget::core_exchange_width(naux, n_rows, n_core, n_spins, room);
+    let _charge = ferric_core::memory::pool::reserve_global(
+        &format!("GW core exchange block ({n_spins}x{naux}x{n_rows}x{width})"),
+        crate::budget::core_exchange_bytes(naux, n_rows, width, n_spins),
+    )?;
+    Ok(AdmittedCore { width, _charge })
 }
 
 /// One spin channel's orbitals: every MO coefficient column `c`, every
@@ -415,20 +618,22 @@ struct SpinOrbitals<'a> {
 /// per spin (`c_act` the full active-MO square this function has always
 /// computed, `c_rows` the kept rows of it), in its default aux chunks (the
 /// bits of a separate `stream_dressed_mo_band` per spin). Its peak footprint
-/// is the dressed `(naux, n_rows, n_act)` tensors `guard_b_full_rows` guards
-/// and `charge_b_full` charges (both spins' were co-resident before too, the
-/// caller holds both), plus the transient `(≤256, n_rows·n_act)` MO chunk per
+/// is the dressed `(naux, n_rows, n_act)` tensors of `admitted` (the caller
+/// holds both spins'), plus the transient `(≤256, n_rows·n_act)` MO chunk per
 /// spin, dwarfed by them.
+///
+/// With admitted core panels each spin has a second pair `(c_core, c_rows)`,
+/// which leaves the bits of `b_full` alone. Its block is summed into the rows'
+/// core exchange and dropped. Core orbitals beyond the first panel (a tight
+/// budget) take further passes.
 fn build_mo_bs_from_source(
     ao_src: &mut ThreeIndexSource,
     v_inv_sqrt: &Array2<f64>,
     spins: &[SpinOrbitals<'_>],
     frozen_core: usize,
-    memory_budget_bytes: Option<usize>,
-    qp_mos: Option<std::ops::Range<usize>>,
+    admitted: AdmittedB,
 ) -> Result<Vec<MoB>, FerricError> {
-    let nbas = ao_src.nao();
-    let nmo = nbas;
+    let nmo = ao_src.nao();
     let naux = v_inv_sqrt.nrows();
     if ao_src.naux() != naux {
         return Err(FerricError::General(format!(
@@ -436,76 +641,35 @@ fn build_mo_bs_from_source(
             ao_src.naux()
         )));
     }
-    // The kept rows, as active-MO indices (`None`: all of them).
-    let rows = match qp_mos {
-        None => 0..nmo.saturating_sub(frozen_core),
-        Some(r) => {
-            if r.start < frozen_core {
-                return Err(FerricError::General(format!(
-                    "qp_mos index {} is in the frozen-core block",
-                    r.start
-                )));
-            }
-            if r.end > nmo || r.start > r.end {
-                return Err(FerricError::General(format!(
-                    "build_window_b: qp_mos {r:?} is not a range of the {nmo} MOs"
-                )));
-            }
-            (r.start - frozen_core)..(r.end - frozen_core)
-        }
-    };
+    let AdmittedB {
+        rows,
+        n_act,
+        charges,
+        core,
+    } = admitted;
     let n_rows = rows.len();
-    let n_act = nmo.saturating_sub(frozen_core);
-
-    // Per spin: validate, guard and charge BEFORE the stream allocates.
-    //
-    // The ceiling check (`guard_b_full_rows`) runs first: it decides whether
-    // the job is admissible at all, and it is the only gate on the unbudgeted
-    // path, where the pool is inert. Deleting it in favour of the pool would
-    // RELAX the guard for every caller that does not install a pool -- which
-    // today is every caller except the CLI.
-    //
-    // Then the SHARED ledger is debited (see `charge_b_full` for why it is
-    // hard). The AO source's bytes are ALREADY outstanding by the time we get
-    // here (`ThreeIndexSource::build` hard-charges the in-core tensor) and the
-    // source is live across the stream below -- so `available_bytes()`
-    // already reflects the co-residency and must NOT have the AO bytes
-    // subtracted from it a second time.
-    let mut charges = Vec::with_capacity(spins.len());
     let mut c_acts = Vec::with_capacity(spins.len());
     for sp in spins {
-        if frozen_core > sp.nocc_total {
-            return Err(FerricError::General(
-                "build_full_b: frozen_core exceeds occupied count".into(),
-            ));
-        }
-        guard_b_full_rows(naux, n_rows, n_act, "build_full_b", memory_budget_bytes)?;
-        charges.push(charge_b_full(naux, n_rows, n_act)?);
         let c_act = sp.c.slice(s![.., frozen_core..nmo]).to_owned();
         // Left-hand orbitals: the kept rows only. Each kept element is the
         // same contraction as in the full square (`c_left` narrower).
         let c_rows = c_act.slice(s![.., rows.clone()]).to_owned();
         c_acts.push((c_rows, c_act));
     }
-    let pairs: Vec<MoPair<'_>> = c_acts.iter().map(|(l, r)| MoPair::new(l, r)).collect();
-
+    // Frozen orbitals to sum, and how many at a time (none without a core).
+    let core_panels = core.as_ref().map_or((0, 1), |c| (frozen_core, c.width));
     let t = crate::timing::Stage::start("gw:mo_b:transform+dress");
-    let blocks = with_blas_threads(opt_in_blas_threads(), || {
-        dressed_mo_blocks(
-            ao_src,
-            v_inv_sqrt,
-            &pairs,
-            None,
-            ferric_mp2::rimp2::MO_STREAM_CHUNK,
-        )
-    })?;
+    let (b_flats, core_sx) = dress_b_and_core(ao_src, v_inv_sqrt, spins, &c_acts, core_panels)?;
     t.end();
+    let with_core = core.is_some();
+    drop(core);
 
     spins
         .iter()
-        .zip(blocks)
+        .zip(b_flats)
+        .zip(core_sx)
         .zip(charges)
-        .map(|((sp, b_flat), charge)| {
+        .map(|(((sp, b_flat), sx), charge)| {
             let b_full = b_flat
                 .into_shape_with_order((naux, n_rows, n_act))
                 .map_err(|e| FerricError::General(format!("build_full_b reshape: {e}")))?;
@@ -518,10 +682,95 @@ fn build_mo_bs_from_source(
                 first_act: frozen_core,
                 n_occ_act: sp.nocc_total - frozen_core,
                 eps_act: sp.eps_full[frozen_core..nmo].to_vec(),
+                core_sigma_x: with_core.then_some(sx),
                 _charge: charge,
             })
         })
         .collect()
+}
+
+/// Each spin's dressed `(naux, n_rows·n_act)` block for its `(c_rows, c_act)`
+/// of `c_acts`, and the exchange of its rows with its first `n_core` orbitals,
+/// `width` of them at a time (zeros when `n_core` is 0). The first panel rides
+/// in the pass that makes the blocks; each further one takes its own.
+///
+/// Every core orbital is transformed, dressed and summed on its own (a left
+/// grid of one, [`MoPair::on_left_grid`]), so `width` sets memory and passes
+/// and moves no bit.
+fn dress_b_and_core(
+    ao_src: &mut ThreeIndexSource,
+    v_inv_sqrt: &Array2<f64>,
+    spins: &[SpinOrbitals<'_>],
+    c_acts: &[(Array2<f64>, Array2<f64>)],
+    (n_core, width): (usize, usize),
+) -> Result<(Vec<Array2<f64>>, Vec<Array1<f64>>), FerricError> {
+    let mut dressed = |pairs: &[MoPair<'_>]| {
+        with_blas_threads(opt_in_blas_threads(), || {
+            dressed_mo_blocks(
+                ao_src,
+                v_inv_sqrt,
+                pairs,
+                None,
+                ferric_mp2::rimp2::MO_STREAM_CHUNK,
+            )
+        })
+    };
+    // Orbitals `o0..o0 + width` of the core, one matrix per spin.
+    let panel = |o0: usize| -> Vec<Array2<f64>> {
+        let cols = o0..(o0 + width).min(n_core);
+        let of = |sp: &SpinOrbitals<'_>| sp.c.slice(s![.., cols.clone()]).to_owned();
+        spins.iter().map(of).collect()
+    };
+
+    let first = if n_core > 0 { panel(0) } else { Vec::new() };
+    // A spin's two pairs are neighbours, so one half-transform is live at a time.
+    let mut pairs = Vec::with_capacity(c_acts.len() + first.len());
+    for (k, (l, r)) in c_acts.iter().enumerate() {
+        pairs.push(MoPair::new(l, r));
+        pairs.extend(first.get(k).map(|c| MoPair::on_left_grid(c, l, 1)));
+    }
+    let mut blocks = dressed(&pairs)?.into_iter();
+    let (mut b_flats, mut core_blocks) = (Vec::new(), Vec::new());
+    for _ in c_acts {
+        b_flats.extend(blocks.next());
+        if n_core > 0 {
+            core_blocks.extend(blocks.next());
+        }
+    }
+    let rows = || c_acts.iter().map(|(l, _)| l);
+    let mut core_sx: Vec<_> = rows().map(|l| Array1::zeros(l.ncols())).collect();
+    for o0 in (0..n_core).step_by(width) {
+        if o0 > 0 {
+            let c_core = panel(o0);
+            let pairs: Vec<_> = rows()
+                .zip(&c_core)
+                .map(|(l, c)| MoPair::on_left_grid(c, l, 1))
+                .collect();
+            core_blocks = dressed(&pairs)?;
+        }
+        for (sx, block) in core_sx.iter_mut().zip(core_blocks.drain(..)) {
+            add_exchange(sx, &block);
+        }
+    }
+    Ok((b_flats, core_sx))
+}
+
+/// `sx[r] −= Σ_P block[P, c·n_rows + r]²` for each orbital `c` of a dressed
+/// block `(naux, n_c·n_rows)` in turn: the exchange of row `r` with it. One sum
+/// over `P` per orbital, so a core cut into several blocks gives the same bits.
+fn add_exchange(sx: &mut Array1<f64>, block: &Array2<f64>) {
+    let n_rows = sx.len();
+    if n_rows == 0 {
+        return;
+    }
+    let mut sum = Array1::<f64>::zeros(n_rows);
+    for c0 in (0..block.ncols()).step_by(n_rows) {
+        sum.fill(0.0);
+        for row in block.slice(s![.., c0..c0 + n_rows]).rows() {
+            sum.zip_mut_with(&row, |x, b| *x += b * b);
+        }
+        *sx -= &sum;
+    }
 }
 
 /// Build both α and β MoB in one shot, sharing the AO 3-index build and V^{-1/2}.
@@ -580,7 +829,6 @@ fn build_b_both_spins(
     // One aux-blocked AO source and ONE pass over it for both spins. α and β
     // MoBs co-reside (the caller holds both); no separate MO intermediate is
     // co-resident.
-    let (v_inv_sqrt, mut ao_src) = metric_and_source(obs, dfbs, op, memory_budget_bytes)?;
     let spins = [
         SpinOrbitals {
             c: scf.mos_a(),
@@ -593,9 +841,8 @@ fn build_b_both_spins(
             nocc_total: nocc_b,
         },
     ];
-    let [mo_b_a, mo_b_b]: [MoB; 2] = build_mo_bs_from_source(
-        &mut ao_src,
-        &v_inv_sqrt,
+    let [mo_b_a, mo_b_b]: [MoB; 2] = build_mo_bs(
+        (obs, dfbs, op),
         &spins,
         frozen_core,
         memory_budget_bytes,
@@ -657,7 +904,9 @@ mod tests {
         };
         let frozen_core = 1; // exercise the active-block slicing too
         let build = |src: &mut ThreeIndexSource, spins: &[SpinOrbitals<'_>]| {
-            build_mo_bs_from_source(src, &v_inv_sqrt, spins, frozen_core, None, Some(2..9)).unwrap()
+            let shape = (src.naux(), src.nao());
+            let adm = admit_b_fulls(shape, spins, frozen_core, None, Some(2..9)).unwrap();
+            build_mo_bs_from_source(src, &v_inv_sqrt, spins, frozen_core, adm).unwrap()
         };
 
         // In-core: single aux block.
@@ -673,7 +922,12 @@ mod tests {
         let both = build(&mut src_tiny, &[spin(&c), spin(&c2)]);
 
         let same = |a: &MoB, b: &MoB| {
-            a.b_full.dim() == b.b_full.dim()
+            let core = |m: &MoB| -> Vec<u64> {
+                let sx = m.core_sigma_x().unwrap().expect("a frozen core");
+                sx.iter().map(|x| x.to_bits()).collect()
+            };
+            core(a) == core(b)
+                && a.b_full.dim() == b.b_full.dim()
                 && a.b_full
                     .iter()
                     .zip(b.b_full.iter())
@@ -694,6 +948,84 @@ mod tests {
         assert_eq!(both[0].rows, 1..8);
         assert_eq!(full[0].n_occ_act, 4);
         assert_eq!(full[0].eps_act, both[0].eps_act);
+    }
+
+    /// The core's part of Σ_x: the same bits whatever panel width the budget
+    /// gives, equal to the sum over the core
+    /// columns of an all-electron build, and `b_full` keeps its bits when the
+    /// core pair is streamed beside it.
+    #[test]
+    fn core_exchange_is_the_core_columns_of_the_all_electron_tensor() {
+        let (obs, dfbs, op) = water_setup();
+        let (nbas, naux) = (obs.nbasis(), dfbs.nbasis());
+        let v2c = threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
+        let v_inv_sqrt = ferric_mp2::rimp2::cholesky_inverse_sqrt(&v2c).unwrap();
+        let mut c = Array2::<f64>::eye(nbas);
+        for ((i, j), x) in c.indexed_iter_mut() {
+            *x += 0.01 * ((i + 2 * j) % 7) as f64;
+        }
+        let eps = vec![0.0; nbas];
+        let spins = [SpinOrbitals {
+            c: &c,
+            eps_full: &eps,
+            nocc_total: 5,
+        }];
+        let fc = 3;
+        let mut src = ThreeIndexSource::build(op, &obs, &dfbs, usize::MAX).unwrap();
+        let mut build = |fc: usize, budget: Option<usize>, rows: Option<_>| {
+            let adm = admit_b_fulls((naux, nbas), &spins, fc, budget, rows).unwrap();
+            let width = adm.core_width();
+            let b = build_mo_bs_from_source(&mut src, &v_inv_sqrt, &spins, fc, adm).unwrap();
+            (width, b.into_iter().next().unwrap())
+        };
+        let (n_rows, n_act) = (nbas - fc, nbas - fc);
+        let b_full = crate::budget::b_full_rows_bytes(naux, n_rows, n_act);
+        let orbital = crate::budget::core_exchange_bytes(naux, n_rows, 1, 1);
+
+        let (w0, plain) = build(fc, None, None);
+        assert_eq!(w0, 0, "a build without a row window sums no core");
+        assert!(plain.core_sigma_x().is_err(), "and says so when asked");
+        let (_, all) = build(0, None, Some(0..nbas));
+        assert!(all.core_sigma_x().unwrap().is_none());
+
+        let mut first: Option<Vec<u64>> = None;
+        for (width, budget) in [
+            (3, usize::MAX),
+            (2, b_full + 4 * orbital),
+            (1, b_full + orbital),
+        ] {
+            let (w, got) = build(fc, Some(budget), Some(fc..nbas));
+            assert_eq!(w, width, "core panel width at {budget} bytes");
+            assert!(got
+                .b_full
+                .iter()
+                .zip(plain.b_full.iter())
+                .all(|(x, y)| x.to_bits() == y.to_bits()));
+            let sx = got.core_sigma_x().unwrap().unwrap();
+            let bits: Vec<u64> = sx.iter().map(|x| x.to_bits()).collect();
+            assert_eq!(&bits, first.get_or_insert(bits.clone()), "width {width}");
+            for (r, &x) in sx.iter().enumerate() {
+                let want: f64 = -all
+                    .b_full
+                    .slice(s![.., fc + r, ..fc])
+                    .iter()
+                    .map(|b| b * b)
+                    .sum::<f64>();
+                assert!(
+                    (x - want).abs() < 1e-11 * want.abs().max(1.0),
+                    "row {r}, width {width}: {x} vs {want}"
+                );
+            }
+            assert!(sx.iter().any(|x| x.abs() > 1e-3), "vacuous core exchange");
+        }
+        let short = admit_b_fulls(
+            (naux, nbas),
+            &spins,
+            fc,
+            Some(b_full + orbital - 1),
+            Some(fc..nbas),
+        );
+        assert!(short.is_err(), "one byte short of one core orbital");
     }
 
     /// The budget guard must reject a b_full that exceeds the byte budget and

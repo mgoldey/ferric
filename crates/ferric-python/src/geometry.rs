@@ -125,8 +125,9 @@ pub(crate) fn optimize_result_certificate(
 ///   starting RHF. An orbital optimization that does not converge at some
 ///   geometry raises.
 ///
-/// - `"scs-mp2"`: closed-shell SCS-MP2, `E_HF + c_os E_os + c_ss E_ss`
-///   (analytic Z-vector gradient of that energy). `c_os` / `c_ss` default to
+/// - `"scs-mp2"`: SCS-MP2, `E_HF + c_os E_os + c_ss E_ss` (analytic Z-vector
+///   gradient of that energy), on an RHF for a singlet or a UHF for an open
+///   shell (the reference follows the multiplicity). `c_os` / `c_ss` default to
 ///   Grimme's 6/5 and 1/3 as in `run_scs_mp2`; every other kwarg as for
 ///   `"rimp2"`.
 ///
@@ -157,8 +158,8 @@ pub(crate) fn optimize_result_certificate(
 ///   otherwise, the reason recorded in the certificate. `trunc_thresh` unset
 ///   is 0 for analytic and 1e-4 for an explicit `"fd"`.
 ///
-/// `"rimp2"`, `"att-rimp2"` and `"scs-mp2-2terfc"` also run open shells; the
-/// other correlated methods are closed-shell only. None takes `xc`,
+/// `"rimp2"`, `"scs-mp2"`, `"att-rimp2"` and `"scs-mp2-2terfc"` also run open
+/// shells; the other correlated methods are closed-shell only. None takes `xc`,
 /// `dispersion` or `solvent`, and every kwarg a method does not read raises
 /// `ValueError` rather than being ignored.
 ///
@@ -345,7 +346,7 @@ pub(crate) fn run_optimize(
             run_optimize_oo_rimp2(py, &emol, basis_name, &cfg, &opt_config, &k)
         }
         OptimizeMethod::ScsMp2 => {
-            run_optimize_scs_mp2(py, &emol, basis_name, &cfg, &opt_config, &k)
+            run_optimize_scs_mp2(py, &emol, basis_name, &cfg, &opt_config, &k, spin)
         }
         OptimizeMethod::AttRiMp2 => {
             run_optimize_att_rimp2(py, &emol, basis_name, &cfg, &opt_config, &k, spin)
@@ -616,7 +617,10 @@ fn refuse_unread_optimize_kwargs(
     }
     let has_u_gradient = matches!(
         method,
-        OptimizeMethod::RiMp2 | OptimizeMethod::AttRiMp2 | OptimizeMethod::ScsMp2Terfc
+        OptimizeMethod::RiMp2
+            | OptimizeMethod::ScsMp2
+            | OptimizeMethod::AttRiMp2
+            | OptimizeMethod::ScsMp2Terfc
     );
     if has_u_gradient && spin == ferric_scf::Spin::RestrictedOpen {
         return Err(value_error(format!(
@@ -628,8 +632,8 @@ fn refuse_unread_optimize_kwargs(
     if spin != ferric_scf::Spin::Restricted && !open_ok {
         return Err(value_error(format!(
             "run_optimize: method=\"{who}\" is closed-shell only (the unrestricted MP2 \
-             nuclear gradients are method=\"rimp2\", \"att-rimp2\" and \"scs-mp2-2terfc\"); \
-             use reference=\"rhf\" on a singlet"
+             nuclear gradients are method=\"rimp2\", \"scs-mp2\", \"att-rimp2\" and \
+             \"scs-mp2-2terfc\"); use reference=\"rhf\" on a singlet"
         )));
     }
     unread(&scf_only, who)?;
@@ -1239,7 +1243,9 @@ fn run_optimize_pdep_rpa(
 
 /// `method="scs-mp2"`: `ferric_mp2::optimize::optimize_geometry_scs_mp2_on`,
 /// the driver of the CLI's scs-mp2 `optimize`, on a four-centre or RI-JK
-/// reference, `c_os` / `c_ss` defaulting as in `run_scs_mp2`.
+/// reference (RHF for a singlet, UHF for an open shell: the reference follows
+/// the molecule's multiplicity), `c_os` / `c_ss` defaulting as in
+/// `run_scs_mp2`.
 fn run_optimize_scs_mp2(
     py: Python<'_>,
     emol: &Molecule,
@@ -1247,7 +1253,9 @@ fn run_optimize_scs_mp2(
     cfg: &RhfConfig,
     opt_config: &OptimizeConfig,
     k: &OptimizeKwargs,
+    spin: ferric_scf::Spin,
 ) -> PyResult<PyOptimizeResult> {
+    require_reference_follows_multiplicity("scs-mp2", emol, spin)?;
     let scf_jk = mp2_gradient_scf_jk(k, basis_name, "scs-mp2")?;
     let d = ferric_mp2::scs::ScsMp2Config::default();
     let scs_config = ferric_mp2::scs::ScsMp2Config {
@@ -1273,14 +1281,24 @@ fn run_optimize_scs_mp2(
         })
         .map_err(make_err)?;
     Ok(mp2_gradient_optimize_result(
-        "scs-mp2",
-        r,
-        basis_name,
-        ext,
-        &scf_jk,
-        opt_config,
-        ferric_scf::Spin::Restricted,
+        "scs-mp2", r, basis_name, ext, &scf_jk, opt_config, spin,
     ))
+}
+
+/// The SCS-MP2 optimize drivers pick RHF or UHF from the multiplicity: a
+/// `reference=` that asks for the other one is a `ValueError`.
+fn require_reference_follows_multiplicity(
+    method: &str,
+    mol: &Molecule,
+    spin: ferric_scf::Spin,
+) -> PyResult<()> {
+    if (spin == ferric_scf::Spin::Unrestricted) != (mol.multiplicity > 1) {
+        return Err(value_error(format!(
+            "run_optimize: method=\"{method}\": the reference follows the molecule (RHF for a \
+             singlet, UHF for an open shell); reference=\"uhf\" on a singlet is not supported"
+        )));
+    }
+    Ok(())
 }
 
 /// The SCS-MP2(2terfc) configuration of a gradient run (`caller` prefixes
@@ -1330,14 +1348,7 @@ fn run_optimize_scs_mp2_2terfc(
     k: &OptimizeKwargs,
     spin: ferric_scf::Spin,
 ) -> PyResult<PyOptimizeResult> {
-    if (spin == ferric_scf::Spin::Unrestricted) != (emol.multiplicity > 1) {
-        return Err(value_error(
-            "run_optimize: method=\"scs-mp2-2terfc\": the reference follows the molecule \
-             (RHF for a singlet, UHF for an open shell); reference=\"uhf\" on a singlet is \
-             not supported"
-                .to_string(),
-        ));
-    }
+    require_reference_follows_multiplicity("scs-mp2-2terfc", emol, spin)?;
     let scs_config = scs_2terfc_gradient_config("run_optimize", basis_name, k)?;
     let scf_jk = mp2_gradient_scf_jk(k, basis_name, "scs-mp2-2terfc")?;
     let obs = basis::bundled(basis_name).map_err(make_err)?;
@@ -2698,20 +2709,20 @@ fn run_frequencies_att_rimp2(
 
 /// The reference spin of an RI-MP2-family frequency run, fixed by the
 /// molecule's multiplicity as the CLI's is: RHF for a singlet, UHF (and the
-/// unrestricted gradient) for an open shell, which only `rimp2` and
-/// `att-rimp2` have. `reference` may only restate it; ROHF raises.
+/// unrestricted gradient) for an open shell, which every kind but `oo-rimp2`
+/// has. `reference` may only restate it; ROHF raises.
 fn mp2_frequency_spin(
     kind: &str,
     reference: Option<&str>,
     multiplicity: usize,
 ) -> PyResult<ferric_scf::Spin> {
     let open_shell = multiplicity != 1;
-    let has_u_gradient = matches!(kind, "rimp2" | "att-rimp2" | "scs-mp2-2terfc");
+    let has_u_gradient = matches!(kind, "rimp2" | "scs-mp2" | "att-rimp2" | "scs-mp2-2terfc");
     if open_shell && !has_u_gradient {
         return Err(value_error(format!(
             "run_frequencies: method=\"{kind}\" is closed-shell (singlet) only; open-shell \
-             frequencies are method=\"rimp2\", \"att-rimp2\" and \"scs-mp2-2terfc\" (UHF \
-             reference)"
+             frequencies are method=\"rimp2\", \"scs-mp2\", \"att-rimp2\" and \"scs-mp2-2terfc\" \
+             (UHF reference)"
         )));
     }
     match reference {
@@ -2742,11 +2753,12 @@ fn mp2_frequency_spin(
 /// differences (`delta`, Bohr) of the analytic nuclear gradient the CLI's
 /// `task = "frequencies"` differences for the same kind
 /// (`total_rimp2_gradient_on` / `total_u_rimp2_gradient_on`,
-/// `total_scs_mp2_gradient_on`, `oo_rimp2_energy_gradient`), `6 N_atoms`
+/// `total_scs_mp2_gradient_on` / `total_u_scs_mp2_gradient_on`,
+/// `oo_rimp2_energy_gradient`), `6 N_atoms`
 /// gradients, through the shared mass-weighting and projection of the SCF
-/// frequencies. Scope as the CLI's: `rimp2` runs a UHF reference with the
-/// unrestricted gradient on an open-shell molecule, `scs-mp2` and `oo-rimp2`
-/// are closed-shell only. The reference route (`scf_jk`, `jk_auxbasis`),
+/// frequencies. Scope as the CLI's: `rimp2` and `scs-mp2` run a UHF reference
+/// with the unrestricted gradient on an open-shell molecule, `oo-rimp2` is
+/// closed-shell only. The reference route (`scf_jk`, `jk_auxbasis`),
 /// `frozen_core`, `memory_budget_gb`, `c_os` / `c_ss`, `oo_max_iter` /
 /// `oo_grad_conv` follow `run_optimize`.
 #[allow(clippy::too_many_arguments)]
@@ -2769,7 +2781,7 @@ fn run_frequencies_mp2_family(
         ))
     })?;
     // The reference is fixed by the molecule's multiplicity, as the CLI's
-    // is: UHF + the unrestricted gradient for an open-shell `rimp2`.
+    // is: UHF + the unrestricted gradient for an open shell.
     let spin = mp2_frequency_spin(kind, reference, mol.inner.multiplicity)?;
     let open_shell = spin == ferric_scf::Spin::Unrestricted;
     let mut fcfg = FrequencyConfig::default();
@@ -2856,15 +2868,12 @@ fn run_frequencies_mp2_family(
                             warm,
                         ),
                         ("scs-mp2", Some(jk), _) => {
-                            ferric_mp2::gradient::total_scs_mp2_gradient_on(
-                                g,
-                                &obs,
-                                &aux,
-                                &scs_config,
-                                None,
-                                jk,
-                                warm,
-                            )
+                            let gradient_on = if open_shell {
+                                ferric_mp2::u_rimp2_gradient::total_u_scs_mp2_gradient_on
+                            } else {
+                                ferric_mp2::gradient::total_scs_mp2_gradient_on
+                            };
+                            gradient_on(g, &obs, &aux, &scs_config, None, jk, warm)
                         }
                         ("scs-mp2-2terfc", Some(jk), _) => {
                             let c = scs_2terfc_config.as_ref().expect("set for this kind");

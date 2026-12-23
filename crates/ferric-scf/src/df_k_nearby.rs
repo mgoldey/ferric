@@ -66,8 +66,10 @@ use crate::df_pair::local::pivoted_cholesky_of_factor;
 use ferric_core::blas_ffi::{dgemm_, dsyrk_, dtrmm_};
 use ferric_core::linalg::cholesky_inverse_lower;
 use ferric_core::memory::pool::Reservation;
+use ferric_core::memory::BudgetResolution;
 use ferric_core::timing::Stage;
 use ferric_core::units::BOHR_TO_ANGSTROM;
+use ferric_core::worker_width::{try_ordered_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
@@ -322,7 +324,7 @@ pub struct NearbyK {
     /// Per atom, its partners and the pair's index.
     partners: Vec<Vec<(u32, u32)>>,
     tol: f64,
-    budget: usize,
+    budget: BudgetResolution,
     blocks: Vec<PairBlock>,
     metric: HashMap<(u32, u32), Vec<f64>>,
     fits: HashMap<Vec<usize>, Fit>,
@@ -340,6 +342,13 @@ pub struct NearbyK {
     radius: usize,
     ratio: Option<f64>,
     report: NearbyReport,
+}
+
+fn explicit(bytes: usize) -> BudgetResolution {
+    BudgetResolution {
+        bytes,
+        source: ferric_core::memory::BudgetSource::Explicit,
+    }
 }
 
 fn duplicate(b: &PreparedBasis) -> Result<PreparedBasis, FerricError> {
@@ -465,7 +474,7 @@ impl NearbyK {
             pairs,
             partners,
             tol,
-            budget: 0,
+            budget: explicit(0),
             blocks,
             metric: HashMap::new(),
             fits: HashMap::new(),
@@ -480,7 +489,7 @@ impl NearbyK {
             ratio: None,
             report: NearbyReport::default(),
         }
-        .with_budget(budget))
+        .with_budget(explicit(budget)))
     }
 
     /// Hold the stored integrals and metric factors to `budget` bytes, and
@@ -488,9 +497,9 @@ impl NearbyK {
     /// itself by what is left (the XC grid's AO blocks) sizes itself after the
     /// tensor-holding K builders, and this one holds nothing yet.
     #[must_use]
-    pub fn with_budget(mut self, budget: usize) -> Self {
+    pub fn with_budget(mut self, budget: BudgetResolution) -> Self {
         self.budget = budget;
-        self.grow(self.expected_bytes().min(budget));
+        self.grow(self.expected_bytes());
         self
     }
 
@@ -507,21 +516,32 @@ impl NearbyK {
         pairs.sum::<usize>() / (FIT_SHARE - 1) * FIT_SHARE
     }
 
-    /// Reserve up to `want` bytes in all, within the budget and what the
-    /// process pool has left; `charged` says how far that went.
+    /// Reserve up to `want` bytes in all, within the numeric budget: what is
+    /// kept and what is formed again follows from it. Free memory has a say
+    /// only when the process pool refuses that, and the record then names it.
     fn grow(&mut self, want: usize) {
-        let want = want.min(self.budget);
-        if want <= self.charged {
+        use ferric_core::memory::pool::{global_available_bytes, try_reserve_global};
+        const LABEL: &str = "nearby-aux RI-K (P|mu nu)";
+        let more = want.min(self.budget.bytes).saturating_sub(self.charged);
+        if more == 0 {
             return;
         }
-        let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
-        let more = (want - self.charged).min(free);
-        if let Some(r) =
-            ferric_core::memory::pool::try_reserve_global("nearby-aux RI-K (P|mu nu)", more)
-        {
+        if let Some(r) = try_reserve_global(LABEL, more) {
             self.charges.push(r);
             self.charged += more;
+            return;
         }
+        let less = global_available_bytes().map_or(0, |free| free.min(more));
+        if let Some(r) = try_reserve_global(LABEL, less) {
+            self.charges.push(r);
+            self.charged += less;
+        }
+        ferric_core::memory::choices::record_changed(
+            "nearby-aux RI-K",
+            "integrals and metric factors beyond the free memory formed again in every build",
+            self.budget,
+            format!("{more} more bytes do not fit in the free memory"),
+        );
     }
 
     /// The builds of one SCF: while the density still moves by more than
@@ -1099,21 +1119,44 @@ impl NearbyK {
         k: &mut Array2<f64>,
         energies: &mut [f64],
     ) -> Result<(), FerricError> {
-        for some in groups.chunks(rayon::current_num_threads().max(1)) {
-            let parts: Vec<(Array2<f64>, Vec<f64>)> = some
-                .par_iter()
-                .map(|g| self.group_k(g, &self.fits[&g.pivots], radius, p.view()))
-                .collect::<Result<_, _>>()?;
-            for (g, (kg, e)) in some.iter().zip(parts) {
-                for (a, &mu) in g.cols.iter().enumerate() {
-                    for (b, &nu) in g.cols.iter().enumerate().take(a + 1) {
+        const LABEL: &str = "nearby-aux RI-K groups";
+        let largest = groups
+            .iter()
+            .map(|g| Self::group_bytes(g, &self.fits[&g.pivots], radius))
+            .max()
+            .unwrap_or(0);
+        // One group always runs: this narrows the fan-out and refuses nothing.
+        let left = self.budget.bytes.saturating_sub(self.charged).max(largest);
+        let wave = WorkerWidth::admit(LABEL, 0, largest, left)?.run_width(LABEL);
+        let bytes = largest.saturating_mul(wave.min(groups.len()));
+        let charge = ferric_core::memory::pool::try_reserve_global(LABEL, bytes);
+        let wave = if charge.is_some() { wave } else { 1 };
+        try_ordered_waves(
+            groups.len(),
+            wave,
+            || (),
+            |_, i| {
+                let g = &groups[i];
+                self.group_k(g, &self.fits[&g.pivots], radius, p.view())
+            },
+            |i, (kg, e)| {
+                let cols = &groups[i].cols;
+                for (a, &mu) in cols.iter().enumerate() {
+                    for (b, &nu) in cols.iter().enumerate().take(a + 1) {
                         k[(mu, nu)] += kg[(a, b)];
                     }
                 }
                 energies.iter_mut().zip(e).for_each(|(s, v)| *s += v);
-            }
-        }
-        Ok(())
+            },
+        )
+    }
+
+    /// Scratch of one [`Self::group_k`]: Z, the group's K and its partials, and
+    /// the metric with its factor when that is formed again.
+    fn group_bytes(g: &Group, f: &Fit, radius: usize) -> usize {
+        let (na, ni, nd) = (g.cols.len(), g.vecs.len(), f.rows(radius));
+        let metric = if f.linv.is_some() { 0 } else { 3 * nd * nd };
+        8 * (nd * ni * na + (1 + ni.div_ceil(4)) * na * na + metric)
     }
 
     fn block_bytes(&self, id: u32, x: u32) -> usize {
@@ -1261,7 +1304,7 @@ impl NearbyK {
         let mut todo: Vec<(&Group, Vec<usize>)> = Vec::new();
         for g in &plan.groups {
             match self.fits.get_mut(&g.pivots) {
-                Some(f) if f.covers(radius) => f.used = now,
+                Some(f) if f.covers(radius) && f.linv.is_some() => f.used = now,
                 Some(f) => todo.push((g, f.band.clone())),
                 None => todo.push((g, g.band.clone())),
             }
@@ -1281,6 +1324,7 @@ impl NearbyK {
             .collect();
         self.fetch_metric(&keys)?;
         // Factors of other densities go first when there is no room for these.
+        // Their bands stay: a domain never depends on the memory there is.
         let size = |key: &Vec<u32>| -> usize {
             let d: usize = key.iter().map(|&x| self.aux[x as usize].len()).sum();
             8 * d * d
@@ -1289,7 +1333,10 @@ impl NearbyK {
         let room = self.fit_room();
         let mut held = self.fit_bytes();
         if held + sizes.iter().sum::<usize>() > room {
-            self.fits.retain(|_, f| f.used == now);
+            self.fits
+                .values_mut()
+                .filter(|f| f.used != now)
+                .for_each(|f| f.linv = None);
             held = self.fit_bytes();
         }
         let keep: Vec<bool> = sizes

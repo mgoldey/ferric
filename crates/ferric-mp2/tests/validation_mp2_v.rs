@@ -110,6 +110,7 @@ use ferric_mp2::att_vv10::{
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::{ScfResult, Spin};
+use ferric_testkit::paths::use_terf_tables_in;
 use ferric_testkit::reference::num_ctx;
 use ndarray::Array2;
 use serde_json::Value;
@@ -507,30 +508,6 @@ fn check_result(ctx: &str, r: &Value, res: &AttVv10Result, tol_corr: f64, tol_nl
 
 const TERFC_DIR: &str = "testdata/reference/validation/scs_mp2_2terfc";
 
-static TABLES: std::sync::Once = std::sync::Once::new();
-
-/// The terfc table engine reads `FERRIC_TERF_TABLE_DIR` only. Point it at the
-/// committed `terf-tables/` when unset and FAIL (never skip) when absent.
-fn ensure_tables() {
-    TABLES.call_once(|| {
-        let probe = "16_4_2.bin";
-        if let Ok(d) = std::env::var("FERRIC_TERF_TABLE_DIR") {
-            assert!(
-                Path::new(&d).join(probe).is_file(),
-                "FERRIC_TERF_TABLE_DIR={d} has no {probe}; a validation row never skips"
-            );
-            return;
-        }
-        let repo = workspace_root().join("terf-tables");
-        assert!(
-            repo.join(probe).is_file(),
-            "terfc tables not found: FERRIC_TERF_TABLE_DIR is unset and {} has no {probe}",
-            repo.display()
-        );
-        std::env::set_var("FERRIC_TERF_TABLE_DIR", &repo);
-    });
-}
-
 /// The row-119 reference (E_OS, E_SS) for terfc at r0 = 1.00 Angstrom and
 /// `frozen_core`: numpy RI-MP2 on Fourier-space terfc integrals
 /// (`gen_terfc_integrals.py`, PySCF `ft_ao` + k-space quadrature; it shares
@@ -640,7 +617,7 @@ fn check_chain(c: &Case, with_uhf: bool) {
 
     // terfc half (the published operator).
     let terfc_ref = c.terfc_ref.then(|| {
-        ensure_tables();
+        use_terf_tables_in(&workspace_root());
         terfc_reference(c, cfg.frozen_core, rhf.energy)
     });
     let tcfg = AttVv10Config {

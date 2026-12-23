@@ -422,6 +422,42 @@ pub fn krsgdf_sr_bins_case(bs: &BasisSet, aux_bs: &BasisSet, threads: &[usize]) 
     }
 }
 
+/// The k-point SR walks are admitted with ONE task's scratch and widen into
+/// the rest of the budget: the same verdict at 1 and 8 threads, refused a byte
+/// below it, and the same bins at every width.
+pub fn krsgdf_sr_admission_ignores_the_thread_count_body() {
+    let cell = h2_cell(4.0);
+    let prep = prep_for(&cell, &pyscf_sto3g_h());
+    let aux = prep_for(&cell, &et_sp_aux());
+    assert!(aux.nshells().pow(2) > 8, "vacuous: few metric tasks");
+    let mesh = KPointMesh::gamma_centred(&cell, [1, 1, 3]).unwrap();
+    // One task: R_T residues of an orbital shell pair times every aux
+    // function, or of an aux shell pair.
+    let widest = |p: &PreparedBasis| p.shell_dims().iter().copied().max().unwrap();
+    let r_t = 3;
+    let one = r_t * (widest(&prep).pow(2) * aux.nbasis()).max(widest(&aux).pow(2)) * 8;
+    let run = |threads: usize, budget: usize| {
+        let cfg = RsGdfConfig {
+            budget_bytes: Some(budget),
+            ..gdf_cfg()
+        };
+        in_pool(threads, || {
+            sr_bins_parallel_and_serial(&cell, &prep, &aux, &mesh, &cfg)
+        })
+    };
+    let [(j2, j3, ..), _] = run(1, AMPLE).expect("ample budget");
+    assert!(live_bins(&j3) > 0, "vacuous J3");
+    for threads in [1, 8] {
+        assert!(run(threads, one - 1).is_err(), "{threads} threads");
+        for budget in [one, 3 * one] {
+            let what = format!("{threads} threads, {budget} bytes");
+            let [(a, b, ..), _] = run(threads, budget).expect(&what);
+            assert_bins_bitwise(&a, &j2, &what);
+            assert_bins_bitwise(&b, &j3, &what);
+        }
+    }
+}
+
 pub fn hcore_kpts_sr_attraction_is_bitwise_across_threads_and_vs_serial_body() {
     hcore_kpts_sr_attraction_case(&sp_basis_h(), &THREADS);
 }
@@ -809,6 +845,68 @@ pub fn gamma_uks_rsgdf_force_is_bitwise_across_threads_and_vs_serial_walks_body(
             &ser[0],
             &format!("UKS PBE0 RS-GDF force at {n} threads vs serial"),
         );
+    }
+}
+
+/// The Gamma UKS PBE force on RS-GDF at budgets tight enough that the G-vector
+/// chunks are sized by what the budget has left: 1 and 8 threads give the same
+/// bits, and whatever fits at 1 thread fits at 8. Catches: the XC chunks'
+/// reservation (one per live worker) staying on the ledger after the XC pass.
+pub fn gamma_uks_force_ignores_the_thread_count_at_a_tight_budget_body() {
+    let sys = gdf_sys(
+        cell_of(&[H3_ATOMS[0], H3_ATOMS[1]], cubic(4.0), 1),
+        &pyscf_sto3g_h(),
+    );
+    let dft = GammaUksConfig {
+        grid: PeriodicGridConfig {
+            neighbour_cutoff: Some(8.0),
+            ..PeriodicGridConfig::with_size(40, 50)
+        },
+        exxdiv: ExxDiv::None,
+        ..GammaUksConfig::new("PBE")
+    };
+    let r = gamma_uks(
+        &sys.cell,
+        &sys.prep,
+        &sys.hc,
+        GammaUhfIntegrals::RsGdf(&sys.gdf),
+        &dft,
+    )
+    .expect("gamma_uks");
+    assert!(r.scf.converged);
+    let run = |threads: usize, budget: usize| {
+        in_pool(threads, || {
+            gamma_uks_gradient_rsgdf(
+                &sys.cell,
+                &sys.prep,
+                &grad_hcore_cfg(),
+                &sys.hc,
+                &sys.src(),
+                &r.scf,
+                &dft,
+                &GammaGradConfig {
+                    budget_bytes: Some(budget),
+                    ..Default::default()
+                },
+            )
+        })
+    };
+    // The least budget one thread runs in, to 1 %.
+    let (mut lo, mut hi) = (1usize, AMPLE);
+    while hi - lo > hi / 100 {
+        let mid = lo + (hi - lo) / 2;
+        if run(1, mid).is_ok() {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    for budget in [hi, hi + hi / 8, hi + hi / 4, hi + hi / 2] {
+        // `hcore::G_CHUNK_BYTES`: below it the chunk budget is what is left.
+        assert!(budget < 64 << 20, "vacuous: {budget} bytes is not tight");
+        let one = run(1, budget).expect("fits at one thread");
+        let many = run(8, budget).expect("fits at one thread, so it must fit at 8");
+        assert_gamma_grad_bitwise(&many, &one, &format!("8 vs 1 thread at {budget} bytes"));
     }
 }
 

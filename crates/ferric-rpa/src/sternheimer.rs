@@ -607,6 +607,17 @@ pub(crate) fn finish_panelled_dielectric(out: &mut Array2<f64>) {
     mirror_upper_to_lower(out);
 }
 
+/// `out = I + Σ·out` for a stacked factor `[Y₊; Y₋]` with signature
+/// `Σ = diag(+1_{n_pos}, −1)`: mirror the one-triangle SYRK sum, flip the rows
+/// of the minus block, add the identity.
+pub(crate) fn finish_signed_dielectric(out: &mut Array2<f64>, n_pos: usize) {
+    mirror_upper_to_lower(out);
+    out.slice_mut(ndarray::s![n_pos.., ..]).mapv_inplace(|x| -x);
+    for alpha in 0..out.nrows() {
+        out[(alpha, alpha)] += 1.0;
+    }
+}
+
 /// `out = I + Σ_c (y_c∘s_c)(y_c∘s_c)ᵀ` over χ₀ channels `(y_c, s_c)`, each
 /// accumulated through [`accumulate_scaled_projection`] into ONE triangle of
 /// `out` (so the channels are summed before the mirror), `scratch`'s width at

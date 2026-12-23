@@ -140,6 +140,7 @@ pub use gpu::xc_grid_routes_to_device;
 pub use gpu::{SeamGuard, FORCE_HOST, MIXED_VXC_HOST_TWIN, POISON_XC_STAGING, XC_GEMM_LOOP};
 pub(crate) use ranks::agree;
 pub use ranks::{balanced_owners, fault, packed_reduce_bytes, XcStage, OTHER_RANK_FAILED};
+pub(crate) use response::polarized_fxc_bytes;
 pub use response::{ScreenedFxc, SCREENED_FXC_LABEL};
 
 /// True when this process asked for V_xc in mixed precision and could run it:
@@ -1438,6 +1439,11 @@ impl ScreenedGrid {
     /// be decided BEFORE this charge: the SCF drivers commit XC storage last. (Contrast `ks.rs`'s old `resolve_batch_size`,
     /// whose output fixed a summation order and therefore must not.)
     pub(crate) fn transient_bytes(&self, is_uks: bool) -> usize {
+        self.transient_bytes_at(is_uks, rayon::current_num_threads())
+    }
+
+    /// [`Self::transient_bytes`] at `workers` threads.
+    pub(crate) fn transient_bytes_at(&self, is_uks: bool, workers: usize) -> usize {
         let nmats = if is_uks { 2 } else { 1 };
         let mat = self.nbf * self.nbf * 8;
         let groups = n_groups(self.batches.len(), self.nbf, nmats);
@@ -1456,7 +1462,7 @@ impl ScreenedGrid {
         // per-point count as the global ones above, on one batch's points.
         let nb = self.max_batch_pts;
         let worker = (4 + 4 * nmats + 4) * self.nbf * nb * 8 + 2 * nmats * mat + per_pt * nb * 8;
-        companion + accum + rayon::current_num_threads() * worker
+        companion + accum + workers * worker
     }
 
     /// Evaluate and keep every batch's compact AO block (parallel over

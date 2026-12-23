@@ -57,7 +57,9 @@
 //! `cdd_tol` drops and which entries the Schwarz screens drop.
 
 use crate::omega_ri::RiFit;
-use crate::rimp2::{active_occ, eri3_budget_bytes, stream_dressed_mo_band_budgeted};
+use crate::rimp2::{
+    active_occ, eri3_budget_bytes, mo_stream_budget, stream_dressed_mo_band_budgeted,
+};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -613,7 +615,8 @@ pub fn omega_ri_cdd_mp2(
     let t0 = clock();
     let b_ov = {
         let mut src = ThreeIndexSource::build(src_op, obs, dfbs, eri_budget)?;
-        stream_dressed_mo_band_budgeted(&mut src, &dress, &c_occ, &c_vir, None, Some(eri_budget))?
+        let stream = mo_stream_budget(config.memory_budget_bytes, naux, nocc * nvir);
+        stream_dressed_mo_band_budgeted(&mut src, &dress, &c_occ, &c_vir, None, Some(stream))?
     };
     drop(dress);
     tm.b_ov = t0.elapsed().as_secs_f64();
@@ -629,8 +632,8 @@ pub fn omega_ri_cdd_mp2(
     tm.cholesky = t0.elapsed().as_secs_f64();
 
     // Laplace grid: the same range LaplaceMp2::compute_mo fits.
-    let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
-    let ymax = 2.0 * (eps[nmo - 1] - eps[0]);
+    let (ymin, ymax) =
+        crate::laplace_os::opposite_spin_range(&[(&eps[..nocc_total], &eps[nocc_total..nmo])])?;
     let quad = LaplaceQuadrature::new(config.n_quad, ymin, ymax)?;
     let eps_f = 0.5 * (eps[nocc_total] + eps[nocc_total - 1]);
 
@@ -659,7 +662,7 @@ pub fn omega_ri_cdd_mp2(
         let bt = cdd_transform(&b_ov, &f);
         tm.transform += t0.elapsed().as_secs_f64();
         let t0 = clock();
-        e_c += -2.0 * w * crate::laplace::sos_j_square_trace(&bt);
+        e_c += -2.0 * w * crate::laplace_os::sos_j_square_trace(&bt);
         tm.coulomb += t0.elapsed().as_secs_f64();
         if matches!(config.energy, CddEnergy::Mp2) {
             let t0 = clock();
@@ -770,7 +773,7 @@ mod tests {
         let (naux, no, nv) = (11, 4, 5);
         let b = rand_mat(naux, no * nv, 9);
         let x = screened_exchange(&b, no, nv, 0.0, 0.0);
-        let want = crate::laplace::laplace_exchange_energy(&b, naux, no, nv, 1 << 20);
+        let want = crate::laplace::laplace_exchange_energy(&b, naux, no, nv, naux);
         assert!(
             (x.k - want).abs() < 1e-12 * want.abs().max(1.0),
             "{} vs {want}",

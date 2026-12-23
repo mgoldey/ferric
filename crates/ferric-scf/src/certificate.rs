@@ -71,7 +71,7 @@ pub fn scf_certificate(mol: &Molecule, result: &ScfResult, config: &RhfConfig) -
     for (name, detail) in approximations(mol, result, config) {
         c = c.with_approximation(name, detail);
     }
-    c = with_eri_route(c, config);
+    c = with_eri_route(c, config).with_run_choices();
     stability_warnings(&mut c, result);
     c = relativistic_cap(c, result);
     if !result.converged {

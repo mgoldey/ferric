@@ -116,6 +116,20 @@
 //! k-points in periodic systems without losing the essential physics.  The
 //! screening speedup on the integral build is a secondary benefit; the primary
 //! advantage is reduced basis-set requirements.
+//!
+//! # ROHF references
+//!
+//! A ROHF reference is semicanonicalized per spin
+//! ([`ferric_scf::semicanonical`]), and its second-order energy has the singles
+//! term `E_S = Σ_σ Σ_ia |f_ia^σ|²/(ε_i − ε_a)` ([`ferric_scf::singles`]).
+//! `f_ia` is a matrix element of the mean field, which stays Coulombic; no
+//! integral of the attenuated operator occurs in it. The term is therefore
+//! neither attenuated nor multiplied by `scaling`, and `ω → 0` with
+//! `scaling = 1` recovers ROHF-MP2 with singles. It is `e_singles`, apart from
+//! `mp2_corr`, and is part of `total_energy`. The short- and long-range
+//! energies each carry the full term, so a sum of the two totals counts it (and
+//! the reference energy) twice; [`rs_mp2_decomposition`](crate::attenuated::rs_mp2_decomposition) returns doubles only.
+//! The published parameters were fitted to closed-shell systems.
 
 use crate::rimp2::{RiMp2Config, SpinComponents};
 use crate::u_rimp2::ri_mp2_spin_components_any;
@@ -123,6 +137,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_scf::singles::{rohf_singles_energy, SinglesEnergy};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 
@@ -172,7 +187,10 @@ impl Default for AttenuatedMp2Config {
 pub struct AttenuatedMp2Result {
     /// Correlation energy (Hartree): `config.scaling × spin_components.e_total`.
     pub mp2_corr: f64,
-    /// Reference SCF energy plus `mp2_corr` (Hartree).
+    /// Unscaled, unattenuated singles energy of a ROHF reference (module
+    /// docs); `None` for every other reference.
+    pub e_singles: Option<SinglesEnergy>,
+    /// Reference SCF energy plus `mp2_corr` plus `e_singles` (Hartree).
     pub total_energy: f64,
     /// Unscaled opposite-/same-spin components under the attenuated operator.
     pub spin_components: SpinComponents,
@@ -229,9 +247,11 @@ pub fn attenuated_ri_mp2_long_range(
     };
     let sc = ri_mp2_spin_components_any(mol, obs, dfbs, op, rhf, &ri_config)?;
     let scaled_corr = config.scaling * sc.e_total;
+    let e_singles = rohf_singles_energy(mol, rhf, config.frozen_core)?;
     Ok(AttenuatedMp2Result {
         mp2_corr: scaled_corr,
-        total_energy: rhf.energy + scaled_corr,
+        e_singles,
+        total_energy: rhf.energy + scaled_corr + SinglesEnergy::total_or_zero(e_singles),
         spin_components: sc,
     })
 }
@@ -284,9 +304,11 @@ pub fn attenuated_ri_mp2(
     };
     let sc = ri_mp2_spin_components_any(mol, obs, dfbs, op, rhf, &ri_config)?;
     let scaled_corr = config.scaling * sc.e_total;
+    let e_singles = rohf_singles_energy(mol, rhf, config.frozen_core)?;
     Ok(AttenuatedMp2Result {
         mp2_corr: scaled_corr,
-        total_energy: rhf.energy + scaled_corr,
+        e_singles,
+        total_energy: rhf.energy + scaled_corr + SinglesEnergy::total_or_zero(e_singles),
         spin_components: sc,
     })
 }

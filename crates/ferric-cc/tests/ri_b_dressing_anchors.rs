@@ -49,7 +49,7 @@ use ferric_mp2::laplace::{
     laplace_ri_mp2, laplace_sos_mp2, LaplaceMp2, SosFormulation, SosMp2Config,
 };
 use ferric_mp2::lccd_cepa0::{lccd, LccdConfig};
-use ferric_mp2::mo_transform::whitened_oo_vv;
+use ferric_mp2::mo_transform::{whitened_oo_vv, AoTier};
 use ferric_mp2::mp3::mp3_energy;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -200,11 +200,13 @@ fn closed_shell_cc_family_matches_recorded() {
         -1.511024504710472e-1,
     );
 
-    let dl = dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, op, &r, &cfg, 1e-8, None).unwrap();
-    anchor(
-        "dlpno_linlccd_hh",
-        dl.correlation_energy,
-        -1.740434087888802e-1,
+    // Exact at t_cut_pno = 0; the reference solver converges on its own.
+    let hh = linlccd(&s.mol, &s.obs, &s.dfbs, op, &r, &cfg, LadderVariant::Hh).unwrap();
+    let dl = dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, op, &r, &cfg, 0.0, None).unwrap();
+    let dev = (dl.correlation_energy - hh.correlation_energy).abs();
+    assert!(
+        dev < 1e-9,
+        "dlpno_linlccd_hh is {dev:.3e} Ha off linlccd (hh)"
     );
 }
 
@@ -283,7 +285,16 @@ fn mp2_family_matches_recorded() {
     let c = r.mos_r();
     let c_occ = c.slice(ndarray::s![.., ..nocc]).to_owned();
     let c_vir = c.slice(ndarray::s![.., nocc..]).to_owned();
-    let (boo, bvv) = whitened_oo_vv(op, &s.obs, &s.dfbs, &v2c, &c_occ, Some(&c_vir)).unwrap();
+    let (boo, bvv) = whitened_oo_vv(
+        op,
+        &s.obs,
+        &s.dfbs,
+        &v2c,
+        &c_occ,
+        Some(&c_vir),
+        AoTier::Dense,
+    )
+    .unwrap();
     let sq = |b: &ndarray::Array2<f64>| b.iter().map(|x| x * x).sum::<f64>();
     anchor("whitened tr(BooT Boo)", sq(&boo), 8.974662016456501e0);
     anchor(
@@ -411,7 +422,16 @@ fn multi_chunk_dressing_matches_the_single_gemm_product() {
 
     let vis = ferric_mp2::rimp2::metric_inverse_sqrt(&v2c, op).unwrap();
     let sq = |b: &Array2<f64>| b.iter().map(|x| x * x).sum::<f64>();
-    let (boo, bvv) = whitened_oo_vv(op, &s.obs, &s.dfbs, &v2c, &c_occ, Some(&c_vir)).unwrap();
+    let (boo, bvv) = whitened_oo_vv(
+        op,
+        &s.obs,
+        &s.dfbs,
+        &v2c,
+        &c_occ,
+        Some(&c_vir),
+        AoTier::Dense,
+    )
+    .unwrap();
     cmp(
         "whitened tr(BooT Boo)",
         sq(&boo),

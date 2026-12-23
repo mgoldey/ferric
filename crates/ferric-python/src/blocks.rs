@@ -53,22 +53,30 @@ mod gemm_batches;
 mod grid_lr;
 mod jk_general;
 mod ladder;
+mod laplace_os;
 mod layout;
+mod local_pairs;
 mod memory_plan;
 mod mo_factors;
 mod ov_pair;
+mod pair_domains;
+mod pair_rows;
 mod provenance;
 mod ragged_store;
 mod rpa_panels;
 mod shell_pairs;
+mod singles;
 mod sorted_basis;
 mod store;
 mod store_plans;
 mod stored_solvers;
+mod subspace_union;
 mod t2_slabs;
+mod third_order;
+mod tile_map;
 
 use super::{make_err, PyBasisSet, PyMolecule};
-use b_full_panels::{ri_imat_panels, rows_residency};
+use b_full_panels::{ri_imat_panels, rows_residency, split_ao_source};
 use cosx_builder::PyCosxK;
 use df_batches::PyDfMoBatches;
 use ferric_core::basis::BasisSet;
@@ -93,7 +101,7 @@ use grid_lr::PyGridLrCoulomb;
 use jk_general::{ao_jk_multi, checked_densities, shaped, sym_part, Hermi};
 use ndarray::{Array2, Array3, Array4, Axis};
 use numpy::{PyArray2, PyArray3, PyArray4, PyArrayDyn, PyReadonlyArray2, PyReadonlyArrayDyn};
-use ov_pair::ri_ov_pair_blocks;
+use ov_pair::{ri_ov_pair_blocks, u_b_ov_store_plan, u_rpa_trace_log_summands};
 use provenance::certificate_from_blocks;
 use pyo3::prelude::*;
 use rayon::prelude::*;
@@ -4256,31 +4264,60 @@ fn einsum(
     Ok(out_obj.clone().unbind())
 }
 
+/// The submodules' registrations, in the order the module adds them.
+const PARTS: [Register; 22] = [
+    register_classes,
+    cosx_builder::register_builders,
+    stored_solvers::register,
+    gemm_batches::register_gemm_batches,
+    store_plans::register,
+    ragged_store::register,
+    tile_map::register,
+    layout::register,
+    shell_pairs::register,
+    pair_domains::register,
+    singles::register,
+    local_pairs::register,
+    register_functions,
+    memory_plan::register,
+    store::register,
+    mo_factors::register,
+    ladder::register,
+    third_order::register,
+    pair_rows::register,
+    laplace_os::register,
+    rpa_panels::register,
+    subspace_union::register,
+];
+
+type Register = fn(&Bound<'_, PyModule>) -> PyResult<()>;
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    for part in PARTS {
+        part(m)?;
+    }
+    Ok(())
+}
+
+fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAoIntegrals>()?;
     m.add_class::<PyDfJk>()?;
     m.add_class::<PySplitRiJ>()?;
-    cosx_builder::register_builders(m)?;
-    stored_solvers::register(m)?;
-    gemm_batches::register_gemm_batches(m)?;
-    store_plans::register(m)?;
     m.add_class::<PyDfMoBatches>()?;
-    ragged_store::register(m)?;
     m.add_class::<PyXcFunctional>()?;
     m.add_class::<PyCphf>()?;
     m.add_class::<PyUcphf>()?;
-    layout::register(m)?;
-    shell_pairs::register(m)?;
-    m.add_class::<PySortedBasis>()?;
+    m.add_class::<PySortedBasis>()
+}
+
+fn register_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(certificate_from_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(ri_ov_pair_blocks, m)?)?;
+    m.add_function(wrap_pyfunction!(u_rpa_trace_log_summands, m)?)?;
+    m.add_function(wrap_pyfunction!(u_b_ov_store_plan, m)?)?;
     m.add_function(wrap_pyfunction!(mp2_t2_densities, m)?)?;
     m.add_function(wrap_pyfunction!(ri_imat_panels, m)?)?;
     m.add_function(wrap_pyfunction!(rows_residency, m)?)?;
-    memory_plan::register(m)?;
-    store::register(m)?;
-    mo_factors::register(m)?;
-    ladder::register(m)?;
-    rpa_panels::register(m)?;
+    m.add_function(wrap_pyfunction!(split_ao_source, m)?)?;
     m.add_function(wrap_pyfunction!(einsum, m)?)
 }

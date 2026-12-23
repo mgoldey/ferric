@@ -80,9 +80,10 @@
 //! others blocking in an exchange.
 
 use crate::rimp2::{
-    active_mo_blocks, eri3_budget_bytes, metric_inverse_sqrt, mo_stream_chunk_for,
-    mo_transform_rows, pair_energy_of_block, pair_partials_from_blocks, ri_mp2_energy_fitted,
-    rotated_three_index_basis, sum_pair_partials, RiFit, RiMp2Config, MO_STREAM_CHUNK,
+    active_mo_blocks, eri3_budget_bytes, metric_inverse_sqrt, mo_stream_budget,
+    mo_stream_chunk_for, mo_transform_rows, pair_energy_of_block, pair_partials_from_blocks,
+    ri_mp2_energy_fitted, rotated_three_index_basis, sum_pair_partials, RiFit, RiMp2Config,
+    MO_STREAM_CHUNK,
 };
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -435,18 +436,31 @@ pub fn run_mpi_ri_mp2(
         let rhf = share_reference(ctx, rhf);
         // `Serial`: some rank's panels do not fit its share but the serial
         // stage fits the budget, so every rank runs the serial stage (the
-        // replicated pre-distribution behaviour) under the AGREED budget,
-        // which fixes its chunking: the same bits on every rank.
+        // replicated pre-distribution behaviour) within the AGREED budget and
+        // on the agreed numeric one: the same bits on every rank.
         on_rank_pool(ctx, || {
             match distributed(ctx, mol, obs, dfbs, op, &rhf, config)? {
                 Route::Distributed(r) => Ok(r),
-                Route::Serial(budget) => {
+                Route::Serial { budget, stream } => {
+                    // The agreed budget may be a reading of free memory, so it
+                    // places the run but is not passed as a set one. A numeric
+                    // budget other than this rank's own was set on some rank.
+                    let own = ferric_core::memory::numeric_budget(config.memory_budget_bytes);
+                    let agreed = (stream != own).then_some(stream);
                     let config = &RiMp2Config {
-                        memory_budget_bytes: Some(budget),
+                        memory_budget_bytes: agreed.or(config.memory_budget_bytes),
                         ..config.clone()
                     };
-                    let sc =
-                        ri_mp2_energy_fitted(mol, obs, dfbs, op, &rhf, config, &RiFit::Coulomb)?;
+                    let inputs = crate::rimp2::RiMp2Inputs {
+                        mol,
+                        obs,
+                        dfbs,
+                        op,
+                        rhf: &rhf,
+                        config,
+                        fit: &RiFit::Coulomb,
+                    };
+                    let sc = crate::rimp2::ri_mp2_energy_within(inputs, budget)?;
                     serial_result(sc, &rhf)
                 }
             }
@@ -824,8 +838,8 @@ fn dressing_columns_all(
 }
 
 /// The budget every rank plans with: the SMALLEST rank's resolved budget
-/// (an automatic one is a fraction of each node's memory), so the dressing
-/// k-chunk it fixes, and with it the bits, are the same on every rank.
+/// (an automatic one is a fraction of each node's memory), so every rank makes
+/// the same route decision.
 /// Collective.
 fn agreed_budget(ctx: &ParallelContext, config: &RiMp2Config) -> usize {
     let mine = match RANK_BUDGET_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -840,9 +854,13 @@ fn agreed_budget(ctx: &ParallelContext, config: &RiMp2Config) -> usize {
 enum Route {
     /// The stage ran distributed.
     Distributed(MpiMp2Result),
-    /// Every rank agreed to run the serial stage instead, at this (agreed)
-    /// budget.
-    Serial(usize),
+    /// Every rank agreed to run the serial stage instead.
+    Serial {
+        /// The agreed budget the stage runs within ([`agreed_budget`]).
+        budget: usize,
+        /// The agreed numeric budget.
+        stream: usize,
+    },
 }
 
 /// The distributed stage, or [`Route::Serial`] when every rank agreed to run
@@ -865,10 +883,12 @@ fn distributed(
     let naux = dfbs.nbasis();
     let width = nocc * nvir;
 
-    // The serial path's budget fixes the dressing k-chunk; the AO band and
-    // the MO panels are budgeted per node-local rank (every rank of the node
-    // holds its own).
+    // The numeric budget fixes the dressing k-chunk, as on the serial path,
+    // and is agreed for the same reason; the AO band and the MO panels are
+    // budgeted per node-local rank (every rank of the node holds its own).
     let budget_bytes = agreed_budget(ctx, config);
+    let stream = mo_stream_budget(config.memory_budget_bytes, naux, width);
+    let (_, stream) = ctx.all_reduce_extremes(stream.min(1 << 52) as f64);
     let band_budget = budget_bytes / ferric_core::parallel::local_ranks_per_node().max(1);
     let bands = aux_shell_bands(dfbs, size);
     let (aux_shells, aux_rows) = bands[rank];
@@ -915,7 +935,10 @@ fn distributed(
                 most as usize, serial
             );
         }
-        return Ok(Route::Serial(budget_bytes));
+        return Ok(Route::Serial {
+            budget: budget_bytes,
+            stream: stream as usize,
+        });
     }
     let mut acc = PhaseAccumulator::new().report_on_drop("RI-MP2 energy (MPI)");
 
@@ -1011,7 +1034,7 @@ fn distributed(
 
     // Dress the owned columns with the serial k-chunks.
     let tok = acc.begin("dress B[P,ia]");
-    let chunk = mo_stream_chunk_for(width, budget_bytes);
+    let chunk = mo_stream_chunk_for(width, stream as usize);
     let b_loc: Array2<f64> = if wloc > 0 {
         crate::mo_factors::dress_mo_rows(&linv, raw.view(), chunk)
     } else {

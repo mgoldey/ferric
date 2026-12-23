@@ -19,7 +19,6 @@
 //! with the orbital gradient (UHF, RHF); ROHF keeps a non-zero `F_ia`.
 //! Equations: `book/src/10-mp2/11-opmp3.md#opmp3`.
 
-use crate::rimp2::active_occ;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
@@ -49,16 +48,10 @@ impl SemicanonicalSpin {
         self.f_ov.iter().fold(0.0f64, |m, x| m.max(x.abs()))
     }
 
-    /// `Σ_{i ≥ frozen_core, a} F_ia² / (ε_i − ε_a)`.
+    /// `Σ_{i ≥ frozen_core, a} F_ia² / (ε_i − ε_a)`
+    /// ([`ferric_scf::singles::spin_singles_energy`]).
     pub fn singles_energy(&self, frozen_core: usize) -> Result<f64, FerricError> {
-        let first = self.nocc - active_occ(self.nocc, frozen_core)?;
-        let mut e = 0.0;
-        for i in first..self.nocc {
-            for (a, &f) in self.f_ov.row(i).iter().enumerate() {
-                e += f * f / (self.eps[i] - self.eps[self.nocc + a]);
-            }
-        }
-        Ok(e)
+        ferric_scf::singles::spin_singles_energy(&self.eps, self.f_ov.view(), frozen_core)
     }
 }
 
@@ -91,7 +84,7 @@ pub(crate) fn occupations(mol: &Molecule) -> Result<(usize, usize), FerricError>
     let two_s = mol.multiplicity as i64 - 1;
     if two_s < 0 || nelec < two_s || (nelec + two_s) % 2 != 0 {
         return Err(FerricError::General(format!(
-            "opmp3 reference: {nelec} electrons cannot have multiplicity {}",
+            "{nelec} electrons cannot have multiplicity {}",
             mol.multiplicity
         )));
     }

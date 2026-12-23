@@ -143,10 +143,12 @@ optimizers and finite-difference Hessians compare energies and gradients at
 nearby geometries, where the f32 jitter is as large as the convergence
 criteria. `ri_j_precision = "f32"` in an optimisation is still honoured.
 
-An f32 request falls back
-to f64 (with a notice) when the f32 tensor does not fit in memory or
-`jk_storage` is `disk`/`direct`; Split-RI-J has no tensor. The free-atom
-SCFs of the MINAO guess always use f64.
+On one rank, a default f32 tensor that does not fit the budget (8 GiB when none
+is set) or the free memory is replaced by Split-RI-J, which has no tensor and is
+f64 (with a notice). With an explicit `"f32"`, or on several ranks, the tensor
+is read from disk or recomputed with the same rounding instead. An f32 request
+falls back to f64 (with a notice) when `jk_storage` is `disk`/`direct`. The
+free-atom SCFs of the MINAO guess always use f64.
 
 The SCF converges on the operator built from the rounded tensor, so the
 energy carries a first-order error. Gradients, optimisation, Hessians and
@@ -173,18 +175,15 @@ why is recorded in the certificate (`ri-j` entry: "aux …, f64 tensor storage
 `dfj-f32` entry in the precision record) and `result.ri_j_precision` in
 Python.
 
-**The default f32 tensor and the memory budget.** The f32 tensor is held in
-memory only. When it does not fit the memory budget, an f32 request (the
-default included) keeps the f64 tensor and says so on stderr ("…
-`ri_j_precision = "f32"` (default) but the tensor stays f64 …") and in the
-certificate. That choice reads the budget alone, never what else the shared
-memory pool happens to hold, so one input under one budget always gets one
-precision. Because the default switches precision with the
-budget, an energy (and everything correlated on that reference) can move by
-up to ~1e-5 Ha between a budget that fits the f32 tensor and one that does
+**The default f32 tensor and memory.** The f32 tensor is held in memory only.
+When the budget or the free memory does not hold it, J comes from Split-RI-J in
+f64 and the run says so on stderr and in the certificate. This is the same RI-J
+without the rounding. An
+energy (and everything correlated on that reference) can therefore move by
+up to ~1e-5 Ha between a run that holds the f32 tensor and one that does
 not: the f32 and f64 tensors of benzene/aug-cc-pVDZ (def2-universal-jkfit)
 give RHF references 5.3e-6 Ha apart and rs-mp2-rpa totals 7.8e-6 Ha apart.
-`ri_j_precision = "f64"` removes the budget-dependent f32 change, but
+`ri_j_precision = "f64"` removes that change, but
 energies can still differ in the last bits when the budget changes the
 `jk_storage` tier (with it, the same benzene run agrees to 7e-13 Ha from
 0.12 GiB to an unset budget). The f32 default is kept: it halves the tensor and its error
@@ -1625,7 +1624,7 @@ geometry, all read the store. The store belongs to one geometry: each SCF
 builds its own, and every use checks it against the atoms and basis it
 serves.
 
-`"auto"` (the default) takes the store when it needs at most a quarter of the
+`"auto"` (the default) takes the store when it needs at most a quarter of the numeric
 budget and J and K are both exact four-centre (no RI, COSX, LinK or range
 separation); otherwise, and under MPI, the build is direct. `"direct"` is the
 screened direct build and gives bit-for-bit the same output as before the key

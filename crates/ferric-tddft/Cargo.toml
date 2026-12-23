@@ -14,11 +14,13 @@ ferric-scf = { path = "../ferric-scf" }
 ferric-dft = { path = "../ferric-dft" }
 ferric-mp2 = { path = "../ferric-mp2" }
 ferric-pcm = { path = "../ferric-pcm" }
+ferric-tensors = { path = "../ferric-tensors" }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
 rayon = { workspace = true }
 
 [dev-dependencies]
+ferric-testkit = { path = "../ferric-testkit" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # validation_tddft.rs anchors run_tddft against the PySCF-validated library

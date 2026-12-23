@@ -74,6 +74,7 @@
 #[path = "df_pair_local.rs"]
 pub mod local;
 
+use crate::fock_assembly::JkBudget;
 pub(crate) use crate::rank_agree::{agree_ok, agree_plan};
 use ferric_core::blas_ffi::{dgemm_, dgemv_, dsyrk_, dtrmm_};
 use ferric_core::config::{ThreadOverride, ThreadOverrideGuard};
@@ -81,11 +82,9 @@ use ferric_core::memory::pool::Reservation;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
-use ferric_integrals::engine::Engine;
-use ferric_integrals::engine_pool::for_each_with_engine;
-use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
-use ferric_integrals::shell_pairs::{PairCut, PairOrder, ShellPairSet, Triangle};
+use ferric_integrals::shell_pairs::{packed_len, PairCut, PairOrder, ShellPairSet, Triangle};
+use ferric_integrals::threeindex::for_each_eri3_engine;
 use ndarray::{Array2, Array3};
 use rayon::prelude::*;
 
@@ -243,7 +242,7 @@ impl PairLayout {
             shell_partners: vec![partners],
             shell_dims: dims.to_vec(),
             shell_offs: offs[..nsh].to_vec(),
-            kept_shell_pairs: nsh * (nsh + 1) / 2,
+            kept_shell_pairs: packed_len(nsh),
             thresh: 0.0,
             full: true,
         }
@@ -603,17 +602,20 @@ fn fill_lower(
         .sum();
     let parallel = dfbs.nshells() * kept >= ferric_integrals::threeindex::PAR_ERI3_TRIPLE_THRESHOLD;
     let m_lo = mus.0;
-    for_each_with_engine(
+    for_each_eri3_engine(
+        (op, obs, dfbs),
         parallel,
         shells.1 - shells.0,
-        || Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION),
-        |eng, idx| -> Result<(), FerricError> {
+        |eng, empty, idx| -> Result<(), FerricError> {
             let s1 = shells.0 + idx;
             let (n1, m0) = (dims[s1], offs[s1]);
             for &(s2, pos) in layout.partner_shells(s1) {
                 let (s2, pos) = (s2 as usize, pos as usize);
                 if s2 > s1 {
                     break;
+                }
+                if empty.contains(s1, s2) {
+                    continue; // null for every aux shell
                 }
                 let n2 = dims[s2];
                 for sp in 0..dfbs.nshells() {
@@ -1494,7 +1496,8 @@ impl PairMajor {
         level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
         budget_bytes: usize,
     ) -> Result<Option<Self>, FerricError> {
-        let plan = Self::plan_on(ctx, op, (obs, dfbs), screen, level, budget_bytes);
+        let budget = JkBudget::explicit(budget_bytes);
+        let plan = Self::plan_on(ctx, op, (obs, dfbs), screen, level, budget);
         let plan = agree_plan(ctx, plan, "pair-major set-up")?;
         plan.map(|plan| plan.build(linv)).transpose()
     }
@@ -1511,7 +1514,8 @@ impl PairMajor {
         level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
         budget_bytes: usize,
     ) -> Result<Option<PairPlan<'b>>, FerricError> {
-        Self::plan_on(&serial(), op, (obs, dfbs), screen, level, budget_bytes)
+        let budget = JkBudget::explicit(budget_bytes);
+        Self::plan_on(&serial(), op, (obs, dfbs), screen, level, budget)
     }
 
     /// [`Self::plan`] for this rank of `ctx` ([`Self::build_on`]). No
@@ -1520,23 +1524,20 @@ impl PairMajor {
     /// multi-rank world the budget test is this rank's peak during the set-up
     /// ([`PairLayout::rank_peak_bytes`]) and the charge its band; a set-up
     /// whose exchange would not fit MPI's `int` counts is declined.
+    ///
+    /// The numeric budget decides the route. A tensor it holds and live memory
+    /// does not has no other tier (K reads it whole), so that decline changes
+    /// the route and is recorded.
     pub fn plan_on<'b>(
         ctx: &ParallelContext,
         op: Operator,
         (obs, dfbs): (&'b PreparedBasis, &'b PreparedBasis),
         (q_aux_max, thresh): (f64, f64),
         level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
-        budget_bytes: usize,
+        budget: JkBudget,
     ) -> Result<Option<PairPlan<'b>>, FerricError> {
         let screen = (q_aux_max, thresh);
-        Self::plan_rows(
-            ctx,
-            op,
-            (obs, dfbs),
-            screen,
-            level,
-            (budget_bytes, dfbs.nbasis()),
-        )
+        Self::plan_rows(ctx, op, (obs, dfbs), screen, level, (budget, dfbs.nbasis()))
     }
 
     /// Bytes of the one-rank tensor [`Self::plan`] would charge, without
@@ -1566,7 +1567,7 @@ impl PairMajor {
         (obs, dfbs): (&'b PreparedBasis, &'b PreparedBasis),
         (q_aux_max, thresh): (f64, f64),
         level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
-        (budget_bytes, naux): (usize, usize),
+        (budget, naux): (JkBudget, usize),
     ) -> Result<Option<PairPlan<'b>>, FerricError> {
         use ferric_integrals::contraction_rotation::RotatedBasis;
         let t = ferric_core::timing::Stage::start("dfpair:rotate");
@@ -1588,13 +1589,24 @@ impl PairMajor {
         } else {
             (layout.tensor_bytes(naux), layout.tensor_bytes(naux), None)
         };
-        if need > budget_bytes {
+        if need > budget.numeric.bytes {
             return Ok(None);
         }
-        // A pool that cannot hold the tensor is a reason to take the
+        // Memory that cannot hold the tensor is a reason to take the
         // aux-major route (which can spill or recompute), not to end the run.
-        let Some(charge) = ferric_core::memory::pool::try_reserve_global(PAIR_TENSOR_LABEL, held)
-        else {
+        let charge = (need <= budget.live)
+            .then(|| ferric_core::memory::pool::try_reserve_global(PAIR_TENSOR_LABEL, held))
+            .flatten();
+        let Some(charge) = charge else {
+            ferric_core::memory::choices::record_changed(
+                crate::fock_assembly::RI_JK_ROUTE,
+                "the aux-major tensors",
+                budget.numeric,
+                format!(
+                    "the pair-major tensor needs {:.3} GB, more than the free memory",
+                    need as f64 / 1e9
+                ),
+            );
             return Ok(None);
         };
         Ok(Some(PairPlan {
@@ -2558,7 +2570,7 @@ mod tests {
                 &serial(),
                 op,
                 (&sys.obs, &sys.dfbs),
-                budget,
+                crate::fock_assembly::JkBudget::explicit(budget),
                 1e-12,
                 crate::df_k::RiKPrecision::F64,
                 None,

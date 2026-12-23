@@ -161,32 +161,48 @@ fn the_default_is_f32_and_each_explicit_value_is_honoured_and_recorded() {
     assert_eq!(d_e.to_bits(), library_energy(RiJPrecision::F32).to_bits());
 }
 
-/// An explicit f32 request that is not stored f32 says so, and why, where
-/// the run is read later: the `ri_j_tensor` record (requested f32, stored
-/// f64), a record of the reason, and the certificate ("f64 tensor storage
-/// (requested f32: explicit)"). Under `auto` a 10 kB budget (below the
-/// ~40 kB f32 tensor) takes Split-RI-J (`ri_j_auto_split`); under `disk` the
-/// f32 tier is declined by the policy (`ri_j_f32_declined`).
+/// An f32 request whose tensor is not held in f32 says so, and why, where the
+/// run is read later: the `ri_j_tensor` record, a record of the reason, and the
+/// certificate. Under `auto` a 10 kB budget (below the ~40 kB f32 tensor)
+/// gives the default Split-RI-J in f64 (`ri_j_auto_split`), while an explicit
+/// f32 keeps the f32 values, streamed (`ri_j_f32_streamed`), and so the energy
+/// of a run with room; under `disk` the f32 tier is declined by the policy
+/// (`ri_j_f32_declined`).
 #[test]
-fn an_f32_request_that_is_not_stored_f32_is_recorded_with_the_reason() {
+fn an_f32_request_that_is_not_held_in_f32_is_recorded_with_the_reason() {
+    const TIGHT: &str = "[memory]\nbudget_gb = 1e-5\n";
+    let f32_set = "ri_j_precision = \"f32\"\n";
+    let (_, roomy, _) = outcome(&input("roomy", f32_set));
     let cases = [
         (
-            "budget",
-            "[memory]\nbudget_gb = 1e-5\n",
+            "default",
+            TIGHT.to_string(),
+            "f64",
+            "default",
             "ri_j_auto_split",
             "memory budget",
         ),
         (
+            "explicit",
+            format!("{f32_set}{TIGHT}"),
+            "f32",
+            "explicit",
+            "ri_j_f32_streamed",
+            "the f32 tensor needs",
+        ),
+        (
             "disk",
-            "jk_storage = \"disk\"\n",
+            format!("{f32_set}jk_storage = \"disk\"\n"),
+            "f64",
+            "explicit",
             "ri_j_f32_declined",
             "keeps the tensor out of core",
         ),
     ];
-    for (tag, extra, kind, why) in cases {
-        let toml = input(tag, &format!("ri_j_precision = \"f32\"\n{extra}"));
-        let (used, _, cert) = outcome(&toml);
-        assert_eq!(used, "f64", "{tag}: the stored precision");
+    for (tag, extra, stored, source, kind, why) in cases {
+        let toml = input(&format!("tight-{tag}"), &extra);
+        let (used, e, cert) = outcome(&toml);
+        assert_eq!(used, stored, "{tag}: the stored precision");
         let last = records(&toml, "ri_j_tensor").pop().unwrap();
         assert_eq!(last["precision_requested"], "f32", "{tag}: {last}");
         let notes = records(&toml, kind);
@@ -194,9 +210,14 @@ fn an_f32_request_that_is_not_stored_f32_is_recorded_with_the_reason() {
         let reason = notes[0]["reason"].as_str().unwrap();
         assert!(reason.contains(why), "{tag}: {reason}");
         assert!(
-            cert.ends_with("f64 tensor storage (requested f32: explicit)"),
+            cert.ends_with(&format!(
+                "{stored} tensor storage (requested f32: {source})"
+            )),
             "{tag}: {cert}"
         );
+        if stored == "f32" {
+            assert!((e - roomy).abs() < 1e-10, "{tag}: {e} vs {roomy}");
+        }
     }
 }
 

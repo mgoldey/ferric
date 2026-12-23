@@ -13,12 +13,14 @@ for d in "${dirs[@]}"; do
 done
 real_flock() { PATH=$real_path exec flock "${args[@]}"; }
 
+# shellcheck source=scripts/cargo-lock-lib.sh
+source "$self_dir/../cargo-lock-lib.sh" || exit 127
 lock_dir=${FERRIC_LOCK_DIR:-/tmp}
 lease_is_live() {
-    local maj min ino
+    local id
     [[ -n ${FERRIC_BOX_LEASE_PID:-} ]] || return 1
-    read -r maj min ino < <(stat -L -c '%Hd %Ld %i' "$lock_dir/ferric-box.lease" 2>/dev/null) || return 1
-    grep -qsE "^lock:.* $(printf '%02x:%02x:%s' "$maj" "$min" "$ino") " "/proc/$FERRIC_BOX_LEASE_PID/fdinfo/"*
+    id=$(ferric_lock_id "$lock_dir/ferric-box.lease") || return 1
+    grep -qsE "^lock:.* $id " "/proc/$FERRIC_BOX_LEASE_PID/fdinfo/"*
 }
 lease_is_live || real_flock
 

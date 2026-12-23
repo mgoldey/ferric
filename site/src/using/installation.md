@@ -20,8 +20,8 @@ Earlier releases carry one wheel per CPython (`cp3NN-cp3NN`).
 | Platform | Wheel | Source build |
 |---|---|---|
 | Linux x86_64 | yes | yes (the reference platform) |
-| macOS arm64 (Apple Silicon) | yes | tested in CI (platform-tests) |
-| Windows x86_64 | yes | tested in CI (platform-tests; clang-cl, not cl.exe) |
+| macOS arm64 (Apple Silicon) | yes | tested in CI, nightly and before each release (platform-tests) |
+| Windows x86_64 | yes | tested in CI, nightly and before each release (platform-tests; clang-cl, not cl.exe) |
 | Linux aarch64, macOS x86_64 | no | not tested |
 
 **CPU requirement (x86_64 wheels).** The x86_64 wheels need a CPU with AVX2
@@ -31,9 +31,10 @@ source against an OpenBLAS built for it. The Linux wheel's OpenBLAS picks one
 of two kernel sets when it loads: SkylakeX (AVX-512) on CPUs with AVX-512,
 including AMD Zen 4 and later, and Haswell (AVX2) on the rest. Leave
 `OPENBLAS_CORETYPE` unset: forcing the Haswell set on an AMD CPU with AVX-512
-crashed OpenBLAS's DGEMM on some Zen 4 and Zen 5 CI hosts. The Windows wheel's OpenBLAS is
-built for the Haswell set only. The macOS wheel needs Apple Silicon (OpenBLAS
-target VORTEX).
+crashed OpenBLAS's DGEMM on some Zen 4 and Zen 5 CI hosts, and the variable
+also reaches NumPy's own OpenBLAS, which crashed there in the same way. The
+Windows wheel's OpenBLAS is built for the Haswell set only. The macOS wheel
+needs Apple Silicon (OpenBLAS target VORTEX).
 
 libint2 and libxc are statically linked into the extension,
 and OpenBLAS ships inside the wheel as a bundled shared library, so nothing
@@ -63,6 +64,21 @@ python -c "import ferric; print(ferric.__file__)"
 ```
 
 Then run [your first calculation](./quickstart.md). It takes under a second.
+
+### The terf and terfc tables
+
+The attenuated methods that use the terf or terfc operator read interpolation
+tables, which are a separate download of about 40 MB:
+
+```bash
+pip install "ferric[terf]"
+```
+
+The Python module and the pip-installed `ferric` command then find the tables
+by themselves. A binary built with cargo does not see the Python package: set
+`FERRIC_TERF_TABLE_DIR` to a directory that holds the tables, such as
+`terf-tables/` in the git repository. The variable takes precedence over the
+package everywhere.
 
 ### What the wheel does *not* contain
 

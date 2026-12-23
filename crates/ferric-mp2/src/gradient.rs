@@ -13,6 +13,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::Triangle;
 use ferric_scf::response_jk::ResponseJk;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::scf_jk::{ScfJk, ScfJkMode};
@@ -242,19 +243,22 @@ fn rimp2_gradient_intermediates_timed(
     config: &RiMp2Config,
     acc: &mut PhaseAccumulator,
 ) -> Result<crate::rimp2::Mp2Intermediates, FerricError> {
-    check_frozen_core_split_closed(mol, rhf, config)?;
+    check_closed_reference(mol, rhf, config)?;
     acc.time("intermediates (b_ov, t2, P)", || {
         compute_mp2_intermediates_ov_only(mol, obs, dfbs, op, rhf, config)
     })
 }
 
-/// [`crate::zvector::check_frozen_core_split`] on a closed-shell reference,
-/// before any correlated work.
-fn check_frozen_core_split_closed(
+/// The reference checks of the closed-shell correlated gradients, before any
+/// correlated work: a Hartree-Fock result (the Z-vector and Lagrangian are the
+/// RHF ones; the MP2 ENERGY takes a Kohn-Sham reference, its gradient does
+/// not), and [`crate::zvector::check_frozen_core_split`].
+fn check_closed_reference(
     mol: &Molecule,
     rhf: &ScfResult,
     config: &RiMp2Config,
 ) -> Result<(), FerricError> {
+    ferric_scf::semicanonical::require_hf_stationary(rhf, "RI-MP2 analytic gradient")?;
     let nocc_total = (mol.nelec() / 2) as usize;
     crate::zvector::check_frozen_core_split(&rhf.eps_alpha, config.frozen_core, nocc_total)
 }
@@ -319,6 +323,7 @@ pub fn relaxed_ri_gradient(
     acc: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
     ferric_scf::x2c::refuse_relativistic(rhf.relativistic, "RI correlation analytic gradient")?;
+    ferric_scf::semicanonical::require_hf_stationary(rhf, "RI correlation analytic gradient")?;
     relaxed_gradient_from_intermediates(
         mol,
         obs,
@@ -815,41 +820,39 @@ pub(crate) fn ri_response_gradient_channels(
                         }
                     }
 
-                    for s1 in 0..nsh_obs {
-                        for s2 in 0..=s1 {
-                            if let Some(deriv) = eng3d.compute_eri3_deriv(obs, dfbs, sp, s1, s2) {
-                                let n1 = dims_obs[s1];
-                                let n2 = dims_obs[s2];
-                                let block_sz = np * n1 * n2;
-                                let sym12 = s1 != s2;
+                    for (s1, s2) in Triangle::Lower.pairs(nsh_obs) {
+                        if let Some(deriv) = eng3d.compute_eri3_deriv(obs, dfbs, sp, s1, s2) {
+                            let n1 = dims_obs[s1];
+                            let n2 = dims_obs[s2];
+                            let block_sz = np * n1 * n2;
+                            let sym12 = s1 != s2;
 
-                                for p in 0..np {
-                                    for i in 0..n1 {
-                                        for j in 0..n2 {
-                                            let mu = offs_obs[s1] + i;
-                                            let nu = offs_obs[s2] + j;
-                                            let idx = (p * n1 + i) * n2 + j;
+                            for p in 0..np {
+                                for i in 0..n1 {
+                                    for j in 0..n2 {
+                                        let mu = offs_obs[s1] + i;
+                                        let nu = offs_obs[s2] + j;
+                                        let idx = (p * n1 + i) * n2 + j;
 
-                                            let gval = if sym12 {
-                                                g3c_sp[(p, mu, nu)] + g3c_sp[(p, nu, mu)]
-                                            } else {
-                                                g3c_sp[(p, mu, nu)]
-                                            };
+                                        let gval = if sym12 {
+                                            g3c_sp[(p, mu, nu)] + g3c_sp[(p, nu, mu)]
+                                        } else {
+                                            g3c_sp[(p, mu, nu)]
+                                        };
 
-                                            // 9 derivative blocks: [dP_x, dP_y, dP_z, d1_x, d1_y, d1_z, d2_x, d2_y, d2_z]
-                                            let atom_p = sh2at_df[sp];
-                                            let atom_1 = sh2at_obs[s1];
-                                            let atom_2 = sh2at_obs[s2];
+                                        // 9 derivative blocks: [dP_x, dP_y, dP_z, d1_x, d1_y, d1_z, d2_x, d2_y, d2_z]
+                                        let atom_p = sh2at_df[sp];
+                                        let atom_1 = sh2at_obs[s1];
+                                        let atom_2 = sh2at_obs[s2];
 
-                                            for coord in 0..3 {
-                                                let dp = deriv[coord * block_sz + idx];
-                                                let d1 = deriv[(3 + coord) * block_sz + idx];
-                                                let d2 = deriv[(6 + coord) * block_sz + idx];
+                                        for coord in 0..3 {
+                                            let dp = deriv[coord * block_sz + idx];
+                                            let d1 = deriv[(3 + coord) * block_sz + idx];
+                                            let d2 = deriv[(6 + coord) * block_sz + idx];
 
-                                                local_grad[(atom_p, coord)] += gval * dp;
-                                                local_grad[(atom_1, coord)] += gval * d1;
-                                                local_grad[(atom_2, coord)] += gval * d2;
-                                            }
+                                            local_grad[(atom_p, coord)] += gval * dp;
+                                            local_grad[(atom_1, coord)] += gval * d1;
+                                            local_grad[(atom_2, coord)] += gval * d2;
                                         }
                                     }
                                 }
@@ -1019,7 +1022,7 @@ pub fn scs_mp2_gradient_analytical(
 
 /// The RI-MP2 configuration [`crate::scs::scs_mp2`] computes its energy
 /// with.
-fn scs_rimp2_config(config: &crate::scs::ScsMp2Config) -> RiMp2Config {
+pub(crate) fn scs_rimp2_config(config: &crate::scs::ScsMp2Config) -> RiMp2Config {
     RiMp2Config {
         frozen_core: config.frozen_core,
         memory_budget_bytes: config.memory_budget_bytes,
@@ -1027,7 +1030,7 @@ fn scs_rimp2_config(config: &crate::scs::ScsMp2Config) -> RiMp2Config {
     }
 }
 
-fn scs_scaling(config: &crate::scs::ScsMp2Config) -> SpinScaling {
+pub(crate) fn scs_scaling(config: &crate::scs::ScsMp2Config) -> SpinScaling {
     SpinScaling {
         c_os: config.c_os,
         c_ss: config.c_ss,
@@ -1384,7 +1387,7 @@ pub(crate) fn rimp2_terms_gradient_timed(
     controls: ZvectorControls,
     acc: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
-    check_frozen_core_split_closed(mol, rhf, config)?;
+    check_closed_reference(mol, rhf, config)?;
     let mut sum: Option<(
         ferric_core::orbitals::OrbitalSpace,
         [Array2<f64>; 3],

@@ -20,12 +20,15 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::lmp2_amplitude::{checked_vvhv, hylleraas_energy, linear_energy, localized_spaces};
 use ferric_mp2::lmp2_direct::{assemble_ragged_direct_local, DirectConfig};
+use ferric_mp2::local_memory::with_storage_policy;
 use ferric_mp2::ragged::{
-    solve_ragged_budgeted, solve_ragged_budgeted_with, solve_resident_bytes, MatvecPath, Ragged,
-    RaggedSolve, SolvePlan,
+    amplitude_vector_bytes, matvec_indexed_from, pcg_tier, solve_bytes_at, solve_least_bytes,
+    solve_ragged_budgeted, solve_ragged_budgeted_with, solve_ragged_into, solve_resident_bytes,
+    MatvecPath, Ragged, RaggedSolve, SolvePlan,
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_tensors::store::{StoragePolicy, Tier};
 
 /// Counts the live heap bytes allocated BY THE CURRENT THREAD. The plan is
 /// built on rayon, so [`build_counted`] builds it on a one-thread pool and reads
@@ -35,10 +38,14 @@ struct ThreadCounting;
 
 thread_local! {
     static LIVE: Cell<isize> = const { Cell::new(0) };
+    static HIGH: Cell<isize> = const { Cell::new(0) };
 }
 
 fn bump(delta: isize) {
-    let _ = LIVE.try_with(|c| c.set(c.get() + delta));
+    let _ = LIVE.try_with(|c| {
+        c.set(c.get() + delta);
+        let _ = HIGH.try_with(|h| h.set(h.get().max(c.get())));
+    });
 }
 
 unsafe impl GlobalAlloc for ThreadCounting {
@@ -73,6 +80,21 @@ fn build_counted<T: Send>(build: impl FnOnce() -> T + Send) -> (T, isize) {
         let before = live();
         let x = build();
         (x, live() - before)
+    })
+}
+
+/// `f()` and the most live heap bytes it held above where it started, on a
+/// one-thread rayon pool.
+fn peak_counted<T: Send>(f: impl FnOnce() -> T + Send) -> (T, usize) {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        let before = live();
+        HIGH.with(|h| h.set(before));
+        let x = f();
+        (x, (HIGH.with(Cell::get) - before) as usize)
     })
 }
 
@@ -251,7 +273,7 @@ fn plan_is_admitted_against_budget_minus_resident() {
     let resident = solve_resident_bytes(&c.rg, MAX_IT);
     let amps: usize = c.rg.pairs.iter().map(|pb| pb.j_blk.len()).sum();
     assert!(
-        resident >= 5 * 8 * amps + c.rg.heap_bytes(),
+        resident >= 4 * 8 * amps + c.rg.heap_bytes(),
         "resident {resident} B misses the PCG vectors or rg"
     );
     // the window that distinguishes the gates must exist
@@ -486,4 +508,66 @@ fn planned_vs_indexed_solve_timing_report() {
             t_build / (mi - mp)
         );
     }
+}
+
+/// What a solve holds beside the pair blocks, measured, is what
+/// [`solve_bytes_at`] charges: four vectors in memory, two with `t`, `r` and
+/// `A p` on disk. The solution, the iteration count and the CG coefficients
+/// are the same bits on both.
+#[test]
+fn the_pcg_vectors_charge_covers_the_heap_and_disk_keeps_the_bits() {
+    let c = case("alkane_4.xyz", 4, 1e-4, None);
+    let (rg, f_oo) = (&c.rg, &c.f_oo);
+    let vector = amplitude_vector_bytes(rg);
+    let run = |tier| {
+        peak_counted(|| {
+            solve_ragged_into(rg, 1e-10, 200, tier, |p, first, out, flops| {
+                matvec_indexed_from(rg, f_oo, p, first, out, flops)
+            })
+            .unwrap()
+        })
+    };
+    let (held, high) = run(Tier::Memory);
+    let (moved, low) = run(Tier::Disk);
+    assert!(held.converged && held.iterations > 3);
+    assert_eq!(held.iterations, moved.iterations);
+    assert_eq!(held.relres.to_bits(), moved.relres.to_bits());
+    assert_eq!(held.trace.alphas, moved.trace.alphas);
+    assert_eq!(held.trace.betas, moved.trace.betas);
+    assert_eq!(held.t, moved.t);
+    // Beside the charge: per-pair headers and lists, and one task's block.
+    let block = rg.pairs.iter().map(|pb| pb.da.len() * pb.db.len()).max();
+    let slack = 512 * rg.pairs.len() + 4 * 8 * block.unwrap() + (64 << 10);
+    eprintln!("PCG heap: memory {high} B, disk {low} B, one vector {vector} B, slack {slack} B");
+    for (tier, peak) in [(Tier::Memory, high), (Tier::Disk, low)] {
+        let charge = solve_bytes_at(rg, 200, tier) - rg.heap_bytes();
+        assert!(peak <= charge + slack, "{tier:?}: {peak} B over {charge} B");
+    }
+    // Two whole vectors less, up to that slack: the data really left.
+    assert!(
+        low + 2 * vector <= high + slack,
+        "{low} B on disk, {high} B in memory"
+    );
+    assert!(
+        slack < vector,
+        "the test system is too small to see a vector"
+    );
+}
+
+/// The tier follows the budget: in memory when all four vectors fit beside the
+/// pair blocks, on disk below that, never a refusal.
+#[test]
+fn the_pcg_vectors_leave_memory_when_the_budget_asks() {
+    let c = case("alkane_4.xyz", 4, 1e-4, None);
+    let whole = solve_resident_bytes(&c.rg, 0);
+    let tier = |policy, budget| with_storage_policy(policy, || pcg_tier(&c.rg, budget));
+    assert_eq!(tier(StoragePolicy::Auto, whole), Tier::Memory);
+    let below = whole - amplitude_vector_bytes(&c.rg);
+    assert_eq!(tier(StoragePolicy::Auto, below), Tier::Disk);
+    assert_eq!(tier(StoragePolicy::Auto, 0), Tier::Disk);
+    assert_eq!(tier(StoragePolicy::Memory, 0), Tier::Memory);
+    assert_eq!(tier(StoragePolicy::Disk, usize::MAX), Tier::Disk);
+    let least = |policy| with_storage_policy(policy, || solve_least_bytes(&c.rg, 0));
+    assert_eq!(least(StoragePolicy::Memory), whole);
+    assert!(least(StoragePolicy::Auto) < whole);
 }

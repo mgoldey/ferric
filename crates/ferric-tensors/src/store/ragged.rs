@@ -59,7 +59,7 @@ impl std::fmt::Debug for RaggedStore<'_> {
     }
 }
 
-fn offsets_of(lens: &[usize]) -> Vec<usize> {
+pub(super) fn offsets_of(lens: &[usize]) -> Vec<usize> {
     let mut offsets = Vec::with_capacity(lens.len() + 1);
     offsets.push(0usize);
     for &l in lens {
@@ -70,7 +70,7 @@ fn offsets_of(lens: &[usize]) -> Vec<usize> {
 
 /// Element count of the largest run of `panel_rows` consecutive rows, in the
 /// panel partition `[0, p), [p, 2p), …`.
-fn max_panel_elems(offsets: &[usize], panel_rows: usize) -> usize {
+pub(super) fn max_panel_elems(offsets: &[usize], panel_rows: usize) -> usize {
     let rows = offsets.len() - 1;
     let step = panel_rows.max(1);
     (0..rows)
@@ -102,6 +102,7 @@ impl<'p> RaggedStore<'p> {
         produce: impl Fn(usize, &mut [f64]) -> Result<(), FerricError> + Send + Sync + 'p,
     ) -> Result<Self, FerricError> {
         if tier == Tier::Recompute {
+            super::trace::note(what, tier, lens.len(), panel_rows);
             return Ok(Self {
                 offsets: offsets_of(lens),
                 panel_rows: panel_rows.clamp(1, lens.len().max(1)),
@@ -139,7 +140,7 @@ impl<'p> RaggedStore<'p> {
                     produce(r, &mut buf)?;
                     f.write_rows(s.offsets[r], &buf)?;
                 }
-                f.finish_writes();
+                f.finish_writes()?;
             }
             Backend::Recompute(_) => unreachable!("new refuses Recompute"),
         }
@@ -166,6 +167,7 @@ impl<'p> RaggedStore<'p> {
                 )))
             }
         };
+        super::trace::note(what, tier, lens.len(), panel_rows);
         Ok(Self {
             offsets,
             panel_rows: panel_rows.clamp(1, lens.len().max(1)),
@@ -254,9 +256,14 @@ impl<'p> RaggedStore<'p> {
 
     /// Mark the end of a write phase (flushes and drops the page cache on disk; a
     /// no-op otherwise).
-    pub fn finish_writes(&mut self) {
-        if let Backend::Disk(f) = &mut self.backend {
-            f.finish_writes();
+    ///
+    /// # Errors
+    ///
+    /// A write to disk failed, now or before: some of the rows are lost.
+    pub fn finish_writes(&mut self) -> Result<(), FerricError> {
+        match &mut self.backend {
+            Backend::Disk(f) => f.finish_writes(),
+            _ => Ok(()),
         }
     }
 
@@ -473,7 +480,7 @@ mod tests {
                 s.write_row(r, row).unwrap();
             }
             s.write_rows(7, 3, &data[7..10].concat()).unwrap();
-            s.finish_writes();
+            s.finish_writes().unwrap();
             seen.push(bits(&s.to_vec().unwrap()));
         }
         assert_eq!(seen[0], seen[1]);

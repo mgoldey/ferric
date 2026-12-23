@@ -91,6 +91,8 @@ pub mod site_basis;
 /// [`SortedBasis`](sorted_basis::SortedBasis): a basis permuted into a spatial
 /// atom order, with the orders that un-permute it at the AO boundary.
 pub mod sorted_basis;
+/// Where the terf/terfc interpolation tables are read from.
+pub mod terf_tables;
 /// [`ThreeIndexSource`](three_index_source::ThreeIndexSource) struct: the 3-index `(P|μν)` tensor provider (in-core, f32 or spilled storage).
 pub mod three_index_source;
 /// Three-center density-fitting integrals (P|mu nu) with optional batching.
@@ -108,7 +110,9 @@ pub fn libint_version() -> &'static str {
 
 pub use engine::libint_max_deriv_order;
 pub use schwarz::{BoundFlavor, ShellBounds};
-pub use shell_pairs::{packed_index, packed_len, PairCut, PairOrder, ShellPairSet, Triangle};
+pub use shell_pairs::{
+    packed_index, packed_len, EmptyPairs, PairCut, PairOrder, ShellPairSet, Triangle,
+};
 
 /// Integral classes reported by [`libint_max_am`], in the shim's `cls` order
 /// (the order `ferric --version` prints them in).

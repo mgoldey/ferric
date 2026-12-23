@@ -58,10 +58,13 @@ impl<'p> Panels<'p> {
     ) -> Result<Self, FerricError> {
         let panel_rows = r.panel_rows.clamp(1, rows.max(1));
         let kind = match r.tier {
-            Tier::Recompute => Kind::Recompute {
-                produce: Box::new(produce),
-                buf: Vec::new(),
-            },
+            Tier::Recompute => {
+                super::trace::note(what, r.tier, rows, panel_rows);
+                Kind::Recompute {
+                    produce: Box::new(produce),
+                    buf: Vec::new(),
+                }
+            }
             Tier::Memory => {
                 let mut store = PanelStore::new(rows, cols, what, r)?;
                 // In memory the panels are produced in place.
@@ -83,7 +86,7 @@ impl<'p> Panels<'p> {
                     store.write_rows(r0, s)?;
                     r0 += n;
                 }
-                store.finish_writes();
+                store.finish_writes()?;
                 Kind::Stored(store)
             }
         };

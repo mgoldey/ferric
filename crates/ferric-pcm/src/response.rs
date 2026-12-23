@@ -29,6 +29,7 @@ use ferric_integrals::engine::Engine;
 use ferric_integrals::ffi::{self, CAtom};
 use ferric_integrals::md3c1e::Md3c1e;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::Triangle;
 use ferric_integrals::site_basis::SiteBasis;
 use ndarray::{Array2, ArrayView2};
 
@@ -258,16 +259,14 @@ fn symmetric_from_pairs(
     let dims = prep.shell_dims();
     let offs = prep.shell_offsets();
     let mut m = Array2::<f64>::zeros((n, n));
-    for s1 in 0..prep.nshells() {
-        for s2 in 0..=s1 {
-            let Some(blk) = block(s1, s2) else { continue };
-            let (n1, n2) = (dims[s1], dims[s2]);
-            for i in 0..n1 {
-                for j in 0..n2 {
-                    let v = scale * blk[i * n2 + j];
-                    m[(offs[s1] + i, offs[s2] + j)] = v;
-                    m[(offs[s2] + j, offs[s1] + i)] = v;
-                }
+    for (s1, s2) in Triangle::Lower.pairs(prep.nshells()) {
+        let Some(blk) = block(s1, s2) else { continue };
+        let (n1, n2) = (dims[s1], dims[s2]);
+        for i in 0..n1 {
+            for j in 0..n2 {
+                let v = scale * blk[i * n2 + j];
+                m[(offs[s1] + i, offs[s2] + j)] = v;
+                m[(offs[s2] + j, offs[s1] + i)] = v;
             }
         }
     }

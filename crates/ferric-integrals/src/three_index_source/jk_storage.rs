@@ -456,10 +456,13 @@ fn measure_io(sample: &[f64], pair: usize, band: usize, max_bytes: usize) -> Opt
         file.write_rows(written, &sample[..n * pair]).ok()?;
         written += n;
     }
-    file.file().sync_data().ok()?;
+    // What a spill itself waits for (`SlabFile::finish_writes`): the data
+    // pages, with no journal commit or drive flush. The rate may pick another
+    // route than a durable write would; the routes give the same bits.
+    ferric_tensors::store::os::write_back(file.file()).ok()?;
     let write_s = t.elapsed().as_secs_f64().max(1e-9);
     // Cold read: drop the written pages and open the direct handle first.
-    file.finish_writes();
+    file.finish_writes().ok()?;
     let t = Instant::now();
     file.read_block(0, io_rows).ok()?;
     let read_s = t.elapsed().as_secs_f64().max(1e-9);
@@ -496,19 +499,18 @@ fn cached_calibration(
 }
 
 impl ThreeIndexSource {
-    /// Would RI-J's f64 tensor for a band of `rows` aux functions be held in
-    /// memory under `auto`? The checks [`Self::build_pair_screened_for_jk`]
-    /// and [`Self::build_for_jk`] run (pair-screened when `screen` is given,
-    /// else packed or dense), without building anything. `false` means `auto`
-    /// would spill it to disk or recompute it every pass.
-    pub fn ri_j_fits_in_memory(
+    /// Would `budget_bytes`, with `pool_free` bytes left in the shared pool
+    /// (`usize::MAX`: the budget alone decides), hold RI-J's f64 tensor for a
+    /// band of `rows` aux functions in a memory tier (pair-screened when
+    /// `screen` is given, else packed or dense)?
+    pub fn ri_j_fits(
         nao: usize,
         rows: usize,
         screen: Option<&super::PairScreen>,
-        budget_bytes: usize,
+        (budget_bytes, pool_free): (usize, usize),
     ) -> bool {
-        screen.is_some_and(|s| pair_screened_fits(JkStorage::Auto, rows, s, budget_bytes))
-            || memory_tier(nao, rows, budget_bytes).is_some()
+        screen.is_some_and(|s| Self::pair_screened_bytes(rows, s) <= budget_bytes.min(pool_free))
+            || memory_tier_within(nao, rows, budget_bytes, pool_free).is_some()
     }
 
     /// Build the raw tensor for the SCF RI-J/K path under the effective

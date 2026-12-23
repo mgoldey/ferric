@@ -236,7 +236,7 @@ pub fn u_solve_wb97x_l_v(
 
     let e_c_scaled = match lambda_scaled_sr_operator(cfg) {
         Some(op) => {
-            crate::linlccd_u::u_linlccd(mol, obs, dfbs, op, ks, &cfg.cc, cfg.variant)?
+            crate::linlccd_u::u_linlccd_blocks(mol, obs, dfbs, op, ks, &cfg.cc, cfg.variant)?
                 .correlation_energy
         }
         None => 0.0,

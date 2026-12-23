@@ -72,13 +72,14 @@ pub mod adc2;
 /// Strict ADC(3) singlet excitation energies.
 pub mod adc3;
 mod adc3_terms;
-/// Spin-orbital coupled-cluster doubles (CCD).
+/// Coupled-cluster doubles (CCD): spin-adapted, and the spin-orbital reference.
 pub mod ccd;
-/// Spin-orbital CCSD (coupled-cluster singles and doubles).
+/// Spin-orbital CCSD: the reference the spin-adapted and unrestricted solvers
+/// are tested against.
 pub mod ccsd;
 /// Spin-adapted closed-shell CCSD (spatial orbitals, ~8-10x faster).
 pub mod ccsd_closed_shell;
-/// Spin-orbital CCSD(T) perturbative triples (streaming per-triple-block).
+/// Spin-orbital (T): the reference of the closed-shell and unrestricted (T).
 pub mod ccsd_t;
 /// Spin-adapted closed-shell CCSD(T) (spatial orbitals, ~10-40x faster).
 pub mod ccsd_t_closed_shell;
@@ -116,14 +117,20 @@ pub mod linlccd_amplitude;
 pub mod linlccd_closed_shell;
 /// LinLCCD via exact (non-RI) integrals (validation only).
 pub mod linlccd_exact;
+/// LinLCCD(hh) and drivers-only by one eigendecomposition, no iterations.
+pub mod linlccd_hh_direct;
 /// Unrestricted LinLCCD (α/β spin channels).
 pub mod linlccd_u;
+/// The `ovvv` integrals of closed-shell CCSD on the tensor store.
+mod ovvv_store;
 /// Integral-direct (RI) particle-particle ladder for closed-shell CCSD.
 pub mod ri_ladder;
 /// Spin-blocked unrestricted CCSD on a UHF reference.
 pub mod u_ccsd;
 /// Spin-blocked (T) correction for unrestricted CCSD.
 pub mod u_ccsd_t;
+/// The pp ladder blocks of an unrestricted reference on the tensor store.
+mod u_ladder;
 
 pub use ferric_mp2::local_pno as pno;
 /// Local-correlation machinery, re-exported from `ferric-mp2`.
@@ -174,8 +181,8 @@ pub struct CcConfig {
     ///
     /// * `ccd`, `ccsd`, `ccsd_closed_shell`, `ccsd_t`, `ccsd_t_closed_shell`,
     ///   `linlccd`, `linlccd_u`, `linlccd_exact` — via `check_alloc`.
-    /// * [`dlpno_linlccd::dlpno_linlccd_hh`] — a `MemoryPlan` over the dense
-    ///   setup, composed with the `S^{P,Q}` cache guard below.
+    /// * [`dlpno_linlccd::dlpno_linlccd_hh`] — the pair-block setup, then a
+    ///   plan of the iteration on the PNO sizes the setup found.
     /// * [`dlpno_ccsd_kernel::PairOverlaps::build_within_budget`] — the
     ///   `O(nocc⁴·nvir²)` pair-pair overlap cache, the worst asymptotic here.
     /// * [`dlpno_ccsd_t_virtual::TripleTnoBasis::build_within_budget`] — the
@@ -183,8 +190,10 @@ pub struct CcConfig {
     pub memory_budget_bytes: Option<usize>,
     /// How closed-shell CCSD ([`ccsd_closed_shell`]) evaluates the
     /// particle-particle ladder. See [`CcsdLadder`]; the default is
-    /// [`CcsdLadder::Auto`]. Read by `ccsd_closed_shell` and by the `Full`
-    /// pp ladder of closed-shell `linlccd`; the spin-orbital solvers have no RI ladder.
+    /// [`CcsdLadder::Auto`]. Read by `ccsd_closed_shell`, `ccd` and the `Full`
+    /// pp ladder of closed-shell `linlccd`. UCCSD places its ladder by the
+    /// memory plan alone and refuses another value; the spin-orbital solvers
+    /// have no RI ladder.
     pub ladder: CcsdLadder,
     /// Explicit `a`-block width for the RI particle-particle ladder.
     ///
@@ -206,19 +215,19 @@ pub struct CcConfig {
 /// (H2O/cc-pVDZ: `|ΔE|` and `max|Δt|` ≲ 3e-17, i.e. round-off). They differ
 /// only in memory and time:
 ///
-/// * [`Dense`](CcsdLadder::Dense) holds the chemist `(ab|cd)` block for the
-///   whole run and builds `W_abcd` every iteration — `nv⁴`-class residents
-///   plus three `nv⁴` temporaries.
-/// * [`Ri`](CcsdLadder::Ri) holds neither the `(ab|cd)` block nor `W_abcd`;
-///   it rebuilds the `(ac|bd)` entries from the 3-index blocks each iteration
-///   in `blk·nv³` panels ([`crate::ri_ladder`]) — at most one `nv⁴`-sized
-///   panel at full width (dense holds four), narrower panels when the budget
-///   requires. The rebuild costs about `naux/no` times the dense path's
-///   per-iteration `W` build (measured 1.3–1.5× per iteration at `nv ≥ 69`),
-///   so it is a memory-for-time trade.
-/// * [`Auto`](CcsdLadder::Auto) (the default) takes Dense whenever the dense
-///   memory plan fits the budget and RI otherwise, so it is never refused
-///   where RI would run.
+/// * [`Dense`](CcsdLadder::Dense) holds the pair-packed `(ac|bd)` block
+///   (about half an `nv⁴`) for the whole run.
+/// * [`Ri`](CcsdLadder::Ri) never holds it: the packed rows are rebuilt from
+///   the 3-index blocks every iteration in blocks of the first virtual
+///   ([`crate::ri_ladder`]), narrower when the budget requires. The rebuild
+///   is `naux·nv⁴` flops per iteration, so it trades time for memory.
+/// * [`Auto`](CcsdLadder::Auto) (the default) takes Dense whenever the packed
+///   block fits the budget, and RI otherwise. In closed-shell CCSD the DIIS
+///   history and the `ovvv` integrals leave memory first (scratch disk, or
+///   `ovvv` rebuilt per panel): a sweep over `ovvv` moves `8·no·nv³` bytes
+///   per iteration, which is far cheaper than rebuilding `(ac|bd)` when
+///   `nv > 2 no`. With `storage = "memory"` nothing may leave memory, and
+///   Dense is taken only if everything fits there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CcsdLadder {
     /// Dense when its memory plan fits the budget, RI otherwise.

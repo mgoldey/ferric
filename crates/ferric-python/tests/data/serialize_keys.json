@@ -373,6 +373,7 @@
  "rimp2/arrays=False": [
   "type",
   "certificate",
+  "e_singles",
   "f12_correction",
   "f12_coupling",
   "f12_doubles",
@@ -392,6 +393,7 @@
  "rimp2/arrays=True": [
   "type",
   "certificate",
+  "e_singles",
   "f12_correction",
   "f12_coupling",
   "f12_doubles",

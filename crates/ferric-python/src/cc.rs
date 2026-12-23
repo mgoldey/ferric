@@ -125,14 +125,11 @@ fn run_u_ccsd_inner(
 
 /// The `ladder` argument is read by closed-shell CCSD only; an explicit
 /// route on an open-shell molecule is refused rather than ignored.
-fn refuse_open_shell_ladder(mol: &Molecule, ladder: &str) -> PyResult<()> {
-    if mol.multiplicity > 1 && ladder != "auto" {
-        return Err(crate::errors::input_err(format!(
-            "ladder={ladder:?} is read by closed-shell CCSD only; the UHF route for an \
-             open-shell molecule builds its VVVV blocks densely (use ladder=\"auto\")"
-        )));
+fn refuse_open_shell_ladder(mol: &Molecule, ladder: ferric_cc::CcsdLadder) -> PyResult<()> {
+    if mol.multiplicity <= 1 {
+        return Ok(());
     }
-    Ok(())
+    ferric_cc::u_ccsd::check_ladder_setting(ladder).map_err(crate::errors::input_err)
 }
 
 /// `(ladder_route, ladder_block)` for the Python result.
@@ -309,7 +306,7 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
     let ebasis = a.basis_set.inner.clone();
     let eaux = a.auxbasis.inner.clone();
     let cfg = cc_config(a.frozen_core, a.memory_budget_gb, a.ladder)?;
-    refuse_open_shell_ladder(&raw_mol, a.ladder)?;
+    refuse_open_shell_ladder(&raw_mol, cfg.ladder)?;
     if a.fno.is_some() && raw_mol.multiplicity > 1 {
         return Err(crate::errors::input_err(
             "fno_threshold / fno_retained apply to closed-shell CCSD and CCSD(T) only; an \
