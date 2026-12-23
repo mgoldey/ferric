@@ -358,7 +358,7 @@
     "crates/ferric-mp2/src/third_order.rs": {
       "count": 1,
       "class": "BN",
-      "reason": "live figure beside the numeric budget: storage tier, and narrower widths printed and recorded when free memory holds no tier"
+      "reason": "admission and storage tier beside the numeric budget, which sets the widths; only as the last resort, when free memory holds those widths on no tier, does it narrow them, printed and recorded as changed by live memory"
     },
     "crates/ferric-mp2/src/u_oo_rimp2.rs": {
       "count": 2,
