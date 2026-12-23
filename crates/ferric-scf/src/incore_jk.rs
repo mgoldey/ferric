@@ -988,8 +988,6 @@ const ERI_AUTO_SITE: &str = "eri-auto";
 /// decides (`config`'s when set). A store it takes and live memory does not
 /// hold has no other tier (every J/K contracts all of it), so that switch to
 /// the direct builders is printed and recorded ([`ferric_core::memory::choices::record_short`]).
-///
-/// The one decision [`store_would_serve`] and [`attach_for_scf`] share.
 fn auto_takes_store(prep: &PreparedBasis, config: &RhfConfig, plan: &MemoryPlan) -> bool {
     use ferric_core::memory::choices;
     let set = crate::rhf::set_three_index_budget(config.three_index_budget_bytes);
@@ -1016,46 +1014,6 @@ fn auto_takes_store(prep: &PreparedBasis, config: &RhfConfig, plan: &MemoryPlan)
     }
     choices::record(ERI_AUTO_SITE, "in-core ERI store", budget);
     true
-}
-
-/// Whether [`attach_for_scf`] would serve an exact closed-shell SCF on
-/// `bounds` from the in-core store: `eri = "incore"`, or `auto` on one rank
-/// with a store already attached, or one the Schwarz fraction and
-/// [`auto_takes_store`] admit. Read before the route is fixed, so the default
-/// exchange builder ([`crate::options::KBuilderKind`]) can leave such runs on
-/// the store.
-pub(crate) fn store_would_serve(
-    ctx: &ParallelContext,
-    prep: &PreparedBasis,
-    bounds: &SchwarzBounds,
-    config: &RhfConfig,
-    budget_bytes: usize,
-) -> bool {
-    match config.eri {
-        EriMode::Direct => return false,
-        EriMode::Incore => return true,
-        EriMode::Auto => {}
-    }
-    if ctx.size > 1 {
-        return false;
-    }
-    if bounds
-        .incore
-        .get()
-        .is_some_and(|s| s.serves(prep, bounds.op))
-    {
-        return true;
-    }
-    if bounds.op != Operator::coulomb()
-        || schwarz_quartet_fraction(prep, &bounds.q, config.integral_thresh)
-            < AUTO_MIN_SCHWARZ_FRACTION
-    {
-        return false;
-    }
-    let Ok(plan) = IncoreEri::plan(prep, budget_bytes) else {
-        return false;
-    };
-    auto_takes_store(prep, config, &plan)
 }
 
 /// The exact four-centre builder for an SCF, with the in-core store attached

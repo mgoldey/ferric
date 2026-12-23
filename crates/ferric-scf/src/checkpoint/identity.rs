@@ -373,7 +373,6 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         raw_handoff: _,
         // A record the solver writes of the route it took: moves no number.
         eri_route: _,
-        k_builder_route: _,
     } = config;
     // An empty potential is the same physics as none: every consumer treats it as
     // a no-op, and QM/MM with no MM atoms produces either.
@@ -462,13 +461,12 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         // The direct J/K digest moves energies by about 1e-12 Ha (summation
         // order; `quartet_scatter::JkDigest`). Recorded resolved (config,
         // then `FERRIC_JK_DIGEST`, then `pair`), so the variable needs no
-        // entry of its own, and marked `(unset)` when neither names it: an
-        // unset digest lets a restricted exact solve default to fused LinK
-        // (`rhf::default_exact_k_builder`), a named one keeps the direct
-        // builder, and the two differ by about 1e-10 Ha. A file written
-        // before the field existed ran the legacy digest
-        // (`ABSENT_IN_OLDER_FILES`).
-        ("jk_digest", jk_digest_value(*jk_digest)),
+        // entry of its own. A file written before the field existed ran the
+        // legacy digest (`ABSENT_IN_OLDER_FILES`).
+        (
+            "jk_digest",
+            crate::quartet_scatter::JkDigest::resolved_label(*jk_digest),
+        ),
         // The rotated walk's shared-primitive kernel moves energies by about
         // 1e-12 Ha (other integrals for the low-l classes;
         // `direct_jk::gc_kernel`). Recorded resolved (config, then
@@ -520,21 +518,6 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
     (*energy_conv, *density_conv)
 }
 
-/// The recorded `jk_digest`: the digest the run's direct builds use
-/// ([`crate::quartet_scatter::JkDigest::resolve`]: the config's, else
-/// `FERRIC_JK_DIGEST`, else `pair`), canonically spelled. A malformed
-/// variable keeps its raw text (the SCF itself refuses it).
-fn jk_digest_value(config: Option<crate::quartet_scatter::JkDigest>) -> String {
-    let label = crate::quartet_scatter::JkDigest::resolved_label(config);
-    let named = config.is_some()
-        || ferric_core::config::env_lookup(crate::quartet_scatter::JK_DIGEST_ENV).is_some();
-    if named {
-        label
-    } else {
-        format!("{label}{JK_DIGEST_UNSET}")
-    }
-}
-
 /// The recorded `ri_k_local`: the tolerance the run's pair-major K uses
 /// (config, else `FERRIC_RI_K_LOCAL`, else `off`). A malformed variable keeps
 /// its raw text (the SCF itself refuses it).
@@ -559,9 +542,32 @@ fn ri_k_local_aux_value(aux: Option<bool>, tol: Option<f64>) -> String {
     }
 }
 
-/// The mark [`jk_digest_value`] puts after a digest neither the config nor
-/// `FERRIC_JK_DIGEST` named.
+/// The `k_builder` value of a run that names LinK.
+const LINK_NAMED: &str = "Some(\"link\")";
+
+/// What development builds between v0.1.0rc15 and the next release appended to
+/// a `jk_digest` neither the config nor `FERRIC_JK_DIGEST` named. Read only.
 const JK_DIGEST_UNSET: &str = " (unset)";
+
+impl ScfIdentity {
+    /// Restate the identity of a file from a development build in which an
+    /// unset `k_builder` could run LinK: `link_ran` is that file's record that
+    /// it did. Such a file is the run that names `k_builder = "link"`, so it
+    /// compares as one; any other file's unset `k_builder` ran the direct
+    /// builder, as it does now. The `(unset)` mark on the digest only told the
+    /// two apart and is dropped.
+    pub(super) fn name_defaulted_link(&mut self, link_ran: bool) {
+        for f in &mut self.fields {
+            if f.name == "jk_digest" {
+                if let Some(digest) = f.value.strip_suffix(JK_DIGEST_UNSET) {
+                    f.value = digest.to_string();
+                }
+            } else if link_ran && f.name == "k_builder" {
+                f.value = LINK_NAMED.to_string();
+            }
+        }
+    }
+}
 
 /// Fields a file written before they existed lacks, with the value that file
 /// was computed under: the comparison reads the absent field as that value.
@@ -952,13 +958,11 @@ pub(super) fn describe(mismatches: &[Mismatch]) -> String {
 fn with_hint(m: &Mismatch) -> String {
     let changed_default = ABSENT_IN_OLDER_FILES.iter().any(|(n, _)| *n == m.name);
     match (&m.file, changed_default && m.current.is_some()) {
-        // A file whose digest nobody named resumes with none named.
-        (Some(file), true) if m.name == "jk_digest" && file.ends_with(JK_DIGEST_UNSET) => {
-            format!(
-                "{m} (leave jk_digest and FERRIC_JK_DIGEST unset to resume this file, \
-                 or rerun the SCF without it)"
-            )
-        }
+        // A file may have run LinK without its writer naming it
+        // ([`ScfIdentity::name_defaulted_link`]).
+        (Some(file), _) if m.name == "k_builder" && file == LINK_NAMED => format!(
+            "{m} (set k_builder = \"link\" to resume this file, or rerun the SCF without it)"
+        ),
         (Some(file), true) => format!(
             "{m} (set {} = \"{file}\" to resume this file, or rerun the SCF without it)",
             m.name

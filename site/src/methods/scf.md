@@ -1024,9 +1024,8 @@ Butane, one thread; TZ is def2-TZVP (184 functions), QZ is def2-QZVP (528).
 
 | `[scf]` setting | What it is | Exact? | Scope |
 |---|---|---|---|
-| *(default)* | exact four-centre J + K: fused LinK (J and K in one pass) for a closed-shell solve, unless the in-core ERI store serves it; the combined direct builder for open shells | yes | all SCF types |
-| `k_builder = "direct"` | Schwarz-screened direct four-centre J + K, also for closed shells | yes | all SCF types |
-| `k_builder = "link"` | LinK: pair-list-screened direct K (closed shell: J in the same pass) | yes (== direct to 9e-12 Ha, butane/def2-SVP) | RHF, UHF, ROHF |
+| `k_builder = "direct"` *(default)* | Schwarz-screened direct four-centre J + K, from the in-core ERI store where `eri = "auto"` takes it | yes | all SCF types |
+| `k_builder = "link"` | LinK: pair-list-screened direct K, with J in the same pass; runs only when named | yes (== direct to 9e-12 Ha, butane/def2-SVP) | RHF, UHF, ROHF |
 | `df_j_aux` / `df_k_aux` | density-fitted J and K (RI-JK) | fitting error, grows with size (see *Kohn–Sham DFT* above) | all SCF types |
 | `k_builder = "cosx"` | seminumerical (COSX) K on a grid; with RI-J active this is RIJCOSX | grid-dependent error, see below | RHF/UHF/ROHF and their Kohn–Sham variants, Coulomb operator only; analytic gradient for all six (see below) |
 | `jk = "rijk"` | RI-J + RI-K for the reference SCF of an MP2-family kind, on `jk_aux` | fitting error, below the RI-MP2 fit error on the matched set (see *MP2*) | MP2-family kinds; the default with `jk` omitted for a closed-shell energy and for `rimp2` / `scs-mp2` / `oo-rimp2` optimizations, whose gradient checks its peak memory against `[memory] budget_gb` first |

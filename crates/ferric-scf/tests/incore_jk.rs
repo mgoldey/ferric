@@ -447,35 +447,48 @@ fn incore_with_a_df_guess_pre_stage_applies_to_the_exact_stage() {
     assert_eq!(cfg.eri_route.get().map(|r| r.nbasis), Some(prep.nbasis()));
 }
 
-/// With `k_builder` and `jk_digest` unset and `eri = "auto"`, an exact
-/// closed-shell SCF on a sparse molecule (C32H66 / STO-3G, where the in-core
-/// store is refused) runs the fused LinK walk: the solver records it, the
-/// certificate lists it, and the energy is the direct builder's within 1e-9
-/// Ha. On compact water / cc-pVDZ the store serves the run instead, and
-/// `eri = "direct"` keeps the combined direct builder.
+/// LinK runs only when the config names it. With `k_builder` unset and
+/// `eri = "auto"`, an exact closed-shell SCF on a sparse molecule (C32H66 /
+/// STO-3G, where the in-core store is refused) runs the combined direct
+/// builder: no LinK walk starts, the certificate lists none, and the solve is
+/// bitwise the one that names `k_builder = "direct"`. `k_builder = "link"`
+/// starts fused walks and is certified, at the same energy to 1e-9 Ha. On
+/// compact water / cc-pVDZ the store serves the unset run.
 #[test]
-fn auto_defaults_sparse_closed_shell_to_fused_link() {
+fn an_unset_k_builder_never_runs_link() {
+    use ferric_scf::options::KBuilderKind;
     let ctx = ParallelContext::default();
     let op = Operator::coulomb();
-    let solve = |xyz: &str, basis: &str, eri: EriMode| {
+    let solve = |xyz: &str, basis: &str, k_builder: Option<KBuilderKind>| {
         let (mol, prep) = setup(xyz, basis);
         let bounds = SchwarzBounds::compute(op, &prep).unwrap();
         let mut cfg = RhfConfig::default();
-        cfg.eri = eri;
+        cfg.k_builder = k_builder;
+        let before = ferric_scf::link_k::link_probe::counts();
         let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
+        let after = ferric_scf::link_k::link_probe::counts();
         assert!(r.converged);
         let c = ferric_scf::certificate::scf_certificate(&mol, &r, &cfg);
-        let link = c.approximations.iter().any(|a| a.name == "link");
-        (r.energy, cfg.k_builder_route.get(), link)
+        let certified = c.approximations.iter().any(|a| a.name == "link");
+        let walks = (after.0 - before.0, after.1 - before.1);
+        (r.energy, walks, certified, cfg.eri_route.get().is_some())
     };
-    let (e_auto, k_auto, cert_auto) = solve("alkane_32.xyz", "sto-3g", EriMode::Auto);
-    assert_eq!(k_auto, Some(ferric_scf::options::KBuilderKind::Link));
-    assert!(cert_auto, "the certificate names the default LinK walk");
-    let (e_direct, k_direct, cert_direct) = solve("alkane_32.xyz", "sto-3g", EriMode::Direct);
-    assert_eq!(k_direct, None);
-    assert!(!cert_direct);
-    assert!((e_auto - e_direct).abs() < 1e-9, "{e_auto} vs {e_direct}");
-    let (_, k_water, cert_water) = solve("water.xyz", "cc-pvdz", EriMode::Auto);
-    assert_eq!(k_water, None, "the in-core store serves compact water");
-    assert!(!cert_water);
+    let (e_unset, walks, certified, stored) = solve("alkane_32.xyz", "sto-3g", None);
+    assert!(
+        !stored,
+        "the store must refuse C32H66, or nothing is tested"
+    );
+    assert_eq!(walks, (0, 0), "LinK walks of an unset k_builder");
+    assert!(!certified);
+    let direct = Some(KBuilderKind::Direct);
+    let (e_direct, walks, _, _) = solve("alkane_32.xyz", "sto-3g", direct);
+    assert_eq!(walks, (0, 0));
+    assert_eq!(e_unset.to_bits(), e_direct.to_bits());
+    let (e_link, walks, certified, _) = solve("alkane_32.xyz", "sto-3g", Some(KBuilderKind::Link));
+    assert!(walks.1 > 0, "the probe must see a named LinK run");
+    assert!(certified);
+    assert!((e_link - e_direct).abs() < 1e-9, "{e_link} vs {e_direct}");
+    let (_, walks, certified, stored) = solve("water.xyz", "cc-pvdz", None);
+    assert!(stored, "the in-core store serves compact water");
+    assert_eq!((walks, certified), ((0, 0), false));
 }
