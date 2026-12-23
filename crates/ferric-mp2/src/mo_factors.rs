@@ -1630,8 +1630,6 @@ mod tests {
         assert_eq!(gathered_pair_bytes(7, (40, 300), 1), 0);
     }
 
-    /// A pair with blocks of its own is dressed in them, however many right
-    /// orbitals it has.
     /// Row panels run the GEMMs of the whole factor, so the record of a run in
     /// panels holds no departure; a panel below a block of its caller's grid is
     /// a change where the numeric budget held the block, else a narrowed
@@ -1662,6 +1660,8 @@ mod tests {
         assert_eq!(grid(8, 1 << 10), (false, true));
     }
 
+    /// A pair with blocks of its own is dressed in them, however many right
+    /// orbitals it has.
     #[test]
     fn own_blocks_are_the_dressing_blocks() {
         let c = Array2::zeros((1, 200));
