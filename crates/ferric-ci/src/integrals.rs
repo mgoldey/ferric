@@ -13,7 +13,7 @@
 //! inactive block is needed for the core energy and the effective potential)
 //! by four BLAS3 quarter transforms, O(n_needed·nbas^4) flops for the first.
 //! One panel is the whole `nbas^4` tensor when the budget holds it. The
-//! transforms run on blocks of [`mu_grid`] inside a panel, so the integrals have
+//! transforms run on blocks of `mu_grid` inside a panel, so the integrals have
 //! the same bits at every width of whole blocks.
 //!
 //! CASSCF and SC-NEVPT2 read the AO tensor many times and keep it as an

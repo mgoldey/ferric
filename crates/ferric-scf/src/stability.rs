@@ -122,7 +122,7 @@
 //! [`StabilityConfig::n_block`] for the measured sweep behind the block.
 //!
 //! Before it reports that, a solve stopped by its iteration cap goes on once
-//! with doubled limits ([`davidson_lowest_confirmed`]). The result and its
+//! with doubled limits ([`davidson_lowest_confirmed`](crate::stability::davidson_lowest_confirmed)). The result and its
 //! summary say when that happened ([`StabilityResult::extension`]).
 
 use crate::engine_pool::EnginePool;

@@ -360,7 +360,7 @@ pub fn gemm<A, B, C>(
 /// one block's GEMM over a full row of `a` and a column of `b`, so the result
 /// does not depend on the thread count.
 ///
-/// The blocks are [`Exec`](crate::exec::Exec) tiles: they run at one BLAS
+/// The blocks are [`Exec`] tiles: they run at one BLAS
 /// thread whatever the caller's count, so a caller inside a raised
 /// serial-section scope (ferric-gw's `mo_b` raises around the RI-MP2 MO
 /// stream) does not multiply rayon workers by BLAS threads, and inside another
@@ -392,7 +392,7 @@ pub fn par_gemm_into(
 }
 
 /// Call `f(b_block, c_block)` for every block of `block` columns (counted from
-/// column 0) of `b` and `c`, as [`Exec`](crate::exec::Exec) tiles: the column
+/// column 0) of `b` and `c`, as [`Exec`] tiles: the column
 /// fan-out of [`par_gemm`], for a caller that also blocks its rows.
 ///
 /// # Panics

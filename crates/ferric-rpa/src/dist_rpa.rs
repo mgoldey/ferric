@@ -1,6 +1,6 @@
 //! The closed-shell dRPA energy over MPI ranks, `B(P|ia)` distributed.
 //!
-//! [`run_pdep_rpa_energy_mpi`] is [`crate::run_pdep_rpa_energy`] for a multi-rank
+//! [`run_pdep_rpa_energy_mpi`](crate::dist_rpa::run_pdep_rpa_energy_mpi) is [`crate::run_pdep_rpa_energy`] for a multi-rank
 //! world. The route depends on the configuration and the number of ranks only,
 //! and rank 0 prints it:
 //!

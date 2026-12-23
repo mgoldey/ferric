@@ -6,12 +6,12 @@
 //! the state is not aufbau (a maximum-overlap core hole), so an occupied
 //! energy can lie above a virtual one.
 //!
-//! - [`require_occupied_first`]: each spin density is the projector on its
+//! - [`require_occupied_first`](crate::occupations::require_occupied_first): each spin density is the projector on its
 //!   first `n_σ` orbitals. Refuses fractional occupations.
-//! - [`require_gap`]: the above, and every `ε_a − ε_i` is positive. For
+//! - [`require_gap`](crate::occupations::require_gap): the above, and every `ε_a − ε_i` is positive. For
 //!   methods that expand or integrate `1/(ε_a − ε_i)` (Laplace, imaginary
 //!   time and frequency, RPA, GW).
-//! - [`check_perturbative_reference`]: the above without the gap, for MP2 and
+//! - [`check_perturbative_reference`](crate::occupations::check_perturbative_reference): the above without the gap, for MP2 and
 //!   coupled cluster: the frozen core must be occupied, and small or negative
 //!   denominators are reported.
 

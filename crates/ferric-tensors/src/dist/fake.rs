@@ -5,7 +5,7 @@
 //! It is stricter than MPI: ranks that issue different collectives, and a rank
 //! that finishes or panics while others wait for it, give an error on every
 //! waiting rank instead of a hang.
-//! [`fault_point`](ferric_core::rank_agree::fault_point) sites work as under
+//! [`fault_point`] sites work as under
 //! MPI, one rank at a time, since each rank is a thread.
 
 use super::Comm;
