@@ -31,10 +31,10 @@ here.
 
 | 2014 bottleneck | Change in the code | Section |
 |---|---|---|
-| Transform batched by auxiliary shell, single-threaded per batch | each auxiliary row of a chunk is a task above a work threshold; the dressing is one thread-count-independent `par_gemm` per chunk | @sec:streaming-transform-pass |
+| Transform batched by auxiliary shell, single-threaded per batch | each auxiliary row of a chunk is a task above a work threshold; the dressing is one thread-count-independent parallel product per chunk | @sec:streaming-transform-pass |
 | Seek-bound storage of $(ia\vert P)$ and $B$ | neither is stored; only the raw AO tensor spills, read sequentially in blocks | @sec:four-step-algorithm-changed, @sec:memory-budget-run-holds |
 | Function 4 reading $B$ from disk, batch $n_B$ tied to the core count | all of $B$ in memory; one GEMM task per $i$ over the $j \ge i$ tail | @sec:pair-kernel-batching-over-occupied-index |
-| Reductions in thread-dependent order | per-$i$ partials summed in order on one thread; chunk width independent of the thread count | @sec:streaming-transform-reproducibility, @sec:pair-kernel-parallel-loop-fixed-summation |
+| Reductions in thread-dependent order | per-$i$ partials summed in order on one thread; every matrix product on a grid of the shape | @sec:streaming-transform-reproducibility, @sec:pair-kernel-parallel-loop-fixed-summation |
 | One node only | auxiliary bands across MPI ranks (library only) | @sec:distributed-rimp2 |
 
 The first and third rows remove the reason the 2014 efficiency fell at small

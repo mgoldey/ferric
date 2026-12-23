@@ -160,17 +160,21 @@ pub fn oo_ri_mp2_gradient(
     // b_full as MO-row panels beside b_ov, t2 and x_ov: whole in memory when
     // it fits (the bits of the whole tensor), else on disk or recomputed.
     let nov = nocc * nvir;
-    let (source, residency) = BFullSource::build_with_b_full(
+    // t2, b_ov, x_ov and the transpose of x_ov the Imat build makes.
+    let beside = nov
+        .saturating_mul(nov)
+        .saturating_add(naux.saturating_mul(nov).saturating_mul(3))
+        .saturating_mul(8);
+    let _planes = crate::rimp2::charge_mo_side("OO-RI-MP2 gradient t2, b_ov and x_ov", beside)?;
+    let (source, mut placed) = BFullSource::build_with_b_full(
         (obs, dfbs, op),
         None,
         nmo,
-        // t2, b_ov, x_ov and the transpose of x_ov the Imat build makes.
-        nov.saturating_mul(nov)
-            .saturating_add(naux.saturating_mul(nov).saturating_mul(3))
-            .saturating_mul(8),
+        beside,
         ferric_core::memory::resolve_budget_bytes(None),
     )?;
-    let mut b_full = source.panels(c, &residency)?;
+    let mut b_full = source.panels(c, &placed.residency)?;
+    source.release_after_build(&mut placed);
     let b_ov = crate::mo_factors::panel_block(
         &mut b_full,
         nmo,
@@ -230,7 +234,7 @@ pub fn oo_ri_mp2_gradient(
 
     // --- Assemble (same signs as plain RI-MP2's mp2_relaxed_lagrangian_gradient).
     let tok = acc.begin("1e, ECP and overlap derivatives");
-    let zero_w = Array2::<f64>::zeros((nmo, nmo));
+    let zero_w = Array2::<f64>::zeros((c.nrows(), c.nrows()));
     let mut grad = oneelectron_gradient(mol, obs, &dm1_total_ao, &zero_w, ext)?;
     // ECP: V_ECP enters the energy as a plain one-electron operator (through
     // `hcore_ecp_with_external` in `oo_ri_mp2`), so its derivative is

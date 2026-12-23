@@ -15,19 +15,16 @@
 //!
 //! If the no-op property is REAL: with no pool installed, `reserve_global`
 //! hands back an inert reservation, `try_reserve_global` ADMITS, and the
-//! in-core-vs-spill decision inside `ThreeIndexSource`, the
-//! `mo_stream_chunk_for` width, and the Laplace MO-stream chunk are taken on
-//! exactly the numbers they were taken on before — so two runs of the same
-//! input differ by exactly 0 bits.
+//! in-core-vs-spill decision inside `ThreeIndexSource` and the panel heights
+//! are taken on exactly the numbers they were taken on before — so two runs of
+//! the same input differ by exactly 0 bits.
 //!
 //! If the implementation is BROKEN in the most likely way — a migrated gate
 //! that treats "no pool" as "no memory available" (`try_reserve` returning
 //! `None`, or `global_available_bytes()` unwrapped to 0) — then the
 //! `ThreeIndexSource` would start choosing the spill/recompute backend, or a
-//! stream chunk would clamp to `MO_STREAM_CHUNK_MIN`. Both change a
-//! partial-sum accumulation order (`stream_dressed_mo_band` dresses with
-//! `beta = 1`), so the correlation energy would move at ~1e-14..1e-15 Ha
-//! rather than by 0 bits. That prediction differs from the real one, so this
+//! panel would narrow to one row. Where such a cut regroups a partial sum, the
+//! correlation energy would move at ~1e-14..1e-15 Ha rather than by 0 bits. That prediction differs from the real one, so this
 //! test can distinguish them.
 //!
 //! The second, sharper failure mode a pool can introduce is an AMPLE pool

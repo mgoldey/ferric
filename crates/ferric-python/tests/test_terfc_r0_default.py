@@ -24,6 +24,7 @@ def _sys(basis, aux):
     )
 
 
+@pytest.mark.needs_terf
 def test_default_r0_is_the_table_value_and_explicit_wins():
     args = _sys("cc-pvdz", "cc-pvdz-ri")
     default = ferric.run_terfc_rimp2(*args).total_energy

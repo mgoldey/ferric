@@ -53,7 +53,7 @@ use crate::CcResult;
 
 /// Plan label of the EOM Davidson subspace and its products.
 const DAVIDSON_LABEL: &str = "Davidson vectors and products (2 x max_space x dim)";
-use ferric_core::davidson::DavidsonSettings;
+use ferric_core::davidson::{guess_floor, DavidsonSettings};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
 use ferric_core::mol::Molecule;
 use ferric_core::worker_width::WorkerWidth;
@@ -65,10 +65,13 @@ use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
-use ferric_solve::{davidson_nonsymmetric, MatrixOperator, Outcome, Stall, Unconverged};
+use ferric_solve::{
+    davidson_nonsymmetric, nonsymmetric_space_floor, nonsymmetric_work_vectors, FnOperator,
+    Outcome, Stall, Unconverged,
+};
 use ferric_tensors::contract::ladder::{
-    packed_dense_ladder, packed_vacbd, packed_w_elems, ri_ladder_undressed_into, ri_panel_elems,
-    ri_store_pack_elems,
+    packed_dense_ladder, packed_vacbd, packed_w_elems, ri_ladder_undressed_into,
+    ri_store_pack_elems, ri_store_panel_elems,
 };
 use ferric_tensors::contract::spin_ladder::add_hole_ladder;
 use ferric_tensors::store::{decide_all, PanelStore, Tier, VecHistory};
@@ -158,13 +161,8 @@ impl EomShape {
 
     /// Trial vectors the Davidson solve starts from.
     fn n_guess(&self) -> usize {
-        guess_count(self.n_roots, self.dim())
+        guess_floor(self.n_roots, self.dim())
     }
-}
-
-/// Trial vectors for `n_roots` roots in `dim` dimensions.
-fn guess_count(n_roots: usize, dim: usize) -> usize {
-    (2 * n_roots).max(n_roots + 8).min(dim)
 }
 
 /// The EOM-CCSD memory plan for `shape` and `route`.
@@ -268,12 +266,11 @@ fn product_elems(shape: EomShape, route: LadderRoute, workers: usize) -> usize {
     // The packed tau and result rows are among the `10 no^2 nv^2`.
     let panel = match route {
         LadderRoute::Dense => 0,
-        LadderRoute::Ri { block } => ri_panel_elems(nv, block),
+        LadderRoute::Ri { block } => ri_store_panel_elems(nv, block),
     };
     let packing = workers.min(packing_jobs(nv, route)).saturating_mul(nv2);
-    // The block being multiplied and its products, the Ritz vectors and the
-    // preconditioner.
-    let vectors = (2 * shape.n_guess() + shape.n_roots + 1).saturating_mul(shape.dim());
+    let vectors =
+        nonsymmetric_work_vectors(shape.n_guess(), shape.n_roots).saturating_mul(shape.dim());
     no2.saturating_mul(nv2)
         .saturating_mul(10)
         .saturating_add(no2.saturating_mul(no).saturating_mul(nv))
@@ -361,7 +358,7 @@ fn choose_run_route(
             }
             None => choose_route(shape, bytes),
         },
-        &|p| crate::ccsd_closed_shell::describe_route(p.0),
+        &|p| (crate::ccsd_closed_shell::describe_route(p.0), None),
     )
 }
 
@@ -766,6 +763,7 @@ impl EomCcsdOperator {
                 "EOM-CCSD singlets need a closed-shell RHF reference".into(),
             ));
         }
+        crate::helpers::require_hf_reference(rhf, "EOM-CCSD (run solve_rhf)")?;
         let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
         let no = active_occ(nocc_total, frozen_core)?;
         let nv = nmo - nocc_total;
@@ -779,11 +777,11 @@ impl EomCcsdOperator {
         }
         let nov = no * nv;
         let dim = nov + nov * (nov + 1) / 2;
-        let n_guess = guess_count(n_roots, dim);
-        let space = max_space
-            .unwrap_or((n_guess + 10 * n_roots).max(50))
-            .max(n_guess + 2 * n_roots)
-            .min(dim);
+        let settings = DavidsonSettings {
+            max_space,
+            ..Default::default()
+        };
+        let space = nonsymmetric_space_floor(&settings, n_roots, dim);
         let shape = EomShape {
             no,
             nv,
@@ -1028,17 +1026,11 @@ pub fn eom_ccsd_singlets(
         max_iter: cfg.max_iter,
         max_space: cfg.max_space,
     };
-    let mut op = MatrixOperator::new(|x: &Array2<f64>| {
-        let mut out = Array2::<f64>::zeros(x.raw_dim());
-        for (k, col) in x.columns().into_iter().enumerate() {
-            out.column_mut(k).assign(&opr.apply(col)?);
-        }
-        Ok(out)
-    });
+    let mut op = vector_by_vector(|x| opr.apply(x));
     let tier = opr.davidson_tier();
     let sol = match davidson_nonsymmetric(&mut op, &diag, cfg.n_roots, &settings, tier)? {
         Outcome::Converged(pairs, _) => pairs,
-        Outcome::Unconverged(u) => return Err(unconverged(u)),
+        Outcome::Unconverged(u) => return Err(unconverged("EOM", u)),
     };
     let mut r1s = Vec::new();
     let mut r2s = Vec::new();
@@ -1062,14 +1054,28 @@ pub fn eom_ccsd_singlets(
     })
 }
 
-/// The error of an EOM solve that did not converge.
-fn unconverged(u: Unconverged) -> FerricError {
+/// `apply` to each vector of a block in turn, as the solver's operator. It copies
+/// neither the block nor its images, which [`nonsymmetric_work_vectors`] counts
+/// once.
+pub(crate) fn vector_by_vector(
+    apply: impl Fn(ArrayView1<'_, f64>) -> Result<Array1<f64>, FerricError>,
+) -> FnOperator<impl FnMut(&[&[f64]]) -> Result<Vec<Vec<f64>>, FerricError>> {
+    FnOperator::new(move |block: &[&[f64]]| {
+        block
+            .iter()
+            .map(|&x| Ok(apply(ArrayView1::from(x))?.into_raw_vec_and_offset().0))
+            .collect()
+    })
+}
+
+/// The error of a solve of the method `who` that did not converge.
+pub(crate) fn unconverged(who: &str, u: Unconverged) -> FerricError {
     if u.reason != Stall::MaxIterations {
-        return u.into_error("EOM");
+        return u.into_error(who);
     }
     let r: Vec<String> = (u.best.residuals.iter().map(|r| format!("{r:.2e}"))).collect();
     FerricError::General(format!(
-        "EOM Davidson did not converge in {} iterations: root residuals [{}] against conv_tol \
+        "{who} Davidson did not converge in {} iterations: root residuals [{}] against conv_tol \
          {:e} (inf = a complex Ritz pair). Raise max_iter or max_space",
         u.best.iterations,
         r.join(", "),

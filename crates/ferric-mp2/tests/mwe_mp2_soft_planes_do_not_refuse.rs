@@ -14,7 +14,7 @@
 //!
 //! 1. **`b_ov` in the closed-shell energy lane** (`ri_mp2_spin_components`).
 //!    This is the one the contract below pins, because it is the one with a
-//!    measured refusal. `stream_dressed_mo_band_budgeted` READS the AO
+//!    measured refusal. `stream_dressed_mo_band` READS the AO
 //!    3-index source while FILLING `b_ov`, so the two genuinely co-reside --
 //!    and `ThreeIndexSource` holds its own hard pool charge for the AO tensor.
 //!    Hard-charging `b_ov` on top therefore refuses across a real budget band

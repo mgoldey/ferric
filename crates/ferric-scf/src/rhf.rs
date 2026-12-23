@@ -612,6 +612,17 @@ pub struct RhfConfig {
     /// Changes energies at the screening-noise level (~1e-11 Ha), not
     /// bitwise; `Off` is the unrotated builder.
     pub gc_rotation: Option<crate::direct_jk::GcRotate>,
+    /// `[scf] ri_k_local`: turns on the pair-major RI-K local route
+    /// ([`crate::df_pair::local`]) with this tolerance in Hartree, a rigorous
+    /// per-build bound on the exchange-energy error of K against the dense
+    /// route; a range-separated functional's two halves share it. `None` (the default) leaves it to `FERRIC_RI_K_LOCAL`, then off.
+    pub ri_k_local: Option<f64>,
+    /// `[scf] ri_k_local_aux`: with [`ri_k_local`](Self::ri_k_local) set, fit
+    /// each group of density vectors with nearby auxiliary functions only
+    /// ([`crate::df_k_nearby`]), at the same tolerance, on molecules extended
+    /// enough for it to pay. `false` (the default) leaves it to
+    /// `FERRIC_RI_K_LOCAL_AUX`, then off.
+    pub ri_k_local_aux: Option<bool>,
     /// How the direct four-centre J/K builds digest each quartet block
     /// ([`crate::quartet_scatter::JkDigest`]): the SCF's, and, through the
     /// record the SCF leaves on its bounds, the Newton, stability and
@@ -719,6 +730,8 @@ impl Default for RhfConfig {
             eri_route: Default::default(),
             k_builder_route: Default::default(),
             gc_rotation: None,
+            ri_k_local: None,
+            ri_k_local_aux: None,
             jk_digest: None,
             gc_kernel: None,
             relativistic: None,
@@ -802,6 +815,30 @@ impl RhfConfig {
     // The `with_*` setters each write exactly one field (`with_stability`
     // the pair it names) and nothing else; `construction_oracle` checks that
     // one setter at a time.
+
+    /// Set [`ri_k_local`](Self::ri_k_local).
+    #[must_use]
+    pub fn with_ri_k_local(mut self, tol: f64) -> Self {
+        self.ri_k_local = Some(tol);
+        self
+    }
+
+    /// Whether the run is set to build response K (Newton, augmented-Hessian or
+    /// TRAH steps, a stability check or descent) on the SCF's exchange builder.
+    pub fn builds_response_k(&self) -> bool {
+        self.newton_trigger > 0.0
+            || self.ah_trigger > 0.0
+            || self.trah_trigger.is_some()
+            || self.scf_stability_descent
+            || self.check_stability
+    }
+
+    /// Set [`ri_k_local_aux`](Self::ri_k_local_aux).
+    #[must_use]
+    pub fn with_ri_k_local_aux(mut self, on: bool) -> Self {
+        self.ri_k_local_aux = Some(on);
+        self
+    }
 
     /// Set [`gc_rotation`](Self::gc_rotation).
     #[must_use]
@@ -3565,13 +3602,14 @@ impl<'a> RhfJk<'a> {
             // 2 ulp (rel 5e-16, dfk_occ_single harness) and full SCF matches
             // in both energy and iteration count.
             let t = phases.begin("jk:df_k");
+            let k = &mut self.k_buf;
             match d_occ {
                 Some(c_occ) => {
-                    dfk.build_from_occ(c_occ, &mut self.k_buf)?;
+                    dfk.scf_build(|dfk| dfk.build_from_occ(c_occ, k))?;
                     self.k_buf *= 2.0;
                 }
                 None => {
-                    dfk.build_from_density_factor(d, &mut self.k_buf)?;
+                    dfk.scf_build(|dfk| dfk.build_from_density_factor(d, k))?;
                 }
             }
             phases.stop_nested(t);
@@ -6033,26 +6071,12 @@ mod tests {
     use ferric_core::mol::Molecule;
     use ferric_integrals::basis_bridge::PreparedBasis;
 
-    // FERRIC_MEM_BUDGET_GB / FERRIC_OOC_BUDGET_GB are process-global; serialize
-    // env-mutating tests (blas_threads.rs / ferric-core memory.rs pattern).
-    // MUST be held by every test in this module that transitively reads the
-    // budget env var, not just the one that mutates it: `solve_rhf` calls
-    // `resolve_three_index_budget` unconditionally on every invocation (see the
-    // `let ooc_budget = ...` line near the top of `solve_rhf`), which falls
-    // through to `ferric_core::memory::resolve_budget_bytes` and reads the
-    // ambient env value whenever no explicit `config.three_index_budget_bytes`
-    // is set. Under cargo test's default parallelism, any test that calls
-    // `solve_rhf` (directly or via a helper like `run_rhf_test`) can observe
-    // `three_index_budget_auto_detects_ram_on_default`'s temporary near-zero /
-    // pinned-GB env mutation mid-flight if it doesn't also hold this lock —
-    // this file has 20+ such tests. Confirmed dormant (not actively flaky) as
-    // of 2026-07-18, but the same race that hit
-    // `eval_basis_on_grid_serial_and_parallel_paths_agree` in
-    // ferric-export/src/gto_eval.rs applies here structurally; fixed
-    // proactively rather than waiting for a flake. Pure-function tests that
-    // never call `solve_rhf` (e.g. `scf_converged_*`, `stall_detected_*`) do
-    // NOT need this lock — only reach for it when the test path touches
-    // `resolve_three_index_budget` (directly or transitively).
+    // The environment is process-global: held by every test here that sets a
+    // variable `solve_rhf` reads (FERRIC_SCF_INCREMENTAL, FERRIC_SHELLPAIR_CACHE)
+    // and by every test that calls `solve_rhf`, directly or through a helper.
+    // The tests of the budget variables have a binary of their own
+    // (tests/three_index_budget_auto_detects_ram.rs). Pure-function tests
+    // (`scf_converged_*`, `stall_detected_*`) do not need it.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Triplet water has an EVEN electron count, so the old odd-count check
@@ -6103,91 +6127,6 @@ mod tests {
             "def2-universal-jkfit"
         );
         assert_eq!(normalize_df_aux("cc-pvdz-jkfit"), "cc-pvdz-jkfit");
-    }
-
-    #[test]
-    fn three_index_budget_auto_detects_ram_on_default() {
-        // The whole point of the RAM-aware resolver: on a box with adequate RAM,
-        // the legacy 2 GiB default must NOT cap the budget — it must fall through
-        // to auto-detect (0.8×available), so the DF-JK tensor stays in RAM
-        // instead of spilling to disk. Env-var precedence is also asserted here.
-        // These sub-cases mutate process env, so they live in ONE test (cargo
-        // runs tests in a shared process; a separate test could race the env).
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let legacy_2gib = 2 * 1024 * 1024 * 1024;
-
-        // Guard: don't let caller-set budget env vars perturb the assertions.
-        // Both the unified var and the legacy OOC var feed the resolver now.
-        let saved_ooc = std::env::var("FERRIC_OOC_BUDGET_GB").ok();
-        let saved_mem = std::env::var("FERRIC_MEM_BUDGET_GB").ok();
-        std::env::remove_var("FERRIC_OOC_BUDGET_GB");
-        std::env::remove_var("FERRIC_MEM_BUDGET_GB");
-
-        // (1) Unset (config_bytes == 0) -> auto-detect. On any real CI/dev box
-        // this is 0.8×available RAM, which is >2 GiB; the old blind 2 GiB cap
-        // must be exceeded. (If available RAM were truly <2.5 GiB the fallback
-        // would also equal 2 GiB — accept that degenerate case rather than flake.)
-        let auto = resolve_three_index_budget(0);
-        let avail = ferric_core::memory::detect_available_bytes();
-        if let Some(a) = avail {
-            if (a as f64 * 0.8) as usize > legacy_2gib {
-                assert!(
-                    auto > legacy_2gib,
-                    "unset budget should auto-detect above the old 2 GiB cap on a \
-                     box with {a} bytes available; got {auto}"
-                );
-            }
-        }
-
-        // (2) A non-zero config value is an explicit choice, honored as-is —
-        // INCLUDING a deliberate 2 GiB (the bug the 0-sentinel fixes: an
-        // explicit 2 GiB must NOT be swallowed by auto-detect).
-        let explicit = 7 * 1024 * 1024 * 1024;
-        assert_eq!(resolve_three_index_budget(explicit), explicit);
-        assert_eq!(
-            resolve_three_index_budget(legacy_2gib),
-            legacy_2gib,
-            "an explicit 2 GiB budget must be honored, not auto-detected"
-        );
-
-        // (3) Precedence: TOML/config OVERRIDES env; env fills in only when
-        // config is unset. (Corrected from the earlier env-first behavior so all
-        // memory settings share one chain: TOML/config > env > auto.)
-        std::env::set_var("FERRIC_OOC_BUDGET_GB", "3");
-        assert_eq!(
-            resolve_three_index_budget(0),
-            3 * 1024 * 1024 * 1024,
-            "env fills in when config is unset (config_bytes == 0)"
-        );
-        assert_eq!(
-            resolve_three_index_budget(explicit),
-            explicit,
-            "TOML/config budget must OVERRIDE the FERRIC_OOC_BUDGET_GB env var"
-        );
-        std::env::remove_var("FERRIC_OOC_BUDGET_GB");
-
-        // (4) The unified var FERRIC_MEM_BUDGET_GB is also overridden by config,
-        // and itself takes precedence over the legacy OOC var when config unset.
-        std::env::set_var("FERRIC_MEM_BUDGET_GB", "5");
-        assert_eq!(
-            resolve_three_index_budget(0),
-            5 * 1024 * 1024 * 1024,
-            "FERRIC_MEM_BUDGET_GB fills in when config is unset"
-        );
-        assert_eq!(
-            resolve_three_index_budget(explicit),
-            explicit,
-            "TOML/config budget must OVERRIDE FERRIC_MEM_BUDGET_GB too"
-        );
-        std::env::remove_var("FERRIC_MEM_BUDGET_GB");
-
-        // Restore whatever the harness had set.
-        if let Some(v) = saved_ooc {
-            std::env::set_var("FERRIC_OOC_BUDGET_GB", v);
-        }
-        if let Some(v) = saved_mem {
-            std::env::set_var("FERRIC_MEM_BUDGET_GB", v);
-        }
     }
 
     #[test]

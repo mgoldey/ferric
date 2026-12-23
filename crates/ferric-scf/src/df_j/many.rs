@@ -3,7 +3,7 @@
 //! The coupled-perturbed solves of the Hessian need `J[D1_x]` for every
 //! coordinate `x` of a lockstep block at each iteration. [`DfJ::build`] streams
 //! the whole `(P|μν)` tensor twice per density (two GEMVs); [`DfJ::build_many`]
-//! streams it twice per BLOCK, with the densities as the columns of one GEMM:
+//! streams it twice per BLOCK, with the densities as the columns of GEMMs of [`gemm_group`]:
 //!
 //! - pass 1: `d_P = Σ_k B_Pk W_k` for the weight columns `W` of all densities,
 //! - the metric solve `c = V⁻¹ d` per column (the same Cholesky solve),
@@ -18,30 +18,41 @@
 use super::{chunk_width, packed_density_weights, pair_density_weights, scatter_pair_cols};
 use super::{unpack_symmetric, DfJ};
 use crate::fock::JBuilder;
+use ferric_core::linalg::gemm;
+use ferric_core::memory::plan::{sum_blocks, SumBlocks};
+use ferric_core::memory::{choices, resolve_numeric_budget};
 use ferric_core::FerricError;
 use ferric_integrals::shell_pairs::packed_len;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
 use rayon::prelude::*;
 
-/// A lockstep pass holds a multiple of this many densities. The bits of a GEMM
-/// column depend on where the column falls in the BLAS kernel, 4 or 8 columns
-/// wide, so passes of whole groups give every density the bits it has in one
-/// pass over them all, whatever width the budget allows.
-const PASS_COLUMNS: usize = 8;
+/// Most densities per GEMM. MEASURED against one GEMM per pass (benzene at 114
+/// and 264 functions, 36 densities, 4 threads, paired runs): 8 take 17 to 20%
+/// longer, 16 8 to 12%, 32 3 to 7%, 48 the same.
+const MAX_GROUP: usize = 48;
 
-/// Densities per lockstep pass for `cols` stored tensor columns and `naux`
-/// auxiliary functions under `band_bytes`: each density holds its weight
-/// column, its accumulator row and [`crate::reduce::MAX_FOLD_PARTIALS`] pass-2
-/// partial rows (`cols` each) plus `d_P` and `c_P` (`naux` each). A multiple of
-/// [`PASS_COLUMNS`] and at least that; the caller holds two dense `n²` matrices
-/// per density, as much as four of these rows. A pure function of the sizes
-/// and the budget, never of the thread count.
-pub(super) fn lockstep_width(cols: usize, naux: usize, band_bytes: usize) -> usize {
-    let per_density =
-        ((2 + crate::reduce::MAX_FOLD_PARTIALS) * cols + 2 * naux) * std::mem::size_of::<f64>();
-    let fit = band_bytes / per_density.max(1);
-    (fit / PASS_COLUMNS).max(1) * PASS_COLUMNS
+/// Bytes one density holds in a pass: its weight column, its accumulator row
+/// and [`crate::reduce::MAX_FOLD_PARTIALS`] pass-2 partial rows (`cols` each)
+/// plus `d_P` and `c_P` (`naux` each).
+fn density_bytes(cols: usize, naux: usize) -> usize {
+    ((2 + crate::reduce::MAX_FOLD_PARTIALS) * cols + 2 * naux) * std::mem::size_of::<f64>()
+}
+
+/// Densities per GEMM: [`MAX_GROUP`], or as many as the default reduction band
+/// holds. Shape only. The densities are cut at multiples of this and each group
+/// is a GEMM of its own, so a density's J comes from the same calls, bit for
+/// bit, however many groups a pass holds.
+fn gemm_group(cols: usize, naux: usize) -> usize {
+    (crate::reduce::DEFAULT_BAND_BYTES / density_bytes(cols, naux).max(1)).clamp(1, MAX_GROUP)
+}
+
+/// How `n` densities are cut, for `cols` stored tensor columns and `naux`
+/// auxiliary functions under `band_bytes`: GEMMs of `block` densities
+/// ([`gemm_group`]), passes over the tensor of `outer`. A pure function of the
+/// sizes and the budget, never of the thread count.
+pub(super) fn lockstep_cut(n: usize, cols: usize, naux: usize, band_bytes: usize) -> SumBlocks {
+    let group = gemm_group(cols, naux);
+    SumBlocks::within(n, group, band_bytes, density_bytes(cols, naux))
 }
 
 /// Pass-2 partials held at once for `n` densities of `cols` columns.
@@ -52,39 +63,37 @@ fn lockstep_band(n: usize, cols: usize, band_bytes: usize) -> usize {
 
 impl DfJ<'_> {
     /// The Coulomb matrices of every density of `ds`, in order: an f64 tensor
-    /// of any tier in lockstep passes of `lockstep_width` densities, an
-    /// f32 or device one (or a single density) by one [`DfJ::build`] per density.
+    /// of any tier in lockstep passes cut by [`lockstep_cut`], an f32 or device
+    /// one (or a single density) by one [`DfJ::build`] per density. A budget
+    /// that holds fewer densities than one GEMM takes narrows the GEMM, printed
+    /// and recorded: the last digits then follow the budget.
     pub fn build_many(&mut self, ds: &[&Array2<f64>]) -> Result<Vec<Array2<f64>>, FerricError> {
         if ds.len() < 2 || !self.lockstep_supported() {
             return ds.iter().map(|d| self.build_one(d)).collect();
         }
         let band_bytes = crate::reduce::resolve_band_bytes(self.budget_bytes);
-        let width = lockstep_width(self.stored_cols(), self.source.naux(), band_bytes);
-        self.build_in_passes(ds, width, band_bytes)
+        let (cols, naux) = (self.stored_cols(), self.source.naux());
+        let cut = lockstep_cut(ds.len(), cols, naux, band_bytes);
+        if let Some(nominal) = cut.narrowed_from(ds.len(), gemm_group(cols, naux)) {
+            choices::record_narrowed(
+                "ri-j-densities",
+                format!("{} densities per product", cut.block),
+                resolve_numeric_budget(Some(self.budget_bytes)),
+                format!("{nominal} do not fit"),
+            );
+        }
+        self.build_in_passes(ds, cut, band_bytes)
     }
 
-    /// `ds` in lockstep passes of `width` densities, a multiple of
-    /// [`PASS_COLUMNS`] so that the width moves no bit. A density left alone
-    /// joins the pass before it: BLAS runs a GEMM of one column as a GEMV,
-    /// which sums in another order.
     fn build_in_passes(
         &mut self,
         ds: &[&Array2<f64>],
-        width: usize,
+        cut: SumBlocks,
         band_bytes: usize,
     ) -> Result<Vec<Array2<f64>>, FerricError> {
-        debug_assert!(width > 0 && width.is_multiple_of(PASS_COLUMNS));
         let mut out = Vec::with_capacity(ds.len());
-        let mut rest = ds;
-        while !rest.is_empty() {
-            let take = if rest.len() <= width + 1 {
-                rest.len()
-            } else {
-                width
-            };
-            let (pass, after) = rest.split_at(take);
-            out.extend(self.build_lockstep(pass, band_bytes)?);
-            rest = after;
+        for pass in ds.chunks(cut.outer.max(1)) {
+            out.extend(self.build_lockstep(pass, cut.block.max(1), band_bytes)?);
         }
         Ok(out)
     }
@@ -148,10 +157,11 @@ impl DfJ<'_> {
             .for_each_packed_block(chunk, |blk| f(blk.p0, blk.data))
     }
 
-    /// One lockstep pass over the densities `ds`.
+    /// One lockstep pass over the densities `ds`, `group` to a GEMM.
     fn build_lockstep(
         &mut self,
         ds: &[&Array2<f64>],
+        group: usize,
         band_bytes: usize,
     ) -> Result<Vec<Array2<f64>>, FerricError> {
         // No density: no pass and no collective (`ds` is the same on every
@@ -160,13 +170,13 @@ impl DfJ<'_> {
             return Ok(Vec::new());
         }
         let w = self.lockstep_weights(ds);
-        let pass1 = self.lockstep_pass1(&w);
+        let pass1 = self.lockstep_pass1(&w, group);
         let c_p = self.lockstep_metric_solve(pass1, w.ncols())?;
         let cols = w.nrows();
         // Pass 2's outcome rides the first J reduction ([`DfJ::settle_j`]);
         // a rank whose pass 2 failed scatters zeros, and every rank returns
         // that reduction's error.
-        let (acc, mut pass2) = match self.lockstep_pass2(&c_p, cols, band_bytes) {
+        let (acc, mut pass2) = match self.lockstep_pass2(&c_p, (cols, group), band_bytes) {
             Ok(acc) => (acc, Ok(())),
             Err(e) => (vec![0.0; ds.len() * cols], Err(e)),
         };
@@ -183,8 +193,12 @@ impl DfJ<'_> {
     }
 
     /// Pass 1: `d_P = Σ_k B_Pk W_k`, `(naux, n)`, one GEMM per fixed aux chunk
-    /// (disjoint row slices, so no reduction and no thread dependence).
-    fn lockstep_pass1(&mut self, w: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
+    /// and group (disjoint slices, so no reduction and no thread dependence).
+    fn lockstep_pass1(
+        &mut self,
+        w: &Array2<f64>,
+        group: usize,
+    ) -> Result<Array2<f64>, FerricError> {
         let chunk = chunk_width(self.source.nao());
         let mut d_p = Array2::<f64>::zeros((self.source.naux(), w.ncols()));
         self.for_each_lockstep_block(chunk, |p0, data| {
@@ -192,8 +206,13 @@ impl DfJ<'_> {
             let parts: Vec<Array2<f64>> = (0..b.div_ceil(chunk))
                 .into_par_iter()
                 .map(|ci| {
-                    data.slice(s![ci * chunk..((ci + 1) * chunk).min(b), ..])
-                        .dot(w)
+                    let rows = data.slice(s![ci * chunk..((ci + 1) * chunk).min(b), ..]);
+                    let mut part = Array2::zeros((rows.nrows(), w.ncols()));
+                    for (lo, hi) in sum_blocks(group, 0, w.ncols()) {
+                        let mut out = part.slice_mut(s![.., lo..hi]);
+                        gemm(1.0, &rows, &w.slice(s![.., lo..hi]), 0.0, &mut out);
+                    }
+                    part
                 })
                 .collect();
             for (ci, part) in parts.iter().enumerate() {
@@ -228,11 +247,11 @@ impl DfJ<'_> {
     }
 
     /// Pass 2: `acc_ik = Σ_P c_Pi B_Pk`, row-major `(n, cols)`, through the
-    /// ordered column fold over the same fixed aux chunks as pass 1.
+    /// ordered column fold over the same fixed aux chunks and groups as pass 1.
     fn lockstep_pass2(
         &mut self,
         c_p: &Array2<f64>,
-        cols: usize,
+        (cols, group): (usize, usize),
         band_bytes: usize,
     ) -> Result<Vec<f64>, FerricError> {
         let n = c_p.ncols();
@@ -251,8 +270,12 @@ impl DfJ<'_> {
                     let (q0, q1) = (ci * chunk, ((ci + 1) * chunk).min(b));
                     let c_sub = c_p.slice(s![p0 + q0..p0 + q1, ..]);
                     let mut y = ArrayViewMut2::from_shape((n, cols), y).expect("n x cols partial");
-                    // beta = 0: `y`'s previous contents are not read.
-                    general_mat_mul(1.0, &c_sub.t(), &data.slice(s![q0..q1, ..]), 0.0, &mut y);
+                    let rows = data.slice(s![q0..q1, ..]);
+                    for (lo, hi) in sum_blocks(group, 0, n) {
+                        // beta = 0: `y`'s previous contents are not read.
+                        let mut out = y.slice_mut(s![lo..hi, ..]);
+                        gemm(1.0, &c_sub.slice(s![.., lo..hi]).t(), &rows, 0.0, &mut out);
+                    }
                 },
             );
             Ok(())
@@ -266,30 +289,34 @@ mod tests {
     use super::*;
     use ferric_testkit::compare::max_abs;
 
-    /// The pass width reads the sizes and the budget only: the same under
-    /// every pool, whole groups, and its live set within the budget whenever
-    /// more than one group fits.
+    /// The cut reads the sizes and the budget only, takes whole groups within
+    /// the budget, and narrows the group where not one fits. The default band
+    /// holds a group at every size.
     #[test]
-    fn lockstep_width_is_charged_and_ignores_the_pool() {
-        for threads in [1usize, 2, 12] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .build()
-                .unwrap();
-            pool.install(|| {
-                let mib = 1usize << 20;
-                assert_eq!(lockstep_width(3403, 600, 512 * mib), 744);
-                assert_eq!(lockstep_width(3403, 600, 1), PASS_COLUMNS);
-                let w = lockstep_width(10_000, 5000, 64 * mib);
-                let live = w * ((2 + crate::reduce::MAX_FOLD_PARTIALS) * 10_000 + 2 * 5000) * 8;
-                assert!(w > PASS_COLUMNS && w.is_multiple_of(PASS_COLUMNS) && live <= 64 * mib);
-                assert_eq!(
-                    lockstep_band(40, 3403, 512 * mib),
-                    crate::reduce::MAX_FOLD_PARTIALS
-                );
-                assert_eq!(lockstep_band(40, 3403, 1), 1);
-            });
+    fn lockstep_cut_is_charged_and_takes_whole_groups() {
+        let (cols, naux) = (3403, 600);
+        let per = density_bytes(cols, naux);
+        assert_eq!(gemm_group(cols, naux), MAX_GROUP);
+        let cut = lockstep_cut(2000, cols, naux, 512 << 20);
+        assert_eq!(cut.block, MAX_GROUP);
+        assert!(cut.outer > MAX_GROUP && cut.outer.is_multiple_of(MAX_GROUP));
+        assert!(cut.outer * per <= 512 << 20 && (cut.outer + MAX_GROUP) * per > 512 << 20);
+        assert_eq!(lockstep_cut(12, cols, naux, 512 << 20).outer, 12);
+        let tight = lockstep_cut(12, cols, naux, 3 * per);
+        assert_eq!((tight.block, tight.outer), (3, 3));
+        assert_eq!(tight.narrowed_from(12, MAX_GROUP), Some(12));
+        assert_eq!(lockstep_cut(12, cols, naux, 1).block, 1);
+        for n in [50, 200, 400, 1000, 4000] {
+            let (cols, naux) = (packed_len(n), 5 * n);
+            let group = gemm_group(cols, naux);
+            let cut = lockstep_cut(500, cols, naux, crate::reduce::DEFAULT_BAND_BYTES);
+            assert_eq!(cut.block, group, "{n} functions: narrowed by default");
         }
+        assert_eq!(
+            lockstep_band(40, cols, 512 << 20),
+            crate::reduce::MAX_FOLD_PARTIALS
+        );
+        assert_eq!(lockstep_band(40, cols, 1), 1);
     }
 
     /// A symmetric, unstructured density for slot `k`.
@@ -300,11 +327,13 @@ mod tests {
         &x + &x.t()
     }
 
-    /// The width of a pass, which the budget sets, moves no bit of any J, with
-    /// 0 to 7 densities beyond the last whole group. Fails when a density left
-    /// alone is its own pass; passes that cut a group do move bits.
+    /// The groups a pass holds, which the budget sets, move no bit of any J,
+    /// whatever number of densities the last group has. Fails when a pass is
+    /// one GEMM, on the BLAS kernels whose column bits follow the GEMM's width
+    /// (Haswell, which CI pins, is one).
     #[test]
     fn the_pass_width_moves_no_bit() {
+        const BLOCK: usize = 8;
         use ferric_integrals::basis_bridge::PreparedBasis;
         use ferric_integrals::operator::Operator;
         let mol = ferric_testkit::molecules::water_xyz();
@@ -313,30 +342,24 @@ mod tests {
         let (obs, aux) = (prep("def2-svp"), prep("def2-universal-jkfit"));
         let n = obs.nbasis();
         // No short mantissas: a density of few bits sums exactly in any order.
-        let ds: Vec<Array2<f64>> = (0..24)
+        let ds: Vec<Array2<f64>> = (0..3 * BLOCK)
             .map(|k| {
                 Array2::from_shape_fn((n, n), |(i, j)| ((i * 7 + j * 3 + k) as f64 * 0.37).sin())
             })
             .collect();
         let refs: Vec<&Array2<f64>> = ds.iter().collect();
         let mut df = DfJ::new(Operator::coulomb(), &obs, &aux, 1 << 30).unwrap();
-        let bits = |js: Vec<Array2<f64>>| -> Vec<Vec<u64>> {
-            js.iter()
-                .map(|j| j.iter().map(|x| x.to_bits()).collect())
-                .collect()
+        let mut at = |count: usize, block: usize, outer: usize| -> Vec<u64> {
+            let cut = SumBlocks { block, outer };
+            let js = df.build_in_passes(&refs[..count], cut, 1 << 24).unwrap();
+            js.iter().flatten().map(|x| x.to_bits()).collect()
         };
-        for count in 16..=24 {
-            let refs = &refs[..count];
-            let whole = bits(df.build_lockstep(refs, 1 << 24).unwrap());
-            for width in [8, 16] {
-                let got = bits(df.build_in_passes(refs, width, 1 << 24).unwrap());
-                assert!(got == whole, "{count} densities in passes of {width}");
+        for count in 2 * BLOCK..=3 * BLOCK {
+            let whole = at(count, BLOCK, count);
+            for groups in [1, 2] {
+                let got = at(count, BLOCK, groups * BLOCK);
+                assert!(got == whole, "{count} densities, {groups} groups to a pass");
             }
-            let cut: Vec<Vec<u64>> = refs
-                .chunks(5)
-                .flat_map(|p| bits(df.build_lockstep(p, 1 << 24).unwrap()))
-                .collect();
-            assert!(cut != whole, "vacuous: passes of 5 move no bit");
         }
     }
 

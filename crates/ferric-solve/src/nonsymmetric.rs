@@ -21,7 +21,8 @@ use crate::operator::{columns_to_vecs, to_columns, BlockOperator};
 use crate::precond::{Olsen, Preconditioner};
 use crate::vecops::{divide, norm, zip_apply};
 use ferric_core::davidson::{
-    guess_indices, guess_vectors, resolve_space, DavidsonSettings, POSITIVE_ROOT,
+    guess_count, guess_floor, guess_indices, guess_vectors, resolve_space, DavidsonSettings,
+    POSITIVE_ROOT,
 };
 use ferric_core::FerricError;
 use ferric_tensors::store::Tier;
@@ -47,6 +48,43 @@ pub fn nonsymmetric_space(
     resolve_space(settings, n_guess, n_roots, dim)
         .max(n_guess.saturating_add(n_roots.saturating_mul(2)))
         .min(dim)
+}
+
+/// [`nonsymmetric_space`] of a solve for `n_roots` roots of the operator with
+/// diagonal `diag`, its guess vectors (ties at the cut included) counted from
+/// it: what a caller that charges memory for the subspace charges.
+pub fn nonsymmetric_space_for(
+    settings: &DavidsonSettings,
+    diag: &Array1<f64>,
+    n_roots: usize,
+) -> usize {
+    let dim = diag.len();
+    let n_roots = n_roots.min(dim);
+    nonsymmetric_space(settings, guess_count(diag, n_roots), n_roots, dim)
+}
+
+/// [`nonsymmetric_space_for`] before the diagonal is known: exact unless the
+/// diagonal has ties at the edge of the guess set (then
+/// [`nonsymmetric_space_for`] is larger). `dim` may be `usize::MAX` when the
+/// dimension is not known yet either.
+pub fn nonsymmetric_space_floor(settings: &DavidsonSettings, n_roots: usize, dim: usize) -> usize {
+    let n_roots = n_roots.min(dim);
+    nonsymmetric_space(settings, guess_floor(n_roots, dim), n_roots, dim)
+}
+
+/// Vectors [`davidson_nonsymmetric`] holds in memory at most beside its subspace
+/// and the scratch of a product: the block being multiplied with its images, or
+/// the Ritz vectors with their corrections while the subspace is collapsed, and
+/// the diagonal. `n_guess` vectors start the solve (at least two per root, or
+/// the whole space).
+///
+/// For an operator that takes the block as it is ([`FnOperator`](crate::FnOperator));
+/// [`MatrixOperator`](crate::MatrixOperator) copies it and its images once more.
+pub fn nonsymmetric_work_vectors(n_guess: usize, n_roots: usize) -> usize {
+    n_guess
+        .saturating_mul(2)
+        .saturating_add(n_roots)
+        .saturating_add(1)
 }
 
 /// One Ritz pair of the projected matrix: the real part of its coefficients
@@ -155,7 +193,7 @@ fn collapse(
 /// are not orthogonal to each other.
 ///
 /// Memory: `V` and `A V` at `tier`, [`nonsymmetric_space`] vectors each, plus,
-/// in memory, up to four vectors per root.
+/// in memory, [`nonsymmetric_work_vectors`].
 ///
 /// # Errors
 ///
@@ -187,6 +225,7 @@ pub fn davidson_nonsymmetric<O: BlockOperator + ?Sized>(
         products += new.len();
         let images = apply(WHO, op, &new)?;
         basis.extend(&new, &[images])?;
+        new.clear();
         iterations += 1;
 
         let ritz = ritz_pairs(basis.projected(0))?;

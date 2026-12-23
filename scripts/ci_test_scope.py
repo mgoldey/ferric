@@ -16,6 +16,18 @@ prints ONE nextest filterset on stdout and the reason on stderr:
     all()                                   uncertain: run every tier
     none()                                  nothing a test can read changed
 
+The push gate (scripts/ci-gate.sh) asks for the same choice as package names,
+because plain `cargo test` has no rdeps():
+
+    scripts/ci_test_scope.py --gate
+
+prints the choice, then the reason on a second line. The choice is
+`packages <names>` (the changed packages and every workspace package that
+depends on them, dev-dependencies included), `workspace` (uncertain) or `none`.
+The changed files are those of
+the clippy scope: the commits since the merge-base with origin/main, the
+working tree, and untracked files in a package.
+
 The plumbing (git, cargo metadata, package ownership) is shared with
 scripts/ci_gate_clippy_scope.py. The classification differs: a file that
 cannot change a lint can still change a test outcome, because tests read
@@ -28,16 +40,20 @@ its literals, with leading ./ and ../ removed:
   - IS one of P's ancestor directories ("examples", "site/src/", .join("site"));
   - formats a name inside an ancestor ("testdata/reference/{mol}_{basis}.json",
     "scripts/*.sh").
-A path no package reads selects nothing. Residual risk: a test that walks a
+A path no package reads selects nothing. The tests that scan every crate's Rust
+files (SOURCE_GUARDS in scripts/ci-gate.sh) always run there. Residual risk: a test that walks a
 directory it reaches without naming it (e.g. the repo root, recursively) is
 not seen; the nightly all() run is the backstop for that.
 
-FAIL-SAFE RULE, same as the clippy scope: anything uncertain selects all().
+FAIL-SAFE RULE, same as the clippy scope: anything uncertain selects all()
+(`workspace` with --gate).
 """
 
 import argparse
+import json
 import os
 import re
+import subprocess
 import sys
 from collections import defaultdict
 from pathlib import PurePosixPath
@@ -88,8 +104,9 @@ def readers(path, literals):
     return hit
 
 
-def classify(changes, packages, literals):
-    """(filterset, reason) for (status, path) pairs and {package dir: name}."""
+def changed_packages(changes, packages, literals):
+    """(package names, reason) for (status, path) pairs and {package dir: name}.
+    None instead of the names: every package."""
     crates, uncertain, read_by = set(), [], {}
     for status, path in changes:
         if scope.is_compile_config(path):
@@ -106,46 +123,109 @@ def classify(changes, packages, literals):
             crates |= r
     if uncertain:
         more = f" (+{len(uncertain) - 1} more)" if len(uncertain) > 1 else ""
-        return "all()", f"compile input changed: {uncertain[0]}{more}"
+        return None, f"compile input changed: {uncertain[0]}{more}"
     outside = sum(1 for r in read_by.values() if r)
     note = (
         f"; {outside}/{len(read_by)} outside path(s) read by a test" if read_by else ""
     )
     if crates:
-        names = sorted(crates)
-        return " | ".join(
-            f"rdeps({n})" for n in names
-        ), f"changed: {' '.join(names)}{note}"
-    return "none()", f"{len(changes)} changed file(s), none readable by a test{note}"
+        return crates, f"changed: {' '.join(sorted(crates))}{note}"
+    return crates, f"{len(changes)} changed file(s), none readable by a test{note}"
 
 
-def select(base, head):
+def filterset(names):
+    if names is None:
+        return "all()"
+    return " | ".join(f"rdeps({n})" for n in sorted(names)) or "none()"
+
+
+def classify(changes, packages, literals):
+    """(filterset, reason) for (status, path) pairs and {package dir: name}."""
+    names, reason = changed_packages(changes, packages, literals)
+    return filterset(names), reason
+
+
+def with_dependents(names, metadata):
+    """`names` and every workspace package that depends on one of them, through
+    any chain and any kind of dependency."""
+    members = {p["name"] for p in metadata["packages"]}
+    users = defaultdict(set)
+    for p in metadata["packages"]:
+        for dep in p["dependencies"]:
+            if dep["name"] in members:
+                users[dep["name"]].add(p["name"])
+    out, todo = set(names), list(names)
+    while todo:
+        new = users[todo.pop()] - out
+        out |= new
+        todo += new
+    return out
+
+
+def select_names(base, head):
+    """(changed package names or None, reason)."""
     top = scope.git("rev-parse", "--show-toplevel")
     if top is None:
-        return "all()", "not inside a git checkout"
+        return None, "not inside a git checkout"
     root = os.path.realpath(top.strip())
     os.chdir(root)
     if not base or set(base) == {"0"}:
-        return "all()", "no base revision (new branch or first push)"
+        return None, "no base revision (new branch or first push)"
     if scope.git("cat-file", "-e", f"{base}^{{commit}}") is None:
-        return "all()", f"base {base} is not in this clone"
+        return None, f"base {base} is not in this clone"
     packages = scope.load_packages(root)
     if packages is None:
-        return "all()", "cargo metadata failed"
-    changes = scope.changed_files(base, head or "HEAD", packages)
+        return None, "cargo metadata failed"
+    changes = scope.changed_files(base, head, packages)
     if changes is None:
-        return "all()", f"git diff failed against {base}"
+        return None, f"git diff failed against {base}"
     literals = package_literals(root, packages)
     if literals is None:
-        return "all()", "could not read package sources"
-    return classify(changes, packages, literals)
+        return None, "could not read package sources"
+    return changed_packages(changes, packages, literals)
+
+
+def select(base, head):
+    names, reason = select_names(base, head or "HEAD")
+    return filterset(names), reason
+
+
+def select_for_gate():
+    """(mode, package names, reason) for scripts/ci-gate.sh."""
+    base, why = scope.resolve_base()
+    if base is None:
+        return "workspace", [], why
+    names, reason = select_names(base, None)
+    if names is None:
+        return "workspace", [], reason
+    if not names:
+        return "none", [], reason
+    out = subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline"],
+        capture_output=True,
+        text=True,
+        check=True,
+        stdin=subprocess.DEVNULL,
+        timeout=scope.METADATA_TIMEOUT_SECS,
+    ).stdout
+    return "packages", sorted(with_dependents(names, json.loads(out))), reason
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--base", required=True, help="base revision ('' = unknown)")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--base", help="base revision ('' = unknown)")
+    mode.add_argument("--gate", action="store_true", help="package names, for ci-gate")
     parser.add_argument("--head", help="head revision (default HEAD; tree ignored)")
     args = parser.parse_args()
+    if args.gate:
+        try:
+            kind, names, reason = select_for_gate()
+        except Exception as exc:  # any surprise must widen the run, never drop it
+            kind, names, reason = "workspace", [], f"selector error: {exc!r}"
+        print(" ".join([kind, *names]))
+        print(reason.replace("\n", " "))
+        return 0
     try:
         expr, reason = select(args.base, args.head)
     except Exception as exc:  # any surprise must widen the run, never drop it

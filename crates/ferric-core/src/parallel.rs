@@ -1,7 +1,7 @@
 //! Global parallelization context (Rayon + MPI).
 
-// mpi 0.7 renamed the concrete world communicator to `SimpleCommunicator`
-// (the old `SystemCommunicator` alias was dropped). `SimpleCommunicator::world()`
+// The mpi crate's concrete world communicator is `SimpleCommunicator`:
+// `SimpleCommunicator::world()`
 // yields MPI_COMM_WORLD, and `rank`/`size`/`all_reduce_into` come from the
 // `Communicator` / `CommunicatorCollectives` traits.
 #[cfg(feature = "mpi")]
@@ -383,7 +383,7 @@ impl ParallelContext {
 
             extern "C" {
                 /// `MPI_IN_PLACE` from the linked library's own `mpi.h`
-                /// (`src/mpi_in_place.c`); rsmpi 0.7 does not expose it.
+                /// (`src/mpi_in_place.c`); rsmpi 0.8 does not expose it.
                 fn ferric_mpi_in_place() -> *mut std::ffi::c_void;
             }
 
@@ -710,8 +710,8 @@ pub struct RankThreadPlan {
     pub threads: Option<usize>,
     /// The rank's serial-section BLAS width (`None`: rayon's own default
     /// width, unknown here), which its `FERRIC_BLAS_THREADS` warning is about.
-    /// Not applied from here: the serial sections, and the OpenBLAS pool each
-    /// park cuts to them, resolve the same figure from the same sources
+    /// Not applied from here: the serial sections resolve the same figure from
+    /// the same sources
     /// ([`crate::blas_threads::opt_in_blas_threads`]: `FERRIC_BLAS_THREADS`,
     /// else the rayon pool's width, which is `threads`).
     pub serial_blas_threads: Option<usize>,

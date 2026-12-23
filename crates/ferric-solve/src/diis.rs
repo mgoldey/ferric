@@ -93,21 +93,25 @@ impl MatHistory {
         }
     }
 
-    /// `<entry s, m>` for each slot of `slots`.
-    fn dots_with(&self, slots: &[usize], m: &Array2<f64>) -> Result<Vec<f64>, FerricError> {
-        match m.as_slice() {
-            Some(s) => self.live().dots_with(slots, s),
-            None => self
-                .live()
-                .dots_with(slots, m.as_standard_layout().as_slice().expect("standard")),
-        }
+    /// `<entry s, m>` for each slot of `slots`, `m` being the newest entry.
+    fn dots_with_newest(&self, slots: &[usize], m: &Array2<f64>) -> Result<Vec<f64>, FerricError> {
+        let m = m.as_standard_layout();
+        self.live()
+            .dots_with_newest(slots, m.as_slice().expect("standard layout"))
     }
 
-    /// `Σ_i c_i · entry(slots_i)`.
-    fn combine(&self, c: &[f64], slots: &[usize]) -> Result<Array2<f64>, FerricError> {
+    /// `Σ_i c_i · entry(slots_i)`, `newest` being the newest entry.
+    fn combine(
+        &self,
+        c: &[f64],
+        slots: &[usize],
+        newest: &Array2<f64>,
+    ) -> Result<Array2<f64>, FerricError> {
         let mut out = Array2::<f64>::zeros(self.shape);
         let o = out.as_slice_mut().expect("fresh array");
-        self.live().combine(c, slots, o)?;
+        let m = newest.as_standard_layout();
+        self.live()
+            .combine_with_newest(c, slots, m.as_slice().expect("standard layout"), o)?;
         Ok(out)
     }
 }
@@ -161,7 +165,7 @@ impl Part {
         self.values.push(value)?;
         let slot = self.errors.push(error)?;
         let live = self.errors.logical_order();
-        let dots = self.errors.dots_with(&live, error)?;
+        let dots = self.errors.dots_with_newest(&live, error)?;
         self.gram.set_slot(slot, &live, &dots);
         Ok(())
     }
@@ -310,8 +314,8 @@ impl Diis {
             return Ok(values.map(Clone::clone));
         };
         let mut out: [Array2<f64>; N] = std::array::from_fn(|_| Array2::zeros((0, 0)));
-        for (o, p) in out.iter_mut().zip(&self.parts) {
-            *o = p.values.combine(&c, &kept)?;
+        for ((o, p), v) in out.iter_mut().zip(&self.parts).zip(values) {
+            *o = p.values.combine(&c, &kept, v)?;
         }
         Ok(out)
     }
@@ -336,7 +340,7 @@ impl Diis {
             FerricError::General("DIIS in place needs a standard-layout array".into())
         })?;
         match self.parts.first() {
-            Some(p) => p.values.live().combine(&c, &kept, out),
+            Some(p) => p.values.live().combine_over_newest(&c, &kept, out),
             None => Ok(()),
         }
     }

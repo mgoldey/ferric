@@ -1150,7 +1150,7 @@ fn same_spin_energy_only(ch: SpinChannel, mixed_ok: bool, width: WorkerWidth) ->
             let b_i = b.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
             // (nvir, (nocc-i)*nvir); g_i[a, (j-i)*nvir+b] = (ia|jb), j >= i
             let b_tail = b.slice(ndarray::s![.., i * nvir..]);
-            let g_i = b_i.t().dot(&b_tail);
+            let g_i = crate::rimp2::pair_block(&b_i, &b_tail, (i, nvir));
             same_spin_block_energy(&g_i.view(), i, ch)
         },
         |_, e| partials.push(e),
@@ -1232,7 +1232,7 @@ pub fn u_ri_mp2_signed_from_parts(
         }
         let nv = ch.nvir;
         sum(ch.nocc, &|i| {
-            let g = signed_pair_block(f, i * nv..(i + 1) * nv, f, i * nv..);
+            let g = signed_pair_block(f, i * nv..(i + 1) * nv, f, (i, nv));
             same_spin_block_energy(&g.view(), i, ch)
         })
     };
@@ -1241,7 +1241,7 @@ pub fn u_ri_mp2_signed_from_parts(
     let e_ab = if ch_a.nocc * ch_a.nvir > 0 && ch_b.nocc * ch_b.nvir > 0 {
         let nv = ch_a.nvir;
         sum(ch_a.nocc, &|i| {
-            let g = signed_pair_block(fa, i * nv..(i + 1) * nv, fb, 0..);
+            let g = signed_pair_block(fa, i * nv..(i + 1) * nv, fb, (0, ch_b.nvir));
             opposite_spin_block_energy(&g.view(), i, ch_a, ch_b)
         })
     } else {
@@ -1325,7 +1325,7 @@ pub fn same_spin_pair_kernel_at_width(
             let b_i = b.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
             // (nvir, (nocc-i)*nvir); g_i[a, (j-i)*nvir+b] = (ia|jb), j >= i
             let b_tail = b.slice(ndarray::s![.., i * nvir..]);
-            let g_i = b_i.t().dot(&b_tail);
+            let g_i = crate::rimp2::pair_block(&b_i, &b_tail, (i, nvir));
             let eps_i = eps[first_occ + i];
             for j in i..nocc {
                 let jcol = (j - i) * nvir;
@@ -1383,7 +1383,8 @@ fn opposite_spin_energy_only(
         width.wave_len(U_G_I_WIDTH, ch_a.nocc),
         |i| {
             let bi = b_a.slice(ndarray::s![.., i * nvir_a..(i + 1) * nvir_a]);
-            let g_i = bi.t().dot(b_b); // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
+            // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
+            let g_i = crate::rimp2::pair_block(&bi, &b_b.view(), (0, ch_b.nvir));
             opposite_spin_block_energy(&g_i.view(), i, ch_a, ch_b)
         },
         |_, e| partials.push(e),
@@ -1450,7 +1451,8 @@ pub fn opposite_spin_pair_kernel_at_width(
         width.wave_len(U_G_I_WIDTH, nocc_a),
         |i, mut t_i, energy_i_slot| {
             let bi = b_a.slice(ndarray::s![.., i * nvir_a..(i + 1) * nvir_a]);
-            let g_i = bi.t().dot(b_b); // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
+            // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
+            let g_i = crate::rimp2::pair_block(&bi, &b_b.view(), (0, ch_b.nvir));
             let eps_i = eps_a[first_occ_a + i];
             let mut energy_i = 0.0;
             for a in 0..nvir_a {
@@ -1658,15 +1660,15 @@ fn u_mp2_density_weighted(
     let p_oo_b = gram_sum_slabbed("U-MP2 density P_oo^β partials", &oo_b_terms, ob, k_slab);
 
     use crate::orbital_gradient_gemm::ordered_task_sum;
-    use ndarray::linalg::general_mat_mul;
+    use ferric_core::linalg::gemm;
     let p_vv_a = ordered_task_sum("U-MP2 density P_vv^α partials", oa, (va, va), |i, acc| {
         for j in 0..oa {
             let a = t_aa.slice(s![i, j, .., ..]);
-            general_mat_mul(0.5 * w_ss, &a, &a.t(), 1.0, acc);
+            gemm(0.5 * w_ss, &a, &a.t(), 1.0, acc);
         }
         for jj in 0..ob {
             let c = t_ab.slice(s![i, jj, .., ..]);
-            general_mat_mul(w_os, &c, &c.t(), 1.0, acc);
+            gemm(w_os, &c, &c.t(), 1.0, acc);
         }
     });
     let p_vv_b = ordered_task_sum(
@@ -1677,14 +1679,14 @@ fn u_mp2_density_weighted(
             if n < ob {
                 for j in 0..ob {
                     let b = t_bb.slice(s![n, j, .., ..]);
-                    general_mat_mul(0.5 * w_ss, &b, &b.t(), 1.0, acc);
+                    gemm(0.5 * w_ss, &b, &b.t(), 1.0, acc);
                 }
             } else {
                 let z = t_ab
                     .slice(s![n - ob, .., .., ..])
                     .into_shape_with_order((ob * va, vb))
                     .expect("standard-layout t_ab");
-                general_mat_mul(w_os, &z.t(), &z, 1.0, acc);
+                gemm(w_os, &z.t(), &z, 1.0, acc);
             }
         },
     );
@@ -1722,7 +1724,7 @@ fn gram_sum_slabbed(
         let (t, k0, k1) = tasks[n];
         let (x, alpha) = &terms[t];
         let xs = x.slice(s![.., k0..k1]);
-        ndarray::linalg::general_mat_mul(*alpha, &xs, &xs.t(), 1.0, acc);
+        ferric_core::linalg::gemm(*alpha, &xs, &xs.t(), 1.0, acc);
     })
 }
 
@@ -1872,7 +1874,7 @@ fn u_mp2_orbital_gradient_kernel(
         charge_pair_scratch, contract_vv_gamma, cross_gamma_rows, ordered_task_sum,
         pair_gamma_rows, pair_ooov_term, par_gemm_tn,
     };
-    use ndarray::linalg::general_mat_mul;
+    use ferric_core::linalg::gemm;
     use ndarray::s;
     let (oa, va, ob, vb, naux) = (ba.nocc, ba.nvir, bb.nocc, bb.nvir, ba.naux);
     assert_eq!(t_aa.dim(), (oa, oa, va, va), "U-MP2 gradient: t_aa shape");
@@ -1931,7 +1933,7 @@ fn u_mp2_orbital_gradient_kernel(
             pair_ooov_term(&blk_aa, 1.0, 1.0, -0.5, &ooov_a, i, oa, va, &mut same);
             for jj in 0..ob {
                 let o = ooov_ab.slice(s![i * oa..(i + 1) * oa, jj * vb..(jj + 1) * vb]);
-                general_mat_mul(-1.0, &ab(i, jj), &o.t(), 1.0, &mut cross);
+                gemm(-1.0, &ab(i, jj), &o.t(), 1.0, &mut cross);
             }
         },
     );
@@ -1947,7 +1949,7 @@ fn u_mp2_orbital_gradient_kernel(
                 let i = n - ob;
                 for jj in 0..ob {
                     let o = ovoo_ab.slice(s![i * va..(i + 1) * va, jj * ob..(jj + 1) * ob]);
-                    general_mat_mul(-1.0, &ab(i, jj).t(), &o, 1.0, &mut cross);
+                    gemm(-1.0, &ab(i, jj).t(), &o, 1.0, &mut cross);
                 }
             }
         },

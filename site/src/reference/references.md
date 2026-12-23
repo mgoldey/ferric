@@ -46,6 +46,20 @@ references the source code itself cites.
 - Weigend, *Phys. Chem. Chem. Phys.* **4**, 4285 (2002): RI-JK (fully direct RI-HF) and its auxiliary sets
 - Dunlap, *J. Mol. Struct. (THEOCHEM)* **529**, 37 (2000): robust density fitting
 
+Local RI-K (`[scf] ri_k_local`) and the work it builds on or sits beside:
+
+- Aquilante, Pedersen & Lindh, *J. Chem. Phys.* **126**, 194106 (2007): the LK exchange algorithm (Cholesky-factored density with Cholesky or density-fitted integrals, per-element bounds), the closest prior method
+- Zienau, Clin, Doser & Ochsenfeld, *J. Chem. Phys.* **130**, 204112 (2009): Cholesky-decomposed densities (CDD) and their locality
+- Maurer, Clin & Ochsenfeld, *J. Chem. Phys.* **140**, 224112 (2014): CDD factors inside a density-fitted (RI-CDD-MP2) contraction
+- Luenser, Schurkus & Ochsenfeld, *J. Chem. Theory Comput.* **13**, 1647 (2017): attenuated (erfc) fitting metric for local three-index tensors (not used: see the SCF page)
+- Jung, Sodt, Gill & Head-Gordon, *Proc. Natl. Acad. Sci. USA* **102**, 6692 (2005): the attenuated fitting metric
+- Polly, Werner, Manby & Knowles, *Mol. Phys.* **102**, 2311 (2004): local density fitting for Hartree-Fock exchange
+- Sodt, Subotnik & Head-Gordon, *J. Chem. Phys.* **125**, 194109 (2006): linear-scaling density fitting
+- Merlot, Kjærgaard, Helgaker, Lindh, Aquilante, Reine & Pedersen, *J. Comput. Chem.* **34**, 1486 (2013): attractive electron-electron interactions within robust local fitting (why `ri_k_local_aux` projects instead)
+- Köppl & Werner, *J. Chem. Theory Comput.* **12**, 3122 (2016): parallel, low-order-scaling local density fitting HF exchange
+- Manzer, Horn, Mardirossian & Head-Gordon, *J. Chem. Phys.* **143**, 024113 (2015): occ-RI-K
+- Hollman, Schaefer & Valeev, arXiv:1410.4882 (2014): concentric atomic density fitting exchange (CADF-K)
+
 ### DFT, grids and dispersion corrections
 
 - Becke, *J. Chem. Phys.* **88**, 2547 (1988): multicentre integration (Becke partitioning)

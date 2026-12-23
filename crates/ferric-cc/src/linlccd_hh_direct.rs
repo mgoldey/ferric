@@ -35,16 +35,23 @@
 //! result (`o²v²`), `B_ov`, `U` (`o⁴`) and the panel buffers. There are no
 //! denominators, no residual and no DIIS history. `T` in one panel is filled
 //! in place beside two buffers of its size; in several, each of the three
-//! buffers holds `o²·(panel)·v`. The panel height depends on the shape and the
-//! budget only. Nothing here needs scratch disk; the AO 3-index tensor of the
-//! setup is on the tensor store.
+//! buffers holds `o²·(panel)·v`. Nothing here needs scratch disk; the AO
+//! 3-index tensor of the setup is on the tensor store.
+//!
+//! Every GEMM and every partial sum of the energy runs on one panel, so its
+//! height moves the last digits. It is every virtual when the buffers fit the
+//! numeric budget (one GEMM over the panel is the fastest on several threads),
+//! else the first halving that fits ([`panel_rows`]); free memory lowers it
+//! further only where the run would otherwise be refused. [`choose_panels`]
+//! records it.
 
 use crate::linlccd::{LadderVariant, LinLccdShape};
 use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan, F64_BYTES};
+use ferric_core::memory::{choices, resolve_numeric_budget};
 use ferric_core::FerricError;
 use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup};
 use ferric_tensors::einsum_dyn_into;
-use ndarray::{s, Array2, Array4, ArrayD, ArrayView3, ArrayViewD, ArrayViewMutD, Ix3, IxDyn};
+use ndarray::{s, Array2, Array4, ArrayD, ArrayView3, ArrayViewD, ArrayViewMutD, Axis, Ix3, IxDyn};
 use ndarray_linalg::{Eigh, UPLO};
 use rayon::prelude::*;
 
@@ -95,24 +102,100 @@ pub(crate) fn buffer_elems(kind: PairKind, no: [usize; 2], nv: [usize; 2], rows:
     image.saturating_add(packed.saturating_mul(copies))
 }
 
-/// Virtuals `a` per panel: all of them when their buffers fit in `spare` f64,
-/// else the most that do, at least one.
-pub(crate) fn panel_rows(kind: PairKind, no: [usize; 2], nv: [usize; 2], spare: usize) -> usize {
-    let fits = |rows| buffer_elems(kind, no, nv, rows) <= spare;
-    // The whole block needs one buffer less than its widest split.
-    if fits(nv[0]) {
-        return nv[0];
+/// `(a,b)` columns a halved panel has at least, where memory allows: enough for
+/// its GEMMs to run near the speed of a wider one.
+const PANEL_COLUMNS: usize = 8192;
+
+/// Virtuals `a` a halved panel has at least, where memory allows.
+const PANEL_VIRTUALS: usize = 32;
+
+/// Virtuals `a` per panel, at most `most`: the first of `most`, its half, its
+/// quarter and so on whose buffers fit in `spare` f64. The halving stops at
+/// [`PANEL_COLUMNS`] and [`PANEL_VIRTUALS`]; below that it is the most that fit,
+/// at least one.
+pub(crate) fn panel_rows(
+    kind: PairKind,
+    (no, nv): ([usize; 2], [usize; 2]),
+    spare: usize,
+    most: usize,
+) -> usize {
+    let fits = |rows: usize| buffer_elems(kind, no, nv, rows) <= spare;
+    let most = most.min(nv[0]);
+    let least = PANEL_COLUMNS
+        .div_ceil(nv[1].max(1))
+        .max(PANEL_VIRTUALS)
+        .min(most);
+    let mut halves = std::iter::successors(Some(most), |&r| {
+        (r > least).then(|| r.div_ceil(2).max(least))
+    });
+    // All virtuals in one panel need one buffer less than their widest split,
+    // so the search below starts under the narrowest half.
+    halves
+        .find(|&rows| fits(rows))
+        .unwrap_or_else(|| widest_fitting(least.saturating_sub(1), fits))
+}
+
+/// [`panel_rows`] of a run holding `held` f64 beside the buffers: at the numeric
+/// budget of `explicit`, lowered where the `live` bytes do not hold that.
+/// Recorded at `site`.
+pub(crate) fn choose_panels(
+    site: &'static str,
+    kind: PairKind,
+    (no, nv): ([usize; 2], [usize; 2]),
+    held: usize,
+    (explicit, live): (Option<usize>, usize),
+) -> usize {
+    if nv[0] == 0 {
+        return 0;
     }
-    widest_fitting(nv[0].saturating_sub(1), fits)
+    let budget = resolve_numeric_budget(explicit);
+    let at = |bytes: usize, most: usize| {
+        let spare = (bytes / F64_BYTES).saturating_sub(held);
+        panel_rows(kind, (no, nv), spare, most)
+    };
+    let want = at(budget.bytes, nv[0]);
+    let rows = at(live, want);
+    let chosen = format!("panels of {rows} of {} virtuals", nv[0]);
+    let why = |rows: usize, bytes: usize| {
+        let need = held.saturating_add(buffer_elems(kind, no, nv, rows));
+        format!(
+            "panels of {rows} need {:.3} GB, {:.3} GB are there",
+            need.saturating_mul(F64_BYTES) as f64 / 1e9,
+            bytes as f64 / 1e9
+        )
+    };
+    if rows < want {
+        choices::record_changed(site, chosen, budget, why(want, live));
+    } else if want < nv[0] {
+        choices::record_narrowed(site, chosen, budget, why(nv[0], budget.bytes));
+    } else {
+        choices::record(site, chosen, budget);
+    }
+    rows
+}
+
+/// f64 the solve holds beside its panel buffers: `T`, `B_ov` and, for hh, `U`.
+pub(crate) fn held_elems(shape: LinLccdShape, variant: LadderVariant) -> usize {
+    let LinLccdShape { no, nv, naux, .. } = shape;
+    let (o2, ov) = (no.saturating_mul(no), no.saturating_mul(nv));
+    let hh = if variant.needs_oooo() {
+        o2.saturating_mul(o2)
+    } else {
+        0
+    };
+    ov.saturating_mul(ov)
+        .saturating_add(naux.saturating_mul(ov))
+        .saturating_add(hh)
 }
 
 /// The memory plan of the direct solve, the AO tensor of its setup in memory,
-/// and the virtuals per panel: all of them when that fits beside what the
-/// solve holds, else the most that do (at least one).
+/// and the virtuals per panel ([`panel_rows`], at most `most`) beside what the
+/// solve holds.
 pub(crate) fn memory_plan(
     shape: LinLccdShape,
     variant: LadderVariant,
     budget_bytes: usize,
+    most: usize,
 ) -> (MemoryPlan, usize) {
     let LinLccdShape { no, nv, naux, .. } = shape;
     let o2 = no.saturating_mul(no);
@@ -123,9 +206,8 @@ pub(crate) fn memory_plan(
     } else {
         0
     };
-    let held = oovv.saturating_add(b_ov).saturating_add(hh);
-    let spare = (budget_bytes / F64_BYTES).saturating_sub(held);
-    let rows = panel_rows(PairKind::All, [no; 2], [nv; 2], spare);
+    let spare = (budget_bytes / F64_BYTES).saturating_sub(held_elems(shape, variant));
+    let rows = panel_rows(PairKind::All, ([no; 2], [nv; 2]), spare, most);
     let buffers = buffer_elems(PairKind::All, [no; 2], [nv; 2], rows);
 
     let mut plan = MemoryPlan::with_budget_bytes(
@@ -242,7 +324,8 @@ fn gemm_error(e: ferric_tensors::TensorError) -> FerricError {
 
 /// `(E, T[i,j,a,b])` of closed-shell drivers-only (`b_oo = None`) or
 /// LinLCCD(hh), from the dressed blocks `B_ov` `(naux, o, v)` and `B_oo`
-/// `(naux, o, o)`, in panels of `rows` virtuals `a`.
+/// `(naux, o, o)`, in panels of `rows` virtuals `a` (at most all of them). The
+/// height moves the last digits only.
 ///
 /// Refuses a system whose `λ_max` reaches `2 ε_LUMO`: some `(a,b)` then has a
 /// zero or negative gap, where the equation has no ground-state solution (the
@@ -278,7 +361,7 @@ pub fn solve(
 /// pairs of [`PairKind`]. The first index has the spin of `b_ov[0]`
 /// `(naux, o, v)`, `eo[0]` and `ev[0]`, the second that of the others; give
 /// the same twice for [`PairKind::Strict`]. `w[(i,j),(k,l)]` is `(ik|jl)`,
-/// antisymmetrized for `Strict`, and symmetric.
+/// antisymmetrized for `Strict`, and symmetric. `rows` is as in [`solve`].
 ///
 /// # Errors
 ///
@@ -400,7 +483,9 @@ impl SpinBlock<'_> {
     }
 
     /// `v[(i,j)][(a,b)] = (ia|jb)`, less `(ib|ja)` for `Strict`, for the
-    /// virtuals `a` of one panel, through the GEMM image `g[i,a,j,b]`.
+    /// virtuals `a` of one panel, through the GEMM image `g[i,a,j,b]`. The
+    /// panel's part of `B` is packed into `v`, which is not needed until then
+    /// (the GEMM would allocate a copy, as it does where `v` is too short).
     fn drivers(
         &self,
         pairs: &[(usize, usize)],
@@ -412,9 +497,16 @@ impl SpinBlock<'_> {
         let ((_, nol, _), (_, nor, nv)) = (bl.dim(), br.dim());
         let na = a1 - a0;
         let g = &mut g[..nol * na * nor * nv];
+        let mut part = bl.slice(s![.., .., a0..a1]);
+        if part.as_slice().is_none() && part.len() <= v.len() {
+            for (to, from) in v.chunks_exact_mut(na).zip(part.lanes(Axis(2))) {
+                to.copy_from_slice(from.as_slice().expect("the last axis is contiguous"));
+            }
+            part = ArrayView3::from_shape(part.dim(), &v[..part.len()]).map_err(shape_error)?;
+        }
         einsum_dyn_into(
             "Pia,Pjb->iajb",
-            bl.slice(s![.., .., a0..a1]).into_dyn(),
+            part.into_dyn(),
             br.view().into_dyn(),
             ArrayViewMutD::from_shape(IxDyn(&[nol, na, nor, nv]), g).map_err(shape_error)?,
             1.0,
@@ -672,16 +764,81 @@ mod tests {
             diis_subspace: 6,
         };
         let budget = 8_000_000_000;
-        let (mut plan, rows) = memory_plan(shape, LadderVariant::Hh, budget);
-        assert!((32..900).contains(&rows), "{rows}");
+        let (mut plan, rows) = memory_plan(shape, LadderVariant::Hh, budget, 900);
+        assert_eq!(rows, 57); // 900, 450, 225, 113, 57
         assert!(plan.check().is_err(), "a 20 GB AO tensor in memory");
         // One recomputed row of the AO tensor.
         ao_setup(shape, LadderVariant::Hh, rows).reserve(&mut plan, 930 * 930);
         plan.check().unwrap();
-        // Everything in memory: T and two buffers of its size.
-        let (ample, rows) = memory_plan(shape, LadderVariant::Hh, usize::MAX);
+        // With room for all of it, one panel of every virtual.
+        let (ample, rows) = memory_plan(shape, LadderVariant::Hh, usize::MAX, 900);
         assert_eq!(rows, 900);
         let oovv = 900 * 900 * 900 * 8;
         assert!(ample.peak_bytes() >= 3 * oovv && ample.peak_bytes() < 5 * oovv);
+    }
+
+    /// The panel is every virtual where that fits, else halved, from the shape
+    /// and the budget; free memory above what it needs does not move it. Heights
+    /// differ in rounding only. Catches: a fixed block at any budget, and a panel
+    /// as wide as the free memory allows.
+    #[test]
+    fn the_panel_is_whole_where_it_fits_and_halved_where_not() {
+        const NVIR: usize = 200;
+        let shape = ([NO; 2], [NVIR; 2]);
+        for kind in [PairKind::All, PairKind::Strict] {
+            let need = |rows| buffer_elems(kind, shape.0, shape.1, rows);
+            let at = |spare, most| panel_rows(kind, shape, spare, most);
+            assert_eq!(at(usize::MAX, NVIR), NVIR);
+            assert_eq!(at(need(NVIR), NVIR), NVIR);
+            // 200, 100, 50, then 8192/200 = 41 and what fits.
+            for (rows, below) in [(100, 50), (50, 41), (41, 40)] {
+                assert_eq!(at(need(rows), rows), rows, "{kind:?}");
+                assert_eq!(at(need(rows) - 1, rows), below, "{kind:?}");
+                // More free memory than the chosen height needs.
+                assert_eq!(at(usize::MAX, rows), rows, "{kind:?}");
+            }
+            assert_eq!(at(0, NVIR), 1);
+        }
+
+        let ev: Vec<f64> = (0..NVIR).map(|a| 0.12 + 0.013 * a as f64).collect();
+        let bov = block(NO, NVIR, 1).into_dimensionality::<Ix3>().unwrap();
+        let w = ladder_matrix(b_oo().into_dimensionality::<Ix3>().unwrap().view()).unwrap();
+        let run = |kind: PairKind, rows: usize| {
+            let pairs: Vec<_> = kind.pairs(0, NO, NO).collect();
+            let w = Array2::from_shape_fn((pairs.len(), pairs.len()), |(r, c)| {
+                let ((i, j), (k, l)) = (pairs[r], pairs[c]);
+                let x = w[[i * NO + j, k * NO + l]];
+                match kind {
+                    PairKind::All => x,
+                    PairKind::Strict => x - w[[i * NO + j, l * NO + k]],
+                }
+            });
+            let ov = [bov.view(); 2];
+            let (e, t) = solve_spin_block(kind, ov, Some(w), [&EO; 2], [&ev; 2], rows).unwrap();
+            let bits: Vec<u64> = t.iter().map(|x| x.to_bits()).collect();
+            (e, e.to_bits(), bits)
+        };
+        let closed = |rows: usize| {
+            let (e, t) = solve(bov.clone().into_dyn(), None, (&EO, &ev), rows).unwrap();
+            let bits: Vec<u64> = t.iter().map(|x| x.to_bits()).collect();
+            (e, e.to_bits(), bits)
+        };
+        type Run<'a> = &'a dyn Fn(usize) -> (f64, u64, Vec<u64>);
+        let all: Run<'_> = &|rows| run(PairKind::All, rows);
+        let strict: Run<'_> = &|rows| run(PairKind::Strict, rows);
+        for f in [all, strict, &closed] {
+            let one = f(NVIR);
+            assert!(f(usize::MAX) == one, "more rows than there are");
+            assert!(one.0 < -1e-4);
+            let mut moved = false;
+            for rows in [100, 50, 41, 7] {
+                let got = f(rows);
+                assert!((got.0 - one.0).abs() < 1e-13, "{rows}: {}", got.0 - one.0);
+                moved |= got != one;
+            }
+            if !moved {
+                eprintln!("note: with this BLAS no panel height moves a bit");
+            }
+        }
     }
 }

@@ -10,8 +10,7 @@
 //! * [`Tier::Disk`]: the same packing in a [`SlabFile`] of one-f64 records
 //!   addressed by element offset, so a row or a run of rows is one positional
 //!   read, and [`RaggedStore::for_each_panel`] reads the next panel on a helper
-//!   thread while the consumer works on this one (the [`read_ahead`] pipeline of
-//!   [`super::PanelStore`]).
+//!   thread while the consumer works on this one ([`super::stream`]).
 //! * [`Tier::Recompute`]: nothing stored; the row producer given to
 //!   [`RaggedStore::build`] regenerates a row whenever it is read.
 //!
@@ -24,7 +23,9 @@
 //! stream holds), recomputed one.
 
 use super::residency::{StoreWant, Tier};
-use super::slab_file::{read_ahead, Chunk, SlabFile};
+use super::slab_file::SlabFile;
+use super::stream::{stream_panels, Lane};
+use super::trace::IoCalls;
 use ferric_core::error::FerricError;
 
 /// Fills row `r` (its whole length) of a [`RaggedStore`]. Shared by the
@@ -44,6 +45,8 @@ pub struct RaggedStore<'p> {
     /// `rows + 1` element offsets; row `r` is `[offsets[r], offsets[r+1])`.
     offsets: Vec<usize>,
     panel_rows: usize,
+    /// Elements of the largest panel.
+    largest_panel: usize,
     what: String,
     backend: Backend<'p>,
 }
@@ -80,6 +83,25 @@ pub(super) fn max_panel_elems(offsets: &[usize], panel_rows: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// Consecutive rows of `lens` elements packed into panels `[r0, r1)`: as many
+/// rows as fit `cap` elements, at least one. One read or write of a panel
+/// replaces one per row.
+pub fn row_panels(lens: impl IntoIterator<Item = usize>, cap: usize) -> Vec<(usize, usize)> {
+    let (mut out, mut r0, mut held, mut rows) = (Vec::new(), 0, 0, 0);
+    for (r, len) in lens.into_iter().enumerate() {
+        if r > r0 && held + len > cap {
+            out.push((r0, r));
+            (r0, held) = (r, 0);
+        }
+        held += len;
+        rows = r + 1;
+    }
+    if r0 < rows {
+        out.push((r0, rows));
+    }
+    out
+}
+
 impl<'p> RaggedStore<'p> {
     /// The plan entry of a ragged store with rows of `lens` f64, read in panels
     /// of `panel_rows` rows. Add `.recomputable()` when the store is built with
@@ -103,8 +125,10 @@ impl<'p> RaggedStore<'p> {
     ) -> Result<Self, FerricError> {
         if tier == Tier::Recompute {
             super::trace::note(what, tier, lens.len(), panel_rows);
+            let offsets = offsets_of(lens);
             return Ok(Self {
-                offsets: offsets_of(lens),
+                largest_panel: max_panel_elems(&offsets, panel_rows),
+                offsets,
                 panel_rows: panel_rows.clamp(1, lens.len().max(1)),
                 what: what.to_string(),
                 backend: Backend::Recompute(Box::new(produce)),
@@ -116,7 +140,7 @@ impl<'p> RaggedStore<'p> {
     /// A store in memory or on disk whose row `r` is `produce(r, row)`, each
     /// produced once now. The producer is only borrowed for the call (it may
     /// borrow anything), and in memory it writes each row in place, with no
-    /// staging copy. Refuses [`Tier::Recompute`], which must keep its producer
+    /// staging copy; on disk a panel of `panel_rows` rows is one write. Refuses [`Tier::Recompute`], which must keep its producer
     /// ([`build`](Self::build)).
     pub fn fill(
         lens: &[usize],
@@ -133,14 +157,22 @@ impl<'p> RaggedStore<'p> {
                 }
             }
             Backend::Disk(f) => {
-                let mut buf = Vec::new();
-                for (r, &l) in lens.iter().enumerate() {
-                    buf.clear();
-                    buf.resize(l, 0.0);
-                    produce(r, &mut buf)?;
-                    f.write_rows(s.offsets[r], &buf)?;
-                }
-                f.finish_writes();
+                let at = &s.offsets;
+                let r0 = (0..lens.len()).step_by(s.panel_rows);
+                let panels: Vec<_> = r0
+                    .map(|r0| (r0, (r0 + s.panel_rows).min(lens.len())))
+                    .collect();
+                let spans = panels.iter().map(|&(r0, r1)| (at[r0], at[r1] - at[r0]));
+                let lane = Lane::write(f, false, spans.collect());
+                stream_panels(vec![lane], true, |k, _, rows| {
+                    let ((r0, r1), rows) = (panels[k], &mut *rows[0]);
+                    rows.fill(0.0);
+                    for r in r0..r1 {
+                        produce(r, &mut rows[at[r] - at[r0]..at[r + 1] - at[r0]])?;
+                    }
+                    Ok(())
+                })?;
+                f.finish_writes()?;
             }
             Backend::Recompute(_) => unreachable!("new refuses Recompute"),
         }
@@ -169,6 +201,7 @@ impl<'p> RaggedStore<'p> {
         };
         super::trace::note(what, tier, lens.len(), panel_rows);
         Ok(Self {
+            largest_panel: max_panel_elems(&offsets, panel_rows),
             offsets,
             panel_rows: panel_rows.clamp(1, lens.len().max(1)),
             what: what.to_string(),
@@ -205,6 +238,14 @@ impl<'p> RaggedStore<'p> {
         }
     }
 
+    /// Reads and writes made on the scratch file so far; zero off disk.
+    pub fn io_calls(&self) -> IoCalls {
+        match &self.backend {
+            Backend::Disk(f) => f.io_calls(),
+            _ => IoCalls::default(),
+        }
+    }
+
     /// The label used in messages.
     pub fn what(&self) -> &str {
         &self.what
@@ -224,7 +265,10 @@ impl<'p> RaggedStore<'p> {
     }
 
     /// Write rows `[r0, r0+n)` from `data`, which must hold exactly their
-    /// elements, packed. Not on a recomputed store.
+    /// elements, packed. Not on a recomputed store. On disk a panel is written by
+    /// a helper thread while the caller goes on ([`SlabFile::write_behind`]); an
+    /// error may then come from the next call, at the latest from
+    /// [`finish_writes`](Self::finish_writes).
     pub fn write_rows(&mut self, r0: usize, n: usize, data: &[f64]) -> Result<(), FerricError> {
         let (e0, e1) = self.span(r0, n)?;
         if data.len() != e1 - e0 {
@@ -241,7 +285,14 @@ impl<'p> RaggedStore<'p> {
                 v[e0..e1].copy_from_slice(data);
                 Ok(())
             }
-            Backend::Disk(f) => f.write_rows(e0, data),
+            Backend::Disk(f) => {
+                let total = self.offsets.last().copied().unwrap_or(0);
+                if data.len() <= self.largest_panel.min(total / 2) {
+                    f.write_behind(e0, data)
+                } else {
+                    f.write_rows(e0, data)
+                }
+            }
             Backend::Recompute(_) => Err(FerricError::General(format!(
                 "{}: a recomputed store is not written",
                 self.what
@@ -254,12 +305,96 @@ impl<'p> RaggedStore<'p> {
         self.write_rows(r, 1, data)
     }
 
+    /// `f` changes rows `[r0, r0+n)`, packed as in [`with_rows`](Self::with_rows):
+    /// in place in memory, through `buf` with one read and one write on disk.
+    /// Without `keep` the rows are not read first: `f` finds arbitrary values
+    /// and must overwrite every one. Not on a recomputed store.
+    pub fn update_rows<R>(
+        &mut self,
+        (r0, n): (usize, usize),
+        keep: bool,
+        buf: &mut Vec<f64>,
+        f: impl FnOnce(&mut [f64]) -> R,
+    ) -> Result<R, FerricError> {
+        let (e0, e1) = self.span(r0, n)?;
+        match &mut self.backend {
+            Backend::Memory(v) => Ok(f(&mut v[e0..e1])),
+            Backend::Disk(file) => {
+                let rows = if keep {
+                    file.read_into(e0, e1 - e0, buf)?
+                } else {
+                    if buf.len() < e1 - e0 {
+                        *buf = Vec::new();
+                        *buf = vec![0.0; e1 - e0];
+                    }
+                    &mut buf[..e1 - e0]
+                };
+                let out = f(rows);
+                file.write_rows(e0, rows)?;
+                Ok(out)
+            }
+            Backend::Recompute(_) => Err(FerricError::General(format!(
+                "{}: a recomputed store is not written",
+                self.what
+            ))),
+        }
+    }
+
     /// Mark the end of a write phase (flushes and drops the page cache on disk; a
     /// no-op otherwise).
-    pub fn finish_writes(&mut self) {
-        if let Backend::Disk(f) = &mut self.backend {
-            f.finish_writes();
+    ///
+    /// # Errors
+    ///
+    /// A write to disk failed, now or before: some of the rows are lost.
+    pub fn finish_writes(&mut self) -> Result<(), FerricError> {
+        match &mut self.backend {
+            Backend::Disk(f) => f.finish_writes(),
+            _ => Ok(()),
         }
+    }
+
+    fn spans(&self, panels: &[(usize, usize)]) -> Result<Vec<(usize, usize)>, FerricError> {
+        let span = |&(r0, r1): &(usize, usize)| {
+            let (e0, e1) = self.span(r0, r1.saturating_sub(r0))?;
+            Ok((e0, e1 - e0))
+        };
+        panels.iter().map(span).collect()
+    }
+
+    /// The rows `(r0, r1)` of each of `panels`, to read in a pass
+    /// ([`stream_panels`]) beside other tensors. Not on a recomputed store.
+    pub fn read_lane(&self, panels: &[(usize, usize)]) -> Result<Lane<'_>, FerricError> {
+        let spans = self.spans(panels)?;
+        match &self.backend {
+            Backend::Memory(v) => Ok(Lane::memory(v, spans)),
+            Backend::Disk(f) => Ok(Lane::read(f, spans)),
+            Backend::Recompute(_) => Err(self.not_stored()),
+        }
+    }
+
+    /// The rows `(r0, r1)` of each of `panels`, which are disjoint, to update in a
+    /// pass, or without `keep` to overwrite whole. Not on a recomputed store.
+    pub fn write_lane(
+        &mut self,
+        panels: &[(usize, usize)],
+        keep: bool,
+    ) -> Result<Lane<'_>, FerricError> {
+        let spans = self.spans(panels)?;
+        match &mut self.backend {
+            Backend::Memory(v) => Ok(Lane::memory_mut(v, spans)),
+            Backend::Disk(f) => Ok(Lane::write(f, keep, spans)),
+            Backend::Recompute(_) => Err(FerricError::General(format!(
+                "{}: a recomputed store is not written",
+                self.what
+            ))),
+        }
+    }
+
+    fn not_stored(&self) -> FerricError {
+        FerricError::General(format!(
+            "{}: a recomputed store has no rows to stream",
+            self.what
+        ))
     }
 
     /// Regenerate rows `[r0, r0+n)` into `out` (packed).
@@ -282,8 +417,9 @@ impl<'p> RaggedStore<'p> {
 
     /// `f` on rows `[r0, r0+n)`, packed (row `r0 + k` at
     /// `[offset(r0+k) - offset(r0), …)`): zero-copy in memory, read into `buf`
-    /// on disk, regenerated into `buf` when recomputed (`buf` is resized as
-    /// needed and reusable across calls). Takes `&self`, so several threads may
+    /// on disk (one read, no second copy), regenerated into `buf` when
+    /// recomputed (`buf` grows as needed and is reusable across calls; its
+    /// contents afterwards are unspecified). Takes `&self`, so several threads may
     /// read at once, each with its own `buf`.
     pub fn with_rows<R>(
         &self,
@@ -295,11 +431,7 @@ impl<'p> RaggedStore<'p> {
         let (e0, e1) = self.span(r0, n)?;
         match &self.backend {
             Backend::Memory(v) => Ok(f(&v[e0..e1])),
-            Backend::Disk(file) => {
-                buf.resize(e1 - e0, 0.0);
-                file.read_rows(e0, &mut buf[..e1 - e0])?;
-                Ok(f(&buf[..e1 - e0]))
-            }
+            Backend::Disk(file) => Ok(f(file.read_into(e0, e1 - e0, buf)?)),
             Backend::Recompute(produce) => {
                 buf.clear();
                 buf.resize(e1 - e0, 0.0);
@@ -334,8 +466,7 @@ impl<'p> RaggedStore<'p> {
 
     /// Row `r` as an owned `Vec`.
     pub fn row_vec(&self, r: usize) -> Result<Vec<f64>, FerricError> {
-        let mut buf = Vec::new();
-        self.with_row(r, &mut buf, <[f64]>::to_vec)
+        self.rows_vec(r, 1)
     }
 
     /// `f(r0, n, rows)` for every panel of [`panel_rows`](Self::panel_rows)
@@ -345,51 +476,44 @@ impl<'p> RaggedStore<'p> {
         &self,
         mut f: impl FnMut(usize, usize, &[f64]) -> Result<(), FerricError>,
     ) -> Result<(), FerricError> {
-        let rows = self.rows();
-        let step = self.panel_rows;
-        match &self.backend {
-            Backend::Memory(_) | Backend::Recompute(_) => {
-                let mut buf = Vec::new();
-                let mut r0 = 0;
-                while r0 < rows {
-                    let n = step.min(rows - r0);
-                    self.with_rows(r0, n, &mut buf, |v| f(r0, n, v))??;
-                    r0 += n;
-                }
-                Ok(())
+        let (rows, step) = (self.rows(), self.panel_rows);
+        let r0 = (0..rows).step_by(step);
+        if let Backend::Recompute(_) = &self.backend {
+            let mut buf = Vec::new();
+            for r0 in r0 {
+                let n = step.min(rows - r0);
+                self.with_rows(r0, n, &mut buf, |v| f(r0, n, v))??;
             }
-            Backend::Disk(file) => {
-                // `read_ahead` streams fixed-length units: one unit per panel,
-                // `width` = the largest panel. Each chunk carries its panel's
-                // elements padded to `width`; the consumer sees the real ones.
-                let npanels = rows.div_ceil(step);
-                let width = max_panel_elems(&self.offsets, step);
-                let read = |p: usize, _n: usize| -> Result<Chunk, FerricError> {
-                    let r0 = p * step;
-                    let (e0, e1) = self.span(r0, step.min(rows - r0))?;
-                    let mut c = file.read_block(e0, e1 - e0)?;
-                    c.buf.resize(c.buf.len().max(c.start + width), 0.0);
-                    Ok(Chunk {
-                        r0: p,
-                        buf: c.buf,
-                        start: c.start,
-                        len: width,
-                    })
-                };
-                read_ahead(npanels, 1, width, read, |p, padded| {
-                    let r0 = p * step;
-                    let n = step.min(rows - r0);
-                    let (e0, e1) = self.span(r0, n)?;
-                    f(r0, n, &padded[..e1 - e0])
-                })
-            }
+            return Ok(());
         }
+        let panels: Vec<_> = r0.map(|r0| (r0, (r0 + step).min(rows))).collect();
+        stream_panels(vec![self.read_lane(&panels)?], true, |k, v, _| {
+            let (r0, r1) = panels[k];
+            f(r0, r1 - r0, v[0])
+        })
     }
 
     /// Every row, packed, as an owned `Vec` (reads or regenerates it all).
     pub fn to_vec(&self) -> Result<Vec<f64>, FerricError> {
-        let mut buf = Vec::new();
-        self.with_rows(0, self.rows(), &mut buf, <[f64]>::to_vec)
+        self.rows_vec(0, self.rows())
+    }
+
+    /// Rows `[r0, r0+n)` as an owned `Vec`, the only copy made of them.
+    fn rows_vec(&self, r0: usize, n: usize) -> Result<Vec<f64>, FerricError> {
+        let (e0, e1) = self.span(r0, n)?;
+        let mut out = Vec::new();
+        match &self.backend {
+            Backend::Memory(v) => out.extend_from_slice(&v[e0..e1]),
+            Backend::Disk(file) => {
+                out.resize(e1 - e0, 0.0);
+                file.read_rows(e0, &mut out)?;
+            }
+            Backend::Recompute(produce) => {
+                out.resize(e1 - e0, 0.0);
+                self.produce_rows(produce, r0, n, &mut out)?;
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -475,12 +599,77 @@ mod tests {
                 s.write_row(r, row).unwrap();
             }
             s.write_rows(7, 3, &data[7..10].concat()).unwrap();
-            s.finish_writes();
+            s.finish_writes().unwrap();
             seen.push(bits(&s.to_vec().unwrap()));
         }
         assert_eq!(seen[0], seen[1]);
         assert_eq!(seen[0], bits(&data.concat()));
         assert!(RaggedStore::new(&lens, 3, "test ragged", Tier::Recompute).is_err());
+    }
+
+    #[test]
+    fn row_panels_pack_what_fits_and_at_least_one_row() {
+        let lens = lens();
+        assert_eq!(row_panels(lens.iter().copied(), usize::MAX), [(0, 11)]);
+        let one_by_one: Vec<_> = (0..11).map(|r| (r, r + 1)).collect();
+        let ones = row_panels(lens.iter().map(|&l| l.max(1)), 0);
+        assert_eq!(ones, one_by_one);
+        // a row over the cap has a panel of its own
+        assert_eq!(
+            row_panels(lens, 60),
+            [(0, 3), (3, 4), (4, 9), (9, 10), (10, 11)]
+        );
+        assert!(row_panels([], 5).is_empty());
+    }
+
+    /// Panels of any size updated in place leave the same bits in memory and on
+    /// disk, with one read and one write a panel on disk.
+    #[test]
+    fn updated_panels_agree_on_both_tiers_with_one_call_each() {
+        let lens = lens();
+        let mut seen = Vec::new();
+        for cap in [0, 60, usize::MAX] {
+            let panels = row_panels(lens.iter().copied(), cap);
+            for tier in [Tier::Memory, Tier::Disk] {
+                let (all, files) = super::super::trace::record_io(|| {
+                    let mut s = RaggedStore::fill(&lens, 11, "test ragged", tier, fill).unwrap();
+                    let mut buf = Vec::new();
+                    for &(r0, r1) in &panels {
+                        let n = r1 - r0;
+                        s.update_rows((r0, n), true, &mut buf, |v| {
+                            v.iter_mut().for_each(|x| *x *= 1.5)
+                        })
+                        .unwrap();
+                    }
+                    s.finish_writes().unwrap();
+                    s.with_rows(0, 11, &mut buf, bits).unwrap()
+                });
+                seen.push(all);
+                if tier == Tier::Disk {
+                    let calls = files[0].calls;
+                    let full = panels
+                        .iter()
+                        .filter(|&&(r0, r1)| lens[r0..r1].iter().any(|&l| l > 0))
+                        .count() as u64;
+                    assert_eq!(calls.reads, full + 1);
+                    // the fill is one write
+                    assert_eq!(calls.writes, 1 + panels.len() as u64);
+                } else {
+                    assert!(files.is_empty());
+                }
+            }
+        }
+        assert!(seen.iter().all(|s| *s == seen[0]));
+        let want: Vec<f64> = data(&lens).concat().iter().map(|x| x * 1.5).collect();
+        assert_eq!(seen[0], bits(&want));
+        // without `keep` nothing is read
+        let mut s = RaggedStore::new(&lens, 1, "test ragged", Tier::Disk).unwrap();
+        let ((), files) = super::super::trace::record_io(|| {
+            s.update_rows((0, 11), false, &mut Vec::new(), |v| v.fill(2.0))
+                .unwrap();
+            drop(s);
+        });
+        assert_eq!((files[0].calls.reads, files[0].calls.writes), (0, 1));
     }
 
     #[test]

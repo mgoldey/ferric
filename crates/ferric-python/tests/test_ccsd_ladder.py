@@ -190,8 +190,16 @@ def test_linlccd_hh_spin_blocks_are_the_dense_linear_solutions():
         (eox, eoy), (evx, evy) = ([e[s] for s in spins] for e in (eo, ev))
         g = np.einsum("Pia,Pjb->ijab", x, y)
         w = np.einsum("Pik,Pjl->ijkl", p, q)
-        rows = [(i, j) for i in range(len(eox)) for j in range(i + 1 if same else 0, len(eoy))]
-        cols = [(a, b) for a in range(len(evx)) for b in range(a + 1 if same else 0, len(evy))]
+        rows = [
+            (i, j)
+            for i in range(len(eox))
+            for j in range(i + 1 if same else 0, len(eoy))
+        ]
+        cols = [
+            (a, b)
+            for a in range(len(evx))
+            for b in range(a + 1 if same else 0, len(evy))
+        ]
         if same:
             g = g - g.transpose(0, 1, 3, 2)
             w = w - w.transpose(0, 1, 3, 2)
@@ -201,7 +209,9 @@ def test_linlccd_hh_spin_blocks_are_the_dense_linear_solutions():
         for ladder in (ww, None):
             want = np.empty_like(v)
             for c, (a, b) in enumerate(cols):
-                m = np.diag(e_rows - evx[a] - evy[b]) - (ww if ladder is not None else 0.0)
+                m = np.diag(e_rows - evx[a] - evy[b]) - (
+                    ww if ladder is not None else 0.0
+                )
                 want[:, c] = np.linalg.solve(m, v[:, c])
             for panel in (None, 2, 1):
                 e, t = ferric.linlccd_hh_spin_block(

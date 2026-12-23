@@ -70,6 +70,7 @@ use ferric_integrals::shell_pairs::packed_len;
 use std::time::Instant;
 
 use ferric_core::basis::BasisSet;
+use ferric_core::linalg::gemm;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -77,7 +78,6 @@ use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::for_each_with_engine;
 use ferric_integrals::operator::Operator;
 use ferric_scf::ScfResult;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2};
 use rayon::prelude::*;
 
@@ -444,7 +444,7 @@ fn point_energy(h_hat: &Array2<f64>, dom: &LocalDomains, e: &Array2<f64>, q: &Ar
             g.mapv_inplace(|x| eij * x);
             let hj = h_hat.slice(s![.., dom.t_off[j]..dom.t_off[j + 1]]);
             let mut wi = w.slice_mut(s![.., ci0..ci1]);
-            general_mat_mul(1.0, &hj, &g, 1.0, &mut wi);
+            gemm(1.0, &hj, &g, 1.0, &mut wi);
         }
     }
     let z = h_hat.dot(&w.t());

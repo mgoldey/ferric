@@ -315,7 +315,7 @@ on them):
 - `ruff check .` (default rule set): the tree has open findings under it;
   they are tracked as a backlog and not gated.
 - `ty check`: type-check debt, not yet gated.
-- Rust coverage and the `ferric-python` bindings coverage (nightly-only, via
+- Rust and `ferric-python` coverage percentages (nightly-only, via
   `schedule`/`workflow_dispatch`): no coverage threshold is set.
 
 **`--locked`.** Every `cargo` invocation in CI passes `--locked`, so a
@@ -412,6 +412,62 @@ decisions, including optimizations that were tried and rejected.
 - The repo uses a pre-push hook (`scripts/install-hooks.sh`) that runs the CI
   gate, and (if `pre-commit` is on your PATH) also installs the pre-commit
   hooks described in "Code quality" above. Install it after cloning.
+
+### What CI runs on a pull request
+
+- `ci.yml` runs all its heavy jobs (lint, build, tests, Python suite, MPI) unless **every**
+  changed file is on the list in `scripts/ci_changes.py`. The list holds files that no build or test job reads,
+  such as the wheel workflows and `benchmarks/crosscode/`. The `changes` job
+  prints the decision.
+- Pushes to `main`, schedules and manual runs always run all heavy jobs. The
+  `slow-tests` job runs on the nightly schedule and `validation` weekly, as before.
+- `ci-complete` is the one check that says the run passed. It accepts a skipped
+  job only when `changes` asked for the skip.
+- To add a path to the list, show that no crate, test, script or action used by
+  those jobs reads it. `test_ci_changes.py` checks the Rust sources and `ci.yml`.
+- When the run warns "stale shard weights", regenerate them from three recent
+  green runs: `scripts/ci-shard-weights.sh <run-id> <run-id> <run-id>`.
+- `python-wheel` builds the extension and `python-shard` runs the whole Python
+  suite against it, split by test file into 3 shards. A new test file needs no
+  registration. The "stale pytest durations" warning means
+  `scripts/ci-pytest-durations.tsv` needs regenerating from the
+  `python-tests-*` artifacts of recent green runs, with
+  `scripts/ci_pytest_shards.py durations`.
+- `ci-scripts` runs the Python tests that need no build (the stub against the
+  bindings, error types, book appendices, CI's own scripts) in a few minutes.
+
+### macOS and Windows
+
+No macOS or Windows test runs on a pull request: GitHub gives an account too few
+of those runners. `platform-tests.yml` runs them nightly on `main` (when
+something relevant changed) and for every release tag, where `publish` waits for
+it. GitHub mails a failed nightly to whoever last changed its cron line.
+
+**If your change touches platform code, start them by hand** and link the run in
+the pull request. That means anything under `cfg(windows)`, `cfg(unix)` or
+`cfg(target_os)`, a `build.rs`, the C++ shims, files that are mapped, synced or
+renamed, BLAS threading, or the native-dependency pins:
+
+```bash
+gh workflow run platform-tests.yml --ref BRANCH
+```
+
+The run tested something only if its `tested` job is green: without a cached
+native-deps build it skips every test and is green all the same.
+
+On Linux, every pull request runs what can stand in for them:
+
+| Check | Catches |
+|---|---|
+| `scripts/check-other-platforms.sh` (`lint` job) | Rust that does not compile for macOS arm64 or Windows |
+| `crates/ferric-integrals/tests/cxx_target_flags.rs` | the wrong C++ flags, runtime or archive names per target |
+| `test_ci_portability.py` | `getenv` in the shim, flushing a read-only handle, bash 4 in scripts macOS runs, POSIX signals and ungated `/proc` in Python tests |
+| `windows_file_rules` in the Python suite's `conftest.py` | renaming an open or mapped file, `fsync` of a read-only descriptor, from Python |
+
+They cannot see clang-cl or libc++ errors in the C++ shims, a runner image or
+OpenBLAS build that is broken on one system, OpenBLAS's Windows threads, other
+file errors from Rust, arm64 rounding, or a script that reads UTF-8 text with
+the locale's codec.
 
 ## Releasing
 

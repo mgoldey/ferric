@@ -237,7 +237,7 @@ the second route to $E^{(3)}$:
     )?;
     let c1 = scatter(&rg, &s1.t, no, nv);
     let res = run.residual(&c1)?;
-    let (e3_2n1, w2) = (dense_energy(&c1, &res), run.w(&c1));
+    let (e3_2n1, w2) = (dense_energy(&c1, &res), run.w(&c1)?);
     drop((c1, k));
     let s2 = solve(
         &rg,

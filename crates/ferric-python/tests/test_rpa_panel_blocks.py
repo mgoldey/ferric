@@ -111,3 +111,22 @@ def test_channels_sum_into_one_dielectric(sys):
         np.testing.assert_allclose(got, ref, rtol=0, atol=1e-12 * np.abs(ref).max())
     one = ferric.dielectrics_over_channels([(b, s)], 5)
     assert np.array_equal(one, ferric.dielectrics_over_panels(b, s, 5))
+
+
+def test_block_grid_counts_from_zero_and_covers_whole_blocks():
+    assert ferric.block_grid(300) == [(0, 128), (128, 256), (256, 300)]
+    # Whole blocks around a span.
+    assert ferric.block_grid(300, span=(130, 200)) == [(128, 256)]
+    # Items of 50 rows: 3 give 128 rows, rounded up to a power of two.
+    assert ferric.block_grid(10, per_item=50) == [(0, 4), (4, 8), (8, 10)]
+    with pytest.raises(ferric.InputError):
+        ferric.block_grid(10, span=(4, 11))
+
+
+def test_syrk_panels_of_whole_blocks_add_up_to_the_whole_bits():
+    a = np.random.default_rng(3).standard_normal((19, 700))
+    whole = ferric.syrk_upper_accumulate(a, np.zeros((19, 19)), 0.0)
+    acc = np.zeros((19, 19))
+    for lo, hi in ferric.block_grid(700, 512):
+        acc = ferric.syrk_upper_accumulate(a[:, lo:hi], acc)
+    assert np.array_equal(acc, whole)

@@ -17,7 +17,7 @@
 //! every reduction across tasks is added in task order, so results do not
 //! depend on the thread count. Slab widths are constants.
 
-use ndarray::linalg::general_mat_mul;
+use ferric_core::linalg::gemm;
 use ndarray::{s, Array2, Array3, ArrayView2, ArrayViewMut2, Axis, Zip};
 use rayon::prelude::*;
 
@@ -303,7 +303,7 @@ pub(crate) fn pair_gamma_rows_from<'t>(
                 let mut m = Array2::<f64>::zeros((nvir, nvir));
                 for j in 0..nocc {
                     pair_combination(&mut m, block(k, j), block(j, k), p, q);
-                    general_mat_mul(alpha, &b.bov_occ(j), &m.t(), 1.0, &mut g);
+                    gemm(alpha, &b.bov_occ(j), &m.t(), 1.0, &mut g);
                 }
             });
     });
@@ -331,7 +331,7 @@ pub(crate) fn cross_gamma_rows<'t>(
                     .into_shape_with_order((naux, nvir_out))
                     .expect("gamma row is contiguous");
                 for j in 0..b_in.nocc {
-                    general_mat_mul(1.0, &b_in.bov_occ(j), &block(k, j).t(), 1.0, &mut g);
+                    gemm(1.0, &b_in.bov_occ(j), &block(k, j).t(), 1.0, &mut g);
                 }
             });
     });
@@ -359,7 +359,7 @@ pub(crate) fn contract_vv_gamma(
         let cols = p0 * nvir..p1 * nvir;
         let lhs = bvv.slice(s![.., cols.clone()]);
         let rhs = gamma.slice(s![.., cols]);
-        general_mat_mul(1.0, &lhs, &rhs.t(), 0.0, acc);
+        gemm(1.0, &lhs, &rhs.t(), 0.0, acc);
     })
 }
 
@@ -393,6 +393,6 @@ pub(crate) fn pair_ooov_term<'t>(
         // M_kj in `pair_gamma_rows` with (k, j) -> (i, j).
         pair_combination(&mut n, block(i, j), block(j, i), p, q);
         let o = ooov.slice(s![rows.clone(), j * nvir..(j + 1) * nvir]);
-        general_mat_mul(alpha, &n, &o.t(), 1.0, acc);
+        gemm(alpha, &n, &o.t(), 1.0, acc);
     }
 }

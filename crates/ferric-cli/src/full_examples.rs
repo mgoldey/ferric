@@ -339,6 +339,8 @@ fn keys() -> Vec<Key> {
             if c.fitted_jk() || c.ri_default() || c.double_hybrid() { s(if c.energy() && !c.fitted_k() { "f32" } else { "f64" }) } else { Off("only with RI-J") }
         }),
         key!("scf", "ri_k_precision", "RI-K tensor storage precision: f64 | f32", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { s("f64") } else { Off("only with RI-K") }),
+        key!("scf", "ri_k_local", "local RI-K tolerance in Hartree, (0, 1e-2] (omitted: FERRIC_RI_K_LOCAL, then off)", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { Unset("off") } else { Off("only with RI-K") }),
+        key!("scf", "ri_k_local_aux", "with ri_k_local: fit with nearby auxiliary functions only (omitted: FERRIC_RI_K_LOCAL_AUX, then off)", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { Unset("off") } else { Off("only with RI-K") }),
         key!("scf", "k_builder", "exchange builder: direct | link | cosx", |c| if c.exact_k() { s("direct") } else { Off(FOUR_CENTRE) }),
         key!("scf", "screening", "four-centre screening: schwarz | csb | csam", |c| if c.exact_k() { s("schwarz") } else { Off(FOUR_CENTRE) }),
         key!("scf", "rsh_lr_exchange", "long-range exchange builder of a range-separated hybrid: fitted | cosx | link", |c| c.rsh_lr(s("fitted"))),
@@ -483,6 +485,7 @@ fn keys() -> Vec<Key> {
         key!("local", "virtual_boys_tau", "", |_| Off("only with virtual_space = \"local\"")),
         key!("local", "lambda_boys", "", |_| Off("only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2, opmp3)")),
         key!("local", "cg_energy_target", "stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or \"strict\" (relres 1e-6 tightened to a 1e-10 Ha bound)", |_| Off("only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2)")),
+        key!("local", "mask_certificate", "", |_| Off("only with scheme = \"amplitude-threshold\" in core (rimp2, att-rimp2)")),
         // ---- [cc] / [eom]
         key!("cc", "ladder", "particle-particle ladder: auto | dense | ri", |_| s("auto")),
         key!("cc", "fno_threshold", "frozen natural orbitals: keep MP2 natural virtuals with occupation >= this, add DeltaMP2 (0 = all)", |c| if c.is(&["eom-ccsd"]) { Off("ccsd and ccsd(t) only") } else { Unset("the canonical virtual space; exclusive with fno_retained") }),
@@ -621,8 +624,15 @@ const RS_RPA: &str = "rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and
 
 /// Sections that switch a feature on: their absence is the default, so no
 /// full file writes them.
-pub(super) const FEATURE_SECTIONS: &[&str] =
-    &["cosmo", "pcm", "external_potential", "qmmm", "cell", "cdft"];
+pub(super) const FEATURE_SECTIONS: &[&str] = &[
+    "cosmo",
+    "pcm",
+    "external_potential",
+    "qmmm",
+    "cell",
+    "cdft",
+    "f12",
+];
 
 /// The sections a run reads, in file order.
 fn sections(c: &Ctx) -> Vec<&'static str> {

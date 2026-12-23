@@ -41,8 +41,10 @@
 //! # Exactness
 //!
 //! The same sums as on one rank, cut at other places: equal to rounding, not to
-//! the bit. For one plan, the storage tiers give the same bits, and every rank
-//! returns the same bits.
+//! the bit. At one number of ranks the storage tiers give the same bits, every
+//! rank returns the same bits, and so do all widths of a plan whose panels hold
+//! whole blocks of [`AUX_BLOCK`] rows: the products run block by block. A
+//! budget too small for one block gives lower panels, which is recorded.
 //!
 //! # Operators and spins
 //!
@@ -52,7 +54,7 @@
 
 use crate::energy::{dielectric_trace_log_summand, NOMINAL_PANEL_WORKERS};
 use crate::sternheimer::{
-    accumulate_scaled_panel, finish_panelled_dielectric, finish_signed_dielectric,
+    finish_panelled_dielectric, finish_signed_dielectric, syrk_upper_accumulate,
 };
 use ferric_core::linalg::par_gemm_into;
 use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan};
@@ -61,6 +63,7 @@ use ferric_integrals::blas_threads::with_blas_threads;
 use ferric_tensors::dist::{
     ring, DistPanels, Distribution, Driver, Layout, Section, MAX_MESSAGE_ELEMS,
 };
+use ferric_tensors::grid::{Grid, AUX_BLOCK};
 use ferric_tensors::store::{placed, PanelStore, Panels, Residency, StoreWant, Tier};
 use ndarray::{s, Array1, Array2, ArrayView2, ArrayViewMut2};
 use rayon::prelude::*;
@@ -74,9 +77,9 @@ pub const LOG_DET_SUM: &str = "distributed dRPA: the log-determinants";
 const OV_BLOCK: usize = 2048;
 
 /// The least panel height [`RingPlan::decide`] keeps all frequencies in one ring
-/// for. Below it the products are nearly rank-one updates, each panel is a
-/// message with its vote, and recomputed rows cost a pass over the integrals
-/// per panel.
+/// for when no batch has whole blocks. Below it the products are nearly rank-one
+/// updates, each panel is a message with its vote, and recomputed rows cost a
+/// pass over the integrals per panel.
 const LEAST_PANEL_ROWS: usize = 64;
 
 /// Panels in flight beside the stored rows, on any tier: at most the panel
@@ -158,9 +161,9 @@ pub struct RingPlan {
 
 impl RingPlan {
     /// A plan for `ranks` ranks of `budget_bytes` each. It prefers, in this
-    /// order, `B` in memory over disk over recomputation, panels of at least 64
-    /// rows (or a rank's whole share), all frequencies in one ring, and wide
-    /// panels. When no batch of frequencies leaves room for such panels it
+    /// order, `B` in memory over disk over recomputation, panels of whole
+    /// blocks of [`AUX_BLOCK`] rows (or a rank's whole share), else of at least 64
+    /// rows, all frequencies in one ring, and wide panels. When no batch of frequencies leaves room for such panels it
     /// takes the tallest there are, and [`narrow_panels`](Self::narrow_panels)
     /// says so. When nothing fits it returns the narrowest widths, whose
     /// [`memory_plan`](Self::memory_plan) then fails its check with the terms
@@ -192,6 +195,8 @@ impl RingPlan {
             )));
         }
         let tallest = narrow.tallest();
+        // Whole blocks in any batch come before a lower panel in a wide one.
+        let whole = tallest.min(AUX_BLOCK);
         let least = narrow.least_panel_rows();
         for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
             // (panel rows, frequencies): the tallest panels so far, in the
@@ -200,11 +205,12 @@ impl RingPlan {
             let mut batch = n_freq;
             loop {
                 let fits = |p: usize| with(p, batch, 1).fits(tier);
-                let p = widest_fitting(tallest, fits);
-                if fits(p) && best.is_none_or(|(b, _)| p > b) {
+                let p = Grid::aux(tallest).whole_or_less(widest_fitting(tallest, fits));
+                let better = |(b, _): (usize, usize)| p > b && (b < least || p >= whole);
+                if fits(p) && best.is_none_or(better) {
                     best = Some((p, batch));
                 }
-                if batch == 1 || best.is_some_and(|(b, _)| b >= least) {
+                if batch == 1 || best.is_some_and(|(b, _)| b >= whole) {
                     break;
                 }
                 batch = batch.div_ceil(2);
@@ -254,6 +260,12 @@ impl RingPlan {
     /// Whether the budget left only panels so low that the ring is slow.
     pub fn narrow_panels(&self) -> bool {
         self.widths.panel_rows < self.least_panel_rows()
+    }
+
+    /// Whether the budget left panels below one block of the products, so that
+    /// last bits follow it.
+    pub fn cuts_blocks(&self) -> bool {
+        self.widths.panel_rows < self.tallest().min(AUX_BLOCK)
     }
 
     /// Panels `rank` loads over all rings and channels: each of its own once, to
@@ -519,9 +531,21 @@ pub enum Finish {
     },
 }
 
+/// `x[p, k] = l[p, k] f(k)`.
+fn scale_columns(l: ArrayView2<'_, f64>, f: impl Fn(usize) -> f64, x: &mut ArrayViewMut2<'_, f64>) {
+    x.assign(&l);
+    for mut row in x.rows_mut() {
+        for (k, v) in row.iter_mut().enumerate() {
+            *v *= f(k);
+        }
+    }
+}
+
 /// `out[k] += left diag(s_k²) rightᵀ` for every frequency `k` (`right` `None`:
 /// `left` again, upper triangle only), in ordered groups of frequencies with
-/// one scaled scratch each.
+/// one scaled scratch each. One product per pair of [`AUX_BLOCK`] row blocks,
+/// a SYRK on the diagonal, so a tile has the bits of its blocks computed as
+/// tiles of their own.
 fn add_products(
     out: &mut [Array2<f64>],
     left: ArrayView2<'_, f64>,
@@ -529,6 +553,8 @@ fn add_products(
     scales: &[Array1<f64>],
 ) {
     let nov = left.ncols();
+    let rows = Grid::aux(left.nrows());
+    let cols = Grid::aux(right.map_or(0, |r| r.nrows()));
     let width = OV_BLOCK.min(nov).max(1);
     let group = out.len().div_ceil(NOMINAL_PANEL_WORKERS).max(1);
     // BLAS at one thread inside the rayon region, as in `panel_freq`.
@@ -542,19 +568,34 @@ fn add_products(
                         let c1 = (c0 + width).min(nov);
                         let l = left.slice(s![.., c0..c1]);
                         let f = scale.slice(s![c0..c1]);
-                        let Some(right) = right else {
-                            accumulate_scaled_panel(l, f, &mut scratch, tile);
-                            continue;
-                        };
                         let mut x = scratch.slice_mut(s![.., ..c1 - c0]);
-                        x.assign(&l);
-                        for mut row in x.rows_mut() {
-                            for (v, &f) in row.iter_mut().zip(f.iter()) {
-                                *v *= f * f;
+                        if right.is_none() {
+                            scale_columns(l, |k| f[k], &mut x);
+                            for (r0, r1) in rows.blocks() {
+                                let mut own = tile.slice(s![r0..r1, r0..r1]).to_owned();
+                                syrk_upper_accumulate(x.slice(s![r0..r1, ..]), &mut own, 1.0);
+                                tile.slice_mut(s![r0..r1, r0..r1]).assign(&own);
+                            }
+                            if rows.widest() == left.nrows() {
+                                continue;
                             }
                         }
-                        let r = right.slice(s![.., c0..c1]);
-                        par_gemm_into(1.0, &x.view(), &r.t(), 1.0, tile.view_mut());
+                        scale_columns(l, |k| f[k] * f[k], &mut x);
+                        let (r, cols) = match &right {
+                            Some(r) => (r.slice(s![.., c0..c1]), cols),
+                            None => (l, rows),
+                        };
+                        for (r0, r1) in rows.blocks() {
+                            let x = x.slice(s![r0..r1, ..]);
+                            for (q0, q1) in cols.blocks() {
+                                if right.is_none() && q0 <= r0 {
+                                    continue;
+                                }
+                                let r = r.slice(s![q0..q1, ..]);
+                                let c = tile.slice_mut(s![r0..r1, q0..q1]);
+                                par_gemm_into(1.0, &x, &r.t(), 1.0, c);
+                            }
+                        }
                     }
                 }
             })

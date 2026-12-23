@@ -107,6 +107,7 @@ mod tensor_plan;
 use cdft::*;
 use conformers::*;
 use dft::*;
+use dist_rpa::*;
 use gamma::*;
 use geometry::*;
 use gw::*;
@@ -552,6 +553,8 @@ struct ScfConv {
     max_iter: Option<usize>,
     energy_conv: Option<f64>,
     density_conv: Option<f64>,
+    /// `scf_ri_k_local=`, already checked by `crate::scf::parse_ri_k_local`.
+    ri_k_local: Option<f64>,
 }
 
 impl ScfConv {
@@ -560,7 +563,15 @@ impl ScfConv {
             max_iter,
             energy_conv,
             density_conv,
+            ri_k_local: None,
         }
+    }
+
+    /// Carry a checked `scf_ri_k_local=` tolerance (`None` leaves the
+    /// config's, so `FERRIC_RI_K_LOCAL` still applies when unset).
+    fn ri_k_local(mut self, tol: Option<f64>) -> Self {
+        self.ri_k_local = tol;
+        self
     }
 
     /// Overwrite the given fields of `cfg`; unset ones keep `cfg`'s values.
@@ -568,6 +579,7 @@ impl ScfConv {
         cfg.max_iter = self.max_iter.unwrap_or(cfg.max_iter);
         cfg.energy_conv = self.energy_conv.unwrap_or(cfg.energy_conv);
         cfg.density_conv = self.density_conv.unwrap_or(cfg.density_conv);
+        cfg.ri_k_local = self.ri_k_local.or(cfg.ri_k_local);
     }
 }
 
@@ -1599,7 +1611,7 @@ fn parse_saddle_hessian(
     max_steps=None, trust_radius=None, follow_mode=None, delta=None,
     point_charges=None, external_field=None, hessian="fd",
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
-    scf_warm_start=None, scf_ri_j_precision=None, memory_budget_gb=None,
+    scf_warm_start=None, scf_ri_j_precision=None, memory_budget_gb=None, scf_ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn run_saddle(
@@ -1620,7 +1632,9 @@ fn run_saddle(
     scf_warm_start: Option<bool>,
     scf_ri_j_precision: Option<&str>,
     memory_budget_gb: Option<f64>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PySaddleResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use ferric_scf::frequencies::{harmonic_frequencies, FrequencyConfig, FrequencyReference};
     use ferric_scf::gradient::rhf_gradient;
     use ferric_scf::saddle::{find_saddle, SaddleConfig};
@@ -1683,18 +1697,14 @@ fn run_saddle(
     }
     .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
     .py()?;
-    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf_cfg);
+    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
+        .ri_k_local(scf_ri_k_local)
+        .apply(&mut scf_cfg);
     geometry_task_scf(&mut scf_cfg, scf_ri_j_precision)?;
     let mut cfg = SaddleConfig::default();
-    if let Some(v) = max_steps {
-        cfg.max_steps = v;
-    }
-    if let Some(v) = trust_radius {
-        cfg.trust_radius = v;
-    }
-    if let Some(v) = follow_mode {
-        cfg.follow_mode = v;
-    }
+    cfg.max_steps = max_steps.unwrap_or(cfg.max_steps);
+    cfg.trust_radius = trust_radius.unwrap_or(cfg.trust_radius);
+    cfg.follow_mode = follow_mode.unwrap_or(cfg.follow_mode);
 
     let op = Operator::coulomb();
     let basis = basis_name.to_string();
@@ -1871,7 +1881,7 @@ fn run_saddle(
     step=None, max_steps=None, g_max_thresh=None, initial_displacement=None,
     point_charges=None, external_field=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
-    scf_warm_start=None, scf_ri_j_precision=None, memory_budget_gb=None,
+    scf_warm_start=None, scf_ri_j_precision=None, memory_budget_gb=None, scf_ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn run_irc(
@@ -1892,7 +1902,9 @@ fn run_irc(
     scf_warm_start: Option<bool>,
     scf_ri_j_precision: Option<&str>,
     memory_budget_gb: Option<f64>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyIrcResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use ferric_scf::gradient::rhf_gradient;
     use ferric_scf::irc::{follow_irc, IrcConfig};
     use ferric_scf::screening::SchwarzBounds;
@@ -1932,7 +1944,9 @@ fn run_irc(
     }
     .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
     .py()?;
-    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf_cfg);
+    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
+        .ri_k_local(scf_ri_k_local)
+        .apply(&mut scf_cfg);
     geometry_task_scf(&mut scf_cfg, scf_ri_j_precision)?;
     let mut cfg = IrcConfig::default();
     if let Some(v) = step {
@@ -2205,7 +2219,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lowdin_charges, m)?)?;
     m.add_function(wrap_pyfunction!(run_drpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_drpa_scan, m)?)?;
-    m.add_function(wrap_pyfunction!(dist_rpa::run_drpa_distributed, m)?)?;
+    m.add_function(wrap_pyfunction!(run_drpa_distributed, m)?)?;
     m.add_function(wrap_pyfunction!(run_rpax, m)?)?;
     m.add_function(wrap_pyfunction!(run_linlccd, m)?)?;
     m.add_function(wrap_pyfunction!(tune_omega, m)?)?;
@@ -2249,10 +2263,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_capability_functions(m)?;
     m.add_function(wrap_pyfunction!(run_tddft, m)?)?;
     m.add_function(wrap_pyfunction!(compute_eri3, m)?)?;
-    m.add_function(wrap_pyfunction!(compute_eri3_mo, m)?)?;
-    m.add_function(wrap_pyfunction!(compute_metric_2c, m)?)?;
-    m.add_function(wrap_pyfunction!(boys_localize, m)?)?;
-    m.add_function(wrap_pyfunction!(boys_localize_with, m)?)?;
+    register_mo_pieces(m)?;
     register_device_and_geometry(m)?;
     register_progress(m)?;
     // Tail call (no `?`): the module initialiser sits at its complexity baseline.
@@ -2265,14 +2276,25 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
 fn register_configure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(configure_gpu, m)?)?;
     m.add_function(wrap_pyfunction!(configure_precision, m)?)?;
-    Ok(())
+    register_terf_tables(m)
+}
+
+/// Integrals over molecular orbitals, the 2-centre metric and Boys localization.
+fn register_mo_pieces(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(compute_eri3_mo, m)?)?;
+    m.add_function(wrap_pyfunction!(compute_metric_2c, m)?)?;
+    m.add_function(wrap_pyfunction!(boys_localize, m)?)?;
+    m.add_function(wrap_pyfunction!(boys_localize_with, m)?)
+}
+
+fn register_terf_tables(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(terf_table_dir, m)?)?;
+    m.add_function(wrap_pyfunction!(set_default_terf_table_dir, m)?)
 }
 
 fn register_device_and_geometry(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(shell_info, m)?)?;
     m.add_function(wrap_pyfunction!(gpu_status, m)?)?;
-    m.add_function(wrap_pyfunction!(terf_table_dir, m)?)?;
-    m.add_function(wrap_pyfunction!(set_default_terf_table_dir, m)?)?;
     register_configure(m)?;
     // `AoIntegrals` + `einsum`: the building blocks for writing a method in
     // Python (see blocks.rs).

@@ -169,7 +169,7 @@ fn pno_hh_ladder_at_width(
             });
             let sq = s_row.get(q);
             let mut yq = ArrayViewMut2::from_shape((n, m), yq).expect("block shape");
-            ndarray::linalg::general_mat_mul(1.0, &xt, &sq.t(), 0.0, &mut yq);
+            ferric_core::linalg::gemm(1.0, &xt, &sq.t(), 0.0, &mut yq);
             ArrayViewMut2::from_shape((n, m), zq)
                 .expect("block shape")
                 .assign(&sq.t());
@@ -180,7 +180,7 @@ fn pno_hh_ladder_at_width(
         let z = ArrayView2::from_shape((total, m), &zt[..total * m]).expect("operand shape");
         let mut x = ArrayViewMut2::from_shape((m, m), &mut out[off[p_ij]..off[p_ij + 1]])
             .expect("block shape");
-        ndarray::linalg::general_mat_mul(1.0, &y.t(), &z, 0.0, &mut x);
+        ferric_core::linalg::gemm(1.0, &y.t(), &z, 0.0, &mut x);
         Ok(())
     })
 }
@@ -340,6 +340,16 @@ fn pair_setup(
 /// the occupied pair list (over the active **spatial** occupied orbitals);
 /// `None` keeps every pair.
 ///
+/// # Choosing `t_cut_pno`
+///
+/// Use 1e-8 or tighter. A pair has one PNO space, shared by both electrons.
+/// Against separate spaces for the two electrons of an opposite-spin pair, at
+/// equal amplitude storage, the shared space has 2 to 3 times less error at
+/// 1e-8 and 1.5 to 2.8 times more at 1e-6 and looser, so a threshold tuned for
+/// the other definition does not carry over. Measured on water (6-31G*,
+/// cc-pVTZ) and ethylene (6-31G*), all electrons correlated, where 1e-8 leaves
+/// 1.5e-5 to 2.2e-5 Eh and 1e-6 leaves 4e-4 to 1.7e-3 Eh.
+///
 /// # Errors
 ///
 /// [`FerricError::General`] on domains of the wrong size, a negative
@@ -356,6 +366,7 @@ pub fn dlpno_linlccd_hh(
     t_cut_pno: f64,
     domains: Option<&PairDomains>,
 ) -> Result<DlpnoLinlccdResult, FerricError> {
+    crate::helpers::require_converged_reference(rhf)?;
     ferric_scf::occupations::require_gap(mol, rhf, "DLPNO-LinLCCD(hh)")?;
     let nocc_total = mol.nelec() as usize / 2;
     let no = ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?;

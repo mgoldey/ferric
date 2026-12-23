@@ -1,0 +1,20 @@
+memory 4 gb
+molecule {
+0 1
+O      0.00000000     0.00000000     0.11779000
+H      0.00000000     0.75545300    -0.47116100
+H      0.00000000    -0.75545300    -0.47116100
+symmetry c1
+no_reorient
+no_com
+}
+set {
+  basis def2-svp
+  scf_type pk
+  dft_radial_points 75
+  dft_spherical_points 302
+  e_convergence 1e-10
+  d_convergence 1e-8
+}
+e = energy('pbe0')
+print_out("FINAL_ENERGY %.10f\n" % e)

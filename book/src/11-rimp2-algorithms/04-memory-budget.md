@@ -16,9 +16,9 @@ swaps, or the kernel kills it, sometimes with an unrelated job beside it.
 RI-MP2 knows its large tensors before it allocates them, so it can decide
 up front where each one lives and refuse a run that cannot fit. The budget
 bounds the ledgered allocations of a run, not the total process memory.
-RI-MP2 uses it three ways: to choose where the raw AO tensor lives, to
-refuse a run whose MO-side tensors cannot fit, and to size the transform
-chunk (section @sec:streaming-transform-chunk-width).
+RI-MP2 uses it two ways: to choose where the raw AO tensor and $B$ live, and
+to refuse a run whose MO-side tensors cannot fit. It does not size the
+transform chunk (section @sec:streaming-transform-chunk-width).
 
 ## The budget {#memory-budget-budget}
 
@@ -35,9 +35,8 @@ first source that is set wins:
 
 Source 4 is read once per process, so the same input can resolve to a
 different budget on a busier machine. That budget admits the job and places
-its tensors; the chunk width of the transform comes from the numeric budget
-(section @sec:determinism-and-memory-memory-budget), which is a fixed figure when no
-budget is set.
+its tensors, and sets the extent of no matrix product (section
+@sec:streaming-transform-reproducibility).
 
 ## What the run holds {#memory-budget-run-holds}
 

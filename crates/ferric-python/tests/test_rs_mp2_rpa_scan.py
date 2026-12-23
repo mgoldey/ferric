@@ -61,6 +61,10 @@ def test_scalar_calls_return_one_result():
         ({"omega": [0.2], "attenuator": "terf"}, "terf_omega"),
         ({"terf_omega": [0.2, 0.4]}, "attenuator"),
         ({"omega": [0.2, -1.0]}, "omega"),
+        ({"omega": 0.6, "attenuator": "terf"}, "omega is not used"),
+        ({"r0": 2.0}, "belong to the terf split"),
+        ({"terf_omega": 0.5}, "belong to the terf split"),
+        ({"r0": 2.0, "attenuator": "erf"}, "belong to the terf split"),
         ({"r0": [1.0, 2.0]}, "r0"),
         ({"attenuator": "both", "omega": 0.42}, "r0"),
         ({"n_quad": 0}, "n_quad"),
@@ -82,6 +86,7 @@ def test_n_quad_reaches_the_rings():
     assert abs(few.e_drpa_lr - default.e_drpa_lr) > 1e-10
 
 
+@pytest.mark.needs_terf
 def test_open_shell_both_scan_matches_the_separate_scans_bitwise():
     mol = ferric.Molecule.from_xyz_string("2\n\nO 0 0 0\nH 0 0 0.97\n", multiplicity=2)
     _, bs, aux = _args()

@@ -88,7 +88,8 @@ def test_sum_blocks_keep_their_block_at_every_budget_that_holds_one():
     assert len({total(c) for c in cuts}) == 1
     # One sum per held span instead differs: the terms are not benign.
     held = {
-        sum(float(np.add.accumulate(terms[a:b])[-1]) for a, b in c.spans()) for c in cuts
+        sum(float(np.add.accumulate(terms[a:b])[-1]) for a, b in c.spans())
+        for c in cuts
     }
     assert len(held) > 1
     tight = ferric.SumBlocks(1000, 10 * 8, 8, block=64)
@@ -401,3 +402,17 @@ def test_drpa_ring_plan_peak_falls_with_ranks():
         assert (min(p["bytes_sent"]) > 0) == (ranks > 1)
     with pytest.raises(Exception, match="distributed factorization"):
         ferric.drpa_ring_plan(100_000, nov, 48, 6, memory_budget_gb=1e5)
+
+
+# ── block_grid ──
+
+
+def test_block_grid_counts_blocks_from_zero_and_covers_a_span():
+    assert ferric.block_grid(300) == [(0, 128), (128, 256), (256, 300)]
+    assert ferric.block_grid(10, 4, span=(5, 7)) == [(4, 8)]
+    assert ferric.block_grid(10, 4, span=(3, 9)) == [(0, 4), (4, 8), (8, 10)]
+    # 40 rows per item: 4 items (160 rows) are the fewest, a power of two, of
+    # 128 rows or more.
+    assert ferric.block_grid(9, 128, per_item=40) == [(0, 4), (4, 8), (8, 9)]
+    with pytest.raises(ValueError, match="block_grid"):
+        ferric.block_grid(10, 4, span=(5, 11))

@@ -990,7 +990,7 @@ fn store_strips(
             b.as_standard_layout().as_slice().expect("standard layout"),
         )?;
     }
-    store.finish_writes();
+    store.finish_writes()?;
     let store = std::sync::Arc::new(store);
     for (k, st) in strips.iter_mut().enumerate() {
         st.disk = Some((std::sync::Arc::clone(&store), k));
@@ -3054,7 +3054,7 @@ fn occ_half_transform(c_occ: &Array2<f64>, t_slab: &Array3<f64>) -> Array3<f64> 
     let (nps, _, nnf) = t_slab.dim();
     let mut h = Array3::<f64>::zeros((nps, c_occ.nrows(), nnf));
     for (t_p, mut h_p) in t_slab.outer_iter().zip(h.outer_iter_mut()) {
-        ndarray::linalg::general_mat_mul(1.0, c_occ, &t_p, 0.0, &mut h_p);
+        ferric_core::linalg::gemm(1.0, c_occ, &t_p, 0.0, &mut h_p);
     }
     h
 }
@@ -5839,7 +5839,7 @@ pub fn amplitude_lmp2_direct(
     cfg: &AmplitudeLmp2Config,
     dcfg: &DirectConfig,
 ) -> Result<(AmplitudeLmp2Result, DirectStats), FerricError> {
-    crate::lmp2_amplitude::require_hf_reference(rhf, "lmp2_direct")?;
+    check_direct_request(rhf, cfg)?;
     mem_trace("entry", &[]);
     // Under a rank stripe every rank localizes and builds its strips from
     // rank 0's reference, bit for bit (the one shared-reference hand-off of
@@ -5884,6 +5884,24 @@ pub fn amplitude_lmp2_direct(
     Ok((r, st))
 }
 
+/// What the direct path refuses before any work: a reference that is not
+/// Hartree-Fock, and the mask certificate ([`crate::lmp2_mask_certificate`]),
+/// which needs the integrals on the near set and the RI Gram of the global
+/// 3-index tensor this path never forms, and would not see the error its
+/// locality maps make in the integrals.
+fn check_direct_request(rhf: &ScfResult, cfg: &AmplitudeLmp2Config) -> Result<(), FerricError> {
+    crate::lmp2_amplitude::require_hf_reference(rhf, "lmp2_direct")?;
+    if cfg.mask_certificate {
+        return Err(FerricError::General(
+            "lmp2_direct: mask_certificate is available on the in-core local MP2 only: it \
+             needs the global 3-index tensor this path never forms, and it would not bound \
+             the error of the integral-direct locality maps"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// [`amplitude_lmp2_direct`] with a caller-supplied virtual space (the
 /// mutation-test entry point, mirroring the global path).
 #[allow(clippy::too_many_arguments)]
@@ -5897,7 +5915,7 @@ pub fn amplitude_lmp2_direct_with_virtuals(
     dcfg: &DirectConfig,
     vvhv: &VvHv,
 ) -> Result<(AmplitudeLmp2Result, DirectStats), FerricError> {
-    crate::lmp2_amplitude::require_hf_reference(rhf, "lmp2_direct")?;
+    check_direct_request(rhf, cfg)?;
     let t0 = Instant::now();
     // Rank-local (each rank localizes alone) before the strip build's
     // collectives: agreed first.

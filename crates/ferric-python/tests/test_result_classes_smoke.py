@@ -6,14 +6,7 @@ Numbers are checked in the per-method test files."""
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 import pytest
-
-REPO = Path(__file__).resolve().parents[3]
-if (REPO / "terf-tables").is_dir():
-    os.environ.setdefault("FERRIC_TERF_TABLE_DIR", str(REPO / "terf-tables"))
 
 ferric = pytest.importorskip("ferric")
 
@@ -105,6 +98,13 @@ def test_adc2_result(water, bs, aux):
     r = ferric.run_adc2(water, bs, aux, n_roots=1)
     assert type(r).__name__ == "Adc2Result"
     assert r.certificate["capability"] == "adc2"
+    assert r.x1(0).shape == (5, 2)
+
+
+def test_adc3_result(water, bs, aux):
+    r = ferric.run_adc3(water, bs, aux, n_roots=1)
+    assert type(r).__name__ == "Adc3Result"
+    assert r.certificate["capability"] == "adc3"
     assert r.x1(0).shape == (5, 2)
 
 

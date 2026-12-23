@@ -158,6 +158,7 @@ pub fn ccsd(
 ) -> Result<CcResult, FerricError> {
     ferric_scf::occupations::check_perturbative_reference(mol, rhf, cfg.frozen_core, "CCSD")?;
     let nbas = obs.nbasis();
+    crate::helpers::require_hf_reference(rhf, "spin-orbital CCSD (run solve_rhf)")?;
     let (nocc_total, nmo) = closed_shell_counts(mol, rhf)?;
     let first_occ = cfg.frozen_core;
     let no = active_occ(nocc_total, first_occ)?;

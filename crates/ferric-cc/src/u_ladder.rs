@@ -8,9 +8,9 @@
 
 use ferric_core::memory::plan::{WidthRule, F64_BYTES};
 use ferric_core::FerricError;
-use ferric_tensors::contract::ladder::VvSource;
+use ferric_tensors::contract::ladder::{block_rows, pair_grid, VvSource, W_PAIRS};
 use ferric_tensors::contract::spin_ladder::{spin_rows_into, spin_rows_scratch_elems, SpinPair};
-use ferric_tensors::store::{PanelStore, Panels, Residency, StoragePolicy, StoreWant};
+use ferric_tensors::store::{PanelStore, Panels, Residency, StoragePolicy, StoreWant, Tier};
 
 /// The spins of the pair `(a, b)` of each block.
 pub(crate) const CASES: [(usize, usize); 3] = [(0, 0), (1, 1), (0, 1)];
@@ -23,8 +23,6 @@ const LABELS: [&str; 3] = [
 /// Most rows per panel, in units of the virtual count: past it a wider panel
 /// only adds scratch.
 const ROWS_PER_VIRTUAL: usize = 16;
-/// Narrowest panel: below it the GEMMs that form a row are too small.
-const MIN_ROWS: usize = 16;
 /// Share of the budget one panel with its scratch may take.
 const BUDGET_SHARE: usize = 8;
 
@@ -48,23 +46,56 @@ fn extent(nv: [usize; 2], x: usize) -> usize {
     spin_pairs([0; 2], nv)[x].cols()
 }
 
-/// Panel widths from the shape and `budget_bytes` only.
+/// Panel widths from the shape and `budget_bytes` only, whole blocks of
+/// the [`pair_grid`], so they move no bit.
 pub(crate) fn panel_rows(nv: [usize; 2], budget_bytes: usize) -> [usize; 3] {
     [0, 1, 2].map(|x| {
         let n = extent(nv, x);
         let scratch = spin_rows_scratch_elems(spin_pairs([0; 2], nv)[x], 1);
         let per_row = n.saturating_mul(2).saturating_add(scratch);
+        let block = pair_grid(n).block();
         let rule = WidthRule {
-            min: MIN_ROWS,
+            min: block,
             max: ROWS_PER_VIRTUAL.saturating_mul(nv[CASES[x].0]),
-            align: MIN_ROWS,
+            align: block,
         };
-        rule.width_within(
+        let w = rule.width_within(
             budget_bytes / BUDGET_SHARE,
             per_row.saturating_mul(F64_BYTES),
-        )
-        .min(n.max(1))
+        );
+        block_rows(n, w)
     })
+}
+
+/// Panel widths for a budget that does not hold those of [`panel_rows`],
+/// widest first: one block of the [`pair_grid`] each, then its halves down to
+/// [`W_PAIRS`] rows. A half cuts the block, so it can move the last digits
+/// ([`cut_blocks`]).
+pub(crate) fn narrow_rows(nv: [usize; 2]) -> impl Iterator<Item = [usize; 3]> {
+    let grids = [0, 1, 2].map(|x| pair_grid(extent(nv, x)).down_to(W_PAIRS));
+    halves_together(grids.map(|g| g.map(|g| g.whole(1))))
+}
+
+/// Step every list at once; one that has ended repeats its last value.
+pub(crate) fn halves_together<const N: usize>(
+    lists: [impl Iterator<Item = usize>; N],
+) -> impl Iterator<Item = [usize; N]> {
+    let lists = lists.map(|l| l.collect::<Vec<_>>());
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    (0..longest).map(move |k| {
+        std::array::from_fn(|x| lists[x].get(k).or(lists[x].last()).copied().unwrap_or(1))
+    })
+}
+
+/// The blocks out of memory whose panels are narrower than a block of the
+/// [`pair_grid`]: label, rows, block.
+pub(crate) fn cut_blocks(nv: [usize; 2], at: &[Residency; 3]) -> Vec<(&'static str, usize, usize)> {
+    let cut = |x: usize| {
+        let block = pair_grid(extent(nv, x)).widest();
+        let out = at[x].tier != Tier::Memory && at[x].panel_rows < block;
+        out.then_some((LABELS[x], at[x].panel_rows, block))
+    };
+    (0..3).filter_map(cut).collect()
 }
 
 /// The store requests of the blocks that are not empty, each with its index in

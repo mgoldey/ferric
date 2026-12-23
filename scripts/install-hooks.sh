@@ -113,14 +113,15 @@ fi
 #
 # The soft pytest step is skipped in lint for the same reason, and more so:
 # it cannot block a push (it is advisory), CI runs the same binding suite
-# ("pytest -- Python bindings, with coverage"), and locally it took 34-55 min
+# (python-shard) and blocks on it, and locally it took 34-55 min
 # on a loaded box (2026-10-29) while holding target/release/libferric.so open,
 # so no rebuild in that worktree could start until it finished.
 #
 # Escalate with CI_GATE_TIER (or set the CI_GATE_* knobs directly):
 #   lint  (default)  fmt + clippy + complexity + rustdoc, no tests
-#   fast             lint + cargo tests (slowest binaries deferred) + pytest
-#   full             everything, including workspace-wide clippy
+#   fast             lint + cargo tests of the changed crates and their
+#                    dependents (slowest binaries deferred) + pytest
+#   full             everything: all tests and clippy, workspace-wide
 # ---- refuse to gate a tree that is not what is being pushed -------------
 # Compare each pushed ref's LOCAL SHA against this worktree's HEAD. A match
 # means the gate is about to check the right code. A mismatch means it is
@@ -169,7 +170,7 @@ CI_GATE_TIER="${CI_GATE_TIER:-lint}"
 case "$CI_GATE_TIER" in
     lint) export CI_GATE_SKIP_TESTS=1; export CI_GATE_SKIP_PYTEST=1; export CI_GATE_FAST=1 ;;
     fast) export CI_GATE_FAST=1 ;;
-    full) export CI_GATE_FAST=0 ;;  # ci-gate.sh reads CI_GATE_TIER=full for clippy
+    full) export CI_GATE_FAST=0; export CI_GATE_TIER ;;  # full: tests and clippy scopes too
     *)
         echo "pre-push hook: unknown CI_GATE_TIER='$CI_GATE_TIER'" >&2
         echo "               expected one of: lint, fast, full" >&2
@@ -183,7 +184,7 @@ if [[ "$CI_GATE_TIER" == "lint" ]]; then
     echo "          Tests (cargo test AND pytest) are NOT run here -- CI runs them." >&2
     echo "          This tier runs clippy (changed crates)/complexity/rustdoc, which CI is slowest to report." >&2
 fi
-echo "          Escalate:  CI_GATE_TIER=fast git push   (lint + most tests + pytest)" >&2
+echo "          Escalate:  CI_GATE_TIER=fast git push   (lint + tests of changed crates and dependents + pytest)" >&2
 echo "                     CI_GATE_TIER=full git push   (everything)" >&2
 echo "          Skip once: git push --no-verify         (only if you mean it)" >&2
 "$GATE_SCRIPT"

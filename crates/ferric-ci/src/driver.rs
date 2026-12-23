@@ -170,6 +170,7 @@ pub fn casci_config_of(cas: &CasScfConfig) -> CasCiConfig {
         max_subspace: cas.ci_max_subspace,
         max_iter: cas.ci_max_iter,
         memory_budget_bytes: cas.memory_budget_bytes,
+        held_bytes: 0,
         compute_rdms: false,
     }
 }
@@ -365,6 +366,7 @@ mod tests {
                 max_subspace: 30,
                 max_iter: 77,
                 memory_budget_bytes: Some(1 << 30),
+                held_bytes: 0,
                 compute_rdms: false,
             }
         );

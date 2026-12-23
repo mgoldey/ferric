@@ -100,11 +100,11 @@ of the 108 union directions are dropped).
 
 ## The construction in the code {#cabs-construction-code}
 
-`ferric-mp2/src/f12.rs::build_cabs` forms the union with `union_basis_sets`:
+`ferric-mp2/src/f12.rs::build_cabs` forms the union with `PreparedBasis::union`:
 per element, the orbital shells and then the auxiliary shells. The union
 functions are therefore atom-major and interleaved. On each atom the orbital
 functions come first and that atom's auxiliary functions follow, so neither
-set is contiguous in the union. A provenance mask (`union_obs_mask`) splits
+set is contiguous in the union. The provenance mask it also returns splits
 the union indices into the orbital set $O$ and the auxiliary set $a$, and the
 overlap blocks are taken in that partition.
 

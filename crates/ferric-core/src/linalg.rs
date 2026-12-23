@@ -60,7 +60,7 @@ use std::os::raw::{c_char, c_int};
 
 use crate::error::FerricError;
 use crate::exec::Exec;
-use ndarray::{Array2, ArrayView2, ArrayViewMut2, Axis};
+use ndarray::{Array2, ArrayBase, ArrayView2, ArrayViewMut2, Axis, Data, DataMut, Ix2};
 
 /// Which triangle of the (symmetric) input holds the data. Mirrors
 /// `ndarray_linalg::UPLO` so call sites read the same.
@@ -293,6 +293,63 @@ pub fn eigvalsh_dc(a: &Array2<f64>, uplo: Uplo) -> Result<Vec<f64>, FerricError>
 /// same on any number of threads.
 pub const PAR_GEMM_COL_BLOCK: usize = 128;
 
+/// Strides under which `ndarray` hands an `m × n` view to BLAS, for a view of
+/// one row or one column, or `None` for any other shape.
+fn blas_strides((m, n): (usize, usize), strides: &[isize]) -> Option<(usize, usize)> {
+    match (m, n) {
+        (_, 1) if m > 1 => usize::try_from(strides[0]).ok().map(|s| (s, 1)),
+        (1, _) if n > 1 => match strides[1] {
+            1 => Some((n, 1)),
+            s => usize::try_from(s).ok().map(|s| (1, s)),
+        },
+        (1, 1) => Some((1, 1)),
+        _ => None,
+    }
+    .filter(|&(s0, s1)| s0 > 0 && s1 > 0)
+}
+
+/// `c = alpha · a · b + beta · c` through BLAS, whatever the views were cut
+/// from.
+///
+/// `ndarray` gives an axis cut down to one element the stride 0, and
+/// [`general_mat_mul`](ndarray::linalg::general_mat_mul) does not hand such a
+/// view to BLAS: the product runs in `matrixmultiply`, which packs a copy of
+/// `b` on the heap (uncharged, as large as `b`) and rounds differently from
+/// the same product on a view that was not cut. The stride of an axis of one
+/// element is never used, so this sets it to one BLAS takes.
+pub fn gemm<A, B, C>(
+    alpha: f64,
+    a: &ArrayBase<A, Ix2>,
+    b: &ArrayBase<B, Ix2>,
+    beta: f64,
+    c: &mut ArrayBase<C, Ix2>,
+) where
+    A: Data<Elem = f64>,
+    B: Data<Elem = f64>,
+    C: DataMut<Elem = f64>,
+{
+    use ndarray::ShapeBuilder;
+    fn cut<S: Data<Elem = f64>>(x: &ArrayBase<S, Ix2>) -> ArrayView2<'_, f64> {
+        match blas_strides(x.dim(), x.strides()) {
+            // SAFETY: the elements of `x`, borrowed as long as `x` is: only the
+            // stride of an axis of one element can differ.
+            Some(s) => unsafe { ArrayView2::from_shape_ptr(x.dim().strides(s), x.as_ptr()) },
+            None => x.view(),
+        }
+    }
+    let (a, b) = (cut(a), cut(b));
+    let dim = c.dim();
+    match blas_strides(dim, c.strides()) {
+        Some(s) => {
+            // SAFETY: as above, and `c` is borrowed mutably for the call.
+            let mut c =
+                unsafe { ndarray::ArrayViewMut2::from_shape_ptr(dim.strides(s), c.as_mut_ptr()) };
+            ndarray::linalg::general_mat_mul(alpha, &a, &b, beta, &mut c);
+        }
+        None => ndarray::linalg::general_mat_mul(alpha, &a, &b, beta, c),
+    }
+}
+
 /// `c = alpha · a · b + beta · c`, with `c` (and `b`) split into fixed-width
 /// column blocks computed in place, in parallel on the rayon pool, one
 /// single-threaded BLAS GEMM per block (no temporary beyond BLAS's own).
@@ -325,17 +382,36 @@ pub fn par_gemm_into(
     a: &ArrayView2<'_, f64>,
     b: &ArrayView2<'_, f64>,
     beta: f64,
-    mut c: ndarray::ArrayViewMut2<'_, f64>,
+    c: ndarray::ArrayViewMut2<'_, f64>,
 ) {
     assert_eq!(a.ncols(), b.nrows(), "par_gemm: inner dimensions differ");
     assert_eq!(c.dim(), (a.nrows(), b.ncols()), "par_gemm: output shape");
+    par_columns(b, c, PAR_GEMM_COL_BLOCK, |bb, mut cb| {
+        gemm(alpha, a, &bb, beta, &mut cb)
+    });
+}
+
+/// Call `f(b_block, c_block)` for every block of `block` columns (counted from
+/// column 0) of `b` and `c`, as [`Exec`](crate::exec::Exec) tiles: the column
+/// fan-out of [`par_gemm`], for a caller that also blocks its rows.
+///
+/// # Panics
+/// If `b` and `c` have different column counts.
+pub fn par_columns(
+    b: &ArrayView2<'_, f64>,
+    mut c: ndarray::ArrayViewMut2<'_, f64>,
+    block: usize,
+    f: impl Fn(ArrayView2<'_, f64>, ndarray::ArrayViewMut2<'_, f64>) + Sync + Send,
+) {
+    assert_eq!(b.ncols(), c.ncols(), "par_columns: column counts differ");
+    let block = block.max(1);
     let blocks: Vec<_> = c
-        .axis_chunks_iter_mut(Axis(1), PAR_GEMM_COL_BLOCK)
-        .zip(b.axis_chunks_iter(Axis(1), PAR_GEMM_COL_BLOCK))
+        .axis_chunks_iter_mut(Axis(1), block)
+        .zip(b.axis_chunks_iter(Axis(1), block))
         .collect();
-    Exec::until_migrated().tiles_into(blocks, |(mut cb, bb)| {
+    Exec::until_migrated().tiles_into(blocks, |(cb, bb)| {
         par_gemm_probe::record();
-        ndarray::linalg::general_mat_mul(alpha, a, &bb, beta, &mut cb)
+        f(bb, cb)
     });
 }
 
@@ -770,6 +846,51 @@ pub fn max_or_nan(a: f64, b: f64) -> f64 {
 /// deviations that a tolerance test reads.
 pub fn max_abs_or_nan<'a>(values: impl IntoIterator<Item = &'a f64>) -> f64 {
     values.into_iter().fold(0.0, |m, v| max_or_nan(m, v.abs()))
+}
+
+#[cfg(test)]
+mod gemm_tests {
+    use super::*;
+    use ndarray::{s, ShapeBuilder};
+
+    /// One row or one column cut from a larger array has the bits of the same
+    /// row or column on its own, in either memory order.
+    #[test]
+    fn a_cut_row_or_column_has_the_bits_of_a_whole_one() {
+        let mat = |m: usize, n: usize, seed: f64, by_cols: bool| {
+            Array2::from_shape_fn((m, n).set_f(by_cols), |(i, j)| {
+                ((i * 37 + j * 11) as f64 * 0.731 + seed).sin()
+            })
+        };
+        let k = 70;
+        for (m, n) in [(1, 45), (45, 1), (1, 1)] {
+            for by_cols in [false, true] {
+                let a = mat(m + 3, k, 0.3, by_cols);
+                let b = mat(k, n + 3, 1.1, by_cols);
+                let (av, bv) = (a.slice(s![1..=m, ..]), b.slice(s![.., 2..n + 2]));
+                let (ao, bo) = (av.to_owned(), bv.to_owned());
+                let mut whole = mat(m, n, 2.0, false);
+                let mut wide = mat(m + 2, n + 2, 9.0, by_cols);
+                wide.slice_mut(s![1..=m, 1..=n]).assign(&whole);
+                let around = wide.clone();
+                gemm(0.5, &ao.view(), &bo.view(), 2.0, &mut whole.view_mut());
+                gemm(0.5, &av, &bv, 2.0, &mut wide.slice_mut(s![1..=m, 1..=n]));
+                let plain = &around.slice(s![1..=m, 1..=n]) * 2.0 + ao.dot(&bo) * 0.5;
+                assert!((&whole - &plain).iter().all(|d| d.abs() < 1e-13));
+                let got = wide.slice(s![1..=m, 1..=n]).to_owned();
+                if by_cols {
+                    // BLAS may take the transposes for a column-major output.
+                    assert!((&got - &whole).iter().all(|d| d.abs() < 1e-13));
+                } else {
+                    assert!(got == whole, "{m}x{n}");
+                }
+                // Nothing beside the block is written.
+                wide.slice_mut(s![1..=m, 1..=n])
+                    .assign(&around.slice(s![1..=m, 1..=n]));
+                assert!(wide == around, "{m}x{n}: wrote outside the output");
+            }
+        }
+    }
 }
 
 #[cfg(test)]

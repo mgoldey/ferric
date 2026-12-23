@@ -28,6 +28,8 @@ pub mod lccd_cepa0;
 pub mod lmp2_amplitude;
 /// Model certificate carried by every amplitude-threshold LMP2 result.
 pub mod lmp2_certificate;
+/// Hylleraas mask certificate: an interval on the amplitude-mask error.
+pub mod lmp2_mask_certificate;
 /// The one early memory check of every local (amplitude-threshold) method.
 pub mod local_memory;
 pub mod local_operators;
@@ -54,7 +56,10 @@ pub mod cpks_polar;
 /// Generic MP2-based double-hybrid DFT (B2PLYP, DSD-PBEP86).
 pub mod double_hybrid;
 /// F12 explicitly-correlated MP2 with CABS singles.
+pub mod exact_mo;
 pub mod f12;
+pub mod f12_memory;
+pub mod f12_mp2;
 /// Finite-field static polarizability from MP2 energy derivatives.
 pub mod ff_polar;
 /// RI-MP2 nuclear gradient via Z-vector response.

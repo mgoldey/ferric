@@ -168,19 +168,21 @@
 //! pair `a<=b`, which runs its `c = b..nv` triples serially, their raw-`W`
 //! GEMMs batched `nc` values of `c` at a time (`raw_w_batch`: M or N grows to
 //! `nc·2·no`, `nc·no²` or `nc·no`, the contraction length and every element's
-//! dot product stay those of the per-`c` GEMMs, so `nc` never moves a bit).
-//! `nc` is the widest that keeps `min(jobs, MIN_BAND_JOBS)` jobs in the band
-//! and the job's raw blocks within `RAW_BATCH_BYTES` (`job_shape`), so the
-//! per-triple fold reads them from cache; the reduction is the
-//! spin-orbital sibling's chunk-then-collect-then-serial-fold idiom: band
-//! and `nc` are pure functions of `(no, nv)` and the byte budget (never
+//! dot product stay those of the per-`c` GEMMs). `nc` is a function of the shape
+//! ([`t_c_batch_width`]) that keeps the job's raw blocks within `RAW_BATCH_BYTES`,
+//! so the per-triple fold reads them from cache; a batch is a block of the grid of
+//! `c`, and `ovvv` panels hold whole batches, so the budget moves no GEMM while it
+//! holds one batch (below that the batch is halved, and recorded). The
+//! reduction is the spin-orbital sibling's chunk-then-collect-then-serial-fold
+//! idiom: the band is a pure function of `(no, nv)` and the byte budget (never
 //! `rayon::current_num_threads()`), every GEMM runs on one BLAS thread, and job
 //! partials are folded serially in ascending `(a,b)` order, so the result is
 //! bit-identical at any thread count (asserted by
 //! `thread_count_bit_identical_h2o_ccpvdz` below).
 
-use super::ccsd_closed_shell::aux_store;
+use super::ccsd_closed_shell::{aux_store, ladder_budget_bytes, plan_numeric_choice};
 use super::{CcConfig, CcResult};
+use ferric_core::linalg::gemm;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -192,10 +194,10 @@ use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
+use ferric_tensors::grid::Grid;
 use ferric_tensors::store::decide_tier_dependent;
 use ferric_tensors::store::{storage_policy, PanelStore, Panels, Residency, StoragePolicy, Tier};
 use ferric_tensors::Tensor;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, Array3, Array4, ArrayView2, ArrayView3, ShapeBuilder};
 
 #[cfg(test)]
@@ -299,10 +301,8 @@ fn small_block_bytes(no: usize, nv: usize) -> usize {
         .saturating_mul(8)
 }
 
-/// `(a,b)` jobs a band keeps in flight before the `c` batch may widen: the
-/// batch only grows while the band still holds this many jobs (or every
-/// job), so wider GEMMs never cost the rayon band its parallelism. A fixed
-/// count, not the thread count, so the decomposition stays deterministic.
+/// `(a,b)` jobs kept in flight before an `ovvv` panel on disk may widen. A fixed
+/// count, not the thread count, so the panels stay deterministic.
 const MIN_BAND_JOBS: usize = 64;
 
 /// Bytes of raw `W` blocks one job keeps between its batched GEMMs and the
@@ -311,25 +311,26 @@ const MIN_BAND_JOBS: usize = 64;
 /// reads them from DRAM, which cost more than the wider GEMMs saved. On
 /// benzene/cc-pVDZ (no=15, nv=93, 2 threads) the triples loop took 18.5 s at
 /// nc=1, 15.7 s at nc=4 and 8, 16.4 s at nc=16 and 23.0 s at nc=nv. A fixed
-/// constant, so `nc` stays a function of shape and budget.
+/// constant, so `nc` stays a function of the shape.
 const RAW_BATCH_BYTES: usize = 2 << 20;
 
-/// The widest `c` batch whose raw blocks fit [`RAW_BATCH_BYTES`] (at least 1).
-fn cache_c_batch(no: usize) -> usize {
-    (RAW_BATCH_BYTES / (12 * no.pow(3) * 8).max(1)).max(1)
+/// The widest `c` batch: the timings of [`RAW_BATCH_BYTES`] are flat from 4 to 8,
+/// and panels of `ovvv` hold whole batches.
+const C_BATCH_MAX: usize = 8;
+
+/// `c` values per batched raw-`W` GEMM: as many as [`RAW_BATCH_BYTES`] holds, 1
+/// to [`C_BATCH_MAX`]. A batch is a block of the grid of `c` counted from zero
+/// (cut at `c = b`) and a function of the shape alone, so every GEMM is the same
+/// at every memory budget that holds one batch ([`CsTPlan::c_batch`] below that).
+pub fn t_c_batch_width(no: usize, nv: usize) -> usize {
+    (RAW_BATCH_BYTES / (12 * no.pow(3) * 8).max(1))
+        .clamp(1, C_BATCH_MAX)
+        .min(nv.max(1))
 }
 
-/// `(c batch width, band width in jobs)` from a band byte budget: the widest
-/// `nc` (up to `nv` and [`cache_c_batch`]) at which a band of
-/// `min(jobs, MIN_BAND_JOBS)` jobs fits, then as many jobs at that `nc` as
-/// fit, floored at 1. A function of `(no, nv, band budget)` only.
-fn job_shape(no: usize, nv: usize, band_budget_bytes: usize) -> (usize, usize) {
-    let keep = (nv * (nv + 1) / 2).clamp(1, MIN_BAND_JOBS);
-    let nc = ferric_core::memory::plan::widest_fitting(nv.min(cache_c_batch(no)), |nc| {
-        peak_job_bytes(no, nv, nc).saturating_mul(keep) <= band_budget_bytes
-    });
-    let per_job = peak_job_bytes(no, nv, nc).max(1);
-    (nc, (band_budget_bytes / per_job).max(1))
+/// The jobs of `job` bytes a band byte budget holds, floored at 1.
+fn band_jobs(job: usize, band_budget_bytes: usize) -> usize {
+    (band_budget_bytes / job.max(1)).max(1)
 }
 
 /// The band budget of the UNPOOLED path: half of what is left after the
@@ -346,44 +347,39 @@ fn unpooled_band_budget(held: usize, budget_bytes: usize) -> usize {
 /// composition is named rather than open-coded.
 pub fn t_band_width(no: usize, nv: usize, budget_bytes: usize) -> usize {
     let held = precomputed_block_bytes(no, nv);
-    job_shape(no, nv, unpooled_band_budget(held, budget_bytes)).1
+    let job = t_per_job_bytes(no, nv);
+    band_jobs(job, unpooled_band_budget(held, budget_bytes))
 }
 
-/// The `c` batch width of the raw-`W` GEMMs on the UNBUDGETED path (see
-/// [`t_band_width`]).
-pub fn t_c_batch_width(no: usize, nv: usize, budget_bytes: usize) -> usize {
-    let held = precomputed_block_bytes(no, nv);
-    job_shape(no, nv, unpooled_band_budget(held, budget_bytes)).0
-}
-
-/// `(c batch width, band width)` [`ccsd_t_closed_shell`] will use RIGHT NOW,
+/// The band width [`ccsd_t_closed_shell`] will use RIGHT NOW, for jobs of `job` bytes,
 /// given the process-global pool's current state -- the exact expression the
 /// driver evaluates. Spatial analogue of `ccsd_t::t_band_width_now`; see that
 /// function for why the pooled branch reads the LEDGER and never live RSS,
 /// and why the driver calls this instead of inlining it.
-fn t_job_shape_now(no: usize, nv: usize, held: usize, budget_bytes: usize) -> (usize, usize) {
+fn t_band_now(job: usize, held: usize, budget_bytes: usize) -> usize {
     match ferric_core::memory::pool::global_available_bytes() {
-        Some(free) => job_shape(no, nv, free),
-        None => job_shape(no, nv, unpooled_band_budget(held, budget_bytes)),
+        Some(free) => band_jobs(job, free),
+        None => band_jobs(job, unpooled_band_budget(held, budget_bytes)),
     }
 }
 
 /// The band width [`ccsd_t_closed_shell`] will use RIGHT NOW with `ovvv` in
-/// memory (see `t_job_shape_now`).
+/// memory (see `t_band_now`).
 pub fn t_band_width_now(no: usize, nv: usize, budget_bytes: usize) -> usize {
-    t_job_shape_now(no, nv, precomputed_block_bytes(no, nv), budget_bytes).1
+    let held = precomputed_block_bytes(no, nv);
+    t_band_now(t_per_job_bytes(no, nv), held, budget_bytes)
 }
 
 /// The floor [`ccsd_t_closed_shell`] charges before it allocates: the
-/// precomputed blocks and one job at `c` batch width 1.
+/// precomputed blocks and one job.
 pub fn t_floor_bytes(no: usize, nv: usize) -> usize {
-    precomputed_block_bytes(no, nv).saturating_add(peak_job_bytes(no, nv, 1))
+    precomputed_block_bytes(no, nv).saturating_add(t_per_job_bytes(no, nv))
 }
 
-/// Bytes one in-flight `(a,b)` job's working set holds at `c` batch width 1
-/// (the narrowest; [`t_c_batch_width`] gives the width a run uses).
+/// Bytes one in-flight `(a,b)` job's working set holds at its `c` batch
+/// ([`t_c_batch_width`]).
 pub fn t_per_job_bytes(no: usize, nv: usize) -> usize {
-    peak_job_bytes(no, nv, 1)
+    peak_job_bytes(no, nv, t_c_batch_width(no, nv))
 }
 
 /// The sizes a closed-shell (T) run is planned from.
@@ -410,22 +406,63 @@ pub struct CsTPlan {
     pub plan: MemoryPlan,
     /// Peak bytes of the setup, before the chemist blocks exist.
     pub setup_bytes: usize,
+    /// `c` values per batched GEMM: [`t_c_batch_width`], or a half of it where
+    /// the budget does not hold a job and three panels of a whole batch.
+    pub c_batch: usize,
+}
+
+/// The `c` batch of a run: the widest of [`t_c_batch_width`] and its halves whose
+/// job and three panels of `ovvv` fit with the tensor recomputed, the tier with
+/// the most beside it, or 1. So the disk and the recompute tier run the same
+/// GEMMs at every budget. Under `storage = "memory"`, the whole tensor instead.
+fn c_batch_within(shape: CsTShape, policy: StoragePolicy, budget_bytes: usize) -> usize {
+    let CsTShape { no, nv, naux, .. } = shape;
+    let row = no.saturating_mul(nv).saturating_mul(nv);
+    let small = small_block_bytes(no, nv);
+    let kept = kept_factor_elems(no, nv, naux).saturating_mul(F64_BYTES);
+    let setup = naux
+        .saturating_mul(setup_width(no, nv))
+        .saturating_mul(F64_BYTES);
+    let fits = |nc: &usize| {
+        let loop_bytes = small.saturating_add(peak_job_bytes(no, nv, *nc));
+        let (rows, loop_bytes) = match policy {
+            StoragePolicy::Memory => (nv, loop_bytes),
+            _ => (
+                nc.saturating_mul(3).min(nv),
+                loop_bytes.saturating_add(kept),
+            ),
+        };
+        let panels = row.saturating_mul(rows).saturating_mul(F64_BYTES);
+        panels.saturating_add(loop_bytes.max(setup)) <= budget_bytes
+    };
+    Grid::new(nv, t_c_batch_width(no, nv))
+        .down_to(1)
+        .map(|g| g.whole(1))
+        .find(fits)
+        .unwrap_or(1)
+}
+
+/// Pairs of the blocks `B_ov`, `B_oo` and `B_vv`.
+fn setup_width(no: usize, nv: usize) -> usize {
+    no.saturating_mul(no.saturating_add(nv))
+        .saturating_add(nv.saturating_mul(nv))
 }
 
 /// Rows per panel when `ovvv` is out of memory: a third of what the loop's
 /// other tensors and a band of [`MIN_BAND_JOBS`] jobs leave (the band never
 /// takes more than half of it). `B_ov` and `B_vv`, which only the recompute
-/// tier keeps, always count, so every tier uses the same height.
-fn t_panel_rows(shape: CsTShape, budget_bytes: usize) -> usize {
+/// tier keeps, always count, so every tier uses the same height. Whole `c`
+/// batches of `c_batch`, at least one.
+fn t_panel_rows(shape: CsTShape, c_batch: usize, budget_bytes: usize) -> usize {
     let CsTShape { no, nv, naux, .. } = shape;
-    let job = peak_job_bytes(no, nv, 1);
+    let job = peak_job_bytes(no, nv, c_batch);
     let spare = budget_bytes
         .saturating_sub(small_block_bytes(no, nv))
         .saturating_sub(job)
         .saturating_sub(kept_factor_elems(no, nv, naux).saturating_mul(F64_BYTES));
     let band = job.saturating_mul(MIN_BAND_JOBS - 1).min(spare / 2);
     let three_rows = 3 * F64_BYTES * no * nv * nv;
-    ((spare - band) / three_rows.max(1)).clamp(1, nv.max(1))
+    Grid::new(nv, c_batch).whole((spare - band) / three_rows.max(1))
 }
 
 /// f64 of `B_ov` and `B_vv`, which a recomputed `ovvv` is rebuilt from.
@@ -443,21 +480,29 @@ pub fn t_ovvv_panel_reads(panels: usize) -> usize {
 
 /// Decide where `ovvv` and the AO tensor live under `budget_bytes` and the
 /// storage policy. Refuses only when three rows of `ovvv` do not fit beside
-/// the blocks that stay and one job.
+/// the blocks that stay and one job of a single `c`.
 ///
 /// The setup (AO tensor and dressed blocks) never refuses: the CCSD run whose
 /// amplitudes come in built the same blocks under its own plan. When it is
 /// over the budget even so, its AO tensor is recomputed a few rows at a time.
 pub fn cs_t_plan(shape: CsTShape, budget_bytes: usize) -> Result<CsTPlan, FerricError> {
+    let c_batch = c_batch_within(shape, storage_policy()?, budget_bytes);
+    cs_t_plan_at(shape, c_batch, budget_bytes)
+}
+
+/// [`cs_t_plan`] in batches of `c_batch`.
+fn cs_t_plan_at(
+    shape: CsTShape,
+    c_batch: usize,
+    budget_bytes: usize,
+) -> Result<CsTPlan, FerricError> {
     let CsTShape { no, nv, nbas, naux } = shape;
     let policy = storage_policy()?;
-    let rows = t_panel_rows(shape, budget_bytes);
+    let rows = t_panel_rows(shape, c_batch, budget_bytes);
     let row = no.saturating_mul(nv).saturating_mul(nv);
     let small = small_block_bytes(no, nv) / F64_BYTES;
-    let job = peak_job_bytes(no, nv, 1) / F64_BYTES;
-    let width = no
-        .saturating_mul(no.saturating_add(nv))
-        .saturating_add(nv.saturating_mul(nv));
+    let job = peak_job_bytes(no, nv, c_batch) / F64_BYTES;
+    let width = setup_width(no, nv);
     let label = format!("closed-shell CCSD(T) (no={no}, nv={nv} spatial)");
     let plan_for = |tiers: &[Tier]| {
         let tier = tiers.first().copied().unwrap_or(Tier::Memory);
@@ -528,7 +573,33 @@ pub fn cs_t_plan(shape: CsTShape, budget_bytes: usize) -> Result<CsTPlan, Ferric
         ao,
         plan,
         setup_bytes: setup.peak_bytes(),
+        c_batch,
     })
+}
+
+/// [`cs_t_plan`] in `live` bytes, with the `c` batch it runs in recorded.
+fn cs_t_run_plan(
+    shape: CsTShape,
+    explicit: Option<usize>,
+    live: usize,
+) -> Result<CsTPlan, FerricError> {
+    let whole = t_c_batch_width(shape.no, shape.nv);
+    plan_numeric_choice(
+        "ccsd-t-c-batch",
+        explicit,
+        live,
+        &|p: Option<&CsTPlan>, bytes| match p {
+            Some(p) => cs_t_plan_at(shape, p.c_batch, bytes),
+            None => cs_t_plan(shape, bytes),
+        },
+        &|p| {
+            let small = p.c_batch < whole;
+            (
+                format!("triples in batches of {} c", p.c_batch),
+                small.then(|| format!("it does not hold a batch of {whole}")),
+            )
+        },
+    )
 }
 
 /// Aux rows of the AO tensor built at a time when the setup is over the
@@ -731,8 +802,8 @@ struct KernelInputs<'a> {
 /// | 2: `(b,c,a)`, `(c,b,a)` | M | N over `t2l` / M |
 ///
 /// Every GEMM keeps its contraction length (`nv` or `no`) and its operands'
-/// values; only M or N grows, so each element is the same dot product as the
-/// per-`c` GEMM it replaces (pinned: `c_batched_kernel_is_bit_identical_to_the_per_c_kernel`).
+/// values; only M or N grows, so each element is the same dot product as in the
+/// per-`c` GEMM it replaces (on OpenBLAS's Haswell kernel bit for bit: `c_batched_kernel_is_bit_identical_to_the_per_c_kernel`).
 struct RawBlocks {
     /// Stacked term-1 left operand of pair 0, `(2·no, nv)`, fixed per job.
     a0: Array2<f64>,
@@ -813,7 +884,7 @@ fn raw_w_batch(
         // Pair 0: (a,b,c) and (b,a,c), N over c.
         let bmat = view2(&t2d[c0 * o2..], (nv, nc * o2), (nv * o2, 1));
         let mut out = view2_mut(&mut sc.t1_0[..2 * blk], (2 * no, nc * o2));
-        general_mat_mul(1.0, &sc.a0, &bmat, 0.0, &mut out);
+        gemm(1.0, &sc.a0, &bmat, 0.0, &mut out);
         // Pairs 1 and 2: (x,c,z),(c,x,z) with (x, z) = (a, b) and (b, a), M over c.
         for (q, (x, z)) in [(a, b), (b, a)].into_iter().enumerate() {
             for cc in 0..nc {
@@ -831,7 +902,7 @@ fn raw_w_batch(
             let amat = view2(&sc.a12[..nc * 2 * no * nv], (nc * 2 * no, nv), (nv, 1));
             let bmat = view2(&t2x[z * nv * o2..], (nv, o2), (o2, 1));
             let mut out = view2_mut(&mut sc.t1_12[q][..2 * blk], (nc * 2 * no, o2));
-            general_mat_mul(1.0, &amat, &bmat, 0.0, &mut out);
+            gemm(1.0, &amat, &bmat, 0.0, &mut out);
         }
     });
 
@@ -849,7 +920,7 @@ fn raw_w_batch(
             let amat = view2(&vooo[x * o3..], (o2, no), (no, 1));
             let bmat = view2(data, (no, nc * no), strides);
             let mut out = view2_mut(&mut sc.t2_n[q][..blk], (o2, nc * no));
-            general_mat_mul(-1.0, &amat, &bmat, 0.0, &mut out);
+            gemm(-1.0, &amat, &bmat, 0.0, &mut out);
         }
         // M-batched: vooo[c] ((c, ij), l) times t2x[y, z]ᵀ (l, k).
         //   (1,1): (y, z) = (a, b); (2,1): (y, z) = (b, a).
@@ -857,7 +928,7 @@ fn raw_w_batch(
             let amat = view2(&vooo[c0 * o3..], (nc * o2, no), (no, 1));
             let bmat = view2(&t2x[(y * nv + z) * o2..], (no, no), (1, no));
             let mut out = view2_mut(&mut sc.t2_m[q][..blk], (nc * o2, no));
-            general_mat_mul(-1.0, &amat, &bmat, 0.0, &mut out);
+            gemm(-1.0, &amat, &bmat, 0.0, &mut out);
         }
     });
 }
@@ -1044,7 +1115,8 @@ fn pair_job_energy(
     let mut sum = sum;
     let mut c0 = b.max(cs.start);
     while c0 < cs.end {
-        let nc = k.nc.min(cs.end - c0);
+        // To the end of the block of `nc` that `c0` is in.
+        let nc = (k.nc - c0 % k.nc).min(cs.end - c0);
         raw_w_batch(k, &mut raw, (a, b), c0, nc);
         for cc in 0..nc {
             let c = c0 + cc;
@@ -1112,15 +1184,45 @@ impl TripleIntegrals {
     }
 }
 
-/// Charge a band of `chunk_len` (a,b) jobs of `peak_job` bytes each, narrowed
-/// to what the pool still holds, at least one job.
-fn reserve_band(
+/// Refuse spin-orbital amplitudes: `t1` is `[no, nv]` and `t2` `[no, no, nv, nv]`
+/// here, and a mis-shaped tensor would give a wrong number.
+fn check_spatial_amplitudes(
+    t1: &Array2<f64>,
+    t2: &Array4<f64>,
+    (no, nv): (usize, usize),
+) -> Result<(), FerricError> {
+    if t1.shape() == [no, nv] && t2.shape() == [no, no, nv, nv] {
+        return Ok(());
+    }
+    Err(FerricError::General(format!(
+        "closed-shell CCSD(T) expects SPATIAL amplitudes t1{:?} t2{:?}, got t1{:?} t2{:?} \
+         — pass the ccsd_closed_shell result, not the spin-orbital ccsd one",
+        [no, nv],
+        [no, no, nv, nv],
+        t1.shape(),
+        t2.shape()
+    )))
+}
+
+/// `e_i + e_j + e_k` over every occupied triple, `k` fastest.
+fn occupied_sums(eo: &[f64]) -> Vec<f64> {
+    let mut out = Vec::with_capacity(eo.len().pow(3));
+    for ei in eo {
+        for ej in eo {
+            out.extend(eo.iter().map(|ek| ei + ej + ek));
+        }
+    }
+    out
+}
+
+/// The band of `chunk_len` jobs of `peak_job` bytes each, with its pool charge.
+/// Soft: a pool that cannot hold it narrows the band, down to one job, and
+/// never refuses.
+fn charge_band(
     chunk_len: usize,
-    no: usize,
     peak_job: usize,
+    no: usize,
 ) -> (usize, ferric_core::memory::pool::Reservation) {
-    // SOFT charge: narrowing the band is a real fallback (the None branch
-    // below actually re-sizes and runs), so this must never refuse a job.
     match ferric_core::memory::pool::try_reserve_global(
         &format!("closed-shell CCSD(T) job band (width {chunk_len}, no={no})"),
         chunk_len.saturating_mul(peak_job),
@@ -1145,18 +1247,61 @@ fn reserve_band(
     }
 }
 
-/// `e_i + e_j + e_k` over every ordered occupied triple, `[i,j,k]`.
-fn occupied_sums(eo: &[f64]) -> Vec<f64> {
-    let no = eo.len();
-    let mut eijk = Vec::with_capacity(no * no * no);
-    for i in 0..no {
-        for j in 0..no {
-            for k in 0..no {
-                eijk.push(eo[i] + eo[j] + eo[k]);
-            }
+/// Bytes of the plan's resident reservations.
+fn plan_residents(plan: &MemoryPlan) -> usize {
+    plan.reservations()
+        .iter()
+        .filter(|r| r.lifetime == Lifetime::Resident)
+        .map(|r| r.bytes())
+        .sum()
+}
+
+/// A band of one job means the budget could not fund two, so the loop runs
+/// serially: say so, with what to raise.
+fn warn_serial_band(chunk_len: usize, jobs: usize, no: usize, remaining: usize) {
+    if chunk_len != 1 || jobs <= 1 {
+        return;
+    }
+    eprintln!(
+        "ccsd_t_closed_shell: memory budget floors the triple band at 1 (no={no}, {jobs} (a,b) \
+         jobs, {:.2} GiB remaining after precomputed blocks) — the (T) triples loop will run \
+         effectively serially. Raise the memory budget to widen the band.",
+        remaining as f64 / (1024.0 * 1024.0 * 1024.0),
+    );
+}
+
+/// Add one panel triple's part of every `(a, b)` job to `partials` (the
+/// lexicographic order of [`virtual_pairs`]), `chunk_len` jobs at a time.
+fn panel_triple_partials(
+    kin: &KernelInputs<'_>,
+    [ra, rb, rc]: [std::ops::Range<usize>; 3],
+    chunk_len: usize,
+    partials: &mut [f64],
+) {
+    let nv = kin.nv;
+    // `(a, b)` is entry `first_of(a) + b - a`.
+    let first_of = |a: usize| a * nv - a * a.saturating_sub(1) / 2;
+    let todo: Vec<(usize, usize)> = ra
+        .flat_map(|a| (a.max(rb.start)..rb.end).map(move |b| (a, b)))
+        .collect();
+    for chunk in todo.chunks(chunk_len) {
+        // BLAS pinned to 1 EXPLICITLY: the kernel's GEMMs run inside this
+        // rayon region, and `opt_in_blas_threads`'s self-guard only fires
+        // when called FROM a worker — this wrap runs on the caller thread,
+        // so it would pass the user's `FERRIC_BLAS_THREADS` straight
+        // through. Mirrors the spin-orbital sibling in ccsd_t.rs.
+        let sums: Vec<f64> = with_blas_threads(1, || {
+            chunk
+                .par_iter()
+                .map(|&(a, b)| {
+                    pair_job_energy(kin, (a, b), rc.clone(), partials[first_of(a) + b - a])
+                })
+                .collect()
+        });
+        for (&(a, b), sum) in chunk.iter().zip(sums) {
+            partials[first_of(a) + b - a] = sum;
         }
     }
-    eijk
 }
 
 /// Compute the spin-adapted (closed-shell) CCSD(T) perturbative-triples
@@ -1184,23 +1329,13 @@ pub fn ccsd_t_closed_shell(
         FerricError::General("closed-shell CCSD(T) requires T1 amplitudes".into())
     })?;
 
+    crate::helpers::require_hf_reference(rhf, "closed-shell CCSD(T) (run solve_rhf)")?;
     let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
     let first_occ = cfg.frozen_core;
     let no = active_occ(nocc_total, first_occ)?;
     let nv = nmo - nocc_total;
 
-    // Reject spin-orbital amplitudes loudly rather than computing a wrong
-    // number from a mis-shaped tensor. (t1 is [no,nv], t2 is [no,no,nv,nv].)
-    if t1.shape() != [no, nv] || cc.t2.shape() != [no, no, nv, nv] {
-        return Err(FerricError::General(format!(
-            "closed-shell CCSD(T) expects SPATIAL amplitudes t1{:?} t2{:?}, got t1{:?} t2{:?} \
-             — pass the ccsd_closed_shell result, not the spin-orbital ccsd one",
-            [no, nv],
-            [no, no, nv, nv],
-            t1.shape(),
-            cc.t2.shape()
-        )));
-    }
+    check_spatial_amplitudes(t1, &cc.t2, (no, nv))?;
 
     // Fewer than 1 occupied or 1 virtual spatial orbital leaves no triple at
     // all. NOTE: unlike the spin-orbital path there is NO `no < 3` shortcut —
@@ -1217,10 +1352,7 @@ pub fn ccsd_t_closed_shell(
     // bounded separately and is not counted into this floor.
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes);
     let pool = ferric_core::memory::pool::global();
-    let ceiling = match &pool {
-        Some(p) => budget.min(p.available_bytes()),
-        None => budget,
-    };
+    let ceiling = ladder_budget_bytes(cfg.memory_budget_bytes, pool.as_ref());
     let shape = CsTShape {
         no,
         nv,
@@ -1232,7 +1364,8 @@ pub fn ccsd_t_closed_shell(
         ao,
         plan,
         setup_bytes,
-    } = cs_t_plan(shape, ceiling)?;
+        c_batch: nc,
+    } = cs_t_run_plan(shape, cfg.memory_budget_bytes, ceiling)?;
     // HARD charge, held to the end of the function, which is where the blocks
     // die: past the plan there is no smaller way to run.
     let _floor_charge = ferric_core::memory::pool::reserve_global(
@@ -1306,38 +1439,21 @@ pub fn ccsd_t_closed_shell(
     // narrow the band for no reason AND make the soft gate below unreachable
     // by construction (a width derived from `available/2` can never fail to
     // fit in `available`). See the spin-orbital sibling.
-    let held = plan
-        .reservations()
-        .iter()
-        .filter(|r| r.lifetime == Lifetime::Resident)
-        .map(|r| r.bytes())
-        .sum::<usize>()
-        .saturating_sub(peak_job_bytes(no, nv, 1));
+    let job = peak_job_bytes(no, nv, nc);
+    let held = plan_residents(&plan).saturating_sub(job);
     let remaining = budget.saturating_sub(held);
     // The None branch calls [`t_band_width`], not an inline copy -- see the
     // spin-orbital sibling for why the single implementation matters. The
     // width is capped at the job count: a wider band holds no more jobs, so
     // charging for it would reserve bytes nothing can use.
-    let (nc, chunk_len) = t_job_shape_now(no, nv, held, budget);
+    let chunk_len = t_band_now(job, held, budget);
     #[cfg(test)]
     let nc = TEST_NC.with(|c| c.get()).unwrap_or(nc);
     let chunk_len = chunk_len.min(jobs.len()).max(1);
     // One job's working set at the chosen `c` batch width.
     let peak_job = peak_job_bytes(no, nv, nc.max(1));
-    let (chunk_len, _band_charge) = reserve_band(chunk_len, no, peak_job);
-    // Same floored-band warning as the spin-orbital sibling: width 1 means the
-    // budget could not fund a two-job band, so the loop is effectively
-    // serial — actionable (raise [memory] budget_gb), not a hang.
-    if chunk_len == 1 && jobs.len() > 1 {
-        eprintln!(
-            "ccsd_t_closed_shell: memory budget floors the triple band at 1 \
-             (no={no}, {} (a,b) jobs, {:.2} GiB remaining after precomputed \
-             blocks) — the (T) triples loop will run effectively serially. \
-             Raise the memory budget to widen the band.",
-            jobs.len(),
-            remaining as f64 / (1024.0 * 1024.0 * 1024.0),
-        );
-    }
+    let (chunk_len, _band_charge) = charge_band(chunk_len, peak_job, no);
+    warn_serial_band(chunk_len, jobs.len(), no, remaining);
     let clock = KernelClock::new();
     let reader = || -> Result<Panels<'_>, FerricError> {
         match (&ovvv, &b_ov, &b_vv) {
@@ -1350,8 +1466,6 @@ pub fn ccsd_t_closed_shell(
     // One partial per job, carried across the panel triples, then folded in
     // ascending `(a,b)` order.
     let mut partials = vec![0.0f64; jobs.len()];
-    // `jobs` is lexicographic: `(a, b)` is entry `first_of(a) + b - a`.
-    let first_of = |a: usize| a * nv - a * a.saturating_sub(1) / 2;
     let tok = phases.begin("triples loop");
     for_each_panel_triple(&mut readers, |panels| {
         let range = |(r0, p): &(usize, ArrayView2<'_, f64>)| *r0..*r0 + p.nrows();
@@ -1370,27 +1484,7 @@ pub fn ccsd_t_closed_shell(
             nc,
             clock: &clock,
         };
-        let todo: Vec<(usize, usize)> = ra
-            .flat_map(|a| (a.max(rb.start)..rb.end).map(move |b| (a, b)))
-            .collect();
-        for chunk in todo.chunks(chunk_len) {
-            // BLAS pinned to 1 EXPLICITLY: the kernel's GEMMs run inside this
-            // rayon region, and `opt_in_blas_threads`'s self-guard only fires
-            // when called FROM a worker — this wrap runs on the caller thread,
-            // so it would pass the user's `FERRIC_BLAS_THREADS` straight
-            // through. Mirrors the spin-orbital sibling in ccsd_t.rs.
-            let sums: Vec<f64> = with_blas_threads(1, || {
-                chunk
-                    .par_iter()
-                    .map(|&(a, b)| {
-                        pair_job_energy(&kin, (a, b), rc.clone(), partials[first_of(a) + b - a])
-                    })
-                    .collect()
-            });
-            for (&(a, b), sum) in chunk.iter().zip(sums) {
-                partials[first_of(a) + b - a] = sum;
-            }
-        }
+        panel_triple_partials(&kin, [ra, rb, rc], chunk_len, &mut partials);
         Ok(())
     })?;
     let et = partials.iter().fold(0.0f64, |et, p| et + p);
@@ -1453,7 +1547,7 @@ mod tests {
                 .view_mut()
                 .into_shape_with_order((2 * no, no * no))
                 .expect("raw pair is contiguous");
-            general_mat_mul(1.0, &*a_stack, &t, 0.0, &mut r1);
+            gemm(1.0, &*a_stack, &t, 0.0, &mut r1);
         });
 
         clock.time(STEP_TERM2, || {
@@ -1468,7 +1562,7 @@ mod tests {
                     .index_axis_mut(ndarray::Axis(0), h)
                     .into_shape_with_order((no * no, no))
                     .expect("raw block is contiguous");
-                general_mat_mul(-1.0, &hm, &u.t(), 1.0, &mut r2);
+                gemm(-1.0, &hm, &u.t(), 1.0, &mut r2);
             }
         });
     }
@@ -1935,7 +2029,7 @@ mod tests {
                 for c in 0..nc {
                     for _ in 0..3 {
                         let bv = bbig.slice(s![.., c * no2..(c + 1) * no2]);
-                        general_mat_mul(1.0, &asmall, &bv, 0.0, &mut out);
+                        gemm(1.0, &asmall, &bv, 0.0, &mut out);
                     }
                 }
             };
@@ -1943,12 +2037,12 @@ mod tests {
             let new1 = |nc: usize| {
                 let mut o0 = Array2::<f64>::zeros((2 * no, nc * no2));
                 let bv = bbig.slice(s![.., ..nc * no2]);
-                general_mat_mul(1.0, &asmall, &bv, 0.0, &mut o0);
+                gemm(1.0, &asmall, &bv, 0.0, &mut o0);
                 let mut o1 = Array2::<f64>::zeros((2 * nc * no, no2));
                 for _ in 0..2 {
                     let av = abig.slice(s![..2 * nc * no, ..]);
                     let bv = bbig.slice(s![.., ..no2]);
-                    general_mat_mul(1.0, &av, &bv, 0.0, &mut o1);
+                    gemm(1.0, &av, &bv, 0.0, &mut o1);
                 }
             };
             // Term 2, per c: 6 x (no2, no)(no, no).
@@ -1958,7 +2052,7 @@ mod tests {
                 for c in 0..nc {
                     for _ in 0..6 {
                         let u = ub.slice(s![.., c * no..(c + 1) * no]);
-                        general_mat_mul(-1.0, &h, &u, 1.0, &mut out);
+                        gemm(-1.0, &h, &u, 1.0, &mut out);
                     }
                 }
             };
@@ -1968,7 +2062,7 @@ mod tests {
                 let h = hm.slice(s![..no2, ..]);
                 for _ in 0..6 {
                     let u = ub.slice(s![.., ..nc * no]);
-                    general_mat_mul(-1.0, &h, &u, 1.0, &mut out);
+                    gemm(-1.0, &h, &u, 1.0, &mut out);
                 }
             };
             for rep in 0..3 {

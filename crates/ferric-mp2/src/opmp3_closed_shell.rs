@@ -100,10 +100,10 @@
 
 use crate::opmp3::{WChannels, WMatrices};
 use crate::third_order::{
-    decide_run, decide_third_order, recompute_elems, setup_elems, third_order_widths, Extents,
-    Output, ThirdOrderJob, Widths, PP_ROWS_MIN,
+    decide_run, decide_third_order, recompute_elems, ring_batch, setup_elems, third_order_widths,
+    Extents, Output, ThirdOrderJob, Widths, PP_ROWS_MIN,
 };
-use crate::u_mp3::{UMp3Channels, UMp3Dims, UMp3SpinReference};
+use crate::u_mp3::{ring_product, UMp3Channels, UMp3Dims, UMp3SpinReference};
 use crate::u_mp3_eri::{Integrals, Space, SpinOrbitals, VV_LABEL};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::FerricError;
@@ -313,7 +313,7 @@ fn memory_plan(
 ) -> (MemoryPlan, Vec<StoreWant>) {
     let shape = job.shape;
     let CsOpmp3Shape { no, nv, nbas, naux } = shape;
-    let kb = widths.k_batch.clamp(1, no.max(1));
+    let kb = ring_batch(no, &widths);
     let keeps_r = job.output == Output::W;
     let in_panels = widths.r_in_panels(no);
     let at = job.tiers(widths, tiers);
@@ -483,7 +483,7 @@ fn disk_traffic(job: &CsJob, widths: Widths) -> usize {
     let r_panels = no.div_ceil(widths.r_occ);
     let b_vv = naux.saturating_mul(nv.saturating_mul(nv));
     let b_vv_passes =
-        npair(nv).div_ceil(widths.pp_rows) + r_panels * no.div_ceil(widths.k_batch.max(1));
+        npair(nv).div_ceil(widths.pp_rows) + r_panels * no.div_ceil(ring_batch(no, &widths));
     // T1: written, packed, its (i,k) slabs; per R panel the hh ladder and the
     // (k,i) slabs.
     let t1 = shape.oovv().saturating_mul(3 + 2 * r_panels);
@@ -671,7 +671,7 @@ fn first_order(
     let mut t1 = PanelStore::new(no * no, nv * nv, T1_LABEL, &placed(no * no, nv * nv, r))?;
     let mut col = Array2::<f64>::zeros((no, nv * nv));
     for k in 0..no {
-        let kk = ints.ov_ov_last(k);
+        let kk = ints.ov_ov_last(k)?;
         for j in 0..no {
             for a in 0..nv {
                 for b in 0..nv {
@@ -682,7 +682,7 @@ fn first_order(
         each(col.view(), &kk);
         write_pair_column(&mut t1, no, k, col.view())?;
     }
-    t1.finish_writes();
+    t1.finish_writes()?;
     Ok(t1)
 }
 
@@ -758,7 +758,7 @@ fn third_order_w(
     let mut y = YAccumulator::new(no);
     for k in 0..no {
         second_order_column(r, (eo, ev), k, &mut col, &mut bufs)?;
-        y.add(col.view(), &ints.ov_ov_last(k));
+        y.add(col.view(), &ints.ov_ov_last(k)?);
     }
     Ok(y.channels())
 }
@@ -773,36 +773,34 @@ struct RingKernels {
 
 impl RingKernels {
     /// From `J_k`'s rows `jraw` (`[j, (b, c)]`, [`Integrals::oo_vv`]).
-    fn new(ints: &Integrals<'_>, k: usize, jraw: ArrayView2<'_, f64>) -> Self {
+    fn new(ints: &Integrals<'_>, k: usize, jraw: ArrayView2<'_, f64>) -> Result<Self, FerricError> {
         let (no, nv) = ints.dims(0);
-        let g = ints.ov_ov((0, k), 0);
+        let g = ints.ov_ov((0, k), 0)?;
         let j = last_first(jraw, (no, nv, nv));
         let m = &g * 2.0 - &j;
-        RingKernels { g, j, m }
+        Ok(RingKernels { g, j, m })
     }
 }
 
 /// The ring terms of a panel of the residual, added as `2X − 2C` (see the
 /// module notes); [`symmetrize_pairs`] then makes them
 /// `Z_iajb + Z_jbia`. `T1` is read one `(i,k)` slab at a time; `J` is formed
-/// `k_batch` `k` at a time ([`Integrals::oo_vv`]).
+/// [`ring_batch`] `k` at a time ([`Integrals::oo_vv`]).
 fn ring_terms(
     ints: &mut Integrals<'_>,
     t1: &PanelStore,
     r: &mut SlabPanel<'_>,
-    k_batch: usize,
+    widths: &Widths,
 ) -> Result<(), FerricError> {
     let (no, _) = ints.dims(0);
     let mut buf = Vec::new();
-    // One occupied: a lone k is a one-row J GEMM (a GEMV to the BLAS, its own
-    // sum order), so batching would move bits; keep it per k there.
-    let kb = if no < 2 { 1 } else { k_batch.clamp(1, no) };
+    let kb = ring_batch(no, widths);
     for k0 in (0..no).step_by(kb) {
         let k1 = (k0 + kb).min(no);
-        let jb = ints.oo_vv((0, (k0, k1)), 0)?;
+        let jb = ints.oo_vv((0, (k0, k1)), 0, widths.k_block)?;
         for k in k0..k1 {
             let jraw = jb.slice(s![(k - k0) * no..(k - k0 + 1) * no, ..]);
-            ring_k_terms(r, t1, (k, &mut buf), &RingKernels::new(ints, k, jraw))?;
+            ring_k_terms(r, t1, (k, &mut buf), &RingKernels::new(ints, k, jraw)?)?;
         }
     }
     Ok(())
@@ -830,9 +828,7 @@ fn ring_k_terms(
         }
         let (l0, l1) = r.range;
         with_pair_slab(t1, (no, nv), (k, i), buf, |tki| {
-            let mut c = Array2::zeros((nv, (l1 - l0) * nv));
-            let j = kern.j.slice(s![.., l0 * nv..l1 * nv]);
-            gemm_acc(1.0, tki, j, &mut c.view_mut());
+            let c = ring_product(tki, &kern.j, nv, (l0, l1));
             r.add(Fixed::Second(i), false, -2.0, c.view());
         })?;
     }
@@ -891,7 +887,7 @@ fn third_order_energy(
         data.fill(0.0);
         let mut panel = slabs((i0, i1), (no, nv), data);
         hole_ladder(ints, t1, &mut panel)?;
-        ring_terms(ints, t1, &mut panel, widths.k_batch)?;
+        ring_terms(ints, t1, &mut panel, &widths)?;
         for i in i0..i1 {
             let r = &panel.data[(i - i0) * no * nvv..(i - i0 + 1) * no * nvv];
             let rows = t1.with_rows(i * no, no, &mut buf, |t| {
@@ -952,7 +948,7 @@ fn residual(
                     ri_ladder_store_rows_into(ints.b_vv()?, (no, nv), taus, rows, panel.data)?;
                 }
             }
-            ring_terms(ints, t1, &mut panel, widths.k_batch)
+            ring_terms(ints, t1, &mut panel, &widths)
         })?;
     }
     Ok(r)
@@ -1219,16 +1215,16 @@ impl<'a> DenseClosedShell<'a> {
     }
 
     /// `K[i,j,a,b] = (ia|jb)`.
-    pub(crate) fn pair_integrals(&self) -> Array4<f64> {
+    pub(crate) fn pair_integrals(&self) -> Result<Array4<f64>, FerricError> {
         let (no, nv) = self.ints.dims(0);
         let mut k = Array4::zeros((no, no, nv, nv));
         let len = no * nv * nv;
         let data = k.as_slice_mut().expect("fresh");
         for (i, row) in data.chunks_mut(len.max(1)).enumerate() {
-            let g = self.ints.ov_ov((0, i), 0); // [a, (j b)]
+            let g = self.ints.ov_ov((0, i), 0)?; // [a, (j b)]
             slabs((i, i + 1), (no, nv), row).add(Fixed::First(i), false, 1.0, g.view());
         }
-        k
+        Ok(k)
     }
 
     /// The residual of `t`, `[i,j,a,b]`, every term included.
@@ -1256,7 +1252,7 @@ impl<'a> DenseClosedShell<'a> {
     }
 
     /// The channels of `W` of the amplitudes `t`.
-    pub(crate) fn w(&self, t: &Array4<f64>) -> WChannels {
+    pub(crate) fn w(&self, t: &Array4<f64>) -> Result<WChannels, FerricError> {
         let (no, nv) = self.ints.dims(0);
         let mut y = YAccumulator::new(no);
         for k in 0..no {
@@ -1264,9 +1260,9 @@ impl<'a> DenseClosedShell<'a> {
             let col = col
                 .into_shape_with_order((no, nv * nv))
                 .expect("fresh copy");
-            y.add(col.view(), &self.ints.ov_ov_last(k));
+            y.add(col.view(), &self.ints.ov_ov_last(k)?);
         }
-        y.channels()
+        Ok(y.channels())
     }
 }
 
@@ -1479,11 +1475,13 @@ mod tests {
 
     /// S22 #7/#15 at 4 GB (decimal, and the 4 GiB `budget_gb = 4` means):
     /// refused at 7.51 GB while `R` had to be whole in memory, admitted with
-    /// it formed in panels on disk. The floor is 2.74 GB. From shapes only.
+    /// it formed in panels on disk. The floor is 2.71 GB: the narrowest pp block
+    /// is packed in at most `PP_PACK_JOBS` pieces, each with one `nv²` row of
+    /// scratch. From shapes only.
     #[test]
     fn s22_7_is_admitted_at_4_gb() {
         let floor = cs_opmp3_plan_auto(S22_7, 0).1.peak_bytes();
-        assert!((2.73e9..2.75e9).contains(&(floor as f64)), "floor {floor}");
+        assert!((2.70e9..2.72e9).contains(&(floor as f64)), "floor {floor}");
         for budget in [4_000_000_000, 4usize << 30] {
             let l = cs_opmp3_layout_with(S22_7, budget, StoragePolicy::Auto, None);
             eprintln!(

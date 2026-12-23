@@ -12,8 +12,8 @@
 //! level so hot transposes are discoverable.
 
 use ferric_core::exec::Exec;
+use ferric_core::linalg::gemm;
 use ferric_einsum_spec::Spec;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{ArrayD, ArrayView3, ArrayViewD, ArrayViewMutD, IxDyn};
 use thiserror::Error;
 
@@ -832,7 +832,7 @@ fn gemm_blocked(
 ) {
     let k = left.ncols();
     if k <= block {
-        general_mat_mul(alpha, left, right, beta, out);
+        gemm(alpha, left, right, beta, out);
         return;
     }
     let mut k0 = 0;
@@ -845,7 +845,7 @@ fn gemm_blocked(
         // fixed, and independent of how many threads OpenBLAS uses inside
         // each block. alpha scales every block's product.
         let b = if k0 == 0 { beta } else { 1.0 };
-        general_mat_mul(alpha, &lb, &rb, b, out);
+        gemm(alpha, &lb, &rb, b, out);
         k0 = k1;
     }
 }
@@ -1354,6 +1354,7 @@ fn operand3<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ndarray::linalg::general_mat_mul;
     use ndarray::{Array, IxDyn};
 
     fn naive_matmul(a: &Array<f64, IxDyn>, b: &Array<f64, IxDyn>) -> Array<f64, IxDyn> {

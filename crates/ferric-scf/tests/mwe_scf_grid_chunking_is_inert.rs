@@ -33,8 +33,8 @@
 //!
 //! Chunking a grid *looks* obviously safe and is not automatically so — this
 //! repo has repeatedly been bitten by block-boundary choices that changed
-//! floating-point results (`DRESS_ROW_BLOCK`'s doc measures ~7e-15 from every
-//! odd output-row split of a GEMM). So the claim has to be checked, not
+//! floating-point results (the rows and columns a GEMM is cut at decide its
+//! last bits: `ferric_tensors::grid`). So the claim has to be checked, not
 //! asserted.
 //!
 //! The reason it IS inert here, stated so a reviewer can check the reasoning
@@ -46,8 +46,7 @@
 //! * `becke_charges`'s `d_chi = D.dot(&chi)` reduces over `nbf` (the shared
 //!   index); `g` is a FREE index of that product. Splitting `g` therefore
 //!   splits independent output COLUMNS and leaves the k-axis accumulation
-//!   untouched — unlike `DRESS_ROW_BLOCK`, where the split moved a GEMM's
-//!   output rows and shifted its accumulation lanes.
+//!   untouched.
 //! * The one genuine reduction over `g` (`n_e[home] += w*rho`, `vol[a] += ...`)
 //!   must stay in ascending point order. The fix keeps a serial ascending fold
 //!   over chunks, so the addition sequence is unchanged.

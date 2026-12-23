@@ -32,14 +32,16 @@
 //! rounding (`crates/ferric-ci/tests/casscf_ri.rs`).
 
 use ferric_core::basis;
+use ferric_core::linalg::gemm;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex;
+use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};
 use ferric_tensors::store::{PanelStore, Panels, Residency, StoreWant};
-use ndarray::linalg::{general_mat_mul, general_mat_vec_mul};
+use ndarray::linalg::general_mat_vec_mul;
 use ndarray::{s, Array1, Array2, ArrayView2};
 use rayon::prelude::*;
 
@@ -47,9 +49,15 @@ use rayon::prelude::*;
 /// ([`RiTensor::jk`]); the blocks are summed in order.
 const K_AUX_BLOCK: usize = 32;
 
-/// Panels narrower than all of `B` are this many rows or a multiple of it, so
-/// that the blocks of [`RiTensor::jk`] are the same at every width.
+/// Rows of `B` per block of every product over them ([`row_grid`]). Panels
+/// narrower than all of `B` are this many rows or a multiple of it, so the
+/// width of a panel moves no bit.
 pub(crate) const RI_ROW_ALIGN: usize = K_AUX_BLOCK;
+
+/// The blocks of [`RI_ROW_ALIGN`] rows `P`.
+fn row_grid(naux: usize) -> Grid {
+    Grid::new(naux, RI_ROW_ALIGN)
+}
 
 /// 3-index integral rows `(Q|mn)` computed and dressed at a time: the
 /// contracted dimension of the dressing GEMM, a constant so that `B` has the
@@ -113,7 +121,8 @@ impl RiTensor {
     /// [`Self::build`] at `r`. The 3-index integrals are computed
     /// `DRESS_BLOCK` rows `Q` at a time and never stored; the panel of rows
     /// `P` computes those of every `Q <= P`, so `N` panels cost about `N / 2`
-    /// passes over them, once.
+    /// passes over them, once. The GEMMs write `RI_ROW_ALIGN` rows each, on
+    /// one grid whatever the panel, so `B` has the same bits at every `r`.
     pub(crate) fn build_at(
         mol: &Molecule,
         prep: &PreparedBasis,
@@ -138,10 +147,15 @@ impl RiTensor {
                     .map_err(|e| FerricError::General(format!("RI (Q|mn) block shape: {e}")))?;
                 let lo = p0.max(q0);
                 let lb = linv.slice(s![lo..p1, q0..q1]);
-                let mut out = b.slice_mut(s![lo - p0.., ..]);
-                with_blas_threads(opt_in_blas_threads(), || {
-                    general_mat_mul(1.0, &lb, &raw, 1.0, &mut out)
-                });
+                let out = b.slice_mut(s![lo - p0.., ..]);
+                row_grid(naux).par_gemm_rows(
+                    (lo, MIN_FREE_EXTENT),
+                    1.0,
+                    &lb,
+                    &raw.view(),
+                    1.0,
+                    out,
+                );
             }
             Ok(())
         })?
@@ -170,10 +184,12 @@ impl RiTensor {
     pub fn reconstruct_ao_eri(&self) -> Result<Vec<f64>, FerricError> {
         let n2 = self.b.cols();
         let mut g = Array2::<f64>::zeros((n2, n2));
-        self.b.for_each_panel(|_, b| {
-            with_blas_threads(opt_in_blas_threads(), || {
-                general_mat_mul(1.0, &b.t(), &b, 1.0, &mut g)
-            });
+        let grid = row_grid(self.naux());
+        self.b.for_each_panel(|p0, b| {
+            for (lo, hi) in grid.within(p0, p0 + b.nrows()) {
+                let b = b.slice(s![lo - p0..hi - p0, ..]);
+                with_blas_threads(opt_in_blas_threads(), || gemm(1.0, &b.t(), &b, 1.0, &mut g));
+            }
             Ok(())
         })?;
         Ok(g.into_raw_vec_and_offset().0)
@@ -186,6 +202,11 @@ impl RiTensor {
             .map_err(|e| FerricError::General(format!("RI tensor panel shape: {e}")))
     }
 
+    /// The blocks of rows `(P, m)`: those of [`row_grid`].
+    fn orbital_rows(&self) -> Grid {
+        Grid::new(self.naux() * self.nbas, RI_ROW_ALIGN * self.nbas)
+    }
+
     /// `H[(P, m), b] = Σ_n B[P, m, n] C_r[n, b]`, `(naux nbas, n_r)`.
     pub(crate) fn right(&self, cr: ArrayView2<'_, f64>) -> Result<Array2<f64>, FerricError> {
         let n = self.nbas;
@@ -194,7 +215,8 @@ impl RiTensor {
             let rows = self.rows(b)?;
             let mut out = h.slice_mut(s![p0 * n..p0 * n + rows.nrows(), ..]);
             with_blas_threads(opt_in_blas_threads(), || {
-                general_mat_mul(1.0, &rows, &cr, 0.0, &mut out)
+                self.orbital_rows()
+                    .gemm_rows(p0 * n, 1.0, &rows, &cr, 0.0, &mut out)
             });
             Ok(())
         })?;
@@ -242,17 +264,26 @@ impl RiTensor {
     fn coulomb(&self, d: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
         let mut j = Array1::<f64>::zeros(self.b.cols());
         let dv: Array1<f64> = d.iter().copied().collect();
-        self.b.for_each_panel(|_, b| {
-            Self::add_coulomb(b, &dv, &mut j);
+        self.b.for_each_panel(|p0, b| {
+            self.add_coulomb((p0, b), &dv, &mut j);
             Ok(())
         })?;
         self.square(j)
     }
 
-    /// `j += bᵀ (b d)` for a panel `b` of `B` and a flat density `d`.
-    fn add_coulomb(b: ArrayView2<'_, f64>, d: &Array1<f64>, j: &mut Array1<f64>) {
-        let fit = b.dot(d);
-        general_mat_vec_mul(1.0, &b.t(), &fit, 1.0, j);
+    /// `j += bᵀ (b d)` for the panel `b` of `B` from row `p0` and a flat density
+    /// `d`, one block of [`row_grid`] after another.
+    fn add_coulomb(
+        &self,
+        (p0, b): (usize, ArrayView2<'_, f64>),
+        d: &Array1<f64>,
+        j: &mut Array1<f64>,
+    ) {
+        for (lo, hi) in row_grid(self.naux()).within(p0, p0 + b.nrows()) {
+            let b = b.slice(s![lo - p0..hi - p0, ..]);
+            let fit = b.dot(d);
+            general_mat_vec_mul(1.0, &b.t(), &fit, 1.0, j);
+        }
     }
 
     fn square(&self, j: Array1<f64>) -> Result<Array2<f64>, FerricError> {
@@ -270,13 +301,16 @@ impl RiTensor {
         let mut k = Array2::<f64>::zeros((n, n));
         // The panels start at multiples of `K_AUX_BLOCK` (`RI_ROW_ALIGN`), so
         // the blocks of K are the same at any panel width.
-        self.b.for_each_panel(|_, b| {
-            Self::add_coulomb(b, &dv, &mut j);
+        self.b.for_each_panel(|p0, b| {
+            self.add_coulomb((p0, b), &dv, &mut j);
             let nrow = b.nrows();
             let rows = self.rows(b)?;
             // T[(P, m), l] = Σ_s B[P, m, s] D[s, l].
-            let t = with_blas_threads(opt_in_blas_threads(), || rows.dot(d));
-            let t = t.as_standard_layout();
+            let mut t = Array2::<f64>::zeros((nrow * n, n));
+            with_blas_threads(opt_in_blas_threads(), || {
+                self.orbital_rows()
+                    .gemm_rows(p0 * n, 1.0, &rows, &d.view(), 0.0, &mut t.view_mut())
+            });
             let blocks: Vec<(usize, usize)> = (0..nrow)
                 .step_by(K_AUX_BLOCK)
                 .map(|p0| (p0, (p0 + K_AUX_BLOCK).min(nrow)))
@@ -288,7 +322,7 @@ impl RiTensor {
                     for p in p0..p1 {
                         let tp = t.slice(s![p * n..(p + 1) * n, ..]);
                         let bp = rows.slice(s![p * n..(p + 1) * n, ..]);
-                        general_mat_mul(1.0, &tp, &bp, 1.0, &mut k);
+                        gemm(1.0, &tp, &bp, 1.0, &mut k);
                     }
                     k
                 })
@@ -391,6 +425,30 @@ impl RiTensor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferric_tensors::store::Tier;
+
+    /// The fitted tensor has the same bits in panels of any height, on both
+    /// tiers. Catches: one GEMM per panel, whose height follows the memory.
+    #[test]
+    fn the_fitted_tensor_does_not_follow_the_budget() {
+        let mol = Molecule::parse_xyz("3\n\nO 0 0 0\nH 0 0 0.96\nH 0.93 0 -0.26\n", 0, 1).unwrap();
+        let prep = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+        let whole = RiTensor::build(&mol, &prep, "cc-pvdz-ri").unwrap();
+        assert!(whole.naux() > 2 * RI_ROW_ALIGN, "vacuous: too few pieces");
+        let want = whole.to_dense().unwrap();
+        for tier in [Tier::Memory, Tier::Disk] {
+            for panel_rows in [RI_ROW_ALIGN, 2 * RI_ROW_ALIGN] {
+                let r = Residency { tier, panel_rows };
+                let got = RiTensor::build_at(&mol, &prep, "cc-pvdz-ri", &r).unwrap();
+                let got = got.to_dense().unwrap();
+                let same = got.iter().zip(&want);
+                assert!(
+                    same.into_iter().all(|(g, w)| g.to_bits() == w.to_bits()),
+                    "{tier:?}, {panel_rows} rows: B moved a bit"
+                );
+            }
+        }
+    }
 
     /// A random symmetric-in-(m,n) tensor and orbitals: every GEMM route
     /// equals its explicit loops.
@@ -418,17 +476,14 @@ mod tests {
     fn stored(b: &Array2<f64>, nbas: usize, r: Residency) -> RiTensor {
         let mut store = PanelStore::new(b.nrows(), b.ncols(), RI_LABEL, &r).unwrap();
         store.write_rows(0, b.as_slice().unwrap()).unwrap();
-        store.finish_writes();
+        store.finish_writes().unwrap();
         RiTensor { b: store, nbas }
     }
 
     /// Every contraction in panels of `RI_ROW_ALIGN` rows: the bits do not
-    /// depend on where the tensor lives, and agree with one panel to the
-    /// rounding of the sums over `P` that the panels cut (at most 1e-12 here:
-    /// at most 75 · 7² products of numbers below 1 for one element).
+    /// depend on where the tensor lives, and are those of one panel.
     #[test]
     fn panelled_contractions_match_one_panel_on_both_tiers() {
-        use ferric_tensors::store::Tier;
         let (naux, n) = (2 * RI_ROW_ALIGN + 11, 7);
         let whole = toy(naux, n);
         let b = whole.to_dense().unwrap();
@@ -459,8 +514,10 @@ mod tests {
             .zip(&disk)
             .all(|(a, b)| a.to_bits() == b.to_bits()));
         assert!(want.iter().any(|x| x.abs() > 1e-1));
-        let d = maxdiff(&mem, &want);
-        assert!(d < 1e-12, "{d:e}");
+        assert!(mem
+            .iter()
+            .zip(&want)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
     }
 
     fn mat(r: usize, c: usize, seed: u64) -> Array2<f64> {

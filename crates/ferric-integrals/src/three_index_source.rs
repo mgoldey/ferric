@@ -20,6 +20,7 @@ use crate::operator::Operator;
 use crate::shell_pairs::packed_len;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::FerricError;
+use ferric_tensors::grid::Grid;
 use ferric_tensors::store::{self, scratch, SlabFile};
 use ndarray::{Array2, Array3, ArrayView3};
 
@@ -89,6 +90,15 @@ fn spill_block_naux_for(budget_bytes: usize, nao: usize) -> usize {
     block_naux_for(budget_bytes / 2, nao)
 }
 
+/// What the shared pool has free; without a pool, no bound.
+fn pool_room() -> usize {
+    ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX)
+}
+
+/// Aux rows per fold of a consumer that sums over the aux index with one GEMM
+/// per piece ([`ThreeIndexSource::for_each_block_on_grid`]).
+pub const AUX_FOLD_GRID: usize = 64;
+
 /// What one read-back pass of a spilled source holds at `rows` aux rows per
 /// block ([`stream_spill`]): the unpacked block and the packed rows it is
 /// unpacked from.
@@ -97,11 +107,26 @@ fn spill_read_bytes(rows: usize, nao: usize) -> usize {
     rows.saturating_mul(row).saturating_mul(8)
 }
 
-/// [`spill_block_naux_for`], for a spill or recompute source about to run at
-/// that width over `rows` aux rows: a collapse to one aux row per block is
+/// What the spill build holds: the unpacked block being written and the one
+/// being computed, or the whole band when that is less.
+fn spill_build_bytes(band: usize, block_naux: usize, nao: usize) -> usize {
+    band.min(block_naux.saturating_mul(2))
+        .saturating_mul(nao.saturating_mul(nao))
+        .saturating_mul(8)
+}
+
+/// [`spill_block_naux_for`], at most `rows`, for a spill or recompute source
+/// about to run at that width over `rows` aux rows: a collapse to one aux row per block is
 /// reported ([`ferric_core::memory::warn_width_collapsed`]). Probes and plans
 /// call [`spill_block_naux_for`] itself.
+///
+/// Sized from what the pool has free as well as from the budget: the tier is
+/// often this one BECAUSE other tensors hold the pool. The width reaches no
+/// result: the integrals are written once per element, and every consumer that
+/// folds over aux rows does so on a grid of its own
+/// ([`ThreeIndexSource::for_each_block_on_grid`]).
 fn running_spill_block_naux(budget_bytes: usize, nao: usize, rows: usize) -> usize {
+    let budget_bytes = budget_bytes.min(pool_room());
     let block = spill_block_naux_for(budget_bytes, nao);
     if block == 1 && rows > 1 {
         ferric_core::memory::warn_width_collapsed(
@@ -112,7 +137,7 @@ fn running_spill_block_naux(budget_bytes: usize, nao: usize, rows: usize) -> usi
             "one auxiliary row per block, every pass",
         );
     }
-    block
+    block.min(rows.max(1))
 }
 
 /// The tier [`ThreeIndexSource::build_band`] takes for a band of `band` aux
@@ -259,29 +284,23 @@ pub fn blocked_dressing_overshoot_report_for_test(
     blocked_dressing_overshoot_report(budget_bytes, in_core, band, block_naux, nao)
 }
 
-/// The aux-row grid of the dressing: a spilled dressing's passes (and DF-K's
-/// read-back) start on it. The in-core dressing's GEMMs span the whole band
-/// (see [`DRESS_COL_BLOCK`]); a pass-wise GEMM reproduces it bitwise because
-/// every pass but the last has a multiple of this many rows.
+/// Output rows of one dressing GEMM, and the grid a spilled dressing's passes
+/// start on: the auxiliary grid of [`ferric_tensors::grid`], counted from the
+/// band's first row.
 ///
-/// A COMPILE-TIME constant, and an EVEN one, on purpose. Splitting a GEMM's
-/// output rows is only bit-identical to the unsplit product when the row count
-/// keeps OpenBLAS's inner accumulation on the same vector lanes. Measured on
-/// this box (a (558,558)x(558,2000) product, split every `blk` rows, comparing
-/// against the single GEMM):
-///   blk = 63 -> 15005 elements differ | 64 -> 0 | 65 -> 14979 differ
-///   blk = 127 -> 7459 differ          | 128 -> 0 | 129 -> 7405 differ
-///   blk = 279 -> 3732 differ          | 280 -> 0
-/// i.e. EVERY odd block size perturbs the result (~7e-15) and every even one is
-/// exact — a 2-wide SIMD accumulation effect, not a k-blocking effect as first
-/// assumed. So a thread-derived block count (`band / nthreads`) would silently
-/// change the dressed tensor, and hence the SCF energy, whenever it landed on an
-/// odd value. 64 is even (and was the in-core GEMM height until the dressing
-/// moved to band-tall column tiles).
-///
-/// `dressed_tensor_bitidentical_across_thread_counts` pins this; it deliberately
-/// forces an ODD split to stay mutation-sensitive.
-const DRESS_ROW_BLOCK: usize = 64;
+/// Every route covers each block with its own GEMM ([`dress_tile`]), so the
+/// GEMMs are the same however many rows a pass or the band holds, and no BLAS
+/// kernel can make the dressed tensor depend on the budget. (Before this grid
+/// a GEMM spanned the band or the pass. On one kernel, splitting a
+/// (558,558)x(558,2000) product at any even row changed nothing while every odd
+/// split moved thousands of elements by ~7e-15; that is a property of the
+/// kernel, not of the product.)
+const DRESS_ROW_BLOCK: usize = ferric_tensors::grid::AUX_BLOCK;
+
+/// Rows of the `contrib` buffer an earlier dressing held. Still charged as an
+/// overestimate of the dressing's scratch, so the choice of storage tier does
+/// not move.
+const CHARGED_CONTRIB_ROWS: usize = 64;
 
 /// Q (k-dimension) rows accumulated per partial GEMM in the dressing.
 ///
@@ -339,12 +358,10 @@ fn df_k_band_bytes(budget_bytes: usize) -> usize {
 /// frees its block after each pass, which also lets range-separated K instances
 /// share the budget.
 ///
-/// Never reads the thread count or the live pool directly, because it sets K's
-/// block boundaries. It can still follow the pool at one remove: `raw_resident`
-/// depends on raw's backend, and `packed_in_core_fits` consults the pool. K's bits
-/// do not depend on the width at one BLAS thread, which is what makes that safe.
+/// Never reads the thread count. `raw_resident` is raw, or all the pool holds when
+/// that is more, so the width follows the free memory; K's bits do not follow it.
 /// A multiple of twice the DF-K chunk, so chunks fall exactly as they do in core
-/// and the width stays even. The floor can overshoot a very small budget, and the
+/// and each is its own GEMM whatever the width. The floor can overshoot a very small budget, and the
 /// caller reports it.
 fn spilled_read_rows(
     budget_bytes: usize,
@@ -392,7 +409,7 @@ fn dressing_overhead_bytes(raw_held: usize, m_bytes: usize, naux: usize, nao: us
     raw_held
         .saturating_add(m_bytes)
         .saturating_add(DRESS_K_BLOCK.min(naux).saturating_mul(row))
-        .saturating_add(DRESS_ROW_BLOCK.min(naux).saturating_mul(row))
+        .saturating_add(CHARGED_CONTRIB_ROWS.min(naux).saturating_mul(row))
 }
 
 /// Passes over the raw tensor a spilled dressing of `band` rows will make, when
@@ -463,7 +480,7 @@ fn spilled_dressing_report(
     );
     dress.reserve(
         "dressing GEMM contrib",
-        DRESS_ROW_BLOCK.min(naux) * nao * nao,
+        CHARGED_CONTRIB_ROWS.min(naux) * nao * nao,
         Lifetime::Resident,
     );
     dress.reserve(
@@ -525,11 +542,10 @@ pub fn spilled_dressing_report_for_test(
 /// `Σ_Q m[P,Q] raw[Q,μν]` for `P` in `[p0, p1)`, returned as the packed lower
 /// triangle `(p1 - p0, pair)`.
 ///
-/// The GEMMs are the in-core fast path's ([`dress_tile`]: [`DRESS_COL_BLOCK`]
-/// packed columns by [`DRESS_K_BLOCK`] Q rows, accumulated in ascending Q, on
-/// the same grids), so each element sees the identical term sequence and the
-/// spilled tensor is bitwise the in-core one at one BLAS thread (only the GEMM's
-/// row count differs, which does not move a bit: see [`DRESS_COL_BLOCK`]).
+/// The GEMMs are the in-core fast path's ([`dress_tile`]: [`DRESS_ROW_BLOCK`]
+/// output rows by [`DRESS_COL_BLOCK`] packed columns by [`DRESS_K_BLOCK`] Q
+/// rows, accumulated in ascending Q, on the same grids), so the spilled tensor
+/// is bitwise the in-core one at one BLAS thread.
 fn dress_rows_packed(
     raw: &mut ThreeIndexSource,
     m: &Array2<f64>,
@@ -537,6 +553,10 @@ fn dress_rows_packed(
     band_p0: usize,
 ) -> Result<Array2<f64>, FerricError> {
     let pair = packed_len(raw.nao());
+    let _charge = charge_three_index_soft(
+        "DF dressing accumulator",
+        (p1 - p0).saturating_mul(pair).saturating_mul(8),
+    );
     let mut accum = Array2::<f64>::zeros((p1 - p0, pair));
     debug_assert_eq!((p0 - band_p0) % DRESS_ROW_BLOCK, 0);
     raw.for_each_dress_k_block_packed(|q0, rblk| {
@@ -549,7 +569,7 @@ fn dress_rows_packed(
 /// Can the in-core fast path hold the band plus its per-worker scratch? The
 /// dressing accumulates in place, so its real per-worker scratch is the
 /// gathered Q panel of a dense `raw` (`naux × DRESS_COL_BLOCK`). The charge is
-/// the larger of that and the `DRESS_ROW_BLOCK × nao²` `contrib` an earlier
+/// the larger of that and the `CHARGED_CONTRIB_ROWS × nao²` `contrib` an earlier
 /// dressing held, an overestimate kept so the choice of path (and of storage
 /// tier, which shares these figures) does not move. Reads the thread count,
 /// which is safe only because the choice it steers does not move a bit at one
@@ -569,7 +589,7 @@ fn fast_path_plan(
         band * nao * nao,
         Lifetime::Resident,
     );
-    let contrib = DRESS_ROW_BLOCK.min(band.max(1)) * nao * nao;
+    let contrib = CHARGED_CONTRIB_ROWS.min(band.max(1)) * nao * nao;
     let panel = naux * DRESS_COL_BLOCK.min(packed_len(nao));
     plan.reserve_per_worker(
         "dressing GEMM scratch (per worker)",
@@ -584,39 +604,36 @@ fn fast_path_plan(
 /// The dressing works on the packed lower μν triangle (`(P|μν)` is exactly
 /// symmetric). A task owns `DRESS_COL_BLOCK` packed columns of every output row
 /// and sweeps Q in ascending [`DRESS_K_BLOCK`] blocks, one GEMM
-/// `rows × DRESS_K_BLOCK × DRESS_COL_BLOCK` per block accumulated straight into
-/// the output (`β = 1`). Every route (in-core fast path, blocked in-core output,
-/// spill) issues these GEMMs on these column and Q grids, and the grids are
-/// compile-time constants, so no thread count or budget can move a bit.
-///
-/// The GEMM's row count is the band (in core) or a spill pass's rows, so it is
-/// NOT the same across routes. MEASURED not to matter: on sulfamethoxazole /
-/// def2-SVP (naux 1538, nao 297) the dressed tensor is bitwise identical for
-/// GEMM row counts 64..1538 and column widths 128..1024, and bitwise identical
-/// to the earlier dressing (one GEMM per 64 rows and per μ over `ν ∈ 0..=μ`);
+/// `DRESS_ROW_BLOCK × DRESS_K_BLOCK × DRESS_COL_BLOCK` per row block
+/// accumulated straight into the output (`β = 1`). Every route (in-core fast
+/// path, blocked in-core output, spill) issues these GEMMs on these three
+/// grids, and the grids are compile-time constants, so no thread count or
+/// budget can move a bit, on any BLAS kernel.
 /// `spilled_dressed_tensor_is_bitwise_the_in_core_one` (several pass heights)
-/// and `dressed_tensor_bitidentical_across_thread_counts` pin it. Even, as
-/// [`DRESS_ROW_BLOCK`] is.
+/// and `dressed_tensor_bitidentical_across_thread_counts` pin it.
 ///
-/// 512 is the measured knee (6 threads, same system): the per-μ dressing it
+/// An MPI rank's rows are counted from its band's first row, so the rank count
+/// can still move last bits where a band does not start on the grid.
+///
+/// 512 is the measured knee (6 threads, sulfamethoxazole / def2-SVP, GEMMs of
+/// every band row): the per-μ dressing it
 /// replaced took 1.74 s (narrow GEMMs re-reading the whole raw tensor once per
 /// 64 output rows); band-tall GEMMs take 1.25 s at 256 columns, 1.16 s at 512,
 /// and 1.21 s at 1024 with 1024-row tiles; see wiki/notes/dfk-dress-2026-11-07.
 const DRESS_COL_BLOCK: usize = 512;
 
-/// `out += m_rows · panel` as ONE GEMM (see [`DRESS_COL_BLOCK`] for why its row
-/// count is free), skipping the leading rows of `m_rows` that are exactly zero.
+/// `out += m_rows · panel`, one GEMM per block of [`DRESS_ROW_BLOCK`] rows
+/// counted from row 0, skipping the leading blocks of `m_rows` that are exactly
+/// zero. Row 0 must lie on the grid: it is the band's first row or the first
+/// row of a pass ([`dress_row_edges`]).
 ///
 /// A lower-triangular metric factor (DF-K's Cholesky `L⁻¹`) has `m[P, Q] = 0`
 /// for every `Q > P`, so the Q block `[qa, qb)` contributes nothing to rows
-/// `P < qa`: those rows are skipped, which halves the dressing's flops (the
-/// flop count of a triangular solve; the measured wall-time saving is 20–35%,
-/// the dressing being partly memory bound). The skipped products are exact
-/// zeros and the kept rows see the same term sequence, so the result is the
-/// dense GEMM's: only the GEMM's row count changes, which does not move a
-/// bit on the CI kernel (`OPENBLAS_CORETYPE=Haswell`; see [`DRESS_COL_BLOCK`]
-/// for what is measured, and other kernels may differ). A dense (symmetric)
-/// factor has a nonzero first row and is dressed exactly as before.
+/// `P < qa`: those blocks are skipped, which nearly halves the dressing's flops
+/// (the flop count of a triangular solve; the measured wall-time saving is
+/// 20–35%, the dressing being partly memory bound). The skipped products are
+/// exact zeros, and a block that is only partly zero is computed whole, so no
+/// GEMM's extent depends on where the zeros end.
 ///
 /// The streamed routes still read every Q block of `raw`, including those
 /// past the last output row, whose GEMMs this skips; not streaming them is a
@@ -626,21 +643,21 @@ fn dress_tile(
     panel: &ndarray::ArrayView2<'_, f64>,
     out: &mut ndarray::ArrayViewMut2<'_, f64>,
 ) {
-    let r0 = leading_zero_rows(m_rows);
-    if r0 == m_rows.nrows() {
+    let zeros = leading_zero_rows(m_rows);
+    if zeros == m_rows.nrows() {
         return;
     }
-    if r0 == 0 {
-        ndarray::linalg::general_mat_mul(1.0, m_rows, panel, 1.0, out);
-    } else {
-        ndarray::linalg::general_mat_mul(
-            1.0,
-            &m_rows.slice(ndarray::s![r0.., ..]),
-            panel,
-            1.0,
-            &mut out.slice_mut(ndarray::s![r0.., ..]),
-        );
-    }
+    let grid = Grid::new(m_rows.nrows(), DRESS_ROW_BLOCK);
+    let (r0, _) = grid.cover(zeros, m_rows.nrows());
+    let rows = ndarray::s![r0.., ..];
+    grid.gemm_rows(
+        r0,
+        1.0,
+        &m_rows.slice(rows),
+        panel,
+        1.0,
+        &mut out.slice_mut(rows),
+    );
 }
 
 /// How many leading rows of `m` are exactly zero (stops at the first nonzero).
@@ -670,9 +687,8 @@ fn packed_tiles<T>(
 
 /// `acc += m[p0.., q0..q1] · rblk` for one packed Q block `rblk` `(q, pair)`,
 /// tile-parallel over the rayon pool (one-thread BLAS per tile). `acc` row 0 is
-/// global aux row `p0`. The routes
-/// that stream `raw` (spilled, recomputed or packed) call this once per Q block
-/// in ascending Q.
+/// global aux row `p0`. The routes that stream `raw` (spilled, recomputed or
+/// packed) call this once per Q block in ascending Q.
 fn dress_packed_q_block(
     m: &Array2<f64>,
     (p0, q0): (usize, usize),
@@ -683,8 +699,9 @@ fn dress_packed_q_block(
     let q1 = q0 + rblk.nrows();
     packed_tiles(acc).into_par_iter().for_each(|(c0, mut t)| {
         let (h, w) = t.dim();
+        let panel = rblk.slice(ndarray::s![.., c0..c0 + w]);
         let m_rows = m.slice(ndarray::s![p0..p0 + h, q0..q1]);
-        dress_tile(&m_rows, &rblk.slice(ndarray::s![.., c0..c0 + w]), &mut t);
+        dress_tile(&m_rows, &panel, &mut t);
     });
 }
 
@@ -951,7 +968,7 @@ fn dress_band_to_spill(
             .ok_or_else(|| FerricError::General("dress out: non-contiguous".into()))?;
         file.write_rows(a0, slice)?;
         // The cgroup-charged page cache must not hold the whole (>budget) file.
-        file.drop_written_pages();
+        file.drop_written_pages()?;
     }
     Ok(())
 }
@@ -1472,10 +1489,9 @@ fn charge_three_index(
 /// 27-atom terpinyl cation at `budget_gb = 0.10` (6-31G/PBE/RI-JK) errored with
 /// `memory pool exhausted: "DF 3-index dressed B[P,mn] spill scratch"`.
 ///
-/// These widths are budget-derived and never read the pool, so a skipped charge
-/// changes the ledger only. The dressing and read-back widths are sized to the
-/// budget directly by [`spilled_accum_rows`] and [`spilled_read_rows`]. In-core
-/// planes stay hard-gated.
+/// The widths are sized to what the budget and the pool leave, so a charge is
+/// skipped only where the least width does not fit; no width reaches a result.
+/// In-core planes stay hard-gated.
 fn charge_three_index_soft(label: &str, bytes: usize) -> ferric_core::memory::pool::Reservation {
     ferric_core::memory::pool::try_reserve_global(label, bytes)
         .unwrap_or_else(|| ferric_core::memory::pool::Reservation::inert(label))
@@ -1542,7 +1558,7 @@ impl ThreeIndexSource {
         // Over budget: one resident block, rebuilt per pass. `spill_block_naux_for`
         // is reused for the width; only ONE block is live here (versus two on the
         // spill pipeline), so that sizing is conservative for this backend.
-        let block_naux = running_spill_block_naux(budget_bytes, nao, naux).min(naux.max(1));
+        let block_naux = running_spill_block_naux(budget_bytes, nao, naux);
         // Charge only the ONE live block this backend holds -- not the full
         // tensor, which it never materialises.
         let _charge = charge_three_index_soft(
@@ -1800,6 +1816,10 @@ impl ThreeIndexSource {
         preflight_spill(spill_bytes as usize, SpillKind::Raw)?;
         let block_naux = running_spill_block_naux(budget_bytes, nao, band);
         let pair = packed_len(nao);
+        let build_charge = charge_three_index_soft(
+            "DF 3-index (P|mn) spill build blocks",
+            spill_build_bytes(band, block_naux, nao),
+        );
         let mut file = SlabFile::create_preflighted(band, pair, AO_SPILL_LABEL)?;
         store::trace::note(AO_SPILL_LABEL, store::Tier::Disk, band, block_naux);
 
@@ -1845,17 +1865,18 @@ impl ThreeIndexSource {
                 row += b;
                 // Evict just-written pages so the cgroup-charged page cache does
                 // not accumulate the whole (>budget) file.
-                file.drop_written_pages();
+                file.drop_written_pages()?;
             }
             Ok(())
         })?;
 
-        file.finish_writes();
+        file.finish_writes()?;
+        drop(build_charge);
         // The spilled tensor lives on DISK; what is RESIDENT is what a
         // read-back pass holds, so that is what is charged.
         let _charge = charge_three_index_soft(
             "DF 3-index (P|mn) spill scratch",
-            spill_read_bytes(block_naux.min(band), nao),
+            spill_read_bytes(block_naux, nao),
         );
         let scratch = unallocated_block(nao);
         Ok(Self {
@@ -2139,7 +2160,7 @@ impl ThreeIndexSource {
             || fast_path_plan(
                 budget_bytes,
                 (band, naux),
-                band.div_ceil(DRESS_ROW_BLOCK),
+                band.div_ceil(CHARGED_CONTRIB_ROWS),
                 nao,
             )
             .check()
@@ -2223,7 +2244,11 @@ impl ThreeIndexSource {
         let df_j_stream = raw.df_j_stream_bytes();
         // Twice: `DfK` keeps the metric alive beside its inverse root `m` here.
         let m_bytes = m.len().saturating_mul(16);
-        let read_rows = spilled_read_rows(budget_bytes, raw_resident, (naux, nao), band);
+        // What is held beside this path: raw, or everything in the pool when that
+        // is more. Neither width below reaches a result: the read-back keeps
+        // DF-K's chunks whole and the passes run on the [`DRESS_ROW_BLOCK`] grid.
+        let held = raw_resident.max(budget_bytes.saturating_sub(pool_room()));
+        let read_rows = spilled_read_rows(budget_bytes, held, (naux, nao), band);
         if let Some(arr) = out_incore.as_mut() {
             let grid_rows = DRESS_K_BLOCK.min(band);
             if let Some(report) =
@@ -2236,12 +2261,8 @@ impl ThreeIndexSource {
             }
             dress_band_in_core(raw, m, arr, band_p0)?;
         } else if let Some(f) = file.as_mut() {
-            let overhead = dressing_overhead_bytes(
-                raw_resident.saturating_add(raw_stream),
-                m_bytes,
-                naux,
-                nao,
-            );
+            let overhead =
+                dressing_overhead_bytes(held.saturating_add(raw_stream), m_bytes, naux, nao);
             let accum_rows = spilled_accum_rows(budget_bytes, overhead, nao);
             let passes = band.div_ceil(accum_rows);
             if let Some(cost) = dress_pass_cost(raw, passes).filter(|_| passes > DRESS_PASS_WARN) {
@@ -2253,7 +2274,7 @@ impl ThreeIndexSource {
             }
             if let Some(report) = spilled_dressing_report(
                 budget_bytes,
-                (raw_resident, raw_stream, m_bytes),
+                (held, raw_stream, m_bytes),
                 (accum_rows, read_rows, df_j_stream),
                 (naux, nao),
             ) {
@@ -2274,7 +2295,7 @@ impl ThreeIndexSource {
         let backend = match (out_incore, file) {
             (Some(arr), _) => Backend::InCore(arr),
             (None, Some(mut f)) => {
-                f.finish_writes();
+                f.finish_writes()?;
                 Backend::DiskSpill {
                     file: f,
                     scratch: unallocated_block(nao),
@@ -2675,10 +2696,45 @@ impl ThreeIndexSource {
         &mut self,
         f: impl FnMut(AuxBlock<'_>) -> Result<(), FerricError>,
     ) -> Result<(), FerricError> {
+        self.for_each_block_of(self.block_naux.max(1), f)
+    }
+
+    /// [`Self::for_each_block`] in pieces of exactly `grid` rows from the start
+    /// of the band (the last may be shorter), whatever the tier and its block
+    /// height. For a consumer that sums over the aux index with one GEMM per
+    /// piece: its result then does not follow the memory. Holds at least `grid`
+    /// unpacked rows where the tier is not dense in core.
+    pub fn for_each_block_on_grid(
+        &mut self,
+        grid: usize,
+        mut f: impl FnMut(AuxBlock<'_>) -> Result<(), FerricError>,
+    ) -> Result<(), FerricError> {
+        let grid = Grid::new(self.band_naux(), grid);
+        let first = self.band_p0;
+        self.for_each_block_of(grid.whole(self.block_naux), |blk| {
+            let (p0, n) = (blk.p0, blk.data.shape()[0]);
+            for (lo, hi) in grid.within(p0 - first, p0 - first + n) {
+                let rows = lo + first - p0..hi + first - p0;
+                f(AuxBlock {
+                    p0: lo + first,
+                    data: blk.data.slice(ndarray::s![rows, .., ..]),
+                })?;
+            }
+            Ok(())
+        })
+    }
+
+    /// [`Self::for_each_block`] at an explicit block height.
+    fn for_each_block_of(
+        &mut self,
+        step: usize,
+        f: impl FnMut(AuxBlock<'_>) -> Result<(), FerricError>,
+    ) -> Result<(), FerricError> {
         let band = self.band_naux();
         let band_p0 = self.band_p0;
         let nao = self.nao;
-        let step = self.block_naux.max(1);
+        // Never a block larger than the band: the scratch is allocated at `step`.
+        let step = step.clamp(1, band.max(1));
         match &mut self.backend {
             Backend::InCore(eri) => stream_in_core(eri, band, band_p0, step, f),
             Backend::InCorePairScreened { .. } => Err(FerricError::General(
@@ -2690,6 +2746,9 @@ impl ThreeIndexSource {
                     .into(),
             )),
             Backend::InCorePacked { packed, scratch } => {
+                if scratch.as_ref().is_some_and(|s| s.shape()[0] < step) {
+                    *scratch = None;
+                }
                 // The unpacked block is allocated on this first pass; charge it
                 // while the pass runs (soft: the packed tensor already holds the
                 // hard charge). `release_scratch` frees it afterwards.
@@ -2919,9 +2978,10 @@ fn stream_recompute(
 /// `for_each_block` for the disk spill: the file holds the PACKED triangle;
 /// read that, then expand into `scratch` so the yielded view keeps its
 /// historical `(b, nao, nao)` shape and every consumer is untouched.
-/// Unpacked streaming over the spill file. Synchronous (no read-ahead): the
-/// charged footprint is the one unpacked block plus its packed read buffer, and a
-/// read-ahead block would be a third. Each read drops its pages from the cache.
+/// Unpacked streaming over the spill file. The charged footprint is the one
+/// unpacked block and one packed buffer: the next block is read into that buffer
+/// while `f` works on this one ([`SlabFile::stream_unpacked`]). Each read drops its
+/// pages from the cache.
 fn stream_spill(
     file: &SlabFile,
     scratch: &mut Array3<f64>,
@@ -2931,18 +2991,22 @@ fn stream_spill(
     step: usize,
     mut f: impl FnMut(AuxBlock<'_>) -> Result<(), FerricError>,
 ) -> Result<(), FerricError> {
-    for i in 0..band.div_ceil(step) {
-        let l0 = i * step;
-        let l1 = (l0 + step).min(band);
-        let b = l1 - l0;
-        unpack_lower_triangle(file.read_block(l0, b)?.rows(), nao, b, scratch);
-        let view = scratch.slice(ndarray::s![0..b, .., ..]);
-        f(AuxBlock {
-            p0: band_p0 + l0,
-            data: view,
-        })?;
-    }
-    Ok(())
+    debug_assert_eq!(file.rows(), band);
+    let rows = |l0: usize| step.min(band - l0);
+    file.stream_unpacked(
+        step,
+        scratch,
+        |scratch, l0, packed| {
+            unpack_lower_triangle(packed, nao, rows(l0), scratch);
+            Ok(())
+        },
+        |scratch, l0| {
+            f(AuxBlock {
+                p0: band_p0 + l0,
+                data: scratch.slice(ndarray::s![0..rows(l0), .., ..]),
+            })
+        },
+    )
 }
 
 #[cfg(test)]
@@ -3104,8 +3168,8 @@ mod tests {
     /// The dressed tensor must not depend on RAYON_NUM_THREADS.
     ///
     /// `build_dressed_band`'s parallel fast path splits the work across workers
-    /// (now by packed column tiles of the compile-time `DRESS_COL_BLOCK`). An
-    /// odd split of the OUTPUT aux rows changes OpenBLAS's accumulation, so
+    /// (by packed column tiles of the compile-time `DRESS_COL_BLOCK`). A split
+    /// of the OUTPUT aux rows can change OpenBLAS's accumulation, so
     /// deriving row boundaries from the thread count (or from the
     /// budget-derived `block_naux`) silently changes the result per machine.
     /// That regression shifted the benzene/aug-cc-pVTZ SCF energy by 2.9e-6 Ha
@@ -3113,7 +3177,7 @@ mod tests {
     #[test]
     fn dressed_tensor_bitidentical_across_thread_counts() {
         // Benzene/def2-SVP with the JK-fit aux: naux = 558, so DRESS_ROW_BLOCK
-        // gives 9 blocks and each dressing GEMM is large enough that BLAS's
+        // gives 5 blocks and each dressing GEMM is large enough that BLAS's
         // internal k-blocking genuinely differs with the operand row count.
         // SMALLER SYSTEMS DO NOT WORK: at methane/aug-cc-pVDZ the band is only
         // 147 and the rounding does not diverge, so the test passes even with
@@ -3168,20 +3232,45 @@ mod tests {
                 "dressed tensor differs at {differing} elements between 1 and {threads} threads"
             );
         }
+    }
 
-        // The invariant above holds because DRESS_ROW_BLOCK is EVEN (see its
-        // doc: odd row splits perturb OpenBLAS's vectorized accumulation by
-        // ~7e-15). Guard the property directly — a thread-derived block count
-        // would land on odd values and reintroduce the drift, and the loop above
-        // cannot catch that on its own because the thread counts it happens to
-        // exercise may all yield even blocks.
-        assert_eq!(
-            DRESS_ROW_BLOCK % 2,
-            0,
-            "DRESS_ROW_BLOCK must be EVEN: an odd output-row split changes \
-             OpenBLAS's accumulation order and makes the dressed tensor (and the \
-             SCF energy) machine-dependent"
+    /// A pass of any whole number of row blocks gives the rows of the band-tall
+    /// dressing bit for bit, for a dense and for a lower-triangular factor
+    /// (whose zero blocks are skipped).
+    #[test]
+    fn dress_tile_rows_do_not_depend_on_the_pass_height() {
+        let (band, q, w) = (2 * DRESS_ROW_BLOCK + 37, 83, 61);
+        let wave = |i: usize, j: usize| ((i * 31 + j * 17) as f64 * 0.37).sin();
+        let panel = Array2::from_shape_fn((q, w), |(i, j)| wave(i + 5, j) / (1.0 + j as f64));
+        // Q block [150, 150 + q) of a lower-triangular factor starts inside the
+        // second row block.
+        let dense = Array2::from_shape_fn((band, q), |(p, k)| wave(p, k));
+        let lower = Array2::from_shape_fn(
+            (band, q),
+            |(p, k)| {
+                if k + 150 <= p {
+                    wave(p, k)
+                } else {
+                    0.0
+                }
+            },
         );
+        for m in [&dense, &lower] {
+            let run = |height: usize| {
+                let mut out = Array2::<f64>::zeros((band, w));
+                for (lo, hi) in dress_row_edges(band, height) {
+                    let rows = ndarray::s![lo..hi, ..];
+                    dress_tile(&m.slice(rows), &panel.view(), &mut out.slice_mut(rows));
+                }
+                out
+            };
+            let whole = run(band);
+            for height in [1, DRESS_ROW_BLOCK, 2 * DRESS_ROW_BLOCK] {
+                assert!(run(height) == whole, "passes of {height} rows");
+            }
+            let err = (&whole - &m.dot(&panel)).mapv(f64::abs).sum();
+            assert!(err < 1e-10, "{err}");
+        }
     }
 
     /// The spilled dressed tensor must stay within a few ulp of the in-core one,
@@ -4473,5 +4562,41 @@ mod tests {
             maxdiff == 0.0,
             "in-core raw block != dense eri3, maxdiff={maxdiff}"
         );
+    }
+
+    /// The K read-back reads the next packed block while the consumer works on
+    /// this one, one read a block, and yields the unpacked rows bit for bit.
+    /// Catches: the read waiting for the consumer (the test would time out).
+    #[test]
+    fn the_spill_read_back_reads_ahead_and_keeps_the_bits() {
+        use std::time::{Duration, Instant};
+        // 8 rows of 40 kB: over the size from which reads go to the background.
+        let (nao, band, step, p0) = (100, 30, 8, 5);
+        let pair = packed_len(nao);
+        let packed: Vec<f64> = (0..band * pair).map(|k| (k as f64 * 0.37).sin()).collect();
+        let mut file = SlabFile::create(band, pair, "test spill").unwrap();
+        file.write_rows(0, &packed).unwrap();
+        file.finish_writes().unwrap();
+        let before = file.io_calls().reads;
+        let (mut scratch, mut rows) = (Array3::zeros((step, nao, nao)), 0);
+        stream_spill(&file, &mut scratch, nao, band, p0, step, |blk| {
+            assert_eq!(blk.p0, p0 + rows);
+            let read = (rows / step + 1) as u64;
+            rows += blk.data.shape()[0];
+            let t = Instant::now();
+            while rows < band && file.io_calls().reads < before + read + 1 {
+                assert!(t.elapsed() < Duration::from_secs(30), "no read-ahead");
+                std::thread::yield_now();
+            }
+            for ((l, m, n), x) in blk.data.indexed_iter() {
+                let (hi, lo) = (m.max(n), m.min(n));
+                let at = (blk.p0 - p0 + l) * pair + hi * (hi + 1) / 2 + lo;
+                assert_eq!(x.to_bits(), packed[at].to_bits());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(rows, band);
+        assert_eq!(file.io_calls().reads - before, band.div_ceil(step) as u64);
     }
 }

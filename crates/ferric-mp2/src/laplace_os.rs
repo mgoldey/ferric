@@ -16,9 +16,11 @@
 //! The factors `B_σ` are occupied panels ([`crate::mo_factors::ov_panels`]) in
 //! memory, on disk or recomputed. Each panel adds its share to the lower
 //! triangle of every `J^σ(t)`, so nothing of size `naux·nocc·nvir` is copied.
-//! All widths follow the shape (and the panel height the budget), never the
-//! thread count or the tier.
+//! `B` is built and `J` summed in blocks of occupied orbitals fixed by the
+//! shape ([`panel_grid`]), so the panel height, which follows the budget, moves
+//! no bit unless not even one block fits.
 
+use ferric_core::linalg::gemm;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -26,12 +28,11 @@ use ferric_integrals::operator::Operator;
 pub use ferric_quadrature::LaplaceQuadrature;
 use ferric_scf::{ScfResult, Spin};
 use ferric_tensors::store::{storage_policy, Panels, StoragePolicy, Tier};
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, Axis};
 use rayon::prelude::*;
 
 use crate::laplace::LaplaceMp2;
-use crate::mo_factors::{ov_panels, MoPair};
+use crate::mo_factors::{note_grid_panels, ov_panels, MoPair, ROW_GRID};
 use crate::rimp2::{OvSource, OvStorePlan};
 
 /// Column-block width of the `J` lower triangle. Fixed (not derived from the
@@ -121,7 +122,7 @@ pub(crate) fn add_gram_lower(b: &ArrayView2<'_, f64>, j: &mut Array2<f64>) {
         .enumerate()
         .for_each(|(k, mut tile)| {
             let (q0, n) = (k * J_COL_BLOCK, tile.ncols());
-            general_mat_mul(
+            gemm(
                 1.0,
                 &b.slice(s![q0.., ..]),
                 &b.slice(s![q0..q0 + n, ..]).t(),
@@ -156,9 +157,22 @@ pub(crate) fn lower_dot(x: &Array2<f64>, y: &Array2<f64>) -> f64 {
     block_sums.iter().sum()
 }
 
-/// Occupied orbitals per weighted copy of `B`.
+/// Occupied orbitals per weighted copy of `B`, a power of two: the `J` sum
+/// runs in blocks of this many, counted from the first orbital of a panel.
 fn weighted_orbitals(naux: usize, nvir: usize) -> usize {
-    (naux.max(WEIGHTED_MIN_COLS) / nvir.max(1)).max(1)
+    let most = (naux.max(WEIGHTED_MIN_COLS) / nvir.max(1)).max(1);
+    1 << most.ilog2()
+}
+
+/// Occupied orbitals per block of the factors `shapes` (`(naux, nocc, nvir)`):
+/// a multiple of every spin's `J` block and of [`ROW_GRID`]. Panels of whole
+/// blocks change neither the factors nor the sums.
+fn panel_grid(shapes: &[(usize, usize, usize)]) -> usize {
+    // All powers of two, so the largest is a multiple of the others.
+    let steps = shapes
+        .iter()
+        .map(|&(naux, _, v)| weighted_orbitals(naux, v));
+    steps.fold(ROW_GRID, usize::max)
 }
 
 /// Bytes one quadrature point holds in [`opposite_spin_energy`]: one `naux²`
@@ -180,8 +194,8 @@ fn point_bytes(shapes: &[(usize, usize, usize)]) -> usize {
 }
 
 /// Adds `Σ_ia b[P,ia] b[Q,ia] (occ[i] vir[a])²` to the lower triangle
-/// (column blocks of `J_COL_BLOCK`, diagonal tiles whole) of `j`. `b` is
-/// `(naux, occ.len()·vir.len())`.
+/// (column blocks of `J_COL_BLOCK`, diagonal tiles whole) of `j`, in blocks of
+/// [`weighted_orbitals`]. `b` is `(naux, occ.len()·vir.len())`.
 fn accumulate_j(b: &ArrayView2<'_, f64>, occ: &[f64], vir: &[f64], j: &mut Array2<f64>) {
     let (naux, nv) = (b.nrows(), vir.len());
     let step = weighted_orbitals(naux, nv);
@@ -210,8 +224,8 @@ fn accumulate_j(b: &ArrayView2<'_, f64>, occ: &[f64], vir: &[f64], j: &mut Array
 /// entry for a closed shell, two (alpha, beta) for an open one.
 ///
 /// `wave` quadrature points are accumulated per read of the factors; it
-/// changes no bit, and neither does the tier. The panel height moves the
-/// result by rounding only.
+/// changes no bit, and neither does the tier, nor the panel height among
+/// multiples of the `J` block (`weighted_orbitals`).
 pub fn opposite_spin_energy(
     b: &mut [Panels<'_>],
     eps: &[(&[f64], &[f64])],
@@ -366,9 +380,11 @@ impl SosPlan {
         budget: usize,
     ) -> Result<Self, FerricError> {
         let per_point = point_bytes(shapes);
+        let grid = panel_grid(shapes);
         let at = |group: usize| -> Result<Self, FerricError> {
+            let beside = per_point.saturating_mul(group);
             let (ov, source_budget) =
-                OvStorePlan::decide_with(LABEL, shapes, per_point.saturating_mul(group), budget)?
+                OvStorePlan::decide_on_grid(LABEL, shapes, beside, grid, budget)?
                     .beside_source(src, budget)?;
             let wave = group.saturating_mul(ov.width.width).min(npoints);
             Ok(Self {
@@ -389,7 +405,31 @@ impl SosPlan {
         if whole || group <= one.wave {
             return Ok(one);
         }
-        Ok(at(group).unwrap_or(one))
+        // More points must not cut the panels below one block, which would
+        // move the bits.
+        let block = grid.min(shapes.iter().map(|s| s.1).max().unwrap_or(1));
+        let more = at(group)
+            .ok()
+            .filter(|p| p.ov.panel_rows() >= block.min(one.ov.panel_rows()));
+        Ok(more.unwrap_or(one))
+    }
+
+    /// Record how the factors were cut: the least budget that holds one block
+    /// is one point beside three panels of it.
+    fn note(&self, shapes: &[(usize, usize, usize)], explicit: Option<usize>) {
+        let grid = panel_grid(shapes);
+        let nocc = shapes.iter().map(|s| s.1).max().unwrap_or(1);
+        let row = shapes
+            .iter()
+            .map(|&(naux, _, v)| naux.saturating_mul(v).saturating_mul(8))
+            .fold(0usize, usize::saturating_add);
+        let block = row.saturating_mul(3 * grid.min(nocc));
+        note_grid_panels(
+            "laplace-sos-occupied-panels",
+            explicit,
+            (self.ov.panel_rows(), grid, nocc),
+            point_bytes(shapes).saturating_add(block),
+        );
     }
 
     /// [`decide`](Self::decide); where `budget` does not hold one quadrature
@@ -475,14 +515,14 @@ pub(crate) fn reference_energy(
     let naux = dfbs.nbasis();
     let budget = crate::rimp2::eri3_budget_bytes(settings.memory_budget_bytes);
     let shapes: Vec<_> = spins.iter().map(|s| s.shape(naux)).collect();
-    let nov: usize = shapes.iter().map(|&(_, o, v)| o * v).sum();
-    let chunk = crate::rimp2::mo_stream_chunk_for(nov, budget);
+    let chunk = crate::rimp2::MO_STREAM_CHUNK;
     let src = OvSource {
         naux,
         nao: obs.nbasis(),
         chunk,
     };
     let plan = SosPlan::decide_or_least(&shapes, quad.points.len(), src, budget)?;
+    plan.note(&shapes, settings.memory_budget_bytes);
     let _charge = plan
         .ov
         .charge("Laplace SOS-MP2 B(P|ia), J(t) of one read's points");
@@ -501,7 +541,7 @@ pub(crate) fn reference_energy(
     )?));
     let pairs: Vec<MoPair<'_>> = spins
         .iter()
-        .map(|s| MoPair::new(&s.c_occ, &s.c_vir))
+        .map(|s| MoPair::on_left_grid(&s.c_occ, &s.c_vir, panel_grid(&shapes)))
         .collect();
     let mut b = ov_panels(
         &source,
@@ -754,7 +794,10 @@ mod tests {
                 .iter()
                 .map(|&s| (energies[s].0.as_slice(), energies[s].1.as_slice()))
                 .collect();
-            for height in [13usize, 5, 1] {
+            // Whole and in panels of one `J` block (8 orbitals): the same bits.
+            assert_eq!(weighted_orbitals(naux, 100), 8);
+            let mut in_blocks: Option<u64> = None;
+            for height in [13usize, 8, 5, 1] {
                 let mut first: Option<u64> = None;
                 for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
                     for wave in [1usize, 2, 3] {
@@ -770,12 +813,47 @@ mod tests {
                             "{spins:?} height {height} {tier:?} wave {wave}: {e} vs {want}"
                         );
                         assert_eq!(e.to_bits(), *first.get_or_insert(e.to_bits()));
+                        if height >= 8 {
+                            let whole = *in_blocks.get_or_insert(e.to_bits());
+                            assert_eq!(e.to_bits(), whole, "height {height} moves a bit");
+                        }
                     }
                 }
             }
         }
         // Two spins are not the closed-shell formula of the first.
         assert!((direct(0, 1) - direct(0, 0)).abs() > 1e-2 * direct(0, 0).abs());
+    }
+
+    /// Every budget that holds a block of the panel grid beside one point gives
+    /// panels of whole blocks, whatever else it leaves room for, and budgets
+    /// below that narrower ones.
+    #[test]
+    fn panels_are_whole_blocks_at_every_budget_that_holds_one() {
+        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
+        let shapes = [(900usize, 200usize, 150usize), (900, 190, 160)];
+        let grid = panel_grid(&shapes);
+        assert_eq!(grid, ROW_GRID);
+        let src = OvSource {
+            naux: 900,
+            nao: 230,
+            chunk: 256,
+        };
+        let row = 8 * 900 * (150 + 160);
+        let one_block = point_bytes(&shapes) + 3 * grid * row;
+        let mut heights = std::collections::BTreeSet::new();
+        for k in 0..60 {
+            let budget = one_block + k * 5 * row / 2;
+            let h = SosPlan::decide(&shapes, 7, src, budget)
+                .unwrap()
+                .ov
+                .panel_rows();
+            assert!(h == 200 || h.is_multiple_of(grid), "{h} at {budget}");
+            heights.insert(h);
+        }
+        assert!(heights.len() > 2, "vacuous: {heights:?}");
+        let below = SosPlan::decide(&shapes, 7, src, one_block - 3 * row).unwrap();
+        assert!(below.ov.panel_rows() < grid);
     }
 
     /// UHF: the opposite-spin component of U-RI-MP2 within the error of the
@@ -815,6 +893,47 @@ mod tests {
         assert!((got - want).abs() < 1e-5, "{got} vs {want}");
         let uhf = sys.sos(&sys.uhf(), 7, None, SosFormulation::Mo).unwrap();
         assert!((uhf - got).abs() > 1e-6, "UHF {uhf}, ROHF {got}");
+    }
+
+    /// The total on ROHF holds the singles energy of SCS-MP2 at the same
+    /// coefficients, unscaled and with the same frozen core; that on UHF has
+    /// none. Catches: a ROHF total of the doubles alone.
+    #[test]
+    fn rohf_total_includes_the_singles_of_scs_mp2() {
+        use crate::scs::{scs_mp2, ScsMp2Config};
+        let sys = Sys::new(OH, 2, "cc-pvdz");
+        let (rohf, uhf) = (sys.rohf(), sys.uhf());
+        for frozen_core in [0, 1] {
+            let sos = |scf: &ScfResult| {
+                let cfg = SosMp2Config {
+                    c_os: 1.3,
+                    n_quad: 7,
+                    frozen_core,
+                    ..Default::default()
+                };
+                let (op, form) = (Operator::coulomb(), SosFormulation::Mo);
+                laplace_sos_mp2(&sys.mol, &sys.obs, &sys.dfbs, op, scf, &cfg, form).unwrap()
+            };
+            let cfg = ScsMp2Config {
+                c_os: 1.3,
+                c_ss: 0.0,
+                frozen_core,
+                ..Default::default()
+            };
+            let scs = scs_mp2(&sys.mol, &sys.obs, &sys.dfbs, &rohf, &cfg).unwrap();
+            let got = sos(&rohf);
+            let singles = got.e_singles.expect("a ROHF reference").total();
+            assert!(singles < -1e-4, "vacuous: {singles}");
+            assert_eq!(singles, scs.e_singles.unwrap().total());
+            assert_eq!(got.total_energy, rohf.energy + got.sos_corr + singles);
+            // The doubles differ by the quadrature error only.
+            let (l, c) = (got.total_energy, scs.total_energy);
+            assert!((l - c).abs() < 1.3e-5, "{l} vs {c}");
+
+            let u = sos(&uhf);
+            assert!(u.e_singles.is_none());
+            assert_eq!(u.total_energy, uhf.energy + u.sos_corr);
+        }
     }
 
     /// UHF on a closed shell gives the restricted energy; the other
@@ -884,7 +1003,7 @@ mod tests {
         let src = OvSource {
             naux,
             nao,
-            chunk: crate::rimp2::mo_stream_chunk_for(5 * (nao - 5), budget),
+            chunk: crate::rimp2::MO_STREAM_CHUNK,
         };
         let plan = SosPlan::decide(&shapes, 7, src, budget).unwrap();
         assert!(plan.ov.residency[0].panel_rows < 5);

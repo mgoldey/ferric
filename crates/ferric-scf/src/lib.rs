@@ -142,10 +142,10 @@ pub use driver::{closed_shell_level_shift_ramp, open_shell_level_shift_ramp};
 /// J/K builder traits.
 pub mod fock;
 pub(crate) mod fock_assembly;
-#[doc(hidden)]
-pub use fock_assembly::build_rsh_dfk_pair;
 /// How a range-separated functional builds its short-range exchange.
 pub use fock_assembly::RshSrExchange;
+#[doc(hidden)]
+pub use fock_assembly::{build_rsh_dfk_pair, RshKRequest};
 #[doc(hidden)]
 pub use fock_assembly::{dress_first_count_for_test, rsh_dress_first_count_for_test};
 pub use fock_assembly::{resolve_jk_route, JkExchange, JkRoute};
@@ -202,6 +202,7 @@ pub mod df_j_gpu;
 pub mod df_k;
 #[cfg(feature = "gpu")]
 pub mod df_k_gpu;
+pub mod df_k_nearby;
 /// Pair-major, Schwarz-sparse dressed 3-index tensor shared by RI-J and DF-K.
 pub mod df_pair;
 /// DIIS convergence accelerator for SCF iterations.

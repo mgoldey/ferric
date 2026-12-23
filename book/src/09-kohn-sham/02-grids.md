@@ -251,7 +251,7 @@ $\mathbf r$ closer to $A$ than to $B$?".
    and the Treutler-adjusted one 2.2 µHa above it; at $99\times590$ both
    are within 0.1 µHa. PySCF with `becke_atomic_radii_adjust` reproduces
    ferric's energy to 0.01 µHa, which is why
-   `benchmarks/pyscf-parity` sets it.
+   `benchmarks/crosscode` sets it.
    The added term vanishes at $\mu = \pm1$, so the nuclei stay at
    $\nu = \pm1$. Its derivative is $\partial\nu/\partial\mu = 1 - 2a_{AB}\mu$,
    which the clip keeps non-negative on $\lvert\mu\rvert \le 1$: $\nu$ stays

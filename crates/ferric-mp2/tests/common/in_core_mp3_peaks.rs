@@ -5,10 +5,33 @@
 #![allow(dead_code)] // not every binary that includes this module uses both
 
 use ferric_mp2::u_mp3::UMp3Dims;
-use ferric_mp2::u_mp3_eri::exact_block_transient;
 
 fn prod(d: [usize; 4]) -> usize {
     d.iter().fold(1usize, |p, &x| p.saturating_mul(x))
+}
+
+/// Elements co-resident at the widest point of a block of exact integrals
+/// formed by four whole quarter transforms: the max
+/// over consecutive intermediate pairs `y_k + y_{k+1}` (the AO input is held
+/// by the caller and not counted).
+pub fn exact_block_transient(nbas: usize, d: [usize; 4]) -> usize {
+    let n = nbas;
+    let y1 = n.saturating_pow(3).saturating_mul(d[0]);
+    let y2 = n
+        .saturating_pow(2)
+        .saturating_mul(d[0])
+        .saturating_mul(d[1]);
+    let y3 = n
+        .saturating_mul(d[0])
+        .saturating_mul(d[1])
+        .saturating_mul(d[2]);
+    let y4 = d[0]
+        .saturating_mul(d[1])
+        .saturating_mul(d[2])
+        .saturating_mul(d[3]);
+    y1.saturating_add(y2)
+        .max(y2.saturating_add(y3))
+        .max(y3.saturating_add(y4))
 }
 
 /// Elements co-resident when the source builds the block of dims `d` (the

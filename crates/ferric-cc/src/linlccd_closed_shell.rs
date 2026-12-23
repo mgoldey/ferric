@@ -247,7 +247,7 @@ pub fn cs_linlccd_memory_plan(
     budget_bytes: usize,
 ) -> MemoryPlan {
     if !variant.needs_vvvv() {
-        return hh_direct::memory_plan(shape, variant, budget_bytes).0;
+        return hh_direct::memory_plan(shape, variant, budget_bytes, shape.nv).0;
     }
     full_plan(shape, pp_route, diis_subspace, Stores::MEMORY, budget_bytes)
 }
@@ -340,19 +340,7 @@ pub fn cs_linlccd_plan(
     budget_bytes: usize,
 ) -> Result<CsLinLccdPlan, FerricError> {
     if !variant.needs_vvvv() {
-        let (mut plan, rows) = hh_direct::memory_plan(shape, variant, budget_bytes);
-        let ao = hh_direct::ao_setup(shape, variant, rows).decide(&mut plan)?;
-        return Ok(CsLinLccdPlan {
-            pp_route: None,
-            diis_subspace: 0,
-            panel_virtuals: rows,
-            ao,
-            diis: Tier::Memory,
-            drivers: None,
-            b_vv: None,
-            dense_peak: 0,
-            plan,
-        });
+        return direct_plan(shape, variant, budget_bytes, shape.nv);
     }
     let policy = storage_policy()?;
     let stages = Stores::stages(policy);
@@ -413,9 +401,32 @@ pub fn cs_linlccd_plan(
     Ok(refused.expect("the depth loop runs at least once"))
 }
 
+/// The plan of the variants solved directly, in panels of at most `most`
+/// virtuals.
+fn direct_plan(
+    shape: LinLccdShape,
+    variant: LadderVariant,
+    budget_bytes: usize,
+    most: usize,
+) -> Result<CsLinLccdPlan, FerricError> {
+    let (mut plan, rows) = hh_direct::memory_plan(shape, variant, budget_bytes, most);
+    let ao = hh_direct::ao_setup(shape, variant, rows).decide(&mut plan)?;
+    Ok(CsLinLccdPlan {
+        pp_route: None,
+        diis_subspace: 0,
+        panel_virtuals: rows,
+        ao,
+        diis: Tier::Memory,
+        drivers: None,
+        b_vv: None,
+        dense_peak: 0,
+        plan,
+    })
+}
+
 /// [`cs_linlccd_plan`] with the ladder route, block and DIIS depth of the
-/// numeric budget, placed in `live` bytes. The hole-hole variant has no such
-/// choice: its budget moves output rows only.
+/// numeric budget, or the panel height of the direct solve, placed in `live`
+/// bytes.
 fn cs_linlccd_run_plan(
     shape: LinLccdShape,
     variant: LadderVariant,
@@ -423,7 +434,14 @@ fn cs_linlccd_run_plan(
     live: usize,
 ) -> Result<CsLinLccdPlan, FerricError> {
     if !variant.needs_vvvv() {
-        return cs_linlccd_plan(shape, variant, cfg, live);
+        let rows = hh_direct::choose_panels(
+            "linlccd-virtual-panels",
+            hh_direct::PairKind::All,
+            ([shape.no; 2], [shape.nv; 2]),
+            hh_direct::held_elems(shape, variant),
+            (cfg.memory_budget_bytes, live),
+        );
+        return direct_plan(shape, variant, live, rows);
     }
     plan_numeric_choice(
         "linlccd-ladder",
@@ -439,7 +457,7 @@ fn cs_linlccd_run_plan(
         },
         &|p| {
             let route = p.pp_route.map_or_else(String::new, describe_route);
-            format!("{route}, {} DIIS vectors", p.diis_subspace)
+            (format!("{route}, {} DIIS vectors", p.diis_subspace), None)
         },
     )
 }
@@ -473,6 +491,7 @@ pub(crate) fn cs_linlccd(
                 .into(),
         ));
     }
+    crate::helpers::require_converged_reference(rhf)?;
     ferric_scf::occupations::check_perturbative_reference(mol, rhf, cfg.frozen_core, "LinLCCD")?;
     let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
     let first_occ = cfg.frozen_core;
@@ -656,7 +675,8 @@ fn flat(x: &mut ArrayD<f64>) -> &mut [f64] {
 }
 
 /// `(ia|jb)` at `[(i,j)][(a,b)]`, kept at `at`: one GEMM image `[i,a,j,b]` per
-/// panel (whole `i`), gathered into the panel's rows.
+/// block of `i` inside a panel (whole `i`; the panels follow the shape), gathered
+/// into the panel's rows.
 fn driver_store(
     b_ov: &ArrayD<f64>,
     (no, nv): (usize, usize),
@@ -713,7 +733,7 @@ fn keep(b: ArrayD<f64>, label: &str, at: Residency) -> Result<PanelStore, Ferric
     }
     let mut store = PanelStore::new(rows, cols, label, &at)?;
     store.write_rows(0, &data)?;
-    store.finish_writes();
+    store.finish_writes()?;
     Ok(store)
 }
 

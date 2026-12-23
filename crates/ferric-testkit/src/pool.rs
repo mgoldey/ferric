@@ -55,16 +55,22 @@ impl Drop for CleanSlot {
 const OWN_PROCESS: &str = "FERRIC_TEST_OWN_PROCESS";
 
 /// Runs the test it is called from alone, in a new process of the same test
-/// binary, and returns true once that passed; false in that new process:
+/// binary, and returns true once that passed; false when the caller is already
+/// alone and goes on in place: in that new process, and with one test thread
+/// (`--test-threads=1`), where libtest runs the tests one by one on the main
+/// thread.
 ///
 /// ```ignore
 /// if ferric_testkit::pool::rerun_in_own_process() {
 ///     return;
 /// }
+/// let _slot = ferric_testkit::pool::CleanSlot::acquire();
 /// ```
 ///
 /// Call it first, on the test's own thread (libtest names that thread after
-/// the test). Panics with the child's output when it fails or runs no test.
+/// the test), and take a [`CleanSlot`] after it, so that a run in place leaves
+/// no pool to the next test. Panics with the child's output when the child
+/// fails or runs no test.
 #[must_use = "return when this is true: the test already ran"]
 pub fn rerun_in_own_process() -> bool {
     if std::env::var_os(OWN_PROCESS).is_some() {
@@ -73,8 +79,7 @@ pub fn rerun_in_own_process() -> bool {
     let thread = std::thread::current();
     let name = match thread.name() {
         Some(n) if n != "main" => n.to_string(),
-        // `--test-threads=1` runs the tests on the main thread.
-        _ => panic!("rerun_in_own_process needs the test's name: run with 2 or more test threads"),
+        _ => return false,
     };
     let exe = std::env::current_exe().expect("the test binary");
     let out = std::process::Command::new(exe)

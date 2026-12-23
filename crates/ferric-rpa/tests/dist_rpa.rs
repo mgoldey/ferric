@@ -137,6 +137,7 @@ fn every_number_of_ranks_gives_the_serial_energy() {
 /// terf, whose serial energy comes from the signed loop over two whole `B`s.
 #[test]
 fn a_signed_operator_gives_the_signed_energy() {
+    ferric_testkit::paths::use_terf_tables();
     let w = Water::new();
     let config = exact_drpa_config(1, None);
     let (r0, omega) = (2.0, 0.35);

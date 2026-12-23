@@ -235,7 +235,7 @@ are called $O$, $V$, $N$ and $X$.
 | Step | Quantity | Cost | Function |
 |---|---|---|---|
 | 1 | $V_{PQ} = (P\vert Q)$, then $M$ | $N_{\mathrm{aux}}^3$ | `ferric-integrals/src/threeindex.rs::coulomb_metric_2c`, `ferric-mp2/src/rimp2.rs::metric_inverse_sqrt` |
-| 2 | $(P\vert ia) = \sum_{\mu\nu} C_{\mu i}\,(P\vert \mu\nu)\,C_{\nu a}$ | $N_{\mathrm{aux}} N^2 n_o + N_{\mathrm{aux}} N n_o n_v$ | `ferric-mp2/src/rimp2.rs::stream_dressed_mo_band_budgeted` |
+| 2 | $(P\vert ia) = \sum_{\mu\nu} C_{\mu i}\,(P\vert \mu\nu)\,C_{\nu a}$ | $N_{\mathrm{aux}} N^2 n_o + N_{\mathrm{aux}} N n_o n_v$ | `ferric-mp2/src/rimp2.rs::stream_dressed_mo_band` |
 | 3 | $B^P_{ia} = \sum_Q M_{PQ}\,(Q\vert ia)$ | $N_{\mathrm{aux}}^2 n_o n_v$ | same function, same pass |
 | 4 | $(ia\vert jb) = \sum_P B^P_{ia}B^P_{jb}$ and the energy | $\tfrac12 n_o(n_o+1)\,n_v^2 N_{\mathrm{aux}}$ | `ferric-mp2/src/rimp2.rs::spin_components_cpu_at_width` (the GEMM), `ferric-mp2/src/rimp2.rs::pair_partial` (the pair loop), `ferric-mp2/src/rimp2.rs::pair_energy` |
 
@@ -286,9 +286,10 @@ The closure builds $G^{(i)}$ from the $j \ge i$ tail of $B$:
 ```rust
 let b_i = b_ov.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
 let b_tail = b_ov.slice(ndarray::s![.., i * nvir..]);
-b_i.t().dot(&b_tail)
+pair_block(&b_i, &b_tail, (i, nvir))
 ```
 
+`pair_block` is $B_i^T B$, one matrix product per block of whole orbitals $j$.
 `pair_partial` calls it once per occupied $i$ (`pair_block(i)`) and hands the
 block to `ferric-mp2/src/rimp2.rs::pair_partial_of_block`, which weights each pair:
 
@@ -413,15 +414,13 @@ it.
   `ferric-mp2/src/rimp2.rs::spin_components_from_blocks`). The order does not
   depend on the wave length, so a budget that narrows the energy loop does not
   change the bits.
-- The auxiliary chunk width of the transform is a function of the memory
-  budget and the problem size only
-  (`ferric-mp2/src/rimp2.rs::mo_stream_chunk_for`). The dressing step
-  accumulates into $B$ chunk by chunk, so the width sets the order of a
-  floating-point sum. At an ample budget the width is the constant
-  `MO_STREAM_CHUNK`.
+- Every matrix product of the transform, the dressing and the pair loop covers
+  a block of a grid set by the problem size (`ferric-tensors/src/grid.rs::Grid`),
+  and the dressing sums the auxiliary index in chunks of
+  `MO_STREAM_CHUNK` rows.
 
-So two runs at different `[memory] budget_gb` can differ in the last
-digits, and two runs at the same budget are bit-identical.
+So a `[memory] budget_gb` that moves tensors to panels or to disk changes no
+bit of the energy (@sec:streaming-transform-reproducibility).
 
 ## Memory {#closed-shell-ri-mp2-memory}
 

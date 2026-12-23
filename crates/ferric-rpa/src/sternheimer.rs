@@ -8,6 +8,7 @@
 
 use crate::channel::RpaChannel;
 use ferric_core::blas_ffi::dsyrk_;
+use ferric_tensors::grid::Grid;
 use ndarray::{Array1, Array2, ArrayView2, Axis, Zip};
 
 /// Rows (and columns) of one tile of the tiled SYRK
@@ -100,23 +101,39 @@ impl TileOut {
     }
 }
 
-/// `c ← A·Aᵀ + beta·c` on the upper triangle of `c`, as
+/// The columns of `A` one BLAS call of [`syrk_upper_accumulate`] sums over.
+/// Panels of whole blocks therefore add up to the bits of one SYRK over all
+/// columns, at any memory budget; the panel widths of the frequency loops are
+/// rounded to it.
+pub const SYRK_SUM_BLOCK: usize = 256;
+
+/// `c ← A·Aᵀ + beta·c` on the upper triangle of `c`, summed in blocks of
+/// [`SYRK_SUM_BLOCK`] columns of `A` counted from its first, each as
 /// `syrk_upper_one_call`, cut into fixed [`SYRK_TILE`]-square tiles that
 /// run as parallel tasks (one `dsyrk` per diagonal tile, one `dgemm` per
 /// tile above it), so a pool wider than the frequency count has work.
 ///
 /// The tiles depend on `m` alone (never the pool), BLAS runs at one thread
 /// in each, and every element is the same `k`-ordered dot product through
-/// the same OpenBLAS kernels as in the one-call SYRK, so the result is its
-/// bits (`tiled_syrk_is_the_one_call_bits`). Up to `SYRK_TILE` rows it IS
-/// the one call. Memory: none beyond `c`.
+/// the same OpenBLAS kernels as in the one-call SYRK of its block, so the
+/// result is its bits (`tiled_syrk_is_the_one_call_bits`). Up to `SYRK_TILE`
+/// rows it IS that call. Memory: none beyond `c`.
 pub fn syrk_upper_accumulate(a: ArrayView2<f64>, c: &mut Array2<f64>, beta: f64) {
     use ferric_core::blas_ffi::dgemm_;
     use ferric_integrals::blas_threads::with_blas_threads;
     use rayon::prelude::*;
     let (m, kdim, lda) = syrk_operand(a, c);
-    if m <= SYRK_TILE || kdim == 0 {
+    let sums = Grid::new(kdim, SYRK_SUM_BLOCK);
+    if kdim == 0 {
         return syrk_upper_one_call(a, c, beta);
+    }
+    // `beta` scales `c` once, before the first block is added.
+    let beta_of = |k0: usize| if k0 == 0 { beta } else { 1.0 };
+    if m <= SYRK_TILE {
+        for (k0, k1) in sums.blocks() {
+            syrk_upper_one_call(a.slice(ndarray::s![.., k0..k1]), c, beta_of(k0));
+        }
+        return;
     }
     let nt = m.div_ceil(SYRK_TILE);
     let tiles: Vec<(usize, usize)> = (0..nt).flat_map(|i| (i..nt).map(move |j| (i, j))).collect();
@@ -127,49 +144,52 @@ pub fn syrk_upper_accumulate(a: ArrayView2<f64>, c: &mut Array2<f64>, beta: f64)
         tiles.par_iter().for_each(|&(ti, tj)| {
             let (r0, r1) = edge(ti);
             let (s0, s1) = edge(tj);
-            let a_ptr = ap as *const f64;
-            let (k_i32, lda_i32, ldc) = (kdim as i32, lda as i32, m as i32);
-            // SAFETY: rows r0..r1 and s0..s1 of `a` lie inside it (`lda`
-            // checked by `syrk_operand`); the block of `c` at rows r0..r1,
-            // columns s0..s1 (row-major, leading dimension m) is written by
-            // this task alone; `c` does not alias `a`.
-            unsafe {
-                let c_blk = out.at(r0 * m + s0);
-                if ti == tj {
-                    let n_i32 = (r1 - r0) as i32;
-                    #[allow(clippy::manual_c_str_literals)]
-                    dsyrk_(
-                        b"L\0".as_ptr(),
-                        b"T\0".as_ptr(),
-                        &n_i32,
-                        &k_i32,
-                        &1.0,
-                        a_ptr.add(r0 * lda),
-                        &lda_i32,
-                        &beta,
-                        c_blk,
-                        &ldc,
-                    );
-                } else {
-                    // Fortran C(p, q) = c[r0+q][s0+p] = Σ_k a[s0+p][k]·a[r0+q][k]:
-                    // the larger index on M, as inside the one-call SYRK.
-                    let (mm, nn) = ((s1 - s0) as i32, (r1 - r0) as i32);
-                    #[allow(clippy::manual_c_str_literals)]
-                    dgemm_(
-                        b"T\0".as_ptr(),
-                        b"N\0".as_ptr(),
-                        &mm,
-                        &nn,
-                        &k_i32,
-                        &1.0,
-                        a_ptr.add(s0 * lda),
-                        &lda_i32,
-                        a_ptr.add(r0 * lda),
-                        &lda_i32,
-                        &beta,
-                        c_blk,
-                        &ldc,
-                    );
+            for (k0, k1) in sums.blocks() {
+                let beta = beta_of(k0);
+                let (k_i32, lda_i32, ldc) = ((k1 - k0) as i32, lda as i32, m as i32);
+                // SAFETY: rows r0..r1 and s0..s1, columns k0..k1 of `a` lie inside it (`lda`
+                // checked by `syrk_operand`); the block of `c` at rows r0..r1,
+                // columns s0..s1 (row-major, leading dimension m) is written by
+                // this task alone; `c` does not alias `a`.
+                unsafe {
+                    let a_ptr = (ap as *const f64).add(k0);
+                    let c_blk = out.at(r0 * m + s0);
+                    if ti == tj {
+                        let n_i32 = (r1 - r0) as i32;
+                        #[allow(clippy::manual_c_str_literals)]
+                        dsyrk_(
+                            b"L\0".as_ptr(),
+                            b"T\0".as_ptr(),
+                            &n_i32,
+                            &k_i32,
+                            &1.0,
+                            a_ptr.add(r0 * lda),
+                            &lda_i32,
+                            &beta,
+                            c_blk,
+                            &ldc,
+                        );
+                    } else {
+                        // Fortran C(p, q) = c[r0+q][s0+p] = Σ_k a[s0+p][k]·a[r0+q][k]:
+                        // the larger index on M, as inside the one-call SYRK.
+                        let (mm, nn) = ((s1 - s0) as i32, (r1 - r0) as i32);
+                        #[allow(clippy::manual_c_str_literals)]
+                        dgemm_(
+                            b"T\0".as_ptr(),
+                            b"N\0".as_ptr(),
+                            &mm,
+                            &nn,
+                            &k_i32,
+                            &1.0,
+                            a_ptr.add(s0 * lda),
+                            &lda_i32,
+                            a_ptr.add(r0 * lda),
+                            &lda_i32,
+                            &beta,
+                            c_blk,
+                            &ldc,
+                        );
+                    }
                 }
             }
         })
@@ -839,6 +859,31 @@ mod tests {
                     .all(|(x, y)| x.to_bits() == y.to_bits());
                 assert!(same, "m {m}, k {k}, beta {beta}");
                 assert_ne!(tiled, seed, "vacuous");
+            }
+        }
+    }
+
+    /// Panels of whole [`SYRK_SUM_BLOCK`]s, of any number, add up to the bits of
+    /// the SYRK over all columns, below and above one tile of rows.
+    #[test]
+    fn syrk_bits_do_not_depend_on_the_panel_of_columns() {
+        let k = 3 * SYRK_SUM_BLOCK + 77;
+        for m in [41, SYRK_TILE + 9] {
+            let a = Array2::from_shape_fn((m, k), |(i, j)| {
+                ((i * 37 + j * 11) % 23) as f64 * 0.137 - 1.3
+            });
+            let mut whole = Array2::<f64>::zeros((m, m));
+            syrk_upper_accumulate(a.view(), &mut whole, 0.0);
+            for blocks in [1, 2] {
+                let mut sum = Array2::<f64>::zeros((m, m));
+                for (k0, k1) in Grid::new(k, blocks * SYRK_SUM_BLOCK).blocks() {
+                    syrk_aat_accumulate_into(a.slice(ndarray::s![.., k0..k1]), &mut sum);
+                }
+                let same = sum
+                    .iter()
+                    .zip(&whole)
+                    .all(|(x, y)| x.to_bits() == y.to_bits());
+                assert!(same, "m {m}, panels of {blocks} blocks");
             }
         }
     }

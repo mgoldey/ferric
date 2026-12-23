@@ -99,7 +99,7 @@ pub(super) fn lift(slot: &ErrSlot, e: FerricError) -> PyErr {
 }
 
 /// Park `e` in `slot`; the `FerricError` that carries the store's unwind.
-fn park(slot: &ErrSlot, e: PyErr) -> FerricError {
+pub(super) fn park(slot: &ErrSlot, e: PyErr) -> FerricError {
     let msg = e.to_string();
     *slot.borrow_mut() = Some(e);
     FerricError::General(format!("Python callback: {msg}"))
@@ -581,8 +581,8 @@ impl PyPanelStore {
         with_slice(&data, |s| self.inner.write_rows(r0, s)).map_err(make_err)
     }
     /// End a write phase (flush and drop the page cache on disk).
-    fn finish_writes(&mut self) {
-        self.inner.finish_writes();
+    fn finish_writes(&mut self) -> PyResult<()> {
+        self.inner.finish_writes().map_err(make_err)
     }
     /// Rows `[r0, r0 + n)` as a `(n, cols)` copy.
     fn read_rows<'py>(

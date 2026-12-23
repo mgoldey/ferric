@@ -15,6 +15,51 @@ the files only.
 
 ### Changed
 
+- **A scratch disk that fills up or fails stops the run.** Writing the cached
+  pages back to disk ignored its errors, so a full disk could go unnoticed until
+  the data was read. The error now names the tensor. In Python,
+  `finish_writes()` of `PanelStore` and `RaggedStore` raises it.
+- **Tensors on scratch disk are read ahead and written behind.** One disk thread
+  reads the next panel and writes the last one while a panel is computed, in the
+  two panels each such tensor is already charged. The local MP2 solver moves its
+  vectors a panel at a time instead of a pair block at a time.
+- **ADC(2) multiplies its stored doubles tensor by a block of trial vectors at
+  once.** Energies change at rounding level. A memory budget too small for one
+  block of occupied orbitals halves the block, and the run says so.
+- **The CLI refuses `[scf] ri_k_local` with a correlated `task = "optimize"` or
+  `"frequencies"`.** The per-geometry SCFs of those runs do not carry the key;
+  it used to be ignored with a warning. Python already refused
+  `scf_ri_k_local` there.
+- **ADC(3) counts the Davidson's block of trial vectors in its memory check.**
+  The vectors beside the subspace were allocated uncounted. A job whose product
+  is its largest working set now needs a larger `[memory] budget_gb` than the
+  old check asked for (water/cc-pVDZ, one frozen core orbital, ten roots: 15.6 MB
+  instead of 13.8 MB, with 15.5 MB measured on the heap); the run itself holds
+  less than before.
+- **Closed-shell CCSD, CCD, CCSD(T) and EOM-CCSD refuse an unconverged or
+  Kohn-Sham reference.** They drop the `f_ia` terms, so an SCF that stopped at
+  `max_iter` gave a correlation energy on non-stationary orbitals and the CLI
+  exited successfully; UCCSD already refused it. They now return the
+  `ScfConvergence` error (the CLI prints `SCF did not converge` and exits
+  non-zero), and a Kohn-Sham result passed from the Rust API is an error as
+  for UCCSD (the spin-orbital `ccsd` and `ccsd_t` included). The same
+  unconverged-reference refusal now applies to closed-shell LinLCCD (RI, spin-
+  orbital, amplitude-threshold and DLPNO-hh routes; the exact-integral route
+  already refused), ADC(2), ADC(3) and the FNO truncation, which printed an energy on
+  an unconverged SCF without a warning; Python already refused it through
+  `into_converged`. LinLCCD still takes a Kohn-Sham reference. The DLPNO-CCSD
+  and DLPNO-CCSD(T) modules have no driver that takes an SCF result.
+- **`run_rs_mp2_rpa` refuses a scalar for the other attenuator.** `omega` with
+  `attenuator="terf"`, and `r0` or `terf_omega` with `"erf"`, are a
+  `ValueError` as the list forms already were; they used to be ignored and
+  returned the energy of the default split.
+- **MPI: a failing rank no longer strands the others.** An error while one
+  rank builds the f32 RI-J tensor (`DfJ::new_with_precision_on`) and a stack
+  charge or projection refused on one rank in `run_g0w0_mpi` now go through
+  the agreement the other ranks enter, so every rank returns an error. Neither
+  of these two MPI fixes has a fault-injection test: no fault site sits inside
+  the f32 build or the GW stack charge and projection.
+
 - **MP2 on a ROHF reference includes the singles energy.** `u_ri_mp2`,
   `attenuated_ri_mp2`, `scs_mp2`, `scs_mp2_2terfc` and `u_att_mp2_vv10` on a
   ROHF result add `Σ f_ia² / (ε_i − ε_a)` to `total_energy` and report it as
@@ -57,6 +102,61 @@ the files only.
 - **Open-shell SCS-MP2 gradient.** `scs-mp2` takes `task = "optimize"` and
   `"frequencies"` at `multiplicity > 1` on a UHF reference, as does
   `run_optimize` / `run_frequencies(method="scs-mp2")`.
+
+- **Local RI-K, opt-in, with a stated error bound (`[scf] ri_k_local`).**
+  Set to a tolerance in Hartree (`(0, 1e-2]`; library
+  `RhfConfig::with_ri_k_local`; Python `ri_k_local=` on `run_rhf`, `run_uhf`,
+  `run_rohf`, `run_dft`, `run_uks`, `run_roks` and `run_ksdft`, and
+  `scf_ri_k_local=` on the drivers that solve an SCF reference first; or
+  `FERRIC_RI_K_LOCAL=<tol>`), the pair-major
+  RI-K route (HF and global hybrids, closed and open shell) builds K from the
+  pivoted Cholesky factor of the density, whose columns are local, so each
+  group of vectors half-transforms and reduces only the AO functions near it
+  (the LK idea of Aquilante, Pedersen & Lindh 2007, with Ochsenfeld's CDD
+  factor). The fit is unchanged. Each build computes a rigorous bound on its
+  exchange-energy error and takes the loosest truncation within `tol`; a
+  build that cannot meet it, or would not be cheaper, runs the dense K. Off
+  by default: with the key and `FERRIC_RI_K_LOCAL` unset, K is bit for bit
+  the dense route's. PBE0 /
+  def2-SVP / def2-universal-jkfit water chains, 4 threads, `tol = 1e-6`:
+  144 atoms 210 s -> 64 s, energy within 1.8e-12 Ha of the dense route;
+  error per water constant with chain length. Size consistent to within
+  `tol`, not exactly: Cholesky vectors are grouped within one fragment, so
+  two 15-water chains 500 Å apart match twice one to 1e-11 Ha at `1e-3`, but
+  the cost gate is decided for the whole molecule (a 7-water chain alone
+  keeps the dense K, two of them go local: 5.0e-9 Ha apart at `1e-3`). An
+  explicit setting that an SCF cannot use (exact or COSX K, a pure
+  functional) prints one warning per process;
+  the CLI refuses the key, and Python `scf_ri_k_local`, on correlated
+  `optimize` and `frequencies` runs, whose per-geometry SCFs do not carry it.
+  See *SCF: Local RI-K* for the bound, the measured errors per tolerance and
+  the related methods.
+- **Local RI-K for range-separated hybrids, under the same `ri_k_local`.** Set,
+  the short-range (`erfc`) and long-range (`erf`) fitted exchange are held as
+  pair-major tensors and take the local route, sharing the one tolerance
+  according to the functional's coefficients. The fit is unchanged; the `erf`
+  tensor holds only its metric's kept modes, and the guess iteration goes
+  through the density's eigenfactor. Unset, on several MPI ranks, or when the
+  two tensors do not fit the memory budget together, the aux-major route runs
+  as before. ωB97X / def2-SVP water chains, 4 threads, `tol = 1e-6`: 72 atoms
+  107 s -> 24 s, 96 atoms 406 s -> 38 s, energies within 1.3e-11 Ha of the
+  dense pair-major route up to 144 atoms.
+
+- **Nearby auxiliary fits for local RI-K, opt-in (`[scf] ri_k_local_aux`).**
+  With `ri_k_local` set, `true` (library `RhfConfig::with_ri_k_local_aux`;
+  Python `ri_k_local_aux=` on `run_rhf`, `run_uhf`, `run_rohf`, `run_dft`,
+  `run_uks`, `run_roks` and `run_ksdft`; or `FERRIC_RI_K_LOCAL_AUX=1`) fits
+  each group of density vectors with the auxiliary functions near it only
+  (local density fitting, Polly et al. 2004, on Cholesky vectors) and forms no
+  three-index tensor of the molecule for K. The energy never falls below the
+  global fit's by more than the bound on the density's truncation. Half of the
+  tolerance is that bound, which is rigorous; the other half is held against a
+  measured estimate of the fit's loss, which is not. PBE0 / def2-SVP water
+  chains, 4 threads, 15 GB of memory: 288 atoms in 263 s at `tol = 1e-6`, where
+  the global fit needs 230 GB of disk. At 192 atoms 110 s -> 73 s at `1e-5`
+  (+6.7e-7 Ha) and no gain at `1e-6`. Smaller or compact molecules keep the
+  global fit.
+  See *SCF: Nearby auxiliary fits*.
 
 - **Route capability table and up-front refusals.** The method-kind route
   lists the CLI checks (gradient, open-shell, IEF-PCM and X2C-1e kinds) moved
@@ -416,6 +516,19 @@ the files only.
 
 ### Fixed
 
+- **A failed write of a scratch file stops the run.** An error while the
+  written pages of a disk-backed tensor went to disk (a full disk, an I/O
+  error) was ignored, and the lost rows then read back as zeros, so the run
+  went on with a wrong tensor. The first such error is now kept and returned by
+  every later read and write of that file and by the call that ends its write
+  phase. Linux only: elsewhere the pages are not written back explicitly.
+
+- **RI-K with nearby auxiliary fits (`[scf] ri_k_local_aux`): tight memory no
+  longer changes the fit in open-shell runs.** Making room for one spin's
+  metric factors threw away the other spin's fitting domains too, and the next
+  build chose new ones from the density of that iteration. Only the factors go
+  now. The option is off by default.
+
 - **GW with a frozen core on Kohn–Sham orbitals.** The shift Σx − v_xc took
   the exchange self-energy Σx from the active orbitals only and v_xc from the
   whole density, so the exchange with the core was missing. G0W0, evGW₀, evGW
@@ -454,6 +567,15 @@ the files only.
   and dRPA refused atoms with an effective core potential; the minimal basis
   behind their valence virtuals now leaves out the core the potential
   replaces (elements up to Xe).
+- **Calculations in several Python threads no longer hang or crash.** At
+  the default BLAS settings two calculations running at once could wait for
+  ever, or crash, in OpenBLAS's worker pool: ferric stopped the pool after
+  each serial section, while the other calculation could still be using it,
+  and two threads could resize it at the same time. The pool now stays up,
+  its idle workers sleep soon after each serial section, and resizes take
+  turns. On Windows ferric now always runs OpenBLAS at one thread,
+  because OpenBLAS's own thread server hangs or crashes there with two
+  callers; serial sections are slower for it.
 - **Open-shell SCF that stalls under DIIS now turns on a level shift.** A
   default UHF/UKS run whose DIIS error stops falling (the running minimum of
   `err_max` over five iterations not below 0.9x that of the five before)

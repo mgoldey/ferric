@@ -17,9 +17,10 @@
 
 use super::panel::PanelStore;
 use super::residency::{Residency, StoreWant, Tier};
+use super::stream::stream_panels;
 use ferric_core::error::FerricError;
 use ferric_core::exec::Exec;
-use ndarray::linalg::general_mat_mul;
+use ferric_core::linalg::gemm;
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, Axis};
 use rayon::prelude::*;
 
@@ -242,10 +243,46 @@ impl VecHistory {
                 self.store.write_rows(row, &padded)?;
             }
         }
-        self.store.finish_writes();
+        self.store.finish_writes()?;
         self.next_slot = (self.next_slot + 1) % self.cap;
         self.total_pushed += 1;
         Ok(slot)
+    }
+
+    /// `f(n, piece)` on the pieces `(slot, k)` of `at`, in order. The pieces of
+    /// the entry `held` names come from the vector beside it; on disk the others
+    /// are read, the next one while `f` runs.
+    fn for_each_piece(
+        &self,
+        at: &[(usize, usize)],
+        held: Option<(usize, &[f64])>,
+        mut f: impl FnMut(usize, &[f64]),
+    ) -> Result<(), FerricError> {
+        if self.tier() == Tier::Memory {
+            let mut buf = Vec::new();
+            for (n, &(slot, k)) in at.iter().enumerate() {
+                self.with_piece(slot, k, &mut buf, |p| f(n, p))?;
+            }
+            return Ok(());
+        }
+        let mine = |n: usize| held.filter(|&(slot, _)| slot == at[n].0).map(|(_, v)| v);
+        let (own, read): (Vec<usize>, Vec<usize>) = (0..at.len()).partition(|&n| mine(n).is_some());
+        let mut own = own.into_iter().peekable();
+        let row = |&n: &usize| at[n].0 * self.nchunk + at[n].1;
+        let rows: Vec<_> = read.iter().map(row).map(|r| (r, r + 1)).collect();
+        let mut give = |upto: usize, f: &mut dyn FnMut(usize, &[f64])| {
+            while let Some(n) = own.next_if(|&n| n < upto) {
+                f(n, &mine(n).expect("an own piece")[self.piece(at[n].1)]);
+            }
+        };
+        stream_panels(vec![self.store.read_lane(&rows)?], true, |m, p, _| {
+            let n = read[m];
+            give(n, &mut f);
+            f(n, &p[0][..self.piece(at[n].1).len()]);
+            Ok(())
+        })?;
+        give(at.len(), &mut f);
+        Ok(())
     }
 
     fn with_piece<R>(
@@ -298,13 +335,38 @@ impl VecHistory {
     /// (serially for short vectors), one slot after another on disk
     /// (sequential IO). Same bits either way.
     pub fn dots_with(&self, slots: &[usize], v: &[f64]) -> Result<Vec<f64>, FerricError> {
+        self.dots(slots, None, v)
+    }
+
+    /// [`dots_with`](Self::dots_with) for a `v` that is the newest entry, which
+    /// is then not read back: the same bits.
+    pub fn dots_with_newest(&self, slots: &[usize], v: &[f64]) -> Result<Vec<f64>, FerricError> {
+        self.check_len(v.len())?;
+        self.dots(slots, Some((self.last_slot(), v)), v)
+    }
+
+    fn dots(
+        &self,
+        slots: &[usize],
+        held: Option<(usize, &[f64])>,
+        v: &[f64],
+    ) -> Result<Vec<f64>, FerricError> {
         match self.tier() {
             Tier::Memory if self.dim > SERIAL_DIM => {
                 slots.par_iter().map(|&s| self.dot_with(s, v)).collect()
             }
-            // Disk, or short vectors in memory. A history is never recomputed
-            // (PanelStore refuses Recompute).
-            _ => slots.iter().map(|&s| self.dot_with(s, v)).collect(),
+            Tier::Memory => slots.iter().map(|&s| self.dot_with(s, v)).collect(),
+            // A history is never recomputed (PanelStore refuses it).
+            Tier::Disk | Tier::Recompute => {
+                self.check_len(v.len())?;
+                let mut dots = vec![LaneDot::default(); slots.len()];
+                let pieces = |&s| (0..self.nchunk).map(move |k| (s, k));
+                let at: Vec<_> = slots.iter().flat_map(pieces).collect();
+                self.for_each_piece(&at, held, |n, p| {
+                    dots[n / self.nchunk].feed(p, &v[self.piece(at[n].1)]);
+                })?;
+                Ok(dots.iter().map(LaneDot::finish).collect())
+            }
         }
     }
 
@@ -316,6 +378,74 @@ impl VecHistory {
         self.combine_block(c, slots, &mut [out])
     }
 
+    /// [`combine`](Self::combine) with `newest` the newest entry, which is then
+    /// not read back: the same bits.
+    pub fn combine_with_newest(
+        &self,
+        c: &[f64],
+        slots: &[usize],
+        newest: &[f64],
+        out: &mut [f64],
+    ) -> Result<(), FerricError> {
+        debug_assert!(c.len() >= slots.len());
+        self.check_len(newest.len())?;
+        let c = ArrayView2::from_shape((slots.len(), 1), &c[..slots.len()]).expect("one column");
+        self.combinations(c, slots, Some((self.last_slot(), newest)), &mut [out])
+    }
+
+    /// [`combine`](Self::combine) over `newest`, the newest entry: the same bits.
+    /// On disk it copies one chunk of it at a time beside the one it reads, so
+    /// nothing is read ahead.
+    pub fn combine_over_newest(
+        &self,
+        c: &[f64],
+        slots: &[usize],
+        newest: &mut [f64],
+    ) -> Result<(), FerricError> {
+        debug_assert!(c.len() >= slots.len());
+        if self.tier() == Tier::Memory {
+            return self.combine(c, slots, newest);
+        }
+        self.check_len(newest.len())?;
+        let (own, mut held, mut buf) = (self.last_slot(), Vec::new(), Vec::new());
+        for k in 0..self.nchunk {
+            let out = &mut newest[self.piece(k)];
+            held.clear();
+            held.extend_from_slice(out);
+            out.fill(0.0);
+            for (&s, &ci) in slots.iter().zip(c) {
+                if s == own {
+                    self.accumulate(&[ci], &held, &mut [&mut *out]);
+                } else {
+                    self.with_piece(s, k, &mut buf, |p| {
+                        self.accumulate(&[ci], p, &mut [&mut *out]);
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `outs[j] += c[j] x`.
+    fn accumulate(&self, c: &[f64], x: &[f64], outs: &mut [&mut [f64]]) {
+        let add = |ci: f64, x: &[f64], y: &mut [f64]| {
+            for (y, &x) in y.iter_mut().zip(x) {
+                *y += ci * x;
+            }
+        };
+        if self.dim <= SERIAL_DIM {
+            for (o, &cj) in outs.iter_mut().zip(c) {
+                add(cj, x, o);
+            }
+        } else {
+            outs.par_iter_mut().zip(c).for_each(|(o, &cj)| {
+                o.par_chunks_mut(ELEMENTWISE)
+                    .zip(x.par_chunks(ELEMENTWISE))
+                    .for_each(|(o, x)| add(cj, x, o));
+            });
+        }
+    }
+
     /// `outs[j] = Σ_i c[(i, j)] · entry(slots_i)`: [`combine`](Self::combine) for
     /// every column of `c` in one pass over the history, each with the bits it
     /// has on its own.
@@ -323,6 +453,16 @@ impl VecHistory {
         &self,
         c: ArrayView2<'_, f64>,
         slots: &[usize],
+        outs: &mut [O],
+    ) -> Result<(), FerricError> {
+        self.combinations(c, slots, None, outs)
+    }
+
+    fn combinations<O: AsMut<[f64]> + Send>(
+        &self,
+        c: ArrayView2<'_, f64>,
+        slots: &[usize],
+        held: Option<(usize, &[f64])>,
         outs: &mut [O],
     ) -> Result<(), FerricError> {
         if c.dim() != (slots.len(), outs.len()) {
@@ -337,35 +477,20 @@ impl VecHistory {
         for o in outs.iter_mut() {
             self.check_len(o.as_mut().len())?;
         }
-        let add = |ci: f64, x: &[f64], y: &mut [f64]| {
-            for (y, &x) in y.iter_mut().zip(x) {
-                *y += ci * x;
-            }
-        };
-        let mut buf = Vec::new();
-        for k in 0..self.nchunk {
-            let r = self.piece(k);
-            for o in outs.iter_mut() {
-                o.as_mut()[r.clone()].fill(0.0);
-            }
-            for (ci, &s) in c.rows().into_iter().zip(slots) {
-                self.with_piece(s, k, &mut buf, |p| {
-                    if self.dim <= SERIAL_DIM {
-                        for (o, &cij) in outs.iter_mut().zip(ci) {
-                            add(cij, p, &mut o.as_mut()[r.clone()]);
-                        }
-                    } else {
-                        outs.par_iter_mut().enumerate().for_each(|(j, o)| {
-                            o.as_mut()[r.clone()]
-                                .par_chunks_mut(ELEMENTWISE)
-                                .zip(p.par_chunks(ELEMENTWISE))
-                                .for_each(|(oc, pc)| add(ci[j], pc, oc));
-                        });
-                    }
-                })?;
-            }
+        for o in outs.iter_mut() {
+            o.as_mut().fill(0.0);
         }
-        Ok(())
+        let pieces = |k| slots.iter().map(move |&s| (s, k));
+        let at: Vec<_> = (0..self.nchunk).flat_map(pieces).collect();
+        self.for_each_piece(&at, held, |n, p| {
+            let r = self.piece(at[n].1);
+            let mut rows: Vec<&mut [f64]> = outs
+                .iter_mut()
+                .map(|o| &mut o.as_mut()[r.clone()])
+                .collect();
+            let c = c.row(n % slots.len());
+            self.accumulate(&c.to_vec(), p, &mut rows);
+        })
     }
 
     /// The most entries that fit in `bytes`, at least one and at most the
@@ -437,16 +562,14 @@ fn subtract_projection(v: ArrayView2<'_, f64>, mut x: ArrayViewMut2<'_, f64>) {
         .collect();
     let x_tiles = x.axis_chunks_iter(tile, PROJECT_TILE);
     let jobs: Vec<_> = parts.iter_mut().zip(&v_tiles).zip(x_tiles).collect();
-    exec.tiles_into(jobs, |((c, vt), xt)| {
-        general_mat_mul(1.0, vt, &xt.t(), 0.0, c)
-    });
+    exec.tiles_into(jobs, |((c, vt), xt)| gemm(1.0, vt, &xt.t(), 0.0, c));
     let mut c = Array2::<f64>::zeros((v.nrows(), x.nrows()));
     for part in &parts {
         c += part;
     }
     let x_tiles = x.axis_chunks_iter_mut(tile, PROJECT_TILE);
     exec.tiles_into(v_tiles.iter().zip(x_tiles).collect(), |(vt, mut xt)| {
-        general_mat_mul(-1.0, &c.t(), vt, 1.0, &mut xt)
+        gemm(-1.0, &c.t(), vt, 1.0, &mut xt)
     });
 }
 
@@ -616,5 +739,53 @@ mod tests {
         assert_eq!([0, 16_000, 1 << 30].map(|b| h.panel_entries(b)), [1, 2, 4]);
         h.push(&[1.0; 1000]).unwrap();
         assert!(h.project_out(1, &mut [0.0; 999]).is_err());
+    }
+
+    /// The passes that are handed the newest entry have the bits of those that
+    /// read it, on both tiers, and on disk they leave it unread. Lengths under
+    /// and over the size from which the disk works in the background, and over
+    /// two chunks.
+    #[test]
+    fn the_newest_entry_is_not_read_back() {
+        use crate::store::trace::record_io;
+        for dim in [1000, 50_001, HISTORY_CHUNK + 9] {
+            let v = |s: usize| -> Vec<f64> {
+                let x = |k| ((s * dim + k) as f64 * 0.013).cos();
+                (0..dim).map(x).collect()
+            };
+            let c = [0.3, -0.7, 1.4];
+            let bits = |x: &[f64]| -> Vec<u64> { x.iter().map(|x| x.to_bits()).collect() };
+            let mut seen = Vec::new();
+            for tier in [Tier::Memory, Tier::Disk] {
+                let ((), files) = record_io(|| {
+                    let mut h = VecHistory::new(3, dim, "test history", tier).unwrap();
+                    for s in 0..4 {
+                        h.push(&v(s)).unwrap();
+                    }
+                    let (slots, new) = (h.logical_order(), v(3));
+                    let dots = h.dots_with_newest(&slots, &new).unwrap();
+                    let mut out = vec![1.0; dim];
+                    h.combine_with_newest(&c, &slots, &new, &mut out).unwrap();
+                    let mut over = new;
+                    h.combine_over_newest(&c, &slots, &mut over).unwrap();
+                    seen.push([bits(&dots), bits(&out), bits(&over)]);
+                });
+                if tier == Tier::Disk {
+                    // three passes over two entries
+                    let chunks = dim.div_ceil(HISTORY_CHUNK) as u64;
+                    assert_eq!(files[0].calls.reads, 3 * 2 * chunks, "dim {dim}");
+                }
+                let mut h = VecHistory::new(3, dim, "test history", tier).unwrap();
+                for s in 0..4 {
+                    h.push(&v(s)).unwrap();
+                }
+                let slots = h.logical_order();
+                let mut out = vec![0.0; dim];
+                h.combine(&c, &slots, &mut out).unwrap();
+                let dots = h.dots_with(&slots, &v(3)).unwrap();
+                seen.push([bits(&dots), bits(&out), bits(&out)]);
+            }
+            assert!(seen.iter().all(|s| s == &seen[0]), "dim {dim}");
+        }
     }
 }

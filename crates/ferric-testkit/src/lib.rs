@@ -33,6 +33,7 @@
 //!   scratch disk and recomputed, and the stores really moved.
 
 pub mod compare;
+pub mod heap;
 pub mod lindep;
 pub mod matrices;
 pub mod molecules;

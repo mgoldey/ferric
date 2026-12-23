@@ -147,6 +147,12 @@ def _run(
     return p.returncode, p.stdout, flags, t0
 
 
+def default_sighup():
+    """For `preexec_fn`: under `nohup` SIGHUP is ignored, a child inherits that,
+    and bash cannot trap a signal that was ignored when it started."""
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+
+
 def _alive(pid):
     """True for a live process; False if gone or a zombie (zombie-safe)."""
     try:
@@ -228,7 +234,8 @@ def test_timeout_clock_starts_only_once_the_lock_is_held(tmp_path):
 def test_a_lock_wait_expiry_is_reported_as_not_run(tmp_path):
     """(a): the step never ran, and is not called a timeout or a failure."""
     marker = tmp_path / "ran"
-    with _HeldLock(tmp_path, 4) as held:
+    # Held far longer than the 1 s wait: the report reads the live holder.
+    with _HeldLock(tmp_path, 30) as held:
         # A second waiter: `fuser` would list it too; the report must not.
         waiter = subprocess.Popen(["flock", str(held.lock), "true"])
         try:
@@ -460,7 +467,9 @@ def _interrupt_mid_step(tmp_path, sig, run_locked=None):
     worker = f"trap 'sleep 3; exit' TERM; sleep 60 & echo \\$\\$ > {pidfile}; wait"
     cmd = f'bash -c "{worker}" & wait'
     p = subprocess.Popen(
-        ["bash", str(harness), cmd, f"touch {marker}"], start_new_session=True
+        ["bash", str(harness), cmd, f"touch {marker}"],
+        start_new_session=True,
+        preexec_fn=default_sighup,
     )
     child = None
     try:

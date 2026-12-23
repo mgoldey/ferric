@@ -655,7 +655,7 @@ impl<'d> Target<'d> {
             store.write_rows(0, &rows)?;
             written += bytes(rows.len());
         }
-        store.finish_writes();
+        store.finish_writes()?;
         Ok(written)
     }
 
@@ -674,7 +674,7 @@ impl<'d> Target<'d> {
                     store.write_rows(r, &row)?;
                     m.written += bytes(row.len());
                 }
-                store.finish_writes();
+                store.finish_writes()?;
             }
         }
         Ok(m)

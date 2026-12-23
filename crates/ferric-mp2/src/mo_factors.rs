@@ -8,55 +8,184 @@
 //!
 //! # Bits
 //!
-//! The MO transform of an aux row reads only that row
-//! (`crate::rimp2::mo_transform_rows`), so its bits do not depend on the
-//! blocking. The dressing sums over `Q` and is k-blocked, so its bits depend
-//! on the chunk boundaries: `DressStream` places them at multiples of
-//! `chunk` in the GLOBAL aux index, buffering a chunk that straddles two
-//! source blocks. A source's block size (a function of its budget and tier)
-//! therefore never changes the result: memory and disk give the same bits,
-//! and a dense tensor gives the bits [`crate::mo_transform::DressedRi`]
-//! always gave (chunks of `MO_STREAM_CHUNK` from row 0).
+//! Every GEMM runs on a fixed grid ([`ferric_tensors::grid`]), so neither a
+//! source's block size, nor a panel height, nor a tier changes a bit:
+//!
+//! - the MO transform of an aux row reads only that row
+//!   (`crate::rimp2::mo_transform_rows`), its left orbitals in blocks of
+//!   [`HALF_BLOCK`];
+//! - the dressing sums over `Q` in chunks at multiples of `chunk` in the
+//!   GLOBAL aux index (`DressStream` buffers a chunk that straddles two source
+//!   blocks), its output rows in blocks of the auxiliary grid and its columns
+//!   in blocks of whole left orbitals ([`MoPair::dress_grid`]);
+//! - the pair loop forms `g_i` in blocks of whole right orbitals
+//!   ([`crate::rimp2::pair_grid`]).
+//!
+//! A panel that holds part of a block of left orbitals is computed with the
+//! rest of its block and keeps its own part, unless the pair has blocks of its
+//! own ([`MoPair::on_left_grid`]).
 
-use crate::rimp2::{mo_transform_pairs_into, mo_transform_rows, DressRows};
+use crate::rimp2::{mo_transform_pairs_into, pair_gemm, pair_grid, DressRows};
 use ferric_core::FerricError;
 use ferric_integrals::three_index_source::ThreeIndexSource;
+use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};
 use ferric_tensors::store::{PanelStore, Panels, Residency, Tier};
 use ndarray::{
     s, Array2, ArrayBase, ArrayView2, ArrayView3, ArrayViewMut2, CowArray, DataMut, Ix2, OwnedRepr,
 };
 
-/// One requested dressed block: `c_leftᵀ (Q|μν) c_right`, flattened to
-/// `nleft·nright` columns.
+/// Left orbitals per GEMM of the MO transform. A half transform packs the
+/// whole `nao × nao` row for each GEMM, so blocks are as tall as a molecule's
+/// occupied space usually is: one block, one packing.
+pub(crate) const HALF_BLOCK: usize = 64;
+
+/// One requested dressed block: `c_leftᵀ (Q|μν) c_right` for the left orbitals
+/// `rows`, flattened to `rows·nright` columns.
 #[derive(Clone, Copy)]
 pub struct MoPair<'a> {
     /// Left MO coefficients `(nao, nleft)`.
     pub left: &'a Array2<f64>,
     /// Right MO coefficients `(nao, nright)`.
     pub right: &'a Array2<f64>,
+    /// The left orbitals `[l0, l1)` wanted (all of `left`'s columns from
+    /// [`new`](Self::new)).
+    rows: (usize, usize),
+    /// Left orbitals per block of GEMMs, where the pair has a width of its own
+    /// ([`Self::on_left_grid`]).
+    grid: Option<usize>,
 }
 
+/// Rows per GEMM block of a factor whose panels are cut along a free orbital
+/// index ([`MoPair::on_left_grid`]): wide enough for the half-transform's
+/// GEMM to outweigh its packing.
+pub const ROW_GRID: usize = 16;
+
 impl<'a> MoPair<'a> {
-    /// `(left, right)`.
+    /// `(left, right)`, every left orbital.
     pub fn new(left: &'a Array2<f64>, right: &'a Array2<f64>) -> Self {
-        MoPair { left, right }
+        MoPair {
+            left,
+            right,
+            rows: (0, left.ncols()),
+            grid: None,
+        }
+    }
+
+    /// `(left, right)` with every GEMM of the transform and the dressing run
+    /// on blocks of `grid` left orbitals counted from the first. Panels
+    /// ([`ov_panels`]) of whole blocks have the bits of the whole factor, with
+    /// no scratch beside them. A panel that cuts a block runs on its own rows
+    /// alone, which moves rounding, so its caller records it
+    /// ([`note_grid_panels`]).
+    pub fn on_left_grid(left: &'a Array2<f64>, right: &'a Array2<f64>, grid: usize) -> Self {
+        MoPair {
+            grid: Some(grid.max(1)),
+            ..Self::new(left, right)
+        }
+    }
+
+    /// The left orbitals `[l0, l1)` of this pair: the same rows, bit for bit,
+    /// as in the whole block.
+    #[must_use]
+    pub fn with_rows(self, l0: usize, l1: usize) -> Self {
+        let rows = (l0, l1);
+        MoPair { rows, ..self }
+    }
+
+    /// The wanted left orbitals `[l0, l1)`.
+    #[must_use]
+    pub fn rows(&self) -> (usize, usize) {
+        self.rows
     }
 
     /// Columns of the flattened block.
     pub fn width(&self) -> usize {
-        self.left.ncols() * self.right.ncols()
+        (self.rows.1 - self.rows.0) * self.right.ncols()
+    }
+
+    /// The blocks of left orbitals the half-transform runs on, over the wanted
+    /// ones: whole blocks of [`HALF_BLOCK`] that contain them, or, for a pair
+    /// with a width of its own, those blocks cut at the wanted rows.
+    pub(crate) fn left_blocks(&self) -> Vec<(usize, usize)> {
+        let (l0, l1) = self.rows;
+        let grid = Grid::new(self.left.ncols(), self.grid.unwrap_or(HALF_BLOCK));
+        let (c0, c1) = match self.grid {
+            Some(_) => (l0, l1),
+            None => grid.cover(l0, l1),
+        };
+        grid.within(c0, c1).collect()
+    }
+
+    /// The blocks of left orbitals the dressing's columns are cut in: the
+    /// pair's own, else those of its shape.
+    #[must_use]
+    pub fn dress_grid(&self) -> Grid {
+        let (nleft, nright) = (self.left.ncols(), self.right.ncols());
+        match self.grid {
+            Some(own) => Grid::new(nleft, own),
+            None => dress_grid(nleft, nright),
+        }
+    }
+
+    /// The left orbitals to form for a panel of the wanted ones: whole blocks
+    /// of the dressing, or the wanted ones alone for a pair with a width of its
+    /// own.
+    fn formed_rows(&self) -> (usize, usize) {
+        let (l0, l1) = self.rows;
+        match self.grid {
+            Some(_) => (l0, l1),
+            None => self.dress_grid().cover(l0, l1),
+        }
+    }
+
+    /// Columns of one dressing GEMM.
+    fn dress_cols(&self) -> usize {
+        self.dress_grid().block() * self.right.ncols()
     }
 }
 
+/// The blocks of left orbitals (`nright` columns each) the columns of a
+/// dressed `(naux, nleft·nright)` factor are cut in: whole orbitals, at least
+/// [`MIN_FREE_EXTENT`] columns.
+pub(crate) fn dress_grid(nleft: usize, nright: usize) -> Grid {
+    Grid::of_items(nleft, nright, MIN_FREE_EXTENT)
+}
+
+/// Bytes [`ov_panels`] forms beside a panel of `rows` of the `nleft` rows of a
+/// pair without blocks of its own: the whole dressing blocks a cut panel lies
+/// in, one panel at a time. 0 when the panels are whole blocks.
+pub fn cut_panel_bytes(naux: usize, (nleft, nright): (usize, usize), rows: usize) -> usize {
+    dress_grid(nleft, nright)
+        .cut_cover(rows)
+        .saturating_mul(nright)
+        .saturating_mul(naux)
+        .saturating_mul(8)
+}
+
+/// Bytes the pair loop ([`ov_pair_loop_signed`]) gathers a block of right
+/// orbitals in when panels of `rows` of the factor's `nocc` cut the blocks of
+/// [`pair_grid`]; one block at a time. 0 for panels of whole blocks.
+pub fn gathered_pair_bytes(naux: usize, (nocc, nvir): (usize, usize), rows: usize) -> usize {
+    let grid = pair_grid(nocc, nvir);
+    if grid.cut_cover(rows) == 0 {
+        return 0;
+    }
+    let cols = grid.widest().saturating_mul(nvir);
+    naux.saturating_mul(cols).saturating_mul(8)
+}
+
 /// For each pair, the first pair with the same (one and the same array) left
-/// coefficients: pairs that share them (`ov` and `oo` share `c_occ`) share the
-/// first half-transform `c_leftᵀ (Q|μν)` of each row
+/// coefficients, the same rows of them and the same blocks: pairs that share
+/// them (`ov` and `oo` share `c_occ`) share the first half-transform `c_leftᵀ (Q|μν)` of each row
 /// ([`crate::rimp2::mo_transform_pairs_into`]).
 pub(crate) fn shared_left(pairs: &[MoPair<'_>]) -> Vec<usize> {
     (0..pairs.len())
         .map(|k| {
             (0..k)
-                .find(|&j| std::ptr::eq(pairs[j].left, pairs[k].left))
+                .find(|&j| {
+                    std::ptr::eq(pairs[j].left, pairs[k].left)
+                        && (pairs[j].rows, pairs[j].grid) == (pairs[k].rows, pairs[k].grid)
+                })
                 .unwrap_or(k)
         })
         .collect()
@@ -73,6 +202,8 @@ pub(crate) struct DressStream<'a, S: DataMut<Elem = f64> = OwnedRepr<f64>> {
     pairs: &'a [MoPair<'a>],
     /// Columns of each output block.
     widths: Vec<usize>,
+    /// Columns of each output block's dressing GEMMs.
+    tiles: Vec<usize>,
     band: (usize, usize),
     chunk: usize,
     out: Vec<ArrayBase<S, Ix2>>,
@@ -95,21 +226,24 @@ impl<'a> DressStream<'a> {
         band: (usize, usize),
         chunk: usize,
     ) -> Self {
-        let mut s = Self::of_widths(m, pairs.iter().map(MoPair::width).collect(), band, chunk);
+        let shapes = pairs.iter().map(|p| (p.width(), p.dress_cols())).collect();
+        let mut s = Self::of_widths(m, shapes, band, chunk);
         s.pairs = pairs;
         s
     }
 
     /// A stream fed MO rows already transformed ([`feed_mo`](Self::feed_mo)),
-    /// one output block per entry of `widths`.
+    /// one output block per `(width, columns per dressing GEMM)` of `shapes`.
     pub(crate) fn of_widths(
         m: &'a Array2<f64>,
-        widths: Vec<usize>,
+        shapes: Vec<(usize, usize)>,
         band: (usize, usize),
         chunk: usize,
     ) -> Self {
-        let out = widths.iter().map(|&w| zeroed(band.1 - band.0, w)).collect();
-        Self::over(m, out, band, chunk)
+        let rows = band.1 - band.0;
+        let out = shapes.iter().map(|&(w, _)| zeroed(rows, w)).collect();
+        let tiles = shapes.iter().map(|&(_, t)| t).collect();
+        Self::over(m, out, tiles, band, chunk)
     }
 }
 
@@ -120,10 +254,12 @@ fn zeroed(rows: usize, width: usize) -> Array2<f64> {
 
 impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
     /// A stream that adds the dressed rows `band` to the blocks `out`, which
-    /// must arrive zeroed; set `pairs` to [`feed`](Self::feed) it AO rows.
+    /// must arrive zeroed, `tiles[k]` columns of block `k` per GEMM; set
+    /// `pairs` to [`feed`](Self::feed) it AO rows.
     fn over(
         m: &'a Array2<f64>,
         out: Vec<ArrayBase<S, Ix2>>,
+        tiles: Vec<usize>,
         band: (usize, usize),
         chunk: usize,
     ) -> Self {
@@ -132,6 +268,7 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
             dress: DressRows::of(m),
             pairs: &[],
             widths: out.iter().map(ArrayBase::ncols).collect(),
+            tiles,
             out,
             band,
             chunk: chunk.max(1),
@@ -142,9 +279,9 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
     }
 
     fn dress_into(&mut self, q0: usize, k: usize, mo: ArrayView2<'_, f64>) {
-        let q1 = q0 + mo.nrows();
+        let (q, tile) = ((q0, q0 + mo.nrows()), self.tiles[k]);
         self.dress
-            .chunk(self.m, self.band, (q0, q1), &mo, self.out[k].view_mut());
+            .chunk((self.m, tile), self.band, q, &mo, self.out[k].view_mut());
     }
 
     fn flush(&mut self) {
@@ -168,7 +305,9 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
         let pairs = self.pairs;
         let whole = |k: usize, r: std::ops::Range<usize>| {
             let rows = ao.slice(s![r, .., ..]);
-            CowArray::from(mo_transform_rows(rows, pairs[k].left, pairs[k].right))
+            let mut mo = Array2::zeros((rows.shape()[0], pairs[k].width()));
+            mo_transform_pairs_into(rows, &pairs[k..=k], &mut [mo.view_mut()]);
+            CowArray::from(mo)
         };
         let shared = shared_left(pairs).iter().enumerate().any(|(k, &l)| k != l);
         self.feed_with(q0, ao.shape()[0], (!shared).then_some(whole), |r, outs| {
@@ -229,7 +368,9 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
             let take = (self.chunk - at % self.chunk).min(n - r);
             let end = at + take;
             let closes = end.is_multiple_of(self.chunk) || end == self.m.ncols();
-            let direct = mo_of.as_ref().filter(|_| self.pend_len == 0 && closes);
+            // Once a chunk buffer exists it takes every chunk, so a pass
+            // holds one chunk, not a second beside it.
+            let direct = mo_of.as_ref().filter(|_| self.pend.is_empty() && closes);
             if let Some(mo_of) = direct {
                 // The rest of a global chunk (or of the aux basis, whose last
                 // chunk is short) lies inside this block: dress it directly.
@@ -299,7 +440,7 @@ pub fn usable_source_budget(
 }
 
 /// Two blocks of [`MIN_SPLIT_SOURCE_ROWS`] raw aux rows, or the whole tensor.
-fn least_source_bytes(naux: usize, nao: usize) -> usize {
+pub(crate) fn least_source_bytes(naux: usize, nao: usize) -> usize {
     (2 * MIN_SPLIT_SOURCE_ROWS)
         .min(naux)
         .saturating_mul(nao)
@@ -450,7 +591,8 @@ pub fn dressed_mo_blocks_into(
         )));
     }
     out.iter_mut().for_each(|b| b.fill(0.0));
-    let mut stream = DressStream::over(m, out, (0, m.nrows()), chunk);
+    let tiles = pairs.iter().map(MoPair::dress_cols).collect();
+    let mut stream = DressStream::over(m, out, tiles, (0, m.nrows()), chunk);
     stream.pairs = pairs;
     src.for_each_block(|blk| stream.feed(blk.p0, blk.data))?;
     stream.finish();
@@ -473,10 +615,15 @@ pub fn dressed_mo_blocks_dense(
 
 /// Dress MO rows `(naux, width)` that were transformed elsewhere (the MPI
 /// RI-MP2 fill transforms its own aux rows and redistributes them by
-/// column): `m · mo`, k-blocked in global aux chunks of `chunk` rows, the
-/// same chunk edges as [`dressed_mo_blocks`].
-pub fn dress_mo_rows(m: &Array2<f64>, mo: ArrayView2<'_, f64>, chunk: usize) -> Array2<f64> {
-    let mut stream = DressStream::of_widths(m, vec![mo.ncols()], (0, m.nrows()), chunk);
+/// column): `m · mo`, k-blocked in global aux chunks of `chunk` rows, `tile`
+/// columns per GEMM (those of the pair's [`MoPair::dress_grid`], for the bits
+/// of [`dressed_mo_blocks`]).
+pub(crate) fn dress_mo_rows(
+    m: &Array2<f64>,
+    mo: ArrayView2<'_, f64>,
+    (chunk, tile): (usize, usize),
+) -> Array2<f64> {
+    let mut stream = DressStream::of_widths(m, vec![(mo.ncols(), tile)], (0, m.nrows()), chunk);
     stream
         .feed_mo(0, &[mo])
         .expect("one block from row 0 is in order");
@@ -487,10 +634,10 @@ pub fn dress_mo_rows(m: &Array2<f64>, mo: ArrayView2<'_, f64>, chunk: usize) -> 
 /// ([`ferric_core::memory::choices`]): whole when `need` bytes fit, else in
 /// panels of `panel_rows` of `rows`.
 ///
-/// The cut runs along a free index, so it blocks no sum; a GEMM on fewer rows
-/// can still round its edge rows differently. A panel cannot be kept whole
-/// where memory does not hold it, so live memory decides here, and a run whose
-/// numeric budget would have held the whole tensor says so.
+/// The cut changes no bit: the GEMMs that make and read the panels run on
+/// grids of the shape. A panel cannot be kept whole where memory does not hold
+/// it, so live memory decides here, and a run whose numeric budget would have
+/// held the whole tensor says so.
 pub(crate) fn note_row_panels(need: usize, panel_rows: usize, rows: usize) {
     use ferric_core::memory::choices;
     const SITE: &str = "mo-row-panels";
@@ -504,6 +651,32 @@ pub(crate) fn note_row_panels(need: usize, panel_rows: usize, rows: usize) {
         choices::record_changed(SITE, chosen, budget, why);
     } else {
         choices::record_narrowed(SITE, chosen, budget, why);
+    }
+}
+
+/// Record at `site` how the `rows` of a factor on a grid of `grid` rows
+/// ([`MoPair::on_left_grid`]) were cut. Panels of whole blocks give the same
+/// bits at every height; only a run that did not get one block, which with
+/// everything beside it takes `need` bytes, can differ in the last digits, and
+/// that is a change by live memory when the numeric budget would have held it.
+pub fn note_grid_panels(
+    site: &'static str,
+    explicit: Option<usize>,
+    (panel_rows, grid, rows): (usize, usize, usize),
+    need: usize,
+) {
+    use ferric_core::memory::choices;
+    let budget = ferric_core::memory::resolve_numeric_budget(explicit);
+    let block = grid.clamp(1, rows.max(1));
+    if panel_rows >= block {
+        return choices::record(site, format!("factor rows in blocks of {block}"), budget);
+    }
+    let chosen = format!("factor in panels of {panel_rows} of {rows} rows");
+    let why = format!("a block of {block} rows needs {:.3} GB", need as f64 / 1e9);
+    if need <= budget.bytes {
+        choices::record_changed(site, chosen, budget, why);
+    } else {
+        choices::record_narrowed(site, chosen, budget, why);
     }
 }
 
@@ -539,23 +712,75 @@ pub fn rows_residency(
     resident: usize,
     budget: usize,
 ) -> Result<Residency, FerricError> {
-    let RowPanelShape {
-        rows,
-        cols,
-        align,
-        live,
-        recomputable,
-    } = shape;
-    use ferric_core::memory::plan::{Lifetime, MemoryPlan, WidthRule};
-    let align = align.max(1);
-    let row_bytes = cols.saturating_mul(8).max(1);
-    let avail = budget.saturating_sub(resident);
-    let panel_rows = if rows.saturating_mul(row_bytes) <= avail {
-        rows.max(1)
+    let whole = shape.rows.saturating_mul(shape.row_bytes());
+    let panel_rows = if whole <= budget.saturating_sub(resident) {
+        shape.rows.max(1)
     } else {
-        let w = WidthRule::up_to(rows.max(1)).width_within(avail, live.max(1) * row_bytes);
-        (w / align * align).max(align).min(rows.max(1))
+        shape.panel_within(budget.saturating_sub(resident))
     };
+    Ok(place_rows(label, shape, panel_rows, resident, budget)?.0)
+}
+
+/// [`rows_residency`] with the bytes to charge for it: the whole tensor in
+/// memory, else every panel that is live at once.
+///
+/// A tensor that leaves memory (the storage policy can move one that fits) is
+/// read in panels, and its height is then the one whose live panels fit. Only
+/// for a tensor on a fixed grid of rows, whose bits do not follow the height.
+pub(crate) fn rows_placement(
+    label: &str,
+    shape: RowPanelShape,
+    resident: usize,
+    budget: usize,
+) -> Result<(Residency, usize), FerricError> {
+    let avail = budget.saturating_sub(resident);
+    let whole = shape.rows.saturating_mul(shape.row_bytes());
+    let narrow = shape.panel_within(avail);
+    if whole <= avail {
+        let placed = place_rows(label, shape, shape.rows.max(1), resident, budget)?;
+        if placed.0.tier == Tier::Memory || narrow >= shape.rows {
+            return Ok(placed);
+        }
+    }
+    place_rows(label, shape, narrow, resident, budget)
+}
+
+/// `budget` narrowed to what the pool has free beside `charged` bytes of it
+/// that this run already holds.
+pub(crate) fn budget_in_pool(budget: usize, charged: usize) -> usize {
+    match ferric_core::memory::pool::global_available_bytes() {
+        Some(free) => budget.min(charged.saturating_add(free)),
+        None => budget,
+    }
+}
+
+impl RowPanelShape {
+    fn row_bytes(&self) -> usize {
+        self.cols.saturating_mul(8).max(1)
+    }
+
+    /// The widest multiple of `align` rows whose `live` panels fit in `avail`
+    /// bytes, at least one `align`.
+    fn panel_within(&self, avail: usize) -> usize {
+        use ferric_core::memory::plan::WidthRule;
+        let (rows, align) = (self.rows.max(1), self.align.max(1));
+        let per_row = self.live.max(1).saturating_mul(self.row_bytes());
+        let w = WidthRule::up_to(rows).width_within(avail, per_row);
+        Grid::new(rows, align).whole(w)
+    }
+}
+
+/// The tier of `shape` in panels of `panel_rows`, and what it holds in bytes.
+fn place_rows(
+    label: &str,
+    shape: RowPanelShape,
+    panel_rows: usize,
+    resident: usize,
+    budget: usize,
+) -> Result<(Residency, usize), FerricError> {
+    use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+    let RowPanelShape { rows, cols, .. } = shape;
+    let row_bytes = shape.row_bytes();
     let need = rows.saturating_mul(row_bytes).saturating_add(resident);
     note_row_panels(need, panel_rows, rows.max(1));
     let mut plan = MemoryPlan::with_budget_bytes(budget, label);
@@ -564,18 +789,22 @@ pub fn rows_residency(
         resident / 8,
         Lifetime::Resident,
     );
+    let held = plan.peak_bytes();
     if panel_rows < rows {
+        // `decide_all` counts the two panels a disk store reads.
+        let panels = shape.live.saturating_sub(2).max(1);
         plan.reserve(
-            &format!("{label}: panel being read or produced ({panel_rows} rows)"),
-            panel_rows.saturating_mul(cols),
+            &format!("{label}: {panels} panel(s) being produced or copied ({panel_rows} rows)"),
+            panels.saturating_mul(panel_rows).saturating_mul(cols),
             Lifetime::Transient,
         );
     }
     let mut want = ferric_tensors::store::StoreWant::new(label, rows, cols, panel_rows);
-    if recomputable {
+    if shape.recomputable {
         want = want.recomputable();
     }
-    Ok(ferric_tensors::store::decide_all(&mut plan, &[want])?[0])
+    let residency = ferric_tensors::store::decide_all(&mut plan, &[want])?[0];
+    Ok((residency, plan.peak_bytes().saturating_sub(held)))
 }
 
 /// The block `B[P, l, r]` for `l` in `lrows` and `r` in `rcols` of a
@@ -645,10 +874,13 @@ pub type SharedSource = std::cell::RefCell<Option<ThreeIndexSource>>;
 /// disk) comes from ONE pass over `src` with the unsliced coefficients, so
 /// its values are those of [`dressed_mo_blocks`]; in memory the pass's output
 /// becomes the store, with no copy. A factor in narrower panels is produced a
-/// panel at a time (one pass per panel, `c_left[:, l0..l1]`), and a
-/// [`Tier::Recompute`] factor again on every read. Narrower panels change the
-/// shapes of the transform and dressing GEMMs, so `residencies[k].panel_rows`
-/// must follow (shape, budget) alone (the tier then changes no bit).
+/// panel at a time (one pass per panel), and a [`Tier::Recompute`] factor
+/// again on every read. The GEMMs of a panel are those of the whole factor
+/// ([`MoPair::dress_grid`], [`HALF_BLOCK`]): a panel that starts or ends inside
+/// a block of left orbitals forms that block in scratch and keeps its part, so
+/// `residencies[k].panel_rows` changes no bit. A pair with blocks of its own
+/// ([`MoPair::on_left_grid`]) has no such scratch, and keeps its bits in panels
+/// of whole blocks.
 pub fn ov_panels<'p>(
     src: &'p SharedSource,
     m: &'p Array2<f64>,
@@ -682,8 +914,9 @@ pub fn ov_panels_by<'p>(
     residencies: &[Residency],
     what: &str,
 ) -> Result<Vec<Panels<'p>>, FerricError> {
+    let nleft = |p: &MoPair<'_>| p.rows.1 - p.rows.0;
     let whole = |k: usize| {
-        residencies[k].tier != Tier::Recompute && residencies[k].panel_rows >= pairs[k].left.ncols()
+        residencies[k].tier != Tier::Recompute && residencies[k].panel_rows >= nleft(&pairs[k])
     };
     let joint: Vec<usize> = (0..pairs.len()).filter(|&k| whole(k)).collect();
     let mut out: Vec<Option<Panels<'p>>> = (0..pairs.len()).map(|_| None).collect();
@@ -692,7 +925,7 @@ pub fn ov_panels_by<'p>(
         let mut whole: Vec<_> = jp.iter().map(|p| zeroed(naux, p.width())).collect();
         blocks(&jp, whole.iter_mut().map(|b| b.view_mut()).collect())?;
         for (&k, b) in joint.iter().zip(whole) {
-            let (rows, cols) = (pairs[k].left.ncols(), naux * pairs[k].right.ncols());
+            let (rows, cols) = (nleft(&pairs[k]), naux * pairs[k].right.ncols());
             let r = &residencies[k];
             let store = match r.tier {
                 Tier::Memory => {
@@ -711,7 +944,7 @@ pub fn ov_panels_by<'p>(
                         },
                     )?;
                     st.write_rows(0, b.as_slice().expect("a standard-layout block"))?;
-                    st.finish_writes();
+                    st.finish_writes()?;
                     st
                 }
             };
@@ -721,7 +954,7 @@ pub fn ov_panels_by<'p>(
     for (k, slot) in out.iter_mut().enumerate() {
         if slot.is_none() {
             let pair = pairs[k];
-            let (nl, nr) = (pair.left.ncols(), pair.right.ncols());
+            let (first, nl, nr) = (pair.rows.0, nleft(&pair), pair.right.ncols());
             let blocks = blocks.clone();
             *slot = Some(Panels::build(
                 nl,
@@ -730,11 +963,19 @@ pub fn ov_panels_by<'p>(
                 &residencies[k],
                 move |l0, mut view| {
                     let n = view.nrows();
-                    let left = pair.left.slice(s![.., l0..l0 + n]).to_owned();
                     let panel = view.as_slice_mut().expect("a whole panel is contiguous");
-                    let b = ArrayViewMut2::from_shape((naux, n * nr), panel)
+                    let mut b = ArrayViewMut2::from_shape((naux, n * nr), panel)
                         .map_err(|e| FerricError::General(format!("dressed panel: {e}")))?;
-                    blocks(&[MoPair::new(&left, pair.right)], vec![b])
+                    let (l0, l1) = (first + l0, first + l0 + n);
+                    let wanted = pair.with_rows(l0, l1);
+                    let (c0, c1) = wanted.formed_rows();
+                    if (c0, c1) == (l0, l1) {
+                        return blocks(&[wanted], vec![b]);
+                    }
+                    let mut whole = zeroed(naux, (c1 - c0) * nr);
+                    blocks(&[pair.with_rows(c0, c1)], vec![whole.view_mut()])?;
+                    b.assign(&whole.slice(s![.., (l0 - c0) * nr..(l1 - c0) * nr]));
+                    Ok(())
                 },
             )?);
         }
@@ -774,13 +1015,11 @@ fn panel_data<'a>(
 /// results are consumed in ascending `i`.
 ///
 /// Per panel of `left`, `wave` orbitals at a time, each `g_i` is formed by one
-/// GEMM per `right` panel, `B_iᵀ · B_right[:, from j₀(i) on]`, from the panel
-/// holding `j₀(i)` onward. With one panel per factor (every factor that fits
-/// in memory twice) that is one GEMM `B_iᵀ · B[:, j₀(i)·nvr..]` per `i`, the
-/// shape and operands of the aux-major code, with no copy. Off memory, each
-/// `right` panel is read (disk) or regenerated (recompute) once per wave. The
-/// GEMM shapes follow the panel height, which follows (shape, budget) alone,
-/// so the tier changes no bit.
+/// GEMM per block of whole right orbitals ([`crate::rimp2::pair_grid`]), the
+/// GEMMs of the aux-major code ([`crate::rimp2::pair_gemm`]). A block inside
+/// one `right` panel is read in place; one that spans two panels is gathered
+/// first, so the panel height and the tier change no bit. Off memory, each
+/// `right` panel is read (disk) or regenerated (recompute) once per wave.
 pub fn ov_pair_loop<'p, T: Send>(
     left: &mut Panels<'p>,
     right: Option<&mut Panels<'p>>,
@@ -954,7 +1193,7 @@ impl<'b, 'p> HeldPair<'b, 'p> {
     }
 
     /// `gs[k] = beta gs[k] + alpha B_iᵀ B_j` for the wave `i = w0 + k` of the
-    /// held left panel `kl`, one GEMM per right panel.
+    /// held left panel `kl`, one GEMM per block of right orbitals.
     fn add_blocks(
         &mut self,
         kl: usize,
@@ -968,6 +1207,9 @@ impl<'b, 'p> HeldPair<'b, 'p> {
         let i0 = kl * shape.pl;
         let i1 = (i0 + shape.pl).min(shape.nl);
         let mut nobuf = Vec::new();
+        let grid = pair_grid(nr, nvr);
+        // A block of right orbitals that spans panels, gathered as they pass.
+        let mut gathered: Option<Array2<f64>> = None;
         for kj in shape.j_lo(w0) / pr..nr.div_ceil(pr) {
             let j0 = kj * pr;
             let j1 = (j0 + pr).min(nr);
@@ -991,23 +1233,39 @@ impl<'b, 'p> HeldPair<'b, 'p> {
             let bl = ArrayView2::from_shape((naux, (i1 - i0) * nvl), ld).expect("left panel shape");
             let br =
                 ArrayView2::from_shape((naux, (j1 - j0) * nvr), rd).expect("right panel shape");
-            gs.par_iter_mut().enumerate().for_each(|(k, g)| {
-                let i = w0 + k;
-                let lo = shape.j_lo(i);
-                let from = lo.max(j0);
-                if from >= j1 {
-                    return;
+            // `right` holds the orbitals `[a, b)`, inside one block of the grid.
+            let add =
+                |right: ArrayView2<'_, f64>, (a, b): (usize, usize), gs: &mut [Array2<f64>]| {
+                    gs.par_iter_mut().enumerate().for_each(|(k, g)| {
+                        let i = w0 + k;
+                        let lo = shape.j_lo(i);
+                        let from = lo.max(a);
+                        if from >= b {
+                            return;
+                        }
+                        let b_i = bl.slice(s![.., (i - i0) * nvl..(i - i0 + 1) * nvl]);
+                        let b_r = right.slice(s![.., (from - a) * nvr..(b - a) * nvr]);
+                        let mut out = g.slice_mut(s![.., (from - lo) * nvr..(b - lo) * nvr]);
+                        pair_gemm(alpha, &b_i, &b_r, (from, nvr), beta, &mut out);
+                    });
+                };
+            for (a, b) in grid.within(j0, j1) {
+                let part = br.slice(s![.., (a - j0) * nvr..(b - j0) * nvr]);
+                let (b0, b1) = grid.cover(a, b);
+                if (b0, b1) == (a, b) {
+                    add(part, (a, b), gs);
+                    continue;
                 }
-                let b_i = bl.slice(s![.., (i - i0) * nvl..(i - i0 + 1) * nvl]);
-                let b_r = br.slice(s![.., (from - j0) * nvr..]);
-                ndarray::linalg::general_mat_mul(
-                    alpha,
-                    &b_i.t(),
-                    &b_r,
-                    beta,
-                    &mut g.slice_mut(s![.., (from - lo) * nvr..(j1 - lo) * nvr]),
-                );
-            });
+                let held =
+                    gathered.get_or_insert_with(|| Array2::zeros((naux, grid.widest() * nvr)));
+                held.slice_mut(s![.., (a - b0) * nvr..(b - b0) * nvr])
+                    .assign(&part);
+                if b == b1 {
+                    // Orbitals before the first panel read are stale, and
+                    // below every `j_lo` of this wave.
+                    add(held.slice(s![.., ..(b1 - b0) * nvr]), (b0, b1), gs);
+                }
+            }
         }
         Ok(())
     }
@@ -1143,6 +1401,7 @@ pub fn mo_blocks_dense(eri3_ao: ArrayView3<'_, f64>, pairs: &[MoPair<'_>]) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rimp2::mo_transform_rows;
     use ndarray::Array3;
 
     /// The source and the streamed tensor fit the budget together at every
@@ -1252,6 +1511,45 @@ mod tests {
         assert!(s.feed(4, eri.slice(s![4..6, .., ..])).is_err());
     }
 
+    /// A factor on a left grid has the same bits in panels of any whole number
+    /// of blocks, on every tier, as in one pass; the counts and widths here
+    /// leave GEMM edges inside and between the panels.
+    #[test]
+    fn panels_of_whole_grid_blocks_have_the_bits_of_the_whole_factor() {
+        let (naux, nao, chunk) = (45, 37, 20);
+        let mut seed = 5u64;
+        let eri = Array3::from_shape_fn((naux, nao, nao), |_| lcg(&mut seed));
+        let m = Array2::from_shape_fn((naux, naux), |_| lcg(&mut seed));
+        let cl = Array2::from_shape_fn((nao, 29), |_| lcg(&mut seed));
+        let cr = Array2::from_shape_fn((nao, 31), |_| lcg(&mut seed));
+        let blocks = |jp: &[MoPair<'_>], out: Vec<ArrayViewMut2<'_, f64>>| {
+            let got = dressed_mo_blocks_dense(eri.view(), &m, jp, chunk);
+            for (mut o, g) in out.into_iter().zip(&got) {
+                o.assign(g);
+            }
+            Ok(())
+        };
+        for grid in [1usize, 3, 8] {
+            let pair = [MoPair::on_left_grid(&cl, &cr, grid)];
+            let whole = dressed_mo_blocks_dense(eri.view(), &m, &pair, chunk).remove(0);
+            for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
+                for panel_rows in [grid, 2 * grid, 3 * grid, 29] {
+                    let at = [Residency { tier, panel_rows }];
+                    let mut p = ov_panels_by(blocks, naux, &pair, &at, "test")
+                        .unwrap()
+                        .remove(0);
+                    let got = panel_block(&mut p, 31, (0, 29), (0, 31)).unwrap();
+                    assert!(
+                        got.iter()
+                            .zip(&whole)
+                            .all(|(x, y)| x.to_bits() == y.to_bits()),
+                        "grid {grid}, panels of {panel_rows}, {tier:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// Pairs sharing their left coefficients share the half-transform and
     /// keep the bits of separate one-pair streams, at any block cuts and with
     /// the row fan-out on.
@@ -1294,6 +1592,86 @@ mod tests {
         }
     }
 
+    /// The pair loop gathers a block only from panels that cut one.
+    #[test]
+    fn gathered_bytes_are_one_block_of_a_cut_panel() {
+        // 19 virtuals: blocks of 16 orbitals. 300 virtuals: of one.
+        assert_eq!(pair_grid(40, 19).block(), 16);
+        for whole in [16, 32, 40] {
+            assert_eq!(gathered_pair_bytes(7, (40, 19), whole), 0);
+        }
+        for cut in [1, 5, 24] {
+            assert_eq!(gathered_pair_bytes(7, (40, 19), cut), 7 * 16 * 19 * 8);
+        }
+        assert_eq!(gathered_pair_bytes(7, (40, 300), 1), 0);
+    }
+
+    /// A pair with blocks of its own is dressed in them, however many right
+    /// orbitals it has.
+    #[test]
+    fn own_blocks_are_the_dressing_blocks() {
+        let c = Array2::zeros((1, 200));
+        for own in [1, 8, 24] {
+            let pair = MoPair::on_left_grid(&c, &c, own);
+            assert_eq!(pair.dress_grid().block(), own);
+        }
+        assert_eq!(MoPair::new(&c, &c).dress_grid().block(), 1);
+    }
+
+    /// A factor in panels of any height, and the pair blocks formed from it,
+    /// have the bits of the whole aux-major factor and its pair blocks: the
+    /// heights split blocks of the transform, of the dressing and of the pair
+    /// loop's columns.
+    #[test]
+    fn panel_heights_do_not_change_a_factor_or_its_pair_blocks() {
+        let (naux, nao, nl, nr) = (37, 21, HALF_BLOCK + 9, 19);
+        let mut seed = 5u64;
+        let eri = Array3::from_shape_fn((naux, nao, nao), |_| lcg(&mut seed));
+        let m = Array2::from_shape_fn((naux, naux), |_| lcg(&mut seed));
+        let cl = Array2::from_shape_fn((nao, nl), |_| lcg(&mut seed));
+        let cr = Array2::from_shape_fn((nao, nr), |_| lcg(&mut seed));
+        let pair = [MoPair::new(&cl, &cr)];
+        let (dress, pairs) = (pair[0].dress_grid().block(), pair_grid(nl, nr).block());
+        assert!(dress > 1 && dress < pairs && pairs < nl);
+        let whole = dressed_mo_blocks_dense(eri.view(), &m, &pair, 8)
+            .pop()
+            .unwrap();
+        let want: Vec<Array2<f64>> = (0..nl)
+            .map(|i| {
+                let b_i = whole.slice(s![.., i * nr..(i + 1) * nr]);
+                crate::rimp2::pair_block(&b_i, &whole.slice(s![.., i * nr..]), (i, nr))
+            })
+            .collect();
+        for panel_rows in [nl, 1, 5, dress, pairs, pairs + 3] {
+            for tier in [Tier::Memory, Tier::Recompute] {
+                let blocks = |jp: &[MoPair<'_>], mut out: Vec<ArrayViewMut2<'_, f64>>| {
+                    let got = dressed_mo_blocks_dense(eri.view(), &m, jp, 8);
+                    out.iter_mut().zip(&got).for_each(|(o, g)| o.assign(g));
+                    Ok(())
+                };
+                let r = [Residency { tier, panel_rows }];
+                let mut b = ov_panels_by(blocks, naux, &pair, &r, "test")
+                    .unwrap()
+                    .pop()
+                    .unwrap();
+                let back = panel_block(&mut b, nr, (0, nl), (0, nr)).unwrap();
+                assert!(back == whole, "{tier:?}, panels of {panel_rows}");
+                let mut got = Vec::new();
+                ov_pair_loop(
+                    &mut b,
+                    None,
+                    (nr, nr),
+                    true,
+                    3,
+                    |_, g| g.to_owned(),
+                    |_, g| got.push(g),
+                )
+                .unwrap();
+                assert!(got == want, "{tier:?}, pair loop, panels of {panel_rows}");
+            }
+        }
+    }
+
     /// Dressing MO rows transformed elsewhere gives the bits of the AO stream.
     #[test]
     fn dressing_premade_mo_rows_matches_the_ao_stream() {
@@ -1308,7 +1686,7 @@ mod tests {
             .pop()
             .unwrap();
         let mo = mo_transform_rows(eri.view(), &cl, &cr);
-        let got = dress_mo_rows(&m, mo.view(), chunk);
+        let got = dress_mo_rows(&m, mo.view(), (chunk, pair[0].dress_cols()));
         assert!(got
             .iter()
             .zip(&want)

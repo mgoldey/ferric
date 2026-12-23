@@ -642,7 +642,7 @@ pub fn pdep_dynamic_polarizability_truncated(
     // NUMERICAL NOTE: the shared version folds chunk partials in ascending
     // order rather than doing one serial sweep, so results here shift in the
     // last digits. Blocked summation is a coarse pairwise sum, so this is if
-    // anything slightly MORE accurate (see DRESS_ROW_BLOCK's measurements) --
+    // anything slightly MORE accurate --
     // but it is a real change, not a no-op, and it is thread-count-independent
     // by construction (chunk_size is a pure function of npts).
     let (band, grid_charge) = adm.grid_band(npts, nbf, natoms);

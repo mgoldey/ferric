@@ -27,10 +27,10 @@ pub(crate) fn panelled_bytes(want: &StoreWant) -> usize {
 /// (the Davidson subspace of the CI) are then the same on every tier. Where the
 /// disk tier's charge does not fit, a recomputed tensor is charged what it
 /// holds and the run goes on, recorded ([`choices`]).
-/// `(rows, align)` and `explicit` are those of [`panel_rows`].
+/// `(rows, align, min)` and `explicit` are those of [`panel_rows`].
 pub(crate) fn place(
     site: &'static str,
-    shape: (usize, usize),
+    shape: (usize, usize, usize),
     explicit: Option<usize>,
     (plan_for, later_bytes): (impl Fn(usize) -> MemoryPlan, usize),
     want: impl Fn(usize) -> StoreWant,
@@ -58,29 +58,33 @@ pub(crate) fn place(
     if plan.peak_bytes().saturating_add(later_bytes) > plan.budget_bytes() {
         // Only the tier the run got fits: charge what that one holds.
         plan.reserve(&want.label, want.charged_elems(r.tier), Lifetime::Resident);
-        choices::record_narrowed(
-            site,
-            format!(
-                "integrals in panels of {panel} of {} rows, one held at a time",
-                want.rows
-            ),
-            resolve_numeric_budget(explicit),
-            "the panel and the read-ahead panel of the disk tier do not fit",
-        );
+        note_one_panel(site, panel, want.rows, explicit);
     }
     Ok((plan, r))
+}
+
+/// Records a recomputed tensor charged one panel, where the disk tier's two
+/// do not fit.
+fn note_one_panel(site: &'static str, panel: usize, rows: usize, explicit: Option<usize>) {
+    choices::record_narrowed(
+        site,
+        format!("integrals in panels of {panel} of {rows} rows, one held at a time"),
+        resolve_numeric_budget(explicit),
+        "the panel and the read-ahead panel of the disk tier do not fit",
+    );
 }
 
 /// Rows per panel, at most `rows` and a multiple of `align` below that, of a
 /// run whose peak is `peak(w)` bytes at `w` rows per panel. All the rows when
 /// the numeric budget of `explicit` holds the run that way, else the widest
-/// panel it holds: a panel cuts sums over the first index, so its width comes
-/// from the shape and the budget. `live_bytes` can only narrow it, where the
+/// panel it holds. `align` rows are one block of the products over the first
+/// index, so panels of whole blocks move no bit; a budget below one block gives
+/// a narrower panel, at least `min` rows, which does. `live_bytes` can only narrow it, where the
 /// run would otherwise be refused, and that is recorded as a change
 /// ([`choices`]).
 pub(crate) fn panel_rows(
     site: &'static str,
-    (rows, align): (usize, usize),
+    (rows, align, min): (usize, usize, usize),
     (explicit, live_bytes): (Option<usize>, usize),
     peak: impl Fn(usize) -> usize,
 ) -> usize {
@@ -88,7 +92,8 @@ pub(crate) fn panel_rows(
     let align = align.clamp(1, rows);
     let at = |bytes: usize| match widest_fitting(rows, |w| peak(w) <= bytes) {
         w if w >= rows => rows,
-        w => (w / align * align).max(align),
+        w if w < align => w.max(min).max(1),
+        w => w / align * align,
     };
     let budget = resolve_numeric_budget(explicit);
     let (want, live) = (at(budget.bytes), at(live_bytes));
@@ -130,7 +135,7 @@ mod tests {
         // when it is cut.
         let peak = |w: usize| 100 + if w >= 40 { 400 } else { (20 * w).min(400) };
         let at =
-            |set: usize, live: usize| panel_rows("test-rows", (40, 4), (Some(set), live), peak);
+            |set: usize, live: usize| panel_rows("test-rows", (40, 4, 4), (Some(set), live), peak);
         assert_eq!(at(500, 1 << 20), 40);
         // 499 - 100 bytes hold 19 rows twice: 16 with the alignment.
         assert_eq!(at(499, 1 << 20), 16);

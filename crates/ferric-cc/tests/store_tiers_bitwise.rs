@@ -197,19 +197,21 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
     });
 }
 
-/// Closed-shell CCSD on water/cc-pVDZ at one budget that fits in memory but
+/// Closed-shell CCSD on water/cc-pVTZ at one budget that fits in memory but
 /// reads `ovvv` in several panels, under each policy: energy, both amplitudes.
+/// A panel is whole blocks of 32 virtuals at four occupied orbitals, so the
+/// basis must have more virtuals than that.
 #[test]
 fn cs_ccsd_reads_ovvv_in_panels_with_the_same_bits() {
-    const BUDGET: usize = 3_200_000;
+    const BUDGET: usize = 100_000_000;
     let mol = Molecule::parse_xyz(
         "3\nwater\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n",
         0,
         1,
     )
     .unwrap();
-    let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
-    let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvtz").unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvtz-ri").unwrap()).unwrap();
     let op = Operator::coulomb();
     let ctx = ParallelContext::default();
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
@@ -298,7 +300,8 @@ fn least_off_memory_budget(fits: impl Fn(usize) -> bool) -> usize {
 /// LinLCCD(hh) and drivers-only on water/cc-pVDZ at the least budget they run
 /// in: the AO tensor in panels off memory, and the amplitudes solved in
 /// several panels of virtuals. Disk and recompute give the same bits, and the
-/// one-panel answer of an ample budget to rounding.
+/// one-panel answer of an ample budget, itself the same on all three tiers, to
+/// rounding.
 #[test]
 fn linlccd_hh_in_virtual_panels_is_the_one_panel_answer() {
     let w = water("cc-pvdz");
@@ -331,10 +334,10 @@ fn linlccd_hh_in_virtual_panels_is_the_one_panel_answer() {
         }
         let what = format!("LinLCCD {variant:?} at {budget} B");
         let tight = assert_off_memory_tiers_agree(&what, &[AO], || run(Some(budget)));
-        let ample = {
-            let _g = policy_lock();
-            placed_under(StoragePolicy::Memory, || run(None)).0
-        };
+        const AMPLE: usize = 60_000_000;
+        assert_eq!(plan(AMPLE).panel_virtuals, shape.nv);
+        let one = format!("LinLCCD {variant:?} in one panel");
+        let ample = assert_tiers_agree(&one, &[AO], || run(Some(AMPLE)));
         for (t, a) in tight.iter().zip(&ample) {
             assert!((t - a).abs() < 1e-12, "{what}: {t} vs {a}");
         }

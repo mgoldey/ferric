@@ -4,8 +4,8 @@
 
 `scripts/ci-gate.sh` is the local push gate; hosted CI
 (`.github/workflows/ci.yml`) runs the full matrix. The gate runs
-`cargo test --workspace` (the default, non-`#[ignore]` set: no tiered and no
-`validation:` test), `cargo clippy` on the changed crates against the
+`cargo test` on the changed crates and their dependents (the default,
+non-`#[ignore]` set: no tiered and no `validation:` test), `cargo clippy` on the changed crates against the
 numerical-lint allow-list in root `Cargo.toml`'s `[workspace.lints]` block,
 rustfmt, rustdoc, the complexity gate and the argument ratchet. Its fast tier
 (`CI_GATE_FAST=1`, set by the pre-push hook) defers the binaries listed by
@@ -36,10 +36,18 @@ Anything uncertain, including a change to `Cargo.toml` or `Cargo.lock`, lints th
 workspace, as does `CI_GATE_CLIPPY_WORKSPACE=1` or `CI_GATE_TIER=full`. CI still
 lints the whole workspace.
 
+**Tests are scoped to the changed crates and every crate that depends on them**
+(`scripts/ci_test_scope.py --gate`, the choice CI's tiered tests use). A changed
+file outside the crates, such as `testdata/`, selects the crates whose sources
+read it. Anything uncertain tests the workspace. The default push (lint tier)
+runs no tests at all.
+
 Run it by hand any time without pushing:
 
 ```
-scripts/ci-gate.sh
+scripts/ci-gate.sh                        # changed crates and their dependents
+CI_GATE_TESTS_WORKSPACE=1 scripts/ci-gate.sh   # every crate's tests
+CI_GATE_TIER=full scripts/ci-gate.sh      # tests and clippy on the workspace
 ```
 
 **Allow-listed clippy lints** (see the Cargo.toml comment block above
@@ -235,6 +243,14 @@ every push. Locally:
 ```
 box-lease run --label ledger -- scripts/check_anchor_mutations.py --scratch DIR [--anchor RHF ...]
 ```
+
+## macOS and Windows, checked from Linux
+
+- `check-other-platforms.sh` type-checks the workspace for both targets without
+  a cross compiler or libint2; its header says what it cannot see.
+- `ci_platform_due.py` lets the nightly `platform-tests.yml` skip when nothing
+  relevant changed since the last commit both systems tested.
+- `ci-pytest-shard.sh` runs one shard of the Python suite, on any system.
 
 ## What belongs in git
 

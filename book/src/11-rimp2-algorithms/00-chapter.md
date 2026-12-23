@@ -16,8 +16,8 @@ step, the one step that grows as $N^5$. The largest tensor, the raw AO
 integrals $(P|\mu\nu)$, holds $N_{\mathrm{aux}}N^2$ doubles. The algorithm
 puts the $N^5$ step into large matrix products, keeps the smaller MO tensor
 $B$ in memory, and lets only the raw tensor go to disk. It also fixes the
-order of every floating-point sum, so that a run repeated at the same memory
-budget and the same serial BLAS thread count gives the same bits (section
+order of every floating-point sum, so that a run repeated at the same serial
+BLAS thread count gives the same bits at any memory budget (section
 @sec:streaming-transform-reproducibility).
 
 The algorithm started as the shared-memory Q-Chem implementation in the

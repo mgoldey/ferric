@@ -219,3 +219,31 @@ fn a_linear_fixed_point_is_reached_within_its_dimension() {
     }
     assert!(size < 1e-9, "error {size:e} after {} steps", n + 2);
 }
+
+/// On disk an extrapolation reads every held error and value but the newest,
+/// which the caller still has.
+#[test]
+fn the_newest_entry_is_not_read_back() {
+    use ferric_tensors::store::{trace::record_io, Tier};
+    let entry = |s: usize, shift: f64| {
+        Array2::from_shape_fn((60, 1), |(k, _)| ((s * 60 + k) as f64 * 0.7 + shift).sin())
+    };
+    for in_place in [true, false] {
+        let ((), files) = record_io(|| {
+            let mut d = Diis::with_tier(3, Tier::Disk);
+            for s in 0..4 {
+                let (mut v, e) = (entry(s, 0.0), entry(s, 1.0));
+                if in_place {
+                    d.try_step_in_place(&mut v, &e).unwrap();
+                } else {
+                    d.try_step(&v, &e).unwrap();
+                }
+            }
+        });
+        for what in ["DIIS value history", "DIIS error history"] {
+            let f = files.iter().find(|f| f.what == what).expect("on disk");
+            // steps with 1, 2, 3 and 3 entries held
+            assert_eq!((f.calls.writes, f.calls.reads), (4, 1 + 2 + 2), "{what}");
+        }
+    }
+}

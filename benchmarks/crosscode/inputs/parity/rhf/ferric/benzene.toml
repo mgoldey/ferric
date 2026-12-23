@@ -1,0 +1,16 @@
+[molecule]
+xyz = "benzene.xyz"
+
+[basis]
+name = "def2-svp"
+
+[method]
+kind = "rhf"
+
+[scf]
+max_iter = 200
+energy_conv = 1e-10
+density_conv = 1e-8
+df_guess = false
+df_j_aux = ""
+df_k_aux = ""
