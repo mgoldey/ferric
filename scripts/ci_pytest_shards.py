@@ -23,6 +23,10 @@ parallel workers inside one job would mix.
         in one directory are added up, and directories are averaged after
         scaling to the same total, because Windows runners come in two speeds.
 
+The Linux shards run on every pull request, so take the durations from them. The
+present ones are estimates from the nightly of 2026-12-22 (ubuntu, one serial
+run): replace them with the junit reports of the first green ci.yml run.
+
 A file with no measured duration gets the mean, so a new test file is always
 assigned; `files` warns when over 10 % have none. Standard library only.
 """
