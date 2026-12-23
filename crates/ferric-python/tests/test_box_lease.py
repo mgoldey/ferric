@@ -20,7 +20,12 @@ from pathlib import Path
 
 import pytest
 
-from test_ci_gate_timeout_starts_after_the_lock import LIB, _alive, _gate_functions
+from test_ci_gate_timeout_starts_after_the_lock import (
+    LIB,
+    _alive,
+    _gate_functions,
+    default_sighup,
+)
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPTS = REPO / "scripts"
@@ -120,6 +125,7 @@ class Box:
             stderr=subprocess.STDOUT,
             text=True,
             start_new_session=True,
+            preexec_fn=default_sighup,
         )
         self.procs.append(p)
         return p
