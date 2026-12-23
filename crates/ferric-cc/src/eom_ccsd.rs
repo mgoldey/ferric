@@ -66,8 +66,8 @@ use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::contract::ladder::{
-    packed_dense_ladder, packed_vacbd, packed_w_elems, ri_ladder_undressed_into, ri_panel_elems,
-    ri_store_pack_elems,
+    packed_dense_ladder, packed_vacbd, packed_w_elems, ri_ladder_undressed_into,
+    ri_store_pack_elems, ri_store_panel_elems,
 };
 use ferric_tensors::contract::spin_ladder::add_hole_ladder;
 use ferric_tensors::store::{decide_all, PanelStore, Tier, VecHistory};
@@ -267,7 +267,7 @@ fn product_elems(shape: EomShape, route: LadderRoute, workers: usize) -> usize {
     // The packed tau and result rows are among the `10 no^2 nv^2`.
     let panel = match route {
         LadderRoute::Dense => 0,
-        LadderRoute::Ri { block } => ri_panel_elems(nv, block),
+        LadderRoute::Ri { block } => ri_store_panel_elems(nv, block),
     };
     let packing = workers.min(packing_jobs(nv, route)).saturating_mul(nv2);
     // The block being multiplied and its products, the Ritz vectors and the

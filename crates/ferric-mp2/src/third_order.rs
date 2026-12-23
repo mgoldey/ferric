@@ -14,29 +14,27 @@ use crate::rimp2::MO_STREAM_CHUNK;
 use ferric_core::memory::plan::{widest_fitting, MemoryPlan};
 use ferric_core::memory::BudgetResolution;
 use ferric_core::FerricError;
-use ferric_tensors::contract::ladder::PP_BLOCK_JOBS;
+use ferric_tensors::contract::ladder::{block_rows, PAIR_BLOCK};
 use ferric_tensors::einsum::GEMM_K_BLOCK;
+use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};
 use ferric_tensors::store::{
     decide_tier_dependent, move_notice, scratch_dir, storage_policy, StoragePolicy, StoreWant, Tier,
 };
 
 /// Virtual pairs per pp block, in units of `nv`, beyond which a block with
-/// `B_vv` in memory is not widened. A GEMM job covers pairs of one first
-/// virtual, so past `PP_BLOCK_JOBS · nv` pairs a wider block has more jobs, not
-/// larger ones; twice that is 32 jobs, the granularity that also bounds how many
-/// run side by side. A disk or recompute policy forced under an ample budget
+/// `B_vv` in memory is not widened: a wider block has more GEMM jobs, not larger
+/// ones. A disk or recompute policy forced under an ample budget
 /// reads or rebuilds B_vv once per block (3 times in the case below). Benzene cation,
 /// cc-pVDZ (nv 94, 8742 pairs), 4 threads: 11.4 s in blocks of 2881 pairs with
 /// a 215 MB panel, 12.2 s as one block with 641 MB, 12.2 s in blocks of 689.
-const PP_BLOCK_NV: usize = 2 * PP_BLOCK_JOBS;
+const PP_BLOCK_NV: usize = 32;
 
 /// Full extents of the axes a run is cut along.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Extents {
     /// Virtual pairs of the widest pp-ladder `W` (its rows).
     pub pairs: usize,
-    /// The narrowest pp block of a wide run falls back to this when it is
-    /// below [`PP_ROWS_MIN`] (the virtual count).
+    /// The virtual count, the unit of the widest pp block.
     pub nv: usize,
     /// Auxiliary functions.
     pub naux: usize,
@@ -50,13 +48,13 @@ pub struct Extents {
 /// ([`third_order_widths`]). The sums over the rows of `B_vv` and `T1` are cut in
 /// fixed blocks of [`GEMM_K_BLOCK`], and `vv_rows` and `t1_rows` are multiples
 /// of it, or all the rows, wherever the budget holds a block: they then move
-/// no bits, and a narrower panel cuts the blocks. `pp_rows`, `r_occ` and
-/// `k_batch` cut GEMMs by rows or columns, which may round the last bit
-/// differently. `ao_rows` and `build_rows` never move one.
+/// no bits, and a narrower panel cuts the blocks. No other width moves one: the
+/// GEMMs along `pp_rows`, `r_occ` and `k_batch` run on fixed blocks of rows and
+/// columns ([`ferric_tensors::grid`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Widths {
-    /// Packed virtual pairs per `W` panel of the pp ladder; full is all of
-    /// them, or 32 `nv` when that is fewer.
+    /// Packed virtual pairs per `W` panel of the pp ladder, whole blocks of
+    /// [`PAIR_BLOCK`]; full is all of them, or 32 `nv` when that is fewer.
     pub pp_rows: usize,
     /// Aux rows per `B_vv` panel: the rows of the pp-ladder `W` and the ring
     /// `J_k` sums over `P` held at once.
@@ -66,7 +64,8 @@ pub struct Widths {
     pub t1_rows: usize,
     /// Ring `k` per `B_vv` pass: `J_k` of this many `k` is one GEMM
     /// (`M = k_batch·no`) per `B_vv` panel, so `B_vv` is read `⌈no /
-    /// k_batch⌉` times in the rings of each residual panel.
+    /// k_batch⌉` times in the rings of each residual panel. The run takes
+    /// [`ring_batch`] of it.
     pub k_batch: usize,
     /// First indices `i` of the residual `R[i, j]` formed at once; the full
     /// extent forms it whole.
@@ -94,7 +93,7 @@ impl Widths {
         let e = extents.into();
         let naux = e.naux.max(1);
         Widths {
-            pp_rows: e.pairs.min(PP_BLOCK_NV.saturating_mul(e.nv)).max(1),
+            pp_rows: block_rows(e.pairs, PP_BLOCK_NV.saturating_mul(e.nv)),
             vv_rows: naux,
             t1_rows: e.t1_rows.max(1),
             k_batch: e.occ.max(1),
@@ -132,10 +131,10 @@ impl Widths {
         .with_ao_rows(e, 1)
     }
 
-    /// `rows` packed pairs per pp block, at least [`PP_ROWS_MIN`] (or `nv`).
+    /// `rows` packed pairs per pp block, as whole [`PAIR_BLOCK`] blocks.
     fn with_pp_rows(self, e: Extents, rows: usize) -> Self {
         Widths {
-            pp_rows: rows.max(PP_ROWS_MIN.min(e.nv)).max(1),
+            pp_rows: block_rows(e.pairs, rows),
             ..self
         }
     }
@@ -172,9 +171,21 @@ pub const DISK_PANEL_ROWS_FIRST: usize = 64;
 /// more passes over `B_vv`.
 const PP_ROWS_FOR_WHOLE_BLOCKS: usize = 1024;
 
-/// The narrowest pp block (packed pairs; `nv` when that is fewer). Each block
+/// The narrowest pp block (packed pairs, when there are that many). Each block
 /// costs a pass over `B_vv`.
-pub const PP_ROWS_MIN: usize = 128;
+pub const PP_ROWS_MIN: usize = PAIR_BLOCK;
+
+/// The blocks of first indices `k` the ring integrals `J_k` of `no` occupied
+/// orbitals are formed in (`no` rows of the GEMM per `k`).
+pub(crate) fn ring_grid(no: usize) -> Grid {
+    Grid::of_items(no, no, MIN_FREE_EXTENT)
+}
+
+/// The ring `k` held at once when `k_batch` are asked for: whole blocks of
+/// [`ring_grid`], so the batch moves no bit.
+pub(crate) fn ring_batch(no: usize, k_batch: usize) -> usize {
+    ring_grid(no).whole(k_batch)
+}
 
 /// The fewest AO aux rows per integral-direct block of the RI setup: shells
 /// cut by a block edge are computed twice.

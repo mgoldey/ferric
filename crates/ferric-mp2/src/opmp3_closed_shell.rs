@@ -100,10 +100,10 @@
 
 use crate::opmp3::{WChannels, WMatrices};
 use crate::third_order::{
-    decide_run, decide_third_order, recompute_elems, setup_elems, third_order_widths, Extents,
-    Output, ThirdOrderJob, Widths, PP_ROWS_MIN,
+    decide_run, decide_third_order, recompute_elems, ring_batch, setup_elems, third_order_widths,
+    Extents, Output, ThirdOrderJob, Widths, PP_ROWS_MIN,
 };
-use crate::u_mp3::{UMp3Channels, UMp3Dims, UMp3SpinReference};
+use crate::u_mp3::{ring_product, UMp3Channels, UMp3Dims, UMp3SpinReference};
 use crate::u_mp3_eri::{Integrals, Space, SpinOrbitals, VV_LABEL};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::FerricError;
@@ -313,7 +313,7 @@ fn memory_plan(
 ) -> (MemoryPlan, Vec<StoreWant>) {
     let shape = job.shape;
     let CsOpmp3Shape { no, nv, nbas, naux } = shape;
-    let kb = widths.k_batch.clamp(1, no.max(1));
+    let kb = ring_batch(no, widths.k_batch);
     let keeps_r = job.output == Output::W;
     let in_panels = widths.r_in_panels(no);
     let at = job.tiers(widths, tiers);
@@ -483,7 +483,7 @@ fn disk_traffic(job: &CsJob, widths: Widths) -> usize {
     let r_panels = no.div_ceil(widths.r_occ);
     let b_vv = naux.saturating_mul(nv.saturating_mul(nv));
     let b_vv_passes =
-        npair(nv).div_ceil(widths.pp_rows) + r_panels * no.div_ceil(widths.k_batch.max(1));
+        npair(nv).div_ceil(widths.pp_rows) + r_panels * no.div_ceil(ring_batch(no, widths.k_batch));
     // T1: written, packed, its (i,k) slabs; per R panel the hh ladder and the
     // (k,i) slabs.
     let t1 = shape.oovv().saturating_mul(3 + 2 * r_panels);
@@ -785,7 +785,7 @@ impl RingKernels {
 /// The ring terms of a panel of the residual, added as `2X − 2C` (see the
 /// module notes); [`symmetrize_pairs`] then makes them
 /// `Z_iajb + Z_jbia`. `T1` is read one `(i,k)` slab at a time; `J` is formed
-/// `k_batch` `k` at a time ([`Integrals::oo_vv`]).
+/// [`ring_batch`] `k` at a time ([`Integrals::oo_vv`]).
 fn ring_terms(
     ints: &mut Integrals<'_>,
     t1: &PanelStore,
@@ -794,9 +794,7 @@ fn ring_terms(
 ) -> Result<(), FerricError> {
     let (no, _) = ints.dims(0);
     let mut buf = Vec::new();
-    // One occupied: a lone k is a one-row J GEMM (a GEMV to the BLAS, its own
-    // sum order), so batching would move bits; keep it per k there.
-    let kb = if no < 2 { 1 } else { k_batch.clamp(1, no) };
+    let kb = ring_batch(no, k_batch);
     for k0 in (0..no).step_by(kb) {
         let k1 = (k0 + kb).min(no);
         let jb = ints.oo_vv((0, (k0, k1)), 0)?;
@@ -830,9 +828,7 @@ fn ring_k_terms(
         }
         let (l0, l1) = r.range;
         with_pair_slab(t1, (no, nv), (k, i), buf, |tki| {
-            let mut c = Array2::zeros((nv, (l1 - l0) * nv));
-            let j = kern.j.slice(s![.., l0 * nv..l1 * nv]);
-            gemm_acc(1.0, tki, j, &mut c.view_mut());
+            let c = ring_product(tki, &kern.j, nv, (l0, l1));
             r.add(Fixed::Second(i), false, -2.0, c.view());
         })?;
     }

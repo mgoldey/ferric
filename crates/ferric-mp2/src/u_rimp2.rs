@@ -1097,7 +1097,7 @@ fn same_spin_energy_only(ch: SpinChannel, mixed_ok: bool, width: WorkerWidth) ->
             let b_i = b.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
             // (nvir, (nocc-i)*nvir); g_i[a, (j-i)*nvir+b] = (ia|jb), j >= i
             let b_tail = b.slice(ndarray::s![.., i * nvir..]);
-            let g_i = b_i.t().dot(&b_tail);
+            let g_i = crate::rimp2::pair_block(&b_i, &b_tail, (i, nvir));
             same_spin_block_energy(&g_i.view(), i, ch)
         },
         |_, e| partials.push(e),
@@ -1179,7 +1179,7 @@ pub fn u_ri_mp2_signed_from_parts(
         }
         let nv = ch.nvir;
         sum(ch.nocc, &|i| {
-            let g = signed_pair_block(f, i * nv..(i + 1) * nv, f, i * nv..);
+            let g = signed_pair_block(f, i * nv..(i + 1) * nv, f, (i, nv));
             same_spin_block_energy(&g.view(), i, ch)
         })
     };
@@ -1188,7 +1188,7 @@ pub fn u_ri_mp2_signed_from_parts(
     let e_ab = if ch_a.nocc * ch_a.nvir > 0 && ch_b.nocc * ch_b.nvir > 0 {
         let nv = ch_a.nvir;
         sum(ch_a.nocc, &|i| {
-            let g = signed_pair_block(fa, i * nv..(i + 1) * nv, fb, 0..);
+            let g = signed_pair_block(fa, i * nv..(i + 1) * nv, fb, (0, ch_b.nvir));
             opposite_spin_block_energy(&g.view(), i, ch_a, ch_b)
         })
     } else {
@@ -1272,7 +1272,7 @@ pub fn same_spin_pair_kernel_at_width(
             let b_i = b.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
             // (nvir, (nocc-i)*nvir); g_i[a, (j-i)*nvir+b] = (ia|jb), j >= i
             let b_tail = b.slice(ndarray::s![.., i * nvir..]);
-            let g_i = b_i.t().dot(&b_tail);
+            let g_i = crate::rimp2::pair_block(&b_i, &b_tail, (i, nvir));
             let eps_i = eps[first_occ + i];
             for j in i..nocc {
                 let jcol = (j - i) * nvir;
@@ -1330,7 +1330,8 @@ fn opposite_spin_energy_only(
         width.wave_len(U_G_I_WIDTH, ch_a.nocc),
         |i| {
             let bi = b_a.slice(ndarray::s![.., i * nvir_a..(i + 1) * nvir_a]);
-            let g_i = bi.t().dot(b_b); // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
+            // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
+            let g_i = crate::rimp2::pair_block(&bi, &b_b.view(), (0, ch_b.nvir));
             opposite_spin_block_energy(&g_i.view(), i, ch_a, ch_b)
         },
         |_, e| partials.push(e),
@@ -1397,7 +1398,8 @@ pub fn opposite_spin_pair_kernel_at_width(
         width.wave_len(U_G_I_WIDTH, nocc_a),
         |i, mut t_i, energy_i_slot| {
             let bi = b_a.slice(ndarray::s![.., i * nvir_a..(i + 1) * nvir_a]);
-            let g_i = bi.t().dot(b_b); // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
+            // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
+            let g_i = crate::rimp2::pair_block(&bi, &b_b.view(), (0, ch_b.nvir));
             let eps_i = eps_a[first_occ_a + i];
             let mut energy_i = 0.0;
             for a in 0..nvir_a {

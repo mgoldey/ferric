@@ -80,7 +80,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::result::ScfResult;
 use ferric_tensors::contract::ladder::{
-    npair, packed_rows_into, packed_rows_scratch_elems, stored_ladder_into,
+    block_rows, npair, packed_rows_into, packed_rows_scratch_elems, stored_ladder_into,
     stored_ladder_scratch_elems, VvSource,
 };
 use ferric_tensors::contract::spin_ladder::{
@@ -205,7 +205,7 @@ const PP_LABEL: &str = "LCCD (ac|bd) packed rows [a<=b][cd]";
 
 /// The store request of the packed `(ac|bd)` rows.
 fn pp_want(nv: usize) -> StoreWant {
-    let rows = nv.saturating_mul(PP_ROWS_PER_VIRTUAL);
+    let rows = block_rows(npair(nv), nv.saturating_mul(PP_ROWS_PER_VIRTUAL));
     StoreWant::new(PP_LABEL, npair(nv), nv.saturating_mul(nv), rows).recomputable()
 }
 

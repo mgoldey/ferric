@@ -279,8 +279,20 @@ fn cut_widths(full: Widths) -> [Widths; 2] {
     ]
 }
 
+/// The narrowest blocks of orbitals with whole auxiliary panels: the kernels run
+/// on fixed blocks of pairs and of `k`, so these widths move no bit.
+fn cut_orbitals(full: Widths) -> Widths {
+    Widths {
+        pp_rows: 1,
+        k_batch: 1,
+        r_occ: 1,
+        ..full
+    }
+}
+
 /// Every tier gives the same bits at the full widths and at narrow ones, for
-/// the energies and for the W matrices; the widths move only rounding.
+/// the energies and for the W matrices. Narrow orbital blocks give the bits of
+/// the full ones; auxiliary panels below a block of the sums move rounding.
 #[test]
 fn spin_blocked_tiers_are_bitwise_equal_at_every_width() {
     for (kind, eri) in [
@@ -324,6 +336,8 @@ fn spin_blocked_tiers_are_bitwise_equal_at_every_width() {
             bits(&[planned.e2, planned.e3]),
             "an ample budget runs at the full widths"
         );
+        let (e, _) = run(cut_orbitals(full), memory);
+        assert_eq!(bits(&e), bits(&reference), "{kind} {eri:?}: orbital blocks");
         let cut = cut_widths(full);
         // Exact integrals have no `B_vv` to recompute, and each run repeats
         // the AO transforms: two widths and two placements do.
@@ -387,6 +401,8 @@ fn closed_shell_tiers_are_bitwise_equal_at_every_width() {
     }
     let whole = whole.unwrap();
     assert_eq!(bits(&[planned.e2, planned.e3]), bits(&[whole.e2, whole.e3]));
+    let narrow = run(cut_orbitals(full), m, m);
+    assert_eq!(bits(&[narrow.e2, narrow.e3]), bits(&[whole.e2, whole.e3]));
     assert!(
         whole.e3.ab.abs() > 1e-4 && whole.e3.aa.abs() > 1e-5,
         "vacuous"

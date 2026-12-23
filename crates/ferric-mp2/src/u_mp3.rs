@@ -76,8 +76,8 @@ use crate::opmp3::{WChannels, WMatrices};
 use crate::opmp3_reference::occupations;
 use crate::rimp2::active_occ;
 use crate::third_order::{
-    decide_run, decide_third_order, recompute_elems, setup_elems, third_order_widths, Extents,
-    Output, ThirdOrderJob, Widths,
+    decide_run, decide_third_order, recompute_elems, ring_batch, setup_elems, third_order_widths,
+    Extents, Output, ThirdOrderJob, Widths,
 };
 use crate::u_mp3_eri::{
     exact_block_transient, Integrals, Space, SpinIdx, SpinOrbitals, ALPHA, BETA, VV_SPIN_LABELS,
@@ -95,6 +95,7 @@ use ferric_tensors::contract::spin_ladder::{
     hole_ladder_panel_into, hole_matrix, spin_ladder, spin_ladder_block_elems, spin_ladder_into,
     LadderOut, SpinLadder, SpinPair,
 };
+use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};
 use ferric_tensors::store::{placed, PanelStore, Residency, StoragePolicy, StoreWant, Tier};
 use ndarray::{s, Array2, Array4, ArrayView2};
 use rayon::prelude::*;
@@ -471,7 +472,7 @@ impl OpenJob {
         (0..2)
             .map(|s| {
                 let ([o, p], [v, u]) = ([no[s], no[1 - s]], [nv[s], nv[1 - s]]);
-                let kb = w.k_batch.clamp(1, o.max(1));
+                let kb = ring_batch(o, w.k_batch);
                 let batch = kb.saturating_mul(o).saturating_mul(v * v + u * u);
                 let kernels = (2 * o * v * v)
                     .saturating_add(v * p * u)
@@ -717,7 +718,7 @@ impl ThirdOrderJob for OpenJob {
             })
             .sum();
         // J of both spins of k from each factor, per residual panel.
-        let rings = (2 * r_panels * occ.div_ceil(w.k_batch.max(1)))
+        let rings = (2 * r_panels * occ.div_ceil(ring_batch(occ, w.k_batch)))
             .saturating_mul(b_vv(nv[0]).saturating_add(b_vv(nv[1])));
         let t1 = len.saturating_mul(3 + 2 * r_panels);
         let r_and_z = if self.keeps_z(w) {
@@ -776,16 +777,18 @@ enum Panel<'r> {
 }
 
 /// The ring product `t · kern[:, (l, y)]` over the free indices `l0..l1`,
-/// `ny` the extent of `y`.
-fn ring_product(
+/// `ny` the extent of `y`, in the GEMMs of the whole product
+/// ([`Grid::gemm_cols_of`]).
+pub(crate) fn ring_product(
     t: ArrayView2<'_, f64>,
     kern: &Array2<f64>,
     ny: usize,
     (l0, l1): (usize, usize),
 ) -> Array2<f64> {
     let mut x = Array2::zeros((t.nrows(), (l1 - l0) * ny));
-    let kern = kern.slice(s![.., l0 * ny..l1 * ny]);
-    gemm_acc(1.0, t, kern, &mut x.view_mut());
+    let items = Grid::of_items(kern.ncols() / ny.max(1), ny, MIN_FREE_EXTENT);
+    let cols = Grid::new(kern.ncols(), items.block() * ny);
+    cols.gemm_cols_of(l0 * ny, 1.0, &t, &kern.view(), 0.0, x.view_mut());
     x
 }
 
@@ -1109,7 +1112,7 @@ impl<'a> OpenRun<'a> {
             return Ok(());
         }
         let (has_same, has_mixed) = (!self.job.pair(s).is_empty(), !self.job.pair(AB).is_empty());
-        let kb = self.widths.k_batch.clamp(1, no[s].max(1));
+        let kb = ring_batch(no[s], self.widths.k_batch);
         let mut buf = Vec::new();
         let mut slab = Array2::zeros((nv[s], nv[s]));
         for k0 in (0..no[s]).step_by(kb) {

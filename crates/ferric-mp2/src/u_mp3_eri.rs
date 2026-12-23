@@ -14,12 +14,13 @@
 
 use crate::mo_factors::MoPair;
 use crate::panel_contract::{dressed_blocks_from, dressed_factor_panels_built, AoRows};
-use crate::third_order::Widths;
+use crate::third_order::{ring_grid, Widths};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_tensors::contract::ladder::VvSource;
-use ferric_tensors::contract::panels::{aux_panels_tgemm_acc, gemm_acc};
+use ferric_tensors::contract::panels::gemm_acc;
+use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};
 use ferric_tensors::store::{Panels, Residency, Tier};
 use ndarray::{s, Array2, Array4, ArrayView2};
 use std::rc::Rc;
@@ -295,14 +296,16 @@ impl<'a> Integrals<'a> {
     }
 
     /// `(kj|bc)` for `k` in `ks` as `[(k j), (b c)]`: `k, j` of spin `s` and
-    /// `b, c` of spin `t`. RI: one GEMM `B_oo[:, ks, :]ᵀ B_vv` per `B_vv` aux
-    /// panel (one `B_vv` pass for the whole batch).
+    /// `b, c` of spin `t`, formed in the blocks of [`ring_grid`]: a `k` has the
+    /// same bits in every batch of whole blocks. RI: one `B_vv` pass for the
+    /// whole batch.
     pub(crate) fn oo_vv(
         &mut self,
         (s, ks): (SpinIdx, (usize, usize)),
         t: SpinIdx,
     ) -> Result<Array2<f64>, FerricError> {
         let (no, _) = self.dims(s);
+        let grid = ring_grid(no);
         match self {
             Integrals::Ri(f) => {
                 let (b_oo, b_vv) = if s == t {
@@ -318,17 +321,30 @@ impl<'a> Integrals<'a> {
                 };
                 let lhs = b_oo.slice(s![.., ks.0 * no..ks.1 * no]);
                 let mut out = Array2::zeros((lhs.ncols(), b_vv.cols()));
-                aux_panels_tgemm_acc(lhs, b_vv, &mut out.view_mut())?;
+                let rows = Grid::new(no * no, grid.block() * no);
+                let naux = lhs.nrows();
+                b_vv.for_each_panel(|p0, panel| {
+                    for (lo, hi) in Grid::aux(naux).within(p0, p0 + panel.nrows()) {
+                        let l = lhs.slice(s![lo..hi, ..]);
+                        let r = panel.slice(s![lo - p0..hi - p0, ..]);
+                        let at = (ks.0 * no, 2 * MIN_FREE_EXTENT);
+                        rows.par_gemm_rows(at, 1.0, &l.t(), &r, 1.0, out.view_mut());
+                    }
+                    Ok(())
+                })?;
                 Ok(out)
             }
             Integrals::Exact { ao, nbas, orbs } => {
                 let (l, r) = (&orbs[s], &orbs[t]);
-                let ck = l.c_occ.slice(s![.., ks.0..ks.1]).to_owned();
-                Ok(into_matrix(exact_mo_block(
-                    ao,
-                    *nbas,
-                    [&ck, &l.c_occ, &r.c_vir, &r.c_vir],
-                )))
+                let nv = r.n(Space::Vir);
+                let mut out = Array2::zeros(((ks.1 - ks.0) * no, nv * nv));
+                for (lo, hi) in grid.within(ks.0, ks.1) {
+                    let ck = l.c_occ.slice(s![.., lo..hi]).to_owned();
+                    let c = [&ck, &l.c_occ, &r.c_vir, &r.c_vir];
+                    out.slice_mut(s![(lo - ks.0) * no..(hi - ks.0) * no, ..])
+                        .assign(&into_matrix(exact_mo_block(ao, *nbas, c)));
+                }
+                Ok(out)
             }
         }
     }
