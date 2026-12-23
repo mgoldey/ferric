@@ -11,8 +11,9 @@ Every key the `ferric` CLI accepts, section by section.
 > **So are keys the run does not read**: `[mp2] c_os` on `rimp2`, `[optimize]`
 > on an energy, `[scf] smearing_sigma` on an `rimp2` geometry optimization (whose
 > gradient takes the lowest orbitals as occupied). The message names the key, the run and
-> the `method.kind` that reads it. A few keys are accepted with a warning
-> instead; their rows say so.
+> the `method.kind` that reads it. An unread key written at its default value has
+> no effect, so the run warns and goes on. A few other keys are accepted with a
+> warning too; their rows say so.
 >
 > String values go through strict parsers, where an unknown value is an error
 > at load time rather than a default. Most accept any capitalisation; the

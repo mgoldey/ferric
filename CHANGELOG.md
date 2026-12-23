@@ -40,6 +40,19 @@ the files only.
   `"frequencies"`.** The per-geometry SCFs of those runs do not carry the key;
   it used to be ignored with a warning. Python already refused
   `scf_ri_k_local` there.
+- **The CLI refuses a key the run does not read**, such as `[mp2] c_os` with
+  `rimp2` or `[mp2] auxbasis` with `pdep-rpa` (its key is `[rpa] auxbasis`), and
+  names the run that reads it. Most were ignored silently. An unread key written
+  at its default value has no effect: the run warns and goes on.
+- **Correlated methods refuse a reference with fractional occupations**
+  (`smearing_sigma`), and those that need a positive gap (RPA, GW, BSE,
+  closed-shell TDDFT, Laplace and local MP2, MP2 gradients and polarizabilities)
+  refuse one without it. MP2, MP3 and coupled cluster run without a gap and warn
+  about small or negative denominators; open-shell TDDFT runs and warns.
+- **A closed-shell SCF gradient is refused when the converged occupations are
+  fractional.** It took the lowest orbitals as fully occupied, which is not the
+  derivative of the energy there. Smearing or maximum overlap with whole
+  occupations runs as before.
 - **ADC(3) counts the Davidson's block of trial vectors in its memory check.**
   The vectors beside the subspace were allocated uncounted. A job whose product
   is its largest working set now needs a larger `[memory] budget_gb` than the
