@@ -957,7 +957,7 @@ fn whole_store(
     if tier == Tier::Memory {
         let (v, off) = block.into_raw_vec_and_offset();
         debug_assert_eq!(off.unwrap_or(0), 0);
-        return Ok(PanelStore::from_vec(rows, cols, rows, what, v)?);
+        return PanelStore::from_vec(rows, cols, rows, what, v);
     }
     let one_panel = Residency {
         tier,
