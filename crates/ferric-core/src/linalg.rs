@@ -343,19 +343,49 @@ pub fn par_gemm_periodic_into(
 ) {
     assert_eq!(a.ncols(), b.nrows(), "par_gemm: inner dimensions differ");
     assert_eq!(c.dim(), (a.nrows(), b.ncols()), "par_gemm: output shape");
-    let (n, period) = (b.ncols(), period.max(1));
+    column_tiles(b, c, PAR_GEMM_COL_BLOCK, period, |bb, mut cb| {
+        ndarray::linalg::general_mat_mul(alpha, a, &bb, beta, &mut cb)
+    });
+}
+
+/// Call `f(b_block, c_block)` for every block of `block` columns (counted from
+/// column 0) of `b` and `c`, as [`Exec`](crate::exec::Exec) tiles: the column
+/// fan-out of [`par_gemm`], for a caller that also blocks its rows.
+///
+/// # Panics
+/// If `b` and `c` have different column counts.
+pub fn par_columns(
+    b: &ArrayView2<'_, f64>,
+    c: ndarray::ArrayViewMut2<'_, f64>,
+    block: usize,
+    f: impl Fn(ArrayView2<'_, f64>, ndarray::ArrayViewMut2<'_, f64>) + Sync + Send,
+) {
+    assert_eq!(b.ncols(), c.ncols(), "par_columns: column counts differ");
+    column_tiles(b, c, block, usize::MAX, f);
+}
+
+/// The tiles of [`par_columns`], whose blocks also start over at every
+/// multiple of `period` columns.
+fn column_tiles(
+    b: &ArrayView2<'_, f64>,
+    c: ndarray::ArrayViewMut2<'_, f64>,
+    block: usize,
+    period: usize,
+    f: impl Fn(ArrayView2<'_, f64>, ndarray::ArrayViewMut2<'_, f64>) + Sync + Send,
+) {
+    let (n, block, period) = (b.ncols(), block.max(1), period.max(1));
     let mut blocks = Vec::new();
     let (mut rest, mut c0) = (c, 0);
     while c0 < n {
-        let width = PAR_GEMM_COL_BLOCK.min(period - c0 % period).min(n - c0);
-        let (block, tail) = rest.split_at(Axis(1), width);
-        blocks.push((block, b.slice(ndarray::s![.., c0..c0 + width])));
+        let width = block.min(period - c0 % period).min(n - c0);
+        let (head, tail) = rest.split_at(Axis(1), width);
+        blocks.push((head, b.slice(ndarray::s![.., c0..c0 + width])));
         rest = tail;
         c0 += width;
     }
-    Exec::until_migrated().tiles_into(blocks, |(mut cb, bb)| {
+    Exec::until_migrated().tiles_into(blocks, |(cb, bb)| {
         par_gemm_probe::record();
-        ndarray::linalg::general_mat_mul(alpha, a, &bb, beta, &mut cb)
+        f(bb, cb)
     });
 }
 

@@ -10317,6 +10317,18 @@ def ri_store_pack_elems(nv: int, blk: int) -> int:
     ``ladder_block_elems``."""
     ...
 
+def block_grid(
+    n: int,
+    block: int = 128,
+    per_item: int | None = None,
+    span: tuple[int, int] | None = None,
+) -> list[tuple[int, int]]:
+    """The fixed blocks ``[lo, hi)`` of ``0..n`` a budget-sized product runs on,
+    counted from zero. ``per_item`` counts blocks in whole items of that many
+    rows (``block`` rows or more, a power of two of items); ``span`` keeps the
+    whole blocks that contain ``[p0, p1)``."""
+    ...
+
 def syrk_upper_accumulate(
     a: NDArray[np.float64],
     c: NDArray[np.float64],

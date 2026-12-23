@@ -24207,6 +24207,14 @@
     "cc": 1.0,
     "mi": 153.362447374354
   },
+  "crates/ferric-core/src/linalg.rs::column_tiles": {
+    "cc": 3.0,
+    "mi": 84.49359182949331
+  },
+  "crates/ferric-core/src/linalg.rs::column_tiles::<anonymous>": {
+    "cc": 1.0,
+    "mi": 127.65173409189691
+  },
   "crates/ferric-core/src/linalg.rs::compensated_sum_with_abs": {
     "cc": 3.0,
     "mi": 96.40932411454193
@@ -24263,6 +24271,10 @@
     "cc": 3.0,
     "mi": 114.69584343241448
   },
+  "crates/ferric-core/src/linalg.rs::par_columns": {
+    "cc": 1.0,
+    "mi": 105.63030379334425
+  },
   "crates/ferric-core/src/linalg.rs::par_gemm": {
     "cc": 1.0,
     "mi": 107.63275197372148
@@ -24272,12 +24284,12 @@
     "mi": 107.3262478680556
   },
   "crates/ferric-core/src/linalg.rs::par_gemm_periodic_into": {
-    "cc": 3.0,
-    "mi": 81.49495760015505
+    "cc": 2.0,
+    "mi": 95.58373090513726
   },
   "crates/ferric-core/src/linalg.rs::par_gemm_periodic_into::<anonymous>": {
     "cc": 1.0,
-    "mi": 123.66336078109322
+    "mi": 129.7158505510781
   },
   "crates/ferric-core/src/linalg.rs::record": {
     "cc": 1.0,
@@ -51901,7 +51913,7 @@
   },
   "crates/ferric-mp2/src/gradient.rs::integral_response_gradient_3c2c": {
     "cc": 1.0,
-    "mi": 95.60520330399454
+    "mi": 95.70425391784214
   },
   "crates/ferric-mp2/src/gradient.rs::integral_response_gradient_3c2c_timed": {
     "cc": 5.0,
@@ -59035,6 +59047,10 @@
     "cc": 1.0,
     "mi": 154.58924178123317
   },
+  "crates/ferric-mp2/src/mo_factors.rs::budget_in_pool": {
+    "cc": 3.0,
+    "mi": 115.27424433422107
+  },
   "crates/ferric-mp2/src/mo_factors.rs::dress_mo_rows": {
     "cc": 1.0,
     "mi": 109.085576342215
@@ -59133,11 +59149,11 @@
   },
   "crates/ferric-mp2/src/mo_factors.rs::impl:DressStream<'a, S>::feed_with": {
     "cc": 12.0,
-    "mi": 64.96797041697877
+    "mi": 64.34481666756848
   },
   "crates/ferric-mp2/src/mo_factors.rs::impl:DressStream<'a, S>::feed_with::<anonymous>": {
     "cc": 2.0,
-    "mi": 153.4016482967775
+    "mi": 153.74676999581996
   },
   "crates/ferric-mp2/src/mo_factors.rs::impl:DressStream<'a, S>::feed_with::<anonymous>#1": {
     "cc": 1.0,
@@ -59230,6 +59246,14 @@
   "crates/ferric-mp2/src/mo_factors.rs::impl:PairShape::j_lo": {
     "cc": 2.0,
     "mi": 116.13888622012584
+  },
+  "crates/ferric-mp2/src/mo_factors.rs::impl:RowPanelShape::panel_within": {
+    "cc": 2.0,
+    "mi": 100.5599173187191
+  },
+  "crates/ferric-mp2/src/mo_factors.rs::impl:RowPanelShape::row_bytes": {
+    "cc": 1.0,
+    "mi": 132.10127718970193
   },
   "crates/ferric-mp2/src/mo_factors.rs::lcg": {
     "cc": 1.0,
@@ -59367,6 +59391,10 @@
     "cc": 2.0,
     "mi": 110.03661527424731
   },
+  "crates/ferric-mp2/src/mo_factors.rs::place_rows": {
+    "cc": 4.0,
+    "mi": 75.78466003590246
+  },
   "crates/ferric-mp2/src/mo_factors.rs::produced_blocks_give_the_dense_bits_in_one_pass": {
     "cc": 8.0,
     "mi": 76.94559321389507
@@ -59395,9 +59423,13 @@
     "cc": 1.0,
     "mi": 125.53275533735598
   },
-  "crates/ferric-mp2/src/mo_factors.rs::rows_residency": {
+  "crates/ferric-mp2/src/mo_factors.rs::rows_placement": {
     "cc": 5.0,
-    "mi": 70.92046150851934
+    "mi": 91.20023792639833
+  },
+  "crates/ferric-mp2/src/mo_factors.rs::rows_residency": {
+    "cc": 3.0,
+    "mi": 97.21090764964367
   },
   "crates/ferric-mp2/src/mo_factors.rs::shared_left": {
     "cc": 4.0,
@@ -60471,13 +60503,21 @@
     "cc": 1.0,
     "mi": 118.97654990822392
   },
+  "crates/ferric-mp2/src/oo_rimp2.rs::b_full_chunk_bytes": {
+    "cc": 2.0,
+    "mi": 115.97022755940745
+  },
   "crates/ferric-mp2/src/oo_rimp2.rs::b_full_least_bytes": {
     "cc": 4.0,
-    "mi": 101.48847534230785
+    "mi": 101.75957147368399
+  },
+  "crates/ferric-mp2/src/oo_rimp2.rs::b_full_pair": {
+    "cc": 1.0,
+    "mi": 128.5129221045006
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::b_full_panels": {
-    "cc": 2.0,
-    "mi": 94.13194960873312
+    "cc": 3.0,
+    "mi": 92.50986984728867
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::b_full_panels_are_sized_for_the_disk_tier": {
     "cc": 2.0,
@@ -60489,7 +60529,19 @@
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::b_full_residency": {
     "cc": 1.0,
-    "mi": 95.58018732308143
+    "mi": 111.42476518092914
+  },
+  "crates/ferric-mp2/src/oo_rimp2.rs::b_full_row_block": {
+    "cc": 2.0,
+    "mi": 117.18237383652902
+  },
+  "crates/ferric-mp2/src/oo_rimp2.rs::b_full_shape": {
+    "cc": 1.0,
+    "mi": 111.0845496942638
+  },
+  "crates/ferric-mp2/src/oo_rimp2.rs::b_full_whole": {
+    "cc": 2.0,
+    "mi": 105.12933087124459
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::build_mp2_density": {
     "cc": 1.0,
@@ -60497,15 +60549,19 @@
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::build_mp2_density_panels": {
     "cc": 1.0,
-    "mi": 112.32443240951915
+    "mi": 111.79435863458323
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::build_mp2_density_slabbed": {
     "cc": 1.0,
-    "mi": 110.60745660291914
+    "mi": 107.23572829792225
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::build_oo_mp2_relaxed_density": {
     "cc": 6.0,
     "mi": 80.1293176318159
+  },
+  "crates/ferric-mp2/src/oo_rimp2.rs::check_b_full_panel": {
+    "cc": 2.0,
+    "mi": 106.59547741425904
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::check_converged_point": {
     "cc": 7.0,
@@ -60537,7 +60593,7 @@
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::compute_b_full_mo_with": {
     "cc": 3.0,
-    "mi": 99.07840459864093
+    "mi": 100.93446831052157
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::compute_b_full_mo_with::<anonymous>": {
     "cc": 1.0,
@@ -60545,7 +60601,7 @@
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::compute_b_full_mo_with_metric": {
     "cc": 4.0,
-    "mi": 91.5181153003722
+    "mi": 91.80759356102384
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::compute_b_full_mo_with_metric::<anonymous>": {
     "cc": 1.0,
@@ -60577,11 +60633,11 @@
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::compute_t2": {
     "cc": 1.0,
-    "mi": 101.66421746127293
+    "mi": 101.48174259825433
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::compute_t2_and_integrals": {
     "cc": 1.0,
-    "mi": 97.52843298386549
+    "mi": 97.38975809903826
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::density_oo_task": {
     "cc": 4.0,
@@ -60590,6 +60646,14 @@
   "crates/ferric-mp2/src/oo_rimp2.rs::density_oo_task::<anonymous>": {
     "cc": 1.0,
     "mi": 149.00517493010668
+  },
+  "crates/ferric-mp2/src/oo_rimp2.rs::density_tasks": {
+    "cc": 2.0,
+    "mi": 103.58612112455482
+  },
+  "crates/ferric-mp2/src/oo_rimp2.rs::density_tasks::<anonymous>": {
+    "cc": 1.0,
+    "mi": 153.97676999581998
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::density_vv_task": {
     "cc": 4.0,
@@ -60633,7 +60697,7 @@
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::eri_ov_product": {
     "cc": 1.0,
-    "mi": 109.88487698996536
+    "mi": 110.72942768882396
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::evaluate_point": {
     "cc": 4.0,
@@ -60676,12 +60740,16 @@
     "mi": 77.067379828262
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::impl:BFullSource<'m>::build_with_b_full": {
-    "cc": 3.0,
-    "mi": 96.28815252567168
+    "cc": 7.0,
+    "mi": 74.33415165754208
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::impl:BFullSource<'m>::panels": {
     "cc": 1.0,
     "mi": 112.72695016061812
+  },
+  "crates/ferric-mp2/src/oo_rimp2.rs::impl:BFullSource<'m>::release_after_build": {
+    "cc": 2.0,
+    "mi": 112.2591664543769
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::impl:DensityJk::is_for": {
     "cc": 4.0,
@@ -61039,9 +61107,21 @@
     "cc": 1.0,
     "mi": 131.99693563217028
   },
+  "crates/ferric-mp2/src/oo_rimp2.rs::ovov_rows": {
+    "cc": 2.0,
+    "mi": 94.7462079833499
+  },
+  "crates/ferric-mp2/src/oo_rimp2.rs::pair_density_bytes": {
+    "cc": 2.0,
+    "mi": 97.59439582442454
+  },
+  "crates/ferric-mp2/src/oo_rimp2.rs::pair_density_bytes::<anonymous>": {
+    "cc": 1.0,
+    "mi": 121.30126144262806
+  },
   "crates/ferric-mp2/src/oo_rimp2.rs::pair_density_panels": {
     "cc": 12.0,
-    "mi": 59.526635420447434
+    "mi": 62.91313822767981
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::pair_density_panels::<anonymous>": {
     "cc": 1.0,
@@ -61049,35 +61129,35 @@
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::pair_density_panels::<anonymous>#1": {
     "cc": 3.0,
-    "mi": 92.78361726141286
+    "mi": 100.71388095134739
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::pair_density_panels::<anonymous>#1::<anonymous>": {
     "cc": 2.0,
-    "mi": 102.51222998725555
+    "mi": 114.68886518428559
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::pair_density_panels::<anonymous>#1::<anonymous>::<anonymous>": {
     "cc": 1.0,
-    "mi": 113.05468759670308
+    "mi": 123.10436262067509
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::pair_density_panels::<anonymous>#2": {
     "cc": 4.0,
-    "mi": 92.33094867888228
+    "mi": 100.60248571068718
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::pair_density_panels::<anonymous>#2::<anonymous>": {
     "cc": 3.0,
-    "mi": 101.29463606370348
+    "mi": 113.67930506914564
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::pair_density_panels::<anonymous>#2::<anonymous>::<anonymous>": {
     "cc": 2.0,
-    "mi": 111.19891124172669
+    "mi": 122.4751221682387
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::pair_density_panels::<anonymous>#2::<anonymous>::<anonymous>::<anonymous>": {
     "cc": 1.0,
-    "mi": 153.97676999581998
+    "mi": 152.13570152002825
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::pair_density_slabbed": {
     "cc": 8.0,
-    "mi": 71.0818720531139
+    "mi": 73.87782926282004
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::pair_density_slabbed::<anonymous>": {
     "cc": 1.0,
@@ -61089,7 +61169,7 @@
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::pair_density_slabbed::<anonymous>#2": {
     "cc": 4.0,
-    "mi": 98.4117267789521
+    "mi": 108.16044975422358
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::pair_density_slabbed::<anonymous>#2::<anonymous>": {
     "cc": 1.0,
@@ -61137,7 +61217,7 @@
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::split_b_full": {
     "cc": 1.0,
-    "mi": 94.23634411341632
+    "mi": 94.2322234258661
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::sum_in_order": {
     "cc": 2.0,
@@ -61145,11 +61225,11 @@
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::t2_panels": {
     "cc": 2.0,
-    "mi": 75.51257574428067
+    "mi": 76.97454697204941
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::t2_panels::<anonymous>": {
     "cc": 1.0,
-    "mi": 90.72818326821765
+    "mi": 93.46261932764676
   },
   "crates/ferric-mp2/src/oo_rimp2.rs::t2_stage_bytes": {
     "cc": 1.0,
@@ -61280,8 +61360,8 @@
     "mi": 97.93817000318427
   },
   "crates/ferric-mp2/src/oo_rimp2_gradient.rs::oo_ri_mp2_gradient": {
-    "cc": 22.0,
-    "mi": 38.93514015006404
+    "cc": 23.0,
+    "mi": 38.09813609128854
   },
   "crates/ferric-mp2/src/oo_rimp2_gradient.rs::oo_ri_mp2_gradient::<anonymous>": {
     "cc": 1.0,
@@ -64231,49 +64311,45 @@
     "cc": 1.0,
     "mi": 161.1663534315451
   },
-  "crates/ferric-mp2/src/rimp2.rs::b_full_panels_and_imat_bits_follow_the_panel_height_only": {
-    "cc": 18.0,
-    "mi": 49.79127272095897
+  "crates/ferric-mp2/src/rimp2.rs::b_full_and_imat_bits_do_not_depend_on_the_panels": {
+    "cc": 14.0,
+    "mi": 51.075608997614026
   },
-  "crates/ferric-mp2/src/rimp2.rs::b_full_panels_and_imat_bits_follow_the_panel_height_only::<anonymous>": {
+  "crates/ferric-mp2/src/rimp2.rs::b_full_and_imat_bits_do_not_depend_on_the_panels::<anonymous>": {
     "cc": 1.0,
     "mi": 116.99096328360108
   },
-  "crates/ferric-mp2/src/rimp2.rs::b_full_panels_and_imat_bits_follow_the_panel_height_only::<anonymous>#1": {
+  "crates/ferric-mp2/src/rimp2.rs::b_full_and_imat_bits_do_not_depend_on_the_panels::<anonymous>#1": {
     "cc": 1.0,
     "mi": 158.79655751643097
   },
-  "crates/ferric-mp2/src/rimp2.rs::b_full_panels_and_imat_bits_follow_the_panel_height_only::<anonymous>#2": {
+  "crates/ferric-mp2/src/rimp2.rs::b_full_and_imat_bits_do_not_depend_on_the_panels::<anonymous>#2": {
     "cc": 2.0,
     "mi": 148.01483885264747
   },
-  "crates/ferric-mp2/src/rimp2.rs::b_full_panels_and_imat_bits_follow_the_panel_height_only::<anonymous>#2::<anonymous>": {
+  "crates/ferric-mp2/src/rimp2.rs::b_full_and_imat_bits_do_not_depend_on_the_panels::<anonymous>#2::<anonymous>": {
     "cc": 1.0,
     "mi": 157.8484854211024
   },
-  "crates/ferric-mp2/src/rimp2.rs::b_full_panels_and_imat_bits_follow_the_panel_height_only::<anonymous>#3": {
+  "crates/ferric-mp2/src/rimp2.rs::b_full_and_imat_bits_do_not_depend_on_the_panels::<anonymous>#3": {
     "cc": 1.0,
     "mi": 129.4591803229216
   },
-  "crates/ferric-mp2/src/rimp2.rs::b_full_panels_and_imat_bits_follow_the_panel_height_only::<anonymous>#4": {
+  "crates/ferric-mp2/src/rimp2.rs::b_full_and_imat_bits_do_not_depend_on_the_panels::<anonymous>#4": {
     "cc": 3.0,
     "mi": 92.7414074136722
   },
-  "crates/ferric-mp2/src/rimp2.rs::b_full_panels_and_imat_bits_follow_the_panel_height_only::<anonymous>#4::<anonymous>": {
+  "crates/ferric-mp2/src/rimp2.rs::b_full_and_imat_bits_do_not_depend_on_the_panels::<anonymous>#4::<anonymous>": {
     "cc": 2.0,
     "mi": 104.52687296147595
   },
-  "crates/ferric-mp2/src/rimp2.rs::b_full_panels_and_imat_bits_follow_the_panel_height_only::<anonymous>#5": {
+  "crates/ferric-mp2/src/rimp2.rs::b_full_and_imat_bits_do_not_depend_on_the_panels::<anonymous>#5": {
     "cc": 2.0,
     "mi": 125.10240905382062
   },
-  "crates/ferric-mp2/src/rimp2.rs::b_full_panels_and_imat_bits_follow_the_panel_height_only::<anonymous>#5::<anonymous>": {
+  "crates/ferric-mp2/src/rimp2.rs::b_full_and_imat_bits_do_not_depend_on_the_panels::<anonymous>#5::<anonymous>": {
     "cc": 1.0,
     "mi": 157.8484854211024
-  },
-  "crates/ferric-mp2/src/rimp2.rs::b_full_panels_and_imat_bits_follow_the_panel_height_only::<anonymous>#6": {
-    "cc": 1.0,
-    "mi": 158.79655751643097
   },
   "crates/ferric-mp2/src/rimp2.rs::bits": {
     "cc": 1.0,
@@ -64340,8 +64416,8 @@
     "mi": 106.96474121625049
   },
   "crates/ferric-mp2/src/rimp2.rs::compute_mp2_intermediates_impl": {
-    "cc": 17.0,
-    "mi": 45.47158043515172
+    "cc": 20.0,
+    "mi": 41.37385913002595
   },
   "crates/ferric-mp2/src/rimp2.rs::compute_mp2_intermediates_ov_only": {
     "cc": 1.0,
@@ -64362,6 +64438,10 @@
   "crates/ferric-mp2/src/rimp2.rs::compute_rpa_intermediates_spin_fitted": {
     "cc": 2.0,
     "mi": 99.39570831265328
+  },
+  "crates/ferric-mp2/src/rimp2.rs::density_floor_bytes": {
+    "cc": 1.0,
+    "mi": 123.85247253078177
   },
   "crates/ferric-mp2/src/rimp2.rs::device_in_play": {
     "cc": 2.0,
@@ -64464,8 +64544,8 @@
     "mi": 156.27079806218674
   },
   "crates/ferric-mp2/src/rimp2.rs::impl:Mp2Intermediates::apply_spin_scaling": {
-    "cc": 9.0,
-    "mi": 73.63254730269196
+    "cc": 8.0,
+    "mi": 73.8340540807159
   },
   "crates/ferric-mp2/src/rimp2.rs::impl:Mp2Intermediates::from_ri_densities": {
     "cc": 6.0,
@@ -64477,7 +64557,7 @@
   },
   "crates/ferric-mp2/src/rimp2.rs::impl:Mp2Intermediates::resident_bytes": {
     "cc": 1.0,
-    "mi": 98.00297731986052
+    "mi": 96.39634226360087
   },
   "crates/ferric-mp2/src/rimp2.rs::impl:Mp2Intermediates::t2_panels": {
     "cc": 1.0,
@@ -64488,8 +64568,8 @@
     "mi": 81.17090504967547
   },
   "crates/ferric-mp2/src/rimp2.rs::impl:Mp2Intermediates::x_ov": {
-    "cc": 5.0,
-    "mi": 90.03459786474978
+    "cc": 6.0,
+    "mi": 89.62488304442458
   },
   "crates/ferric-mp2/src/rimp2.rs::impl:OvStorePlan::beside_source": {
     "cc": 3.0,
@@ -64628,12 +64708,20 @@
     "mi": 135.83412922035413
   },
   "crates/ferric-mp2/src/rimp2.rs::impl:T2Slabs::build": {
-    "cc": 3.0,
-    "mi": 83.72587358585939
+    "cc": 4.0,
+    "mi": 84.83708217615563
+  },
+  "crates/ferric-mp2/src/rimp2.rs::impl:T2Slabs::densities": {
+    "cc": 6.0,
+    "mi": 83.05645515860397
+  },
+  "crates/ferric-mp2/src/rimp2.rs::impl:T2Slabs::held_bytes": {
+    "cc": 4.0,
+    "mi": 102.419920880291
   },
   "crates/ferric-mp2/src/rimp2.rs::impl:T2Slabs::in_memory": {
     "cc": 2.0,
-    "mi": 94.16877207885234
+    "mi": 92.47090987034355
   },
   "crates/ferric-mp2/src/rimp2.rs::impl:T2Slabs::memory_elems": {
     "cc": 2.0,
@@ -64861,7 +64949,7 @@
   },
   "crates/ferric-mp2/src/rimp2.rs::opposite_spin_density": {
     "cc": 1.0,
-    "mi": 102.82750328169067
+    "mi": 101.039987166452
   },
   "crates/ferric-mp2/src/rimp2.rs::ov_pair_loop_bits_follow_the_panel_height_only": {
     "cc": 10.0,
@@ -65167,9 +65255,13 @@
     "cc": 2.0,
     "mi": 100.87118992655098
   },
+  "crates/ferric-mp2/src/rimp2.rs::t2_shape": {
+    "cc": 1.0,
+    "mi": 110.89543794457525
+  },
   "crates/ferric-mp2/src/rimp2.rs::t2_slabs_density_and_x_ov_bits_follow_the_panel_height_only": {
     "cc": 13.0,
-    "mi": 49.51692370657895
+    "mi": 48.53308013472068
   },
   "crates/ferric-mp2/src/rimp2.rs::t2_slabs_density_and_x_ov_bits_follow_the_panel_height_only::<anonymous>": {
     "cc": 1.0,
@@ -68931,21 +69023,25 @@
     "cc": 2.0,
     "mi": 107.2079235941133
   },
+  "crates/ferric-mp2/src/zvector.rs::lagrangian_floor_bytes": {
+    "cc": 3.0,
+    "mi": 99.26055622557084
+  },
   "crates/ferric-mp2/src/zvector.rs::lagrangian_imat_timed": {
-    "cc": 8.0,
-    "mi": 72.82414251471404
+    "cc": 11.0,
+    "mi": 68.38385442356086
   },
   "crates/ferric-mp2/src/zvector.rs::lagrangian_imat_timed::<anonymous>": {
     "cc": 1.0,
-    "mi": 134.9997572104644
+    "mi": 134.50414427548188
   },
   "crates/ferric-mp2/src/zvector.rs::lagrangian_imat_timed::<anonymous>#1": {
     "cc": 1.0,
     "mi": 158.79655751643097
   },
   "crates/ferric-mp2/src/zvector.rs::lagrangian_imat_timed::<anonymous>#2": {
-    "cc": 1.0,
-    "mi": 117.29121244283954
+    "cc": 2.0,
+    "mi": 113.01962006827699
   },
   "crates/ferric-mp2/src/zvector.rs::pools_and_widths": {
     "cc": 3.0,
@@ -86427,6 +86523,10 @@
     "cc": 12.0,
     "mi": 104.05780733761242
   },
+  "crates/ferric-python/src/blocks/gemm_batches.rs::block_grid": {
+    "cc": 5.0,
+    "mi": 87.57635648216005
+  },
   "crates/ferric-python/src/blocks/gemm_batches.rs::gw_screened_elements_rows": {
     "cc": 8.0,
     "mi": 79.80856520354655
@@ -86452,8 +86552,8 @@
     "mi": 156.27079806218674
   },
   "crates/ferric-python/src/blocks/gemm_batches.rs::register_gemm_batches": {
-    "cc": 4.0,
-    "mi": 121.70915156811947
+    "cc": 6.0,
+    "mi": 116.11672821228481
   },
   "crates/ferric-python/src/blocks/gemm_batches.rs::syrk_upper_accumulate": {
     "cc": 4.0,
@@ -146510,6 +146610,146 @@
   "crates/ferric-tensors/src/einsum_chain.rs::step_output::<anonymous>::<anonymous>": {
     "cc": 1.0,
     "mi": 156.27079806218674
+  },
+  "crates/ferric-tensors/src/grid.rs::cover_is_the_whole_blocks_around_a_range": {
+    "cc": 1.0,
+    "mi": 109.6352290501963
+  },
+  "crates/ferric-tensors/src/grid.rs::filled_rows_do_not_depend_on_the_panel": {
+    "cc": 5.0,
+    "mi": 80.82326344876955
+  },
+  "crates/ferric-tensors/src/grid.rs::filled_rows_do_not_depend_on_the_panel::<anonymous>": {
+    "cc": 3.0,
+    "mi": 95.52808083835512
+  },
+  "crates/ferric-tensors/src/grid.rs::filled_rows_do_not_depend_on_the_panel::<anonymous>::<anonymous>": {
+    "cc": 1.0,
+    "mi": 115.90657725719953
+  },
+  "crates/ferric-tensors/src/grid.rs::gemms_on_the_grid_do_not_depend_on_the_panel": {
+    "cc": 5.0,
+    "mi": 69.45761965441238
+  },
+  "crates/ferric-tensors/src/grid.rs::gemms_on_the_grid_do_not_depend_on_the_panel::<anonymous>": {
+    "cc": 3.0,
+    "mi": 77.50800595634311
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::aux": {
+    "cc": 1.0,
+    "mi": 133.18100188654878
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::block": {
+    "cc": 1.0,
+    "mi": 134.9997572104644
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::blocks": {
+    "cc": 1.0,
+    "mi": 129.58165357037313
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::cover": {
+    "cc": 1.0,
+    "mi": 121.20917539148945
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::fill_rows": {
+    "cc": 6.0,
+    "mi": 79.21259258812404
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::fill_rows::<anonymous>": {
+    "cc": 1.0,
+    "mi": 157.07238159728848
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::gemm_cols_of": {
+    "cc": 2.0,
+    "mi": 91.56991714327799
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::gemm_cols_of::<anonymous>": {
+    "cc": 1.0,
+    "mi": 116.62852677044145
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::gemm_rows": {
+    "cc": 2.0,
+    "mi": 96.1251403616181
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::gemm_sum": {
+    "cc": 2.0,
+    "mi": 87.51630312535445
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::is_whole": {
+    "cc": 3.0,
+    "mi": 127.56949002988193
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::n": {
+    "cc": 1.0,
+    "mi": 134.9997572104644
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::new": {
+    "cc": 1.0,
+    "mi": 120.25982107921763
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::of_items": {
+    "cc": 1.0,
+    "mi": 122.39915156811946
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::par_gemm_rows": {
+    "cc": 2.0,
+    "mi": 98.02898501312075
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::par_gemm_rows::<anonymous>": {
+    "cc": 1.0,
+    "mi": 129.14806920389006
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::par_gemm_rows_of": {
+    "cc": 3.0,
+    "mi": 90.4687726749782
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::par_gemm_rows_of::<anonymous>": {
+    "cc": 2.0,
+    "mi": 112.00366569877738
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::par_gemm_rows_of::<anonymous>::<anonymous>": {
+    "cc": 1.0,
+    "mi": 121.08299058265669
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::whole": {
+    "cc": 2.0,
+    "mi": 115.60061681676717
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::widest": {
+    "cc": 1.0,
+    "mi": 133.25010158003408
+  },
+  "crates/ferric-tensors/src/grid.rs::impl:Grid::within": {
+    "cc": 1.0,
+    "mi": 127.74192355119462
+  },
+  "crates/ferric-tensors/src/grid.rs::items_are_grouped_to_the_smallest_extent": {
+    "cc": 1.0,
+    "mi": 117.61742287242157
+  },
+  "crates/ferric-tensors/src/grid.rs::mat": {
+    "cc": 2.0,
+    "mi": 115.55044252510746
+  },
+  "crates/ferric-tensors/src/grid.rs::mat::<anonymous>": {
+    "cc": 1.0,
+    "mi": 127.74192355119462
+  },
+  "crates/ferric-tensors/src/grid.rs::panels_at_any_offset_have_the_bits_of_the_whole": {
+    "cc": 7.0,
+    "mi": 76.00353854243815
+  },
+  "crates/ferric-tensors/src/grid.rs::panels_at_any_offset_have_the_bits_of_the_whole::<anonymous>": {
+    "cc": 2.0,
+    "mi": 106.92699404515616
+  },
+  "crates/ferric-tensors/src/grid.rs::panels_at_any_offset_have_the_bits_of_the_whole::<anonymous>#1": {
+    "cc": 2.0,
+    "mi": 107.22718371539924
+  },
+  "crates/ferric-tensors/src/grid.rs::panels_of_whole_blocks_cover_the_axis_once": {
+    "cc": 4.0,
+    "mi": 91.2535255299155
   },
   "crates/ferric-tensors/src/store/history.rs::block_combination_and_chunk_padding": {
     "cc": 9.0,
