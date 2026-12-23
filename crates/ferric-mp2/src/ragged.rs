@@ -318,6 +318,15 @@ pub(crate) fn pcg_panels(rg: &Ragged) -> Vec<(usize, usize)> {
     out
 }
 
+/// The panels a solve at `tier` walks: every block at once in memory, else
+/// [`pcg_panels`].
+fn panels_at(rg: &Ragged, tier: Tier) -> Vec<(usize, usize)> {
+    match tier {
+        Tier::Memory => vec![(0, rg.pairs.len())],
+        _ => pcg_panels(rg),
+    }
+}
+
 /// Where the PCG vectors `t`, `r`, `ap` of a solve over `rg` live: in memory
 /// when `budget_bytes` holds them beside the pair blocks and `p`, else on
 /// scratch disk, or as `[memory] storage` says. The iterates are the same
@@ -1390,6 +1399,129 @@ fn owned_blocks<R: Send>(
         .collect()
 }
 
+/// The solve of a zero right-hand side.
+fn zero_solve(rg: &Ragged) -> RaggedSolve {
+    let mut t = rg.owned_zeros();
+    rg.spread(&mut t);
+    RaggedSolve {
+        t,
+        iterations: 0,
+        relres: 0.0,
+        converged: true,
+        flops_per_matvec: 0,
+        trace: CgTrace::default(),
+    }
+}
+
+/// Zero the elements of each owned right-hand-side block outside its pattern.
+fn project_blocks(rg: &Ragged, b: &mut [Array2<f64>]) {
+    for (p, (b, pb)) in b.iter_mut().zip(&rg.pairs).enumerate() {
+        if !rg.owns(p) {
+            continue;
+        }
+        assert_eq!(
+            b.dim(),
+            (pb.da.len(), pb.db.len()),
+            "ragged PCG: rhs block shape"
+        );
+        apply_pattern(b, &pb.pat, pb.db.len());
+    }
+}
+
+/// `p = z = r / denom` on every block, and each owned block's `r·z` in order.
+fn first_direction(
+    rg: &Ragged,
+    panels: &[(usize, usize)],
+    r: &mut PanelVector,
+) -> Result<(Vec<Array2<f64>>, Vec<f64>), FerricError> {
+    let mut p = rg.owned_zeros();
+    let mut dots = Vec::with_capacity(rg.pairs.len());
+    for &pan in panels {
+        r.read(pan, |rb| {
+            p[pan.0..pan.1]
+                .par_iter_mut()
+                .zip(rb.par_iter())
+                .zip(rg.pairs[pan.0..pan.1].par_iter())
+                .for_each(|((pk, rk), pb)| {
+                    ndarray::Zip::from(pk)
+                        .and(rk)
+                        .and(&pb.denom)
+                        .for_each(|pv, &rv, &dv| *pv = rv / dv);
+                });
+            dots.extend(owned_blocks(rg, pan, |k| (&rb[k - pan.0] * &p[k]).sum()));
+        })?;
+    }
+    Ok((p, dots))
+}
+
+/// `p = r / denom + β p` on the owned blocks, a panel at a time.
+fn update_direction(
+    rg: &Ragged,
+    panels: &[(usize, usize)],
+    r: &mut PanelVector,
+    p: &mut [Array2<f64>],
+    beta: f64,
+) -> Result<(), FerricError> {
+    for &pan in panels {
+        r.read(pan, |rb| {
+            p[pan.0..pan.1]
+                .par_iter_mut()
+                .zip(rb.par_iter())
+                .zip(rg.pairs[pan.0..pan.1].par_iter())
+                .enumerate()
+                .filter(|(k, _)| rg.owns(pan.0 + *k))
+                .for_each(|(_, ((pk, rk), pb))| {
+                    ndarray::Zip::from(pk)
+                        .and(rk)
+                        .and(&pb.denom)
+                        .for_each(|pv, &rv, &dv| *pv = rv / dv + beta * *pv);
+                });
+        })?;
+    }
+    Ok(())
+}
+
+/// `t += α p`, `r −= α A p` on the owned blocks, a panel at a time; returns
+/// each block's `r·r` and `r·z`, `z = r / denom`, in block order.
+fn step_blocks(
+    rg: &Ragged,
+    panels: &[(usize, usize)],
+    alpha: f64,
+    p: &[Array2<f64>],
+    (t, r, ap): (&mut PanelVector, &mut PanelVector, &mut PanelVector),
+) -> Result<(Vec<f64>, Vec<f64>), FerricError> {
+    let n = rg.pairs.len();
+    let (mut rr, mut rz_blocks) = (Vec::with_capacity(n), Vec::with_capacity(n));
+    for &pan in panels {
+        t.write(pan, true, |tb| {
+            tb.par_iter_mut()
+                .enumerate()
+                .filter(|(k, _)| rg.owns(pan.0 + *k))
+                .for_each(|(k, tk)| tk.scaled_add(alpha, &p[pan.0 + k]));
+        })?;
+        ap.read(pan, |ab| {
+            r.write(pan, true, |rb| {
+                rb.par_iter_mut()
+                    .zip(ab.par_iter())
+                    .enumerate()
+                    .filter(|(k, _)| rg.owns(pan.0 + *k))
+                    .for_each(|(_, (rk, apk))| rk.scaled_add(-alpha, apk));
+                for (x, y) in owned_blocks(rg, pan, |k| {
+                    let rk = &rb[k - pan.0];
+                    let z = rk / &rg.pairs[k].denom;
+                    ((rk * rk).sum(), (rk * &z).sum())
+                }) {
+                    rr.push(x);
+                    rz_blocks.push(y);
+                }
+            })
+        })??;
+    }
+    t.finish_writes();
+    r.finish_writes();
+    Ok((rr, rz_blocks))
+}
+
 /// The PCG loop behind every ragged solve, recording the CG coefficients,
 /// with a continuation rule: on reaching the current tolerance,
 /// `steer(relres)` may name a tighter one and the loop carries on from the
@@ -1422,61 +1554,22 @@ where
     F: FnMut(&[Array2<f64>], usize, &mut [Array2<f64>], &mut u64),
     S: FnMut(f64) -> Option<f64>,
 {
-    use ndarray::Zip;
     let n = rg.pairs.len();
     assert_eq!(rhs.len(), n, "ragged PCG: one rhs block per pair");
     let mut r = rhs;
-    for (p, (b, pb)) in r.iter_mut().zip(&rg.pairs).enumerate() {
-        if !rg.owns(p) {
-            continue;
-        }
-        assert_eq!(
-            b.dim(),
-            (pb.da.len(), pb.db.len()),
-            "ragged PCG: rhs block shape"
-        );
-        apply_pattern(b, &pb.pat, pb.db.len());
-    }
+    project_blocks(rg, &mut r);
     let bnorm = rg.dot(&r, &r).sqrt();
     let mut trace = CgTrace::default();
     if bnorm == 0.0 {
-        let mut t = rg.owned_zeros();
-        rg.spread(&mut t);
-        return Ok(RaggedSolve {
-            t,
-            iterations: 0,
-            relres: 0.0,
-            converged: true,
-            flops_per_matvec: 0,
-            trace,
-        });
+        return Ok(zero_solve(rg));
     }
-    let panels = match tier {
-        Tier::Memory => vec![(0, n)],
-        _ => pcg_panels(rg),
-    };
+    let panels = panels_at(rg, tier);
     let sum = |per_block: &[f64]| rg.sum_over_ranks(per_block.iter().sum());
     let mut r = PanelVector::new(rg, r, "ragged PCG residual", tier)?;
     let mut t = PanelVector::new(rg, rg.owned_zeros(), "ragged PCG amplitudes", tier)?;
     let mut ap = PanelVector::new(rg, rg.owned_zeros(), "ragged PCG A p", tier)?;
     // p = z = r / denom, and r·z.
-    let mut p = rg.owned_zeros();
-    let mut dots = Vec::with_capacity(n);
-    for &pan in &panels {
-        r.read(pan, |rb| {
-            p[pan.0..pan.1]
-                .par_iter_mut()
-                .zip(rb.par_iter())
-                .zip(rg.pairs[pan.0..pan.1].par_iter())
-                .for_each(|((pk, rk), pb)| {
-                    Zip::from(pk)
-                        .and(rk)
-                        .and(&pb.denom)
-                        .for_each(|pv, &rv, &dv| *pv = rv / dv);
-                });
-            dots.extend(owned_blocks(rg, pan, |k| (&rb[k - pan.0] * &p[k]).sum()));
-        })?;
-    }
+    let (mut p, mut dots) = first_direction(rg, &panels, &mut r)?;
     let mut rz = sum(&dots);
     let mut rz_new = rz;
     // Under a share `p` is the one vector every rank holds whole: the
@@ -1491,22 +1584,7 @@ where
             if it > 0 {
                 let beta = rz_new / rz;
                 trace.betas.push(beta);
-                for &pan in &panels {
-                    r.read(pan, |rb| {
-                        p[pan.0..pan.1]
-                            .par_iter_mut()
-                            .zip(rb.par_iter())
-                            .zip(rg.pairs[pan.0..pan.1].par_iter())
-                            .enumerate()
-                            .filter(|(k, _)| rg.owns(pan.0 + *k))
-                            .for_each(|(_, ((pk, rk), pb))| {
-                                Zip::from(pk)
-                                    .and(rk)
-                                    .and(&pb.denom)
-                                    .for_each(|pv, &rv, &dv| *pv = rv / dv + beta * *pv);
-                            });
-                    })?;
-                }
+                update_direction(rg, &panels, &mut r, &mut p, beta)?;
                 rg.spread(&mut p);
                 rz = rz_new;
             }
@@ -1521,35 +1599,7 @@ where
             ap.finish_writes();
             let alpha = rz / sum(&dots);
             trace.alphas.push(alpha);
-            // t += α p, r −= α A p; then r·r and the next r·z.
-            let (mut rr, mut rz_blocks) = (Vec::with_capacity(n), Vec::with_capacity(n));
-            for &pan in &panels {
-                t.write(pan, true, |tb| {
-                    tb.par_iter_mut()
-                        .enumerate()
-                        .filter(|(k, _)| rg.owns(pan.0 + *k))
-                        .for_each(|(k, tk)| tk.scaled_add(alpha, &p[pan.0 + k]));
-                })?;
-                ap.read(pan, |ab| {
-                    r.write(pan, true, |rb| {
-                        rb.par_iter_mut()
-                            .zip(ab.par_iter())
-                            .enumerate()
-                            .filter(|(k, _)| rg.owns(pan.0 + *k))
-                            .for_each(|(_, (rk, apk))| rk.scaled_add(-alpha, apk));
-                        for (x, y) in owned_blocks(rg, pan, |k| {
-                            let rk = &rb[k - pan.0];
-                            let z = rk / &rg.pairs[k].denom;
-                            ((rk * rk).sum(), (rk * &z).sum())
-                        }) {
-                            rr.push(x);
-                            rz_blocks.push(y);
-                        }
-                    })
-                })??;
-            }
-            t.finish_writes();
-            r.finish_writes();
+            let (rr, rz_blocks) = step_blocks(rg, &panels, alpha, &p, (&mut t, &mut r, &mut ap))?;
             relres = sum(&rr).sqrt() / bnorm;
             rz_new = sum(&rz_blocks);
             if relres < target {

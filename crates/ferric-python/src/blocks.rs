@@ -4264,26 +4264,53 @@ fn einsum(
     Ok(out_obj.clone().unbind())
 }
 
+/// The submodules' registrations, in the order the module adds them.
+const PARTS: [Register; 22] = [
+    register_classes,
+    cosx_builder::register_builders,
+    stored_solvers::register,
+    gemm_batches::register_gemm_batches,
+    store_plans::register,
+    ragged_store::register,
+    tile_map::register,
+    layout::register,
+    shell_pairs::register,
+    pair_domains::register,
+    singles::register,
+    local_pairs::register,
+    register_functions,
+    memory_plan::register,
+    store::register,
+    mo_factors::register,
+    ladder::register,
+    third_order::register,
+    pair_rows::register,
+    laplace_os::register,
+    rpa_panels::register,
+    subspace_union::register,
+];
+
+type Register = fn(&Bound<'_, PyModule>) -> PyResult<()>;
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    for part in PARTS {
+        part(m)?;
+    }
+    Ok(())
+}
+
+fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAoIntegrals>()?;
     m.add_class::<PyDfJk>()?;
     m.add_class::<PySplitRiJ>()?;
-    cosx_builder::register_builders(m)?;
-    stored_solvers::register(m)?;
-    gemm_batches::register_gemm_batches(m)?;
-    store_plans::register(m)?;
     m.add_class::<PyDfMoBatches>()?;
-    ragged_store::register(m)?;
-    tile_map::register(m)?;
     m.add_class::<PyXcFunctional>()?;
     m.add_class::<PyCphf>()?;
     m.add_class::<PyUcphf>()?;
-    layout::register(m)?;
-    shell_pairs::register(m)?;
-    pair_domains::register(m)?;
-    singles::register(m)?;
-    local_pairs::register(m)?;
-    m.add_class::<PySortedBasis>()?;
+    m.add_class::<PySortedBasis>()
+}
+
+fn register_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(certificate_from_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(ri_ov_pair_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(u_rpa_trace_log_summands, m)?)?;
@@ -4292,14 +4319,5 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ri_imat_panels, m)?)?;
     m.add_function(wrap_pyfunction!(rows_residency, m)?)?;
     m.add_function(wrap_pyfunction!(split_ao_source, m)?)?;
-    memory_plan::register(m)?;
-    store::register(m)?;
-    mo_factors::register(m)?;
-    ladder::register(m)?;
-    third_order::register(m)?;
-    pair_rows::register(m)?;
-    laplace_os::register(m)?;
-    rpa_panels::register(m)?;
-    subspace_union::register(m)?;
     m.add_function(wrap_pyfunction!(einsum, m)?)
 }

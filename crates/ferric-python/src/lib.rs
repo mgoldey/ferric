@@ -2259,10 +2259,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_capability_functions(m)?;
     m.add_function(wrap_pyfunction!(run_tddft, m)?)?;
     m.add_function(wrap_pyfunction!(compute_eri3, m)?)?;
-    m.add_function(wrap_pyfunction!(compute_eri3_mo, m)?)?;
-    m.add_function(wrap_pyfunction!(compute_metric_2c, m)?)?;
-    m.add_function(wrap_pyfunction!(boys_localize, m)?)?;
-    m.add_function(wrap_pyfunction!(boys_localize_with, m)?)?;
+    register_mo_pieces(m)?;
     register_device_and_geometry(m)?;
     register_progress(m)?;
     // Tail call (no `?`): the module initialiser sits at its complexity baseline.
@@ -2275,14 +2272,25 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
 fn register_configure(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(configure_gpu, m)?)?;
     m.add_function(wrap_pyfunction!(configure_precision, m)?)?;
-    Ok(())
+    register_terf_tables(m)
+}
+
+/// Integrals over molecular orbitals, the 2-centre metric and Boys localization.
+fn register_mo_pieces(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(compute_eri3_mo, m)?)?;
+    m.add_function(wrap_pyfunction!(compute_metric_2c, m)?)?;
+    m.add_function(wrap_pyfunction!(boys_localize, m)?)?;
+    m.add_function(wrap_pyfunction!(boys_localize_with, m)?)
+}
+
+fn register_terf_tables(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(terf_table_dir, m)?)?;
+    m.add_function(wrap_pyfunction!(set_default_terf_table_dir, m)?)
 }
 
 fn register_device_and_geometry(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(shell_info, m)?)?;
     m.add_function(wrap_pyfunction!(gpu_status, m)?)?;
-    m.add_function(wrap_pyfunction!(terf_table_dir, m)?)?;
-    m.add_function(wrap_pyfunction!(set_default_terf_table_dir, m)?)?;
     register_configure(m)?;
     // `AoIntegrals` + `einsum`: the building blocks for writing a method in
     // Python (see blocks.rs).
