@@ -581,7 +581,7 @@ fn add_products(
                             }
                         }
                         scale_columns(l, |k| f[k] * f[k], &mut x);
-                        let (r, cols) = match right {
+                        let (r, cols) = match &right {
                             Some(r) => (r.slice(s![.., c0..c1]), cols),
                             None => (l, rows),
                         };

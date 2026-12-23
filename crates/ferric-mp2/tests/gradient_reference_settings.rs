@@ -91,10 +91,7 @@ fn the_default_settings_handed_over_change_no_bit() {
 
 #[test]
 fn an_unconverged_reference_is_the_scf_error_on_every_driver() {
-    let two = RhfConfig {
-        max_iter: 2,
-        ..RhfConfig::gradient_reference(None)
-    };
+    let two = RhfConfig::gradient_reference(None).with_max_iter(2);
     let jk = ScfJk::exact().with_reference(&two).unwrap();
     for kind in KINDS {
         for open in [false, true] {
@@ -110,10 +107,7 @@ fn an_unconverged_reference_is_the_scf_error_on_every_driver() {
 #[test]
 fn a_tighter_density_conv_moves_the_reference() {
     let at = |density_conv: f64| {
-        let c = RhfConfig {
-            density_conv,
-            ..RhfConfig::gradient_reference(None)
-        };
+        let c = RhfConfig::gradient_reference(None).with_density_conv(density_conv);
         run("rimp2", false, &ScfJk::exact().with_reference(&c).unwrap()).unwrap()
     };
     let (tight, default, loose) = (at(1e-10), at(1e-9), at(1e-4));

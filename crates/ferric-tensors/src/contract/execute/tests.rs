@@ -346,26 +346,51 @@ fn operands_that_are_not_as_planned_are_errors() {
     let (right, wrong) = (store(7), store(5));
     let t = &case.operands[2];
     let mut out = case.before.clone();
-    let mut run = |plan: &ContractPlan, b, again, t: ArrayViewD<'_, f64>| {
+    fn accepted<'a, 'p>(
+        out: &mut ArrayD<f64>,
+        plan: &ContractPlan,
+        [b, again]: [Source<'a, 'p>; 2],
+        t: ArrayViewD<'a, f64>,
+    ) -> bool {
         let operands = vec![b, again, Source::Memory(t)];
         contract(plan, operands, Dest::Memory(out.view_mut()), 1.0, 0.0).is_ok()
-    };
+    }
     let p = &case.plan;
-    assert!(run(p, Source::Store(&right), Source::SameAs(0), t.view()));
-    assert!(!run(p, Source::Store(&wrong), Source::SameAs(0), t.view()));
+    assert!(accepted(
+        &mut out,
+        p,
+        [Source::Store(&right), Source::SameAs(0)],
+        t.view()
+    ));
+    assert!(!accepted(
+        &mut out,
+        p,
+        [Source::Store(&wrong), Source::SameAs(0)],
+        t.view()
+    ));
     let again = Source::Store(&right);
-    assert!(!run(p, Source::Store(&right), again, t.view()));
+    assert!(!accepted(
+        &mut out,
+        p,
+        [Source::Store(&right), again],
+        t.view()
+    ));
     let dense = Source::Memory(case.operands[0].view());
-    assert!(!run(p, dense, Source::SameAs(0), t.view()));
+    assert!(!accepted(&mut out, p, [dense, Source::SameAs(0)], t.view()));
     // Transposed: the right shape, not contiguous.
     let turned = t.view().permuted_axes(IxDyn(&[1, 0, 2, 3]));
-    assert!(!run(p, Source::Store(&right), Source::SameAs(0), turned));
+    assert!(!accepted(
+        &mut out,
+        p,
+        [Source::Store(&right), Source::SameAs(0)],
+        turned
+    ));
     let mut bent = p.clone();
     bent.split.as_mut().unwrap().width = 0;
-    assert!(!run(
+    assert!(!accepted(
+        &mut out,
         &bent,
-        Source::Store(&right),
-        Source::SameAs(0),
+        [Source::Store(&right), Source::SameAs(0)],
         t.view()
     ));
 

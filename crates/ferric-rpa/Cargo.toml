@@ -51,6 +51,10 @@ serde_json = { workspace = true }
 
 # Integration tests / examples that exercise only the `research` modules.
 [[test]]
+name = "ao_rpa_charges_the_running_workers"
+required-features = ["research"]
+
+[[test]]
 name = "dlpno_rpa_localized_occupied"
 required-features = ["research"]
 

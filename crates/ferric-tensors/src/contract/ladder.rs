@@ -268,7 +268,7 @@ fn fill_packed_w_rows(
 /// The BLAS may round an element differently in a GEMM of another extent, so
 /// callers cut `b` at places fixed by the shape (`block_jobs`).
 fn w_rows_gemm(
-    (a, b0, b1): (usize, usize, usize),
+    (a, b0, b1): RowJob,
     (nd, nc): (usize, usize),
     r_flat: &ArrayView2<f64>,
     l_flat: &ArrayView2<f64>,
@@ -943,7 +943,7 @@ impl VvSource<'_, '_> {
     /// job's `(a, b0..b1)`, `(nd, nc)` the widths of `d` and `c`.
     fn fill(
         &mut self,
-        jobs: &[(usize, usize, usize)],
+        jobs: &[RowJob],
         (nd, nc): (usize, usize),
         slots: &mut [&mut [f64]],
     ) -> Result<(), FerricError> {
@@ -1058,9 +1058,9 @@ pub fn ri_ladder_packed_blocks(
     for_w_blocks(src, PairRows::Upper(nv), (nv, nv), rows, |p0, n, w| {
         pack_pair_rows(nv, p0, w);
         let c = ArrayView2::from_shape((n, nvv), &*w).map_err(err)?;
-        let zp = ArrayViewMut2::from_shape((n, po), &mut zp[..n * po]).map_err(err)?;
-        let zm = ArrayViewMut2::from_shape((n, pom), &mut zm[..n * pom]).map_err(err)?;
-        packed_ladder_tiles(&c, (tp, tm), zp, zm)?;
+        let zp_view = ArrayViewMut2::from_shape((n, po), &mut zp[..n * po]).map_err(err)?;
+        let zm_view = ArrayViewMut2::from_shape((n, pom), &mut zm[..n * pom]).map_err(err)?;
+        packed_ladder_tiles(&c, (tp, tm), zp_view, zm_view)?;
         sink(p0, &zp[..n * po], &zm[..n * pom])
     })
 }
@@ -1351,7 +1351,7 @@ pub fn block_rows(pairs: usize, rows: usize) -> usize {
 
 /// The `(a, b0, b1)` row ranges of the pairs `p0..p0 + n`, in order: cut where
 /// `a` changes and at every multiple of [`W_PAIRS`] packed pairs.
-fn block_jobs(p0: usize, n: usize, pairs: PairRows) -> Vec<(usize, usize, usize)> {
+fn block_jobs(p0: usize, n: usize, pairs: PairRows) -> Vec<RowJob> {
     let mut jobs = Vec::new();
     for (lo, hi) in Grid::new(pairs.total(), W_PAIRS).within(p0, p0 + n) {
         let (mut a, mut b) = pairs.at(lo);
@@ -1374,7 +1374,7 @@ fn block_jobs(p0: usize, n: usize, pairs: PairRows) -> Vec<(usize, usize, usize)
 /// `width` each).
 pub(crate) fn split_job_rows<'b>(
     mut buf: &'b mut [f64],
-    jobs: &[(usize, usize, usize)],
+    jobs: &[RowJob],
     width: usize,
 ) -> Vec<&'b mut [f64]> {
     jobs.iter()

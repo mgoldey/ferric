@@ -22,7 +22,7 @@
 
 use crate::basis::{apply, orthonormalize, Basis};
 use crate::davidson::{ConvergedBy, NullDirection, Outcome, RitzPairs, Stall, Unconverged};
-use crate::operator::{columns_to_vecs, to_columns, MatrixOperator};
+use crate::operator::{columns_to_vecs, MatrixOperator};
 use crate::precond::PRECOND_FLOOR;
 use crate::vecops::zip_apply;
 use ferric_core::davidson::{
