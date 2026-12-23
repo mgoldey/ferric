@@ -339,6 +339,9 @@ pub struct NearbyK {
     charged: usize,
     /// Bytes [`Self::grow`] leaves free in the pool for the scratch of a build.
     spare: usize,
+    /// Bytes of the integrals one group reads, the most of any: they are held
+    /// together, so kept metric data makes way for them.
+    one_group: usize,
     /// Radius of the next build, and (loss at it) / (energy of its outer
     /// shell) as a wider build measured it.
     radius: usize,
@@ -486,6 +489,7 @@ impl NearbyK {
             charges: Vec::new(),
             charged: 0,
             spare: 0,
+            one_group: 0,
             radius: (RADIUS_START + (1e-5 / tol).log10())
                 .ceil()
                 .clamp(RADIUS_MIN as f64, 100.0) as usize,
@@ -576,14 +580,19 @@ impl NearbyK {
             self.charges.push(r);
             self.charged = less;
         }
+        self.trim_fits();
+        if self.stored_bytes() > self.integral_room() {
+            self.drop_blocks();
+        }
+    }
+
+    /// Drop kept metric data that has no room any more.
+    fn trim_fits(&mut self) {
         if self.fit_bytes() > self.fit_room() {
             self.fits.values_mut().for_each(|f| f.linv = None);
         }
         if self.fit_bytes() > self.fit_room() {
             self.metric.clear();
-        }
-        if self.stored_bytes() > self.integral_room() {
-            self.drop_blocks();
         }
     }
 
@@ -703,7 +712,7 @@ impl NearbyK {
         self.stored_bytes() + self.fit_bytes()
     }
     fn fit_room(&self) -> usize {
-        self.charged / FIT_SHARE
+        (self.charged / FIT_SHARE).min(self.charged.saturating_sub(self.one_group))
     }
     fn integral_room(&self) -> usize {
         self.charged - self.fit_room()
@@ -1116,6 +1125,8 @@ impl NearbyK {
         let all: BTreeSet<(u32, u32)> = needs.iter().flatten().copied().collect();
         let bytes = self.bytes_of(&all);
         self.grow(bytes.saturating_mul(FIT_SHARE) / (FIT_SHARE - 1));
+        self.one_group = needs.iter().map(|n| self.bytes_of(n)).max().unwrap_or(0);
+        self.trim_fits();
         let direct = bytes > self.integral_room();
         if !direct && bytes + self.stale_bytes(&all) > self.integral_room() {
             self.drop_blocks();
@@ -1189,9 +1200,9 @@ impl NearbyK {
             .max()
             .unwrap_or(0);
         // One group always runs: this narrows the fan-out and refuses nothing.
-        let left = self.budget.bytes.saturating_sub(self.charged).max(largest);
         let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
-        let width = WorkerWidth::admit(LABEL, 0, largest, left)?.within(free);
+        let left = self.budget.bytes.saturating_sub(self.charged).min(free);
+        let width = WorkerWidth::beside(largest, 0, left);
         let wave = width.live_workers(LABEL, groups.len());
         let _charge = width.charge_soft(LABEL, groups.len());
         try_ordered_waves(
