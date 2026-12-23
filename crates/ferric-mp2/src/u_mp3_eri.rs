@@ -94,7 +94,7 @@ pub(crate) enum Integrals<'a> {
     /// Factors per spin.
     Ri(Vec<SpinFactors<'a>>),
     /// The AO tensor and what is transformed from it, both spins.
-    Exact(ExactIntegrals<'a>),
+    Exact(Box<ExactIntegrals<'a>>),
 }
 
 /// Occupied `k` of spin `s`, and the spin of the other electron.
