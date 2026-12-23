@@ -25,6 +25,10 @@ the files only.
   = "f32"`, or `dfj-f32` in `[precision] mixed_kernels` (which used to change
   nothing), asks for f32 and gets it at every size and under every
   `jk_storage` tier, `disk` and `direct` included.
+- **A named f32 RI-K stays f32 under `[gpu] mode = "auto"`.** From 512 basis
+  functions on, a run with a GPU computed it in f64 instead. The size gate now
+  decides only where an f64 K runs; `mode = "on"` still builds K in f64 on the
+  device and says so.
 - **MPI: a set memory budget is per rank in RI-MP2 too.** Distributed RI-MP2
   divided the budget among the ranks of a node once more: with a set budget each
   rank planned with the figure divided by the ranks, with an automatic one with

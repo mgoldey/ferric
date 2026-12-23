@@ -352,7 +352,7 @@ pub fn solve_rhf_with_df_increments(
         0.0,
         base.resolved_ri_j_precision(ferric_core::gpu::DeviceSite::plain(prep.nbasis())),
         crate::fock_assembly::DfKRequest {
-            precision: crate::df_k::RiKPrecision::resolve(base.ri_k_precision, prep.nbasis()),
+            precision: crate::df_k::RiKPrecision::resolve(base.ri_k_precision),
             gc_rotation: base.gc_rotation,
             ri_k_local: base.ri_k_local,
             ri_k_local_aux: base.ri_k_local_aux,

@@ -380,7 +380,7 @@ fn rsh_exchange<'a>(
         "range-separated local RI-K tolerance",
     )?;
     let request = crate::fock_assembly::RshKRequest {
-        precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
+        precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision),
         local: local_tol
             .map(|tol| crate::fock_assembly::RshKRequest::local_share(tol, (k_mix.sr, k_mix.lr))),
         pair_thresh: config.integral_thresh,
@@ -640,7 +640,7 @@ pub(crate) fn build_df_fitters<'a>(
             config.integral_thresh,
             config.resolved_ri_j_precision(crate::df_j::ri_j_site(prep.nbasis(), xc_k_mix)),
             crate::fock_assembly::DfKRequest {
-                precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
+                precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision),
                 gc_rotation: config.gc_rotation,
                 ri_k_local: config.ri_k_local,
                 ri_k_local_aux: config.ri_k_local_aux,

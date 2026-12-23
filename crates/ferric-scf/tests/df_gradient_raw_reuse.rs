@@ -180,7 +180,7 @@ fn reused_raw_gradient_equals_recomputed() {
     let dressed = ferric_scf::df_k::DfK::packed_band_bytes(
         naux,
         nao,
-        ferric_scf::df_k::RiKPrecision::resolve(None, nao),
+        ferric_scf::df_k::RiKPrecision::resolve(None),
     );
     let mut cfg = b3lyp_geometry_config();
     cfg.three_index_budget_bytes = full + dressed - 1;

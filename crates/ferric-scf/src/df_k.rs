@@ -153,18 +153,10 @@ impl RiKPrecision {
         }
     }
 
-    /// The precision an SCF of `nbf` basis functions requests for
-    /// `requested`: an explicit value wins; unset is [`Self::DEFAULT`], except
-    /// that a `[gpu]` mode that sends K to the device at this size keeps the
-    /// f64 tensor the device path needs.
-    pub fn resolve(requested: Option<Self>, nbf: usize) -> Self {
-        requested.unwrap_or_else(|| {
-            if device_may_take_k(nbf) {
-                Self::F64
-            } else {
-                Self::DEFAULT
-            }
-        })
+    /// The precision an SCF requests for `requested`: an explicit value
+    /// wins; unset is [`Self::DEFAULT`], whatever the size or the device.
+    pub fn resolve(requested: Option<Self>) -> Self {
+        requested.unwrap_or(Self::DEFAULT)
     }
 }
 
@@ -190,6 +182,26 @@ fn device_may_take_k(nbf: usize) -> bool {
     #[cfg(not(feature = "gpu"))]
     {
         let _ = nbf;
+        false
+    }
+}
+
+/// Does this K keep the square f64 tensor for the device? Under `auto` only an
+/// f64 K does: the size gate decides where K runs, never its precision, so a
+/// named f32 K stays the packed f32 tensor on the CPU at every size. `[gpu]
+/// mode = "on"` names the device, whose K needs f64.
+fn device_wants_square(nbf: usize, precision: RiKPrecision) -> bool {
+    device_may_take_k(nbf) && (precision == RiKPrecision::F64 || device_named())
+}
+
+/// `[gpu] mode = "on"`.
+fn device_named() -> bool {
+    #[cfg(feature = "gpu")]
+    {
+        ferric_core::gpu::settings().mode == ferric_core::gpu::GpuMode::On
+    }
+    #[cfg(not(feature = "gpu"))]
+    {
         false
     }
 }
@@ -1696,8 +1708,8 @@ impl<'a> DfK<'a> {
         let requested = effective_precision(precision);
         let t_st = ferric_core::timing::Stage::start("dfk:dress");
         let mut packed = None;
-        let forced_square =
-            device_may_take_k(nao) || (requested == RiKPrecision::F64 && square_forced());
+        let forced_square = device_wants_square(nao, requested)
+            || (requested == RiKPrecision::F64 && square_forced());
         // The layout the request and the inputs determine: square only when
         // forced, else packed at the request, or packed f64 after an
         // input-driven (out-of-f32-range) fallback.
@@ -1751,7 +1763,7 @@ impl<'a> DfK<'a> {
         } else if requested == RiKPrecision::F32 {
             eprintln!(
                 "[ferric] RI-K: ri_k_precision = \"f32\" but the dressed tensor stays f64 \
-                 (a [gpu] mode that may build K on the device needs the f64 square tensor)"
+                 ([gpu] mode = \"on\" builds K on the device, which needs the f64 square tensor)"
             );
         }
         let (dressed, stored, layout) = match packed {
@@ -1856,7 +1868,7 @@ impl<'a> DfK<'a> {
         // rank-local test of the band) builds its band alone, as before.
         let eligible = ctx.reduces()
             && matches!(jk_storage(), JkStorage::Auto | JkStorage::Memory)
-            && !device_may_take_k(nao)
+            && !device_wants_square(nao, requested)
             && !(requested == RiKPrecision::F64 && square_forced());
         if !ctx.all_true(eligible, "aux-major MPI set-up: eligibility") {
             return Ok(Err(metric));
@@ -2042,7 +2054,9 @@ impl<'a> DfK<'a> {
     /// square tensor (a `[gpu]` mode that may build K on the device).
     pub fn packed_band_bytes(band: usize, nao: usize, precision: RiKPrecision) -> usize {
         let precision = effective_precision(precision);
-        if device_may_take_k(nao) || (precision == RiKPrecision::F64 && square_forced()) {
+        if device_wants_square(nao, precision)
+            || (precision == RiKPrecision::F64 && square_forced())
+        {
             return 0;
         }
         let layout = match precision {
