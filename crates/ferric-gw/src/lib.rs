@@ -450,8 +450,8 @@ pub fn run_u_gw(
     let vxc_kept = vxc_diag
         .map(|(va, vb)| -> Result<_, FerricError> {
             Ok((
-                retained_vxc("run_u_gw", va, nmo, obs.nbasis())?,
-                retained_vxc("run_u_gw", vb, nmo_beta, obs.nbasis())?,
+                retained_vxc("run_u_gw", "α ", va, nmo, obs.nbasis())?,
+                retained_vxc("run_u_gw", "β ", vb, nmo_beta, obs.nbasis())?,
             ))
         })
         .transpose()?;
@@ -568,16 +568,17 @@ fn warn_unconverged(result: &UGwResult, gw_cfg: &GwConfig) {
 /// absolute-MO-indexed over the retained MOs or over every MO column of the
 /// SCF result (`nbas`, the padded ones last); any other length is an error
 /// (it would index out of range inside the rayon QP sweep, or silently read
-/// the wrong MO).
+/// the wrong MO), which names the `spin` it came with (`"α "`, `"β "`, or empty).
 fn retained_vxc(
     who: &str,
+    spin: &str,
     v: &Array1<f64>,
     nmo: usize,
     nbas: usize,
 ) -> Result<Array1<f64>, FerricError> {
     if v.len() != nmo && v.len() != nbas {
         return Err(FerricError::General(format!(
-            "{who}: vxc_diag length {} must equal the number of MOs ({nmo})",
+            "{who}: vxc_diag length {spin}{} must equal the number of MOs ({nmo})",
             v.len()
         )));
     }
@@ -650,7 +651,7 @@ pub(crate) fn run_gw_keep_b(
         )));
     }
     let vxc_kept = vxc_diag
-        .map(|v| retained_vxc("run_gw", v, nmo, obs.nbasis()))
+        .map(|v| retained_vxc("run_gw", "", v, nmo, obs.nbasis()))
         .transpose()?;
     let vxc_diag = vxc_kept.as_ref();
 

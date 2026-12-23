@@ -101,6 +101,7 @@ pub fn pair_with(mol: &Molecule, basis: &str, z: i32, spin: Spin, cfg: &RhfConfi
 /// `f` on both cases, equal to `tol`; the value on the plain basis.
 pub fn same(what: &str, cases: &[Case; 2], tol: f64, f: impl Fn(&Case) -> f64) -> f64 {
     let (a, b) = (f(&cases[0]), f(&cases[1]));
+    eprintln!("{what}: difference {:.2e}, bar {tol:.0e}", (a - b).abs());
     assert!((a - b).abs() < tol, "{what}: {a} vs {b}");
     a
 }
