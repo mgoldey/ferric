@@ -18,8 +18,8 @@ use crate::einsum_dyn_into;
 use crate::grid::{Grid, MIN_FREE_EXTENT};
 use crate::store::{PanelStore, Panels};
 use ferric_core::exec::Exec;
+use ferric_core::linalg::gemm;
 use ferric_core::FerricError;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, ArrayD, ArrayView2, ArrayViewD, ArrayViewMut2, Axis, IxDyn, Slice};
 
 fn shape_err(e: ndarray::ShapeError) -> FerricError {
@@ -200,7 +200,7 @@ pub fn sweep(
         Exec::until_migrated().try_tiles_into(tiles, |(o, dc)| -> Result<(), FerricError> {
             let dc = ArrayView2::from_shape((nd, nc), dc).map_err(shape_err)?;
             let mut o = ArrayViewMut2::from_shape((nc, nt), o).map_err(shape_err)?;
-            general_mat_mul(1.0, &dc.t(), &x3.t(), 0.0, &mut o);
+            gemm(1.0, &dc.t(), &x3.t(), 0.0, &mut o);
             Ok(())
         })
     })?;

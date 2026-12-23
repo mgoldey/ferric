@@ -933,9 +933,9 @@ impl SingletOvFxc {
         // Every element below is overwritten before it is read: the two
         // products with β = 0, l0 and lax row by row over all `nvec·nocc`
         // rows, the point vectors per vector `n`.
-        ndarray::linalg::general_mat_mul(1.0, xs, &b.phi_v, 0.0, psi);
+        ferric_core::linalg::gemm(1.0, xs, &b.phi_v, 0.0, psi);
         for (p, d) in psi_d.iter_mut().zip(&b.dphi_v) {
-            ndarray::linalg::general_mat_mul(1.0, xs, d, 0.0, p);
+            ferric_core::linalg::gemm(1.0, xs, d, 0.0, p);
         }
         let (psi, l0) = (&*psi, &mut *l0);
         for n in 0..nvec {
@@ -1001,9 +1001,9 @@ impl SingletOvFxc {
                 }
             }
         }
-        ndarray::linalg::general_mat_mul(1.0, &*l0, &b.phi_v.t(), 1.0, acc);
+        ferric_core::linalg::gemm(1.0, &*l0, &b.phi_v.t(), 1.0, acc);
         for (l, dv) in lax.iter().zip(&b.dphi_v) {
-            ndarray::linalg::general_mat_mul(1.0, l, &dv.t(), 1.0, acc);
+            ferric_core::linalg::gemm(1.0, l, &dv.t(), 1.0, acc);
         }
     }
 }

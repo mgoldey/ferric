@@ -19,6 +19,7 @@
 //! CASSCF and SC-NEVPT2 read the AO tensor many times and keep it as an
 //! [`ferric_mp2::ao_eri::AoEri`]; the transforms here take its panels.
 
+use ferric_core::linalg::gemm;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -29,7 +30,6 @@ use ferric_integrals::operator::Operator;
 use ferric_scf::ScfResult;
 use ferric_tensors::grid::Grid;
 use ferric_tensors::store::Panels;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
 
 /// Active-space integrals in the MO basis, plus the closed-shell core energy.
@@ -159,7 +159,7 @@ impl MoSum {
         let ct = c_rows.t().as_standard_layout().into_owned();
         let shape = self.shape;
         let sum = self.sum.get_or_insert_with(|| Array2::zeros(shape));
-        general_mat_mul(1.0, &ct, &xm.t(), 1.0, sum);
+        gemm(1.0, &ct, &xm.t(), 1.0, sum);
         Ok(())
     }
 
@@ -348,7 +348,7 @@ fn first_quarter(
     let mut first = Array2::<f64>::zeros((ct.nrows(), xm.nrows()));
     let cols = mu_grid(nbas).block() * nbas * nbas;
     ferric_core::linalg::par_columns(&xm.t(), first.view_mut(), cols, |b, mut out| {
-        general_mat_mul(1.0, &ct, &b, 0.0, &mut out)
+        gemm(1.0, &ct, &b, 0.0, &mut out)
     });
     let (x, off) = first.into_raw_vec_and_offset();
     if off.unwrap_or(0) != 0 {

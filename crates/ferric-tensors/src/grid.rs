@@ -34,8 +34,8 @@
 //! The blocks are wide enough that the extra calls cost little against one
 //! GEMM over the axis, and narrow enough to be a workable smallest panel.
 
+use ferric_core::linalg::gemm;
 use ferric_core::memory::plan::sum_blocks;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, ShapeBuilder};
 
 /// Rows of an auxiliary-index block: the contraction block of
@@ -234,7 +234,7 @@ impl Grid {
     ) {
         for (lo, hi) in self.within(p0, p0 + a.nrows()) {
             let rows = s![lo - p0..hi - p0, ..];
-            general_mat_mul(alpha, &a.slice(rows), b, beta, &mut c.slice_mut(rows));
+            gemm(alpha, &a.slice(rows), b, beta, &mut c.slice_mut(rows));
         }
     }
 
@@ -270,7 +270,7 @@ impl Grid {
         assert_eq!(a.nrows(), self.n, "par_gemm_rows_of: `a` holds the axis");
         ferric_core::linalg::par_columns(b, c, cols, |bb, cb| {
             let Ok(()) = self.fill_rows(p0, cb, Order::RowMajor, |lo, hi, mut block| {
-                general_mat_mul(alpha, &a.slice(s![lo..hi, ..]), &bb, beta, &mut block);
+                gemm(alpha, &a.slice(s![lo..hi, ..]), &bb, beta, &mut block);
                 Ok::<(), std::convert::Infallible>(())
             });
         });
@@ -293,7 +293,7 @@ impl Grid {
         let ct = c.reversed_axes();
         let Ok(()) = self.fill_rows(p0, ct, Order::ColumnMajor, |lo, hi, block| {
             let mut block = block.reversed_axes();
-            general_mat_mul(alpha, a, &b.slice(s![.., lo..hi]), beta, &mut block);
+            gemm(alpha, a, &b.slice(s![.., lo..hi]), beta, &mut block);
             Ok::<(), std::convert::Infallible>(())
         });
     }
@@ -312,7 +312,7 @@ impl Grid {
         let mut beta = beta;
         for (lo, hi) in self.within(p0, p0 + b.nrows()) {
             let (l, h) = (lo - p0, hi - p0);
-            general_mat_mul(
+            gemm(
                 alpha,
                 &a.slice(s![.., l..h]),
                 &b.slice(s![l..h, ..]),
@@ -327,6 +327,7 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ndarray::linalg::general_mat_mul;
 
     fn mat(m: usize, n: usize, seed: f64) -> Array2<f64> {
         Array2::from_shape_fn((m, n), |(i, j)| {

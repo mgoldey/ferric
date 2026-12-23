@@ -181,6 +181,7 @@
 
 use super::ccsd_closed_shell::aux_store;
 use super::{CcConfig, CcResult};
+use ferric_core::linalg::gemm;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -196,7 +197,6 @@ use ferric_tensors::grid::Grid;
 use ferric_tensors::store::decide_tier_dependent;
 use ferric_tensors::store::{storage_policy, PanelStore, Panels, Residency, StoragePolicy, Tier};
 use ferric_tensors::Tensor;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, Array3, Array4, ArrayView2, ArrayView3, ShapeBuilder};
 
 #[cfg(test)]
@@ -808,7 +808,7 @@ fn raw_w_batch(
         // Pair 0: (a,b,c) and (b,a,c), N over c.
         let bmat = view2(&t2d[c0 * o2..], (nv, nc * o2), (nv * o2, 1));
         let mut out = view2_mut(&mut sc.t1_0[..2 * blk], (2 * no, nc * o2));
-        general_mat_mul(1.0, &sc.a0, &bmat, 0.0, &mut out);
+        gemm(1.0, &sc.a0, &bmat, 0.0, &mut out);
         // Pairs 1 and 2: (x,c,z),(c,x,z) with (x, z) = (a, b) and (b, a), M over c.
         for (q, (x, z)) in [(a, b), (b, a)].into_iter().enumerate() {
             for cc in 0..nc {
@@ -826,7 +826,7 @@ fn raw_w_batch(
             let amat = view2(&sc.a12[..nc * 2 * no * nv], (nc * 2 * no, nv), (nv, 1));
             let bmat = view2(&t2x[z * nv * o2..], (nv, o2), (o2, 1));
             let mut out = view2_mut(&mut sc.t1_12[q][..2 * blk], (nc * 2 * no, o2));
-            general_mat_mul(1.0, &amat, &bmat, 0.0, &mut out);
+            gemm(1.0, &amat, &bmat, 0.0, &mut out);
         }
     });
 
@@ -844,7 +844,7 @@ fn raw_w_batch(
             let amat = view2(&vooo[x * o3..], (o2, no), (no, 1));
             let bmat = view2(data, (no, nc * no), strides);
             let mut out = view2_mut(&mut sc.t2_n[q][..blk], (o2, nc * no));
-            general_mat_mul(-1.0, &amat, &bmat, 0.0, &mut out);
+            gemm(-1.0, &amat, &bmat, 0.0, &mut out);
         }
         // M-batched: vooo[c] ((c, ij), l) times t2x[y, z]ᵀ (l, k).
         //   (1,1): (y, z) = (a, b); (2,1): (y, z) = (b, a).
@@ -852,7 +852,7 @@ fn raw_w_batch(
             let amat = view2(&vooo[c0 * o3..], (nc * o2, no), (no, 1));
             let bmat = view2(&t2x[(y * nv + z) * o2..], (no, no), (1, no));
             let mut out = view2_mut(&mut sc.t2_m[q][..blk], (nc * o2, no));
-            general_mat_mul(-1.0, &amat, &bmat, 0.0, &mut out);
+            gemm(-1.0, &amat, &bmat, 0.0, &mut out);
         }
     });
 }
@@ -1450,7 +1450,7 @@ mod tests {
                 .view_mut()
                 .into_shape_with_order((2 * no, no * no))
                 .expect("raw pair is contiguous");
-            general_mat_mul(1.0, &*a_stack, &t, 0.0, &mut r1);
+            gemm(1.0, &*a_stack, &t, 0.0, &mut r1);
         });
 
         clock.time(STEP_TERM2, || {
@@ -1465,7 +1465,7 @@ mod tests {
                     .index_axis_mut(ndarray::Axis(0), h)
                     .into_shape_with_order((no * no, no))
                     .expect("raw block is contiguous");
-                general_mat_mul(-1.0, &hm, &u.t(), 1.0, &mut r2);
+                gemm(-1.0, &hm, &u.t(), 1.0, &mut r2);
             }
         });
     }
@@ -1932,7 +1932,7 @@ mod tests {
                 for c in 0..nc {
                     for _ in 0..3 {
                         let bv = bbig.slice(s![.., c * no2..(c + 1) * no2]);
-                        general_mat_mul(1.0, &asmall, &bv, 0.0, &mut out);
+                        gemm(1.0, &asmall, &bv, 0.0, &mut out);
                     }
                 }
             };
@@ -1940,12 +1940,12 @@ mod tests {
             let new1 = |nc: usize| {
                 let mut o0 = Array2::<f64>::zeros((2 * no, nc * no2));
                 let bv = bbig.slice(s![.., ..nc * no2]);
-                general_mat_mul(1.0, &asmall, &bv, 0.0, &mut o0);
+                gemm(1.0, &asmall, &bv, 0.0, &mut o0);
                 let mut o1 = Array2::<f64>::zeros((2 * nc * no, no2));
                 for _ in 0..2 {
                     let av = abig.slice(s![..2 * nc * no, ..]);
                     let bv = bbig.slice(s![.., ..no2]);
-                    general_mat_mul(1.0, &av, &bv, 0.0, &mut o1);
+                    gemm(1.0, &av, &bv, 0.0, &mut o1);
                 }
             };
             // Term 2, per c: 6 x (no2, no)(no, no).
@@ -1955,7 +1955,7 @@ mod tests {
                 for c in 0..nc {
                     for _ in 0..6 {
                         let u = ub.slice(s![.., c * no..(c + 1) * no]);
-                        general_mat_mul(-1.0, &h, &u, 1.0, &mut out);
+                        gemm(-1.0, &h, &u, 1.0, &mut out);
                     }
                 }
             };
@@ -1965,7 +1965,7 @@ mod tests {
                 let h = hm.slice(s![..no2, ..]);
                 for _ in 0..6 {
                     let u = ub.slice(s![.., ..nc * no]);
-                    general_mat_mul(-1.0, &h, &u, 1.0, &mut out);
+                    gemm(-1.0, &h, &u, 1.0, &mut out);
                 }
             };
             for rep in 0..3 {

@@ -19,7 +19,7 @@ use super::panel::PanelStore;
 use super::residency::{Residency, StoreWant, Tier};
 use ferric_core::error::FerricError;
 use ferric_core::exec::Exec;
-use ndarray::linalg::general_mat_mul;
+use ferric_core::linalg::gemm;
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, Axis};
 use rayon::prelude::*;
 
@@ -437,16 +437,14 @@ fn subtract_projection(v: ArrayView2<'_, f64>, mut x: ArrayViewMut2<'_, f64>) {
         .collect();
     let x_tiles = x.axis_chunks_iter(tile, PROJECT_TILE);
     let jobs: Vec<_> = parts.iter_mut().zip(&v_tiles).zip(x_tiles).collect();
-    exec.tiles_into(jobs, |((c, vt), xt)| {
-        general_mat_mul(1.0, vt, &xt.t(), 0.0, c)
-    });
+    exec.tiles_into(jobs, |((c, vt), xt)| gemm(1.0, vt, &xt.t(), 0.0, c));
     let mut c = Array2::<f64>::zeros((v.nrows(), x.nrows()));
     for part in &parts {
         c += part;
     }
     let x_tiles = x.axis_chunks_iter_mut(tile, PROJECT_TILE);
     exec.tiles_into(v_tiles.iter().zip(x_tiles).collect(), |(vt, mut xt)| {
-        general_mat_mul(-1.0, &c.t(), vt, 1.0, &mut xt)
+        gemm(-1.0, &c.t(), vt, 1.0, &mut xt)
     });
 }
 

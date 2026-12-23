@@ -1660,15 +1660,15 @@ fn u_mp2_density_weighted(
     let p_oo_b = gram_sum_slabbed("U-MP2 density P_oo^β partials", &oo_b_terms, ob, k_slab);
 
     use crate::orbital_gradient_gemm::ordered_task_sum;
-    use ndarray::linalg::general_mat_mul;
+    use ferric_core::linalg::gemm;
     let p_vv_a = ordered_task_sum("U-MP2 density P_vv^α partials", oa, (va, va), |i, acc| {
         for j in 0..oa {
             let a = t_aa.slice(s![i, j, .., ..]);
-            general_mat_mul(0.5 * w_ss, &a, &a.t(), 1.0, acc);
+            gemm(0.5 * w_ss, &a, &a.t(), 1.0, acc);
         }
         for jj in 0..ob {
             let c = t_ab.slice(s![i, jj, .., ..]);
-            general_mat_mul(w_os, &c, &c.t(), 1.0, acc);
+            gemm(w_os, &c, &c.t(), 1.0, acc);
         }
     });
     let p_vv_b = ordered_task_sum(
@@ -1679,14 +1679,14 @@ fn u_mp2_density_weighted(
             if n < ob {
                 for j in 0..ob {
                     let b = t_bb.slice(s![n, j, .., ..]);
-                    general_mat_mul(0.5 * w_ss, &b, &b.t(), 1.0, acc);
+                    gemm(0.5 * w_ss, &b, &b.t(), 1.0, acc);
                 }
             } else {
                 let z = t_ab
                     .slice(s![n - ob, .., .., ..])
                     .into_shape_with_order((ob * va, vb))
                     .expect("standard-layout t_ab");
-                general_mat_mul(w_os, &z.t(), &z, 1.0, acc);
+                gemm(w_os, &z.t(), &z, 1.0, acc);
             }
         },
     );
@@ -1724,7 +1724,7 @@ fn gram_sum_slabbed(
         let (t, k0, k1) = tasks[n];
         let (x, alpha) = &terms[t];
         let xs = x.slice(s![.., k0..k1]);
-        ndarray::linalg::general_mat_mul(*alpha, &xs, &xs.t(), 1.0, acc);
+        ferric_core::linalg::gemm(*alpha, &xs, &xs.t(), 1.0, acc);
     })
 }
 
@@ -1874,7 +1874,7 @@ fn u_mp2_orbital_gradient_kernel(
         charge_pair_scratch, contract_vv_gamma, cross_gamma_rows, ordered_task_sum,
         pair_gamma_rows, pair_ooov_term, par_gemm_tn,
     };
-    use ndarray::linalg::general_mat_mul;
+    use ferric_core::linalg::gemm;
     use ndarray::s;
     let (oa, va, ob, vb, naux) = (ba.nocc, ba.nvir, bb.nocc, bb.nvir, ba.naux);
     assert_eq!(t_aa.dim(), (oa, oa, va, va), "U-MP2 gradient: t_aa shape");
@@ -1933,7 +1933,7 @@ fn u_mp2_orbital_gradient_kernel(
             pair_ooov_term(&blk_aa, 1.0, 1.0, -0.5, &ooov_a, i, oa, va, &mut same);
             for jj in 0..ob {
                 let o = ooov_ab.slice(s![i * oa..(i + 1) * oa, jj * vb..(jj + 1) * vb]);
-                general_mat_mul(-1.0, &ab(i, jj), &o.t(), 1.0, &mut cross);
+                gemm(-1.0, &ab(i, jj), &o.t(), 1.0, &mut cross);
             }
         },
     );
@@ -1949,7 +1949,7 @@ fn u_mp2_orbital_gradient_kernel(
                 let i = n - ob;
                 for jj in 0..ob {
                     let o = ovoo_ab.slice(s![i * va..(i + 1) * va, jj * ob..(jj + 1) * ob]);
-                    general_mat_mul(-1.0, &ab(i, jj).t(), &o, 1.0, &mut cross);
+                    gemm(-1.0, &ab(i, jj).t(), &o, 1.0, &mut cross);
                 }
             }
         },

@@ -134,6 +134,7 @@ use crate::hessian_df_stencil::{
     eri2_deriv2_contract, eri3_deriv2_contract, weight_c_times_d, weight_matrix, StencilConfig,
 };
 use crate::result::DfJkRoute;
+use ferric_core::linalg::gemm;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -145,7 +146,6 @@ use ferric_integrals::shell_pairs::Triangle;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ferric_tensors::grid::Grid;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array1, Array2, ArrayView2};
 use ndarray_linalg::cholesky::{CholeskyFactorized, FactorizeC, SolveC};
 use ndarray_linalg::{Inverse, UPLO};
@@ -698,7 +698,7 @@ fn aux_weighted_ao(
     let mut held = Array2::<f64>::zeros((0, nbf * nbf));
     let mut _charge = None;
     let mut add = |lo: usize, hi: usize, rows: ArrayView2<'_, f64>| {
-        general_mat_mul(1.0, &y.slice(s![.., lo..hi]), &rows, 1.0, &mut out)
+        gemm(1.0, &y.slice(s![.., lo..hi]), &rows, 1.0, &mut out)
     };
     source.for_each_block(|blk| {
         let b = blk.data.shape()[0];

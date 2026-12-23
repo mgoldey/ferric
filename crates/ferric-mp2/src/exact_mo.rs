@@ -18,6 +18,7 @@
 use crate::ao_eri::AoEri;
 use crate::third_order::Widths;
 use crate::u_mp3_eri::{KOfSpin, SpinIdx, SpinOrbitals};
+use ferric_core::linalg::gemm;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -27,7 +28,6 @@ use ferric_tensors::contract::rings::last_first;
 use ferric_tensors::einsum::GEMM_K_BLOCK;
 use ferric_tensors::grid::Grid;
 use ferric_tensors::store::{placed, PanelStore, Panels, Residency, Tier};
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
 
 /// Orbitals `a` per GEMM of the quarter transforms. The third-order planner
@@ -104,7 +104,7 @@ impl MoPass<'_> {
                     let w = hi - lo;
                     let y = &mut quarter[..n * n * w];
                     let mut y = ArrayViewMut2::from_shape((n * n, w), y).map_err(shape_err)?;
-                    general_mat_mul(1.0, &x, &self.first.slice(s![.., lo..hi]), 0.0, &mut y);
+                    gemm(1.0, &x, &self.first.slice(s![.., lo..hi]), 0.0, &mut y);
                     let y = y.into_shape_with_order((n, n * w)).map_err(shape_err)?;
                     for ((q, _), out) in self.rest.iter().zip(half) {
                         let len = n * w * q.ncols();

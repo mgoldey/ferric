@@ -19,6 +19,7 @@
 //! All widths follow the shape (and the panel height the budget), never the
 //! thread count or the tier.
 
+use ferric_core::linalg::gemm;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -26,7 +27,6 @@ use ferric_integrals::operator::Operator;
 pub use ferric_quadrature::LaplaceQuadrature;
 use ferric_scf::{ScfResult, Spin};
 use ferric_tensors::store::{storage_policy, Panels, StoragePolicy, Tier};
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, Axis};
 use rayon::prelude::*;
 
@@ -121,7 +121,7 @@ pub(crate) fn add_gram_lower(b: &ArrayView2<'_, f64>, j: &mut Array2<f64>) {
         .enumerate()
         .for_each(|(k, mut tile)| {
             let (q0, n) = (k * J_COL_BLOCK, tile.ncols());
-            general_mat_mul(
+            gemm(
                 1.0,
                 &b.slice(s![q0.., ..]),
                 &b.slice(s![q0..q0 + n, ..]).t(),

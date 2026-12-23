@@ -169,7 +169,7 @@ fn pno_hh_ladder_at_width(
             });
             let sq = s_row.get(q);
             let mut yq = ArrayViewMut2::from_shape((n, m), yq).expect("block shape");
-            ndarray::linalg::general_mat_mul(1.0, &xt, &sq.t(), 0.0, &mut yq);
+            ferric_core::linalg::gemm(1.0, &xt, &sq.t(), 0.0, &mut yq);
             ArrayViewMut2::from_shape((n, m), zq)
                 .expect("block shape")
                 .assign(&sq.t());
@@ -180,7 +180,7 @@ fn pno_hh_ladder_at_width(
         let z = ArrayView2::from_shape((total, m), &zt[..total * m]).expect("operand shape");
         let mut x = ArrayViewMut2::from_shape((m, m), &mut out[off[p_ij]..off[p_ij + 1]])
             .expect("block shape");
-        ndarray::linalg::general_mat_mul(1.0, &y.t(), &z, 0.0, &mut x);
+        ferric_core::linalg::gemm(1.0, &y.t(), &z, 0.0, &mut x);
         Ok(())
     })
 }

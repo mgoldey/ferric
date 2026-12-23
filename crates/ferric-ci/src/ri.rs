@@ -32,6 +32,7 @@
 //! rounding (`crates/ferric-ci/tests/casscf_ri.rs`).
 
 use ferric_core::basis;
+use ferric_core::linalg::gemm;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -40,7 +41,7 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex;
 use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};
 use ferric_tensors::store::{PanelStore, Panels, Residency, StoreWant};
-use ndarray::linalg::{general_mat_mul, general_mat_vec_mul};
+use ndarray::linalg::general_mat_vec_mul;
 use ndarray::{s, Array1, Array2, ArrayView2};
 use rayon::prelude::*;
 
@@ -186,9 +187,7 @@ impl RiTensor {
         self.b.for_each_panel(|p0, b| {
             for (lo, hi) in grid.within(p0, p0 + b.nrows()) {
                 let b = b.slice(s![lo - p0..hi - p0, ..]);
-                with_blas_threads(opt_in_blas_threads(), || {
-                    general_mat_mul(1.0, &b.t(), &b, 1.0, &mut g)
-                });
+                with_blas_threads(opt_in_blas_threads(), || gemm(1.0, &b.t(), &b, 1.0, &mut g));
             }
             Ok(())
         })?;
@@ -322,7 +321,7 @@ impl RiTensor {
                     for p in p0..p1 {
                         let tp = t.slice(s![p * n..(p + 1) * n, ..]);
                         let bp = rows.slice(s![p * n..(p + 1) * n, ..]);
-                        general_mat_mul(1.0, &tp, &bp, 1.0, &mut k);
+                        gemm(1.0, &tp, &bp, 1.0, &mut k);
                     }
                     k
                 })

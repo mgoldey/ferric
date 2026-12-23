@@ -1717,7 +1717,7 @@ fn density_vv_task(
     nvir: usize,
     slab_elems: usize,
 ) -> Array2<f64> {
-    use ndarray::linalg::general_mat_mul;
+    use ferric_core::linalg::gemm;
     use ndarray::{s, Zip};
     let j_slab = (slab_elems / (nvir * nvir)).clamp(1, nocc);
     let mut acc = Array2::<f64>::zeros((nvir, nvir));
@@ -1734,7 +1734,7 @@ fn density_vv_task(
         }
         let a_slab = a_i.slice(s![.., j0 * nvir..j1 * nvir]);
         let m_slab = m.slice(s![..(j1 - j0) * nvir, ..]);
-        general_mat_mul(1.0, &a_slab, &m_slab, 1.0, &mut acc);
+        gemm(1.0, &a_slab, &m_slab, 1.0, &mut acc);
     }
     acc
 }
@@ -1749,7 +1749,7 @@ fn density_oo_task<'b>(
     slab_elems: usize,
     (d, e): (f64, f64),
 ) -> Array2<f64> {
-    use ndarray::linalg::general_mat_mul;
+    use ferric_core::linalg::gemm;
     use ndarray::{s, Zip};
     let nov = nocc * nvir;
     let a_slab = (slab_elems / nov).clamp(1, nvir);
@@ -1776,7 +1776,7 @@ fn density_oo_task<'b>(
         }
         let t_slab = tk.slice(s![.., ..width]);
         let m_slab = mk.slice(s![.., ..width]);
-        general_mat_mul(-1.0, &t_slab, &m_slab.t(), 1.0, &mut acc);
+        gemm(-1.0, &t_slab, &m_slab.t(), 1.0, &mut acc);
     }
     acc
 }

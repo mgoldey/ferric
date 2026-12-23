@@ -133,7 +133,7 @@ pub(super) fn extend_factor(
     let mut schur = Array2::<f64>::zeros((c.nrows() - p, c.ncols()).f());
     schur.assign(&c.slice(s![p.., ..]));
     drop(c);
-    ndarray::linalg::general_mat_mul(-1.0, &y.t(), &y, 1.0, &mut schur);
+    ferric_core::linalg::gemm(-1.0, &y.t(), &y, 1.0, &mut schur);
     let ls = chol_lower(schur, &format!("{what}, Schur complement"))?;
     Ok(Extension {
         new_funcs: shell_funcs(ctx.dfbs, &new_shells),
@@ -210,7 +210,7 @@ pub(super) fn whiten_extended(
             solved.slice_mut(s![..p, o..o + cols.len()]).assign(&w);
         }
     }
-    ndarray::linalg::general_mat_mul(-1.0, &ext.y.t(), &solved.slice(s![..p, ..]), 1.0, &mut bot);
+    ferric_core::linalg::gemm(-1.0, &ext.y.t(), &solved.slice(s![..p, ..]), 1.0, &mut bot);
     let bot = whiten(&ext.ls, bot, &what)?;
     solved.slice_mut(s![p.., ..]).assign(&bot);
     Ok(GroupWs { solved, at })

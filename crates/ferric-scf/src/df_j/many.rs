@@ -18,9 +18,9 @@
 use super::{chunk_width, packed_density_weights, pair_density_weights, scatter_pair_cols};
 use super::{unpack_symmetric, DfJ};
 use crate::fock::JBuilder;
+use ferric_core::linalg::gemm;
 use ferric_core::FerricError;
 use ferric_integrals::shell_pairs::packed_len;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
 use rayon::prelude::*;
 
@@ -252,7 +252,7 @@ impl DfJ<'_> {
                     let c_sub = c_p.slice(s![p0 + q0..p0 + q1, ..]);
                     let mut y = ArrayViewMut2::from_shape((n, cols), y).expect("n x cols partial");
                     // beta = 0: `y`'s previous contents are not read.
-                    general_mat_mul(1.0, &c_sub.t(), &data.slice(s![q0..q1, ..]), 0.0, &mut y);
+                    gemm(1.0, &c_sub.t(), &data.slice(s![q0..q1, ..]), 0.0, &mut y);
                 },
             );
             Ok(())

@@ -808,7 +808,9 @@ pub(crate) fn mo_transform_pairs_into(
             let (c0, c1) = grid.cover(l0, l1);
             for (b0, b1) in grid.within(c0, c1) {
                 let left = p.left.slice(ndarray::s![.., b0..b1]);
-                let half = left.t().dot(&rows.slice(ndarray::s![q, .., ..]));
+                let ao = rows.slice(ndarray::s![q, .., ..]);
+                let mut half = Array2::zeros((b1 - b0, ao.ncols()));
+                ferric_core::linalg::gemm(1.0, &left.t(), &ao, 0.0, &mut half);
                 let (lo, hi) = (b0.max(l0), b1.min(l1));
                 for k in (first..pairs.len()).filter(|&k| lead[k] == first) {
                     let nright = pairs[k].right.ncols();
@@ -2186,7 +2188,7 @@ pub(crate) fn pair_gemm(
     let j1 = j0 + b_r.ncols().checked_div(nvr).unwrap_or(0);
     for (a, b) in pair_grid(j1, nvr).within(j0, j1) {
         let cols = ndarray::s![.., (a - j0) * nvr..(b - j0) * nvr];
-        ndarray::linalg::general_mat_mul(
+        ferric_core::linalg::gemm(
             alpha,
             &b_i.t(),
             &b_r.slice(cols),
