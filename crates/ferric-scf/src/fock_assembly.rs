@@ -520,8 +520,11 @@ fn build_df_jk_impl<'a>(
                     j_pair_thresh,
                     resolved,
                 )?;
-                let left = budget_beside(ooc_budget, ri_j_resident_bytes(Some(&df_j)));
-                let df_k = DfK::from_nearby(k.with_budget(left), left);
+                let held = ri_j_resident_bytes(Some(&df_j));
+                let left = budget_beside(ooc_budget, held);
+                let mut numeric = budget.numeric;
+                numeric.bytes = budget_beside(numeric.bytes, held);
+                let df_k = DfK::from_nearby(k.with_budget(numeric), left);
                 return Ok((Some(df_j), Some(df_k)));
             }
             // The pair-major tensor first, on any rank count (spread over the

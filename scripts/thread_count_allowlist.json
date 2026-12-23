@@ -445,6 +445,11 @@
       "class": "D",
       "reason": "open: device memory sets the aux chunk and whether an f64 copy joins the f32 one"
     },
+    "crates/ferric-scf/src/df_k_nearby.rs": {
+      "count": 1,
+      "class": "N",
+      "reason": "recorded last resort: integrals and metric factors the pool refuses are formed again (the same K to rounding)"
+    },
     "crates/ferric-scf/src/driver.rs": {
       "count": 1,
       "class": "T",
