@@ -10,7 +10,7 @@ The reference orbitals come from ``rhf_from_blocks.rhf``. All electrons are
 correlated (``run_rimp2(frozen_core=0)``). Hartree.
 
 Run as a script: water/cc-pVDZ with cc-pVDZ-RI, asserting E_corr equals
-``ferric.run_rimp2`` to 1e-8 Ha (and PySCF ``DFMP2`` on the same auxiliary
+``ferric.run_rimp2`` to 1e-8 Ha (and PySCF's DF-MP2 on the same auxiliary
 basis to the same bar when PySCF is installed).
 """
 
@@ -47,7 +47,7 @@ def pyscf_dfmp2_corr(xyz: Path, basis: str, auxbasis: str) -> float | None:
     """PySCF's all-electron DF-MP2 correlation energy, or None without PySCF."""
     try:
         from pyscf import gto, scf
-        from pyscf.mp import dfmp2
+        from pyscf.mp import dfmp2_native
     except ImportError:
         return None
     atoms = xyz.read_text().splitlines()[2:]
@@ -55,9 +55,10 @@ def pyscf_dfmp2_corr(xyz: Path, basis: str, auxbasis: str) -> float | None:
     mf = scf.RHF(mol)
     mf.conv_tol = 1e-12
     mf.kernel()
-    pt = dfmp2.DFMP2(mf)
-    pt.with_df.auxbasis = auxbasis
-    return pt.kernel()[0]
+    # Not ``mp.dfmp2``: its fit asserts that scipy.linalg.cholesky returns a
+    # Fortran-ordered factor, which SciPy >= 1.18 does not (PySCF 2.13.1).
+    # ``dfmp2_native`` evaluates the same energy through solve_triangular.
+    return float(dfmp2_native.DFMP2(mf, auxbasis=auxbasis).kernel())
 
 
 def main() -> None:
@@ -72,7 +73,7 @@ def main() -> None:
     assert abs(e_corr - ref) < 1e-8
     e_pyscf = pyscf_dfmp2_corr(WATER, "cc-pvdz", "cc-pvdz-ri")
     if e_pyscf is not None:
-        print(f"PySCF DFMP2  {e_pyscf:.10f}   diff {e_corr - e_pyscf:.1e}")
+        print(f"PySCF DF-MP2 {e_pyscf:.10f}   diff {e_corr - e_pyscf:.1e}")
         assert abs(e_corr - e_pyscf) < 1e-8
 
 
