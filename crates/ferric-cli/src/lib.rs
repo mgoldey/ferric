@@ -6207,9 +6207,9 @@ fn run_rpax(
 
 /// Refuse an `rpax` run whose dense channels cannot fit the memory budget,
 /// BEFORE the SCF: `ferric_rpa::rpax_peak_bytes`, the charge `run_rpax`
-/// makes after it. Every basis function counts as an orbital, so a linearly
-/// dependent basis can be refused here and admitted after the SCF, never
-/// the reverse.
+/// makes after it. In a closed shell every basis function counts as an
+/// orbital, so a linearly dependent basis can be refused here and admitted
+/// after the SCF, never the reverse; an open shell counts the orbitals kept.
 fn preflight_rpax(
     cfg: &Config,
     sys: &PreparedSystem,
@@ -6222,7 +6222,7 @@ fn preflight_rpax(
         // The open-shell RPAx on a UHF reference (`ferric_rpa::rpax_on_uhf`).
         return ferric_rpa::rpax_preflight_uhf(
             mol,
-            sys.basis().nbasis(),
+            ferric_scf::lindep::retained_orbitals(sys.basis())?,
             dfbs.basis().nbasis(),
             cfg.mp2.frozen_core.resolve(mol),
             sys.op(),
@@ -6664,7 +6664,7 @@ fn preflight_oo_rimp2(
     };
     check(
         mol,
-        sys.basis().nbasis(),
+        ferric_scf::lindep::retained_orbitals(sys.basis())?,
         dfbs.basis().nbasis(),
         cfg.mp2.frozen_core.resolve(mol),
         ferric_core::memory::resolve_budget_bytes(budget),

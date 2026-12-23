@@ -459,7 +459,7 @@ fn u_oo_least_bytes(naux: usize, sp: &USpaces) -> usize {
 /// They do not fit; the message names their bytes.
 pub fn u_oo_ri_mp2_preflight(
     mol: &Molecule,
-    nbas: usize,
+    nmo: usize,
     naux: usize,
     frozen_core: usize,
     budget_bytes: usize,
@@ -472,8 +472,8 @@ pub fn u_oo_ri_mp2_preflight(
         nocc_total_b,
         nocc_a: active_occ(nocc_total_a, frozen_core)?,
         nocc_b: active_occ(nocc_total_b, frozen_core)?,
-        nvir_a: nbas.saturating_sub(nocc_total_a),
-        nvir_b: nbas.saturating_sub(nocc_total_b),
+        nvir_a: nmo.saturating_sub(nocc_total_a),
+        nvir_b: nmo.saturating_sub(nocc_total_b),
         first_occ: frozen_core,
     };
     ferric_core::memory::check_alloc(

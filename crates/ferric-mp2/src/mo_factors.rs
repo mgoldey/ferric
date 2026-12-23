@@ -754,6 +754,26 @@ impl RowPanelShape {
         self.cols.saturating_mul(8).max(1)
     }
 
+    /// The least bytes [`place_rows`] admits under `policy`: the whole tensor
+    /// in memory, else its lowest panels. A recomputed panel has none being read
+    /// ahead of it, so one fewer is live than on disk.
+    pub(crate) fn least_bytes(&self, policy: ferric_tensors::store::StoragePolicy) -> usize {
+        use ferric_tensors::store::StoragePolicy;
+        let whole = self.rows.saturating_mul(self.row_bytes());
+        let panels = |live: usize| {
+            let rows = live.saturating_mul(self.align.clamp(1, self.rows.max(1)));
+            rows.saturating_mul(self.row_bytes())
+        };
+        match policy {
+            StoragePolicy::Memory => whole,
+            StoragePolicy::Auto | StoragePolicy::Recompute if self.recomputable => {
+                whole.min(panels(self.live.saturating_sub(1).max(1)))
+            }
+            StoragePolicy::Auto => whole.min(panels(self.live)),
+            StoragePolicy::Disk | StoragePolicy::Recompute => panels(self.live),
+        }
+    }
+
     /// The widest multiple of `align` rows whose `live` panels fit in `avail`
     /// bytes, at least one `align`.
     fn panel_within(&self, avail: usize) -> usize {
