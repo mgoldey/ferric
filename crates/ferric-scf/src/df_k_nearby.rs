@@ -543,8 +543,9 @@ impl NearbyK {
             "integrals and metric factors beyond the free memory formed again in every build",
         );
         // A pool of the budget itself is short only of what the run holds
-        // beside this, which repeats at the same budget.
-        if global().is_some_and(|p| p.capacity_bytes() <= self.budget.bytes) {
+        // beside this, which repeats at the same budget. A smaller pool is the
+        // free memory of a run whose budget is not set.
+        if global().is_some_and(|p| p.capacity_bytes() == self.budget.bytes) {
             let why = format!("{more} more bytes do not fit beside what the run already holds");
             choices::record_narrowed(site, chosen, self.budget, why);
         } else {
