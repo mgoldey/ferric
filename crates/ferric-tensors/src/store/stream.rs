@@ -549,7 +549,8 @@ mod tests {
             use rayon::prelude::*;
             let mut sum = 0.0;
             stream_panels(vec![Lane::read(&f, spans(3))], true, |_, r, _| {
-                sum += r[0].par_iter().map(|x| x.abs()).sum::<f64>();
+                let terms: Vec<f64> = r[0].par_iter().map(|x| x.abs()).collect();
+                sum += terms.iter().sum::<f64>();
                 Ok(())
             })
             .unwrap();
