@@ -56,7 +56,9 @@ use crate::ccsd_closed_shell::{
 };
 use crate::helpers::{commit_expansion, expansion_plan};
 use crate::linlccd::LadderVariant;
-use crate::linlccd_hh_direct::{buffer_elems, note_panels, panel_rows, solve_spin_block, PairKind};
+use crate::linlccd_hh_direct::{
+    buffer_elems, choose_panels, panel_rows, solve_spin_block, PairKind,
+};
 use crate::u_ccsd::{chem, spin_counts, take_stores, tr, RiBlock, SpinSpace};
 use crate::{u_ladder, CcConfig, CcResult};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
@@ -119,8 +121,6 @@ pub struct ULinLccdPlan {
     /// Virtuals `a` per panel of the direct solve, by block (aa, bb, ab); None
     /// for `Full`.
     pub panel_virtuals: Option<[usize; 3]>,
-    /// f64 the direct solve holds beside its panel buffers; 0 for `Full`.
-    held_elems: usize,
     /// Where each pp-ladder block lives (aa, bb, ab); `Full` only.
     pub vvvv: Option<[Residency; 3]>,
 }
@@ -141,12 +141,56 @@ fn block_kind(x: usize) -> PairKind {
     }
 }
 
+/// f64 the direct solve holds beside its panel buffers: the amplitudes, `B_ov`
+/// and, for hh, the operand of every block.
+fn direct_held_elems(shape: &ULinLccdShape, variant: LadderVariant) -> usize {
+    let ov = (0..2).fold(0usize, |n, s| {
+        n.saturating_add(shape.no[s].saturating_mul(shape.nv[s]))
+    });
+    let w = shape
+        .blocks()
+        .iter()
+        .filter(|_| variant.needs_oooo())
+        .fold(0usize, |n, &(r, _)| n.saturating_add(r.saturating_mul(r)));
+    shape
+        .amp_elems()
+        .saturating_add(shape.naux.saturating_mul(ov))
+        .saturating_add(w)
+}
+
+/// The plan of a run: [`u_linlccd_plan`] in `live` bytes, the panel heights of
+/// the direct solution from the numeric budget and recorded.
+fn run_plan(
+    shape: ULinLccdShape,
+    variant: LadderVariant,
+    cfg: &CcConfig,
+    live: usize,
+) -> Result<ULinLccdPlan, FerricError> {
+    if variant.needs_vvvv() {
+        return u_linlccd_plan(shape, variant, live);
+    }
+    let sites = [
+        "u-linlccd-aa-virtual-panels",
+        "u-linlccd-bb-virtual-panels",
+        "u-linlccd-ab-virtual-panels",
+    ];
+    let held = direct_held_elems(&shape, variant);
+    let most = std::array::from_fn(|x| {
+        let extents = (of_block(shape.no, x), of_block(shape.nv, x));
+        let budgets = (cfg.memory_budget_bytes, live);
+        choose_panels(sites[x], block_kind(x), extents, held, budgets)
+    });
+    direct_plan(shape, variant, live, most)
+}
+
 /// The plan of `Hh` and `DriversOnly`: the direct solution, one block at a
-/// time, with the setup's AO tensor where it fits.
+/// time, with the setup's AO tensor where it fits and panels of at most `most`
+/// virtuals per block.
 fn direct_plan(
     shape: ULinLccdShape,
     variant: LadderVariant,
     budget_bytes: usize,
+    most: [usize; 3],
 ) -> Result<ULinLccdPlan, FerricError> {
     let ULinLccdShape {
         no, nv, nbas, naux, ..
@@ -167,10 +211,10 @@ fn direct_plan(
     } else {
         (0, 0, 0)
     };
-    let held = t.saturating_add(b_ov).saturating_add(w);
+    let held = direct_held_elems(&shape, variant);
     let spare = (budget_bytes / F64_BYTES).saturating_sub(held);
     let of = of_block;
-    let rows = [0, 1, 2].map(|x| panel_rows(block_kind(x), of(no, x), of(nv, x), spare));
+    let rows = [0, 1, 2].map(|x| panel_rows(block_kind(x), (of(no, x), of(nv, x)), spare, most[x]));
     let buffers = (0..3)
         .map(|x| buffer_elems(block_kind(x), of(no, x), of(nv, x), rows[x]))
         .max()
@@ -218,7 +262,6 @@ fn direct_plan(
         ao,
         diis: Tier::Memory,
         panel_virtuals: Some(rows),
-        held_elems: held,
         vvvv: None,
     })
 }
@@ -237,7 +280,7 @@ pub fn u_linlccd_plan(
     budget_bytes: usize,
 ) -> Result<ULinLccdPlan, FerricError> {
     if !variant.needs_vvvv() {
-        return direct_plan(shape, variant, budget_bytes);
+        return direct_plan(shape, variant, budget_bytes, [usize::MAX; 3]);
     }
     let policy = storage_policy()?;
     let attempt = |rows: [usize; 3]| {
@@ -260,7 +303,6 @@ pub fn u_linlccd_plan(
             ao,
             diis: at[0].tier,
             panel_virtuals: None,
-            held_elems: 0,
             vvvv: Some(vvvv),
         })
     };
@@ -472,7 +514,7 @@ pub fn u_linlccd_blocks(
     }
     let pool = ferric_core::memory::pool::global();
     let budget = ladder_budget_bytes(cfg.memory_budget_bytes, pool.as_ref());
-    let mut p = u_linlccd_plan(shape, variant, budget)?;
+    let mut p = run_plan(shape, variant, cfg, budget)?;
     if let Some(pool) = &pool {
         p.plan = p.plan.with_pool(pool);
     }
@@ -496,20 +538,6 @@ pub fn u_linlccd_blocks(
             .then(|| hh_operands(next(), space.no))
             .transpose()?;
         let rows = p.panel_virtuals.expect("the direct plan sets it");
-        let sites = [
-            "u-linlccd-aa-virtual-panels",
-            "u-linlccd-bb-virtual-panels",
-            "u-linlccd-ab-virtual-panels",
-        ];
-        for (x, site) in sites.into_iter().enumerate() {
-            note_panels(
-                site,
-                cfg.memory_budget_bytes,
-                block_kind(x),
-                (of_block(shape.no, x), of_block(shape.nv, x)),
-                (rows[x], p.held_elems),
-            );
-        }
         return solve_directly(&space, &b_ov, hh, rows);
     };
     let v = drivers(b_ov)?;
