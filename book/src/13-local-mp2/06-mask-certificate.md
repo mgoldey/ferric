@@ -358,6 +358,10 @@ The library flag is `AmplitudeLmp2Config::mask_certificate`, and
 $[E_K - U,\ E_K - L]$ on $E^*$, `e_corr_corrected` $= E_K - x$, the counts
 of $K$, $N$ and $F$, and its own wall time `t_s`.
 
+If the certificate's arrays do not fit in the memory pool once the solve is done, the
+run keeps its energy and exits normally. It warns on stderr, `mask_certificate` is null, and
+`mask_certificate_not_computed` gives the bytes needed and free.
+
 It is refused in three configurations, each because $J$ would differ from
 the canonical RI integrals: `integral_direct = true`, `fit_radius_bohr`
 and `aux_tail_frac`.

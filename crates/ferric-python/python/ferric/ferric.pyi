@@ -6939,7 +6939,10 @@ def run_rimp2(
     estimate), the near-set counters and its cost `t_s`. It bounds the mask
     error for the RI integrals solved (so the interval is on the canonical
     RI-MP2 energy), not the RI error; the inequalities hold in exact
-    arithmetic and f64 rounding is not included. A ValueError with
+    arithmetic and f64 rounding is not included. A certificate that does not
+    fit in memory after the solve leaves the energy intact: it is None, and
+    `result.local["mask_certificate_not_computed"]` says what was needed and
+    what was free (None otherwise). A ValueError with
     `integral_direct=True` and on the exact method.
 
     `scf_jk` sets how the reference SCF builds J/K: "exact" (default,

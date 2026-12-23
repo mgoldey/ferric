@@ -494,8 +494,11 @@ pub struct AmplitudeLmp2Result {
     /// The occupied localization: λ, sweeps, final gradient, wall time.
     pub lambda_boys: crate::boys::LambdaBoysReport,
     /// The Hylleraas mask certificate, when
-    /// [`AmplitudeLmp2Config::mask_certificate`] was set.
+    /// [`AmplitudeLmp2Config::mask_certificate`] was set and it fit in memory.
     pub mask_certificate: Option<crate::lmp2_mask_certificate::MaskCertificate>,
+    /// Why a requested mask certificate is missing: the memory pool refused its
+    /// arrays after the solve. The energies are complete.
+    pub mask_certificate_not_computed: Option<String>,
 }
 
 /// Where a solve's PCG tolerance came from.
@@ -1322,7 +1325,8 @@ pub fn amplitude_lmp2(
 /// pair space, while the gather plan is optional (the plan-free matvec is
 /// the smallest tier). At ε > 0 the ragged sets scale with the pattern and
 /// the integral-direct strips with the locality maps; both are charged when
-/// they exist, so the smallest tier adds nothing here.
+/// they exist, so the smallest tier adds nothing here except, with
+/// `mask_certificate`, the certificate's pattern-independent floor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LocalMp2Memory {
     /// The run's ε.
@@ -1364,6 +1368,20 @@ impl crate::local_memory::LocalMemoryModel for LocalMp2Memory {
 
     fn eps(&self) -> f64 {
         self.eps
+    }
+
+    fn way_out(&self, s: &crate::local_memory::LocalShapes, budget_bytes: usize) -> Option<String> {
+        let without = Self {
+            mask_certificate: false,
+            ..*self
+        };
+        let need = crate::local_memory::local_memory_minimum("", &without, s);
+        (self.mask_certificate && need <= budget_bytes).then(|| {
+            format!(
+                "mask_certificate = false lowers the need to {:.3} GB ({need} bytes), which fits.",
+                need as f64 / 1e9
+            )
+        })
     }
 
     fn reserve_minimum(
@@ -2970,6 +2988,29 @@ fn mask_certificate_if_requested(
     Ok(Some(cert))
 }
 
+/// Store the certificate stage's outcome on `r`. A refused memory charge must
+/// not cost the finished energy: it warns, and `r` says what did not fit. Any
+/// other error is returned.
+fn attach_mask_certificate(
+    r: &mut AmplitudeLmp2Result,
+    outcome: Result<Option<crate::lmp2_mask_certificate::MaskCertificate>, FerricError>,
+) -> Result<(), FerricError> {
+    match outcome {
+        Err(FerricError::MemoryExhausted(why)) => {
+            // the rest of the message is the pool's occupancy report
+            let why = why.lines().next().unwrap_or_default();
+            let note = format!(
+                "not computed: {why}. The energy is complete without it; \
+                 mask_certificate = false skips this stage"
+            );
+            eprintln!("warning: lmp2_amplitude: mask certificate {note}");
+            r.mask_certificate_not_computed = Some(note);
+        }
+        done => r.mask_certificate = done?,
+    }
+    Ok(())
+}
+
 /// The mask certificate needs `g = B̃ᵀB̃` on the whole amplitude space, the
 /// integrals the solve used on the kept set; the pair-local fit and the aux
 /// truncation change `g` pair by pair, so they are refused.
@@ -3084,7 +3125,10 @@ pub fn amplitude_lmp2_from_basis(
         "lmp2_amplitude",
     )?;
     let t_solve_s = t0.elapsed().as_secs_f64();
-    r.mask_certificate = mask_certificate_if_requested(cfg, lb, &rg, &t, op, r.e_corr)?;
+    attach_mask_certificate(
+        &mut r,
+        mask_certificate_if_requested(cfg, lb, &rg, &t, op, r.e_corr),
+    )?;
     drop(t);
     r.e_corr_canonical_ri = e_ref;
     r.n_pairs_gated = n_pairs_gated;
@@ -3207,6 +3251,7 @@ fn solve_count_keep(
         virtual_space: crate::vvhv_local::VirtualSpaceReport::CallerSupplied,
         lambda_boys: crate::boys::LambdaBoysReport::default(),
         mask_certificate: None,
+        mask_certificate_not_computed: None,
     };
     Ok((res, b.solve.t))
 }

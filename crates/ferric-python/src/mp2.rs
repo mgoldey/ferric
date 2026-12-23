@@ -906,8 +906,8 @@ pub(crate) fn run_rimp2(
             || f12_geminal.is_some())
     {
         return Err(crate::errors::input_err(
-            "run_rimp2: f12_cabs / f12_gamma / f12_df_aux cannot be combined with local=: the \
-             F12 correction is formed for the canonical pair energies",
+            "run_rimp2: f12_cabs / f12_gamma / f12_df_aux / f12_geminal cannot be combined with \
+             local=: the F12 correction is formed for the canonical pair energies",
         ));
     }
     if let Some(model) = model {
