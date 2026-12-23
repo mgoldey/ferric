@@ -296,7 +296,7 @@ impl<'a> ExactIntegrals<'a> {
             })?;
             oo_oo.push(images);
         }
-        stores.iter_mut().for_each(PanelStore::finish_writes);
+        stores.iter_mut().try_for_each(PanelStore::finish_writes)?;
         Ok(ExactIntegrals {
             ao,
             obs,

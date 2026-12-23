@@ -415,30 +415,6 @@ pub fn par_columns(
     });
 }
 
-/// Call `f(b_block, c_block)` for every block of `block` columns (counted from
-/// column 0) of `b` and `c`, as [`Exec`](crate::exec::Exec) tiles: the column
-/// fan-out of [`par_gemm`], for a caller that also blocks its rows.
-///
-/// # Panics
-/// If `b` and `c` have different column counts.
-pub fn par_columns(
-    b: &ArrayView2<'_, f64>,
-    mut c: ndarray::ArrayViewMut2<'_, f64>,
-    block: usize,
-    f: impl Fn(ArrayView2<'_, f64>, ndarray::ArrayViewMut2<'_, f64>) + Sync + Send,
-) {
-    assert_eq!(b.ncols(), c.ncols(), "par_columns: column counts differ");
-    let block = block.max(1);
-    let blocks: Vec<_> = c
-        .axis_chunks_iter_mut(Axis(1), block)
-        .zip(b.axis_chunks_iter(Axis(1), block))
-        .collect();
-    Exec::until_migrated().tiles_into(blocks, |(cb, bb)| {
-        par_gemm_probe::record();
-        f(bb, cb)
-    });
-}
-
 /// Test probe for [`par_gemm`]: how many column blocks ran, and the largest
 /// OpenBLAS thread count any block saw. Read by tests that check a call site
 /// goes through `par_gemm` and that its blocks ran at one BLAS thread.
