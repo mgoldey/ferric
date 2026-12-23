@@ -636,7 +636,7 @@ mod tests {
             return;
         }
         use ferric_core::memory::{choices, pool, NOMINAL_BUDGET_BYTES};
-        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let _slot = ferric_testkit::pool::UnsetBudget::acquire();
         let job = crate::opmp3_closed_shell::w_job(crate::opmp3_closed_shell::CsOpmp3Shape {
             no: 5,
             nv: 20,

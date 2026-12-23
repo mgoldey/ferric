@@ -3861,7 +3861,7 @@ mod tests {
             return;
         }
         use ferric_core::memory::{choices, pool, BudgetSource};
-        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let _slot = ferric_testkit::pool::UnsetBudget::acquire();
         let (mol, obs, dfbs, rhf) = store_tests::water();
         let cfg = RiMp2Config::default();
         let run = |budget: usize| {
