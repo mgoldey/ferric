@@ -33,8 +33,7 @@ pub(crate) struct FrequencyExtras {
 
 /// `[frequencies] temperature`, `pressure`, `symmetry_number`; an error on a
 /// bad value before any SCF.
-pub(crate) fn thermo_config(cfg: &Config) -> Result<ThermoConfig, CliError> {
-    let f = &cfg.frequencies;
+pub(crate) fn thermo_config(f: &crate::config::FrequenciesCfg) -> Result<ThermoConfig, CliError> {
     let d = ThermoConfig::default();
     let tc = ThermoConfig {
         temperature: f.temperature.unwrap_or(d.temperature),
@@ -80,7 +79,7 @@ pub(crate) fn frequency_extras(
     res: &FrequencyResult,
 ) -> Result<FrequencyExtras, CliError> {
     let mut json = serde_json::Map::new();
-    let thermo = match res.thermochemistry(mol, &thermo_config(cfg)?) {
+    let thermo = match res.thermochemistry(mol, &thermo_config(&cfg.frequencies)?) {
         Ok(th) => {
             for w in &th.warnings {
                 eprintln!("warning: {w}");

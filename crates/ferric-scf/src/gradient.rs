@@ -800,8 +800,9 @@ pub fn restricted_scf_gradient(
     config: &crate::rhf::RhfConfig,
     result: &ScfResult,
 ) -> Result<Array2<f64>, FerricError> {
-    refuse_unsupported_gradient_config(config, Spin::Restricted)?;
+    refuse_unsupported_gradient_config(config)?;
     refuse_final_pass_result(result)?;
+    refuse_fractional_gradient(mol, config, result)?;
     let ext = config.external_potential.as_ref();
     let cosx = crate::cosx_gradient::scf_exchange_is_cosx(config, false)?.then_some(&config.cosx);
     // The SCF's raw RI-JK tensor, when the driver kept one for this gradient.
@@ -961,53 +962,50 @@ pub fn refuse_rsh_lr_gradient(config: &crate::rhf::RhfConfig) -> Result<(), Ferr
 }
 
 /// The configuration refusals every analytic gradient and every COSX
-/// preflight shares: the non-default long-range RSH routes, COSMO, the
-/// relativistic Hamiltonians and, for a closed-shell reference, occupations
-/// other than the lowest `nocc` orbitals ([`refuse_occupation_gradient`]).
-fn refuse_unsupported_gradient_config(
-    config: &crate::rhf::RhfConfig,
-    spin: Spin,
-) -> Result<(), FerricError> {
+/// preflight shares: the non-default long-range RSH routes, COSMO and the
+/// relativistic Hamiltonians.
+fn refuse_unsupported_gradient_config(config: &crate::rhf::RhfConfig) -> Result<(), FerricError> {
     refuse_rsh_lr_gradient(config)?;
     refuse_cosmo_gradient(config)?;
-    refuse_relativistic_gradient(config)?;
-    match spin {
-        Spin::Restricted => refuse_occupation_gradient(config),
-        // The open-shell gradients take the occupied sets from the result.
-        Spin::Unrestricted | Spin::RestrictedOpen => Ok(()),
-    }
+    refuse_relativistic_gradient(config)
 }
 
-/// The closed-shell energy-weighted density ([`build_energy_weighted_density`])
-/// takes the lowest `nocc` orbitals fully occupied, so a smeared SCF
-/// (`smearing_sigma`, whose free energy also has an entropy term) or one with
-/// maximum-overlap occupations would get the gradient of another state.
-fn refuse_occupation_gradient(config: &crate::rhf::RhfConfig) -> Result<(), FerricError> {
-    let what = if config.smearing_sigma.is_some() {
-        "smearing_sigma (the closed-shell gradient assumes integer aufbau occupations)"
-    } else if config.mom_enabled() {
-        "mom_after_iter / mom_reference (the closed-shell gradient assumes the aufbau occupied \
-         set)"
-    } else {
+/// Refuse the closed-shell gradient of a smeared or maximum-overlap SCF whose
+/// density is not made of its first `nocc` orbitals, whole
+/// ([`crate::occupations::require_occupied_first`]). The energy-weighted
+/// density ([`build_energy_weighted_density`]) takes those orbitals, so with
+/// fractional occupations the result is the derivative neither of the energy
+/// nor of the free energy (stretched N2/STO-3G, LDA, sigma 0.02 Ha: off by
+/// 7.7e-2 and 1.1e-2 Ha/Bohr by finite differences). At the limit of the check
+/// (a density deviation of 1e-4) the error is 1e-3 Ha/Bohr or less.
+/// A state held by maximum overlap has its occupied orbitals first and passes,
+/// aufbau or not, and so does a smeared one whose gap keeps the occupations
+/// whole. Decided on the result, so an optimization checks every geometry.
+fn refuse_fractional_gradient(
+    mol: &Molecule,
+    config: &crate::rhf::RhfConfig,
+    result: &ScfResult,
+) -> Result<(), FerricError> {
+    if config.smearing_sigma.is_none() && !config.mom_enabled() {
         return Ok(());
-    };
-    Err(FerricError::General(format!(
-        "an analytic gradient of a closed-shell SCF cannot be combined with {what}; remove it \
-         for geometry optimization, dynamics, frequencies and gradients"
-    )))
+    }
+    crate::occupations::require_occupied_first(mol, result, "closed-shell SCF gradient").map(|_| ())
 }
 
 /// The reference settings the correlated (RI-MP2-family and RI-dRPA)
-/// gradients do not differentiate, for either shell: those of the closed-shell
-/// SCF gradients (their Z-vectors take the lowest orbitals as occupied), a
-/// functional, a solvent or polarizable environment, constraints, fractional
-/// or symmetry-pinned occupations and COSX exchange.
+/// gradients do not differentiate, for either shell: those of the SCF
+/// gradients, smeared or maximum-overlap occupations (their Z-vectors take the
+/// lowest orbitals as occupied), a functional, a solvent or polarizable
+/// environment, constraints, fractional or symmetry-pinned occupations and
+/// COSX exchange.
 pub fn refuse_unsupported_correlated_reference(
     config: &crate::rhf::RhfConfig,
 ) -> Result<(), FerricError> {
-    refuse_unsupported_gradient_config(config, Spin::Restricted)?;
+    refuse_unsupported_gradient_config(config)?;
     let cosx = config.k_builder == Some(crate::options::KBuilderKind::Cosx);
     let unsupported = [
+        (config.smearing_sigma.is_some(), "smearing_sigma"),
+        (config.mom_enabled(), "mom_after_iter / mom_reference"),
         (config.xc.is_some(), "a functional (xc)"),
         (config.pcm.is_some(), "a PCM solvent"),
         (config.polarizable.is_some(), "a polarizable environment"),
@@ -1029,7 +1027,7 @@ pub fn refuse_unsupported_correlated_reference(
 /// not implemented (an invalid grid; overlap fit with a KS functional), so a geometry driver
 /// fails fast instead of after a full SCF. `Ok(())` when exchange is not COSX.
 pub fn preflight_cosx_restricted(config: &crate::rhf::RhfConfig) -> Result<(), FerricError> {
-    refuse_unsupported_gradient_config(config, Spin::Restricted)?;
+    refuse_unsupported_gradient_config(config)?;
     if crate::cosx_gradient::scf_exchange_is_cosx(config, false)? {
         crate::cosx_gradient::check_gradient_supported(&config.cosx)?;
         crate::cosx_gradient::check_fitted_ks_supported(&config.cosx, config.xc.as_deref())?;
@@ -1041,7 +1039,7 @@ pub fn preflight_cosx_restricted(config: &crate::rhf::RhfConfig) -> Result<(), F
 /// SCF, a COSX setup whose open-shell gradient is not implemented (a grid
 /// the gradient cannot differentiate; the overlap fit with a functional).
 pub fn preflight_cosx_unrestricted(config: &crate::rhf::RhfConfig) -> Result<(), FerricError> {
-    refuse_unsupported_gradient_config(config, Spin::Unrestricted)?;
+    refuse_unsupported_gradient_config(config)?;
     if crate::cosx_gradient::scf_exchange_is_cosx(config, true)? {
         crate::cosx_gradient::check_gradient_supported(&config.cosx)?;
         crate::cosx_gradient::check_fitted_ks_supported(&config.cosx, config.xc.as_deref())?;
@@ -1057,7 +1055,7 @@ pub fn preflight_cosx_unrestricted(config: &crate::rhf::RhfConfig) -> Result<(),
 /// need a ROHF Z-vector (Hartree-Fock) or the XC Fock nuclear derivative
 /// (Kohn-Sham), neither of which exists. `Ok(())` when exchange is not COSX.
 pub fn preflight_cosx_restricted_open(config: &crate::rhf::RhfConfig) -> Result<(), FerricError> {
-    refuse_unsupported_gradient_config(config, Spin::RestrictedOpen)?;
+    refuse_unsupported_gradient_config(config)?;
     if crate::cosx_gradient::scf_exchange_is_cosx(config, true)? {
         crate::cosx_gradient::check_gradient_supported(&config.cosx)?;
         check_cosx_restricted_open_fit(&config.cosx)?;

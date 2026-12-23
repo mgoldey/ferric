@@ -5740,10 +5740,10 @@ def run_rhf(
     an unset ri_j_precision is "f64" (an explicit one is kept), so pass
     ri_j_precision="f64" to energy-only runs that must lie on the same
     surface (finite differences, line searches). An unconverged SCF raises
-    RuntimeError. ValueError before the SCF: symmetry=True / irrep_nelec,
-    a fock_hook without fock_hook_grad, smearing_sigma, mom_after_iter, and
-    the COSX setups the gradient cannot differentiate. Ghost atoms raise
-    RuntimeError.
+    RuntimeError, and so do occupations smearing_sigma leaves fractional.
+    ValueError before the SCF: symmetry=True / irrep_nelec, a fock_hook
+    without fock_hook_grad, and the COSX setups the gradient cannot
+    differentiate. Ghost atoms raise RuntimeError.
 
     fock_hook_grad=grad (with fock_hook and with_gradient=True; otherwise
     ValueError): grad(D, mol) returns the hook's EXPLICIT nuclear derivative

@@ -350,9 +350,11 @@ $E - \sigma S$; the entropy is reported only in the trace output. A smeared
 energy is therefore not variational in the occupations. The Fermi–Dirac
 occupations make the free energy $E - \sigma S$ stationary with respect to the
 occupations (Mermin), not $E$ itself, so two smeared energies at different
-$\sigma$ cannot be compared without the $-\sigma S$ term. In Python, a
-gradient run with `smearing_sigma` is a `ValueError` before the SCF
-(`crates/ferric-python/python/ferric/ferric.pyi`). The stability descent of section @sec:stability
+$\sigma$ cannot be compared without the $-\sigma S$ term. The
+closed-shell gradient needs whole occupations. It runs with `smearing_sigma`
+while the gap keeps them whole, and is refused after the SCF at a geometry
+where they are fractional. A state held by MOM has a gradient whether or not
+it fills the lowest orbitals. The stability descent of section @sec:stability
 skips a smeared run, because its integer-occupation Hessian does not
 describe fractional occupations. Every correlated method refuses a smeared
 reference, whose density is not made of whole orbitals. Converge the SCF

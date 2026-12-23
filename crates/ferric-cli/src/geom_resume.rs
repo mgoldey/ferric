@@ -64,7 +64,7 @@ pub fn resolve(key: Option<&ResumeKey>, toml_path: &Path, ext: &str) -> Option<P
     }
 }
 
-fn is_on(key: Option<&ResumeKey>) -> bool {
+pub(crate) fn is_on(key: Option<&ResumeKey>) -> bool {
     matches!(key, Some(ResumeKey::Enabled(true) | ResumeKey::Path(_)))
 }
 

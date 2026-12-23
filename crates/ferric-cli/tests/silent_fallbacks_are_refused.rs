@@ -1334,20 +1334,37 @@ fn ignored_settings_and_unconverged_references_exit_one() {
             "rhf_opt_smeared",
             "rhf",
             "optimize",
-            "[scf]\nsmearing_sigma = 0.01\n",
-            ["smearing", "gradient"],
-        ),
-        (
-            "rhf_opt_mom",
-            "rhf",
-            "optimize",
-            "[scf]\nmom_after_iter = 2\n",
-            ["mom_after_iter", "gradient"],
+            "[scf]\nsmearing_sigma = 0.1\n",
+            ["whole occupations", "gradient"],
         ),
     ] {
         let out = run_toml(tag, &body("water.xyz", 1, kind, task, extra));
         assert_eq!(out.status.code(), Some(1), "{tag}");
         assert_refused(&out, &needles);
+    }
+}
+
+/// Smearing far below the gap and maximum overlap on the ground state leave
+/// every occupation whole, so the closed-shell optimizer runs with them, to
+/// the energy it reaches without.
+#[test]
+fn an_optimization_with_whole_occupations_runs() {
+    let energy = |tag: &str, extra: &str| {
+        let toml = body("water.xyz", 1, "rhf", "optimize", extra);
+        let (out, log) = run_toml_logged(tag, &toml);
+        assert_runs(&out, tag);
+        run_end_energy(&log, tag)
+    };
+    let plain = energy("opt_plain", "");
+    for (tag, extra) in [
+        ("opt_smeared", "[scf]\nsmearing_sigma = 0.01\n"),
+        ("opt_mom", "[scf]\nmom_after_iter = 2\n"),
+    ] {
+        let e = energy(tag, extra);
+        assert!(
+            (e - plain).abs() < 1e-8,
+            "{tag}: {e:.12} against {plain:.12}"
+        );
     }
 }
 
