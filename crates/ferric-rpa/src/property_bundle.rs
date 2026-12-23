@@ -37,7 +37,6 @@ use crate::properties::{
     pdep_polarizability_static, resp_charges, RadialProatom,
 };
 use crate::quadrature::build_quadrature;
-use crate::PdepRpaResult;
 
 type Tensor3 = [[f64; 3]; 3];
 
