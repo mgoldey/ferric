@@ -672,6 +672,7 @@ impl EomCcsdOperator {
                 "EOM-CCSD singlets need a closed-shell RHF reference".into(),
             ));
         }
+        crate::helpers::require_hf_reference(rhf, "EOM-CCSD (run solve_rhf)")?;
         let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
         let no = active_occ(nocc_total, frozen_core)?;
         let nv = nmo - nocc_total;

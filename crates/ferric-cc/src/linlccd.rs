@@ -330,6 +330,7 @@ pub fn linlccd_spin_orbital(
     cfg: &CcConfig,
     variant: LadderVariant,
 ) -> Result<CcResult, FerricError> {
+    crate::helpers::require_converged_reference(rhf)?;
     let nbas = obs.nbasis();
     let nocc_total = mol.nelec() as usize / 2;
     let no = ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?;

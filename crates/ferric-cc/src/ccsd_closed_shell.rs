@@ -725,6 +725,8 @@ fn cs_shape(
     cfg: &CcConfig,
 ) -> Result<CsCcsdShape, FerricError> {
     let nbas = obs.nbasis();
+    // The equations have no occupied-virtual Fock term.
+    crate::helpers::require_hf_reference(rhf, "closed-shell CCSD (run solve_rhf)")?;
     let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
     Ok(CsCcsdShape {
         no: active_occ(nocc_total, cfg.frozen_core)?,

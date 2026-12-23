@@ -7695,8 +7695,8 @@ def run_rs_mp2_rpa(
     separate single-omega call). `r0` accepts a list with attenuator="terf"
     (one result per r0 and formulation). attenuator="both" runs the erf points
     of `omega` and the terf points of `r0` in one run (one SCF, one Coulomb
-    stage) on any reference, and returns the erf results, then the terf ones. `omega` as a list with attenuator="terf", or
-    `terf_omega` as a list with "erf", is a ValueError; empty lists and
+    stage) on any reference, and returns the erf results, then the terf ones. `omega` (scalar or list) with attenuator="terf", or
+    `r0` / `terf_omega` (scalar or list) with "erf", is a ValueError; empty lists and
     repeated formulations are ValueErrors. Scalars return one result.
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
