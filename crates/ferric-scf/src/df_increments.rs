@@ -368,6 +368,8 @@ pub fn solve_rhf_with_df_increments(
             precision: crate::df_k::RiKPrecision::resolve(base.ri_k_precision, prep.nbasis()),
             gc_rotation: base.gc_rotation,
             ri_k_local: base.ri_k_local,
+            ri_k_local_aux: base.ri_k_local_aux,
+            response: base.builds_response_k(),
         },
     )?;
     let mut df_j = df_j_opt.ok_or_else(|| {

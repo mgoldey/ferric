@@ -192,6 +192,18 @@ pub fn override_local_force_for_test(on: bool) -> LocalForceOverrideGuard {
     FORCE_OVERRIDE.set(on)
 }
 
+/// The cost gates are lifted on this thread
+/// ([`override_local_force_for_test`]).
+pub(crate) fn gate_lifted() -> bool {
+    FORCE_OVERRIDE.get() == Some(true)
+}
+
+/// The factor's truncation is off on this thread
+/// ([`override_local_untruncated_for_test`]).
+pub(crate) fn untruncated() -> bool {
+    EXACT_OVERRIDE.get() == Some(true)
+}
+
 /// Run the local route untruncated (factor cut and column screen zero) on
 /// THIS thread until the guard drops: the local K is then the dense K in
 /// another summation order. Test hook.

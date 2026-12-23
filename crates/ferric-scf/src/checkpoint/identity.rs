@@ -335,6 +335,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         eri,
         gc_rotation,
         ri_k_local,
+        ri_k_local_aux,
         jk_digest,
         gc_kernel,
         // Which converged state the iteration lands in: see `StateSelecting`. Only
@@ -449,6 +450,13 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         // then `off`), written only when on, so a default file reads in a
         // build from before the field (which ran the dense route, `off`).
         ("ri_k_local", ri_k_local_value(*ri_k_local)),
+        // Nearby auxiliary fits (`df_k_nearby`): another fit at the same
+        // tolerance, so another K. Recorded resolved and only when on, as
+        // `ri_k_local` is.
+        (
+            "ri_k_local_aux",
+            ri_k_local_aux_value(*ri_k_local_aux, *ri_k_local),
+        ),
         // The direct J/K digest moves energies by about 1e-12 Ha (summation
         // order; `quartet_scatter::JkDigest`). Recorded resolved (config,
         // then `FERRIC_JK_DIGEST`, then `pair`), so the variable needs no
@@ -535,6 +543,20 @@ fn ri_k_local_value(config: Option<f64>) -> String {
     }
 }
 
+/// The recorded `ri_k_local_aux`: `on` when the config or
+/// `FERRIC_RI_K_LOCAL_AUX` asks for nearby auxiliary fits, else `off`. A
+/// setting the SCF refuses keeps the variable's raw text.
+fn ri_k_local_aux_value(aux: Option<bool>, tol: Option<f64>) -> String {
+    match crate::df_k_nearby::resolve_nearby_tol(aux, tol) {
+        Ok(Some(_)) => "on".into(),
+        Ok(None) => "off".into(),
+        Err(_) => format!(
+            "refused: {aux:?} {}",
+            std::env::var("FERRIC_RI_K_LOCAL_AUX").unwrap_or_default()
+        ),
+    }
+}
+
 /// The mark [`jk_digest_value`] puts after a digest neither the config nor
 /// `FERRIC_JK_DIGEST` named.
 const JK_DIGEST_UNSET: &str = " (unset)";
@@ -548,8 +570,10 @@ const JK_DIGEST_UNSET: &str = " (unset)";
 /// long-range band, `Fitted`, with no anchor, `None`;
 /// `rsh_sr_ace`: every earlier build built the short range exactly every
 /// iteration, `None`;
-/// `ri_k_local`: every earlier build ran the dense pair-major K, `off`.
-const ABSENT_IN_OLDER_FILES: [(&str, &str); 7] = [
+/// `ri_k_local`: every earlier build ran the dense pair-major K, `off`;
+/// `ri_k_local_aux`: every earlier build fitted globally, `off`.
+const ABSENT_IN_OLDER_FILES: [(&str, &str); 8] = [
+    ("ri_k_local_aux", "off"),
     ("ri_k_local", "off"),
     ("jk_digest", "legacy"),
     ("gc_kernel", "off"),
@@ -564,11 +588,12 @@ const ABSENT_IN_OLDER_FILES: [(&str, &str); 7] = [
 /// wrote, and that build still reads it (it would see an unknown field as a
 /// mismatch). The comparison reads an absent field as that value on both
 /// sides.
-const OMITTED_AT_DEFAULT: [&str; 4] = [
+const OMITTED_AT_DEFAULT: [&str; 5] = [
     "rsh_lr_exchange",
     "rsh_lr_anchor",
     "rsh_sr_ace",
     "ri_k_local",
+    "ri_k_local_aux",
 ];
 
 fn omitted_at_default(name: &str, value: &str) -> bool {
@@ -623,9 +648,10 @@ pub(super) const ENV_SWITCHES: [(&str, FieldClass); 13] = [
 /// field, with that field's name: the field records the resolved setting.
 // Read only by the drift test; kept beside ENV_SWITCHES as the record.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(super) const ENV_RECORDED_AS_FIELD: [(&str, &str); 10] = [
+pub(super) const ENV_RECORDED_AS_FIELD: [(&str, &str); 11] = [
     ("FERRIC_JK_DIGEST", "jk_digest"),
     ("FERRIC_RI_K_LOCAL", "ri_k_local"),
+    ("FERRIC_RI_K_LOCAL_AUX", "ri_k_local_aux"),
     ("FERRIC_GC_KERNEL", "gc_kernel"),
     ("FERRIC_ERI_PRECISION", "eri_precision"),
     ("FERRIC_ECP_BACKEND", "ecp_backend"),
