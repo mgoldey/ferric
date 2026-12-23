@@ -58,7 +58,7 @@
 use super::{
     charge_three_index_soft, dress_packed_q_block, dress_resident_into_packed, dress_tile,
     packed_column_runs, packed_len, packed_tiles, Backend, F32Rounding, ThreeIndexSource,
-    DRESS_COL_BLOCK, DRESS_K_BLOCK,
+    DRESS_COL_BLOCK, DRESS_K_BLOCK, DRESS_ROWS,
 };
 use ferric_core::worker_width::{tile_waves, WorkerWidth};
 use ferric_core::FerricError;
@@ -189,6 +189,7 @@ fn dress_tile_f64(
             &m_rows.slice(ndarray::s![.., qa..qb]),
             &panel.slice(ndarray::s![qa..qb, ..]),
             &mut t,
+            DRESS_ROWS,
         );
     }
 }
@@ -310,7 +311,7 @@ impl ThreeIndexSource {
                 let t_st = ferric_core::timing::Stage::start("dfk:dress-gemm");
                 if streamed {
                     raw.for_each_dress_k_block_packed(|q0, rblk| {
-                        dress_packed_q_block(m, (band_p0, q0), &rblk, out.view_mut());
+                        dress_packed_q_block(m, (band_p0, q0), &rblk, out.view_mut(), DRESS_ROWS);
                         Ok(())
                     })?;
                 } else {

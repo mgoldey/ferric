@@ -20,7 +20,7 @@ use crate::operator::Operator;
 use crate::shell_pairs::packed_len;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::FerricError;
-use ferric_tensors::grid::Grid;
+use ferric_tensors::grid::{Grid, DRESS_ROWS};
 use ferric_tensors::store::{self, scratch, SlabFile};
 use ndarray::{Array2, Array3, ArrayView3};
 
@@ -284,9 +284,16 @@ pub fn blocked_dressing_overshoot_report_for_test(
     blocked_dressing_overshoot_report(budget_bytes, in_core, band, block_naux, nao)
 }
 
-/// Output rows of one dressing GEMM, and the grid a spilled dressing's passes
-/// start on: the auxiliary grid of [`ferric_tensors::grid`], counted from the
-/// band's first row.
+/// Fewest output rows of a dressing GEMM. A spilled dressing whose memory does
+/// not hold [`DRESS_ROWS`] rows halves the height down to this, as its last
+/// resort, and records it.
+const DRESS_ROWS_LEAST: usize = 64;
+
+/// The run-record site of a spilled dressing's GEMM height.
+const DRESS_ROWS_SITE: &str = "ri-k-spilled-dressing";
+
+/// Output rows of one dressing GEMM ([`DRESS_ROWS`], counted from the band's
+/// first row), and the grid a spilled dressing's passes start on.
 ///
 /// Every route covers each block with its own GEMM ([`dress_tile`]), so the
 /// GEMMs are the same however many rows a pass or the band holds, and no BLAS
@@ -294,8 +301,11 @@ pub fn blocked_dressing_overshoot_report_for_test(
 /// a GEMM spanned the band or the pass. On one kernel, splitting a
 /// (558,558)x(558,2000) product at any even row changed nothing while every odd
 /// split moved thousands of elements by ~7e-15; that is a property of the
-/// kernel, not of the product.)
-const DRESS_ROW_BLOCK: usize = ferric_tensors::grid::AUX_BLOCK;
+/// kernel, not of the product.) Only a spilled dressing that holds fewer rows
+/// than one block uses narrower ones ([`spilled_accum_rows`]).
+fn dress_grid(rows: usize) -> Grid {
+    Grid::new(rows, DRESS_ROWS)
+}
 
 /// Rows of the `contrib` buffer an earlier dressing held. Still charged as an
 /// overestimate of the dressing's scratch, so the choice of storage tier does
@@ -326,16 +336,16 @@ const CHARGED_CONTRIB_ROWS: usize = 64;
 /// changes, and that shift is TOWARD the reference, not away.
 const DRESS_K_BLOCK: usize = 128;
 
-/// Split `width` output rows into pieces of `step` rows, `step` rounded down to
-/// a multiple of [`DRESS_ROW_BLOCK`] (at least one).
+/// The output rows of `grid` in pieces of `step` rows, rounded down to whole
+/// blocks (at least one).
 ///
-/// Every piece starts on the [`DRESS_ROW_BLOCK`] grid the in-core fast path
-/// uses, which is what lets the spilled path reproduce its GEMMs exactly.
-fn dress_row_edges(width: usize, step: usize) -> Vec<(usize, usize)> {
-    let step = (step / DRESS_ROW_BLOCK).max(1) * DRESS_ROW_BLOCK;
-    (0..width)
+/// Every piece starts on the grid, which is what lets the spilled path
+/// reproduce the in-core fast path's GEMMs exactly.
+fn dress_row_edges(grid: Grid, step: usize) -> Vec<(usize, usize)> {
+    let step = grid.whole(step);
+    (0..grid.n())
         .step_by(step)
-        .map(|l| (l, (l + step).min(width)))
+        .map(|l| (l, (l + step).min(grid.n())))
         .collect()
 }
 
@@ -393,13 +403,47 @@ fn k_phase_fixed_bytes(budget_bytes: usize, naux: usize, nao: usize) -> usize {
         .saturating_add(scratch)
 }
 
-/// Output rows the spilled dressing may accumulate at once beside `overhead`
-/// bytes. Never below one [`DRESS_ROW_BLOCK`]; the caller reports a floor that
-/// does not fit.
-fn spilled_accum_rows(budget_bytes: usize, overhead: usize, nao: usize) -> usize {
+/// Output rows a spilled dressing on `grid` may accumulate at once beside
+/// `overhead` bytes, and the grid of its GEMMs: `grid`, or that halved until one
+/// block fits. Never below [`DRESS_ROWS_LEAST`] rows; the caller
+/// reports a floor that does not fit.
+fn spilled_accum_rows(
+    budget_bytes: usize,
+    overhead: usize,
+    nao: usize,
+    grid: Grid,
+) -> (usize, Grid) {
     let packed_row = packed_len(nao).saturating_mul(8).max(1);
     let rows = budget_bytes.saturating_sub(overhead) / packed_row;
-    (rows / DRESS_ROW_BLOCK * DRESS_ROW_BLOCK).max(DRESS_ROW_BLOCK)
+    let heights = || grid.down_to(DRESS_ROWS_LEAST);
+    let grid = heights()
+        .find(|g| g.widest() <= rows)
+        .or_else(|| heights().last())
+        .expect("down_to yields the grid itself");
+    (grid.whole(rows), grid)
+}
+
+/// Put the GEMM height of a spilled dressing in the run record. It is halved
+/// only when the memory holds no block of the normal height; that memory is
+/// what the budget and the other holders leave, so the record names both.
+fn note_dress_rows(grid: Grid) {
+    use ferric_core::memory::{choices, resolve_numeric_budget, GIB_F};
+    let (rows, normal) = (grid.block(), dress_grid(grid.n()).widest());
+    let chosen = format!("products of {} rows", grid.widest());
+    let budget = resolve_numeric_budget(None);
+    if rows >= normal {
+        return choices::record(DRESS_ROWS_SITE, chosen, budget);
+    }
+    let free = match pool_room() {
+        usize::MAX => "no shared memory pool".to_string(),
+        free => format!("{:.3} GiB free", free as f64 / GIB_F),
+    };
+    choices::record_fitted(
+        DRESS_ROWS_SITE,
+        chosen,
+        budget,
+        format!("normally {normal} rows, which did not fit; {free}"),
+    );
 }
 
 /// Bytes the dressing itself needs beside its packed accumulator: the raw
@@ -424,7 +468,7 @@ pub(crate) fn spilled_dress_passes(
 ) -> usize {
     let stream = 3 * DRESS_K_BLOCK.min(naux) * packed_len(nao) * 8;
     let overhead = dressing_overhead_bytes(stream, naux * naux * 16, naux, nao);
-    band.div_ceil(spilled_accum_rows(budget_bytes, overhead, nao).max(1))
+    band.div_ceil(spilled_accum_rows(budget_bytes, overhead, nao, dress_grid(band)).0)
 }
 
 /// Above this many passes over raw, say so: each one re-reads or recomputes the
@@ -542,15 +586,15 @@ pub fn spilled_dressing_report_for_test(
 /// `Σ_Q m[P,Q] raw[Q,μν]` for `P` in `[p0, p1)`, returned as the packed lower
 /// triangle `(p1 - p0, pair)`.
 ///
-/// The GEMMs are the in-core fast path's ([`dress_tile`]: [`DRESS_ROW_BLOCK`]
-/// output rows by [`DRESS_COL_BLOCK`] packed columns by [`DRESS_K_BLOCK`] Q
+/// The GEMMs are the in-core fast path's ([`dress_tile`]: the output rows of a
+/// block of `grid`, [`DRESS_ROWS`] unless the memory holds fewer, by [`DRESS_COL_BLOCK`] packed columns by [`DRESS_K_BLOCK`] Q
 /// rows, accumulated in ascending Q, on the same grids), so the spilled tensor
 /// is bitwise the in-core one at one BLAS thread.
 fn dress_rows_packed(
     raw: &mut ThreeIndexSource,
     m: &Array2<f64>,
     (p0, p1): (usize, usize),
-    band_p0: usize,
+    (band_p0, grid): (usize, Grid),
 ) -> Result<Array2<f64>, FerricError> {
     let pair = packed_len(raw.nao());
     let _charge = charge_three_index_soft(
@@ -558,9 +602,9 @@ fn dress_rows_packed(
         (p1 - p0).saturating_mul(pair).saturating_mul(8),
     );
     let mut accum = Array2::<f64>::zeros((p1 - p0, pair));
-    debug_assert_eq!((p0 - band_p0) % DRESS_ROW_BLOCK, 0);
+    debug_assert!(grid.is_whole(p0 - band_p0, p1 - band_p0));
     raw.for_each_dress_k_block_packed(|q0, rblk| {
-        dress_packed_q_block(m, (p0, q0), &rblk, accum.view_mut());
+        dress_packed_q_block(m, (p0, q0), &rblk, accum.view_mut(), grid.block());
         Ok(())
     })?;
     Ok(accum)
@@ -604,11 +648,12 @@ fn fast_path_plan(
 /// The dressing works on the packed lower μν triangle (`(P|μν)` is exactly
 /// symmetric). A task owns `DRESS_COL_BLOCK` packed columns of every output row
 /// and sweeps Q in ascending [`DRESS_K_BLOCK`] blocks, one GEMM
-/// `DRESS_ROW_BLOCK × DRESS_K_BLOCK × DRESS_COL_BLOCK` per row block
+/// `DRESS_ROWS × DRESS_K_BLOCK × DRESS_COL_BLOCK` per row block
 /// accumulated straight into the output (`β = 1`). Every route (in-core fast
 /// path, blocked in-core output, spill) issues these GEMMs on these three
 /// grids, and the grids are compile-time constants, so no thread count or
-/// budget can move a bit, on any BLAS kernel.
+/// budget can move a bit, on any BLAS kernel; the one exception is a spill
+/// whose memory does not hold one row block ([`spilled_accum_rows`]).
 /// `spilled_dressed_tensor_is_bitwise_the_in_core_one` (several pass heights)
 /// and `dressed_tensor_bitidentical_across_thread_counts` pin it.
 ///
@@ -622,7 +667,7 @@ fn fast_path_plan(
 /// and 1.21 s at 1024 with 1024-row tiles; see wiki/notes/dfk-dress-2026-11-07.
 const DRESS_COL_BLOCK: usize = 512;
 
-/// `out += m_rows · panel`, one GEMM per block of [`DRESS_ROW_BLOCK`] rows
+/// `out += m_rows · panel`, one GEMM per block of `rows` rows ([`DRESS_ROWS`])
 /// counted from row 0, skipping the leading blocks of `m_rows` that are exactly
 /// zero. Row 0 must lie on the grid: it is the band's first row or the first
 /// row of a pass ([`dress_row_edges`]).
@@ -642,12 +687,13 @@ fn dress_tile(
     m_rows: &ndarray::ArrayView2<'_, f64>,
     panel: &ndarray::ArrayView2<'_, f64>,
     out: &mut ndarray::ArrayViewMut2<'_, f64>,
+    rows: usize,
 ) {
     let zeros = leading_zero_rows(m_rows);
     if zeros == m_rows.nrows() {
         return;
     }
-    let grid = Grid::new(m_rows.nrows(), DRESS_ROW_BLOCK);
+    let grid = Grid::new(m_rows.nrows(), rows);
     let (r0, _) = grid.cover(zeros, m_rows.nrows());
     let rows = ndarray::s![r0.., ..];
     grid.gemm_rows(
@@ -694,6 +740,7 @@ fn dress_packed_q_block(
     (p0, q0): (usize, usize),
     rblk: &ndarray::ArrayView2<'_, f64>,
     acc: ndarray::ArrayViewMut2<'_, f64>,
+    rows: usize,
 ) {
     use rayon::prelude::*;
     let q1 = q0 + rblk.nrows();
@@ -701,7 +748,7 @@ fn dress_packed_q_block(
         let (h, w) = t.dim();
         let panel = rblk.slice(ndarray::s![.., c0..c0 + w]);
         let m_rows = m.slice(ndarray::s![p0..p0 + h, q0..q1]);
-        dress_tile(&m_rows, &panel, &mut t);
+        dress_tile(&m_rows, &panel, &mut t, rows);
     });
 }
 
@@ -776,6 +823,7 @@ fn dress_resident_into_packed(
                     &m_rows.slice(ndarray::s![.., qa..qb]),
                     &panel.slice(ndarray::s![qa..qb, ..]),
                     &mut t,
+                    DRESS_ROWS,
                 );
             }
             Ok(())
@@ -934,7 +982,7 @@ fn dress_band_in_core(
             dress_resident_into_packed(raw, m, band_p0, acc, usize::MAX)?;
         } else {
             raw.for_each_dress_k_block_packed(|q0, rblk| {
-                dress_packed_q_block(m, (band_p0, q0), &rblk, acc.view_mut());
+                dress_packed_q_block(m, (band_p0, q0), &rblk, acc.view_mut(), DRESS_ROWS);
                 Ok(())
             })?;
         }
@@ -958,11 +1006,11 @@ fn dress_band_to_spill(
     raw: &mut ThreeIndexSource,
     m: &Array2<f64>,
     file: &mut SlabFile,
-    (band_p0, band_p1): (usize, usize),
-    accum_rows: usize,
+    band_p0: usize,
+    (accum_rows, grid): (usize, Grid),
 ) -> Result<(), FerricError> {
-    for (a0, a1) in dress_row_edges(band_p1 - band_p0, accum_rows) {
-        let packed = dress_rows_packed(raw, m, (band_p0 + a0, band_p0 + a1), band_p0)?;
+    for (a0, a1) in dress_row_edges(grid, accum_rows) {
+        let packed = dress_rows_packed(raw, m, (band_p0 + a0, band_p0 + a1), (band_p0, grid))?;
         let slice = packed
             .as_slice()
             .ok_or_else(|| FerricError::General("dress out: non-contiguous".into()))?;
@@ -2245,8 +2293,8 @@ impl ThreeIndexSource {
         // Twice: `DfK` keeps the metric alive beside its inverse root `m` here.
         let m_bytes = m.len().saturating_mul(16);
         // What is held beside this path: raw, or everything in the pool when that
-        // is more. Neither width below reaches a result: the read-back keeps
-        // DF-K's chunks whole and the passes run on the [`DRESS_ROW_BLOCK`] grid.
+        // is more. The read-back width never reaches a result (it keeps DF-K's
+        // chunks whole), the passes only where they hold no block of [`dress_grid`].
         let held = raw_resident.max(budget_bytes.saturating_sub(pool_room()));
         let read_rows = spilled_read_rows(budget_bytes, held, (naux, nao), band);
         if let Some(arr) = out_incore.as_mut() {
@@ -2263,7 +2311,9 @@ impl ThreeIndexSource {
         } else if let Some(f) = file.as_mut() {
             let overhead =
                 dressing_overhead_bytes(held.saturating_add(raw_stream), m_bytes, naux, nao);
-            let accum_rows = spilled_accum_rows(budget_bytes, overhead, nao);
+            let (accum_rows, grid) =
+                spilled_accum_rows(budget_bytes, overhead, nao, dress_grid(band));
+            note_dress_rows(grid);
             let passes = band.div_ceil(accum_rows);
             if let Some(cost) = dress_pass_cost(raw, passes).filter(|_| passes > DRESS_PASS_WARN) {
                 eprintln!(
@@ -2290,7 +2340,7 @@ impl ThreeIndexSource {
                     rayon::current_num_threads(),
                 );
             }
-            dress_band_to_spill(raw, m, f, (band_p0, band_p1), accum_rows)?;
+            dress_band_to_spill(raw, m, f, band_p0, (accum_rows, grid))?;
         }
         let backend = match (out_incore, file) {
             (Some(arr), _) => Backend::InCore(arr),
@@ -3031,7 +3081,7 @@ mod tests {
         let mut expect = Array3::<f64>::zeros((naux, nao, nao));
         let mut l = 0usize;
         while l < naux {
-            let r = (l + DRESS_ROW_BLOCK).min(naux);
+            let r = (l + DRESS_ROWS).min(naux);
             let b = r - l;
             let mut acc = Array2::<f64>::zeros((b, nao * nao));
             for &(q0, q1) in q_edges.iter() {
@@ -3176,7 +3226,7 @@ mod tests {
     /// and only appeared at RAYON=2 and 12; this test pins that it stays gone.
     #[test]
     fn dressed_tensor_bitidentical_across_thread_counts() {
-        // Benzene/def2-SVP with the JK-fit aux: naux = 558, so DRESS_ROW_BLOCK
+        // Benzene/def2-SVP with the JK-fit aux: naux = 558, so DRESS_ROWS
         // gives 5 blocks and each dressing GEMM is large enough that BLAS's
         // internal k-blocking genuinely differs with the operand row count.
         // SMALLER SYSTEMS DO NOT WORK: at methane/aug-cc-pVDZ the band is only
@@ -3239,7 +3289,7 @@ mod tests {
     /// (whose zero blocks are skipped).
     #[test]
     fn dress_tile_rows_do_not_depend_on_the_pass_height() {
-        let (band, q, w) = (2 * DRESS_ROW_BLOCK + 37, 83, 61);
+        let (band, q, w) = (2 * DRESS_ROWS + 37, 83, 61);
         let wave = |i: usize, j: usize| ((i * 31 + j * 17) as f64 * 0.37).sin();
         let panel = Array2::from_shape_fn((q, w), |(i, j)| wave(i + 5, j) / (1.0 + j as f64));
         // Q block [150, 150 + q) of a lower-triangular factor starts inside the
@@ -3258,18 +3308,46 @@ mod tests {
         for m in [&dense, &lower] {
             let run = |height: usize| {
                 let mut out = Array2::<f64>::zeros((band, w));
-                for (lo, hi) in dress_row_edges(band, height) {
+                for (lo, hi) in dress_row_edges(dress_grid(band), height) {
                     let rows = ndarray::s![lo..hi, ..];
-                    dress_tile(&m.slice(rows), &panel.view(), &mut out.slice_mut(rows));
+                    let mut out = out.slice_mut(rows);
+                    dress_tile(&m.slice(rows), &panel.view(), &mut out, DRESS_ROWS);
                 }
                 out
             };
             let whole = run(band);
-            for height in [1, DRESS_ROW_BLOCK, 2 * DRESS_ROW_BLOCK] {
+            for height in [1, DRESS_ROWS, 2 * DRESS_ROWS] {
                 assert!(run(height) == whole, "passes of {height} rows");
             }
             let err = (&whole - &m.dot(&panel)).mapv(f64::abs).sum();
             assert!(err < 1e-10, "{err}");
+        }
+    }
+
+    /// A taller dressing GEMM asks for no more memory: whatever the normal
+    /// height, a pass fits where 64 rows fit, and runs the tallest GEMMs that
+    /// fit. FAILS if raising [`DRESS_ROWS`] raises the least budget.
+    #[test]
+    fn a_taller_dressing_gemm_does_not_raise_the_least_accumulator() {
+        let (band, nao, beside) = (1500, 40, 1 << 20);
+        let row = packed_len(nao) * 8;
+        for height in [128, 256, 512, 1024, band] {
+            let at = |rows: usize| {
+                let budget = beside + rows * row;
+                let (held, g) = spilled_accum_rows(budget, beside, nao, Grid::new(band, height));
+                assert!(g.is_whole(0, held));
+                (held, g.block())
+            };
+            assert_eq!([at(0), at(64), at(127)], [(64, 64); 3]);
+            for rows in 64..=band {
+                let (held, block) = at(rows);
+                assert!(held <= rows, "{height}: {held} rows in room for {rows}");
+                assert!(
+                    block == height || 2 * block > rows.min(1024),
+                    "{height}: {block}"
+                );
+            }
+            assert_eq!(at(band), (band, height));
         }
     }
 

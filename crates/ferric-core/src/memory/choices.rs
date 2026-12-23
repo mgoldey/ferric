@@ -23,6 +23,9 @@ pub struct Choice {
     pub budget: BudgetResolution,
     /// Why that budget is too small for what an ample one chooses.
     pub narrowed: Option<String>,
+    /// Why a last resort ran below its normal size, where the budget and the
+    /// free memory decide it together ([`record_fitted`]).
+    pub fitted: Option<String>,
     /// Why live memory did not allow what the budget chose; `None` when it did.
     pub changed: Option<String>,
 }
@@ -35,6 +38,7 @@ impl Choice {
         let narrowed = self
             .narrowed
             .as_ref()
+            .or(self.fitted.as_ref())
             .map_or_else(String::new, |why| format!(" ({why})"));
         let budget = format!(
             "{}{narrowed}; numeric budget {:.2} GiB [{}]",
@@ -51,10 +55,10 @@ impl Choice {
     /// How far this choice is from an ample budget's: a later, better one at
     /// the same site does not replace it in the record.
     fn departure(&self) -> u8 {
-        match (&self.changed, &self.narrowed) {
-            (Some(_), _) => 2,
-            (None, Some(_)) => 1,
-            (None, None) => 0,
+        match self {
+            c if c.changed.is_some() || c.fitted.is_some() => 2,
+            c if c.narrowed.is_some() => 1,
+            _ => 0,
         }
     }
 }
@@ -66,6 +70,7 @@ pub fn record(site: &'static str, chosen: impl Into<String>, budget: BudgetResol
         chosen: chosen.into(),
         budget,
         narrowed: None,
+        fitted: None,
         changed: None,
     });
 }
@@ -85,6 +90,7 @@ pub fn record_narrowed(
         chosen: chosen.into(),
         budget,
         narrowed: Some(why.into()),
+        fitted: None,
         changed: None,
     };
     say_once(
@@ -109,6 +115,7 @@ pub fn record_changed(
         chosen: chosen.into(),
         budget,
         narrowed: None,
+        fitted: None,
         changed: Some(why.into()),
     };
     let effect = if budget.source == BudgetSource::Device {
@@ -122,6 +129,32 @@ pub fn record_changed(
     say_once(&choice, effect);
     keep(choice);
 }
+
+/// Record and print that `site` took the last resort `chosen` because its
+/// normal size did not fit in what `budget` and the other holders of memory
+/// left, with the figures in `why`. It blames neither: a run with more memory
+/// can differ in the last digits. Printed once per process for each `(site,
+/// chosen)`.
+pub fn record_fitted(
+    site: &'static str,
+    chosen: impl Into<String>,
+    budget: BudgetResolution,
+    why: impl Into<String>,
+) {
+    let choice = Choice {
+        site,
+        chosen: chosen.into(),
+        budget,
+        narrowed: None,
+        fitted: Some(why.into()),
+        changed: None,
+    };
+    say_once(&choice, MORE_MEMORY);
+    keep(choice);
+}
+
+/// What a [`record_fitted`] choice means for the numbers.
+pub const MORE_MEMORY: &str = "A run with more memory can differ in the last digits";
 
 /// Print `c` and what it means, once per process for each site and choice.
 fn say_once(c: &Choice, effect: &str) {

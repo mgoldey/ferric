@@ -419,7 +419,8 @@ pub fn node_oversubscription_warning(
     })
 }
 
-const GIB_F: f64 = 1024.0 * 1024.0 * 1024.0;
+/// Bytes of one GiB.
+pub const GIB_F: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// The figures an unset budget resolves from, agreed by every rank of a
 /// multi-rank world ([`agree_unset_budget`]): each the minimum over the ranks

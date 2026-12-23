@@ -43,6 +43,12 @@ use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, ShapeBuilder};
 /// partial sums in the contraction that reads it.
 pub const AUX_BLOCK: usize = crate::einsum::GEMM_K_BLOCK;
 
+/// Output rows of one GEMM of a metric dressing `B = M·X`, in memory and spilled,
+/// for RI-K and for the MO stream of the correlated methods. At least
+/// [`AUX_BLOCK`] (a stored factor is dressed in panels of that height) and a
+/// power of two. The result's last digits depend on it.
+pub const DRESS_ROWS: usize = AUX_BLOCK;
+
 /// Fewest rows (or columns) of a free-axis block. Below it the packing of the
 /// other operand is no longer spread over enough of the product.
 pub const MIN_FREE_EXTENT: usize = 128;
