@@ -262,6 +262,22 @@ impl BudgetSource {
             BudgetSource::Nominal => "nominal (no budget set)",
         }
     }
+
+    /// The source whose [`Self::label`] is `label`, for a record read back
+    /// from a file; `None` when no source has it.
+    pub fn from_label(label: &str) -> Option<Self> {
+        [
+            BudgetSource::Explicit,
+            BudgetSource::UnifiedEnv,
+            BudgetSource::LegacyOocEnv,
+            BudgetSource::LegacyEri3Env,
+            BudgetSource::AutoDetected,
+            BudgetSource::Fallback,
+            BudgetSource::Nominal,
+        ]
+        .into_iter()
+        .find(|s| s.label() == label)
+    }
 }
 
 /// A resolved budget plus the source it came from.

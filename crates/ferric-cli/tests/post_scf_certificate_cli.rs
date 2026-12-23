@@ -418,11 +418,32 @@ fn incore_eri_reference_is_a_route_of_the_correlated_certificate() {
         "no eri_store note in the run log"
     );
     let c = result_certificate(&records, "oo-rimp2");
-    let routes: Vec<&str> = c["routes"]
+    let routes: Vec<(&str, &str)> = c["routes"]
         .as_array()
-        .map(|a| a.iter().filter_map(|r| r["name"].as_str()).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| Some((r["name"].as_str()?, r["detail"].as_str()?)))
+                .collect()
+        })
         .unwrap_or_default();
-    assert_eq!(routes, ["scf eri"], "{c}");
+    // The reference's store, then the recorded choices: the pre-stage's fitted
+    // J/K under its own name, and the MO factors the correlated part built.
+    let expected = [
+        (
+            "scf eri",
+            "in-core four-centre ERIs ([scf] eri = \"incore\")",
+        ),
+        (
+            "scf df-guess ri-jk-route",
+            "J and K from the pair-major tensor",
+        ),
+        ("mo-row-panels", "factors in one panel"),
+    ];
+    assert_eq!(routes.len(), expected.len(), "{c}");
+    for ((name, detail), (want, start)) in routes.iter().zip(expected) {
+        assert_eq!(*name, want, "{c}");
+        assert!(detail.starts_with(start), "{name}: {detail}");
+    }
     assert!(!names(c).iter().any(|n| n.contains("eri")), "{c}");
 }
 

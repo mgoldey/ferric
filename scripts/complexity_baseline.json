@@ -61029,7 +61029,7 @@
   },
   "crates/ferric-scf/src/checkpoint/tests.rs::final_state": {
     "cc": 3.0,
-    "mi": 87.78467228564517
+    "mi": 82.14506895247573
   },
   "crates/ferric-scf/src/checkpoint/tests.rs::final_state::<anonymous>": {
     "cc": 1.0,
@@ -61065,7 +61065,7 @@
   },
   "crates/ferric-scf/src/checkpoint/tests.rs::golden_ck": {
     "cc": 4.0,
-    "mi": 96.72812581599021
+    "mi": 91.11310260057967
   },
   "crates/ferric-scf/src/checkpoint/tests.rs::golden_ck::<anonymous>": {
     "cc": 1.0,
