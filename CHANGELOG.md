@@ -530,6 +530,18 @@ the files only.
 
 ### Fixed
 
+- **Open-shell RPAx no longer refuses radicals because of fitting error or SCF
+  noise.** `A - B` and `A + B` of a UHF reference both have zero modes (the spin
+  rotation of every radical, the pi hole of OH), and the run was refused or not
+  by the sign of a 1e-5 Eh error in them. Eigenvalues within 1e-4 Eh of zero are
+  now set to exactly zero in both matrices; the run prints, and the results
+  carry, how many, how large and their overlap. OH/STO-3G and NH2/cc-pVDZ with
+  cc-pvdz-ri now run. Energies that existed before move by at most 0.3 uEh. An
+  eigenvalue below -1e-4 Eh is still refused as an instability.
+- **SO2 and SO1 are refused where they have no unique value.** When `A - B` and
+  `A + B` of the channel they use share a zero mode, its amplitude depends on how
+  the zero is reached: SO2 of OH/STO-3G spans 47 mEh. The refusal says so. dRPA,
+  SOSEX, RPAx, RPAx-I, RPAx-II and RPAX2 are not affected.
 - **A failed write of a scratch file stops the run.** An error while the
   written pages of a disk-backed tensor went to disk (a full disk, an I/O
   error) was ignored, and the lost rows then read back as zeros, so the run

@@ -272,6 +272,99 @@ a negative number is ever taken, so no NaN reaches an energy. For H2 /
 min $\Omega^2 = -1.18\times10^{-2}$ Eh$^2$
 (`rpax_reports_the_stretched_h2_triplet_instability`).
 
+## Zero modes of a UHF reference {#rpax-plasmon-zero-modes}
+
+A UHF solution that breaks a symmetry can be turned into another of the same
+energy at no cost, and the turn is a null vector of the kernel. Two occur in
+practice.
+
+- **Spin rotation**, in the spin-flip channel of every open-shell UHF. The
+  occupied-virtual parts of $S_x$ and $S_y$ of the determinant are $(u, w)$
+  and $(u, -w)$ over the $\alpha\to\beta$ and $\beta\to\alpha$ excitations.
+  One is the null vector $v_+$ of $Q = A + B$, the other the null vector $v_-$ of
+  $P = A - B$. They are equal only if one of $u, w$ vanishes, that is without
+  spin contamination.
+- **Degenerate open-shell orbitals**: the $\pi$ hole of OH moves from
+  $p_x$ to $p_y$. In a basis with one $p$ shell on oxygen the excitation is
+  a null vector of $P$ and $Q$ alike.
+
+Both matrices are then singular and $(A-B)^{-1/2}$ does not exist, but the
+energy does. Shift $A$ to $A + \varepsilon$, which shifts $P$ and $Q$ alike
+and leaves no zero mode, and let $\varepsilon \to 0$:
+
+$$
+E_{\mathrm{pl}} = \lim_{\varepsilon\to0^+}
+\tfrac12\Big(\sum_n \Omega_n(\varepsilon) - \operatorname{tr}(A + \varepsilon)\Big)
+= \tfrac12\Big(\sum_{\Omega_n>0}\Omega_n - \operatorname{tr}A\Big).
+\label{eq:rpax-plasmon-zero-mode-limit}
+$$
+
+With $c = v_-\cdot v_+$ the frequency of the zero mode is
+$\Omega_0 = \varepsilon/c + O(\varepsilon^2)$: near the limit $X - Y = v_-$ and
+$X + Y = v_+$, and $\Omega_0\,(X - Y) = (Q + \varepsilon)(X + Y)$ projected on
+$v_+$ gives $\Omega_0 c = \varepsilon$. It drops out of the sum, and the same
+$X$ and $Y$ make
+$T = YX^{-1}$ finite. For a shared vector $c = 1$, $Y = 0$ and $B v = 0$: the mode
+decouples and could be projected out. For the spin rotation $c < 1$ and
+$B v_\pm \neq 0$; the mode is still coupled to the rest, and projecting it out
+of both matrices is wrong by 1.3 to 4.4 mEh for OH and NH2.
+
+In several dimensions the null spaces $V_-$ and $V_+$ are paired by the
+singular value decomposition $V_-^{\mathsf T}V_+ = G C H^{\mathsf T}$: each
+pair of columns of $V_-G$ and $V_+H$ is one mode as above. A null vector of one
+matrix that is orthogonal to the null space of the other has
+$\Omega \propto \sqrt\varepsilon$ and $Y = \pm X$.
+
+In a finite basis with a fitted interaction and an SCF converged to a
+threshold, the null eigenvalues are not exactly zero but
+$10^{-9}$ to $5\times10^{-5}$ Eh, of either sign, and the energy depends on them as a
+square root. ferric therefore sets eigenvalues of $P$ and of $Q$ within
+`ZERO_MODE_TOL` $= 10^{-4}$ Eh of zero to exactly zero, forms $A$ in the trace
+from the same two matrices, and changes nothing else. An eigenvalue below
+$-10^{-4}$ Eh is an instability and refuses the channel. The result carries
+the number of zeroed modes of each matrix, the largest $|\lambda|$ and the
+smallest $c$, and the run prints them.
+
+The amplitudes are another matter. Add $\varepsilon$ to $P$ and
+$\kappa\varepsilon$ to $Q$ instead of the same shift to both. The energy has the
+same limit for every $\kappa$, but the weights of $X+Y$ and $X-Y$ in the zero mode
+then differ, and for a shared vector
+
+$$
+v^{\mathsf T}Tv \to \frac{1-\sqrt\kappa}{1+\sqrt\kappa},
+\label{eq:rpax-plasmon-zero-mode-amplitude}
+$$
+
+anything between $-1$ and $1$. RPAx-II does not see it, because
+$\tfrac12\operatorname{tr}(BT)$ is the plasmon energy. SO2,
+$\tfrac12\operatorname{tr}(KT)$ with the bare Coulomb coupling $K$ of the
+spin-conserving channel, does: for OH in STO-3G it runs from $-45.5$ to $+1.9$ mEh
+as $\kappa$ goes from $\infty$ to 0, against an error of 0.2 to 6 µEh from four
+fitting bases. It has no value there, and ferric refuses SO2 when $P$ and $Q$ of
+that channel have a zero mode together. SO1 (closed shell) contracts the triplet
+$T$ with the singlet $B$ and is refused when the triplet channel has one. The
+spin rotation lies in the spin-flip channel, which neither uses. A zero mode of only
+one of $P$ and $Q$, the $\pi$ hole of OH in cc-pVDZ, has a unique $T$, and SO2
+runs.
+
+> **Verified equation @eq:rpax-plasmon-zero-mode-limit** · The zero-mode energy is the limit of the shifted problem
+>
+> For one shared null vector and for two different ones at a general angle,
+> the energy and $T$ built from the paired null vectors are the
+> $\varepsilon\to0$ limit of $A + \varepsilon$, although $B$ does not vanish on
+> two different vectors. With unequal shifts the energy of a shared vector is
+> unchanged and $T$ follows (@eq:rpax-plasmon-zero-mode-amplitude).
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/rpax_plasmon_sympy.py`, claims z-shared-limit, z-amplitude-not-unique, z-two-vectors-limit, z-spin-rotation-limit, z-projection-is-wrong |
+> | Negative control | the runner doubles the weight of $X+Y$ against $X-Y$ in a pair |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-rpa/src/exchange_variants.rs::{solve_ring,solve_paired_zeros,ambiguous_amplitudes}` |
+> | Code test | `zero_modes_of_both_matrices_give_the_shifted_limit`, `a_shared_zero_mode_refuses_only_the_variants_it_makes_ambiguous` in `crates/ferric-rpa/src/exchange_variants.rs` |
+>
+> <!-- verified: id=rpa.rpax.zero-modes; script=scripts/rpax_plasmon_sympy.py; claim=z-two-vectors-limit; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-rpa/src/exchange_variants.rs::{solve_ring,solve_paired_zeros,ambiguous_amplitudes}; rust_test=ferric-rpa/src/exchange_variants.rs::zero_modes_of_both_matrices_give_the_shifted_limit; registry=u-rpax -->
+
 ## Integrals and operators {#rpax-plasmon-operators}
 
 $J$, $J'$ and $X'$ all come from one set of factors $L$ with

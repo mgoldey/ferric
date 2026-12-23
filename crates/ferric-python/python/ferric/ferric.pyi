@@ -9735,7 +9735,10 @@ def run_rpax(
     unstable, never NaN), ``rhf_energy``, ``second_order`` (equal to RI-MP2),
     ``mp2``, ``route`` (``"ri"`` or ``"exact"``), ``stable``, ``channels`` (``channel``, ``weight``, ``plasmon``,
     ``second_order``, ``min_omega_sq``, ``min_eig_a_plus_b``,
-    ``min_eig_a_minus_b``, ``stable``) and ``certificate`` (capability
+    ``min_eig_a_minus_b``, ``zero_modes_a_plus_b`` and
+    ``zero_modes_a_minus_b`` (eigenvalues within 1e-4 Eh of zero, set to
+    zero), ``max_abs_zero_mode``, ``zero_mode_overlap`` (None unless both
+    matrices have some), ``stable``) and ``certificate`` (capability
     ``"rpax"``). Dense (no*nv)^2 channels under the global memory pool.
     """
     ...

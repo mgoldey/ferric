@@ -110,6 +110,14 @@ def test_rpax_second_order_is_pyscf_ump2_and_collapses_on_a_closed_shell():
     assert names == ["spin-conserving-exchange", "spin-flip-exchange"], names
     assert abs(r["total_energy"] - r["uhf_energy"] - r["e_corr"]) < 1e-14
     assert r["certificate"]["capability"] == "rpax"
+    # The spin rotation of a UHF is a zero mode of both matrices of the flip
+    # channel, and the pi hole of OH one of A + B alone in this basis.
+    keep, flip = r["channels"]
+    assert (keep["zero_modes_a_minus_b"], keep["zero_modes_a_plus_b"]) == (0, 1)
+    assert keep["zero_mode_overlap"] is None
+    assert (flip["zero_modes_a_minus_b"], flip["zero_modes_a_plus_b"]) == (1, 1)
+    assert abs(flip["zero_mode_overlap"] - 0.9909) < 1e-3
+    assert 0.0 < flip["max_abs_zero_mode"] < 1e-4
 
     # A closed shell through the open-shell entry is the closed-shell RPAx.
     water, obs, aux = (

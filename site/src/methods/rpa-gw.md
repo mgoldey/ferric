@@ -261,10 +261,14 @@ instability) is reported as unavailable with that reason, not as a number.
 dRPA and SOSEX share one channel with A − B = Δ and A + B = Δ + 2K, so they
 are real whenever the orbital gaps are positive. Eigenvalues within 1e-4 Eh
 of zero are zero modes of a symmetry-broken reference (the spin rotation of
-an open-shell UHF, a rotation among degenerate open-shell orbitals); the
-amplitudes are then the Ω → 0 limit, the result carries a note, and RPAx-I's
-coupling-constant integrand is singular at α = 1, so compare
-`coupling_points`.
+an open-shell UHF, a rotation among degenerate open-shell orbitals). They
+are set to exactly zero in both matrices, so fitting error and SCF noise do not
+decide whether a radical runs; the result carries their number, size and
+overlap and a note. RPAx-I's coupling-constant integrand is singular at α = 1
+there, so compare `coupling_points`. Where A − B and A + B have a zero mode
+together, its amplitude depends on how the zero is reached (47 mEh in SO2 for
+OH/STO-3G): SO2 is refused when the singlet or spin-conserving channel has one,
+SO1 when the triplet has. The energies of RPAx and RPAx-II do not depend on it.
 
 **What is validated.** dRPA equals PySCF's plasmon value on water/6-31G
 (both frozen-core settings) to 3e-10 Eh and the in-crate plasmon formula to
