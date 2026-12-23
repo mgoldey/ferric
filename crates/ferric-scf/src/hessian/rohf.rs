@@ -138,8 +138,8 @@
 //! tolerance; the unsymmetrised asymmetry is reported as in RHF/UHF.
 
 use super::{
-    add_extra_first_order, extra_charges, first_order_ao, fitted_coulomb, hessian_band_bytes,
-    max_abs, open_shell_two_electron, parts_from_terms, pcg, rank_local, rohf_occupied_factors,
+    add_extra_first_order, extra_charges, first_order_ao, fitted_coulomb, max_abs,
+    open_shell_two_electron, parts_from_terms, pcg, rank_local, rohf_occupied_factors,
     rohf_support::{rohf_skeleton_parts, rohf_skeleton_without_two_electron},
     uhf_occupations, uhf_spin_densities_for, FirstOrderAo, Fock1Budget, FockSpec,
     OpenShellDensities, Reference, ResponseTerm, RhfHessianParts, TwoElectronBuilder,
@@ -822,7 +822,7 @@ pub fn rohf_hessian_parts_df_mutated(
         Ok((mapped, skel, fitted, g))
     })?;
     let rohf = mapped.as_ref().unwrap_or(rohf);
-    let mut g = g.with_band_bytes(hessian_band_bytes(config));
+    let mut g = g.with_run_budget(config);
     let mut fitted_first = None;
     if let Some(f) = fitted {
         skel.two_electron = f.two_electron;

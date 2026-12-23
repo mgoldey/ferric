@@ -291,13 +291,44 @@ const CPHF_BLOCK_PLANE: &str = "SCF Hessian CPHF lockstep block";
 /// 14 KB partials).
 const SKELETON_BAND_BYTES: usize = 64 << 20;
 
-/// Bytes of one band of reduction partials of this run's Hessian walks and
-/// CPHF block: the run's memory budget (`config`, then env, then auto) through
-/// [`crate::reduce::resolve_band_bytes`].
+/// Bytes of one band of reduction partials of this run's Hessian walks: the
+/// run's memory budget (`config`, then env, then auto) through
+/// [`crate::reduce::resolve_band_bytes`]. It moves no bit.
 fn hessian_band_bytes(config: &RhfConfig) -> usize {
     crate::reduce::resolve_band_bytes(crate::rhf::resolve_three_index_budget(
         config.three_index_budget_bytes,
     ))
+}
+
+/// What sizes the CPHF lockstep block ([`cphf_block`]), whose width moves
+/// rounding.
+#[derive(Clone, Copy)]
+struct BlockBudget {
+    /// The block's bytes: the set budget, or the nominal one without any,
+    /// through [`crate::reduce::resolve_band_bytes`]. Never live memory.
+    full: usize,
+    /// What a run without a set budget has free, for a process without a
+    /// memory pool; the pool's own figure replaces it.
+    room: Option<usize>,
+}
+
+impl BlockBudget {
+    /// The run's: [`RhfConfig::three_index_budget_bytes`] (0: unset).
+    fn of_run(config_bytes: usize) -> Self {
+        use ferric_core::memory::{budget_left_now, resolve_numeric_budget};
+        let set = crate::rhf::set_three_index_budget(config_bytes);
+        Self::new(resolve_numeric_budget(set), || budget_left_now(set))
+    }
+
+    /// From the numeric budget; `live` is read only when nothing is set. Half
+    /// of it is the block's: the pass forms its partial sums beside the block.
+    fn new(numeric: ferric_core::memory::BudgetResolution, live: impl FnOnce() -> usize) -> Self {
+        let unset = numeric.source == ferric_core::memory::BudgetSource::Nominal;
+        Self {
+            full: crate::reduce::resolve_band_bytes(numeric.bytes),
+            room: unset.then(|| live() / 2),
+        }
+    }
 }
 
 /// `step`, rank-local steps of an analytic Hessian that sit before one of
@@ -465,7 +496,6 @@ fn rhf_hessian_parts_with(
     // Opt-in stage timing (`FERRIC_TIMING=1`), whole calls only.
     let mut phases = PhaseAccumulator::new().report_on_drop("RHF Hessian");
     let nocc = (mol.nelec() / 2) as usize;
-    let band_bytes = hessian_band_bytes(config);
     let nuclear = nuclear_term(mol, config);
     // Everything up to the CPHF's first collective is this rank's alone.
     let (one_electron, overlap, two_electron, first, _cphf_charge, df_k, g) =
@@ -482,7 +512,7 @@ fn rhf_hessian_parts_with(
     let t = phases.begin("CPHF");
     let df_j = fitted_coulomb(ctx, mol, prep, rhf)?;
     let g = g
-        .with_band_bytes(band_bytes)
+        .with_run_budget(config)
         .fitted(df_j, df_k, rik_mutants.cphf_swap_jk);
     let resp = cpks_response_with(&g, rhf, nocc, first)?;
     phases.stop(t);
@@ -2912,10 +2942,12 @@ struct TwoElectronBuilder<'a> {
     /// `FERRIC_TIMING` phase totals of the `G` builds (exact J/K, fitted J,
     /// fitted K, XC kernel); inert when timing is off.
     phases: std::cell::RefCell<ferric_core::timing::PhaseAccumulator>,
-    /// Band bytes of the exact J/K reductions and of the CPHF lockstep block
-    /// ([`cphf_block`]): the run's ([`hessian_band_bytes`]) when the driver
-    /// sets it, else the env/auto budget's.
+    /// Band bytes of the exact J/K reductions: the run's
+    /// ([`hessian_band_bytes`]) when the driver sets it, else the env/auto
+    /// budget's.
     band_bytes: usize,
+    /// What sizes the CPHF lockstep block.
+    block: BlockBudget,
 }
 
 /// The factored form `D_k = X_k C_oᵀ + C_o X_kᵀ` of a block of RHF/RKS
@@ -2996,13 +3028,15 @@ impl<'a> TwoElectronBuilder<'a> {
             uks_xc_mo: None,
             phases: Default::default(),
             band_bytes: crate::reduce::default_band_bytes(),
+            block: BlockBudget::of_run(0),
         })
     }
 
-    /// Size the exact J/K reduction bands and the CPHF lockstep block from
-    /// `band_bytes` (the run's, [`hessian_band_bytes`]).
-    fn with_band_bytes(mut self, band_bytes: usize) -> Self {
-        self.band_bytes = band_bytes;
+    /// Size the exact J/K reduction bands and the CPHF lockstep block from the
+    /// budget of the run `config`.
+    fn with_run_budget(mut self, config: &RhfConfig) -> Self {
+        self.band_bytes = hessian_band_bytes(config);
+        self.block = BlockBudget::of_run(config.three_index_budget_bytes);
         self
     }
 
@@ -3796,11 +3830,10 @@ struct CphfSolution {
 /// [`solve_ucphf_block`] and its pool charge. One block J/K pass returns
 /// `per_coord` `nbf × nbf` matrices per coordinate and accumulates them in a
 /// stack of the same size, so a coordinate costs `2·per_coord·nbf²` doubles:
-/// the block holds as many as fit `band_bytes` (the run's budget through
-/// [`crate::reduce::resolve_band_bytes`], formerly a fixed 32 MiB that cut the
-/// block to 2 coordinates at 1000 basis functions), never more than the
-/// `ncoord` coordinates there are, narrowed to what the pool has free and at
-/// least one, which is reserved outright (a pool that cannot hold one refuses
+/// the block holds as many as fit [`BlockBudget::full`] (the set or nominal
+/// budget, so not live memory), never more than the `ncoord` coordinates there
+/// are. As a last resort it is narrowed to what the pool has free (without a
+/// pool, to [`BlockBudget::room`]), to at least one, which is reserved outright (a pool that cannot hold one refuses
 /// by name). A collapse to one of a wider budget width is reported through
 /// [`ferric_core::memory::warn_width_collapsed`]. Never reads the thread count.
 /// Each coordinate runs the same PCG recurrence at any width; the exact J/K
@@ -3823,7 +3856,7 @@ fn cphf_block(
     nbf: usize,
     per_coord: usize,
     ncoord: usize,
-    band_bytes: usize,
+    budget: BlockBudget,
 ) -> Result<(usize, ferric_core::memory::pool::Reservation), FerricError> {
     use crate::rank_agree::{agree_ok, agree_plan, fault_point, stage::CPHF_BLOCK};
     use ferric_core::memory::pool;
@@ -3831,8 +3864,8 @@ fn cphf_block(
     let fits = |bytes: usize| (bytes / unit).clamp(1, ncoord.max(1));
     let full = CPHF_BLOCK_PIN
         .with(std::cell::Cell::get)
-        .map_or_else(|| fits(band_bytes), |w| w.clamp(1, ncoord.max(1)));
-    let free = pool::global_available_bytes();
+        .map_or_else(|| fits(budget.full), |w| w.clamp(1, ncoord.max(1)));
+    let free = pool::global_available_bytes().or(budget.room);
     let mine = free.map_or(full, |a| full.min(a / unit).max(1));
     // The narrowest rank's width (exact in f64: at most the coordinate count).
     let want = ctx.all_reduce_extremes(mine as f64).1 as usize;
@@ -3915,7 +3948,7 @@ fn solve_cphf_block(
     h1: &[Array2<f64>],
     s1: &[Array2<f64>],
 ) -> Result<Vec<CphfSolution>, FerricError> {
-    let (block, _block_charge) = cphf_block(g.ctx, frame.c.nrows(), 2, h1.len(), g.band_bytes)?;
+    let (block, _block_charge) = cphf_block(g.ctx, frame.c.nrows(), 2, h1.len(), g.block)?;
     solve_cphf_blocks_of(g, frame, h1, s1, block)
 }
 
@@ -4034,8 +4067,7 @@ fn solve_ucphf_block(
             FerricError::Convergence("failure forced by fail_ucphf_for_test".into()),
         ));
     }
-    let (block, _block_charge) =
-        cphf_block(g.ctx, frames[0].c.nrows(), 3, h1[0].len(), g.band_bytes)?;
+    let (block, _block_charge) = cphf_block(g.ctx, frames[0].c.nrows(), 3, h1[0].len(), g.block)?;
     solve_ucphf_blocks_of(g, frames, h1, s1, block)
 }
 
@@ -4770,8 +4802,25 @@ pub fn cphf_block_width_for_test(
     band_bytes: usize,
 ) -> (Result<usize, FerricError>, &'static str) {
     let one = ParallelContext::for_rank(0, 1);
-    let width = cphf_block(&one, nbf, per_coord, ncoord, band_bytes).map(|(w, _)| w);
+    let budget = BlockBudget {
+        full: band_bytes,
+        room: None,
+    };
+    let width = cphf_block(&one, nbf, per_coord, ncoord, budget).map(|(w, _)| w);
     (width, CPHF_BLOCK_PLANE)
+}
+
+/// The width [`cphf_block`] admits on one rank under the numeric budget
+/// `numeric` when the run has `live` bytes free. Test hook.
+#[doc(hidden)]
+pub fn cphf_block_width_at_free_memory_for_test(
+    (nbf, per_coord, ncoord): (usize, usize, usize),
+    numeric: ferric_core::memory::BudgetResolution,
+    live: usize,
+) -> Result<usize, FerricError> {
+    let one = ParallelContext::for_rank(0, 1);
+    let budget = BlockBudget::new(numeric, || live);
+    cphf_block(&one, nbf, per_coord, ncoord, budget).map(|(w, _)| w)
 }
 
 #[cfg(test)]

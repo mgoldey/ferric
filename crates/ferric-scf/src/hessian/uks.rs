@@ -401,7 +401,7 @@ pub fn uks_hessian_parts_with(
         Ok((one_electron, overlap, fitted, kernel, g))
     })?;
     let g = g
-        .with_band_bytes(hessian_band_bytes(config))
+        .with_run_budget(config)
         .fitted(
             fitted_coulomb(ctx, mol, prep, uks)?,
             fitted.df_k.take(),

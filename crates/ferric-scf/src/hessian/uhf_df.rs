@@ -99,7 +99,7 @@ pub(super) fn uhf_hessian_parts_with(
     let t = phases.begin("coupled UHF CPHF");
     let df_j = fitted_coulomb(ctx, mol, prep, uhf)?;
     let g = g
-        .with_band_bytes(hessian_band_bytes(config))
+        .with_run_budget(config)
         .fitted(df_j, fitted.df_k.take(), false)
         .with_uhf_mutants(*uhf_mutants);
     let resp = ucphf_response_with(&g, uhf, nocc, fitted.first)?;
