@@ -54,10 +54,7 @@ fn run(route: impl Into<RpaGradientRoute>) -> Result<Vec<u64>, FerricError> {
 #[test]
 fn the_reference_runs_on_the_settings_handed_over() {
     let default = RhfConfig::gradient_reference(None).for_geometry_task();
-    let two = RhfConfig {
-        max_iter: 2,
-        ..default.clone()
-    };
+    let two = default.clone().with_max_iter(2);
     for method in METHODS {
         let on = |c: &RhfConfig| RpaGradientRoute::from(method).with_reference(c).unwrap();
         assert_eq!(run(method).unwrap(), run(on(&default)).unwrap());

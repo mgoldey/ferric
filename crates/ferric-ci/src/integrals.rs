@@ -185,7 +185,7 @@ pub(crate) fn transform_eri_mixed(
     ao: &mut Panels<'_>,
     c: [ArrayView2<'_, f64>; 4],
 ) -> Result<Vec<f64>, FerricError> {
-    let nbas = check_mixed(ao, &c)?;
+    let nbas = check_mixed(ao, &c.map(|ck| ck.nrows()))?;
     let mut sum = MoSum::new(c[0].ncols(), c[1].ncols() * c[2].ncols() * c[3].ncols());
     ao.for_each_panel(|mu0, v| {
         let w = v.nrows();
@@ -255,7 +255,9 @@ pub(crate) fn transform_ppaa_papa(
 ) -> Result<(Vec<f64>, Vec<f64>), FerricError> {
     use crate::granularity::{self, Region};
     use rayon::prelude::*;
-    let nbas = check_mixed(ao, &[c, ca])?;
+    let nbas = check_mixed(ao, &[c.nrows(), ca.nrows()])?;
+    // Views of one lifetime, so that they can share an array.
+    let (c, ca) = (c.view(), ca.view());
     let (n, na) = (c.ncols(), ca.ncols());
     let mut ppaa = MoSum::new(n, n * na * na);
     let mut pqua = MoSum::new(n, n * na * na);
@@ -307,9 +309,9 @@ pub(crate) fn transform_ppaa_papa(
 }
 
 /// The basis size of the AO tensor `ao`, checked against the rows of `c`.
-fn check_mixed(ao: &Panels<'_>, c: &[ArrayView2<'_, f64>]) -> Result<usize, FerricError> {
+fn check_mixed(ao: &Panels<'_>, c_rows: &[usize]) -> Result<usize, FerricError> {
     let nbas = ao.rows();
-    if ao.cols() != nbas.pow(3) || c.iter().any(|ck| ck.nrows() != nbas) {
+    if ao.cols() != nbas.pow(3) || c_rows.iter().any(|&rows| rows != nbas) {
         return Err(FerricError::General(format!(
             "CAS transform: an AO tensor of {nbas} x {} f64 or a C block row count is \
              inconsistent with nbas {nbas}",
