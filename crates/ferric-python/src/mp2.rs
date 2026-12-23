@@ -348,7 +348,7 @@ pub(crate) fn rimp2_energies(
     };
     acc.stop(tok);
     let tok = acc.begin("MP2-F12 correction");
-    let f12_result = match f12 {
+    let f12_result = match &f12 {
         Some((req, cfg)) => {
             let nocc = (mol.nelec() / 2) as usize;
             Some(ferric_mp2::f12_mp2::mp2_f12_correction(
@@ -358,7 +358,7 @@ pub(crate) fn rimp2_energies(
                 scf.mos_r(),
                 scf.eps_r(),
                 nocc,
-                &cfg,
+                cfg,
             )?)
         }
         None => None,
@@ -397,8 +397,8 @@ pub(crate) fn rimp2_energies(
         basis_set,
         auxbasis,
     );
-    let certificate = match (&f12_result, f12) {
-        (Some(r), Some(req)) => certificate
+    let certificate = match (&f12_result, &f12) {
+        (Some(r), Some((req, _))) => certificate
             .with_approximation(
                 "f12",
                 format!(
