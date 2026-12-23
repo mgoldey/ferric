@@ -15,6 +15,20 @@ the files only.
 
 ### Changed
 
+- **MPI: a set memory budget is per rank in RI-MP2 too.** Distributed RI-MP2
+  divided the budget among the ranks of a node once more: with a set budget each
+  rank planned with the figure divided by the ranks, with an automatic one with
+  the node's memory divided twice. Each rank now uses up to the full set figure
+  (`[memory] budget_gb`, `FERRIC_MEM_BUDGET_GB`), as every other method does. If
+  you set a total for the node, divide it by the ranks per node. The CLI under
+  `mpirun` now also prints the warning that the ranks' set budgets exceed the
+  node's memory; it was skipped there.
+- **The automatic memory budget in a memory-limited cgroup counts more of the
+  page cache as free.** Besides the inactive file cache, half of the active cache
+  that no process has mapped and half of the reclaimable slab now count as room,
+  so a budget no longer falls to a fraction of the free memory because files were
+  read before. It stays within 0.8 of the kernel's `MemAvailable`. A set budget
+  (`memory_budget_gb`, `[memory] budget_gb`, `FERRIC_MEM_BUDGET_GB`) is unchanged.
 - **A scratch disk that fills up or fails stops the run.** Writing the cached
   pages back to disk ignored its errors, so a full disk could go unnoticed until
   the data was read. The error now names the tensor. In Python,
@@ -516,6 +530,18 @@ the files only.
 
 ### Fixed
 
+- **Open-shell RPAx no longer refuses radicals because of fitting error or SCF
+  noise.** `A - B` and `A + B` of a UHF reference both have zero modes (the spin
+  rotation of every radical, the pi hole of OH), and the run was refused or not
+  by the sign of a 1e-5 Eh error in them. Eigenvalues within 1e-4 Eh of zero are
+  now set to exactly zero in both matrices; the run prints, and the results
+  carry, how many, how large and their overlap. OH/STO-3G and NH2/cc-pVDZ with
+  cc-pvdz-ri now run. Energies that existed before move by at most 0.3 uEh. An
+  eigenvalue below -1e-4 Eh is still refused as an instability.
+- **SO2 and SO1 are refused where they have no unique value.** When `A - B` and
+  `A + B` of the channel they use share a zero mode, its amplitude depends on how
+  the zero is reached: SO2 of OH/STO-3G spans 47 mEh. The refusal says so. dRPA,
+  SOSEX, RPAx, RPAx-I, RPAx-II and RPAX2 are not affected.
 - **A failed write of a scratch file stops the run.** An error while the
   written pages of a disk-backed tensor went to disk (a full disk, an I/O
   error) was ignored, and the lost rows then read back as zeros, so the run

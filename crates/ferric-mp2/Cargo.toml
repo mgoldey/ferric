@@ -57,6 +57,10 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 ferric-d3 = { path = "../ferric-d3" }
 
+[target.'cfg(unix)'.dev-dependencies]
+# A file size limit makes a scratch write fail (opmp3_closed_shell).
+libc = "0.2"
+
 # Timing harness for the MPI integral-direct LMP2 (run instructions in its
 # module doc). The binary has no non-MPI mode, so it is only built with `mpi`.
 [[example]]

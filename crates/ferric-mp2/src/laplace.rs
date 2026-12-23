@@ -2419,6 +2419,32 @@ mod tests {
         }
     }
 
+    /// The deviations from the dense energy at growing cutoffs: never larger
+    /// than the one before, those below the rounding `floor` counting as
+    /// equal, and the first above the floor and above the last (a cutoff that
+    /// masks nothing proves nothing).
+    fn check_cutoff_sweep(devs: &[f64], floor: f64) -> Result<(), String> {
+        // Monotone above the floor: a larger domain can only ADD terms back.
+        if let Some(w) = devs
+            .windows(2)
+            .find(|w| w[1].max(floor) > w[0].max(floor) * 1.001)
+        {
+            return Err(format!(
+                "sparse must approach dense as the cutoff grows, got {:.3e} after {:.3e} \
+                 (rounding floor {floor:.1e})",
+                w[1], w[0]
+            ));
+        }
+        let (first, last) = (devs[0], devs[devs.len() - 1]);
+        if first <= last.max(floor) {
+            return Err(format!(
+                "the smallest cutoff must be a genuine restriction: {first:.3e} against \
+                 {last:.3e} at the largest (rounding floor {floor:.1e})"
+            ));
+        }
+        Ok(())
+    }
+
     /// The sparse AO path converges to the exact AO path as the domain radius
     /// grows, and reproduces it EXACTLY once the cutoff spans the molecule.
     ///
@@ -2481,20 +2507,28 @@ mod tests {
             );
         }
 
-        // Rounding floor: |d| is the difference of two energies, and each one
-        // is a sum over the quadrature points whose additions round by up to
-        // eps |E|. Once a cutoff reaches the whole molecule, only this is left,
-        // and which of two such cutoffs gives the smaller |d| means nothing.
-        let floor = 2.0 * cfg.n_quad as f64 * f64::EPSILON * dense.abs();
+        // Rounding floor: |d| is the difference of two energies, each the sum
+        // of N = n_quad naux² terms w J_PQ² of one sign, so their sizes add up
+        // to |E|. N roundings of relative size eps with no preferred sign move
+        // the sum by about sqrt(N) eps |E| (the worst case is N eps |E|). Once
+        // a cutoff reaches the whole molecule only this is left, and which of
+        // two such cutoffs gives the smaller |d| means nothing.
+        let terms = (cfg.n_quad * dfbs.nbasis() * dfbs.nbasis()) as f64;
+        let floor = 2.0 * terms.sqrt() * f64::EPSILON * dense.abs();
+        eprintln!("  rounding floor {floor:.1e} Ha");
+        check_cutoff_sweep(&devs, floor).unwrap();
 
-        // Monotone above the floor: a larger domain can only ADD terms back.
-        for w in devs.windows(2) {
-            assert!(
-                w[1].max(floor) <= w[0].max(floor) * 1.001,
-                "sparse must approach dense as the cutoff grows, got {devs:?} \
-                 (rounding floor {floor:.1e})"
-            );
-        }
+        // The check has teeth: a build that ignores the cutoff (every radius
+        // gives the energy of one that spans the molecule) fails it, and so
+        // does an error that grows with the cutoff by 1e-12 Ha a step.
+        let ignored = (sos(SosFormulation::AoSparse(1.0e6)) - dense).abs();
+        check_cutoff_sweep(&[ignored; 4], floor).unwrap_err();
+        let growing: Vec<f64> = (0..)
+            .zip(&devs)
+            .map(|(k, d)| d + 1e-12 * k as f64)
+            .collect();
+        check_cutoff_sweep(&growing, floor).unwrap_err();
+
         // A cutoff spanning the molecule is a vacuous mask => exact.
         assert!(
             devs[3] < 1e-10,
@@ -2514,19 +2548,6 @@ mod tests {
              here means the canonical/localized index mismatch is BACK",
             devs[0],
             100.0 * devs[0] / dense.abs()
-        );
-
-        // TEETH: the sweep must still contain a radius that genuinely masks
-        // something, or "near-exact everywhere" would be trivially true and
-        // this test would prove nothing. r=4 must be a real restriction, i.e.
-        // strictly worse than the vacuous r=12.
-        assert!(
-            devs[0] > devs[3].max(floor),
-            "r=4 must be a GENUINE restriction (worse than the vacuous r=12): \
-             {:.3e} vs {:.3e} — if these are equal the mask is doing nothing \
-             and the test is vacuous",
-            devs[0],
-            devs[3]
         );
     }
 

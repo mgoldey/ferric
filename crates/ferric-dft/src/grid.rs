@@ -553,9 +553,9 @@ fn flat_quadrature_points(mol: &Molecule, cfg: &AtomicGridConfig) -> Vec<(usize,
 /// meta-GGA (τ-dependent, [`FunctionalFamily::MetaGga`]) component, else
 /// `None` (the caller's usual default, [`AtomicGridConfig::production`]).
 ///
-/// The reference SCF and the f_xc kernel share it. On the production
-/// 75 x 110 grid the r2SCAN roots of water sit up to 2.1e-3 eV from a flat
-/// 150 x 590 grid; on this one, 9.2e-5 eV (6-31G) and 5.5e-6 eV (aug-cc-pVDZ).
+/// The reference SCF and the f_xc kernel share it. On the production grid the
+/// r2SCAN roots of water sit up to 1.4e-3 eV from a flat 200 x 974 grid; on this
+/// one, 7.8e-5 eV (6-31G) and 1.0e-5 eV (aug-cc-pVDZ).
 /// `None` for HF (`xc = None`), any non-meta-GGA functional, and a name that
 /// does not resolve (the TDDFT driver refuses that itself).
 ///

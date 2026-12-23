@@ -9431,8 +9431,8 @@ def run_tddft(
     meta-GGA (SCAN, r2SCAN, TPSS, or a hybrid such as TPSSh, M06-2X) runs
     on 150x434 nwchem-radial (default
     weight cut), every other functional on the production 75x302
-    nwchem-radial grid. On 75x110, r2SCAN water roots sit up to 2.1e-3 eV
-    from a flat 150x590 grid; on 150x434, within 1e-4 eV. Any grid_* kwarg
+    nwchem-radial grid. There r2SCAN water roots sit up to 1.4e-3 eV
+    from a flat 200x974 grid; on 150x434, within 1e-4 eV. Any grid_* kwarg
     replaces that default. With functional=None a grid_* kwarg is a
     ValueError. TddftResult.grid reports the grid used.
 
@@ -9660,7 +9660,9 @@ def run_drpa_distributed(
     it is the serial energy.
 
     Each rank keeps its rows in memory, on scratch disk or recomputes them, as
-    its share of ``memory_budget_gb`` (per node) allows. The response matrix of
+    ``memory_budget_gb`` allows: it is per rank, so ``N`` ranks on one node may
+    use ``N`` times as much. Unset, each rank takes its share of the node's free
+    memory. The response matrix of
     a frequency is factored by one rank, which needs ``16 naux**2`` bytes
     whatever the number of ranks. An error on one rank is raised on every rank.
 
@@ -9733,7 +9735,10 @@ def run_rpax(
     unstable, never NaN), ``rhf_energy``, ``second_order`` (equal to RI-MP2),
     ``mp2``, ``route`` (``"ri"`` or ``"exact"``), ``stable``, ``channels`` (``channel``, ``weight``, ``plasmon``,
     ``second_order``, ``min_omega_sq``, ``min_eig_a_plus_b``,
-    ``min_eig_a_minus_b``, ``stable``) and ``certificate`` (capability
+    ``min_eig_a_minus_b``, ``zero_modes_a_plus_b`` and
+    ``zero_modes_a_minus_b`` (eigenvalues within 1e-4 Eh of zero, set to
+    zero), ``max_abs_zero_mode``, ``zero_mode_overlap`` (None unless both
+    matrices have some), ``stable``) and ``certificate`` (capability
     ``"rpax"``). Dense (no*nv)^2 channels under the global memory pool.
     """
     ...

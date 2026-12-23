@@ -359,6 +359,7 @@ pub fn save(
             if let Some(state) = ck.final_state.as_mut() {
                 state.eri_route = config.eri_route.get();
                 state.k_builder_route = config.k_builder_route.get();
+                state.run_choices = ferric_core::memory::choices::snapshot();
             }
             ck.write(Path::new(path))
         })

@@ -4,10 +4,10 @@
 //! Such a method holds the dressed factors `B_oo`, `B_ov` and reads `B_vv`,
 //! the first-order amplitudes `T1` and, when it needs it whole, the residual
 //! `R` through [`ferric_tensors::store`]. It describes itself with
-//! [`ThirdOrderJob`]: its extents, its memory plan at given widths, and what
-//! those widths read from disk. [`third_order_widths`] then picks every width
+//! [`ThirdOrderJob`](crate::third_order::ThirdOrderJob): its extents, its memory plan at given widths, and what
+//! those widths read from disk. [`third_order_widths`](crate::third_order::third_order_widths) then picks every width
 //! from the shape and the budget alone (never the tier or the thread count),
-//! and [`decide_third_order`] places the stores.
+//! and [`decide_third_order`](crate::third_order::decide_third_order) places the stores.
 
 use crate::panel_contract::AoRows;
 use crate::rimp2::MO_STREAM_CHUNK;
@@ -405,7 +405,7 @@ impl<J: ThirdOrderJob> Room<'_, J> {
 ///
 /// 2 to 4 are first tried with panels of at least one summation block
 /// ([`GEMM_K_BLOCK`]), whose bits do not follow the budget; 4 only while that
-/// leaves pp blocks of [`PP_ROWS_FOR_WHOLE_BLOCKS`] pairs.
+/// leaves pp blocks of `PP_ROWS_FOR_WHOLE_BLOCKS` pairs.
 ///
 /// Then the widths that one stage alone holds take what is left. If none of
 /// them fits, the same with the ring block ([`Widths::k_block`]) halved until
@@ -713,7 +713,7 @@ mod tests {
             return;
         }
         use ferric_core::memory::{choices, pool, NOMINAL_BUDGET_BYTES};
-        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let _slot = ferric_testkit::pool::UnsetBudget::acquire();
         let job = crate::opmp3_closed_shell::w_job(crate::opmp3_closed_shell::CsOpmp3Shape {
             no: 5,
             nv: 20,
@@ -785,6 +785,44 @@ mod tests {
         );
         // The live widths there are other ones: reading them would show.
         assert_ne!(third_order_widths(&job, 18_000_000_000).pp_rows, w.pp_rows);
+    }
+
+    /// Free memory moves a width only as the last resort: while it holds the
+    /// numeric budget's sums on some tier the run is not recorded as changed;
+    /// 4 GB hold them on none, so the widths are those of 4 GB, recorded as
+    /// changed by live memory.
+    #[test]
+    fn widths_that_free_memory_cuts_are_recorded_as_changed() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::{choices, pool};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let job = crate::opmp3_closed_shell::w_job(S22_7);
+        let numeric = BudgetResolution {
+            bytes: 24_000_000_000,
+            source: BudgetSource::Nominal,
+        };
+        let auto = (StoragePolicy::Auto, None);
+        let at = |live: usize| {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(live));
+            let run = placed_widths(&job, "test", numeric, live, auto).expect("runs");
+            let site = choices::snapshot()
+                .into_iter()
+                .find(|c| c.site == "third-order-widths")
+                .expect("recorded");
+            pool::clear_global();
+            assert!(run.plan.peak_bytes() <= live);
+            (run.widths, site)
+        };
+        let (kept, site) = at(18_000_000_000);
+        assert_eq!(kept.not_whole(job.extents()), None);
+        assert_eq!(site.changed, None);
+        let live = 4_000_000_000;
+        let (cut, site) = at(live);
+        assert!(cut.not_whole(job.extents()).is_some(), "vacuous: {cut:?}");
+        assert_eq!(cut, third_order_widths(&job, live));
+        assert!(site.changed.is_some(), "{site:?}");
     }
 
     /// Fifteen occupied orbitals are one ring block. A budget that holds no plan

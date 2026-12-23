@@ -1,5 +1,5 @@
-//! Dressed RI factors as [`Panels`] (in memory, on disk, or recomputed),
-//! from AO rows that are dense or integral-direct ([`AoRows`]).
+//! Dressed RI factors as [`Panels`](ferric_tensors::store::Panels) (in memory, on disk, or recomputed),
+//! from AO rows that are dense or integral-direct ([`AoRows`](crate::panel_contract::AoRows)).
 //!
 //! A method supplies shapes and coefficients and gets every access path of
 //! [`ferric_tensors::store`] with the same arithmetic. The contractions that
@@ -169,7 +169,7 @@ pub fn dressed_factor_panels<'a>(
 /// k-blocked in the global `MO_STREAM_CHUNK` chunks, so neither the AO
 /// blocking (dense or direct), nor `build_rows`, nor the tier ever changes a
 /// bit: every panel of whole auxiliary blocks ([`ferric_tensors::grid`]) has
-/// the rows of [`crate::mo_transform::DressedRi`]. A panel narrower than a
+/// the same rows. A panel narrower than a
 /// block cuts its GEMMs, which may move the last bits. A recomputed panel re-runs the
 /// integrals (when `ao` is direct) and the transform of every aux row, so it
 /// is the last resort. Holds one chunk of MO rows and the rows being built
@@ -186,7 +186,7 @@ pub fn dressed_factor_panels_built<'a>(
     let naux = m.borrow().nrows();
     let cols = left.ncols() * right.ncols();
     let r = placed(naux, cols, r);
-    let dress = DressRows::of(m.borrow());
+    let dress = DressRows::in_aux_panels(m.borrow());
     let zeros = move |n: usize| -> Array2<f64> { zeros_huge_paged((n, cols)) };
     if r.tier == Tier::Recompute {
         return Panels::build(naux, cols, what, &r, move |p0, mut out| {

@@ -786,7 +786,7 @@ mod tests {
             return;
         }
         use ferric_core::memory::{choices, pool, BudgetSource};
-        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let _slot = ferric_testkit::pool::UnsetBudget::acquire();
         const SET: usize = 5_500_000;
         const HELD: usize = 3_000_000;
         let at = |set: Option<usize>, held: usize| {

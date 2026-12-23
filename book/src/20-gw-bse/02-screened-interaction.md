@@ -198,14 +198,21 @@ For fixed $p$, collect $B^\xi_{pq}$ into a matrix $V$ of shape
 $N_{\rm pdep}\times n_{\rm act}$. Then all $q$ at one node come from one
 GEMM, $\tilde W_d(iu_k)\,V$, followed by a column-wise dot product with $V$.
 The code puts the $V$ of several states $p$ side by side, so one GEMM serves
-them all. This is the loop of `ferric-gw/src/sigma.rs::screened_elements_rows`:
+them all. This is the loop of `ferric-gw/src/sigma.rs::screened_rows_by`, which
+`screened_elements_rows` calls once the memory of a batch is reserved:
 
-<!-- excerpt: ferric-gw/src/sigma.rs::screened_elements_rows -->
+<!-- excerpt: ferric-gw/src/sigma.rs::screened_rows_by -->
 ```rust
 for (k, wt) in w_tilde.iter().enumerate() {
     // wv = W_k V, shape (m_modes, ncols), ncols = states in the batch * n_act
     ferric_core::linalg::par_gemm_into(1.0, &wt.view(), &v.view(), 0.0, wv.view_mut());
-    let col = (&v * &wv).sum_axis(ndarray::Axis(0)); // (ncols,)
+    col.fill(0.0); // (ncols,)
+    for (v, wv) in v.rows().into_iter().zip(wv.rows()) {
+        ndarray::Zip::from(&mut col)
+            .and(v)
+            .and(wv)
+            .for_each(|c, &a, &b| *c += a * b); // one mode xi, all columns
+    }
     w.column_mut(k).assign(&col);
 }
 ```

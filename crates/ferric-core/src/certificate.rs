@@ -542,6 +542,9 @@ impl Certificate {
             }
             if c.changed.is_some() {
                 self.push_warning(format!("{}: {detail}", c.site));
+            } else if c.fitted.is_some() {
+                let effect = crate::memory::choices::MORE_MEMORY;
+                self.push_warning(format!("{}: {detail}. {effect}", c.site));
             }
             self = self.with_route(c.site, detail);
         }

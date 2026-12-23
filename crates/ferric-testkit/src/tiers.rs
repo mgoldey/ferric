@@ -190,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "changed bits")]
+    #[should_panic(expected = "storage Disk changed 1 of 1 numbers")]
     fn a_tier_that_changes_one_bit_fails() {
         assert_tiers_agree("toy", &[("toy", Tier::Recompute)], || family(false, 1e-13));
     }

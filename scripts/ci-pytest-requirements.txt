@@ -1,14 +1,15 @@
 # What the Python suite needs beside the ferric wheel, on every system that
 # runs it (ci.yml, platform-tests.yml).
-numpy
-scipy
-h5py
-sympy
-matplotlib
+# Pinned, so that a new release cannot turn a pull request red: the numerical
+# packages to the versions of uv.lock, the reference codes below to their own.
+numpy==2.4.4
+scipy==1.17.1
+h5py==3.16.0
+sympy==1.14.0
+matplotlib==3.11.0
 pytest>=9.1.1
 # Optional packages: a test that needs one skips without it, and until ci.yml's
 # python-shard no job installed them (ASE excepted, in the nightly coverage job).
-# Pinned, so that a release of a reference code cannot turn a pull request red.
 # Not here: pymbd, which needs libmbd built from source; ferric-rpa's
 # validation_mbd_rsscs.rs compares with its committed numbers.
 ase==3.30.0; sys_platform == "linux"

@@ -7,7 +7,7 @@
 //! spin-blocked reference two. Two sources give the same integrals:
 //!
 //! - **RI**: `(pq|rs) = Σ_P B^P_pq B^P_rs` with `B = L⁻¹ (P|pq)`: `B_oo` and
-//!   `B_ov` in memory, `B_vv` as [`Panels`] of aux rows (in memory, on disk,
+//!   `B_ov` in memory, `B_vv` as [`Panels`](ferric_tensors::store::Panels) of aux rows (in memory, on disk,
 //!   or recomputed from the AO integrals on every read).
 //! - **Exact**: the AO tensor as a store ([`crate::ao_eri`]), transformed one
 //!   index at a time ([`crate::exact_mo`]). The blocks with at most two virtuals
@@ -294,5 +294,25 @@ impl<'a> Integrals<'a> {
                 "the closed-shell third-order route is RI only".into(),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+impl Integrals<'_> {
+    /// A closed-shell RI source of which only `B_ov` (`[P, (i a)]`) is there.
+    pub(crate) fn of_b_ov(
+        (no, nv): (usize, usize),
+        b_ov: Array2<f64>,
+    ) -> Result<Self, FerricError> {
+        use ferric_tensors::store::PanelStore;
+        assert_eq!(b_ov.ncols(), no * nv);
+        let empty = PanelStore::from_vec(0, 0, 1, VV_LABEL, Vec::new())?;
+        Ok(Integrals::Ri(vec![SpinFactors {
+            no,
+            nv,
+            b_oo: Array2::zeros((0, 0)),
+            b_ov,
+            b_vv: Panels::stored(empty),
+        }]))
     }
 }

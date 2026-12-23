@@ -1,14 +1,16 @@
 //! The numerical choices of a run: which route, storage precision, subspace
-//! or width each site took from its [`numeric_budget`](super::numeric_budget),
+//! or width each site took from its `numeric_budget`,
 //! and which of them live memory forced it to change.
 //!
 //! A choice made from the numeric budget repeats on any machine; one that live
 //! memory changed does not, so it is printed and recorded. The record lives in
-//! the process pool ([`MemoryPool`](super::pool::MemoryPool)), one per run, and the
+//! the process pool ([`MemoryPool`](crate::memory::pool::MemoryPool)), one per run, and the
 //! certificate carries it
 //! ([`Certificate::with_run_choices`](crate::certificate::Certificate::with_run_choices)).
 //! With no pool installed nothing is kept (a changed choice is still printed).
 //! Calls that share one pool share one record.
+
+use std::borrow::Cow;
 
 use super::{pool, BudgetResolution, BudgetSource};
 
@@ -16,13 +18,16 @@ use super::{pool, BudgetResolution, BudgetSource};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
     /// What was decided, e.g. `"eri-auto"`.
-    pub site: &'static str,
+    pub site: Cow<'static, str>,
     /// What it took.
     pub chosen: String,
     /// The budget it was decided from.
     pub budget: BudgetResolution,
     /// Why that budget is too small for what an ample one chooses.
     pub narrowed: Option<String>,
+    /// Why a last resort ran below its normal size, where the budget and the
+    /// free memory decide it together ([`record_fitted`]).
+    pub fitted: Option<String>,
     /// Why live memory did not allow what the budget chose; `None` when it did.
     pub changed: Option<String>,
 }
@@ -35,6 +40,7 @@ impl Choice {
         let narrowed = self
             .narrowed
             .as_ref()
+            .or(self.fitted.as_ref())
             .map_or_else(String::new, |why| format!(" ({why})"));
         let budget = format!(
             "{}{narrowed}; numeric budget {:.2} GiB [{}]",
@@ -51,10 +57,10 @@ impl Choice {
     /// How far this choice is from an ample budget's: a later, better one at
     /// the same site does not replace it in the record.
     fn departure(&self) -> u8 {
-        match (&self.changed, &self.narrowed) {
-            (Some(_), _) => 2,
-            (None, Some(_)) => 1,
-            (None, None) => 0,
+        match self {
+            c if c.changed.is_some() || c.fitted.is_some() => 2,
+            c if c.narrowed.is_some() => 1,
+            _ => 0,
         }
     }
 }
@@ -62,10 +68,11 @@ impl Choice {
 /// Record that `site` took `chosen`, decided from `budget`.
 pub fn record(site: &'static str, chosen: impl Into<String>, budget: BudgetResolution) {
     keep(Choice {
-        site,
+        site: site.into(),
         chosen: chosen.into(),
         budget,
         narrowed: None,
+        fitted: None,
         changed: None,
     });
 }
@@ -81,10 +88,11 @@ pub fn record_narrowed(
     why: impl Into<String>,
 ) {
     let choice = Choice {
-        site,
+        site: site.into(),
         chosen: chosen.into(),
         budget,
         narrowed: Some(why.into()),
+        fitted: None,
         changed: None,
     };
     say_once(
@@ -105,10 +113,11 @@ pub fn record_changed(
     why: impl Into<String>,
 ) {
     let choice = Choice {
-        site,
+        site: site.into(),
         chosen: chosen.into(),
         budget,
         narrowed: None,
+        fitted: None,
         changed: Some(why.into()),
     };
     let effect = if budget.source == BudgetSource::Device {
@@ -123,15 +132,41 @@ pub fn record_changed(
     keep(choice);
 }
 
+/// Record and print that `site` took the last resort `chosen` because its
+/// normal size did not fit in what `budget` and the other holders of memory
+/// left, with the figures in `why`. It blames neither: a run with more memory
+/// can differ in the last digits. Printed once per process for each `(site,
+/// chosen)`.
+pub fn record_fitted(
+    site: &'static str,
+    chosen: impl Into<String>,
+    budget: BudgetResolution,
+    why: impl Into<String>,
+) {
+    let choice = Choice {
+        site: site.into(),
+        chosen: chosen.into(),
+        budget,
+        narrowed: None,
+        fitted: Some(why.into()),
+        changed: None,
+    };
+    say_once(&choice, MORE_MEMORY);
+    keep(choice);
+}
+
+/// What a [`record_fitted`] choice means for the numbers.
+pub const MORE_MEMORY: &str = "A run with more memory can differ in the last digits";
+
 /// Print `c` and what it means, once per process for each site and choice.
 fn say_once(c: &Choice, effect: &str) {
-    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<(&'static str, String)>>> =
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<(Cow<'static, str>, String)>>> =
         std::sync::Mutex::new(None);
     let first = SEEN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(Default::default)
-        .insert((c.site, c.chosen.clone()));
+        .insert((c.site.clone(), c.chosen.clone()));
     if first {
         eprintln!("ferric WARNING [{}]: {}. {effect}", c.site, c.describe());
     }
@@ -148,6 +183,31 @@ fn keep(c: Choice) {
             None => all.push(c),
         });
     }
+}
+
+/// Run `f`, a stage that only starts the calculation the record describes (the
+/// fitted pre-stage of an exact SCF), and keep the choices it records under
+/// `"<stage> <site>"`: what it chose can still move the last digits, but it is
+/// not how the calculation itself was done.
+pub fn in_stage<R>(stage: &str, f: impl FnOnce() -> R) -> R {
+    let Some(pool) = pool::global() else {
+        return f();
+    };
+    let before = pool.with_choices(std::mem::take);
+    let out = f();
+    for mut c in pool.with_choices(|all| std::mem::replace(all, before)) {
+        c.site = format!("{stage} {}", c.site).into();
+        keep(c);
+    }
+    out
+}
+
+/// Record the choices of an earlier run whose result this one uses (an SCF
+/// reference read from a file), so this run's certificate names them as the
+/// run that made them did. Nothing is printed: a choice live memory changed
+/// is a certificate warning.
+pub fn restore(choices: Vec<Choice>) {
+    choices.into_iter().for_each(keep);
 }
 
 /// The choices recorded in the process pool so far, in the order first made;

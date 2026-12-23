@@ -2,20 +2,21 @@
 //! reference at each geometry from reduced settings: the RI-MP2 family
 //! (`rimp2`, through `ScfJk::jk_digest`) and `pdep-rpa` (through
 //! `RpaGradientRoute::jk_digest`), `task = "optimize"`. Both runs are
-//! accepted (PR #717 refused the key here), and the key reaches every SCF
-//! of the run: config `legacy` logs bitwise the SCF energies of an unset
+//! accepted (PR #717 refused the key here), and the key reaches every exact
+//! SCF of the run: config `legacy` logs bitwise the SCF energies of an unset
 //! config under `FERRIC_JK_DIGEST=legacy`, and config `pair` logs different
 //! last bits that agree to roundoff.
 //!
 //! The four-centre reference of a small molecule normally runs on the
 //! in-core ERI store, which no digest reaches, so the runs set `eri =
-//! "direct"`, which the per-geometry references follow too. Should they not,
-//! the pair and legacy runs become bitwise one and the "config pair is
-//! bitwise legacy" assert says so.
+//! "direct"`, which the per-geometry references follow too. `run_env` checks in
+//! the run log that no store was built, so a reference that drops the key fails
+//! here by name and not as "config pair is bitwise legacy". On the store the
+//! keys do nothing, and the run says so (`a_key_the_store_makes_idle_is_named`).
 //!
 //! The same holds for `[scf] gc_kernel` (`ScfJk::gc_kernel`,
-//! `RpaGradientRoute::gc_kernel`), checked in cc-pVDZ, whose reference runs
-//! the contraction-rotated walk the kernel acts on.
+//! `RpaGradientRoute::gc_kernel`), whose reference runs the
+//! contraction-rotated walk the kernel acts on.
 //!
 //! `rimp2` names `jk = "exact"` so its gradient route is four-centre (an
 //! omitted `jk` is RI-JK, on which the digest is inert); the last test
@@ -55,9 +56,9 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// The input of `kind` with `[scf]` body `scf`, in 6-31G.
+/// The input of `kind` with `[scf]` body `scf`, in aug-cc-pVDZ.
 fn input(kind: &str, scf: &str) -> String {
-    input_in(kind, scf, "6-31g")
+    input_in(kind, scf, "aug-cc-pvdz")
 }
 
 /// The input of `kind` with `[scf]` body `scf`, in `basis`.
@@ -84,7 +85,18 @@ fn run(tag: &str, body: &str, env: Option<&str>) -> Vec<serde_json::Value> {
 
 /// Run `body` with the variables `envs` (`FERRIC_JK_DIGEST` and
 /// `FERRIC_GC_KERNEL` unset unless named) and return the run log's records.
+/// The run must build no in-core ERI store.
 fn run_env(tag: &str, body: &str, envs: &[(&str, &str)]) -> Vec<serde_json::Value> {
+    let records = run_any(tag, body, envs);
+    assert!(
+        !records.iter().any(|r| r["record"] == "eri_store"),
+        "{tag}: J/K came from the in-core store, which the key does not reach"
+    );
+    records
+}
+
+/// [`run_env`] on whatever J/K route the input takes.
+fn run_any(tag: &str, body: &str, envs: &[(&str, &str)]) -> Vec<serde_json::Value> {
     let root = workspace_root();
     let dir = root.join("target");
     std::fs::create_dir_all(&dir).expect("create target/");
@@ -118,112 +130,142 @@ fn run_env(tag: &str, body: &str, envs: &[(&str, &str)]) -> Vec<serde_json::Valu
         .collect()
 }
 
-/// The energy of every `scf_iter` record of `records`, in order.
-fn scf_energies_of(tag: &str, records: &[serde_json::Value]) -> Vec<f64> {
-    let energies: Vec<f64> = records
-        .iter()
-        .filter(|r| r["record"] == "scf_iter")
-        .map(|r| r["energy"].as_f64().expect("scf_iter energy"))
-        .collect();
-    assert!(!energies.is_empty(), "{tag}: no scf_iter records");
-    energies
+/// One SCF of a run log.
+struct Scf {
+    /// It starts after an `ri_j_tensor` record: the density-fitted starting
+    /// guess, which builds no four-centre J/K and so has no use for either key.
+    fitted: bool,
+    /// Its `scf_iter` energies, in order.
+    energies: Vec<f64>,
 }
 
-/// [`run`], then [`scf_energies_of`].
-fn scf_energies(tag: &str, body: &str, env: Option<&str>) -> Vec<f64> {
-    scf_energies_of(tag, &run(tag, body, env))
+/// The SCFs of `records` up to `run_end`, in order (the iteration number
+/// starts again with each one). The SCF an `rimp2` run logs after `run_end`,
+/// for its certificate, does not go through the gradient route: it shows the
+/// key even if that route drops it.
+fn scfs_of(tag: &str, records: &[serde_json::Value]) -> Vec<Scf> {
+    let mut scfs: Vec<Scf> = Vec::new();
+    let mut last = u64::MAX;
+    let mut fitted = false;
+    for r in records.iter().take_while(|r| r["record"] != "run_end") {
+        if r["record"] == "ri_j_tensor" {
+            fitted = true;
+        }
+        if r["record"] != "scf_iter" {
+            continue;
+        }
+        let iter = r["iter"].as_u64().expect("scf_iter iter");
+        if scfs.is_empty() || iter <= last {
+            scfs.push(Scf {
+                fitted: std::mem::take(&mut fitted),
+                energies: Vec::new(),
+            });
+        }
+        last = iter;
+        let energy = r["energy"].as_f64().expect("scf_iter energy");
+        scfs.last_mut().expect("an open SCF").energies.push(energy);
+    }
+    assert!(!scfs.is_empty(), "{tag}: no scf_iter records");
+    scfs
+}
+
+/// [`run`], then [`scfs_of`].
+fn scfs(tag: &str, body: &str, env: Option<&str>) -> Vec<Scf> {
+    scfs_of(tag, &run(tag, body, env))
+}
+
+fn bits(scfs: &[Scf]) -> Vec<Vec<u64>> {
+    scfs.iter()
+        .map(|scf| scf.energies.iter().map(|x| x.to_bits()).collect())
+        .collect()
+}
+
+/// `a` and `b` agree to roundoff, and differ in the last bits in every
+/// four-centre SCF of the run.
+fn assert_every_exact_scf_moves(what: &str, a: &[Scf], b: &[Scf]) {
+    let shape = |scfs: &[Scf]| {
+        let f = |s: &Scf| (s.fitted, s.energies.len());
+        scfs.iter().map(f).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shape(a),
+        shape(b),
+        "{what}: SCF stages or iterations differ"
+    );
+    let moved: Vec<usize> = bits(a)
+        .iter()
+        .zip(&bits(b))
+        .zip(a)
+        .filter(|(_, scf)| !scf.fitted)
+        .map(|((x, y), _)| x.iter().zip(y).filter(|(p, q)| p != q).count())
+        .collect();
+    eprintln!("{what}: energies that differ, per exact SCF: {moved:?}");
+    // One reference per geometry, and `max_steps = 2` visits three.
+    assert!(moved.len() >= 3, "{what}: {} exact SCFs", moved.len());
+    assert!(
+        moved.iter().all(|&n| n > 0),
+        "{what}: an exact SCF is bitwise the same: {moved:?}"
+    );
+    let all = |scfs: &[Scf]| -> Vec<f64> {
+        let e = scfs.iter().flat_map(|s| s.energies.iter().copied());
+        e.collect()
+    };
+    for (x, y) in all(a).into_iter().zip(all(b)) {
+        assert!(x.is_finite(), "{what}: {x}");
+        assert!((x - y).abs() <= 1e-10 * y.abs(), "{what}: {x:e} vs {y:e}");
+    }
 }
 
 fn check(kind: &str, exact: &str) {
-    let legacy = scf_energies(
+    let legacy = scfs(
         &format!("{kind}_legacy"),
         &input(kind, &format!("{exact}jk_digest = \"legacy\"\n")),
         None,
     );
-    let env_legacy = scf_energies(
+    let env_legacy = scfs(
         &format!("{kind}_env_legacy"),
         &input(kind, exact),
         Some("legacy"),
     );
-    let pair = scf_energies(
+    let pair = scfs(
         &format!("{kind}_pair"),
         &input(kind, &format!("{exact}jk_digest = \"pair\"\n")),
         None,
     );
-    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     assert_eq!(
         bits(&legacy),
         bits(&env_legacy),
         "{kind}: config legacy is not the unset config under FERRIC_JK_DIGEST=legacy"
     );
-    assert_eq!(
-        pair.len(),
-        legacy.len(),
-        "{kind}: SCF iteration counts differ"
-    );
-    let differ = pair
-        .iter()
-        .zip(&legacy)
-        .filter(|(a, b)| a.to_bits() != b.to_bits())
-        .count();
-    eprintln!(
-        "{kind}: {differ} of {} SCF energies differ under config pair",
-        pair.len()
-    );
-    assert!(differ > 0, "{kind}: config pair is bitwise legacy");
-    for (i, (a, b)) in pair.iter().zip(&legacy).enumerate() {
-        assert!(a.is_finite(), "{kind}[{i}]: {a}");
-        assert!(
-            (a - b).abs() <= 1e-10 * b.abs(),
-            "{kind}[{i}]: pair {a:e} vs legacy {b:e}"
-        );
-    }
+    assert_every_exact_scf_moves(&format!("{kind}, digest pair vs legacy"), &pair, &legacy);
 }
 
-/// `[scf] gc_kernel` reaches every SCF of the run the same way (the
-/// cc-pVDZ reference runs the rotated walk the kernel acts on): config
-/// `auto` logs bitwise the SCF energies of an unset config under
-/// `FERRIC_GC_KERNEL=auto`, config `off` (the default) logs different last
-/// bits that agree to roundoff.
+/// `[scf] gc_kernel` reaches every exact SCF of the run the same way (the
+/// reference runs the rotated walk the kernel acts on): config `auto` logs
+/// bitwise the SCF energies of an unset config under `FERRIC_GC_KERNEL=auto`,
+/// config `off` logs different last bits that agree to roundoff. An unset
+/// kernel is `auto`, so only `off` shows that the key arrives.
 fn check_kernel(kind: &str, exact: &str) {
-    let body = |v: &str| input_in(kind, &format!("{exact}{v}"), "cc-pvdz");
+    let body = |v: &str| input(kind, &format!("{exact}{v}"));
     let tag = |t: &str| format!("{kind}_gck_{t}");
-    let auto = scf_energies_of(
+    let auto = scfs_of(
         &tag("auto"),
         &run_env(&tag("auto"), &body("gc_kernel = \"auto\"\n"), &[]),
     );
-    let env_auto = scf_energies_of(
+    let env_auto = scfs_of(
         &tag("env_auto"),
         &run_env(&tag("env_auto"), &body(""), &[("FERRIC_GC_KERNEL", "auto")]),
     );
-    let off = scf_energies_of(
+    let off = scfs_of(
         &tag("off"),
         &run_env(&tag("off"), &body("gc_kernel = \"off\"\n"), &[]),
     );
-    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     assert_eq!(
         bits(&auto),
         bits(&env_auto),
         "{kind}: config auto is not the unset config under FERRIC_GC_KERNEL=auto"
     );
-    assert_eq!(off.len(), auto.len(), "{kind}: SCF iteration counts differ");
-    let differ = off
-        .iter()
-        .zip(&auto)
-        .filter(|(a, b)| a.to_bits() != b.to_bits())
-        .count();
-    eprintln!(
-        "{kind}: {differ} of {} SCF energies differ between gc_kernel auto and off",
-        off.len()
-    );
-    assert!(differ > 0, "{kind}: config auto is bitwise off");
-    for (i, (a, b)) in auto.iter().zip(&off).enumerate() {
-        assert!(a.is_finite(), "{kind}[{i}]: {a}");
-        assert!(
-            (a - b).abs() <= 1e-10 * b.abs(),
-            "{kind}[{i}]: auto {a:e} vs off {b:e}"
-        );
-    }
+    assert_every_exact_scf_moves(&format!("{kind}, kernel auto vs off"), &auto, &off);
 }
 
 #[test]
@@ -252,12 +294,9 @@ fn jk_digest_reaches_the_pdep_rpa_optimize_scfs() {
 /// fitted the digest is inert there: the SCF energies are bitwise one run.
 #[test]
 fn jk_digest_keeps_the_omitted_rijk_route() {
-    let unset = run("rimp2_rijk_unset", &input("rimp2", ""), None);
-    let set = run(
-        "rimp2_rijk_pair",
-        &input("rimp2", "jk_digest = \"pair\"\n"),
-        None,
-    );
+    let on = |scf: &str| input_in("rimp2", scf, "6-31g");
+    let unset = run("rimp2_rijk_unset", &on(""), None);
+    let set = run("rimp2_rijk_pair", &on("jk_digest = \"pair\"\n"), None);
     let route = |r: &[serde_json::Value]| {
         let start = r
             .iter()
@@ -273,11 +312,28 @@ fn jk_digest_keeps_the_omitted_rijk_route() {
         ("rijk".into(), "def2-universal-jkfit".into())
     );
     assert_eq!(route(&set), route(&unset));
-    let bits = |tag, r: &[serde_json::Value]| {
-        scf_energies_of(tag, r)
-            .iter()
-            .map(|x| x.to_bits())
+    assert_eq!(bits(&scfs_of("set", &set)), bits(&scfs_of("unset", &unset)));
+}
+
+/// On the in-core store neither key acts: the run says so once for each, by
+/// name, and a run without them says nothing.
+#[test]
+fn a_key_the_store_makes_idle_is_named() {
+    let idle = |tag: &str, scf: &str| {
+        let r = run_any(tag, &input_in("pdep-rpa", scf, "6-31g"), &[]);
+        assert!(r.iter().any(|x| x["record"] == "eri_store"), "{tag}");
+        r.iter()
+            .filter(|x| x["record"] == "warning" && x["kind"] == "key_idle_on_eri_store")
+            .map(|x| x["text"].as_str().expect("warning text").to_string())
             .collect::<Vec<_>>()
     };
-    assert_eq!(bits("set", &set), bits("unset", &unset));
+    let both = idle(
+        "idle_both",
+        "jk_digest = \"legacy\"\ngc_kernel = \"auto\"\n",
+    );
+    assert_eq!(both.len(), 1, "{both:?}");
+    for key in ["jk_digest = \"legacy\"", "gc_kernel = \"auto\""] {
+        assert!(both[0].contains(key), "{both:?}");
+    }
+    assert_eq!(idle("idle_none", ""), Vec::<String>::new());
 }

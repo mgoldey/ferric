@@ -1565,7 +1565,9 @@ impl OperatorSpec {
 /// `"exact"`), `stable`, `channels`
 /// (one dict per channel: `channel`, `weight`, `plasmon` (None when
 /// unstable), `second_order`, `min_omega_sq` (the smallest Ω²; ≤ 0 is the
-/// instability), `min_eig_a_plus_b`, `min_eig_a_minus_b`, `stable`) and
+/// instability), `min_eig_a_plus_b`, `min_eig_a_minus_b`, `zero_modes_a_plus_b` and
+/// `zero_modes_a_minus_b` (eigenvalues within 1e-4 Eh of zero, set to zero), `max_abs_zero_mode`,
+/// `zero_mode_overlap` (None unless both matrices have some), `stable`) and
 /// `certificate`. An unstable channel never yields a NaN.
 #[pyfunction]
 #[pyo3(signature = (mol, basis_set, auxbasis, rhf, frozen_core=None, operator=None))]
@@ -1636,6 +1638,10 @@ fn rpax_dict(
         cd.set_item("min_omega_sq", c.stability.min_omega_sq)?;
         cd.set_item("min_eig_a_plus_b", c.stability.min_eig_a_plus_b)?;
         cd.set_item("min_eig_a_minus_b", c.stability.min_eig_a_minus_b)?;
+        cd.set_item("zero_modes_a_plus_b", c.stability.zero_modes_a_plus_b)?;
+        cd.set_item("zero_modes_a_minus_b", c.stability.zero_modes_a_minus_b)?;
+        cd.set_item("max_abs_zero_mode", c.stability.max_abs_zero_mode)?;
+        cd.set_item("zero_mode_overlap", c.stability.zero_mode_overlap)?;
         cd.set_item("stable", c.stability.stable)?;
         channels.append(cd)?;
     }

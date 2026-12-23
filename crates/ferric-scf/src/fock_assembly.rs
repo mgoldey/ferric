@@ -709,6 +709,19 @@ fn build_df_jk_impl<'a>(
             return Ok((df_j, df_k));
         }
     }
+    let how = (j_pair_thresh, resolved, k_precision);
+    own_basis_fitters(ctx, op, (mol, prep), (j_aux, k_aux), budget, how)
+}
+
+/// RI-J and RI-K on their own bases, either one optional: no shared tensor.
+fn own_basis_fitters<'a>(
+    ctx: &'a ParallelContext,
+    op: Operator,
+    (mol, prep): (&Molecule, &PreparedBasis),
+    (j_aux, k_aux): (Option<&crate::FitBasis>, Option<&crate::FitBasis>),
+    budget: JkBudget,
+    (j_pair_thresh, resolved, k_precision): (f64, ResolvedRiJPrecision, crate::df_k::RiKPrecision),
+) -> Result<(Option<RiJ<'a>>, Option<DfK<'a>>), FerricError> {
     let mut df_j = if let Some(aux_name) = j_aux {
         let dfbs = aux_name.prepare(mol)?;
         Some(j_only_builder(
@@ -723,22 +736,17 @@ fn build_df_jk_impl<'a>(
     } else {
         None
     };
-    let df_k = if let Some(aux_name) = k_aux {
-        let dfbs = aux_name.prepare(mol)?;
-        // RI-J's tensor on its own aux basis stays resident for the whole SCF:
-        // DF-K decides against what it leaves, so the pair cannot hold more
-        // than the budget between them (with a pool, the pool already says so).
-        Some(DfK::new_banded_with_precision(
-            op,
-            prep,
-            &dfbs,
-            budget_beside(ooc_budget, ri_j_resident_bytes(df_j.as_ref())),
-            Some(ctx),
-            k_precision,
-        )?)
-    } else {
-        None
-    };
+    let df_k = k_aux
+        .map(|k_aux| {
+            // RI-J's tensor on its own aux basis stays resident for the whole
+            // SCF: DF-K decides against what it leaves, so the pair cannot hold
+            // more than the budget between them (with a pool, the pool already
+            // says so).
+            let left = budget_beside(budget.live, ri_j_resident_bytes(df_j.as_ref()));
+            let dfbs = k_aux.prepare(mol)?;
+            DfK::new_banded_with_precision(op, prep, &dfbs, left, Some(ctx), k_precision)
+        })
+        .transpose()?;
     yield_device_to_k(&mut df_j, &df_k);
     Ok((df_j, df_k))
 }
@@ -1171,7 +1179,7 @@ pub struct RshKRequest {
     /// `[scf] gc_rotation`, unresolved. Read only with `local`.
     pub gc_rotation: Option<crate::direct_jk::GcRotate>,
     /// `RhfConfig::three_index_budget_bytes`, 0 when unset: the budget the
-    /// local route is chosen from ([`JkBudget::new`]). Read only with `local`.
+    /// local route is chosen from (`JkBudget::new`). Read only with `local`.
     pub config_budget: usize,
 }
 

@@ -17,7 +17,7 @@
 //! memory, on disk or recomputed. Each panel adds its share to the lower
 //! triangle of every `J^σ(t)`, so nothing of size `naux·nocc·nvir` is copied.
 //! `B` is built and `J` summed in blocks of occupied orbitals fixed by the
-//! shape ([`panel_grid`]), so the panel height, which follows the budget, moves
+//! shape (`panel_grid`), so the panel height, which follows the budget, moves
 //! no bit unless not even one block fits.
 
 use ferric_core::linalg::gemm;

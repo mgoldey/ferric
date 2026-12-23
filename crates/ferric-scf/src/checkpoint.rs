@@ -28,7 +28,7 @@
 //! recomputes it from this paragraph, with numpy as the reader.
 //!
 //! Optional `meta` keys added within version 1 (`one_step_energy_drop`,
-//! `precision_json`, `eri_route`, `writer_threads`, `rsh_lr`) read as absent from an older
+//! `precision_json`, `eri_route`, `writer_threads`, `rsh_lr`, `run_choices`) read as absent from an older
 //! file. The other direction fails closed: `meta` is parsed with unknown keys
 //! refused, so a build from before a key existed rejects a newer file with a
 //! [`CheckpointError::Format`] naming the unknown field, never misreads it.
@@ -285,6 +285,12 @@ pub struct FinalState {
     /// anchor, exact and cheap build counts). `None` on the default route and
     /// in files written before the field existed.
     pub rsh_lr: Option<crate::rsh_lr::RshLrRecord>,
+    /// The numerical choices the solve recorded
+    /// ([`ferric_core::memory::choices`]: the fitted J/K route, a width, with
+    /// the budget each was made from), set by the caller right after the
+    /// solve, so a restored result certifies how it was computed. Empty when
+    /// none was recorded, and in files written before the field existed.
+    pub run_choices: Vec<ferric_core::memory::choices::Choice>,
     /// Populated `ScfResult` fields this file does not store. `induced_dipoles`
     /// and `cosx_final` here make the state unusable under skip.
     pub not_stored: Vec<String>,
@@ -404,6 +410,7 @@ impl Checkpoint {
                 k_builder_route: None,
                 writer_threads: Some(rayon::current_num_threads()),
                 rsh_lr: *rsh_lr,
+                run_choices: Vec::new(),
                 not_stored,
             }),
             iteration: *iterations,
@@ -482,6 +489,8 @@ impl Checkpoint {
     /// `xc` and `relativistic` fields matched), and the stored in-core ERI
     /// route ([`FinalState::eri_route`]) is recorded on `config.eri_route`, as
     /// the solver records it, so a certificate built from `config` names it.
+    /// The stored numerical choices ([`FinalState::run_choices`]) join this
+    /// process's record for the same reason.
     /// The diagnostics the file does not store (`stability`,
     /// `stability_external`, `cosx_schedule`, `guess_basis`) come back `None`,
     /// which reads "not run".
@@ -515,6 +524,7 @@ impl Checkpoint {
             // A record of the writing process, for the caller to report.
             writer_threads: _,
             rsh_lr,
+            run_choices,
             not_stored,
         } = state;
         let mut refused: Vec<String> = not_stored
@@ -543,6 +553,7 @@ impl Checkpoint {
         // Set or cleared, so a file without the record cannot certify the
         // builder an earlier solve on this config took.
         config.k_builder_route.set(k_builder_route);
+        ferric_core::memory::choices::restore(run_choices);
         let OrbitalState {
             spin,
             density_total,

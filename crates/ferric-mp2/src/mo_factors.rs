@@ -147,7 +147,7 @@ impl<'a> MoPair<'a> {
 /// The blocks of left orbitals (`nright` columns each) the columns of a
 /// dressed `(naux, nleft·nright)` factor are cut in: whole orbitals, at least
 /// [`MIN_FREE_EXTENT`] columns.
-pub(crate) fn dress_grid(nleft: usize, nright: usize) -> Grid {
+pub fn dress_grid(nleft: usize, nright: usize) -> Grid {
     Grid::of_items(nleft, nright, MIN_FREE_EXTENT)
 }
 
@@ -426,7 +426,7 @@ pub fn ao_source_budget_beside(budget: usize, beside: usize, naux: usize, width:
         .saturating_sub(crate::rimp2::mo_stream_scratch_bytes(naux, width))
 }
 
-/// `source_budget` raised to two blocks of [`MIN_SPLIT_SOURCE_ROWS`] aux rows
+/// `source_budget` raised to two blocks of `MIN_SPLIT_SOURCE_ROWS` aux rows
 /// (never above `budget`): for a source beside tensors that have no smaller
 /// tier, where the exact remainder can be nothing. The run is admitted on
 /// those tensors, so a spilled source streams in blocks of a few rows rather
@@ -922,56 +922,21 @@ pub fn ov_panels_by<'p>(
         for (&k, b) in joint.iter().zip(whole) {
             let (rows, cols) = (nleft(&pairs[k]), naux * pairs[k].right.ncols());
             let r = &residencies[k];
-            let store = match r.tier {
-                Tier::Memory => {
-                    let (v, off) = b.into_raw_vec_and_offset();
-                    debug_assert_eq!(off.unwrap_or(0), 0);
-                    PanelStore::from_vec(rows, cols, rows, what, v)?
-                }
-                _ => {
-                    let mut st = PanelStore::new(
-                        rows,
-                        cols,
-                        what,
-                        &Residency {
-                            tier: r.tier,
-                            panel_rows: rows,
-                        },
-                    )?;
-                    st.write_rows(0, b.as_slice().expect("a standard-layout block"))?;
-                    st.finish_writes()?;
-                    st
-                }
-            };
+            let store = whole_store(b, (rows, cols), r.tier, what)?;
             out[k] = Some(Panels::stored(store));
         }
     }
     for (k, slot) in out.iter_mut().enumerate() {
         if slot.is_none() {
             let pair = pairs[k];
-            let (first, nl, nr) = (pair.rows.0, nleft(&pair), pair.right.ncols());
+            let cols = naux * pair.right.ncols();
             let blocks = blocks.clone();
             *slot = Some(Panels::build(
-                nl,
-                naux * nr,
+                nleft(&pair),
+                cols,
                 what,
                 &residencies[k],
-                move |l0, mut view| {
-                    let n = view.nrows();
-                    let panel = view.as_slice_mut().expect("a whole panel is contiguous");
-                    let mut b = ArrayViewMut2::from_shape((naux, n * nr), panel)
-                        .map_err(|e| FerricError::General(format!("dressed panel: {e}")))?;
-                    let (l0, l1) = (first + l0, first + l0 + n);
-                    let wanted = pair.with_rows(l0, l1);
-                    let (c0, c1) = wanted.formed_rows();
-                    if (c0, c1) == (l0, l1) {
-                        return blocks(&[wanted], vec![b]);
-                    }
-                    let mut whole = zeroed(naux, (c1 - c0) * nr);
-                    blocks(&[pair.with_rows(c0, c1)], vec![whole.view_mut()])?;
-                    b.assign(&whole.slice(s![.., (l0 - c0) * nr..(l1 - c0) * nr]));
-                    Ok(())
-                },
+                move |l0, view| dress_panel(&blocks, naux, pair, l0, view),
             )?);
         }
     }
@@ -979,6 +944,55 @@ pub fn ov_panels_by<'p>(
         .into_iter()
         .map(|p| p.expect("every factor built"))
         .collect())
+}
+
+/// The store of a factor dressed whole, `(rows, cols)` in one panel: `block`
+/// itself in memory, its bytes on disk otherwise.
+fn whole_store(
+    block: Array2<f64>,
+    (rows, cols): (usize, usize),
+    tier: Tier,
+    what: &str,
+) -> Result<PanelStore, FerricError> {
+    if tier == Tier::Memory {
+        let (v, off) = block.into_raw_vec_and_offset();
+        debug_assert_eq!(off.unwrap_or(0), 0);
+        return PanelStore::from_vec(rows, cols, rows, what, v);
+    }
+    let one_panel = Residency {
+        tier,
+        panel_rows: rows,
+    };
+    let mut store = PanelStore::new(rows, cols, what, &one_panel)?;
+    store.write_rows(0, block.as_slice().expect("a standard-layout block"))?;
+    store.finish_writes()?;
+    Ok(store)
+}
+
+/// Dress the panel of `pair` that starts at its wanted orbital `l0` in place
+/// over `view`. A panel that cuts a block of the dressing's GEMMs forms the
+/// whole blocks beside it and keeps its own columns.
+fn dress_panel(
+    blocks: &impl Fn(&[MoPair<'_>], Vec<ArrayViewMut2<'_, f64>>) -> Result<(), FerricError>,
+    naux: usize,
+    pair: MoPair<'_>,
+    l0: usize,
+    mut view: ArrayViewMut2<'_, f64>,
+) -> Result<(), FerricError> {
+    let (n, nr) = (view.nrows(), pair.right.ncols());
+    let panel = view.as_slice_mut().expect("a whole panel is contiguous");
+    let mut b = ArrayViewMut2::from_shape((naux, n * nr), panel)
+        .map_err(|e| FerricError::General(format!("dressed panel: {e}")))?;
+    let (l0, l1) = (pair.rows.0 + l0, pair.rows.0 + l0 + n);
+    let wanted = pair.with_rows(l0, l1);
+    let (c0, c1) = wanted.formed_rows();
+    if (c0, c1) == (l0, l1) {
+        return blocks(&[wanted], vec![b]);
+    }
+    let mut whole = zeroed(naux, (c1 - c0) * nr);
+    blocks(&[pair.with_rows(c0, c1)], vec![whole.view_mut()])?;
+    b.assign(&whole.slice(s![.., (l0 - c0) * nr..(l1 - c0) * nr]));
+    Ok(())
 }
 
 fn released() -> FerricError {

@@ -7,8 +7,8 @@
 //!
 //! Freezing the core removes it from χ₀, W and Σ_c, not from the exchange:
 //! Σ_x sums every occupied orbital, as the mean field's v_xc is that of the
-//! whole density. The builds for a Σ driver ([`build_window_b`],
-//! [`build_window_b_both_spins`]) therefore also sum the core's part of Σ_x,
+//! whole density. The builds for a Σ driver ([`build_window_b`](crate::mo_b::build_window_b),
+//! [`build_window_b_both_spins`](crate::mo_b::build_window_b_both_spins)) therefore also sum the core's part of Σ_x,
 //! from the dressed block `(P | m core)` of the same pass over the AO source.
 //! Only its per-row sums are kept.
 

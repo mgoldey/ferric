@@ -144,10 +144,11 @@ forms $\sum_Q M_{PQ}(Q|\mu\nu)$, the $B$ of (@eq:factorization-and-metric-1) in 
 streaming the raw source. Two constants keep that sum independent of the
 thread count and of the backend.
 
-- Output rows are split on a grid of 128 rows (`DRESS_ROW_BLOCK`), one matrix
-  product per block. A budget decides how many blocks a pass holds, never the
+- Output rows are split on a grid of 128 rows (`DRESS_ROWS`), one matrix
+  product per block. A budget decides how many blocks a pass holds, not the
   extent of a product: a matrix-product kernel may round differently when its
-  extents change.
+  extents change. Only when the memory left does not hold one block does a
+  spilled dressing halve it, to 64 rows; the run record then says so.
 - The contracted index $Q$ is summed in blocks of 128 (`DRESS_K_BLOCK`). The
   partial sums are added in ascending $Q$. This is blocked summation: each
   partial sum covers 128 terms, so less magnitude is lost to rounding than in
@@ -168,11 +169,12 @@ for qa in (0..naux).step_by(DRESS_K_BLOCK) {                  // Q in blocks of 
         &m_rows.slice(ndarray::s![.., qa..qb]),               // M_{P, Q in block}
         &panel.slice(ndarray::s![qa..qb, ..]),                // (Q in block | mu nu)
         &mut t,                                               // t += M (Q|mu nu)
+        DRESS_ROWS,                                           // P in blocks of 128
     );
 }
 ```
 
-The block boundaries are compile-time constants. Neither the thread count nor
+These block boundaries are compile-time constants. Neither the thread count nor
 the budget can move them. The tile GEMMs run inside the rayon loop over
 column tiles, where BLAS runs single-threaded, so the serial-section
 `[parallel] blas_threads` setting does not reach them either. So no thread

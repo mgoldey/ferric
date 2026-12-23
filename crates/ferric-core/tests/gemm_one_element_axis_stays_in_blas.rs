@@ -47,6 +47,7 @@ fn a_one_element_axis_stays_in_blas_and_off_the_heap() {
     };
     let k = 70;
     let ndarray_gemm: Gemm = |x, a, b, y, c| general_mat_mul(x, a, b, y, c);
+    let ferric_gemm: Gemm = |x, a, b, y, c| gemm(x, a, b, y, c);
     for (m, n) in [(1, 225), (225, 1)] {
         let (a, b, c0) = (
             mat(m + 2, k, 0.3),
@@ -69,7 +70,7 @@ fn a_one_element_axis_stays_in_blas_and_off_the_heap() {
             (bytes, c)
         };
         let (packed, _) = run(ndarray_gemm);
-        let (ours, c) = run(|x, a, b, y, c| gemm(x, a, b, y, c));
+        let (ours, c) = run(ferric_gemm);
         // One row: all of `b` is packed. One column: `a`, a block at a time.
         let least = if m == 1 { k * n * 8 } else { 1 };
         assert!(
