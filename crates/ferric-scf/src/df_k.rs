@@ -85,6 +85,7 @@ use crate::fock::KBuilder;
 use crate::rank_agree::agree_ok;
 use ferric_core::blas_ffi::{dsymm_, dsyrk_};
 use ferric_core::config::{ThreadOverride, ThreadOverrideGuard};
+use ferric_core::linalg::gemm;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -95,7 +96,6 @@ use ferric_integrals::three_index_source::{
     DressedLayout, DressedRows, F32Rounding, PackedDressOutcome, ThreeIndexSource,
 };
 use ferric_integrals::threeindex::coulomb_metric_2c;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{Array2, Array3, ArrayView3};
 
 mod response;
@@ -2419,7 +2419,7 @@ fn density_chunk_k(
         .into_shape_with_order((n * c, n))
         .map_err(|e| FerricError::General(format!("B repack reshape: {e}")))?;
     let mut zt = Array2::<f64>::zeros((n * c, n));
-    general_mat_mul(1.0, &bswap_flat, d, 0.0, &mut zt);
+    gemm(1.0, &bswap_flat, d, 0.0, &mut zt);
     let zt_wide = zt
         .into_shape_with_order((n, c * n))
         .map_err(|e| FerricError::General(format!("Z reshape: {e}")))?;
@@ -2433,7 +2433,7 @@ fn density_chunk_k(
         .into_shape_with_order((c * n, n))
         .map_err(|e| FerricError::General(format!("Bt reshape: {e}")))?;
     let mut kc = Array2::<f64>::zeros((n, n));
-    general_mat_mul(1.0, &zt_wide, &bt_flat, 0.0, &mut kc);
+    gemm(1.0, &zt_wide, &bt_flat, 0.0, &mut kc);
     Ok(kc)
 }
 

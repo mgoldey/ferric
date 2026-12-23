@@ -342,7 +342,7 @@ fn store_stages(shape: CsCcsdShape, budget_bytes: usize) -> [StoreStage; 4] {
         stage(Tier::Disk, Tier::Memory),
         stage(Tier::Disk, Tier::Disk),
         StoreStage {
-            ovvv_rows: crate::ovvv_store::min_panel_rows(shape.nv),
+            ovvv_rows: crate::ovvv_store::min_panel_rows(shape.no, shape.nv),
             ..stage(Tier::Disk, Tier::Recompute)
         },
     ]

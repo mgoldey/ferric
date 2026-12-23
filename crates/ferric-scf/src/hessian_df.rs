@@ -134,6 +134,7 @@ use crate::hessian_df_stencil::{
     eri2_deriv2_contract, eri3_deriv2_contract, weight_c_times_d, weight_matrix, StencilConfig,
 };
 use crate::result::DfJkRoute;
+use ferric_core::linalg::gemm;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -695,9 +696,9 @@ fn aux_weighted_ao(
         let y = y.slice(s![.., blk.p0..blk.p0 + b]);
         if f32 {
             let rounded = flat.mapv(|v| f64::from(v as f32));
-            ndarray::linalg::general_mat_mul(1.0, &y, &rounded, 1.0, &mut out);
+            gemm(1.0, &y, &rounded, 1.0, &mut out);
         } else {
-            ndarray::linalg::general_mat_mul(1.0, &y, &flat, 1.0, &mut out);
+            gemm(1.0, &y, &flat, 1.0, &mut out);
         }
         Ok(())
     })?;
@@ -898,6 +899,35 @@ mod tests {
                     "f32={f32}, blocks of {height} rows moved a bit"
                 );
             }
+        }
+    }
+
+    /// `Σ_P y_xP (P|μν)` has the same bits from an in-core tensor and from one
+    /// streamed in blocks of a few rows, f64 and rounded to f32.
+    #[test]
+    fn aux_weighted_ao_does_not_depend_on_the_source_blocks() {
+        let xyz = "3\nwater\nO 0 0 0.117790\nH 0 0.755453 -0.471161\nH 0 -0.755453 -0.471161\n";
+        let mol = Molecule::parse_xyz(xyz, 0, 1).unwrap();
+        let prep = |name: &str| PreparedBasis::new(&mol, &basis::bundled(name).unwrap()).unwrap();
+        let (obs, dfbs) = (prep("cc-pvdz"), prep("def2-universal-jkfit"));
+        let (nbf, naux) = (obs.nbasis(), dfbs.nbasis());
+        assert!(naux > AUX_FOLD_GRID + 7);
+        let y = Array2::from_shape_fn((9, naux), |(x, p)| ((x * 31 + p * 17) as f64 * 0.37).sin());
+        let row = nbf * nbf * 8;
+        for f32 in [false, true] {
+            let mut widths = Vec::new();
+            let mut bits = |budget: usize| -> Vec<u64> {
+                let mut src =
+                    ThreeIndexSource::build(Operator::coulomb(), &obs, &dfbs, budget).unwrap();
+                widths.push(src.block_naux());
+                let out = aux_weighted_ao(&mut src, &y, nbf, f32).unwrap();
+                out.iter().map(|x| x.to_bits()).collect()
+            };
+            let want = bits(1 << 30);
+            for rows in [7, 29] {
+                assert!(bits(2 * rows * row) == want, "{rows} rows, f32 {f32}");
+            }
+            assert!(widths[1] < AUX_FOLD_GRID, "not cut: {widths:?}");
         }
     }
 

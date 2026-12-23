@@ -11,7 +11,7 @@ use ferric_core::FerricError;
 use ferric_tensors::contract::ladder::{
     npair, pack_tau_store, packed_dense_ladder, packed_rows_into, packed_vacbd,
     ri_ladder_contract_bare, ri_ladder_store_rows_into, ri_ladder_undressed_into,
-    stored_ladder_into, VvSource,
+    stored_ladder_into, VvBlocks, VvSource,
 };
 use ferric_tensors::contract::spin_ladder::{
     add_hole_ladder, add_ladder_rows, add_strict_ladder, hole_ladder_into, hole_ladder_panel_into,
@@ -303,10 +303,21 @@ fn spin_results(
     let mut results = Vec::new();
     for (rows, aux) in [(1, NAUX), (5, 4), (usize::MAX, NAUX)] {
         let (x, y) = (store(first, aux), store(second, aux));
+        let (nd, nc) = match pair {
+            SpinPair::Same { nv, .. } => (nv, nv),
+            SpinPair::Mixed { nv, .. } => (nv[0], nv[1]),
+        };
         let with_source = |dense_source: bool, f: &mut dyn FnMut(VvSource<'_, '_>)| {
             let (mut x, mut y) = (Panels::view(&x), Panels::view(&y));
+            // `[a, (b d), c]` for a panel of `a`.
+            let mut blocks = VvBlocks::new(nc, aux, |a0, a1| {
+                let block = Array2::from_shape_fn(((a1 - a0) * nd * nd, nc), |(r, c)| {
+                    dense[[r % (nd * nd), (a0 + r / (nd * nd)) * nc + c]]
+                });
+                Ok(vec![((a0, a1), block.into_raw_vec_and_offset().0)])
+            });
             match (dense_source, same) {
-                (true, _) => f(VvSource::Dense(dense.view())),
+                (true, _) => f(VvSource::Blocks(&mut blocks)),
                 (false, true) => f(VvSource::Same(&mut x)),
                 (false, false) => f(VvSource::Mixed {
                     outer: &mut y,

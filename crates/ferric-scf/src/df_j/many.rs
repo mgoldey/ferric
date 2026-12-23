@@ -18,11 +18,11 @@
 use super::{chunk_width, packed_density_weights, pair_density_weights, scatter_pair_cols};
 use super::{unpack_symmetric, DfJ};
 use crate::fock::JBuilder;
+use ferric_core::linalg::gemm;
 use ferric_core::memory::plan::{sum_blocks, SumBlocks};
 use ferric_core::memory::{choices, resolve_numeric_budget};
 use ferric_core::FerricError;
 use ferric_integrals::shell_pairs::packed_len;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
 use rayon::prelude::*;
 
@@ -210,7 +210,7 @@ impl DfJ<'_> {
                     let mut part = Array2::zeros((rows.nrows(), w.ncols()));
                     for (lo, hi) in sum_blocks(group, 0, w.ncols()) {
                         let mut out = part.slice_mut(s![.., lo..hi]);
-                        general_mat_mul(1.0, &rows, &w.slice(s![.., lo..hi]), 0.0, &mut out);
+                        gemm(1.0, &rows, &w.slice(s![.., lo..hi]), 0.0, &mut out);
                     }
                     part
                 })
@@ -274,13 +274,7 @@ impl DfJ<'_> {
                     for (lo, hi) in sum_blocks(group, 0, n) {
                         // beta = 0: `y`'s previous contents are not read.
                         let mut out = y.slice_mut(s![lo..hi, ..]);
-                        general_mat_mul(
-                            1.0,
-                            &c_sub.slice(s![.., lo..hi]).t(),
-                            &rows,
-                            0.0,
-                            &mut out,
-                        );
+                        gemm(1.0, &c_sub.slice(s![.., lo..hi]).t(), &rows, 0.0, &mut out);
                     }
                 },
             );

@@ -112,8 +112,9 @@ fn decide_tier_dependent(
 }
 
 /// f64 of the per-job `nv²` packing rows the store pp ladder may hold at once
-/// at `a`-block width `blk`: one row per GEMM job, of which a block has at
-/// most `PP_BLOCK_JOBS` plus the number of `a` it touches. A block is as many
+/// at `a`-block width `blk`: one row per GEMM job, of which a block has one
+/// per `W_PAIRS` pairs plus the number of `a` it touches, at most
+/// `PP_PACK_JOBS` of them at once. A block is as many
 /// packed pairs `(a, b >= a)` as the first (widest) `blk` values of `a` have,
 /// so a later one, whose `a` have fewer pairs, may touch more than `blk` of
 /// them. Part of `ladder_block_elems`.

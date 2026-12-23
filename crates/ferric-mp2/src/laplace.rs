@@ -149,8 +149,7 @@ fn warn_if_task_workers_exceed_nominal(explicit: Option<usize>, stage: &str) {
 ///
 /// `mwe_laplace_width_is_thread_independent.rs` needs to call this under pinned
 /// rayon pools of several sizes. Exposed for the same reason
-/// `rimp2::mo_stream_chunk_for_test` and
-/// `ferric_rpa::properties::dipole_band_width_for_test` are: a width that
+/// `ferric_rpa::properties::dipole_band_width_for_test` is: a width that
 /// k-blocks a reduction must be observable from a test that controls the worker
 /// count, because a test using the ambient pool cannot see a worker-dependent
 /// defect at all.

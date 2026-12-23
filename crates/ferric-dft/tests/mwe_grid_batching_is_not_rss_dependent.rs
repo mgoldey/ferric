@@ -47,7 +47,7 @@
 //!
 //! a 7.1e-6 Ha spread with no input change. That is the same order as the
 //! 2.9e-6 Ha benzene/aTZ thread-count perturbation this codebase already
-//! treats as a bug (see `three_index_source.rs`'s `DRESS_ROW_BLOCK` note).
+//! treats as a bug.
 //!
 //! # Artifact hypothesis (stated before measuring, per the protocol)
 //!

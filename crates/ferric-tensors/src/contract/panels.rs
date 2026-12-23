@@ -14,7 +14,6 @@ use crate::einsum::GEMM_K_BLOCK;
 use crate::store::{PanelStore, Panels, Tier};
 use ferric_core::memory::plan::sum_blocks;
 use ferric_core::FerricError;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, ArrayView2, ArrayViewMut2};
 
 /// `c += alpha · a · b`, skipping empty products (a zero-width spin channel).
@@ -22,7 +21,7 @@ pub fn gemm_acc(alpha: f64, a: ArrayView2<f64>, b: ArrayView2<f64>, c: &mut Arra
     if a.nrows() == 0 || a.ncols() == 0 || b.ncols() == 0 {
         return;
     }
-    general_mat_mul(alpha, &a, &b, 1.0, c);
+    ferric_core::linalg::gemm(alpha, &a, &b, 1.0, c);
 }
 
 /// `out += lhsᵀ B` with `lhs` `(naux, m)` and `B` `(naux, n)` read one aux

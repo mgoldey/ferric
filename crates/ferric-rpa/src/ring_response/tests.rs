@@ -195,6 +195,35 @@ fn ranks_give_the_one_process_summands() {
     }
 }
 
+/// Panels of one block of rows, of several and of a rank's whole share give the
+/// same bits, in any batches of frequencies.
+#[test]
+fn panels_of_whole_blocks_give_the_same_bits() {
+    let naux = 5 * AUX_BLOCK + 9;
+    let case = Case::new(naux, 3, 7, 0.4);
+    let scales = case.scales();
+    let fill = |p0: usize, out: ArrayViewMut2<'_, f64>| case.fill(p0, out);
+    for size in [1, 2] {
+        let mut first: Option<Vec<f64>> = None;
+        for (panel_rows, freq_batch) in [(naux, 5), (AUX_BLOCK, 5), (2 * AUX_BLOCK, 2)] {
+            let widths = RingWidths {
+                panel_rows,
+                freq_batch,
+                planes: 1,
+            };
+            let plan = RingPlan::with_widths(&shape(naux, &[21]), size, widths, LARGE);
+            let out = run_ranks(size, |c| {
+                let one = [(&fill as &FillRows<'_>, scales.clone())];
+                run(c, &plan, Tier::Memory, &one, Finish::Dielectric).unwrap()
+            });
+            for ((got, _), _) in &out {
+                let first = first.get_or_insert_with(|| got.clone());
+                assert_eq!(got, first, "{size} ranks, {widths:?}");
+            }
+        }
+    }
+}
+
 /// Fewer auxiliary rows than ranks.
 #[test]
 fn ranks_without_rows_take_part() {

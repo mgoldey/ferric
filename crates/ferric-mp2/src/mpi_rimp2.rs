@@ -53,7 +53,7 @@
 //! the same shapes: an MO row does not depend on its neighbours, the dressing
 //! sees the serial k-chunks (`MO_STREAM_CHUNK` edges from 0, which are the
 //! serial edges whenever the serial AO source is a single in-core block) and
-//! the serial 128-column GEMM blocks, each `g_i` is the serial
+//! the serial GEMM blocks (whole occupied orbitals), each `g_i` is the serial
 //! `(nvir, naux)·(naux, (nocc−i)·nvir)` product split by columns into the
 //! ring blocks, every per-`i` partial adds its pairs in ascending `j`, and
 //! the total is summed in the serial `i` order. The energy is therefore
@@ -85,10 +85,9 @@
 //! others blocking in an exchange.
 
 use crate::rimp2::{
-    active_mo_blocks, eri3_budget_bytes, metric_inverse_sqrt, mo_stream_budget,
-    mo_stream_chunk_for, mo_transform_rows, pair_energy_of_block, pair_partials_from_blocks,
-    ri_mp2_energy_fitted, rotated_three_index_basis, sum_pair_partials, RiFit, RiMp2Config,
-    MO_STREAM_CHUNK,
+    active_mo_blocks, eri3_budget_bytes, metric_inverse_sqrt, mo_transform_rows, pair_block,
+    pair_energy_of_block, pair_partials_from_blocks, ri_mp2_energy_fitted,
+    rotated_three_index_basis, sum_pair_partials, RiFit, RiMp2Config, MO_STREAM_CHUNK,
 };
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -417,21 +416,12 @@ pub fn run_mpi_ri_mp2(
         let rhf = share_reference(ctx, rhf);
         // `Serial`: some rank's panels do not fit its share but the serial
         // stage fits the budget, so every rank runs the serial stage (the
-        // replicated pre-distribution behaviour) within the AGREED budget and
-        // on the agreed numeric one: the same bits on every rank.
+        // replicated pre-distribution behaviour) within the AGREED budget,
+        // which moves no bit: every rank gets the same energy.
         on_rank_pool(ctx, || {
             match distributed(ctx, mol, obs, dfbs, op, &rhf, config)? {
                 Route::Distributed(r) => Ok(r),
-                Route::Serial { budget, stream } => {
-                    // The agreed budget may be a reading of free memory, so it
-                    // places the run but is not passed as a set one. A numeric
-                    // budget other than this rank's own was set on some rank.
-                    let own = ferric_core::memory::numeric_budget(config.memory_budget_bytes);
-                    let agreed = (stream != own).then_some(stream);
-                    let config = &RiMp2Config {
-                        memory_budget_bytes: agreed.or(config.memory_budget_bytes),
-                        ..config.clone()
-                    };
+                Route::Serial(budget) => {
                     let inputs = crate::rimp2::RiMp2Inputs {
                         mol,
                         obs,
@@ -660,7 +650,7 @@ impl RingPairs<'_> {
             }
             let b_i = mine.slice(s![.., k * nvir..(k + 1) * nvir]);
             let b_j = blk.slice(s![.., (j0 - from.0) * nvir..]);
-            let g = b_i.t().dot(&b_j);
+            let g = pair_block(&b_i, &b_j, (j0, nvir));
             for j in j0..from.1 {
                 let fac = if i == j { 1.0 } else { 2.0 };
                 let c = (j - j0) * nvir;
@@ -739,7 +729,7 @@ impl Tail<'_, '_> {
                 let off = (i - own.0) * nvir;
                 let b_i = tail.slice(s![.., off..off + nvir]);
                 let b_tail = tail.slice(s![.., off..]);
-                b_i.t().dot(&b_tail)
+                pair_block(&b_i, &b_tail, (i, nvir))
             },
             self.pairs.eps,
             dims,
@@ -921,13 +911,19 @@ fn world_peaks(
         .collect()
 }
 
+/// Columns of one dressing GEMM, as on the serial path
+/// ([`crate::mo_factors::dress_grid`]).
+fn dressing_tile(nocc: usize, nvir: usize) -> usize {
+    (crate::mo_factors::dress_grid(nocc, nvir).block() * nvir).max(1)
+}
+
 /// [`dressing_columns`] of every owner, on the dressing GEMM's column blocks.
 fn dressing_columns_all(
     owners: &[(usize, usize)],
     nvir: usize,
     width: usize,
 ) -> Vec<(usize, usize)> {
-    let col_block = ferric_core::linalg::PAR_GEMM_COL_BLOCK;
+    let col_block = dressing_tile(width.checked_div(nvir).unwrap_or(0), nvir);
     owners
         .iter()
         .map(|&o| dressing_columns(o, nvir, width, col_block))
@@ -951,13 +947,9 @@ fn agreed_budget(ctx: &ParallelContext, config: &RiMp2Config) -> usize {
 enum Route {
     /// The stage ran distributed.
     Distributed(MpiMp2Result),
-    /// Every rank agreed to run the serial stage instead.
-    Serial {
-        /// The agreed budget the stage runs within ([`agreed_budget`]).
-        budget: usize,
-        /// The agreed numeric budget.
-        stream: usize,
-    },
+    /// Every rank agreed to run the serial stage instead, within this (agreed)
+    /// budget ([`agreed_budget`]).
+    Serial(usize),
 }
 
 /// The distributed stage, or [`Route::Serial`] when every rank agreed to run
@@ -983,12 +975,8 @@ fn distributed(
     let naux = dfbs.nbasis();
     let width = nocc * nvir;
 
-    // The numeric budget fixes the dressing k-chunk, as on the serial path,
-    // and is agreed for the same reason; the AO band and the MO panels are
-    // budgeted per node-local rank (every rank of the node holds its own).
+    // The AO band and the MO panels are budgeted per node-local rank (every rank of the node holds its own).
     let budget_bytes = agreed_budget(ctx, config);
-    let stream = mo_stream_budget(config.memory_budget_bytes, naux, width);
-    let (_, stream) = ctx.all_reduce_extremes(stream.min(1 << 52) as f64);
     let band_budget = budget_bytes / ferric_core::parallel::local_ranks_per_node().max(1);
     let bands = aux_shell_bands(dfbs, size);
     let (aux_shells, aux_rows) = bands[rank];
@@ -1029,10 +1017,7 @@ fn distributed(
                 most as usize, serial
             );
         }
-        return Ok(Route::Serial {
-            budget: budget_bytes,
-            stream: stream as usize,
-        });
+        return Ok(Route::Serial(budget_bytes));
     }
     let mut acc = PhaseAccumulator::new().report_on_drop("RI-MP2 energy (MPI)");
 
@@ -1098,10 +1083,10 @@ fn distributed(
 
     // Dress the owned columns with the serial k-chunks.
     let tok = acc.begin("dress B[P,ia]");
-    let chunk = mo_stream_chunk_for(width, stream as usize);
+    let grid = (MO_STREAM_CHUNK, dressing_tile(nocc, nvir));
     let wloc = dcols[rank].1 - dcols[rank].0;
     let b_loc: Array2<f64> = if wloc > 0 {
-        crate::mo_factors::dress_mo_rows(&linv, in_memory(raw.as_memory())?, chunk)
+        crate::mo_factors::dress_mo_rows(&linv, in_memory(raw.as_memory())?, grid)
     } else {
         ferric_core::memory::zeros_huge_paged((naux, wloc))
     };

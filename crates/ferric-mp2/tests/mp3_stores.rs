@@ -27,7 +27,7 @@ use ferric_mp2::opmp3::{w_matrices, WMatrices};
 use ferric_mp2::opmp3_closed_shell::{
     cs_mp3_energies, cs_mp3_energies_at, cs_mp3_plan, CsMp3Energies, CsOpmp3Shape, CsOpmp3Tiers,
 };
-use ferric_mp2::third_order::{Output, Widths};
+use ferric_mp2::third_order::{Output, Widths, RING_BLOCK_MAX};
 use ferric_mp2::u_mp3::{
     u_mp3, u_mp3_at, u_mp3_doubles, u_mp3_from_orbitals, u_mp3_full_widths, u_mp3_plan, u_mp3_w,
     UMp3Channels, UMp3Config, UMp3Dims, UMp3Eri, UMp3EriKind, UMp3SpinReference, UMp3Tiers,
@@ -44,6 +44,8 @@ use ferric_tensors::store::{StoragePolicy, Tier};
 const BAR: f64 = 1e-10;
 /// The same method at other widths (Eh).
 const ROUNDING: f64 = 1e-12;
+/// The same with only the ring block narrowed (Eh, and the elements of `W`).
+const NARROWED: f64 = 1e-14;
 
 const WATER: &str = "3\n\nO 0 0 0.117\nH 0 0.757 -0.467\nH 0 -0.757 -0.467\n";
 const OH: &str = "2\n\nO 0 0 0\nH 0 0 0.97\n";
@@ -263,6 +265,7 @@ fn cut_widths(full: Widths) -> [Widths; 2] {
             vv_rows: 11,
             t1_rows: 3,
             k_batch: 3,
+            k_block: full.k_block,
             r_occ: 3,
             ao_rows: 30,
             build_rows: 22,
@@ -272,6 +275,7 @@ fn cut_widths(full: Widths) -> [Widths; 2] {
             vv_rows: 32,
             t1_rows: 7,
             k_batch: 1,
+            k_block: full.k_block,
             r_occ: 1,
             ao_rows: full.ao_rows,
             build_rows: full.build_rows,
@@ -279,8 +283,20 @@ fn cut_widths(full: Widths) -> [Widths; 2] {
     ]
 }
 
+/// The narrowest blocks of orbitals with whole auxiliary panels: the kernels run
+/// on fixed blocks of pairs and of `k`, so these widths move no bit.
+fn cut_orbitals(full: Widths) -> Widths {
+    Widths {
+        pp_rows: 1,
+        k_batch: 1,
+        r_occ: 1,
+        ..full
+    }
+}
+
 /// Every tier gives the same bits at the full widths and at narrow ones, for
-/// the energies and for the W matrices; the widths move only rounding.
+/// the energies and for the W matrices. Narrow orbital blocks give the bits of
+/// the full ones; auxiliary panels below a block of the sums move rounding.
 #[test]
 fn spin_blocked_tiers_are_bitwise_equal_at_every_width() {
     for (kind, eri) in [
@@ -316,6 +332,8 @@ fn spin_blocked_tiers_are_bitwise_equal_at_every_width() {
                 r: [m, d, m],
                 z: [d, m, d],
                 b_vv: [m, Tier::Recompute],
+                mo: [d, m, d, m, m, d, m, d],
+                ao: d,
             },
         ];
         let (reference, _) = run(full, memory);
@@ -324,12 +342,21 @@ fn spin_blocked_tiers_are_bitwise_equal_at_every_width() {
             bits(&[planned.e2, planned.e3]),
             "an ample budget runs at the full widths"
         );
+        let (e, _) = run(cut_orbitals(full), memory);
+        assert_eq!(bits(&e), bits(&reference), "{kind} {eri:?}: orbital blocks");
         let cut = cut_widths(full);
-        // Exact integrals have no `B_vv` to recompute, and each run repeats
-        // the AO transforms: two widths and two placements do.
-        let (widths, tiers) = match eri {
-            UMp3EriKind::Exact => (vec![full, cut[0]], vec![tiers[0], tiers[2]]),
-            _ => (vec![full, cut[0], cut[1]], tiers.to_vec()),
+        // Exact integrals: panels of the AO tensor move no bit on any tier
+        // (`cut[0]` also cuts the panels of virtuals, which does).
+        let widths = match eri {
+            UMp3EriKind::Exact => {
+                let ao_rows = Widths { ao_rows: 5, ..full };
+                for t in [memory, tiers[0], tiers[1]] {
+                    let (e, _) = run(ao_rows, t);
+                    assert_eq!(bits(&e), bits(&reference), "AO panels, {t:?}");
+                }
+                vec![full, cut[0]]
+            }
+            _ => vec![full, cut[0], cut[1]],
         };
         for w in widths {
             let (e, wm) = run(w, memory);
@@ -349,7 +376,96 @@ fn spin_blocked_tiers_are_bitwise_equal_at_every_width() {
     }
 }
 
-/// As above for the closed-shell energies.
+/// A ring block narrowed to fit the budget (`k_block`): at that width memory,
+/// disk and recompute runs are bitwise equal, energies and `W`, and the
+/// difference from whole blocks is rounding.
+#[test]
+fn narrowed_ring_blocks_are_bitwise_equal_on_every_tier() {
+    let op = Operator::coulomb();
+    let kept = [Tier::Memory, Tier::Disk, Tier::Recompute].map(UMp3Tiers::all);
+    for (kind, eri) in [
+        ("uhf", UMp3EriKind::Ri),
+        ("rohf", UMp3EriKind::Ri),
+        ("uhf", UMp3EriKind::Exact),
+    ] {
+        let sys = system(OH, 2, kind);
+        let view = unrestricted_reference(&sys.mol, &sys.scf).unwrap();
+        let orbs = spins(&sys.mol, &view);
+        let run = |w: Widths, t: UMp3Tiers| {
+            u_mp3_at(&sys.obs, op, orbs, sys.eri(eri), 0, (w, t)).unwrap()
+        };
+        let dims = u_mp3(
+            &sys.mol,
+            &sys.obs,
+            op,
+            &sys.scf,
+            sys.eri(eri),
+            &config(0, None),
+        )
+        .unwrap()
+        .dims;
+        let full = u_mp3_full_widths(dims, eri);
+        let (whole, whole_w) = run(cut_orbitals(full), kept[0]);
+        for k_block in [2, 1] {
+            let w = Widths {
+                k_block,
+                ..cut_orbitals(full)
+            };
+            let (e, wm) = run(w, kept[0]);
+            for t in &kept[1..] {
+                let (e2, wm2) = run(w, *t);
+                assert_eq!(bits(&e), bits(&e2), "{kind} {eri:?} {k_block} {t:?}");
+                assert!(
+                    w_bits(&wm) == w_bits(&wm2),
+                    "{kind} {eri:?} {k_block} {t:?}"
+                );
+            }
+            let off = (0..3)
+                .flat_map(|k| [0, 1].map(|n| (u_part(e[n], k) - u_part(whole[n], k)).abs()))
+                .fold(0.0, f64::max);
+            let off_w = largest_difference(&wm, &whole_w);
+            eprintln!("{kind} {eri:?}, ring blocks of {k_block}: E off {off:.1e}, W {off_w:.1e}");
+            assert!(off < NARROWED && off_w < NARROWED, "{off:e}, {off_w:e}");
+        }
+    }
+    let sys = system(WATER, 1, "rhf");
+    let shape = CsOpmp3Shape {
+        no: 5,
+        nv: 19,
+        nbas: sys.obs.nbasis(),
+        naux: sys.aux.nbasis(),
+    };
+    let run = |w: Widths, tier: Tier| {
+        let t1 = if tier == Tier::Memory {
+            tier
+        } else {
+            Tier::Disk
+        };
+        let tiers = CsOpmp3Tiers {
+            b_vv: tier,
+            t1,
+            ..CsOpmp3Tiers::MEMORY
+        };
+        let r = cs_mp3_energies_at(&sys.obs, &sys.aux, op, sys.closed(), 0, w, tiers).unwrap();
+        [r.e2, r.e3]
+    };
+    let full = cut_orbitals(Widths::full(shape));
+    let whole = run(full, Tier::Memory);
+    for k_block in [2, 1] {
+        let w = Widths { k_block, ..full };
+        let e = run(w, Tier::Memory);
+        for t in [Tier::Disk, Tier::Recompute] {
+            assert_eq!(bits(&run(w, t)), bits(&e), "closed, {k_block} {t:?}");
+        }
+        let off = (0..3)
+            .map(|k| (u_part(e[1], k) - u_part(whole[1], k)).abs())
+            .fold(0.0, f64::max);
+        eprintln!("closed, ring blocks of {k_block}: E3 off {off:.1e}");
+        assert!(off < NARROWED, "{off:e}");
+    }
+}
+
+/// The closed-shell energies: every tier gives the same bits at every width.
 #[test]
 fn closed_shell_tiers_are_bitwise_equal_at_every_width() {
     let sys = system(WATER, 1, "rhf");
@@ -387,6 +503,8 @@ fn closed_shell_tiers_are_bitwise_equal_at_every_width() {
     }
     let whole = whole.unwrap();
     assert_eq!(bits(&[planned.e2, planned.e3]), bits(&[whole.e2, whole.e3]));
+    let narrow = run(cut_orbitals(full), m, m);
+    assert_eq!(bits(&[narrow.e2, narrow.e3]), bits(&[whole.e2, whole.e3]));
     assert!(
         whole.e3.ab.abs() > 1e-4 && whole.e3.aa.abs() > 1e-5,
         "vacuous"
@@ -448,6 +566,8 @@ fn no_shape_the_in_core_routes_fitted_is_refused() {
     const TOY: usize = 64 * 1024;
     let auto = (StoragePolicy::Auto, None);
     let mut compared = 0;
+    let mut refused: Vec<(usize, String)> = Vec::new();
+    let mut halved: Vec<(usize, String)> = Vec::new();
     for nbas in [7, 13, 24, 43, 60, 114, 250, 414] {
         for occ in [1, 2, 3, nbas / 4, nbas / 2] {
             for unpaired in [0, 1, 2] {
@@ -468,8 +588,16 @@ fn no_shape_the_in_core_routes_fitted_is_refused() {
                         let old = in_core_mp3_peaks::u_mp3_peak_bytes(&dims, exact);
                         for output in [Output::Energies, Output::W] {
                             let new = u_mp3_plan(dims, kind, output, 0, auto).1.peak_bytes();
-                            assert!(old < TOY || new <= old, "{dims:?} {kind:?} {output:?}");
+                            if old >= TOY && new > old {
+                                refused.push((old, format!("{new}: {dims:?} {kind:?} {output:?}")));
+                            }
                             compared += usize::from(old >= TOY);
+                            // How many of them need a halved ring block there.
+                            let (w, plan) = u_mp3_plan(dims, kind, output, old, auto);
+                            if old >= TOY && plan.peak_bytes() <= old && w.k_block < RING_BLOCK_MAX
+                            {
+                                halved.push((old, format!("{}: {dims:?} {kind:?}", w.k_block)));
+                            }
                         }
                     }
                     let shape = CsOpmp3Shape {
@@ -480,12 +608,27 @@ fn no_shape_the_in_core_routes_fitted_is_refused() {
                     };
                     let old = in_core_mp3_peaks::mp3_peak_bytes(naux, nbas, no_a, shape.nv);
                     let new = cs_mp3_plan(shape, 0, auto.0, auto.1).1.peak_bytes();
-                    assert!(old < TOY || new <= old, "closed {shape:?}: {new} vs {old}");
+                    if old >= TOY && new > old {
+                        refused.push((old, format!("{new}: closed {shape:?}")));
+                    }
                 }
             }
         }
     }
     assert!(compared > 1000, "vacuous: {compared} shapes compared");
+    halved.sort();
+    eprintln!(
+        "{} of {compared} plans halve the ring block at the in-core peak; the largest: {:#?}",
+        halved.len(),
+        &halved[halved.len().saturating_sub(4)..]
+    );
+    refused.sort();
+    assert!(
+        refused.is_empty(),
+        "{} of {compared} plans above the in-core peak; the largest: {:#?}",
+        refused.len(),
+        &refused[refused.len().saturating_sub(12)..]
+    );
 }
 
 /// The plans of three systems against the in-core peaks, from shapes only:

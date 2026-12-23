@@ -686,7 +686,7 @@ impl IncoreEri {
                     let v = ArrayView2::from_shape((nl * n, n), &slab[..nl * n2])
                         .expect("slab block is (nl n) x n");
                     let dblk = dmat.slice(s![l0 * n..(l0 + nl) * n, ..]);
-                    ndarray::linalg::general_mat_mul(1.0, &v.t(), &dblk, 1.0, &mut kr);
+                    ferric_core::linalg::gemm(1.0, &v.t(), &dblk, 1.0, &mut kr);
                     l0 += nl;
                 }
                 self.remove_diagonal_pair_terms(t, ds, &mut kr);

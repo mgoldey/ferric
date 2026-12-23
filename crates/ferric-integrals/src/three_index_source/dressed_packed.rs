@@ -310,7 +310,7 @@ impl ThreeIndexSource {
                 let t_st = ferric_core::timing::Stage::start("dfk:dress-gemm");
                 if streamed {
                     raw.for_each_dress_k_block_packed(|q0, rblk| {
-                        dress_packed_q_block(m, (band_p0, q0), &rblk, out.view_mut(), usize::MAX);
+                        dress_packed_q_block(m, (band_p0, q0), &rblk, out.view_mut());
                         Ok(())
                     })?;
                 } else {

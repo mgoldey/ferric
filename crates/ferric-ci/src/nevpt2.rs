@@ -60,7 +60,7 @@
 use crate::casscf::{dense_jk, CasScfConfig, CasScfResult};
 use crate::granularity::{self, Region};
 use crate::hamiltonian::DeterminantSpace;
-use crate::integrals::{transform_eri_mixed, ActiveSpaceIntegrals};
+use crate::integrals::{mu_grid, transform_eri_mixed, ActiveSpaceIntegrals};
 use crate::panel_rows::place;
 use crate::rdm3::{e_product_rdms, hole_rdms, nevpt_rdms, reserve_nevpt_rdms};
 use crate::ri::{RiTensor, RI_ROW_ALIGN};
@@ -1135,7 +1135,10 @@ fn place_integrals(
         reserve_nevpt_rdms(&mut rdms, na, n_elec, (count(n_elec.0), count(n_elec.1)));
         place(
             "nevpt2-integral-panels",
-            naux.map_or((nbas, 1), |naux| (naux, RI_ROW_ALIGN)),
+            match naux {
+                Some(naux) => (naux, RI_ROW_ALIGN, RI_ROW_ALIGN),
+                None => (nbas, mu_grid(nbas).block(), 1),
+            },
             config.memory_budget_bytes,
             (plan_for, rdms.peak_bytes()),
             want,

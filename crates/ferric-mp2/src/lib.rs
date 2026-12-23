@@ -56,6 +56,7 @@ pub mod cpks_polar;
 /// Generic MP2-based double-hybrid DFT (B2PLYP, DSD-PBEP86).
 pub mod double_hybrid;
 /// F12 explicitly-correlated MP2 with CABS singles.
+pub mod exact_mo;
 pub mod f12;
 pub mod f12_memory;
 pub mod f12_mp2;

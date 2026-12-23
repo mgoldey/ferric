@@ -69,12 +69,12 @@
 //! implementation is aware.
 
 use ferric_core::error::FerricError;
+use ferric_core::linalg::gemm;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
-use ndarray::linalg::general_mat_mul;
 use ndarray::Array2;
 
 use crate::diis::DiisDriver;
@@ -642,8 +642,8 @@ fn chained_mat_mul3(
     out2: &mut Array2<f64>,
 ) {
     with_blas_threads(opt_in_blas_threads(), || {
-        general_mat_mul(1.0, a, b, 0.0, out1);
-        general_mat_mul(1.0, out1, c, 0.0, out2);
+        gemm(1.0, a, b, 0.0, out1);
+        gemm(1.0, out1, c, 0.0, out2);
     });
 }
 

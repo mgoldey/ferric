@@ -136,7 +136,7 @@ consumer sums them.
 | RI-J from the packed, spilled and recomputed tensors | bit-identical: one packed block stream |
 | RI-J from the unpacked in-core tensor | last bits differ (summation order) |
 | RI-K and other consumers | can differ at summation order between tiers |
-| the dressed tensor across thread counts | bit-identical: row split on a 64-row grid, contraction in 128 blocks |
+| the dressed tensor across thread counts | bit-identical: row split on a 128-row grid, contraction in 128 blocks |
 
 **The dressed tensor.**
 `ferric-integrals/src/three_index_source.rs::ThreeIndexSource::build_dressed`
@@ -144,9 +144,10 @@ forms $\sum_Q M_{PQ}(Q|\mu\nu)$, the $B$ of (@eq:factorization-and-metric-1) in 
 streaming the raw source. Two constants keep that sum independent of the
 thread count and of the backend.
 
-- Output rows are split on a grid of 64 rows (`DRESS_ROW_BLOCK`). The height
-  is even because an odd split changes the vector lanes of the matrix
-  product's accumulation, and with them the last bits.
+- Output rows are split on a grid of 128 rows (`DRESS_ROW_BLOCK`), one matrix
+  product per block. A budget decides how many blocks a pass holds, never the
+  extent of a product: a matrix-product kernel may round differently when its
+  extents change.
 - The contracted index $Q$ is summed in blocks of 128 (`DRESS_K_BLOCK`). The
   partial sums are added in ascending $Q$. This is blocked summation: each
   partial sum covers 128 terms, so less magnitude is lost to rounding than in

@@ -533,7 +533,7 @@ pub fn atomic_effective_volumes_becke_chunked(
     //
     // Numerically INERT, and the reason is worth stating because "chunking is
     // obviously safe" is how block-boundary regressions get in here (see
-    // `DRESS_ROW_BLOCK`'s doc for ~7e-15 from an odd GEMM row split):
+    // `ferric_tensors::grid` for what a GEMM's rows do to its last bits):
     //   * chi is a materialised lookup table, not a reduction — chi[mu, g] is a
     //     pure function of point g's coordinates, so grouping points changes
     //     nothing about the values.
@@ -639,8 +639,8 @@ pub fn becke_charges_chunked(
     //   * `d_chi = D.dot(chi)` reduces over nbf (the SHARED index); g is a FREE
     //     index of that product. Chunking g therefore splits independent output
     //     COLUMNS and leaves the k-axis accumulation completely untouched.
-    //     Contrast `DRESS_ROW_BLOCK`, where the split moved a GEMM's output
-    //     ROWS and shifted OpenBLAS's accumulation lanes (~7e-15 per odd split).
+    //     The columns of one GEMM can still move with their number on some
+    //     kernels (`ferric_tensors::grid`), so the chunk is fixed by npts.
     //   * `rho[g]`'s sum over mu stays whole and in order within each g.
     //   * `n_e[home] += w*rho` runs over g in strict ascending order: the chunk
     //     loop is serial and outer.

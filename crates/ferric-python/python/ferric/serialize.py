@@ -502,6 +502,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         ),
     ),
     "VecHistory": _s("capacity dim tier"),
+    "VvBlocks": _s("inner outer"),
     "WeightedStats": _s("max mean min std_dev"),
     "WidthRule": _s("align max min"),
     "XcFunctional": _s("exchange_mix name"),

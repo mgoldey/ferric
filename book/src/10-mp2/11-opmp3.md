@@ -401,9 +401,7 @@ if r.columns_of(Fixed::First(i)).is_some() {
 }
 let (l0, l1) = r.range;
 with_pair_slab(t1, (no, nv), (k, i), buf, |tki| {
-    let mut c = Array2::zeros((nv, (l1 - l0) * nv));
-    let j = kern.j.slice(s![.., l0 * nv..l1 * nv]);
-    gemm_acc(1.0, tki, j, &mut c.view_mut());
+    let c = ring_product(tki, &kern.j, nv, (l0, l1));
     r.add(Fixed::Second(i), false, -2.0, c.view());
 })?;
 ```

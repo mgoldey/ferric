@@ -99,7 +99,7 @@ pub(super) fn lift(slot: &ErrSlot, e: FerricError) -> PyErr {
 }
 
 /// Park `e` in `slot`; the `FerricError` that carries the store's unwind.
-fn park(slot: &ErrSlot, e: PyErr) -> FerricError {
+pub(super) fn park(slot: &ErrSlot, e: PyErr) -> FerricError {
     let msg = e.to_string();
     *slot.borrow_mut() = Some(e);
     FerricError::General(format!("Python callback: {msg}"))

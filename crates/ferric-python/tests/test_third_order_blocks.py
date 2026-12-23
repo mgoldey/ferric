@@ -5,6 +5,8 @@ symmetry."""
 
 from __future__ import annotations
 
+from itertools import chain
+
 import ferric
 import numpy as np
 import pytest
@@ -90,6 +92,92 @@ def test_mixed_spin_ladder(tensors, tier):
         ferric.spin_ladder(first, store, NO, NV)
     with pytest.raises(ValueError, match="both"):
         ferric.spin_ladder(first, store, NO, NV[0])
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_ladder_of_integrals_in_panels_of_a(tensors, mixed):
+    b_vv, same, t = tensors
+    if mixed:
+        no, nv, (first, second) = NO, NV, b_vv
+        rows = t.reshape(NO[0] * NO[1], -1)
+        want = np.einsum("Pac,Pbd,ijcd->ijab", first, second, t).reshape(rows.shape)
+    else:
+        no, nv, first, second = NO[1], NV[1], b_vv[1], b_vv[1]
+        rows = _pack(same[1])
+        want = _pack(np.einsum("Pac,Pbd,ijcd->ijab", first, second, same[1]))
+    # a, c belong to the second spin and b, d to the first.
+    v = np.einsum("Pac,Pbd->abdc", second, first)
+    store = _store(rows, "memory")
+    seen = []
+    for panel in (None, 1, 2):
+        formed = []
+
+        def produce(a0, a1, formed=formed):
+            formed.append((a0, a1))
+            return v[a0:a1]
+
+        vv = ferric.VvBlocks(v.shape[1], v.shape[0], produce, panel)
+        assert (vv.inner, vv.outer) == (v.shape[1], v.shape[0])
+        got = ferric.spin_ladder(vv, store, no, nv, rows=4)
+        np.testing.assert_allclose(got, want, atol=1e-10)
+        assert len(set(formed)) == len(formed)
+        assert ferric.spin_ladder_overlap(vv, store, no, nv) == pytest.approx(
+            np.sum(want * rows), abs=1e-9
+        )
+        seen.append(got)
+    for got in seen[1:]:
+        np.testing.assert_array_equal(got, seen[0])
+
+
+def test_ladder_panels_report_a_bad_producer(tensors):
+    _, same, _ = tensors
+    store = _store(_pack(same[0]), "memory")
+    n = NV[0]
+
+    def broken(a0, a1):
+        raise KeyError("no integrals")
+
+    with pytest.raises(KeyError, match="no integrals"):
+        ferric.spin_ladder(ferric.VvBlocks(n, n, broken), store, NO[0], n)
+    short = ferric.VvBlocks(n, n, lambda a0, a1: np.zeros((1, 1, 1, 1)))
+    with pytest.raises(ValueError, match="shape"):
+        ferric.spin_ladder(short, store, NO[0], n)
+    with pytest.raises(ValueError, match="virtual orbitals"):
+        ferric.spin_ladder(short, store, NO[1], NV[1])
+
+
+@pytest.mark.parametrize("tier", ["memory", "disk"])
+def test_exact_mo_pass(tier):
+    """An AO tensor with no permutation symmetry, so an index contracted with
+    the wrong orbitals shows."""
+    rng = np.random.default_rng(3)
+    n = 5
+    ao = rng.standard_normal((n,) * 4)
+    first, q1, q2, p, r = (rng.standard_normal((n, m)) for m in (4, 3, 2, 5, 2))
+    rest = [(q1, [(p, r), (r, p)]), (q2, [(p, r)])]
+    want = [
+        [np.einsum("mnls,mp,nq,lr,sa->aqpr", ao, x, q, y, first) for x, y in ends]
+        for q, ends in rest
+    ]
+    whole = None
+    for panel_rows in (n, 2):
+        panels = ferric.Panels.from_array(
+            ao.reshape(n, -1), tier, panel_rows=panel_rows
+        )
+        got = ferric.exact_mo_pass(panels, first, rest)
+        for a, b in zip(chain(*got), chain(*want), strict=True):
+            np.testing.assert_allclose(a, b, atol=1e-11)
+        whole = whole or got
+        for a, b in zip(chain(*got), chain(*whole), strict=True):
+            np.testing.assert_array_equal(a, b)
+        part = ferric.exact_mo_pass(panels, first, rest, (1, 3))
+        np.testing.assert_allclose(part[1][0], want[1][0][1:3], atol=1e-11)
+    with pytest.raises(ValueError, match="first_range"):
+        ferric.exact_mo_pass(panels, first, rest, (2, 9))
+    # Two half-transformed blocks beside one quarter; then the third quarters.
+    counts = [(3, [(5, 2), (2, 5)]), (2, [(5, 2)])]
+    half = n * n * 4 * (3 + 2)
+    assert ferric.exact_mo_pass_elems(n, 4, counts) >= half + n * n * 4
 
 
 def test_packed_ladder_overlap(tensors):

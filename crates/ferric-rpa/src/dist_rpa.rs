@@ -228,6 +228,17 @@ pub fn ring_drpa_energy(
             freqs.len(),
             sent.join(" ")
         );
+        if ring_plan.cuts_blocks() {
+            ferric_core::memory::choices::record_narrowed(
+                "distributed dRPA auxiliary panel",
+                format!("{} rows", w.panel_rows),
+                ferric_core::memory::resolve_budget(Some(budget)),
+                format!(
+                    "one block of its products is {} rows",
+                    ferric_tensors::grid::AUX_BLOCK
+                ),
+            );
+        }
         if ring_plan.narrow_panels() {
             let passes = match residency.tier {
                 Tier::Recompute => format!(

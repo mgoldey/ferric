@@ -31,7 +31,7 @@
 //! rounding, and its energies differ from the exact ones by the fitting error.
 
 use crate::casscf::{dense_jk, dense_jk_multi};
-use crate::integrals::{transform_eri_mixed, transform_ppaa_papa};
+use crate::integrals::{mu_grid, transform_eri_mixed, transform_ppaa_papa};
 use crate::ri::{RiTensor, RI_ROW_ALIGN};
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -161,8 +161,8 @@ impl CasScfIntegrals {
                 .saturating_add(out.saturating_mul(2)),
             CasScfIntegrals::Dense | CasScfIntegrals::Auto => {
                 let wn = w.saturating_mul(nbas);
-                // The shared first quarter of one panel and its copy (or its
-                // swapped copy), beside the second quarter output of a chain.
+                // The shared first quarter of one panel and the copy (or swapped
+                // copy) of its rows, beside the second quarter output of a chain.
                 ncol.saturating_mul(wn.saturating_mul(nbas))
                     .saturating_mul(2)
                     .saturating_add(ncol.saturating_mul(nmo).saturating_mul(wn))
@@ -182,11 +182,12 @@ impl CasScfIntegrals {
         }
     }
 
-    /// Rows of that tensor and the multiple its panels are cut at.
-    pub(crate) fn row_shape(&self, nbas: usize, naux: usize) -> (usize, usize) {
+    /// Rows of that tensor, the multiple its panels are cut at and the narrowest
+    /// panel.
+    pub(crate) fn row_shape(&self, nbas: usize, naux: usize) -> (usize, usize, usize) {
         match self {
-            CasScfIntegrals::Ri { .. } => (naux, RI_ROW_ALIGN),
-            _ => (nbas, 1),
+            CasScfIntegrals::Ri { .. } => (naux, RI_ROW_ALIGN, RI_ROW_ALIGN),
+            _ => (nbas, mu_grid(nbas).block(), 1),
         }
     }
 

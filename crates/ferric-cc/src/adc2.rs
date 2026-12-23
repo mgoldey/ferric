@@ -257,8 +257,8 @@ pub struct Adc2Plan {
 ///
 /// # Errors
 ///
-/// The plan's breakdown when it does not fit at a band of one orbital with `Θ`
-/// out of memory.
+/// The plan's breakdown when it does not fit at a band of one block of orbitals
+/// with `Θ` out of memory.
 pub fn adc2_plan(shape: Adc2Shape, budget_bytes: usize) -> Result<Adc2Plan, FerricError> {
     let whole = orbital_block(shape.no, shape.nv);
     plan_at(

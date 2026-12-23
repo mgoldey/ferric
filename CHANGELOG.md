@@ -33,7 +33,9 @@ the files only.
 - **ADC(3) counts the Davidson's block of trial vectors in its memory check.**
   The vectors beside the subspace were allocated uncounted. A job whose product
   is its largest working set now needs a larger `[memory] budget_gb` than the
-  old check asked for; the run itself holds less than before.
+  old check asked for (water/cc-pVDZ, one frozen core orbital, ten roots: 15.6 MB
+  instead of 13.8 MB, with 15.5 MB measured on the heap); the run itself holds
+  less than before.
 - **Closed-shell CCSD, CCD, CCSD(T) and EOM-CCSD refuse an unconverged or
   Kohn-Sham reference.** They drop the `f_ia` terms, so an SCF that stopped at
   `max_iter` gave a correlation energy on non-stationary orbitals and the CLI

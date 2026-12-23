@@ -15,10 +15,12 @@
 //! Pairs are ordered by `|λ − 1|`, largest first: an eigenvalue 1 contributes
 //! nothing to the correlation energy.
 
+use crate::sternheimer::SYRK_SUM_BLOCK;
 use ferric_core::FerricError;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_solve::{dense_from_operator, dense_symmetric, rayleigh_ritz, DensePairs};
 use ferric_solve::{Projected, Wanted};
+use ferric_tensors::grid::Grid;
 use ndarray::{Array1, Array2};
 
 /// Eigenpairs of a static dielectric matrix.
@@ -144,8 +146,9 @@ pub fn full_rank_dense_static_eigs(
 /// worker). At `blas_threads = 1` the bits are thread-count independent.
 ///
 /// Memory: beside the matrix and its eigenvectors, one `naux × w` scratch
-/// shared by the channels, `w` chosen so its bytes equal the `(nov + naux)·k`
-/// panel scratch `budget.rs` charges for this stage (`nov = Σ_c nov_c`).
+/// shared by the channels: the `(nov + naux)·k` panel scratch `budget.rs`
+/// charges for this stage (`nov = Σ_c nov_c`), in whole blocks of
+/// [`SYRK_SUM_BLOCK`] columns when one fits.
 ///
 /// # Panics
 /// No channel, channels with different row counts, or a scale whose length
@@ -173,7 +176,17 @@ pub fn full_rank_static_eigs(
     }
     with_blas_threads(opt_in_blas_threads(), || {
         let k = panel_width(naux, nov, memory_budget_bytes);
-        let w = (k.saturating_mul(nov.saturating_add(naux)) / naux).clamp(1, widest);
+        // Whole blocks of the SYRK's sum, so the budget moves no bit.
+        let w = Grid::new(widest, SYRK_SUM_BLOCK)
+            .whole_or_less(k.saturating_mul(nov.saturating_add(naux)) / naux);
+        if w < widest.min(SYRK_SUM_BLOCK) {
+            ferric_core::memory::choices::record_narrowed(
+                "PDEP static dielectric panel",
+                format!("{w} of {widest} occupied-virtual columns"),
+                ferric_core::memory::resolve_budget(memory_budget_bytes),
+                format!("one block of its sum is {SYRK_SUM_BLOCK} columns"),
+            );
+        }
         let mut scratch = Array2::<f64>::zeros((naux, w));
         crate::sternheimer::dielectric_matrix_of_channels_into(channels, &mut scratch, &mut a);
         drop(scratch);

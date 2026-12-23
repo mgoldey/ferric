@@ -181,9 +181,8 @@ fn unrolled_dot(x: &[f64], y: &[f64]) -> f64 {
 // ===========================================================================
 
 /// Output rows per [`fixed_tile_gemm`] task. A compile-time constant (never
-/// derived from the thread count) and EVEN: an odd row split moves OpenBLAS
-/// results in the last bits (2-wide SIMD lanes; see `three_index_source.rs`'s
-/// `DRESS_ROW_BLOCK`).
+/// derived from the thread count): the rows of a GEMM decide its last bits
+/// (`ferric_tensors::grid`).
 const COMMUTATOR_ROW_BAND: usize = 64;
 
 /// `c = a · b`, tiled as fixed row bands of [`COMMUTATOR_ROW_BAND`] × the

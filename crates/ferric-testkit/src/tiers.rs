@@ -56,21 +56,27 @@ fn assert_moved(what: &str, p: StoragePolicy, moves: &[Moves<'_>], placed: &[Pla
     }
 }
 
-fn bits(v: &[f64]) -> Vec<u64> {
-    v.iter().map(|x| x.to_bits()).collect()
-}
-
 fn assert_same_bits(what: &str, p: StoragePolicy, got: &[f64], want: &[f64]) {
     assert_eq!(got.len(), want.len(), "{what}: {p:?} result length");
-    let worst = got
-        .iter()
-        .zip(want)
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f64::max);
+    let changed = changed_numbers(got, want);
+    let worst = changed.iter().max_by(|a, b| a.1.total_cmp(&b.1));
     assert!(
-        bits(got) == bits(want),
-        "{what}: storage {p:?} changed bits (largest difference {worst:e})"
+        changed.is_empty(),
+        "{what}: storage {p:?} changed {} of {} numbers; (number, difference), largest: \
+         {worst:?}, first: {:?}",
+        changed.len(),
+        got.len(),
+        &changed[..changed.len().min(4)]
     );
+}
+
+/// The numbers whose bits differ, each with its absolute difference.
+fn changed_numbers(got: &[f64], want: &[f64]) -> Vec<(usize, f64)> {
+    let pairs = got.iter().zip(want).enumerate();
+    pairs
+        .filter(|(_, (a, b))| a.to_bits() != b.to_bits())
+        .map(|(i, (a, b))| (i, (a - b).abs()))
+        .collect()
 }
 
 /// `f` returns the numbers a family reports (energies, gradient elements).

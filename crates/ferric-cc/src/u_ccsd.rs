@@ -1059,8 +1059,7 @@ impl PanelWidths {
         Self {
             // The four share what one closed-shell block may take.
             ovvv: OVVV_CASES.map(|(s, t)| {
-                let row = no[t].saturating_mul(nv[t]).saturating_mul(nv[s]);
-                crate::ovvv_store::rows_within(nv[s], row, budget_bytes / 4)
+                crate::ovvv_store::rows_within((nv[s], no[t], nv[t]), budget_bytes / 4)
             }),
             vvvv: u_ladder::panel_rows(nv, budget_bytes),
         }

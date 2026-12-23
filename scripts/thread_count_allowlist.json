@@ -181,15 +181,15 @@
       "class": "A",
       "reason": "live accumulators; the fold order is the group order"
     },
-    "crates/ferric-tensors/src/einsum.rs": {
-      "count": 2,
-      "class": "T",
-      "reason": "two benches print the thread count"
-    },
     "crates/ferric-tensors/src/contract/plan/tests.rs": {
       "count": 1,
       "class": "T",
       "reason": "checks that the plan is made in the pool the test asked for"
+    },
+    "crates/ferric-tensors/src/einsum.rs": {
+      "count": 2,
+      "class": "T",
+      "reason": "two benches print the thread count"
     }
   },
   "reductions": {
@@ -296,7 +296,7 @@
       "reason": "width of the core exchange panels; each block of the fixed grid is its own GEMM, so no width moves a bit"
     },
     "crates/ferric-gw/src/sigma.rs": {
-      "count": 3,
+      "count": 2,
       "class": "AR",
       "reason": "sweep width over independent states; states per GEMM batch (columns only); printed figure"
     },
@@ -335,6 +335,11 @@
       "class": "AT",
       "reason": "partials held at a time by the response J/K, folded in group order; tests"
     },
+    "crates/ferric-mp2/src/mo_factors.rs": {
+      "count": 1,
+      "class": "BH",
+      "reason": "storage tier, panel height and admission of b_full and the t2 slabs, which run on fixed GEMM blocks (heights and tiers bitwise equal)"
+    },
     "crates/ferric-mp2/src/oo_rimp2.rs": {
       "count": 2,
       "class": "BT",
@@ -344,11 +349,6 @@
       "count": 1,
       "class": "H",
       "reason": "admission"
-    },
-    "crates/ferric-mp2/src/third_order.rs": {
-      "count": 1,
-      "class": "N",
-      "reason": "the live figure of placed_widths, which records changed widths"
     },
     "crates/ferric-mp2/src/ragged.rs": {
       "count": 2,

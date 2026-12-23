@@ -9,9 +9,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex::{coulomb_metric_2c, eri3_tensor};
 use ferric_mp2::u_mp3::UMp3SpinReference;
-use ferric_mp2::u_mp3_eri::exact_mo_block;
+use ferric_tensors::contract::panels::gemm_acc;
 use ferric_tensors::{einsum, Axis, Tensor};
-use ndarray::{Array2, Array4, ArrayD, IxDyn};
+use ndarray::{Array2, Array4, ArrayD, ArrayView2, IxDyn};
 use ndarray_linalg::Inverse;
 
 /// Spin-orbital MP2 and MP3 correlation energies `(e_mp2, e_mp3)` from the
@@ -104,6 +104,53 @@ pub fn ri_ao_eri(obs: &PreparedBasis, aux: &PreparedBasis, op: Operator) -> Vec<
         .unwrap();
     let g = b.t().dot(&v_inv.dot(&b));
     g.as_standard_layout().iter().copied().collect()
+}
+
+/// `xᵀ · c` for `x` viewed as `(n, rest)`: contracts the leading index and
+/// moves the new index to the back, `[μ, rest] → [rest, p]`.
+fn rotate_transform(x: ArrayView2<f64>, c: &Array2<f64>) -> Array2<f64> {
+    let mut y = Array2::zeros((x.ncols(), c.ncols()));
+    gemm_acc(1.0, x.t(), c.view(), &mut y.view_mut());
+    y
+}
+
+/// Exact `(pq|rs) = Σ C_μp C_νq C_λr C_σs (μν|λσ)` from a dense chemist AO
+/// tensor (`ao[((μ·n+ν)·n+λ)·n+σ]`, as `ferric_integrals::dense_eri::dense_ao_eri`).
+///
+/// Four quarter transforms, each contracting the leading index and appending
+/// the new one: `[μνλσ] → [νλσ p] → [λσ p q] → [σ p q r] → [p q r s]`. Nothing
+/// is shared with the blocked transforms of `ferric_mp2::exact_mo`.
+pub fn exact_mo_block(ao: &[f64], nbas: usize, c: [&Array2<f64>; 4]) -> Array4<f64> {
+    let n = nbas;
+    let dims = [c[0].ncols(), c[1].ncols(), c[2].ncols(), c[3].ncols()];
+    let x0 = ArrayView2::from_shape((n, n * n * n), ao).expect("dense AO ERI is nbas⁴");
+    let y1 = rotate_transform(x0, c[0]);
+    let y2 = {
+        let v = y1
+            .view()
+            .into_shape_with_order((n, n * n * dims[0]))
+            .expect("y1");
+        rotate_transform(v, c[1])
+    };
+    drop(y1);
+    let y3 = {
+        let v = y2
+            .view()
+            .into_shape_with_order((n, n * dims[0] * dims[1]))
+            .expect("y2");
+        rotate_transform(v, c[2])
+    };
+    drop(y2);
+    let y4 = {
+        let v = y3
+            .view()
+            .into_shape_with_order((n, dims[0] * dims[1] * dims[2]))
+            .expect("y3");
+        rotate_transform(v, c[3])
+    };
+    drop(y3);
+    y4.into_shape_with_order((dims[0], dims[1], dims[2], dims[3]))
+        .expect("block shape")
 }
 
 /// `(e_mp2, e_mp3)` of the orbitals `[alpha, beta]`, used as given, over the

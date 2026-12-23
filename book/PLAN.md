@@ -198,7 +198,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 |---|---|---|---|---|
 | `rimp2-algorithms` | Chapter overview: the RI-MP2 pipeline and where each piece lives | `book/sample-ri-mp2.md` | none | ready |
 | `four-step-algorithm` | The four-step algorithm, 2014 and now | D 4.2 Table 4.1, Functions 1–4; `book/sample-ri-mp2.md` §10.1.3 | `ferric-mp2/src/rimp2.rs::ri_mp2_spin_components` | ready |
-| `streaming-transform` | Streaming the MO transform and the dressing | code comments in `rimp2.rs` | `ferric-mp2/src/rimp2.rs::{stream_dressed_mo_band,stream_dressed_mo_band_budgeted,mo_stream_chunk_for}` | ready |
+| `streaming-transform` | Streaming the MO transform and the dressing | code comments in `rimp2.rs` | `ferric-mp2/src/rimp2.rs::stream_dressed_mo_band` | ready |
 | `pair-kernel` | The pair-energy kernel: batching, symmetry, fixed summation order | code comments in `rimp2.rs`; D 4.2 | `ferric-mp2/src/rimp2.rs::{spin_components_from_b_ov_kappa_cpu,pair_energy}` | ready |
 | `memory-budget` | Memory budget, admission checks and the shared pool | code comments; `site/src/reference/input.md` `[memory]` | `ferric-mp2/src/rimp2.rs::{eri3_budget_bytes,mo_side_alloc_bytes,check_mo_side_alloc}` | verify |
 | `parallel-performance` | Parallel performance then and now | D 4.3; `site/src/reference/validation.md` | none | verify |

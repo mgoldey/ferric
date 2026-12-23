@@ -20,6 +20,7 @@
 //! shape ([`panel_grid`]), so the panel height, which follows the budget, moves
 //! no bit unless not even one block fits.
 
+use ferric_core::linalg::gemm;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -27,7 +28,6 @@ use ferric_integrals::operator::Operator;
 pub use ferric_quadrature::LaplaceQuadrature;
 use ferric_scf::{ScfResult, Spin};
 use ferric_tensors::store::{storage_policy, Panels, StoragePolicy, Tier};
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, Axis};
 use rayon::prelude::*;
 
@@ -122,7 +122,7 @@ pub(crate) fn add_gram_lower(b: &ArrayView2<'_, f64>, j: &mut Array2<f64>) {
         .enumerate()
         .for_each(|(k, mut tile)| {
             let (q0, n) = (k * J_COL_BLOCK, tile.ncols());
-            general_mat_mul(
+            gemm(
                 1.0,
                 &b.slice(s![q0.., ..]),
                 &b.slice(s![q0..q0 + n, ..]).t(),
@@ -515,10 +515,7 @@ pub(crate) fn reference_energy(
     let naux = dfbs.nbasis();
     let budget = crate::rimp2::eri3_budget_bytes(settings.memory_budget_bytes);
     let shapes: Vec<_> = spins.iter().map(|s| s.shape(naux)).collect();
-    let nov: usize = shapes.iter().map(|&(_, o, v)| o * v).sum();
-    // The chunk k-blocks the dressing sum: from the numeric budget.
-    let stream = crate::rimp2::mo_stream_budget(settings.memory_budget_bytes, naux, nov);
-    let chunk = crate::rimp2::mo_stream_chunk_for(nov, stream);
+    let chunk = crate::rimp2::MO_STREAM_CHUNK;
     let src = OvSource {
         naux,
         nao: obs.nbasis(),
@@ -1006,7 +1003,7 @@ mod tests {
         let src = OvSource {
             naux,
             nao,
-            chunk: crate::rimp2::mo_stream_chunk_for(5 * (nao - 5), budget),
+            chunk: crate::rimp2::MO_STREAM_CHUNK,
         };
         let plan = SosPlan::decide(&shapes, 7, src, budget).unwrap();
         assert!(plan.ov.residency[0].panel_rows < 5);

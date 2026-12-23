@@ -37,10 +37,10 @@
 
 use super::{dsymm_, occ_half_panel, DfK, OccChunk};
 use crate::reduce::MAX_FOLD_PARTIALS;
+use ferric_core::linalg::gemm;
 use ferric_core::memory::pool::Reservation;
 use ferric_core::FerricError;
 use ferric_integrals::three_index_source::df_chunk_width;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{Array2, ArrayView2, ArrayViewMut2};
 
 /// `L_P = B_P C_o` of every auxiliary function of a [`DfK`], stored per
@@ -345,7 +345,7 @@ fn factored_chunk(
     // picks its kernels by the output width).
     for k in 0..m {
         let cols = ndarray::s![.., k * n..(k + 1) * n];
-        general_mat_mul(1.0, l_panel, &mc.slice(cols), 0.0, &mut out.slice_mut(cols));
+        gemm(1.0, l_panel, &mc.slice(cols), 0.0, &mut out.slice_mut(cols));
     }
     Ok(())
 }

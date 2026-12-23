@@ -8,7 +8,7 @@
 
 use ferric_core::memory::plan::{WidthRule, F64_BYTES};
 use ferric_core::FerricError;
-use ferric_tensors::contract::ladder::VvSource;
+use ferric_tensors::contract::ladder::{block_rows, pair_grid, VvSource};
 use ferric_tensors::contract::spin_ladder::{spin_rows_into, spin_rows_scratch_elems, SpinPair};
 use ferric_tensors::store::{PanelStore, Panels, Residency, StoragePolicy, StoreWant};
 
@@ -23,8 +23,6 @@ const LABELS: [&str; 3] = [
 /// Most rows per panel, in units of the virtual count: past it a wider panel
 /// only adds scratch.
 const ROWS_PER_VIRTUAL: usize = 16;
-/// Narrowest panel: below it the GEMMs that form a row are too small.
-const MIN_ROWS: usize = 16;
 /// Share of the budget one panel with its scratch may take.
 const BUDGET_SHARE: usize = 8;
 
@@ -48,22 +46,24 @@ fn extent(nv: [usize; 2], x: usize) -> usize {
     spin_pairs([0; 2], nv)[x].cols()
 }
 
-/// Panel widths from the shape and `budget_bytes` only.
+/// Panel widths from the shape and `budget_bytes` only, whole blocks of
+/// the [`pair_grid`], so they move no bit.
 pub(crate) fn panel_rows(nv: [usize; 2], budget_bytes: usize) -> [usize; 3] {
     [0, 1, 2].map(|x| {
         let n = extent(nv, x);
         let scratch = spin_rows_scratch_elems(spin_pairs([0; 2], nv)[x], 1);
         let per_row = n.saturating_mul(2).saturating_add(scratch);
+        let block = pair_grid(n).block();
         let rule = WidthRule {
-            min: MIN_ROWS,
+            min: block,
             max: ROWS_PER_VIRTUAL.saturating_mul(nv[CASES[x].0]),
-            align: MIN_ROWS,
+            align: block,
         };
-        rule.width_within(
+        let w = rule.width_within(
             budget_bytes / BUDGET_SHARE,
             per_row.saturating_mul(F64_BYTES),
-        )
-        .min(n.max(1))
+        );
+        block_rows(n, w)
     })
 }
 

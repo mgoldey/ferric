@@ -3054,7 +3054,7 @@ fn occ_half_transform(c_occ: &Array2<f64>, t_slab: &Array3<f64>) -> Array3<f64> 
     let (nps, _, nnf) = t_slab.dim();
     let mut h = Array3::<f64>::zeros((nps, c_occ.nrows(), nnf));
     for (t_p, mut h_p) in t_slab.outer_iter().zip(h.outer_iter_mut()) {
-        ndarray::linalg::general_mat_mul(1.0, c_occ, &t_p, 0.0, &mut h_p);
+        ferric_core::linalg::gemm(1.0, c_occ, &t_p, 0.0, &mut h_p);
     }
     h
 }

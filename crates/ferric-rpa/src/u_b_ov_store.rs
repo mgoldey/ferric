@@ -41,15 +41,18 @@ use crate::energy::{dielectric_trace_log_summand, panel_sizing_workers};
 use crate::panel_freq::{accumulate_channels, OvChannel, OvPanelSource};
 use crate::sternheimer::{
     build_scale_factors_with_prefactor, finish_panelled_dielectric, finish_signed_dielectric,
+    SYRK_SUM_BLOCK,
 };
-use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan, WidthRule};
+use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan};
 use ferric_core::memory::pool::{reserve_global, try_reserve_global, Reservation};
 use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mp2::mo_factors::{cut_panel_bytes, gathered_pair_bytes};
 use ferric_mp2::rimp2::{mo_stream_scratch_bytes, u_mo_side_worker_bytes, SpinOv};
 use ferric_mp2::u_rimp2::{u_ov_panels, u_pair_energies_from_panels, SpinPanels, URiMp2Components};
+use ferric_tensors::grid::Grid;
 use ferric_tensors::store::{Panels, Residency, StoragePolicy, StoreWant, Tier};
 use ndarray::{s, Array1, Array2, ArrayView2};
 
@@ -57,8 +60,9 @@ use ndarray::{s, Array1, Array2, ArrayView2};
 pub const U_B_OV_LABEL: &str = "U-RPA B(P|ia) occupied panels";
 
 /// Occupied panels of one spin's `B(P|ia)` read as the ov panels of the
-/// frequency loop, `width` columns at a time (the last one of each occupied
-/// panel may be narrower). With `neg` the rows are the stacked factor
+/// frequency loop, `width` columns at a time, starting again at every block of
+/// [`occ_blocks`] (so neither the width nor the occupied panel moves a bit when
+/// both are whole blocks). With `neg` the rows are the stacked factor
 /// `[B₊; B₋]`, copied panel by panel into one buffer.
 pub struct OccOvPanels<'b, 'p> {
     pos: &'b mut Panels<'p>,
@@ -107,6 +111,12 @@ impl<'b, 'p> OccOvPanels<'b, 'p> {
     }
 }
 
+/// The blocks of occupied orbitals the ring's sums start again at: at least
+/// [`SYRK_SUM_BLOCK`] columns `n·nvir` each.
+fn occ_blocks(nocc: usize, nvir: usize) -> Grid {
+    Grid::of_items(nocc, nvir, SYRK_SUM_BLOCK)
+}
+
 fn shape_err(e: ndarray::ShapeError) -> FerricError {
     FerricError::General(format!("occupied ov panel shape: {e}"))
 }
@@ -140,16 +150,21 @@ impl OvPanelSource for OccOvPanels<'_, '_> {
     ) -> Result<(), FerricError> {
         let (n_pos, naux, nvir, width) = (self.n_pos(), self.naux(), self.nvir, self.width);
         let height = self.pos.panel_rows().max(1);
+        let blocks = occ_blocks(self.pos.rows(), nvir);
         let neg = &mut self.neg;
         let mut nbuf = Vec::new();
         let mut stack = Array2::<f64>::zeros((if neg.is_some() { naux } else { 0 }, width));
         self.pos.for_each_panel(|r0, v| {
             let b = aux_major(&v, nvir)?;
-            let (first, ncol) = (r0 * nvir, b.ncols());
+            let first = r0 * nvir;
             let mut read = |minus: Option<ArrayView2<'_, f64>>| -> Result<(), FerricError> {
-                let mut c0 = 0;
-                while c0 < ncol {
-                    let c1 = (c0 + width).min(ncol);
+                let cuts = blocks.within(r0, r0 + v.nrows()).flat_map(|(lo, hi)| {
+                    let (lo, hi) = ((lo - r0) * nvir, (hi - r0) * nvir);
+                    (lo..hi)
+                        .step_by(width)
+                        .map(move |c0| (c0, (c0 + width).min(hi)))
+                });
+                for (c0, c1) in cuts {
                     let part = b.slice(s![.., c0..c1]);
                     match &minus {
                         None => f(first + c0, first + c1, part)?,
@@ -161,7 +176,6 @@ impl OvPanelSource for OccOvPanels<'_, '_> {
                             f(first + c0, first + c1, out.view())?
                         }
                     }
-                    c0 = c1;
                 }
                 Ok(())
             };
@@ -247,7 +261,7 @@ pub struct UStorePlan {
     pub resident_bytes: usize,
     /// Extra bytes of the fill, the pair loop and the dRPA.
     pub fill_bytes: usize,
-    /// One worker's `g_i`.
+    /// One worker's `g_i` and the block gathered from cut panels.
     pub pair_bytes: usize,
     /// Accumulators and scaled panels of one batch.
     pub ring_bytes: usize,
@@ -283,6 +297,14 @@ impl Sizes {
             .map(|(o, v)| o.min(h).saturating_mul(v).saturating_mul(self.shape.naux))
     }
 
+    /// The whole dressing blocks a panel of `h` that cuts one is formed in:
+    /// one spin at a time.
+    fn cut(&self, h: usize) -> usize {
+        let of = |(o, v)| cut_panel_bytes(self.shape.naux, (o, v), h) / F64;
+        let [a, b] = self.shape.spins.map(of);
+        a.max(b)
+    }
+
     /// Both spins' panels of `h` occupied orbitals.
     fn set(&self, h: usize) -> usize {
         let [a, b] = self.panels(h);
@@ -292,7 +314,11 @@ impl Sizes {
     /// The MO chunk of a fill in panels of `h`: both spins in one pass when
     /// they are whole, else one spin's panel.
     fn chunk(&self, h: usize) -> usize {
-        let cols = self.shape.spins.map(|(o, v)| o.min(h).saturating_mul(v));
+        // A cut panel is formed as whole blocks, which the chunk spans.
+        let cols = self.shape.spins.map(|(o, v)| {
+            let formed = cut_panel_bytes(1, (o, v), h) / F64;
+            formed.max(o.min(h).saturating_mul(v))
+        });
         let width = if h >= self.nocc_max {
             cols[0].saturating_add(cols[1])
         } else {
@@ -309,7 +335,7 @@ impl Sizes {
             0
         } else {
             let [a, b] = self.panels(h);
-            a.max(b).saturating_mul(2)
+            a.max(b).saturating_mul(2).saturating_add(self.cut(h))
         };
         metric
             .saturating_mul(2)
@@ -324,6 +350,21 @@ impl Sizes {
         }
         let [(oa, va), (ob, vb)] = self.shape.spins;
         u_mo_side_worker_bytes(oa, va, ob, vb) / F64
+    }
+
+    /// The pair loop in panels of `h`: one worker, and the block of right
+    /// orbitals gathered from panels that cut one.
+    fn pair_loop(&self, h: usize) -> usize {
+        self.pair().saturating_add(self.gathered(h))
+    }
+
+    fn gathered(&self, h: usize) -> usize {
+        if !self.load.pairs {
+            return 0;
+        }
+        let of = |(o, v)| gathered_pair_bytes(self.shape.naux, (o, v), h) / F64;
+        let [a, b] = self.shape.spins.map(of);
+        a.max(b)
     }
 
     /// Rows of the widest dielectric.
@@ -357,6 +398,7 @@ impl Sizes {
         metric
             .saturating_add(self.chunk(h))
             .saturating_add(a.max(b).saturating_mul(2))
+            .saturating_add(self.cut(h))
     }
 }
 
@@ -407,13 +449,20 @@ impl UStorePlan {
         let tall = |h: usize| {
             z.set(h)
                 .saturating_mul(3 * z.sets())
-                .saturating_add(least.max(z.fill(h)))
+                .saturating_add(least.max(z.fill(h)).max(z.pair_loop(h)))
                 <= avail
         };
         let height = if fits_whole {
             nocc_max
         } else {
-            widest_fitting(nocc_max, tall)
+            // Whole blocks of the ring's sums, for both spins (their grids nest).
+            let block = shape
+                .spins
+                .iter()
+                .map(|&(o, v)| occ_blocks(o, v.max(1)).block())
+                .max()
+                .unwrap_or(1);
+            Grid::new(nocc_max, block).whole_or_less(widest_fitting(nocc_max, tall))
         };
         let beside = if fits_whole {
             whole
@@ -433,9 +482,8 @@ impl UStorePlan {
         let full = panel_sizing_workers().min(shape.n_freq.max(1));
         let batch = widest_fitting(full, |n| z.ring(n, nvir_max.min(cols)) <= room);
         let m = z.rows();
-        let width = WidthRule::up_to(cols).width_within(
-            room.saturating_sub(z.ring(batch, 0)),
-            z.scaled(batch).saturating_mul(m),
+        let width = Grid::new(cols, SYRK_SUM_BLOCK).whole_or_less(
+            room.saturating_sub(z.ring(batch, 0)) / z.scaled(batch).saturating_mul(m).max(1),
         );
 
         let spin_names = ["alpha", "beta"];
@@ -446,7 +494,11 @@ impl UStorePlan {
                 z.fill(height),
                 Lifetime::Transient,
             );
-            p.reserve("pair loop g_i (one worker)", z.pair(), Lifetime::Transient);
+            p.reserve(
+                "pair loop: g_i of one worker, gathered right orbitals",
+                z.pair_loop(height),
+                Lifetime::Transient,
+            );
             p.reserve(
                 &format!("dRPA: {batch} dielectrics of {m}^2, scaled panels of {width} columns"),
                 z.ring(batch, width),
@@ -487,7 +539,11 @@ impl UStorePlan {
         let r = r?;
         let residency = [r[r.len() - 2], r[r.len() - 1]];
         let held = [r[0], r[1]];
-        let transient = z.fill(height).max(z.pair()).max(z.ring(batch, width)) * F64;
+        let transient = z
+            .fill(height)
+            .max(z.pair_loop(height))
+            .max(z.ring(batch, width))
+            * F64;
         let resident_bytes = plan.peak_bytes().saturating_sub(transient);
         // Off memory a sweep costs a read (or a rebuild) of every panel: take
         // as many frequencies per sweep as fit.
@@ -502,12 +558,13 @@ impl UStorePlan {
             batch
         };
         let ring_bytes = z.ring(batch, width).saturating_mul(F64);
-        let (fill_bytes, pair_bytes) = (z.fill(height) * F64, z.pair() * F64);
+        let (fill_bytes, pair_bytes) = (z.fill(height) * F64, z.pair_loop(height) * F64);
         let loops = pair_bytes.max(ring_bytes);
         let pair_width = WorkerWidth::admit(
             &format!("{label} pair loop"),
-            resident_bytes,
-            pair_bytes,
+            // One gathered block for the whole loop, a `g_i` per worker.
+            resident_bytes.saturating_add(z.gathered(height) * F64),
+            z.pair() * F64,
             budget,
         )?;
         // A recomputed factor keeps the source through the loops; otherwise it

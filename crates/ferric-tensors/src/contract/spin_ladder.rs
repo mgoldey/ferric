@@ -23,17 +23,18 @@
 //! per panel. Both take the amplitudes in the one order above.
 
 use super::ladder::{
-    antisymmetric_row, for_w_blocks, npair_strict, pack_antisymmetric_rows, split_job_rows,
-    strict_start, tri_strict, w_block, PairRows, VvSource, PP_BLOCK_JOBS,
+    antisymmetric_row, block_rows, for_w_blocks, npair_strict, pack_antisymmetric_rows, pair_grid,
+    strict_start, tri_strict, w_block, PairRows, VvSource, PP_PACK_JOBS,
 };
-use super::panels::{gemm_acc, row_panels_gemm_acc};
+use super::panels::gemm_acc;
 use crate::einsum::GEMM_K_BLOCK;
 use crate::einsum_dyn_into;
+use crate::grid::{Grid, MIN_FREE_EXTENT};
 use crate::store::{placed, PanelStore, Panels, Residency, Tier};
 use ferric_core::exec::Exec;
 use ferric_core::memory::plan::sum_blocks;
 use ferric_core::FerricError;
-use ndarray::{s, Array2, ArrayD, ArrayView2, ArrayViewMut2};
+use ndarray::{s, Array2, ArrayD, ArrayView2, ArrayViewMut2, Axis};
 use rayon::prelude::*;
 
 /// One spin block of doubles amplitudes and its storage (see the module
@@ -172,8 +173,8 @@ fn tile_overlap(pair: SpinPair, p0: usize, z: ArrayView2<'_, f64>, t: ArrayView2
 }
 
 /// The ladder of the amplitudes `t` (a [`SpinPair`] store) over `vv`, in
-/// blocks of `rows` virtual pairs. The factors are read once and the
-/// amplitudes once per block.
+/// blocks of [`block_rows`]`(rows)` virtual pairs, so `rows` never moves a bit.
+/// The factors are read once and the amplitudes once per block.
 pub fn spin_ladder(
     vv: VvSource<'_, '_>,
     pair: SpinPair,
@@ -193,47 +194,62 @@ pub fn spin_ladder(
     }
     let (nij, ncd, width) = (pair.rows(), pair.cols(), pair.w_width());
     let pairs = pair.w_pairs();
-    let mut z = vec![0.0f64; rows.min(pairs.total()) * nij];
+    let cap = block_rows(pairs.total(), rows).min(pairs.total());
+    let mut z = vec![0.0f64; cap * nij];
     let err = |e| FerricError::General(format!("spin ladder: {e}"));
-    for_w_blocks(vv, pairs, pair.w_dims(), rows, |p0, jobs, mut slots| {
+    let grid = pair_grid(pairs.total());
+    for_w_blocks(vv, pairs, pair.w_dims(), rows, |p0, n, w| {
         if let SpinPair::Same { nv, .. } = pair {
-            slots.par_iter_mut().for_each(|slot| {
-                let mut tmp = vec![0.0; width];
-                pack_antisymmetric_rows(nv, slot, &mut tmp);
-            });
+            w.par_chunks_mut(width)
+                .with_min_len(n.div_ceil(PP_PACK_JOBS))
+                .for_each_init(
+                    || vec![0.0; width],
+                    |tmp, row| pack_antisymmetric_rows(nv, row, tmp),
+                );
         }
-        let n: usize = jobs.iter().map(|&(_, b0, b1)| b1 - b0).sum();
+        let c = ArrayView2::from_shape((n, width), &*w).map_err(err)?;
         let z = &mut z[..n * nij];
         z.fill(0.0);
+        // The overlap of each block of virtual pairs.
+        let mut parts = vec![0.0; n.div_ceil(grid.block())];
         t.for_each_panel(|ij0, tp| {
             let ij1 = ij0 + tp.nrows();
-            let z_jobs = split_job_rows(&mut *z, jobs, nij);
-            let tiles: Vec<_> = slots.iter().zip(z_jobs).collect();
-            Exec::until_migrated().try_tiles_into(tiles, |(slot, zj)| {
-                let m = slot.len() / width;
-                let c = ArrayView2::from_shape((m, width), slot).map_err(err)?;
+            // One GEMM per block of virtual pairs and block of occupied pairs.
+            let tiles: Vec<_> = z
+                .chunks_mut(grid.block() * nij)
+                .zip(c.axis_chunks_iter(Axis(0), grid.block()))
+                .collect();
+            Exec::until_migrated().try_tiles_into(tiles, |(zj, c)| {
+                let m = c.nrows();
                 let mut zj = ArrayViewMut2::from_shape((m, nij), zj).map_err(err)?;
-                // A GEMM per block of pairs, the same calls whatever the panel:
-                // a GEMM's output columns may round differently with its width.
-                for (lo, hi) in sum_blocks(GEMM_K_BLOCK, ij0, ij1) {
-                    let rows = tp.slice(s![lo - ij0..hi - ij0, ..]);
+                for (lo, hi) in Grid::aux(nij).within(ij0, ij1) {
+                    let tp = tp.slice(s![lo - ij0..hi - ij0, ..]);
                     let mut zj = zj.slice_mut(s![.., lo..hi]);
-                    gemm_acc(1.0, c.slice(s![.., ..ncd]), rows.t(), &mut zj);
+                    gemm_acc(1.0, c.slice(s![.., ..ncd]), tp.t(), &mut zj);
                 }
                 Ok::<(), FerricError>(())
             })?;
-            if let LadderOut::Overlap(sum) = &mut out {
+            if let LadderOut::Overlap(_) = &out {
                 let zv = ArrayView2::from_shape((n, nij), &*z).map_err(err)?;
-                // In the same blocks.
+                // In the summation blocks of `panels`, so whole-block panels
+                // of any width give the same bits; and per block of virtual
+                // pairs, so the width of the `W` panel moves none either.
                 for (lo, hi) in sum_blocks(GEMM_K_BLOCK, ij0, ij1) {
                     let rows = tp.slice(s![lo - ij0..hi - ij0, ..]);
-                    **sum += tile_overlap(pair, p0, zv.slice(s![.., lo..hi]), rows);
+                    let z = zv.slice(s![.., lo..hi]);
+                    let tiles = z.axis_chunks_iter(Axis(0), grid.block());
+                    for (k, (z, part)) in tiles.zip(&mut parts).enumerate() {
+                        *part += tile_overlap(pair, p0 + k * grid.block(), z, rows);
+                    }
                 }
             }
             Ok(())
         })?;
         match &mut out {
-            LadderOut::Overlap(_) => Ok(()),
+            LadderOut::Overlap(sum) => {
+                parts.iter().for_each(|x| **sum += x);
+                Ok(())
+            }
             LadderOut::Rows(f) => f(p0, ArrayView2::from_shape((n, nij), &*z).map_err(err)?),
         }
     })
@@ -339,31 +355,20 @@ impl SpinLadder {
     }
 }
 
-/// Elements of the scratch of one block of `rows` virtual pairs of
-/// [`spin_ladder`]: the `W` panel, its ladder rows and, for a same-spin pair,
-/// the per-job packing rows.
+/// Elements of the scratch of one block of [`spin_ladder`] when `rows` virtual
+/// pairs are asked for: the `W` panel of the [`block_rows`] it takes, its ladder
+/// rows and, for a same-spin pair, the packing rows.
 pub fn spin_ladder_block_elems(pair: SpinPair, rows: usize) -> usize {
     if pair.is_empty() {
         return 0;
     }
-    let rows = rows.min(pair.cols());
+    let rows = block_rows(pair.cols(), rows).min(pair.cols());
     let pack = match pair {
-        // At most PP_BLOCK_JOBS jobs plus one per first index touched, and
-        // never more than one per row.
-        SpinPair::Same { nv, .. } => (PP_BLOCK_JOBS + first_indices(nv, rows))
-            .min(rows)
-            .saturating_mul(pair.w_width()),
+        SpinPair::Same { .. } => rows.min(PP_PACK_JOBS).saturating_mul(pair.w_width()),
         SpinPair::Mixed { .. } => 0,
     };
     rows.saturating_mul(pair.w_width().saturating_add(pair.rows()))
         .saturating_add(pack)
-}
-
-/// The most first indices `a` that `rows` consecutive strict pairs of `nv`
-/// touch: the last pairs have the shortest rows.
-fn first_indices(nv: usize, rows: usize) -> usize {
-    let k = (0..nv).find(|&k| npair_strict(k) >= rows).unwrap_or(nv);
-    (k + 1).min(nv)
 }
 
 /// f64 [`spin_rows_into`] holds beside its output of `rows` rows.
@@ -381,8 +386,9 @@ pub fn spin_rows_scratch_elems(pair: SpinPair, rows: usize) -> usize {
 /// for a mixed one they run over `(B, a)`, the second spin outermost, and the
 /// element is `(ac|BD)`.
 ///
-/// A producer for [`Panels`]: its bits depend on the rows asked for and on the
-/// factors' panel width only. Holds [`spin_rows_scratch_elems`] more.
+/// A producer for [`Panels`]: a row's bits do not depend on the panel it is formed
+/// in when panels are multiples of [`PAIR_BLOCK`](super::ladder::PAIR_BLOCK)
+/// rows. Holds [`spin_rows_scratch_elems`] more.
 pub fn spin_rows_into(
     mut vv: VvSource<'_, '_>,
     pair: SpinPair,
@@ -420,7 +426,8 @@ pub fn spin_rows_into(
 }
 
 /// The ladder rows `Z[p, (ij)] = Σ_x W[p, x] T[(ij), x]` over the kept `W`
-/// rows of [`spin_rows_into`], one GEMM per panel of `w`. `t` is the whole
+/// rows of [`spin_rows_into`], one GEMM per
+/// [`PAIR_BLOCK`](super::ladder::PAIR_BLOCK) rows of `w`. `t` is the whole
 /// amplitude block, one occupied pair per row. [`add_ladder_rows`] adds the
 /// result into a block in the amplitudes' layout.
 pub fn stored_spin_ladder(
@@ -442,8 +449,10 @@ pub fn stored_spin_ladder(
         return Ok(z);
     }
     w.for_each_panel(|p0, panel| {
-        let rows = z.slice_mut(s![p0..p0 + panel.nrows(), ..]);
-        product_into("rx,nx->rn", panel, t, rows)
+        let rows = p0..p0 + panel.nrows();
+        let z = z.slice_mut(s![rows, ..]);
+        pair_grid(n).par_gemm_rows((p0, MIN_FREE_EXTENT), 1.0, &panel, &t.t(), 1.0, z);
+        Ok(())
     })?;
     Ok(z)
 }
@@ -621,8 +630,9 @@ pub fn add_hole_ladder(
 }
 
 /// The hh ladder of a residual panel, the block's rows from `r0` on (`out`,
-/// whole rows), with the amplitudes on a store: one GEMM per block of `t`
-/// ([`row_panels_gemm_acc`]).
+/// whole rows), with the amplitudes on a store: one GEMM per block of `t`, of
+/// the rows of `v` and of the columns, so neither the residual panel nor the
+/// amplitude panel (of whole blocks) moves a bit.
 pub fn hole_ladder_panel_into(
     v: ArrayView2<'_, f64>,
     t: &PanelStore,
@@ -634,16 +644,31 @@ pub fn hole_ladder_panel_into(
         return Ok(());
     }
     let n = out.len() / cols;
-    if r0 + n > v.nrows() {
-        return Err(bad(format!("hh rows {r0}..{} of {}", r0 + n, v.nrows())));
+    if r0 + n > v.nrows() || v.ncols() != t.rows() {
+        return Err(bad(format!(
+            "hh rows {r0}..{} of {:?} with {} amplitude rows",
+            r0 + n,
+            v.dim(),
+            t.rows()
+        )));
     }
     let mut out = ArrayViewMut2::from_shape((n, cols), out)
         .map_err(|e| bad(format!("hh ladder panel: {e}")))?;
-    row_panels_gemm_acc(v.slice(s![r0..r0 + n, ..]), t, &mut out)
+    let grid = Grid::new(v.nrows(), MIN_FREE_EXTENT);
+    t.for_each_panel(|k0, panel| {
+        for (lo, hi) in Grid::aux(t.rows()).within(k0, k0 + panel.nrows()) {
+            let t = panel.slice(s![lo - k0..hi - k0, ..]);
+            let v = v.slice(s![.., lo..hi]);
+            let at = (r0, 2 * MIN_FREE_EXTENT);
+            grid.par_gemm_rows_of(at, 1.0, &v, &t, 1.0, out.view_mut());
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::ladder::VvBlocks;
     use super::*;
 
     fn f(x: usize) -> f64 {
@@ -876,9 +901,58 @@ mod tests {
         assert!(moved > 0, "vacuous: no cut of a block moves the overlap");
     }
 
-    /// Dense integrals give the ladder their own factors give.
+    /// The overlap has the same bits at every width of the `W` panel, with
+    /// more than two blocks of virtual pairs and of occupied pairs. Fails when
+    /// it is added up once per `W` panel.
     #[test]
-    fn a_dense_source_gives_the_factored_ladder() {
+    fn w_panels_of_any_width_give_the_same_overlap() {
+        let pairs = [
+            SpinPair::Same { no: 18, nv: 25 },
+            SpinPair::Mixed {
+                no: [13, 12],
+                nv: [17, 18],
+            },
+        ];
+        for pair in pairs {
+            let block = pair_grid(pair.cols()).block();
+            assert!(pair.cols() > 2 * block && pair.rows() > GEMM_K_BLOCK);
+            let (same, _, nv) = spaces(pair);
+            let (b1, b2) = (factor(1, nv[0]), factor(if same { 1 } else { 900 }, nv[1]));
+            let t = (0..pair.len()).map(|x| f(5 + 97 * x)).collect();
+            let ts = PanelStore::from_vec(pair.rows(), pair.cols(), 1000, "test T", t).unwrap();
+            let at = |rows: usize| {
+                let (mut p1, mut p2) = (
+                    panels(&b1, Tier::Memory, NAUX),
+                    panels(&b2, Tier::Memory, NAUX),
+                );
+                let vv = if same {
+                    VvSource::Same(&mut p1)
+                } else {
+                    VvSource::Mixed {
+                        outer: &mut p2,
+                        inner: &mut p1,
+                    }
+                };
+                let mut e = 0.0;
+                spin_ladder(vv, pair, &ts, rows, LadderOut::Overlap(&mut e)).unwrap();
+                e
+            };
+            let whole = at(pair.cols());
+            assert!(whole.abs() > 1e-6, "vacuous");
+            for rows in [1, 2 * block, 2 * block + 5] {
+                assert_eq!(
+                    at(rows).to_bits(),
+                    whole.to_bits(),
+                    "{pair:?}, {rows} pairs"
+                );
+            }
+        }
+    }
+
+    /// Integrals formed in panels of `a` give the ladder their own factors
+    /// give, with the same bits in every panel, each panel formed once.
+    #[test]
+    fn an_integral_source_gives_the_factored_ladder() {
         for pair in PAIRS {
             let (same, _, nv) = spaces(pair);
             let (b1, b2) = (factor(1, nv[0]), factor(if same { 1 } else { 900 }, nv[1]));
@@ -887,11 +961,29 @@ mod tests {
             let flat = t.iter().copied().collect();
             let ts = PanelStore::from_vec(pair.rows(), pair.cols(), 3, "test T", flat).unwrap();
             let v = b1.t().dot(&b2); // [(b d), (a c)]
-            let mut z = vec![0.0; pair.len()];
-            spin_ladder_into(VvSource::Dense(v.view()), pair, &ts, 4, &mut z).unwrap();
-            for (x, y) in z.iter().zip(&want) {
-                assert!((x - y).abs() < 1e-12, "{pair:?}: {x} vs {y}");
+            let (nd, nc) = (nv[0], nv[1]);
+            let mut seen: Vec<Vec<u64>> = Vec::new();
+            for panel in [nc, 1, 3] {
+                let mut z = vec![0.0; pair.len()];
+                let mut formed = Vec::new();
+                let mut blocks = VvBlocks::new(nc, panel, |a0, a1| {
+                    formed.push(a0);
+                    let block = Array2::from_shape_fn(((a1 - a0) * nd * nd, nc), |(r, c)| {
+                        v[[r % (nd * nd), (a0 + r / (nd * nd)) * nc + c]]
+                    });
+                    Ok(vec![((a0, a1), block.into_raw_vec_and_offset().0)])
+                });
+                spin_ladder_into(VvSource::Blocks(&mut blocks), pair, &ts, 4, &mut z).unwrap();
+                drop(blocks);
+                // The last `a` of a strict pair a < b has no row.
+                let outer = if same { nc - 1 } else { nc };
+                assert_eq!(formed, (0..outer).step_by(panel).collect::<Vec<_>>());
+                for (x, y) in z.iter().zip(&want) {
+                    assert!((x - y).abs() < 1e-12, "{pair:?}: {x} vs {y}");
+                }
+                seen.push(z.iter().map(|x| x.to_bits()).collect());
             }
+            assert!(seen.iter().all(|z| *z == seen[0]), "{pair:?}");
         }
     }
 
@@ -906,7 +998,7 @@ mod tests {
             let flat = t.iter().copied().collect();
             let ts = PanelStore::from_vec(pair.rows(), pair.cols(), 2, "test T", flat).unwrap();
             let mut got = Array2::<f64>::zeros(t.raw_dim());
-            row_panels_gemm_acc(v.view(), &ts, &mut got.view_mut()).unwrap();
+            hole_ladder_panel_into(v.view(), &ts, 0, got.as_slice_mut().unwrap()).unwrap();
             let (occ, vir) = (pairs_of(same, no), pairs_of(same, nv));
             for (r, &(i, j)) in occ.iter().enumerate() {
                 for (c, &ab) in vir.iter().enumerate() {
@@ -923,23 +1015,42 @@ mod tests {
         }
     }
 
-    /// No block holds more packing rows than it is charged for.
+    /// The ladder has the same bits at every block and amplitude panel width of
+    /// whole blocks.
     #[test]
-    fn a_block_is_charged_for_every_job() {
-        for nv in [2, 5, 13] {
-            let pair = SpinPair::Same { no: 3, nv };
-            for rows in 1..=npair_strict(nv) {
-                let mut most = 0;
-                let b = Array2::<f64>::zeros((1, nv * nv));
-                let mut p = panels(&b, Tier::Memory, 1);
-                let vv = VvSource::Same(&mut p);
-                for_w_blocks(vv, pair.w_pairs(), pair.w_dims(), rows, |_, jobs, _| {
-                    most = most.max(jobs.len());
-                    Ok(())
-                })
-                .unwrap();
-                let held = rows * (nv * nv + pair.rows()) + most * nv * nv;
-                assert!(held <= spin_ladder_block_elems(pair, rows), "{nv} {rows}");
+    fn spin_ladder_bits_do_not_depend_on_the_widths() {
+        for pair in [
+            SpinPair::Same { no: 18, nv: 29 },
+            SpinPair::Mixed {
+                no: [15, 17],
+                nv: [19, 23],
+            },
+        ] {
+            let (same, _, nv) = spaces(pair);
+            let (b1, b2) = (factor(1, nv[0]), factor(if same { 1 } else { 900 }, nv[1]));
+            let t: Vec<f64> = (0..pair.len()).map(|x| f(3 * x + 1)).collect();
+            assert!(pair.rows() > GEMM_K_BLOCK && pair.cols() > 3 * GEMM_K_BLOCK);
+            let run = |rows: usize, t_rows: usize| {
+                let t = PanelStore::from_vec(pair.rows(), pair.cols(), t_rows, "T", t.clone());
+                let (mut p1, mut p2) = (
+                    panels(&b1, Tier::Memory, NAUX),
+                    panels(&b2, Tier::Memory, NAUX),
+                );
+                let vv = if same {
+                    VvSource::Same(&mut p1)
+                } else {
+                    VvSource::Mixed {
+                        outer: &mut p2,
+                        inner: &mut p1,
+                    }
+                };
+                let mut out = vec![0.0; pair.len()];
+                spin_ladder_into(vv, pair, &t.unwrap(), rows, &mut out).unwrap();
+                out.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+            };
+            let want = run(pair.cols(), pair.rows());
+            for (rows, t_rows) in [(1, 128), (256, pair.rows()), (300, 128)] {
+                assert!(run(rows, t_rows) == want, "{pair:?}, {rows}, {t_rows}");
             }
         }
     }

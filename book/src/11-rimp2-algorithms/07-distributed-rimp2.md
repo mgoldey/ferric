@@ -138,7 +138,7 @@ Each rank runs a scoped rayon pool of `threads_per_rank(local_ranks,
 physical_cores)` threads, $\max(1, \lfloor \text{physical cores} /
 \text{local ranks}\rfloor)$. The floor keeps ranks times threads at or below
 the physical cores of the node. The band of $B$ is built with
-`stream_dressed_mo_band`, without a budget, so its chunk width is the fixed
+`stream_dressed_mo_band`, whose chunk width is the fixed
 256 of section @sec:streaming-transform-chunk-width.
 
 ## How it differs from the serial kernel {#distributed-rimp2-differs-serial-kernel}

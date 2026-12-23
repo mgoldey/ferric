@@ -12163,8 +12163,52 @@ def ladder_block_elems(no: int, nv: int, rows: int) -> int:
     ``W`` panel, its ``Z`` rows and the packing rows; not the packed tau)."""
     ...
 
+def exact_mo_pass(
+    ao: Panels,
+    first: NDArray[np.float64],
+    rest: list[
+        tuple[
+            NDArray[np.float64],
+            list[tuple[NDArray[np.float64], NDArray[np.float64]]],
+        ]
+    ],
+    first_range: tuple[int, int] | None = None,
+) -> list[list[NDArray[np.float64]]]:
+    """``(pq|ra)`` as ``out[i][e][a, q, p, r]`` in one pass over the AO tensor
+    ``(mn|ls)``, ``Panels`` of rows ``m`` and columns ``(n l s)``. ``first`` is
+    ``C_sa`` (only ``first_range`` of it is formed) and ``rest[i] = (C_nq,
+    [(C_mp, C_lr), ...])``, all ``(nbas, orbitals)``. Neither the tier nor the
+    panels of ``ao`` change a bit."""
+    ...
+
+def exact_mo_pass_elems(
+    nbas: int, held: int, rest: list[tuple[int, list[tuple[int, int]]]], keep: bool = True
+) -> int:
+    """f64 ``exact_mo_pass`` holds at its widest for ``held`` orbitals ``a``,
+    ``rest`` the counts ``(q, [(p, r), ...])``, without the AO panels;
+    ``keep``: every output is kept to the end."""
+    ...
+
+class VvBlocks:
+    """The ladder integrals ``(ac|bd)`` in panels of ``a``, in place of the
+    factors ``b_vv`` of ``spin_ladder``. ``producer(a0, a1)`` returns ``[a, b,
+    d, c]`` of shape ``(a1 - a0, inner, inner, outer)``: ``a, c`` of the second
+    spin, ``b, d`` of the first. One panel is held at a time."""
+
+    def __init__(
+        self,
+        inner: int,
+        outer: int,
+        producer: Callable[[int, int], NDArray[np.float64]],
+        panel: int | None = None,
+    ) -> None: ...
+    @property
+    def inner(self) -> int: ...
+    @property
+    def outer(self) -> int: ...
+
 def spin_ladder(
-    b_vv: Panels,
+    b_vv: Panels | VvBlocks,
     t: PanelStore,
     no: int | tuple[int, int],
     nv: int | tuple[int, int],
@@ -12175,12 +12219,12 @@ def spin_ladder(
     its stored pairs, one occupied pair per row as in ``t``: strict pairs
     ``(i<j)`` x ``(a<b)`` for one count in ``no`` and ``nv``, ``(i,J)`` x
     ``(a,B)`` for a pair of counts (then ``b_vv_second`` is the second spin's
-    ``(naux, nv*nv)`` factor). ``rows`` virtual pairs are formed at once
-    (default all)."""
+    ``(naux, nv*nv)`` factor). ``VvBlocks`` gives the integrals themselves.
+    ``rows`` virtual pairs are formed at once (default all)."""
     ...
 
 def spin_ladder_overlap(
-    b_vv: Panels,
+    b_vv: Panels | VvBlocks,
     t: PanelStore,
     no: int | tuple[int, int],
     nv: int | tuple[int, int],

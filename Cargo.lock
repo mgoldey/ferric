@@ -582,6 +582,7 @@ dependencies = [
  "ferric-rpa",
  "ferric-scf",
  "ferric-solve",
+ "ferric-tensors",
  "ferric-testkit",
  "mpi",
  "ndarray",

@@ -127,7 +127,7 @@ pub fn pi_via_imag_time(
         let coeff = 4.0 * w_l * (omega * t_l).cos();
         // pi += coeff · x_l · x_l.t()
         let xt = x_l.t();
-        ndarray::linalg::general_mat_mul(coeff, &x_l.view(), &xt, 1.0, &mut pi);
+        ferric_core::linalg::gemm(coeff, &x_l.view(), &xt, 1.0, &mut pi);
     }
 
     pi

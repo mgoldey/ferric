@@ -667,9 +667,10 @@ pub fn omega_ri_cdd_mp2(
     let tensors = budget.saturating_sub(beside);
     let (plan, source_budget) =
         OvStorePlan::decide_with("omega-RI-CDD", &[shape, shape], per_worker, tensors)?
+            .without_pair_loop()
             .beside_source(source, tensors)?;
     let _charge =
-        crate::rimp2::charge_mo_side_soft("omega-RI-CDD", plan.floor_bytes.saturating_add(beside));
+        crate::rimp2::charge_mo_side_soft("omega-RI-CDD", plan.held_bytes().saturating_add(beside));
 
     // Fitted MO tensor, built once: B = D (P|ia)_w.
     let mut tm = CddTimings::default();
