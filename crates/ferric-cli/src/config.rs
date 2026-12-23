@@ -154,7 +154,7 @@ pub struct Config {
     /// The keys the input file writes, by section, for the refusal of keys
     /// the run does not read (`crate::key_table`). Filled by [`load_config`].
     #[serde(skip)]
-    pub(crate) written_keys: BTreeMap<String, Vec<String>>,
+    pub(crate) written_keys: BTreeMap<String, toml::Table>,
 }
 
 impl Config {
@@ -944,7 +944,7 @@ impl DispersionRequest {
 /// **Bohr** and must be finite and `> 0`: `width → 0` is the point-charge
 /// limit, which is spelled by omitting the key, so `width = 0` is an error
 /// rather than a second way to write a point charge.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct PointChargeCfg {
     pub q: f64,
@@ -958,7 +958,7 @@ pub struct PointChargeCfg {
 /// The `[external_potential]` TOML section: an array of fixed point (or
 /// Gaussian-smeared, see [`PointChargeCfg::width`]) charges plus an optional
 /// uniform external electric field (a.u.).
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalPotentialCfg {
     #[serde(default)]
@@ -1101,7 +1101,7 @@ impl PcmCfg {
     }
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct OptimizeCfg {
     pub max_steps: Option<usize>,
@@ -1318,6 +1318,34 @@ pub fn parse_trust_update(s: &str) -> Result<ferric_scf::optimize::TrustUpdate, 
 }
 
 impl OptimizeCfg {
+    /// The `[optimize]` keys of a molecular geometry search, unset ones at
+    /// [`OptimizeConfig::default`](ferric_scf::optimize::OptimizeConfig); no
+    /// restart file.
+    pub fn search_config(
+        &self,
+    ) -> Result<ferric_scf::optimize::OptimizeConfig, crate::error::CliError> {
+        let d = ferric_scf::optimize::OptimizeConfig::default();
+        let (initial_hessian, trust_update) = self.search_options()?;
+        let coord_system = self
+            .coordinates
+            .as_deref()
+            .map(parse_coord_system)
+            .transpose()
+            .map_err(|e| crate::error::CliError::verbatim(format!("error in [optimize]: {e}")))?;
+        Ok(ferric_scf::optimize::OptimizeConfig {
+            max_steps: self.max_steps.unwrap_or(d.max_steps),
+            g_max_thresh: self.g_max_thresh.unwrap_or(d.g_max_thresh),
+            g_rms_thresh: self.g_rms_thresh.unwrap_or(d.g_rms_thresh),
+            e_conv: self.e_conv.unwrap_or(d.e_conv),
+            trust_radius: self.trust_radius.unwrap_or(d.trust_radius),
+            initial_hessian,
+            trust_update,
+            coord_system: coord_system.unwrap_or(d.coord_system),
+            scf_warm_start: self.scf_warm_start.unwrap_or(d.scf_warm_start),
+            restart: d.restart,
+        })
+    }
+
     /// The `initial_hessian` and `trust_update` keys, parsed.
     ///
     /// # Errors
@@ -1367,7 +1395,7 @@ pub fn parse_coord_system(s: &str) -> Result<ferric_scf::optimize::CoordSystem, 
 /// "frequencies"`): the analytic RHF, UHF, ROHF or closed-shell Kohn-Sham
 /// Hessian where it applies, otherwise a finite difference of the ANALYTIC
 /// gradient.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct FrequenciesCfg {
     /// `"auto"` (default): analytic Hessian for RHF (closed shell), UHF (any
@@ -1432,6 +1460,33 @@ pub struct FrequenciesCfg {
     /// off; an error with an explicitly analytic `hessian`. See
     /// `crate::geom_resume`.
     pub resume: Option<crate::geom_resume::ResumeKey>,
+}
+
+impl FrequenciesCfg {
+    /// `[frequencies] hessian`, `"auto"` by default.
+    pub fn hessian_method(&self) -> Result<ferric_scf::frequencies::HessianMethod, String> {
+        self.hessian.as_deref().map_or(Ok(Default::default()), |h| {
+            ferric_scf::frequencies::HessianMethod::parse_config_str(h)
+                .map_err(|e| format!("[frequencies] hessian: {e}"))
+        })
+    }
+
+    /// `delta` and `scf_warm_start` over
+    /// [`FrequencyConfig::default`](ferric_scf::frequencies::FrequencyConfig).
+    pub fn stencil_config(&self) -> Result<ferric_scf::frequencies::FrequencyConfig, String> {
+        let d = ferric_scf::frequencies::FrequencyConfig::default();
+        let delta = self.delta.unwrap_or(d.delta);
+        if !(delta.is_finite() && delta > 0.0) {
+            return Err(format!(
+                "[frequencies] delta must be finite and > 0 (got {delta})"
+            ));
+        }
+        Ok(ferric_scf::frequencies::FrequencyConfig {
+            delta,
+            scf_warm_start: self.scf_warm_start.unwrap_or(d.scf_warm_start),
+            ..d
+        })
+    }
 }
 
 /// The `frozen_core` key of a correlation section (`[mp2]`, `[rpa]`, `[gw]`):
@@ -2315,7 +2370,7 @@ impl EomCfg {
 /// keys a file actually set from serde's own field table, so the
 /// "\[mp2\] key the selected method does not read" refusal of the local
 /// correlation path cannot drift from the struct (a hand-kept list would).
-#[derive(Deserialize, Serialize, Default)]
+#[derive(Deserialize, Serialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Mp2Cfg {
     /// `[mp2] auxbasis`: bundled RI auxiliary basis for the correlated
@@ -2639,6 +2694,26 @@ pub enum AttRimp2Op {
 }
 
 impl Mp2Cfg {
+    /// `[mp2] omega`, Å⁻¹ (default 0.420).
+    pub fn omega_per_angstrom(&self) -> f64 {
+        self.omega.unwrap_or(0.420)
+    }
+
+    /// `[mp2] n_quad`, the Laplace points (default 7).
+    pub fn laplace_points(&self) -> usize {
+        self.n_quad.unwrap_or(7)
+    }
+
+    /// `[mp2] formulation` as written (default `"delta-lr"`).
+    pub fn formulation_name(&self) -> &str {
+        self.formulation.as_deref().unwrap_or("delta-lr")
+    }
+
+    /// `[mp2] attenuator` as written (default `"erf"`).
+    pub fn attenuator_name(&self) -> &str {
+        self.attenuator.as_deref().unwrap_or("erf")
+    }
+
     /// `[mp2] attenuator = "both"`: an erf omega_scan and a terf r0_sweep in
     /// one rs-mp2-rpa run.
     fn is_both_attenuator(&self) -> bool {
@@ -2832,7 +2907,7 @@ impl Mp2Cfg {
         // Å⁻¹ -> Bohr⁻¹ multiplies by BOHR_TO_ANGSTROM (Å per Bohr).
         let inv_ang_to_inv_bohr = ferric_core::units::BOHR_TO_ANGSTROM;
         Ok(match self.att_rimp2_op()? {
-            AttRimp2Op::Erfc => Operator::erfc(self.omega.unwrap_or(0.420) * inv_ang_to_inv_bohr),
+            AttRimp2Op::Erfc => Operator::erfc(self.omega_per_angstrom() * inv_ang_to_inv_bohr),
             AttRimp2Op::Terfc => {
                 let r0 = self.att_terfc_r0(basis)?.r0_angstrom * ang_to_bohr;
                 match self.att_omega {
@@ -2938,6 +3013,14 @@ impl Mp2Cfg {
         mol: &Molecule,
         budget_bytes: Option<usize>,
     ) -> Result<ferric_mp2::att_vv10::AttVv10Config, String> {
+        let mut cfg = self.att_vv10_parameters()?;
+        cfg.frozen_core = self.frozen_core.resolve(mol);
+        cfg.memory_budget_bytes = budget_bytes;
+        Ok(cfg)
+    }
+
+    /// The `mp2v_*` keys of [`Self::build_att_vv10_config`].
+    pub fn att_vv10_parameters(&self) -> Result<ferric_mp2::att_vv10::AttVv10Config, String> {
         use ferric_dft::grid::AtomicGridConfig;
         use ferric_dft::vv10::Vv10Damping;
         use ferric_mp2::att_vv10::{AttVv10Attenuator, AttVv10Config};
@@ -3044,9 +3127,6 @@ impl Mp2Cfg {
             weight_cut: None,
             partition: ferric_dft::becke::PartitionScheme::Becke,
         };
-
-        cfg.frozen_core = self.frozen_core.resolve(mol);
-        cfg.memory_budget_bytes = budget_bytes;
         Ok(cfg)
     }
 }
@@ -3060,7 +3140,7 @@ fn section_keys_set<T: Serialize>(section: &T) -> Vec<String> {
     }
 }
 
-#[derive(Deserialize, Serialize, Default)]
+#[derive(Deserialize, Serialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct RpaCfg {
     pub auxbasis: Option<String>,
@@ -3289,6 +3369,12 @@ impl RpaCfg {
         keys
     }
 
+    /// `[rpa] u0` (default: the library's quadrature scale).
+    pub fn quadrature_scale(&self) -> f64 {
+        self.u0
+            .unwrap_or(ferric_rpa::config::QuadratureConfig::default().u0)
+    }
+
     /// The dRPA configuration of every rs-mp2-rpa route: the library's
     /// defaults (20 Gauss-Legendre points, full rank) with the `[rpa]` keys
     /// that kind reads applied.
@@ -3302,11 +3388,16 @@ impl RpaCfg {
             quadrature: ferric_rpa::config::QuadratureConfig {
                 scheme: self.parse_quadrature()?,
                 n_points: self.n_quad.unwrap_or(d.quadrature.n_points),
-                u0: self.u0.unwrap_or(d.quadrature.u0),
+                u0: self.quadrature_scale(),
             },
             memory_budget_bytes,
             ..d
         })
+    }
+
+    /// `[rpa] allow_partial_npz`, off by default.
+    pub fn allows_partial_npz(&self) -> bool {
+        self.allow_partial_npz.unwrap_or(false)
     }
 
     /// Parse the `chi0_sparsity` TOML string into a [`ferric_rpa::config::Chi0Sparsity`].
@@ -3390,7 +3481,7 @@ impl RpaCfg {
 /// the existing `[rpa]` section for the underlying `PdepRpaConfig` (a GW run
 /// needs both — `[rpa]` for the screened-interaction PDEP basis, `[gw]` for
 /// the self-energy/QP-solver knobs), exactly like `pdep-rpa` already does.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct GwCfg {
     /// GW method: "g0w0" | "cohsex" | "evgw0" | "evgw" (case-insensitive).
@@ -3482,6 +3573,30 @@ impl Mp2Cfg {
 }
 
 impl GwCfg {
+    /// `[gw] scissor` (Ha), 0 by default.
+    pub fn scissor_shift(&self) -> f64 {
+        self.scissor.unwrap_or(0.0)
+    }
+
+    /// The `[gw]` quasiparticle-solver keys, unset ones at their defaults.
+    /// The caller sets `frozen_core`, the memory budget and `verbose`.
+    pub fn solver_config(&self) -> Result<ferric_gw::GwConfig, String> {
+        let (qp_continuation, contour_max_w_evals) = self.parse_continuation()?;
+        Ok(ferric_gw::GwConfig {
+            method: self.parse_method()?,
+            qp_mos: self.qp_mos.map(|[lo, hi]| lo..hi),
+            max_ev_iter: self.max_ev_iter.unwrap_or(20),
+            ev_conv_thresh: self.ev_conv_thresh.unwrap_or(1e-4),
+            pade_npts: self.pade_npts.unwrap_or(0),
+            qp_newton_damp: self.qp_newton_damp.unwrap_or(1.0),
+            qp_continuation,
+            contour_max_w_evals,
+            frozen_core: 0,
+            memory_budget_bytes: None,
+            verbose: false,
+        })
+    }
+
     /// Parse `[gw] reference`; unset is UHF.
     pub fn parse_reference(&self) -> Result<OpenShellReference, String> {
         OpenShellReference::parse("[gw] reference", self.reference.as_deref())
@@ -3626,7 +3741,7 @@ fn default_n_roots() -> usize {
     3
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct TddftCfg {
     #[serde(default = "default_n_roots")]
@@ -3738,7 +3853,7 @@ mod tddft_solver_key_tests {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ScfCfg {
     #[serde(default = "default_max_iter")]
@@ -4520,7 +4635,7 @@ impl Config {
         let written = self
             .written_keys
             .get("scf")
-            .is_some_and(|keys| keys.iter().any(|k| k == "density_conv"));
+            .is_some_and(|keys| keys.contains_key("density_conv"));
         let value = self.scf.density_conv;
         (written || value != default_density_conv()).then_some(value)
     }
@@ -9019,12 +9134,12 @@ fn scf_energy_conv_written(text: &str) -> bool {
         .is_some_and(|raw| raw_keys(&raw, "scf").contains(&"energy_conv"))
 }
 
-/// The keys the raw TOML text writes in each of its tables.
-pub(crate) fn written_keys(text: &str) -> BTreeMap<String, Vec<String>> {
+/// The keys the raw TOML text writes in each of its tables, with their values.
+pub(crate) fn written_keys(text: &str) -> BTreeMap<String, toml::Table> {
     let raw: toml::Table = toml::from_str(text).unwrap_or_default();
     raw.into_iter()
         .filter_map(|(section, v)| match v {
-            toml::Value::Table(t) => Some((section, t.into_iter().map(|(k, _)| k).collect())),
+            toml::Value::Table(t) => Some((section, t)),
             _ => None,
         })
         .collect()
@@ -15552,7 +15667,7 @@ max_iter = 42
 /// it is a set of ignored coordinates. When `[qmmm]` is present, `pqr` supplies
 /// BOTH the full-system geometry and the per-atom MM charges;
 /// `[molecule].charge` and `.multiplicity` still apply, to the QM REGION.
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct QmmmCfg {
     /// PQR file: geometry (Angstrom) plus per-atom MM partial charges (e).
