@@ -1732,16 +1732,6 @@ jobs:
           sudo prlimit --pid $$ --core=unlimited
           scripts/ci-pytest-shard.sh ${{ matrix.shard }} ${{ matrix.of }} linux
 
-      # TEMPORARY, with scripts/ci_crash_probes.py: what the SIGSEGV of shard 3
-      # needs. pytest writes no report when a signal kills it.
-      - name: Crash probes
-        if: ${{ failure() && hashFiles('pytest.log') != '' && hashFiles('pytest-junit.xml') == '' }}
-        continue-on-error: true
-        timeout-minutes: 9
-        run: |
-          sudo prlimit --pid $$ --core=unlimited
-          "$VPY" scripts/ci_crash_probes.py 2>&1 | tee probes.txt
-
       - name: Upload test logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1752,8 +1742,6 @@ jobs:
             pytest.log
             pytest-junit.xml
             gdb.log
-            probes.txt
-            probe-matrix.npy
           retention-days: 14
 
   slow-tests:
