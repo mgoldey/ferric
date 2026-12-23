@@ -868,7 +868,7 @@ mod tests {
                 .unwrap()
                 .ov
                 .panel_rows();
-            assert!(h == 200 || h % grid == 0, "{h} at {budget}");
+            assert!(h == 200 || h.is_multiple_of(grid), "{h} at {budget}");
             heights.insert(h);
         }
         assert!(heights.len() > 2, "vacuous: {heights:?}");
