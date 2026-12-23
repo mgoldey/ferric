@@ -32,7 +32,7 @@ use ferric_mp2::opmp3_driver::{
     opmp3_on, opmp3_on_route, opmp3_preflight, opmp3_scf, Opmp3Config, Opmp3Integrals,
     Opmp3RefKind, Opmp3Result, Opmp3Route,
 };
-use ferric_mp2::third_order::Output;
+use ferric_mp2::third_order::{Output, RING_BLOCK_MAX};
 use ferric_mp2::u_mp3::UMp3SpinReference;
 use ferric_mp2::u_mp3::{u_mp3_plan, UMp3Channels, UMp3Dims, UMp3EriKind};
 use ferric_scf::PreparedSystem;
@@ -382,6 +382,7 @@ fn memory_disk_and_recompute_give_identical_bits() {
         vv_rows: 10,
         t1_rows: 5,
         k_batch: 3,
+        k_block: full.k_block,
         r_occ: 3,
         ao_rows: 30,
         build_rows: 20,
@@ -535,6 +536,7 @@ fn water_stays_in_memory_at_808800_bytes_with_the_old_energies_to_roundoff() {
     };
     let l = cs_opmp3_layout(shape, 808_800, StoragePolicy::Auto);
     assert_eq!(l.tiers, Some(CsOpmp3Tiers::MEMORY), "{l:?}");
+    assert_eq!(l.widths.k_block, RING_BLOCK_MAX, "whole ring blocks: {l:?}");
     for budget in [None, Some(808_800)] {
         let a = cs_opmp3_w(sys.basis(), auxb, Operator::coulomb(), spin, 1, budget).unwrap();
         for (got, old) in [

@@ -484,7 +484,7 @@ impl OpenJob {
         (0..2)
             .map(|s| {
                 let ([o, p], [v, u]) = ([no[s], no[1 - s]], [nv[s], nv[1 - s]]);
-                let kb = ring_batch(o, w.k_batch);
+                let kb = ring_batch(o, &w);
                 let batch = kb.saturating_mul(o).saturating_mul(v * v + u * u);
                 let kernels = (2 * o * v * v)
                     .saturating_add(v * p * u)
@@ -750,7 +750,7 @@ impl ThirdOrderJob for OpenJob {
             };
             r_panels.saturating_mul((0..MO_LABELS.len()).map(len).sum())
         } else {
-            (2 * r_panels * occ.div_ceil(ring_batch(occ, w.k_batch)))
+            (2 * r_panels * occ.div_ceil(ring_batch(occ, &w)))
                 .saturating_mul(b_vv(nv[0]).saturating_add(b_vv(nv[1])))
         };
         let t1 = len.saturating_mul(3 + 2 * r_panels);
@@ -1195,18 +1195,19 @@ impl<'a> OpenRun<'a> {
             return Ok(());
         }
         let (has_same, has_mixed) = (!self.job.pair(s).is_empty(), !self.job.pair(AB).is_empty());
-        let kb = ring_batch(no[s], self.widths.k_batch);
+        let kb = ring_batch(no[s], &self.widths);
+        let block = self.widths.k_block;
         let mut buf = Vec::new();
         let mut slab = Array2::zeros((nv[s], nv[s]));
         for k0 in (0..no[s]).step_by(kb) {
             let k1 = (k0 + kb).min(no[s]);
             let jm = if need_m {
-                Some(self.ints.oo_vv((s, (k0, k1)), s)?)
+                Some(self.ints.oo_vv((s, (k0, k1)), s, block)?)
             } else {
                 None
             };
             let jx = if mixed {
-                Some(self.ints.oo_vv((s, (k0, k1)), t)?)
+                Some(self.ints.oo_vv((s, (k0, k1)), t, block)?)
             } else {
                 None
             };

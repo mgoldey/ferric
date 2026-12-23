@@ -367,8 +367,8 @@ type PlanShape = (PerSpin, PerSpin, usize, Option<usize>);
 
 /// The `(widths, plan)` a third-order run would take under `budget_bytes`,
 /// from its shape `(no, nv, nbas, naux)` alone (`ferric_mp2::third_order`):
-/// `widths` is a dict of `pp_rows`, `vv_rows`, `t1_rows`, `k_batch`, `r_occ`,
-/// `ao_rows` and `build_rows`, `plan` a `MemoryPlan` whose `check()` refuses
+/// `widths` is a dict of `pp_rows`, `vv_rows`, `t1_rows`, `k_batch`, `k_block`,
+/// `r_occ`, `ao_rows` and `build_rows`, `plan` a `MemoryPlan` whose `check()` refuses
 /// below the narrowest plan. `no` and `nv` are one count for a closed shell, a
 /// pair for an unrestricted reference; `naux = None` means exact integrals
 /// (unrestricted only). `output` is `"energies"` (MP2 and MP3) or `"w"` (the
@@ -429,6 +429,7 @@ fn third_order_plan<'py>(
         ("vv_rows", w.vv_rows),
         ("t1_rows", w.t1_rows),
         ("k_batch", w.k_batch),
+        ("k_block", w.k_block),
         ("r_occ", w.r_occ),
         ("ao_rows", w.ao_rows),
         ("build_rows", w.build_rows),

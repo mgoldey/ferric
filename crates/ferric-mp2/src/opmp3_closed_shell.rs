@@ -313,7 +313,7 @@ fn memory_plan(
 ) -> (MemoryPlan, Vec<StoreWant>) {
     let shape = job.shape;
     let CsOpmp3Shape { no, nv, nbas, naux } = shape;
-    let kb = ring_batch(no, widths.k_batch);
+    let kb = ring_batch(no, &widths);
     let keeps_r = job.output == Output::W;
     let in_panels = widths.r_in_panels(no);
     let at = job.tiers(widths, tiers);
@@ -483,7 +483,7 @@ fn disk_traffic(job: &CsJob, widths: Widths) -> usize {
     let r_panels = no.div_ceil(widths.r_occ);
     let b_vv = naux.saturating_mul(nv.saturating_mul(nv));
     let b_vv_passes =
-        npair(nv).div_ceil(widths.pp_rows) + r_panels * no.div_ceil(ring_batch(no, widths.k_batch));
+        npair(nv).div_ceil(widths.pp_rows) + r_panels * no.div_ceil(ring_batch(no, &widths));
     // T1: written, packed, its (i,k) slabs; per R panel the hh ladder and the
     // (k,i) slabs.
     let t1 = shape.oovv().saturating_mul(3 + 2 * r_panels);
@@ -790,14 +790,14 @@ fn ring_terms(
     ints: &mut Integrals<'_>,
     t1: &PanelStore,
     r: &mut SlabPanel<'_>,
-    k_batch: usize,
+    widths: &Widths,
 ) -> Result<(), FerricError> {
     let (no, _) = ints.dims(0);
     let mut buf = Vec::new();
-    let kb = ring_batch(no, k_batch);
+    let kb = ring_batch(no, widths);
     for k0 in (0..no).step_by(kb) {
         let k1 = (k0 + kb).min(no);
-        let jb = ints.oo_vv((0, (k0, k1)), 0)?;
+        let jb = ints.oo_vv((0, (k0, k1)), 0, widths.k_block)?;
         for k in k0..k1 {
             let jraw = jb.slice(s![(k - k0) * no..(k - k0 + 1) * no, ..]);
             ring_k_terms(r, t1, (k, &mut buf), &RingKernels::new(ints, k, jraw)?)?;
@@ -887,7 +887,7 @@ fn third_order_energy(
         data.fill(0.0);
         let mut panel = slabs((i0, i1), (no, nv), data);
         hole_ladder(ints, t1, &mut panel)?;
-        ring_terms(ints, t1, &mut panel, widths.k_batch)?;
+        ring_terms(ints, t1, &mut panel, &widths)?;
         for i in i0..i1 {
             let r = &panel.data[(i - i0) * no * nvv..(i - i0 + 1) * no * nvv];
             let rows = t1.with_rows(i * no, no, &mut buf, |t| {
@@ -948,7 +948,7 @@ fn residual(
                     ri_ladder_store_rows_into(ints.b_vv()?, (no, nv), taus, rows, panel.data)?;
                 }
             }
-            ring_terms(ints, t1, &mut panel, widths.k_batch)
+            ring_terms(ints, t1, &mut panel, &widths)
         })?;
     }
     Ok(r)

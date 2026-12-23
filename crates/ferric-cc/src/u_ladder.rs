@@ -8,7 +8,7 @@
 
 use ferric_core::memory::plan::{WidthRule, F64_BYTES};
 use ferric_core::FerricError;
-use ferric_tensors::contract::ladder::{block_rows, VvSource, PAIR_BLOCK};
+use ferric_tensors::contract::ladder::{block_rows, pair_grid, VvSource};
 use ferric_tensors::contract::spin_ladder::{spin_rows_into, spin_rows_scratch_elems, SpinPair};
 use ferric_tensors::store::{PanelStore, Panels, Residency, StoragePolicy, StoreWant};
 
@@ -47,16 +47,17 @@ fn extent(nv: [usize; 2], x: usize) -> usize {
 }
 
 /// Panel widths from the shape and `budget_bytes` only, whole blocks of
-/// [`PAIR_BLOCK`] rows, so they move no bit.
+/// the [`pair_grid`], so they move no bit.
 pub(crate) fn panel_rows(nv: [usize; 2], budget_bytes: usize) -> [usize; 3] {
     [0, 1, 2].map(|x| {
         let n = extent(nv, x);
         let scratch = spin_rows_scratch_elems(spin_pairs([0; 2], nv)[x], 1);
         let per_row = n.saturating_mul(2).saturating_add(scratch);
+        let block = pair_grid(n).block();
         let rule = WidthRule {
-            min: PAIR_BLOCK,
+            min: block,
             max: ROWS_PER_VIRTUAL.saturating_mul(nv[CASES[x].0]),
-            align: PAIR_BLOCK,
+            align: block,
         };
         let w = rule.width_within(
             budget_bytes / BUDGET_SHARE,

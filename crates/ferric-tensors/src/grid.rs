@@ -167,6 +167,17 @@ impl Grid {
         }
     }
 
+    /// The same axis in the next narrower blocks, for a budget that does not
+    /// hold a whole one: the largest power of two below [`widest`](Self::widest),
+    /// `None` below one element. Take it as the last resort, after panels and
+    /// every other width: it moves rounding, so its caller records it
+    /// ([`ferric_core::memory::choices::record_narrowed`]).
+    #[must_use]
+    pub fn halved(&self) -> Option<Self> {
+        let below = self.widest().checked_sub(1)?.checked_ilog2()?;
+        Some(Self::new(self.n, 1 << below))
+    }
+
     /// The whole blocks that contain `[p0, p1)`.
     #[must_use]
     pub fn cover(&self, p0: usize, p1: usize) -> (usize, usize) {
@@ -333,6 +344,20 @@ mod tests {
         Array2::from_shape_fn((m, n), |(i, j)| {
             ((i * 37 + j * 11) as f64 * 0.731 + seed).sin() / (1.0 + (i + j) as f64)
         })
+    }
+
+    #[test]
+    fn halved_blocks_go_down_to_one_element() {
+        let widths = |n, block| -> Vec<usize> {
+            std::iter::successors(Some(Grid::new(n, block)), Grid::halved)
+                .map(|g| g.block())
+                .collect()
+        };
+        assert_eq!(widths(15, 128), [128, 8, 4, 2, 1]);
+        assert_eq!(widths(200, 128), [128, 64, 32, 16, 8, 4, 2, 1]);
+        assert_eq!(widths(16, 128), [128, 8, 4, 2, 1]);
+        assert_eq!(widths(100, 24), [24, 16, 8, 4, 2, 1]);
+        assert_eq!((widths(1, 8), widths(0, 8)), (vec![8], vec![8]));
     }
 
     #[test]

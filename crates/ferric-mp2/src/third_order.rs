@@ -49,13 +49,15 @@ pub struct Extents {
 /// ([`third_order_widths`]). The sums over the rows of `B_vv` and `T1` are cut in
 /// fixed blocks of [`GEMM_K_BLOCK`], and `vv_rows` and `t1_rows` are multiples
 /// of it, or all the rows, wherever the budget holds a block: they then move
-/// no bits, and a narrower panel cuts the blocks. No other width moves one: the
+/// no bits, and a narrower panel cuts the blocks. `k_block` is the block of the
+/// ring `k` itself, narrowed only where a whole one does not fit, which moves
+/// rounding. No other width moves a bit: the
 /// GEMMs along `pp_rows`, `r_occ` and `k_batch` run on fixed blocks of rows and
 /// columns ([`ferric_tensors::grid`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Widths {
-    /// Packed virtual pairs per `W` panel of the pp ladder, whole blocks of
-    /// [`PAIR_BLOCK`]; full is all of them, or 32 `nv` when that is fewer.
+    /// Packed virtual pairs per `W` panel of the pp ladder, whole blocks of the
+    /// [`pair_grid`](ferric_tensors::contract::ladder::pair_grid); full is all of them, or 32 `nv` when that is fewer.
     pub pp_rows: usize,
     /// Aux rows per `B_vv` panel: the rows of the pp-ladder `W` and the ring
     /// `J_k` sums over `P` held at once. With exact integrals, the virtuals
@@ -70,6 +72,10 @@ pub struct Widths {
     /// k_batch⌉` times in the rings of each residual panel. The run takes
     /// [`ring_batch`] of it.
     pub k_batch: usize,
+    /// Most ring `k` per GEMM of `J_k`: a power of two. [`RING_BLOCK_MAX`]
+    /// leaves the blocks of the shape ([`ring_grid`]); where a whole one does
+    /// not fit the budget it is halved until it does.
+    pub k_block: usize,
     /// First indices `i` of the residual `R[i, j]` formed at once; the full
     /// extent forms it whole.
     pub r_occ: usize,
@@ -101,6 +107,7 @@ impl Widths {
             vv_rows: naux,
             t1_rows: e.t1_rows.max(1),
             k_batch: e.occ.max(1),
+            k_block: RING_BLOCK_MAX,
             r_occ: e.occ.max(1),
             ao_rows: naux,
             build_rows: naux,
@@ -135,7 +142,7 @@ impl Widths {
         .with_ao_rows(e, 1)
     }
 
-    /// `rows` packed pairs per pp block, as whole [`PAIR_BLOCK`] blocks.
+    /// `rows` packed pairs per pp block, as whole blocks of the [`pair_grid`](ferric_tensors::contract::ladder::pair_grid).
     fn with_pp_rows(self, e: Extents, rows: usize) -> Self {
         Widths {
             pp_rows: block_rows(e.pairs, rows),
@@ -148,6 +155,44 @@ impl Widths {
         Widths {
             ao_rows: rows.max(AO_ROWS_MIN.min(e.naux)).max(1),
             ..self
+        }
+    }
+
+    /// Whether the panels of `B_vv` and `T1` hold whole summation blocks.
+    fn whole_sums(&self, e: Extents) -> bool {
+        let block = |full: usize| full.min(GEMM_K_BLOCK);
+        self.vv_rows >= block(e.naux) && self.t1_rows >= block(e.t1_rows)
+    }
+
+    /// The widths as the run record and its notices name them.
+    fn describe(&self, what: &str, e: Extents) -> String {
+        let panels = if self.whole_sums(e) {
+            format!("sums in blocks of {GEMM_K_BLOCK}")
+        } else {
+            format!(
+                "B_vv panels of {}, T1 panels of {}",
+                self.vv_rows, self.t1_rows
+            )
+        };
+        let mut rings = format!("ring batches of {}", self.k_batch);
+        if self.k_block < RING_BLOCK_MAX {
+            rings += &format!(" in blocks of {}", self.k_block);
+        }
+        format!(
+            "{what}: {panels}, pp blocks of {} pairs, R panels of {}, {rings}",
+            self.pp_rows, self.r_occ
+        )
+    }
+
+    /// Which blocks the budget did not hold whole, so that a larger budget may
+    /// differ in the last digits.
+    fn not_whole(&self, e: Extents) -> Option<String> {
+        let sums = format!("panels of a whole {GEMM_K_BLOCK}-row summation block");
+        match (self.whole_sums(e), self.k_block == RING_BLOCK_MAX) {
+            (true, true) => None,
+            (false, true) => Some(format!("{sums} do not fit")),
+            (false, false) => Some(format!("{sums} and whole blocks of ring k do not fit")),
+            (true, false) => Some("whole blocks of ring k do not fit".to_string()),
         }
     }
 
@@ -175,20 +220,25 @@ pub const DISK_PANEL_ROWS_FIRST: usize = 64;
 /// more passes over `B_vv`.
 const PP_ROWS_FOR_WHOLE_BLOCKS: usize = 1024;
 
-/// The narrowest pp block (packed pairs, when there are that many). Each block
-/// costs a pass over `B_vv`.
+/// The narrowest pp block of many virtuals (packed pairs); fewer have the
+/// narrower block of their [`pair_grid`](ferric_tensors::contract::ladder::pair_grid). Each block costs a pass over `B_vv`.
 pub const PP_ROWS_MIN: usize = PAIR_BLOCK;
 
+/// [`Widths::k_block`] when the ring blocks are those of the shape.
+pub const RING_BLOCK_MAX: usize = MIN_FREE_EXTENT;
+
 /// The blocks of first indices `k` the ring integrals `J_k` of `no` occupied
-/// orbitals are formed in (`no` rows of the GEMM per `k`).
-pub(crate) fn ring_grid(no: usize) -> Grid {
-    Grid::of_items(no, no, MIN_FREE_EXTENT)
+/// orbitals are formed in (`no` rows of the GEMM per `k`), at most `k_block`
+/// each.
+pub(crate) fn ring_grid(no: usize, k_block: usize) -> Grid {
+    let block = Grid::of_items(no, no, MIN_FREE_EXTENT).block();
+    Grid::new(no, block.min(k_block))
 }
 
-/// The ring `k` held at once when `k_batch` are asked for: whole blocks of
+/// The ring `k` held at once at `w`: `k_batch` as whole blocks of
 /// [`ring_grid`], so the batch moves no bit.
-pub(crate) fn ring_batch(no: usize, k_batch: usize) -> usize {
-    ring_grid(no).whole(k_batch)
+pub(crate) fn ring_batch(no: usize, w: &Widths) -> usize {
+    ring_grid(no, w.k_block).whole(w.k_batch)
 }
 
 /// The fewest AO aux rows per integral-direct block of the RI setup: shells
@@ -357,10 +407,23 @@ impl<J: ThirdOrderJob> Room<'_, J> {
 /// ([`GEMM_K_BLOCK`]), whose bits do not follow the budget; 4 only while that
 /// leaves pp blocks of [`PP_ROWS_FOR_WHOLE_BLOCKS`] pairs.
 ///
-/// Then the widths that one stage alone holds take what is left. Below all of
-/// them, the narrowest plan of 4 (the store decision may still fit it by
-/// recomputing `B_vv` in one panel).
+/// Then the widths that one stage alone holds take what is left. If none of
+/// them fits, the same with the ring block ([`Widths::k_block`]) halved until
+/// one does. Below all of that, the narrowest plan of 4 (the store decision may
+/// still fit it by recomputing `B_vv` in one panel).
 pub fn third_order_widths<J: ThirdOrderJob>(job: &J, budget_bytes: usize) -> Widths {
+    let whole = Grid::new(job.extents().occ, RING_BLOCK_MAX);
+    std::iter::successors(Some(whole), Grid::halved)
+        .find_map(|ring| widths_at(job, budget_bytes, ring.block()))
+        .unwrap_or_else(|| Widths {
+            k_block: 1,
+            ..Widths::panels(job.extents(), (1, 1), 1)
+        })
+}
+
+/// The widths of [`third_order_widths`] with ring blocks of at most `k_block`,
+/// or `None` when none of its plans fits.
+fn widths_at<J: ThirdOrderJob>(job: &J, budget_bytes: usize, k_block: usize) -> Option<Widths> {
     let e = job.extents();
     let room = |policy, b_vv_in_memory| Room {
         job,
@@ -369,16 +432,22 @@ pub fn third_order_widths<J: ThirdOrderJob>(job: &J, budget_bytes: usize) -> Wid
         b_vv_in_memory,
     };
     let memory = room(StoragePolicy::Memory, false);
-    let full = Widths::full(e).narrowest(e);
+    let full = Widths {
+        k_block,
+        ..Widths::full(e).narrowest(e)
+    };
     if memory.fits(full) {
-        return memory.grow(full);
+        return Some(memory.grow(full));
     }
     let t1_out = room(StoragePolicy::Auto, true);
     let disk = room(StoragePolicy::Disk, false);
     // `B_vv` in memory and `T1` in disk panels of at least `least` rows.
     let b_vv_held = |least: usize| {
         [e.occ, 1].into_iter().find_map(|r_occ| {
-            let at = |r| Widths::panels(e, (e.naux, r), r_occ);
+            let at = |r| Widths {
+                k_block,
+                ..Widths::panels(e, (e.naux, r), r_occ)
+            };
             let t1 = || widest_fitting(e.t1_rows.min(DISK_PANEL_ROWS_MAX), |r| t1_out.fits(at(r)));
             t1_out.fits(at(least)).then(|| t1_out.grow(at(t1())))
         })
@@ -390,7 +459,10 @@ pub fn third_order_widths<J: ThirdOrderJob>(job: &J, budget_bytes: usize) -> Wid
         [e.occ, 1]
             .into_iter()
             .filter_map(|r_occ| {
-                let at = |r| Widths::panels(e, (r, r), r_occ);
+                let at = |r| Widths {
+                    k_block,
+                    ..Widths::panels(e, (r, r), r_occ)
+                };
                 disk.fits(at(least))
                     .then(|| disk.grow(at(widest_fitting(first, |r| disk.fits(at(r))))))
             })
@@ -406,7 +478,6 @@ pub fn third_order_widths<J: ThirdOrderJob>(job: &J, budget_bytes: usize) -> Wid
         .flatten()
         .or_else(|| b_vv_held(1))
         .or_else(|| on_disk(1, 1))
-        .unwrap_or_else(|| Widths::panels(e, (1, 1), 1))
 }
 
 /// What a run executes: its widths, its plan with the stores declared, and
@@ -437,20 +508,7 @@ fn placed_widths<J: ThirdOrderJob>(
     const SITE: &str = "third-order-widths";
     let e = job.extents();
     let widths = third_order_widths(job, numeric.bytes);
-    let block = |full: usize| full.min(GEMM_K_BLOCK);
-    let is_whole = |w: Widths| w.vv_rows >= block(e.naux) && w.t1_rows >= block(e.t1_rows);
-    let whole = is_whole(widths);
-    let text = |w: Widths| {
-        let panels = if is_whole(w) {
-            format!("sums in blocks of {GEMM_K_BLOCK}")
-        } else {
-            format!("B_vv panels of {}, T1 panels of {}", w.vv_rows, w.t1_rows)
-        };
-        format!(
-            "{what}: {panels}, pp blocks of {} pairs, R panels of {}, ring batches of {}",
-            w.pp_rows, w.r_occ, w.k_batch
-        )
-    };
+    let text = |w: Widths| w.describe(what, e);
     let decide = |widths: Widths| -> Result<Decided, FerricError> {
         let mut notice = |w: &StoreWant, t: Tier| move_notice(what, w, t);
         let (plan, tiers) = decide_third_order(job, widths, live, on, &mut notice);
@@ -475,11 +533,9 @@ fn placed_widths<J: ThirdOrderJob>(
         let Ok(run) = decide(w) else {
             continue;
         };
-        if whole {
-            choices::record(SITE, text(w), numeric);
-        } else {
-            let why = format!("panels of a whole {GEMM_K_BLOCK}-row summation block do not fit");
-            choices::record_narrowed(SITE, text(w), numeric, why);
+        match widths.not_whole(e) {
+            None => choices::record(SITE, text(w), numeric),
+            Some(why) => choices::record_narrowed(SITE, text(w), numeric, why),
         }
         return Ok(run);
     }
@@ -676,5 +732,45 @@ mod tests {
         );
         // The live widths there are other ones: reading them would show.
         assert_ne!(third_order_widths(&job, 18_000_000_000).pp_rows, w.pp_rows);
+    }
+
+    /// Fifteen occupied orbitals are one ring block. A budget that holds no plan
+    /// with it whole halves it until one fits, and the record names it; a budget
+    /// that does keeps it. (Few auxiliary functions, so that the rings are the
+    /// widest stage of the first two.)
+    #[test]
+    fn a_ring_block_that_does_not_fit_is_halved() {
+        let job = crate::opmp3_closed_shell::w_job(crate::opmp3_closed_shell::CsOpmp3Shape {
+            no: 15,
+            nv: 90,
+            nbas: 105,
+            naux: 64,
+        });
+        let peak = |w: Widths| {
+            let disk = (StoragePolicy::Disk, None);
+            decide_third_order(&job, w, usize::MAX, disk, &mut |_, _| {})
+                .0
+                .peak_bytes()
+        };
+        let least = |k_block| Widths {
+            k_block,
+            ..Widths::panels(job.extents(), (1, 1), 1)
+        };
+        assert_eq!(ring_batch(15, &least(RING_BLOCK_MAX)), 15);
+        let [whole, eight, four] = [RING_BLOCK_MAX, 8, 4].map(|b| peak(least(b)));
+        assert!(whole > eight && eight > four, "{whole} {eight} {four}");
+        let block_at = |bytes| third_order_widths(&job, bytes).k_block;
+        assert_eq!(
+            [whole, whole - 1, eight, eight - 1].map(block_at),
+            [RING_BLOCK_MAX, 8, 8, 4]
+        );
+        let e = job.extents();
+        let w = third_order_widths(&job, eight);
+        assert!(w.describe("test", e).ends_with("in blocks of 8"));
+        assert!(w
+            .not_whole(e)
+            .is_some_and(|why| why.contains("ring k do not fit")));
+        let ample = third_order_widths(&job, usize::MAX);
+        assert_eq!((ample.k_block, ample.not_whole(e)), (RING_BLOCK_MAX, None));
     }
 }

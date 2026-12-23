@@ -203,16 +203,18 @@ impl<'a> Integrals<'a> {
     }
 
     /// `(kj|bc)` for `k` in `ks` as `[(k j), (b c)]`: `k, j` of spin `s` and
-    /// `b, c` of spin `t`, formed in the blocks of [`ring_grid`]: a `k` has the
+    /// `b, c` of spin `t`, formed in the blocks of [`ring_grid`], at most
+    /// `k_block` each: a `k` has the
     /// same bits in every batch of whole blocks. RI: one `B_vv` pass for the
     /// whole batch.
     pub(crate) fn oo_vv(
         &mut self,
         (s, ks): (SpinIdx, (usize, usize)),
         t: SpinIdx,
+        k_block: usize,
     ) -> Result<Array2<f64>, FerricError> {
         let (no, _) = self.dims(s);
-        let grid = ring_grid(no);
+        let grid = ring_grid(no, k_block);
         match self {
             Integrals::Ri(f) => {
                 let (b_oo, b_vv) = if s == t {

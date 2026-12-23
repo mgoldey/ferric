@@ -402,10 +402,12 @@ fn packed_ladder_tiles(
     mut zp: ArrayViewMut2<f64>,
     mut zm: ArrayViewMut2<f64>,
 ) -> Result<(), FerricError> {
+    // Every packed virtual pair is a column of `tp`.
+    let block = pair_grid(tp.ncols()).block();
     let tiles: Vec<_> = c
-        .axis_chunks_iter(Axis(0), PAIR_BLOCK)
-        .zip(zp.axis_chunks_iter_mut(Axis(0), PAIR_BLOCK))
-        .zip(zm.axis_chunks_iter_mut(Axis(0), PAIR_BLOCK))
+        .axis_chunks_iter(Axis(0), block)
+        .zip(zp.axis_chunks_iter_mut(Axis(0), block))
+        .zip(zm.axis_chunks_iter_mut(Axis(0), block))
         .collect();
     Exec::until_migrated().try_tiles_into(tiles, |((c, zp), zm)| {
         packed_ladder_gemms(&c, tp, tm, zp, zm)
@@ -1323,8 +1325,8 @@ pub fn stored_ladder_scratch_elems((no, nv): (usize, usize), rows: usize) -> usi
     packed_tau_elems(no, nv).saturating_add(rows.saturating_mul(no.saturating_mul(no)))
 }
 
-/// Packed virtual pairs per `Z` GEMM of the store ladders. Blocks and stored
-/// panels hold whole blocks of the [`pair_grid`].
+/// Packed virtual pairs per `Z` GEMM of the store ladders, for many virtuals
+/// ([`pair_grid`]). Blocks and stored panels hold whole blocks of the grid.
 pub const PAIR_BLOCK: usize = MIN_FREE_EXTENT;
 
 /// Most packed pairs per `W` GEMM job. Each pair is `nv` rows of the product, so
@@ -1336,10 +1338,14 @@ pub const W_PAIRS: usize = 16;
 /// scratch.
 pub const PP_PACK_JOBS: usize = 16;
 
-/// The blocks of [`PAIR_BLOCK`] over `pairs` packed virtual pairs.
+/// The blocks over `pairs` packed virtual pairs: the largest power of two that
+/// is at most `√pairs`, within [`W_PAIRS`] and [`PAIR_BLOCK`]. `√pairs` is at
+/// most the virtual count, so a block holds no more pairs than there are
+/// virtuals (from [`W_PAIRS`] virtuals up), and its `W` rows no more than `nv³`.
 #[must_use]
 pub fn pair_grid(pairs: usize) -> Grid {
-    Grid::new(pairs, PAIR_BLOCK)
+    let most = pairs.isqrt().clamp(W_PAIRS, PAIR_BLOCK);
+    Grid::new(pairs, 1 << most.ilog2())
 }
 
 /// The packed pairs a ladder block holds when `rows` are asked for: whole
@@ -1755,5 +1761,25 @@ mod tests {
                 assert!(got == want, "{tier:?}, {blocks} blocks per panel");
             }
         }
+    }
+
+    /// The pair block follows the shape: no more pairs than virtuals from
+    /// `W_PAIRS` virtuals up, whole `W` jobs, and `PAIR_BLOCK` for many.
+    #[test]
+    fn the_pair_block_follows_the_shape() {
+        for nv in 1..400 {
+            for pairs in [npair(nv), npair_strict(nv), nv * nv] {
+                let g = pair_grid(pairs);
+                assert!(
+                    g.block() <= nv.max(W_PAIRS) && g.widest() <= pairs,
+                    "nv {nv}"
+                );
+                assert!(g.block().is_multiple_of(W_PAIRS) && PAIR_BLOCK.is_multiple_of(g.block()));
+            }
+        }
+        assert_eq!(
+            [19, 94, 182].map(|nv| pair_grid(npair(nv)).block()),
+            [16, 64, PAIR_BLOCK]
+        );
     }
 }
