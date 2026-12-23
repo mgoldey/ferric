@@ -87,7 +87,7 @@ fn system(kind: Ref) -> Sys {
     }
     let scf = match kind {
         Ref::Uhf => solve_uhf(&ctx, &mol, &prep, &bounds, &cfg),
-        Ref::Rohf => solve_rohf(&ctx, &mol, &prep, &bounds, &cfg),
+        Ref::Rohf => solve_rohf(&ctx, &mol, &prep, op, &bounds, &cfg),
         _ => solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg),
     }
     .unwrap();
