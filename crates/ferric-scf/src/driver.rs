@@ -385,6 +385,7 @@ fn rsh_exchange<'a>(
             .map(|tol| crate::fock_assembly::RshKRequest::local_share(tol, (k_mix.sr, k_mix.lr))),
         pair_thresh: config.integral_thresh,
         gc_rotation: config.gc_rotation,
+        config_budget: config.three_index_budget_bytes,
     };
     // `rsh_lr_exchange = "cosx"`: the long-range band comes from COSX on the
     // erf kernel (`crate::rsh_lr`), so its fitter is not built.

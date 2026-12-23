@@ -1088,6 +1088,9 @@ pub struct RshKRequest {
     pub pair_thresh: f64,
     /// `[scf] gc_rotation`, unresolved. Read only with `local`.
     pub gc_rotation: Option<crate::direct_jk::GcRotate>,
+    /// `RhfConfig::three_index_budget_bytes`, 0 when unset: the budget the
+    /// local route is chosen from ([`JkBudget::new`]). Read only with `local`.
+    pub config_budget: usize,
 }
 
 impl RshKRequest {
@@ -1120,6 +1123,7 @@ impl From<crate::df_k::RiKPrecision> for RshKRequest {
             local: None,
             pair_thresh: 0.0,
             gc_rotation: None,
+            config_budget: 0,
         }
     }
 }
@@ -1224,8 +1228,8 @@ fn pair_request(
 /// together. A pair-major tensor holds both triangles, so where few pairs are
 /// screened (a compact molecule) it is twice the packed aux-major band: with
 /// only one half fitting, the other would be built against what is left and
-/// spilled, which is slower than two packed bands in memory. Says so when the
-/// answer is no, since the local route was asked for.
+/// spilled, which is slower than two packed bands in memory. A no is printed
+/// and recorded with its reason, the budget or the free memory.
 fn pair_tensors_fit(
     bases: (&PreparedBasis, &PreparedBasis),
     omega: f64,
@@ -1236,15 +1240,28 @@ fn pair_tensors_fit(
     let need = bytes(Operator::erfc(omega))?.saturating_add(bytes(Operator::erf(omega))?);
     let room = ferric_core::memory::pool::global().map_or(usize::MAX, |p| p.available_bytes());
     let have = budget.min(room);
-    if need <= have {
+    let numeric = JkBudget::new(budget, request.config_budget).numeric;
+    if need <= have.min(numeric.bytes) {
         return Ok(true);
     }
-    eprintln!(
-        "[ferric] ri_k_local: the short- and long-range pair-major tensors ({:.2} GB) do not fit \
-         the memory left ({:.2} GB); range-separated exchange keeps the aux-major route",
-        need as f64 / 1e9,
-        have as f64 / 1e9,
-    );
+    use ferric_core::memory::choices;
+    let (site, chosen) = ("rsh-ri-k-local", "the aux-major tensors, no local route");
+    let gb = |b: usize| b as f64 / 1e9;
+    if need > numeric.bytes {
+        let why = format!(
+            "the two pair-major tensors need {:.2} GB of {:.2} GB",
+            gb(need),
+            gb(numeric.bytes)
+        );
+        choices::record_narrowed(site, chosen, numeric, why);
+    } else {
+        let why = format!(
+            "the two pair-major tensors need {:.2} GB and {:.2} GB are free",
+            gb(need),
+            gb(have)
+        );
+        choices::record_changed(site, chosen, numeric, why);
+    }
     Ok(false)
 }
 
@@ -1267,7 +1284,7 @@ fn rsh_fitter<'a>(
         let tensor = DfK::try_pair_major_attenuated(
             op,
             (prep, dfbs),
-            JkBudget::explicit(budget),
+            JkBudget::new(budget, request.config_budget),
             request.pair_thresh,
             k_precision,
             request.gc_rotation,
