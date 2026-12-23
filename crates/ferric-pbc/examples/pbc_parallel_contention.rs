@@ -253,6 +253,7 @@ fn cpu_orders() -> (Vec<usize>, Vec<usize>) {
     (phys, smt)
 }
 
+#[cfg(target_os = "linux")]
 fn pin_to(cpu: usize) -> bool {
     // SAFETY: `set` is a zeroed, writable cpu_set_t; CPU_SET bounds-checks
     // against the set size; sched_setaffinity(0, ..) only affects the
@@ -265,7 +266,20 @@ fn pin_to(cpu: usize) -> bool {
     }
 }
 
+/// Other systems have no `sched_setaffinity`: pinning fails, as reported.
+#[cfg(not(target_os = "linux"))]
+fn pin_to(_cpu: usize) -> bool {
+    false
+}
+
+/// This thread's CPU seconds; 0 where it cannot be read.
+#[cfg(not(target_os = "linux"))]
+fn thread_cpu_secs() -> f64 {
+    0.0
+}
+
 /// This thread's CPU seconds.
+#[cfg(target_os = "linux")]
 fn thread_cpu_secs() -> f64 {
     // SAFETY: `ts` is a valid, writable timespec; clock_gettime only writes
     // it and reports failure through the return code (0.0 on failure).

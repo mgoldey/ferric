@@ -750,7 +750,7 @@ pub(crate) fn run_double_hybrid(
     gc_rotation=None, gc_kernel=None, df_guess=None,
     rsh_sr_exchange=None, screening=None,
     rsh_lr_exchange=None, rsh_lr_anchor=None, rsh_lr_anchor_threshold=None,
-    rsh_sr_ace=None, grid_partition=None, ri_k_local=None,
+    rsh_sr_ace=None, grid_partition=None, ri_k_local=None, ri_k_local_aux=None,
     stability_max_iter=None, stability_max_subspace=None,
 ))]
 #[allow(clippy::too_many_arguments)]
@@ -811,6 +811,7 @@ pub(crate) fn run_dft(
     rsh_sr_ace: Option<usize>,
     grid_partition: Option<&str>,
     ri_k_local: Option<f64>,
+    ri_k_local_aux: Option<bool>,
     stability_max_iter: Option<usize>,
     stability_max_subspace: Option<usize>,
 ) -> PyResult<PyObject> {
@@ -847,6 +848,7 @@ pub(crate) fn run_dft(
     // Checked before the system is prepared (Schwarz bounds): a bad value
     // fails before any integral work.
     let ri_k_local = crate::scf::parse_ri_k_local(ri_k_local)?;
+    let ri_k_local_aux = crate::scf::parse_ri_k_local_aux(ri_k_local_aux, ri_k_local)?;
     let sys = crate::system::prepare_screened(py, mol, basis_set, screening.unwrap_or_default())?;
     let (ctx, emol, prep, op) = (sys.ctx(), sys.mol(), sys.basis(), sys.op());
     // Parse the string/PyO3 kwargs in the order the pre-`ScfOptions`
@@ -962,6 +964,7 @@ pub(crate) fn run_dft(
     )?;
     cfg.gc_kernel = crate::scf::parse_gc_kernel(gc_kernel)?;
     cfg.ri_k_local = ri_k_local;
+    cfg.ri_k_local_aux = ri_k_local_aux;
     ferric_scf::rsh_lr::preflight_sr_ace(&cfg).map_err(crate::errors::input_err)?;
     if cfg.symmetry {
         // The blocked solver has no pre-stage: an explicit df_guess=True is
@@ -1374,7 +1377,7 @@ pub(crate) fn evaluate_dispersion(
     grid_radial=None, grid_angular=None, grid_prune=None,
     symmetry=false, irrep_nelec=None, guess_basis=None, guess_projection=None,
     grid_weight_cut=None, ri_j_precision=None, dm0=None, relativistic=None,
-    grid_partition=None, ri_k_local=None,
+    grid_partition=None, ri_k_local=None, ri_k_local_aux=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_ksdft(
@@ -1409,6 +1412,7 @@ pub(crate) fn run_ksdft(
     relativistic: Option<&str>,
     grid_partition: Option<&str>,
     ri_k_local: Option<f64>,
+    ri_k_local_aux: Option<bool>,
 ) -> PyResult<PyObject> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     run_dft(
@@ -1471,6 +1475,7 @@ pub(crate) fn run_ksdft(
         None,
         grid_partition,
         ri_k_local,
+        ri_k_local_aux,
         None,
         None,
     )
@@ -1544,6 +1549,7 @@ struct OpenKsKwargs<'a, 'py> {
     gc_rotation: Option<&'a str>,
     gc_kernel: Option<&'a str>,
     ri_k_local: Option<f64>,
+    ri_k_local_aux: Option<bool>,
     stability_max_iter: Option<usize>,
     stability_max_subspace: Option<usize>,
 }
@@ -1607,6 +1613,7 @@ fn run_open_ks(
         gc_rotation,
         gc_kernel,
         ri_k_local,
+        ri_k_local_aux,
         stability_max_iter,
         stability_max_subspace,
     } = kw;
@@ -1619,6 +1626,7 @@ fn run_open_ks(
     // Checked before the system is prepared (Schwarz bounds): a bad value
     // fails before any integral work.
     let ri_k_local = crate::scf::parse_ri_k_local(ri_k_local)?;
+    let ri_k_local_aux = crate::scf::parse_ri_k_local_aux(ri_k_local_aux, ri_k_local)?;
     let sys = prepare_ecp(py, ecp)?;
     let (emol, prep) = (sys.mol(), sys.basis());
     let dm0 = blocks::checked_dm0_spin(dm0, prep, n_spin, who)?;
@@ -1704,6 +1712,7 @@ fn run_open_ks(
     )?;
     config.gc_kernel = crate::scf::parse_gc_kernel(gc_kernel)?;
     config.ri_k_local = ri_k_local;
+    config.ri_k_local_aux = ri_k_local_aux;
     let (solver, gradient_kind) = match kind {
         OpenKs::Uks => (blocks::OpenShell::Uhf, ScfGradientKind::Uhf),
         OpenKs::Roks => (blocks::OpenShell::Rohf, ScfGradientKind::Rohf),
@@ -1789,7 +1798,7 @@ fn run_open_ks(
     cosx_grid=None, cosx_final_pass=None, cosx_final_grid=None, cosx_overlap_fit=None,
     trah_trigger=None, guess_basis=None, guess_projection=None, mom_reference=None,
     fock_hook=None, fock_hook_grad=None,
-    gc_rotation=None, gc_kernel=None, grid_partition=None, ri_k_local=None,
+    gc_rotation=None, gc_kernel=None, grid_partition=None, ri_k_local=None, ri_k_local_aux=None,
     stability_max_iter=None, stability_max_subspace=None,
 ))]
 #[allow(clippy::too_many_arguments)]
@@ -1841,6 +1850,7 @@ pub(crate) fn run_uks<'py>(
     gc_kernel: Option<&str>,
     grid_partition: Option<&str>,
     ri_k_local: Option<f64>,
+    ri_k_local_aux: Option<bool>,
     stability_max_iter: Option<usize>,
     stability_max_subspace: Option<usize>,
 ) -> PyResult<PyUhfResult> {
@@ -1890,6 +1900,7 @@ pub(crate) fn run_uks<'py>(
         gc_rotation,
         gc_kernel,
         ri_k_local,
+        ri_k_local_aux,
         stability_max_iter,
         stability_max_subspace,
     };
@@ -1921,7 +1932,7 @@ pub(crate) fn run_uks<'py>(
     smeared_charges=None, solvent=None, pcm_lebedev_order=None,
     cosx_grid=None, cosx_final_pass=None, cosx_final_grid=None, cosx_overlap_fit=None,
     guess_basis=None, guess_projection=None, fock_hook=None, fock_hook_grad=None,
-    gc_rotation=None, gc_kernel=None, grid_partition=None, ri_k_local=None,
+    gc_rotation=None, gc_kernel=None, grid_partition=None, ri_k_local=None, ri_k_local_aux=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_roks<'py>(
@@ -1969,6 +1980,7 @@ pub(crate) fn run_roks<'py>(
     gc_kernel: Option<&str>,
     grid_partition: Option<&str>,
     ri_k_local: Option<f64>,
+    ri_k_local_aux: Option<bool>,
 ) -> PyResult<PyUhfResult> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let kw = OpenKsKwargs {
@@ -2016,6 +2028,7 @@ pub(crate) fn run_roks<'py>(
         gc_rotation,
         gc_kernel,
         ri_k_local,
+        ri_k_local_aux,
         stability_max_iter: None,
         stability_max_subspace: None,
     };

@@ -11686,6 +11686,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local_aux"
    }
   ],
   "run_double_hybrid": [
@@ -12920,6 +12925,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local_aux"
    }
   ],
   "run_laplace_mp2": [
@@ -15039,6 +15049,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local_aux"
    }
   ],
   "run_rhf_gamma": [
@@ -15875,6 +15890,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local_aux"
    }
   ],
   "run_rohf_gamma": [
@@ -16266,6 +16286,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local_aux"
    }
   ],
   "run_roks_gamma": [
@@ -17790,6 +17815,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local_aux"
    }
   ],
   "run_uhf_gamma": [
@@ -18196,6 +18226,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local_aux"
    }
   ],
   "run_uks_gamma": [

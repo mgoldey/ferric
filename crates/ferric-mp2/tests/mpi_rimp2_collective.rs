@@ -125,6 +125,7 @@ fn mpi_rimp2_collective_total_energy_uses_the_shared_reference() {
     let w = water();
     let ctx = w.ctx;
     let op = Operator::coulomb();
+    let dog = Watchdog::arm(300, "total energy on both routes");
     let mut mine = w.rhf.clone();
     mine.energy += ctx.rank as f64 * 1e-6;
     let shared = share_reference(&ctx, &mine);
@@ -170,4 +171,8 @@ fn mpi_rimp2_collective_total_energy_uses_the_shared_reference() {
             );
         }
     });
+    // The fallback ends without a collective. A rank that left here first would
+    // exit without MPI_Finalize, and mpirun then kills the ranks still at work.
+    ctx.all_true(true, "test: every rank done");
+    dog.disarm();
 }

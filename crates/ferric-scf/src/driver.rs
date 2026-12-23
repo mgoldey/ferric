@@ -646,6 +646,8 @@ pub(crate) fn build_df_fitters<'a>(
                 precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
                 gc_rotation: config.gc_rotation,
                 ri_k_local: config.ri_k_local,
+                ri_k_local_aux: config.ri_k_local_aux,
+                response: config.builds_response_k(),
             },
         )
     })?;
@@ -1092,14 +1094,12 @@ impl<'a> OpenShellJk<'a> {
                         pk.build(src, out)
                     })?;
         } else if let Some(dfk) = self.df_k.as_mut() {
-            match d_occ_a {
-                Some(c) => dfk.build_from_occ(c, ka)?,
-                None => dfk.build_from_density_factor(d_a, ka)?,
-            };
-            match d_occ_b {
-                Some(c) => dfk.build_from_occ(c, kb)?,
-                None => dfk.build_from_density_factor(d_b, kb)?,
-            };
+            for (occ, d, k) in [(d_occ_a, d_a, ka), (d_occ_b, d_b, kb)] {
+                dfk.scf_build(|dfk| match occ {
+                    Some(c) => dfk.build_from_occ(c, k),
+                    None => dfk.build_from_density_factor(d, k),
+                })?;
+            }
         } else {
             let dk = self.direct_k.as_mut().expect("DirectK built before loop");
             use crate::direct_k::DirectK;

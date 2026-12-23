@@ -3844,6 +3844,12 @@ pub struct ScfCfg {
     /// the dense K. A range-separated hybrid's two halves share `tol`. No
     /// effect without RI-K.
     pub ri_k_local: Option<f64>,
+    /// Nearby auxiliary fits: with `ri_k_local` set, `true` fits each group of
+    /// density vectors with the auxiliary functions near it only, at the same
+    /// tolerance (`ferric_scf::df_k_nearby`), when the molecule is extended
+    /// enough for that to pay. Omitted: `FERRIC_RI_K_LOCAL_AUX`, then off. One
+    /// rank, f64, no effect on range-separated hybrids or without RI-K.
+    pub ri_k_local_aux: Option<bool>,
     /// Exchange builder: "direct" (default), "link", or "cosx" (seminumerical
     /// COSX exchange). Honoured by RHF, UHF and ROHF. Ignored with a warning
     /// when DF-J/DF-K is active, when the functional uses no exact exchange, or
@@ -4281,6 +4287,7 @@ impl Default for ScfCfg {
             ri_j_precision: None,
             ri_k_precision: None,
             ri_k_local: None,
+            ri_k_local_aux: None,
             k_builder: None,
             screening: None,
             rsh_lr_exchange: None,
@@ -5023,10 +5030,16 @@ impl ScfCfg {
     /// `[scf] ri_k_local` checked: `None` when omitted, an error naming the
     /// key for a tolerance outside (0, 1e-2] Hartree.
     pub fn ri_k_local_resolved(&self) -> Result<Option<f64>, String> {
-        self.ri_k_local
+        let tol = self
+            .ri_k_local
             .map(ferric_scf::df_pair::local::check_tol)
             .transpose()
-            .map_err(|e| format!("[scf] {e}"))
+            .map_err(|e| format!("[scf] {e}"))?;
+        if self.ri_k_local_aux == Some(true) {
+            ferric_scf::df_k_nearby::resolve_nearby_tol(Some(true), tol)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(tol)
     }
     /// `[scf] gc_rotation` parsed: `None` when omitted (the variable and the
     /// default decide), an error naming the key for a value outside
@@ -12837,6 +12850,13 @@ json = [1, 2]
         assert_eq!(scf_cfg("").ri_k_local_resolved().unwrap(), None);
         let cfg = scf_cfg("ri_k_local = 1e-6");
         assert_eq!(cfg.ri_k_local_resolved().unwrap(), Some(1e-6));
+        // Whatever `FERRIC_RI_K_LOCAL` this process inherited.
+        let _t = ferric_scf::df_pair::local::override_local_tol_for_test(None);
+        let err = scf_cfg("ri_k_local_aux = true").validate().unwrap_err();
+        assert!(err.contains("ri_k_local_aux needs a tolerance"), "{err}");
+        assert!(scf_cfg("ri_k_local = 1e-6\nri_k_local_aux = true")
+            .validate()
+            .is_ok());
         for bad in ["0.0", "-1e-6", "0.5"] {
             let err = scf_cfg(&format!("ri_k_local = {bad}"))
                 .validate()

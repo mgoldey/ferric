@@ -1,0 +1,21 @@
+# What the Python suite needs beside the ferric wheel, on every system that
+# runs it (ci.yml, platform-tests.yml).
+numpy
+scipy
+h5py
+sympy
+matplotlib
+pytest>=9.1.1
+# Optional packages: a test that needs one skips without it, and until ci.yml's
+# python-shard no job installed them (ASE excepted, in the nightly coverage job).
+# Pinned, so that a release of a reference code cannot turn a pull request red.
+# Not here: pymbd, which needs libmbd built from source; ferric-rpa's
+# validation_mbd_rsscs.rs compares with its committed numbers.
+ase==3.30.0; sys_platform == "linux"
+dftd3==1.6.0; sys_platform == "linux"
+openmm==8.6.0; sys_platform == "linux"
+pandas==3.1.2; sys_platform == "linux"
+py3Dmol==2.5.5; sys_platform == "linux"
+pyscf==2.13.1; sys_platform == "linux"
+qcelemental==0.51.4; sys_platform == "linux"
+rdkit==2026.3.4; sys_platform == "linux"

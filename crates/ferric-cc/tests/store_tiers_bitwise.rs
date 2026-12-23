@@ -298,7 +298,8 @@ fn least_off_memory_budget(fits: impl Fn(usize) -> bool) -> usize {
 /// LinLCCD(hh) and drivers-only on water/cc-pVDZ at the least budget they run
 /// in: the AO tensor in panels off memory, and the amplitudes solved in
 /// several panels of virtuals. Disk and recompute give the same bits, and the
-/// one-panel answer of an ample budget to rounding.
+/// one-panel answer of an ample budget, itself the same on all three tiers, to
+/// rounding.
 #[test]
 fn linlccd_hh_in_virtual_panels_is_the_one_panel_answer() {
     let w = water("cc-pvdz");
@@ -331,10 +332,10 @@ fn linlccd_hh_in_virtual_panels_is_the_one_panel_answer() {
         }
         let what = format!("LinLCCD {variant:?} at {budget} B");
         let tight = assert_off_memory_tiers_agree(&what, &[AO], || run(Some(budget)));
-        let ample = {
-            let _g = policy_lock();
-            placed_under(StoragePolicy::Memory, || run(None)).0
-        };
+        const AMPLE: usize = 60_000_000;
+        assert_eq!(plan(AMPLE).panel_virtuals, shape.nv);
+        let one = format!("LinLCCD {variant:?} in one panel");
+        let ample = assert_tiers_agree(&one, &[AO], || run(Some(AMPLE)));
         for (t, a) in tight.iter().zip(&ample) {
             assert!((t - a).abs() < 1e-12, "{what}: {t} vs {a}");
         }

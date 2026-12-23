@@ -173,14 +173,15 @@ HONOURING = [
     pytest.param("run_attenuated_rimp2", {}, id="attenuated_rimp2"),
     pytest.param("run_scs_mp2", {}, id="scs_mp2"),
     pytest.param("run_rs_mp2_rpa", {}, id="rs_mp2_rpa"),
-    pytest.param("run_terfc_rimp2", {}, id="terfc_rimp2"),
+    pytest.param("run_terfc_rimp2", {}, id="terfc_rimp2", marks=pytest.mark.needs_terf),
     pytest.param(
         "run_scs_mp2_2terfc",
         # cc-pVDZ has no aTZ-fit default: both r0 are explicit.
         {"r0_bonded": 0.75, "r0_nonbonded": 1.05},
         id="scs_mp2_2terfc",
+        marks=pytest.mark.needs_terf,
     ),
-    pytest.param("run_mp2_v", {}, id="mp2_v"),
+    pytest.param("run_mp2_v", {}, id="mp2_v", marks=pytest.mark.needs_terf),
 ]
 
 

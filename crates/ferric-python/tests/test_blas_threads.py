@@ -43,21 +43,21 @@ def test_scf_energy_is_the_same_at_one_and_several_blas_threads():
 
 
 def _loaded_openblas():
-    """ctypes handle on the OpenBLAS this process loaded (Linux only)."""
+    """ctypes handle on the OpenBLAS ferric uses (Linux: needs /proc)."""
     import ctypes
+    import re
 
-    try:
-        with open("/proc/self/maps") as fh:
-            paths = {ln.split()[-1] for ln in fh if "openblas" in ln and "/" in ln}
-    except OSError:
-        return None
-    if len(paths) != 1:
-        return None
-    lib = ctypes.CDLL(paths.pop())
+    with open("/proc/self/maps") as fh:
+        paths = {ln.split()[-1] for ln in fh if "openblas" in ln and "/" in ln}
+    # numpy, scipy and PySCF wheels load their own copies from `<package>.libs`.
+    others = re.compile(r"/(?!ferric)[^/]+\.libs/")
+    (path,) = (p for p in paths if not others.search(p))
+    lib = ctypes.CDLL(path)
     lib.openblas_get_config.restype = ctypes.c_char_p
     return lib
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/maps")
 def test_reported_count_is_what_openblas_runs():
     """A request above the OpenBLAS build's MAX_THREADS is reported as the
     count OpenBLAS actually runs. The 0.1.0rc11 wheel reported 12 here while
@@ -65,8 +65,6 @@ def test_reported_count_is_what_openblas_runs():
     import re
 
     lib = _loaded_openblas()
-    if lib is None:
-        pytest.skip("cannot locate the loaded OpenBLAS (needs /proc/self/maps)")
     config = lib.openblas_get_config().decode()
     m = re.search(r"MAX_THREADS=(\d+)", config)
     assert m, config

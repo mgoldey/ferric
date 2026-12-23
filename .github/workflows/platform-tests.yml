@@ -2,24 +2,32 @@ name: Platform tests (macOS / Windows)
 
 # Runs a representative slice of the Rust test suite and the whole Python
 # binding suite on macOS arm64 (macos-15) and Windows x86_64 (windows-2025),
-# the two platforms the wheels ship for besides Linux. ci.yml stays the Linux
-# gate; nothing here changes it.
+# the two platforms the wheels ship for besides Linux.
 #
-# NON-BLOCKING: this workflow is not a required check. Make it one only after
-# it has gone green twice on main.
+# NOT ON PULL REQUESTS: GitHub gives an account too few of these runners (macOS
+# queue p90 44 min), and most failures here were not platform problems. ci.yml
+# runs the same Python suite on Linux, and test_ci_portability.py,
+# scripts/check-other-platforms.sh and conftest.windows_file_rules look for the
+# patterns that did break macOS or Windows. This workflow runs
+#   - nightly on main, unless nothing relevant changed since the last commit it
+#     tested (scripts/ci_platform_due.py);
+#   - for a release tag, called by wheels.yml: publish waits for it;
+#   - by hand, for a pull request that touches platform code:
+#         gh workflow run platform-tests.yml --ref BRANCH
+# A failed nightly is mailed by GitHub to whoever last changed the cron line
+# below; nothing else announces it.
 #
 # NATIVE DEPS COME FROM THE CACHE, NEVER FROM A BUILD. Both jobs restore the
 # libint2 and OpenBLAS+libxc caches that native-deps-macwin.yml saves (called
 # by wheels.yml: nightly on main, tags), under the keys
 # scripts/wheels/native-cache-key.sh computes from scripts/wheels/native-pins.env
 # (the same script the builder uses). GitHub lets a run restore caches of its
-# own ref and of main, so on a PR this hits once main's nightly has built the
+# own ref and of main, so a branch hits once main's nightly has built the
 # current keys. On a MISS (before the first nightly after a merge, after a pin
 # or build-script change, or after cache eviction) every test step is skipped,
 # the job ends green, and a notice plus a step-summary line say
-# "SKIPPED: no native-deps cache ...". It is skipped rather than failed because this
-# check is non-blocking and a cold libint2 build (77-91 min) does not belong in
-# a PR check. A green run is a test result only if that notice is absent.
+# "SKIPPED: no native-deps cache ...". A green run is a test result only if its
+# `tested` job ran. For a release (`require-natives`) a miss is an error.
 #
 # Rust slice: ferric-core (lib + integration tests, incl. memory::sys and
 # memory::tests), ferric-integrals (lib + integration tests), ferric-scf lib
@@ -42,31 +50,29 @@ name: Platform tests (macOS / Windows)
 # the step summary of every run (`-rs`).
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'crates/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'pyproject.toml'
-      - 'testdata/**'
-      - 'examples/*.toml'
-      - 'scripts/ci-cpu-model.sh'
-      - 'scripts/ci-platform-env.sh'
-      - 'scripts/ci-pytest-durations.tsv'
-      - 'scripts/ci_pytest_shards.py'
-      - 'scripts/wheels/**'
-      - '.config/nextest.toml'
-      - '.github/workflows/platform-tests.yml'
+  schedule:
+    # 13:37 UTC: after the 10:53 wheels nightly, which builds the native-deps
+    # caches this workflow restores.
+    - cron: '37 13 * * *'
   workflow_dispatch: {}
+  # wheels.yml, on a release tag: publish waits for it.
+  workflow_call:
+    inputs:
+      require-natives:
+        description: Fail, rather than skip, when a native-deps cache is missing
+        type: boolean
+        default: false
 
 # Reads the repository and the actions cache, uploads artifacts: nothing more.
 permissions:
   contents: read
 
+# A literal name: in a called run `github.workflow` is the CALLER's, and
+# wheels.yml's own group `wheels-<ref>` would then be this one's too (group names
+# ignore case), so the two would wait for each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: platform-tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -76,8 +82,35 @@ env:
   PYTHON_VERSION: "3.12"
 
 jobs:
+  # A nightly with nothing new to test ends here (scripts/ci_platform_due.py).
+  due:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      due: ${{ steps.decide.outputs.due }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Decide
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci_platform_due.py --event "$EVENT" | tee -a "$GITHUB_OUTPUT"
+
   rust:
     name: rust ${{ matrix.os }}
+    needs: due
+    if: ${{ !cancelled() && needs.due.outputs.due != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -148,6 +181,7 @@ jobs:
         env:
           HIT_LIBINT2: ${{ steps.c-libint2.outputs.cache-hit }}
           HIT_BLAS_XC: ${{ steps.c-blas-xc.outputs.cache-hit }}
+          REQUIRE: ${{ inputs.require-natives }}
         run: |
           set -euo pipefail
           if [ "$HIT_LIBINT2" = true ] && [ "$HIT_BLAS_XC" = true ]; then
@@ -157,6 +191,7 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             msg="SKIPPED: no native-deps cache for ${{ matrix.platform }} (libint2 hit: ${HIT_LIBINT2:-false}, blas-xc hit: ${HIT_BLAS_XC:-false}). They are built and cached by native-deps-macwin.yml (wheels.yml's nightly on main, or a wheels run on this branch); this run tests nothing."
+            [ "$REQUIRE" != true ] || { echo "::error::$msg"; exit 1; }
             echo "::notice title=platform tests skipped::$msg"
             echo "$msg" >> "$GITHUB_STEP_SUMMARY"
             echo "ready=false" >> "$GITHUB_OUTPUT"
@@ -258,6 +293,8 @@ jobs:
 
   python-wheel:
     name: python wheel ${{ matrix.os }}
+    needs: due
+    if: ${{ !cancelled() && needs.due.outputs.due != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -332,6 +369,7 @@ jobs:
         env:
           HIT_LIBINT2: ${{ steps.c-libint2.outputs.cache-hit }}
           HIT_BLAS_XC: ${{ steps.c-blas-xc.outputs.cache-hit }}
+          REQUIRE: ${{ inputs.require-natives }}
         run: |
           set -euo pipefail
           if [ "$HIT_LIBINT2" = true ] && [ "$HIT_BLAS_XC" = true ]; then
@@ -342,6 +380,7 @@ jobs:
             echo "${{ matrix.platform }}=true" >> "$GITHUB_OUTPUT"
           else
             msg="SKIPPED: no native-deps cache for ${{ matrix.platform }} (libint2 hit: ${HIT_LIBINT2:-false}, blas-xc hit: ${HIT_BLAS_XC:-false}). They are built and cached by native-deps-macwin.yml (wheels.yml's nightly on main, or a wheels run on this branch); this run tests nothing."
+            [ "$REQUIRE" != true ] || { echo "::error::$msg"; exit 1; }
             echo "::notice title=platform tests skipped::$msg"
             echo "$msg" >> "$GITHUB_STEP_SUMMARY"
             echo "ready=false" >> "$GITHUB_OUTPUT"
@@ -421,7 +460,8 @@ jobs:
     # Not success(): one OS's failed build must not skip the other's tests. If
     # both caches missed there is nothing to test, so no runner is requested.
     if: >-
-      ${{ !cancelled() && !(needs.python-wheel.outputs.macos-arm64 == 'false'
+      ${{ !cancelled() && needs.python-wheel.result != 'skipped'
+      && !(needs.python-wheel.outputs.macos-arm64 == 'false'
       && needs.python-wheel.outputs.windows-x86_64 == 'false') }}
     strategy:
       fail-fast: false
@@ -502,7 +542,7 @@ jobs:
           echo "VPY=$VPY" >> "$GITHUB_ENV"
           echo "FERRIC=$FERRIC" >> "$GITHUB_ENV"
           "$VPY" -m pip install -q wheelhouse/*.whl
-          "$VPY" -m pip install -q numpy scipy h5py sympy matplotlib "pytest>=9.1.1"
+          "$VPY" -m pip install -q -r scripts/ci-pytest-requirements.txt
           # The suite skips ITSELF when `import ferric` fails, which would read
           # as green. Import here, outside pytest, so that fails the job.
           "$VPY" -c "import ferric; print(ferric.__file__); print(ferric.build_info())"
@@ -529,19 +569,7 @@ jobs:
           # Many tests read the repo's own UTF-8 sources/docs with a bare
           # read_text(); Windows' locale default is cp1252.
           PYTHONUTF8: "1"
-        run: |
-          set -uo pipefail
-          SHARD=(--shard ${{ matrix.shard }} --of ${{ matrix.of }})
-          "$VPY" scripts/ci_pytest_shards.py files "${SHARD[@]}" --out shard-files.txt || exit 1
-          # Tests that shell out to the `ferric` console script find the venv's.
-          export PATH="$(dirname "$VPY"):$PATH"
-          "$VPY" -m pytest @shard-files.txt -q -rs -p no:cacheprovider --durations=25 \
-            --junitxml=pytest-junit.xml 2>&1 | tee pytest.log
-          rc=${PIPESTATUS[0]}
-          echo "### pytest (${{ matrix.os }}, shard ${{ matrix.shard }}/${{ matrix.of }})" >> "$GITHUB_STEP_SUMMARY"
-          grep -aE "^(SKIPPED|FAILED|ERROR)|passed|failed" pytest.log | tail -80 >> "$GITHUB_STEP_SUMMARY" || true
-          "$VPY" scripts/ci_pytest_shards.py verify pytest-junit.xml "${SHARD[@]}" || exit 1
-          exit "$rc"
+        run: bash scripts/ci-pytest-shard.sh ${{ matrix.shard }} ${{ matrix.of }} "${{ matrix.os }}"
 
       - name: Upload test logs
         if: ${{ steps.natives.outputs.ready == 'true' && (!cancelled()) }}
@@ -554,3 +582,16 @@ jobs:
             pytest-junit.xml
             rhf.err
           retention-days: 14
+
+  # Succeeds only when both systems really ran and passed. A green run is not
+  # that: with no native-deps cache it is green and tested nothing.
+  # scripts/ci_platform_due.py looks for this job by name.
+  tested:
+    needs: [rust, python-wheel, python]
+    if: >-
+      ${{ needs.python-wheel.outputs.macos-arm64 == 'true'
+      && needs.python-wheel.outputs.windows-x86_64 == 'true' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "macOS and Windows tested $GITHUB_SHA"

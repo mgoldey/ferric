@@ -345,7 +345,7 @@ impl<'p> RaggedStore<'p> {
     ///
     /// # Errors
     ///
-    /// A write that failed since the last call.
+    /// A write to disk failed, now or before: some of the rows are lost.
     pub fn finish_writes(&mut self) -> Result<(), FerricError> {
         match &mut self.backend {
             Backend::Disk(f) => f.finish_writes(),

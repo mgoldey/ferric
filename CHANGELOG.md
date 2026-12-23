@@ -142,6 +142,22 @@ the files only.
   107 s -> 24 s, 96 atoms 406 s -> 38 s, energies within 1.3e-11 Ha of the
   dense pair-major route up to 144 atoms.
 
+- **Nearby auxiliary fits for local RI-K, opt-in (`[scf] ri_k_local_aux`).**
+  With `ri_k_local` set, `true` (library `RhfConfig::with_ri_k_local_aux`;
+  Python `ri_k_local_aux=` on `run_rhf`, `run_uhf`, `run_rohf`, `run_dft`,
+  `run_uks`, `run_roks` and `run_ksdft`; or `FERRIC_RI_K_LOCAL_AUX=1`) fits
+  each group of density vectors with the auxiliary functions near it only
+  (local density fitting, Polly et al. 2004, on Cholesky vectors) and forms no
+  three-index tensor of the molecule for K. The energy never falls below the
+  global fit's by more than the bound on the density's truncation. Half of the
+  tolerance is that bound, which is rigorous; the other half is held against a
+  measured estimate of the fit's loss, which is not. PBE0 / def2-SVP water
+  chains, 4 threads, 15 GB of memory: 288 atoms in 263 s at `tol = 1e-6`, where
+  the global fit needs 230 GB of disk. At 192 atoms 110 s -> 73 s at `1e-5`
+  (+6.7e-7 Ha) and no gain at `1e-6`. Smaller or compact molecules keep the
+  global fit.
+  See *SCF: Nearby auxiliary fits*.
+
 - **Route capability table and up-front refusals.** The method-kind route
   lists the CLI checks (gradient, open-shell, IEF-PCM and X2C-1e kinds) moved
   unchanged into `ferric_core::capability`, the one table the CLI and the
@@ -499,6 +515,19 @@ the files only.
   Prescott set).
 
 ### Fixed
+
+- **A failed write of a scratch file stops the run.** An error while the
+  written pages of a disk-backed tensor went to disk (a full disk, an I/O
+  error) was ignored, and the lost rows then read back as zeros, so the run
+  went on with a wrong tensor. The first such error is now kept and returned by
+  every later read and write of that file and by the call that ends its write
+  phase. Linux only: elsewhere the pages are not written back explicitly.
+
+- **RI-K with nearby auxiliary fits (`[scf] ri_k_local_aux`): tight memory no
+  longer changes the fit in open-shell runs.** Making room for one spin's
+  metric factors threw away the other spin's fitting domains too, and the next
+  build chose new ones from the density of that iteration. Only the factors go
+  now. The option is off by default.
 
 - **GW with a frozen core on Kohn–Sham orbitals.** The shift Σx − v_xc took
   the exchange self-energy Σx from the active orbitals only and v_xc from the

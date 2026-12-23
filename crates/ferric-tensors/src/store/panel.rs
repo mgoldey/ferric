@@ -243,11 +243,11 @@ impl PanelStore {
     ///
     /// # Errors
     ///
-    /// A write that failed since the last call.
+    /// A write to disk failed, now or before: some of the rows are lost.
     pub fn finish_writes(&mut self) -> Result<(), FerricError> {
         match &mut self.backend {
-            Backend::Memory(_) => Ok(()),
             Backend::Disk(f) => f.finish_writes(),
+            _ => Ok(()),
         }
     }
 

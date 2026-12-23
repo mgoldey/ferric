@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Split the Python test suite into balanced shards, one file in exactly one.
 
-platform-tests.yml builds one wheel per OS and runs the suite against it in
+ci.yml and platform-tests.yml build one wheel per OS and run the suite against it in
 several jobs. The split is by FILE, each shard in its own pytest process:
 several files set process-wide state (thread counts, the memory budget), which
 parallel workers inside one job would mix.

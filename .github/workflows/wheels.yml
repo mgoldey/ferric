@@ -1337,6 +1337,19 @@ jobs:
     needs: [native-deps-macwin, terf-tables-wheel]
     uses: ./.github/workflows/wheels-macwin.yml
 
+  # The macOS and Windows test suites run nightly on main, not on pull requests,
+  # so a tag can hold a commit they have not seen: publish waits for them here.
+  # Nightly wheel runs leave them to platform-tests.yml's own schedule.
+  platform-tests:
+    needs: native-deps-macwin
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/platform-tests.yml
+    with:
+      require-natives: true
+
   # Allocator-perturbation canary in the RELEASE toolchain (#433 item 4).
   # ci.yml's malloc-perturb job runs on ubuntu-22.04 against libint2 2.13.1
   # built there; the 2.7.2-specific TennoGmEval table-edge tests (#440) and the
@@ -2318,7 +2331,7 @@ jobs:
   # cheapest available brake on an accidental tag push publishing a bad
   # wheel -- consider turning that on before the first real release.
   publish:
-    needs: [build-wheels, build-sdist, smoke-test, wheels-macwin, release-check]
+    needs: [build-wheels, build-sdist, smoke-test, wheels-macwin, platform-tests, release-check]
     # THIS GUARD IS THE ONLY THING STANDING BETWEEN A NIGHTLY CRON RUN AND A
     # REAL PYPI UPLOAD -- treat any change near it as a publish-safety change,
     # not a cosmetic one. On a `schedule` (or `workflow_dispatch`) event,

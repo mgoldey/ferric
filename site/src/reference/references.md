@@ -55,6 +55,7 @@ Local RI-K (`[scf] ri_k_local`) and the work it builds on or sits beside:
 - Jung, Sodt, Gill & Head-Gordon, *Proc. Natl. Acad. Sci. USA* **102**, 6692 (2005): the attenuated fitting metric
 - Polly, Werner, Manby & Knowles, *Mol. Phys.* **102**, 2311 (2004): local density fitting for Hartree-Fock exchange
 - Sodt, Subotnik & Head-Gordon, *J. Chem. Phys.* **125**, 194109 (2006): linear-scaling density fitting
+- Merlot, Kjærgaard, Helgaker, Lindh, Aquilante, Reine & Pedersen, *J. Comput. Chem.* **34**, 1486 (2013): attractive electron-electron interactions within robust local fitting (why `ri_k_local_aux` projects instead)
 - Köppl & Werner, *J. Chem. Theory Comput.* **12**, 3122 (2016): parallel, low-order-scaling local density fitting HF exchange
 - Manzer, Horn, Mardirossian & Head-Gordon, *J. Chem. Phys.* **143**, 024113 (2015): occ-RI-K
 - Hollman, Schaefer & Valeev, arXiv:1410.4882 (2014): concentric atomic density fitting exchange (CADF-K)

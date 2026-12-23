@@ -67,6 +67,7 @@ def test_metric_factor_kinds(sys):
         ferric.MetricFactor.for_operator(ints, aux, "terfc")
 
 
+@pytest.mark.needs_terf
 def test_metric_factor_signed_terf(sys):
     ints, aux, _, v, _, _ = sys
     f = ferric.MetricFactor.for_operator(ints, aux).matrix
