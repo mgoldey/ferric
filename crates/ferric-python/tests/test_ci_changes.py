@@ -199,14 +199,21 @@ def _jobs():
 def test_exactly_the_heavy_jobs_depend_on_the_decision():
     jobs = _jobs()
     gate = "if: ${{ !cancelled() && needs.changes.outputs.heavy != 'false' }}"
-    built = "if: ${{ !cancelled() && needs.build-tests.result == 'success' }}"
-    assert {k for k, t in jobs.items() if gate in t or built in t} == (
+    needs = dict.fromkeys(ci_changes.HEAVY_JOBS, "changes")
+    needs |= {"test-shard": "build-tests", "malloc-perturb": "build-tests"}
+    needs |= {"python-shard": "python-wheel"}
+    gates = {
+        "changes": gate,
+        **{
+            b: f"if: ${{{{ !cancelled() && needs.{b}.result == 'success' }}}}"
+            for b in ("build-tests", "python-wheel")
+        },
+    }
+    assert {k for k, t in jobs.items() if any(g in t for g in gates.values())} == (
         ci_changes.HEAVY_JOBS
     )
-    for k in ("lint", "build-tests", "mpi", "rpa-research"):
-        assert "    needs: changes\n" in jobs[k] and gate in jobs[k], k
-    for k in ("test-shard", "malloc-perturb"):
-        assert "    needs: build-tests\n" in jobs[k] and built in jobs[k], k
+    for k, on in needs.items():
+        assert f"    needs: {on}\n" in jobs[k] and gates[on] in jobs[k], k
 
 
 def test_ci_complete_waits_for_every_pull_request_job():

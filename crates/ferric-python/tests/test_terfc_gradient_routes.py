@@ -15,9 +15,7 @@ unrestricted gradient.
 
 The CLI comparisons need the `ferric-cli` binary of the same tree:
 `FERRIC_CLI` (the test FAILS if that path is missing), else
-`target/release/ferric-cli` (skips if absent). The terfc table engine reads
-`FERRIC_TERF_TABLE_DIR`; unset, it is pointed at the repository's
-`terf-tables/`.
+`target/release/ferric-cli` (skips if absent).
 
 Mutations measured to fail (each on an assertion, then restored):
 - `att_terfc_operator` returning `Ok(None)` for "terfc" (the erfc route
@@ -53,12 +51,7 @@ AUX = "cc-pvdz-ri"
 R0 = 1.2
 
 
-@pytest.fixture(autouse=True)
-def _tables(monkeypatch):
-    if not os.environ.get("FERRIC_TERF_TABLE_DIR"):
-        tables = ROOT / "terf-tables"
-        assert (tables / "16_4_2.bin").is_file(), f"no terfc tables at {tables}"
-        monkeypatch.setenv("FERRIC_TERF_TABLE_DIR", str(tables))
+pytestmark = pytest.mark.needs_terf
 
 
 def _cli_binary():

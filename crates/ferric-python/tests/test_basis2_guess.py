@@ -75,12 +75,17 @@ def test_bad_kwargs_raise(water, dz, kwargs, needle):
 
 
 def test_unconverged_secondary_is_reported_not_raised():
-    # STO-3G UHF CN oscillates for 200 iterations; the target starts from the
-    # default guess instead and converges to the default-guess state.
+    # STO-3G UHF CN oscillates; the target starts from the default guess instead
+    # and converges to the default-guess state. max_iter holds for both stages:
+    # the target needs 21, and how long the oscillation lasts depends on the
+    # BLAS kernel (144-149 iterations on Haswell, over 200 on Prescott and
+    # Sandybridge), so the default 200 does not make the secondary
+    # fail. 60 leaves margin both ways: three times what the target needs, less
+    # than half of 144.
     cn = ferric.Molecule.from_xyz_string("2\n\nC 0 0 0\nN 0 0 1.172\n", 0, 2)
     adz = ferric.BasisSet.bundled("aug-cc-pvdz")
     ref = ferric.run_uhf(cn, adz, **TIGHT)
-    r = ferric.run_uhf(cn, adz, guess_basis="sto-3g", **TIGHT)
+    r = ferric.run_uhf(cn, adz, guess_basis="sto-3g", max_iter=60, **TIGHT)
     rep = r.guess_basis
     assert rep["converged"] is False and rep["used_as_guess"] is False
     assert "iterations" in rep["unconverged_reason"]

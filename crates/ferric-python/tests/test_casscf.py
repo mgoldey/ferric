@@ -13,7 +13,6 @@ orbital Hessian eigenvalue (0.0195 Ha).
 """
 
 import sys
-import threading
 import time
 import warnings
 
@@ -21,6 +20,7 @@ import numpy as np
 import pytest
 
 import ferric
+from gil_probe import assert_releases_gil
 
 _H2O = (
     "3\n\nO 0.000000 0.000000 0.117790\n"
@@ -194,72 +194,21 @@ def test_unconverged_ci_raises():
         )
 
 
-def _longest_main_thread_stall(call):
-    """Run `call` on a worker thread while this thread samples the clock in a
-    busy loop; return (longest gap between samples, wall time of the call).
-    A binding that holds the GIL through its Rust solve stalls this loop for
-    the whole solve, so the gap is about the wall time; one that releases it
-    stalls the loop only for GIL hand-offs (the 5 ms switch interval).
-
-    The worker waits on `go`, which is set only after this thread has taken
-    its first sample, so the sampler is running before the call can start.
-    A measurement with no samples raises."""
-    go = threading.Event()
-    done = threading.Event()
-    errors = []
-
-    def work():
-        go.wait()
-        try:
-            call()
-        except BaseException as exc:  # re-raised on the main thread after join
-            errors.append(exc)
-        finally:
-            done.set()
-
-    t = threading.Thread(target=work)
-    t.start()
-    start = last = time.perf_counter()
-    samples = 1
-    gap = 0.0
-    go.set()
-    while not done.is_set():
-        now = time.perf_counter()
-        gap = max(gap, now - last)
-        last = now
-        samples += 1
-    t.join()
-    end = time.perf_counter()
-    if errors:
-        raise errors[0]
-    if samples < 2:  # the initial sample plus at least one in the loop
-        raise RuntimeError("GIL measurement recorded no samples")
-    return max(gap, end - last), end - start
-
-
 @pytest.mark.parametrize("which", ["casci", "casscf"])
 def test_solve_releases_the_gil(which):
-    """The SCF and CI solves run with the GIL released: the main thread keeps
-    running for all but a small part of the call. Bar: the longest stall is
-    below half the call's wall time, which a GIL-holding solve (stall ~ the
-    whole call minus Python argument handling) cannot meet; the call is
-    required to last at least 20 switch intervals so the bar is not met by
-    hand-off granularity alone."""
+    """The SCF and CI solves run with the GIL released."""
     mol = ferric.Molecule.from_xyz_string(_H2O)
     bs = ferric.BasisSet.bundled("cc-pvdz")
     fn = ferric.run_casci if which == "casci" else ferric.run_casscf
     min_wall = 30 * sys.getswitchinterval()
 
     def solve_long_enough():
-        # A fast machine finishes one H2O solve inside the 20-interval floor
-        # below (0.0998 s on a Windows runner), which would leave the stall
-        # bar met by hand-off granularity alone. Repeat the solve until the
-        # call lasts long enough; each repeat releases the GIL the same way.
+        # A fast machine finishes one H2O solve in 0.1 s (measured on a
+        # Windows runner), close to the probe's lower limit. Repeat it; each
+        # repeat releases the GIL the same way.
         t0 = time.perf_counter()
         fn(mol, bs, 4, (2, 2))
         while time.perf_counter() - t0 < min_wall:
             fn(mol, bs, 4, (2, 2))
 
-    gap, wall = _longest_main_thread_stall(solve_long_enough)
-    assert wall > 20 * sys.getswitchinterval(), wall
-    assert gap < 0.5 * wall, (gap, wall)
+    assert_releases_gil(solve_long_enough)

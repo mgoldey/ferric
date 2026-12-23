@@ -167,9 +167,8 @@ jobs:
           set -euo pipefail
           python3 scripts/ci_changes.py --event "$EVENT" | tee -a "$GITHUB_OUTPUT"
 
-  # The tests of CI's own scripts and configuration, on every run. The Linux
-  # jobs run no Python suite per pull request, so a scripts/ change was first
-  # tested by the nightly.
+  # The tests of CI's own scripts and configuration, on every run, even one
+  # that skips the heavy jobs, and the Python tests that need no build.
   #
   # The two Rust files are integration tests of ferric-integrals and
   # ferric-cli that use only std, so plain rustc builds them in seconds with no
@@ -193,13 +192,25 @@ jobs:
             "$RUNNER_TEMP/guard"
           done
 
-      - name: Tests of the CI scripts
+      # The files after test_shared_workflows read only the source tree (stub
+      # against bindings, error types, book appendices, derivation registry)
+      # and were the usual reason for a red Python suite: here they report in
+      # two minutes. All must be in conftest.EXTENSION_FREE, or pytest would
+      # skip them without a word (test_ci_pytest_shards.py checks it).
+      - name: Tests of the CI scripts, and tests of the source tree
         run: |
           set -euo pipefail
           python3 -m pip install -q "pytest==9.1.1"
           python3 -m pytest -q -rs -p no:cacheprovider \
             crates/ferric-python/tests/test_ci_*.py \
-            crates/ferric-python/tests/test_shared_workflows.py
+            crates/ferric-python/tests/test_shared_workflows.py \
+            crates/ferric-python/tests/test_pyi_covers_every_binding.py \
+            crates/ferric-python/tests/test_exception_sites_are_typed.py \
+            crates/ferric-python/tests/test_book_build.py \
+            crates/ferric-python/tests/test_derivation_registry.py \
+            crates/ferric-python/tests/test_too_many_arguments_ratchet.py \
+            crates/ferric-python/tests/test_python_does_not_import_above.py \
+            crates/ferric-python/tests/test_docs_qmmm_page_is_current.py
 
   # One check for "everything this run needed has passed": a heavy job may be
   # skipped only when `changes` said so.
@@ -212,6 +223,8 @@ jobs:
       - build-tests
       - test-shard
       - malloc-perturb
+      - python-wheel
+      - python-shard
       - mpi
       - rpa-research
       - fmt
@@ -337,6 +350,7 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch @ 2026-09-16
         with:
           components: clippy
+          targets: x86_64-pc-windows-msvc,aarch64-apple-darwin
 
       # Restore and save are separate steps: a red test step must not cost
       # the next run a full cold rebuild. Keyed on Cargo.lock so a dependency
@@ -395,6 +409,12 @@ jobs:
         # run locally, with the resulting Cargo.lock diff committed -- not
         # dropping --locked.
         run: cargo check --workspace --all-targets --locked
+
+      # platform-tests.yml no longer runs on pull requests; this keeps Rust that
+      # only compiles on Linux out of them.
+      - name: Check for Windows and macOS
+        timeout-minutes: 20
+        run: scripts/check-other-platforms.sh
 
       # FAST TIER, mirroring scripts/ci-gate.sh's CI_GATE_SLOW_TESTS. Slow
       # integration binaries are deferred, not deleted -- see "Slow tests
@@ -1563,6 +1583,162 @@ jobs:
             rm -rf "$EXTRACT" "$LOG" "$LOG.plain"
             echo "::endgroup::"
           done
+
+  # ── THE PYTHON SUITE ──────────────────────────────────────────────────────
+  #
+  # crates/ferric-python/tests, all of it, on every run with heavy jobs. Until
+  # 2026-12 the macOS and Windows jobs of platform-tests.yml were its only
+  # pull-request run, and most of their red runs were stale API snapshots,
+  # result schemas and changed defaults that any system would have shown.
+  # Same files, packages and command as there: scripts/ci-pytest-shard.sh.
+  #
+  # python-wheel builds the configuration users install (abi3, no `mpi`
+  # feature). The mpi job's extension is not reused: with that feature every
+  # `ferric` command of the suite would start MPI, and the result would come
+  # ~20 min later, after that job's own tests.
+  python-wheel:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.heavy != 'false' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install system dependencies
+        run: scripts/ci-apt-install.sh
+
+      - name: Install libint2
+        run: scripts/install-libint.sh "$LIBINT2_PREFIX"
+
+      - name: Install libxc
+        uses: ./.github/actions/install-libxc
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch @ 2026-09-16
+
+      - name: Restore cargo cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-v3-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-v3-${{ runner.os }}-
+
+      # --auditwheel skip: the shards install the same native libraries at the
+      # same absolute paths, so nothing has to be bundled.
+      - name: Build the wheel (release, abi3)
+        run: |
+          set -euo pipefail
+          python -m pip install -q "maturin>=1.7,<2"
+          python -m maturin build --release --locked --features abi3 \
+            --auditwheel skip --out dist
+
+      # For the tests that compare a binding with the CLI of the same tree.
+      # `-p ferric-python` and its feature give every shared crate the features
+      # it had in the wheel, so only the CLI binary itself is compiled. Without
+      # them libc and once_cell differ, and all of ferric is built again (200 s).
+      - name: Build ferric-cli (release)
+        run: |
+          cargo build --release --locked -p ferric-cli --bin ferric-cli \
+            -p ferric-python --features ferric-python/abi3
+
+      # The tests that compare the public surface with its committed snapshots
+      # take seconds and break most often: report them before the shards start.
+      - name: API snapshot and result schema
+        run: |
+          set -euo pipefail
+          python -m pip install -q dist/*.whl -r scripts/ci-pytest-requirements.txt
+          python -c "import ferric; print(ferric.build_info())"
+          python -m pytest -q -rs -p no:cacheprovider \
+            crates/ferric-python/tests/test_api_snapshot.py \
+            crates/ferric-python/tests/test_serialize_schema.py \
+            crates/ferric-python/tests/test_scf_entry_point_surface.py \
+            crates/ferric-python/tests/test_scf_kwarg_drift.py
+
+      - name: Upload the wheel
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-wheel-linux
+          path: |
+            dist/*.whl
+            target/release/ferric-cli
+          if-no-files-found: error
+          retention-days: 2
+
+  python-shard:
+    name: python-shard (${{ matrix.shard }}/${{ matrix.of }})
+    needs: python-wheel
+    if: ${{ !cancelled() && needs.python-wheel.result == 'success' }}
+    strategy:
+      fail-fast: false
+      # test_ci_pytest_shards.py checks that these are shards 1..of.
+      matrix:
+        include:
+          - { os: ubuntu-22.04, shard: 1, of: 3 }
+          - { os: ubuntu-22.04, shard: 2, of: 3 }
+          - { os: ubuntu-22.04, shard: 3, of: 3 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install system dependencies
+        run: scripts/ci-apt-install.sh
+
+      - name: Install libint2
+        run: scripts/install-libint.sh "$LIBINT2_PREFIX"
+
+      - name: Install libxc
+        uses: ./.github/actions/install-libxc
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Download the wheel
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-wheel-linux
+          path: wheelhouse
+
+      # conftest.py turns a failed `import ferric` into skips, which would
+      # read as green, so import it outside pytest first.
+      - name: Install the wheel into a fresh venv
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/v"
+          VPY="$RUNNER_TEMP/v/bin/python"
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
+          "$VPY" -m pip install -q wheelhouse/dist/*.whl -r scripts/ci-pytest-requirements.txt
+          "$VPY" -c "import ferric; print(ferric.__file__); print(ferric.build_info())"
+
+      - name: pytest crates/ferric-python/tests, this shard's files
+        env:
+          PYTHONUNBUFFERED: "1"
+        # With FERRIC_CLI set, a missing CLI fails its tests instead of skipping
+        # them. An artifact does not keep the executable bit.
+        run: |
+          set -euo pipefail
+          export FERRIC_CLI="$PWD/wheelhouse/target/release/ferric-cli"
+          chmod +x "$FERRIC_CLI"
+          scripts/ci-pytest-shard.sh ${{ matrix.shard }} ${{ matrix.of }} linux
+
+      - name: Upload test logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-tests-linux-${{ matrix.shard }}
+          path: |
+            shard-files.txt
+            pytest.log
+            pytest-junit.xml
+          retention-days: 14
 
   slow-tests:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -2810,9 +2986,9 @@ jobs:
       lock-check: false
 
   # ---------------------------------------------------------------------
-  # Nightly-only coverage. NON-BLOCKING (both steps below are
-  # continue-on-error) and restricted to schedule/workflow_dispatch, same
-  # `if:` as slow-tests -- see that job for why push/PR never runs it.
+  # Nightly-only coverage. The Rust coverage step is NON-BLOCKING
+  # (continue-on-error), the pytest steps are not. Restricted to
+  # schedule/workflow_dispatch, same `if:` as slow-tests -- see that job for why push/PR never runs it.
   #
   # Rust coverage is a SEPARATE job from build-and-test, not an extra step
   # in it: `cargo llvm-cov` builds into its OWN instrumented target dir
@@ -2964,16 +3140,18 @@ jobs:
           uv run --no-sync maturin develop --release --locked --features abi3
 
       - name: pytest -- Python bindings, with coverage
-        # PROVISIONAL, continue-on-error: this suite has never been run in
-        # CI before -- nobody has observed a green run yet, so this must not be
-        # asserted to pass.
-        # Flip to BLOCKING once a run has actually gone green here.
-        continue-on-error: true
+        # python-shard is the gate for these tests, on every run. What this
+        # step adds is the line coverage of ferric's Python files, and Python
+        # 3.11 against the shards' 3.12. Blocking: under continue-on-error 13
+        # tests failed here every night and nothing showed it.
+        env:
+          FERRIC_REQUIRE_TERF_TABLES: "1"
         run: |
           uv run --no-sync pytest crates/ferric-python/tests/ --ignore=crates/ferric-python/tests/test_derivation_scripts.py \
             --cov=ferric --cov-report=lcov:python-ext-coverage.lcov -q
 
       - name: pytest -- emitted Rust compiles and matches (tensor_program)
+        if: ${{ !cancelled() }}
         # Program.to_rust's output is compiled in a scratch crate against the
         # workspace's ferric-tensors and run: its numbers must equal the Python
         # program's. ~1 min cold (it builds ferric-tensors in its own target
@@ -2991,17 +3169,32 @@ jobs:
       - name: pytest -- avogadro-ferric plugin (plugins/avogadro-ferric)
         # The Avogadro 2 plugin's tests drive its entry point as Avogadro does
         # (subprocess, JSON on stdin) against the extension built above; they
-        # need no Avogadro. Provisional for the same reason as the step above:
-        # it has not yet run green in CI.
-        continue-on-error: true
+        # need no Avogadro.
+        if: ${{ !cancelled() }}
         env:
           OPENBLAS_NUM_THREADS: "1"
         run: uv run --no-sync pytest plugins/avogadro-ferric/tests -q
 
+      # NEVER RUN IN CI BEFORE THIS STEP WAS ADDED (2026-12-22), nor tried with
+      # these package versions: the first nightly is the notebooks' first run.
+      # They assert the numbers they print. The packages go in here, after the
+      # suite above, so that nothing else runs with them.
+      - name: pytest -- the example notebooks execute
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          FERRIC_RUN_NOTEBOOKS: "1"
+        run: |
+          set -euo pipefail
+          uv pip install nbclient==0.11.0 nbformat==5.11.1 ipykernel==7.4.0 py3Dmol==2.5.5
+          uv run --no-sync python -c "import ferric, nbclient, nbformat, ipykernel, py3Dmol"
+          uv run --no-sync pytest crates/ferric-python/tests/test_notebooks.py -q -rs
+
       # ── Python version range: build once, test on both ends ────────────────
       # `requires-python >= 3.10` and the wheels claim 3.10-3.13, but the full
       # bindings suite above runs only on 3.11 (.python-version), and
-      # platform-tests.yml runs it on 3.12 (macOS/Windows). Nothing ran the
+      # python-shard and platform-tests.yml run it on 3.12. Nothing ran the
       # Linux suite on 3.10 or 3.13 -- wheels.yml's smoke-test only imports the
       # wheel there. Running the full suite per interpreter would multiply the
       # slowest part of this job; it is also unnecessary, because the
@@ -3014,15 +3207,13 @@ jobs:
       # exactly that surface. So: build the abi3 wheel here (cargo is already
       # warm from the develop build above; only packaging is new), install it
       # into 3.10 and 3.13 venvs (the endpoints; 3.11 is the full run above,
-      # 3.12 is platform-tests, and the middle versions add no new syntax
+      # 3.12 is python-shard, and the middle versions add no new syntax
       # surface), import every ferric submodule, and run the pure-Python
       # test files (API snapshot, build info, qcschema, mlip, ASE, energy
       # aliases, import-boundary). Cost: ~2 venvs + a couple of minutes, no
       # extra compile.
-      # Blocking within this (already non-required, nightly) job, unlike the
-      # provisional 3.11 pytest steps above: these are new and fast, and a
-      # red here is exactly the signal they exist to give.
       - name: Build abi3 wheel (reuses the develop build's compile)
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           rm -rf target/maturin dist-abi3
@@ -3035,6 +3226,7 @@ jobs:
           ls -la dist-abi3
 
       - name: Python compat -- 3.10 and 3.13 (imports + pure-Python tests)
+        if: ${{ !cancelled() }}
         env:
           OPENBLAS_NUM_THREADS: "1"
         run: |
