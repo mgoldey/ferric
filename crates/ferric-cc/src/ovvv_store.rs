@@ -59,10 +59,23 @@ fn row_elems(no: usize, nv: usize) -> usize {
     no.saturating_mul(nv).saturating_mul(nv)
 }
 
-/// The narrowest panel the sweep uses: one block of its GEMMs
-/// ([`pair_rows::row_grid`]).
-pub(crate) fn min_panel_rows(no: usize, nv: usize) -> usize {
-    pair_rows::row_grid(nv, no).whole(1)
+/// Narrowest panel a halved block gives. Two rows rather than one: OpenBLAS
+/// finishes odd rows of a GEMM on another path.
+const LEAST_ROWS: usize = 2;
+
+/// Panel heights for a budget that does not hold the share of [`rows_within`],
+/// tallest first, of a tensor with extents `na` and `nk` of `(a, k)`: one block
+/// of the sweep's GEMMs ([`pair_rows::row_grid`]), then its halves. A half cuts
+/// the block ([`block_rows`]), so it can move the last digits.
+pub(crate) fn narrow_rows(na: usize, nk: usize) -> impl Iterator<Item = usize> {
+    pair_rows::row_grid(na, nk)
+        .down_to(LEAST_ROWS)
+        .map(|g| g.whole(1))
+}
+
+/// Rows of a whole block of the sweep; narrower panels cut it.
+pub(crate) fn block_rows(na: usize, nk: usize) -> usize {
+    pair_rows::row_grid(na, nk).widest()
 }
 
 /// Rows per panel, from the shape and the budget alone (never the tier).
@@ -72,8 +85,8 @@ pub(crate) fn panel_rows(no: usize, nv: usize, budget_bytes: usize) -> usize {
 }
 
 /// [`panel_rows`] for a pair-row tensor `S[a][k][d][c]`, given the extents
-/// `(a, k, d)` (`c` has that of `a`): whole blocks of the sweep, so the width
-/// moves no bit.
+/// `(a, k, d)` (`c` has that of `a`): whole blocks of the sweep, at least one,
+/// so the width moves no bit. Where one does not fit, [`narrow_rows`].
 pub(crate) fn rows_within((na, nk, nd): (usize, usize, usize), budget_bytes: usize) -> usize {
     let per_row = nk.saturating_mul(nd).saturating_mul(na);
     let fit = budget_bytes / OVVV_PANEL_BUDGET_SHARE / per_row.saturating_mul(2 * F64_BYTES).max(1);
@@ -293,18 +306,38 @@ mod tests {
     fn sweep_bits_do_not_depend_on_tier_or_threads() {
         let c = case(20, 40, 21);
         let want = all_bits(&run(&c, Tier::Memory, c.nv));
-        assert_eq!(min_panel_rows(c.no, c.nv), 4);
+        assert_eq!(narrow_rows(c.nv, c.no).collect::<Vec<_>>(), [4, 2]);
         for rows in [4, 8, c.nv] {
-            for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
-                for n in [1, 4] {
-                    let got = rayon::ThreadPoolBuilder::new()
-                        .num_threads(n)
-                        .build()
-                        .unwrap()
-                        .install(|| all_bits(&run(&c, tier, rows)));
-                    assert!(got == want, "{tier:?}, {rows} rows, {n} threads");
-                }
+            on_every_tier(&c, rows, &want);
+        }
+    }
+
+    fn on_every_tier(c: &Case, rows: usize, want: &[u64]) {
+        for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
+            for n in [1, 4] {
+                let got = rayon::ThreadPoolBuilder::new()
+                    .num_threads(n)
+                    .build()
+                    .unwrap()
+                    .install(|| all_bits(&run(c, tier, rows)));
+                assert!(got == want, "{tier:?}, {rows} rows, {n} threads");
             }
+        }
+    }
+
+    /// Panels of half a block have one bit pattern of their own on every tier,
+    /// and the values of whole blocks to rounding.
+    #[test]
+    fn halved_blocks_agree_on_every_tier() {
+        let c = case(20, 40, 21);
+        let whole = run(&c, Tier::Memory, c.nv);
+        for rows in narrow_rows(c.nv, c.no).skip(1) {
+            assert!(rows < block_rows(c.nv, c.no));
+            let half = run(&c, Tier::Memory, rows);
+            on_every_tier(&c, rows, &all_bits(&half));
+            let (a, b) = (&whole.0.y, &half.0.y);
+            let far = |(x, y): (&f64, &f64)| (x - y).abs() > 1e-10;
+            assert!(!a.iter().zip(b).any(far), "{rows} rows");
         }
     }
 

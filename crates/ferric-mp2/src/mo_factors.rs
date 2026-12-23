@@ -440,7 +440,7 @@ pub fn usable_source_budget(
 }
 
 /// Two blocks of [`MIN_SPLIT_SOURCE_ROWS`] raw aux rows, or the whole tensor.
-fn least_source_bytes(naux: usize, nao: usize) -> usize {
+pub(crate) fn least_source_bytes(naux: usize, nao: usize) -> usize {
     (2 * MIN_SPLIT_SOURCE_ROWS)
         .min(naux)
         .saturating_mul(nao)

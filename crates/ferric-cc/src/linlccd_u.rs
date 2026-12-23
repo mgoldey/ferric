@@ -52,7 +52,8 @@
 //! correlation energy of a ROHF reference.
 
 use crate::ccsd_closed_shell::{
-    aux_store, decide_loop_then_ao, diis_jacobi_step, ladder_budget_bytes,
+    aux_store, decide_loop_then_ao, describe_panels, diis_jacobi_step, ladder_budget_bytes,
+    plan_in_panels, plan_numeric_choice,
 };
 use crate::helpers::{commit_expansion, expansion_plan};
 use crate::linlccd::LadderVariant;
@@ -160,8 +161,8 @@ fn direct_held_elems(shape: &ULinLccdShape, variant: LadderVariant) -> usize {
         .saturating_add(w)
 }
 
-/// The plan of a run: [`u_linlccd_plan`] in `live` bytes, the panel heights of
-/// the direct solution from the numeric budget and recorded.
+/// The plan of a run: [`u_linlccd_run_plan`] of `Full` in `live` bytes, or the
+/// direct solution with its panel heights from the numeric budget and recorded.
 fn run_plan(
     shape: ULinLccdShape,
     variant: LadderVariant,
@@ -169,7 +170,7 @@ fn run_plan(
     live: usize,
 ) -> Result<ULinLccdPlan, FerricError> {
     if variant.needs_vvvv() {
-        return u_linlccd_plan(shape, variant, live);
+        return u_linlccd_run_plan(shape, variant, cfg.memory_budget_bytes, live);
     }
     let sites = [
         "u-linlccd-aa-virtual-panels",
@@ -270,8 +271,9 @@ fn direct_plan(
 
 /// Decide where the tensors of a run live: all in memory when they fit, else
 /// the DIIS history and then the pp-ladder blocks out, the blocks first in
-/// panels a share of the budget wide, then in the narrowest. `Hh` and
-/// `DriversOnly` have neither: theirs is the plan of the direct solution.
+/// panels a share of the budget wide, then in single blocks of their GEMMs and
+/// halves of them. `Hh` and `DriversOnly` have neither: theirs is the plan of the
+/// direct solution.
 ///
 /// # Errors
 ///
@@ -285,16 +287,23 @@ pub fn u_linlccd_plan(
         return direct_plan(shape, variant, budget_bytes, [usize::MAX; 3]);
     }
     let policy = storage_policy()?;
-    let attempt = |rows: [usize; 3]| {
-        let mut plan = base_plan(&shape, rows, budget_bytes);
+    let declare = |rows: &[usize; 3]| {
         let mut wants = vec![VecHistory::want(
             crate::DIIS_LABEL,
             shape.diis_subspace.max(1),
             shape.amp_elems(),
             2,
         )];
-        let blocks = u_ladder::wants(shape.nv, rows, policy);
-        wants.extend(blocks.iter().map(|(_, w)| w.clone()));
+        wants.extend(
+            u_ladder::wants(shape.nv, *rows, policy)
+                .into_iter()
+                .map(|(_, w)| w),
+        );
+        (base_plan(&shape, *rows, budget_bytes), wants)
+    };
+    let attempt = |rows: &[usize; 3]| {
+        let (mut plan, wants) = declare(rows);
+        let blocks = u_ladder::wants(shape.nv, *rows, policy);
         let (at, ao) = decide_loop_then_ao(&mut plan, &wants, shape.naux, shape.nbas)?;
         let mut vvvv = [Residency::memory(1); 3];
         for ((x, _), r) in blocks.iter().zip(&at[1..]) {
@@ -308,11 +317,32 @@ pub fn u_linlccd_plan(
             vvvv: Some(vvvv),
         })
     };
-    let wide = attempt(u_ladder::panel_rows(shape.nv, budget_bytes));
-    if wide.is_ok() {
-        return wide;
-    }
-    attempt(u_ladder::panel_rows(shape.nv, 0))
+    let widths = std::iter::once(u_ladder::panel_rows(shape.nv, budget_bytes))
+        .chain(u_ladder::narrow_rows(shape.nv))
+        .collect();
+    plan_in_panels(shape.nbas, widths, &declare, &attempt)
+}
+
+/// [`u_linlccd_plan`] of `Full` in `live` bytes, with the panels that cut a block
+/// recorded ([`plan_numeric_choice`]).
+fn u_linlccd_run_plan(
+    shape: ULinLccdShape,
+    variant: LadderVariant,
+    explicit: Option<usize>,
+    live: usize,
+) -> Result<ULinLccdPlan, FerricError> {
+    plan_numeric_choice(
+        "u-linlccd-panels",
+        explicit,
+        live,
+        &|_: Option<&ULinLccdPlan>, bytes| u_linlccd_plan(shape, variant, bytes),
+        &|p| {
+            let cut = p
+                .vvvv
+                .map_or_else(Vec::new, |at| u_ladder::cut_blocks(shape.nv, &at));
+            describe_panels("the stores in whole blocks", &cut)
+        },
+    )
 }
 
 /// The part of `Full` that stays in memory, with the AO tensor whole.

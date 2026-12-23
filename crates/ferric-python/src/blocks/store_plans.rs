@@ -318,8 +318,8 @@ fn ao_tier_name(ao: AoTier) -> &'static str {
 /// (`ferric_cc::ccsd_t_closed_shell::cs_t_plan`): a dict of the `Residency` of
 /// the `(kd|ac)` integrals `ovvv`, the tier `ao` of the setup's AO 3-index
 /// tensor, the `MemoryPlan` `plan` of the triples loop, the peak `setup_bytes`
-/// of the setup, and `ovvv_panel_reads`, the panels one run reads (1 in
-/// memory). MemoryBudgetError when nothing the storage policy allows fits.
+/// of the setup, `ovvv_panel_reads`, the panels one run reads (1 in memory),
+/// and `c_batch`, the `c` values per GEMM. MemoryBudgetError when nothing the storage policy allows fits.
 #[pyfunction]
 fn cs_t_plan(
     py: Python<'_>,
@@ -335,6 +335,7 @@ fn cs_t_plan(
     d.set_item("ovvv", residencies(py, [p.ovvv])?.remove(0))?;
     d.set_item("ovvv_panel_reads", t::t_ovvv_panel_reads(panels))?;
     d.set_item("setup_bytes", p.setup_bytes)?;
+    d.set_item("c_batch", p.c_batch)?;
     Ok(d)
 }
 
