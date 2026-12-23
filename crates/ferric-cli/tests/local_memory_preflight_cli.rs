@@ -57,6 +57,11 @@ struct Run {
 /// Run water/6-31G under `kind` with `body` (the method sections) at a budget
 /// of exactly `budget` bytes.
 fn run(tag: &str, kind: &str, body: &str, budget: usize) -> Run {
+    run_threads(tag, kind, body, budget, 2)
+}
+
+/// [`run`] on `threads` rayon threads.
+fn run_threads(tag: &str, kind: &str, body: &str, budget: usize, threads: usize) -> Run {
     let root = workspace_root();
     let toml_path = root.join("target").join(format!("local_mem_{tag}.toml"));
     let log_path = root.join("target").join(format!("local_mem_{tag}.jsonl"));
@@ -77,7 +82,7 @@ fn run(tag: &str, kind: &str, body: &str, budget: usize) -> Run {
         .arg(&toml_path)
         .current_dir(&root)
         .env("OPENBLAS_NUM_THREADS", "1")
-        .env("RAYON_NUM_THREADS", "2")
+        .env("RAYON_NUM_THREADS", threads.to_string())
         .env_remove("FERRIC_MEM_BUDGET_GB")
         .output()
         .expect("failed to run ferric-cli binary");
@@ -217,27 +222,33 @@ fn every_local_kind_is_refused_before_the_scf_and_admitted_at_its_minimum() {
 }
 
 /// A budget in which only the mask certificate does not fit: exit 0 with the
-/// energy of an ample run, a warning, and the reason in the run log.
+/// energy of the same run without the certificate, a warning, and the reason in
+/// the run log.
 ///
 /// The budget is the early check's minimum with the certificate. That minimum
-/// admits the SCF and the solve (the test above, without the certificate) but
-/// counts only what the certificate holds whatever the pattern, not the ragged
-/// system and the amplitudes it also reads, so the certificate is refused.
+/// admits the SCF and the solve but counts only what the certificate holds
+/// whatever the pattern, not the ragged system and the amplitudes it also
+/// reads, so the certificate is refused. The energies are compared at ONE
+/// budget because the SCF's last digits follow its memory tier, and on one
+/// thread so that they do not follow the scheduling.
 #[test]
 fn a_certificate_that_does_not_fit_leaves_a_successful_run() {
-    let body = format!("{MP2}{}mask_certificate = true\n", local("1e-4"));
-    let run = |tag: &str, budget: usize| run(tag, "rimp2", &body, budget);
-    let min = reported_minimum(&run("cert_one_byte", 1).stderr);
-    let (tight, ample) = (run("cert_tight", min), run("cert_ample", 1 << 30));
-    for r in [&tight, &ample] {
+    let body = |cert: bool| format!("{MP2}{}mask_certificate = {cert}\n", local("1e-4"));
+    let run =
+        |tag: &str, cert: bool, budget: usize| run_threads(tag, "rimp2", &body(cert), budget, 1);
+    let min = reported_minimum(&run("cert_one_byte", true, 1).stderr);
+    let refused = run("cert_tight", true, min);
+    let plain = run("cert_tight_off", false, min);
+    let ample = run("cert_ample", true, 1 << 30);
+    for r in [&refused, &plain, &ample] {
         assert!(r.ok, "stdout:\n{}\nstderr:\n{}", r.stdout, r.stderr);
     }
     let components = |r: &Run| r.result.as_ref().expect("result record")["components"].clone();
-    let (t, a) = (components(&tight), components(&ample));
+    let (t, p, a) = (components(&refused), components(&plain), components(&ample));
     let e_corr = t["e_corr"].as_f64().expect("e_corr");
-    assert_eq!(Some(e_corr), a["e_corr"].as_f64());
-    let printed = format!("{e_corr:.8}");
-    assert!(tight.stdout.contains(&printed), "{}", tight.stdout);
+    assert_eq!(Some(e_corr), p["e_corr"].as_f64());
+    let printed = format!("E_corr(local MP2)     = {e_corr:.10} Ha");
+    assert!(refused.stdout.contains(&printed), "{}", refused.stdout);
 
     assert!(a["local"]["mask_certificate"].is_object());
     assert!(a["local"]["mask_certificate_not_computed"].is_null());
@@ -251,10 +262,10 @@ fn a_certificate_that_does_not_fit_leaves_a_successful_run() {
             .contains("warning: lmp2_amplitude: mask certificate")
     };
     assert!(
-        warned(&tight) && tight.stderr.contains(why),
+        warned(&refused) && refused.stderr.contains(why),
         "{}",
-        tight.stderr
+        refused.stderr
     );
-    assert!(!warned(&ample), "{}", ample.stderr);
-    assert!(tight.stdout.contains(why), "{}", tight.stdout);
+    assert!(!warned(&ample) && !warned(&plain), "{}", ample.stderr);
+    assert!(refused.stdout.contains(why), "{}", refused.stdout);
 }
