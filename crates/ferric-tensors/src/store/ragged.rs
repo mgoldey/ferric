@@ -102,6 +102,32 @@ pub fn row_panels(lens: impl IntoIterator<Item = usize>, cap: usize) -> Vec<(usi
     out
 }
 
+/// Write every row of a fresh file, `at` the row offsets: panels of `panel_rows`
+/// rows, each produced in memory while the one before it is written.
+fn fill_disk(
+    f: &mut SlabFile,
+    at: &[usize],
+    panel_rows: usize,
+    mut produce: impl FnMut(usize, &mut [f64]) -> Result<(), FerricError>,
+) -> Result<(), FerricError> {
+    let n = at.len() - 1;
+    let panels: Vec<_> = (0..n)
+        .step_by(panel_rows)
+        .map(|r0| (r0, (r0 + panel_rows).min(n)))
+        .collect();
+    let spans = panels.iter().map(|&(r0, r1)| (at[r0], at[r1] - at[r0]));
+    let lane = Lane::write(f, false, spans.collect());
+    stream_panels(vec![lane], true, |k, _, rows| {
+        let ((r0, r1), rows) = (panels[k], &mut *rows[0]);
+        rows.fill(0.0);
+        for r in r0..r1 {
+            produce(r, &mut rows[at[r] - at[r0]..at[r + 1] - at[r0]])?;
+        }
+        Ok(())
+    })?;
+    f.finish_writes()
+}
+
 impl<'p> RaggedStore<'p> {
     /// The plan entry of a ragged store with rows of `lens` f64, read in panels
     /// of `panel_rows` rows. Add `.recomputable()` when the store is built with
@@ -140,8 +166,8 @@ impl<'p> RaggedStore<'p> {
     /// A store in memory or on disk whose row `r` is `produce(r, row)`, each
     /// produced once now. The producer is only borrowed for the call (it may
     /// borrow anything), and in memory it writes each row in place, with no
-    /// staging copy; on disk a panel of `panel_rows` rows is one write. Refuses [`Tier::Recompute`], which must keep its producer
-    /// ([`build`](Self::build)).
+    /// staging copy; on disk a panel of `panel_rows` rows is one write. Refuses
+    /// [`Tier::Recompute`], which must keep its producer ([`build`](Self::build)).
     pub fn fill(
         lens: &[usize],
         panel_rows: usize,
@@ -156,24 +182,7 @@ impl<'p> RaggedStore<'p> {
                     produce(r, &mut v[s.offsets[r]..s.offsets[r + 1]])?;
                 }
             }
-            Backend::Disk(f) => {
-                let at = &s.offsets;
-                let r0 = (0..lens.len()).step_by(s.panel_rows);
-                let panels: Vec<_> = r0
-                    .map(|r0| (r0, (r0 + s.panel_rows).min(lens.len())))
-                    .collect();
-                let spans = panels.iter().map(|&(r0, r1)| (at[r0], at[r1] - at[r0]));
-                let lane = Lane::write(f, false, spans.collect());
-                stream_panels(vec![lane], true, |k, _, rows| {
-                    let ((r0, r1), rows) = (panels[k], &mut *rows[0]);
-                    rows.fill(0.0);
-                    for r in r0..r1 {
-                        produce(r, &mut rows[at[r] - at[r0]..at[r + 1] - at[r0]])?;
-                    }
-                    Ok(())
-                })?;
-                f.finish_writes()?;
-            }
+            Backend::Disk(f) => fill_disk(f, &s.offsets, s.panel_rows, produce)?,
             Backend::Recompute(_) => unreachable!("new refuses Recompute"),
         }
         Ok(s)
