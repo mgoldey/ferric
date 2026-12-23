@@ -323,15 +323,36 @@ pub fn par_gemm_into(
     a: &ArrayView2<'_, f64>,
     b: &ArrayView2<'_, f64>,
     beta: f64,
-    mut c: ndarray::ArrayViewMut2<'_, f64>,
+    c: ndarray::ArrayViewMut2<'_, f64>,
+) {
+    par_gemm_periodic_into(alpha, a, b, beta, c, usize::MAX);
+}
+
+/// [`par_gemm_into`] whose column blocks start over at every multiple of
+/// `period` columns. An output cut into panels of whole periods then runs the
+/// GEMM calls of the uncut one, so the cut moves no bit on any CPU.
+pub fn par_gemm_periodic_into(
+    alpha: f64,
+    a: &ArrayView2<'_, f64>,
+    b: &ArrayView2<'_, f64>,
+    beta: f64,
+    c: ndarray::ArrayViewMut2<'_, f64>,
+    period: usize,
 ) {
     use rayon::prelude::*;
     assert_eq!(a.ncols(), b.nrows(), "par_gemm: inner dimensions differ");
     assert_eq!(c.dim(), (a.nrows(), b.ncols()), "par_gemm: output shape");
-    let c_blocks: Vec<_> = c
-        .axis_chunks_iter_mut(Axis(1), PAR_GEMM_COL_BLOCK)
-        .collect();
-    let b_blocks: Vec<_> = b.axis_chunks_iter(Axis(1), PAR_GEMM_COL_BLOCK).collect();
+    let (n, period) = (b.ncols(), period.max(1));
+    let (mut c_blocks, mut b_blocks) = (Vec::new(), Vec::new());
+    let (mut rest, mut c0) = (c, 0);
+    while c0 < n {
+        let width = PAR_GEMM_COL_BLOCK.min(period - c0 % period).min(n - c0);
+        let (block, tail) = rest.split_at(Axis(1), width);
+        c_blocks.push(block);
+        b_blocks.push(b.slice(ndarray::s![.., c0..c0 + width]));
+        rest = tail;
+        c0 += width;
+    }
     crate::blas_threads::with_blas_threads(1, || {
         c_blocks
             .into_par_iter()

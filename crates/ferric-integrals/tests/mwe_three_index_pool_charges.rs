@@ -21,7 +21,7 @@
 //! exclusively, and here that means a separate process.
 
 use ferric_core::basis;
-use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
+use ferric_core::memory::pool::{clear_global, install_global, reserve_global, MemoryPool};
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -106,9 +106,8 @@ fn a_spilled_source_charges_only_its_resident_block_not_the_whole_band() {
         "a spilled source must never charge the {full_band}-byte band that lives \
          on disk (charged {held}) -- over-charging makes every spill self-refusing"
     );
-    // The charge is SOFT: a spill has no fallback left and its block size is
-    // fixed by numerics, so an over-budget scratch block is recorded if it
-    // fits and skipped if it does not -- never a refusal. What must never
+    // The charge is SOFT: a spill has no fallback left, so a scratch block
+    // that does not fit even at one row is skipped -- never a refusal. What must never
     // happen is the build failing, which the `expect` above pins.
 
     drop(src);
@@ -263,6 +262,132 @@ fn a_dressed_band_that_fits_the_budget_but_not_the_pool_spills() {
             .zip(&reference)
             .all(|(a, b)| a.to_bits() == b.to_bits()),
         "an in-core dressing under a pool must be bit-identical to one without"
+    );
+}
+
+/// Every row of `src`, by its bits.
+fn row_bits(src: &mut ThreeIndexSource) -> Vec<Vec<u64>> {
+    let mut rows = Vec::new();
+    src.for_each_block(|blk| {
+        for row in blk.data.outer_iter() {
+            rows.push(row.iter().map(|x| x.to_bits()).collect());
+        }
+        Ok(())
+    })
+    .unwrap();
+    rows
+}
+
+/// A spill chosen because the POOL is short sizes its build from the pool: the
+/// two blocks of the build fit what is free and are charged, and the tensor
+/// has the same bits. Catches: blocks of half the budget, 3 times the free
+/// memory here, with no charge.
+#[test]
+fn a_spill_forced_by_the_pool_builds_in_what_the_pool_has_free() {
+    let _slot = GlobalPoolGuard::acquire();
+    let (_mol, obs, dfbs) = bases();
+    let op = Operator::coulomb();
+    let (naux, nao) = (dfbs.nbasis(), obs.nbasis());
+    let row = nao * nao * 8;
+    let needed = naux * row;
+    let mut dense = ThreeIndexSource::build(op, &obs, &dfbs, usize::MAX).unwrap();
+    let want = row_bits(&mut dense);
+
+    let (budget, free) = (needed * 9 / 10, needed * 3 / 10);
+    let pool = MemoryPool::with_capacity_bytes(budget);
+    install_global(pool.clone());
+    let held = reserve_global("held elsewhere", budget - free).unwrap();
+    let mut src = ThreeIndexSource::build(op, &obs, &dfbs, budget).unwrap();
+    assert!(src.is_spilled_for_test(), "the pool must force the spill");
+    let build = 2 * src.block_naux() * row;
+    assert!(build <= free, "the build holds {build} B of {free} B free");
+    assert!(
+        pool.peak_bytes() >= budget - free + build,
+        "the two build blocks are not charged: peak {} B",
+        pool.peak_bytes()
+    );
+    assert!(row_bits(&mut src) == want, "the spill moved a bit");
+    drop((src, held));
+    assert_eq!(pool.outstanding_bytes(), 0);
+}
+
+/// The spilled dressing works in what the pool has free: its accumulator is
+/// charged, its read-back block fits, and no width moves a bit. Catches: widths
+/// from the whole budget (the read-back held the whole band here) and an
+/// accumulator no ledger saw.
+#[test]
+fn a_dressing_spilled_by_the_pool_works_in_what_the_pool_has_free() {
+    let _slot = GlobalPoolGuard::acquire();
+    let mol = Molecule::load_xyz("../../testdata/molecules/alkane_8.xyz").unwrap();
+    let prep = |b: &str| PreparedBasis::new(&mol, &basis::bundled(b).unwrap()).unwrap();
+    let (obs, dfbs) = (prep("6-31g"), prep("def2-universal-jkfit"));
+    let (naux, nao) = (dfbs.nbasis(), obs.nbasis());
+    let pair = nao * (nao + 1) / 2;
+    let needed = naux * nao * nao * 8;
+    let budget = 8 * needed;
+    let m = ndarray::Array2::<f64>::from_shape_fn((naux, naux), |(i, j)| {
+        1.0 / ((i as f64 - j as f64).abs() + 1.5)
+    });
+    let mut raw = ThreeIndexSource::build(Operator::coulomb(), &obs, &dfbs, usize::MAX).unwrap();
+    let mut seen: Vec<(usize, Vec<Vec<u64>>)> = Vec::new();
+    for free in [needed * 9 / 10, needed * 6 / 10] {
+        let pool = MemoryPool::with_capacity_bytes(budget);
+        install_global(pool.clone());
+        let held = reserve_global("held elsewhere", budget - free).unwrap();
+        let mut dressed = ThreeIndexSource::build_dressed(&mut raw, &m, budget).unwrap();
+        assert!(dressed.is_spilled_for_test(), "the pool must force it");
+        let read = dressed.block_naux() * (nao * nao + pair) * 8;
+        assert!(read <= free, "a read-back holds {read} B of {free} B free");
+        let accum = pool.peak_bytes() - (budget - free);
+        assert!(
+            accum >= 64 * pair * 8,
+            "the accumulator is not charged: {accum} B"
+        );
+        seen.push((accum, row_bits(&mut dressed)));
+        drop((dressed, held));
+        clear_global();
+    }
+    assert!(
+        seen[0].0 > seen[1].0,
+        "vacuous: both dressings ran at one height"
+    );
+    assert!(seen[0].1 == seen[1].1, "the pass height moved a bit");
+}
+
+/// `for_each_block_on_grid` yields the same pieces from every tier and block
+/// height, a source whose own blocks are smaller than the grid included.
+/// Catches: pieces cut at the tier's block edges.
+#[test]
+fn grid_pieces_do_not_follow_the_budget() {
+    let _slot = GlobalPoolGuard::acquire();
+    let (_mol, obs, dfbs) = bases();
+    let (naux, nao) = (dfbs.nbasis(), obs.nbasis());
+    let row = nao * nao * 8;
+    let pieces = |budget: usize| {
+        let mut src = ThreeIndexSource::build(Operator::coulomb(), &obs, &dfbs, budget).unwrap();
+        // A first pass at the source's own height leaves its scratch behind.
+        let bits = row_bits(&mut src);
+        let mut got = Vec::new();
+        src.for_each_block_on_grid(16, |blk| {
+            let data: Vec<u64> = blk.data.iter().map(|x| x.to_bits()).collect();
+            assert!(data == bits[blk.p0..blk.p0 + blk.data.shape()[0]].concat());
+            got.push((blk.p0, data));
+            Ok(())
+        })
+        .unwrap();
+        (src.block_naux(), got)
+    };
+    let (_, want) = pieces(usize::MAX);
+    assert_eq!(want.len(), naux.div_ceil(16));
+    let mut heights = Vec::new();
+    for budget in [6 * row, 50 * row, naux * row * 8 / 10] {
+        let (height, got) = pieces(budget);
+        assert!(got == want, "{budget} B: other pieces");
+        heights.push(height);
+    }
+    assert!(
+        heights.iter().any(|h| *h < 16) && heights.iter().any(|h| h % 16 != 0 && *h > 16),
+        "vacuous: block heights {heights:?}"
     );
 }
 

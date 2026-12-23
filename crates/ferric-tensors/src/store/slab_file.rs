@@ -21,6 +21,10 @@ use std::fs::File;
 /// Alignment of `O_DIRECT` offsets, lengths and buffers.
 pub const DIRECT_ALIGN: usize = 4096;
 
+/// Largest piece of a direct [`SlabFile::read_rows`]: the aligned buffer it
+/// reads through is this big (and two alignments) at most. Not charged.
+pub const DIRECT_READ_CHUNK: usize = 4 << 20;
+
 fn io_err<'a>(what: &'a str, op: &'a str) -> impl Fn(std::io::Error) -> FerricError + 'a {
     move |e| FerricError::General(format!("{what}: scratch {op}: {e}"))
 }
@@ -165,9 +169,31 @@ impl SlabFile {
                 len,
             });
         };
+        let mut buf = Vec::new();
+        let start = self.read_direct(direct, (off, len), &mut buf)?;
+        Ok(Chunk {
+            r0,
+            buf,
+            start,
+            len: n * self.len,
+        })
+    }
+
+    /// Read `len` bytes at `off` (both multiples of 8) through the direct
+    /// handle into `buf`, grown to the aligned length where it is shorter.
+    /// Returns the element of `buf` they start at.
+    fn read_direct(
+        &self,
+        direct: &File,
+        (off, len): (usize, usize),
+        buf: &mut Vec<f64>,
+    ) -> Result<usize, FerricError> {
         let off_a = off / DIRECT_ALIGN * DIRECT_ALIGN;
         let total = (off + len).div_ceil(DIRECT_ALIGN) * DIRECT_ALIGN - off_a;
-        let mut buf = vec![0.0_f64; (total + DIRECT_ALIGN) / 8];
+        let elems = (total + DIRECT_ALIGN) / 8;
+        if buf.len() < elems {
+            *buf = vec![0.0_f64; elems];
+        }
         let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut buf[..]);
         let s0 = bytes.as_ptr().align_offset(DIRECT_ALIGN);
         let need = off + len - off_a;
@@ -188,27 +214,31 @@ impl SlabFile {
             }
             done += got;
         }
-        Ok(Chunk {
-            r0,
-            buf,
-            start: (s0 + off - off_a) / 8,
-            len: n * self.len,
-        })
+        Ok((s0 + off - off_a) / 8)
     }
 
-    /// Read rows `[r0, r0+n)` into `out` (exactly `n × row_len` long).
+    /// Read rows `[r0, r0+n)` into `out` (exactly `n × row_len` long). Holds no
+    /// second copy of them: a direct read goes through a buffer of
+    /// [`DIRECT_READ_CHUNK`] bytes, piece by piece.
     pub fn read_rows(&self, r0: usize, out: &mut [f64]) -> Result<(), FerricError> {
         let n = out.len().checked_div(self.len).unwrap_or(0);
         self.check_range(r0, n, out.len())?;
-        if self.direct.is_none() {
-            let off = (r0 * self.len * 8) as u64;
+        let off = r0 * self.len * 8;
+        let Some(direct) = self.direct.as_ref() else {
+            let off = off as u64;
             os::read_exact_at(&self.file, bytemuck::cast_slice_mut(out), off)
                 .map_err(io_err(&self.what, "read"))?;
             os::fadvise(&self.file, off, (out.len() * 8) as u64, Advice::DontNeed);
             return Ok(());
+        };
+        let mut buf = Vec::new();
+        let mut at = off;
+        for piece in out.chunks_mut(DIRECT_READ_CHUNK / 8) {
+            let len = piece.len() * 8;
+            let start = self.read_direct(direct, (at, len), &mut buf)?;
+            piece.copy_from_slice(&buf[start..start + piece.len()]);
+            at += len;
         }
-        let c = self.read_block(r0, n)?;
-        out.copy_from_slice(c.rows());
         Ok(())
     }
 

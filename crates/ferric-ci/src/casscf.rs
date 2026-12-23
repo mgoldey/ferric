@@ -470,7 +470,8 @@ impl<'a> CasScfProblem<'a> {
             // gets what is left of the same ceiling, so the two stages cannot
             // each claim the whole budget (with no pool installed `commit`
             // debits nothing, and with a pool an explicit budget still binds).
-            memory_budget_bytes: Some(plan.budget_bytes().saturating_sub(plan.peak_bytes())),
+            memory_budget_bytes: config.memory_budget_bytes,
+            held_bytes: plan.peak_bytes(),
             compute_rdms: true,
         };
         Ok(CasScfProblem {
@@ -1387,7 +1388,8 @@ mod tests {
             ..Default::default()
         };
         let problem = CasScfProblem::new(&mol, &prep, prep.nbasis(), &cfg).unwrap();
-        let ci = problem.ci_config.memory_budget_bytes.unwrap();
+        assert_eq!(problem.ci_config.memory_budget_bytes, Some(budget));
+        let ci = budget - problem.ci_config.held_bytes;
         let ao_bytes = prep.nbasis().pow(4) * std::mem::size_of::<f64>();
         assert!(
             ci + ao_bytes <= budget,

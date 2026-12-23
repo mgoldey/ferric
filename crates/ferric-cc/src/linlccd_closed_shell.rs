@@ -560,6 +560,13 @@ pub(crate) fn cs_linlccd(
     let eo: Vec<f64> = (first_occ..nocc_total).map(|i| eps[i]).collect();
     let ev: Vec<f64> = (nocc_total..nmo).map(|a| eps[a]).collect();
     if !variant.needs_vvvv() {
+        hh_direct::note_panels(
+            "linlccd-virtual-panels",
+            cfg.memory_budget_bytes,
+            hh_direct::PairKind::All,
+            ([no; 2], [nv; 2]),
+            (panel_virtuals, hh_direct::held_elems(shape, variant)),
+        );
         let (correlation_energy, t2) = hh_direct::solve(
             b_ov.into_inner(),
             b_oo.map(|b| b.into_inner()),

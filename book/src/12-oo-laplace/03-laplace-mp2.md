@@ -419,12 +419,13 @@ orbital above a virtual one, is refused: $1/x$ has no such expansion there.
 rotated to the semi-canonical orbitals of each spin
 (`ferric_scf::semicanonical::unrestricted_reference`), because the formula
 needs each spin's Fock matrix diagonal within the occupied and within the
-virtual space. For ROHF the result is **the doubles term only**: the
-occupied-virtual block $f^\sigma_{ia}$ does not vanish, and second-order
-perturbation theory has the further singles term
-$\sum_\sigma\sum_{ia}|f^\sigma_{ia}|^2/(\varepsilon_i - \varepsilon_a)$, which
-`laplace-sos-mp2` does not add. $c_{\mathrm{OS}}$ was fitted for closed-shell and
-unrestricted opposite-spin energies and does not scale a singles term.
+virtual space. There the occupied-virtual block $f^\sigma_{ia}$ does not
+vanish, and second-order perturbation theory has the further singles term
+$\sum_\sigma\sum_{ia}|f^\sigma_{ia}|^2/(\varepsilon_i - \varepsilon_a)$
+(`ferric_scf::singles::rohf_singles_energy`). It is part of the total energy, is
+reported apart from $c_{\mathrm{OS}}E_{\mathrm{OS}}$, and is not scaled:
+$c_{\mathrm{OS}}$ was fitted for closed-shell and unrestricted opposite-spin
+energies.
 
 The `ao`, `ao-sparse` and `local` formulations are closed shell and refuse
 an open-shell reference.
@@ -638,7 +639,7 @@ formulations on RHF references only. Frozen core is not covered by the PySCF ref
 - Only `n_quad` = 3, 5, 7 are tabulated. There is no error-controlled choice
   of the number of points.
 - $y_{\max}$ includes frozen-core energies, which widens $R$.
-- Open shells: MO formulation only, and no singles term for ROHF. There is no
+- Open shells: MO formulation only. There is no
   external reference for them; the test compares with U-RI-MP2.
 - The AO path is dense; no reduced scaling has been measured for it.
 - `build_pseudo_density_occ` and `build_pseudo_density_vir` are scalar

@@ -89,6 +89,15 @@ fn spill_block_naux_for(budget_bytes: usize, nao: usize) -> usize {
     block_naux_for(budget_bytes / 2, nao)
 }
 
+/// What the shared pool has free; without a pool, no bound.
+fn pool_room() -> usize {
+    ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX)
+}
+
+/// Aux rows per fold of a consumer that sums over the aux index with one GEMM
+/// per piece ([`ThreeIndexSource::for_each_block_on_grid`]).
+pub const AUX_FOLD_GRID: usize = 64;
+
 /// What one read-back pass of a spilled source holds at `rows` aux rows per
 /// block ([`stream_spill`]): the unpacked block and the packed rows it is
 /// unpacked from.
@@ -97,11 +106,26 @@ fn spill_read_bytes(rows: usize, nao: usize) -> usize {
     rows.saturating_mul(row).saturating_mul(8)
 }
 
+/// What the spill build holds: the unpacked block being written and the one
+/// being computed, or the whole band when that is less.
+fn spill_build_bytes(band: usize, block_naux: usize, nao: usize) -> usize {
+    band.min(block_naux.saturating_mul(2))
+        .saturating_mul(nao.saturating_mul(nao))
+        .saturating_mul(8)
+}
+
 /// [`spill_block_naux_for`], at most `rows`, for a spill or recompute source
 /// about to run at that width over `rows` aux rows: a collapse to one aux row per block is
 /// reported ([`ferric_core::memory::warn_width_collapsed`]). Probes and plans
 /// call [`spill_block_naux_for`] itself.
+///
+/// Sized from what the pool has free as well as from the budget: the tier is
+/// often this one BECAUSE other tensors hold the pool. The width reaches no
+/// result: the integrals are written once per element, and every consumer that
+/// folds over aux rows does so on a grid of its own
+/// ([`ThreeIndexSource::for_each_block_on_grid`]).
 fn running_spill_block_naux(budget_bytes: usize, nao: usize, rows: usize) -> usize {
+    let budget_bytes = budget_bytes.min(pool_room());
     let block = spill_block_naux_for(budget_bytes, nao);
     if block == 1 && rows > 1 {
         ferric_core::memory::warn_width_collapsed(
@@ -339,12 +363,10 @@ fn df_k_band_bytes(budget_bytes: usize) -> usize {
 /// frees its block after each pass, which also lets range-separated K instances
 /// share the budget.
 ///
-/// Never reads the thread count or the live pool directly, because it sets K's
-/// block boundaries. It can still follow the pool at one remove: `raw_resident`
-/// depends on raw's backend, and `packed_in_core_fits` consults the pool. K's bits
-/// do not depend on the width at one BLAS thread, which is what makes that safe.
+/// Never reads the thread count. `raw_resident` is raw, or all the pool holds when
+/// that is more, so the width follows the free memory; K's bits do not follow it.
 /// A multiple of twice the DF-K chunk, so chunks fall exactly as they do in core
-/// and the width stays even. The floor can overshoot a very small budget, and the
+/// and each is its own GEMM whatever the width. The floor can overshoot a very small budget, and the
 /// caller reports it.
 fn spilled_read_rows(
     budget_bytes: usize,
@@ -528,8 +550,10 @@ pub fn spilled_dressing_report_for_test(
 /// The GEMMs are the in-core fast path's ([`dress_tile`]: [`DRESS_COL_BLOCK`]
 /// packed columns by [`DRESS_K_BLOCK`] Q rows, accumulated in ascending Q, on
 /// the same grids), so each element sees the identical term sequence and the
-/// spilled tensor is bitwise the in-core one at one BLAS thread (only the GEMM's
-/// row count differs, which does not move a bit: see [`DRESS_COL_BLOCK`]).
+/// spilled tensor is bitwise the in-core one at one BLAS thread where the GEMM's
+/// row count does not move a bit (see [`DRESS_COL_BLOCK`]). The pass height
+/// `p1 - p0` follows the free memory, so here every [`DRESS_ROW_BLOCK`] rows are
+/// a GEMM of their own and no height can move a bit on any kernel.
 fn dress_rows_packed(
     raw: &mut ThreeIndexSource,
     m: &Array2<f64>,
@@ -537,10 +561,14 @@ fn dress_rows_packed(
     band_p0: usize,
 ) -> Result<Array2<f64>, FerricError> {
     let pair = packed_len(raw.nao());
+    let _charge = charge_three_index_soft(
+        "DF dressing accumulator",
+        (p1 - p0).saturating_mul(pair).saturating_mul(8),
+    );
     let mut accum = Array2::<f64>::zeros((p1 - p0, pair));
     debug_assert_eq!((p0 - band_p0) % DRESS_ROW_BLOCK, 0);
     raw.for_each_dress_k_block_packed(|q0, rblk| {
-        dress_packed_q_block(m, (p0, q0), &rblk, accum.view_mut());
+        dress_packed_q_block(m, (p0, q0), &rblk, accum.view_mut(), DRESS_ROW_BLOCK);
         Ok(())
     })?;
     Ok(accum)
@@ -670,7 +698,7 @@ fn packed_tiles<T>(
 
 /// `acc += m[p0.., q0..q1] · rblk` for one packed Q block `rblk` `(q, pair)`,
 /// tile-parallel over the rayon pool (one-thread BLAS per tile). `acc` row 0 is
-/// global aux row `p0`. The routes
+/// global aux row `p0`, and every `rows` rows of it are one GEMM. The routes
 /// that stream `raw` (spilled, recomputed or packed) call this once per Q block
 /// in ascending Q.
 fn dress_packed_q_block(
@@ -678,13 +706,20 @@ fn dress_packed_q_block(
     (p0, q0): (usize, usize),
     rblk: &ndarray::ArrayView2<'_, f64>,
     acc: ndarray::ArrayViewMut2<'_, f64>,
+    rows: usize,
 ) {
     use rayon::prelude::*;
     let q1 = q0 + rblk.nrows();
     packed_tiles(acc).into_par_iter().for_each(|(c0, mut t)| {
         let (h, w) = t.dim();
-        let m_rows = m.slice(ndarray::s![p0..p0 + h, q0..q1]);
-        dress_tile(&m_rows, &rblk.slice(ndarray::s![.., c0..c0 + w]), &mut t);
+        let rows = rows.clamp(1, h);
+        let panel = rblk.slice(ndarray::s![.., c0..c0 + w]);
+        let blocks = t.axis_chunks_iter_mut(ndarray::Axis(0), rows);
+        for (k, mut out) in blocks.enumerate() {
+            let r0 = p0 + k * rows;
+            let m_rows = m.slice(ndarray::s![r0..r0 + out.nrows(), q0..q1]);
+            dress_tile(&m_rows, &panel, &mut out);
+        }
     });
 }
 
@@ -917,7 +952,7 @@ fn dress_band_in_core(
             dress_resident_into_packed(raw, m, band_p0, acc, usize::MAX)?;
         } else {
             raw.for_each_dress_k_block_packed(|q0, rblk| {
-                dress_packed_q_block(m, (band_p0, q0), &rblk, acc.view_mut());
+                dress_packed_q_block(m, (band_p0, q0), &rblk, acc.view_mut(), usize::MAX);
                 Ok(())
             })?;
         }
@@ -1472,10 +1507,9 @@ fn charge_three_index(
 /// 27-atom terpinyl cation at `budget_gb = 0.10` (6-31G/PBE/RI-JK) errored with
 /// `memory pool exhausted: "DF 3-index dressed B[P,mn] spill scratch"`.
 ///
-/// These widths are budget-derived and never read the pool, so a skipped charge
-/// changes the ledger only. The dressing and read-back widths are sized to the
-/// budget directly by [`spilled_accum_rows`] and [`spilled_read_rows`]. In-core
-/// planes stay hard-gated.
+/// The widths are sized to what the budget and the pool leave, so a charge is
+/// skipped only where the least width does not fit; no width reaches a result.
+/// In-core planes stay hard-gated.
 fn charge_three_index_soft(label: &str, bytes: usize) -> ferric_core::memory::pool::Reservation {
     ferric_core::memory::pool::try_reserve_global(label, bytes)
         .unwrap_or_else(|| ferric_core::memory::pool::Reservation::inert(label))
@@ -1800,6 +1834,10 @@ impl ThreeIndexSource {
         preflight_spill(spill_bytes as usize, SpillKind::Raw)?;
         let block_naux = running_spill_block_naux(budget_bytes, nao, band);
         let pair = packed_len(nao);
+        let build_charge = charge_three_index_soft(
+            "DF 3-index (P|mn) spill build blocks",
+            spill_build_bytes(band, block_naux, nao),
+        );
         let mut file = SlabFile::create_preflighted(band, pair, AO_SPILL_LABEL)?;
         store::trace::note(AO_SPILL_LABEL, store::Tier::Disk, band, block_naux);
 
@@ -1851,6 +1889,7 @@ impl ThreeIndexSource {
         })?;
 
         file.finish_writes();
+        drop(build_charge);
         // The spilled tensor lives on DISK; what is RESIDENT is what a
         // read-back pass holds, so that is what is charged.
         let _charge = charge_three_index_soft(
@@ -2223,7 +2262,11 @@ impl ThreeIndexSource {
         let df_j_stream = raw.df_j_stream_bytes();
         // Twice: `DfK` keeps the metric alive beside its inverse root `m` here.
         let m_bytes = m.len().saturating_mul(16);
-        let read_rows = spilled_read_rows(budget_bytes, raw_resident, (naux, nao), band);
+        // What is held beside this path: raw, or everything in the pool when that
+        // is more. Neither width below reaches a result: the read-back keeps
+        // DF-K's chunks whole and the passes run on the [`DRESS_ROW_BLOCK`] grid.
+        let held = raw_resident.max(budget_bytes.saturating_sub(pool_room()));
+        let read_rows = spilled_read_rows(budget_bytes, held, (naux, nao), band);
         if let Some(arr) = out_incore.as_mut() {
             let grid_rows = DRESS_K_BLOCK.min(band);
             if let Some(report) =
@@ -2236,12 +2279,8 @@ impl ThreeIndexSource {
             }
             dress_band_in_core(raw, m, arr, band_p0)?;
         } else if let Some(f) = file.as_mut() {
-            let overhead = dressing_overhead_bytes(
-                raw_resident.saturating_add(raw_stream),
-                m_bytes,
-                naux,
-                nao,
-            );
+            let overhead =
+                dressing_overhead_bytes(held.saturating_add(raw_stream), m_bytes, naux, nao);
             let accum_rows = spilled_accum_rows(budget_bytes, overhead, nao);
             let passes = band.div_ceil(accum_rows);
             if let Some(cost) = dress_pass_cost(raw, passes).filter(|_| passes > DRESS_PASS_WARN) {
@@ -2253,7 +2292,7 @@ impl ThreeIndexSource {
             }
             if let Some(report) = spilled_dressing_report(
                 budget_bytes,
-                (raw_resident, raw_stream, m_bytes),
+                (held, raw_stream, m_bytes),
                 (accum_rows, read_rows, df_j_stream),
                 (naux, nao),
             ) {
@@ -2675,11 +2714,47 @@ impl ThreeIndexSource {
         &mut self,
         f: impl FnMut(AuxBlock<'_>) -> Result<(), FerricError>,
     ) -> Result<(), FerricError> {
+        self.for_each_block_of(self.block_naux.max(1), f)
+    }
+
+    /// [`Self::for_each_block`] in pieces of exactly `grid` rows from the start
+    /// of the band (the last may be shorter), whatever the tier and its block
+    /// height. For a consumer that sums over the aux index with one GEMM per
+    /// piece: its result then does not follow the memory. Holds at least `grid`
+    /// unpacked rows where the tier is not dense in core.
+    pub fn for_each_block_on_grid(
+        &mut self,
+        grid: usize,
+        mut f: impl FnMut(AuxBlock<'_>) -> Result<(), FerricError>,
+    ) -> Result<(), FerricError> {
+        let grid = grid.max(1);
+        let step = (self.block_naux / grid).max(1) * grid;
+        self.for_each_block_of(step.min(self.band_naux().max(1)), |blk| {
+            for (k, data) in blk
+                .data
+                .axis_chunks_iter(ndarray::Axis(0), grid)
+                .enumerate()
+            {
+                f(AuxBlock {
+                    p0: blk.p0 + k * grid,
+                    data,
+                })?;
+            }
+            Ok(())
+        })
+    }
+
+    /// [`Self::for_each_block`] at an explicit block height.
+    fn for_each_block_of(
+        &mut self,
+        step: usize,
+        f: impl FnMut(AuxBlock<'_>) -> Result<(), FerricError>,
+    ) -> Result<(), FerricError> {
         let band = self.band_naux();
         let band_p0 = self.band_p0;
         let nao = self.nao;
         // Never a block larger than the band: the scratch is allocated at `step`.
-        let step = self.block_naux.clamp(1, band.max(1));
+        let step = step.clamp(1, band.max(1));
         match &mut self.backend {
             Backend::InCore(eri) => stream_in_core(eri, band, band_p0, step, f),
             Backend::InCorePairScreened { .. } => Err(FerricError::General(
@@ -2691,6 +2766,9 @@ impl ThreeIndexSource {
                     .into(),
             )),
             Backend::InCorePacked { packed, scratch } => {
+                if scratch.as_ref().is_some_and(|s| s.shape()[0] < step) {
+                    *scratch = None;
+                }
                 // The unpacked block is allocated on this first pass; charge it
                 // while the pass runs (soft: the packed tensor already holds the
                 // hard charge). `release_scratch` frees it afterwards.

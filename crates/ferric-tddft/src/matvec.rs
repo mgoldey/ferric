@@ -42,7 +42,7 @@
 //! `B_vv` is read in panels of `a` ([`crate::vv_store`]; one in memory):
 //! `K_A` runs the products above once per panel, on that panel's `a`.
 
-use crate::vv_store::VvFactor;
+use crate::vv_store::{vv_blocks, VvFactor};
 use ferric_core::memory::plan::{SumBlocks, PAIR_SUM_BLOCK};
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
@@ -129,6 +129,7 @@ struct Want {
 
 /// `K_A` partial of the auxiliary functions `p0..p1` on one panel of `a`
 /// (module docs): `b_vv` is `(naux, na·nvir)`, the result `(nocc, nvec·na)`.
+/// The products run on [`vv_blocks`] of `a`, so they do not follow the panel.
 fn exchange_a_group(
     (b_oo, b_vv): (&Array2<f64>, ArrayView2<'_, f64>),
     (p0, p1): (usize, usize),
@@ -137,28 +138,11 @@ fn exchange_a_group(
 ) -> Array2<f64> {
     use ferric_core::linalg::par_gemm;
     let (o, v, k) = (xj.nrows(), xj.ncols() / nvec, p1 - p0);
-    let na = b_vv.ncols() / v;
+    let na_panel = b_vv.ncols() / v;
     let xr = xj
         .view()
         .into_shape_with_order((o * nvec, v))
         .expect("standard layout");
-    // The group's B_vv rows as [(P a)][b].
-    let bvv = b_vv
-        .slice(ndarray::s![p0..p1, ..])
-        .into_shape_with_order((k * na, v))
-        .expect("contiguous rows");
-    let mut tt = Array2::<f64>::zeros((o * nvec, k * na)); // [(j n)][(P a)]
-    par_gemm(1.0, &xr, &bvv.t(), 0.0, &mut tt);
-    let mut tr = Array2::<f64>::zeros((k * o, nvec * na)); // [(P j)][(n a)]
-    for dp in 0..k {
-        for j in 0..o {
-            for nn in 0..nvec {
-                tr.slice_mut(ndarray::s![dp * o + j, nn * na..(nn + 1) * na])
-                    .assign(&tt.slice(ndarray::s![j * nvec + nn, dp * na..(dp + 1) * na]));
-            }
-        }
-    }
-    drop(tt);
     let mut boo = Array2::<f64>::zeros((o, k * o)); // [i][(P j)]
     for dp in 0..k {
         let row = b_oo.row(p0 + dp);
@@ -168,8 +152,38 @@ fn exchange_a_group(
             }
         }
     }
-    let mut out = Array2::<f64>::zeros((o, nvec * na));
-    par_gemm(1.0, &boo.view(), &tr.view(), 0.0, &mut out);
+    let mut out = Array2::<f64>::zeros((o, nvec * na_panel));
+    for (a0, a1) in vv_blocks(na_panel) {
+        let na = a1 - a0;
+        // The block's B_vv rows as [(P a)][b].
+        let bvv = Array2::from_shape_vec(
+            (k * na, v),
+            b_vv.slice(ndarray::s![p0..p1, a0 * v..a1 * v])
+                .iter()
+                .copied()
+                .collect(),
+        )
+        .expect("k rows of na·v");
+        let mut tt = Array2::<f64>::zeros((o * nvec, k * na)); // [(j n)][(P a)]
+        par_gemm(1.0, &xr, &bvv.t(), 0.0, &mut tt);
+        drop(bvv);
+        let mut tr = Array2::<f64>::zeros((k * o, nvec * na)); // [(P j)][(n a)]
+        for dp in 0..k {
+            for j in 0..o {
+                for nn in 0..nvec {
+                    tr.slice_mut(ndarray::s![dp * o + j, nn * na..(nn + 1) * na])
+                        .assign(&tt.slice(ndarray::s![j * nvec + nn, dp * na..(dp + 1) * na]));
+                }
+            }
+        }
+        drop(tt);
+        let mut part = Array2::<f64>::zeros((o, nvec * na));
+        par_gemm(1.0, &boo.view(), &tr.view(), 0.0, &mut part);
+        for nn in 0..nvec {
+            out.slice_mut(ndarray::s![.., nn * na_panel + a0..nn * na_panel + a1])
+                .assign(&part.slice(ndarray::s![.., nn * na..(nn + 1) * na]));
+        }
+    }
     out
 }
 
@@ -459,6 +473,36 @@ mod tests {
         let narrow = run(budget(7));
         assert_eq!(narrow.0, 7);
         assert_ne!((&narrow.1, &narrow.2), (&first.1, &first.2), "vacuous sums");
+    }
+
+    /// `K_A` of the matrix-free product and `(ij|ab)` of the dense A have the
+    /// same bits whether `B(P|ab)` is read whole or in panels of one or two
+    /// blocks of virtuals. The counts leave a short last block, and GEMM edges
+    /// where a product over a whole panel would have none.
+    #[test]
+    fn exchange_has_the_same_bits_in_panels_of_any_number_of_blocks() {
+        let (naux, nocc, nvir, nvec) = (70, 3, 37, 2);
+        let wave = |a: usize, b: usize| ((a * 7919 + b * 104_729) as f64 * 0.37).sin();
+        let b_ov = Array2::from_shape_fn((naux, nocc * nvir), |(p, q)| wave(p, q));
+        let b_oo = Array2::from_shape_fn((naux, nocc * nocc), |(p, q)| wave(p + 1, q));
+        let b_vv = Array2::from_shape_fn((naux, nvir * nvir), |(p, q)| wave(p + 2, q));
+        let x = Array2::from_shape_fn((nocc * nvir, nvec), |(p, q)| wave(q, p));
+        let run = |rows: usize| {
+            let vv = VvFactor::cut(&b_vv, nvir, rows);
+            let op = bare_exchange(&b_ov, &b_oo, &vv, (nocc, nvir));
+            let (ka, _) = op
+                .exchange(op.coul, &x, Want { a: true, b: false })
+                .unwrap();
+            let mut a = Array2::zeros((nocc * nvir, nocc * nvir));
+            crate::tddft::subtract_exchange_a(&mut a, op.coul, nocc, nvir, 0.3).unwrap();
+            let bits = |m: &Array2<f64>| m.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            (bits(&ka), bits(&a))
+        };
+        let whole = run(nvir);
+        for blocks in [1, 2] {
+            let rows = blocks * ferric_mp2::mo_factors::ROW_GRID;
+            assert!(run(rows) == whole, "panels of {rows}");
+        }
     }
 
     /// The grouped exchange products (one GEMM per contraction per group of
