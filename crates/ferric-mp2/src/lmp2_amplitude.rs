@@ -3125,10 +3125,8 @@ pub fn amplitude_lmp2_from_basis(
         "lmp2_amplitude",
     )?;
     let t_solve_s = t0.elapsed().as_secs_f64();
-    attach_mask_certificate(
-        &mut r,
-        mask_certificate_if_requested(cfg, lb, &rg, &t, op, r.e_corr),
-    )?;
+    let certificate = mask_certificate_if_requested(cfg, lb, &rg, &t, op, r.e_corr);
+    attach_mask_certificate(&mut r, certificate)?;
     drop(t);
     r.e_corr_canonical_ri = e_ref;
     r.n_pairs_gated = n_pairs_gated;
