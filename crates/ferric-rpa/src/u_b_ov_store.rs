@@ -261,7 +261,7 @@ pub struct UStorePlan {
     pub resident_bytes: usize,
     /// Extra bytes of the fill, the pair loop and the dRPA.
     pub fill_bytes: usize,
-    /// One worker's `g_i`.
+    /// One worker's `g_i` and the block gathered from cut panels.
     pub pair_bytes: usize,
     /// Accumulators and scaled panels of one batch.
     pub ring_bytes: usize,
@@ -562,8 +562,9 @@ impl UStorePlan {
         let loops = pair_bytes.max(ring_bytes);
         let pair_width = WorkerWidth::admit(
             &format!("{label} pair loop"),
-            resident_bytes,
-            pair_bytes,
+            // One gathered block for the whole loop, a `g_i` per worker.
+            resident_bytes.saturating_add(z.gathered(height) * F64),
+            z.pair() * F64,
             budget,
         )?;
         // A recomputed factor keeps the source through the loops; otherwise it
