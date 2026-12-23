@@ -310,7 +310,8 @@ def test_a_killed_pytest_is_named_with_its_last_test(tmp_path):
     python.write_text(
         "#!/usr/bin/env bash\n"
         'if [ "$1 $2" = "-m pytest" ]; then\n'
-        '  printf "test_x.py::test_y[a]" > "$FERRIC_LAST_TEST_FILE"; kill -SEGV $$\n'
+        '  printf "test_x.py::test_y[a]" > "$FERRIC_LAST_TEST_FILE"\n'
+        "  ulimit -c 0; kill -SEGV $$\n"
         "fi\n"
         f'[ "$1 $2" = "-m pip" ] || exec "{sys.executable}" "$@"\n'
     )

@@ -1727,7 +1727,9 @@ jobs:
           set -euo pipefail
           export FERRIC_CLI="$PWD/wheelhouse/target/release/ferric-cli"
           chmod +x "$FERRIC_CLI"
+          # The image pipes cores to systemd-coredump; the script reads a file.
           sudo sysctl -w "kernel.core_pattern=$PWD/core.%p"
+          sudo prlimit --pid $$ --core=unlimited
           scripts/ci-pytest-shard.sh ${{ matrix.shard }} ${{ matrix.of }} linux
 
       - name: Upload test logs
