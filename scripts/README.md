@@ -266,6 +266,8 @@ box-lease run --label ledger -- scripts/check_anchor_mutations.py --scratch DIR 
   repo has (see above). Always committed.
 - **Measurement helpers** (`measure_mem.sh`): reusable wrappers that run
   ferric-cli with a diagnostic switched on (here `FERRIC_MEM_TRACE=1`).
+- **On-demand timing** (`bench_scaling_ab.py`): thread scaling, and an A/B
+  comparison of two ferric binaries, with load guards. Not for CI.
 
 ## What does NOT belong in git
 
