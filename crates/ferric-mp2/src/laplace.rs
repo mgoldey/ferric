@@ -2457,21 +2457,14 @@ mod tests {
         )
         .unwrap();
 
+        let cfg = SosMp2Config {
+            c_os: 1.0,
+            ..Default::default()
+        };
         let sos = |form| {
-            laplace_sos_mp2(
-                &mol,
-                &obs,
-                &dfbs,
-                op,
-                &rhf,
-                &SosMp2Config {
-                    c_os: 1.0,
-                    ..Default::default()
-                },
-                form,
-            )
-            .unwrap()
-            .e_os
+            laplace_sos_mp2(&mol, &obs, &dfbs, op, &rhf, &cfg, form)
+                .unwrap()
+                .e_os
         };
 
         let dense = sos(SosFormulation::Ao);
@@ -2488,11 +2481,18 @@ mod tests {
             );
         }
 
-        // Monotone: a larger domain can only ADD terms back.
+        // Rounding floor: |d| is the difference of two energies, and each one
+        // is a sum over the quadrature points whose additions round by up to
+        // eps |E|. Once a cutoff reaches the whole molecule, only this is left,
+        // and which of two such cutoffs gives the smaller |d| means nothing.
+        let floor = 2.0 * cfg.n_quad as f64 * f64::EPSILON * dense.abs();
+
+        // Monotone above the floor: a larger domain can only ADD terms back.
         for w in devs.windows(2) {
             assert!(
-                w[1] <= w[0] * 1.001,
-                "sparse must approach dense as the cutoff grows, got {devs:?}"
+                w[1].max(floor) <= w[0].max(floor) * 1.001,
+                "sparse must approach dense as the cutoff grows, got {devs:?} \
+                 (rounding floor {floor:.1e})"
             );
         }
         // A cutoff spanning the molecule is a vacuous mask => exact.
@@ -2521,7 +2521,7 @@ mod tests {
         // this test would prove nothing. r=4 must be a real restriction, i.e.
         // strictly worse than the vacuous r=12.
         assert!(
-            devs[0] > devs[3],
+            devs[0] > devs[3].max(floor),
             "r=4 must be a GENUINE restriction (worse than the vacuous r=12): \
              {:.3e} vs {:.3e} — if these are equal the mask is doing nothing \
              and the test is vacuous",
