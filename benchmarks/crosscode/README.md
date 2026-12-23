@@ -221,20 +221,20 @@ run each.
 To repeat it with a source build of ferric (see "Reproducing" below):
 `FERRIC_BIN=/path/to/ferric python3 tools/run_nwchem_compare.py inputs rerun.json pbe0-exact-link`.
 
-## NWChem rerun on ferric's defaults (2026-12-20)
+## NWChem rerun with `k_builder = "link"` and the DF-guess cost check (2026-12-20)
 
-#816 then made fused LinK the default exact closed-shell builder, and #819
-made the DF-guess pre-stage skip itself when it would not pay. The same
-comparison on a local merge of both (with #812), ferric run on
-`inputs/pbe0-exact/ferric/` with nothing hand-set, alternating with NWChem on
-the same VM. Every run is in `results-nwchem-defaults.json`.
+#819 made the DF-guess pre-stage skip itself when it would not pay. The same
+comparison on a local merge of #812, #816 and #819, alternating with NWChem on
+the same VM. That development build ran LinK for `inputs/pbe0-exact/ferric/`,
+which does not name a builder; no release does. These timings are therefore
+those of `k_builder = "link"`, which a current build needs in the input. Every run is in `results-nwchem-defaults.json`.
 
-| Water chain | ferric defaults (s) | NWChem 7.2.2 (s) |
+| Water chain | ferric, `k_builder = "link"` (s) | NWChem 7.2.2 (s) |
 |---|---:|---:|
 | (H2O)16, 48 atoms | 13.19 (12.83, 13.19, 15.51) | 16.16 (15.99, 16.16, 20.03) |
 | (H2O)32, 96 atoms | 57.30 (55.28, 57.30, 58.13) | 61.37 (60.93, 61.37, 61.40) |
 
-ferric was faster in every run at both sizes. At 48 atoms the default runs
+ferric was faster in every run at both sizes. At 48 atoms it runs
 the density-fitted pre-stage (12 fitted iterations) and then 5 exact ones;
 at 96 atoms it skips the pre-stage (estimated work ratio 608, above the
 skip threshold of 500) and runs 12 exact iterations. Energies are those of
@@ -242,7 +242,9 @@ the runs above. NWChem ran about 4 s slower here than in the previous
 section on the same inputs, so only same-session comparisons count.
 
 ferric's 96-atom input is `inputs/pbe0-exact/ferric/w32.toml`, the same
-settings as the smaller exact inputs. To repeat it:
+settings as the smaller exact inputs. To repeat it, add `k_builder = "link"`
+to `[scf]` in those inputs (the `pbe0-exact-link` inputs also turn the
+pre-stage off):
 `FERRIC_BIN=/path/to/ferric python3 tools/run_nwchem_compare.py inputs defaults.json`.
 
 ## Notes on the numbers

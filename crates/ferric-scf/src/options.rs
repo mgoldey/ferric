@@ -662,32 +662,6 @@ impl ScfOptions {
     }
 }
 
-/// What exchange builder the last restricted SCF on a config (or a clone)
-/// ran when `k_builder` was unset (`Some(Link)` for the fused LinK default,
-/// `None` otherwise), for the certificate. Written by the solver, like
-/// [`crate::incore_jk::EriRouteRecord`].
-#[derive(Clone, Default)]
-pub struct KBuilderRecord(std::sync::Arc<std::sync::Mutex<Option<KBuilderKind>>>);
-
-impl std::fmt::Debug for KBuilderRecord {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "KBuilderRecord({:?})", self.get())
-    }
-}
-
-impl KBuilderRecord {
-    /// The builder the last restricted SCF took by default, if any.
-    pub fn get(&self) -> Option<KBuilderKind> {
-        self.0.lock().ok().and_then(|g| *g)
-    }
-
-    pub(crate) fn set(&self, k: Option<KBuilderKind>) {
-        if let Ok(mut g) = self.0.lock() {
-            *g = k;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     //! The lowering must reproduce, field for field, the `RhfConfig` the
@@ -1907,7 +1881,6 @@ mod tests {
             jk_digest: _,                 // default (not an entry-point knob)
             gc_kernel: _,                 // default (not an entry-point knob)
             eri_route: _,                 // default (solver output)
-            k_builder_route: _,           // default (solver output)
             relativistic: _,              // lowered
         } = RhfConfig::default();
     }

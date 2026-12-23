@@ -46,10 +46,9 @@
 //! - `"link"`: needs exact J as well as exact K; ignored, with a warning,
 //!   under any RI-J or RI-K. J is built in LinK's own pass
 //!   (`KBuilder::build_jk`, `KBuilder::build_jk_open`).
-//! - `"direct"`: the combined direct four-centre builder, named. Unset, a
-//!   closed-shell solve on the exact route takes fused LinK unless the
-//!   in-core ERI store serves it (`rhf::default_exact_k_builder`); the
-//!   open-shell solvers take the direct builder.
+//! - `"direct"`, or unset: the combined direct four-centre builder, which
+//!   `eri` may serve from the in-core store. No solver takes `"link"` or
+//!   `"cosx"` unless the config names it.
 //!
 //! The open-shell solvers take no auto default because their callers (CLI,
 //! Python `run_uks`/`run_roks`/`run_dft`, the geometry drivers) name the KS
