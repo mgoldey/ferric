@@ -357,7 +357,7 @@ fn pass_one(
     let fv = |a: usize| inp.f_vv[(a, a)];
     let n_entries = s.n_kept as usize + near.len();
     let charge = charge_mo_side(
-        "mask certificate entries (kept and near amplitudes)",
+        "mask certificate entries of one orbital pair (kept and near amplitudes)",
         n_entries * std::mem::size_of::<Entry>(),
     )?;
     let mut entries = Vec::with_capacity(n_entries);

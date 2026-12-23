@@ -3239,11 +3239,23 @@ fn print_lmp2_certificate(cert: &ferric_mp2::lmp2_certificate::Lmp2Certificate) 
     for w in &cert.solver_warnings {
         println!("  PCG solver warning: {w}");
     }
-    if let Some(m) = &cert.mask_certificate {
-        for line in mask_certificate_lines(m) {
-            println!("{line}");
-        }
+    for line in mask_certificate_report(cert) {
+        println!("{line}");
     }
+}
+
+/// The printout of a requested mask certificate: its lines, or why it was not
+/// computed; empty when it was not requested.
+fn mask_certificate_report(cert: &ferric_mp2::lmp2_certificate::Lmp2Certificate) -> Vec<String> {
+    let missing = &cert.mask_certificate_not_computed;
+    let missing = missing
+        .iter()
+        .map(|why| format!("  mask certificate      = {why}"));
+    let computed = cert
+        .mask_certificate
+        .iter()
+        .flat_map(mask_certificate_lines);
+    computed.chain(missing).collect()
 }
 
 /// `x` printed by `fmt` (nearest) and moved one `unit` of the last printed
@@ -6401,7 +6413,7 @@ fn preflight_local(
 
 /// Every pre-SCF memory refusal of a correlation method, in one place: an
 /// exact `drpa`, an `rpax`, a `linlccd`, an `opmp3`, a `[local]` run of any
-/// kind, or an RI-MP2-family energy whose MO side cannot fit is refused
+/// kind, an `[f12]` run, or an RI-MP2-family energy whose MO side cannot fit is refused
 /// here, before the SCF, by the check its row of the method table names.
 pub(crate) fn preflight_correlation(
     cfg: &Config,
@@ -10846,12 +10858,17 @@ mod local_printout_tests {
             warnings: vec!["w1".into(), "w2".into()],
             solver_warnings: vec!["s1".into()],
             mask_certificate: None,
+            mask_certificate_not_computed: Some("not computed: needs X, Y free".into()),
         };
         let local = LocalPrint {
             eps: 1e-4,
             keep_fraction: cert.keep_fraction,
             integral_direct: true,
         };
+        assert_eq!(
+            super::mask_certificate_report(&cert),
+            ["  mask certificate      = not computed: needs X, Y free"]
+        );
         let text = serde_json::to_string(&lmp2_local_json(&local, &cert)).unwrap();
         let back: serde_json::Value = serde_json::from_str(&text).unwrap();
         fn same(j: &serde_json::Value, v: &CertValue) -> bool {
@@ -10870,7 +10887,7 @@ mod local_printout_tests {
             }
         }
         let fields = cert.fields();
-        assert_eq!(fields.len(), 30);
+        assert_eq!(fields.len(), 31);
         for (k, v) in &fields {
             assert!(same(&back[*k], v), "field {k}: {} vs {v:?}", back[*k]);
         }

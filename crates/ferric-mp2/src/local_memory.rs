@@ -129,6 +129,12 @@ pub trait LocalMemoryModel {
     /// Declare the planes of the method's SMALLEST tier on `plan` (beside
     /// the shared ones) and name that tier.
     fn reserve_minimum(&self, s: &LocalShapes, plan: &mut MemoryPlan) -> String;
+
+    /// An optional stage whose removal makes a refused run fit `budget_bytes`,
+    /// as a sentence for the refusal; `None` when there is none.
+    fn way_out(&self, _s: &LocalShapes, _budget_bytes: usize) -> Option<String> {
+        None
+    }
 }
 
 /// The verdict of an admitted check.
@@ -224,15 +230,22 @@ pub fn local_memory_check(
     if need_bytes <= have.bytes {
         return Ok(LocalAdmission { tier, need_bytes });
     }
-    Err(local_refusal(who, &tier, &plan, &have))
+    let way_out = model.way_out(s, have.bytes).unwrap_or_default();
+    Err(local_refusal(who, &tier, &plan, &have, &way_out))
 }
 
-fn local_refusal(who: &str, tier: &str, plan: &MemoryPlan, have: &BudgetResolution) -> FerricError {
+fn local_refusal(
+    who: &str,
+    tier: &str,
+    plan: &MemoryPlan,
+    have: &BudgetResolution,
+    way_out: &str,
+) -> FerricError {
     FerricError::MemoryExhausted(format!(
         "{who} local: no tier fits the memory budget: the smallest ({tier}) needs {:.3} GB \
          ({} bytes), the budget is {:.3} GB [source: {}]; refused before the localization \
          and the integrals. A larger [local] eps, more frozen core, a smaller aux basis or \
-         a larger budget reduce or cover it.\n{}",
+         a larger budget reduce or cover it. {way_out}\n{}",
         plan.peak_bytes() as f64 / 1e9,
         plan.peak_bytes(),
         have.bytes as f64 / 1e9,

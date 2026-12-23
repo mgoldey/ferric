@@ -285,6 +285,9 @@ pub struct Lmp2Certificate {
     /// certificate when the run asked for it (serialized as
     /// `"mask_certificate"`, `null` otherwise).
     pub mask_certificate: Option<crate::lmp2_mask_certificate::MaskCertificate>,
+    /// [`AmplitudeLmp2Result::mask_certificate_not_computed`]: why a requested
+    /// certificate is missing.
+    pub mask_certificate_not_computed: Option<String>,
 }
 
 impl Lmp2Certificate {
@@ -335,6 +338,7 @@ impl Lmp2Certificate {
                 r.cg_relres,
             ),
             mask_certificate: r.mask_certificate.clone(),
+            mask_certificate_not_computed: r.mask_certificate_not_computed.clone(),
         }
     }
 
@@ -410,6 +414,12 @@ impl Lmp2Certificate {
                     .as_ref()
                     .map_or(V::Null, |m| V::Map(m.fields())),
             ),
+            (
+                "mask_certificate_not_computed",
+                self.mask_certificate_not_computed
+                    .clone()
+                    .map_or(V::Null, V::Str),
+            ),
         ]
     }
 }
@@ -419,7 +429,7 @@ impl Lmp2Certificate {
     /// `rimp2` grade from the validation page, capped for the local scheme
     /// (`Proven (narrow)` at ε = 0, the exactness anchor; `not graded` at
     /// finite ε, where only a measured error map exists), the approximations
-    /// in effect, and both warning lists. The detail fields stay on this type.
+    /// in effect, both warning lists and a certificate that did not fit. The detail fields stay on this type.
     pub fn certificate(&self) -> ferric_core::certificate::Certificate {
         use ferric_core::certificate::{Certificate, Grade};
         let mut c =
@@ -453,6 +463,11 @@ impl Lmp2Certificate {
         };
         c.extend_warnings(self.warnings.iter().cloned());
         c.extend_warnings(self.solver_warnings.iter().cloned());
+        c.extend_warnings(
+            self.mask_certificate_not_computed
+                .iter()
+                .map(|why| format!("mask certificate {why}")),
+        );
         c
     }
 }
@@ -693,6 +708,7 @@ mod tests {
             warnings: vec!["w-record".into()],
             solver_warnings: vec!["w-solver".into(), "w-record".into()],
             mask_certificate: None,
+            mask_certificate_not_computed: None,
         }
     }
 

@@ -146,8 +146,10 @@ jobs:
   # A skipped job's check reads "skipped", as the nightly jobs' checks already
   # do on every pull request, and GitHub accepts that for a required check.
   # test-shard is the exception: a skipped matrix reports ONE check,
-  # `test-shard`, not `test-shard (1)`..`(8)`. No check is required today; if
-  # one ever is, require `ci-complete`, which always reports.
+  # `test-shard`, not `test-shard (1)`..`(8)`. No check is required today.
+  # `ci-complete` covers every job, but do NOT require it as things are: a PR
+  # that touches only `paths-ignore` files never starts this workflow, so the
+  # check would stay pending and block the merge.
   changes:
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -2042,7 +2044,7 @@ jobs:
           #     .github/workflows/wheels.yml): OpenMPI and MPICH/Intel MPI are
           #     NOT ABI-compatible, so this pins which one ferric's MPI path
           #     is built and tested against.
-          #   clang / libclang-dev -- the `mpi` crate (rsmpi 0.7) runs bindgen
+          #   clang / libclang-dev -- the `mpi` crate (rsmpi 0.8) runs bindgen
           #     over <mpi.h> in its build script, and bindgen dlopen's
           #     libclang at build time. Without these the build fails inside
           #     the `mpi` crate, BEFORE any ferric code compiles, with a

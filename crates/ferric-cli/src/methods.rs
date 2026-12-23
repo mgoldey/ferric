@@ -426,7 +426,10 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             ..Keys::NONE
         }),
         logs_result: true,
-        preflight: Some(|cfg, sys, budget| crate::preflight_ri_mp2_mo_side(cfg, sys, budget, true)),
+        preflight: Some(|cfg, sys, budget| {
+            crate::f12::preflight(cfg, sys.mol(), sys.basis_set())?;
+            crate::preflight_ri_mp2_mo_side(cfg, sys, budget, true)
+        }),
         local_memory: Some(crate::local_mp2_memory),
         energy: Some(Energy::OnReference(|r| {
             crate::run_rimp2(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)

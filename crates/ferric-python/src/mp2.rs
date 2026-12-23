@@ -340,6 +340,10 @@ pub(crate) fn rimp2_energies(
     let dfbs = sys.prepare_aux(auxbasis)?;
     acc.stop(tok);
     let (mol, op) = (sys.mol(), sys.op());
+    let f12 = f12.map(|req| (req, req.config(mp2_config)));
+    if let Some((req, cfg)) = &f12 {
+        ferric_mp2::f12_memory::mp2_f12_preflight(mol, basis_set, &req.cabs, cfg)?;
+    }
     let tok = acc.begin("reference (solve or read)");
     let (scf, read_from) = if rohf {
         solve_open_shell_reference(
@@ -364,16 +368,9 @@ pub(crate) fn rimp2_energies(
     };
     acc.stop(tok);
     let tok = acc.begin("MP2-F12 correction");
-    let f12_result = match f12 {
-        Some(req) => {
+    let f12_result = match &f12 {
+        Some((req, cfg)) => {
             let nocc = (mol.nelec() / 2) as usize;
-            let cfg = ferric_mp2::f12_mp2::F12Config {
-                gamma: req.gamma,
-                frozen_core: mp2_config.frozen_core,
-                fit_aux: req.fit.clone(),
-                geminal: req.geminal,
-                ..Default::default()
-            };
             Some(ferric_mp2::f12_mp2::mp2_f12_correction(
                 mol,
                 basis_set,
@@ -381,7 +378,7 @@ pub(crate) fn rimp2_energies(
                 scf.mos_r(),
                 scf.eps_r(),
                 nocc,
-                &cfg,
+                cfg,
             )?)
         }
         None => None,
@@ -420,8 +417,8 @@ pub(crate) fn rimp2_energies(
         basis_set,
         auxbasis,
     );
-    let certificate = match (&f12_result, f12) {
-        (Some(r), Some(req)) => certificate
+    let certificate = match (&f12_result, &f12) {
+        (Some(r), Some((req, _))) => certificate
             .with_approximation(
                 "f12",
                 format!(
@@ -472,6 +469,20 @@ pub(crate) struct F12Request {
     pub(crate) gamma: f64,
     pub(crate) fit: Option<basis::BasisSet>,
     pub(crate) geminal: ferric_mp2::f12_mp2::Geminal,
+}
+
+impl F12Request {
+    /// The library settings, with the frozen core and memory budget of the RI-MP2 run.
+    fn config(&self, mp2: &RiMp2Config) -> ferric_mp2::f12_mp2::F12Config {
+        ferric_mp2::f12_mp2::F12Config {
+            gamma: self.gamma,
+            frozen_core: mp2.frozen_core,
+            fit_aux: self.fit.clone(),
+            geminal: self.geminal,
+            memory_budget_bytes: mp2.memory_budget_bytes,
+            ..Default::default()
+        }
+    }
 }
 
 /// The raw `f12_*` keywords of `run_rimp2`.
@@ -932,8 +943,8 @@ pub(crate) fn run_rimp2(
             || f12_geminal.is_some())
     {
         return Err(crate::errors::input_err(
-            "run_rimp2: f12_cabs / f12_gamma / f12_df_aux cannot be combined with local=: the \
-             F12 correction is formed for the canonical pair energies",
+            "run_rimp2: f12_cabs / f12_gamma / f12_df_aux / f12_geminal cannot be combined with \
+             local=: the F12 correction is formed for the canonical pair energies",
         ));
     }
     if let Some(model) = model {

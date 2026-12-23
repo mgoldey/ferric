@@ -685,6 +685,13 @@ The run prints it and logs it as `local.mask_certificate`:
 | `n_kept`, `n_near`, `n_far` | kept amplitudes, and the dropped ones split at `tau = eps` |
 | `t_s` | the certificate's own cost (s) |
 
+If the certificate does not fit in memory after the solve, the run keeps its
+energy and exits normally, with a warning on stderr. `local.mask_certificate`
+is then `null` and `local.mask_certificate_not_computed` says what was needed
+and what was free. A run whose budget is already too small for the certificate
+before the SCF is refused, and the message says if `mask_certificate = false`
+would fit.
+
 **What it bounds.** `E*` is the energy of the unmasked solve on the same
 integrals: on the in-core path, the canonical RI-MP2 correlation energy.
 The upper bound also covers the PCG solver's error. The inequalities are
