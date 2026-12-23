@@ -26,7 +26,7 @@ pub mod tile_map;
 pub use history::{LaneDot, VecHistory};
 pub use panel::{PanelStore, Rows};
 pub use panels::{Panels, Producer};
-pub use ragged::{RaggedStore, RowProducer};
+pub use ragged::{row_panels, RaggedStore, RowProducer};
 pub use residency::{
     decide_all, decide_all_with, decide_tier_dependent, memory_only_notice, move_notice, placed,
     set_storage_policy, storage_policy, Residency, StoragePolicy, StoreWant, Tier,

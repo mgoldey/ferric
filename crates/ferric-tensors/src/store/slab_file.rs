@@ -14,9 +14,10 @@
 //!   block N on a helper thread, and checks that every row arrived.
 
 use super::os::{self, Advice};
-use super::scratch;
+use super::{scratch, trace};
 use ferric_core::error::FerricError;
 use std::fs::File;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Alignment of `O_DIRECT` offsets, lengths and buffers.
 pub const DIRECT_ALIGN: usize = 4096;
@@ -38,6 +39,14 @@ pub struct SlabFile {
     rows: usize,
     len: usize,
     what: String,
+    /// Read and write calls so far, for [`trace::record_io`].
+    calls: trace::IoCalls<AtomicU64>,
+}
+
+impl Drop for SlabFile {
+    fn drop(&mut self) {
+        trace::note_io(&self.what, self.io_calls());
+    }
 }
 
 impl SlabFile {
@@ -60,7 +69,22 @@ impl SlabFile {
             rows,
             len,
             what: what.to_string(),
+            calls: trace::IoCalls::default(),
         })
+    }
+
+    /// Reads and writes this file has made, from any thread. Not counted: the
+    /// probe of a new direct handle, and IO a caller drives through
+    /// [`file`](Self::file).
+    pub fn io_calls(&self) -> trace::IoCalls {
+        trace::IoCalls {
+            reads: self.calls.reads.load(Ordering::Relaxed),
+            writes: self.calls.writes.load(Ordering::Relaxed),
+        }
+    }
+
+    fn count_read(&self) {
+        self.calls.reads.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Number of rows.
@@ -101,8 +125,10 @@ impl SlabFile {
     pub fn write_rows(&mut self, r0: usize, data: &[f64]) -> Result<(), FerricError> {
         let n = data.len().checked_div(self.len).unwrap_or(0);
         self.check_range(r0, n, data.len())?;
-        // A write invalidates what a direct handle may have seen; reopen lazily.
-        self.direct = None;
+        // A direct handle stays valid: the kernel writes back the dirty pages of
+        // the range a direct read asks for (`os::write_back`), and `&mut self`
+        // keeps reads out while this runs.
+        self.calls.writes.fetch_add(1, Ordering::Relaxed);
         os::write_all_at(
             &self.file,
             bytemuck::cast_slice(data),
@@ -112,11 +138,13 @@ impl SlabFile {
     }
 
     /// Write back the written pages and drop them from the page cache, then probe for a
-    /// direct read handle. Call once a write phase is over; reads work without it
+    /// direct read handle if there is none yet. Call once a write phase is over; reads work without it
     /// (buffered), only slower and with cache growth.
     pub fn finish_writes(&mut self) {
         self.drop_written_pages();
-        self.direct = self.open_direct();
+        if self.direct.is_none() {
+            self.direct = self.open_direct();
+        }
     }
 
     /// Write back and drop the written pages from the page cache, mid-write. A writer
@@ -154,6 +182,7 @@ impl SlabFile {
         let len = n * self.len * 8;
         let Some(direct) = self.direct.as_ref() else {
             let mut buf = vec![0.0_f64; n * self.len];
+            self.count_read();
             os::read_exact_at(
                 &self.file,
                 bytemuck::cast_slice_mut(&mut buf[..]),
@@ -193,6 +222,8 @@ impl SlabFile {
         let total = (off + len).div_ceil(DIRECT_ALIGN) * DIRECT_ALIGN - off_a;
         let elems = (total + DIRECT_ALIGN) / 8;
         if buf.len() < elems {
+            // The old buffer goes first: never two at once.
+            *buf = Vec::new();
             *buf = vec![0.0_f64; elems];
         }
         let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut buf[..]);
@@ -201,6 +232,7 @@ impl SlabFile {
         let mut done = 0usize;
         while done < need {
             // A short read is legal at the end of the file; zero progress is not.
+            self.count_read();
             let got = os::read_at(
                 direct,
                 &mut bytes[s0 + done..s0 + total],
@@ -227,6 +259,7 @@ impl SlabFile {
         let off = r0 * self.len * 8;
         let Some(direct) = self.direct.as_ref() else {
             let off = off as u64;
+            self.count_read();
             os::read_exact_at(&self.file, bytemuck::cast_slice_mut(out), off)
                 .map_err(io_err(&self.what, "read"))?;
             os::fadvise(&self.file, off, (out.len() * 8) as u64, Advice::DontNeed);
@@ -241,6 +274,34 @@ impl SlabFile {
             at += len;
         }
         Ok(())
+    }
+
+    /// Rows `[r0, r0+n)` read into `buf` in one call and lent from there, for a
+    /// caller that reads block after block through one buffer. `buf` grows to
+    /// the rows and at most three [`DIRECT_ALIGN`]s, and is the only copy.
+    pub fn read_into<'b>(
+        &self,
+        r0: usize,
+        n: usize,
+        buf: &'b mut Vec<f64>,
+    ) -> Result<&'b mut [f64], FerricError> {
+        let elems = n * self.len;
+        self.check_range(r0, n, elems)?;
+        if elems == 0 {
+            return Ok(&mut []);
+        }
+        let start = match self.direct.as_ref() {
+            Some(direct) => self.read_direct(direct, (r0 * self.len * 8, elems * 8), buf)?,
+            None => {
+                if buf.len() < elems {
+                    *buf = Vec::new();
+                    *buf = vec![0.0_f64; elems];
+                }
+                self.read_rows(r0, &mut buf[..elems])?;
+                0
+            }
+        };
+        Ok(&mut buf[start..start + elems])
     }
 
     /// Stream every row in blocks of `step` rows with read-ahead: `f(r0, rows)`.
@@ -406,6 +467,41 @@ mod tests {
                 assert_eq!(last.rows(), want, "round {round}, file {k}");
             }
         }
+    }
+
+    /// A panel is read, changed and written back while the panels before it are
+    /// still dirty in the page cache; the reads go through the direct handle the
+    /// first `finish_writes` opened. One read and one write per panel.
+    #[test]
+    fn panels_updated_in_place_read_back_what_was_written() {
+        let (rows, len, step) = (40, 97, 7); // panels end inside a 4096-byte page
+        let mut f = SlabFile::create(rows, len, "test slab").unwrap();
+        f.write_rows(0, &filled(rows, len)).unwrap();
+        f.finish_writes();
+        let before = f.io_calls();
+        let mut buf = Vec::new();
+        for _ in 0..3 {
+            for r0 in (0..rows).step_by(step) {
+                let n = step.min(rows - r0);
+                let panel = f.read_into(r0, n, &mut buf).unwrap();
+                panel.iter_mut().for_each(|x| *x += 1.0);
+                let panel = panel.to_vec();
+                f.write_rows(r0, &panel).unwrap();
+            }
+        }
+        let after = f.io_calls();
+        let sweeps = 3 * rows.div_ceil(step) as u64;
+        assert_eq!(after.reads - before.reads, sweeps);
+        assert_eq!(after.writes - before.writes, sweeps);
+        let mut out = vec![0.0; rows * len];
+        f.read_rows(0, &mut out).unwrap();
+        let want: Vec<f64> = filled(rows, len)
+            .iter()
+            .map(|x| x + 1.0 + 1.0 + 1.0)
+            .collect();
+        assert_eq!(out, want);
+        assert!(f.read_into(rows, 1, &mut buf).is_err());
+        assert!(f.read_into(rows, 0, &mut buf).unwrap().is_empty());
     }
 
     /// Pages of `file` in the page cache, and its pages in all.

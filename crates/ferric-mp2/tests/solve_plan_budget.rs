@@ -28,7 +28,7 @@ use ferric_mp2::ragged::{
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
-use ferric_tensors::store::{StoragePolicy, Tier};
+use ferric_tensors::store::{trace::record_io, StoragePolicy, Tier};
 
 /// Counts the live heap bytes allocated BY THE CURRENT THREAD. The plan is
 /// built on rayon, so [`build_counted`] builds it on a one-thread pool and reads
@@ -529,7 +529,14 @@ fn the_pcg_vectors_charge_covers_the_heap_and_disk_keeps_the_bits() {
         })
     };
     let (held, high) = run(Tier::Memory);
-    let (moved, low) = run(Tier::Disk);
+    let ((moved, low), files) = record_io(|| run(Tier::Disk));
+    // At most eight panels (each two hold over a quarter of the vector), and
+    // per iteration four reads and three writes of each: hundreds of calls, not
+    // one per pair block.
+    let calls = files.iter().map(|f| f.calls.reads + f.calls.writes);
+    let (calls, most) = (calls.sum::<u64>(), 8 * (7 * moved.iterations as u64 + 3));
+    assert!(calls > 0 && calls <= most, "{calls} IO calls over {most}");
+    assert!(rg.pairs.len() > 8, "the test system has too few pairs");
     assert!(held.converged && held.iterations > 3);
     assert_eq!(held.iterations, moved.iterations);
     assert_eq!(held.relres.to_bits(), moved.relres.to_bits());

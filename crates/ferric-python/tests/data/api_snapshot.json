@@ -6088,6 +6088,9 @@
       }
      ]
     },
+    "io_calls": {
+     "kind": "attribute"
+    },
     "n_rows": {
      "kind": "attribute"
     },
@@ -6126,6 +6129,19 @@
       {
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "r"
+      }
+     ]
+    },
+    "row_panels": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "lens"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "max_elems"
       }
      ]
     },
@@ -6175,6 +6191,27 @@
       {
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "row"
+      }
+     ]
+    },
+    "write_rows": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "r0"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "n"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "rows"
       }
      ]
     }
