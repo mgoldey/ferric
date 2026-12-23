@@ -187,9 +187,11 @@ fn build(c: &Case, xc: Option<&str>) -> Built {
         &mut acc,
     )
     .unwrap();
-    let grid = def
-        .as_ref()
-        .map(|d| fxc_grid(&c.mol, &c.obs, d, &cfg).unwrap());
+    let grid = def.as_ref().map(|d| {
+        let mut g = fxc_grid(&c.mol, &c.obs, d, &cfg).unwrap();
+        commit_fxc_grid(&mut g).unwrap();
+        g
+    });
     Built {
         sp,
         ri,

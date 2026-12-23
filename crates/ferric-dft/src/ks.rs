@@ -1765,6 +1765,7 @@ pub struct FxcResponseGrid {
     grid: Vec<GridPoint>,
     screened: ScreenedGrid,
     _charge: Reservation,
+    pending: Option<PendingStorage>,
 }
 
 impl FxcResponseGrid {
@@ -1785,6 +1786,37 @@ impl FxcResponseGrid {
         memory_budget_bytes: Option<usize>,
         batch: XcBatchConfig,
     ) -> Result<Self, KsXcError> {
+        Self::build(mol, bs, xc_pol, main, memory_budget_bytes, batch, false)
+    }
+
+    /// [`Self::new`] with the AO storage left undecided and nothing charged,
+    /// for a run that plans it beside its other tensors first
+    /// ([`Self::least_storage_bytes`], [`Self::polarized_bytes`]):
+    /// [`Self::commit_storage`] must follow before [`Self::polarized`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::new`] but the storage refusal.
+    pub fn new_deferred(
+        mol: &Molecule,
+        bs: &BasisSet,
+        xc_pol: &XcDef,
+        main: &AtomicGridConfig,
+        memory_budget_bytes: Option<usize>,
+        batch: XcBatchConfig,
+    ) -> Result<Self, KsXcError> {
+        Self::build(mol, bs, xc_pol, main, memory_budget_bytes, batch, true)
+    }
+
+    fn build(
+        mol: &Molecule,
+        bs: &BasisSet,
+        xc_pol: &XcDef,
+        main: &AtomicGridConfig,
+        memory_budget_bytes: Option<usize>,
+        batch: XcBatchConfig,
+        defer: bool,
+    ) -> Result<Self, KsXcError> {
         if xc_pol.vv10.is_some() {
             return Err(KsXcError::BatchConfig(
                 "the screened f_xc response grid has no VV10 (NLC) kernel".to_string(),
@@ -1799,13 +1831,41 @@ impl FxcResponseGrid {
             memory_budget_bytes,
             true,
             (&batch, &ParallelContext::for_rank(0, 1)),
-            false,
+            defer,
         )?;
         Ok(Self {
             grid: b.grid,
             screened: b.screened,
             _charge: b.charge,
+            pending: b.pending,
         })
+    }
+
+    /// Bytes of the least AO storage, the working set of recomputed blocks, at
+    /// a nominal 8 threads: a plan that reads it does not follow the pool.
+    pub fn least_storage_bytes(&self) -> usize {
+        const NOMINAL_WORKERS: usize = 8;
+        self.screened.transient_bytes_at(true, NOMINAL_WORKERS)
+    }
+
+    /// Bytes the kernel data of [`Self::polarized`] is charged for.
+    pub fn polarized_bytes(&self) -> usize {
+        crate::xc_batch::polarized_fxc_bytes(self.grid.len())
+    }
+
+    /// Decide and charge the AO storage of a [`Self::new_deferred`] grid.
+    ///
+    /// # Errors
+    ///
+    /// A storage refusal, or a failed AO evaluation.
+    pub fn commit_storage(&mut self) -> Result<XcCommit, String> {
+        commit_pending(
+            &mut self.pending,
+            &mut self.screened,
+            &self.grid,
+            None,
+            &mut self._charge,
+        )
     }
 
     /// The polarized f_xc response at `(d_a, d_b)`, as
@@ -1815,12 +1875,17 @@ impl FxcResponseGrid {
     ///
     /// The kernel data's memory charge, or a functional without a second
     /// derivative.
+    ///
+    /// # Panics
+    ///
+    /// On a deferred grid whose storage was never committed.
     pub fn polarized(
         &self,
         xc_pol: &XcDef,
         (d_a, d_b): (&Array2<f64>, &Array2<f64>),
         no_pool_budget: &dyn Fn() -> usize,
     ) -> Result<ScreenedFxc<'_>, String> {
+        assert_committed(self.pending.as_ref());
         ScreenedFxc::polarized(
             &self.screened,
             &self.grid,
