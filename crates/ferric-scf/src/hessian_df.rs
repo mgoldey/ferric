@@ -144,7 +144,9 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::shell_pairs::Triangle;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex::coulomb_metric_2c;
-use ndarray::{s, Array1, Array2};
+use ferric_tensors::grid::Grid;
+use ndarray::linalg::general_mat_mul;
+use ndarray::{s, Array1, Array2, ArrayView2};
 use ndarray_linalg::cholesky::{CholeskyFactorized, FactorizeC, SolveC};
 use ndarray_linalg::{Inverse, UPLO};
 use rayon::prelude::*;
@@ -675,9 +677,16 @@ fn solve_rows(fit: &Fit, z: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
     Ok(y)
 }
 
+/// Auxiliary functions per GEMM of [`aux_weighted_ao`].
+const AUX_SUM_BLOCK: usize = 64;
+
 /// `Σ_P y[x, P] (P|μν)` as a `3N × nbf²` matrix: the `DfJ` contraction with
 /// every row of `y` in place of `c`. With `f32` the integrals are rounded to
 /// nearest f32 first (the SCF's f32 RI-J tensor), the product stays f64.
+///
+/// Summed in blocks of [`AUX_SUM_BLOCK`] functions counted from zero. The
+/// source's blocks follow the memory budget; one that cuts a block of the sum is
+/// gathered with its neighbours in a buffer of one block.
 fn aux_weighted_ao(
     source: &mut ThreeIndexSource,
     y: &Array2<f64>,
@@ -685,17 +694,41 @@ fn aux_weighted_ao(
     f32: bool,
 ) -> Result<Array2<f64>, FerricError> {
     let mut out = Array2::<f64>::zeros((y.nrows(), nbf * nbf));
+    let grid = Grid::new(y.ncols(), AUX_SUM_BLOCK);
+    let mut held = Array2::<f64>::zeros((0, nbf * nbf));
+    let mut _charge = None;
+    let mut add = |lo: usize, hi: usize, rows: ArrayView2<'_, f64>| {
+        general_mat_mul(1.0, &y.slice(s![.., lo..hi]), &rows, 1.0, &mut out)
+    };
     source.for_each_block(|blk| {
         let b = blk.data.shape()[0];
         let flat = blk
             .data
             .to_shape((b, nbf * nbf))
             .map_err(|e| FerricError::General(format!("3c block reshape: {e}")))?;
-        if f32 {
-            let rounded = flat.mapv(|v| f64::from(v as f32));
-            out += &y.slice(s![.., blk.p0..blk.p0 + b]).dot(&rounded);
-        } else {
-            out += &y.slice(s![.., blk.p0..blk.p0 + b]).dot(&flat);
+        for (lo, hi) in grid.within(blk.p0, blk.p0 + b) {
+            let rows = flat.slice(s![lo - blk.p0..hi - blk.p0, ..]);
+            if !f32 && grid.is_whole(lo, hi) {
+                add(lo, hi, rows);
+                continue;
+            }
+            if held.nrows() == 0 {
+                _charge = ferric_core::memory::pool::try_reserve_global(
+                    "RI-J Hessian: one block of (P|mn)",
+                    grid.widest() * nbf * nbf * 8,
+                );
+                held = Array2::zeros((grid.widest(), nbf * nbf));
+            }
+            let (c0, c1) = grid.cover(lo, hi);
+            let mut part = held.slice_mut(s![lo - c0..hi - c0, ..]);
+            if f32 {
+                part.zip_mut_with(&rows, |h, &v| *h = f64::from(v as f32));
+            } else {
+                part.assign(&rows);
+            }
+            if hi == c1 {
+                add(c0, c1, held.slice(s![..c1 - c0, ..]));
+            }
         }
         Ok(())
     })?;
@@ -871,6 +904,35 @@ mod tests {
     /// the long-range erf metric of water / def2-universal-jkfit, which drops
     /// modes. Catches: a probe with another cut rule or on another matrix, and
     /// a miscounted refusal.
+    /// `Σ_P y_xP (P|μν)` has the same bits from an in-core tensor and from one
+    /// streamed in blocks of a few rows, f64 and rounded to f32.
+    #[test]
+    fn aux_weighted_ao_does_not_depend_on_the_source_blocks() {
+        let xyz = "3\nwater\nO 0 0 0.117790\nH 0 0.755453 -0.471161\nH 0 -0.755453 -0.471161\n";
+        let mol = Molecule::parse_xyz(xyz, 0, 1).unwrap();
+        let prep = |name: &str| PreparedBasis::new(&mol, &basis::bundled(name).unwrap()).unwrap();
+        let (obs, dfbs) = (prep("cc-pvdz"), prep("def2-universal-jkfit"));
+        let (nbf, naux) = (obs.nbasis(), dfbs.nbasis());
+        assert!(naux > AUX_SUM_BLOCK + 7);
+        let y = Array2::from_shape_fn((9, naux), |(x, p)| ((x * 31 + p * 17) as f64 * 0.37).sin());
+        let row = nbf * nbf * 8;
+        for f32 in [false, true] {
+            let mut widths = Vec::new();
+            let mut bits = |budget: usize| -> Vec<u64> {
+                let mut src =
+                    ThreeIndexSource::build(Operator::coulomb(), &obs, &dfbs, budget).unwrap();
+                widths.push(src.block_naux());
+                let out = aux_weighted_ao(&mut src, &y, nbf, f32).unwrap();
+                out.iter().map(|x| x.to_bits()).collect()
+            };
+            let want = bits(1 << 30);
+            for rows in [7, 29] {
+                assert!(bits(2 * rows * row) == want, "{rows} rows, f32 {f32}");
+            }
+            assert!(widths[1] < AUX_SUM_BLOCK, "not cut: {widths:?}");
+        }
+    }
+
     #[test]
     fn the_rik_probe_drops_the_modes_dfk_drops() {
         let xyz = "3\nwater\nO 0 0 0.117790\nH 0 0.755453 -0.471161\nH 0 -0.755453 -0.471161\n";

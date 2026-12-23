@@ -515,20 +515,13 @@ pub(crate) fn screened_elements(
         .expect("one state in, one out")
 }
 
-/// States per batch of [`screened_elements_rows`]: the most whose gathered
-/// `V` and product `W̃_k·V` (`2·m_modes·n_act` doubles each) fit a quarter
-/// of the memory budget, from the shape and the budget alone. The width only
-/// splits GEMM columns, never the length of a sum.
-pub(crate) fn screened_batch_states(m_modes: usize, n_act: usize, n_states: usize) -> usize {
-    let budget = ferric_core::memory::resolve_budget_bytes(None);
-    ferric_core::memory::plan::WidthRule::up_to(n_states.max(1)).width_within(
-        budget / 4,
-        2usize
-            .saturating_mul(m_modes)
-            .saturating_mul(n_act)
-            .saturating_mul(8)
-            .max(1),
-    )
+/// States per batch of [`screened_elements_rows`]: as many as give 16 column
+/// blocks of the GEMM (at least one state). A function of the shape alone, so the
+/// GEMMs are the same at any memory budget; the gathered `V` and the product
+/// hold `2·m_modes·max(2048, n_act)` doubles, up to a factor of two.
+pub(crate) fn screened_batch_states(n_act: usize, n_states: usize) -> usize {
+    use ferric_core::linalg::PAR_GEMM_COL_BLOCK;
+    ferric_tensors::grid::Grid::of_items(n_states, n_act, 16 * PAR_GEMM_COL_BLOCK).block()
 }
 
 /// `screened_elements` for the `m_proj` rows `rows` at once, one
@@ -547,7 +540,7 @@ pub(crate) fn screened_batch_states(m_modes: usize, n_act: usize, n_states: usiz
 /// one are both within the a-priori `γ_{2m}` rounding bound of the exact
 /// sum (`screened_rows_match_a_compensated_reference`); the last bit can
 /// differ between them, as the BLAS kernel may change with N. The batch is
-/// fixed by the shape and the budget, and the GEMM's fixed column blocks
+/// fixed by the shape, and the GEMM's fixed column blocks
 /// make it independent of the thread count.
 ///
 /// Cost: `2·n_quad·m_modes²·n_rows·n_act` FLOPs (unchanged), memory
@@ -559,7 +552,7 @@ pub fn screened_elements_rows(
 ) -> Vec<Array2<f64>> {
     let (m_modes, n_act) = (m_proj.shape()[0], m_proj.shape()[2]);
     let n_quad = w_tilde.len();
-    let batch = screened_batch_states(m_modes, n_act, rows.len());
+    let batch = screened_batch_states(n_act, rows.len());
     let mut out = Vec::with_capacity(rows.len());
     for chunk in rows.chunks(batch.max(1)) {
         let ncols = chunk.len() * n_act;

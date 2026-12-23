@@ -16,6 +16,7 @@ ferric-rpa = { path = "../ferric-rpa" }
 ferric-quadrature = { path = "../ferric-quadrature" }
 ferric-dft = { path = "../ferric-dft" }
 ferric-pcm = { path = "../ferric-pcm" }
+ferric-tensors = { path = "../ferric-tensors" }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
 num-complex = "0.4"
