@@ -1187,6 +1187,7 @@ pub fn attach_for_scf(
             route.build_seconds
         );
     }
+    warn_keys_idle_on_store(config);
     if let Some(log) = crate::runlog::log() {
         log.note(
             "eri_store",
@@ -1203,6 +1204,40 @@ pub fn attach_for_scf(
         );
     }
     Ok(Some(store))
+}
+
+/// Say, once per process and set of keys, that `jk_digest` or
+/// `gc_kernel = "auto"` set in `config` does nothing for J/K served from the
+/// store: both act on direct builds only. The run log gets a `warning` note.
+fn warn_keys_idle_on_store(config: &RhfConfig) {
+    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let digest = config
+        .jk_digest
+        .map(|d| format!("[scf] jk_digest = \"{}\"", d.as_str()));
+    let kernel = (config.gc_kernel == Some(crate::direct_jk::GcKernel::Auto))
+        .then(|| "[scf] gc_kernel = \"auto\"".to_string());
+    let keys: Vec<String> = digest.into_iter().chain(kernel).collect();
+    if keys.is_empty() {
+        return;
+    }
+    let keys = keys.join(" and ");
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.contains(&keys) {
+        return;
+    }
+    let text = format!(
+        "{keys} has no effect on this SCF: J and K come from the in-core ERI store, and the key \
+         acts on direct four-centre builds only ([scf] eri = \"direct\", or eri = \"auto\" when \
+         the store exceeds 1/{AUTO_BUDGET_DIVISOR} of the memory budget)"
+    );
+    eprintln!("warning: {text}");
+    if let Some(log) = crate::runlog::log() {
+        log.note(
+            "warning",
+            serde_json::json!({"kind": "key_idle_on_eri_store", "text": text}),
+        );
+    }
+    said.push(keys);
 }
 
 /// The fraction of the four-index integrals `(ab|cd)` (over all ordered
