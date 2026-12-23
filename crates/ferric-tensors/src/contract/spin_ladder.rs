@@ -210,6 +210,8 @@ pub fn spin_ladder(
         let c = ArrayView2::from_shape((n, width), &*w).map_err(err)?;
         let z = &mut z[..n * nij];
         z.fill(0.0);
+        // The overlap of each block of virtual pairs.
+        let mut parts = vec![0.0; n.div_ceil(grid.block())];
         t.for_each_panel(|ij0, tp| {
             let ij1 = ij0 + tp.nrows();
             // One GEMM per block of virtual pairs and block of occupied pairs.
@@ -227,19 +229,27 @@ pub fn spin_ladder(
                 }
                 Ok::<(), FerricError>(())
             })?;
-            if let LadderOut::Overlap(sum) = &mut out {
+            if let LadderOut::Overlap(_) = &out {
                 let zv = ArrayView2::from_shape((n, nij), &*z).map_err(err)?;
                 // In the summation blocks of `panels`, so whole-block panels
-                // of any width give the same bits.
+                // of any width give the same bits; and per block of virtual
+                // pairs, so the width of the `W` panel moves none either.
                 for (lo, hi) in sum_blocks(GEMM_K_BLOCK, ij0, ij1) {
                     let rows = tp.slice(s![lo - ij0..hi - ij0, ..]);
-                    **sum += tile_overlap(pair, p0, zv.slice(s![.., lo..hi]), rows);
+                    let z = zv.slice(s![.., lo..hi]);
+                    let tiles = z.axis_chunks_iter(Axis(0), grid.block());
+                    for (k, (z, part)) in tiles.zip(&mut parts).enumerate() {
+                        *part += tile_overlap(pair, p0 + k * grid.block(), z, rows);
+                    }
                 }
             }
             Ok(())
         })?;
         match &mut out {
-            LadderOut::Overlap(_) => Ok(()),
+            LadderOut::Overlap(sum) => {
+                parts.iter().for_each(|x| **sum += x);
+                Ok(())
+            }
             LadderOut::Rows(f) => f(p0, ArrayView2::from_shape((n, nij), &*z).map_err(err)?),
         }
     })
@@ -883,6 +893,54 @@ mod tests {
                 assert_eq!(got.1, whole.1, "{pair:?}, {panel}: overlap");
             }
             assert_ne!(at(64).1, whole.1, "vacuous: {pair:?}, the cut moves no bit");
+        }
+    }
+
+    /// The overlap has the same bits at every width of the `W` panel, with
+    /// more than two blocks of virtual pairs and of occupied pairs. Fails when
+    /// it is added up once per `W` panel.
+    #[test]
+    fn w_panels_of_any_width_give_the_same_overlap() {
+        let pairs = [
+            SpinPair::Same { no: 18, nv: 25 },
+            SpinPair::Mixed {
+                no: [13, 12],
+                nv: [17, 18],
+            },
+        ];
+        for pair in pairs {
+            let block = pair_grid(pair.cols()).block();
+            assert!(pair.cols() > 2 * block && pair.rows() > GEMM_K_BLOCK);
+            let (same, _, nv) = spaces(pair);
+            let (b1, b2) = (factor(1, nv[0]), factor(if same { 1 } else { 900 }, nv[1]));
+            let t = (0..pair.len()).map(|x| f(5 + 97 * x)).collect();
+            let ts = PanelStore::from_vec(pair.rows(), pair.cols(), 1000, "test T", t).unwrap();
+            let at = |rows: usize| {
+                let (mut p1, mut p2) = (
+                    panels(&b1, Tier::Memory, NAUX),
+                    panels(&b2, Tier::Memory, NAUX),
+                );
+                let vv = if same {
+                    VvSource::Same(&mut p1)
+                } else {
+                    VvSource::Mixed {
+                        outer: &mut p2,
+                        inner: &mut p1,
+                    }
+                };
+                let mut e = 0.0;
+                spin_ladder(vv, pair, &ts, rows, LadderOut::Overlap(&mut e)).unwrap();
+                e
+            };
+            let whole = at(pair.cols());
+            assert!(whole.abs() > 1e-6, "vacuous");
+            for rows in [1, 2 * block, 2 * block + 5] {
+                assert_eq!(
+                    at(rows).to_bits(),
+                    whole.to_bits(),
+                    "{pair:?}, {rows} pairs"
+                );
+            }
         }
     }
 
