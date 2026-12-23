@@ -456,7 +456,10 @@ fn measure_io(sample: &[f64], pair: usize, band: usize, max_bytes: usize) -> Opt
         file.write_rows(written, &sample[..n * pair]).ok()?;
         written += n;
     }
-    file.file().sync_data().ok()?;
+    // What a spill itself waits for (`SlabFile::finish_writes`): the data
+    // pages, with no journal commit or drive flush. The rate may pick another
+    // route than a durable write would; the routes give the same bits.
+    ferric_tensors::store::os::write_back(file.file()).ok()?;
     let write_s = t.elapsed().as_secs_f64().max(1e-9);
     // Cold read: drop the written pages and open the direct handle first.
     file.finish_writes();

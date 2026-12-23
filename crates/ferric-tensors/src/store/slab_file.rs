@@ -4,7 +4,7 @@
 //! aligned direct read, the page-cache hints and the read-ahead pipeline are the
 //! 3-index spill's, moved here so every file-backed tensor shares them:
 //!
-//! * Writes are positional; [`SlabFile::finish_writes`] flushes and drops the
+//! * Writes are positional; [`SlabFile::finish_writes`] writes back and drops the
 //!   written pages from the page cache, which is charged to the cgroup — an
 //!   unbounded spill cache OOM-kills a job whose heap is within budget.
 //! * Reads use a second `O_DIRECT` handle when the filesystem allows it (measured
@@ -111,7 +111,7 @@ impl SlabFile {
         .map_err(io_err(&self.what, "write"))
     }
 
-    /// Flush written pages and drop them from the page cache, then probe for a
+    /// Write back the written pages and drop them from the page cache, then probe for a
     /// direct read handle. Call once a write phase is over; reads work without it
     /// (buffered), only slower and with cache growth.
     pub fn finish_writes(&mut self) {
@@ -119,12 +119,13 @@ impl SlabFile {
         self.direct = self.open_direct();
     }
 
-    /// Flush and drop the written pages from the page cache, mid-write. A writer
+    /// Write back and drop the written pages from the page cache, mid-write. A writer
     /// of a larger-than-budget file calls this after each block so the
     /// cgroup-charged cache never holds the whole file.
     pub fn drop_written_pages(&self) {
-        // DONTNEED drops only clean pages, so flush first. Advisory throughout.
-        let _ = self.file.sync_data();
+        // DONTNEED drops only clean pages, so write them back first. Advisory
+        // throughout: no journal commit, the file is unlinked scratch.
+        let _ = os::write_back(&self.file);
         os::fadvise(&self.file, 0, 0, Advice::DontNeed);
     }
 
@@ -374,6 +375,90 @@ mod tests {
         })
         .unwrap();
         assert_eq!(seen, vec![0, 8, 16, 24, 32]);
+    }
+
+    /// Many small files, each written, read back and written again, as the
+    /// ragged PCG does with its vectors. `finish_writes` waits for no journal
+    /// commit, so this is where a direct read that missed the page cache's data
+    /// would return zeros or the round before.
+    #[test]
+    fn small_rewritten_files_read_back_what_was_written_last() {
+        let (rows, len) = (5, 97);
+        let mut files: Vec<SlabFile> = (0..64)
+            .map(|_| SlabFile::create(rows, len, "test slab").unwrap())
+            .collect();
+        let value = |round: usize, k: usize, x: usize| (round * 1_000_000 + k * 1000 + x) as f64;
+        for round in 1..=4 {
+            for (k, f) in files.iter_mut().enumerate() {
+                let data: Vec<f64> = (0..rows * len).map(|x| value(round, k, x)).collect();
+                f.write_rows(0, &data).unwrap();
+                f.finish_writes();
+                let mut out = vec![0.0; rows * len];
+                f.read_rows(0, &mut out).unwrap();
+                assert_eq!(out, data, "round {round}, file {k}");
+            }
+            // Again once every file is written.
+            for (k, f) in files.iter().enumerate() {
+                let last = f.read_block(rows - 1, 1).unwrap();
+                let want: Vec<f64> = ((rows - 1) * len..rows * len)
+                    .map(|x| value(round, k, x))
+                    .collect();
+                assert_eq!(last.rows(), want, "round {round}, file {k}");
+            }
+        }
+    }
+
+    /// Pages of `file` in the page cache, and its pages in all.
+    #[cfg(target_os = "linux")]
+    fn cached_pages(file: &File) -> (usize, usize) {
+        use std::os::unix::io::AsRawFd;
+        let bytes = file.metadata().unwrap().len() as usize;
+        // SAFETY: a read-only shared mapping of the whole file, never read
+        // through; `seen` has one byte per page, which is what mincore writes.
+        unsafe {
+            let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
+            let mut seen = vec![0u8; bytes.div_ceil(page)];
+            let map = libc::mmap(
+                std::ptr::null_mut(),
+                bytes,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            );
+            assert_ne!(map, libc::MAP_FAILED);
+            assert_eq!(libc::mincore(map, bytes, seen.as_mut_ptr()), 0);
+            libc::munmap(map, bytes);
+            (seen.iter().filter(|&&p| p & 1 == 1).count(), seen.len())
+        }
+    }
+
+    /// The page cache is charged to the cgroup, so a file larger than the
+    /// budget must leave it as it is written. Fails without the write-back in
+    /// `drop_written_pages`: dirty pages cannot be dropped.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn written_pages_leave_the_page_cache_block_by_block() {
+        let (blocks, rows, len) = (4, 8, 1 << 17); // 8 MiB per block
+        let mut f = SlabFile::create(blocks * rows, len, "test slab").unwrap();
+        if f.open_direct().is_none() {
+            eprintln!("skipped: this scratch directory lives in the page cache (tmpfs)");
+            return;
+        }
+        let data = filled(rows, len);
+        for b in 0..blocks {
+            f.write_rows(b * rows, &data).unwrap();
+            let (held, all) = cached_pages(f.file());
+            assert!(held >= all / blocks / 2, "vacuous: {held} of {all} pages");
+            f.drop_written_pages();
+            let (held, _) = cached_pages(f.file());
+            assert!(
+                held <= all / blocks / 10,
+                "block {b}: {held} of {all} pages"
+            );
+        }
+        let last = f.read_block((blocks - 1) * rows, rows).unwrap();
+        assert_eq!(last.rows(), data);
     }
 
     #[test]
