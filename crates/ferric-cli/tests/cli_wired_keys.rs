@@ -1490,7 +1490,7 @@ fn omega_ri_pdep_rpa_shift_matches_the_library() {
                 1,
                 "cc-pvdz",
                 "pdep-rpa",
-                &format!("{TIGHT}{OMEGA_RI}"),
+                &format!("{TIGHT}{}", OMEGA_RI.replace("[mp2]", "[rpa]")),
             ),
         ),
         "RPA correlation",
