@@ -1,5 +1,5 @@
 //! The numerical choices of a run: which route, storage precision, subspace
-//! or width each site took from its [`numeric_budget`](crate::memory::numeric_budget),
+//! or width each site took from its `numeric_budget`,
 //! and which of them live memory forced it to change.
 //!
 //! A choice made from the numeric budget repeats on any machine; one that live
