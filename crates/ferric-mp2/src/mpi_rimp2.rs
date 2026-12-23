@@ -192,6 +192,8 @@ pub struct MpiMp2Result {
     pub precision: ferric_core::gpu::provenance::PrecisionRecord,
     /// Whether the stage ran distributed (`false`: one rank, the serial path).
     pub distributed: bool,
+    /// The memory budget in bytes each rank planned with, the same on every rank.
+    pub budget_bytes: usize,
     /// Aux shells `[s0, s1)` whose `(P|μν)` this rank filled and transformed.
     pub aux_shells: (usize, usize),
     /// The aux functions `[p0, p1)` of those shells.
@@ -396,7 +398,8 @@ pub fn run_mpi_ri_mp2(
     // `reference` is the one the correlation was computed from (the shared
     // copy under a reducing world), so its energy is the total's.
     let serial_result = |sc: crate::rimp2::SpinComponents,
-                         reference: &ScfResult|
+                         reference: &ScfResult,
+                         budget_bytes: usize|
      -> Result<MpiMp2Result, FerricError> {
         let nocc = crate::rimp2::active_occ(mol.nelec() as usize / 2, config.frozen_core)?;
         Ok(MpiMp2Result {
@@ -406,6 +409,7 @@ pub fn run_mpi_ri_mp2(
             total_energy: reference.energy + sc.e_total,
             precision: ferric_core::gpu::provenance::PrecisionRecord::default(),
             distributed: false,
+            budget_bytes,
             aux_shells: (0, dfbs.nshells()),
             aux_rows: (0, dfbs.nbasis()),
             occ_rows: (0, nocc),
@@ -414,7 +418,7 @@ pub fn run_mpi_ri_mp2(
     };
     let mut res = if ctx.reduces() {
         let rhf = share_reference(ctx, rhf);
-        // `Serial`: some rank's panels do not fit its share but the serial
+        // `Serial`: some rank's panels do not fit its budget but the serial
         // stage fits the budget, so every rank runs the serial stage (the
         // replicated pre-distribution behaviour) within the AGREED budget,
         // which moves no bit: every rank gets the same energy.
@@ -432,13 +436,13 @@ pub fn run_mpi_ri_mp2(
                         fit: &RiFit::Coulomb,
                     };
                     let sc = crate::rimp2::ri_mp2_energy_within(inputs, budget)?;
-                    serial_result(sc, &rhf)
+                    serial_result(sc, &rhf, budget)
                 }
             }
         })??
     } else {
         let sc = ri_mp2_energy_fitted(mol, obs, dfbs, op, rhf, config, &RiFit::Coulomb)?;
-        serial_result(sc, rhf)?
+        serial_result(sc, rhf, eri3_budget_bytes(config.memory_budget_bytes))?
     };
     res.precision = probe.finish(ferric_core::gpu::provenance::RIMP2_KERNELS);
     Ok(res)
@@ -446,7 +450,7 @@ pub fn run_mpi_ri_mp2(
 
 /// Memory figures of the distributed stage for this world (collective):
 /// `(smallest, serial)` where `smallest` is the smallest memory budget at
-/// which every rank's MO-side panels fit its node share (below it the stage
+/// which every rank's MO-side panels fit (a budget is per rank; below it the stage
 /// falls back to the replicated serial one) and `serial` is what the serial
 /// stage's own budget check asks for (below it the stage is refused). Both
 /// in bytes, for one worker per rank: neither reads the thread count.
@@ -464,12 +468,10 @@ pub fn mpi_ri_mp2_memory_figures(
     let shape = (dfbs.nbasis(), nocc, nbas - nocc_total);
     let mine = world_peaks(dfbs, shape, ctx.size)?[ctx.rank];
     let serial = crate::rimp2::mo_side_need(shape.0, shape.1, shape.2, false).0;
-    let local = ferric_core::parallel::local_ranks_per_node().max(1);
     let (full, _) = ctx.all_reduce_extremes(mine.full as f64);
     let (ring, _) = ctx.all_reduce_extremes(mine.ring as f64);
     let (serial, _) = ctx.all_reduce_extremes(serial as f64);
-    let smallest = (full.min(ring) as usize).saturating_mul(local);
-    Ok((smallest, serial as usize))
+    Ok((full.min(ring) as usize, serial as usize))
 }
 
 // See `distributed_runs`.
@@ -931,8 +933,9 @@ fn dressing_columns_all(
 }
 
 /// The budget every rank plans with: the SMALLEST rank's resolved budget
-/// (an automatic one is a fraction of each node's memory), so every rank makes
-/// the same route decision.
+/// (an automatic one is this rank's share of its node's memory), so every rank
+/// makes the same route decision. It is per rank already: the ranks of a node are
+/// divided out once, in `ferric_core::memory::resolve_budget`, never again here.
 /// Collective.
 fn agreed_budget(ctx: &ParallelContext, config: &RiMp2Config) -> usize {
     let mine = match RANK_BUDGET_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -953,7 +956,7 @@ enum Route {
 }
 
 /// The distributed stage, or [`Route::Serial`] when every rank agreed to run
-/// the serial stage instead (some rank's panels are over its share of the
+/// the serial stage instead (some rank's panels are over the per-rank
 /// budget, the serial stage's are not). Nothing is allocated before that
 /// decision. The serial stage's own refusal is returned on every rank.
 fn distributed(
@@ -975,9 +978,8 @@ fn distributed(
     let naux = dfbs.nbasis();
     let width = nocc * nvir;
 
-    // The AO band and the MO panels are budgeted per node-local rank (every rank of the node holds its own).
+    // Per rank: this rank's AO band and MO panels may fill it.
     let budget_bytes = agreed_budget(ctx, config);
-    let band_budget = budget_bytes / ferric_core::parallel::local_ranks_per_node().max(1);
     let bands = aux_shell_bands(dfbs, size);
     let (aux_shells, aux_rows) = bands[rank];
     let row_bands: Vec<(usize, usize)> = bands.iter().map(|b| b.1).collect();
@@ -986,16 +988,16 @@ fn distributed(
     let dcols = dressing_columns_all(&owners, nvir, width);
 
     // The panels' plan, agreed before any of them exists. The ring runs when
-    // some rank's full tail would pass its share (or a test forces it).
+    // some rank's full tail would pass the budget (or a test forces it).
     let peaks = rank_peaks((naux, nocc, nvir), &row_bands, (&dcols, &owners), rank)?;
     let forced = FORCE_TAIL_RING.load(std::sync::atomic::Ordering::Relaxed);
     let by_ring = !ctx.all_true(
-        !forced && peaks.full <= band_budget,
+        !forced && peaks.full <= budget_bytes,
         "RI-MP2: the full-band fit",
     );
     let need = if by_ring { peaks.ring } else { peaks.full };
     let (most, _) = ctx.all_reduce_extremes(need as f64);
-    if !ctx.all_true(need <= band_budget, "RI-MP2: the ring fit") {
+    if !ctx.all_true(need <= budget_bytes, "RI-MP2: the ring fit") {
         // The serial stage's own check, with the largest need of any rank, so
         // every rank returns the same verdict (and message).
         let (serial, workers) = crate::rimp2::mo_side_need(naux, nocc, nvir, false);
@@ -1010,10 +1012,9 @@ fn distributed(
         )?;
         if ctx.is_root() {
             eprintln!(
-                "distributed RI-MP2: a rank's MO-side panels need {} bytes, over its share of \
-                 {band_budget} bytes; the serial stage needs {} bytes of the {budget_bytes}-byte \
-                 budget, so every rank runs the serial stage (replicated, as before \
-                 distribution)",
+                "distributed RI-MP2: a rank's MO-side panels need {} bytes, over the \
+                 {budget_bytes}-byte budget per rank; the serial stage needs {} bytes, so every \
+                 rank runs the serial stage (replicated, as before distribution)",
                 most as usize, serial
             );
         }
@@ -1054,7 +1055,8 @@ fn distributed(
             return Ok(mo_band);
         }
         let tok = acc.begin("3c AO (P|mn)");
-        let source_budget = crate::mo_factors::ao_source_budget(band_budget, rows, obs_r.nbasis())?;
+        let source_budget =
+            crate::mo_factors::ao_source_budget(budget_bytes, rows, obs_r.nbasis())?;
         let mut src =
             ThreeIndexSource::build_band(op, obs_r, dfbs, source_budget, aux_rows.0, aux_rows.1)?;
         acc.stop(tok);
@@ -1111,7 +1113,7 @@ fn distributed(
             eps,
             first_occ: dims.2,
             nocc_total: dims.3,
-            width: peaks.pair_width(by_ring, band_budget),
+            width: peaks.pair_width(by_ring, budget_bytes),
         },
     };
     let partials = if by_ring {
@@ -1146,6 +1148,7 @@ fn distributed(
         total_energy: rhf.energy + sc.e_total,
         precision: ferric_core::gpu::provenance::PrecisionRecord::default(),
         distributed: true,
+        budget_bytes,
         aux_shells,
         aux_rows,
         occ_rows: own,

@@ -198,8 +198,10 @@ fn hole_ladder() {
     assert_eq!(hand - ours, 2 * NO.pow(3) * (NO - w));
 }
 
-/// One ring, `sum_kc T_ikac (kc|jb)`. The hand-written loop fixes the
-/// contracted `k` at width 1. The planner may not: slices of `k` must be whole
+/// One ring, `sum_kc T_ikac (kc|jb)`. The hand-written loop forms `J_k` in
+/// blocks of `k` (here all 10 at once, whatever batch is asked for) and, as a
+/// last resort, one `k` at a time. The planner may not cut the contracted `k`
+/// that way: slices of `k` must be whole
 /// 128-blocks of the `(k, c)` sum, at 40 virtuals 16 `k` at a time, and there
 /// are only 10. What is left is a free index, and then one of `(kc|jb)` and the
 /// gathered `T` stays whole, so its smallest plan holds `no^2 nv^2` where the
@@ -217,11 +219,17 @@ fn ring() {
     let whole = ring(usize::MAX / 8);
     assert_eq!((resident(&whole), transient(&whole)), (held, 2 * OOVV));
 
-    let widths = Widths {
+    let one_k = Widths {
         k_batch: 1,
         ..Widths::full(shape())
     };
-    let hand = by_hand("R panel + rings", widths, &[]);
+    let block = by_hand("R panel + rings", one_k, &[]);
+    assert_eq!(block, (5 + NO) * OVV + 2 * NV * NV);
+    let narrowest = Widths {
+        k_block: 1,
+        ..one_k
+    };
+    let hand = by_hand("R panel + rings", narrowest, &[]);
     assert_eq!(hand, 6 * OVV + 2 * NV * NV);
     for x in 0..=20 {
         let p = ring(held + x * OVV);

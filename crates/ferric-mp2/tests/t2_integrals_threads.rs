@@ -1,5 +1,6 @@
 //! `compute_t2_and_integrals` builds `(ia|jb) = bᵀ·b` on the rayon pool
-//! through `ferric_core::linalg::par_gemm`, with the bits of the serial
+//! through `ferric_core::linalg::par_gemm_into`, one call per occupied orbital
+//! `i` (a slab of any number of orbitals runs the same products), with the bits of the serial
 //! product on any pool size.
 //!
 //! Own binary: it reads the process-global `par_gemm` probe.
@@ -13,7 +14,8 @@ use std::sync::atomic::Ordering;
 /// last one partial.
 ///
 /// Asserts, on pools of 1, 2 and 6 threads:
-/// - the product ran as `ceil(nov / 128)` `par_gemm` blocks;
+/// - the product ran as `ceil(nov / 128)` `par_gemm` blocks for each of the
+///   `nocc` orbitals;
 /// - `eri_ov` has the bits of the serial `b.t().dot(&b)` in C order, which is
 ///   what the function computed before it used the pool;
 /// - `t2[ia,jb]` is `eri_ov[ia,jb] / (e_i + e_j - e_a - e_b)` to the bit.
@@ -49,7 +51,7 @@ fn t2_integrals_use_the_pool_and_keep_the_serial_bits() {
             pool.install(|| compute_t2_and_integrals(&b, &eps, nocc, nvir, nocc, 0, naux));
         assert_eq!(
             par_gemm_probe::BLOCKS.load(Ordering::Relaxed),
-            nov.div_ceil(PAR_GEMM_COL_BLOCK),
+            nocc * nov.div_ceil(PAR_GEMM_COL_BLOCK),
             "{threads} threads: the (ia|jb) product did not run as par_gemm column blocks"
         );
         for ia in 0..nov {

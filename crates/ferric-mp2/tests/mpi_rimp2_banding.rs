@@ -40,6 +40,7 @@ use ferric_mp2::mpi_rimp2::{on_rank_pool, run_mpi_ri_mp2, share_reference};
 use ferric_mp2::rimp2::{ri_mp2_spin_components, RiMp2Config};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_testkit::mpi_budget::assert_plans_fill_the_node;
 
 /// Current resident set size (VmRSS) of THIS process, in MiB.
 fn cur_rss_mib() -> f64 {
@@ -708,8 +709,8 @@ fn mpi_rimp2_edge_rank_dependent_budget() {
         reference.mp2_corr.to_bits()
     );
     // End on a collective, taken before any rank can panic. When the stage
-    // takes its serial route (np 3 here: every rank's share is under its
-    // panels), the whole serial RI-MP2 runs after the last collective, so
+    // takes its serial route (every rank's budget under its panels), the
+    // whole serial RI-MP2 runs after the last collective, so
     // without one the first rank to finish exits (no MPI_Finalize under
     // libtest) and mpirun kills the others mid-test: measured at np 3,
     // RAYON 1 and 2, rank 1 printed no summary while ranks 0 and 2 passed.
@@ -732,7 +733,9 @@ fn mpi_rimp2_edge_rank_dependent_budget() {
 /// budget every rank runs the serial stage (the pre-distribution behaviour:
 /// the serial energy bit for bit, within the stage's 1e-11 of the
 /// distributed one); below the serial need every rank returns the serial
-/// path's own refusal. The serial references are taken on the stage's pool
+/// path's own refusal. A budget is per rank: the smallest distributed budget
+/// is one rank's need, a byte less falls back, and the ranks' plans add up to
+/// the node's budget. The serial references are taken on the stage's pool
 /// ([`on_stage_pool`]): the refusal names the worker count, and the energy's
 /// last bit depends on the BLAS width of the metric factor.
 #[test]
@@ -771,6 +774,24 @@ fn panel_plan_outcomes(ctx: ParallelContext) {
         serial < smallest,
         "no fallback window: serial {serial} >= distributed {smallest}"
     );
+
+    // The edge.
+    for (budget, fits) in [(smallest, true), (smallest - 1, false)] {
+        let cfg = RiMp2Config::default().with_memory_budget_bytes(budget);
+        let res = run_mpi_ri_mp2(&ctx, &mol, &obs, &dfbs, op, &rhf, &cfg).unwrap();
+        assert_eq!(res.distributed, fits, "at {budget} bytes per rank");
+        assert_eq!(res.budget_bytes, budget);
+        assert!((res.mp2_corr - dist.mp2_corr).abs() <= 1e-11);
+    }
+    assert_plans_fill_the_node(&ctx, "RI-MP2", |budget| {
+        let cfg = RiMp2Config {
+            memory_budget_bytes: budget,
+            ..RiMp2Config::default()
+        };
+        run_mpi_ri_mp2(&ctx, &mol, &obs, &dfbs, op, &rhf, &cfg)
+            .unwrap()
+            .budget_bytes
+    });
 
     // Falls back.
     let fallback =
