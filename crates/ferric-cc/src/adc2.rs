@@ -87,11 +87,11 @@ use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_solve::response::davidson_tda;
-use ferric_tensors::einsum_dyn_into;
 use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};
 use ferric_tensors::store::{
     storage_policy, PanelStore, Residency, StoragePolicy, StoreWant, Tier,
 };
+use ferric_tensors::{einsum_dyn, einsum_dyn_into};
 use ndarray::{s, Array1, Array2, ArrayD, ArrayViewD, Axis, Ix2, IxDyn, Slice};
 
 /// Controls of an ADC(2) singlet solve.
@@ -638,15 +638,16 @@ impl Adc2Operator {
     fn form_theta(&self, i0: usize, w: usize) -> Result<ArrayD<f64>, FerricError> {
         let mut t = ArrayD::<f64>::zeros(IxDyn(&[w, self.no, self.nv, self.nv]));
         for (lo, hi) in self.blocks().within(i0, i0 + w) {
-            einsum_dyn_into(
-                "Pia,Pjb->ijab",
+            // One block beside the band; the GEMM gives [i,a,j,b].
+            let part = einsum_dyn(
+                "Pia,Pjb->iajb",
                 self.b_ov.slice_axis(Axis(1), Slice::from(lo..hi)),
                 self.b_ov.view(),
-                t.slice_axis_mut(Axis(0), Slice::from(lo - i0..hi - i0)),
                 1.0,
-                0.0,
             )
             .map_err(|e| FerricError::General(format!("ADC(2) theta: {e}")))?;
+            t.slice_axis_mut(Axis(0), Slice::from(lo - i0..hi - i0))
+                .assign(&part.view().permuted_axes(IxDyn(&[0, 2, 1, 3])));
         }
         for (k, val) in t.indexed_iter_mut() {
             *val /= self.eo[i0 + k[0]] + self.eo[k[1]] - self.ev[k[2]] - self.ev[k[3]];
