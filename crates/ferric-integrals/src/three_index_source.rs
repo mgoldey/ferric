@@ -1026,7 +1026,7 @@ fn dress_band_to_spill(
             .ok_or_else(|| FerricError::General("dress out: non-contiguous".into()))?;
         file.write_rows(a0, slice)?;
         // The cgroup-charged page cache must not hold the whole (>budget) file.
-        file.drop_written_pages();
+        file.drop_written_pages()?;
     }
     Ok(())
 }
@@ -1925,12 +1925,12 @@ impl ThreeIndexSource {
                 row += b;
                 // Evict just-written pages so the cgroup-charged page cache does
                 // not accumulate the whole (>budget) file.
-                file.drop_written_pages();
+                file.drop_written_pages()?;
             }
             Ok(())
         })?;
 
-        file.finish_writes();
+        file.finish_writes()?;
         drop(build_charge);
         // The spilled tensor lives on DISK; what is RESIDENT is what a
         // read-back pass holds, so that is what is charged.
@@ -2356,7 +2356,7 @@ impl ThreeIndexSource {
         let backend = match (out_incore, file) {
             (Some(arr), _) => Backend::InCore(arr),
             (None, Some(mut f)) => {
-                f.finish_writes();
+                f.finish_writes()?;
                 Backend::DiskSpill {
                     file: f,
                     scratch: unallocated_block(nao),

@@ -1023,7 +1023,7 @@ impl<'a> OpenRun<'a> {
                 energy[q] += rows_dot(cols, k, &row);
                 t1.write_rows(pair.row_start(i), &row)?;
             }
-            t1.finish_writes();
+            t1.finish_writes()?;
             blocks.push(t1);
         }
         let blocks = blocks.try_into().map_err(|_| three_blocks())?;

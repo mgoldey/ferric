@@ -389,7 +389,7 @@ impl PanelVector {
         for (p, b) in blocks.into_iter().enumerate() {
             write_block(&mut st, p, &b)?;
         }
-        st.finish_writes();
+        st.finish_writes()?;
         let dims = rg.pairs.iter().map(|pb| (pb.da.len(), pb.db.len()));
         Ok(Self::Stored(st, dims.collect()))
     }
@@ -446,9 +446,10 @@ impl PanelVector {
     }
 
     /// The panels of one sweep are written: flush them out of the page cache.
-    fn finish_writes(&mut self) {
-        if let Self::Stored(st, _) = self {
-            st.finish_writes();
+    fn finish_writes(&mut self) -> Result<(), FerricError> {
+        match self {
+            Self::Stored(st, _) => st.finish_writes(),
+            _ => Ok(()),
         }
     }
 
@@ -1517,8 +1518,8 @@ fn step_blocks(
             })
         })??;
     }
-    t.finish_writes();
-    r.finish_writes();
+    t.finish_writes()?;
+    r.finish_writes()?;
     Ok((rr, rz_blocks))
 }
 
@@ -1596,7 +1597,7 @@ where
                     dots.extend(owned_blocks(rg, pan, |k| (&p[k] * &ab[k - pan.0]).sum()));
                 })?;
             }
-            ap.finish_writes();
+            ap.finish_writes()?;
             let alpha = rz / sum(&dots);
             trace.alphas.push(alpha);
             let (rr, rz_blocks) = step_blocks(rg, &panels, alpha, &p, (&mut t, &mut r, &mut ap))?;

@@ -732,7 +732,7 @@ fn keep(b: ArrayD<f64>, label: &str, at: Residency) -> Result<PanelStore, Ferric
     }
     let mut store = PanelStore::new(rows, cols, label, &at)?;
     store.write_rows(0, &data)?;
-    store.finish_writes();
+    store.finish_writes()?;
     Ok(store)
 }
 

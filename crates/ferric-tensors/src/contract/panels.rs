@@ -133,7 +133,7 @@ pub fn form_rows(
     buf.resize(n * t.cols(), 0.0);
     f(&mut buf[..])?;
     t.write_rows(r0, &buf[..])?;
-    t.finish_writes();
+    t.finish_writes()?;
     Ok(())
 }
 
@@ -221,7 +221,7 @@ mod tests {
                 if tier != Tier::Recompute {
                     let mut t = PanelStore::new(rows, n, "test T", &res(tier, pr)).unwrap();
                     t.write_rows(0, b.as_slice().unwrap()).unwrap();
-                    t.finish_writes();
+                    t.finish_writes().unwrap();
                     let mut out = Array2::<f64>::zeros((m, n));
                     row_panels_gemm_acc(w.view(), &t, &mut out.view_mut()).unwrap();
                     seen.push(bits(&out));
@@ -250,7 +250,7 @@ mod tests {
         let at = |pr: usize| {
             let mut t = PanelStore::new(rows, n, "test T", &res(Tier::Memory, pr)).unwrap();
             t.write_rows(0, b.as_slice().unwrap()).unwrap();
-            t.finish_writes();
+            t.finish_writes().unwrap();
             let mut by_rows = Array2::<f64>::zeros((m, n));
             row_panels_gemm_acc(w.view(), &t, &mut by_rows.view_mut()).unwrap();
             let mut p = Panels::build(rows, n, "test B", &res(Tier::Disk, pr), |r0, mut v| {
@@ -283,7 +283,7 @@ mod tests {
                     Array2::from_shape_fn((no, nv * nv), |(j, x)| (100 * j + 10 * k + x) as f64);
                 write_pair_column(&mut t, no, k, col.view()).unwrap();
             }
-            t.finish_writes();
+            t.finish_writes().unwrap();
             let mut buf = Vec::new();
             let v = with_pair_slab(&t, (no, nv), (2, 1), &mut buf, |s| s.to_owned()).unwrap();
             assert_eq!(v[[1, 0]], (200 + 10 + 2) as f64);

@@ -304,7 +304,7 @@ mod tests {
         };
         let mut s = PanelStore::new(NAUX, n * n, "B", &at).unwrap();
         s.write_rows(0, &b).unwrap();
-        s.finish_writes();
+        s.finish_writes().unwrap();
         s
     }
 

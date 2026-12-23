@@ -149,9 +149,14 @@ impl PanelStore {
 
     /// Mark the end of a write phase (flushes and drops the page cache on disk; a
     /// no-op in memory).
-    pub fn finish_writes(&mut self) {
-        if let Backend::Disk(f) = &mut self.backend {
-            f.finish_writes();
+    ///
+    /// # Errors
+    ///
+    /// A write to disk failed, now or before: some of the rows are lost.
+    pub fn finish_writes(&mut self) -> Result<(), FerricError> {
+        match &mut self.backend {
+            Backend::Disk(f) => f.finish_writes(),
+            _ => Ok(()),
         }
     }
 
@@ -311,7 +316,7 @@ mod tests {
         for mut s in both(rows, cols, 5) {
             s.write_rows(0, &data[..9 * cols]).unwrap();
             s.write_rows(9, &data[9 * cols..]).unwrap();
-            s.finish_writes();
+            s.finish_writes().unwrap();
             // The same operations on the same bits must give the same bits on
             // either tier.
             let mut buf = Vec::new();

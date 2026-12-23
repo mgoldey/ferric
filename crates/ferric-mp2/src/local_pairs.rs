@@ -456,7 +456,7 @@ impl PairSystem {
                 write_block(&mut out.store, p, x)?;
             }
         }
-        out.store.finish_writes();
+        out.store.finish_writes()?;
         Ok(out)
     }
 
@@ -512,7 +512,7 @@ impl PairSystem {
             }
             t0 = t1;
         }
-        out.store.finish_writes();
+        out.store.finish_writes()?;
         Ok(out)
     }
 
@@ -621,7 +621,7 @@ impl PairSystem {
                 write_block(&mut out.store, p, a)?;
             }
         }
-        out.store.finish_writes();
+        out.store.finish_writes()?;
         Ok(out)
     }
 
@@ -670,7 +670,7 @@ impl PairSystem {
         for (p, t) in s.t.into_iter().enumerate() {
             write_block(&mut out.store, p, &t)?;
         }
-        out.store.finish_writes();
+        out.store.finish_writes()?;
         Ok((out, info))
     }
 }

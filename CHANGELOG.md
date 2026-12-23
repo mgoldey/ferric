@@ -489,6 +489,13 @@ the files only.
 
 ### Fixed
 
+- **A failed write of a scratch file stops the run.** An error while the
+  written pages of a disk-backed tensor went to disk (a full disk, an I/O
+  error) was ignored, and the lost rows then read back as zeros, so the run
+  went on with a wrong tensor. The first such error is now kept and returned by
+  every later read and write of that file and by the call that ends its write
+  phase. Linux only: elsewhere the pages are not written back explicitly.
+
 - **RI-K with nearby auxiliary fits (`[scf] ri_k_local_aux`): tight memory no
   longer changes the fit in open-shell runs.** Making room for one spin's
   metric factors threw away the other spin's fitting domains too, and the next

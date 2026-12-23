@@ -140,7 +140,7 @@ impl<'p> RaggedStore<'p> {
                     produce(r, &mut buf)?;
                     f.write_rows(s.offsets[r], &buf)?;
                 }
-                f.finish_writes();
+                f.finish_writes()?;
             }
             Backend::Recompute(_) => unreachable!("new refuses Recompute"),
         }
@@ -256,9 +256,14 @@ impl<'p> RaggedStore<'p> {
 
     /// Mark the end of a write phase (flushes and drops the page cache on disk; a
     /// no-op otherwise).
-    pub fn finish_writes(&mut self) {
-        if let Backend::Disk(f) = &mut self.backend {
-            f.finish_writes();
+    ///
+    /// # Errors
+    ///
+    /// A write to disk failed, now or before: some of the rows are lost.
+    pub fn finish_writes(&mut self) -> Result<(), FerricError> {
+        match &mut self.backend {
+            Backend::Disk(f) => f.finish_writes(),
+            _ => Ok(()),
         }
     }
 
@@ -475,7 +480,7 @@ mod tests {
                 s.write_row(r, row).unwrap();
             }
             s.write_rows(7, 3, &data[7..10].concat()).unwrap();
-            s.finish_writes();
+            s.finish_writes().unwrap();
             seen.push(bits(&s.to_vec().unwrap()));
         }
         assert_eq!(seen[0], seen[1]);

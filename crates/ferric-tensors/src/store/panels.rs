@@ -86,7 +86,7 @@ impl<'p> Panels<'p> {
                     store.write_rows(r0, s)?;
                     r0 += n;
                 }
-                store.finish_writes();
+                store.finish_writes()?;
                 Kind::Stored(store)
             }
         };

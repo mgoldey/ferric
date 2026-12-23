@@ -442,7 +442,7 @@ impl Adc2Operator {
             }
         }
         if let Some(st) = &mut store {
-            st.finish_writes();
+            st.finish_writes()?;
         }
         self.theta = store;
         let xi = ein("Pia,Pja->ij", &e, &self.b_ov)? * -0.5;

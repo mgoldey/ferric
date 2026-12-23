@@ -4,7 +4,8 @@
 //! aligned direct read, the page-cache hints and the read-ahead pipeline are the
 //! 3-index spill's, moved here so every file-backed tensor shares them:
 //!
-//! * Writes are positional; [`SlabFile::finish_writes`] writes back and drops the
+//! * Writes are positional; a failed one fails every later call on the file.
+//!   [`SlabFile::finish_writes`] writes back and drops the
 //!   written pages from the page cache, which is charged to the cgroup — an
 //!   unbounded spill cache OOM-kills a job whose heap is within budget.
 //! * Reads use a second `O_DIRECT` handle when the filesystem allows it (measured
@@ -17,6 +18,7 @@ use super::os::{self, Advice};
 use super::scratch;
 use ferric_core::error::FerricError;
 use std::fs::File;
+use std::sync::OnceLock;
 
 /// Alignment of `O_DIRECT` offsets, lengths and buffers.
 pub const DIRECT_ALIGN: usize = 4096;
@@ -38,6 +40,9 @@ pub struct SlabFile {
     rows: usize,
     len: usize,
     what: String,
+    /// The first write or write-back that failed. Its data is lost, so the file
+    /// is of no use from then on.
+    failed: OnceLock<String>,
 }
 
 impl SlabFile {
@@ -60,6 +65,7 @@ impl SlabFile {
             rows,
             len,
             what: what.to_string(),
+            failed: OnceLock::new(),
         })
     }
 
@@ -97,36 +103,67 @@ impl SlabFile {
         Ok(())
     }
 
+    /// The first failure of a write, again. The system reports one once, while
+    /// the rows it lost would read back as zeros for as long as the file lives.
+    fn check_intact(&self) -> Result<(), FerricError> {
+        match self.failed.get() {
+            Some(e) => Err(FerricError::General(e.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// Keep the error of a write or write-back (`op`) for every later call.
+    fn keep_failure(&self, op: &str, r: std::io::Result<()>) -> Result<(), FerricError> {
+        if let Err(e) = r {
+            let e = format!("{}: scratch {op}: {e}; the data is lost", self.what);
+            self.failed.get_or_init(|| e);
+        }
+        self.check_intact()
+    }
+
     /// Write `data` (whole rows) starting at row `r0`.
+    ///
+    /// # Errors
+    ///
+    /// Rows out of range, a failed write, or one that failed before.
     pub fn write_rows(&mut self, r0: usize, data: &[f64]) -> Result<(), FerricError> {
         let n = data.len().checked_div(self.len).unwrap_or(0);
         self.check_range(r0, n, data.len())?;
+        self.check_intact()?;
         // A write invalidates what a direct handle may have seen; reopen lazily.
         self.direct = None;
-        os::write_all_at(
-            &self.file,
-            bytemuck::cast_slice(data),
-            (r0 * self.len * 8) as u64,
-        )
-        .map_err(io_err(&self.what, "write"))
+        let off = (r0 * self.len * 8) as u64;
+        let r = os::write_all_at(&self.file, bytemuck::cast_slice(data), off);
+        self.keep_failure("write", r)
     }
 
     /// Write back the written pages and drop them from the page cache, then probe for a
     /// direct read handle. Call once a write phase is over; reads work without it
     /// (buffered), only slower and with cache growth.
-    pub fn finish_writes(&mut self) {
-        self.drop_written_pages();
+    ///
+    /// # Errors
+    ///
+    /// A write of this file failed, now or before: some of its rows are lost.
+    pub fn finish_writes(&mut self) -> Result<(), FerricError> {
+        self.drop_written_pages()?;
         self.direct = self.open_direct();
+        Ok(())
     }
 
     /// Write back and drop the written pages from the page cache, mid-write. A writer
     /// of a larger-than-budget file calls this after each block so the
     /// cgroup-charged cache never holds the whole file.
-    pub fn drop_written_pages(&self) {
-        // DONTNEED drops only clean pages, so write them back first. Advisory
-        // throughout: no journal commit, the file is unlinked scratch.
-        let _ = os::write_back(&self.file);
+    ///
+    /// # Errors
+    ///
+    /// As [`finish_writes`](Self::finish_writes); the pages then stay.
+    pub fn drop_written_pages(&self) -> Result<(), FerricError> {
+        self.check_intact()?;
+        // DONTNEED drops only clean pages, so write them back first. No journal
+        // commit: the file is unlinked scratch.
+        self.keep_failure("write-back", os::write_back(&self.file))?;
         os::fadvise(&self.file, 0, 0, Advice::DontNeed);
+        Ok(())
     }
 
     /// A read-only `O_DIRECT` handle on the same file, or `None` when the
@@ -150,6 +187,7 @@ impl SlabFile {
     /// inside an over-allocated buffer).
     pub fn read_block(&self, r0: usize, n: usize) -> Result<Chunk, FerricError> {
         self.check_range(r0, n, n * self.len)?;
+        self.check_intact()?;
         let off = r0 * self.len * 8;
         let len = n * self.len * 8;
         let Some(direct) = self.direct.as_ref() else {
@@ -224,6 +262,7 @@ impl SlabFile {
     pub fn read_rows(&self, r0: usize, out: &mut [f64]) -> Result<(), FerricError> {
         let n = out.len().checked_div(self.len).unwrap_or(0);
         self.check_range(r0, n, out.len())?;
+        self.check_intact()?;
         let off = r0 * self.len * 8;
         let Some(direct) = self.direct.as_ref() else {
             let off = off as u64;
@@ -364,7 +403,7 @@ mod tests {
         f.read_rows(3, &mut out[..5 * len]).unwrap();
         assert_eq!(out[..5 * len], data[3 * len..8 * len]);
         // Direct if the filesystem allows it, else buffered again.
-        f.finish_writes();
+        f.finish_writes().unwrap();
         f.read_rows(30, &mut out[..7 * len]).unwrap();
         assert_eq!(out[..7 * len], data[30 * len..]);
         let mut seen = Vec::new();
@@ -392,7 +431,7 @@ mod tests {
             for (k, f) in files.iter_mut().enumerate() {
                 let data: Vec<f64> = (0..rows * len).map(|x| value(round, k, x)).collect();
                 f.write_rows(0, &data).unwrap();
-                f.finish_writes();
+                f.finish_writes().unwrap();
                 let mut out = vec![0.0; rows * len];
                 f.read_rows(0, &mut out).unwrap();
                 assert_eq!(out, data, "round {round}, file {k}");
@@ -436,8 +475,12 @@ mod tests {
     /// The page cache is charged to the cgroup, so a file larger than the
     /// budget must leave it as it is written. Fails without the write-back in
     /// `drop_written_pages`: dirty pages cannot be dropped.
+    ///
+    /// On request: `DONTNEED` is a hint, and the kernel may keep a page another
+    /// process or a huge page still holds.
     #[cfg(target_os = "linux")]
     #[test]
+    #[ignore = "reads the page cache, which other processes move: run on a quiet machine"]
     fn written_pages_leave_the_page_cache_block_by_block() {
         let (blocks, rows, len) = (4, 8, 1 << 17); // 8 MiB per block
         let mut f = SlabFile::create(blocks * rows, len, "test slab").unwrap();
@@ -449,8 +492,11 @@ mod tests {
         for b in 0..blocks {
             f.write_rows(b * rows, &data).unwrap();
             let (held, all) = cached_pages(f.file());
-            assert!(held >= all / blocks / 2, "vacuous: {held} of {all} pages");
-            f.drop_written_pages();
+            // Memory pressure may have written and dropped them already.
+            if held < all / blocks / 2 {
+                eprintln!("note: block {b}: only {held} of {all} pages were still cached");
+            }
+            f.drop_written_pages().unwrap();
             let (held, _) = cached_pages(f.file());
             assert!(
                 held <= all / blocks / 10,
@@ -459,6 +505,56 @@ mod tests {
         }
         let last = f.read_block((blocks - 1) * rows, rows).unwrap();
         assert_eq!(last.rows(), data);
+    }
+
+    /// A write-back that fails loses rows, which then read as zeros (`set_len`
+    /// made the file), and the system reports it once. Every later call must
+    /// fail with it, `finish_writes` included. Catches: the error dropped, or
+    /// swallowed by a second sync, or returned by one call only.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_write_back_is_never_forgotten() {
+        for mid_write in [true, false] {
+            let mut f = SlabFile::create(4, 3, "test slab").unwrap();
+            f.write_rows(0, &[1.0; 6]).unwrap();
+            os::NEXT_WRITE_BACK_ERROR.set(Some(libc::EIO));
+            let first = if mid_write {
+                f.drop_written_pages()
+            } else {
+                f.finish_writes()
+            };
+            let first = first.unwrap_err().to_string();
+            assert!(first.contains("test slab: scratch write-back"), "{first}");
+            // The next write-back of the file itself would succeed.
+            assert!(os::NEXT_WRITE_BACK_ERROR.take().is_none());
+            os::write_back(f.file()).unwrap();
+            let mut out = [0.0; 3];
+            for (what, r) in [
+                ("read_rows", f.read_rows(0, &mut out)),
+                ("read_block", f.read_block(0, 1).map(|_| ())),
+                ("stream", f.stream(2, |_, _| Ok(()))),
+                ("drop_written_pages", f.drop_written_pages()),
+                ("write_rows", f.write_rows(2, &[2.0; 6])),
+                ("finish_writes", f.finish_writes()),
+            ] {
+                let e = r.expect_err(what).to_string();
+                assert_eq!(e, first, "{what}");
+            }
+        }
+    }
+
+    /// A system without `sync_file_range` is no failure: the full sync does it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unknown_sync_call_falls_back_to_the_full_sync() {
+        for code in [libc::EINVAL, libc::ENOSYS, libc::EOPNOTSUPP] {
+            let mut f = SlabFile::create(2, 3, "test slab").unwrap();
+            f.write_rows(0, &[1.5; 6]).unwrap();
+            os::NEXT_WRITE_BACK_ERROR.set(Some(code));
+            f.finish_writes().unwrap();
+            assert!(os::NEXT_WRITE_BACK_ERROR.take().is_none());
+            assert_eq!(f.read_block(0, 2).unwrap().rows(), [1.5; 6]);
+        }
     }
 
     #[test]

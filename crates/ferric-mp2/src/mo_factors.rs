@@ -773,7 +773,7 @@ pub fn ov_panels_by<'p>(
                         },
                     )?;
                     st.write_rows(0, b.as_slice().expect("a standard-layout block"))?;
-                    st.finish_writes();
+                    st.finish_writes()?;
                     st
                 }
             };
