@@ -1150,7 +1150,7 @@ fn rks_fixed_grid_hessian_core(
         })?;
     let df_j = cphf_dfj(ctx, prep, op, j_for_k(mutants.cphf_dfk_from_j_aux), mutants)?;
     let g = g
-        .with_band_bytes(hessian_band_bytes(config))
+        .with_run_budget(config)
         .fitted(df_j, df_k, false)
         .with_xc_mo_response(&kernel, exx * mutants.response_exx)
         .with_density_path_k_if(mutants.cphf_density_path_k);
