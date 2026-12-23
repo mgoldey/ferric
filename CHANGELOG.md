@@ -530,6 +530,12 @@ the files only.
 
 ### Fixed
 
+- **RPAx takes the memory it is charged.** Beside the stored matrices, a run held
+  19 matrices of the size of the excitation space and was charged for 10. It now
+  frees each one after its last use, holds 8 and is charged for 8, so a run needs
+  a smaller budget than before. Energies are unchanged. In Rust,
+  `RingProblem::energies_within` (SOSEX, SO1, SO2, RPAx-I, RPAx-II, RPAX2) now
+  charges the stored matrices too, so its smallest budget is larger.
 - **Open-shell RPAx no longer refuses radicals because of fitting error or SCF
   noise.** `A - B` and `A + B` of a UHF reference both have zero modes (the spin
   rotation of every radical, the pi hole of OH), and the run was refused or not

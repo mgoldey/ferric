@@ -401,8 +401,8 @@ the attenuated RI-MP2 (`rpax_erfc_second_order_is_attenuated_ri_mp2`).
 ## Cost and memory {#rpax-plasmon-cost}
 
 Each channel is a dense eigenproblem of dimension $n = n_o n_v$: $O(n^3)$
-time and about ten $n\times n$ matrices during the solve, on top of the
-held blocks, plus the route's factors (RI: the three bands above; exact: the
+time and eight $n\times n$ matrices at the peak of the solve
+(`rpax_peak_matches_the_heap`), on top of the held blocks, plus the route's factors (RI: the three bands above; exact: the
 AO tensor and its pair factorization). For the RI route
 `ferric-rpa/src/exchange_variants.rs::rpax_peak_bytes` is the
 peak; `RingProblem::rpax` charges it to the memory pool and refuses a run
