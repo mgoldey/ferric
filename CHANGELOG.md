@@ -44,6 +44,10 @@ the files only.
   `rimp2` or `[mp2] auxbasis` with `pdep-rpa` (its key is `[rpa] auxbasis`), and
   names the run that reads it. Most were ignored silently. An unread key written
   at its default value has no effect: the run warns and goes on.
+- **OO-MP2 whose orbital gradient cannot fit the memory budget is refused before
+  the SCF** (`oo-rimp2`, `run_oo_rimp2`), not after it. Between that limit and an
+  ample budget, the fitted J/K builders now leave the gradient its room, so runs
+  that stopped in their first gradient finish.
 - **Correlated methods refuse a reference with fractional occupations**
   (`smearing_sigma`), and those that need a positive gap (RPA, GW, BSE,
   closed-shell TDDFT, Laplace and local MP2, MP2 gradients and polarizabilities)
