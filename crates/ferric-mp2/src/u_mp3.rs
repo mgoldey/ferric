@@ -200,7 +200,7 @@ pub struct UMp3Result {
     pub e2: UMp3Channels,
     /// Third-order correlation increment by channel.
     pub e3: UMp3Channels,
-    /// `e_ref + e2 + e3`.
+    /// `e_ref + (e2 + e3)`, exactly [`UMp3Result::e_corr`] on the reference.
     pub e_total: f64,
     /// Orbital counts.
     pub dims: UMp3Dims,
@@ -1663,7 +1663,7 @@ impl<'a> Inputs<'a> {
             e_ref,
             e2,
             e3,
-            e_total: e_ref + e2.total() + e3.total(),
+            e_total: e_ref + (e2.total() + e3.total()),
             dims: self.job(Output::Energies).dims,
             eri: self.kind(),
             peak_bytes,
