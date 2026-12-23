@@ -22,7 +22,7 @@ CHARGE_MODELS = {
     "ferric_chelpg": "chelpg",
 }
 
-MENU_COMMANDS = ["sp", "opt", "freq", "orbitals", "config"]
+MENU_COMMANDS = ["sp", "opt", "freq", "orbitals", "response_modes", "config"]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -39,7 +39,6 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--charges", action="store_true")
         p.add_argument("--potentials", action="store_true")
     sub.add_parser("ferric_input", parents=[common])
-    sub.add_parser("response_modes", parents=[common])
     for ident in MENU_COMMANDS:
         sub.add_parser(ident, parents=[common])
     return parser

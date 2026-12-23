@@ -113,7 +113,7 @@ fi
 #
 # The soft pytest step is skipped in lint for the same reason, and more so:
 # it cannot block a push (it is advisory), CI runs the same binding suite
-# ("pytest -- Python bindings, with coverage"), and locally it took 34-55 min
+# (python-shard) and blocks on it, and locally it took 34-55 min
 # on a loaded box (2026-10-29) while holding target/release/libferric.so open,
 # so no rebuild in that worktree could start until it finished.
 #

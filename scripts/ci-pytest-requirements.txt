@@ -1,0 +1,8 @@
+# What the Python suite needs beside the ferric wheel, on every system that
+# runs it (ci.yml, platform-tests.yml).
+numpy
+scipy
+h5py
+sympy
+matplotlib
+pytest>=9.1.1

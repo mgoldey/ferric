@@ -1,15 +1,17 @@
-"""Every Python test file runs in exactly one shard of the platform tests.
+"""Every Python test file runs in exactly one shard, on every system.
 
-`scripts/ci_pytest_shards.py` splits the suite for platform-tests.yml. A file
-lost between shards would be a test that silently stopped running on Windows
-and macOS. Extension-free (conftest.EXTENSION_FREE).
+`scripts/ci_pytest_shards.py` splits the suite for ci.yml (Linux) and
+platform-tests.yml. A file lost between shards would be a test that silently
+stopped running there. Extension-free (conftest.EXTENSION_FREE).
 """
 
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
+import conftest
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
@@ -17,6 +19,7 @@ SCRIPT = REPO / "scripts" / "ci_pytest_shards.py"
 WORKFLOW = (REPO / ".github" / "workflows" / "platform-tests.yml").read_text(
     encoding="utf-8"
 )
+CI = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
 sys.path.insert(0, str(SCRIPT.parent))
 import ci_pytest_shards as shards  # noqa: E402
@@ -24,7 +27,8 @@ import ci_pytest_shards as shards  # noqa: E402
 MATRIX = [
     (os, int(k), int(n))
     for os, k, n in re.findall(
-        r"\{ os: ([\w-]+), platform: [\w-]+, shard: (\d+), of: (\d+) \}", WORKFLOW
+        r"\{ os: ([\w.-]+), (?:platform: [\w-]+, )?shard: (\d+), of: (\d+) \}",
+        WORKFLOW + CI,
     )
 ]
 
@@ -48,7 +52,7 @@ def test_each_os_runs_every_test_file_exactly_once():
     }
     expected = on_disk - {"crates/ferric-python/tests/test_derivation_scripts.py"}
     systems = {os for os, _, _ in MATRIX}
-    assert systems == {"windows-2025", "macos-15"}
+    assert systems == {"windows-2025", "macos-15", "ubuntu-22.04"}
     for system in systems:
         mine = [(k, n) for os, k, n in MATRIX if os == system]
         assert sorted(mine) == [(k, len(mine)) for k in range(1, len(mine) + 1)]
@@ -179,14 +183,49 @@ def test_durations_add_shards_and_average_runs_at_equal_speed(tmp_path):
     assert out == pytest.approx({a: 15.0, b: 45.0})
 
 
-def test_the_workflow_verifies_each_shard():
-    job = WORKFLOW.split("\n  python:\n", 1)[1]
-    assert "pytest @shard-files.txt" in job
-    assert "ci_pytest_shards.py verify pytest-junit.xml" in job
+def test_both_workflows_run_and_verify_each_shard_with_one_script():
+    script = (REPO / "scripts" / "ci-pytest-shard.sh").read_text(encoding="utf-8")
+    assert "pytest @shard-files.txt" in script
+    assert "ci_pytest_shards.py verify pytest-junit.xml" in script
+    call = "scripts/ci-pytest-shard.sh ${{ matrix.shard }} ${{ matrix.of }}"
+    for workflow, job in ((WORKFLOW, "python"), (CI, "python-shard")):
+        assert call in workflow.split(f"\n  {job}:\n", 1)[1]
+        assert workflow.count("-r scripts/ci-pytest-requirements.txt") >= 1
+
+
+@pytest.mark.parametrize("failing", [0, 1])
+def test_the_script_reports_a_failing_test(tmp_path, failing):
+    """`tee` and the summary must not swallow pytest's status."""
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "ci_pytest_shards.py").write_text(
+        "import sys\n"
+        "if sys.argv[1] == 'files': open(sys.argv[-1], 'w').write('test_x.py\\n')\n"
+    )
+    (tmp_path / "test_x.py").write_text(f"def test_x():\n    assert not {failing}\n")
+    script = REPO / "scripts" / "ci-pytest-shard.sh"
+    out = subprocess.run(
+        ["bash", str(script), "1", "2", "here"],
+        cwd=tmp_path,
+        env={**os.environ, "VPY": sys.executable, "GITHUB_STEP_SUMMARY": "summary"},
+        capture_output=True,
+        text=True,
+    )
+    assert out.returncode == failing, out.stdout + out.stderr
+    assert "### pytest (here, shard 1/2)" in (tmp_path / "summary").read_text()
+
+
+def test_ci_scripts_runs_only_files_that_need_no_build():
+    """conftest skips any other file there in silence: the job has no wheel."""
+    job = CI.split("\n  ci-scripts:\n", 1)[1].split("\n  # One check for", 1)[0]
+    listed = re.findall(r"tests/(test_\w+\.py)", job)
+    listed += [p.name for p in Path(__file__).parent.glob("test_ci_*.py")]
+    assert "test_exception_sites_are_typed.py" in listed
+    assert set(listed) - conftest.EXTENSION_FREE == set()
 
 
 def test_every_platform_job_prints_the_cpu_model():
     jobs = re.split(r"^  [a-z][\w-]*:$", WORKFLOW.split("\njobs:\n")[1], flags=re.M)[1:]
-    assert len(jobs) == 3
-    for job in jobs:
+    testing = [job for job in jobs if "matrix.os" in job]
+    assert len(testing) == 3
+    for job in testing:
         assert "run: bash scripts/ci-cpu-model.sh" in job
