@@ -13,7 +13,11 @@ is sufficient to pick up binding changes -- no reinstall step -- but equally tha
 a stale or absent `target/release/libferric.so` silently serves old bindings.
 """
 
+import errno
 import math
+import os
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -63,6 +67,7 @@ EXTENSION_FREE = frozenset(
         "test_ci_gate_clippy_scope.py",
         "test_ci_gate_test_scope.py",
         "test_ci_gate_timeout_starts_after_the_lock.py",
+        "test_ci_portability.py",
         "test_ci_platform_due.py",
         "test_ci_pytest_shards.py",
         "test_ci_shard_weights.py",
@@ -98,6 +103,52 @@ def pytest_ignore_collect(collection_path, config):
         print(f"\nSKIPPING {collection_path.name}:\n{_IMPORT_ERROR}\n")
         return True
     return None
+
+
+# ── Windows' rules for open files, on Linux ──
+
+
+def _in_use(path):
+    """Whether this process has `path` open or mapped."""
+    path = os.path.realpath(path)
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            if os.readlink(f"/proc/self/fd/{fd}") == path:
+                return True
+        except OSError:  # the descriptor listdir itself used
+            continue
+    maps = Path("/proc/self/maps").read_text(encoding="utf-8", errors="replace")
+    return any(ln.partition("/")[2] == path[1:] for ln in maps.splitlines())
+
+
+@pytest.fixture(autouse=sys.platform == "linux")
+def windows_file_rules(monkeypatch):
+    """Refuse from Python what Windows refuses: `os.fsync` of a read-only
+    descriptor (EBADF), and `os.replace`/`os.rename` from or onto a file that is
+    still open or mapped (WinError 32). `ferric.mo.stream_ov` did both, and only
+    the Windows job saw it. Rust's own file calls are not covered."""
+    import fcntl  # not on Windows
+
+    fsync = os.fsync
+
+    def checked_fsync(fd):
+        flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+        if flags & os.O_ACCMODE == os.O_RDONLY:
+            raise OSError(errno.EBADF, "Windows: fsync of a read-only descriptor")
+        return fsync(fd)
+
+    def checked(move):
+        def moved(src, dst, **kw):
+            for p in (src, dst):
+                if _in_use(p):
+                    raise PermissionError(errno.EACCES, "Windows: file in use", str(p))
+            return move(src, dst, **kw)
+
+        return moved
+
+    monkeypatch.setattr(os, "fsync", checked_fsync)
+    monkeypatch.setattr(os, "replace", checked(os.replace))
+    monkeypatch.setattr(os, "rename", checked(os.rename))
 
 
 # ── Physical constants, duplicated deliberately ──
