@@ -15,6 +15,12 @@ the files only.
 
 ### Changed
 
+- **The automatic memory budget in a memory-limited cgroup counts more of the
+  page cache as free.** Besides the inactive file cache, half of the active cache
+  that no process has mapped and half of the reclaimable slab now count as room,
+  so a budget no longer falls to a fraction of the free memory because files were
+  read before. It stays within 0.8 of the kernel's `MemAvailable`. A set budget
+  (`memory_budget_gb`, `[memory] budget_gb`, `FERRIC_MEM_BUDGET_GB`) is unchanged.
 - **A scratch disk that fills up or fails stops the run.** Writing the cached
   pages back to disk ignored its errors, so a full disk could go unnoticed until
   the data was read. The error now names the tensor. In Python,
