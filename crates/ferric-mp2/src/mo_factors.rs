@@ -652,8 +652,9 @@ pub(crate) fn note_row_panels(need: usize, panel_rows: usize, rows: usize) {
 /// Record at `site` how the `rows` of a factor on a grid of `grid` rows
 /// ([`MoPair::on_left_grid`]) were cut. Panels of whole blocks give the same
 /// bits at every height; only a run that did not get one block, which with
-/// everything beside it takes `need` bytes, can differ in the last digits, and
-/// that is a change by live memory when the numeric budget would have held it.
+/// everything beside it takes `need` bytes, can differ in the last digits: a
+/// budget too small when `need` is over it, else what
+/// [`choices::record_short`](ferric_core::memory::choices::record_short) finds.
 pub fn note_grid_panels(
     site: &'static str,
     explicit: Option<usize>,
@@ -667,10 +668,12 @@ pub fn note_grid_panels(
         return choices::record(site, format!("factor rows in blocks of {block}"), budget);
     }
     let chosen = format!("factor in panels of {panel_rows} of {rows} rows");
-    let why = format!("a block of {block} rows needs {:.3} GB", need as f64 / 1e9);
+    let gb = need as f64 / 1e9;
     if need <= budget.bytes {
-        choices::record_changed(site, chosen, budget, why);
+        let what = format!("the {gb:.3} GB of a block of {block} rows");
+        choices::record_short(site, chosen, budget, &what);
     } else {
+        let why = format!("a block of {block} rows needs {gb:.3} GB");
         choices::record_narrowed(site, chosen, budget, why);
     }
 }
@@ -1645,9 +1648,11 @@ mod tests {
     }
 
     /// Row panels run the GEMMs of the whole factor, so the record of a run in
-    /// panels holds no departure; a panel below a block of its caller's grid is
-    /// a change where the numeric budget held the block, else a narrowed
-    /// choice. FAILS if every panelled factor is recorded as changed.
+    /// panels holds no departure. A panel below a block of its caller's grid is
+    /// a change by live memory only where the numeric budget held the block and
+    /// the pool is not that budget, else a narrowed choice. FAILS if every
+    /// panelled factor is recorded as changed, or if a pool of the budget itself,
+    /// which is short by the same at every run, is.
     #[test]
     fn only_a_cut_block_is_recorded_as_a_departure() {
         if ferric_testkit::pool::rerun_in_own_process() {
@@ -1655,23 +1660,32 @@ mod tests {
         }
         use ferric_core::memory::{choices, pool};
         let _slot = ferric_testkit::pool::CleanSlot::acquire();
-        let of = |note: &dyn Fn()| {
-            pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 20));
+        const BUDGET: usize = 1 << 20;
+        let of = |capacity: usize, note: &dyn Fn()| {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(capacity));
             note();
             let c = choices::snapshot().remove(0);
             pool::clear_global();
+            let says = c.describe().contains("CHANGED BY LIVE MEMORY");
+            assert_eq!(says, c.changed.is_some(), "{c:?}");
             (c.narrowed.is_some(), c.changed.is_some())
         };
-        for need in [1usize << 10, 1 << 50] {
-            assert_eq!(of(&|| note_row_panels(need, 3, 40)), (false, false));
-            assert_eq!(of(&|| note_row_panels(need, 40, 40)), (false, false));
+        for capacity in [BUDGET / 2, BUDGET, 2 * BUDGET] {
+            for need in [1usize << 10, 1 << 50] {
+                let rows = |panel| of(capacity, &|| note_row_panels(need, panel, 40));
+                assert_eq!((rows(3), rows(40)), ((false, false), (false, false)));
+            }
+            let grid = |rows: usize, need: usize| {
+                let cut = (rows, 16, 40);
+                of(capacity, &|| {
+                    note_grid_panels("test-grid", Some(BUDGET), cut, need)
+                })
+            };
+            assert_eq!(grid(16, 1 << 50), (false, false));
+            assert_eq!(grid(8, 1 << 50), (true, false));
+            let same = capacity == BUDGET;
+            assert_eq!(grid(8, 1 << 10), (same, !same), "pool of {capacity}");
         }
-        let grid = |rows: usize, need: usize| {
-            of(&|| note_grid_panels("test-grid", Some(1 << 20), (rows, 16, 40), need))
-        };
-        assert_eq!(grid(16, 1 << 50), (false, false));
-        assert_eq!(grid(8, 1 << 50), (true, false));
-        assert_eq!(grid(8, 1 << 10), (false, true));
     }
 
     /// A pair with blocks of its own is dressed in them, however many right

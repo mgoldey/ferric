@@ -537,21 +537,12 @@ impl NearbyK {
             self.charges.push(r);
             self.charged += less;
         }
-        use ferric_core::memory::{choices, pool::global};
-        let (site, chosen) = (
+        ferric_core::memory::choices::record_short(
             "nearby-aux RI-K",
             "integrals and metric factors beyond the free memory formed again in every build",
+            self.budget,
+            &format!("{more} more bytes"),
         );
-        // A pool of the budget itself is short only of what the run holds
-        // beside this, which repeats at the same budget. A smaller pool is the
-        // free memory of a run whose budget is not set.
-        if global().is_some_and(|p| p.capacity_bytes() == self.budget.bytes) {
-            let why = format!("{more} more bytes do not fit beside what the run already holds");
-            choices::record_narrowed(site, chosen, self.budget, why);
-        } else {
-            let why = format!("{more} more bytes do not fit in the free memory");
-            choices::record_changed(site, chosen, self.budget, why);
-        }
     }
 
     /// The builds of one SCF: while the density still moves by more than
