@@ -931,51 +931,19 @@ impl RingProblem {
             not_wanted()
         };
 
+        let sums = RingSums {
+            direct,
+            singlet,
+            triplet,
+            rpax2,
+        };
+        let held = (blocks, budget);
         let mut out = Vec::new();
         for v in RpaVariant::ALL {
             if !want(v) {
                 continue;
             }
-            let res: Result<f64, String> = match v {
-                RpaVariant::Drpa => direct.clone().map(|e| e.0),
-                RpaVariant::Sosex => direct.clone().map(|e| e.1),
-                RpaVariant::So2 => {
-                    match ambiguous_amplitudes(&stability, &tag(d.name, "exchange"), v) {
-                        Some(why) => Err(why),
-                        None => singlet.clone().map(|e| e.0),
-                    }
-                }
-                RpaVariant::Rpax2 => rpax2.clone(),
-                RpaVariant::RpaxII => match (&singlet, &triplet) {
-                    (Ok((_, t1)), Ok((t3, _))) => Ok(d.rpax_ii_weight * t1 + x.rpax_ii_weight * t3),
-                    (Err(e), _) | (_, Err(e)) => Err(e.clone()),
-                },
-                RpaVariant::So1 if !so1_ok => {
-                    Err("SO1 is defined for a closed-shell (restricted) reference only".to_string())
-                }
-                // ½ tr(¹B ¹T) is the singlet's plasmon energy; ½ tr(¹B ³T) is
-                // no channel's.
-                RpaVariant::So1 => match (&singlet, &triplet) {
-                    (Ok(_), Ok((_, so1))) => {
-                        match ambiguous_amplitudes(&stability, &tag(x.name, "exchange"), v) {
-                            Some(why) => Err(why),
-                            None => Ok(so1.expect("the singlet amplitudes were kept for SO1")),
-                        }
-                    }
-                    (Err(e), _) | (_, Err(e)) => Err(e.clone()),
-                },
-                // The path α ∈ [0, 1] ends at the full-coupling exchange
-                // channel. A negative eigenvalue there means A ∓ B went
-                // indefinite somewhere on the path, whether or not a
-                // quadrature node lands past that point. A null vector
-                // reached from the stable side still has an integral.
-                RpaVariant::RpaxI => {
-                    match endpoint_instability(&stability, &tag(d.name, "exchange")) {
-                        Some(why) => Err(why),
-                        None => self.rpax_i(coupling_points, (blocks, budget), &mut stability)?,
-                    }
-                }
-            };
+            let res = self.variant_energy(v, &sums, coupling_points, held, &mut stability)?;
             out.push((
                 v,
                 match res {
@@ -1014,6 +982,66 @@ impl RingProblem {
         })
     }
 
+    /// The energy of the variant `v` from the traces `sums`, or why it has none.
+    /// RPAx-I integrates here, its solves charged beside `held`, the elements of
+    /// the channel blocks and the budget.
+    fn variant_energy(
+        &self,
+        v: RpaVariant,
+        sums: &RingSums,
+        coupling_points: usize,
+        held: (usize, usize),
+        stability: &mut Vec<ChannelStability>,
+    ) -> Result<Result<f64, String>, FerricError> {
+        let RingSums {
+            direct,
+            singlet,
+            triplet,
+            rpax2,
+        } = sums;
+        let (d, x) = (&self.direct, &self.exchange_only);
+        Ok(match v {
+            RpaVariant::Drpa => direct.clone().map(|e| e.0),
+            RpaVariant::Sosex => direct.clone().map(|e| e.1),
+            RpaVariant::So2 => {
+                match ambiguous_amplitudes(stability, &format!("{}-exchange", d.name), v) {
+                    Some(why) => Err(why),
+                    None => singlet.clone().map(|e| e.0),
+                }
+            }
+            RpaVariant::Rpax2 => rpax2.clone(),
+            RpaVariant::RpaxII => match (singlet, triplet) {
+                (Ok((_, t1)), Ok((t3, _))) => Ok(d.rpax_ii_weight * t1 + x.rpax_ii_weight * t3),
+                (Err(e), _) | (_, Err(e)) => Err(e.clone()),
+            },
+            RpaVariant::So1 if self.unrestricted => {
+                Err("SO1 is defined for a closed-shell (restricted) reference only".to_string())
+            }
+            // ½ tr(¹B ¹T) is the singlet's plasmon energy; ½ tr(¹B ³T) is
+            // no channel's.
+            RpaVariant::So1 => match (singlet, triplet) {
+                (Ok(_), Ok((_, so1))) => {
+                    match ambiguous_amplitudes(stability, &format!("{}-exchange", x.name), v) {
+                        Some(why) => Err(why),
+                        None => Ok(so1.expect("the singlet amplitudes were kept for SO1")),
+                    }
+                }
+                (Err(e), _) | (_, Err(e)) => Err(e.clone()),
+            },
+            // The path α ∈ [0, 1] ends at the full-coupling exchange
+            // channel. A negative eigenvalue there means A ∓ B went
+            // indefinite somewhere on the path, whether or not a
+            // quadrature node lands past that point. A null vector
+            // reached from the stable side still has an integral.
+            RpaVariant::RpaxI => {
+                match endpoint_instability(stability, &format!("{}-exchange", d.name)) {
+                    Some(why) => Err(why),
+                    None => self.rpax_i(coupling_points, held, stability)?,
+                }
+            }
+        })
+    }
+
     /// RPAx-I: `½ Σ_k w_k [tr(Q_{α_k} K) − tr K]` on Gauss-Legendre nodes.
     fn rpax_i(
         &self,
@@ -1045,6 +1073,18 @@ impl RingProblem {
         }
         Ok(Ok(e))
     }
+}
+
+/// The traces of the ring solves of [`RingProblem::energies_within`], each `Err`
+/// with the reason where its channel is unstable or not wanted.
+struct RingSums {
+    /// dRPA, SOSEX.
+    direct: Result<(f64, f64), String>,
+    /// SO2, the singlet's RPAx-II trace.
+    singlet: Result<(f64, f64), String>,
+    /// The triplet's RPAx-II trace, SO1 when it is wanted.
+    triplet: Result<(f64, Option<f64>), String>,
+    rpax2: Result<f64, String>,
 }
 
 /// One channel of the RPAx plasmon energy ([`RingProblem::rpax`]).
