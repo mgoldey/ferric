@@ -7,7 +7,8 @@
 use crate::ragged_transport::position_map;
 use ferric_core::FerricError;
 use ferric_solve::{pcg_with, CgTrace, CgVectors, LinearOutcome, Residual, Solution};
-use ferric_tensors::store::{row_panels, RaggedStore, StoreWant, Tier};
+use ferric_tensors::store::stream::STREAM_BUFFER_BYTES;
+use ferric_tensors::store::{row_panels, stream_panels, RaggedStore, StoreWant, Tier};
 use ndarray::{Array2, ArrayBase, ArrayView2, ArrayViewMut2, Data, Ix2};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -405,12 +406,39 @@ fn pcg_panels_within(rg: &Ragged, elems: usize) -> Vec<(usize, usize)> {
     row_panels(lens, quarter.min(elems))
 }
 
-/// The panels a solve at `at` walks: every block at once in memory, else
-/// [`pcg_panels_within`] its width.
-fn panels_at(rg: &Ragged, at: PcgPlace) -> Vec<(usize, usize)> {
-    match at.tier {
-        Tier::Memory => vec![(0, rg.pairs.len())],
-        _ => pcg_panels_within(rg, at.panel_elems),
+/// The passes of a solve over the blocks of its vectors ([`stream_panels`]).
+pub(crate) struct Passes {
+    /// The blocks of each panel, `(first, end)`.
+    pub(crate) panels: Vec<(usize, usize)>,
+    /// Overlap computing and IO, with two panels of a vector in memory.
+    pub(crate) ahead: bool,
+}
+
+impl Passes {
+    /// Every block at once in memory. On disk the two buffers of
+    /// [`pcg_panels_within`] are cut in half, so that each of the two vectors a
+    /// pass may walk has one panel in use and one on its way, each of at most
+    /// [`STREAM_BUFFER_BYTES`]; when a block does not fit half a buffer, whole
+    /// buffers and no overlap.
+    pub(crate) fn at(rg: &Ragged, at: PcgPlace) -> Self {
+        if at.tier == Tier::Memory {
+            return Self {
+                panels: vec![(0, rg.pairs.len())],
+                ahead: false,
+            };
+        }
+        let lens = block_lens(&rg.pairs);
+        let half = lens.iter().sum::<usize>().div_ceil(4).min(at.panel_elems) / 2;
+        let largest = lens.iter().copied().max().unwrap_or(0);
+        let ahead = largest <= half;
+        let width = half.min(largest.max(STREAM_BUFFER_BYTES / 8));
+        Self {
+            panels: match ahead {
+                true => row_panels(lens, width),
+                false => pcg_panels_within(rg, at.panel_elems),
+            },
+            ahead,
+        }
     }
 }
 
@@ -516,22 +544,32 @@ pub(crate) fn write_blocks(
 pub(crate) fn read_all_blocks(
     st: &RaggedStore<'static>,
     rg: &Ragged,
-    panels: &[(usize, usize)],
+    passes: &Passes,
 ) -> Result<Vec<Array2<f64>>, FerricError> {
     let mut out = Vec::with_capacity(rg.pairs.len());
-    let mut buf = Vec::new();
-    for &(p0, p1) in panels {
-        st.with_rows(p0, p1 - p0, &mut buf, |flat| {
-            let views = block_views(flat, &rg.pairs[p0..p1]);
-            out.par_extend(views.par_iter().map(|b| b.to_owned()));
-        })?;
-    }
+    let lanes = vec![st.read_lane(&passes.panels)?];
+    stream_panels(lanes, passes.ahead, |k, flat, _| {
+        let (p0, p1) = passes.panels[k];
+        let views = block_views(flat[0], &rg.pairs[p0..p1]);
+        out.par_extend(views.par_iter().map(|b| b.to_owned()));
+        Ok(())
+    })?;
     Ok(out)
 }
 
-/// A PCG vector the loop touches one panel of blocks at a time, in memory or
-/// on scratch disk ([`RaggedStore`]). On disk a panel is one read or one write
-/// through the caller's buffer, never one per block.
+/// Copy `blocks` into `flat`, packed.
+fn pack_blocks(blocks: &[Array2<f64>], flat: &mut [f64], pairs: &[PairBlock]) {
+    block_views_mut(flat, pairs)
+        .par_iter_mut()
+        .zip(blocks)
+        .for_each(|(dst, b)| {
+            assert_eq!(dst.dim(), b.dim(), "ragged PCG: block shape");
+            dst.assign(b);
+        });
+}
+
+/// A PCG vector the loop walks one panel of blocks at a time, in memory or on
+/// scratch disk ([`RaggedStore`]). On disk a panel is one read or one write.
 enum PanelVector<'a> {
     Memory(Vec<Array2<f64>>),
     Stored(&'a Ragged, RaggedStore<'static>),
@@ -547,17 +585,19 @@ impl<'a> PanelVector<'a> {
         blocks: Vec<Array2<f64>>,
         what: &str,
         tier: Tier,
-        panels: &[(usize, usize)],
+        passes: &Passes,
     ) -> Result<Self, FerricError> {
         if tier == Tier::Memory {
             return Ok(Self::Memory(blocks));
         }
         let mut st = Self::store(rg, what, tier)?;
-        let mut buf = Vec::new();
-        for &(p0, p1) in panels {
-            write_blocks(&mut st, p0, &blocks[p0..p1], &mut buf)?;
-        }
-        st.finish_writes();
+        let lanes = vec![st.write_lane(&passes.panels, false)?];
+        stream_panels(lanes, passes.ahead, |k, _, flat| {
+            let (p0, p1) = passes.panels[k];
+            pack_blocks(&blocks[p0..p1], flat[0], &rg.pairs[p0..p1]);
+            Ok(())
+        })?;
+        st.finish_writes()?;
         Ok(Self::Stored(rg, st))
     }
 
@@ -567,77 +607,117 @@ impl<'a> PanelVector<'a> {
             return Ok(Self::Memory(rg.owned_zeros()));
         }
         let mut st = Self::store(rg, what, tier)?;
-        st.finish_writes();
+        st.finish_writes()?;
         Ok(Self::Stored(rg, st))
     }
 
-    /// `f` on the blocks of `panel`.
-    fn read<R>(
+    /// `f(panel, blocks)` for every panel.
+    fn read(
         &self,
-        (p0, p1): (usize, usize),
-        buf: &mut Vec<f64>,
-        f: impl FnOnce(&[ArrayView2<'_, f64>]) -> R,
-    ) -> Result<R, FerricError> {
+        passes: &Passes,
+        mut f: impl FnMut((usize, usize), &[ArrayView2<'_, f64>]),
+    ) -> Result<(), FerricError> {
         match self {
             Self::Memory(v) => {
-                let views: Vec<_> = v[p0..p1].iter().map(|b| b.view()).collect();
-                Ok(f(&views))
+                for &(p0, p1) in &passes.panels {
+                    let views: Vec<_> = v[p0..p1].iter().map(|b| b.view()).collect();
+                    f((p0, p1), &views);
+                }
+                Ok(())
             }
-            Self::Stored(rg, st) => st.with_rows(p0, p1 - p0, buf, |flat| {
-                f(&block_views(flat, &rg.pairs[p0..p1]))
-            }),
+            Self::Stored(rg, st) => {
+                let lanes = vec![st.read_lane(&passes.panels)?];
+                stream_panels(lanes, passes.ahead, |k, flat, _| {
+                    let (p0, p1) = passes.panels[k];
+                    f((p0, p1), &block_views(flat[0], &rg.pairs[p0..p1]));
+                    Ok(())
+                })
+            }
         }
     }
 
-    /// `f` changes the blocks of `panel` in place: on disk one read, one write.
-    fn update<R>(
+    /// `f(panel, blocks, other)` changes the blocks of every panel in place,
+    /// beside those of `other` (none without it).
+    fn update(
         &mut self,
-        (p0, p1): (usize, usize),
-        buf: &mut Vec<f64>,
-        f: impl FnOnce(&mut [ArrayViewMut2<'_, f64>]) -> R,
-    ) -> Result<R, FerricError> {
+        other: Option<&Self>,
+        passes: &Passes,
+        mut f: impl FnMut((usize, usize), &mut [ArrayViewMut2<'_, f64>], &[ArrayView2<'_, f64>]),
+    ) -> Result<(), FerricError> {
         match self {
             Self::Memory(v) => {
-                let mut views: Vec<_> = v[p0..p1].iter_mut().map(|b| b.view_mut()).collect();
-                Ok(f(&mut views))
+                for &(p0, p1) in &passes.panels {
+                    let mut views: Vec<_> = v[p0..p1].iter_mut().map(|b| b.view_mut()).collect();
+                    let beside: Vec<_> = match other {
+                        Some(Self::Memory(o)) => o[p0..p1].iter().map(|b| b.view()).collect(),
+                        Some(Self::Stored(..)) => return Err(apart()),
+                        None => Vec::new(),
+                    };
+                    f((p0, p1), &mut views, &beside);
+                }
+                Ok(())
             }
-            Self::Stored(rg, st) => st.update_rows((p0, p1 - p0), true, buf, |flat| {
-                f(&mut block_views_mut(flat, &rg.pairs[p0..p1]))
-            }),
+            Self::Stored(rg, st) => {
+                let mut lanes = vec![st.write_lane(&passes.panels, true)?];
+                match other {
+                    Some(Self::Stored(_, o)) => lanes.push(o.read_lane(&passes.panels)?),
+                    Some(Self::Memory(_)) => return Err(apart()),
+                    None => {}
+                }
+                stream_panels(lanes, passes.ahead, |k, beside, flat| {
+                    let (p0, p1) = passes.panels[k];
+                    let pairs = &rg.pairs[p0..p1];
+                    let beside = beside.first().map(|o| block_views(o, pairs));
+                    f(
+                        (p0, p1),
+                        &mut block_views_mut(flat[0], pairs),
+                        &beside.unwrap_or_default(),
+                    );
+                    Ok(())
+                })?;
+                st.finish_writes()
+            }
         }
     }
 
-    /// `f` replaces every block of `panel`; it does not see their old values.
-    fn write<R>(
+    /// `f(panel, blocks)` replaces every block of every panel; it does not see
+    /// their old values.
+    fn write(
         &mut self,
-        (p0, p1): (usize, usize),
-        buf: &mut Vec<f64>,
-        f: impl FnOnce(&mut [Array2<f64>]) -> R,
-    ) -> Result<R, FerricError> {
+        passes: &Passes,
+        mut f: impl FnMut((usize, usize), &mut [Array2<f64>]),
+    ) -> Result<(), FerricError> {
         match self {
-            Self::Memory(v) => Ok(f(&mut v[p0..p1])),
-            Self::Stored(_, st) => {
-                let mut blocks = vec![Array2::zeros((0, 0)); p1 - p0];
-                let out = f(&mut blocks);
-                write_blocks(st, p0, &blocks, buf)?;
-                Ok(out)
+            Self::Memory(v) => {
+                for &(p0, p1) in &passes.panels {
+                    f((p0, p1), &mut v[p0..p1]);
+                }
+                Ok(())
+            }
+            Self::Stored(rg, st) => {
+                let lanes = vec![st.write_lane(&passes.panels, false)?];
+                stream_panels(lanes, passes.ahead, |k, _, flat| {
+                    let (p0, p1) = passes.panels[k];
+                    let mut blocks = vec![Array2::zeros((0, 0)); p1 - p0];
+                    f((p0, p1), &mut blocks);
+                    pack_blocks(&blocks, flat[0], &rg.pairs[p0..p1]);
+                    Ok(())
+                })?;
+                st.finish_writes()
             }
         }
     }
 
-    /// The panels of one sweep are written: flush them out of the page cache.
-    fn finish_writes(&mut self) {
-        if let Self::Stored(_, st) = self {
-            st.finish_writes();
-        }
-    }
-
-    fn into_blocks(self, panels: &[(usize, usize)]) -> Result<Vec<Array2<f64>>, FerricError> {
+    fn into_blocks(self, passes: &Passes) -> Result<Vec<Array2<f64>>, FerricError> {
         match self {
             Self::Memory(v) => Ok(v),
-            Self::Stored(rg, st) => read_all_blocks(&st, rg, panels),
+            Self::Stored(rg, st) => read_all_blocks(&st, rg, passes),
         }
     }
+}
+
+fn apart() -> FerricError {
+    FerricError::General("ragged PCG: its vectors are on different tiers".into())
 }
 
 /// THE admission gate for the gather plan: the plan is built only when it
@@ -1632,13 +1712,11 @@ fn project_blocks(rg: &Ragged, b: &mut [Array2<f64>]) {
 /// rank holds whole, since the matvec reads the other ranks' blocks of it.
 struct RaggedCg<'a, F, S> {
     rg: &'a Ragged,
-    panels: Vec<(usize, usize)>,
+    passes: Passes,
     t: PanelVector<'a>,
     r: PanelVector<'a>,
     ap: PanelVector<'a>,
     p: Vec<Array2<f64>>,
-    /// One panel of a vector on disk; unused in memory.
-    buf: Vec<f64>,
     /// `r · r / denom`, formed in the pass that updates `r`.
     rz: f64,
     bnorm: f64,
@@ -1653,9 +1731,9 @@ impl<'a, F, S> RaggedCg<'a, F, S> {
         self.rg.sum_over_ranks(per_block.iter().sum())
     }
 
-    /// The amplitudes and their panels; everything else is freed.
-    fn into_amplitudes(self) -> (PanelVector<'a>, Vec<(usize, usize)>) {
-        (self.t, self.panels)
+    /// The amplitudes and their passes; everything else is freed.
+    fn into_amplitudes(self) -> (PanelVector<'a>, Passes) {
+        (self.t, self.passes)
     }
 }
 
@@ -1667,13 +1745,11 @@ where
     fn product(&mut self) -> Result<f64, FerricError> {
         let (rg, p) = (self.rg, &self.p);
         let mut dots = Vec::with_capacity(rg.pairs.len());
-        for &pan in &self.panels {
-            self.ap.write(pan, &mut self.buf, |ab| {
-                (self.matvec_into)(p, pan.0, ab, &mut self.flops);
-                dots.extend(owned_blocks(rg, pan, |k| (&p[k] * &ab[k - pan.0]).sum()));
-            })?;
-        }
-        self.ap.finish_writes();
+        let (matvec_into, flops) = (&mut self.matvec_into, &mut self.flops);
+        self.ap.write(&self.passes, |pan, ab| {
+            matvec_into(p, pan.0, ab, flops);
+            dots.extend(owned_blocks(rg, pan, |k| (&p[k] * &ab[k - pan.0]).sum()));
+        })?;
         Ok(self.sum(&dots))
     }
 
@@ -1685,36 +1761,27 @@ where
         let (rg, p) = (self.rg, &self.p);
         let n = rg.pairs.len();
         let (mut rr, mut rz) = (Vec::with_capacity(n), Vec::with_capacity(n));
-        // The second buffer lives in this pass only; the matvec's blocks take
-        // its place in the other one.
-        let (buf, mut ap_buf) = (&mut self.buf, Vec::new());
-        for &pan in &self.panels {
-            self.t.update(pan, buf, |tb| {
-                tb.par_iter_mut()
-                    .enumerate()
-                    .filter(|(k, _)| rg.owns(pan.0 + *k))
-                    .for_each(|(k, tk)| tk.scaled_add(alpha, &p[pan.0 + k]));
-            })?;
-            let r = &mut self.r;
-            self.ap.read(pan, &mut ap_buf, |ab| {
-                r.update(pan, buf, |rb| {
-                    rb.par_iter_mut()
-                        .zip(ab.par_iter())
-                        .enumerate()
-                        .filter(|(k, _)| rg.owns(pan.0 + *k))
-                        .for_each(|(_, (rk, apk))| rk.scaled_add(-alpha, apk));
-                    for (x, y) in owned_blocks(rg, pan, |k| {
-                        let rk = &rb[k - pan.0];
-                        ((rk * rk).sum(), over_denominator(rg, k, rk))
-                    }) {
-                        rr.push(x);
-                        rz.push(y);
-                    }
-                })
-            })??;
-        }
-        self.t.finish_writes();
-        self.r.finish_writes();
+        // Two passes, so that no more than two vectors have buffers at a time.
+        self.t.update(None, &self.passes, |pan, tb, _| {
+            tb.par_iter_mut()
+                .enumerate()
+                .filter(|(k, _)| rg.owns(pan.0 + *k))
+                .for_each(|(k, tk)| tk.scaled_add(alpha, &p[pan.0 + k]));
+        })?;
+        self.r.update(Some(&self.ap), &self.passes, |pan, rb, ab| {
+            rb.par_iter_mut()
+                .zip(ab.par_iter())
+                .enumerate()
+                .filter(|(k, _)| rg.owns(pan.0 + *k))
+                .for_each(|(_, (rk, apk))| rk.scaled_add(-alpha, apk));
+            for (x, y) in owned_blocks(rg, pan, |k| {
+                let rk = &rb[k - pan.0];
+                ((rk * rk).sum(), over_denominator(rg, k, rk))
+            }) {
+                rr.push(x);
+                rz.push(y);
+            }
+        })?;
         let relres = self.sum(&rr).sqrt() / self.bnorm;
         self.rz = self.sum(&rz);
         let met = relres < self.target
@@ -1734,19 +1801,17 @@ where
 
     fn turn(&mut self, beta: f64) -> Result<(), FerricError> {
         let (rg, p) = (self.rg, &mut self.p);
-        for &pan in &self.panels {
-            self.r.read(pan, &mut self.buf, |rb| {
-                p[pan.0..pan.1]
-                    .par_iter_mut()
-                    .zip(rb.par_iter())
-                    .zip(rg.pairs[pan.0..pan.1].par_iter())
-                    .enumerate()
-                    .filter(|(k, _)| rg.owns(pan.0 + *k))
-                    .for_each(|(_, ((pk, rk), pb))| {
-                        pb.denom.zip_quotient(pk, rk, |p, z| *p = z + beta * *p);
-                    });
-            })?;
-        }
+        self.r.read(&self.passes, |pan, rb| {
+            p[pan.0..pan.1]
+                .par_iter_mut()
+                .zip(rb.par_iter())
+                .zip(rg.pairs[pan.0..pan.1].par_iter())
+                .enumerate()
+                .filter(|(k, _)| rg.owns(pan.0 + *k))
+                .for_each(|(_, ((pk, rk), pb))| {
+                    pb.denom.zip_quotient(pk, rk, |p, z| *p = z + beta * *p);
+                });
+        })?;
         rg.spread(p);
         Ok(())
     }
@@ -1793,15 +1858,14 @@ where
         return Ok(zero_solve(rg));
     }
     let rz: Vec<f64> = owned_blocks(rg, (0, n), |k| over_denominator(rg, k, &r[k]));
-    let panels = panels_at(rg, at);
+    let passes = Passes::at(rg, at);
     let mut vectors = RaggedCg {
         rg,
-        r: PanelVector::new(rg, r, "ragged PCG residual", at.tier, &panels)?,
+        r: PanelVector::new(rg, r, "ragged PCG residual", at.tier, &passes)?,
         t: PanelVector::zeros(rg, "ragged PCG amplitudes", at.tier)?,
         ap: PanelVector::zeros(rg, "ragged PCG A p", at.tier)?,
-        panels,
+        passes,
         p: rg.owned_zeros(),
-        buf: Vec::new(),
         rz: rg.sum_over_ranks(rz.iter().sum()),
         bnorm,
         target: rtol,
@@ -1826,8 +1890,8 @@ where
     } = s;
     let flops_per_matvec = vectors.flops / products.max(1) as u64;
     // The energy's matvec reads every block of the amplitudes.
-    let (t, panels) = vectors.into_amplitudes();
-    let mut t = t.into_blocks(&panels)?;
+    let (t, passes) = vectors.into_amplitudes();
+    let mut t = t.into_blocks(&passes)?;
     rg.spread(&mut t);
     Ok(RaggedSolve {
         t,
@@ -2903,7 +2967,7 @@ mod tests {
                 tier: Tier::Disk,
                 panel_elems,
             };
-            let np = panels_at(&rg, at).len();
+            let np = Passes::at(&rg, at).panels.len();
             assert_eq!(np == blocks, panel_elems == 0, "vacuous: {np} panels");
             let (s, files) = record_io(|| {
                 solve_ragged_into(&rg, 1e-10, 200, at, |p, first, ap, flops| {

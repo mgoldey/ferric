@@ -70,20 +70,11 @@ impl<'p> Panels<'p> {
             }
             Tier::Disk => {
                 let mut store = PanelStore::new(rows, cols, what, r)?;
-                let mut buf = vec![0.0; panel_rows.min(rows) * cols];
-                let mut r0 = 0;
-                while r0 < rows {
-                    let n = panel_rows.min(rows - r0);
-                    let s = &mut buf[..n * cols];
-                    s.fill(0.0);
-                    produce(
-                        r0,
-                        ArrayViewMut2::from_shape((n, cols), &mut *s).map_err(shape_err)?,
-                    )?;
-                    store.write_rows(r0, s)?;
-                    r0 += n;
-                }
-                store.finish_writes();
+                store.fill_panels(|r0, mut p| {
+                    p.fill(0.0);
+                    produce(r0, p)
+                })?;
+                store.finish_writes()?;
                 Kind::Stored(store)
             }
         };

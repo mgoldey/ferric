@@ -530,13 +530,13 @@ fn the_pcg_vectors_charge_covers_the_heap_and_disk_keeps_the_bits() {
     };
     let (held, high) = run(Tier::Memory);
     let ((moved, low), files) = record_io(|| run(Tier::Disk));
-    // At most eight panels (each two hold over a quarter of the vector), and
+    // At most 17 panels (each two hold over an eighth of the vector), and
     // per iteration four reads and three writes of each: hundreds of calls, not
     // one per pair block.
     let calls = files.iter().map(|f| f.calls.reads + f.calls.writes);
-    let (calls, most) = (calls.sum::<u64>(), 8 * (7 * moved.iterations as u64 + 3));
+    let (calls, most) = (calls.sum::<u64>(), 17 * (7 * moved.iterations as u64 + 3));
     assert!(calls > 0 && calls <= most, "{calls} IO calls over {most}");
-    assert!(rg.pairs.len() > 8, "the test system has too few pairs");
+    assert!(rg.pairs.len() > 2 * 17, "the test system has too few pairs");
     assert!(held.converged && held.iterations > 3);
     assert_eq!(held.iterations, moved.iterations);
     assert_eq!(held.relres.to_bits(), moved.relres.to_bits());

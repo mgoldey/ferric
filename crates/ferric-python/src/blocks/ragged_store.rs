@@ -143,8 +143,8 @@ impl PyRaggedStore {
         ferric_tensors::store::row_panels(lens, max_elems)
     }
     /// End a write phase (flushes on disk; a no-op otherwise).
-    fn finish_writes(&mut self) {
-        self.inner.finish_writes();
+    fn finish_writes(&mut self) -> PyResult<()> {
+        self.inner.finish_writes().map_err(make_err)
     }
     /// Row `r` as a new 1-D array.
     fn row<'py>(&self, py: Python<'py>, r: usize) -> PyResult<Bound<'py, PyArray1<f64>>> {

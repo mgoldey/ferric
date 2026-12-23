@@ -247,7 +247,7 @@ mod tests {
             };
             let mut s = PanelStore::new(c.naux, cols, "factor", &r).unwrap();
             s.write_rows(0, data).unwrap();
-            s.finish_writes();
+            s.finish_writes().unwrap();
             s
         };
         let whole = store(nk * nd, &c.whole, Tier::Memory);

@@ -77,6 +77,16 @@ pub fn fadvise(file: &File, off: u64, len: u64, advice: Advice) {
 ///
 /// The pages could not be written.
 pub fn write_back(file: &File) -> std::io::Result<()> {
+    write_back_range(file, 0, 0)
+}
+
+/// [`write_back`] of `[off, off + len)` only (`len == 0`: to the end of the
+/// file).
+///
+/// # Errors
+///
+/// The pages could not be written.
+pub fn write_back_range(file: &File, off: u64, len: u64) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::io::AsRawFd;
@@ -84,15 +94,16 @@ pub fn write_back(file: &File) -> std::io::Result<()> {
             | libc::SYNC_FILE_RANGE_WRITE
             | libc::SYNC_FILE_RANGE_WAIT_AFTER;
         // SAFETY: the descriptor comes from a live `File` borrowed for the whole
-        // call, which takes no pointer. Offset 0 and length 0 are the whole file.
-        if unsafe { libc::sync_file_range(file.as_raw_fd(), 0, 0, flags) } == 0 {
+        // call, which takes no pointer.
+        let (fd, off, len) = (file.as_raw_fd(), off as libc::off64_t, len as libc::off64_t);
+        if unsafe { libc::sync_file_range(fd, off, len, flags) } == 0 {
             return Ok(());
         }
         file.sync_data()
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = file;
+        let _ = (file, off, len);
         Ok(())
     }
 }

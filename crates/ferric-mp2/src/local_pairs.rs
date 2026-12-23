@@ -51,7 +51,7 @@ use crate::ragged::{
     apply_pattern, block_lens, block_views, check_swap_closed, gather_into, kept_fraction,
     lanczos_kappa, matvec_indexed_from, pair_block_from_g_cand, pair_blocks_with_gate,
     pair_index_of, pcg_panels, read_all_blocks, solve_ragged_rhs_stored, write_blocks, MatvecPath,
-    PairBlock, Ragged,
+    PairBlock, Passes, Ragged,
 };
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::resolve_budget_bytes;
@@ -451,7 +451,7 @@ impl PairSystem {
                 .for_each(|(x, pb)| apply_pattern(x, &pb.pat, pb.db.len()));
             write_blocks(&mut out.store, p0, &blocks, &mut buf)?;
         }
-        out.store.finish_writes();
+        out.store.finish_writes()?;
         Ok(out)
     }
 
@@ -520,7 +520,7 @@ impl PairSystem {
             }
             t0 = t1;
         }
-        out.store.finish_writes();
+        out.store.finish_writes()?;
         Ok(out)
     }
 
@@ -650,7 +650,7 @@ impl PairSystem {
             matvec_indexed_from(&self.rg, &self.f_oo, &t, p0, &mut ax, &mut 0);
             write_blocks(&mut out.store, p0, &ax, &mut buf)?;
         }
-        out.store.finish_writes();
+        out.store.finish_writes()?;
         Ok(out)
     }
 
@@ -700,7 +700,7 @@ impl PairSystem {
         for (p0, p1) in pcg_panels(&self.rg) {
             write_blocks(&mut out.store, p0, &s.t[p0..p1], &mut buf)?;
         }
-        out.store.finish_writes();
+        out.store.finish_writes()?;
         Ok((out, info))
     }
 }
@@ -815,7 +815,8 @@ impl PairValues {
     }
 
     fn blocks(&self) -> Result<Vec<Array2<f64>>, FerricError> {
-        read_all_blocks(&self.store, &self.sys.rg, &pcg_panels(&self.sys.rg))
+        let rg = &self.sys.rg;
+        read_all_blocks(&self.store, rg, &Passes::at(rg, Tier::Disk.into()))
     }
 
     /// `y_ij[a, b] = x_ij[b, a]`: the exchange integrals `(ib|ja)` of `(ia|jb)`.
@@ -1126,7 +1127,8 @@ mod tests {
             s.with_threshold(&j, 1e-3).unwrap();
             x
         };
-        assert_eq!(calls(&read), (3 * np, np));
+        let whole = Passes::at(&s.rg, Tier::Disk.into()).panels.len() as u64;
+        assert_eq!(calls(&read), (2 * np + whole, np));
         let j_io = || {
             let x = s.values_from_factor(b.view(), DISK).unwrap();
             s.project(&x, MEM).unwrap();

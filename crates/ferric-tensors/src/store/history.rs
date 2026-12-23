@@ -17,6 +17,7 @@
 
 use super::panel::PanelStore;
 use super::residency::{Residency, StoreWant, Tier};
+use super::stream::stream_panels;
 use ferric_core::error::FerricError;
 use ferric_core::exec::Exec;
 use ndarray::linalg::general_mat_mul;
@@ -242,10 +243,32 @@ impl VecHistory {
                 self.store.write_rows(row, &padded)?;
             }
         }
-        self.store.finish_writes();
+        self.store.finish_writes()?;
         self.next_slot = (self.next_slot + 1) % self.cap;
         self.total_pushed += 1;
         Ok(slot)
+    }
+
+    /// `f(n, piece)` on the pieces `(slot, k)` of `at`, in order; on disk the next
+    /// one is read meanwhile.
+    fn for_each_piece(
+        &self,
+        at: &[(usize, usize)],
+        mut f: impl FnMut(usize, &[f64]),
+    ) -> Result<(), FerricError> {
+        if self.tier() == Tier::Memory {
+            let mut buf = Vec::new();
+            for (n, &(slot, k)) in at.iter().enumerate() {
+                self.with_piece(slot, k, &mut buf, |p| f(n, p))?;
+            }
+            return Ok(());
+        }
+        let row = |&(slot, k): &(usize, usize)| slot * self.nchunk + k;
+        let rows: Vec<_> = at.iter().map(row).map(|r| (r, r + 1)).collect();
+        stream_panels(vec![self.store.read_lane(&rows)?], true, |n, p, _| {
+            f(n, &p[0][..self.piece(at[n].1).len()]);
+            Ok(())
+        })
     }
 
     fn with_piece<R>(
@@ -302,9 +325,18 @@ impl VecHistory {
             Tier::Memory if self.dim > SERIAL_DIM => {
                 slots.par_iter().map(|&s| self.dot_with(s, v)).collect()
             }
-            // Disk, or short vectors in memory. A history is never recomputed
-            // (PanelStore refuses Recompute).
-            _ => slots.iter().map(|&s| self.dot_with(s, v)).collect(),
+            Tier::Memory => slots.iter().map(|&s| self.dot_with(s, v)).collect(),
+            // A history is never recomputed (PanelStore refuses it).
+            Tier::Disk | Tier::Recompute => {
+                self.check_len(v.len())?;
+                let mut dots = vec![LaneDot::default(); slots.len()];
+                let pieces = |&s| (0..self.nchunk).map(move |k| (s, k));
+                let at: Vec<_> = slots.iter().flat_map(pieces).collect();
+                self.for_each_piece(&at, |n, p| {
+                    dots[n / self.nchunk].feed(p, &v[self.piece(at[n].1)]);
+                })?;
+                Ok(dots.iter().map(LaneDot::finish).collect())
+            }
         }
     }
 
@@ -342,30 +374,26 @@ impl VecHistory {
                 *y += ci * x;
             }
         };
-        let mut buf = Vec::new();
-        for k in 0..self.nchunk {
-            let r = self.piece(k);
-            for o in outs.iter_mut() {
-                o.as_mut()[r.clone()].fill(0.0);
-            }
-            for (ci, &s) in c.rows().into_iter().zip(slots) {
-                self.with_piece(s, k, &mut buf, |p| {
-                    if self.dim <= SERIAL_DIM {
-                        for (o, &cij) in outs.iter_mut().zip(ci) {
-                            add(cij, p, &mut o.as_mut()[r.clone()]);
-                        }
-                    } else {
-                        outs.par_iter_mut().enumerate().for_each(|(j, o)| {
-                            o.as_mut()[r.clone()]
-                                .par_chunks_mut(ELEMENTWISE)
-                                .zip(p.par_chunks(ELEMENTWISE))
-                                .for_each(|(oc, pc)| add(ci[j], pc, oc));
-                        });
-                    }
-                })?;
-            }
+        for o in outs.iter_mut() {
+            o.as_mut().fill(0.0);
         }
-        Ok(())
+        let pieces = |k| slots.iter().map(move |&s| (s, k));
+        let at: Vec<_> = (0..self.nchunk).flat_map(pieces).collect();
+        self.for_each_piece(&at, |n, p| {
+            let (r, ci) = (self.piece(at[n].1), c.row(n % slots.len()));
+            if self.dim <= SERIAL_DIM {
+                for (o, &cij) in outs.iter_mut().zip(ci) {
+                    add(cij, p, &mut o.as_mut()[r.clone()]);
+                }
+            } else {
+                outs.par_iter_mut().enumerate().for_each(|(j, o)| {
+                    o.as_mut()[r.clone()]
+                        .par_chunks_mut(ELEMENTWISE)
+                        .zip(p.par_chunks(ELEMENTWISE))
+                        .for_each(|(oc, pc)| add(ci[j], pc, oc));
+                });
+            }
+        })
     }
 
     /// The most entries that fit in `bytes`, at least one and at most the

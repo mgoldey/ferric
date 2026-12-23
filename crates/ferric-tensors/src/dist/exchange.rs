@@ -327,7 +327,7 @@ pub fn redistribute(
     }
     let built = match (bad, dest) {
         (None, Some(mut store)) => {
-            store.finish_writes();
+            store.finish_writes()?;
             DistPanels::new(target, me, Panels::stored(store))
         }
         (bad, _) => Err(bad

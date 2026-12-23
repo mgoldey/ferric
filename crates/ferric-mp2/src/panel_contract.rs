@@ -220,7 +220,7 @@ pub fn dressed_factor_panels_built<'a>(
         for (p, rows) in build(p0, (p0 + step).min(naux))? {
             store.write_rows(p, rows.as_slice().expect("a standard-layout block"))?;
         }
-        store.finish_writes();
+        store.finish_writes()?;
     }
     Ok(Panels::stored(store))
 }

@@ -10,14 +10,19 @@
 //! * Reads use a second `O_DIRECT` handle when the filesystem allows it (measured
 //!   on the dev SATA SSD: 515 MB/s direct vs 359 MB/s buffered, and no cache
 //!   growth), else buffered `pread`s whose pages are dropped right after.
-//! * [`read_ahead`] overlaps the read of block N+1 with the consumer's work on
-//!   block N on a helper thread, and checks that every row arrived.
+//! * [`SlabFile::stream`] overlaps the read of block N+1 with the consumer's
+//!   work on block N ([`super::stream`]).
+//! * [`SlabFile::write_behind`] leaves a write to a helper thread while the
+//!   caller makes the next block.
 
 use super::os::{self, Advice};
+use super::stream::{stream_panels, waiting, Lane, STREAM_MIN_BYTES};
 use super::{scratch, trace};
 use ferric_core::error::FerricError;
 use std::fs::File;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Mutex};
+use std::thread::JoinHandle;
 
 /// Alignment of `O_DIRECT` offsets, lengths and buffers.
 pub const DIRECT_ALIGN: usize = 4096;
@@ -28,6 +33,91 @@ pub const DIRECT_READ_CHUNK: usize = 4 << 20;
 
 fn io_err<'a>(what: &'a str, op: &'a str) -> impl Fn(std::io::Error) -> FerricError + 'a {
     move |e| FerricError::General(format!("{what}: scratch {op}: {e}"))
+}
+
+/// The input/output error of every unix.
+const EIO: i32 = 5;
+
+/// Write `data` at byte `off`. On an IO thread (`behind`) the pages of a large
+/// block leave the page cache at once: the cache is charged to the cgroup, and a
+/// file larger than the budget must not collect there.
+fn write_out(
+    file: &File,
+    off: u64,
+    data: &[f64],
+    behind: bool,
+    what: &str,
+) -> Result<(), FerricError> {
+    let bytes: &[u8] = bytemuck::cast_slice(data);
+    os::write_all_at(file, bytes, off).map_err(io_err(what, "write"))?;
+    if behind && bytes.len() >= STREAM_MIN_BYTES {
+        evict(file, off, bytes.len() as u64, what)?;
+    }
+    Ok(())
+}
+
+/// Write back a range (`len == 0`: to the end) and drop its pages. A
+/// filesystem that cannot do it is no error; [`lost_data`] is.
+fn evict(file: &File, off: u64, len: u64, what: &str) -> Result<(), FerricError> {
+    if let Err(e) = os::write_back_range(file, off, len) {
+        if lost_data(&e) {
+            return Err(io_err(what, "write")(e));
+        }
+    }
+    os::fadvise(file, off, len, Advice::DontNeed);
+    Ok(())
+}
+
+/// Whether a failed write-back lost pages (a full disk or quota, a broken
+/// device), rather than being refused by the filesystem.
+fn lost_data(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    matches!(e.kind(), StorageFull | QuotaExceeded) || e.raw_os_error() == Some(EIO)
+}
+
+fn dead(what: &str) -> FerricError {
+    FerricError::General(format!("{what}: scratch write: the writer thread died"))
+}
+
+/// The thread of [`SlabFile::write_behind`]. One block is on its way at most.
+#[derive(Debug)]
+struct Writer {
+    /// Byte offset and contents of the next block.
+    to_disk: mpsc::Sender<(u64, Vec<f64>)>,
+    /// The buffer of a finished write, or how it failed.
+    back: mpsc::Receiver<Result<Vec<f64>, FerricError>>,
+    thread: JoinHandle<()>,
+    /// The buffer between two writes.
+    buf: Vec<f64>,
+}
+
+impl Writer {
+    fn start(file: &File, what: &str) -> std::io::Result<Self> {
+        let (file, what) = (file.try_clone()?, what.to_string());
+        let (to_disk, blocks) = mpsc::channel::<(u64, Vec<f64>)>();
+        let (done, back) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("scratch-write".into())
+            .spawn(move || {
+                for (off, buf) in blocks {
+                    let r = write_out(&file, off, &buf, true, &what).map(|()| buf);
+                    if done.send(r).is_err() {
+                        return;
+                    }
+                }
+            })?;
+        Ok(Self {
+            to_disk,
+            back,
+            thread,
+            buf: Vec::new(),
+        })
+    }
+
+    fn stop(self) {
+        drop(self.to_disk);
+        let _ = self.thread.join();
+    }
 }
 
 /// A file of `rows` rows of `len` f64 each, created unlinked in
@@ -41,10 +131,17 @@ pub struct SlabFile {
     what: String,
     /// Read and write calls so far, for [`trace::record_io`].
     calls: trace::IoCalls<AtomicU64>,
+    /// The writer thread, from the first streamed write to `finish_writes`.
+    writer: Mutex<Option<Writer>>,
+    /// A block is with the writer thread.
+    pending: AtomicBool,
 }
 
 impl Drop for SlabFile {
     fn drop(&mut self) {
+        if let Some(w) = self.writer.get_mut().ok().and_then(Option::take) {
+            w.stop();
+        }
         trace::note_io(&self.what, self.io_calls());
     }
 }
@@ -70,6 +167,8 @@ impl SlabFile {
             len,
             what: what.to_string(),
             calls: trace::IoCalls::default(),
+            writer: Mutex::new(None),
+            pending: AtomicBool::new(false),
         })
     }
 
@@ -125,36 +224,115 @@ impl SlabFile {
     pub fn write_rows(&mut self, r0: usize, data: &[f64]) -> Result<(), FerricError> {
         let n = data.len().checked_div(self.len).unwrap_or(0);
         self.check_range(r0, n, data.len())?;
-        // A direct handle stays valid: the kernel writes back the dirty pages of
-        // the range a direct read asks for (`os::write_back`), and `&mut self`
-        // keeps reads out while this runs.
+        self.write_elems(r0 * self.len, data, false)
+    }
+
+    /// Write `data` from element `e0` on, `behind` from an IO thread. For a pass,
+    /// which borrows the file for
+    /// writing and reads and writes it from one thread.
+    ///
+    /// A direct handle stays valid: the kernel writes back the dirty pages of the
+    /// range a direct read asks for (`os::write_back`).
+    pub(super) fn write_elems(
+        &self,
+        e0: usize,
+        data: &[f64],
+        behind: bool,
+    ) -> Result<(), FerricError> {
+        self.settle()?;
         self.calls.writes.fetch_add(1, Ordering::Relaxed);
-        os::write_all_at(
-            &self.file,
-            bytemuck::cast_slice(data),
-            (r0 * self.len * 8) as u64,
-        )
-        .map_err(io_err(&self.what, "write"))
+        write_out(&self.file, 8 * e0 as u64, data, behind, &self.what)
+    }
+
+    /// [`write_rows`](Self::write_rows) on a helper thread: `data` is copied and
+    /// the call returns once the block before it is written. Holds one more
+    /// buffer of `data`'s size until [`finish_writes`](Self::finish_writes); the
+    /// caller charges it. Small blocks are written at once.
+    ///
+    /// Reads wait for the block that is on its way, so they see it.
+    ///
+    /// # Errors
+    ///
+    /// Of this block when it is written at once, else of an earlier one. The
+    /// last block's error comes from the next call on the file, at the latest
+    /// from [`finish_writes`](Self::finish_writes).
+    pub fn write_behind(&mut self, r0: usize, data: &[f64]) -> Result<(), FerricError> {
+        if data.len() * 8 < STREAM_MIN_BYTES {
+            return self.write_rows(r0, data);
+        }
+        let n = data.len().checked_div(self.len).unwrap_or(0);
+        self.check_range(r0, n, data.len())?;
+        self.settle()?;
+        let slot = self.writer.get_mut().map_err(|_| dead(&self.what))?;
+        let w = match slot {
+            Some(w) => w,
+            None => slot.insert(
+                Writer::start(&self.file, &self.what).map_err(io_err(&self.what, "write"))?,
+            ),
+        };
+        let mut buf = std::mem::take(&mut w.buf);
+        buf.clear();
+        buf.reserve_exact(data.len());
+        buf.extend_from_slice(data);
+        self.calls.writes.fetch_add(1, Ordering::Relaxed);
+        let off = (r0 * self.len * 8) as u64;
+        w.to_disk.send((off, buf)).map_err(|_| dead(&self.what))?;
+        self.pending.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Wait for the block with the writer thread, if there is one.
+    fn settle(&self) -> Result<(), FerricError> {
+        if !self.pending.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut writer = self.writer.lock().map_err(|_| dead(&self.what))?;
+        // Another reader may have waited for it meanwhile.
+        if !self.pending.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let Some(w) = writer.as_mut() else {
+            return Err(dead(&self.what));
+        };
+        let r = waiting(|| w.back.recv());
+        // A failed block is reported once; `finish_writes` cannot repair it.
+        self.pending.store(false, Ordering::Release);
+        w.buf = r.map_err(|_| dead(&self.what))??;
+        Ok(())
     }
 
     /// Write back the written pages and drop them from the page cache, then probe for a
-    /// direct read handle if there is none yet. Call once a write phase is over; reads work without it
-    /// (buffered), only slower and with cache growth.
-    pub fn finish_writes(&mut self) {
-        self.drop_written_pages();
+    /// direct read handle if there is none yet. Call once a write phase is over; reads work
+    /// without it (buffered), only slower and with cache growth.
+    ///
+    /// # Errors
+    ///
+    /// A write that had not been reported, or the write-back of the pages.
+    pub fn finish_writes(&mut self) -> Result<(), FerricError> {
+        let written = self.settle();
+        if let Some(w) = self.writer.get_mut().map_err(|_| dead(&self.what))?.take() {
+            w.stop();
+        }
+        written?;
+        self.drop_written_pages()?;
         if self.direct.is_none() {
             self.direct = self.open_direct();
         }
+        Ok(())
     }
 
-    /// Write back and drop the written pages from the page cache, mid-write. A writer
-    /// of a larger-than-budget file calls this after each block so the
-    /// cgroup-charged cache never holds the whole file.
-    pub fn drop_written_pages(&self) {
-        // DONTNEED drops only clean pages, so write them back first. Advisory
-        // throughout: no journal commit, the file is unlinked scratch.
-        let _ = os::write_back(&self.file);
-        os::fadvise(&self.file, 0, 0, Advice::DontNeed);
+    /// Write back and drop the written pages from the page cache, mid-write. A
+    /// block an IO thread writes leaves the cache as it is written; this is for the
+    /// blocks a caller writes itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`finish_writes`](Self::finish_writes).
+    pub fn drop_written_pages(&self) -> Result<(), FerricError> {
+        // DONTNEED drops only clean pages, so they are written back first. No
+        // journal commit: the file is unlinked scratch.
+        self.settle()?;
+        waiting(|| evict(&self.file, 0, 0, &self.what))
     }
 
     /// A read-only `O_DIRECT` handle on the same file, or `None` when the
@@ -178,6 +356,7 @@ impl SlabFile {
     /// inside an over-allocated buffer).
     pub fn read_block(&self, r0: usize, n: usize) -> Result<Chunk, FerricError> {
         self.check_range(r0, n, n * self.len)?;
+        self.settle()?;
         let off = r0 * self.len * 8;
         let len = n * self.len * 8;
         let Some(direct) = self.direct.as_ref() else {
@@ -256,6 +435,7 @@ impl SlabFile {
     pub fn read_rows(&self, r0: usize, out: &mut [f64]) -> Result<(), FerricError> {
         let n = out.len().checked_div(self.len).unwrap_or(0);
         self.check_range(r0, n, out.len())?;
+        self.settle()?;
         let off = r0 * self.len * 8;
         let Some(direct) = self.direct.as_ref() else {
             let off = off as u64;
@@ -287,39 +467,78 @@ impl SlabFile {
     ) -> Result<&'b mut [f64], FerricError> {
         let elems = n * self.len;
         self.check_range(r0, n, elems)?;
-        if elems == 0 {
-            return Ok(&mut []);
-        }
-        let start = match self.direct.as_ref() {
-            Some(direct) => self.read_direct(direct, (r0 * self.len * 8, elems * 8), buf)?,
-            None => {
-                if buf.len() < elems {
-                    *buf = Vec::new();
-                    *buf = vec![0.0_f64; elems];
-                }
-                self.read_rows(r0, &mut buf[..elems])?;
-                0
-            }
-        };
+        let start = self.read_start(r0 * self.len, elems, buf)?;
         Ok(&mut buf[start..start + elems])
     }
 
-    /// Stream every row in blocks of `step` rows with read-ahead: `f(r0, rows)`.
+    /// A buffer that [`read_start`](Self::read_start) never has to replace for up
+    /// to `n` elements.
+    pub(super) fn buffer(&self, n: usize) -> Vec<f64> {
+        // The range is widened to whole pages at both ends, and the buffer
+        // starts anywhere in a page.
+        let pages = self.direct.as_ref().map_or(0, |_| 3 * DIRECT_ALIGN / 8);
+        vec![0.0; n + pages]
+    }
+
+    /// Elements `[e0, e0+n)` read into `buf` in one call; they start at the
+    /// element of `buf` returned.
+    pub(super) fn read_start(
+        &self,
+        e0: usize,
+        n: usize,
+        buf: &mut Vec<f64>,
+    ) -> Result<usize, FerricError> {
+        if n == 0 {
+            return Ok(0);
+        }
+        self.settle()?;
+        if let Some(direct) = self.direct.as_ref() {
+            return self.read_direct(direct, (8 * e0, 8 * n), buf);
+        }
+        if buf.len() < n {
+            *buf = Vec::new();
+            *buf = vec![0.0_f64; n];
+        }
+        let (off, bytes) = (8 * e0 as u64, bytemuck::cast_slice_mut(&mut buf[..n]));
+        self.count_read();
+        os::read_exact_at(&self.file, bytes, off).map_err(io_err(&self.what, "read"))?;
+        // The range is copied out: drop its pages (advisory).
+        os::fadvise(&self.file, off, 8 * n as u64, Advice::DontNeed);
+        Ok(0)
+    }
+
+    /// Every row in blocks of `step`, in order, `f(r0, rows)`: the next block is
+    /// read while `f` works on this one.
     pub fn stream(
         &self,
         step: usize,
-        f: impl FnMut(usize, &[f64]) -> Result<(), FerricError>,
+        mut f: impl FnMut(usize, &[f64]) -> Result<(), FerricError>,
     ) -> Result<(), FerricError> {
-        if self.direct.is_none() {
-            os::fadvise(&self.file, 0, 0, Advice::Sequential);
+        let step = step.max(1);
+        let blocks = (0..self.rows).step_by(step);
+        let spans = blocks.map(|r0| (r0 * self.len, step.min(self.rows - r0) * self.len));
+        let lane = Lane::read(self, spans.collect());
+        stream_panels(vec![lane], true, |k, rows, _| f(k * step, rows[0]))
+    }
+
+    /// A file every write to which fails for want of space, and whose reads give
+    /// zeros (tests).
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn on_full_device(rows: usize, len: usize) -> Self {
+        let full = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/full");
+        Self {
+            file: full.expect("/dev/full"),
+            direct: None,
+            rows,
+            len,
+            what: "test full disk".into(),
+            calls: trace::IoCalls::default(),
+            writer: Mutex::new(None),
+            pending: AtomicBool::new(false),
         }
-        read_ahead(
-            self.rows,
-            step.max(1),
-            self.len,
-            |r0, n| self.read_block(r0, n),
-            f,
-        )
     }
 }
 
@@ -341,66 +560,6 @@ impl Chunk {
     pub fn rows(&self) -> &[f64] {
         &self.buf[self.start..self.start + self.len]
     }
-}
-
-/// The read-ahead pipeline: a helper thread reads blocks of `step` rows of
-/// `row_len` f64 with `read(r0, n)` and hands them over a rendezvous channel, so
-/// the read of block N+1 runs while `f(r0, rows)` works on block N.
-///
-/// At most two blocks are live, the two a disk tensor is charged for
-/// ([`super::StoreWant::charged_elems`]): the read of N+2 starts only once the
-/// consumer has dropped N and taken N+1. A buffered channel would hold a third.
-///
-/// A reader error is forwarded and stops the reader; a consumer error drops the
-/// channel, which stops the reader at its next send, and the scope joins it before
-/// returning. The consumer checks it received all `rows` rows, so a reader that
-/// stops early cannot yield a short, silently wrong contraction. Generic over the
-/// reader so the failure paths can be driven without a broken disk.
-pub fn read_ahead(
-    rows: usize,
-    step: usize,
-    row_len: usize,
-    read: impl Fn(usize, usize) -> Result<Chunk, FerricError> + Sync,
-    mut f: impl FnMut(usize, &[f64]) -> Result<(), FerricError>,
-) -> Result<(), FerricError> {
-    let step = step.max(1);
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Chunk, FerricError>>(0);
-    let read = &read;
-    std::thread::scope(|s| -> Result<(), FerricError> {
-        s.spawn(move || {
-            let mut r0 = 0usize;
-            while r0 < rows {
-                let n = step.min(rows - r0);
-                let got = read(r0, n);
-                let failed = got.is_err();
-                if tx.send(got).is_err() || failed {
-                    return;
-                }
-                r0 += n;
-            }
-        });
-        let mut received = 0usize;
-        for item in rx {
-            let c = item?;
-            let n = step.min(rows - c.r0);
-            if c.len != n * row_len {
-                return Err(FerricError::General(format!(
-                    "scratch stream: block at row {} has {} of {} elements",
-                    c.r0,
-                    c.len,
-                    n * row_len
-                )));
-            }
-            f(c.r0, c.rows())?;
-            received += n;
-        }
-        if received != rows {
-            return Err(FerricError::General(format!(
-                "scratch stream ended after {received} of {rows} rows"
-            )));
-        }
-        Ok(())
-    })
 }
 
 #[cfg(test)]
@@ -425,7 +584,7 @@ mod tests {
         f.read_rows(3, &mut out[..5 * len]).unwrap();
         assert_eq!(out[..5 * len], data[3 * len..8 * len]);
         // Direct if the filesystem allows it, else buffered again.
-        f.finish_writes();
+        f.finish_writes().unwrap();
         f.read_rows(30, &mut out[..7 * len]).unwrap();
         assert_eq!(out[..7 * len], data[30 * len..]);
         let mut seen = Vec::new();
@@ -453,7 +612,7 @@ mod tests {
             for (k, f) in files.iter_mut().enumerate() {
                 let data: Vec<f64> = (0..rows * len).map(|x| value(round, k, x)).collect();
                 f.write_rows(0, &data).unwrap();
-                f.finish_writes();
+                f.finish_writes().unwrap();
                 let mut out = vec![0.0; rows * len];
                 f.read_rows(0, &mut out).unwrap();
                 assert_eq!(out, data, "round {round}, file {k}");
@@ -477,7 +636,7 @@ mod tests {
         let (rows, len, step) = (40, 97, 7); // panels end inside a 4096-byte page
         let mut f = SlabFile::create(rows, len, "test slab").unwrap();
         f.write_rows(0, &filled(rows, len)).unwrap();
-        f.finish_writes();
+        f.finish_writes().unwrap();
         let before = f.io_calls();
         let mut buf = Vec::new();
         for _ in 0..3 {
@@ -546,7 +705,7 @@ mod tests {
             f.write_rows(b * rows, &data).unwrap();
             let (held, all) = cached_pages(f.file());
             assert!(held >= all / blocks / 2, "vacuous: {held} of {all} pages");
-            f.drop_written_pages();
+            f.drop_written_pages().unwrap();
             let (held, _) = cached_pages(f.file());
             assert!(
                 held <= all / blocks / 10,
@@ -566,95 +725,60 @@ mod tests {
         assert!(f.read_rows(4, &mut out).is_err());
     }
 
+    /// Streamed writes: read back while one is on its way, in any order of
+    /// blocks, and whole after `finish_writes`.
     #[test]
-    fn read_ahead_overlaps_and_holds_two_blocks() {
-        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-        use std::time::{Duration, Instant};
-        let (started, done, peak) = (
-            AtomicUsize::new(0),
-            AtomicUsize::new(0),
-            AtomicUsize::new(0),
-        );
-        read_ahead(
-            6,
-            1,
-            1,
-            |r0, n| {
-                // Blocks allocated and not yet released by the consumer.
-                let live = started.fetch_add(1, SeqCst) + 1 - done.load(SeqCst);
-                peak.fetch_max(live, SeqCst);
-                Ok(Chunk {
-                    r0,
-                    buf: vec![0.0; n],
-                    start: 0,
-                    len: n,
-                })
-            },
-            |r0, _| {
-                if r0 == 0 {
-                    // The next read must start while this block is in use.
-                    let t = Instant::now();
-                    while started.load(SeqCst) < 2 {
-                        assert!(t.elapsed() < Duration::from_secs(30), "no read-ahead");
-                        std::thread::yield_now();
-                    }
-                    // Time for a third read to start, if the channel allowed it.
-                    std::thread::sleep(Duration::from_millis(50));
+    fn blocks_written_behind_read_back_at_once_and_at_the_end() {
+        let (rows, len, step) = (24, 20_000, 5); // 800 kB a block
+        let data = filled(rows, len);
+        let mut f = SlabFile::create(rows, len, "test slab").unwrap();
+        for round in 0..2 {
+            for r0 in (0..rows).step_by(step).rev() {
+                let r1 = (r0 + step).min(rows);
+                f.write_behind(r0, &data[r0 * len..r1 * len]).unwrap();
+                if r0 == 10 {
+                    let mut out = vec![0.0; len];
+                    f.read_rows(r1 - 1, &mut out).unwrap();
+                    assert_eq!(out, data[(r1 - 1) * len..r1 * len], "round {round}");
                 }
-                done.fetch_add(1, SeqCst);
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(started.load(SeqCst), 6);
-        assert_eq!(peak.load(SeqCst), 2);
+            }
+            f.finish_writes().unwrap();
+            let mut out = vec![0.0; rows * len];
+            f.read_rows(0, &mut out).unwrap();
+            assert_eq!(out, data, "round {round}");
+        }
+        assert_eq!(f.io_calls().writes, 2 * rows.div_ceil(step) as u64);
+        assert!(f.write_behind(rows, &data[..2 * len]).is_err());
+        // dropped with a block on its way
+        f.write_behind(0, &data).unwrap();
     }
 
+    /// The error of a streamed write is not lost: it comes from the next call,
+    /// or from `finish_writes`.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn reader_error_reaches_the_consumer() {
-        let r = read_ahead(
-            10,
-            3,
-            1,
-            |r0, n| {
-                if r0 >= 6 {
-                    Err(FerricError::General("boom".into()))
-                } else {
-                    Ok(Chunk {
-                        r0,
-                        buf: vec![0.0; n],
-                        start: 0,
-                        len: n,
-                    })
-                }
-            },
-            |_, _| Ok(()),
-        );
-        assert!(format!("{r:?}").contains("boom"));
+    fn a_failed_streamed_write_is_reported_by_finish_writes_at_the_latest() {
+        let (rows, len) = (4, 50_000);
+        let data = filled(rows, len);
+        let mut f = SlabFile::on_full_device(rows, len);
+        f.write_behind(0, &data).unwrap();
+        let e = f.finish_writes().unwrap_err();
+        assert!(e.to_string().contains("scratch write"), "{e}");
+        let mut f = SlabFile::on_full_device(rows, len);
+        f.write_behind(0, &data).unwrap();
+        assert!(f.write_behind(0, &data).is_err());
+        assert!(f.write_rows(0, &data[..len]).is_err());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn consumer_error_stops_the_reader() {
-        let r = read_ahead(
-            1000,
-            1,
-            1,
-            |r0, n| {
-                Ok(Chunk {
-                    r0,
-                    buf: vec![0.0; n],
-                    start: 0,
-                    len: n,
-                })
-            },
-            |r0, _| {
-                if r0 == 2 {
-                    Err(FerricError::General("stop".into()))
-                } else {
-                    Ok(())
-                }
-            },
-        );
-        assert!(format!("{r:?}").contains("stop"));
+    fn a_write_back_that_lost_pages_is_an_error_and_a_refused_one_is_not() {
+        let e = std::io::Error::from_raw_os_error;
+        for code in [libc::ENOSPC, libc::EDQUOT, libc::EIO] {
+            assert!(lost_data(&e(code)), "{code}");
+        }
+        for code in [libc::EINVAL, libc::ESPIPE, libc::ENOSYS] {
+            assert!(!lost_data(&e(code)), "{code}");
+        }
     }
 }
