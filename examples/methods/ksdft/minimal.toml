@@ -1,0 +1,12 @@
+# Kohn-Sham DFT energy: name the functional, everything else has a default.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "PBE"

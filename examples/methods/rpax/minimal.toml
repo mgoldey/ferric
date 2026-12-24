@@ -1,0 +1,9 @@
+# RPA with exchange on Hartree-Fock.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rpax"

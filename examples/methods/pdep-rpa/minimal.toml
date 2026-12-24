@@ -1,0 +1,9 @@
+# RPA energy from the eigenvalues of the static dielectric response, at full rank.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "pdep-rpa"

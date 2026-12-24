@@ -1,0 +1,9 @@
+# MP2 with the energy denominators from a 7-point Laplace quadrature.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "laplace-mp2"

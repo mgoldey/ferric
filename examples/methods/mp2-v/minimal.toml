@@ -1,0 +1,10 @@
+# Attenuated MP2 plus VV10 long-range dispersion, at its published parameters.
+# Needs the terf tables (site/src/using/installation.md).
+[molecule]
+xyz = "testdata/molecules/h2.xyz"
+
+[basis]
+name = "aug-cc-pvtz"
+
+[method]
+kind = "mp2-v"

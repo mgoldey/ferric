@@ -1,0 +1,13 @@
+# CASSCF: 2 alpha and 2 beta electrons in 4 active orbitals.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "casscf"
+
+[cas]
+n_active = 4
+n_elec_active = [2, 2]
