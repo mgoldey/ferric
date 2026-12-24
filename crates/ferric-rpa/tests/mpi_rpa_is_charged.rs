@@ -2,8 +2,9 @@
 //! the static eigensolve and the inverse-dielectric stack. It used to charge
 //! none of them, keep the stack in memory whatever the budget, and hold it
 //! twice while it was summed over the ranks. It must charge them to its rank's
-//! pool, give them back, refuse a budget they cannot fit, and put the stack on
-//! scratch disk when it is told to, with the same bits.
+//! pool, give them back, and put the stack on scratch disk when it is told to
+//! or when memory does not hold it, with the same bits. A budget below even that
+//! plan completed before anything was charged, so it still runs, and says so.
 //!
 //! Without a world this is one rank. Under `mpirun -n 2` each rank has its own
 //! pool and the same assertions hold on each. One test, because the pool and
@@ -62,9 +63,29 @@ fn every_rank_charges_what_it_holds() {
     );
     assert_eq!(left, 0, "charges outlive the run");
 
-    // `B(P|ia)` alone is larger than this.
-    let short = run(Some(naux * nov * 8 / 2));
-    assert!(short.is_err(), "a budget below B(P|ia) must be refused");
+    // The least plan needs three times this (and the static eigensolve's block,
+    // which a named budget may narrow, does not): the run goes on over the budget and
+    // the record says so, whether the pool or the named budget is short. Planted
+    // mistake: refuse it, as the serial route does.
+    let short = 200_000;
+    for budget in [None, Some(short)] {
+        let ledger = MemoryPool::with_capacity_bytes(budget.map_or(short, |_| 4 << 30));
+        pool::install_global(ledger.clone());
+        let over = run(budget);
+        let said = ferric_core::memory::choices::snapshot();
+        pool::clear_global();
+        let over = over.expect("an over-budget run completes, as before it was charged");
+        assert_eq!(over.e_rpa.to_bits(), kept.e_rpa.to_bits(), "{budget:?}");
+        let tier = over.inv_dielectric_freq.as_ref().unwrap().tier();
+        assert_eq!(tier, Tier::Disk, "{budget:?}");
+        assert!(
+            ledger.over_budget_bytes() > Some(naux * nov * 8),
+            "{budget:?}"
+        );
+        let site = ferric_core::memory::choices::OVER_BUDGET_SITE;
+        assert!(said.iter().any(|c| c.site == site), "{said:?}");
+        assert_eq!(ledger.outstanding_bytes(), 0);
+    }
 
     set_storage_policy(Some(StoragePolicy::Disk));
     let moved = run(None);

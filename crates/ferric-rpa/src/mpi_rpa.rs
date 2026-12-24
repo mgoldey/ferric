@@ -50,7 +50,10 @@
 //!
 //! Every rank holds what the serial run holds: `B(P|ia)`, the static
 //! eigensolve, the inverse-dielectric store. So every rank takes the serial
-//! run's pre-flight and pool charge against its own budget. A budget the user
+//! run's plan and pool charge against its own budget. A plan that does not fit
+//! puts the inverse-dielectric store on disk; when even that does not fit the run
+//! goes on, as it did before its memory was counted, with one warning a node and
+//! a certificate entry. A budget the user
 //! sets is one rank's; one read from the machine is divided among the ranks
 //! that share the node (`ferric_core::memory::resolve_budget`). A step that can
 //! fail on one rank alone is voted on before the next collective.
@@ -183,16 +186,18 @@ mod inner {
             ));
         }
 
-        // The serial route's pre-flight and charge, on every rank: each holds
-        // the planes the serial run does (module notes). Held until return.
-        let charge = crate::preflight_check_closed_shell(
+        // The serial route's charge, on every rank: each holds the planes the
+        // serial run does (module notes). Held until return.
+        let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
+        let charge = crate::admit_or_go_on(
             mol,
-            obs,
-            ferric_core::orbitals::retained_mo_count(rhf.mos_r())?,
-            dfbs,
+            (obs, nmo, dfbs),
             config,
-            "PDEP-RPA (each MPI rank)",
-            crate::budget::EnergyRoutePlanes::StaticEigenbasis,
+            "PDEP-RPA on each MPI rank",
+            |fits| {
+                let fits = agree_ok(ctx, fits, "PDEP-RPA memory plan")?;
+                ctx.try_all_true(fits, "PDEP-RPA memory plan fits")
+            },
         );
         let mut charge = agree_ok(ctx, charge, "PDEP-RPA memory charge")?;
         let inter = (|| {
