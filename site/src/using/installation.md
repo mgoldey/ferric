@@ -256,7 +256,7 @@ use 1 regardless of your shell; see [Threading](#threading). It also sets
 `FERRIC_BLAS_THREADS=1` (tests run concurrently in one process, and the BLAS
 thread count is process-wide) and `RUST_MIN_STACK` to 64 MiB.
 The Python binding tests are pytest, not cargo; see
-[CONTRIBUTING.md](https://github.com/mgoldey/ferric/blob/main/CONTRIBUTING.md).
+[Building and testing](../contributing/testing.md#python-bindings).
 
 ### Debug vs release
 
@@ -355,10 +355,8 @@ compiled, so it describes the loaded `.so` even if that is a symlink into
 another checkout.
 
 - A released wheel carries the plain version (`0.1.0`), the tagged commit and
-  `dirty: False`. To release, date the version's section in `CHANGELOG.md`
-  and push a `vX.Y.Z` tag; there is no version to commit, and the build fails
-  rather than ship from a dirty or unidentified tree, or without a dated
-  changelog section.
+  `dirty: False`. The release build fails rather than ship from a dirty or
+  unidentified tree. See [Releasing](../contributing/releasing.md).
 - A build from a checkout carries a `.devN` version (`0.1.0.dev0`) and the
   commit it was built from, with `dirty: True` if tracked files had uncommitted
   changes. Untracked files do not count.
