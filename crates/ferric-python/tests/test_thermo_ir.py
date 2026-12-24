@@ -42,7 +42,9 @@ CODATA_2018 = {
 
 
 def _pyscf_mol(symbols, coords_ang, basis, spin=0):
-    atom = [(s, tuple(c)) for s, c in zip(symbols, coords_ang)]
+    # The optimizer leaves 1e-16 A off the axis of a linear molecule, and PySCF
+    # then takes OH for a nonlinear rotor with no vibration.
+    atom = [(s, np.round(c, 12).tolist()) for s, c in zip(symbols, coords_ang)]
     mol = gto.M(atom=atom, basis=basis, unit="Angstrom", spin=spin, verbose=0)
     masses = np.array([MASS[s] for s in symbols])
     mol.atom_mass_list = lambda isotope_avg=False: masses
