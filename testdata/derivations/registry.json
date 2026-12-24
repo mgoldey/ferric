@@ -1331,6 +1331,77 @@
         "scripts/hf_energy_sympy.py"
       ]
     },
+    "pbc-ks": {
+      "book": [
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-one-cell",
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-potential",
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-force",
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-strain",
+        "book/src/24-periodic/06-kpoint-scf.md#kpoint-scf"
+      ],
+      "scripts": [
+        "scripts/pbc_xc_sympy.py",
+        "scripts/pbc_kpoint_corr_sympy.py"
+      ]
+    },
+    "pbc-rsh": {
+      "book": [
+        "book/src/24-periodic/04-exchange-divergence.md#exchange-divergence-rsh",
+        "book/src/24-periodic/04-exchange-divergence.md#exchange-divergence-rsh-derivatives",
+        "book/src/24-periodic/05-rsgdf.md#rsgdf-fitted-integrals"
+      ],
+      "scripts": [
+        "scripts/pbc_rsh_sympy.py",
+        "scripts/pbc_ewald_pairft_stress_sympy.py"
+      ]
+    },
+    "pbc-mgga": {
+      "book": [
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-mgga"
+      ],
+      "scripts": [
+        "scripts/pbc_xc_sympy.py"
+      ]
+    },
+    "pbc-kro-fock": {
+      "book": [
+        "book/src/24-periodic/06-kpoint-scf.md#kpoint-scf-rohf",
+        "book/src/07-hartree-fock/01-energy-functionals.md#energy-functionals-functionals"
+      ],
+      "scripts": [
+        "scripts/pbc_kro_fock_sympy.py",
+        "scripts/hf_energy_sympy.py"
+      ]
+    },
+    "pbc-ecp": {
+      "book": [
+        "book/src/24-periodic/03-nuclear-attraction.md#nuclear-attraction-ecp",
+        "book/src/24-periodic/03-nuclear-attraction.md#nuclear-attraction-ecp-derivatives"
+      ],
+      "scripts": [
+        "scripts/pbc_ecp_sympy.py"
+      ]
+    },
+    "pbc-rsgdf-options": {
+      "book": [
+        "book/src/24-periodic/05-rsgdf.md#rsgdf-options-equivalence"
+      ],
+      "scripts": [
+        "scripts/pbc_rsgdf_options_sympy.py"
+      ]
+    },
+    "pbc-stress-xc-ecp-rsgdf": {
+      "book": [
+        "book/src/24-periodic/08-stress.md#stress-rsgdf",
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-strain",
+        "book/src/24-periodic/03-nuclear-attraction.md#nuclear-attraction-ecp-derivatives"
+      ],
+      "scripts": [
+        "scripts/pbc_rsgdf_strain_sympy.py",
+        "scripts/pbc_xc_sympy.py",
+        "scripts/pbc_ecp_sympy.py"
+      ]
+    },
     "pbc-mp2": {
       "book": [
         "book/src/24-periodic/09-mp2-drpa.md#mp2-drpa",
@@ -2046,48 +2117,11 @@
     }
   },
   "gaps": {
-    "pbc-ks": {
-      "reason": "the energy functional, Fock convention, exxdiv and RS-GDF J/K are proven with pbc-hf (book sections #exchange-divergence and #rsgdf); the periodic XC grid quadrature and the XC force and stress terms have no book derivation and no sympy proof",
-      "book": [
-        "book/src/24-periodic/08-stress.md#stress-strain-moves",
-        "book/src/24-periodic/06-kpoint-scf.md#kpoint-scf"
-      ]
-    },
     "xtb": {
       "reason": "ferric adds no equations over libxtb (built with -Dtblite=disabled); appendix D describes the binding and derives nothing, and there is no sympy proof",
       "book": [
         "book/src/appendix-d-xtb.md#appendix-d"
       ]
-    },
-    "pbc-ecp": {
-      "reason": "the periodic ECP lattice sum V_ECP(k) = sum_L e^{ikL} V^L, its transpose symmetry and the supercell unfolding are written down in 24.3, but the ECP energy, force and strain terms have no sympy proof (ferric-pbc/src/ecp.rs)",
-      "book": [
-        "book/src/24-periodic/03-nuclear-attraction.md#nuclear-attraction-ecp"
-      ]
-    },
-    "pbc-rsh": {
-      "reason": "only the range-separated Madelung constant is proven (claim rsh-madelung of scripts/pbc_ewald_pairft_stress_sympy.py); the attenuated periodic exchange of rsh.rs and gamma_rsh.rs, its force and its stress have no book derivation and no proof",
-      "book": [
-        "book/src/24-periodic/04-exchange-divergence.md#exchange-divergence-term-does"
-      ]
-    },
-    "pbc-mgga": {
-      "reason": "the periodic meta-GGA (gamma_mgga.rs and the k-point tau terms) energy, force and stress have no book derivation and no sympy proof"
-    },
-    "pbc-stress-xc-ecp-rsgdf": {
-      "reason": "step 5 of the stress assembly in 24.8: the XC, ECP and RS-GDF strain terms (stress.rs xc_stress, ecp_strain_term, the strained fit tensors) have no derivation and no proof; they are tested only against finite differences of ferric's own energy",
-      "book": [
-        "book/src/24-periodic/08-stress.md#stress-assembling-electronic-stress"
-      ]
-    },
-    "pbc-rsgdf-options": {
-      "reason": "range_split and sr_column_rotation change which RS-GDF integrals are computed; 24.5 states them but there is no derivation of their equivalence to the unsplit fit and no sympy proof (gdf_omega = \"auto\" is proven: claim auto-omega-gcount of scripts/pbc_rsgdf_sympy.py)",
-      "book": [
-        "book/src/24-periodic/05-rsgdf.md#rsgdf-fitted-integrals"
-      ]
-    },
-    "pbc-kro-fock": {
-      "reason": "the k-point ROHF/ROKS effective Fock matrix on a mesh (kroks.rs) is not written in 24.6 and no claim covers it (kuhf-supercell is unrestricted)"
     }
   }
 }

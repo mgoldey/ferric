@@ -1,6 +1,6 @@
 # Range-separated Gaussian density fitting for J and K {#rsgdf}
 
-<!-- status: ready; registry: pbc-hf -->
+<!-- status: ready; registry: pbc-hf, pbc-rsgdf-options -->
 
 The dense builder of section @sec:exchange-divergence stores $n_\text{ao}^4$ Coulomb integrals and
 sums a $\mathbf G$ sphere that grows with the cell volume and the steepest
@@ -308,24 +308,143 @@ builds refuse `"auto"`.
 >
 > <!-- verified: id=pbc.rsgdf.auto-gcount; script=scripts/pbc_rsgdf_sympy.py; claim=auto-omega-gcount; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-pbc/src/rsgdf/auto_omega.rs::half_sphere_g_count; rust_test=ferric-pbc/tests/pbc_auto_omega.rs::g_count_formula_tracks_the_build; registry=pbc-hf -->
 
-**The range split and the column rotation.** Two options change which
-integrals the fit computes but are designed to leave $J2$ and $J3$ unchanged.
-`range_split` splits every shell by primitive exponent into a compact and a
-smooth piece, $\chi = \chi^c + \chi^s$ (orbital primitive smooth iff
-$a \le \lambda\eta^2/2$, auxiliary iff $\alpha \le \lambda\eta^2$), keeps the
-compact-auxiliary blocks of non-smooth pairs in real space, and moves the rest
-to $\mathbf G$ space with the full kernel. For $\lambda \le 1$ every moved
-product has $1/p + 1/\alpha \ge 1/\eta^2$, so its transform decays at least as
-fast as $e^{-G^2/4\eta^2}$ and needs no $\mathbf G$ beyond the existing
-sphere. (For $\lambda > 1$ they may not, so the split energy drifts from the unsplit one; the
-force and stress stay the exact derivatives of the split energy, checked against a finite
-difference of it up to $\lambda = 12$.) The $\mathbf G = 0$ subtraction then takes the kept charges,
-$J3 \mathrel{-}= c_0(S - S_{ss})q_c^{\mathsf T}$ and
-$J2 \mathrel{-}= c_0q_cq_c^{\mathsf T}$
-(`crates/ferric-pbc/src/rsgdf/split.rs`, module documentation).
-`sr_column_rotation` evaluates the real-space walk on column-rotated general
-contractions and transforms back with the inverse rotation. Neither has a
-proof script; both are listed as a registry gap.
+### Two options that leave the fit unchanged {#rsgdf-options-equivalence}
+
+The short-range real-space walk over $(\mathbf L, \mathbf T)$ is the expensive part of the
+build when the basis has diffuse functions. Two options reduce it.
+`range_split` moves the blocks with a diffuse factor into the $\mathbf G$ sum
+that is already there. `sr_column_rotation` shortens the contractions the walk
+sees. Neither changes $J2$ or $J3$ beyond the screening precision, and this
+subsection derives why. Below, $v = v_\text{LR} + v_\text{SR}$ with
+$v_\text{LR}(K) = (4\pi/K^2)e^{-K^2/4\eta^2}$, and formulas are written at
+$\mathbf K = \mathbf G + q$ so that they hold at Gamma ($q = 0$) and on a mesh.
+The three-index tensor follows the code's $k$-point convention,
+$J3_{\mu\nu,P} = \Omega^{-1}\sum_{\mathbf K}v\,X_P^*P_{\mu\nu}$, the complex conjugate
+of @eq:pbc-krsgdf-fit.
+
+**The partition.** Split every contraction by exponent, $\chi = \chi^c + \chi^s$.
+An orbital primitive is smooth when $a \le \lambda\eta^2/2$ and an auxiliary one
+when $\alpha \le \lambda\eta^2$. The pair and the auxiliary index expand to
+
+$$ \chi_\mu\chi_\nu X_P = \underbrace{(\chi_\mu\chi_\nu - \chi^s_\mu\chi^s_\nu)X^c_P}_{\text{kept in real space}}
+ + \underbrace{\chi^s_\mu\chi^s_\nu X^c_P + \chi_\mu\chi_\nu X^s_P}_{\text{moved}} . $$
+
+The kept pair is two ordinary contracted products,
+$\chi_\mu\chi_\nu - \chi^s_\mu\chi^s_\nu = \chi_\mu\chi^c_\nu + \chi^c_\mu\chi^s_\nu$,
+so it costs two integral calls and no new integral code.
+
+**Why no new $\mathbf K$ is needed.** A product of a pair of total exponent $p$ and
+an auxiliary primitive $\alpha$ has a transform proportional to
+$e^{-K^2(1/p + 1/\alpha)/4}$. In a moved block either $\alpha \le \lambda\eta^2$ or
+$p = a + b \le \lambda\eta^2$. For $\lambda \le 1$ both give
+$1/p + 1/\alpha \ge 1/\eta^2$, so the product falls at least as fast as
+$e^{-K^2/4\eta^2}$, which is what fixed the radius $2\eta\sqrt{\ln(1/\epsilon)}$ of
+the long-range sphere. For $\lambda > 1$ the bound fails and the moved
+blocks are truncated by that sphere: the split energy then drifts from the
+unsplit one. The force and stress stay the derivatives of the split energy.
+
+**The moved blocks in reciprocal space.** By Poisson summation the
+real-space sum of a block with phases $e^{ik'\cdot\mathbf L}e^{-iq\cdot\mathbf T}$ is
+$\Omega^{-1}\sum_{\mathbf K}v_\text{SR}(\mathbf K)X^*P$ over all $\mathbf K = \mathbf G + q$. The kernel is at
+$|\mathbf G + q|$, not at $|\mathbf G|$. Adding the moved blocks to the long-range part,
+
+$$ J3_{\mu\nu,P} = \text{SR}^\text{kept}_{\mu\nu,P}
+ + \frac1\Omega\sum_{\mathbf K\neq0}\Big[(v_\text{LR}X_P + v_\text{SR}X^s_P)^*P_{\mu\nu} + v_\text{SR}X^{c*}_PP^{ss}_{\mu\nu}\Big]
+ - \delta_{q0}\,c_0\,(S - S_{ss})_{\mu\nu}\,q^c_P, \label{eq:pbc-rsgdf-split-j3} $$
+
+$$ J2_{PQ} = \sum_{\mathbf T}e^{iq\cdot\mathbf T}(P^c_0|Q^c_{\mathbf T})_{\operatorname{erfc}}
+ + \frac1\Omega\sum_{\mathbf K\neq0}\Big[v_\text{LR}X_P^*X_Q + v_\text{SR}\big(X^{s*}_PX_Q + X^{c*}_PX^s_Q\big)\Big]
+ - \delta_{q0}\,c_0\,q^c_Pq^c_Q . \label{eq:pbc-rsgdf-split-j2} $$
+
+The metric bracket is $vX_P^*X_Q - v_\text{SR}X^{c*}_PX^c_Q$ written without the
+cancellation.
+
+**The $\mathbf K = 0$ term.** The target drops $\mathbf K = 0$ from every block. A
+moved block is a sum over $\mathbf K \neq 0$ and already obeys this. A kept block is
+a full real-space sum and contains its own average, $c_0$ times its two charges.
+The kept charges are $S - S_{ss}$ and $q^c$. So the subtraction takes those,
+and the full $S$ and $q$ would remove a term that is not there. The term exists at
+$q = 0$ only. There $v_\text{SR}\to\pi/\eta^2$ is finite as $K\to0$; it is
+dropped by convention, not because it diverges.
+
+**The normalization of a piece.** libint rescales every contraction it receives
+to unit self-overlap. For unit primitives of angular momentum $l$,
+
+$$ s(X) = \sum_{pq\in X}c_pc_q\Big(\frac{2\sqrt{a_pa_q}}{a_p + a_q}\Big)^{l+3/2}, $$
+
+so the parent carries $s(\text{parent})^{-1/2}$ and the piece
+$s(\text{piece})^{-1/2}$. The piece of the parent is
+$f = \sqrt{s(\text{piece})/s(\text{parent})}$ times the function libint returns. Integrals and their
+derivatives are scaled by $f$, which does not depend on the geometry. The
+transforms use the raw coefficients and need no factor.
+
+> **Verified equation {#eq:pbc-rsgdf-range-split}** · the range split gives the same fit
+>
+> With contracted s shells on a triclinic cell, @eq:pbc-rsgdf-split-j3 and
+> @eq:pbc-rsgdf-split-j2 at $\lambda = 1$, on the unsplit sphere for
+> $\epsilon = 10^{-14}$, equal the pure reciprocal sums to $10^{-11}$ at $q = 0$ and at two
+> $q \neq 0$. At $\lambda = 12$ the same sphere leaves an error near $10^{-7}$. The
+> partition, the metric grouping and the criterion are proved symbolically, and
+> $s(X)$ for $l = 0, 1, 2$.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/pbc_rsgdf_options_sympy.py`, claims `split-algebra`, `split-factor`, `split-tensors`, `split-lambda` |
+> | Negative control | the runner subtracts the full $S$, keeps the smooth–smooth pair in real space as well, uses $v_\text{SR}(\lvert\mathbf G\rvert)$ at $q \neq 0$, and drops $f$ |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-pbc/src/rsgdf/split.rs::RangeSplit` |
+> | Code test | `split_matches_unsplit_on_the_triclinic_cell` in `crates/ferric-pbc/tests/pbc_rsgdf_split.rs` |
+>
+> <!-- verified: id=pbc.rsgdf.range-split; script=scripts/pbc_rsgdf_options_sympy.py; claim=split-tensors; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-pbc/src/rsgdf/split.rs::RangeSplit; rust_test=ferric-pbc/tests/pbc_rsgdf_split.rs::split_matches_unsplit_on_the_triclinic_cell; registry=pbc-rsgdf-options -->
+
+**The column rotation.** Correlation-consistent bases contract one list of
+primitives into several columns, and the most diffuse primitive is also a
+function of its own. Let column $k$ contain the primitives $Q$, each of which is
+the only primitive of another shell $s(q)$ of the same atom. Remove them from
+column $k$, giving coefficients $c'_k$. Nothing is lost, because the
+removed parts are multiples of the single functions:
+
+$$ \chi_k = T_{kk}\chi'_k + \sum_{q\in Q}T_{ks(q)}\chi_{s(q)},\qquad
+T_{kk} = \sqrt{\frac{s(c'_k)}{s(c_k)}},\quad
+T_{ks} = \frac{c_{kq}}{c_{sq}}\sqrt{\frac{s(c_s)}{s(c_k)}} . \label{eq:pbc-rsgdf-rotation} $$
+
+The square roots convert between libint's normalizations. $T$ is the identity on
+every other shell and acts alike on every $m$ component.
+
+The short-range sums are bilinear in the two orbitals and $T$ is real and does
+not depend on the images, the $k$-point or the geometry. So it commutes with
+every phase sum and
+
+$$ J3^\text{SR}_{\mu\nu,P} = \sum_{mn}T_{\mu m}T_{\nu n}J3'^{\,\text{SR}}_{mn,P},\qquad
+\sum_{\mu\nu}W_{\mu\nu}\,\partial J3^\text{SR}_{\mu\nu,P} = \sum_{mn}(T^{\mathsf T}WT)_{mn}\,\partial J3'^{\,\text{SR}}_{mn,P} . $$
+
+The first is the back-transform of the energy build. The second is what the force
+and stress builds use: they transform the weight and never a derivative block.
+The range split is linear in the coefficients over fixed primitives, so it can be
+applied to the rotated shells unchanged. In the usual case a rotated column is wholly
+compact or wholly smooth, and one of the two kept calls drops out. Only the
+kept set of the screen differs between the two walks, so they agree to the
+screening precision and not bit for bit. A column whose $T_{kk}$ is too small or
+$|T_{ks}|$ too large is left alone (`COLUMN_ROTATION_MIN_DIAG`,
+`COLUMN_ROTATION_MAX_COEF`).
+
+> **Verified equation {#eq:pbc-rsgdf-column-rotation}** · the column rotation is exact
+>
+> @eq:pbc-rsgdf-rotation reproduces the parent functions for $l = 0, 1, 2$. On the
+> crystal of the box above, the rotated short-range sums, back-transformed,
+> are the parent ones to $10^{-12}$, with and without the range split and at every
+> $q$, and a weight $W$ on the parent sums gives the same trace as
+> $T^{\mathsf T}WT$ on the rotated ones.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/pbc_rsgdf_options_sympy.py`, claims `rotation-map`, `rotation-tensors` |
+> | Negative control | the runner drops the normalization ratio from $T_{ks}$ |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-integrals/src/contraction_rotation.rs::{rotated_row,AoTranspose}` |
+> | Code test | `rotated_sr_blocks_back_transform_to_the_parent_basis` in `crates/ferric-pbc/tests/pbc_sr_rotation.rs` |
+>
+> <!-- verified: id=pbc.rsgdf.column-rotation; script=scripts/pbc_rsgdf_options_sympy.py; claim=rotation-tensors; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-integrals/src/contraction_rotation.rs::{rotated_row,AoTranspose}; rust_test=ferric-pbc/tests/pbc_sr_rotation.rs::rotated_sr_blocks_back_transform_to_the_parent_basis; registry=pbc-rsgdf-options -->
 
 ## The algorithm {#rsgdf-algorithm}
 
@@ -448,6 +567,6 @@ the $\mathbf G = 0$-dropped kernel, and the build stops with that message.
 
 | Source | What it gives |
 |---|---|
-| `scripts/pbc_rsgdf_sympy.py` | the proof |
+| `scripts/pbc_rsgdf_sympy.py`, `scripts/pbc_rsgdf_options_sympy.py` | the proofs |
 | H. Ye and T. C. Berkelbach, *J. Chem. Phys.* **154**, 131104 (2021) | range-separated GDF |
 | B. I. Dunlap, *J. Mol. Struct. THEOCHEM* **529**, 37 (2000) | the robust fit |

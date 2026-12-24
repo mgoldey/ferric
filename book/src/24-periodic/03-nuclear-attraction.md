@@ -1,6 +1,6 @@
 # Ewald-split nuclear attraction {#nuclear-attraction}
 
-<!-- status: ready; registry: pbc-ewald-pairft-stress -->
+<!-- status: ready; registry: pbc-ewald-pairft-stress, pbc-ecp -->
 
 An electron in a crystal is attracted by every nucleus in every cell, and
 that sum has the problem of section @sec:ewald: it diverges, here with the
@@ -205,6 +205,196 @@ not been through `Molecule::apply_ecp`.
 
 The Rust entry points are `ferric-pbc/src/ecp.rs::{periodic_ecp_images,periodic_ecp_gradient,periodic_ecp_strain}`.
 
+> **Verified equation {#eq:pbc-ecp-lattice}** · the image sum and its Bloch matrices
+>
+> On a triclinic cell with two ECP atoms, an sp shell on each, a local term
+> and $l = 0, 1$ projectors, the blocks of @eq:pbc-ecp-bloch satisfy
+> $V^{-\mathbf L} = (V^{\mathbf L})^{\mathsf T}$, $V_\text{ECP}(k)$ is
+> Hermitian with $V_\text{ECP}(-k) = V_\text{ECP}(k)^*$, and the inverse
+> transform over a three-point mesh is the Gamma matrix of the explicit
+> $1\times1\times3$ supercell, to $10^{-12}$.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/pbc_ecp_sympy.py`, claims `ecp-bloch`, `ecp-kernel` |
+> | Negative control | the runner drops the factor $2l + 1$ of the projector sum, which quadrature over the spheres detects |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-pbc/src/ecp.rs::periodic_ecp_images` |
+> | Code test | `bloch_sum_is_hermitian_and_unfolds_to_the_supercell_gamma_ecp` in `crates/ferric-pbc/tests/pbc_ecp.rs` |
+>
+> <!-- verified: id=pbc.ecp.lattice; script=scripts/pbc_ecp_sympy.py; claim=ecp-bloch; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-pbc/src/ecp.rs::periodic_ecp_images; rust_test=ferric-pbc/tests/pbc_ecp.rs::bloch_sum_is_hermitian_and_unfolds_to_the_supercell_gamma_ecp; registry=pbc-ecp -->
+
+### Which triples are kept {#nuclear-attraction-ecp-screen}
+
+A triple is a home shell $a$, a ket shell $b$ in cell $\mathbf L$ and an ECP
+centre $u$ in cell $\mathbf M$. The code keeps it when a rigorous upper bound of
+its elements reaches `precision`. Let $R_A$ and $R_B$ be the distances of
+the two shells from the ECP centre, and use polar coordinates about that
+centre. A term $d\,r^{n-2}e^{-\zeta r^2}$ gives
+$d\int r^ne^{-\zeta r^2}A(r)\,dr$, where the angular part $A(r)$ is the
+sphere integral of $\varphi_a\varphi_b$ for the local term and
+$\sum_m\langle\varphi_a|lm\rangle\langle lm|\varphi_b\rangle$ for a projected one.
+
+**The angular part.** By the Cauchy–Schwarz inequality over $m$ and Bessel's
+inequality for the projector, $|A(r)|$ is at most the product of the two
+norms on the sphere, in both cases. Each norm is at most $\sqrt{4\pi}$ times
+the largest value, so $|A(r)| \le 4\pi\sup|\varphi_a|\sup|\varphi_b|$.
+
+**The largest value on a sphere.** A normalized solid-harmonic shell at
+distance $s$ from its own centre is at most
+$\kappa_l\sum_i|c_iN_i|s^le^{-\alpha_is^2}$, with
+$\kappa_l = \sqrt{(2l+1)/4\pi}$ from the addition theorem. On the sphere of
+radius $r$, $s \ge |r - R_A|$. The power is absorbed by giving away a share
+$\epsilon = 0.1$ of the exponent,
+
+$$ s^le^{-\epsilon\alpha s^2} \le Q_l(\alpha) = \Big(\frac{l}{2e\epsilon\alpha}\Big)^{l/2}, $$
+
+which is the maximum over $s$ (at $s^2 = l/2\epsilon\alpha$). What is left is a
+Gaussian with exponent $\alpha' = (1-\epsilon)\alpha_\text{min}$, or
+$\alpha_\text{min}$ itself for $l = 0$. The power $r^n$ is absorbed into $\zeta'$
+the same way.
+
+**The radial integral.** Completing the square,
+
+$$ \zeta'r^2 + \alpha'(r - R_A)^2 + \beta'(r - R_B)^2 = p(r - r_0)^2 + K,\qquad
+K = \frac{\alpha'\beta'(R_A - R_B)^2 + \alpha'\zeta'R_A^2 + \beta'\zeta'R_B^2}{p}, $$
+
+with $p = \alpha' + \beta' + \zeta'$. The Gaussian integral over $r \ge 0$ is at
+most $\sqrt{\pi/p}$. Collecting the factors, with $P = \kappa_l\sum_i|c_iN_i|Q_l(\alpha_i)$,
+
+$$ |\langle a|U_u|b\rangle| \le P_aP_b\sum_t4\pi|d_t|Q_{n_t}(\zeta_t)\sqrt{\frac{\pi}{p_t}}\,e^{-K_t} . \label{eq:pbc-ecp-screen} $$
+
+Two properties matter. The bound is symmetric in $a$ and $b$, so a triple and
+its transpose are kept together, and $V^{-\mathbf L} = (V^{\mathbf L})^{\mathsf T}$
+survives the truncation. And $K \ge \alpha'\zeta'R_A^2/(\alpha' + \zeta')$, which bounds the radius
+at which candidate images are listed.
+
+**No factor $e^{-\mu|\mathbf A - \mathbf B - \mathbf L|^2}$ appears.** For a
+local potential the product of two Gaussians decays with their
+separation. A projected term is not a product: bra and ket meet only through
+the radius $r$. Two shells on opposite sides of the centre, at the same
+distance, overlap in $r$ completely. For $\alpha = \beta = 1$, $\zeta = 0.1$ and
+$R_A = R_B = 3$ Bohr, the $l = 0$ element is $3.6\times10^{-3}$ and the pair
+factor is $1.5\times10^{-8}$. A screen with the pair factor would drop it.
+
+The bound holds for one triple. The error of the sum is at most the number of
+dropped triples times `precision`, not `precision`.
+
+> **Verified equation {#eq:pbc-ecp-bound}** · the screen of the ECP triples
+>
+> $K$ is the minimum over $r$ and $Q_l$ the maximum over $s$ (symbolic), and
+> $K - \alpha'\zeta'R_A^2/(\alpha'+\zeta')$ is a square times a positive factor. For
+> 60 random triples with s and p shells, $n = 0, 1, 2$, local and projected,
+> quadrature gives elements below @eq:pbc-ecp-screen; the largest is 0.27 of its
+> bound.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/pbc_ecp_sympy.py`, claim `ecp-screen` |
+> | Negative control | the runner replaces $K$ by the pair exponent, which the antipodal triple violates |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-pbc/src/ecp.rs::radial_k` |
+> | Code test | `ecp_lattice_sum_converges_like_a_gaussian_in_the_cutoff` in `crates/ferric-pbc/tests/pbc_ecp.rs` |
+>
+> <!-- verified: id=pbc.ecp.screen; script=scripts/pbc_ecp_sympy.py; claim=ecp-screen; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-pbc/src/ecp.rs::radial_k; rust_test=ferric-pbc/tests/pbc_ecp.rs::ecp_lattice_sum_converges_like_a_gaussian_in_the_cutoff; registry=pbc-ecp -->
+
+### Energy, force and strain {#nuclear-attraction-ecp-derivatives}
+
+**The energy as a real image sum.** The energy per cell is
+$E_\text{ECP} = N_k^{-1}\sum_k\operatorname{tr}[D(k)V_\text{ECP}(k)]$ with the total
+density $D = D_\alpha + D_\beta$; the operator does not depend on spin, so
+all spin cases share it. Insert @eq:pbc-ecp-bloch. The blocks are real and the
+energy is real, so
+
+$$ E_\text{ECP} = \sum_{\mathbf L}\sum_{\mu\nu}W^{\mathbf L}_{\mu\nu}V^{\mathbf L}_{\mu\nu},\qquad
+W^{\mathbf L}_{\mu\nu} = \operatorname{Re}\frac1{N_k}\sum_ke^{ik\cdot\mathbf L}D_{\nu\mu}(k) . \label{eq:pbc-ecp-weight} $$
+
+At Gamma $W^{\mathbf L} = D$ for every $\mathbf L$. On a mesh $W^{\mathbf L}$
+depends on $\mathbf L$ only through its integer coordinates modulo the mesh,
+so the code stores one real matrix per residue (`EcpWeights::Residue`). Neither
+$D$ nor the phase depends on the nuclear positions at fixed orbitals, so
+every derivative below acts on $V^{\mathbf L}$ alone. The change of the
+orbitals is in the energy-weighted density of section @sec:forces.
+
+**One triple has three moving centres.** They are $\mathbf A$ (home bra),
+$\mathbf B' = \mathbf R_B + \mathbf L$ (ket image) and
+$\mathbf X = \mathbf R_C + \mathbf M$ (ECP image). The element depends on their
+differences only: translating all three together leaves the integral unchanged. So
+
+$$ \partial_{\mathbf A} + \partial_{\mathbf B'} + \partial_{\mathbf X} = 0, $$
+
+and the derivative by the ECP centre, projector included, is minus the sum of
+the two shell derivatives of section @sec:ecp-derivatives.
+
+**Force.** Atom $A$ moves with all its images, so each triple contributes once
+for every centre that belongs to $A$:
+
+$$ \frac{\partial E_\text{ECP}}{\partial\mathbf R_A} = \sum_{\mathbf L}\sum_{C,\mathbf M}\sum_{\mu\nu}W^{\mathbf L}_{\mu\nu}
+\big[\delta_{A,\mu}\partial_{\mathbf A} + \delta_{A,\nu}\partial_{\mathbf B'} - \delta_{A,C}(\partial_{\mathbf A} + \partial_{\mathbf B'})\big]
+\langle\mu_0|U_C|\nu_{\mathbf L}\rangle . \label{eq:pbc-ecp-force} $$
+
+The sum over $A$ is zero triple by triple. That identity therefore
+detects a wrong centre term, but not a missing image.
+
+**Strain.** A strain maps every centre $\mathbf Y \to (1 + \varepsilon)\mathbf Y$,
+images included, since the integers of $\mathbf L$ and $\mathbf M$ are fixed.
+The basis functions and the ECP are carried rigidly: neither exponents nor
+projectors are strained. A $k$-point has fixed fractional coordinates, so
+$k\cdot\mathbf L$ and $W^{\mathbf L}$ do not change. There is no volume factor. The
+chain rule gives
+
+$$ \frac{dE_\text{ECP}}{d\varepsilon_{ab}} = \sum_{\mathbf L}\sum_{C,\mathbf M}\sum_{\mu\nu}W^{\mathbf L}_{\mu\nu}
+\big[\partial_{A,a}A_b + \partial_{B',a}(R_B + L)_b + \partial_{X,a}(R_C + M)_b\big]\langle\mu_0|U_C|\nu_{\mathbf L}\rangle . \label{eq:pbc-ecp-strain} $$
+
+By the translation identity a shift of the origin adds
+zero, and the bracket equals $\partial_{A,a}(A - X)_b + \partial_{B',a}(B' - X)_b$.
+The sum runs over the energy's kept triples, so it is the derivative of the
+energy that was computed; the force and stress builders compare the two triple
+counts and refuse a mismatch.
+
+> **Verified equation {#eq:pbc-ecp-derivatives}** · the ECP energy weight, force and strain
+>
+> With random complex Hermitian $D(k)$ on a Gamma-centred and a shifted
+> three-point mesh, @eq:pbc-ecp-weight reproduces the Bloch trace to $10^{-12}$, and
+> @eq:pbc-ecp-force and @eq:pbc-ecp-strain equal complex-step derivatives of
+> the energy per cell to $10^{-11}$, for both atoms and all nine strain
+> components. The net force is zero and the strain does not depend on the
+> origin.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/pbc_ecp_sympy.py`, claims `ecp-weight`, `ecp-force`, `ecp-strain` |
+> | Negative control | the runner reverses the phase of the weight, gives the centre derivative the wrong sign, and weights the ket derivative without $\mathbf L$ |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-pbc/src/ecp.rs::{periodic_ecp_gradient,periodic_ecp_strain}` |
+> | Code test | `ecp_strain_at_fixed_density_matches_fd_hi_1x1x3`, `ecp_force_at_fixed_density_matches_fd_hi_1x1x3` in `crates/ferric-pbc/tests/pbc_kpoint_ecp.rs` |
+>
+> <!-- verified: id=pbc.ecp.derivatives; script=scripts/pbc_ecp_sympy.py; claim=ecp-strain; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-pbc/src/ecp.rs::{periodic_ecp_gradient,periodic_ecp_strain}; rust_test=ferric-pbc/tests/pbc_kpoint_ecp.rs::ecp_strain_at_fixed_density_matches_fd_hi_1x1x3; registry=pbc-ecp -->
+
+The strain sum of one orbital image is this loop
+(`wb` and `wk` are the bra and ket derivatives times the weight):
+
+<!-- excerpt: ferric-pbc/src/ecp.rs::ecp_strain_image -->
+```rust
+                for b in 0..3 {
+                    out[x][b] += wb * a[b] + wk * (bp[b] + lk[b]);
+                }
+// ...
+            let xp = plan.sites[u].pos;
+            for b in 0..3 {
+                out[x][b] += csign * s * xp[b];
+            }
+```
+
+`a`, `bp`, `lk` and `xp` are $\mathbf A$, $\mathbf R_B$, $\mathbf L$ and
+$\mathbf R_C + \mathbf M$; `csign` is 1 outside the mutation tests, and `s` is the
+centre derivative, already minus the sum of the other two.
+
+The proof's integrals are s and p primitives with radial power $r^0$. The
+identities of this section are linear in the elements and use translation
+invariance only, so contractions and higher $l$ add nothing to them. The integrals
+themselves are the subject of section @sec:ecp.
+
 ## The algorithm {#nuclear-attraction-algorithm}
 
 | Step | Quantity | Cost |
@@ -285,5 +475,6 @@ walks. A run that sets its own `gdf_omega` caps with that value instead.
 
 | Source | What it gives |
 |---|---|
-| `scripts/pbc_ewald_pairft_stress_sympy.py`, part S3 | the proof |
+| `scripts/pbc_ewald_pairft_stress_sympy.py`, part S3 | the proof of the split |
+| `scripts/pbc_ecp_sympy.py` | the proof of the ECP terms |
 | Q. Sun *et al.*, *J. Chem. Phys.* **153**, 024109 (2020) | PySCF's periodic conventions |

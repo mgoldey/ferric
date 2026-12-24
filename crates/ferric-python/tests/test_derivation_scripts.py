@@ -2690,6 +2690,212 @@ CASES = [
         ],
     ),
     (
+        "pbc_xc_sympy.py",
+        120,
+        [
+            (
+                "    centre = r\n",
+                "    centre = Fr(0)\n",
+                "[FAIL] (claim cell-integral)",
+            ),
+            (
+                "size_slope = 1 - 2 * ac * mu",
+                "size_slope = 1",
+                "[FAIL] (claim weight-derivative)",
+            ),
+            (
+                "2 * ker[3] * grad[0] + ker[4] * grad[1],",
+                "2 * ker[3] * grad[0],",
+                "[FAIL] (claim vxc-bloch)",
+            ),
+            (
+                "x3[homes[g]] -= a_pt[g].sum(axis=0)",
+                "x3[homes[g]] += a_pt[g].sum(axis=0)",
+                "[FAIL] (claim xc-force)",
+            ),
+            (
+                "fold[home] -= wrl * dw.sum(axis=0)",
+                "fold[home] -= 0 * dw.sum(axis=0)",
+                "[FAIL] (claim xc-force)",
+            ),
+            (
+                "anch.append(POS[home])",
+                "anch.append(r)",
+                "[FAIL] (claim xc-strain)",
+            ),
+            (
+                "volume_response = np.eye(3)",
+                "volume_response = 0 * np.eye(3)",
+                "[FAIL] (claim xc-strain)",
+            ),
+            (
+                "(d1[k, i].conj() * (0.5 * wts * vt[s]))",
+                "(d1[k, i].conj() * (wts * vt[s]))",
+                "[FAIL] (claim mgga-vxc-bloch)",
+            ),
+            (
+                "+= -1 / NK * wts * vt[s] * t[mu].real",
+                "+= -2 / NK * wts * vt[s] * t[mu].real",
+                "[FAIL] (claim mgga-force)",
+            ),
+            (
+                "+= 1 / NK * np.sum(wts * vt[s] * t.sum(0).real)",
+                "+= 2 / NK * np.sum(wts * vt[s] * t.sum(0).real)",
+                "[FAIL] (claim mgga-strain)",
+            ),
+        ],
+    ),
+    (
+        "pbc_rsh_sympy.py",
+        300,
+        [
+            (
+                "math.pi / (w**2 * vol(lat)) - (erfc(w * r) / r).sum()",
+                "-(erfc(w * r) / r).sum()",
+                "[FAIL] (claim rsh-probe)",
+            ),
+            (
+                "    mad_lat = supercell(LAT)\n",
+                "    mad_lat = LAT\n",
+                "[FAIL] (claim rsh-supercell)",
+            ),
+            (
+                "out = np.eye(3) * e.sum() + 2 * np.einsum",
+                "out = 2 * np.einsum",
+                "[FAIL] (claim rsh-madelung-strain)",
+            ),
+            (
+                "f = csr + (clr - csr) * np.exp(-k2 / (4 * w**2))",
+                "f = clr + (csr - clr) * np.exp(-k2 / (4 * w**2))",
+                "[FAIL] (claim rsh-force)",
+            ),
+            (
+                "slope = -v / k2 + 4 * math.pi / k2 * fslope",
+                "slope = -v / k2",
+                "[FAIL] (claim rsh-strain)",
+            ),
+        ],
+    ),
+    (
+        "pbc_kro_fock_sympy.py",
+        60,
+        [
+            (
+                "f = f + h(po) @ fb @ pc",
+                "f = f + h(po) @ fa @ pc",
+                "[FAIL] (claim kro-blocks)",
+            ),
+            (
+                "h(pv) @ fc @ pv) * half",
+                "2 * h(pv) @ fc @ pv) * half",
+                "[FAIL] (claim kro-blocks)",
+            ),
+            (
+                "w = da @ fa @ da + da @ fb @ db",
+                "w = da @ fa @ da + db @ fb @ db",
+                "[FAIL] (claim kro-overlap)",
+            ),
+            (
+                "levels = sorted((e, k, i) for",
+                "levels = sorted((i, k, i) for",
+                "[FAIL] (claim kro-fixed-point)",
+            ),
+        ],
+    ),
+    (
+        "pbc_ecp_sympy.py",
+        300,
+        [
+            (
+                "centre = -(bra + ket)",
+                "centre = bra + ket",
+                "[FAIL] (claim ecp-force)",
+            ),
+            (
+                "p[ROWS[:, 1]] + l)",
+                "p[ROWS[:, 1]])",
+                "[FAIL] (claim ecp-strain)",
+            ),
+            (
+                "phases = [np.exp(2j",
+                "phases = [np.exp(-2j",
+                "[FAIL] (claim ecp-weight)",
+            ),
+            (
+                "(2 * l + 1) * f * env",
+                "f * env",
+                "[FAIL] (claim ecp-kernel)",
+            ),
+            (
+                "envelope = radial_k(al, be, ze, ra, rb)",
+                "envelope = al * be / (al + be) * (ra + rb) ** 2",
+                "[FAIL] (claim ecp-screen)",
+            ),
+        ],
+    ),
+    (
+        "pbc_rsgdf_options_sympy.py",
+        300,
+        [
+            (
+                "s = pair_ft(obs, obs, zero, kp) - pair_ft(os, os, zero, kp)",
+                "s = pair_ft(obs, obs, zero, kp)",
+                "[FAIL] (claim split-tensors)",
+            ),
+            (
+                "sr_three(obs, oc, ac) + sr_three(oc, os, ac)\n    j2",
+                "sr_three(obs, oc, ac) + sr_three(obs, os, ac)\n    j2",
+                "[FAIL] (claim split-tensors)",
+            ),
+            (
+                "v_sr = -full * np.expm1(-k2 / (4 * OMEGA**2))",
+                "g2 = ((kv - q @ RECIP) ** 2).sum(1) + 1e-9; v_sr = -4 * np.pi / g2 / VOLUME * np.expm1(-g2 / (4 * OMEGA**2))",
+                "[FAIL] (claim split-tensors)",
+            ),
+            (
+                "return e, f * libint(ll, e, c)",
+                "return e, libint(ll, e, c)",
+                "[FAIL] (claim split-factor)",
+            ),
+            (
+                "off = long[q] / single[q] * np.sqrt(norm2(ll, exps, single) / s_k)",
+                "off = long[q] / single[q]",
+                "[FAIL] (claim rotation-map)",
+            ),
+        ],
+    ),
+    (
+        "pbc_rsgdf_strain_sympy.py",
+        300,
+        [
+            (
+                "d_sr = -w_sr / k2 + w_lr / (4 * OMEGA**2)",
+                "d_sr = 0 * k2",
+                "[FAIL] (claim fit-strain)",
+            ),
+            (
+                "metric_volume = 1.0",
+                "metric_volume = 0.0",
+                "[FAIL] (claim fit-strain)",
+            ),
+            (
+                "lo[i, j] = (f[i] - f[j]) / (s[i] - s[j])",
+                "lo[i, j] = 0.0",
+                "[FAIL] (claim fit-derivative)",
+            ),
+            (
+                "smooth_volume = 1.0",
+                "smooth_volume = 0.0",
+                "[FAIL] (claim fit-strain)",
+            ),
+            (
+                "ket_vec = cb[image] - cc[it]",
+                "ket_vec = atoms[sb[0]] - cc[it]",
+                "[FAIL] (claim fit-strain)",
+            ),
+        ],
+    ),
+    (
         "dft_becke_weight_grad_sympy.py",
         120,
         [

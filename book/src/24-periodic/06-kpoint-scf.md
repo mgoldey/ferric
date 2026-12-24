@@ -1,6 +1,6 @@
 # k-point Hartree-Fock and Kohn-Sham {#kpoint-scf}
 
-<!-- status: edit; registry: pbc-hf, pbc-ks -->
+<!-- status: edit; registry: pbc-hf, pbc-ks, pbc-kro-fock -->
 
 A Gamma-point calculation treats the cell as if every copy of every orbital
 had the same sign in every cell. That is exact only when the cell is large
@@ -221,7 +221,7 @@ effective Fock matrix couples the closed, open and virtual blocks of one
 orbital set (verified equation @eq:scf-rohf-gradient). On a mesh that coupling is formed per $k$
 from $F_\alpha(k)$ and $F_\beta(k)$ in the MO basis of that $k$; the
 occupations, which decide which orbitals are closed, open or virtual, come
-from one aufbau per spin over the whole mesh.
+from one filling of all $k$ together. Section @sec:kpoint-scf-rohf derives this.
 
 > **Verified equation {#eq:pbc-kscf-uhf}** · the open-shell k-mesh is the Gamma supercell
 >
@@ -279,15 +279,187 @@ $f$,
 
 $$ \int_\text{cell}f = \sum_{\mathbf L}\sum_{A\in\text{cell}}\int_\text{cell}w_{A,\mathbf L}f = \sum_{A\in\text{cell}}\int_{\mathbb R^3}w_{A,0}\,f , $$
 
-because the translated cells tile space and $f$ is periodic. So the full
+because the translated cells tile space and $f$ is periodic (@eq:pbc-xc-cell-integral). So the full
 atomic grid of each cell atom, with no cut at the cell boundary, integrates
 over one cell. The cutoff $D$ keeps an exact partition of unity only when
 every point has an atom within $D$, so `PeriodicGrid::build` refuses a $D$
 below a bound on the covering radius. The range-separated exchange $K$ of a
-CAM hybrid uses the kernel of section @sec:exchange-divergence. The periodic
-quadrature, its partition-weight derivatives in the force and stress, and the
-meta-GGA $\tau$ terms have no proof script. That is why `pbc-ks` stays a
-registry gap and this section's status is `edit`.
+CAM hybrid uses the kernel of section @sec:exchange-divergence. Section
+@sec:periodic-xc derives the quadrature, $V_{xc}(k)$ and the partition-weight
+derivatives in the force and stress, and section @sec:periodic-xc-mgga the
+meta-GGA $\tau$ terms.
+
+## Restricted open shells on a mesh {#kpoint-scf-rohf}
+
+ROHF and ROKS use one orbital set for both spins: at each $k$, closed orbitals $c$
+(occupied twice), open ones $o$ (occupied by $\alpha$) and virtual ones $v$. The energy is
+the unrestricted functional $E[D_\alpha, D_\beta]$ of this section on
+
+$$ D_\beta(k) = C_cC_c^{\mathsf H},\qquad D_\alpha(k) = C_cC_c^{\mathsf H} + C_oC_o^{\mathsf H},\qquad C(k)^{\mathsf H}S(k)C(k) = 1 . $$
+
+Section @sec:energy-functionals treats the molecular case with real orbitals. Here the
+orbitals are complex, there is one set per $k$, and the number of closed and open
+levels can differ from one $k$ to the next. This subsection derives the
+stationarity condition, the matrix whose eigenvectors satisfy it, and the
+energy-weighted density of the force and stress.
+
+| Symbol | Code |
+|---|---|
+| $F_\alpha(k)$, $F_\beta(k)$ | `fa[k]`, `fb[k]` |
+| $P_c$, $P_o$, $P_v$ | `pc`, `po`, `pv` |
+| $F_\text{eff}(k)$ | `ferric-pbc/src/kroks.rs::roothaan_fock_k` |
+| occupation labels 2, 1, 0 | `ferric-pbc/src/kroks.rs::roothaan_occupations` |
+| $g$ | `ferric-pbc/src/kuxcgrad.rs::ro_orbital_gradient_k` |
+
+**The gradient.** An allowed variation keeps $C^{\mathsf H}SC = 1$. Write it as
+$C(k) \to C(k)e^{\kappa(k)}$ with $\kappa^{\mathsf H} = -\kappa$. The Fock matrices carry the
+normalization $\delta E = N_k^{-1}\sum_{k\sigma}\operatorname{Re}\operatorname{tr}[F_\sigma\,\delta D_\sigma]$.
+With $f_\sigma = C^{\mathsf H}F_\sigma C$ and $n_\sigma$ the diagonal matrix of
+occupations, $\delta D_\sigma = C[\kappa, n_\sigma]C^{\mathsf H}$ and
+
+$$ \delta E = \frac1{N_k}\sum_{k\sigma}\operatorname{Re}\sum_{pq}(f_\sigma)_{qp}\,\kappa_{pq}(n_{\sigma q} - n_{\sigma p}) . $$
+
+A pair contributes for the spins in which $p$ and $q$ are occupied differently:
+both for $vc$, only $\alpha$ for $vo$, only $\beta$ for $oc$. The terms $pq$ and $qp$ are complex
+conjugates, so
+
+$$ \delta E = \frac2{N_k}\sum_k\operatorname{Re}\sum_{pq}\kappa_{pq}^*g_{pq},\qquad
+g_{vc} = (f_\alpha + f_\beta)_{vc},\quad g_{vo} = (f_\alpha)_{vo},\quad g_{oc} = (f_\beta)_{oc} . \label{eq:pbc-kro-gradient} $$
+
+**No gradient between different $k$.** A general rotation of the crystal's orbitals also mixes
+$k$ with $k'$. Its first-order term contains $\langle\psi_{pk}|F_\sigma|\psi_{qk'}\rangle$. The
+densities are lattice-periodic, so $F_\sigma$ commutes with the translations and that
+element is 0. $g(k) = 0$ at every $k$ is therefore the condition for the whole crystal.
+This says nothing about the second order: a stationary state with the periodicity of the cell
+can be unstable against one with a longer period.
+
+**The effective matrix.** We want a Hermitian matrix that has $g$ in its off-diagonal
+blocks. The projectors are $P_c = D_\beta S$, $P_o = (D_\alpha - D_\beta)S$ and
+$P_v = 1 - D_\alpha S$. On an orbital, $P_cC = C\operatorname{diag}(1_c, 0, 0)$ and so on, because
+$C^{\mathsf H}SC = 1$. With $F_c = \tfrac12(F_\alpha + F_\beta)$ the code forms
+
+$$ F_\text{eff} = M + M^{\mathsf H},\qquad
+M = \tfrac12\sum_{x\in\{c,o,v\}}P_x^{\mathsf H}F_cP_x + P_o^{\mathsf H}F_\beta P_c + P_o^{\mathsf H}F_\alpha P_v + P_v^{\mathsf H}F_cP_c . \label{eq:pbc-kro-feff} $$
+
+Every term places one Fock matrix in one block, so
+
+| $C^{\mathsf H}F_\text{eff}C$ | $c$ | $o$ | $v$ |
+|---|---|---|---|
+| $c$ | $F_c$ | $F_\beta$ | $F_c$ |
+| $o$ | $F_\beta$ | $F_c$ | $F_\alpha$ |
+| $v$ | $F_c$ | $F_\alpha$ | $F_c$ |
+
+If the orbitals of $D_\alpha$, $D_\beta$ are eigenvectors of $F_\text{eff}(k)$, the off-diagonal
+blocks vanish and $g(k) = 0$. The converse holds up to rotations within each class, which change
+neither the densities nor the energy. The adjoint, not the transpose, appears in $M$: away
+from $k = 0$ and the zone-boundary points the matrices are complex.
+
+**The convergence measure.** The DIIS error is the commutator with the total density. In
+the MO basis the total density is $\operatorname{diag}(2, 1, 0)$, so element $pq$ of
+$[f_\text{eff}, n]$ is $(f_\text{eff})_{pq}(n_q - n_p)$: the factor is 2 on $vc$ and 1 on
+$vo$ and $oc$. With the block table this is $g - g^{\mathsf H}$ exactly, with no reweighting.
+
+**The mesh is the supercell.** The projectors, $F_\sigma$ and $S$ of the supercell are block
+diagonal in $k$, and @eq:pbc-kro-feff contains products and adjoints only. So the supercell's
+effective matrix is block diagonal with blocks $F_\text{eff}(k)$. The same is not true of an
+occupation made $k$ by $k$: the supercell fills its lowest levels wherever they are.
+
+**Occupation.** The code sorts the levels of all $k$ together. The $N_\beta N_k$ lowest
+eigenvalues of $F_\text{eff}$ become closed and the next $(N_\alpha - N_\beta)N_k$ become open
+(`OpenOrbitalRule::RoothaanOrder`, the default). PySCF's `KROHF.get_occ` orders the levels
+above the closed ones by $\varepsilon^\alpha = c^{\mathsf H}F_\alpha c$ instead; that is
+`OpenOrbitalRule::AlphaEnergy`, and on some meshes it alternates between two states
+(`alpha_energy_rule_is_pyscf_get_occ_including_its_cycle` in
+`crates/ferric-pbc/tests/pbc_kroks.rs`). The eigenvalues of $F_\text{eff}$ depend on the choice $F_c$ of the diagonal
+blocks, so this filling is a rule and not a consequence of the variational principle. The
+energy of a given fixed point does not depend on the choice; which fixed point is reached can.
+
+**The Madelung term.** With `exxdiv = ewald`, $F_\sigma$ contains $-\alpha v_MSD_\sigma S$, which is
+$-\alpha v_Mn_\sigma$ in the MO basis. It is diagonal, so no off-diagonal block changes, and the
+orbitals are those of `none`. The diagonal of $F_\text{eff}$ moves by $-\alpha v_M$ for closed,
+$-\tfrac12\alpha v_M$ for open and 0 for virtual levels. $\varepsilon^\alpha$ of an open level moves by
+$-\alpha v_M$. So the shift favours the levels that are already occupied, which is why the staged
+start of section @sec:exchange-divergence is the default here too.
+
+> **Verified equation {#eq:pbc-kro-fock}** · the effective Fock matrix on a mesh
+>
+> For complex Hermitian Fock matrices, $C^{\mathsf H}F_\text{eff}C$ has the block table and its commutator with
+> $D_\alpha + D_\beta$ is $g - g^{\mathsf H}$ (symbolic). On a four-point mesh with 2, 1, 0, 1 closed and
+> 0, 1, 2, 1 open levels, @eq:pbc-kro-gradient is the derivative of the energy per cell, rotations
+> between different $k$ have none, and the supercell's effective matrix is the Bloch sum of $F_\text{eff}(k)$. The coded iteration with
+> the global occupation converges to $|g| < 10^{-11}$ with those unequal counts, and
+> small rotations of that state raise the energy.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/pbc_kro_fock_sympy.py`, claims `kro-blocks`, `kro-gradient`, `kro-supercell`, `kro-fixed-point`, `kro-madelung` |
+> | Negative control | the runner puts $F_\alpha$ in the closed–open block, drops the $\tfrac12$ of one diagonal block, and occupies the closed levels $k$ by $k$ |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-pbc/src/kroks.rs::roothaan_fock_k`, `ferric-pbc/src/kroks.rs::roothaan_occupations` |
+> | Code test | `k_mesh_is_the_gamma_supercell`, `pyscf_krohf_kroks_pins` in `crates/ferric-pbc/tests/pbc_kroks.rs` |
+>
+> <!-- verified: id=pbc.kro.fock; script=scripts/pbc_kro_fock_sympy.py; claim=kro-fixed-point; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-pbc/src/kroks.rs::roothaan_fock_k; rust_test=ferric-pbc/tests/pbc_kroks.rs::k_mesh_is_the_gamma_supercell; registry=pbc-kro-fock -->
+
+<!-- excerpt: ferric-pbc/src/kroks.rs::roothaan_fock_k -->
+```rust
+let fc = (fa + fb).mapv(|z| z * 0.5);
+let pc = db.dot(s);
+let po = (da - db).dot(s);
+let pv = Array2::<Complex64>::eye(n) - da.dot(s);
+let (pc_h, po_h, pv_h) = (herm_t(&pc), herm_t(&po), herm_t(&pv));
+let mut f = pc_h.dot(&fc).dot(&pc).mapv(|z| z * 0.5);
+f = f + po_h.dot(&fc).dot(&po).mapv(|z| z * 0.5);
+f = f + pv_h.dot(&fc).dot(&pv).mapv(|z| z * 0.5);
+f = f + po_h.dot(fb).dot(&pc);
+f = f + po_h.dot(fa).dot(&pv);
+f = f + pv_h.dot(&fc).dot(&pc);
+let fh = herm_t(&f);
+f + fh
+```
+
+**The energy-weighted density.** The force and stress need the response of the energy to
+$\delta S(k)$. Orthonormality is restored by
+$\delta C = -\tfrac12C(C^{\mathsf H}\delta S\,C)$ plus a unitary rotation, and at $g = 0$ the rotation costs
+nothing. With $Q = CC^{\mathsf H} = S^{-1}$,
+
+$$ \delta D_\sigma = -\tfrac12\big(Q\,\delta S\,D_\sigma + D_\sigma\,\delta S\,Q\big),\qquad
+\delta E = -\frac1{N_k}\sum_{k\sigma}\operatorname{Re}\operatorname{tr}\big[D_\sigma F_\sigma Q\,\delta S\big] . $$
+
+Split $Q = D_\alpha + C_vC_v^{\mathsf H}$. The virtual part collects $(f_\alpha + f_\beta)_{cv}$ and
+$(f_\alpha)_{ov}$, which are zero at $g = 0$. What is left is
+
+$$ \delta E = -\frac1{N_k}\sum_k\operatorname{Re}\operatorname{tr}\big[W_\text{RO}\,\delta S\big],\qquad
+W_\text{RO} = \operatorname{sym}\big(D_\alpha F_\alpha D_\alpha + D_\alpha F_\beta D_\beta\big), \label{eq:pbc-kro-w} $$
+
+with $\operatorname{sym}$ the Hermitian part. This replaces $\sum_\sigma D_\sigma F_\sigma D_\sigma$ of
+the unrestricted force. The two differ by the open–closed block of $F_\beta$,
+
+$$ W_\text{RO} - \sum_\sigma D_\sigma F_\sigma D_\sigma = \tfrac12\big[C_o(f_\beta)_{oc}C_c^{\mathsf H} + \text{h.c.}\big], $$
+
+which is zero at convergence. $F_\text{eff}$ must not appear in $W$: its diagonal blocks are
+a choice, and $W$ is not. Because the derivation uses $g = 0$, the force code computes $g$ and refuses a
+state above `ferric-pbc/src/grad.rs::RO_ORBITAL_GRADIENT_TOL`.
+
+> **Verified equation {#eq:pbc-kro-weighted}** · the restricted open-shell energy-weighted density
+>
+> At the converged state of the box above, @eq:pbc-kro-w is the derivative of the energy
+> per cell with respect to the overlap matrices at every $k$, to $10^{-10}$. At
+> arbitrary orbitals $W_\text{RO}$ differs from $\sum_\sigma D_\sigma F_\sigma D_\sigma$ by half
+> the closed–open $\beta$ block, to $10^{-12}$.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/pbc_kro_fock_sympy.py`, claim `kro-overlap` |
+> | Negative control | the runner replaces $D_\alpha F_\beta D_\beta$ by $D_\beta F_\beta D_\beta$, which the identity detects |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-pbc/src/kuxcgrad.rs::kpoint_roks_gradient` |
+> | Code test | `w_ro_mutants_and_the_fock_guard`, `ro_force_matches_fd` in `crates/ferric-pbc/tests/pbc_kuxcgrad_ro.rs` |
+>
+> <!-- verified: id=pbc.kro.weighted; script=scripts/pbc_kro_fock_sympy.py; claim=kro-overlap; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-pbc/src/kuxcgrad.rs::kpoint_roks_gradient; rust_test=ferric-pbc/tests/pbc_kuxcgrad_ro.rs::ro_force_matches_fd; registry=pbc-kro-fock -->
+
+**What is not proven.** The proof's crystal has random translation-invariant integrals; the
+integrals themselves are the subject of the earlier sections. No statement is made that the
+iteration converges, or that its fixed point is the global minimum.
 
 ## The algorithm {#kpoint-scf-algorithm}
 
@@ -373,5 +545,6 @@ number.
 
 | Source | What it gives |
 |---|---|
-| `scripts/pbc_kpoint_corr_sympy.py` | the proof |
+| `scripts/pbc_kpoint_corr_sympy.py`, `scripts/pbc_kro_fock_sympy.py` | the proofs |
+| C. C. J. Roothaan, *Rev. Mod. Phys.* **32**, 179 (1960); M. F. Guest and V. R. Saunders, *Mol. Phys.* **28**, 819 (1974) | the restricted open-shell equations and the choice of the effective matrix |
 | PySCF `pyscf.pbc.scf.khf` | the conventions (`get_occ`, `_ewald_exxdiv_for_G0`) |
