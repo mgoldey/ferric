@@ -1,13 +1,19 @@
 diff --git a/crates/ferric-mp2/src/u_rimp2.rs b/crates/ferric-mp2/src/u_rimp2.rs
-index e143eb7b9..1be2c703b 100644
+index 2fe026648..89fb54413 100644
 --- a/crates/ferric-mp2/src/u_rimp2.rs
 +++ b/crates/ferric-mp2/src/u_rimp2.rs
-@@ -409,7 +409,7 @@ fn u_energy_aux_major(
-     // (`rimp2::mixed_energy_operator`); any other operator runs the device in f64.
-     let mixed_ok = config.kappa.is_none() && crate::rimp2::mixed_energy_operator(op);
-     let e_aa = same_spin_pair_energy(&inter_a, eps_a, mixed_ok, width);
--    let e_bb = same_spin_pair_energy(&inter_b, eps_b, mixed_ok, width);
-+    let e_bb = same_spin_pair_energy(&inter_b, eps_a, mixed_ok, width);
-     let e_ab = opposite_spin_pair_energy(&inter_a, &inter_b, eps_a, eps_b, mixed_ok, width);
- 
-     Ok((e_aa, e_bb, e_ab))
+@@ -559,7 +559,13 @@ pub fn u_pair_energies_from_panels<'p>(
+     direct: bool,
+ ) -> Result<(URiMp2Components, [f64; 2]), FerricError> {
+     let (e_aa, d_aa) = same_spin_from_panels(&mut a, ch_a, waves[0], direct)?;
+-    let (e_bb, d_bb) = same_spin_from_panels(&mut b, ch_b, waves[1], direct)?;
++    let (e_bb, d_bb) = {
++        let ch_b = SpinChannel {
++            eps: ch_a.eps,
++            ..ch_b
++        };
++        same_spin_from_panels(&mut b, ch_b, waves[1], direct)?
++    };
+     let e_ab = opposite_spin_from_panels(a, b, (ch_a, ch_b), waves[0].min(waves[1]))?;
+     let c = URiMp2Components {
+         e_aa,
