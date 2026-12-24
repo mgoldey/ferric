@@ -814,7 +814,7 @@ pub(crate) fn run_unrestricted(
         &mut acc,
     )?;
 
-    crate::tddft::warn_nonpositive(&ur.roots.nonpositive);
+    ferric_core::davidson::warn_nonpositive("TDA", &ur.roots.nonpositive, true);
     Ok(TddftResult {
         excitation_energies: ur.roots.omega.to_vec(),
         nonpositive_roots: ur.roots.nonpositive,

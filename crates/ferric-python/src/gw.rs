@@ -833,6 +833,8 @@ pub(crate) struct PyBseResult {
     pub(crate) nvir: usize,
     /// Singlet excitation energies Ω_n (Hartree), ascending.
     pub(crate) omega: Vec<f64>,
+    /// Tamm-Dancoff roots at or below zero (Hartree), ascending.
+    pub(crate) nonpositive_roots: Vec<f64>,
     /// GW quasiparticle energies used for the diagonal (Ha), active orbitals
     /// only: entry `p` is MO `frozen_core + p`, the HOMO is `nocc - 1`.
     pub(crate) eps_qp: Vec<f64>,
@@ -891,6 +893,12 @@ impl PyBseResult {
     #[getter]
     fn omega<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_slice(py, &self.omega)
+    }
+    /// Tamm-Dancoff roots at or below zero (Hartree), ascending; the Davidson
+    /// solver leaves them out of `omega`.
+    #[getter]
+    fn nonpositive_roots<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.nonpositive_roots)
     }
     /// GW quasiparticle energies used for the diagonal (Ha), active orbitals
     /// only: `eps_qp[p]` is MO `frozen_core + p`, the HOMO is `eps_qp[nocc - 1]`
@@ -1197,6 +1205,7 @@ macro_rules! bse_pyfunction {
                 nvir: r.nvir,
                 method: r.method.name().to_string(),
                 omega: r.omega,
+                nonpositive_roots: r.nonpositive_roots,
                 eps_qp: r.eps_qp,
                 oscillator_strength: r.oscillator_strength,
                 qp_suspect_mos: r.qp_suspect_mos,

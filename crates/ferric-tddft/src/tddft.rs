@@ -1743,27 +1743,6 @@ pub(crate) fn nonpositive_roots(eigenvalues: &Array1<f64>) -> Vec<f64> {
     out
 }
 
-/// What [`TddftResult::nonpositive_roots`] mean, for the run's output and the
-/// certificate; `None` when there are none.
-pub(crate) fn nonpositive_text(roots: &[f64]) -> Option<String> {
-    let lowest = roots.first()?;
-    Some(format!(
-        "TDA has {} root(s) at or below zero (lowest {lowest:.6} Ha), left out of the excitation \
-         energies: a negative one means the reference is not the lowest SCF solution (check it \
-         with the SCF stability analysis)",
-        roots.len()
-    ))
-}
-
-/// Print [`nonpositive_text`] on stderr (rank 0).
-pub(crate) fn warn_nonpositive(roots: &[f64]) {
-    if let Some(text) = nonpositive_text(roots) {
-        if ferric_core::parallel::ParallelContext::default().is_root() {
-            eprintln!("[ferric] warning: {text}");
-        }
-    }
-}
-
 /// Roots of one solve: eigenvalues (ascending), amplitude columns (TDA `X`,
 /// Casida `X+Y`), residuals and the Davidson iteration count.
 pub(crate) struct Roots {
@@ -2390,7 +2369,7 @@ pub fn run_tddft(
         &mut acc,
     )?;
 
-    warn_nonpositive(&roots.nonpositive);
+    ferric_core::davidson::warn_nonpositive("TDA", &roots.nonpositive, true);
     Ok(TddftResult {
         excitation_energies: roots.omega.to_vec(),
         nonpositive_roots: roots.nonpositive,

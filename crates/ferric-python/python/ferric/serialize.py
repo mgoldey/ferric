@@ -130,7 +130,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "Adc2Result": _s(
         (
             "certificate excitation_energies mp2_correlation_energy "
-            "newton_iterations products residuals rhf_energy singles_weight"
+            "newton_iterations nonpositive_roots products residuals rhf_energy "
+            "singles_weight"
         ),
     ),
     "Adc3Result": _s(
@@ -158,7 +159,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "BoysResult": _s("converged iterations newton_iters"),
     "BseResult": _s(
         (
-            "certificate eps_qp iterations method nocc nvir omega "
+            "certificate eps_qp iterations method nocc nonpositive_roots nvir omega "
             "oscillator_strength pcm_full_self_energy pcm_response_epsilon "
             "pcm_state_specific "
             "qp_suspect_mos residuals solver"

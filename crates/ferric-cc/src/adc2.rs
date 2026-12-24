@@ -133,6 +133,11 @@ impl Default for Adc2Config {
 pub struct Adc2Result {
     /// Excitation energies ω (Hartree), ascending.
     pub excitation_energies: Vec<f64>,
+    /// Eigenvalues at or below zero (Hartree), ascending, of the folded matrix
+    /// `M_eff(ω)` at the lowest root's ω, left out of
+    /// [`excitation_energies`](Self::excitation_energies). They are
+    /// unconverged upper bounds at an ω that is not their own.
+    pub nonpositive_roots: Vec<f64>,
     /// Singles part `x[i,a]` of each eigenvector, scaled so that the whole
     /// vector has unit spin-orbital norm (`2‖x‖² = singles weight`).
     pub singles: Vec<Array2<f64>>,
@@ -1082,6 +1087,7 @@ pub fn adc2_singlets(
     let mut weights = Vec::with_capacity(cfg.n_roots);
     let mut residuals = Vec::with_capacity(cfg.n_roots);
     let mut newton_its = Vec::with_capacity(cfg.n_roots);
+    let mut nonpositive_roots = Vec::new();
     for n in 0..cfg.n_roots {
         let mut omega = start[n];
         let mut converged = None;
@@ -1099,6 +1105,9 @@ pub fn adc2_singlets(
             let slope = -dnorm / x.dot(&x);
             let step = (theta - omega) / (1.0 - slope);
             if (theta - omega).abs() <= cfg.omega_tol {
+                if n == 0 {
+                    nonpositive_roots = sol.nonpositive;
+                }
                 converged = Some((theta, x, slope, sol.residuals[n], it));
                 break;
             }
@@ -1122,8 +1131,10 @@ pub fn adc2_singlets(
         residuals.push(res);
         newton_its.push(its);
     }
+    ferric_core::davidson::warn_nonpositive("ADC(2)", &nonpositive_roots, true);
     Ok(Adc2Result {
         excitation_energies: energies,
+        nonpositive_roots,
         singles,
         singles_weight: weights,
         residuals,
@@ -1140,8 +1151,14 @@ pub fn adc2_certificate(
     reference: &ferric_core::certificate::Certificate,
     aux: &str,
     frozen_core: usize,
+    result: &Adc2Result,
 ) -> ferric_core::certificate::Certificate {
-    ferric_core::certificate::Certificate::for_post_scf("adc2", reference)
+    let mut c = ferric_core::certificate::Certificate::for_post_scf("adc2", reference)
         .with_ri(aux)
-        .with_frozen_core(frozen_core)
+        .with_frozen_core(frozen_core);
+    let roots = &result.nonpositive_roots;
+    if let Some(text) = ferric_core::davidson::nonpositive_text("ADC(2)", roots, true) {
+        c.push_warning(text);
+    }
+    c
 }

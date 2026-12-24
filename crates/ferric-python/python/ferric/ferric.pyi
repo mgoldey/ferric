@@ -3581,6 +3581,13 @@ class Adc2Result:
         """Singlet excitation energies (Hartree), ascending."""
         ...
     @property
+    def nonpositive_roots(self) -> NDArray[np.float64]:
+        """Eigenvalues (Hartree) at or below zero, ascending, of the folded
+        matrix at the lowest root's energy, left out of
+        ``excitation_energies``: a negative one means the reference is not the
+        lowest SCF solution. Unconverged upper bounds."""
+        ...
+    @property
     def residuals(self) -> NDArray[np.float64]: ...
     @property
     def singles_weight(self) -> NDArray[np.float64]:
@@ -4044,6 +4051,15 @@ class BseResult:
     @property
     def omega(self) -> NDArray[np.float64]:
         """Singlet excitation energies (Hartree), ascending."""
+        ...
+
+    @property
+    def nonpositive_roots(self) -> NDArray[np.float64]:
+        """Tamm-Dancoff roots (Hartree) at or below zero, ascending: a negative
+        one means the reference is not the lowest SCF solution. The dense
+        solver's ``omega`` holds them too; the Davidson solver leaves them out,
+        and these are unconverged upper bounds. Empty for the full problem,
+        where a negative squared energy is an error."""
         ...
 
     @property

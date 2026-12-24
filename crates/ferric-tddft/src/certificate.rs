@@ -238,7 +238,8 @@ pub fn tddft_certificate(
         c = c.with_approximation("pcm-response", pcm_label(p));
     }
     c = hartree_kernel_note(c, cfg, result);
-    if let Some(text) = crate::tddft::nonpositive_text(&result.nonpositive_roots) {
+    let roots = &result.nonpositive_roots;
+    if let Some(text) = ferric_core::davidson::nonpositive_text("TDA", roots, true) {
         c.push_warning(text);
     }
     if let Some(why) = outside_envelope(cfg.xc.as_deref(), result.spin, result.omega) {

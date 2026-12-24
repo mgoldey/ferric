@@ -215,6 +215,11 @@ pub fn u_gw_certificate(
 /// term see no solvent, so the result is not a state-specific PCM-GW/BSE and no
 /// BSE+PCM number is compared with another code.
 fn bse_solver_and_solvent(mut c: Certificate, r: &BseResult) -> Certificate {
+    let roots = (r.method.label(), &r.nonpositive_roots);
+    let left_out = r.solver == "davidson";
+    if let Some(text) = ferric_core::davidson::nonpositive_text(roots.0, roots.1, left_out) {
+        c.push_warning(text);
+    }
     if r.solver == "davidson" {
         c = c.with_approximation(
             "eigensolver",
@@ -549,6 +554,7 @@ mod tests {
         let r = BseResult {
             method: crate::bse::BseMethod::Tda,
             omega: vec![],
+            nonpositive_roots: vec![],
             nocc: 1,
             nvir: 1,
             eps_qp: vec![],
@@ -570,8 +576,16 @@ mod tests {
         // still warn.
         let r_ok = BseResult {
             qp_suspect_mos: vec![],
+            ..r.clone()
+        };
+        let below = BseResult {
+            nonpositive_roots: vec![-0.01],
+            qp_suspect_mos: vec![],
             ..r
         };
+        let c = bse_tda_certificate(&rhf(), "a", &rpa(100, 0.0), &below);
+        assert_eq!(c.warnings.len(), 1);
+        assert!(c.warnings[0].contains("1 root(s) at or below zero (lowest -0.010000 Ha)"));
         let bd = bse_tda_certificate(&rhf(), "a", &PdepRpaConfig::default(), &r_ok);
         assert_eq!(bd.warnings.len(), 1);
         assert!(bd.warnings[0].contains("agreement with PySCF is recorded at n_quad = 100"));

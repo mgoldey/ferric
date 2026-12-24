@@ -499,6 +499,9 @@ check it with the SCF stability analysis before using the other roots. The dense
 solver lists every such root; the Davidson solver lists the ones it meets, as
 unconverged upper bounds. OH (²Π) has a root near zero, the rotation between its
 two degenerate components, which can come out on either side.
+BSE-TDA (`BseResult.nonpositive_roots`) and ADC(2)
+(`Adc2Result.nonpositive_roots`) report them the same way; the dense BSE solver,
+which returns every root, keeps them in `omega` as well.
 
 **Open shells.** A molecule with `multiplicity > 1` runs on a UHF (no
 functional) or UKS reference (`examples/nh2-tddft-uks.toml`; Python

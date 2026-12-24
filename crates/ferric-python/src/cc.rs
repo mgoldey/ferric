@@ -835,6 +835,12 @@ impl PyAdc2Result {
     fn excitation_energies<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_slice(py, &self.inner.excitation_energies)
     }
+    /// Eigenvalues at or below zero (Hartree) left out of the energies, at the
+    /// lowest root's ω.
+    #[getter]
+    fn nonpositive_roots<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.inner.nonpositive_roots)
+    }
     /// Davidson residual norm of each root at its converged ω.
     #[getter]
     fn residuals<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
@@ -966,7 +972,7 @@ pub(crate) fn run_adc2(
             Ok((rhf.energy, adc, reference))
         })
         .map_err(PyErr::from)?;
-    let certificate_data = ferric_cc::adc2::adc2_certificate(&reference, &eaux.name, frozen);
+    let certificate_data = ferric_cc::adc2::adc2_certificate(&reference, &eaux.name, frozen, &adc);
     Ok(PyAdc2Result {
         rhf_energy,
         mp2_correlation_energy: adc.mp2_correlation_energy,

@@ -22,6 +22,33 @@ pub const POSITIVE_ROOT: f64 = 1e-10;
 /// root list. The dense path's positive-root cut, mirrored.
 pub const NEGATIVE_OMEGA_SQ: f64 = POSITIVE_ROOT;
 
+/// What the roots a `method` run finds at or below zero mean, for its output
+/// and its certificate; `None` when there are none. `left_out`: the run's
+/// excitation energies do not hold them.
+pub fn nonpositive_text(method: &str, roots: &[f64], left_out: bool) -> Option<String> {
+    let lowest = roots.first()?;
+    let left_out = if left_out {
+        ", left out of the excitation energies"
+    } else {
+        ""
+    };
+    Some(format!(
+        "{method} has {} root(s) at or below zero (lowest {lowest:.6} Ha){left_out}: a negative \
+         one means the reference is not the lowest SCF solution (check it with the SCF stability \
+         analysis)",
+        roots.len()
+    ))
+}
+
+/// Print [`nonpositive_text`] on stderr (rank 0).
+pub fn warn_nonpositive(method: &str, roots: &[f64], left_out: bool) {
+    if let Some(text) = nonpositive_text(method, roots, left_out) {
+        if crate::parallel::ParallelContext::default().is_root() {
+            eprintln!("[ferric] warning: {text}");
+        }
+    }
+}
+
 /// The error for a Casida `Ω² < 0` (`book/src/19-tddft/05-triplets.md#triplets-spin-blocks`).
 pub fn negative_omega_sq_error(w2: f64) -> FerricError {
     FerricError::General(format!(

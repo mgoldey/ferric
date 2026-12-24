@@ -171,7 +171,7 @@ impl BseMethod {
     }
 
     /// The label in diagnostics (`BSE-TDA` / `BSE-full`).
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Tda => "BSE-TDA",
             Self::Full => "BSE-full",
@@ -188,6 +188,11 @@ pub struct BseResult {
     pub method: BseMethod,
     /// Singlet excitation energies Ω_n (Hartree), ascending.
     pub omega: Vec<f64>,
+    /// Tamm–Dancoff roots at or below zero (Hartree), ascending. The dense
+    /// solver's `omega` holds them too; the Davidson solver leaves them out of
+    /// it, and these are unconverged upper bounds. Always empty for the full
+    /// problem, where a negative `Ω²` is an error.
+    pub nonpositive_roots: Vec<f64>,
     /// Number of active occupied orbitals in the BSE window (frozen core excluded).
     pub nocc: usize,
     /// Number of virtual orbitals in the BSE window (all virtuals).
@@ -968,6 +973,7 @@ fn run_bse(
         )?;
         let mu_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
         let omega = out.eigenvalues.to_vec();
+        ferric_core::davidson::warn_nonpositive(method.label(), &out.nonpositive, true);
         let oscillator_strength = tda_oscillator_strengths(
             &out.eigenvalues,
             &out.vectors,
@@ -979,6 +985,7 @@ fn run_bse(
         return Ok(BseResult {
             method,
             omega,
+            nonpositive_roots: out.nonpositive,
             nocc,
             nvir,
             eps_qp: eps_qp_act,
@@ -1163,6 +1170,8 @@ fn run_bse(
         "eigh eigenvalues expected ascending"
     );
     let omega: Vec<f64> = evals.to_vec();
+    let nonpositive_roots = nonpositive_of(&omega);
+    ferric_core::davidson::warn_nonpositive(method.label(), &nonpositive_roots, false);
 
     let mu_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
     let oscillator_strength = tda_oscillator_strengths(
@@ -1177,6 +1186,7 @@ fn run_bse(
     Ok(BseResult {
         method,
         omega,
+        nonpositive_roots,
         nocc,
         nvir,
         eps_qp: eps_qp_act,
@@ -1189,6 +1199,12 @@ fn run_bse(
         pcm_state_specific,
         pcm_full_self_energy,
     })
+}
+
+/// The entries of the ascending `omega` at or below zero.
+fn nonpositive_of(omega: &[f64]) -> Vec<f64> {
+    let cut = ferric_core::davidson::POSITIVE_ROOT;
+    omega.iter().copied().take_while(|&w| w <= cut).collect()
 }
 
 /// The RI factors of the BSE kernel, sliced into the blocks the products
@@ -1850,6 +1866,7 @@ pub fn run_cis_tda(
     let eps_act = eps[space.frozen_core()..space.nmo()].to_vec();
     Ok(BseResult {
         method: BseMethod::Tda,
+        nonpositive_roots: nonpositive_of(&omega),
         omega,
         nocc,
         nvir,
