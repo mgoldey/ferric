@@ -96,10 +96,10 @@ fn with_inv_dielectric(cfg: &PdepRpaConfig) -> PdepRpaConfig {
 /// Default number of frequency points of the W grid for GW, U-GW and BSE, as
 /// the CLI kinds `gw` and `bse-tda` and Python `run_gw`, `run_u_gw` and
 /// `run_bse_*` use it when `n_quad` is unset.
-pub const DEFAULT_N_QUAD: usize = 28;
+pub const DEFAULT_N_QUAD: usize = 48;
 
 /// Scale u₀ (Eₕ) of the default W grid's Gauss–Legendre map.
-pub const DEFAULT_QUAD_U0: f64 = 1.5;
+pub const DEFAULT_QUAD_U0: f64 = 1.0;
 
 /// The default W grid of every GW and BSE run: Gauss–Legendre with
 /// [`DEFAULT_N_QUAD`] points and u₀ = [`DEFAULT_QUAD_U0`].
@@ -110,13 +110,14 @@ pub const DEFAULT_QUAD_U0: f64 = 1.5;
 /// energy integrand and not Σ_c.
 ///
 /// The pair was chosen on G0W0@HF and G0W0@PBE at full rank, every occupied
-/// state and the lowest virtual ones, against at least 120 points: H2O, NH3,
-/// CO, CH2O, C2H4, Ne and LiH at cc-pVDZ, H2O at aug-cc-pVDZ and HCl at
-/// cc-pVTZ. The worst valence state misses by 0.02 meV, the worst core state
-/// (HCl) by 0.08 meV. At 24 points the LiH HOMO misses by 0.2 meV; at
-/// u₀ = 0.5 with 40 points core states miss by up to 1.8 meV and the HOMO by
-/// 4 meV (HCl). `tests/validation_gw_defaults.rs` pins the frontier states
-/// against 100 points at u₀ = 0.5.
+/// state and the lowest virtual ones, against 120 points: H2O, NH3, CO, CH2O,
+/// C2H4, HCl, Ne and LiH at cc-pVDZ, H2O at aug-cc-pVDZ and HCl at cc-pVTZ. The
+/// error is at most 0.0001 meV on valence and 0.002 meV on core states, and
+/// nowhere above that of 40 or 20 points at u₀ = 0.5 except for LiH, where both
+/// are below 1e-6 meV (the table is in `book/src/18-rpa/02-quadratures.md`).
+/// Fewer points at u₀ = 1.5 (28) are worse than 40 at u₀ = 0.5 for LiH, Ne and
+/// NH3. `tests/validation_gw_defaults.rs` pins the frontier states against 100
+/// points at u₀ = 0.5.
 pub fn default_quadrature() -> QuadratureConfig {
     QuadratureConfig {
         scheme: QuadratureScheme::GaussLegendre,

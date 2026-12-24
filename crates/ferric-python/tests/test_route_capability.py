@@ -129,8 +129,9 @@ def test_gw_qp_window_past_the_basis_refused_before_the_scf(system):
 
 def test_gw_full_rank_stack_is_counted(system):
     mol, bs, aux = system
-    # Full rank: n_quad * naux^2 * 8 = 28 * 84^2 * 8 = 1.58 MB of stack.
-    out, events = scf_events(lambda: ferric.run_gw(mol, bs, aux, memory_budget_gb=1e-3))
+    # Full rank: two matrices of the stack, 2 * 84^2 * 8 = 113 kB, beside b_full
+    # (the rest on scratch disk).
+    out, events = scf_events(lambda: ferric.run_gw(mol, bs, aux, memory_budget_gb=2e-4))
     assert isinstance(out, ferric.MemoryBudgetError), out
     assert "inverse-dielectric stack" in str(out)
     assert events == []

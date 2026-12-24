@@ -664,7 +664,7 @@ polarizability keep `"pade"`.
 
 **What it costs.** Measured 2026-12-08: `run_gw` end to end (SCF, PDEP,
 GW) at `n_quad = 40`, $u_0 = 0.5$ and `trunc_thresh = 1e-4` (not the
-defaults, which are 28 points at $u_0 = 1.5$ and full rank), the window
+defaults, which are 48 points at $u_0 = 1$ and full rank), the window
 HOMO−2 … LUMO+2, cc-pVDZ / cc-pvdz-ri, one process per run, two runs each,
 `OPENBLAS_NUM_THREADS=1`, the rayon pool at its default, under a timing
 lease. Peak RSS is the process's `ru_maxrss`.

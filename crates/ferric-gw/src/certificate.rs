@@ -8,7 +8,7 @@
 //! at other settings carries a warning naming its own. The `gw` row also
 //! grades the measured error of the GW defaults against those settings, so a
 //! `gw` run warns only outside that calibrated envelope: `trunc_thresh ≤ 1e-4`
-//! on Gauss–Legendre with u₀ = 1.5 and `n_quad ≥ DEFAULT_N_QUAD`, or u₀ = 0.5
+//! on Gauss–Legendre with u₀ = 1 and `n_quad ≥ DEFAULT_N_QUAD`, or u₀ = 0.5
 //! and `n_quad ≥ 40`. The build
 //! stamp comes from the reference certificate.
 
@@ -452,7 +452,7 @@ mod tests {
         assert_eq!(c.grade, Grade::ProvenNarrow);
         assert_eq!(names(&c), ["ri", "frequency-quadrature", "gw-method"]);
         assert_eq!(
-            c.approximations[1].detail, "gausslegendre, 28 points",
+            c.approximations[1].detail, "gausslegendre, 48 points",
             "the library default reads as the grid that runs"
         );
         assert_eq!(c.approximations[2].detail, "G0W0");

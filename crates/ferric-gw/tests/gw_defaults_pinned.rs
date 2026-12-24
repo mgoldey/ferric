@@ -13,7 +13,7 @@ use ferric_rpa::config::{PdepRpaConfig, QuadratureConfig, QuadratureScheme};
 fn gw_defaults_are_the_calibrated_values() {
     let q = default_quadrature();
     assert_eq!(q.scheme, QuadratureScheme::GaussLegendre);
-    assert_eq!((q.n_points, q.u0), (28, 1.5));
+    assert_eq!((q.n_points, q.u0), (48, 1.0));
     let p = PdepRpaConfig::default();
     assert_eq!(p.trunc_thresh, 0.0);
     // The RPA default becomes the GW default; every other grid keeps its keys.
@@ -25,7 +25,7 @@ fn gw_defaults_are_the_calibrated_values() {
     assert_eq!((nine.n_points, nine.u0), (9, 0.5));
     let named = QuadratureConfig::default();
     assert_eq!(self_energy_quadrature(&named), named);
-    // (28, 1.5) is a pair: n_quad alone keeps u0 = 0.5. The elliptic rule is
+    // (48, 1.0) is a pair: n_quad alone keeps u0 = 0.5. The elliptic rule is
     // refused.
     assert_eq!(quadrature_from_keys(None, None, None), Ok(q.clone()));
     let keyed = quadrature_from_keys(Some("gl"), Some(100), None).unwrap();

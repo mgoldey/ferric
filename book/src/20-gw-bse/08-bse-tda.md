@@ -298,8 +298,8 @@ isolation test for the kernel layout.
 correction, dense. HF starting point only: `run_bse_tda` takes an RHF
 reference and the Python call has no `xc`. The quasiparticle energies come
 from the internal G0W0, whose agreement with PySCF is recorded at `n_quad = 100`,
-$u_0 = 0.5$ and `trunc_thresh = 0`; the defaults are those of `gw` (28 points at
-$u_0 = 1.5$, full rank). The grade is Smoke: the lowest
+$u_0 = 0.5$ and `trunc_thresh = 0`; the defaults are those of `gw` (48 points at
+$u_0 = 1$, full rank). The grade is Smoke: the lowest
 five singlets match an independent numpy BSE-TDA given the same QP energies.
 The physics has one committed benchmark: BSE-TDA[G0W0@HF] / aug-cc-pVDZ on
 a ten-molecule Thiel-set subset against the QUEST best estimates

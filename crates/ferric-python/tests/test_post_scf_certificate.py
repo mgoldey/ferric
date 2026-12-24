@@ -74,13 +74,13 @@ def test_pdep_gw_bse_certificates():
     g = ferric.run_gw(mol, bs, aux).certificate
     assert g["capability"] == "gw"
     assert g["grade"] == "proven_narrow"
-    # The GW defaults (28 points, u0 = 1.5, full rank) are inside the
+    # The GW defaults (48 points, u0 = 1, full rank) are inside the
     # calibrated envelope: no settings caveat.
     assert not any("n_quad" in w for w in g["warnings"]), g
     quad = [
         a["detail"] for a in g["approximations"] if a["name"] == "frequency-quadrature"
     ]
-    assert quad == ["gausslegendre, 28 points"], quad
+    assert quad == ["gausslegendre, 48 points"], quad
     b = ferric.run_bse_tda(mol, bs, aux).certificate
     assert b["capability"] == "bse-tda"
     assert b["grade"] == "smoke"

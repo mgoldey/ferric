@@ -316,7 +316,7 @@ pub const QUAD_ERROR_WARN: f64 = 1e-6;
 /// | What is integrated | Scheme | `n_points` | `u0` |
 /// |---|---|---|---|
 /// | every RPA correlation energy and gradient ([`QuadratureConfig::elliptic_default`], [`PdepRpaConfig`]'s default) | `Elliptic` | 20 | not read |
-/// | the GW self-energy (`ferric_gw::default_quadrature`; `gw`, `bse-tda`) | `GaussLegendre` | 28 | 1.5 |
+/// | the GW self-energy (`ferric_gw::default_quadrature`; `gw`, `bse-tda`) | `GaussLegendre` | 48 | 1 |
 /// | α(iω) and C6 grids, shared between molecules ([`QuadratureConfig::range_free`]) | `GaussLegendre` | 20 | 0.5 |
 ///
 /// The CLI and Python lower their `quadrature`, `n_quad` and `u0` keys with

@@ -3903,7 +3903,7 @@ class GwResult:
     @property
     def certificate(self) -> dict[str, Any]:
         """Validation certificate (schema of ``RhfResult.certificate``):
-        ``capability`` (``"gw"``; a run off ``u0 = 1.5`` with 28 points or ``u0 = 0.5`` with 40 warns), its grade capped by the reference SCF's,
+        ``capability`` (``"gw"``; a run off ``u0 = 1`` with 48 points or ``u0 = 0.5`` with 40 warns), its grade capped by the reference SCF's,
         the method's settings in ``approximations`` and the reference's as
         ``"scf <name>"``, and ``warnings``."""
         ...
@@ -9059,7 +9059,7 @@ def run_gw(
     the fresh run's. A KS reference the level-shift ladder converged beyond
     its first rung is not saved (a warning says so).
 
-    Defaults: 28 Gauss-Legendre points with u0 = 1.5 for W, trunc_thresh = 0
+    Defaults: 48 Gauss-Legendre points with u0 = 1 for W, trunc_thresh = 0
     (full rank), ev_conv_thresh = 1e-4 Ha. The two
     are a pair: n_quad without u0 runs at u0 = 0.5.
     quadrature="elliptic", the rule of the RPA energies, raises ValueError: its
@@ -9139,7 +9139,7 @@ def run_u_gw(
     """Open-shell U-G0W0/U-COHSEX/U-evGW0/U-evGW on a UHF/ROHF (UKS/ROKS with
     ``xc``) reference.
 
-    Same defaults as run_gw (28 Gauss-Legendre points, u0 = 1.5, trunc_thresh = 0).
+    Same defaults as run_gw (48 Gauss-Legendre points, u0 = 1, trunc_thresh = 0).
     ``scf_mom_after_iter`` is run_uhf's mom_after_iter for the reference SCF
     (default 0: aufbau occupations).
 

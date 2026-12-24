@@ -309,7 +309,7 @@ section @sec:continuation-and-qp-equation-numerical-anchors.
 **Known limits (2026-11-19).** The grade is Proven (narrow). Narrow means:
 states far from $\epsilon_F$ with split spectral weight are limited by the
 analytic continuation (section @sec:continuation-and-qp-equation). The
-defaults (28 points at $u_0 = 1.5$, full rank) are held within 1 meV of the
+defaults (48 points at $u_0 = 1$, full rank) are held within 1 meV of the
 matched settings for HOMO and LUMO. A $W$ grid that is not a scaled
 Gauss–Legendre rule keeps the plain sum and its near-$\epsilon_F$ error.
 

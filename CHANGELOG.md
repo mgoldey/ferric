@@ -33,8 +33,9 @@ the files only.
   copied, and the inverse dielectric matrices go to scratch disk, one frequency
   at a time, when they do not fit. The result has the same bits on either tier.
   The matrix-free BSE solver keeps one set of factors instead of two.
-- **GW and BSE share one default grid**: Gauss-Legendre with 28 points at
-  `u0 = 1.5`. GW used 40 and `bse-tda` 20 points at `u0 = 0.5`. `n_quad` without
+- **GW and BSE share one default grid**: Gauss-Legendre with 48 points at
+  `u0 = 1`. GW used 40 and `bse-tda` 20 points at `u0 = 0.5`, which missed core
+  states by up to 0.04 meV and by several eV, respectively. `n_quad` without
   `u0` still runs at `u0 = 0.5`.
 - **`chi0_sparsity = "auto"` no longer screens.** It switched to the
   Boys-screened χ₀ at 30 atoms, so the approximation depended on the size of the

@@ -267,7 +267,7 @@ in the memory budget it is kept on scratch disk and read one frequency at a time
 **Known limits (2026-11-15).** Every external comparison in the validation
 tables runs at `trunc_thresh = 0`, where the PDEP basis is the full RI
 dielectric eigenbasis and $W$ is the ordinary RI $W$. Truncated GW is not
-validated. The defaults are full rank too, with 28 points at $u_0 = 1.5$
+validated. The defaults are full rank too, with 48 points at $u_0 = 1$
 (section @sec:quadratures-defaults); there the HOMO
 and LUMO are held within 1 meV of the matched settings
 (`g0w0_pbe_{h2o,nh3,ch2o}_defaults_within_bar`, `hf_starts_h2o_defaults_within_bar`

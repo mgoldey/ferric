@@ -493,13 +493,13 @@ fn keys() -> Vec<Key> {
         key!("rpa", "auxbasis", "RI auxiliary basis", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s(DEFAULT_CORRELATION_AUX) }),
         key!("rpa", "frozen_core", "as [mp2] frozen_core", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("0") }),
         key!("rpa", "n_quad", "frequency quadrature points", |c| {
-            if c.is(&["gw", "bse-tda"]) { n("28") } else { n("20") }
+            if c.is(&["gw", "bse-tda"]) { n("48") } else { n("20") }
         }),
         key!("rpa", "quadrature", "elliptic (RPA energies and gradients) | gauss-legendre | minimax | chebyshev-tan", |c| {
             s(if c.is(&["gw", "bse-tda"]) { "gauss-legendre" } else { "elliptic" })
         }),
         key!("rpa", "u0", "scale of the gauss-legendre and chebyshev-tan maps (Hartree)", |c| {
-            if c.is(&["gw", "bse-tda"]) { n("1.5") } else { Off("read by gauss-legendre and chebyshev-tan only") }
+            if c.is(&["gw", "bse-tda"]) { n("1.0") } else { Off("read by gauss-legendre and chebyshev-tan only") }
         }),
         key!("rpa", "trunc_thresh", "PDEP truncation; 0 = full rank", |_| n("0.0")),
         key!("rpa", "gradient", "fd | analytic", |_| Off("pdep-rpa with task = \"optimize\" or \"frequencies\" only")),

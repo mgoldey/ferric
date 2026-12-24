@@ -54,8 +54,8 @@ derivation is in the
 Python `ferric.elliptic_quadrature(n_quad, emin, emax)` returns the nodes,
 weights and bound.
 
-GW and BSE need another grid for the self-energy: Gauss–Legendre with 28 points
-at `u0 = 1.5`. Polarizabilities at imaginary frequency and C6 use 20 points at
+GW and BSE need another grid for the self-energy: Gauss–Legendre with 48 points
+at `u0 = 1`. Polarizabilities at imaginary frequency and C6 use 20 points at
 `u0 = 0.5`, the same for every molecule, because pairs of molecules are combined.
 
 ### Response modes as real-space densities
@@ -373,12 +373,12 @@ integration) whenever the frequency grid is the scaled Gauss–Legendre rule;
 other grids fall back to the plain sum. The plain sum cannot resolve the
 kernel for states away from the frontier or close to the per-spin Fermi
 level (the OH β HOMO and LUMO sit 0.015 Ha away); PySCF `gw_ac`/`ugw_ac`
-carry that error. The defaults are Gauss–Legendre `n_quad = 28` at `u0 = 1.5`,
+carry that error. The defaults are Gauss–Legendre `n_quad = 48` at `u0 = 1`,
 full rank (`trunc_thresh = 0`) and, for evGW₀/evGW, `ev_conv_thresh = 1e-4` Ha.
 `n_quad` without `u0` runs at `u0 = 0.5`. At the defaults the HOMO and LUMO are
 held within 1 meV of the matched settings. On G0W0@HF and G0W0@PBE for eight
-small molecules the grid misses valence states by at most 0.02 meV and core
-states by at most 0.08 meV, against 120 points or more. Σc is taken to the real axis by contour
+small molecules the grid misses valence states by at most 0.0001 meV and core
+states by at most 0.002 meV, against 120 points. Σc is taken to the real axis by contour
 deformation with the real-frequency W (`[gw] qp_continuation = "contour"`,
 Python `qp_continuation=`, the default for every reference), which is within
 3e-9 Ha of the exact real-axis roots on every validation set, HF and KS,

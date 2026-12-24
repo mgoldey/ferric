@@ -267,7 +267,7 @@ bound is an estimate.
 | What is integrated | Scheme | $n$ | $u_0$ |
 |---|---|---|---|
 | every RPA correlation energy and gradient: `pdep-rpa`, `rs-mp2-rpa`, `drpa` | elliptic | 20 | not read |
-| the GW self-energy: `gw`, `bse-tda` | Gauss–Legendre | 28 | 1.5 |
+| the GW self-energy: `gw`, `bse-tda` | Gauss–Legendre | 48 | 1 |
 | $\alpha(iu)$ and $C_6$ | Gauss–Legendre | 20 | 0.5 |
 
 The defaults are the same from the CLI, Python and the Rust library, and for
@@ -312,13 +312,39 @@ and that motion is left out: section @sec:rpa-gradient-options-scope.
 **Why GW has its own grid.** $\Sigma^c$ integrates its kernel exactly against
 $W$ interpolated on mapped Gauss–Legendre nodes (section
 @sec:correlation-self-energy), and the bound (@eq:rpa-quad-elliptic) covers
-the energy integrand, not $\Sigma^c$. The default is 28 points at $u_0 = 1.5$:
-the larger scale puts nodes where the core states need them. Against 120 or
-more points, on G0W0@HF and G0W0@PBE for eight small molecules, the worst
-valence state misses by 0.02 meV and the worst core state by 0.08 meV. At
-$u_0 = 0.5$, 40 points miss core states by up to 1.8 meV and the HCl HOMO by
-4 meV. The two values are a pair: `n_quad` without `u0` runs at $u_0 = 0.5$.
-Naming `"elliptic"` for `gw` or `bse-tda` is an error.
+the energy integrand, not $\Sigma^c$. The default is 48 points at $u_0 = 1$.
+The table gives its error in the G0W0 quasiparticle energies beside that of the
+grids used before, 40 points for `gw` and 20 for `bse-tda`, both at $u_0 = 0.5$.
+Every run is full rank and is compared with 120 points at $u_0 = 1.5$. Each entry
+is the largest error in meV over the core states / over the valence and lowest
+virtual states; 0 stands for less than $5\times10^{-6}$ meV.
+
+| System, starting point | 40 at 0.5 (old `gw`) | 20 at 0.5 (old `bse-tda`) | 48 at 1 (default) |
+|---|---|---|---|
+| H2O / cc-pVDZ, PBE | 0.0086 / 0.0003 | 0.649 / 0.052 | 0.00005 / 0 |
+| NH3 / cc-pVDZ, PBE | 0.0017 / 0.0001 | 0.383 / 0.019 | 0.00001 / 0 |
+| CO / cc-pVDZ, PBE | 0.0062 / 0.0005 | 0.457 / 0.097 | 0.00004 / 0 |
+| LiH / cc-pVDZ, PBE | 0 / 0 | 0.0005 / 0.0043 | 0 / 0 |
+| Ne / cc-pVDZ, PBE | 0.0280 / 0.0010 | 0.565 / 0.560 | 0.0010 / 0.00003 |
+| C2H4 / cc-pVDZ, PBE | 0.0003 / 0.0003 | 1232 / 0.057 | 0 / 0 |
+| HCl / cc-pVDZ, PBE | 0.0432 / 0.0011 | 2.11 / 0.129 | 0.0014 / 0.00001 |
+| CH2O / cc-pVDZ, PBE | 0.0033 / 0.0002 | 1876 / 3315 | 0.00002 / 0 |
+| H2O / aug-cc-pVDZ, PBE | 0.0036 / 0.0001 | 0.256 / 0.018 | 0.00002 / 0 |
+| HCl / cc-pVTZ, PBE | 0.0409 / 0.0007 | 24500 / 1780 | 0.0002 / 0.00001 |
+| H2O / cc-pVDZ, HF | 0.0015 / 0.0005 | 0.127 / 0.019 | 0.00001 / 0 |
+| NH3 / cc-pVDZ, HF | 0.00005 / 0.00002 | 0.065 / 0.040 | 0 / 0 |
+| CO / cc-pVDZ, HF | 0.0015 / 0.0004 | 0.120 / 0.023 | 0.00001 / 0 |
+| LiH / cc-pVDZ, HF | 0 / 0 | 0.00002 / 0.00001 | 0 / 0 |
+| Ne / cc-pVDZ, HF | 0.0008 / 0.0009 | 0.020 / 0.890 | 0.0001 / 0.0001 |
+| C2H4 / cc-pVDZ, HF | 0.0002 / 0.0002 | 0.020 / 0.021 | 0 / 0 |
+| HCl / cc-pVDZ, HF | 0.0156 / 0.0029 | 0.026 / 0.006 | 0.00004 / 0.00001 |
+| CH2O / cc-pVDZ, HF | 0.0015 / 0.0002 | 0.118 / 0.021 | 0.00001 / 0 |
+
+The default is never worse than either, with one exception at the level of
+rounding: LiH from PBE, $4\times10^{-7}$ against $1\times10^{-8}$ meV at 40 points.
+The errors of electronvolts at 20 points are quasiparticle roots the coarse
+grid places elsewhere. The two values are a pair: `n_quad` without `u0` runs at
+$u_0 = 0.5$. Naming `"elliptic"` for `gw` or `bse-tda` is an error.
 
 **$\alpha(iu)$ and $C_6$.** A pair coefficient multiplies the polarizabilities
 of two molecules at the same nodes, so their grid cannot depend on the

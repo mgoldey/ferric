@@ -3,7 +3,7 @@
 //! `validation_gw.rs` proves ferric's GW against PySCF `gw_ac`/`ugw_ac` at
 //! matched settings (`n_quad = 100`, `trunc_thresh = 0`, evGW to 1e-7 Ha).
 //! The CLI and Python defaults use fewer frequencies: Gauss–Legendre
-//! `ferric_gw::default_quadrature` (28 points, u₀ = 1.5), full rank,
+//! `ferric_gw::default_quadrature` (48 points, u₀ = 1), full rank,
 //! `ev_conv_thresh = 1e-4`, `max_ev_iter = 20`. This file pins the difference
 //! between the two, ferric against ferric on the same SCF:
 //!
@@ -19,12 +19,11 @@
 //! # Why these defaults
 //!
 //! With the Σc kernel integrated exactly (`sigma::sigma_c_at_z_product`) the
-//! frequency error left is W's interpolation. Against at least 120 points at
-//! full rank, G0W0@HF and @PBE of H2O, NH3, CO, CH2O, C2H4, HCl, Ne and LiH at
-//! cc-pVDZ and H2O at aug-cc-pVDZ, the default grid misses by at most 0.02 meV
-//! over every occupied state and the lowest virtual ones; 40 points at u₀ = 0.5
-//! with `trunc_thresh = 1e-4` missed by up to 4 meV (HCl HOMO) and 1.8 meV
-//! (CO 1s). What remains at the defaults is `ev_conv_thresh` (0.11 meV).
+//! frequency error left is W's interpolation. `book/src/18-rpa/02-quadratures.md`
+//! tabulates it for the default grid and the earlier ones (40 and 20 points at
+//! u₀ = 0.5) on G0W0@HF and @PBE. The default misses by at most 0.0001 meV over
+//! the valence and lowest virtual states and 0.002 meV on core states. What
+//! remains at the defaults is `ev_conv_thresh` (0.11 meV).
 //!
 //! # Earlier calibration (2026-11-06, plain Σc quadrature, u₀ = 0.5)
 //!

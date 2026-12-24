@@ -132,7 +132,7 @@ fn gw_and_bse_memory_and_window() {
     // rest on scratch disk) are counted beside b_full.
     refused_before_scf(
         "gw_full_rank",
-        &format!("{gw}trunc_thresh = 0.0\n[memory]\nbudget_gb = 0.0001\n"),
+        &format!("{gw}trunc_thresh = 0.0\n[memory]\nbudget_gb = 0.0002\n"),
         &[
             "run_gw: refused before the reference SCF",
             "inverse-dielectric stack",

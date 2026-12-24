@@ -3152,7 +3152,7 @@ pub struct RpaCfg {
     /// Number of imaginary-frequency quadrature points.
     ///
     /// Unset: `ferric_rpa::config::DEFAULT_RPA_QUAD_POINTS` (20) for every RPA
-    /// correlation energy and gradient, `ferric_gw::DEFAULT_N_QUAD` (28) for
+    /// correlation energy and gradient, `ferric_gw::DEFAULT_N_QUAD` (48) for
     /// `gw` and `bse-tda`.
     pub n_quad: Option<usize>,
     /// Imaginary-frequency quadrature scheme. One of:
