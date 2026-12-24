@@ -385,6 +385,12 @@ end of a water optimization the analytic gradient matches the fitted
 energy's finite difference to the stencil's h² error (3.1e-7 at h = 1e-3,
 7.7e-8 at h = 5e-4) while missing the four-centre energy's by 2.0e-5.
 
+A memory budget the orbital optimization does not fit is refused before the SCF,
+for closed and open shells; the least one admitted runs, with the AO integrals
+streamed and, in an open shell, the SCF's in-core ERI store replaced by direct J/K
+where it is in the way (printed and recorded). Only a store named with
+`[scf] eri = "incore"` stays, and can still end the run after the SCF.
+
 **MP3** (`mp3`, `examples/water-mp3.toml`, `run_mp3`): spin-orbital
 third-order Møller–Plesset through the `einsum!` framework. Proven.
 An open-shell molecule (`multiplicity > 1`, energy only) runs the spin-blocked

@@ -265,6 +265,8 @@ pub struct IncoreEri {
     /// rotated shells, and every J/K is `T X'[Tᵀ D T] Tᵀ`. `None`: the
     /// basis's own shells.
     rot: Option<Arc<crate::direct_jk::gc_rotation::RotatedJk>>,
+    /// Asked for by name (`eri = "incore"`), so [`make_room`] leaves it.
+    named: bool,
 }
 
 impl std::fmt::Debug for IncoreEri {
@@ -461,6 +463,7 @@ impl IncoreEri {
             _charge: charge,
             k_width,
             rot,
+            named: false,
         })
     }
 
@@ -523,6 +526,7 @@ impl IncoreEri {
             _charge: Reservation::inert("in-core ERI abs copy"),
             k_width: self.k_width,
             rot: None,
+            named: self.named,
         })
     }
 
@@ -906,6 +910,30 @@ pub fn release_store(bounds: &SchwarzBounds) {
     bounds.incore.set(None);
 }
 
+/// Free what J/K builds on `bounds` can do without until the memory pool has
+/// `bytes` free, for a stage after the SCF that charges them and goes on
+/// building J/K: first the cached kernel data, which the next build makes again
+/// where it fits, then a store `eri = "auto"` chose. Without the store later
+/// builds are integral-direct, which is recorded
+/// ([`ferric_core::memory::choices::record_short`]). A store asked for by name
+/// stays. Without a pool, or with the bytes free, nothing happens.
+pub fn make_room(bounds: &SchwarzBounds, bytes: usize) {
+    use ferric_core::memory::{choices, pool, resolve_numeric_budget};
+    let short = || pool::global_available_bytes().is_some_and(|free| free < bytes);
+    if short() {
+        bounds.gc.drop_kernel_data();
+    }
+    if short() && bounds.incore.get().is_some_and(|s| !s.named) {
+        release_store(bounds);
+        choices::record_short(
+            "eri-after-scf",
+            "integral-direct J/K",
+            resolve_numeric_budget(None),
+            "the integrals of the in-core ERI store",
+        );
+    }
+}
+
 /// The store `bounds` carries for `prep`: `Ok(None)` when it carries none,
 /// an error when it carries one built for another geometry, basis or
 /// operator (a stale store must never answer).
@@ -1128,9 +1156,9 @@ pub fn attach_for_scf(
         return clear();
     }
     let charge = plan.commit()?;
-    let store = Arc::new(IncoreEri::build_in(
-        ctx, prep, rot, bounds.op, &plan, charge,
-    )?);
+    let mut store = IncoreEri::build_in(ctx, prep, rot, bounds.op, &plan, charge)?;
+    store.named = mode == EriMode::Incore;
+    let store = Arc::new(store);
     bounds.incore.set(Some(store.clone()));
     let route_rotated = store.rotated();
     let route = record(&store, true);

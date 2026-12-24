@@ -924,18 +924,6 @@ pub fn compute_u_mp2_amplitudes(
         false,
     )?;
 
-    // Taken AFTER the two builds, for the reason spelled out in `u_ri_mp2`:
-    // a b_ov reservation held ACROSS `compute_rpa_intermediates_spin` is
-    // outstanding when `ThreeIndexSource` asks for its AO tensor, and the pool
-    // then refuses THAT allocation with this charge as the incumbent. The two
-    // are not actually co-resident -- the source drops before b_ov is
-    // returned -- so charging after is both correct and free of the false
-    // overlap. SOFT, per `u_ri_mp2`'s note.
-    let b_ov_charge = crate::rimp2::charge_mo_side_soft(
-        "U-MP2 amplitudes b_ov (alpha + beta)",
-        b_ov_bytes(no_a, nv_a).saturating_add(b_ov_bytes(no_b, nv_b)),
-    );
-
     // Stage-seam RSS safety net: both spin intermediates resident, amplitudes
     // not yet built. Observational only, never an error.
     ferric_core::memory::warn_if_rss_over(
@@ -960,6 +948,13 @@ pub fn compute_u_mp2_amplitudes(
             .saturating_add(t_bytes(no_b, no_b, nv_b, nv_b))
             .saturating_add(t_bytes(no_a, no_b, nv_a, nv_b)),
     )?;
+    // Soft, after the two builds for the reason spelled out in `u_ri_mp2` (their
+    // AO source is gone by now), and after the hard charge, which it must not
+    // refuse.
+    let b_ov_charge = crate::rimp2::charge_mo_side_soft(
+        "U-MP2 amplitudes b_ov (alpha + beta)",
+        b_ov_bytes(no_a, nv_a).saturating_add(b_ov_bytes(no_b, nv_b)),
+    );
 
     let (t_aa, e_aa) = build_same_spin_amplitudes(&inter_a, &eps_a_vec, width);
     let (t_bb, e_bb) = build_same_spin_amplitudes(&inter_b, &eps_b_vec, width);

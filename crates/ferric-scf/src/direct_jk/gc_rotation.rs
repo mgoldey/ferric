@@ -543,6 +543,16 @@ impl std::fmt::Debug for GcSlot {
 }
 
 impl GcSlot {
+    /// Drop the cached kernel data of every level and return its pool charge;
+    /// the next build makes it again where it fits
+    /// ([`RotatedJk::kernel_basis`]).
+    pub(crate) fn drop_kernel_data(&self) {
+        let levels = self.0.levels.lock().unwrap_or_else(|e| e.into_inner());
+        for rot in levels.iter().flatten().filter_map(|(_, r)| r.as_ref()) {
+            *rot.kernel.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
     /// A slot for the same geometry with nothing recorded and nothing
     /// cached: builds on bounds carrying it run unrotated
     /// ([`SchwarzBounds::for_guess`]).
