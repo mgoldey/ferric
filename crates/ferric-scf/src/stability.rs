@@ -1252,7 +1252,7 @@ pub enum StabilitySkip {
     /// CPKS through `XcFunctional.response`) but is not wired into the
     /// stability Hessian: `ferric_dft::fxc` has no VV10 term, so
     /// `rohf::FxcKernelStore` would silently omit it.
-    /// `zvector_ks` and `ferric_dft::lr_kernel::resolve_singlet_response_xc`
+    /// `zvector_ks` and `ferric_dft::lr_kernel::resolve_response_xc`
     /// refuse VV10 functionals for the same reason.
     ///
     /// Before #314 this case was unreachable: every VV10 functional ferric
@@ -1370,7 +1370,7 @@ pub fn ks_reference_is_analysable(xc: Option<&str>, omega: f64) -> Result<(), St
     // VV10 nonlocal correlation has NO response kernel anywhere in this
     // workspace: `ferric_dft::fxc` does not mention it, so
     // `rohf::FxcKernelStore` silently omits it, and `zvector_ks` and
-    // `lr_kernel::resolve_singlet_response_xc` both refuse VV10 functionals for
+    // `lr_kernel::resolve_response_xc` both refuse VV10 functionals for
     // exactly this reason. Analysing one here would report a λ_min for the
     // semilocal-plus-exchange Hessian of a functional whose energy also has a
     // nonlocal term — a wrong-operator verdict of precisely the kind this

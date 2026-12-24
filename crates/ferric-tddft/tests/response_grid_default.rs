@@ -1,12 +1,10 @@
 //! With no grid set, the f_xc kernel runs on the grid the reference SCF ran
-//! on: the functional's default, or the grid the SCF was given. Both TDA
-//! drivers (`run_tddft`, `ferric_gw::tddft::run_tda_dft`) are held to it.
+//! on: the functional's default, or the grid the SCF was given.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_dft::grid::AtomicGridConfig;
-use ferric_gw::tddft::{run_tda_dft, TdaDftConfig};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
@@ -54,17 +52,5 @@ fn an_unset_kernel_grid_is_the_reference_scfs() {
         let e = &unset.excitation_energies;
         assert_eq!(e, &roots(Some(want.clone())).excitation_energies, "{xc}");
         assert_ne!(e, &roots(Some(other.clone())).excitation_energies, "{xc}");
-
-        let library = |grid: Option<AtomicGridConfig>| {
-            let cfg = TdaDftConfig {
-                grid,
-                ..Default::default()
-            };
-            let r = run_tda_dft(&mol, &obs, &aux, op, &scf, Some(xc), &cfg).unwrap();
-            r.omega
-        };
-        let omega = library(None);
-        assert_eq!(omega, library(Some(want)), "{xc}");
-        assert_ne!(omega, library(Some(other)), "{xc}");
     }
 }

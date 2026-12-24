@@ -448,7 +448,7 @@ fn erfc_plus_erf_response_reproduces_the_coulomb_response() {
 /// silently incomplete λ_min: the exchange response is now right, but the VV10
 /// nonlocal correlation response does not exist anywhere in the workspace
 /// (`ferric_dft::fxc` has no VV10 term, and `zvector_ks` /
-/// `lr_kernel::resolve_singlet_response_xc` both refuse VV10 functionals for
+/// `lr_kernel::resolve_response_xc` both refuse VV10 functionals for
 /// exactly this reason).
 #[test]
 fn wb97xv_is_still_refused_but_for_the_vv10_reason() {

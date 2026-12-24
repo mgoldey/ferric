@@ -23,7 +23,7 @@ rayon = { workspace = true }
 [dev-dependencies]
 ferric-testkit = { path = "../ferric-testkit" }
 serde_json = { workspace = true }
-# validation_tddft.rs anchors run_tddft against the PySCF-validated library
-# TDA path (ferric_gw::tddft::run_tda_dft). Dev-only: ferric-gw does not depend
+# cis_anchor.rs holds the TDA of an HF reference to ferric-gw's own CIS
+# (bse::run_cis_tda). Dev-only: ferric-gw does not depend
 # on ferric-tddft, so there is no cycle.
 ferric-gw = { path = "../ferric-gw" }

@@ -59,10 +59,6 @@ The three arms:
   Coulomb operator. One fraction, $c_{\rm sr}$, remains.
 - **Anything else** has one global fraction, zero for a pure functional.
 
-A second entry point, `ferric-dft/src/lr_kernel.rs::resolve_singlet_response_xc`,
-also refuses $\omega \ne 0$. It serves drivers that build only
-full-Coulomb exchange, not `run_tddft`.
-
 | Reference | Exchange | Kernel | Status |
 |---|---|---|---|
 | HF (no functional) | $c = 1$ | none | CIS or TDHF; a `c_hf` other than 1 is refused |
@@ -126,10 +122,10 @@ without rescaling.
 > | Proof | `scripts/tddft_response_sympy.py`, claim A2 |
 > | Negative control | without the factor 2, $\partial^2 e(\rho/2,\rho/2)/\partial\rho^2 \ne f_{\alpha\alpha}+f_{\alpha\beta}$; the runner's mutation drops the 2 and A2 fails |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-dft/src/lr_kernel.rs::{fxc_ov_block,singlet_fxc_ov_block}` |
+> | Code | `ferric-dft/src/lr_kernel.rs::fxc_ov_block` |
 > | Code test | `check_case` in `crates/ferric-tddft/tests/validation_tddft.rs` (`water_631g_lda`, `water_631g_pbe`, `water_631g_b3lyp`, `water_631g_r2scan` against PySCF) |
 >
-> <!-- verified: id=td.kernel.singlet-normalization; script=scripts/tddft_response_sympy.py; claim=A2; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-dft/src/lr_kernel.rs::singlet_fxc_ov_block; rust_test=ferric-tddft/tests/validation_tddft.rs::check_case; registry=tddft -->
+> <!-- verified: id=td.kernel.singlet-normalization; script=scripts/tddft_response_sympy.py; claim=A2; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-dft/src/lr_kernel.rs::fxc_ov_block; rust_test=ferric-tddft/tests/validation_tddft.rs::check_case; registry=tddft -->
 
 `ferric-tddft/src/tddft.rs::add_fxc_block` checks the block before adding
 it. Its relative asymmetry must stay below `FXC_BLOCK_ASYMMETRY_TOL`

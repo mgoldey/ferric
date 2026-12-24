@@ -46,9 +46,6 @@ pub mod pade;
 pub mod qp;
 /// Closed-shell GW self-energy: Sigma_c, QP solver, G0W0/evGW0/evGW dispatch.
 pub mod sigma;
-/// Closed-shell singlet TDA-DFT excitation energies on an RKS reference (a
-/// validated spike; TDHF/RPAx polarizability is in [`bse`]).
-pub mod tddft;
 /// `FERRIC_TIMING` stage timers of the GW drivers.
 mod timing;
 /// Spin-unrestricted COHSEX.
