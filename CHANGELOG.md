@@ -39,7 +39,8 @@ the files only.
   and benzene get better: 49.1 to 42.5 for 45.3, and 1994 to 1748 for 1765. A
   hybrid takes the atom of its semi-local parent (PBE for PBE0 and HSE06, BLYP for
   B3LYP); Hartree-Fock and hybrids without a parent take the LDA atom. The output
-  names the atom's functional. Hirshfeld charges and the RPA polarizability partition keep the
+  names the atom's functional (Python: `free_atom_functional` of `DftResult` and
+  `PdepRpaResult`). Hirshfeld charges and the RPA polarizability partition keep the
   spin-polarised atoms. In aug-cc-pVDZ (PySCF prototype; the old column already
   has the converged volumes of the next entry):
 

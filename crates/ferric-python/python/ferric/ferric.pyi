@@ -3439,6 +3439,13 @@ class DftResult:
         ...
 
     @property
+    def free_atom_functional(self) -> str | None:
+        """MBD@rsSCS only: functional of the free atoms behind `volume_ratios`:
+        the run's own if semi-local, its semi-local parent for PBE0, HSE06 and
+        B3LYP, LDA for other hybrids. None otherwise."""
+        ...
+
+    @property
     def df_guess(self) -> dict[str, float | int | str | bool | None] | None:
         """The DF-guess pre-stage (``df_guess=``), as ``RhfResult.df_guess``;
         ``iterations`` counts the exact stage only."""
@@ -3919,6 +3926,12 @@ class PdepRpaResult:
     @property
     def c6_source(self) -> str | None:
         """alpha(i omega) source behind the per-atom C6 arrays: "ts", "pdep" or "mbd"."""
+        ...
+
+    @property
+    def free_atom_functional(self) -> str | None:
+        """Functional of the free atoms behind the "ts" / "mbd" volume ratios;
+        None for "pdep" or without C6."""
         ...
 
     def save_scree_plot(self, path: str, title: str | None = None) -> None:

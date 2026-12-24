@@ -377,7 +377,8 @@ fn compute_charges_and_dipole(
     }
 }
 
-/// The TS / MBD single-pole route to a per-atom dynamic α and its C6.
+/// The TS / MBD single-pole route to a per-atom dynamic α and its C6, with the
+/// functional of the free atoms behind the volume ratios.
 ///
 /// Any failure warns and SKIPS C6 (`None`): there is no zero-α, unit-volume or
 /// unit-ratio fallback, because those exported wrong numbers that looked like
@@ -388,7 +389,7 @@ fn ts_or_mbd_c6(
     partition: DispersionPartition,
     alpha_atomic: Option<&Vec<Tensor3>>,
     rep: &mut dyn PropertyReporter,
-) -> Option<C6Result> {
+) -> Option<(C6Result, String)> {
     let (mol, prep, bs, dfbs, result, op, rpa_cfg) = (
         inp.mol(),
         inp.prep(),
@@ -465,7 +466,7 @@ fn ts_or_mbd_c6(
         z.len(),
         ts_res.c6_molecular_iso
     ));
-    Some(ts_res)
+    Some((ts_res, atom_functional))
 }
 
 /// Molecular / free-atom volume ratios for the TS model: the ones of the MBD
@@ -532,7 +533,7 @@ fn compute_c6_block(
     } else {
         partition
     };
-    let res_opt = if use_pdep {
+    let found = if use_pdep {
         // PDEP-RPA dynamic α(iω). Origin-independent for the molecular total
         // AND the per-atom intrinsic α^A (atom-centred (r−R_A); bond-axis
         // anisotropy is a coupled/molecular property, not per-atom). Uses the
@@ -557,7 +558,7 @@ fn compute_c6_block(
                     dp.freqs.len(),
                     res.c6_molecular_iso
                 ));
-                Some(res)
+                Some((res, None))
             }
             Err(e) => {
                 rep.warn(&format!("warning: PDEP-RPA C6 failed: {e}"));
@@ -566,8 +567,9 @@ fn compute_c6_block(
         }
     } else {
         ts_or_mbd_c6(inp, c6_source, partition, out.alpha_atomic.as_ref(), rep)
+            .map(|(res, atom_functional)| (res, Some(atom_functional)))
     };
-    let Some(res) = res_opt else {
+    let Some((res, free_atom_functional)) = found else {
         // Reaching this point with C6 requested means every path to it warned
         // and bailed; the specific reason is already on the reporter.
         out.gaps
@@ -597,6 +599,7 @@ fn compute_c6_block(
     out.c6 = Some(C6Properties {
         partition: partition.as_config_str(),
         source: c6_source.as_config_str(),
+        free_atom_functional,
         freqs: res.per_atom_dynamic.freqs.clone(),
         weights: res.per_atom_dynamic.weights.clone(),
         alpha_atomic_dynamic: res.per_atom_dynamic.per_atom.clone(),

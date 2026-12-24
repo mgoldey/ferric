@@ -236,6 +236,9 @@ def test_result_attributes_are_the_arrays_it_wrote(run):
         assert result.c6_molecular_iso == float(py["c6_molecular_iso"].item())
         assert result.c6_partition == py["c6_partition"].tobytes().decode()
         assert result.c6_source == py["c6_source"].tobytes().decode()
+        # The references are Hartree-Fock: LDA free atoms.
+        lda = None if result.c6_source == "pdep" else "LDA"
+        assert result.free_atom_functional == lda
     assert result.property_gaps == [] and result.property_warnings == []
 
 

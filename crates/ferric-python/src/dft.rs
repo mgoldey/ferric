@@ -36,6 +36,10 @@ pub(crate) struct PyDftResult {
     /// the converged density that scaled the TS inputs. `None` otherwise.
     #[pyo3(get)]
     pub(crate) volume_ratios: Option<Vec<f64>>,
+    /// MBD@rsSCS only: the functional of the free atoms behind
+    /// `volume_ratios`. `None` otherwise.
+    #[pyo3(get)]
+    pub(crate) free_atom_functional: Option<String>,
     #[pyo3(get)]
     pub(crate) converged: bool,
     /// The molecule and orbital basis the SCF ran on, kept so `vxc()` /
@@ -1134,9 +1138,13 @@ pub(crate) fn run_dft(
         None
     };
     let e_dispersion = disp.as_ref().map(|d| d.energy);
-    let (dispersion_model, volume_ratios) = match disp {
-        None => (None, None),
-        Some(d) => (Some(d.model.to_string()), d.volume_ratios),
+    let (dispersion_model, volume_ratios, free_atom_functional) = match disp {
+        None => (None, None, None),
+        Some(d) => (
+            Some(d.model.to_string()),
+            d.volume_ratios,
+            d.free_atom_functional,
+        ),
     };
     let result = PyDftResult {
         total_energy: rhf.energy + e_dispersion.unwrap_or(0.0),
@@ -1144,6 +1152,7 @@ pub(crate) fn run_dft(
         e_dispersion,
         dispersion_model,
         volume_ratios,
+        free_atom_functional,
         converged: rhf.converged,
         xc_mol: sys.into_mol(),
         xc_basis: basis_set.inner.clone(),
@@ -1307,6 +1316,8 @@ pub(crate) struct DispersionEval {
     pub(crate) gradient: Option<Array2<f64>>,
     /// MBD@rsSCS only: Hirshfeld volume ratios v_A / v_A^free.
     pub(crate) volume_ratios: Option<Vec<f64>>,
+    /// MBD@rsSCS only: the functional of the free atoms.
+    pub(crate) free_atom_functional: Option<String>,
 }
 
 /// Evaluate `spec` at `mol`, given the converged closed-shell SCF (MBD@rsSCS
@@ -1348,6 +1359,7 @@ pub(crate) fn evaluate_dispersion(
                 energy,
                 gradient,
                 volume_ratios: None,
+                free_atom_functional: None,
             })
         }
         DispersionSpec::Mbd(functional) => {
@@ -1374,6 +1386,7 @@ pub(crate) fn evaluate_dispersion(
                 energy: r.energy,
                 gradient: r.gradient,
                 volume_ratios: Some(r.volume_ratios),
+                free_atom_functional: Some(cache.functional().to_string()),
             })
         }
     }

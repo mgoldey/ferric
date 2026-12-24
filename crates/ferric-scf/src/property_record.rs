@@ -38,6 +38,9 @@ pub struct C6Properties {
     pub partition: &'static str,
     /// α(iω) source (`"ts"` / `"pdep"` / `"mbd"`).
     pub source: &'static str,
+    /// Functional of the free atoms behind the volume ratios (`"ts"` and
+    /// `"mbd"` sources; `None` for `"pdep"`, which uses none).
+    pub free_atom_functional: Option<String>,
     /// Imaginary-frequency nodes.
     pub freqs: Vec<f64>,
     /// Quadrature weights.

@@ -205,7 +205,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "DftResult": _s(
         (
             "certificate converged cosx_final_pass df_guess dispersion_model "
-            "e_dispersion e_scf e_xc energy exit_reason fock_hooked guess_basis iterations "
+            "e_dispersion e_scf e_xc energy exit_reason fock_hooked "
+            "free_atom_functional guess_basis iterations "
             "n_dropped n_retained one_step_energy_drop precision "
             "ri_j_precision ri_k_precision rsh_lr "
             "stationarity_tol total_energy volume_ratios"
@@ -385,7 +386,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "density_matrix density_second_moment dipole dressed_eigenvectors "
             "e_rpa e_rpa_dft_diag e_singles eigenpotentials eigensolver_converged "
             "eigenvalues_freq eigenvalues_static electric_field esp_atoms "
-            "esp_points esp_surface hirshfeld_charges "
+            "esp_points esp_surface free_atom_functional hirshfeld_charges "
             "hirshfeld_fallback_atoms inv_dielectric_freq "
             "lowdin_charges mo_coeffs mulliken_charges n_eigenpotentials "
             "orbital_centers orbital_energies orbital_spreads property_gaps "

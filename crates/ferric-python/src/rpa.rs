@@ -988,6 +988,13 @@ impl PyPdepRpaResult {
     fn c6_source(&self) -> Option<&'static str> {
         self.props.as_ref()?.c6.as_ref().map(|c| c.source)
     }
+    /// Functional of the free atoms behind the "ts" / "mbd" volume ratios;
+    /// `None` for "pdep".
+    #[getter]
+    fn free_atom_functional(&self) -> Option<&str> {
+        let c6 = self.props.as_ref()?.c6.as_ref()?;
+        c6.free_atom_functional.as_deref()
+    }
 
     /// Write a scree plot of the static dielectric eigenvalues to `path` (PNG).
     ///
