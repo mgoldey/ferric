@@ -433,7 +433,7 @@ Time integration of the nuclei on any gradient source: velocity Verlet, Berendse
 | `appendix-a` | Index of verified equations and proof scripts (generated) | registry; box metadata | none | ready |
 | `appendix-b` | Index of functions cited (generated) | code-reference metadata | none | ready |
 | `appendix-c` | Validation grades (generated from the validation page) | `site/src/reference/validation.md` | `ferric-core/src/certificate/anchors.rs::EnergyAnchor` | ready |
-| `appendix-d` | The semiempirical interface (xTB) | R xtb *gap* | `ferric-xtb/src/calculator.rs::XtbCalculator` | gap |
+| `appendix-d` | The semiempirical interface (xTB) | R xtb (external) | `ferric-xtb/src/calculator.rs::XtbCalculator` | ready |
 
 ## 4. Coverage
 
@@ -475,10 +475,10 @@ registry row and are the largest block of `gap` sections.
 | XIV. Capstone | 1 | 3 | 4 | 0 | 8 |
 | XV. Interfaces | 1 | 5 | 1 | 0 | 7 |
 | XVI. Dynamics | 0 | 1 | 0 | 0 | 1 |
-| Appendices | 3 | 0 | 1 | 0 | 4 |
-| **Total** | **103** | **57** | **9** | **9** | **178** |
+| Appendices | 4 | 0 | 0 | 0 | 4 |
+| **Total** | **104** | **57** | **8** | **9** | **178** |
 
-178 sections: 58% `ready`, 32% `edit`, 5% `gap` and 5% `verify`.
+178 sections: 58% `ready`, 32% `edit`, 4% `gap` and 5% `verify`.
 <!-- status-table:end -->
 
 ## 5. Gaps, ranked by how much rests on them

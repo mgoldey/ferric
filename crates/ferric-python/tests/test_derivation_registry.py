@@ -25,9 +25,11 @@ The method list is DERIVED from the code, never hand-listed:
   serving both the force and the stress) in ``crates/ferric-cli/src/periodic.rs``.
 
 Every derived route must appear under ``routes``, mapping to one or more method
-ids. Each method id is either in ``methods`` (both pieces present: the book
-section exists and each script exists and is run by a test here) or in ``gaps``
-(with a reason). A gap may record the pieces it already has; the test fails if
+ids. Each method id is in exactly one of ``methods`` (both pieces present: the
+book section exists and each script exists and is run by a test here),
+``external`` (the equations live in another program that ferric only calls: the
+program, the binding, the book section that describes it and the primary papers)
+or ``gaps`` (with a reason). A gap may record the pieces it already has; the test fails if
 a gap holds both, so the gap list only shrinks.
 
 Mutation: delete one ``routes`` entry (e.g. ``"cli:rhf"`` or ``"md:rhf"``)
@@ -170,12 +172,13 @@ def test_manifest_has_no_stale_routes():
     assert not stale, f"routes no longer in the code: {stale}"
 
 
-def test_every_method_id_is_either_covered_or_a_gap():
+def test_every_method_id_is_covered_external_or_a_gap():
     reg = _registry()
-    methods, gaps = set(reg["methods"]), set(reg["gaps"])
-    assert not methods & gaps, sorted(methods & gaps)
+    ids = [mid for section in ("methods", "external", "gaps") for mid in reg[section]]
+    twice = sorted({mid for mid in ids if ids.count(mid) > 1})
+    assert not twice, twice
     used = {m for ms in reg["routes"].values() for m in ms}
-    assert used <= methods | gaps, sorted(used - methods - gaps)
+    assert used <= set(ids), sorted(used - set(ids))
     for route, ms in reg["routes"].items():
         assert ms, f"{route} maps to no method"
 
@@ -192,6 +195,44 @@ def test_covered_methods_have_both_pieces():
                 f"{mid}: {script} is missing or no test under "
                 "crates/ferric-python/tests runs it"
             )
+
+
+def _external_problems(entry):
+    """What keeps ``entry`` from being an external method."""
+    problems = [k for k in ("program", "reason") if not entry.get(k, "").strip()]
+    if not entry.get("binding", "") or not (ROOT / entry["binding"]).is_file():
+        problems.append("binding: no such file")
+    books = entry.get("book", [])
+    problems += [f"book {ref}" for ref in books if not _book_ok(ref)]
+    if not books:
+        problems.append("book: none")
+    if entry.get("scripts"):
+        problems.append("scripts: a method with a ferric proof belongs in methods")
+    papers = entry.get("papers", [])
+    if not papers:
+        problems.append("papers: none")
+    for p in papers:
+        whole = all(p.get(k, "").strip() for k in ("method", "citation"))
+        if not whole or not re.fullmatch(r"10\.\d{4,}/\S+", p.get("doi", "")):
+            problems.append(f"paper {p}")
+    return problems
+
+
+def test_external_methods_name_their_program_and_papers():
+    external = _registry()["external"]
+    assert "xtb" in external
+    for mid, entry in external.items():
+        assert not _external_problems(entry), f"{mid}: {_external_problems(entry)}"
+
+
+def test_an_external_entry_without_papers_or_program_is_rejected():
+    """Mutation: an equation of ferric's own cannot be filed as external by
+    leaving out what an external method has."""
+    good = _registry()["external"]["xtb"]
+    for key in ("program", "reason", "binding", "book", "papers"):
+        assert _external_problems({k: v for k, v in good.items() if k != key}), key
+    assert _external_problems({**good, "papers": [{"method": "x", "citation": "y"}]})
+    assert _external_problems({**good, "scripts": ["scripts/scf_energy_sympy.py"]})
 
 
 def test_gaps_only_shrink():
