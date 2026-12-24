@@ -857,8 +857,8 @@ translations and rotations projected out. The Hessian is:
   a coupled-perturbed KS solve (all nuclear coordinates solved together, one
   J/K integral pass per iteration).
 - **Central finite differences of the analytic gradient** everywhere else
-  (ROKS, meta-GGA, VV10, range-separated hybrids, KS with an ECP or an
-  external potential, pruned grids, `[dft] dispersion`, RI J/K with an
+  (ROKS, meta-GGA, VV10, range-separated hybrids, KS with an
+  external potential, `[dft] dispersion = "mbd"`, RI J/K with an
   external potential or an ill-conditioned fitting metric, solvent, polarizable
   embedding, g functions, ROHF with an external potential): 6N gradient
   evaluations. The displacement `[frequencies] delta` (default 5e-3 Bohr) is a
@@ -880,12 +880,11 @@ error: ≤ 5e-7 cm⁻¹ against Richardson-extrapolated FD at a tight SCF
 coupled-perturbed KS solve instead of 6N gradients. Against the default
 `"fd"` (step 5e-3 Bohr, default SCF), which `"auto"` ran for KS before, the
 wavenumbers move by ≤ 0.071 cm⁻¹ (water / STO-3G, LDA, PBE, B3LYP). Under
-`"auto"`, ROKS, meta-GGA, VV10, range-separated hybrids, ECPs,
-external potentials, pruned grids, `[dft] dispersion`, COSX, implicit solvent,
+`"auto"`, ROKS, meta-GGA, VV10, range-separated hybrids,
+external potentials, `[dft] dispersion = "mbd"`, COSX, implicit solvent,
 fractional occupations, MOM, and systems whose response AO table (basis
-functions × grid points × 4 for a GGA, 8 bytes each) exceeds 2 GiB (on the
-default 75×110 grid, a GGA above about 8,100 basis functions × atoms, e.g.
-about 30 atoms at def2-SVP) run finite differences; `"analytic-moving-grid"`
+functions × grid points × 4 for a GGA, 8 bytes each) exceeds 2 GiB (a GGA
+above about 67 million basis functions × grid points) run finite differences; `"analytic-moving-grid"`
 refuses them before the SCF.
 
 For UKS, `"auto"` takes the analytic Hessian at every size: measured

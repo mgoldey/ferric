@@ -254,7 +254,7 @@ State these in any write-up. They define the scope of the claim.
 | `exit Some(MaxIter)` | It was progressing and ran out of iterations. Raise `max_iter` (173 is normal for a delocalised cation) and check `energy_conv` is reachable under DF. |
 | `exit Some(Diverged)` | The energy climbed for several iterations in a row. Suspect the geometry or the charge/multiplicity before the solver. |
 | charge/multiplicity error | Your `.xyz` atom count is wrong. Read the arithmetic it prints. |
-| Disagreement with another code ~1e-5 Ha | Check the grid: ferric `(75,110)` vs PySCF ~`(75,302)`. Scales with atom count. |
+| Disagreement with another code ~1e-5 Ha | Check the grid: ferric's default is pruned `(75,302)` on the SSF partition, PySCF's level 3 is close but not identical. Match both grids to compare. Scales with atom count. |
 | Larger KS-DFT disagreement that grows with size | ferric density-fits Coulomb by default in KS-DFT. See [Recipes](recipes.md) §6. |
 | A correlation energy that moves when nothing physical changed | `density_conv` was never set. |
 
