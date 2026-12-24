@@ -1,6 +1,6 @@
 # The stress tensor {#stress}
 
-<!-- status: edit; registry: pbc-ewald-pairft-stress, pbc-stress -->
+<!-- status: edit; registry: pbc-ewald-pairft-stress, pbc-stress, pbc-stress-xc-ecp-rsgdf -->
 
 The force asks how the energy changes when one atom moves. The stress asks
 how it changes when the whole cell is deformed: the lattice vectors and the
@@ -256,7 +256,7 @@ $$
 | 2 | each reciprocal energy: $-\delta_{ab}E + \Omega^{-1}\sum_{\mathbf G}[v'(-2G_aG_b)\Phi + v\,d\Phi]$, with $d\Phi$ from the pair-transform strain | `ferric-pbc/src/pair_ft.rs::pair_ft_strain_chunked` |
 | 3 | overlap-coupled terms: the force's matrix $M$ contracted with per-image pair vectors | `ferric-pbc/src/stress.rs::gamma_rhf_stress` |
 | 4 | Madelung: $-\tfrac\alpha2\sum_\sigma\operatorname{tr}(D_\sigma SD_\sigma S)\,dv_M/d\varepsilon$ | `ferric-pbc/src/ewald.rs::madelung_strain` |
-| 5 | XC, ECP and RS-GDF terms | `ferric-pbc/src/stress.rs::xc_stress`, `ferric-pbc/src/stress.rs::ecp_strain_term`; XC in section @sec:periodic-xc-strain, ECP in section @sec:nuclear-attraction-ecp-derivatives, RS-GDF not derived here |
+| 5 | XC, ECP and RS-GDF terms | `ferric-pbc/src/stress.rs::xc_stress`, `ferric-pbc/src/stress.rs::ecp_strain_term`; XC in section @sec:periodic-xc-strain, ECP in section @sec:nuclear-attraction-ecp-derivatives, RS-GDF in section @sec:stress-rsgdf |
 
 Step 3 is the force's $M$ (Pulay, the $c_0Z_\text{tot}$ term and the Madelung
 $S$ term) with a different derivative of $S$: an overlap element between a
@@ -319,11 +319,132 @@ For s functions $dS/d\varepsilon$ is the $\mathbf G = 0$ case of
 **Step 5.** Section @sec:periodic-xc-strain derives the XC strain, in which the
 grid points and weights move with the atoms and the cell (@eq:pbc-xc-strain).
 Section @sec:nuclear-attraction-ecp-derivatives derives the ECP strain
-(@eq:pbc-ecp-strain). The RS-GDF strain (the
-three-centre and metric tensors under strain, the fit-derivative of
-@eq:pbc-grad-rsgdf with strained integrals) has no section and no proof
-here. It is tested against finite differences of ferric's own energy
-only, and recorded as a gap in `testdata/derivations/registry.json`.
+(@eq:pbc-ecp-strain). Section @sec:stress-rsgdf derives the strain of the fitted
+two-electron energy.
+
+## The fitted two-electron stress {#stress-rsgdf}
+
+With `jk = "rsgdf"` the two-electron energy is a function of the fit tensors
+$J2(q)$ and $J3(q, k')$ of section @sec:rsgdf. The stress needs two things: how
+that energy responds to a change of the tensors, and how the tensors
+respond to a strain. The first is the same for a force and a stress. The
+second is worked out here term by term, for the unsplit build and the range
+split of section @sec:rsgdf-options-equivalence. The XC and ECP parts of step 5 are in
+sections @sec:periodic-xc-strain and @sec:nuclear-attraction-ecp-derivatives.
+
+| Symbol | Code |
+|---|---|
+| $Z^{k'}_P$, $W_m(q)$ | the weights of `ferric-pbc/src/rsgdf/kpoint/kderiv.rs::kpoint_fit_strain`; $Y$, $W_m$ at Gamma |
+| $v_\text{LR}$, $v_\text{SR}$ | `w_LR`, `w_SR` |
+| $q^c$, $S_{ss}$ | the kept charges and the overlap of the smooth pieces; $q$ and 0 unsplit |
+
+**Weights.** Write $k = k' - q$, $\rho_P = N_k^{-1}\sum_k\operatorname{tr}[J3_P(0, k)D(k)]$
+and $f(s) = 1/s$ above `lindep`, 0 below. The energy per cell with a fraction
+$\alpha$ of exchange is
+
+$$ E = \sum_q\operatorname{tr}[f(J2)H](q),\qquad
+H_{PQ}(q) = \tfrac12\delta_{q0}\rho_P\rho_Q^* - \frac{\alpha}{2N_k^2}\sum_{k'\sigma}\operatorname{tr}\big[J3_PD_\sigma(k')J3_Q^{\mathsf H}D_\sigma(k)\big] . $$
+
+Vary $J3$. $H$ contains it twice, and the two variations are complex conjugates of each
+other, so with $T_Q = \sum_\sigma D_\sigma(k')J3_Q^{\mathsf H}D_\sigma(k)$ and
+$c = f(J2)\rho$,
+
+$$ dE = \operatorname{Re}\sum_{qk'P}\operatorname{tr}\big[Z^{k'}_P\,dJ3_P\big] + \operatorname{Re}\sum_q\operatorname{tr}\big[W_m\,dJ2\big],\qquad
+Z^{k'}_P = -\frac{\alpha}{N_k^2}\sum_Qf^*_{PQ}T_Q + \delta_{q0}\frac{c_P^*}{N_k}D(k') . \label{eq:pbc-stress-fit-weights} $$
+
+The metric weight is the complex form of the one in section @sec:forces:
+$W_m = U\big(L\circ U^{\mathsf H}HU\big)U^{\mathsf H}$, with the divided differences $L$ of
+$f$ at the eigenvalues of $J2(q)$, the kept–dropped ones included. At
+$N_k = 1$ and real orbitals $Z$ is $Y$ of @eq:pbc-grad-rsgdf.
+
+**What a strain moves.** Atoms, auxiliary centres and images move as
+$\mathbf r\to(1+\varepsilon)\mathbf r$, and $\mathbf K = \mathbf G + q$ as
+$\mathbf K\to\mathbf K - \varepsilon^{\mathsf T}\mathbf K$ at fixed integers and fixed
+fractional $q$. Every phase $k'\cdot\mathbf L$, $q\cdot\mathbf T$ and
+$\mathbf K\cdot\mathbf R$ is therefore unchanged, and so are $Z$ and $W_m$ at
+fixed density. Four kinds of term remain.
+
+*Real-space sums.* A triplet depends on the relative positions of $\mathbf A$,
+$\mathbf B' = \mathbf R_B + \mathbf L$ and $\mathbf C' = \mathbf R_P + \mathbf T$. Taking the
+origin at $\mathbf C'$ removes the third derivative:
+
+$$ \frac{d}{d\varepsilon_{ab}}(\mu_0\nu_{\mathbf L}|P_{\mathbf T}) = \partial_{A,a}(A - C')_b + \partial_{B',a}(B' - C')_b,\qquad
+\frac{d}{d\varepsilon_{ab}}(P_0|Q_{\mathbf T}) = \partial_{P,a}(C_P - C_Q - T)_b . $$
+
+With a range split these run over the kept calls and the compact pieces only.
+
+*The reciprocal kernel.* Each reciprocal term is
+$\Omega^{-1}\sum_{\mathbf K}v(K^2)\Phi(\mathbf K)$. As in @eq:pbc-stress-reciprocal its strain is
+$-\delta_{ab}$ times the term, plus $-2K_aK_bv'\Phi$, plus $v\,d\Phi$. The
+long-range slope is the one there. For the moved blocks
+
+$$ \frac{dv_\text{SR}}{dK^2} = -\frac{v_\text{SR}}{K^2} + \frac{v_\text{LR}}{4\eta^2} . \label{eq:pbc-stress-sr-slope} $$
+
+The volume term covers every reciprocal sum, the
+smooth-pair one included.
+
+*The transforms.* The pair transform strains by @eq:pbc-stress-pairft. An auxiliary
+function is $e^{-i\mathbf K\cdot\mathbf C}\,\mathcal Y(\mathbf K)e^{-K^2/4\alpha}$ with a
+solid harmonic $\mathcal Y$; the phase is fixed and only the shape moves:
+
+$$ \frac{dX}{d\varepsilon_{ab}} = \frac{K_aK_b}{2\alpha}X - K_a\,\frac{\partial\mathcal Y}{\partial K_b}\,e^{-K^2/4\alpha}e^{-i\mathbf K\cdot\mathbf C} . \label{eq:pbc-stress-aux-ft} $$
+
+$X^c$, $X^s$ and $P^{ss}$ strain by the same formulas on their own primitives.
+
+*The $\mathbf K = 0$ terms at $q = 0$.* The charges are fixed numbers and
+$c_0\propto\Omega^{-1}$. From $J2 \mathrel{-}= c_0q^cq^{c\mathsf T}$ comes
+$+\delta_{ab}c_0\,q^{c\mathsf T}W_mq^c$. No atom displacement
+changes this term, so the forces cannot test it. From
+$J3 \mathrel{-}= c_0(S - S_{ss})q^{c\mathsf T}$ come a volume term and an overlap
+virial. With $M_{g0}(k) = -c_0\sum_Pq^c_PZ^k_P$ they are
+
+$$ -\delta_{ab}\operatorname{Re}\sum_k\operatorname{tr}\big[M_{g0}(S - S_{ss})\big]
+ + \operatorname{Re}\sum_k\operatorname{tr}\Big[M_{g0}\frac{d(S - S_{ss})}{d\varepsilon_{ab}}\Big] . \label{eq:pbc-stress-fit-g0} $$
+
+The column rotation adds nothing new: $T$ does not depend on the
+geometry, so the real-space virial is evaluated on the rotated shells with the
+weight $T^{\mathsf T}ZT$ (section @sec:rsgdf-options-equivalence).
+
+**Check the limit.** With $\lambda = 0$ no primitive is smooth,
+$X^s = P^{ss} = S_{ss} = 0$ and $q^c = q$, and every formula becomes the unsplit
+one. At $\lambda = 1$ the energies agree to the screening
+precision, and so do the stresses.
+
+> **Verified equation {#eq:pbc-stress-rsgdf}** · the strain and force of the fitted energy
+>
+> For random complex tensors on three $k$-points, two spins and one metric
+> eigenvalue below the cut, @eq:pbc-stress-fit-weights reproduces the derivative of
+> the fitted energy to $10^{-10}$ relative. On a triclinic crystal with contracted s
+> shells and a $1\times1\times3$ mesh, the assembled strain equals the
+> derivative of the fitted energy along a random strain, unsplit and split, to
+> $10^{-10}$ Ha, and the force along a random displacement. The shape
+> derivatives @eq:pbc-stress-aux-ft for $l = 0, 1, 2$ and the slope
+> @eq:pbc-stress-sr-slope are symbolic.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/pbc_rsgdf_strain_sympy.py`, claims `strain-shapes`, `fit-derivative`, `fit-strain`, `fit-force` |
+> | Negative control | the runner drops the kept–dropped divided differences, the $v_\text{SR}$ slope, the metric's $\mathbf K = 0$ volume term, the volume term of the smooth pairs, and $\mathbf L$ in the ket virial |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-pbc/src/rsgdf/strain.rs::fit_strain`, `ferric-pbc/src/rsgdf/kpoint/kderiv.rs::kpoint_fit_strain` |
+> | Code test | `h2_1x1x3_split_stress_matches_fd_of_own_k_energy_all_nine` in `crates/ferric-pbc/tests/pbc_kstress.rs`, `h2_rsgdf_rhf_stress_matches_fd_and_catches_fit_mutants` in `crates/ferric-pbc/tests/pbc_stress.rs` |
+>
+> <!-- verified: id=pbc.stress.rsgdf; script=scripts/pbc_rsgdf_strain_sympy.py; claim=fit-strain; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-pbc/src/rsgdf/kpoint/kderiv.rs::kpoint_fit_strain; rust_test=ferric-pbc/tests/pbc_kstress.rs::h2_1x1x3_split_stress_matches_fd_of_own_k_energy_all_nine; registry=pbc-stress-xc-ecp-rsgdf -->
+
+The slope of @eq:pbc-stress-sr-slope is one line of
+`ferric-pbc/src/rsgdf/split/kstrain.rs::k_kernel_slopes`:
+
+<!-- excerpt: ferric-pbc/src/rsgdf/split/kstrain.rs::k_kernel_slopes -->
+```rust
+    let d_lr = -w_lr * (1.0 / k2 + inv4w2);
+// ...
+        -w_sr / k2 + w_lr * inv4w2
+```
+
+The assembled derivative is proved with s functions. Higher angular momentum
+enters through the one-centre shapes, which are symbolic here, and through the
+pair-transform and integral derivatives of sections @sec:stress-pair-transform-under-strain and
+@sec:rsgdf, which this proof does not repeat.
 
 ## Options {#stress-options}
 
@@ -492,11 +613,11 @@ driver: `with_stress=True` is the stress.
   either J/K).
 - VV10 is refused. Per-functional support is listed in the `stress` row of
   the `[cell]` table in `site/src/reference/input.md`.
-- The RS-GDF strain terms are not derived on this page.
 
 ## Sources {#stress-sources}
 
 | Source | What it gives |
 |---|---|
 | `scripts/pbc_ewald_pairft_stress_sympy.py` | the proof (S5) |
+| `scripts/pbc_rsgdf_strain_sympy.py` | the proof of the fitted two-electron stress |
 | O. H. Nielsen and R. M. Martin, *Phys. Rev. B* **32**, 3780 (1985) | the stress theorem |

@@ -2668,6 +2668,37 @@ CASES = [
         ],
     ),
     (
+        "pbc_rsgdf_strain_sympy.py",
+        300,
+        [
+            (
+                "d_sr = -w_sr / k2 + w_lr / (4 * OMEGA**2)",
+                "d_sr = 0 * k2",
+                "[FAIL] (claim fit-strain)",
+            ),
+            (
+                "metric_volume = 1.0",
+                "metric_volume = 0.0",
+                "[FAIL] (claim fit-strain)",
+            ),
+            (
+                "lo[i, j] = (f[i] - f[j]) / (s[i] - s[j])",
+                "lo[i, j] = 0.0",
+                "[FAIL] (claim fit-derivative)",
+            ),
+            (
+                "smooth_volume = 1.0",
+                "smooth_volume = 0.0",
+                "[FAIL] (claim fit-strain)",
+            ),
+            (
+                "ket_vec = cb[image] - cc[it]",
+                "ket_vec = atoms[sb[0]] - cc[it]",
+                "[FAIL] (claim fit-strain)",
+            ),
+        ],
+    ),
+    (
         "dft_becke_weight_grad_sympy.py",
         120,
         [

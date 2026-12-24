@@ -1390,6 +1390,18 @@
         "scripts/pbc_rsgdf_options_sympy.py"
       ]
     },
+    "pbc-stress-xc-ecp-rsgdf": {
+      "book": [
+        "book/src/24-periodic/08-stress.md#stress-rsgdf",
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-strain",
+        "book/src/24-periodic/03-nuclear-attraction.md#nuclear-attraction-ecp-derivatives"
+      ],
+      "scripts": [
+        "scripts/pbc_rsgdf_strain_sympy.py",
+        "scripts/pbc_xc_sympy.py",
+        "scripts/pbc_ecp_sympy.py"
+      ]
+    },
     "pbc-mp2": {
       "book": [
         "book/src/24-periodic/09-mp2-drpa.md#mp2-drpa",
@@ -2058,12 +2070,6 @@
       "reason": "linlccd with [local] (amplitude threshold): cc_triples_weights_and_linlccd_spin_adaptation_sympy.py proves the eps = 0 equations only; the pair gate and the truncation have no derivation or claim, and the Rust anchors are at eps = 0",
       "book": [
         "book/src/16-coupled-cluster/07-local-cc.md#local-cc-amplitude-threshold-linlccd"
-      ]
-    },
-    "pbc-stress-xc-ecp-rsgdf": {
-      "reason": "step 5 of the stress assembly in 24.8: the XC, ECP and RS-GDF strain terms (stress.rs xc_stress, ecp_strain_term, the strained fit tensors) have no derivation and no proof; they are tested only against finite differences of ferric's own energy",
-      "book": [
-        "book/src/24-periodic/08-stress.md#stress-assembling-electronic-stress"
       ]
     },
     "ts-volume-ratio": {
