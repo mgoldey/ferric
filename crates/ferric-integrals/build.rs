@@ -80,8 +80,8 @@ fn main() {
         // environment's Eigen wins over any system copy.
         .include(format!("{libint_root}/include/eigen3"))
         // STEP 4: opt in to the libint2-native terf operator. Requires a
-        // libint2 whose engine.h, engine.impl.h, boys_fwd.h and boys.h carry
-        // Operator::terf (shim/libint2_overrides/README.md), selected via
+        // libint2 patched with Operator::terf (see
+        // shim/libint2_overrides/2.7.2/libint2-terf-*.patch) selected via
         // LIBINT2_PREFIX. Off by default so stock libint2 still builds.
         .define(
             if std::env::var("FERRIC_LIBINT2_TERF").is_ok() {

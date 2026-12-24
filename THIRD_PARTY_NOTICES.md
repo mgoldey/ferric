@@ -24,6 +24,10 @@ optimizer, the CLI and the PyO3 bindings. Native code enters in these places:
 | [Eigen](https://eigen.tuxfamily.org) | MPL-2.0 | Headers that libint2's C++ headers need when the shim compiles | Headers only, at build time |
 | [xtb](https://github.com/grimme-lab/xtb) | LGPL-3.0 | GFN-xTB | Optional `ferric-xtb` crate; not in any wheel |
 
+ferric also carries modified libint2 headers (`crates/ferric-integrals/shim/libint2_overrides/`: patched copies of
+`boys.h`, and four patches for the optional terf operator). They are derived from libint2 and stay under LGPL-3.0;
+see `libint2_overrides/2.7.2/TERF_PATCHES.md`. No wheel on PyPI contains the terf patches.
+
 The optional GPU backends (CUDA through cuBLAS, and the separate
 `ferric-cuest` crate) and the optional MPI build are source-build features.
 No wheel on PyPI contains them.
