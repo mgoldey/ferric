@@ -1378,10 +1378,13 @@ fn he2_plus_aug_cc_pvdz_diabats_and_coupling_match_nwchem() {
 /// budget its longer journey requires (`LAM0_MAX_OUTER`, which is also
 /// `RhfConfig`'s own default). The candidate fixes the issue proposed —
 /// a symmetry-broken start, target continuation, re-seeding each inner solve
-/// including the FD probe — were therefore NOT implemented (issue #283): an
-/// N(λ) scan rules each of them out as unnecessary, including
-/// the direct measurement that the branch reachable from λ = 0 DOES contain
-/// the root (N falls smoothly from 1.0085 at λ = 0.4 through 1.0 at λ = 2.32).
+/// including the FD probe — were therefore NOT implemented (issue #283). A
+/// fixed-λ scan (def2-SVP 2.50 Å, λ = 0 to 4 in steps of 0.1) shows that the
+/// branch reachable from λ = 0 DOES contain the root: N falls smoothly from
+/// 1.0085 at λ = 0.4 through 1.0 at λ = 2.32. Seeding each solve from the
+/// previous λ gives the same N and E at every λ from 0.4 on. The inner solves
+/// fail at λ = 0.1 to 0.3 with either seed, and the outer loop never goes there:
+/// its first step lands at λ ≈ 0.48 or 1.0.
 ///
 /// # Negative control
 ///

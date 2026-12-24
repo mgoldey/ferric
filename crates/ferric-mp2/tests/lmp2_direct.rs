@@ -1175,8 +1175,8 @@ fn pair_gate_trivial_limit_is_bitwise_gate_off() {
     assert_ne!(on.e_corr.to_bits(), off.e_corr.to_bits());
 }
 
-/// SCHWARZ VIRTUAL-CANDIDATE SCREEN (`virt_schwarz_kappa`)
-/// — TRIVIAL LIMIT: a kappa so small that
+/// SCHWARZ VIRTUAL-CANDIDATE SCREEN (`virt_schwarz_kappa`, prototype
+/// `scripts/queue/proto_eps_linked_maps.py`) — TRIVIAL LIMIT: a kappa so small that
 /// the threshold kappa*eps passes every candidate must reproduce the
 /// kappa=None path exactly (same candidate sets => identical blocks =>
 /// identical CG => identical energy), while the screen CODE actually runs

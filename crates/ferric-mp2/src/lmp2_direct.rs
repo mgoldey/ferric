@@ -207,8 +207,8 @@ pub struct DirectConfig {
     /// slab). Default
     /// [`DIRECT_DEFAULT_SLAB_BUDGET_BYTES`].
     pub slab_budget_bytes: usize,
-    /// ε-linked Schwarz virtual-candidate screen (checked in a Python
-    /// prototype first): with `Some(kappa)` and ε > 0, the
+    /// ε-linked Schwarz virtual-candidate screen (prototype and rows:
+    /// `scripts/queue/proto_eps_linked_maps.py`): with `Some(kappa)` and ε > 0, the
     /// pair candidate set C_ij = V_i ∪ V_j keeps virtual `a` iff
     /// scale·q_ia·qmax_j ≥ kappa·ε or scale·q_ja·qmax_i ≥ kappa·ε, with
     /// q_ia = √(b_ia^T V_{D_i D_i}⁻¹ b_ia) the strip-local fitted
@@ -5539,7 +5539,11 @@ pub fn assemble_boo_direct(
 /// The measurement also showed the LICENSED (global whitened Gram) block
 /// is itself slightly indefinite under erfc — the operative license for
 /// both constructions is bounded indefiniteness ≪ the Fock denominator
-/// floor (per-arm margins in the note). Do not extend this construction
+/// floor. In 6-31G the lowest eigenvalue found over all arms was −5.9e-3
+/// (C4H10, erfc ω = 1, ε = 1e-4, radius 4 Bohr) against a floor of 2.38 Ha; at
+/// radii of 6 Bohr and more the pattern-restricted value moves by ≤ 2e-6 at
+/// ε = 1e-3 from the global-fit one. The rows are in
+/// `scripts/queue/out/linlccd_pp_psd.txt`. Do not extend this construction
 /// to new operators or regimes without re-running that measurement.
 #[derive(Debug, Clone)]
 pub struct PpFitted {
