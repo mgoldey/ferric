@@ -357,6 +357,32 @@ CASES = [
         ],
     ),
     (
+        "local_amplitude_mask_sympy.py",
+        30,
+        [
+            (
+                "ident = max(ident, abs(err - r @ g @ np",
+                "ident = max(ident, abs(err - r @ np",
+                "FAIL [mask-error-identity]",
+            ),
+            (
+                'out += np.einsum("acbd,icjd->iajb"',
+                'out -= np.einsum("acbd,icjd->iajb"',
+                "FAIL [operator-structure]",
+            ),
+            (
+                "return k + d @ t + t @ d + k @ t + t @ k + t @ k @ t",
+                "return k + d @ t + t @ d + k @ t + t @ k",
+                "FAIL [riccati-error-identity]",
+            ),
+            (
+                "return k + d * x + x * d + k * x + x * k + x * k * x",
+                "return k + d * x + x * d + 2 * k * x + x * k + x * k * x",
+                "FAIL [riccati-expansion]",
+            ),
+        ],
+    ),
+    (
         "laplace_open_shell_sos_sympy.py",
         15,
         [

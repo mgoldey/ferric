@@ -2014,6 +2014,16 @@
       "scripts": [
         "scripts/omega_tuning_sympy.py"
       ]
+    },
+    "linlccd-local": {
+      "book": [
+        "book/src/16-coupled-cluster/07-local-cc.md#local-cc-amplitude-threshold-linlccd",
+        "book/src/16-coupled-cluster/07-local-cc.md#local-cc-mask-error"
+      ],
+      "scripts": [
+        "scripts/local_amplitude_mask_sympy.py",
+        "scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py"
+      ]
     }
   },
   "gaps": {
@@ -2034,12 +2044,6 @@
       "reason": "ferric adds no equations over libxtb (built with -Dtblite=disabled); appendix D describes the binding and derives nothing, and there is no sympy proof",
       "book": [
         "book/src/appendix-d-xtb.md#appendix-d"
-      ]
-    },
-    "linlccd-local": {
-      "reason": "linlccd with [local] (amplitude threshold): cc_triples_weights_and_linlccd_spin_adaptation_sympy.py proves the eps = 0 equations only; the pair gate and the truncation have no derivation or claim, and the Rust anchors are at eps = 0",
-      "book": [
-        "book/src/16-coupled-cluster/07-local-cc.md#local-cc-amplitude-threshold-linlccd"
       ]
     },
     "pbc-ecp": {
