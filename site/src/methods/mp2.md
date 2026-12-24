@@ -120,8 +120,8 @@ and of PySCF's UHF + DF-UMP2 energy on an erfc fit (see the
 `laplace-sos-mp2` and `run_laplace_sos_mp2` take a UHF reference when
 `multiplicity > 1`, for the energy and in the `mo` formulation only.
 
-The other MP2-family kinds (`mp3`, `laplace-mp2`) and
-their Python drivers are closed shell only: set `multiplicity = 1`. `mp2-v` switches to a UHF reference
+`mp3` and `run_mp3` also take a UHF reference, energy only
+([below](#orbital-optimized-mp2-and-mp3)). `laplace-mp2` and `run_laplace_mp2` are closed shell only. `mp2-v` switches to a UHF reference
 when `multiplicity > 1` (CLI, energy only); Python `run_mp2_v` is closed shell
 only.
 

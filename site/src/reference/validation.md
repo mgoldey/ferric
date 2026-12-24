@@ -116,7 +116,9 @@ Symbols: ✓ = supported. — = not supported (the CLI refuses it with an error)
 evaluations). The analytic Hessian covers closed-shell RHF and UHF of any multiplicity (both also
 with RI-J and/or RI-K, without an external potential; all with ECPs), and ROHF with exact J/K or RI and
 no external potential, with a basis up to f functions; `rhf`, `uhf` and
-`rohf` frequencies use it there by default.
+`rohf` frequencies use it there by default. RKS and UKS with LDA or GGA
+functionals, pure or global hybrid, have their own analytic Hessian on the
+moving grid, also the default where it applies.
 
 ## CLI `method.kind` matrix
 
@@ -874,14 +876,15 @@ the laddered SCF energy against a bar derived from the f64 floor by
 ## Known limits and negatives
 
 - **RI-K f32 storage** (`[scf] ri_k_precision = "f32"`, opt-in; the default `"f64"` is bit-identical to the former square f64 tensor): a measured error map, not Proven. Energy change against f64 at most 1.1e-7 Ha on sulfamethoxazole/def2-SVP (B3LYP, PBE0, CAM-B3LYP, UKS B3LYP), 2.1e-7 Ha for HF water/cc-pVDZ, with unchanged iteration counts; the stored values, a K bound and a variational energy sandwich are tested (`ferric-scf/tests/dfk_packed_storage.rs`). The f32 energy is not smooth in the geometry at that level (central FD at h = 1e-3 Bohr misses the analytic gradient by 2.0e-4 Ha/Bohr on HF water/cc-pVDZ, against 1.3e-7 at f64), while the analytic gradient, which recomputes f64 integrals, moves only 7.5e-9 Ha/Bohr; no f64 energy exit is implemented. See [SCF: RI-K tensor storage](../methods/scf.md#ri-k-tensor-storage).
-- **Analytic Hessians**: closed-shell RHF, UHF and ROHF only (exact J/K, basis
+- **Analytic Hartree-Fock Hessians**: closed-shell RHF, UHF and ROHF (exact J/K, basis
   up to f functions, no solvent, no polarizable embedding; ECPs for RHF, UHF and ROHF (also with RI-J and/or RI-K) and external
   potentials for RHF and UHF but not ROHF; RI-J and/or RI-K for RHF, UHF and
   ROHF without an external potential). UHF states are not checked for internal
   stability or for being the lowest state: an unstable or excited UHF solution
   gets the Hessian of that solution. PySCF has no ROHF Hessian, so the
-  ROHF reference is a finite difference of PySCF's analytic gradient. ROKS and
-  every other method's frequencies take central finite differences of the
+  ROHF reference is a finite difference of PySCF's analytic gradient. RKS and
+  UKS with LDA or GGA functionals, pure or global hybrid, use the moving-grid
+  KS Hessian. ROKS and every other method's frequencies take central finite differences of the
   analytic gradient.
 - **Local MP2**: the integral-direct local MP2 (`rimp2` with `[local]
   integral_direct = true`) has its correlation stage measured at about

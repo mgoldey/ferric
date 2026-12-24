@@ -84,9 +84,9 @@ cc-pVDZ with `cc-pvdz-ri`, RI-CCSD differs from exact-integral CCSD by about
 | Closed-shell (T) | H2O / cc-pVDZ | PySCF `ccsd_t()` | ~1e-6 Ha (test asserts 1e-4) | `ferric-cc/src/ccsd_t_closed_shell.rs::closed_shell_t_h2o_ccpvdz_matches_pyscf` |
 | Streaming vs dense spin-orbital (T) | H2O / cc-pVDZ | ferric's former dense path | 5e-16 Ha | `ferric-cc/src/ccsd_t.rs::streaming_matches_dense_h2o_ccpvdz` |
 
-**Limits.** Closed-shell entry points only in the CLI and Python. The
-spin-adapted (T) rejects spin-orbital amplitudes with a typed error rather
-than mixing conventions.
+**Limits.** Energies only. The reference is RHF for a closed shell and UHF for
+an open shell; ROHF orbitals are refused. The spin-adapted (T) rejects
+spin-orbital amplitudes with a typed error rather than mixing conventions.
 
 ## Particle-particle ladder: dense or RI
 
@@ -341,7 +341,7 @@ finite as the HOMO–LUMO gap closes, where MP2 diverges.
 no other quantum chemistry code implements LinLCCD(hh), so its energy is
 checked against an independent numpy solve of the same equations on PySCF
 density-fitted integrals (H2O and NH3 through the closed-shell path, and UHF
-OH through the library-only open-shell path; agreement ≤1.2e-12 Ha). With
+OH through the open-shell path; agreement ≤1.2e-12 Ha). With
 the ladder off it reduces exactly to RI-MP2, and with exact integrals its
 driver terms reproduce canonical MP2.
 

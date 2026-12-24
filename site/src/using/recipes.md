@@ -88,8 +88,9 @@ every TOML key, see the [input reference](../reference/input.md).
 
 Read this before running any ion, radical or metal center. `charge` and
 `multiplicity` are `[molecule]` keys. Most files in `examples/` leave them at
-their defaults (0 and 1). The open-shell exceptions are `examples/h_uhf.toml`
-and `examples/oh-ugw.toml`.
+their defaults (0 and 1). Open-shell inputs to start from: `examples/h_uhf.toml`
+(UHF), `examples/nh2-rohf-frequencies.toml` (ROHF), `examples/nh2-tddft-uks.toml`
+(UKS), `examples/nh2-b2plyp.toml` (double hybrid) and `examples/oh-ugw.toml` (GW).
 
 ```toml
 [molecule]
@@ -144,8 +145,14 @@ A radical (open-shell doublet) uses the same keys:
 [molecule]
 xyz = "radical.xyz"
 charge = 0
-multiplicity = 2    # one unpaired electron -> UHF/UKS
+multiplicity = 2    # one unpaired electron
 ```
+
+The multiplicity alone selects the open-shell route for `ksdft` (UKS), `rimp2`,
+`ccsd` and `ccsd(t)` (UHF reference), among others. Plain Hartree-Fock needs
+`kind = "uhf"` or `"rohf"`: `rhf` refuses an open shell. Which kinds have an
+open-shell route, and for which tasks:
+[open shells in the CLI](../reference/validation.md#open-shells-in-the-cli).
 
 From Python, multiplicity belongs to the molecule, not to the `run_*` call:
 `ferric.Molecule.from_xyz("x.xyz", charge=0, multiplicity=2)`.

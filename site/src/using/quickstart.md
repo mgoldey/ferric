@@ -128,7 +128,58 @@ If `auxbasis` is omitted the CLI uses `cc-pvdz-ri`, but name it explicitly: the
 auxiliary basis should match the orbital basis. This is
 [`examples/water-rimp2.toml`](https://github.com/mgoldey/ferric/blob/main/examples/water-rimp2.toml).
 
-## 4. Where to next
+## 4. Radicals and other open shells
+
+Water is a closed shell: every electron is paired. For a radical, a triplet or
+many metal centers, set the spin multiplicity (2S + 1, so one unpaired electron
+is 2) and use an open-shell method. The hydroxyl radical:
+
+<!-- doctest -->
+```python
+oh = ferric.Molecule.from_xyz_string("""2
+hydroxyl radical
+O   0.000000   0.000000   0.000000
+H   0.000000   0.000000   0.970000
+""", 0, 2)                       # charge 0, spin multiplicity 2 (doublet)
+
+uhf = ferric.run_uhf(oh, bs)
+ump2 = ferric.run_rimp2(oh, bs, aux)     # open shell: UHF + unrestricted RI-MP2
+print(uhf.converged, f"{uhf.energy:.10f}")
+print(f"{ump2.total_energy:.10f}")
+```
+
+<!-- doctest-output -->
+```text
+True -75.3938389266
+-75.5448419088
+```
+
+In TOML, add the multiplicity and change the kind:
+
+```toml
+[molecule]
+xyz = "oh.xyz"
+multiplicity = 2
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "uhf"
+```
+
+| | Closed shell | Open shell |
+|---|---|---|
+| Hartree–Fock | `run_rhf`; `kind = "rhf"` | `run_uhf`, `run_rohf`; `kind = "uhf"` or `"rohf"` |
+| DFT | `run_dft`; `kind = "ksdft"` | `run_uks`, `run_roks`; `kind = "ksdft"` runs UKS, `"rohf"` with `[dft] functional` runs ROKS |
+| RI-MP2, CCSD, CCSD(T) | `run_rimp2`, `run_ccsd`, `run_ccsd_t` | the same calls and kinds, on a UHF reference |
+
+`run_rhf`, `run_dft` and `kind = "rhf"` refuse a molecule with unpaired
+electrons instead of computing the closed-shell state. Not every method has an
+open-shell form: see
+[open shells in the CLI](../reference/validation.md#open-shells-in-the-cli).
+
+## 5. Where to next
 
 | You want to | Go to |
 |---|---|
