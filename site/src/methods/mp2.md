@@ -225,10 +225,10 @@ well-separated dimer against twice the monomer
 
 **Knobs.** `frozen_core` defaults to 0 (all electrons correlated). Several
 published parameterizations below assume frozen core, so set it when you use
-them. An omitted `auxbasis` in the CLI is the RI set matched to the orbital
-basis; with none bundled (STO-3G, the Pople and pcseg sets) or one that lacks
+them. An omitted `auxbasis` is the RI set matched to the orbital basis; with
+none bundled (STO-3G, the Pople and pcseg sets) or one that lacks
 an element of the molecule, it is `cc-pvdz-ri` with a warning that names better
-choices. The Python energy drivers take `auxbasis` as an argument, and
+choices. The CLI and the Python drivers follow the same rule, and
 `ferric.matched_ri_auxbasis("cc-pvtz")` returns the matched name.
 
 ### Making it faster

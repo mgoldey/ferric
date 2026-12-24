@@ -126,8 +126,8 @@ auxbasis = "cc-pvdz-ri"
 
 The CLI prints the same energy: both build the Hartree–Fock step exactly.
 
-`auxbasis` belongs to the orbital basis. The CLI picks the matched set when you
-leave it out, and warns when none is bundled. A set that is too small gives a
+`auxbasis` belongs to the orbital basis. The CLI and Python pick the matched set
+when you leave it out, and warn when none is bundled. A set that is too small gives a
 wrong energy: `cc-pvdz-ri` costs 1.2e-3 Ha for water in aug-cc-pVTZ. This is
 [`examples/water-rimp2.toml`](https://github.com/mgoldey/ferric/blob/main/examples/water-rimp2.toml).
 

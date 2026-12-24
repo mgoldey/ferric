@@ -258,13 +258,13 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rs_mp2_rpa(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     omega: Option<&Bound<'_, PyAny>>,
     frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
@@ -288,6 +288,14 @@ pub(crate) fn run_rs_mp2_rpa(
     scf_ri_k_local: Option<f64>,
     n_quad: Option<usize>,
 ) -> PyResult<Py<PyAny>> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_rs_mp2_rpa",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     if n_quad == Some(0) {
         return Err(crate::errors::input_err("n_quad must be at least 1"));
     }
@@ -1027,7 +1035,7 @@ impl PyPdepRpaResult {
 /// doubles). It keeps the static-eigenbasis route (`result.route`).
 #[pyfunction]
 #[pyo3(signature = (
-    mol, basis_set, auxbasis,
+    mol, basis_set, auxbasis=None,
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     run_diagnostics=false, k_builder=None, chi0_sparsity=None,
@@ -1051,7 +1059,7 @@ pub(crate) fn run_pdep_rpa(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     frozen_core: Option<FrozenCoreArg>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
@@ -1104,6 +1112,14 @@ pub(crate) fn run_pdep_rpa(
     read_reference_other_build: bool,
     scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyPdepRpaResult> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_pdep_rpa",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
@@ -1322,7 +1338,7 @@ pub(crate) fn run_pdep_rpa(
 /// (`run_u_gw`'s). `dm0` together with a reference-file keyword is refused.
 #[pyfunction]
 #[pyo3(signature = (
-    mol, basis_set, auxbasis, *,
+    mol, basis_set, auxbasis=None, *,
     reference=None, dm0=None,
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
@@ -1337,7 +1353,7 @@ pub(crate) fn run_u_pdep_rpa(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     reference: Option<&str>,
     dm0: Option<&Bound<'_, PyAny>>,
     frozen_core: Option<FrozenCoreArg>,
@@ -1361,6 +1377,14 @@ pub(crate) fn run_u_pdep_rpa(
     scf_ri_k_local: Option<f64>,
     energy_only: bool,
 ) -> PyResult<PyPdepRpaResult> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_u_pdep_rpa",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use ferric_rpa::config::{Chi0Sparsity, QuadratureConfig, QuadratureScheme, SternheimerConfig};
     const WHO: &str = "run_u_pdep_rpa";
@@ -1669,7 +1693,7 @@ fn rpax_channel_dict<'py>(
 /// Returns `run_rpax`'s dict with `uhf_energy` in place of `rhf_energy` and `route = "ri"`.
 #[pyfunction]
 #[pyo3(signature = (
-    mol, basis_set, auxbasis, frozen_core=None, operator=None,
+    mol, basis_set, auxbasis=None, frozen_core=None, operator=None,
     k_builder=None, memory_budget_gb=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None,
     save_reference=None, read_reference=None, reference_file=None,
@@ -1680,7 +1704,7 @@ pub(crate) fn run_u_rpax(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     frozen_core: Option<FrozenCoreArg>,
     operator: Option<OperatorSpec>,
     k_builder: Option<&str>,
@@ -1694,6 +1718,14 @@ pub(crate) fn run_u_rpax(
     reference_file: Option<String>,
     read_reference_other_build: bool,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_u_rpax",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     const WHO: &str = "run_u_rpax";
     // Every keyword is checked before the SCF.
     let fc = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?.unwrap_or(0);

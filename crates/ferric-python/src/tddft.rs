@@ -418,7 +418,7 @@ fn check_hartree_kernel(
 ///     functional.
 #[pyfunction]
 #[pyo3(signature = (
-    mol, basis_set, auxbasis, functional=None, n_roots=3, method="tda",
+    mol, basis_set, auxbasis=None, functional=None, n_roots=3, method="tda",
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
     grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None, scf_ri_j_precision=None,
     solver="auto", spin="singlet", reference="auto", scf_df_guess=None,
@@ -434,7 +434,7 @@ pub(crate) fn run_tddft(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     functional: Option<&str>,
     n_roots: usize,
     method: &str,
@@ -469,6 +469,14 @@ pub(crate) fn run_tddft(
     df_j_aux: Option<crate::AuxArg>,
     df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyTddftResult> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_tddft",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
     use crate::reference_file::{

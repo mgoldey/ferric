@@ -100,11 +100,10 @@ and basis, not a converged `mf`.
 (`from_xyz_string(..., multiplicity=3)`). `run_uhf` and `run_rohf` have no spin
 keyword.
 
-**The auxiliary basis is always explicit.** PySCF picks an auxiliary basis for
-you when you call `.density_fit()` without one. ferric's MP2, CC, RPA, GW and
-TDDFT drivers take the RI basis as a required argument;
-`ferric.matched_ri_auxbasis("cc-pvtz")` names the one built for an orbital
-basis.
+**Correlated methods are density-fitted.** ferric's MP2, CC, RPA, GW and TDDFT
+drivers take the RI basis as `auxbasis`. Left out, it is the set built for the
+orbital basis (`ferric.matched_ri_auxbasis("cc-pvtz")` names it), or
+`cc-pvdz-ri` with a warning when none is bundled.
 
 **Density fitting of the SCF is off unless you name it, as in PySCF.**
 `run_rhf`, `run_dft` and the reference SCF of every correlated energy build

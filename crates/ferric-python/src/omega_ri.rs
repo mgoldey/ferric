@@ -87,7 +87,7 @@ pub(crate) fn run_omega_ri(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     omega_bohr: f64,
     method: &str,
     frozen_core: Option<FrozenCoreArg>,
@@ -107,6 +107,14 @@ pub(crate) fn run_omega_ri(
     read_reference_other_build: bool,
     scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyOmegaRiResult> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_omega_ri",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.

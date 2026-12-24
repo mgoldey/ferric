@@ -12,6 +12,7 @@ fits: a certificate records what the run built, not what was asked for.
 """
 
 import contextlib
+import inspect
 import pathlib
 import re
 import subprocess
@@ -39,7 +40,7 @@ def _aux():
 
 
 def _correlated(driver, **kwargs):
-    return lambda mol, bs: getattr(ferric, driver)(mol, bs, _aux(), **kwargs)
+    return lambda mol, bs: getattr(ferric, driver)(mol, bs, None, **kwargs)
 
 
 def _scf(driver, *args):
@@ -221,6 +222,41 @@ def test_a_fitted_geometry_default_is_said(capfd, run):
     assert "an energy defaults to exact" in err
     run(mol)
     assert "df_j_aux omitted" not in capfd.readouterr().err
+
+
+# Omitting auxbasis raises only where a required argument follows it.
+NONE_ONLY = {"run_drpa_scan", "run_mp2_v_scan", "run_omega_ri"}
+NONE_ONLY |= {"run_tdhf_static_polarizability"}
+# None is exact integrals.
+EXACT_NONE = {"run_opmp3", "run_rpax"}
+
+
+def test_every_correlated_driver_takes_an_omitted_auxbasis():
+    for name in dir(ferric):
+        if not name.startswith("run_") or name.endswith(("_gamma", "_kpts")):
+            continue
+        params = inspect.signature(getattr(ferric, name)).parameters
+        if "auxbasis" not in params or name in EXACT_NONE | NONE_ONLY:
+            continue
+        assert params["auxbasis"].default is None, name
+
+
+def test_an_omitted_auxbasis_is_the_matched_set_or_warns(capfd):
+    mol = ferric.Molecule.from_xyz_string(H2, 0, 1)
+    bs = ferric.BasisSet.bundled(BASIS)
+    omitted = ferric.run_rimp2(mol, bs)
+    named = ferric.run_rimp2(mol, bs, _aux())
+    assert omitted.total_energy == pytest.approx(named.total_energy, abs=1e-10)
+    assert "auxbasis is omitted" not in capfd.readouterr().err
+
+    bs = ferric.BasisSet.bundled("sto-3g")
+    old = ferric.run_rimp2(mol, bs, ferric.BasisSet.bundled("cc-pvdz-ri"))
+    capfd.readouterr()
+    unmatched = ferric.run_rimp2(mol, bs)
+    assert unmatched.total_energy == pytest.approx(old.total_energy, abs=1e-10)
+    err = capfd.readouterr().err
+    assert "run_rimp2: auxbasis is omitted" in err
+    assert "cc-pvdz-ri" in err
 
 
 def test_the_rule_is_readable_from_python():

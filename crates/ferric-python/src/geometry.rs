@@ -277,7 +277,8 @@ pub(crate) fn run_optimize(
     let spin = parse_optimize_reference(reference, &mol.inner)?;
     refuse_unread_optimize_kwargs(method, spin, &k)?;
     if method != OptimizeMethod::Scf {
-        k.auxbasis = correlation_aux("run_optimize", k.auxbasis, basis_name, &mol.inner);
+        k.auxbasis =
+            crate::system::correlation_aux("run_optimize", k.auxbasis, basis_name, &mol.inner);
     }
     let external_potential = build_external_potential(point_charges, external_field);
     let cfg = if matches!(method, OptimizeMethod::Scf | OptimizeMethod::OoRiMp2) {
@@ -1570,25 +1571,6 @@ fn run_optimize_att_rimp2(
     ))
 }
 
-/// The RI basis of a correlated gradient: `given`, or when omitted the set
-/// matched to `basis_name` by the rule the CLI uses
-/// (`ferric_scf::scf_jk::defaults::omitted_ri_aux`), with its warning on
-/// stderr where there is none.
-fn correlation_aux<'a>(
-    caller: &str,
-    given: Option<&'a str>,
-    basis_name: &str,
-    mol: &Molecule,
-) -> Option<&'a str> {
-    given.or_else(|| {
-        let omitted = ferric_scf::scf_jk::defaults::omitted_ri_aux(basis_name, &mol.atoms);
-        if let Some(text) = omitted.warning {
-            eprintln!("[ferric] warning: {caller}: {text}");
-        }
-        Some(omitted.name)
-    })
-}
-
 /// `scf_jk` / `jk_auxbasis` of an MP2-family optimize or frequencies on
 /// `basis_name`, by the rule the CLI uses for an omitted `[scf] jk`
 /// (`ferric_scf::scf_jk::defaults::omitted_jk`): RI-JK on the JK-fit set
@@ -2148,7 +2130,7 @@ pub(crate) fn run_frequencies(
         auxbasis: if method == "scf" {
             auxbasis
         } else {
-            correlation_aux("run_frequencies", auxbasis, basis_name, &mol.inner)
+            crate::system::correlation_aux("run_frequencies", auxbasis, basis_name, &mol.inner)
         },
         frozen_core,
         scf_jk,

@@ -41,8 +41,11 @@ the files only.
 - **An omitted `auxbasis` is the RI set matched to the orbital basis**, not
   always `cc-pvdz-ri`. Water RI-MP2 correlation in aug-cc-pVTZ: -0.2847706637
   to -0.2835586784 Ha. Where none is bundled, or it lacks an element,
-  `cc-pvdz-ri` stays, with a warning that names larger sets. The ASE calculator
-  follows the same rule and asks for one where there is no match.
+  `cc-pvdz-ri` stays, with a warning that names larger sets. In Python
+  `auxbasis` is optional for every correlated energy by the same rule; before a
+  required argument (`run_drpa_scan`, `run_mp2_v_scan`, `run_omega_ri`,
+  `run_tdhf_static_polarizability`) it takes `None`. The ASE calculator follows
+  it too.
   `ferric.matched_ri_auxbasis` and `ferric.matched_jk_auxbasis` name the sets.
 - **A named `k_builder` runs.** `link` next to a fitted J, or on a
   range-separated functional, was ignored with a warning. A builder next to a

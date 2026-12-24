@@ -325,15 +325,7 @@ class FerricCalculator(Calculator):
             result = driver(mol, basis, p.functional, **options)
             return result, result.energy
         aux = p.auxbasis
-        if aux is None and isinstance(p.basis, str):
-            aux = ferric.matched_ri_auxbasis(p.basis)
-        if aux is None:
-            raise CalculatorSetupError(
-                f"FerricCalculator: method {p.method!r} needs auxbasis=: no bundled "
-                f"RI set is matched to the basis {p.basis!r}. Name one, such as "
-                "'cc-pvtz-ri' or 'def2-tzvp-rifit'"
-            )
-        if not isinstance(aux, ferric.BasisSet):
+        if isinstance(aux, str):
             aux = ferric.BasisSet.bundled(aux)
         driver = ferric.run_rimp2 if method == "rimp2" else ferric.run_oo_rimp2
         result = driver(mol, basis, aux, **options)

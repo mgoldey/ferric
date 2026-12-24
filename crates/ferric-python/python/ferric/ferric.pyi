@@ -6665,7 +6665,7 @@ def run_frequencies(
 
     `method="pdep-rpa"`: closed-shell RHF + RI-dRPA frequencies, central differences
     (`delta`, `scf_warm_start`) of the RPA nuclear gradient (6 N_atoms gradients,
-    `.hessian_source` "finite-difference"). Needs `auxbasis`; `frozen_core`,
+    `.hessian_source` "finite-difference"). `auxbasis`, `frozen_core`,
     `rpa_gradient`, `n_quad`, `quadrature` and `trunc_thresh` are as in
     `run_optimize(method="pdep-rpa")`, including the default that runs the analytic
     gradient wherever it applies. Every SCF-route kwarg (`reference`, `xc`, `hessian`,
@@ -6937,7 +6937,7 @@ def run_irc(
 def run_rimp2(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
@@ -7127,6 +7127,12 @@ def run_rimp2(
     what was free (None otherwise). A ValueError with
     `integral_direct=True` and on the exact method.
 
+    `auxbasis` is the RI set of the correlation energy. Omitted, or `None`, it is
+    the set matched to the orbital basis (`matched_ri_auxbasis`), or `cc-pvdz-ri`
+    with a warning on stderr when none is bundled; every correlated energy
+    driver reads it so, except `run_opmp3` and `run_rpax`, where `None` is exact
+    integrals.
+
     `scf_jk` sets how the reference SCF builds J/K: "exact" (default,
     four-centre), "rijk" (RI-J + RI-K) or "rijcosx" (RI-J + COSX K), fitted on
     `jk_auxbasis` (a bundled JK-fit name, default the set matched to the orbital basis;
@@ -7183,7 +7189,7 @@ def run_rimp2(
 def run_oo_rimp2(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     frozen_core: int | str | None = None,
     k_builder: str | None = None,
     max_iter: int | None = None,
@@ -7235,7 +7241,7 @@ def run_oo_rimp2(
 def run_mp3(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
@@ -7323,7 +7329,7 @@ def run_opmp3(
 def run_omega_ri(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None,
     omega_bohr: float,
     method: str = "rimp2",
     frozen_core: int | str | None = None,
@@ -7372,7 +7378,7 @@ def run_omega_ri(
 def run_laplace_mp2(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     n_quad: int | None = None,
     frozen_core: int | str | None = None,
     k_builder: str | None = None,
@@ -7412,7 +7418,7 @@ def run_laplace_mp2(
 def run_laplace_sos_mp2(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     c_os: float | None = None,
     n_quad: int | None = None,
     frozen_core: int | str | None = None,
@@ -7458,7 +7464,7 @@ def run_laplace_sos_mp2(
 def run_attenuated_rimp2(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     omega: float | None = None,
     frozen_core: int | str | None = None,
     k_builder: str | None = None,
@@ -7502,7 +7508,7 @@ def run_attenuated_rimp2(
 def run_terfc_rimp2(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     r0: float | None = None,
     frozen_core: int | str | None = None,
     k_builder: str | None = None,
@@ -7549,7 +7555,7 @@ def run_terfc_rimp2(
 def run_scs_mp2(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     c_os: float | None = None,
     c_ss: float | None = None,
     frozen_core: int | str | None = None,
@@ -7600,7 +7606,7 @@ def run_scs_mp2(
 def run_scs_mp2_2terfc(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     r0_bonded: float | None = None,
     r0_nonbonded: float | None = None,
     c_os: float | None = None,
@@ -7649,7 +7655,7 @@ def run_scs_mp2_2terfc(
 def run_mp2_v(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     r0: float | None = None,
     b: float | None = None,
     c: float | None = None,
@@ -7694,7 +7700,7 @@ def run_mp2_v(
 def run_mp2_v_scan(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None,
     arms: Sequence[tuple[float, float | None]],
     bs: Sequence[float],
     c: float | None = None,
@@ -7765,7 +7771,7 @@ def run_vv10_variants(
 def run_rs_mp2_rpa(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     omega: float | Sequence[float] | None = None,
     frozen_core: int | str | None = None,
     k_builder: str | None = None,
@@ -8488,7 +8494,7 @@ def mbd_rsscs_energy(
 def run_ccd(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
@@ -8515,7 +8521,7 @@ def run_ccd(
 def run_ccsd(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
@@ -8601,7 +8607,7 @@ def run_ccsd(
 def run_adc2(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     n_roots: int = 5,
     conv_tol: float = 1e-6,
     omega_tol: float = 1e-8,
@@ -8644,7 +8650,7 @@ def run_adc2(
 def run_adc3(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     n_roots: int = 5,
     conv_tol: float = 1e-6,
     max_iter: int = 100,
@@ -8686,7 +8692,7 @@ def run_adc3(
 def run_eom_ccsd(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     n_roots: int = 5,
     conv_tol: float = 1e-6,
     max_iter: int = 100,
@@ -8736,7 +8742,7 @@ def run_eom_ccsd(
 def run_ccsd_t(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
@@ -8821,7 +8827,7 @@ def run_ccsd_t(
 def run_pdep_rpa(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     frozen_core: int | str | None = None,
     n_quad: int | None = None,
     quadrature: str | None = None,
@@ -8944,7 +8950,7 @@ def run_pdep_rpa(
 def run_u_pdep_rpa(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     *,
     reference: str | None = None,
     dm0: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
@@ -9015,7 +9021,7 @@ def run_u_pdep_rpa(
 def run_gw(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     method: str | None = None,
     xc: str | None = None,
     qp_mos: tuple[int, int] | None = None,
@@ -9101,7 +9107,7 @@ def run_gw(
 def run_u_gw(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     reference: str | None = None,
     method: str | None = None,
     xc: str | None = None,
@@ -9180,7 +9186,7 @@ def run_u_gw(
 def run_bse_tda(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     frozen_core: int | str | None = None,
     n_quad: int | None = None,
     quadrature: str | None = None,
@@ -9272,7 +9278,7 @@ def run_bse_tda(
 def run_bse_full(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     frozen_core: int | str | None = None,
     n_quad: int | None = None,
     quadrature: str | None = None,
@@ -9357,7 +9363,7 @@ def run_bse_full(
 def run_tdhf_static_polarizability(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None,
     xc: str,
     scissor: float | None = None,
     frozen_core: int | str | None = None,
@@ -9403,7 +9409,7 @@ def run_tdhf_static_polarizability(
 def run_tddft(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     functional: str | None = None,
     n_roots: int = 3,
     method: str = "tda",
@@ -9566,7 +9572,7 @@ def run_tddft(
 def run_double_hybrid(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     kind: str = "b2plyp",
     frozen_core: int | str | None = None,
     k_builder: str | None = None,
@@ -9628,7 +9634,7 @@ def run_double_hybrid(
 def run_drpa(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     frozen_core: int | str | None = None,
     k_builder: str | None = None,
     memory_budget_gb: float | None = None,
@@ -9679,7 +9685,7 @@ def run_drpa(
 def run_drpa_distributed(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     frozen_core: int | str | None = None,
     n_quad: int | None = None,
     k_builder: str | None = None,
@@ -9711,7 +9717,7 @@ def run_drpa_distributed(
 def run_drpa_scan(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None,
     eps_list: list[float],
     frozen_core: int | str | None = None,
     k_builder: str | None = None,
@@ -9781,7 +9787,7 @@ def run_rpax(
 def run_u_rpax(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     frozen_core: int | str | None = None,
     operator: str
     | tuple[str, float]
@@ -9820,7 +9826,7 @@ def run_u_rpax(
 def run_linlccd(
     mol: Molecule,
     basis_set: BasisSet,
-    auxbasis: BasisSet,
+    auxbasis: BasisSet | None = None,
     variant: str | None = None,
     local: str | None = None,
     eps: float | None = None,

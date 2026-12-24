@@ -249,7 +249,7 @@ fn with_continuation(
 /// correlate every occupied orbital.
 #[pyfunction]
 #[pyo3(signature = (
-    mol, basis_set, auxbasis,
+    mol, basis_set, auxbasis=None,
     method=None, xc=None, qp_mos=None,
     max_ev_iter=None, ev_conv_thresh=None, pade_npts=None, qp_newton_damp=None,
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
@@ -262,7 +262,7 @@ pub(crate) fn run_gw(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     method: Option<&str>,
     xc: Option<&str>,
     qp_mos: Option<(usize, usize)>,
@@ -294,6 +294,9 @@ pub(crate) fn run_gw(
     df_j_aux: Option<crate::AuxArg>,
     df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyGwResult> {
+    let mut omitted_aux = None;
+    let auxbasis =
+        crate::system::correlation_aux_set("run_gw", auxbasis, basis_set, mol, &mut omitted_aux)?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
@@ -578,7 +581,7 @@ impl PyUGwResult {
 /// correlate every occupied orbital.
 #[pyfunction]
 #[pyo3(signature = (
-    mol, basis_set, auxbasis,
+    mol, basis_set, auxbasis=None,
     reference=None, method=None, xc=None, qp_mos=None,
     max_ev_iter=None, ev_conv_thresh=None, pade_npts=None, qp_newton_damp=None,
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
@@ -594,7 +597,7 @@ pub(crate) fn run_u_gw(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     reference: Option<&str>,
     method: Option<&str>,
     xc: Option<&str>,
@@ -626,6 +629,9 @@ pub(crate) fn run_u_gw(
     df_j_aux: Option<crate::AuxArg>,
     df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyUGwResult> {
+    let mut omitted_aux = None;
+    let auxbasis =
+        crate::system::correlation_aux_set("run_u_gw", auxbasis, basis_set, mol, &mut omitted_aux)?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
@@ -983,7 +989,7 @@ macro_rules! bse_pyfunction {
         #[doc = $doc]
         #[pyfunction]
         #[pyo3(signature = (
-            mol, basis_set, auxbasis,
+            mol, basis_set, auxbasis=None,
             frozen_core=None, n_quad=None, quadrature=None, u0=None,
             trunc_thresh=None, eigensolver_conv_thresh=None,
             k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
@@ -999,7 +1005,7 @@ macro_rules! bse_pyfunction {
             py: Python<'_>,
             mol: &PyMolecule,
             basis_set: &PyBasisSet,
-            auxbasis: &PyBasisSet,
+            auxbasis: Option<&PyBasisSet>,
             frozen_core: Option<FrozenCoreArg>,
             n_quad: Option<usize>,
             quadrature: Option<&str>,
@@ -1029,6 +1035,8 @@ macro_rules! bse_pyfunction {
             df_j_aux: Option<crate::AuxArg>,
             df_k_aux: Option<crate::AuxArg>,
         ) -> PyResult<PyBseResult> {
+            let mut omitted_aux = None;
+            let auxbasis = crate::system::correlation_aux_set(stringify!($name), auxbasis, basis_set, mol, &mut omitted_aux)?;
             let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
             let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
             let bse_solver = parse_bse_solver(solver, n_roots, davidson_conv_tol, davidson_max_iter)?;
@@ -1435,7 +1443,7 @@ pub(crate) fn run_tdhf_static_polarizability(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     xc: &str,
     scissor: Option<f64>,
     frozen_core: Option<FrozenCoreArg>,
@@ -1456,6 +1464,14 @@ pub(crate) fn run_tdhf_static_polarizability(
     df_j_aux: Option<crate::AuxArg>,
     df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyTdhfStaticPolarizabilityResult> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_tdhf_static_polarizability",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
     // `frozen_core="auto"` becomes a number here, against the molecule

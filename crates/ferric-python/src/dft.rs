@@ -491,13 +491,13 @@ fn run_wb97x_l_v_kind(
 /// `df_j_aux` / `df_k_aux`: density-fitted J / K for the reference SCF, with
 /// `run_rhf`'s spellings. Unset is exact four-centre J/K.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, kind="b2plyp", frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, dispersion=None, unrestricted=false, lambda_=None, omega=None, scf_df_guess=None, scf_ri_k_local=None, *, df_j_aux=None, df_k_aux=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, kind="b2plyp", frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, dispersion=None, unrestricted=false, lambda_=None, omega=None, scf_df_guess=None, scf_ri_k_local=None, *, df_j_aux=None, df_k_aux=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_double_hybrid(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     kind: &str,
     frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
@@ -515,6 +515,14 @@ pub(crate) fn run_double_hybrid(
     df_j_aux: Option<crate::AuxArg>,
     df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyDoubleHybridResult> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_double_hybrid",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
