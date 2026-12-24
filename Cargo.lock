@@ -697,6 +697,7 @@ dependencies = [
  "ferric-mp2",
  "ferric-pbc",
  "ferric-pcm",
+ "ferric-quadrature",
  "ferric-rpa",
  "ferric-scf",
  "ferric-solve",

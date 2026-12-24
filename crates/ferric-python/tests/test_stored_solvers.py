@@ -91,6 +91,119 @@ def test_davidson_symmetric_reports_failure_and_bad_arguments():
         ferric.davidson_symmetric(broken, d, 1)
 
 
+def test_davidson_symmetric_extended_goes_on_from_where_it_stopped():
+    a, lams = _symmetric(80)
+    d, start = np.diag(a).copy(), np.eye(80)[:, :6]
+    products = []
+
+    def matvec(x):
+        products.append(x.shape[1])
+        return a @ x
+
+    def solve(**limits):
+        products.clear()
+        return ferric.davidson_symmetric_extended(
+            matvec, d, start, 4, conv_tol=1e-8, **limits
+        )
+
+    whole = solve(max_iter=100)
+    assert whole["stopped"] is None and not whole["extended"]
+    np.testing.assert_allclose(whole["eigenvalues"], lams[:4], rtol=0, atol=1e-8)
+    assert whole["products"] == sum(products)
+    short = solve(max_iter=3)
+    assert short["stopped"] == "max_iterations" and short["iterations"] == 3
+    # The same subspace either way, so the extended solve ends on the same bits.
+    more = solve(max_iter=3, extended_max_iter=100)
+    assert more["stopped"] is None and more["extended"]
+    assert more["iterations"] == whole["iterations"]
+    assert more["vectors"].tobytes() == whole["vectors"].tobytes()
+    with pytest.raises(ValueError):
+        solve(extended_max_space=40)
+    with pytest.raises(ValueError):
+        ferric.davidson_symmetric_extended(matvec, d, start[:-1], 4)
+
+
+def test_davidson_nonsymmetric_from_counts_roots_above_the_floor_asked_for():
+    a, lams = _nonsymmetric(80)
+    a, lams = a - 0.35 * np.eye(80), lams - 0.35
+    d, start = np.diag(a).copy(), np.eye(80)[:, :12]
+    for floor in (None, 0.0):
+        r = ferric.davidson_nonsymmetric_from(
+            lambda x: a @ x, d, start, 3, conv_tol=1e-9, root_floor=floor
+        )
+        wanted = lams if floor is None else lams[lams > floor]
+        assert r["stopped"] is None
+        np.testing.assert_allclose(r["eigenvalues"], wanted[:3], atol=1e-8)
+
+
+class _Vectors:
+    """The vectors of one conjugate-gradient solve, for ``pcg_with``."""
+
+    def __init__(self, a, d, b):
+        self.a, self.d, self.x, self.r = a, d, np.zeros_like(b), b.copy()
+        self.p = np.zeros_like(b)
+
+    def product(self):
+        self.ap = self.a @ self.p
+        return self.p @ self.ap
+
+    def step(self, alpha, _iteration):
+        self.x += alpha * self.p
+        self.r -= alpha * self.ap
+        return np.linalg.norm(self.r)
+
+    def rz(self):
+        self.z = self.r / self.d
+        return self.r @ self.z
+
+    def turn(self, beta):
+        self.p = self.z + beta * self.p
+
+
+def test_pcg_with_and_pcg_block_run_the_same_recurrence():
+    n = 40
+    a = _positive_definite(n)
+    d = np.diag(a).copy()
+    rhs = np.random.default_rng(9).standard_normal((n, 2))
+    targets = [1e-10, 1e-4]
+    block = ferric.pcg_block(lambda p: a @ p, rhs, targets, [100, 100], diag=d)
+    called = ferric.pcg_block(
+        lambda p: a @ p, rhs, targets, [100, 100], precond=lambda r: r / d[:, None]
+    )
+    assert block["ends"] == ["converged", "converged"]
+    assert called["iterations"] == block["iterations"]
+    np.testing.assert_allclose(called["x"], block["x"], rtol=0, atol=1e-12)
+    for k in range(2):
+        v = _Vectors(a, d, rhs[:, k])
+        first = np.linalg.norm(rhs[:, k])
+        its, products, size, end = ferric.pcg_with(v, first, targets[k])
+        assert end == "converged" and size <= targets[k]
+        assert its == products == block["iterations"][k]
+        np.testing.assert_allclose(v.x, block["x"][:, k], rtol=0, atol=1e-12)
+        true = np.linalg.norm(rhs[:, k] - a @ block["x"][:, k])
+        assert true <= targets[k] + 1e-12
+
+
+def test_pcg_block_reports_each_end_and_passes_exceptions_on():
+    a = np.diag([1.0, 2.0, -3.0])
+    rhs = np.array([[1.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 0.0]])
+    r = ferric.pcg_block(lambda p: a @ p, rhs, [1e-12] * 3, [9, 9, 1])
+    assert r["ends"] == ["converged", "curvature", "max_iterations"]
+    assert r["curvatures"][1] == -3.0 and r["iterations"] == [2, 0, 1]
+    broken = ferric.pcg_block(lambda p: p * np.nan, rhs, [1e-12] * 3, [9, 9, 9])
+    assert set(broken["ends"]) == {"breakdown"}
+
+    def raises(_x):
+        raise KeyError("mine")
+
+    with pytest.raises(KeyError, match="mine"):
+        ferric.pcg_block(raises, rhs, [1e-12] * 3, [9] * 3)
+    with pytest.raises(KeyError, match="mine"):
+        ferric.pcg_block(lambda p: a @ p, rhs, [1e-12] * 3, [9] * 3, precond=raises)
+    with pytest.raises(ValueError):
+        ferric.pcg_block(lambda p: a @ p, rhs, [1e-12], [9])
+
+
 def test_store_diis_solves_a_linear_fixed_point_on_every_tier():
     # x = M x + b with a contraction M: DIIS on the Jacobi iterates converges
     # to (1 - M)^-1 b, the same bits from memory and disk.
@@ -104,7 +217,9 @@ def test_store_diis_solves_a_linear_fixed_point_on_every_tier():
         x = np.zeros((6, 1))
         for _ in range(30):
             new = m @ x + b
-            x = d.step(new, new - x)
+            # The error may have another shape than the value.
+            x = d.step(new, np.vstack([new - x, np.zeros((2, 1))]))
+        assert len(d) == 5
         np.testing.assert_allclose(x, exact, atol=1e-10)
         final[storage] = x
     assert final["memory"].tobytes() == final["disk"].tobytes()

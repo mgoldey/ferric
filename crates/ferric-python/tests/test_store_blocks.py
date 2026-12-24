@@ -353,6 +353,22 @@ def test_exchange_plan_counts_bytes():
         ferric.exchange_plan(held[:2] + [(7, 9, 0, 6)], wanted)
 
 
+@pytest.mark.parametrize("storage", ["memory", "disk"])
+@pytest.mark.parametrize("max_elems", [None, 12])
+def test_redistribute_moves_rows_to_columns(storage, max_elems):
+    m = np.arange(60.0).reshape(10, 6)
+    held = [(0, 4, 0, 6), (4, 7, 0, 6), (7, 10, 0, 6)]
+    wanted = [(0, 10, 0, 2), (0, 10, 2, 4), (0, 10, 4, 6)]
+    parts, sent = ferric.redistribute(
+        m, held, wanted, panel_rows=2, max_elems=max_elems, storage=storage
+    )
+    for part, (r0, r1, c0, c1) in zip(parts, wanted, strict=True):
+        np.testing.assert_array_equal(part, m[r0:r1, c0:c1])
+    assert sent == ferric.exchange_plan(held, wanted, max_elems)[1]
+    with pytest.raises(ValueError):
+        ferric.redistribute(m, held, wanted[:2] + [(0, 11, 4, 6)])
+
+
 def _trace_log(b, scale, sign):
     y = b * scale
     pi = sign[:, None] * (y @ y.T)

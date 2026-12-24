@@ -6,13 +6,18 @@
 use super::make_err;
 use super::stored_solvers::{call_array, call_matvec, check_n_roots, history_tier};
 use super::stored_solvers::{py_pairs, remember, PyPairs};
+use super::stored_solvers::{report, space_or_default, start_columns};
+use crate::errors::{raise, Kind};
 use ferric_core::davidson::DavidsonSettings;
+use ferric_core::FerricError;
+use ferric_solve::casida::{casida_roots_from, CasidaOptions};
 use ferric_solve::{
     LanczosOptions, MatrixOperator, Outcome, Projected, StepEnd, DEFAULT_PANEL_BYTES,
 };
 use ndarray::{Array1, Array2, Axis};
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 /// Which pairs: an `int` counts them, a `float` is a distance from the centre.
 #[derive(FromPyObject)]
@@ -28,6 +33,93 @@ impl Wanted {
             Wanted::Beyond(distance) => ferric_solve::Wanted::Beyond { centre, distance },
         }
     }
+}
+
+/// One call of a Python `apply_pm`: both products of a block of columns.
+fn call_pair(apply_pm: &Bound<'_, PyAny>, x: &Array2<f64>) -> PyResult<(Array2<f64>, Array2<f64>)> {
+    let out = apply_pm.call1((PyArray2::from_array(apply_pm.py(), x),))?;
+    let (p, m): (PyReadonlyArray2<'_, f64>, PyReadonlyArray2<'_, f64>) = out.extract()?;
+    let (p, m) = (p.as_array().to_owned(), m.as_array().to_owned());
+    if p.dim() != x.dim() || m.dim() != x.dim() {
+        return Err(crate::errors::input_err(format!(
+            "apply_pm returned shapes {:?} and {:?} for input {:?}",
+            p.dim(),
+            m.dim(),
+            x.dim()
+        )));
+    }
+    Ok((p, m))
+}
+
+/// The lowest `n_roots` positive roots of the Casida pair `apply_pm` from the
+/// span of the columns of `start`, in a subspace that never exceeds
+/// `max_space`. Returns the dict of `davidson_symmetric_extended` with
+/// `vectors` holding `X+Y` and `partners` `X-Y`. An unstable reference is a
+/// `NumericalError`.
+#[pyfunction]
+#[pyo3(signature = (apply_pm, diag, start, n_roots, conv_tol=1e-6, max_iter=100, max_space=None, storage="memory"))]
+#[allow(clippy::too_many_arguments)]
+fn davidson_casida_from<'py>(
+    apply_pm: Bound<'py, PyAny>,
+    diag: PyReadonlyArray1<'py, f64>,
+    start: PyReadonlyArray2<'py, f64>,
+    n_roots: usize,
+    conv_tol: f64,
+    max_iter: usize,
+    max_space: Option<usize>,
+    storage: &str,
+) -> PyResult<Bound<'py, PyDict>> {
+    let diag = diag.as_array().to_vec();
+    let n = diag.len();
+    check_n_roots(n_roots, n)?;
+    let start = start_columns(&start, n)?;
+    let opts = CasidaOptions {
+        n_roots,
+        conv_tol,
+        max_iter,
+        max_space: space_or_default(max_space, n_roots),
+        tier: history_tier(storage)?,
+    };
+    let mut raised: Option<PyErr> = None;
+    let apply = |x: &Array2<f64>| remember(call_pair(&apply_pm, x), &mut raised);
+    let out = casida_roots_from(apply, &diag, start, &opts);
+    if let Some(e) = raised {
+        return Err(e);
+    }
+    let solve = out.map_err(|e| match e {
+        // A - B or A + B is not positive definite, or a product is not finite.
+        FerricError::General(msg) => raise(Kind::Numerical, msg),
+        e => make_err(e),
+    })?;
+    let py = apply_pm.py();
+    let d = report(py, n, solve.outcome)?;
+    let partners = Array2::from_shape_fn((n, solve.differences.len()), |(i, k)| {
+        solve.differences[k][i]
+    });
+    d.set_item("partners", PyArray2::from_owned_array(py, partners))?;
+    Ok(d)
+}
+
+/// The eigenpairs of the symmetric matrix `a` (its upper triangle is read)
+/// farthest from `centre`.
+#[pyfunction]
+#[pyo3(signature = (a, wanted, centre=0.0))]
+fn dense_symmetric<'py>(
+    py: Python<'py>,
+    a: PyReadonlyArray2<'py, f64>,
+    wanted: Wanted,
+    centre: f64,
+) -> PyResult<(Vec<f64>, Bound<'py, PyArray2<f64>>)> {
+    // Standard layout: LAPACK's "upper" is of the array as laid out.
+    let a = a.as_array().as_standard_layout().into_owned();
+    if a.nrows() != a.ncols() {
+        return Err(crate::errors::input_err(format!(
+            "a must be square, got shape {:?}",
+            a.dim()
+        )));
+    }
+    let p = ferric_solve::dense_symmetric(a, wanted.about(centre)).map_err(make_err)?;
+    Ok((p.eigenvalues, PyArray2::from_owned_array(py, p.vectors)))
 }
 
 /// The lowest `n_roots` positive roots of the Casida pair `apply_pm`
@@ -52,21 +144,7 @@ fn davidson_casida<'py>(
     };
     let tier = history_tier(storage)?;
     let mut raised: Option<PyErr> = None;
-    let call = |x: &Array2<f64>| -> PyResult<(Array2<f64>, Array2<f64>)> {
-        let out = apply_pm.call1((PyArray2::from_array(apply_pm.py(), x),))?;
-        let (p, m): (PyReadonlyArray2<'_, f64>, PyReadonlyArray2<'_, f64>) = out.extract()?;
-        let (p, m) = (p.as_array().to_owned(), m.as_array().to_owned());
-        if p.dim() != x.dim() || m.dim() != x.dim() {
-            return Err(crate::errors::input_err(format!(
-                "apply_pm returned shapes {:?} and {:?} for input {:?}",
-                p.dim(),
-                m.dim(),
-                x.dim()
-            )));
-        }
-        Ok((p, m))
-    };
-    let apply = |x: &Array2<f64>| remember(call(x), &mut raised);
+    let apply = |x: &Array2<f64>| remember(call_pair(&apply_pm, x), &mut raised);
     let out = ferric_solve::casida::casida_roots(apply, &diag, n_roots, &settings, tier);
     let pairs = out.and_then(|o| o.converged("Casida"));
     py_pairs(apply_pm.py(), diag.len(), pairs, raised)
@@ -232,6 +310,8 @@ fn power_lower_bound(
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(davidson_casida, m)?)?;
+    m.add_function(wrap_pyfunction!(davidson_casida_from, m)?)?;
+    m.add_function(wrap_pyfunction!(dense_symmetric, m)?)?;
     m.add_function(wrap_pyfunction!(augmented_hessian_step, m)?)?;
     m.add_function(wrap_pyfunction!(lanczos, m)?)?;
     m.add_function(wrap_pyfunction!(dense_from_operator, m)?)?;

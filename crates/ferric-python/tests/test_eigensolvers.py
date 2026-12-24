@@ -75,6 +75,51 @@ def test_augmented_hessian_step_is_the_bordered_eigenvector(lowest):
         ferric.augmented_hessian_step(lambda x: h @ x, g, -diag)
 
 
+def test_davidson_casida_from_returns_both_vectors_within_its_space():
+    d = 0.3 + 0.03 * np.arange(N)
+    rng = np.random.default_rng(1)
+    c1, c2 = (s * rng.standard_normal((N, N)) for s in (0.004, 0.002))
+    a, b = np.diag(d) + c1 + c1.T, c2 + c2.T
+    exact, *_ = ferric.davidson_casida(
+        lambda x: ((a + b) @ x, (a - b) @ x), d, 3, conv_tol=1e-9
+    )
+    start = np.eye(N)[:, :3]
+    out = {}
+    for storage in ("memory", "disk"):
+        r = ferric.davidson_casida_from(
+            lambda x: ((a + b) @ x, (a - b) @ x),
+            d,
+            start,
+            3,
+            conv_tol=1e-9,
+            max_space=12,
+            storage=storage,
+        )
+        assert r["stopped"] is None and r["restarts"] > 0
+        om, xpy, xmy = np.array(r["eigenvalues"]), r["vectors"], r["partners"]
+        np.testing.assert_allclose(om, exact, rtol=0, atol=1e-8)
+        np.testing.assert_allclose((a + b) @ xpy, xmy * om, atol=2e-9)
+        np.testing.assert_allclose((a - b) @ xmy, xpy * om, atol=2e-9)
+        np.testing.assert_allclose(np.sum(xpy * xmy, axis=0), 1.0, atol=1e-12)
+        out[storage] = xpy
+    assert out["memory"].tobytes() == out["disk"].tobytes()
+    with pytest.raises(ferric.NumericalError):
+        ferric.davidson_casida_from(lambda x: ((a + b) @ x, -(a - b) @ x), d, start, 3)
+
+
+def test_dense_symmetric_picks_the_farthest_pairs():
+    w, a = _dielectric()
+    e, v = ferric.dense_symmetric(a, 4, centre=1.0)
+    np.testing.assert_allclose(e, w[:4], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(a @ v, v * np.array(e), atol=1e-12)
+    # Only the upper triangle is read, whatever the memory order.
+    e2, _ = ferric.dense_symmetric(np.asfortranarray(np.triu(a)), 4, centre=1.0)
+    np.testing.assert_allclose(e2, e, rtol=0, atol=1e-13)
+    assert len(ferric.dense_symmetric(a, 2.0, centre=1.0)[0]) == np.sum(w > 3.0)
+    with pytest.raises(ValueError):
+        ferric.dense_symmetric(a[:3], 1)
+
+
 def test_lanczos_and_the_dense_solve_give_the_same_pairs():
     w, a = _dielectric()
     start = np.random.default_rng(2).standard_normal((N, 5))

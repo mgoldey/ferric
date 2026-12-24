@@ -20,7 +20,7 @@
 //! or an `A − B` that is not positive definite is an instability of the
 //! reference, and an error.
 
-use crate::basis::{apply, orthonormalize, Basis};
+use crate::basis::{apply, orthonormalize, start_vectors, Basis};
 use crate::davidson::{ConvergedBy, NullDirection, Outcome, RitzPairs, Stall, Unconverged};
 use crate::operator::{columns_to_vecs, MatrixOperator};
 use crate::precond::PRECOND_FLOOR;
@@ -163,7 +163,7 @@ fn casida_correction(
 /// LAPACK call or scratch file; an empty problem. Not converging is an
 /// [`Outcome`].
 pub fn casida_roots<F>(
-    mut apply_pm: F,
+    apply_pm: F,
     diag: &Array1<f64>,
     n_roots: usize,
     settings: &DavidsonSettings,
@@ -183,12 +183,110 @@ where
     let max_space = resolve_space(settings, guess.len(), n_roots, dim);
     let diag = diag.as_standard_layout();
     let diag = diag.as_slice().expect("standard layout");
-
+    let start = columns_to_vecs(&guess_vectors(dim, &guess));
+    let opts = CasidaOptions {
+        n_roots,
+        conv_tol: settings.conv_tol,
+        max_iter: settings.max_iter,
+        max_space,
+        tier,
+    };
     // A restart may leave `max_space` vectors, and two corrections per root
     // still follow it.
-    let capacity = max_space.saturating_add(2 * n_roots).min(dim);
-    let mut basis = Basis::new(WHO, capacity, dim, 2, tier)?;
-    let mut new = columns_to_vecs(&guess_vectors(dim, &guess));
+    let limits = Limits {
+        keep: max_space,
+        capacity: max_space.saturating_add(2 * n_roots).min(dim),
+    };
+    Ok(iterate(apply_pm, diag, start, &opts, limits)?.outcome)
+}
+
+/// Settings of [`casida_roots_from`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CasidaOptions {
+    /// Positive roots wanted, between 1 and the dimension.
+    pub n_roots: usize,
+    /// Converged when every residual norm (module docs) is at or below this.
+    pub conv_tol: f64,
+    /// Rayleigh–Ritz steps at most (0 is read as 1).
+    pub max_iter: usize,
+    /// Vectors the subspace never exceeds, capped at the dimension. A solve
+    /// needs room for the sums and differences of its roots and for new
+    /// directions; below about four per root it can stall.
+    pub max_space: usize,
+    /// Where the subspace and its images live; the same bits either way.
+    pub tier: Tier,
+}
+
+/// What [`casida_roots_from`] ended with.
+#[derive(Debug, Clone)]
+pub struct CasidaSolve {
+    /// The roots, their vectors `X+Y`.
+    pub outcome: Outcome,
+    /// `X−Y` of each root in `outcome`, converged or not.
+    pub differences: Vec<Vec<f64>>,
+}
+
+/// [`casida_roots`] from the span of `start` (any non-zero vectors, those that
+/// do not fit the subspace left out) in a subspace that never exceeds
+/// [`CasidaOptions::max_space`], returning `X−Y` as well. The roots are the
+/// lowest the subspace reaches: a start inside an invariant subspace never
+/// leaves it.
+///
+/// # Errors
+///
+/// As [`casida_roots`], and unusable start vectors.
+pub fn casida_roots_from<F>(
+    apply_pm: F,
+    diag: &[f64],
+    start: Vec<Vec<f64>>,
+    opts: &CasidaOptions,
+) -> Result<CasidaSolve, FerricError>
+where
+    F: FnMut(&Array2<f64>) -> Result<(Array2<f64>, Array2<f64>), FerricError>,
+{
+    let dim = diag.len();
+    if opts.n_roots == 0 || opts.n_roots > dim {
+        return Err(FerricError::General(format!(
+            "{WHO}: {} roots asked for of a problem of {dim}",
+            opts.n_roots
+        )));
+    }
+    let capacity = opts.max_space.clamp(1, dim);
+    let start = start_vectors(WHO, start, dim, capacity)?;
+    let limits = Limits {
+        // Room for one new direction per root.
+        keep: capacity.saturating_sub(opts.n_roots).max(opts.n_roots),
+        capacity,
+    };
+    let opts = CasidaOptions {
+        max_space: capacity,
+        ..*opts
+    };
+    iterate(apply_pm, diag, start, &opts, limits)
+}
+
+/// Sizes of the subspace of [`iterate`].
+struct Limits {
+    /// Vectors a restart leaves at most.
+    keep: usize,
+    /// Vectors held at most.
+    capacity: usize,
+}
+
+/// The iteration from the orthonormal vectors `new`. A restart comes before
+/// corrections that would take the subspace past `opts.max_space`.
+fn iterate<F>(
+    mut apply_pm: F,
+    diag: &[f64],
+    mut new: Vec<Vec<f64>>,
+    opts: &CasidaOptions,
+    limits: Limits,
+) -> Result<CasidaSolve, FerricError>
+where
+    F: FnMut(&Array2<f64>) -> Result<(Array2<f64>, Array2<f64>), FerricError>,
+{
+    let (dim, n_roots, n_low) = (diag.len(), opts.n_roots, new.len());
+    let mut basis = Basis::new(WHO, limits.capacity, dim, 2, opts.tier)?;
     let (mut iterations, mut products, mut restarts) = (0, 0, 0);
     loop {
         products += new.len();
@@ -205,7 +303,7 @@ where
         basis.extend(&new, &[plus, second.unwrap_or_default()])?;
         iterations += 1;
 
-        let r = casida_ritz(basis.projected(0), basis.projected(1), n_roots, guess.len())?;
+        let r = casida_ritz(basis.projected(0), basis.projected(1), n_roots, n_low)?;
         let found = r.omega.len();
         let sums = basis.combine(r.sum.view())?;
         let differences = basis.combine(r.difference.view())?;
@@ -221,7 +319,7 @@ where
             let size = (0.5 * (LaneDot::dot(&p, &p) + LaneDot::dot(&m, &m))).sqrt();
             residuals.push(size);
             // Written so that a NaN norm is not converged.
-            if !(size <= settings.conv_tol) {
+            if !(size <= opts.conv_tol) {
                 casida_correction((&mut p, &mut m), (sum, difference), omega, diag);
                 corrections.extend([p, m]);
             }
@@ -237,19 +335,25 @@ where
             extended: false,
         };
         if found == n_roots && corrections.is_empty() {
-            return Ok(Outcome::Converged(pairs, ConvergedBy::Residual));
+            return Ok(CasidaSolve {
+                outcome: Outcome::Converged(pairs, ConvergedBy::Residual),
+                differences,
+            });
         }
         let stopped = |reason| {
-            Ok(Outcome::Unconverged(Unconverged {
-                reason,
-                best: pairs,
-                conv_tol: settings.conv_tol,
-            }))
+            Ok(CasidaSolve {
+                outcome: Outcome::Unconverged(Unconverged {
+                    reason,
+                    best: pairs,
+                    conv_tol: opts.conv_tol,
+                }),
+                differences,
+            })
         };
-        if iterations >= settings.max_iter {
+        if iterations >= opts.max_iter {
             return stopped(Stall::MaxIterations);
         }
-        if basis.len() + corrections.len() > max_space {
+        if basis.len() + corrections.len() > opts.max_space {
             // Onto span{X+Y, X−Y} of the targets plus the lowest directions,
             // as many as there were start vectors. The latter matter: neither
             // the products nor the preconditioner mix point-group irreps, so a
@@ -262,7 +366,7 @@ where
                 .into_iter()
                 .flat_map(columns_to_vecs)
                 .collect();
-            basis.collapse(&orthonormalize(None, kept, NULL, max_space)?)?;
+            basis.collapse(&orthonormalize(None, kept, NULL, limits.keep)?)?;
             restarts += 1;
         }
         new = basis.orthonormalize(corrections, NULL, basis.room())?;

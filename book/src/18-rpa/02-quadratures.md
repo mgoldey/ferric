@@ -32,7 +32,7 @@ $\omega$ stays the range-separation parameter (chapter @sec:notation, section @s
 |---|---|
 | Rust | `ferric-rpa/src/quadrature.rs::build_quadrature`; `ferric-quadrature/src/frequency.rs::{gauss_legendre_nodes,chebyshev_tan_nodes}`, `ferric-quadrature/src/gauss_legendre.rs::gauss_legendre`, `ferric-quadrature/src/elliptic.rs::EllipticRule` |
 | CLI | `[rpa] quadrature`, `n_quad`, `u0` |
-| Python | `quadrature=`, `n_quad=`, `u0=` of `run_pdep_rpa`, `run_gw` and the other frequency-route functions; `elliptic_quadrature(n_quad, emin, emax)` returns the nodes, weights and bound |
+| Python | `quadrature=`, `n_quad=`, `u0=` of `run_pdep_rpa`, `run_gw` and the other frequency-route functions; `elliptic_quadrature(n_quad, emin, emax)` returns the nodes, weights and bound, `gauss_legendre(n)` and `gauss_legendre_frequency(n, u0)` the Gauss–Legendre rule on $[-1, 1]$ and on $[0, \infty)$ |
 
 ## The rule {#quadratures-rule}
 
