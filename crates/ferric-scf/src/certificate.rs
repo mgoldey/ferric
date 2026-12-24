@@ -683,14 +683,7 @@ pub fn cdft_certificate(
             ),
         );
     }
-    let w_grid = config
-        .dft_grid
-        .clone()
-        .unwrap_or(ferric_dft::grid::AtomicGridConfig {
-            n_radial: 99,
-            n_angular: 302,
-            ..Default::default()
-        });
+    let w_grid = crate::cdft_driver::weight_grid(config);
     c = c
         .with_approximation(
             "cdft-weight-grid",

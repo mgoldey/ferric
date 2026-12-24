@@ -360,12 +360,14 @@ pub(crate) fn cdft_hamiltonian_key(emol: &Molecule, config: &RhfConfig) -> Strin
 ///                     Limits of that check's eigensolve, as in `run_rhf`
 ///                     (100 iterations, 40 vectors). ValueError with
 ///                     stability_descent=False.
-///   grid_radial /     Becke/Lebedev grid for the weight operator. Both unset
-///   grid_angular      (default) = 99 x 302 for W (the XC grid, if any, keeps
-///                     its 75 x 110 default). Setting either uses the given
-///                     grid for BOTH W and XC, the unset one defaulting to
-///                     99 / 302. The weight quadrature must resolve
-///                     populations below lambda_tol (75 x 110 floors at ~1e-4).
+///   grid_radial, grid_angular, grid_prune, grid_weight_cut, grid_partition
+///                     The grid keywords of `run_dft`. All unset (default) =
+///                     a flat 99 x 302 grid for the weight operator W (the XC
+///                     grid, if any, keeps its functional's default). Setting
+///                     any one uses the grid they describe in `run_dft`, the
+///                     unset ones at its defaults, for BOTH W and XC. The
+///                     weight quadrature must resolve populations below
+///                     lambda_tol (75 x 110 floors at ~1e-4).
 ///
 /// The SCF knobs (`scf_max_iter`, `scf_energy_conv`, `scf_density_conv`,
 /// `diis_size` .. `guess`) mean what they do in `run_uhf`; unset ones take the
@@ -385,6 +387,7 @@ pub(crate) fn cdft_hamiltonian_key(emol: &Molecule, config: &RhfConfig) -> Strin
     guess=None, grid_radial=None, grid_angular=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, scf_ri_k_local=None,
     stability_max_iter=None, stability_max_subspace=None,
+    grid_prune=None, grid_weight_cut=None, grid_partition=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_cdft(
@@ -420,6 +423,9 @@ pub(crate) fn run_cdft(
     scf_ri_k_local: Option<f64>,
     stability_max_iter: Option<usize>,
     stability_max_subspace: Option<usize>,
+    grid_prune: Option<&str>,
+    grid_weight_cut: Option<f64>,
+    grid_partition: Option<&str>,
 ) -> PyResult<PyCdftResult> {
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use ferric_dft::cdft::{Constraint, SpinChannel};
@@ -547,27 +553,16 @@ pub(crate) fn run_cdft(
     };
 
     // ── grid ──
-    let dft_grid = if grid_radial.is_none() && grid_angular.is_none() {
-        None
-    } else {
-        use ferric_dft::prune::SUPPORTED_LEBEDEV_ORDERS;
-        let n_radial = grid_radial.unwrap_or(99);
-        let n_angular = grid_angular.unwrap_or(302);
-        if n_radial == 0 {
-            return Err(value_err("run_cdft: grid_radial must be > 0".into()));
-        }
-        if !SUPPORTED_LEBEDEV_ORDERS.contains(&n_angular) {
-            return Err(value_err(format!(
-                "run_cdft: grid_angular = {n_angular} is not a supported Lebedev order \
-                 (supported: {SUPPORTED_LEBEDEV_ORDERS:?})"
-            )));
-        }
-        Some(ferric_dft::grid::AtomicGridConfig {
-            n_radial,
-            n_angular,
-            ..Default::default()
-        })
-    };
+    // The production scheme at the requested size, as in `run_dft`; `None`
+    // leaves W on its 99 x 302 grid and the functional on its default.
+    let dft_grid = crate::resolve_dft_grid_with_cut(
+        xc.as_deref(),
+        grid_radial,
+        grid_angular,
+        grid_prune,
+        grid_weight_cut,
+        grid_partition,
+    )?;
 
     let k_builder = crate::parse_k_builder(k_builder)?;
     let mut config = ferric_scf::options::ScfOptions {

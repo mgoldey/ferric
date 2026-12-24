@@ -24,6 +24,13 @@ the files only.
   meta-GGA now keeps the other keys at that default (before: at 75 x 302).
   Periodic runs keep their own grid. A checkpoint of a meta-GGA SCF on the old
   default grid does not match the new one.
+- **Constrained DFT takes the `[dft]` grid keys, and a grid size keeps the
+  default scheme.** `[cdft] grid_radial` / `grid_angular` (Python `run_cdft`)
+  used to switch to a flat Becke grid with no weight cutoff; they now give the
+  default pruning, cutoff and partition at that size, an unset size is the
+  functional's default (was 99 / 302), and `grid_prune`, `grid_weight_cut` and
+  `grid_partition` act. `"none"`, `0` and `"becke"` give the old grid. With no
+  grid key nothing changes.
 - **`ks_gradient_closed`, `ks_gradient_uks` and `ks_gradient_roks` (Rust)
   differentiate the grid the SCF ran on**, which the SCF result now records
   (`ScfResult::xc_grids`). They used the default grid whatever the SCF ran on,

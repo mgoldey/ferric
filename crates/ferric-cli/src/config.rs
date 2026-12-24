@@ -629,7 +629,7 @@ impl ParallelCfg {
     }
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct DftCfg {
     /// XC functional name: "LDA", "PBE", "B3LYP", "HSE06-V", or any libxc name.
@@ -5669,10 +5669,11 @@ impl Config {
         }
     }
 
-    /// Does this run build a Kohn-Sham integration grid at all? `[dft]
-    /// grid_prune` only means something when it does.
+    /// Does this run build an integration grid the `[dft]` grid keys describe?
+    /// A Kohn-Sham run does, and so does a constrained one, whose weight
+    /// operator is integrated on it with or without a functional.
     fn runs_a_ks_grid(&self) -> bool {
-        self.ks_grid_functional().is_some()
+        self.ks_grid_functional().is_some() || self.cdft.is_some()
     }
 
     /// The functional integrated on the run's Kohn-Sham grid, wherever its
@@ -5690,13 +5691,17 @@ impl Config {
     /// The run's main KS grid (`RhfConfig::dft_grid`): the `[dft]` grid keys
     /// ([`DftCfg::grid_config`]) when any is set, otherwise `None`: the
     /// functional's default
-    /// ([`ferric_dft::grid::AtomicGridConfig::for_functional`]).
+    /// ([`ferric_dft::grid::AtomicGridConfig::for_functional`]). A constrained
+    /// run may write the two sizes in `[cdft]` instead.
     pub fn main_dft_grid(
         &self,
         prune: Option<ferric_dft::prune::PruneScheme>,
     ) -> Result<Option<ferric_dft::grid::AtomicGridConfig>, String> {
-        self.dft
-            .grid_config(prune, self.ks_grid_functional().as_deref())
+        let xc = self.ks_grid_functional();
+        match &self.cdft {
+            Some(c) => crate::cdft::main_grid(c, &self.dft, prune, xc.as_deref()),
+            None => self.dft.grid_config(prune, xc.as_deref()),
+        }
     }
 
     /// Refuse a `[dft]` key that the selected `method.kind` never reads.

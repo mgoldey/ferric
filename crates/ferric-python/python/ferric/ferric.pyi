@@ -6256,6 +6256,9 @@ def run_cdft(
     scf_ri_k_local: float | None = None,
     stability_max_iter: int | None = None,
     stability_max_subspace: int | None = None,
+    grid_prune: str | None = None,
+    grid_weight_cut: float | None = None,
+    grid_partition: str | None = None,
 ) -> CdftResult:
     """Constrained UHF/UKS (Wu-Van Voorhis cDFT) with Becke fragment populations.
 
@@ -6266,7 +6269,9 @@ def run_cdft(
     descended from and the lower constraint-satisfying state kept (skipped for UKS).
     ``stability_max_iter`` / ``stability_max_subspace`` limit its eigensolve, as in
     ``run_rhf`` (``ValueError`` with ``stability_descent=False``).
-    The weight grid defaults to 99 x 302. Unset SCF knobs take the Rust ``RhfConfig``
+    The weight grid defaults to a flat 99 x 302, the functional's to its own default;
+    any of the ``grid_*`` keywords of ``run_dft`` puts both on the grid they describe there.
+    Unset SCF knobs take the Rust ``RhfConfig``
     defaults (``max_iter`` 200); ``df_*_aux`` unset = exact J/K.
     """
     ...

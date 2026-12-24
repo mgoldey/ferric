@@ -685,10 +685,9 @@ The section reads `[scf]` `max_iter` / `energy_conv` / `density_conv` /
 `diis_size` / `integral_thresh` / `k_builder` / `df_j_aux` / `df_k_aux` /
 `ri_j_precision` / `ri_k_precision` / `level_shift` / `mom_after_iter` /
 `guess` / `guess_basis` / `guess_projection` / `verbose` / `eri_precision` /
-`jk_storage`, `[dft] functional`, `[external_potential]`, `[memory]`,
-`[parallel]` and `[output]`. Any other section or `[scf]` key, `[dft]` grid and
-dispersion keys included, is an error at load time: the grid of the weight
-operator is `[cdft] grid_radial` / `grid_angular`. `[scf] max_iter` is the cap
+`jk_storage`, `[dft]` `functional` and the grid keys, `[external_potential]`,
+`[memory]`, `[parallel]` and `[output]`. Any other section or `[scf]` key, and
+`[dft] dispersion`, is an error at load time. `[scf] max_iter` is the cap
 of each inner SCF; the lambda loop's cap is `[cdft] max_outer`. The Wu–Van
 Voorhis coupling of two diabats (`cdft_coupling`) is Python only.
 
@@ -698,7 +697,7 @@ Voorhis coupling of two diabats (`cdft_coupling`) is Python only.
 | `lambda_tol` | float | `1e-5` | electrons, > 0 | The solve stops when `max \|N_C − target_C\|` is below this. A flat stretch of `N(λ)` costs outer iterations, not accuracy; a looser value accepts a λ further from the root. Python `lambda_tol`. |
 | `max_outer` | integer | `30` | ≥ 1 | Cap on the outer λ-Newton iterations; exhausting it is an error and nothing unconverged is reported. A start far from the root needs at least \|λ_root\| iterations (the step is clamped to 1). Python `max_outer`. |
 | `stability_descent` | bool | `true` | | After the λ loop converges, check the λ-augmented orbital Hessian and descend if the constrained state is a saddle (UHF only; skipped with a functional). Not the same key as `[scf] stability_descent`, which is refused here. Its eigensolve has the limits `[scf] stability_max_iter` and `stability_max_subspace`; `[cdft]` has no keys for them. Python `stability_descent`. |
-| `grid_radial` | integer | unset | > 0 | Radial points of the Becke/Lebedev grid of the weight operator, and of the XC functional when one is set. Both grid keys unset: the weight operator uses 99 × 302 and the XC grid its own default. Either set: both use the given size, the unset one at 99 / 302, on a flat Becke grid with no weight cutoff, not the `ksdft` default scheme. Python `grid_radial`. |
+| `grid_radial` | integer | unset | > 0 | Radial points of the grid of the weight operator, and of the XC functional when one is set. The same setting as `[dft] grid_radial`; giving both is an error. No grid key in `[cdft]` or `[dft]`: the weight operator uses a flat 99 × 302 grid and the XC functional its own default. Any grid key set: both use the grid the [`[dft]`](#dft) keys describe, with the default pruning, weight cutoff and partition unless a key changes them. Python `grid_radial`. |
 | `grid_angular` | integer | unset | a supported Lebedev order | See `grid_radial`. Python `grid_angular`. |
 
 ### `[[cdft.constraint]]`
