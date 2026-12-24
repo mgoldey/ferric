@@ -1,9 +1,8 @@
 //! PAIR-SUM validation for the C6 lane (policy decision, 2026-09-16).
 //!
-//! BACKGROUND. `wiki/VALIDATION.md` carried "Per-atom C6 magnitudes (any
-//! partition) — partition-dependent, ~10x spread" under "Claimed-but-unproven".
-//! That item is UNCLOSEABLE as stated, and this file records why and what
-//! replaced it:
+//! BACKGROUND. The magnitude of a per-atom C6 (any partition) was once listed
+//! as a claim still to be validated. It cannot be, and this file records why
+//! and what replaced it:
 //!
 //!   * A per-atom C6 is not a physical observable. It is a PARTITION
 //!     CONVENTION — a choice of how to carve one molecular density into

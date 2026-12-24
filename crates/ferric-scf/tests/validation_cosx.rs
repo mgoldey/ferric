@@ -14,7 +14,7 @@
 //! grid error responds to differently: diffuse functions on a 3-atom molecule,
 //! and a 14-atom chain (more Becke cell boundaries, the system on which the
 //! "−3.4e-5 floor" was investigated and resolved as the Lebedev-302 angular
-//! limit — wiki/validation-campaign-bugs-2026-09.md C1).
+//! limit).
 //!
 //! 1. **Exactness anchor (grid → ∞ is exact K).** For each system, the COSX
 //!    SCF energy is computed live on a ladder of grids and compared with

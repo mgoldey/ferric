@@ -93,6 +93,15 @@ pub enum PseudoOrbitals {
     Canonical,
 }
 
+impl PseudoOrbitals {
+    /// The pivoted Cholesky factors at `tol`, or untruncated when `None`.
+    pub fn cholesky(tol: Option<f64>) -> Self {
+        Self::Cholesky {
+            tol: tol.unwrap_or(0.0),
+        }
+    }
+}
+
 /// Which energy to evaluate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CddEnergy {
@@ -103,6 +112,15 @@ pub enum CddEnergy {
         /// Opposite-spin scaling coefficient (Jung/Head-Gordon: 1.3).
         c_os: f64,
     },
+}
+
+impl CddEnergy {
+    /// SOS-MP2 at `c_os`, or at [`crate::laplace::DEFAULT_SOS_C_OS`] when `None`.
+    pub fn sos(c_os: Option<f64>) -> Self {
+        Self::Sos {
+            c_os: c_os.unwrap_or(crate::laplace::DEFAULT_SOS_C_OS),
+        }
+    }
 }
 
 /// Configuration of [`omega_ri_cdd_mp2`].
@@ -133,8 +151,8 @@ impl Default for OmegaRiCddConfig {
         Self {
             fit: RiFit::Coulomb,
             frozen_core: 0,
-            n_quad: 7,
-            orbitals: PseudoOrbitals::Cholesky { tol: 0.0 },
+            n_quad: crate::laplace::DEFAULT_LAPLACE_POINTS,
+            orbitals: PseudoOrbitals::cholesky(None),
             energy: CddEnergy::Mp2,
             schwarz_thresh: 0.0,
             pair_thresh: 0.0,

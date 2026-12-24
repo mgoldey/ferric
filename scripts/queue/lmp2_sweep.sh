@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Quiet-box sweep of the integral-direct amplitude-threshold local MP2 through
 # the CLI (kind = "rimp2" / "att-rimp2" + [local] integral_direct = true).
-# Replicates and extends wiki/amplitude-threshold-lmp2.md §33/§34:
+# Cells:
 #   alkane C20/C32/C48 x eps 1e-3/1e-4/1e-5 x {Coulomb, erfc(omega=1.0 Bohr^-1)}
-#   6-31G / cc-pvdz-ri, frozen_core = nc, maps at the §29 production values,
+#   6-31G / cc-pvdz-ri, frozen_core = nc, maps at the production values,
 #   pair gate ON (gate_cal 0.7 / 0.02) as in the bench,
 #   plus the EXACT canonical reference at C20/C32 for both operators.
 # eps = 1e-5 has never been measured: its C20 cells run first as a memory

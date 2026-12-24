@@ -1,7 +1,6 @@
 """PySCF references for the second set of building-block ports in examples/python/.
 
-The ports are the Phase 1 exit test's second set (wiki/moonshot-reference-code.md,
-Pillar 2); each reference here is PySCF's own implementation of the method:
+Each reference here is PySCF's own implementation of the method:
 
 * ``delta_scf_from_blocks.py``: O/N 1s core-hole Delta-SCF, cc-pVDZ. The
   neutral RHF, then the doublet cation's UHF under ``scf.addons.mom_occ``,

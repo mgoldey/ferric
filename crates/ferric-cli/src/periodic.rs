@@ -100,6 +100,11 @@ pub fn run_periodic(cfg: &Config) -> Result<(), CliError> {
             "internal: run_periodic called without a periodic plan",
         ));
     };
+    if let Some(w) =
+        ferric_pbc::budget::storage_ignored_warning(&ferric_tensors::store::named_settings())
+    {
+        eprintln!("warning: {w}");
+    }
     // `gdf_omega = "auto"`: price the cell, then run as if the chosen value
     // had been written (an explicit `gdf_omega` never reaches this).
     let mut s = setup(cfg, plan0)?;
@@ -3468,30 +3473,13 @@ fn run_periodic_optimize(
     plan: &PeriodicPlan,
     s: &Setup,
 ) -> Result<(Outcome, Option<OptimizeInfo>), CliError> {
-    use ferric_scf::optimize::{optimize_coordinates, CoordSystem, OptimizeConfig};
+    use ferric_scf::optimize::optimize_coordinates;
     if let Some(cr) = plan.cell_relax.as_ref() {
         return run_periodic_cell_relax(cfg, plan, s, cr);
     }
     // An explicit initial_hessian = "lindh" is refused by optimize_coordinates
     // (a periodic cell has no molecular model Hessian here).
-    let (initial_hessian, trust_update) = cfg.optimize.search_options()?;
-    let opt_config = OptimizeConfig {
-        initial_hessian,
-        trust_update,
-        max_steps: cfg.optimize.max_steps.unwrap_or(100),
-        g_max_thresh: cfg.optimize.g_max_thresh.unwrap_or(4.5e-4),
-        g_rms_thresh: cfg.optimize.g_rms_thresh.unwrap_or(3.0e-4),
-        e_conv: cfg.optimize.e_conv.unwrap_or(1e-6),
-        trust_radius: cfg.optimize.trust_radius.unwrap_or(0.1),
-        // Cartesian only; `periodic_plan` refused anything else.
-        coord_system: CoordSystem::Cartesian,
-        // Read only by the molecular SCF drivers; the closure below solves
-        // each periodic SCF itself (`periodic_plan` refuses `true`).
-        scf_warm_start: false,
-        // `[optimize] resume` is refused with `[cell]`; the periodic search
-        // writes per-step records only.
-        restart: Default::default(),
-    };
+    let opt_config = cfg.optimize.periodic_search_config()?;
     let base = s.cell.mol().clone();
     let x0: Vec<f64> = base.atoms.iter().flat_map(|a| [a.x, a.y, a.zpos]).collect();
     let at = |x: &[f64]| -> Molecule {
@@ -3671,20 +3659,8 @@ fn run_periodic_cell_relax(
     cr: &crate::config::CellRelaxPlan,
 ) -> Result<(Outcome, Option<OptimizeInfo>), CliError> {
     use ferric_pbc::cellopt::{antisymmetric_max, CellCoords};
-    use ferric_scf::optimize::{optimize_coordinates_until, CoordSystem, OptimizeConfig};
-    let (initial_hessian, trust_update) = cfg.optimize.search_options()?;
-    let opt_config = OptimizeConfig {
-        initial_hessian,
-        trust_update,
-        max_steps: cfg.optimize.max_steps.unwrap_or(100),
-        g_max_thresh: cfg.optimize.g_max_thresh.unwrap_or(4.5e-4),
-        g_rms_thresh: cfg.optimize.g_rms_thresh.unwrap_or(3.0e-4),
-        e_conv: cfg.optimize.e_conv.unwrap_or(1e-6),
-        trust_radius: cfg.optimize.trust_radius.unwrap_or(0.1),
-        coord_system: CoordSystem::Cartesian,
-        scf_warm_start: false,
-        restart: Default::default(),
-    };
+    use ferric_scf::optimize::optimize_coordinates_until;
+    let opt_config = cfg.optimize.periodic_search_config()?;
     let gpa = ferric_core::units::HARTREE_PER_BOHR3_TO_GPA;
     let p_au = cr.pressure_gpa / gpa;
     let mutation = cell_grad_mutation()?;

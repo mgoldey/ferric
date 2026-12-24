@@ -1,6 +1,4 @@
-//! Pair-union RI fitting-domain probe — the gating measurement identified by
-//! the 2026-08-12 adversarial review of wiki/local-ri-robust-domain-fitting.md
-//! §7: do PAIR-union aux domains P_ij = P_i ∪ P_j inherit the single-orbital
+//! Pair-union RI fitting-domain probe: do PAIR-union aux domains P_ij = P_i ∪ P_j inherit the single-orbital
 //! robust-fit behavior as the pair separates?
 //!
 //! For every occupied pair (i<=j) of Boys-localized orbitals, BOTH densities

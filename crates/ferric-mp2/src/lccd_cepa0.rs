@@ -1,9 +1,9 @@
 //! LCCD / CEPA(0): closed-shell spatial linearized coupled-cluster doubles.
 //!
 //! Proved element-by-element against a full spin-orbital antisymmetrized
-//! LCCD residual in `wiki/notebooks/16-lccd-cepa0.ipynb` (exact ERIs, via
-//! an INDEPENDENT second solve rather than a residual check on borrowed
-//! amplitudes). The spatial ring term below needed FOUR distinct pieces,
+//! LCCD residual (exact ERIs, via an INDEPENDENT second solve rather than a
+//! residual check on borrowed amplitudes); `scripts/gen_lccd_oracle_refs.py`
+//! makes the reference energies the tests hold it to. The spatial ring term below needed FOUR distinct pieces,
 //! each traced to a specific spin sector of the `k,c` contraction — do not
 //! "simplify" it, and note that the `P(ij)P(ab)` swaps are INDEPENDENT, not
 //! a joint transposition.

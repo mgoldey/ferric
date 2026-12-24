@@ -2,11 +2,10 @@
 //! family already implemented in [`crate::drpa_amplitude`].
 //!
 //! Both are PROVED against a full spin-orbital antisymmetrized Riccati
-//! oracle in `wiki/notebooks/15-sosex-rccd.ipynb` (exact-ERI, not RI), so a
-//! disagreement here is an implementation bug by construction. The spatial
-//! forms below are the notebook's §4 and §7 verified results — do not
-//! re-derive them, and do not "simplify" the index placements: several
-//! plausible-looking alternatives were regressed away in the notebook.
+//! oracle (exact-ERI, not RI), so a disagreement here is an implementation
+//! bug by construction. `scripts/gen_rccd_oracle_refs.py` makes the reference
+//! energies the tests hold them to. Do not "simplify" the index placements:
+//! several plausible-looking alternatives failed against the oracle.
 //!
 //! # SOSEX (second-order screened exchange)
 //!

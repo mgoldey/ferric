@@ -2,8 +2,7 @@
 """Sympy proofs: the WSHG23 local-MP2 energy vs ferric's Stage D (#605) energy.
 
 Finding this script is built around: they are the SAME functional. WSHG23
-(JCTC 19, 7577), Eq 10 and sec. 3.1, as summarized in
-wiki/amplitude-threshold-lmp2.md sec. 2c, evaluates the Hylleraas functional
+(JCTC 19, 7577), Eq 10 and sec. 3.1, evaluates the Hylleraas functional
 with the final CG residual folded in. ferric computed the plain linear form
 until Stage D. So the comparison has three parts:
 
@@ -219,8 +218,7 @@ for dv in ([1, 0, 0, 0], [1, 1, 1, 1], [1, -1, -1, 1], [0, 1, -1, 0], [3, -2, 5,
 
 section("Claim 7 (ARITHMETIC, not proof): what each stopping rule implies")
 # Inputs, none proven here:
-#  - WSHG23's ||r|| < 2.5 sqrt(eps): verified in sec. 3.1 of the paper (see
-#    wiki/hylleraas-lmp2-lit-search-2026-10-30.md). It is absolute and uses the
+#  - WSHG23's ||r|| < 2.5 sqrt(eps): verified in sec. 3.1 of the paper. It is absolute and uses the
 #    unpreconditioned residual; the paper leaves the norm type and units unstated.
 #  - 3||PJ||^2/lmin = 3.97 Ha for C8 Coulomb, and the measured gap/bound ratio
 #    of about 0.18: from the #605 table (6-31G, eps 1e-4).

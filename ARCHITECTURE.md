@@ -18,10 +18,14 @@ ferric-core
           -> frontends (ferric-cli, ferric-python)
 ```
 
+- **Dependencies point down.** `scripts/check_crate_layers.py` lists the crates of
+  each layer and fails on a dependency that points up, on one inside a layer
+  that is not named there with its reason, and on a crate it does not list.
 - **Method crates own policy.** Every default (convergence thresholds, auxiliary
   basis names, cross-option rules such as "no RI-K default under COSX") lives
   in the method crate as a named `const` or in a `Default` impl. Frontends do
-  not hard-code defaults.
+  not hard-code defaults: `scripts/tests/test_front_end_defaults.py` finds a
+  number written there.
 - **Frontends are thin adapters.** The CLI turns TOML into the method crate's
   options type; the Python bindings turn keyword arguments into the same type.
   Neither is a second source of truth. `ferric_scf::options` is the first such

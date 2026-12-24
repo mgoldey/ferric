@@ -36,7 +36,7 @@ Checked (file:line is crates/ferric-scf/src/ks_fixed_grid.rs):
      V[W'_x f_r, 2 W'_x f_s g], V^h = -sum_{B != h} V^B
      first_order_fock_moving :1125, weight_fock :1164, add_ao_derivative_fock :969
 
-Not re-derived here (T008, wiki/sympy_derivations.md section 16):
+Not re-derived here:
 V_xc = dE/dD (vmat :441; scripts/dft_vxc_matrix_elements_sympy.py), the
 per-point GGA f_xc linearization (scripts/dft_fxc_kernel_sympy.py) and the
 Becke weight derivatives W' (scripts/dft_becke_weight_grad_sympy.py). The

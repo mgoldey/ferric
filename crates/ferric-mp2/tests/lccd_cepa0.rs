@@ -1,7 +1,7 @@
 //! Anchors for closed-shell spatial LCCD / CEPA(0).
 //!
 //! The residual is PROVED element-by-element against a full spin-orbital
-//! antisymmetrized LCCD oracle in `wiki/notebooks/16-lccd-cepa0.ipynb`, so
+//! antisymmetrized LCCD oracle (`scripts/gen_lccd_oracle_refs.py`), so
 //! a failure here is an implementation bug by construction.
 //!
 //! EXACTNESS ANCHOR FIRST (repo Experimental Protocol): LCCD's trivial

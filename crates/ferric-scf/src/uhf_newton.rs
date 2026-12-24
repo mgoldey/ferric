@@ -333,7 +333,7 @@ pub fn uhf_newton_step(
 
     // Gradient already below tolerance: the step is κ⁰ itself, and the CG
     // residual (whose first term is an HVP) would never be read, so skip it
-    // (as `rhf_newton_step` does; wiki/notes/scf-second-order-cost-2026-11).
+    // (as `rhf_newton_step` does).
     let gmax = max_abs(&g_a).max(max_abs(&g_b));
     if gmax >= cg_conv {
         let solved = solve_newton_system(

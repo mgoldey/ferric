@@ -39,13 +39,7 @@ pub fn set_scratch_dir(dir: Option<PathBuf>) {
 
 /// The directory scratch files are created in (see the module doc for precedence).
 pub fn scratch_dir() -> PathBuf {
-    scratch_dir_with(
-        EXPLICIT_DIR
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone(),
-        |k| std::env::var_os(k),
-    )
+    scratch_dir_with(explicit_dir(), |k| std::env::var_os(k))
 }
 
 /// [`scratch_dir`] with the explicit value and the env lookup injected (tests
@@ -54,13 +48,31 @@ pub fn scratch_dir_with(
     explicit: Option<PathBuf>,
     env: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> PathBuf {
-    explicit
-        .or_else(|| {
-            env(SCRATCH_DIR_ENV)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        })
-        .unwrap_or_else(std::env::temp_dir)
+    named_scratch_dir_with(explicit, env).unwrap_or_else(std::env::temp_dir)
+}
+
+/// The directory the user named, explicitly or by env; `None` when neither did.
+fn named_scratch_dir_with(
+    explicit: Option<PathBuf>,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    explicit.or_else(|| {
+        env(SCRATCH_DIR_ENV)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    })
+}
+
+/// [`named_scratch_dir_with`] for this process.
+pub(super) fn named_scratch_dir() -> Option<PathBuf> {
+    named_scratch_dir_with(explicit_dir(), |k| std::env::var_os(k))
+}
+
+fn explicit_dir() -> Option<PathBuf> {
+    EXPLICIT_DIR
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 /// The headroom kept free on a partition with `free` bytes available.
@@ -153,6 +165,8 @@ mod tests {
         );
         assert_eq!(scratch_dir_with(None, env), PathBuf::from("/from/env"));
         assert_eq!(scratch_dir_with(None, |_| None), std::env::temp_dir());
+        assert_eq!(named_scratch_dir_with(None, env), Some("/from/env".into()));
+        assert_eq!(named_scratch_dir_with(None, |_| None), None);
         // An empty env value is "unset", not the current directory.
         assert_eq!(
             scratch_dir_with(None, |_| Some("".into())),

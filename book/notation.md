@@ -6,9 +6,10 @@ makes. The sources are the code, the site pages, the dissertation, and the
 SR-MP2 + LR-RPA derivation notes.
 
 File and line references are to commit `81486b984`. Paths starting with
-`crates/` or `site/` are in the repository. `dissertation.txt` and
-`wiki/papers/…` are local files outside the repository; they are cited by line
-so a claim can be checked, and are never copied whole. Line references drift
+`crates/` or `site/` are in the repository. `dissertation.txt`
+is a local file outside the repository; it is cited by line
+so a claim can be checked, and is never copied whole. The derivation notes are
+unpublished and are named without a path. Line references drift
 with every edit to a source file. The book cites functions by name and
 resolves the line at build time; see `book/BUILD.md`.
 
@@ -99,8 +100,7 @@ shown: $(ia|\hat w|jb)$.
 $$ \langle pq\|rs\rangle = \langle pq|rs\rangle - \langle pq|sr\rangle = (pr|qs) - (ps|qr) . $$
 
 The spin-orbital coupled-cluster code uses this convention
-(`book/src/16-coupled-cluster/01-ccd-ccsd-spin-orbital.md`), and so do the derivation notes
-(`wiki/papers/sr-mp2-lr-rpa-derivation.tex:125-131`). The spin integration in
+(`book/src/16-coupled-cluster/01-ccd-ccsd-spin-orbital.md`), and so do the derivation notes. The spin integration in
 $(pr|qs)$ is implied: the integral vanishes unless $p, r$ share a spin and
 $q, s$ share a spin.
 
@@ -129,7 +129,7 @@ $$ E^{(2)} = -\sum_{ijab} \frac{(ia|jb)\,\big[\,2(ia|jb) - (ib|ja)\,\big]}{\Delt
 
 | Source | Definition | Sign |
 |---|---|---|
-| `wiki/papers/sr-mp2-lr-rpa-derivation.tex:207` | $D_{ij}^{ab} = \varepsilon_a + \varepsilon_b - \varepsilon_i - \varepsilon_j$ | positive |
+| the derivation notes | $D_{ij}^{ab} = \varepsilon_a + \varepsilon_b - \varepsilon_i - \varepsilon_j$ | positive |
 | `dissertation.txt:2852-2857` (Eq. 4.3) | $\varepsilon_a + \varepsilon_b - \varepsilon_i - \varepsilon_j$, unnamed | positive |
 | Code, `crates/ferric-mp2/src/rimp2.rs:1332` | `denom = e_ij - eps[a] - eps[b]` | negative |
 | Code doc, `crates/ferric-mp2/src/rimp2.rs:52-53` | $\Delta = \varepsilon_a + \varepsilon_b - \varepsilon_i - \varepsilon_j$ | positive |
@@ -199,14 +199,13 @@ $C' = C\,e^{K}$ with $K_{pq} = \kappa_{pq} = -K_{qp}$ for $p > q$
   `crates/ferric-mp2/src/orbital_rotation.rs:5-13` records that the closed-shell
   driver once used the reversed Cayley form. Any derivation older than that
   module is suspect for the sign of $\kappa$ and of the gradient.
-- `wiki/sympy_derivations.md:210-211` writes the generator as the operator
+- Some derivations write the generator as the operator
   $\hat\kappa = \sum_{ai}\kappa_{ai}(a^\dagger_a a_i - a^\dagger_i a_a)$. That
   matches the matrix convention above.
 - The letter $\kappa$ has two other meanings in the sources. It is the
   regularization strength of $\kappa$-MP2, in Ha$^{-1}$
   (`crates/ferric-mp2/src/rimp2.rs:50-56`),
-  and it is the particle-hole kernel in the derivation notes
-  (`wiki/papers/sr-mp2-lr-rpa-derivation.tex:417`). The book keeps $\kappa$ for
+  and it is the particle-hole kernel in the derivation notes. The book keeps $\kappa$ for
   orbital rotations, writes the regularization strength as
   $\kappa_{\mathrm{reg}}$, and writes the particle-hole kernel as
   $\mathbf K$ with $K_{ia,jb} = 2(ia|jb)$.
@@ -306,8 +305,7 @@ it, followed by the atomic-unit value in parentheses: "$\omega = 0.420$
 **The letter $\omega$** has three meanings in the sources: the range-separation
 parameter, the frequency of a response function, and the Ewald splitting
 parameter (the `[cell] omega` key). The derivation notes use it for the
-first two in the same chapter
-(`wiki/papers/sr-mp2-lr-rpa-derivation.tex:359`, `:410`). The book assigns:
+first two in the same chapter. The book assigns:
 
 | Quantity | Symbol |
 |---|---|

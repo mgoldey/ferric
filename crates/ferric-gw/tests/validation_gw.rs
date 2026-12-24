@@ -172,8 +172,7 @@
 //! * Plain quadrature: ferric @PBE must MISS PySCF's nw = 100 QP energies
 //!   (H2O/cc-pVDZ: 102 meV on HOMO−2), and the plain Σc(iω) at 100 points
 //!   must miss the exact pole sum by 10× its bar, so the closed-shell
-//!   reference resolves the quadrature defect the product rule removes
-//!   (wiki/notes/gw-deep-states-2026-11-09).
+//!   reference resolves the quadrature defect the product rule removes.
 //! * Frozen core: ferric at frozen core 1 matches the frozen-core reference
 //!   and misses the all-electron one.
 //! * Spin: ferric's α HOMO misses the reference β HOMO.

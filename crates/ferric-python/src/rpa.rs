@@ -441,9 +441,17 @@ pub(crate) fn run_rs_mp2_rpa(
     const ANG2BOHR_R0: f64 = ANGSTROM_TO_BOHR;
     let to_bohr = ferric_core::units::BOHR_INV_PER_ANG_INV;
     let mut cfg = ferric_rpa::RsMp2RpaConfig {
-        omega: omegas.as_ref().map_or(0.420, |v| v[0]) * to_bohr,
+        omega: omegas
+            .as_ref()
+            .map_or(ferric_mp2::attenuated::DEFAULT_OMEGA_PER_ANGSTROM, |v| v[0])
+            * to_bohr,
         attenuator: atten,
-        r0: r0s.as_ref().map_or(3.18 / ANG2BOHR_R0, |v| v[0]) * ANG2BOHR_R0,
+        r0: r0s
+            .as_ref()
+            .map_or(ferric_rpa::rs_mp2_rpa::DEFAULT_R0_BOHR / ANG2BOHR_R0, |v| {
+                v[0]
+            })
+            * ANG2BOHR_R0,
         // terf_omega in Å⁻¹ (same convention as omega); None keeps the
         // Dutoi curvature link ω = 1/(r0·√2). Terf-only.
         terf_omega: terf_omegas.as_ref().map(|v| v[0] * to_bohr),
@@ -504,7 +512,9 @@ pub(crate) fn run_rs_mp2_rpa(
                 )
             })?
         } else {
-            omegas.clone().unwrap_or_else(|| vec![0.420])
+            omegas
+                .clone()
+                .unwrap_or_else(|| vec![ferric_mp2::attenuated::DEFAULT_OMEGA_PER_ANGSTROM])
         };
         let bohr: Vec<f64> = axis.iter().map(|w| w * to_bohr).collect();
         let rs = ferric_rpa::rs_mp2_lr_rpa_scan_on(&dfbs, &rhf, &cfg, &bohr, &forms)

@@ -39,9 +39,8 @@
 //! nocc=170, nvir=760, naux≈2200): `b_ov` is 2.27 GB and one streamed `G_i` slab
 //! is 0.79 GB, while the dense `g` is 124 GiB. On a 23 GB box, DLPNO-MP2 could
 //! not *start* on a system production RI-MP2 completes in ~49 min at 16.2 GB
-//! peak. That is the mechanical reason `wiki/VALIDATION.md` records "no net
-//! speedup is demonstrated anywhere" for DLPNO — nobody could run it where it
-//! might win.
+//! peak. That is why no speedup of DLPNO over RI-MP2 has been
+//! shown: nobody could run it where it might win.
 //!
 //! The restructuring is the same inversion that took CCSD(T) from a dense 6D
 //! tensor to streaming per-triple blocks (~33 GB → 0.47 GB; see

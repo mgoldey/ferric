@@ -229,8 +229,8 @@ def case_cli():
 
 
 # name -> callable returning a short result string (raises on failure).
-# Linux energies: the spike's same-code Linux build (wiki/notes/
-# wheels-mac-win-2026-11-09), re-checked on main before this file landed.
+# Linux energies: the spike's same-code Linux build
+# (2026-11-09), re-checked on main before this file landed.
 # The KS values (pbe*, lda, *-water-ccpvdz, tda, pbe-gradient) are on the
 # default grid (75x302, SSF partition), re-taken 2026-12-22.
 CASES = {

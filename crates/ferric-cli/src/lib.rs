@@ -62,7 +62,9 @@ use ferric_mp2::att_vv10::{
 };
 use ferric_mp2::attenuated::{attenuated_ri_mp2_on, AttenuatedMp2Config};
 use ferric_mp2::double_hybrid::{mp2_double_hybrid_on, u_mp2_double_hybrid_on, DoubleHybridKind};
-use ferric_mp2::laplace::{laplace_ri_mp2_on, laplace_sos_mp2_on, SosFormulation, SosMp2Config};
+use ferric_mp2::laplace::{
+    laplace_ri_mp2_on, laplace_sos_mp2_on, SosFormulation, SosMp2Config, DEFAULT_SOS_C_OS,
+};
 use ferric_mp2::mp3::mp3_energy_on;
 use ferric_mp2::oo_rimp2::{oo_ri_mp2_on, OoRiMp2Config};
 use ferric_mp2::rimp2::RiMp2Config;
@@ -3334,7 +3336,8 @@ fn mask_certificate_lines(m: &ferric_mp2::lmp2_mask_certificate::MaskCertificate
 /// reference and the error against it are printed only with `[local]
 /// reference = true` (OPT-IN: it is a full N^5 canonical RI-MP2 over the
 /// global 3-index tensor -- the object the integral-direct path exists to
-/// avoid). Measured record of the direct path: wiki/amplitude-threshold-lmp2.md.
+/// avoid). The direct path is described in
+/// `book/src/13-local-mp2/02-integral-direct.md`.
 ///
 /// `op` is the correlation operator: the system's Coulomb operator for
 /// `rimp2`, the attenuated one for `att-rimp2` (`run_att_rimp2_local`).
@@ -4283,7 +4286,10 @@ fn run_rs_mp2_rpa(
     // which stays Bohr-native (Operator::terf/terfc, the FFI shim, and the
     // terf-tables interpolation grids are all hard-Bohr all the way down).
     const ANG2BOHR_R0: f64 = ferric_core::units::ANGSTROM_TO_BOHR;
-    let r0_ang = cfg.mp2.r0.unwrap_or(3.18 / ANG2BOHR_R0);
+    let r0_ang = cfg
+        .mp2
+        .r0
+        .unwrap_or(ferric_rpa::rs_mp2_rpa::DEFAULT_R0_BOHR / ANG2BOHR_R0);
     let r0 = r0_ang * ANG2BOHR_R0;
     if matches!(attenuator, ferric_rpa::rs_mp2_rpa::Attenuator::Terf) && cfg.mp2.omega.is_some() {
         eprintln!("warning: [mp2] omega is ignored when attenuator = \"terf\" (ω is derived from r0 = {r0_ang} Å = {r0:.4} Bohr as ω = 1/(r0·√2))");
@@ -4800,7 +4806,7 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
     let r0_ang = cfg
         .mp2
         .r0
-        .unwrap_or(3.18 / ferric_core::units::ANGSTROM_TO_BOHR);
+        .unwrap_or(ferric_rpa::rs_mp2_rpa::DEFAULT_R0_BOHR / ferric_core::units::ANGSTROM_TO_BOHR);
     let rs_cfg = ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig {
         attenuator,
         r0: r0_ang * ferric_core::units::ANGSTROM_TO_BOHR,
@@ -5920,9 +5926,7 @@ fn run_drpa(
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         eri3_budget_bytes: budget_bytes,
         compute_reference: model.reference,
-        diis: Some(DRPA_DIIS_SUBSPACE),
-        eps_rtol_factor: Some(0.1),
-        ..Default::default()
+        ..AmplitudeDrpaConfig::accelerated()
     };
     let results = if model.is_sweep {
         let (rs, prefix_wall_s, _) = amplitude_drpa_scan_timed_on(&dfbs, result, &base, &points)?;
@@ -6329,10 +6333,6 @@ fn preflight_linlccd(
         ))
     })
 }
-
-/// DIIS subspace of the CLI's `[local]` dRPA Riccati solve (the Python
-/// binding's default).
-const DRPA_DIIS_SUBSPACE: usize = 8;
 
 /// The local MP2 of `rimp2` / `att-rimp2` under `model`: the in-core or the
 /// integral-direct route, at its smallest ε.
@@ -7026,22 +7026,19 @@ fn run_omega_ri_cdd(
     let aux_name = correlation_aux_name(&cfg.mp2.auxbasis, sys.basis_set(), sys.mol());
     let aux_bs = basis::bundled(aux_name)?;
     let dfbs = sys.prepare_aux(&aux_bs)?;
+    let d = OmegaRiCddConfig::default();
     let cdd_cfg = OmegaRiCddConfig {
         fit: cfg.ri_fit().map_err(CliError::msg)?,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         n_quad: cfg.mp2.laplace_points(),
-        orbitals: PseudoOrbitals::Cholesky {
-            tol: cfg.mp2.cdd_tol.unwrap_or(0.0),
-        },
+        orbitals: PseudoOrbitals::cholesky(cfg.mp2.cdd_tol),
         energy: if sos {
-            CddEnergy::Sos {
-                c_os: cfg.mp2.c_os.unwrap_or(1.3),
-            }
+            CddEnergy::sos(cfg.mp2.c_os)
         } else {
             CddEnergy::Mp2
         },
-        schwarz_thresh: cfg.mp2.cdd_schwarz_thresh.unwrap_or(0.0),
-        pair_thresh: cfg.mp2.cdd_pair_thresh.unwrap_or(0.0),
+        schwarz_thresh: cfg.mp2.cdd_schwarz_thresh.unwrap_or(d.schwarz_thresh),
+        pair_thresh: cfg.mp2.cdd_pair_thresh.unwrap_or(d.pair_thresh),
         memory_budget_bytes: budget_bytes,
     };
     let r = omega_ri_cdd_mp2_on(&dfbs, result, &cdd_cfg)?;
@@ -7187,7 +7184,7 @@ fn run_laplace_sos_mp2(
         );
     }
     let sos_cfg = SosMp2Config {
-        c_os: cfg.mp2.c_os.unwrap_or(1.3),
+        c_os: cfg.mp2.c_os.unwrap_or(DEFAULT_SOS_C_OS),
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         n_quad: cfg.mp2.laplace_points(),
         memory_budget_bytes: budget_bytes,
@@ -7387,7 +7384,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
             mol,
             aux_name,
             &aux_bs,
-            &rpa_result,
+            eigenpotentials(&rpa_result),
             &mut ferric_rpa::property_bundle::StdReporter,
         );
     }
@@ -7418,6 +7415,16 @@ fn print_pdep_route_and_modes(r: &ferric_rpa::PdepRpaResult) {
             "Eigenpotentials kept:  {n} / {n} (every mode; no static eigensolve)",
             n = r.n_eigenpotentials
         ),
+    }
+}
+
+/// The kept modes of an RPA result, as the file writers take them.
+fn eigenpotentials(
+    r: &ferric_rpa::PdepRpaResult,
+) -> ferric_export::pdep_bundle::Eigenpotentials<'_> {
+    ferric_export::pdep_bundle::Eigenpotentials {
+        coefficients: &r.eigenpotentials,
+        eigenvalues: &r.eigenvalues_static,
     }
 }
 
@@ -7485,7 +7492,13 @@ fn export_pdep_npz_bundle(
         })?;
     let rpa_cert_json = rpa_cert.to_json().to_string();
     // A file the caller asked for and did not get is not a warning.
-    let written = write_pdep_npz(npz_path, inputs, &props, rpa_result, &rpa_cert_json);
+    let written = write_pdep_npz(
+        npz_path,
+        inputs.result,
+        &props,
+        eigenpotentials(rpa_result),
+        &rpa_cert_json,
+    );
     let write_error = written
         .as_ref()
         .err()
@@ -7499,7 +7512,7 @@ fn export_pdep_npz_bundle(
                 "note: NPZ c6_iso/c6_aniso are per-atom PAIR tensors, not the \
                          molecular C6 total — do not sum them to approximate it (can be \
                          20-58% off). Read the NPZ key \"c6_molecular_iso\" for the \
-                         correct DOSD-comparable value (project wiki: dosd-c6-rpa-vs-ts.md). \
+                         value to compare with experiment (site/src/using/export.md). \
                          The per-atom arrays are a PARTITION CONVENTION, not an \
                          observable; the NPZ keys \"c6_partition\"/\"c6_source\" record \
                          which one produced them (decode with .tobytes().decode())."

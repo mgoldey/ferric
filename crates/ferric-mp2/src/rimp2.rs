@@ -874,7 +874,7 @@ pub(crate) fn mo_transform_pairs_into(
 /// RI-MP2 with a ROBUST (Dunlap) fit under an ATTENUATED fitting metric.
 ///
 /// EXPERIMENTAL — attenuated-fitting-metric spike. See
-/// `wiki/superpowers/specs/2026-07-25-attenuated-ri-fitting-metric-design.md`.
+/// `book/src/06-density-fitting/03-robust-fit.md`.
 ///
 /// # Why this exists (and why the naive version does not work)
 ///

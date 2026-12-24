@@ -44,7 +44,7 @@
 //! 0.06 meV the 100-point reference grid at u₀ = 0.5 may itself be off by.
 //!
 //! Since 2026-11-09 the closed-shell drivers integrate the Σc kernel exactly
-//! too (`sigma::sigma_c_at_z_product`; wiki/notes/gw-deep-states-2026-11-09).
+//! too (`sigma::sigma_c_at_z_product`).
 //! Most of the n_quad error above was the plain sum's: the pinned @PBE cases
 //! are now ≤ 0.27 meV at the defaults (CH2O HOMO), and the WHOLE default
 //! window HOMO−2 … LUMO+2 of G0W0@PBE (CH2O, NH3) moves ≤ 0.06 meV between
@@ -353,7 +353,7 @@ fn u_g0w0_uhf_oh_defaults_within_bar() {
 /// Closed-shell G0W0@PBE over the WHOLE default window (HOMO−2 … LUMO+2):
 /// the run_gw drivers integrate the Σc kernel exactly
 /// (`sigma::sigma_c_at_z_product`), so every window state converges in
-/// n_quad. MEASURED 2026-11-09 (wiki/notes/gw-deep-states-2026-11-09), the
+/// n_quad. MEASURED 2026-11-09, the
 /// plain Gauss–Legendre sum vs the exact dRPA pole sum: CH2O/cc-pVDZ HOMO−1
 /// −281 / +1.1 / −1.6 meV at 40 / 100 / 200 points, NH3 HOMO−1 +126 / +111 /
 /// −48 meV; the product rule ≤ 0.06 meV from 40 points on.
@@ -467,7 +467,7 @@ fn g0w0_pbe_nh3_window_converges_in_n_quad() {
 
 /// U-G0W0@UKS/PBE (OH, NH2): the frequency integral of Σc is done by product
 /// integration (`sigma::sigma_c_at_z_product`), so the frontier QP energies
-/// converge in n_quad. MEASURED 2026-11-08 (wiki/notes/ugw-uks-2026-11-08):
+/// converge in n_quad. MEASURED 2026-11-08:
 /// OH and NH2 frontier states agree between n_quad = 40 and 100 (u₀ = 0.5) to
 /// ≤ 0.005 meV; with the plain quadrature the OH β HOMO moves 66 meV
 /// between 80 and 100 and was off by up to 1.7 eV at 40.

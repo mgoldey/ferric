@@ -38,8 +38,7 @@
 //! ones by up to 6.9e-4 at (150, 590); on dry ice (cc-pVDZ, covering radius
 //! 4.24 Bohr) the fixed-density `E_xc` moves 3.2e-6 Ha between 200 and 250
 //! radial shells at D = 10 and 7e-9 at D = 20 or with a 2 Bohr
-//! [`PeriodicGridConfig::neighbour_switch`]
-//! (wiki/notes/dryice-pbe-mismatch-2026-11-12.md). In a 20+ Bohr box the
+//! [`PeriodicGridConfig::neighbour_switch`]. In a 20+ Bohr box the
 //! periodic SSF weights reproduce the molecular ones to 1e-16.
 //!
 //! # Default grid: (75, 302), NOT the molecular (75, 110)
@@ -2553,7 +2552,10 @@ impl GammaRksConfig {
             grid: PeriodicGridConfig::default(),
             exxdiv: ExxDiv::Ewald,
             xc: PeriodicXcConfig::default(),
-            scf: RhfConfig::periodic(1e-10, 200),
+            scf: RhfConfig::periodic(
+                crate::DEFAULT_PERIODIC_SCF_DENSITY_CONV,
+                crate::DEFAULT_PERIODIC_SCF_MAX_ITER,
+            ),
         }
     }
 }
@@ -3581,7 +3583,7 @@ mod switch_tests {
 /// infinite-crystal SSF weights only once `D` covers the partition's compact
 /// support; below that they jump wherever an image crosses `D` from a point,
 /// and the quadrature of the jump converges erratically in the radial order
-/// (dry ice: wiki/notes/dryice-pbe-mismatch-2026-11-12.md).
+/// (dry ice: the module doc).
 #[cfg(test)]
 mod neighbour_truncation_tests {
     use super::*;

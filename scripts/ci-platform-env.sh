@@ -11,8 +11,7 @@
 #   LIBS_PREFIX   prefix holding libint2 (include/libint2, lib/) and libxc.
 #                 Defaults to DEPS_PREFIX.
 #
-# Why each setting exists (all measured on the 2026-11-09 wheels spike,
-# wiki/notes/wheels-mac-win-2026-11-09/README.md):
+# Why each setting exists (all measured on the 2026-11-09 wheels spike):
 #   - Windows: clang-cl, not cl.exe. cl.exe rejects the vendored libecpint's
 #     C99 variable-length arrays (C2131); clang-cl is MSVC-ABI and accepts
 #     them. CC/CXX reach both cc-rs (the shims) and CMake (libecpint).

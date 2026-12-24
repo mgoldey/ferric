@@ -133,6 +133,8 @@ pub mod noise_floor;
 
 /// Post-SCF one-electron property evaluation (dipole, charges, ESP).
 pub mod properties;
+// Documented by the module's own `//!` docs.
+pub mod property_record;
 
 /// COSMO conductor-like implicit solvation model.
 pub mod cosmo;

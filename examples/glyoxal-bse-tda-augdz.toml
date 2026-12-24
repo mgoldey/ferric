@@ -17,7 +17,6 @@ auxbasis = "aug-cc-pvdz-rifit"
 n_quad = 16
 quadrature = "gauss-legendre"
 trunc_thresh = 0.0
-eigensolver_conv_thresh = 1e-7
 
 [gw]
 frozen_core = 0

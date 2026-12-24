@@ -7,8 +7,7 @@
 //! pivoted Cholesky, a global Löwdin eigh and a full `F·C_h`. This module
 //! keeps that construction STEP FOR STEP and replaces each dense global
 //! operation by a threshold-sparse one that is exact as its thresholds go to
-//! zero (design: `wiki/notes/local-vvhv-design-2026-11-06.md`, Candidate A;
-//! measured locality: `wiki/notes/local-vvhv-step0-2026-11-06.md`).
+//! zero.
 //!
 //! WHY the dense build stays the default: step 0 measured the reach of the
 //! span-critical intermediates at the τ the 1e-8 construction check needs

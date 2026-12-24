@@ -1,7 +1,6 @@
 //! Amplitude-space single-threshold local MP2 (Wang/Shen/Head-Gordon,
 //! JCTC 19, 7577 (2023)) — Rust Phase 2 of the prototype in
-//! `scripts/amplitude_lmp2_proto.py` (measurement history in
-//! `wiki/amplitude-threshold-lmp2.md` §1–§18).
+//! `scripts/amplitude_lmp2_proto.py`.
 //!
 //! Pipeline: Boys-localized active occupieds + VV-HV orthogonal localized
 //! virtuals → integral-free R⁻⁶ pair gate → per-unique-pair direct RI
@@ -11,7 +10,7 @@
 //! the symmetric Eq-8 test, closed under the exchange swap so the
 //! Hylleraas energy retains full same-spin exchange) → ragged per-pair
 //! domain-block preconditioned-CG solve → Hylleraas energy.
-//! Derivation: `wiki/sympy_derivations.md` §14 + notebook 14 (Hylleraas
+//! Derivation: `book/src/13-local-mp2/01-amplitude-lmp2.md` (Hylleraas
 //! stationarity, swap-closure ⇒ one-sided error, gate/fit/aux bounds).
 //!
 //! # Exactness anchor
@@ -63,8 +62,7 @@
 //!   (`aux_tail_frac`) — no no·nv × no·nv object is ever formed. The
 //!   3-index B tensor is still built globally (`eri3_mo_ov_blocked`), so
 //!   the assembly is NOT integral-direct and no asymptotic scaling claim
-//!   attaches; the measured record (C16/erfc/ε=1e-3 crossover, aux-domain
-//!   saturation) is in `wiki/amplitude-threshold-lmp2.md` §§23–26.
+//!   attaches.
 
 use ferric_core::layout::{
     rows_as_points, spatial_order, submatrix, CurveFrame, IndexRuns, Permutation, DEFAULT_CELL_BOHR,

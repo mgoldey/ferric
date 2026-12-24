@@ -24,7 +24,7 @@ name: Wheels (macOS arm64, Windows x86_64)
 # Artifact names are a publish-safety control, as in wheels.yml: the wheels
 # are `wheels-<platform>-cp310-abi3`, which wheels.yml's publish (`wheels-*`)
 # uploads; release-check checks them per platform. The 2026-11-09 spike
-# (wiki/notes/wheels-mac-win-2026-11-09) measured an arm64 wheel at 94.1 MB
+# measured an arm64 wheel at 94.1 MB
 # and a Windows one at 91.4 MB, 90% and 87% of PyPI's limit. Since then they
 # take the Linux wheel's size levers that apply here: libxc without third
 # derivatives (scripts/wheels/build-blas-xc.sh) and Cargo's `wheel` profile

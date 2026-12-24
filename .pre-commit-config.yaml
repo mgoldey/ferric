@@ -79,3 +79,16 @@ repos:
         exclude: ^(crates/ferric-d3/src/tables\.rs|crates/ferric-core/src/basis/bundled/.*\.json)$
       - id: check-yaml
       - id: check-toml
+  - repo: local
+    hooks:
+      - id: crate-layers
+        name: crates depend only on crates below them
+        language: system
+        entry: python3 scripts/check_crate_layers.py  # Python 3.11 or later (tomllib)
+        pass_filenames: false
+        files: '^(Cargo\.toml|crates/.*Cargo\.toml|benchmarks/harness/Cargo\.toml|crates/ferric/src/lib\.rs|scripts/check_crate_layers\.py)$'
+      - id: no-wiki-citations
+        name: tracked files cite no untracked wiki note
+        language: system
+        entry: python3 scripts/check_no_wiki_citations.py
+        pass_filenames: false

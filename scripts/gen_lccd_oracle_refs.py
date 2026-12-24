@@ -5,7 +5,7 @@ crates/ferric-mp2/tests/lccd_cepa0.rs.
 INDEPENDENT CONSTRUCTION: shares no code with ferric. Closed-shell spatial
 LCCD residual + energy from PySCF's EXACT (non-RI) MO integrals, in the form
 verified element-by-element against a full spin-orbital antisymmetrized LCCD
-oracle in wiki/notebooks/16-lccd-cepa0.ipynb.
+oracle.
 
 Geometries come from ferric's OWN testdata/molecules/*.xyz so the reference
 cannot silently drift from what the tests actually run.

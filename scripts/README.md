@@ -219,6 +219,14 @@ every site. It treats reads of free memory (`resolve_budget_bytes(None)`,
 storage tier, while a route, precision, subspace or summation block comes from
 `ferric_core::memory::numeric_budget`.
 
+`check_crate_layers.py` fails when a crate depends on a crate above it, or beside
+it without a named reason; the layers are at the top of the script. A new crate
+gets a layer there.
+
+`check_no_wiki_citations.py` fails when a tracked file cites a note of
+the local wiki, which is not in the repository. The files that may, each with its
+reason, are listed in the script.
+
 `time_nominal_budget.py` times RHF on an alkane with the in-core or the direct
 four-centre route, for calibrating `ferric_core::memory::NOMINAL_BUDGET_BYTES`.
 Run it on an idle machine, under the box lease.

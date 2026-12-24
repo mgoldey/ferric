@@ -199,17 +199,17 @@ fn gw_config(
     qp_newton_damp: Option<f64>,
     pdep: &ferric_rpa::PdepRpaConfig,
 ) -> ferric_gw::GwConfig {
+    let d = ferric_gw::GwConfig::default();
     ferric_gw::GwConfig {
         method,
         qp_mos: qp_mos.map(|(lo, hi)| lo..hi),
-        max_ev_iter: max_ev_iter.unwrap_or(20),
-        ev_conv_thresh: ev_conv_thresh.unwrap_or(1e-4),
-        pade_npts: pade_npts.unwrap_or(0),
-        qp_newton_damp: qp_newton_damp.unwrap_or(1.0),
+        max_ev_iter: max_ev_iter.unwrap_or(d.max_ev_iter),
+        ev_conv_thresh: ev_conv_thresh.unwrap_or(d.ev_conv_thresh),
+        pade_npts: pade_npts.unwrap_or(d.pade_npts),
+        qp_newton_damp: qp_newton_damp.unwrap_or(d.qp_newton_damp),
         frozen_core: pdep.frozen_core,
         memory_budget_bytes: pdep.memory_budget_bytes,
-        verbose: false,
-        ..Default::default()
+        ..d
     }
 }
 
@@ -977,7 +977,7 @@ fn parse_bse_solver(
             Ok(ferric_gw::bse::BseSolver::Dense)
         }
         "davidson" => {
-            let n_roots = n_roots.unwrap_or(8);
+            let n_roots = n_roots.unwrap_or(ferric_gw::bse::DEFAULT_DAVIDSON_ROOTS);
             if n_roots == 0 {
                 return Err(crate::errors::input_err("n_roots must be at least 1"));
             }

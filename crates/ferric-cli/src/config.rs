@@ -1334,6 +1334,19 @@ impl OptimizeCfg {
         })
     }
 
+    /// [`Self::search_config`] of a periodic search: Cartesian, with an SCF
+    /// from the core guess at every step (`periodic_plan` refuses the other
+    /// spellings of both).
+    pub fn periodic_search_config(
+        &self,
+    ) -> Result<ferric_scf::optimize::OptimizeConfig, crate::error::CliError> {
+        Ok(ferric_scf::optimize::OptimizeConfig {
+            coord_system: ferric_scf::optimize::CoordSystem::Cartesian,
+            scf_warm_start: false,
+            ..self.search_config()?
+        })
+    }
+
     /// The `initial_hessian` and `trust_update` keys, parsed.
     ///
     /// # Errors
@@ -2683,12 +2696,14 @@ pub enum AttRimp2Op {
 impl Mp2Cfg {
     /// `[mp2] omega`, Å⁻¹ (default 0.420).
     pub fn omega_per_angstrom(&self) -> f64 {
-        self.omega.unwrap_or(0.420)
+        self.omega
+            .unwrap_or(ferric_mp2::attenuated::DEFAULT_OMEGA_PER_ANGSTROM)
     }
 
     /// `[mp2] n_quad`, the Laplace points (default 7).
     pub fn laplace_points(&self) -> usize {
-        self.n_quad.unwrap_or(7)
+        self.n_quad
+            .unwrap_or(ferric_mp2::laplace::DEFAULT_LAPLACE_POINTS)
     }
 
     /// `[mp2] formulation` as written (default `"delta-lr"`).
@@ -3550,18 +3565,17 @@ impl GwCfg {
     /// The caller sets `frozen_core`, the memory budget and `verbose`.
     pub fn solver_config(&self) -> Result<ferric_gw::GwConfig, String> {
         let (qp_continuation, contour_max_w_evals) = self.parse_continuation()?;
+        let d = ferric_gw::GwConfig::default();
         Ok(ferric_gw::GwConfig {
             method: self.parse_method()?,
             qp_mos: self.qp_mos.map(|[lo, hi]| lo..hi),
-            max_ev_iter: self.max_ev_iter.unwrap_or(20),
-            ev_conv_thresh: self.ev_conv_thresh.unwrap_or(1e-4),
-            pade_npts: self.pade_npts.unwrap_or(0),
-            qp_newton_damp: self.qp_newton_damp.unwrap_or(1.0),
+            max_ev_iter: self.max_ev_iter.unwrap_or(d.max_ev_iter),
+            ev_conv_thresh: self.ev_conv_thresh.unwrap_or(d.ev_conv_thresh),
+            pade_npts: self.pade_npts.unwrap_or(d.pade_npts),
+            qp_newton_damp: self.qp_newton_damp.unwrap_or(d.qp_newton_damp),
             qp_continuation,
             contour_max_w_evals,
-            frozen_core: 0,
-            memory_budget_bytes: None,
-            verbose: false,
+            ..d
         })
     }
 
@@ -3706,7 +3720,7 @@ impl OutputCfg {
 }
 
 fn default_n_roots() -> usize {
-    3
+    ferric_tddft::tddft::TddftConfig::default().n_roots
 }
 
 #[derive(Deserialize, Debug)]
@@ -9943,17 +9957,17 @@ fn periodic_scf_knobs(cfg: &Config, raw: &toml::Value) -> Result<PeriodicScfKnob
     let max_iter = if max_iter_explicit {
         cfg.scf.max_iter
     } else {
-        200
+        ferric_pbc::DEFAULT_PERIODIC_SCF_MAX_ITER
     };
     let density_conv = if written.contains(&"density_conv") {
         cell_positive("density_conv ([scf])", cfg.scf.density_conv)?
     } else {
-        1e-10
+        ferric_pbc::DEFAULT_PERIODIC_SCF_DENSITY_CONV
     };
     let energy_conv = if written.contains(&"energy_conv") {
         cell_positive("energy_conv ([scf])", cfg.scf.energy_conv)?
     } else {
-        1e-12
+        ferric_pbc::KScfConfig::default().energy_conv
     };
     Ok(PeriodicScfKnobs {
         max_iter,
@@ -10170,13 +10184,11 @@ pub fn periodic_plan(cfg: &Config, raw: &toml::Value) -> Result<Option<PeriodicP
                     .into(),
             );
         }
-        let gb = match c.max_eri_gb {
-            None => 0.5,
-            Some(g) => cell_positive("max_eri_gb", g)?,
+        let max_eri_bytes = match c.max_eri_gb {
+            None => ferric_pbc::dense_aft::DEFAULT_DENSE_AFT_MAX_BYTES,
+            Some(g) => ferric_core::memory::gib_to_bytes(cell_positive("max_eri_gb", g)?),
         };
-        PeriodicJk::Dense {
-            max_eri_bytes: ferric_core::memory::gib_to_bytes(gb),
-        }
+        PeriodicJk::Dense { max_eri_bytes }
     };
 
     // k-point mesh.
@@ -10412,10 +10424,16 @@ pub fn periodic_plan(cfg: &Config, raw: &toml::Value) -> Result<Option<PeriodicP
         max_iter_explicit,
         density_conv,
         energy_conv,
-        grad_conv: c.grad_conv.unwrap_or(1e-9),
+        grad_conv: c
+            .grad_conv
+            .unwrap_or(ferric_pbc::KScfConfig::default().grad_conv),
         level_shift,
-        n_radial: c.n_radial.unwrap_or(75),
-        n_angular: c.n_angular.unwrap_or(302),
+        n_radial: c
+            .n_radial
+            .unwrap_or(ferric_pbc::dft::DEFAULT_PERIODIC_N_RADIAL),
+        n_angular: c
+            .n_angular
+            .unwrap_or(ferric_pbc::dft::DEFAULT_PERIODIC_N_ANGULAR),
         neighbour_cutoff_bohr,
         neighbour_switch_bohr,
         sr_column_rotation,
@@ -10748,6 +10766,26 @@ kind = "ccsd"
         assert!(e.contains("multiplicity"), "{e}");
         let p = ok(&h2("ksdft", "", LDA).replace("xyz = ", "multiplicity = 3\nxyz = "));
         assert_eq!(p.route, PeriodicRoute::Uks);
+    }
+
+    /// Unset knobs are those of the periodic crate, at Gamma and on a mesh.
+    #[test]
+    fn unset_periodic_knobs_are_the_library_defaults() {
+        let p = ok(&h2("ksdft", "", LDA));
+        let gamma = ferric_pbc::GammaUhfConfig::default().scf;
+        assert_eq!(p.max_iter, gamma.max_iter);
+        assert_eq!(p.density_conv, gamma.density_conv);
+        let k = ferric_pbc::KScfConfig::default();
+        assert_eq!(p.max_iter, k.max_iter);
+        assert_eq!(p.energy_conv, k.energy_conv);
+        assert_eq!(p.grad_conv, k.grad_conv);
+        let grid = ferric_pbc::dft::PeriodicGridConfig::default();
+        assert_eq!((p.n_radial, p.n_angular), (grid.n_radial, grid.n_angular));
+        assert!(matches!(
+            p.jk,
+            PeriodicJk::Dense { max_eri_bytes }
+                if max_eri_bytes == ferric_pbc::dense_aft::DEFAULT_DENSE_AFT_MAX_BYTES
+        ));
     }
 
     #[test]
@@ -15458,6 +15496,35 @@ max_iter = 42
             cfg_with("[optimize]\ncoordinate = \"internal\"\n").is_err(),
             "a typo'd key must be rejected by deny_unknown_fields"
         );
+    }
+
+    /// A section with no keys lowers to the method crate's own defaults, so a
+    /// default changed there reaches the CLI.
+    #[test]
+    fn unset_keys_take_the_method_crates_defaults() {
+        let cfg = cfg_with("").unwrap();
+        assert_eq!(
+            cfg.gw.solver_config().unwrap(),
+            ferric_gw::GwConfig::default()
+        );
+        let sos = ferric_mp2::laplace::SosMp2Config::default();
+        assert_eq!(cfg.mp2.laplace_points(), sos.n_quad);
+        let att = ferric_mp2::attenuated::AttenuatedMp2Config::default();
+        assert_eq!(
+            cfg.mp2.omega_per_angstrom() * ferric_core::units::BOHR_INV_PER_ANG_INV,
+            att.omega
+        );
+        let d = ferric_scf::optimize::OptimizeConfig::default();
+        for o in [
+            cfg.optimize.search_config().unwrap(),
+            cfg.optimize.periodic_search_config().unwrap(),
+        ] {
+            assert_eq!(o.max_steps, d.max_steps);
+            assert_eq!(o.g_max_thresh, d.g_max_thresh);
+            assert_eq!(o.g_rms_thresh, d.g_rms_thresh);
+            assert_eq!(o.e_conv, d.e_conv);
+            assert_eq!(o.trust_radius, d.trust_radius);
+        }
     }
 
     #[test]

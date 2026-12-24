@@ -2235,7 +2235,8 @@ void boys_upto(int mmax, double T, double *F) {
 //
 // Going below 50 is NOT free: at S=30 the asymptotic is only 5.3e-9..7.8e-6,
 // i.e. no better than the table. The (20,50] window needs the B1/B2 tau
-// quadrature instead. See wiki/perf-tasks/terf-closed-form-asymptotic.md.
+// quadrature instead. See
+// book/src/04-operators/02-terf-table-engine.md.
 constexpr double TERF_ASYMPTOTIC_S = 50.0;
 
 // Far-field test for the G_m -> F_m(S) shortcut. The S > 50 cut alone was
@@ -2852,7 +2853,7 @@ inline bool terf_aux(const TerfcTableSet &set, double S, double s,
 
 
 /* ==========================================================================
- *  STEP 1 of the libint2 core-eval port (wiki/perf-tasks/terf-as-libint2-core-eval.md)
+ *  The terf kernel as a libint2 core evaluator
  *
  *  terf_gm_eval_impl is the argument-mapping core of a libint2
  *  `os_core_ints::terf_gm_eval<Real>`. libint2 hands a core evaluator

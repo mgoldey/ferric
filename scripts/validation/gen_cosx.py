@@ -9,7 +9,7 @@ Systems:
     butane  testdata/molecules/alkane_4.xyz         def2-SVP      RHF
 
 (butane is the all-anti C4H10 every COSX study in this repo used, including
-the C1 "floor" investigation in wiki/validation-campaign-bugs-2026-09.md.)
+the investigation of the error floor of the 302-point angular grid.)
 
 # What ferric's COSX is, and what PySCF's SGX is
 

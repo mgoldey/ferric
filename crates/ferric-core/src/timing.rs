@@ -15,10 +15,9 @@
 //!   convergence table and drown it.
 //!
 //! WHY THIS EXISTS AT ALL: a predecessor instrument (`FERRIC_PHASE_PROF`) was
-//! used to produce the per-component serial/parallel split in
-//! `wiki/perf-handoff-2026-07-25.md`, but it was never committed — it lived in
-//! a scratch worktree and vanished with it, so that document's headline finding
-//! (a ~38% serial fraction in RHF) became unreproducible. This module is
+//! used to measure the serial and parallel share of each part of an SCF, but it
+//! was never committed — it lived in a scratch worktree and vanished with it, so
+//! its result could not be reproduced. This module is
 //! committed precisely so the next measurement does not start from zero.
 //!
 //! PLACEMENT RULE (load-bearing — violating it changes what you measure):

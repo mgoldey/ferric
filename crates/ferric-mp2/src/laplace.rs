@@ -366,6 +366,13 @@ impl std::fmt::Display for LaplaceMp2Result {
     }
 }
 
+/// Minimax Laplace points of every Laplace-transform MP2 unless one is named:
+/// the largest of the supported 3, 5 and 7.
+pub const DEFAULT_LAPLACE_POINTS: usize = 7;
+/// Opposite-spin factor of SOS-MP2 (Jung, Lochan, Dutoi and Head-Gordon, JCP
+/// 121, 9793 (2004)).
+pub const DEFAULT_SOS_C_OS: f64 = 1.3;
+
 /// Laplace-transform SOS-MP2 (scaled-opposite-spin MP2) configuration.
 ///
 /// Follows [`crate::scs::ScsMp2Config`]'s style: an explicit scaling
@@ -405,9 +412,9 @@ impl Default for SosMp2Config {
     /// 7-point minimax quadrature (the tightest supported grid).
     fn default() -> Self {
         Self {
-            c_os: 1.3,
+            c_os: DEFAULT_SOS_C_OS,
             frozen_core: 0,
-            n_quad: 7,
+            n_quad: DEFAULT_LAPLACE_POINTS,
             memory_budget_bytes: None,
             domain_cutoff_bohr: None,
         }

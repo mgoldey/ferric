@@ -27,8 +27,8 @@
 //! CLI takes only the live-SCF value).
 //!
 //! Z=19–54 α_free/C6_free are from Gould & Bučko JCTC 12, 3603 (2016) Table 2
-//! (same Chu-Dalgarno lineage as TS-PRL Table I; cross-checks vs the Z≤18 rows
-//! agree <5% — see wiki/superpowers/specs/refs/source-crosscheck.md), except
+//! (same Chu-Dalgarno lineage as TS-PRL Table I; against the Z≤18 rows the
+//! mean difference is 1.4% in α and 2.7% in C6, the largest 7.7%, Ne C6), except
 //! Pd. Gould–Bučko's Pd (α 61.7, C6 628) is not the closed-shell 4d¹⁰ ground
 //! state: relativistic CCSDTQP gives α = 26.14(10) a.u. (Jerabek, Schwerdtfeger,
 //! Nagle, PRA 98, 012508 (2018); the 2018/2025 Schwerdtfeger–Nagle tables

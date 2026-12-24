@@ -1,7 +1,6 @@
 """PySCF references for the three building-block ports in examples/python/.
 
-The ports are ferric's Phase 1 exit test (wiki/moonshot-reference-code.md,
-Pillar 2): published methods written in numpy on ferric's blocks only.
+The ports are published methods written in numpy on ferric's blocks only.
 
 * ``drpa_from_blocks.py``: PySCF ``gw.rpa.RPA`` on an RHF reference
   (dRPA@HF, all electrons, cc-pVDZ / cc-pVDZ-RI, nw = 40, x0 = 0.5, the same

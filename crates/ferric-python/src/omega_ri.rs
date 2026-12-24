@@ -217,22 +217,19 @@ pub(crate) fn run_omega_ri(
                 out.e_corr = r.e_rpa;
             }
             _ => {
+                let d = OmegaRiCddConfig::default();
                 let cfg = OmegaRiCddConfig {
                     fit,
                     frozen_core: fc,
-                    n_quad: n_quad.unwrap_or(7),
-                    orbitals: PseudoOrbitals::Cholesky {
-                        tol: cdd_tol.unwrap_or(0.0),
-                    },
+                    n_quad: n_quad.unwrap_or(d.n_quad),
+                    orbitals: PseudoOrbitals::cholesky(cdd_tol),
                     energy: if method_s == "cdd-sos-mp2" {
-                        CddEnergy::Sos {
-                            c_os: c_os.unwrap_or(1.3),
-                        }
+                        CddEnergy::sos(c_os)
                     } else {
                         CddEnergy::Mp2
                     },
-                    schwarz_thresh: cdd_schwarz_thresh.unwrap_or(0.0),
-                    pair_thresh: cdd_pair_thresh.unwrap_or(0.0),
+                    schwarz_thresh: cdd_schwarz_thresh.unwrap_or(d.schwarz_thresh),
+                    pair_thresh: cdd_pair_thresh.unwrap_or(d.pair_thresh),
                     memory_budget_bytes: budget,
                 };
                 let r = omega_ri_cdd_mp2_on(&dfbs, &rhf, &cfg)?;
