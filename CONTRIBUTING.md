@@ -75,6 +75,8 @@ bindings, the slower test tiers and mutation checks.
 1. Fork, branch from `main`, and keep each commit to one logical change.
 2. Format: `cargo fmt --all` and `uvx ruff@0.15.8 format .`
 3. Lint: `cargo clippy --workspace --all-targets --locked -- -D warnings`
+   CI also builds the API docs (`cargo doc`, needs Rust 1.101 or newer; see
+   [Continuous integration](site/src/contributing/ci.md)).
 4. Open the pull request against `main` and fill in the template.
 
 A maintainer has to approve the workflow run of a first-time contributor, so

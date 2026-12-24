@@ -25,6 +25,7 @@ All of these block a merge:
 cargo fmt --all --check
 cargo check --workspace --all-targets --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
+RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --exclude ferric-python --locked
 uvx ruff@0.15.8 format --check .
 pre-commit run --all-files --show-diff-on-failure
 python3 scripts/too_many_arguments_ratchet.py
@@ -33,6 +34,10 @@ python3 scripts/check_testkit_dev_only.py
 python3 scripts/check_terf_tests_never_skip.py
 python3 scripts/complexity_gate.py          # needs rust-code-analysis-cli
 ```
+
+`cargo doc` needs Rust 1.101 or newer. Since 1.101 the inner `//!` docs of a
+module resolve links in the module itself, and the code uses that form, so
+older toolchains fail on it. Building ferric needs only Rust 1.89.
 
 Use the pinned `ruff` version; other releases format differently. `Cargo.toml`
 lists the clippy lints that are allowed, with the reason for each.
