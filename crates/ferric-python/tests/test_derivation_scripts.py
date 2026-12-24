@@ -290,6 +290,37 @@ CASES = [
         ],
     ),
     (
+        "mbd_hirshfeld_gradient_sympy.py",
+        20,
+        [
+            (
+                "term_ii = rho * (cc[b] * ell[b] ** 3 - phi) / den * g_b",
+                "term_ii = rho * (cc[b] * ell[b] ** 3) / den * g_b",
+                "FAIL [volume-point-terms]",
+            ),
+            (
+                "radial = -3.0 * dv * rho",
+                "radial = -2.0 * dv * rho",
+                "FAIL [volume-gradient-vs-fd]",
+            ),
+            (
+                "d_sym = 0.5 * (dens + dens.T)",
+                "d_sym = dens",
+                "FAIL [volume-gradient-vs-fd]",
+            ),
+            (
+                "rhs = [-2.0 * c[:, k:].T",
+                "rhs = [-4.0 * c[:, k:].T",
+                "FAIL [pipeline-uks]",
+            ),
+            (
+                'terms["lattice"][:] = -terms["volume"].sum(axis=0) / 3.0',
+                'terms["lattice"][:] = terms["volume"].sum(axis=0) / 3.0',
+                "FAIL [pipeline-rks]",
+            ),
+        ],
+    ),
+    (
         "laplace_open_shell_sos_sympy.py",
         15,
         [

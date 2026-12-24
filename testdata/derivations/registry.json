@@ -1987,6 +1987,16 @@
       "scripts": [
         "scripts/cc_uccsd_update_amps_sympy.py"
       ]
+    },
+    "mbd-gradient": {
+      "book": [
+        "book/src/25-dispersion/03-mbd.md#mbd-gradient",
+        "book/src/25-dispersion/03-mbd.md#mbd-gradient-hirshfeld-volumes"
+      ],
+      "scripts": [
+        "scripts/mbd_hirshfeld_gradient_sympy.py",
+        "scripts/mbd_coupled_dipole_sympy.py"
+      ]
     }
   },
   "gaps": {
@@ -2047,9 +2057,6 @@
     },
     "ts-volume-ratio": {
       "reason": "the Tkatchenko-Scheffler free-atom volume ratio that scales alpha and C6 in 25.2 and 25.3 has no sympy proof"
-    },
-    "mbd-gradient": {
-      "reason": "the MBD@rsSCS nuclear gradient through the Hirshfeld volumes and its Z-vector orbital relaxation have no book derivation and no sympy proof (only the coupled-dipole energy of 25.3 is proven)"
     },
     "drpa-local": {
       "reason": "the masked Riccati solve is proven only in its exact limit (eps = 0, where it is the drpa method); no script or external reference checks the finite-threshold error model",
