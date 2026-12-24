@@ -1,0 +1,9 @@
+"""The number of minimal.toml, from Python."""
+
+import ferric
+
+mol = ferric.Molecule.from_xyz("testdata/molecules/water.xyz")
+basis = ferric.BasisSet.bundled("cc-pvdz")
+result = ferric.run_rs_mp2_rpa(mol, basis)
+value = result.total_energy
+print(f"energy = {value:.10f}")
