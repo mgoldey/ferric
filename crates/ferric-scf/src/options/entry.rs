@@ -730,8 +730,12 @@ mod tests {
             irrep_nelec: irrep.clone(),
             ..ScfKwargs::default()
         };
+        let ks = ScfKwargs {
+            irrep_nelec: irrep.clone(),
+            ..base(ScfEntryPoint::Dft)
+        };
         assert_eq!(
-            ScfEntryPoint::Dft.options(kw.clone()).unwrap_err(),
+            ScfEntryPoint::Dft.options(ks).unwrap_err(),
             EntryOptionError::IrrepNelecWithoutSymmetry(ScfEntryPoint::Dft)
         );
         let c = ScfEntryPoint::Rhf
