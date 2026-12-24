@@ -77,14 +77,15 @@ $\sum_\xi s(\lambda_\xi(0))$ with $s(\lambda) = \ln\lambda + 1 - \lambda$, and
 dropping a mode removes its term. For $x = \lambda - 1 \ge 0$,
 $\ln(1 + x) \ge x - x^2/2$, so $|s(\lambda)| \le x^2/2$. A dropped mode
 therefore changes the $u = 0$ summand by at most $\tau^2/2$, which is
-$5\times10^{-9}$ at the default $\tau = 10^{-4}$. This bounds the static
+$5\times10^{-9}$ at $\tau = 10^{-4}$. The default, $\tau = 0$, drops
+nothing. This bounds the static
 summand only. At $u > 0$ the static modes no longer diagonalize the matrix
 (section @sec:pdep-frequency-loop), so the energy needs the sign argument
 given there. The bound itself, $\ln(1 + x) - x + x^2/2 \ge 0$, follows from
 its value 0 at $x = 0$ and its derivative $x^2/(1 + x) \ge 0$; check
 `static-summand-bound` of the proof script.
 
-![Left: the 84 static eigenvalues of water / cc-pVDZ (cc-pvdz-ri), as $|\lambda_\xi(0) - 1|$ sorted, with the default threshold. Right: the error of the truncated energy against the full-rank one, against the number of modes kept; it cannot be negative (section @sec:pdep-frequency-loop). Script: `book/src/figures/18-rpa/pdep_spectrum.py`.](../figures/18-rpa/pdep_spectrum.svg)
+![Left: the 84 static eigenvalues of water / cc-pVDZ (cc-pvdz-ri), as $|\lambda_\xi(0) - 1|$ sorted, with the threshold $10^{-4}$. Right: the error of the truncated energy against the full-rank one, against the number of modes kept; it cannot be negative (section @sec:pdep-frequency-loop). Script: `book/src/figures/18-rpa/pdep_spectrum.py`.](../figures/18-rpa/pdep_spectrum.svg)
 
 The spectrum falls smoothly over several decades, with no gap to cut at. The
 truncation error is positive (the truncated energy is less negative), as

@@ -2,7 +2,7 @@
 
 Water / cc-pVDZ, aux cc-pvdz-ri, RHF reference, all electrons, default
 quadrature. Left: |lambda_xi(0) - 1| of the static dielectric eigenvalues,
-sorted, with the default trunc_thresh. Right: the error of the truncated PDEP
+sorted, with trunc_thresh = 1e-4. Right: the error of the truncated PDEP
 energy against trunc_thresh = 0 versus the number of modes kept.
 
 Writes pdep_spectrum.svg next to this file and records ferric.__build__ in
@@ -25,7 +25,7 @@ matplotlib.rcParams["svg.hashsalt"] = "ferric-book"
 ROOT = Path(__file__).resolve().parents[4]
 WATER = ROOT / "testdata" / "molecules" / "water.xyz"
 THRESHOLDS = [3e-1, 1e-1, 3e-2, 1e-2, 3e-3, 1e-3, 1e-4, 1e-5]
-DEFAULT_TRUNC = 1e-4
+MARKED_TRUNC = 1e-4
 
 
 def run(trunc: float):
@@ -51,8 +51,8 @@ def main() -> None:
 
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(8.0, 3.4))
     a1.semilogy(range(1, len(lam) + 1), lam, ".", ms=3)
-    a1.axhline(DEFAULT_TRUNC, color="0.5", lw=0.8, ls="--")
-    a1.text(len(lam) * 0.55, DEFAULT_TRUNC * 1.6, "default trunc_thresh", fontsize=8)
+    a1.axhline(MARKED_TRUNC, color="0.5", lw=0.8, ls="--")
+    a1.text(len(lam) * 0.55, MARKED_TRUNC * 1.6, "trunc_thresh = 1e-4", fontsize=8)
     a1.set_xlabel(r"mode $\xi$ (sorted)")
     a1.set_ylabel(r"$|\lambda_\xi(0) - 1|$")
     a1.set_title(f"static spectrum, $N_{{aux}}$ = {len(lam)}", fontsize=10)
