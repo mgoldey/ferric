@@ -292,7 +292,7 @@ slow-timeout = { period = "300s", terminate-after = 12 }
 # The ignored tests that are neither tiered, validation, MPI nor isolated
 # (scripts/ci_ignored_weekly.py says which). No retries: a failure here is
 # reported, not retried away. Their reasons name times from ~10 s to ~70 min
-# measured on a dev box; 3600 s each covers all but the four named below, and a
+# measured on a dev box; 3600 s each covers all but the four named below and the cosx_mixed_error_law cells, and a
 # test that exceeds it shows as TIMEOUT in the run summary.
 [profile.weekly-ignored]
 fail-fast = false
@@ -308,3 +308,10 @@ path = "junit-weekly-ignored.xml"
 [[profile.weekly-ignored.overrides]]
 filter = 'binary_id(=ferric-scf::screening_exactness)'
 slow-timeout = { period = "300s", terminate-after = 28 }
+
+# The mixed-precision K error law: C4 took 26 min at load ~14, C8/C12 "hours when
+# the box is loaded", C16/C20 "tens of minutes" per default-grid build (their
+# own #[ignore] reasons). 300 s x 36 = 180 min; the first weekly run measures them.
+[[profile.weekly-ignored.overrides]]
+filter = 'binary_id(=ferric-scf::cosx_mixed_error_law)'
+slow-timeout = { period = "300s", terminate-after = 36 }
