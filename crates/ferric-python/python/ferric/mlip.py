@@ -23,7 +23,11 @@ Units are stated, not inherited. Every frame is in **positions Angstrom,
 energy eV, forces eV/Angstrom** whatever the input unit was. QCSchema is
 Bohr / Hartree / Hartree per Bohr; the conversion uses ``ferric.units``
 (``HARTREE_TO_EV`` and ``BOHR_TO_ANGSTROM``): ``forces = -gradient *
-HARTREE_TO_EV / BOHR_TO_ANGSTROM``. The extended XYZ comment line and the
+HARTREE_TO_EV / BOHR_TO_ANGSTROM``. A ``FerricCalculator`` holds energies and
+forces converted with ``ase.units``, whose constants differ from
+``ferric.units`` in the ninth digit (1.7e-5 eV on the energy of water), so
+those labels are rescaled to ``ferric.units`` and both input kinds give the
+same numbers. The extended XYZ comment line and the
 database row both carry ``energy_unit``, ``forces_unit`` and
 ``positions_unit``.
 
@@ -119,7 +123,6 @@ def to_atoms(results: Any) -> list:
     forces, and ``info`` set) for each frame. Needs ASE."""
     _require_ase()
     from ase import Atoms
-    from ase.calculators.singlepoint import SinglePointCalculator
 
     atoms_list = []
     for frame in frames(results):
@@ -129,22 +132,47 @@ def to_atoms(results: Any) -> list:
             cell=frame.cell,
             pbc=frame.cell is not None,
         )
-        atoms.calc = SinglePointCalculator(
-            atoms, energy=frame.energy, forces=frame.forces
-        )
+        atoms.calc = _single_point(atoms, energy=frame.energy, forces=frame.forces)
         atoms.info.update(frame.info)
         atoms_list.append(atoms)
     return atoms_list
 
 
-def write_extxyz(path: Any, results: Any) -> int:
-    """Write the frames as extended XYZ (energy and forces as ASE's standard
-    ``energy`` / ``forces`` properties, metadata on the comment line).
+def write_extxyz(
+    path: Any,
+    results: Any,
+    *,
+    energy_key: str = "energy",
+    forces_key: str = "forces",
+) -> int:
+    """Write the frames as extended XYZ, metadata on the comment line.
+
+    ``energy_key`` and ``forces_key`` name the labels in the file. The
+    defaults are ASE's own ``energy`` / ``forces``, which ``ase.io.read``
+    returns through ``get_potential_energy()`` and ``get_forces()``.
+    ``energy_key="REF_energy", forces_key="REF_forces"`` are MACE's defaults;
+    ASE reads any other name into ``atoms.info`` and ``atoms.arrays``. A name
+    must be a plain identifier that no other column or metadata key uses.
     Returns the number of frames. Needs ASE."""
     _require_ase()
     from ase.io import write
 
-    atoms_list = to_atoms(results)
+    labelled = frames(results)
+    _check_label_keys(energy_key, forces_key, labelled)
+    atoms_list = to_atoms(labelled)
+    for atoms, frame in zip(atoms_list, labelled, strict=True):
+        # ASE writes a calculator's results under its own names, so a renamed
+        # label leaves the calculator and becomes a plain info entry or column.
+        kept: dict[str, Any] = {}
+        if energy_key == "energy":
+            kept["energy"] = frame.energy
+        else:
+            atoms.info[energy_key] = frame.energy
+        if forces_key == "forces":
+            kept["forces"] = frame.forces
+        else:
+            atoms.set_array(forces_key, frame.forces)
+        atoms.calc = _single_point(atoms, **kept) if kept else None
     write(str(path), atoms_list, format="extxyz")
     return len(atoms_list)
 
@@ -162,6 +190,59 @@ def write_asedb(path: Any, results: Any) -> int:
         for atoms in atoms_list:
             db.write(atoms, key_value_pairs=dict(atoms.info))
     return len(atoms_list)
+
+
+def _single_point(atoms: Any, **labels: Any) -> Any:
+    from ase.calculators.singlepoint import SinglePointCalculator
+
+    return SinglePointCalculator(atoms, **labels)
+
+
+# Names ASE gives a meaning in the extended XYZ format, whatever wrote them.
+_EXTXYZ_RESERVED = frozenset(
+    {
+        "Lattice",
+        "Properties",
+        "pbc",
+        "species",
+        "symbols",
+        "numbers",
+        "pos",
+        "positions",
+        "Z",
+        "momenta",
+        "velo",
+        "masses",
+        "initial_magmoms",
+        "initial_charges",
+        "move_mask",
+        "tags",
+        "cell",
+        "stress",
+        "virial",
+        "free_energy",
+        "dipole",
+        "charges",
+        "magmom",
+        "magmoms",
+        "energies",
+        "stresses",
+    }
+)
+
+
+def _check_label_keys(energy_key: str, forces_key: str, labelled: list[Frame]) -> None:
+    used = _EXTXYZ_RESERVED.union(*(f.info for f in labelled))
+    for argument, key, other in (
+        ("energy_key", energy_key, "forces"),
+        ("forces_key", forces_key, "energy"),
+    ):
+        if not isinstance(key, str) or not key.isidentifier():
+            raise ValueError(f"{argument}={key!r} is not a plain identifier")
+        if key in used or key == other:
+            raise ValueError(f"{argument}={key!r} already names something else")
+    if energy_key == forces_key:
+        raise ValueError(f"energy_key and forces_key are both {energy_key!r}")
 
 
 def _require_ase() -> None:
@@ -249,8 +330,15 @@ def _from_atoms(atoms: Any) -> Frame:
             "the FerricCalculator has no current cached energy and forces for these "
             "Atoms; run the calculation first (an export never computes)"
         )
-    energy = float(energy)
-    forces = np.array(forces, dtype=float)
+    # Undo the calculator's ase.units conversion and apply ferric.units, so an
+    # Atoms and a QCSchema result of one calculation carry the same labels.
+    # Positions need nothing: ferric read them in Angstrom.
+    from ase.units import Bohr, Hartree
+
+    energy = float(energy) * (HARTREE_TO_EV / Hartree)
+    forces = np.array(forces, dtype=float) * (
+        _HARTREE_PER_BOHR_TO_EV_PER_ANGSTROM / (Hartree / Bohr)
+    )
     p = calc.parameters
     charge, multiplicity = calc._charge_multiplicity(atoms)
     options = p.options or {}
