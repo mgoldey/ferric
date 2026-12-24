@@ -61,7 +61,8 @@
 //!   secondary basis, an ECP core count that differs between the two bases
 //!   (the electron counts would differ), a non-finite secondary density, and
 //!   projected occupied orbitals that are linearly dependent in the target
-//!   basis (nearly dependent ones get a warning).
+//!   basis or vanish there (nearly dependent or nearly vanishing ones get a
+//!   warning).
 //! * A secondary basis with more functions than the target is allowed, with
 //!   a warning.
 //! * An explicit starting point (`init_guess_density`, or caller-supplied
@@ -84,7 +85,7 @@ use crate::result::ScfResult;
 use crate::rhf::RhfConfig;
 use crate::screening::SchwarzBounds;
 use ferric_core::basis::BasisSet;
-use ferric_core::lowdin::lowdin_orthonormalize;
+use ferric_core::lowdin::{lowdin_orthonormalize, SpectrumEnds};
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
@@ -336,12 +337,40 @@ fn complete_mo_set(c_occ: &Array2<f64>, s: &Array2<f64>) -> Result<Array2<f64>, 
 /// Löwdin orthonormalisation of projected occupied orbitals in the target
 /// metric. Orbitals the target basis can hardly tell apart are a poor guess,
 /// not a wrong one, so they get a warning.
+///
+/// `c` is what is left of orbitals of length 1, so a combination of them that
+/// kept a squared length of `8 ε` or less is refused as rounding noise, one
+/// orbital alone included. The bound holds the noise: the projector is
+/// `X Xᵀ S_or` with `|X| <= LINDEP_THRESH^(-1/2) = 1e3`, a source orbital has
+/// coefficients of norm up to 1e3 and `|S_or|` is of order 10, so rounding
+/// leaves a vector of length about `1e7 ε = 2e-9`, squared 5e-18, against
+/// `8 ε = 1.8e-15`.
 fn orthonormalize_projected(
     c: &Array2<f64>,
     s_bb: &Array2<f64>,
 ) -> Result<Array2<f64>, FerricError> {
+    const SOURCE: f64 = 1.0;
     let who = "guess_basis: occupied orbitals projected onto the target basis";
-    Ok(lowdin_orthonormalize(c, s_bb, who)?.into_vectors_warning(who))
+    let out = lowdin_orthonormalize(c, s_bb, who)?;
+    let kept = out.gram.smallest;
+    if !out.gram.resolved_at(SOURCE) {
+        return Err(FerricError::General(format!(
+            "{who}: the set is near-singular: a normalised orbital keeps a squared norm of \
+             {kept:.3e}, which is rounding noise; the target basis cannot hold the orbitals \
+             of the guess basis"
+        )));
+    }
+    let against_source = SpectrumEnds {
+        smallest: kept,
+        largest: out.gram.largest.max(SOURCE),
+    };
+    if out.passes == 1 && against_source.nearly_dependent() {
+        eprintln!(
+            "WARNING: {who}: a normalised orbital keeps a squared norm of only {kept:.3e}; the \
+             starting orbitals are poor"
+        );
+    }
+    Ok(out.into_vectors_warning(who))
 }
 
 /// Overlap projection of one S_small-orthonormal occupied block.
@@ -740,6 +769,29 @@ fn fock_guess_mos(
 mod tests {
     use super::*;
     use ferric_integrals::operator::Operator;
+
+    /// A singly occupied orbital that projects into the doubly occupied space
+    /// leaves only noise. It is one vector, whose Gram matrix has condition
+    /// number 1, so only its length against the source orbital's shows it.
+    #[test]
+    fn a_projected_orbital_that_is_noise_is_refused() {
+        // Source orbital 1 maps to 0.7 of orbital 0's image plus `d` of new.
+        let project = |d: f64| {
+            let p = ndarray::array![[0.6, 0.42], [0.8, 0.56], [0.0, d]];
+            let d_a = Array2::<f64>::eye(2);
+            let d_b = ndarray::array![[1.0, 0.0], [0.0, 0.0]];
+            rohf_overlap_mos(&p, &Array2::eye(3), &Array2::eye(2), &d_a, &d_b, 2, 1)
+        };
+        let e = project(1e-9).unwrap_err().to_string();
+        assert!(e.contains("near-singular") && e.contains("noise"), "{e}");
+        let c = project(1e-3).unwrap();
+        assert!((c[(2, 1)].abs() - 1.0).abs() < 1e-12, "{c}");
+
+        // A whole set that shrank to noise is as well conditioned as before.
+        let (s, c) = (Array2::<f64>::eye(3), Array2::<f64>::eye(2));
+        let p = 1e-9 * Array2::<f64>::eye(3).slice(s![.., ..2]).to_owned();
+        assert!(project_occupied(&p, &s, &c).is_err());
+    }
 
     /// The overlap projection's full MO set is S_bb-orthonormal, virtuals
     /// included: the completion spans exactly the S-orthogonal complement of

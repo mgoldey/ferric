@@ -15,9 +15,10 @@
 //!   it ends at rounding error whatever `κ` was.
 //!
 //! The bound is relative, so it does not depend on the scale of `C`, and no
-//! caller has its own. A set that is dependent for a *physical* reason (a
-//! guess basis that cannot hold the orbitals, say) is judged by the caller from
-//! the reported eigenvalues.
+//! caller has its own. It cannot see that a *whole* set is rounding noise: the
+//! Gram matrix of one vector has `κ = 1` at any length. A caller whose columns
+//! are what is left of longer ones (a projection) knows that length and tests
+//! [`SpectrumEnds::resolved_at`] it.
 
 use crate::error::FerricError;
 use crate::linalg::{eigh_dc, Uplo};
@@ -49,9 +50,17 @@ impl SpectrumEnds {
         self.largest / self.smallest
     }
 
+    /// Whether the smallest eigenvalue can be told from zero beside the largest
+    /// one and beside `scale`, the squared length the columns had before
+    /// something was subtracted from them (0 if nothing was). False for NaN.
+    pub fn resolved_at(&self, scale: f64) -> bool {
+        let zero = ZERO_EIGENVALUE_ULPS * f64::EPSILON;
+        self.smallest > 0.0 && self.smallest > zero * self.largest && self.smallest > zero * scale
+    }
+
     /// Whether one pass of Löwdin orthonormalization at this conditioning is
     /// off by more than rounding a method would tolerate.
-    fn needs_another_pass(&self) -> bool {
+    pub fn nearly_dependent(&self) -> bool {
         f64::EPSILON * self.condition() > ONE_PASS_ERROR
     }
 }
@@ -108,9 +117,7 @@ pub fn symmetric_inverse_sqrt(a: &Array2<f64>) -> Result<(Array2<f64>, SpectrumE
         smallest: evals[0],
         largest: evals[evals.len() - 1],
     };
-    let resolved = ends.smallest > ZERO_EIGENVALUE_ULPS * f64::EPSILON * ends.largest;
-    // Not `<=`: a NaN eigenvalue has to be refused too.
-    if !(resolved && ends.smallest > 0.0) {
+    if !ends.resolved_at(0.0) {
         return Err(FerricError::Lapack(format!(
             "inverse square root: the matrix is near-singular, not positive definite to double \
              precision (eigenvalues from {:.3e} to {:.3e})",
@@ -151,7 +158,7 @@ pub fn lowdin_orthonormalize(
     };
     let (mut vectors, gram) = pass(c)?;
     let (mut ends, mut passes) = (gram, 1);
-    while ends.needs_another_pass() {
+    while ends.nearly_dependent() {
         if passes == MAX_PASSES {
             return Err(FerricError::General(format!(
                 "{who}: Löwdin orthonormalization did not settle in {MAX_PASSES} passes \
