@@ -69,12 +69,12 @@
 //! implementation is aware.
 
 use ferric_core::error::FerricError;
+use ferric_core::linalg::gemm;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
-use ndarray::linalg::general_mat_mul;
 use ndarray::Array2;
 
 use crate::diis::DiisDriver;
@@ -350,22 +350,9 @@ pub fn solve_rhf_with_df_increments(
         Some(&fit),
         crate::fock_assembly::JkBudget::new(ooc_budget, base.three_index_budget_bytes),
         0.0,
-        // The increments correct an EXACT reference Fock matrix, so their DF
-        // error is what the scheme measures: f64 unless asked otherwise.
-        match base.ri_j_precision {
-            Some(precision) => crate::df_j::ResolvedRiJPrecision {
-                precision,
-                source: crate::df_j::RiJPrecisionSource::Explicit,
-                site: ferric_core::gpu::DeviceSite::plain(prep.nbasis()),
-            },
-            None => crate::df_j::ResolvedRiJPrecision {
-                precision: crate::df_j::RiJPrecision::F64,
-                source: crate::df_j::RiJPrecisionSource::PathDefault,
-                site: ferric_core::gpu::DeviceSite::plain(prep.nbasis()),
-            },
-        },
+        base.resolved_ri_j_precision(ferric_core::gpu::DeviceSite::plain(prep.nbasis())),
         crate::fock_assembly::DfKRequest {
-            precision: crate::df_k::RiKPrecision::resolve(base.ri_k_precision, prep.nbasis()),
+            precision: crate::df_k::RiKPrecision::resolve(base.ri_k_precision),
             gc_rotation: base.gc_rotation,
             ri_k_local: base.ri_k_local,
             ri_k_local_aux: base.ri_k_local_aux,
@@ -644,8 +631,8 @@ fn chained_mat_mul3(
     out2: &mut Array2<f64>,
 ) {
     with_blas_threads(opt_in_blas_threads(), || {
-        general_mat_mul(1.0, a, b, 0.0, out1);
-        general_mat_mul(1.0, out1, c, 0.0, out2);
+        gemm(1.0, a, b, 0.0, out1);
+        gemm(1.0, out1, c, 0.0, out2);
     });
 }
 

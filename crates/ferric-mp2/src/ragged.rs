@@ -6,11 +6,14 @@
 
 use crate::ragged_transport::position_map;
 use ferric_core::FerricError;
-use ferric_tensors::store::{RaggedStore, StoreWant, Tier};
-use ndarray::Array2;
+use ferric_solve::{pcg_with, CgTrace, CgVectors, LinearOutcome, Residual, Solution};
+use ferric_tensors::store::stream::STREAM_BUFFER_BYTES;
+use ferric_tensors::store::{row_panels, stream_panels, RaggedStore, StoreWant, Tier};
+use ndarray::{Array2, ArrayBase, ArrayView2, ArrayViewMut2, Data, Ix2};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 static SPREAD_CALLS: AtomicU64 = AtomicU64::new(0);
 static SPREAD_ELEMS: AtomicU64 = AtomicU64::new(0);
@@ -29,6 +32,44 @@ pub fn spread_totals() -> (u64, u64, f64) {
     )
 }
 
+/// The orbital-energy denominators `ε_a + ε_b − ε_i − ε_j` of one pair block,
+/// kept as the energies they are made of and evaluated where they are read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Denominators {
+    /// `ε_a` of each row.
+    pub row: Vec<f64>,
+    /// `ε_b` of each column.
+    pub col: Vec<f64>,
+    /// `ε_i`, `ε_j`.
+    pub occ: [f64; 2],
+}
+
+impl Denominators {
+    /// `f(out[a, b], r[a, b] / (ε_a + ε_b − ε_i − ε_j))` for every element.
+    pub fn zip_quotient<S: Data<Elem = f64>>(
+        &self,
+        out: &mut Array2<f64>,
+        r: &ArrayBase<S, Ix2>,
+        f: impl Fn(&mut f64, f64),
+    ) {
+        let col = ndarray::ArrayView1::from(&self.col);
+        let [ei, ej] = self.occ;
+        for ((o, r), &ea) in out.rows_mut().into_iter().zip(r.rows()).zip(&self.row) {
+            ndarray::Zip::from(o)
+                .and(r)
+                .and(&col)
+                .for_each(|o, &r, &eb| f(o, r / (ea + eb - ei - ej)));
+        }
+    }
+
+    /// `r / D`.
+    pub fn divide<S: Data<Elem = f64>>(&self, r: &ArrayBase<S, Ix2>) -> Array2<f64> {
+        let mut z = r.to_owned();
+        self.zip_quotient(&mut z, r, |z, q| *z = q);
+        z
+    }
+}
+
 /// One pair's ragged domain block: indices, sparsity pattern, and local integrals.
 #[derive(Debug, Clone)]
 pub struct PairBlock {
@@ -43,13 +84,16 @@ pub struct PairBlock {
     /// row-major (da.len() × db.len()) pattern
     pub pat: Vec<bool>,
     /// Virtual-virtual Fock block for domain A (da × da).
-    pub fvv_aa: Array2<f64>,
-    /// Virtual-virtual Fock block for domain B (db × db).
-    pub fvv_bb: Array2<f64>,
+    pub fvv_aa: Arc<Array2<f64>>,
+    /// Virtual-virtual Fock block for domain B (db × db): the allocation of
+    /// `fvv_aa` when the domains are equal, as the Eq-8 mask makes them.
+    pub fvv_bb: Arc<Array2<f64>>,
+    /// The Fock blocks are those of the mirror pair (j, i), which holds them.
+    pub fvv_of_mirror: bool,
     /// Domain-local exchange integrals (da × db).
     pub j_blk: Array2<f64>,
     /// Orbital-energy denominators (da × db).
-    pub denom: Array2<f64>,
+    pub denom: Denominators,
     /// Positions of da entries within the full virtual space.
     pub pos_da: Vec<usize>,
     /// Positions of db entries within the full virtual space.
@@ -89,6 +133,18 @@ pub struct RaggedShare {
 }
 
 impl PairBlock {
+    /// f64 values this block holds: its integrals, the energies of its
+    /// denominators, and its Fock blocks, once each and not those of the
+    /// mirror pair.
+    pub fn held_elems(&self) -> usize {
+        let fock = match (self.fvv_of_mirror, Arc::ptr_eq(&self.fvv_aa, &self.fvv_bb)) {
+            (true, _) => 0,
+            (false, true) => self.fvv_aa.len(),
+            (false, false) => self.fvv_aa.len() + self.fvv_bb.len(),
+        };
+        self.j_blk.len() + fock + self.denom.row.len() + self.denom.col.len()
+    }
+
     /// Heap bytes this block holds (Vec capacities, array lengths); the
     /// struct itself is counted by its owner's `Vec<PairBlock>`.
     pub fn heap_bytes(&self) -> usize {
@@ -99,7 +155,7 @@ impl PairBlock {
             + self.pos_da.capacity()
             + self.pos_db.capacity())
             + self.pat.capacity()
-            + f * (self.fvv_aa.len() + self.fvv_bb.len() + self.j_blk.len() + self.denom.len())
+            + f * self.held_elems()
     }
 }
 
@@ -228,8 +284,8 @@ pub const PCG_RESIDENT_VECTORS: usize = 4;
 
 /// The amplitude-shaped vectors a solve holds with `t`, `r` and `ap` on
 /// scratch disk: the search direction `p`, which the matvec reads at random,
-/// and one panel of each of the other three (a quarter of a vector each);
-/// after the loop, `t` and the energy's `A t`.
+/// and two buffers of one panel (at most a quarter of a vector each, or one
+/// block where that is larger); after the loop, `t` and the energy's `A t`.
 pub const PCG_OFF_MEMORY_VECTORS: usize = 2;
 
 /// The amplitude-shaped vectors the smallest tier of a solve holds under the
@@ -299,31 +355,90 @@ pub fn solve_bytes_at(rg: &Ragged, max_iter: usize, tier: Tier) -> usize {
     }
 }
 
+/// Where a solve keeps its vectors `t`, `r`, `ap`, and the elements one panel of
+/// them may hold on disk. The solution is the same bits for every value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PcgPlace {
+    /// Memory or scratch disk.
+    pub tier: Tier,
+    /// Most elements of one panel, one read or write of one vector. At least
+    /// one block goes in a panel, and at most a quarter of the vector (or one
+    /// block).
+    pub panel_elems: usize,
+}
+
+impl From<Tier> for PcgPlace {
+    /// `tier`, with the widest panels.
+    fn from(tier: Tier) -> Self {
+        Self {
+            tier,
+            panel_elems: usize::MAX,
+        }
+    }
+}
+
+/// [`pcg_tier`], and panels the budget has room for: two buffers of one panel
+/// beside the pair blocks and the search direction. A function of the pattern
+/// and `budget_bytes`. A budget of [`solve_least_bytes`] or more gives the
+/// widest panels; below it they shrink to one block.
+pub fn pcg_place(rg: &Ragged, budget_bytes: usize) -> PcgPlace {
+    PcgPlace {
+        tier: pcg_tier(rg, budget_bytes),
+        panel_elems: pcg_panel_elems(rg, budget_bytes),
+    }
+}
+
+fn pcg_panel_elems(rg: &Ragged, budget_bytes: usize) -> usize {
+    let held = rg.heap_bytes() + amplitude_vector_bytes(rg);
+    budget_bytes.saturating_sub(held) / (2 * std::mem::size_of::<f64>())
+}
+
 /// The blocks of an off-memory PCG vector in panels: consecutive blocks up to
 /// a quarter of the vector, at least one. A function of the pattern alone.
 pub(crate) fn pcg_panels(rg: &Ragged) -> Vec<(usize, usize)> {
-    let len = |pb: &PairBlock| pb.da.len() * pb.db.len();
-    let cap = rg.pairs.iter().map(len).sum::<usize>().div_ceil(4);
-    let (mut out, mut p0, mut held) = (Vec::new(), 0, 0);
-    for (p, pb) in rg.pairs.iter().enumerate() {
-        if p > p0 && held + len(pb) > cap {
-            out.push((p0, p));
-            (p0, held) = (p, 0);
-        }
-        held += len(pb);
-    }
-    if p0 < rg.pairs.len() {
-        out.push((p0, rg.pairs.len()));
-    }
-    out
+    pcg_panels_within(rg, usize::MAX)
 }
 
-/// The panels a solve at `tier` walks: every block at once in memory, else
-/// [`pcg_panels`].
-fn panels_at(rg: &Ragged, tier: Tier) -> Vec<(usize, usize)> {
-    match tier {
-        Tier::Memory => vec![(0, rg.pairs.len())],
-        _ => pcg_panels(rg),
+/// [`pcg_panels`] of at most `elems` elements, or one block.
+fn pcg_panels_within(rg: &Ragged, elems: usize) -> Vec<(usize, usize)> {
+    let lens = block_lens(&rg.pairs);
+    let quarter = lens.iter().sum::<usize>().div_ceil(4);
+    row_panels(lens, quarter.min(elems))
+}
+
+/// The passes of a solve over the blocks of its vectors ([`stream_panels`]).
+pub(crate) struct Passes {
+    /// The blocks of each panel, `(first, end)`.
+    pub(crate) panels: Vec<(usize, usize)>,
+    /// Overlap computing and IO, with two panels of a vector in memory.
+    pub(crate) ahead: bool,
+}
+
+impl Passes {
+    /// Every block at once in memory. On disk the two buffers of
+    /// [`pcg_panels_within`] are cut in half, so that each of the two vectors a
+    /// pass may walk has one panel in use and one on its way, each of at most
+    /// [`STREAM_BUFFER_BYTES`]; when a block does not fit half a buffer, whole
+    /// buffers and no overlap.
+    pub(crate) fn at(rg: &Ragged, at: PcgPlace) -> Self {
+        if at.tier == Tier::Memory {
+            return Self {
+                panels: vec![(0, rg.pairs.len())],
+                ahead: false,
+            };
+        }
+        let lens = block_lens(&rg.pairs);
+        let half = lens.iter().sum::<usize>().div_ceil(4).min(at.panel_elems) / 2;
+        let largest = lens.iter().copied().max().unwrap_or(0);
+        let ahead = largest <= half;
+        let width = half.min(largest.max(STREAM_BUFFER_BYTES / 8));
+        Self {
+            panels: match ahead {
+                true => row_panels(lens, width),
+                false => pcg_panels_within(rg, at.panel_elems),
+            },
+            ahead,
+        }
     }
 }
 
@@ -368,107 +483,241 @@ pub(crate) fn block_lens(pairs: &[PairBlock]) -> Vec<usize> {
     pairs.iter().map(|pb| pb.da.len() * pb.db.len()).collect()
 }
 
-/// A PCG vector the loop touches one panel of blocks at a time, in memory or
-/// on scratch disk ([`RaggedStore`]).
-enum PanelVector {
-    Memory(Vec<Array2<f64>>),
-    Stored(RaggedStore<'static>, Vec<(usize, usize)>),
+/// The blocks of `pairs` in `flat`, which holds them packed and row-major.
+pub(crate) fn block_views<'a>(
+    mut flat: &'a [f64],
+    pairs: &[PairBlock],
+) -> Vec<ArrayView2<'a, f64>> {
+    let mut out = Vec::with_capacity(pairs.len());
+    for pb in pairs {
+        let dim = (pb.da.len(), pb.db.len());
+        let (block, rest) = flat.split_at(dim.0 * dim.1);
+        out.push(ArrayView2::from_shape(dim, block).expect("the block's length"));
+        flat = rest;
+    }
+    out
 }
 
-impl PanelVector {
+/// [`block_views`], to write through.
+fn block_views_mut<'a>(
+    mut flat: &'a mut [f64],
+    pairs: &[PairBlock],
+) -> Vec<ArrayViewMut2<'a, f64>> {
+    let mut out = Vec::with_capacity(pairs.len());
+    for pb in pairs {
+        let dim = (pb.da.len(), pb.db.len());
+        let (block, rest) = std::mem::take(&mut flat).split_at_mut(dim.0 * dim.1);
+        out.push(ArrayViewMut2::from_shape(dim, block).expect("the block's length"));
+        flat = rest;
+    }
+    out
+}
+
+/// Write `blocks` as the consecutive blocks of `st` from `p0` on, row-major:
+/// one write on disk, packed in `buf`; in place in memory.
+pub(crate) fn write_blocks(
+    st: &mut RaggedStore<'static>,
+    p0: usize,
+    blocks: &[Array2<f64>],
+    buf: &mut Vec<f64>,
+) -> Result<(), FerricError> {
+    let fits = |(k, b): (usize, &Array2<f64>)| b.len() == st.row_len(p0 + k);
+    if p0 + blocks.len() > st.rows() || !blocks.iter().enumerate().all(fits) {
+        return Err(FerricError::General(format!(
+            "{}: blocks {p0}..{} do not have the stored lengths",
+            st.what(),
+            p0 + blocks.len()
+        )));
+    }
+    st.update_rows((p0, blocks.len()), false, buf, |mut flat| {
+        for b in blocks {
+            let (dst, rest) = std::mem::take(&mut flat).split_at_mut(b.len());
+            let mut dst = ArrayViewMut2::from_shape(b.dim(), dst).expect("the block's length");
+            dst.assign(b);
+            flat = rest;
+        }
+    })
+}
+
+/// Every block of `st`, whose rows are the blocks of `rg`, read a panel at a
+/// time.
+pub(crate) fn read_all_blocks(
+    st: &RaggedStore<'static>,
+    rg: &Ragged,
+    passes: &Passes,
+) -> Result<Vec<Array2<f64>>, FerricError> {
+    let mut out = Vec::with_capacity(rg.pairs.len());
+    let lanes = vec![st.read_lane(&passes.panels)?];
+    stream_panels(lanes, passes.ahead, |k, flat, _| {
+        let (p0, p1) = passes.panels[k];
+        let views = block_views(flat[0], &rg.pairs[p0..p1]);
+        out.par_extend(views.par_iter().map(|b| b.to_owned()));
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Copy `blocks` into `flat`, packed.
+fn pack_blocks(blocks: &[Array2<f64>], flat: &mut [f64], pairs: &[PairBlock]) {
+    block_views_mut(flat, pairs)
+        .par_iter_mut()
+        .zip(blocks)
+        .for_each(|(dst, b)| {
+            assert_eq!(dst.dim(), b.dim(), "ragged PCG: block shape");
+            dst.assign(b);
+        });
+}
+
+/// A PCG vector the loop walks one panel of blocks at a time, in memory or on
+/// scratch disk ([`RaggedStore`]). On disk a panel is one read or one write.
+enum PanelVector<'a> {
+    Memory(Vec<Array2<f64>>),
+    Stored(&'a Ragged, RaggedStore<'static>),
+}
+
+impl<'a> PanelVector<'a> {
+    fn store(rg: &Ragged, what: &str, tier: Tier) -> Result<RaggedStore<'static>, FerricError> {
+        RaggedStore::new(&block_lens(&rg.pairs), rg.pairs.len(), what, tier)
+    }
+
     fn new(
-        rg: &Ragged,
+        rg: &'a Ragged,
         blocks: Vec<Array2<f64>>,
         what: &str,
         tier: Tier,
+        passes: &Passes,
     ) -> Result<Self, FerricError> {
         if tier == Tier::Memory {
             return Ok(Self::Memory(blocks));
         }
-        let mut st = RaggedStore::new(&block_lens(&rg.pairs), rg.pairs.len(), what, tier)?;
-        for (p, b) in blocks.into_iter().enumerate() {
-            write_block(&mut st, p, &b)?;
-        }
+        let mut st = Self::store(rg, what, tier)?;
+        let lanes = vec![st.write_lane(&passes.panels, false)?];
+        stream_panels(lanes, passes.ahead, |k, _, flat| {
+            let (p0, p1) = passes.panels[k];
+            pack_blocks(&blocks[p0..p1], flat[0], &rg.pairs[p0..p1]);
+            Ok(())
+        })?;
         st.finish_writes()?;
-        let dims = rg.pairs.iter().map(|pb| (pb.da.len(), pb.db.len()));
-        Ok(Self::Stored(st, dims.collect()))
+        Ok(Self::Stored(rg, st))
     }
 
-    fn load(
-        st: &RaggedStore<'static>,
-        dims: &[(usize, usize)],
-        (p0, p1): (usize, usize),
-    ) -> Result<Vec<Array2<f64>>, FerricError> {
-        (p0..p1)
-            .into_par_iter()
-            .map(|p| {
-                Array2::from_shape_vec(dims[p], st.row_vec(p)?)
-                    .map_err(|e| FerricError::General(format!("ragged PCG block {p}: {e}")))
-            })
-            .collect()
-    }
-
-    /// `f` on the blocks of `panel`.
-    fn read<R>(
-        &self,
-        panel: (usize, usize),
-        f: impl FnOnce(&[Array2<f64>]) -> R,
-    ) -> Result<R, FerricError> {
-        match self {
-            Self::Memory(v) => Ok(f(&v[panel.0..panel.1])),
-            Self::Stored(st, dims) => Ok(f(&Self::load(st, dims, panel)?)),
+    /// Zeros; on disk a new file, which reads as zeros without a write.
+    fn zeros(rg: &'a Ragged, what: &str, tier: Tier) -> Result<Self, FerricError> {
+        if tier == Tier::Memory {
+            return Ok(Self::Memory(rg.owned_zeros()));
         }
+        let mut st = Self::store(rg, what, tier)?;
+        st.finish_writes()?;
+        Ok(Self::Stored(rg, st))
     }
 
-    /// `f` updates the blocks of `panel`; without `keep` it must overwrite
-    /// every one of them (their old values are not read back).
-    fn write<R>(
-        &mut self,
-        panel: (usize, usize),
-        keep: bool,
-        f: impl FnOnce(&mut [Array2<f64>]) -> R,
-    ) -> Result<R, FerricError> {
+    /// `f(panel, blocks)` for every panel.
+    fn read(
+        &self,
+        passes: &Passes,
+        mut f: impl FnMut((usize, usize), &[ArrayView2<'_, f64>]),
+    ) -> Result<(), FerricError> {
         match self {
-            Self::Memory(v) => Ok(f(&mut v[panel.0..panel.1])),
-            Self::Stored(st, dims) => {
-                let mut blocks = if keep {
-                    Self::load(st, dims, panel)?
-                } else {
-                    vec![Array2::zeros((0, 0)); panel.1 - panel.0]
-                };
-                let out = f(&mut blocks);
-                for (p, b) in (panel.0..panel.1).zip(&blocks) {
-                    write_block(st, p, b)?;
+            Self::Memory(v) => {
+                for &(p0, p1) in &passes.panels {
+                    let views: Vec<_> = v[p0..p1].iter().map(|b| b.view()).collect();
+                    f((p0, p1), &views);
                 }
-                Ok(out)
+                Ok(())
+            }
+            Self::Stored(rg, st) => {
+                let lanes = vec![st.read_lane(&passes.panels)?];
+                stream_panels(lanes, passes.ahead, |k, flat, _| {
+                    let (p0, p1) = passes.panels[k];
+                    f((p0, p1), &block_views(flat[0], &rg.pairs[p0..p1]));
+                    Ok(())
+                })
             }
         }
     }
 
-    /// The panels of one sweep are written: flush them out of the page cache.
-    fn finish_writes(&mut self) -> Result<(), FerricError> {
+    /// `f(panel, blocks, other)` changes the blocks of every panel in place,
+    /// beside those of `other` (none without it).
+    fn update(
+        &mut self,
+        other: Option<&Self>,
+        passes: &Passes,
+        mut f: impl FnMut((usize, usize), &mut [ArrayViewMut2<'_, f64>], &[ArrayView2<'_, f64>]),
+    ) -> Result<(), FerricError> {
         match self {
-            Self::Stored(st, _) => st.finish_writes(),
-            _ => Ok(()),
+            Self::Memory(v) => {
+                for &(p0, p1) in &passes.panels {
+                    let mut views: Vec<_> = v[p0..p1].iter_mut().map(|b| b.view_mut()).collect();
+                    let beside: Vec<_> = match other {
+                        Some(Self::Memory(o)) => o[p0..p1].iter().map(|b| b.view()).collect(),
+                        Some(Self::Stored(..)) => return Err(apart()),
+                        None => Vec::new(),
+                    };
+                    f((p0, p1), &mut views, &beside);
+                }
+                Ok(())
+            }
+            Self::Stored(rg, st) => {
+                let mut lanes = vec![st.write_lane(&passes.panels, true)?];
+                match other {
+                    Some(Self::Stored(_, o)) => lanes.push(o.read_lane(&passes.panels)?),
+                    Some(Self::Memory(_)) => return Err(apart()),
+                    None => {}
+                }
+                stream_panels(lanes, passes.ahead, |k, beside, flat| {
+                    let (p0, p1) = passes.panels[k];
+                    let pairs = &rg.pairs[p0..p1];
+                    let beside = beside.first().map(|o| block_views(o, pairs));
+                    f(
+                        (p0, p1),
+                        &mut block_views_mut(flat[0], pairs),
+                        &beside.unwrap_or_default(),
+                    );
+                    Ok(())
+                })?;
+                st.finish_writes()
+            }
         }
     }
 
-    fn into_blocks(self) -> Result<Vec<Array2<f64>>, FerricError> {
+    /// `f(panel, blocks)` replaces every block of every panel; it does not see
+    /// their old values.
+    fn write(
+        &mut self,
+        passes: &Passes,
+        mut f: impl FnMut((usize, usize), &mut [Array2<f64>]),
+    ) -> Result<(), FerricError> {
+        match self {
+            Self::Memory(v) => {
+                for &(p0, p1) in &passes.panels {
+                    f((p0, p1), &mut v[p0..p1]);
+                }
+                Ok(())
+            }
+            Self::Stored(rg, st) => {
+                let lanes = vec![st.write_lane(&passes.panels, false)?];
+                stream_panels(lanes, passes.ahead, |k, _, flat| {
+                    let (p0, p1) = passes.panels[k];
+                    let mut blocks = vec![Array2::zeros((0, 0)); p1 - p0];
+                    f((p0, p1), &mut blocks);
+                    pack_blocks(&blocks, flat[0], &rg.pairs[p0..p1]);
+                    Ok(())
+                })?;
+                st.finish_writes()
+            }
+        }
+    }
+
+    fn into_blocks(self, passes: &Passes) -> Result<Vec<Array2<f64>>, FerricError> {
         match self {
             Self::Memory(v) => Ok(v),
-            Self::Stored(st, dims) => Self::load(&st, &dims, (0, dims.len())),
+            Self::Stored(rg, st) => read_all_blocks(&st, rg, passes),
         }
     }
 }
 
-/// Write block `p` of a stored amplitude-shaped vector, row-major.
-pub(crate) fn write_block(
-    st: &mut RaggedStore<'static>,
-    p: usize,
-    b: &Array2<f64>,
-) -> Result<(), FerricError> {
-    let b = b.as_standard_layout();
-    st.write_row(p, b.as_slice().expect("standard layout"))
+fn apart() -> FerricError {
+    FerricError::General("ragged PCG: its vectors are on different tiers".into())
 }
 
 /// THE admission gate for the gather plan: the plan is built only when it
@@ -537,13 +786,26 @@ pub fn pair_block_from_g_cand_gated(
     fv: &[f64],
     eps: f64,
 ) -> Option<PairBlock> {
+    let _ = nv_full;
+    masked_pair_block((i, j), (g, gate), cand, (f_vv, fo, fv), eps, None)
+}
+
+/// The block of [`pair_block_from_g_cand_gated`]; its Fock blocks are those
+/// of `mirror` (the block of the pair (j, i)) when the domains are the same.
+fn masked_pair_block(
+    (i, j): (usize, usize),
+    (g, gate): (&Array2<f64>, &Array2<f64>),
+    cand: &[usize],
+    (f_vv, fo, fv): (&Array2<f64>, &[f64], &[f64]),
+    eps: f64,
+    mirror: Option<&PairBlock>,
+) -> Option<PairBlock> {
     assert_eq!(
         g.dim(),
         gate.dim(),
         "pair_block_from_g_cand_gated: gate shape differs from g"
     );
     let nv = cand.len();
-    let _ = nv_full;
     let mut any_a = vec![false; nv];
     let mut any_b = vec![false; nv];
     let mut any = false;
@@ -569,7 +831,6 @@ pub fn pair_block_from_g_cand_gated(
     let (na, nb) = (da.len(), db.len());
     let mut pat = vec![false; na * nb];
     let mut j_blk = Array2::<f64>::zeros((na, nb));
-    let mut denom = Array2::<f64>::zeros((na, nb));
     for (r, &al) in da_loc.iter().enumerate() {
         for (c, &bl) in db_loc.iter().enumerate() {
             let jd = g[(al, bl)];
@@ -578,21 +839,31 @@ pub fn pair_block_from_g_cand_gated(
                 pat[r * nb + c] = true;
                 j_blk[(r, c)] = jd;
             }
-            denom[(r, c)] = fv[da[r]] + fv[db[c]] - fo[i] - fo[j];
         }
     }
-    let mut fvv_aa = Array2::<f64>::zeros((na, na));
-    for (r, &a) in da.iter().enumerate() {
-        for (c, &a2) in da.iter().enumerate() {
-            fvv_aa[(r, c)] = f_vv[(a, a2)];
+    let denom = Denominators {
+        row: da.iter().map(|&a| fv[a]).collect(),
+        col: db.iter().map(|&b| fv[b]).collect(),
+        occ: [fo[i], fo[j]],
+    };
+    let fock_block = |dom: &[usize]| {
+        Arc::new(Array2::from_shape_fn((dom.len(), dom.len()), |(r, c)| {
+            f_vv[(dom[r], dom[c])]
+        }))
+    };
+    let mirror = mirror.filter(|m| m.da == db && m.db == da);
+    let (fvv_aa, fvv_bb) = match mirror {
+        Some(m) => (Arc::clone(&m.fvv_bb), Arc::clone(&m.fvv_aa)),
+        None => {
+            let aa = fock_block(&da);
+            let bb = if da == db {
+                Arc::clone(&aa)
+            } else {
+                fock_block(&db)
+            };
+            (aa, bb)
         }
-    }
-    let mut fvv_bb = Array2::<f64>::zeros((nb, nb));
-    for (r, &b) in db.iter().enumerate() {
-        for (c, &b2) in db.iter().enumerate() {
-            fvv_bb[(r, c)] = f_vv[(b, b2)];
-        }
-    }
+    };
     let nv_glob = fv.len();
     let position = |dom: &[usize]| position_map(dom, nv_glob).expect("domain within the virtuals");
     let (pos_da, pos_db) = (position(&da), position(&db));
@@ -604,6 +875,7 @@ pub fn pair_block_from_g_cand_gated(
         pat,
         fvv_aa,
         fvv_bb,
+        fvv_of_mirror: mirror.is_some(),
         j_blk,
         denom,
         pos_da,
@@ -875,11 +1147,9 @@ pub fn pair_blocks_with_gate(
         let gt = g.t().to_owned();
         let gate_t = gate.map(|x| x.t().to_owned());
         let gate_ji = gate_t.as_ref().unwrap_or(&gt);
-        if let Some(pb) =
-            pair_block_from_g_cand_gated(j, i, &gt, gate_ji, cand, nv_full, f_vv, fo, fv, eps)
-        {
-            out.push(pb);
-        }
+        let fock = (f_vv, fo, fv);
+        let pb = masked_pair_block((j, i), (&gt, gate_ji), cand, fock, eps, out.first());
+        out.extend(pb);
     }
     out
 }
@@ -932,8 +1202,8 @@ pub fn solve_ragged(
 
 /// [`solve_ragged`] with a caller-supplied pattern-projected SPD matvec, the
 /// entry point for operators that extend the Fock superoperator (LinLCCD's
-/// hh/pp ladders), and with the vectors `t`, `r`, `ap` at `tier`
-/// ([`pcg_tier`]). `matvec(p, first, out, flops)` overwrites
+/// hh/pp ladders), and with the vectors `t`, `r`, `ap` at `at`
+/// ([`pcg_place`], or a bare [`Tier`]). `matvec(p, first, out, flops)` overwrites
 /// `out[k]` with block `first + k` of `A p`; it must be symmetric positive
 /// definite on the pattern and pattern-project its output.
 ///
@@ -944,26 +1214,15 @@ pub fn solve_ragged_into<F>(
     rg: &Ragged,
     rtol: f64,
     max_iter: usize,
-    tier: Tier,
+    at: impl Into<PcgPlace>,
     matvec: F,
 ) -> Result<RaggedSolve, FerricError>
 where
     F: FnMut(&[Array2<f64>], usize, &mut [Array2<f64>], &mut u64),
 {
-    pcg_steered(rg, neg_j_rhs(rg), rtol, max_iter, tier, matvec, |_| None)
-}
-
-/// The CG step coefficients of one ragged PCG solve: `alphas[k]` is the
-/// step length of iteration k, `betas[k]` the direction update that
-/// followed it (absent after the converging step). These are the Lanczos
-/// coefficients of the PRECONDITIONED operator, so they give its Ritz
-/// spectrum for free (see [`lanczos_kappa`]).
-#[derive(Debug, Clone, Default)]
-pub struct CgTrace {
-    /// Step length `α_k` of each iteration, in order.
-    pub alphas: Vec<f64>,
-    /// Direction-update coefficient `β_k` applied before iteration `k+1`.
-    pub betas: Vec<f64>,
+    pcg_steered(rg, neg_j_rhs(rg), rtol, max_iter, at.into(), matvec, |_| {
+        None
+    })
 }
 
 /// Everything one ragged PCG solve returns.
@@ -1116,7 +1375,7 @@ where
         neg_j_rhs(rg),
         rtol,
         max_iter,
-        (budget_bytes, Tier::Memory),
+        (budget_bytes, Tier::Memory.into()),
         fvv_rho_star,
         steer,
     )
@@ -1124,7 +1383,7 @@ where
 }
 
 /// [`solve_ragged_budgeted_steered`] with the PCG vectors where
-/// [`pcg_tier`] puts them under `budget_bytes` and the storage policy: the
+/// [`pcg_place`] puts them under `budget_bytes` and the storage policy: the
 /// same bits, and [`PCG_OFF_MEMORY_VECTORS`] instead of
 /// [`PCG_RESIDENT_VECTORS`] vectors in memory when they are on disk.
 ///
@@ -1143,14 +1402,14 @@ pub fn solve_ragged_stored_steered<S>(
 where
     S: FnMut(f64) -> Option<f64>,
 {
-    let tier = pcg_tier(rg, budget_bytes);
+    let place = pcg_place(rg, budget_bytes);
     budgeted_steered_rhs(
         rg,
         f_oo,
         neg_j_rhs(rg),
         rtol,
         max_iter,
-        (budget_bytes, tier),
+        (budget_bytes, place),
         fvv_rho_star,
         steer,
     )
@@ -1170,7 +1429,7 @@ pub fn solve_ragged_rhs(
     max_iter: usize,
 ) -> RaggedSolve {
     let budget = ferric_core::memory::resolve_budget_bytes(None);
-    let at = (budget, Tier::Memory);
+    let at = (budget, Tier::Memory.into());
     budgeted_steered_rhs(rg, f_oo, rhs.to_vec(), rtol, max_iter, at, 0.0, |_| None)
         .expect("a solve in memory does no IO")
         .solve
@@ -1198,13 +1457,16 @@ pub fn solve_ragged_rhs_stored(
 ) -> Result<BudgetedSolve, FerricError> {
     let at = (
         budget_bytes,
-        tier.unwrap_or_else(|| pcg_tier(rg, budget_bytes)),
+        PcgPlace {
+            tier: tier.unwrap_or_else(|| pcg_tier(rg, budget_bytes)),
+            panel_elems: pcg_panel_elems(rg, budget_bytes),
+        },
     );
     budgeted_steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, 0.0, |_| None)
 }
 
 /// [`solve_ragged_budgeted_steered`] with an explicit right-hand side,
-/// and the tier of the PCG vectors.
+/// and the place of the PCG vectors.
 #[allow(clippy::too_many_arguments)]
 fn budgeted_steered_rhs<S>(
     rg: &Ragged,
@@ -1212,14 +1474,14 @@ fn budgeted_steered_rhs<S>(
     rhs: Vec<Array2<f64>>,
     rtol: f64,
     max_iter: usize,
-    (budget_bytes, tier): (usize, Tier),
+    (budget_bytes, place): (usize, PcgPlace),
     fvv_rho_star: f64,
     steer: S,
 ) -> Result<BudgetedSolve, FerricError>
 where
     S: FnMut(f64) -> Option<f64>,
 {
-    let resident_bytes = solve_bytes_at(rg, max_iter, tier);
+    let resident_bytes = solve_bytes_at(rg, max_iter, place.tier);
     // Under a share both sizes cover this rank's owned blocks.
     let plan_bytes = SolvePlan::bytes_for_with_threshold(rg, f_oo, fvv_rho_star);
     let Some(charge) = admit_plan(plan_bytes, resident_bytes, budget_bytes) else {
@@ -1236,7 +1498,7 @@ where
             rhs,
             rtol,
             max_iter,
-            tier,
+            place,
             |p, first, ap, flops| matvec_indexed_from(rg, f_oo, p, first, ap, flops),
             steer,
         )?;
@@ -1261,7 +1523,7 @@ where
         rhs,
         rtol,
         max_iter,
-        tier,
+        place,
         |p, first, ap, flops| matvec_planned_from(rg, &plan, p, first, ap, flops),
         steer,
     )?;
@@ -1358,7 +1620,7 @@ pub fn lanczos_kappa(trace: &CgTrace) -> f64 {
     }
 }
 
-/// The PCG loop behind every ragged solve, recording the CG coefficients.
+/// The amplitude solve through a caller's allocating `matvec`.
 pub fn solve_ragged_with_trace<F>(rg: &Ragged, rtol: f64, max_iter: usize, matvec: F) -> RaggedSolve
 where
     F: Fn(&[Array2<f64>], &mut u64) -> Vec<Array2<f64>>,
@@ -1377,8 +1639,16 @@ where
     F: FnMut(&[Array2<f64>], usize, &mut [Array2<f64>], &mut u64),
 {
     let rhs = neg_j_rhs(rg);
-    pcg_steered(rg, rhs, rtol, max_iter, Tier::Memory, matvec_into, |_| None)
-        .expect("a solve in memory does no IO")
+    pcg_steered(
+        rg,
+        rhs,
+        rtol,
+        max_iter,
+        Tier::Memory.into(),
+        matvec_into,
+        |_| None,
+    )
+    .expect("a solve in memory does no IO")
 }
 
 /// The amplitude equations' right-hand side `−J`, one block per pair (not
@@ -1429,42 +1699,109 @@ fn project_blocks(rg: &Ragged, b: &mut [Array2<f64>]) {
     }
 }
 
-/// `p = z = r / denom` on every block, and each owned block's `r·z` in order.
-fn first_direction(
-    rg: &Ragged,
-    panels: &[(usize, usize)],
-    r: &mut PanelVector,
-) -> Result<(Vec<Array2<f64>>, Vec<f64>), FerricError> {
-    let mut p = rg.owned_zeros();
-    let mut dots = Vec::with_capacity(rg.pairs.len());
-    for &pan in panels {
-        r.read(pan, |rb| {
-            p[pan.0..pan.1]
-                .par_iter_mut()
-                .zip(rb.par_iter())
-                .zip(rg.pairs[pan.0..pan.1].par_iter())
-                .for_each(|((pk, rk), pb)| {
-                    ndarray::Zip::from(pk)
-                        .and(rk)
-                        .and(&pb.denom)
-                        .for_each(|pv, &rv, &dv| *pv = rv / dv);
-                });
-            dots.extend(owned_blocks(rg, pan, |k| (&rb[k - pan.0] * &p[k]).sum()));
-        })?;
-    }
-    Ok((p, dots))
+/// The vectors of a ragged solve, for [`pcg_with`].
+///
+/// The search direction `p` is in memory (the matvec reads it at random);
+/// `t`, `r` and `ap` are touched a panel of blocks at a time, all blocks at
+/// once in memory. The preconditioned residual `r / denom` is formed where it
+/// is read. Every inner product is the sum, in block order, of per-block sums,
+/// so neither the tier, the panels nor the schedule changes a bit.
+///
+/// Under a [`RaggedShare`] the inner products are summed over the ranks, the
+/// updates touch the blocks this rank owns, and `p` is the one vector every
+/// rank holds whole, since the matvec reads the other ranks' blocks of it.
+struct RaggedCg<'a, F, S> {
+    rg: &'a Ragged,
+    passes: Passes,
+    t: PanelVector<'a>,
+    r: PanelVector<'a>,
+    ap: PanelVector<'a>,
+    p: Vec<Array2<f64>>,
+    /// `r · r / denom`, formed in the pass that updates `r`.
+    rz: f64,
+    bnorm: f64,
+    target: f64,
+    matvec_into: F,
+    steer: S,
+    flops: u64,
 }
 
-/// `p = r / denom + β p` on the owned blocks, a panel at a time.
-fn update_direction(
-    rg: &Ragged,
-    panels: &[(usize, usize)],
-    r: &mut PanelVector,
-    p: &mut [Array2<f64>],
-    beta: f64,
-) -> Result<(), FerricError> {
-    for &pan in panels {
-        r.read(pan, |rb| {
+impl<'a, F, S> RaggedCg<'a, F, S> {
+    fn sum(&self, per_block: &[f64]) -> f64 {
+        self.rg.sum_over_ranks(per_block.iter().sum())
+    }
+
+    /// The amplitudes and their passes; everything else is freed.
+    fn into_amplitudes(self) -> (PanelVector<'a>, Passes) {
+        (self.t, self.passes)
+    }
+}
+
+impl<F, S> CgVectors for RaggedCg<'_, F, S>
+where
+    F: FnMut(&[Array2<f64>], usize, &mut [Array2<f64>], &mut u64),
+    S: FnMut(f64) -> Option<f64>,
+{
+    fn product(&mut self) -> Result<f64, FerricError> {
+        let (rg, p) = (self.rg, &self.p);
+        let mut dots = Vec::with_capacity(rg.pairs.len());
+        let (matvec_into, flops) = (&mut self.matvec_into, &mut self.flops);
+        self.ap.write(&self.passes, |pan, ab| {
+            matvec_into(p, pan.0, ab, flops);
+            dots.extend(owned_blocks(rg, pan, |k| (&p[k] * &ab[k - pan.0]).sum()));
+        })?;
+        Ok(self.sum(&dots))
+    }
+
+    // `accepts` stays at its default: the sign of the curvature is not tested.
+    // An operator that is not positive shows in the residual and in
+    // `lanczos_kappa` (NaN).
+
+    fn step(&mut self, alpha: f64, _: usize) -> Result<Residual, FerricError> {
+        let (rg, p) = (self.rg, &self.p);
+        let n = rg.pairs.len();
+        let (mut rr, mut rz) = (Vec::with_capacity(n), Vec::with_capacity(n));
+        // Two passes, so that no more than two vectors have buffers at a time.
+        self.t.update(None, &self.passes, |pan, tb, _| {
+            tb.par_iter_mut()
+                .enumerate()
+                .filter(|(k, _)| rg.owns(pan.0 + *k))
+                .for_each(|(k, tk)| tk.scaled_add(alpha, &p[pan.0 + k]));
+        })?;
+        self.r.update(Some(&self.ap), &self.passes, |pan, rb, ab| {
+            rb.par_iter_mut()
+                .zip(ab.par_iter())
+                .enumerate()
+                .filter(|(k, _)| rg.owns(pan.0 + *k))
+                .for_each(|(_, (rk, apk))| rk.scaled_add(-alpha, apk));
+            for (x, y) in owned_blocks(rg, pan, |k| {
+                let rk = &rb[k - pan.0];
+                ((rk * rk).sum(), over_denominator(rg, k, rk))
+            }) {
+                rr.push(x);
+                rz.push(y);
+            }
+        })?;
+        let relres = self.sum(&rr).sqrt() / self.bnorm;
+        self.rz = self.sum(&rz);
+        let met = relres < self.target
+            && match (self.steer)(relres) {
+                Some(tighter) if relres >= tighter => {
+                    self.target = tighter;
+                    false
+                }
+                _ => true,
+            };
+        Ok(Residual { size: relres, met })
+    }
+
+    fn rz(&mut self) -> Result<f64, FerricError> {
+        Ok(self.rz)
+    }
+
+    fn turn(&mut self, beta: f64) -> Result<(), FerricError> {
+        let (rg, p) = (self.rg, &mut self.p);
+        self.r.read(&self.passes, |pan, rb| {
             p[pan.0..pan.1]
                 .par_iter_mut()
                 .zip(rb.par_iter())
@@ -1472,84 +1809,41 @@ fn update_direction(
                 .enumerate()
                 .filter(|(k, _)| rg.owns(pan.0 + *k))
                 .for_each(|(_, ((pk, rk), pb))| {
-                    ndarray::Zip::from(pk)
-                        .and(rk)
-                        .and(&pb.denom)
-                        .for_each(|pv, &rv, &dv| *pv = rv / dv + beta * *pv);
+                    pb.denom.zip_quotient(pk, rk, |p, z| *p = z + beta * *p);
                 });
         })?;
+        rg.spread(p);
+        Ok(())
     }
-    Ok(())
 }
 
-/// `t += α p`, `r −= α A p` on the owned blocks, a panel at a time; returns
-/// each block's `r·r` and `r·z`, `z = r / denom`, in block order.
-fn step_blocks(
-    rg: &Ragged,
-    panels: &[(usize, usize)],
-    alpha: f64,
-    p: &[Array2<f64>],
-    (t, r, ap): (&mut PanelVector, &mut PanelVector, &mut PanelVector),
-) -> Result<(Vec<f64>, Vec<f64>), FerricError> {
-    let n = rg.pairs.len();
-    let (mut rr, mut rz_blocks) = (Vec::with_capacity(n), Vec::with_capacity(n));
-    for &pan in panels {
-        t.write(pan, true, |tb| {
-            tb.par_iter_mut()
-                .enumerate()
-                .filter(|(k, _)| rg.owns(pan.0 + *k))
-                .for_each(|(k, tk)| tk.scaled_add(alpha, &p[pan.0 + k]));
-        })?;
-        ap.read(pan, |ab| {
-            r.write(pan, true, |rb| {
-                rb.par_iter_mut()
-                    .zip(ab.par_iter())
-                    .enumerate()
-                    .filter(|(k, _)| rg.owns(pan.0 + *k))
-                    .for_each(|(_, (rk, apk))| rk.scaled_add(-alpha, apk));
-                for (x, y) in owned_blocks(rg, pan, |k| {
-                    let rk = &rb[k - pan.0];
-                    let z = rk / &rg.pairs[k].denom;
-                    ((rk * rk).sum(), (rk * &z).sum())
-                }) {
-                    rr.push(x);
-                    rz_blocks.push(y);
-                }
-            })
-        })??;
-    }
-    t.finish_writes()?;
-    r.finish_writes()?;
-    Ok((rr, rz_blocks))
+/// `Σ r²/denom` over block `k`, whose residual is `rk`.
+fn over_denominator<S: Data<Elem = f64>>(rg: &Ragged, k: usize, rk: &ArrayBase<S, Ix2>) -> f64 {
+    (rk * &rg.pairs[k].denom.divide(rk)).sum()
 }
 
-/// The PCG loop behind every ragged solve, recording the CG coefficients,
-/// with a continuation rule: on reaching the current tolerance,
-/// `steer(relres)` may name a tighter one and the loop carries on from the
-/// same `t`, `r`, `p`; the direction update is simply the next pass's first
-/// step, so stopping and continuing changes no iterate. A tolerance the
-/// current residual already meets ends the solve. Exhausting `max_iter`
-/// leaves `converged` false.
+/// The solve behind every ragged one, with a continuation rule: on reaching
+/// the current tolerance, `steer(relres)` may name a tighter one and the solve
+/// carries on from the same `t`, `r`, `p`; the direction update is simply the
+/// next pass's first step, so stopping and continuing changes no iterate. A
+/// tolerance the current residual already meets ends the solve. Exhausting
+/// `max_iter` leaves `converged` false.
 ///
 /// `rhs` is the right-hand side `b` of `P A P t = P b`, one block per pair
 /// in `rg.pairs` order with that pair's `(|Da|, |Db|)` shape; it is
 /// pattern-projected here and becomes the initial residual (taken by value:
 /// no second copy). The amplitude equations pass `−J` ([`neg_j_rhs`]).
 ///
-/// The search direction `p` is in memory (the matvec reads it at random);
-/// `t`, `r` and `ap` are at `tier`, touched a panel of blocks at a time, all
-/// blocks at once in memory. Every element has the expression of the textbook
-/// loop (`z = r / denom`, `p = z + β·p`), and every inner product is the sum,
-/// in block order, of per-block sums, so neither the tier, the panels nor the
-/// schedule changes a bit.
+/// The recurrence is the shared one ([`pcg_with`]) on the vectors of
+/// [`RaggedCg`], with `t`, `r` and `ap` at `at`.
 fn pcg_steered<F, S>(
     rg: &Ragged,
     rhs: Vec<Array2<f64>>,
     rtol: f64,
     max_iter: usize,
-    tier: Tier,
-    mut matvec_into: F,
-    mut steer: S,
+    at: PcgPlace,
+    matvec_into: F,
+    steer: S,
 ) -> Result<RaggedSolve, FerricError>
 where
     F: FnMut(&[Array2<f64>], usize, &mut [Array2<f64>], &mut u64),
@@ -1560,73 +1854,51 @@ where
     let mut r = rhs;
     project_blocks(rg, &mut r);
     let bnorm = rg.dot(&r, &r).sqrt();
-    let mut trace = CgTrace::default();
     if bnorm == 0.0 {
         return Ok(zero_solve(rg));
     }
-    let panels = panels_at(rg, tier);
-    let sum = |per_block: &[f64]| rg.sum_over_ranks(per_block.iter().sum());
-    let mut r = PanelVector::new(rg, r, "ragged PCG residual", tier)?;
-    let mut t = PanelVector::new(rg, rg.owned_zeros(), "ragged PCG amplitudes", tier)?;
-    let mut ap = PanelVector::new(rg, rg.owned_zeros(), "ragged PCG A p", tier)?;
-    // p = z = r / denom, and r·z.
-    let (mut p, mut dots) = first_direction(rg, &panels, &mut r)?;
-    let mut rz = sum(&dots);
-    let mut rz_new = rz;
-    // Under a share `p` is the one vector every rank holds whole: the
-    // matvec reads the other ranks' blocks of it.
-    rg.spread(&mut p);
-    let mut flops_total = 0u64;
-    let (mut it, mut relres) = (0, 1.0);
-    let mut target = rtol;
-    let converged = loop {
-        let mut reached = false;
-        while it < max_iter {
-            if it > 0 {
-                let beta = rz_new / rz;
-                trace.betas.push(beta);
-                update_direction(rg, &panels, &mut r, &mut p, beta)?;
-                rg.spread(&mut p);
-                rz = rz_new;
-            }
-            it += 1;
-            dots.clear();
-            for &pan in &panels {
-                ap.write(pan, false, |ab| {
-                    matvec_into(&p, pan.0, ab, &mut flops_total);
-                    dots.extend(owned_blocks(rg, pan, |k| (&p[k] * &ab[k - pan.0]).sum()));
-                })?;
-            }
-            ap.finish_writes()?;
-            let alpha = rz / sum(&dots);
-            trace.alphas.push(alpha);
-            let (rr, rz_blocks) = step_blocks(rg, &panels, alpha, &p, (&mut t, &mut r, &mut ap))?;
-            relres = sum(&rr).sqrt() / bnorm;
-            rz_new = sum(&rz_blocks);
-            if relres < target {
-                reached = true;
-                break;
-            }
-        }
-        if !reached {
-            break false;
-        }
-        match steer(relres) {
-            Some(tighter) if relres >= tighter => target = tighter,
-            _ => break true,
-        }
+    let rz: Vec<f64> = owned_blocks(rg, (0, n), |k| over_denominator(rg, k, &r[k]));
+    let passes = Passes::at(rg, at);
+    let mut vectors = RaggedCg {
+        rg,
+        r: PanelVector::new(rg, r, "ragged PCG residual", at.tier, &passes)?,
+        t: PanelVector::zeros(rg, "ragged PCG amplitudes", at.tier)?,
+        ap: PanelVector::zeros(rg, "ragged PCG A p", at.tier)?,
+        passes,
+        p: rg.owned_zeros(),
+        rz: rg.sum_over_ranks(rz.iter().sum()),
+        bnorm,
+        target: rtol,
+        matvec_into,
+        steer,
+        flops: 0,
     };
-    let flops_per_mv = if it > 0 { flops_total / it as u64 } else { 0 };
-    drop((r, ap, p));
+    let start = Residual {
+        size: 1.0,
+        met: false,
+    };
+    let (s, converged) = match pcg_with(&mut vectors, start, max_iter)? {
+        LinearOutcome::Converged(s) => (s, true),
+        LinearOutcome::Stopped(s, _) => (s, false),
+    };
+    let Solution {
+        iterations,
+        products,
+        residual: relres,
+        trace,
+        ..
+    } = s;
+    let flops_per_matvec = vectors.flops / products.max(1) as u64;
     // The energy's matvec reads every block of the amplitudes.
-    let mut t = t.into_blocks()?;
+    let (t, passes) = vectors.into_amplitudes();
+    let mut t = t.into_blocks(&passes)?;
     rg.spread(&mut t);
     Ok(RaggedSolve {
         t,
-        iterations: it,
+        iterations,
         relres,
         converged,
-        flops_per_matvec: flops_per_mv,
+        flops_per_matvec,
         trace,
     })
 }
@@ -1688,7 +1960,7 @@ pub fn matvec_indexed_from(
             let (na, nb) = (pb.da.len(), pb.db.len());
             let mut fl = (na * na * nb + na * nb * nb) as u64;
             let mut r = pb.fvv_aa.dot(&t[p_idx]);
-            r += &t[p_idx].dot(&pb.fvv_bb);
+            r += &t[p_idx].dot(&*pb.fvv_bb);
             for &q in &rg.by_j[&pb.j] {
                 let qb = &rg.pairs[q];
                 let f = f_oo[(pb.i, qb.i)];
@@ -1930,7 +2202,7 @@ fn matvec_planned_from(
             let (mut r, mut fl) = match &plan.fvv_sparse[p_idx] {
                 None => {
                     let mut r = pb.fvv_aa.dot(&t[p_idx]);
-                    r += &t[p_idx].dot(&pb.fvv_bb);
+                    r += &t[p_idx].dot(&*pb.fvv_bb);
                     (r, (na * na * nb + na * nb * nb) as u64)
                 }
                 Some(nz) => (
@@ -2014,12 +2286,12 @@ pub(crate) fn mean_gather_run(rg: &Ragged) -> f64 {
 /// inner loop is a contiguous axpy instead of a position lookup per element.
 /// Every output element still receives its single `+= coeff · tq[..]` in the
 /// same row-then-column order, so the result is bitwise the element loop's.
-pub fn gather_into(
+pub fn gather_into<S: Data<Elem = f64>>(
     out: &mut Array2<f64>,
     src: &PairBlock,
     dst: &PairBlock,
     coeff: f64,
-    tq: &Array2<f64>,
+    tq: &ArrayBase<S, Ix2>,
     flops: &mut u64,
 ) {
     let runs = column_runs(dst, src);
@@ -2332,10 +2604,15 @@ mod tests {
             da: vec![0],
             db: (0..m).collect(),
             pat: vec![true; m],
-            fvv_aa: Array2::zeros((1, 1)),
-            fvv_bb: Array2::zeros((m, m)),
+            fvv_aa: Arc::new(Array2::zeros((1, 1))),
+            fvv_bb: Arc::new(Array2::zeros((m, m))),
+            fvv_of_mirror: false,
             j_blk,
-            denom: Array2::from_shape_vec((1, m), denom.to_vec()).unwrap(),
+            denom: Denominators {
+                row: vec![0.0],
+                col: denom.to_vec(),
+                occ: [0.0; 2],
+            },
             pos_da: vec![0],
             pos_db: (0..m).collect(),
         };
@@ -2357,10 +2634,15 @@ mod tests {
             i: 0,
             j: 0,
             pat: vec![true; na * nb],
-            fvv_aa: Array2::zeros((na, na)),
-            fvv_bb: Array2::zeros((nb, nb)),
+            fvv_aa: Arc::new(Array2::zeros((na, na))),
+            fvv_bb: Arc::new(Array2::zeros((nb, nb))),
+            fvv_of_mirror: false,
             j_blk: Array2::zeros((na, nb)),
-            denom: Array2::ones((na, nb)),
+            denom: Denominators {
+                row: vec![0.0; na],
+                col: vec![1.0; nb],
+                occ: [0.0; 2],
+            },
             da,
             db,
             pos_da,
@@ -2491,17 +2773,14 @@ mod tests {
         let m = 5;
         let mut rg = diag_block(&[1.5, 1.8, 2.1, 2.6, 3.0]);
         let pb = &mut rg.pairs[0];
-        pb.fvv_aa = Array2::from_elem((1, 1), 0.5);
-        pb.fvv_bb = Array2::from_shape_fn(
-            (m, m),
-            |(a, b)| {
-                if a == b {
-                    1.0 + 0.3 * a as f64
-                } else {
-                    0.05
-                }
-            },
-        );
+        pb.fvv_aa = Arc::new(Array2::from_elem((1, 1), 0.5));
+        pb.fvv_bb = Arc::new(Array2::from_shape_fn((m, m), |(a, b)| {
+            if a == b {
+                1.0 + 0.3 * a as f64
+            } else {
+                0.05
+            }
+        }));
         let f_oo = Array2::from_elem((1, 1), -0.4);
         let base = solve_ragged_traced(&rg, &f_oo, 1e-12, 100);
         assert!(base.converged);
@@ -2518,6 +2797,218 @@ mod tests {
         let doubled = solve_ragged_rhs(&rg, &f_oo, &twice, 1e-12, 100);
         let scaled: Vec<Array2<f64>> = base.t.iter().map(|b| b * 2.0).collect();
         assert_eq!(bits(&doubled.t), bits(&scaled));
+    }
+
+    /// All nine pairs of three occupieds over twelve virtuals, Eq-8 masks of
+    /// several sizes, coupled through an off-diagonal `f_oo`.
+    fn coupled_system() -> (Ragged, Array2<f64>) {
+        coupled_system_of(&[-1.2, -0.9, -0.6])
+    }
+
+    fn coupled_system_of(fo: &[f64]) -> (Ragged, Array2<f64>) {
+        let (no, nv) = (fo.len(), 12);
+        let (fo, fv): (Vec<f64>, Vec<f64>) = (
+            fo.to_vec(),
+            (0..nv).map(|a| 0.2 + 0.25 * a as f64).collect(),
+        );
+        let fock = |e: &[f64], c: f64| {
+            Array2::from_shape_fn((e.len(), e.len()), |(p, q)| {
+                if p == q {
+                    e[p]
+                } else {
+                    c / (1.0 + p.abs_diff(q) as f64)
+                }
+            })
+        };
+        let (f_oo, f_vv) = (fock(&fo, 0.12), fock(&fv, 0.1));
+        let cand: Vec<usize> = (0..nv).collect();
+        let (mut pairs, mut by_i, mut by_j) = (Vec::new(), HashMap::new(), HashMap::new());
+        for i in 0..no {
+            for j in 0..no {
+                let g = Array2::from_shape_fn((nv, nv), |(a, b)| {
+                    let x = (1 + a * (i + 1)) as f64 * 0.7 + (1 + b * (j + 1)) as f64 * 0.7;
+                    0.1 * x.sin() * (-0.3 * (a + b) as f64 - 0.8 * i.abs_diff(j) as f64).exp()
+                });
+                let pb = pair_block_from_g_cand(i, j, &g, &cand, nv, &f_vv, &fo, &fv, 1e-3);
+                let k = pairs.len();
+                pairs.push(pb.expect("a retained element"));
+                by_i.entry(i).or_insert_with(Vec::new).push(k);
+                by_j.entry(j).or_insert_with(Vec::new).push(k);
+            }
+        }
+        let rg = Ragged {
+            pairs,
+            by_i,
+            by_j,
+            share: None,
+        };
+        (rg, f_oo)
+    }
+
+    /// The loop [`pcg_steered`] ran before it moved to [`pcg_with`], in memory
+    /// on one rank: `(t, iterations, relres, converged, trace)`.
+    fn former_pcg(
+        rg: &Ragged,
+        f_oo: &Array2<f64>,
+        (rtol, max_iter): (f64, usize),
+        mut steer: impl FnMut(f64) -> Option<f64>,
+    ) -> (Vec<Array2<f64>>, usize, f64, bool, CgTrace) {
+        let mut r = neg_j_rhs(rg);
+        for (b, pb) in r.iter_mut().zip(&rg.pairs) {
+            apply_pattern(b, &pb.pat, pb.db.len());
+        }
+        let bnorm = rg.dot(&r, &r).sqrt();
+        let quotient = |r: &[Array2<f64>]| -> Vec<Array2<f64>> {
+            let z = r.iter().zip(&rg.pairs);
+            z.map(|(r, pb)| pb.denom.divide(r)).collect()
+        };
+        let mut t = rg.owned_zeros();
+        let mut p = quotient(&r);
+        let mut rz = rg.dot(&r, &p);
+        let (mut rz_new, mut trace) = (rz, CgTrace::default());
+        let (mut it, mut relres, mut target) = (0, 1.0, rtol);
+        let converged = loop {
+            let mut reached = false;
+            while it < max_iter {
+                if it > 0 {
+                    let beta = rz_new / rz;
+                    trace.betas.push(beta);
+                    for ((pk, rk), pb) in p.iter_mut().zip(&r).zip(&rg.pairs) {
+                        pb.denom.zip_quotient(pk, rk, |p, z| *p = z + beta * *p);
+                    }
+                    rz = rz_new;
+                }
+                it += 1;
+                let ap = matvec_indexed(rg, f_oo, &p, &mut 0);
+                let alpha = rz / rg.dot(&p, &ap);
+                trace.alphas.push(alpha);
+                for k in 0..t.len() {
+                    t[k].scaled_add(alpha, &p[k]);
+                    r[k].scaled_add(-alpha, &ap[k]);
+                }
+                relres = rg.dot(&r, &r).sqrt() / bnorm;
+                rz_new = rg.dot(&r, &quotient(&r));
+                if relres < target {
+                    reached = true;
+                    break;
+                }
+            }
+            if !reached {
+                break false;
+            }
+            match steer(relres) {
+                Some(tighter) if relres >= tighter => target = tighter,
+                _ => break true,
+            }
+        };
+        (t, it, relres, converged, trace)
+    }
+
+    /// Catches: the shared recurrence taking another step count or other
+    /// iterates than the loop it replaced (a reordered update, a restart where
+    /// the tolerance tightens, an off-by-one at `max_iter`), and vectors on
+    /// scratch disk giving other bits than vectors in memory.
+    #[test]
+    fn the_shared_recurrence_is_the_former_loop_on_both_tiers() {
+        let (rg, f_oo) = coupled_system();
+        let panels = pcg_panels(&rg);
+        assert!(panels.len() >= 3, "vacuous: {} panels", panels.len());
+        assert!(rg.pairs.iter().any(|pb| pb.pat.contains(&false)));
+        let bits =
+            |t: &[Array2<f64>]| -> Vec<u64> { t.iter().flatten().map(|x| x.to_bits()).collect() };
+        let tighten = |_: f64| Some(1e-10);
+        let stay = |_: f64| None;
+        let rules: [(f64, usize, &dyn Fn(f64) -> Option<f64>); 3] = [
+            (1e-10, 200, &stay),
+            (1e-3, 200, &tighten),
+            (1e-10, 4, &stay),
+        ];
+        let mut steps = Vec::new();
+        for (rtol, max_iter, steer) in rules {
+            let (t, it, relres, converged, trace) = former_pcg(&rg, &f_oo, (rtol, max_iter), steer);
+            // the widest panels, one block each, and a width between
+            let disk = |panel_elems| PcgPlace {
+                tier: Tier::Disk,
+                panel_elems,
+            };
+            for at in [Tier::Memory.into(), disk(usize::MAX), disk(0), disk(150)] {
+                let got = pcg_steered(
+                    &rg,
+                    neg_j_rhs(&rg),
+                    rtol,
+                    max_iter,
+                    at,
+                    |p, first, ap, flops| matvec_indexed_from(&rg, &f_oo, p, first, ap, flops),
+                    steer,
+                )
+                .unwrap();
+                let label = format!("{at:?}, rtol {rtol:e}, at most {max_iter}");
+                assert_eq!((got.iterations, got.converged), (it, converged), "{label}");
+                assert_eq!(got.relres.to_bits(), relres.to_bits(), "{label}");
+                assert_eq!(got.trace.alphas, trace.alphas, "{label}");
+                assert_eq!(got.trace.betas, trace.betas, "{label}");
+                assert_eq!(bits(&got.t), bits(&t), "{label}");
+            }
+            steps.push((it, converged));
+        }
+        // The tightened solve is the direct one; the capped one stops short.
+        assert!(steps[0].1 && steps[0].0 > 5, "vacuous: {steps:?}");
+        assert_eq!(steps[1], steps[0]);
+        assert_eq!(steps[2], (4, false));
+    }
+
+    /// On disk a panel of a vector is one read or one write, however many
+    /// blocks it holds. Catches: IO per pair block (what made a forced-disk
+    /// solve 10 to 30 times slower), a vector read twice in one pass, and zeros
+    /// written at the start.
+    #[test]
+    fn a_panel_is_one_read_or_write_per_vector() {
+        use ferric_tensors::store::trace::record_io;
+        // 25 blocks: half a buffer, an eighth of a vector, holds several.
+        let (rg, f_oo) = coupled_system_of(&[-1.4, -1.2, -1.0, -0.8, -0.6]);
+        let blocks = rg.pairs.len();
+        for panel_elems in [usize::MAX, 0] {
+            let at = PcgPlace {
+                tier: Tier::Disk,
+                panel_elems,
+            };
+            let np = Passes::at(&rg, at).panels.len();
+            assert_eq!(np == blocks, panel_elems == 0, "vacuous: {np} panels");
+            let (s, files) = record_io(|| {
+                solve_ragged_into(&rg, 1e-10, 200, at, |p, first, ap, flops| {
+                    matvec_indexed_from(&rg, &f_oo, p, first, ap, flops)
+                })
+                .unwrap()
+            });
+            let (np, it) = (np as u64, s.iterations as u64);
+            assert!(it > 3);
+            let calls = |what: &str| {
+                let mut of = files.iter().filter(|f| f.what.ends_with(what));
+                let c = of.next().expect("a file of this vector").calls;
+                assert!(of.next().is_none());
+                (c.reads, c.writes)
+            };
+            // One pass per product, step and new direction (the first is formed
+            // from the residual too), and the amplitudes read back at the end.
+            assert_eq!(calls("A p"), (it * np, it * np));
+            assert_eq!(calls("amplitudes"), ((it + 1) * np, it * np));
+            assert_eq!(calls("residual"), (2 * it * np, (it + 1) * np));
+            assert_eq!(files.len(), 3);
+        }
+    }
+
+    /// The panels follow the budget: the widest from the least the solve is
+    /// charged on, one block when nothing is left.
+    #[test]
+    fn panels_narrow_to_one_block_below_the_least_budget() {
+        let (rg, _) = coupled_system();
+        let count = |budget| pcg_panels_within(&rg, pcg_panel_elems(&rg, budget)).len();
+        let least = solve_bytes_at(&rg, 0, Tier::Disk);
+        assert_eq!(count(usize::MAX), pcg_panels(&rg).len());
+        assert_eq!(count(least), pcg_panels(&rg).len());
+        assert_eq!(count(0), rg.pairs.len());
+        let between = least - amplitude_vector_bytes(&rg) * 3 / 4;
+        assert!((pcg_panels(&rg).len()..=rg.pairs.len()).contains(&count(between)));
     }
 
     /// The CG-coefficient κ estimate on an operator with a KNOWN spectrum:
@@ -2611,11 +3102,11 @@ mod tests {
                         (b.i, b.j, &b.da, &b.db, &b.pat)
                     );
                     assert_eq!((&a.pos_da, &a.pos_db), (&b.pos_da, &b.pos_db));
+                    assert_eq!(a.denom, b.denom);
                     for (x, y) in [
                         (&a.j_blk, &b.j_blk),
-                        (&a.denom, &b.denom),
-                        (&a.fvv_aa, &b.fvv_aa),
-                        (&a.fvv_bb, &b.fvv_bb),
+                        (&*a.fvv_aa, &*b.fvv_aa),
+                        (&*a.fvv_bb, &*b.fvv_bb),
                     ] {
                         assert!(x
                             .iter()
@@ -2889,6 +3380,25 @@ mod tests {
                 .iter()
                 .zip(y.j_blk.iter())
                 .all(|(p, q)| p.to_bits() == q.to_bits()));
+        }
+        // The pair and its mirror hold one Fock block between them, with the
+        // values of F, and their denominators as energies.
+        let n = none[0].da.len();
+        assert!(none
+            .iter()
+            .flat_map(|x| [&x.fvv_aa, &x.fvv_bb])
+            .all(|f| Arc::ptr_eq(f, &none[0].fvv_aa)));
+        let held: usize = none.iter().map(PairBlock::held_elems).sum();
+        assert_eq!(held, 2 * (n * n + 2 * n) + n * n);
+        for x in &none {
+            let q = x.denom.divide(&x.j_blk);
+            for (r, &a) in x.da.iter().enumerate() {
+                for (c, &b) in x.db.iter().enumerate() {
+                    assert_eq!(x.fvv_aa[(r, c)], f_vv[(a, b)]);
+                    let d = fv[a] + fv[b] - fo[x.i] - fo[x.j];
+                    assert_eq!(q[(r, c)], x.j_blk[(r, c)] / d);
+                }
+            }
         }
         let some = pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, eps, Some(1.0));
         let count = |pb: &PairBlock| pb.pat.iter().filter(|&&k| k).count();

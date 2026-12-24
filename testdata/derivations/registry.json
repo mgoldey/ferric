@@ -38,7 +38,8 @@
       "drpa-local"
     ],
     "cli:rpax": [
-      "rpax"
+      "rpax",
+      "u-rpax"
     ],
     "cli:dsd-pbep86": [
       "double-hybrid",
@@ -251,6 +252,9 @@
       "cosx-gradient",
       "pcm-gradient"
     ],
+    "py:augmented_hessian_step": [
+      "augmented-hessian-step"
+    ],
     "py:hirshfeld_polarizability": [
       "rpa-polarizability-c6",
       "atomic-charges"
@@ -317,6 +321,9 @@
     "py:run_drpa": [
       "drpa",
       "drpa-local"
+    ],
+    "py:run_drpa_distributed": [
+      "drpa"
     ],
     "py:run_rpax": [
       "rpax"
@@ -542,6 +549,9 @@
     ],
     "py:run_u_pdep_rpa": [
       "u-pdep-rpa"
+    ],
+    "py:run_u_rpax": [
+      "u-rpax"
     ],
     "py:run_uhf": [
       "uhf",
@@ -1061,6 +1071,14 @@
         "scripts/rpax_plasmon_sympy.py"
       ]
     },
+    "u-rpax": {
+      "book": [
+        "book/src/18-rpa/07-rpax-plasmon.md#rpax-plasmon-open-shell"
+      ],
+      "scripts": [
+        "scripts/rpax_plasmon_sympy.py"
+      ]
+    },
     "gw": {
       "book": [
         "book/src/20-gw-bse/03-correlation-self-energy.md#correlation-self-energy-frequency-integral",
@@ -1471,6 +1489,15 @@
         "scripts/terf_kernel_sign_sympy.py"
       ]
     },
+    "rs-mp2-rpa-matched-local": {
+      "book": [
+        "book/src/26-rs-mp2-rpa/08-matched-local.md#matched-local-energy",
+        "book/src/26-rs-mp2-rpa/08-matched-local.md#matched-local-error"
+      ],
+      "scripts": [
+        "scripts/rs_mp2_rpa_matched_local_sympy.py"
+      ]
+    },
     "scs-mp2": {
       "book": [
         "book/src/10-mp2/03-scs-and-kappa.md#scs-and-kappa-scs-mp2"
@@ -1630,6 +1657,14 @@
       ],
       "scripts": [
         "scripts/ci_rdm_casscf_gradient_sympy.py"
+      ]
+    },
+    "augmented-hessian-step": {
+      "book": [
+        "book/src/08-convergence/03-second-order.md#second-order"
+      ],
+      "scripts": [
+        "scripts/scf_orbital_hessian_sympy.py"
       ]
     },
     "ccsd": {

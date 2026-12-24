@@ -3,8 +3,8 @@
 //! operator was planned, and [`Adc3Operator::ensure_space`] must then debit
 //! the added vectors and products, not only check them against the budget.
 //!
-//! MUTATION: drop the `commit()` of the growth plan in `ensure_space` (keep
-//! the `check()`) → `growth_past_the_plan_is_charged_to_the_pool` fails.
+//! MUTATION: drop the `reserve` of the growth in `ensure_space` (keep the
+//! `check()`) → `growth_past_the_plan_is_charged_to_the_pool` fails.
 
 use ferric_cc::adc3::{Adc3Operator, Adc3Storage};
 use ferric_core::basis;
@@ -19,6 +19,10 @@ use ferric_testkit::pool::CleanSlot;
 
 const PLANNED: usize = 23;
 const GROWN: usize = 43;
+/// Vectors beside the subspace, enough that the product is the plan's largest
+/// transient.
+const WORK: usize = 80;
+const GROWN_WORK: usize = 110;
 
 #[test]
 fn growth_past_the_plan_is_charged_to_the_pool() {
@@ -50,6 +54,7 @@ fn growth_past_the_plan_is_charged_to_the_pool() {
         0,
         Adc3Storage {
             max_space: PLANNED,
+            work_vectors: WORK,
             memory_budget_bytes: None,
         },
     )
@@ -60,16 +65,21 @@ fn growth_past_the_plan_is_charged_to_the_pool() {
     assert!(base > 0, "the operator's own plan charged nothing");
 
     // Within the plan: nothing more is charged.
-    opr.ensure_space(PLANNED).expect("within plan");
+    opr.ensure_space(PLANNED, WORK).expect("within plan");
     assert_eq!(pool.outstanding_bytes(), base);
 
     // Past it: exactly the added vectors and products (2 x columns x dim f64).
-    opr.ensure_space(GROWN).expect("growth fits");
+    opr.ensure_space(GROWN, WORK).expect("growth fits");
     let added = 2 * (GROWN - PLANNED) * dim * std::mem::size_of::<f64>();
     assert_eq!(pool.outstanding_bytes(), base + added);
 
     // Asking again for the same space charges nothing new.
-    opr.ensure_space(GROWN).expect("same space");
+    opr.ensure_space(GROWN, WORK).expect("same space");
+    assert_eq!(pool.outstanding_bytes(), base + added);
+
+    // A second growth is charged beside the first, not in its place.
+    opr.ensure_space(GROWN, GROWN_WORK).expect("more vectors");
+    let added = added + (GROWN_WORK - WORK) * dim * std::mem::size_of::<f64>();
     assert_eq!(pool.outstanding_bytes(), base + added);
 
     drop(opr);

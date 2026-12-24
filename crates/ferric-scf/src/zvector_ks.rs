@@ -179,11 +179,15 @@ use crate::result::{ScfResult, Spin};
 use crate::rhf::RhfConfig;
 use crate::screening::SchwarzBounds;
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::retained_mos;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_solve::space::{divide_blocks, max_abs_blocks, Blocks};
+use ferric_solve::{pcg, Halt, LinearOutcome, Residual, Rules};
 use ndarray::{s, Array2};
+use std::cell::Cell;
 
 /// t · max|δD_Z| for the central difference in t (see the module doc).
 pub const T_SCALE: f64 = 1e-4;
@@ -229,6 +233,99 @@ fn pcg_curvature_ok(php: f64, pmp: f64, residual: f64, rhs_max: f64) -> Result<b
          max|r| = {residual:.3e} > {:.3e}",
         CG_FLOOR_TOL * rhs_max
     )))
+}
+
+/// A solved `H Z = rhs` and how the solve ended.
+struct RelaxationSolve<const N: usize> {
+    z: [Array2<f64>; N],
+    iterations: usize,
+    residual: f64,
+    stopped_at_floor: bool,
+}
+
+/// Solve `H Z = rhs` over `N` coupled rotation blocks from `Z = rhs / gaps`, to
+/// `max|r| ≤ CG_REL_TOL · max|rhs|`, preconditioned with the orbital-energy
+/// gaps. `proj` removes a null mode from every vector (`rhs` comes projected).
+///
+/// # Errors
+///
+/// [`CG_MAX_ITER`] iterations, the verdicts of [`pcg_curvature_ok`], a
+/// non-finite solve, and what `hx` fails with.
+fn solve_relaxation<const N: usize>(
+    hx: impl Fn(&[Array2<f64>; N]) -> Result<[Array2<f64>; N], FerricError>,
+    proj: impl Fn(&mut [Array2<f64>; N]),
+    rhs: [Array2<f64>; N],
+    gaps: [&Array2<f64>; N],
+) -> Result<RelaxationSolve<N>, FerricError> {
+    let rhs_max = max_abs_blocks(&rhs);
+    if rhs_max == 0.0 {
+        return Ok(RelaxationSolve {
+            z: rhs.map(|b| Array2::zeros(b.dim())),
+            iterations: 0,
+            residual: 0.0,
+            stopped_at_floor: false,
+        });
+    }
+    let target = CG_REL_TOL * rhs_max;
+    let precond = |r: &[Array2<f64>; N], z: &mut [Array2<f64>; N]| {
+        divide_blocks(r, &gaps, z);
+        proj(z);
+    };
+    let mut z0 = rhs.clone();
+    precond(&rhs, &mut z0);
+
+    let residual = Cell::new(f64::INFINITY);
+    let mut verdict = Ok(true);
+    let outcome = pcg(
+        &Blocks::new(),
+        |p: &[Array2<f64>; N], hp: &mut [Array2<f64>; N]| {
+            *hp = hx(p)?;
+            proj(hp);
+            Ok(())
+        },
+        precond,
+        rhs,
+        Some(z0),
+        Rules {
+            max_iter: CG_MAX_ITER,
+            stop: |r: &[Array2<f64>; N], _| {
+                residual.set(max_abs_blocks(r));
+                Residual::at_most(residual.get(), target)
+            },
+            curvature: |p: &[Array2<f64>; N], _: &[Array2<f64>; N], php| {
+                let pmp = p.iter().zip(gaps).map(|(p, g)| inner(p, &(p * g))).sum();
+                verdict = pcg_curvature_ok(php, pmp, residual.get(), rhs_max);
+                matches!(verdict, Ok(true))
+            },
+        },
+    )?;
+    let (s, stopped_at_floor) = match outcome {
+        LinearOutcome::Converged(s) => (s, false),
+        LinearOutcome::Stopped(s, Halt::Curvature { .. }) => {
+            verdict?;
+            (s, true)
+        }
+        LinearOutcome::Stopped(s, Halt::MaxIterations) => {
+            return Err(FerricError::Convergence(format!(
+                "Z-vector relaxation: PCG did not converge in {CG_MAX_ITER} iterations \
+                 (max|r| = {:.3e}, target {target:.3e})",
+                s.residual
+            )));
+        }
+        LinearOutcome::Stopped(s, Halt::Breakdown { pap, .. }) => {
+            return Err(FerricError::Convergence(format!(
+                "Z-vector relaxation: PCG is not finite after {} iterations (p.Hp = {pap:.3e}, \
+                 max|r| = {:.3e})",
+                s.iterations, s.residual
+            )));
+        }
+    };
+    Ok(RelaxationSolve {
+        z: s.x,
+        iterations: s.iterations,
+        residual: s.residual,
+        stopped_at_floor,
+    })
 }
 
 /// The relaxation term and its solve diagnostics.
@@ -870,7 +967,7 @@ pub fn relaxation_gradient_closed(
                 .into(),
         ));
     }
-    let c = result.mos_r();
+    let c = &*retained_mos(result.mos_r())?;
     let n = c.nrows();
     let nmo = c.ncols();
     if v_ao.dim() != (n, n) {
@@ -928,45 +1025,12 @@ pub fn relaxation_gradient_closed(
 
     // H Z = −4 V_vo, PCG with the orbital-energy-gap preconditioner.
     let rhs = -4.0 * cv.t().dot(v_ao).dot(&co);
-    let rhs_max = max_abs(&rhs);
-    let mut z = &rhs / &gap;
-    let mut iterations = 0usize;
-    let mut stopped_at_floor = false;
-    let mut residual;
-    if rhs_max == 0.0 {
-        z.fill(0.0);
-        residual = 0.0;
-    } else {
-        let mut r = &rhs - &hx(&z)?;
-        let mut p = &r / &gap;
-        let mut rz = inner(&r, &p);
-        residual = max_abs(&r);
-        while residual > CG_REL_TOL * rhs_max {
-            if iterations == CG_MAX_ITER {
-                return Err(FerricError::Convergence(format!(
-                    "Z-vector relaxation: PCG did not converge in {CG_MAX_ITER} iterations \
-                     (max|r| = {residual:.3e}, target {:.3e})",
-                    CG_REL_TOL * rhs_max
-                )));
-            }
-            let hp = hx(&p)?;
-            let php = inner(&p, &hp);
-            let pmp = inner(&p, &(&p * &gap));
-            if !pcg_curvature_ok(php, pmp, residual, rhs_max)? {
-                stopped_at_floor = true;
-                break;
-            }
-            let alpha = rz / php;
-            z.scaled_add(alpha, &p);
-            r.scaled_add(-alpha, &hp);
-            let zr = &r / &gap;
-            let rz_new = inner(&r, &zr);
-            p = &zr + &(rz_new / rz * &p);
-            rz = rz_new;
-            residual = max_abs(&r);
-            iterations += 1;
-        }
-    }
+    let RelaxationSolve {
+        z: [z],
+        iterations,
+        residual,
+        stopped_at_floor,
+    } = solve_relaxation(|[x]| Ok([hx(x)?]), |_| (), [rhs], [&gap])?;
 
     let gradient = if max_abs(&z) == 0.0 {
         Array2::<f64>::zeros((mol.atoms.len(), 3))
@@ -1110,6 +1174,9 @@ impl SpinBlock {
         d_scf: &Array2<f64>,
         nocc: usize,
     ) -> Result<Self, FerricError> {
+        // Without the padded orbitals: `CᵀFC` gives them the energy 0, hence
+        // a false gap `-F_ii` that is negative for a positive HOMO energy.
+        let c = &*retained_mos(c)?;
         let nmo = c.ncols();
         if nocc >= nmo {
             return Err(FerricError::General(format!(
@@ -1289,10 +1356,7 @@ pub fn relaxation_gradient_unrestricted(
         };
         Ok([h(&sa, &x[0], &df_a), h(&sb, &x[1], &df_b)])
     };
-    let inner2 =
-        |a: &[Array2<f64>; 2], b: &[Array2<f64>; 2]| inner(&a[0], &b[0]) + inner(&a[1], &b[1]);
     let max2 = |a: &[Array2<f64>; 2]| max_abs(&a[0]).max(max_abs(&a[1]));
-    let precond = |r: &[Array2<f64>; 2]| [&r[0] / &sa.gap, &r[1] / &sb.gap];
 
     // H Z = −2 V_vo per spin, PCG on the coupled pair.
     let mut rhs = [
@@ -1313,55 +1377,12 @@ pub fn relaxation_gradient_unrestricted(
     )?;
     let proj = |x: &mut [Array2<f64>; 2]| project_opt(&mode, x);
     proj(&mut rhs);
-    let rhs_max = max2(&rhs);
-    let mut z = precond(&rhs);
-    proj(&mut z);
-    let mut iterations = 0usize;
-    let mut stopped_at_floor = false;
-    let mut residual;
-    if rhs_max == 0.0 {
-        z[0].fill(0.0);
-        z[1].fill(0.0);
-        residual = 0.0;
-    } else {
-        let hz = hx(&z)?;
-        let mut r = [&rhs[0] - &hz[0], &rhs[1] - &hz[1]];
-        proj(&mut r);
-        let mut p = precond(&r);
-        proj(&mut p);
-        let mut rz = inner2(&r, &p);
-        residual = max2(&r);
-        while residual > CG_REL_TOL * rhs_max {
-            if iterations == CG_MAX_ITER {
-                return Err(FerricError::Convergence(format!(
-                    "Z-vector relaxation: PCG did not converge in {CG_MAX_ITER} iterations \
-                     (max|r| = {residual:.3e}, target {:.3e})",
-                    CG_REL_TOL * rhs_max
-                )));
-            }
-            let mut hp = hx(&p)?;
-            proj(&mut hp);
-            let php = inner2(&p, &hp);
-            let pmp = inner(&p[0], &(&p[0] * &sa.gap)) + inner(&p[1], &(&p[1] * &sb.gap));
-            if !pcg_curvature_ok(php, pmp, residual, rhs_max)? {
-                stopped_at_floor = true;
-                break;
-            }
-            let alpha = rz / php;
-            for s in 0..2 {
-                z[s].scaled_add(alpha, &p[s]);
-                r[s].scaled_add(-alpha, &hp[s]);
-            }
-            let mut zr = precond(&r);
-            proj(&mut zr);
-            let rz_new = inner2(&r, &zr);
-            let beta = rz_new / rz;
-            p = [&zr[0] + &(beta * &p[0]), &zr[1] + &(beta * &p[1])];
-            rz = rz_new;
-            residual = max2(&r);
-            iterations += 1;
-        }
-    }
+    let RelaxationSolve {
+        z,
+        iterations,
+        residual,
+        stopped_at_floor,
+    } = solve_relaxation(hx, proj, rhs, [&sa.gap, &sb.gap])?;
 
     let gradient = if max2(&z) == 0.0 {
         Array2::<f64>::zeros((mol.atoms.len(), 3))
@@ -1571,7 +1592,7 @@ pub fn relaxation_gradient_roks(
         FerricError::General("Z-vector relaxation: the ROKS result has no beta density".into())
     })?;
     let d_a = &result.density_alpha;
-    let c = &result.mos_alpha;
+    let c = &*retained_mos(&result.mos_alpha)?;
     let n = c.nrows();
     let nmo = c.ncols();
     if v_ao.dim() != (n, n) {
@@ -1679,15 +1700,7 @@ pub fn relaxation_gradient_roks(
         let (df_a, df_b) = resp.apply_spin(ctx, &dd_a, &dd_b)?;
         Ok(rb.product(x, &df_a, &df_b))
     };
-    let inner3 = |a: &Blocks3, b: &Blocks3| (0..3).map(|k| inner(&a[k], &b[k])).sum::<f64>();
     let max3 = |a: &Blocks3| (0..3).fold(0.0_f64, |m, k| m.max(max_abs(&a[k])));
-    let precond = |r: &Blocks3| -> Blocks3 {
-        [
-            &r[0] / &rb.diag[0],
-            &r[1] / &rb.diag[1],
-            &r[2] / &rb.diag[2],
-        ]
-    };
 
     // H Z = −(4 V_vc, 2 V_vo, 2 V_oc).
     let mut rhs: Blocks3 = [
@@ -1708,60 +1721,12 @@ pub fn relaxation_gradient_roks(
     )?;
     let proj = |x: &mut Blocks3| project_opt(&mode, x);
     proj(&mut rhs);
-    let rhs_max = max3(&rhs);
-    let mut z = precond(&rhs);
-    proj(&mut z);
-    let mut iterations = 0usize;
-    let mut stopped_at_floor = false;
-    let mut residual;
-    if rhs_max == 0.0 {
-        for zk in &mut z {
-            zk.fill(0.0);
-        }
-        residual = 0.0;
-    } else {
-        let hz = hx(&z)?;
-        let mut r: Blocks3 = [&rhs[0] - &hz[0], &rhs[1] - &hz[1], &rhs[2] - &hz[2]];
-        proj(&mut r);
-        let mut p = precond(&r);
-        proj(&mut p);
-        let mut rz = inner3(&r, &p);
-        residual = max3(&r);
-        while residual > CG_REL_TOL * rhs_max {
-            if iterations == CG_MAX_ITER {
-                return Err(FerricError::Convergence(format!(
-                    "Z-vector relaxation: PCG did not converge in {CG_MAX_ITER} iterations \
-                     (max|r| = {residual:.3e}, target {:.3e})",
-                    CG_REL_TOL * rhs_max
-                )));
-            }
-            let mut hp = hx(&p)?;
-            proj(&mut hp);
-            let php = inner3(&p, &hp);
-            let pmp: f64 = (0..3).map(|k| inner(&p[k], &(&p[k] * &rb.diag[k]))).sum();
-            if !pcg_curvature_ok(php, pmp, residual, rhs_max)? {
-                stopped_at_floor = true;
-                break;
-            }
-            let alpha = rz / php;
-            for k in 0..3 {
-                z[k].scaled_add(alpha, &p[k]);
-                r[k].scaled_add(-alpha, &hp[k]);
-            }
-            let mut zr = precond(&r);
-            proj(&mut zr);
-            let rz_new = inner3(&r, &zr);
-            let beta = rz_new / rz;
-            p = [
-                &zr[0] + &(beta * &p[0]),
-                &zr[1] + &(beta * &p[1]),
-                &zr[2] + &(beta * &p[2]),
-            ];
-            rz = rz_new;
-            residual = max3(&r);
-            iterations += 1;
-        }
-    }
+    let RelaxationSolve {
+        z,
+        iterations,
+        residual,
+        stopped_at_floor,
+    } = solve_relaxation(hx, proj, rhs, rb.diag.each_ref())?;
 
     let gradient = if max3(&z) == 0.0 {
         Array2::<f64>::zeros((mol.atoms.len(), 3))

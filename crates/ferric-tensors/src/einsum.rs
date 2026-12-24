@@ -11,9 +11,9 @@
 //! requested output shape. Any required permutation copy is logged at debug
 //! level so hot transposes are discoverable.
 
-use ferric_core::blas_threads::{opt_in_blas_threads, with_blas_threads};
+use ferric_core::exec::Exec;
+use ferric_core::linalg::gemm;
 use ferric_einsum_spec::Spec;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{ArrayD, ArrayView3, ArrayViewD, ArrayViewMutD, IxDyn};
 use thiserror::Error;
 
@@ -44,11 +44,17 @@ pub enum TensorError {
     /// A run-time operand's rank or an index's extents disagree with the spec.
     #[error("einsum operand mismatch: {0}")]
     Operand(String),
+    /// A stored operand or output could not be read, recomputed or written.
+    #[error(transparent)]
+    Store(#[from] ferric_core::error::FerricError),
 }
 
 impl From<TensorError> for ferric_core::error::FerricError {
     fn from(e: TensorError) -> Self {
-        Self::General(e.to_string())
+        match e {
+            TensorError::Store(e) => e,
+            e => Self::General(e.to_string()),
+        }
     }
 }
 
@@ -418,7 +424,7 @@ fn contract_core(
 
 /// `out *= beta` with BLAS semantics: `beta == 0` writes zeros without reading
 /// (NaN-safe), `beta == 1` is a no-op.
-fn scale_buffer(out: &mut [f64], beta: f64) {
+pub(crate) fn scale_buffer(out: &mut [f64], beta: f64) {
     if beta == 0.0 {
         out.fill(0.0);
     } else if beta != 1.0 {
@@ -442,13 +448,35 @@ fn axpby(alpha: f64, v: f64, beta: f64, o: &mut f64) {
 /// than the loop.
 const PAR_KERNEL_MIN_ELEMS: usize = 1 << 16;
 
-/// Whether a kernel of `work` elements should use rayon: large enough, a pool
-/// with more than one worker, and not already inside a parallel region (the
-/// enclosing region owns the threads).
+/// Most tiles an element-wise kernel is cut into. A constant, so the cut follows
+/// the shape and not the core count.
+const ELEMENTWISE_TILES: usize = 256;
+
+/// Whether a kernel of `work` elements is worth cutting into tiles here.
 fn par_ok(work: usize) -> bool {
-    work >= PAR_KERNEL_MIN_ELEMS
-        && rayon::current_num_threads() >= 2
-        && rayon::current_thread_index().is_none()
+    work >= PAR_KERNEL_MIN_ELEMS && Exec::kernel().fans_out()
+}
+
+/// `row(i, out_i)` for every `len`-long row of `out`: in order here, or as tiles
+/// of `rows_per_tile` rows when `parallel`.
+fn for_each_row(
+    out: &mut [f64],
+    len: usize,
+    rows_per_tile: usize,
+    parallel: bool,
+    row: impl Fn(usize, &mut [f64]) + Sync + Send,
+) {
+    let run = |(t, rows): (usize, &mut [f64])| {
+        for (j, o) in rows.chunks_mut(len).enumerate() {
+            row(t * rows_per_tile + j, o);
+        }
+    };
+    let tiles = out.chunks_mut(rows_per_tile * len).enumerate();
+    if parallel {
+        Exec::kernel().tiles_into(tiles.collect(), run);
+    } else {
+        tiles.for_each(run);
+    }
 }
 
 /// `out[b] = alpha * l[b] * r[b] + beta * out[b]` for the (nb, 1, 1) x
@@ -462,32 +490,25 @@ fn hadamard_into(
     beta: f64,
 ) {
     use ndarray::Axis;
-    use rayon::prelude::*;
     let l1 = l3.index_axis(Axis(2), 0).index_axis_move(Axis(1), 0);
     let r1 = r3.index_axis(Axis(2), 0).index_axis_move(Axis(1), 0);
-    let mut o1 = ndarray::ArrayViewMut1::from_shape(out.len(), out).expect("1-d out");
-    if par_ok(o1.len()) {
-        let chunk = o1
-            .len()
-            .div_ceil(rayon::current_num_threads() * 4)
-            .max(4096);
-        let mut parts: Vec<_> = o1
-            .axis_chunks_iter_mut(Axis(0), chunk)
-            .zip(l1.axis_chunks_iter(Axis(0), chunk))
-            .zip(r1.axis_chunks_iter(Axis(0), chunk))
-            .collect();
-        parts
-            .par_iter_mut()
-            .for_each(|((o, l), r)| hadamard_chunk(o, l, r, alpha, beta));
-    } else {
-        hadamard_chunk(&mut o1, &l1, &r1, alpha, beta);
+    let mut o1 = ndarray::ArrayViewMut1::from(out);
+    if !par_ok(o1.len()) {
+        return hadamard_chunk(o1, l1, r1, alpha, beta);
     }
+    let chunk = o1.len().div_ceil(ELEMENTWISE_TILES).max(4096);
+    let parts: Vec<_> = o1
+        .axis_chunks_iter_mut(Axis(0), chunk)
+        .zip(l1.axis_chunks_iter(Axis(0), chunk))
+        .zip(r1.axis_chunks_iter(Axis(0), chunk))
+        .collect();
+    Exec::kernel().tiles_into(parts, |((o, l), r)| hadamard_chunk(o, l, r, alpha, beta));
 }
 
 fn hadamard_chunk(
-    o: &mut ndarray::ArrayViewMut1<f64>,
-    l: &ndarray::ArrayView1<f64>,
-    r: &ndarray::ArrayView1<f64>,
+    o: ndarray::ArrayViewMut1<f64>,
+    l: ndarray::ArrayView1<f64>,
+    r: ndarray::ArrayView1<f64>,
     alpha: f64,
     beta: f64,
 ) {
@@ -503,7 +524,6 @@ fn hadamard_chunk(
 /// GEMM it replaces when `alpha == 1, beta == 0`; parallel over output rows.
 fn outer_into(l3: &ArrayView3<f64>, r3: &ArrayView3<f64>, out: &mut [f64], alpha: f64, beta: f64) {
     use ndarray::Axis;
-    use rayon::prelude::*;
     let (_, lf, _) = l3.dim();
     let rf = r3.dim().2;
     let l2 = l3.index_axis(Axis(2), 0); // (nb, lf)
@@ -525,20 +545,23 @@ fn outer_into(l3: &ArrayView3<f64>, r3: &ArrayView3<f64>, out: &mut [f64], alpha
             }
         }
     };
-    let rows_per_task = (PAR_KERNEL_MIN_ELEMS / rf.max(1)).max(1);
-    if par_ok(out.len()) {
-        out.par_chunks_mut(rows_per_task * rf)
-            .enumerate()
-            .for_each(|(t, chunk)| {
-                for (j, o) in chunk.chunks_mut(rf).enumerate() {
-                    row(t * rows_per_task + j, o);
-                }
-            });
-    } else {
-        for (idx, o) in out.chunks_mut(rf).enumerate() {
-            row(idx, o);
-        }
-    }
+    let rows_per_tile = (PAR_KERNEL_MIN_ELEMS / rf.max(1)).max(1);
+    let parallel = par_ok(out.len());
+    for_each_row(out, rf, rows_per_tile, parallel, row);
+}
+
+/// The fewest batch elements for which [`batched_dot_into`] adds whole batch
+/// rows. Below it an operand it cannot read in place is gathered instead, so
+/// the copies of a contraction change here.
+pub(crate) const BATCH_ROW_MIN: usize = 64;
+
+/// Whether a batched dot of `(nb, k)` operands with these `(batch, k)` strides
+/// adds whole batch rows, one per `k` (both batch axes unit-stride, and not
+/// both `k` axes), instead of a dot product per batch element.
+fn dot_adds_batch_rows((nb, k): (usize, usize), l: (isize, isize), r: (isize, isize)) -> bool {
+    let unit_k = |s: (isize, isize)| s.1 == 1 || k == 1;
+    let unit_b = |s: (isize, isize)| s.0 == 1 || nb == 1;
+    nb >= BATCH_ROW_MIN && !(unit_k(l) && unit_k(r)) && unit_b(l) && unit_b(r)
 }
 
 /// `out[b] = alpha * sum_k l[b, k] * r[b, k] + beta * out[b]`: a batch of dot
@@ -549,10 +572,10 @@ fn outer_into(l3: &ArrayView3<f64>, r3: &ArrayView3<f64>, out: &mut [f64], alpha
 /// nothing:
 ///
 /// - both contracted axes unit-stride (`ijab,ijab->ij`): per-batch contiguous
-///   dot, rayon over batch rows;
+///   dot, tiles of batch rows;
 /// - both batch axes unit-stride (`kij,kij->ij`): accumulate whole k-rows
-///   into the batch vector (the k loop outside, unit-stride inside), rayon
-///   over batch chunks;
+///   into the batch vector (the k loop outside, unit-stride inside), tiles
+///   of batch chunks;
 /// - anything else: the operand that does not fit is gathered into a
 ///   contiguous `(batch, k)` copy first.
 ///
@@ -566,19 +589,18 @@ fn batched_dot_into(
     beta: f64,
 ) {
     use ndarray::Axis;
-    use rayon::prelude::*;
     let l2 = l3.index_axis(Axis(1), 0); // (nb, k)
     let r2 = r3.index_axis(Axis(2), 0); // (nb, k)
     let (nb, k) = l2.dim();
     let unit_k = |v: &ndarray::ArrayView2<f64>| v.strides()[1] == 1 || k == 1;
-    let unit_b = |v: &ndarray::ArrayView2<f64>| v.strides()[0] == 1 || nb == 1;
+    let strides = |v: &ndarray::ArrayView2<f64>| (v.strides()[0], v.strides()[1]);
     let parallel = par_ok(nb.saturating_mul(k));
 
-    if nb >= 64 && !(unit_k(&l2) && unit_k(&r2)) && unit_b(&l2) && unit_b(&r2) {
+    if dot_adds_batch_rows((nb, k), strides(&l2), strides(&r2)) {
         // (k, nb) with the batch unit-stride: add whole rows.
         let (lt, rt) = (l2.t(), r2.t());
         let chunk = if parallel {
-            nb.div_ceil(rayon::current_num_threads() * 4).max(2048)
+            nb.div_ceil(ELEMENTWISE_TILES).max(2048)
         } else {
             nb
         };
@@ -609,7 +631,7 @@ fn batched_dot_into(
             }
         };
         if parallel {
-            out.par_chunks_mut(chunk).enumerate().for_each(work);
+            Exec::kernel().tiles_into(out.chunks_mut(chunk).enumerate().collect(), work);
         } else {
             out.chunks_mut(chunk).enumerate().for_each(work);
         }
@@ -635,20 +657,17 @@ fn batched_dot_into(
             .expect("gathered (nb, k)");
         ro.view()
     };
-    let row = |b: usize, o: &mut f64| {
+    let row = |b: usize, o: &mut [f64]| {
         let x = lv.index_axis(Axis(0), b);
         let y = rv.index_axis(Axis(0), b);
         let (xs, ys) = match (x.as_slice(), y.as_slice()) {
             (Some(xs), Some(ys)) => (xs, ys),
             _ => unreachable!("rows are unit-stride in k by construction"),
         };
-        axpby(alpha, dot_kernel(xs, ys), beta, o);
+        axpby(alpha, dot_kernel(xs, ys), beta, &mut o[0]);
     };
-    if parallel {
-        out.par_iter_mut().enumerate().for_each(|(b, o)| row(b, o));
-    } else {
-        out.iter_mut().enumerate().for_each(|(b, o)| row(b, o));
-    }
+    let rows_per_tile = (PAR_KERNEL_MIN_ELEMS / 8 / k.max(1)).max(1);
+    for_each_row(out, 1, rows_per_tile, parallel, row);
 }
 
 /// `sum_i x[i] * y[i]` over contiguous slices: 8 independent partial sums (so
@@ -697,7 +716,6 @@ fn batched_gemm(
     o3: &mut ndarray::ArrayViewMut3<f64>,
 ) {
     use ndarray::Axis;
-    use rayon::prelude::*;
     let (nb, m, k) = l3.dim();
     let n = r3.dim().2;
     let slice_flops = 2usize.saturating_mul(m).saturating_mul(n).saturating_mul(k);
@@ -716,29 +734,22 @@ fn batched_gemm(
     }
     let parallel = nb >= 2
         && slice_flops.saturating_mul(nb) >= PAR_GEMM_MIN_FLOPS
-        && rayon::current_num_threads() >= 2
-        && rayon::current_thread_index().is_none();
+        && Exec::kernel().fans_out();
     if parallel {
-        // Literal 1, evaluated on the caller before the fan-out (see
-        // `gemm_row_banded_ab` for why it must not be `opt_in_blas_threads()`).
-        // ndarray's own `rayon` feature is off in this workspace (see
-        // `gemm_row_banded_ab`): drive rayon over a Vec of disjoint slice views.
-        let mut slices: Vec<ndarray::ArrayViewMut2<f64>> = o3.axis_iter_mut(Axis(0)).collect();
-        with_blas_threads(1, || {
-            slices.par_iter_mut().enumerate().for_each(|(b, ob)| {
-                gemm_kblocked_ab(
-                    alpha,
-                    &l3.index_axis(Axis(0), b),
-                    &r3.index_axis(Axis(0), b),
-                    beta,
-                    ob,
-                );
-            });
+        let slices: Vec<_> = o3.axis_iter_mut(Axis(0)).enumerate().collect();
+        Exec::kernel().tiles_into(slices, |(b, mut ob)| {
+            gemm_kblocked_ab(
+                alpha,
+                &l3.index_axis(Axis(0), b),
+                &r3.index_axis(Axis(0), b),
+                beta,
+                &mut ob,
+            );
         });
         return;
     }
     // One resolve + set/restore for the whole loop rather than per slice.
-    with_blas_threads(opt_in_blas_threads(), || {
+    Exec::kernel().wide(|| {
         for b in 0..nb {
             let mut ob = o3.index_axis_mut(Axis(0), b);
             gemm_kblocked_ab(
@@ -821,7 +832,7 @@ fn gemm_blocked(
 ) {
     let k = left.ncols();
     if k <= block {
-        general_mat_mul(alpha, left, right, beta, out);
+        gemm(alpha, left, right, beta, out);
         return;
     }
     let mut k0 = 0;
@@ -834,7 +845,7 @@ fn gemm_blocked(
         // fixed, and independent of how many threads OpenBLAS uses inside
         // each block. alpha scales every block's product.
         let b = if k0 == 0 { beta } else { 1.0 };
-        general_mat_mul(alpha, &lb, &rb, b, out);
+        gemm(alpha, &lb, &rb, b, out);
         k0 = k1;
     }
 }
@@ -849,106 +860,57 @@ fn gemm_kblocked(
     gemm_kblocked_ab(1.0, left, right, 0.0, out);
 }
 
-/// Number of output ROWS per rayon band in [`gemm_row_banded`].
+/// Rows per unit of the band cut: every band of [`row_bands`] starts on a
+/// multiple of this.
 ///
-/// Smallest band width worth using. Below this a band's GEMM stops being
-/// cache-blocked: it re-streams the whole `right` operand with no reuse.
-/// Measured at `RAYON_NUM_THREADS=1`, where banding can only cost, width 16 on
-/// a 2500³ product runs at **0.35x** of the unbanded GEMM and width 32 at
-/// 0.55x. See `gemm_band_width_sweep` (`--ignored`).
-const GEMM_ROW_BAND_MIN: usize = 32;
+/// An OpenBLAS dgemm kernel walks its rows (and columns) in steps of its unroll
+/// and finishes the remainder with other, narrower code. A band that starts on a
+/// multiple of the step leaves every row where it was in the whole product: at
+/// the same offset in a step, or in the remainder after the last one. The step
+/// depends on the CPU and on which kernel axis the output rows land on (a
+/// row-major product runs transposed): 2, 4, 8 or 16 in the x86-64 and the
+/// fixed-width ARM kernels. 16 is their common multiple. A kernel that groups
+/// several steps is not covered by that argument; the tests below cover it for
+/// the CPU they run on.
+const GEMM_ROW_UNIT: usize = 16;
 
-/// Largest band width worth using: past this a band is big enough that BLAS is
-/// already blocking inside it, and widening further only starves workers.
-const GEMM_ROW_BAND_MAX: usize = 256;
+/// Smallest band, in units (32 rows). A thinner band re-reads the whole right
+/// operand for too few rows: on one thread, a 2500³ product in bands of 16 rows
+/// ran at 0.35x of the unbanded GEMM, in bands of 32 at 0.55x.
+const GEMM_BAND_MIN_UNITS: usize = 2;
 
-/// **THE bit-identity invariant of the whole banded path: a band width must be
-/// EVEN.**
-///
-/// Splitting a GEMM by rows is mathematically exact — row `i` of `A·B` depends
-/// only on row `i` of `A` — but OpenBLAS does not honor that at the bit level.
-/// Its dgemm microkernel unrolls the `m` axis by 2, so a band with an ODD row
-/// count leaves a 1-row remainder that is finished by a different code path
-/// whose k-accumulation order differs. The effect is large, not a last-ulp
-/// wobble: max deviation 3.3e-2 on the probe data.
-///
-/// This was measured exhaustively, not assumed. For every band width `1..=m` on
-/// three shapes (301x1000x97, 128x2000x64, 65x3000x33), compared bitwise
-/// against the unbanded product (`every_band_width_bit_identity_map`):
-///
-/// ```text
-///   EVEN widths that differed:      []      (none, on any shape)
-///   ODD widths that were identical: only the degenerate ones that produce
-///                                   no actual split (width == m, or 127 on
-///                                   m=128 where the 1-row tail merges back)
-/// ```
-///
-/// Checking only powers of two — which all pass — would conclude
-/// "any width >= 2 is safe", which is wrong; the exhaustive map shows it. Do not narrow this test back to a sample.
-///
-/// Because *every* even width is bit-identical, the width is a pure
-/// PERFORMANCE knob and may therefore depend on the worker count (see
-/// [`row_band_width`]) without affecting any result. This is a genuine
-/// difference from `ferric_scf::reduce`, where the band width changes the FOLD
-/// ORDER and so must be shape-pure: a row band accumulates nothing across
-/// bands, so there is no order to change.
-const fn is_valid_band_width(w: usize) -> bool {
-    w.is_multiple_of(2)
-}
+/// Largest band, in units (256 rows): BLAS already blocks inside it (0.93x in
+/// the same measurement).
+const GEMM_BAND_MAX_UNITS: usize = 16;
 
-/// Band width for an `m`-row output on a machine with `workers` rayon threads.
-///
-/// Aims for ~4 bands per worker (enough for rayon to load-balance without
-/// making bands so thin they lose cache blocking), then clamps into
-/// `[GEMM_ROW_BAND_MIN, GEMM_ROW_BAND_MAX]` and **rounds UP to even** — the
-/// bit-identity invariant ([`is_valid_band_width`]).
-///
-/// Depending on `workers` is safe here ONLY because every even width gives a
-/// bit-identical answer; it changes how the work is divided, never the result.
-/// [`row_band_bounds`] additionally guarantees no band is left 1 row wide.
-fn row_band_width(m: usize, workers: usize) -> usize {
-    let target_bands = workers.max(1).saturating_mul(4);
-    let w = m.div_ceil(target_bands);
-    let w = w.clamp(GEMM_ROW_BAND_MIN, GEMM_ROW_BAND_MAX);
-    // Round up to even. The invariant, not a nicety.
-    let w = w + (w % 2);
-    debug_assert!(is_valid_band_width(w));
-    w
-}
+/// Bands of a product with enough rows, before [`GEMM_BAND_MAX_UNITS`] asks for
+/// more. A constant, not the core count. 24 shares out evenly over 2, 3, 4, 6, 8,
+/// 12 or 24 threads. More threads than bands wait: bands thin enough for them
+/// would cost everyone else the blocking above.
+const GEMM_BANDS: usize = 24;
 
-/// Row-band boundaries for an `m`-row output at band width `width`.
+/// The row bands of an `m`-row output: ascending, disjoint, covering `0..m`,
+/// and a function of `m` alone.
 ///
-/// Two rules, both load-bearing for bit-identity rather than performance:
-///  1. `width` must be EVEN — see [`is_valid_band_width`].
-///  2. No band may be left 1 row wide. A lone trailing row is the degenerate
-///     `m == 1` GEMM, which OpenBLAS dispatches differently; it is absorbed
-///     into the preceding band, making that band `width + 1` rows.
-///
-/// Rule 2 makes the final band ODD, which rule 1 would seem to forbid. It does
-/// not, and this was MEASURED rather than reasoned: the parity effect comes
-/// from how the microkernel finishes a band's own row remainder, and a merged
-/// `width + 1` tail is bit-identical to the unbanded product on every shape and
-/// width tested. `every_even_band_width_is_bit_identical` runs these exact
-/// production bounds (and asserts the merged case is actually reachable, so the
-/// check cannot pass vacuously).
-fn row_band_bounds(m: usize, width: usize) -> Vec<(usize, usize)> {
-    debug_assert!(
-        is_valid_band_width(width),
-        "band width {width} must be even"
-    );
-    let mut bounds = Vec::new();
-    let mut r0 = 0;
-    while r0 < m {
-        let mut r1 = (r0 + width).min(m);
-        // A 1-row trailing band would be odd-width and change that row's bits.
-        // Absorb it into this band.
-        if m - r1 == 1 {
-            r1 = m;
+/// Each starts on a multiple of [`GEMM_ROW_UNIT`] and they differ by at most one
+/// unit, the wider ones first. A lone last row joins the unit before it: a
+/// 1-row product goes through another BLAS path and rounds differently.
+fn row_bands(m: usize) -> Vec<(usize, usize)> {
+    let units = if m % GEMM_ROW_UNIT == 1 {
+        (m / GEMM_ROW_UNIT).max(1)
+    } else {
+        m.div_ceil(GEMM_ROW_UNIT)
+    };
+    let most = GEMM_BANDS * units.div_ceil(GEMM_BANDS * GEMM_BAND_MAX_UNITS);
+    let n = units.div_ceil(GEMM_BAND_MIN_UNITS).min(most);
+    let start = |i: usize| {
+        if i == n {
+            m
+        } else {
+            (i * (units / n) + i.min(units % n)) * GEMM_ROW_UNIT
         }
-        bounds.push((r0, r1));
-        r0 = r1;
-    }
-    bounds
+    };
+    (0..n).map(|i| (start(i), start(i + 1))).collect()
 }
 
 /// Minimum FLOP count (2·m·n·k) before row-banding a GEMM over rayon is worth
@@ -992,7 +954,7 @@ fn try_device_gemm(
     let GpuStatus::Ready(info) = ferric_core::gpu::status() else {
         return false;
     };
-    if rayon::current_thread_index().is_some() {
+    if !ferric_core::exec::may_use_device() {
         note_cpu(CpuReason::InsideRayonWorker);
         return false;
     }
@@ -1043,51 +1005,23 @@ fn try_device_gemm(
 ///     accumulation ACROSS workers, hence no reduction tree whose shape could
 ///     depend on the worker count. This is the same disjoint-write argument
 ///     [`permute_to_owned`] already relies on, applied to a GEMM.
-///  3. **(1) is a statement about MATHEMATICS, and OpenBLAS does not honor it
-///     unconditionally.** Its dgemm microkernel unrolls the `m` axis by 2, so
-///     a band with an ODD row count finishes its last row on a different code
-///     path whose k-accumulation order differs. The effect is large (max dev
-///     3.3e-2), not a last-ulp wobble. The exactness anchor caught it on the
-///     very first run (m=33 banded 32+1: exactly the 1-row tail differed).
+///  3. (1) is mathematics, and OpenBLAS does not honor it for every split: an
+///     odd band can finish its last row on another code path (max deviation
+///     3.3e-2 on the probe data). So the bands start on multiples of
+///     [`GEMM_ROW_UNIT`]. The tests compare bits with the whole product
+///     (`row_banded_gemm_is_thread_count_independent`) and map every width on
+///     three shapes (`every_even_band_width_is_bit_identical`).
 ///
-///     The invariant is therefore **every band must have an EVEN row count**,
-///     enforced by [`is_valid_band_width`] + [`row_band_bounds`]'s 1-row-tail
-///     merge, and verified exhaustively over every width `1..=m` on three
-///     shapes by `every_even_band_width_is_bit_identical` (even widths: zero
-///     differences anywhere; odd widths: differ).
-///
-/// **Band boundaries need NOT be a pure function of shape here, and are not.**
-/// [`row_band_width`] takes the worker count, which is a deliberate departure
-/// from the `ferric_scf::reduce` / `ferric_cc::ccsd_t` house rule — and it is
-/// safe for a reason that does not apply there: those band widths change the
-/// FOLD ORDER of an accumulation, whereas a row band accumulates nothing across
-/// bands, so per (3) any even width yields the identical bit pattern. The width
-/// only decides how work is divided. `row_banded_gemm_is_thread_count_independent`
-/// pins that by running every worker count's actual bounds and requiring one
-/// bit pattern.
-///
-/// Adapting the width to the worker count is not gold-plating: a fixed width
-/// cannot serve both ends. Measured at width 32, one worker on a 2500³ product
-/// runs at **0.55x** of the unbanded GEMM (thin bands lose cache blocking),
-/// while at width 256 twelve workers lose the small/medium shapes entirely
-/// (400-row case 0.97x vs 2.64x at width 32).
-///
-/// **OpenBLAS is pinned to 1 inside the region.** `with_blas_threads(1, ..)` is
-/// evaluated on the CALLER thread, before the `par_iter`, so it must be the
-/// literal `1` — calling `opt_in_blas_threads()` here would return the user's
-/// `FERRIC_BLAS_THREADS` (its rayon-worker self-guard only fires when called
-/// FROM a worker) and raise the global count for the whole parallel region,
-/// which is the rayon×OpenBLAS oversubscription / worker-stack-overflow hazard
-/// documented in `ferric-core/src/blas_threads.rs`. `ferric_cc::ccsd_t` avoids the same bug.
+/// The bands are [`Exec`] tiles (one BLAS thread each), and a function of the
+/// row count alone ([`row_bands`]). The core count decides how many run at once.
 ///
 /// **No per-worker allocation.** Workers write disjoint mutable views of the
 /// caller's existing `out`; nothing is allocated per band, so the memory story
 /// is unchanged from the serial path.
 ///
-/// Below [`PAR_GEMM_MIN_FLOPS`], or when there is at most one band, or when
-/// already running inside a rayon worker (an enclosing parallel region owns the
-/// threads — nesting would oversubscribe), this degrades to the serial
-/// [`gemm_kblocked`] with the caller's existing opt-in BLAS behavior intact.
+/// Below [`PAR_GEMM_MIN_FLOPS`], or when there is at most one band, or on one
+/// worker, or inside a parallel region, this is one [`Exec::wide`]
+/// [`gemm_kblocked`], which inside a region stays at one BLAS thread.
 fn gemm_row_banded_ab(
     alpha: f64,
     left: &ndarray::ArrayView2<f64>,
@@ -1095,8 +1029,6 @@ fn gemm_row_banded_ab(
     beta: f64,
     out: &mut ndarray::ArrayViewMut2<f64>,
 ) {
-    use rayon::prelude::*;
-
     // The device GEMM computes a plain product (no alpha/beta).
     #[cfg(feature = "gpu")]
     if alpha == 1.0 && beta == 0.0 && try_device_gemm(left, right, out) {
@@ -1105,42 +1037,27 @@ fn gemm_row_banded_ab(
 
     let (m, k) = (left.nrows(), left.ncols());
     let n = right.ncols();
-    let workers = rayon::current_num_threads();
-    let width = row_band_width(m, workers);
+    let exec = Exec::kernel();
+    let bounds = row_bands(m);
     let flops = 2usize.saturating_mul(m).saturating_mul(n).saturating_mul(k);
     let serial = flops < PAR_GEMM_MIN_FLOPS
-        || m <= width
-        // One worker: banding can only lose. A band is a strictly worse-blocked
-        // GEMM than the whole product, so with no concurrency to buy back the
-        // lost cache reuse it is pure overhead — measured 0.55x at width 32 on
-        // 2500³, and still 0.93x at width 256. Safe to branch on the worker
-        // count because every even width is bit-identical (see
-        // `is_valid_band_width`), so this changes only speed, never the answer.
-        || workers < 2
-        // Already inside a parallel region: the enclosing rayon region owns the
-        // threads and this GEMM is one of many running concurrently. Banding
-        // here would nest par_iter inside par_iter for no gain.
-        || rayon::current_thread_index().is_some();
+        || bounds.len() < 2
+        // Nobody to share the bands with: they would only cost cache reuse
+        // (0.55x in the measurement at `GEMM_BAND_MIN_UNITS`). Same bits.
+        || !exec.fans_out();
     if serial {
-        // Preserve the EXISTING opt-in BLAS behavior for the serial path
-        // (default: the rayon pool size, and forced back to 1
-        // by the resolver's own guard when this runs on a rayon worker).
-        with_blas_threads(opt_in_blas_threads(), || {
-            gemm_kblocked_ab(alpha, left, right, beta, out)
-        });
+        exec.wide(|| gemm_kblocked_ab(alpha, left, right, beta, out));
         return;
     }
 
-    // Split `out` into the disjoint row bands `row_band_bounds` prescribes.
-    // Bands are not uniformly wide (the 1-row-tail merge), so peel them off the
-    // front with successive `split_at(Axis(0), ..)` calls — each yields two
+    // Split `out` into the disjoint `row_bands`. They are not uniformly wide, so
+    // peel them off the front with successive `split_at(Axis(0), ..)` calls — each yields two
     // non-aliasing halves, and we keep the left one as a band.
     //
     // `ndarray`'s own `rayon` feature is not enabled in this workspace (see
     // `permute_to_owned`), so we drive rayon over a `Vec` of these DISJOINT,
     // non-aliasing `ArrayViewMut2`s. That adds no tensor allocation — the Vec
-    // holds ~m/32 view headers (pointer + shape + strides), not data.
-    let bounds = row_band_bounds(m, width);
+    // holds one view header (pointer + shape + strides) per band, not data.
     let mut bands: Vec<ndarray::ArrayViewMut2<f64>> = Vec::with_capacity(bounds.len());
     {
         let mut rest = out.view_mut();
@@ -1155,14 +1072,10 @@ fn gemm_row_banded_ab(
             "row bands must cover every output row exactly once"
         );
     }
-    with_blas_threads(1, || {
-        bands
-            .par_iter_mut()
-            .zip(bounds.par_iter())
-            .for_each(|(band, &(r0, r1))| {
-                let lb = left.slice(ndarray::s![r0..r1, ..]);
-                gemm_kblocked_ab(alpha, &lb, right, beta, band);
-            });
+    let tiles: Vec<_> = bands.into_iter().zip(bounds).collect();
+    exec.tiles_into(tiles, |(mut band, (r0, r1))| {
+        let lb = left.slice(ndarray::s![r0..r1, ..]);
+        gemm_kblocked_ab(alpha, &lb, right, beta, &mut band);
     });
 }
 
@@ -1307,9 +1220,80 @@ fn blas_matrix(d1: usize, s1: isize, d2: usize, s2: isize) -> Option<(isize, isi
     (c_like || f_like).then_some((s1, s2))
 }
 
-/// `op` as a `(group0, group1, group2)` view without copying, when each group
-/// merges into one stride (see [`merge_group`]) and, if `blas`, the trailing
-/// two dimensions form a matrix BLAS accepts (see [`blas_matrix`]).
+/// Extents and strides of an array of `shape` and `strides` read as
+/// `(group0, group1, group2)` in place, when each group merges into one stride
+/// (see [`merge_group`]) and, if `blas`, the trailing two dimensions form a
+/// matrix BLAS accepts (see [`blas_matrix`]).
+fn merged_layout(
+    shape: &[usize],
+    strides: &[isize],
+    groups: [&[usize]; 3],
+    blas: bool,
+) -> Option<([usize; 3], [isize; 3])> {
+    let (n0, s0) = merge_group(shape, strides, groups[0])?;
+    let (n1, s1) = merge_group(shape, strides, groups[1])?;
+    let (n2, s2) = merge_group(shape, strides, groups[2])?;
+    let (s1, s2) = if blas {
+        blas_matrix(n1, s1, n2, s2)?
+    } else {
+        (s1, s2)
+    };
+    Some(([n0, n1, n2], [s0, s1, s2]))
+}
+
+/// Whether an array of `shape` and `strides` is one contiguous run in its axis
+/// order, which is what [`einsum_dyn_into`] asks of its output.
+pub(crate) fn is_contiguous(shape: &[usize], strides: &[isize]) -> bool {
+    let axes: Vec<usize> = (0..shape.len()).collect();
+    merge_group(shape, strides, &axes).is_some_and(|(_, inner)| inner == 1)
+}
+
+/// Elements the engine copies to make the operands of `s` readable: the
+/// gathers of [`operand3`] and of [`batched_dot_into`], both operands' live at
+/// once. Operands are `(shape, strides)`; the branches are those of
+/// [`contract_core`].
+pub(crate) fn gathered_elems(
+    s: &Spec,
+    left: (&[usize], &[isize]),
+    right: (&[usize], &[isize]),
+) -> usize {
+    let extent = |shape: &[usize], axes: &[usize]| axes.iter().map(|&a| shape[a]).product();
+    let nb: usize = extent(left.0, &s.left_batch);
+    let k: usize = extent(left.0, &s.left_contr);
+    let lf: usize = extent(left.0, &s.left_free);
+    let rf: usize = extent(right.0, &s.right_free);
+    let dot = lf == 1 && rf == 1 && nb > 1 && k != 1;
+    let blas = k != 1 && !dot;
+    let mut copied = 0;
+    // The (batch, contracted) strides of each operand once it is readable; a
+    // gathered copy is (batch, k) in standard layout.
+    let mut sides = [(k as isize, 1isize); 2];
+    let groups = [
+        (
+            left,
+            [&s.left_batch[..], &s.left_free[..], &s.left_contr[..]],
+            2,
+        ),
+        (
+            right,
+            [&s.right_batch[..], &s.right_contr[..], &s.right_free[..]],
+            1,
+        ),
+    ];
+    for (side, ((shape, strides), g, k_at)) in sides.iter_mut().zip(groups) {
+        match merged_layout(shape, strides, g, blas) {
+            Some((_, st)) => *side = (st[0], st[k_at]),
+            None => copied += shape.iter().product::<usize>(),
+        }
+    }
+    if dot && !dot_adds_batch_rows((nb, k), sides[0], sides[1]) {
+        copied += sides.iter().filter(|side| side.1 != 1).count() * nb * k;
+    }
+    copied
+}
+
+/// `op` as a `(group0, group1, group2)` view without copying, when its layout
+/// allows it ([`merged_layout`]).
 fn strided_view3<'a>(
     op: &ArrayViewD<'a, f64>,
     g0: &[usize],
@@ -1318,15 +1302,7 @@ fn strided_view3<'a>(
     blas: bool,
 ) -> Option<ArrayView3<'a, f64>> {
     use ndarray::ShapeBuilder;
-    let (shape, strides) = (op.shape(), op.strides());
-    let (n0, s0) = merge_group(shape, strides, g0)?;
-    let (n1, s1) = merge_group(shape, strides, g1)?;
-    let (n2, s2) = merge_group(shape, strides, g2)?;
-    let (s1, s2) = if blas {
-        blas_matrix(n1, s1, n2, s2)?
-    } else {
-        (s1, s2)
-    };
+    let ([n0, n1, n2], [s0, s1, s2]) = merged_layout(op.shape(), op.strides(), [g0, g1, g2], blas)?;
     // SAFETY: every axis of `op` is walked by at most the merged groups above,
     // each of which spans exactly the memory its axes span in `op` (strides
     // are positive, so `op.as_ptr()` is the lowest address and the largest
@@ -1378,6 +1354,7 @@ fn operand3<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ndarray::linalg::general_mat_mul;
     use ndarray::{Array, IxDyn};
 
     fn naive_matmul(a: &Array<f64, IxDyn>, b: &Array<f64, IxDyn>) -> Array<f64, IxDyn> {
@@ -1552,80 +1529,65 @@ mod tests {
         ]
     }
 
-    /// `row_band_bounds` must (a) exactly partition `0..m` in ascending order
-    /// and (b) NEVER emit a 1-row band, for every `m` and every even width.
+    /// `row_bands` partitions `0..m` in ascending order; every band starts on
+    /// the unit, none is a lone row, no two differ by more than a unit (the
+    /// last one's remainder aside), and none is over the largest size.
     #[test]
-    fn row_band_bounds_partition_and_never_one_row() {
-        for width in [2usize, 4, 32, 64, 256] {
-            for m in 0..600usize {
-                let b = row_band_bounds(m, width);
-                // (a) exact ascending partition of 0..m.
-                let mut expect = 0usize;
-                for &(r0, r1) in &b {
-                    assert_eq!(
-                        r0, expect,
-                        "m={m} w={width}: band starts {r0}, want {expect}"
-                    );
-                    assert!(r1 > r0, "m={m} w={width}: empty band {r0}..{r1}");
-                    expect = r1;
-                }
-                assert_eq!(expect, m, "m={m} w={width}: cover 0..{expect}, not 0..{m}");
-                // (b) no 1-row band (m==1 aside: the whole product is one row,
-                // and the serial path handles it).
-                if m > 1 {
-                    for &(r0, r1) in &b {
-                        assert!(
-                            r1 - r0 >= 2,
-                            "m={m} w={width}: band {r0}..{r1} is 1 row wide",
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    /// `row_band_width` must ALWAYS return an even width — that is the
-    /// bit-identity invariant (`is_valid_band_width`), and it must hold for
-    /// every `m` and every worker count, including the ones that hit the
-    /// clamp boundaries.
-    #[test]
-    fn row_band_width_is_always_even() {
-        for workers in [1usize, 2, 3, 4, 6, 8, 12, 16, 64, 128] {
-            for m in 0..2000usize {
-                let w = row_band_width(m, workers);
+    fn row_bands_partition_on_the_unit_and_never_one_row() {
+        let unit = GEMM_ROW_UNIT;
+        assert!(row_bands(0).is_empty());
+        for m in (1..2000usize).chain([6143, 6144, 6145, 6160, 20_000, 100_001]) {
+            let b = row_bands(m);
+            assert_eq!((b[0].0, b[b.len() - 1].1), (0, m), "m={m}");
+            assert!(b.windows(2).all(|w| w[0].1 == w[1].0), "m={m}: gap");
+            assert!(
+                b.iter().all(|&(r0, _)| r0 % unit == 0),
+                "m={m}: off the unit"
+            );
+            let rows: Vec<usize> = b.iter().map(|&(r0, r1)| r1 - r0).collect();
+            assert!(m == 1 || rows.iter().all(|&r| r >= 2), "m={m}: a lone row");
+            assert!(
+                rows.iter().all(|&r| r <= GEMM_BAND_MAX_UNITS * unit + 1),
+                "m={m}: {rows:?}"
+            );
+            if let [whole @ .., _] = &rows[..] {
+                let (lo, hi) = (whole.iter().min(), whole.iter().max());
                 assert!(
-                    is_valid_band_width(w),
-                    "m={m} workers={workers}: band width {w} is ODD — OpenBLAS's \
-                     dgemm m-unroll of 2 makes odd bands non-bit-identical",
+                    hi.unwrap_or(&0) - lo.unwrap_or(&0) <= unit,
+                    "m={m}: {rows:?}"
                 );
                 assert!(
-                    (GEMM_ROW_BAND_MIN..=GEMM_ROW_BAND_MAX + 1).contains(&w),
-                    "m={m} workers={workers}: band width {w} out of clamp range",
+                    whole.iter().all(|&r| r >= GEMM_BAND_MIN_UNITS * unit),
+                    "m={m}: {rows:?}"
                 );
             }
         }
+        // Enough bands for the threads of a small product, and no more than
+        // `GEMM_BANDS` until the largest size asks for them.
+        for (m, n) in [
+            (32, 1),
+            (33, 1),
+            (100, 4),
+            (400, 13),
+            (2500, 24),
+            (6144, 24),
+            (6160, 48),
+        ] {
+            assert_eq!(row_bands(m).len(), n, "m={m}");
+        }
     }
 
-    /// THE load-bearing invariant: **every EVEN band width is bit-identical to
-    /// the unbanded product, and odd widths are not.** This is what licenses
-    /// `row_band_width` to depend on the worker count — the width becomes a
-    /// pure PERFORMANCE knob that cannot move the answer.
-    ///
-    /// (Contrast `ferric_scf::reduce`, where band width changes the fold ORDER
-    /// and so MUST be shape-pure. A row band accumulates nothing across bands,
-    /// so there is no order to change — only OpenBLAS's internal m-unroll of 2
-    /// matters, hence the parity rule.)
+    /// Every EVEN band width is bit-identical to the unbanded product, and odd
+    /// widths are not. [`row_bands`] needs only multiples of [`GEMM_ROW_UNIT`];
+    /// the full map is what tells a new kernel from the ones it was chosen for.
     ///
     /// This sweeps EVERY width `1..=m`, not a sample. An earlier version
     /// checked only powers of two, which all pass, and wrongly concluded that
     /// any width >= 2 was safe; width 3 differs on 7809/29197 elements. Do not
     /// narrow this back to a sample.
     ///
-    /// It also asserts the two claims are each REACHABLE — that at least one
-    /// odd width actually differed, and that the production `row_band_bounds`
-    /// merged-tail case (which makes the last band odd) was actually
-    /// exercised. A pass condition that never fires is arithmetic, not
-    /// measurement.
+    /// It also asserts that at least one odd width actually differed: a pass
+    /// condition that never fires is arithmetic, not measurement.
     #[test]
     fn every_even_band_width_is_bit_identical() {
         use ndarray::Array2;
@@ -1659,7 +1621,7 @@ mod tests {
             let mut want = Array2::<f64>::zeros((m, n));
             gemm_kblocked(&a.view(), &b.view(), &mut want.view_mut());
 
-            // (1) Exhaustive parity map over every width.
+            // Exhaustive parity map over every width.
             let mut odd_that_differed = 0usize;
             for width in 1..=m {
                 let mut got = Array2::<f64>::zeros((m, n));
@@ -1674,9 +1636,8 @@ mod tests {
                         bad,
                         0,
                         "({m}x{k}x{n}) EVEN band width {width}: {bad}/{} elements differ \
-                         from the unbanded product. Even-width bit-identity is the \
-                         invariant that lets the band width depend on thread count; if \
-                         it fails, gemm_row_banded is unsound and must be reverted.",
+                         from the unbanded product: this kernel does not keep a row's \
+                         bits when the rows are split. Check GEMM_ROW_UNIT against it.",
                         m * n,
                     );
                 } else if bad > 0 {
@@ -1688,42 +1649,12 @@ mod tests {
             assert!(
                 odd_that_differed > 0,
                 "({m}x{k}x{n}) NO odd band width differed from the unbanded product. \
-                 The OpenBLAS m-unroll-of-2 effect that is_valid_band_width guards \
-                 against appears to be gone — re-measure before trusting the parity rule.",
+                 The kernel effect that GEMM_ROW_UNIT guards against appears to be \
+                 gone: re-measure before trusting this map.",
             );
 
-            // (2) The PRODUCTION bounds, whose 1-row-tail merge deliberately
-            // makes the final band ODD (width+1). That band is a merged tail,
-            // not an independently-dispatched odd band, so it must still be
-            // bit-identical. Measured, not argued.
-            let mut merged_cases = 0usize;
-            for width in (2..=m.min(64)).step_by(2) {
-                let bounds = row_band_bounds(m, width);
-                if bounds.iter().any(|&(r0, r1)| (r1 - r0) % 2 == 1) {
-                    merged_cases += 1;
-                }
-                let mut got = Array2::<f64>::zeros((m, n));
-                for &(r0, r1) in &bounds {
-                    let lb = a.slice(ndarray::s![r0..r1, ..]);
-                    let mut ob = got.slice_mut(ndarray::s![r0..r1, ..]);
-                    gemm_kblocked(&lb, &b.view(), &mut ob);
-                }
-                let bad = got
-                    .iter()
-                    .zip(want.iter())
-                    .filter(|(g, w)| g.to_bits() != w.to_bits())
-                    .count();
-                assert_eq!(
-                    bad,
-                    0,
-                    "({m}x{k}x{n}) production row_band_bounds at width {width}: \
-                     {bad}/{} elements differ",
-                    m * n,
-                );
-            }
             println!(
-                "({m}x{k}x{n}): even-width identity OK; {odd_that_differed} odd widths \
-                 differed; {merged_cases} production widths had an odd merged tail band"
+                "({m}x{k}x{n}): even-width identity OK; {odd_that_differed} odd widths differed"
             );
         }
     }
@@ -1735,10 +1666,9 @@ mod tests {
     #[ignore]
     fn gemm_band_width_sweep() {
         use ndarray::Array2;
-        use rayon::prelude::*;
         use std::time::Instant;
 
-        // Band at an explicit width, bypassing row_band_width. Same 1-row-tail
+        // Band at an explicit width, bypassing `row_bands`. Same 1-row-tail
         // merge rule so every point in the sweep is bit-identical.
         fn banded_at(
             width: usize,
@@ -1764,14 +1694,10 @@ mod tests {
                 bands.push(h);
                 rest = t;
             }
-            with_blas_threads(1, || {
-                bands
-                    .par_iter_mut()
-                    .zip(bounds.par_iter())
-                    .for_each(|(band, &(a, b))| {
-                        let lb = left.slice(ndarray::s![a..b, ..]);
-                        gemm_kblocked(&lb, right, band);
-                    });
+            let tiles: Vec<_> = bands.into_iter().zip(bounds).collect();
+            Exec::driver().tiles_into(tiles, |(mut band, (a, b))| {
+                let lb = left.slice(ndarray::s![a..b, ..]);
+                gemm_kblocked(&lb, right, &mut band);
             });
         }
 
@@ -1838,6 +1764,7 @@ mod tests {
 
         let shapes: Vec<(usize, usize, usize, &str)> = vec![
             (100, 600, 100, "Pia,Pjb->iajb  no=nv=10, naux=600"),
+            (300, 600, 300, "small m, not on the band unit"),
             (400, 600, 400, "Pia,Pjb->iajb  no=10 nv=40, naux=600"),
             (1600, 1200, 1600, "CCSD ovov-ish  no=10 nv=40"),
             (2500, 2500, 2500, "square 2500 (VVVV-ish slab)"),
@@ -1845,6 +1772,7 @@ mod tests {
             (40, 20000, 40, "k-dominated, tiny m"),
             (64, 4000, 4000, "small m, wide n"),
             (5000, 300, 300, "very tall, small k"),
+            (7000, 600, 600, "taller than the largest bands"),
         ];
         let threads = rayon::current_num_threads();
         println!("rayon threads = {threads}");
@@ -2036,87 +1964,63 @@ mod tests {
         }
     }
 
-    /// The banded result must not depend on the worker count.
-    ///
-    /// Here the band WIDTH really does vary with the worker count (see
-    /// `row_band_width`) — unusually for this codebase, that is deliberate and
-    /// safe, because every even width is bit-identical
-    /// (`every_even_band_width_is_bit_identical`). This test is what holds that
-    /// license to account: it runs the exact bounds each worker count would
-    /// produce and requires one identical bit pattern across all of them.
-    ///
-    /// It deliberately does NOT go through `pool.install(gemm_row_banded)`:
-    /// that would take the `current_thread_index().is_some()` serial fallback
-    /// and pass vacuously no matter how broken the banding was. Instead it
-    /// drives `row_band_width`/`row_band_bounds` for each simulated worker
-    /// count directly, which is the code path whose thread-dependence is at
-    /// issue. (`row_banded_gemm_is_bit_identical_to_serial` covers the real
-    /// parallel entry point, outside any pool.)
+    /// The entry point gives the bits of the unbanded product on 1, 2 and 6
+    /// workers, for row counts on and off [`GEMM_ROW_UNIT`]. The pools are
+    /// entered with `in_pool`: under a plain `install` the entry point takes its
+    /// serial route and the test would pass whatever the bands do. FAILS when a
+    /// band starts on an odd row, when two bands overlap, or when a lone last row
+    /// gets a band of its own.
     #[test]
     fn row_banded_gemm_is_thread_count_independent() {
         use ndarray::Array2;
+        // Rows beyond the last whole unit, of every shape that is really banded.
+        let mut tails = std::collections::BTreeSet::new();
         for (m, k, n, label) in banding_shape_cases() {
             let (a, b) = gemm_pair(m, k, n, 0x1234_5678 ^ (n as u64) << 16 ^ (k as u64));
-
-            // Reference: the unbanded serial product.
             let mut want = Array2::<f64>::zeros((m, n));
-            gemm_kblocked(&a.view(), &b.view(), &mut want.view_mut());
-
-            // For each worker count, run the bands that count would produce.
-            let mut widths = Vec::new();
-            for threads in [1usize, 2, 3, 4, 6, 8, 12, 16, 64] {
-                let width = row_band_width(m, threads);
-                widths.push(width);
-                let mut got = Array2::<f64>::zeros((m, n));
-                for &(r0, r1) in &row_band_bounds(m, width) {
-                    let lb = a.slice(ndarray::s![r0..r1, ..]);
-                    let mut ob = got.slice_mut(ndarray::s![r0..r1, ..]);
-                    gemm_kblocked(&lb, &b.view(), &mut ob);
-                }
-                let bad = got
-                    .iter()
-                    .zip(want.iter())
-                    .filter(|(g, w)| g.to_bits() != w.to_bits())
-                    .count();
-                assert_eq!(
-                    bad,
-                    0,
-                    "{label} ({m}x{k}x{n}): the bands chosen for {threads} workers \
-                     (width {width}) differ from the unbanded product in {bad}/{} \
-                     elements — the band width may vary with thread count ONLY \
-                     because every even width is bit-identical",
-                    m * n,
-                );
+            Exec::driver().tiles_into(vec![want.view_mut()], |mut out| {
+                gemm_kblocked(&a.view(), &b.view(), &mut out)
+            });
+            if row_bands(m).len() > 1 && 2 * m * n * k >= PAR_GEMM_MIN_FLOPS {
+                tails.insert(m % GEMM_ROW_UNIT);
             }
-            // Reachability: on at least some shape the worker count must
-            // actually CHANGE the width, or this test proves nothing about
-            // thread-dependence.
-            widths.dedup();
-            if m >= 4 * GEMM_ROW_BAND_MIN {
-                assert!(
-                    widths.len() > 1,
-                    "{label} ({m}x{k}x{n}): row_band_width returned the same width for \
-                     every worker count, so this test never exercised a varying split",
-                );
+            for threads in [1usize, 2, 6] {
+                let bad = bits_that_differ(&row_banded_on(threads, &a, &b), &want);
+                assert_eq!(bad, 0, "{label} ({m}x{k}x{n}), {threads} workers");
             }
-
-            // And the real entry point, outside any pool, still matches.
-            let mut ambient = Array2::<f64>::zeros((m, n));
-            gemm_row_banded(&a.view(), &b.view(), &mut ambient.view_mut());
-            let bad = ambient
-                .iter()
-                .zip(want.iter())
-                .filter(|(g, w)| g.to_bits() != w.to_bits())
-                .count();
-            assert_eq!(
-                bad, 0,
-                "{label} ({m}x{k}x{n}): gemm_row_banded differs in {bad} elements"
-            );
         }
+        assert!(
+            tails.contains(&0) && tails.contains(&1) && tails.len() > 2,
+            "row counts on the unit, one over and further off it: {tails:?}"
+        );
+    }
+
+    /// [`gemm_row_banded`] called by the driver of a pool of `threads`.
+    fn row_banded_on(
+        threads: usize,
+        a: &ndarray::Array2<f64>,
+        b: &ndarray::Array2<f64>,
+    ) -> ndarray::Array2<f64> {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let mut out = ndarray::Array2::<f64>::zeros((a.nrows(), b.ncols()));
+        ferric_core::exec::in_pool(&pool, || {
+            assert_eq!(Exec::kernel().fans_out(), threads > 1);
+            gemm_row_banded(&a.view(), &b.view(), &mut out.view_mut())
+        });
+        out
+    }
+
+    /// How many elements of `x` and `y` differ in any bit.
+    fn bits_that_differ(x: &ndarray::Array2<f64>, y: &ndarray::Array2<f64>) -> usize {
+        let pairs = x.iter().zip(y);
+        pairs.filter(|(p, q)| p.to_bits() != q.to_bits()).count()
     }
 
     /// End-to-end: the public `einsum_binary` entry point (which now routes
-    /// through `gemm_row_banded`) is bit-identical at 1 / 4 / 12 rayon threads
+    /// through `gemm_row_banded`) is bit-identical at 1 / 2 / 6 rayon threads
     /// on a contraction large enough to actually band.
     #[test]
     fn einsum_binary_is_thread_count_independent() {
@@ -2147,12 +2051,12 @@ mod tests {
             .unwrap()
         };
         let ambient = run();
-        for threads in [1usize, 4, 12] {
+        for threads in [1usize, 2, 6] {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
                 .build()
                 .unwrap();
-            let got = pool.install(run);
+            let got = ferric_core::exec::in_pool(&pool, run);
             let bad = got
                 .iter()
                 .zip(ambient.iter())

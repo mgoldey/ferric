@@ -899,6 +899,7 @@ fn run_gamma_rhf(cfg: &Config, plan: &PeriodicPlan, s: &Setup) -> Result<Outcome
     let (r, enn, v_m, t) = gamma_rhf_driver(plan, s).map_err(CliError::msg)?;
     print_header(cfg, plan, s);
     print_aux_counts(&t);
+    crate::report_lindep(&r);
     println!("  iterations = {}", r.iterations);
     println!("  converged  = {}", r.converged);
     println!("  e_nuc      = {:.10} Hartree/cell (Ewald)", enn);
@@ -1018,6 +1019,7 @@ fn run_gamma_rks(cfg: &Config, plan: &PeriodicPlan, s: &Setup) -> Result<Outcome
     let (r, enn, t) = gamma_rks_driver(plan, s).map_err(CliError::msg)?;
     print_header(cfg, plan, s);
     print_aux_counts(&t);
+    crate::report_lindep(&r.scf);
     println!(
         "  grid       = {} points ({}x{}, neighbour cutoff {:.4} Bohr), {:.8} electrons",
         r.n_grid_points, plan.n_radial, plan.n_angular, r.neighbour_cutoff, r.electrons_on_grid
@@ -1191,6 +1193,7 @@ fn run_gamma_open(cfg: &Config, plan: &PeriodicPlan, s: &Setup) -> Result<Outcom
     let (p, enn, t) = gamma_open_driver(plan, s).map_err(CliError::msg)?;
     print_header(cfg, plan, s);
     print_aux_counts(&t);
+    crate::report_lindep(&p.scf);
     println!(
         "  mult       = {} (nalpha={}, nbeta={} per cell)",
         cfg.molecule.multiplicity, p.nocc.0, p.nocc.1
@@ -1346,6 +1349,7 @@ fn run_gamma_corr(cfg: &Config, plan: &PeriodicPlan, s: &Setup) -> Result<Outcom
     let label = plan.route.label();
     print_header(cfg, plan, s);
     print_aux_counts(&t);
+    crate::report_lindep(&rhf);
     println!(
         "  denominators = {} (occupied shift {:.10})",
         den_name(den),
@@ -1438,18 +1442,14 @@ fn kjk_kind(s: &Setup) -> KJkKind {
 }
 
 fn print_lindep(l: &ferric_pbc::LindepReport) {
-    println!(
-        "  lindep     = threshold {:.1e}, kept {}..{} per k ({} total){}",
-        l.threshold,
-        l.min_kept,
-        l.max_kept,
-        l.total_kept,
-        if l.near_noise_floor {
-            ", NEAR the overlap noise floor"
-        } else {
-            ""
-        }
+    let mut kept = format!(
+        "kept {}..{} per k ({} total)",
+        l.min_kept, l.max_kept, l.total_kept
     );
+    if l.near_noise_floor {
+        kept.push_str(", NEAR the overlap noise floor");
+    }
+    println!("{}", ferric_scf::lindep::lindep_line(l.threshold, &kept));
 }
 
 /// k-point RHF: `(result, mesh Madelung constant)`.

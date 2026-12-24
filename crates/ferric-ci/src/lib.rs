@@ -82,6 +82,7 @@ pub mod hci;
 pub mod integrals;
 /// Strongly contracted NEVPT2 on a CAS-CI or CASSCF reference.
 pub mod nevpt2;
+mod panel_rows;
 /// Spin-summed 1- and 2-particle reduced density matrices.
 pub mod rdm;
 /// 3-RDM, contracted 4-RDM intermediates and hole RDMs (NEVPT2 inputs).
@@ -109,6 +110,7 @@ use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_scf::ScfResult;
+use ferric_tensors::store::VecHistory;
 
 /// Configuration for a CAS-CI calculation.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -139,8 +141,8 @@ pub struct CasCiConfig {
     /// `0.8 x` detected available RAM, then to a 2 GiB floor.
     ///
     /// This bounds the Davidson subspace, which is the production peak:
-    /// `2 * max_subspace * N_det * 8` bytes (two bases, `v_basis` and
-    /// `hv_basis`). N_det grows combinatorially with the active space, so the
+    /// `2 * max_subspace * N_det * 8` bytes (two bases, `V` and
+    /// `H V`). N_det grows combinatorially with the active space, so the
     /// peak crosses this box between CAS(12,14) (7.2 GB) and CAS(14,16)
     /// (105 GB). See `tests/mwe_casci_has_no_guard.rs`.
     pub memory_budget_bytes: Option<usize>,
@@ -274,7 +276,38 @@ pub fn run_cas_ci(
         n_active,
         config.memory_budget_bytes,
     )?;
+    ci_storage_notice(&config)?;
     run_cas_ci_on_integrals(ints, &config)
+}
+
+/// The CI vectors have no disk or recomputed form: a `[memory] storage` of
+/// `disk` or `recompute` is told what stays in memory (the bases, which a
+/// tight budget shortens, and the work vectors of [`solve_plan`]).
+pub(crate) fn ci_storage_notice(config: &CasCiConfig) -> Result<(), FerricError> {
+    let (n, (na, nb)) = (config.n_active, config.n_elec_active);
+    let na_str = strings::count_strings(n, na).unwrap_or(usize::MAX);
+    let nb_str = strings::count_strings(n, nb).unwrap_or(usize::MAX);
+    let ndet = na_str.saturating_mul(nb_str);
+    let plan = solve_plan(config, (na_str, nb_str));
+    ferric_tensors::store::memory_only_notice(
+        "the CI vectors of the Davidson solve (max_subspace sets their number)",
+        ndet.saturating_mul(2 * plan.max_sub + 9)
+            .saturating_mul(F64_BYTES),
+    )
+}
+
+/// The least [`run_cas_ci_on_integrals`] runs in: its plan at the smallest
+/// subspace a budget may shrink it to.
+pub(crate) fn ci_floor_bytes(config: &CasCiConfig) -> usize {
+    let (n, (na, nb)) = (config.n_active, config.n_elec_active);
+    let count = |k: usize| strings::count_strings(n, k).unwrap_or(usize::MAX);
+    let config = CasCiConfig {
+        max_subspace: config.max_subspace.min(MIN_DAVIDSON_SUBSPACE),
+        ..*config
+    };
+    solve_plan(&config, (count(na), count(nb)))
+        .plan
+        .peak_bytes()
 }
 
 /// Orbital-window checks shared by [`run_cas_ci`] and
@@ -469,9 +502,9 @@ impl SolvePlan {
     /// the blocks may use their bytes. Cannot refuse once `plan` committed.
     fn rdm_width(&self, ndet: usize, per_worker_elems: usize) -> Result<WorkerWidth, FerricError> {
         let one = per_worker_elems.saturating_mul(F64_BYTES);
-        let bases = ndet
+        let bases = basis_pair_elems(ndet)
             .saturating_mul(self.max_sub)
-            .saturating_mul(2 * F64_BYTES);
+            .saturating_mul(F64_BYTES);
         WorkerWidth::admit(
             "CAS-CI RDMs",
             self.plan
@@ -483,11 +516,17 @@ impl SolvePlan {
     }
 }
 
+/// Elements one more Davidson vector costs: one in V and one in H V, both
+/// [`VecHistory`]s, padded as those pad.
+fn basis_pair_elems(ndet: usize) -> usize {
+    VecHistory::capacity_elems(1, ndet).saturating_mul(2)
+}
+
 fn solve_plan(config: &CasCiConfig, (na_str, nb_str): (usize, usize)) -> SolvePlan {
     let n_active = config.n_active;
     let (n_alpha, n_beta) = config.n_elec_active;
     let ndet = na_str.saturating_mul(nb_str);
-    // Davidson holds TWO bases (v_basis + hv_basis), each up to max_subspace
+    // Davidson holds TWO bases (V and H V), each up to max_subspace
     // vectors of ndet doubles, plus five ndet work vectors (counted below).
     // ndet grows combinatorially with the active space, so at the default
     // max_subspace = 50 this crosses a 23 GB box between CAS(12,14) (7.2 GB)
@@ -516,12 +555,12 @@ fn solve_plan(config: &CasCiConfig, (na_str, nb_str): (usize, usize)) -> SolvePl
         Lifetime::Resident,
         1,
     );
-    // Live alongside the bases in `davidson_lowest`: diag, x, hx, t (the
-    // residual, then the correction) and best_vec. At a collapse x and hx
-    // move into the emptied bases. `guess` is moved into v_basis, so it is
-    // already counted there.
+    // Live alongside the bases in `davidson_lowest`: diag, the Ritz vector,
+    // its residual (then the correction), and either the projection of the
+    // correction on the basis or, at a collapse, the vector being moved; one
+    // spare.
     plan.reserve(
-        "Davidson diag/x/hx/t/best_vec work vectors",
+        "Davidson diagonal, Ritz vector, correction and projection",
         ndet.saturating_mul(5),
         Lifetime::Resident,
     );
@@ -585,12 +624,12 @@ fn solve_plan(config: &CasCiConfig, (na_str, nb_str): (usize, usize)) -> SolvePl
                 .saturating_sub(plan.peak_bytes()),
         ),
         room,
-        ndet.saturating_mul(2 * F64_BYTES),
+        basis_pair_elems(ndet).saturating_mul(F64_BYTES),
         "Davidson vectors",
     );
     plan.reserve(
-        &format!("Davidson v_basis + hv_basis ({max_sub} vectors each)"),
-        ndet.saturating_mul(max_sub).saturating_mul(2),
+        &format!("Davidson V and H V ({max_sub} vectors each)"),
+        basis_pair_elems(ndet).saturating_mul(max_sub),
         Lifetime::Resident,
     );
     SolvePlan {
@@ -732,7 +771,8 @@ mod tests {
         );
         assert_eq!(tight, ample);
         assert!(!tight.2);
-        let two_vectors_fewer = SET - 4 * 70 * 70 * F64_BYTES;
+        // Two vectors as the plan charges them, padding included.
+        let two_vectors_fewer = SET - 2 * basis_pair_elems(strings.0 * strings.1) * F64_BYTES;
         let less = at(two_vectors_fewer);
         assert_eq!((less.0, less.2), (tight.0 - 2, true));
     }

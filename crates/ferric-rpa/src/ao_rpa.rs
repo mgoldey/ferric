@@ -127,7 +127,7 @@ pub fn pi_via_imag_time(
         let coeff = 4.0 * w_l * (omega * t_l).cos();
         // pi += coeff · x_l · x_l.t()
         let xt = x_l.t();
-        ndarray::linalg::general_mat_mul(coeff, &x_l.view(), &xt, 1.0, &mut pi);
+        ferric_core::linalg::gemm(coeff, &x_l.view(), &xt, 1.0, &mut pi);
     }
 
     pi
@@ -709,7 +709,10 @@ pub fn ao_rpa_correlation_energy(
         Ok(wk * crate::energy::trace_log_sum(&evals))
     };
     let n_omega = quad_freqs.len().min(quad_weights.len());
-    let wave = width.wave_len("AO-RPA frequencies", n_omega);
+    const LOOP: &str = "AO-RPA frequencies";
+    let wave = width.wave_len(LOOP, n_omega);
+    // The plan above holds one worker's matrices.
+    let _others = width.charge_others(LOOP, width.live_workers(LOOP, n_omega));
     let mut contribs = Vec::with_capacity(n_omega);
     with_blas_threads(1, || {
         ordered_waves(n_omega, wave, one_omega, |_, e| contribs.push(e));

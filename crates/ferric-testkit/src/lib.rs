@@ -22,16 +22,24 @@
 //!
 //! * [`pool`]: the process-global memory-pool test slot (`CleanSlot`).
 //! * [`compare`]: max-abs norms and differences of `Array2<f64>`.
+//! * [`matrices`]: seeded symmetric matrices of a known spectrum.
 //! * [`mod@reference`]: typed accessors for the JSON reference files under
 //!   `testdata/reference`.
 //! * [`paths`]: the workspace root and `testdata` locations.
 //! * [`molecules`]: the standard molecules loaded from `testdata/molecules`.
+//! * [`lindep`]: exactly linearly dependent basis sets and the molecules they
+//!   are used on.
+//! * [`mpi_budget`]: the budgets the MPI ranks of a node plan with add up to
+//!   the node's.
 //! * [`tiers`]: a result is bitwise the same with its tensors in memory, on
 //!   scratch disk and recomputed, and the stores really moved.
 
 pub mod compare;
 pub mod heap;
+pub mod lindep;
+pub mod matrices;
 pub mod molecules;
+pub mod mpi_budget;
 pub mod paths;
 pub mod pool;
 pub mod reference;

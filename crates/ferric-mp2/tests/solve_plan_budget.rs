@@ -28,7 +28,7 @@ use ferric_mp2::ragged::{
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
-use ferric_tensors::store::{StoragePolicy, Tier};
+use ferric_tensors::store::{trace::record_io, StoragePolicy, Tier};
 
 /// Counts the live heap bytes allocated BY THE CURRENT THREAD. The plan is
 /// built on rayon, so [`build_counted`] builds it on a one-thread pool and reads
@@ -320,9 +320,10 @@ fn plan_over_owned_blocks_is_bitwise_on_those_blocks() {
     let mut shared = c.rg.clone();
     for (pb, &own) in shared.pairs.iter_mut().zip(&owned) {
         if !own {
-            for a in [&mut pb.fvv_aa, &mut pb.fvv_bb, &mut pb.j_blk, &mut pb.denom] {
-                *a = ndarray::Array2::zeros((0, 0));
-            }
+            pb.fvv_aa = std::sync::Arc::new(ndarray::Array2::zeros((0, 0)));
+            pb.fvv_bb = pb.fvv_aa.clone();
+            pb.j_blk = ndarray::Array2::zeros((0, 0));
+            pb.denom = Default::default();
         }
     }
     shared.share = Some(RaggedShare {
@@ -520,15 +521,26 @@ fn the_pcg_vectors_charge_covers_the_heap_and_disk_keeps_the_bits() {
     let (rg, f_oo) = (&c.rg, &c.f_oo);
     let vector = amplitude_vector_bytes(rg);
     let run = |tier| {
+        // Recorded on the thread that solves, which drops the files.
         peak_counted(|| {
-            solve_ragged_into(rg, 1e-10, 200, tier, |p, first, out, flops| {
-                matvec_indexed_from(rg, f_oo, p, first, out, flops)
+            record_io(|| {
+                solve_ragged_into(rg, 1e-10, 200, tier, |p, first, out, flops| {
+                    matvec_indexed_from(rg, f_oo, p, first, out, flops)
+                })
+                .unwrap()
             })
-            .unwrap()
         })
     };
-    let (held, high) = run(Tier::Memory);
-    let (moved, low) = run(Tier::Disk);
+    let ((held, none), high) = run(Tier::Memory);
+    assert!(none.is_empty(), "{none:?}");
+    let ((moved, files), low) = run(Tier::Disk);
+    // At most 17 panels (each two hold over an eighth of the vector), and
+    // per iteration four reads and three writes of each: hundreds of calls, not
+    // one per pair block.
+    let calls = files.iter().map(|f| f.calls.reads + f.calls.writes);
+    let (calls, most) = (calls.sum::<u64>(), 17 * (7 * moved.iterations as u64 + 3));
+    assert!(calls > 0 && calls <= most, "{calls} IO calls over {most}");
+    assert!(rg.pairs.len() > 2 * 17, "the test system has too few pairs");
     assert!(held.converged && held.iterations > 3);
     assert_eq!(held.iterations, moved.iterations);
     assert_eq!(held.relres.to_bits(), moved.relres.to_bits());

@@ -2,7 +2,7 @@
 //!
 //! ferric's only budget mechanism is the `ThreeIndexSource` disk-spill: a
 //! resident-bytes ceiling on the raw/dressed 3-index `(P|μν)` tensor and the
-//! MO transforms / RPA Lanczos panels built from it. Historically that ceiling
+//! MO transforms / RPA eigensolve panels built from it. Historically that ceiling
 //! was driven by TWO independent, mutually-unaware knobs — `FERRIC_OOC_BUDGET_GB`
 //! (SCF DF-JK, default 2 GiB) and `FERRIC_ERI3_BUDGET_GB` (RI-MP2 / RPA, default
 //! *unlimited*) — and the TOML `[memory]` section reached only the reference-SCF
@@ -247,6 +247,9 @@ pub enum BudgetSource {
     /// [`NOMINAL_BUDGET_BYTES`]: nothing set, and the figure sizes a numerical
     /// choice ([`resolve_numeric_budget`] only).
     Nominal,
+    /// The GPU's memory, not the host's: `[gpu] memory_gb`, else 80% of the
+    /// card's total (`gpu::pool::DevicePool::planned`).
+    Device,
 }
 
 impl BudgetSource {
@@ -260,6 +263,7 @@ impl BudgetSource {
             BudgetSource::AutoDetected => "auto (0.8 × available RAM)",
             BudgetSource::Fallback => "fallback (2 GiB)",
             BudgetSource::Nominal => "nominal (no budget set)",
+            BudgetSource::Device => "GPU ([gpu] memory_gb, else 80% of the card)",
         }
     }
 
@@ -274,6 +278,7 @@ impl BudgetSource {
             BudgetSource::AutoDetected,
             BudgetSource::Fallback,
             BudgetSource::Nominal,
+            BudgetSource::Device,
         ]
         .into_iter()
         .find(|s| s.label() == label)
@@ -355,19 +360,35 @@ pub fn resolve_budget(explicit: Option<usize>) -> BudgetResolution {
     let warn = |msg: &str| {
         warn_once(&FALLBACK_WARNED, msg, |m| eprintln!("{m}"));
     };
+    let sharers = node_sharers();
     if let Some(a) = AGREED_BUDGET.get() {
         // The agreed figures are already this rank's share.
-        return resolve_tiers(explicit, a.env, || a.detected(), warn);
+        let r = resolve_tiers(explicit, a.env, || a.detected(), warn);
+        warn_over_node(r, sharers);
+        return r;
     }
     let r = resolve_budget_with(explicit, || kept_reading().available(), warn);
-    let sharers = node_sharers();
-    if sharers > 1 {
-        if let Some(msg) = node_oversubscription_warning(r, sharers, sys::total_ram_bytes()) {
-            static OVERSUBSCRIBED_WARNED: AtomicBool = AtomicBool::new(false);
-            warn_once(&OVERSUBSCRIBED_WARNED, &msg, |m| eprintln!("{m}"));
-        }
-    }
+    warn_over_node(r, sharers);
     share_among_ranks(r, sharers)
+}
+
+/// Set once [`node_oversubscription_warning`] has been printed in this process.
+static OVERSUBSCRIBED_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// Print [`node_oversubscription_warning`] for `r`, once per process.
+fn warn_over_node(r: BudgetResolution, sharers: usize) {
+    if sharers <= 1 {
+        return;
+    }
+    if let Some(msg) = node_oversubscription_warning(r, sharers, sys::total_ram_bytes()) {
+        warn_once(&OVERSUBSCRIBED_WARNED, &msg, |m| eprintln!("{m}"));
+    }
+}
+
+/// Whether this process has printed [`node_oversubscription_warning`].
+#[doc(hidden)]
+pub fn warned_over_node() -> bool {
+    OVERSUBSCRIBED_WARNED.load(Ordering::Relaxed)
 }
 
 /// `explicit`, or the budget the run in progress was opened with
@@ -431,7 +452,8 @@ pub fn node_oversubscription_warning(
     })
 }
 
-const GIB_F: f64 = 1024.0 * 1024.0 * 1024.0;
+/// Bytes of one GiB.
+pub const GIB_F: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// The figures an unset budget resolves from, agreed by every rank of a
 /// multi-rank world ([`agree_unset_budget`]): each the minimum over the ranks
@@ -1334,8 +1356,8 @@ fn detect_cgroup_limit_bytes() -> Option<usize> {
 /// up to `root` (the `memory` controller's mount, a synthetic tree in tests),
 /// the minimum over the levels that set a `memory.limit_in_bytes` of
 /// [`cgroup_level_room`], with `memory.usage_in_bytes` as the charge and
-/// `memory.stat`'s `total_inactive_file` (else `inactive_file`) as its
-/// reclaimable page cache. A level that is not there is skipped.
+/// what its `memory.stat` holds for nobody ([`cgroup_reclaimable_bytes`]) taken
+/// off. A level that is not there is skipped.
 ///
 /// # Why not just `memory.limit_in_bytes`
 ///
@@ -1346,8 +1368,8 @@ fn detect_cgroup_limit_bytes() -> Option<usize> {
 /// resolved its auto budget to 0.8 x 14.34 = 11.47 GB while the cgroup's other
 /// processes held several GB of it, and the box's OOM kills were the cgroup's
 /// (`CONSTRAINT_MEMCG`), not the machine's. Page cache (a spilled 3-index
-/// tensor's included) is charged to the same cgroup, so only its inactive part
-/// counts as room, as on v2.
+/// tensor's included) is charged to the same cgroup, so what the kernel can take
+/// back of it counts as room, as on v2.
 #[doc(hidden)]
 pub fn cgroup_v1_room_at(root: &std::path::Path, rel: &str, own_rss: usize) -> Option<usize> {
     let read = |dir: &std::path::Path, f: &str| std::fs::read_to_string(dir.join(f)).ok();
@@ -1360,13 +1382,8 @@ pub fn cgroup_v1_room_at(root: &std::path::Path, rel: &str, own_rss: usize) -> O
             let usage = read(&dir, "memory.usage_in_bytes")
                 .and_then(|s| s.trim().parse::<u64>().ok())
                 .map(clamp_u64_to_usize);
-            let inactive_file = read(&dir, "memory.stat")
-                .and_then(|s| {
-                    parse_cgroup_stat_field(&s, "total_inactive_file")
-                        .or_else(|| parse_cgroup_stat_field(&s, "inactive_file"))
-                })
-                .unwrap_or(0);
-            if let Some(room) = cgroup_level_room(limit, None, usage, inactive_file, own_rss) {
+            let reclaimable = read(&dir, "memory.stat").map_or(0, |s| cgroup_reclaimable_bytes(&s));
+            if let Some(room) = cgroup_level_room(limit, None, usage, reclaimable, own_rss) {
                 best = Some(best.map_or(room, |b: usize| b.min(room)));
             }
         }
@@ -1428,14 +1445,12 @@ pub fn cgroup_v2_room_at(root: &std::path::Path, rel: &str, own_rss: usize) -> O
         let max = read(&dir, "memory.max").and_then(|s| parse_cgroup_v2_max(&s));
         let high = read(&dir, "memory.high").and_then(|s| parse_cgroup_v2_max(&s));
         let current = read(&dir, "memory.current").and_then(|s| s.trim().parse::<u64>().ok());
-        let inactive_file = read(&dir, "memory.stat")
-            .and_then(|s| parse_cgroup_stat_field(&s, "inactive_file"))
-            .unwrap_or(0);
+        let reclaimable = read(&dir, "memory.stat").map_or(0, |s| cgroup_reclaimable_bytes(&s));
         if let Some(room) = cgroup_level_room(
             max,
             high,
             current.map(clamp_u64_to_usize),
-            inactive_file,
+            reclaimable,
             own_rss,
         ) {
             best = Some(best.map_or(room, |b: usize| b.min(room)));
@@ -1453,9 +1468,10 @@ pub fn cgroup_v2_room_at(root: &std::path::Path, rel: &str, own_rss: usize) -> O
 
 /// One cgroup level's room for this process: its limit, the smaller of
 /// `memory.max` and `memory.high`, less what the level holds for OTHERS
-/// (`memory.current` less the reclaimable `inactive_file` page cache less
-/// this process's `own_rss`), at most the limit. `None` when the level sets
-/// no limit. Without a `memory.current` reading, the limit itself.
+/// (`memory.current` less the `reclaimable` part of it,
+/// `cgroup_reclaimable_bytes`, less this process's `own_rss`), at most the
+/// limit. `None` when the level sets no limit. Without a `memory.current`
+/// reading, the limit itself.
 ///
 /// The figure is this process's total, its own RSS included, so it does not
 /// fall as the process allocates, as a cgroup limit did not; a gate takes the
@@ -1465,7 +1481,7 @@ pub fn cgroup_level_room(
     max: Option<usize>,
     high: Option<usize>,
     current: Option<usize>,
-    inactive_file: usize,
+    reclaimable: usize,
     own_rss: usize,
 ) -> Option<usize> {
     let limit = match (max, high) {
@@ -1475,13 +1491,42 @@ pub fn cgroup_level_room(
     let Some(current) = current else {
         return Some(limit);
     };
-    let others = current
-        .saturating_sub(inactive_file)
-        .saturating_sub(own_rss);
+    let others = current.saturating_sub(reclaimable).saturating_sub(own_rss);
     Some(limit.saturating_sub(others))
 }
 
-/// A `<field> <bytes>` line of a cgroup-v2 `memory.stat`.
+/// What a cgroup's charge holds that the kernel gives to a process that asks,
+/// from its `memory.stat`: all of `inactive_file`, half of the active page cache
+/// that no process has mapped, and half of the reclaimable slab.
+///
+/// `memory.current` counts the cache of every file read in the cgroup. A file
+/// read twice moves to `active_file`, so a warm cache used to count as memory in
+/// use, and an automatic budget fell to a fraction of what was free. The halves
+/// are the caution of the kernel's own `MemAvailable`, which keeps back up to
+/// half of the page cache and of the reclaimable slab: some of it is in use, and
+/// a system without any cache reads its programs from disk again. Mapped file
+/// pages (`file_mapped`) are running programs and libraries, so none of them
+/// counts. Anonymous memory never does.
+///
+/// cgroup v1 prefixes the figures of a whole hierarchy with `total_`, calls the
+/// mapped pages `mapped_file` and reports no slab. Without the mapped figure the
+/// active cache counts as in use; any other missing or unreadable field is 0.
+fn cgroup_reclaimable_bytes(stat: &str) -> usize {
+    let field = |name: &str| {
+        parse_cgroup_stat_field(stat, &format!("total_{name}"))
+            .or_else(|| parse_cgroup_stat_field(stat, name))
+    };
+    let active = field("active_file").unwrap_or(0);
+    let mapped = field("file_mapped").or_else(|| field("mapped_file"));
+    let unmapped = active.saturating_sub(mapped.unwrap_or(active));
+    let slab = field("slab_reclaimable").unwrap_or(0);
+    field("inactive_file")
+        .unwrap_or(0)
+        .saturating_add(unmapped / 2)
+        .saturating_add(slab / 2)
+}
+
+/// A `<field> <bytes>` line of a cgroup's `memory.stat`.
 fn parse_cgroup_stat_field(contents: &str, field: &str) -> Option<usize> {
     contents.lines().find_map(|l| {
         let (k, v) = l.split_once(' ')?;
@@ -2253,6 +2298,65 @@ mod tests {
             cgroup_level_room(None, Some(4 * G), Some(9 * G), 0, G),
             Some(0)
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// REGRESSION (2026-12-23): active page cache and reclaimable slab counted as
+    /// memory others hold, so a warm cache shrank the auto budget of a run in a
+    /// limited cgroup. The first level is a reading of a desktop's `app.slice`.
+    #[test]
+    fn a_warm_page_cache_is_room_and_anonymous_memory_is_not() {
+        let root = std::env::temp_dir().join(format!("ferric-cgroup-pc-{}", std::process::id()));
+        let level = |rel: &str, (max, high, current): (&str, &str, usize), stat: &str| {
+            let d = root.join(rel);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("memory.max"), max).unwrap();
+            std::fs::write(d.join("memory.high"), high).unwrap();
+            std::fs::write(d.join("memory.current"), current.to_string()).unwrap();
+            std::fs::write(d.join("memory.stat"), stat).unwrap();
+        };
+        let room = |rel: &str| cgroup_v2_room_at(&root, rel, 0).unwrap();
+        let (max, high, current) = ("20401094656\n", "17179869184\n", 15_217_602_560);
+        let warm = "anon 4820000000\nfile 7830000000\nfile_mapped 880000000\n\
+                    inactive_file 3720000000\nactive_file 4090000000\n\
+                    slab_reclaimable 2340000000\n";
+        level("app", (max, high, current), warm);
+        let inactive_only = 17_179_869_184 - current + 3_720_000_000;
+        let (cache, slab) = ((4_090_000_000 - 880_000_000) / 2, 2_340_000_000 / 2);
+        assert_eq!(room("/app"), inactive_only + cache + slab);
+
+        // The same charge, held as anonymous memory: no room beyond the limit.
+        let held = "anon 15217602560\nfile 0\nfile_mapped 0\ninactive_file 0\n\
+                    active_file 0\nslab_reclaimable 0\n";
+        level("held", (max, high, current), held);
+        assert_eq!(room("/held"), 17_179_869_184 - current);
+
+        // Missing, unreadable or odd fields: what inactive_file alone gives.
+        for (i, stat) in [
+            "inactive_file 3720000000\n",
+            "inactive_file 3720000000\nactive_file 4090000000\n",
+            "inactive_file 3720000000\nactive_file many\nslab_reclaimable -1\n",
+            "inactive_file 3720000000\nactive_file 5\nfile_mapped 880000000\n",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let rel = format!("odd{i}");
+            level(&rel, (max, high, current), stat);
+            assert_eq!(room(&format!("/{rel}")), inactive_only, "{stat}");
+        }
+
+        // Each level counts its own cache, and the tightest one wins: a warm
+        // parent does not lend its cache to a child that holds memory.
+        level(
+            "app/child",
+            ("9000000000", "max", 6_000_000_000),
+            "anon 6000000000\n",
+        );
+        assert_eq!(room("/app/child"), 3_000_000_000);
+        let child = "inactive_file 0\nactive_file 5000000000\nfile_mapped 0\n";
+        level("held/child", ("9000000000", "max", 6_000_000_000), child);
+        assert_eq!(room("/held/child"), 17_179_869_184 - current);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

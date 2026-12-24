@@ -79,7 +79,10 @@ use crate::gpu::provenance::PrecisionRecord;
 
 pub mod anchors;
 pub mod blocks;
-pub use anchors::{energy_anchor, EnergyAnchor, RunEnvelope, ENERGY_ANCHORS};
+pub use anchors::{
+    energy_anchor, with_anchor_envelope, with_anchor_in_scope, EnergyAnchor, RunEnvelope,
+    ENERGY_ANCHORS,
+};
 pub use blocks::{BasisRecord, BlockRecord, BlockUse, ElementSource, BLOCKS_CAPABILITY_PREFIX};
 
 /// Where [`METHOD_KIND_GRADES`] is copied from.
@@ -539,6 +542,9 @@ impl Certificate {
             }
             if c.changed.is_some() {
                 self.push_warning(format!("{}: {detail}", c.site));
+            } else if c.fitted.is_some() {
+                let effect = crate::memory::choices::MORE_MEMORY;
+                self.push_warning(format!("{}: {detail}. {effect}", c.site));
             }
             self = self.with_route(c.site, detail);
         }

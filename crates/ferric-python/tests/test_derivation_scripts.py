@@ -130,6 +130,37 @@ CASES = [
         ],
     ),
     (
+        "rs_mp2_rpa_matched_local_sympy.py",
+        10,
+        [
+            (
+                "return -2.0 * np.dot(self.galerkin(j, keep), j)",
+                "return -1.0 * np.dot(self.galerkin(j, keep), j)",
+                "FAIL [complete-set]",
+            ),
+            (
+                "return 2.0 * d_s @ self.a @ (d_c + d_l) - swap(d_c) @ self.a @ d_c",
+                "return 2.0 * d_s @ self.a @ d_s - swap(d_c) @ self.a @ d_c",
+                "FAIL [matched-error]",
+            ),
+            (
+                "return keep  # swap-closed",
+                "return one_sided(keep)",
+                "FAIL [second-order]",
+            ),
+            (
+                "return (mp.erfc(om * (r - r0)) + mp.erfc(om * (r + r0))) / 2  # SWITCH",
+                "return mp.erfc(om * (r + r0))",
+                "FAIL [far-pair]",
+            ),
+            (
+                "schur = aee - aek @ np.linalg.solve(m.a[np.ix_(k, k)], aek.T)",
+                "schur = aee",
+                "FAIL [element-jump]",
+            ),
+        ],
+    ),
+    (
         "rpa_terf_signed_fit_sympy.py",
         15,
         [
@@ -2885,8 +2916,9 @@ CASES = [
     ),
     (
         "rpax_plasmon_sympy.py",
-        15,
+        30,
         [
+            ("PAIR_WEIGHT = 1.0", "PAIR_WEIGHT = 2.0", "FAIL [z-two-vectors-limit]"),
             ("MB_HALF = 0.5", "MB_HALF = 1.0", "FAIL [e2-identity]"),
             (
                 "TRIPLET_MULT = 3.0",
@@ -2902,6 +2934,18 @@ CASES = [
                 "triplet = (-jp, -xp)",
                 "triplet = (jp, -xp)",
                 "FAIL [spectrum-vs-spin-orbital]",
+            ),
+            (
+                "OPPOSITE_SPIN_EXCHANGE = 0.0",
+                "OPPOSITE_SPIN_EXCHANGE = 1.0",
+                "FAIL [u-plasmon-vs-definition]",
+            ),
+            ("U_WEIGHT = 0.5", "U_WEIGHT = 0.25", "FAIL [u-e2-identity]"),
+            ("U_WEIGHT = 0.5", "U_WEIGHT = 1.0", "FAIL [u-closed-shell-limit]"),
+            (
+                "[-ijab(0, 1, 0, 1), np",
+                "[ijab(0, 1, 0, 1), np",
+                "FAIL [u-spectrum-vs-spin-orbital]",
             ),
         ],
     ),

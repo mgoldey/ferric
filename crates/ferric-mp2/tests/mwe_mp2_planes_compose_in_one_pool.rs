@@ -98,9 +98,18 @@ fn fixture() -> Fixture {
 const HELD: &str = "a plane the caller holds";
 
 impl Fixture {
-    /// A pool that holds the intermediates' `B` blocks and half a `b_ov` more.
+    /// A pool that holds the intermediates' `B` blocks with what stands beside
+    /// them (`V^-1/2`, the densities and the widest MO chunk of the AO stream)
+    /// and half a `b_ov` more.
     fn tight_capacity(&self) -> usize {
-        self.b_flat_bytes() + self.b_oo_vv_bytes() + self.b_flat_bytes() / 2
+        let metric = self.naux * self.naux * 8;
+        let densities = (self.nocc * self.nocc + self.nvir * self.nvir) * 8;
+        self.b_flat_bytes()
+            + self.b_oo_vv_bytes()
+            + densities
+            + metric
+            + self.naux * self.nvir * self.nvir * 8
+            + self.b_flat_bytes() / 2
     }
     fn ao_bytes(&self) -> usize {
         self.naux * self.nao * self.nao * 8

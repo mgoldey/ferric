@@ -249,9 +249,9 @@ where
 /// Not for evGW: there W, and with it `m_proj`, is rebuilt every iteration.
 ///
 /// The cache is `n_states × n_act × n_quad` doubles, charged SOFT: when the pool
-/// cannot hold it, [`ScreenedCache::build`] returns `None` and the caller
-/// rebuilds the elements every iteration as before (the same values, the
-/// previous cost).
+/// cannot hold it and one state of the batch that builds it,
+/// [`ScreenedCache::build`] returns `None` and the caller rebuilds the elements
+/// state by state in the sweep, whose scratch is charged there.
 pub(crate) struct ScreenedCache {
     w_nk: Vec<Array2<f64>>,
     _charge: ferric_core::memory::pool::Reservation,
@@ -280,8 +280,12 @@ impl ScreenedCache {
                 None => return Ok(None),
             },
         };
+        let shape = (m_proj.shape()[0], n_act, n_quad);
+        let Some((batch, _batch_charge)) = admit_screened_batch(shape, rows.len()) else {
+            return Ok(None);
+        };
         let timer = crate::timing::SweepTimer::start(label);
-        let w_nk = screened_rows_timed(rows, m_proj, inv_diel_freq);
+        let w_nk = screened_rows_timed(batch, rows, m_proj, inv_diel_freq);
         timer.end();
         Ok(Some(Self {
             w_nk,
@@ -504,31 +508,69 @@ fn sigma_c_from_screened(
 
 /// Screened matrix elements `W_{mn}(iω_k) = Mᵀ_{mn} · W̃_d(iω_k) · M_{mn}` for
 /// every active `n` and every matrix in `w_tilde`: [`screened_elements_rows`]
-/// of the one state `m_idx`. Returns `(n_act, w_tilde.len())`.
+/// of the one state `m_idx`, charged by the caller
+/// ([`crate::budget::qp_worker_scratch_bytes`]). Returns `(n_act, w_tilde.len())`.
 pub(crate) fn screened_elements(
     m_idx: usize,
     m_proj: &ndarray::Array3<f64>,
     w_tilde: &[Array2<f64>],
 ) -> Array2<f64> {
-    screened_elements_rows(&[m_idx], m_proj, w_tilde)
+    screened_rows_by(1, &[m_idx], m_proj, w_tilde)
         .pop()
         .expect("one state in, one out")
 }
 
-/// States per batch of [`screened_elements_rows`]: the most whose gathered
-/// `V` and product `W̃_k·V` (`2·m_modes·n_act` doubles each) fit a quarter
-/// of the memory budget, from the shape and the budget alone. The width only
-/// splits GEMM columns, never the length of a sum.
-pub(crate) fn screened_batch_states(m_modes: usize, n_act: usize, n_states: usize) -> usize {
-    let budget = ferric_core::memory::resolve_budget_bytes(None);
-    ferric_core::memory::plan::WidthRule::up_to(n_states.max(1)).width_within(
-        budget / 4,
-        2usize
-            .saturating_mul(m_modes)
-            .saturating_mul(n_act)
-            .saturating_mul(8)
-            .max(1),
-    )
+/// States per batch of [`screened_elements_rows`]: as many as give 16 column
+/// blocks of the GEMM (at least one state). A function of the shape alone, so the
+/// GEMMs are the same at any memory budget; the batch holds
+/// `2·m_modes·max(2048, n_act)` doubles, up to a factor of two.
+fn screened_batch_grid(n_act: usize, n_states: usize) -> ferric_tensors::grid::Grid {
+    use ferric_core::linalg::PAR_GEMM_COL_BLOCK;
+    ferric_tensors::grid::Grid::of_items(n_states, n_act, 16 * PAR_GEMM_COL_BLOCK)
+}
+
+/// The states per batch of [`screened_elements_rows`] and the pool charge of
+/// one batch ([`crate::budget::screened_batch_bytes`]): the shape's
+/// ([`screened_batch_grid`]), halved as a last resort until the batch fits what
+/// the pool has free, or without a pool a quarter of the set or nominal budget.
+/// A halved batch moves rounding and is recorded. `None` when the pool does not
+/// hold one state.
+fn admit_screened_batch(
+    (m_modes, n_act, n_quad): (usize, usize, usize),
+    n_states: usize,
+) -> Option<(usize, ferric_core::memory::pool::Reservation)> {
+    use ferric_core::memory::{choices, pool, resolve_numeric_budget, BudgetSource};
+    const PLANE: &str = "GW screened-element batch";
+    const SITE: &str = "gw-screened-batch";
+    let budget = resolve_numeric_budget(None);
+    let has_pool = pool::global().is_some();
+    let normal = screened_batch_grid(n_act, n_states);
+    let mut grid = normal;
+    let charge = loop {
+        let bytes = crate::budget::screened_batch_bytes(m_modes, grid.widest(), n_act, n_quad);
+        if has_pool || bytes <= budget.bytes / 4 {
+            if let Some(charge) = pool::try_reserve_global(PLANE, bytes) {
+                break charge;
+            }
+        }
+        match grid.halved() {
+            Some(narrower) => grid = narrower,
+            None if has_pool => return None,
+            None => break pool::Reservation::inert(PLANE),
+        }
+    };
+    let chosen = format!("{} states per product", grid.widest());
+    if grid.widest() == normal.widest() {
+        choices::record(SITE, chosen, budget);
+    } else {
+        let why = format!("{} do not fit", normal.widest());
+        if has_pool && budget.source == BudgetSource::Nominal {
+            choices::record_changed(SITE, chosen, budget, why);
+        } else {
+            choices::record_narrowed(SITE, chosen, budget, why);
+        }
+    }
+    Some((grid.widest().max(1), charge))
 }
 
 /// `screened_elements` for the `m_proj` rows `rows` at once, one
@@ -540,26 +582,48 @@ pub(crate) fn screened_batch_states(m_modes: usize, n_act: usize, n_states: usiz
 /// [`ferric_core::linalg::par_gemm_into`]), then
 /// `W_{(r,n),k} = Σ_α V[α,(r,n)]·WV_k[α,(r,n)]` column by column, α in
 /// order. So the parallelism is the GEMM's columns, not the number of
-/// states; the rows are taken in batches of `screened_batch_states`.
+/// states; the rows are taken in batches of `screened_batch_grid` states.
 ///
 /// Exactness: the batch stacks columns (N) only; the sums over `α` and `β`
 /// are the same length either way, so a batched element and a single-state
 /// one are both within the a-priori `γ_{2m}` rounding bound of the exact
 /// sum (`screened_rows_match_a_compensated_reference`); the last bit can
 /// differ between them, as the BLAS kernel may change with N. The batch is
-/// fixed by the shape and the budget, and the GEMM's fixed column blocks
-/// make it independent of the thread count.
+/// fixed by the shape unless memory does not hold it
+/// (`admit_screened_batch`), and the GEMM's fixed column blocks make it
+/// independent of the thread count.
 ///
-/// Cost: `2·n_quad·m_modes²·n_rows·n_act` FLOPs (unchanged), memory
-/// `2·m_modes·batch·n_act` doubles plus the result.
+/// Cost: `2·n_quad·m_modes²·n_rows·n_act` FLOPs, memory one batch
+/// ([`crate::budget::screened_batch_bytes`], charged to the process pool)
+/// plus the result.
+///
+/// # Errors
+/// [`FerricError::MemoryExhausted`] when the pool does not hold one state.
 pub fn screened_elements_rows(
+    rows: &[usize],
+    m_proj: &ndarray::Array3<f64>,
+    w_tilde: &[Array2<f64>],
+) -> Result<Vec<Array2<f64>>, FerricError> {
+    let (m_modes, n_act) = (m_proj.shape()[0], m_proj.shape()[2]);
+    let shape = (m_modes, n_act, w_tilde.len());
+    let (batch, _charge) = admit_screened_batch(shape, rows.len()).ok_or_else(|| {
+        let one = crate::budget::screened_batch_bytes(m_modes, 1, n_act, w_tilde.len());
+        FerricError::MemoryExhausted(format!(
+            "GW screened elements: one state needs {one} bytes, more than the memory pool has free"
+        ))
+    })?;
+    Ok(screened_rows_by(batch, rows, m_proj, w_tilde))
+}
+
+/// [`screened_elements_rows`] in batches of `batch` states, uncharged.
+fn screened_rows_by(
+    batch: usize,
     rows: &[usize],
     m_proj: &ndarray::Array3<f64>,
     w_tilde: &[Array2<f64>],
 ) -> Vec<Array2<f64>> {
     let (m_modes, n_act) = (m_proj.shape()[0], m_proj.shape()[2]);
     let n_quad = w_tilde.len();
-    let batch = screened_batch_states(m_modes, n_act, rows.len());
     let mut out = Vec::with_capacity(rows.len());
     for chunk in rows.chunks(batch.max(1)) {
         let ncols = chunk.len() * n_act;
@@ -570,9 +634,16 @@ pub fn screened_elements_rows(
         }
         let mut w = Array2::<f64>::zeros((ncols, n_quad));
         let mut wv = Array2::<f64>::zeros((m_modes, ncols));
+        let mut col = Array1::<f64>::zeros(ncols);
         for (k, wt) in w_tilde.iter().enumerate() {
             ferric_core::linalg::par_gemm_into(1.0, &wt.view(), &v.view(), 0.0, wv.view_mut());
-            let col = (&v * &wv).sum_axis(ndarray::Axis(0));
+            col.fill(0.0);
+            for (v, wv) in v.rows().into_iter().zip(wv.rows()) {
+                ndarray::Zip::from(&mut col)
+                    .and(v)
+                    .and(wv)
+                    .for_each(|c, &a, &b| *c += a * b);
+            }
             w.column_mut(k).assign(&col);
         }
         for s in 0..chunk.len() {
@@ -859,15 +930,16 @@ pub(crate) fn sigma_c_at_nodes(
     )
 }
 
-/// [`screened_elements_rows`] under the QP sweep's `screened_elements` counter.
-pub(crate) fn screened_rows_timed(
+/// [`screened_rows_by`] under the QP sweep's `screened_elements` counter.
+fn screened_rows_timed(
+    batch: usize,
     rows: &[usize],
     m_proj: &ndarray::Array3<f64>,
     inv_diel_freq: &[Array2<f64>],
 ) -> Vec<Array2<f64>> {
     use crate::timing::{part_end, part_start, SweepPart};
     let t = part_start();
-    let w = screened_elements_rows(rows, m_proj, inv_diel_freq);
+    let w = screened_rows_by(batch, rows, m_proj, inv_diel_freq);
     part_end(SweepPart::Screened, t);
     w
 }
@@ -975,18 +1047,11 @@ fn name_qp_state(e: FerricError, mo_abs: usize, eps_mf: f64) -> FerricError {
 
 /// Say so when a state's Σc is exactly zero at every sampled node: it has no
 /// screened coupling at all, so its quasiparticle energy is the mean-field one
-/// by construction. The SCF pads the functions it drops for linear dependence
-/// back as zero columns at the sentinel energy 1e6 Ha; those are the usual
-/// case, and the line says so.
+/// by construction.
 fn note_zero_sigma_c(mo_abs: usize, eps_mf: f64, (sc_final, z_renorm): (f64, f64)) {
     if sc_final == 0.0 && z_renorm == 1.0 {
-        let why = if eps_mf >= 1.0e5 {
-            " (a placeholder for a basis function removed as linearly dependent)"
-        } else {
-            ""
-        };
         eprintln!(
-            "ferric-gw: MO {mo_abs} (eps_mf = {eps_mf:.6} Ha){why} has an identically zero \
+            "ferric-gw: MO {mo_abs} (eps_mf = {eps_mf:.6} Ha) has an identically zero \
              correlation self-energy; its quasiparticle energy is the mean-field one"
         );
     }
@@ -2014,7 +2079,7 @@ mod tests {
                 .num_threads(threads)
                 .build()
                 .unwrap()
-                .install(|| screened_elements_rows(&rows, &m_proj, &w_tilde))
+                .install(|| screened_elements_rows(&rows, &m_proj, &w_tilde).unwrap())
         };
         let batched = at(4);
         let bits = |v: &[Array2<f64>]| {

@@ -105,7 +105,7 @@ pub struct ScfResult {
     /// reference was skipped as un-analysable (ROHF/ROKS, range-separated,
     /// meta-GGA — each printed with its reason); or the eigensolve itself
     /// errored (also printed). A verdict of "stable" is only ever
-    /// `Some(r)` with `r.converged && r.is_stable && !r.is_marginal()`, and
+    /// `Some(r)` with `r.verdict() == StabilityVerdict::Stable`, and
     /// even then it means "stable against the rotations
     /// `r.kind` covers" — see [`crate::stability`].
     ///
@@ -310,14 +310,19 @@ pub fn stationarity_tol(energy_conv: f64, density_conv: f64, nbasis: usize, span
     energy_conv + span * (nbasis as f64 * density_conv).powi(2)
 }
 
-/// Eigenvalue range `max - min` of a Fock spectrum (any order).
-pub(crate) fn eps_span(eps: &[f64]) -> f64 {
+/// Eigenvalue range `max - min` of a Fock spectrum (any order). The energy
+/// given to padded orbitals of a linearly dependent basis
+/// ([`PADDED_ORBITAL_ENERGY`](ferric_core::orbitals::PADDED_ORBITAL_ENERGY))
+/// is not an eigenvalue and is left out: with it the range would be 1e6 Ha and
+/// [`stationarity_tol`] about 1e5 times too loose.
+pub fn eps_span(eps: &[f64]) -> f64 {
     let (lo, hi) = eps
         .iter()
+        .filter(|&&e| e != ferric_core::orbitals::PADDED_ORBITAL_ENERGY)
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &e| {
             (l.min(e), h.max(e))
         });
-    if eps.is_empty() {
+    if hi < lo {
         0.0
     } else {
         hi - lo
@@ -587,6 +592,60 @@ impl ScfResult {
             });
         }
         Ok(self)
+    }
+
+    /// `self` without the padded orbitals: MO matrices and orbital energies
+    /// hold only the MOs the SCF retained, so `mos_*().ncols()` and
+    /// `eps_*().len()` are orbital counts. Borrowed (nothing copied) when no
+    /// function was dropped. Every correlated method starts here, because the
+    /// padding ([`ferric_core::orbitals::retained_mo_count`]) is not a set of
+    /// orbitals: `F_mo = CᵀFC` gives it the energy 0, `eps` gives it 1e6, and
+    /// both are wrong in a denominator or an energy range.
+    pub fn retained(&self) -> Result<std::borrow::Cow<'_, Self>, ferric_core::FerricError> {
+        use ferric_core::orbitals::{retained_mo_count, retained_mos};
+        use std::borrow::Cow;
+        let kept_a = retained_mo_count(&self.mos_alpha)?;
+        let kept_b = self.mos_beta.as_ref().map(retained_mo_count).transpose()?;
+        let full = |c: Option<&Array2<f64>>| c.map(Array2::ncols);
+        if kept_a == self.mos_alpha.ncols() && kept_b == full(self.mos_beta.as_ref()) {
+            return Ok(Cow::Borrowed(self));
+        }
+        let mut out = self.clone();
+        out.mos_alpha = retained_mos(&self.mos_alpha)?.into_owned();
+        out.eps_alpha.truncate(kept_a);
+        if let (Some(c), Some(kept)) = (&self.mos_beta, kept_b) {
+            out.mos_beta = Some(retained_mos(c)?.into_owned());
+            if let Some(eps) = out.eps_beta.as_mut() {
+                eps.truncate(kept);
+            }
+        }
+        Ok(Cow::Owned(out))
+    }
+
+    /// The orbital spaces of this reference of `mol` with `frozen_core`
+    /// uncorrelated orbitals per spin: one for a closed shell, two otherwise.
+    /// The virtuals are the retained ones, whether or not `self` still carries
+    /// the padding ([`Self::retained`]).
+    ///
+    /// The counts hold for any reference whose first orbitals are the occupied
+    /// ones; [`crate::semicanonical::unrestricted_reference`] gives the
+    /// orbitals and energies of each spin of a ROHF reference (a raw one has a
+    /// single MO set, read for both spins here).
+    pub fn orbital_spaces(
+        &self,
+        mol: &ferric_core::mol::Molecule,
+        frozen_core: usize,
+    ) -> Result<ferric_core::orbitals::OrbitalSpaces, ferric_core::FerricError> {
+        use ferric_core::orbitals::{retained_mo_count, OrbitalSpaces};
+        let kept_a = retained_mo_count(&self.mos_alpha)?;
+        if matches!(self.spin, Spin::Restricted) {
+            return OrbitalSpaces::restricted(mol, kept_a, frozen_core);
+        }
+        let kept_b = match &self.mos_beta {
+            Some(c) => retained_mo_count(c)?,
+            None => kept_a,
+        };
+        OrbitalSpaces::unrestricted(mol, [kept_a, kept_b], frozen_core)
     }
 
     /// Storage precision of the RI-K dressed tensor(s) this SCF's exchange was

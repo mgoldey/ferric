@@ -73,7 +73,7 @@ survives unchanged.
 |---|---|---|---|---|
 | 1 | $V$, then $M = L^{-1}$ | $N_{\mathrm{aux}}^3$ | memory, $N_{\mathrm{aux}}^2$ | `ferric-integrals/src/threeindex.rs::coulomb_metric_2c`, `ferric-mp2/src/rimp2.rs::metric_inverse_sqrt` |
 | 2a | raw $(P\vert\mu\nu)$ | integrals | memory, packed memory or disk (section @sec:memory-budget) | `ferric-integrals/src/three_index_source.rs::ThreeIndexSource` |
-| 2b, 3 | $(P\vert ia)$ and $B$, one pass | $N^2 n_o N_{\mathrm{aux}} + N n_o n_v N_{\mathrm{aux}} + n_o n_v N_{\mathrm{aux}}^2$ | $B$ in memory, $N_{\mathrm{aux}} n_o n_v$ | `ferric-mp2/src/rimp2.rs::stream_dressed_mo_band_budgeted` |
+| 2b, 3 | $(P\vert ia)$ and $B$, one pass | $N^2 n_o N_{\mathrm{aux}} + N n_o n_v N_{\mathrm{aux}} + n_o n_v N_{\mathrm{aux}}^2$ | $B$ in memory, $N_{\mathrm{aux}} n_o n_v$ | `ferric-mp2/src/rimp2.rs::stream_dressed_mo_band` |
 | 4 | $G^{(i)}$ blocks and the energy | $\tfrac12 n_o(n_o+1)\,n_v^2 N_{\mathrm{aux}}$ | one block per worker | `ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu`, `ferric-mp2/src/rimp2.rs::spin_components_from_blocks`, `ferric-mp2/src/rimp2.rs::pair_energy` |
 
 ### Where the time goes
@@ -132,7 +132,7 @@ check_mo_side_alloc("RI-MP2", dfbs.nbasis(), nocc, nvir, false, budget_bytes)?; 
 let mut src =
     ThreeIndexSource::build_band_screened(op, obs, dfbs, budget_bytes, 0, naux_all, screen)?; // (P|mu nu)
 // ...
-let b_flat = stream_dressed_mo_band_budgeted(
+let b_flat = stream_dressed_mo_band(
     &mut src, &v2c_inv_sqrt, &c_occ, &c_vir, None, Some(budget_bytes),
 )?;                                                           // B, transform and dressing
 drop(src);                                                    // raw tensor freed
@@ -144,9 +144,9 @@ let sc = acc.time("pair energies", || {
 
 The admission check is (@eq:memory-budget-1); the transform and dressing
 are (@eq:streaming-transform-1) and (@eq:rimp2alg-chunked-dressing). The same
-`budget_bytes` reaches the admission check, the raw-tensor tier
-and the chunk width. Section @sec:streaming-transform-reproducibility explains why the transform must not
-re-resolve it.
+`budget_bytes` reaches the admission check and the raw-tensor tier.
+Section @sec:streaming-transform-reproducibility explains why it does not
+reach the matrix products.
 
 ## What changed {#four-step-algorithm-changed}
 

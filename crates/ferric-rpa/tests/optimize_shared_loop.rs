@@ -29,7 +29,6 @@ fn cfg() -> PdepRpaConfig {
     PdepRpaConfig {
         frozen_core: 0,
         trunc_thresh: 0.0,
-        eigensolver_conv_thresh: 1e-10,
         quadrature: QuadratureConfig {
             scheme: QuadratureScheme::GaussLegendre,
             n_points: 8,

@@ -128,6 +128,50 @@ fn helium_matches_the_numpy_anchor_and_logs_the_correction() {
     assert!(r.stdout.contains("grade       = Smoke"), "{}", r.stdout);
 }
 
+/// At half the F12 arrays' floor (the library's own pre-SCF check) plain RI-MP2
+/// runs and `[f12]` is refused before the SCF; with room it runs.
+#[test]
+fn f12_that_cannot_fit_is_refused_before_the_scf() {
+    let root = workspace_root();
+    let water = root.join("testdata/molecules/water.xyz");
+    let mol = ferric_core::mol::Molecule::load_xyz(water.to_str().unwrap()).unwrap();
+    let bundled = |n: &str| ferric_core::basis::bundled(n).unwrap();
+    let (obs, ri) = (bundled("cc-pvdz"), bundled("cc-pvdz-ri"));
+    let fits = |bytes: usize| {
+        let cfg = ferric_mp2::f12_mp2::F12Config {
+            fit_aux: Some(ri.clone()),
+            memory_budget_bytes: Some(bytes),
+            ..Default::default()
+        };
+        ferric_mp2::f12_memory::mp2_f12_preflight(&mol, &obs, &ri, &cfg).is_ok()
+    };
+    let mut ample = 1usize << 16;
+    while !fits(ample) {
+        ample *= 2;
+    }
+    // `ample / 2` does not fit, so a quarter is at most half the floor.
+    let gb = |bytes: usize| bytes as f64 / (1u64 << 30) as f64;
+    let mp2 = |bytes: usize| {
+        format!(
+            "[mp2]\nauxbasis = \"cc-pvdz-ri\"\n[memory]\nbudget_gb = {:.12e}\n",
+            gb(bytes)
+        )
+    };
+    let f12 = "[f12]\ncabs = \"cc-pvdz-ri\"\ndf_aux = \"cc-pvdz-ri\"\ngamma = 0.9\n";
+    let run = |tag: &str, extra: &str| run(tag, "water.xyz", "cc-pvdz", "rimp2", extra);
+    let tight = mp2(ample / 4);
+    let plain = run("mem_plain", &tight);
+    assert!(plain.ok, "{}", plain.stderr);
+    let r = run("mem_tight", &format!("{tight}{f12}"));
+    assert!(
+        !r.ok && r.stderr.contains("[f12]") && r.stderr.contains("refused before the SCF"),
+        "{}",
+        r.stderr
+    );
+    let r = run("mem_ample", &format!("{}{f12}", mp2(1 << 30)));
+    assert!(r.ok, "{}", r.stderr);
+}
+
 #[test]
 fn refusals_name_the_reason() {
     let sec = "[f12]\ncabs = \"cc-pvqz-rifit\"\ngamma = 0.9\n";

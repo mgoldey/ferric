@@ -12,10 +12,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::device::GpuError;
+use crate::memory::{choices, BudgetResolution, BudgetSource};
 
 #[derive(Debug)]
 struct Inner {
     capacity: usize,
+    /// The ceiling choices are made from: never below `capacity`, and the same
+    /// whatever else is using the card.
+    planned: usize,
     outstanding: AtomicUsize,
     peak: AtomicUsize,
     by_label: Mutex<BTreeMap<String, usize>>,
@@ -50,9 +54,17 @@ impl Drop for DeviceReservation {
 
 impl DevicePool {
     pub fn with_capacity_bytes(capacity: usize) -> Self {
+        Self::with_planned_bytes(capacity, capacity)
+    }
+
+    /// A pool that reserves up to `capacity` (what was free on the card) and
+    /// decides routes and block widths from `planned` (the configured size, or a
+    /// fixed share of the card's total).
+    pub fn with_planned_bytes(capacity: usize, planned: usize) -> Self {
         Self {
             inner: Arc::new(Inner {
                 capacity,
+                planned: planned.max(capacity),
                 outstanding: AtomicUsize::new(0),
                 peak: AtomicUsize::new(0),
                 by_label: Mutex::new(BTreeMap::new()),
@@ -68,6 +80,50 @@ impl DevicePool {
         self.inner
             .capacity
             .saturating_sub(self.inner.outstanding.load(Ordering::Acquire))
+    }
+
+    /// The ceiling choices are made from.
+    pub fn planned(&self) -> BudgetResolution {
+        BudgetResolution {
+            bytes: self.inner.planned,
+            source: BudgetSource::Device,
+        }
+    }
+
+    /// [`available_bytes`](Self::available_bytes) of a card nobody else uses:
+    /// the planned ceiling less this process's own reservations.
+    pub fn planned_available_bytes(&self) -> usize {
+        self.inner
+            .planned
+            .saturating_sub(self.inner.outstanding.load(Ordering::Acquire))
+    }
+
+    /// Whether `need` more bytes fit, recording at `site` which of the two
+    /// choices `(fits, does_not)` was taken. When the planned ceiling already
+    /// rules `need` out, the refusal repeats on this card; when only the memory
+    /// free now does, it is recorded as changed by live memory.
+    pub fn choose(&self, site: &'static str, (fits, does_not): (&str, &str), need: usize) -> bool {
+        let gb = |b: usize| b as f64 / 1e9;
+        if need > self.planned_available_bytes() {
+            let why = format!(
+                "it needs {:.3} GB and the GPU plan has {:.3} GB left",
+                gb(need),
+                gb(self.planned_available_bytes())
+            );
+            choices::record_narrowed(site, does_not, self.planned(), why);
+            false
+        } else if need > self.available_bytes() {
+            let why = format!(
+                "it needs {:.3} GB and only {:.3} GB of the GPU is free",
+                gb(need),
+                gb(self.available_bytes())
+            );
+            choices::record_changed(site, does_not, self.planned(), why);
+            false
+        } else {
+            choices::record(site, fits, self.planned());
+            true
+        }
     }
 
     pub fn peak_bytes(&self) -> usize {

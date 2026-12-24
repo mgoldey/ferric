@@ -169,7 +169,7 @@ fn pno_hh_ladder_at_width(
             });
             let sq = s_row.get(q);
             let mut yq = ArrayViewMut2::from_shape((n, m), yq).expect("block shape");
-            ndarray::linalg::general_mat_mul(1.0, &xt, &sq.t(), 0.0, &mut yq);
+            ferric_core::linalg::gemm(1.0, &xt, &sq.t(), 0.0, &mut yq);
             ArrayViewMut2::from_shape((n, m), zq)
                 .expect("block shape")
                 .assign(&sq.t());
@@ -180,7 +180,7 @@ fn pno_hh_ladder_at_width(
         let z = ArrayView2::from_shape((total, m), &zt[..total * m]).expect("operand shape");
         let mut x = ArrayViewMut2::from_shape((m, m), &mut out[off[p_ij]..off[p_ij + 1]])
             .expect("block shape");
-        ndarray::linalg::general_mat_mul(1.0, &y.t(), &z, 0.0, &mut x);
+        ferric_core::linalg::gemm(1.0, &y.t(), &z, 0.0, &mut x);
         Ok(())
     })
 }
@@ -367,6 +367,7 @@ pub fn dlpno_linlccd_hh(
     domains: Option<&PairDomains>,
 ) -> Result<DlpnoLinlccdResult, FerricError> {
     crate::helpers::require_converged_reference(rhf)?;
+    ferric_scf::occupations::require_gap(mol, rhf, "DLPNO-LinLCCD(hh)")?;
     let nocc_total = mol.nelec() as usize / 2;
     let no = ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?;
     let first_occ = cfg.frozen_core;
@@ -386,12 +387,13 @@ pub fn dlpno_linlccd_hh(
             &owned_domains
         }
     };
+    let rhf = &*rhf.retained()?;
     let (eps, c) = (rhf.eps_r(), rhf.mos_r());
     let sp = Spaces {
         c_occ: c.slice(s![.., first_occ..nocc_total]).to_owned(),
         c_vir: c.slice(s![.., nocc_total..]).to_owned(),
         e_occ: (first_occ..nocc_total).map(|i| eps[i]).collect(),
-        e_vir: (nocc_total..obs.nbasis()).map(|a| eps[a]).collect(),
+        e_vir: eps[nocc_total..].to_vec(),
     };
     let resolve = |label: String| {
         let plan = MemoryPlan::resolve(cfg.memory_budget_bytes, label);
@@ -444,7 +446,7 @@ pub fn dlpno_linlccd_hh(
     let width = WorkerWidth::of_plan(&plan, widest * widest * F64_BYTES)?;
     let _charge = plan.commit()?;
     let overlaps = PairOverlaps::build_in(&basis, tiers[0].tier)?;
-    let mut diis = ferric_scf::diis::Diis::with_tier(subspace, tiers[1].tier);
+    let mut diis = ferric_solve::Diis::with_tier(subspace, tiers[1].tier);
 
     // `r / D̃` in place, block by block.
     let over_denominators = |r: &mut [f64]| {

@@ -65,20 +65,16 @@ fn f64_scf_results_carry_the_explicit_f64_record() {
         serde_json::json!({"precision": "f64", "counter_scope": "process", "kernels": []})
     );
 
-    // RKS with RI-J at the explicit f64 opt-out: all f64.
-    let ks = rhf(
-        WATER,
-        "sto-3g",
-        &RhfConfig::default()
-            .with_xc("LDA")
-            .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64),
-    );
+    // RKS with RI-J at its default: all f64.
+    let lda = RhfConfig::default().with_xc("LDA");
+    let ks = rhf(WATER, "sto-3g", &lda);
     assert!(ks.converged);
     assert_eq!(ks.precision, PrecisionRecord::f64(), "RKS, f64 RI-J");
 
-    // The default RI-J tensor is f32: the record says so (requested and run
-    // mixed, on the CPU), with no `[precision]` settings installed.
-    let ks = rhf(WATER, "sto-3g", &RhfConfig::default().with_xc("LDA"));
+    // A named f32 RI-J tensor: the record says so (requested and run mixed,
+    // on the CPU), with no `[precision]` settings installed.
+    let f32_j = lda.with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F32);
+    let ks = rhf(WATER, "sto-3g", &f32_j);
     assert!(ks.converged);
     let j = ks.precision.to_json();
     assert_eq!(j["precision"], "mixed", "{j}");

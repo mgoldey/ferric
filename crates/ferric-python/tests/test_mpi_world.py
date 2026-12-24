@@ -222,3 +222,26 @@ w.barrier()
 """
     run = _mpirun_code(2, code, 120)  # a hang is a TimeoutExpired failure
     assert run.returncode != 0
+
+
+def test_distributed_drpa_is_the_serial_energy():
+    # Each rank also runs the replicated serial energy, as its own reference.
+    code = """
+import ferric
+from ferric import parallel
+w = parallel.world()
+mol = ferric.Molecule.from_xyz(WATER)
+bases = [ferric.BasisSet.bundled(b) for b in ("cc-pvdz", "cc-pvdz-ri")]
+kw = dict(frozen_core=1, n_quad=16, scf_energy_conv=1e-10, scf_density_conv=1e-8)
+got = ferric.run_drpa_distributed(mol, *bases, **kw)
+ref = ferric.run_pdep_rpa(mol, *bases, trunc_thresh=0.0, **kw)
+assert abs(got["e_rpa"] - ref.e_rpa) < 1e-9, (got, ref.e_rpa)
+assert got["ranks"] == w.size and got["distributed"] == (w.size > 1)
+if w.size > 1:
+    p0, p1 = got["aux_rows"]
+    assert 0 < p1 - p0 < 84 and got["bytes_sent"] > 0, got
+"""
+    code = code.replace("WATER", repr(str(worker.WATER)))
+    for np_ in NPS:
+        run = _mpirun_code(np_, code, 600)
+        assert run.returncode == 0, (np_, run.stderr[-2000:])

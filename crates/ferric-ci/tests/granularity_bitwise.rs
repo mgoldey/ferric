@@ -179,7 +179,7 @@ fn all() -> Vec<Vec<u64>> {
     ] {
         out.extend(kernels(n, na, nb, depth));
     }
-    // Davidson vectors of 1, 3 and 30 chunks.
+    // Davidson vectors below and above ferric-solve's serial cut.
     for dim in [3000, 12_000, 120_000] {
         out.extend(davidson(dim));
     }

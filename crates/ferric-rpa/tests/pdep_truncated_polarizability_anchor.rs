@@ -38,7 +38,6 @@ fn truncated_pdep_polarizability_equals_full_smw_at_full_rank() {
     let cfg = PdepRpaConfig {
         frozen_core: 0,
         trunc_thresh: 0.0,
-        eigensolver_conv_thresh: 1e-10,
         ..Default::default()
     };
     let rpa = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg).unwrap();

@@ -99,10 +99,10 @@ pub(super) fn uhf_hessian_parts_with(
     let t = phases.begin("coupled UHF CPHF");
     let df_j = fitted_coulomb(ctx, mol, prep, uhf)?;
     let g = g
-        .with_band_bytes(hessian_band_bytes(config))
+        .with_run_budget(config)
         .fitted(df_j, fitted.df_k.take(), false)
         .with_uhf_mutants(*uhf_mutants);
-    let resp = ucphf_response_with(&g, uhf, nocc, &fitted.first)?;
+    let resp = ucphf_response_with(&g, uhf, nocc, fitted.first)?;
     phases.stop(t);
     g.report_phases("UHF CPHF inner phases");
     report_cphf_iterations("UHF", &resp);
@@ -280,11 +280,7 @@ pub(super) fn open_shell_two_electron(
     let mut first = first_order_ao(prep, op, bounds, natoms, extra, &specs, fock1)?;
     phases.stop_nested(t);
     if let Some(rij) = &rij {
-        for f in first.f1.iter_mut() {
-            for (f, j) in f.iter_mut().zip(&rij.first_order_j) {
-                *f += j;
-            }
-        }
+        first.add_to_every_spin(&rij.first_order_j)?;
     }
     if let Some(rik) = &rik {
         for sp in 0..2 {
@@ -294,12 +290,7 @@ pub(super) fn open_shell_two_electron(
                 sp
             };
             if let Some(ci) = channel_of_spin(src_spin) {
-                for (f, k) in first.f1[sp]
-                    .iter_mut()
-                    .zip(&rik.channels[ci].first_order_fock)
-                {
-                    *f += k;
-                }
+                first.add(sp, &rik.channels[ci].first_order_fock)?;
             }
         }
     }

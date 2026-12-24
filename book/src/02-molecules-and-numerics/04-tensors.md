@@ -166,7 +166,7 @@ while k0 < k {
     let lb = left.slice(ndarray::s![.., k0..k1]);      // A[:, k0..k1]
     let rb = right.slice(ndarray::s![k0..k1, ..]);     // B[k0..k1, :]
     let b = if k0 == 0 { beta } else { 1.0 };          // first block applies beta to C
-    general_mat_mul(alpha, &lb, &rb, b, out);          // C = alpha A_blk B_blk + b C
+    gemm(alpha, &lb, &rb, b, out);                     // C = alpha A_blk B_blk + b C
     k0 = k1;
 }
 ```
@@ -194,11 +194,12 @@ block loop, so in exact arithmetic the split changes nothing. OpenBLAS does
 not honor that at the bit level for every split. Its dgemm microkernel
 unrolls the row axis by 2, so a band with an odd row count finishes its last
 row on a different code path with a different accumulation order, and the
-result differs from the unbanded product by far more than rounding. So every
-band has an even row count; the test
-`row_banded_gemm_is_thread_count_independent` in the same file pins it.
-With that rule every band width gives the same bits as the unbanded product,
-and the width may depend on the worker count without changing any result.
+result differs from the unbanded product by far more than rounding. Kernels for
+other CPUs step by 4, 8 or 16. So every band starts on a multiple of 16 rows, and
+a lone last row joins the band before it. The test
+`row_banded_gemm_is_thread_count_independent` in the same file compares the bits
+with the unbanded product on 1, 2 and 6 threads. The bands are a function of the
+row count alone; the worker count sets only how many run at once.
 
 ## Known limits
 

@@ -31,22 +31,22 @@
 //! `for_each_block`, exactly as DF-K; only the in-memory contraction of the
 //! current block fans out over chunks.
 //!
-//! # f32 tensor storage (`[scf] ri_j_precision`, DEFAULT `"f32"`)
+//! # f32 tensor storage (`[scf] ri_j_precision = "f32"`, opt-in)
 //!
-//! The SCF RI-J raw tensor is STORED as f32 by default ([`RiJPrecision`](crate::df_j::RiJPrecision):
-//! `RhfConfig::ri_j_precision`, CLI `[scf] ri_j_precision`, Python
-//! `ri_j_precision=`; `"f64"` is the explicit opt-out and reproduces the
-//! former f64 default bit for bit). The f32 tier
+//! The RI-J raw tensor is f64 unless f32 is named
+//! ([`RiJPrecision`](crate::df_j::RiJPrecision): `RhfConfig::ri_j_precision`,
+//! CLI `[scf] ri_j_precision`, Python `ri_j_precision=`, or `dfj-f32` in
+//! `[precision] mixed_kernels`). No task, functional, system size, memory
+//! budget or device changes that. The f32 tier
 //! (`ferric_integrals::three_index_source::f32_store`) holds the packed
 //! triangle, or the Schwarz pair-screened columns when the screen drops pairs,
-//! at 4 bytes per element, half the f64 tier. Both passes multiply the f32
+//! at 4 bytes per element, half the f64 tier; a tensor memory does not hold is
+//! read from any other tier through the same rounding. Both passes multiply the f32
 //! entries by the f64 vectors `w`, `c` and accumulate in f64; `w`, `d_P`, `c`,
 //! the metric solve and `J` are never rounded. The device RI-J is not used for
 //! such a tensor (it would need the f64 one), and the build is not behind the
 //! SCF precision ladder (`crate::jk_ladder`): there is no f64 copy to fall back
-//! to, so EVERY build is f32-stored. With the precision UNSET and a `[gpu]`
-//! mode that may take J on the device, the default resolves to f64 (the device
-//! RI-J path); an explicit `"f32"` still wins. The kernel's provenance name is
+//! to, so EVERY build is f32-stored. The kernel's provenance name is
 //! `dfj-f32`.
 //!
 //! Per-build contract, elementwise (Higham, ASNA 2nd ed., §2.2, §3.1, §3.5;
@@ -190,16 +190,17 @@ seam_flag!(
 /// ([`crate::result::DfJkRoute::ri_j_precision`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RiJPrecision {
-    /// One round-to-nearest f32 per stored integral (the default): half the
+    /// One round-to-nearest f32 per stored integral, only when named: half the
     /// resident tensor (measured error: `site/src/methods/scf.md`).
     F32,
-    /// The f64 tensor (the explicit opt-out; the default before 2026-11-07).
+    /// The f64 tensor (the default).
     F64,
 }
 
 impl RiJPrecision {
-    /// The default for an unset precision on a CPU path.
-    pub const DEFAULT: Self = Self::F32;
+    /// The default for an unset precision: every task, functional, system
+    /// size, memory budget and device.
+    pub const DEFAULT: Self = Self::F64;
 
     /// Strict parse of the TOML / Python spelling: `"f32"` or `"f64"`.
     pub fn parse_config_str(s: &str) -> Result<Self, FerricError> {
@@ -220,32 +221,31 @@ impl RiJPrecision {
         }
     }
 
-    /// The precision a single-point SCF with RI-J alone (no fitted K)
-    /// requests for `requested` on `site`: [`resolve_ri_j_precision`] with
-    /// [`RiJTask::Energy`].
+    /// The precision an SCF requests for `requested` on `site`
+    /// ([`resolve_ri_j_precision`]).
     pub fn resolve(requested: Option<Self>, site: DeviceSite) -> Self {
-        resolve_ri_j_precision(RiJTask::Energy, requested, site, false).precision
+        resolve_ri_j_precision(requested, site).precision
     }
 }
 
-/// What the SCF's energy is used for, as far as the RI-J storage default is
-/// concerned (`RhfConfig::ri_j_task`).
+/// What the SCF's energy is used for (`RhfConfig::ri_j_task`): a label the run
+/// log and the checkpoint carry. It does not choose the RI-J precision, which
+/// is f64 for both unless f32 is named ([`resolve_ri_j_precision`]).
 ///
-/// The f32 tensor re-rounds every stored integral when an atom moves, so its
-/// energy surface is jagged: MEASURED on sulfamethoxazole PBE/def2-SVP, an FD
-/// gradient (step 2e-3 Bohr) misses the analytic one by 2.1e-4 Ha/Bohr under
-/// f32 against 9.5e-7 under f64, and the ~9e-7 Ha jitter between nearby
-/// geometries is the size of the optimizer's default `e_conv` (1e-6). Tasks
-/// that walk or difference nearby geometries therefore default to f64.
+/// An f32 tensor named for a geometry task is honoured, but its energy surface
+/// is jagged, because every stored integral is rounded anew when an atom
+/// moves: MEASURED on sulfamethoxazole PBE/def2-SVP, an FD gradient (step 2e-3
+/// Bohr) misses the analytic one by 2.1e-4 Ha/Bohr under f32 against 9.5e-7
+/// under f64, and the ~9e-7 Ha jitter between nearby geometries is the size of
+/// the optimizer's default `e_conv` (1e-6).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RiJTask {
     /// Single-point energy (and anything computed at one geometry: SCF,
-    /// properties, TDDFT, GW, MP2, a single gradient). Unset precision is
-    /// [`RiJPrecision::DEFAULT`] (f32).
+    /// properties, TDDFT, GW, MP2, a single gradient).
     #[default]
     Energy,
     /// Geometry and frequency tasks: optimization, harmonic frequencies,
-    /// saddle search, IRC. Unset precision is f64.
+    /// saddle search, IRC.
     Geometry,
 }
 
@@ -264,18 +264,10 @@ impl RiJTask {
 pub enum RiJPrecisionSource {
     /// The caller set `ri_j_precision`; it always wins.
     Explicit,
-    /// Unset on a [`RiJTask::Geometry`] task: f64.
-    GeometryTaskDefault,
-    /// Unset with a `[gpu]` mode that may build J on the device: f64.
-    DeviceDefault,
-    /// Unset with the exchange density-fitted too (RI-JK): f64.
-    RiJkDefault,
-    /// Unset on a single-point task: [`RiJPrecision::DEFAULT`].
+    /// `ri_j_precision` unset, `dfj-f32` named in `[precision] mixed_kernels`.
+    MixedKernels,
+    /// Nothing named: [`RiJPrecision::DEFAULT`] (f64).
     Default,
-    /// Unset, on a library path that fixes its own default instead of
-    /// following [`resolve_ri_j_precision`] (the DF-increments scheme keeps
-    /// f64 because its DF error is what it measures).
-    PathDefault,
 }
 
 impl RiJPrecisionSource {
@@ -283,11 +275,8 @@ impl RiJPrecisionSource {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Explicit => "explicit",
-            Self::GeometryTaskDefault => "geometry-task default",
-            Self::DeviceDefault => "gpu default",
-            Self::RiJkDefault => "ri-jk default",
+            Self::MixedKernels => "mixed_kernels",
             Self::Default => "default",
-            Self::PathDefault => "path default",
         }
     }
 }
@@ -340,31 +329,22 @@ pub fn ri_j_site_for_functional(nbf: usize, xc: Option<&str>) -> DeviceSite {
 /// layout (`fock_assembly::build_df_jk`), which honours it on every route and
 /// rank count:
 ///
-/// 1. an explicit value always wins (f32 in an optimization is honoured);
-/// 2. unset on a [`RiJTask::Geometry`] task is f64;
-/// 3. unset with a `[gpu]` mode that sends J to the device on `site` (see
-///    [`ferric_core::gpu::routes_to_device`]) is f64 (the device RI-J needs
-///    the f64 tensor);
-/// 4. unset with the ω = 0 exchange density-fitted too (`k_fitted`: RI-JK,
-///    [`JkRoute::fits_k`](crate::fock_assembly::JkRoute::fits_k)) is f64: K
-///    is the cost there, and the default RI-JK route (the pair-major tensor)
-///    has always run f64 J;
-/// 5. otherwise (RI-J alone, RIJCOSX, a range-separated functional's J
-///    beside its SR/LR exchange pair) [`RiJPrecision::DEFAULT`] (f32).
+/// 1. an explicit value always wins;
+/// 2. unset with `dfj-f32` named in `[precision] mixed_kernels` is f32;
+/// 3. otherwise [`RiJPrecision::DEFAULT`] (f64).
+///
+/// Nothing else enters: not the task, the functional, the system size, the
+/// memory or the device. `site` is only carried along for the device gate.
 pub fn resolve_ri_j_precision(
-    task: RiJTask,
     explicit: Option<RiJPrecision>,
     site: DeviceSite,
-    k_fitted: bool,
 ) -> ResolvedRiJPrecision {
-    let (precision, source) = match (explicit, task) {
-        (Some(p), _) => (p, RiJPrecisionSource::Explicit),
-        (None, RiJTask::Geometry) => (RiJPrecision::F64, RiJPrecisionSource::GeometryTaskDefault),
-        (None, RiJTask::Energy) if device_may_take_j(site) => {
-            (RiJPrecision::F64, RiJPrecisionSource::DeviceDefault)
+    let (precision, source) = match explicit {
+        Some(p) => (p, RiJPrecisionSource::Explicit),
+        None if ferric_core::gpu::mixed_kernel_named(MixedKernel::DfjF32) => {
+            (RiJPrecision::F32, RiJPrecisionSource::MixedKernels)
         }
-        (None, RiJTask::Energy) if k_fitted => (RiJPrecision::F64, RiJPrecisionSource::RiJkDefault),
-        (None, RiJTask::Energy) => (RiJPrecision::DEFAULT, RiJPrecisionSource::Default),
+        None => (RiJPrecision::DEFAULT, RiJPrecisionSource::Default),
     };
     ResolvedRiJPrecision {
         precision,
@@ -439,23 +419,6 @@ impl Drop for FailSetUpGuard {
     }
 }
 
-thread_local! {
-    /// Why the RI-J builders on this thread were asked for their precision,
-    /// while a caller that knows it builds them ([`with_request_source`]).
-    static REQUEST_SOURCE: std::cell::Cell<Option<RiJPrecisionSource>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// Run `f` (which builds RI-J tensors) with the source of their requested
-/// precision recorded, so a declined f32 request says whether it was the
-/// default. Restores the previous record on return.
-pub(crate) fn with_request_source<T>(source: RiJPrecisionSource, f: impl FnOnce() -> T) -> T {
-    let prev = REQUEST_SOURCE.with(|c| c.replace(Some(source)));
-    let out = f();
-    REQUEST_SOURCE.with(|c| c.set(prev));
-    out
-}
-
 /// An f32 request that could not be honoured: say so once per builder and
 /// count it in the precision provenance (`f32_range` for a value beyond the
 /// f32 range, `cpu_f64` otherwise).
@@ -463,13 +426,8 @@ pub(crate) fn with_request_source<T>(source: RiJPrecisionSource, f: impl FnOnce(
 /// Not for a tensor that only does not fit: its values are still the f32 ones
 /// ([`note_f32_streamed`]).
 fn note_f32_declined(why: &F32Declined) {
-    // Says whether the user asked for f32 or it is the default they never set.
-    let requested = match REQUEST_SOURCE.with(std::cell::Cell::get) {
-        Some(RiJPrecisionSource::Explicit) | None => "",
-        Some(_) => " (default)",
-    };
     eprintln!(
-        "[ferric] RI-J: ri_j_precision = \"f32\"{requested} but the tensor stays f64 \
+        "[ferric] RI-J: ri_j_precision = \"f32\" but the tensor stays f64 \
          ({why})"
     );
     // The run log's `ri_j_tensor` record names the requested and the stored
@@ -801,8 +759,8 @@ impl<'a> DfJ<'a> {
 
     /// Does each of `rooms`, `(budget, pool_free)` bytes, hold the tensor of
     /// [`new_for_jk`](Self::new_for_jk) (single rank, full aux range) in any
-    /// memory tier: the f32 tier when `precision` asks for it, then the
-    /// pair-screened, packed or dense f64 tiers? A `pool_free` of `usize::MAX`
+    /// memory tier of the f64 tensor (pair-screened, packed or dense)? A
+    /// `pool_free` of `usize::MAX`
     /// asks the budget alone. `screen` is what the pair screen needs
     /// (the threshold, the SCF's RI-J site and the operator's aux metric, as
     /// for `new_for_jk`), `None` for a tensor that keeps every pair.
@@ -811,21 +769,10 @@ impl<'a> DfJ<'a> {
         (obs, dfbs): (&PreparedBasis, &PreparedBasis),
         rooms: [(usize, usize); N],
         screen: Option<(f64, DeviceSite, &Array2<f64>)>,
-        precision: RiJPrecision,
     ) -> [bool; N] {
         let (nao, rows) = (obs.nbasis(), dfbs.nbasis());
-        let mut held = [false; N];
-        if dfj_f32_wanted(precision) {
-            let s = screen.and_then(|(t, _, v)| pair_screen_with(op, obs, v, t, false));
-            held = rooms.map(|room| ThreeIndexSource::ri_j_f32_fits(nao, rows, s.as_deref(), room));
-        }
-        if held.contains(&false) {
-            let s = screen.and_then(|(t, site, v)| pair_screen_for(op, obs, v, t, site));
-            for (held, room) in held.iter_mut().zip(rooms) {
-                *held = *held || ThreeIndexSource::ri_j_fits(nao, rows, s.as_deref(), room);
-            }
-        }
-        held
+        let s = screen.and_then(|(t, site, v)| pair_screen_for(op, obs, v, t, site));
+        rooms.map(|room| ThreeIndexSource::ri_j_fits(nao, rows, s.as_deref(), room))
     }
 
     /// The `dfj-f32` build of [`new_for_jk`](Self::new_for_jk): the tensor built

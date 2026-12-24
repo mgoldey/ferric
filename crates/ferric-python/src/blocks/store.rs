@@ -52,7 +52,7 @@ pub(super) fn parse_tier(s: &str) -> PyResult<Tier> {
 }
 
 /// The Python spelling of a tier.
-pub(super) fn tier_name(t: Tier) -> &'static str {
+pub(crate) fn tier_name(t: Tier) -> &'static str {
     match t {
         Tier::Memory => "memory",
         Tier::Disk => "disk",
@@ -99,7 +99,7 @@ pub(super) fn lift(slot: &ErrSlot, e: FerricError) -> PyErr {
 }
 
 /// Park `e` in `slot`; the `FerricError` that carries the store's unwind.
-fn park(slot: &ErrSlot, e: PyErr) -> FerricError {
+pub(super) fn park(slot: &ErrSlot, e: PyErr) -> FerricError {
     let msg = e.to_string();
     *slot.borrow_mut() = Some(e);
     FerricError::General(format!("Python callback: {msg}"))
@@ -783,6 +783,30 @@ impl PyVecHistory {
         py.allow_threads(|| h.combine(&c, &slots, &mut out))
             .map_err(make_err)?;
         Ok(PyArray1::from_vec(py, out))
+    }
+    /// The rows of `x`, each less its projection on the entries:
+    /// `x - (x @ V.T) @ V`, one block Gram-Schmidt pass by GEMMs over panels
+    /// of `panel` entries.
+    fn project_out<'py>(
+        &self,
+        py: Python<'py>,
+        x: PyReadonlyArray2<'_, f64>,
+        panel: usize,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let x = x.as_array();
+        if x.ncols() != self.inner.dim() {
+            return Err(crate::errors::input_err(format!(
+                "project_out: rows of {} for a history of {}",
+                x.ncols(),
+                self.inner.dim()
+            )));
+        }
+        let mut out: Vec<f64> = x.iter().copied().collect();
+        let h = &self.inner;
+        py.allow_threads(|| h.project_out(panel, &mut out))
+            .map_err(make_err)?;
+        let out = ndarray::Array2::from_shape_vec(x.dim(), out).expect("the shape of x");
+        Ok(PyArray2::from_owned_array(py, out))
     }
     fn __repr__(&self) -> String {
         format!(

@@ -26,7 +26,7 @@ use ferric_rpa::rs_mp2_rpa::{
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 
-const ANG_INV: f64 = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+const ANG_INV: f64 = ferric_core::units::BOHR_INV_PER_ANG_INV;
 
 fn cfg_at(budget: usize) -> RsMp2RpaConfig {
     let mut cfg = RsMp2RpaConfig {

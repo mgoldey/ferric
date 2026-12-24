@@ -51,6 +51,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_mp2::boys::boys_localize;
 use ferric_pbc::dense_aft::ExxDiv;
+use ferric_pbc::drpa::{gamma_drpa, GammaDrpaConfig, GammaDrpaIntegrals};
 use ferric_pbc::hcore::{periodic_hcore, PeriodicHcoreConfig};
 use ferric_pbc::lattice::Cell;
 use ferric_pbc::lmp2::{
@@ -182,9 +183,12 @@ fn needle_cell(n: usize, wrapped: bool) -> Cell {
 }
 
 fn build(n: usize, wrapped: bool) -> System {
+    build_in(n, wrapped, pyscf_631g_h())
+}
+
+fn build_in(n: usize, wrapped: bool, obs_bs: BasisSet) -> System {
     let t0 = std::time::Instant::now();
     let cell = needle_cell(n, wrapped);
-    let obs_bs = pyscf_631g_h();
     let min_bs = pyscf_sto3g_h();
     let obs = prep_for(&cell, &obs_bs);
     let hc = periodic_hcore(&cell, &obs, &PeriodicHcoreConfig::with_omega(0.8)).expect("hcore");
@@ -1177,4 +1181,54 @@ fn linear_energy_keeps_the_strict_cg_tolerance() {
     let r = sys.run(&c, &sys.spaces(&c));
     assert!(r.cg_converged);
     assert!(r.cg_relres < 1e-11, "relres {:.3e}", r.cg_relres);
+}
+
+// ===========================================================================
+// A linearly dependent orbital basis.
+// ===========================================================================
+
+/// 6-31G with its diffuse s entered twice: the SCF drops one function per
+/// atom and pads the MO matrix with zero columns. The spanned space is that
+/// of 6-31G, so Gamma MP2, dRPA and LMP2 must equal the plain run, with the
+/// padding never counted as a virtual.
+#[test]
+fn duplicated_shell_changes_no_gamma_correlation_energy() {
+    use ferric_core::orbitals::retained_mo_count;
+    let bs = pyscf_631g_h();
+    let dup_bs = ferric_testkit::lindep::with_duplicate_shell(&bs, 1);
+    let [plain, dup] = [bs, dup_bs].map(|bs| build_in(1, false, bs));
+    let nmo = plain.obs.nbasis();
+    assert_eq!(dup.obs.nbasis(), nmo + 2);
+    assert_eq!(retained_mo_count(dup.rhf.mos_r()).unwrap(), nmo);
+    assert!((plain.rhf.energy - dup.rhf.energy).abs() < 1e-8);
+
+    let run = |s: &System| {
+        let mp2 = gamma_mp2(
+            &s.cell,
+            &s.rhf,
+            GammaMp2Integrals::RsGdf(&s.gdf),
+            &GammaMp2Config {
+                budget_bytes: Some(AMPLE),
+                ..GammaMp2Config::shifted(ExxDiv::Ewald)
+            },
+        )
+        .expect("gamma MP2");
+        let drpa = gamma_drpa(
+            &s.cell,
+            &s.rhf,
+            GammaDrpaIntegrals::RsGdf(&s.gdf),
+            &GammaDrpaConfig {
+                budget_bytes: Some(AMPLE),
+                ..GammaDrpaConfig::shifted(ExxDiv::Ewald)
+            },
+        )
+        .expect("gamma dRPA");
+        assert_eq!((mp2.nvir, drpa.nvir), (nmo - 1, nmo - 1));
+        let local = gamma_lmp2(&s.cell, &s.rhf, &s.inputs(), &cfg(0.0)).expect("gamma LMP2");
+        assert!((local.e_corr - mp2.mp2_corr).abs() < 1e-9);
+        [mp2.mp2_corr, drpa.drpa_corr, local.e_corr]
+    };
+    for (a, b) in run(&plain).iter().zip(run(&dup)) {
+        assert!((a - b).abs() < 1e-8, "{a} vs {b}");
+    }
 }

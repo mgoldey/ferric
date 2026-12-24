@@ -35,6 +35,7 @@
 
 use crate::orbital_rotation::cayley_rotation;
 use crate::rimp2::{active_occ, cholesky_inverse_sqrt};
+use ferric_core::exec::width::{ordered_waves, WorkerWidth};
 use ferric_core::external_potential::ExternalPotential;
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::OrbitalSpace;
@@ -45,13 +46,14 @@ use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex;
-use ferric_scf::diis::Diis;
 use ferric_scf::engine_pool::EnginePool;
 use ferric_scf::response_jk::ResponseJk;
 use ferric_scf::result::DfJkRoute;
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
+use ferric_solve::diis::Diis;
+use ferric_tensors::grid::Grid;
 use ferric_tensors::store::{Panels, Residency};
 use ndarray::{Array2, Array3};
 use std::cell::RefCell;
@@ -222,7 +224,7 @@ impl OoRiMp2AoTensors {
     ) -> Result<Self, FerricError> {
         let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
         let v2c_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-        let src = ThreeIndexSource::build(op, obs, dfbs, budget_bytes)?;
+        let src = crate::mo_factors::ao_source(op, obs, dfbs, budget_bytes)?;
         let naux = src.naux();
         let nao = src.nao();
         Ok(Self {
@@ -270,29 +272,128 @@ impl OoRiMp2AoTensors {
     }
 }
 
+/// MO rows of `b_full` transformed and dressed per set of GEMMs, a multiple of
+/// the Imat GEMM block ([`b_full_row_block`]).
+///
+/// A budget that does not hold three panels of one block runs in panels and
+/// blocks of [`crate::zvector::IMAT_ROW_BLOCK`] rows, which is recorded: that
+/// moves the last digits. On benzene/cc-pVTZ (264 orbitals) blocks of 24 add 19% to
+/// the build of `b_full`, itself 0.6% of an RI-MP2 gradient with direct J/K;
+/// blocks of 96 add 3% to 8%, but three of them are the whole tensor.
+pub(crate) const B_FULL_ROW_BLOCK: usize = 3 * crate::zvector::IMAT_ROW_BLOCK;
+
+/// Orbitals up to which `b_full` runs in blocks of one Imat GEMM block: the
+/// build is a moment there, and the least panel matters more.
+const B_FULL_SMALL_NMO: usize = 96;
+
+/// The row block of `b_full` on `nmo` orbitals wherever three panels of it fit:
+/// from the shape alone.
+fn b_full_row_block(nmo: usize) -> usize {
+    if nmo <= B_FULL_SMALL_NMO {
+        crate::zvector::IMAT_ROW_BLOCK
+    } else {
+        B_FULL_ROW_BLOCK
+    }
+}
+
+/// The row block of `b_full` in panels of `panel_rows`: only a budget that does
+/// not hold [`b_full_row_block`] gives a lower panel ([`b_full_shape`]).
+fn b_full_block_of(panel_rows: usize, nmo: usize) -> usize {
+    let block = b_full_row_block(nmo);
+    if panel_rows < block.min(nmo) {
+        crate::zvector::IMAT_ROW_BLOCK
+    } else {
+        block
+    }
+}
+
+/// The row block of `b_full` whose three panels fit in `avail` bytes, or the
+/// least one.
+fn b_full_block_within(naux: usize, nmo: usize, avail: usize) -> usize {
+    let block = b_full_row_block(nmo);
+    if b_full_panels_bytes(naux, nmo, block) <= avail {
+        block
+    } else {
+        crate::zvector::IMAT_ROW_BLOCK
+    }
+}
+
+/// The live panels of `block` rows.
+fn b_full_panels_bytes(naux: usize, nmo: usize, block: usize) -> usize {
+    (B_FULL_LIVE_PANELS * block.min(nmo))
+        .saturating_mul(naux)
+        .saturating_mul(nmo)
+        .saturating_mul(8)
+}
+
+/// Record the blocks a placed `b_full` runs in beside `resident` bytes.
+fn note_b_full_blocks(naux: usize, nmo: usize, panel_rows: usize, resident: usize) {
+    let block = b_full_row_block(nmo);
+    crate::mo_factors::note_grid_panels(
+        "b-full-blocks",
+        None,
+        (panel_rows, block, nmo),
+        b_full_panels_bytes(naux, nmo, block).saturating_add(resident),
+    );
+}
+
+/// The pair of `b_full` on `c`, on the grid a build in panels of `panel_rows`
+/// runs on.
+fn b_full_pair(c: &Array2<f64>, panel_rows: usize) -> crate::mo_factors::MoPair<'_> {
+    crate::mo_factors::MoPair::on_left_grid(c, c, b_full_block_of(panel_rows, c.ncols()))
+}
+
+/// An error for panels of `rows` MO rows that cut a GEMM block of `b_full`.
+fn check_b_full_panel(rows: usize, nmo: usize) -> Result<(), FerricError> {
+    let block = b_full_block_of(rows, nmo);
+    if Grid::new(nmo, block).is_whole(0, rows) {
+        return Ok(());
+    }
+    Err(FerricError::General(format!(
+        "{B_FULL_LABEL}: panels of {rows} rows cut the {block}-row GEMM blocks"
+    )))
+}
+
 /// `b_full[P, p, q] = Σ_Q m[P,Q] (cᵀ (Q|μν) c)[p,q]` as MO-row panels: row
 /// `p` is `b_full[:, p, :]` (`naux·nmo` f64) and the panel of rows
 /// `[p0, p1)` the aux-major block `b_full[:, p0..p1, :]`
 /// ([`crate::mo_factors::ov_panels`] with `c_left = c_right = c`). One panel
-/// stored (memory or disk) is one pass with the whole `c`, the values of
-/// [`compute_b_full_mo`]; narrower panels take one pass each with
-/// `c[:, p0..p1]`, and recomputed panels again on every read.
+/// stored (memory or disk) is one pass with the whole `c`; narrower panels
+/// take one pass each with `c[:, p0..p1]`, and recomputed panels again on
+/// every read. Every build transforms and dresses the same blocks of
+/// `b_full_row_block` rows, so all have the bits of [`compute_b_full_mo`];
+/// panels lower than one block run in blocks of
+/// `IMAT_ROW_BLOCK` rows, the same bits on every tier. A panel
+/// height that cuts a block is refused.
 pub fn b_full_panels<'p>(
     src: &'p crate::mo_factors::SharedSource,
     m: &'p Array2<f64>,
     c: &'p Array2<f64>,
     residency: &Residency,
 ) -> Result<Panels<'p>, FerricError> {
+    check_b_full_panel(residency.panel_rows, c.ncols())?;
     Ok(crate::mo_factors::ov_panels(
         src,
         m,
-        &[crate::mo_factors::MoPair::new(c, c)],
+        &[b_full_pair(c, residency.panel_rows)],
         crate::rimp2::MO_STREAM_CHUNK,
         std::slice::from_ref(residency),
         B_FULL_LABEL,
     )?
     .pop()
     .expect("one pair in, one factor out"))
+}
+
+/// `b_full` whole, `(naux, nmo²)`, from one pass over `src`.
+fn b_full_whole(
+    src: &mut ThreeIndexSource,
+    m: &Array2<f64>,
+    c: &Array2<f64>,
+) -> Result<Array2<f64>, FerricError> {
+    let chunk = crate::rimp2::MO_STREAM_CHUNK;
+    let mut out =
+        crate::mo_factors::dressed_mo_blocks(src, m, &[b_full_pair(c, c.ncols())], None, chunk)?;
+    Ok(out.pop().expect("one pair in, one block out"))
 }
 
 /// Compute the full-MO 3-center B tensor: B^P_{pq} for all MO pairs p,q.
@@ -353,7 +454,7 @@ pub(crate) fn compute_b_full_mo_with_metric(
     let BFullSource { v_inv_sqrt, src } =
         BFullSource::build(obs, dfbs, op, Some(metric), usize::MAX)?;
     let mut src = src.into_inner().expect("a source just built");
-    let b_flat = crate::rimp2::stream_dressed_mo_band(&mut src, &v_inv_sqrt, c, c, None)?;
+    let b_flat = b_full_whole(&mut src, &v_inv_sqrt, c)?;
     b_flat
         .into_shape_with_order((naux, nmo, nmo))
         .map_err(|e| FerricError::General(format!("compute_b_full_mo_with_metric reshape: {e}")))
@@ -372,20 +473,57 @@ pub struct BFullSource<'m> {
 
 impl<'m> BFullSource<'m> {
     /// [`Self::build`] with `b_full` on `nmo` orbitals placed beside it: the
-    /// budget is divided between the two ([`split_b_full`]), both live beside
-    /// `resident` bytes.
+    /// budget, and what the pool has free, is divided between the two
+    /// ([`split_b_full`]), both live beside `resident` bytes that the caller
+    /// has charged. `b_full` is charged here, with the MO chunk it is built
+    /// through; the source charges itself.
     pub(crate) fn build_with_b_full(
         (obs, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),
         metric: Option<MetricFactor<'m>>,
         nmo: usize,
         resident: usize,
         budget: usize,
-    ) -> Result<(Self, Residency), FerricError> {
+    ) -> Result<(Self, PlacedBFull), FerricError> {
         let naux = dfbs.nbasis();
+        // The metric and its factor, when they are built here.
+        let factor = match metric {
+            Some(_) => 0,
+            None => naux.saturating_mul(naux).saturating_mul(8),
+        };
+        let both = factor.saturating_mul(2);
+        let metric_charge = crate::rimp2::charge_mo_side("RI b_full metric", both)?;
+        let resident = resident.saturating_add(both);
+        let budget = crate::mo_factors::budget_in_pool(budget, resident);
         let split = split_b_full((naux, obs.nbasis(), nmo), resident, budget);
-        let residency = b_full_residency(naux, nmo, split.beside, budget)?;
+        let (residency, held) = crate::mo_factors::rows_placement(
+            B_FULL_LABEL,
+            b_full_shape(naux, nmo, budget.saturating_sub(split.beside)),
+            split.beside,
+            budget,
+        )?;
+        note_b_full_blocks(naux, nmo, residency.panel_rows, split.beside);
+        let chunk = b_full_chunk_bytes(naux, nmo, &residency);
+        let charge = crate::rimp2::charge_mo_side(B_FULL_LABEL, held.saturating_add(chunk))?;
         let source = Self::build(obs, dfbs, op, metric, split.source_budget)?;
-        Ok((source, residency))
+        let placed = PlacedBFull {
+            residency,
+            held,
+            charge,
+            metric_charge,
+            factor,
+        };
+        Ok((source, placed))
+    }
+
+    /// Call once the panels of [`Self::build_with_b_full`] are built: unless
+    /// they are recomputed on every read, the AO source and the MO chunk are
+    /// not needed again and are released.
+    pub(crate) fn release_after_build(&self, placed: &mut PlacedBFull) {
+        placed.metric_charge.shrink_to(placed.factor);
+        if placed.residency.tier != ferric_tensors::store::Tier::Recompute {
+            self.src.borrow_mut().take();
+            placed.charge.shrink_to(placed.held);
+        }
     }
 
     /// The source under `budget` bytes on `op`, with `metric` when the caller
@@ -419,7 +557,7 @@ impl<'m> BFullSource<'m> {
                 &threeindex::coulomb_metric_2c(op, dfbs)?,
             )?),
         };
-        let src = ThreeIndexSource::build(op, obs, dfbs, budget)?;
+        let src = crate::mo_factors::ao_source(op, obs, dfbs, budget)?;
         Ok(Self {
             v_inv_sqrt,
             src: RefCell::new(Some(src)),
@@ -436,14 +574,27 @@ impl<'m> BFullSource<'m> {
     }
 }
 
+/// Where [`BFullSource::build_with_b_full`] put `b_full`, and its charge: hold
+/// it as long as the panels.
+pub(crate) struct PlacedBFull {
+    pub(crate) residency: Residency,
+    /// Bytes of the tensor or its live panels.
+    held: usize,
+    charge: ferric_core::memory::pool::Reservation,
+    metric_charge: ferric_core::memory::pool::Reservation,
+    /// Bytes of a metric factor built with the source (0: the caller's).
+    factor: usize,
+}
+
 /// Store label of the `b_full` MO-row panels.
 pub const B_FULL_LABEL: &str = "RI b_full (P|pq) MO rows";
 
 /// Where `b_full` (`nmo` rows of `naux·nmo` f64) lives beside `resident`
 /// bytes under `budget`, through [`crate::mo_factors::rows_residency`]:
-/// whole when it fits; else panels whose height is a multiple of the Imat
-/// GEMM row block (so [`crate::zvector::build_imat_ri_panels`] runs the
-/// GEMMs of the whole tensor) with three panels live (two on disk, one read
+/// whole when it fits; else panels whose height is a multiple of
+/// `b_full_row_block`, or of the Imat GEMM block where three panels of that
+/// do not fit (so the transform, the dressing and
+/// [`crate::zvector::build_imat_ri_panels`] run the GEMMs of the whole tensor) with three panels live (two on disk, one read
 /// or produced); recomputable from the AO source. `resident` includes the AO
 /// source: [`split_b_full`] says what it holds.
 pub fn b_full_residency(
@@ -452,18 +603,32 @@ pub fn b_full_residency(
     resident: usize,
     budget: usize,
 ) -> Result<Residency, FerricError> {
-    crate::mo_factors::rows_residency(
-        B_FULL_LABEL,
-        crate::mo_factors::RowPanelShape {
-            rows: nmo,
-            cols: naux * nmo,
-            align: crate::zvector::IMAT_ROW_BLOCK,
-            live: B_FULL_LIVE_PANELS,
-            recomputable: true,
-        },
-        resident,
-        budget,
-    )
+    let shape = b_full_shape(naux, nmo, budget.saturating_sub(resident));
+    let r = crate::mo_factors::rows_residency(B_FULL_LABEL, shape, resident, budget)?;
+    note_b_full_blocks(naux, nmo, r.panel_rows, resident);
+    Ok(r)
+}
+
+/// `b_full` in panels of whole blocks, the ones that fit in `avail` bytes. The
+/// height, and with it the block, follows the bytes alone, never the tier.
+fn b_full_shape(naux: usize, nmo: usize, avail: usize) -> crate::mo_factors::RowPanelShape {
+    crate::mo_factors::RowPanelShape {
+        rows: nmo,
+        cols: naux * nmo,
+        align: b_full_block_within(naux, nmo, avail),
+        live: B_FULL_LIVE_PANELS,
+        recomputable: true,
+    }
+}
+
+/// Bytes of the MO chunk to charge beside `b_full` placed at `at`: that of a
+/// narrower panel is no larger than the panel, and is live only where fewer
+/// than the charged panels are.
+fn b_full_chunk_bytes(naux: usize, nmo: usize, at: &Residency) -> usize {
+    if at.panel_rows < nmo {
+        return 0;
+    }
+    crate::rimp2::mo_stream_scratch_bytes(naux, nmo.saturating_mul(nmo))
 }
 
 /// `b_full` panels [`b_full_residency`] sizes for.
@@ -473,14 +638,10 @@ const B_FULL_LIVE_PANELS: usize = 3;
 /// live panels, or the whole tensor under `storage = "memory"`.
 pub(crate) fn b_full_least_bytes(naux: usize, nmo: usize) -> Result<usize, FerricError> {
     use ferric_tensors::store::{storage_policy, StoragePolicy};
-    let rows = match storage_policy()? {
-        StoragePolicy::Memory => nmo,
-        _ => (B_FULL_LIVE_PANELS * crate::zvector::IMAT_ROW_BLOCK).min(3 * nmo),
-    };
-    Ok(rows
-        .saturating_mul(naux)
-        .saturating_mul(nmo)
-        .saturating_mul(8))
+    Ok(match storage_policy()? {
+        StoragePolicy::Memory => nmo.saturating_mul(naux).saturating_mul(nmo) * 8,
+        _ => b_full_panels_bytes(naux, nmo, crate::zvector::IMAT_ROW_BLOCK),
+    })
 }
 
 /// How `budget` divides between the AO source `(naux, nao²)` and the `b_full`
@@ -494,12 +655,17 @@ pub fn split_b_full(
     budget: usize,
 ) -> crate::mo_factors::SourceSplit {
     let row = naux.saturating_mul(nmo).saturating_mul(8);
+    // Whole blocks come before a larger source block.
+    let room = budget
+        .saturating_sub(resident)
+        .saturating_sub(crate::mo_factors::least_source_bytes(naux, nao));
+    let block = b_full_block_within(naux, nmo, room);
     crate::mo_factors::split_ao_source(
         (naux, nao),
         crate::mo_factors::StreamedBytes {
             whole: nmo.saturating_mul(row),
             chunk: crate::rimp2::mo_stream_scratch_bytes(naux, nmo.saturating_mul(nmo)),
-            floor: row.saturating_mul(B_FULL_LIVE_PANELS * crate::zvector::IMAT_ROW_BLOCK.min(nmo)),
+            floor: b_full_panels_bytes(naux, nmo, block),
         },
         resident,
         budget,
@@ -508,12 +674,9 @@ pub fn split_b_full(
 
 /// Full-MO 3-center B tensor from pre-built AO invariants.
 ///
-/// Delegates to the shared canonical streamer
-/// [`crate::rimp2::stream_dressed_mo_band`] with `c_left = c_right = c` (the
-/// full-MO square this function has always computed) and no output-band
-/// restriction. That function is the chunked-aux-streaming + rayon-parallel
-/// MO transform this function originated (see its doc for the memory/exactness
-/// contract: one `(naux, nmo, nmo)` output tensor, transient bounded to one
+/// One pass of the chunked-aux-streaming, rayon-parallel MO transform
+/// ([`crate::mo_factors::dressed_mo_blocks`]) with `c_left = c_right = c`, on
+/// the row grid of [`b_full_panels`] (memory: one `(naux, nmo, nmo)` output tensor, transient bounded to one
 /// `(≤256, nmo²)` panel, dressed in place with no second full-size copy).
 ///
 /// Exactness: `b_full[P,p,q] = Σ_Q V^{-1/2}[P,Q] · (C^T (Q|μν) C)[p,q]`, the
@@ -524,8 +687,7 @@ pub fn compute_b_full_mo_with(
 ) -> Result<Array3<f64>, FerricError> {
     let naux = ao.naux();
     let nmo = c.ncols();
-    let b_flat =
-        crate::rimp2::stream_dressed_mo_band(&mut ao.source(), &ao.v2c_inv_sqrt, c, c, None)?;
+    let b_flat = b_full_whole(&mut ao.source(), &ao.v2c_inv_sqrt, c)?;
     b_flat
         .into_shape_with_order((naux, nmo, nmo))
         .map_err(|e| FerricError::General(format!("compute_b_full_mo_with reshape: {e}")))
@@ -968,6 +1130,13 @@ fn orbital_gradient_solver_frame(
         first_occ,
         nvir,
     } = *orb;
+    // The run's J/K builders and whatever else the pool holds are live too.
+    // What they leave narrows the panels and refuses nothing: either stage's
+    // least still runs wherever the budget itself holds it.
+    let [b_least, t2_least] = gradient_stage_least_bytes(ao.naux(), point.c_sc.ncols(), orb)?;
+    let least = b_least.max(t2_least).saturating_add(ao.source_bytes());
+    let budget_bytes = crate::mo_factors::budget_in_pool(budget_bytes, ao.source_bytes())
+        .max(least.min(budget_bytes));
     let b = acc.time("gradient: b_full and its B blocks", || {
         let beside = b_block_stage_bytes(ao.naux(), orb);
         gradient_b_blocks(ao, &point.c_sc, orb, beside, budget_bytes, rss_probe)
@@ -976,26 +1145,15 @@ fn orbital_gradient_solver_frame(
     // intermediates: whole in memory when it fits (one panel, the bits of
     // `compute_t2`), else on disk or recomputed from `b_ov` per panel.
     let space = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
-    let t2_res = crate::mo_factors::rows_residency(
+    let (t2_res, t2_bytes) = crate::mo_factors::rows_placement(
         "OO-RI-MP2 t2 occupied slabs",
-        crate::mo_factors::RowPanelShape {
-            rows: nocc,
-            cols: nvir * nocc * nvir,
-            align: 1,
-            live: 3,
-            recomputable: true,
-        },
+        t2_slab_shape(orb),
         t2_stage_bytes(b.naux, orb).saturating_add(ao.source_bytes()),
         budget_bytes,
     )?;
     let _t2_charge = crate::rimp2::charge_mo_side_soft(
-        "OO-RI-MP2 t2 (whole, or the panels being read and gathered)",
-        t2_res
-            .panel_rows
-            .min(nocc)
-            .saturating_mul(if t2_res.panel_rows >= nocc { 1 } else { 3 })
-            .saturating_mul(nvir * nocc * nvir)
-            .saturating_mul(8),
+        "OO-RI-MP2 t2 (whole, or the panels being read)",
+        t2_bytes,
     );
     let mut t2 = acc.time("gradient: t2 and (ia|jb)", || {
         t2_panels(&point.b_ov_sc, &point.eps_sc, space, &t2_res)
@@ -1028,6 +1186,91 @@ fn b_block_stage_bytes(naux: usize, orb: &OrbitalSpace) -> usize {
         .saturating_mul(8)
 }
 
+/// Bytes the two stages of the orbital gradient hold at their narrowest beside
+/// the AO source and the J/K builders: the B blocks copied out of the least
+/// panels of `b_full`, and the intermediates with the t2 slabs one row at a time.
+/// Room for the panels read ahead from disk is in it: a run that recomputes them
+/// needs less ([`gradient_floor_bytes`]).
+fn gradient_stage_least_bytes(
+    naux: usize,
+    nmo: usize,
+    orb: &OrbitalSpace,
+) -> Result<[usize; 2], FerricError> {
+    Ok([
+        b_full_least_bytes(naux, nmo)?.saturating_add(b_block_stage_bytes(naux, orb)),
+        t2_stage_bytes(naux, orb).saturating_add(t2_least_slab_bytes(orb)),
+    ])
+}
+
+/// The least bytes either stage of [`gradient_stage_least_bytes`] is admitted
+/// in, on the tier that holds least.
+fn gradient_floor_bytes(
+    naux: usize,
+    nmo: usize,
+    orb: &OrbitalSpace,
+) -> Result<[usize; 2], FerricError> {
+    let policy = ferric_tensors::store::storage_policy()?;
+    let b_full = b_full_shape(naux, nmo, 0).least_bytes(policy);
+    let t2 = t2_slab_shape(orb).least_bytes(policy);
+    Ok([
+        b_full.saturating_add(b_block_stage_bytes(naux, orb)),
+        t2.saturating_add(t2_stage_bytes(naux, orb)),
+    ])
+}
+
+/// The t2 slabs of the gradient, one occupied row and up.
+fn t2_slab_shape(orb: &OrbitalSpace) -> crate::mo_factors::RowPanelShape {
+    crate::mo_factors::RowPanelShape {
+        rows: orb.nocc,
+        cols: orb.nvir * orb.nocc * orb.nvir,
+        align: 1,
+        live: T2_LIVE_PANELS,
+        recomputable: true,
+    }
+}
+
+/// Bytes of the t2 slabs live at once, one occupied row each.
+fn t2_least_slab_bytes(orb: &OrbitalSpace) -> usize {
+    orb.nvir
+        .saturating_mul(orb.nocc)
+        .saturating_mul(orb.nvir)
+        .saturating_mul(8 * T2_LIVE_PANELS)
+}
+
+/// Refuse an [`oo_ri_mp2`] run whose orbital gradient cannot fit `budget_bytes`,
+/// from the molecule and the sizes alone: for a driver to call before the
+/// reference SCF. `nmo` is the orbitals the SCF will keep
+/// ([`ferric_scf::lindep::retained_orbitals`]). The AO source and the J/K builders
+/// are not counted, so a budget between this and the least one that runs is
+/// refused only after the SCF.
+///
+/// # Errors
+///
+/// A stage of the gradient does not fit; the message names its bytes.
+pub fn oo_ri_mp2_preflight(
+    mol: &Molecule,
+    nmo: usize,
+    naux: usize,
+    frozen_core: usize,
+    budget_bytes: usize,
+) -> Result<(), FerricError> {
+    let nocc_total = mol.nelec() as usize / 2;
+    let nocc = active_occ(nocc_total, frozen_core)?;
+    let nvir = nmo.saturating_sub(nocc_total);
+    let label = "OO-RI-MP2 gradient intermediates";
+    check_gradient_intermediates_alloc(label, nocc, nvir, naux, nmo, budget_bytes)?;
+    let orb = OrbitalSpace::new(nocc, nvir, nocc_total, frozen_core);
+    let [b_full, t2] = gradient_floor_bytes(naux, nmo, &orb)?;
+    let what = "OO-RI-MP2 gradient B blocks and the least panels of b_full";
+    ferric_core::memory::check_alloc(what, b_full, budget_bytes)?;
+    let what = "OO-RI-MP2 gradient intermediates and the least t2 slabs";
+    ferric_core::memory::check_alloc(what, t2, budget_bytes)
+}
+
+/// Panels of t2 slabs live at once in a sweep ([`for_each_pair_batch`]): the one
+/// in use and, from disk, the one being read.
+pub(crate) const T2_LIVE_PANELS: usize = 2;
+
 /// Bytes beside the t2 slabs and the AO source in the gradient's GEMMs: its
 /// intermediates ([`gradient_intermediate_elems`]) and the point's `b_ov`.
 fn t2_stage_bytes(naux: usize, orb: &OrbitalSpace) -> usize {
@@ -1058,7 +1301,7 @@ fn oo_source_budget((naux, nao): (usize, usize), orb: &OrbitalSpace, budget: usi
         crate::mo_factors::StreamedBytes {
             whole: slab.saturating_mul(orb.nocc),
             chunk: 0,
-            floor: slab.saturating_mul(3),
+            floor: slab.saturating_mul(T2_LIVE_PANELS),
         },
         t2_stage_bytes(naux, orb),
         budget,
@@ -1109,26 +1352,6 @@ pub(crate) fn gradient_b_blocks(
         ferric_core::memory::warn_if_rss_over("OO-RI-MP2 b_full built", budget_bytes, 1.1);
     }
     GradientB::from_panels(&mut panels, nocc, nvir, first_occ, nocc_total)
-}
-
-/// `c` (`nbas × nmo`) padded back to `nbas` columns with trailing zero
-/// columns: the SCF's lindep convention ([`crate::rimp2::retained_mo_count`]).
-fn pad_mo_columns(c: Array2<f64>, nbas: usize) -> Array2<f64> {
-    if c.ncols() >= nbas {
-        return c;
-    }
-    let mut out = Array2::<f64>::zeros((c.nrows(), nbas));
-    out.slice_mut(ndarray::s![.., ..c.ncols()]).assign(&c);
-    out
-}
-
-/// Orbital energies padded to `nbas` with the SCF's sentinel `1e6` for the
-/// zero columns [`pad_mo_columns`] adds.
-fn pad_orbital_energies(mut eps: Vec<f64>, nbas: usize) -> Vec<f64> {
-    if eps.len() < nbas {
-        eps.resize(nbas, 1e6);
-    }
-    eps
 }
 
 /// The antisymmetric `(nmo, nmo)` matrix with `x` (shape `(nvir, nocc)`) in
@@ -1344,7 +1567,7 @@ pub fn compute_t2_and_integrals(
     first_occ: usize,
     _naux: usize,
 ) -> (Vec<f64>, Vec<f64>) {
-    let eri_ov = eri_ov_product(b_flat);
+    let eri_ov = eri_ov_product(b_flat, nvir);
     let mut t2 = eri_ov.clone();
     divide_by_mp2_denominators(&mut t2, eps, nocc, nvir, nocc_total, first_occ);
     (t2, eri_ov)
@@ -1361,18 +1584,38 @@ pub fn compute_t2(
     nocc_total: usize,
     first_occ: usize,
 ) -> Vec<f64> {
-    let mut t2 = eri_ov_product(b_flat);
+    let mut t2 = eri_ov_product(b_flat, nvir);
     divide_by_mp2_denominators(&mut t2, eps, nocc, nvir, nocc_total, first_occ);
     t2
+}
+
+/// The rows `(ia|·)` of the occupied orbitals from `i0` that `out` holds, one
+/// [`ferric_core::linalg::par_gemm_into`] per orbital, so a slab of any number
+/// of orbitals runs the products of the whole. Blocks of one orbital cost
+/// nothing on benzene/cc-pVTZ (0.96 and 0.98 of one GEMM at 1 and 3 threads).
+fn ovov_rows(
+    b_flat: &Array2<f64>,
+    i0: usize,
+    nvir: usize,
+    mut out: ndarray::ArrayViewMut2<'_, f64>,
+) {
+    for (r, rows) in out
+        .axis_chunks_iter_mut(ndarray::Axis(0), nvir.max(1))
+        .enumerate()
+    {
+        let i = i0 + r;
+        let a = b_flat.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
+        ferric_core::linalg::par_gemm_into(1.0, &a.t(), &b_flat.view(), 0.0, rows);
+    }
 }
 
 /// `(ia|jb) = Σ_P b[P,ia] b[P,jb]` as a flat C-order `nov²` vector, through
 /// [`ferric_core::linalg::par_gemm`] (fixed column blocks: the bits do not
 /// depend on the thread count).
-fn eri_ov_product(b_flat: &Array2<f64>) -> Vec<f64> {
+fn eri_ov_product(b_flat: &Array2<f64>, nvir: usize) -> Vec<f64> {
     let nov = b_flat.ncols();
     let mut eri_ov_mat = Array2::<f64>::zeros((nov, nov));
-    ferric_core::linalg::par_gemm(1.0, &b_flat.t(), &b_flat.view(), 0.0, &mut eri_ov_mat);
+    ovov_rows(b_flat, 0, nvir, eri_ov_mat.view_mut());
     // `zeros` is C-order, so the raw vector is `eri_ov[ia*nov + jb]`.
     eri_ov_mat.into_raw_vec_and_offset().0
 }
@@ -1510,7 +1753,8 @@ fn build_mp2_density_slabbed(
     nvir: usize,
     slab_elems: usize,
 ) -> (Array2<f64>, Array2<f64>) {
-    pair_density_slabbed(t2, nocc, nvir, slab_elems, PairDensity::Mp2)
+    let width = WorkerWidth::UNBOUNDED;
+    pair_density_slabbed(t2, nocc, nvir, slab_elems, PairDensity::Mp2, width)
 }
 
 /// Which amplitude-pair density [`pair_density_slabbed`] builds.
@@ -1546,6 +1790,39 @@ impl PairDensity {
     }
 }
 
+/// What a narrowed fan-out of the pair-density tasks is reported and charged as.
+pub(crate) const DENSITY_WIDTH: &str = "MP2 pair-density workers";
+
+/// `task(0..n)` in index order, as many at once as `width` has room for.
+fn density_tasks(
+    n: usize,
+    width: WorkerWidth,
+    task: impl Fn(usize) -> Array2<f64> + Sync + Send,
+) -> Vec<Array2<f64>> {
+    let mut parts = Vec::with_capacity(n);
+    let wave = width.wave_len(DENSITY_WIDTH, n);
+    ordered_waves(n, wave, task, |_, p| parts.push(p));
+    parts
+}
+
+/// Bytes the pair-density build holds beside the amplitudes:
+/// `(results, one worker)`. The results are one `nvir²` and one `nocc²` array
+/// per occupied orbital, summed at the end; a worker holds one partner slab of
+/// the `P_vv` task or two of the `P_oo` task, [`MP2_DENSITY_SLAB_ELEMS`] each
+/// at most (or one orbital's block, when that is larger).
+pub(crate) fn pair_density_bytes(nocc: usize, nvir: usize) -> (usize, usize) {
+    let (oo, vv) = (nocc.saturating_mul(nocc), nvir.saturating_mul(nvir));
+    let nov = nocc.saturating_mul(nvir);
+    let slabs = |unit: usize, n: usize| {
+        (MP2_DENSITY_SLAB_ELEMS / unit.max(1))
+            .clamp(1, n.max(1))
+            .saturating_mul(unit)
+    };
+    let worker = slabs(vv, nocc).max(slabs(nov, nvir).saturating_mul(2));
+    let results = nocc.saturating_add(1).saturating_mul(oo.saturating_add(vv));
+    (results.saturating_mul(8), worker.saturating_mul(8))
+}
+
 /// `(P_oo, P_vv)` of `kind` from the flat amplitudes: per-`i` `P_vv` tasks
 /// on the slab of `i`, per-`k` `P_oo` tasks ([`density_oo_task`]), one BLAS
 /// thread each, summed in index order (thread-count independent).
@@ -1555,9 +1832,9 @@ pub(crate) fn pair_density_slabbed(
     nvir: usize,
     slab_elems: usize,
     kind: PairDensity,
+    width: WorkerWidth,
 ) -> (Array2<f64>, Array2<f64>) {
     use ndarray::{s, ArrayView2};
-    use rayon::prelude::*;
 
     let nov = nocc * nvir;
     assert_eq!(t2.len(), nov * nov, "build_mp2_density: t2 length");
@@ -1573,16 +1850,10 @@ pub(crate) fn pair_density_slabbed(
     let (per_i, per_k): (Vec<Array2<f64>>, Vec<Array2<f64>>) =
         ferric_integrals::blas_threads::with_blas_threads(1, || {
             (
-                (0..nocc)
-                    .into_par_iter()
-                    .map(|i| kind.vv(slab(i), nocc, nvir, slab_elems))
-                    .collect(),
-                (0..nocc)
-                    .into_par_iter()
-                    .map(|k| {
-                        density_oo_task(|i| block(i, k), nocc, nvir, slab_elems, kind.oo_weights())
-                    })
-                    .collect(),
+                density_tasks(nocc, width, |i| kind.vv(slab(i), nocc, nvir, slab_elems)),
+                density_tasks(nocc, width, |k| {
+                    density_oo_task(|i| block(i, k), nocc, nvir, slab_elems, kind.oo_weights())
+                }),
             )
         });
     (
@@ -1599,134 +1870,62 @@ fn sum_in_order(r: usize, c: usize, parts: &[Array2<f64>]) -> Array2<f64> {
     acc
 }
 
-/// The amplitude blocks of one batch of occupied rows `[k0, k1)` of t2
-/// slabs ([`t2_panels`]): [`Self::block`]`(a, b) = A_ab = t2[(a,·),(b,·)]`
-/// (`nvir × nvir`) for `a` or `b` in the batch. Built by
-/// [`for_each_pair_batch`].
+/// The amplitude blocks of the occupied rows `[k0, k1)` that one panel of t2
+/// slabs ([`t2_panels`]) holds, of `nvir × nvir` each.
+///
+/// Closed-shell amplitudes have `t_ak^xy = t_ka^yx`, so the column block `A_ak`
+/// is read as `A_kaᵀ` and a batch needs its own panel only. A task that belongs
+/// to `k` reads row `k` in every tier, in memory too, so it has the same bits in
+/// each: `A_ak` as stored is another GEMM's output and may differ in the last
+/// digit.
 pub(crate) struct PairBatch<'a> {
     /// First occupied row of the batch.
     pub(crate) k0: usize,
     /// One past the last.
     pub(crate) k1: usize,
-    nocc: usize,
     nvir: usize,
-    /// All of t2 (flat `nov × nov`), when it is one panel in memory.
-    whole: Option<&'a [f64]>,
-    /// The slabs of the batch rows: `((k − k0)·nvir + x, b·nvir + y)`.
-    rows: &'a [f64],
-    /// The batch columns gathered: `A_ak` at `((k − k0)·nocc + a)·nvir²`.
-    cols: &'a [f64],
+    /// `((k − k0)·nvir + x, b·nvir + y)`.
+    rows: ndarray::ArrayView2<'a, f64>,
 }
 
 impl<'a> PairBatch<'a> {
-    /// `A_ab` for `a` or `b` in `[k0, k1)` (any `a`, `b` for a whole t2).
-    pub(crate) fn block(&self, a: usize, b: usize) -> ndarray::ArrayView2<'a, f64> {
-        use ndarray::{s, ArrayView2};
-        let (nv, nov) = (self.nvir, self.nocc * self.nvir);
-        if let Some(t) = self.whole {
-            return ArrayView2::from_shape((nov, nov), t)
-                .expect("t2 is nov x nov")
-                .slice_move(s![a * nv..(a + 1) * nv, b * nv..(b + 1) * nv]);
-        }
-        let in_batch = |x: usize| x >= self.k0 && x < self.k1;
-        if in_batch(b) {
-            let off = ((b - self.k0) * self.nocc + a) * nv * nv;
-            ArrayView2::from_shape((nv, nv), &self.cols[off..off + nv * nv]).expect("block")
-        } else {
-            assert!(in_batch(a), "pair block ({a}, {b}) outside the batch");
-            ArrayView2::from_shape(((self.k1 - self.k0) * nv, nov), self.rows)
-                .expect("batch slabs")
-                .slice_move(s![
-                    (a - self.k0) * nv..(a - self.k0 + 1) * nv,
-                    b * nv..(b + 1) * nv
-                ])
-        }
+    /// The rows of `k`: `[A_k0, A_k1, ...]`, `nvir × nov`.
+    fn slab(&self, k: usize) -> ndarray::ArrayView2<'a, f64> {
+        let at = (k - self.k0) * self.nvir;
+        self.rows.slice_move(ndarray::s![at..at + self.nvir, ..])
+    }
+
+    /// `[A_kb, A_bk]` of a `k` in the batch.
+    pub(crate) fn pair(&self, k: usize, b: usize) -> [ndarray::ArrayView2<'a, f64>; 2] {
+        let cols = b * self.nvir..(b + 1) * self.nvir;
+        let a_kb = self.slab(k).slice_move(ndarray::s![.., cols]);
+        [a_kb, a_kb.reversed_axes()]
     }
 }
 
-/// Sweep the t2 slabs `t2` in batches of occupied rows, one panel each, and
-/// hand each batch's blocks ([`PairBatch`]) to `f` in ascending order.
-/// `on_slabs(i0, slabs)` sees every panel once (`n·nvir × nov`, rows
-/// `i0..i0 + n`), in order, during the first sweep.
-///
-/// One panel in memory: one batch over the whole t2, no copy. Otherwise
-/// each batch reads every panel once (disk) or regenerates it (recompute),
-/// gathering the batch columns `A_ak` (one panel's worth of f64) and
-/// copying the batch rows; a batch's blocks are the same values as the
-/// whole t2's, so the tier changes no bit.
+/// Hand every panel of the t2 slabs `t2` to `f` as a [`PairBatch`], in ascending
+/// order: one sweep, on every tier.
 pub(crate) fn for_each_pair_batch(
     t2: &mut ferric_tensors::store::Panels<'_>,
     nocc: usize,
     nvir: usize,
-    mut on_slabs: impl FnMut(usize, ndarray::ArrayView2<'_, f64>),
     mut f: impl FnMut(&PairBatch<'_>) -> Result<(), FerricError>,
 ) -> Result<(), FerricError> {
-    use ndarray::{s, ArrayView2, ArrayViewMut2};
     let nov = nocc * nvir;
-    if let Some(all) = t2.store().and_then(|st| st.as_memory()) {
-        if t2.npanels() <= 1 {
-            let all = all.to_slice().expect("a memory store is contiguous");
-            on_slabs(
-                0,
-                ArrayView2::from_shape((nov, nov), all).expect("t2 is nov x nov"),
-            );
-            return f(&PairBatch {
-                k0: 0,
-                k1: nocc,
-                nocc,
-                nvir,
-                whole: Some(all),
-                rows: &[],
-                cols: &[],
-            });
-        }
-    }
     if nov == 0 {
         return Ok(());
     }
-    let kb = t2.panel_rows().max(1);
-    let nn = nvir * nvir;
-    let mut cols = vec![0.0; kb.min(nocc) * nocc * nn];
-    let mut rows = vec![0.0; kb.min(nocc) * nvir * nov];
-    let mut k0 = 0;
-    while k0 < nocc {
-        let k1 = (k0 + kb).min(nocc);
-        let first = k0 == 0;
-        t2.for_each_panel(|i0, v| {
-            let n = v.nrows();
-            let slabs = ArrayView2::from_shape((n * nvir, nov), v.as_slice().expect("contiguous"))
-                .expect("panel is n*nvir x nov");
-            if first {
-                on_slabs(i0, slabs);
-            }
-            if i0 == k0 {
-                rows[..n * nvir * nov].copy_from_slice(v.as_slice().expect("contiguous"));
-            }
-            for r in 0..n {
-                let a = i0 + r;
-                for k in k0..k1 {
-                    let off = ((k - k0) * nocc + a) * nn;
-                    ArrayViewMut2::from_shape((nvir, nvir), &mut cols[off..off + nn])
-                        .expect("block")
-                        .assign(
-                            &slabs.slice(s![r * nvir..(r + 1) * nvir, k * nvir..(k + 1) * nvir]),
-                        );
-                }
-            }
-            Ok(())
-        })?;
+    t2.for_each_panel(|k0, v| {
+        let n = v.nrows();
+        let flat = v.to_slice().expect("a panel is contiguous");
         f(&PairBatch {
             k0,
-            k1,
-            nocc,
+            k1: k0 + n,
             nvir,
-            whole: None,
-            rows: &rows[..(k1 - k0) * nvir * nov],
-            cols: &cols[..(k1 - k0) * nocc * nn],
-        })?;
-        k0 = k1;
-    }
-    Ok(())
+            rows: ndarray::ArrayView2::from_shape((n * nvir, nov), flat)
+                .expect("panel is n*nvir x nov"),
+        })
+    })
 }
 
 /// One `i` of `P_vv` ([`build_mp2_density`]): `Σ_j A_ij · (2 A_ijᵀ − A_ij)`
@@ -1737,7 +1936,7 @@ fn density_vv_task(
     nvir: usize,
     slab_elems: usize,
 ) -> Array2<f64> {
-    use ndarray::linalg::general_mat_mul;
+    use ferric_core::linalg::gemm;
     use ndarray::{s, Zip};
     let j_slab = (slab_elems / (nvir * nvir)).clamp(1, nocc);
     let mut acc = Array2::<f64>::zeros((nvir, nvir));
@@ -1754,7 +1953,7 @@ fn density_vv_task(
         }
         let a_slab = a_i.slice(s![.., j0 * nvir..j1 * nvir]);
         let m_slab = m.slice(s![..(j1 - j0) * nvir, ..]);
-        general_mat_mul(1.0, &a_slab, &m_slab, 1.0, &mut acc);
+        gemm(1.0, &a_slab, &m_slab, 1.0, &mut acc);
     }
     acc
 }
@@ -1769,7 +1968,7 @@ fn density_oo_task<'b>(
     slab_elems: usize,
     (d, e): (f64, f64),
 ) -> Array2<f64> {
-    use ndarray::linalg::general_mat_mul;
+    use ferric_core::linalg::gemm;
     use ndarray::{s, Zip};
     let nov = nocc * nvir;
     let a_slab = (slab_elems / nov).clamp(1, nvir);
@@ -1796,7 +1995,7 @@ fn density_oo_task<'b>(
         }
         let t_slab = tk.slice(s![.., ..width]);
         let m_slab = mk.slice(s![.., ..width]);
-        general_mat_mul(-1.0, &t_slab, &m_slab.t(), 1.0, &mut acc);
+        gemm(-1.0, &t_slab, &m_slab.t(), 1.0, &mut acc);
     }
     acc
 }
@@ -1834,8 +2033,7 @@ pub fn t2_panels<'p>(
             let flat = v.as_slice_mut().expect("a whole panel is contiguous");
             let mut c = ndarray::ArrayViewMut2::from_shape((n * nvir, nov), flat)
                 .expect("panel is n*nvir x nov");
-            let a = b_flat.slice(ndarray::s![.., i0 * nvir..(i0 + n) * nvir]);
-            ferric_core::linalg::par_gemm_into(1.0, &a.t(), &b_flat.view(), 0.0, c.view_mut());
+            ovov_rows(b_flat, i0, nvir, c.view_mut());
             divide_rows_by_mp2_denominators(
                 c.as_slice_mut().expect("contiguous"),
                 i0 * nvir,
@@ -1850,17 +2048,17 @@ pub fn t2_panels<'p>(
     )
 }
 
-/// [`build_mp2_density`] from occupied slabs ([`t2_panels`]), with the same
-/// tasks and summation order, so the same bits on every tier and at every
-/// panel height. In memory the slabs are read in place. Off memory, `P_vv`
-/// runs per panel as it is read, and `P_oo` gathers `A_ik` for a panel's
-/// worth of `k` from one sweep of the panels (`⌈nocc / panel_rows⌉` sweeps).
+/// [`build_mp2_density`] from occupied slabs ([`t2_panels`]) in one sweep, with
+/// the same bits on every tier and at every panel height. It relies on
+/// `t_ik^ab = t_ki^ba`, which every closed-shell amplitude has: `P_oo` reads
+/// `A_ik` as `A_kiᵀ`, so it agrees with [`build_mp2_density`] to rounding, and
+/// `P_vv` to the bit.
 pub fn build_mp2_density_panels(
     t2: &mut ferric_tensors::store::Panels<'_>,
     nocc: usize,
     nvir: usize,
 ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
-    pair_density_panels(t2, nocc, nvir, PairDensity::Mp2)
+    pair_density_panels(t2, nocc, nvir, PairDensity::Mp2, WorkerWidth::UNBOUNDED)
 }
 
 /// [`pair_density_slabbed`] from occupied slabs: see [`build_mp2_density_panels`].
@@ -1869,68 +2067,24 @@ pub(crate) fn pair_density_panels(
     nocc: usize,
     nvir: usize,
     kind: PairDensity,
+    width: WorkerWidth,
 ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
-    use ndarray::s;
-    use rayon::prelude::*;
-    let nov = nocc * nvir;
-    if let Some(all) = t2.store().and_then(|st| st.as_memory()) {
-        let all = all.to_slice().expect("a memory store is contiguous");
-        return Ok(pair_density_slabbed(
-            all,
-            nocc,
-            nvir,
-            MP2_DENSITY_SLAB_ELEMS,
-            kind,
-        ));
-    }
-    if nov == 0 {
-        return Ok((Array2::zeros((nocc, nocc)), Array2::zeros((nvir, nvir))));
-    }
     let slab_elems = MP2_DENSITY_SLAB_ELEMS;
     let mut per_i: Vec<Array2<f64>> = Vec::with_capacity(nocc);
     let mut per_k: Vec<Array2<f64>> = Vec::with_capacity(nocc);
-    for_each_pair_batch(
-        t2,
-        nocc,
-        nvir,
-        |_, slabs| {
-            let n = slabs.nrows() / nvir;
-            let parts: Vec<Array2<f64>> =
-                ferric_integrals::blas_threads::with_blas_threads(1, || {
-                    (0..n)
-                        .into_par_iter()
-                        .map(|r| {
-                            kind.vv(
-                                slabs.slice(s![r * nvir..(r + 1) * nvir, ..]),
-                                nocc,
-                                nvir,
-                                slab_elems,
-                            )
-                        })
-                        .collect()
-                });
-            per_i.extend(parts);
-        },
-        |pb| {
-            let parts: Vec<Array2<f64>> =
-                ferric_integrals::blas_threads::with_blas_threads(1, || {
-                    (pb.k0..pb.k1)
-                        .into_par_iter()
-                        .map(|k| {
-                            density_oo_task(
-                                |i| pb.block(i, k),
-                                nocc,
-                                nvir,
-                                slab_elems,
-                                kind.oo_weights(),
-                            )
-                        })
-                        .collect()
-                });
-            per_k.extend(parts);
-            Ok(())
-        },
-    )?;
+    for_each_pair_batch(t2, nocc, nvir, |pb| {
+        let n = pb.k1 - pb.k0;
+        ferric_integrals::blas_threads::with_blas_threads(1, || {
+            per_i.extend(density_tasks(n, width, |r| {
+                kind.vv(pb.slab(pb.k0 + r), nocc, nvir, slab_elems)
+            }));
+            per_k.extend(density_tasks(n, width, |r| {
+                let block = |i| pb.pair(pb.k0 + r, i)[1];
+                density_oo_task(block, nocc, nvir, slab_elems, kind.oo_weights())
+            }));
+        });
+        Ok(())
+    })?;
     Ok((
         sum_in_order(nocc, nocc, &per_k),
         sum_in_order(nvir, nvir, &per_i),
@@ -2172,38 +2326,32 @@ fn integral_response_kernel(
             .saturating_mul(8),
     );
     let mut oo_parts: Vec<Array2<f64>> = Vec::with_capacity(nocc);
-    for_each_pair_batch(
-        t2,
-        nocc,
-        nvir,
-        |_, _| {},
-        |pb| {
-            let blk = |i: usize, j: usize| pb.block(i, j);
-            pair_gamma_rows_from(
-                pb.k0,
-                &blk,
+    for_each_pair_batch(t2, nocc, nvir, |pb| {
+        let pair = |k: usize, j: usize| pb.pair(k, j);
+        pair_gamma_rows_from(
+            pb.k0,
+            &pair,
+            2.0,
+            1.0,
+            1.0,
+            b,
+            gamma.slice_mut(s![pb.k0..pb.k1, ..]),
+        );
+        oo_parts.extend(ordered_task_parts(pb.k0..pb.k1, (nvir, nocc), |i, acc| {
+            pair_ooov_term(
+                &pair,
                 2.0,
                 1.0,
-                1.0,
-                b,
-                gamma.slice_mut(s![pb.k0..pb.k1, ..]),
+                -1.0,
+                &ooov,
+                i,
+                nocc,
+                nvir,
+                &mut acc.view_mut(),
             );
-            oo_parts.extend(ordered_task_parts(pb.k0..pb.k1, (nvir, nocc), |i, acc| {
-                pair_ooov_term(
-                    &blk,
-                    2.0,
-                    1.0,
-                    -1.0,
-                    &ooov,
-                    i,
-                    nocc,
-                    nvir,
-                    &mut acc.view_mut(),
-                );
-            }));
-            Ok(())
-        },
-    )?;
+        }));
+        Ok(())
+    })?;
     acc.stop_nested(tok);
 
     let tok = acc.begin("  (ca|jb) contraction");
@@ -2270,6 +2418,7 @@ pub fn oo_ri_mp2(
         rhf.relativistic,
         "orbital-optimized MP2 (it rebuilds the nonrelativistic core Hamiltonian)",
     )?;
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, config.frozen_core, "OO-MP2")?;
     let nbas = obs.nbasis();
     let nelec = mol.nelec() as usize;
     let nocc_total = nelec / 2;
@@ -2279,8 +2428,8 @@ pub fn oo_ri_mp2(
     // zero columns, and carrying them made the Löwdin step (CᵀSC) singular
     // at the first DIIS extrapolation. The optimisation runs in the
     // `nmo`-column space and the result is padded back to `nbas` columns.
-    let nmo = crate::rimp2::retained_mo_count(rhf.mos_r())?;
-    let nvir = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
+    let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
+    let nvir = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
     let orb = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
 
     // Resolved once per call (not per iteration): the AO-tensor budget above
@@ -2342,6 +2491,18 @@ pub fn oo_ri_mp2(
         ferric_integrals::engine_pool::eri_precision(),
     )?;
     let ctx = ferric_core::parallel::ParallelContext::default();
+    // The J/K builders keep what the pool has free: the gradient's least stays
+    // reserved while they choose their tiers.
+    let naux = dfbs.nbasis();
+    let kernel = gradient_intermediate_elems(orb.nocc, orb.nvir, naux, nmo).saturating_mul(8);
+    let [b_least, t2_least] = gradient_stage_least_bytes(naux, nmo, &orb)?;
+    let label = "OO-RI-MP2 gradient intermediates";
+    let kernel_room = crate::rimp2::charge_mo_side(label, kernel)?;
+    // The rest of the larger stage, or as much of it as is free.
+    let rest = b_least.max(t2_least).saturating_sub(kernel);
+    let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(rest);
+    let label = "OO-RI-MP2 gradient, the rest of its larger stage";
+    let rest_room = crate::rimp2::charge_mo_side_soft(label, rest.min(free));
     let jk = OoJk::for_reference(
         &ctx,
         mol,
@@ -2352,6 +2513,7 @@ pub fn oo_ri_mp2(
         ferric_scf::reduce::resolve_band_bytes(budget_bytes),
         config.difference_jk,
     )?;
+    drop((kernel_room, rest_room));
 
     // Start from converged RHF orbitals. `c` is the solver's own frame; it is
     // kept continuous across iterations (DIIS mixes successive `c`s), while
@@ -2379,8 +2541,8 @@ pub fn oo_ri_mp2(
         converged,
         iterations,
         grad_norm,
-        mos: pad_mo_columns(point.c_sc, nbas),
-        orbital_energies: pad_orbital_energies(point.eps_sc, nbas),
+        mos: ferric_core::orbitals::pad_mo_columns(point.c_sc, nbas),
+        orbital_energies: ferric_core::orbitals::pad_orbital_energies(point.eps_sc, nbas),
         jk_route: jk_route.clone(),
         hf_jk: point.hf_jk,
         response_jk,
@@ -2660,6 +2822,29 @@ mod tests {
         ((p_oo, p_vv), (s_oo, s_vv))
     }
 
+    /// The check before the SCF asks for what the placements ask for: at
+    /// the floor of a stage it is admitted, one number below it is not.
+    /// FAILS if the check counts the panel a disk store reads ahead, which a
+    /// recomputing run does not hold: it then refuses budgets that run.
+    #[test]
+    fn the_early_check_is_the_floor_of_the_placements() {
+        let _g = crate::rimp2::store_tests::POLICY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for (naux, nmo, nocc) in [(84, 24, 5), (146, 58, 5), (60, 10, 2)] {
+            let orb = OrbitalSpace::new(nocc, nmo - nocc, nocc, 0);
+            let [b, t2] = gradient_floor_bytes(naux, nmo, &orb).unwrap();
+            let b_full =
+                |budget| b_full_residency(naux, nmo, b_block_stage_bytes(naux, &orb), budget);
+            let slabs = |budget| {
+                let resident = t2_stage_bytes(naux, &orb);
+                crate::mo_factors::rows_placement("t2", t2_slab_shape(&orb), resident, budget)
+            };
+            assert!(b_full(b).is_ok() && b_full(b - 8).is_err(), "{nmo}");
+            assert!(slabs(t2).is_ok() && slabs(t2 - 8).is_err(), "{nmo}");
+        }
+    }
+
     /// `b_full` that does not fit goes to disk, in panels as wide as the three
     /// live ones allow. Sized for two, the disk tier (charged three) never
     /// fitted and every such run recomputed its panels.
@@ -2675,6 +2860,51 @@ mod tests {
         assert_eq!(r.panel_rows, 16);
     }
 
+    /// Three panels of 24 rows are not the least `b_full` runs in: below them it
+    /// takes panels of 8, 16 rows, in blocks of 8. A height is the same on disk
+    /// and recomputed, and so are the bits. FAILS if a block of 24 is the least
+    /// panel, or if a tier dresses a low panel on another grid.
+    #[test]
+    fn b_full_panels_below_one_block_run_in_imat_blocks() {
+        use ferric_tensors::store::Tier;
+        let _g = crate::rimp2::store_tests::POLICY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (_, obs, dfbs, op, ..) = setup_h2();
+        let (nao, naux, nmo) = (obs.nbasis(), dfbs.nbasis(), 100usize);
+        let row = naux * nmo * 8;
+        for (rows, height) in [(24, 8), (47, 8), (48, 16), (71, 16), (72, 24), (99, 24)] {
+            let r = b_full_residency(naux, nmo, 0, rows * row).unwrap();
+            assert_eq!(r.panel_rows, height, "{rows} rows");
+        }
+        assert_eq!(b_full_least_bytes(naux, nmo).unwrap(), 24 * row);
+        // More orbitals than functions: only the shape matters here.
+        let c = Array2::from_shape_fn((nao, nmo), |(m, p)| ((m * 7 + p * 3) as f64).sin());
+        let ao = OoRiMp2AoTensors::build(&obs, &dfbs, op).unwrap();
+        let whole = compute_b_full_mo_with(&ao, &c).unwrap();
+        for height in [8, 16, 24] {
+            let of = |tier| {
+                let r = Residency {
+                    tier,
+                    panel_rows: height,
+                };
+                let mut out = Vec::new();
+                ao.b_full_panels(&c, &r)
+                    .unwrap()
+                    .for_each_panel(|_, b| {
+                        out.extend(b.iter().copied());
+                        Ok::<(), FerricError>(())
+                    })
+                    .unwrap();
+                out
+            };
+            let (disk, again) = (of(Tier::Disk), of(Tier::Recompute));
+            assert_eq!(disk.len(), whole.len());
+            let same = |(x, y): (&f64, &f64)| x.to_bits() == y.to_bits();
+            assert!(disk.iter().zip(&again).all(same), "{height} rows");
+        }
+    }
+
     /// The run's AO source leaves room for the narrowest panels of either
     /// stage of the gradient at every budget those run at, and with room for
     /// everything it is whole.
@@ -2685,7 +2915,8 @@ mod tests {
         let ao = naux * nao * nao * 8;
         let stages = [
             (b_block_stage_bytes(naux, &orb), 3 * 8 * naux * nmo * 8),
-            (t2_stage_bytes(naux, &orb), 3 * 468 * 49 * 468 * 8),
+            // one t2 panel in use, one being read
+            (t2_stage_bytes(naux, &orb), 2 * 468 * 49 * 468 * 8),
         ];
         assert!(oo_source_budget((naux, nao), &orb, 1 << 40) >= ao);
         let least = stages.iter().map(|(r, f)| r + f).max().unwrap();
@@ -3827,9 +4058,10 @@ mod tests {
     }
 
     /// The integral response (RI `Γ` route on the pool, no VVOV block)
-    /// against the scalar definition, on `t2` and `b_full` with no symmetry
-    /// and a frozen core, so a transposed block or a misplaced orbital offset
-    /// changes the result at order one.
+    /// against the scalar definition, with a frozen core, on a `b_full` with no
+    /// symmetry and a `t2` with only the one it always has, `t_ij^ab = t_ji^ba`,
+    /// which the kernel relies on. A transposed block or a misplaced orbital
+    /// offset changes the result at order one.
     ///
     /// Bar, per element: `G_ck` is `Σ c·t·B·B` over `N` monomials (`c` = ±1
     /// or ±2, exact). Each route forms every monomial with two rounded
@@ -3859,7 +4091,8 @@ mod tests {
                 .wrapping_add(1442695040888963407);
             ((state >> 11) as f64) / ((1u64 << 53) as f64) - 0.5
         };
-        let t2: Vec<f64> = (0..nov * nov).map(|_| next()).collect();
+        let r = Array2::from_shape_fn((nov, nov), |_| next());
+        let t2: Vec<f64> = (&r + &r.t()).iter().copied().collect();
         let b_full = Array3::from_shape_fn((naux, nmo, nmo), |_| next());
         let f_mo = Array2::from_shape_fn((nmo, nmo), |_| next());
         let (g_ref, s_ref, n) =
@@ -3932,6 +4165,38 @@ mod tests {
         for ((a, i), x) in full.indexed_iter() {
             let want = 4.0 * f_mo[(nocc_total + a, first_occ + i)] + 2.0 * g[(a, i)];
             assert_eq!(x.to_bits(), want.to_bits(), "4F + 2G at ({a}, {i})");
+        }
+    }
+
+    /// Slabs on disk are read once for a density and once for the integral
+    /// response, however narrow the panels. Catches a sweep per batch, which
+    /// gathered the column blocks `A_ak`: `nocc` times the reads at one orbital
+    /// a panel.
+    #[test]
+    fn a_pair_sweep_reads_every_t2_panel_once() {
+        use crate::orbital_gradient_gemm::GradientB;
+        use ferric_tensors::store::{trace::record_io, Residency, Tier};
+        let (naux, nocc, nvir) = (7, 4, 5);
+        let b_ov = Array2::from_shape_fn((naux, nocc * nvir), |(p, x)| ((3 * p + x) as f64).sin());
+        let eps: Vec<f64> = (0..nocc + nvir).map(|k| k as f64 - 3.5).collect();
+        let b_full = Array3::from_shape_fn((naux, nocc + nvir, nocc + nvir), |(p, q, r)| {
+            ((p + 5 * q + 11 * r) as f64).cos()
+        });
+        let b = GradientB::extract(&b_full, nocc, nvir, 0, nocc);
+        for h in [1, 2] {
+            let res = Residency {
+                tier: Tier::Disk,
+                panel_rows: h,
+            };
+            let ((), files) = record_io(|| {
+                let space = OrbitalSpace::new(nocc, nvir, nocc, 0);
+                let mut t2 = t2_panels(&b_ov, &eps, space, &res).unwrap();
+                build_mp2_density_panels(&mut t2, nocc, nvir).unwrap();
+                integral_response_kernel(&mut t2, &b, 2, &mut PhaseAccumulator::new()).unwrap();
+            });
+            assert_eq!(files.len(), 1, "one file of slabs");
+            let panels = nocc.div_ceil(h) as u64;
+            assert_eq!(files[0].calls.reads, 2 * panels, "panels of {h}");
         }
     }
 

@@ -26,10 +26,10 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
-use ferric_scf::diis::Diis;
 use ferric_scf::result::{ScfResult, Spin};
 use ferric_scf::rhf::{build_jk, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_solve::diis::Diis;
 
 /// `FERRIC_FF_TRACE` descriptor: finite-field α driver trace (env-only debug toggle).
 static FF_TRACE: ferric_core::config::ConfigVar<bool> = ferric_core::config::ConfigVar {
@@ -57,7 +57,7 @@ static FF_UNRELAXED: ferric_core::config::ConfigVar<bool> = ferric_core::config:
 use ndarray::Array2;
 use ndarray_linalg::{Eigh, UPLO};
 
-use crate::rimp2::{compute_mp2_intermediates, RiMp2Config};
+use crate::rimp2::{compute_mp2_intermediates_ov_only, RiMp2Config};
 use crate::zvector::build_relaxed_density_ao;
 
 /// Which MP2 1-PDM to difference for the finite-field polarizability.
@@ -122,27 +122,10 @@ pub(crate) fn solve_rhf_with_external(
     let nocc = (nelec / 2) as usize;
     let vnn = mol.nuclear_repulsion();
 
-    // S^{-1/2} for the symmetric (Löwdin) orthogonalization.
-    let (s_evals, s_evecs) = s
-        .eigh(UPLO::Upper)
-        .map_err(|e| FerricError::Lapack(format!("S diag: {e}")))?;
-    let mut u_scaled = s_evecs.clone();
-    for i in 0..n {
-        let scale = 1.0 / s_evals[i].sqrt();
-        for mu in 0..n {
-            u_scaled[(mu, i)] *= scale;
-        }
-    }
-    let s_inv_sqrt = u_scaled.dot(&s_evecs.t());
-
-    let diag = |f: &Array2<f64>| -> Result<(Vec<f64>, Array2<f64>), FerricError> {
-        // F' = S^{-1/2} F S^{-1/2}; eigvecs back-transformed by S^{-1/2}.
-        let f_orth = s_inv_sqrt.dot(f).dot(&s_inv_sqrt);
-        let (e, c_orth) = f_orth
-            .eigh(UPLO::Upper)
-            .map_err(|err| FerricError::Lapack(format!("F diag: {err}")))?;
-        Ok((e.to_vec(), s_inv_sqrt.dot(&c_orth)))
-    };
+    // S^{-1/2}, or the rectangular X that drops the near-null overlap modes
+    // (never scaled by 1/sqrt(λ)); the dropped orbitals come back as padding.
+    let x = ferric_scf::rohf::rohf_orthogonalizer(&s)?;
+    let diag = |f: &Array2<f64>| ferric_scf::rohf::diagonalize(f, &x);
 
     // Core guess.
     let (_, c0) = diag(&h)?;
@@ -254,7 +237,8 @@ fn mp2_relaxed_density_ao(
             ctx, mol, obs, dfbs, op, bounds, rhf, config,
         ),
         DensityMode::Unrelaxed => {
-            let inter = compute_mp2_intermediates(mol, obs, dfbs, op, rhf, config)?;
+            let rhf = &*rhf.retained()?;
+            let inter = compute_mp2_intermediates_ov_only(mol, obs, dfbs, op, rhf, config)?;
             let orb = inter.orbital_space();
             Ok(build_relaxed_density_ao(
                 rhf.mos_r(),

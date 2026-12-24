@@ -63,7 +63,6 @@ use serde_json::Value;
 
 const AUX: &str = "def2-universal-jkfit";
 const RI: CasScfIntegrals = CasScfIntegrals::Ri { aux: AUX };
-const BUDGET: usize = 1 << 32;
 
 fn normals(n: usize, seed: u64) -> Vec<f64> {
     let mut st = seed;
@@ -102,7 +101,7 @@ fn col1(c: ndarray::ArrayView2<'_, f64>) -> f64 {
 
 /// `max_{mn,ls} Σ_P |B[P,mn]| |B[P,ls]|`.
 fn abs_bound(ri: &RiTensor) -> f64 {
-    let a = ri.tensor().mapv(f64::abs);
+    let a = ri.to_dense().unwrap().mapv(f64::abs);
     let g = a.t().dot(&a);
     maxabs(g.iter())
 }
@@ -132,7 +131,7 @@ fn pair<'a>(
     nmo: usize,
     cfg: impl Fn(CasScfIntegrals) -> CasScfConfig,
 ) -> Pair<'a> {
-    let t = RiTensor::build(mol, prep, AUX, BUDGET).unwrap();
+    let t = RiTensor::build(mol, prep, AUX).unwrap();
     let e_abs = abs_bound(&t);
     let naux = t.naux();
     let ri = CasScfProblem::new(mol, prep, nmo, &cfg(RI)).unwrap();
@@ -142,7 +141,7 @@ fn pair<'a>(
         prep,
         nmo,
         &cfg(CasScfIntegrals::Dense),
-        t.reconstruct_ao_eri(),
+        t.reconstruct_ao_eri().unwrap(),
     )
     .unwrap();
     Pair {
@@ -348,9 +347,10 @@ fn nevpt2_check(file: &str, n_core: usize, n_active: usize, nel: (usize, usize))
         ..fixed
     };
     let r = sc_nevpt2(&mol, &prep, &reference, &ri_cfg).unwrap();
-    let t = RiTensor::build(&mol, &prep, AUX, BUDGET).unwrap();
+    let t = RiTensor::build(&mol, &prep, AUX).unwrap();
     let e_abs = abs_bound(&t);
-    let d = sc_nevpt2_with_ao_eri(&mol, &prep, &reference, &fixed, t.reconstruct_ao_eri()).unwrap();
+    let eri = t.reconstruct_ao_eri().unwrap();
+    let d = sc_nevpt2_with_ao_eri(&mol, &prep, &reference, &fixed, eri).unwrap();
     let n = prep.nbasis() as f64;
     let nmo = cas.mo_coeff.ncols();
     let c1 = col1(cas.mo_coeff.view());

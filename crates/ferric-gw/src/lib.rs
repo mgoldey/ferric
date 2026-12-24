@@ -71,6 +71,7 @@ pub use contour::{
 pub use method::GwMethod;
 
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::{ActiveOccupied, OrbitalSpace, OrbitalSpaces};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -420,10 +421,13 @@ pub fn run_u_gw(
             "run_u_gw: closed-shell ScfResult — use run_gw instead".into(),
         ));
     }
+    ferric_scf::occupations::require_gap(mol, scf, "run_u_gw")?;
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies; UHF borrowed.
     // Everything below (W, B̃, Σ, evGW's shifted reference) sees the same view.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let scf: &ScfResult = &scf_view;
+    let scf = &*scf_view.retained()?;
+    let spaces = scf.orbital_spaces(mol, gw_cfg.frozen_core)?;
+    let [alpha, beta] = spaces.alpha_beta()?;
 
     // Fail fast on an out-of-range qp_mos BEFORE the expensive RPA/B̃-tensor
     // work below — same reasoning as run_gw's identical check (an
@@ -433,10 +437,9 @@ pub fn run_u_gw(
     let qp_range = gw_cfg
         .qp_mos
         .clone()
-        .unwrap_or_else(|| default_u_qp_range(mol, scf));
-    let nmo = scf.eps_alpha.len();
+        .unwrap_or_else(|| default_qp_range(&spaces));
     // The range indexes both spins: bound it by the smaller MO count.
-    let nmo_beta = scf.eps_beta.as_ref().map_or(nmo, Vec::len);
+    let (nmo, nmo_beta) = (alpha.nmo(), beta.nmo());
     let nmo_both = nmo.min(nmo_beta);
     if qp_range.end > nmo_both {
         return Err(FerricError::General(format!(
@@ -444,7 +447,15 @@ pub fn run_u_gw(
             qp_range.end
         )));
     }
-    check_u_vxc_len(vxc_diag, nmo)?;
+    let vxc_kept = vxc_diag
+        .map(|(va, vb)| -> Result<_, FerricError> {
+            Ok((
+                retained_vxc("run_u_gw", "α ", va, nmo, obs.nbasis())?,
+                retained_vxc("run_u_gw", "β ", vb, nmo_beta, obs.nbasis())?,
+            ))
+        })
+        .transpose()?;
+    let vxc_diag = vxc_kept.as_ref().map(|(va, vb)| (va, vb));
 
     // GW Σ_c requires the per-frequency inverse-dielectric stack; force it on
     // regardless of what the external caller left in `pdep_cfg` (M9 gate).
@@ -459,14 +470,13 @@ pub fn run_u_gw(
         ..gw_cfg.clone()
     };
     let t = timing::Stage::start("ugw:mo_b(both spins)");
-    // n_α ≥ n_β: the alpha count covers both spins' occupied rows.
-    let n_alpha = (mol.nelec() as usize + mol.multiplicity).saturating_sub(1) / 2;
+    // n_α ≥ n_β: the alpha window covers both spins' occupied rows.
     let mo_b_pair = mo_b::build_window_b_both_spins(
         GwSystem::new(mol, obs, dfbs, op),
         scf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,
-        sigma_rows(&qp_range, n_alpha, gw_cfg, pdep_cfg),
+        sigma_rows(&qp_range, alpha.active_occupied(), gw_cfg),
     );
     t.end();
     let (mo_b_a, mo_b_b) = mo_b_pair?;
@@ -522,6 +532,12 @@ pub fn run_u_gw(
             "U-sc-COHSEX not implemented; see plan P2.".into(),
         )),
     }?;
+    warn_unconverged(&result, gw_cfg);
+    Ok(result)
+}
+
+/// Say on stderr which loops of an unrestricted run did not converge.
+fn warn_unconverged(result: &UGwResult, gw_cfg: &GwConfig) {
     if !result.outer_converged {
         eprintln!(
             "warning: U-{:?} eigenvalue self-consistency did NOT converge in {} \
@@ -546,36 +562,27 @@ pub fn run_u_gw(
             );
         }
     }
-    Ok(result)
 }
 
-/// `run_u_gw`'s per-spin v_xc diagonals are absolute-MO-indexed, so each must
-/// have exactly `nmo` entries (a mismatch would index out of range inside the
-/// rayon QP sweep, or silently read the wrong MO).
-fn check_u_vxc_len(
-    vxc_diag: Option<(&Array1<f64>, &Array1<f64>)>,
+/// The v_xc diagonal of the `nmo` retained MOs. A caller's diagonal is
+/// absolute-MO-indexed over the retained MOs or over every MO column of the
+/// SCF result (`nbas`, the padded ones last); any other length is an error
+/// (it would index out of range inside the rayon QP sweep, or silently read
+/// the wrong MO), which names the `spin` it came with (`"α "`, `"β "`, or empty).
+fn retained_vxc(
+    who: &str,
+    spin: &str,
+    v: &Array1<f64>,
     nmo: usize,
-) -> Result<(), FerricError> {
-    match vxc_diag {
-        Some((va, vb)) if va.len() != nmo || vb.len() != nmo => Err(FerricError::General(format!(
-            "run_u_gw: vxc_diag lengths (α {}, β {}) must equal the number of MOs ({nmo})",
-            va.len(),
-            vb.len()
-        ))),
-        _ => Ok(()),
+    nbas: usize,
+) -> Result<Array1<f64>, FerricError> {
+    if v.len() != nmo && v.len() != nbas {
+        return Err(FerricError::General(format!(
+            "{who}: vxc_diag length {spin}{} must equal the number of MOs ({nmo})",
+            v.len()
+        )));
     }
-}
-
-fn default_u_qp_range(mol: &Molecule, scf: &ScfResult) -> std::ops::Range<usize> {
-    let nelec = mol.nelec();
-    let two_s = (mol.multiplicity as i32) - 1;
-    let nocc_a = ((nelec + two_s) / 2) as usize;
-    let nocc_b = ((nelec - two_s) / 2) as usize;
-    let nocc_max = nocc_a.max(nocc_b);
-    let nmo = scf.eps_alpha.len();
-    let lo = nocc_max.saturating_sub(3);
-    let hi = (nocc_max + 3).min(nmo);
-    lo..hi
+    Ok(v.slice(ndarray::s![..nmo]).to_owned())
 }
 
 /// Top-level dispatch.
@@ -621,6 +628,12 @@ pub(crate) fn run_gw_keep_b(
             "ferric-gw: spike supports closed-shell (RHF) only".into(),
         ));
     }
+    ferric_scf::occupations::require_gap(mol, rhf, "run_gw")?;
+    // Every state below is a retained MO: a lindep-padded column has no
+    // quasiparticle.
+    let rhf = &*rhf.retained()?;
+    let spaces = rhf.orbital_spaces(mol, gw_cfg.frozen_core)?;
+    let space = spaces.closed_shell()?;
     // Fail fast on an out-of-range qp_mos BEFORE the expensive RPA/B̃-tensor
     // work below — qp_range is a plain user-suppliable Range<usize> with no
     // upper-bound validation anywhere else, and an out-of-range upper bound
@@ -629,22 +642,18 @@ pub(crate) fn run_gw_keep_b(
     let qp_range = gw_cfg
         .qp_mos
         .clone()
-        .unwrap_or_else(|| default_qp_range(mol, rhf));
-    let nmo = rhf.eps_r().len();
+        .unwrap_or_else(|| default_qp_range(&spaces));
+    let nmo = space.nmo();
     if qp_range.end > nmo {
         return Err(FerricError::General(format!(
             "run_gw: qp_mos upper bound {} exceeds the number of MOs ({nmo})",
             qp_range.end
         )));
     }
-    if let Some(v) = vxc_diag {
-        if v.len() != nmo {
-            return Err(FerricError::General(format!(
-                "run_gw: vxc_diag length {} must equal the number of MOs ({nmo})",
-                v.len()
-            )));
-        }
-    }
+    let vxc_kept = vxc_diag
+        .map(|v| retained_vxc("run_gw", "", v, nmo, obs.nbasis()))
+        .transpose()?;
+    let vxc_diag = vxc_kept.as_ref();
 
     // 1. Run PDEP-RPA to get {λ_α(iω_k), V_α^dressed, B̃^P_ia}.
     //    GW Σ_c needs the inverse-dielectric stack — force the flag (M9 gate).
@@ -668,7 +677,7 @@ pub(crate) fn run_gw_keep_b(
         rhf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,
-        sigma_rows(&qp_range, (mol.nelec() as usize) / 2, gw_cfg, pdep_cfg),
+        sigma_rows(&qp_range, space.active_occupied(), gw_cfg),
     );
     t.end();
     let mo_b = mo_b?;
@@ -739,25 +748,21 @@ pub(crate) fn run_gw_keep_b(
 
 /// The rows (absolute MO indices) of the dressed MO tensor a Σ driver
 /// builds: the quasiparticle window `qp_range`, and when the continuation
-/// may use contour deformation (G0W0, evGW₀, evGW) also every active occupied
-/// row from the frozen core up to `n_occ`, which the real-frequency W reads
-/// (`contour::ScreeningChannel::of`). COHSEX reads the window only. Under
-/// `Hybrid` with the Chebyshev–tan W quadrature contour is unavailable and every
-/// state keeps Padé (`ContourScreen::for_config`), so the window stays narrow.
+/// may use contour deformation (G0W0, evGW₀, evGW) also every row of
+/// `occupied`, the active occupied orbitals, which the real-frequency W reads
+/// (`contour::ScreeningChannel::of`). COHSEX reads the window only.
 fn sigma_rows(
     qp_range: &std::ops::Range<usize>,
-    n_occ: usize,
+    occupied: ActiveOccupied,
     gw_cfg: &GwConfig,
-    pdep_cfg: &PdepRpaConfig,
 ) -> std::ops::Range<usize> {
     let sigma = matches!(
         gw_cfg.method,
         GwMethod::G0W0 | GwMethod::EvGw0 | GwMethod::EvGw
     );
-    let hybrid_without_contour = gw_cfg.qp_continuation == QpContinuation::Hybrid
-        && pdep_cfg.quadrature.scheme == ferric_rpa::config::QuadratureScheme::ChebyshevTan;
-    if sigma && gw_cfg.qp_continuation.may_use_contour() && !hybrid_without_contour {
-        gw_cfg.frozen_core.min(qp_range.start)..qp_range.end.max(n_occ)
+    if sigma && gw_cfg.qp_continuation.may_use_contour() {
+        let occ = occupied.range();
+        occ.start.min(qp_range.start)..occ.end.max(qp_range.end)
     } else {
         qp_range.clone()
     }
@@ -818,53 +823,65 @@ fn warn_gw_unconverged(result: &GwResult, gw_cfg: &GwConfig) {
     }
 }
 
-fn default_qp_range(mol: &Molecule, rhf: &ScfResult) -> std::ops::Range<usize> {
-    let nocc = (mol.nelec() as usize) / 2;
-    let nmo = rhf.eps_r().len();
-    let lo = nocc.saturating_sub(3);
-    let hi = (nocc + 3).min(nmo);
-    lo..hi
+/// The quasiparticle window of a run that names none: three occupied and three
+/// virtual orbitals around the gap, of the spin with more occupied ones.
+fn default_qp_range(spaces: &OrbitalSpaces) -> std::ops::Range<usize> {
+    let window = |s: &OrbitalSpace| {
+        let nocc = s.all_occupied().len();
+        nocc.saturating_sub(3)..(nocc + 3).min(s.nmo())
+    };
+    let widest = spaces.spins().max_by_key(|s| s.all_occupied().len());
+    widest.map_or(0..0, window)
 }
 
 #[cfg(test)]
 mod sigma_rows_tests {
     use super::*;
-    use ferric_rpa::config::QuadratureScheme;
 
-    fn rows(cont: QpContinuation, scheme: QuadratureScheme) -> std::ops::Range<usize> {
+    fn rows(cont: QpContinuation) -> std::ops::Range<usize> {
+        rows_with_core(cont, 0)
+    }
+
+    fn rows_with_core(cont: QpContinuation, frozen_core: usize) -> std::ops::Range<usize> {
         let gw = GwConfig {
             method: GwMethod::G0W0,
             qp_continuation: cont,
             ..GwConfig::default()
         };
-        let mut pdep = PdepRpaConfig::default();
-        pdep.quadrature.scheme = scheme;
         // 100 occupied, QP window 97..103
-        sigma_rows(&(97..103), 100, &gw, &pdep)
+        let space = OrbitalSpace::checked(100, 1000, frozen_core).unwrap();
+        sigma_rows(&(97..103), space.active_occupied(), &gw)
     }
 
     #[test]
-    fn contour_reads_every_occupied_row() {
-        assert_eq!(
-            rows(QpContinuation::Contour, QuadratureScheme::GaussLegendre).start,
-            0
-        );
-        assert_eq!(
-            rows(QpContinuation::Hybrid, QuadratureScheme::GaussLegendre).start,
-            0
-        );
+    fn contour_and_hybrid_read_every_occupied_row() {
+        assert_eq!(rows(QpContinuation::Contour).start, 0);
+        assert_eq!(rows(QpContinuation::Hybrid).start, 0);
+    }
+
+    /// The frozen orbitals are not in the screening, so contour deformation
+    /// reads the active occupied rows only.
+    #[test]
+    fn contour_reads_no_frozen_row() {
+        assert_eq!(rows_with_core(QpContinuation::Contour, 12), 12..103);
+    }
+
+    /// Three below and three above the gap, of the larger spin, within the MOs.
+    #[test]
+    fn the_default_window_straddles_the_gap() {
+        let xyz = "3\nh2o\nO 0 0 0\nH 0 0.7 0.6\nH 0 -0.7 0.6\n";
+        let mol = Molecule::parse_xyz(xyz, 0, 1).unwrap();
+        for (nmo, want) in [(24, 2..8), (7, 2..7)] {
+            let s = OrbitalSpaces::restricted(&mol, nmo, 1).unwrap();
+            assert_eq!(default_qp_range(&s), want);
+        }
+        let triplet = Molecule::parse_xyz(xyz, 0, 3).unwrap();
+        let s = OrbitalSpaces::unrestricted(&triplet, [24, 24], 1).unwrap();
+        assert_eq!(default_qp_range(&s), 3..9, "alpha has 6 occupied");
     }
 
     #[test]
-    fn pade_and_hybrid_without_contour_keep_the_window() {
-        assert_eq!(
-            rows(QpContinuation::Pade, QuadratureScheme::GaussLegendre),
-            97..103
-        );
-        // Hybrid on the Chebyshev-tan W grid solves every state by Pade.
-        assert_eq!(
-            rows(QpContinuation::Hybrid, QuadratureScheme::ChebyshevTan),
-            97..103
-        );
+    fn pade_keeps_the_window() {
+        assert_eq!(rows(QpContinuation::Pade), 97..103);
     }
 }

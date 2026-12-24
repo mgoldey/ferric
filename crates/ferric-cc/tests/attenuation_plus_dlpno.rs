@@ -150,7 +150,7 @@ fn attenuation_vs_coulomb_pair_locality() {
 /// than Coulomb's.
 #[test]
 fn pair_resolved_correlation_vs_distance() {
-    use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+    use ferric_mp2::rimp2::compute_rpa_intermediates;
 
     let ctx = ParallelContext::default();
     for path in [
@@ -183,9 +183,15 @@ fn pair_resolved_correlation_vs_distance() {
             ("erfc(0.42) ", Operator::erfc(0.42)),
             ("erfc(1.00) ", Operator::erfc(1.00)),
         ] {
-            let inter =
-                compute_rpa_intermediates(&mol, &obs, &dfbs, op, &rhf, &RiMp2Config::default())
-                    .unwrap();
+            let inter = compute_rpa_intermediates(
+                &obs,
+                &dfbs,
+                op,
+                &rhf,
+                &rhf.orbital_spaces(&mol, 0).unwrap(),
+                None,
+            )
+            .unwrap();
             let (no, nv, naux) = (inter.nocc, inter.nvir, inter.naux);
             let b = &inter.b_ov;
             let eps = rhf.eps_r();

@@ -57,6 +57,7 @@ integrators and thermostats over any energy/gradient source; the SCF and MM
 front ends are `ferric_scf::run_aimd` and `ferric_mm::run_ffmd`).
 
 **Support**: `ferric-tensors` (the `einsum!` contraction macro),
+`ferric-solve` (iterative solvers: the symmetric block Davidson),
 `ferric-quadrature` (Lebedev grids, minimax Laplace roots), `ferric-export`
 (cube files, NPZ, GTO evaluation).
 

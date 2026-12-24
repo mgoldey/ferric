@@ -10,10 +10,8 @@
 //! involved) reproduces.
 //!
 //! Both runs converge the SCF to energy_conv 1e-12 / density_conv 1e-10: the
-//! default 1e-6 energy criterion alone puts ~1e-2 of noise on the stencil, and
-//! the energy task would otherwise take the f32 RI-J tensor (jitter ~1e-6 Ha,
-//! ~1e-2 on a second difference at this step); geometry tasks use f64. The J/K
-//! route is pinned to `exact` because the energy task defaults to RI-JK while
+//! default 1e-6 energy criterion alone puts ~1e-2 of noise on the stencil. The
+//! J/K route is pinned to `exact` because the energy task defaults to RI-JK while
 //! the analytic gradients here differentiate the four-centre reference.
 //!
 //! Bar, derived from the two stencils: the gradient stencil (`delta = 5e-3`
@@ -95,14 +93,15 @@ fn method_block(kind: &str) -> String {
 /// A well-formed input: `task` inside `[method]`.
 fn toml_for(xyz: &std::path::Path, kind: &str, task: &str, extra: &str) -> String {
     let m = method_block(kind).replacen("[method]\n", &format!("[method]\ntask = \"{task}\"\n"), 1);
-    // `[scf] jk` is read by the MP2 kinds only; pdep-rpa is always four-centre.
-    let jk = if kind == "pdep-rpa" {
-        ""
-    } else {
-        "jk = \"exact\"\n"
+    // The fit keys are read by the MP2 kinds only; the pdep-rpa gradient is
+    // always four-centre.
+    let jk = match (kind, task) {
+        ("pdep-rpa", "energy") => "ri_j_precision = \"f64\"\n",
+        ("pdep-rpa", _) => "",
+        _ => "ri_j_precision = \"f64\"\njk = \"exact\"\n",
     };
     format!(
-        "[molecule]\nxyz = \"{}\"\n[basis]\nname = \"sto-3g\"\n{m}[scf]\nenergy_conv = 1e-12\ndensity_conv = 1e-10\nri_j_precision = \"f64\"\n{jk}{extra}",
+        "[molecule]\nxyz = \"{}\"\n[basis]\nname = \"sto-3g\"\n{m}[scf]\nenergy_conv = 1e-12\ndensity_conv = 1e-10\n{jk}{extra}",
         xyz.display()
     )
 }

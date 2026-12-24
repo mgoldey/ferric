@@ -39,14 +39,13 @@ use crate::u_rimp2::{
 };
 use ferric_core::external_potential::ExternalPotential;
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::OrbitalSpace;
+use ferric_core::orbitals::{active_vir, pad_mo_columns, pad_orbital_energies, OrbitalSpace};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
-use ferric_scf::diis::Diis;
 use ferric_scf::direct_j::DirectJ;
 use ferric_scf::direct_k::DirectK;
 use ferric_scf::fock::{JBuilder, KBuilder};
@@ -55,6 +54,7 @@ use ferric_scf::result::DfJkRoute;
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::PreparedAux;
 use ferric_scf::{ScfResult, Spin};
+use ferric_solve::diis::Diis;
 use ndarray::Array2;
 
 /// Configuration for U-OO-RI-MP2.
@@ -439,6 +439,50 @@ fn u_point_bytes(naux: usize, sp: &USpaces) -> usize {
         .saturating_add(naux.saturating_mul(ov).saturating_mul(8))
 }
 
+/// Bytes [`u_oo_ri_mp2`] charges at least beside the AO source and the J/K
+/// builders: a point's amplitudes with its gradient's intermediates.
+fn u_oo_least_bytes(naux: usize, sp: &USpaces) -> usize {
+    crate::u_rimp2::u_gradient_intermediate_elems(naux, sp.nocc_a, sp.nvir_a, sp.nocc_b, sp.nvir_b)
+        .saturating_mul(8)
+        .saturating_add(u_amplitude_bytes(
+            sp.nocc_a, sp.nvir_a, sp.nocc_b, sp.nvir_b,
+        ))
+}
+
+/// Refuse a [`u_oo_ri_mp2`] run whose amplitudes and gradient cannot fit
+/// `budget_bytes`, as [`crate::oo_rimp2::oo_ri_mp2_preflight`] does for a closed
+/// shell. The AO source and the J/K builders are not counted, so a budget
+/// between this and the least one that runs is refused only after the SCF.
+///
+/// # Errors
+///
+/// They do not fit; the message names their bytes.
+pub fn u_oo_ri_mp2_preflight(
+    mol: &Molecule,
+    nmo: usize,
+    naux: usize,
+    frozen_core: usize,
+    budget_bytes: usize,
+) -> Result<(), FerricError> {
+    let two_s = mol.multiplicity - 1;
+    let nocc_total_a = (mol.nelec() as usize + two_s) / 2;
+    let nocc_total_b = nocc_total_a - two_s;
+    let sp = USpaces {
+        nocc_total_a,
+        nocc_total_b,
+        nocc_a: active_occ(nocc_total_a, frozen_core)?,
+        nocc_b: active_occ(nocc_total_b, frozen_core)?,
+        nvir_a: nmo.saturating_sub(nocc_total_a),
+        nvir_b: nmo.saturating_sub(nocc_total_b),
+        first_occ: frozen_core,
+    };
+    ferric_core::memory::check_alloc(
+        "U-OO-RI-MP2 amplitudes and gradient intermediates",
+        u_oo_least_bytes(naux, &sp),
+        budget_bytes,
+    )
+}
+
 /// Bytes of both spins' gradient B blocks.
 fn u_gradient_b_bytes(naux: usize, sp: &USpaces) -> usize {
     GradientB::elems(naux, sp.nocc_a, sp.nvir_a)
@@ -705,6 +749,11 @@ fn u_gradient_solver_frame(
         // their charges are hard.
         let b_bytes = u_gradient_b_bytes(naux, sp);
         let _b_charge = crate::rimp2::charge_mo_side("U-OO-RI-MP2 gradient B blocks", b_bytes)?;
+        // The J/K builders are live too.
+        let charged = u_point_bytes(naux, sp)
+            .saturating_add(b_bytes)
+            .saturating_add(ao.source_bytes());
+        let budget_bytes = crate::mo_factors::budget_in_pool(budget_bytes, charged);
         // One spin's `b_full` at a time, placed beside the point and both
         // spins' blocks. The amplitudes and the blocks passed their own
         // checks: `b_full` takes its smallest form, not a refusal, when they
@@ -885,6 +934,12 @@ pub fn u_oo_ri_mp2(
     ext: Option<&ExternalPotential>,
 ) -> Result<UOoRiMp2Result, FerricError> {
     check_u_oo_reference(uhf)?;
+    ferric_scf::occupations::check_perturbative_reference(
+        mol,
+        uhf,
+        config.frozen_core,
+        "U-OO-MP2",
+    )?;
     let ctx = ParallelContext::default();
     let nbas = obs.nbasis();
     let nelec_total = mol.nelec();
@@ -894,8 +949,17 @@ pub fn u_oo_ri_mp2(
     let nocc_a = active_occ(nocc_total_a, config.frozen_core)?;
     let nocc_b = active_occ(nocc_total_b, config.frozen_core)?;
     let first_occ = config.frozen_core;
-    let nvir_a = nbas - nocc_total_a;
-    let nvir_b = nbas - nocc_total_b;
+    // The retained MOs only: a zero column has no Löwdin orthonormalisation
+    // (the overlap of the trial orbitals would be singular). `finish` pads
+    // the result back.
+    let uhf = &*uhf.retained()?;
+    let mos_b = match uhf.spin {
+        Spin::Unrestricted => uhf.mos_b(),
+        Spin::RestrictedOpen => uhf.mos_a(),
+        Spin::Restricted => unreachable!(),
+    };
+    let nvir_a = active_vir(uhf.mos_a(), nocc_total_a)?;
+    let nvir_b = active_vir(mos_b, nocc_total_b)?;
     let sp = USpaces {
         nocc_total_a,
         nocc_total_b,
@@ -912,11 +976,7 @@ pub fn u_oo_ri_mp2(
     // successive iterates); energies and gradients are evaluated in the
     // semicanonical frame of each (see `u_evaluate_point`).
     let mut c_a = uhf.mos_a().clone();
-    let mut c_b = match uhf.spin {
-        Spin::Unrestricted => uhf.mos_b().clone(),
-        Spin::RestrictedOpen => uhf.mos_a().clone(),
-        Spin::Restricted => unreachable!(),
-    };
+    let mut c_b = mos_b.clone();
 
     // `ext = None` is byte-for-byte identical to the pre-fix bare
     // `oneelectron::hcore(obs)` call -- this was the SAME hcore bug fixed in
@@ -961,7 +1021,12 @@ pub fn u_oo_ri_mp2(
     // is built at what they leave (`u_oo_source_budget`).
     let source_budget = u_oo_source_budget((dfbs.nbasis(), nbas), &sp, budget_bytes);
     let ao = OoRiMp2AoTensors::build_with_budget(obs, dfbs, op, source_budget)?;
+    // The J/K builders keep what the pool has free: the least of the point and
+    // its gradient stays reserved while they choose their tiers.
+    let least = u_oo_least_bytes(dfbs.nbasis(), &sp);
+    let room = crate::rimp2::charge_mo_side("U-OO-RI-MP2 amplitudes and gradient", least)?;
     let jk = UOoJk::for_reference(&ctx, mol, obs, bounds, uhf, budget_bytes)?;
+    drop(room);
     let jk_route = jk.fitted_route().cloned();
 
     let eval = |ca: &Array2<f64>, cb: &Array2<f64>, label: &str| {
@@ -1000,10 +1065,10 @@ pub fn u_oo_ri_mp2(
             converged,
             iterations,
             grad_norm,
-            mos_alpha: p.c_a_sc,
-            mos_beta: p.c_b_sc,
-            eps_alpha: p.eps_a_sc,
-            eps_beta: p.eps_b_sc,
+            mos_alpha: pad_mo_columns(p.c_a_sc, nbas),
+            mos_beta: pad_mo_columns(p.c_b_sc, nbas),
+            eps_alpha: pad_orbital_energies(p.eps_a_sc, nbas),
+            eps_beta: pad_orbital_energies(p.eps_b_sc, nbas),
             jk_route: jk_route.clone(),
         }
     };
@@ -1076,9 +1141,9 @@ pub fn u_oo_ri_mp2(
         );
 
         // Full (nmo × nmo) antisymmetric κ matrices
-        let nmo = nbas;
-        let k_a_full = antisymmetric_ov(&kappa_a, nmo, nocc_total_a, first_occ);
-        let k_b_full = antisymmetric_ov(&kappa_b, nmo, nocc_total_b, first_occ);
+        let (nmo_a, nmo_b) = (c_a.ncols(), c_b.ncols());
+        let k_a_full = antisymmetric_ov(&kappa_a, nmo_a, nocc_total_a, first_occ);
+        let k_b_full = antisymmetric_ov(&kappa_b, nmo_b, nocc_total_b, first_occ);
         let u_a = cayley_rotation(&k_a_full)?;
         let u_b = cayley_rotation(&k_b_full)?;
         let mut c_a_new = c_a.dot(&u_a);
@@ -1088,12 +1153,12 @@ pub fn u_oo_ri_mp2(
         // C. The extrapolated C is a linear combination of orbital sets and is
         // Löwdin re-orthonormalised (see `oo_rimp2::lowdin_orthonormalize`).
         if let Some(ref mut d) = diis_a {
-            let g_anti = antisymmetric_ov(&g_a_act, nmo, nocc_total_a, first_occ);
+            let g_anti = antisymmetric_ov(&g_a_act, nmo_a, nocc_total_a, first_occ);
             let err = c_a_new.dot(&g_anti).dot(&c_a_new.t());
             c_a_new = lowdin_orthonormalize(&d.step(&c_a_new, &err), &s_ao)?;
         }
         if let (Some(d), true) = (diis_b.as_mut(), nocc_b > 0) {
-            let g_anti = antisymmetric_ov(&g_b_act, nmo, nocc_total_b, first_occ);
+            let g_anti = antisymmetric_ov(&g_b_act, nmo_b, nocc_total_b, first_occ);
             let err = c_b_new.dot(&g_anti).dot(&c_b_new.t());
             c_b_new = lowdin_orthonormalize(&d.step(&c_b_new, &err), &s_ao)?;
         }

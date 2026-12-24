@@ -259,8 +259,8 @@ dsd-pbep86-d3bj: c_OS 0.52 c_SS 0.22  E_D3(BJ) -0.00021634  total -76.27927890 H
 | UKS reference and the D3(BJ) sets | Proven (graded with the `dsd-pbep86` row of the validation page) | B2PLYP, DSD-PBEP86 and DSD-PBEP86-D3(BJ) on a UKS reference, plus B2PLYP-D3(BJ), vs PySCF `dft.UKS` + `mp.dfump2.DFUMP2` and simple-dftd3: total ≤ 3.2e-11 Ha, E_KS ≤ 3.1e-13, E_OS ≤ 7.6e-11, E_SS ≤ 1.8e-11, D3(BJ) ≤ 3.6e-16 Ha (NH2, CH3 doublets / cc-pVDZ and def2-SVP, frozen core 0 and 1); a singlet through the UKS route equals the RKS route to ≤ 9.9e-14 Ha; test `crates/ferric-mp2/tests/validation_udh_pyscf.rs` |
 
 Both closed-shell references run a flat (75, 110) Becke grid with RI-J in f64.
-The CLI default (the finer 75 × 302 pruned grid with the SSF partition, f32
-RI-J) moves the total by up to 5.9e-5 Ha (B2PLYP) and 4.6e-5 Ha (DSD-PBEP86), so a default run carries no anchor and
+The CLI default (the finer 75 × 302 pruned grid with the SSF partition), measured with f32
+RI-J, moves the total by up to 5.9e-5 Ha (B2PLYP) and 4.6e-5 Ha (DSD-PBEP86), so a default run carries no anchor and
 the CLI prints a notice. Only Grimme's 2006 B2PLYP parameters, the 2013
 no-dispersion DSD-PBEP86 set and the D3(BJ) sets above are checked; no
 comparison of B2PLYP with experiment is claimed. Figures from

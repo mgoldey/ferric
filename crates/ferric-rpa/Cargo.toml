@@ -12,10 +12,10 @@ ferric-core = { path = "../ferric-core" }
 ferric-integrals = { path = "../ferric-integrals" }
 ferric-scf = { path = "../ferric-scf" }
 ferric-mp2 = { path = "../ferric-mp2" }
+ferric-solve = { path = "../ferric-solve" }
 ferric-tensors = { path = "../ferric-tensors" }
 ferric-quadrature = { path = "../ferric-quadrature" }
 ferric-dft = { path = "../ferric-dft" }
-ferric-export = { path = "../ferric-export" }
 serde = { workspace = true }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
@@ -50,6 +50,10 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 # Integration tests / examples that exercise only the `research` modules.
+[[test]]
+name = "ao_rpa_charges_the_running_workers"
+required-features = ["research"]
+
 [[test]]
 name = "dlpno_rpa_localized_occupied"
 required-features = ["research"]

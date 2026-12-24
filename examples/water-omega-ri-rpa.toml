@@ -9,7 +9,7 @@ name = "cc-pvdz"
 [method]
 kind = "pdep-rpa"
 
-[mp2]
+[rpa]
 auxbasis = "cc-pvdz-ri"
 
 [ri]

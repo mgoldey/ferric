@@ -356,6 +356,10 @@ pub(crate) fn cdft_hamiltonian_key(emol: &Molecule, config: &RhfConfig) -> Strin
 ///                     still meets the constraint. NOTE the default differs
 ///                     from run_uhf's stability_descent (False), which is the
 ///                     UNCONSTRAINED descent; see RhfConfig for why.
+///   stability_max_iter, stability_max_subspace
+///                     Limits of that check's eigensolve, as in `run_rhf`
+///                     (100 iterations, 40 vectors). ValueError with
+///                     stability_descent=False.
 ///   grid_radial /     Becke/Lebedev grid for the weight operator. Both unset
 ///   grid_angular      (default) = 99 x 302 for W (the XC grid, if any, keeps
 ///                     its 75 x 110 default). Setting either uses the given
@@ -380,6 +384,7 @@ pub(crate) fn cdft_hamiltonian_key(emol: &Molecule, config: &RhfConfig) -> Strin
     point_charges=None, external_field=None, memory_budget_gb=None,
     guess=None, grid_radial=None, grid_angular=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, scf_ri_k_local=None,
+    stability_max_iter=None, stability_max_subspace=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_cdft(
@@ -413,6 +418,8 @@ pub(crate) fn run_cdft(
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
     scf_ri_k_local: Option<f64>,
+    stability_max_iter: Option<usize>,
+    stability_max_subspace: Option<usize>,
 ) -> PyResult<PyCdftResult> {
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use ferric_dft::cdft::{Constraint, SpinChannel};
@@ -603,6 +610,12 @@ pub(crate) fn run_cdft(
     config.cdft_lambda_tol = lambda_tol;
     config.cdft_max_outer = max_outer;
     config.cdft_stability_descent = stability_descent.unwrap_or(defaults.cdft_stability_descent);
+    config.stability_limits = crate::scf::stability_limits(
+        "",
+        config.cdft_stability_descent,
+        stability_max_iter,
+        stability_max_subspace,
+    )?;
 
     let hamiltonian_key = cdft_hamiltonian_key(emol, &config);
     let bs = basis_set.inner.clone();

@@ -8,6 +8,7 @@
 //! row. `no` and `nv` are one count for a same-spin block and a pair of counts
 //! `(first spin, second spin)` for a mixed one.
 
+use super::exact_mo::PyVvBlocks;
 use super::ladder::{packed_taus, tau_dims};
 use super::make_err;
 use super::memory_plan::PyMemoryPlan;
@@ -46,14 +47,57 @@ fn spin_pair(no: PerSpin, nv: PerSpin) -> PyResult<SpinPair> {
     }
 }
 
+/// The first source of a ladder: factors, or the integrals themselves.
+#[derive(FromPyObject)]
+enum LadderSource<'py> {
+    Factors(PyRefMut<'py, PyPanels>),
+    Blocks(PyRefMut<'py, PyVvBlocks>),
+}
+
 /// `f` on the ladder source of `pair`: one `Panels` (same spin) or two
-/// (mixed), an exception of a Python producer behind either re-raised.
+/// (mixed), or one `VvBlocks`, an exception of a Python producer behind any
+/// re-raised.
 fn with_source(
     pair: SpinPair,
-    b_vv: &mut PyPanels,
+    source: LadderSource<'_>,
     second: Option<PyRefMut<'_, PyPanels>>,
     f: impl FnOnce(VvSource<'_, 'static>) -> Result<(), FerricError>,
 ) -> PyResult<()> {
+    match (source, second) {
+        (LadderSource::Factors(b_vv), second) => with_factors(pair, b_vv, second, f),
+        (LadderSource::Blocks(v), None) => with_blocks(pair, v, f),
+        (LadderSource::Blocks(_), Some(_)) => Err(input_err("VvBlocks takes no b_vv_second")),
+    }
+}
+
+/// [`with_source`] of the integrals themselves.
+fn with_blocks(
+    pair: SpinPair,
+    mut v: PyRefMut<'_, PyVvBlocks>,
+    f: impl FnOnce(VvSource<'_, 'static>) -> Result<(), FerricError>,
+) -> PyResult<()> {
+    let nv = match pair {
+        SpinPair::Same { nv, .. } => (nv, nv),
+        SpinPair::Mixed { nv, .. } => (nv[0], nv[1]),
+    };
+    if v.dims != nv {
+        return Err(input_err(format!(
+            "VvBlocks over {:?} virtual orbitals for a block of {nv:?}",
+            v.dims
+        )));
+    }
+    let v = &mut *v;
+    f(VvSource::Blocks(&mut v.inner)).map_err(|e| lift(&v.err, e))
+}
+
+/// [`with_source`] of factors.
+fn with_factors(
+    pair: SpinPair,
+    mut b_vv: PyRefMut<'_, PyPanels>,
+    second: Option<PyRefMut<'_, PyPanels>>,
+    f: impl FnOnce(VvSource<'_, 'static>) -> Result<(), FerricError>,
+) -> PyResult<()> {
+    let b_vv = &mut *b_vv;
     match (pair, second) {
         (SpinPair::Same { .. }, None) => {
             f(VvSource::Same(&mut b_vv.inner)).map_err(|e| lift(&b_vv.err, e))
@@ -79,13 +123,14 @@ fn with_source(
 /// block, over the stored pairs and in the layout of `t`
 /// (`ferric_tensors::contract::spin_ladder::spin_ladder_into`). `b_vv` is
 /// `Panels` `(naux, nv*nv)`; a mixed block takes the first spin's there and
-/// the second spin's as `b_vv_second`, with the same rows per panel. `rows`
-/// virtual pairs are formed at once (default: all).
+/// the second spin's as `b_vv_second`, with the same rows per panel. Either
+/// takes one `VvBlocks` of the integrals as `b_vv` instead. `rows` virtual
+/// pairs are formed at once (default: all).
 #[pyfunction]
 #[pyo3(signature = (b_vv, t, no, nv, b_vv_second=None, rows=None))]
 fn spin_ladder<'py>(
     py: Python<'py>,
-    mut b_vv: PyRefMut<'py, PyPanels>,
+    b_vv: LadderSource<'py>,
     t: PyRef<'py, PyPanelStore>,
     no: PerSpin,
     nv: PerSpin,
@@ -96,7 +141,7 @@ fn spin_ladder<'py>(
     let rows = rows.unwrap_or(usize::MAX).max(1);
     let mut z = Array2::<f64>::zeros((pair.rows(), pair.cols()));
     let out = z.as_slice_mut().expect("fresh");
-    with_source(pair, &mut b_vv, b_vv_second, |vv| {
+    with_source(pair, b_vv, b_vv_second, |vv| {
         sl::spin_ladder_into(vv, pair, &t.inner, rows, out)
     })?;
     Ok(PyArray2::from_owned_array(py, z))
@@ -108,7 +153,7 @@ fn spin_ladder<'py>(
 #[pyfunction]
 #[pyo3(signature = (b_vv, t, no, nv, b_vv_second=None, rows=None))]
 fn spin_ladder_overlap<'py>(
-    mut b_vv: PyRefMut<'py, PyPanels>,
+    b_vv: LadderSource<'py>,
     t: PyRef<'py, PyPanelStore>,
     no: PerSpin,
     nv: PerSpin,
@@ -118,7 +163,7 @@ fn spin_ladder_overlap<'py>(
     let pair = spin_pair(no, nv)?;
     let rows = rows.unwrap_or(usize::MAX).max(1);
     let mut e = 0.0;
-    with_source(pair, &mut b_vv, b_vv_second, |vv| {
+    with_source(pair, b_vv, b_vv_second, |vv| {
         sl::spin_ladder(vv, pair, &t.inner, rows, LadderOut::Overlap(&mut e))
     })?;
     Ok(e)
@@ -154,8 +199,7 @@ fn ri_ladder_overlap(
 /// (ik|jl)`: `V[(i j), (k l)] = (ik|jl)` with `no` orbitals of the first and
 /// `no_second` of the second electron (default: the same), or with `strict`
 /// `V[(i<j), (k<l)] = (ik|jl) - (il|jk)`
-/// (`ferric_tensors::contract::spin_ladder::{hole_matrix,
-/// strict_hole_matrix}`).
+/// (`ferric_tensors::contract::spin_ladder::hole_matrix`).
 #[pyfunction]
 #[pyo3(signature = (img, no, no_second=None, strict=false))]
 fn hole_matrix<'py>(
@@ -178,11 +222,15 @@ fn hole_matrix<'py>(
         )));
     }
     let img = img.as_array().as_standard_layout().into_owned();
-    let v = if strict {
-        sl::strict_hole_matrix(img.view(), no)
+    let pair = if strict {
+        SpinPair::Same { no, nv: 0 }
     } else {
-        sl::hole_matrix(img.view(), (no, other))
+        SpinPair::Mixed {
+            no: [no, other],
+            nv: [0; 2],
+        }
     };
+    let v = sl::hole_matrix(pair, img.view());
     Ok(PyArray2::from_owned_array(py, v))
 }
 
@@ -333,8 +381,8 @@ type PlanShape = (PerSpin, PerSpin, usize, Option<usize>);
 
 /// The `(widths, plan)` a third-order run would take under `budget_bytes`,
 /// from its shape `(no, nv, nbas, naux)` alone (`ferric_mp2::third_order`):
-/// `widths` is a dict of `pp_rows`, `vv_rows`, `t1_rows`, `k_batch`, `r_occ`,
-/// `ao_rows` and `build_rows`, `plan` a `MemoryPlan` whose `check()` refuses
+/// `widths` is a dict of `pp_rows`, `vv_rows`, `t1_rows`, `k_batch`, `k_block`,
+/// `r_occ`, `ao_rows` and `build_rows`, `plan` a `MemoryPlan` whose `check()` refuses
 /// below the narrowest plan. `no` and `nv` are one count for a closed shell, a
 /// pair for an unrestricted reference; `naux = None` means exact integrals
 /// (unrestricted only). `output` is `"energies"` (MP2 and MP3) or `"w"` (the
@@ -395,6 +443,7 @@ fn third_order_plan<'py>(
         ("vv_rows", w.vv_rows),
         ("t1_rows", w.t1_rows),
         ("k_batch", w.k_batch),
+        ("k_block", w.k_block),
         ("r_occ", w.r_occ),
         ("ao_rows", w.ao_rows),
         ("build_rows", w.build_rows),

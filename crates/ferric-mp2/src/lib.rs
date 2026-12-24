@@ -40,6 +40,8 @@ pub mod local_pairs;
 /// Ring-CCD family: rCCD, drCCD amplitude solvers.
 pub mod rccd_family;
 
+/// The exact AO integrals `(mn|ls)` as a tensor in memory, on disk or recomputed.
+pub mod ao_eri;
 /// Analytic nuclear gradient of attenuated (erfc) RI-MP2 on a Coulomb RHF.
 pub mod att_rimp2_gradient;
 /// Attenuated MP2 + VV10 nonlocal correlation combination.
@@ -54,7 +56,9 @@ pub mod cpks_polar;
 /// Generic MP2-based double-hybrid DFT (B2PLYP, DSD-PBEP86).
 pub mod double_hybrid;
 /// F12 explicitly-correlated MP2 with CABS singles.
+pub mod exact_mo;
 pub mod f12;
+pub mod f12_memory;
 pub mod f12_mp2;
 /// Finite-field static polarizability from MP2 energy derivatives.
 pub mod ff_polar;

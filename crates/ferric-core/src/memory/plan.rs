@@ -122,8 +122,8 @@ impl WidthRule {
     /// The width at `site` of something that has no other storage tier (a
     /// Krylov subspace, a block of right-hand sides): the one
     /// `budget_share` bytes of the numeric budget `budget` hold, recorded, or
-    /// the smaller one `live` bytes hold, recorded as a change
-    /// ([`choices`]). `unit` names what is counted.
+    /// the smaller one `live` bytes hold, recorded by
+    /// [`choices::record_short`]. `unit` names what is counted.
     #[must_use]
     pub fn for_site(
         self,
@@ -136,8 +136,8 @@ impl WidthRule {
         let at = |bytes: usize| self.width_within(bytes, per_unit_bytes);
         let (want, have, full) = (at(budget_share), at(live), at(usize::MAX));
         if have < want {
-            let why = format!("{:.3} GB free do not hold {want}", live as f64 / 1e9);
-            choices::record_changed(site, format!("{have} {unit}"), budget, why);
+            let (chosen, what) = (format!("{have} {unit}"), format!("{want} {unit}"));
+            choices::record_short(site, chosen, budget, &what);
             return have;
         }
         let chosen = format!("{want} {unit}");
@@ -203,8 +203,8 @@ impl SumBlocks {
     ///
     /// A block the numeric budget does not hold narrows, printed and recorded
     /// ([`choices::record_narrowed`]). Live memory normally moves `outer` only;
-    /// where not even one block is free the block narrows too, and that is
-    /// recorded as a change ([`choices::record_changed`]).
+    /// where not even one block is free the block narrows too, and
+    /// [`choices::record_short`] records that.
     #[must_use]
     pub fn for_site(
         site: &'static str,
@@ -230,17 +230,9 @@ impl SumBlocks {
             .unwrap_or_else(|| super::resolve_budget_bytes(explicit));
         let live = Self::within(n, cut.block, room, per_term_bytes);
         if live.block < cut.block {
-            choices::record_changed(
-                site,
-                text(live.block),
-                budget,
-                format!(
-                    "{:.3} GB free, a block of {} needs {:.3} GB",
-                    room as f64 / 1e9,
-                    cut.block,
-                    cut.block.saturating_mul(per_term_bytes) as f64 / 1e9
-                ),
-            );
+            let gb = cut.block.saturating_mul(per_term_bytes) as f64 / 1e9;
+            let what = format!("the {gb:.3} GB of a block of {} terms", cut.block);
+            choices::record_short(site, text(live.block), budget, &what);
             return live;
         }
         cut.outer = cut.outer.min(live.outer);

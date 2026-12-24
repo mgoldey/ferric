@@ -7,22 +7,30 @@
 //! the fully-occupied inactive (frozen-core) orbitals contribute a constant
 //! plus an effective one-electron potential folded into `h_pq`.
 //!
-//! The AO ERIs are built densely (`nbas^4`; unique shell quartets under
-//! 8-fold symmetry, in parallel, by [`ferric_mp2::canonical::dense_ao_eri`]),
-//! then transformed to MOs `0 .. active_start + n_active` (the inactive block
-//! is needed for the core energy and the effective potential) by four BLAS3
-//! quarter transforms (`transform_eri_quarter_gemm`), O(n_needed·nbas^4)
-//! flops for the first.
-//! The dense AO block limits this to small bases.
+//! The AO ERIs `(mu nu|la sg)` are read once, so they are never stored: a
+//! panel of rows `mu` at a time ([`ferric_integrals::dense_eri::AoEriRows`]) is
+//! computed and transformed to MOs `0 .. active_start + n_active` (the
+//! inactive block is needed for the core energy and the effective potential)
+//! by four BLAS3 quarter transforms, O(n_needed·nbas^4) flops for the first.
+//! One panel is the whole `nbas^4` tensor when the budget holds it. The
+//! transforms run on blocks of `mu_grid` inside a panel, so the integrals have
+//! the same bits at every width of whole blocks.
+//!
+//! CASSCF and SC-NEVPT2 read the AO tensor many times and keep it as an
+//! [`ferric_mp2::ao_eri::AoEri`]; the transforms here take its panels.
 
+use ferric_core::linalg::gemm;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::dense_eri::AoEriRows;
 use ferric_integrals::oneelectron::hcore_ecp;
 use ferric_integrals::operator::Operator;
 use ferric_scf::ScfResult;
-use ndarray::Array2;
+use ferric_tensors::grid::Grid;
+use ferric_tensors::store::Panels;
+use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
 
 /// Active-space integrals in the MO basis, plus the closed-shell core energy.
 #[derive(Debug, Clone)]
@@ -49,37 +57,48 @@ impl ActiveSpaceIntegrals {
     }
 }
 
-/// Peak elements held by [`build_active_space_integrals`].
+/// Peak elements held by [`build_active_space_integrals`] with the whole AO
+/// tensor in one panel.
 ///
-/// The dense AO block and the first quarter-transform output are the largest
-/// pair ever co-resident:
+/// The AO tensor and the first quarter-transform output are the largest pair
+/// ever co-resident:
 ///
 /// ```text
 ///   ao_eri               nbas^4
 ///   first quarter out    n_needed·nbas^3
 /// ```
 ///
-/// `transform_eri_quarter_gemm` consumes `ao_eri` and drops each quarter's
-/// input once its output exists, so the later pairs
+/// The AO panel is dropped once the first quarter exists and each quarter's
+/// input once its output does, so the later pairs
 /// (`n·nbas^3 + n²·nbas²`, `n²·nbas² + n³·nbas`, `n³·nbas + n^4`) are never
 /// larger than the first when `n_needed <= nbas`. `n_needed = active_start +
 /// n_active` includes the inactive core: 1.21x the AO block at
 /// benzene/cc-pVDZ CAS(6,6) with an 18-orbital core, and exactly 2x in the
 /// limit `n_needed == nbas`.
 pub fn active_space_integral_elems(nbas: usize, n_needed: usize) -> usize {
-    nbas.saturating_pow(4)
-        .saturating_add(n_needed.saturating_mul(nbas.saturating_pow(3)))
+    active_space_integral_elems_at(nbas, n_needed, nbas)
 }
 
-/// Dense chemist-notation AO ERIs `(mu nu|la sg)`, flat-indexed
-/// `[((mu*nbas+nu)*nbas+la)*nbas+sg]`.
-///
-/// Delegates to [`ferric_mp2::canonical::dense_ao_eri`]: unique shell quartets
-/// only (8-fold permutational symmetry, each scattered to its images),
-/// parallel over shell pairs with per-thread libint engines. No Schwarz
-/// screening. The caller charges the `nbas^4` allocation to a memory plan.
-pub(crate) fn dense_ao_eri(prep: &PreparedBasis) -> Result<Vec<f64>, FerricError> {
-    ferric_mp2::canonical::dense_ao_eri(prep, Operator::coulomb())
+/// [`active_space_integral_elems`] with the AO tensor computed `panel_rows`
+/// rows at a time: below `nbas` rows, the first pair of one panel beside the
+/// MO integrals (`n_needed^4`) the panels are summed into.
+pub fn active_space_integral_elems_at(nbas: usize, n_needed: usize, panel_rows: usize) -> usize {
+    let row = nbas.saturating_pow(3);
+    let pair = |w: usize| {
+        w.saturating_mul(row)
+            .saturating_add(w.saturating_mul(n_needed).saturating_mul(nbas * nbas))
+    };
+    if panel_rows >= nbas {
+        pair(nbas)
+    } else {
+        pair(panel_rows).saturating_add(n_needed.saturating_pow(4))
+    }
+}
+
+/// The blocks of AO rows `mu` a transform runs on: 4 rows, or as many more as
+/// give 256 GEMM columns `(mu, nu)`.
+pub(crate) fn mu_grid(nbas: usize) -> Grid {
+    Grid::of_items(nbas, nbas, 256.max(4 * nbas))
 }
 
 /// One quarter transform: contract the LAST index of `x` (viewed as an
@@ -115,97 +134,151 @@ fn quarter_transform_rotate(
     Ok(v)
 }
 
-/// AO→MO four-index transform
-/// `(pq|rs) = Σ C[mu,p] C[nu,q] C[la,r] C[sg,s] (mu nu|la sg)` as four BLAS3
-/// quarter transforms: O(n·nbas^4) for the first, less for each later one.
-///
-/// * `ao_eri` – dense AO ERIs laid out as by [`dense_ao_eri`] (consumed).
-/// * `c` – `nbas x n` MO coefficient columns to transform to.
-///
-/// Returns `(pq|rs)` flat-indexed `[((p*n+q)*n+r)*n+s]`. At most two of the
-/// chain's buffers are alive at once (see [`active_space_integral_elems`]).
-pub(crate) fn transform_eri_quarter_gemm(
-    ao_eri: Vec<f64>,
-    nbas: usize,
-    c: ndarray::ArrayView2<'_, f64>,
-) -> Result<Vec<f64>, FerricError> {
-    if ao_eri.len() != nbas.pow(4) || c.nrows() != nbas {
-        return Err(FerricError::General(format!(
-            "CAS-CI transform: ao_eri len {} / C rows {} inconsistent with nbas {nbas}",
-            ao_eri.len(),
-            c.nrows()
-        )));
+/// `(pq|rs)` summed over the panels of the first AO index: every panel ends
+/// with the quarter transform over its rows, added to the sum.
+struct MoSum {
+    /// `(n_p, n_q n_r n_s)`.
+    shape: (usize, usize),
+    /// Allocated by the first panel, after that panel's AO rows are gone.
+    sum: Option<Array2<f64>>,
+}
+
+impl MoSum {
+    fn new(np: usize, rest: usize) -> Self {
+        MoSum {
+            shape: (np, rest),
+            sum: None,
+        }
     }
-    let ct = c.t().as_standard_layout().into_owned();
-    let mut x = ao_eri;
-    for _ in 0..4 {
-        x = quarter_transform_rotate(x, nbas, &ct)?;
+
+    /// `sum[p, m] += Σ_mu c_rows[mu, p] x[m, mu]`, `x` flat with the panel's
+    /// `mu` last.
+    fn add(&mut self, x: Vec<f64>, c_rows: ArrayView2<'_, f64>) -> Result<(), FerricError> {
+        let xm = Array2::from_shape_vec((self.shape.1, c_rows.nrows()), x)
+            .map_err(|e| FerricError::General(format!("CAS transform sum shape: {e}")))?;
+        let ct = c_rows.t().as_standard_layout().into_owned();
+        let shape = self.shape;
+        let sum = self.sum.get_or_insert_with(|| Array2::zeros(shape));
+        gemm(1.0, &ct, &xm.t(), 1.0, sum);
+        Ok(())
     }
-    Ok(x)
+
+    fn finish(self) -> Vec<f64> {
+        let shape = self.shape;
+        self.sum
+            .unwrap_or_else(|| Array2::zeros(shape))
+            .into_raw_vec_and_offset()
+            .0
+    }
 }
 
 /// AO→MO transform with a different coefficient block on each index:
-/// `(pq|rs) = Σ C1[mu,p] C2[nu,q] C3[la,r] C4[sg,s] (mu nu|la sg)`.
+/// `(pq|rs) = Σ C1[mu,p] C2[nu,q] C3[la,r] C4[sg,s] (mu nu|la sg)`, from the
+/// panels of `ao` (rows `mu`), read once.
 ///
-/// `ao_eri` is borrowed (laid out as by [`dense_ao_eri`]), so a caller can
-/// keep one AO block and transform it to new orbitals repeatedly, as two-step
-/// CASSCF does. Returns `(pq|rs)` flat-indexed
-/// `[((p*n2+q)*n3+r)*n4+s]` with `n_k = c_k.ncols()`. The first quarter
-/// contracts `sg` with `C4`, so pass the narrowest block last: its output is
-/// `n4·nbas^3`.
+/// Returns `(pq|rs)` flat-indexed `[((p*n2+q)*n3+r)*n4+s]` with `n_k =
+/// c_k.ncols()`. The first quarter contracts `sg` with `C4`, so pass the
+/// narrowest block last: its output is `n4·nbas^2` per row of a panel. In one
+/// panel this is four quarter transforms of the whole tensor. The last sums over
+/// `mu` one block of [`mu_grid`] at a time.
 pub(crate) fn transform_eri_mixed(
-    ao_eri: &[f64],
-    nbas: usize,
-    c: [ndarray::ArrayView2<'_, f64>; 4],
+    ao: &mut Panels<'_>,
+    c: [ArrayView2<'_, f64>; 4],
 ) -> Result<Vec<f64>, FerricError> {
-    check_mixed(ao_eri, nbas, &c)?;
-    let first = first_quarter(ao_eri, nbas, c[3])?;
-    finish_mixed(first, nbas, [c[0], c[1], c[2]])
+    let nbas = check_mixed(ao, &c.map(|ck| ck.nrows()))?;
+    let mut sum = MoSum::new(c[0].ncols(), c[1].ncols() * c[2].ncols() * c[3].ncols());
+    ao.for_each_panel(|mu0, v| {
+        let w = v.nrows();
+        let first = first_quarter(v, nbas, c[3])?;
+        add_mixed_rows(&first, nbas, (mu0, w), [c[0], c[1], c[2]], &mut sum)
+    })?;
+    Ok(sum.finish())
+}
+
+/// `(pq|rs)` over the columns of `c` from the exact integrals of `prep`,
+/// `panel_rows` rows of the AO tensor at a time, each panel freed after its
+/// first quarter. [`transform_eri_mixed`]`([c, c, c, c])` bitwise at the same
+/// panel width.
+pub(crate) fn mo_eri_direct(
+    prep: &PreparedBasis,
+    c: ArrayView2<'_, f64>,
+    panel_rows: usize,
+) -> Result<Vec<f64>, FerricError> {
+    let (nbas, n) = (prep.nbasis(), c.ncols());
+    let cols = nbas.pow(3);
+    let rows = AoEriRows::new(prep, Operator::coulomb())?;
+    let mut sum = MoSum::new(n, n.pow(3));
+    let step = panel_rows.max(1);
+    for mu0 in (0..nbas).step_by(step) {
+        let w = step.min(nbas - mu0);
+        let mut ao = vec![0.0f64; w * cols];
+        let shape =
+            |e: ndarray::ShapeError| FerricError::General(format!("CAS-CI AO panel shape: {e}"));
+        rows.fill(
+            mu0,
+            ArrayViewMut2::from_shape((w, cols), &mut ao).map_err(shape)?,
+        )?;
+        let first = first_quarter(
+            ArrayView2::from_shape((w, cols), &ao).map_err(shape)?,
+            nbas,
+            c,
+        )?;
+        drop(ao);
+        add_mixed_rows(&first, nbas, (mu0, w), [c, c, c], &mut sum)?;
+    }
+    Ok(sum.finish())
 }
 
 /// `(pq|vw)` flat `[((p n + q) n_a + v) n_a + w]` and `(pu|qv)` flat
 /// `[((p n_a + u) n + q) n_a + v]` (`n = c.ncols()`, `n_a = ca.ncols()`)
-/// from one first quarter `T[w, mu, nu, la] = (mu nu|la w)`. `(pq|vw)` is
-/// [`transform_eri_mixed`]`([c, c, ca, ca])` bitwise. For `(pu|qv)` the
-/// stored block's symmetry `(mu nu|la sg) = (mu nu|sg la)` lets the second
-/// quarter contract `nu` with `ca` (`T` with its last two axes swapped)
-/// rather than `la` with `c`, so the chain costs `O(n_a nbas^4 + n_a² n
-/// nbas³)` instead of adding `O(n_a n nbas⁴)`; the result is
+/// from one first quarter `T[w, mu, nu, la] = (mu nu|la w)` per panel of
+/// `ao`. `(pq|vw)` is [`transform_eri_mixed`]`([c, c, ca, ca])` bitwise. For
+/// `(pu|qv)` the tensor's symmetry `(mu nu|la sg) = (mu nu|sg la)` lets the
+/// second quarter contract `nu` with `ca` (`T` with its last two axes
+/// swapped) rather than `la` with `c`, so the chain costs `O(n_a nbas^4 +
+/// n_a² n nbas³)` instead of adding `O(n_a n nbas⁴)`; the result is
 /// `transform_eri_mixed([c, ca, c, ca])` to rounding, permuted from
 /// `[p, q, u, v]` order.
-pub(crate) fn transform_ppaa_papa<'c>(
-    ao_eri: &[f64],
-    nbas: usize,
-    c: ndarray::ArrayView2<'c, f64>,
-    ca: ndarray::ArrayView2<'c, f64>,
+pub(crate) fn transform_ppaa_papa(
+    ao: &mut Panels<'_>,
+    c: ArrayView2<'_, f64>,
+    ca: ArrayView2<'_, f64>,
 ) -> Result<(Vec<f64>, Vec<f64>), FerricError> {
     use crate::granularity::{self, Region};
     use rayon::prelude::*;
-    check_mixed(ao_eri, nbas, &[c, ca])?;
+    let nbas = check_mixed(ao, &[c.nrows(), ca.nrows()])?;
+    // Views of one lifetime, so that they can share an array.
+    let (c, ca) = (c.view(), ca.view());
     let (n, na) = (c.ncols(), ca.ncols());
-    let first = first_quarter(ao_eri, nbas, ca)?;
-    let ppaa = finish_mixed(first.clone(), nbas, [c, c, ca])?;
-    // [w, mu, nu, la] -> [w, mu, la, nu].
-    let n2 = nbas * nbas;
-    let mut swapped = vec![0.0f64; first.len()];
-    granularity::run(Region::Permute, first.len(), |split| {
-        split
-            .apply(swapped.par_chunks_mut(n2).zip(first.par_chunks(n2)))
-            .for_each(|(dst, src)| {
-                for nu in 0..nbas {
-                    for la in 0..nbas {
-                        dst[la * nbas + nu] = src[nu * nbas + la];
-                    }
-                }
-            })
-    });
-    drop(first);
-    // nu (ca) -> [u, w, mu, la]; la (c) -> [q, u, w, mu]; mu (c) -> [p, q, u, w].
-    let mut x = swapped;
-    for ck in [ca, c, c] {
-        let ct = ck.t().as_standard_layout().into_owned();
-        x = quarter_transform_rotate(x, nbas, &ct)?;
-    }
+    let mut ppaa = MoSum::new(n, n * na * na);
+    let mut pqua = MoSum::new(n, n * na * na);
+    ao.for_each_panel(|mu0, v| {
+        let w = v.nrows();
+        let first = first_quarter(v, nbas, ca)?;
+        let n2 = nbas * nbas;
+        for (lo, hi) in mu_grid(nbas).within(mu0, mu0 + w) {
+            let c_rows = c.slice(s![lo..hi, ..]);
+            let x = mu_rows(&first, nbas, w, (lo - mu0, hi - mu0));
+            // [w, mu, nu, la] -> [w, mu, la, nu].
+            let mut swapped = vec![0.0f64; x.len()];
+            granularity::run(Region::Permute, x.len(), |split| {
+                split
+                    .apply(swapped.par_chunks_mut(n2).zip(x.par_chunks(n2)))
+                    .for_each(|(dst, src)| {
+                        for nu in 0..nbas {
+                            for la in 0..nbas {
+                                dst[la * nbas + nu] = src[nu * nbas + la];
+                            }
+                        }
+                    })
+            });
+            finish_mixed(x, nbas, (c_rows, [c, ca]), &mut ppaa)?;
+            // nu (ca) -> [u, w, mu, la]; la (c) -> [q, u, w, mu]; mu (c) -> [p, q, u, w].
+            finish_mixed(swapped, nbas, (c_rows, [c, ca]), &mut pqua)?;
+        }
+        Ok(())
+    })?;
+    let (ppaa, x) = (ppaa.finish(), pqua.finish());
     // [p, q, u, v] -> [p, u, q, v].
     let mut papa = vec![0.0f64; x.len()];
     granularity::run(Region::Permute, x.len(), |split| {
@@ -226,36 +299,66 @@ pub(crate) fn transform_ppaa_papa<'c>(
     Ok((ppaa, papa))
 }
 
-fn check_mixed(
-    ao_eri: &[f64],
-    nbas: usize,
-    c: &[ndarray::ArrayView2<'_, f64>],
-) -> Result<(), FerricError> {
-    if ao_eri.len() != nbas.pow(4) || c.iter().any(|ck| ck.nrows() != nbas) {
+/// The basis size of the AO tensor `ao`, checked against the rows of `c`.
+fn check_mixed(ao: &Panels<'_>, c_rows: &[usize]) -> Result<usize, FerricError> {
+    let nbas = ao.rows();
+    if ao.cols() != nbas.pow(3) || c_rows.iter().any(|&rows| rows != nbas) {
         return Err(FerricError::General(format!(
-            "CAS transform: ao_eri len {} or a C block row count inconsistent with nbas {nbas}",
-            ao_eri.len()
+            "CAS transform: an AO tensor of {nbas} x {} f64 or a C block row count is \
+             inconsistent with nbas {nbas}",
+            ao.cols()
         )));
+    }
+    Ok(nbas)
+}
+
+/// Rows `mu` `[lo, hi)` of the `w` in `first[s, mu, nu, la]`, in the same order.
+fn mu_rows(first: &[f64], nbas: usize, w: usize, (lo, hi): (usize, usize)) -> Vec<f64> {
+    let n2 = nbas * nbas;
+    first
+        .chunks_exact((w * n2).max(1))
+        .flat_map(|s| &s[lo * n2..hi * n2])
+        .copied()
+        .collect()
+}
+
+/// The last three quarters of the `w` AO rows from `mu0`, whose first quarter is
+/// `first`, added to `sum` one block of [`mu_grid`] at a time; `c` in the order
+/// `mu, nu, la`.
+fn add_mixed_rows(
+    first: &[f64],
+    nbas: usize,
+    (mu0, w): (usize, usize),
+    c: [ArrayView2<'_, f64>; 3],
+    sum: &mut MoSum,
+) -> Result<(), FerricError> {
+    for (lo, hi) in mu_grid(nbas).within(mu0, mu0 + w) {
+        let rows = c[0].slice(s![lo..hi, ..]);
+        let x = mu_rows(first, nbas, w, (lo - mu0, hi - mu0));
+        finish_mixed(x, nbas, (rows, [c[1], c[2]]), sum)?;
     }
     Ok(())
 }
 
-/// First quarter from the borrowed block: `out[s, (mu nu la)] = Σ_sg
-/// C4[sg,s] x[(mu nu la), sg]`.
+/// First quarter of one panel `x[mu, (nu la sg)]`: `out[s, (mu nu la)] =
+/// Σ_sg C4[sg,s] x[(mu nu la), sg]`, one GEMM per block of [`mu_grid`], in
+/// parallel.
 fn first_quarter(
-    ao_eri: &[f64],
+    x: ArrayView2<'_, f64>,
     nbas: usize,
-    c4: ndarray::ArrayView2<'_, f64>,
+    c4: ArrayView2<'_, f64>,
 ) -> Result<Vec<f64>, FerricError> {
     let ct = c4.t().as_standard_layout().into_owned();
-    let xm = ndarray::ArrayView2::from_shape((nbas.pow(3), nbas), ao_eri)
+    let x = x
+        .to_slice()
+        .ok_or_else(|| FerricError::General("CAS transform: AO panel layout".to_string()))?;
+    let xm = ArrayView2::from_shape((x.len() / nbas, nbas), x)
         .map_err(|e| FerricError::General(format!("CAS transform shape: {e}")))?;
-    let first = ct.dot(&xm.t());
-    let first = if first.is_standard_layout() {
-        first
-    } else {
-        first.as_standard_layout().into_owned()
-    };
+    let mut first = Array2::<f64>::zeros((ct.nrows(), xm.nrows()));
+    let cols = mu_grid(nbas).block() * nbas * nbas;
+    ferric_core::linalg::par_columns(&xm.t(), first.view_mut(), cols, |b, mut out| {
+        gemm(1.0, &ct, &b, 0.0, &mut out)
+    });
     let (x, off) = first.into_raw_vec_and_offset();
     if off.unwrap_or(0) != 0 {
         return Err(FerricError::General(
@@ -265,19 +368,21 @@ fn first_quarter(
     Ok(x)
 }
 
-/// The last three quarters: index order `[s, mu, nu, la]` contracts `la`
-/// (`c[2]`), `nu` (`c[1]`) and `mu` (`c[0]`), each putting its new index
-/// first.
+/// The last three quarters of one block of rows `mu`: index order `[s, mu, nu, la]`
+/// contracts the last axis with `rest[1]`, then `nu` with `rest[0]`, each
+/// putting its new index first, then the block's `mu` with `c_rows` into
+/// `sum`.
 fn finish_mixed(
     mut x: Vec<f64>,
     nbas: usize,
-    c: [ndarray::ArrayView2<'_, f64>; 3],
-) -> Result<Vec<f64>, FerricError> {
-    for k in [2usize, 1, 0] {
-        let ct = c[k].t().as_standard_layout().into_owned();
+    (c_rows, rest): (ArrayView2<'_, f64>, [ArrayView2<'_, f64>; 2]),
+    sum: &mut MoSum,
+) -> Result<(), FerricError> {
+    for ck in [rest[1], rest[0]] {
+        let ct = ck.t().as_standard_layout().into_owned();
         x = quarter_transform_rotate(x, nbas, &ct)?;
     }
-    Ok(x)
+    sum.add(x, c_rows)
 }
 
 /// Build the active-space MO integrals from a converged restricted RHF result.
@@ -301,7 +406,7 @@ pub fn build_active_space_integrals(
 ) -> Result<ActiveSpaceIntegrals, FerricError> {
     let nbas = prep.nbasis();
     let c = rhf.mos_r();
-    let nmo = c.ncols();
+    let nmo = ferric_core::orbitals::retained_mo_count(c)?;
 
     // ---- Up-front validation (no panics past this point) ---------------
     if n_active == 0 {
@@ -322,39 +427,39 @@ pub fn build_active_space_integrals(
     // ---- AO core Hamiltonian ------------------------------------------
     let h_ao = hcore_ecp(prep, mol, prep.basis_set());
 
-    // ---- Dense AO ERI tensor + transform chain, charged up front -------
+    // ---- AO ERI panels + transform chain, charged up front -------------
     // `memory_budget_bytes` is the caller's `CasCiConfig::memory_budget_bytes`
     // (None resolves the env / cgroup / RAM ceiling). The charge is the
-    // co-resident peak of the AO block plus the transform chain, ao_eri + the
-    // first quarter output (see `active_space_integral_elems`).
-    let n4 = nbas * nbas * nbas * nbas;
-    let peak_elems = active_space_integral_elems(nbas, active_start + n_active);
+    // co-resident peak of one AO panel and its transform chain
+    // (`active_space_integral_elems_at`). We need MOs 0..(active_start +
+    // n_active): the inactive block (for the core energy + effective
+    // potential) and the active block.
+    let n_needed = active_start + n_active;
+    let at = |w: usize| active_space_integral_elems_at(nbas, n_needed, w);
+    let live = MemoryPlan::from_global_pool(memory_budget_bytes, String::new()).budget_bytes();
+    let panel = crate::panel_rows::panel_rows(
+        "cas-ci-ao-panels",
+        (nbas, mu_grid(nbas).block(), 1),
+        (memory_budget_bytes, live),
+        |w| at(w).saturating_mul(std::mem::size_of::<f64>()),
+    );
     let mut plan = MemoryPlan::from_global_pool(
         memory_budget_bytes,
         format!(
-            "CAS-CI dense AO ERIs + MO transform chain (nbas={nbas}, \
-             n_needed={}; ao nbas^4 = {n4} f64, peak = {peak_elems} f64)",
-            active_start + n_active,
+            "CAS-CI dense AO ERIs + MO transform chain (nbas={nbas}, n_needed={n_needed}; \
+             {panel} of {nbas} AO rows at a time, peak = {} f64)",
+            at(panel)
         ),
     );
     plan.reserve(
-        "ao_eri + first quarter-transform output (co-resident peak)",
-        peak_elems,
+        "AO ERI panel + first quarter-transform output (co-resident peak)",
+        at(panel),
         Lifetime::Resident,
     );
     // Held for the rest of this function; the transform's buffers are all
     // allocated and released inside it.
     let _mem = plan.commit()?;
-    let ao_eri = dense_ao_eri(prep)?;
-
-    // ---- Transform to the MO subset we need ----------------------------
-    // We need MOs 0..(active_start + n_active): the inactive block (for the
-    // core energy + effective potential) and the active block.
-    let n_needed = active_start + n_active;
-    let c_needed = c.slice(ndarray::s![.., 0..n_needed]);
-    // Four BLAS3 quarter transforms; `ao_eri` is consumed (dropped after the
-    // first quarter) so the chain never holds more than two buffers.
-    let mo_eri = transform_eri_quarter_gemm(ao_eri, nbas, c_needed)?;
+    let mo_eri = mo_eri_direct(prep, c.slice(s![.., 0..n_needed]), panel)?;
     let midx = |p: usize, q: usize, r: usize, s: usize| -> usize {
         ((p * n_needed + q) * n_needed + r) * n_needed + s
     };
@@ -433,6 +538,20 @@ pub fn build_active_space_integrals(
         eri: eri_act,
         e_core,
     })
+}
+
+/// An AO tensor as one panel in memory.
+#[cfg(test)]
+pub(crate) fn one_panel(eri: Vec<f64>, nbas: usize) -> Panels<'static> {
+    let store =
+        ferric_tensors::store::PanelStore::from_vec(nbas, nbas.pow(3), nbas, "test AO", eri);
+    Panels::stored(store.expect("nbas^4 elements"))
+}
+
+/// The dense AO tensor of `prep`.
+#[cfg(test)]
+pub(crate) fn dense_ao_eri(prep: &PreparedBasis) -> Result<Vec<f64>, FerricError> {
+    ferric_integrals::dense_eri::dense_ao_eri(prep, Operator::coulomb())
 }
 
 #[cfg(test)]
@@ -634,8 +753,9 @@ mod tests {
         let c = rhf.mos_r();
         let ao = dense_ao_eri(prep).unwrap();
         let old = transform_eri_loops(&ao, nbas, c, n_needed);
-        let new =
-            transform_eri_quarter_gemm(ao, nbas, c.slice(ndarray::s![.., 0..n_needed])).unwrap();
+        let cn = c.slice(ndarray::s![.., 0..n_needed]);
+        let new = transform_eri_mixed(&mut one_panel(ao, nbas), [cn; 4]).unwrap();
+        assert_eq!(mo_eri_direct(prep, cn, nbas).unwrap(), new);
         let scale = old.iter().fold(0.0f64, |m, x| m.max(x.abs()));
         (max_abs_diff(&old, &new), scale)
     }
@@ -679,9 +799,10 @@ mod tests {
         let eri = dense_ao_eri(&prep).unwrap();
         let c = rhf.mos_r().view();
         let ca = c.slice(ndarray::s![.., 1..6]);
-        let (a, b) = transform_ppaa_papa(&eri, nbas, c, ca).unwrap();
-        assert_eq!(a, transform_eri_mixed(&eri, nbas, [c, c, ca, ca]).unwrap());
-        let b0 = transform_eri_mixed(&eri, nbas, [c, ca, c, ca]).unwrap();
+        let mut ao = one_panel(eri.clone(), nbas);
+        let (a, b) = transform_ppaa_papa(&mut ao, c, ca).unwrap();
+        assert_eq!(a, transform_eri_mixed(&mut ao, [c, c, ca, ca]).unwrap());
+        let b0 = transform_eri_mixed(&mut ao, [c, ca, c, ca]).unwrap();
         let col1 = |m: ndarray::ArrayView2<'_, f64>| {
             m.columns()
                 .into_iter()
@@ -694,6 +815,80 @@ mod tests {
         eprintln!("(pu|qv): max |δ| {d:.2e} (bar {bar:.1e})");
         assert!(b0.iter().any(|x| x.abs() > 1e-2));
         assert!(d <= bar, "(pu|qv) |δ| {d:e} > {bar:e}");
+    }
+
+    /// Every transform in panels of the AO rows (stored on each tier, or
+    /// computed as they are read) against the one-panel transform: the same
+    /// bits on every tier at one width, and, in panels narrower than a block of
+    /// `mu_grid`, the one-panel values within the rounding of the sum over `mu`
+    /// they cut (whole blocks:
+    /// `panels_of_whole_blocks_give_the_one_panel_bits`). Bar as in
+    /// `ppaa_papa_transform_matches_the_mixed_transforms`, all four columns
+    /// of `c`.
+    #[test]
+    fn panelled_transforms_match_the_one_panel_transform() {
+        use ferric_mp2::ao_eri::AoEri;
+        use ferric_tensors::store::{Residency, Tier};
+        let (_mol, prep, rhf) = water("6-31g");
+        let nbas = prep.nbasis();
+        let eri = dense_ao_eri(&prep).unwrap();
+        let c = rhf.mos_r().view();
+        let ca = c.slice(ndarray::s![.., 1..6]);
+        let all = |ao: &mut Panels<'_>| {
+            let (mut v, papa) = transform_ppaa_papa(ao, c, ca).unwrap();
+            v.extend(papa);
+            v.extend(transform_eri_mixed(ao, [c, ca, ca, ca]).unwrap());
+            v
+        };
+        let whole = all(&mut one_panel(eri.clone(), nbas));
+        let c1 = c
+            .columns()
+            .into_iter()
+            .map(|v| v.iter().map(|x| x.abs()).sum::<f64>())
+            .fold(0.0, f64::max);
+        let e_max = eri.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        let bar = 2.0 * 4.0 * nbas as f64 * f64::EPSILON * e_max * c1.powi(4);
+        assert!(bar < 1e-6 && whole.iter().any(|x| x.abs() > 1e-2));
+        for panel_rows in [nbas, 4] {
+            let mut seen: Vec<Vec<u64>> = Vec::new();
+            for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
+                let r = Residency { tier, panel_rows };
+                let ao = AoEri::build(&prep, Operator::coulomb(), &r).unwrap();
+                let got = all(&mut ao.panels(&prep).unwrap());
+                assert!(max_abs_diff(&got, &whole) <= bar, "{tier:?} {panel_rows}");
+                seen.push(got.iter().map(|x| x.to_bits()).collect());
+            }
+            assert!(seen.iter().all(|b| *b == seen[0]), "{panel_rows} rows");
+            let direct = mo_eri_direct(&prep, c, panel_rows).unwrap();
+            let r = Residency::memory(panel_rows);
+            let ao = AoEri::build(&prep, Operator::coulomb(), &r).unwrap();
+            let stored = transform_eri_mixed(&mut ao.panels(&prep).unwrap(), [c; 4]).unwrap();
+            assert_eq!(direct, stored, "{panel_rows} rows");
+        }
+    }
+
+    /// Panels of whole `mu_grid` blocks give the bits of one panel.
+    #[test]
+    fn panels_of_whole_blocks_give_the_one_panel_bits() {
+        use ferric_mp2::ao_eri::AoEri;
+        use ferric_tensors::store::Residency;
+        let (_mol, prep, rhf) = water("cc-pvdz");
+        let nbas = prep.nbasis();
+        let block = super::mu_grid(nbas).block();
+        assert!(block < nbas, "one block: vacuous");
+        let c = rhf.mos_r().view();
+        let c = c.slice(ndarray::s![.., ..7]);
+        let ca = c.slice(ndarray::s![.., 2..6]);
+        let bits = |rows: usize| -> Vec<u64> {
+            let ao = AoEri::build(&prep, Operator::coulomb(), &Residency::memory(rows)).unwrap();
+            let mut ao = ao.panels(&prep).unwrap();
+            let (mut v, papa) = transform_ppaa_papa(&mut ao, c, ca).unwrap();
+            v.extend(papa);
+            v.extend(transform_eri_mixed(&mut ao, [c, ca, ca, ca]).unwrap());
+            v.extend(mo_eri_direct(&prep, c, rows).unwrap());
+            v.iter().map(|x| x.to_bits()).collect()
+        };
+        assert!(bits(block) == bits(nbas), "{block} of {nbas} rows");
     }
 
     #[test]
@@ -851,12 +1046,8 @@ mod tests {
                 t_old.push(t.elapsed().as_secs_f64());
                 let ao_copy = ao.clone();
                 let t = Instant::now();
-                let new = transform_eri_quarter_gemm(
-                    ao_copy,
-                    nbas,
-                    c.slice(ndarray::s![.., 0..n_needed]),
-                )
-                .unwrap();
+                let cn = c.slice(ndarray::s![.., 0..n_needed]);
+                let new = transform_eri_mixed(&mut one_panel(ao_copy, nbas), [cn; 4]).unwrap();
                 t_new.push(t.elapsed().as_secs_f64());
                 d = d.max(max_abs_diff(&old, &new));
             }
@@ -889,7 +1080,8 @@ mod tests {
         let out = if path == "old" {
             transform_eri_loops(&ao, nbas, c, n_needed)
         } else {
-            transform_eri_quarter_gemm(ao, nbas, c.slice(ndarray::s![.., 0..n_needed])).unwrap()
+            let cn = c.slice(ndarray::s![.., 0..n_needed]);
+            transform_eri_mixed(&mut one_panel(ao, nbas), [cn; 4]).unwrap()
         };
         let after = vm_hwm_kib();
         eprintln!(

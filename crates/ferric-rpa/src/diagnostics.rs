@@ -82,7 +82,7 @@ where
         .num_threads(max_workers)
         .build()
     {
-        Ok(pool) => pool.install(run),
+        Ok(pool) => ferric_core::exec::in_pool(&pool, run),
         Err(_) => run(),
     }
 }
@@ -148,7 +148,7 @@ pub fn ri_drpa_eigenvalues(
 /// Unrestricted RI-dRPA correlation energy via full-basis dielectric.
 ///
 /// Builds ε̃ = I + Π_α + Π_β at each ω_k, evaluates trace-log without
-/// any Davidson/PDEP machinery. Used to localize bugs in the U-RPA stack
+/// any PDEP eigensolve. Used to localize bugs in the U-RPA stack
 /// — if the eigensolver path disagrees with this diagnostic, the bug is
 /// in eigensolving, not the spin-summed dielectric formula.
 ///

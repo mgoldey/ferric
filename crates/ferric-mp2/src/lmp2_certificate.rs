@@ -16,6 +16,7 @@
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
 use ferric_integrals::operator::{Operator, OperatorKind};
+use ferric_scf::certificate::operator_label;
 
 use crate::lmp2_amplitude::{
     AmplitudeLmp2Config, AmplitudeLmp2Result, CgRtolOutcome, CgRtolSource,
@@ -61,16 +62,6 @@ pub const MEASURED_RECOVERY_C8: (f64, &str) = (1e-3, "95.57");
 /// small-ε error, so the slope steepens. The 1.2-1.8 range sometimes quoted
 /// is the octane local-dRPA record, not MP2.
 pub const MEASURED_SLOPE_C4: &str = "~1.8 (2.04, 1.50)";
-
-/// Short label of the two-electron operator, for the certificate.
-pub fn operator_label(op: &Operator) -> String {
-    match op.kind {
-        OperatorKind::Coulomb => "coulomb".to_string(),
-        OperatorKind::ErfcCoulomb => format!("erfc(omega={})", op.omega),
-        OperatorKind::ErfCoulomb => format!("erf(omega={})", op.omega),
-        k => format!("{k:?}(omega={}, distance={})", op.omega, op.distance).to_lowercase(),
-    }
-}
 
 /// The integral-direct locality maps of a run.
 #[derive(Debug, Clone, PartialEq)]
@@ -294,6 +285,9 @@ pub struct Lmp2Certificate {
     /// certificate when the run asked for it (serialized as
     /// `"mask_certificate"`, `null` otherwise).
     pub mask_certificate: Option<crate::lmp2_mask_certificate::MaskCertificate>,
+    /// [`AmplitudeLmp2Result::mask_certificate_not_computed`]: why a requested
+    /// certificate is missing.
+    pub mask_certificate_not_computed: Option<String>,
 }
 
 impl Lmp2Certificate {
@@ -344,6 +338,7 @@ impl Lmp2Certificate {
                 r.cg_relres,
             ),
             mask_certificate: r.mask_certificate.clone(),
+            mask_certificate_not_computed: r.mask_certificate_not_computed.clone(),
         }
     }
 
@@ -419,6 +414,12 @@ impl Lmp2Certificate {
                     .as_ref()
                     .map_or(V::Null, |m| V::Map(m.fields())),
             ),
+            (
+                "mask_certificate_not_computed",
+                self.mask_certificate_not_computed
+                    .clone()
+                    .map_or(V::Null, V::Str),
+            ),
         ]
     }
 }
@@ -428,7 +429,7 @@ impl Lmp2Certificate {
     /// `rimp2` grade from the validation page, capped for the local scheme
     /// (`Proven (narrow)` at ε = 0, the exactness anchor; `not graded` at
     /// finite ε, where only a measured error map exists), the approximations
-    /// in effect, and both warning lists. The detail fields stay on this type.
+    /// in effect, both warning lists and a certificate that did not fit. The detail fields stay on this type.
     pub fn certificate(&self) -> ferric_core::certificate::Certificate {
         use ferric_core::certificate::{Certificate, Grade};
         let mut c =
@@ -462,6 +463,11 @@ impl Lmp2Certificate {
         };
         c.extend_warnings(self.warnings.iter().cloned());
         c.extend_warnings(self.solver_warnings.iter().cloned());
+        c.extend_warnings(
+            self.mask_certificate_not_computed
+                .iter()
+                .map(|why| format!("mask certificate {why}")),
+        );
         c
     }
 }
@@ -702,6 +708,7 @@ mod tests {
             warnings: vec!["w-record".into()],
             solver_warnings: vec!["w-solver".into(), "w-record".into()],
             mask_certificate: None,
+            mask_certificate_not_computed: None,
         }
     }
 
@@ -721,11 +728,5 @@ mod tests {
         assert!(finite.approximations[1].detail.contains("eps = 1e-5"));
         assert_eq!(finite.precision.as_ref().unwrap()["precision"], "f64");
         assert!(finite.build.is_none(), "the library never stamps a build");
-    }
-
-    #[test]
-    fn operator_labels() {
-        assert_eq!(operator_label(&Operator::coulomb()), "coulomb");
-        assert_eq!(operator_label(&Operator::erfc(0.5)), "erfc(omega=0.5)");
     }
 }

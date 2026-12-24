@@ -111,7 +111,7 @@ fn as_unrestricted(r: &ScfResult) -> ScfResult {
 fn pdep_cfg() -> PdepRpaConfig {
     PdepRpaConfig {
         trunc_thresh: 0.0,
-        eigensolver: Eigensolver::Lanczos,
+        eigensolver: Eigensolver::Dense,
         quadrature: QuadratureConfig {
             scheme: QuadratureScheme::GaussLegendre,
             n_points: 8,

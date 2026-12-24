@@ -47,17 +47,23 @@
 //! Fock matrix is `hcore() + J - 0.5 * K`.
 
 mod b_full_panels;
+mod contract_plan;
 mod cosx_builder;
 mod df_batches;
+mod dist;
+mod eigensolvers;
+mod exact_mo;
 mod gemm_batches;
 mod grid_lr;
 mod jk_general;
 mod ladder;
 mod laplace_os;
 mod layout;
+mod linear_solvers;
 mod local_pairs;
 mod memory_plan;
 mod mo_factors;
+mod orbital_spaces;
 mod ov_pair;
 mod pair_domains;
 mod pair_rows;
@@ -97,6 +103,8 @@ use ferric_scf::df_k::DfK;
 use ferric_scf::fock::{JBuilder, KBuilder};
 use ferric_scf::screening::{SchwarzBounds, ScreeningKind};
 use ferric_scf::PreparedSystem;
+use ferric_solve::space::{divide_blocks, max_abs_blocks, Blocks};
+use ferric_solve::{pcg, Halt, LinearOutcome, Residual, Rules};
 use grid_lr::PyGridLrCoulomb;
 use jk_general::{ao_jk_multi, checked_densities, shaped, sym_part, Hermi};
 use ndarray::{Array2, Array3, Array4, Axis};
@@ -106,6 +114,7 @@ use provenance::certificate_from_blocks;
 use pyo3::prelude::*;
 use rayon::prelude::*;
 use sorted_basis::PySortedBasis;
+pub(crate) use store::tier_name;
 use t2_slabs::mp2_t2_densities;
 
 /// `AoIntegrals.eri3_block`'s result: the block and its aux / left / right
@@ -1045,6 +1054,42 @@ impl PyAoIntegrals {
         let eri = py.allow_threads(|| dense_eri(op, prep)).map_err(make_err)?;
         self.log.note(self.op_use("eri", operator, omega, None));
         Ok(PyArray4::from_owned_array(py, eri))
+    }
+    /// The rows `row_start..row_stop` of `eri()` over its first index, shape
+    /// (row_stop - row_start, nao, nao, nao): the producer behind the AO
+    /// tensor CASSCF and SC-NEVPT2 keep in memory, on disk or recomputed
+    /// (`ferric_integrals::dense_eri::AoEriRows`). Only the shell quartets that touch
+    /// the rows are computed, and a row has the same bits in every range.
+    /// With `Panels` it makes the tensor a stored or recomputed one.
+    #[pyo3(signature = (row_start, row_stop, operator="coulomb", omega=None))]
+    fn eri_rows<'py>(
+        &self,
+        py: Python<'py>,
+        row_start: usize,
+        row_stop: usize,
+        operator: &str,
+        omega: Option<f64>,
+    ) -> PyResult<Bound<'py, PyArray4<f64>>> {
+        let op = parse_operator(operator, omega)?;
+        let n = self.prep.nbasis();
+        if row_start >= row_stop || row_stop > n {
+            return Err(crate::errors::input_err(format!(
+                "rows {row_start}..{row_stop} are not a range within the {n} basis functions"
+            )));
+        }
+        let (prep, w) = (&self.prep, row_stop - row_start);
+        let rows = py
+            .allow_threads(|| -> Result<Array4<f64>, FerricError> {
+                let mut out = Array2::<f64>::zeros((w, n.pow(3)));
+                ferric_integrals::dense_eri::AoEriRows::new(prep, op)?
+                    .fill(row_start, out.view_mut())?;
+                out.into_shape_with_order((w, n, n, n))
+                    .map_err(|e| FerricError::General(format!("AO integral rows: {e}")))
+            })
+            .map_err(make_err)?;
+        self.log
+            .note(self.op_use("eri_rows", operator, omega, None));
+        Ok(PyArray4::from_owned_array(py, rows))
     }
     /// 3-index ERIs (P|μν) against the auxiliary basis `aux`, shape
     /// (naux, nao, nao). Raw integrals: no metric is applied.
@@ -3086,10 +3131,13 @@ struct SpinFrame {
 
 impl SpinFrame {
     fn new(c: &Array2<f64>, e: &[f64], nocc: usize, what: &str) -> PyResult<Self> {
-        let nmo = c.ncols();
-        if e.len() != nmo || nocc == 0 || nocc >= nmo {
+        let given = c.ncols();
+        // A lindep-padded zero column is not a virtual orbital.
+        let nmo = ferric_core::orbitals::retained_mo_count(c)
+            .map_err(|e| crate::errors::input_err(format!("{what}: {e}")))?;
+        if e.len() != given || nocc == 0 || nocc >= nmo {
             return Err(crate::errors::input_err(format!(
-                "{what}: need mo_energy of length {nmo} (got {}) and 0 < nocc < {nmo} (got {nocc})",
+                "{what}: need mo_energy of length {given} (got {}) and 0 < nocc < {nmo} (got {nocc})",
                 e.len()
             )));
         }
@@ -3102,7 +3150,7 @@ impl SpinFrame {
         }
         Ok(SpinFrame {
             c_occ: c.slice(ndarray::s![.., ..nocc]).to_owned(),
-            c_vir: c.slice(ndarray::s![.., nocc..]).to_owned(),
+            c_vir: c.slice(ndarray::s![.., nocc..nmo]).to_owned(),
             denom,
         })
     }
@@ -3178,55 +3226,54 @@ impl Response {
         tol: f64,
         max_iter: usize,
     ) -> Result<(Vec<Array2<f64>>, usize, f64), FerricError> {
-        let dot = |a: &[Array2<f64>], b: &[Array2<f64>]| -> f64 {
-            a.iter().zip(b).map(|(x, y)| (x * y).sum()).sum()
-        };
-        let max_abs = |a: &[Array2<f64>]| {
-            a.iter()
-                .flat_map(|x| x.iter())
-                .fold(0.0f64, |m, v| m.max(v.abs()))
-        };
-        let precond = |r: &[Array2<f64>]| -> Vec<Array2<f64>> {
-            self.frames
-                .iter()
-                .zip(r)
-                .map(|(f, x)| x / &f.denom)
-                .collect()
-        };
-        let mut x: Vec<Array2<f64>> = rhs.iter().map(|b| Array2::zeros(b.dim())).collect();
-        let mut r: Vec<Array2<f64>> = rhs.to_vec();
-        let mut resid = max_abs(&r);
-        if resid < tol {
-            return Ok((x, 0, resid));
-        }
-        let mut z = precond(&r);
-        let mut p = z.clone();
-        let mut rz = dot(&r, &z);
-        for it in 1..=max_iter {
-            let ap = self.apply(&p)?;
-            let pap = dot(&p, &ap);
-            check_curvature(&p, &ap, pap, it, resid, tol)?;
-            let alpha = rz / pap;
-            for k in 0..x.len() {
-                x[k].scaled_add(alpha, &p[k]);
-                r[k].scaled_add(-alpha, &ap[k]);
+        let denom: Vec<&Array2<f64>> = self.frames.iter().map(|f| &f.denom).collect();
+        // The residual and the iteration the curvature rule reports.
+        let at = std::cell::Cell::new((0, 0.0));
+        let mut verdict = Ok(());
+        let outcome = pcg(
+            &Blocks::new(),
+            |p: &Vec<Array2<f64>>, ap: &mut Vec<Array2<f64>>| {
+                *ap = self.apply(p)?;
+                Ok(())
+            },
+            |r: &Vec<Array2<f64>>, z: &mut Vec<Array2<f64>>| divide_blocks(r, &denom, z),
+            rhs.to_vec(),
+            None,
+            Rules {
+                max_iter,
+                stop: |r: &Vec<Array2<f64>>, it| {
+                    let size = max_abs_blocks(r);
+                    at.set((it + 1, size));
+                    Residual {
+                        size,
+                        met: size < tol,
+                    }
+                },
+                curvature: |p: &Vec<Array2<f64>>, ap: &Vec<Array2<f64>>, pap| {
+                    let (it, resid) = at.get();
+                    verdict = check_curvature(p, ap, pap, it, resid, tol);
+                    verdict.is_ok()
+                },
+            },
+        )?;
+        verdict?;
+        let s = match outcome {
+            LinearOutcome::Converged(s) => s,
+            LinearOutcome::Stopped(s, Halt::Breakdown { pap, .. }) => {
+                return Err(FerricError::Convergence(format!(
+                    "CPHF: non-finite curvature p.(A+B)p = {pap} at iteration {}",
+                    s.products
+                )));
             }
-            resid = max_abs(&r);
-            if resid < tol {
-                return Ok((x, it, resid));
+            LinearOutcome::Stopped(s, _) => {
+                return Err(FerricError::Convergence(format!(
+                    "CPHF did not converge in {max_iter} iterations (max |residual| {:.3e} > tol \
+                     {tol:.1e})",
+                    s.residual
+                )));
             }
-            z = precond(&r);
-            let rz_new = dot(&r, &z);
-            let beta = rz_new / rz;
-            rz = rz_new;
-            for k in 0..p.len() {
-                p[k] = &z[k] + &(beta * &p[k]);
-            }
-        }
-        Err(FerricError::Convergence(format!(
-            "CPHF did not converge in {max_iter} iterations (max |residual| {resid:.3e} > tol \
-             {tol:.1e})"
-        )))
+        };
+        Ok((s.x, s.iterations, s.residual))
     }
 }
 
@@ -3325,11 +3372,6 @@ fn check_curvature(
     resid: f64,
     tol: f64,
 ) -> Result<(), FerricError> {
-    if !pap.is_finite() {
-        return Err(FerricError::Convergence(format!(
-            "CPHF: non-finite curvature p.(A+B)p = {pap} at iteration {it}"
-        )));
-    }
     let n_terms = p.iter().map(|x| x.len()).sum::<usize>() as f64;
     let pap_abs: f64 = p
         .iter()
@@ -4182,6 +4224,31 @@ pub(crate) fn refuse_symmetric_dft(
     super::refuse_dft_symmetry_extras(symmetry, with_gradient, dispersion)
 }
 
+/// The caller's result array `out` of `what`: a writable, C-contiguous float64
+/// array. The borrow is refused for a read-only array and for one that overlaps
+/// an operand already borrowed, which would be read while written.
+fn out_array<'py>(
+    what: &str,
+    out: &Bound<'py, PyAny>,
+) -> PyResult<numpy::PyReadwriteArrayDyn<'py, f64>> {
+    use numpy::{PyArrayMethods, PyUntypedArrayMethods};
+    let arr = out.downcast::<PyArrayDyn<f64>>().map_err(|_| {
+        crate::errors::input_err(format!(
+            "{what}: out must be a float64 numpy.ndarray (C-contiguous, writable)"
+        ))
+    })?;
+    if !arr.is_c_contiguous() {
+        return Err(crate::errors::input_err(format!(
+            "{what}: out must be C-contiguous"
+        )));
+    }
+    arr.try_readwrite().map_err(|e| {
+        crate::errors::input_err(format!(
+            "{what}: out must be writable and share no memory with an operand ({e})"
+        ))
+    })
+}
+
 /// Tensor contraction with ferric's GEMM engine (the one behind the
 /// `einsum!` macro in ferric's MP2/CC code), returning `scale * result`.
 ///
@@ -4218,7 +4285,6 @@ fn einsum(
     out: Option<&Bound<'_, PyAny>>,
     beta: f64,
 ) -> PyResult<PyObject> {
-    use numpy::{PyArrayMethods, PyUntypedArrayMethods};
     let views: Vec<_> = operands.iter().map(|a| a.as_array()).collect();
     let Some(out_obj) = out else {
         if beta != 0.0 {
@@ -4238,23 +4304,7 @@ fn einsum(
         }
         return Ok(PyArrayDyn::from_owned_array(py, res).into_any().unbind());
     };
-    let arr = out_obj.downcast::<PyArrayDyn<f64>>().map_err(|_| {
-        crate::errors::input_err(
-            "einsum: out must be a float64 numpy.ndarray (C-contiguous, writable)".to_string(),
-        )
-    })?;
-    if !arr.is_c_contiguous() {
-        return Err(crate::errors::input_err(
-            "einsum: out must be C-contiguous".to_string(),
-        ));
-    }
-    // The borrow checker refuses a read-only array and one that overlaps an
-    // operand already borrowed above, which would be read while written.
-    let mut guard = arr.try_readwrite().map_err(|e| {
-        crate::errors::input_err(format!(
-            "einsum: out must be writable and share no memory with an operand ({e})"
-        ))
-    })?;
+    let mut guard = out_array("einsum", out_obj)?;
     {
         let out_view = guard.as_array_mut();
         py.allow_threads(|| ferric_tensors::einsum_chain_into(spec, &views, out_view, scale, beta))
@@ -4265,15 +4315,19 @@ fn einsum(
 }
 
 /// The submodules' registrations, in the order the module adds them.
-const PARTS: [Register; 22] = [
+const PARTS: [Register; 28] = [
     register_classes,
     cosx_builder::register_builders,
+    linear_solvers::register,
     stored_solvers::register,
+    eigensolvers::register,
     gemm_batches::register_gemm_batches,
     store_plans::register,
+    dist::register,
     ragged_store::register,
     tile_map::register,
     layout::register,
+    orbital_spaces::register,
     shell_pairs::register,
     pair_domains::register,
     singles::register,
@@ -4284,10 +4338,12 @@ const PARTS: [Register; 22] = [
     mo_factors::register,
     ladder::register,
     third_order::register,
+    exact_mo::register,
     pair_rows::register,
     laplace_os::register,
     rpa_panels::register,
     subspace_union::register,
+    contract_plan::register,
 ];
 
 type Register = fn(&Bound<'_, PyModule>) -> PyResult<()>;

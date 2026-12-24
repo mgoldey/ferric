@@ -119,7 +119,7 @@ use crate::ewald::{
     default_ewald_omega, ewald_nuclear_gradient_parts, madelung_constant, DEFAULT_EWALD_PRECISION,
 };
 use crate::grad::hcore_rotation_built;
-use crate::grad::{max_nan, GRAD_NUCLEUS_EXPONENT};
+use crate::grad::GRAD_NUCLEUS_EXPONENT;
 use crate::hcore::kpoint::PeriodicHcoreK;
 use crate::hcore::{
     gvector_list_bytes, hcore_pair_images, lr_gcut, sr_attraction_deriv_visit, PeriodicHcoreConfig,
@@ -138,6 +138,7 @@ use crate::rsgdf::kpoint::kderiv::{
 use crate::rsgdf::kpoint::{KRsGdf, KRsGdfConfig};
 use crate::rsh::RshParams;
 use crate::sr_rotation::RotatedBasis;
+use ferric_core::linalg::max_or_nan;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
@@ -624,16 +625,16 @@ impl KSpins {
             let sdf = sk.dot(d).dot(f);
             fds.iter()
                 .zip(sdf.iter())
-                .fold(0.0_f64, |m, (a, b)| max_nan(m, (a - b).norm()))
+                .fold(0.0_f64, |m, (a, b)| max_or_nan(m, (a - b).norm()))
         };
         let mut w = 0.0_f64;
         for k in 0..self.nk() {
             match self {
-                Self::Restricted { d, f } => w = max_nan(w, one(&f[k], &d[k], &s[k])),
+                Self::Restricted { d, f } => w = max_or_nan(w, one(&f[k], &d[k], &s[k])),
                 Self::Unrestricted { da, db, fa, fb } | Self::RestrictedOpen { da, db, fa, fb } => {
-                    w = max_nan(
+                    w = max_or_nan(
                         w,
-                        max_nan(one(&fa[k], &da[k], &s[k]), one(&fb[k], &db[k], &s[k])),
+                        max_or_nan(one(&fa[k], &da[k], &s[k]), one(&fb[k], &db[k], &s[k])),
                     );
                 }
             }
@@ -886,8 +887,12 @@ pub(crate) fn check_inputs_rsh(
     let dk = kpts
         .iter()
         .zip(mesh.kpts())
-        .map(|(a, b)| (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0_f64, max_nan))
-        .fold(0.0_f64, max_nan);
+        .map(|(a, b)| {
+            (0..3)
+                .map(|i| (a[i] - b[i]).abs())
+                .fold(0.0_f64, max_or_nan)
+        })
+        .fold(0.0_f64, max_or_nan);
     if kpts.len() != nk || !(dk <= 1e-12) {
         return Err(FerricError::General(format!(
             "{who}: the SCF's k-points are not this mesh's (max |Δk| {dk:.2e})"
@@ -1818,7 +1823,7 @@ pub(crate) fn check_fock(
             )));
         }
         for (x, y) in a.iter().zip(b.iter()) {
-            worst = max_nan(worst, (x - y).norm());
+            worst = max_or_nan(worst, (x - y).norm());
         }
     }
     if rebuilt.len() != stored.len() || !(worst <= FOCK_CONSISTENCY_BAR) {
@@ -1870,7 +1875,7 @@ pub(crate) fn check_fock_mod_madelung(
     for (_, rebuilt, stored, x) in groups {
         for ((a, b), xk) in rebuilt.iter().zip(stored.iter()).zip(x) {
             for ((ra, sb), xv) in a.iter().zip(b.iter()).zip(xk.iter()) {
-                worst = max_nan(worst, (sb - ra - xv * c).norm());
+                worst = max_or_nan(worst, (sb - ra - xv * c).norm());
             }
         }
     }
@@ -1931,7 +1936,10 @@ pub(crate) fn ecp_presence(
         if let Some(ve) = &hk.v_ecp {
             r -= &ve[k];
         }
-        worst = max_nan(worst, r.iter().fold(0.0_f64, |m, z| max_nan(m, z.norm())));
+        worst = max_or_nan(
+            worst,
+            r.iter().fold(0.0_f64, |m, z| max_or_nan(m, z.norm())),
+        );
     }
     match (&hk.v_ecp, kept) {
         (Some(_), Some(n)) => {

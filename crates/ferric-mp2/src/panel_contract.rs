@@ -124,9 +124,10 @@ pub fn dressed_blocks_from(
 }
 
 /// Dress the output row bands `(p0, rows)` of one factor in ONE pass over
-/// `ao` (`rows` arrive zeroed). Each band runs its own dressing GEMM per
-/// global `MO_STREAM_CHUNK` chunk, exactly as if it were dressed alone, so
-/// how many bands share a pass never changes a bit.
+/// `ao` (`rows` arrive zeroed). Each band runs its own dressing GEMMs per
+/// global `MO_STREAM_CHUNK` chunk, one per block of the auxiliary grid, so
+/// neither the bands that share a pass nor their height (of whole blocks)
+/// changes a bit.
 fn dress_bands(
     ao: &AoRows<'_>,
     (m, dress): (&Array2<f64>, &DressRows),
@@ -134,12 +135,14 @@ fn dress_bands(
     bands: &mut [(usize, Array2<f64>)],
 ) -> Result<(), FerricError> {
     let naux = m.ncols();
+    let (nleft, nright) = (coeffs.0.ncols(), coeffs.1.ncols());
+    let tile = crate::mo_factors::dress_grid(nleft, nright).block() * nright;
     for q0 in (0..naux).step_by(MO_STREAM_CHUNK) {
         let q1 = (q0 + MO_STREAM_CHUNK).min(naux);
         let mo = ao.mo_rows((q0, q1), coeffs)?;
         for (p0, out) in bands.iter_mut() {
             let band = (*p0, *p0 + out.nrows());
-            dress.chunk(m, band, (q0, q1), &mo.view(), out.view_mut());
+            dress.chunk((m, tile), band, (q0, q1), &mo.view(), out.view_mut());
         }
     }
     Ok(())
@@ -165,10 +168,9 @@ pub fn dressed_factor_panels<'a>(
 /// Every panel of `r.panel_rows` aux rows is dressed by its own GEMMs,
 /// k-blocked in the global `MO_STREAM_CHUNK` chunks, so neither the AO
 /// blocking (dense or direct), nor `build_rows`, nor the tier ever changes a
-/// bit: one panel (`panel_rows = naux`) is the bits of
-/// [`crate::mo_transform::DressedRi`]; a narrower one splits the dressing
-/// GEMM's rows, which may move the last bits, so the panel must come from
-/// (shape, budget) like every other width. A recomputed panel re-runs the
+/// bit: every panel of whole auxiliary blocks ([`ferric_tensors::grid`]) has
+/// the same rows. A panel narrower than a
+/// block cuts its GEMMs, which may move the last bits. A recomputed panel re-runs the
 /// integrals (when `ao` is direct) and the transform of every aux row, so it
 /// is the last resort. Holds one chunk of MO rows and the rows being built
 /// (one panel when recomputed) while producing; in memory in one panel the
@@ -184,7 +186,7 @@ pub fn dressed_factor_panels_built<'a>(
     let naux = m.borrow().nrows();
     let cols = left.ncols() * right.ncols();
     let r = placed(naux, cols, r);
-    let dress = DressRows::of(m.borrow());
+    let dress = DressRows::in_aux_panels(m.borrow());
     let zeros = move |n: usize| -> Array2<f64> { zeros_huge_paged((n, cols)) };
     if r.tier == Tier::Recompute {
         return Panels::build(naux, cols, what, &r, move |p0, mut out| {

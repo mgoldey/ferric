@@ -64,7 +64,7 @@ pub fn resolve(key: Option<&ResumeKey>, toml_path: &Path, ext: &str) -> Option<P
     }
 }
 
-fn is_on(key: Option<&ResumeKey>) -> bool {
+pub(crate) fn is_on(key: Option<&ResumeKey>) -> bool {
     matches!(key, Some(ResumeKey::Enabled(true) | ResumeKey::Path(_)))
 }
 
@@ -259,12 +259,7 @@ fn identity(
         op,
         rhf_config,
     } = scf;
-    let spin = match method {
-        "uhf" => ferric_scf::Spin::Unrestricted,
-        "rohf" => ferric_scf::Spin::RestrictedOpen,
-        _ if mol.multiplicity > 1 => ferric_scf::Spin::Unrestricted,
-        _ => ferric_scf::Spin::Restricted,
-    };
+    let spin = crate::methods::entry(method).spin(mol.multiplicity);
     let scf = ScfIdentity::new(mol, bs, spin, &op, rhf_config)
         .map_err(|e| CliError::msg(format!("resume identity: {e}")))?;
     let mut fields = scf.fields;
@@ -335,7 +330,10 @@ pub(crate) fn optimize_restart(
     let last_geometry = ferric_core::parallel::writes_artifacts()
         .then(|| toml_path.with_extension(LAST_GEOMETRY_EXT));
     if let Some(p) = &last_geometry {
-        println!("Last geometry after every step: {}", p.display());
+        println!(
+            "Last geometry, at most once a second and at the end: {}",
+            p.display()
+        );
     }
     let resume = match resolve(cfg.optimize.resume.as_ref(), toml_path, OPT_RESUME_EXT) {
         None => None,

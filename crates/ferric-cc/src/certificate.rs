@@ -4,8 +4,8 @@
 //! reference ([`Certificate::for_post_scf`](ferric_core::certificate::Certificate::for_post_scf)), plus the settings of the run.
 //! The build stamp comes from the reference.
 
-use ferric_core::certificate::Certificate;
-use ferric_mp2::certificate::{with_amplitude_threshold, with_anchor_in_scope};
+use ferric_core::certificate::{with_anchor_in_scope, Certificate};
+use ferric_mp2::certificate::with_amplitude_threshold;
 
 use crate::ccsd_closed_shell::LadderRoute;
 use crate::double_hybrid::DoubleHybridConfig;

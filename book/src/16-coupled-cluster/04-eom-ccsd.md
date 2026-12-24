@@ -24,7 +24,7 @@ The section has three parts: the eigenvalue problem and its two limits
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-cc/src/eom_ccsd.rs::{eom_ccsd_singlets,EomCcsdOperator}`, `ferric-cc/src/eom_davidson.rs::davidson_nonsymmetric` |
+| Rust | `ferric-cc/src/eom_ccsd.rs::{eom_ccsd_singlets,EomCcsdOperator}`, `ferric-solve/src/nonsymmetric.rs::davidson_nonsymmetric` |
 | CLI | `method.kind = "eom-ccsd"` with `[eom]` (`examples/water-eom-ccsd.toml`) |
 | Python | `run_eom_ccsd` |
 
@@ -286,7 +286,7 @@ norm pieces. The script checks a numpy transcription of `intermediates` and
 | 7 | stop when every residual norm is below `conv_tol`; otherwise error at `max_iter` | | |
 
 **The correction vector.** For a Ritz pair $(\omega_k, x)$ with residual $r$,
-`ferric-cc/src/eom_davidson.rs::olsen_correction` adds
+`ferric-solve/src/precond.rs::olsen_correction` adds
 
 $$\delta = -(D - \omega_k)^{-1} r + \epsilon (D - \omega_k)^{-1} x,\qquad
 \epsilon = \frac{x^\top (D-\omega_k)^{-1} r}{x^\top (D-\omega_k)^{-1} x},$$

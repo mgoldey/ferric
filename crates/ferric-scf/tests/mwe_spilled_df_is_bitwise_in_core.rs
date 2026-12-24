@@ -245,7 +245,7 @@ fn scf_in_the_refused_band_is_bitwise_the_in_core_run() {
 /// Raw changing backend moves J by a few ulp, independently of this path: DF-J's
 /// unpacked and packed contractions sum differently. Bounded, not bitwise.
 /// Both runs pin the f64 RI-J tensor: a spilled tensor is always f64, so under
-/// the f32 default the in-core run would measure the f32 storage error
+/// an f32 tensor the in-core run would measure the f32 storage error
 /// (~1.2e-6 Ha here), not the backend gap this test is about.
 #[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]

@@ -135,7 +135,7 @@ page.
 ## Speed against NWChem, Psi4 and PySCF
 
 Exact-integral PBE0 (no density fitting) against NWChem 7.2.2, on linear
-water chains with def2-SVP, ferric on its default settings. Whole-process
+water chains with def2-SVP, ferric with `k_builder = "link"`. Whole-process
 wall time in seconds, 4 threads per code, runs one at a time and alternating
 between the codes on the same 4-core Intel Xeon (2.30 GHz) VM with 15 GB of
 RAM, median of 3 runs:
@@ -156,8 +156,10 @@ The setup behind these numbers:
   J/K fold and the DF-guess cost check (#812, #816 and #819). Its input
   sets only what the comparison needs (density fitting off with
   `df_j_aux = ""` and `df_k_aux = ""`, the grid and the thresholds below);
-  everything else is default. By default it then runs fused LinK
-  exchange; at 48 atoms it runs the density-fitted pre-stage and 5 exact
+  everything else is default. The build measured ran LinK without being
+  asked; a current one needs `k_builder = "link"` to run these timings, and
+  its default, the direct builder, has not been timed against NWChem in this
+  setup. At 48 atoms it runs the density-fitted pre-stage and 5 exact
   iterations, at 96 atoms it skips the pre-stage and runs 12. Schwarz
   threshold 1e-12.
 - **NWChem:** Ubuntu 24.04's package linked to Ubuntu's OpenBLAS, 4 MPI

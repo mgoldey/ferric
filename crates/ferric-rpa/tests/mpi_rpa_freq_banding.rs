@@ -273,6 +273,42 @@ fn mpi_rpa_cross_rank_agreement_water() {
     );
 }
 
+/// The distributed energy (`B(P|ia)` by auxiliary rows) against the serial one
+/// at this rank count, on every rank, and its report of the ring. A budget is
+/// per rank: the ranks' plans add up to the node's budget.
+#[test]
+fn mpi_rpa_aux_rows_match_serial_water() {
+    use ferric_rpa::dist_rpa::run_pdep_rpa_energy_mpi;
+    let ctx = ParallelContext::default();
+    let mol = water();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+    let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &df_rhf_config()).unwrap();
+    // One reference on every rank, so that the serial run below has it too.
+    let rhf = ferric_mp2::mpi_rimp2::share_reference(&ctx, &rhf);
+    let cfg = ferric_rpa::exact_drpa_config(1, None);
+    let serial = ferric_rpa::run_pdep_rpa_energy(&mol, &obs, &dfbs, op, &rhf, &cfg).unwrap();
+    let got = run_pdep_rpa_energy_mpi(&ctx, (&mol, &obs, &dfbs), op, &rhf, &cfg).unwrap();
+    eprintln!(
+        "[aux rows] rank {}/{}: {:.15} serial {:.15}, {:?}",
+        ctx.rank, ctx.size, got.result.e_rpa, serial.e_rpa, got.ring
+    );
+    assert!((got.result.e_rpa - serial.e_rpa).abs() < 1e-11);
+    assert_eq!(got.ring.is_some(), ctx.size > 1);
+    assert_all_ranks_agree(&ctx, "water aux rows", got.result.e_rpa, 1e-12);
+    if ctx.size == 1 {
+        return;
+    }
+    ferric_testkit::mpi_budget::assert_plans_fill_the_node(&ctx, "dRPA", |budget| {
+        let cfg = ferric_rpa::exact_drpa_config(1, budget);
+        let got = run_pdep_rpa_energy_mpi(&ctx, (&mol, &obs, &dfbs), op, &rhf, &cfg).unwrap();
+        assert!((got.result.e_rpa - serial.e_rpa).abs() < 1e-11);
+        got.ring.unwrap().budget_bytes
+    });
+}
+
 /// Benzene: bigger aux basis / more quadrature-relevant frequency points,
 /// same target system T8/T9 used for their memory probes. Cross-rank
 /// agreement + bits printed for off-line -np1-vs-np2 comparison.

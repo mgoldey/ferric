@@ -18,13 +18,13 @@ code that solves it, and then state when the loop stops.
 | Symbol | Meaning | Code name |
 |---|---|---|
 | $e = FDS - SDF$ | the AO error (commutator) of one iteration | the stored error vector |
-| $B_{ij}$ | $\langle e_i, e_j\rangle$, the Frobenius inner product of AO matrices | `gram(si, sj)` |
+| $B_{ij}$ | $\langle e_i, e_j\rangle$, the Frobenius inner product of AO matrices | `gram(i, j)` |
 | $c_i$, $\lambda$ | extrapolation coefficients and the Lagrange multiplier | the solution vector |
 | $m$ | number of stored pairs, at most `diis_size` (8) | `m` |
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-scf/src/diis.rs::{Diis,DiisFlavor,EnergyDiis}` |
+| Rust | `ferric-solve/src/diis.rs::Diis`, `ferric-scf/src/diis.rs::{DiisFlavor,EnergyDiis}` |
 | CLI | `[scf] diis_size`, `diis` (`"pulay"`, `"adiis"`, `"ediis"`), `diis_switch_thresh`, `density_conv`, `energy_conv` |
 | Python | the same names as keyword arguments of the SCF entry points |
 
@@ -88,9 +88,9 @@ Roothaan effective Fock matrix.
 > | Proof | `scripts/scf_diis_sympy.py`, claims S1, S2, N1, N2 and N5 |
 > | Negative control | $FDS + SDF$ must fail S1; the gradient factor 4 → 2 must fail N1 |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-scf/src/diis.rs::Diis` |
+> | Code | `ferric-solve/src/diis.rs::Diis` |
 >
-> <!-- verified: id=scf.diis-error; script=scripts/scf_diis_sympy.py; claim=N1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/diis.rs::Diis; registry=rhf -->
+> <!-- verified: id=scf.diis-error; script=scripts/scf_diis_sympy.py; claim=N1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-solve/src/diis.rs::Diis; registry=rhf -->
 
 ### DIIS as a constrained least-squares problem
 
@@ -169,9 +169,9 @@ in $F$.
 > | Proof | `scripts/scf_diis_sympy.py`, claims S3, N3 and N4 |
 > | Negative control | the border $+1 \to -1$ in the code's system must fail N3 |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-scf/src/diis.rs::solve_diis_coeffs` |
+> | Code | `ferric-solve/src/diis.rs::coefficients` |
 >
-> <!-- verified: id=scf.diis-system; script=scripts/scf_diis_sympy.py; claim=N3; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/diis.rs::solve_diis_coeffs; registry=rhf -->
+> <!-- verified: id=scf.diis-system; script=scripts/scf_diis_sympy.py; claim=N3; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-solve/src/diis.rs::coefficients; registry=rhf -->
 
 Water in cc-pVDZ, from the `589b50832` build, with the default eight-vector
 history against `diis_size = 1`, which is plain Roothaan iteration: the same
@@ -201,35 +201,27 @@ diis_size=1: E = -76.0267679974  converged=True  iterations=22
 |---|---|---|
 | 1 | $F$ from the current $D$ (chapter @sec:hartree-fock) | the SCF loop |
 | 2 | $e = FDS - SDF$ (RHF, per spin for UHF); for ROHF $SC(g - g^{\mathsf T})C^{\mathsf T}S$ | the SCF loop |
-| 3 | store $(F, e)$, dropping the oldest beyond `diis_size` | `ferric-scf/src/diis.rs::Diis` |
-| 4 | solve the bordered system, shrinking from the oldest end on a singular pivot | `ferric-scf/src/diis.rs::solve_diis_coeffs` |
+| 3 | store $(F, e)$, dropping the oldest beyond `diis_size` | `ferric-solve/src/diis.rs::Diis` |
+| 4 | solve the bordered system, shrinking from the oldest end on a singular pivot | `ferric-solve/src/diis.rs::coefficients` |
 | 5 | $\bar F = \sum_ic_iF_i$, then an optional level shift (section @sec:level-shift-mom-smearing) | the SCF loop |
 
-The solve is `ferric-scf/src/diis.rs::solve_diis_coeffs`. Here it is with its
-comments replaced by the equation terms and the scaling loops collapsed:
+The solve is `ferric-solve/src/diis.rs::coefficients`. Here it is with its
+comments replaced by the equation terms:
 
 ```rust
-for m in (2..=live.len()).rev() {                  // m = len, len-1, ..., 2
+(2..=live.len()).rev().find_map(|m| {              // m = len, len-1, ..., 2
     let kept = &live[live.len() - m..];            // the newest m pairs
-    let dim = m + 1;
-    let mut a = vec![0.0f64; dim * dim];
-    let mut rhs = vec![0.0f64; dim];
-    for (i, &si) in kept.iter().enumerate() {
-        for (j, &sj) in kept.iter().enumerate() {
-            a[i * dim + j] = gram(si, sj);         // B_ij
-        }
-        a[i * dim + m] = 1.0;                      // border column 1
-        a[m * dim + i] = 1.0;                      // border row 1^T
-    }
-    rhs[m] = 1.0;                                  // sum_i c_i = 1
-    // ... g_scale = max |B_ij| over the Gram block only ...
-    // ... B~ = B / g_scale, the border is left at 1 ...
-    if let Some(c) = solve_linear(a, rhs, dim) {   // (c, lambda)
-        return Some((c, kept.to_vec()));
-    }
-}
-None
+    let block: Vec<f64> = kept
+        .iter()
+        .flat_map(|&i| kept.iter().map(move |&j| (i, j)))
+        .map(|(i, j)| gram(i, j))                  // B_ij
+        .collect();
+    constrained_minimum(&block, m, pivot_rtol).map(|c| (c, kept.to_vec()))
+})
 ```
+
+`constrained_minimum` divides the Gram block by its largest entry, adds the
+border of ones, and eliminates; `None` means a singular system.
 
 Four points about it:
 
@@ -244,8 +236,8 @@ Four points about it:
   scale, and the Gram block would become relative zero. Dividing the block
   alone keeps the two parts commensurate and leaves $c$ unchanged, by the
   scaling argument above.
-- **The pivot test is relative.** `solve_linear` eliminates with partial
-  pivoting on the matrix divided by its largest entry and rejects a pivot
+- **The pivot test is relative.** `eliminate` works with partial pivoting on
+  the scaled matrix and rejects a pivot
   below $10^{-13}$ (`DIIS_PIVOT_RTOL`). A converging SCF does not trip it;
   linear dependence among the errors does.
 - **One Gram row per iteration.** The Gram cache keeps $B_{ij}$ for the live
@@ -342,7 +334,7 @@ that the stability descent of section @sec:stability then reaches.
 | Source | Used for |
 |---|---|
 | `scripts/scf_diis_sympy.py` | verified equations @eq:scf-diis-error and @eq:scf-diis-system; claims S4, S5, E1–E3 for the EDIIS and ADIIS models |
-| `crates/ferric-scf/src/diis.rs` | the system and its shrink rule |
+| `crates/ferric-solve/src/diis.rs` | the system and its shrink rule |
 | `site/src/reference/validation.md` | the ladder anchor |
 | P. Pulay, Chem. Phys. Lett. 73, 393 (1980); P. Pulay, J. Comput. Chem. 3, 556 (1982) | DIIS |
 | K. N. Kudin, G. E. Scuseria and E. Cancès, J. Chem. Phys. 116, 8255 (2002) | EDIIS |

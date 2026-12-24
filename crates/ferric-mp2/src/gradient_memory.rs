@@ -15,7 +15,10 @@
 //! is allocated: the terms resident from the J/K route set-up to the end of
 //! the gradient, plus the largest stage transient. [`preflight_fitted_gradient`](crate::gradient_memory::preflight_fitted_gradient)
 //! checks it against the budget and errors with the breakdown when it does
-//! not fit. The model is in
+//! not fit. A loop whose workers each hold scratch is charged ONE worker: the
+//! loops themselves run as many as the budget has room for
+//! ([`ferric_core::worker_width`]), so the verdict is the same on any number
+//! of cores. The model is in
 //! `book/src/15-correlated-gradients/02-rimp2-gradient.md#rimp2-gradient-fitted-peak-memory`.
 
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
@@ -52,8 +55,6 @@ pub struct FittedGradientShape {
     pub nocc: usize,
     /// Virtual orbitals.
     pub nvir: usize,
-    /// Rayon workers.
-    pub workers: usize,
 }
 
 impl FittedGradientShape {
@@ -75,7 +76,6 @@ impl FittedGradientShape {
             max_jk_shell: jk.shell_dims().iter().copied().max().unwrap_or(0),
             nocc: crate::rimp2::active_occ(nocc_total, frozen_core)?,
             nvir: obs.nbasis().saturating_sub(nocc_total),
-            workers: rayon::current_num_threads().max(1),
         })
     }
 }
@@ -117,7 +117,6 @@ pub fn fitted_gradient_plan(
         max_jk_shell,
         nocc,
         nvir,
-        workers,
     } = s;
     let ov = nocc * nvir;
     let n2 = nao * nao;
@@ -154,8 +153,8 @@ pub fn fitted_gradient_plan(
         );
     // Stage transients on top of that; only the largest counts.
     plan.reserve(
-        "stage: MP2 intermediates (RI raw tensor, (ia|jb), g_i per worker)",
-        raw_tensor_elems(nao, naux_ri, budget_bytes) + ov * ov + workers * nocc * nvir * nvir,
+        "stage: MP2 intermediates (RI raw tensor, (ia|jb), one worker's g_i)",
+        raw_tensor_elems(nao, naux_ri, budget_bytes) + ov * ov + nocc * nvir * nvir,
         Lifetime::Transient,
     )
     .reserve(
@@ -168,12 +167,12 @@ pub fn fitted_gradient_plan(
         2 * naux_jk * EXCHANGE_CHANNEL_RANK2_BOUND * n2
             + 5 * naux_jk * naux_jk
             + 2 * gradient_block_elems(nao, naux_jk, budget_bytes)
-            + workers * max_jk_shell * n2,
+            + max_jk_shell * n2,
         Lifetime::Transient,
     )
     .reserve(
-        "stage: RI response (x_ov, y_ov, c_fit, Γ_2c, per-worker scratch)",
-        3 * naux_ri * ov + naux_ri * naux_ri + workers * nvir * ov.max(n2),
+        "stage: RI response (x_ov, y_ov, c_fit, Γ_2c, one worker's scratch)",
+        3 * naux_ri * ov + naux_ri * naux_ri + nvir * (ov + naux_ri).max(n2),
         Lifetime::Transient,
     );
     plan
@@ -232,8 +231,6 @@ pub struct UnrestrictedFittedGradientShape {
     pub nocc: [usize; 2],
     /// Virtual orbitals per spin, `[α, β]`.
     pub nvir: [usize; 2],
-    /// Rayon workers.
-    pub workers: usize,
 }
 
 impl UnrestrictedFittedGradientShape {
@@ -268,7 +265,6 @@ impl UnrestrictedFittedGradientShape {
                 crate::rimp2::active_occ(n[1], frozen_core)?,
             ],
             nvir: [nao.saturating_sub(n[0]), nao.saturating_sub(n[1])],
-            workers: rayon::current_num_threads().max(1),
         })
     }
 }
@@ -293,7 +289,6 @@ pub fn fitted_gradient_plan_unrestricted(
         max_jk_shell,
         nocc: [oa, ob],
         nvir: [va, vb],
-        workers,
     } = s;
     let (ova, ovb) = (oa * va, ob * vb);
     let n2 = nao * nao;
@@ -337,10 +332,10 @@ pub fn fitted_gradient_plan_unrestricted(
     );
     let (ov_max, v_max) = (ova.max(ovb), va.max(vb));
     plan.reserve(
-        "stage: U-MP2 intermediates (RI raw tensor, (ia|jb) blocks, per-worker slabs)",
+        "stage: U-MP2 intermediates (RI raw tensor, (ia|jb) blocks, one worker's slabs)",
         raw_tensor_elems(nao, naux_ri, budget_bytes)
             + ov_max * ov_max
-            + 2 * workers * ov_max * v_max,
+            + 2 * ov_max * v_max,
         Lifetime::Transient,
     )
     .reserve(
@@ -358,12 +353,14 @@ pub fn fitted_gradient_plan_unrestricted(
         2 * naux_jk * OPEN_EXCHANGE_CHANNEL_RANK2_BOUND * n2
             + 5 * naux_jk * naux_jk
             + 2 * gradient_block_elems(nao, naux_jk, budget_bytes)
-            + workers * max_jk_shell * n2,
+            + max_jk_shell * n2,
         Lifetime::Transient,
     )
     .reserve(
-        "stage: RI response (y^s, c_fit^s, Γ_2c, per-worker scratch)",
-        2 * naux_ri * (ova + ovb) + naux_ri * naux_ri + workers * v_max * ov_max.max(n2),
+        "stage: RI response (y^s, c_fit^s, Γ_2c, one worker's scratch)",
+        2 * naux_ri * (ova + ovb)
+            + naux_ri * naux_ri
+            + v_max * (ova + ovb + 2 * naux_ri).max(n2),
         Lifetime::Transient,
     );
     plan
@@ -385,4 +382,57 @@ pub fn preflight_fitted_gradient_unrestricted(
                  reference ([scf] jk = \"exact\", Python scf_jk=\"exact\")"
             ))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The least budget each plan admits is admitted on 1, 4 and 64 workers.
+    /// Not vacuous: the 3c slabs of 64 workers alone would exceed it.
+    #[test]
+    fn the_verdict_does_not_depend_on_the_number_of_workers() {
+        let closed = FittedGradientShape {
+            nao: 200,
+            naux_ri: 700,
+            naux_jk: 900,
+            max_jk_shell: 11,
+            nocc: 25,
+            nvir: 167,
+        };
+        let open = UnrestrictedFittedGradientShape {
+            nao: 200,
+            naux_ri: 700,
+            naux_jk: 900,
+            max_jk_shell: 11,
+            nocc: [26, 25],
+            nvir: [166, 167],
+        };
+        let closed = |b: usize| fitted_gradient_plan(closed, b, 0);
+        let open = |b: usize| fitted_gradient_plan_unrestricted(open, b, 0);
+        let plans: [&(dyn Fn(usize) -> MemoryPlan + Sync); 2] = [&closed, &open];
+        for plan in plans {
+            let (mut lo, mut hi) = (0usize, 1usize << 40);
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if plan(mid).check().is_ok() {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            let slabs_of_the_other_63 = 63 * 11 * 200 * 200 * 8;
+            assert!(plan(hi).peak_bytes() + slabs_of_the_other_63 > hi);
+            for threads in [1, 4, 64] {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap()
+                    .install(|| {
+                        assert!(plan(hi).check().is_ok(), "{threads} workers");
+                        assert!(plan(lo).check().is_err(), "{threads} workers");
+                    });
+            }
+        }
+    }
 }

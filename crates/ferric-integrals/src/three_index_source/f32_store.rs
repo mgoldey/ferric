@@ -29,10 +29,10 @@
 //! through [`ThreeIndexSource::for_each_ri_j_f32_block`].
 //!
 //! The tier is RI-J only: it cannot be unpacked
-//! or dressed (DF-K needs the f64 tensor), and it is taken only under the
+//! or dressed (DF-K needs the f64 tensor), and it is held only under the
 //! memory policies (`[scf] jk_storage = "auto"` or `"memory"`, and `"split"`
-//! where a stored J tensor is still built), the user's `disk`/`direct` being an
-//! instruction to keep the tensor out of core.
+//! where a stored J tensor is still built). `disk`/`direct` keep the tensor out
+//! of core, and its rows are rounded as they are read.
 //!
 //! Memory: the tensor is hard-charged at 4 bytes per element under labels that
 //! end in "f32". The transient f64 block the packed layout is computed through
@@ -89,7 +89,7 @@ impl F32Rounding {
     }
 }
 
-/// Why the f32 RI-J tensor was not built. Two of these are about memory only
+/// Why the f32 RI-J tensor was not built. Three of these are about placement only
 /// ([`F32Declined::is_placement`]): the caller then reads the same f32 values
 /// from an f64 source. The others keep the f64 tiers.
 #[derive(Clone, Debug, PartialEq)]
@@ -114,7 +114,10 @@ impl F32Declined {
     /// The f32 request then still stands: the rows are rounded as they are read
     /// ([`ThreeIndexSource::read_as_ri_j_f32`]).
     pub fn is_placement(&self) -> bool {
-        matches!(self, Self::DoesNotFit { .. } | Self::OtherRank)
+        matches!(
+            self,
+            Self::Policy(_) | Self::DoesNotFit { .. } | Self::OtherRank
+        )
     }
 }
 
@@ -419,24 +422,6 @@ fn f64_rows(
 }
 
 impl ThreeIndexSource {
-    /// Would `budget_bytes`, with `pool_free` bytes left in the shared pool
-    /// (`usize::MAX`: the budget alone decides), hold the f32 tensor of a band
-    /// of `rows` aux functions? The fit check of [`Self::build_ri_j_f32`].
-    pub fn ri_j_f32_fits(
-        nao: usize,
-        rows: usize,
-        screen: Option<&PairScreen>,
-        (budget_bytes, pool_free): (usize, usize),
-    ) -> bool {
-        let cols = screen.map_or(packed_len(nao), |s| s.ncols());
-        let scratch_row = match screen {
-            None => nao.saturating_mul(nao).saturating_mul(8),
-            Some(_) => cols.saturating_mul(8),
-        };
-        let tensor = Self::ri_j_f32_bytes(rows, cols);
-        tensor <= pool_free && f32_fits(tensor, rows, scratch_row, budget_bytes).is_ok()
-    }
-
     /// Bytes of an f32 tensor of `band` rows and `cols` stored columns.
     pub fn ri_j_f32_bytes(band: usize, cols: usize) -> usize {
         band.saturating_mul(cols).saturating_mul(4)

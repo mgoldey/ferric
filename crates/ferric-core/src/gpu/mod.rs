@@ -290,6 +290,18 @@ pub fn installed_settings() -> Option<&'static GpuSettings> {
     INSTALLED.get().map(|(s, _)| s)
 }
 
+/// Is `k` named in the mixed-precision allowlist in force? Reads the installed
+/// settings, or resolves the environment without installing anything, so an
+/// SCF that asks never freezes the lazy settings. A malformed variable counts
+/// as not named (the lazy settings degrade to f64 for it too).
+pub fn mixed_kernel_named(k: MixedKernel) -> bool {
+    match installed_settings() {
+        Some(s) => s.mixed_allows(k),
+        None => GpuSettings::resolve(GpuSettingsExplicit::default(), crate::config::env_lookup)
+            .is_ok_and(|(s, _)| s.mixed_allows(k)),
+    }
+}
+
 /// The installed status without initialising it (see [`installed_settings`]).
 pub fn installed_status() -> Option<&'static GpuStatus> {
     INSTALLED.get().map(|(_, st)| st)
@@ -352,11 +364,25 @@ fn default_pool_capacity(settings: &GpuSettings, info: &GpuInfo) -> usize {
         .unwrap_or((info.free_bytes as f64 * 0.8) as usize)
 }
 
+/// The ceiling routes and block widths are decided from: `memory_gb` if set,
+/// otherwise 80% of the card's total, so that what other programs hold on the
+/// card does not enter.
+#[cfg(feature = "gpu")]
+fn planned_pool_capacity(settings: &GpuSettings, info: &GpuInfo) -> usize {
+    settings
+        .memory_gb
+        .map(|g| (g * 1e9) as usize)
+        .unwrap_or((info.total_bytes as f64 * 0.8) as usize)
+}
+
 /// Size and install the process-wide pool (first install wins); optionally announce it.
 fn install_default_pool(settings: &GpuSettings, info: &GpuInfo, announce: bool) {
     #[cfg(feature = "gpu")]
     {
-        let p = pool::DevicePool::with_capacity_bytes(default_pool_capacity(settings, info));
+        let p = pool::DevicePool::with_planned_bytes(
+            default_pool_capacity(settings, info),
+            planned_pool_capacity(settings, info),
+        );
         let gb = p.capacity_bytes() as f64 / 1e9;
         if POOL.set(p).is_ok() && announce {
             eprintln!("[ferric] gpu: device pool {gb:.2} GB");

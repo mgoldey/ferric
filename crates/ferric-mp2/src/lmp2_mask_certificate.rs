@@ -357,7 +357,7 @@ fn pass_one(
     let fv = |a: usize| inp.f_vv[(a, a)];
     let n_entries = s.n_kept as usize + near.len();
     let charge = charge_mo_side(
-        "mask certificate entries (kept and near amplitudes)",
+        "mask certificate entries of one orbital pair (kept and near amplitudes)",
         n_entries * std::mem::size_of::<Entry>(),
     )?;
     let mut entries = Vec::with_capacity(n_entries);
@@ -640,16 +640,22 @@ mod tests {
     /// 2·f_oo`, `g = 1`.
     fn one_amplitude(f_oo: f64, f_vv: f64, t: f64) -> Result<MaskCertificate, FerricError> {
         let m = |x: f64| Array2::from_elem((1, 1), x);
+        let fvv = std::sync::Arc::new(m(f_vv));
         let rg = Ragged::from_pairs(vec![PairBlock {
             i: 0,
             j: 0,
             da: vec![0],
             db: vec![0],
             pat: vec![true],
-            fvv_aa: m(f_vv),
-            fvv_bb: m(f_vv),
+            fvv_aa: std::sync::Arc::clone(&fvv),
+            fvv_bb: fvv,
+            fvv_of_mirror: false,
             j_blk: m(1.0),
-            denom: m(2.0 * (f_vv - f_oo)),
+            denom: crate::ragged::Denominators {
+                row: vec![f_vv],
+                col: vec![f_vv],
+                occ: [f_oo, f_oo],
+            },
             pos_da: vec![0],
             pos_db: vec![0],
         }]);

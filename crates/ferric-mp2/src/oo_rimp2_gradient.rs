@@ -57,10 +57,13 @@ use crate::oo_rimp2::{
     build_mp2_density, compute_t2, BFullSource, DensityJk, OoRiMp2Result, JK_THRESH,
 };
 use crate::rimp2::{active_occ, cholesky_inverse_sqrt, Mp2Intermediates};
-use crate::zvector::{build_imat_ri_panels, build_x_ov, x_ov_worker_bytes};
+use crate::zvector::{
+    build_imat_ri_panels, build_x_ov, imat_width, x_ov_width, IMAT_ROW_BLOCK, IMAT_WIDTH,
+    X_OV_WIDTH,
+};
 use ferric_core::external_potential::ExternalPotential;
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::OrbitalSpace;
+use ferric_core::orbitals::{retained_mos, OrbitalSpace};
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -121,13 +124,15 @@ pub fn oo_ri_mp2_gradient(
     frozen_core: usize,
     ext: Option<&ExternalPotential>,
 ) -> Result<Array2<f64>, FerricError> {
-    let nbas = obs.nbasis();
+    // The retained MOs: a zero column has F_mo = 0, and re-diagonalising the
+    // virtual block with it would put a false virtual at 0 Ha in t2.
+    let mos = &*retained_mos(&result.mos)?;
     let nocc_total = (mol.nelec() / 2) as usize;
     let nocc = active_occ(nocc_total, frozen_core)?;
     let first_occ = frozen_core;
-    let nvir = nbas - nocc_total;
     let naux = dfbs.nbasis();
-    let nmo = nbas;
+    let nmo = mos.ncols();
+    let nvir = nmo - nocc_total;
     let mut acc = PhaseAccumulator::new().report_on_drop("OO-RI-MP2 gradient");
 
     let ctx = ferric_core::parallel::ParallelContext::default();
@@ -141,7 +146,7 @@ pub fn oo_ri_mp2_gradient(
             &jk,
             mol,
             obs,
-            &result.mos,
+            mos,
             &result.hf_jk,
             nocc_total,
             first_occ,
@@ -155,17 +160,21 @@ pub fn oo_ri_mp2_gradient(
     // b_full as MO-row panels beside b_ov, t2 and x_ov: whole in memory when
     // it fits (the bits of the whole tensor), else on disk or recomputed.
     let nov = nocc * nvir;
-    let (source, residency) = BFullSource::build_with_b_full(
+    // t2, b_ov, x_ov and the transpose of x_ov the Imat build makes.
+    let beside = nov
+        .saturating_mul(nov)
+        .saturating_add(naux.saturating_mul(nov).saturating_mul(3))
+        .saturating_mul(8);
+    let _planes = crate::rimp2::charge_mo_side("OO-RI-MP2 gradient t2, b_ov and x_ov", beside)?;
+    let (source, mut placed) = BFullSource::build_with_b_full(
         (obs, dfbs, op),
         None,
         nmo,
-        // t2, b_ov, x_ov and the transpose of x_ov the Imat build makes.
-        nov.saturating_mul(nov)
-            .saturating_add(naux.saturating_mul(nov).saturating_mul(3))
-            .saturating_mul(8),
+        beside,
         ferric_core::memory::resolve_budget_bytes(None),
     )?;
-    let mut b_full = source.panels(c, &residency)?;
+    let mut b_full = source.panels(c, &placed.residency)?;
+    source.release_after_build(&mut placed);
     let b_ov = crate::mo_factors::panel_block(
         &mut b_full,
         nmo,
@@ -225,7 +234,7 @@ pub fn oo_ri_mp2_gradient(
 
     // --- Assemble (same signs as plain RI-MP2's mp2_relaxed_lagrangian_gradient).
     let tok = acc.begin("1e, ECP and overlap derivatives");
-    let zero_w = Array2::<f64>::zeros((nmo, nmo));
+    let zero_w = Array2::<f64>::zeros((c.nrows(), c.nrows()));
     let mut grad = oneelectron_gradient(mol, obs, &dm1_total_ao, &zero_w, ext)?;
     // ECP: V_ECP enters the energy as a plain one-electron operator (through
     // `hcore_ecp_with_external` in `oo_ri_mp2`), so its derivative is
@@ -325,10 +334,7 @@ fn relaxed_dm1_mo(
 /// object plain-MP2's Z-vector pipeline builds, at the OO orbitals/t2 (no z
 /// contribution enters `build_imat_ri`: it is an x_ov/b_full contraction).
 ///
-/// `build_x_ov` holds one `tt_i` block per worker. SOFT, for the reason the
-/// RI-MP2 response path's per-worker charge is soft (`gradient.rs`): the size
-/// reads the pool width, so a refusal would make admission depend on
-/// `RAYON_NUM_THREADS`. Dropped once `x_ov` is built.
+/// Both loops run as many workers as the budget has room for, at least one.
 fn pulay_imat_ao(
     t2: &[f64],
     b_ov: &Array2<f64>,
@@ -344,15 +350,15 @@ fn pulay_imat_ao(
         first_occ,
     } = *orb;
     let x_ov = {
-        let _worker_charge = crate::rimp2::charge_mo_side_soft(
-            "OO-RI-MP2 gradient x_ov per-worker transients (tt_i)",
-            rayon::current_num_threads()
-                .max(1)
-                .saturating_mul(x_ov_worker_bytes(nocc, nvir)),
-        );
-        build_x_ov(t2, b_ov, nocc, nvir, naux)
+        let width = x_ov_width(naux, nocc, nvir, None);
+        let _charge = width.charge_soft(X_OV_WIDTH, nocc);
+        build_x_ov(t2, b_ov, nocc, nvir, naux, width)
     };
-    let imat = build_imat_ri_panels(&x_ov, b_full, orb)?;
+    let imat = {
+        let width = imat_width(naux, orb, None);
+        let _charge = width.charge_soft(IMAT_WIDTH, b_full.rows().div_ceil(IMAT_ROW_BLOCK));
+        build_imat_ri_panels(&x_ov, b_full, orb, width)?
+    };
     let mut imat_pulay = imat.clone();
     for a in 0..nvir {
         let a_mo = nocc_total + a;

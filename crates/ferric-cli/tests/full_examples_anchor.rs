@@ -9,9 +9,9 @@
 //! after removing the fields that are not results: wall-clock times, the
 //! timestamp, memory high-water marks, and the `run_start` fields that echo a
 //! key *as written* (an omitted `ri_j_precision` is logged as `null` with
-//! source `default`, the written one as `"f32"` with source `explicit`; the
+//! source `default`, the written one as `"f64"` with source `explicit`; the
 //! resolved precision is compared), and the labels that say why a value was
-//! chosen (`precision_source`, "requested f32: default" against "explicit",
+//! chosen (`precision_source`, "requested f64: default" against "explicit",
 //! "[default]" against "[explicit grid keys]" in the certificate). The
 //! free-atom guess SCFs interleave their records, so the logs are compared as
 //! multisets of records with `seq` removed; every record still carries its
@@ -23,9 +23,8 @@
 //! never reaches). The negative control at the end shows the comparison does
 //! see a one-key change.
 //!
-//! `mp2-v` and `scs-mp2-2terfc` default to the terfc operator and need
-//! `FERRIC_TERF_TABLE_DIR`; without it they are skipped with a message (same
-//! policy as `cli_wired_keys.rs`). Set `FERRIC_FULL_EXAMPLES=rhf,ccsd` to run
+//! `mp2-v` and `scs-mp2-2terfc` default to the terfc operator and need the
+//! committed `terf-tables/` (or `FERRIC_TERF_TABLE_DIR`); they fail without them. Set `FERRIC_FULL_EXAMPLES=rhf,ccsd` to run
 //! a subset.
 
 use std::path::{Path, PathBuf};
@@ -34,6 +33,7 @@ use std::process::Command;
 #[path = "support/cli_bin.rs"]
 mod cli_bin;
 use cli_bin::ferric_cli_bin;
+use ferric_testkit::paths::use_terf_tables;
 
 fn workspace_root() -> PathBuf {
     let looks_like_root = |p: &Path| {
@@ -73,12 +73,6 @@ fn minimal_of(full: &str) -> String {
 }
 
 const TERF_KINDS: &[&str] = &["mp2-v", "scs-mp2-2terfc"];
-
-fn terf_tables() -> bool {
-    std::env::var("FERRIC_TERF_TABLE_DIR")
-        .map(|d| !d.is_empty() && Path::new(&d).join("16_4_2.bin").exists())
-        .unwrap_or(false)
-}
 
 /// Run `toml` (written as `dir/<stem>.toml`) and return its run log, the
 /// `[output] json = true` default path beside the input.
@@ -125,8 +119,8 @@ const VOLATILE: &[&str] = &[
     // The auto budget is 0.8 x the RAM available at that moment.
     "memory_budget_bytes",
     "build_seconds",
-    // Why a value was chosen ("default", "explicit", "geometry-task
-    // default", "ri-jk default"); the value itself is compared.
+    // Why a value was chosen ("default", "explicit"); the value itself is
+    // compared.
     "precision_source",
     // The free-atom guess SCFs of different elements interleave their
     // records, so record order (and with it `seq`) is not reproducible; the
@@ -139,13 +133,7 @@ const VOLATILE: &[&str] = &[
 fn strip_labels(s: &str) -> String {
     let mut out = s.replace(" [explicit grid keys]", " [default]");
     for prec in ["f32", "f64"] {
-        for src in [
-            "default",
-            "explicit",
-            "geometry-task default",
-            "gpu default",
-            "ri-jk default",
-        ] {
+        for src in ["default", "explicit"] {
             out = out.replace(&format!(" (requested {prec}: {src})"), "");
         }
     }
@@ -282,9 +270,8 @@ fn full_examples_match_their_minimal_inputs_in_the_trivial_limit() {
             .split("-frequencies")
             .next()
             .unwrap();
-        if TERF_KINDS.contains(&kind) && !terf_tables() {
-            eprintln!("skip {stem}: needs FERRIC_TERF_TABLE_DIR (terfc operator)");
-            continue;
+        if TERF_KINDS.contains(&kind) {
+            use_terf_tables();
         }
         let tag = stem.replace(['(', ')'], "_");
         let a = run(&dir, &format!("{tag}.min"), &minimal_of(&full));

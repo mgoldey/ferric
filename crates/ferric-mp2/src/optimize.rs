@@ -320,8 +320,7 @@ pub fn oo_rimp2_gradient_label(rhf_config: &ferric_scf::rhf::RhfConfig) -> Strin
 /// The reference J/K route of `rhf_config` is the route of the whole surface:
 /// four-centre, or RI-JK (`df_j_aux == df_k_aux`, the `scf_jk = "rijk"`
 /// spelling), whose fitted J/K the orbital steps and the gradient reuse. The
-/// RI-J tensor is stored in f64 on both (a geometry task,
-/// [`ferric_scf::rhf::RhfConfig::for_geometry_task`]).
+/// RI-J tensor is stored in f64 on both unless f32 is named.
 ///
 /// Refused before any integral: `oo_config.frozen_core > 0` (the frozen
 /// core-active and core-virtual rotations are not optimised, so the

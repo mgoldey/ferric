@@ -11,11 +11,13 @@ workspace = true
 ferric-core = { path = "../ferric-core" }
 ferric-integrals = { path = "../ferric-integrals" }
 ferric-scf = { path = "../ferric-scf" }
+ferric-solve = { path = "../ferric-solve" }
 ferric-mp2 = { path = "../ferric-mp2" }
 ferric-rpa = { path = "../ferric-rpa" }
 ferric-quadrature = { path = "../ferric-quadrature" }
 ferric-dft = { path = "../ferric-dft" }
 ferric-pcm = { path = "../ferric-pcm" }
+ferric-tensors = { path = "../ferric-tensors" }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
 num-complex = "0.4"

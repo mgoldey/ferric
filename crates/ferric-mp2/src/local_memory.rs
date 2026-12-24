@@ -69,7 +69,7 @@ impl LocalShapes {
     }
 
     /// After the SCF: the virtuals the closed-shell reference `rhf` retains
-    /// ([`crate::rimp2::active_vir`]).
+    /// ([`ferric_core::orbitals::active_vir`]).
     pub fn of_reference(
         mol: &Molecule,
         rhf: &ScfResult,
@@ -81,7 +81,7 @@ impl LocalShapes {
             nbas: rhf.mos_alpha.nrows(),
             naux,
             no: crate::rimp2::active_occ(nocc, frozen_core)?,
-            nv: crate::rimp2::active_vir(&rhf.mos_alpha, nocc)?,
+            nv: ferric_core::orbitals::active_vir(&rhf.mos_alpha, nocc)?,
         })
     }
 }
@@ -129,6 +129,12 @@ pub trait LocalMemoryModel {
     /// Declare the planes of the method's SMALLEST tier on `plan` (beside
     /// the shared ones) and name that tier.
     fn reserve_minimum(&self, s: &LocalShapes, plan: &mut MemoryPlan) -> String;
+
+    /// An optional stage whose removal makes a refused run fit `budget_bytes`,
+    /// as a sentence for the refusal; `None` when there is none.
+    fn way_out(&self, _s: &LocalShapes, _budget_bytes: usize) -> Option<String> {
+        None
+    }
 }
 
 /// The verdict of an admitted check.
@@ -142,12 +148,16 @@ pub struct LocalAdmission {
 
 /// Bytes of the full ε = 0 ragged pair space for `no` occupied and `nv`
 /// virtual orbitals: every ordered pair `(i, j)` holds the whole virtual
-/// space (integral block, denominators and the two virtual Fock blocks in
-/// f64, the pattern in bytes, four `nv`-long index vectors).
+/// space (its integral block in f64, the pattern in bytes, four `nv`-long
+/// index vectors and the two energy vectors of its denominators), every
+/// unique pair one virtual Fock block.
 pub fn exact_ragged_bytes(no: usize, nv: usize) -> usize {
     let pairs = no.saturating_mul(no);
     let nv2 = nv.saturating_mul(nv);
-    pairs.saturating_mul(nv2.saturating_mul(4 * 8 + 1).saturating_add(4 * 8 * nv))
+    let unique = no.saturating_mul(no + 1) / 2;
+    pairs
+        .saturating_mul(nv2.saturating_mul(8 + 1).saturating_add(6 * 8 * nv))
+        .saturating_add(unique.saturating_mul(nv2).saturating_mul(8))
 }
 
 /// The plan of `model`'s smallest tier on `s`, against `budget_bytes`: the
@@ -220,15 +230,22 @@ pub fn local_memory_check(
     if need_bytes <= have.bytes {
         return Ok(LocalAdmission { tier, need_bytes });
     }
-    Err(local_refusal(who, &tier, &plan, &have))
+    let way_out = model.way_out(s, have.bytes).unwrap_or_default();
+    Err(local_refusal(who, &tier, &plan, &have, &way_out))
 }
 
-fn local_refusal(who: &str, tier: &str, plan: &MemoryPlan, have: &BudgetResolution) -> FerricError {
+fn local_refusal(
+    who: &str,
+    tier: &str,
+    plan: &MemoryPlan,
+    have: &BudgetResolution,
+    way_out: &str,
+) -> FerricError {
     FerricError::MemoryExhausted(format!(
         "{who} local: no tier fits the memory budget: the smallest ({tier}) needs {:.3} GB \
          ({} bytes), the budget is {:.3} GB [source: {}]; refused before the localization \
          and the integrals. A larger [local] eps, more frozen core, a smaller aux basis or \
-         a larger budget reduce or cover it.\n{}",
+         a larger budget reduce or cover it. {way_out}\n{}",
         plan.peak_bytes() as f64 / 1e9,
         plan.peak_bytes(),
         have.bytes as f64 / 1e9,

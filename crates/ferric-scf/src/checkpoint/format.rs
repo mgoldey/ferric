@@ -316,10 +316,10 @@ struct FinalMeta {
     /// Absent in checkpoints written before the field existed.
     #[serde(default)]
     eri_route: Option<EriRouteMeta>,
-    /// The defaulted exchange builder's spelling (`KBuilderKind::as_str`).
-    /// Absent in checkpoints written before the field existed, and not
-    /// written when no builder was defaulted (`None`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Read only: the exchange builder a development build between v0.1.0rc15
+    /// and the next release took with `k_builder` unset (`"link"`). It enters
+    /// the identity ([`ScfIdentity::name_defaulted_link`]) and is not written.
+    #[serde(default, skip_serializing)]
     k_builder_route: Option<String>,
     /// Absent in checkpoints written before the field existed.
     #[serde(default)]
@@ -345,6 +345,9 @@ struct ChoiceMeta {
     /// `BudgetSource::label`.
     budget_source: String,
     narrowed: Option<String>,
+    /// Absent in checkpoints written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fitted: Option<String>,
     changed: Option<String>,
 }
 
@@ -354,6 +357,7 @@ fn choice_to_meta(c: &Choice) -> ChoiceMeta {
         chosen,
         budget,
         narrowed,
+        fitted,
         changed,
     } = c;
     ChoiceMeta {
@@ -362,6 +366,7 @@ fn choice_to_meta(c: &Choice) -> ChoiceMeta {
         budget_bytes: budget.bytes,
         budget_source: budget.source.label().to_string(),
         narrowed: narrowed.clone(),
+        fitted: fitted.clone(),
         changed: changed.clone(),
     }
 }
@@ -381,6 +386,7 @@ fn choice_from_meta(m: ChoiceMeta) -> Result<Choice, CheckpointError> {
             source,
         },
         narrowed: m.narrowed,
+        fitted: m.fitted,
         changed: m.changed,
     })
 }
@@ -413,13 +419,12 @@ fn eri_route_to_meta(r: &EriRoute) -> EriRouteMeta {
     }
 }
 
-fn k_builder_to_meta(k: crate::options::KBuilderKind) -> String {
-    k.as_str().to_string()
-}
-
-fn k_builder_from_meta(s: String) -> Result<crate::options::KBuilderKind, CheckpointError> {
-    crate::options::KBuilderKind::parse(&s)
-        .map_err(|e| CheckpointError::Format(format!("k_builder_route: {e}")))
+/// Whether the file's solve ran LinK with `k_builder` unset.
+fn defaulted_to_link(meta: &FinalMeta) -> Result<bool, CheckpointError> {
+    use crate::options::KBuilderKind;
+    let kind = KBuilderKind::parse_opt(meta.k_builder_route.as_deref())
+        .map_err(|e| CheckpointError::Format(format!("k_builder_route: {e}")))?;
+    Ok(kind == Some(KBuilderKind::Link))
 }
 
 fn eri_route_from_meta(m: EriRouteMeta) -> Result<EriRoute, CheckpointError> {
@@ -737,7 +742,7 @@ fn final_to_meta(state: &FinalState) -> FinalMeta {
         precision_detail: state.precision_detail.clone(),
         precision_json: state.precision_json.clone(),
         eri_route: state.eri_route.as_ref().map(eri_route_to_meta),
-        k_builder_route: state.k_builder_route.map(k_builder_to_meta),
+        k_builder_route: None,
         writer_threads: state.writer_threads,
         rsh_lr: state.rsh_lr,
         run_choices: state.run_choices.iter().map(choice_to_meta).collect(),
@@ -1117,7 +1122,6 @@ fn decode_final(
         precision_detail: meta.precision_detail,
         precision_json: meta.precision_json,
         eri_route: meta.eri_route.map(eri_route_from_meta).transpose()?,
-        k_builder_route: meta.k_builder_route.map(k_builder_from_meta).transpose()?,
         writer_threads: meta.writer_threads,
         rsh_lr: meta.rsh_lr,
         run_choices: meta
@@ -1149,6 +1153,9 @@ fn decode(members: Members) -> Result<Checkpoint, CheckpointError> {
         eps_alpha: required(take1(a, "eps_alpha")?, "eps_alpha")?,
         eps_beta: take1(a, "eps_beta")?,
     };
+    let mut identity = meta.identity;
+    let link_ran = meta.final_state.as_ref().map(defaulted_to_link);
+    identity.name_defaulted_link(link_ran.transpose()?.unwrap_or(false));
     let final_state = meta.final_state.map(|f| decode_final(f, a)).transpose()?;
     if !arrays.is_empty() {
         let extra: BTreeSet<&String> = arrays.keys().collect();
@@ -1158,7 +1165,7 @@ fn decode(members: Members) -> Result<Checkpoint, CheckpointError> {
     }
     let ck = Checkpoint {
         build: meta.build,
-        identity: meta.identity,
+        identity,
         orbitals,
         final_state,
         iteration: meta.iteration,

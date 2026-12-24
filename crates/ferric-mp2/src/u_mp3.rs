@@ -57,14 +57,16 @@
 //! # Integrals
 //!
 //! [`UMp3Eri::Ri`](crate::u_mp3::UMp3Eri::Ri) (metric RI of `op`) or
-//! [`UMp3Eri::Exact`](crate::u_mp3::UMp3Eri::Exact) (dense four-centre AO tensor,
-//! O(nbas⁴) memory). Both run the same code ([`crate::u_mp3_eri`]).
+//! [`UMp3Eri::Exact`](crate::u_mp3::UMp3Eri::Exact) (four-centre AO integrals,
+//! [`crate::exact_mo`]). Both run the same code ([`crate::u_mp3_eri`]).
 //!
 //! # Memory
 //!
 //! `T1` per block and `B_vv` per spin are stores
 //! ([`ferric_tensors::store`]), decided together with, for the `W` matrices,
-//! `R` and its pp ladders. Energies alone keep neither: each block of the pp
+//! `R` and its pp ladders. With exact integrals the AO tensor takes the place of
+//! `B_vv` (in memory, on disk or recomputed), and the MO blocks with at most two
+//! virtuals are stores too. Energies alone keep neither: each block of the pp
 //! ladder is overlapped with `T1` as it is formed, and the other terms a panel
 //! of occupied pairs at a time. The widths are a function of the shape and the
 //! budget ([`crate::third_order`]), so memory, disk and recompute give the same
@@ -72,31 +74,32 @@
 //! large allocation, and the peak it checks is the one it charges to the
 //! shared pool ([`u_mp3_plan`](crate::u_mp3::u_mp3_plan)).
 
+use crate::ao_eri::AoEri;
+use crate::exact_mo::{mo_pass_elems, mo_setup_elems, mo_store_dims, ExactIntegrals, MO_LABELS};
 use crate::opmp3::{WChannels, WMatrices};
 use crate::opmp3_reference::occupations;
 use crate::rimp2::active_occ;
 use crate::third_order::{
-    decide_run_beside, decide_third_order, recompute_elems, setup_elems, third_order_widths,
-    Extents, Output, ThirdOrderJob, Widths,
+    decide_run_beside, decide_third_order, recompute_elems, ring_batch, setup_elems,
+    third_order_widths, Extents, Output, ThirdOrderJob, Widths,
 };
-use crate::u_mp3_eri::{
-    exact_block_transient, Integrals, Space, SpinIdx, SpinOrbitals, ALPHA, BETA, VV_SPIN_LABELS,
-};
+use crate::u_mp3_eri::{Integrals, Space, SpinIdx, SpinOrbitals, ALPHA, BETA, VV_SPIN_LABELS};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::pool::Reservation;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_scf::{ScfResult, Spin};
-use ferric_tensors::contract::panels::{form_rows, gemm_acc, row_panels_gemm_acc};
+use ferric_scf::{PreparedAux, ScfResult, Spin};
+use ferric_tensors::contract::panels::{form_rows, gemm_acc};
 use ferric_tensors::contract::rings::{last_first, strict_slab, Fixed, SlabPanel, StrictPanel};
 use ferric_tensors::contract::spin_ladder::{
-    hole_matrix, spin_ladder, spin_ladder_block_elems, spin_ladder_into, strict_hole_matrix,
+    hole_ladder_panel_into, hole_matrix, spin_ladder, spin_ladder_block_elems, spin_ladder_into,
     LadderOut, SpinLadder, SpinPair,
 };
+use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};
 use ferric_tensors::store::{placed, PanelStore, Residency, StoragePolicy, StoreWant, Tier};
-use ndarray::{s, Array2, Array4, ArrayView2, ArrayViewMut2};
+use ndarray::{s, Array2, Array4, ArrayView2};
 use rayon::prelude::*;
 
 /// Which integrals the driver uses.
@@ -107,7 +110,7 @@ pub enum UMp3Eri<'a> {
         /// Prepared auxiliary basis.
         aux: &'a PreparedBasis,
     },
-    /// Exact four-centre integrals (dense AO tensor).
+    /// Exact four-centre integrals.
     Exact,
 }
 
@@ -197,7 +200,7 @@ pub struct UMp3Result {
     pub e2: UMp3Channels,
     /// Third-order correlation increment by channel.
     pub e3: UMp3Channels,
-    /// `e_ref + e2 + e3`.
+    /// `e_ref + (e2 + e3)`, exactly [`UMp3Result::e_corr`] on the reference.
     pub e_total: f64,
     /// Orbital counts.
     pub dims: UMp3Dims,
@@ -268,6 +271,7 @@ pub(crate) fn spin_orbitals(
     frozen_core: usize,
 ) -> Result<SpinOrbitals, FerricError> {
     let first = nocc - active_occ(nocc, frozen_core)?;
+    let c = &*ferric_core::orbitals::retained_mos(c)?;
     let nmo = c.ncols();
     if eps.len() < nmo || nocc > nmo {
         return Err(FerricError::General(format!(
@@ -289,6 +293,7 @@ fn reference_orbitals(
     scf: &ScfResult,
     frozen_core: usize,
 ) -> Result<[SpinOrbitals; 2], FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, scf, frozen_core, "MP3")?;
     let (na, nb) = occupations(mol)?;
     if matches!(scf.spin, Spin::Restricted) {
         if na != nb {
@@ -343,6 +348,11 @@ pub struct UMp3Tiers {
     pub z: [Tier; 3],
     /// `B_vv` per spin; unused with exact integrals.
     pub b_vv: [Tier; 2],
+    /// With exact integrals, `(kc|jb)` for the spins aa, ab, ba, bb of `k` and
+    /// `j`, then `(kj|bc)` for those of `k` and `b` (memory or disk).
+    pub mo: [Tier; 8],
+    /// The AO tensor of exact integrals.
+    pub ao: Tier,
 }
 
 impl UMp3Tiers {
@@ -358,6 +368,8 @@ impl UMp3Tiers {
             r: [kept; 3],
             z: [kept; 3],
             b_vv: [tier; 2],
+            mo: [kept; 8],
+            ao: tier,
         }
     }
 }
@@ -399,7 +411,8 @@ impl OpenJob {
     }
 
     /// The tiers of this run's stores from those of its plan's wants (missing
-    /// ones in memory): `T1`, then `R` and `Z` where kept, `B_vv`.
+    /// ones in memory): `T1`, then `R` and `Z` where kept, then `B_vv`, or the
+    /// MO blocks and the AO tensor.
     fn tiers(&self, w: Widths, tiers: &[Tier]) -> UMp3Tiers {
         let mut left = tiers.iter().copied();
         let mut next = |used: bool| {
@@ -415,6 +428,8 @@ impl OpenJob {
             r: [0; 3].map(|_| next(keeps_r)),
             z: [0; 3].map(|_| next(keeps_z)),
             b_vv: [0; 2].map(|_| next(!self.exact)),
+            mo: [0; 8].map(|_| next(self.exact)),
+            ao: next(self.exact),
         }
     }
 
@@ -452,47 +467,42 @@ impl OpenJob {
         self.sweeps(w).iter().map(len).max().unwrap_or(0)
     }
 
-    /// Transient f64 of transforming the exact MO block of extents `d` (0 for
-    /// RI, whose GEMM output is charged where it is used).
-    fn transform(&self, d: [usize; 4]) -> usize {
-        if self.exact {
-            exact_block_transient(self.dims.nbas, d)
-        } else {
-            0
-        }
-    }
-
     /// f64 of the ring stage beside its residual panels: per spin of `k` the
     /// `J` rows of a batch, the kernels of one `k` with the copy one of them
-    /// is formed through, one product, and the two `T1` slabs.
+    /// is formed through, one product (and the block of it a panel's edge cuts),
+    /// and the two `T1` slabs.
     fn ring_elems(&self, w: Widths) -> usize {
-        let (no, nv) = (self.no(), self.nv());
+        let nv = self.nv();
         let slab = nv[0].max(nv[1]).saturating_pow(2);
-        (0..2)
-            .map(|s| {
-                let ([o, p], [v, u]) = ([no[s], no[1 - s]], [nv[s], nv[1 - s]]);
-                let kb = w.k_batch.clamp(1, o.max(1));
-                let batch = kb.saturating_mul(o).saturating_mul(v * v + u * u);
-                let kernels = (2 * o * v * v)
-                    .saturating_add(v * p * u)
-                    .saturating_add(o * u * u);
-                let product = (v * o * v)
-                    .max(v * p * u)
-                    .max(u * p * u)
-                    .max(u * o * v)
-                    .max(v * o * u);
-                let transform = self
-                    .transform([kb, o, v, v])
-                    .max(self.transform([kb, o, u, u]))
-                    .max(self.transform([1, v, o, v]))
-                    .max(self.transform([1, v, p, u]));
-                batch
-                    .saturating_add(kernels)
-                    .saturating_add(product.max(transform))
-            })
-            .max()
-            .unwrap_or(0)
+        let of = |s| self.ring_spin_elems(s, w);
+        of(ALPHA)
+            .max(of(BETA))
             .saturating_add(slab.saturating_mul(2))
+    }
+
+    /// [`ring_elems`](Self::ring_elems) of `k` of spin `s`, without the slabs.
+    fn ring_spin_elems(&self, s: SpinIdx, w: Widths) -> usize {
+        let (no, nv) = (self.no(), self.nv());
+        let ([o, p], [v, u]) = ([no[s], no[1 - s]], [nv[s], nv[1 - s]]);
+        let kb = ring_batch(o, &w);
+        let batch = kb.saturating_mul(o).saturating_mul(v * v + u * u);
+        let kernels = (2 * o * v * v)
+            .saturating_add(v * p * u)
+            .saturating_add(o * u * u);
+        // A residual panel's edge cuts a block of the product, which is then
+        // formed whole beside it ([`ring_product`]).
+        let in_panels = w.r_in_panels(self.occ());
+        let cut = |l: usize, y: usize| match ring_items(l, y) {
+            g if in_panels && g.block() > 1 => g.widest(),
+            _ => 0,
+        };
+        // `m` rows, `l` free occupied and `y` virtual indices.
+        let product = [(v, o, v), (v, p, u), (u, p, u), (u, o, v), (v, o, u)]
+            .map(|(m, l, y)| m * y * (l + cut(l, y)))
+            .into_iter()
+            .max()
+            .unwrap_or(0);
+        batch.saturating_add(kernels).saturating_add(product)
     }
 }
 
@@ -502,7 +512,13 @@ impl ThirdOrderJob for OpenJob {
         Extents {
             pairs: pairs(0).max(pairs(1)).max(pairs(AB)),
             nv: self.dims.nv_a.max(self.dims.nv_b),
-            naux: self.dims.naux,
+            // Exact integrals: `ao_rows` cuts the AO tensor and `vv_rows` the
+            // virtuals, of which there are fewer.
+            naux: if self.exact {
+                self.dims.nbas
+            } else {
+                self.dims.naux
+            },
             t1_rows: (0..3).map(|q| self.pair(q).rows()).max().unwrap_or(0),
             occ: self.occ(),
         }
@@ -559,7 +575,13 @@ impl ThirdOrderJob for OpenJob {
             }));
         }
         let mut vv = Vec::new();
-        if !self.exact {
+        if self.exact {
+            vv.extend(MO_LABELS.iter().enumerate().map(|(i, label)| {
+                let (rows, cols) = mo_store_dims(i, no, nv);
+                StoreWant::new(*label, rows, cols, 1)
+            }));
+            vv.push(AoEri::want(nbas, w.ao_rows));
+        } else {
             vv.extend(nv.iter().zip(VV_SPIN_LABELS).map(|(&v, label)| {
                 StoreWant::new(label, naux, v.saturating_mul(v), w.vv_rows).recomputable()
             }));
@@ -578,10 +600,17 @@ impl ThirdOrderJob for OpenJob {
             Lifetime::Resident,
         );
         if self.exact {
+            let images = BLOCKS.map(|(s, t)| no[s].saturating_mul(no[t]).saturating_pow(2));
             plan.reserve(
-                "dense AO integrals (mn|ls)",
-                nbas.saturating_pow(4),
+                "exact (ik|jl) of every spin block",
+                images.into_iter().sum(),
                 Lifetime::Resident,
+            );
+            plan.reserve(
+                "exact integrals: the transform of the blocks (kc|jb), (kj|bc) and (ik|jl), \
+                 less the stores not yet formed",
+                mo_setup_elems(nbas, no, nv).saturating_sub(t1_charge.saturating_add(rz_charge)),
+                Lifetime::Transient,
             );
         } else {
             let spins = [0, 1].map(|s| (no[s], nv[s], at.b_vv[s]));
@@ -621,8 +650,7 @@ impl ThirdOrderJob for OpenJob {
         // from, of the widest block.
         let row = |s: usize, t: usize| {
             let out = nv[s].saturating_mul(no[t]).saturating_mul(nv[t]);
-            let build = out.max(self.transform([1, nv[s], no[t], nv[t]]));
-            build.saturating_add(out)
+            out.saturating_mul(2)
         };
         let rows = row(0, 0).max(row(1, 1)).max(row(0, 1)).max(row(1, 0));
         let widest_ov = (0..2).map(|s| no[s].saturating_mul(nv[s])).max();
@@ -647,18 +675,15 @@ impl ThirdOrderJob for OpenJob {
         };
         let ladder = |q: usize| {
             let (s, t) = BLOCKS[q];
-            let vvvv = if self.pair(q).is_empty() {
-                0
-            } else {
-                self.transform([nv[s], nv[s], nv[t], nv[t]])
-            };
             let block = spin_ladder_block_elems(self.pair(q), w.pp_rows);
-            let held = if self.exact {
-                nv[s].saturating_mul(nv[t]).saturating_pow(2)
+            if self.exact && !self.pair(q).is_empty() {
+                // A panel of (ac|bd) is formed while the W panel is alive.
+                let rest: [(usize, &[_]); 1] = [(nv[s], &[(nv[s], nv[t])])];
+                let panel = mo_pass_elems(nbas, w.vv_rows.min(nv[t]), &rest, true);
+                block.saturating_add(panel)
             } else {
-                0
-            };
-            vvvv.max(held.saturating_add(block))
+                block
+            }
         };
         // The ladders come before any residual panel, except those added into
         // a residual kept whole.
@@ -673,8 +698,7 @@ impl ThirdOrderJob for OpenJob {
         );
         let hole = |(s, t): (usize, usize)| {
             let n = no[s].saturating_mul(no[t]).saturating_pow(2);
-            let build = n.max(self.transform([no[s], no[s], no[t], no[t]]));
-            build.max(n.saturating_mul(2))
+            n.saturating_mul(2)
         };
         plan.reserve(
             "R panels + hh ladder (ik|jl): GEMM image and its pair copy",
@@ -704,21 +728,34 @@ impl ThirdOrderJob for OpenJob {
         let len: usize = (0..3).map(|q| self.pair(q).len()).sum();
         let b_vv = |v: usize| self.dims.naux.saturating_mul(v.saturating_mul(v));
         let blocks = |q: usize| self.pair(q).cols().div_ceil(w.pp_rows.max(1));
-        // Per ladder block: its factors and its amplitudes.
+        // Per ladder block: its factors and its amplitudes. Exact integrals: the
+        // AO tensor once per panel of `a`, whatever the block.
         let ladders: usize = (0..3)
             .map(|q| {
                 let (s, t) = BLOCKS[q];
-                let factors = if s == t {
-                    b_vv(nv[s])
+                let source = if self.exact {
+                    let passes = nv[t].div_ceil(w.vv_rows.max(1));
+                    passes.saturating_mul(self.dims.nbas.saturating_pow(4))
+                } else if s == t {
+                    blocks(q).saturating_mul(b_vv(nv[s]))
                 } else {
-                    b_vv(nv[0]).saturating_add(b_vv(nv[1]))
+                    blocks(q).saturating_mul(b_vv(nv[0]).saturating_add(b_vv(nv[1])))
                 };
-                blocks(q).saturating_mul(factors.saturating_add(self.pair(q).len()))
+                source.saturating_add(blocks(q).saturating_mul(self.pair(q).len()))
             })
             .sum();
-        // J of both spins of k from each factor, per residual panel.
-        let rings = (2 * r_panels * occ.div_ceil(w.k_batch.max(1)))
-            .saturating_mul(b_vv(nv[0]).saturating_add(b_vv(nv[1])));
+        // J of both spins of k from each factor, per residual panel; or the MO
+        // blocks of exact integrals, whatever the batch.
+        let rings = if self.exact {
+            let len = |i| {
+                let (rows, cols) = mo_store_dims(i, self.no(), nv);
+                rows.saturating_mul(cols)
+            };
+            r_panels.saturating_mul((0..MO_LABELS.len()).map(len).sum())
+        } else {
+            (2 * r_panels * occ.div_ceil(ring_batch(occ, &w)))
+                .saturating_mul(b_vv(nv[0]).saturating_add(b_vv(nv[1])))
+        };
         let t1 = len.saturating_mul(3 + 2 * r_panels);
         let r_and_z = if self.keeps_z(w) {
             len.saturating_mul(3 + 1 + r_panels)
@@ -754,6 +791,47 @@ pub fn u_mp3_plan(
     (w, plan)
 }
 
+/// [`u_mp3`]'s admission from the molecule and the basis sizes alone, for a
+/// driver to call BEFORE the reference SCF, so that a refusal comes before it
+/// and not after. The orbital counts are the electron counts of `mol` and its
+/// multiplicity less `frozen_core`, and every basis function counts as an
+/// orbital (a linearly dependent basis drops some, so this can refuse a run
+/// the post-SCF check admits, never the reverse). `naux` is not read for
+/// `exact`.
+///
+/// # Errors
+///
+/// An inconsistent electron count, a frozen core that leaves nothing to
+/// correlate, or a budget below the narrowest plan ([`u_mp3_plan`]).
+pub fn u_mp3_preflight(
+    mol: &Molecule,
+    nbas: usize,
+    naux: usize,
+    frozen_core: usize,
+    exact: bool,
+    budget_bytes: usize,
+) -> Result<(), FerricError> {
+    let spaces = ferric_core::orbitals::OrbitalSpaces::unrestricted(mol, [nbas; 2], frozen_core)?;
+    let [a, b] = spaces.alpha_beta()?;
+    let dims = UMp3Dims {
+        no_a: a.nocc,
+        no_b: b.nocc,
+        nv_a: a.nvir,
+        nv_b: b.nvir,
+        nbas,
+        naux: if exact { 0 } else { naux },
+        frozen_core,
+    };
+    let kind = if exact {
+        UMp3EriKind::Exact
+    } else {
+        UMp3EriKind::Ri
+    };
+    let policy = ferric_tensors::store::storage_policy().unwrap_or(StoragePolicy::Auto);
+    let (_, plan) = u_mp3_plan(dims, kind, Output::Energies, budget_bytes, (policy, None));
+    plan.check()
+}
+
 /// `Σ_c x_c y_c` per row of `cols`, the rows in parallel and summed in order.
 fn rows_dot(cols: usize, x: &[f64], y: &[f64]) -> f64 {
     let rows: Vec<f64> = x
@@ -775,17 +853,25 @@ enum Panel<'r> {
     Mixed(SlabPanel<'r>),
 }
 
+/// The blocks of the free occupied indices `l` of a ring product with `ny`
+/// virtual ones each.
+fn ring_items(nl: usize, ny: usize) -> Grid {
+    Grid::of_items(nl, ny, MIN_FREE_EXTENT)
+}
+
 /// The ring product `t · kern[:, (l, y)]` over the free indices `l0..l1`,
-/// `ny` the extent of `y`.
-fn ring_product(
+/// `ny` the extent of `y`, in the GEMMs of the whole product
+/// ([`Grid::gemm_cols_of`]).
+pub(crate) fn ring_product(
     t: ArrayView2<'_, f64>,
     kern: &Array2<f64>,
     ny: usize,
     (l0, l1): (usize, usize),
 ) -> Array2<f64> {
     let mut x = Array2::zeros((t.nrows(), (l1 - l0) * ny));
-    let kern = kern.slice(s![.., l0 * ny..l1 * ny]);
-    gemm_acc(1.0, t, kern, &mut x.view_mut());
+    let items = ring_items(kern.ncols() / ny.max(1), ny);
+    let cols = Grid::new(kern.ncols(), items.block() * ny);
+    cols.gemm_cols_of(l0 * ny, 1.0, &t, &kern.view(), 0.0, x.view_mut());
     x
 }
 
@@ -843,6 +929,100 @@ struct RingKernels {
     j: Option<Array2<f64>>,
 }
 
+/// Which residual blocks the panels of a sweep hold, for `k` of spin `σ`.
+#[derive(Clone, Copy)]
+struct RingNeeds {
+    /// A panel of `X^σσ`.
+    same_s: bool,
+    /// A panel of `X^ττ`.
+    same_t: bool,
+    /// A panel of `R^στ`.
+    mixed: bool,
+}
+
+impl RingNeeds {
+    fn of(panels: &[Panel<'_>], s: SpinIdx) -> Self {
+        let same = |spin| {
+            let is = |p: &Panel<'_>| matches!(p, Panel::Same(x, _) if *x == spin);
+            panels.iter().any(is)
+        };
+        RingNeeds {
+            same_s: same(s),
+            same_t: same(1 - s),
+            mixed: panels.iter().any(|p| matches!(p, Panel::Mixed(_))),
+        }
+    }
+
+    /// Whether the kernels `M_k` are needed.
+    fn m(self) -> bool {
+        self.same_s || self.mixed
+    }
+
+    /// Whether the kernels `g_k` are needed.
+    fn g(self) -> bool {
+        self.same_t || self.mixed
+    }
+}
+
+/// The rings of one `k` of spin `s` with `T^σσ`, `t1` its block over `(no, nv)`
+/// orbitals; `buf` and `slab` are scratch.
+fn add_same_spin_rings(
+    (t1, dims): (&PanelStore, (usize, usize)),
+    (s, k): (SpinIdx, usize),
+    (kern, need): (&RingKernels, RingNeeds),
+    (buf, slab): (&mut Vec<f64>, &mut Array2<f64>),
+    panels: &mut [Panel<'_>],
+) -> Result<(), FerricError> {
+    for i in 0..dims.0 {
+        if !strict_slab(t1, dims, (i, k), buf, slab)? {
+            continue;
+        }
+        if let Some(m) = kern.m.as_ref().filter(|_| need.same_s) {
+            add_same(panels, (s, i), slab.view(), m);
+        }
+        if let Some(g) = kern.g.as_ref().filter(|_| need.mixed) {
+            add_mixed(panels, (s, i), (s, 1.0), slab.view(), g);
+        }
+    }
+    Ok(())
+}
+
+/// The rings of one `k` of spin `s` with `T^στ`, `t1` its block over the
+/// orbitals `(no, nv)` of both spins; `buf` is scratch.
+fn add_mixed_spin_rings(
+    (t1, no, nv): (&PanelStore, [usize; 2], [usize; 2]),
+    (s, k): (SpinIdx, usize),
+    (kern, need): (&RingKernels, RingNeeds),
+    buf: &mut Vec<f64>,
+    panels: &mut [Panel<'_>],
+) -> Result<(), FerricError> {
+    let t = 1 - s;
+    for j in 0..no[t] {
+        let row = if s == ALPHA {
+            k * no[1] + j
+        } else {
+            j * no[1] + k
+        };
+        t1.with_rows(row, 1, buf, |v| {
+            let v = v
+                .into_shape_with_order((nv[0], nv[1]))
+                .expect("one row is one slab");
+            // [c, C]: the virtual of k's spin first.
+            let v = if s == ALPHA { v } else { v.reversed_axes() };
+            if let Some(g) = kern.g.as_ref().filter(|_| need.same_t) {
+                add_same(panels, (t, j), v.t(), g);
+            }
+            if let Some(m) = kern.m.as_ref().filter(|_| need.mixed) {
+                add_mixed(panels, (t, j), (t, 1.0), v.t(), m);
+            }
+            if let Some(jx) = &kern.j {
+                add_mixed(panels, (t, j), (s, -1.0), v, jx);
+            }
+        })?;
+    }
+    Ok(())
+}
+
 /// What divides a row of a spin block by `D = ε_i + ε_j − ε_a − ε_b`.
 #[derive(Clone, Copy)]
 struct RowDenominators<'e> {
@@ -886,7 +1066,10 @@ impl<'a> OpenRun<'a> {
         tiers: UMp3Tiers,
     ) -> Result<Self, FerricError> {
         let ints = match eri {
-            UMp3Eri::Exact => Integrals::exact(obs, op, orbs)?,
+            UMp3Eri::Exact => {
+                let at = (tiers.ao, tiers.mo);
+                Integrals::Exact(Box::new(ExactIntegrals::new((obs, op), orbs, widths, at)?))
+            }
             UMp3Eri::Ri { aux } => {
                 let vv = tiers.b_vv.map(|tier| Residency {
                     tier,
@@ -918,12 +1101,12 @@ impl<'a> OpenRun<'a> {
     /// value of the other: `K_kj` for every `j` of a same-spin block (always
     /// the first index held; row `k` zero), `K_iJ` for every `J`, or for every
     /// `i`.
-    fn integral_rows(&self, q: usize, at: Fixed) -> Array2<f64> {
+    fn integral_rows(&self, q: usize, at: Fixed) -> Result<Array2<f64>, FerricError> {
         let (s, t) = BLOCKS[q];
         let (nv, cols) = (self.job.nv(), self.job.pair(q).cols());
         let (k, g, free) = match at {
-            Fixed::First(k) => (k, self.ints.ov_ov((s, k), t), t),
-            Fixed::Second(k) => (k, self.ints.ov_ov((t, k), s), s),
+            Fixed::First(k) => (k, self.ints.ov_ov((s, k), t)?, t),
+            Fixed::Second(k) => (k, self.ints.ov_ov((t, k), s)?, s),
         };
         let mut out = Array2::zeros((self.job.no()[free], cols));
         let rows = out.as_slice_mut().expect("fresh");
@@ -953,7 +1136,7 @@ impl<'a> OpenRun<'a> {
                     }
                 }
             });
-        out
+        Ok(out)
     }
 
     /// The rows of the amplitudes `c` of block `q` in the arrangement of
@@ -1007,7 +1190,7 @@ impl<'a> OpenRun<'a> {
             let mut t1 = PanelStore::new(n, cols, T1_LABELS[q], &placed(n, cols, r))?;
             let (s, t) = BLOCKS[q];
             for i in 0..if pair.is_empty() { 0 } else { pair.first() } {
-                let k = self.integral_rows(q, Fixed::First(i));
+                let k = self.integral_rows(q, Fixed::First(i))?;
                 // The stored pairs of i: every J, or j > i.
                 let first = if s == t { i + 1 } else { 0 };
                 let k = k.slice(s![first.., ..]);
@@ -1040,19 +1223,8 @@ impl<'a> OpenRun<'a> {
         data: &mut [f64],
     ) -> Result<(), FerricError> {
         let (s, t) = BLOCKS[q];
-        let no = self.job.no();
-        let img = self.ints.oo_oo(s, t);
-        let v = if s == t {
-            strict_hole_matrix(img.view(), no[s])
-        } else {
-            hole_matrix(img.view(), (no[s], no[t]))
-        };
-        drop(img);
-        let cols = self.job.pair(q).cols();
-        let n = data.len() / cols;
-        let mut out = ArrayViewMut2::from_shape((n, cols), data)
-            .map_err(|e| FerricError::General(format!("hh ladder panel: {e}")))?;
-        row_panels_gemm_acc(v.slice(s![r0..r0 + n, ..]), t1, &mut out)
+        let v = hole_matrix(self.job.pair(q), self.ints.oo_oo(s, t).view());
+        hole_ladder_panel_into(v.view(), t1, r0, data)
     }
 
     /// The hh ladder and the rings of the residual panels `sweep`, added into
@@ -1109,78 +1281,44 @@ impl<'a> OpenRun<'a> {
     ) -> Result<(), FerricError> {
         let t = 1 - s;
         let (no, nv) = (self.job.no(), self.job.nv());
-        let of = |spin| {
-            let is = |p: &Panel<'_>| matches!(p, Panel::Same(x, _) if *x == spin);
-            panels.iter().any(is)
-        };
-        let (same_s, same_t) = (of(s), of(t));
-        let mixed = panels.iter().any(|p| matches!(p, Panel::Mixed(_)));
-        let (need_m, need_g) = (same_s || mixed, same_t || mixed);
-        if !(need_m || need_g) {
+        let need = RingNeeds::of(panels, s);
+        if !(need.m() || need.g()) {
             return Ok(());
         }
         let (has_same, has_mixed) = (!self.job.pair(s).is_empty(), !self.job.pair(AB).is_empty());
-        let kb = self.widths.k_batch.clamp(1, no[s].max(1));
+        let kb = ring_batch(no[s], &self.widths);
+        let block = self.widths.k_block;
         let mut buf = Vec::new();
         let mut slab = Array2::zeros((nv[s], nv[s]));
         for k0 in (0..no[s]).step_by(kb) {
-            let k1 = (k0 + kb).min(no[s]);
-            let jm = if need_m {
-                Some(self.ints.oo_vv((s, (k0, k1)), s)?)
-            } else {
-                None
+            let ks = (s, (k0, (k0 + kb).min(no[s])));
+            let mut j_of = |wanted: bool, spin| {
+                let j = || self.ints.oo_vv(ks, spin, block);
+                wanted.then(j).transpose()
             };
-            let jx = if mixed {
-                Some(self.ints.oo_vv((s, (k0, k1)), t)?)
-            } else {
-                None
-            };
-            for k in k0..k1 {
+            let (jm, jx) = (j_of(need.m(), s)?, j_of(need.mixed, t)?);
+            for k in k0..ks.1 .1 {
                 let rows = s![(k - k0) * no[s]..(k - k0 + 1) * no[s], ..];
-                let kern = RingKernels {
-                    m: jm.as_ref().map(|j| {
-                        let mut m = self.ints.ov_ov((s, k), s);
-                        m -= &last_first(j.slice(rows), (no[s], nv[s], nv[s]));
-                        m
-                    }),
-                    g: need_g.then(|| self.ints.ov_ov((s, k), t)),
-                    j: jx
-                        .as_ref()
-                        .map(|j| last_first(j.slice(rows), (no[s], nv[t], nv[t]))),
+                let j_k = |j: &Array2<f64>, n: usize| last_first(j.slice(rows), (no[s], n, n));
+                let m = match &jm {
+                    Some(j) => {
+                        let mut m = self.ints.ov_ov((s, k), s)?;
+                        m -= &j_k(j, nv[s]);
+                        Some(m)
+                    }
+                    None => None,
                 };
-                for i in 0..if has_same { no[s] } else { 0 } {
-                    if !strict_slab(&t1[s], (no[s], nv[s]), (i, k), &mut buf, &mut slab)? {
-                        continue;
-                    }
-                    if let Some(m) = kern.m.as_ref().filter(|_| same_s) {
-                        add_same(panels, (s, i), slab.view(), m);
-                    }
-                    if let Some(g) = kern.g.as_ref().filter(|_| mixed) {
-                        add_mixed(panels, (s, i), (s, 1.0), slab.view(), g);
-                    }
+                let g = need.g().then(|| self.ints.ov_ov((s, k), t)).transpose()?;
+                let j = jx.as_ref().map(|j| j_k(j, nv[t]));
+                let kern = RingKernels { m, g, j };
+                if has_same {
+                    let t1 = (&t1[s], (no[s], nv[s]));
+                    let scratch = (&mut buf, &mut slab);
+                    add_same_spin_rings(t1, (s, k), (&kern, need), scratch, panels)?;
                 }
-                for j in 0..if has_mixed { no[t] } else { 0 } {
-                    let row = if s == ALPHA {
-                        k * no[1] + j
-                    } else {
-                        j * no[1] + k
-                    };
-                    t1[AB].with_rows(row, 1, &mut buf, |v| {
-                        let v = v
-                            .into_shape_with_order((nv[0], nv[1]))
-                            .expect("one row is one slab");
-                        // [c, C]: the virtual of k's spin first.
-                        let v = if s == ALPHA { v } else { v.reversed_axes() };
-                        if let Some(g) = kern.g.as_ref().filter(|_| same_t) {
-                            add_same(panels, (t, j), v.t(), g);
-                        }
-                        if let Some(m) = kern.m.as_ref().filter(|_| mixed) {
-                            add_mixed(panels, (t, j), (t, 1.0), v.t(), m);
-                        }
-                        if let Some(jx) = &kern.j {
-                            add_mixed(panels, (t, j), (s, -1.0), v, jx);
-                        }
-                    })?;
+                if has_mixed {
+                    let t1 = (&t1[AB], no, nv);
+                    add_mixed_spin_rings(t1, (s, k), (&kern, need), &mut buf, panels)?;
                 }
             }
         }
@@ -1318,7 +1456,7 @@ impl<'a> OpenRun<'a> {
             let mut y = Array2::zeros((n, n));
             if !self.job.pair(q).is_empty() {
                 for at in fixed {
-                    let k = self.integral_rows(q, at);
+                    let k = self.integral_rows(q, at)?;
                     let c = self.amplitude_rows(&c[q], q, at, divide)?;
                     gemm_acc(1.0, c.view(), k.t(), &mut y.view_mut());
                 }
@@ -1525,7 +1663,7 @@ impl<'a> Inputs<'a> {
             e_ref,
             e2,
             e3,
-            e_total: e_ref + e2.total() + e3.total(),
+            e_total: e_ref + (e2.total() + e3.total()),
             dims: self.job(Output::Energies).dims,
             eri: self.kind(),
             peak_bytes,
@@ -1555,6 +1693,34 @@ pub fn u_mp3(
         frozen_core: config.frozen_core,
     };
     inputs.energies(scf.energy, config.memory_budget_bytes)
+}
+
+/// The open-shell MP3 of the CLI and Python drivers, the sibling of
+/// [`crate::mp3::mp3_energy_on`]: RI [`u_mp3`] (Coulomb operator, the
+/// system's) on the system `aux` was prepared on, `scf` checked against it
+/// ([`PreparedAux::check_reference`]).
+///
+/// The reference must be a converged UHF result
+/// ([`ferric_scf::semicanonical::require_converged_uhf`]). [`u_mp3`] itself
+/// also takes RHF and ROHF/ROKS orbitals (the doubles-only energy of those is
+/// not the MP3 of their determinant), and a Kohn-Sham result is no
+/// Hartree-Fock reference: this entry refuses all three.
+pub fn u_mp3_on(
+    aux: &PreparedAux<'_>,
+    scf: &ScfResult,
+    config: &UMp3Config,
+) -> Result<UMp3Result, FerricError> {
+    let sys = aux.system();
+    aux.check_reference(scf)?;
+    ferric_scf::semicanonical::require_converged_uhf(scf, "U-MP3")?;
+    u_mp3(
+        sys.mol(),
+        sys.basis(),
+        sys.op(),
+        scf,
+        UMp3Eri::Ri { aux: aux.basis() },
+        config,
+    )
 }
 
 /// [`u_mp3`] on explicitly given per-spin orbitals `[α, β]` and reference
@@ -1671,4 +1837,44 @@ pub fn u_mp3_doubles(
         c2,
         _charge: charge,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ring product formed in panels of the free index has the bits of the
+    /// whole one, whether or not a panel cuts a block, for amplitude slabs in
+    /// either memory order (the rings pass `t` and `tᵀ`).
+    #[test]
+    fn ring_products_do_not_depend_on_the_panel() {
+        let mat = |m: usize, n: usize, seed: f64| {
+            Array2::from_shape_fn((m, n), |(i, j)| {
+                ((i * 37 + j * 11) as f64 * 0.731 + seed).sin() / (1.0 + (i + j) as f64)
+            })
+        };
+        let (nl, k) = (53, 41);
+        // Free rows of one block: 128 / 19 rounded up to 8; 128 / 3 to 64, over the axis.
+        for (ny, m, block) in [(19, 37, 8), (3, 37, 64), (19, 1, 8)] {
+            assert_eq!(ring_items(nl, ny).block(), block);
+            let kern = mat(k, nl * ny, 1.1);
+            let rows = mat(m, k, 0.3);
+            let turned = rows.t().as_standard_layout().into_owned();
+            for (order, t) in [("row-major", rows.view()), ("column-major", turned.t())] {
+                let whole = ring_product(t, &kern, ny, (0, nl));
+                let off = (&whole - &rows.dot(&kern)).mapv(f64::abs).sum();
+                assert!(off < 1e-11, "{order} t, ny {ny}, m {m}: off by {off:e}");
+                for w in [1, 3, 8, 13, 16, 40] {
+                    for l0 in (0..nl).step_by(w) {
+                        let l1 = (l0 + w).min(nl);
+                        let part = ring_product(t, &kern, ny, (l0, l1));
+                        assert!(
+                            part == whole.slice(s![.., l0 * ny..l1 * ny]),
+                            "{order} t, ny {ny}, m {m}: panel {l0}..{l1}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

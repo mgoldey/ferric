@@ -63,6 +63,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_solve::space::{Dense, VectorSpace};
+use ferric_solve::{pcg, Halt, LinearOutcome, Residual, Rules};
 use ndarray::{s, Array1, Array2, Array3, ArrayView2};
 use ndarray_linalg::{Eigh, SVD, UPLO};
 
@@ -380,42 +382,57 @@ where
     }
 
     let invdiag: Array1<f64> = diagonal.mapv(|d| 1.0 / d.abs().max(diagonal_floor));
-    let mut x = Array1::<f64>::zeros(n);
-    let mut r = rhs.clone();
-    let mut z = &invdiag * &r;
-    let mut p = z.clone();
-    let mut rz = r.dot(&z);
     let target = residual_tol * bnorm;
-
-    for iteration in 1..=maxiter.max(1) {
-        let ap = apply(&p);
-        let pap = p.dot(&ap);
-        // Scale-relative curvature guard.
-        let threshold = 1.0e-14 * (p.dot(&p).sqrt() * ap.dot(&ap).sqrt()).max(1.0e-300);
-        if !pap.is_finite() || pap <= threshold {
-            info.negative_curvature = true;
-            info.stop = PcgStop::NonPositiveCurvature;
-            break;
-        }
-        let alpha = rz / pap;
-        x.scaled_add(alpha, &p);
-        r.scaled_add(-alpha, &ap);
-        let rnorm = r.dot(&r).sqrt();
-        info.iterations = iteration;
-        if rnorm <= target && (iteration >= miniter || rnorm <= 1.0e-12 * bnorm) {
+    let norm = |v: &Vec<f64>| Dense.dot(v, v).sqrt();
+    let outcome = pcg(
+        &Dense,
+        |p: &Vec<f64>, ap: &mut Vec<f64>| {
+            *ap = apply(&Array1::from_vec(p.clone())).to_vec();
+            Ok(())
+        },
+        |r: &Vec<f64>, z: &mut Vec<f64>| {
+            for ((z, r), d) in z.iter_mut().zip(r).zip(&invdiag) {
+                *z = d * r;
+            }
+        },
+        rhs.to_vec(),
+        None,
+        Rules {
+            max_iter: maxiter.max(1),
+            stop: |r: &Vec<f64>, iteration| {
+                let size = norm(r);
+                let forced = iteration >= miniter.max(1) || size <= 1.0e-12 * bnorm;
+                Residual {
+                    size,
+                    met: size <= target && forced,
+                }
+            },
+            // Scale-relative curvature guard.
+            curvature: |p: &Vec<f64>, ap: &Vec<f64>, pap| {
+                pap > 1.0e-14 * (norm(p) * norm(ap)).max(1.0e-300)
+            },
+        },
+    )
+    .expect("the operator returns no error");
+    // An inexact solution is what this solve is for: every ending keeps its
+    // iterate and is recorded, and `relres` below is measured, not assumed.
+    let solution = match outcome {
+        LinearOutcome::Converged(s) => {
             info.stop = PcgStop::ForcingTerm;
-            break;
+            s
         }
-        z = &invdiag * &r;
-        let rz_new = r.dot(&z);
-        if !rz_new.is_finite() || rz.abs() < 1.0e-30 {
-            info.stop = PcgStop::Breakdown;
-            break;
+        LinearOutcome::Stopped(s, halt) => {
+            info.stop = match halt {
+                Halt::MaxIterations => PcgStop::Cap,
+                Halt::Breakdown { pap, .. } if pap.is_finite() => PcgStop::Breakdown,
+                Halt::Curvature { .. } | Halt::Breakdown { .. } => PcgStop::NonPositiveCurvature,
+            };
+            s
         }
-        let beta = rz_new / rz;
-        p = &z + &(beta * &p);
-        rz = rz_new;
-    }
+    };
+    info.negative_curvature = matches!(info.stop, PcgStop::NonPositiveCurvature);
+    info.iterations = solution.iterations;
+    let mut x = Array1::from_vec(solution.x);
 
     if x.dot(&x).sqrt() <= 1.0e-15 * bnorm.max(1.0) {
         x = &invdiag * rhs;

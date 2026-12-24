@@ -57,6 +57,25 @@ def test_written_rows_round_trip(tier):
         assert np.array_equal(s.row(r), _row(r))
 
 
+@pytest.mark.parametrize("tier", ["memory", "disk"])
+def test_panels_are_written_and_read_in_one_call_each(tier):
+    ends = np.cumsum([0, *LENS])
+    whole = np.concatenate([_row(r) for r in range(len(LENS))])
+    panels = ferric.RaggedStore.row_panels(LENS, 8)
+    assert panels == [(0, 2), (2, 4), (4, 6)]
+    assert ferric.RaggedStore.row_panels([2, 2], 0) == [(0, 1), (1, 2)]
+    s = ferric.RaggedStore(LENS, tier=tier)
+    for r0, r1 in panels:
+        s.write_rows(r0, r1 - r0, whole[ends[r0] : ends[r1]])
+    s.finish_writes()
+    for r0, r1 in panels:
+        assert np.array_equal(s.rows(r0, r1 - r0), whole[ends[r0] : ends[r1]])
+    n = len(panels) if tier == "disk" else 0
+    assert s.io_calls == (n, n)
+    with pytest.raises(Exception):
+        s.write_rows(0, 2, whole[:1])
+
+
 def test_errors():
     with pytest.raises(ValueError):
         ferric.RaggedStore(LENS, tier="tape")

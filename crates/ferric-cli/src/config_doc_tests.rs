@@ -414,6 +414,40 @@ fn cli_readme_lists_the_dispatched_kinds_and_tasks() {
     assert_eq!(row("task"), tasks, "README `task` row vs SUPPORTED_TASKS");
 }
 
+/// The `method.kind` matrix of the validation page has one row per kind. Its
+/// optimize and frequencies cells are "—" exactly where the kind's row of the
+/// method table has no function for the task, and its Reference cell names an
+/// open-shell reference exactly for the kinds with an open-shell energy.
+#[test]
+fn validation_matrix_agrees_with_the_method_table() {
+    let page = std::fs::read_to_string(repo_root().join("site/src/reference/validation.md"))
+        .unwrap()
+        .replace("\\|", "/");
+    let rows: BTreeMap<&str, [bool; 3]> = page
+        .lines()
+        .skip_while(|l| !l.starts_with("| `method.kind` |"))
+        .skip(2)
+        .take_while(|l| l.starts_with('|'))
+        .map(|l| {
+            let cells: Vec<&str> = l.split('|').map(str::trim).collect();
+            let open_shell = ["UHF", "UKS", "ROHF", "ROKS"]
+                .iter()
+                .any(|r| cells[3].contains(r));
+            let row = [open_shell, cells[5] != "—", cells[6] != "—"];
+            (cells[1].trim_matches('`'), row)
+        })
+        .collect();
+    let table: BTreeMap<&str, [bool; 3]> = methods::METHODS
+        .iter()
+        .map(|m| {
+            let open_shell = ferric_core::capability::OPEN_SHELL_ENERGY_KINDS.contains(&m.kind);
+            let row = [open_shell, m.optimize.is_some(), m.frequencies.is_some()];
+            (m.kind, row)
+        })
+        .collect();
+    assert_eq!(rows, table, "page (left), method table (right)");
+}
+
 #[test]
 fn examples_index_lists_every_example() {
     let root = repo_root();
@@ -447,4 +481,46 @@ fn field_recorder_sees_config_structs() {
     assert!(top.contains("scf") && top.contains("qmmm"), "{top:?}");
     // Option<T> fields must be looked through, not recorded as empty.
     assert!(!fields_of::<ferric_scf::cosmo::CosmoConfig>().is_empty());
+}
+
+/// Every key of a section in the key table is read by some kind and task, so
+/// a new field nobody reads fails here; and every key the table lists is a
+/// real field.
+#[test]
+fn every_key_is_read_by_some_run() {
+    use crate::key_table::{Reads, Run, SECTIONS};
+    let mut runs = Vec::new();
+    for kind in crate::SUPPORTED_METHOD_KINDS {
+        for task in crate::SUPPORTED_TASKS {
+            for open_shell in [false, true] {
+                runs.push(Run {
+                    kind,
+                    task,
+                    open_shell,
+                    local: false,
+                    exact_linlccd: false,
+                    export_eigpot: true,
+                    export_npz: true,
+                });
+            }
+        }
+    }
+    runs.retain(|r| crate::methods::entry(r.kind).keys.is_some());
+    let accepted = accepted_keys_by_section();
+    for section in SECTIONS {
+        let fields = &accepted[section];
+        for key in fields {
+            assert!(
+                runs.iter().any(|r| r.reads(section).has(key)),
+                "[{section}] {key} is read by no run of crate::key_table"
+            );
+        }
+        for r in &runs {
+            if let Reads::Only(keys) = r.reads(section) {
+                for key in keys {
+                    assert!(fields.contains(key), "[{section}] {key}: no such field");
+                }
+            }
+        }
+    }
 }

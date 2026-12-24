@@ -164,26 +164,28 @@ The RI-MP2 energy (section @sec:closed-shell-ri-mp2) shows the pattern. Each occ
 $i$ gets its own partial sums on some worker, the partials are handed back in
 ascending $i$, and one thread adds them in order.
 `ferric-mp2/src/rimp2.rs::spin_components_from_blocks` is the driver that
-`ferric-mp2/src/rimp2.rs::spin_components_cpu_at_width` calls:
+`ferric-mp2/src/rimp2.rs::spin_components_cpu_at_width` calls. It collects the
+partials of every $i$ and adds them with `sum_pair_partials`; the partials
+come from
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::spin_components_from_blocks -->
+<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_partials_from_blocks -->
 ```rust
-let mut partials = Vec::with_capacity(n);
+let mut partials = Vec::with_capacity(occ.len());
 ferric_core::worker_width::ordered_waves(
-    n,
-    width.wave_len(G_I_WIDTH, n),        // tasks per wave
-    |i| pair_partial(&pair_block, eps, dims, kappa, i),   // (e_os_i, e_ss_i)
-    |_, p| partials.push(p),             // called in ascending i
+    occ.len(),
+    width.wave_len(G_I_WIDTH, occ.len()),    // tasks per wave
+    |k| pair_partial(&pair_block, eps, dims, kappa, occ.start + k),   // (e_os_i, e_ss_i)
+    |_, p| partials.push(p),                 // called in ascending i
 );
-sum_pair_partials(&partials)
+partials
 ```
 
-The parallel half is `ferric-core/src/worker_width.rs::ordered_waves`, a thin
-wrapper of `ferric-core/src/worker_width.rs::try_ordered_waves`. It runs
+The parallel half is `ferric-core/src/exec/width.rs::ordered_waves`, a thin
+wrapper of `ferric-core/src/exec/width.rs::try_ordered_waves`. It runs
 the tasks in waves of at most `wave` at once, each wave a rayon fan-out, and
 hands each wave's results to `consume` in index order:
 
-<!-- excerpt: ferric-core/src/worker_width.rs::try_ordered_waves -->
+<!-- excerpt: ferric-core/src/exec/width.rs::try_ordered_waves -->
 ```rust
 while i0 < n {
     let i1 = i0.saturating_add(wave).min(n);
@@ -201,7 +203,7 @@ while i0 < n {
 The wave length bounds how many per-$i$ blocks are alive at once. When the
 memory budget holds a block for every worker of the pool, one wave covers all
 $i$ and rayon balances the tasks. When it does not, the wave is the number of
-blocks the budget holds (`ferric-core/src/worker_width.rs::WorkerWidth`). The
+blocks the budget holds (`ferric-core/src/exec/width.rs::WorkerWidth`). The
 budget-derived width is computed from the problem size and the budget only,
 never from the thread count, and the order in which the partials reach the sum
 is the same at every wave length, so the energy has the same bits at any width
@@ -226,18 +228,23 @@ path gathers every rank's partials into one list ordered by $i$ and calls
 `sum_pair_partials` on it, so its total is added in the same order.
 
 The contraction engine's row-banded matrix product gives the same bits for
-every worker count because every even band width rounds identically
+every worker count. Its bands depend on the number of rows only, and each starts
+on a multiple of 16 rows, so a band rounds like the whole product
 (`ferric-tensors/src/einsum.rs`, test `row_banded_gemm_is_thread_count_independent`).
-Section @sec:tensors-reproducibility explains why the width has to be even.
+Section @sec:tensors-reproducibility explains the multiple.
 
-The serial BLAS thread count is the one exception. With
-`blas_threads = 1` results are bit-identical across thread counts. Any other
-value lets OpenBLAS split reductions by thread count, which moves energies at
-the last bit; the user guide puts the size at about $10^{-13}$ Ha. Since the
-default serial count is the rayon pool size (@sec:determinism-and-memory-blas-thread-counts), changing
-`RAYON_NUM_THREADS` alone also changes the serial count. For two runs that
-must agree bit for bit at different `RAYON_NUM_THREADS`, set
-`blas_threads = 1`.
+The serial BLAS thread count is the one exception. OpenBLAS splits a product
+or a factorization by its thread count and does not promise that two splits
+round alike. With `blas_threads = 1` every BLAS call runs on one thread, and
+results have the same bits at any `RAYON_NUM_THREADS` on one machine and one
+build. One thread skips the row bands above; that they round like the whole
+product is tested, not documented by OpenBLAS. Any other
+value moves energies at the last bits; the user guide puts the usual size at
+about $10^{-13}$ Ha, which is not a bound, since an iterative solver may stop
+one iteration earlier or later. The default serial count is the rayon pool size
+(@sec:determinism-and-memory-blas-thread-counts), so changing
+`RAYON_NUM_THREADS` changes both. OpenBLAS also chooses its kernels by CPU
+model, so another CPU can change the last bits at any setting.
 
 What "the same" means across machines is weaker. A different BLAS or CPU can
 round differently, so a test that compares to a stored golden energy uses a

@@ -108,6 +108,7 @@ use std::path::{Path, PathBuf};
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
+use ferric_dft::grid::AtomicGridConfig;
 use ferric_gw::bse::{
     rpax_static_polarizability_with_screening, run_rpax_static_polarizability, RpaxScreening,
     RpaxStaticAlphaDetail,
@@ -282,6 +283,8 @@ fn rhf_config() -> RhfConfig {
 fn pbe_config() -> RhfConfig {
     rhf_config()
         .with_xc("pbe")
+        // The reference's flat (75, 110) Becke grid, not the KS default.
+        .with_dft_grid(AtomicGridConfig::default())
         // Exact J, as the reference (an empty name is the explicit opt-out of
         // the RI-J auto-default in rhf.rs `resolve_aux`).
         .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
@@ -366,7 +369,7 @@ fn pdep_cfg(trunc_thresh: f64) -> PdepRpaConfig {
     PdepRpaConfig {
         frozen_core: 0,
         trunc_thresh,
-        eigensolver: Eigensolver::Lanczos,
+        eigensolver: Eigensolver::Dense,
         quadrature: QuadratureConfig {
             scheme: QuadratureScheme::GaussLegendre,
             n_points: N_QUAD,

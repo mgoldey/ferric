@@ -98,20 +98,19 @@ pub struct RhfConfig {
     /// basis, which would introduce mHa-scale error in K.
     pub df_k_aux: Option<crate::options::AuxBasis>,
     /// Storage precision of the RI-J raw 3-index tensor (`[scf]
-    /// ri_j_precision`, Python `ri_j_precision=`): `None` = the default for
-    /// [`Self::ri_j_task`]
-    /// ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision): f32
-    /// for a single point, f64 for a geometry/frequency task or when a
-    /// `[gpu]` mode may build J on the device), `Some(F64)` the f64 tensor
-    /// (bit-identical to the pre-2026-11-07 default), `Some(F32)` f32 storage
-    /// with f64 accumulation; an explicit value always wins. Ignored without
+    /// ri_j_precision`, Python `ri_j_precision=`): `None` = the f64 tensor,
+    /// for every task, functional, system size and memory budget, unless
+    /// `dfj-f32` is named in `[precision] mixed_kernels`
+    /// ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision));
+    /// `Some(F32)` f32 storage with f64 accumulation, at every size; an
+    /// explicit value always wins. Ignored without
     /// RI-J. What was used is recorded in
     /// [`DfJkRoute::ri_j_precision`](crate::result::DfJkRoute::ri_j_precision),
     /// which the gradient and Hessian follow.
     pub ri_j_precision: Option<crate::df_j::RiJPrecision>,
-    /// What this SCF's energy is used for, which picks the default of an
-    /// unset [`Self::ri_j_precision`]: [`RiJTask::Energy`](crate::df_j::RiJTask)
-    /// (default, f32) or `Geometry` (f64). The geometry and frequency drivers
+    /// What this SCF's energy is used for: a label for the run log and the
+    /// checkpoint ([`RiJTask`](crate::df_j::RiJTask)); it changes no number.
+    /// The geometry and frequency drivers
     /// (`optimize_geometry*`, `harmonic_frequencies*`, `optimize_qmmm`, the
     /// CLI `task = "optimize"`/`"frequencies"`, Python `run_optimize*`,
     /// `run_frequencies`, `run_saddle`, `run_irc`) set `Geometry` through
@@ -478,6 +477,12 @@ pub struct RhfConfig {
     /// be a wrong-operator verdict. VV10 functionals are likewise skipped with
     /// a reason (see [`crate::stability::ks_reference_is_analysable`]).
     pub check_stability: bool,
+    /// Iteration and subspace limits of every stability eigensolve this
+    /// config asks for: [`Self::check_stability`], the SCF descent and the
+    /// cDFT one. A solve that reaches them is extended once
+    /// ([`crate::stability::davidson_lowest_confirmed`]) before its verdict is
+    /// INDETERMINATE.
+    pub stability_limits: crate::stability::StabilityLimits,
     /// Opt-in point-group symmetry blocking (closed-shell RHF, UHF and ROHF;
     /// no Kohn-Sham). `false`
     /// (default) is bit-identical to a build without symmetry support. `true`
@@ -592,11 +597,6 @@ pub struct RhfConfig {
     /// from, for the certificate. Written by the solver.
     #[doc(hidden)]
     pub eri_route: crate::incore_jk::EriRouteRecord,
-    /// Internal: the exchange builder the last restricted SCF on this config
-    /// took by default (`k_builder` unset), for the certificate. Written by
-    /// the solver.
-    #[doc(hidden)]
-    pub k_builder_route: crate::options::KBuilderRecord,
     /// The internal contraction rotation of generally contracted shells
     /// (cc-pVXZ) in the exact four-centre J/K builds
     /// ([`crate::direct_jk::GcRotate`]; `crate::direct_jk::gc_rotation`):
@@ -711,6 +711,7 @@ impl Default for RhfConfig {
             polarizable: None,
             verbose: false,
             check_stability: false,
+            stability_limits: Default::default(),
             symmetry: false,
             irrep_nelec: None,
             screening: crate::screening::ScreeningKind::default(),
@@ -721,7 +722,6 @@ impl Default for RhfConfig {
             raw_handoff: None,
             eri: crate::incore_jk::EriMode::Auto,
             eri_route: Default::default(),
-            k_builder_route: Default::default(),
             gc_rotation: None,
             ri_k_local: None,
             ri_k_local_aux: None,
@@ -741,22 +741,12 @@ impl RhfConfig {
     }
 
     /// The RI-J storage precision this config's SCF requests on `site`, and
-    /// why ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision) of
-    /// [`Self::ri_j_task`], [`Self::ri_j_precision`] and whether `route`, the
-    /// SCF's J/K route, fits the exchange too
-    /// ([`JkRoute::fits_k`](crate::fock_assembly::JkRoute::fits_k)); `None`
-    /// counts as RI-J alone).
+    /// why ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision)).
     pub fn resolved_ri_j_precision(
         &self,
         site: ferric_core::gpu::DeviceSite,
-        route: Option<&crate::fock_assembly::JkRoute>,
     ) -> crate::df_j::ResolvedRiJPrecision {
-        crate::df_j::resolve_ri_j_precision(
-            self.ri_j_task,
-            self.ri_j_precision,
-            site,
-            route.is_some_and(crate::fock_assembly::JkRoute::fits_k),
-        )
+        crate::df_j::resolve_ri_j_precision(self.ri_j_precision, site)
     }
 
     /// This config marked as a geometry/frequency task
@@ -927,6 +917,13 @@ impl RhfConfig {
         self.check_stability = check;
         self
     }
+    /// Settings of a stability eigensolve under this config: the default ones
+    /// with [`Self::stability_limits`] and the memory budget.
+    #[must_use]
+    pub fn stability_config(&self) -> crate::stability::StabilityConfig {
+        self.stability_limits.config(self.three_index_budget_bytes)
+    }
+
     /// Set [`Self::check_stability`] and [`Self::scf_stability_descent`]
     /// from a [`Stability`](crate::options::Stability), as the options
     /// lowering does.
@@ -1131,7 +1128,7 @@ fn stability_rhf<'r>(
         ctx,
         &inputs,
         jk,
-        &crate::stability::StabilityConfig::default(),
+        &config.stability_config(),
     ) {
         Ok(res) => {
             crate::stability::report_stability(&res, config.verbose);
@@ -1171,7 +1168,7 @@ fn stability_rhf<'r>(
             ctx,
             &inputs,
             jk,
-            &crate::stability::StabilityConfig::default(),
+            &config.stability_config(),
         ) {
             Ok(res) => {
                 crate::stability::report_stability(&res, config.verbose);
@@ -2532,22 +2529,13 @@ fn solve_rhf_impl(
         config.diis_flavor != crate::diis::DiisFlavor::Pulay && config.diis_switch_thresh > 0.0,
         env.ooc_budget,
     );
-    let (mut route, df_j, df_k) = RhfRoute::resolve(
+    let (route, df_j, df_k) = RhfRoute::resolve(
         &mut phases,
         (ctx, mol, op, prep, config),
         &env,
         k_mix,
         xc_contrib.is_some(),
     )?;
-    route.pluggable_k = default_exact_k_builder(
-        &route,
-        (ctx, op, prep, bounds, config),
-        env.ooc_budget,
-        inj_jk.is_some(),
-    );
-    config
-        .k_builder_route
-        .set(route.pluggable_k.filter(|_| config.k_builder.is_none()));
 
     // `LinkBound::SchwarzRef` applies whichever refinement the wrapped value
     // carries — CSB's Eq. (8) `min` for `csb_m`, CSAM's multiplicative factor
@@ -2740,51 +2728,6 @@ fn rhf_initial_density(
     };
     phases.stop(guess_t);
     Ok(d)
-}
-
-/// The exchange builder of a closed-shell SCF whose `k_builder` is unset:
-/// fused LinK ([`crate::link_k::LinkK`], J and K in one pass) on the exact
-/// four-centre route with the Coulomb operator, unless the in-core store will
-/// serve the run (`eri = "incore"`, or `auto` on a compact molecule, where
-/// the store's dense J/K is faster). The fused walk computes the same
-/// quartets as `DirectJK` and digests exchange only where its key passes
-/// (energies equal to the direct builder's to about 1e-10 Ha): measured on
-/// PBE0/def2-SVP water chains, 4 threads, 96 atoms 65.5 s direct against
-/// 62.9 s fused, a tie at 48 atoms. `k_builder = "direct"` keeps the
-/// combined direct builder, and so does `eri = "direct"` or `"incore"` or a
-/// `jk_digest` choice, in the config or `FERRIC_JK_DIGEST` (each names one
-/// of its routes). A named builder, a density-fitted route, an injected J/K
-/// pair or a range-separated / pure functional keep what the route resolved.
-fn default_exact_k_builder(
-    route: &RhfRoute,
-    (ctx, op, prep, bounds, config): (
-        &ParallelContext,
-        Operator,
-        &PreparedBasis,
-        &SchwarzBounds,
-        &RhfConfig,
-    ),
-    budget_bytes: usize,
-    injected: bool,
-) -> Option<KBuilderKind> {
-    // An explicit `eri` ("direct" or "incore") or `jk_digest`, in the config
-    // or in `FERRIC_JK_DIGEST`, names the combined direct builder's own
-    // routes, so either keeps it.
-    let exact = config.k_builder.is_none()
-        && config.eri == crate::incore_jk::EriMode::Auto
-        && config.jk_digest.is_none()
-        && ferric_core::config::env_lookup(crate::quartet_scatter::JK_DIGEST_ENV).is_none()
-        && route.pluggable_k.is_none()
-        && !route.df_any
-        && route.k_buf_consumed
-        && !injected
-        && op == Operator::coulomb()
-        && bounds.op == Operator::coulomb();
-    if exact && !crate::incore_jk::store_would_serve(ctx, prep, bounds, config, budget_bytes) {
-        Some(KBuilderKind::Link)
-    } else {
-        route.pluggable_k
-    }
 }
 
 /// The LinK screening bound for `KBuilderKind::Link`, else `None`.
@@ -4080,6 +4023,24 @@ impl RhfState {
             }
         }
         let density_alpha = 0.5 * &d;
+        // A state that does not fill the lowest orbitals of its own F (MOM)
+        // returns its occupied orbitals first, as UHF does. A
+        // symmetry-blocked run keeps its eigenpairs (their irrep labels are
+        // recorded by column; MOM is refused there).
+        let (orb_e, c) = if inp.diag.is_blocked() {
+            (orb_e, c)
+        } else {
+            crate::uhf::exit_mos_building_density(
+                (orb_e, c),
+                crate::uhf::ExitSpin {
+                    f: &f,
+                    s: &inp.env.s,
+                    x: inp.x,
+                    d: &density_alpha,
+                    d_occ: self.d_occ.as_ref(),
+                },
+            )?
+        };
         crate::driver::warn_if_rss_over_at_stage(
             "RHF",
             "converged",
@@ -4573,8 +4534,13 @@ impl RhfState {
         }
         // `last_c` holds the MOs that produced the current density `d`; it is
         // zeros before iter 2, hence the `iter > 1` gate above.
-        let c_cur = &self.last_c;
-        let f_mo = c_cur.t().dot(&self.f).dot(c_cur);
+        // The rotations run over the MOs the SCF retained, not the zero columns
+        // that pad `last_c` when the basis is linearly dependent.
+        let c_cur = ferric_core::orbitals::retained_mos(&self.last_c)?;
+        if c_cur.ncols() <= nocc {
+            return Ok(false);
+        }
+        let f_mo = c_cur.t().dot(&self.f).dot(&*c_cur);
 
         // Lazily construct the accelerator at the first accelerated step.
         if self.aurora_state.is_none() {
@@ -4600,7 +4566,11 @@ impl RhfState {
 
         let c_new = state.step(c_cur.view(), &f_mo, nocc, self.aurora_first_step)?;
         self.aurora_first_step = false;
-        self.take_orbitals(inp, c_new);
+        drop(c_cur);
+        self.take_orbitals(
+            inp,
+            ferric_core::orbitals::pad_mo_columns(c_new, inp.prep.nbasis()),
+        );
         Ok(true)
     }
 
@@ -6030,26 +6000,12 @@ mod tests {
     use ferric_core::mol::Molecule;
     use ferric_integrals::basis_bridge::PreparedBasis;
 
-    // FERRIC_MEM_BUDGET_GB / FERRIC_OOC_BUDGET_GB are process-global; serialize
-    // env-mutating tests (blas_threads.rs / ferric-core memory.rs pattern).
-    // MUST be held by every test in this module that transitively reads the
-    // budget env var, not just the one that mutates it: `solve_rhf` calls
-    // `resolve_three_index_budget` unconditionally on every invocation (see the
-    // `let ooc_budget = ...` line near the top of `solve_rhf`), which falls
-    // through to `ferric_core::memory::resolve_budget_bytes` and reads the
-    // ambient env value whenever no explicit `config.three_index_budget_bytes`
-    // is set. Under cargo test's default parallelism, any test that calls
-    // `solve_rhf` (directly or via a helper like `run_rhf_test`) can observe
-    // `three_index_budget_auto_detects_ram_on_default`'s temporary near-zero /
-    // pinned-GB env mutation mid-flight if it doesn't also hold this lock —
-    // this file has 20+ such tests. Confirmed dormant (not actively flaky) as
-    // of 2026-07-18, but the same race that hit
-    // `eval_basis_on_grid_serial_and_parallel_paths_agree` in
-    // ferric-export/src/gto_eval.rs applies here structurally; fixed
-    // proactively rather than waiting for a flake. Pure-function tests that
-    // never call `solve_rhf` (e.g. `scf_converged_*`, `stall_detected_*`) do
-    // NOT need this lock — only reach for it when the test path touches
-    // `resolve_three_index_budget` (directly or transitively).
+    // The environment is process-global: held by every test here that sets a
+    // variable `solve_rhf` reads (FERRIC_SCF_INCREMENTAL, FERRIC_SHELLPAIR_CACHE)
+    // and by every test that calls `solve_rhf`, directly or through a helper.
+    // The tests of the budget variables have a binary of their own
+    // (tests/three_index_budget_auto_detects_ram.rs). Pure-function tests
+    // (`scf_converged_*`, `stall_detected_*`) do not need it.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Triplet water has an EVEN electron count, so the old odd-count check
@@ -6100,91 +6056,6 @@ mod tests {
             "def2-universal-jkfit"
         );
         assert_eq!(normalize_df_aux("cc-pvdz-jkfit"), "cc-pvdz-jkfit");
-    }
-
-    #[test]
-    fn three_index_budget_auto_detects_ram_on_default() {
-        // The whole point of the RAM-aware resolver: on a box with adequate RAM,
-        // the legacy 2 GiB default must NOT cap the budget — it must fall through
-        // to auto-detect (0.8×available), so the DF-JK tensor stays in RAM
-        // instead of spilling to disk. Env-var precedence is also asserted here.
-        // These sub-cases mutate process env, so they live in ONE test (cargo
-        // runs tests in a shared process; a separate test could race the env).
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let legacy_2gib = 2 * 1024 * 1024 * 1024;
-
-        // Guard: don't let caller-set budget env vars perturb the assertions.
-        // Both the unified var and the legacy OOC var feed the resolver now.
-        let saved_ooc = std::env::var("FERRIC_OOC_BUDGET_GB").ok();
-        let saved_mem = std::env::var("FERRIC_MEM_BUDGET_GB").ok();
-        std::env::remove_var("FERRIC_OOC_BUDGET_GB");
-        std::env::remove_var("FERRIC_MEM_BUDGET_GB");
-
-        // (1) Unset (config_bytes == 0) -> auto-detect. On any real CI/dev box
-        // this is 0.8×available RAM, which is >2 GiB; the old blind 2 GiB cap
-        // must be exceeded. (If available RAM were truly <2.5 GiB the fallback
-        // would also equal 2 GiB — accept that degenerate case rather than flake.)
-        let auto = resolve_three_index_budget(0);
-        let avail = ferric_core::memory::detect_available_bytes();
-        if let Some(a) = avail {
-            if (a as f64 * 0.8) as usize > legacy_2gib {
-                assert!(
-                    auto > legacy_2gib,
-                    "unset budget should auto-detect above the old 2 GiB cap on a \
-                     box with {a} bytes available; got {auto}"
-                );
-            }
-        }
-
-        // (2) A non-zero config value is an explicit choice, honored as-is —
-        // INCLUDING a deliberate 2 GiB (the bug the 0-sentinel fixes: an
-        // explicit 2 GiB must NOT be swallowed by auto-detect).
-        let explicit = 7 * 1024 * 1024 * 1024;
-        assert_eq!(resolve_three_index_budget(explicit), explicit);
-        assert_eq!(
-            resolve_three_index_budget(legacy_2gib),
-            legacy_2gib,
-            "an explicit 2 GiB budget must be honored, not auto-detected"
-        );
-
-        // (3) Precedence: TOML/config OVERRIDES env; env fills in only when
-        // config is unset. (Corrected from the earlier env-first behavior so all
-        // memory settings share one chain: TOML/config > env > auto.)
-        std::env::set_var("FERRIC_OOC_BUDGET_GB", "3");
-        assert_eq!(
-            resolve_three_index_budget(0),
-            3 * 1024 * 1024 * 1024,
-            "env fills in when config is unset (config_bytes == 0)"
-        );
-        assert_eq!(
-            resolve_three_index_budget(explicit),
-            explicit,
-            "TOML/config budget must OVERRIDE the FERRIC_OOC_BUDGET_GB env var"
-        );
-        std::env::remove_var("FERRIC_OOC_BUDGET_GB");
-
-        // (4) The unified var FERRIC_MEM_BUDGET_GB is also overridden by config,
-        // and itself takes precedence over the legacy OOC var when config unset.
-        std::env::set_var("FERRIC_MEM_BUDGET_GB", "5");
-        assert_eq!(
-            resolve_three_index_budget(0),
-            5 * 1024 * 1024 * 1024,
-            "FERRIC_MEM_BUDGET_GB fills in when config is unset"
-        );
-        assert_eq!(
-            resolve_three_index_budget(explicit),
-            explicit,
-            "TOML/config budget must OVERRIDE FERRIC_MEM_BUDGET_GB too"
-        );
-        std::env::remove_var("FERRIC_MEM_BUDGET_GB");
-
-        // Restore whatever the harness had set.
-        if let Some(v) = saved_ooc {
-            std::env::set_var("FERRIC_OOC_BUDGET_GB", v);
-        }
-        if let Some(v) = saved_mem {
-            std::env::set_var("FERRIC_MEM_BUDGET_GB", v);
-        }
     }
 
     #[test]

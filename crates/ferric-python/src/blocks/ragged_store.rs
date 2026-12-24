@@ -124,6 +124,24 @@ impl PyRaggedStore {
         let data: Vec<f64> = v.iter().copied().collect();
         self.inner.write_row(r, &data).map_err(make_err)
     }
+    /// Write rows `[r0, r0 + n)`, packed as `rows` returns them: one write on
+    /// disk (not on a recomputed store).
+    fn write_rows(&mut self, r0: usize, n: usize, rows: PyReadonlyArray1<'_, f64>) -> PyResult<()> {
+        let data: Vec<f64> = rows.as_array().iter().copied().collect();
+        self.inner.write_rows(r0, n, &data).map_err(make_err)
+    }
+    /// `(reads, writes)` made on the scratch file so far; `(0, 0)` off disk.
+    #[getter]
+    fn io_calls(&self) -> (u64, u64) {
+        let c = self.inner.io_calls();
+        (c.reads, c.writes)
+    }
+    /// Consecutive rows of `lens` packed into panels `(r0, r1)`: as many rows
+    /// as fit `max_elems` elements, at least one.
+    #[staticmethod]
+    fn row_panels(lens: Vec<usize>, max_elems: usize) -> Vec<(usize, usize)> {
+        ferric_tensors::store::row_panels(lens, max_elems)
+    }
     /// End a write phase (flushes on disk; a no-op otherwise).
     fn finish_writes(&mut self) -> PyResult<()> {
         self.inner.finish_writes().map_err(make_err)

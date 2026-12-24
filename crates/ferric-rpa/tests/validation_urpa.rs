@@ -43,7 +43,7 @@
 //!   ln det(I − diel) + tr(diel) is ferric's Σ_α [ln λ_α + 1 − λ_α].
 //! * B (ferric) and L (PySCF) are both Cholesky-whitened with the same
 //!   Coulomb metric, so they differ by an orthogonal aux rotation and the
-//!   full-rank energy is identical. `trunc_thresh = 0` with the Lanczos arm is
+//!   full-rank energy is identical. `trunc_thresh = 0` with the default eigensolver is
 //!   one dense eigh of ε(0) that keeps every mode (asserted:
 //!   `n_eigenpotentials == naux`).
 //! * UHF: exact 4-index integrals on both sides; the test asserts E_UHF
@@ -340,7 +340,7 @@ fn rpa_cfg(n_quad: usize, trunc_thresh: f64) -> PdepRpaConfig {
     PdepRpaConfig {
         frozen_core: 0,
         trunc_thresh,
-        eigensolver: Eigensolver::Lanczos,
+        eigensolver: Eigensolver::Dense,
         quadrature: QuadratureConfig {
             scheme: QuadratureScheme::GaussLegendre,
             n_points: n_quad,

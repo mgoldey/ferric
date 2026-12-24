@@ -82,10 +82,10 @@
 //! implemented.
 
 use crate::fock::KBuilder;
-use crate::fock_assembly::JkBudget;
 use crate::rank_agree::agree_ok;
 use ferric_core::blas_ffi::{dsymm_, dsyrk_};
 use ferric_core::config::{ThreadOverride, ThreadOverrideGuard};
+use ferric_core::linalg::gemm;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -96,7 +96,6 @@ use ferric_integrals::three_index_source::{
     DressedLayout, DressedRows, F32Rounding, PackedDressOutcome, ThreeIndexSource,
 };
 use ferric_integrals::threeindex::coulomb_metric_2c;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{Array2, Array3, ArrayView3};
 
 mod response;
@@ -154,18 +153,10 @@ impl RiKPrecision {
         }
     }
 
-    /// The precision an SCF of `nbf` basis functions requests for
-    /// `requested`: an explicit value wins; unset is [`Self::DEFAULT`], except
-    /// that a `[gpu]` mode that sends K to the device at this size keeps the
-    /// f64 tensor the device path needs.
-    pub fn resolve(requested: Option<Self>, nbf: usize) -> Self {
-        requested.unwrap_or_else(|| {
-            if device_may_take_k(nbf) {
-                Self::F64
-            } else {
-                Self::DEFAULT
-            }
-        })
+    /// The precision an SCF requests for `requested`: an explicit value
+    /// wins; unset is [`Self::DEFAULT`], whatever the size or the device.
+    pub fn resolve(requested: Option<Self>) -> Self {
+        requested.unwrap_or(Self::DEFAULT)
     }
 }
 
@@ -191,6 +182,26 @@ fn device_may_take_k(nbf: usize) -> bool {
     #[cfg(not(feature = "gpu"))]
     {
         let _ = nbf;
+        false
+    }
+}
+
+/// Does this K keep the square f64 tensor for the device? Under `auto` only an
+/// f64 K does: the size gate decides where K runs, never its precision, so a
+/// named f32 K stays the packed f32 tensor on the CPU at every size. `[gpu]
+/// mode = "on"` names the device, whose K needs f64.
+fn device_wants_square(nbf: usize, precision: RiKPrecision) -> bool {
+    device_may_take_k(nbf) && (precision == RiKPrecision::F64 || device_named())
+}
+
+/// `[gpu] mode = "on"`.
+fn device_named() -> bool {
+    #[cfg(feature = "gpu")]
+    {
+        ferric_core::gpu::settings().mode == ferric_core::gpu::GpuMode::On
+    }
+    #[cfg(not(feature = "gpu"))]
+    {
         false
     }
 }
@@ -1551,10 +1562,10 @@ impl<'a> DfK<'a> {
         op: Operator,
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
-        budget: impl Into<JkBudget>,
+        budget_bytes: usize,
         precision: RiKPrecision,
     ) -> Result<Self, FerricError> {
-        Self::new_banded_with_precision(op, obs, dfbs, budget, None, precision)
+        Self::new_banded_with_precision(op, obs, dfbs, budget_bytes, None, precision)
     }
 
     /// Build the DF-K cache, striping the aux band across the MPI ranks of `ctx`.
@@ -1576,11 +1587,10 @@ impl<'a> DfK<'a> {
         op: Operator,
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
-        budget: impl Into<JkBudget>,
+        budget_bytes: usize,
         ctx: Option<&'a ParallelContext>,
         precision: RiKPrecision,
     ) -> Result<Self, FerricError> {
-        let budget: JkBudget = budget.into();
         let naux = dfbs.nbasis();
         let (p0, p1) = match ctx {
             Some(c) => c.aux_band(naux),
@@ -1596,10 +1606,18 @@ impl<'a> DfK<'a> {
         // square band of a device mode reserves nothing, as on the shared
         // RI-JK route).
         let beside = Self::packed_band_bytes(p1 - p0, obs.nbasis(), precision);
-        let mut raw = ThreeIndexSource::build_beside(op, obs, dfbs, budget.live, beside)?;
+        let mut raw = ThreeIndexSource::build_beside(op, obs, dfbs, budget_bytes, beside)?;
         let v = coulomb_metric_2c(op, dfbs)?;
         let (factor, route) = dfk_metric_factor(op, dfbs, &v, None, ctx)?;
-        Self::from_raw(&mut raw, (factor, route), budget, ctx, (p0, p1), precision)
+        Self::from_raw(
+            &mut raw,
+            dfbs,
+            (factor, route),
+            budget_bytes,
+            ctx,
+            (p0, p1),
+            precision,
+        )
     }
 
     /// Same as [`DfK::new_banded`] but dresses an ALREADY-BUILT full raw
@@ -1631,12 +1649,12 @@ impl<'a> DfK<'a> {
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
         op: Operator,
-        budget: impl Into<JkBudget>,
+        budget_bytes: usize,
         ctx: Option<&'a ParallelContext>,
         precision: RiKPrecision,
     ) -> Result<Self, FerricError> {
         let _ = obs;
-        Self::from_full_raw_with_metric(raw, dfbs, op, budget, ctx, precision, None)
+        Self::from_full_raw_with_metric(raw, dfbs, op, budget_bytes, ctx, precision, None)
     }
 
     /// [`DfK::from_full_raw_with_precision`] reusing `metric`, the metric of
@@ -1646,7 +1664,7 @@ impl<'a> DfK<'a> {
         raw: &mut ThreeIndexSource,
         dfbs: &PreparedBasis,
         op: Operator,
-        budget: impl Into<JkBudget>,
+        budget_bytes: usize,
         ctx: Option<&'a ParallelContext>,
         precision: RiKPrecision,
         metric: Option<MetricWork>,
@@ -1663,8 +1681,9 @@ impl<'a> DfK<'a> {
         };
         Self::from_raw(
             raw,
+            dfbs,
             (factor, route),
-            budget.into(),
+            budget_bytes,
             ctx,
             (p0, p1),
             precision,
@@ -1677,19 +1696,20 @@ impl<'a> DfK<'a> {
     /// spilled layouts.
     fn from_raw(
         raw: &mut ThreeIndexSource,
+        dfbs: &PreparedBasis,
         (v_inv_sqrt, metric_route): (Array2<f64>, DfkMetricRoute),
-        budget: JkBudget,
+        budget_bytes: usize,
         ctx: Option<&'a ParallelContext>,
         (p0, p1): (usize, usize),
         precision: RiKPrecision,
     ) -> Result<Self, FerricError> {
-        let budget_bytes = budget.live;
+        let naux = dfbs.nbasis();
         let nao = raw.nao();
         let requested = effective_precision(precision);
         let t_st = ferric_core::timing::Stage::start("dfk:dress");
         let mut packed = None;
-        let forced_square =
-            device_may_take_k(nao) || (requested == RiKPrecision::F64 && square_forced());
+        let forced_square = device_wants_square(nao, requested)
+            || (requested == RiKPrecision::F64 && square_forced());
         // The layout the request and the inputs determine: square only when
         // forced, else packed at the request, or packed f64 after an
         // input-driven (out-of-f32-range) fallback.
@@ -1743,7 +1763,7 @@ impl<'a> DfK<'a> {
         } else if requested == RiKPrecision::F32 {
             eprintln!(
                 "[ferric] RI-K: ri_k_precision = \"f32\" but the dressed tensor stays f64 \
-                 (a [gpu] mode that may build K on the device needs the f64 square tensor)"
+                 ([gpu] mode = \"on\" builds K on the device, which needs the f64 square tensor)"
             );
         }
         let (dressed, stored, layout) = match packed {
@@ -1759,9 +1779,12 @@ impl<'a> DfK<'a> {
                          pool); the f64 tensor is rounded to f32 as each K build reads it"
                     );
                 }
-                let budgets = (budget.live, budget.numeric);
-                let d =
-                    ThreeIndexSource::build_dressed_band_at(raw, &v_inv_sqrt, budgets, (p0, p1))?;
+                let d = if p0 == 0 && p1 == naux {
+                    // Full band: identical call to the serial path (byte-identical B).
+                    ThreeIndexSource::build_dressed(raw, &v_inv_sqrt, budget_bytes)?
+                } else {
+                    ThreeIndexSource::build_dressed_band(raw, &v_inv_sqrt, budget_bytes, p0, p1)?
+                };
                 let read_as = if rounded {
                     RiKPrecision::F32
                 } else {
@@ -1845,7 +1868,7 @@ impl<'a> DfK<'a> {
         // rank-local test of the band) builds its band alone, as before.
         let eligible = ctx.reduces()
             && matches!(jk_storage(), JkStorage::Auto | JkStorage::Memory)
-            && !device_may_take_k(nao)
+            && !device_wants_square(nao, requested)
             && !(requested == RiKPrecision::F64 && square_forced());
         if !ctx.all_true(eligible, "aux-major MPI set-up: eligibility") {
             return Ok(Err(metric));
@@ -2031,7 +2054,9 @@ impl<'a> DfK<'a> {
     /// square tensor (a `[gpu]` mode that may build K on the device).
     pub fn packed_band_bytes(band: usize, nao: usize, precision: RiKPrecision) -> usize {
         let precision = effective_precision(precision);
-        if device_may_take_k(nao) || (precision == RiKPrecision::F64 && square_forced()) {
+        if device_wants_square(nao, precision)
+            || (precision == RiKPrecision::F64 && square_forced())
+        {
             return 0;
         }
         let layout = match precision {
@@ -2494,7 +2519,7 @@ fn density_chunk_k(
         .into_shape_with_order((n * c, n))
         .map_err(|e| FerricError::General(format!("B repack reshape: {e}")))?;
     let mut zt = Array2::<f64>::zeros((n * c, n));
-    general_mat_mul(1.0, &bswap_flat, d, 0.0, &mut zt);
+    gemm(1.0, &bswap_flat, d, 0.0, &mut zt);
     let zt_wide = zt
         .into_shape_with_order((n, c * n))
         .map_err(|e| FerricError::General(format!("Z reshape: {e}")))?;
@@ -2508,7 +2533,7 @@ fn density_chunk_k(
         .into_shape_with_order((c * n, n))
         .map_err(|e| FerricError::General(format!("Bt reshape: {e}")))?;
     let mut kc = Array2::<f64>::zeros((n, n));
-    general_mat_mul(1.0, &zt_wide, &bt_flat, 0.0, &mut kc);
+    gemm(1.0, &zt_wide, &bt_flat, 0.0, &mut kc);
     Ok(kc)
 }
 
@@ -2950,8 +2975,9 @@ mod tests {
         let naux = dfbs.nbasis();
         DfK::from_raw(
             &mut raw,
+            dfbs,
             factor,
-            usize::MAX.into(),
+            usize::MAX,
             None,
             (0, naux),
             RiKPrecision::F64,

@@ -456,6 +456,21 @@ fn cli_keys_reach_the_config() {
     let st = &chk.result()["components"]["stability"];
     assert_eq!(st["verdict"], "STABLE", "{st}");
     assert!(st["lowest_eigenvalue"].as_f64().unwrap() > 0.0);
+    // Its eigensolve's limits: enough by default, so nothing was extended; one
+    // iteration is too few, and the log says what the solve went on with.
+    assert!(st["extended"].is_null(), "{st}");
+    let short = run_cli_ok(
+        "keys_stability_limits",
+        &xyz,
+        &toml_for(
+            "casscf",
+            "6-31g",
+            &format!("{base}stability = \"check\"\nstability_max_iter = 1\n"),
+        ),
+    );
+    let st = &short.result()["components"]["stability"];
+    assert_eq!(st["extended"]["max_iter"], 2, "{st}");
+    assert_eq!(st["iterations"], 2, "{st}");
     let routes = chk.result()["components"]["certificate"]["routes"]
         .as_array()
         .cloned()
@@ -554,6 +569,25 @@ fn cli_refusals_are_named() {
             "stability_value",
             toml_for("casscf", "6-31g", &format!("{base}stability = \"on\"\n")),
             "[cas] stability must be \"check\", \"follow\" or \"off\"",
+        ),
+        (
+            "stability_limit_value",
+            toml_for("casscf", "6-31g", &format!("{base}stability_max_iter = 0\n")),
+            "[cas] stability_max_iter must be at least 1",
+        ),
+        (
+            "stability_limit_without_a_check",
+            toml_for(
+                "casscf",
+                "6-31g",
+                &format!("{base}stability = \"off\"\nstability_max_subspace = 60\n"),
+            ),
+            "stability = \"off\" does not run",
+        ),
+        (
+            "stability_limit_misspelled",
+            toml_for("casscf", "6-31g", &format!("{base}stability_iter = 9\n")),
+            "unknown field",
         ),
         (
             "stability_on_casci",

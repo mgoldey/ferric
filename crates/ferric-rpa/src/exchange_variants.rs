@@ -66,7 +66,9 @@
 //! Eigenvalues within
 //! [`ZERO_MODE_TOL`](crate::exchange_variants::ZERO_MODE_TOL) of zero are
 //! zero modes of a symmetry-broken reference and give the `Ω → 0` limit,
-//! with a note in the result. dRPA and SOSEX use the channel with `A − B = Δ` and
+//! with a note in the result; SO2 and SO1 are unavailable when `A − B` and
+//! `A + B` of the channel they use have one together, because its amplitude
+//! has no unique limit. dRPA and SOSEX use the channel with `A − B = Δ` and
 //! `A + B = Δ + 2K`, which is stable whenever the orbital gaps are positive.
 
 use ferric_core::mol::Molecule;
@@ -77,8 +79,8 @@ use ferric_integrals::shell_pairs::Triangle;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_mp2::metric_factor::{signed_split, MetricFactor};
 use ferric_mp2::mo_factors::MoPair;
-use ferric_scf::{ScfResult, Spin};
-use ndarray::{s, Array1, Array2, Zip};
+use ferric_scf::{PreparedAux, ScfResult, Spin};
+use ndarray::{s, Array1, Array2, Axis, Zip};
 
 /// One RPA correlation-energy variant. See the module table for definitions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -186,7 +188,8 @@ const STABILITY_TOL: f64 = 1e-10;
 /// open-shell UHF has the spin rotation in its spin-flip block, and an
 /// orbitally degenerate one (OH ²Π, Ne⁺ ²P) a rotation among the degenerate
 /// orbitals in its spin-conserving block. A converged SCF puts them within
-/// about 1e-5 Eh of zero (OH/cc-pVDZ: +1.2e-5 and −2.0e-5); a real
+/// about 1e-5 Eh of zero (OH/cc-pVDZ: +1.2e-5 and −2.0e-5), and so does the
+/// error of a fitting basis (OH/STO-3G in cc-pvdz-ri: −2.4e-5); a real
 /// instability, like stretched H2's triplet, is orders of magnitude deeper.
 pub const ZERO_MODE_TOL: f64 = 1e-4;
 
@@ -203,10 +206,23 @@ pub struct ChannelStability {
     pub min_eig_a_minus_b: f64,
     /// Smallest eigenvalue of `A + B` (Eh).
     pub min_eig_a_plus_b: f64,
-    /// Eigenvalues of `A − B` and `A + B` within [`ZERO_MODE_TOL`] of zero.
-    pub zero_modes: usize,
+    /// Eigenvalues of `A − B` within [`ZERO_MODE_TOL`] of zero.
+    pub zero_modes_a_minus_b: usize,
+    /// Eigenvalues of `A + B` within [`ZERO_MODE_TOL`] of zero.
+    pub zero_modes_a_plus_b: usize,
+    /// The largest absolute value among those eigenvalues (Eh); 0 without any.
+    pub max_abs_zero_mode: f64,
+    /// Where both matrices have zero modes, the smallest cosine between their
+    /// null spaces: 1 for one shared vector, less for the spin rotation of a
+    /// spin-contaminated UHF.
+    pub zero_mode_overlap: Option<f64>,
+    /// Zero modes that `A − B` and `A + B` have together: pairs of null
+    /// vectors that are not orthogonal. Such a mode adds no energy, but its
+    /// part of the amplitudes `T` depends on how the zero is reached, so SO2
+    /// and SO1, which are not functions of the spectrum, refuse it.
+    pub paired_zero_modes: usize,
     /// The ring equations have a real solution: no eigenvalue of `A − B` or
-    /// `A + B` below `−ZERO_MODE_TOL`, and one of the two positive definite.
+    /// `A + B` below `−ZERO_MODE_TOL`.
     pub stable: bool,
     /// Smallest `Ω²`, the lowest eigenvalue of `P^½ Q P^½` with `P` the
     /// positive definite one of `A ∓ B` and `Q` the other (the spectrum of
@@ -214,6 +230,58 @@ pub struct ChannelStability {
     /// `A + B` is still positive definite; `None` when neither is (no real
     /// `Ω²` problem exists) and on the coupling-constant (RPAx-I) solves.
     pub min_omega_sq: Option<f64>,
+}
+
+impl ChannelStability {
+    /// Zero modes of `A − B` and `A + B` together.
+    #[must_use]
+    pub fn zero_modes(&self) -> usize {
+        self.zero_modes_a_minus_b + self.zero_modes_a_plus_b
+    }
+
+    /// What was set to zero, for the run's output; `None` without zero modes.
+    #[must_use]
+    pub fn zero_mode_note(&self) -> Option<String> {
+        if !self.stable || self.zero_modes() == 0 {
+            return None;
+        }
+        let (m, p) = (self.zero_modes_a_minus_b, self.zero_modes_a_plus_b);
+        let mut note = format!(
+            "{} channel: {m} zero mode(s) of A-B and {p} of A+B (a symmetry-broken reference: spin \
+             rotation of an open-shell UHF, or degenerate open-shell orbitals), largest |lambda| \
+             {:.1e} Eh",
+            self.channel, self.max_abs_zero_mode
+        );
+        if let Some(c) = self.zero_mode_overlap {
+            note.push_str(&format!(", set to zero in both; overlap {c:.4}"));
+            if m != p {
+                note.push_str("; their numbers differ");
+            }
+        }
+        Some(note)
+    }
+}
+
+/// Why `variant`, which contracts the amplitudes of `channel` with something
+/// other than that channel's own `B`, has no unique value: with `ε` added to
+/// `A − B` and `κε` to `A + B`, a paired zero mode has
+/// `T = (1 − √κ)/(1 + √κ)` for `ε → 0`, anything from −1 to 1. `½ tr(B T)` does
+/// not see it, because it is the plasmon energy.
+fn ambiguous_amplitudes(
+    stability: &[ChannelStability],
+    channel: &str,
+    variant: RpaVariant,
+) -> Option<String> {
+    let c = stability.iter().find(|c| c.channel == channel)?;
+    (c.stable && c.paired_zero_modes > 0).then(|| {
+        format!(
+            "{} has no unique value: A-B and A+B of the {channel} channel share {} zero mode(s) \
+             (degenerate open-shell orbitals, or another broken symmetry), whose amplitude depends \
+             on how the zero is reached; RPAx and RPAx-II do not depend on it",
+            variant.as_str(),
+            c.paired_zero_modes
+        )
+    })
 }
 
 /// The energy of one variant, or why it has none.
@@ -345,17 +413,28 @@ fn dot(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
     Zip::from(a).and(b).fold(0.0, |acc, &x, &y| acc + x * y)
 }
 
-/// Refuse `matrices` dense `n × n` matrices that do not fit in `have` bytes.
-fn charge(label: &str, n: usize, matrices: usize, have: usize) -> Result<(), FerricError> {
-    let need = n
-        .saturating_mul(n)
-        .saturating_mul(8)
-        .saturating_mul(matrices);
+/// Elements one dense channel solve ([`solve_ring`], or [`ac_q`], which holds
+/// less) has on the heap at its peak: [`RING_SOLVE_MATRICES`] `n × n` matrices
+/// and the vectors beside them: LAPACK's `6 n` and its `5 n` integers, the
+/// eigenvalues, and the null vectors of [`solve_paired_zeros`].
+fn ring_solve_elems(n: usize) -> usize {
+    n.saturating_mul(n)
+        .saturating_mul(RING_SOLVE_MATRICES)
+        .saturating_add(n.saturating_mul(24))
+        .saturating_add(256)
+}
+
+/// Refuse a dense channel of `n` excitations whose solve, beside `held` elements
+/// of the caller, does not fit in `have` bytes.
+fn charge(label: &str, n: usize, held: usize, have: usize) -> Result<(), FerricError> {
+    let need = ring_solve_elems(n).saturating_add(held).saturating_mul(8);
     if need > have {
         return Err(FerricError::General(format!(
-            "rpa variants: {label} needs {matrices} dense {n}x{n} matrices ({:.2} GB) over the \
-             memory budget ({:.2} GB); this dense reference route suits small molecules only",
+            "rpa variants: {label} needs {:.2} GB ({RING_SOLVE_MATRICES} dense {n}x{n} matrices \
+             and the {:.2} GB already held) over the memory budget ({:.2} GB); this dense \
+             reference route suits small molecules only",
             need as f64 / 1e9,
+            (held as f64) * 8.0 / 1e9,
             have as f64 / 1e9
         )));
     }
@@ -369,40 +448,51 @@ fn charge(label: &str, n: usize, matrices: usize, have: usize) -> Result<(), Fer
 /// `Y = ½(S Z − S⁻¹ Z Ω)`. `T = Y X⁻¹` does not depend on the column
 /// scaling, and this one stays regular at `Ω = 0`, so zero modes of `A + B`
 /// cost nothing. Zero modes of `A − B` are handled by solving with `−B`
-/// (which swaps `A − B` and `A + B`) and returning `−T`. Eigenvalues within
-/// [`ZERO_MODE_TOL`] of zero are set to zero, so a channel with zero modes
-/// carries a Riccati residual of the size of that noise.
+/// (which swaps `A − B` and `A + B`) and returning `−T`; those of both by
+/// [`solve_paired_zeros`]. Eigenvalues within [`ZERO_MODE_TOL`] of zero are
+/// set to zero, so a channel with zero modes carries a Riccati residual of
+/// the size of that noise.
+///
+/// Every matrix is dropped once it is used up: the peak, at the third
+/// eigensolve, is [`ring_solve_elems`]. The caller charges it.
 fn solve_ring(
     label: String,
     delta: &Array1<f64>,
     a_coup: &Array2<f64>,
     b: &Array2<f64>,
-    budget: usize,
 ) -> Result<Result<RingSolution, ChannelStability>, FerricError> {
-    use ndarray_linalg::Inverse;
     let n = delta.len();
-    charge(&label, n, 10, budget)?;
     let a = with_diag(a_coup, delta);
     let (w_m, v_m) = eigh(&(&a - b))?;
     let (w_p, v_p) = eigh(&(&a + b))?;
     let min_of = |w: &[f64]| w.iter().copied().fold(f64::INFINITY, f64::min);
     let zeros = |w: &[f64]| w.iter().filter(|x| x.abs() <= ZERO_MODE_TOL).count();
+    let max_zero = [&w_m, &w_p]
+        .into_iter()
+        .flatten()
+        .map(|x| x.abs())
+        .filter(|&x| x <= ZERO_MODE_TOL)
+        .fold(0.0, f64::max);
     let (min_m, min_p) = (min_of(&w_m), min_of(&w_p));
     let mut stability = ChannelStability {
         channel: label,
         dim: n,
         min_eig_a_minus_b: min_m,
         min_eig_a_plus_b: min_p,
-        zero_modes: zeros(&w_m) + zeros(&w_p),
+        zero_modes_a_minus_b: zeros(&w_m),
+        zero_modes_a_plus_b: zeros(&w_p),
+        max_abs_zero_mode: max_zero,
+        zero_mode_overlap: None,
+        paired_zero_modes: 0,
         stable: false,
         min_omega_sq: None,
     };
-    if min_m.min(min_p) < -ZERO_MODE_TOL || min_m.max(min_p) <= STABILITY_TOL {
+    if min_m.min(min_p) < -ZERO_MODE_TOL {
         // Report how deep the instability is: the lowest Ω² of P^½ Q P^½
         // when one of A ∓ B is still positive definite.
         let lowest = |w_pd: &[f64], v_pd: &Array2<f64>, w_o: &[f64], v_o: &Array2<f64>| {
             let (s_half, _) = sqrt_pair(w_pd, v_pd);
-            min_eig(&s_half.dot(&rebuild(w_o, v_o)).dot(&s_half))
+            min_eig(&sandwich(&s_half, rebuild(w_o, v_o)))
         };
         stability.min_omega_sq = if min_m > STABILITY_TOL {
             Some(lowest(&w_m, &v_m, &w_p, &v_p)?)
@@ -413,15 +503,14 @@ fn solve_ring(
         };
         return Ok(Err(stability));
     }
+    if min_m.max(min_p) <= ZERO_MODE_TOL {
+        return solve_paired_zeros(stability, a, b, (w_m, v_m), (w_p, v_p)).map(Ok);
+    }
     // Factor whichever of A ∓ B is better conditioned; sign = −1 swaps them.
-    // When that one is well clear of zero, the other has its zero modes set
-    // to exactly zero: they are exact for a converged symmetry-broken
-    // reference, and SCF noise of δ in them would otherwise move the energy
-    // by O(√δ) through Ω. When both are near zero along one vector `u` (the
-    // UHF spin rotation, where `A u ≈ B u ≈ 0`), the mode decouples with
-    // `Ω ≈ uᵀAu`, `Y = 0`, and is solved as it stands: its noise enters at
-    // O(δ).
-    let deflate = min_m.max(min_p) > ZERO_MODE_TOL;
+    // It is well clear of zero, and the other has its zero modes set to
+    // exactly zero: they are exact for a converged symmetry-broken reference,
+    // and SCF noise of δ in them would otherwise move the energy by O(√δ)
+    // through Ω.
     let (sign, w_pd, v_pd, w_o, v_o) = if min_m >= min_p {
         (1.0, w_m, v_m, w_p, v_p)
     } else {
@@ -429,43 +518,167 @@ fn solve_ring(
     };
     let w_o: Vec<f64> = w_o
         .iter()
-        .map(|&wk| {
-            if deflate && wk.abs() <= ZERO_MODE_TOL {
-                0.0
-            } else {
-                wk
-            }
-        })
+        .map(|&wk| if wk.abs() <= ZERO_MODE_TOL { 0.0 } else { wk })
         .collect();
     let other = rebuild(&w_o, &v_o);
+    drop(v_o);
     stability.stable = true;
     let (s_half, s_inv_half) = sqrt_pair(&w_pd, &v_pd);
-    let (w, z) = eigh(&s_half.dot(&other).dot(&s_half))?;
+    drop(v_pd);
+    let (w, z) = eigh(&sandwich(&s_half, other))?;
     stability.min_omega_sq = Some(w.iter().copied().fold(f64::INFINITY, f64::min));
     let sum_omega: f64 = w.iter().map(|&wk| wk.max(0.0).sqrt()).sum();
     let plasmon = 0.5 * (sum_omega - a.diag().sum());
     let sz = s_half.dot(&z);
+    drop(s_half);
     let mut siz = s_inv_half.dot(&z);
+    drop((s_inv_half, z));
     for (k, &wk) in w.iter().enumerate() {
         let om = wk.max(0.0).sqrt();
         siz.column_mut(k).mapv_inplace(|x| x * om);
     }
-    let x = (&sz + &siz) * 0.5;
-    let y = (&sz - &siz) * 0.5;
-    let x_inv = x
-        .inv()
-        .map_err(|e| FerricError::Lapack(format!("ring amplitudes: X is singular: {e}")))?;
-    let t_raw = y.dot(&x_inv) * sign;
-    let t = (&t_raw + &t_raw.t()) * 0.5;
-    let bt = b.dot(&t);
-    let r = b + &a.dot(&t) + &t.dot(&a) + &t.dot(&bt);
-    let residual = r.iter().fold(0.0f64, |m, &x| m.max(x.abs()));
+    let (t, residual) = ring_amplitudes((sz, siz), 0.5, sign, &a, b)?;
     Ok(Ok(RingSolution {
         t,
         residual,
         stability,
         plasmon,
     }))
+}
+
+/// `S M S`, with `M` and the first product freed on the way.
+fn sandwich(s: &Array2<f64>, m: Array2<f64>) -> Array2<f64> {
+    let sm = s.dot(&m);
+    drop(m);
+    sm.dot(s)
+}
+
+/// `T = sign · Y X⁻¹`, symmetrized, and its largest Riccati residual
+/// `|B + A T + T A + T B T|`, from `X + Y` and `X − Y`, where
+/// `X = scale · ((X + Y) + (X − Y))`. Holds five matrices beside `a` and `b`.
+fn ring_amplitudes(
+    (plus, minus): (Array2<f64>, Array2<f64>),
+    scale: f64,
+    sign: f64,
+    a: &Array2<f64>,
+    b: &Array2<f64>,
+) -> Result<(Array2<f64>, f64), FerricError> {
+    use ndarray_linalg::InverseInto;
+    let (mut x, mut y) = (plus, minus);
+    Zip::from(&mut x).and(&mut y).for_each(|x, y| {
+        let (p, m) = (*x, *y);
+        *x = (p + m) * scale;
+        *y = (p - m) * scale;
+    });
+    let x_inv = x
+        .inv_into()
+        .map_err(|e| FerricError::Lapack(format!("ring amplitudes: X is singular: {e}")))?;
+    let t_raw = y.dot(&x_inv) * sign;
+    drop((x_inv, y));
+    let t = (&t_raw + &t_raw.t()) * 0.5;
+    drop(t_raw);
+    let mut r = b + &a.dot(&t);
+    r += &t.dot(a);
+    let bt = b.dot(&t);
+    r += &t.dot(&bt);
+    let residual = r.iter().fold(0.0f64, |m, &x| m.max(x.abs()));
+    Ok((t, residual))
+}
+
+/// Two null vectors of `A ∓ B` with a smaller cosine count as orthogonal.
+const PAIRED_COS_MIN: f64 = 1e-6;
+
+/// A channel where both `P = A − B` and `Q = A + B` have zero modes, their
+/// eigenvalues within [`ZERO_MODE_TOL`] of zero set to exactly zero in each.
+/// The energy is `½ (Σ Ω − ½ tr(P + Q))` of the matrices so changed.
+///
+/// It is the `ε → 0` limit of `A + ε`. The null vectors, paired by the
+/// singular value decomposition `V₋ᵀ V₊ = G C Hᵀ`, have `Ω = ε / c` each,
+/// with `X − Y ∝ V₋ g` and `X + Y ∝ V₊ h` of equal weight, which gives the `T`
+/// returned. With unequal shifts of `A ∓ B` the energy is the same and `T` is
+/// not (see [`ChannelStability::paired_zero_modes`]). One shared vector has
+/// `c = 1`, `Y = 0`; the spin rotation of a spin-contaminated UHF has `c < 1`,
+/// and `B` does not vanish on it. A null vector orthogonal to the other space
+/// stands alone: `Y = ±X`.
+/// Derivation: `book/src/18-rpa/07-rpax-plasmon.md#rpax-plasmon-zero-modes`.
+fn solve_paired_zeros(
+    mut stability: ChannelStability,
+    a: Array2<f64>,
+    b: &Array2<f64>,
+    (w_m, v_m): (Vec<f64>, Array2<f64>),
+    (w_p, v_p): (Vec<f64>, Array2<f64>),
+) -> Result<RingSolution, FerricError> {
+    use ndarray_linalg::SVD;
+    let n = a.nrows();
+    let zeroed = |w: &[f64]| -> Vec<f64> {
+        w.iter()
+            .map(|&x| if x.abs() <= ZERO_MODE_TOL { 0.0 } else { x })
+            .collect()
+    };
+    let null = |w: &[f64], v: &Array2<f64>| {
+        let cols: Vec<usize> = (0..n).filter(|&k| w[k] == 0.0).collect();
+        v.select(Axis(1), &cols)
+    };
+    let (w_m, w_p) = (zeroed(&w_m), zeroed(&w_p));
+    let (null_m, null_p) = (null(&w_m, &v_m), null(&w_p, &v_p));
+    let trace = 0.5 * (w_m.iter().sum::<f64>() + w_p.iter().sum::<f64>());
+    let root: Vec<f64> = w_m.iter().map(|x| x.sqrt()).collect();
+    let s = rebuild(&root, &v_m);
+    drop(v_m);
+    let q = rebuild(&w_p, &v_p);
+    drop(v_p);
+
+    let (g, cos, ht) = null_m
+        .t()
+        .dot(&null_p)
+        .svd(true, true)
+        .map_err(|e| FerricError::Lapack(format!("ring zero modes: {e}")))?;
+    let (g, ht) = (g.expect("U was asked for"), ht.expect("Vt was asked for"));
+    let paired = cos.iter().filter(|&&c| c > PAIRED_COS_MIN).count();
+    let nulls = null_m.ncols() + null_p.ncols() - paired;
+    let (null_m, null_p) = (null_m.dot(&g), null_p.dot(&ht.t()));
+
+    // The null space of S Q S has dimension `nulls` and is `eigh`'s first
+    // columns; the rest have Ω > 0 and need no inverse of S.
+    let sq = s.dot(&q);
+    let sqs = sq.dot(&s);
+    drop(sq);
+    let (w, z) = eigh(&sqs)?;
+    drop(sqs);
+    let omega: Vec<f64> = w[nulls..].iter().map(|x| x.max(0.0).sqrt()).collect();
+    let mut plus = Array2::<f64>::zeros((n, n));
+    let mut minus = Array2::<f64>::zeros((n, n));
+    plus.slice_mut(s![.., nulls..])
+        .assign(&s.dot(&z.slice(s![.., nulls..])));
+    drop((s, z));
+    let q_plus = q.dot(&plus.slice(s![.., nulls..]));
+    drop(q);
+    for (k, &om) in omega.iter().enumerate() {
+        if om > 0.0 {
+            minus
+                .column_mut(nulls + k)
+                .assign(&(&q_plus.column(k) / om));
+        }
+    }
+    drop(q_plus);
+    // Pairs first, then the lone null vectors of A − B, then those of A + B.
+    minus.slice_mut(s![.., ..null_m.ncols()]).assign(&null_m);
+    plus.slice_mut(s![.., ..paired])
+        .assign(&null_p.slice(s![.., ..paired]));
+    plus.slice_mut(s![.., null_m.ncols()..nulls])
+        .assign(&null_p.slice(s![.., paired..]));
+
+    let (t, residual) = ring_amplitudes((plus, minus), 1.0, 1.0, &a, b)?;
+    stability.stable = true;
+    stability.min_omega_sq = Some(0.0);
+    stability.paired_zero_modes = paired;
+    stability.zero_mode_overlap = Some(cos.iter().copied().fold(1.0, f64::min));
+    Ok(RingSolution {
+        t,
+        residual,
+        stability,
+        plasmon: 0.5 * (omega.iter().sum::<f64>() - trace),
+    })
 }
 
 /// `V diag(w) Vᵀ` from an eigen-decomposition.
@@ -484,14 +697,15 @@ fn ac_q(
     a_coup: &Array2<f64>,
     b: &Array2<f64>,
     alpha: f64,
-    budget: usize,
 ) -> Result<Result<Array2<f64>, ChannelStability>, FerricError> {
     let n = delta.len();
-    charge(&label, n, 8, budget)?;
     let a = with_diag(&a_coup.mapv(|x| alpha * x), delta);
     let bs = b.mapv(|x| alpha * x);
     let apb = &a + &bs;
-    let (w_m, v_m) = eigh(&(&a - &bs))?;
+    let amb = &a - &bs;
+    drop((a, bs));
+    let (w_m, v_m) = eigh(&amb)?;
+    drop(amb);
     let min_amb = w_m.iter().copied().fold(f64::INFINITY, f64::min);
     let min_apb = min_eig(&apb)?;
     if min_amb <= STABILITY_TOL || min_apb <= STABILITY_TOL {
@@ -500,21 +714,28 @@ fn ac_q(
             dim: n,
             min_eig_a_minus_b: min_amb,
             min_eig_a_plus_b: min_apb,
-            zero_modes: 0,
+            zero_modes_a_minus_b: 0,
+            zero_modes_a_plus_b: 0,
+            max_abs_zero_mode: 0.0,
+            zero_mode_overlap: None,
+            paired_zero_modes: 0,
             stable: false,
             min_omega_sq: None,
         }));
     }
     let (s_half, _) = sqrt_pair(&w_m, &v_m);
-    let m = s_half.dot(&apb).dot(&s_half);
+    drop(v_m);
+    let m = sandwich(&s_half, apb);
     let (w, z) = eigh(&m)?;
-    let mut zs = z.clone();
+    drop(m);
+    let mut zs = z;
     for k in 0..n {
         let r = w[k].sqrt().sqrt();
         zs.column_mut(k).mapv_inplace(|x| x / r);
     }
     let m_inv_half = zs.dot(&zs.t());
-    Ok(Ok(s_half.dot(&m_inv_half).dot(&s_half)))
+    drop(zs);
+    Ok(Ok(sandwich(&s_half, m_inv_half)))
 }
 
 /// Why RPAx-I has no energy when the full-coupling channel `channel` has a
@@ -530,6 +751,11 @@ fn endpoint_instability(stability: &[ChannelStability], channel: &str) -> Option
                 unstable_reason(c)
             )
         })
+}
+
+/// The slot of a channel no requested variant reads.
+fn not_wanted<T>() -> Result<T, String> {
+    Err("not requested".to_string())
 }
 
 fn unstable_reason(s: &ChannelStability) -> String {
@@ -642,90 +868,82 @@ impl RingProblem {
         let d = &self.direct;
         let k = self.k();
 
-        let need_direct = want(RpaVariant::Drpa) || want(RpaVariant::Sosex);
-        let t_d = if need_direct {
-            Some(record(
-                solve_ring(tag(d.name, "direct"), &d.delta, k, k, budget)?,
-                &mut stability,
-            ))
+        // Every solve is charged beside the channel blocks and the amplitudes
+        // still wanted. Each variant's energy is taken as soon as its amplitudes
+        // exist, so only SO1 (which subtracts the triplet's from the singlet's)
+        // keeps one set through another solve.
+        let x = &self.exchange_only;
+        let blocks = held_elems(d.delta.len(), x.delta.len());
+        let solve = |c: &RingChannel, kind: &str, (a, b): (&Array2<f64>, &Array2<f64>), kept| {
+            let label = tag(c.name, kind);
+            charge(&label, c.delta.len(), blocks + kept, budget)?;
+            solve_ring(label, &c.delta, a, b)
+        };
+        let half_dot = |m: &Array2<f64>, t: &Array2<f64>| 0.5 * dot(m, t);
+
+        let direct = if want(RpaVariant::Drpa) || want(RpaVariant::Sosex) {
+            let t = record(solve(d, "direct", (k, k), 0)?, &mut stability);
+            t.map(|t| (half_dot(k, &t), half_dot(&d.b_x, &t)))
         } else {
-            None
+            not_wanted()
         };
         // RPAx-I reads the full-coupling exchange channel for its zero modes and
         // for an instability at the end of its integration path.
+        let so1_ok = !self.unrestricted;
+        let need_so1 = want(RpaVariant::So1) && so1_ok;
         let need_x1 = want(RpaVariant::RpaxII)
             || want(RpaVariant::So1)
             || want(RpaVariant::So2)
             || want(RpaVariant::RpaxI);
-        let t_x1 = if need_x1 {
-            Some(record(
-                solve_ring(tag(d.name, "exchange"), &d.delta, &d.a_x, &d.b_x, budget)?,
-                &mut stability,
-            ))
+        // (SO2, the RPAx-II trace, the amplitudes if SO1 wants them)
+        let singlet = if need_x1 {
+            let t = record(solve(d, "exchange", (&d.a_x, &d.b_x), 0)?, &mut stability);
+            t.map(|t| (half_dot(k, &t), dot(&d.b_x, &t), need_so1.then_some(t)))
         } else {
-            None
+            not_wanted()
         };
-        let x = &self.exchange_only;
-        let so1_ok = !self.unrestricted;
-        let need_x3 = want(RpaVariant::RpaxII) || (want(RpaVariant::So1) && so1_ok);
-        let t_x3 = if need_x3 {
-            Some(record(
-                solve_ring(tag(x.name, "exchange"), &x.delta, &x.a_x, &x.b_x, budget)?,
+        // (the RPAx-II trace, SO1's energy)
+        let triplet = if want(RpaVariant::RpaxII) || need_so1 {
+            let t1 = singlet.as_ref().ok().and_then(|s| s.2.as_ref());
+            let kept = t1.map_or(0, Array2::len);
+            let t = record(
+                solve(x, "exchange", (&x.a_x, &x.b_x), kept)?,
                 &mut stability,
-            ))
+            );
+            t.map(|t| {
+                let so1 = t1.map(|t1| {
+                    let sum = Zip::from(&d.b_x)
+                        .and(t1)
+                        .and(&t)
+                        .fold(0.0, |acc, &b, &t1, &t3| acc + b * (t1 - t3));
+                    0.5 * sum
+                });
+                (dot(&x.b_x, &t), so1)
+            })
         } else {
-            None
+            not_wanted()
         };
-        let t_2 = if want(RpaVariant::Rpax2) {
-            Some(record(
-                solve_ring(tag(d.name, "rpax2"), &d.delta, &d.b_x, &d.b_x, budget)?,
-                &mut stability,
-            ))
+        let singlet = singlet.map(|(so2, trace, _)| (so2, trace));
+        let rpax2 = if want(RpaVariant::Rpax2) {
+            let t = record(solve(d, "rpax2", (&d.b_x, &d.b_x), 0)?, &mut stability);
+            t.map(|t| half_dot(k, &t))
         } else {
-            None
+            not_wanted()
         };
 
+        let sums = RingSums {
+            direct,
+            singlet,
+            triplet,
+            rpax2,
+        };
+        let held = (blocks, budget);
         let mut out = Vec::new();
         for v in RpaVariant::ALL {
             if !want(v) {
                 continue;
             }
-            let res: Result<f64, String> =
-                match v {
-                    RpaVariant::Drpa => t_d.clone().unwrap().map(|t| 0.5 * dot(k, &t)),
-                    RpaVariant::Sosex => t_d.clone().unwrap().map(|t| 0.5 * dot(&d.b_x, &t)),
-                    RpaVariant::So2 => t_x1.clone().unwrap().map(|t| 0.5 * dot(k, &t)),
-                    RpaVariant::Rpax2 => t_2.clone().unwrap().map(|t| 0.5 * dot(k, &t)),
-                    RpaVariant::RpaxII => match (t_x1.clone().unwrap(), t_x3.clone().unwrap()) {
-                        (Ok(t1), Ok(t3)) => Ok(d.rpax_ii_weight * dot(&d.b_x, &t1)
-                            + x.rpax_ii_weight * dot(&x.b_x, &t3)),
-                        (Err(e), _) | (_, Err(e)) => Err(e),
-                    },
-                    RpaVariant::So1 => {
-                        if !so1_ok {
-                            Err(
-                                "SO1 is defined for a closed-shell (restricted) reference only"
-                                    .to_string(),
-                            )
-                        } else {
-                            match (t_x1.clone().unwrap(), t_x3.clone().unwrap()) {
-                                (Ok(t1), Ok(t3)) => Ok(0.5 * dot(&d.b_x, &(&t1 - &t3))),
-                                (Err(e), _) | (_, Err(e)) => Err(e),
-                            }
-                        }
-                    }
-                    // The path α ∈ [0, 1] ends at the full-coupling exchange
-                    // channel. A negative eigenvalue there means A ∓ B went
-                    // indefinite somewhere on the path, whether or not a
-                    // quadrature node lands past that point. A null vector
-                    // reached from the stable side still has an integral.
-                    RpaVariant::RpaxI => {
-                        match endpoint_instability(&stability, &tag(d.name, "exchange")) {
-                            Some(why) => Err(why),
-                            None => self.rpax_i(coupling_points, budget, &mut stability)?,
-                        }
-                    }
-                };
+            let res = self.variant_energy(v, &sums, coupling_points, held, &mut stability)?;
             out.push((
                 v,
                 match res {
@@ -735,17 +953,14 @@ impl RingProblem {
             ));
         }
         let mut notes = Vec::new();
-        for c in stability.iter().filter(|c| c.stable && c.zero_modes > 0) {
-            notes.push(format!(
-                "{} channel has {} zero mode(s) (a symmetry-broken reference: spin rotation \
-                 of an open-shell UHF, or degenerate open-shell orbitals); its amplitudes \
-                 are the Ω → 0 limit",
-                c.channel, c.zero_modes
-            ));
-        }
+        notes.extend(
+            stability
+                .iter()
+                .filter_map(ChannelStability::zero_mode_note),
+        );
         let x1_zero = stability
             .iter()
-            .any(|c| c.channel == tag(d.name, "exchange") && c.zero_modes > 0);
+            .any(|c| c.channel == tag(d.name, "exchange") && c.zero_modes() > 0);
         if want(RpaVariant::RpaxI) && x1_zero {
             notes.push(format!(
                 "RPAx-I: the coupling-constant integrand is singular at α = 1 (zero mode); \
@@ -767,11 +982,71 @@ impl RingProblem {
         })
     }
 
+    /// The energy of the variant `v` from the traces `sums`, or why it has none.
+    /// RPAx-I integrates here, its solves charged beside `held`, the elements of
+    /// the channel blocks and the budget.
+    fn variant_energy(
+        &self,
+        v: RpaVariant,
+        sums: &RingSums,
+        coupling_points: usize,
+        held: (usize, usize),
+        stability: &mut Vec<ChannelStability>,
+    ) -> Result<Result<f64, String>, FerricError> {
+        let RingSums {
+            direct,
+            singlet,
+            triplet,
+            rpax2,
+        } = sums;
+        let (d, x) = (&self.direct, &self.exchange_only);
+        Ok(match v {
+            RpaVariant::Drpa => direct.clone().map(|e| e.0),
+            RpaVariant::Sosex => direct.clone().map(|e| e.1),
+            RpaVariant::So2 => {
+                match ambiguous_amplitudes(stability, &format!("{}-exchange", d.name), v) {
+                    Some(why) => Err(why),
+                    None => singlet.clone().map(|e| e.0),
+                }
+            }
+            RpaVariant::Rpax2 => rpax2.clone(),
+            RpaVariant::RpaxII => match (singlet, triplet) {
+                (Ok((_, t1)), Ok((t3, _))) => Ok(d.rpax_ii_weight * t1 + x.rpax_ii_weight * t3),
+                (Err(e), _) | (_, Err(e)) => Err(e.clone()),
+            },
+            RpaVariant::So1 if self.unrestricted => {
+                Err("SO1 is defined for a closed-shell (restricted) reference only".to_string())
+            }
+            // ½ tr(¹B ¹T) is the singlet's plasmon energy; ½ tr(¹B ³T) is
+            // no channel's.
+            RpaVariant::So1 => match (singlet, triplet) {
+                (Ok(_), Ok((_, so1))) => {
+                    match ambiguous_amplitudes(stability, &format!("{}-exchange", x.name), v) {
+                        Some(why) => Err(why),
+                        None => Ok(so1.expect("the singlet amplitudes were kept for SO1")),
+                    }
+                }
+                (Err(e), _) | (_, Err(e)) => Err(e.clone()),
+            },
+            // The path α ∈ [0, 1] ends at the full-coupling exchange
+            // channel. A negative eigenvalue there means A ∓ B went
+            // indefinite somewhere on the path, whether or not a
+            // quadrature node lands past that point. A null vector
+            // reached from the stable side still has an integral.
+            RpaVariant::RpaxI => {
+                match endpoint_instability(stability, &format!("{}-exchange", d.name)) {
+                    Some(why) => Err(why),
+                    None => self.rpax_i(coupling_points, held, stability)?,
+                }
+            }
+        })
+    }
+
     /// RPAx-I: `½ Σ_k w_k [tr(Q_{α_k} K) − tr K]` on Gauss-Legendre nodes.
     fn rpax_i(
         &self,
         points: usize,
-        budget: usize,
+        (blocks, budget): (usize, usize),
         stability: &mut Vec<ChannelStability>,
     ) -> Result<Result<f64, String>, FerricError> {
         if points == 0 {
@@ -786,7 +1061,8 @@ impl RingProblem {
         let mut e = 0.0;
         for (&alpha, &w) in nodes.iter().zip(&weights) {
             let label = format!("{}-exchange(alpha={alpha:.4})", d.name);
-            match ac_q(label, &d.delta, &d.a_x, &d.b_x, alpha, budget)? {
+            charge(&label, d.delta.len(), blocks, budget)?;
+            match ac_q(label, &d.delta, &d.a_x, &d.b_x, alpha)? {
                 Ok(q) => e += w * 0.5 * (dot(&q, k) - tr_k),
                 Err(st) => {
                     let why = unstable_reason(&st);
@@ -797,6 +1073,18 @@ impl RingProblem {
         }
         Ok(Ok(e))
     }
+}
+
+/// The traces of the ring solves of [`RingProblem::energies_within`], each `Err`
+/// with the reason where its channel is unstable or not wanted.
+struct RingSums {
+    /// dRPA, SOSEX.
+    direct: Result<(f64, f64), String>,
+    /// SO2, the singlet's RPAx-II trace.
+    singlet: Result<(f64, f64), String>,
+    /// The triplet's RPAx-II trace, SO1 when it is wanted.
+    triplet: Result<(f64, Option<f64>), String>,
+    rpax2: Result<f64, String>,
 }
 
 /// One channel of the RPAx plasmon energy ([`RingProblem::rpax`]).
@@ -888,8 +1176,11 @@ fn held_elems(n: usize, m: usize) -> usize {
         .saturating_add(m)
 }
 
-/// Dense `n × n` matrices one [`solve_ring`] holds at its peak (its `charge`).
-const RING_SOLVE_MATRICES: usize = 10;
+/// Dense `n × n` matrices one [`solve_ring`] holds at its peak: `A`, the two
+/// square roots and the matrix to diagonalize, with the solver's copy, its
+/// workspace of two and the eigenvectors. Measured in
+/// `tests/rpax_peak_matches_the_heap.rs`.
+const RING_SOLVE_MATRICES: usize = 8;
 
 /// Peak bytes of a closed-shell [`run_rpax`] with `no` active occupied, `nv`
 /// virtual orbitals and `naux` fitting functions under `op`: the larger of
@@ -899,12 +1190,80 @@ const RING_SOLVE_MATRICES: usize = 10;
 /// the factor terms are `naux · (ov + o² + v²)` (the `(P|ab)` band, `naux ·
 /// v²`, is the largest), small next to the dense `(ov)²` blocks.
 pub fn rpax_peak_bytes(no: usize, nv: usize, naux: usize, op: Operator) -> usize {
-    let n = no.saturating_mul(nv);
-    let build = construction_peak_bytes(&[(no, nv)], naux, op);
-    let solve = held_elems(n, n)
-        .saturating_add(n.saturating_mul(n).saturating_mul(RING_SOLVE_MATRICES))
+    rpax_peak_bytes_dims(&[(no, nv)], naux, op)
+}
+
+/// [`rpax_peak_bytes`] for per-spin active `(occupied, virtual)` counts
+/// `dims`: one entry (restricted) or two, alpha then beta (unrestricted, whose
+/// spin-conserving and spin-flip channels have `n` and `m` excitations,
+/// `excitation_counts`; the channel solve holds its dense matrices for the
+/// larger of them).
+pub fn rpax_peak_bytes_dims(dims: &[(usize, usize)], naux: usize, op: Operator) -> usize {
+    let (n, m) = excitation_counts(dims);
+    let build = construction_peak_bytes(dims, naux, op);
+    let widest = n.max(m);
+    let solve = held_elems(n, m)
+        .saturating_add(ring_solve_elems(widest))
         .saturating_mul(8);
     build.max(solve)
+}
+
+/// [`rpax_peak_bytes_dims`] of the open-shell [`rpax_on_uhf`] run from the
+/// molecule and the sizes alone, for a driver to call BEFORE the reference
+/// SCF: the occupied counts are the electron counts of `mol` and its
+/// multiplicity less `frozen_core`, the virtuals fill `nmo`, the orbitals the
+/// SCF will keep ([`ferric_scf::lindep::retained_orbitals`]).
+///
+/// # Errors
+///
+/// An inconsistent electron count, a frozen core that leaves nothing to
+/// correlate, or a peak over `budget_bytes`.
+pub fn rpax_preflight_uhf(
+    mol: &Molecule,
+    nmo: usize,
+    naux: usize,
+    frozen_core: usize,
+    op: Operator,
+    budget_bytes: usize,
+) -> Result<(), FerricError> {
+    let spaces = ferric_core::orbitals::OrbitalSpaces::unrestricted(mol, [nmo; 2], frozen_core)?;
+    let dims = spaces.alpha_beta()?.map(|s| (s.nocc, s.nvir));
+    ferric_core::memory::check_alloc(
+        &format!("rpax (active occupied, virtual per spin {dims:?}, naux {naux})"),
+        rpax_peak_bytes_dims(&dims, naux, op),
+        budget_bytes,
+    )
+}
+
+/// The open-shell RPAx of the CLI and Python drivers, the sibling of the
+/// closed-shell `run_rpax` call on an RHF reference: RI [`run_rpax`] under
+/// `op` on the system `aux` was prepared on, `scf` checked against it
+/// ([`PreparedAux::check_reference`]).
+///
+/// The reference must be a converged UHF result
+/// ([`ferric_scf::semicanonical::require_converged_uhf`]). The ring problem
+/// builder also takes ROHF (semicanonicalized) orbitals and Kohn-Sham
+/// results; their exchange kernel does not make the `f_ia` terms vanish, so
+/// this entry refuses them.
+pub fn rpax_on_uhf(
+    aux: &PreparedAux<'_>,
+    op: Operator,
+    scf: &ScfResult,
+    frozen_core: usize,
+    memory_budget_bytes: Option<usize>,
+) -> Result<RpaxResult, FerricError> {
+    let sys = aux.system();
+    aux.check_reference(scf)?;
+    ferric_scf::semicanonical::require_converged_uhf(scf, "rpax (open shell)")?;
+    run_rpax(
+        sys.mol(),
+        sys.basis(),
+        RingIntegrals::Ri(aux.basis()),
+        op,
+        scf,
+        frozen_core,
+        memory_budget_bytes,
+    )
 }
 
 impl RingProblem {
@@ -957,15 +1316,14 @@ impl RingProblem {
         );
         plan.reserve(
             "one channel's dense eigensolve",
-            n.saturating_mul(n).saturating_mul(RING_SOLVE_MATRICES),
+            ring_solve_elems(n),
             Lifetime::Transient,
         );
         let _charge = plan.commit()?;
-        let budget = plan.budget_bytes();
         let mut channels = Vec::with_capacity(2);
         for c in [&self.direct, &self.exchange_only] {
             let label = format!("{}-exchange", c.name);
-            let (plasmon, stability) = match solve_ring(label, &c.delta, &c.a_x, &c.b_x, budget)? {
+            let (plasmon, stability) = match solve_ring(label, &c.delta, &c.a_x, &c.b_x)? {
                 Ok(sol) => (Some(sol.plasmon), sol.stability),
                 Err(st) => (None, st),
             };
@@ -1310,7 +1668,7 @@ pub enum RingIntegrals<'a> {
     /// [`ferric_mp2::mo_factors::dressed_mo_blocks`]).
     Ri(&'a PreparedBasis),
     /// Exact four-centre integrals: the dense AO tensor
-    /// ([`ferric_mp2::canonical::dense_ao_eri`]) factorized exactly by a
+    /// ([`ferric_integrals::dense_eri::dense_ao_eri`]) factorized exactly by a
     /// symmetric eigendecomposition over AO pairs. `nbas⁴` memory and
     /// `O(nbas⁶)` time: small molecules only. Needs an operator whose kernel
     /// is positive semidefinite (Coulomb, erf, erfc); an indefinite one is
@@ -1377,7 +1735,7 @@ fn exact_ao_factors(obs: &PreparedBasis, op: Operator) -> Result<Array2<f64>, Fe
     )?;
     let pair_idx: Vec<(usize, usize)> = Triangle::Lower.pairs(nbas).collect();
     let g = {
-        let ao = ferric_mp2::canonical::dense_ao_eri(obs, op)?;
+        let ao = ferric_integrals::dense_eri::dense_ao_eri(obs, op)?;
         let at = |(m, n): (usize, usize), (l, t): (usize, usize)| {
             ao[((m * nbas + n) * nbas + l) * nbas + t]
         };
@@ -1545,6 +1903,9 @@ pub fn build_ring_problem(
     memory_budget_bytes: Option<usize>,
 ) -> Result<RingProblem, FerricError> {
     let budget = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
+    // The retained MOs only: the virtual block is re-diagonalized below, where
+    // a padded column would come back as a virtual at 0 Ha.
+    let scf = &*scf.retained()?;
     // Refuse the dense blocks before any integral is formed.
     {
         let nmo = scf.mos_a().ncols();
@@ -1567,6 +1928,7 @@ pub fn build_ring_problem(
             "rpa variants: a restricted reference must be closed shell".into(),
         ));
     }
+    ferric_scf::occupations::require_gap(mol, scf, "rpa variants")?;
     let one = |op: Operator| ring_problem_for(mol, obs, ints, op, scf, frozen_core, budget);
     match signed_split(op) {
         // terf = Coulomb − terfc, each fitted in its own positive definite
@@ -1755,9 +2117,7 @@ mod tests {
         let d = &p.direct;
         let k = d.k.as_ref().unwrap();
         for (a, b) in [(k, k), (&d.a_x, &d.b_x)] {
-            let sol = solve_ring("t".into(), &d.delta, a, b, usize::MAX)
-                .unwrap()
-                .unwrap();
+            let sol = solve_ring("t".into(), &d.delta, a, b).unwrap().unwrap();
             assert!(sol.residual < 1e-11, "residual {}", sol.residual);
             // ½ tr(B T) = ½ (Σ Ω − tr A)
             let full_a = with_diag(a, &d.delta);
@@ -1884,10 +2244,7 @@ mod tests {
             eri(i, a, j, b) - eri(i, b, j, a)
         });
         let t = |a: &Array2<f64>, b: &Array2<f64>| {
-            solve_ring("bf".into(), &delta, a, b, usize::MAX)
-                .unwrap()
-                .unwrap()
-                .t
+            solve_ring("bf".into(), &delta, a, b).unwrap().unwrap().t
         };
         let (t_d, t_x, t_2) = (t(&k, &k), t(&a_x, &b_x), t(&b_x, &b_x));
         let want = [
@@ -1903,15 +2260,34 @@ mod tests {
             let got = r.energy(v).unwrap();
             assert!((got - e).abs() < 1e-11, "{v:?}: {got} vs brute force {e}");
         }
+        // The plasmon form of `rpax()` (the open-shell RPAx the CLI and
+        // Python expose) is RPAx-II of the dense spin-orbital problem: its
+        // spin-conserving and spin-flip channels are the diagonal blocks of
+        // the brute-force matrix, so the two agree to the eigensolver's noise.
+        let rx = u.rpax(None).unwrap();
+        let want_rpax = 0.25 * dot(&b_x, &t_x);
+        let got_rpax = rx.e_corr.unwrap();
+        assert!(
+            (got_rpax - want_rpax).abs() < 1e-10,
+            "rpax(): {got_rpax} vs brute force {want_rpax}"
+        );
+        // The unrestricted admission formula is what `rpax` charges.
+        let (nd, nx) = (u.direct.delta.len(), u.exchange_only.delta.len());
+        let widest = nd.max(nx);
+        let need = (held_elems(nd, nx) + ring_solve_elems(widest)) * 8;
+        assert_eq!(
+            rpax_peak_bytes_dims(&[(oa, va), (ob, vb)], 0, Operator::coulomb()),
+            need
+        );
+        assert!(u.rpax(Some(need)).is_ok());
+        assert!(u.rpax(Some(need - 1)).is_err());
         // RPAx-I by the same coupling-constant rule on the full space.
         let (nodes, weights) = gl_unit(8);
         let e_ac: f64 = nodes
             .iter()
             .zip(&weights)
             .map(|(&al, &w)| {
-                let q = ac_q("bf".into(), &delta, &a_x, &b_x, al, usize::MAX)
-                    .unwrap()
-                    .unwrap();
+                let q = ac_q("bf".into(), &delta, &a_x, &b_x, al).unwrap().unwrap();
                 w * 0.5 * (dot(&q, &k) - k.diag().sum())
             })
             .sum();
@@ -1936,13 +2312,13 @@ mod tests {
                 let shift = 0.5 * (w[0] - floor);
                 let a_x = &d.a_x - &uu.mapv(|x| shift * x);
                 let b_x = &d.b_x - &uu.mapv(|x| sign * shift * x);
-                let sol = solve_ring("z".into(), &d.delta, &a_x, &b_x, usize::MAX)
+                let sol = solve_ring("z".into(), &d.delta, &a_x, &b_x)
                     .unwrap()
                     .unwrap();
                 (0.5 * dot(&b_x, &sol.t), sol)
             };
             let (e0, s0) = at(0.0);
-            assert!(s0.stability.zero_modes >= 1 && s0.stability.stable);
+            assert!(s0.stability.zero_modes() >= 1 && s0.stability.stable);
             assert!(s0.residual < 1e-9, "sign {sign}: residual {}", s0.residual);
             // SCF-size noise on the zero mode, either side of zero, is deflated:
             // the energy moves by O(noise), not O(√noise).
@@ -1957,6 +2333,216 @@ mod tests {
             // Just past the tolerance it is an ordinary stable mode, √-close.
             let (e_far, _) = at(2.0 * ZERO_MODE_TOL);
             assert!((e_far - e0).abs() < 0.05, "sign {sign}: {e_far} vs {e0}");
+        }
+    }
+
+    /// `restricted_toy`'s singlet with null vectors `u` in `A − B` and `w` in
+    /// `A + B` put in by projection: returns `(A − Δ, B)` plus `eps` in both
+    /// matrices and `lm u uᵀ`, `lp w wᵀ` as the noise of the zero modes.
+    /// `minus`, `plus` are the null vectors, orthonormal columns.
+    fn with_null_vectors(
+        delta: &Array1<f64>,
+        d: &RingChannel,
+        (minus, plus): (&Array2<f64>, &Array2<f64>),
+        (lm, lp): (f64, f64),
+        eps: f64,
+    ) -> (Array2<f64>, Array2<f64>) {
+        let n = delta.len();
+        let a = with_diag(&d.a_x, delta);
+        let put = |m: Array2<f64>, null: &Array2<f64>, noise: f64| {
+            let vv = null.dot(&null.t());
+            let keep = Array2::<f64>::eye(n) - &vv;
+            keep.dot(&m).dot(&keep) + vv * noise + Array2::<f64>::eye(n) * eps
+        };
+        let p = put(&a - &d.b_x, minus, lm);
+        let q = put(&a + &d.b_x, plus, lp);
+        let mut a_x = (&p + &q) * 0.5;
+        for (k, &x) in delta.iter().enumerate() {
+            a_x[(k, k)] -= x;
+        }
+        (a_x, (&q - &p) * 0.5)
+    }
+
+    /// `f` extrapolated to `eps = 0` through eight shifts above
+    /// [`ZERO_MODE_TOL`], where nothing is set to zero: a polynomial in
+    /// `eps`, or in `√eps` when a null vector stands alone. `step` is the
+    /// first shift (its root for `root`).
+    fn to_zero_shift(f: impl Fn(f64) -> Array2<f64>, root: bool, step: f64) -> Array2<f64> {
+        let x: Vec<f64> = (1..=8).map(|k| step * f64::from(k)).collect();
+        let eps: Vec<f64> = x.iter().map(|x| if root { x * x } else { *x }).collect();
+        let mut sum: Option<Array2<f64>> = None;
+        for (j, &e) in eps.iter().enumerate() {
+            let c: f64 = (0..8)
+                .filter(|&m| m != j)
+                .map(|m| x[m] / (x[m] - x[j]))
+                .product();
+            let term = f(e) * c;
+            sum = Some(match sum {
+                Some(s) => s + term,
+                None => term,
+            });
+        }
+        sum.unwrap()
+    }
+
+    /// Zero modes in `A − B` AND `A + B`: energy and amplitudes are the
+    /// `ε → 0` limit of `A + ε`, for one shared null vector, for two different
+    /// ones (the spin rotation of a contaminated UHF), and for null spaces of
+    /// different size. The limit is taken from shifts that zero nothing.
+    #[test]
+    fn zero_modes_of_both_matrices_give_the_shifted_limit() {
+        let p = restricted_toy();
+        let d = &p.direct;
+        let n = d.delta.len();
+        let unit = |k: usize| Array1::from_shape_fn(n, |i| f64::from(u8::from(i == k)));
+        // e0-e2 turned into general directions by one orthogonal matrix.
+        let turn = eigh(&with_diag(&d.a_x, &d.delta)).unwrap().1;
+        let cols = |v: &[Array1<f64>]| {
+            let mut m = Array2::zeros((n, v.len()));
+            for (k, c) in v.iter().enumerate() {
+                m.column_mut(k).assign(&turn.dot(c));
+            }
+            m
+        };
+        let at = |c: f64| unit(0) * c + unit(1) * (1.0 - c * c).sqrt();
+        let cases = [
+            ("shared", cols(&[unit(0)]), cols(&[unit(0)]), 1.0),
+            ("spin rotation", cols(&[unit(0)]), cols(&[at(0.985)]), 0.985),
+            ("contaminated", cols(&[unit(0)]), cols(&[at(0.3)]), 0.3),
+            (
+                "two and one",
+                cols(&[unit(0), unit(2)]),
+                cols(&[at(0.6)]),
+                0.6,
+            ),
+            ("orthogonal", cols(&[unit(0)]), cols(&[unit(1)]), 0.0),
+        ];
+        for (name, minus, plus, cos) in &cases {
+            let null = (minus, plus);
+            let solve = |noise, eps| {
+                let (a_x, b) = with_null_vectors(&d.delta, d, null, noise, eps);
+                let sol = solve_ring("z".into(), &d.delta, &a_x, &b);
+                (b, sol.unwrap())
+            };
+            let (b, sol) = solve((0.0, 0.0), 0.0);
+            let sol = sol.unwrap_or_else(|s| panic!("{name}: refused {s:?}"));
+            let s = &sol.stability;
+            assert_eq!(
+                (s.zero_modes_a_minus_b, s.zero_modes_a_plus_b),
+                (minus.ncols(), plus.ncols()),
+                "{name}"
+            );
+            assert!((s.zero_mode_overlap.unwrap() - cos).abs() < 1e-9, "{name}");
+            let note = s.zero_mode_note().unwrap();
+            assert_eq!(
+                note.contains("numbers differ"),
+                minus.ncols() != plus.ncols(),
+                "{note}"
+            );
+            assert!(sol.residual < 1e-10, "{name}: residual {}", sol.residual);
+            assert!((0.5 * dot(&b, &sol.t) - sol.plasmon).abs() < 1e-10);
+            let alone = minus.ncols() != plus.ncols() || *cos == 0.0;
+            // The mode is at eps / cos, so the series in eps needs shifts
+            // that shrink with the cosine; the smallest is still 3.6e-4.
+            let step = if alone { 2e-2 } else { 4e-3 * cos * cos };
+            let limit = |f: &dyn Fn(RingSolution) -> Array2<f64>| {
+                to_zero_shift(|e| f(solve((0.0, 0.0), e).1.unwrap()), alone, step)
+            };
+            let tol = if alone { 1e-5 } else { 1e-9 };
+            let e = limit(&|s| Array2::from_elem((1, 1), s.plasmon))[(0, 0)];
+            assert!(
+                (e - sol.plasmon).abs() < tol,
+                "{name}: plasmon {} vs limit {e}",
+                sol.plasmon
+            );
+            let t = limit(&|s| s.t);
+            let off = (&t - &sol.t).iter().fold(0.0f64, |m, x| m.max(x.abs()));
+            assert!(off < tol, "{name}: amplitudes off by {off:.2e}");
+
+            // Noise inside the tolerance, either sign, changes nothing.
+            for noise in [(3e-5, 3e-5), (-3e-5, -3e-5), (3e-5, -3e-5), (-9e-5, 0.0)] {
+                let (_, sn) = solve(noise, 0.0);
+                let sn = sn.unwrap_or_else(|s| panic!("{name} {noise:?}: refused {s:?}"));
+                assert!(
+                    (sn.plasmon - sol.plasmon).abs() < 1e-11,
+                    "{name} {noise:?}: {} vs {}",
+                    sn.plasmon,
+                    sol.plasmon
+                );
+                let largest = noise.0.abs().max(noise.1.abs());
+                assert!((sn.stability.max_abs_zero_mode - largest).abs() < 1e-12);
+            }
+            // A real, if small, instability in one matrix is refused.
+            for noise in [(-1.1e-4, 0.0), (0.0, -1.1e-4), (-1.1e-4, 1.1e-4)] {
+                let (_, sn) = solve(noise, 0.0);
+                let s = sn.err().unwrap_or_else(|| panic!("{name} {noise:?}: ran"));
+                assert!(!s.stable && unstable_reason(&s).contains("unstable"));
+            }
+        }
+    }
+
+    /// A shared zero mode with `ε` in `A − B` and `κε` in `A + B`: the energy
+    /// `½ tr(B T)` has one limit for every `κ`, `½ tr(K T)` has not. So SO2
+    /// refuses the zero mode in the channel it uses, SO1 in the triplet, and
+    /// RPAx-II runs with either.
+    #[test]
+    fn a_shared_zero_mode_refuses_only_the_variants_it_makes_ambiguous() {
+        let p = restricted_toy();
+        let k = p.k();
+        let d = &p.direct;
+        let n = d.delta.len();
+        let v = eigh(&with_diag(&d.a_x, &d.delta)).unwrap().1;
+        let null = v.slice(s![.., ..1]).to_owned();
+        let vv = null.dot(&null.t());
+        let at = |kappa: f64| {
+            let f = |eps: f64| {
+                let (a_x, b) =
+                    with_null_vectors(&d.delta, d, (&null, &null), (eps, kappa * eps), 0.0);
+                let t = solve_ring("s".into(), &d.delta, &a_x, &b)
+                    .unwrap()
+                    .unwrap()
+                    .t;
+                Array2::from_shape_vec((1, 2), vec![0.5 * dot(&b, &t), 0.5 * dot(k, &t)]).unwrap()
+            };
+            to_zero_shift(f, false, 4e-3)
+        };
+        let equal = at(1.0);
+        let k_vv = dot(k, &vv);
+        assert!(k_vv > 1e-3, "the toy must couple the mode: {k_vv}");
+        for kappa in [0.25f64, 4.0] {
+            let e = at(kappa);
+            assert!((e[(0, 0)] - equal[(0, 0)]).abs() < 1e-9, "kappa {kappa}");
+            let r = kappa.sqrt();
+            let want = 0.5 * k_vv * (1.0 - r) / (1.0 + r);
+            let got = e[(0, 1)] - equal[(0, 1)];
+            assert!((got - want).abs() < 1e-9, "kappa {kappa}: {got} vs {want}");
+        }
+
+        let (a_x, b) = with_null_vectors(&d.delta, d, (&null, &null), (0.0, 0.0), 0.0);
+        let mut in_singlet = restricted_toy();
+        in_singlet.direct.a_x = a_x;
+        in_singlet.direct.b_x = b;
+        let x = &p.exchange_only;
+        let (a_x, b) = with_null_vectors(&x.delta, x, (&null, &null), (0.0, 0.0), 0.0);
+        let mut in_triplet = restricted_toy();
+        in_triplet.exchange_only.a_x = a_x;
+        in_triplet.exchange_only.b_x = b;
+        assert_eq!(n, x.delta.len());
+        for (p, refused, runs) in [
+            (in_singlet, RpaVariant::So2, RpaVariant::So1),
+            (in_triplet, RpaVariant::So1, RpaVariant::So2),
+        ] {
+            let r = p.energies(&RpaVariant::ALL, 8).unwrap();
+            let why = r.variants.iter().find(|x| x.0 == refused).unwrap();
+            match &why.1 {
+                VariantOutcome::Unavailable(w) => {
+                    assert!(w.contains("no unique value"), "{refused:?}: {w}");
+                }
+                VariantOutcome::Energy(e) => panic!("{refused:?} returned {e}"),
+            }
+            assert!(r.energy(runs).is_some(), "{runs:?}: {:?}", r.variants);
+            let ii = r.energy(RpaVariant::RpaxII).unwrap();
+            assert!((ii - p.rpax(None).unwrap().energy().unwrap()).abs() < 1e-10);
         }
     }
 
@@ -2006,7 +2592,7 @@ mod tests {
         for &alpha in &nodes {
             let d = &p.direct;
             assert!(
-                ac_q("n".into(), &d.delta, &d.a_x, &d.b_x, alpha, usize::MAX)
+                ac_q("n".into(), &d.delta, &d.a_x, &d.b_x, alpha)
                     .unwrap()
                     .is_ok(),
                 "node {alpha} should be stable"
@@ -2039,8 +2625,8 @@ mod tests {
     fn dense_solves_are_checked_against_the_explicit_budget() {
         let p = restricted_toy();
         let n = p.direct.delta.len();
-        // Ten n×n matrices is the ring solve's charge.
-        let fits = 10 * n * n * 8;
+        // The ring blocks (five n×n matrices) and one ring solve.
+        let fits = (held_elems(n, n) + ring_solve_elems(n)) * 8;
         assert!(p
             .energies_within(&[RpaVariant::Drpa], 8, Some(fits))
             .is_ok());
@@ -2050,7 +2636,7 @@ mod tests {
         assert!(format!("{err}").contains("memory budget"), "{err}");
         // The coupling-constant solves take the same budget.
         assert!(p
-            .energies_within(&[RpaVariant::RpaxI], 8, Some(8 * n * n * 8 - 1))
+            .energies_within(&[RpaVariant::RpaxI], 8, Some(fits - 1))
             .is_err());
     }
 
@@ -2069,9 +2655,34 @@ mod tests {
             }
         }
         let r = restricted_toy().rpax(None).unwrap();
-        let w: Vec<f64> = r.channels.iter().map(|c| c.weight).collect();
-        assert_eq!(w, [0.5, 1.5]);
         let u = unrestricted_copy_toy().rpax(None).unwrap();
+        // The certificate names the sum that was taken.
+        for (x, names, weights, sum) in [
+            (
+                &r,
+                ["singlet-exchange", "triplet-exchange"],
+                [0.5, 1.5],
+                "1/2 [E_pl(singlet) + 3 E_pl(triplet)]",
+            ),
+            (
+                &u,
+                ["spin-conserving-exchange", "spin-flip-exchange"],
+                [0.5, 0.5],
+                "1/2 [E_pl(spin-conserving) + E_pl(spin-flip)]",
+            ),
+        ] {
+            let channels = x.channels.iter().map(|c| (c.channel.as_str(), c.weight));
+            assert!(channels.eq(names.into_iter().zip(weights)));
+            let c = crate::certificate::rpax_certificate(
+                &ferric_core::certificate::Certificate::for_method_kind("rhf"),
+                "aux",
+                0,
+                &Operator::coulomb(),
+                x,
+            );
+            let route = c.routes.iter().find(|r| r.name == "rpa-energy").unwrap();
+            assert_eq!(route.detail, format!("dense plasmon formula, {sum}"));
+        }
         assert!((u.e_corr.unwrap() - r.e_corr.unwrap()).abs() < 1e-10);
     }
 
@@ -2142,7 +2753,7 @@ mod tests {
     fn rpax_is_refused_over_budget() {
         let p = restricted_toy();
         let n = p.direct.delta.len();
-        let need = (held_elems(n, n) + RING_SOLVE_MATRICES * n * n) * 8;
+        let need = (held_elems(n, n) + ring_solve_elems(n)) * 8;
         assert!(p.rpax(Some(need)).is_ok());
         assert!(p.rpax(Some(need - 1)).is_err());
         assert_eq!(rpax_peak_bytes(3, 4, 0, Operator::coulomb()), need);

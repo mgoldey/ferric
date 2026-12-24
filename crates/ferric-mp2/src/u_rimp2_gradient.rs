@@ -43,7 +43,7 @@
 //! A ROHF reference is refused (see [`u_rimp2_gradient_analytical`](crate::u_rimp2_gradient::u_rimp2_gradient_analytical)).
 
 use crate::gradient::{
-    ri_response_gradient_channels, scs_rimp2_config, scs_scaling, RiResponseChannel,
+    ri_response_gradient_channels, scs_rimp2_config, scs_scaling, RiResponse, RiResponseChannel,
 };
 use crate::rimp2::{RiMp2Config, SpinScaling};
 use crate::scs::{scs_mp2, ScsMp2Config};
@@ -57,18 +57,19 @@ use ferric_core::external_potential::ExternalPotential;
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::timing::PhaseAccumulator;
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::{Operator, OperatorKind};
-use ferric_scf::diis::Diis;
 use ferric_scf::response_jk::ResponseJk;
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::scf_jk::{ScfJk, ScfJkMode};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::warm_start::{solve_uhf_warm, ScfWarmStart};
 use ferric_scf::{ScfResult, Spin};
-use ndarray::{s, Array2, Axis};
+use ferric_solve::diis::Diis;
+use ndarray::{s, Array2, ArrayViewMut2, Axis};
 
 /// The reason a ROHF/ROKS reference has no unrestricted RI-MP2 gradient here.
 pub const ROHF_REFUSAL: &str = "the unrestricted RI-MP2 gradient needs a UHF reference: a ROHF \
@@ -221,8 +222,9 @@ fn check_reference(
             "U-RI-MP2 gradient: no alpha virtual orbital".into(),
         ));
     }
-    // The Lagrangian assumes D_σ = C_occ C_occᵀ of the first nocc_σ MOs (an
-    // aufbau UHF); a MOM / non-aufbau reference has another occupied set.
+    // The Lagrangian assumes D_σ = C_occ C_occᵀ of the first nocc_σ MOs, more
+    // tightly than the energy does, and the Z-vector solve positive gaps.
+    ferric_scf::occupations::require_gap(mol, uhf, "U-RI-MP2 analytic gradient")?;
     let db = uhf
         .density_beta
         .as_ref()
@@ -231,14 +233,11 @@ fn check_reference(
         ("alpha", uhf.mos_a(), &uhf.density_alpha, nocc_a),
         ("beta", uhf.mos_b(), db, nocc_b),
     ] {
-        let co = c.slice(s![.., ..n]);
-        let proj = co.dot(&co.t());
-        let dev = max_abs(&(&proj - d));
+        let dev = ferric_scf::occupations::occupied_density_deviation(c, d, n);
         if dev > 1e-6 * max_abs(d).max(1.0) {
             return Err(FerricError::General(format!(
-                "U-RI-MP2 gradient: the {label} density is not the projector onto the first \
-                 {n} {label} MOs (max|D - C_occ C_occ^T| = {dev:.3e}); a non-aufbau (MOM) \
-                 reference is not supported"
+                "U-RI-MP2 gradient: the {label} density differs from that of the first {n} \
+                 {label} MOs by {dev:.3e}; converge the SCF further (density_conv)"
             )));
         }
     }
@@ -246,7 +245,7 @@ fn check_reference(
 }
 
 fn max_abs(a: &Array2<f64>) -> f64 {
-    a.iter().fold(0.0f64, |m, v| m.max(v.abs()))
+    ferric_core::linalg::max_abs_or_nan(a.iter())
 }
 
 /// The per-spin energy weights `x^α`, `x^β` (`(naux, nocc_σ·nvir_σ)`):
@@ -258,9 +257,25 @@ fn max_abs(a: &Array2<f64>) -> f64 {
 ///
 /// so `∂E_MP2/∂B^σ = 2 x^σ` at fixed orbital energies. One GEMM pair per
 /// occupied orbital; each writes its own column band, so the result does not
-/// depend on the number of workers.
-pub(crate) fn u_energy_weights(amps: &UMp2Amplitudes) -> (Array2<f64>, Array2<f64>) {
-    u_energy_weights_impl(amps, None)
+/// depend on `width`, the workers that run at once ([`energy_weights_width`]).
+pub(crate) fn u_energy_weights(
+    amps: &UMp2Amplitudes,
+    width: WorkerWidth,
+) -> (Array2<f64>, Array2<f64>) {
+    u_energy_weights_impl(amps, None, width)
+}
+
+/// What a narrowed `x^σ` fan-out is reported and charged as.
+const ENERGY_WEIGHTS_WIDTH: &str = "U-RI-MP2 gradient x^σ per-worker blocks";
+
+/// Workers of [`u_energy_weights`] beside what the process holds: each has the
+/// two gathered amplitude blocks of one occupied orbital and their products.
+fn energy_weights_width(amps: &UMp2Amplitudes, explicit: Option<usize>) -> WorkerWidth {
+    let naux = amps.inter_a.naux;
+    let ov = [&amps.inter_a, &amps.inter_b].map(|x| x.nocc * x.nvir);
+    let nvir = amps.inter_a.nvir.max(amps.inter_b.nvir);
+    let elems = nvir.saturating_mul(ov[0].saturating_add(ov[1]).saturating_add(2 * naux));
+    WorkerWidth::beside_live(elems.saturating_mul(8), 0, explicit)
 }
 
 /// [`u_energy_weights`] of `c_ss · (E_αα + E_ββ) + c_os · E_αβ`: the
@@ -269,15 +284,16 @@ fn u_energy_weights_scaled(
     amps: &UMp2Amplitudes,
     c_ss: f64,
     c_os: f64,
+    width: WorkerWidth,
 ) -> (Array2<f64>, Array2<f64>) {
-    u_energy_weights_impl(amps, Some((c_ss, c_os)))
+    u_energy_weights_impl(amps, Some((c_ss, c_os)), width)
 }
 
 fn u_energy_weights_impl(
     amps: &UMp2Amplitudes,
     weights: Option<(f64, f64)>,
+    width: WorkerWidth,
 ) -> (Array2<f64>, Array2<f64>) {
-    use rayon::prelude::*;
     // `x = w_ss · B M_ssᵀ + w_os · B̄ N_osᵀ`; unweighted, the plain sum.
     let combine = |ss: Array2<f64>, os: Array2<f64>| match weights {
         None => ss + &os,
@@ -297,10 +313,11 @@ fn u_energy_weights_impl(
     let mut x_a = Array2::<f64>::zeros((naux, oa * va));
     let mut x_b = Array2::<f64>::zeros((naux, ob * vb));
     if va > 0 {
-        x_a.axis_chunks_iter_mut(Axis(1), va)
-            .into_par_iter()
-            .enumerate()
-            .for_each(|(i, mut slot)| {
+        let bands = x_a.axis_chunks_iter_mut(Axis(1), va).enumerate().collect();
+        width.for_each_tile(
+            ENERGY_WEIGHTS_WIDTH,
+            bands,
+            |(i, mut slot): (usize, ArrayViewMut2<'_, f64>)| {
                 // M[a, (j, b)] = t_aa[i, j, a, b]; N[a, (J, B)] = t_ab[i, J, a, B].
                 let m = t_aa
                     .slice(s![i, .., .., ..])
@@ -318,13 +335,15 @@ fn u_energy_weights_impl(
                     .expect("standard layout");
                 let x = combine(ba.dot(&m.t()), bb.dot(&n.t()));
                 slot.assign(&x);
-            });
+            },
+        );
     }
     if vb > 0 {
-        x_b.axis_chunks_iter_mut(Axis(1), vb)
-            .into_par_iter()
-            .enumerate()
-            .for_each(|(j, mut slot)| {
+        let bands = x_b.axis_chunks_iter_mut(Axis(1), vb).enumerate().collect();
+        width.for_each_tile(
+            ENERGY_WEIGHTS_WIDTH,
+            bands,
+            |(j, mut slot): (usize, ArrayViewMut2<'_, f64>)| {
                 // M[B, (K, C)] = t_bb[J, K, B, C]; N[B, (i, a)] = t_ab[i, J, a, B].
                 let m = t_bb
                     .slice(s![j, .., .., ..])
@@ -342,7 +361,8 @@ fn u_energy_weights_impl(
                     .expect("standard layout");
                 let x = combine(bb.dot(&m.t()), ba.dot(&n.t()));
                 slot.assign(&x);
-            });
+            },
+        );
     }
     (x_a, x_b)
 }
@@ -681,6 +701,7 @@ pub(crate) fn u_terms_gradient_timed(
         overlap_deriv_contract,
     };
     let (nocc_a, nocc_b) = check_reference(mol, uhf, corr, bounds.op, obs)?;
+    let uhf = &*uhf.retained()?;
     for (eps, nocc) in [
         (Some(&uhf.eps_alpha), nocc_a),
         (uhf.eps_beta.as_ref(), nocc_b),
@@ -858,13 +879,18 @@ fn u_term_parts(
             .saturating_mul(8),
     )?;
     let SpinScaling { c_os, c_ss } = term.scaling;
+    let nocc_max = spins[0].orb.nocc.max(spins[1].orb.nocc);
     let (x_a, x_b, dens) = if c_os == c_ss {
         // `s · E_c`: every first variation of E_c is linear in x^σ and the
         // unrelaxed densities (Imat^σ, the frozen-core block and the RI
         // response are built from them), so scaling those two scales the
         // whole response.
         let mut dens = acc.time("unrelaxed densities", || build_u_mp2_density(&amps));
-        let (mut x_a, mut x_b) = acc.time("energy weights x^σ", || u_energy_weights(&amps));
+        let (mut x_a, mut x_b) = acc.time("energy weights x^σ", || {
+            let width = energy_weights_width(&amps, config.memory_budget_bytes);
+            let _charge = width.charge_soft(ENERGY_WEIGHTS_WIDTH, nocc_max);
+            u_energy_weights(&amps, width)
+        });
         let s = c_os;
         x_a *= s;
         x_b *= s;
@@ -886,7 +912,9 @@ fn u_term_parts(
             build_u_mp2_density_scaled(&amps, c_ss, c_os)
         });
         let (x_a, x_b) = acc.time("energy weights x^σ", || {
-            u_energy_weights_scaled(&amps, c_ss, c_os)
+            let width = energy_weights_width(&amps, config.memory_budget_bytes);
+            let _charge = width.charge_soft(ENERGY_WEIGHTS_WIDTH, nocc_max);
+            u_energy_weights_scaled(&amps, c_ss, c_os, width)
         });
         (x_a, x_b, dens)
     };
@@ -928,7 +956,10 @@ fn u_term_parts(
             let c = spins[s].c;
             let res = crate::oo_rimp2::b_full_residency(naux, c.ncols(), split.beside, budget)?;
             let mut b_full = ao.b_full_panels(c, &res)?;
-            out.push(0.5 * crate::zvector::build_imat_ri_panels(x, &mut b_full, &spins[s].orb)?);
+            use crate::zvector::{build_imat_ri_panels, imat_width, IMAT_ROW_BLOCK, IMAT_WIDTH};
+            let width = imat_width(naux, &spins[s].orb, config.memory_budget_bytes);
+            let _charge = width.charge_soft(IMAT_WIDTH, c.ncols().div_ceil(IMAT_ROW_BLOCK));
+            out.push(0.5 * build_imat_ri_panels(x, &mut b_full, &spins[s].orb, width)?);
         }
         acc.stop(tok);
         [out.remove(0), out.remove(0)]
@@ -953,7 +984,12 @@ fn u_term_parts(
             weight: 1.0,
         },
     ];
-    let g_ri = ri_response_gradient_channels(mol, obs, dfbs, op, f, &channels, acc)?;
+    let response = RiResponse {
+        v_inv_sqrt: f,
+        channels: &channels,
+        memory_budget_bytes: config.memory_budget_bytes,
+    };
+    let g_ri = ri_response_gradient_channels(mol, obs, dfbs, op, &response, acc)?;
     let orbs = [spins[0].orb, spins[1].orb];
     let crate::u_rimp2::UMp2Density {
         p_oo_a,
@@ -975,7 +1011,7 @@ fn u_term_parts(
 /// The total U-RI-MP2 energy `E_UHF + E_UMP2` ([`u_ri_mp2`]) and its analytic
 /// gradient ([`u_rimp2_gradient_analytical`]) at one geometry, the UHF on the
 /// J/K route `scf_jk` (`"exact"` or `"rijk"`; `"rijcosx"` is an error) and
-/// warm-started through `warm`. The UHF is solved at `density_conv = 1e-9`
+/// warm-started through `warm`. The UHF is solved with `scf_jk.reference`
 /// with the molecule's charge and multiplicity. On the fitted route the
 /// declared peak memory ([`crate::gradient_memory::preflight_fitted_gradient_unrestricted`])
 /// is checked against `mp2_config.memory_budget_bytes` before any integral.
@@ -990,7 +1026,7 @@ pub fn total_u_rimp2_gradient_on(
     scf_jk: &ScfJk,
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>), FerricError> {
-    let rhf_cfg = RhfConfig::gradient_reference(ext.cloned());
+    let rhf_cfg = scf_jk.reference.config(ext);
     total_u_rimp2_gradient_with(
         mol, obs_basis, aux_basis, op, mp2_config, ext, scf_jk, warm, rhf_cfg,
     )
@@ -1119,7 +1155,7 @@ pub fn u_scs_mp2_gradient_analytical(
 }
 
 /// The total open-shell SCS-MP2 energy ([`scs_mp2`] on the Coulomb UHF of the
-/// molecule's charge and multiplicity, solved here at `density_conv = 1e-9`)
+/// molecule's charge and multiplicity, solved here with `scf_jk.reference`)
 /// and its analytic gradient ([`u_scs_mp2_gradient_analytical`]) at one
 /// geometry, the reference on `scf_jk` (`"exact"` or `"rijk"`) and
 /// warm-started through `warm`: the unrestricted sibling of
@@ -1133,7 +1169,7 @@ pub fn total_u_scs_mp2_gradient_on(
     scf_jk: &ScfJk,
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>), FerricError> {
-    let scf_base = RhfConfig::gradient_reference(ext.cloned());
+    let scf_base = scf_jk.reference.config(ext);
     total_u_scs_mp2_gradient_with(mol, obs_basis, aux_basis, config, scf_jk, warm, scf_base)
 }
 
@@ -1226,18 +1262,9 @@ pub(crate) fn solve_reference(
     let ctx = ferric_core::parallel::ParallelContext::default();
     let obs = PreparedBasis::new(mol, obs_basis)?;
     let dfbs = PreparedBasis::new(mol, aux_basis)?;
-    let mut cfg = scf_base.for_geometry_task();
-    scf_jk.apply(&mut cfg);
-    // The route's J/K digest, when it names one (unset keeps `scf_base`'s):
-    // the UHF records it on `bounds`. Its direct J/K builds follow it; the
-    // open-shell response build keeps the legacy digest.
-    if scf_jk.jk_digest.is_some() {
-        cfg.jk_digest = scf_jk.jk_digest;
-    }
-    // ... and its shared-primitive kernel setting, likewise.
-    if scf_jk.gc_kernel.is_some() {
-        cfg.gc_kernel = scf_jk.gc_kernel;
-    }
+    // The UHF records the J/K digest on `bounds`; its direct J/K builds follow
+    // it, the open-shell response build keeps the legacy digest.
+    let mut cfg = scf_jk.on_route(&scf_base);
     if let (ScfJkMode::RiJk, Some(aux)) = (scf_jk.mode, scf_jk.aux.as_ref()) {
         let shape = crate::gradient_memory::UnrestrictedFittedGradientShape::new(
             mol,
@@ -1252,7 +1279,7 @@ pub(crate) fn solve_reference(
         )?;
         cfg.three_index_budget_bytes = mp2_config.memory_budget_bytes.unwrap_or(0);
     }
-    let bounds = SchwarzBounds::compute(op, &obs)?;
+    let bounds = SchwarzBounds::compute_for_screening(op, &obs, cfg.screening)?;
     let uhf = solve_uhf_warm(&ctx, mol, &obs, &bounds, &cfg, warm)?;
     if !uhf.converged {
         return Err(FerricError::ScfConvergence {
@@ -1266,6 +1293,15 @@ pub(crate) fn solve_reference(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `max_abs` gates the U-Z-vector's `max_resid < tol`; a NaN element must
+    /// reach it. The base used `f64::max`, which dropped the NaN.
+    #[test]
+    fn max_abs_keeps_a_nan() {
+        let a = ndarray::arr2(&[[1.0, -3.0], [f64::NAN, 2.0]]);
+        assert!(max_abs(&a).is_nan());
+        assert_eq!(max_abs(&ndarray::arr2(&[[1.0, -3.0], [0.5, 2.0]])), 3.0);
+    }
     use crate::rimp2::SpinScaling;
     use ferric_core::basis;
     use ferric_scf::rhf::solve_rhf;
@@ -1403,7 +1439,27 @@ mod tests {
         let uhf = lift_to_unrestricted(&rhf);
         let config = RiMp2Config::default();
         let amps = compute_u_mp2_amplitudes(&mol, &obs, &dfbs, op, &uhf, &config).unwrap();
-        let (xa, xb) = u_energy_weights(&amps);
+        let (xa, xb) = u_energy_weights(&amps, WorkerWidth::UNBOUNDED);
+        // One worker, three and the whole pool, on pools of 1, 4 and 64.
+        for threads in [1, 4, 64] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            for free in [0, 24, usize::MAX] {
+                let width = WorkerWidth::beside(8, 0, free);
+                let (a, b) = pool.install(|| u_energy_weights(&amps, width));
+                for (got, want) in [(&a, &xa), (&b, &xb)] {
+                    assert!(
+                        got.iter()
+                            .zip(want)
+                            .all(|(g, w)| g.to_bits() == w.to_bits()),
+                        "x^σ differs at {threads} threads, width {}",
+                        width.width
+                    );
+                }
+            }
+        }
         assert!(max_abs_diff(&xa, &xb) < 1e-13);
         let e_u = u_ri_mp2(&mol, &obs, &dfbs, op, &uhf, &config).unwrap();
         let e_corr = e_u.total_energy - uhf.energy;

@@ -29,10 +29,11 @@
 //! pure, so a test can play several ranks in one process; [`gather_slots`]
 //! strings them together over a real [`ParallelContext`].
 
-use crate::ragged::PairBlock;
+use crate::ragged::{Denominators, PairBlock};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ndarray::Array2;
+use std::sync::Arc;
 
 /// The blocks of one unique-pair slot, `None` until some rank has fitted it.
 pub(crate) type Slot = Option<Vec<PairBlock>>;
@@ -150,10 +151,11 @@ fn decode_block(r: &mut Reader<'_>) -> Result<PairBlock, FerricError> {
         da,
         db,
         pat,
-        fvv_aa: hollow(),
-        fvv_bb: hollow(),
+        fvv_aa: Arc::new(hollow()),
+        fvv_bb: Arc::new(hollow()),
+        fvv_of_mirror: false,
         j_blk: hollow(),
-        denom: hollow(),
+        denom: Denominators::default(),
         pos_da,
         pos_db,
     })
@@ -417,10 +419,15 @@ mod tests {
             i,
             j,
             pat: (0..na * nb).map(|k| k % 3 != 1).collect(),
-            fvv_aa: fill(na, na, 1.0),
-            fvv_bb: fill(nb, nb, 2.0),
+            fvv_aa: Arc::new(fill(na, na, 1.0)),
+            fvv_bb: Arc::new(fill(nb, nb, 2.0)),
+            fvv_of_mirror: false,
             j_blk,
-            denom: fill(na, nb, 4.0),
+            denom: Denominators {
+                row: vec![seed; na],
+                col: vec![4.0; nb],
+                occ: [0.0; 2],
+            },
             pos_da: position_map(&da, NV).unwrap(),
             pos_db: position_map(&db, NV).unwrap(),
             da,
@@ -507,9 +514,7 @@ mod tests {
         assert_eq!(got.pos_da, pb.pos_da);
         assert_eq!(got.pos_db, pb.pos_db);
         assert_eq!(got.pat, pb.pat);
-        for arr in [&got.fvv_aa, &got.fvv_bb, &got.j_blk, &got.denom] {
-            assert_eq!(arr.dim(), (0, 0));
-        }
+        assert_eq!(got.held_elems(), 0);
         assert!(!pb.j_blk.is_empty(), "the sender's block was not hollow");
     }
 

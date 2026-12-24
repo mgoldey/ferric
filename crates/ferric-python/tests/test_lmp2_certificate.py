@@ -39,6 +39,7 @@ CERT_KEYS = [
     "warnings",
     "solver_warnings",
     "mask_certificate",
+    "mask_certificate_not_computed",
 ]
 MASK_CERT_KEYS = [
     "bounds",
@@ -142,6 +143,7 @@ def test_certificate_fields_round_trip_direct(water):
     assert loc["build_commit"] == commit and loc["build_dirty"] == dirty
     assert loc["gate_on"] is True and loc["n_pairs_unique"] > 0
     assert loc["mask_certificate"] is None  # not requested
+    assert loc["mask_certificate_not_computed"] is None
 
     # cg_energy_target="strict": the rule before the energy target was the
     # default (relres 1e-6, tightened while the bound exceeds 1e-10 Ha)

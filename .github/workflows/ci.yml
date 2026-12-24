@@ -153,8 +153,10 @@ jobs:
   # A skipped job's check reads "skipped", as the nightly jobs' checks already
   # do on every pull request, and GitHub accepts that for a required check.
   # test-shard is the exception: a skipped matrix reports ONE check,
-  # `test-shard`, not `test-shard (1)`..`(8)`. No check is required today; if
-  # one ever is, require `ci-complete`, which always reports.
+  # `test-shard`, not `test-shard (1)`..`(8)`. No check is required today.
+  # `ci-complete` covers every job, but do NOT require it as things are: a PR
+  # that touches only `paths-ignore` files never starts this workflow, so the
+  # check would stay pending and block the merge.
   changes:
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -218,6 +220,11 @@ jobs:
             crates/ferric-python/tests/test_too_many_arguments_ratchet.py \
             crates/ferric-python/tests/test_python_does_not_import_above.py \
             crates/ferric-python/tests/test_docs_qmmm_page_is_current.py
+
+      # No ferric build and no package but pytest; about half a minute. A test
+      # that needs rust-code-analysis-cli skips with its reason (-rs).
+      - name: Tests of scripts/
+        run: python3 -m pytest -q -rs -p no:cacheprovider scripts/tests
 
   # One check for "everything this run needed has passed": a heavy job may be
   # skipped only when `changes` said so.
@@ -399,6 +406,12 @@ jobs:
       # normal dependency could close a cycle through ferric-core).
       - name: ferric-testkit is dev-only
         run: python3 scripts/check_testkit_dev_only.py
+
+      # A terf/terfc test that returns when the tables are missing passes
+      # without running (finding 12 of the 2026-12-22 audit). They are in the
+      # repository; a test finds them with ferric_testkit::paths::use_terf_tables().
+      - name: terf tests never skip
+        run: python3 scripts/check_terf_tests_never_skip.py
 
       - name: Check (all targets)
         timeout-minutes: 60
@@ -754,14 +767,18 @@ jobs:
           # into the archive and errors if it is absent.
           # (Its JSON stream joins the debug-info guard's binary list below:
           # the probe is archived, so it must be checked too.)
+          # ferric-rpa's `hirshfeld_fallback_warning` reads the warning text of
+          # examples/hirshfeld_warning_probe the same way and FAILS when the
+          # binary is missing, so it is built, and archived, with the other.
           # Same profile and same workspace selection (so the same features)
           # as the test build above, whose libraries it then only links. In
           # the dev profile it recompiled them all, 3.2 min per run
           # (51091081467). The timed line shows a return of that.
           PROBE_T0=$SECONDS
-          cargo build --profile test --workspace --example runlog_probe --locked \
+          cargo build --profile test --workspace --locked \
+            --example runlog_probe --example hirshfeld_warning_probe \
             --message-format=json-render-diagnostics > /tmp/probe-artifacts.json
-          echo "runlog_probe built in $((SECONDS - PROBE_T0)) s (libraries reused: expect well under 60)"
+          echo "probe examples built in $((SECONDS - PROBE_T0)) s (libraries reused: expect well under 60)"
           # DEBUG-INFO GUARD (#525). The job `env:` above must have taken
           # effect: an archived binary with a .debug_info section means the
           # archive is back to ~2x its size, e.g. because a Cargo.toml profile
@@ -899,15 +916,17 @@ jobs:
           SHARD_LISTS=()
           for k in $(seq 1 "$SHARDS"); do SHARD_LISTS+=("$PLAN-$k.json"); done
           scripts/ci-shard-plan.sh verify "$PLAN-full.json" "${SHARD_LISTS[@]}"
-          # The probe from .config/nextest.toml's archive.include must be in
-          # EVERY shard archive (runlog_writer asserts it exists), and every
+          # The probes from .config/nextest.toml's archive.include must be in
+          # EVERY shard archive (their tests assert that they exist), and every
           # archive holding ferric-cli integration tests must carry the
           # ferric-cli executable they run through CARGO_BIN_EXE_ferric-cli.
           check_members() {
             k=$1
             MEMBERS="$(tar -I 'zstd --long=27' -tf "/tmp/nextest-shard-$k.tar.zst")"
-            grep -q 'target/debug/examples/runlog_probe$' <<<"$MEMBERS" \
-              || { echo "::error::nextest-shard-$k lacks examples/runlog_probe (#525)"; exit 1; }
+            for probe in runlog_probe hirshfeld_warning_probe; do
+              grep -q "target/debug/examples/$probe\$" <<<"$MEMBERS" \
+                || { echo "::error::nextest-shard-$k lacks examples/$probe (#525)"; exit 1; }
+            done
             if grep -q '^ferric-cli::' "$PLAN/$k.ids" \
                 && ! grep -q 'target/debug/ferric-cli$' <<<"$MEMBERS"; then
               echo "::error::nextest-shard-$k has ferric-cli tests but not the ferric-cli executable (#525)"
@@ -2219,7 +2238,7 @@ jobs:
           #     .github/workflows/wheels.yml): OpenMPI and MPICH/Intel MPI are
           #     NOT ABI-compatible, so this pins which one ferric's MPI path
           #     is built and tested against.
-          #   clang / libclang-dev -- the `mpi` crate (rsmpi 0.7) runs bindgen
+          #   clang / libclang-dev -- the `mpi` crate (rsmpi 0.8) runs bindgen
           #     over <mpi.h> in its build script, and bindgen dlopen's
           #     libclang at build time. Without these the build fails inside
           #     the `mpi` crate, BEFORE any ferric code compiles, with a
@@ -2693,7 +2712,7 @@ jobs:
           run_ranks mpi_loop_lockstep                      1 mpi_loop_lockstep_ 2
           run_ranks mpi_budget_agreement                   1 mpi_budget_agreement_ 2
           run_ranks mpi_rank_faults                        1 mpi_rank_faults_ 17
-          run_ranks mpi_rpa_freq_banding                   1 _water 2
+          run_ranks mpi_rpa_freq_banding                   1 _water 3
           run_ranks mpi_gw_qp_banding                      1 _water_g0w0 3
           run_ranks mpi_reduce_in_place                    1 '' 4
           run_ranks mpi_exchange_validation                1 '' 5
@@ -2722,7 +2741,7 @@ jobs:
           run_ranks mpi_loop_lockstep                      2 mpi_loop_lockstep_ 2
           run_ranks mpi_budget_agreement                   2 mpi_budget_agreement_ 2
           run_ranks mpi_rank_faults                        2 mpi_rank_faults_ 17
-          run_ranks mpi_rpa_freq_banding                   2 _water 2
+          run_ranks mpi_rpa_freq_banding                   2 _water 3
           run_ranks mpi_gw_qp_banding                      2 _water_g0w0 3
           run_ranks mpi_reduce_in_place                    2 '' 4
           run_ranks mpi_exchange_validation                2 '' 5
@@ -2751,7 +2770,7 @@ jobs:
           run_ranks mpi_loop_lockstep                      3 mpi_loop_lockstep_ 2
           run_ranks mpi_budget_agreement                   3 mpi_budget_agreement_ 2
           run_ranks mpi_rank_faults                        3 mpi_rank_faults_ 17
-          run_ranks mpi_rpa_freq_banding                   3 _water 2
+          run_ranks mpi_rpa_freq_banding                   3 _water 3
           run_ranks mpi_gw_qp_banding                      3 _water_g0w0 3
           run_ranks mpi_reduce_in_place                    3 '' 4
           run_ranks mpi_exchange_validation                3 '' 5
@@ -3158,8 +3177,6 @@ jobs:
         # step adds is the line coverage of ferric's Python files, and Python
         # 3.11 against the shards' 3.12. Blocking: under continue-on-error 13
         # tests failed here every night and nothing showed it.
-        env:
-          FERRIC_REQUIRE_TERF_TABLES: "1"
         run: |
           source scripts/ci-blas-coretype.sh uv run --no-sync python
           uv run --no-sync pytest crates/ferric-python/tests/ --ignore=crates/ferric-python/tests/test_derivation_scripts.py \

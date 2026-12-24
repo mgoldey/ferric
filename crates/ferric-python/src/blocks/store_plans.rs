@@ -112,8 +112,9 @@ fn decide_tier_dependent(
 }
 
 /// f64 of the per-job `nv²` packing rows the store pp ladder may hold at once
-/// at `a`-block width `blk`: one row per GEMM job, of which a block has at
-/// most `PP_BLOCK_JOBS` plus the number of `a` it touches. A block is as many
+/// at `a`-block width `blk`: one row per GEMM job, of which a block has one
+/// per `W_PAIRS` pairs plus the number of `a` it touches, at most
+/// `PP_PACK_JOBS` of them at once. A block is as many
 /// packed pairs `(a, b >= a)` as the first (widest) `blk` values of `a` have,
 /// so a later one, whose `a` have fewer pairs, may touch more than `blk` of
 /// them. Part of `ladder_block_elems`.
@@ -279,8 +280,8 @@ fn u_linlccd_plan<'py>(
 /// The plan ADC(2) would run under `budget_bytes`, from the shape
 /// `(no, nv, nbas, naux)` and the Davidson space `max_space`
 /// (`ferric_cc::adc2::adc2_plan`): a dict of the tiers `ao` and `theta`,
-/// `band` (occupied orbitals per band of a product) and the `MemoryPlan`
-/// `plan`. MemoryBudgetError when it does not fit.
+/// `band` (occupied orbitals per band of a product), `block` (occupied orbitals
+/// per GEMM, which alone can move the last digits) and the `MemoryPlan` `plan`. MemoryBudgetError when it does not fit.
 #[pyfunction]
 #[pyo3(signature = (shape, budget_bytes, max_space=50))]
 fn adc2_plan(
@@ -301,6 +302,7 @@ fn adc2_plan(
     let d = plan_dict(py, p.plan, p.ao)?;
     d.set_item("theta", tier_name(p.theta))?;
     d.set_item("band", p.band)?;
+    d.set_item("block", p.block)?;
     Ok(d)
 }
 
@@ -316,8 +318,8 @@ fn ao_tier_name(ao: AoTier) -> &'static str {
 /// (`ferric_cc::ccsd_t_closed_shell::cs_t_plan`): a dict of the `Residency` of
 /// the `(kd|ac)` integrals `ovvv`, the tier `ao` of the setup's AO 3-index
 /// tensor, the `MemoryPlan` `plan` of the triples loop, the peak `setup_bytes`
-/// of the setup, and `ovvv_panel_reads`, the panels one run reads (1 in
-/// memory). MemoryBudgetError when nothing the storage policy allows fits.
+/// of the setup, `ovvv_panel_reads`, the panels one run reads (1 in memory),
+/// and `c_batch`, the `c` values per GEMM. MemoryBudgetError when nothing the storage policy allows fits.
 #[pyfunction]
 fn cs_t_plan(
     py: Python<'_>,
@@ -333,6 +335,7 @@ fn cs_t_plan(
     d.set_item("ovvv", residencies(py, [p.ovvv])?.remove(0))?;
     d.set_item("ovvv_panel_reads", t::t_ovvv_panel_reads(panels))?;
     d.set_item("setup_bytes", p.setup_bytes)?;
+    d.set_item("c_batch", p.c_batch)?;
     Ok(d)
 }
 

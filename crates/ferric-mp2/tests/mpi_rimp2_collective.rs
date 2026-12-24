@@ -70,9 +70,11 @@ fn water() -> Water {
 }
 
 /// The last rank's rank pool fails to build. Every rank must return an
-/// error from both entry points within the watchdog's time (before, that
-/// rank returned while its peers waited in the first budget reduction).
-/// The watchdog stays armed through the result vote.
+/// error from the stage within the watchdog's time (before, that rank
+/// returned while its peers waited in the first budget reduction). The memory
+/// figures are for one worker per rank and build no pool, so on every rank
+/// they must be the ones of a healthy run, asked from 1 thread or from 4. The
+/// watchdog stays armed through the result vote.
 #[test]
 fn mpi_rimp2_collective_one_rank_pool_failure() {
     let _serial = one_at_a_time();
@@ -82,34 +84,48 @@ fn mpi_rimp2_collective_one_rank_pool_failure() {
     let cfg = RiMp2Config::default();
     let failing = ctx.rank + 1 == ctx.size;
     let dog = Watchdog::arm(300, "one rank's pool fails");
+    let memory_figures = || mpi_ri_mp2_memory_figures(&ctx, &w.mol, &w.obs, &w.dfbs, &cfg);
+    let healthy = memory_figures().unwrap();
+    let on_threads = [1, 4].map(|n| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(n).build();
+        pool.unwrap().install(memory_figures).unwrap()
+    });
     fail_rank_pool(failing);
     let run = run_mpi_ri_mp2(&ctx, &w.mol, &w.obs, &w.dfbs, op, &w.rhf, &cfg)
         .err()
         .map(|e| e.to_string());
-    let figures = mpi_ri_mp2_memory_figures(&ctx, &w.mol, &w.obs, &w.dfbs, &cfg)
-        .err()
-        .map(|e| e.to_string());
+    let figures = memory_figures().map_err(|e| e.to_string());
     fail_rank_pool(false);
     eprintln!(
         "[pool failure] rank {}/{}: run {run:?}, figures {figures:?}",
         ctx.rank, ctx.size
     );
     // One rank (no reducing world) runs the serial stage on the caller's
-    // pool: only the figures take the rank pool there.
+    // pool.
     let run_ok = !ctx.reduces() || run.is_some();
-    let all = ctx.all_true(run_ok && figures.is_some(), "test: run ok");
+    let same = figures == Ok(healthy) && on_threads == [healthy; 2];
+    let all = ctx.all_true(run_ok && same, "test: run ok");
     dog.disarm();
     assert!(
         run_ok,
         "rank {}: the stage did not report the failure",
         ctx.rank
     );
-    assert!(
-        figures.is_some(),
-        "rank {}: the memory figures did not report the failure",
+    assert_eq!(
+        figures,
+        Ok(healthy),
+        "rank {}: the memory figures depend on the rank pool",
         ctx.rank
     );
-    assert!(all, "some rank did not report the pool failure");
+    assert_eq!(
+        on_threads, [healthy; 2],
+        "rank {}: the memory figures depend on the thread count",
+        ctx.rank
+    );
+    assert!(
+        all,
+        "some rank did not report the pool failure, or changed its figures"
+    );
 }
 
 /// Every rank's total energy is the SHARED reference energy plus the

@@ -37,7 +37,8 @@
 //!
 //! Tier, panels and batches depend on the pattern and the budget only, and
 //! every inner product is a sum in pair order of per-pair sums, so the memory
-//! and the disk tier give the same bits.
+//! and the disk tier give the same bits. On disk a panel of blocks is one read
+//! or one write, never one per block.
 
 use crate::lmp2_amplitude::{
     assemble_ragged_on_factor, check_eps, gram_tasks, operator_lambda_min_lower_bound, whiten_b,
@@ -47,9 +48,10 @@ use crate::local_memory::{
     check_basis_planes, decide_local_stores, exact_ragged_bytes, local_storage_policy, LocalShapes,
 };
 use crate::ragged::{
-    apply_pattern, block_lens, check_swap_closed, gather_into, kept_fraction, lanczos_kappa,
-    matvec_indexed_from, pair_block_from_g_cand, pair_blocks_with_gate, pair_index_of, pcg_panels,
-    solve_ragged_rhs_stored, write_block, MatvecPath, PairBlock, Ragged,
+    apply_pattern, block_lens, block_views, check_swap_closed, gather_into, kept_fraction,
+    lanczos_kappa, matvec_indexed_from, pair_block_from_g_cand, pair_blocks_with_gate,
+    pair_index_of, pcg_panels, read_all_blocks, solve_ragged_rhs_stored, write_blocks, MatvecPath,
+    PairBlock, Passes, Ragged,
 };
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::resolve_budget_bytes;
@@ -305,26 +307,23 @@ impl PairSystem {
         check_eps("local pairs: eps", eps).map_err(err)?;
         self.check_own(x)?;
         let (fo, fv) = (diagonal(&self.f_oo), diagonal(&self.f_vv));
-        let blocks: Vec<Vec<PairBlock>> = self
-            .unique()
-            .into_par_iter()
-            .map(|(i, j)| {
-                let p = self.index[&(i, j)];
-                let (g, dom) = (x.block(p)?, &self.rg.pairs[p].da);
-                Ok(pair_blocks_with_gate(
-                    i,
-                    j,
-                    &g,
-                    None,
-                    dom,
-                    fv.len(),
-                    &self.f_vv,
-                    &fo,
-                    &fv,
-                    eps,
-                ))
-            })
-            .collect::<Result<_, FerricError>>()?;
+        let unique = self.unique();
+        let at: Vec<usize> = unique.iter().map(|k| self.index[k]).collect();
+        let blocks: Vec<Vec<PairBlock>> = x.map_blocks(&at, |k, g| {
+            let ((i, j), dom) = (unique[k], &self.rg.pairs[at[k]].da);
+            pair_blocks_with_gate(
+                i,
+                j,
+                &g.to_owned(),
+                None,
+                dom,
+                fv.len(),
+                &self.f_vv,
+                &fo,
+                &fv,
+                eps,
+            )
+        })?;
         let rg = Ragged::from_pairs(blocks.into_iter().flatten().collect());
         Self::from_ragged(rg, self.f_oo.clone(), self.f_vv.clone())
     }
@@ -433,28 +432,24 @@ impl PairSystem {
         })
     }
 
-    /// The value set whose block `p` is `make(p)` on the pattern, a panel of
-    /// blocks at a time.
+    /// The value set whose blocks `p0..p1` are `make((p0, p1), buf)` on the
+    /// pattern, a panel at a time. `buf` is for a panel read on the way, so on
+    /// disk at most two panels are held: the blocks and this buffer.
     fn fill(
         self: &Arc<Self>,
         what: &str,
         at: Place,
-        make: impl Fn(usize) -> Result<Array2<f64>, FerricError> + Sync,
+        make: impl Fn((usize, usize), &mut Vec<f64>) -> Result<Vec<Array2<f64>>, FerricError>,
     ) -> Result<PairValues, FerricError> {
         let mut out = self.blank(what, at)?;
+        let mut buf = Vec::new();
         for (p0, p1) in pcg_panels(&self.rg) {
-            let blocks = (p0..p1)
-                .into_par_iter()
-                .map(|p| {
-                    let mut x = make(p)?;
-                    let pb = &self.rg.pairs[p];
-                    apply_pattern(&mut x, &pb.pat, pb.db.len());
-                    Ok(x)
-                })
-                .collect::<Result<Vec<_>, FerricError>>()?;
-            for (p, x) in (p0..p1).zip(&blocks) {
-                write_block(&mut out.store, p, x)?;
-            }
+            let mut blocks = make((p0, p1), &mut buf)?;
+            blocks
+                .par_iter_mut()
+                .zip(&self.rg.pairs[p0..p1])
+                .for_each(|(x, pb)| apply_pattern(x, &pb.pat, pb.db.len()));
+            write_blocks(&mut out.store, p0, &blocks, &mut buf)?;
         }
         out.store.finish_writes()?;
         Ok(out)
@@ -483,6 +478,7 @@ impl PairSystem {
             blk.iter().map(|k| 2 * dom(k).len() * dom(k).len()).sum()
         };
         let mut out = self.blank("pair integrals", at)?;
+        let mut buf = Vec::new();
         let cap = out.store.total().div_ceil(4);
         let mut t0 = 0;
         while t0 < tasks.len() {
@@ -503,17 +499,39 @@ impl PairSystem {
                     })
                 })
                 .collect();
-            for (p, g) in made.into_iter().flatten() {
-                write_block(&mut out.store, p, &g)?;
-                let q = self.mirror[p];
-                if q != p {
-                    write_block(&mut out.store, q, &g.t().to_owned())?;
-                }
-            }
+            self.write_with_mirrors(&mut out.store, made, &mut buf)?;
             t0 = t1;
         }
         out.store.finish_writes()?;
         Ok(out)
+    }
+
+    /// Write the blocks `made` (by pair number) and their mirrors, in block order:
+    /// a run of consecutive blocks is one write.
+    fn write_with_mirrors(
+        &self,
+        store: &mut RaggedStore<'static>,
+        made: Vec<Vec<(usize, Array2<f64>)>>,
+        buf: &mut Vec<f64>,
+    ) -> Result<(), FerricError> {
+        let mut made: Vec<(usize, Array2<f64>)> = made
+            .into_par_iter()
+            .flatten()
+            .flat_map_iter(|(p, g)| {
+                let q = self.mirror[p];
+                let mirrored = (q != p).then(|| (q, g.t().to_owned()));
+                std::iter::once((p, g)).chain(mirrored)
+            })
+            .collect();
+        made.sort_unstable_by_key(|&(p, _)| p);
+        let (at, blocks): (Vec<usize>, Vec<Array2<f64>>) = made.into_iter().unzip();
+        let mut k0 = 0;
+        for run in at.chunk_by(|p, q| p + 1 == *q) {
+            let k1 = k0 + run.len();
+            write_blocks(store, run[0], &blocks[k0..k1], buf)?;
+            k0 = k1;
+        }
+        Ok(())
     }
 
     /// `(ia|op|jb)` on the pattern in the RI of `op`'s own metric, for the
@@ -551,12 +569,13 @@ impl PairSystem {
                 (no, no, nv, nv)
             )));
         }
-        self.fill("pair values", at, |p| {
-            let pb = &self.rg.pairs[p];
-            Ok(Array2::from_shape_fn(
-                (pb.da.len(), pb.db.len()),
-                |(r, c)| x[[pb.i, pb.j, pb.da[r], pb.db[c]]],
-            ))
+        self.fill("pair values", at, |(p0, p1), _| {
+            let of = |pb: &PairBlock| {
+                Array2::from_shape_fn((pb.da.len(), pb.db.len()), |(r, c)| {
+                    x[[pb.i, pb.j, pb.da[r], pb.db[c]]]
+                })
+            };
+            Ok(self.rg.pairs[p0..p1].par_iter().map(of).collect())
         })
     }
 
@@ -572,13 +591,23 @@ impl PairSystem {
         for (_, x) in terms {
             self.check_own(x)?;
         }
-        self.fill("pair values", at, |p| {
-            let mut acc = x0.block(p)?;
-            if c0 != 1.0 {
-                acc *= c0;
-            }
+        self.fill("pair values", at, |panel, buf| {
+            let mut acc: Vec<Array2<f64>> = x0.with_blocks(panel, buf, |b| {
+                let scaled = |b: &ArrayView2<'_, f64>| {
+                    let mut b = b.to_owned();
+                    if c0 != 1.0 {
+                        b *= c0;
+                    }
+                    b
+                };
+                b.par_iter().map(scaled).collect()
+            })?;
             for &(c, x) in rest {
-                x.with_block(p, &mut Vec::new(), |b| acc.scaled_add(c, &b))?;
+                x.with_blocks(panel, buf, |b| {
+                    acc.par_iter_mut()
+                        .zip(b)
+                        .for_each(|(acc, b)| acc.scaled_add(c, b));
+                })?;
             }
             Ok(acc)
         })
@@ -598,14 +627,8 @@ impl PairSystem {
                 self.n_vir()
             )));
         }
-        self.fill("pair values", at, |p| {
-            let dst = &self.rg.pairs[p];
-            let mut out = Array2::zeros((dst.da.len(), dst.db.len()));
-            if let Some(&q) = from.index.get(&(dst.i, dst.j)) {
-                let src = &from.rg.pairs[q];
-                gather_into(&mut out, src, dst, 1.0, &x.block(q)?, &mut 0);
-            }
-            Ok(out)
+        self.fill("pair values", at, |(p0, p1), buf| {
+            project_panel(x, &self.rg.pairs[p0..p1], buf)
         })
     }
 
@@ -614,12 +637,11 @@ impl PairSystem {
         self.check_own(x)?;
         let t = x.blocks()?;
         let mut out = self.blank("A x", at)?;
+        let mut buf = Vec::new();
         for (p0, p1) in pcg_panels(&self.rg) {
             let mut ax = vec![Array2::zeros((0, 0)); p1 - p0];
             matvec_indexed_from(&self.rg, &self.f_oo, &t, p0, &mut ax, &mut 0);
-            for (p, a) in (p0..p1).zip(&ax) {
-                write_block(&mut out.store, p, a)?;
-            }
+            write_blocks(&mut out.store, p0, &ax, &mut buf)?;
         }
         out.store.finish_writes()?;
         Ok(out)
@@ -667,8 +689,9 @@ impl PairSystem {
             path,
         };
         let mut out = self.blank("pair amplitudes", at)?;
-        for (p, t) in s.t.into_iter().enumerate() {
-            write_block(&mut out.store, p, &t)?;
+        let mut buf = Vec::new();
+        for (p0, p1) in pcg_panels(&self.rg) {
+            write_blocks(&mut out.store, p0, &s.t[p0..p1], &mut buf)?;
         }
         out.store.finish_writes()?;
         Ok((out, info))
@@ -727,40 +750,74 @@ impl PairValues {
         self.store.tier()
     }
 
-    fn dim(&self, p: usize) -> (usize, usize) {
-        let pb = &self.sys.rg.pairs[p];
-        (pb.da.len(), pb.db.len())
+    /// `f` on blocks `p0..p1`: borrowed in memory, one read into `buf` on disk.
+    fn with_blocks<R>(
+        &self,
+        (p0, p1): (usize, usize),
+        buf: &mut Vec<f64>,
+        f: impl FnOnce(&[ArrayView2<'_, f64>]) -> R,
+    ) -> Result<R, FerricError> {
+        self.store.with_rows(p0, p1 - p0, buf, |v| {
+            f(&block_views(v, &self.sys.rg.pairs[p0..p1]))
+        })
     }
 
-    /// `f` on block `p`, borrowed in memory and read into `buf` from disk.
-    fn with_block<R>(
+    /// `f(k, block at[k])` for every `k`, in order, whatever blocks `at` lists.
+    fn map_blocks<T: Send>(
         &self,
-        p: usize,
+        at: &[usize],
+        f: impl Fn(usize, ArrayView2<'_, f64>) -> T + Sync,
+    ) -> Result<Vec<T>, FerricError> {
+        self.map_blocks_into(at, &mut Vec::new(), f)
+    }
+
+    /// [`map_blocks`](Self::map_blocks) through the caller's buffer: ascending
+    /// blocks are read together, with those between them, up to a panel.
+    fn map_blocks_into<T: Send>(
+        &self,
+        at: &[usize],
         buf: &mut Vec<f64>,
-        f: impl FnOnce(ArrayView2<'_, f64>) -> R,
-    ) -> Result<R, FerricError> {
-        let dim = self.dim(p);
-        self.store.with_row(p, buf, |v| {
-            f(ArrayView2::from_shape(dim, v).expect("a row is one block"))
-        })
+        f: impl Fn(usize, ArrayView2<'_, f64>) -> T + Sync,
+    ) -> Result<Vec<T>, FerricError> {
+        let cap = self.store.total().div_ceil(4);
+        let mut out = Vec::with_capacity(at.len());
+        let mut k0 = 0;
+        while k0 < at.len() {
+            let p0 = at[k0];
+            let (mut k1, mut p1, mut held) = (k0 + 1, p0 + 1, self.store.row_len(p0));
+            while k1 < at.len() && at[k1] >= p1 {
+                held += (p1..=at[k1]).map(|p| self.store.row_len(p)).sum::<usize>();
+                if held > cap {
+                    break;
+                }
+                p1 = at[k1] + 1;
+                k1 += 1;
+            }
+            self.with_blocks((p0, p1), buf, |b| {
+                let one = |k: usize| f(k, b[at[k] - p0].view());
+                out.par_extend((k0..k1).into_par_iter().map(one));
+            })?;
+            k0 = k1;
+        }
+        Ok(out)
     }
 
     /// Block `p`, `x_ij[a, b]` over the pair's virtuals.
     pub fn block(&self, p: usize) -> Result<Array2<f64>, FerricError> {
-        self.with_block(p, &mut Vec::new(), |b| b.to_owned())
+        self.with_blocks((p, p + 1), &mut Vec::new(), |b| b[0].to_owned())
     }
 
     fn blocks(&self) -> Result<Vec<Array2<f64>>, FerricError> {
-        (0..self.store.rows())
-            .into_par_iter()
-            .map(|p| self.block(p))
-            .collect()
+        let rg = &self.sys.rg;
+        read_all_blocks(&self.store, rg, &Passes::at(rg, Tier::Disk.into()))
     }
 
     /// `y_ij[a, b] = x_ij[b, a]`: the exchange integrals `(ib|ja)` of `(ia|jb)`.
     pub fn swap(&self, at: Place) -> Result<PairValues, FerricError> {
-        self.sys.fill("swapped pair values", at, |p| {
-            self.with_block(p, &mut Vec::new(), |b| b.t().to_owned())
+        self.sys.fill("swapped pair values", at, |panel, buf| {
+            self.with_blocks(panel, buf, |b| {
+                b.par_iter().map(|b| b.t().to_owned()).collect()
+            })
         })
     }
 
@@ -768,15 +825,15 @@ impl PairValues {
     /// summed in pair order.
     pub fn dot(&self, other: &PairValues) -> Result<f64, FerricError> {
         self.sys.check_own(other)?;
-        let per_block: Vec<f64> = (0..self.store.rows())
-            .into_par_iter()
-            .map_init(
-                || (Vec::new(), Vec::new()),
-                |(bx, by), p| {
-                    self.with_block(p, bx, |x| other.with_block(p, by, |y| (&x * &y).sum()))?
-                },
-            )
-            .collect::<Result<_, FerricError>>()?;
+        let mut per_block: Vec<f64> = Vec::with_capacity(self.store.rows());
+        let (mut bx, mut by) = (Vec::new(), Vec::new());
+        for panel in pcg_panels(&self.sys.rg) {
+            self.with_blocks(panel, &mut bx, |x| {
+                other.with_blocks(panel, &mut by, |y| {
+                    per_block.par_extend(x.par_iter().zip(y).map(|(x, y)| (x * y).sum()));
+                })
+            })??;
+        }
         Ok(per_block.into_iter().sum())
     }
 
@@ -788,14 +845,45 @@ impl PairValues {
             .fold(1usize, |n, &m| n.saturating_mul(m));
         within_budget("the dense (no, no, nv, nv) array", elems, budget)?;
         let mut out = Array4::zeros((no, no, nv, nv));
-        for (p, pb) in self.sys.rg.pairs.iter().enumerate() {
-            let x = self.block(p)?;
-            for ((r, c), &v) in x.indexed_iter() {
-                out[[pb.i, pb.j, pb.da[r], pb.db[c]]] = v;
-            }
+        let mut buf = Vec::new();
+        for (p0, p1) in pcg_panels(&self.sys.rg) {
+            self.with_blocks((p0, p1), &mut buf, |blocks| {
+                for (x, pb) in blocks.iter().zip(&self.sys.rg.pairs[p0..p1]) {
+                    for ((r, c), &v) in x.indexed_iter() {
+                        out[[pb.i, pb.j, pb.da[r], pb.db[c]]] = v;
+                    }
+                }
+            })?;
         }
         Ok(out)
     }
+}
+
+/// The values `x` on the blocks `dst` of another system: zero where `x` keeps
+/// nothing.
+fn project_panel(
+    x: &PairValues,
+    dst: &[PairBlock],
+    buf: &mut Vec<f64>,
+) -> Result<Vec<Array2<f64>>, FerricError> {
+    let from = &x.sys;
+    let zeros = |pb: &PairBlock| Array2::zeros((pb.da.len(), pb.db.len()));
+    let mut out: Vec<Array2<f64>> = dst.iter().map(zeros).collect();
+    let (to, of): (Vec<usize>, Vec<usize>) = dst
+        .iter()
+        .enumerate()
+        .filter_map(|(k, pb)| Some((k, *from.index.get(&(pb.i, pb.j))?)))
+        .unzip();
+    let moved = x.map_blocks_into(&of, buf, |n, b| {
+        let (dst, src) = (&dst[to[n]], &from.rg.pairs[of[n]]);
+        let mut block = zeros(dst);
+        gather_into(&mut block, src, dst, 1.0, &b, &mut 0);
+        block
+    })?;
+    for (k, block) in to.into_iter().zip(moved) {
+        out[k] = block;
+    }
+    Ok(out)
 }
 
 /// The dressed RI factor `B[P, i·nv+a]` of `op` for the orbitals
@@ -1026,6 +1114,51 @@ mod tests {
         assert_eq!(run(MEM), run(DISK));
         // nothing is counted as held once the values are gone
         assert_eq!(s.live.load(Ordering::Relaxed), 0);
+    }
+
+    /// On disk each operation reads and writes whole panels. Catches: a read or
+    /// a write per pair block coming back.
+    #[test]
+    fn values_on_disk_move_a_panel_per_call() {
+        use ferric_tensors::store::trace::record_io;
+        let (f_oo, f_vv, b) = system_data();
+        let s = PairSystem::from_pattern(f_oo, f_vv, None, None, false, None).unwrap();
+        let (np, blocks) = (pcg_panels(&s.rg).len() as u64, s.rg.pairs.len() as u64);
+        assert!(np < blocks, "vacuous: {np} panels of {blocks} blocks");
+        let calls = |f: &dyn Fn() -> PairValues| {
+            let ((), files) = record_io(|| drop(f()));
+            let own = files.last().expect("the values' file").calls;
+            (own.reads, own.writes)
+        };
+        let j = s.values_from_factor(b.view(), DISK).unwrap();
+        let k = j.swap(DISK).unwrap();
+        assert_eq!(calls(&|| j.swap(DISK).unwrap()), (0, np));
+        let sum = || s.combine(&[(2.0, &j), (-1.0, &k)], DISK).unwrap();
+        assert_eq!(calls(&sum), (0, np));
+        assert_eq!(calls(&|| s.project(&j, DISK).unwrap()), (0, np));
+        assert_eq!(calls(&|| s.matvec(&j, DISK).unwrap()), (0, np));
+        // reading: a dot product, all blocks at once, the dense array, a
+        // threshold over the pairs i <= j
+        let read = || {
+            let x = sum();
+            x.dot(&k).unwrap();
+            x.blocks().unwrap();
+            x.to_dense(None).unwrap();
+            s.with_threshold(&j, 1e-3).unwrap();
+            x
+        };
+        let whole = Passes::at(&s.rg, Tier::Disk.into()).panels.len() as u64;
+        assert_eq!(calls(&read), (2 * np + whole, np));
+        let j_io = || {
+            let x = s.values_from_factor(b.view(), DISK).unwrap();
+            s.project(&x, MEM).unwrap();
+            s.with_threshold(&x, 1e-3).unwrap();
+            x
+        };
+        let (reads, writes) = calls(&j_io);
+        assert!(reads <= 4 * np, "{reads} reads for {np} panels");
+        // the pairs of one occupied and their mirrors are made, and lie, together
+        assert!(writes <= NO as u64, "{writes} writes");
     }
 
     #[test]

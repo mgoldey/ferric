@@ -15,6 +15,68 @@ the files only.
 
 ### Changed
 
+- **The RI-J tensor is f64 unless f32 is named.** An energy with RI-J alone (a
+  pure or range-separated functional, RIJCOSX) stored it in f32 by default, and
+  a tensor that did not fit memory changed to Split-RI-J in f64, so the energy
+  could move by up to ~1e-5 Ha with the size of the molecule or the free memory.
+  An unset `ri_j_precision` is now f64 for every task, functional, size, budget
+  and device, in Rust, the CLI and Python. Energies of those runs move by about
+  1e-7 Ha per atom, and the stored tensor takes twice the memory. `ri_j_precision
+  = "f32"`, or `dfj-f32` in `[precision] mixed_kernels` (which used to change
+  nothing), asks for f32 and gets it at every size and under every
+  `jk_storage` tier, `disk` and `direct` included.
+- **A named f32 RI-K stays f32 under `[gpu] mode = "auto"`.** From 512 basis
+  functions on, a run with a GPU computed it in f64 instead. The size gate now
+  decides only where an f64 K runs; `mode = "on"` still builds K in f64 on the
+  device and says so.
+- **MPI: a set memory budget is per rank in RI-MP2 too.** Distributed RI-MP2
+  divided the budget among the ranks of a node once more: with a set budget each
+  rank planned with the figure divided by the ranks, with an automatic one with
+  the node's memory divided twice. Each rank now uses up to the full set figure
+  (`[memory] budget_gb`, `FERRIC_MEM_BUDGET_GB`), as every other method does. If
+  you set a total for the node, divide it by the ranks per node. The CLI under
+  `mpirun` now also prints the warning that the ranks' set budgets exceed the
+  node's memory; it was skipped there.
+- **The automatic memory budget in a memory-limited cgroup counts more of the
+  page cache as free.** Besides the inactive file cache, half of the active cache
+  that no process has mapped and half of the reclaimable slab now count as room,
+  so a budget no longer falls to a fraction of the free memory because files were
+  read before. It stays within 0.8 of the kernel's `MemAvailable`. A set budget
+  (`memory_budget_gb`, `[memory] budget_gb`, `FERRIC_MEM_BUDGET_GB`) is unchanged.
+- **Tensors on scratch disk are read ahead and written behind.** One disk thread
+  reads the next panel and writes the last one while a panel is computed, in the
+  two panels each such tensor is already charged. The local MP2 solver moves its
+  vectors a panel at a time instead of a pair block at a time.
+- **ADC(2) multiplies its stored doubles tensor by a block of trial vectors at
+  once.** Energies change at rounding level. A memory budget too small for one
+  block of occupied orbitals halves the block, and the run says so.
+- **The CLI refuses `[scf] ri_k_local` with a correlated `task = "optimize"` or
+  `"frequencies"`.** The per-geometry SCFs of those runs do not carry the key;
+  it used to be ignored with a warning. Python already refused
+  `scf_ri_k_local` there.
+- **The CLI refuses a key the run does not read**, such as `[mp2] c_os` with
+  `rimp2` or `[mp2] auxbasis` with `pdep-rpa` (its key is `[rpa] auxbasis`), and
+  names the run that reads it. Most were ignored silently. An unread key written
+  at its default value has no effect: the run warns and goes on.
+- **OO-MP2 whose orbital gradient cannot fit the memory budget is refused before
+  the SCF** (`oo-rimp2`, `run_oo_rimp2`), not after it. Between that limit and an
+  ample budget, the fitted J/K builders now leave the gradient its room, so runs
+  that stopped in their first gradient finish.
+- **Correlated methods refuse a reference with fractional occupations**
+  (`smearing_sigma`), and those that need a positive gap (RPA, GW, BSE,
+  closed-shell TDDFT, Laplace and local MP2, MP2 gradients and polarizabilities)
+  refuse one without it. MP2, MP3 and coupled cluster run without a gap and warn
+  about small or negative denominators; open-shell TDDFT runs and warns.
+- **A closed-shell SCF gradient is refused when the converged occupations are
+  fractional.** It took the lowest orbitals as fully occupied, which is not the
+  derivative of the energy there. Smearing or maximum overlap with whole
+  occupations runs as before.
+- **ADC(3) counts the Davidson's block of trial vectors in its memory check.**
+  The vectors beside the subspace were allocated uncounted. A job whose product
+  is its largest working set now needs a larger `[memory] budget_gb` than the
+  old check asked for (water/cc-pVDZ, one frozen core orbital, ten roots: 15.6 MB
+  instead of 13.8 MB, with 15.5 MB measured on the heap); the run itself holds
+  less than before.
 - **Closed-shell CCSD, CCD, CCSD(T) and EOM-CCSD refuse an unconverged or
   Kohn-Sham reference.** They drop the `f_ia` terms, so an SCF that stopped at
   `max_iter` gave a correlation energy on non-stationary orbitals and the CLI
@@ -46,19 +108,13 @@ the files only.
   `u_mp2_double_hybrid` refuses ROKS and ROHF orbitals, and the RI-MP2
   gradients refuse Kohn-Sham and semicanonicalized ROHF references.
 
-- **Exact closed-shell J/K defaults to fused LinK.** With `k_builder`
-  unset, an RHF/RKS solve on the exact four-centre route (no RI-J/RI-K,
-  Coulomb operator, global hybrid or HF) builds J and K with LinK's fused
-  walk instead of the combined direct builder, unless the in-core ERI store
-  serves the run (`eri = "incore"`, or `auto` on a compact molecule). The
-  fused walk computes the same quartets and digests exchange only where its
-  key passes; energies match the direct builder to about 1e-10 Eh. PBE0 /
-  def2-SVP water chains, 4 threads: 96 atoms 65.5 s direct against 62.9 s
-  fused. `k_builder = "direct"` (`[scf] k_builder`, Python
-  `k_builder="direct"`) keeps the direct builder, as do an explicit
-  `eri = "direct"` / `"incore"` and a `jk_digest` choice (config or
-  `FERRIC_JK_DIGEST`); the certificate lists
-  `link` when the default took it. Open-shell solves are unchanged.
+- **LinK builds J and K in one pass.** With `k_builder = "link"` (`[scf]
+  k_builder`, Python `k_builder="link"`), an SCF with exact four-centre J no
+  longer runs a direct J pass beside LinK's exchange: one walk computes the
+  direct builder's quartets once and digests exchange only where its key
+  passes. Energies match the direct builder to about 1e-10 Eh. LinK runs only
+  when it is named; an unset `k_builder` is the combined direct builder, or
+  the in-core ERI store where `eri = "auto"` takes it.
 - **Faster exact J/K builds, same bits.** The pair digest folds only the
   rows each reduction group wrote, and the Schwarz-screened direct walk
   visits only ket pairs that can pass the screen: J/K time over a 96-atom
@@ -69,6 +125,12 @@ the files only.
 
 ### Added
 
+- **Dropped basis functions are reported.** An SCF in a nearly linearly
+  dependent basis drops functions; it now says so: a `lindep` output line
+  (threshold, functions kept and dropped, smallest overlap eigenvalue kept), a
+  `lindep` run-log record, a `lindep` entry among the certificate's
+  approximations, and `n_retained` / `n_dropped` on the Python `RhfResult`,
+  `UhfResult` and `DftResult`. Nothing is added when every function is kept.
 - **ROHF-MP2 from the CLI and Python.** `[mp2] reference = "rohf"` and
   `run_rimp2(reference="rohf")` run open-shell `rimp2` energies on ROHF
   orbitals; the block `ferric.singles_energy` gives one spin's singles term.
@@ -100,8 +162,8 @@ the files only.
   keeps the dense K, two of them go local: 5.0e-9 Ha apart at `1e-3`). An
   explicit setting that an SCF cannot use (exact or COSX K, a pure
   functional) prints one warning per process;
-  Python refuses `scf_ri_k_local` on correlated `optimize` and
-  `frequencies` runs, whose per-geometry SCFs do not carry it.
+  the CLI refuses the key, and Python `scf_ri_k_local`, on correlated
+  `optimize` and `frequencies` runs, whose per-geometry SCFs do not carry it.
   See *SCF: Local RI-K* for the bound, the measured errors per tolerance and
   the related methods.
 - **Local RI-K for range-separated hybrids, under the same `ri_k_local`.** Set,
@@ -489,6 +551,29 @@ the files only.
 
 ### Fixed
 
+- **RPAx takes the memory it is charged.** Beside the stored matrices, a run held
+  19 matrices of the size of the excitation space and was charged for 10. It now
+  frees each one after its last use, holds 8 and is charged for 8, so an `rpax`
+  run needs a smaller budget than before. Energies are unchanged. In Rust,
+  `RingProblem::energies_within` (SOSEX, SO1, SO2, RPAx-I, RPAx-II, RPAX2) now
+  charges the stored matrices too, so its smallest budget is larger.
+- **Open-shell RPAx no longer refuses radicals because of fitting error or SCF
+  noise.** `A - B` and `A + B` of a UHF reference both have zero modes (the spin
+  rotation of every radical, the pi hole of OH), and the run was refused or not
+  by the sign of a 1e-5 Eh error in them. Eigenvalues within 1e-4 Eh of zero are
+  now set to exactly zero in both matrices; the run prints, and the results
+  carry, how many, how large and their overlap. OH/STO-3G and NH2/cc-pVDZ with
+  cc-pvdz-ri now run. Energies that existed before move by at most 0.3 uEh. An
+  eigenvalue below -1e-4 Eh is still refused as an instability.
+- **SO2 and SO1 are refused where they have no unique value.** When `A - B` and
+  `A + B` of the channel they use share a zero mode, its amplitude depends on how
+  the zero is reached: SO2 of OH/STO-3G spans 47 mEh. The refusal says so. dRPA,
+  SOSEX, RPAx, RPAx-I, RPAx-II and RPAX2 are not affected.
+- **Open-shell SCF with fitted exchange on a GPU: the exchange tensor keeps its
+  f64 copy.** The build for the starting guess ran outside the mixed-precision
+  ladder and uploaded the tensor in f32 only, so the ladder's f64 exchange builds
+  could not use the device. Converged energies are unchanged to rounding.
+
 - **A failed write of a scratch file stops the run.** An error while the
   written pages of a disk-backed tensor went to disk (a full disk, an I/O
   error) was ignored, and the lost rows then read back as zeros, so the run
@@ -501,6 +586,7 @@ the files only.
   metric factors threw away the other spin's fitting domains too, and the next
   build chose new ones from the density of that iteration. Only the factors go
   now. The option is off by default.
+
 - **GW with a frozen core on Kohn–Sham orbitals.** The shift Σx − v_xc took
   the exchange self-energy Σx from the active orbitals only and v_xc from the
   whole density, so the exchange with the core was missing. G0W0, evGW₀, evGW

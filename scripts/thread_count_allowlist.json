@@ -39,7 +39,7 @@
     "crates/ferric-dft/src/xc_batch.rs": {
       "count": 3,
       "class": "ABD",
-      "reason": "soft charge that picks resident or recomputed AO blocks (bitwise equal); fused order (bitwise equal); one-thread branch whose GEMM may use threaded BLAS otherwise (the OpenBLAS partition, a library-wide item)"
+      "reason": "soft charge that picks resident or recomputed AO blocks (bitwise equal) and dies with the SCF; fused order (bitwise equal); one-thread branch whose GEMM may use threaded BLAS otherwise (last bits unless blas_threads = 1, stated in blas_threads.rs)"
     },
     "crates/ferric-gw/src/sigma.rs": {
       "count": 2,
@@ -50,16 +50,6 @@
       "count": 3,
       "class": "B",
       "reason": "in-core or blocked dressing (same GEMMs per tile); a printed note"
-    },
-    "crates/ferric-mp2/src/gradient.rs": {
-      "count": 1,
-      "class": "B",
-      "reason": "soft charge, cannot refuse"
-    },
-    "crates/ferric-mp2/src/gradient_memory.rs": {
-      "count": 2,
-      "class": "C",
-      "reason": "declared peak of the fitted gradient. A one-worker charge needs the width passed into the amplitude, x_ov and 3c-derivative loops, which cannot be narrowed from here"
     },
     "crates/ferric-mp2/src/laplace.rs": {
       "count": 2,
@@ -77,21 +67,11 @@
       "reason": "tasks in flight; each output has one independent GEMM"
     },
     "crates/ferric-mp2/src/mpi_rimp2.rs": {
-      "count": 4,
-      "class": "ACDT",
-      "reason": "sizes the rank pool; figures for a test hook; the panel peaks that select the distributed route (open)"
-    },
-    "crates/ferric-mp2/src/oo_rimp2_gradient.rs": {
-      "count": 1,
-      "class": "B",
-      "reason": "soft charge, cannot refuse"
+      "count": 3,
+      "class": "AT",
+      "reason": "sizes the rank pool; its test builds a wider one"
     },
     "crates/ferric-mp2/src/orbital_gradient_gemm.rs": {
-      "count": 1,
-      "class": "B",
-      "reason": "soft charge, cannot refuse"
-    },
-    "crates/ferric-mp2/src/zvector.rs": {
       "count": 1,
       "class": "B",
       "reason": "soft charge, cannot refuse"
@@ -156,25 +136,10 @@
       "class": "T",
       "reason": "test"
     },
-    "crates/ferric-rpa/src/lib.rs": {
-      "count": 4,
-      "class": "C",
-      "reason": "hard check on per-frequency scratch for up to 8 workers. One-worker admission needs a live-set width through every frequency loop (open)"
-    },
     "crates/ferric-rpa/src/properties.rs": {
-      "count": 3,
-      "class": "AC",
-      "reason": "schedule; hard check on per-frequency scratch for up to 8 workers. One-worker admission needs a live-set width through every frequency loop (open)"
-    },
-    "crates/ferric-rpa/src/properties/per_atom.rs": {
-      "count": 2,
-      "class": "AC",
-      "reason": "an unused argument; hard check on per-frequency scratch for up to 8 workers. One-worker admission needs a live-set width through every frequency loop (open)"
-    },
-    "crates/ferric-rpa/src/rs_mp2_rpa.rs": {
       "count": 1,
-      "class": "C",
-      "reason": "spin-phase scratch per worker in a hard check (open)"
+      "class": "A",
+      "reason": "schedule"
     },
     "crates/ferric-scf/src/checkpoint.rs": {
       "count": 1,
@@ -216,15 +181,15 @@
       "class": "A",
       "reason": "live accumulators; the fold order is the group order"
     },
-    "crates/ferric-tensors/src/combine.rs": {
+    "crates/ferric-tensors/src/contract/plan/tests.rs": {
       "count": 1,
-      "class": "A",
-      "reason": "parallel or serial element-wise work"
+      "class": "T",
+      "reason": "checks that the plan is made in the pool the test asked for"
     },
     "crates/ferric-tensors/src/einsum.rs": {
-      "count": 7,
-      "class": "ADT",
-      "reason": "element-wise and per-batch chunks; the one-thread GEMM branches (the OpenBLAS partition, a library-wide item); tests"
+      "count": 2,
+      "class": "T",
+      "reason": "two benches print the thread count"
     }
   },
   "reductions": {
@@ -286,7 +251,7 @@
       "reason": "triples held at a time, added in index order"
     },
     "crates/ferric-cc/src/ccsd_t_closed_shell.rs": {
-      "count": 2,
+      "count": 1,
       "class": "AH",
       "reason": "c batches cut GEMM columns, triples are added in index order; admission of the driver"
     },
@@ -306,7 +271,7 @@
       "reason": "splits the machine's budget over child processes, each of which gets a set budget"
     },
     "crates/ferric-dft/src/gradient.rs": {
-      "count": 3,
+      "count": 2,
       "class": "N",
       "reason": "batch capped by the numeric budget; a batch the pool narrows is recorded"
     },
@@ -331,7 +296,7 @@
       "reason": "width of the core exchange panels; each block of the fixed grid is its own GEMM, so no width moves a bit"
     },
     "crates/ferric-gw/src/sigma.rs": {
-      "count": 3,
+      "count": 2,
       "class": "AR",
       "reason": "sweep width over independent states; states per GEMM batch (columns only); printed figure"
     },
@@ -370,10 +335,15 @@
       "class": "AT",
       "reason": "partials held at a time by the response J/K, folded in group order; tests"
     },
+    "crates/ferric-mp2/src/mo_factors.rs": {
+      "count": 1,
+      "class": "BHN",
+      "reason": "storage tier, panel height and admission of b_full and the t2 slabs, which run on fixed GEMM blocks (heights and tiers bitwise equal down to one block); below one block of b_full in a short pool the last digits can move, printed and recorded as b-full-blocks"
+    },
     "crates/ferric-mp2/src/oo_rimp2.rs": {
-      "count": 2,
-      "class": "BT",
-      "reason": "storage tier of the raw 3-index tensor; test"
+      "count": 3,
+      "class": "BNT",
+      "reason": "storage tier of the raw 3-index tensor; size of the room kept from the J/K builders, which decides their storage tier and panels, and with them the last digits when the pool is short; test"
     },
     "crates/ferric-mp2/src/oo_rimp2_gradient.rs": {
       "count": 1,
@@ -388,7 +358,7 @@
     "crates/ferric-mp2/src/third_order.rs": {
       "count": 1,
       "class": "BN",
-      "reason": "live figure beside the numeric budget: storage tier, and narrower widths printed and recorded when free memory holds no tier"
+      "reason": "admission and storage tier beside the numeric budget, which sets the widths; only as the last resort, when free memory holds those widths on no tier, does it narrow them, printed and recorded as changed by live memory"
     },
     "crates/ferric-mp2/src/u_oo_rimp2.rs": {
       "count": 2,
@@ -410,8 +380,13 @@
       "class": "H",
       "reason": "admission"
     },
+    "crates/ferric-rpa/src/energy.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "frequencies run at a time, each on its own at a panel width fixed beforehand"
+    },
     "crates/ferric-rpa/src/lib.rs": {
-      "count": 2,
+      "count": 1,
       "class": "N",
       "reason": "panels of the frequency loop when the pool holds no full-width one, recorded"
     },
@@ -419,6 +394,11 @@
       "count": 1,
       "class": "H",
       "reason": "admission of the frequency loop and its worker width"
+    },
+    "crates/ferric-rpa/src/rs_mp2_rpa.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "pair blocks held at a time, added in index order"
     },
     "crates/ferric-scf/src/cfmm.rs": {
       "count": 1,
@@ -435,20 +415,15 @@
       "class": "H",
       "reason": "admission of one worker's planes, then the worker width"
     },
-    "crates/ferric-scf/src/df_j_gpu.rs": {
-      "count": 1,
-      "class": "D",
-      "reason": "open: device memory decides whether J runs on the GPU"
-    },
     "crates/ferric-scf/src/df_k_gpu.rs": {
       "count": 2,
-      "class": "D",
-      "reason": "open: device memory sets the aux chunk and whether an f64 copy joins the f32 one"
+      "class": "N",
+      "reason": "narrows the aux chunk the device plan chose, only when the free memory cannot hold it; recorded"
     },
     "crates/ferric-scf/src/df_k_nearby.rs": {
-      "count": 1,
-      "class": "N",
-      "reason": "recorded last resort: integrals and metric factors the pool refuses are formed again (the same K to rounding)"
+      "count": 4,
+      "class": "BN",
+      "reason": "recorded last resort: integrals and metric factors the pool refuses are formed again (the same K to rounding); what is kept beside the scratch of a build; how many groups and metric factors run at once, their sums taken in index order"
     },
     "crates/ferric-scf/src/driver.rs": {
       "count": 1,

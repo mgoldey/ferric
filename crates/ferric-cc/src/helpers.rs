@@ -4,8 +4,8 @@ use ferric_core::memory::pool::{self, Reservation};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_scf::ScfResult;
-use ferric_tensors::{einsum, permute_to_owned, Axis, Tensor};
-use ndarray::{Array4, ArrayD, IxDyn};
+use ferric_tensors::permute_to_owned;
+use ndarray::{ArrayD, IxDyn};
 
 /// Orbital counts of a closed-shell RHF reference, `(nocc, nmo)`.
 ///
@@ -23,8 +23,10 @@ use ndarray::{Array4, ArrayD, IxDyn};
 ///
 /// # Errors
 ///
-/// An odd or negative electron count (not a closed shell), padding columns
-/// that are not trailing, or more occupied orbitals than retained MOs.
+/// An odd or negative electron count (not a closed shell), a density that is
+/// not made of the first `nocc` orbitals
+/// ([`ferric_scf::occupations::require_occupied_first`]), padding columns that
+/// are not trailing, or more occupied orbitals than retained MOs.
 pub fn closed_shell_counts(mol: &Molecule, rhf: &ScfResult) -> Result<(usize, usize), FerricError> {
     let nelec = mol.nelec();
     if nelec < 0 || nelec % 2 != 0 {
@@ -32,8 +34,9 @@ pub fn closed_shell_counts(mol: &Molecule, rhf: &ScfResult) -> Result<(usize, us
             "closed-shell CC needs an even, non-negative electron count; this molecule has {nelec}"
         )));
     }
+    ferric_scf::occupations::require_occupied_first(mol, rhf, "coupled cluster")?;
     let nocc = (nelec / 2) as usize;
-    let nmo = ferric_mp2::rimp2::retained_mo_count(rhf.mos_r())?;
+    let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
     if nocc > nmo {
         return Err(FerricError::General(format!(
             "{nelec} electrons need {nocc} occupied orbitals but the RHF reference retains \
@@ -154,54 +157,4 @@ pub fn p_ij_ab(x: &ArrayD<f64>) -> ArrayD<f64> {
     let sab = swap_ab(x);
     let sijab = swap_ab(&sij);
     x - &sij - &sab + &sijab
-}
-
-/// Compute the Particle-Particle ladder term: L_iajb = sum_P B^P_ab * (sum_cd B^P_cd * t_icjd)
-/// RI complexity: O(N^5). All contractions routed through `einsum!` (BLAS3 GEMM).
-///
-/// `b_ab_t` is the dressed RI block `[Aux, V, V]` (loop-invariant — wrapped once
-/// by the caller and reused across CCD iterations). `t2_t` is the current
-/// amplitude tensor stored `(i,c,j,d)` labeled `[O, V, O, V]`. Intermediate
-/// `X[P,i,j] = sum_cd B^P_cd t2[i,c,j,d]`, then `R[i,a,j,b] = sum_P B^P_ab X[P,i,j]`.
-/// Output layout `(i,a,j,b)`.
-pub fn contract_pp_ladder(b_ab_t: &Tensor<3>, t2_t: &Tensor<4>) -> Array4<f64> {
-    let nocc = t2_t.shape()[0];
-    let nvir = t2_t.shape()[1];
-
-    // X[P,i,j] = sum_cd B^P_cd t2[i,c,j,d]  (contract c,d=V)
-    let x: ndarray::ArrayD<f64> = einsum!("Pcd,icjd->Pij", b_ab_t, t2_t);
-    let x_t = Tensor::new(x, [Axis::Aux, Axis::O, Axis::O]);
-
-    // R[a,b,i,j] = sum_P B^P_ab X[P,i,j]; then permute (a,b,i,j)->(i,a,j,b) = axes [2,0,3,1]
-    let r_abij: ndarray::ArrayD<f64> = einsum!("Pab,Pij->abij", b_ab_t, &x_t);
-    let res = permute_to_owned(r_abij.permuted_axes(IxDyn(&[2, 0, 3, 1])).view());
-    res.into_dimensionality::<ndarray::Ix4>()
-        .unwrap()
-        .into_shape_with_order((nocc, nvir, nocc, nvir))
-        .unwrap()
-}
-
-/// Compute the Hole-Hole ladder term: H_iajb = sum_P B^P_ij * (sum_kl B^P_kl * t_kalb)
-/// RI complexity: O(N^5). All contractions routed through `einsum!` (BLAS3 GEMM).
-///
-/// `b_ij_t` is the dressed RI block `[Aux, O, O]` (loop-invariant — wrapped once
-/// by the caller and reused across CCD iterations). `t2_t` is the current
-/// amplitude tensor stored `(k,a,l,b)` labeled `[O, V, O, V]`. Intermediate
-/// `Y[P,a,b] = sum_kl B^P_kl t2[k,a,l,b]`, then `R[i,a,j,b] = sum_P B^P_ij Y[P,a,b]`.
-/// Output layout `(i,a,j,b)`.
-pub fn contract_hh_ladder(b_ij_t: &Tensor<3>, t2_t: &Tensor<4>) -> Array4<f64> {
-    let nocc = t2_t.shape()[0];
-    let nvir = t2_t.shape()[1];
-
-    // Y[P,a,b] = sum_kl B^P_kl t2[k,a,l,b]  (contract k,l=O)
-    let y: ndarray::ArrayD<f64> = einsum!("Pkl,kalb->Pab", b_ij_t, t2_t);
-    let y_t = Tensor::new(y, [Axis::Aux, Axis::V, Axis::V]);
-
-    // R[i,j,a,b] = sum_P B^P_ij Y[P,a,b]; then permute (i,j,a,b)->(i,a,j,b) = axes [0,2,1,3]
-    let r_ijab: ndarray::ArrayD<f64> = einsum!("Pij,Pab->ijab", b_ij_t, &y_t);
-    let res = permute_to_owned(r_ijab.permuted_axes(IxDyn(&[0, 2, 1, 3])).view());
-    res.into_dimensionality::<ndarray::Ix4>()
-        .unwrap()
-        .into_shape_with_order((nocc, nvir, nocc, nvir))
-        .unwrap()
 }

@@ -44,7 +44,7 @@
 //!   `sigma_x_*` (`cohsex.rs` `sigma_x_diag`: −Σ_{P,i occ σ} B̃^P_{mi}²) and
 //!   `sigma_c_*` is ΔΣ_SEX + Σ_COH. Z = 1, no Newton solve.
 //! * Frozen core 0; QP window HOMO−2 … LUMO+2 of the majority spin
-//!   (`default_u_qp_range`), same MO indices for both spins.
+//!   (`default_qp_range`), same MO indices for both spins.
 //! * COHSEX reads only the static eigenpairs, never the frequency stack, so
 //!   the W quadrature is irrelevant; this file runs a small grid
 //!   (`COHSEX_N_QUAD`) and the anchor test proves the independence by running
@@ -421,9 +421,9 @@ fn uhf(sys: &Sys) -> ScfResult {
 fn pdep_cfg(n_quad: usize) -> PdepRpaConfig {
     PdepRpaConfig {
         frozen_core: 0,
-        // Full rank: the dense Lanczos path keeps every dielectric mode.
+        // Full rank: the dense eigensolver keeps every dielectric mode.
         trunc_thresh: 0.0,
-        eigensolver: Eigensolver::Lanczos,
+        eigensolver: Eigensolver::Dense,
         quadrature: QuadratureConfig {
             scheme: QuadratureScheme::GaussLegendre,
             n_points: n_quad,

@@ -375,14 +375,14 @@ pub fn uks_hessian_parts_with(
         let t = phases.begin("XC skeleton (2nd derivative)");
         fitted.two_electron += &pol.skeleton_hessian_for(mode, &geo, [da, db], &mutants.xc)?;
         phases.stop(t);
+        super::first_order::xc_storage_notice(natoms, prep.nbasis(), 2)?;
         let t = phases.begin("XC first-order Fock");
         let vx = pol.first_order_fock_for(mode, &geo, [da, db], &mutants.xc)?;
         phases.stop(t);
-        for (f1, v1) in fitted.first.f1.iter_mut().zip(&vx) {
-            for (f, v) in f1.iter_mut().zip(v1) {
-                *f += v;
-            }
+        for (sp, v) in vx.iter().enumerate() {
+            fitted.first.add(sp, v)?;
         }
+        drop(vx);
         let kernel_mutants = XcMutants {
             gradient_terms: mutants.response_gradient,
             spin: mutants.xc.spin,
@@ -401,7 +401,7 @@ pub fn uks_hessian_parts_with(
         Ok((one_electron, overlap, fitted, kernel, g))
     })?;
     let g = g
-        .with_band_bytes(hessian_band_bytes(config))
+        .with_run_budget(config)
         .fitted(
             fitted_coulomb(ctx, mol, prep, uks)?,
             fitted.df_k.take(),
@@ -410,7 +410,7 @@ pub fn uks_hessian_parts_with(
         .with_uks_xc_mo_response(&kernel, exx * mutants.response_exx)
         .with_density_path_k_if(mutants.cphf_density_path_k);
     let t = phases.begin("coupled UKS CPHF");
-    let resp = ucphf_response_with(&g, uks, nocc, &fitted.first)?;
+    let resp = ucphf_response_with(&g, uks, nocc, fitted.first)?;
     phases.stop(t);
     g.report_phases("UKS CPHF G builds");
     report_cphf_iterations("UKS", &resp);

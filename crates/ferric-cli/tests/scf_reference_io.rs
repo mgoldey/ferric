@@ -133,11 +133,13 @@ fn aux_for(basis: &str) -> &'static str {
 
 /// `scf` holds `[scf]` lines, optionally followed by further tables.
 fn input(mol: &str, basis: &str, kind: &str, scf: &str) -> String {
-    let aux = aux_for(basis);
-    format!(
-        "{mol}[basis]\nname = \"{basis}\"\n[method]\nkind = \"{kind}\"\n\
-         [mp2]\nauxbasis = \"{aux}\"\n[scf]\n{scf}"
-    )
+    // pdep-rpa takes its aux basis from [rpa], in `scf`.
+    let mp2 = if kind == "pdep-rpa" {
+        String::new()
+    } else {
+        format!("[mp2]\nauxbasis = \"{}\"\n", aux_for(basis))
+    };
+    format!("{mol}[basis]\nname = \"{basis}\"\n[method]\nkind = \"{kind}\"\n{mp2}[scf]\n{scf}")
 }
 
 /// An input with no `[mp2]` table (for kinds that would refuse it).

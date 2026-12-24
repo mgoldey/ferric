@@ -111,9 +111,11 @@ pub(crate) fn optimize_result_certificate(
 ///   an omitted `[scf] jk`. The fitted gradient checks its peak memory
 ///   against `memory_budget_gb` (unset: the auto-detected budget) before
 ///   it allocates and raises when it does not fit. The
-///   reference RHF is solved by the gradient driver at a fixed tight density
-///   threshold (1e-9), so the `scf_max_iter` / `scf_energy_conv` /
-///   `scf_density_conv` kwargs raise here. `frozen_core` and
+///   reference SCF of every geometry follows `scf_max_iter`,
+///   `scf_energy_conv`, `scf_density_conv` (default 1e-9 here; a looser value
+///   warns, since the forces lose accuracy), `scf_ri_j_precision` /
+///   `scf_ri_k_precision` (RI-JK) and `scf_eri` (four-centre, which it
+///   selects when `scf_jk` is unset). `frozen_core` and
 ///   `memory_budget_gb` as in `run_rimp2`.
 /// - `"oo-rimp2"`: closed-shell orbital-optimized RI-MP2 (zero-response
 ///   gradient at the converged orbitals). Needs `auxbasis`; `scf_jk` is
@@ -150,9 +152,10 @@ pub(crate) fn optimize_result_certificate(
 /// - `"pdep-rpa"`: closed-shell RHF + RI-dRPA, the CLI's `[rpa]` optimize
 ///   route (`ferric_rpa::optimize::optimize_geometry_rpa`). Needs `auxbasis`;
 ///   `frozen_core`, `memory_budget_gb`, `n_quad` (16), `quadrature`
-///   (gauss-legendre). The reference RHF is exact four-centre at density_conv
-///   1e-9, so the `scf_*`, `scf_jk`, `point_charges` and `external_field`
-///   kwargs raise. `rpa_gradient`: `"analytic"` (Z-vector, full rank, dense
+///   (gauss-legendre). The reference RHF is exact four-centre and follows
+///   `scf_max_iter`, `scf_energy_conv`, `scf_density_conv` (default 1e-9, as
+///   for `"rimp2"`) and `scf_eri`; `scf_jk`, the RI precisions,
+///   `point_charges` and `external_field` raise. `rpa_gradient`: `"analytic"` (Z-vector, full rank, dense
 ///   chi0, Coulomb; raises with a nonzero `trunc_thresh`) or `"fd"` (h = 5e-4
 ///   Bohr); unset runs analytic where it applies and finite differences
 ///   otherwise, the reason recorded in the certificate. `trunc_thresh` unset
@@ -245,7 +248,6 @@ pub(crate) fn run_optimize(
         df_k_aux,
         scf_ri_j_precision,
         scf_ri_k_precision,
-        scf_ri_k_local: scf_ri_k_local.is_some(),
         auxbasis,
         frozen_core,
         scf_jk,
@@ -256,10 +258,9 @@ pub(crate) fn run_optimize(
         c_os,
         c_ss,
         solvent: solvent.is_some(),
-        scf_conv_set: scf_max_iter.is_some()
-            || scf_energy_conv.is_some()
-            || scf_density_conv.is_some(),
-        scf_eri: scf_eri.is_some(),
+        scf_conv: ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
+            .ri_k_local(scf_ri_k_local),
+        scf_eri,
         external: point_charges.is_some() || external_field.is_some(),
         rpa_gradient,
         n_quad,
@@ -275,22 +276,29 @@ pub(crate) fn run_optimize(
     let method = parse_optimize_method(method)?;
     let spin = parse_optimize_reference(reference, &mol.inner)?;
     refuse_unread_optimize_kwargs(method, spin, &k)?;
-    let mut cfg = ferric_scf::options::ScfOptions {
-        external_potential: build_external_potential(point_charges, external_field),
-        pcm: build_pcm_config(solvent, pcm_lebedev_order)?,
-        ..Default::default()
-    }
-    .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
-    .py()?;
-    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
-        .ri_k_local(scf_ri_k_local)
-        .apply(&mut cfg);
-    cfg.xc = xc.map(str::to_string);
-    cfg.df_j_aux = crate::geometry_df_aux(xc, k.df_j_aux.clone());
-    cfg.df_k_aux = crate::geometry_df_aux(xc, k.df_k_aux.clone());
-    geometry_task_scf(&mut cfg, scf_ri_j_precision)?;
-    cfg.ri_k_precision = parse_ri_k_precision(scf_ri_k_precision)?;
-    cfg.eri = crate::scf::parse_eri(scf_eri)?;
+    let external_potential = build_external_potential(point_charges, external_field);
+    let cfg = if matches!(method, OptimizeMethod::Scf | OptimizeMethod::OoRiMp2) {
+        let mut cfg = ferric_scf::options::ScfOptions {
+            external_potential,
+            pcm: build_pcm_config(solvent, pcm_lebedev_order)?,
+            ..Default::default()
+        }
+        .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
+        .py()?;
+        k.scf_conv.apply(&mut cfg);
+        cfg.xc = xc.map(str::to_string);
+        cfg.df_j_aux = crate::geometry_df_aux(xc, k.df_j_aux.clone());
+        cfg.df_k_aux = crate::geometry_df_aux(xc, k.df_k_aux.clone());
+        geometry_task_scf(&mut cfg, scf_ri_j_precision)?;
+        cfg.ri_k_precision = parse_ri_k_precision(scf_ri_k_precision)?;
+        cfg.eri = crate::scf::parse_eri(scf_eri)?;
+        cfg
+    } else {
+        // `solvent` is refused above; `pcm_lebedev_order` without it raises
+        // in `build_pcm_config`.
+        build_pcm_config(solvent, pcm_lebedev_order)?;
+        correlated_reference_config(py, "run_optimize", &k, external_potential)?
+    };
     // Apply the ECP before optimizing: each SCF derives its occupations from
     // `Molecule::nelec()`, which counts ALL electrons until `apply_ecp` has
     // run. Without this an ECP basis (aug-cc-pvdz-pp, Z >= 37) would optimize
@@ -354,7 +362,9 @@ pub(crate) fn run_optimize(
         OptimizeMethod::ScsMp2Terfc => {
             run_optimize_scs_mp2_2terfc(py, &emol, basis_name, &cfg, &opt_config, &k, spin)
         }
-        OptimizeMethod::PdepRpa => run_optimize_pdep_rpa(py, &emol, basis_name, &opt_config, &k),
+        OptimizeMethod::PdepRpa => {
+            run_optimize_pdep_rpa(py, &emol, basis_name, &cfg, &opt_config, &k)
+        }
     }
 }
 
@@ -466,7 +476,6 @@ pub(crate) struct OptimizeKwargs<'a> {
     df_k_aux: Option<crate::AuxArg>,
     scf_ri_j_precision: Option<&'a str>,
     scf_ri_k_precision: Option<&'a str>,
-    scf_ri_k_local: bool,
     auxbasis: Option<&'a str>,
     frozen_core: Option<usize>,
     scf_jk: Option<&'a str>,
@@ -478,10 +487,9 @@ pub(crate) struct OptimizeKwargs<'a> {
     c_ss: Option<f64>,
     /// `solvent=` was given.
     solvent: bool,
-    /// Any of `scf_max_iter` / `scf_energy_conv` / `scf_density_conv` was given.
-    scf_conv_set: bool,
-    /// `scf_eri=` was given.
-    scf_eri: bool,
+    /// `scf_max_iter` / `scf_energy_conv` / `scf_density_conv`.
+    scf_conv: ScfConv,
+    scf_eri: Option<&'a str>,
     /// `point_charges=` or `external_field=` was given.
     external: bool,
     rpa_gradient: Option<&'a str>,
@@ -578,8 +586,7 @@ fn refuse_unread_optimize_kwargs(
         ("solvent", k.solvent),
         ("df_j_aux", k.df_j_aux.is_some()),
         ("df_k_aux", k.df_k_aux.is_some()),
-        ("scf_ri_k_precision", k.scf_ri_k_precision.is_some()),
-        ("scf_ri_k_local", k.scf_ri_k_local),
+        ("scf_ri_k_local", k.scf_conv.ri_k_local.is_some()),
     ];
     let rpa_only = [
         ("rpa_gradient", k.rpa_gradient.is_some()),
@@ -638,19 +645,15 @@ fn refuse_unread_optimize_kwargs(
     }
     unread(&scf_only, who)?;
     if method == OptimizeMethod::PdepRpa {
-        // The RPA gradient drivers solve their own exact four-centre RHF at a
-        // fixed tight density threshold and carry no environment terms.
+        // The RPA gradient drivers solve an exact four-centre RHF and carry no
+        // environment terms.
         unread(&oo_only, who)?;
         unread(
             &[
                 ("scf_jk", k.scf_jk.is_some()),
                 ("jk_auxbasis", k.jk_auxbasis.is_some()),
-                (
-                    "scf_max_iter / scf_energy_conv / scf_density_conv",
-                    k.scf_conv_set,
-                ),
                 ("scf_ri_j_precision", k.scf_ri_j_precision.is_some()),
-                ("scf_eri", k.scf_eri),
+                ("scf_ri_k_precision", k.scf_ri_k_precision.is_some()),
                 ("point_charges / external_field", k.external),
             ],
             who,
@@ -668,21 +671,58 @@ fn refuse_unread_optimize_kwargs(
             | OptimizeMethod::AttRiMp2
             | OptimizeMethod::ScsMp2Terfc
     ) {
-        unread(&oo_only, who)?;
-        let fixed_scf = [
-            (
-                "scf_max_iter / scf_energy_conv / scf_density_conv",
-                k.scf_conv_set,
-            ),
-            ("scf_ri_j_precision", k.scf_ri_j_precision.is_some()),
-            ("scf_eri", k.scf_eri),
-        ];
-        return unread(&fixed_scf, who);
+        return unread(&oo_only, who);
+    }
+    if method == OptimizeMethod::PdepRpa {
+        return Ok(());
     }
     unread(
-        &[("scf_ri_j_precision", k.scf_ri_j_precision.is_some())],
+        &[
+            ("scf_ri_j_precision", k.scf_ri_j_precision.is_some()),
+            ("scf_ri_k_precision", k.scf_ri_k_precision.is_some()),
+        ],
         who,
     )
+}
+
+/// The reference SCF config of a correlated gradient run (`run_optimize` and
+/// `run_frequencies` with `"rimp2"`, `"scs-mp2"`, `"att-rimp2"`,
+/// `"scs-mp2-2terfc"` or `"pdep-rpa"`; `caller` prefixes the warning): the
+/// `scf_*` kwargs of `k` over the gradient's defaults, lowered as the CLI
+/// lowers `[scf]` for the same kinds. The gradient at every geometry and the
+/// certificate's SCF run on it.
+fn correlated_reference_config(
+    py: Python<'_>,
+    caller: &str,
+    k: &OptimizeKwargs,
+    external_potential: Option<ferric_core::external_potential::ExternalPotential>,
+) -> PyResult<RhfConfig> {
+    use ferric_scf::scf_jk::ReferenceScf;
+    let ScfConv {
+        max_iter,
+        energy_conv,
+        density_conv,
+        // Refused by these methods before this runs.
+        ri_k_local: _,
+    } = k.scf_conv;
+    if let Some(w) =
+        density_conv.and_then(|v| ReferenceScf::loose_density_conv_warning("scf_density_conv", v))
+    {
+        crate::scf::emit_runtime_warning(py, format!("{caller}: {w}"));
+    }
+    ferric_scf::options::ScfOptions {
+        max_iter,
+        energy_conv,
+        density_conv,
+        ri_j_precision: crate::parse_ri_j_precision(k.scf_ri_j_precision)?,
+        ri_k_precision: parse_ri_k_precision(k.scf_ri_k_precision)?,
+        eri: Some(crate::scf::parse_eri(k.scf_eri)?),
+        external_potential,
+        ..Default::default()
+    }
+    .for_gradient_reference()
+    .into_rhf_config(ferric_scf::df_j::RiJTask::Geometry)
+    .py()
 }
 
 /// The optimizer settings `run_optimize` exposes; the rest stay at the
@@ -1091,7 +1131,7 @@ fn run_optimize_rimp2(
     k: &OptimizeKwargs,
     spin: ferric_scf::Spin,
 ) -> PyResult<PyOptimizeResult> {
-    let scf_jk = mp2_gradient_scf_jk(k, basis_name, "rimp2")?;
+    let scf_jk = mp2_gradient_scf_jk(k, basis_name, "rimp2", cfg)?;
     let mp2_config = RiMp2Config {
         frozen_core: k.frozen_core.unwrap_or(0),
         memory_budget_bytes: budget_bytes_from_gb(k.memory_budget_gb),
@@ -1159,7 +1199,6 @@ fn rpa_gradient_config(
         frozen_core: frozen_core.unwrap_or(0),
         trunc_thresh,
         eigensolver_max_vecs: 0,
-        eigensolver_conv_thresh: 1e-8,
         quadrature: QuadratureConfig {
             scheme,
             n_points: n_quad.unwrap_or(16),
@@ -1173,7 +1212,6 @@ fn rpa_gradient_config(
         memory_budget_bytes,
         need_inv_dielectric_freq: false,
         need_eigenvalues_freq: false,
-        verbose: false,
     };
     Ok((cfg, requested))
 }
@@ -1189,10 +1227,11 @@ fn run_optimize_pdep_rpa(
     py: Python<'_>,
     emol: &Molecule,
     basis_name: &str,
+    cfg: &RhfConfig,
     opt_config: &OptimizeConfig,
     k: &OptimizeKwargs,
 ) -> PyResult<PyOptimizeResult> {
-    use ferric_rpa::gradient::RpaGradientMethod;
+    use ferric_rpa::gradient::{RpaGradientMethod, RpaGradientRoute};
     let op = Operator::coulomb();
     let (rpa_cfg, requested) = rpa_gradient_config(
         k.frozen_core,
@@ -1206,21 +1245,21 @@ fn run_optimize_pdep_rpa(
         Some(g) => (g, None),
         None => RpaGradientMethod::resolve_default(&rpa_cfg, op),
     };
+    let route = RpaGradientRoute::from(gradient).with_reference(cfg).py()?;
     let obs = basis::bundled(basis_name).map_err(make_err)?;
     let aux = basis::bundled(k.auxbasis.unwrap_or_default()).map_err(make_err)?;
     let r = py
         .allow_threads(|| {
             ferric_rpa::optimize::optimize_geometry_rpa(
-                emol, &obs, &aux, op, &rpa_cfg, opt_config, gradient,
+                emol, &obs, &aux, op, &rpa_cfg, opt_config, route,
             )
         })
         .map_err(make_err)?;
-    let ref_cfg = RhfConfig::gradient_reference(None).for_geometry_task();
     let certificate_data = correlated_optimize_certificate(
         "pdep-rpa",
         &r.mol,
         basis_name,
-        &ref_cfg,
+        cfg,
         OptimizeRun {
             converged: r.converged,
             steps: r.steps,
@@ -1256,7 +1295,7 @@ fn run_optimize_scs_mp2(
     spin: ferric_scf::Spin,
 ) -> PyResult<PyOptimizeResult> {
     require_reference_follows_multiplicity("scs-mp2", emol, spin)?;
-    let scf_jk = mp2_gradient_scf_jk(k, basis_name, "scs-mp2")?;
+    let scf_jk = mp2_gradient_scf_jk(k, basis_name, "scs-mp2", cfg)?;
     let d = ferric_mp2::scs::ScsMp2Config::default();
     let scs_config = ferric_mp2::scs::ScsMp2Config {
         c_os: k.c_os.unwrap_or(d.c_os),
@@ -1350,7 +1389,7 @@ fn run_optimize_scs_mp2_2terfc(
 ) -> PyResult<PyOptimizeResult> {
     require_reference_follows_multiplicity("scs-mp2-2terfc", emol, spin)?;
     let scs_config = scs_2terfc_gradient_config("run_optimize", basis_name, k)?;
-    let scf_jk = mp2_gradient_scf_jk(k, basis_name, "scs-mp2-2terfc")?;
+    let scf_jk = mp2_gradient_scf_jk(k, basis_name, "scs-mp2-2terfc", cfg)?;
     let obs = basis::bundled(basis_name).map_err(make_err)?;
     let aux = basis::bundled(k.auxbasis.unwrap_or_default()).map_err(make_err)?;
     let ext = cfg.external_potential.clone();
@@ -1448,7 +1487,7 @@ fn run_optimize_att_rimp2(
     if let Some(terfc_op) =
         att_terfc_operator("run_optimize", k.att_operator, k.r0, k.omega, basis_name)?
     {
-        let scf_jk = mp2_gradient_scf_jk(k, basis_name, "att-rimp2")?;
+        let scf_jk = mp2_gradient_scf_jk(k, basis_name, "att-rimp2", cfg)?;
         let ri = ferric_mp2::rimp2::RiMp2Config {
             frozen_core: k.frozen_core.unwrap_or(0),
             memory_budget_bytes: budget_bytes_from_gb(k.memory_budget_gb),
@@ -1492,9 +1531,9 @@ fn run_optimize_att_rimp2(
             "run_optimize: method=\"att-rimp2\": omega must be finite and > 0 (Å⁻¹), got {omega}"
         )));
     }
-    let scf_jk = mp2_gradient_scf_jk(k, basis_name, "att-rimp2")?;
+    let scf_jk = mp2_gradient_scf_jk(k, basis_name, "att-rimp2", cfg)?;
     let att_config = ferric_mp2::attenuated::AttenuatedMp2Config {
-        omega: omega * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV,
+        omega: omega * ferric_core::units::BOHR_INV_PER_ANG_INV,
         scaling: 1.0,
         frozen_core: k.frozen_core.unwrap_or(0),
         screen_thresh: None,
@@ -1549,7 +1588,7 @@ fn optimize_scf_jk(k: &OptimizeKwargs, basis_name: &str) -> PyResult<ferric_scf:
             )));
         }
     }
-    let default = if k.scf_eri {
+    let default = if k.scf_eri.is_some() {
         ScfJkMode::Exact
     } else {
         ScfJkMode::RiJk
@@ -1566,16 +1605,27 @@ fn optimize_scf_jk(k: &OptimizeKwargs, basis_name: &str) -> PyResult<ferric_scf:
 }
 
 /// `scf_jk` / `jk_auxbasis` of a relaxed-MP2-gradient optimize (`who` =
-/// "rimp2" / "scs-mp2"): [`optimize_scf_jk`], four-centre or RI-JK; anything
-/// else raises.
+/// "rimp2" / "scs-mp2"): [`optimize_scf_jk`], four-centre or RI-JK, with the
+/// reference SCF solved on `cfg` ([`correlated_reference_config`]); any other
+/// route, or a kwarg the route does not read, raises.
 fn mp2_gradient_scf_jk(
     k: &OptimizeKwargs,
     basis_name: &str,
     who: &str,
+    cfg: &RhfConfig,
 ) -> PyResult<ferric_scf::scf_jk::ScfJk> {
     use ferric_scf::scf_jk::{ScfJk, ScfJkMode};
     let jk = optimize_scf_jk(k, basis_name)?;
-    match jk.mode {
+    let fit_precision = k.scf_ri_j_precision.is_some() || k.scf_ri_k_precision.is_some();
+    let jk = match jk.mode {
+        ScfJkMode::Exact if fit_precision => Err(value_error(format!(
+            "run_optimize: method=\"{who}\": scf_ri_j_precision / scf_ri_k_precision are not read \
+             with a four-centre reference (scf_jk=\"exact\")"
+        ))),
+        ScfJkMode::RiJk if k.scf_eri.is_some() => Err(value_error(format!(
+            "run_optimize: method=\"{who}\": scf_eri is not read with an RI-JK reference \
+             (use scf_jk=\"exact\")"
+        ))),
         ScfJkMode::Exact => Ok(ScfJk::exact()),
         ScfJkMode::RiJk => Ok(jk),
         _ => Err(value_error(format!(
@@ -1583,7 +1633,9 @@ fn mp2_gradient_scf_jk(
              reference (scf_jk=\"exact\" | \"rijk\"); got scf_jk={:?}",
             jk.mode.as_str()
         ))),
-    }
+    }?;
+    jk.with_reference(cfg)
+        .map_err(|e| value_error(format!("run_optimize: method=\"{who}\": {e}")))
 }
 
 /// The result of a relaxed-MP2-gradient optimize of `kind`, certified on the
@@ -1598,8 +1650,7 @@ fn mp2_gradient_optimize_result(
     opt_config: &OptimizeConfig,
     spin: ferric_scf::Spin,
 ) -> PyOptimizeResult {
-    let mut ref_cfg = RhfConfig::gradient_reference(ext).for_geometry_task();
-    scf_jk.apply(&mut ref_cfg);
+    let ref_cfg = scf_jk.on_route(&scf_jk.reference.config(ext.as_ref()));
     let certificate_data = correlated_optimize_certificate(
         kind,
         &r.mol,
@@ -1944,7 +1995,8 @@ impl PyFrequencyResult {
 /// `xc` promotes it to the matching KS variant (RKS/UKS/ROKS).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: SCF controls of every
-/// SCF the run does (defaults 200, 1e-3, 1e-6, as in `run_rhf`'s `max_iter`,
+/// SCF the run does (defaults 200, 1e-3, 1e-6, or 1e-9 for the density with
+/// the correlated methods, `"oo-rimp2"` excepted, which refuses them; as in `run_rhf`'s `max_iter`,
 /// `energy_conv`, `density_conv`; those bare names are deprecated aliases). A finite-difference
 /// Hessian differentiates SCF gradients, so its noise floor is the SCF's.
 ///
@@ -2047,6 +2099,62 @@ pub(crate) fn run_frequencies(
              {method:?}); the CLI's [frequencies] resume covers every kind"
         )));
     }
+    let max_iter = alias_kwarg(
+        py,
+        "run_frequencies",
+        "max_iter",
+        "scf_max_iter",
+        max_iter,
+        scf_max_iter,
+    )?;
+    let energy_conv = alias_kwarg(
+        py,
+        "run_frequencies",
+        "energy_conv",
+        "scf_energy_conv",
+        energy_conv,
+        scf_energy_conv,
+    )?;
+    let density_conv = alias_kwarg(
+        py,
+        "run_frequencies",
+        "density_conv",
+        "scf_density_conv",
+        density_conv,
+        scf_density_conv,
+    )?;
+    // The kwargs of the correlated methods (each refuses below those it does
+    // not read).
+    let k = OptimizeKwargs {
+        xc: None,
+        dispersion: None,
+        df_j_aux: None,
+        df_k_aux: None,
+        scf_ri_j_precision,
+        scf_ri_k_precision,
+        auxbasis,
+        frozen_core,
+        scf_jk,
+        jk_auxbasis,
+        memory_budget_gb,
+        oo_max_iter,
+        oo_grad_conv,
+        c_os,
+        c_ss,
+        solvent: false,
+        scf_conv: ScfConv::new(max_iter, energy_conv, density_conv),
+        scf_eri,
+        external: false,
+        rpa_gradient,
+        n_quad,
+        quadrature,
+        trunc_thresh,
+        omega,
+        att_operator,
+        r0,
+        r0_bonded,
+        r0_nonbonded,
+    };
     // Kwargs only the RI-MP2-family methods read (`omega`, `att_operator`,
     // `r0`: att-rimp2 only; `c_os` / `c_ss`: scs-mp2 and scs-mp2-2terfc;
     // `r0_bonded` / `r0_nonbonded`: scs-mp2-2terfc only; `oo_*`: oo-rimp2
@@ -2109,22 +2217,8 @@ pub(crate) fn run_frequencies(
                 ("hessian", hessian != "auto"),
                 ("dispersion", dispersion.is_some()),
                 (
-                    "scf_max_iter / scf_energy_conv / scf_density_conv / max_iter / \
-                     energy_conv / density_conv",
-                    max_iter.is_some()
-                        || energy_conv.is_some()
-                        || density_conv.is_some()
-                        || scf_max_iter.is_some()
-                        || scf_energy_conv.is_some()
-                        || scf_density_conv.is_some(),
-                ),
-                (
-                    "df_j_aux / df_k_aux / scf_ri_j_precision / scf_ri_k_precision \
-                     (use scf_jk / jk_auxbasis)",
-                    df_j_aux.is_some()
-                        || df_k_aux.is_some()
-                        || scf_ri_j_precision.is_some()
-                        || scf_ri_k_precision.is_some(),
+                    "df_j_aux / df_k_aux (use scf_jk / jk_auxbasis)",
+                    df_j_aux.is_some() || df_k_aux.is_some(),
                 ),
                 ("scf_relativistic", scf_relativistic.is_some()),
                 ("scf_ri_k_local", scf_ri_k_local.is_some()),
@@ -2150,13 +2244,7 @@ pub(crate) fn run_frequencies(
                 reference,
                 delta,
                 scf_warm_start,
-                auxbasis,
-                frozen_core,
-                (omega, att_operator, r0),
-                scf_jk,
-                jk_auxbasis,
-                scf_eri.is_some(),
-                memory_budget_gb,
+                &k,
                 py,
             );
         }
@@ -2171,24 +2259,9 @@ pub(crate) fn run_frequencies(
                 ("hessian", hessian != "auto"),
                 ("dispersion", dispersion.is_some()),
                 (
-                    "scf_max_iter / scf_energy_conv / scf_density_conv / max_iter / \
-                     energy_conv / density_conv",
-                    max_iter.is_some()
-                        || energy_conv.is_some()
-                        || density_conv.is_some()
-                        || scf_max_iter.is_some()
-                        || scf_energy_conv.is_some()
-                        || scf_density_conv.is_some(),
+                    "df_j_aux / df_k_aux (use scf_jk / jk_auxbasis)",
+                    df_j_aux.is_some() || df_k_aux.is_some(),
                 ),
-                (
-                    "df_j_aux / df_k_aux / scf_ri_j_precision / scf_ri_k_precision \
-                     (use scf_jk / jk_auxbasis)",
-                    df_j_aux.is_some()
-                        || df_k_aux.is_some()
-                        || scf_ri_j_precision.is_some()
-                        || scf_ri_k_precision.is_some(),
-                ),
-                ("scf_eri", scf_eri.is_some()),
                 ("scf_relativistic", scf_relativistic.is_some()),
                 ("scf_ri_k_local", scf_ri_k_local.is_some()),
                 ("rpa_gradient", rpa_gradient.is_some()),
@@ -2202,11 +2275,29 @@ pub(crate) fn run_frequencies(
                 _ => &scs_only,
             };
             let oo_refused: &[(&str, bool)] = if method == "oo-rimp2" { &[] } else { &oo_only };
+            // The starting RHF of the oo-rimp2 gradient runs on its defaults.
+            let start_only = [
+                (
+                    "scf_max_iter / scf_energy_conv / scf_density_conv",
+                    max_iter.is_some() || energy_conv.is_some() || density_conv.is_some(),
+                ),
+                (
+                    "scf_ri_j_precision / scf_ri_k_precision",
+                    scf_ri_j_precision.is_some() || scf_ri_k_precision.is_some(),
+                ),
+                ("scf_eri", scf_eri.is_some()),
+            ];
+            let start_refused: &[(&str, bool)] = if method == "oo-rimp2" {
+                &start_only
+            } else {
+                &[]
+            };
             if let Some((name, _)) = unread
                 .iter()
                 .chain(omega_only.iter())
                 .chain(scs_refused.iter())
                 .chain(oo_refused.iter())
+                .chain(start_refused.iter())
                 .find(|(_, set)| *set)
             {
                 return Err(value_error(format!(
@@ -2221,37 +2312,7 @@ pub(crate) fn run_frequencies(
                 reference,
                 delta,
                 scf_warm_start,
-                &OptimizeKwargs {
-                    xc: None,
-                    dispersion: None,
-                    df_j_aux: None,
-                    df_k_aux: None,
-                    scf_ri_j_precision: None,
-                    scf_ri_k_precision: None,
-                    scf_ri_k_local: false,
-                    auxbasis,
-                    frozen_core,
-                    scf_jk,
-                    jk_auxbasis,
-                    memory_budget_gb,
-                    oo_max_iter,
-                    oo_grad_conv,
-                    c_os,
-                    c_ss,
-                    solvent: false,
-                    scf_conv_set: false,
-                    scf_eri: false,
-                    external: false,
-                    rpa_gradient: None,
-                    n_quad: None,
-                    quadrature: None,
-                    trunc_thresh: None,
-                    omega: None,
-                    att_operator: None,
-                    r0: None,
-                    r0_bonded,
-                    r0_nonbonded,
-                },
+                &k,
                 py,
             );
         }
@@ -2267,22 +2328,11 @@ pub(crate) fn run_frequencies(
                 ("hessian", hessian != "auto"),
                 ("dispersion", dispersion.is_some()),
                 (
-                    "scf_max_iter / scf_energy_conv / scf_density_conv / max_iter / \
-                     energy_conv / density_conv",
-                    max_iter.is_some()
-                        || energy_conv.is_some()
-                        || density_conv.is_some()
-                        || scf_max_iter.is_some()
-                        || scf_energy_conv.is_some()
-                        || scf_density_conv.is_some(),
-                ),
-                (
-                    "df_j_aux / df_k_aux / scf_ri_j_precision / scf_ri_k_precision / scf_eri",
+                    "df_j_aux / df_k_aux / scf_ri_j_precision / scf_ri_k_precision",
                     df_j_aux.is_some()
                         || df_k_aux.is_some()
                         || scf_ri_j_precision.is_some()
-                        || scf_ri_k_precision.is_some()
-                        || scf_eri.is_some(),
+                        || scf_ri_k_precision.is_some(),
                 ),
                 ("scf_relativistic", scf_relativistic.is_some()),
                 ("scf_ri_k_local", scf_ri_k_local.is_some()),
@@ -2293,19 +2343,7 @@ pub(crate) fn run_frequencies(
                      RHF + RI-dRPA, central differences of its nuclear gradient)"
                 )));
             }
-            return run_frequencies_pdep_rpa(
-                mol,
-                basis_name,
-                delta,
-                scf_warm_start,
-                auxbasis,
-                frozen_core,
-                rpa_gradient,
-                n_quad,
-                quadrature,
-                trunc_thresh,
-                py,
-            );
+            return run_frequencies_pdep_rpa(mol, basis_name, delta, scf_warm_start, &k, py);
         }
         other => {
             return Err(value_error(format!(
@@ -2313,31 +2351,6 @@ pub(crate) fn run_frequencies(
             )))
         }
     }
-    let max_iter = alias_kwarg(
-        py,
-        "run_frequencies",
-        "max_iter",
-        "scf_max_iter",
-        max_iter,
-        scf_max_iter,
-    )?;
-    let energy_conv = alias_kwarg(
-        py,
-        "run_frequencies",
-        "energy_conv",
-        "scf_energy_conv",
-        energy_conv,
-        scf_energy_conv,
-    )?;
-    let density_conv = alias_kwarg(
-        py,
-        "run_frequencies",
-        "density_conv",
-        "scf_density_conv",
-        density_conv,
-        scf_density_conv,
-    )?;
-
     // Strict, like the CLI: an unrecognized reference must ERROR rather than
     // silently running RHF and handing back frequencies for the wrong system.
     let refr = match reference {
@@ -2463,28 +2476,24 @@ pub(crate) fn run_frequencies(
 /// same shared mass-weighting and projection as the SCF frequencies. The
 /// gradient follows `rpa_gradient` exactly as in `run_optimize`
 /// (`resolve_default` when unset).
-#[allow(clippy::too_many_arguments)]
 fn run_frequencies_pdep_rpa(
     mol: &PyMolecule,
     basis_name: &str,
     delta: Option<f64>,
     scf_warm_start: Option<bool>,
-    auxbasis: Option<&str>,
-    frozen_core: Option<usize>,
-    rpa_gradient: Option<&str>,
-    n_quad: Option<usize>,
-    quadrature: Option<&str>,
-    trunc_thresh: Option<f64>,
+    k: &OptimizeKwargs,
     py: Python<'_>,
 ) -> PyResult<PyFrequencyResult> {
+    use ferric_rpa::gradient::{RpaGradientMethod, RpaGradientRoute};
     use ferric_scf::frequencies::FrequencyConfig;
-    let aux_name = auxbasis.ok_or_else(|| {
+    let aux_name = k.auxbasis.ok_or_else(|| {
         value_error(
             "run_frequencies: method=\"pdep-rpa\" needs auxbasis= (the RI basis, e.g. \
              \"cc-pvdz-ri\")"
                 .to_string(),
         )
     })?;
+    let ref_cfg = correlated_reference_config(py, "run_frequencies", k, None)?;
     let mut fcfg = FrequencyConfig::default();
     if let Some(d) = delta {
         if !(d.is_finite() && d > 0.0) {
@@ -2496,18 +2505,21 @@ fn run_frequencies_pdep_rpa(
     }
     fcfg.scf_warm_start = scf_warm_start.unwrap_or(false);
     let (rpa_cfg, requested) = rpa_gradient_config(
-        frozen_core,
-        rpa_gradient,
-        n_quad,
-        quadrature,
-        trunc_thresh,
+        k.frozen_core,
+        k.rpa_gradient,
+        k.n_quad,
+        k.quadrature,
+        k.trunc_thresh,
         None,
     )?;
     let op = Operator::coulomb();
     let (gradient, fallback) = match requested {
         Some(g) => (g, None),
-        None => ferric_rpa::gradient::RpaGradientMethod::resolve_default(&rpa_cfg, op),
+        None => RpaGradientMethod::resolve_default(&rpa_cfg, op),
     };
+    let route = RpaGradientRoute::from(gradient)
+        .with_reference(&ref_cfg)
+        .py()?;
     let obs = basis::bundled(basis_name).map_err(make_err)?;
     let aux = basis::bundled(aux_name).map_err(make_err)?;
     let m = EcpMolecule::new(mol.inner.clone(), &obs).into_mol();
@@ -2516,7 +2528,13 @@ fn run_frequencies_pdep_rpa(
         .allow_threads(|| {
             let mut warm = ferric_scf::warm_start::ScfWarmStart::anchored(fcfg.scf_warm_start);
             let (energy, _) = ferric_rpa::gradient::total_rpa_gradient_by(
-                &m, &obs, &aux, op, &rpa_cfg, gradient, &mut warm,
+                &m,
+                &obs,
+                &aux,
+                op,
+                &rpa_cfg,
+                route.clone(),
+                &mut warm,
             )?;
             ferric_scf::frequencies::harmonic_frequencies_from_gradient(
                 &m,
@@ -2524,14 +2542,19 @@ fn run_frequencies_pdep_rpa(
                 energy,
                 |g| {
                     ferric_rpa::gradient::total_rpa_gradient_by(
-                        g, &obs, &aux, op, &rpa_cfg, gradient, &mut warm,
+                        g,
+                        &obs,
+                        &aux,
+                        op,
+                        &rpa_cfg,
+                        route.clone(),
+                        &mut warm,
                     )
                     .map(|(_, grad)| grad)
                 },
             )
         })
         .map_err(make_err)?;
-    let ref_cfg = RhfConfig::gradient_reference(None).for_geometry_task();
     let (kind, reference) =
         task_reference_certificate(&m, basis_name, &ref_cfg, ferric_scf::Spin::Restricted);
     let _ = kind;
@@ -2564,30 +2587,24 @@ fn run_frequencies_pdep_rpa(
 /// `att_operator` / `r0` (Å; `"terfc"` runs `total_terfc_rimp2_gradient_on`,
 /// closed shell only) and the reference (`scf_jk`, `jk_auxbasis`) follow
 /// `run_optimize`.
-#[allow(clippy::too_many_arguments)]
 fn run_frequencies_att_rimp2(
     mol: &PyMolecule,
     basis_name: &str,
     reference: Option<&str>,
     delta: Option<f64>,
     scf_warm_start: Option<bool>,
-    auxbasis: Option<&str>,
-    frozen_core: Option<usize>,
-    (omega, att_operator, r0): (Option<f64>, Option<&str>, Option<f64>),
-    scf_jk: Option<&str>,
-    jk_auxbasis: Option<&str>,
-    scf_eri_set: bool,
-    memory_budget_gb: Option<f64>,
+    k: &OptimizeKwargs,
     py: Python<'_>,
 ) -> PyResult<PyFrequencyResult> {
     use ferric_scf::frequencies::FrequencyConfig;
-    let aux_name = auxbasis.ok_or_else(|| {
+    let aux_name = k.auxbasis.ok_or_else(|| {
         value_error(
             "run_frequencies: method=\"att-rimp2\" needs auxbasis= (the RI basis, e.g. \
              \"cc-pvdz-ri\")"
                 .to_string(),
         )
     })?;
+    let cfg = &correlated_reference_config(py, "run_frequencies", k, None)?;
     // The reference follows the molecule's multiplicity, as the CLI's does:
     // UHF + the unrestricted gradient for an open shell.
     let spin = mp2_frequency_spin("att-rimp2", reference, mol.inner.multiplicity)?;
@@ -2597,13 +2614,14 @@ fn run_frequencies_att_rimp2(
     } else {
         ferric_mp2::att_rimp2_gradient::total_att_rimp2_gradient_on
     };
-    let terfc_op = att_terfc_operator("run_frequencies", att_operator, r0, omega, basis_name)?;
+    let terfc_op =
+        att_terfc_operator("run_frequencies", k.att_operator, k.r0, k.omega, basis_name)?;
     let terfc_on = if open_shell {
         ferric_mp2::att_rimp2_gradient::total_u_terfc_rimp2_gradient_on
     } else {
         ferric_mp2::att_rimp2_gradient::total_terfc_rimp2_gradient_on
     };
-    let omega = omega.unwrap_or(0.420);
+    let omega = k.omega.unwrap_or(0.420);
     if !(omega.is_finite() && omega > 0.0) {
         return Err(value_error(format!(
             "run_frequencies: method=\"att-rimp2\": omega must be finite and > 0 (Å⁻¹), got {omega}"
@@ -2619,49 +2637,18 @@ fn run_frequencies_att_rimp2(
         fcfg.delta = d;
     }
     fcfg.scf_warm_start = scf_warm_start.unwrap_or(false);
-    let k = OptimizeKwargs {
-        xc: None,
-        dispersion: None,
-        df_j_aux: None,
-        df_k_aux: None,
-        scf_ri_j_precision: None,
-        scf_ri_k_precision: None,
-        scf_ri_k_local: false,
-        auxbasis,
-        frozen_core,
-        scf_jk,
-        jk_auxbasis,
-        memory_budget_gb,
-        oo_max_iter: None,
-        oo_grad_conv: None,
-        c_os: None,
-        c_ss: None,
-        solvent: false,
-        scf_conv_set: false,
-        scf_eri: scf_eri_set,
-        external: false,
-        rpa_gradient: None,
-        n_quad: None,
-        quadrature: None,
-        trunc_thresh: None,
-        omega: Some(omega),
-        att_operator: None,
-        r0: None,
-        r0_bonded: None,
-        r0_nonbonded: None,
-    };
-    let scf_jk = mp2_gradient_scf_jk(&k, basis_name, "att-rimp2")?;
+    let scf_jk = mp2_gradient_scf_jk(k, basis_name, "att-rimp2", cfg)?;
     let ri = ferric_mp2::rimp2::RiMp2Config {
-        frozen_core: frozen_core.unwrap_or(0),
-        memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
+        frozen_core: k.frozen_core.unwrap_or(0),
+        memory_budget_bytes: budget_bytes_from_gb(k.memory_budget_gb),
         ..Default::default()
     };
     let att_config = ferric_mp2::attenuated::AttenuatedMp2Config {
-        omega: omega * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV,
+        omega: omega * ferric_core::units::BOHR_INV_PER_ANG_INV,
         scaling: 1.0,
-        frozen_core: frozen_core.unwrap_or(0),
+        frozen_core: k.frozen_core.unwrap_or(0),
         screen_thresh: None,
-        memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
+        memory_budget_bytes: budget_bytes_from_gb(k.memory_budget_gb),
     };
     let obs = basis::bundled(basis_name).map_err(make_err)?;
     let aux = basis::bundled(aux_name).map_err(make_err)?;
@@ -2684,8 +2671,7 @@ fn run_frequencies_att_rimp2(
             )
         })
         .map_err(make_err)?;
-    let mut ref_cfg = RhfConfig::gradient_reference(None).for_geometry_task();
-    scf_jk.apply(&mut ref_cfg);
+    let ref_cfg = scf_jk.on_route(&scf_jk.reference.config(None));
     let (_, reference) = task_reference_certificate(&m, basis_name, &ref_cfg, spin);
     let certificate_data = match reference {
         Ok(reference) => {
@@ -2807,9 +2793,9 @@ fn run_frequencies_mp2_family(
         let label = ferric_mp2::optimize::oo_rimp2_gradient_label(&cfg);
         (None, cfg.for_geometry_task(), label, Some(oo))
     } else {
-        let jk = mp2_gradient_scf_jk(k, basis_name, kind)?;
-        let mut ref_cfg = RhfConfig::gradient_reference(None).for_geometry_task();
-        jk.apply(&mut ref_cfg);
+        let cfg = &correlated_reference_config(py, "run_frequencies", k, None)?;
+        let jk = mp2_gradient_scf_jk(k, basis_name, kind, cfg)?;
+        let ref_cfg = jk.on_route(&jk.reference.config(None));
         let label = ferric_mp2::optimize::rimp2_gradient_label(&jk);
         (Some(jk), ref_cfg, label, None)
     };

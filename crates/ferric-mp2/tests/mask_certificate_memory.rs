@@ -8,9 +8,10 @@ use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
 use ferric_core::FerricError;
 use ferric_mp2::lmp2_amplitude::LocalMp2Memory;
 use ferric_mp2::lmp2_mask_certificate::{mask_certificate, MaskCertificate, MaskCertificateInputs};
-use ferric_mp2::local_memory::{local_memory_minimum, LocalRoute, LocalShapes};
-use ferric_mp2::ragged::{pcg_least_vectors, PairBlock, Ragged};
+use ferric_mp2::local_memory::{local_memory_check, local_memory_minimum, LocalRoute, LocalShapes};
+use ferric_mp2::ragged::{pcg_least_vectors, Denominators, PairBlock, Ragged};
 use ndarray::{array, Array2};
+use std::sync::Arc;
 
 /// One occupied and two virtual orbitals with one kept amplitude; `tau = inf`
 /// leaves the other three in the far set, so the Gram matrix (1 x 1) is built.
@@ -18,16 +19,22 @@ fn one_kept_of_four() -> Result<MaskCertificate, FerricError> {
     let one = |x: f64| Array2::from_elem((1, 1), x);
     let f_vv = array![[1.5, 0.1], [0.1, 2.0]];
     let btilde = array![[1.0, 0.5]];
+    let fvv = Arc::new(one(1.5));
     let rg = Ragged::from_pairs(vec![PairBlock {
         i: 0,
         j: 0,
         da: vec![0],
         db: vec![0],
         pat: vec![true],
-        fvv_aa: one(1.5),
-        fvv_bb: one(1.5),
+        fvv_aa: Arc::clone(&fvv),
+        fvv_bb: fvv,
+        fvv_of_mirror: false,
         j_blk: one(1.0),
-        denom: one(4.0),
+        denom: Denominators {
+            row: vec![1.5],
+            col: vec![1.5],
+            occ: [-0.5, -0.5],
+        },
         pos_da: vec![0],
         pos_db: vec![0],
     }]);
@@ -102,6 +109,37 @@ fn early_check_counts_the_certificate_at_eps_zero() {
     let cert = factor + 4 * amplitudes;
     assert!(cert > without);
     assert_eq!(need(0.0, true) - need(0.0, false), (cert - without) * 8);
+}
+
+/// The early refusal names `mask_certificate = false` exactly when the run fits
+/// without the certificate.
+#[test]
+fn early_refusal_names_the_way_out_only_when_it_fits() {
+    let s = LocalShapes {
+        nbas: 24,
+        naux: 200,
+        no: 5,
+        nv: 19,
+    };
+    let model = |mask_certificate: bool| LocalMp2Memory {
+        eps: 1e-4,
+        route: LocalRoute::GlobalFactor,
+        mask_certificate,
+    };
+    let [without, with] = [false, true].map(|c| local_memory_minimum("test", &model(c), &s));
+    assert!(without < with);
+    let refusal = |cert: bool, budget: usize| {
+        local_memory_check("test", &model(cert), &s, Some(budget))
+            .unwrap_err()
+            .to_string()
+    };
+    for budget in [without, with - 1] {
+        let e = refusal(true, budget);
+        assert!(e.contains("mask_certificate = false"), "{e}");
+    }
+    for e in [refusal(true, without - 1), refusal(false, without - 1)] {
+        assert!(!e.contains("mask_certificate = false"), "{e}");
+    }
 }
 
 /// At eps > 0 the pattern is unknown, but the certificate always holds either

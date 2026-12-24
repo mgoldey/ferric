@@ -26,7 +26,7 @@ The chapter covers:
 Every solver reads canonical HF orbitals and RI integrals
 $(pq|rs) = \sum_P B^P_{pq}B^P_{rs}$ (section @sec:factorization-and-metric). The solvers read
 restricted orbitals, except spin-blocked UCCSD and UCCSD(T) (section @sec:uccsd,
-UHF) and the library-only open-shell LinLCCD.
+UHF) and the open-shell LinLCCD (`hh` and `drivers-only`, UHF).
 
 The solvers fall into three index conventions:
 

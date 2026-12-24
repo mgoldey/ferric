@@ -4,6 +4,7 @@
 //! they live beside the other population-partition properties of
 //! [`super`]. `ferric_rpa::properties` re-exports every public item here.
 
+use ferric_core::linalg::max_or_nan;
 use ferric_core::mol::Molecule;
 use ferric_core::worker_width::{try_ordered_waves, WorkerWidth};
 use ferric_core::FerricError;
@@ -1050,13 +1051,71 @@ pub fn hirshfeld_volume_density_derivative(
 /// back to the nearest state.
 ///
 /// Returns per-atom charges q_A = Z_A − N_A, charge-conserving and equal for
-/// symmetry-equivalent atoms.
+/// symmetry-equivalent atoms. A loop that does not converge in
+/// [`HirshfeldIConfig::default`]`.max_iter` iterations still returns its last
+/// charges, with a warning on stderr; use [`hirshfeld_i_charges_report`] to
+/// read whether it converged.
 pub fn hirshfeld_i_charges(
     mol: &Molecule,
     obs_bs: &ferric_core::basis::BasisSet,
     density: &Array2<f64>,
     proatom: &dyn Fn(i32, i32) -> Option<RadialProatom>,
 ) -> Result<Vec<f64>, FerricError> {
+    let r =
+        hirshfeld_i_charges_report(mol, obs_bs, density, proatom, &HirshfeldIConfig::default())?;
+    if !r.converged {
+        eprintln!(
+            "[hirshfeld-i] WARNING: the charge iteration did not converge in {} iterations \
+             (last max |dq| = {:.2e}, tolerance {:.1e}); the charges are the last iterate.",
+            r.iterations, r.max_dq, r.tol
+        );
+    }
+    Ok(r.charges)
+}
+
+/// Iteration limits of [`hirshfeld_i_charges_report`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HirshfeldIConfig {
+    /// Most charge iterations (default 50).
+    pub max_iter: usize,
+    /// Converged when the largest change `|q_new - q|` of any atom falls
+    /// below this, in e (default 1e-4).
+    pub tol: f64,
+}
+
+impl Default for HirshfeldIConfig {
+    fn default() -> Self {
+        Self {
+            max_iter: 50,
+            tol: 1e-4,
+        }
+    }
+}
+
+/// [`hirshfeld_i_charges`] with its convergence reported.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirshfeldIResult {
+    /// Per-atom charges `q_A = Z_A - N_A` (e) after the last iteration.
+    pub charges: Vec<f64>,
+    /// Whether the largest charge change fell below `tol` within `max_iter`.
+    pub converged: bool,
+    /// Charge iterations run.
+    pub iterations: usize,
+    /// The largest `|q_new - q|` of the last iteration (NaN if any was NaN).
+    pub max_dq: f64,
+    /// The tolerance on `max_dq` the loop was run with.
+    pub tol: f64,
+}
+
+/// Hirshfeld-I charges as [`hirshfeld_i_charges`] computes them, with whether
+/// the iteration converged, in how many steps, and its last change.
+pub fn hirshfeld_i_charges_report(
+    mol: &Molecule,
+    obs_bs: &ferric_core::basis::BasisSet,
+    density: &Array2<f64>,
+    proatom: &dyn Fn(i32, i32) -> Option<RadialProatom>,
+    config: &HirshfeldIConfig,
+) -> Result<HirshfeldIResult, FerricError> {
     use ferric_integrals::ao_grid::eval_basis_on_grid;
     use ferric_integrals::ao_grid::GridSpec;
 
@@ -1159,10 +1218,13 @@ pub fn hirshfeld_i_charges(
     let eps_floor = 1e-12;
     let n_elec_target = mol.nelec() as f64;
     let mut q = vec![0.0_f64; natoms];
-    let max_iter = 50;
-    let tol = 1e-4;
+    let HirshfeldIConfig { max_iter, tol } = *config;
+    let mut converged = false;
+    let mut iterations = 0;
+    let mut max_dq = f64::INFINITY;
 
     for _it in 0..max_iter {
+        iterations = _it + 1;
         let mut rho_free: Vec<Vec<f64>> = vec![vec![0.0; npts]; natoms];
         let mut rho_sum = vec![0.0_f64; npts];
         for a in 0..natoms {
@@ -1194,10 +1256,10 @@ pub fn hirshfeld_i_charges(
         } else {
             1.0
         };
-        let mut max_dq = 0.0_f64;
+        max_dq = 0.0_f64;
         for a in 0..natoms {
             let q_new = mol.atoms[a].effective_z() as f64 - scale * n_e[a];
-            max_dq = max_dq.max((q_new - q[a]).abs());
+            max_dq = max_or_nan(max_dq, (q_new - q[a]).abs());
             q[a] = 0.5 * q[a] + 0.5 * q_new; // damped
         }
         if debug_toggle("FERRIC_HI_DEBUG") {
@@ -1205,10 +1267,17 @@ pub fn hirshfeld_i_charges(
             eprintln!("HI iter {_it}: q = {r:?} (max_dq={max_dq:.2e})");
         }
         if max_dq < tol {
+            converged = true;
             break;
         }
     }
-    Ok(q)
+    Ok(HirshfeldIResult {
+        charges: q,
+        converged,
+        iterations,
+        max_dq,
+        tol,
+    })
 }
 
 /// Hirshfeld atomic charges q_A = Z_A − ∫ w^A(r) ρ(r) dr, with
@@ -1225,13 +1294,40 @@ pub fn hirshfeld_i_charges(
 /// The total electronic charge is renormalized so Σ_A (Z_A − q_A) = N_e
 /// exactly (compensates for grid quadrature error in the density integral).
 ///
-/// Returns `Vec<f64>` of length `mol.atoms.len()`, in units of e.
+/// Returns `Vec<f64>` of length `mol.atoms.len()`, in units of e. Which atoms
+/// used the crude fallback is only printed here; [`hirshfeld_charges_report`]
+/// returns them.
 pub fn hirshfeld_charges(
     mol: &Molecule,
     obs_bs: &ferric_core::basis::BasisSet,
     density: &Array2<f64>,
     proatom: Option<&ProatomProvider>,
 ) -> Result<Vec<f64>, FerricError> {
+    Ok(hirshfeld_charges_report(mol, obs_bs, density, proatom)?.charges)
+}
+
+/// Hirshfeld charges and the atoms whose proatom was not the free-atom SCF
+/// density.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirshfeldCharges {
+    /// Per-atom charges `q_A = Z_A - N_A` (e).
+    pub charges: Vec<f64>,
+    /// Indices (ascending) of the atoms that used the crude single-Slater
+    /// proatom: all of them without a proatom provider, else the atoms the
+    /// provider returned `None` for. Empty when every atom used an SCF
+    /// proatom. A non-empty proper subset means the partition mixes two
+    /// proatom sources.
+    pub fallback_atoms: Vec<usize>,
+}
+
+/// [`hirshfeld_charges`] with the fallback atoms returned (and still
+/// warned about on stderr).
+pub fn hirshfeld_charges_report(
+    mol: &Molecule,
+    obs_bs: &ferric_core::basis::BasisSet,
+    density: &Array2<f64>,
+    proatom: Option<&ProatomProvider>,
+) -> Result<HirshfeldCharges, FerricError> {
     use ferric_dft::ao_grid::eval_basis_on_points;
     use ferric_dft::grid::{build_atomic_grid, AtomicGridConfig};
 
@@ -1372,7 +1468,10 @@ pub fn hirshfeld_charges(
         1.0
     };
 
-    Ok((0..natoms)
-        .map(|a| mol.atoms[a].effective_z() as f64 - scale * n_e_grid[a])
-        .collect())
+    Ok(HirshfeldCharges {
+        charges: (0..natoms)
+            .map(|a| mol.atoms[a].effective_z() as f64 - scale * n_e_grid[a])
+            .collect(),
+        fallback_atoms,
+    })
 }

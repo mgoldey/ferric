@@ -256,13 +256,84 @@ fn open_shell_oh_drpa_matches_pyscf_and_mp2_matches_u_rimp2() {
     // (spin-conserving block) are zero modes, reported, not instabilities.
     for ch in ["spin-flip-exchange", "spin-conserving-exchange"] {
         let c = r.stability.iter().find(|c| c.channel == ch).unwrap();
-        assert!(c.stable && c.zero_modes >= 1, "{c:?}");
+        assert!(c.stable && c.zero_modes() >= 1, "{c:?}");
     }
     assert!(
         r.notes.iter().any(|n| n.starts_with("RPAx-I")),
         "{:?}",
         r.notes
     );
+}
+
+/// Open-shell RPAx with a zero mode of `A - B` and `A + B` at once, on exact
+/// integrals, against a numpy program on PySCF integrals that never treats the
+/// mode: it adds `eps` to both matrices and extrapolates to `eps = 0`
+/// (six shifts from 1e-3 Eh down, Cholesky and a symmetric eigensolve). Eh, all
+/// electrons, no counterpoise.
+///
+/// The spin rotation of a UHF has different null vectors in the two matrices,
+/// with a cosine that falls with spin contamination: 0.994 for OH, 0.986 for
+/// NH2 and 0.616 for allyl (`<S^2> - 3/4` = 0.0033, 0.0072, 0.312). OH
+/// adds the turn of its pi hole, one vector common to both.
+#[test]
+fn rpax_with_zero_modes_in_both_matrices_matches_the_shifted_limit() {
+    let allyl = "8\nallyl\nC 0 0 0.4343\nC 0 1.2277 -0.1956\nC 0 -1.2277 -0.1956\n\
+                 H 0 0 1.5205\nH 0 2.1497 0.3656\nH 0 -2.1497 0.3656\n\
+                 H 0 1.3069 -1.2722\nH 0 -1.3069 -1.2722\n";
+    let file = |name: &str| {
+        std::fs::read_to_string(workspace_root().join("testdata/molecules").join(name)).unwrap()
+    };
+    // (geometry, E of the conserving and the flip channel, cosines, zero modes of the first)
+    let cases = [
+        (
+            file("oh.xyz"),
+            [-0.02810356750, -0.03528896155],
+            [Some(1.0), Some(0.99353)],
+            1,
+        ),
+        (
+            file("nh2.xyz"),
+            [-0.05181037058, -0.06163181913],
+            [None, Some(0.985759)],
+            0,
+        ),
+        (
+            allyl.to_string(),
+            [-0.20902631824, -0.24017620386],
+            [None, Some(0.616016)],
+            0,
+        ),
+    ];
+    for (xyz, want, cos, first) in &cases {
+        let s = sys(xyz, 0, 2, "sto-3g", "cc-pvdz-ri");
+        let name = xyz.lines().nth(1).unwrap();
+        let scf = uhf(&s);
+        let r = run_rpax(&s.mol, &s.obs, Exact, Operator::coulomb(), &scf, 0, None).unwrap();
+        for (k, c) in r.channels.iter().enumerate() {
+            let e = c.plasmon.unwrap_or_else(|| panic!("{name}: {c:?}"));
+            println!("{name} {}: {e:.11} vs {:.11}", c.channel, want[k]);
+            // The two SCFs and the 4-decimal coordinates set the bar.
+            assert!((e - want[k]).abs() < 2e-8, "{name}: {e:.11} vs {}", want[k]);
+            let z = &c.stability;
+            let n = if k == 0 { *first } else { 1 };
+            assert_eq!((z.zero_modes_a_minus_b, z.zero_modes_a_plus_b), (n, n));
+            match (z.zero_mode_overlap, cos[k]) {
+                (Some(a), Some(b)) => assert!((a - b).abs() < 1e-4, "{name}: cosine {a}"),
+                (a, b) => assert_eq!(a, b, "{name}"),
+            }
+        }
+        // RPAx-II is the same energy from the amplitudes of these limits.
+        let p = build_ring_problem(&s.mol, &s.obs, Exact, Operator::coulomb(), &scf, 0, None);
+        let v = p
+            .unwrap()
+            .energies(&[RpaVariant::RpaxII, RpaVariant::So2], 8)
+            .unwrap();
+        let (a, b) = (v.energy(RpaVariant::RpaxII).unwrap(), r.e_corr.unwrap());
+        assert!((a - b).abs() < 1e-8, "{name}: RPAx-II {a} vs RPAx {b}");
+        // SO2 reads the spin-conserving amplitudes: 47 mEh wide for OH, by the
+        // way its shared zero is reached, and unique for the other two.
+        assert_eq!(v.energy(RpaVariant::So2).is_none(), *first == 1, "{name}");
+    }
 }
 
 fn h2(r_angstrom: f64) -> Sys {

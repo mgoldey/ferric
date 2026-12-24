@@ -61,7 +61,7 @@ stability_descent = false   # follow a downhill mode at a saddle and re-converge
 # aurora: AURORA auxiliary-curvature accelerator; not read here: closed-shell rhf only
 # trah_trigger: DIIS error below which the TRAH solver takes over; unset by default: TRAH off
 # jk_storage: RI tensor storage: auto | memory | disk | direct | split; not read here: only with RI-J or RI-K
-# ri_j_precision: RI-J tensor storage precision: f32 | f64 (omitted: f64 with RI-K or for optimize/frequencies/md, f32 for an energy with RI-J alone); not read here: only with RI-J
+# ri_j_precision: RI-J tensor storage precision: f32 | f64 (omitted: f64); not read here: only with RI-J
 # ri_k_precision: RI-K tensor storage precision: f64 | f32; not read here: only with RI-K
 # ri_k_local: local RI-K tolerance in Hartree, (0, 1e-2] (omitted: FERRIC_RI_K_LOCAL, then off); not read here: only with RI-K
 # ri_k_local_aux: with ri_k_local: fit with nearby auxiliary functions only (omitted: FERRIC_RI_K_LOCAL_AUX, then off); not read here: only with RI-K
@@ -90,6 +90,8 @@ stability_descent = false   # follow a downhill mode at a saddle and re-converge
 # df_guess_aux: aux basis of the DF-guess pre-stage; not read here: only with df_guess
 # df_increments: DF-corrected incremental Fock SCF; not read here: same scope as df_guess
 # df_increments_aux: aux basis of df_increments; not read here: only with df_increments = true (default def2-universal-jkfit)
+# stability_max_iter: iterations of the stability eigensolve, extended once before it gives up; not read here: only with check_stability or stability_descent (default 100)
+# stability_max_subspace: vectors of the stability eigensolve before a restart; not read here: only with check_stability or stability_descent (default 40)
 # symmetry: point-group-blocked closed-shell RHF/RKS; not read here: closed-shell rhf/ksdft energies only
 # irrep_nelec: electrons per irrep; not read here: only with symmetry = true
 # save_reference: write the converged reference SCF to this file; not read here: correlated kinds with task = "energy" only

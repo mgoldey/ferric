@@ -281,6 +281,7 @@ def test_vec_history_matches_numpy_and_is_the_same_on_disk():
     dim = 3001
     vs = [rng.standard_normal(dim) for _ in range(4)]
     x = rng.standard_normal(dim)
+    block = rng.standard_normal((2, dim))
     out = {}
     for tier in STORED:
         h = ferric.VecHistory(3, dim, tier)
@@ -300,10 +301,118 @@ def test_vec_history_matches_numpy_and_is_the_same_on_disk():
         np.testing.assert_allclose(
             comb, sum(ci * v for ci, v in zip(c, live)), rtol=1e-13, atol=1e-13
         )
-        out[tier] = (dots, comb)
+        proj = [h.project_out(block, panel) for panel in (3, 2)]
+        v = np.array([h.read(s) for s in range(3)])
+        want = block - (block @ v.T) @ v
+        np.testing.assert_allclose(proj[0], want, rtol=0, atol=1e-10 * abs(want).max())
+        # Two panels: the second sees what the first left.
+        want = block - (block @ v[:2].T) @ v[:2]
+        want -= np.outer(want @ v[2], v[2])
+        np.testing.assert_allclose(proj[1], want, rtol=0, atol=1e-10 * abs(want).max())
+        with pytest.raises(ValueError):
+            h.project_out(block[:, :-1], 3)
+        out[tier] = (dots, comb, *proj)
         h.clear()
         with pytest.raises(ValueError):
             h.last_slot()
     assert out["memory"][0] == out["disk"][0]
-    np.testing.assert_array_equal(out["memory"][1], out["disk"][1])
+    for mem, disk in zip(out["memory"][1:], out["disk"][1:]):
+        np.testing.assert_array_equal(mem, disk)
     assert ferric.VecHistory.capacity_elems(3, dim) >= 3 * dim
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 3, 6])
+def test_distribute_by_cost_covers_the_panels_and_balances(ranks):
+    costs = [5.0, 1.0, 1.0, 1.0, 4.0]
+    runs = ferric.distribute_by_cost(costs, ranks)
+    assert len(runs) == ranks
+    assert [p for lo, hi in runs for p in range(lo, hi)] == list(range(len(costs)))
+    share = sum(costs) / ranks
+    assert all(abs(sum(costs[lo:hi]) - share) <= max(costs) for lo, hi in runs)
+
+
+def test_distribute_by_cost_refuses_bad_input():
+    with pytest.raises(ValueError):
+        ferric.distribute_by_cost([1.0], 0)
+    with pytest.raises(ValueError):
+        ferric.distribute_by_cost([float("nan")], 2)
+
+
+def test_exchange_plan_counts_bytes():
+    # Rows 4 + 3 + 3 of a 10 x 6 matrix to two columns each: a rank keeps 2 of
+    # its 6 columns and sends 4.
+    held = [(0, 4, 0, 6), (4, 7, 0, 6), (7, 10, 0, 6)]
+    wanted = [(0, 10, 0, 2), (0, 10, 2, 4), (0, 10, 4, 6)]
+    rounds, sent, buffers = ferric.exchange_plan(held, wanted)
+    assert (rounds, sent) == (1, [128, 96, 96])
+    # One round holds all it sends (6 columns) and receives (10 x 2).
+    assert buffers == [8 * (24 + 20), 8 * (18 + 20), 8 * (18 + 20)]
+    split = ferric.exchange_plan(held, wanted, max_elems=12)
+    assert split[0] == 4 and split[1] == sent
+    with pytest.raises(Exception, match="wants"):
+        ferric.exchange_plan(held[:2] + [(7, 9, 0, 6)], wanted)
+
+
+def _trace_log(b, scale, sign):
+    y = b * scale
+    pi = sign[:, None] * (y @ y.T)
+    s, logdet = np.linalg.slogdet(np.eye(len(b)) + pi)
+    assert s > 0
+    return logdet - np.trace(pi)
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 3, 6])
+@pytest.mark.parametrize("n_pos", [None, 7])
+def test_ring_log_det_summands_match_numpy(ranks, n_pos):
+    # The minus rows are small, so that the signed determinant stays positive.
+    b = 0.1 * _ref(9, 12) / np.arange(1.0, 10.0)[:, None]
+    sign = np.where(np.arange(9) < (9 if n_pos is None else n_pos), 1.0, -1.0)
+    if n_pos is not None:
+        b[n_pos:] *= 0.2
+    scales = np.array([1.0 / (w + np.arange(1.0, 13.0)) for w in (0.1, 1.0, 4.0)]) * 6
+    want = [_trace_log(b, s, sign) for s in scales]
+    assert max(abs(x) for x in want) > 1e-3
+    for widths in (None, (1, 2, 1), (4, 3, 2)):
+        got, sent = ferric.ring_log_det_summands(
+            b, scales, ranks, widths=widths, n_pos=n_pos
+        )
+        # A few hundred roundings of numbers of order one.
+        np.testing.assert_allclose(got, want, rtol=0, atol=1e-13)
+        assert (sum(sent) > 0) == (ranks > 1)
+
+
+def test_ring_log_det_summands_rejects_bad_shapes():
+    with pytest.raises(ValueError, match="scales"):
+        ferric.ring_log_det_summands(np.ones((3, 4)), np.ones((2, 5)), 2)
+    with pytest.raises(ValueError, match="empty"):
+        ferric.ring_log_det_summands(np.ones((3, 4)), np.ones((2, 4)), 0)
+
+
+def test_drpa_ring_plan_peak_falls_with_ranks():
+    naux, nov, last = 3000, 100_000, None
+    for ranks in (1, 2, 3, 6):
+        p = ferric.drpa_ring_plan(naux, nov, 48, ranks, memory_budget_gb=1e5)
+        rows = p["aux_rows"]
+        assert rows[0][0] == 0 and rows[-1][1] == naux
+        assert all(a[1] == b[0] for a, b in zip(rows, rows[1:]))
+        peak = max(p["peak_bytes"]["memory"])
+        assert peak > 8 * nov * max(b - a for a, b in rows)
+        assert last is None or peak < last
+        last = peak
+        assert (min(p["bytes_sent"]) > 0) == (ranks > 1)
+    with pytest.raises(Exception, match="distributed factorization"):
+        ferric.drpa_ring_plan(100_000, nov, 48, 6, memory_budget_gb=1e5)
+
+
+# ── block_grid ──
+
+
+def test_block_grid_counts_blocks_from_zero_and_covers_a_span():
+    assert ferric.block_grid(300) == [(0, 128), (128, 256), (256, 300)]
+    assert ferric.block_grid(10, 4, span=(5, 7)) == [(4, 8)]
+    assert ferric.block_grid(10, 4, span=(3, 9)) == [(0, 4), (4, 8), (8, 10)]
+    # 40 rows per item: 4 items (160 rows) are the fewest, a power of two, of
+    # 128 rows or more.
+    assert ferric.block_grid(9, 128, per_item=40) == [(0, 4), (4, 8), (8, 9)]
+    with pytest.raises(ValueError, match="block_grid"):
+        ferric.block_grid(10, 4, span=(5, 11))

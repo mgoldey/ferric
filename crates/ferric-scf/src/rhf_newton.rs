@@ -49,13 +49,17 @@
 use crate::df_k::DfK;
 use crate::engine_pool::EnginePool;
 use crate::fock::{JBuilder, KBuilder};
+use crate::newton_cg::solve_newton_system;
 use crate::rhf::build_jk_with_pool_homogeneous;
 use crate::rohf_newton::FxcResponse;
 use crate::screening::SchwarzBounds;
+use ferric_core::orbitals::{active_vir, leading_block, leading_columns, pad_mo_columns};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_solve::{Halt, LinearOutcome};
 use ndarray::Array2;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 
 thread_local! {
@@ -257,7 +261,8 @@ pub struct RhfNewtonInputs<'a> {
     pub prep: &'a PreparedBasis,
     /// Schwarz bounds for the response J/K builds.
     pub bounds: &'a SchwarzBounds,
-    /// MO coeffs (n × n), columns ordered occ | virt.
+    /// MO coeffs (n × n_mo), columns ordered occ | virt. Zero columns padded
+    /// in for a linearly dependent basis may trail them.
     pub c: &'a Array2<f64>,
     /// Fock in the MO basis (current iter).
     pub f_mo: &'a Array2<f64>,
@@ -285,6 +290,29 @@ pub struct RhfNewtonInputs<'a> {
     pub ooc_budget: usize,
 }
 
+impl RhfNewtonInputs<'_> {
+    /// The MO matrix and MO Fock without the padding of a linearly dependent
+    /// basis (borrowed when nothing was dropped). `CᵀFC` gives a padded
+    /// orbital the energy 0, so every rotation into one would enter the
+    /// orbital Hessian as a false root at `-F[i,i]`.
+    pub(crate) fn retained(&self) -> Result<RetainedMos<'_>, FerricError> {
+        let n = self.nocc + active_vir(self.c, self.nocc)?;
+        Ok((leading_columns(self.c, n), leading_block(self.f_mo, n)))
+    }
+
+    /// These inputs over the MOs `kept` ([`Self::retained`]).
+    pub(crate) fn over<'s>(&'s self, kept: &'s RetainedMos<'_>) -> RhfNewtonInputs<'s> {
+        RhfNewtonInputs {
+            c: &kept.0,
+            f_mo: &kept.1,
+            ..*self
+        }
+    }
+}
+
+/// An MO matrix and an operator in its basis, both without padded orbitals.
+pub(crate) type RetainedMos<'a> = (Cow<'a, Array2<f64>>, Cow<'a, Array2<f64>>);
+
 /// One damped-Newton step on RHF/RKS MO coefficients.
 ///
 /// Returns `(C_new, kmax)` where `kmax` is the ∞-norm of the rotation (a
@@ -301,7 +329,10 @@ pub fn rhf_newton_step(
     cg_max_iter: usize,
     cg_conv: f64,
 ) -> Result<(Array2<f64>, f64), FerricError> {
-    let n = inp.c.nrows();
+    let padded_to = inp.c.ncols();
+    let kept = inp.retained()?;
+    let inp = &inp.over(&kept);
+    let n = inp.c.ncols();
     let no = inp.nocc;
 
     // EnginePool is geometry/basis-only (density-independent) — build ONCE
@@ -331,7 +362,15 @@ pub fn rhf_newton_step(
     // this is the common case (wiki/notes/scf-second-order-cost-2026-11).
     let gmax = max_abs(&g);
     if gmax >= cg_conv {
-        pcg_refine(ctx, inp, jk, &pool, &g, &diag, &mut k, cg_max_iter, cg_conv)?;
+        let solved = solve_newton_system(
+            |[p]| Ok([hessian_matvec_jk(ctx, inp, p, &pool, jk)?]),
+            [&g],
+            [&diag],
+            [k],
+            (cg_max_iter, cg_conv),
+            curvature_usable,
+        )?;
+        [k] = inexact_step(solved, "RHF")?;
     }
 
     // Trust-radius clip.
@@ -342,48 +381,36 @@ pub fn rhf_newton_step(
     }
 
     let c_new = crate::cayley::apply_cayley_ov(inp.c, &k, no, n)?;
-    Ok((c_new, kmax))
+    Ok((pad_mo_columns(c_new, padded_to), kmax))
 }
 
-/// Preconditioned conjugate-gradient refinement of `k` (on entry the diagonal
-/// guess κ⁰) towards H·κ = −g.
-#[allow(clippy::too_many_arguments)]
-fn pcg_refine(
-    ctx: &ParallelContext,
-    inp: &RhfNewtonInputs,
-    jk: Option<&ScfJkResponse<'_, '_>>,
-    pool: &EnginePool,
-    g: &Array2<f64>,
-    diag: &Array2<f64>,
-    k: &mut Array2<f64>,
-    cg_max_iter: usize,
-    cg_conv: f64,
-) -> Result<(), FerricError> {
-    let h0 = hessian_matvec_jk(ctx, inp, k, pool, jk)?;
-    let mut r = &neg(g) - &h0;
-    let mut z = &r / diag;
-    let mut p = z.clone();
-    let mut rz_old = inner(&r, &z);
-
-    for _it in 0..cg_max_iter {
-        if max_abs(&r) < cg_conv {
-            break;
+/// The iterate an RHF/UHF Newton step uses. Convergence, the iteration cap and
+/// a vanishing curvature all leave a usable inexact step. A negative curvature
+/// is not refused by these solvers (`curvature_usable`): the step then goes to
+/// the stationary point of the model along `p`.
+///
+/// # Errors
+///
+/// A non-finite solve.
+pub(crate) fn inexact_step<const N: usize>(
+    outcome: LinearOutcome<[Array2<f64>; N]>,
+    who: &str,
+) -> Result<[Array2<f64>; N], FerricError> {
+    match outcome {
+        LinearOutcome::Converged(s)
+        | LinearOutcome::Stopped(s, Halt::MaxIterations | Halt::Curvature { .. }) => Ok(s.x),
+        LinearOutcome::Stopped(s, Halt::Breakdown { pap, rz }) => {
+            Err(FerricError::General(format!(
+                "{who} Newton PCG: not finite after {} steps (rᵀz {rz:.3e}, pᵀAp {pap:.3e})",
+                s.iterations
+            )))
         }
-        let ap = hessian_matvec_jk(ctx, inp, &p, pool, jk)?;
-        let p_ap = inner(&p, &ap);
-        if p_ap.abs() < 1e-30 {
-            break;
-        }
-        let alpha = rz_old / p_ap;
-        k.zip_mut_with(&p, |k, &v| *k += alpha * v);
-        r.zip_mut_with(&ap, |r, &v| *r -= alpha * v);
-        z = &r / diag;
-        let rz_new = inner(&r, &z);
-        let beta = rz_new / rz_old;
-        rz_old = rz_new;
-        p.zip_mut_with(&z, |p, &v| *p = v + beta * *p);
     }
-    Ok(())
+}
+
+/// `pᵀ H p` is large enough to divide by.
+pub(crate) fn curvature_usable(php: f64) -> bool {
+    php.abs() >= 1e-30
 }
 
 /// H · κ for the occ→virt block, with the response J and K built directly.
@@ -415,7 +442,7 @@ pub fn hessian_matvec_jk(
     jk: Option<&ScfJkResponse<'_, '_>>,
 ) -> Result<Array2<f64>, FerricError> {
     HVP_CALLS.with(|c| c.set(c.get() + 1));
-    let n = inp.c.nrows();
+    let n = inp.c.ncols();
     let no = inp.nocc;
 
     // Single-set MO density perturbation, then AO transform.
@@ -441,7 +468,7 @@ fn singlet_from_response(
     dj: Array2<f64>,
     dk: Option<Array2<f64>>,
 ) -> Result<Array2<f64>, FerricError> {
-    let n = inp.c.nrows();
+    let n = inp.c.ncols();
     let no = inp.nocc;
     // F = H + J − ½·K_total  ⇒  δF = δJ − ½·δK_total. For ω = 0, K_total =
     // k_mix·K[Coulomb]; for ω ≠ 0 it is c_SR·K[erfc(ω)] + c_LR·K[erf(ω)] from
@@ -684,7 +711,7 @@ pub fn triplet_hessian_matvec_jk(
     pool: &EnginePool,
     jk: Option<&ScfJkResponse<'_, '_>>,
 ) -> Result<Array2<f64>, FerricError> {
-    let n = inp.c.nrows();
+    let n = inp.c.ncols();
     let no = inp.nocc;
 
     // SAME density perturbation as the singlet channel: δD = 2·C(κ+κᵀ)Cᵀ.
@@ -707,7 +734,7 @@ pub fn triplet_hessian_matvec_jk(
 /// The triplet `H·κ` given its response Fock `δF = −½·δK_total` (the rest of
 /// [`triplet_hessian_matvec_jk`], shared with [`hessian_matvecs_direct`]).
 fn triplet_from_response(inp: &RhfNewtonInputs, k: &Array2<f64>, df: &Array2<f64>) -> Array2<f64> {
-    let n = inp.c.nrows();
+    let n = inp.c.ncols();
     let no = inp.nocc;
     let df_mo = inp.c.t().dot(df).dot(inp.c);
     let mut h = occ_virt_block(&df_mo, no, n);
@@ -747,7 +774,7 @@ pub fn hessian_matvecs_direct(
     triplet: bool,
 ) -> Result<Vec<Array2<f64>>, FerricError> {
     HVP_CALLS.with(|c| c.set(c.get() + ks.len()));
-    let n = inp.c.nrows();
+    let n = inp.c.ncols();
     let no = inp.nocc;
     let singles: Vec<Array2<f64>> = ks.iter().map(|k| ao_from_ov(inp.c, k, no, n)).collect();
     let dds: Vec<Array2<f64>> = singles.iter().map(|d| 2.0 * d).collect();
@@ -868,15 +895,9 @@ fn build_gap(f_diag: &[f64], nocc: usize, n: usize, shift: f64) -> Array2<f64> {
     out
 }
 
-fn neg(a: &Array2<f64>) -> Array2<f64> {
-    -a
-}
 fn neg_div(num: &Array2<f64>, den: &Array2<f64>) -> Array2<f64> {
     -num / den
 }
 fn max_abs(a: &Array2<f64>) -> f64 {
     a.iter().fold(0.0f64, |m, &v| m.max(v.abs()))
-}
-fn inner(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
-    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
 }

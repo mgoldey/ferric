@@ -75,8 +75,10 @@ use std::collections::HashMap;
 
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
+use ferric_core::linalg::max_or_nan;
 use ferric_core::memory::trace;
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::retained_mos;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 use ferric_integrals::operator::Operator;
@@ -497,8 +499,11 @@ pub struct AmplitudeLmp2Result {
     /// The occupied localization: λ, sweeps, final gradient, wall time.
     pub lambda_boys: crate::boys::LambdaBoysReport,
     /// The Hylleraas mask certificate, when
-    /// [`AmplitudeLmp2Config::mask_certificate`] was set.
+    /// [`AmplitudeLmp2Config::mask_certificate`] was set and it fit in memory.
     pub mask_certificate: Option<crate::lmp2_mask_certificate::MaskCertificate>,
+    /// Why a requested mask certificate is missing: the memory pool refused its
+    /// arrays after the solve. The energies are complete.
+    pub mask_certificate_not_computed: Option<String>,
 }
 
 /// Where a solve's PCG tolerance came from.
@@ -705,6 +710,10 @@ pub struct VvHv {
     pub n_valence: usize,
     /// Number of hard virtuals (the trailing columns of `c_vloc`).
     pub n_hard: usize,
+    /// The Boys localization of the valence virtuals converged to a point that
+    /// was not confirmed as a maximum (a warning gave the reason): the
+    /// orbitals span the right space but may be less local than they could be.
+    pub maximum_unconfirmed: bool,
 }
 
 impl VvHv {
@@ -744,6 +753,7 @@ impl VvHv {
             c_vloc: sorted.as_standard_layout().into_owned(),
             n_valence: self.n_valence,
             n_hard: self.n_hard,
+            maximum_unconfirmed: self.maximum_unconfirmed,
         })
     }
 }
@@ -1112,31 +1122,42 @@ fn build_vvhv_with(
 /// [`build_vvhv_with`] that also returns the AO index of every selected
 /// hard-virtual candidate, in pivot order (the hard-virtual SUBSET, which
 /// tests compare across solvers).
-/// The dense build with its hard-virtual trace (the oracle of the local
-/// build's anchor tests, [`crate::vvhv_local`]).
-#[cfg(test)]
+/// The dense build with its hard-virtual trace: the oracle of the local
+/// build's anchor tests, and what the local build runs when the SCF dropped
+/// linearly dependent functions ([`crate::vvhv_local`]).
 pub(crate) fn build_vvhv_traced_dense(
     mol: &Molecule,
     obs: &PreparedBasis,
     obs_bs: &BasisSet,
     rhf: &ScfResult,
+    f_ao: &Array2<f64>,
 ) -> Result<(VvHv, Vec<usize>), FerricError> {
-    build_vvhv_traced(mol, obs, obs_bs, rhf, rhf.fock_r(), solve_spd)
+    build_vvhv_traced(mol, obs, obs_bs, rhf, f_ao, solve_spd)
 }
 
 /// The orthonormal valence virtuals before their Boys localization,
 /// (nao, `n_min − n_occ`): the STO-3G functions projected into the working
-/// basis (`S⁻¹ S_x`), minus the span of all occupieds `c_occ`, canonically
-/// orthonormalized in the overlap `s`.
+/// basis (`S⁻¹ S_x`), minus the span of the first `nocc_total` orbitals of
+/// `c_all`, canonically orthonormalized in the overlap `s`.
+///
+/// `c_all` holds the retained MOs. `C Cᵀ = S⁻¹` when no function was dropped.
+/// With a dropped function `S⁻¹` is (nearly) singular and reaches outside the
+/// space the virtuals span, so `C Cᵀ` replaces it.
 fn valence_virtual_start(
     (mol, obs, obs_bs): (&Molecule, &PreparedBasis, &BasisSet),
-    c_occ: &Array2<f64>,
+    c_all: &Array2<f64>,
+    nocc_total: usize,
     s: &Array2<f64>,
     solve: SpdSolve,
 ) -> Result<Array2<f64>, FerricError> {
-    let nocc_total = c_occ.ncols();
+    let c_occ = c_all.slice(s![.., ..nocc_total]);
     let (s_x, nmin) = cross_overlap_with_minimal(mol, obs, obs_bs)?;
-    let t = solve(s, &s_x)?; // S⁻¹ S_x : projected minimal in obs AO space
+    // S⁻¹ S_x : projected minimal in obs AO space
+    let t = if c_all.ncols() < s.nrows() {
+        c_all.dot(&c_all.t().dot(&s_x))
+    } else {
+        solve(s, &s_x)?
+    };
     let q_occ = c_occ.dot(&c_occ.t().dot(s));
     let tv = &t - &q_occ.dot(&t);
     let n_l = nmin.checked_sub(nocc_total).ok_or_else(|| {
@@ -1164,20 +1185,30 @@ fn build_vvhv_traced(
     let c_occ_all = rhf.mos_r().slice(s![.., ..nocc_total]).to_owned();
 
     // valence virtuals: projected STO-3G minus the occupied span
-    let cl = valence_virtual_start((mol, obs, obs_bs), &c_occ_all, &s, solve)?;
+    // The retained orbital space: with a dropped function its projector C Cᵀ
+    // replaces S⁻¹ here and in the hard-virtual candidates.
+    let c_all = retained_mos(rhf.mos_r())?;
+    let nmo = c_all.ncols();
+    let dropped = nmo < nao;
+    let cl = valence_virtual_start((mol, obs, obs_bs), &c_all, nocc_total, &s, solve)?;
     let n_l = cl.ncols();
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
-    let c_l = if n_l > 0 {
-        boys_localize_checked(&cl, &dip, LMP2_BOYS_MAX_SWEEPS)
-            .map_err(|e| boys_error("valence virtuals", e))?
-            .c_loc
+    let (c_l, maximum_unconfirmed) = if n_l > 0 {
+        let boys = boys_localize_checked(&cl, &dip, LMP2_BOYS_MAX_SWEEPS)
+            .map_err(|e| boys_error("valence virtuals", e))?;
+        (boys.c_loc, boys.maximum_unconfirmed.is_some())
     } else {
-        Array2::<f64>::zeros((nao, 0))
+        (Array2::<f64>::zeros((nao, 0)), false)
     };
 
     // hard virtuals: project occ+valence out of each AO, select by pivoted
     // Cholesky, Löwdin, per-atom pseudo-canonicalize
-    let n_h = nao - nocc_total - n_l;
+    let n_h = nmo.checked_sub(nocc_total + n_l).ok_or_else(|| {
+        FerricError::General(format!(
+            "lmp2_amplitude: {nmo} retained orbitals do not hold the {nocc_total} occupied and \
+             {n_l} valence virtual ones"
+        ))
+    })?;
     let mut hard_aos = Vec::with_capacity(n_h);
     let c_h = if n_h > 0 {
         let mut c_e = Array2::<f64>::zeros((nao, nocc_total + n_l));
@@ -1185,7 +1216,11 @@ fn build_vvhv_traced(
         c_e.slice_mut(s![.., nocc_total..]).assign(&c_l);
         let proj = c_e.dot(&c_e.t().dot(&s));
         // candidates: unit vectors minus their occ+valence projection
-        let mut x = Array2::<f64>::eye(nao);
+        let mut x = if dropped {
+            c_all.dot(&c_all.t().dot(&s))
+        } else {
+            Array2::<f64>::eye(nao)
+        };
         x -= &proj; // columns are the projected AOs
         let sx = s.dot(&x);
         let mut keep_cols = Vec::new();
@@ -1271,6 +1306,7 @@ fn build_vvhv_traced(
         c_vloc,
         n_valence: n_l,
         n_hard: n_h,
+        maximum_unconfirmed,
     };
     Ok((v, hard_aos))
 }
@@ -1312,17 +1348,6 @@ fn column_dots(a: &Array2<f64>, b: &Array2<f64>) -> Vec<f64> {
 /// summation order differs (rounding level).
 pub(crate) fn column_expectations(m: &Array2<f64>, c: &Array2<f64>) -> Vec<f64> {
     column_dots(c, &m.dot(c))
-}
-
-/// `a.max(b)` that PROPAGATES NaN. `f64::max` returns the non-NaN operand,
-/// so a deviation reduced with it hides a NaN element and a construction
-/// check fed a NaN space reports a finite (passing) deviation.
-fn max_or_nan(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        f64::NAN
-    } else {
-        a.max(b)
-    }
 }
 
 /// Orthonormality + span check against the canonical virtuals (the
@@ -1443,7 +1468,8 @@ pub fn amplitude_lmp2(
 /// pair space, while the gather plan is optional (the plan-free matvec is
 /// the smallest tier). At ε > 0 the ragged sets scale with the pattern and
 /// the integral-direct strips with the locality maps; both are charged when
-/// they exist, so the smallest tier adds nothing here.
+/// they exist, so the smallest tier adds nothing here except, with
+/// `mask_certificate`, the certificate's pattern-independent floor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LocalMp2Memory {
     /// The run's ε.
@@ -1485,6 +1511,20 @@ impl crate::local_memory::LocalMemoryModel for LocalMp2Memory {
 
     fn eps(&self) -> f64 {
         self.eps
+    }
+
+    fn way_out(&self, s: &crate::local_memory::LocalShapes, budget_bytes: usize) -> Option<String> {
+        let without = Self {
+            mask_certificate: false,
+            ..*self
+        };
+        let need = crate::local_memory::local_memory_minimum("", &without, s);
+        (self.mask_certificate && need <= budget_bytes).then(|| {
+            format!(
+                "mask_certificate = false lowers the need to {:.3} GB ({need} bytes), which fits.",
+                need as f64 / 1e9
+            )
+        })
     }
 
     fn reserve_minimum(
@@ -1732,6 +1772,7 @@ pub fn verify_vvhv(
     full: bool,
     who: &str,
 ) -> Result<(), FerricError> {
+    let rhf = &*rhf.retained()?;
     let (dev_orth, dev_span, kind) = if full {
         let (o, s) = check_vvhv(obs, rhf, nocc_total, c_vloc);
         (o, s, "full")
@@ -1927,12 +1968,14 @@ pub(crate) fn localized_spaces_capped(
     boys_max_sweeps: usize,
     lambda_boys: crate::boys::LambdaBoysSpec,
 ) -> Result<LocalizedSpaces, FerricError> {
+    // The conjugate-gradient solves need a positive orbital-energy operator.
+    ferric_scf::occupations::require_gap(mol, rhf, "local correlation")?;
     let nocc_total = (mol.nelec() as usize) / 2;
     let no = active_occ(nocc_total, frozen_core)?;
     let first_occ = frozen_core;
     let c_occ_can = rhf.mos_r().slice(s![.., first_occ..nocc_total]).to_owned();
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
-    let (boys, lambda_report) = crate::boys::lambda_boys_localize_checked(
+    let (boys, mut lambda_report) = crate::boys::lambda_boys_localize_checked(
         &c_occ_can,
         &dip,
         f_ao,
@@ -1941,6 +1984,7 @@ pub(crate) fn localized_spaces_capped(
         &lambda_boys.solver,
     )
     .map_err(|e| boys_error("occupieds", e))?;
+    lambda_report.maximum_unconfirmed |= vvhv.maximum_unconfirmed;
     let c_locc = boys.c_loc;
     let occ_centers = boys.centers;
     // ⟨i|r²|i⟩ and the virtual dipole centroids: one GEMM per operator
@@ -3131,6 +3175,29 @@ fn mask_certificate_if_requested(
     Ok(Some(cert))
 }
 
+/// Store the certificate stage's outcome on `r`. A refused memory charge must
+/// not cost the finished energy: it warns, and `r` says what did not fit. Any
+/// other error is returned.
+fn attach_mask_certificate(
+    r: &mut AmplitudeLmp2Result,
+    outcome: Result<Option<crate::lmp2_mask_certificate::MaskCertificate>, FerricError>,
+) -> Result<(), FerricError> {
+    match outcome {
+        Err(FerricError::MemoryExhausted(why)) => {
+            // the rest of the message is the pool's occupancy report
+            let why = why.lines().next().unwrap_or_default();
+            let note = format!(
+                "not computed: {why}. The energy is complete without it; \
+                 mask_certificate = false skips this stage"
+            );
+            eprintln!("warning: lmp2_amplitude: mask certificate {note}");
+            r.mask_certificate_not_computed = Some(note);
+        }
+        done => r.mask_certificate = done?,
+    }
+    Ok(())
+}
+
 /// The mask certificate needs `g = B̃ᵀB̃` on the whole amplitude space, the
 /// integrals the solve used on the kept set; the pair-local fit and the aux
 /// truncation change `g` pair by pair, so they are refused.
@@ -3245,7 +3312,8 @@ pub fn amplitude_lmp2_from_basis(
         "lmp2_amplitude",
     )?;
     let t_solve_s = t0.elapsed().as_secs_f64();
-    r.mask_certificate = mask_certificate_if_requested(cfg, lb, &rg, &t, op, r.e_corr)?;
+    let certificate = mask_certificate_if_requested(cfg, lb, &rg, &t, op, r.e_corr);
+    attach_mask_certificate(&mut r, certificate)?;
     drop(t);
     r.e_corr_canonical_ri = e_ref;
     r.n_pairs_gated = n_pairs_gated;
@@ -3368,6 +3436,7 @@ fn solve_count_keep(
         virtual_space: crate::vvhv_local::VirtualSpaceReport::CallerSupplied,
         lambda_boys: crate::boys::LambdaBoysReport::default(),
         mask_certificate: None,
+        mask_certificate_not_computed: None,
     };
     Ok((res, b.solve.t))
 }
@@ -3637,8 +3706,8 @@ H 4.65332561 1.15247121 -2.06186400
         let rhf = solve_rhf(&ParallelContext::default(), mol, &obs, op, &bounds, cfg).unwrap();
         let nocc = (mol.nelec() as usize) / 2;
         let s_ao = overlap(&obs);
-        let c_occ = rhf.mos_r().slice(s![.., ..nocc]).to_owned();
-        let start = valence_virtual_start((mol, &obs, bs), &c_occ, &s_ao, solve_spd).unwrap();
+        let c_all = retained_mos(rhf.mos_r()).unwrap();
+        let start = valence_virtual_start((mol, &obs, bs), &c_all, nocc, &s_ao, solve_spd).unwrap();
         let dip = dipole(&obs, [0.0; 3]).unwrap();
         (obs, rhf, s_ao, dip, start)
     }
@@ -3715,9 +3784,10 @@ H 4.65332561 1.15247121 -2.06186400
     fn converged_valence_virtuals_are_the_plain_sweeps_bit_for_bit() {
         let (mol, obs, bs, rhf) = rhf_631g("benzene.xyz");
         let nocc = (mol.nelec() as usize) / 2;
-        let c_occ = rhf.mos_r().slice(s![.., ..nocc]).to_owned();
+        let c_all = retained_mos(rhf.mos_r()).unwrap();
         let s_ao = overlap(&obs);
-        let start = valence_virtual_start((&mol, &obs, &bs), &c_occ, &s_ao, solve_spd).unwrap();
+        let start =
+            valence_virtual_start((&mol, &obs, &bs), &c_all, nocc, &s_ao, solve_spd).unwrap();
         let dip = dipole(&obs, [0.0; 3]).unwrap();
         let plain = boys_column_oracle(&start, &dip, LMP2_BOYS_MAX_SWEEPS);
         assert!(plain.converged && plain.iterations > 1);
@@ -4167,6 +4237,7 @@ H 4.65332561 1.15247121 -2.06186400
             iterations,
             converged,
             newton_iters: 0,
+            maximum_unconfirmed: None,
         }
     }
 
@@ -4285,6 +4356,7 @@ H 4.65332561 1.15247121 -2.06186400
                 c_vloc,
                 n_valence: n_l,
                 n_hard: n_h,
+                maximum_unconfirmed: false,
             },
             hard_aos,
         ))

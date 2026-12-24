@@ -103,9 +103,11 @@ fn rpa_phased_peak() -> usize {
     MEASURED_RPA_PERSISTENT + MEASURED_RPA_AO_TENSOR.max(MEASURED_RPA_EIGENSOLVE + rpa_soft())
 }
 
-/// The SOFT per-worker frequency scratch at the live worker count.
+/// The SOFT per-worker frequency scratch the loop charges: one set per ordered
+/// group of this fixture's 8 frequencies, at most one group per worker.
 fn rpa_soft() -> usize {
-    MEASURED_RPA_SOFT_PER_WORKER * rayon::current_num_threads().max(1)
+    let live = rayon::current_num_threads().clamp(1, 8);
+    MEASURED_RPA_SOFT_PER_WORKER * 8usize.div_ceil(8usize.div_ceil(live))
 }
 /// The HARD half of that peak: the in-core planes with no streaming variant,
 /// EXCLUDING the AO tensor that ferric-integrals charges for itself.
@@ -173,7 +175,6 @@ fn rpa_cfg() -> PdepRpaConfig {
         },
         frozen_core: 0,
         trunc_thresh: 0.0,
-        eigensolver_conv_thresh: 1e-10,
         ..Default::default()
     }
 }
@@ -767,7 +768,7 @@ fn the_frequency_scratch_is_soft_so_a_tight_pool_still_completes() {
              below the {peak} B full peak -- must still complete. The \
              frequency scratch is charged SOFTLY precisely so it falls back to \
              the panelled assembly rather than refusing a job the \
-             pre-migration tree runs. A refusal naming \"[freq scratch]\" \
+             pre-migration tree runs. A refusal naming the frequency scratch \
              means the soft gate was turned hard; a refusal naming \
              \"DF 3-index\" means the soft charge is greedy again and is \
              starving a mandatory plane. {e}"

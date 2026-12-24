@@ -16,9 +16,8 @@
 //!   use [`opt_in_blas_threads`](crate::blas_threads::opt_in_blas_threads) threads: by default the size of the global
 //!   rayon pool (so `RAYON_NUM_THREADS` is the one thread count a user sets),
 //!   overridable by `[parallel] blas_threads` (CLI), `ferric.set_blas_threads`
-//!   (Python) or `FERRIC_BLAS_THREADS`. `1` gives results that are
-//!   bit-identical across thread counts; any other value lets OpenBLAS split
-//!   reductions by thread count, which moves results at the last bit.
+//!   (Python) or `FERRIC_BLAS_THREADS`. The width can move the last bits; see
+//!   "What is reproducible".
 //! * **The OpenBLAS worker pool** is sized by OpenBLAS itself when it loads
 //!   (before `main`, one thread per CPU unless `OPENBLAS_NUM_THREADS` is set)
 //!   and grows when a scope asks for more. ferric never stops or shrinks it
@@ -70,6 +69,28 @@
 //! ferric runs OpenBLAS at one thread there
 //! ([`ONE_BLAS_THREAD_ONLY`](crate::blas_threads::ONE_BLAS_THREAD_ONLY)) and
 //! rayon does all the threading.
+//!
+//! # What is reproducible
+//!
+//! OpenBLAS cuts a GEMM, a Cholesky or an eigensolver among its threads, and
+//! makes no promise that two cuts round alike. What follows from that:
+//!
+//! * **Never affected by the thread count**: whether a job is refused, its
+//!   route, precision, block widths and the order of ferric's own sums.
+//! * **Serial width 1** (`blas_threads = 1`, `OPENBLAS_NUM_THREADS` unset):
+//!   every BLAS and LAPACK call runs on one thread, so no cut depends on the
+//!   core count. On one thread the contraction engine's GEMM
+//!   (`ferric_tensors::einsum`) skips its row bands. That the bands round like
+//!   the whole product is a property of the OpenBLAS kernels it was tested on,
+//!   not something OpenBLAS documents; the tests
+//!   `every_even_band_width_is_bit_identical` and
+//!   `row_banded_gemm_is_thread_count_independent` check it where they run.
+//! * **Any other width, the default included**: two thread counts can differ
+//!   by rounding in every serial section. The final difference has no fixed
+//!   bound: an iterative solver stops within its own threshold, possibly one
+//!   iteration sooner or later.
+//! * **Another CPU model or OpenBLAS build**: OpenBLAS picks its kernels by
+//!   CPU, so last bits can differ at any width, 1 included.
 //!
 //! # Why threaded LAPACK used to crash (resolved 2026-11-08)
 //!

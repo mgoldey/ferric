@@ -41,8 +41,17 @@ implementations:
   `book/src/16-coupled-cluster/08-uccsd.md#uccsd-equations`.
 
 There is no open-shell CCD or EOM-CCSD, and no ROHF-reference CCSD: ROHF
-orbitals are refused. The
-open-shell LinLCCD(hh) is library-only (`ferric_cc::linlccd_u::u_linlccd`).
+orbitals are refused.
+
+LinLCCD takes an open-shell molecule too (`kind = "linlccd"` with
+`multiplicity > 1`, Python `run_linlccd`; energy only): the spin-blocked RI
+solver `ferric_cc::linlccd_u::u_linlccd_on` on a converged UHF reference,
+variants `hh` (default) and `drivers-only` (= U-RI-MP2), which are checked
+against PySCF and an independent numpy solve (OH / 6-31G and cc-pVDZ,
+`crates/ferric-cc/tests/validation_linlccd.rs`). `full`, `linlccd_integrals =
+"exact"` and `[local]` are closed-shell only and refused for an open shell
+(the open-shell `full` has no independent reference). ROHF and Kohn-Sham
+orbitals are refused by name; the memory plan is checked before the SCF.
 
 CCSD, CCD, CCSD(T) and EOM-CCSD leave out the occupied-virtual Fock terms, so
 every one of them, closed shell and open shell, refuses an SCF that stopped at
@@ -187,7 +196,7 @@ the lowest eigenvalues of the similarity-transformed Hamiltonian
 H̄ = e<sup>−T</sup> H e<sup>T</sup> − E<sub>CC</sub> in the space of singly
 and doubly excited singlets, on top of the closed-shell RI-CCSD ground state.
 H̄ is not symmetric, so the roots come from a non-symmetric Davidson solver
-(`ferric_cc::eom_davidson`) that keeps every Ritz pair real, applies an Olsen
+(`ferric_solve::davidson_nonsymmetric`) that keeps every Ritz pair real, applies an Olsen
 correction, and starts from unit vectors with a small dense part, so roots in
 any point-group irrep are reachable. Only right eigenvectors are computed.
 
@@ -389,7 +398,7 @@ Python `ferric.run_double_hybrid(mol, bs, aux, kind="b2plyp")`.
 **B2PLYP is Proven** (Grimme 2006 parameters: 0.53 HF, 0.47 B88, 0.73 LYP,
 0.27 PT2): the total energy matches PySCF built from the definition to
 1.3e-11 Ha on H2O, NH3 and CH4 (cc-pVDZ, def2-SVP), at the flat (75, 110) grid
-and f64 RI-J storage. The CLI's defaults (pruned grid, f32 RI-J) shift the total
+and f64 RI-J storage. The CLI's default pruned grid with an f32 RI-J tensor shifts the total
 by up to 1.0e-6 Ha.
 
 **DSD-PBEP86 is Proven** as the no-dispersion set of Kozuch and Martin 2013

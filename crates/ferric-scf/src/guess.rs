@@ -374,10 +374,8 @@ fn free_atom_density(
                 // serial time; with RI-JK the whole MINAO guess is 59 ms.
                 df_j_aux: Some(crate::options::AuxBasis::default_jk()),
                 df_k_aux: Some(crate::options::AuxBasis::default_jk()),
-                // f64 tensor: an atom's RI-J tensor is tiny, and a guess that
-                // follows the f32 default would make an explicit
-                // `ri_j_precision = "f64"` SCF start elsewhere than the f64
-                // default it replaces.
+                // f64 tensor whatever is named for the molecule: an atom's
+                // RI-J tensor is tiny.
                 ri_j_precision: Some(crate::df_j::RiJPrecision::F64),
                 // Any four-centre build of the guess solve (its own guess
                 // Fock, say) stays unrotated (`direct_jk::gc_rotation`), as
@@ -400,10 +398,8 @@ fn free_atom_density(
                 // RI-JK for the same reason as the closed-shell branch above.
                 df_j_aux: Some(crate::options::AuxBasis::default_jk()),
                 df_k_aux: Some(crate::options::AuxBasis::default_jk()),
-                // f64 tensor: an atom's RI-J tensor is tiny, and a guess that
-                // follows the f32 default would make an explicit
-                // `ri_j_precision = "f64"` SCF start elsewhere than the f64
-                // default it replaces.
+                // f64 tensor whatever is named for the molecule: an atom's
+                // RI-J tensor is tiny.
                 ri_j_precision: Some(crate::df_j::RiJPrecision::F64),
                 // Any four-centre build of the guess solve (its own guess
                 // Fock, say) stays unrotated (`direct_jk::gc_rotation`), as
@@ -1070,7 +1066,7 @@ where
     R: Send,
 {
     match rayon::ThreadPoolBuilder::new().num_threads(1).build() {
-        Ok(pool) => pool.install(f),
+        Ok(pool) => ferric_core::exec::in_pool(&pool, f),
         Err(_) => f(),
     }
 }
@@ -1130,6 +1126,13 @@ pub(crate) fn four_centre_guess_jk(
 
 #[cfg(test)]
 mod tests {
+
+    /// The free-atom pool is entered as its driver, so code inside may open
+    /// regions. FAILS with a plain `install`.
+    #[test]
+    fn the_free_atom_pool_is_entered_as_its_driver() {
+        assert!(super::run_serial_pool(ferric_core::exec::on_driver));
+    }
 
     /// Anchor for the one-build open-shell guess (`uhf_guess_mos`,
     /// `rohf_guess_mos`): K at a scaled guess density equals the scaled K,

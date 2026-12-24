@@ -80,16 +80,51 @@ pub fn fadvise(file: &File, off: u64, len: u64, advice: Advice) {
 /// The pages could not be written. Their data is lost, and the same file may
 /// report nothing the next time it is asked.
 pub fn write_back(file: &File) -> std::io::Result<()> {
+    write_back_range(file, 0, 0)
+}
+
+/// [`write_back`] of `[off, off + len)` only (`len == 0`: to the end of the
+/// file).
+///
+/// # Errors
+///
+/// As [`write_back`].
+pub fn write_back_range(file: &File, off: u64, len: u64) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     {
-        match sync_range(file) {
+        let flags = libc::SYNC_FILE_RANGE_WAIT_BEFORE
+            | libc::SYNC_FILE_RANGE_WRITE
+            | libc::SYNC_FILE_RANGE_WAIT_AFTER;
+        match sync_range(file, off, len, flags) {
             Err(e) if not_supported(&e) => file.sync_data(),
             r => r,
         }
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = file;
+        let _ = (file, off, len);
+        Ok(())
+    }
+}
+
+/// Start writing the dirty pages of `[off, off + len)` to the disk, without
+/// waiting: a later [`write_back_range`] of them has less to wait for. Does
+/// nothing where the system does not know the call.
+///
+/// # Errors
+///
+/// As [`write_back`].
+pub fn start_write_back(file: &File, off: u64, len: u64) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        match sync_range(file, off, len, libc::SYNC_FILE_RANGE_WRITE) {
+            Err(e) if not_supported(&e) => Ok(()),
+            r => r,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (file, off, len);
         Ok(())
     }
 }
@@ -104,31 +139,43 @@ fn not_supported(e: &std::io::Error) -> bool {
     )
 }
 
-/// `sync_file_range` of the whole file: write, and wait.
+/// `sync_file_range` of `[off, off + len)` (`len == 0`: to the end).
 #[cfg(target_os = "linux")]
-fn sync_range(file: &File) -> std::io::Result<()> {
+fn sync_range(file: &File, off: u64, len: u64, flags: libc::c_uint) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
     #[cfg(test)]
-    if let Some(code) = NEXT_WRITE_BACK_ERROR.take() {
+    if let Some(code) = take_next_error(file) {
         return Err(std::io::Error::from_raw_os_error(code));
     }
-    use std::os::unix::io::AsRawFd;
-    let flags = libc::SYNC_FILE_RANGE_WAIT_BEFORE
-        | libc::SYNC_FILE_RANGE_WRITE
-        | libc::SYNC_FILE_RANGE_WAIT_AFTER;
     // SAFETY: the descriptor comes from a live `File` borrowed for the whole
-    // call, which takes no pointer. Offset 0 and length 0 are the whole file.
-    if unsafe { libc::sync_file_range(file.as_raw_fd(), 0, 0, flags) } == 0 {
+    // call, which takes no pointer.
+    let (fd, off, len) = (file.as_raw_fd(), off as libc::off64_t, len as libc::off64_t);
+    if unsafe { libc::sync_file_range(fd, off, len, flags) } == 0 {
         return Ok(());
     }
     Err(std::io::Error::last_os_error())
 }
 
+/// The error number the next [`write_back`] of a file meets, reported once as the
+/// kernel does, on whichever thread it comes from.
 #[cfg(all(test, target_os = "linux"))]
-thread_local! {
-    /// The error number this thread's next [`write_back`] meets, reported once as
-    /// the kernel does.
-    pub(super) static NEXT_WRITE_BACK_ERROR: std::cell::Cell<Option<i32>> =
-        const { std::cell::Cell::new(None) };
+static NEXT_WRITE_BACK_ERROR: std::sync::Mutex<std::collections::BTreeMap<i32, i32>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Make the next write-back of `file` fail with `code`.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn fail_next_write_back(file: &File, code: i32) {
+    use std::os::unix::io::AsRawFd;
+    let mut next = NEXT_WRITE_BACK_ERROR.lock().unwrap();
+    next.insert(file.as_raw_fd(), code);
+}
+
+/// The error a write-back of `file` has yet to meet.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn take_next_error(file: &File) -> Option<i32> {
+    use std::os::unix::io::AsRawFd;
+    let mut next = NEXT_WRITE_BACK_ERROR.lock().unwrap();
+    next.remove(&file.as_raw_fd())
 }
 
 /// A second, read-only `O_DIRECT` handle on the same open file, or `None`

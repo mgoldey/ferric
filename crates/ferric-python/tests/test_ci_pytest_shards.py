@@ -281,8 +281,7 @@ def test_the_terf_table_setdefault_is_found():
     assert not import_time_environment('a = os.environ["A"], os.environ.get("B")\n')
 
 
-@pytest.mark.parametrize(("required", "outcome"), [("", "1 skipped"), ("1", "1 error")])
-def test_missing_terfc_tables_skip_but_fail_in_ci(tmp_path, required, outcome):
+def test_missing_terfc_tables_fail(tmp_path):
     (tmp_path / "test_x.py").write_text(
         "import pytest\n@pytest.mark.needs_terf\ndef test_x(): pass\n"
     )
@@ -293,12 +292,11 @@ def test_missing_terfc_tables_skip_but_fail_in_ci(tmp_path, required, outcome):
             **os.environ,
             "PYTHONPATH": str(Path(__file__).parent),
             "FERRIC_TERF_TABLE_DIR": str(tmp_path),
-            "FERRIC_REQUIRE_TERF_TABLES": required,
         },
         capture_output=True,
         text=True,
     ).stdout
-    assert outcome in out, out
+    assert "1 error" in out and "git checkout -- terf-tables" in out, out
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="kills a process by a signal")

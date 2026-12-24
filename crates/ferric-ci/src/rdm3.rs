@@ -138,6 +138,45 @@ pub fn nevpt_rdm_memory_elems(
     (per_worker, resident)
 }
 
+/// Declare in `plan` everything [`nevpt_rdms`] holds for `strings` = (α, β)
+/// string counts of `n_elec` electrons in `n` orbitals.
+pub(crate) fn reserve_nevpt_rdms(
+    plan: &mut MemoryPlan,
+    n: usize,
+    (n_alpha, n_beta): (usize, usize),
+    (na, nb): (usize, usize),
+) {
+    plan.reserve_sized(
+        "alpha and beta determinant string lists",
+        na.saturating_add(nb),
+        std::mem::size_of::<u64>(),
+        Lifetime::Resident,
+        1,
+    );
+    let n_exc = |k: usize| k * (n - k) + k;
+    plan.reserve(
+        "direct sigma excitation lists",
+        2usize.saturating_mul(
+            na.saturating_mul(n_exc(n_alpha))
+                .saturating_add(nb.saturating_mul(n_exc(n_beta)).saturating_mul(2)),
+        ),
+        Lifetime::Resident,
+    );
+    let (w12, t12, r12) = rdm_memory_elems(n, na, nb);
+    // Both fan-outs are charged at one worker and widen into what the budget
+    // leaves (`WorkerWidth::of_plan`), so the thread count refuses nothing.
+    plan.reserve_per_worker("RDM block D = E_rs C", w12, 1);
+    plan.reserve("RDM block results (one batch)", t12, Lifetime::Transient);
+    plan.reserve("RDM accumulators and dm1/dm2", r12, Lifetime::Resident);
+    let (w3, r3) = nevpt_rdm_memory_elems(n, na, nb);
+    plan.reserve_per_worker("L = E_dc X_ba block and its n^4 x 3n^2 result", w3, 1);
+    plan.reserve(
+        "X, W, R, R' vectors, accumulators and dm3/f3ca/f3ac",
+        r3,
+        Lifetime::Resident,
+    );
+}
+
 /// Single replacements `E_pq|S⟩ = sign|T⟩` of determinant `S = ia·n_β + ib`,
 /// as `f(pq, T, sign)`.
 #[inline]
@@ -200,35 +239,9 @@ pub fn nevpt_rdms(
         memory_budget_bytes,
         format!("NEVPT RDMs (n_active={n}, n_elec=({n_alpha},{n_beta}), N_det={ndet})"),
     );
-    plan.reserve_sized(
-        "alpha and beta determinant string lists",
-        na.saturating_add(nb),
-        std::mem::size_of::<u64>(),
-        Lifetime::Resident,
-        1,
-    );
-    let n_exc = |k: usize| k * (n - k) + k;
-    plan.reserve(
-        "direct sigma excitation lists",
-        2usize.saturating_mul(
-            na.saturating_mul(n_exc(n_alpha))
-                .saturating_add(nb.saturating_mul(n_exc(n_beta)).saturating_mul(2)),
-        ),
-        Lifetime::Resident,
-    );
-    let (w12, t12, r12) = rdm_memory_elems(n, na, nb);
-    // Both fan-outs are charged at one worker and widen into what the budget
-    // leaves (`WorkerWidth::of_plan`), so the thread count refuses nothing.
-    plan.reserve_per_worker("RDM block D = E_rs C", w12, 1);
-    plan.reserve("RDM block results (one batch)", t12, Lifetime::Transient);
-    plan.reserve("RDM accumulators and dm1/dm2", r12, Lifetime::Resident);
-    let (w3, r3) = nevpt_rdm_memory_elems(n, na, nb);
-    plan.reserve_per_worker("L = E_dc X_ba block and its n^4 x 3n^2 result", w3, 1);
-    plan.reserve(
-        "X, W, R, R' vectors, accumulators and dm3/f3ca/f3ac",
-        r3,
-        Lifetime::Resident,
-    );
+    reserve_nevpt_rdms(&mut plan, n, n_elec, (na, nb));
+    let (w12, _, _) = rdm_memory_elems(n, na, nb);
+    let (w3, _) = nevpt_rdm_memory_elems(n, na, nb);
     // `_mem` must stay a named binding: it holds the reservation until the
     // outputs are built.
     let _mem = plan.commit()?;

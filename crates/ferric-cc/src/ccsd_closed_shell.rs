@@ -68,7 +68,9 @@
 //! rebuilding `(ac|bd)` (`naux·nv⁴` flops). `ovvv` goes to scratch disk, or
 //! is rebuilt from the RI blocks panel by panel when the disk has no room.
 //! [`cs_ccsd_plan`](crate::ccsd_closed_shell::cs_ccsd_plan) makes the
-//! decision; the energy has the same bits wherever the three live. What stays
+//! decision; the energy has the same bits wherever the three live. A budget
+//! that does not hold two blocks of the rows of `ovvv` gets halves of a block,
+//! recorded, since the last digits can then differ from a larger budget's. What stays
 //! in core is the RI blocks, the packed block on the dense route, and about
 //! seventeen `no²·nv²` tensors.
 //!
@@ -96,6 +98,7 @@ use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::contract::ladder::{
     packed_dense_ladder, packed_ladder_scratch_elems, packed_vacbd, packed_w_elems,
 };
+use ferric_tensors::contract::spin_ladder::add_hole_ladder;
 use ferric_tensors::store::{
     decide_all, storage_policy, PanelStore, Residency, StoragePolicy, StoreWant, Tier, VecHistory,
 };
@@ -327,24 +330,31 @@ struct StoreStage {
 }
 
 /// The attempts, in the order a route tries them: everything in memory, then
-/// the DIIS history out, then `ovvv` too, then `ovvv` rebuilt in its
-/// narrowest panels. The panel rows depend on the shape and the budget only.
-fn store_stages(shape: CsCcsdShape, budget_bytes: usize) -> [StoreStage; 4] {
-    let ovvv_rows = crate::ovvv_store::panel_rows(shape.no, shape.nv, budget_bytes);
-    let stage = |diis, ovvv| StoreStage {
+/// the DIIS history out, then `ovvv` too, in ever narrower panels down to
+/// fractions of a block of its sweep ([`crate::ovvv_store::narrow_rows`]), and
+/// last `ovvv` rebuilt in the narrowest. The panel rows depend on the shape and
+/// the budget only: a run that recomputes `ovvv` where it could be on disk
+/// takes the rows of the disk tier.
+fn store_stages(shape: CsCcsdShape, budget_bytes: usize) -> Vec<StoreStage> {
+    let CsCcsdShape { no, nv, .. } = shape;
+    let stage = |diis, ovvv, ovvv_rows| StoreStage {
         diis,
         ovvv,
         ovvv_rows,
     };
-    [
-        stage(Tier::Memory, Tier::Memory),
-        stage(Tier::Disk, Tier::Memory),
-        stage(Tier::Disk, Tier::Disk),
-        StoreStage {
-            ovvv_rows: crate::ovvv_store::min_panel_rows(shape.nv),
-            ..stage(Tier::Disk, Tier::Recompute)
-        },
-    ]
+    let share = crate::ovvv_store::panel_rows(no, nv, budget_bytes);
+    let mut stages = vec![
+        stage(Tier::Memory, Tier::Memory, share),
+        stage(Tier::Disk, Tier::Memory, share),
+        stage(Tier::Disk, Tier::Disk, share),
+    ];
+    let mut least = share;
+    for rows in crate::ovvv_store::narrow_rows(nv, no) {
+        stages.push(stage(Tier::Disk, Tier::Disk, rows));
+        least = rows;
+    }
+    stages.push(stage(Tier::Disk, Tier::Recompute, least));
+    stages
 }
 
 /// `plan` with the store tensors charged as in `stage`. Unless nothing may
@@ -429,7 +439,7 @@ fn staged_ccsd_ladder(
     let allowed = match policy {
         StoragePolicy::Memory => &stages[..1],
         // Forced disk never recomputes.
-        StoragePolicy::Disk => &stages[..3],
+        StoragePolicy::Disk => &stages[..stages.len() - 1],
         StoragePolicy::Auto | StoragePolicy::Recompute => &stages[..],
     };
     staged_ladder(shape.nv, cfg, allowed, &|route, stage, label| {
@@ -538,6 +548,53 @@ pub(crate) fn decide_loop_then_ao(
     Ok((tiers, ao))
 }
 
+/// The plan of an amplitude loop whose stores may leave memory: `attempt` at
+/// the first of `widths` (widest first) at which `declare` fits with every
+/// store on disk, else at the last, and at narrower ones should that not do.
+/// `declare` gives the plan without the stores, and the stores.
+///
+/// The disk tier decides whatever the policy, so a run on disk and one that
+/// recomputes take the same widths. A run that fits in memory fits on disk.
+///
+/// # Errors
+///
+/// The refusal of the narrowest widths; under `storage = "memory"`, of the
+/// widest.
+pub(crate) fn plan_in_panels<W, P>(
+    nbas: usize,
+    widths: Vec<W>,
+    declare: &dyn Fn(&W) -> (MemoryPlan, Vec<StoreWant>),
+    attempt: &dyn Fn(&W) -> Result<P, FerricError>,
+) -> Result<P, FerricError> {
+    if storage_policy()? == StoragePolicy::Memory {
+        return attempt(&widths[0]);
+    }
+    let on_disk = |w: &W| {
+        let (mut plan, wants) = declare(w);
+        plan.reserve(
+            AO_TENSOR_LABEL,
+            nbas.saturating_mul(nbas),
+            Lifetime::Transient,
+        );
+        for want in &wants {
+            plan.reserve(
+                &want.label,
+                want.charged_elems(Tier::Disk),
+                Lifetime::Resident,
+            );
+        }
+        plan.check().is_ok()
+    };
+    let last = widths.len() - 1;
+    let first = widths.iter().position(on_disk).unwrap_or(last);
+    for w in &widths[first..last] {
+        if let Ok(p) = attempt(w) {
+            return Ok(p);
+        }
+    }
+    attempt(&widths[last])
+}
+
 /// [`plan_ladder`] for any closed-shell solver with a particle-particle ladder
 /// over `nv` virtuals: `plan_for(route, label)` builds that solver's whole-run
 /// plan for `route` (under `label` when given, else its own). Shared by
@@ -628,7 +685,8 @@ pub(crate) fn note_auto_fallback(
 /// `live` bytes.
 ///
 /// `plan_at(None, bytes)` is the solver's own planner, `plan_at(Some(p), bytes)`
-/// the same with the choices of `p` pinned; `describe` names those choices.
+/// the same with the choices of `p` pinned; `describe` names those choices, and
+/// says why where the budget itself was too small for the usual one.
 /// Where `live` does not hold the numeric choice, or the numeric budget holds
 /// none, the choice is made from `live` and recorded as a change
 /// ([`ferric_core::memory::choices`]), so no run is refused that `live` admits.
@@ -639,7 +697,7 @@ pub(crate) fn plan_numeric_choice<P>(
     explicit: Option<usize>,
     live: usize,
     plan_at: &dyn Fn(Option<&P>, usize) -> Result<P, FerricError>,
-    describe: &dyn Fn(&P) -> String,
+    describe: &dyn Fn(&P) -> (String, Option<String>),
 ) -> Result<P, FerricError> {
     use ferric_core::memory::choices;
     let budget = ferric_core::memory::resolve_numeric_budget(explicit);
@@ -649,9 +707,13 @@ pub(crate) fn plan_numeric_choice<P>(
         Some(p) => p,
         None => plan_at(None, live)?,
     };
-    let (chosen, wanted) = (describe(&p), nominal.as_ref().map(describe));
+    let (chosen, small) = describe(&p);
+    let wanted = nominal.as_ref().map(|p| describe(p).0);
     if wanted.as_ref() == Some(&chosen) {
-        choices::record(site, chosen, budget);
+        match small {
+            None => choices::record(site, chosen, budget),
+            Some(why) => choices::record_narrowed(site, chosen, budget, why),
+        }
     } else {
         let wanted = wanted.unwrap_or_else(|| "no route".into());
         let free = live as f64 / 1e9;
@@ -667,6 +729,26 @@ pub(crate) fn describe_route(route: LadderRoute) -> String {
         LadderRoute::Dense => "the dense ladder".into(),
         LadderRoute::Ri { block } => format!("the RI ladder in blocks of {block}"),
     }
+}
+
+/// `route` with the panels that cut a block, as [`plan_numeric_choice`] records
+/// them. `cut` holds the label, rows and whole block of each.
+pub(crate) fn describe_panels(
+    route: &str,
+    cut: &[(&str, usize, usize)],
+) -> (String, Option<String>) {
+    if cut.is_empty() {
+        return (route.into(), None);
+    }
+    let list = |text: &dyn Fn(&(&str, usize, usize)) -> String| {
+        cut.iter().map(text).collect::<Vec<_>>().join(", ")
+    };
+    let chosen = list(&|(what, rows, _)| format!("{what} in panels of {rows} rows"));
+    let whole = list(&|(what, _, block)| format!("{block} rows of {what}"));
+    (
+        format!("{route}, {chosen}"),
+        Some(format!("it does not hold whole blocks: {whole}")),
+    )
 }
 
 /// `cfg` with the ladder pinned to `route`.
@@ -697,7 +779,12 @@ fn cs_ccsd_run_plan(
             Some(p) => cs_ccsd_plan(shape, &pinned_to(cfg, p.route), bytes),
             None => cs_ccsd_plan(shape, cfg, bytes),
         },
-        &|p| describe_route(p.route),
+        &|p| {
+            let (at, block) = (p.ovvv, crate::ovvv_store::block_rows(shape.nv, shape.no));
+            let cut = at.tier != Tier::Memory && at.panel_rows < block;
+            let cut = cut.then_some(("ovvv", at.panel_rows, block));
+            describe_panels(&describe_route(p.route), cut.as_slice())
+        },
     )
 }
 
@@ -1126,6 +1213,12 @@ pub(crate) fn solve(
     kernel: LadderKernel,
     singles: Singles,
 ) -> Result<(CcResult, usize), FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(
+        mol,
+        rhf,
+        cfg.frozen_core,
+        "closed-shell CC",
+    )?;
     let shape = cs_shape(mol, obs, dfbs, rhf, cfg)?;
     let (no, nv) = (shape.no, shape.nv); // spatial active occ / virtual
     let first_occ = cfg.frozen_core;
@@ -1262,7 +1355,7 @@ pub(crate) fn solve(
     let mut tau1 = tau_t1t1(&t1);
     let mut tau = combine4(&[PermSrc::id(&t2), PermSrc::id(&tau1)], |v| v[0] + v[1]);
 
-    let mut diis = ferric_scf::diis::Diis::with_tier(shape.diis_subspace.max(1), diis_tier);
+    let mut diis = ferric_solve::diis::Diis::with_tier(shape.diis_subspace.max(1), diis_tier);
     let mut e_old = 0.0;
     phases.stop(tok);
 
@@ -1571,12 +1664,10 @@ pub(crate) fn solve(
         {
             // + einsum('klij,klab->ijab', Woooo, tau): legal.
             let tok = phases.begin("iter: T2 hh ladder (Woooo)");
-            let a1: ArrayD<f64> = einsum!("klij,klab->ijab", &woooo, &tau);
+            add_hole_ladder(&woooo, &tau, &mut r2)?;
             phases.stop(tok);
             // + einsum('abcd,ijcd->ijab', Wvvvv, tau): the pp ladder.
             let tok = phases.begin("iter: T2 pp ladder");
-            combine4_into(&mut r2, &[PermSrc::id(&a1)], |r, v| r + v[0]);
-            drop(a1);
             add_ladder(&ladder, &b_vv, &ovvv_y, (&t1, &tau), &mut r2)?;
             phases.stop(tok);
         }
@@ -1736,7 +1827,7 @@ fn tau_t1t1(t1: &ArrayD<f64>) -> ArrayD<f64> {
 /// parallel pass (same two roundings per element as forming `t_new` and then
 /// the difference), and the extrapolated column is unpacked by slice copies.
 fn diis_step_two(
-    diis: &mut ferric_scf::diis::Diis,
+    diis: &mut ferric_solve::diis::Diis,
     r1: &ArrayD<f64>,
     d1: &ArrayD<f64>,
     t1: &ArrayD<f64>,
@@ -1760,7 +1851,7 @@ fn diis_step_two(
 /// Each element is one division and one subtraction wherever it is computed,
 /// so the chunked parallel fill is bit-identical at any thread count.
 pub(crate) fn diis_jacobi_step(
-    diis: &mut ferric_scf::diis::Diis,
+    diis: &mut ferric_solve::diis::Diis,
     parts: &[(&ArrayD<f64>, &ArrayD<f64>, &ArrayD<f64>)],
 ) -> Result<Vec<ArrayD<f64>>, FerricError> {
     use rayon::prelude::*;

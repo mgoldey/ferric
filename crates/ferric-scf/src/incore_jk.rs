@@ -686,7 +686,7 @@ impl IncoreEri {
                     let v = ArrayView2::from_shape((nl * n, n), &slab[..nl * n2])
                         .expect("slab block is (nl n) x n");
                     let dblk = dmat.slice(s![l0 * n..(l0 + nl) * n, ..]);
-                    ndarray::linalg::general_mat_mul(1.0, &v.t(), &dblk, 1.0, &mut kr);
+                    ferric_core::linalg::gemm(1.0, &v.t(), &dblk, 1.0, &mut kr);
                     l0 += nl;
                 }
                 self.remove_diagonal_pair_terms(t, ds, &mut kr);
@@ -987,9 +987,7 @@ const ERI_AUTO_SITE: &str = "eri-auto";
 /// Does `eri = "auto"` take the store planned in `plan`? The numeric budget
 /// decides (`config`'s when set). A store it takes and live memory does not
 /// hold has no other tier (every J/K contracts all of it), so that switch to
-/// the direct builders is printed and recorded as a change.
-///
-/// The one decision [`store_would_serve`] and [`attach_for_scf`] share.
+/// the direct builders is printed and recorded ([`ferric_core::memory::choices::record_short`]).
 fn auto_takes_store(prep: &PreparedBasis, config: &RhfConfig, plan: &MemoryPlan) -> bool {
     use ferric_core::memory::choices;
     let set = crate::rhf::set_three_index_budget(config.three_index_budget_bytes);
@@ -1009,57 +1007,13 @@ fn auto_takes_store(prep: &PreparedBasis, config: &RhfConfig, plan: &MemoryPlan)
         }
         return false;
     }
-    if let Err(e) = plan.commit() {
-        choices::record_changed(
-            ERI_AUTO_SITE,
-            "integral-direct J/K",
-            budget,
-            format!("the in-core ERI store does not fit the free memory: {e}"),
-        );
+    if plan.commit().is_err() {
+        let what = format!("{:.3} GB of the in-core ERI store", bytes as f64 / 1e9);
+        choices::record_short(ERI_AUTO_SITE, "integral-direct J/K", budget, &what);
         return false;
     }
     choices::record(ERI_AUTO_SITE, "in-core ERI store", budget);
     true
-}
-
-/// Whether [`attach_for_scf`] would serve an exact closed-shell SCF on
-/// `bounds` from the in-core store: `eri = "incore"`, or `auto` on one rank
-/// with a store already attached, or one the Schwarz fraction and
-/// [`auto_takes_store`] admit. Read before the route is fixed, so the default
-/// exchange builder ([`crate::options::KBuilderKind`]) can leave such runs on
-/// the store.
-pub(crate) fn store_would_serve(
-    ctx: &ParallelContext,
-    prep: &PreparedBasis,
-    bounds: &SchwarzBounds,
-    config: &RhfConfig,
-    budget_bytes: usize,
-) -> bool {
-    match config.eri {
-        EriMode::Direct => return false,
-        EriMode::Incore => return true,
-        EriMode::Auto => {}
-    }
-    if ctx.size > 1 {
-        return false;
-    }
-    if bounds
-        .incore
-        .get()
-        .is_some_and(|s| s.serves(prep, bounds.op))
-    {
-        return true;
-    }
-    if bounds.op != Operator::coulomb()
-        || schwarz_quartet_fraction(prep, &bounds.q, config.integral_thresh)
-            < AUTO_MIN_SCHWARZ_FRACTION
-    {
-        return false;
-    }
-    let Ok(plan) = IncoreEri::plan(prep, budget_bytes) else {
-        return false;
-    };
-    auto_takes_store(prep, config, &plan)
 }
 
 /// The exact four-centre builder for an SCF, with the in-core store attached
@@ -1359,8 +1313,9 @@ mod tests {
     /// them less than [`AUTO_BUDGET_DIVISOR`] stores, takes the store in both.
     /// Catches: the free memory choosing between two routes whose energies
     /// differ by about 1e-10 Ha. A memory that cannot hold the store goes
-    /// direct and records a change; a set budget below the divisor goes direct
-    /// as an ordinary choice.
+    /// direct and records a change, or a narrowed choice in a pool that is the
+    /// budget itself; a set budget below the divisor goes direct as an ordinary
+    /// choice.
     #[test]
     fn auto_takes_the_store_whatever_memory_is_free() {
         if ferric_testkit::pool::rerun_in_own_process() {
@@ -1377,10 +1332,12 @@ mod tests {
         let tight = AUTO_BUDGET_DIVISOR * store - 1;
         assert!(tight >= least, "vacuous: the tight memory must hold it");
         let ctx = ParallelContext::default();
-        // Held, what was recorded, and whether the record is a change.
-        let run = |capacity: usize, set: usize| {
+        // Held, and whether the record is a narrowed choice or a change, with
+        // `used` bytes of the pool taken.
+        let run = |capacity: usize, set: usize, used: usize| {
             let bounds = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
             pool::install_global(pool::MemoryPool::with_capacity_bytes(capacity));
+            let _used = pool::reserve_global("used", used).unwrap();
             let config = RhfConfig {
                 three_index_budget_bytes: set,
                 ..Default::default()
@@ -1392,12 +1349,15 @@ mod tests {
             site.retain(|c| c.site == ERI_AUTO_SITE);
             pool::clear_global();
             assert_eq!(site.len(), 1);
-            (held, site[0].changed.is_some())
+            let c = &site[0];
+            (held, c.narrowed.is_some(), c.changed.is_some())
         };
-        assert_eq!(run(1 << 30, 0), (true, false));
-        assert_eq!(run(tight, 0), (true, false));
-        assert_eq!(run(least - 1, 0), (false, true));
-        assert_eq!(run(1 << 30, tight), (false, false));
+        assert_eq!(run(1 << 30, 0, 0), (true, false, false));
+        assert_eq!(run(tight, 0, 0), (true, false, false));
+        assert_eq!(run(least - 1, 0, 0), (false, false, true));
+        let full = (1 << 30) - (least - 1);
+        assert_eq!(run(1 << 30, 1 << 30, full), (false, true, false));
+        assert_eq!(run(1 << 30, tight, 0), (false, false, false));
     }
 
     /// The K block: the whole of `l` up to n = 16 (the old fixed 16, so those

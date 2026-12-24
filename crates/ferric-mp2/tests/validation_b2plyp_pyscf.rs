@@ -54,8 +54,8 @@
 //! (4.1e-11 against 4.4e-11, 1.5e-11 against 1.4e-11): the PT2 term has no
 //! other source of disagreement at this level.
 //!
-//! The CLI's default grid (75 x 302 pruned, SSF partition) and f32 RI-J
-//! storage shift the total by up to 5.9e-5 Ha (CH4; 2026-12-20, 9.9e-7 on the
+//! The CLI's default grid (75 x 302 pruned, SSF partition), then with f32 RI-J
+//! storage, shifts the total by up to 5.9e-5 Ha (CH4; 2026-12-20, 9.9e-7 on the
 //! old 75 x 110 Becke default) against the pinned settings (`default_grid_and_ri_j_storage_shift_the_total`).
 //!
 //! # Artifact hypothesis vs physics hypothesis
@@ -372,7 +372,7 @@ fn ferric_scf_convergence_term() {
     }
 }
 
-/// The CLI's defaults (pruned production grid, f32 RI-J storage) against the
+/// The CLI's defaults (pruned production grid, f64 RI-J storage) against the
 /// pinned settings the evidence runs: the shift of the total energy, which the
 /// CLI notice quotes. No PySCF involved; ferric against itself.
 #[test]

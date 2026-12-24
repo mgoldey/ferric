@@ -179,3 +179,83 @@ fn rimp2_inside_its_anchor_carries_the_measured_error_and_no_warning() {
     assert_eq!(c["measured_error"]["quantity"], "correlation energy");
     assert_eq!(c["warnings"], serde_json::json!([]), "{c}");
 }
+
+/// `text` in the directory [`run`] writes to; the path.
+fn temp_file(name: &str, text: &str) -> String {
+    let dir = workspace_root()
+        .join("target")
+        .join("scf_certificate_cli_test");
+    std::fs::create_dir_all(&dir).expect("create the temp dir");
+    let path = dir.join(name);
+    std::fs::write(&path, text).expect("write the file");
+    path.display().to_string()
+}
+
+/// Every SCF kind, and a correlated method on one, prints, logs and certifies
+/// the two functions the doubled shell adds on two hydrogens. In plain cc-pVDZ
+/// no line, record or certificate entry appears.
+#[test]
+fn dropped_functions_are_printed_logged_and_certified() {
+    let doubled = format!(
+        "path = {:?}",
+        temp_file(
+            "doubled.g94",
+            &ferric_testkit::lindep::doubled_cc_pvdz_g94()
+        )
+    );
+    let geometry = temp_file(
+        "lindep_nh2.xyz",
+        "3\n\nN 0.0 0.0 0.141750\nH 0.0 0.806460 -0.496124\nH 0.0 -0.806460 -0.496124\n",
+    );
+    let water = "xyz = \"testdata/molecules/water.xyz\"".to_string();
+    let nh2 = format!("xyz = {:?}\nmultiplicity = 2", geometry);
+    for (kind, molecule, extra) in [
+        ("rhf", &water, ""),
+        ("ksdft", &water, "[dft]\nfunctional = \"PBE\"\n"),
+        ("uhf", &nh2, ""),
+        ("rohf", &nh2, ""),
+        ("rimp2", &water, "[mp2]\nauxbasis = \"cc-pvdz-ri\"\n"),
+    ] {
+        for basis in ["name = \"cc-pvdz\"", doubled.as_str()] {
+            let drops = basis == doubled;
+            let tag = format!("lindep_{kind}_{drops}");
+            let (stdout, records) = run(
+                &tag,
+                &format!(
+                    "[molecule]\n{molecule}\n[basis]\n{basis}\n[method]\nkind = \"{kind}\"\n{extra}"
+                ),
+            );
+            let lines: Vec<_> = stdout
+                .lines()
+                .filter(|l| l.starts_with("  lindep     = "))
+                .collect();
+            let logged: Vec<_> = records.iter().filter(|r| r["record"] == "lindep").collect();
+            // The certificate block names it `lindep: ` or `scf lindep: `.
+            let certified = stdout.contains("lindep: ");
+            if !drops {
+                assert!(lines.is_empty() && logged.is_empty(), "{tag}: {stdout}");
+                assert!(!certified, "{tag}: {stdout}");
+                continue;
+            }
+            assert_eq!(lines.len(), 1, "{tag}: {stdout}");
+            assert!(
+                lines[0].starts_with(
+                    "  lindep     = threshold 1.0e-6, kept 24 of 26 (2 dropped), smallest kept"
+                ),
+                "{tag}: {}",
+                lines[0]
+            );
+            assert_eq!(logged.len(), 1, "{tag}");
+            let l = logged[0];
+            assert_eq!(l["dropped"], 2, "{tag}: {l}");
+            assert_eq!(l["retained"], 24, "{tag}: {l}");
+            assert_eq!(l["n_basis"], 26, "{tag}: {l}");
+            assert_eq!(l["cutoff"], 1e-6, "{tag}: {l}");
+            assert!(
+                l["smallest_kept_eigenvalue"].as_f64().unwrap() > 1e-6,
+                "{tag}: {l}"
+            );
+            assert!(certified, "{tag}: {stdout}");
+        }
+    }
+}

@@ -160,7 +160,11 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
 
     assert_tiers_agree(
         "LCCD (GMRES)",
-        &[AO, ("GMRES Krylov basis", Tier::Disk)],
+        &[
+            AO,
+            ("GMRES Krylov basis", Tier::Disk),
+            ("LCCD (ac|bd) packed rows", Tier::Recompute),
+        ],
         || {
             let lcfg = LccdConfig {
                 frozen_core: 1,
@@ -179,8 +183,8 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
 
     let subspace = [
         AO,
-        ("EOM Davidson subspace V", Tier::Disk),
-        ("EOM Davidson products AV", Tier::Disk),
+        ("nonsymmetric Davidson subspace", Tier::Disk),
+        ("nonsymmetric Davidson products", Tier::Disk),
     ];
     assert_tiers_agree("EOM-CCSD", &subspace, || {
         let ecfg = EomCcsdConfig {
@@ -193,19 +197,21 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
     });
 }
 
-/// Closed-shell CCSD on water/cc-pVDZ at one budget that fits in memory but
+/// Closed-shell CCSD on water/cc-pVTZ at one budget that fits in memory but
 /// reads `ovvv` in several panels, under each policy: energy, both amplitudes.
+/// A panel is whole blocks of 32 virtuals at four occupied orbitals, so the
+/// basis must have more virtuals than that.
 #[test]
 fn cs_ccsd_reads_ovvv_in_panels_with_the_same_bits() {
-    const BUDGET: usize = 3_200_000;
+    const BUDGET: usize = 100_000_000;
     let mol = Molecule::parse_xyz(
         "3\nwater\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n",
         0,
         1,
     )
     .unwrap();
-    let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
-    let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvtz").unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvtz-ri").unwrap()).unwrap();
     let op = Operator::coulomb();
     let ctx = ParallelContext::default();
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();

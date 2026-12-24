@@ -188,8 +188,8 @@ RI-MP2 fit error is PySCF DF-MP2 minus conventional MP2 at the same orbitals
 four-centre RI-MP2 matches PySCF DF-MP2 to 6e-8 Ha on both systems. The
 matched set halves the total shift relative to def2-universal-jkfit and stays
 below the fit error; both shifts are positive, so they add: on propane/cc-pVTZ
-the deviation from conventional MP2 grows from 91 to 155 µHa. The CLI's
-default f32 RI-J storage moves the fitted octane energy by 2.7 µHa (cc-pVDZ)
+the deviation from conventional MP2 grows from 91 to 155 µHa. Named
+f32 RI-J storage (`ri_j_precision = "f32"`) moves the fitted octane energy by 2.7 µHa (cc-pVDZ)
 and 3.9 µHa (cc-pVTZ), toward the four-centre value. On butane/cc-pVDZ the
 default moves `rimp2`, `scs-mp2`, `att-rimp2`, `laplace-sos-mp2` and
 `oo-rimp2` alike, by +30 to +32 µHa.
@@ -382,6 +382,11 @@ energy's finite difference to the stencil's h² error (3.1e-7 at h = 1e-3,
 
 **MP3** (`mp3`, `examples/water-mp3.toml`, `run_mp3`): spin-orbital
 third-order Møller–Plesset through the `einsum!` framework. Proven.
+An open-shell molecule (`multiplicity > 1`, energy only) runs the spin-blocked
+RI U-MP3 (`ferric_mp2::u_mp3::u_mp3_on`, `examples/full/mp3-open-shell.toml`)
+on a converged UHF reference, held against PySCF per spin channel in
+`crates/ferric-mp2/tests/u_mp3.rs`; ROHF and Kohn-Sham orbitals are refused by
+name, and the memory plan is checked before the SCF.
 
 ## OP-MP3
 
@@ -418,10 +423,9 @@ reduced-cost method yet. Derivation:
 ## Laplace formulations
 
 **RI-Laplace MP2** (`laplace-mp2`, `examples/water-laplace-rimp2.toml`,
-`run_laplace_mp2`): MP2 through a Laplace transform of the energy denominator,
-using pseudo-density matrices in the AO basis. The implementation is dense.
-It is the correctness reference for that formulation; no reduced scaling has
-been measured.
+`run_laplace_mp2`): RI-MP2 with the energy denominator replaced by its Laplace
+quadrature, in the MO basis. It costs what RI-MP2 costs and is the correctness
+reference for the Laplace formulations.
 
 **Laplace SOS-MP2** (`laplace-sos-mp2`, `examples/water-laplace-sos-mp2.toml`,
 `run_laplace_sos_mp2`): opposite-spin-only MP2 (Jung et al. 2004,
@@ -680,6 +684,13 @@ The run prints it and logs it as `local.mask_certificate`:
 | `e_corr_corrected` | `e_corr - error_estimate` |
 | `n_kept`, `n_near`, `n_far` | kept amplitudes, and the dropped ones split at `tau = eps` |
 | `t_s` | the certificate's own cost (s) |
+
+If the certificate does not fit in memory after the solve, the run keeps its
+energy and exits normally, with a warning on stderr. `local.mask_certificate`
+is then `null` and `local.mask_certificate_not_computed` says what was needed
+and what was free. A run whose budget is already too small for the certificate
+before the SCF is refused, and the message says if `mask_certificate = false`
+would fit.
 
 **What it bounds.** `E*` is the energy of the unmasked solve on the same
 integrals: on the in-core path, the canonical RI-MP2 correlation energy.

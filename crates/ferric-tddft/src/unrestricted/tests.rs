@@ -168,7 +168,7 @@ impl Built {
 }
 
 fn build(c: &Case, xc: Option<&str>) -> Built {
-    let (na, nb) = occupations(&c.mol, &c.scf).unwrap();
+    let (na, nb) = require_occupied_first(&c.mol, &c.scf, "test").unwrap();
     let (mix, def) = resolve_response_xc(xc, None).unwrap();
     let sp = space(&c.scf, na, nb).unwrap();
     let cfg = TddftConfig {
@@ -234,7 +234,7 @@ fn ri_build_elems(t: &RiTensors) -> usize {
 #[test]
 fn two_spin_plan_charges_both_spins_ri_tensors() {
     let c = nh2(None);
-    let (na, nb) = occupations(&c.mol, &c.scf).unwrap();
+    let (na, nb) = require_occupied_first(&c.mol, &c.scf, "test").unwrap();
     let sp = space(&c.scf, na, nb).unwrap();
     let cfg = TddftConfig::default();
     for xc in [None, Some("HYB_GGA_XC_CAM_B3LYP")] {

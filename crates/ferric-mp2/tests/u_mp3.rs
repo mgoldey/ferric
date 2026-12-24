@@ -229,7 +229,7 @@ fn run_fc(sys: &Sys, exact: bool, frozen_core: usize) -> UMp3Result {
 fn dense_reference(sys: &Sys, exact: bool) -> (f64, f64) {
     let op = Operator::coulomb();
     let ao = if exact {
-        ferric_mp2::canonical::dense_ao_eri(&sys.obs, op).unwrap()
+        ferric_integrals::dense_eri::dense_ao_eri(&sys.obs, op).unwrap()
     } else {
         spin_orbital_mp3::ri_ao_eri(&sys.obs, &sys.aux, op)
     };

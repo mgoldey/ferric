@@ -262,7 +262,9 @@ def test_cosx_gradient_run_drops_the_final_grid_pass(sto3g):
 @pytest.mark.parametrize(
     "run, atoms, mult", [("run_rhf", WATER, 1), ("run_uhf", NH2, 2)]
 )
-def test_gradient_run_resolves_an_unset_ri_j_precision_to_f64(run, atoms, mult, sto3g):
+def test_an_unset_ri_j_precision_is_f64_with_and_without_a_gradient(
+    run, atoms, mult, sto3g
+):
     fn = getattr(ferric, run)
     kw = {"df_j_aux": "def2-universal-jkfit"}
 
@@ -273,8 +275,9 @@ def test_gradient_run_resolves_an_unset_ri_j_precision_to_f64(run, atoms, mult, 
         ]
         return detail.split(",")[1].split()[0]
 
-    assert ri_j() == "f32"
+    assert ri_j() == "f64"
     assert ri_j(with_gradient=True) == "f64"
+    assert ri_j(ri_j_precision="f32") == "f32"
     assert ri_j(with_gradient=True, ri_j_precision="f32") == "f32"
 
 
@@ -287,14 +290,25 @@ def _hook(d):
     [
         ({"symmetry": True}, "symmetry"),
         ({"fock_hook": _hook}, "fock_hook"),
-        ({"smearing_sigma": 0.01}, "smearing_sigma"),
-        ({"mom_after_iter": 2}, "mom_after_iter"),
     ],
-    ids=["symmetry", "fock_hook", "smearing", "mom"],
+    ids=["symmetry", "fock_hook"],
 )
 def test_rhf_gradient_refusals(kw, match, sto3g):
     with pytest.raises(ValueError, match=match):
         ferric.run_rhf(_mol(WATER), sto3g, with_gradient=True, **kw)
+
+
+@pytest.mark.parametrize("kw", [{"smearing_sigma": 0.01}, {"mom_after_iter": 2}])
+def test_rhf_gradient_with_whole_occupations_is_the_plain_one(kw, sto3g):
+    """Neither setting moves an electron in water: the gradient is unchanged."""
+    plain = ferric.run_rhf(_mol(WATER), sto3g, with_gradient=True, **TIGHT)
+    r = ferric.run_rhf(_mol(WATER), sto3g, with_gradient=True, **TIGHT, **kw)
+    assert np.abs(r.gradient() - plain.gradient()).max() < 1e-7
+
+
+def test_rhf_gradient_of_fractional_occupations_raises(sto3g):
+    with pytest.raises(RuntimeError, match="whole occupations"):
+        ferric.run_rhf(_mol(WATER), sto3g, with_gradient=True, smearing_sigma=0.1)
 
 
 def test_open_shell_gradient_refuses_a_fock_hook(sto3g):

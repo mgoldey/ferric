@@ -8,14 +8,11 @@
 //! last bits that agree to roundoff.
 //!
 //! The four-centre reference of a small molecule normally runs on the
-//! in-core ERI store, which no digest reaches, and these routes do not read
-//! `[scf] eri`. So the runs use water / aug-cc-pVDZ (41 functions, a 3.0 MB
-//! store) under `[memory] budget_gb = 0.008`: the store exceeds the quarter of
-//! the budget `eri = "auto"` allows it (`incore_jk::AUTO_BUDGET_DIVISOR`), J/K
-//! is built direct, and the correlation part still fits. `run_env` checks in
-//! the run log that no store was built, so a change of that rule fails here by
-//! name and not as "config pair is bitwise legacy". On the store the keys do
-//! nothing, and the run says so (`a_key_the_store_makes_idle_is_named`).
+//! in-core ERI store, which no digest reaches, so the runs set `eri =
+//! "direct"`, which the per-geometry references follow too. `run_env` checks in
+//! the run log that no store was built, so a reference that drops the key fails
+//! here by name and not as "config pair is bitwise legacy". On the store the
+//! keys do nothing, and the run says so (`a_key_the_store_makes_idle_is_named`).
 //!
 //! The same holds for `[scf] gc_kernel` (`ScfJk::gc_kernel`,
 //! `RpaGradientRoute::gc_kernel`), whose reference runs the
@@ -59,13 +56,13 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// The input of `kind` with `[scf]` body `scf`, on the direct route.
+/// The input of `kind` with `[scf]` body `scf`, in aug-cc-pVDZ.
 fn input(kind: &str, scf: &str) -> String {
-    input_in(kind, scf, "aug-cc-pvdz", 0.008)
+    input_in(kind, scf, "aug-cc-pvdz")
 }
 
-/// The input of `kind` with `[scf]` body `scf`, in `basis` under `budget_gb`.
-fn input_in(kind: &str, scf: &str, basis: &str, budget_gb: f64) -> String {
+/// The input of `kind` with `[scf]` body `scf`, in `basis`.
+fn input_in(kind: &str, scf: &str, basis: &str) -> String {
     let section = match kind {
         "rimp2" => "[mp2]\nauxbasis = \"cc-pvdz-ri\"\n",
         _ => "[rpa]\nauxbasis = \"cc-pvdz-ri\"\nn_quad = 4\n",
@@ -73,7 +70,7 @@ fn input_in(kind: &str, scf: &str, basis: &str, budget_gb: f64) -> String {
     format!(
         "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n[basis]\nname = \"{basis}\"\n\
          [method]\nkind = \"{kind}\"\ntask = \"optimize\"\n[scf]\n{scf}{section}\
-         [memory]\nbudget_gb = {budget_gb}\n[optimize]\nmax_steps = 2\n"
+         [memory]\nbudget_gb = 2\n[optimize]\nmax_steps = 2\n"
     )
 }
 
@@ -273,22 +270,22 @@ fn check_kernel(kind: &str, exact: &str) {
 
 #[test]
 fn gc_kernel_reaches_the_rimp2_optimize_scfs() {
-    check_kernel("rimp2", "jk = \"exact\"\n");
+    check_kernel("rimp2", "jk = \"exact\"\neri = \"direct\"\n");
 }
 
 #[test]
 fn gc_kernel_reaches_the_pdep_rpa_optimize_scfs() {
-    check_kernel("pdep-rpa", "");
+    check_kernel("pdep-rpa", "eri = \"direct\"\n");
 }
 
 #[test]
 fn jk_digest_reaches_the_rimp2_optimize_scfs() {
-    check("rimp2", "jk = \"exact\"\n");
+    check("rimp2", "jk = \"exact\"\neri = \"direct\"\n");
 }
 
 #[test]
 fn jk_digest_reaches_the_pdep_rpa_optimize_scfs() {
-    check("pdep-rpa", "");
+    check("pdep-rpa", "eri = \"direct\"\n");
 }
 
 /// `jk_digest` does not change the J/K route: an `rimp2` optimize with `jk`
@@ -297,8 +294,7 @@ fn jk_digest_reaches_the_pdep_rpa_optimize_scfs() {
 /// fitted the digest is inert there: the SCF energies are bitwise one run.
 #[test]
 fn jk_digest_keeps_the_omitted_rijk_route() {
-    // RI-JK builds no store at any budget, so nothing here needs a small one.
-    let on = |scf: &str| input_in("rimp2", scf, "6-31g", 2.0);
+    let on = |scf: &str| input_in("rimp2", scf, "6-31g");
     let unset = run("rimp2_rijk_unset", &on(""), None);
     let set = run("rimp2_rijk_pair", &on("jk_digest = \"pair\"\n"), None);
     let route = |r: &[serde_json::Value]| {
@@ -324,7 +320,7 @@ fn jk_digest_keeps_the_omitted_rijk_route() {
 #[test]
 fn a_key_the_store_makes_idle_is_named() {
     let idle = |tag: &str, scf: &str| {
-        let r = run_any(tag, &input_in("pdep-rpa", scf, "6-31g", 2.0), &[]);
+        let r = run_any(tag, &input_in("pdep-rpa", scf, "6-31g"), &[]);
         assert!(r.iter().any(|x| x["record"] == "eri_store"), "{tag}");
         r.iter()
             .filter(|x| x["record"] == "warning" && x["kind"] == "key_idle_on_eri_store")

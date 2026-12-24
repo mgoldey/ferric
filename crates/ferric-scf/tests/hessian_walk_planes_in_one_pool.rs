@@ -10,10 +10,10 @@
 //!
 //! * skeleton: Γ's density copies, the shell-block density bound, the
 //!   shell-pair work list, one band of `(3N, 3N)` group partials;
-//! * first-order Fock: (when the caller has not charged them) the returned
-//!   first-order matrices, then the density bounds (J and K), the work list,
-//!   the operands' layout copies, the `specs·3N·nbf²` accumulator, one band
-//!   of stacked `(3N·nbf²)` group partials.
+//! * first-order Fock: (when the caller has not charged them) the first-order
+//!   matrices, in which the walk accumulates, and one panel of one-electron
+//!   derivatives, then the density bounds (J and K), the work list, the
+//!   operands' layout copies and one band of group partials of the panel.
 //!
 //! Each test walks the pool capacity up and records which plane refuses at
 //! each boundary (`plane_refusals::refusal_sequence`): deleting any one charge
@@ -146,21 +146,20 @@ fn each_first_order_fock_plane_is_charged_under_its_own_name() {
     check_planes(
         "SCF Hessian first-order Fock",
         &[
+            "accumulator",
             "shell-block density bound",
             "shell-pair work list",
             "density copies",
-            "accumulator",
             "group partials",
         ],
         &run,
     );
 }
 
-/// The whole first-order phase as the exact-route driver runs it: the
-/// returned `∂S/∂x`, `∂h/∂x` and Fock matrices (held through the CPHF) are
-/// charged first, then the walk's planes, its `3N·nbf²` accumulator among
-/// them. Before 2026-12-05 neither the matrices nor the accumulator were
-/// charged on the exact route (2.4 GB at 100 atoms, nbf 1000).
+/// The whole first-order phase as the exact-route driver runs it: `∂S/∂x` and
+/// the Fock matrices the walk accumulates in (panels of them when the pool is
+/// small: the rest is on scratch disk) are charged first, then the panel of
+/// `∂T/∂x` and `∂V/∂x`, then the walk's planes.
 #[test]
 fn each_first_order_phase_plane_is_charged_under_its_own_name() {
     let _s = CleanSlot::acquire();
@@ -180,10 +179,10 @@ fn each_first_order_phase_plane_is_charged_under_its_own_name() {
         "SCF Hessian first-order Fock",
         &[
             "matrices",
+            "one-electron panel",
             "shell-block density bound",
             "shell-pair work list",
             "density copies",
-            "accumulator",
             "group partials",
         ],
         &run,
@@ -191,7 +190,7 @@ fn each_first_order_phase_plane_is_charged_under_its_own_name() {
 }
 
 /// On the RI-K route `reserve_cphf_phase` has already charged the first-order
-/// matrices and the `G^x` accumulators: the walk must not charge them again.
+/// matrices: the walk must not charge them again.
 #[test]
 fn first_order_outputs_the_caller_charged_are_not_charged_twice() {
     let _s = CleanSlot::acquire();

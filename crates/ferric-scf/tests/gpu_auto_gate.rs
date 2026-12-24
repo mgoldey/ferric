@@ -117,7 +117,7 @@ fn below_the_gate_auto_is_the_cpu_run() {
         assert_eq!((r.d_dfj, r.d_dfk), (0, 0), "{xc}: a device build ran");
         assert_eq!(
             r.ri_j,
-            RiJPrecision::F32,
+            RiJPrecision::DEFAULT,
             "{xc}: RI-J layout is not the CPU default"
         );
         if k_aux {
@@ -159,9 +159,9 @@ fn above_the_gate_a_hybrid_takes_dfk_and_a_pure_functional_keeps_j_and_the_overl
     assert_eq!(p.ri_j, RiJPrecision::F32);
 }
 
-/// Between the f64 RI-J threshold (298) and the DF-K threshold (512): an f64 CPU
-/// tensor sends J to the device and K stays on the CPU; the f32 default keeps
-/// both on the CPU.
+/// Between the f64 RI-J threshold (298) and the DF-K threshold (512): with the
+/// aux-major layout an f64 CPU tensor sends J to the device and K stays on the
+/// CPU; the default layout serves both from one pair-major tensor on the CPU.
 #[test]
 fn between_the_thresholds_an_f64_cpu_tensor_takes_j_and_not_k() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -169,7 +169,9 @@ fn between_the_thresholds_an_f64_cpu_tensor_takes_j_and_not_k() {
         return;
     }
     let xyz = waters(6);
+    let aux_major = ferric_scf::df_pair::override_pair_layout_for_test(false);
     let f = run_with(&xyz, "cc-pvtz", "B3LYP", true, Some(RiJPrecision::F64));
+    drop(aux_major);
     assert!(f.nbf >= ferric_core::gpu::gate::AUTO_MIN_NBF_RI_J_F64);
     assert!(f.nbf < ferric_core::gpu::gate::AUTO_MIN_NBF_DF_K);
     assert!(f.d_dfj > 0, "f64 CPU tensor: J never reached the device");
@@ -178,6 +180,6 @@ fn between_the_thresholds_an_f64_cpu_tensor_takes_j_and_not_k() {
     assert_eq!(
         (d.d_dfj, d.d_dfk),
         (0, 0),
-        "f32 default took a device build"
+        "the pair-major default took a device build"
     );
 }

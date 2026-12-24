@@ -20,6 +20,7 @@
 //! shape (`panel_grid`), so the panel height, which follows the budget, moves
 //! no bit unless not even one block fits.
 
+use ferric_core::linalg::gemm;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -27,7 +28,6 @@ use ferric_integrals::operator::Operator;
 pub use ferric_quadrature::LaplaceQuadrature;
 use ferric_scf::{ScfResult, Spin};
 use ferric_tensors::store::{storage_policy, Panels, StoragePolicy, Tier};
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, Axis};
 use rayon::prelude::*;
 
@@ -113,35 +113,38 @@ fn tile_dot(x: &ArrayView2<'_, f64>, y: &ArrayView2<'_, f64>) -> f64 {
     sum
 }
 
-/// `Σ_PQ J_PQ²` for the symmetric `J = b bᵀ`, from its lower triangle.
-///
-/// `J` is built in fixed `J_COL_BLOCK`-wide column blocks: block `[q0, q1)`
-/// is the GEMM `b[q0.., :] · b[q0..q1, :]ᵀ`, rows `P ≥ q0` only, so the work is
-/// about half of the full `naux² · nov` product and no `naux²` matrix is held.
-/// Each block's squares are summed serially ([`tile_dot`]) and the block sums
-/// are folded in block order, so the result does not depend on the pool size.
-/// The blocks are a nested rayon fan-out: the caller's quadrature points are
-/// fewer than the pool's threads.
-pub(crate) fn sos_j_square_trace(b: &Array2<f64>) -> f64 {
-    let naux = b.nrows();
-    let starts: Vec<usize> = (0..naux).step_by(J_COL_BLOCK).collect();
-    let block_sums: Vec<f64> = starts
-        .par_iter()
-        .map(|&q0| {
-            let q1 = (q0 + J_COL_BLOCK).min(naux);
-            let rows = b.slice(s![q0.., ..]);
-            let cols = b.slice(s![q0..q1, ..]);
-            let mut tile = Array2::<f64>::zeros((naux - q0, q1 - q0));
-            general_mat_mul(1.0, &rows, &cols.t(), 0.0, &mut tile);
-            tile_dot(&tile.view(), &tile.view())
-        })
-        .collect();
-    block_sums.iter().sum()
+/// Adds `b bᵀ` to `j`, lower triangle only: fixed `J_COL_BLOCK`-wide column
+/// blocks, block `[q0, q1)` the GEMM `b[q0.., :] · b[q0..q1, :]ᵀ` over the rows
+/// `P ≥ q0` (diagonal tiles whole), about half of the full product.
+pub(crate) fn add_gram_lower(b: &ArrayView2<'_, f64>, j: &mut Array2<f64>) {
+    j.axis_chunks_iter_mut(Axis(1), J_COL_BLOCK)
+        .into_par_iter()
+        .enumerate()
+        .for_each(|(k, mut tile)| {
+            let (q0, n) = (k * J_COL_BLOCK, tile.ncols());
+            gemm(
+                1.0,
+                &b.slice(s![q0.., ..]),
+                &b.slice(s![q0..q0 + n, ..]).t(),
+                1.0,
+                &mut tile.slice_mut(s![q0.., ..]),
+            );
+        });
 }
 
-/// `Σ_PQ X_PQ Y_PQ` of two symmetric matrices held as lower triangles, the
-/// column-block sums folded in block order.
-fn lower_dot(x: &Array2<f64>, y: &Array2<f64>) -> f64 {
+/// `Σ_PQ J_PQ²` for the symmetric `J = b bᵀ`, from its lower triangle: the
+/// kernels of [`opposite_spin_energy`] on one whole factor, for the tests.
+#[cfg(test)]
+pub(crate) fn sos_j_square_trace(b: &Array2<f64>) -> f64 {
+    let mut j = Array2::zeros((b.nrows(), b.nrows()));
+    add_gram_lower(&b.view(), &mut j);
+    lower_dot(&j, &j)
+}
+
+/// `Σ_PQ X_PQ Y_PQ` of two symmetric matrices held as lower triangles. Each
+/// column block is summed serially ([`tile_dot`]) and the block sums are
+/// folded in block order, so the result does not depend on the pool size.
+pub(crate) fn lower_dot(x: &Array2<f64>, y: &Array2<f64>) -> f64 {
     let naux = x.nrows();
     let starts: Vec<usize> = (0..naux).step_by(J_COL_BLOCK).collect();
     let block_sums: Vec<f64> = starts
@@ -210,19 +213,7 @@ fn accumulate_j(b: &ArrayView2<'_, f64>, occ: &[f64], vir: &[f64], j: &mut Array
             }
         });
         let bt = ArrayView2::from_shape((naux, cols), &*buf).expect("the weighted copy");
-        j.axis_chunks_iter_mut(Axis(1), J_COL_BLOCK)
-            .into_par_iter()
-            .enumerate()
-            .for_each(|(k, mut tile)| {
-                let (q0, n) = (k * J_COL_BLOCK, tile.ncols());
-                general_mat_mul(
-                    1.0,
-                    &bt.slice(s![q0.., ..]),
-                    &bt.slice(s![q0..q0 + n, ..]).t(),
-                    1.0,
-                    &mut tile.slice_mut(s![q0.., ..]),
-                );
-            });
+        add_gram_lower(&bt, j);
     }
 }
 
@@ -327,22 +318,6 @@ impl OsSpin {
     }
 }
 
-/// `c` and `eps` without the zero columns of a basis with dropped linear
-/// dependences. The semi-canonical rotation of an ROHF reference can move them
-/// off the end, so they are found by value: a normalized orbital has a
-/// coefficient far above `1e-10` in any usable basis, and a dropped column is
-/// zero to round-off.
-fn retained(c: Array2<f64>, eps: &[f64]) -> (Array2<f64>, Vec<f64>) {
-    let keep: Vec<usize> = (0..c.ncols())
-        .filter(|&a| c.column(a).iter().any(|x| x.abs() > 1e-10))
-        .collect();
-    if keep.len() == c.ncols() {
-        return (c, eps.to_vec());
-    }
-    let kept = Array2::from_shape_fn((c.nrows(), keep.len()), |(m, a)| c[[m, keep[a]]]);
-    (kept, keep.iter().map(|&a| eps[a]).collect())
-}
-
 /// The spin list of `scf`: one entry for a restricted reference, alpha and
 /// beta for a UHF-shaped one.
 fn spin_list(
@@ -363,18 +338,20 @@ fn spin_list(
             eps_vir: eps[nocc_total..nocc_total + nvir].to_vec(),
         }]);
     }
+    let spaces = scf.orbital_spaces(mol, frozen_core)?;
     [true, false]
         .into_iter()
         .map(|alpha| {
-            let ov = crate::rimp2::spin_ov_blocks(mol, obs, scf, frozen_core, alpha)?;
+            // The retained virtuals only, and as many energies: the padded ones
+            // (1e6) would stretch the quadrature range.
+            let ov = crate::rimp2::spin_ov_blocks(scf, &spaces, alpha)?;
             let eps = if alpha { scf.eps_a() } else { scf.eps_b() };
-            let (c_vir, eps_vir) = retained(ov.c_vir, &eps[ov.nocc_total..]);
             Ok(OsSpin {
                 c_occ: ov.c_occ,
-                c_vir,
+                c_vir: ov.c_vir,
                 eps_occ_all: eps[..ov.nocc_total].to_vec(),
                 frozen_core,
-                eps_vir,
+                eps_vir: eps[ov.nocc_total..ov.nocc_total + ov.nvir].to_vec(),
             })
         })
         .collect()
@@ -510,6 +487,14 @@ pub(crate) fn reference_energy(
     frozen_core: usize,
     settings: &LaplaceMp2,
 ) -> Result<(f64, Option<LaplaceQuadrature>), FerricError> {
+    // Only opposite-spin denominators enter; `opposite_spin_range` refuses the
+    // non-positive ones.
+    ferric_scf::occupations::check_perturbative_reference(
+        mol,
+        scf,
+        frozen_core,
+        "Laplace SOS-MP2",
+    )?;
     let semi = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
     let spins = spin_list(mol, obs, &semi, frozen_core)?;
     if spins.iter().any(OsSpin::is_empty) {
@@ -530,10 +515,7 @@ pub(crate) fn reference_energy(
     let naux = dfbs.nbasis();
     let budget = crate::rimp2::eri3_budget_bytes(settings.memory_budget_bytes);
     let shapes: Vec<_> = spins.iter().map(|s| s.shape(naux)).collect();
-    let nov: usize = shapes.iter().map(|&(_, o, v)| o * v).sum();
-    // The chunk k-blocks the dressing sum: from the numeric budget.
-    let stream = crate::rimp2::mo_stream_budget(settings.memory_budget_bytes, naux, nov);
-    let chunk = crate::rimp2::mo_stream_chunk_for(nov, stream);
+    let chunk = crate::rimp2::MO_STREAM_CHUNK;
     let src = OvSource {
         naux,
         nao: obs.nbasis(),
@@ -551,14 +533,12 @@ pub(crate) fn reference_energy(
 
     let (src_op, dress) =
         crate::omega_ri::fit_dressing(&crate::rimp2::RiFit::Coulomb, op, dfbs, budget)?;
-    let source = std::cell::RefCell::new(Some(
-        ferric_integrals::three_index_source::ThreeIndexSource::build(
-            src_op,
-            obs,
-            dfbs,
-            plan.source_budget,
-        )?,
-    ));
+    let source = std::cell::RefCell::new(Some(crate::mo_factors::ao_source(
+        src_op,
+        obs,
+        dfbs,
+        plan.source_budget,
+    )?));
     let pairs: Vec<MoPair<'_>> = spins
         .iter()
         .map(|s| MoPair::on_left_grid(&s.c_occ, &s.c_vir, panel_grid(&shapes)))
@@ -1023,7 +1003,7 @@ mod tests {
         let src = OvSource {
             naux,
             nao,
-            chunk: crate::rimp2::mo_stream_chunk_for(5 * (nao - 5), budget),
+            chunk: crate::rimp2::MO_STREAM_CHUNK,
         };
         let plan = SosPlan::decide(&shapes, 7, src, budget).unwrap();
         assert!(plan.ov.residency[0].panel_rows < 5);

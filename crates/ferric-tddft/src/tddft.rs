@@ -50,16 +50,16 @@ use crate::character::{x_minus_y, AtomPartitioner};
 pub use crate::character::{
     AtomCharacter, AtomCharacterSet, AtomPartition, Excitation, PairSpin, RootAmplitudes,
 };
-use crate::davidson::{davidson_casida, davidson_tda, DavidsonOutcome, DavidsonSettings};
+use crate::davidson::{DavidsonOutcome, DavidsonSettings};
 use crate::matvec::ExchangeTensors;
 use crate::matvec::ResponseOperator;
-use crate::pcm::PcmKernel;
+use crate::pcm::{DeclaredPcm, PcmKernel};
 pub use crate::pcm::{PcmSolvation, TddftPcm};
 use crate::vv_store::{vv_blocks, vv_pair, RebuiltVv, VvFactor};
-use ferric_core::memory::plan::{Lifetime, MemoryPlan, SumBlocks};
+use ferric_core::exec::WorkerWidth;
+use ferric_core::memory::plan::{Lifetime, MemoryPlan, WidthRule};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
-use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_dft::fxc::{
     dense_kernel_ao_elems, dense_kernel_density_scratch_planes, kernel_grid, AoCharge,
@@ -83,6 +83,9 @@ use ferric_mp2::mo_factors::{
 };
 use ferric_mp2::rimp2::{eri3_budget_bytes, mo_stream_scratch_bytes, MO_STREAM_CHUNK};
 use ferric_scf::{PreparedAux, ScfResult};
+use ferric_solve::casida::davidson_casida;
+use ferric_solve::response::davidson_tda;
+use ferric_tensors::grid::Grid;
 use ferric_tensors::store::decide_tier_dependent;
 use ferric_tensors::store::{storage_policy, Residency, StoragePolicy, StoreWant, Tier};
 use ndarray::{Array1, Array2};
@@ -923,7 +926,8 @@ fn vv_panel_rows(plan: &MemoryPlan, sets: &[RiSet<'_>], explicit: Option<usize>)
     }
     let spare = plan.budget_bytes().saturating_sub(least.peak_bytes());
     let per_row = held.saturating_add(produced).max(1);
-    let rows = SumBlocks::within(nvir, ROW_GRID, spare, per_row).outer;
+    let fit = WidthRule::up_to(nvir).width_within(spare, per_row);
+    let rows = Grid::new(nvir, ROW_GRID).whole_or_less(fit);
     let block = per_row.saturating_mul(ROW_GRID.min(nvir));
     note_grid_panels(
         "tddft-vv-panels",
@@ -1052,6 +1056,24 @@ pub(crate) fn reserve_dense_response(plan: &mut MemoryPlan, method: TddftMethod,
             // over-estimate. See this function's docs.
         }
     }
+}
+
+/// The dense solver's `(dim, dim)` matrices go to a LAPACK eigensolver whole,
+/// so an explicit `[memory] storage` of `disk` or `recompute` moves only the RI
+/// tensors behind them: says so, and names the solver that forms no such
+/// matrix.
+pub(crate) fn dense_storage_notice(
+    label: &str,
+    solver: TddftSolver,
+    dim: usize,
+) -> Result<(), FerricError> {
+    if solver != TddftSolver::Dense {
+        return Ok(());
+    }
+    ferric_tensors::store::memory_only_notice(
+        &format!("{label}: each matrix of the dense eigensolver (solver = \"davidson\" has none)"),
+        dim.saturating_mul(dim).saturating_mul(8),
+    )
 }
 
 /// Declare the f_xc block's scratch (KS reference only).
@@ -1424,7 +1446,9 @@ fn closed_shell_nocc(mol: &Molecule, scf: &ScfResult) -> Result<usize, FerricErr
             "run_tddft: closed-shell references only; {nelec} electrons is odd"
         )));
     }
-    Ok(nelec / 2)
+    // The response takes the first `nocc` orbitals as occupied and every
+    // `e_a - e_i` as an excitation.
+    Ok(ferric_scf::occupations::require_gap(mol, scf, "run_tddft")?.0)
 }
 
 /// The f_xc kernel for a KS reference (`None` for HF), on `grid` — which must
@@ -1713,8 +1737,6 @@ impl OvSpace {
 
     /// The space of `nocc` occupied and `nmo − nocc` virtual columns of `c`.
     pub(crate) fn from_mos(c: &Array2<f64>, nmo: usize, nocc: usize) -> Result<Self, FerricError> {
-        // nmo, not nbasis: the SCF may have dropped near-linearly-dependent
-        // combinations, and the virtual space is what the MOs span.
         let nvir = nmo.saturating_sub(nocc);
         if nocc * nvir == 0 {
             return Err(FerricError::General(
@@ -2204,6 +2226,8 @@ pub fn run_tddft(
     if let Some(p) = config.pcm.as_ref() {
         check_reference_solvent(scf, p)?;
     }
+    // The (ia) space is what the retained MOs span.
+    let scf = &*scf.retained()?;
     match scf.spin {
         ferric_scf::Spin::Unrestricted => {
             if ferric_scf::semicanonical::is_semicanonicalized(scf) {
@@ -2235,20 +2259,21 @@ pub fn run_tddft(
             .map(|_| kernel_points(mol, &config.grid))
             .transpose()
     })?;
+    dense_storage_notice("TDDFT", solver, space.dim())?;
     let mut plan = plan_response_memory(
         config,
         solver,
         (&space, mix, dfbs.nbasis(), obs.nbasis()),
         xc_def.as_ref().zip(points.as_ref().map(Vec::len)),
     );
-    // The PCM kernel declares its own planes, so it is built before the
-    // commit and the committed peak holds them.
-    let (pcm_kernel, pcm_record) =
-        pcm_response(config, (mol, obs), &space, solver, &mut plan, &mut acc)?;
+    let (pcm_declared, pcm_record) = declare_pcm(config, mol, &space, solver, &mut plan)?;
     let need = RiNeed::restricted(mix, coulomb_factor(config.spin));
     let sets = response_sets((dfbs.nbasis(), obs.nbasis()), &space, mix, need, "");
     let vv = place_vv(&mut plan, &sets, config.memory_budget_bytes)?;
     let _charge = commit_plan(&plan)?;
+    let pcm_kernel = pcm_declared
+        .map(|d| acc.time("PCM response setup", || d.build(obs, &[&space])))
+        .transpose()?;
     let ri = build_response_tensors(
         RiInputs::new(obs, dfbs, config, "").with_vv([vv[0], vv.get(1).copied().flatten()]),
         &space,
@@ -2389,17 +2414,16 @@ pub(crate) fn check_reference_solvent(scf: &ScfResult, cfg: &TddftPcm) -> Result
     }
 }
 
-/// The restricted run's PCM response kernel and the record of what ran,
-/// both `None` without [`TddftConfig::pcm`]. The kernel's planes (and the
-/// dense block for the dense solver) are declared in `plan`.
-fn pcm_response(
-    config: &TddftConfig,
-    (mol, obs): (&Molecule, &PreparedBasis),
+/// The restricted run's PCM response kernel, declared in `plan` (with the
+/// dense block for the dense solver) but not built, and the record of what
+/// runs; both `None` without [`TddftConfig::pcm`].
+fn declare_pcm<'a>(
+    config: &'a TddftConfig,
+    mol: &Molecule,
     space: &OvSpace,
     solver: TddftSolver,
     plan: &mut MemoryPlan,
-    acc: &mut PhaseAccumulator,
-) -> Result<(Option<PcmKernel>, Option<PcmResponseRecord>), FerricError> {
+) -> Result<(Option<DeclaredPcm<'a>>, Option<PcmResponseRecord>), FerricError> {
     let Some(p) = config.pcm.as_ref() else {
         return Ok((None, None));
     };
@@ -2412,11 +2436,9 @@ fn pcm_response(
     if solver == TddftSolver::Dense {
         reserve_pcm_dense(plan, space.dim());
     }
-    let kernel = acc.time("PCM response setup", || {
-        PcmKernel::build(p, mol, obs, &[space], plan)
-    })?;
-    let record = PcmResponseRecord::new(p, kernel.n_tesserae(), true);
-    Ok((Some(kernel), Some(record)))
+    let declared = DeclaredPcm::new(p, mol, &[space], plan)?;
+    let record = PcmResponseRecord::new(p, declared.n_tesserae(), true);
+    Ok((Some(declared), Some(record)))
 }
 
 /// The dense PCM block (`L_σᵀ Q L_τ`, its transpose and the scaled copy)
@@ -2997,7 +3019,7 @@ mod tests {
     }
 
     /// Pure-functional Casida through the Hermitian solve
-    /// ([`crate::davidson::davidson_casida_diagonal_amb`]) returns the general
+    /// ([`ferric_solve::response::davidson_casida_diagonal_amb`]) returns the general
     /// solver's roots, water/cc-pVDZ PBE singlet and triplet with the f_xc
     /// operator, within 1e-10 Ha at conv_tol 1e-8 (both converged roots are
     /// within ‖r‖²/gap ≈ 1e-14 of the operator's eigenvalues), with fewer
@@ -3041,7 +3063,7 @@ mod tests {
                 ..DavidsonSettings::default()
             };
             let general = davidson_casida(|x| op.apply_pm(x, &mut acc), &op.diag, 5, &s).unwrap();
-            let herm = crate::davidson::davidson_casida_diagonal_amb(
+            let herm = ferric_solve::response::davidson_casida_diagonal_amb(
                 |x| op.apply_pm(x, &mut acc).map(|(p, _)| p),
                 &op.diag,
                 5,

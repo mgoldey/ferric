@@ -377,6 +377,23 @@ pub struct ContourScreen<'a> {
     mode: QpContinuation,
 }
 
+/// The product rule contour deformation needs, or the error naming the
+/// continuation that asked for it.
+fn product_quadrature(
+    mode: QpContinuation,
+    quad_freqs: &[f64],
+    quad_weights: &[f64],
+) -> Result<ProductQuadrature, FerricError> {
+    ProductQuadrature::from_scaled_gauss_legendre(quad_freqs, quad_weights).ok_or_else(|| {
+        FerricError::General(format!(
+            "qp_continuation = \"{}\" needs a scaled Gauss–Legendre W quadrature \
+             ([rpa] quadrature = \"gauss-legendre\" or \"minimax\"); with another \
+             quadrature set qp_continuation = \"pade\"",
+            mode.as_str()
+        ))
+    })
+}
+
 impl<'a> ContourScreen<'a> {
     /// Build and check (see [`RealFreqScreening::check_against`]). Contour
     /// deformation needs the product rule, so a W quadrature that is not a
@@ -389,15 +406,7 @@ impl<'a> ContourScreen<'a> {
         max_w_evals: usize,
         newton_damp: f64,
     ) -> Result<Self, FerricError> {
-        let pq = ProductQuadrature::from_scaled_gauss_legendre(quad_freqs, quad_weights)
-            .ok_or_else(|| {
-                FerricError::General(
-                    "qp_continuation = \"contour\" (the default) needs a scaled Gauss–Legendre W \
-                     quadrature ([rpa] quadrature = \"gauss-legendre\" or \"minimax\"); with \
-                     another quadrature set qp_continuation = \"pade\""
-                        .into(),
-                )
-            })?;
+        let pq = product_quadrature(QpContinuation::Contour, quad_freqs, quad_weights)?;
         scr.check_against(inv_diel_freq, quad_freqs)?;
         let n_occ = scr.chans.iter().map(|c| c.n_occ).collect();
         Ok(Self {
@@ -411,13 +420,11 @@ impl<'a> ContourScreen<'a> {
     }
 
     /// `Some` checked screening when `cfg` may use contour deformation,
-    /// `None` for Padé. `scr` is only called then.
-    ///
-    /// Under [`QpContinuation::Hybrid`] a W quadrature that is not scaled
-    /// Gauss–Legendre (`[rpa] quadrature = "chebyshev-tan"`) leaves contour
-    /// deformation unavailable: every state keeps Padé, with a warning that
-    /// the states far from ε_F are continuation-limited. Under
-    /// [`QpContinuation::Contour`] it is an error.
+    /// `None` for Padé. `scr` is only called then, and after the W quadrature
+    /// has been checked: [`QpContinuation::Hybrid`] and
+    /// [`QpContinuation::Contour`] both refuse a quadrature that is not scaled
+    /// Gauss–Legendre (`[rpa] quadrature = "chebyshev-tan"`). A hybrid run is
+    /// never turned into a Padé run behind the user's back.
     pub(crate) fn for_config(
         cfg: &crate::GwConfig,
         scr: impl FnOnce() -> Result<RealFreqScreening<'a>, FerricError>,
@@ -429,17 +436,7 @@ impl<'a> ContourScreen<'a> {
         if !mode.may_use_contour() {
             return Ok(None);
         }
-        if mode == QpContinuation::Hybrid
-            && ProductQuadrature::from_scaled_gauss_legendre(quad_freqs, quad_weights).is_none()
-        {
-            eprintln!(
-                "ferric-gw WARNING: qp_continuation = \"hybrid\" needs a scaled Gauss-Legendre W \
-                 quadrature for contour deformation; this one is not, so every state uses the \
-                 Thiele-Pade continuation, which is ill-conditioned for states more than \
-                 {CD_WINDOW_HA} Ha from the Fermi level"
-            );
-            return Ok(None);
-        }
+        product_quadrature(mode, quad_freqs, quad_weights)?;
         let mut screen = Self::new(
             scr()?,
             inv_diel_freq,
@@ -921,5 +918,40 @@ mod tests {
             assert!(QpContinuation::parse(bad).is_err(), "{bad:?} accepted");
         }
         assert_eq!(QpContinuation::default(), QpContinuation::Contour);
+    }
+
+    /// `hybrid` with a W quadrature that is not scaled Gauss–Legendre is an
+    /// error, as `contour` is; it used to warn and run every state by Padé.
+    /// The screening is not built (the closure panics if it is called).
+    #[test]
+    fn a_non_gauss_legendre_quadrature_is_refused_by_hybrid_and_contour() {
+        let freqs = [0.1, 0.5, 2.0, 7.0];
+        let weights = [1.0; 4];
+        for mode in [QpContinuation::Hybrid, QpContinuation::Contour] {
+            let cfg = crate::GwConfig {
+                qp_continuation: mode,
+                ..crate::GwConfig::default()
+            };
+            let err = ContourScreen::for_config(
+                &cfg,
+                || panic!("the screening is built after the quadrature is checked"),
+                &[],
+                &freqs,
+                &weights,
+            )
+            .err()
+            .expect("a quadrature that is not scaled Gauss-Legendre is an error");
+            let msg = err.to_string();
+            assert!(
+                msg.contains(&format!("qp_continuation = \"{}\"", mode.as_str())),
+                "{msg}"
+            );
+        }
+        let pade = crate::GwConfig {
+            qp_continuation: QpContinuation::Pade,
+            ..crate::GwConfig::default()
+        };
+        let none = ContourScreen::for_config(&pade, || unreachable!(), &[], &freqs, &weights);
+        assert!(none.unwrap().is_none(), "pade needs no contour screening");
     }
 }

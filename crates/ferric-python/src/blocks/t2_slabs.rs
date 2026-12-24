@@ -25,9 +25,8 @@ type Densities<'py> = (
 /// and `a` from `nocc_total`, `P_ij = −Σ t_ik^ab T̃_jk^ab`,
 /// `P_ab = Σ t_ij^ac T̃_ij^bc` (MP2 weights) and
 /// `x_ov[P, ia] = Σ_jb T̃_ij^ab B^P_jb` with `T̃ = (c_os + c_ss) t − c_ss t̄`.
-/// `panel_rows` occupied orbitals per slab panel (default all: the flat
-/// routines' bits), `storage` "memory", "disk" or "recompute" (the tier
-/// changes no bit).
+/// `panel_rows` occupied orbitals per slab panel (default all),
+/// `storage` "memory", "disk" or "recompute"; neither changes a bit.
 #[pyfunction]
 #[pyo3(signature = (
     b_ov, eps, nocc, nocc_total, first_occ=0, panel_rows=None, storage="memory",
@@ -75,7 +74,12 @@ pub(super) fn mp2_t2_densities<'py>(
             let mut t2 = ferric_mp2::oo_rimp2::t2_panels(&b, &eps, space, &res)?;
             let (p_oo, p_vv) = ferric_mp2::oo_rimp2::build_mp2_density_panels(&mut t2, nocc, nvir)?;
             let x_ov = ferric_mp2::zvector::build_x_ov_weighted_panels(
-                &mut t2, &b, nocc, nvir, naux, scaling,
+                &mut t2,
+                &b,
+                (nocc, nvir),
+                naux,
+                scaling,
+                ferric_core::worker_width::WorkerWidth::UNBOUNDED,
             )?;
             Ok::<_, ferric_core::FerricError>((p_oo, p_vv, x_ov))
         })

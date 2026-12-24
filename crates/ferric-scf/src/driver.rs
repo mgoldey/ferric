@@ -380,7 +380,7 @@ fn rsh_exchange<'a>(
         "range-separated local RI-K tolerance",
     )?;
     let request = crate::fock_assembly::RshKRequest {
-        precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
+        precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision),
         local: local_tol
             .map(|tol| crate::fock_assembly::RshKRequest::local_share(tol, (k_mix.sr, k_mix.lr))),
         pair_thresh: config.integral_thresh,
@@ -638,12 +638,9 @@ pub(crate) fn build_df_fitters<'a>(
             jk_route.k_aux.as_ref(),
             crate::fock_assembly::JkBudget::new(env.ooc_budget, config.three_index_budget_bytes),
             config.integral_thresh,
-            config.resolved_ri_j_precision(
-                crate::df_j::ri_j_site(prep.nbasis(), xc_k_mix),
-                Some(jk_route),
-            ),
+            config.resolved_ri_j_precision(crate::df_j::ri_j_site(prep.nbasis(), xc_k_mix)),
             crate::fock_assembly::DfKRequest {
-                precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
+                precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision),
                 gc_rotation: config.gc_rotation,
                 ri_k_local: config.ri_k_local,
                 ri_k_local_aux: config.ri_k_local_aux,
@@ -1147,6 +1144,7 @@ impl<'a> OpenShellJk<'a> {
         if self.df_k.is_none() && self.direct_k.is_none() {
             return crate::guess::four_centre_guess_jk(ctx, prep, bounds, thresh, d);
         }
+        let _f64 = crate::jk_ladder::f64_scope();
         let n = prep.nbasis();
         let mut j = Array2::<f64>::zeros((n, n));
         let mut k = Array2::<f64>::zeros((n, n));
@@ -1685,7 +1683,7 @@ pub(crate) fn diagonalize_rect_with(
     let mut c = Array2::<f64>::zeros((n, n));
     c.slice_mut(ndarray::s![.., ..m]).assign(&c_kept);
     let mut eps = evals;
-    eps.resize(n, 1e6);
+    eps.resize(n, ferric_core::orbitals::PADDED_ORBITAL_ENERGY);
     Ok((eps, c))
 }
 

@@ -658,7 +658,9 @@ pub(crate) fn run_qmmm(
     let ext = config.external_potential.as_ref();
     let (r, qm_grad) = match method {
         "rhf" => {
-            let r = solve_rhf(ctx, mol, prep, op, bounds, &config).map_err(make_err)?;
+            let r = solve_rhf(ctx, mol, prep, op, bounds, &config)
+                .and_then(ferric_scf::ScfResult::into_converged)
+                .map_err(make_err)?;
             let g = if config.polarizable.is_some() {
                 rhf_gradient_with_polarizable(
                     mol,
@@ -696,7 +698,9 @@ pub(crate) fn run_qmmm(
             (r, g)
         }
         "rks" => {
-            let r = solve_rhf(ctx, mol, prep, op, bounds, &config).map_err(make_err)?;
+            let r = solve_rhf(ctx, mol, prep, op, bounds, &config)
+                .and_then(ferric_scf::ScfResult::into_converged)
+                .map_err(make_err)?;
             let g = if config.polarizable.is_some() {
                 ks_gradient_closed_with_polarizable_on_grids(
                     mol,

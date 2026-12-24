@@ -8,7 +8,7 @@
 //!   [`direct_jk`]), LinK ([`link_k`]), density fitting ([`df_j`], [`df_k`]),
 //!   split-RI-J ([`split_rij`]) and COSX ([`cosx_k`]), behind the
 //!   [`fock::JBuilder`] / [`fock::KBuilder`] traits.
-//! - **Convergence**: DIIS ([`diis::Diis`]), MOM ([`mom`]), level shifts,
+//! - **Convergence**: DIIS ([`ferric_solve::diis::Diis`], [`diis`]), MOM ([`mom`]), level shifts,
 //!   second-order Newton and TRAH solvers, and SCF stability analysis ([`stability`]).
 //! - **Derivatives**: nuclear gradients ([`gradient::rhf_gradient`] and the
 //!   open-shell/KS variants), analytic Hessians and harmonic frequencies
@@ -110,6 +110,8 @@ pub mod blas_probe {
 /// Validation certificate of an SCF / KS-DFT result.
 pub mod certificate;
 pub mod checkpoint;
+// Documented by the module's own `//!` docs.
+pub mod lindep;
 /// SCF convergence result types and spin-channel descriptor.
 pub mod result;
 pub use result::{DfJkRoute, ScfResult, Spin};
@@ -149,6 +151,9 @@ pub use fock_assembly::{dress_first_count_for_test, rsh_dress_first_count_for_te
 pub use fock_assembly::{resolve_jk_route, JkExchange, JkRoute};
 #[cfg(test)]
 mod ks_vxc_tests;
+/// Which orbitals of an SCF result are occupied: the checks a correlated method
+/// makes on its reference.
+pub mod occupations;
 /// Range-separated hybrid ω-tuning via the IP (ΔSCF Koopmans) condition.
 pub mod omega_tuning;
 /// Significant and density-screened shell-pair lists.
@@ -248,6 +253,7 @@ pub mod df_gradient;
 pub mod gradient;
 /// Maximum Overlap Method for tracking orbital character across SCF iterations.
 pub mod mom;
+mod newton_cg;
 /// Augmented Hessian (AH) ROHF solver for difficult convergence cases.
 pub mod rohf_ah;
 /// Newton-step ROHF solver with f_xc kernel acceleration.

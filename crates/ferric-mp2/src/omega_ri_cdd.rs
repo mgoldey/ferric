@@ -29,7 +29,9 @@
 //!
 //! # What is and is not implemented
 //!
-//! The algebra here is DENSE. The paper's cost advantage comes from natural
+//! `B(P|ia)` and `B(t)` are occupied panels ([`crate::mo_factors::ov_panels`]) in
+//! memory, on scratch disk or recomputed, as `[memory] storage` and the budget
+//! say, with the same bits. The algebra here is DENSE. The paper's cost advantage comes from natural
 //! blocking and aIPB screening of the sparse erfc 3-index integrals in the AO
 //! and pseudo-MO bases; none of that is built. The Cholesky factor is applied
 //! to the dressed MO tensor (`L = C X` with `X` in the MO basis, the same
@@ -56,20 +58,25 @@
 //! MOs, and a permutation is one too. They change which columns a nonzero
 //! `cdd_tol` drops and which entries the Schwarz screens drop.
 
+use crate::laplace_os::{add_gram_lower, lower_dot};
+use crate::mo_factors::{ao_source, for_each_panel_pair, ov_panels, MoPair};
 use crate::omega_ri::RiFit;
-use crate::rimp2::{
-    active_occ, eri3_budget_bytes, mo_stream_budget, stream_dressed_mo_band_budgeted,
-};
+use crate::rimp2::{active_occ, OvSource, OvStorePlan, MO_STREAM_CHUNK};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_quadrature::LaplaceQuadrature;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
-use ndarray::{s, Array2, Axis};
+use ferric_tensors::store::{Panels, Residency, Tier};
+use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, Axis};
 use rayon::prelude::*;
+use std::cell::RefCell;
+
+/// Labels of the dressed MO factor and of its pseudo-MO transform.
+const B_OV: &str = "omega-RI-CDD B(P|ia)";
+const B_T: &str = "omega-RI-CDD B(t)";
 
 /// How the occupied/virtual pseudo-MOs are built at each Laplace point.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -377,28 +384,72 @@ pub fn cdd_factors(
     }
 }
 
-/// `B_cdd[P, i̲a̅] = Σ_ia x_occ[i,i̲] x_vir[a,a̅] B[P, ia]` for a `(naux, nocc·nvir)`
-/// tensor; returns `(naux, r_occ·r_vir)` in the same `i̲·r_vir + a̅` layout.
-pub fn cdd_transform(b_ov: &Array2<f64>, f: &CddFactors) -> Array2<f64> {
-    let naux = b_ov.nrows();
-    let (nocc, ro) = f.x_occ.dim();
+/// An occupied panel (one row per orbital) as its aux-major block
+/// `(naux, rows·nvir)`.
+fn aux_major<'v>(
+    panel: &'v ArrayView2<'_, f64>,
+    naux: usize,
+) -> Result<ArrayView2<'v, f64>, FerricError> {
+    aux_rows(panel.as_slice().expect("a whole panel is contiguous"), naux)
+}
+
+/// Contiguous panel data as `naux` rows.
+fn aux_rows(flat: &[f64], naux: usize) -> Result<ArrayView2<'_, f64>, FerricError> {
+    ArrayView2::from_shape((naux, flat.len() / naux.max(1)), flat)
+        .map_err(|e| FerricError::General(format!("omega-RI-CDD panel shape: {e}")))
+}
+
+/// `B_cdd[P, i̲a̅] = Σ_ia x_occ[i,i̲] x_vir[a,a̅] B[P, ia]` at the place and panel
+/// height of `at`, from the occupied panels of `b_ov`: a panel of pseudo
+/// occupied orbitals `i̲` sums one pass over the panels of `i`.
+pub fn cdd_transform<'p>(
+    b_ov: &'p RefCell<Panels<'_>>,
+    f: &'p CddFactors,
+    naux: usize,
+    at: &Residency,
+) -> Result<Panels<'p>, FerricError> {
     let (nvir, rv) = f.x_vir.dim();
-    assert_eq!(b_ov.ncols(), nocc * nvir, "cdd_transform: B width");
-    let mut out = Array2::<f64>::zeros((naux, ro * rv));
-    out.axis_iter_mut(Axis(0))
-        .into_par_iter()
-        .zip(b_ov.axis_iter(Axis(0)).into_par_iter())
-        .for_each(|(mut orow, brow)| {
-            let bp = brow
-                .into_shape_with_order((nocc, nvir))
-                .expect("B row is contiguous");
-            let y = f.x_occ.t().dot(&bp).dot(&f.x_vir);
-            orow.assign(
-                &y.into_shape_with_order(ro * rv)
-                    .expect("fresh dot output is contiguous"),
-            );
-        });
-    out
+    let (nocc, ro) = f.x_occ.dim();
+    if b_ov.borrow().rows() != nocc || b_ov.borrow().cols() != naux * nvir {
+        return Err(FerricError::General(format!(
+            "cdd_transform: B(P|ia) is not {nocc} x ({naux} x {nvir})"
+        )));
+    }
+    Panels::build(ro, naux * rv, B_T, at, move |r0, mut view| {
+        let n = view.nrows();
+        let flat = view.as_slice_mut().expect("a whole panel is contiguous");
+        let mut out = ArrayViewMut2::from_shape((naux, n * rv), flat)
+            .map_err(|e| FerricError::General(format!("B(t) panel shape: {e}")))?;
+        b_ov.borrow_mut().for_each_panel(|i0, panel| {
+            let m = panel.nrows();
+            let b = aux_major(&panel, naux)?;
+            let x_occ = f.x_occ.slice(s![i0..i0 + m, r0..r0 + n]);
+            out.axis_iter_mut(Axis(0))
+                .into_par_iter()
+                .zip(b.axis_iter(Axis(0)).into_par_iter())
+                .for_each(|(orow, brow)| {
+                    let bp = brow
+                        .into_shape_with_order((m, nvir))
+                        .expect("B row is contiguous");
+                    let mut y = orow
+                        .into_shape_with_order((n, rv))
+                        .expect("B(t) row is contiguous");
+                    y += &x_occ.t().dot(&bp).dot(&f.x_vir);
+                });
+            Ok(())
+        })
+    })
+}
+
+/// `Σ_PQ J_PQ²` of `J = B Bᵀ` over the panels of `b`: the lower triangle of
+/// `J`, in fixed column blocks, summed in block order.
+fn coulomb_trace(b: &mut Panels<'_>, naux: usize) -> Result<f64, FerricError> {
+    let mut j = Array2::<f64>::zeros((naux, naux));
+    b.for_each_panel(|_, panel| {
+        add_gram_lower(&aux_major(&panel, naux)?, &mut j);
+        Ok(())
+    })?;
+    Ok(lower_dot(&j, &j))
 }
 
 /// Tally of one [`screened_exchange`] call.
@@ -421,85 +472,96 @@ pub struct ExchangeTally {
 }
 
 /// Exchange sum `Σ_ij Σ_ab (ia|jb)(ib|ja)` with the paper's Schwarz screening,
-/// `(ia|jb) = Σ_P B_P,ia B_P,jb`, `b` of shape `(naux, no·nv)`.
+/// `(ia|jb) = Σ_P B_P,ia B_P,jb`, `b` the occupied panels of `B` (`naux·nv`
+/// per orbital).
 ///
 /// For each kept pair the GEMM `G = B_iᵀ B_j` runs on the contiguous virtual
-/// index range `[min keep, max keep]`, read as a strided view of `b` (no
+/// index range `[min keep, max keep]`, read as a strided view of the panels (no
 /// copy), and the sum is restricted to the kept entries inside it. The result
 /// is the sum over exactly the kept set whatever the order of the virtuals;
 /// the order only decides how much of the range is wasted (pseudo-MOs sorted
 /// along the molecule make the range close to the kept set). With both
 /// thresholds 0 nothing is dropped and the sum is exact.
 pub fn screened_exchange(
-    b: &Array2<f64>,
-    no: usize,
+    b: &mut Panels<'_>,
+    naux: usize,
     nv: usize,
     schwarz_thresh: f64,
     pair_thresh: f64,
-) -> ExchangeTally {
+) -> Result<ExchangeTally, FerricError> {
+    let (no, pr) = (b.rows(), b.panel_rows());
     // Q_ia = sqrt((ia|ia)) = |B_:,ia|
     let mut q = vec![0.0f64; no * nv];
-    for row in b.rows() {
-        for (qc, &x) in q.iter_mut().zip(row) {
-            *qc += x * x;
+    b.for_each_panel(|i0, panel| {
+        for row in aux_major(&panel, naux)?.rows() {
+            for (qc, &x) in q[i0 * nv..].iter_mut().zip(row) {
+                *qc += x * x;
+            }
         }
-    }
+        Ok(())
+    })?;
     q.iter_mut().for_each(|x| *x = x.sqrt());
-    let per_i: Vec<ExchangeTally> = (0..no)
-        .into_par_iter()
-        .map(|i| {
-            let mut acc = ExchangeTally::default();
-            let qi = &q[i * nv..(i + 1) * nv];
-            let mut mask = vec![false; nv];
-            for j in i..no {
-                acc.pairs_total += 1;
-                acc.virt_total += nv;
-                let qj = &q[j * nv..(j + 1) * nv];
-                let sa: Vec<f64> = qi.iter().zip(qj).map(|(x, y)| x * y).collect();
-                let a_ij: f64 = sa.iter().sum();
-                if a_ij * a_ij < pair_thresh {
-                    continue;
-                }
-                acc.pairs_kept += 1;
-                let smax = sa.iter().cloned().fold(0.0f64, f64::max);
-                let (mut lo, mut hi, mut k) = (nv, 0usize, 0usize);
-                for (a, m) in mask.iter_mut().enumerate() {
-                    *m = sa[a] * smax >= schwarz_thresh;
-                    if *m {
-                        lo = lo.min(a);
-                        hi = a + 1;
-                        k += 1;
-                    }
-                }
-                acc.virt_kept += k;
-                if k == 0 {
-                    continue;
-                }
-                let w = hi - lo;
-                acc.kept_sq += (k * k) as f64;
-                acc.range_sq += (w * w) as f64;
-                let bi = b.slice(s![.., i * nv + lo..i * nv + hi]);
-                let bj = b.slice(s![.., j * nv + lo..j * nv + hi]);
-                // G[a,b] = (ia|jb) on the range; K_ij = Σ_{a,b kept} G[a,b] G[b,a]
-                let g = bi.t().dot(&bj);
-                let m = &mask[lo..hi];
-                let mut kij = 0.0;
-                for a in 0..w {
-                    if !m[a] {
+    let mut per_i = vec![ExchangeTally::default(); no];
+    for_each_panel_pair(b, |kl, kr, left, right| {
+        let bl = aux_rows(left, naux).expect("a panel of whole orbitals");
+        let br = aux_rows(right, naux).expect("a panel of whole orbitals");
+        let (i0, j0) = (kl * pr, kr * pr);
+        let (i1, j1) = ((i0 + pr).min(no), (j0 + pr).min(no));
+        per_i[i0..i1]
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(di, acc)| {
+                let i = i0 + di;
+                let qi = &q[i * nv..(i + 1) * nv];
+                let mut mask = vec![false; nv];
+                for j in i.max(j0)..j1 {
+                    acc.pairs_total += 1;
+                    acc.virt_total += nv;
+                    let qj = &q[j * nv..(j + 1) * nv];
+                    let sa: Vec<f64> = qi.iter().zip(qj).map(|(x, y)| x * y).collect();
+                    let a_ij: f64 = sa.iter().sum();
+                    if a_ij * a_ij < pair_thresh {
                         continue;
                     }
-                    for bb in 0..w {
-                        if m[bb] {
-                            kij += g[(a, bb)] * g[(bb, a)];
+                    acc.pairs_kept += 1;
+                    let smax = sa.iter().cloned().fold(0.0f64, f64::max);
+                    let (mut lo, mut hi, mut k) = (nv, 0usize, 0usize);
+                    for (a, m) in mask.iter_mut().enumerate() {
+                        *m = sa[a] * smax >= schwarz_thresh;
+                        if *m {
+                            lo = lo.min(a);
+                            hi = a + 1;
+                            k += 1;
                         }
                     }
+                    acc.virt_kept += k;
+                    if k == 0 {
+                        continue;
+                    }
+                    let w = hi - lo;
+                    acc.kept_sq += (k * k) as f64;
+                    acc.range_sq += (w * w) as f64;
+                    let bi = bl.slice(s![.., di * nv + lo..di * nv + hi]);
+                    let bj = br.slice(s![.., (j - j0) * nv + lo..(j - j0) * nv + hi]);
+                    // G[a,b] = (ia|jb) on the range; K_ij = Σ_{a,b kept} G[a,b] G[b,a]
+                    let g = bi.t().dot(&bj);
+                    let m = &mask[lo..hi];
+                    let mut kij = 0.0;
+                    for a in 0..w {
+                        if !m[a] {
+                            continue;
+                        }
+                        for bb in 0..w {
+                            if m[bb] {
+                                kij += g[(a, bb)] * g[(bb, a)];
+                            }
+                        }
+                    }
+                    acc.k += if i == j { kij } else { 2.0 * kij };
                 }
-                acc.k += if i == j { kij } else { 2.0 * kij };
-            }
-            acc
-        })
-        .collect();
-    per_i
+            });
+    })?;
+    Ok(per_i
         .iter()
         .fold(ExchangeTally::default(), |a, x| ExchangeTally {
             k: a.k + x.k,
@@ -509,7 +571,7 @@ pub fn screened_exchange(
             virt_total: a.virt_total + x.virt_total,
             kept_sq: a.kept_sq + x.kept_sq,
             range_sq: a.range_sq + x.range_sq,
-        })
+        }))
 }
 
 /// [`omega_ri_cdd_mp2`] on the system `aux` was prepared on (see [`PreparedAux`]):
@@ -573,6 +635,7 @@ pub fn omega_ri_cdd_mp2(
             ));
         }
     }
+    ferric_scf::occupations::require_gap(mol, rhf, "omega-RI-CDD MP2")?;
     let nocc_total = mol.nelec() as usize / 2;
     let fc = config.frozen_core;
     let nocc = active_occ(nocc_total, fc)?;
@@ -582,43 +645,55 @@ pub fn omega_ri_cdd_mp2(
     // Retained virtuals only: a lindep-filtered SCF pads zero columns with
     // orbital energy 1e6, which put `eps[nmo - 1]` (the Laplace range below)
     // at 1e6 and pushed the quadrature off its table.
-    let nvir = crate::rimp2::active_vir(c, nocc_total)?;
+    let nvir = ferric_core::orbitals::active_vir(c, nocc_total)?;
     let nmo = nocc_total + nvir;
     let c_occ = c.slice(s![.., fc..nocc_total]).to_owned();
     let c_vir = c.slice(s![.., nocc_total..nmo]).to_owned();
     let eps_occ: Vec<f64> = eps[fc..nocc_total].to_vec();
     let eps_vir: Vec<f64> = eps[nocc_total..nmo].to_vec();
 
-    // Memory preflight: B_ov and one transformed B(t), both (naux, nocc*nvir)
-    // at most (the exchange reads strided views of B(t), no copy).
+    // B(P|ia) and one B(t), both at most naux x nocc x nvir, beside the
+    // dressing and the Coulomb matrix (naux² each) and one worker's exchange
+    // block or transform row.
     let budget = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
-    let nov_bytes = naux
-        .saturating_mul(nocc)
-        .saturating_mul(nvir)
-        .saturating_mul(8);
-    let planes = 2;
-    ferric_core::memory::check_alloc(
-        &format!(
-            "omega-RI-CDD (naux={naux}, nocc={nocc}, nvir={nvir}; {planes} (naux, nocc*nvir) planes)"
-        ),
-        nov_bytes.saturating_mul(planes),
-        budget,
-    )?;
+    let beside = naux.saturating_mul(naux).saturating_mul(2 * 8);
+    let shape = (naux, nocc, nvir);
+    let per_worker = nvir.saturating_mul(nvir.max(2 * nocc)).saturating_mul(8);
+    let source = OvSource {
+        naux,
+        nao: obs.nbasis(),
+        chunk: MO_STREAM_CHUNK,
+    };
+    let tensors = budget.saturating_sub(beside);
+    let (plan, source_budget) =
+        OvStorePlan::decide_with("omega-RI-CDD", &[shape, shape], per_worker, tensors)?
+            .without_pair_loop()
+            .beside_source(source, tensors)?;
+    let _charge =
+        crate::rimp2::charge_mo_side_soft("omega-RI-CDD", plan.held_bytes().saturating_add(beside));
 
     // Fitted MO tensor, built once: B = D (P|ia)_w.
     let mut tm = CddTimings::default();
     let clock = std::time::Instant::now;
-    let eri_budget = eri3_budget_bytes(config.memory_budget_bytes);
     let t0 = clock();
     let (src_op, dress) = crate::omega_ri::fit_dressing(&config.fit, op, dfbs, budget)?;
     tm.dress = t0.elapsed().as_secs_f64();
     let t0 = clock();
-    let b_ov = {
-        let mut src = ThreeIndexSource::build(src_op, obs, dfbs, eri_budget)?;
-        let stream = mo_stream_budget(config.memory_budget_bytes, naux, nocc * nvir);
-        stream_dressed_mo_band_budgeted(&mut src, &dress, &c_occ, &c_vir, None, Some(stream))?
-    };
-    drop(dress);
+    let src = RefCell::new(Some(ao_source(src_op, obs, dfbs, source_budget)?));
+    let b_ov = ov_panels(
+        &src,
+        &dress,
+        &[MoPair::new(&c_occ, &c_vir)],
+        MO_STREAM_CHUNK,
+        &plan.residency[..1],
+        B_OV,
+    )?
+    .pop()
+    .expect("one factor in, one out");
+    if b_ov.tier() != Tier::Recompute {
+        drop(src.borrow_mut().take());
+    }
+    let b_ov = RefCell::new(b_ov);
     tm.b_ov = t0.elapsed().as_secs_f64();
 
     // Löwdin coefficients for the orthogonalized pivoted Cholesky, and the
@@ -659,14 +734,15 @@ pub fn omega_ri_cdd_mp2(
         ro_sum += ro;
         rv_sum += rv;
         let t0 = clock();
-        let bt = cdd_transform(&b_ov, &f);
+        let mut bt = cdd_transform(&b_ov, &f, naux, &plan.residency[1])?;
         tm.transform += t0.elapsed().as_secs_f64();
         let t0 = clock();
-        e_c += -2.0 * w * crate::laplace_os::sos_j_square_trace(&bt);
+        e_c += -2.0 * w * coulomb_trace(&mut bt, naux)?;
         tm.coulomb += t0.elapsed().as_secs_f64();
         if matches!(config.energy, CddEnergy::Mp2) {
             let t0 = clock();
-            let x = screened_exchange(&bt, ro, rv, config.schwarz_thresh, config.pair_thresh);
+            let (ts, tp) = (config.schwarz_thresh, config.pair_thresh);
+            let x = screened_exchange(&mut bt, naux, rv, ts, tp)?;
             tm.exchange += t0.elapsed().as_secs_f64();
             e_x += w * x.k;
             pk += x.pairs_kept;
@@ -728,6 +804,77 @@ mod tests {
         })
     }
 
+    /// `b` (naux × no·nv) as occupied panels of `rows` orbitals.
+    fn panels(b: &Array2<f64>, no: usize, rows: usize) -> Panels<'static> {
+        let naux = b.nrows();
+        let nv = b.ncols() / no;
+        let at = Residency {
+            tier: Tier::Memory,
+            panel_rows: rows,
+        };
+        let b = b.clone();
+        Panels::build(no, naux * nv, "test", &at, move |i0, mut view| {
+            let n = view.nrows();
+            let part = b.slice(s![.., i0 * nv..(i0 + n) * nv]);
+            for (x, y) in view.iter_mut().zip(part.iter()) {
+                *x = *y;
+            }
+            Ok(())
+        })
+        .unwrap()
+    }
+
+    fn exchange(b: &Array2<f64>, no: usize, nv: usize, ts: f64, tp: f64) -> ExchangeTally {
+        screened_exchange(&mut panels(b, no, no), b.nrows(), nv, ts, tp).unwrap()
+    }
+
+    /// The transform, the Coulomb trace and the screened exchange against
+    /// explicit matrix products, whole and in panels of 1 and 2 orbitals. The
+    /// bar is `γ(m)` of the longest sum (`m = naux² + naux·no·nv` terms) times
+    /// the sum of absolute values, bounded by the norms.
+    #[test]
+    fn panels_give_the_transform_the_trace_and_the_exchange() {
+        let (naux, no, nv, ro, rv) = (140, 5, 6, 4, 3);
+        let b = rand_mat(naux, no * nv, 5);
+        let f = CddFactors {
+            x_occ: rand_mat(no, ro, 6),
+            x_vir: rand_mat(nv, rv, 7),
+        };
+        let kron = Array2::from_shape_fn((no * nv, ro * rv), |(ia, jb)| {
+            f.x_occ[(ia / nv, jb / rv)] * f.x_vir[(ia % nv, jb % rv)]
+        });
+        let want = b.dot(&kron);
+        let square = |m: &Array2<f64>| m.iter().map(|x| x * x).sum::<f64>();
+        let trace = square(&want.dot(&want.t()));
+        let k = screened_exchange_oracle(&want, ro, rv, 1e-2, 1e-2);
+        let eps = f64::EPSILON * (naux * naux + naux * no * nv) as f64;
+        for rows in [1, 2, no] {
+            let b_ov = RefCell::new(panels(&b, no, rows));
+            let at = Residency {
+                tier: Tier::Recompute,
+                panel_rows: rows,
+            };
+            let mut bt = cdd_transform(&b_ov, &f, naux, &at).unwrap();
+            assert_eq!(bt.npanels(), ro.div_ceil(rows));
+            let mut worst = 0.0f64;
+            bt.for_each_panel(|r0, p| {
+                let got = aux_major(&p, naux).unwrap();
+                let part = want.slice(s![.., r0 * rv..r0 * rv + got.ncols()]);
+                worst = (&got - &part).iter().fold(worst, |a, x| a.max(x.abs()));
+                Ok(())
+            })
+            .unwrap();
+            let size = (square(&b) * square(&kron)).sqrt();
+            assert!(worst <= eps * size, "rows {rows}: B(t) off by {worst:e}");
+            let bar = eps * square(&want) * square(&want);
+            let got = coulomb_trace(&mut bt, naux).unwrap();
+            assert!((got - trace).abs() <= bar, "rows {rows}: {got} vs {trace}");
+            let x = screened_exchange(&mut bt, naux, rv, 1e-2, 1e-2).unwrap();
+            assert!((x.k - k).abs() <= bar, "rows {rows}: {} vs {k}", x.k);
+            assert_eq!(x.pairs_total, ro * (ro + 1) / 2);
+        }
+    }
+
     /// The factored pivoted Cholesky reproduces `G Gᵀ` at tol = 0 and its
     /// pivots are those of a textbook pivoted Cholesky on the explicit matrix.
     #[test]
@@ -772,7 +919,7 @@ mod tests {
     fn unscreened_pair_exchange_matches_the_blocked_gemm_exchange() {
         let (naux, no, nv) = (11, 4, 5);
         let b = rand_mat(naux, no * nv, 9);
-        let x = screened_exchange(&b, no, nv, 0.0, 0.0);
+        let x = exchange(&b, no, nv, 0.0, 0.0);
         let want = crate::laplace::laplace_exchange_energy(&b, naux, no, nv, naux);
         assert!(
             (x.k - want).abs() < 1e-12 * want.abs().max(1.0),
@@ -782,7 +929,7 @@ mod tests {
         assert_eq!((x.pairs_kept, x.virt_kept), (x.pairs_total, x.virt_total));
         assert_eq!(x.kept_sq, x.range_sq);
         // a positive pair threshold drops something
-        let x2 = screened_exchange(&b, no, nv, 0.0, 1e6);
+        let x2 = exchange(&b, no, nv, 0.0, 1e6);
         assert!(x2.pairs_kept < x.pairs_total);
     }
 
@@ -825,7 +972,7 @@ mod tests {
             b.column_mut(c).mapv_inplace(|x| x * f);
         }
         let (ts, tp) = (1e-4, 1e-7);
-        let x = screened_exchange(&b, no, nv, ts, tp);
+        let x = exchange(&b, no, nv, ts, tp);
         let want = screened_exchange_oracle(&b, no, nv, ts, tp);
         assert!(
             x.virt_kept < x.virt_total && x.range_sq > x.kept_sq,
@@ -840,7 +987,7 @@ mod tests {
             .flat_map(|&i| pv.iter().map(move |&a| i * nv + a))
             .collect();
         let bp = b.select(Axis(1), &cols);
-        let xp = screened_exchange(&bp, no, nv, ts, tp);
+        let xp = exchange(&bp, no, nv, ts, tp);
         assert!(
             (xp.k - x.k).abs() < 1e-13 * x.k.abs(),
             "{} vs {}",

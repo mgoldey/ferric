@@ -135,7 +135,7 @@ reveal.
 | `crates/ferric-python/python/ferric/ferric.pyi` | the Python names, defaults and units; the `pdep-rpa` grade cap |
 | `crates/ferric-python/src/blocks.rs` | the building-block classes |
 | `crates/ferric-python/python/ferric/ase.py`, `crates/ferric-python/python/ferric/qcschema.py` | where the certificate is passed through |
-| `crates/ferric-export/src/cube.rs`, `crates/ferric-rpa/src/property_bundle.rs` | cube contents and defaults |
+| `crates/ferric-export/src/cube.rs`, `crates/ferric-export/src/pdep_bundle.rs` | cube contents and defaults |
 | `crates/ferric-core/src/certificate.rs` | the certificate fields and grade rules |
 | `site/src/reference/validation.md`, "Certificates" | the anchor scope of `pdep-rpa` |
 

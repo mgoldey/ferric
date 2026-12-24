@@ -135,6 +135,12 @@ fn main() {
             }
         };
         let wall = t.elapsed().as_secs_f64();
+        if !r.converged {
+            println!(
+                "{e1:>9.1e}  WARNING: still selecting after {} passes (max_macro_iter)",
+                c.max_macro_iter
+            );
+        }
         println!(
             "{:>9.1e} {:>10} {:>16.8} {:>14.6e} {:>16.8} {:>9.2e} {:>7.1}s {:>7.1}s {:>7.1}s {:>8}",
             e1,

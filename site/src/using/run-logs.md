@@ -120,10 +120,8 @@ can't be misread that way.
 
 One per SCF that builds an RI-J tensor: `aux` (the auxiliary basis),
 `precision_requested` (`"f32"` or `"f64"`, the resolved `[scf] ri_j_precision`),
-`precision_source` (why: `"explicit"`, `"geometry-task default"` for
-`task = "optimize"`/`"frequencies"`, `"gpu default"`, `"default"`, or
-`"path default"` for a library path that fixes its own) and `precision` (what the tensor was actually stored at: an f32 request falls
-back to f64 when `jk_storage` keeps the tensor out of core, and Split-RI-J reports f64). See
+`precision_source` (why: `"explicit"`, `"mixed_kernels"` or `"default"`) and
+`precision` (what the tensor was actually stored at; Split-RI-J reports f64). See
 [RI-J tensor precision](../methods/scf.md#ri-j-tensor-precision).
 
 ### `three_index_tier_drop`
@@ -142,13 +140,20 @@ Under `jk_storage = "auto"`, an SCF whose RI-J tensor would not be held in
 memory in any tier computes J by Split-RI-J instead (no stored J tensor), and
 says so with one `ri_j_auto_split` record carrying the `reason`: the memory
 budget, or the free memory (then also a changed `ri-jk-route` in the
-certificate). An explicit `ri_j_precision = "f32"` keeps the f32 values
-instead and logs `ri_j_f32_streamed`. The switched run's
-`ri_j_tensor` record then shows `precision` `"f64"`. A free-atom SCF of the
+certificate). Only an f64 tensor is replaced, so the precision stays the same;
+with `ri_j_precision = "f32"` the run keeps the f32 values
+instead and logs `ri_j_f32_streamed`. A free-atom SCF of the
 MINAO guess makes the same choice for its own tensor under a small budget, and
 records it as `guess_ri_j_auto_split` (as its iterations are
 `guess_scf_iter`), so `ri_j_auto_split` is only ever the decision of the SCF
 whose energy is the run's answer.
+
+### `lindep`
+
+Written when the SCF dropped functions from a nearly linearly dependent basis,
+and only then: `dropped`, `retained`, `n_basis`, `cutoff` (the overlap
+eigenvalue below which a direction is dropped) and `smallest_kept_eigenvalue`.
+See [Convergence](../methods/scf.md#convergence).
 
 ### `run_end`
 
@@ -205,9 +210,8 @@ shell and unrestricted). The Python results carry
 the same object as `RhfResult.precision`, `UhfResult.precision`,
 `DftResult.precision`, `RiMp2Result.precision` and
 `RiMp2Result.scf_precision`. An all-f64 run, which is every run that does not
-set `[precision] mode = "mixed"` and builds no f32 RI-J tensor (the default for
-RI-J since 2026-11-07, see `[scf] ri_j_precision`; set it to `"f64"` for an
-all-f64 run), says so explicitly:
+set `[precision] mode = "mixed"` and builds no f32 RI-J tensor (`[scf]
+ri_j_precision = "f32"`), says so explicitly:
 
 ```json
 {"precision": "f64", "counter_scope": "process", "kernels": []}

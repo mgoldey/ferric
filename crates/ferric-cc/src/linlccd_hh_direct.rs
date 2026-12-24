@@ -87,10 +87,37 @@ impl PairKind {
     }
 }
 
-/// f64 of the panel buffers at `rows` virtuals `a` per panel, for `no` and
-/// `nv` orbitals of the first and second index: the GEMM image, `V` and, in
-/// several panels, `T` of one panel.
-pub(crate) fn buffer_elems(kind: PairKind, no: [usize; 2], nv: [usize; 2], rows: usize) -> usize {
+/// The auxiliary functions of a spin block, and the occupied and virtual
+/// orbitals of its first and second index.
+#[derive(Clone, Copy)]
+pub(crate) struct Extents {
+    pub(crate) naux: usize,
+    pub(crate) no: [usize; 2],
+    pub(crate) nv: [usize; 2],
+}
+
+/// The [`Extents`] of the one block of a closed shell.
+pub(crate) fn extents(shape: LinLccdShape) -> Extents {
+    Extents {
+        naux: shape.naux,
+        no: [shape.no; 2],
+        nv: [shape.nv; 2],
+    }
+}
+
+/// f64 of the buffer of `V` of one panel, `packed` of them its own: in several
+/// panels the panel's part of `B` is packed there first, which can be longer.
+fn driver_elems(at: Extents, rows: usize, packed: usize) -> usize {
+    if rows >= at.nv[0] {
+        return packed;
+    }
+    packed.max(at.naux.saturating_mul(at.no[0]).saturating_mul(rows))
+}
+
+/// f64 of the panel buffers at `rows` virtuals `a` per panel: the GEMM image,
+/// `V` ([`driver_elems`]) and, in several panels, `T` of one panel.
+pub(crate) fn buffer_elems(kind: PairKind, at: Extents, rows: usize) -> usize {
+    let Extents { no, nv, .. } = at;
     let image = no[0]
         .saturating_mul(no[1])
         .saturating_mul(nv[1])
@@ -98,8 +125,10 @@ pub(crate) fn buffer_elems(kind: PairKind, no: [usize; 2], nv: [usize; 2], rows:
     let packed = kind
         .below(no[0], no[1])
         .saturating_mul(kind.below(rows.min(nv[0]), nv[1]));
-    let copies = if rows >= nv[0] { 1 } else { 2 };
-    image.saturating_add(packed.saturating_mul(copies))
+    let part = if rows >= nv[0] { 0 } else { packed };
+    image
+        .saturating_add(driver_elems(at, rows, packed))
+        .saturating_add(part)
 }
 
 /// `(a,b)` columns a halved panel has at least, where memory allows: enough for
@@ -113,13 +142,9 @@ const PANEL_VIRTUALS: usize = 32;
 /// quarter and so on whose buffers fit in `spare` f64. The halving stops at
 /// [`PANEL_COLUMNS`] and [`PANEL_VIRTUALS`]; below that it is the most that fit,
 /// at least one.
-pub(crate) fn panel_rows(
-    kind: PairKind,
-    (no, nv): ([usize; 2], [usize; 2]),
-    spare: usize,
-    most: usize,
-) -> usize {
-    let fits = |rows: usize| buffer_elems(kind, no, nv, rows) <= spare;
+pub(crate) fn panel_rows(kind: PairKind, at: Extents, spare: usize, most: usize) -> usize {
+    let nv = at.nv;
+    let fits = |rows: usize| buffer_elems(kind, at, rows) <= spare;
     let most = most.min(nv[0]);
     let least = PANEL_COLUMNS
         .div_ceil(nv[1].max(1))
@@ -141,33 +166,37 @@ pub(crate) fn panel_rows(
 pub(crate) fn choose_panels(
     site: &'static str,
     kind: PairKind,
-    (no, nv): ([usize; 2], [usize; 2]),
+    extents: Extents,
     held: usize,
     (explicit, live): (Option<usize>, usize),
 ) -> usize {
+    let nv = extents.nv;
     if nv[0] == 0 {
         return 0;
     }
     let budget = resolve_numeric_budget(explicit);
     let at = |bytes: usize, most: usize| {
         let spare = (bytes / F64_BYTES).saturating_sub(held);
-        panel_rows(kind, (no, nv), spare, most)
+        panel_rows(kind, extents, spare, most)
     };
     let want = at(budget.bytes, nv[0]);
     let rows = at(live, want);
     let chosen = format!("panels of {rows} of {} virtuals", nv[0]);
-    let why = |rows: usize, bytes: usize| {
-        let need = held.saturating_add(buffer_elems(kind, no, nv, rows));
-        format!(
-            "panels of {rows} need {:.3} GB, {:.3} GB are there",
-            need.saturating_mul(F64_BYTES) as f64 / 1e9,
-            bytes as f64 / 1e9
-        )
+    let gb = |rows: usize| {
+        let need = held.saturating_add(buffer_elems(kind, extents, rows));
+        need.saturating_mul(F64_BYTES) as f64 / 1e9
     };
     if rows < want {
-        choices::record_changed(site, chosen, budget, why(want, live));
+        let what = format!("the {:.3} GB of panels of {want}", gb(want));
+        choices::record_short(site, chosen, budget, &what);
     } else if want < nv[0] {
-        choices::record_narrowed(site, chosen, budget, why(nv[0], budget.bytes));
+        let why = format!(
+            "panels of {} need {:.3} GB, {:.3} GB are there",
+            nv[0],
+            gb(nv[0]),
+            budget.bytes as f64 / 1e9
+        );
+        choices::record_narrowed(site, chosen, budget, why);
     } else {
         choices::record(site, chosen, budget);
     }
@@ -207,8 +236,8 @@ pub(crate) fn memory_plan(
         0
     };
     let spare = (budget_bytes / F64_BYTES).saturating_sub(held_elems(shape, variant));
-    let rows = panel_rows(PairKind::All, ([no; 2], [nv; 2]), spare, most);
-    let buffers = buffer_elems(PairKind::All, [no; 2], [nv; 2], rows);
+    let rows = panel_rows(PairKind::All, extents(shape), spare, most);
+    let buffers = buffer_elems(PairKind::All, extents(shape), rows);
 
     let mut plan = MemoryPlan::with_budget_bytes(
         budget_bytes,
@@ -259,7 +288,7 @@ pub(crate) fn ao_setup(
         later: o2
             .saturating_mul(nv)
             .saturating_mul(nv)
-            .saturating_add(buffer_elems(PairKind::All, [no; 2], [nv; 2], rows))
+            .saturating_add(buffer_elems(PairKind::All, extents(shape), rows))
             .saturating_add(oo.saturating_mul(oo)),
     }
 }
@@ -394,19 +423,9 @@ impl SpinBlock<'_> {
     ) -> Result<(f64, Array2<f64>), FerricError> {
         let kind = self.kind;
         let (no, nv) = (self.eo.map(<[f64]>::len), self.ev.map(<[f64]>::len));
-        let naux = self.b_ov[0].dim().0;
-        let shapes = [0, 1].map(|s| (naux, no[s], nv[s]));
         let pairs: Vec<(usize, usize)> = kind.pairs(0, no[0], no[1]).collect();
         let (n, cols) = (pairs.len(), kind.below(nv[0], nv[1]));
-        if self.b_ov.map(|b| b.dim()) != shapes
-            || (kind == PairKind::Strict && shapes[0] != shapes[1])
-            || w.as_ref().is_some_and(|w| w.dim() != (n, n))
-        {
-            return Err(FerricError::General(format!(
-                "LinLCCD direct solve: the blocks do not match {no:?} occupied and {nv:?} \
-                 virtual orbitals"
-            )));
-        }
+        self.check_shapes(w.as_ref(), n)?;
         let mut t = Array2::<f64>::zeros((n, cols));
         if n * cols == 0 {
             return Ok((0.0, t));
@@ -418,7 +437,12 @@ impl SpinBlock<'_> {
         let rows = rows.clamp(1, nv[0]);
         let mut g = vec![0.0; no[0] * no[1] * rows * nv[1]];
         let panel = n * kind.below(rows, nv[1]);
-        let mut v = vec![0.0; panel];
+        let extents = Extents {
+            naux: self.b_ov[0].dim().0,
+            no,
+            nv,
+        };
+        let mut drivers = vec![0.0; driver_elems(extents, rows, panel)];
         let mut part = vec![0.0; if rows < nv[0] { panel } else { 0 }];
         let mut e = 0.0;
         for a0 in (0..nv[0]).step_by(rows) {
@@ -428,25 +452,14 @@ impl SpinBlock<'_> {
             if m == 0 {
                 continue;
             }
-            let v = &mut v[..n * m];
-            self.drivers(&pairs, (a0, a1), &mut g, v)?;
+            self.drivers(&pairs, (a0, a1), &mut g, &mut drivers, m)?;
+            let v = &drivers[..n * m];
             let out = if rows < nv[0] {
                 &mut part[..n * m]
             } else {
                 t.as_slice_mut().expect("fresh")
             };
-            match &modes.u {
-                Some(u) => {
-                    let g = &mut g[..n * m];
-                    rotate("qp,qr->pr", u, v, g)?;
-                    self.divide(g, &modes.level, (a0, a1));
-                    rotate("pq,qr->pr", u, g, out)?;
-                }
-                None => {
-                    out.copy_from_slice(v);
-                    self.divide(out, &modes.level, (a0, a1));
-                }
-            }
+            self.panel_amplitudes(&modes, (a0, a1), v, &mut g, out)?;
             e += energy(v, out);
             if rows < nv[0] {
                 t.as_slice_mut()
@@ -457,6 +470,44 @@ impl SpinBlock<'_> {
             }
         }
         Ok((e, t))
+    }
+
+    /// The factors, and `w` over `n` pairs, fit the orbital energies.
+    fn check_shapes(&self, w: Option<&Array2<f64>>, n: usize) -> Result<(), FerricError> {
+        let (no, nv) = (self.eo.map(<[f64]>::len), self.ev.map(<[f64]>::len));
+        let naux = self.b_ov[0].dim().0;
+        let shapes = [0, 1].map(|s| (naux, no[s], nv[s]));
+        if self.b_ov.map(|b| b.dim()) != shapes
+            || (self.kind == PairKind::Strict && shapes[0] != shapes[1])
+            || w.is_some_and(|w| w.dim() != (n, n))
+        {
+            return Err(FerricError::General(format!(
+                "LinLCCD direct solve: the blocks do not match {no:?} occupied and {nv:?} \
+                 virtual orbitals"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The amplitudes `out` of the driver columns `v` of the virtuals `a0..a1`;
+    /// the start of `g` is scratch.
+    fn panel_amplitudes(
+        &self,
+        modes: &PairModes,
+        a: (usize, usize),
+        v: &[f64],
+        g: &mut [f64],
+        out: &mut [f64],
+    ) -> Result<(), FerricError> {
+        let Some(u) = &modes.u else {
+            out.copy_from_slice(v);
+            self.divide(out, &modes.level, a);
+            return Ok(());
+        };
+        let g = &mut g[..v.len()];
+        rotate("qp,qr->pr", u, v, g)?;
+        self.divide(g, &modes.level, a);
+        rotate("pq,qr->pr", u, g, out)
     }
 
     /// Every `λ − ε_a − ε_b` must be negative.
@@ -482,23 +533,24 @@ impl SpinBlock<'_> {
         )))
     }
 
-    /// `v[(i,j)][(a,b)] = (ia|jb)`, less `(ib|ja)` for `Strict`, for the
-    /// virtuals `a` of one panel, through the GEMM image `g[i,a,j,b]`. The
-    /// panel's part of `B` is packed into `v`, which is not needed until then
-    /// (the GEMM would allocate a copy, as it does where `v` is too short).
+    /// The start of `v` becomes `[(i,j)][(a,b)] = (ia|jb)`, less `(ib|ja)` for
+    /// `Strict`, for the virtuals `a` of one panel and its `m` pairs `(a,b)`,
+    /// through the GEMM image `g[i,a,j,b]`. The panel's part of `B` is packed
+    /// into `v` first ([`driver_elems`]).
     fn drivers(
         &self,
         pairs: &[(usize, usize)],
         (a0, a1): (usize, usize),
         g: &mut [f64],
         v: &mut [f64],
+        m: usize,
     ) -> Result<(), FerricError> {
         let [bl, br] = &self.b_ov;
         let ((_, nol, _), (_, nor, nv)) = (bl.dim(), br.dim());
         let na = a1 - a0;
         let g = &mut g[..nol * na * nor * nv];
         let mut part = bl.slice(s![.., .., a0..a1]);
-        if part.as_slice().is_none() && part.len() <= v.len() {
+        if part.as_slice().is_none() {
             for (to, from) in v.chunks_exact_mut(na).zip(part.lanes(Axis(2))) {
                 to.copy_from_slice(from.as_slice().expect("the last axis is contiguous"));
             }
@@ -518,8 +570,8 @@ impl SpinBlock<'_> {
             let at = ((i * na + a - a0) * nor + j) * nv;
             &g[at..at + nv]
         };
-        let m = v.len() / pairs.len();
-        v.par_chunks_mut(m)
+        v[..m * pairs.len()]
+            .par_chunks_mut(m)
             .zip(pairs)
             .for_each(|(mut out, &(i, j))| {
                 for a in a0..a1 {
@@ -777,6 +829,36 @@ mod tests {
         assert!(ample.peak_bytes() >= 3 * oovv && ample.peak_bytes() < 5 * oovv);
     }
 
+    /// With one occupied orbital the panel's part of `B` (`naux` rows) is longer
+    /// than its drivers (`nv`), and the buffers count it: the copy the GEMM would
+    /// make of it was charged to nobody. Every panel height gives the same
+    /// amplitudes to rounding.
+    #[test]
+    fn a_packed_factor_longer_than_the_drivers_is_counted() {
+        const NVIR: usize = 7;
+        let at = Extents {
+            naux: NAUX,
+            no: [1; 2],
+            nv: [NVIR; 2],
+        };
+        for rows in 1..NVIR {
+            // Image, packed factor, T of the panel.
+            let need = NVIR * rows + NAUX * rows + NVIR * rows;
+            assert_eq!(buffer_elems(PairKind::All, at, rows), need);
+        }
+        assert_eq!(buffer_elems(PairKind::All, at, NVIR), 2 * NVIR * NVIR);
+        let bov = block(1, NVIR, 1);
+        let ev: Vec<f64> = (0..NVIR).map(|a| 0.12 + 0.013 * a as f64).collect();
+        let run = |rows| solve(bov.clone(), None, (&EO[..1], &ev), rows).unwrap();
+        let (e, t) = run(NVIR);
+        assert!(e < -1e-6, "{e}");
+        for rows in [1, 3] {
+            let (e1, t1) = run(rows);
+            let off = (&t1 - &t).iter().fold(0.0f64, |m, x| m.max(x.abs()));
+            assert!((e1 - e).abs() < 1e-14 && off < 1e-14, "{rows}: {off:e}");
+        }
+    }
+
     /// The panel is every virtual where that fits, else halved, from the shape
     /// and the budget; free memory above what it needs does not move it. Heights
     /// differ in rounding only. Catches: a fixed block at any budget, and a panel
@@ -784,9 +866,13 @@ mod tests {
     #[test]
     fn the_panel_is_whole_where_it_fits_and_halved_where_not() {
         const NVIR: usize = 200;
-        let shape = ([NO; 2], [NVIR; 2]);
+        let shape = Extents {
+            naux: NAUX,
+            no: [NO; 2],
+            nv: [NVIR; 2],
+        };
         for kind in [PairKind::All, PairKind::Strict] {
-            let need = |rows| buffer_elems(kind, shape.0, shape.1, rows);
+            let need = |rows| buffer_elems(kind, shape, rows);
             let at = |spare, most| panel_rows(kind, shape, spare, most);
             assert_eq!(at(usize::MAX, NVIR), NVIR);
             assert_eq!(at(need(NVIR), NVIR), NVIR);

@@ -3,18 +3,18 @@
   "crates": {
     "benchmarks": 3,
     "ferric-cc": 9,
-    "ferric-cli": 21,
+    "ferric-cli": 13,
     "ferric-core": 3,
     "ferric-dft": 39,
-    "ferric-gw": 20,
+    "ferric-gw": 18,
     "ferric-integrals": 14,
     "ferric-mm": 2,
     "ferric-mp2": 129,
     "ferric-pbc": 172,
     "ferric-pcm": 1,
-    "ferric-python": 97,
+    "ferric-python": 96,
     "ferric-rpa": 31,
-    "ferric-scf": 126,
+    "ferric-scf": 124,
     "ferric-tddft": 2,
     "ferric-tensors": 1
   }

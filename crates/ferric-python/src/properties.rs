@@ -223,7 +223,21 @@ pub(crate) fn hirshfeld_charges(
     let job = HirshfeldJob::new(mol, basis_set, &result, proatom)?;
     // Owned values only cross the GIL release: the free-atom SCFs can take
     // seconds per element.
-    py.allow_threads(|| job.run()).map_err(make_err)
+    let report = py.allow_threads(|| job.run()).map_err(make_err)?;
+    // `proatom="slater"` asks for the crude model on every atom (and says so
+    // on stderr); a fallback under "scf" is a free-atom SCF that failed.
+    if job.use_scf && !report.fallback_atoms.is_empty() {
+        crate::scf::emit_runtime_warning(
+            py,
+            format!(
+                "hirshfeld_charges: atoms {:?} had no free-atom SCF proatom and used a crude \
+                 single-Slater model; these charges mix two proatom sources. Use \
+                 proatom=\"slater\" for a uniform (qualitative) partition.",
+                report.fallback_atoms
+            ),
+        );
+    }
+    Ok(report.charges)
 }
 
 /// Owned inputs of one `hirshfeld_charges` call. The result's solve and
@@ -250,7 +264,7 @@ impl HirshfeldJob {
         })
     }
 
-    fn run(&self) -> Result<Vec<f64>, ferric_core::FerricError> {
+    fn run(&self) -> Result<ferric_rpa::properties::HirshfeldCharges, ferric_core::FerricError> {
         hirshfeld_with_proatoms(
             &self.mol,
             &self.bs,
@@ -278,15 +292,15 @@ pub(crate) fn hirshfeld_with_proatoms(
     density: &ndarray::Array2<f64>,
     config: &RhfConfig,
     use_scf: bool,
-) -> Result<Vec<f64>, ferric_core::FerricError> {
+) -> Result<ferric_rpa::properties::HirshfeldCharges, ferric_core::FerricError> {
     if !use_scf {
-        return ferric_rpa::properties::hirshfeld_charges(mol, bs, density, None);
+        return ferric_rpa::properties::hirshfeld_charges_report(mol, bs, density, None);
     }
     let ctx = ParallelContext::default();
     let provider =
         ferric_scf::properties::scf_proatom_provider(&ctx, bs, Operator::coulomb(), config);
     let provider: &ferric_rpa::properties::ProatomProvider = &provider;
-    ferric_rpa::properties::hirshfeld_charges(mol, bs, density, Some(provider))
+    ferric_rpa::properties::hirshfeld_charges_report(mol, bs, density, Some(provider))
 }
 
 /// Per-orbital centroids <p|r|p> (Bohr, list of [x,y,z]) and spatial spreads

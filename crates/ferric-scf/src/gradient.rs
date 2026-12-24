@@ -802,6 +802,7 @@ pub fn restricted_scf_gradient(
 ) -> Result<Array2<f64>, FerricError> {
     refuse_unsupported_gradient_config(config)?;
     refuse_final_pass_result(result)?;
+    refuse_fractional_gradient(mol, config, result)?;
     let ext = config.external_potential.as_ref();
     let cosx = crate::cosx_gradient::scf_exchange_is_cosx(config, false)?.then_some(&config.cosx);
     // The SCF's raw RI-JK tensor, when the driver kept one for this gradient.
@@ -967,6 +968,59 @@ fn refuse_unsupported_gradient_config(config: &crate::rhf::RhfConfig) -> Result<
     refuse_rsh_lr_gradient(config)?;
     refuse_cosmo_gradient(config)?;
     refuse_relativistic_gradient(config)
+}
+
+/// Refuse the closed-shell gradient of a smeared or maximum-overlap SCF whose
+/// density is not made of its first `nocc` orbitals, whole
+/// ([`crate::occupations::require_occupied_first`]). The energy-weighted
+/// density ([`build_energy_weighted_density`]) takes those orbitals, so with
+/// fractional occupations the result is the derivative neither of the energy
+/// nor of the free energy (stretched N2/STO-3G, LDA, sigma 0.02 Ha: off by
+/// 7.7e-2 and 1.1e-2 Ha/Bohr by finite differences). At the limit of the check
+/// (a density deviation of 1e-4) the error is 1e-3 Ha/Bohr or less.
+/// A state held by maximum overlap has its occupied orbitals first and passes,
+/// aufbau or not, and so does a smeared one whose gap keeps the occupations
+/// whole. Decided on the result, so an optimization checks every geometry.
+fn refuse_fractional_gradient(
+    mol: &Molecule,
+    config: &crate::rhf::RhfConfig,
+    result: &ScfResult,
+) -> Result<(), FerricError> {
+    if config.smearing_sigma.is_none() && !config.mom_enabled() {
+        return Ok(());
+    }
+    crate::occupations::require_occupied_first(mol, result, "closed-shell SCF gradient").map(|_| ())
+}
+
+/// The reference settings the correlated (RI-MP2-family and RI-dRPA)
+/// gradients do not differentiate, for either shell: those of the SCF
+/// gradients, smeared or maximum-overlap occupations (their Z-vectors take the
+/// lowest orbitals as occupied), a functional, a solvent or polarizable
+/// environment, constraints, fractional or symmetry-pinned occupations and
+/// COSX exchange.
+pub fn refuse_unsupported_correlated_reference(
+    config: &crate::rhf::RhfConfig,
+) -> Result<(), FerricError> {
+    refuse_unsupported_gradient_config(config)?;
+    let cosx = config.k_builder == Some(crate::options::KBuilderKind::Cosx);
+    let unsupported = [
+        (config.smearing_sigma.is_some(), "smearing_sigma"),
+        (config.mom_enabled(), "mom_after_iter / mom_reference"),
+        (config.xc.is_some(), "a functional (xc)"),
+        (config.pcm.is_some(), "a PCM solvent"),
+        (config.polarizable.is_some(), "a polarizable environment"),
+        (!config.constraints.is_empty(), "cDFT constraints"),
+        (config.fractional_occ, "fractional occupations"),
+        (config.symmetry, "symmetry-blocked orbitals"),
+        (cosx, "COSX exchange (it has no exchange response here)"),
+    ];
+    match unsupported.iter().find(|(set, _)| *set) {
+        Some((_, what)) => Err(FerricError::General(format!(
+            "the analytic gradient of a correlated energy is not implemented for a reference SCF \
+             with {what}"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Closed-shell RHF/RKS: refuse BEFORE the SCF a COSX setup whose gradient is
@@ -2306,6 +2360,12 @@ fn require_aufbau_uhf_occupation(
                 "{what}: not implemented for a fractional or non-aufbau occupation (the \
                  {spin} density is not its first nocc orbitals; the Z-vector assumes it is)"
             )));
+        }
+        // A held (MOM) state builds D from its first nocc orbitals but is not
+        // aufbau: some Z-vector denominators change sign.
+        let (occ, vir) = eps.split_at(nocc);
+        if !occ.is_empty() && !vir.is_empty() {
+            crate::occupations::refuse_ungapped(occ, vir, spin, what)?;
         }
     }
     Ok(())

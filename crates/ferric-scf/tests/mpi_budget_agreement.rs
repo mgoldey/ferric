@@ -13,8 +13,8 @@
 
 use ferric_core::basis;
 use ferric_core::memory::{
-    agree_unset_budget, node_sharers, override_available_ram_for_test, ENV_LEGACY_ERI3,
-    ENV_LEGACY_OOC, ENV_UNIFIED,
+    agree_unset_budget, node_sharers, override_available_ram_for_test, resolve_budget,
+    sys::total_ram_bytes, warned_over_node, ENV_LEGACY_ERI3, ENV_LEGACY_OOC, ENV_UNIFIED,
 };
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -114,6 +114,11 @@ fn mpi_budget_agreement_the_hessian_ri_j_precision_is_one_choice_on_every_rank()
             .precision();
     let h = ferric_scf::hessian::rhf_hessian(&world, &mol, &obs, op, &bounds, &res, &cfg).unwrap();
     override_available_ram_for_test(None);
+    // A set budget is per rank: the whole node's RAM on each of several ranks
+    // warns, after the agreement too.
+    assert!(!warned_over_node());
+    resolve_budget(total_ram_bytes());
+    let warned = warned_over_node();
 
     let (b_hi, b_lo) = world.all_reduce_extremes(route.budget_bytes as f64);
     let (s_hi, s_lo) = world.all_reduce_extremes(precision_code(scf));
@@ -132,6 +137,11 @@ fn mpi_budget_agreement_the_hessian_ri_j_precision_is_one_choice_on_every_rank()
         route.budget_bytes,
     );
     assert_eq!(b_hi, b_lo, "the ranks resolved different SCF budgets");
+    assert_eq!(
+        warned,
+        sharers > 1,
+        "a set budget over the node's RAM did not warn"
+    );
     assert_eq!(
         c_hi, c_lo,
         "the CPHF RI-J is f32 on some ranks and f64 on others"

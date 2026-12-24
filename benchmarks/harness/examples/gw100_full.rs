@@ -338,7 +338,6 @@ fn run_case(case: &Case, obs_name: &str, dfbs_name: &str) -> Option<(Ips, Cation
             u0: 0.5,
         },
         trunc_thresh: trunc_thresh(),
-        eigensolver_conv_thresh: 1e-9,
         ..Default::default()
     };
     // GW100_G0W0_ONLY=1 drops the ΔSCF/ΔRPA lane entirely — the cation UHF solve
@@ -493,14 +492,13 @@ fn run_case(case: &Case, obs_name: &str, dfbs_name: &str) -> Option<(Ips, Cation
             n_points: 16,
             u0: 0.5,
         },
-        eigensolver_conv_thresh: 1e-7,
         eigensolver_max_vecs: 0,
         trunc_thresh: trunc_thresh(),
         run_diagnostics: false,
         frozen_core: 0,
         chi0_backend: Chi0Backend::Dense,
         chi0_sparsity: Chi0Sparsity::Dense,
-        eigensolver: Eigensolver::Davidson,
+        eigensolver: Eigensolver::Projected,
         sternheimer: SternheimerConfig::default(),
         // M1 merge skew: field added to PdepRpaConfig after this example was
         // written; None = auto-resolve (env override > 0.8×RAM > 2 GiB).
@@ -509,7 +507,6 @@ fn run_case(case: &Case, obs_name: &str, dfbs_name: &str) -> Option<(Ips, Cation
         // RPA uses here are energy-only, so stay lean per M9.
         need_inv_dielectric_freq: false,
         need_eigenvalues_freq: true,
-        verbose: false,
     };
     // Method-depth by molecule size. The full @HF stack (G0W0+COHSEX+evGW0+
     // evGW×8) plus a second full @PBE GW is ~13 PDEP solves/molecule — on big

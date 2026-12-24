@@ -52,15 +52,18 @@
 //! The external contractions cost `O(n_v n^6)` (class r), `O(n_c n^6)`
 //! (class i), `O(n_v^2 n^4)` (rs), `O(n_c^2 n^4)` (ij), `O(n_c n_v n^4)`
 //! (ir) and `O(n_c^2 n_v^2)` (ijrs). Everything is reserved through one
-//! [`MemoryPlan`] before the AO block is built; a run past the budget is a
+//! [`MemoryPlan`] before the AO block is built. The AO block (or the RI
+//! tensor) leaves memory when the budget is tight or `[memory] storage` says
+//! so ([`AoEri`](ferric_mp2::ao_eri::AoEri), [`RiTensor`](crate::ri::RiTensor)); a run whose other arrays do not fit is a
 //! [`FerricError::MemoryExhausted`] before any large allocation.
 
 use crate::casscf::{dense_jk, CasScfConfig, CasScfResult};
 use crate::granularity::{self, Region};
 use crate::hamiltonian::DeterminantSpace;
-use crate::integrals::{dense_ao_eri, transform_eri_mixed, ActiveSpaceIntegrals};
-use crate::rdm3::{e_product_rdms, hole_rdms, nevpt_rdms};
-use crate::ri::RiTensor;
+use crate::integrals::{mu_grid, transform_eri_mixed, ActiveSpaceIntegrals};
+use crate::panel_rows::place;
+use crate::rdm3::{e_product_rdms, hole_rdms, nevpt_rdms, reserve_nevpt_rdms};
+use crate::ri::{RiTensor, RI_ROW_ALIGN};
 use crate::sigma::DirectSigma;
 use crate::{strings, CasCiConfig, CasCiResult};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
@@ -68,6 +71,9 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::hcore_ecp;
+use ferric_integrals::operator::Operator;
+use ferric_mp2::ao_eri::AoEri;
+use ferric_tensors::store::{Panels, Residency, Tier};
 use ndarray::{s, Array2, ArrayD, ArrayView2, IxDyn};
 use ndarray_linalg::{Eigh, UPLO};
 use rayon::prelude::*;
@@ -824,14 +830,14 @@ const ERI_ORDERINGS: [[usize; 4]; 8] = [
 
 /// The ordering that contracts the narrowest block first (it is passed
 /// last to [`transform_eri_mixed`]), and the transient elements of that
-/// transform's first two quarter outputs.
+/// transform's first two quarter outputs per row of the AO tensor.
 fn eri_ordering(widths: [usize; 4], nbas: usize) -> ([usize; 4], usize) {
     let mut best = (ERI_ORDERINGS[0], usize::MAX);
     for o in ERI_ORDERINGS {
         let (w4, w3) = (widths[o[3]], widths[o[2]]);
         let peak = w4
-            .saturating_mul(nbas.saturating_pow(3))
-            .saturating_add(w4.saturating_mul(w3).saturating_mul(nbas * nbas));
+            .saturating_mul(nbas * nbas)
+            .saturating_add(w4.saturating_mul(w3).saturating_mul(nbas));
         if peak < best.1 {
             best = (o, peak);
         }
@@ -840,21 +846,21 @@ fn eri_ordering(widths: [usize; 4], nbas: usize) -> ([usize; 4], usize) {
 }
 
 /// The two-electron integral source of one SC-NEVPT2 run.
-enum Source {
-    Dense { eri: Vec<f64>, nbas: usize },
+enum Source<'a> {
+    Dense { ao: AoEri, prep: &'a PreparedBasis },
     Ri(Box<RiTensor>),
 }
 
-impl Source {
+impl Source<'_> {
     /// `J[D]`, `K[D]` (AO) for `d = x m xᵀ`, `m` symmetric.
     fn jk(
         &self,
         d: &Array2<f64>,
         x: ArrayView2<'_, f64>,
         m: ArrayView2<'_, f64>,
-    ) -> (Array2<f64>, Array2<f64>) {
+    ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
         match self {
-            Source::Dense { eri, nbas } => dense_jk(eri, *nbas, d),
+            Source::Dense { ao, prep } => dense_jk(&mut ao.panels(prep)?, d),
             Source::Ri(ri) => ri.jk_factored(x, m),
         }
     }
@@ -862,14 +868,14 @@ impl Source {
     /// `(C1 C2|C3 C4)` as an `[n1, n2, n3, n4]` array.
     fn block(&self, c: [ArrayView2<'_, f64>; 4]) -> Result<T, FerricError> {
         match self {
-            Source::Dense { eri, nbas } => mo_block(eri, *nbas, c),
+            Source::Dense { ao, prep } => mo_block(&mut ao.panels(prep)?, c),
             Source::Ri(ri) => {
                 let widths = [c[0].ncols(), c[1].ncols(), c[2].ncols(), c[3].ncols()];
                 if widths.contains(&0) {
                     return Ok(ArrayD::zeros(IxDyn(&widths)));
                 }
-                let x = ri.half(c[0], c[1]);
-                let y = ri.half(c[2], c[3]);
+                let x = ri.half(c[0], c[1])?;
+                let y = ri.half(c[2], c[3])?;
                 ArrayD::from_shape_vec(IxDyn(&widths), RiTensor::contract(&x, &y))
                     .map_err(|e| FerricError::General(format!("NEVPT2 RI block shape: {e}")))
             }
@@ -879,10 +885,10 @@ impl Source {
     /// `(C1 C2|C3 C4)` flat, `[((a n2 + b) n3 + c) n4 + d]`.
     fn block_flat(&self, c: [ArrayView2<'_, f64>; 4]) -> Result<Vec<f64>, FerricError> {
         match self {
-            Source::Dense { eri, nbas } => transform_eri_mixed(eri, *nbas, c),
+            Source::Dense { ao, prep } => transform_eri_mixed(&mut ao.panels(prep)?, c),
             Source::Ri(ri) => {
-                let x = ri.half(c[0], c[1]);
-                let y = ri.half(c[2], c[3]);
+                let x = ri.half(c[0], c[1])?;
+                let y = ri.half(c[2], c[3])?;
                 Ok(RiTensor::contract(&x, &y))
             }
         }
@@ -890,13 +896,13 @@ impl Source {
 }
 
 /// `(C1 C2|C3 C4)` as an `[n1, n2, n3, n4]` array.
-fn mo_block(eri_ao: &[f64], nbas: usize, c: [ArrayView2<'_, f64>; 4]) -> Result<T, FerricError> {
+fn mo_block(ao: &mut Panels<'_>, c: [ArrayView2<'_, f64>; 4]) -> Result<T, FerricError> {
     let widths = [c[0].ncols(), c[1].ncols(), c[2].ncols(), c[3].ncols()];
     if widths.contains(&0) {
         return Ok(ArrayD::zeros(IxDyn(&widths)));
     }
-    let (o, _) = eri_ordering(widths, nbas);
-    let flat = transform_eri_mixed(eri_ao, nbas, [c[o[0]], c[o[1]], c[o[2]], c[o[3]]])?;
+    let (o, _) = eri_ordering(widths, ao.rows());
+    let flat = transform_eri_mixed(ao, [c[o[0]], c[o[1]], c[o[2]], c[o[3]]])?;
     let shape: Vec<usize> = o.iter().map(|&k| widths[k]).collect();
     let t = ArrayD::from_shape_vec(IxDyn(&shape), flat)
         .map_err(|e| FerricError::General(format!("NEVPT2 MO block shape: {e}")))?;
@@ -969,20 +975,18 @@ fn validate(
 }
 
 /// Elements of the resident and transient stages of [`sc_nevpt2`], charged
-/// to `plan`; `naux` is `Some` on the RI route.
-fn reserve(plan: &mut MemoryPlan, nbas: usize, naux: Option<usize>, widths: [usize; 4]) {
+/// to `plan`, beside the integral tensor (`want`), of which `w` rows are read
+/// at a time; `naux` is `Some` on the RI route.
+fn reserve(
+    plan: &mut MemoryPlan,
+    (nbas, naux): (usize, Option<usize>),
+    widths: [usize; 4],
+    w: usize,
+) {
     let [nc, na, nv, ndet] = widths;
     let n2 = na * na;
     let n4 = n2 * n2;
     let n6 = n4 * n2;
-    match naux {
-        None => plan.reserve("dense AO ERIs", nbas.saturating_pow(4), Lifetime::Resident),
-        Some(naux) => plan.reserve(
-            "RI tensor B(P|mn)",
-            naux.saturating_mul(nbas * nbas),
-            Lifetime::Resident,
-        ),
-    };
     plan.reserve(
         "hcore, J, K, F^I, F^A, F (AO and MO), orbitals",
         nbas.saturating_mul(nbas).saturating_mul(12),
@@ -1000,23 +1004,23 @@ fn reserve(plan: &mut MemoryPlan, nbas: usize, naux: Option<usize>, widths: [usi
         [nv, nc, na, na],
         [nv, na, nc, na],
     ];
-    let mut peak = 0usize;
+    let mut peak = naux.map_or(0, |naux| RiTensor::build_elems(naux, nbas));
     let mut resident = 0usize;
-    for w in blocks {
+    for b in blocks {
         let p = match naux {
-            None => eri_ordering(w, nbas).1,
+            None => w.saturating_mul(eri_ordering(b, nbas).1),
             // B C_2 (or B C_4) beside the two half transforms.
             Some(naux) => naux.saturating_mul(
-                nbas.saturating_mul(w[1].max(w[3]))
-                    .saturating_add(w[0] * w[1])
-                    .saturating_add(w[2] * w[3]),
+                nbas.saturating_mul(b[1].max(b[3]))
+                    .saturating_add(b[0] * b[1])
+                    .saturating_add(b[2] * b[3]),
             ),
         };
         peak = peak.max(p);
-        resident = resident.saturating_add(w.iter().product::<usize>());
+        resident = resident.saturating_add(b.iter().product::<usize>());
     }
     plan.reserve(
-        "MO transform chain (quarter outputs or RI half transforms)",
+        "MO transform chain (quarter outputs or RI half transforms), RI build",
         peak,
         Lifetime::Transient,
     );
@@ -1093,6 +1097,95 @@ pub fn sc_nevpt2_with_ao_eri(
     sc_nevpt2_on(mol, prep, reference, config, Some(eri))
 }
 
+/// The memory plan of SC-NEVPT2 with its integral tensor placed, and where that
+/// is. `held_by_caller`: the dense block is in memory already.
+fn place_integrals(
+    config: &Nevpt2Config,
+    (nbas, naux): (usize, Option<usize>),
+    [nc, na, nv, ndet]: [usize; 4],
+    n_elec: (usize, usize),
+    held_by_caller: bool,
+) -> Result<(MemoryPlan, Residency), FerricError> {
+    // Everything beside the integral tensor, `w` rows of it read at once.
+    let plan_for = |w: usize| {
+        let mut plan = MemoryPlan::from_global_pool(
+            config.memory_budget_bytes,
+            format!("SC-NEVPT2 (nbas={nbas}, n_core={nc}, n_active={na}, n_virtual={nv})"),
+        );
+        reserve(&mut plan, (nbas, naux), [nc, na, nv, ndet], w);
+        plan
+    };
+    let want = |w: usize| match naux {
+        Some(naux) => RiTensor::want(naux, nbas, w),
+        None => AoEri::want(nbas, w),
+    };
+    if held_by_caller {
+        // A caller's block is in memory already.
+        let (mut plan, held) = (plan_for(nbas), want(nbas));
+        plan.reserve(
+            &held.label,
+            held.charged_elems(Tier::Memory),
+            Lifetime::Resident,
+        );
+        Ok((plan, Residency::memory(nbas)))
+    } else {
+        // The RDM builders run under their own plan while the tensor is held.
+        let mut rdms = MemoryPlan::with_budget_bytes(usize::MAX, "NEVPT RDMs");
+        let count = |k: usize| strings::count_strings(na, k).unwrap_or(usize::MAX);
+        reserve_nevpt_rdms(&mut rdms, na, n_elec, (count(n_elec.0), count(n_elec.1)));
+        place(
+            "nevpt2-integral-panels",
+            match naux {
+                Some(naux) => (naux, RI_ROW_ALIGN, RI_ROW_ALIGN),
+                None => (nbas, mu_grid(nbas).block(), 1),
+            },
+            config.memory_budget_bytes,
+            (plan_for, rdms.peak_bytes()),
+            want,
+        )
+    }
+}
+
+/// The rotation that makes the core (`..nc`) and virtual (`nocc..`) blocks of
+/// `F` diagonal, or 1 after checking that they are, if `canonicalize` is off.
+fn canonical_rotation(
+    f_mo: &Array2<f64>,
+    nc: usize,
+    nocc: usize,
+    canonicalize: bool,
+) -> Result<Array2<f64>, FerricError> {
+    let nmo = f_mo.nrows();
+    let mut u = Array2::<f64>::eye(nmo);
+    for (lo, hi) in [(0, nc), (nocc, nmo)] {
+        if hi <= lo {
+            continue;
+        }
+        let blk = f_mo.slice(s![lo..hi, lo..hi]);
+        if canonicalize {
+            let sym = 0.5 * (&blk + &blk.t());
+            let (_, v) = sym
+                .eigh(UPLO::Lower)
+                .map_err(|e| FerricError::Lapack(format!("NEVPT2 canonicalize: {e}")))?;
+            u.slice_mut(s![lo..hi, lo..hi]).assign(&v);
+        } else {
+            let mut off = 0.0f64;
+            for ((p, q), &x) in blk.indexed_iter() {
+                if p != q {
+                    off = off.max(x.abs());
+                }
+            }
+            if off > CANONICAL_TOL {
+                return Err(FerricError::General(format!(
+                    "NEVPT2: canonicalize is off but the {} block of F has an off-diagonal \
+                     element {off:.2e} above {CANONICAL_TOL:e}",
+                    if lo == 0 { "core" } else { "virtual" }
+                )));
+            }
+        }
+    }
+    Ok(u)
+}
+
 fn sc_nevpt2_on(
     mol: &Molecule,
     prep: &PreparedBasis,
@@ -1102,36 +1195,41 @@ fn sc_nevpt2_on(
 ) -> Result<Nevpt2Result, FerricError> {
     let nbas = prep.nbasis();
     validate(mol, nbas, reference, config)?;
-    let c = reference.mo_coeff;
+    // A lindep-padded zero column is not a virtual orbital.
+    let c = &*ferric_core::orbitals::retained_mos(reference.mo_coeff)?;
     let (nc, na) = (reference.n_core, reference.n_active);
     let nmo = c.ncols();
     let nv = nmo - nc - na;
     let n_elec = reference.n_elec_active;
     let ci = reference.ci_vector;
 
-    let mut plan = MemoryPlan::from_global_pool(
-        config.memory_budget_bytes,
-        format!("SC-NEVPT2 (nbas={nbas}, n_core={nc}, n_active={na}, n_virtual={nv})"),
-    );
     let naux = match (config.integrals, &eri) {
         (Nevpt2Integrals::Ri { aux }, None) => Some(crate::ri::aux_prepared(mol, aux)?.nbasis()),
         _ => None,
     };
-    reserve(&mut plan, nbas, naux, [nc, na, nv, ci.len()]);
+    let (plan, residency) = place_integrals(
+        config,
+        (nbas, naux),
+        [nc, na, nv, ci.len()],
+        n_elec,
+        eri.is_some(),
+    )?;
     let _mem = plan.commit()?;
     // The RDM builders get what this plan leaves of the same ceiling.
-    let rest_bytes = plan.budget_bytes().saturating_sub(plan.peak_bytes());
-    let rest = Some(rest_bytes);
+    let rest = Some(plan.budget_bytes().saturating_sub(plan.peak_bytes()));
 
     let h_ao = hcore_ecp(prep, mol, prep.basis_set());
     let src = match (config.integrals, eri) {
-        (_, Some(eri)) => Source::Dense { eri, nbas },
+        (_, Some(eri)) => Source::Dense {
+            ao: AoEri::from_vec(nbas, nbas, eri)?,
+            prep,
+        },
         (Nevpt2Integrals::Dense, None) => Source::Dense {
-            eri: dense_ao_eri(prep)?,
-            nbas,
+            ao: AoEri::build(prep, Operator::coulomb(), &residency)?,
+            prep,
         },
         (Nevpt2Integrals::Ri { aux }, None) => {
-            Source::Ri(Box::new(RiTensor::build(mol, prep, aux, rest_bytes)?))
+            Source::Ri(Box::new(RiTensor::build_at(mol, prep, aux, &residency)?))
         }
     };
 
@@ -1142,7 +1240,7 @@ fn sc_nevpt2_on(
         let cc = c.slice(s![.., 0..nc]);
         let dc = 2.0 * cc.dot(&cc.t());
         let two = 2.0 * Array2::<f64>::eye(nc);
-        let (j, k) = src.jk(&dc, cc, two.view());
+        let (j, k) = src.jk(&dc, cc, two.view())?;
         let fi = &h_ao + &j - &(0.5 * &k);
         let e = mol.nuclear_repulsion() + 0.5 * (&dc * &(&h_ao + &fi)).sum();
         (fi, e)
@@ -1183,37 +1281,10 @@ fn sc_nevpt2_on(
 
     // Generalized Fock and the canonical core and virtual orbitals.
     let da = ca.dot(&rd.dm1).dot(&ca.t());
-    let (j, k) = src.jk(&da, ca, rd.dm1.view());
+    let (j, k) = src.jk(&da, ca, rd.dm1.view())?;
     let f_ao = &fi_ao + &j - &(0.5 * &k);
     let f_mo = c.t().dot(&f_ao).dot(c);
-    let mut u = Array2::<f64>::eye(nmo);
-    for (lo, hi) in [(0, nc), (nc + na, nmo)] {
-        if hi <= lo {
-            continue;
-        }
-        let blk = f_mo.slice(s![lo..hi, lo..hi]);
-        if config.canonicalize {
-            let sym = 0.5 * (&blk + &blk.t());
-            let (_, v) = sym
-                .eigh(UPLO::Lower)
-                .map_err(|e| FerricError::Lapack(format!("NEVPT2 canonicalize: {e}")))?;
-            u.slice_mut(s![lo..hi, lo..hi]).assign(&v);
-        } else {
-            let mut off = 0.0f64;
-            for ((p, q), &x) in blk.indexed_iter() {
-                if p != q {
-                    off = off.max(x.abs());
-                }
-            }
-            if off > CANONICAL_TOL {
-                return Err(FerricError::General(format!(
-                    "NEVPT2: canonicalize is off but the {} block of F has an off-diagonal \
-                     element {off:.2e} above {CANONICAL_TOL:e}",
-                    if lo == 0 { "core" } else { "virtual" }
-                )));
-            }
-        }
-    }
+    let u = canonical_rotation(&f_mo, nc, nc + na, config.canonicalize)?;
     let cn = c.dot(&u);
     let fock = cn.t().dot(&f_ao).dot(&cn);
     let mo_energy: Vec<f64> = fock.diag().to_vec();

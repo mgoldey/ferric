@@ -647,6 +647,34 @@ fn variational_space_grows_and_stops() {
     assert!(r.e_pt2.unwrap() < 0.0);
 }
 
+/// `HciResult::converged` is whether a pass selected nothing. The base had no
+/// such field: a run that spent its `max_macro_iter` passes still growing
+/// returned its last space like a converged one.
+#[test]
+fn the_result_says_whether_the_selection_ran_dry() {
+    let ints = h2o_ints();
+    let mut cfg = HciConfig::new(4, 4, 3e-3);
+    cfg.conv_thresh = 1e-10;
+    cfg.max_subspace = 60;
+    let done = run_hci(&ints, &cfg).unwrap();
+    assert!(
+        done.converged,
+        "the selection must run dry within the default cap"
+    );
+    assert!(done.n_det > 1);
+
+    cfg.max_macro_iter = 1;
+    let cut = run_hci(&ints, &cfg).unwrap();
+    assert!(!cut.converged, "one pass cannot exhaust a growing space");
+    assert_eq!(cut.iterations.len(), 1);
+    assert!(cut.n_det < done.n_det);
+
+    // The reference alone selects nothing: converged without a single pass.
+    let mut huge = HciConfig::new(4, 4, 1e9);
+    huge.eps2 = 0.0;
+    assert!(run_hci(&ints, &huge).unwrap().converged);
+}
+
 // ---------------------------------------------------------------------------
 // Anchor 5: spin
 // ---------------------------------------------------------------------------

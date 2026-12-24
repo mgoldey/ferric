@@ -38,7 +38,7 @@ fn davidson_returns_its_pool_charge() {
     let cfg = PdepRpaConfig {
         frozen_core: 0,
         trunc_thresh: 0.0,
-        eigensolver: Eigensolver::Lanczos,
+        eigensolver: Eigensolver::Dense,
         quadrature: QuadratureConfig {
             scheme: QuadratureScheme::GaussLegendre,
             n_points: 24,

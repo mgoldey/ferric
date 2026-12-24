@@ -62,7 +62,7 @@ that runs after convergence.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-ci/src/casscf.rs::{run_casscf,optimize,CasScfProblem}`, `ferric-ci/src/casscf_newton.rs::{orbital_hessian,ah_davidson}`, `ferric-ci/src/casscf_stability.rs::stability` |
+| Rust | `ferric-ci/src/casscf.rs::{run_casscf,optimize,CasScfProblem}`, `ferric-ci/src/casscf_newton.rs::orbital_hessian`, `ferric-solve/src/augmented.rs::augmented_hessian_step`, `ferric-ci/src/casscf_stability.rs::stability` |
 | CLI | `method.kind = "casscf"` with `[cas]`, `[cas.ci]` (`examples/water-casscf.toml`, `examples/o2-casscf-triplet.toml`) |
 | Python | `run_casscf` |
 
@@ -423,7 +423,7 @@ Hessian at fixed RDMs.
 | 2 | CAS-CI with RDMs; a root that misses the CI threshold is an error | `run_cas_ci_on_integrals` |
 | 3 | $F^A$, the generalized Fock matrix, $g$ | `generalized_fock` |
 | 4 | converged if $\lVert g\rVert_2 <$ `grad_tol` and $|\Delta E| <$ `energy_tol` at the same iteration | `optimize` |
-| 5 | step $s$: AH Davidson on the fixed-RDM Hessian with trust radius and curvature stretch, or inverse BFGS | `ah_davidson`, `optimize` |
+| 5 | step $s$: AH Davidson on the fixed-RDM Hessian with trust radius and curvature stretch, or inverse BFGS | `augmented_hessian_step`, `optimize` |
 | 6 | $C \leftarrow C\exp(K(s))$ | `rotate`, `expm_antisymmetric` |
 | 7 | after convergence, optional canonicalization and second-order check | `canonicalize`, `stability` |
 
@@ -442,7 +442,8 @@ Hessian at fixed RDMs.
   $X_{\mu\nu,vw} = \sum_{\lambda\sigma}(\mu\nu|\lambda\sigma)C_{\lambda v}C_{\sigma w}$,
   and then $(pu|vw) = \sum_{\mu\nu}C_{\mu p}C_{\nu u}X_{\mu\nu,vw}$ by
   GEMMs. Peak memory is $X$, $n_\text{bas}^2n_a^2$ doubles.
-- **Dense** holds the $n_\text{bas}^4$ AO block, contracts $J$ and $K$
+- **Dense** holds the $n_\text{bas}^4$ AO block (in memory, on scratch disk
+  or recomputed in panels, `[memory] storage`), contracts $J$ and $K$
   from it and transforms it by four quarter transforms
   (`integrals::transform_eri_mixed`). It is the test oracle:
   in `tests/casscf_direct.rs`, at `thresh = 0` the routes agree to
@@ -453,7 +454,7 @@ Hessian at fixed RDMs.
   with $B^P_{\mu\nu} = \sum_Q M_{PQ}(Q|\mu\nu)$, $M = L^{-1}$ and $L$ the
   Cholesky factor of the Coulomb metric $V_{PQ} = (P|Q)$, so
   $M^\mathsf{T}M = V^{-1}$ (the construction of section @sec:closed-shell-ri-mp2-density-fitting-making-affordable). It holds
-  $B$, $N_\text{aux}n_\text{bas}^2$ doubles, and nothing of size
+  $B$, $N_\text{aux}n_\text{bas}^2$ doubles in memory or on scratch disk, and nothing of size
   $n_\text{bas}^4$.
 
 On the RI route a density given in factored form $D = XWX^\mathsf{T}$ (the
@@ -561,12 +562,12 @@ $\theta$ is the lowest root, and a non-positive curvature is an error. This
 is the Hessian that the finite difference of the analytic CASSCF gradient
 measures (the CI re-solved at each displaced orbital set). The lowest
 eigenpair comes from the block Davidson of
-`ferric_scf::stability::davidson_lowest` (residual $10^{-5}$, noise floor
+`ferric_scf::stability::davidson_lowest_confirmed` (residual $10^{-5}$, noise floor
 $10^{-6}$ Ha), preconditioned by `approx_hessian_diag`.
 
 **Verdicts.** `UNSTABLE` if $\lambda < -10^{-6}$, `MARGINAL` if
 $|\lambda| \le 10^{-6}$, `INDETERMINATE` if Davidson or a CI solve missed
-its threshold, else `STABLE`. `follow` rotates the orbitals by $0.3$ along
+its threshold or the tracked roots did not confirm $\lambda$ as the lowest, else `STABLE`. `follow` rotates the orbitals by $0.3$ along
 the eigenvector (the sign with the lower energy, halving up to 3 times when
 neither lowers it), re-optimizes and checks again, at most 5 times; the
 energy before the first step is kept on the result.
@@ -595,6 +596,7 @@ default.
 | `integrals`; `casscf_integrals` | `auto`, `direct`, `dense`, `ri` | `auto` | integral route; `ri` needs `auxbasis` and is a different Hamiltonian |
 | `integral_thresh`; `casscf_integral_thresh` | | $10^{-12}$ | Schwarz threshold of `direct` |
 | `stability`; `casscf_stability` | `follow`, `check`, `off` | `follow` | second-order check; `off` may return a saddle |
+| `stability_max_iter`, `stability_max_subspace`; `casscf_stability_max_iter`, `casscf_stability_max_subspace` | integer | 100, 40 | limits of the check's Davidson, extended once before `INDETERMINATE` |
 | `canonicalize` | bool | false | canonical core and virtual, natural active orbitals |
 | `auxbasis`; `casscf_auxbasis` | bundled auxiliary basis | none | required by `integrals = "ri"` |
 | `[memory] budget_gb`; `memory_budget_gb` | GB | auto | memory plan of the integrals and the CI |

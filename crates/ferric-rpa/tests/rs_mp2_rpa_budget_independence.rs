@@ -14,9 +14,8 @@
 //! reported budget-dependent run moved by.
 //!
 //! That report was not a correlation-side effect: the CLI's reference SCF
-//! stores its RI-J tensor in f32 by default and keeps f64 when the f32 tensor
-//! does not fit the budget (announced on stderr and in the certificate), so
-//! the reference energy, and everything correlated on it, follows the budget.
+//! then stored its RI-J tensor in f32 by default and took f64 when the f32
+//! tensor did not fit the budget. The precision no longer follows the budget.
 //! With the reference fixed, as here, nothing does.
 
 use ferric_core::basis;
@@ -30,7 +29,7 @@ use ferric_rpa::rs_mp2_rpa::{
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 
-const ANG_INV: f64 = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+const ANG_INV: f64 = ferric_core::units::BOHR_INV_PER_ANG_INV;
 const AMPLE: usize = 1 << 40;
 const BAR: f64 = 1e-10;
 

@@ -13,22 +13,26 @@
 //! a direct half transform (`direct_paaa`); no `nbas^4` array exists. The
 //! peak is the half-transformed block `(mn|vw)`, `nbas^2 n_act^2` doubles.
 //!
-//! [`CasScfIntegrals::Dense`] holds the full `nbas^4` AO block and contracts
-//! it by parallel GEMVs (`dense_jk`) and quarter-transform GEMMs. It is the test oracle for the direct route. The default,
+//! [`CasScfIntegrals::Dense`] keeps the full `nbas^4` AO block
+//! ([`ferric_mp2::ao_eri::AoEri`]: in memory, on scratch disk, or recomputed
+//! on every read, as `[memory] storage` and the budget decide) and contracts
+//! it by parallel GEMVs (`dense_jk`) and quarter-transform GEMMs, one panel of
+//! its first index at a time. It is the test oracle for the direct route. The
+//! default,
 //! [`CasScfIntegrals::Auto`], takes the dense route when its block fits in
 //! half of the numeric budget
 //! ([`ferric_core::memory::numeric_budget`]) and the direct route otherwise.
 //!
 //! [`CasScfIntegrals::Ri`] replaces the integrals by their density fit in an
 //! auxiliary basis ([`crate::ri`]): the fitted AO tensor `B[P, mn]`
-//! (`naux nbas^2` doubles) is built once, and every class above is a GEMM on
-//! it. It is an approximation of the Hamiltonian, not of its evaluation: the
+//! (`naux nbas^2` doubles) is built once, in memory or on scratch disk, and
+//! every class above is a GEMM on it. It is an approximation of the Hamiltonian, not of its evaluation: the
 //! RI route equals the dense route fed the reconstructed block `BᵀB` to
 //! rounding, and its energies differ from the exact ones by the fitting error.
 
 use crate::casscf::{dense_jk, dense_jk_multi};
-use crate::integrals::{dense_ao_eri, transform_eri_mixed, transform_ppaa_papa};
-use crate::ri::RiTensor;
+use crate::integrals::{mu_grid, transform_eri_mixed, transform_ppaa_papa};
+use crate::ri::{RiTensor, RI_ROW_ALIGN};
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
@@ -36,7 +40,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::engine_pool::EnginePool;
 use ferric_integrals::operator::Operator;
+use ferric_mp2::ao_eri::AoEri;
 use ferric_scf::screening::SchwarzBounds;
+use ferric_tensors::store::{Residency, StoreWant};
 use ndarray::{Array2, ArrayView2};
 use rayon::prelude::*;
 
@@ -86,14 +92,14 @@ impl CasScfIntegrals {
     /// Elements resident for the life of the problem, and the transient peak
     /// of one `(pu|vw)` build with `nmo` output rows (and, on the RI route,
     /// of one core or active J/K build, `nocc` the larger of the two widths),
-    /// for the memory plan. `naux` is read by the RI route only.
+    /// for the memory plan. The resident part of the dense and RI routes is
+    /// the tensor of [`Self::want`]; `w` rows of it are read at a time.
+    /// `naux` is read by the RI route only.
     pub(crate) fn plan_elems(
         &self,
-        nbas: usize,
-        nmo: usize,
-        nact: usize,
-        nocc: usize,
+        (nbas, nmo, nact, nocc): (usize, usize, usize, usize),
         naux: usize,
+        w: usize,
     ) -> (usize, usize) {
         let n2 = nbas.saturating_mul(nbas);
         let a2 = nact.saturating_mul(nact);
@@ -111,13 +117,15 @@ impl CasScfIntegrals {
                     .saturating_mul(nocc)
                     .saturating_mul(3)
                     .saturating_add(n2.saturating_mul(3));
-                (naux.saturating_mul(n2), paaa.max(jk))
+                let build = RiTensor::build_elems(naux, nbas);
+                (naux.saturating_mul(n2), paaa.max(jk).max(build))
             }
             CasScfIntegrals::Dense | CasScfIntegrals::Auto => (
                 n2.saturating_mul(n2),
-                // First two quarter outputs of `transform_eri_mixed`.
-                nact.saturating_mul(n2.saturating_mul(nbas))
-                    .saturating_add(a2.saturating_mul(n2)),
+                // First two quarter outputs of `transform_eri_mixed` for one
+                // panel.
+                nact.saturating_mul(w.saturating_mul(n2))
+                    .saturating_add(a2.saturating_mul(w.saturating_mul(nbas))),
             ),
             CasScfIntegrals::Direct { .. } => (
                 // Schwarz table (nshells^2 <= nbas^2).
@@ -131,13 +139,13 @@ impl CasScfIntegrals {
 
     /// Transient peak of one `(pq|vw)`, `(pu|qv)` build
     /// ([`IntegralBackend::ppaa_papa`]) with `ncol` columns in `v, w` (the
-    /// occupied orbitals for the AH step) beside its two outputs.
+    /// occupied orbitals for the AH step) beside its two outputs, `w` rows of
+    /// the integral tensor at a time.
     pub(crate) fn hessian_transient_elems(
         &self,
-        nbas: usize,
-        nmo: usize,
-        ncol: usize,
+        (nbas, nmo, ncol): (usize, usize, usize),
         naux: usize,
+        w: usize,
     ) -> usize {
         let out = nmo.saturating_mul(nmo).saturating_mul(ncol * ncol);
         match self {
@@ -152,15 +160,34 @@ impl CasScfIntegrals {
                 )
                 .saturating_add(out.saturating_mul(2)),
             CasScfIntegrals::Dense | CasScfIntegrals::Auto => {
-                let n2 = nbas.saturating_mul(nbas);
-                // The shared first quarter and its copy (or its swapped
-                // copy), beside the second quarter output of a chain.
-                ncol.saturating_mul(n2.saturating_mul(nbas))
+                let wn = w.saturating_mul(nbas);
+                // The shared first quarter of one panel and the copy (or swapped
+                // copy) of its rows, beside the second quarter output of a chain.
+                ncol.saturating_mul(wn.saturating_mul(nbas))
                     .saturating_mul(2)
-                    .saturating_add(ncol.saturating_mul(nmo).saturating_mul(n2))
+                    .saturating_add(ncol.saturating_mul(nmo).saturating_mul(wn))
                     .saturating_add(out.saturating_mul(2))
             }
             CasScfIntegrals::Direct { .. } => direct_ppaa_papa_peak_elems(nbas, nmo, ncol),
+        }
+    }
+
+    /// The tensor the route keeps for the whole run, read `w` rows at a time:
+    /// the AO block or `B`. `None` on the direct route, which keeps none.
+    pub(crate) fn want(&self, nbas: usize, naux: usize, w: usize) -> Option<StoreWant> {
+        match self {
+            CasScfIntegrals::Ri { .. } => Some(RiTensor::want(naux, nbas, w)),
+            CasScfIntegrals::Dense | CasScfIntegrals::Auto => Some(AoEri::want(nbas, w)),
+            CasScfIntegrals::Direct { .. } => None,
+        }
+    }
+
+    /// Rows of that tensor, the multiple its panels are cut at and the narrowest
+    /// panel.
+    pub(crate) fn row_shape(&self, nbas: usize, naux: usize) -> (usize, usize, usize) {
+        match self {
+            CasScfIntegrals::Ri { .. } => (naux, RI_ROW_ALIGN, RI_ROW_ALIGN),
+            _ => (nbas, mu_grid(nbas).block(), 1),
         }
     }
 
@@ -247,7 +274,7 @@ impl CasScfIntegrals {
         const SITE: &str = "casscf-integrals";
         match self {
             CasScfIntegrals::Auto => {
-                let (r, t) = CasScfIntegrals::Dense.plan_elems(nbas, nmo, nact, 0, 0);
+                let (r, t) = CasScfIntegrals::Dense.plan_elems((nbas, nmo, nact, 0), 0, nbas);
                 let bytes = r
                     .saturating_add(t)
                     .saturating_mul(std::mem::size_of::<f64>());
@@ -258,12 +285,11 @@ impl CasScfIntegrals {
                     return direct;
                 }
                 if bytes > live_bytes / 2 {
-                    let why = format!(
-                        "the dense integrals need {:.3} GB, more than half of the {:.3} GB free",
-                        bytes as f64 / 1e9,
-                        live_bytes as f64 / 1e9
+                    let what = format!(
+                        "{:.3} GB of dense integrals and as much again for the CI solve",
+                        bytes as f64 / 1e9
                     );
-                    choices::record_changed(SITE, direct.as_str(), budget, why);
+                    choices::record_short(SITE, direct.as_str(), budget, &what);
                     return direct;
                 }
                 choices::record(SITE, CasScfIntegrals::Dense.as_str(), budget);
@@ -294,10 +320,7 @@ impl CasScfIntegrals {
 
 /// The integral source of one problem.
 pub(crate) enum IntegralBackend {
-    Dense {
-        eri: Vec<f64>,
-        nbas: usize,
-    },
+    Dense(AoEri),
     // Boxed so the enum is the size of the dense variant.
     Direct {
         bounds: Box<SchwarzBounds>,
@@ -312,23 +335,19 @@ impl IntegralBackend {
         mol: &Molecule,
         prep: &PreparedBasis,
         route: CasScfIntegrals,
-        budget_bytes: usize,
+        residency: Residency,
         gc_rotation: Option<ferric_scf::direct_jk::GcRotate>,
         jk_digest: Option<ferric_scf::quartet_scatter::JkDigest>,
         gc_kernel: Option<ferric_scf::direct_jk::GcKernel>,
     ) -> Result<Self, FerricError> {
         route.validate()?;
         match route {
-            CasScfIntegrals::Ri { aux } => Ok(IntegralBackend::Ri(Box::new(RiTensor::build(
-                mol,
-                prep,
-                aux,
-                budget_bytes,
+            CasScfIntegrals::Ri { aux } => Ok(IntegralBackend::Ri(Box::new(RiTensor::build_at(
+                mol, prep, aux, &residency,
             )?))),
-            CasScfIntegrals::Dense | CasScfIntegrals::Auto => Ok(IntegralBackend::Dense {
-                eri: dense_ao_eri(prep)?,
-                nbas: prep.nbasis(),
-            }),
+            CasScfIntegrals::Dense | CasScfIntegrals::Auto => Ok(IntegralBackend::Dense(
+                AoEri::build(prep, Operator::coulomb(), &residency)?,
+            )),
             CasScfIntegrals::Direct { thresh } => {
                 let op = Operator::coulomb();
                 // The J/K builds follow the config's contraction rotation
@@ -358,8 +377,8 @@ impl IntegralBackend {
         d: &Array2<f64>,
     ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
         match self {
-            IntegralBackend::Dense { eri, nbas } => Ok(dense_jk(eri, *nbas, d)),
-            IntegralBackend::Ri(ri) => Ok(ri.jk(d)),
+            IntegralBackend::Dense(ao) => dense_jk(&mut ao.panels(prep)?, d),
+            IntegralBackend::Ri(ri) => ri.jk(d),
             IntegralBackend::Direct {
                 bounds,
                 pool,
@@ -394,7 +413,7 @@ impl IntegralBackend {
         m: ArrayView2<'_, f64>,
     ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
         match self {
-            IntegralBackend::Ri(ri) => Ok(ri.jk_factored(x, m)),
+            IntegralBackend::Ri(ri) => ri.jk_factored(x, m),
             _ => self.jk(prep, d),
         }
     }
@@ -410,9 +429,10 @@ impl IntegralBackend {
         match self {
             // The quarter transforms are four GEMMs outside any parallel
             // region, so they run at the serial-section BLAS thread count.
-            IntegralBackend::Dense { eri, nbas } => {
+            IntegralBackend::Dense(ao) => {
+                let mut ao = ao.panels(prep)?;
                 with_blas_threads(opt_in_blas_threads(), || {
-                    transform_eri_mixed(eri, *nbas, [c1, ca, ca, ca])
+                    transform_eri_mixed(&mut ao, [c1, ca, ca, ca])
                 })
             }
             IntegralBackend::Direct {
@@ -420,7 +440,7 @@ impl IntegralBackend {
                 pool,
                 thresh,
             } => direct_paaa(prep, pool, &bounds.q, *thresh, c1, ca),
-            IntegralBackend::Ri(ri) => Ok(ri.paaa(c1, ca)),
+            IntegralBackend::Ri(ri) => ri.paaa(c1, ca),
         }
     }
 
@@ -433,7 +453,7 @@ impl IntegralBackend {
         ds: &[Array2<f64>],
     ) -> Result<Vec<(Array2<f64>, Array2<f64>)>, FerricError> {
         match self {
-            IntegralBackend::Dense { eri, nbas } => Ok(dense_jk_multi(eri, *nbas, ds)),
+            IntegralBackend::Dense(ao) => dense_jk_multi(&mut ao.panels(prep)?, ds),
             IntegralBackend::Direct { .. } | IntegralBackend::Ri(_) => {
                 ds.iter().map(|d| self.jk(prep, d)).collect()
             }
@@ -450,9 +470,10 @@ impl IntegralBackend {
         ca: ArrayView2<'c, f64>,
     ) -> Result<(Vec<f64>, Vec<f64>), FerricError> {
         match self {
-            IntegralBackend::Dense { eri, nbas } => {
+            IntegralBackend::Dense(ao) => {
+                let mut ao = ao.panels(prep)?;
                 with_blas_threads(opt_in_blas_threads(), || {
-                    transform_ppaa_papa(eri, *nbas, c, ca)
+                    transform_ppaa_papa(&mut ao, c, ca)
                 })
             }
             IntegralBackend::Direct {
@@ -460,7 +481,7 @@ impl IntegralBackend {
                 pool,
                 thresh,
             } => direct_ppaa_papa(prep, pool, &bounds.q, *thresh, c, ca),
-            IntegralBackend::Ri(ri) => Ok(ri.ppaa_papa(c, ca)),
+            IntegralBackend::Ri(ri) => ri.ppaa_papa(c, ca),
         }
     }
 }
@@ -844,7 +865,7 @@ mod tests {
     #[test]
     fn the_automatic_route_does_not_follow_free_memory() {
         let (nbas, nmo, nact) = (60, 60, 6);
-        let (r, t) = CasScfIntegrals::Dense.plan_elems(nbas, nmo, nact, 0, 0);
+        let (r, t) = CasScfIntegrals::Dense.plan_elems((nbas, nmo, nact, 0), 0, nbas);
         let need = (r + t) * std::mem::size_of::<f64>();
         let at = |set: usize, live: usize| {
             CasScfIntegrals::Auto.resolve(nbas, nmo, nact, (Some(set), live))

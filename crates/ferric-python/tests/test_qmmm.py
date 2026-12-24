@@ -264,6 +264,27 @@ def test_run_qmmm_uks_pbe_matches_pyscf():
     assert r.energy == pytest.approx(ref["e_total"], abs=2e-5)
 
 
+@pytest.mark.parametrize(
+    "method,xc,ref_name",
+    [
+        ("rhf", None, "water_sto-3g_qmmm_offaxis.json"),
+        ("rks", "PBE", "water_sto-3g_qmmm_dft_pbe.json"),
+    ],
+)
+def test_run_qmmm_closed_shell_raises_when_the_scf_does_not_converge(
+    method, xc, ref_name
+):
+    """The closed-shell branches returned the unconverged energy and forces (the
+    UHF/UKS branches already raised). One iteration at a tight density_conv cannot
+    converge."""
+    ref = _load(ref_name)
+    sys = _water_ref_system(ref) if xc is None else _water_dft_ref_system(ref)
+    with pytest.raises(ferric.ConvergenceError):
+        ferric.run_qmmm(
+            sys, "sto-3g", method=method, xc=xc, max_iter=1, density_conv=1e-10
+        )
+
+
 def test_run_qmmm_rejects_xc_without_ks_method():
     ref = _load("water_sto-3g_qmmm_dft_pbe.json")
     sys = _water_dft_ref_system(ref)

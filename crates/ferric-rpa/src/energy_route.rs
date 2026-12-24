@@ -40,7 +40,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::omega_ri::RiFit;
-use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config, RpaIntermediates};
+use ferric_mp2::rimp2::{compute_rpa_intermediates, RpaIntermediates};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ndarray::Array2;
@@ -112,7 +112,7 @@ pub fn aux_route_charge(
     config: &PdepRpaConfig,
 ) -> Result<crate::budget::ScanCharge, FerricError> {
     let planes = crate::budget::EnergyRoutePlanes::AuxBasisLogDet;
-    Ok(crate::closed_shell_charge(mol, obs, dfbs, config, planes)?.1)
+    Ok(crate::closed_shell_charge(mol, obs, obs.nbasis(), dfbs, config, planes)?.1)
 }
 
 /// [`aux_route_charge`] on the system `aux` was prepared on.
@@ -212,13 +212,15 @@ pub fn run_pdep_rpa_energy(
     rhf: &ScfResult,
     config: &PdepRpaConfig,
 ) -> Result<PdepRpaResult, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
     if let Some(reason) = static_route_required(config, mol.atoms.len()) {
         note_static_route(reason);
         return crate::run_pdep_rpa(mol, obs, dfbs, op, rhf, config);
     }
     // B(P|ia) on the tensor store when the in-core plan does not fit (or
     // under `storage = "disk"`): see `crate::b_ov_store`.
-    if let Some(plan) = crate::b_ov_store::plan_stored_route(mol, obs, dfbs, config)? {
+    let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
+    if let Some(plan) = crate::b_ov_store::plan_stored_route(mol, obs, nmo, dfbs, config)? {
         let (summands, naux) =
             crate::b_ov_store::stored_aux_summands((mol, obs, dfbs, op, rhf), config, &plan)?;
         let (quad_freqs, quad_weights) = quadrature::build_quadrature(&config.quadrature);
@@ -233,23 +235,24 @@ pub fn run_pdep_rpa_energy(
     let mut pool_charge = crate::preflight_check_closed_shell(
         mol,
         obs,
+        nmo,
         dfbs,
         config,
         "PDEP-RPA",
         crate::budget::EnergyRoutePlanes::AuxBasisLogDet,
     )?;
-    let mp2_cfg = RiMp2Config {
-        frozen_core: config.frozen_core,
-        // The AO tier's budget (what the persistent planes leave).
-        memory_budget_bytes: Some(crate::b_ov_store::ao_source_budget(
-            pool_charge.ao_budget(),
-            dfbs.nbasis(),
-            obs.nbasis(),
-        )?),
-        ..Default::default()
-    };
+    // The AO tier's budget (what the persistent planes leave).
+    let ao_budget =
+        crate::b_ov_store::ao_source_budget(pool_charge.ao_budget(), dfbs.nbasis(), obs.nbasis())?;
     let t_setup = crate::timing::Stage::start("pdep:rpa_intermediates(ERI3+metric+MOtransform)");
-    let inter = compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
+    let inter = compute_rpa_intermediates(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &rhf.orbital_spaces(mol, config.frozen_core)?,
+        Some(ao_budget),
+    )?;
     t_setup.end();
     let freq = pool_charge.reserve_drpa_phase()?;
     let (eps_occ, eps_vir) = active_energies(&inter, rhf);
@@ -334,6 +337,7 @@ pub fn u_aux_route_plan(
 ) -> Result<crate::u_b_ov_store::UStorePlan, FerricError> {
     let shape = crate::u_b_ov_store::u_store_shape(
         (mol, obs, dfbs),
+        [obs.nbasis(); 2],
         config.frozen_core,
         config.quadrature.n_points,
     )?;
@@ -386,6 +390,7 @@ pub(crate) fn energy_from_intermediates_panelled(
     note: bool,
 ) -> Result<PdepRpaResult, FerricError> {
     let (mol, obs, dfbs, op, rhf) = sys;
+    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
     if let Some(reason) = static_route_required(config, mol.atoms.len()) {
         if note {
             note_static_route(reason);
@@ -455,7 +460,7 @@ fn aux_basis_log_det_energy(
 /// The [`PdepRpaResult`] of the aux-basis log-det route: the energy, the
 /// quadrature, and empty eigenpotential fields (see
 /// [`PdepRpaResult::route`]).
-fn aux_route_result(
+pub(crate) fn aux_route_result(
     naux: usize,
     e_rpa: f64,
     (quad_freqs, quad_weights): (Vec<f64>, Vec<f64>),

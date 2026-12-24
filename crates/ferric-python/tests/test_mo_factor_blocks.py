@@ -177,8 +177,9 @@ def test_ri_ladder_panels(sys, tier):
     res = ferric.ri_ladder_panels(many, tau, 3, out=out)
     assert res is out
     np.testing.assert_allclose(out, 1.0 + ref, atol=1e-11)
-    assert ferric.ri_ladder_scratch_elems(2, nv, 3) > ferric.ri_ladder_scratch_elems(
-        2, nv, 1
+    # nv = 20: at the fixture's nv = 4 every width takes all ten pairs.
+    assert ferric.ri_ladder_scratch_elems(2, 20, 3) > ferric.ri_ladder_scratch_elems(
+        2, 20, 1
     )
     # The same block given in packed pairs: the first 3 a have nv + (nv-1) + (nv-2).
     np.testing.assert_array_equal(
@@ -229,7 +230,8 @@ def test_ccsd_undressed_ladder(sys):
 def test_ladder_block_scratch_is_the_panel_its_z_rows_and_the_packing_rows():
     no, nv, blk = 3, 20, 2
     rows = nv + (nv - 1)
-    want = rows * (nv**2 + no**2) + ferric.ri_store_pack_elems(nv, blk)
+    taken = 32  # of the 39 asked for: a block is a whole number of grid tiles
+    want = taken * (nv**2 + no**2) + ferric.ri_store_pack_elems(nv, blk)
     assert ferric.ladder_block_elems(no, nv, rows) == want
     npair = nv * (nv + 1) // 2
     assert ferric.ladder_block_elems(no, nv, 10 * npair) == ferric.ladder_block_elems(

@@ -393,7 +393,7 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
             );
             let certificate_data = match level {
                 CcLevel::Ccsd if fno.is_some() => certificate,
-                CcLevel::Ccsd => ferric_mp2::certificate::with_anchor_envelope(
+                CcLevel::Ccsd => ferric_core::certificate::with_anchor_envelope(
                     certificate,
                     "CCSD",
                     mol,

@@ -22,8 +22,7 @@
 //!   IS `naux / block_p`.
 //!
 //! k-blocking a reduction is a float reassociation: it is a coarse pairwise
-//! summation whose grouping changes the rounding. `three_index_source.rs`'s
-//! `DRESS_ROW_BLOCK` measured ~7e-15 per odd-vs-even split on this hardware.
+//! summation whose grouping changes the rounding.
 //!
 //! So the same molecule, basis and `[memory] budget_gb` returned different last
 //! digits under `RAYON_NUM_THREADS=1` and `RAYON_NUM_THREADS=12` — the energy
@@ -31,9 +30,7 @@
 //!
 //! # The contract this pins
 //!
-//! The sibling path already states the correct rule, in
-//! `rimp2::mo_stream_chunk_for`'s doc and `mwe_mo_stream_chunk_budget.rs`
-//! CONTRACT 5: a k-blocking width may derive from the BUDGET (same config →
+//! A k-blocking width may derive from the BUDGET (same config →
 //! same answer) but never from the ambient thread count, free memory, or wall
 //! clock. Pin the budget and the numerics are pinned with it.
 //!

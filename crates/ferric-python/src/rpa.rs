@@ -260,7 +260,7 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, n_quad=None, scf_ri_k_local=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rs_mp2_rpa(
     py: Python<'_>,
@@ -287,8 +287,8 @@ pub(crate) fn run_rs_mp2_rpa(
     reference_file: Option<String>,
     read_reference_other_build: bool,
     rings: Option<&str>,
-    n_quad: Option<usize>,
     scf_ri_k_local: Option<f64>,
+    n_quad: Option<usize>,
 ) -> PyResult<PyObject> {
     if n_quad == Some(0) {
         return Err(crate::errors::input_err("n_quad must be at least 1"));
@@ -425,7 +425,7 @@ pub(crate) fn run_rs_mp2_rpa(
     // omega is supplied in Å⁻¹; convert to Bohr⁻¹ for the operator. r0 is
     // supplied in Å and converted to Bohr for RsMp2RpaConfig (Bohr-native).
     const ANG2BOHR_R0: f64 = ANGSTROM_TO_BOHR;
-    let to_bohr = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+    let to_bohr = ferric_core::units::BOHR_INV_PER_ANG_INV;
     let mut cfg = ferric_rpa::RsMp2RpaConfig {
         omega: omegas.as_ref().map_or(0.420, |v| v[0]) * to_bohr,
         attenuator: atten,
@@ -599,10 +599,9 @@ pub(crate) struct PyPdepRpaResult {
     pub(crate) n_eigenpotentials: usize,
     #[pyo3(get)]
     pub(crate) e_rpa_dft_diag: Option<f64>,
-    /// Whether the static-dielectric eigensolve (Davidson or Lanczos) met its
-    /// residual-norm convergence tolerance. `false` means `eigenvalues_static`
-    /// / `eigenpotentials` are the eigensolver's best-effort Ritz pairs after
-    /// exhausting its iteration budget, not verified eigenpairs.
+    /// Whether the static-dielectric eigensolve gave eigenpairs. Always true
+    /// here: these runs diagonalize the whole matrix once. `false` would mean
+    /// Ritz pairs of a projection on part of the auxiliary space.
     #[pyo3(get)]
     pub(crate) eigensolver_converged: bool,
     pub(crate) eigenvalues_static: Vec<f64>,
@@ -827,6 +826,15 @@ impl PyPdepRpaResult {
     #[getter]
     fn hirshfeld_charges<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
         prop_array!(self, py, hirshfeld, |v| v.clone(), [v.len()])
+    }
+    /// Atoms (ascending indices) whose Hirshfeld proatom was the crude
+    /// single-Slater model because their free-atom SCF failed; `[]` when none
+    /// did, `None` when the Hirshfeld charges were not computed.
+    #[getter]
+    fn hirshfeld_fallback_atoms(&self) -> Option<Vec<usize>> {
+        self.props
+            .as_ref()
+            .and_then(|p| p.hirshfeld_fallback_atoms.clone())
     }
     /// Mulliken charges, shape (N,).
     #[getter]
@@ -1202,12 +1210,12 @@ pub(crate) fn run_pdep_rpa(
              n_quad); pass quadrature='gauss-legendre' or 'chebyshev-tan' to use it"
         );
     }
+    warn_unused_conv_thresh(eigensolver_conv_thresh);
     let cfg = PdepRpaConfig {
         frozen_core: frozen_core.unwrap_or(0),
         // The analytic gradient differentiates the full-rank energy.
         trunc_thresh: trunc_thresh.unwrap_or(if with_gradient { 0.0 } else { 1e-4 }),
         eigensolver_max_vecs: 0,
-        eigensolver_conv_thresh: lanczos_conv_thresh_or(eigensolver_conv_thresh, 1e-6),
         quadrature: QuadratureConfig {
             scheme,
             n_points: n_quad.unwrap_or(20),
@@ -1224,13 +1232,12 @@ pub(crate) fn run_pdep_rpa(
         // not need, and asking for it keeps the static-eigenbasis route.
         need_inv_dielectric_freq: with_inv_dielectric_freq,
         need_eigenvalues_freq: true,
-        verbose: false,
     };
     let r = run_pdep_rpa_on(&dfbs, &rhf, &cfg).map_err(make_err)?;
     if !r.eigensolver_converged {
         eprintln!(
-            "warning: PDEP-RPA eigensolver did not fully converge (best-effort Ritz pairs; \
-             eigenvalues_static/eigenpotentials are not verified to residual tolerance)"
+            "warning: PDEP-RPA eigensolver was confined to part of the auxiliary space \
+             (eigenvalues_static/eigenpotentials are Ritz pairs of unknown error)"
         );
     }
     let gradient_data = if with_gradient {
@@ -1241,7 +1248,7 @@ pub(crate) fn run_pdep_rpa(
     } else {
         None
     };
-    let certificate_data = ferric_mp2::certificate::with_anchor_envelope(
+    let certificate_data = ferric_core::certificate::with_anchor_envelope(
         ferric_rpa::certificate::pdep_rpa_certificate(
             &with_read_route(
                 reference_certificate(mol, &rhf, &scf_config, &basis_set.inner),
@@ -1326,7 +1333,7 @@ pub(crate) fn run_pdep_rpa(
     memory_budget_gb=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
     save_reference=None, read_reference=None, reference_file=None,
-    read_reference_other_build=false, energy_only=false, scf_ri_k_local=None,
+    read_reference_other_build=false, scf_ri_k_local=None, energy_only=false,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_pdep_rpa(
@@ -1354,8 +1361,8 @@ pub(crate) fn run_u_pdep_rpa(
     read_reference: Option<String>,
     reference_file: Option<String>,
     read_reference_other_build: bool,
-    energy_only: bool,
     scf_ri_k_local: Option<f64>,
+    energy_only: bool,
 ) -> PyResult<PyPdepRpaResult> {
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use ferric_rpa::config::{Chi0Sparsity, QuadratureConfig, QuadratureScheme, SternheimerConfig};
@@ -1440,11 +1447,11 @@ pub(crate) fn run_u_pdep_rpa(
             spin,
         )?,
     };
+    warn_unused_conv_thresh(eigensolver_conv_thresh);
     let cfg = ferric_rpa::PdepRpaConfig {
         frozen_core: frozen_core.unwrap_or(0),
         trunc_thresh: trunc_thresh.unwrap_or(1e-4),
         eigensolver_max_vecs: 0,
-        eigensolver_conv_thresh: lanczos_conv_thresh_or(eigensolver_conv_thresh, 1e-6),
         quadrature: QuadratureConfig {
             scheme,
             n_points: n_quad.unwrap_or(20),
@@ -1458,7 +1465,6 @@ pub(crate) fn run_u_pdep_rpa(
         memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         need_inv_dielectric_freq: false,
         need_eigenvalues_freq: !energy_only,
-        verbose: false,
     };
     let r = py
         .allow_threads(|| {
@@ -1472,8 +1478,8 @@ pub(crate) fn run_u_pdep_rpa(
         .map_err(make_err)?;
     if !r.eigensolver_converged {
         eprintln!(
-            "warning: U-PDEP-RPA eigensolver did not fully converge (best-effort Ritz pairs; \
-             eigenvalues_static/eigenpotentials are not verified to residual tolerance)"
+            "warning: U-PDEP-RPA eigensolver was confined to part of the auxiliary space \
+             (eigenvalues_static/eigenpotentials are Ritz pairs of unknown error)"
         );
     }
     let emol = sys.mol();
@@ -1559,7 +1565,9 @@ impl OperatorSpec {
 /// `"exact"`), `stable`, `channels`
 /// (one dict per channel: `channel`, `weight`, `plasmon` (None when
 /// unstable), `second_order`, `min_omega_sq` (the smallest Ω²; ≤ 0 is the
-/// instability), `min_eig_a_plus_b`, `min_eig_a_minus_b`, `stable`) and
+/// instability), `min_eig_a_plus_b`, `min_eig_a_minus_b`, `zero_modes_a_plus_b` and
+/// `zero_modes_a_minus_b` (eigenvalues within 1e-4 Eh of zero, set to zero), `max_abs_zero_mode`,
+/// `zero_mode_overlap` (None unless both matrices have some), `stable`) and
 /// `certificate`. An unstable channel never yields a NaN.
 #[pyfunction]
 #[pyo3(signature = (mol, basis_set, auxbasis, rhf, frozen_core=None, operator=None))]
@@ -1596,32 +1604,147 @@ pub(crate) fn run_rpax(
     let r = py
         .allow_threads(|| ferric_rpa::run_rpax(sys.mol(), sys.basis(), ints, op, &scf, fc, None))
         .map_err(make_err)?;
+    let certificate =
+        ferric_rpa::certificate::rpax_certificate(&rhf.certificate_data, &aux_label, fc, &op, &r);
+    rpax_dict(py, &r, (route, "rhf_energy"), &certificate)
+}
+
+/// The dict of [`run_rpax`] and [`run_u_rpax`]: `e_corr` and `total_energy` (None when a channel
+/// is unstable), the reference energy under `energy_key`, `second_order`, `mp2`, `route`,
+/// `stable`, `channels` and `certificate`.
+fn rpax_dict(
+    py: Python<'_>,
+    r: &ferric_rpa::RpaxResult,
+    (route, energy_key): (&str, &str),
+    certificate: &ferric_core::certificate::Certificate,
+) -> PyResult<Py<pyo3::types::PyDict>> {
     let d = pyo3::types::PyDict::new(py);
     let e_corr = r.e_corr;
     d.set_item("e_corr", e_corr)?;
     d.set_item("e_singles", r.e_singles)?;
     d.set_item("total_energy", r.total_energy())?;
-    d.set_item("rhf_energy", r.reference_energy)?;
+    d.set_item(energy_key, r.reference_energy)?;
     d.set_item("second_order", r.second_order)?;
     d.set_item("mp2", r.mp2)?;
     d.set_item("route", route)?;
     d.set_item("stable", e_corr.is_some())?;
     let channels = pyo3::types::PyList::empty(py);
     for c in &r.channels {
-        let cd = pyo3::types::PyDict::new(py);
-        cd.set_item("channel", &c.channel)?;
-        cd.set_item("weight", c.weight)?;
-        cd.set_item("plasmon", c.plasmon)?;
-        cd.set_item("second_order", c.second_order)?;
-        cd.set_item("min_omega_sq", c.stability.min_omega_sq)?;
-        cd.set_item("min_eig_a_plus_b", c.stability.min_eig_a_plus_b)?;
-        cd.set_item("min_eig_a_minus_b", c.stability.min_eig_a_minus_b)?;
-        cd.set_item("stable", c.stability.stable)?;
-        channels.append(cd)?;
+        channels.append(rpax_channel_dict(py, c)?)?;
     }
     d.set_item("channels", channels)?;
-    let certificate =
-        ferric_rpa::certificate::rpax_certificate(&rhf.certificate_data, &aux_label, fc, &op);
-    d.set_item("certificate", certificate_dict(py, &certificate)?)?;
+    d.set_item("certificate", certificate_dict(py, certificate)?)?;
     Ok(d.unbind())
+}
+
+/// One entry of `channels` in [`rpax_dict`]: the energies of the channel and the
+/// spectrum its stability was judged on.
+fn rpax_channel_dict<'py>(
+    py: Python<'py>,
+    c: &ferric_rpa::RpaxChannel,
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    let cd = pyo3::types::PyDict::new(py);
+    cd.set_item("channel", &c.channel)?;
+    cd.set_item("weight", c.weight)?;
+    cd.set_item("plasmon", c.plasmon)?;
+    cd.set_item("second_order", c.second_order)?;
+    cd.set_item("min_omega_sq", c.stability.min_omega_sq)?;
+    cd.set_item("min_eig_a_plus_b", c.stability.min_eig_a_plus_b)?;
+    cd.set_item("min_eig_a_minus_b", c.stability.min_eig_a_minus_b)?;
+    cd.set_item("zero_modes_a_plus_b", c.stability.zero_modes_a_plus_b)?;
+    cd.set_item("zero_modes_a_minus_b", c.stability.zero_modes_a_minus_b)?;
+    cd.set_item("max_abs_zero_mode", c.stability.max_abs_zero_mode)?;
+    cd.set_item("zero_mode_overlap", c.stability.zero_mode_overlap)?;
+    cd.set_item("stable", c.stability.stable)?;
+    Ok(cd)
+}
+
+/// Open-shell RPAx (TDHF kernel) correlation energy on a UHF reference it solves itself: the
+/// sibling of [`run_rpax`], which takes a pre-solved closed-shell `RhfResult`. The plasmon
+/// energies of the spin-conserving and spin-flip exchange channels, `ferric_rpa::rpax_on_uhf`
+/// (RI integrals in `auxbasis`; the exact-integral route is closed-shell only). A closed-shell
+/// molecule is solved as UHF.
+///
+/// The reference is always a converged UHF result: ROHF and Kohn-Sham orbitals are refused by
+/// name (`ferric_scf::semicanonical::require_converged_uhf`), and the dense `(n_o n_v)^2`
+/// channel memory is checked against the budget before the SCF. `operator=` is `run_rpax`'s.
+///
+/// Returns `run_rpax`'s dict with `uhf_energy` in place of `rhf_energy` and `route = "ri"`.
+#[pyfunction]
+#[pyo3(signature = (
+    mol, basis_set, auxbasis, frozen_core=None, operator=None,
+    k_builder=None, memory_budget_gb=None,
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None,
+    save_reference=None, read_reference=None, reference_file=None,
+    read_reference_other_build=false,
+))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_u_rpax(
+    py: Python<'_>,
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    auxbasis: &PyBasisSet,
+    frozen_core: Option<FrozenCoreArg>,
+    operator: Option<OperatorSpec>,
+    k_builder: Option<&str>,
+    memory_budget_gb: Option<f64>,
+    scf_max_iter: Option<usize>,
+    scf_energy_conv: Option<f64>,
+    scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
+) -> PyResult<Py<pyo3::types::PyDict>> {
+    const WHO: &str = "run_u_rpax";
+    // Every keyword is checked before the SCF.
+    let fc = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?.unwrap_or(0);
+    let op = match &operator {
+        Some(spec) => spec.resolve()?,
+        None => Operator::coulomb(),
+    };
+    let reference_file = ReferenceFile::new(
+        WHO,
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
+    let sys = prepare(py, mol, basis_set)?;
+    let dfbs = prepare_aux(py, &sys, auxbasis)?;
+    ferric_rpa::rpax_preflight_uhf(
+        sys.mol(),
+        ferric_scf::lindep::retained_orbitals(sys.basis()).map_err(make_err)?,
+        dfbs.basis().nbasis(),
+        fc,
+        op,
+        ferric_core::memory::resolve_budget_bytes(budget_bytes_from_gb(memory_budget_gb)),
+    )
+    .map_err(make_err)?;
+    let (uhf, scf_config, read_from) = crate::mp2::uhf_reference(
+        &sys,
+        k_builder,
+        memory_budget_gb,
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        (WHO, scf_df_guess),
+        reference_file.as_ref(),
+    )?;
+    let r = py
+        .allow_threads(|| {
+            ferric_rpa::rpax_on_uhf(&dfbs, op, &uhf, fc, budget_bytes_from_gb(memory_budget_gb))
+        })
+        .map_err(make_err)?;
+    let certificate = ferric_rpa::certificate::rpax_certificate(
+        &with_read_route(
+            reference_certificate(sys.mol(), &uhf, &scf_config, &basis_set.inner),
+            read_from,
+        ),
+        &auxbasis.inner.name,
+        fc,
+        &op,
+        &r,
+    );
+    rpax_dict(py, &r, ("ri", "uhf_energy"), &certificate)
 }

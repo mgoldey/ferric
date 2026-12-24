@@ -233,15 +233,17 @@ pub fn run_pdep_rpa_osv(
     config: &crate::PdepRpaConfig,
     t_osv: f64,
 ) -> Result<(f64, usize, usize), FerricError> {
-    use crate::lanczos;
-    use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+    use ferric_mp2::rimp2::compute_rpa_intermediates;
 
-    let mp2_cfg = RiMp2Config {
-        frozen_core: config.frozen_core,
-        memory_budget_bytes: config.memory_budget_bytes,
-        ..Default::default()
-    };
-    let inter = compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
+    ferric_scf::occupations::require_gap(mol, rhf, "run_pdep_rpa_osv")?;
+    let inter = compute_rpa_intermediates(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &rhf.orbital_spaces(mol, config.frozen_core)?,
+        config.memory_budget_bytes,
+    )?;
 
     let dnv = build_dnv_transform(&inter, rhf.eps_r(), t_osv)?;
     let nocc = inter.nocc;
@@ -256,43 +258,11 @@ pub fn run_pdep_rpa_osv(
     // function purely to leave an unread copy behind in `dnv`.
     let b_ov = dnv.b_ov_pno;
 
-    // Davidson/Lanczos eigensolve with identity seed (matches the closed-
-    // shell test path for trunc_thresh=0).
-    let seed = Array2::<f64>::eye(naux);
-    let max_iter = if config.eigensolver_max_vecs == 0 {
-        3 * naux
-    } else {
-        config.eigensolver_max_vecs
-    };
-
-    // Borrowed, not cloned: `run_lanczos_seeded` takes `F: Fn(&Array2<f64>) ->
-    // Array2<f64>` with no `'static` bound and calls `matvec` synchronously
-    // within its own call frame (it never spawns a thread and never stores the
-    // closure past the call), so the closure can capture references. Cloning
-    // put a THIRD copy of the same tensor live alongside `dnv.b_ov_pno` and
-    // `b_ov`; this is the same aliasing fix the closed-shell driver in `lib.rs`
-    // applied on 2026-07-21. Pure aliasing — the closure reads the same values.
-    let b_ref = &b_ov;
-    let eo = &eps_occ;
-    let ev = &eps_vir;
-    let matvec = move |v: &Array2<f64>| -> Array2<f64> {
-        crate::sternheimer::dielectric_apply(v, b_ref, eo, ev, 0.0)
-    };
-    let lz = lanczos::run_lanczos_seeded(
-        seed,
-        matvec,
-        naux,
-        max_iter,
-        config.eigensolver_conv_thresh,
-        config.verbose,
+    let lz = crate::static_eigs::full_rank_dense_static_eigs(
+        &b_ov,
+        (&eps_occ, &eps_vir),
+        config.memory_budget_bytes,
     )?;
-    if !lz.converged {
-        eprintln!(
-            "warning: OSV/PNO eigenpotentials are best-effort: the Lanczos eigensolve did \
-             not converge ({})",
-            lanczos::lanczos_stall_summary(&lz, config.eigensolver_conv_thresh)
-        );
-    }
     let eigvals = &lz.eigenvalues;
     let eigvecs = &lz.eigenvectors;
 
@@ -328,7 +298,7 @@ mod tests {
     use ferric_core::parallel::ParallelContext;
     use ferric_integrals::basis_bridge::PreparedBasis;
     use ferric_integrals::operator::Operator;
-    use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+    use ferric_mp2::rimp2::compute_rpa_intermediates;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
 
@@ -344,16 +314,12 @@ mod tests {
         let bounds = SchwarzBounds::compute(op, &obs).unwrap();
         let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &RhfConfig::default()).unwrap();
         let inter = compute_rpa_intermediates(
-            &mol,
             &obs,
             &dfbs,
             op,
             &rhf,
-            &RiMp2Config {
-                frozen_core: 0,
-                memory_budget_bytes: None,
-                ..Default::default()
-            },
+            &rhf.orbital_spaces(&mol, 0).unwrap(),
+            None,
         )
         .unwrap();
         (inter, rhf.eps_r().to_vec())
@@ -404,7 +370,6 @@ mod tests {
             },
             frozen_core: 0,
             trunc_thresh: 0.0,
-            eigensolver_conv_thresh: 1e-9,
             ..Default::default()
         };
 
@@ -446,7 +411,6 @@ mod tests {
             },
             frozen_core: 0,
             trunc_thresh: 0.0,
-            eigensolver_conv_thresh: 1e-9,
             ..Default::default()
         };
 

@@ -219,7 +219,7 @@ fn roks_config(xc: &str) -> RhfConfig {
     let mut cfg = RhfConfig::default()
         .with_xc(ferric_xc(xc))
         .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
-        // The PySCF references fit J in f64; pin it (the f32 RI-J default's
+        // The PySCF references fit J in f64; pin it (an f32 RI-J tensor's
         // storage rounding is 1e-7..1e-6 Ha, far above this test's bar).
         .with_ri_j_precision(RiJPrecision::F64)
         .with_max_iter(500)

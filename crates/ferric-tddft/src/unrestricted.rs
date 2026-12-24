@@ -11,12 +11,11 @@
 //! blocks ([`ferric_dft::lr_kernel::UksOvFxc`]).
 
 use crate::character::{x_minus_y, RootAmplitudes};
-use crate::davidson::{davidson_casida, davidson_tda};
 use crate::matvec::ResponseOperator;
-use crate::pcm::PcmKernel;
+use crate::pcm::{DeclaredPcm, PcmKernel};
 use crate::tddft::{
     build_a_matrix, build_b_matrix, build_response_tensors, casida_residuals, commit_plan,
-    place_vv, reserve_davidson, reserve_dense_response, reserve_pcm_dense,
+    dense_storage_notice, place_vv, reserve_davidson, reserve_dense_response, reserve_pcm_dense,
     reserve_response_tensors, resolve_response_xc, response_sets, select_roots, solve_casida,
     solve_tda, tda_residuals, ExchangeMix, KernelTerms, OvSpace, PcmResponseRecord, RiInputs,
     RiNeed, RiSet, RiTensors, Roots,
@@ -32,14 +31,12 @@ use ferric_dft::lr_kernel::{SpinOrbitals, UksOvFxc, FXC_BLOCK_ASYMMETRY_TOL};
 use ferric_dft::xc_batch::{ScreenedFxc, XcBatchConfig, SCREENED_FXC_LABEL};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
+use ferric_scf::occupations::{require_occupied_first, warn_ungapped};
 use ferric_scf::ScfResult;
+use ferric_solve::casida::davidson_casida;
+use ferric_solve::response::davidson_tda;
 use ferric_tensors::store::Residency;
 use ndarray::{s, Array1, Array2, Axis};
-
-/// Largest `|D_σ − C_occ C_occᵀ|` accepted as "the occupied orbitals are the
-/// lowest `n_σ`": a converged density agrees with its own orbitals to the
-/// SCF density threshold, and a non-aufbau occupation differs at O(1).
-const AUFBAU_DENSITY_TOL: f64 = 1e-4;
 
 /// The `(ia)` spaces of the two spins and their offsets.
 pub(crate) struct USpace {
@@ -63,42 +60,6 @@ impl USpace {
             c_vir: o.c_vir.clone(),
         })
     }
-}
-
-/// `(n_α, n_β)` from the molecule's charge and multiplicity, with the
-/// reference's densities checked against its lowest `n_σ` orbitals.
-fn occupations(mol: &Molecule, scf: &ScfResult) -> Result<(usize, usize), FerricError> {
-    let nelec = mol.nelec() as i64;
-    let two_s = mol.multiplicity as i64 - 1;
-    let (na, nb) = ((nelec + two_s) / 2, (nelec - two_s) / 2);
-    if na < 0 || nb < 0 || na + nb != nelec {
-        return Err(FerricError::General(format!(
-            "run_tddft: {nelec} electrons with multiplicity {} has no (n_alpha, n_beta)",
-            mol.multiplicity
-        )));
-    }
-    let (na, nb) = (na as usize, nb as usize);
-    let beta = scf
-        .density_beta
-        .as_ref()
-        .ok_or_else(|| FerricError::General("run_tddft: UHF reference without D_beta".into()))?;
-    for (label, c, d, n) in [
-        ("alpha", scf.mos_a(), &scf.density_alpha, na),
-        ("beta", scf.mos_b(), beta, nb),
-    ] {
-        let occ = c.slice(s![.., ..n]);
-        let dev = (&occ.dot(&occ.t()) - d)
-            .iter()
-            .fold(0.0_f64, |m, &x| m.max(x.abs()));
-        if dev > AUFBAU_DENSITY_TOL {
-            return Err(FerricError::General(format!(
-                "run_tddft: the {label} density is not built from the lowest {n} {label} \
-                 orbitals (max deviation {dev:.2e}); a non-aufbau (e.g. MOM) occupation is \
-                 not supported by the response"
-            )));
-        }
-    }
-    Ok((na, nb))
 }
 
 fn space(scf: &ScfResult, na: usize, nb: usize) -> Result<USpace, FerricError> {
@@ -727,7 +688,9 @@ pub(crate) fn run_unrestricted(
         ));
     }
     let mut acc = PhaseAccumulator::new().report_on_drop("TDDFT (unrestricted)");
-    let (na, nb) = occupations(mol, scf)?;
+    // No positive gap is needed: `A` may have negative diagonal elements.
+    let (na, nb) = require_occupied_first(mol, scf, "run_tddft")?;
+    warn_ungapped(mol, scf, "run_tddft")?;
     let (mix, xc_def) = resolve_response_xc(config.xc.as_deref(), config.c_hf_override)?;
     let sp = space(scf, na, nb)?;
     let solver = config
@@ -738,6 +701,7 @@ pub(crate) fn run_unrestricted(
         TddftMethod::Tda => "TDDFT/TDA (unrestricted)",
         TddftMethod::Casida => "TDDFT/Casida (unrestricted)",
     };
+    dense_storage_notice(label, solver, sp.dim())?;
     let mut plan = MemoryPlan::from_global_pool(config.memory_budget_bytes, label);
     match solver {
         TddftSolver::Dense => reserve_dense_u(&mut plan, config.method, &sp, xc_def.is_some()),
@@ -759,17 +723,13 @@ pub(crate) fn run_unrestricted(
             .map(|def| fxc_grid(mol, obs, def, config))
             .transpose()
     })?;
-    // The PCM kernel declares its own planes, so it is built before the
-    // commit and the committed peak holds them.
+    let spaces = [&sp.spins[0], &sp.spins[1]];
     let pcm = match config.pcm.as_ref() {
         Some(p) => {
             if solver == TddftSolver::Dense {
                 reserve_pcm_dense(&mut plan, sp.dim());
             }
-            let spaces = [&sp.spins[0], &sp.spins[1]];
-            Some(acc.time("PCM response setup", || {
-                PcmKernel::build(p, mol, obs, &spaces, &mut plan)
-            })?)
+            Some(DeclaredPcm::new(p, mol, &spaces, &mut plan)?)
         }
         None => None,
     };
@@ -780,6 +740,9 @@ pub(crate) fn run_unrestricted(
         [of_spin[0], of_spin.get(1).copied().flatten()]
     });
     let _charge = commit_plan(&plan)?;
+    let pcm = pcm
+        .map(|d| acc.time("PCM response setup", || d.build(obs, &spaces)))
+        .transpose()?;
     let ri = build_spin_tensors((obs, dfbs), &sp, mix, config, vv, &mut plan, &mut acc)?;
     acc.time("f_xc kernel setup", || {
         grid.as_mut().map(commit_fxc_grid).transpose()

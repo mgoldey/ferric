@@ -118,9 +118,8 @@ fn run(tag: &str, budget_gb: &str, extra: &str) -> (bool, String, String) {
             "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n\n\
              [basis]\nname = \"cc-pvdz\"\n\n\
              [method]\nkind = \"pdep-rpa\"\n\n\
-             [mp2]\nauxbasis = \"cc-pvdz-ri\"\n\n\
              [memory]\nbudget_gb = {budget_gb}\n\n\
-             [rpa]\nexport_npz = \"{}\"\n\
+             [rpa]\nauxbasis = \"cc-pvdz-ri\"\nexport_npz = \"{}\"\n\
              compute_polarizability = true\n\
              compute_alpha_atomic = true\n\
              compute_c6 = false\n{extra}\n",

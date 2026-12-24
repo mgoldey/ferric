@@ -20,16 +20,16 @@
 
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
-use ferric_core::parallel::ParallelContext;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::{Operator, OperatorKind};
-use ferric_mp2::rimp2::{compute_rpa_intermediates, Mp2Intermediates, RiMp2Config};
+use ferric_mp2::rimp2::{compute_rpa_intermediates, Mp2Intermediates};
 use ferric_scf::result::ScfResult;
+use ferric_scf::rhf::RhfConfig;
 use ferric_scf::screening::SchwarzBounds;
-use ferric_scf::warm_start::{solve_rhf_warm, ScfWarmStart};
+use ferric_scf::warm_start::ScfWarmStart;
 use ferric_scf::PreparedAux;
 use ndarray::{s, Array1, Array2, ArrayView2};
 use ndarray_linalg::{Eigh, UPLO};
@@ -355,37 +355,25 @@ pub fn rpa_analytic_gradient_warm(
         aux_basis,
         op,
         cfg,
-        crate::gradient::ReferenceJk::default(),
+        &RhfConfig::gradient_reference(None),
         warm,
     )
 }
 
-/// [`rpa_analytic_gradient_warm`] with the reference RHF's direct J/K
-/// settings `jk` (`crate::gradient::RpaGradientRoute`'s `jk_digest` and
-/// `gc_kernel`): the SCF records them on the bounds the Z-vector response
-/// reuses.
+/// [`rpa_analytic_gradient_warm`] with the reference RHF solved on
+/// `reference` (`crate::gradient::RpaGradientRoute`'s).
 pub(crate) fn analytic_gradient_warm(
     mol: &Molecule,
     obs_basis: &BasisSet,
     aux_basis: &BasisSet,
     op: Operator,
     cfg: &PdepRpaConfig,
-    jk: crate::gradient::ReferenceJk,
+    reference: &RhfConfig,
     warm: &mut ScfWarmStart,
 ) -> Result<RpaAnalyticGradient, FerricError> {
     check_analytic_scope(cfg, op)?;
-    let ctx = ParallelContext::default();
-    let obs = PreparedBasis::new(mol, obs_basis)?;
-    let dfbs = PreparedBasis::new(mol, aux_basis)?;
-    let bounds = SchwarzBounds::compute(op, &obs)?;
-    let rhf_cfg = crate::gradient::reference_config(jk);
-    let rhf = solve_rhf_warm(&ctx, mol, &obs, op, &bounds, &rhf_cfg, warm)?;
-    if !rhf.converged {
-        return Err(FerricError::ScfConvergence {
-            iterations: rhf.iterations,
-            last_energy: rhf.energy,
-        });
-    }
+    let (rhf, obs, dfbs, bounds) =
+        crate::gradient::solve_reference(mol, obs_basis, aux_basis, op, reference, warm)?;
     rpa_analytic_gradient_from_rhf(mol, &obs, &dfbs, op, &bounds, &rhf, cfg, RingOrder::Full)
 }
 
@@ -446,15 +434,18 @@ pub fn rpa_analytic_gradient_from_rhf(
     cfg: &PdepRpaConfig,
     order: RingOrder,
 ) -> Result<RpaAnalyticGradient, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "RPA analytic gradient")?;
     check_analytic_scope(cfg, op)?;
     let mut acc = PhaseAccumulator::new().report_on_drop("RPA analytic gradient");
-    let mp2_cfg = RiMp2Config {
-        frozen_core: cfg.frozen_core,
-        memory_budget_bytes: cfg.memory_budget_bytes,
-        ..Default::default()
-    };
     let ri = acc.time("intermediates (b_ov)", || {
-        compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)
+        compute_rpa_intermediates(
+            obs,
+            dfbs,
+            op,
+            rhf,
+            &rhf.orbital_spaces(mol, cfg.frozen_core)?,
+            cfg.memory_budget_bytes,
+        )
     })?;
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes);
     // Gate BEFORE the frequency loop allocates. This was a bare
@@ -483,7 +474,7 @@ pub fn rpa_analytic_gradient_from_rhf(
         rpa_ri_densities(
             &ri.b_ov,
             &eps[first..nocc_total],
-            &eps[nocc_total..],
+            &eps[nocc_total..nocc_total + ri.nvir],
             &freqs,
             &weights,
             order,

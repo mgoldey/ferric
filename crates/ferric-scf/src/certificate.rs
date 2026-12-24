@@ -10,12 +10,14 @@
 //! and stamp it (see the `ferric_core::certificate` module doc).
 
 use crate::options::KBuilderKind;
-use ferric_core::certificate::{energy_anchor, Certificate, EnergyAnchor, Grade, RunEnvelope};
+use ferric_core::certificate::{
+    energy_anchor, with_anchor_in_scope, Certificate, EnergyAnchor, Grade, RunEnvelope,
+};
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
-use ferric_integrals::operator::Operator;
+use ferric_integrals::operator::{Operator, OperatorKind};
 
 use crate::frequencies::{FrequencyConfig, FrequencyResult, HessianSource};
 use crate::optimize::{OptimizeConfig, SearchSettings};
@@ -71,6 +73,7 @@ pub fn scf_certificate(mol: &Molecule, result: &ScfResult, config: &RhfConfig) -
     for (name, detail) in approximations(mol, result, config) {
         c = c.with_approximation(name, detail);
     }
+    c = with_lindep(c, result);
     c = with_eri_route(c, config).with_run_choices();
     stability_warnings(&mut c, result);
     c = relativistic_cap(c, result);
@@ -87,6 +90,16 @@ pub fn scf_certificate(mol: &Molecule, result: &ScfResult, config: &RhfConfig) -
         c = c.cap_grade(Grade::Ungraded, why);
     }
     c
+}
+
+/// `c` with a `lindep` approximation when `result` dropped functions from a
+/// nearly linearly dependent basis: the energy is that of the smaller space.
+pub fn with_lindep(c: Certificate, result: &ScfResult) -> Certificate {
+    match result.linear_dependence() {
+        Ok(Some(l)) => c.with_approximation("lindep", l.describe()),
+        Ok(None) => c,
+        Err(e) => c.warn(format!("dropped basis functions not counted: {e}")),
+    }
 }
 
 /// `c` with the in-core ERI store as a route when the SCF served J/K from
@@ -173,14 +186,11 @@ fn approximations(
     let route = result.df_jk.as_ref();
     if let Some(r) = route.filter(|r| r.j_aux.is_some()) {
         let a = r.j_aux.as_ref().map_or("", crate::FitBasis::label);
-        // What ran, then what was requested and why (`explicit`, or the
-        // default: f64 for geometry/frequency tasks and beside a fitted ω = 0
-        // K, the recorded `k_aux`).
+        // What ran, then what was requested and why (`explicit`,
+        // `mixed_kernels` or the f64 default).
         let req = crate::df_j::resolve_ri_j_precision(
-            config.ri_j_task,
             config.ri_j_precision,
             crate::df_j::ri_j_site_for_functional(result.mos_alpha.nrows(), result.xc.as_deref()),
-            r.k_aux.is_some(),
         );
         out.push((
             "ri-j",
@@ -204,10 +214,7 @@ fn approximations(
     }
     // The pluggable exchange builder the solver ran: the route's decision,
     // so a `k_builder` that density fitting overrode is not certified.
-    // With `k_builder` unset, the default a restricted solve recorded.
-    let pluggable = scf_jk_route(result, config)
-        .and_then(|r| r.pluggable_k(config.k_builder))
-        .or_else(|| config.k_builder_route.get());
+    let pluggable = scf_jk_route(result, config).and_then(|r| r.pluggable_k(config.k_builder));
     match pluggable {
         Some(KBuilderKind::Link) => out.push(("link", "LinK screened exchange".to_string())),
         Some(KBuilderKind::Cosx) => {
@@ -850,6 +857,63 @@ pub fn qmmm_final_point_scf(
     Ok((mol, bs, r, scf))
 }
 
+/// Short label of the two-electron operator, for the certificate.
+pub fn operator_label(op: &Operator) -> String {
+    match op.kind {
+        OperatorKind::Coulomb => "coulomb".to_string(),
+        OperatorKind::ErfcCoulomb => format!("erfc(omega={})", op.omega),
+        OperatorKind::ErfCoulomb => format!("erf(omega={})", op.omega),
+        k => format!("{k:?}(omega={}, distance={})", op.omega, op.distance).to_lowercase(),
+    }
+}
+
+/// The anchor of the RI correlation kinds whose evidence scope is the common
+/// one (RHF, all electrons, Coulomb) and nothing else: `mp3` and `laplace-mp2`
+/// (every `n_quad` the minimax table supports is run; others are an error).
+/// `""` for every other kind.
+fn scope_only_anchor(kind: &str) -> &'static str {
+    match kind {
+        "mp3" => "MP3",
+        "laplace-mp2" => "Laplace RI-MP2",
+        _ => "",
+    }
+}
+
+/// The certificate every RI correlation method shares: `kind` on
+/// `reference`, the auxiliary basis, frozen core, and the correlation
+/// operator when it is not Coulomb. `mp3` and `laplace-mp2` on an RHF
+/// reference with every electron correlated carry their energy anchor.
+pub fn ri_correlation_certificate(
+    kind: &str,
+    reference: &Certificate,
+    aux: &str,
+    frozen_core: usize,
+    op: &Operator,
+) -> Certificate {
+    let c = Certificate::for_post_scf(kind, reference)
+        .with_ri(aux)
+        .with_frozen_core(frozen_core);
+    let in_scope = rhf_all_electron_coulomb(reference, frozen_core, op);
+    let c = with_anchor_in_scope(c, scope_only_anchor(kind), in_scope);
+    if op.kind == OperatorKind::Coulomb {
+        c
+    } else {
+        c.with_approximation("operator", operator_label(op))
+    }
+}
+
+/// Whether a correlation run is on an RHF `reference` with every electron
+/// correlated and the Coulomb operator: the common part of the scope of the
+/// closed-shell anchors (MP3, CCSD, attenuated, SCS and Laplace MP2), whose
+/// evidence tests run an exact-J/K RHF and no frozen core.
+pub fn rhf_all_electron_coulomb(
+    reference: &Certificate,
+    frozen_core: usize,
+    op: &Operator,
+) -> bool {
+    reference.capability == "rhf" && frozen_core == 0 && op.kind == OperatorKind::Coulomb
+}
+
 #[cfg(test)]
 mod result_class_tests {
     //! The wrapper certificates record what the wrapper adds, and stay
@@ -983,5 +1047,11 @@ mod result_class_tests {
             },
         );
         assert_eq!(c.warnings.len(), 2);
+    }
+
+    #[test]
+    fn operator_labels() {
+        assert_eq!(operator_label(&Operator::coulomb()), "coulomb");
+        assert_eq!(operator_label(&Operator::erfc(0.5)), "erfc(omega=0.5)");
     }
 }

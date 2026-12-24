@@ -1,24 +1,21 @@
-//! `RESULT_LOGGED` must name exactly the methods that actually emit a `result`.
-//!
-//! The list drives whether a method emits `result_unlogged`, and its own
-//! comment says "keep RESULT_LOGGED in step with the `rl.result(...)` call
-//! sites; a name here that has no matching call site would claim coverage that
-//! does not exist". Nothing enforced that.
+//! `logs_result` of the method table must be true for exactly the methods that
+//! actually emit a `result`. It decides whether a method emits
+//! `result_unlogged`.
 //!
 //! Both directions are wrong in different ways:
 //!
-//! * a name in the list with NO call site: the method emits neither `result`
+//! * a row that claims one with NO call site: the method emits neither `result`
 //!   nor `result_unlogged`, so the log is SILENT -- and silence is exactly the
 //!   ambiguity `result_unlogged` was added to remove ("unwired" vs "the run
 //!   died before finishing").
-//! * a call site with no name in the list: the method emits BOTH records, so a
+//! * a call site whose row does not claim it: the method emits BOTH records, so a
 //!   consumer sees a result and a claim that there is none.
 //!
 //! Checked by parsing the source rather than by running every method kind:
 //! `mp3` alone is a full SCF plus an O(N^6) step, and the CLI has 20 kinds.
 //! The parse is a real check because the two facts live in different places --
-//! a list near the top of `run()` and call sites scattered through the
-//! per-method functions -- which is what lets them drift.
+//! the table and call sites scattered through the per-method functions --
+//! which is what lets them drift.
 
 use std::path::{Path, PathBuf};
 
@@ -49,17 +46,11 @@ fn result_logged_names_exactly_the_methods_that_emit_a_result() {
     let src = std::fs::read_to_string(workspace_root().join("crates/ferric-cli/src/lib.rs"))
         .expect("read ferric-cli/src/lib.rs");
 
-    // The declared list.
-    let start = src
-        .find("const RESULT_LOGGED: &[&str] = &[")
-        .expect("RESULT_LOGGED must exist");
-    let end = src[start..].find("];").expect("unterminated RESULT_LOGGED") + start;
-    let mut declared: Vec<String> = src[start..end]
-        .lines()
-        .filter_map(|l| {
-            let t = l.trim().trim_end_matches(',');
-            t.strip_prefix('"')?.strip_suffix('"').map(str::to_string)
-        })
+    // The rows that claim one.
+    let mut declared: Vec<String> = ferric_cli::SUPPORTED_METHOD_KINDS
+        .iter()
+        .filter(|k| ferric_cli::logs_result(k))
+        .map(|k| k.to_string())
         .collect();
 
     // The actual call sites: `rl.result(\n    "<kind>",`.
@@ -98,7 +89,7 @@ fn result_logged_names_exactly_the_methods_that_emit_a_result() {
     );
     assert_eq!(
         declared, called,
-        "RESULT_LOGGED and the rl.result(...) call sites disagree.\n  \
+        "`logs_result` and the rl.result(...) call sites disagree.\n  \
          declared: {declared:?}\n  called  : {called:?}\n\
          A name declared with no call site makes the log SILENT for that \
          method (neither result nor result_unlogged), which is the exact \

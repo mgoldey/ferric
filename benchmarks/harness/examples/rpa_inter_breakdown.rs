@@ -8,7 +8,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex;
-use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+use ferric_mp2::rimp2::compute_rpa_intermediates;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use std::time::Instant;
@@ -38,13 +38,16 @@ fn main() {
     );
 
     // Component: full stage
-    let mp2_cfg = RiMp2Config {
-        frozen_core: 6,
-        memory_budget_bytes: None,
-        ..Default::default()
-    };
     let t = Instant::now();
-    let inter = compute_rpa_intermediates(&mol, &obs, &dfbs, op, &rhf, &mp2_cfg).unwrap();
+    let inter = compute_rpa_intermediates(
+        &obs,
+        &dfbs,
+        op,
+        &rhf,
+        &rhf.orbital_spaces(&mol, 6).unwrap(),
+        None,
+    )
+    .unwrap();
     let whole = t.elapsed().as_secs_f64() * 1e3;
     println!(
         "compute_rpa_intermediates: {whole:8.1} ms  (b_ov {}x{})",

@@ -23,6 +23,7 @@
 
 use crate::rimp2::{compute_rpa_intermediates_spin, RiMp2Config, RpaIntermediates, SpinOv};
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::OrbitalSpaces;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::worker_width::{ordered_waves, slab_waves, WorkerWidth};
 use ferric_core::FerricError;
@@ -157,14 +158,18 @@ pub struct UMp2Amplitudes {
 /// actionable "raise budget_gb" diagnostic.
 ///
 /// The occupancy arithmetic MIRRORS `compute_rpa_intermediates_spin` exactly
-/// (`nocc_σ = (N ± 2S)/2`, `nvir_σ = nbas − nocc_total_σ`, active occupied via
+/// (`nocc_σ = (N ± 2S)/2`, `nvir_σ = nmo_σ − nocc_total_σ`, active occupied via
 /// [`active_occ`]). That is a duplication, but a small, closed-form one over
 /// integer counts — not a second implementation of the ALLOCATION shapes, which
 /// is the drift class this pass is removing. Returning an error for a bad
 /// frozen-core count matches what the builder would have done.
+///
+/// `nmo` is `[α, β]`: the MOs a finished SCF retained, or before one the
+/// basis size, which is their upper bound (a linearly dependent basis loses
+/// functions).
 fn u_mo_side_dims(
     mol: &Molecule,
-    nbas: usize,
+    nmo: [usize; 2],
     naux: usize,
     frozen_core: usize,
 ) -> Result<(usize, usize, usize, usize, usize), FerricError> {
@@ -174,15 +179,25 @@ fn u_mo_side_dims(
     let nocc_total_b = ((nelec_total as i32 - two_s) / 2) as usize;
     let no_a = crate::rimp2::active_occ(nocc_total_a, frozen_core)?;
     let no_b = crate::rimp2::active_occ(nocc_total_b, frozen_core)?;
-    // `nbas`, not the retained count: `compute_rpa_intermediates_spin` builds
-    // its blocks over every column, lindep padding included (exact zeros).
-    Ok((naux, no_a, nbas - nocc_total_a, no_b, nbas - nocc_total_b))
+    Ok((
+        naux,
+        no_a,
+        nmo[0] - nocc_total_a,
+        no_b,
+        nmo[1] - nocc_total_b,
+    ))
+}
+
+/// `[α, β]` MO columns of an unrestricted-shaped `scf`.
+fn spin_mo_counts(scf: &ScfResult) -> [usize; 2] {
+    [scf.mos_a().ncols(), scf.mos_b().ncols()]
 }
 
 /// The U-RI-MP2 energy lane's MO-side admission ([`u_ri_mp2`]'s own check)
 /// from the molecule and the basis sizes alone, for a driver to call BEFORE
-/// the reference SCF. The shapes do not depend on the SCF, so this is the
-/// same verdict and width the post-SCF check returns.
+/// the reference SCF. The shapes depend on the SCF only when it drops
+/// linearly dependent functions, and then this charge is an upper bound;
+/// otherwise it is the same verdict and width the post-SCF check returns.
 pub fn u_ri_mp2_preflight(
     mol: &Molecule,
     nbas: usize,
@@ -190,7 +205,7 @@ pub fn u_ri_mp2_preflight(
     frozen_core: usize,
     budget_bytes: usize,
 ) -> Result<ferric_core::worker_width::WorkerWidth, FerricError> {
-    let (naux, no_a, nv_a, no_b, nv_b) = u_mo_side_dims(mol, nbas, naux, frozen_core)?;
+    let (naux, no_a, nv_a, no_b, nv_b) = u_mo_side_dims(mol, [nbas; 2], naux, frozen_core)?;
     crate::rimp2::check_u_mo_side_alloc("U-RI-MP2", naux, no_a, nv_a, no_b, nv_b, 0, budget_bytes)
 }
 
@@ -230,10 +245,16 @@ pub fn u_ri_mp2(
             "u_ri_mp2: requires UHF or ROHF reference".into(),
         ));
     }
+    ferric_scf::occupations::check_perturbative_reference(
+        mol,
+        scf,
+        config.frozen_core,
+        "U-RI-MP2",
+    )?;
     let e_singles = rohf_singles_energy(mol, scf, config.frozen_core)?;
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies; UHF borrowed.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let scf: &ScfResult = &scf_view;
+    let scf = &*scf_view.retained()?;
 
     // Gate BEFORE the spin intermediates, not after.
     //
@@ -249,7 +270,7 @@ pub fn u_ri_mp2(
     // The shapes are derived from the SCF result rather than from the built
     // intermediates, which is what makes the reordering possible at all.
     let (naux, no_a, nv_a, no_b, nv_b) =
-        u_mo_side_dims(mol, obs.nbasis(), dfbs.nbasis(), config.frozen_core)?;
+        u_mo_side_dims(mol, spin_mo_counts(scf), dfbs.nbasis(), config.frozen_core)?;
     let dims = (naux, no_a, nv_a, no_b, nv_b);
     let (e_aa, e_bb, e_ab) = if crate::rimp2::device_in_play() {
         u_energy_aux_major(mol, obs, dfbs, op, scf, config, dims)?
@@ -294,8 +315,25 @@ fn u_energy_aux_major(
         crate::rimp2::eri3_budget_bytes(config.memory_budget_bytes),
     )?;
 
-    let inter_a = compute_rpa_intermediates_spin(mol, obs, dfbs, op, scf, config, true)?;
-    let inter_b = compute_rpa_intermediates_spin(mol, obs, dfbs, op, scf, config, false)?;
+    let spaces = scf.orbital_spaces(mol, config.frozen_core)?;
+    let inter_a = compute_rpa_intermediates_spin(
+        obs,
+        dfbs,
+        op,
+        scf,
+        &spaces,
+        config.memory_budget_bytes,
+        true,
+    )?;
+    let inter_b = compute_rpa_intermediates_spin(
+        obs,
+        dfbs,
+        op,
+        scf,
+        &spaces,
+        config.memory_budget_bytes,
+        false,
+    )?;
 
     // DEBIT the shared pool for BOTH spins' b_ov, held for the rest of this
     // function -- which is exactly how long they are resident.
@@ -415,7 +453,7 @@ fn u_energy_stored(
     for _ in 0..3 {
         crate::rimp2::note_mixed_ran_on_cpu(mixed_ok);
     }
-    let spins = both_spin_ov_blocks(mol, obs, scf, config.frozen_core)?;
+    let spins = both_spin_ov_blocks(scf, &scf.orbital_spaces(mol, config.frozen_core)?)?;
     let [mut b_a, mut b_b] = u_ov_panels(
         (obs, dfbs, op),
         &spins,
@@ -448,21 +486,19 @@ fn u_energy_stored(
 
 /// Both spins' [`SpinOv`] of a UHF-shaped reference, alpha first.
 pub fn both_spin_ov_blocks(
-    mol: &Molecule,
-    obs: &PreparedBasis,
     scf: &ScfResult,
-    frozen_core: usize,
+    spaces: &OrbitalSpaces,
 ) -> Result<[SpinOv; 2], FerricError> {
     Ok([
-        crate::rimp2::spin_ov_blocks(mol, obs, scf, frozen_core, true)?,
-        crate::rimp2::spin_ov_blocks(mol, obs, scf, frozen_core, false)?,
+        crate::rimp2::spin_ov_blocks(scf, spaces, true)?,
+        crate::rimp2::spin_ov_blocks(scf, spaces, false)?,
     ])
 }
 
 /// `B_σ(P|ia)` of both spins under `op` in occupied panels
 /// ([`crate::mo_factors::ov_panels`]), Coulomb-fitted: one metric
 /// factorization (at `metric_budget` bytes) and one AO source (built at
-/// `source_budget`) for the two spins, and one AO pass where both are stored
+/// `source_budget` under the storage policy, [`crate::mo_factors::ao_source`]) for the two spins, and one AO pass where both are stored
 /// whole. The source and the metric factor are freed on return unless a factor
 /// is recomputed, which keeps them for its producer.
 pub fn u_ov_panels<'p>(
@@ -476,12 +512,7 @@ pub fn u_ov_panels<'p>(
     use crate::mo_factors::{dressed_mo_blocks_into, ov_panels_by, MoPair};
     let (src_op, m) =
         crate::omega_ri::fit_dressing(&crate::rimp2::RiFit::Coulomb, op, dfbs, metric_budget)?;
-    let src = ferric_integrals::three_index_source::ThreeIndexSource::build(
-        src_op,
-        obs,
-        dfbs,
-        source_budget,
-    )?;
+    let src = crate::mo_factors::ao_source(src_op, obs, dfbs, source_budget)?;
     let naux = m.nrows();
     let held = std::rc::Rc::new((std::cell::RefCell::new(src), m));
     let both = ov_panels_by(
@@ -721,6 +752,19 @@ pub fn u_ri_mp2_from_parts(
     eps_a: &[f64],
     eps_b: &[f64],
 ) -> Result<URiMp2Components, FerricError> {
+    u_ri_mp2_from_parts_at_width(inter_a, inter_b, eps_a, eps_b, WorkerWidth::UNBOUNDED)
+}
+
+/// [`u_ri_mp2_from_parts`] with at most `width` pair blocks live at once, for a
+/// caller whose budget holds fewer than the pool's workers. The bits do not
+/// depend on the width.
+pub fn u_ri_mp2_from_parts_at_width(
+    inter_a: &RpaIntermediates,
+    inter_b: &RpaIntermediates,
+    eps_a: &[f64],
+    eps_b: &[f64],
+    width: WorkerWidth,
+) -> Result<URiMp2Components, FerricError> {
     if inter_a.naux != inter_b.naux {
         return Err(FerricError::General(format!(
             "u_ri_mp2_from_parts: alpha and beta intermediates have different aux dimensions \
@@ -755,24 +799,17 @@ pub fn u_ri_mp2_from_parts(
     }
     let live = |i: &RpaIntermediates| i.nocc > 0 && i.nvir > 0;
     let e_aa = if live(inter_a) {
-        same_spin_pair_energy(inter_a, eps_a, false, WorkerWidth::UNBOUNDED)
+        same_spin_pair_energy(inter_a, eps_a, false, width)
     } else {
         0.0
     };
     let e_bb = if live(inter_b) {
-        same_spin_pair_energy(inter_b, eps_b, false, WorkerWidth::UNBOUNDED)
+        same_spin_pair_energy(inter_b, eps_b, false, width)
     } else {
         0.0
     };
     let e_ab = if live(inter_a) && live(inter_b) {
-        opposite_spin_pair_energy(
-            inter_a,
-            inter_b,
-            eps_a,
-            eps_b,
-            false,
-            WorkerWidth::UNBOUNDED,
-        )
+        opposite_spin_pair_energy(inter_a, inter_b, eps_a, eps_b, false, width)
     } else {
         0.0
     };
@@ -804,14 +841,14 @@ pub fn compute_u_mp2_amplitudes(
     }
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies; UHF borrowed.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let scf: &ScfResult = &scf_view;
+    let scf = &*scf_view.retained()?;
 
     // Gate BEFORE the spin intermediates — same defect and same reasoning as in
     // `u_ri_mp2` above: this guard charges `inter_a`/`inter_b` themselves, so
     // running it after they are built means an over-budget job OOMs inside the
     // allocation the guard exists to refuse. See `u_mo_side_dims`.
     let (naux, no_a, nv_a, no_b, nv_b) =
-        u_mo_side_dims(mol, obs.nbasis(), dfbs.nbasis(), config.frozen_core)?;
+        u_mo_side_dims(mol, spin_mo_counts(scf), dfbs.nbasis(), config.frozen_core)?;
     let width = crate::rimp2::check_u_mo_side_alloc(
         "U-MP2 amplitudes",
         naux,
@@ -867,8 +904,25 @@ pub fn compute_u_mp2_amplitudes(
             .saturating_mul(nv2)
             .saturating_mul(8)
     };
-    let inter_a = compute_rpa_intermediates_spin(mol, obs, dfbs, op, scf, config, true)?;
-    let inter_b = compute_rpa_intermediates_spin(mol, obs, dfbs, op, scf, config, false)?;
+    let spaces = scf.orbital_spaces(mol, config.frozen_core)?;
+    let inter_a = compute_rpa_intermediates_spin(
+        obs,
+        dfbs,
+        op,
+        scf,
+        &spaces,
+        config.memory_budget_bytes,
+        true,
+    )?;
+    let inter_b = compute_rpa_intermediates_spin(
+        obs,
+        dfbs,
+        op,
+        scf,
+        &spaces,
+        config.memory_budget_bytes,
+        false,
+    )?;
 
     // Taken AFTER the two builds, for the reason spelled out in `u_ri_mp2`:
     // a b_ov reservation held ACROSS `compute_rpa_intermediates_spin` is
@@ -1096,7 +1150,7 @@ fn same_spin_energy_only(ch: SpinChannel, mixed_ok: bool, width: WorkerWidth) ->
             let b_i = b.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
             // (nvir, (nocc-i)*nvir); g_i[a, (j-i)*nvir+b] = (ia|jb), j >= i
             let b_tail = b.slice(ndarray::s![.., i * nvir..]);
-            let g_i = b_i.t().dot(&b_tail);
+            let g_i = crate::rimp2::pair_block(&b_i, &b_tail, (i, nvir));
             same_spin_block_energy(&g_i.view(), i, ch)
         },
         |_, e| partials.push(e),
@@ -1111,16 +1165,17 @@ fn same_spin_energy_only(ch: SpinChannel, mixed_ok: bool, width: WorkerWidth) ->
 /// The same pair arithmetic as [`u_ri_mp2_from_parts`]
 /// (`same_spin_block_energy`, `opposite_spin_block_energy`) on blocks from
 /// [`crate::rimp2::signed_pair_block`]; CPU only, per-i partials summed in
-/// ascending i. The `+` factors of the two spins must share one aux basis, and
-/// so must the `−` factors.
+/// ascending i, at most `width` blocks live at once (the bits do not depend on
+/// it). The `+` factors of the two spins must share one aux basis, and so must
+/// the `−` factors.
 pub fn u_ri_mp2_signed_from_parts(
     (pos_a, neg_a): (&RpaIntermediates, &RpaIntermediates),
     (pos_b, neg_b): (&RpaIntermediates, &RpaIntermediates),
     eps_a: &[f64],
     eps_b: &[f64],
+    width: WorkerWidth,
 ) -> Result<URiMp2Components, FerricError> {
     use crate::rimp2::{signed_pair_block, SignedBOv};
-    use rayon::prelude::*;
     if pos_a.naux != pos_b.naux || neg_a.naux != neg_b.naux {
         return Err(FerricError::General(format!(
             "u_ri_mp2_signed_from_parts: the + factors ({} vs {}) or the - factors ({} vs {}) \
@@ -1164,32 +1219,31 @@ pub fn u_ri_mp2_signed_from_parts(
         }
     }
     let (ch_a, ch_b) = (channel(pos_a, eps_a), channel(pos_b, eps_b));
+    // The ordered sum of `n` occupied orbitals' partials at the width.
+    let sum = |n: usize, partial: &(dyn Fn(usize) -> f64 + Sync)| -> f64 {
+        let mut partials = Vec::with_capacity(n);
+        let wave = width.wave_len(U_G_I_WIDTH, n);
+        ordered_waves(n, wave, partial, |_, e| partials.push(e));
+        partials.into_iter().sum()
+    };
     let same = |f: SignedBOv, ch: SpinChannel| -> f64 {
         if ch.nocc == 0 || ch.nvir == 0 {
             return 0.0;
         }
         let nv = ch.nvir;
-        let partials: Vec<f64> = (0..ch.nocc)
-            .into_par_iter()
-            .map(|i| {
-                let g = signed_pair_block(f, i * nv..(i + 1) * nv, f, i * nv..);
-                same_spin_block_energy(&g.view(), i, ch)
-            })
-            .collect();
-        partials.into_iter().sum()
+        sum(ch.nocc, &|i| {
+            let g = signed_pair_block(f, i * nv..(i + 1) * nv, f, (i, nv));
+            same_spin_block_energy(&g.view(), i, ch)
+        })
     };
     let e_aa = same(fa, ch_a);
     let e_bb = same(fb, ch_b);
     let e_ab = if ch_a.nocc * ch_a.nvir > 0 && ch_b.nocc * ch_b.nvir > 0 {
         let nv = ch_a.nvir;
-        let partials: Vec<f64> = (0..ch_a.nocc)
-            .into_par_iter()
-            .map(|i| {
-                let g = signed_pair_block(fa, i * nv..(i + 1) * nv, fb, 0..);
-                opposite_spin_block_energy(&g.view(), i, ch_a, ch_b)
-            })
-            .collect();
-        partials.into_iter().sum()
+        sum(ch_a.nocc, &|i| {
+            let g = signed_pair_block(fa, i * nv..(i + 1) * nv, fb, (0, ch_b.nvir));
+            opposite_spin_block_energy(&g.view(), i, ch_a, ch_b)
+        })
     } else {
         0.0
     };
@@ -1271,7 +1325,7 @@ pub fn same_spin_pair_kernel_at_width(
             let b_i = b.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
             // (nvir, (nocc-i)*nvir); g_i[a, (j-i)*nvir+b] = (ia|jb), j >= i
             let b_tail = b.slice(ndarray::s![.., i * nvir..]);
-            let g_i = b_i.t().dot(&b_tail);
+            let g_i = crate::rimp2::pair_block(&b_i, &b_tail, (i, nvir));
             let eps_i = eps[first_occ + i];
             for j in i..nocc {
                 let jcol = (j - i) * nvir;
@@ -1329,7 +1383,8 @@ fn opposite_spin_energy_only(
         width.wave_len(U_G_I_WIDTH, ch_a.nocc),
         |i| {
             let bi = b_a.slice(ndarray::s![.., i * nvir_a..(i + 1) * nvir_a]);
-            let g_i = bi.t().dot(b_b); // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
+            // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
+            let g_i = crate::rimp2::pair_block(&bi, &b_b.view(), (0, ch_b.nvir));
             opposite_spin_block_energy(&g_i.view(), i, ch_a, ch_b)
         },
         |_, e| partials.push(e),
@@ -1396,7 +1451,8 @@ pub fn opposite_spin_pair_kernel_at_width(
         width.wave_len(U_G_I_WIDTH, nocc_a),
         |i, mut t_i, energy_i_slot| {
             let bi = b_a.slice(ndarray::s![.., i * nvir_a..(i + 1) * nvir_a]);
-            let g_i = bi.t().dot(b_b); // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
+            // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
+            let g_i = crate::rimp2::pair_block(&bi, &b_b.view(), (0, ch_b.nvir));
             let eps_i = eps_a[first_occ_a + i];
             let mut energy_i = 0.0;
             for a in 0..nvir_a {
@@ -1604,15 +1660,15 @@ fn u_mp2_density_weighted(
     let p_oo_b = gram_sum_slabbed("U-MP2 density P_oo^β partials", &oo_b_terms, ob, k_slab);
 
     use crate::orbital_gradient_gemm::ordered_task_sum;
-    use ndarray::linalg::general_mat_mul;
+    use ferric_core::linalg::gemm;
     let p_vv_a = ordered_task_sum("U-MP2 density P_vv^α partials", oa, (va, va), |i, acc| {
         for j in 0..oa {
             let a = t_aa.slice(s![i, j, .., ..]);
-            general_mat_mul(0.5 * w_ss, &a, &a.t(), 1.0, acc);
+            gemm(0.5 * w_ss, &a, &a.t(), 1.0, acc);
         }
         for jj in 0..ob {
             let c = t_ab.slice(s![i, jj, .., ..]);
-            general_mat_mul(w_os, &c, &c.t(), 1.0, acc);
+            gemm(w_os, &c, &c.t(), 1.0, acc);
         }
     });
     let p_vv_b = ordered_task_sum(
@@ -1623,14 +1679,14 @@ fn u_mp2_density_weighted(
             if n < ob {
                 for j in 0..ob {
                     let b = t_bb.slice(s![n, j, .., ..]);
-                    general_mat_mul(0.5 * w_ss, &b, &b.t(), 1.0, acc);
+                    gemm(0.5 * w_ss, &b, &b.t(), 1.0, acc);
                 }
             } else {
                 let z = t_ab
                     .slice(s![n - ob, .., .., ..])
                     .into_shape_with_order((ob * va, vb))
                     .expect("standard-layout t_ab");
-                general_mat_mul(w_os, &z.t(), &z, 1.0, acc);
+                gemm(w_os, &z.t(), &z, 1.0, acc);
             }
         },
     );
@@ -1668,7 +1724,7 @@ fn gram_sum_slabbed(
         let (t, k0, k1) = tasks[n];
         let (x, alpha) = &terms[t];
         let xs = x.slice(s![.., k0..k1]);
-        ndarray::linalg::general_mat_mul(*alpha, &xs, &xs.t(), 1.0, acc);
+        ferric_core::linalg::gemm(*alpha, &xs, &xs.t(), 1.0, acc);
     })
 }
 
@@ -1818,14 +1874,16 @@ fn u_mp2_orbital_gradient_kernel(
         charge_pair_scratch, contract_vv_gamma, cross_gamma_rows, ordered_task_sum,
         pair_gamma_rows, pair_ooov_term, par_gemm_tn,
     };
-    use ndarray::linalg::general_mat_mul;
+    use ferric_core::linalg::gemm;
     use ndarray::s;
     let (oa, va, ob, vb, naux) = (ba.nocc, ba.nvir, bb.nocc, bb.nvir, ba.naux);
     assert_eq!(t_aa.dim(), (oa, oa, va, va), "U-MP2 gradient: t_aa shape");
     assert_eq!(t_bb.dim(), (ob, ob, vb, vb), "U-MP2 gradient: t_bb shape");
     assert_eq!(t_ab.dim(), (oa, ob, va, vb), "U-MP2 gradient: t_ab shape");
-    let blk_aa = |i: usize, j: usize| t_aa.slice_move(s![i, j, .., ..]);
-    let blk_bb = |i: usize, j: usize| t_bb.slice_move(s![i, j, .., ..]);
+    let pair_aa =
+        |i: usize, j: usize| [(i, j), (j, i)].map(|(i, j)| t_aa.slice_move(s![i, j, .., ..]));
+    let pair_bb =
+        |i: usize, j: usize| [(i, j), (j, i)].map(|(i, j)| t_bb.slice_move(s![i, j, .., ..]));
     let ab = |i: usize, jj: usize| t_ab.slice_move(s![i, jj, .., ..]);
     let _scratch = charge_pair_scratch("U-MP2 gradient pair scratch", va.max(vb));
 
@@ -1840,10 +1898,10 @@ fn u_mp2_orbital_gradient_kernel(
     // Γ rows: same-spin `k` first, then the αβ `k`.
     let tok = acc.begin("  U-MP2 grad: Γ pair GEMMs");
     let mut gamma_a = Array2::<f64>::zeros((2 * oa, naux * va));
-    pair_gamma_rows(&blk_aa, 1.0, 1.0, 0.5, ba, gamma_a.slice_mut(s![..oa, ..]));
+    pair_gamma_rows(&pair_aa, 1.0, 1.0, 0.5, ba, gamma_a.slice_mut(s![..oa, ..]));
     cross_gamma_rows(&ab, va, bb, gamma_a.slice_mut(s![oa.., ..]));
     let mut gamma_b = Array2::<f64>::zeros((2 * ob, naux * vb));
-    pair_gamma_rows(&blk_bb, 1.0, 1.0, 0.5, bb, gamma_b.slice_mut(s![..ob, ..]));
+    pair_gamma_rows(&pair_bb, 1.0, 1.0, 0.5, bb, gamma_b.slice_mut(s![..ob, ..]));
     let ab_t = |k: usize, i: usize| ab(i, k).reversed_axes();
     cross_gamma_rows(&ab_t, vb, ba, gamma_b.slice_mut(s![ob.., ..]));
     acc.stop_nested(tok);
@@ -1874,10 +1932,10 @@ fn u_mp2_orbital_gradient_kernel(
         (va, 2 * oa),
         |i, acc| {
             let (mut same, mut cross) = acc.multi_slice_mut((s![.., ..oa], s![.., oa..]));
-            pair_ooov_term(&blk_aa, 1.0, 1.0, -0.5, &ooov_a, i, oa, va, &mut same);
+            pair_ooov_term(&pair_aa, 1.0, 1.0, -0.5, &ooov_a, i, oa, va, &mut same);
             for jj in 0..ob {
                 let o = ooov_ab.slice(s![i * oa..(i + 1) * oa, jj * vb..(jj + 1) * vb]);
-                general_mat_mul(-1.0, &ab(i, jj), &o.t(), 1.0, &mut cross);
+                gemm(-1.0, &ab(i, jj), &o.t(), 1.0, &mut cross);
             }
         },
     );
@@ -1888,12 +1946,12 @@ fn u_mp2_orbital_gradient_kernel(
         |n, acc| {
             let (mut same, mut cross) = acc.multi_slice_mut((s![.., ..ob], s![.., ob..]));
             if n < ob {
-                pair_ooov_term(&blk_bb, 1.0, 1.0, -0.5, &ooov_b, n, ob, vb, &mut same);
+                pair_ooov_term(&pair_bb, 1.0, 1.0, -0.5, &ooov_b, n, ob, vb, &mut same);
             } else {
                 let i = n - ob;
                 for jj in 0..ob {
                     let o = ovoo_ab.slice(s![i * va..(i + 1) * va, jj * ob..(jj + 1) * ob]);
-                    general_mat_mul(-1.0, &ab(i, jj).t(), &o, 1.0, &mut cross);
+                    gemm(-1.0, &ab(i, jj).t(), &o, 1.0, &mut cross);
                 }
             }
         },
@@ -1986,6 +2044,8 @@ pub(crate) fn u_mp2_energy_fixed_eps(
     use crate::rimp2::cholesky_inverse_sqrt;
     use ferric_integrals::threeindex;
 
+    use ferric_core::orbitals::retained_mos;
+    let (c_a, c_b) = (retained_mos(c_a)?, retained_mos(c_b)?);
     let nmo_a = c_a.ncols();
     let nmo_b = c_b.ncols();
     let nvir_a = nmo_a - nocc_a;
@@ -2105,7 +2165,7 @@ mod tests {
             .with_density_conv(1e-8);
         let uhf = solve_uhf(&ctx, &mol, &obs, &bounds, &uhf_cfg).unwrap();
         let cfg = RiMp2Config::default();
-        let dims = u_mo_side_dims(&mol, obs.nbasis(), dfbs.nbasis(), 0).unwrap();
+        let dims = u_mo_side_dims(&mol, [obs.nbasis(); 2], dfbs.nbasis(), 0).unwrap();
         let bits = |e: (f64, f64, f64)| [e.0.to_bits(), e.1.to_bits(), e.2.to_bits()];
         let aux_major = u_energy_aux_major(&mol, &obs, &dfbs, op, &uhf, &cfg, dims).unwrap();
         let mem = with_policy(StoragePolicy::Memory, || {
@@ -2707,26 +2767,11 @@ mod tests {
             .with_density_conv(1e-8);
         let uhf = solve_uhf(&ctx, &mol, &obs, &bounds, &uhf_cfg).unwrap();
 
-        let inter_a = compute_rpa_intermediates_spin(
-            &mol,
-            &obs,
-            &dfbs,
-            op,
-            &uhf,
-            &RiMp2Config::default(),
-            true,
-        )
-        .unwrap();
-        let inter_b = compute_rpa_intermediates_spin(
-            &mol,
-            &obs,
-            &dfbs,
-            op,
-            &uhf,
-            &RiMp2Config::default(),
-            false,
-        )
-        .unwrap();
+        let spaces = uhf.orbital_spaces(&mol, 0).unwrap();
+        let inter_a =
+            compute_rpa_intermediates_spin(&obs, &dfbs, op, &uhf, &spaces, None, true).unwrap();
+        let inter_b =
+            compute_rpa_intermediates_spin(&obs, &dfbs, op, &uhf, &spaces, None, false).unwrap();
         let eps_a: &[f64] = &uhf.eps_alpha;
         let eps_b: &[f64] = uhf.eps_beta.as_deref().unwrap_or(&uhf.eps_alpha);
 

@@ -1,5 +1,5 @@
-//! What a long geometry run leaves on disk, so that a killed run loses at
-//! most one step.
+//! What a long geometry run leaves on disk, so that a killed run, or a power
+//! cut, loses at most one step (or steps that took under a second together).
 //!
 //! Three pieces, all opt-in from the library's side (a library caller that
 //! sets nothing gets exactly the old behaviour and no files):
@@ -11,8 +11,10 @@
 //!   driver, the step, the energy, the max and RMS gradient, the length of
 //!   the step that reached it, whether it was accepted and the coordinates
 //!   (Bohr). When a path is set, every accepted point is also written there
-//!   as an XYZ file (Angstrom), atomically, so a killed run always leaves a
-//!   complete, usable last geometry. The CLI sets that path on every
+//!   as an XYZ file (Angstrom), atomically and synced, so a killed run or a
+//!   power cut always leaves a complete, usable geometry. Points that come
+//!   within a second of the last write wait for the next one, or for the end
+//!   of the search, which always writes (`LastGeometry`). The CLI sets that path on every
 //!   `task = "optimize"` run.
 //! * **Optimizer resume file** (`GeomRestart::resume`): the complete BFGS
 //!   state after every step, atomically. A later run with the same identity
@@ -64,9 +66,11 @@ use crate::checkpoint::{BuildStamp, CheckpointError, FieldClass, IdentityField, 
 use ferric_core::mol::Molecule;
 use ferric_core::units::BOHR_TO_ANGSTROM;
 use ferric_core::FerricError;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// A resume file the caller asked for, and what it must match.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,7 +90,8 @@ pub struct ResumeSpec {
 /// The default writes nothing.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GeomRestart {
-    /// Write every accepted geometry here as XYZ (Angstrom), atomically. A
+    /// Keep the last accepted geometry here as XYZ (Angstrom), replaced
+    /// atomically and synced, at most once a second and always at the end. A
     /// failed write warns once and the run goes on.
     pub last_geometry: Option<PathBuf>,
     /// Keep the optimizer state in this resume file and continue from it.
@@ -114,9 +119,61 @@ pub fn xyz_text(mol: &Molecule, comment: &str) -> String {
 /// (the resume file, which the user asked for, is the one that errors).
 static LAST_GEOMETRY_WARNED: AtomicBool = AtomicBool::new(false);
 
-/// Atomically write `mol` to `path` as XYZ. Never fails the run.
-pub(crate) fn write_last_geometry(path: &Path, mol: &Molecule, comment: &str) {
-    if let Err(e) = write_atomic(path, xyz_text(mol, comment).as_bytes()) {
+/// Least time from the end of one last-geometry write to the start of the
+/// next: a write syncs the file and its directory, which takes longer than a
+/// step of a small molecule.
+const LAST_GEOMETRY_EVERY: Duration = Duration::from_secs(1);
+
+/// The last-geometry file of one search. Each write replaces it by a synced
+/// temp file, so it is complete at every moment, also after a power cut. A
+/// point that comes too soon after a write is kept, and written when the
+/// search ends (on drop, so also when it ends in an error) unless a later
+/// point replaced it.
+pub(crate) struct LastGeometry {
+    path: Option<PathBuf>,
+    every: Duration,
+    written: Cell<Option<Instant>>,
+    waiting: RefCell<Option<String>>,
+}
+
+impl LastGeometry {
+    /// `None` writes nothing.
+    pub(crate) fn new(path: Option<PathBuf>) -> Self {
+        Self {
+            path,
+            every: LAST_GEOMETRY_EVERY,
+            written: Cell::new(None),
+            waiting: RefCell::new(None),
+        }
+    }
+
+    /// `mol` is the last geometry now.
+    fn set(&self, mol: &Molecule, comment: &str) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let text = xyz_text(mol, comment);
+        if self.written.get().is_some_and(|t| t.elapsed() < self.every) {
+            *self.waiting.borrow_mut() = Some(text);
+            return;
+        }
+        *self.waiting.borrow_mut() = None;
+        write_last_geometry(path, &text);
+        self.written.set(Some(Instant::now()));
+    }
+}
+
+impl Drop for LastGeometry {
+    fn drop(&mut self) {
+        if let (Some(path), Some(text)) = (&self.path, self.waiting.get_mut().take()) {
+            write_last_geometry(path, &text);
+        }
+    }
+}
+
+/// Atomically write `text` to `path`. Never fails the run.
+fn write_last_geometry(path: &Path, text: &str) {
+    if let Err(e) = write_atomic(path, text.as_bytes()) {
         if !LAST_GEOMETRY_WARNED.swap(true, Ordering::SeqCst) {
             eprintln!(
                 "[warning] could not write the last geometry to {}: {e}; the run \
@@ -197,16 +254,16 @@ pub(crate) fn step_record(driver: &str, point: GeomPoint<'_>, x: &[f64]) {
 /// [`step_record`] plus, for an accepted point, the last-geometry file.
 pub(crate) fn record_point(
     driver: &str,
-    last_geometry: Option<&Path>,
+    last_geometry: &LastGeometry,
     mol: &Molecule,
     point: GeomPoint<'_>,
 ) {
     let x = flat_coords(mol);
     step_record(driver, point, &x);
-    if let (true, Some(path)) = (point.accepted, last_geometry) {
+    if point.accepted {
         let (step, energy) = (point.step, point.energy);
         let comment = format!("{driver} step {step} E = {energy:.12} Hartree (ferric)");
-        write_last_geometry(path, mol, &comment);
+        last_geometry.set(mol, &comment);
     }
 }
 
@@ -335,4 +392,43 @@ pub(crate) fn resume_error(path: &Path, what: &str, e: &CheckpointError) -> Ferr
          delete it to start this calculation from the beginning, or turn resume off",
         path.display()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A point soon after a write waits, a later one replaces it, and the end
+    /// of the search writes the last one. Without a least time every point is
+    /// written at once.
+    #[test]
+    fn close_points_wait_and_the_end_writes_the_last() {
+        let dir = std::env::temp_dir().join(format!("ferric-last-geom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("w.opt.xyz");
+        let mol = Molecule::parse_xyz("1\n\nHe 0 0 0\n", 0, 1).unwrap();
+        let on_disk = || {
+            let text = std::fs::read_to_string(&path).unwrap();
+            text.lines().nth(1).unwrap().to_string()
+        };
+        let mut hour = LastGeometry::new(Some(path.clone()));
+        hour.every = Duration::from_secs(3600);
+        for k in 0..4 {
+            hour.set(&mol, &format!("step {k}"));
+            assert_eq!(on_disk(), "step 0");
+        }
+        drop(hour);
+        assert_eq!(on_disk(), "step 3");
+        let mut always = LastGeometry::new(Some(path.clone()));
+        always.every = Duration::ZERO;
+        for k in 4..7 {
+            always.set(&mol, &format!("step {k}"));
+            assert_eq!(on_disk(), format!("step {k}"));
+        }
+        std::fs::remove_file(&path).unwrap();
+        // Nothing waits, so the end does not write again.
+        drop(always);
+        assert!(!path.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

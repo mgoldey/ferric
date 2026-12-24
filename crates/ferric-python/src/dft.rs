@@ -108,6 +108,20 @@ impl MethodResult for PyDftResult {
 
 #[pymethods]
 impl PyDftResult {
+    /// Molecular orbitals the SCF kept. Below the number of basis functions
+    /// when the basis is nearly linearly dependent; the MO columns after
+    /// these are zero and carry the placeholder energy 1e6.
+    #[getter]
+    fn n_retained(&self) -> PyResult<usize> {
+        crate::scf::retained_and_dropped(&self.scf_data.mos_alpha).map(|(kept, _)| kept)
+    }
+    /// Basis functions the SCF dropped as linearly dependent: 0 for a
+    /// well-conditioned basis. When it is not 0 the certificate's `lindep`
+    /// entry gives the cutoff and the smallest overlap eigenvalue kept.
+    #[getter]
+    fn n_dropped(&self) -> PyResult<usize> {
+        crate::scf::retained_and_dropped(&self.scf_data.mos_alpha).map(|(_, dropped)| dropped)
+    }
     /// The DF-guess pre-stage (`df_guess=`), as `RhfResult.df_guess`;
     /// `iterations` counts the ladder's exact-stage iterations only.
     #[getter]
@@ -192,14 +206,15 @@ impl PyDftResult {
         PyArray2::from_array(py, &self.scf_data.density_total)
     }
 
-    /// Kohn-Sham orbital energies (Hartree), ascending: the eigenvalues of
-    /// the converged Fock matrix, one per column of `mo_coefficients()`.
+    /// Kohn-Sham orbital energies (Hartree), one per column of
+    /// `mo_coefficients()`: occupied, then virtual, each block ascending (the
+    /// whole list too, unless maximum overlap held a non-aufbau state).
     fn orbital_energies<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_vec(py, self.scf_data.eps_alpha.clone())
     }
 
-    /// Kohn-Sham MO coefficients C (n_bf x n_mo), column k = MO k in
-    /// ascending energy order (the matrix `eval_mo_on_points` indexes).
+    /// Kohn-Sham MO coefficients C (n_bf x n_mo), column k = MO k in the
+    /// order of `orbital_energies()` (the matrix `eval_mo_on_points` indexes).
     fn mo_coefficients<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         PyArray2::from_array(py, &self.scf_data.mos_alpha)
     }
@@ -709,7 +724,8 @@ pub(crate) fn run_double_hybrid(
 /// - `BasisSet.n_functions(mol)` gives `nbf` (orbital basis) and the
 ///   `naux` of an auxiliary basis, for a memory estimate.
 /// - `diis_size`, `integral_thresh`, `eri`, `guess`, `smeared_charges`,
-///   `solvent` / `pcm_lebedev_order`, `stability_descent`, `aurora`,
+///   `solvent` / `pcm_lebedev_order`, `stability_descent` (with
+///   `stability_max_iter` / `stability_max_subspace`), `aurora`,
 ///   `trah_trigger` (after `fock_hook_grad`): as for `run_rhf`; `solve_rhf`
 ///   honours them with a functional too, on every ladder rung. `aurora` takes
 ///   effect only for a hybrid with at least the validated exact-exchange
@@ -735,6 +751,7 @@ pub(crate) fn run_double_hybrid(
     rsh_sr_exchange=None, screening=None,
     rsh_lr_exchange=None, rsh_lr_anchor=None, rsh_lr_anchor_threshold=None,
     rsh_sr_ace=None, grid_partition=None, ri_k_local=None, ri_k_local_aux=None,
+    stability_max_iter=None, stability_max_subspace=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_dft(
@@ -795,6 +812,8 @@ pub(crate) fn run_dft(
     grid_partition: Option<&str>,
     ri_k_local: Option<f64>,
     ri_k_local_aux: Option<bool>,
+    stability_max_iter: Option<usize>,
+    stability_max_subspace: Option<usize>,
 ) -> PyResult<PyObject> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_dft", dm0.is_some(), guess, guess_basis)?;
@@ -937,6 +956,12 @@ pub(crate) fn run_dft(
         .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
         .py()?;
     cfg.gc_rotation = crate::scf::parse_gc_rotation(gc_rotation)?;
+    cfg.stability_limits = crate::scf::stability_limits(
+        "",
+        stability_descent == Some(true),
+        stability_max_iter,
+        stability_max_subspace,
+    )?;
     cfg.gc_kernel = crate::scf::parse_gc_kernel(gc_kernel)?;
     cfg.ri_k_local = ri_k_local;
     cfg.ri_k_local_aux = ri_k_local_aux;
@@ -1427,7 +1452,8 @@ pub(crate) fn run_ksdft(
         relativistic,
         None,
         // run_ksdft is the frozen pre-6b surface: none of run_dft's later
-        // keywords but `grid_partition` and `ri_k_local` (last).
+        // keywords but `grid_partition` and `ri_k_local`; the stability limits
+        // come last.
         None,
         None,
         None,
@@ -1450,6 +1476,8 @@ pub(crate) fn run_ksdft(
         grid_partition,
         ri_k_local,
         ri_k_local_aux,
+        None,
+        None,
     )
 }
 
@@ -1522,6 +1550,8 @@ struct OpenKsKwargs<'a, 'py> {
     gc_kernel: Option<&'a str>,
     ri_k_local: Option<f64>,
     ri_k_local_aux: Option<bool>,
+    stability_max_iter: Option<usize>,
+    stability_max_subspace: Option<usize>,
 }
 
 /// Shared body of [`run_uks`] / [`run_roks`]: the KS-DFT SCF config of
@@ -1584,6 +1614,8 @@ fn run_open_ks(
         gc_kernel,
         ri_k_local,
         ri_k_local_aux,
+        stability_max_iter,
+        stability_max_subspace,
     } = kw;
     refuse_dm0_with_guess(who, dm0.is_some(), guess, guess_basis)?;
     let use_sad_guess = parse_guess(guess)?;
@@ -1672,6 +1704,12 @@ fn run_open_ks(
         .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
         .py()?;
     config.gc_rotation = crate::scf::parse_gc_rotation(gc_rotation)?;
+    config.stability_limits = crate::scf::stability_limits(
+        "",
+        stability_descent == Some(true),
+        stability_max_iter,
+        stability_max_subspace,
+    )?;
     config.gc_kernel = crate::scf::parse_gc_kernel(gc_kernel)?;
     config.ri_k_local = ri_k_local;
     config.ri_k_local_aux = ri_k_local_aux;
@@ -1740,7 +1778,8 @@ fn run_open_ks(
 /// stay on DIIS), `smeared_charges`, `solvent` / `pcm_lebedev_order`
 /// (IEF-PCM, with its gradient), `stability_descent` (the UKS stability
 /// analysis; a functional it cannot analyse is skipped with a printed
-/// reason), the `cosx_*` knobs, `trah_trigger` (not for meta-GGAs or
+/// reason) with `stability_max_iter` / `stability_max_subspace`, the
+/// `cosx_*` knobs, `trah_trigger` (not for meta-GGAs or
 /// range-separated hybrids), `guess_basis` / `guess_projection`,
 /// `mom_reference` and `fock_hook` / `fock_hook_grad`. Not offered: `diis`,
 /// `smearing_sigma`, `aurora` (closed-shell solver only), `symmetry` (the
@@ -1760,6 +1799,7 @@ fn run_open_ks(
     trah_trigger=None, guess_basis=None, guess_projection=None, mom_reference=None,
     fock_hook=None, fock_hook_grad=None,
     gc_rotation=None, gc_kernel=None, grid_partition=None, ri_k_local=None, ri_k_local_aux=None,
+    stability_max_iter=None, stability_max_subspace=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_uks<'py>(
@@ -1811,6 +1851,8 @@ pub(crate) fn run_uks<'py>(
     grid_partition: Option<&str>,
     ri_k_local: Option<f64>,
     ri_k_local_aux: Option<bool>,
+    stability_max_iter: Option<usize>,
+    stability_max_subspace: Option<usize>,
 ) -> PyResult<PyUhfResult> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let kw = OpenKsKwargs {
@@ -1859,6 +1901,8 @@ pub(crate) fn run_uks<'py>(
         gc_kernel,
         ri_k_local,
         ri_k_local_aux,
+        stability_max_iter,
+        stability_max_subspace,
     };
     run_open_ks(py, OpenKs::Uks, mol, basis_set, kw)
 }
@@ -1985,6 +2029,8 @@ pub(crate) fn run_roks<'py>(
         gc_kernel,
         ri_k_local,
         ri_k_local_aux,
+        stability_max_iter: None,
+        stability_max_subspace: None,
     };
     run_open_ks(py, OpenKs::Roks, mol, basis_set, kw)
 }

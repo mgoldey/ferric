@@ -21,12 +21,13 @@ from pathlib import Path
 
 import pytest
 
-# The terfc methods read their tables from this directory. Set here, before any
-# test module is imported, so that no test's tables depend on which files were
-# collected before it.
-_TABLES = Path(__file__).resolve().parents[3] / "terf-tables"
-if not os.environ.get("FERRIC_TERF_TABLE_DIR") and (_TABLES / "16_4_2.bin").is_file():
-    os.environ["FERRIC_TERF_TABLE_DIR"] = str(_TABLES)
+# The terf/terfc methods read their tables from this directory unless the caller
+# names another. Set here, before any test module is imported, so that no test's
+# tables depend on which files were collected before it.
+if not os.environ.get("FERRIC_TERF_TABLE_DIR"):
+    os.environ["FERRIC_TERF_TABLE_DIR"] = str(
+        Path(__file__).resolve().parents[3] / "terf-tables"
+    )
 
 _IMPORT_HINT = """\
 ferric (the compiled pyo3 extension) is not importable.
@@ -122,15 +123,16 @@ def pytest_runtest_logstart(nodeid):
 
 
 def pytest_runtest_setup(item):
-    """`@pytest.mark.needs_terf`: skip without the tables, but fail in CI
-    (FERRIC_REQUIRE_TERF_TABLES), whose checkout always has them."""
+    """`@pytest.mark.needs_terf`: fail, never skip, without the tables. Every
+    checkout has them (`terf-tables/`), so a missing one is an error."""
     if item.get_closest_marker("needs_terf") is None:
         return
     tables = os.environ.get("FERRIC_TERF_TABLE_DIR", "")
     if not (Path(tables) / "16_4_2.bin").is_file():
-        required = os.environ.get("FERRIC_REQUIRE_TERF_TABLES")
-        (pytest.fail if required else pytest.skip)(
-            f"no terfc table 16_4_2.bin in FERRIC_TERF_TABLE_DIR={tables!r}"
+        pytest.fail(
+            f"no terfc table 16_4_2.bin in FERRIC_TERF_TABLE_DIR={tables!r}. The "
+            "tables are committed: unset the variable to use the checkout's, and "
+            "restore missing files with `git checkout -- terf-tables`"
         )
 
 

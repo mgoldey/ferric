@@ -288,7 +288,7 @@ fn double_hybrids_log_a_certificate_with_their_grade_and_scaling() {
         );
         let c = certificate_note(&records, kind);
         assert_eq!(c["grade"], grade, "{c}");
-        // The default run (pruned grid, f32 RI-J) is outside the B2PLYP
+        // The default run (pruned grid) is outside the B2PLYP
         // evidence, so it carries no anchor (either double hybrid).
         assert!(c.get("measured_error").is_none_or(|m| m.is_null()), "{c}");
         assert_eq!(c["build"]["commit"], ferric_build_info::COMMIT);
@@ -438,6 +438,7 @@ fn incore_eri_reference_is_a_route_of_the_correlated_certificate() {
             "J and K from the pair-major tensor",
         ),
         ("mo-row-panels", "factors in one panel"),
+        ("b-full-blocks", "factor rows in blocks of "),
     ];
     assert_eq!(routes.len(), expected.len(), "{c}");
     for ((name, detail), (want, start)) in routes.iter().zip(expected) {

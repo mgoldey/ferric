@@ -70,6 +70,7 @@ use ferric_integrals::shell_pairs::packed_len;
 use std::time::Instant;
 
 use ferric_core::basis::BasisSet;
+use ferric_core::linalg::gemm;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -77,7 +78,6 @@ use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::for_each_with_engine;
 use ferric_integrals::operator::Operator;
 use ferric_scf::ScfResult;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2};
 use rayon::prelude::*;
 
@@ -444,7 +444,7 @@ fn point_energy(h_hat: &Array2<f64>, dom: &LocalDomains, e: &Array2<f64>, q: &Ar
             g.mapv_inplace(|x| eij * x);
             let hj = h_hat.slice(s![.., dom.t_off[j]..dom.t_off[j + 1]]);
             let mut wi = w.slice_mut(s![.., ci0..ci1]);
-            general_mat_mul(1.0, &hj, &g, 1.0, &mut wi);
+            gemm(1.0, &hj, &g, 1.0, &mut wi);
         }
     }
     let z = h_hat.dot(&w.t());
@@ -475,6 +475,7 @@ pub fn sos_local_energy(
 ) -> Result<(f64, LocalStats), FerricError> {
     let nocc_total = mol.nelec() as usize / 2;
     let naux = dfbs.nbasis();
+    let rhf = &*rhf.retained()?;
     let eps = rhf.eps_r();
     let c = rhf.mos_r();
     let c_occ = c.slice(s![.., frozen_core..nocc_total]).to_owned();
@@ -525,6 +526,11 @@ pub fn sos_local_energy(
         ferric_core::memory::resolve_budget_bytes(memory_budget_bytes),
     )
     .map_err(|e| FerricError::General(format!("{e}, or reduce domain_cutoff_bohr")))?;
+
+    ferric_tensors::store::memory_only_notice(
+        "laplace-SOS-MP2 local (every point reads the whole local factor)",
+        8 * naux * nx.max(2 * st.t_size),
+    )?;
 
     let t1 = Instant::now();
     let x = occ_half_transform(op, obs, dfbs, &boys.c_loc, &dom)?;
@@ -691,11 +697,14 @@ mod tests {
         let serial = |r: &[f64]| r.iter().fold(0.0, |a, b| a + b);
         let want = serial(&terms);
         assert!(want < -1e-3, "vacuous energy {want:e}");
-        // Not vacuous: some two-way split of these terms has other bits.
+        // Not vacuous: some split into two or three groups has other bits. The
+        // last bits of the terms vary with the CPU, and ten two-way splits
+        // alone can all round alike.
+        let n = terms.len();
+        let grouped =
+            |j: usize, k: usize| serial(&terms[..j]) + (serial(&terms[j..k]) + serial(&terms[k..]));
         assert!(
-            (1..terms.len()).any(|k| {
-                (serial(&terms[..k]) + serial(&terms[k..])).to_bits() != want.to_bits()
-            }),
+            (1..n).any(|j| (j + 1..=n).any(|k| grouped(j, k).to_bits() != want.to_bits())),
             "these terms cannot tell one grouping from another"
         );
         for threads in [1, 2, 3, 8] {

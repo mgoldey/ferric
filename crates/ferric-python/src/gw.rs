@@ -151,11 +151,11 @@ impl PdepArgs<'_> {
         use ferric_rpa::config::{QuadratureConfig, QuadratureScheme, SternheimerConfig};
         let scheme = QuadratureScheme::parse_config_str(self.quadrature)
             .map_err(|e| crate::errors::input_err(format!("quadrature: {e}")))?;
+        warn_unused_conv_thresh(self.eigensolver_conv_thresh);
         Ok(ferric_rpa::PdepRpaConfig {
             frozen_core: self.frozen_core,
             trunc_thresh: self.trunc_thresh.unwrap_or(1e-4),
             eigensolver_max_vecs: 0,
-            eigensolver_conv_thresh: lanczos_conv_thresh_or(self.eigensolver_conv_thresh, 1e-6),
             quadrature: QuadratureConfig {
                 scheme,
                 n_points: self.n_quad.unwrap_or(default_n_quad),
@@ -170,7 +170,6 @@ impl PdepArgs<'_> {
             memory_budget_bytes: budget_bytes_from_gb(self.memory_budget_gb),
             need_inv_dielectric_freq: true,
             need_eigenvalues_freq: true,
-            verbose: false,
         })
     }
 }

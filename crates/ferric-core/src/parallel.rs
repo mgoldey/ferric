@@ -1,7 +1,7 @@
 //! Global parallelization context (Rayon + MPI).
 
-// mpi 0.7 renamed the concrete world communicator to `SimpleCommunicator`
-// (the old `SystemCommunicator` alias was dropped). `SimpleCommunicator::world()`
+// The mpi crate's concrete world communicator is `SimpleCommunicator`:
+// `SimpleCommunicator::world()`
 // yields MPI_COMM_WORLD, and `rank`/`size`/`all_reduce_into` come from the
 // `Communicator` / `CommunicatorCollectives` traits.
 #[cfg(feature = "mpi")]
@@ -345,7 +345,7 @@ impl ParallelContext {
             .map_err(|e| {
                 crate::FerricError::Libint(format!("rank-aware rayon pool build failed: {e}"))
             })?;
-        Ok(pool.install(f))
+        Ok(crate::exec::in_pool(&pool, f))
     }
 
     /// All-reduce-sum `data` in place across the active MPI world. No-op when
@@ -383,7 +383,7 @@ impl ParallelContext {
 
             extern "C" {
                 /// `MPI_IN_PLACE` from the linked library's own `mpi.h`
-                /// (`src/mpi_in_place.c`); rsmpi 0.7 does not expose it.
+                /// (`src/mpi_in_place.c`); rsmpi 0.8 does not expose it.
                 fn ferric_mpi_in_place() -> *mut std::ffi::c_void;
             }
 

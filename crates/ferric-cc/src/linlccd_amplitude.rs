@@ -73,7 +73,7 @@ use ferric_mp2::lmp2_direct::{
 use ferric_mp2::local_memory::{local_memory_check, LocalMemoryModel, LocalShapes};
 use ferric_mp2::mo_transform::{dressed_setup_elems, whitened_oo_vv, AoSetup};
 use ferric_mp2::ragged::{
-    kept_fraction, matvec_indexed_from, pcg_tier, solve_bytes_at, solve_ragged_into, Ragged,
+    kept_fraction, matvec_indexed_from, pcg_place, solve_bytes_at, solve_ragged_into, Ragged,
 };
 
 /// Configuration for amplitude-threshold LinLCCD.
@@ -368,7 +368,7 @@ pub fn amplitude_linlccd_with_virtuals(
 /// `Ok` implies convergence.
 ///
 /// The PCG vectors go where the budget beside the ladder factors and the pair
-/// blocks puts them ([`pcg_tier`]). The pool is debited for the ladder factors
+/// blocks puts them ([`pcg_place`]). The pool is debited for the ladder factors
 /// and for the solve as long as there is room; a debit that does not fit is
 /// not a refusal, because the pair blocks exist already.
 fn linlccd_masked_solve(
@@ -380,11 +380,11 @@ fn linlccd_masked_solve(
 ) -> Result<(f64, usize, f64), FerricError> {
     let ladders = oo.map_or(0, OoGram::heap_bytes) + pp.heap_bytes();
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.eri3_budget_bytes);
-    let tier = pcg_tier(rg, budget.saturating_sub(ladders));
+    let place = pcg_place(rg, budget.saturating_sub(ladders));
     let _ladder_charge = try_reserve_global("LinLCCD ladder factors", ladders);
     let _solve_charge = try_reserve_global(
         "LinLCCD pair blocks and PCG vectors",
-        solve_bytes_at(rg, cfg.cg_max_iter, tier),
+        solve_bytes_at(rg, cfg.cg_max_iter, place.tier),
     );
     // F(t) (rayon-parallel, deterministic), then the hh/pp ladders
     // (ferric_mp2::ladders: per-output-pair tasks, pattern-projected).
@@ -392,7 +392,7 @@ fn linlccd_masked_solve(
         rg,
         cfg.cg_rtol,
         cfg.cg_max_iter,
-        tier,
+        place,
         |t, first, out, flops| {
             matvec_indexed_from(rg, f_oo, t, first, out, flops);
             apply_ladders_into(rg, t, oo, &pp, first, out, flops);

@@ -52,12 +52,13 @@
 //! correlation energy of a ROHF reference.
 
 use crate::ccsd_closed_shell::{
-    aux_store, decide_loop_then_ao, diis_jacobi_step, ladder_budget_bytes,
+    aux_store, decide_loop_then_ao, describe_panels, diis_jacobi_step, ladder_budget_bytes,
+    plan_in_panels, plan_numeric_choice,
 };
 use crate::helpers::{commit_expansion, expansion_plan};
 use crate::linlccd::LadderVariant;
 use crate::linlccd_hh_direct::{
-    buffer_elems, choose_panels, panel_rows, solve_spin_block, PairKind,
+    buffer_elems, choose_panels, panel_rows, solve_spin_block, Extents, PairKind,
 };
 use crate::u_ccsd::{chem, spin_counts, take_stores, tr, RiBlock, SpinSpace};
 use crate::{u_ladder, CcConfig, CcResult};
@@ -68,10 +69,12 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi, AO_TENSOR_LABEL};
 use ferric_scf::result::Spin;
-use ferric_scf::ScfResult;
-use ferric_tensors::contract::ladder::npair_strict;
-use ferric_tensors::contract::pair_ladder as pairs;
-use ferric_tensors::einsum_dyn_into;
+use ferric_scf::{PreparedAux, ScfResult};
+use ferric_tensors::contract::ladder::{npair_strict, VvSource};
+use ferric_tensors::contract::spin_ladder::{
+    add_ladder_rows, hole_ladder_into, hole_matrix, pack_strict, spin_rows_into,
+    stored_spin_ladder, SpinPair,
+};
 use ferric_tensors::store::{storage_policy, Panels, Residency, Tier, VecHistory};
 use ndarray::{Array2, Array3, Array4, ArrayD, ArrayView2, Ix2, IxDyn};
 
@@ -133,6 +136,14 @@ fn of_block(n: [usize; 2], x: usize) -> [usize; 2] {
     BLOCK_SPINS[x].map(|s| n[s])
 }
 
+fn extents_of(shape: &ULinLccdShape, x: usize) -> Extents {
+    Extents {
+        naux: shape.naux,
+        no: of_block(shape.no, x),
+        nv: of_block(shape.nv, x),
+    }
+}
+
 fn block_kind(x: usize) -> PairKind {
     if x == 2 {
         PairKind::All
@@ -158,8 +169,8 @@ fn direct_held_elems(shape: &ULinLccdShape, variant: LadderVariant) -> usize {
         .saturating_add(w)
 }
 
-/// The plan of a run: [`u_linlccd_plan`] in `live` bytes, the panel heights of
-/// the direct solution from the numeric budget and recorded.
+/// The plan of a run: [`u_linlccd_run_plan`] of `Full` in `live` bytes, or the
+/// direct solution with its panel heights from the numeric budget and recorded.
 fn run_plan(
     shape: ULinLccdShape,
     variant: LadderVariant,
@@ -167,7 +178,7 @@ fn run_plan(
     live: usize,
 ) -> Result<ULinLccdPlan, FerricError> {
     if variant.needs_vvvv() {
-        return u_linlccd_plan(shape, variant, live);
+        return u_linlccd_run_plan(shape, variant, cfg.memory_budget_bytes, live);
     }
     let sites = [
         "u-linlccd-aa-virtual-panels",
@@ -176,9 +187,14 @@ fn run_plan(
     ];
     let held = direct_held_elems(&shape, variant);
     let most = std::array::from_fn(|x| {
-        let extents = (of_block(shape.no, x), of_block(shape.nv, x));
         let budgets = (cfg.memory_budget_bytes, live);
-        choose_panels(sites[x], block_kind(x), extents, held, budgets)
+        choose_panels(
+            sites[x],
+            block_kind(x),
+            extents_of(&shape, x),
+            held,
+            budgets,
+        )
     });
     direct_plan(shape, variant, live, most)
 }
@@ -213,10 +229,9 @@ fn direct_plan(
     };
     let held = direct_held_elems(&shape, variant);
     let spare = (budget_bytes / F64_BYTES).saturating_sub(held);
-    let of = of_block;
-    let rows = [0, 1, 2].map(|x| panel_rows(block_kind(x), (of(no, x), of(nv, x)), spare, most[x]));
+    let rows = [0, 1, 2].map(|x| panel_rows(block_kind(x), extents_of(&shape, x), spare, most[x]));
     let buffers = (0..3)
-        .map(|x| buffer_elems(block_kind(x), of(no, x), of(nv, x), rows[x]))
+        .map(|x| buffer_elems(block_kind(x), extents_of(&shape, x), rows[x]))
         .max()
         .unwrap_or(0);
 
@@ -268,8 +283,9 @@ fn direct_plan(
 
 /// Decide where the tensors of a run live: all in memory when they fit, else
 /// the DIIS history and then the pp-ladder blocks out, the blocks first in
-/// panels a share of the budget wide, then in the narrowest. `Hh` and
-/// `DriversOnly` have neither: theirs is the plan of the direct solution.
+/// panels a share of the budget wide, then in single blocks of their GEMMs and
+/// halves of them. `Hh` and `DriversOnly` have neither: theirs is the plan of the
+/// direct solution.
 ///
 /// # Errors
 ///
@@ -283,16 +299,23 @@ pub fn u_linlccd_plan(
         return direct_plan(shape, variant, budget_bytes, [usize::MAX; 3]);
     }
     let policy = storage_policy()?;
-    let attempt = |rows: [usize; 3]| {
-        let mut plan = base_plan(&shape, rows, budget_bytes);
+    let declare = |rows: &[usize; 3]| {
         let mut wants = vec![VecHistory::want(
             crate::DIIS_LABEL,
             shape.diis_subspace.max(1),
             shape.amp_elems(),
             2,
         )];
-        let blocks = u_ladder::wants(shape.nv, rows, policy);
-        wants.extend(blocks.iter().map(|(_, w)| w.clone()));
+        wants.extend(
+            u_ladder::wants(shape.nv, *rows, policy)
+                .into_iter()
+                .map(|(_, w)| w),
+        );
+        (base_plan(&shape, *rows, budget_bytes), wants)
+    };
+    let attempt = |rows: &[usize; 3]| {
+        let (mut plan, wants) = declare(rows);
+        let blocks = u_ladder::wants(shape.nv, *rows, policy);
         let (at, ao) = decide_loop_then_ao(&mut plan, &wants, shape.naux, shape.nbas)?;
         let mut vvvv = [Residency::memory(1); 3];
         for ((x, _), r) in blocks.iter().zip(&at[1..]) {
@@ -306,11 +329,32 @@ pub fn u_linlccd_plan(
             vvvv: Some(vvvv),
         })
     };
-    let wide = attempt(u_ladder::panel_rows(shape.nv, budget_bytes));
-    if wide.is_ok() {
-        return wide;
-    }
-    attempt(u_ladder::panel_rows(shape.nv, 0))
+    let widths = std::iter::once(u_ladder::panel_rows(shape.nv, budget_bytes))
+        .chain(u_ladder::narrow_rows(shape.nv))
+        .collect();
+    plan_in_panels(shape.nbas, widths, &declare, &attempt)
+}
+
+/// [`u_linlccd_plan`] of `Full` in `live` bytes, with the panels that cut a block
+/// recorded ([`plan_numeric_choice`]).
+fn u_linlccd_run_plan(
+    shape: ULinLccdShape,
+    variant: LadderVariant,
+    explicit: Option<usize>,
+    live: usize,
+) -> Result<ULinLccdPlan, FerricError> {
+    plan_numeric_choice(
+        "u-linlccd-panels",
+        explicit,
+        live,
+        &|_: Option<&ULinLccdPlan>, bytes| u_linlccd_plan(shape, variant, bytes),
+        &|p| {
+            let cut = p
+                .vvvv
+                .map_or_else(Vec::new, |at| u_ladder::cut_blocks(shape.nv, &at));
+            describe_panels("the stores in whole blocks", &cut)
+        },
+    )
 }
 
 /// The part of `Full` that stays in memory, with the AO tensor whole.
@@ -482,6 +526,97 @@ fn shape_of(
     }
 }
 
+/// The variants the open-shell drivers (CLI and Python) expose: [`LadderVariant::Hh`]
+/// and [`LadderVariant::DriversOnly`], which have an independent reference
+/// test; the open-shell `Full` has only a recorded value. The one place the
+/// refusal and its message live: [`u_linlccd_on`], [`u_linlccd_preflight`]
+/// and the CLI's config check call it.
+///
+/// # Errors
+///
+/// `variant` is [`LadderVariant::Full`].
+pub fn check_exposed_variant(variant: LadderVariant) -> Result<(), FerricError> {
+    if variant == LadderVariant::Full {
+        return Err(FerricError::General(
+            "open-shell LinLCCD: variant \"full\" has no independent reference test and is not \
+             exposed; use \"hh\" or \"drivers-only\""
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The open-shell LinLCCD of the CLI and Python drivers, the sibling of
+/// [`crate::linlccd::linlccd_on`]: the RI solver [`u_linlccd_blocks`] on the
+/// system `aux` was prepared on (Coulomb operator, the system's), `scf`
+/// checked against it ([`PreparedAux::check_reference`]).
+///
+/// The reference must be a converged UHF result
+/// ([`ferric_scf::semicanonical::require_converged_uhf`]); the kernel also
+/// takes semicanonicalized ROHF and Kohn-Sham orbitals for the double
+/// hybrids, whose equations keep the `f_ia` terms this doubles-only method
+/// drops, and this entry refuses them. Only [`LadderVariant::Hh`] and
+/// [`LadderVariant::DriversOnly`] are admitted: they are the variants with an
+/// independent reference test (PySCF and numpy, `tests/validation_linlccd.rs`);
+/// the open-shell `Full` has only a recorded value.
+pub fn u_linlccd_on(
+    aux: &PreparedAux<'_>,
+    scf: &ScfResult,
+    cfg: &CcConfig,
+    variant: LadderVariant,
+) -> Result<ULinLccdResult, FerricError> {
+    check_exposed_variant(variant)?;
+    let sys = aux.system();
+    aux.check_reference(scf)?;
+    ferric_scf::semicanonical::require_converged_uhf(scf, "U-LinLCCD")?;
+    u_linlccd_blocks(
+        sys.mol(),
+        sys.basis(),
+        aux.basis(),
+        sys.op(),
+        scf,
+        cfg,
+        variant,
+    )
+}
+
+/// [`u_linlccd_blocks`]' memory plan from the molecule and the basis sizes
+/// alone, for a driver to call BEFORE the reference SCF: the occupied counts
+/// are the electron counts of `mol` and its multiplicity less
+/// `cfg.frozen_core`, the virtuals fill `nbas`. The shapes do not depend on
+/// the SCF, so a refusal is the one the post-SCF plan returns, a retained
+/// count short of `nbas` (linear dependence) only making the real run smaller.
+///
+/// # Errors
+///
+/// A variant [`check_exposed_variant`] refuses, an inconsistent electron
+/// count, a frozen core that leaves nothing to correlate, or the plan's
+/// breakdown when it does not fit `budget_bytes`.
+pub fn u_linlccd_preflight(
+    mol: &Molecule,
+    nbas: usize,
+    naux: usize,
+    cfg: &CcConfig,
+    variant: LadderVariant,
+    budget_bytes: usize,
+) -> Result<ULinLccdPlan, FerricError> {
+    check_exposed_variant(variant)?;
+    let spaces =
+        ferric_core::orbitals::OrbitalSpaces::unrestricted(mol, [nbas; 2], cfg.frozen_core)?;
+    let spins = spaces.alpha_beta()?;
+    u_linlccd_plan(
+        ULinLccdShape {
+            no: spins.map(|s| s.nocc),
+            nv: spins.map(|s| s.nvir),
+            nbas,
+            naux,
+            diis_subspace: cfg.diis_subspace,
+        },
+        variant,
+        budget_bytes,
+    )
+}
+
 /// Solve the LinLCCD amplitude equations on per-spin orbitals.
 ///
 /// `scf` must be `Spin::Unrestricted`. For a ROHF reference, semi-canonicalize
@@ -501,6 +636,7 @@ pub fn u_linlccd_blocks(
     cfg: &CcConfig,
     variant: LadderVariant,
 ) -> Result<ULinLccdResult, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, scf, cfg.frozen_core, "U-LinLCCD")?;
     let space = open_shell_space(mol, scf, cfg)?;
     let shape = shape_of(&space, obs, dfbs, cfg);
     if shape.amp_elems() == 0 {
@@ -544,19 +680,19 @@ pub fn u_linlccd_blocks(
     let hh = hh_operands(next(), space.no)?;
     let b_vv = take_stores(&mut next())?;
     let mut pp = u_ladder::build(&b_vv, space.nv, vvvv)?;
+    let pairs = u_ladder::spin_pairs(space.no, space.nv);
     let d = denominators(&space);
     ferric_core::memory::warn_if_rss_over("U-LinLCCD MO blocks built", p.plan.budget_bytes(), 1.1);
 
     let mut t: [ArrayD<f64>; 3] = std::array::from_fn(|x| &v[x] / &d[x]);
-    let mut diis = ferric_scf::diis::Diis::with_tier(cfg.diis_subspace.max(1), p.diis);
+    let mut diis = ferric_solve::diis::Diis::with_tier(cfg.diis_subspace.max(1), p.diis);
     let mut e_old = 0.0;
     for iter in 0..cfg.max_iter {
         let e_corr: f64 = v.iter().zip(&t).map(|(v, t)| dot(v, t)).sum();
         if iter > 0 && (e_corr - e_old).abs() < cfg.energy_conv {
             let [aa, bb, ab] = t;
             let ([oa, ob], [va, vb]) = (space.no, space.nv);
-            // [iJ][Ba] -> [i,J,a,B]
-            let ab = tr(&reshape(ab, &[oa, ob, vb, va]), &[0, 1, 3, 2]);
+            let ab = reshape(ab, &[oa, ob, va, vb]);
             let two = |x: ArrayD<f64>| x.into_dimensionality::<Ix2>().expect("2-D");
             return Ok(ULinLccdResult {
                 correlation_energy: e_corr,
@@ -568,8 +704,12 @@ pub fn u_linlccd_blocks(
 
         let mut r = v.clone();
         for x in 0..3 {
-            add_product("xk,ky->xy", &mut r[x], hh[x].view(), view2(&t[x]))?;
-            add_pp(&mut r[x], &mut pp[x], &t[x], x, space.nv)?;
+            let (r, t) = (&mut r[x], view2(&t[x]));
+            let r2 = r.view_mut().into_dimensionality().expect("2-D");
+            hole_ladder_into(hh[x].view(), t, r2)?;
+            let z = stored_spin_ladder(&mut pp[x], pairs[x], t)?;
+            let r = r.as_slice_mut().expect("standard layout");
+            add_ladder_rows(pairs[x], (0, 0), z.view(), r);
         }
         let parts: [_; 3] = std::array::from_fn(|x| (&r[x], &d[x], &t[x]));
         let next = diis_jacobi_step(&mut diis, &parts)?;
@@ -624,70 +764,34 @@ fn view2(x: &ArrayD<f64>) -> ArrayView2<'_, f64> {
     x.view().into_dimensionality().expect("2-D")
 }
 
-fn add_product(
-    spec: &str,
-    out: &mut ArrayD<f64>,
-    x: ArrayView2<'_, f64>,
-    y: ArrayView2<'_, f64>,
-) -> Result<(), FerricError> {
-    if out.is_empty() || x.is_empty() {
-        return Ok(());
-    }
-    einsum_dyn_into(spec, x.into_dyn(), y.into_dyn(), out.view_mut(), 1.0, 1.0)
-        .map_err(|e| FerricError::General(format!("U-LinLCCD {spec}: {e}")))
-}
-
-/// `r += (pp ladder of t)` for block `x`. The rows of the result run over
-/// `(a, B)` for the opposite-spin block, whose amplitudes run over `(B, a)`.
-fn add_pp(
-    r: &mut ArrayD<f64>,
-    c: &mut Panels<'_>,
-    t: &ArrayD<f64>,
-    x: usize,
-    nv: [usize; 2],
-) -> Result<(), FerricError> {
-    let z = pairs::contract_rows(c, view2(t))?;
-    let nvb = nv[1];
-    let mixed = u_ladder::CASES[x] == (0, 1);
-    for (ab, z) in view2(&z).rows().into_iter().enumerate() {
-        let col = if mixed {
-            (ab % nvb) * nv[0] + ab / nvb
-        } else {
-            ab
-        };
-        for (r, z) in r.index_axis_mut(ndarray::Axis(1), col).iter_mut().zip(z) {
-            *r += z;
-        }
-    }
-    Ok(())
-}
-
 /// `[ij|ab]` of the three blocks as `[pair][pair]`: `i<j`, `a<b` for the
-/// same-spin ones, `(i,J)`, `(B,a)` for the opposite-spin one.
+/// same-spin ones, `(i,J)`, `(a,B)` for the opposite-spin one.
 fn drivers(b: [Array3<f64>; 2]) -> Result<[ArrayD<f64>; 3], FerricError> {
     let same = |b: &Array3<f64>| {
         let g = tr(&chem(b, b), &[0, 2, 1, 3]);
         let g = &g - &tr(&g, &[0, 1, 3, 2]);
-        Ok::<_, FerricError>(pairs::pack_antisym(&g)?.into_dyn())
+        Ok::<_, FerricError>(pack_strict(&g)?.into_dyn())
     };
     let ab = tr(&chem(&b[0], &b[1]), &[0, 2, 1, 3]);
-    Ok([
-        same(&b[0])?,
-        same(&b[1])?,
-        pairs::pack_mixed(&ab)?.into_dyn(),
-    ])
+    let (rows, cols) = (ab.shape()[0] * ab.shape()[1], ab.shape()[2] * ab.shape()[3]);
+    Ok([same(&b[0])?, same(&b[1])?, reshape(ab, &[rows, cols])])
 }
 
-/// `[ij|kl]` as `[pair][pair]`, in the row order of [`drivers`].
+/// `[ij|kl]` as `[pair][pair]`, in the row order of [`drivers`]: the hh ladder
+/// matrices. A same-spin one is the ladder's `W` over occupied orbitals, formed
+/// from `B_oo` without the `no^4` image [`hole_matrix`] would need.
 fn hh_operands(b: [Array3<f64>; 2], no: [usize; 2]) -> Result<[Array2<f64>; 3], FerricError> {
-    let ab = tr(&chem(&b[0], &b[1]), &[0, 2, 1, 3]);
-    let n = no[0] * no[1];
-    let ab = reshape(ab, &[n, n]).into_dimensionality().expect("2-D");
+    let img = reshape(chem(&b[0], &b[1]), &[no[0] * no[0], no[1] * no[1]]);
+    let ab = hole_matrix(SpinPair::Mixed { no, nv: [0; 2] }, view2(&img));
+    drop(img);
     let [a, b] = b;
     let same = |b: Array3<f64>, no: usize| {
         let n = npair_strict(no);
         let mut w = Array2::zeros((n, n));
-        pairs::antisym_rows_into(&aux_store(b.into_dyn())?, no, 0, w.view_mut())?;
+        let b = aux_store(b.into_dyn())?;
+        let mut b = Panels::view(&b);
+        let pair = SpinPair::Same { no, nv: no };
+        spin_rows_into(VvSource::Same(&mut b), pair, 0, w.view_mut())?;
         Ok::<_, FerricError>(w)
     };
     Ok([same(a, no[0])?, same(b, no[1])?, ab])
@@ -711,7 +815,7 @@ fn denominators(sp: &SpinSpace) -> [ArrayD<f64>; 3] {
     [
         block(strict(&sp.eo[0]), strict(&sp.ev[0])),
         block(strict(&sp.eo[1]), strict(&sp.ev[1])),
-        block(all(&sp.eo[0], &sp.eo[1]), all(&sp.ev[1], &sp.ev[0])),
+        block(all(&sp.eo[0], &sp.eo[1]), all(&sp.ev[0], &sp.ev[1])),
     ]
 }
 

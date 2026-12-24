@@ -26,7 +26,7 @@
 //!     `same_spin_pair_energy` ×2 and `opposite_spin_pair_energy` kernels);
 //!   - URPA: ferric-rpa's [`run_u_pdep_rpa_from_parts`] (the molecular
 //!     `run_u_pdep_rpa` post-intermediate body: spin-summed ε̃(0), full-rank
-//!     Lanczos eigensolve, the same frequency evaluator and integrator).
+//!     dense eigensolve, the same frequency evaluator and integrator).
 //! * `DenseAft` — TEST/ORACLE ONLY. Exact spin blocks `(ia|jb)_αα`, `_ββ`,
 //!   `(ia|JB)_αβ` from the dense pure-AFT tensor ([`ovov_from_dense_pair`]),
 //!   then an INDEPENDENT energy loop ([`ump2_from_ovov`]) and the
@@ -629,6 +629,7 @@ pub fn gamma_ump2(
     ints: GammaMp2Integrals<'_>,
     cfg: &GammaMp2Config,
 ) -> Result<GammaUmp2Result, FerricError> {
+    let uhf = &*uhf.retained()?;
     let sp = spaces(
         "gamma_ump2",
         cell,
@@ -741,6 +742,7 @@ pub fn gamma_urpa(
     cfg: &GammaDrpaConfig,
 ) -> Result<GammaUrpaResult, FerricError> {
     validate_quad_points(cfg.quad_points)?;
+    let uhf = &*uhf.retained()?;
     let sp = spaces(
         "gamma_urpa",
         cell,

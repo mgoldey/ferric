@@ -1696,7 +1696,7 @@ fn pcg_oracle(
     let precond = |r: &[Array2<f64>]| -> Vec<Array2<f64>> {
         r.iter()
             .zip(&rg.pairs)
-            .map(|(rb, pb)| rb / &pb.denom)
+            .map(|(rb, pb)| pb.denom.divide(rb))
             .collect()
     };
     let mut fl = 0u64;
@@ -2066,7 +2066,7 @@ fn fvv_sparse_branch_matches_dense() {
     // symmetric (to rounding — it is a block of Cᵀ F C)
     let (mut asym, mut fmax) = (0.0f64, 0.0f64);
     for pb in &rg.pairs {
-        for m in [&pb.fvv_aa, &pb.fvv_bb] {
+        for m in [&*pb.fvv_aa, &*pb.fvv_bb] {
             asym = asym.max((m - &m.t()).iter().fold(0.0f64, |a, x| a.max(x.abs())));
             fmax = fmax.max(m.iter().fold(0.0f64, |a, x| a.max(x.abs())));
         }

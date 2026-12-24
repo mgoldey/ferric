@@ -898,9 +898,14 @@ pub fn rik_channel_terms_with_aux(
     }
     let noccs: Vec<usize> = channels.iter().map(|c| c.x.ncols()).collect();
     // Charged BEFORE the metric factorization allocates its (A, A) work arrays.
+    let need = rik_peak_bytes_channels(natoms, n, &noccs, naux);
     let _charge = ferric_core::memory::pool::reserve_global(
         "RI-K Hessian fit tensors, L^x/Z^x, V^x and K^x matrices",
-        rik_peak_bytes_channels(natoms, n, &noccs, naux),
+        need,
+    )?;
+    ferric_tensors::store::memory_only_notice(
+        "the RI-K Hessian's fit tensors and first derivatives (L^x, Z^x, V^x, K^x)",
+        need,
     )?;
     let mut ph = PhaseAccumulator::new().report_on_drop("RI-K Hessian terms");
     let t = ph.begin("metric factorization");

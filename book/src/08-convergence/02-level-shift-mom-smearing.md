@@ -270,6 +270,20 @@ after `mom_after_iter` SCF iterations, once DIIS has settled. With
 holds the guess occupation from the first iteration, which is how an excited
 configuration is targeted.
 
+A held state comes back with its occupied orbitals first and its virtuals
+after them, each block in ascending energy. When the state is not the aufbau
+one, the highest occupied energy lies above the lowest virtual one, and the
+printed gap is negative. A correlated method reads the first $n_\sigma$
+orbitals of each spin, so it correlates the state the SCF converged
+(`crates/ferric-scf/src/occupations.rs`):
+
+- MP2, MP3 and coupled cluster run on such a state. They print a warning
+  when a denominator $\varepsilon_a + \varepsilon_b - \varepsilon_i -
+  \varepsilon_j$ is below 0.05 Ha or some have the opposite sign, and refuse a
+  frozen core that contains the hole (set `frozen_core = 0`).
+- RPA, GW, BSE, TDDFT, Laplace MP2, the local methods and the analytic MP2
+  gradients need every $\varepsilon_a - \varepsilon_i$ positive and refuse it.
+
 ### Fermi smearing
 
 Near a degenerate frontier the density is a discontinuous function of the
@@ -336,11 +350,15 @@ $E - \sigma S$; the entropy is reported only in the trace output. A smeared
 energy is therefore not variational in the occupations. The Fermi–Dirac
 occupations make the free energy $E - \sigma S$ stationary with respect to the
 occupations (Mermin), not $E$ itself, so two smeared energies at different
-$\sigma$ cannot be compared without the $-\sigma S$ term. In Python, a
-gradient run with `smearing_sigma` is a `ValueError` before the SCF
-(`crates/ferric-python/python/ferric/ferric.pyi`). The stability descent of section @sec:stability
+$\sigma$ cannot be compared without the $-\sigma S$ term. The
+closed-shell gradient needs whole occupations. It runs with `smearing_sigma`
+while the gap keeps them whole, and is refused after the SCF at a geometry
+where they are fractional. A state held by MOM has a gradient whether or not
+it fills the lowest orbitals. The stability descent of section @sec:stability
 skips a smeared run, because its integer-occupation Hessian does not
-describe fractional occupations.
+describe fractional occupations. Every correlated method refuses a smeared
+reference, whose density is not made of whole orbitals. Converge the SCF
+again without smearing first, from the smeared density if need be.
 
 Smearing is RHF only, and so is `[scf] diis`. The CLI refuses both keys on
 an open-shell run (`Config::validate_open_shell_scf_keys` in

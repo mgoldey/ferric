@@ -471,10 +471,11 @@ where
     let mut cur = mol.clone();
     let mut hess = hessian_at(&cur)?;
     let (mut energy, mut grad) = energy_gradient_at(&cur)?;
+    let last_geometry = crate::geom_restart::LastGeometry::new(config.last_geometry.clone());
     let record = |m: &Molecule, step: usize, e: f64, g: &Array1<f64>, step_norm: f64| {
         crate::geom_restart::record_point(
             "saddle",
-            config.last_geometry.as_deref(),
+            &last_geometry,
             m,
             crate::geom_restart::GeomPoint {
                 step,

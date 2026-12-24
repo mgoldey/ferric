@@ -678,7 +678,7 @@ fn production_ri_jk_scf_result_gives_the_same_hessian() {
         .with_density_conv(1e-11)
         // The injected reference builds an f64 `DfJ`; the production SCF must
         // store the same f64 tensor for the two Hessians to agree to 5e-10.
-        // (With the f32 default the production Hessian follows its f32 SCF
+        // (With an f32 tensor the production Hessian follows its f32 SCF
         // and moves by 6.5e-7, measured.)
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64);
     assert!(cfg.df_j_aux.is_none() && cfg.df_k_aux.is_none());

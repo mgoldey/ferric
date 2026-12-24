@@ -118,6 +118,8 @@ What to know before using it:
   downhill to a lower state that still meets the constraint. The example turns
   it off to reproduce the pinned solution; with it on, this HeNe⁺ case ends
   about 0.0245 Ha lower. The descent is skipped for a KS reference.
+  Its eigensolve has the limits `stability_max_iter` and
+  `stability_max_subspace` (CLI: the `[scf]` keys of those names).
 - **The weight grid defaults to 99 × 302.** It must resolve populations below
   `lambda_tol`; 75 × 110 resolves them only to about 1e-4. Setting
   `grid_radial` or `grid_angular` uses that grid for the XC quadrature too.

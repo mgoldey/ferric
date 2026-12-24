@@ -2,7 +2,8 @@
 
 use super::{
     bits, bits_vec, check_identity, field, fnv1a, molecule_at, molecule_fields, record_point,
-    resume_error, step_record, unbits, unbits_vec, write_atomic, GeomPoint, ResumeSpec,
+    resume_error, step_record, unbits, unbits_vec, write_atomic, GeomPoint, LastGeometry,
+    ResumeSpec,
 };
 use crate::checkpoint::{BuildStamp, CheckpointError, FieldClass, IdentityField};
 use crate::optimize::OptimizeConfig;
@@ -304,7 +305,7 @@ pub(crate) struct OptPersist<'w> {
     /// For the XYZ file and the record's coordinates; `None` for a loop over
     /// a coordinate vector that is not a molecule (periodic cells).
     template: Option<Molecule>,
-    last_geometry: Option<PathBuf>,
+    last_geometry: LastGeometry,
     resume: Option<(PathBuf, Vec<IdentityField>, BuildStamp)>,
     restored: Option<OptState>,
     /// The driver's SCF warm start: its carried orbitals are saved with each
@@ -318,7 +319,7 @@ impl<'w> OptPersist<'w> {
     pub(crate) fn records_only() -> Self {
         Self {
             template: None,
-            last_geometry: None,
+            last_geometry: LastGeometry::new(None),
             resume: None,
             restored: None,
             warm: None,
@@ -341,7 +342,7 @@ impl<'w> OptPersist<'w> {
     pub(crate) fn for_molecule(mol: &Molecule, opt: &OptimizeConfig) -> Result<Self, FerricError> {
         let mut out = Self {
             template: Some(mol.clone()),
-            last_geometry: opt.restart.last_geometry.clone(),
+            last_geometry: LastGeometry::new(opt.restart.last_geometry.clone()),
             resume: None,
             restored: None,
             warm: None,
@@ -439,7 +440,7 @@ impl<'w> OptPersist<'w> {
         Ok(Some(state))
     }
 
-    /// Record an evaluated point (and write it as the last geometry when it
+    /// Record an evaluated point (and keep it as the last geometry when it
     /// was accepted).
     pub(crate) fn evaluated(
         &self,
@@ -458,12 +459,7 @@ impl<'w> OptPersist<'w> {
             accepted,
         };
         match &self.template {
-            Some(t) => record_point(
-                "optimize",
-                self.last_geometry.as_deref(),
-                &molecule_at(t, x),
-                point,
-            ),
+            Some(t) => record_point("optimize", &self.last_geometry, &molecule_at(t, x), point),
             None => step_record("optimize", point, x),
         }
     }

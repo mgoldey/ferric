@@ -104,3 +104,45 @@ def test_n_functions_refuses_an_uncovered_element():
     xenon = ferric.Molecule.from_xyz_string("1\nXe\nXe 0 0 0\n")
     with pytest.raises(ValueError, match="no shells for Xe"):
         pople.n_functions(xenon)
+
+
+# Three H2 molecules 20 Angstrom apart: too sparse for the in-core store, so
+# exact J/K goes to an integral-driven builder.
+SPARSE = [
+    ("H", 20.0 * i, 0.0, z) for i, r in enumerate((0.74, 0.75, 0.76)) for z in (0.0, r)
+]
+LINK_BUILD = "[link-debug]"
+
+
+@pytest.fixture
+def sparse(tmp_path, monkeypatch):
+    """The sparse molecule, with every LinK build printing a stderr line."""
+    monkeypatch.setenv("FERRIC_LINK_DEBUG", "1")
+    xyz = tmp_path / "h2x3.xyz"
+    rows = "\n".join(f"{s} {x} {y} {z}" for s, x, y, z in SPARSE)
+    xyz.write_text(f"{len(SPARSE)}\nthree distant H2\n{rows}\n")
+    return ferric.Molecule.from_xyz(str(xyz)), ferric.BasisSet.bundled("sto-3g")
+
+
+EXACT = {"df_j_aux": "", "df_k_aux": ""}
+UNSET_RUNS = {
+    "run_rhf": lambda m, b, **kw: ferric.run_rhf(m, b, **kw),
+    "run_rhf gradient": lambda m, b, **kw: ferric.run_rhf(
+        m, b, with_gradient=True, **kw
+    ),
+    "run_dft": lambda m, b, **kw: ferric.run_dft(m, b, "PBE0", **EXACT, **kw),
+    "run_rimp2": lambda m, b, **kw: ferric.run_rimp2(
+        m, b, ferric.BasisSet.bundled("cc-pvdz-ri"), scf_jk="exact", **kw
+    ),
+}
+
+
+@pytest.mark.parametrize("name", UNSET_RUNS)
+def test_link_runs_only_when_named(sparse, capfd, name):
+    """An unset `k_builder` builds no LinK exchange; `"link"` does."""
+    run = UNSET_RUNS[name]
+    capfd.readouterr()
+    run(*sparse)
+    assert LINK_BUILD not in capfd.readouterr().err
+    run(*sparse, k_builder="link")
+    assert LINK_BUILD in capfd.readouterr().err

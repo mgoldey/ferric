@@ -199,7 +199,7 @@ where the plain quadrature fails (the OH figures are in section
 @sec:correlation-self-energy-product-integration).
 
 The default QP window is HOMO−2 … LUMO+2 around $\max(n_\alpha, n_\beta)$
-(`default_u_qp_range`). A closed-shell result passed to `run_u_gw` is an
+(`default_qp_range`). A closed-shell result passed to `run_u_gw` is an
 error. U-sc-COHSEX is not implemented and returns an error.
 
 ## Options and limits {#open-shell-gw-options-limits}

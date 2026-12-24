@@ -66,7 +66,11 @@ fn check(
         "{what}: {wide} B in one panel, {narrow} B in narrow ones"
     );
 
-    assert!(live.changed.is_some(), "{live:?}");
+    // The pool is the budget: what the run holds beside the solve repeats.
+    assert!(
+        live.narrowed.is_some() && live.changed.is_none(),
+        "{live:?}"
+    );
     assert_eq!(
         live.chosen, low.chosen,
         "as many virtuals as the free bytes hold"

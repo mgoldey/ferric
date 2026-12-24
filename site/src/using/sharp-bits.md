@@ -22,11 +22,18 @@ SCF on a 64-carbon alkane before they were threaded.
 
 Two effects beyond speed:
 
-- Results depend on the serial thread count at the last bit. OpenBLAS splits
-  a reduction by thread count, so two runs with different
-  `RAYON_NUM_THREADS` (or `blas_threads`) differ by about 1e-13 Ha. Set
-  `[parallel] blas_threads = 1` when you need results bit-identical across
-  thread counts.
+- Results depend on the serial thread count at the last bits. OpenBLAS splits
+  a matrix product or a diagonalization by thread count and does not promise
+  that two splits round alike, so two runs with different
+  `RAYON_NUM_THREADS` (or `blas_threads`) typically differ by about 1e-13 Ha.
+  That is a typical size, not a bound: an iterative solver can stop one
+  iteration sooner or later, within its own threshold. Set
+  `[parallel] blas_threads = 1` to remove this: every BLAS call then runs on
+  one thread, and ferric's tests compare results bit for bit across thread
+  counts. The guarantee is for one machine and one build. OpenBLAS picks its
+  kernels by CPU model, so another CPU or another OpenBLAS can still change the
+  last bits. The thread count never changes whether a job is refused, nor its
+  method, precision or block sizes.
 - `OPENBLAS_NUM_THREADS` above 1 makes every parallel region run rayon
   threads × BLAS threads. Once that exceeds the physical cores a job can slow
   by orders of magnitude (measured on benzene RI-JK RHF: 31 s at 1, timed out
@@ -180,6 +187,16 @@ The CLI runs the `method.kind`s in the
 `examples/*.toml` point at molecules under `testdata/`. Neither ships in the
 wheel. Clone the repository and run
 from its root; see [Installation](./installation.md#what-the-wheel-does-not-contain).
+
+## Precision and approximation do not follow size or memory
+
+RI-J and RI-K tensors are f64 unless you name f32 (`[scf] ri_j_precision`,
+`ri_k_precision`, `[precision] mixed_kernels`), for a small molecule and a large
+one, with much memory or little. A tensor that does not fit is spilled,
+recomputed or replaced by Split-RI-J at the same precision; the run gets slower,
+not different. Energies of pure functionals moved by about 1e-7 Ha per atom when
+f64 became the default for them too (December 2026); `ri_j_precision = "f32"`
+gives the old numbers.
 
 ## `[memory] budget_gb` does not cap the whole process
 

@@ -268,7 +268,8 @@ fn rsh_lr_record(spin: Spin) -> Option<crate::rsh_lr::RshLrRecord> {
     })
 }
 
-/// A plain choice and one that departs from the budget's in both ways.
+/// A plain choice, one that departs from the budget's in every way, and one
+/// made from the GPU's memory.
 fn run_choices() -> Vec<ferric_core::memory::choices::Choice> {
     use ferric_core::memory::{choices::Choice, BudgetResolution, BudgetSource};
     let plain = Choice {
@@ -279,6 +280,7 @@ fn run_choices() -> Vec<ferric_core::memory::choices::Choice> {
             source: BudgetSource::UnifiedEnv,
         },
         narrowed: None,
+        fitted: None,
         changed: None,
     };
     let departed = Choice {
@@ -288,10 +290,19 @@ fn run_choices() -> Vec<ferric_core::memory::choices::Choice> {
             source: BudgetSource::Nominal,
         },
         narrowed: Some("48 rows do not fit".to_string()),
+        fitted: Some("half a block fits".to_string()),
         changed: Some("0.1 GB free".to_string()),
         ..plain.clone()
     };
-    vec![plain, departed]
+    let on_device = Choice {
+        site: "on-device".into(),
+        budget: BudgetResolution {
+            bytes: 6 << 30,
+            source: BudgetSource::Device,
+        },
+        ..plain.clone()
+    };
+    vec![plain, departed, on_device]
 }
 
 fn final_state(spin: Spin, nao: usize) -> FinalState {
@@ -314,7 +325,6 @@ fn final_state(spin: Spin, nao: usize) -> FinalState {
         precision_detail: format!("{:?}", PrecisionRecord::f64()),
         precision_json: Some(PrecisionRecord::f64().to_json().to_string()),
         eri_route: Some(eri_route()),
-        k_builder_route: Some(crate::options::KBuilderKind::Link),
         writer_threads: Some(3),
         rsh_lr: rsh_lr_record(spin),
         run_choices: run_choices(),
@@ -381,7 +391,6 @@ fn same_final(a: &FinalState, b: &FinalState) -> bool {
         && a.precision_detail == b.precision_detail
         && a.precision_json == b.precision_json
         && a.eri_route == b.eri_route
-        && a.k_builder_route == b.k_builder_route
         && a.writer_threads == b.writer_threads
         && a.rsh_lr == b.rsh_lr
         && a.run_choices == b.run_choices
@@ -590,14 +599,11 @@ fn from_result_carries_every_stored_field_to_disk() {
         let mut ck =
             Checkpoint::from_result(&result, -122.5, 9.25, identity, clean_build()).unwrap();
         let state = ck.final_state.as_mut().unwrap();
-        // The writer's thread count, and no ERI route or defaulted builder
-        // (the caller sets them).
+        // The writer's thread count, and no ERI route (the caller sets it).
         assert_eq!(state.writer_threads, Some(rayon::current_num_threads()));
         assert_eq!(state.eri_route, None);
-        assert_eq!(state.k_builder_route, None);
         state.writer_threads = Some(3);
         state.eri_route = Some(eri_route());
-        state.k_builder_route = Some(crate::options::KBuilderKind::Link);
         assert_eq!(state.run_choices, []);
         state.run_choices = run_choices();
         let back = round_trip(&ck);
@@ -680,24 +686,67 @@ fn into_result_records_the_stored_eri_route_on_the_config() {
     assert_eq!(config.eri_route.get(), Some(eri_route()));
 }
 
-/// The builder a restricted solve took by default comes back on the config
-/// the result is restored into, so its certificate lists it; a file without
-/// the record clears whatever an earlier solve on that config left.
+/// A file from a development build whose unset `k_builder` ran LinK records
+/// that in `k_builder_route`. It loads, and compares as the run that names
+/// `k_builder = "link"`: that run takes it, a run with `k_builder` unset is
+/// refused naming the setting, and a guess only logs it.
 #[test]
-fn into_result_records_the_stored_default_builder_on_the_config() {
+fn a_file_that_defaulted_to_link_reads_as_a_run_that_names_link() {
     use crate::options::KBuilderKind;
-    let config = RhfConfig::default();
-    let back = round_trip(&final_ck(Spin::Restricted));
-    assert_eq!(
-        back.final_state.as_ref().unwrap().k_builder_route,
-        Some(KBuilderKind::Link)
+    let identity = |kb: Option<KBuilderKind>| {
+        let mut s = Scenario::water(Spin::Restricted);
+        s.config.k_builder = kb;
+        s.identity()
+    };
+    let dir = Scratch::new();
+    let ck = final_ck(Spin::Restricted);
+    let build = clean_build();
+    // `route`: what the older build wrote beside its `(unset)` digest mark.
+    let older = |route: Option<&str>| {
+        forged(&ck, &dir.file(), |m| {
+            let mut meta: serde_json::Value = serde_json::from_slice(&m.meta).unwrap();
+            if let Some(r) = route {
+                meta["final_state"]["k_builder_route"] = r.into();
+            }
+            for f in meta["identity"]["fields"].as_array_mut().unwrap() {
+                if f["name"] == "jk_digest" {
+                    f["value"] = format!("{} (unset)", f["value"].as_str().unwrap()).into();
+                }
+            }
+            m.meta = serde_json::to_vec(&meta).unwrap();
+        });
+        Checkpoint::read(&dir.file())
+    };
+    let ran_link = older(Some("link")).unwrap();
+    assert!(same_state(&ck, &ran_link));
+    let named = identity(Some(KBuilderKind::Link));
+    let ok = ran_link.check(&named, &build, CLASSES_SKIP).unwrap();
+    assert!(ok.warnings.is_empty() && ok.logged.is_empty());
+    let err = ran_link
+        .check(&identity(None), &build, CLASSES_SKIP)
+        .unwrap_err();
+    let CheckpointError::Identity(found) = &err else {
+        panic!("{err}");
+    };
+    assert_eq!(found.len(), 1, "{err}");
+    assert_eq!(found[0].name, "k_builder");
+    let text = err.to_string();
+    assert!(
+        text.contains("set k_builder = \"link\" to resume"),
+        "{text}"
     );
-    let _ = back.into_result(&config).unwrap();
-    assert_eq!(config.k_builder_route.get(), Some(KBuilderKind::Link));
-    let mut ck = final_ck(Spin::Restricted);
-    ck.final_state.as_mut().unwrap().k_builder_route = None;
-    let _ = round_trip(&ck).into_result(&config).unwrap();
-    assert_eq!(config.k_builder_route.get(), None);
+    let guess = ran_link
+        .check(&identity(None), &build, ReadMode::Guess)
+        .unwrap();
+    expect_guess(FieldClass::Route, &guess, "k_builder");
+    // Without the record the file ran the direct builder or the store.
+    let ran_direct = older(None).unwrap();
+    let ok = ran_direct
+        .check(&identity(None), &build, CLASSES_SKIP)
+        .unwrap();
+    assert!(ok.warnings.is_empty() && ok.logged.is_empty());
+    let err = older(Some("lnk")).unwrap_err();
+    assert!(err.to_string().contains("k_builder_route"), "{err}");
 }
 
 #[test]
@@ -1495,9 +1544,7 @@ fn every_identity_field_has_a_row() {
 
 /// `jk_digest` is recorded resolved: an unset key is the digest the run
 /// uses (`FERRIC_JK_DIGEST`, then `pair`), and the canonical spelling is
-/// what is stored. A digest neither the config nor the variable named is
-/// marked `(unset)`: it lets a restricted exact solve default to fused LinK,
-/// which a named `pair` does not.
+/// what is stored.
 #[test]
 fn jk_digest_identity_is_the_resolved_digest() {
     use crate::quartet_scatter::JkDigest;
@@ -1515,12 +1562,7 @@ fn jk_digest_identity_is_the_resolved_digest() {
             .clone()
     };
     let env = JkDigest::env_setting().unwrap();
-    if std::env::var_os(crate::quartet_scatter::JK_DIGEST_ENV).is_some() {
-        assert_eq!(identity(None), identity(Some(env)));
-    } else {
-        assert_ne!(identity(None), identity(Some(env)));
-        assert_eq!(field(&identity(None)), "pair (unset)");
-    }
+    assert_eq!(identity(None), identity(Some(env)));
     assert_eq!(field(&identity(Some(JkDigest::Pair))), "pair");
     assert_eq!(field(&identity(Some(JkDigest::Legacy))), "legacy");
 }
@@ -1806,6 +1848,7 @@ fn unchecked_settings_do_not_touch_the_identity() {
     c.three_index_budget_bytes = 1;
     c.verbose = true;
     c.check_stability = true;
+    c.stability_limits.max_iter = 9;
     assert_eq!(s.identity(), base.identity());
 }
 
@@ -2278,8 +2321,8 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
         .unwrap();
     assert_eq!(gc.value, format!("{:?}", Some("none")));
     // FERRIC_JK_DIGEST is recorded through the resolved `jk_digest`: the
-    // variable's `pair` and `legacy` are the config's, and a digest nobody
-    // named is marked `(unset)` (it may default to fused LinK).
+    // variable's `pair` and `legacy` are the config's, and `pair` is what a
+    // digest nobody named resolves to.
     let digest = |id: &ScfIdentity| {
         id.fields
             .iter()
@@ -2288,7 +2331,7 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
             .value
             .clone()
     };
-    assert_eq!(digest(&base), "pair (unset)");
+    assert_eq!(digest(&base), "pair");
     for value in ["pair", " PAIR "] {
         assert_eq!(
             digest(&key(&[("FERRIC_JK_DIGEST", value)])),
@@ -3017,7 +3060,6 @@ fn golden_ck() -> Checkpoint {
     if let Some(state) = ck.final_state.as_mut() {
         state.precision_json = None;
         state.eri_route = None;
-        state.k_builder_route = None;
         state.run_choices = Vec::new();
         state.writer_threads = None;
     }

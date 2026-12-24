@@ -8,6 +8,7 @@ use ferric_core::basis::BasisSet;
 use ferric_core::external_potential::ExternalPotential;
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
+use ferric_core::worker_width::{try_ordered_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
@@ -259,6 +260,8 @@ fn check_closed_reference(
     config: &RiMp2Config,
 ) -> Result<(), FerricError> {
     ferric_scf::semicanonical::require_hf_stationary(rhf, "RI-MP2 analytic gradient")?;
+    // The Z-vector equation is solved with the orbital-energy gaps as its diagonal.
+    ferric_scf::occupations::require_gap(mol, rhf, "RI-MP2 analytic gradient")?;
     let nocc_total = (mol.nelec() / 2) as usize;
     crate::zvector::check_frozen_core_split(&rhf.eps_alpha, config.frozen_core, nocc_total)
 }
@@ -358,6 +361,7 @@ fn relaxed_gradient_from_intermediates(
     controls: ZvectorControls,
     acc: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
+    let rhf = &*rhf.retained()?;
     let ctx = ferric_core::parallel::ParallelContext::default();
     let jk = acc.time("J/K route setup", || {
         ResponseJk::for_scf(&ctx, mol, obs, bounds, rhf)
@@ -553,7 +557,8 @@ fn mp2_relaxed_lagrangian_gradient(
 /// bit-identity test — with fixed precomputed intermediates, independent of the
 /// z-vector/JK pipeline upstream. Returns just the 3c+2c contribution as a
 /// `(natoms, 3)` array; the caller adds it onto the relaxed-density HF gradient.
-pub(crate) fn integral_response_gradient_3c2c(
+#[doc(hidden)]
+pub fn integral_response_gradient_3c2c(
     mol: &Molecule,
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
@@ -617,53 +622,9 @@ fn integral_response_gradient_3c2c_timed(
         )?
     };
 
-    // --- memory plane: the per-rayon-worker transients.
-    //
-    // SOFT, and derived from `rayon::current_num_threads()` rather than
-    // frozen: hard-charging a quantity that reads the thread count would make
-    // ADMISSION depend on `RAYON_NUM_THREADS`, so the same job would be
-    // accepted on 4 workers and refused on 12. That is the nondeterminism
-    // `charge_mo_side_soft` documents at length, and the standing rule that
-    // the migration must not refuse a job the current tree completes.
-    //
-    // The fallback is real and needs no new code: rayon's work-stealing means
-    // the live transient count is bounded by however many workers are actually
-    // active, and both loops make progress down to a single worker. The `None`
-    // branch is therefore not a claim about a path that does not exist.
-    //
-    //   tt_i    (nvir, nov)  in the x_ov build
-    //   g3c_sp  (max_np, nbf, nbf) in the 3-centre block
-    // The two loops do not overlap, so the larger of the two is the peak.
-    //
-    // # Why this soft charge cannot starve a downstream hard plane
-    //
-    // A bare `try_reserve` is GREEDY -- it takes bytes whenever they happen to
-    // fit, with no regard for a MANDATORY allocation that asks next, which is
-    // how a soft gate can refuse a job that would otherwise have run (see the
-    // measured table in `ferric_rpa::run_pdep_rpa`, where an optional
-    // quadrature scratch starved the DF 3-index tensor).
-    //
-    // That cannot happen here, for a structural reason rather than a lucky
-    // one: this is the LAST pool reservation the function takes. The hard
-    // MO-side charge above is already held, and everything after this point
-    // allocates either libint2 derivative engines (not on the ledger at all)
-    // or `(natoms, 3)` partials. There is no later hard plane for a greedy
-    // soft charge to starve. If one is ever added below, this charge must
-    // become `soft + downstream_hard <= available` instead.
-    let _worker_charge = {
-        let workers = rayon::current_num_threads().max(1);
-        let tt_i = crate::zvector::x_ov_worker_bytes(nocc, nvir);
-        let max_np = dfbs.shell_dims().iter().copied().max().unwrap_or(0);
-        let nbas = obs.nbasis();
-        let g3c = max_np
-            .saturating_mul(nbas)
-            .saturating_mul(nbas)
-            .saturating_mul(8);
-        crate::rimp2::charge_mo_side_soft(
-            "RI-MP2 gradient per-worker transients (tt_i / g3c_sp)",
-            workers.saturating_mul(tt_i.max(g3c)),
-        )
-    };
+    // The per-worker blocks of the loops below (x_ov, the 3c weight slabs) are
+    // charged by the loops, at the width the budget leaves room for: at least
+    // one worker, so they never refuse the run.
 
     // X^P_{ia} = Σ_{jb} T̃_{ij,ab} B^P_{jb} (T̃ = 2t − t̄ for MP2, the
     // spin-scaled pair weight otherwise), one pooled GEMM per occupied i (the
@@ -680,7 +641,12 @@ fn integral_response_gradient_3c2c_timed(
         c_occ: c
             .slice(ndarray::s![.., inter.first_occ..inter.first_occ + nocc])
             .to_owned(),
-        c_vir: c.slice(ndarray::s![.., inter.nocc_total..]).to_owned(),
+        c_vir: c
+            .slice(ndarray::s![
+                ..,
+                inter.nocc_total..inter.nocc_total + inter.nvir
+            ])
+            .to_owned(),
         weight: 2.0,
     };
     ri_response_gradient_channels(
@@ -688,8 +654,11 @@ fn integral_response_gradient_3c2c_timed(
         obs,
         dfbs,
         op,
-        &inter.v_inv_sqrt,
-        std::slice::from_ref(&channel),
+        &RiResponse {
+            v_inv_sqrt: &inter.v_inv_sqrt,
+            channels: std::slice::from_ref(&channel),
+            memory_budget_bytes: inter.memory_budget_bytes,
+        },
         acc,
     )
 }
@@ -715,6 +684,20 @@ pub(crate) struct RiResponseChannel<'a> {
     pub(crate) weight: f64,
 }
 
+/// The channels of an RI 3c/2c response on one metric factor.
+pub(crate) struct RiResponse<'a> {
+    /// The metric factor `V^{-1/2}` every channel is dressed with.
+    pub(crate) v_inv_sqrt: &'a Array2<f64>,
+    /// The channels summed.
+    pub(crate) channels: &'a [RiResponseChannel<'a>],
+    /// The run's memory budget, `None` when unset: how many of the 3c weight
+    /// slabs may be live at once.
+    pub(crate) memory_budget_bytes: Option<usize>,
+}
+
+/// What a narrowed 3c-derivative fan-out is reported and charged as.
+const RESPONSE_3C_WIDTH: &str = "RI-MP2 gradient per-worker 3c weight slabs";
+
 /// The RI 3c/2c integral-response gradient of a sum of channels:
 ///
 /// ```text
@@ -723,17 +706,21 @@ pub(crate) struct RiResponseChannel<'a> {
 /// ```
 ///
 /// (`Y_P` the row `P` of `y_ov` reshaped `(nocc, nvir)`), for a shared
-/// metric factor `v_inv_sqrt`. One channel of weight 2 is the closed-shell
+/// metric factor. One channel of weight 2 is the closed-shell
 /// arithmetic of [`integral_response_gradient_3c2c`] exactly.
 pub(crate) fn ri_response_gradient_channels(
     mol: &Molecule,
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
     op: Operator,
-    v_inv_sqrt: &Array2<f64>,
-    channels: &[RiResponseChannel<'_>],
+    response: &RiResponse<'_>,
     acc: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
+    let RiResponse {
+        v_inv_sqrt,
+        channels,
+        memory_budget_bytes,
+    } = *response;
     let mut grad = Array2::<f64>::zeros((mol.atoms.len(), 3));
     // Back-transform X to AO and contract with 3-center derivative integrals,
     // blocked over the aux SHELL index. For each aux shell sp we build only its
@@ -744,7 +731,6 @@ pub(crate) fn ri_response_gradient_channels(
     let d3c_tok = acc.begin("resp: 3c derivs");
     {
         use ferric_integrals::engine::Engine;
-        use rayon::prelude::*;
         let nsh_obs = obs.nshells();
         let nsh_df = dfbs.nshells();
         let dims_obs = obs.shell_dims();
@@ -760,116 +746,111 @@ pub(crate) fn ri_response_gradient_channels(
         // (mirrors ferric_integrals::threeindex::eri3_tensor).
         Engine::new_3center_deriv(op, obs, dfbs, DF_ERI_PRECISION)?;
 
-        // Axis: aux shells `sp`. Each sp is independent (own g3c slab, own deriv
-        // engine call) and produces a (natoms, 3) partial. Reduction must not use
-        // a rayon fold/reduce tree (thread-count-dependent FP association) or a
-        // shared accumulator (data race) — instead: par-map sp -> partial via
-        // for_each_init (one Engine per rayon worker), `collect` into an
-        // sp-ordered Vec (IndexedParallelIterator preserves order regardless of
-        // worker count), then fold serially in ascending sp order. This mirrors
-        // ferric_scf::reduce::grouped_deterministic_sum's group-order-fold
-        // discipline without depending on ferric-scf (mp2 does not link it);
-        // natoms is small so no banding is needed — the live set is one
-        // (natoms,3) partial per aux shell, negligible memory.
-        let partials: Vec<Array2<f64>> = (0..nsh_df)
-            .into_par_iter()
-            .map_init(
-                || {
-                    Engine::new_3center_deriv(op, obs, dfbs, DF_ERI_PRECISION)
-                        .expect("3-center deriv engine (pre-validated)")
-                },
-                |eng3d, sp| {
-                    let np = dims_df[sp];
-                    let pf0 = offs_df[sp];
-                    let mut local_grad = Array2::<f64>::zeros((natoms, 3));
+        // Per worker: the (np, nbas, nbas) slab, C_occ X_p, G_raw and its
+        // symmetrization.
+        let max_np = dims_df.iter().copied().max().unwrap_or(0);
+        let max_nvir = channels.iter().map(|c| c.c_vir.ncols()).max().unwrap_or(0);
+        let per_worker = nbas
+            .saturating_mul((max_np + 2).saturating_mul(nbas).saturating_add(max_nvir))
+            .saturating_mul(8);
+        let width = WorkerWidth::beside_live(per_worker, 0, memory_budget_bytes);
+        let _slab_charge = width.charge_soft(RESPONSE_3C_WIDTH, nsh_df);
 
-                    // g3c for just this aux shell's rows: (np, nbf, nbf), symmetrized.
-                    // For each aux fn p: X_p is (nocc, nvir); G_raw = C_occ · X_p · C_vir^T,
-                    // then G3c_p = G_raw + G_raw^T (matches the old full-tensor symmetrize,
-                    // including the ×2 on the diagonal via mu==nu).
-                    let mut g3c_sp = ndarray::Array3::<f64>::zeros((np, nbas, nbas));
-                    for p in 0..np {
-                        let pf = pf0 + p;
-                        let mut g_slot = g3c_sp.slice_mut(ndarray::s![p, .., ..]);
-                        for (n_ch, ch) in channels.iter().enumerate() {
-                            let (nocc, nvir) = (ch.c_occ.ncols(), ch.c_vir.ncols());
-                            let x_p = ch
-                                .y_ov
-                                .slice(ndarray::s![pf, ..])
-                                .into_shape_with_order((nocc, nvir))
-                                .unwrap();
-                            // G_raw_{μν} = Σ_{ia} X^p_{ia} C_{μi} C_{νa} = C_occ · X_p · C_vir^T
-                            // Symmetrized: dE/d(P|μν)_raw = g_raw[μν] + g_raw[νμ] (the aux fn P
-                            // couples ia symmetrically; a raw 3c integral (P|μν) and its μ↔ν
-                            // transpose share the derivative). g_raw + g_raw^T doubles the
-                            // diagonal correctly (matches the FD single-element probe).
-                            // The 3-center weight carries the closed-shell 2-PDM factor
-                            // Γ2 = 2·(2t−t̄) (PySCF `part_dm2 = 4t − 2t^T`, grad/mp2.py
-                            // lines 61-62). `x_ov`/`y_ov` are built with the ENERGY weight
-                            // (2t−t̄) (shared with the Imat/energy path), so the separable
-                            // 2-PDM gradient needs an explicit ×2 here. Verified: the term
-                            // then equals PySCF's `dm2buf·int2e_ip1` contribution and drives
-                            // both H2 (nocc=1) and H2O (nocc=5) analytic−FD to ~1e-9.
-                            let g_raw = ch.c_occ.dot(&x_p).dot(&ch.c_vir.t());
-                            let g_sym = ch.weight * (&g_raw + &g_raw.t());
-                            if n_ch == 0 {
-                                g_slot.assign(&g_sym);
-                            } else {
-                                g_slot += &g_sym;
-                            }
+        // One task per aux shell `sp` (own g3c slab, own derivative engine
+        // call), its (natoms, 3) partial added in ascending `sp`: the sum has
+        // the same bits at any width and on any pool.
+        try_ordered_waves(
+            nsh_df,
+            width.wave_len(RESPONSE_3C_WIDTH, nsh_df),
+            || {
+                Engine::new_3center_deriv(op, obs, dfbs, DF_ERI_PRECISION)
+                    .expect("3-center deriv engine (pre-validated)")
+            },
+            |eng3d, sp| -> Result<Array2<f64>, FerricError> {
+                let np = dims_df[sp];
+                let pf0 = offs_df[sp];
+                let mut local_grad = Array2::<f64>::zeros((natoms, 3));
+
+                // g3c for just this aux shell's rows: (np, nbf, nbf), symmetrized.
+                // For each aux fn p: X_p is (nocc, nvir); G_raw = C_occ · X_p · C_vir^T,
+                // then G3c_p = G_raw + G_raw^T (matches the old full-tensor symmetrize,
+                // including the ×2 on the diagonal via mu==nu).
+                let mut g3c_sp = ndarray::Array3::<f64>::zeros((np, nbas, nbas));
+                for p in 0..np {
+                    let pf = pf0 + p;
+                    let mut g_slot = g3c_sp.slice_mut(ndarray::s![p, .., ..]);
+                    for (n_ch, ch) in channels.iter().enumerate() {
+                        let (nocc, nvir) = (ch.c_occ.ncols(), ch.c_vir.ncols());
+                        let x_p = ch
+                            .y_ov
+                            .slice(ndarray::s![pf, ..])
+                            .into_shape_with_order((nocc, nvir))
+                            .unwrap();
+                        // G_raw_{μν} = Σ_{ia} X^p_{ia} C_{μi} C_{νa} = C_occ · X_p · C_vir^T
+                        // Symmetrized: dE/d(P|μν)_raw = g_raw[μν] + g_raw[νμ] (the aux fn P
+                        // couples ia symmetrically; a raw 3c integral (P|μν) and its μ↔ν
+                        // transpose share the derivative). g_raw + g_raw^T doubles the
+                        // diagonal correctly (matches the FD single-element probe).
+                        // The 3-center weight carries the closed-shell 2-PDM factor
+                        // Γ2 = 2·(2t−t̄) (PySCF `part_dm2 = 4t − 2t^T`, grad/mp2.py
+                        // lines 61-62). `x_ov`/`y_ov` are built with the ENERGY weight
+                        // (2t−t̄) (shared with the Imat/energy path), so the separable
+                        // 2-PDM gradient needs an explicit ×2 here. Verified: the term
+                        // then equals PySCF's `dm2buf·int2e_ip1` contribution and drives
+                        // both H2 (nocc=1) and H2O (nocc=5) analytic−FD to ~1e-9.
+                        let g_raw = ch.c_occ.dot(&x_p).dot(&ch.c_vir.t());
+                        let g_sym = ch.weight * (&g_raw + &g_raw.t());
+                        if n_ch == 0 {
+                            g_slot.assign(&g_sym);
+                        } else {
+                            g_slot += &g_sym;
                         }
                     }
+                }
 
-                    for (s1, s2) in Triangle::Lower.pairs(nsh_obs) {
-                        if let Some(deriv) = eng3d.compute_eri3_deriv(obs, dfbs, sp, s1, s2) {
-                            let n1 = dims_obs[s1];
-                            let n2 = dims_obs[s2];
-                            let block_sz = np * n1 * n2;
-                            let sym12 = s1 != s2;
+                for (s1, s2) in Triangle::Lower.pairs(nsh_obs) {
+                    if let Some(deriv) = eng3d.compute_eri3_deriv(obs, dfbs, sp, s1, s2) {
+                        let n1 = dims_obs[s1];
+                        let n2 = dims_obs[s2];
+                        let block_sz = np * n1 * n2;
+                        let sym12 = s1 != s2;
 
-                            for p in 0..np {
-                                for i in 0..n1 {
-                                    for j in 0..n2 {
-                                        let mu = offs_obs[s1] + i;
-                                        let nu = offs_obs[s2] + j;
-                                        let idx = (p * n1 + i) * n2 + j;
+                        for p in 0..np {
+                            for i in 0..n1 {
+                                for j in 0..n2 {
+                                    let mu = offs_obs[s1] + i;
+                                    let nu = offs_obs[s2] + j;
+                                    let idx = (p * n1 + i) * n2 + j;
 
-                                        let gval = if sym12 {
-                                            g3c_sp[(p, mu, nu)] + g3c_sp[(p, nu, mu)]
-                                        } else {
-                                            g3c_sp[(p, mu, nu)]
-                                        };
+                                    let gval = if sym12 {
+                                        g3c_sp[(p, mu, nu)] + g3c_sp[(p, nu, mu)]
+                                    } else {
+                                        g3c_sp[(p, mu, nu)]
+                                    };
 
-                                        // 9 derivative blocks: [dP_x, dP_y, dP_z, d1_x, d1_y, d1_z, d2_x, d2_y, d2_z]
-                                        let atom_p = sh2at_df[sp];
-                                        let atom_1 = sh2at_obs[s1];
-                                        let atom_2 = sh2at_obs[s2];
+                                    // 9 derivative blocks: [dP_x, dP_y, dP_z, d1_x, d1_y, d1_z, d2_x, d2_y, d2_z]
+                                    let atom_p = sh2at_df[sp];
+                                    let atom_1 = sh2at_obs[s1];
+                                    let atom_2 = sh2at_obs[s2];
 
-                                        for coord in 0..3 {
-                                            let dp = deriv[coord * block_sz + idx];
-                                            let d1 = deriv[(3 + coord) * block_sz + idx];
-                                            let d2 = deriv[(6 + coord) * block_sz + idx];
+                                    for coord in 0..3 {
+                                        let dp = deriv[coord * block_sz + idx];
+                                        let d1 = deriv[(3 + coord) * block_sz + idx];
+                                        let d2 = deriv[(6 + coord) * block_sz + idx];
 
-                                            local_grad[(atom_p, coord)] += gval * dp;
-                                            local_grad[(atom_1, coord)] += gval * d1;
-                                            local_grad[(atom_2, coord)] += gval * d2;
-                                        }
+                                        local_grad[(atom_p, coord)] += gval * dp;
+                                        local_grad[(atom_1, coord)] += gval * d1;
+                                        local_grad[(atom_2, coord)] += gval * d2;
                                     }
                                 }
                             }
                         }
                     }
-                    local_grad
-                },
-            )
-            .collect();
-
-        // Serial fold in ascending sp order — the determinism anchor (same
-        // discipline as grouped_deterministic_sum, just without banding since
-        // the partials are tiny).
-        for p in &partials {
-            grad += p;
-        }
+                }
+                Ok(local_grad)
+            },
+            |_, partial| grad += &partial,
+        )?;
     }
 
     // 2-center metric derivative: Σ_{PQ} Γ^2c_{PQ} * d(P|Q)/dR. This GEMM sits
@@ -920,10 +901,10 @@ pub(crate) fn ri_response_gradient_channels(
 
         Engine::new_2center_deriv(op, dfbs, DF_ERI_PRECISION)?;
 
-        // Axis: aux shell `sp` (outer loop of the sp>=sq triangle). Same
-        // par-map + sp-ordered collect + serial fold discipline as the 3c block
-        // above — each sp owns the full sq<=sp inner sweep as its unit of work,
-        // so partials are independent and the fold order is sp-ascending only.
+        // Axis: aux shell `sp` (outer loop of the sp>=sq triangle), collected
+        // in `sp` order and folded serially: each sp owns the full sq<=sp
+        // inner sweep as its unit of work, holding no slab of its own, so
+        // partials are independent and the fold order is sp-ascending only.
         let partials: Vec<Array2<f64>> = (0..nsh_df)
             .into_par_iter()
             .map_init(
@@ -1256,7 +1237,8 @@ fn energy_is_the_intermediates(config: &RiMp2Config, scaling: SpinScaling) -> bo
 }
 
 /// The Coulomb (`ref_op`) RHF reference of the closed-shell total-gradient
-/// drivers at `density_conv = 1e-9`, on `scf_jk` (`"exact"` or `"rijk"`;
+/// drivers with the settings of `scf_jk.reference` (default: `density_conv =
+/// 1e-9`), on `scf_jk` (`"exact"` or `"rijk"`;
 /// the fitted route's whole peak is checked against
 /// `mp2_config.memory_budget_bytes` before any integral), warm-started
 /// through `warm`, with its prepared bases and Schwarz bounds.
@@ -1283,20 +1265,9 @@ pub(crate) fn solve_rhf_reference(
     let dfbs = PreparedBasis::new(mol, aux_basis)?;
     // Tight SCF via density_conv (reachable under the ΔP gate); energy_conv left
     // at the loose default — a tight 1e-10 would hang at MaxIter. See total_energy above.
-    // A geometry task: an unset RI-J precision resolves to f64 (no effect on
-    // the four-centre route).
-    let mut rhf_cfg = RhfConfig::gradient_reference(ext.cloned()).for_geometry_task();
-    scf_jk.apply(&mut rhf_cfg);
-    // The route's J/K digest, when it names one (unset keeps the base
-    // config's): the SCF records it on `bounds`, which the Z-vector
-    // response reuses.
-    if scf_jk.jk_digest.is_some() {
-        rhf_cfg.jk_digest = scf_jk.jk_digest;
-    }
-    // ... and its shared-primitive kernel setting, likewise.
-    if scf_jk.gc_kernel.is_some() {
-        rhf_cfg.gc_kernel = scf_jk.gc_kernel;
-    }
+    // The SCF records the J/K digest and kernel on
+    // `bounds`, which the Z-vector response reuses.
+    let mut rhf_cfg = scf_jk.on_route(&scf_jk.reference.config(ext));
     if let (ScfJkMode::RiJk, Some(aux)) = (scf_jk.mode, scf_jk.aux.as_ref()) {
         // The fitted route keeps the reference's RI-J/RI-K tensors through
         // the gradient: check the whole peak before any integral, and size
@@ -1317,7 +1288,7 @@ pub(crate) fn solve_rhf_reference(
         // reference SCF to the end of the gradient.
         rhf_cfg = ferric_scf::raw_handoff::with_fresh_handoff(&rhf_cfg);
     }
-    let bounds = SchwarzBounds::compute(ref_op, &obs)?;
+    let bounds = SchwarzBounds::compute_for_screening(ref_op, &obs, rhf_cfg.screening)?;
     let rhf = solve_rhf_warm(&ctx, mol, &obs, ref_op, &bounds, &rhf_cfg, warm)?;
     if !rhf.converged {
         return Err(FerricError::ScfConvergence {
@@ -1388,6 +1359,7 @@ pub(crate) fn rimp2_terms_gradient_timed(
     acc: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
     check_closed_reference(mol, rhf, config)?;
+    let rhf = &*rhf.retained()?;
     let mut sum: Option<(
         ferric_core::orbitals::OrbitalSpace,
         [Array2<f64>; 3],
@@ -2106,7 +2078,7 @@ mod tests {
     fn test_3c2c_assembly_bit_identical_across_thread_counts() {
         // Scope: ONLY the P7-parallelized region (x_ov par-i build, aux-shell
         // 3c-derivative assembly, aux-pair 2c-derivative assembly), fed the
-        // SAME precomputed intermediates in rayon pools pinned to 1 and 4
+        // SAME precomputed intermediates in rayon pools pinned to 1, 4 and 64
         // workers, compared via f64::to_bits. The whole-pipeline gate this
         // test used to carry is RESOLVED: P14 migrated build_jk (used inside
         // solve_zvector, upstream of this region) off its thread-count-
@@ -2134,34 +2106,43 @@ mod tests {
 
         // Precompute intermediates ONCE, outside any pinned pool, so both runs
         // see bit-identical inputs and only the P7 region is under test.
-        let inter =
+        let mut inter =
             compute_mp2_intermediates_ov_only(&mol, &obs, &dfbs, op, &rhf, &config).unwrap();
 
-        let run_with_threads = |n: usize| -> Array2<f64> {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(n)
-                .build()
-                .unwrap();
-            pool.install(|| {
+        // At an ample budget, and at one that is already spent (one worker).
+        let want = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap()
+            .install(|| {
                 integral_response_gradient_3c2c(&mol, &obs, &dfbs, op, &inter, rhf.mos_r()).unwrap()
-            })
-        };
-
-        let g1 = run_with_threads(1);
-        let g4 = run_with_threads(4);
-
-        for atom in 0..2 {
-            for c in 0..3 {
-                assert_eq!(
-                    g1[(atom, c)].to_bits(),
-                    g4[(atom, c)].to_bits(),
-                    "3c+2c assembly not bit-identical across thread counts at atom={atom} coord={c}: \
-                     1-thread={:.17e} (0x{:016x}), 4-thread={:.17e} (0x{:016x})",
-                    g1[(atom, c)], g1[(atom, c)].to_bits(),
-                    g4[(atom, c)], g4[(atom, c)].to_bits(),
-                );
+            });
+        assert!(want.iter().any(|g| g.abs() > 1e-6), "{want:?}");
+        for budget in [None, Some(1)] {
+            inter.memory_budget_bytes = budget;
+            for threads in [1, 4, 64] {
+                let run = || {
+                    integral_response_gradient_3c2c(&mol, &obs, &dfbs, op, &inter, rhf.mos_r())
+                        .unwrap()
+                };
+                let got = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap()
+                    .install(run);
+                for (g, w) in got.iter().zip(&want) {
+                    assert_eq!(
+                        g.to_bits(),
+                        w.to_bits(),
+                        "3c+2c response at {threads} threads, budget {budget:?}: {g:e} vs {w:e}"
+                    );
+                }
             }
         }
+        assert!(
+            ferric_core::memory::width_collapse_was_reported(RESPONSE_3C_WIDTH),
+            "the spent budget must have narrowed the loop to one worker"
+        );
     }
 
     /// A Z-vector that stops at its iteration cap is an error on the

@@ -39,7 +39,7 @@
 //!
 //! # The like-for-like recipe (read from the code)
 //!
-//! * W: `trunc_thresh = 0` with the Lanczos eigensolver is the full-rank
+//! * W: `trunc_thresh = 0` with the dense eigensolver is the full-rank
 //!   dielectric eigenbasis (one dense eigh of I + Π(0)), and `sigma_c_at_z`
 //!   contracts the FULL inverse-dielectric matrix in it, so ferric's W is the
 //!   ordinary RI W that PySCF builds in the Cholesky basis.
@@ -597,9 +597,9 @@ fn uhf(sys: &Sys) -> ScfResult {
 fn pdep_cfg(n_quad: usize, frozen_core: usize) -> PdepRpaConfig {
     PdepRpaConfig {
         frozen_core,
-        // Full rank: the dense Lanczos path keeps every dielectric mode.
+        // Full rank: the dense eigensolver keeps every dielectric mode.
         trunc_thresh: 0.0,
-        eigensolver: Eigensolver::Lanczos,
+        eigensolver: Eigensolver::Dense,
         quadrature: QuadratureConfig {
             scheme: QuadratureScheme::GaussLegendre,
             n_points: n_quad,
