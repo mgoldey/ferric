@@ -1,6 +1,6 @@
 # The exchange divergence {#exchange-divergence}
 
-<!-- status: ready; registry: pbc-hf -->
+<!-- status: ready; registry: pbc-hf, pbc-rsh -->
 
 Dropping $\mathbf G = 0$ is exact for the Coulomb energy of a neutral cell:
 the electronic and nuclear divergences cancel. Exchange has no such partner,
@@ -12,7 +12,9 @@ supercell size. The Madelung correction adds that piece back for a probe
 charge in a uniform background, and the error then falls as $L^{-3}$.
 
 Section @sec:exchange-divergence-exchange-diverges shows where the missing piece comes from, @sec:exchange-divergence-term-does derives what
-the correction does to the energy and the orbitals, and @sec:exchange-divergence-options to @sec:exchange-divergence-sources
+the correction does to the energy and the orbitals, @sec:exchange-divergence-rsh and
+@sec:exchange-divergence-rsh-derivatives treat range-separated exchange and its force and
+strain, and @sec:exchange-divergence-options to @sec:exchange-divergence-sources
 give the options, anchors and sources.
 
 | Symbol | Meaning | Code name |
@@ -183,7 +185,8 @@ $\pi/(\omega^2\Omega) - \sum_{\mathbf L\neq0}\operatorname{erfc}(\omega L)/L$,
 which vanishes as $\omega \to \infty$; then $v_M^\text{RSH} \to c_\text{lr}v_M$, the
 global-hybrid constant. On a mesh the lattice is the $\operatorname{diag}(N)$
 supercell's (`ferric-pbc/src/rsh.rs::kpoint_madelung`; the constant is
-`ferric-pbc/src/rsh.rs::madelung_lr`).
+`ferric-pbc/src/rsh.rs::madelung_lr`). Section @sec:exchange-divergence-rsh derives the kernel and
+its derivatives.
 
 > **Verified equation {#eq:pbc-exxdiv-rsh-madelung}** · the range-separated Madelung constant
 >
@@ -248,6 +251,208 @@ $D = CC^{\mathsf T}$ and calls this function, so the term is kept there
 too; a test guards that (`k_builders_keep_madelung_on_the_occupied_path` in
 `crates/ferric-pbc/tests/pbc_uhf.rs`).
 
+## Range-separated exchange {#exchange-divergence-rsh}
+
+This subsection derives the attenuated kernel, says how it changes the
+$\mathbf K = 0$ treatment, and differentiates the result. Exchange energies are
+per cell and per spin density; a range-separated $K$ carries its fractions
+inside, so the SCF scales it by 1.
+
+| Symbol | Code |
+|---|---|
+| $\omega$, $c_\text{sr}$, $c_\text{lr}$ | `RshParams` in `ferric-pbc/src/rsh.rs` |
+| $f(K^2)$, $f'(K^2)$ | `kernel_factor`, `kernel_factor_slope` |
+| $dv/dK^2$ | `kernel_slope` |
+| $v_M^\text{LR}(\omega)$ and its strain | `ferric-pbc/src/rsh.rs::madelung_lr`, `ferric-pbc/src/rsh.rs::madelung_lr_strain` |
+
+**The kernel.** The exchange operator is
+$v(r) = c_\text{sr}\operatorname{erfc}(\omega r)/r + c_\text{lr}\operatorname{erf}(\omega r)/r$.
+Write the erf part as an integral over Gaussians, transform each Gaussian, and
+do the integral over the width:
+
+$$
+\frac{\operatorname{erf}(\omega r)}{r} = \frac{2}{\sqrt\pi}\int_0^\omega e^{-r^2t^2}dt
+\;\longrightarrow\;
+\frac{2}{\sqrt\pi}\int_0^\omega\Big(\frac{\pi}{t^2}\Big)^{3/2}e^{-K^2/4t^2}dt = \frac{4\pi}{K^2}e^{-K^2/4\omega^2} .
+$$
+
+The erfc part is the bare kernel minus this, so
+
+$$ v(\mathbf K) = \frac{4\pi}{K^2}f(K^2),\qquad f(K^2) = c_\text{sr} + (c_\text{lr} - c_\text{sr})e^{-K^2/4\omega^2} . \label{eq:pbc-rsh-kernel} $$
+
+The kernel multiplies the pair transforms, which do not change. Section
+@sec:kpoint-scf's exchange matrix keeps its form with $4\pi/K^2 \to v(\mathbf K)$,
+on a mesh with $\mathbf K = \mathbf G + k' - k$. $J$ keeps the bare kernel.
+
+**What is dropped at $\mathbf K = 0$.** The two parts behave differently. The erf
+part diverges as $4\pi/K^2$. The erfc part has the finite limit
+
+$$ \lim_{K\to0}\frac{4\pi}{K^2}\big(1 - e^{-K^2/4\omega^2}\big) = \frac{\pi}{\omega^2} . $$
+
+The code drops $\mathbf K = 0$ from both, also with `exxdiv = none`, as PySCF
+does. So `none` leaves out a finite, computable number for a screened hybrid, and
+HSE06 with `exxdiv = none` converges with the mesh as $1/N_k$, the volume that the
+missing point stands for.
+
+**What the constant puts back.** From the box above (@eq:pbc-exxdiv-rsh-madelung),
+the short-range constant is
+
+$$ v_M - v_M^\text{LR}(\omega) = \frac{\pi}{\omega^2\Omega} - \sum_{\mathbf L\neq0}\frac{\operatorname{erfc}(\omega L)}{L} . \label{eq:pbc-rsh-sr-constant} $$
+
+The first term is the dropped point exactly: a hole of unit charge, kernel
+$\pi/\omega^2$, one point of the $\mathbf K$ sum with weight $1/\Omega$. The second
+removes the hole's screened interaction with its periodic images, which the
+sum at the remaining $\mathbf K$ includes. It is exponentially small once the
+supercell edge exceeds a few $1/\omega$. So for a screened hybrid the
+probe-charge correction and "keep the $\mathbf K = 0$ term" agree on a dense mesh.
+On a mesh $\Omega$ and $\mathbf L$ belong to the $\operatorname{diag}(N)$ supercell.
+
+**The energy.** With $D_\sigma(k)$ the spin densities and
+$v_M^\text{RSH} = c_\text{sr}v_M + (c_\text{lr} - c_\text{sr})v_M^\text{LR}(\omega)$,
+
+$$
+E_x = -\frac{1}{2\Omega N_k^2}\sum_\sigma\sum_{kk'}\sum_{\mathbf K\neq0}v(\mathbf K)
+ \operatorname{tr}\big[P^{k'}(\mathbf K)D_\sigma(k')P^{k'}(\mathbf K)^{\mathsf H}D_\sigma(k)\big]
+ - \frac{v_M^\text{RSH}}{2N_k}\sum_{\sigma k}\operatorname{tr}\big[D_\sigma SD_\sigma S\big] . \label{eq:pbc-rsh-energy}
+$$
+
+Three limits. With $c_\text{sr} = c_\text{lr} = c$, $f = c$ and
+$v_M^\text{RSH} = cv_M$: a global hybrid. As $\omega\to\infty$ the kernel tends to
+$c_\text{lr}4\pi/K^2$, and as $\omega\to0$ to $c_\text{sr}4\pi/K^2$. In the second
+limit $v_M^\text{LR} \to -4\pi/\Omega\sum e^{-G^2/4\omega^2}/G^2 + 2\omega/\sqrt\pi \to 0$, so the
+constant follows.
+
+> **Verified equation {#eq:pbc-rsh-exchange}** · attenuated exchange on a mesh
+>
+> The Fourier transform of $c_\text{sr}\operatorname{erfc}(\omega r)/r + c_\text{lr}\operatorname{erf}(\omega r)/r$
+> is @eq:pbc-rsh-kernel, with the limits above. On a triclinic s+p cell with two
+> different spin densities, @eq:pbc-rsh-energy on a $1\times1\times3$ mesh is one third
+> of the Gamma exchange energy of the supercell, for a short-range, a long-range and a
+> mixed kernel, to $10^{-11}$.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/pbc_rsh_sympy.py`, claims `rsh-kernel`, `rsh-probe`, `rsh-supercell` |
+> | Negative control | the runner uses the primitive cell's constant on the mesh, and drops $\pi/(\omega^2\Omega)$ from @eq:pbc-rsh-sr-constant |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-pbc/src/rsh.rs::RshParams`, `ferric-pbc/src/kdense_aft.rs::KDenseAftEri` |
+> | Code test | `rsh_k_mesh_is_the_supercell`, `rsh_krks_matches_pinned_pyscf` in `crates/ferric-pbc/tests/pbc_krsh.rs` |
+>
+> <!-- verified: id=pbc.rsh.exchange; script=scripts/pbc_rsh_sympy.py; claim=rsh-supercell; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-pbc/src/rsh.rs::RshParams; rust_test=ferric-pbc/tests/pbc_krsh.rs::rsh_k_mesh_is_the_supercell; registry=pbc-rsh -->
+
+**On RS-GDF.** The builder does not fit $v$ as one kernel. It uses linearity,
+
+$$ K = c_\text{sr}K[1/r] + (c_\text{lr} - c_\text{sr})K[\operatorname{erf}(\omega r)/r] + v_M^\text{RSH}SDS , $$
+
+takes $K[1/r]$ from the fit of section @sec:rsgdf, and fits the erf kernel
+separately (`ferric-pbc/src/rsgdf/kpoint/klr.rs::build_attenuated`). That second
+fit is @eq:pbc-krsgdf-fit with $v \to (4\pi/K^2)e^{-K^2/4\omega^2}$. The Gaussian ends the sum at
+$K = 2\omega\sqrt{\ln(1/\epsilon)}$, so there is no real-space part and no $c_0$
+subtraction. Each fit is variational in its own kernel. Their combination is not when
+$c_\text{lr} < c_\text{sr}$, because the second one enters with a minus sign.
+
+## Derivatives of range-separated exchange {#exchange-divergence-rsh-derivatives}
+
+**The force.** Neither $v(\mathbf K)$ nor $v_M^\text{RSH}$ depends on the atoms.
+Differentiate @eq:pbc-rsh-energy at fixed $D_\sigma(k)$. With
+$Y^{k'} = \sum_\sigma D_\sigma(k')P^{k'}(\mathbf K)^{\mathsf H}D_\sigma(k'-q)$ and
+$q = k' - k$,
+
+$$
+\frac{\partial E_x}{\partial R_{A,x}} = -\frac{1}{\Omega N_k^2}\sum_{q}\sum_{\mathbf K\neq0}v(\mathbf K)\operatorname{Re}\sum_{k'}\operatorname{tr}\Big[\frac{\partial P^{k'}}{\partial R_{A,x}}Y^{k'}\Big]
+ - \frac{v_M^\text{RSH}}{N_k}\sum_{\sigma k}\operatorname{Re}\operatorname{tr}\Big[\frac{\partial S}{\partial R_{A,x}}D_\sigma SD_\sigma\Big] . \label{eq:pbc-rsh-force}
+$$
+
+The factor 2 from the two $P$ slots cancels the $\tfrac12$, as for the bare
+kernel. The derivative of $P^{k'}$ splits into bra and ket. The bra part is the
+raised and lowered Gaussian. The ket part follows from moving both centres
+together, $\partial_BP = -iK_xP - \partial_AP$, which holds at every $\mathbf K$. The
+shortcut $\partial_BP_{\mu\nu} = \partial_AP_{\nu\mu}$ of the Gamma force needs $P$ to be
+symmetric, and at $\mathbf K = \mathbf G + q$ it is not. The bare-kernel force with
+$v \to v\,f$ and the mixed constant is therefore the whole change.
+
+On RS-GDF, @eq:pbc-grad-rsgdf holds for any $J2$ and $J3$. The force is that
+equation once with the plain fit scaled by $c_\text{sr}$ and once with the
+attenuated fit scaled by $c_\text{lr} - c_\text{sr}$.
+
+**The strain.** At a fixed Miller index and fractional $k$,
+$\mathbf K \to (1 + \varepsilon)^{-\mathsf T}\mathbf K$, so $dK^2/d\varepsilon_{ab} = -2K_aK_b$.
+The kernel now has two $K$-dependent factors:
+
+$$
+\frac{dv}{dK^2} = -\frac{v}{K^2} + \frac{4\pi}{K^2}f'(K^2),\qquad
+f'(K^2) = -\frac{c_\text{lr} - c_\text{sr}}{4\omega^2}\,e^{-K^2/4\omega^2} . \label{eq:pbc-rsh-slope}
+$$
+
+$\omega$ is a property of the functional and does not strain. With
+$\Phi = \sum_{k'}\operatorname{Re}\operatorname{tr}[P^{k'}Y^{k'}]$, the reciprocal part of the energy
+changes by
+
+$$
+\Big(\frac{dE_x}{d\varepsilon_{ab}}\Big)_{\mathbf K\neq0} = -\frac{1}{2\Omega N_k^2}\sum_{q,\mathbf K}\Big[-2K_aK_b\frac{dv}{dK^2}\Phi + v\frac{d\Phi}{d\varepsilon_{ab}}\Big] - \delta_{ab}E_x^{\mathbf K\neq0} ,
+$$
+
+the last term from $1/\Omega$. $d\Phi$ takes the strained pair transform. Its two
+centres move by $\varepsilon\mathbf A$ and $\varepsilon\mathbf B$ and its wave vector by
+$dK_b = -K_a$. Add the three, with $\partial P/\partial K_b = -i\langle r_b\rangle$:
+
+$$ \frac{dP^{k'}}{d\varepsilon_{ab}} = \sum_{\mathbf L}e^{ik'\cdot\mathbf L}\Big[\frac{\partial P_{\mathbf L}}{\partial A_a}(\mathbf A - \mathbf B_{\mathbf L})_b + iK_a\big\langle(\mathbf r - \mathbf B_{\mathbf L})_b\big\rangle_{\mathbf L}\Big] . $$
+
+Only differences from the ket centre appear, so the origin has dropped out.
+
+The constant strains with the same two weights. Differentiate
+$2\omega/\sqrt\pi - (4\pi/\Omega)\sum g(G^2)$, $g = e^{-G^2/4\omega^2}/G^2$. The self term is
+constant, $1/\Omega$ gives $+\delta_{ab}$, and the shape gives $-2G_aG_bg'$ with the
+overall minus sign:
+
+$$
+\frac{dv_M^\text{LR}}{d\varepsilon_{ab}} = \frac{4\pi}{\Omega}\Big[\delta_{ab}\sum_{\mathbf G\neq0}g + 2\sum_{\mathbf G\neq0}g'(G^2)\,G_aG_b\Big],\qquad
+\frac{dv_M^\text{RSH}}{d\varepsilon_{ab}} = c_\text{sr}\frac{dv_M}{d\varepsilon_{ab}} + (c_\text{lr} - c_\text{sr})\frac{dv_M^\text{LR}}{d\varepsilon_{ab}} . \label{eq:pbc-rsh-madelung-strain}
+$$
+
+$v_M$ is homogeneous of degree $-1$ in the lattice (@eq:pbc-stress-madelung), so its
+trace is $-v_M$. $v_M^\text{LR}(\omega)$ is not, because $\omega$ sets a second length.
+The constant enters the stress as
+$-(2N_k)^{-1}\sum_{\sigma k}\operatorname{tr}[D_\sigma SD_\sigma S]\,dv_M^\text{RSH}/d\varepsilon_{ab}$, and the strain of
+$S$ goes with the overlap terms of section @sec:stress-assembling-electronic-stress.
+
+> **Verified equation {#eq:pbc-rsh-derivatives}** · force and strain of attenuated exchange
+>
+> At fixed spin densities on a $1\times1\times3$ mesh, @eq:pbc-rsh-force for every
+> atom and direction, and the kernel slope, pair-transform, volume, overlap and
+> Madelung strain terms for all nine components, equal the exact derivatives of
+> @eq:pbc-rsh-energy for a short-range, a long-range and a mixed kernel (largest
+> differences $4\times10^{-15}$ and $1.4\times10^{-13}$, on derivatives of 1.4 and
+> 49). The coded strain of $v_M^\text{RSH}$ is the exact one to $10^{-15}$.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/pbc_rsh_sympy.py`, claims `rsh-force`, `rsh-strain`, `rsh-madelung-strain` |
+> | Negative control | the runner drops $f'$ from the slope, drops the volume term of the Madelung strain, and exchanges the two fractions in the coded force |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-pbc/src/kgrad.rs::rsh_kernel`, `ferric-pbc/src/kstress.rs::dense_two_electron_strain`, `ferric-pbc/src/rsh.rs::madelung_lr_strain` |
+> | Code test | `cam_b3lyp_force_matches_fd` in `crates/ferric-pbc/tests/pbc_krsh_force.rs`, `cam_b3lyp_stress_matches_fd` in `crates/ferric-pbc/tests/pbc_krsh_stress.rs` |
+>
+> <!-- verified: id=pbc.rsh.derivatives; script=scripts/pbc_rsh_sympy.py; claim=rsh-strain; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-pbc/src/kstress.rs::dense_two_electron_strain; rust_test=ferric-pbc/tests/pbc_krsh_stress.rs::cam_b3lyp_stress_matches_fd; registry=pbc-rsh -->
+
+The kernel and its slope are two short functions:
+
+<!-- excerpt: ferric-pbc/src/rsh.rs::RshParams::kernel_slope -->
+```rust
+let v = 4.0 * PI / k2 * self.kernel_factor(k2);
+-v / k2 + 4.0 * PI / k2 * self.kernel_factor_slope(k2)
+```
+
+**Gamma.** The Gamma-point routes call this code on a $1\times1\times1$ mesh
+(`ferric-pbc/src/gamma_rsh.rs::GammaRshExchange`), where $q = 0$, the supercell is
+the cell, and $D(0)$ and $K(0)$ are real.
+
+**What is not proven.** The script uses the dense reciprocal sum. The attenuated
+RS-GDF fit is that sum projected on the auxiliary set, by the equations of section
+@sec:rsgdf with another kernel, and it is compared with the dense one in
+`crates/ferric-pbc/tests/pbc_krsh_rsgdf.rs`. The Gaussian cut and the K sphere
+are truncations, not part of the derivation.
+
 ## Options {#exchange-divergence-options}
 
 | Option | Values | Default | Effect |
@@ -271,5 +476,5 @@ the occupied orbital energies differ by $v_M$ between the two (section @sec:mp2-
 | Source | What it gives |
 |---|---|
 | sections @sec:exchange-divergence-exchange-diverges and @sec:kpoint-scf | the correction and its per-spin and per-$k$ forms |
-| `scripts/pbc_ewald_pairft_stress_sympy.py` part S4, `scripts/pbc_kpoint_corr_sympy.py` | the proofs |
+| `scripts/pbc_ewald_pairft_stress_sympy.py` part S4, `scripts/pbc_kpoint_corr_sympy.py`, `scripts/pbc_rsh_sympy.py` | the proofs |
 | J. Paier, R. Hirschl, M. Marsman, G. Kresse, *J. Chem. Phys.* **122**, 234102 (2005) | the probe-charge correction |

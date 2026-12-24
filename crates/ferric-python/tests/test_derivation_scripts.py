@@ -2534,6 +2534,37 @@ CASES = [
         ],
     ),
     (
+        "pbc_rsh_sympy.py",
+        300,
+        [
+            (
+                "math.pi / (w**2 * vol(lat)) - (erfc(w * r) / r).sum()",
+                "-(erfc(w * r) / r).sum()",
+                "[FAIL] (claim rsh-probe)",
+            ),
+            (
+                "    mad_lat = supercell(LAT)\n",
+                "    mad_lat = LAT\n",
+                "[FAIL] (claim rsh-supercell)",
+            ),
+            (
+                "out = np.eye(3) * e.sum() + 2 * np.einsum",
+                "out = 2 * np.einsum",
+                "[FAIL] (claim rsh-madelung-strain)",
+            ),
+            (
+                "f = csr + (clr - csr) * np.exp(-k2 / (4 * w**2))",
+                "f = clr + (csr - clr) * np.exp(-k2 / (4 * w**2))",
+                "[FAIL] (claim rsh-force)",
+            ),
+            (
+                "slope = -v / k2 + 4 * math.pi / k2 * fslope",
+                "slope = -v / k2",
+                "[FAIL] (claim rsh-strain)",
+            ),
+        ],
+    ),
+    (
         "dft_becke_weight_grad_sympy.py",
         120,
         [

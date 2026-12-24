@@ -1344,6 +1344,17 @@
         "scripts/pbc_kpoint_corr_sympy.py"
       ]
     },
+    "pbc-rsh": {
+      "book": [
+        "book/src/24-periodic/04-exchange-divergence.md#exchange-divergence-rsh",
+        "book/src/24-periodic/04-exchange-divergence.md#exchange-divergence-rsh-derivatives",
+        "book/src/24-periodic/05-rsgdf.md#rsgdf-fitted-integrals"
+      ],
+      "scripts": [
+        "scripts/pbc_rsh_sympy.py",
+        "scripts/pbc_ewald_pairft_stress_sympy.py"
+      ]
+    },
     "pbc-mp2": {
       "book": [
         "book/src/24-periodic/09-mp2-drpa.md#mp2-drpa",
@@ -2018,12 +2029,6 @@
       "reason": "the periodic ECP lattice sum V_ECP(k) = sum_L e^{ikL} V^L, its transpose symmetry and the supercell unfolding are written down in 24.3, but the ECP energy, force and strain terms have no sympy proof (ferric-pbc/src/ecp.rs)",
       "book": [
         "book/src/24-periodic/03-nuclear-attraction.md#nuclear-attraction-ecp"
-      ]
-    },
-    "pbc-rsh": {
-      "reason": "only the range-separated Madelung constant is proven (claim rsh-madelung of scripts/pbc_ewald_pairft_stress_sympy.py); the attenuated periodic exchange of rsh.rs and gamma_rsh.rs, its force and its stress have no book derivation and no proof",
-      "book": [
-        "book/src/24-periodic/04-exchange-divergence.md#exchange-divergence-term-does"
       ]
     },
     "pbc-mgga": {

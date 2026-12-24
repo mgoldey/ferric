@@ -274,8 +274,10 @@ PySCF and finite differences in `ewald_gradient_matches_pyscf_grad_nuc_and_fd`.
 
 The two-electron, nuclear-attraction, overlap and RS-GDF rows are derived
 above and checked by `scripts/pbc_force_sympy.py`, and the XC rows in section
-@sec:periodic-xc-force by `scripts/pbc_xc_sympy.py`. The ECP rows
-and the meta-GGA and range-separated variants are stated, not derived, and
+@sec:periodic-xc-force by `scripts/pbc_xc_sympy.py`. The force of
+range-separated exchange is derived in section
+@sec:exchange-divergence-rsh-derivatives. The ECP rows
+and the meta-GGA variants are stated, not derived, and
 have no proof script; they are anchored by finite differences of ferric's
 own energy (@sec:forces-numerical-anchors). That is why this section's status
 is `edit`.
