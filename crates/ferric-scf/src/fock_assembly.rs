@@ -1497,7 +1497,7 @@ fn ri_j_resident_bytes(df_j: Option<&RiJ<'_>>) -> usize {
 ///
 /// * an active DF-K (`df_k_active`) always wins — a pluggable K would be
 ///   built and thrown away, so it is skipped WITH A WARNING (the frontends
-///   refuse the pair before that, `scf_jk::jk_fits`);
+///   refuse the pair before that, `scf_jk::defaults::refuse_builder_beside_k_fit`);
 /// * an active DF-J alone skips nothing: J comes from `DfJ` and K from the
 ///   named builder. With `"cosx"` that is the RIJCOSX composite (Neese et
 ///   al. 2009; ORCA RIJCOSX, Psi4 `DFDIRJ+COSX`).

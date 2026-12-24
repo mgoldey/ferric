@@ -1220,11 +1220,9 @@ pub fn default_ladder_from(base: &RhfConfig) -> Vec<Rung> {
 /// closed-shell IS `solve_rhf` with `cfg.xc = Some(...)`, so the shift damps
 /// the same overshooting orbital rotation.
 ///
-/// DF-JK aux is auto-defaulted to `def2-universal-jkfit` only when the base
-/// leaves it unset AND a functional is present (hybrids/RSH need K; pure DFT
-/// still benefits from RI-J) — a bare-HF base with no aux keeps direct J/K.
-/// The defaults are [`crate::options::ks_jk_fit_defaults`] (so no RI-K
-/// default under COSX), the rule the Kohn-Sham entry points apply.
+/// The J/K settings of `base` pass through as they are: the front ends fill
+/// the omitted ones ([`crate::scf_jk::defaults`]), and a library caller that
+/// leaves them unset gets the solver's own.
 pub fn ksdft_ladder(base: &RhfConfig) -> Vec<Rung> {
     let mk = |level_shift: f64, max_iter: usize| {
         let mut c = base.clone();
@@ -1232,17 +1230,6 @@ pub fn ksdft_ladder(base: &RhfConfig) -> Vec<Rung> {
         c.max_iter = max_iter;
         c.stall_window = Some(15);
         c.divergence_tol = Some(0.5);
-        if c.xc.is_some() {
-            // The Kohn-Sham JK-fit defaults and the RIJCOSX rule, from their
-            // one home in `crate::options` (what the KS entry points apply).
-            let (j, k) = crate::options::ks_jk_fit_defaults(
-                c.k_builder,
-                c.df_j_aux.take(),
-                c.df_k_aux.take(),
-                AuxBasis::default_jk(),
-            );
-            (c.df_j_aux, c.df_k_aux) = (Some(j), k);
-        }
         c
     };
     // Efficacy-ordered escalation, same shape as default_ladder() but carrying
@@ -1529,10 +1516,6 @@ mod tests {
                 .all(|r| r.config.xc.as_deref() == Some("B3LYP")),
             "ksdft_ladder must carry xc into every rung"
         );
-        assert!(
-            ladder[0].config.df_k_aux.is_some(),
-            "hybrid needs RI-K aux auto-defaulted"
-        );
 
         let lr = solve_rhf_ladder(&ctx, &mol, &prep, op, &bounds, &ladder).unwrap();
         assert!(
@@ -1549,60 +1532,33 @@ mod tests {
         );
     }
 
-    /// `ksdft_ladder` structural guarantees (fast, no SCF): carries the base's
-    /// functional/grid into every rung, escalates the level shift, and layers
-    /// stall/divergence early-abort on top.
-    /// The rungs' JK-fit defaults equal the copy `ksdft_ladder` kept before
-    /// it called `options::ks_jk_fit_defaults` (the oracle below, verbatim),
-    /// for every combination of functional, aux settings and builder.
     #[test]
-    fn ksdft_ladder_jk_defaults_match_its_old_copy() {
+    fn ksdft_ladder_keeps_the_given_jk_settings() {
         use crate::options::KBuilderKind;
-        let old = |c: &mut RhfConfig| {
-            if c.xc.is_some() {
-                if c.df_j_aux.is_none() {
-                    c.df_j_aux =
-                        Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
-                }
-                // RIJCOSX: COSX replaces RI-K, so no RI-K default under it.
-                if c.df_k_aux.is_none() && c.k_builder != Some(KBuilderKind::Cosx) {
-                    c.df_k_aux =
-                        Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
-                }
-            }
-        };
-        let auxes = [None, Some(""), Some("cc-pvtz-jkfit")];
-        let kinds = [
-            None,
-            Some(KBuilderKind::Direct),
-            Some(KBuilderKind::Link),
-            Some(KBuilderKind::Cosx),
-        ];
-        for xc in [None, Some("PBE"), Some("B3LYP")] {
-            for j in auxes {
-                for k in auxes {
-                    for kb in kinds {
-                        let base = RhfConfig {
-                            xc: xc.map(str::to_string),
-                            df_j_aux: j.map(|a| crate::options::AuxBasis::parse(a).unwrap()),
-                            df_k_aux: k.map(|a| crate::options::AuxBasis::parse(a).unwrap()),
-                            k_builder: kb,
-                            ..RhfConfig::default()
-                        };
-                        let mut want = base.clone();
-                        old(&mut want);
-                        for rung in ksdft_ladder(&base) {
-                            let c = rung.config;
-                            let case = format!("{xc:?} {j:?} {k:?} {kb:?}");
-                            assert_eq!(c.df_j_aux, want.df_j_aux, "{case}");
-                            assert_eq!(c.df_k_aux, want.df_k_aux, "{case}");
-                        }
-                    }
-                }
+        let fit = Some(AuxBasis::default_jk());
+        for (j, k, kb) in [
+            (None, None, None),
+            (fit.clone(), None, Some(KBuilderKind::Cosx)),
+            (Some(AuxBasis::Off), Some(AuxBasis::Off), None),
+            (fit.clone(), fit, None),
+        ] {
+            let base = RhfConfig {
+                xc: Some("B3LYP".to_string()),
+                df_j_aux: j.clone(),
+                df_k_aux: k.clone(),
+                k_builder: kb,
+                ..RhfConfig::default()
+            };
+            for rung in ksdft_ladder(&base) {
+                let c = rung.config;
+                assert_eq!((&c.df_j_aux, &c.df_k_aux, c.k_builder), (&j, &k, kb));
             }
         }
     }
 
+    /// `ksdft_ladder` structural guarantees (fast, no SCF): carries the base's
+    /// functional/grid into every rung, escalates the level shift, and layers
+    /// stall/divergence early-abort on top.
     #[test]
     fn ksdft_ladder_carries_xc_and_escalates() {
         let grid = ferric_dft::grid::AtomicGridConfig {
@@ -1638,11 +1594,6 @@ mod tests {
         assert!(l[3].config.level_shift > l[2].config.level_shift);
         assert!(l[3].config.newton_trigger > 0.0, "rung 3 adds SOSCF");
         assert!(l[4].config.smearing_sigma.is_some(), "rung 4 adds smearing");
-        // Pure PBE (no exact exchange) still gets RI-J auto-defaulted for speed.
-        assert!(
-            l[0].config.df_j_aux.is_some(),
-            "RI-J auto-defaulted when xc set"
-        );
     }
 
     /// A bare-HF base (no xc) must NOT get DF-JK aux auto-forced by ksdft_ladder

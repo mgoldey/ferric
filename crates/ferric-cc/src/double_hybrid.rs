@@ -299,12 +299,8 @@ fn run_with_reference_config(
 ) -> Result<(DoubleHybridResult, ScfResult, ferric_scf::rhf::RhfConfig), FerricError> {
     let mut base = scf_cfg.clone();
     base.xc = Some(WB97X_L_V_NAME.to_string());
-    if base.df_j_aux.is_none() {
-        base.df_j_aux = Some(ferric_scf::options::AuxBasis::default_jk());
-    }
-    if base.df_k_aux.is_none() {
-        base.df_k_aux = Some(ferric_scf::options::AuxBasis::default_jk());
-    }
+    // Omitted J and K: the default of a Kohn-Sham energy, exact.
+    ferric_scf::scf_jk::defaults::fill_omitted_fits(&mut base).map_err(FerricError::General)?;
 
     let (lr, reached) = ferric_scf::ladder::solve_ksdft_ladder(ctx, mol, obs, bounds, &base)?;
 

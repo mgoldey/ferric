@@ -1,16 +1,16 @@
 //! `[scf] jk` through the real `ferric-cli` binary.
 //!
 //! HOW THESE FAIL IF BROKEN:
-//! * an omitted `jk` that ran four-centre (or a certificate that did not
-//!   name the fitted reference) fails `omitted_jk_runs_and_names_...`;
+//! * an omitted `jk` that fits the reference of an energy (or a certificate
+//!   that names a fit there) fails `an_omitted_jk_energy_is_exact`;
 //! * dropping the `apply_scf_jk` call in `run()` makes the shipped
 //!   `examples/water-rimp2-rijk.toml` run the four-centre SCF: its reference
 //!   energy then EQUALS the exact run (the `> 1e-6` assert fails) and misses
 //!   the explicit `df_j_aux`/`df_k_aux` run by the RI-JK fitting error;
 //! * logging the raw `[scf] jk` key instead of the effective route makes
-//!   rs-mp2-rpa with no `jk` log `null` instead of "rijk";
-//! * removing a load-time refusal (oo-rimp2 + rijcosx, df_increments + jk,
-//!   rs-mp2-rpa + k_builder) lets the run start instead of failing.
+//!   rs-mp2-rpa with no `jk` log `null` instead of "exact";
+//! * removing a load-time refusal (oo-rimp2 + rijcosx, df_increments + jk)
+//!   lets the run start instead of failing.
 //!
 //! Energies come from the JSON run log (`run_end.energy` is the reference SCF
 //! energy for a correlated kind, at full f64 precision), not the 10-decimal
@@ -142,16 +142,14 @@ fn certificate_details(records: &[serde_json::Value], name: &str) -> Vec<String>
         .collect()
 }
 
-/// A closed-shell rimp2 with `jk` omitted runs RI-JK on the JK-fit set
-/// matched to cc-pVDZ (cc-pvtz-jkfit): the energy equals the explicit
-/// spelling to 1e-12 and differs from `jk = "exact"` by the fitting error;
-/// the printout names the route and why, the run log records it, and the
-/// certificate carries the reference's RI-J and RI-K with that aux. A
-/// default that ran four-centre while logging RI-JK fails the energy
-/// asserts; one that ran RI-JK while the certificate said exact fails the
-/// certificate asserts.
+/// A closed-shell rimp2 energy with `jk` omitted runs the exact reference:
+/// its energy equals the `jk = "exact"` spelling to 1e-12 and differs from
+/// `jk = "rijk"` by the fitting error; the printout names the route and why,
+/// the run log records it, and the certificate names no fit. `jk = "rijk"`
+/// alone fits on the set matched to cc-pVDZ (cc-pvtz-jkfit), and the
+/// certificate carries its RI-J and RI-K with that aux.
 #[test]
-fn omitted_jk_runs_and_names_the_matched_rijk_reference() {
+fn an_omitted_jk_energy_is_exact() {
     let body = "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n\n\
                 [basis]\nname = \"cc-pvdz\"\n\n[method]\nkind = \"rimp2\"\n\n\
                 [mp2]\nauxbasis = \"cc-pvdz-ri\"\n";
@@ -163,38 +161,34 @@ fn omitted_jk_runs_and_names_the_matched_rijk_reference() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains(
-            "Reference SCF J/K: rijk(cc-pvtz-jkfit) ([scf] jk omitted: the closed-shell \
-             MP2-family default)"
-        ),
+        stdout.contains("Reference SCF J/K: exact ([scf] jk omitted: the default of every energy)"),
         "{stdout}"
     );
     let with = |scf: &str| body.replace("[mp2]", &format!("[scf]\n{scf}\n[mp2]"));
-    let explicit = run_ok(
-        "omitted_explicit",
-        &with("jk = \"rijk\"\njk_aux = \"cc-pvtz-jkfit\""),
-    );
+    let fitted = run_ok("omitted_rijk", &with("jk = \"rijk\""));
     let exact = run_ok("omitted_exact", &with("jk = \"exact\""));
-    let (e_omit, e_expl, e_exact) = (
+    let (e_omit, e_fit, e_exact) = (
         scf_energy(&omitted),
-        scf_energy(&explicit),
+        scf_energy(&fitted),
         scf_energy(&exact),
     );
     assert!(
-        (e_omit - e_expl).abs() <= 1e-12,
-        "omitted jk is not rijk(cc-pvtz-jkfit): {e_omit:.14} vs {e_expl:.14}"
+        (e_omit - e_exact).abs() <= 1e-12,
+        "omitted jk is not exact: {e_omit:.14} vs {e_exact:.14}"
     );
     assert!(
-        (e_omit - e_exact).abs() > 1e-7,
-        "omitted jk ran the four-centre SCF: {e_omit:.14} vs exact {e_exact:.14}"
+        (e_omit - e_fit).abs() > 1e-7,
+        "omitted jk ran the fitted SCF: {e_omit:.14} vs {e_fit:.14}"
     );
-    let c = &record(&omitted, "run_start")["config"];
+    assert_eq!(record(&omitted, "run_start")["config"]["scf_jk"], "exact");
+    let c = &record(&fitted, "run_start")["config"];
     assert_eq!(
         (&c["scf_jk"], &c["jk_aux"]),
         (&"rijk".into(), &"cc-pvtz-jkfit".into())
     );
     for name in ["scf ri-j", "scf ri-k"] {
-        let d = certificate_details(&omitted, name);
+        assert!(certificate_details(&omitted, name).is_empty(), "{name}");
+        let d = certificate_details(&fitted, name);
         assert!(
             d.len() == 1 && d[0].starts_with("aux cc-pvtz-jkfit"),
             "{name}: {d:?}"
@@ -226,8 +220,8 @@ fn optimize_gradient_label(records: &[serde_json::Value]) -> String {
 }
 
 /// A closed-shell rimp2 optimization with `jk` omitted runs the RI-JK
-/// reference on the matched set (cc-pvtz-jkfit for cc-pVDZ), as the energy
-/// does: the printout and the run log name the route, the certificate's
+/// reference on the matched set (cc-pvtz-jkfit for cc-pVDZ), which an
+/// energy does not: the printout and the run log name the route, the certificate's
 /// gradient line names the fitted reference, and `jk = "exact"` still runs
 /// the four-centre one. A default that ran four-centre while printing RI-JK
 /// fails the energy assert (the fitted and exact surfaces differ by the fit
@@ -247,8 +241,8 @@ fn omitted_jk_optimize_takes_the_matched_rijk_reference_and_exact_wins() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         stdout.contains(
-            "Reference SCF J/K: rijk(cc-pvtz-jkfit) ([scf] jk omitted: the closed-shell \
-             MP2-family default)"
+            "Reference SCF J/K: rijk(cc-pvtz-jkfit) ([scf] jk omitted: the default of \
+             MP2-family optimizations and frequencies; an energy defaults to exact)"
         ),
         "{stdout}"
     );
@@ -281,13 +275,13 @@ fn omitted_jk_optimize_takes_the_matched_rijk_reference_and_exact_wins() {
     );
 }
 
-/// An omitted `jk` with a key only the four-centre route reads keeps the
-/// four-centre reference and says why.
+/// An omitted `jk` of an optimization with a key only the four-centre route
+/// reads keeps the four-centre reference and says why.
 #[test]
 fn omitted_jk_with_a_four_centre_key_stays_exact() {
     let body = "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n\n\
-                [basis]\nname = \"sto-3g\"\n\n[method]\nkind = \"rimp2\"\n\n\
-                [scf]\nk_builder = \"link\"\n[mp2]\nauxbasis = \"cc-pvdz-ri\"\n";
+                [basis]\nname = \"sto-3g\"\n\n[method]\nkind = \"rimp2\"\n\
+                task = \"optimize\"\n\n[scf]\nk_builder = \"link\"\n[mp2]\nauxbasis = \"cc-pvdz-ri\"\n";
     let (out, records) = run("omitted_link", body);
     assert!(
         out.status.success(),
@@ -305,17 +299,17 @@ fn omitted_jk_with_a_four_centre_key_stays_exact() {
     assert_eq!(record(&records, "run_start")["config"]["scf_jk"], "exact");
 }
 
-/// rs-mp2-rpa with no `jk` runs RI-JK (its historical default), and the
-/// run log says so instead of echoing the absent key as null.
+/// rs-mp2-rpa with no `jk` runs the exact reference like every energy, and
+/// the run log says so instead of echoing the absent key as null.
 #[test]
-fn rs_mp2_rpa_logs_its_effective_rijk_default() {
+fn rs_mp2_rpa_logs_its_effective_default() {
     let body = "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n\n\
                 [basis]\nname = \"sto-3g\"\n\n[method]\nkind = \"rs-mp2-rpa\"\n\n\
                 [mp2]\nauxbasis = \"cc-pvdz-ri\"\n";
     let r = run_ok("rs_default", body);
     let c = &record(&r, "run_start")["config"];
-    assert_eq!(c["scf_jk"], "rijk", "{c}");
-    assert_eq!(c["jk_aux"], "def2-universal-jkfit", "{c}");
+    assert_eq!(c["scf_jk"], "exact", "{c}");
+    assert_eq!(c["jk_aux"], serde_json::Value::Null, "{c}");
 }
 
 fn assert_refused(tag: &str, kind: &str, scf: &str, needle: &str) {
@@ -356,7 +350,7 @@ fn fitted_references_that_would_not_run_are_refused_at_load() {
     assert_refused(
         "rs_link",
         "rs-mp2-rpa",
-        "k_builder = \"link\"\n",
+        "jk = \"rijk\"\nk_builder = \"link\"\n",
         "[scf] k_builder = \"link\" conflicts with [scf] jk = \"rijk\"",
     );
 }

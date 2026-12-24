@@ -22,7 +22,7 @@
 
 use crate::config::{
     is_gradient_task, re_solves_reference, Config, ExternalPotentialCfg, FrequenciesCfg, GwCfg,
-    Mp2Cfg, OptimizeCfg, QmmmCfg, RpaCfg, ScfCfg, TddftCfg, DEFAULT_CORRELATION_AUX,
+    Mp2Cfg, OptimizeCfg, QmmmCfg, RpaCfg, ScfCfg, TddftCfg,
 };
 use crate::methods::{self, GradientReference, MethodEntry};
 use ferric_cc::linlccd::LinLccdIntegrals;
@@ -551,14 +551,17 @@ fn is_default(cfg: &Config, run: &Run<'_>, section: &str, key: &str, value: &tom
 
 /// Whether the correlation fitting basis `name`, written in the section the
 /// run does not read, is the one it fits with: the other section's, or the
-/// default.
+/// default (`ferric_scf::scf_jk::defaults::matched_ri_aux`).
 fn same_aux_as_run(cfg: &Config, run: &Run<'_>, name: &str) -> bool {
+    use ferric_scf::scf_jk::defaults;
     let own = [("mp2", &cfg.mp2.auxbasis), ("rpa", &cfg.rpa.auxbasis)]
         .into_iter()
         .find(|(s, _)| run.reads(s).has("auxbasis"))
         .and_then(|(_, aux)| aux.as_deref());
     let stem = ferric_core::basis::bundled_stem;
-    stem(name).is_some() && stem(name) == stem(own.unwrap_or(DEFAULT_CORRELATION_AUX))
+    let orbital = cfg.basis.name.as_deref().unwrap_or_default();
+    let default = || defaults::matched_ri_aux(orbital).unwrap_or(defaults::UNMATCHED_RI_AUX);
+    stem(name).is_some() && stem(name) == stem(own.unwrap_or_else(default))
 }
 
 /// The keys `cfg` writes in `section` that its run does not read: those at

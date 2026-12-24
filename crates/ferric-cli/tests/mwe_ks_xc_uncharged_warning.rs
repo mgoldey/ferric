@@ -75,7 +75,7 @@ fn a_budget_that_holds_raw_but_not_xc_runs_and_says_so() {
             "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n\
              [basis]\nname = \"cc-pvdz\"\n\
              [method]\nkind = \"ksdft\"\n\
-             [scf]\nri_j_precision = \"f64\"\n\
+             [scf]\ndf_j_aux = \"def2-universal-jkfit\"\nri_j_precision = \"f64\"\n\
              [dft]\nfunctional = \"PBE\"\ngrid_prune = \"none\"\ngrid_weight_cut = 0\n\
              [memory]\nbudget_gb = {budget_gb:.9}\n"
         ),

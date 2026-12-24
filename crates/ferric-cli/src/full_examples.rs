@@ -38,6 +38,14 @@ use crate::cas::{CasCfg, CasCiCfg};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use ferric_scf::options::DEFAULT_JK_AUX;
+use ferric_scf::scf_jk::defaults::{matched_ri_aux, UNMATCHED_RI_AUX};
+
+/// The correlation set of an omitted `auxbasis`, for these light elements.
+fn omitted_ri(orbital: &str) -> &'static str {
+    matched_ri_aux(orbital).unwrap_or(UNMATCHED_RI_AUX)
+}
+
 /// One fully specified file: its name, and the minimal input it expands.
 struct Target {
     name: &'static str,
@@ -65,9 +73,9 @@ fn targets() -> Vec<Target> {
         t("rhf-frequencies", W_STO, "[method]\nkind = \"rhf\"\ntask = \"frequencies\"\n"),
         t("uhf", OH_STO, "[method]\nkind = \"uhf\"\n"),
         t("rohf", OH_STO, "[method]\nkind = \"rohf\"\n"),
-        t("ksdft", W_STO, "[method]\nkind = \"ksdft\"\n"),
-        t("ksdft-optimize", H2_631, "[method]\nkind = \"ksdft\"\ntask = \"optimize\"\n"),
-        t("ksdft-frequencies", W_STO, "[method]\nkind = \"ksdft\"\ntask = \"frequencies\"\n"),
+        t("ksdft", W_STO, "[method]\nkind = \"ksdft\"\n[dft]\nfunctional = \"LDA\"\n"),
+        t("ksdft-optimize", H2_631, "[method]\nkind = \"ksdft\"\ntask = \"optimize\"\n[dft]\nfunctional = \"LDA\"\n"),
+        t("ksdft-frequencies", W_STO, "[method]\nkind = \"ksdft\"\ntask = \"frequencies\"\n[dft]\nfunctional = \"LDA\"\n"),
         t("rimp2", W_STO, "[method]\nkind = \"rimp2\"\n"),
         t("rimp2-optimize", H2_631, "[method]\nkind = \"rimp2\"\ntask = \"optimize\"\n"),
         t("rimp2-frequencies", H2_631, "[method]\nkind = \"rimp2\"\ntask = \"frequencies\"\n"),
@@ -175,21 +183,18 @@ impl Ctx {
     fn scf_kind(&self) -> bool {
         self.is(&["rhf", "uhf", "rohf", "ksdft"])
     }
-    /// `[scf] jk` governs the reference and resolves to RI-JK.
-    fn fitted_jk(&self) -> bool {
+    /// `[scf] jk` governs the reference.
+    fn reads_jk(&self) -> bool {
         scf_jk_governs(&self.kind, &self.task) && self.mult == 1
     }
-    /// Kinds whose SCF defaults to RI-J/RI-K on `def2-universal-jkfit`.
-    fn ri_default(&self) -> bool {
-        self.is(&[
-            "ksdft",
-            "pdep-rpa",
-            "gw",
-            "bse-tda",
-            "tdhf-static-polarizability",
-            "tda",
-            "tddft",
-        ])
+    /// The run fits J and K when no key says otherwise: the optimizations and
+    /// frequencies of the MP2 family and of `ksdft`.
+    fn fits_jk(&self) -> bool {
+        !self.energy() && (self.reads_jk() || self.ks_geometry())
+    }
+    /// A Kohn-Sham geometry task, fitted on `def2-universal-jkfit`.
+    fn ks_geometry(&self) -> bool {
+        self.is(&["ksdft"]) && !self.energy()
     }
     /// The double hybrids, which build their own Kohn-Sham reference.
     fn double_hybrid(&self) -> bool {
@@ -215,17 +220,17 @@ impl Ctx {
     }
     /// The reference SCF builds four-centre K.
     fn exact_k(&self) -> bool {
-        !self.own_start() && !self.fitted_jk() && !self.ri_default() && !self.double_hybrid()
+        !self.own_start() && !self.fits_jk()
     }
     /// The run's reference is the shared correlated one, which
     /// `[scf] save_reference` / `read_reference` / `reference_file` checkpoint.
     fn reference_io(&self) -> bool {
         self.energy() && !self.own_start() && !self.scf_kind() && !self.double_hybrid()
     }
-    /// The `rhf` energy, exact J/K by default: the DF-guess pre-stage runs
-    /// before its convergence ladder when `df_guess` is on.
+    /// The `rhf` and `ksdft` energies, exact J/K by default: the DF-guess
+    /// pre-stage runs before their convergence ladder when `df_guess` is on.
     fn ladder_df_guess(&self) -> bool {
-        self.is(&["rhf"]) && self.energy() && self.mult == 1
+        self.is(&["rhf", "ksdft"]) && self.energy() && self.mult == 1
     }
     /// The closed-shell, non-laddered reference SCF that reads `df_guess`
     /// and `df_increments`.
@@ -233,14 +238,13 @@ impl Ctx {
         self.mult == 1
             && !self.own_start()
             && !self.is(&["rhf", "ksdft"])
-            && !self.fitted_jk()
+            && !self.fits_jk()
             && !self.double_hybrid()
     }
     /// The defaulted DF-guess pre-stage runs: on [`Self::df_guess_path`]
-    /// where the SCF has a four-centre build to save (not a
-    /// [`Self::ri_default`] kind), and before the `rhf` ladder.
+    /// and before the `rhf` and `ksdft` ladders.
     fn df_guess_runs(&self) -> bool {
-        (self.df_guess_path() && !self.ri_default()) || self.ladder_df_guess()
+        self.df_guess_path() || self.ladder_df_guess()
     }
 }
 
@@ -329,16 +333,16 @@ fn keys() -> Vec<Key> {
         key!("scf", "trah_trigger", "DIIS error below which the TRAH solver takes over", |c| if c.is(&["rhf", "uhf"]) { Unset("TRAH off") } else { Off("rhf and uhf only") }),
         key!("scf", "integral_thresh", "integral screening threshold", |_| n("1e-12")),
         key!("scf", "eri_precision", "libint primitive-screening precision, 0 to 1e-8 (omitted: FERRIC_ERI_PRECISION, else 1e-20)", |_| n("1e-20")),
-        key!("scf", "jk_storage", "RI tensor storage: auto | memory | disk | direct | split", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { s("auto") } else { Off("only with RI-J or RI-K") }),
+        key!("scf", "jk_storage", "RI tensor storage: auto | memory | disk | direct | split", |c| if c.fits_jk() { s("auto") } else { Off("only with RI-J or RI-K") }),
         key!("scf", "ri_j_precision", "RI-J tensor storage precision: f32 | f64 (omitted: f64)", |c| {
-            if c.fitted_jk() || c.ri_default() || c.double_hybrid() { s("f64") } else { Off("only with RI-J") }
+            if c.fits_jk() { s("f64") } else { Off("only with RI-J") }
         }),
-        key!("scf", "ri_k_precision", "RI-K tensor storage precision: f64 | f32", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { s("f64") } else { Off("only with RI-K") }),
-        key!("scf", "ri_k_local", "local RI-K tolerance in Hartree, (0, 1e-2] (omitted: FERRIC_RI_K_LOCAL, then off)", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { Unset("off") } else { Off("only with RI-K") }),
-        key!("scf", "ri_k_local_aux", "with ri_k_local: fit with nearby auxiliary functions only (omitted: FERRIC_RI_K_LOCAL_AUX, then off)", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { Unset("off") } else { Off("only with RI-K") }),
+        key!("scf", "ri_k_precision", "RI-K tensor storage precision: f64 | f32", |c| if c.fits_jk() { s("f64") } else { Off("only with RI-K") }),
+        key!("scf", "ri_k_local", "local RI-K tolerance in Hartree, (0, 1e-2] (omitted: FERRIC_RI_K_LOCAL, then off)", |c| if c.fits_jk() { Unset("off") } else { Off("only with RI-K") }),
+        key!("scf", "ri_k_local_aux", "with ri_k_local: fit with nearby auxiliary functions only (omitted: FERRIC_RI_K_LOCAL_AUX, then off)", |c| if c.fits_jk() { Unset("off") } else { Off("only with RI-K") }),
         key!("scf", "k_builder", "exchange builder: direct | link | cosx", |c| if c.exact_k() { s("direct") } else { Off(FOUR_CENTRE) }),
         key!("scf", "screening", "four-centre screening: schwarz | csb | csam", |c| if c.exact_k() { s("schwarz") } else { Off(FOUR_CENTRE) }),
-        key!("scf", "rsh_lr_exchange", "long-range exchange builder of a range-separated hybrid: fitted | cosx | link", |c| c.rsh_lr(s("fitted"))),
+        key!("scf", "rsh_lr_exchange", "long-range exchange builder of a range-separated hybrid: fitted | cosx | link", |c| c.rsh_lr(Unset("exact, as the short range"))),
         key!("scf", "rsh_lr_anchor", "anchored exact long-range exchange: link", |c| c.rsh_lr(Unset("no anchor: the long-range band uses rsh_lr_exchange alone"))),
         key!("scf", "rsh_lr_anchor_threshold", "rms dD at which the long-range anchor is set", |c| c.rsh_lr(Off("only with rsh_lr_anchor = \"link\" (default 1e-3)"))),
         key!("scf", "rsh_sr_ace", "refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid", |c| c.rsh_lr(Unset("off: no short-range compression"))),
@@ -359,24 +363,23 @@ fn keys() -> Vec<Key> {
         key!("scf", "cosx_half_transform", "COSX half transform", |c| c.rsh_lr_or(Off(COSX_OR_LR), Off(COSX))),
         key!("scf", "cosx_fp64_multiplier", "COSX precision-router threshold", |_| Off(COSX)),
         key!("scf", "df_j_aux", "RI-J auxiliary basis; \"\" is exact J", |c| {
-            if c.ri_default() { s(DEFAULT_SCF_JK_AUX) } else if c.fitted_jk() { Off("jk sets the fit on this kind; the two spellings cannot be combined") } else if c.double_hybrid() { Off("the double hybrid fixes its own RI-JK reference") } else { Unset("exact four-centre J") }
+            if c.ks_geometry() { s(DEFAULT_JK_AUX) } else if c.reads_jk() { Off("jk sets the fit on this kind; the two spellings cannot be combined") } else { Unset("exact four-centre J") }
         }),
         key!("scf", "df_k_aux", "RI-K auxiliary basis; \"\" is exact K", |c| {
-            if c.ri_default() { s(DEFAULT_SCF_JK_AUX) } else if c.fitted_jk() { Off("jk sets the fit on this kind; the two spellings cannot be combined") } else if c.double_hybrid() { Off("the double hybrid fixes its own RI-JK reference") } else { Unset("exact four-centre K") }
+            if c.ks_geometry() { s(DEFAULT_JK_AUX) } else if c.reads_jk() { Off("jk sets the fit on this kind; the two spellings cannot be combined") } else { Unset("exact four-centre K") }
         }),
-        key!("scf", "jk", "reference J/K route of the MP2 family: exact | rijk | rijcosx", |c| if c.fitted_jk() { s("rijk") } else { Off("MP2-family kinds only") }),
+        key!("scf", "jk", "reference J/K route of the MP2 family: exact | rijk | rijcosx", |c| if c.reads_jk() { s(if c.energy() { "exact" } else { "rijk" }) } else { Off("MP2-family kinds only") }),
         key!("scf", "jk_aux", "JK-fit basis of jk = rijk/rijcosx", |c| {
-            if !c.fitted_jk() { return Off("only with jk"); }
-            if c.is(&["rs-mp2-rpa"]) { s(DEFAULT_SCF_JK_AUX) } else { s(ferric_scf::scf_jk::matched_jk_aux(&c.basis)) }
+            if c.reads_jk() && c.fits_jk() { s(ferric_scf::scf_jk::matched_jk_aux(&c.basis)) } else { Off("only with jk = \"rijk\" or \"rijcosx\"") }
         }),
         key!("scf", "level_shift", "virtual-block level shift, Hartree", |c| if c.double_hybrid() { Off("the double hybrid's own SCF") } else { n("0.0") }),
         key!("scf", "mom_after_iter", "maximum-overlap pinning after this many iterations; 0 = aufbau", |_| n("0")),
         key!("scf", "mom_reference", "previous | initial", |c| c.only(&["uhf"], s("previous"), "UHF/UKS only")),
         key!("scf", "verbose", "one line per SCF iteration", |_| n("false")),
         key!("scf", "df_guess", "two-stage SCF: DF first, then exact", |c| {
-            if c.df_guess_runs() { n("true") } else if c.df_guess_path() || (c.is(&["ksdft"]) && c.energy()) { Off("unset stays off: the SCF fits J and K") } else if c.is(&["rhf", "ksdft"]) { Off("energy task only") } else if c.fitted_jk() { Off("skipped: the reference already fits J and K") } else { Off("closed-shell correlated kinds only") }
+            if c.df_guess_runs() { n("true") } else if c.is(&["rhf", "ksdft"]) { Off("energy task only") } else if c.fits_jk() { Off("skipped: the reference already fits J and K") } else { Off("closed-shell correlated kinds only") }
         }),
-        key!("scf", "df_guess_aux", "aux basis of the DF-guess pre-stage", |c| if c.df_guess_runs() { s(DEFAULT_SCF_JK_AUX) } else { Off("only with df_guess") }),
+        key!("scf", "df_guess_aux", "aux basis of the DF-guess pre-stage", |c| if c.df_guess_runs() { s(DEFAULT_JK_AUX) } else { Off("only with df_guess") }),
         key!("scf", "df_increments", "DF-corrected incremental Fock SCF", |c| if c.df_guess_path() { n("false") } else if c.is(&["rhf", "ksdft"]) { Off("closed-shell correlated kinds only") } else { Off("same scope as df_guess") }),
         key!("scf", "df_increments_aux", "aux basis of df_increments", |_| Off("only with df_increments = true (default def2-universal-jkfit)")),
         key!("scf", "check_stability", "diagnostic orbital-Hessian check of the converged SCF", |c| if c.double_hybrid() { Off("the double hybrid's own SCF") } else { n("false") }),
@@ -405,7 +408,7 @@ fn keys() -> Vec<Key> {
             if c.is(&["ksdft", "b2plyp", "dsd-pbep86"]) && (c.energy() || c.is(&["ksdft"])) { Unset("no dispersion correction") } else { Off("Kohn-Sham SCF and the MP2 double hybrids only") }
         }),
         // ---- [mp2]
-        key!("mp2", "auxbasis", "RI auxiliary basis of the correlation", |c| s(if c.is(&["tda", "tddft"]) { TDDFT_DEFAULT_AUX } else { DEFAULT_CORRELATION_AUX })),
+        key!("mp2", "auxbasis", "RI auxiliary basis of the correlation", |c| s(omitted_ri(&c.basis))),
         key!("mp2", "frozen_core", "frozen occupied orbitals: integer, \"auto\", true (= auto), false (= 0)", |_| n("0")),
         key!("mp2", "omega", "erf/erfc range-separation omega, Angstrom^-1", |c| c.only(&["att-rimp2", "rs-mp2-rpa"], n("0.42"), "att-rimp2 (erfc) and rs-mp2-rpa only")),
         key!("mp2", "linlccd_variant", "hh | drivers-only | full", |c| c.only(&["linlccd"], s("hh"), "linlccd only")),
@@ -490,7 +493,7 @@ fn keys() -> Vec<Key> {
         key!("eom", "max_iter", "Davidson iterations", |_| n("100")),
         key!("eom", "max_space", "subspace columns before a collapse: max(g + 10 n_roots, 50), g = max(2 n_roots, n_roots + 8)", |_| n("63")),
         // ---- [rpa]
-        key!("rpa", "auxbasis", "RI auxiliary basis", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s(DEFAULT_CORRELATION_AUX) }),
+        key!("rpa", "auxbasis", "RI auxiliary basis", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s(omitted_ri(&c.basis)) }),
         key!("rpa", "frozen_core", "as [mp2] frozen_core", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("0") }),
         key!("rpa", "n_quad", "frequency quadrature points", |c| {
             if c.is(&["gw"]) { n("40") } else if c.energy() { n("20") } else { n("16") }

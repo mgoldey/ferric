@@ -714,9 +714,7 @@ pub fn state_scf_config(cfg: &OmegaTuneConfig, omega: f64) -> Result<RhfConfig, 
         xc_omega: Some(omega),
         ..cfg.scf.clone()
     };
-    for aux in [&mut scf.df_j_aux, &mut scf.df_k_aux] {
-        aux.get_or_insert(crate::options::AuxBasis::Off);
-    }
+    crate::scf_jk::defaults::fill_omitted_fits(&mut scf).map_err(FerricError::General)?;
     Ok(scf)
 }
 

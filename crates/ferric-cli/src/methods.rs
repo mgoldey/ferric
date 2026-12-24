@@ -50,11 +50,9 @@ pub(crate) struct MethodEntry {
     /// Said when an open-shell molecule is refused; `{kind}` and `{task}` are
     /// filled in. `None`: no open-shell variant exists.
     pub open_shell_hint: Option<&'static str>,
-    /// `[scf] jk` / `jk_aux` select the reference SCF; the value is what an
-    /// omitted `jk` means.
-    pub scf_jk: Option<OmittedJkRule>,
-    /// The Hartree-Fock reference fits J and K unless `[scf]` says otherwise.
-    pub fitted_hf_reference: bool,
+    /// `[scf] jk` / `jk_aux` select the reference SCF (what an omitted `jk`
+    /// means is `Config::omitted_scf_jk`).
+    pub scf_jk: bool,
     /// The reference that `optimize` and `frequencies` differentiate.
     pub gradient_reference: GradientReference,
     /// `task = "md"` runs it.
@@ -170,8 +168,9 @@ pub(crate) type GradientSurface<'a> = Box<
 pub(crate) enum Functional {
     /// The reference is Hartree-Fock.
     HartreeFock,
-    /// An SCF kind: `[dft] functional`, or this default, or Hartree-Fock.
-    Dft(Option<&'static str>),
+    /// An SCF kind: `[dft] functional`; without one, Hartree-Fock or, where
+    /// it is `required`, an error.
+    Dft { required: bool },
     /// `[rpa] xc`.
     Rpa,
     /// `[tddft] xc`.
@@ -202,16 +201,6 @@ impl OpenShellSolve {
     pub fn pins_occupations(self) -> bool {
         matches!(self, Self::UhfMom | Self::GwReference)
     }
-}
-
-/// What an omitted `[scf] jk` means.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OmittedJkRule {
-    /// RI-JK on the set matched to the orbital basis for a closed shell
-    /// (`Config::omitted_scf_jk`).
-    Matched,
-    /// RI-JK on the shared default set, for any shell.
-    RiJk,
 }
 
 /// The reference SCF of a correlated gradient.
@@ -255,7 +244,7 @@ impl MethodEntry {
 
     /// An SCF energy is the run's result: `rhf`, `uhf`, `rohf`, `ksdft`.
     pub fn is_scf(&self) -> bool {
-        matches!(self.functional, Functional::Dft(_))
+        matches!(self.functional, Functional::Dft { .. })
     }
 
     /// The closed-shell SCF kinds, which converge through the level-shift
@@ -296,8 +285,7 @@ const NONE: MethodEntry = MethodEntry {
     solver: None,
     open_shell: OpenShellSolve::Uhf,
     open_shell_hint: None,
-    scf_jk: None,
-    fitted_hf_reference: false,
+    scf_jk: false,
     gradient_reference: GradientReference::None,
     md: false,
     periodic: None,
@@ -339,7 +327,7 @@ const fn mp2_keys(groups: &'static [&'static [&'static str]]) -> Option<Keys> {
 pub(crate) static METHODS: &[MethodEntry] = &[
     MethodEntry {
         kind: "rhf",
-        functional: Functional::Dft(None),
+        functional: Functional::Dft { required: false },
         open_shell_hint: Some(
             "use kind = \"uhf\" or \"rohf\" for an open-shell Hartree-Fock reference (with [dft] \
              functional for UKS/ROKS)",
@@ -359,7 +347,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
     },
     MethodEntry {
         kind: "uhf",
-        functional: Functional::Dft(None),
+        functional: Functional::Dft { required: false },
         solver: Some(Spin::Unrestricted),
         md: true,
         periodic: Some(Periodic {
@@ -375,7 +363,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
     },
     MethodEntry {
         kind: "rohf",
-        functional: Functional::Dft(None),
+        functional: Functional::Dft { required: false },
         solver: Some(Spin::RestrictedOpen),
         md: true,
         periodic: Some(Periodic {
@@ -391,7 +379,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
     },
     MethodEntry {
         kind: "ksdft",
-        functional: Functional::Dft(Some("LDA")),
+        functional: Functional::Dft { required: true },
         md: true,
         periodic: Some(Periodic {
             hf: PeriodicRoute::Rks,
@@ -413,7 +401,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
              \"energy\", \"optimize\" and \"frequencies\" only; task = \"{task}\" has no \
              unrestricted path",
         ),
-        scf_jk: Some(OmittedJkRule::Matched),
+        scf_jk: true,
         gradient_reference: GradientReference::ExactOrRiJk,
         periodic: Some(Periodic {
             hf: PeriodicRoute::Mp2,
@@ -455,7 +443,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             "kind = \"{kind}\" accepts an open-shell molecule (on a UHF reference) for task = \
              \"energy\" only; there is no unrestricted OO-MP2 nuclear gradient",
         ),
-        scf_jk: Some(OmittedJkRule::Matched),
+        scf_jk: true,
         gradient_reference: GradientReference::Optimized,
         keys: mp2_keys(&[
             MP2_COMMON,
@@ -478,7 +466,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
     },
     MethodEntry {
         kind: "att-rimp2",
-        scf_jk: Some(OmittedJkRule::Matched),
+        scf_jk: true,
         gradient_reference: GradientReference::ExactOrRiJk,
         local: true,
         keys: mp2_keys(&[
@@ -501,7 +489,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         kind: "mp2-v",
         open_shell: OpenShellSolve::UhfMom,
         open_shell_hint: Some(NO_GRADIENT_OF_ANY_SHELL),
-        scf_jk: Some(OmittedJkRule::Matched),
+        scf_jk: true,
         keys: mp2_keys(&[
             MP2_COMMON,
             &[
@@ -523,7 +511,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
     },
     MethodEntry {
         kind: "scs-mp2",
-        scf_jk: Some(OmittedJkRule::Matched),
+        scf_jk: true,
         gradient_reference: GradientReference::ExactOrRiJk,
         keys: mp2_keys(&[MP2_COMMON, &["c_os", "c_ss"]]),
         logs_result: true,
@@ -539,7 +527,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
     },
     MethodEntry {
         kind: "scs-mp2-2terfc",
-        scf_jk: Some(OmittedJkRule::Matched),
+        scf_jk: true,
         gradient_reference: GradientReference::ExactOrRiJk,
         keys: mp2_keys(&[MP2_COMMON, &["c_os", "c_ss", "r0_bonded", "r0_nonbonded"]]),
         logs_result: true,
@@ -556,7 +544,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
     },
     MethodEntry {
         kind: "laplace-mp2",
-        scf_jk: Some(OmittedJkRule::Matched),
+        scf_jk: true,
         ri: true,
         keys: mp2_keys(&[
             MP2_COMMON,
@@ -570,7 +558,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
     },
     MethodEntry {
         kind: "laplace-sos-mp2",
-        scf_jk: Some(OmittedJkRule::Matched),
+        scf_jk: true,
         ri: true,
         // c_ss is accepted with a warning (SOS-MP2 has no same-spin term).
         keys: mp2_keys(&[
@@ -598,7 +586,6 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             "kind = \"{kind}\" accepts an open-shell molecule for task = \"energy\" only; its \
              task = \"{task}\" path builds an RHF reference",
         ),
-        fitted_hf_reference: true,
         gradient_reference: GradientReference::FourCentre,
         periodic: Some(Periodic {
             hf: PeriodicRoute::Drpa,
@@ -617,8 +604,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
     },
     MethodEntry {
         kind: "rs-mp2-rpa",
-        scf_jk: Some(OmittedJkRule::RiJk),
-        fitted_hf_reference: true,
+        scf_jk: true,
         local: true,
         keys: Some(Keys {
             mp2: KeySet::Groups(&[
@@ -652,7 +638,6 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         functional: Functional::Rpa,
         open_shell: OpenShellSolve::GwReference,
         open_shell_hint: Some(NO_GRADIENT_OF_ANY_SHELL),
-        fitted_hf_reference: true,
         keys: Some(Keys {
             rpa: KeySet::Groups(&[key_table::RPA_CORE, &["run_diagnostics", "xc"]]),
             gw: KeySet::Groups(&[&[
@@ -677,7 +662,6 @@ pub(crate) static METHODS: &[MethodEntry] = &[
     },
     MethodEntry {
         kind: "bse-tda",
-        fitted_hf_reference: true,
         keys: Some(Keys {
             rpa: KeySet::Groups(&[key_table::RPA_CORE, &["run_diagnostics"]]),
             gw: KeySet::Groups(&[&["frozen_core"]]),
@@ -700,7 +684,6 @@ pub(crate) static METHODS: &[MethodEntry] = &[
     MethodEntry {
         kind: "tdhf-static-polarizability",
         functional: Functional::Rpa,
-        fitted_hf_reference: true,
         keys: Some(Keys {
             rpa: KeySet::Groups(&[key_table::RPA_CORE, &["run_diagnostics", "xc"]]),
             gw: KeySet::Groups(&[&["frozen_core", "scissor"]]),
