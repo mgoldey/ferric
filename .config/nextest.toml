@@ -287,3 +287,24 @@ slow-timeout = { period = "300s", terminate-after = 36 }
 [[profile.validation.overrides]]
 filter = 'binary_id(=ferric-tddft::validation_tddft_pcm)'
 slow-timeout = { period = "300s", terminate-after = 12 }
+
+# ── The weekly ignored tests (ci.yml `ignored-tests`) ─────────────────────────
+# The ignored tests that are neither tiered, validation, MPI nor isolated
+# (scripts/ci_ignored_weekly.py says which). No retries: a failure here is
+# reported, not retried away. Their reasons name times from ~10 s to ~70 min
+# measured on a dev box; 3600 s each covers all but the four named below, and a
+# test that exceeds it shows as TIMEOUT in the run summary.
+[profile.weekly-ignored]
+fail-fast = false
+retries = 0
+test-threads = 2
+slow-timeout = { period = "300s", terminate-after = 12 }
+
+[profile.weekly-ignored.junit]
+path = "junit-weekly-ignored.xml"
+
+# directjk_matches_pyscf_alkane_8_unscreened and its three siblings: ">69 min
+# measured" in their own #[ignore] reasons. 2x of 69 min, 300 s x 28 = 140 min.
+[[profile.weekly-ignored.overrides]]
+filter = 'binary_id(=ferric-scf::screening_exactness)'
+slow-timeout = { period = "300s", terminate-after = 28 }

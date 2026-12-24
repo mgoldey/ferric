@@ -395,16 +395,37 @@ fn the_job_is_weekly_and_manual_only() {
     );
 }
 
-/// (job, step name) of every step allowed to run TIERED ignored tests.
-/// MUTATION: drop `($TIER) &` from test-shard's tiered `-E` →
-/// `no_other_job_runs_ignored_tests` fails.
-const TIER_STEPS: [(&str, &str); 3] = [
-    ("build-tests", "Check the tier filter"),
+/// (job, step name, shell variable, script that prints its filter) of every
+/// step allowed to run ignored tests outside the validation jobs: the TIERED
+/// tests (scripts/ci_test_tiers.py) and the weekly set of the ignored tests
+/// that are neither tiered nor validation (scripts/ci_ignored_weekly.py).
+/// MUTATION: drop `($TIER) &` from test-shard's tiered `-E`, or `($WEEKLY)`
+/// from the weekly step's → `no_other_job_runs_ignored_tests` fails.
+const IGNORE_STEPS: [(&str, &str, &str, &str); 4] = [
+    (
+        "build-tests",
+        "Check the tier filter",
+        "TIER",
+        "ci_test_tiers.py filter",
+    ),
     (
         "test-shard",
         "Tiered tests affected by the change, shard ${{ matrix.partition }}",
+        "TIER",
+        "ci_test_tiers.py filter",
     ),
-    ("slow-tests", "Tiered tests in the deferred binaries"),
+    (
+        "slow-tests",
+        "Tiered tests in the deferred binaries",
+        "TIER",
+        "ci_test_tiers.py filter",
+    ),
+    (
+        "ignored-tests",
+        "Run the weekly ignored tests, shard ${{ matrix.partition }}",
+        "WEEKLY",
+        "ci_ignored_weekly.py filter",
+    ),
 ];
 
 #[test]
@@ -420,21 +441,21 @@ fn no_other_job_runs_ignored_tests() {
     // tier tag in a validation_* binary. Each exempted step must build TIER
     // from that script and AND it into every `-E`, so the exemption cannot
     // cover a step that runs anything else.
-    for (job_name, step_name) in TIER_STEPS {
+    for (job_name, step_name, var, script) in IGNORE_STEPS {
         let step = step_text(&job(&ci, job_name), step_name);
         let code = code_only(&step);
         assert!(
-            code.contains("TIER=\"$(python3 scripts/ci_test_tiers.py filter)\""),
-            "`{step_name}` must take its filter from scripts/ci_test_tiers.py"
+            code.contains(&format!("{var}=\"$(python3 scripts/{script})\"")),
+            "`{step_name}` must take its filter from scripts/{script}"
         );
         assert!(
             code.contains("--run-ignored only"),
-            "`{step_name}` must run ONLY ignored tests (the tiered ones)"
+            "`{step_name}` must run ONLY the ignored tests its filter selects"
         );
         for e in code.split("-E ").skip(1) {
             assert!(
-                e.starts_with("\"($TIER) &") || e.starts_with("\"($TIER)\""),
-                "`{step_name}`: every -E must start with the tier filter, got `-E {}`",
+                e.starts_with(&format!("\"(${var}) &")) || e.starts_with(&format!("\"(${var})\"")),
+                "`{step_name}`: every -E must start with the ${var} filter, got `-E {}`",
                 e.lines().next().unwrap_or("")
             );
         }

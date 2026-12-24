@@ -223,10 +223,25 @@ storage tier, while a route, precision, subspace or summation block comes from
 four-centre route, for calibrating `ferric_core::memory::NOMINAL_BUDGET_BYTES`.
 Run it on an idle machine, under the box lease.
 
+## The ignored tests (`ci_test_tiers.py`, `ci_ignored_weekly.py`)
+
+Every `#[ignore]` test is in one class. Tiered tests run in pull requests
+(`ci_test_tiers.py`); `validation: ...` tests run in the weekly `validation*`
+jobs; `mpi_*` binaries run in the `mpi` job. The rest run in the weekly
+`ignored-tests` job of `ci.yml` (8 shards, `ci_ignored_weekly.py filter`), except
+the tests whose reason says they need a quiet box or only measure (a timing, a
+benchmark, a probe, a bare `#[ignore]` on a `bench_*`/`probe` name). Those are
+not run anywhere; `ci_ignored_weekly.py report` lists every one with its reason,
+and the weekly job prints that list in its run summary. To move a test into the
+weekly job, reword its reason (see `ISOLATED_REASON`). The weekly job fails on
+any failing test and retries nothing.
+
+The weekly `examples` job runs `make -C examples` on a release binary.
+
 ## Mutation ledger runner (`check_anchor_mutations.py`)
 
 `testdata/mutations/ledger.json` has one production-code patch per
-`ENERGY_ANCHORS` entry (15 rows). The always-on test
+`ENERGY_ANCHORS` entry (15 rows; `git apply --check` on each must pass, and a refresh keeps the same planted mistake in the code that now holds it). The always-on test
 `mutation_ledger_matches_the_registry` checks the ledger against the registry
 and the patch bytes; it cannot see a patch that stopped applying or an anchor
 test that stopped failing. `scripts/check_anchor_mutations.py` runs every row

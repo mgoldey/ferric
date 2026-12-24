@@ -2208,6 +2208,97 @@ jobs:
             --run-ignored only --no-tests=fail \
             -E 'binary_id(=ferric-tddft::validation_tddft_pcm) and test(=srsh_matrix_aminonitroazobenzene_def2_svpd)'
 
+  # Every ignored test that no other job runs, weekly, in shards. The classes
+  # (scripts/ci_ignored_weekly.py): tiered tests run in pull requests, validation
+  # tests in `validation*`, MPI tests in `mpi`; the rest, the "weekly" class, are
+  # tests that assert a result and name no precondition ("slow: ...", a bare
+  # `#[ignore]`). Tests that need a quiet box or only measure (timings,
+  # benchmarks, probes) cannot run meaningfully on a shared runner: they are not
+  # run, and the first step prints every one of them with its reason into the run
+  # summary, so none is skipped silently. A failure fails the job and is listed
+  # in the summary; nothing is retried (profile weekly-ignored). Same schedule as
+  # `validation`: a second Sunday cron entry would run the nightly jobs twice.
+  # Not in ci-complete (weekly, like `validation`); per-PR time is unchanged.
+  # Builds every test target of the workspace (default features), so a failure to
+  # compile one is visible here too. The 8 shards are round-robin by name: no
+  # weight is known yet, the first run's times fix the shard count.
+  ignored-tests:
+    name: ignored tests (weekly, not tiered, not validation, shard ${{ matrix.partition }}/8)
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '17 4 * * 0')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3, 4, 5, 6, 7, 8]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/ci-build-env
+
+      - name: List the ignored tests no job runs
+        if: ${{ matrix.partition == 1 }}
+        run: python3 scripts/ci_ignored_weekly.py report >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run the weekly ignored tests, shard ${{ matrix.partition }}
+        run: |
+          set -uo pipefail
+          WEEKLY="$(python3 scripts/ci_ignored_weekly.py filter)"
+          LOG="$RUNNER_TEMP/weekly-ignored.log"
+          cargo nextest run --profile weekly-ignored --locked --workspace \
+            --partition "count:${{ matrix.partition }}/8" --no-tests=fail \
+            --run-ignored only -E "($WEEKLY)" 2>&1 | tee "$LOG"
+          status="${PIPESTATUS[0]}"
+          {
+            echo "### Weekly ignored tests, shard ${{ matrix.partition }}/8: exit status $status"
+            echo '```'
+            awk '$1 ~ /^(FAIL|TIMEOUT|SIGABRT|SIGSEGV|SIGKILL|SIGTERM|LEAK-FAIL|EXECFAIL)$/' "$LOG" | sort -u
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  # Every example input, once a week, on a release binary built once. `make -C
+  # examples` runs each TOML input under a time limit and lists the ones that did
+  # not pass (examples/Makefile); its exit status is nonzero if any did not. The
+  # logs are kept when it fails. A budget of 10 GB (one example at a time on a
+  # 16 GB runner) replaces the 3 GB pin, which exists for tests that run side by
+  # side; an input that sets its own budget keeps it.
+  examples:
+    name: examples (weekly, make -C examples on a release binary)
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '17 4 * * 0')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    env:
+      FERRIC_MEM_BUDGET_GB: "10"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/ci-build-env
+        with:
+          nextest: 'false'
+
+      - name: Build the release binary
+        run: cargo build --release --locked -p ferric-cli --bin ferric
+
+      - name: Run every example
+        run: make -C examples FERRIC="$PWD/target/release/ferric" TIMEOUT=1800
+
+      - name: Keep the logs of a failed run
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: example-logs
+          path: target/examples
+          retention-days: 14
+
   # The ONLY job that builds the `mpi` cargo feature at all. Nothing else in
   # this workflow does: every other job builds default features, under which
   # `crates/ferric-mp2/src/mpi_rimp2.rs` is an EMPTY module (its whole body is
