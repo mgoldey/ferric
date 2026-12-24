@@ -2580,6 +2580,32 @@ CASES = [
         ],
     ),
     (
+        "pbc_kro_fock_sympy.py",
+        60,
+        [
+            (
+                "f = f + h(po) @ fb @ pc",
+                "f = f + h(po) @ fa @ pc",
+                "[FAIL] (claim kro-blocks)",
+            ),
+            (
+                "h(pv) @ fc @ pv) * half",
+                "2 * h(pv) @ fc @ pv) * half",
+                "[FAIL] (claim kro-blocks)",
+            ),
+            (
+                "w = da @ fa @ da + da @ fb @ db",
+                "w = da @ fa @ da + db @ fb @ db",
+                "[FAIL] (claim kro-overlap)",
+            ),
+            (
+                "levels = sorted((e, k, i) for",
+                "levels = sorted((i, k, i) for",
+                "[FAIL] (claim kro-fixed-point)",
+            ),
+        ],
+    ),
+    (
         "dft_becke_weight_grad_sympy.py",
         120,
         [

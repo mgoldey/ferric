@@ -1363,6 +1363,16 @@
         "scripts/pbc_xc_sympy.py"
       ]
     },
+    "pbc-kro-fock": {
+      "book": [
+        "book/src/24-periodic/06-kpoint-scf.md#kpoint-scf-rohf",
+        "book/src/07-hartree-fock/01-energy-functionals.md#energy-functionals-functionals"
+      ],
+      "scripts": [
+        "scripts/pbc_kro_fock_sympy.py",
+        "scripts/hf_energy_sympy.py"
+      ]
+    },
     "pbc-mp2": {
       "book": [
         "book/src/24-periodic/09-mp2-drpa.md#mp2-drpa",
@@ -2050,9 +2060,6 @@
       "book": [
         "book/src/24-periodic/05-rsgdf.md#rsgdf-fitted-integrals"
       ]
-    },
-    "pbc-kro-fock": {
-      "reason": "the k-point ROHF/ROKS effective Fock matrix on a mesh (kroks.rs) is not written in 24.6 and no claim covers it (kuhf-supercell is unrestricted)"
     },
     "ts-volume-ratio": {
       "reason": "the Tkatchenko-Scheffler free-atom volume ratio that scales alpha and C6 in 25.2 and 25.3 has no sympy proof"
