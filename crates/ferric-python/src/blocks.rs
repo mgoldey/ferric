@@ -109,7 +109,7 @@ use grid_lr::PyGridLrCoulomb;
 use jk_general::{ao_jk_multi, checked_densities, shaped, sym_part, Hermi};
 use ndarray::{Array2, Array3, Array4, Axis};
 use numpy::{PyArray2, PyArray3, PyArray4, PyArrayDyn, PyReadonlyArray2, PyReadonlyArrayDyn};
-use ov_pair::{ri_ov_pair_blocks, u_b_ov_store_plan, u_rpa_trace_log_summands};
+use ov_pair::{ri_ov_pair_blocks, ri_pair_tiles, u_b_ov_store_plan, u_rpa_trace_log_summands};
 use provenance::certificate_from_blocks;
 use pyo3::prelude::*;
 use rayon::prelude::*;
@@ -4361,6 +4361,7 @@ fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
 fn register_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(certificate_from_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(ri_ov_pair_blocks, m)?)?;
+    m.add_function(wrap_pyfunction!(ri_pair_tiles, m)?)?;
     m.add_function(wrap_pyfunction!(u_rpa_trace_log_summands, m)?)?;
     m.add_function(wrap_pyfunction!(u_b_ov_store_plan, m)?)?;
     m.add_function(wrap_pyfunction!(mp2_t2_densities, m)?)?;
