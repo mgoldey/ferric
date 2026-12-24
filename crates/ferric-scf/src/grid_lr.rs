@@ -25,7 +25,7 @@
 //! collocated ANALYTICALLY: in McMurchie-Davidson form the product is
 //! `Σ_t E_t Λ_t(p)`, and the smoothed Hermite Gaussian `Λ_t` of exponent `p`
 //! is `s · q^{t/2} H_t(√q u) e^{−q u²}` per axis with `s = √(β/(p+β))`.
-//! [`optimal_beta`](crate::grid_lr::optimal_beta) chooses `β` to minimize `β + ω_r²`, the bandwidth of the
+//! [`optimal_beta`] chooses `β` to minimize `β + ω_r²`, the bandwidth of the
 //! smoothed density times the residual kernel.
 //!
 //! The residual kernel `erf(ω_r r)/r` is smooth and is applied by Hockney's

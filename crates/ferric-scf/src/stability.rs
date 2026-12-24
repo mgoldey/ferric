@@ -95,7 +95,7 @@
 //! Newton solver drives inside its PCG loop — already validated
 //! analytic-vs-finite-difference to ~3e-10 in `uhf_newton_smoke.rs` — is
 //! driven instead by a **Davidson extremal-eigenvalue solver**
-//! ([`davidson_lowest`](crate::stability::davidson_lowest)). Stability
+//! ([`davidson_lowest`]). Stability
 //! analysis and a Newton step are the same
 //! operator asked two different questions: Newton does a linear solve `Hκ =
 //! −g`, stability takes the lowest eigenpair of `H`.
@@ -122,7 +122,7 @@
 //! [`StabilityConfig::n_block`] for the measured sweep behind the block.
 //!
 //! Before it reports that, a solve stopped by its iteration cap goes on once
-//! with doubled limits ([`davidson_lowest_confirmed`](crate::stability::davidson_lowest_confirmed)). The result and its
+//! with doubled limits ([`davidson_lowest_confirmed`]). The result and its
 //! summary say when that happened ([`StabilityResult::extension`]).
 
 use crate::engine_pool::EnginePool;

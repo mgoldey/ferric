@@ -18,7 +18,7 @@
 //! (`VirtualSpace::Local`, CLI `[local] virtual_space = "local"`).
 //!
 //! Every run reports which build it used
-//! ([`VirtualSpaceReport`](crate::vvhv_local::VirtualSpaceReport)).
+//! ([`VirtualSpaceReport`]).
 
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;

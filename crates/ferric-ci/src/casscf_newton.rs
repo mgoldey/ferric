@@ -14,8 +14,8 @@
 //! ```
 //!
 //! and `H_f x = pack 2 (dF − dFᵀ)` is the derivative of
-//! [`CasScfProblem::gradient_at_fixed_rdms`](crate::casscf::CasScfProblem::gradient_at_fixed_rdms) along `x` in the rotated frame
-//! ([`CasScfProblem::hessian_vector_frame`](crate::casscf::CasScfProblem::hessian_vector_frame)). The `(pr|vw)` and `(pu|rw)`
+//! [`CasScfProblem::gradient_at_fixed_rdms`] along `x` in the rotated frame
+//! ([`CasScfProblem::hessian_vector_frame`]). The `(pr|vw)` and `(pu|rw)`
 //! terms are contracted with `Γ` once per macro iteration into
 //!
 //! ```text
@@ -27,7 +27,7 @@
 //! term through `(pr|vw)`. With `exp(εX) exp(δA) = exp(εX + δA + ½εδ[X, A]
 //! + …)`, the symmetric Hessian of `E(C exp(K))` at `K = 0` is
 //! `H x = H_f x − ½ pack [G, X]`, `G = 2 (F − Fᵀ)` the full gradient matrix
-//! ([`CasScfProblem::hessian_vector`](crate::casscf::CasScfProblem::hessian_vector)). Both density responses have the form
+//! ([`CasScfProblem::hessian_vector`]). Both density responses have the form
 //! `dD = C (Y + Yᵀ) Cᵀ` with `Y` nonzero only in occupied columns
 //! (`Y_ri = 2 X_ri` for core `i`; `Y_{r,t} = (X_a γ)_{rt}` for active `t`),
 //! so in the MO basis
@@ -38,16 +38,16 @@
 //! ```
 //!
 //! built once per macro iteration from `(pq|jk)`, `(pj|qk)` over the
-//! occupied orbitals ([`HessianProducts::OccupiedKernel`](crate::casscf_newton::HessianProducts::OccupiedKernel), the default);
+//! occupied orbitals ([`HessianProducts::OccupiedKernel`], the default);
 //! the active blocks of the same integrals give `W`. A product is then two
-//! GEMVs of size `(nmo n_occ)²`. [`HessianProducts::AoJk`](crate::casscf_newton::HessianProducts::AoJk) takes one AO J/K
+//! GEMVs of size `(nmo n_occ)²`. [`HessianProducts::AoJk`] takes one AO J/K
 //! pass over the two densities per product instead. The Hessian omits the CI
 //! response (two-step), so the step is exact Newton for the orbitals at
 //! fixed CI.
 //!
 //! The step: the lowest eigenpair of `[[0, gᵀ], [g, H]]` by Davidson
 //! (preconditioner `max(|H_diag|, hdiag_floor) − λ`, `H_diag` the approximate
-//! diagonal of [`CasScfProblem::approx_hessian_diag`](crate::casscf::CasScfProblem::approx_hessian_diag)), `s = v/v_0`, stopped
+//! diagonal of [`CasScfProblem::approx_hessian_diag`]), `s = v/v_0`, stopped
 //! at `‖(H − λ) s + g‖ <= η ‖g‖`, `η` set by [`CasScfConfig::ah_forcing`]
 //! (`min(0.1, ‖g‖)` by default). The step is scaled to the trust
 //! radius (2-norm) and to `max_step` (∞-norm). A step that raises the energy

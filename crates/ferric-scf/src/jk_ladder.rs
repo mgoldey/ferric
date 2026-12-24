@@ -5,7 +5,7 @@
 //! The ladder is the one `xc-vxc` uses ([`ferric_core::precision_ladder`]): a
 //! J/K build may run a mixed device kernel only when mixed precision was
 //! requested for one of the two kernels, a previous build of the same SCF
-//! exists, and some spin density moved by more than [`JK_LADDER_THRESH`](crate::jk_ladder::JK_LADDER_THRESH) (RMS
+//! exists, and some spin density moved by more than [`JK_LADDER_THRESH`] (RMS
 //! over the AO matrix) since it, and the density has not yet settled: the
 //! first build that finds it moved by at most τ after a mixed build latches the
 //! SCF to f64 for good (one way; without it each mixed build's error could move
@@ -23,8 +23,8 @@
 //! loose `density_conv`, never in practice at a tight one). The energy is
 //! FIRST-order in the J/K error (unlike `xc-vxc`, whose E_xc comes from an f64
 //! pass), so swapping the Fock matrix alone would not do: a converged exit whose
-//! last build ran mixed is REFUSED ([`JkLadder::veto_mixed_exit`](crate::jk_ladder::JkLadder::veto_mixed_exit)), the ladder
-//! is latched to f64, and the solver redoes that iteration ([`JkExit::RedoInF64`](crate::jk_ladder::JkExit::RedoInF64)):
+//! last build ran mixed is REFUSED ([`JkLadder::veto_mixed_exit`]), the ladder
+//! is latched to f64, and the solver redoes that iteration ([`JkExit::RedoInF64`]):
 //! it resets DIIS (whose history holds mixed Fock matrices), invalidates ΔP and
 //! ΔE (both compare points of the mixed Fock map), and rebuilds J/K in f64 at
 //! the same density without diagonalizing the mixed Fock matrix. The next exit
@@ -39,8 +39,8 @@
 //! ladder never returns to mixed in that SCF.
 //!
 //! Scope. The solvers bracket each iteration's J/K build in a
-//! [`JkLadder::begin_build`](crate::jk_ladder::JkLadder::begin_build) guard, which publishes the ladder's decision to the
-//! device dispatchers on this thread ([`scope_allows_mixed`](crate::jk_ladder::scope_allows_mixed)). Outside any
+//! [`JkLadder::begin_build`] guard, which publishes the ladder's decision to the
+//! device dispatchers on this thread ([`scope_allows_mixed`]). Outside any
 //! guard (a one-shot build, a gradient, a test that calls `DfJ::build`
 //! directly) nothing changes: the kernels behave as before this ladder. Wired:
 //! the DIIS loops of `solve_rhf`, `solve_uhf` and `solve_rohf`. Not wired: the

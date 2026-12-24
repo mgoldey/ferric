@@ -149,7 +149,7 @@
 //! with those three in memory, and every triple of a panel triple is done
 //! before the next read: nothing is read per triple. With `p = nv/w` panels
 //! that is `p + p(p-1)/2 + (p³-p)/6` panel reads in all
-//! ([`t_ovvv_panel_reads`](crate::ccsd_t_closed_shell::t_ovvv_panel_reads)), about `p²/6` times the tensor. At the shape above:
+//! ([`t_ovvv_panel_reads`]), about `p²/6` times the tensor. At the shape above:
 //!
 //! | rows `w` | three panels | read | at 2 GB/s | at 0.5 GB/s |
 //! |---|---|---|---|---|
@@ -169,7 +169,7 @@
 //! GEMMs batched `nc` values of `c` at a time (`raw_w_batch`: M or N grows to
 //! `nc·2·no`, `nc·no²` or `nc·no`, the contraction length and every element's
 //! dot product stay those of the per-`c` GEMMs). `nc` is a function of the shape
-//! ([`t_c_batch_width`](crate::ccsd_t_closed_shell::t_c_batch_width)) that keeps the job's raw blocks within `RAW_BATCH_BYTES`,
+//! ([`t_c_batch_width`]) that keeps the job's raw blocks within `RAW_BATCH_BYTES`,
 //! so the per-triple fold reads them from cache; a batch is a block of the grid of
 //! `c`, and `ovvv` panels hold whole batches, so the budget moves no GEMM while it
 //! holds one batch (below that the batch is halved, and recorded). The

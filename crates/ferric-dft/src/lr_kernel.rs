@@ -1,7 +1,7 @@
 //! Closed-shell linear-response XC kernel in the particle–hole `(ia)` space —
 //! the `(ia|f_xc|jb)` block that TDA-DFT and Casida TDDFT add to their A (and,
 //! for Casida, B) matrices — for singlet (`f_αα + f_αβ`) and `M_S = 0` triplet
-//! (`f_αα − f_αβ`) excitations ([`ResponseSpin`](crate::lr_kernel::ResponseSpin)).
+//! (`f_αα − f_αβ`) excitations ([`ResponseSpin`]).
 //!
 //! This is the ONE implementation of that block. It lives here, in the crate
 //! that owns the kernels; `ferric_tddft::run_tddft` (CLI `tda`/`tddft`, Python
@@ -9,17 +9,17 @@
 //!
 //! # The two pieces
 //!
-//! [`resolve_response_xc`](crate::lr_kernel::resolve_response_xc) decides whether a functional HAS a kernel
+//! [`resolve_response_xc`] decides whether a functional HAS a kernel
 //! ferric can apply, and what exact-exchange fractions go on the K-like terms.
 //! It hard-refuses (never silently degrades) a functional whose response would
 //! be incomplete: one carrying VV10, whose nonlocal response is not in the
 //! kernel. LDA, GGA, global and range-separated hybrids and τ-only meta-GGAs
 //! (SCAN / r2SCAN / TPSS) pass.
 //!
-//! [`fxc_ov_block`](crate::lr_kernel::fxc_ov_block) builds `K_{ia,jb} = (ia| f_αα ± f_αβ |jb)` from a
-//! [`SingletKernel`](crate::lr_kernel::SingletKernel): the validated
-//! [`GgaFxcKernel`](crate::fxc::GgaFxcKernel) AO operator, or the τ-only
-//! [`MggaFxcKernel`](crate::fxc::MggaFxcKernel) for a meta-GGA. With real orbitals
+//! [`fxc_ov_block`] builds `K_{ia,jb} = (ia| f_αα ± f_αβ |jb)` from a
+//! [`SingletKernel`]: the validated
+//! [`GgaFxcKernel`] AO operator, or the τ-only
+//! [`MggaFxcKernel`] for a meta-GGA. With real orbitals
 //! `(ia|f_xc|jb) = (ia|f_xc|bj)`, so the SAME block enters A and B:
 //!
 //! ```text

@@ -3,7 +3,7 @@
 //! Implements the BFGS (Broyden-Fletcher-Goldfarb-Shanno) algorithm for
 //! minimizing the molecular energy with respect to nuclear coordinates, in
 //! either Cartesian coordinates (the default) or redundant internal
-//! coordinates ([`CoordSystem`](crate::optimize::CoordSystem)).
+//! coordinates ([`CoordSystem`]).
 
 use crate::geom_restart::{GeomRestart, OptPersist, OptState, SearchSpace};
 use crate::result::ScfResult;

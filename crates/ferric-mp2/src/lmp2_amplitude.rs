@@ -26,19 +26,19 @@
 //!
 //! The energy is the stationary Hylleraas form, so its solver error is second
 //! order in the residual and bounded per run by
-//! [`cg_energy_error_bound`](crate::lmp2_amplitude::cg_energy_error_bound).
+//! [`cg_energy_error_bound`].
 //! The default stop (`AmplitudeLmp2Config::cg_energy_target`, a
-//! [`CgEnergyTarget`](crate::lmp2_amplitude::CgEnergyTarget)) is an energy
+//! [`CgEnergyTarget`]) is an energy
 //! target of
-//! [`LMP2_CG_ENERGY_TARGET_DEFAULT`](crate::lmp2_amplitude::LMP2_CG_ENERGY_TARGET_DEFAULT)
+//! [`LMP2_CG_ENERGY_TARGET_DEFAULT`]
 //! = 1e-7 Ha: the solve stops at the residual that puts the bound at a quarter
 //! of the target, never above relres
-//! [`LMP2_CG_RTOL_CEILING`](crate::lmp2_amplitude::LMP2_CG_RTOL_CEILING) and
+//! [`LMP2_CG_RTOL_CEILING`] and
 //! never below the 1e-11 floor, and continues on the same Krylov sequence if
 //! the bound on the true residual misses the target. `CgEnergyTarget::Strict`
 //! (`"strict"` on the CLI and in Python) keeps the earlier rule: stop at relres
 //! 1e-6 and continue only if the bound exceeds 1e-10 Ha
-//! ([`CgRtolPolicy`](crate::lmp2_amplitude::CgRtolPolicy)). Running out of
+//! ([`CgRtolPolicy`]). Running out of
 //! iterations at either stage is an error. Only the two
 //! local-MP2 energy drivers read these settings. dRPA (its own fixed-point `fp_rtol`), local OP-MP3
 //! (`cg_rtol` or its own constant), ferric-cc's LinLCCD and ferric-pbc's

@@ -2,7 +2,7 @@
 //!
 //! One named switch, `scf_jk`, shared by every MP2-family entry point (Python
 //! and the CLI), so that "RI-JK reference" means the same
-//! [`RhfConfig`](crate::rhf::RhfConfig) fields everywhere:
+//! [`RhfConfig`] fields everywhere:
 //!
 //! | `scf_jk`    | J                      | K                      |
 //! |-------------|------------------------|------------------------|
@@ -11,8 +11,8 @@
 //! | `"rijcosx"` | RI-J on `jk_aux`       | COSX (seminumerical)   |
 //!
 //! `jk_aux` defaults to the JK-fit set matched to the orbital basis
-//! ([`matched_jk_aux`](crate::scf_jk::matched_jk_aux)); what an omitted
-//! `scf_jk` means is [`defaults`](crate::scf_jk::defaults).
+//! ([`matched_jk_aux`]); what an omitted
+//! `scf_jk` means is [`defaults`].
 //! It is the SCF's JK-fitting basis and is deliberately a different knob from
 //! the correlation method's RI auxiliary basis: an MP2-fit basis used for K
 //! costs mHa-scale error.

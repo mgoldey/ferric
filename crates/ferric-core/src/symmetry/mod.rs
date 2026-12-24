@@ -4,17 +4,17 @@
 //! Scope is D2h and its seven subgroups (C1, Ci, Cs, C2, C2v, C2h, D2, D2h),
 //! the groups SCF programs use for orbital blocking. A molecule of higher
 //! symmetry (Td, D6h, D-infinity-h, ...) is handled by its largest Abelian
-//! subgroup. [`rotational_symmetry_number`](crate::symmetry::rotational_symmetry_number)
+//! subgroup. [`rotational_symmetry_number`]
 //! is the exception: it counts the proper rotations of the full point group.
 //!
 //! # Frame convention
 //!
-//! [`detect`](crate::symmetry::detect) **reorients**: it returns a copy of the molecule translated to
+//! [`detect`] **reorients**: it returns a copy of the molecule translated to
 //! its centre of nuclear charge, rotated into the symmetry frame, and
 //! symmetrized (each atom replaced by the group average of its images). In
 //! that frame every operation is a diagonal sign matrix `diag(sx, sy, sz)`,
 //! which is what makes the AO representation a signed permutation. Callers
-//! must build their integrals from [`SymmetryDetection::molecule`](crate::symmetry::SymmetryDetection::molecule), not from
+//! must build their integrals from [`SymmetryDetection::molecule`], not from
 //! the input geometry. The frame is canonical: the C2 axis (C2, C2v, C2h) is z,
 //! the mirror plane of Cs is xy, the mirrors of C2v are xz and yz, and the
 //! mirror of C2h is xy.
@@ -36,7 +36,7 @@
 //!
 //! # Operations
 //!
-//! The eight D2h operations are indexed `0..8` in the order of [`OP_NAMES`](crate::symmetry::OP_NAMES):
+//! The eight D2h operations are indexed `0..8` in the order of [`OP_NAMES`]:
 //! `E, C2(z), C2(y), C2(x), i, sigma(xy), sigma(xz), sigma(yz)`. A detected
 //! group is the ascending list of the indices that map the molecule onto
 //! itself.
@@ -44,10 +44,10 @@
 //! # Tolerance
 //!
 //! `tol` is a distance in Bohr: an operation is accepted when every atom lands
-//! within `tol` of a same-species atom ([`DEFAULT_SYMMETRY_TOL`](crate::symmetry::DEFAULT_SYMMETRY_TOL) = 1e-4 Bohr).
+//! within `tol` of a same-species atom ([`DEFAULT_SYMMETRY_TOL`] = 1e-4 Bohr).
 //! A distortion larger than `tol` lowers the detected group; a distortion
 //! smaller than `tol` is removed by the symmetrization (the shift is reported
-//! in [`SymmetryDetection::max_symmetrization_shift`](crate::symmetry::SymmetryDetection::max_symmetrization_shift)).
+//! in [`SymmetryDetection::max_symmetrization_shift`]).
 //!
 //! # Species
 //!
@@ -63,13 +63,13 @@
 //! charges, uniform fields, PCM/COSMO cavities, polarizable sites and QM/MM
 //! environments can break a symmetry detection reports. Code that wires
 //! symmetry into an SCF must refuse those inputs; use
-//! [`require_no_external_potential`](crate::symmetry::require_no_external_potential)
+//! [`require_no_external_potential`]
 //! and its counterparts for the other model terms.
 //!
 //! # Tolerance limits
 //!
 //! Atom matching uses a tolerance ball. Same-species atoms closer than
-//! `2 tol` make the permutation ambiguous, so [`detect`](crate::symmetry::detect) returns
+//! `2 tol` make the permutation ambiguous, so [`detect`] returns
 //! an error for them instead of guessing.
 
 mod ao_rep;
@@ -99,7 +99,7 @@ pub fn require_no_external_potential(ext: Option<&ExternalPotential>) -> Result<
 pub const DEFAULT_SYMMETRY_TOL: f64 = 1e-4;
 
 /// Tolerance in Bohr of the rotational symmetry number used in
-/// thermochemistry. Wider than [`DEFAULT_SYMMETRY_TOL`](crate::symmetry::DEFAULT_SYMMETRY_TOL)
+/// thermochemistry. Wider than [`DEFAULT_SYMMETRY_TOL`]
 /// because no integral depends on it and an optimization stops with atoms about
 /// 1e-3 Bohr from their symmetric positions; 0.01 Bohr is still far below the
 /// amplitude of any zero-point motion.

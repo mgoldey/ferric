@@ -34,10 +34,10 @@
 //!
 //! # Two Hessians in this module
 //!
-//! [`hessian_matvec`](crate::rhf_newton::hessian_matvec) is the SINGLET channel
+//! [`hessian_matvec`] is the SINGLET channel
 //! (κ_α = +κ_β), the one the Newton solver drives and the one RHF's own energy
 //! is stationary in.
-//! [`triplet_hessian_matvec`](crate::rhf_newton::triplet_hessian_matvec) is the
+//! [`triplet_hessian_matvec`] is the
 //! TRIPLET channel (κ_β = −κ_α), used only
 //! by the external stability analysis
 //! ([`stability::rhf_external_stability`](crate::stability::rhf_external_stability)):

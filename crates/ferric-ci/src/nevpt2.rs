@@ -11,7 +11,7 @@
 //! ```
 //!
 //! skipping labels with `|N_l| <= 1e-14`
-//! ([`NORM_ZERO`](crate::nevpt2::NORM_ZERO)). Definitions, conventions and
+//! ([`NORM_ZERO`]). Definitions, conventions and
 //! the derivation: `scripts/prototypes/nevpt2_derivation.md`
 //! and `book/src/17-multireference/06-nevpt2.md#nevpt2-method`.
 //!
@@ -29,14 +29,14 @@
 //! orbitals; the result is the same). With [`Nevpt2Config::canonicalize`]
 //! off the given core and virtual orbitals are used, `ε` is the diagonal of
 //! `F`, and an off-diagonal element of either block above
-//! [`CANONICAL_TOL`](crate::nevpt2::CANONICAL_TOL) is an error.
+//! [`CANONICAL_TOL`] is an error.
 //!
 //! # Evaluation
 //!
 //! The class formulas are those of PySCF `mrpt.nevpt2` (`Sr`, `Si`, `Sijrs`,
 //! `Sijr`, `Srsi`, `Srs`, `Sij`, `Sir` and the `make_a*`/`make_k27`
 //! intermediates), transcribed index for index as `einsum` specs evaluated
-//! by [`einsum`](crate::nevpt2::einsum) on the E-product RDMs `⟨E E⟩`,
+//! by [`einsum`] on the E-product RDMs `⟨E E⟩`,
 //! `⟨E E E⟩` ([`crate::rdm3::e_product_rdms`]), the hole RDMs
 //! ([`crate::rdm3::hole_rdms`]) and the `(aa|aa)`-contracted 4-RDM
 //! intermediates `f3ca`/`f3ac` ([`crate::rdm3::nevpt_rdms`]). No 4-RDM is
@@ -57,7 +57,7 @@
 //! (ir) and `O(n_c^2 n_v^2)` (ijrs). Everything is reserved through one
 //! [`MemoryPlan`] before the AO block is built. The AO block (or the RI
 //! tensor) leaves memory when the budget is tight or `[memory] storage` says
-//! so ([`AoEri`](ferric_mp2::ao_eri::AoEri), [`RiTensor`](crate::ri::RiTensor)); a run whose other arrays do not fit is a
+//! so ([`AoEri`], [`RiTensor`]); a run whose other arrays do not fit is a
 //! [`FerricError::MemoryExhausted`] before any large allocation.
 
 use crate::canonical::BlockCanonicalizer;

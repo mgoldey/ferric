@@ -9,11 +9,11 @@
 //!
 //! | probe                     | Linux                              | macOS                                         | Windows                                   |
 //! |---------------------------|------------------------------------|-----------------------------------------------|-------------------------------------------|
-//! | [`available_ram_bytes`](crate::memory::sys::available_ram_bytes)   | `/proc/meminfo` `MemAvailable`     | `host_statistics64`: (free − speculative + inactive) pages, capped at `hw.memsize` | `GlobalMemoryStatusEx` `ullAvailPhys` |
-//! | [`total_ram_bytes`](crate::memory::sys::total_ram_bytes)       | `/proc/meminfo` `MemTotal`         | `sysctl hw.memsize`                           | `GlobalMemoryStatusEx` `ullTotalPhys`     |
-//! | [`own_rss_bytes`](crate::memory::sys::own_rss_bytes)         | `/proc/self/status` `VmRSS`        | `proc_pidinfo(PROC_PIDTASKINFO)` resident size | `K32GetProcessMemoryInfo` `WorkingSetSize` |
-//! | [`own_peak_rss_bytes`](crate::memory::sys::own_peak_rss_bytes)    | `/proc/self/status` `VmHWM`        | `getrusage` `ru_maxrss` (BYTES on macOS)      | `K32GetProcessMemoryInfo` `PeakWorkingSetSize` |
-//! | [`own_cpu_seconds`](crate::memory::sys::own_cpu_seconds)       | `/proc/self/stat` utime + stime    | `getrusage` `ru_utime + ru_stime`             | `GetProcessTimes` kernel + user           |
+//! | [`available_ram_bytes`]   | `/proc/meminfo` `MemAvailable`     | `host_statistics64`: (free − speculative + inactive) pages, capped at `hw.memsize` | `GlobalMemoryStatusEx` `ullAvailPhys` |
+//! | [`total_ram_bytes`]       | `/proc/meminfo` `MemTotal`         | `sysctl hw.memsize`                           | `GlobalMemoryStatusEx` `ullTotalPhys`     |
+//! | [`own_rss_bytes`]         | `/proc/self/status` `VmRSS`        | `proc_pidinfo(PROC_PIDTASKINFO)` resident size | `K32GetProcessMemoryInfo` `WorkingSetSize` |
+//! | [`own_peak_rss_bytes`]    | `/proc/self/status` `VmHWM`        | `getrusage` `ru_maxrss` (BYTES on macOS)      | `K32GetProcessMemoryInfo` `PeakWorkingSetSize` |
+//! | [`own_cpu_seconds`]       | `/proc/self/stat` utime + stime    | `getrusage` `ru_utime + ru_stime`             | `GetProcessTimes` kernel + user           |
 //!
 //! The cgroup limit stays a Linux-only input to the budget (see
 //! `detect_cgroup_limit_bytes` in the parent module); there is no macOS

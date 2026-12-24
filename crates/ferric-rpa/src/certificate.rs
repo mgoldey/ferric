@@ -1,6 +1,6 @@
-//! [`Certificate`](ferric_core::certificate::Certificate)s of PDEP-RPA and range-separated MP2+RPA results:
+//! [`Certificate`]s of PDEP-RPA and range-separated MP2+RPA results:
 //! capability and grade from `ferric_core::certificate::METHOD_KIND_GRADES`,
-//! folded with the SCF reference ([`Certificate::for_post_scf`](ferric_core::certificate::Certificate::for_post_scf)), plus the
+//! folded with the SCF reference ([`Certificate::for_post_scf`]), plus the
 //! settings of the run. The build stamp comes from the reference.
 
 use ferric_core::certificate::{with_anchor_in_scope, Certificate};

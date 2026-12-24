@@ -44,9 +44,9 @@ Mutations measured to fail (each on an assertion, then restored):
   7 vs 6) and `test_certificate_names_the_coordinates`;
   `test_run_optimize_uhf_passes_coordinates` cannot see it (both sides
   drop the kwarg alike) and guards only the wrapper's pass-through;
-- `refuse_unread_optimize_kwargs` returning early fails the nine cases it
-  owns (two of them, "needs auxbasis" and "closed-shell only", then fail on
-  the downstream RuntimeError rather than the ValueError match); the other
+- `refuse_unread_optimize_kwargs` returning early fails the cases it
+  owns ("closed-shell only" then fails on the downstream RuntimeError rather
+  than the ValueError match); the other
   cases are refused by the method/reference parsers or the J/K resolver.
 """
 
@@ -404,7 +404,6 @@ AUX = {"auxbasis": "cc-pvdz-ri"}
         (WATER_MOL, dict(reference="rks"), "unknown reference"),
         (WATER_MOL, dict(auxbasis="cc-pvdz-ri"), "auxbasis is not read"),
         (WATER_MOL, dict(oo_max_iter=5), "oo_max_iter is not read"),
-        (WATER_MOL, dict(method="rimp2"), "needs auxbasis"),
         (WATER_MOL, dict(method="rimp2", xc="PBE", **AUX), "xc is not read"),
         (WATER_MOL, dict(method="rimp2", solvent="water", **AUX), "solvent"),
         (
@@ -436,6 +435,15 @@ AUX = {"auxbasis": "cc-pvdz-ri"}
 def test_unread_kwarg_is_refused(mol, kwargs, needle):
     with pytest.raises(ValueError, match=re.escape(needle)):
         ferric.run_optimize(mol, "sto-3g", **kwargs)
+
+
+def test_an_omitted_auxbasis_is_the_matched_set():
+    basis = "cc-pvdz"
+    kw = dict(method="rimp2", max_steps=1)
+    omitted = ferric.run_optimize(WATER_MOL, basis, **kw)
+    aux = ferric.matched_ri_auxbasis(basis)
+    named = ferric.run_optimize(WATER_MOL, basis, auxbasis=aux, **kw)
+    assert omitted.energy == named.energy
 
 
 def _oo_rijk_endpoint():

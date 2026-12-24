@@ -19,7 +19,7 @@
 //!   Gauss-Legendre's, and u₀ moves it more than the scheme does.
 //!
 //! The rules themselves are in `ferric-quadrature`; this module picks one for a
-//! reference. The defaults are listed at [`QuadratureConfig`](crate::config::QuadratureConfig).
+//! reference. The defaults are listed at [`QuadratureConfig`].
 
 use crate::config::{QuadratureConfig, QuadratureScheme, QUAD_ERROR_WARN};
 use ferric_core::FerricError;

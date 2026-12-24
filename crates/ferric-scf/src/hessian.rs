@@ -35,7 +35,7 @@
 //!
 //! # UHF
 //!
-//! [`uhf_hessian`](crate::hessian::uhf_hessian) is the same five terms with per-spin quantities, following
+//! [`uhf_hessian`] is the same five terms with per-spin quantities, following
 //! PySCF `hessian/uhf.py` (`_partial_hess_ejk`, `make_h1`, `solve_mo1` →
 //! `ucphf.solve`, `hess_elec`). With `D = D_α + D_β`,
 //! `W = Σ_σ Σ_i ε_σi C_σi C_σiᵀ` and unit occupations:
@@ -84,7 +84,7 @@
 //!
 //! # ROHF
 //!
-//! [`rohf_hessian`](crate::hessian::rohf_hessian) / [`rohf_hessian_parts`](crate::hessian::rohf_hessian_parts) (module `hessian::rohf`, which
+//! [`rohf_hessian`] / [`rohf_hessian_parts`] (module `hessian::rohf`, which
 //! carries the derivation) evaluate the full ROHF Hessian from a converged
 //! [`crate::rohf::solve_rohf`] result: the skeleton terms 1-4 (the UHF
 //! skeleton with the ROHF `D_α`, `D_β` and the ROHF energy-weighted density
@@ -94,8 +94,8 @@
 //! coordinate (commutator-form orbital Hessian, spin Focks in the overlap
 //! terms) and `W^y` built from the AO densities and Focks. A semicanonicalized
 //! result (`Spin::Unrestricted` carrying `rohf_spin_focks`) is mapped back to
-//! ROHF orbitals first; [`uhf_hessian`](crate::hessian::uhf_hessian) refuses it, because its orbitals are
-//! not a UHF stationary point. [`analytic_rohf_hessian_available`](crate::hessian::analytic_rohf_hessian_available) is the
+//! ROHF orbitals first; [`uhf_hessian`] refuses it, because its orbitals are
+//! not a UHF stationary point. [`analytic_rohf_hessian_available`] is the
 //! pre-SCF probe.
 //!
 //! # Density-fitted J and K (RHF and UHF)

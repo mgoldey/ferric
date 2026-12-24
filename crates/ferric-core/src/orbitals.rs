@@ -9,13 +9,13 @@
 //!
 //! The module also owns the one convention for a linearly dependent basis:
 //! the SCF retains fewer MOs than there are basis functions and pads the MO
-//! matrix with trailing zero columns ([`retained_mo_count`](crate::orbitals::retained_mo_count)).
+//! matrix with trailing zero columns ([`retained_mo_count`]).
 //!
 //! A reference as a whole is an [`OrbitalSpaces`]: one [`OrbitalSpace`] per
 //! spin, counted from the electrons, the retained orbitals and the frozen
-//! core. Kernels take a named [`Window`](crate::orbitals::Window) of it, so a density-like quantity
-//! (which needs [`AllOccupied`](crate::orbitals::AllOccupied)) cannot be given the correlated orbitals
-//! ([`ActiveOccupied`](crate::orbitals::ActiveOccupied)) by mistake.
+//! core. Kernels take a named [`Window`] of it, so a density-like quantity
+//! (which needs [`AllOccupied`]) cannot be given the correlated orbitals
+//! ([`ActiveOccupied`]) by mistake.
 
 use std::borrow::Cow;
 use std::marker::PhantomData;

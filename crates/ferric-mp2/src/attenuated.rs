@@ -128,7 +128,7 @@
 //! `scaling = 1` recovers ROHF-MP2 with singles. It is `e_singles`, apart from
 //! `mp2_corr`, and is part of `total_energy`. The short- and long-range
 //! energies each carry the full term, so a sum of the two totals counts it (and
-//! the reference energy) twice; [`rs_mp2_decomposition`](crate::attenuated::rs_mp2_decomposition) returns doubles only.
+//! the reference energy) twice; [`rs_mp2_decomposition`] returns doubles only.
 //! The published parameters were fitted to closed-shell systems.
 
 use crate::rimp2::{RiMp2Config, SpinComponents};

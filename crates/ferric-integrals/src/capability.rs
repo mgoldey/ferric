@@ -11,11 +11,11 @@
 //! Hessian aborted there. The same happens for a ket (orbital) shell of a
 //! centre-dependent 3-centre class above libint2's default-class limit.
 //!
-//! [`require_libint_class`](crate::capability::require_libint_class)
+//! [`require_libint_class`]
 //! decides, from the shim's compile-time table (`scf_libint_max_am`), whether
 //! a class at a derivative order covers the angular momenta an engine will be
 //! asked for, and returns a typed
-//! [`FerricError::Libint`](ferric_core::FerricError::Libint) naming the class
+//! [`FerricError::Libint`] naming the class
 //! and the libint2 build otherwise.
 //! Every derivative [`crate::engine::Engine`] constructor calls it before
 //! touching libint2, so no derivative engine that could assert is ever built.

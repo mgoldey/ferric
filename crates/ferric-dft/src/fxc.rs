@@ -26,7 +26,7 @@
 //!
 //! All three differentiate V_xc as `vxc.rs` builds it, density floor
 //! included: δV^σ is zero at points where the reference ρ_σ fails
-//! [`above_density_floor`](crate::vxc::above_density_floor) (`lda_and_gga_fxc_are_the_derivative_of_floored_production_vxc`).
+//! [`above_density_floor`] (`lda_and_gga_fxc_are_the_derivative_of_floored_production_vxc`).
 //!
 //! The GGA response is validated by a finite-difference cross-check against the
 //! (already-validated) first-derivative GGA V_xc builder in `vxc.rs` — see the

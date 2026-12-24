@@ -28,11 +28,11 @@
 //! Cartesian lattice of `ferric_integrals::ao_grid::GridSpec`; `hirshfeld_charges`
 //! integrates on the atom-centred Becke–Lebedev grid of `ferric_dft::grid`. The
 //! proatom machinery they consume —
-//! [`RadialProatom`](crate::properties::RadialProatom),
-//! [`ProatomProvider`](crate::properties::ProatomProvider),
-//! [`spherically_averaged_proatom`](crate::properties::spherically_averaged_proatom),
-//! [`slater_xi_for_z`](crate::properties::slater_xi_for_z) and the free-atom SCF
-//! provider [`scf_proatom_provider`](crate::properties::scf_proatom_provider) —
+//! [`RadialProatom`],
+//! [`ProatomProvider`],
+//! [`spherically_averaged_proatom`],
+//! [`slater_xi_for_z`] and the free-atom SCF
+//! provider [`scf_proatom_provider`] —
 //! lives here.
 
 use std::os::raw::c_int;

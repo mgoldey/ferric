@@ -5,7 +5,7 @@
 //! # The model
 //!
 //! * **Parallel regions** (rayon) run OpenBLAS at the process *baseline*, which
-//!   [`init_threading`](crate::blas_threads::init_threading) pins to 1 unless the user set `OPENBLAS_NUM_THREADS`.
+//!   [`init_threading`] pins to 1 unless the user set `OPENBLAS_NUM_THREADS`.
 //!   rayon owns the cores there; a baseline above 1 multiplies rayon threads by
 //!   BLAS threads. That oversubscription is a user configuration choice, not
 //!   something ferric designs around.
@@ -13,7 +13,7 @@
 //!   commutator, orthogonalizer and density GEMMs, and the other sites that
 //!   wrap their work in `with_blas_threads(opt_in_blas_threads(), ..)`) run
 //!   outside any rayon region, where the cores would otherwise sit idle. They
-//!   use [`opt_in_blas_threads`](crate::blas_threads::opt_in_blas_threads) threads: by default the size of the global
+//!   use [`opt_in_blas_threads`] threads: by default the size of the global
 //!   rayon pool (so `RAYON_NUM_THREADS` is the one thread count a user sets),
 //!   overridable by `[parallel] blas_threads` (CLI), `ferric.set_blas_threads`
 //!   (Python) or `FERRIC_BLAS_THREADS`. The width can move the last bits; see
@@ -29,15 +29,15 @@
 //! `sched_yield` loop, for a timeout of 2^28 clock ticks (about 75 ms) before
 //! it sleeps. A serial section is followed at once by a rayon region, so the
 //! pollers compete with rayon's workers for the cores. At a baseline of 1
-//! [`init_threading`](crate::blas_threads::init_threading) therefore shortens
-//! that timeout to 2^[`WORKER_TIMEOUT_LOG2`](crate::blas_threads::WORKER_TIMEOUT_LOG2)
+//! [`init_threading`] therefore shortens
+//! that timeout to 2^[`WORKER_TIMEOUT_LOG2`]
 //! ticks, long enough to stay awake between the calls of one factorization. A
 //! user's `OPENBLAS_THREAD_TIMEOUT` (that exponent, 4 to 30) is left alone.
 //!
 //! # Several calculations at once
 //!
 //! Any mix of threads may call BLAS at any time, inside a
-//! [`with_blas_threads`](crate::blas_threads::with_blas_threads) scope or not.
+//! [`with_blas_threads`] scope or not.
 //! OpenBLAS runs concurrent threaded calls safely: each call's jobs are queued
 //! as one batch, and the pool holds at least as many workers as any call
 //! splits into. ferric keeps that true with two rules.
@@ -67,7 +67,7 @@
 //! on when its jobs raise a flag, while the worker still has to write to the
 //! job's record on the caller's stack. No order of our calls prevents that, so
 //! ferric runs OpenBLAS at one thread there
-//! ([`ONE_BLAS_THREAD_ONLY`](crate::blas_threads::ONE_BLAS_THREAD_ONLY)) and
+//! ([`ONE_BLAS_THREAD_ONLY`]) and
 //! rayon does all the threading.
 //!
 //! # What is reproducible
@@ -100,10 +100,10 @@
 //! test harness's threads — a 2 MiB stack; only the main thread gets
 //! `ulimit -s` (8 MiB). The earlier "LU is not reentrant / crashes even on a
 //! plain 8 MB thread" diagnosis was a 2 MiB *test-harness* thread. With
-//! [`THREAD_STACK_BYTES`](crate::blas_threads::THREAD_STACK_BYTES) stacks, LU / eigh / Cholesky / GEMM at any BLAS
+//! [`THREAD_STACK_BYTES`] stacks, LU / eigh / Cholesky / GEMM at any BLAS
 //! thread count run correctly on any thread, including several threads at
 //! once (`examples/blas_stack_matrix.rs` measures the matrix of cases).
-//! [`init_threading`](crate::blas_threads::init_threading) applies that size to every thread spawned afterwards.
+//! [`init_threading`] applies that size to every thread spawned afterwards.
 //!
 //! Canonical home: this module lives in `ferric-core` (dependency-free, so any
 //! crate in the workspace can reach it without a new dependency edge).

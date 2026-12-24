@@ -10,7 +10,7 @@
 //! |---|---|
 //! | [`full_rank_static_eigs`] | one SYRK per χ₀ channel (the default) |
 //! | [`operator_static_eigs`] | products with panels of the identity (Boys-screened χ₀) |
-//! | [`projected_static_eigs`](crate::static_eigs::projected_static_eigs) | its projection on a subspace ([`Eigensolver::Projected`]) |
+//! | [`projected_static_eigs`] | its projection on a subspace ([`Eigensolver::Projected`](crate::Eigensolver::Projected)) |
 //!
 //! Pairs are ordered by `|λ − 1|`, largest first: an eigenvalue 1 contributes
 //! nothing to the correlation energy.

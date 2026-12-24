@@ -27,7 +27,7 @@
 //! them (`exchange_metric_conditioning`), and the probe that `Auto` consults
 //! also refuses a metric whose roundoff bound exceeds the finite-difference
 //! route's error (`probe_exchange_metric`,
-//! [`RikConditioning`](crate::hessian_df_k::RikConditioning); see
+//! [`RikConditioning`]; see
 //! "Conditioning").
 //!
 //! # Derivation (fixed `D`, i.e. fixed `X`; derivatives of integrals only)
@@ -231,7 +231,7 @@
 //! exchange skeleton alone at a fixed density (a twin auxiliary basis, same
 //! comparison) reaches 6.6e-20 (octane). `g / cond` instead spreads from
 //! 4.9e-18 to 2.0e-16, so cond is not the variable.
-//! [`RIK_ROUNDOFF_COEFF`](crate::hessian_df_k::RIK_ROUNDOFF_COEFF) = 1e-19 is
+//! [`RIK_ROUNDOFF_COEFF`] = 1e-19 is
 //! the envelope over both.
 //!
 //! Against references (RHF, RI-J + RI-K, every SCF converged to 1e-14 /
@@ -251,7 +251,7 @@
 //! 6.8e-6 (butane) to 1.9e-5 (benzene / aug-cc-pVTZ-RIFIT) on the same systems
 //! from truncation alone (0.05 .. 0.37 cm⁻¹ on modes above 50 cm⁻¹, against
 //! 1e-6 .. 2.8e-3 cm⁻¹ for the analytic Hessian), and by more at the default
-//! SCF thresholds: [`FD_ROUTE_ERROR`](crate::hessian_df_k::FD_ROUTE_ERROR) =
+//! SCF thresholds: [`FD_ROUTE_ERROR`] =
 //! 6.8e-6 is that route at its best.
 //!
 //! The gate: `Auto` takes the analytic route when `RIK_ROUNDOFF_COEFF / λ_min²

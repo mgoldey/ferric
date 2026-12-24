@@ -1,15 +1,14 @@
 //! A basis whose atoms (and so shells and AOs) are permuted into a spatial
-//! order, carrying the [`Permutation`](ferric_core::layout::Permutation)s that un-permute it at the AO boundary.
+//! order, carrying the [`Permutation`]s that un-permute it at the AO boundary.
 //!
-//! The sorted basis is the
-//! [`PreparedBasis`](crate::basis_bridge::PreparedBasis) of the atom-permuted molecule. Shells stay grouped by
+//! The sorted basis is the [`PreparedBasis`] of the atom-permuted molecule. Shells stay grouped by
 //! atom and in basis-file order, so the shell and AO permutations are block
 //! expansions of the atom permutation. Data is stored sorted; only the API
-//! boundary un-permutes ([`SortedBasis::to_input`](crate::sorted_basis::SortedBasis::to_input), or one axis with
-//! [`SortedBasis::aos`](crate::sorted_basis::SortedBasis::aos)'s `scatter_axis`).
+//! boundary un-permutes ([`SortedBasis::to_input`], or one axis with
+//! [`SortedBasis::aos`]'s `scatter_axis`).
 //!
-//! Every loader paired with [`SortedBasis::prep`](crate::sorted_basis::SortedBasis::prep) must read that
-//! `PreparedBasis`, or take [`SortedBasis::mol`](crate::sorted_basis::SortedBasis::mol) (the permuted molecule) with
+//! Every loader paired with [`SortedBasis::prep`] must read that
+//! `PreparedBasis`, or take [`SortedBasis::mol`] (the permuted molecule) with
 //! the basis set; never the INPUT molecule's atoms × `BasisSet::for_element`.
 
 use crate::basis_bridge::PreparedBasis;

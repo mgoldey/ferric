@@ -28,7 +28,7 @@
 //! The direct solution holds the amplitudes, `B_ov`, the occupied-pair
 //! matrices and the buffers of one panel of virtuals, whose height the budget
 //! sets. For `Full` the DIIS history goes to scratch disk, and the pp ladder's `(ac|bd)` blocks
-//! are rebuilt from `B_vv` in panels, when [`u_linlccd_plan`](crate::linlccd_u::u_linlccd_plan) finds no room for
+//! are rebuilt from `B_vv` in panels, when [`u_linlccd_plan`] finds no room for
 //! them. The energy has the same bits either way.
 //!
 //! # ROHF references
