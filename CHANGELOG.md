@@ -54,8 +54,9 @@ the files only.
   longer reads a cost estimate or the free memory: it runs wherever it applies
   (see `df_guess`), and recomputes its integrals when they do not fit. Long,
   sparse systems in small bases, where it was skipped, are slower with it: 48
-  waters in PBE0/def2-SVP take 313 to 320 s against 187 s with
-  `df_guess = false`. The `df_guess_cost` run-log record is gone.
+  waters in def2-SVP took 320 s against 187 s with `df_guess = false`, measured
+  with the pre-stage on the full grid. The `df_guess_cost` run-log record is
+  gone.
 - **`ri_j_precision` and `ri_k_precision` warn when the SCF fits no J or K.**
 - **The RI-J tensor is f64 unless f32 is named.** An energy with RI-J alone (a
   pure or range-separated functional, RIJCOSX) stored it in f32 by default, and
