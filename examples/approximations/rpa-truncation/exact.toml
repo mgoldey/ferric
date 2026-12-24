@@ -1,0 +1,9 @@
+# RPA with every eigenmode of the dielectric response, the default.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "pdep-rpa"

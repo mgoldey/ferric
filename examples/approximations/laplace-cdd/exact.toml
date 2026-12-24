@@ -1,0 +1,9 @@
+# Laplace MP2 in canonical orbitals.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "laplace-mp2"

@@ -1,0 +1,9 @@
+# MP2 with exact energy denominators.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "laplace-mp2"

@@ -1,0 +1,9 @@
+# The nonrelativistic Hamiltonian, the default.
+[molecule]
+xyz = "testdata/molecules/hf.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rhf"

@@ -1,0 +1,14 @@
+# The same with the terfc operator, cut at r0 (Angstrom). Needs the terf tables.
+# Measured: E(terfc) - E(exact) = 1.9e-03 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "aug-cc-pvdz"
+
+[method]
+kind = "att-rimp2"
+
+[mp2]
+att_operator = "terfc"
+att_r0 = 1.05

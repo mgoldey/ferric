@@ -1,0 +1,15 @@
+# The RI-J tensor stored in single precision: half the memory.
+# Measured: E(approximate) - E(exact) = -6.3e-07 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rhf"
+
+[scf]
+df_j_aux = "def2-universal-jkfit"
+df_k_aux = "def2-universal-jkfit"
+ri_j_precision = "f32"

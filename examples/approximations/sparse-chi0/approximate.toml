@@ -1,0 +1,16 @@
+# The same modes from localized orbitals, with small integrals dropped. At full rank
+# (trunc_thresh = 0) the choice of modes cannot change the energy.
+# Measured: E(approximate) - E(exact) = 2.2e-03 Hartree.
+[molecule]
+xyz = "testdata/molecules/alkane_4.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "pdep-rpa"
+
+[rpa]
+auxbasis = "cc-pvdz-ri"
+trunc_thresh = 1e-3
+chi0_sparsity = "boys:1e-3"

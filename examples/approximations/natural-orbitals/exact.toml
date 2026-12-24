@@ -1,0 +1,9 @@
+# CCSD in the full virtual space.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "ccsd"

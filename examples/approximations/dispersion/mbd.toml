@@ -1,0 +1,14 @@
+# PBE with many-body dispersion (MBD@rsSCS) added after the SCF.
+# Measured: E(mbd) - E(exact) = -9.0e-03 Hartree.
+[molecule]
+xyz = "testdata/molecules/alkane_4.xyz"
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "PBE"
+dispersion = "mbd"
