@@ -127,13 +127,13 @@ benzene and 9.5 for a 71-atom drug molecule.
 - To compare with an exact-Coulomb code (ORCA with `NORI`, PySCF without
   `density_fit()`), pass `df_j_aux="exact"` to `run_dft` or `run_ksdft`, and
   `df_k_aux="exact"` too for a hybrid. `""`, `"none"`, `"off"` and
-  `"conventional"` mean the same. In the CLI, set `[scf] df_j_aux = ""` and
-  `df_k_aux = ""`. The CLI's `SCF J/K` log line then reads `RI-JK via` with a
+  `"conventional"` mean the same. `run_rhf`, `run_uhf` and the CLI's `[scf]` keys take
+  the same names. The CLI's `SCF J/K` log line then reads `RI-JK via` with a
   blank name; the run uses exact J and K.
 - Or fit on both sides: `density_fit(auxbasis="def2-universal-jkfit")` in
   PySCF, or `run_rhf(..., df_j_aux="def2-universal-jkfit",
   df_k_aux="def2-universal-jkfit")` in ferric, so J and K are both fitted on
-  both sides. `run_rhf` takes a basis name or `""` here, not `"exact"`.
+  both sides.
 - `run_qmmm` (KS methods), `run_gw` and `run_u_gw` with `xc`, `run_tddft`
   with a functional, `run_tdhf_static_polarizability`, `run_double_hybrid`
   and `run_rs_mp2_rpa` always density-fit their reference SCF with
@@ -194,7 +194,9 @@ RI-J and RI-K tensors are f64 unless you name f32 (`[scf] ri_j_precision`,
 `ri_k_precision`, `[precision] mixed_kernels`), for a small molecule and a large
 one, with much memory or little. A tensor that does not fit is spilled,
 recomputed or replaced by Split-RI-J at the same precision; the run gets slower,
-not different. Energies of pure functionals moved by about 1e-7 Ha per atom when
+not different. One exception is the starting guess: when memory is very short a
+guess stage can be dropped, with a warning, and an SCF that has several solutions
+can then reach another one (see [below](#memory-budget_gb-does-not-cap-the-whole-process)). Energies of pure functionals moved by about 1e-7 Ha per atom when
 f64 became the default for them too (December 2026); `ri_j_precision = "f32"`
 gives the old numbers.
 

@@ -398,8 +398,9 @@ Python `ferric.run_double_hybrid(mol, bs, aux, kind="b2plyp")`.
 **B2PLYP is Proven** (Grimme 2006 parameters: 0.53 HF, 0.47 B88, 0.73 LYP,
 0.27 PT2): the total energy matches PySCF built from the definition to
 1.3e-11 Ha on H2O, NH3 and CH4 (cc-pVDZ, def2-SVP), at the flat (75, 110) grid
-and f64 RI-J storage. The CLI's default pruned grid with an f32 RI-J tensor shifts the total
-by up to 1.0e-6 Ha.
+and f64 RI-J storage. The CLI runs a different default grid (pruned 75 × 302), so
+a default run carries no anchor; with an f32 RI-J tensor, no longer the default,
+the measured shift was up to 1.0e-6 Ha.
 
 **DSD-PBEP86 is Proven** as the no-dispersion set of Kozuch and Martin 2013
 (0.72 HF, 0.28 PBE exchange, 0.44 P86 correlation, c_os = 0.51, c_ss = 0.36; the

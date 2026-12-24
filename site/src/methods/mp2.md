@@ -24,7 +24,7 @@ explicitly correlated correction: approximation 3C, fixed SP amplitudes, the
 exact Slater geminal (libint2 `stg` and `stg_x_coulomb`, no Gaussian fit), the
 coupling of the F12 pair functions to the conventional doubles, the CABS singles
 correction, and the complementary basis of `ferric-mp2/src/f12.rs::build_cabs`. It is
-closed shell, all-electron and energy only; the reference SCF is the four-centre
+closed shell and energy only, all-electron unless `[mp2] frozen_core` is set; the reference SCF is the four-centre
 `jk = "exact"` and `[f12] cabs` names the auxiliary set, for example
 `cc-pvdz-f12-optri` with the orbital basis `cc-pvdz-f12` (the `cc-pvtz-f12` and
 `cc-pvqz-f12` sets and their OptRI sets are bundled too). The exponent `gamma` defaults to

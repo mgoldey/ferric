@@ -294,8 +294,10 @@ method is the SCF itself (`run_rhf`, `run_uhf`, `run_rohf`, `run_dft`,
 `run_ksdft`, `run_qmmm`). Every other driver solves a reference SCF as one stage
 among others (MP2, CC, RPA, GW, TDDFT, orbital optimization, constrained DFT,
 frequencies, geometry optimizers, saddle and IRC searches), so its SCF knobs are
-`scf_max_iter`, `scf_energy_conv` and `scf_density_conv`, with the meaning and
-defaults of `run_rhf`'s. Another stage's iteration knob is stage-named
+`scf_max_iter`, `scf_energy_conv` and `scf_density_conv`, with the meaning of
+`run_rhf`'s. The defaults are `run_rhf`'s too, except that the gradient-based
+drivers (`run_optimize`, `run_frequencies`) converge the density to 1e-9 instead
+of 1e-6. Another stage's iteration knob is stage-named
 (`oo_max_iter`, `max_outer`, `max_steps`, `eigensolver_*`). The bare spellings
 that older releases accepted on `run_cdft`, `run_frequencies` and
 `run_oo_rimp2` (`max_iter` there) still work, warn with a
@@ -1039,14 +1041,15 @@ paths are closed shell.
 
 ### Coupled cluster
 
-All use RI integrals from the `auxbasis` argument and a closed-shell RHF
-reference.
+All use RI integrals from the `auxbasis` argument. The reference is RHF; for a
+molecule with `multiplicity > 1`, `run_ccsd` and `run_ccsd_t` run the
+spin-blocked UCCSD and UCCSD(T) on UHF, and the others refuse it.
 
 | Name | Purpose | CLI |
 |---|---|---|
 | `run_ccd` | CCD correlation energy. | `ccd` |
-| `run_ccsd` | Spin-adapted closed-shell CCSD. `relativistic="x2c1e"` for an X2C reference. | `ccsd` |
-| `run_ccsd_t` | CCSD plus the spin-adapted (T) correction. `relativistic="x2c1e"` for an X2C reference. | `ccsd(t)` |
+| `run_ccsd` | CCSD, spin-adapted for a closed shell. `relativistic="x2c1e"` for an X2C reference. | `ccsd` |
+| `run_ccsd_t` | CCSD plus the (T) correction. `relativistic="x2c1e"` for an X2C reference. | `ccsd(t)` |
 | `CcResult` | `correlation_energy` and `t_correction` (`None` without triples). No reference energy. | |
 | `run_eom_ccsd` | EE-EOM-CCSD singlet excitation energies on the spin-adapted CCSD. | `eom-ccsd` |
 | `EomCcsdResult` | `excitation_energies`, `residuals`, `singles_weight`, `r1(k)` / `r2(k)` (right eigenvectors), `rhf_energy`, `ccsd_correlation_energy`, `certificate`. | |

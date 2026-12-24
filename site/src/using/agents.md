@@ -158,8 +158,8 @@ Hessians and properties. It isn't a protein-engineering tool, a docking
 program or an MD code. The QM is the product.
 
 Its analytic Hessian covers RHF, UHF, ROHF and RKS/UKS LDA/GGA (other
-frequencies are finite differences of the gradient), and it has no thermochemistry (entropy, enthalpy,
-free energy). Transition-state search and IRC are Python-only and closed-shell only
+frequencies are finite differences of the gradient). Frequency runs report ideal-gas
+thermochemistry; set `[frequencies] symmetry_number`, which is not detected. Transition-state search and IRC are Python-only and closed-shell only
 ([Golden paths](applications.md) Step 5). If a task asks for something ferric
 can't do, such as designing mutations or predicting ΔΔG, say so instead of
 approximating it with something adjacent.

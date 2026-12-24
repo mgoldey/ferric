@@ -110,7 +110,7 @@ print(f"RI-MP2 total energy: {mp2.total_energy:.10f} Ha")
 RI-MP2 total energy: -76.2308014541 Ha
 ```
 
-In TOML the same calculation changes the `[basis]` name and the method kind,
+The TOML version changes the `[basis]` name and the method kind,
 and adds an `[mp2]` section naming the auxiliary basis:
 
 ```toml
@@ -124,8 +124,13 @@ kind = "rimp2"
 auxbasis = "cc-pvdz-ri"
 ```
 
-If `auxbasis` is omitted the CLI uses `cc-pvdz-ri`, but name it explicitly: the
-auxiliary basis should match the orbital basis. This is
+The CLI prints −76.2307900547 Ha, 1.1e-5 Ha from the Python number: by default it
+also density-fits the Hartree–Fock step, and `run_rimp2` does not. With
+`[scf] jk = "exact"` the two agree.
+
+Always name `auxbasis`. If it is omitted ferric uses `cc-pvdz-ri` whatever the
+orbital basis is, and a set that is too small gives a wrong energy without a
+warning: 1.2e-3 Ha for water in aug-cc-pVTZ. This is
 [`examples/water-rimp2.toml`](https://github.com/mgoldey/ferric/blob/main/examples/water-rimp2.toml).
 
 ## 4. Radicals and other open shells

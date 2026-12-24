@@ -150,10 +150,10 @@ either way. ferric's `run_rhf`, `run_uhf`, `run_rohf` and `run_qmmm` do the
 same, so check `.converged`. `run_dft` and every correlated driver raise
 instead when their SCF does not converge.
 
-**TDDFT refuses some functionals.** ferric's `run_tddft` includes the f_xc
+**TDDFT refuses VV10 functionals.** ferric's `run_tddft` includes the f_xc
 response and matches PySCF `TDA`/`TDDFT` to 1e-3 eV for HF, LDA, PBE and
-B3LYP on the tested systems. It refuses meta-GGA, VV10 and range-separated functionals, which
-PySCF accepts, and it runs closed-shell references only.
+B3LYP on the tested systems. Meta-GGA and range-separated functionals and UHF/UKS
+references run too; VV10 functionals and ROHF/ROKS references are refused.
 
 **GW defaults to a Hartree–Fock reference.** PySCF's `gw.GW(mf)` runs on
 whatever `mf` you pass, usually a DFT one. `ferric.run_gw` runs its own HF
