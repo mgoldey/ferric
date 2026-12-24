@@ -48,14 +48,16 @@ def test_lowdin_charges_match_ferric(plugin_env):
     bs = ferric.BasisSet.bundled("sto-3g")
     from avogadro_ferric import engine
 
-    # The plugin runs Kohn-Sham with f64 RI-J storage (engine._with_f64_rij).
-    res = engine._with_f64_rij(ferric.run_dft, mol, bs, functional="PBE")
+    # The plugin fits J and K of a Kohn-Sham run (engine._with_fitted_jk).
+    res = engine._with_fitted_jk(ferric.run_dft, mol, bs, functional="PBE")
     ref = ferric.lowdin_charges(mol, bs, res)
     assert out["charges"] == pytest.approx(ref, abs=1e-8)
-    # ... which is not ferric's default single-point surface (f32 RI-J), but
-    # the charges barely notice: the f32/f64 choice matters for gradients.
-    plain = ferric.lowdin_charges(mol, bs, ferric.run_dft(mol, bs, functional="PBE"))
-    assert out["charges"] == pytest.approx(plain, abs=1e-5)
+    # ... which is not ferric's default single-point surface (exact J and K),
+    # but the charges barely notice.
+    exact = ferric.run_dft(mol, bs, functional="PBE")
+    assert exact.energy != pytest.approx(res.energy, abs=1e-6)
+    plain = ferric.lowdin_charges(mol, bs, exact)
+    assert out["charges"] == pytest.approx(plain, abs=1e-4)
 
 
 def test_potential_units_are_e_per_angstrom(plugin_env):

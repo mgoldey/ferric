@@ -174,11 +174,13 @@ exported cjson equals ferric's own evaluation of each mode, and the cube.
 - Elements H to Kr (Z = 1 to 36). No unit cells.
 - Energy and gradient for all four references go through `run_qmmm` with every
   atom in the QM region. With an empty MM region this is ferric's gas-phase
-  SCF; the tests check it against `run_rhf` / `run_uhf`. Kohn-Sham steps ask
-  for f64 RI-J storage: ferric up to 0.1.0rc13 fits J by default and stores it
-  in f32, which jitters the surface by about 0.3 % of the gradient, enough to
-  fail the finite-difference check. Later releases build J exactly for an
-  energy, and print a warning that the setting is unused.
+  SCF; the tests check it against `run_rhf` / `run_uhf`. Kohn-Sham runs
+  fit J and K in `def2-universal-jkfit`, to stay inside Avogadro's 10 s and 30 s
+  limits; it is the fit ferric's own optimizer uses, and the energy model's log
+  line names it. ferric's CLI and Python energies are exact by default, so they
+  differ from the plugin's by the fitting error. J is stored in f64: f32 jitters
+  the surface by about 0.3 % of the gradient, enough to fail the
+  finite-difference check.
 
 ## Configuration file
 

@@ -85,6 +85,11 @@ class Job:
         )
         return f"{prefix}{self.method}/{self.basis}"
 
+    @property
+    def integrals(self) -> str:
+        """How the run builds J and K, for the log line."""
+        return "exact J and K" if self.is_hf else f"J and K fitted in {KS_FIT}"
+
     def check(self) -> None:
         nelec = sum(self.numbers) - self.charge
         if self.multiplicity < 1:
@@ -120,23 +125,31 @@ class Job:
         )
 
 
-def _with_f64_rij(fn, *args, **kwargs):
-    """Call a ferric SCF driver with f64 RI-J storage when it runs Kohn-Sham.
+KS_FIT = "def2-universal-jkfit"
+"""The set the plugin's Kohn-Sham runs fit J and K in."""
 
-    ferric up to 0.1.0rc13 fits J by default and stores it in f32, which jitters
-    the energy between nearby geometries by ~0.3 % of the gradient (the plugin's
-    finite-difference test fails on it). Single points ask for f64 too, so every
-    energy the plugin reports lies on one surface. Later releases build J
-    exactly and warn that the setting is unused. ferric releases before the f32
-    default (<= 0.1.0rc10) have no such keyword.
+
+def _with_fitted_jk(fn, *args, **kwargs):
+    """Call a ferric SCF driver, with J and K fitted when it runs Kohn-Sham.
+
+    ferric builds both exactly for an energy unless a fit is named; the plugin
+    names one, because Avogadro waits only 10 s or 30 s for a reply. It is the
+    fit ferric's geometry runs use by default, so Single Point, the energy
+    model and Optimize Geometry report one surface. J is stored in f64: f32
+    jitters the energy between nearby geometries by ~0.3 % of the gradient. A
+    keyword an older ferric does not have is left out.
     """
-    if "xc" in kwargs or "functional" in kwargs:
+    if "xc" not in kwargs and "functional" not in kwargs:
+        return fn(*args, **kwargs)
+    fits = {"df_j_aux": KS_FIT, "df_k_aux": KS_FIT, "ri_j_precision": "f64"}
+    while True:
         try:
-            return fn(*args, ri_j_precision="f64", **kwargs)
+            return fn(*args, **fits, **kwargs)
         except TypeError as exc:
-            if "ri_j_precision" not in str(exc):
+            unknown = [k for k in fits if k in str(exc)]
+            if not unknown:
                 raise
-    return fn(*args, **kwargs)
+            del fits[unknown[0]]
 
 
 def energy_gradient(job: Job, coords_angstrom: np.ndarray | None = None):
@@ -145,7 +158,7 @@ def energy_gradient(job: Job, coords_angstrom: np.ndarray | None = None):
     kwargs = {"method": job.reference}
     if not job.is_hf:
         kwargs["xc"] = job.method
-    res = _with_f64_rij(
+    res = _with_fitted_jk(
         f.run_qmmm, job.qmmm_system(coords_angstrom), job.basis, **kwargs
     )
     if not res.converged:
@@ -184,7 +197,7 @@ def closed_shell_scf(job: Job, dm0=None):
     def run(**start):
         if job.is_hf:
             return f.run_rhf(mol, bs, **start)
-        return _with_f64_rij(f.run_dft, mol, bs, functional=job.method, **start)
+        return _with_fitted_jk(f.run_dft, mol, bs, functional=job.method, **start)
 
     res = None
     if dm0 is not None:
