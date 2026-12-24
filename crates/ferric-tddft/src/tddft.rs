@@ -2619,7 +2619,9 @@ mod tests {
             PreparedBasis::new(&mol, &ferric_core::basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
         let op = Operator::coulomb();
         let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        // The grid the tests below build their kernels on, for a meta-GGA too.
         let mut cfg = RhfConfig::default()
+            .with_dft_grid(AtomicGridConfig::production())
             .with_density_conv(1e-9)
             .with_max_iter(200);
         cfg.xc = xc.map(str::to_string);

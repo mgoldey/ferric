@@ -32,8 +32,11 @@ fn prepare(xyz: &str, mult: usize) -> (Molecule, PreparedBasis, PreparedBasis) {
     (mol, obs, dfbs)
 }
 
+/// The references run on the grid the kernels below are built on: 75 x 302, for
+/// a meta-GGA too (the measured numbers in this file are of that grid).
 fn scf_config(xc: Option<&str>) -> RhfConfig {
     let mut c = RhfConfig::default()
+        .with_dft_grid(AtomicGridConfig::production())
         .with_density_conv(1e-9)
         .with_max_iter(300);
     c.xc = xc.map(str::to_string);

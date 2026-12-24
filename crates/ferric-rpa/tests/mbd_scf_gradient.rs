@@ -504,7 +504,10 @@ fn mbd_exact_gradient_matches_fd_of_full_scf_pipeline() {
 /// Without the τ kernel blocks in the Z-vector Hessian it fails (mutation).
 #[test]
 fn mbd_exact_gradient_matches_fd_of_full_scf_pipeline_r2scan() {
-    let cfg = rks_pbe().with_xc("r2SCAN");
+    // The 75 x 302 grid `FD_FULL_TOL` was met on, not the meta-GGA default.
+    let cfg = rks_pbe()
+        .with_xc("r2SCAN")
+        .with_dft_grid(ferric_dft::grid::AtomicGridConfig::production());
     full_pipeline_fd_check("r2SCAN", &cfg, &MbdRsscsConfig::with_beta(0.83));
 }
 
@@ -516,7 +519,10 @@ fn mbd_exact_gradient_matches_fd_of_full_scf_pipeline_r2scan() {
 /// 6.2e-7 (mutation).
 #[test]
 fn mbd_exact_gradient_matches_fd_of_full_scf_pipeline_tpssh() {
-    let cfg = rks_pbe().with_xc("TPSSh");
+    // The 75 x 302 grid `FD_FULL_TOL` was met on, not the meta-GGA default.
+    let cfg = rks_pbe()
+        .with_xc("TPSSh")
+        .with_dft_grid(ferric_dft::grid::AtomicGridConfig::production());
     full_pipeline_fd_check("TPSSh", &cfg, &MbdRsscsConfig::with_beta(0.83));
 }
 
