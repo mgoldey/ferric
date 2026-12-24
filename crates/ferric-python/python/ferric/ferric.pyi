@@ -12021,7 +12021,8 @@ def run_casscf(
     rebuilds J/K and ``(pu|vw)`` from shell quartets every iteration with
     Schwarz threshold ``casscf_integral_thresh`` (default 1e-12), with no
     ``nbas^4`` array; ``"dense"`` holds the ``nbas^4`` AO block; ``"auto"``
-    (default) is dense when that block fits in half the memory budget;
+    (default) is dense when that block fits in half the memory budget, else
+    direct with a threshold of 1e-13, the same energy to rounding;
     ``"ri"`` density-fits the integrals in the bundled auxiliary basis
     ``casscf_auxbasis`` (required there and refused elsewhere, e.g.
     ``"def2-universal-jkfit"``), holding ``naux * nbas^2`` doubles. RI is an

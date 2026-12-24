@@ -50,6 +50,14 @@ use rayon::prelude::*;
 /// [`ferric_scf::rhf::RhfConfig`] default `integral_thresh`.
 pub const DEFAULT_INTEGRAL_THRESH: f64 = 1e-12;
 
+/// Schwarz threshold of the direct route when [`CasScfIntegrals::Auto`] takes
+/// it: memory picked that route, so its energy must be the dense route's, which
+/// skips nothing, to rounding. Measured on full J/K builds (RHF/def2-SVP,
+/// against every quartet kept): C6H14 9.0e-12 Ha at 1e-12 and 3.4e-13 here,
+/// C12H26 3.3e-11 and 4.6e-13, for 4% and 8% more quartets; CASSCF(6,6) of
+/// hexatriene 3.6e-12 and 8.5e-14.
+pub const AUTO_INTEGRAL_THRESH: f64 = ferric_scf::options::FINAL_INTEGRAL_THRESH;
+
 /// How a CASSCF problem gets its two-electron integrals.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CasScfIntegrals {
@@ -66,7 +74,7 @@ pub enum CasScfIntegrals {
     Dense,
     /// [`CasScfIntegrals::Dense`] when its arrays fit in half of the numeric
     /// budget ([`ferric_core::memory::numeric_budget`]), otherwise [`CasScfIntegrals::Direct`] at
-    /// [`DEFAULT_INTEGRAL_THRESH`]. The dense route re-reads one block per
+    /// [`AUTO_INTEGRAL_THRESH`]. The dense route re-reads one block per
     /// iteration where the direct one recomputes every shell quartet three
     /// times (benzene/cc-pVDZ CAS(6,6): 4.1 s per macro iteration direct,
     /// 0.29 s dense, `book/src/17-multireference/05-casscf.md#casscf-proven-routes`), so the direct
@@ -259,8 +267,8 @@ impl CasScfIntegrals {
 
     /// The concrete route: `Auto` becomes `Dense` when the dense route's
     /// resident and transient arrays (`plan_elems`) take at most half of
-    /// the numeric budget of `explicit`, else `Direct` at the default
-    /// threshold. `live_bytes`, half of which must hold them too (the CI solve
+    /// the numeric budget of `explicit`, else `Direct` at
+    /// [`AUTO_INTEGRAL_THRESH`]. `live_bytes`, half of which must hold them too (the CI solve
     /// needs the rest), can only turn that choice to `Direct`, and is then
     /// recorded as having done so.
     pub(crate) fn resolve(
@@ -279,7 +287,7 @@ impl CasScfIntegrals {
                     .saturating_add(t)
                     .saturating_mul(std::mem::size_of::<f64>());
                 let budget = ferric_core::memory::resolve_numeric_budget(explicit);
-                let direct = CasScfIntegrals::default_direct();
+                let direct = CasScfIntegrals::auto_direct();
                 if bytes > budget.bytes / 2 {
                     choices::record(SITE, direct.as_str(), budget);
                     return direct;
@@ -299,10 +307,10 @@ impl CasScfIntegrals {
         }
     }
 
-    /// `Direct` at [`DEFAULT_INTEGRAL_THRESH`].
-    pub fn default_direct() -> Self {
+    /// `Direct` as `Auto` takes it, at [`AUTO_INTEGRAL_THRESH`].
+    pub fn auto_direct() -> Self {
         CasScfIntegrals::Direct {
-            thresh: DEFAULT_INTEGRAL_THRESH,
+            thresh: AUTO_INTEGRAL_THRESH,
         }
     }
 
@@ -870,7 +878,7 @@ mod tests {
         let at = |set: usize, live: usize| {
             CasScfIntegrals::Auto.resolve(nbas, nmo, nact, (Some(set), live))
         };
-        let (dense, direct) = (CasScfIntegrals::Dense, CasScfIntegrals::default_direct());
+        let (dense, direct) = (CasScfIntegrals::Dense, CasScfIntegrals::auto_direct());
         // Too small a budget stays direct however much is free: the old rule
         // read `live` and went dense at the second reading.
         let small = 2 * need - 2;

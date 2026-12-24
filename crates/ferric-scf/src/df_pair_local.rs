@@ -68,13 +68,15 @@
 //! # Not covered
 //!
 //! The f32 and device tiers and the density path keep their (aux-major,
-//! dense) routes. A range-separated hybrid takes this route on one rank, with
+//! dense) routes. A range-separated hybrid takes this route with
 //! one pair-major tensor for `erfc` and one for `erf`
 //! (`DfK::try_pair_major_attenuated`) and `tol` shared between them
 //! ([`RshKRequest::local_share`](crate::fock_assembly::RshKRequest::local_share)).
-//! On several MPI ranks each rank plans
-//! from its own aux band against `tol · w / naux` (its share of the rows), so
-//! the ranks' bounds sum to at most `tol`.
+//! A tensor that memory does not hold is kept in bands of aux rows, planned
+//! from the norms of all of them, so memory never drops or loosens this route.
+//! On several MPI ranks each rank holds an aux band and plans from the norms
+//! over every rank's rows (summed once at set-up), so all of them truncate
+//! alike, as one rank does, and `β` bounds the sum of their partial K.
 //!
 //! # Determinism
 //!
@@ -95,8 +97,7 @@ pub const GROUP: usize = 16;
 
 /// `(τ, σ)` pairs tried, loosest first: `τ` the factor cut relative to
 /// `max|L|`, `σ` the column screen relative to the largest column bound.
-/// The first pair whose bound `β` is within `tol` (the band's share of it)
-/// is kept.
+/// The first pair whose bound `β` is within `tol` is kept.
 const SCHEDULE: [(f64, f64); 5] = [
     (1e-5, 1e-3),
     (1e-6, 1e-4),
@@ -331,7 +332,10 @@ fn abs_matvec(p: &Array2<f64>, x: &[f64]) -> Vec<f64> {
 }
 
 impl PairMajor {
-    fn column_norms(&self) -> &[f64] {
+    pub(super) fn column_norms(&self) -> &[f64] {
+        if let (None, Some(bands)) = (self.col_norms.get(), &self.bands) {
+            return &bands.norms;
+        }
         self.col_norms.get_or_init(|| {
             let w = self.held();
             self.data
@@ -502,20 +506,18 @@ impl PairMajor {
     }
 
     /// The local plan for factor `c` at tolerance `tol`: the first schedule
-    /// step whose bound is within the band's share of `tol`, or `None` when
-    /// none is.
+    /// step whose bound is within `tol`, or `None` when none is.
     pub(crate) fn local_plan(&self, c: &Array2<f64>, tol: f64) -> Option<LocalPlan> {
         let (n, w) = (self.layout.nao, self.held());
         let nocc = c.ncols();
         if nocc == 0 || n == 0 || w == 0 {
             return None;
         }
-        let share = tol * w as f64 / self.naux.max(1) as f64;
         let (l, piv) = pivoted_cholesky_of_factor(c);
         let lmax = l.iter().fold(0.0f64, |a, v| a.max(v.abs()));
         let p = c.dot(&c.t());
         let resid = self.cholesky_residual_bound(c, &l, &p);
-        if resid > share {
+        if resid > tol {
             return None;
         }
         let debug = std::env::var_os("FERRIC_RI_K_LOCAL_DEBUG").is_some();
@@ -541,12 +543,12 @@ impl PairMajor {
                 let amean = groups.iter().map(|g| g.cols.len()).sum::<usize>() as f64
                     / groups.len().max(1) as f64;
                 eprintln!(
-                    "[ri-k-local] n {n} nocc {nocc} tau {tau:e} sigma {sigma:e} bound {bound:.3e} (share {share:.1e}) mean|A_g| {amean:.0} flops local/dense {:.3}",
+                    "[ri-k-local] n {n} nocc {nocc} tau {tau:e} sigma {sigma:e} bound {bound:.3e} (tol {tol:.1e}) mean|A_g| {amean:.0} flops local/dense {:.3}",
                     local / dense
                 );
             }
             let bound = bound + resid;
-            if bound <= share {
+            if bound <= tol {
                 return Some(LocalPlan {
                     l,
                     cut,
@@ -585,15 +587,22 @@ impl PairMajor {
         let Some(tol) = tol else {
             return Ok(None);
         };
-        let Some(LocalPlan {
-            l,
-            cut,
-            groups,
-            bound,
-        }) = self.local_plan(c, tol)
-        else {
+        let Some(plan) = self.local_plan(c, tol) else {
             return Ok(None);
         };
+        self.run_local_plan(&plan, k, band_bytes)?;
+        Ok(Some(plan.bound))
+    }
+
+    /// K over the held rows as `plan` cuts it ([`Self::build_k_occ_local`]).
+    /// The plan may come from a tensor of more rows of the same layout, of
+    /// which this one is a band.
+    pub(super) fn run_local_plan(
+        &self,
+        LocalPlan { l, cut, groups, .. }: &LocalPlan,
+        k: &mut Array2<f64>,
+        band_bytes: usize,
+    ) -> Result<(), FerricError> {
         let n = self.layout.nao;
         k.fill(0.0);
         let w = self.held();
@@ -627,7 +636,7 @@ impl PairMajor {
             let batch = &groups[g0..g1];
             let partials: Vec<Array2<f64>> = batch
                 .par_iter()
-                .map(|g| self.local_group_k(g, &l, cut))
+                .map(|g| self.local_group_k(g, l, *cut))
                 .collect::<Result<_, _>>()?;
             for (g, kg) in batch.iter().zip(partials.iter()) {
                 for (a, &(mu, _, _)) in g.cols.iter().enumerate() {
@@ -646,7 +655,7 @@ impl PairMajor {
                 k[(nu, mu)] = k[(mu, nu)];
             }
         }
-        Ok(Some(bound))
+        Ok(())
     }
 
     /// One group's partial `T_gᵀ T_g` over its `A_g` columns (lower triangle

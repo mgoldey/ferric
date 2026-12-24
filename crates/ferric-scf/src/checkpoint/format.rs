@@ -136,12 +136,20 @@ pub(super) struct RouteMeta {
     /// fitted both halves of a range-separated exchange.
     #[serde(default)]
     rsh_sr_exact: bool,
+    /// Absent when 0, as in checkpoints written before the field existed:
+    /// their gradients are the unscreened ones.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    j_pair_thresh: f64,
     /// The fitting bases the labels above name that are not bundled
     /// ([`crate::FitBasis::is_bundled`]), stored exactly so the checkpoint
     /// does not depend on the process that wrote it. Omitted when every fit
     /// is bundled, so such a checkpoint reads as before the field existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) custom_aux: Vec<FitBasisMeta>,
+}
+
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
 }
 
 /// A caller-built fitting basis, bit for bit (floats as bit patterns).
@@ -542,6 +550,7 @@ pub(super) fn route_to_meta(route: &DfJkRoute) -> RouteMeta {
         ri_j_precision,
         ri_k_precision,
         rsh_sr_exact,
+        j_pair_thresh,
     } = route;
     let mut aux = AuxLabels::default();
     let j_aux = j_aux.as_ref().map(|f| aux.label(f));
@@ -556,6 +565,7 @@ pub(super) fn route_to_meta(route: &DfJkRoute) -> RouteMeta {
         ri_j_precision: ri_j_precision.as_str().to_string(),
         ri_k_precision: ri_k_precision.as_str().to_string(),
         rsh_sr_exact: *rsh_sr_exact,
+        j_pair_thresh: *j_pair_thresh,
         custom_aux: aux.custom,
     }
 }
@@ -616,6 +626,7 @@ pub(super) fn route_from_meta(meta: RouteMeta) -> Result<DfJkRoute, CheckpointEr
         ri_k_precision: crate::df_k::RiKPrecision::parse_config_str(&meta.ri_k_precision)
             .map_err(precision_err)?,
         rsh_sr_exact: meta.rsh_sr_exact,
+        j_pair_thresh: meta.j_pair_thresh,
     })
 }
 

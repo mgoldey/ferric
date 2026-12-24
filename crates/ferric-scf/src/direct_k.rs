@@ -73,6 +73,11 @@ impl<'a> DirectK<'a> {
         }
     }
 
+    /// Screen the builds from here on at `thresh` (the engines stay).
+    pub(crate) fn set_thresh(&mut self, thresh: f64) {
+        self.thresh = thresh;
+    }
+
     /// This builder with the engines and rotation of `state`, taken from a
     /// builder on the same basis and bounds ([`Self::into_state`]).
     pub(crate) fn with_state(mut self, state: DirectKState) -> Self {

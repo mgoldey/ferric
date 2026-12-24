@@ -158,15 +158,19 @@ fn route() -> DfJkRoute {
         ri_k_precision: crate::df_k::RiKPrecision::F64,
         // The frozen v1 file predates the field: both halves fitted.
         rsh_sr_exact: false,
+        // The frozen v1 file predates the field: no screen to follow.
+        j_pair_thresh: 0.0,
     }
 }
 
-/// An f32 RI-J route survives the write/read round trip (the fixture above is
-/// f64, the value a file without the key reads back as).
+/// An f32 RI-J route and a pair screen survive the write/read round trip (the
+/// fixture above is f64 and unscreened, what a file without the keys reads
+/// back as).
 #[test]
 fn an_f32_ri_j_route_round_trips() {
     let route = DfJkRoute {
         ri_j_precision: crate::df_j::RiJPrecision::F32,
+        j_pair_thresh: 1e-12,
         ..route()
     };
     let back = format::route_from_meta(format::route_to_meta(&route)).unwrap();
@@ -1267,6 +1271,9 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         }),
         ("integral_thresh", Route, |s| {
             s.config.integral_thresh = 1e-11
+        }),
+        ("integral_thresh_named", Route, |s| {
+            s.config.integral_thresh_named = true
         }),
         ("screening", Route, |s| {
             s.config.screening = crate::screening::ScreeningKind::Csb;

@@ -527,6 +527,13 @@ pub struct DfJkRoute {
     /// fitted density `d_P`, so they differentiate the energy this SCF
     /// computed.
     pub ri_j_precision: crate::df_j::RiJPrecision,
+    /// `integral_thresh` of the shell-pair screen the RI-J energy was built
+    /// under, on the parent shells: the gradient leaves out the pairs it drops,
+    /// wherever it reads or recomputes the integrals. 0 when there is none to
+    /// follow: no RI-J, the pair-major tensor (whose screen is on rotated
+    /// shells and covers K too; its gradient is the unscreened one), or a
+    /// checkpoint written before the field.
+    pub j_pair_thresh: f64,
     /// Storage precision of the RI-K dressed tensor(s) (`[scf]
     /// ri_k_precision`) the SCF's exchange was ACTUALLY built from, after any
     /// fallback: the ω = 0 `DfK`, or the SR/LR pair of a range-separated
@@ -567,6 +574,7 @@ impl DfJkRoute {
             },
             ri_k_precision: crate::df_k::RiKPrecision::F64,
             rsh_sr_exact: false,
+            j_pair_thresh: 0.0,
         };
         route.is_active().then_some(route)
     }
@@ -581,6 +589,12 @@ impl DfJkRoute {
     /// This route with the RI-K storage precision the SCF actually used.
     pub fn with_ri_k_precision(mut self, precision: crate::df_k::RiKPrecision) -> Self {
         self.ri_k_precision = precision;
+        self
+    }
+
+    /// This route with the RI-J pair screen of the SCF ([`Self::j_pair_thresh`]).
+    pub fn with_j_pair_thresh(mut self, thresh: f64) -> Self {
+        self.j_pair_thresh = thresh;
         self
     }
 

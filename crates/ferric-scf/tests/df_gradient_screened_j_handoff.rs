@@ -1,6 +1,7 @@
-//! A pure functional's DF gradient reads the SCF's PAIR-SCREENED RI-J tensor
-//! (`ferric_scf::raw_handoff`), with pairs the screen dropped contributing
-//! zero, as in the SCF energy. Derivation:
+//! A pure functional's DF gradient leaves out the pairs the SCF's RI-J screen
+//! dropped, as the SCF energy did, whether it reads the SCF's pair-screened
+//! tensor (`ferric_scf::raw_handoff`) or memory did not keep it and the
+//! integrals are recomputed. Derivation:
 //! `book/src/14-derivatives/02-df-jk-gradient.md#df-jk-gradient-pair-screened-ri-j`.
 //!
 //! Anchors and bars
@@ -8,9 +9,10 @@
 //! 1. EXACTNESS. With `integral_thresh = 0` nothing is dropped, so the reused
 //!    tensor is the whole one: reuse and recompute agree to 0 bits.
 //! 2. IDENTITY. Let `D~` be the density with every dropped pair zeroed. Reuse
-//!    returns `g_J(D~)` plus the unchanged rest, recompute returns `g_J(D)`
-//!    plus the same rest, so `g_reuse - g_rec = g_J(D~) - g_J(D)` where both
-//!    terms come from the public recomputing `df_jk_gradient`. Built from an
+//!    and recompute return `g_J(D~)` plus the unchanged rest. The recompute of
+//!    a route with no screen recorded (`DfJkRoute::j_pair_thresh = 0`) returns
+//!    `g_J(D)` plus the same rest, so either minus it is `g_J(D~) - g_J(D)`,
+//!    where both terms come from the public recomputing `df_jk_gradient`. Built from an
 //!    independent route (a fresh pair screen from `ri_j_pair_screen_for_test`
 //!    and the full tensor), so a wrong pair map or a dropped pair that keeps
 //!    its pre-screen value breaks it. Bar: 1e-11 Ha/Bohr (summation order of
@@ -26,14 +28,18 @@
 //!    A scaling bar, not a theorem: the first-order Schwarz bound on `d`
 //!    is (a).
 //! 4. CONSISTENCY WITH THE ENERGY. Central finite difference of the SCF energy
-//!    run with the same screening. Report both routes' error; the screened
-//!    route's must be no larger than the recompute route's plus the FD floor.
+//!    run with the same screening. Report the error with and without the
+//!    screen; the screened one must be no larger than the other plus the FD
+//!    floor.
 //!
 //! Artifact hypothesis. If the implementation were broken by reading a stale
-//! or unscreened tensor, reuse would equal recompute (anchor 2 fails: the
-//! difference is nonzero by construction when pairs are dropped, so a test that
-//! asserts it is nonzero and equals the identity cannot pass vacuously); by
-//! zeroing the wrong pairs it would miss the identity by O(r).
+//! or unscreened tensor, reuse would equal the unscreened gradient (anchor 2
+//! fails: the difference is nonzero by construction when pairs are dropped, so
+//! a test that asserts it is nonzero and equals the identity cannot pass
+//! vacuously); by zeroing the wrong pairs it would miss the identity by O(r).
+//!
+//! MUTATION: pass 0 for `route.j_pair_thresh` in `df_gradient::route_j_gradient`:
+//! the recomputed gradient is the unscreened one (RED on both molecules).
 
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -145,11 +151,22 @@ fn butane() -> Molecule {
     Molecule::load_xyz("../../testdata/molecules/alkane_4.xyz").expect("butane")
 }
 
-/// SCF with a hand-off, then the gradient reusing it and the one recomputing.
+/// The gradients of one SCF.
+struct Gradients {
+    /// Reading the tensor the SCF kept.
+    reuse: Array2<f64>,
+    /// Recomputing the integrals.
+    rec: Array2<f64>,
+    /// Recomputing them with no pair left out.
+    unscreened: Array2<f64>,
+    density: Array2<f64>,
+}
+
+/// SCF with a hand-off, then the gradient reusing it and the ones recomputing.
 /// Asserts the reuse happened (slot filled, no raw blocks computed).
-fn reuse_and_recompute(s: &Setup, cfg0: &RhfConfig) -> (Array2<f64>, Array2<f64>, Array2<f64>) {
+fn reuse_and_recompute(s: &Setup, cfg0: &RhfConfig) -> Gradients {
     let cfg = with_fresh_handoff(cfg0);
-    let res = scf(s, &cfg);
+    let mut res = scf(s, &cfg);
     let slot = cfg.raw_handoff.as_ref().expect("hand-off installed");
     assert!(
         slot.is_filled(),
@@ -159,7 +176,16 @@ fn reuse_and_recompute(s: &Setup, cfg0: &RhfConfig) -> (Array2<f64>, Array2<f64>
     assert_eq!(computed, 0, "reuse computed raw blocks");
     let (g_rec, computed_rec) = gradient(s, &cfg, &res);
     assert!(computed_rec > 0, "recompute computed no raw blocks");
-    (g_reuse, g_rec, res.density_total)
+    let route = res.df_jk.as_mut().expect("a fitted route");
+    assert_eq!(route.j_pair_thresh, cfg0.integral_thresh);
+    route.j_pair_thresh = 0.0;
+    let (unscreened, _) = gradient(s, &cfg, &res);
+    Gradients {
+        reuse: g_reuse,
+        rec: g_rec,
+        unscreened,
+        density: res.density_total,
+    }
 }
 
 /// `d` with the pairs of `screen` kept only.
@@ -180,6 +206,8 @@ struct Anchors {
     g_reuse: Array2<f64>,
     g_rec: Array2<f64>,
     ident: f64,
+    /// Largest `|g_reuse - g_rec|`: rounding.
+    routes: f64,
     delta: f64,
     r: f64,
     g_j_max: f64,
@@ -189,7 +217,12 @@ struct Anchors {
 
 fn anchors(s: &Setup, thresh: f64) -> Anchors {
     let cfg0 = config(thresh);
-    let (g_reuse, g_rec, d) = reuse_and_recompute(s, &cfg0);
+    let Gradients {
+        reuse: g_reuse,
+        rec: g_rec,
+        unscreened,
+        density: d,
+    } = reuse_and_recompute(s, &cfg0);
     let aux = ferric_core::basis::bundled(AUX).expect("aux");
     let dfbs = PreparedBasis::new(&s.mol, &aux).expect("aux prep");
     let op = Operator::coulomb();
@@ -201,12 +234,13 @@ fn anchors(s: &Setup, thresh: f64) -> Anchors {
     let n = s.mol.atoms.len();
     let gj = df_jk_gradient(n, &s.prep, &dfbs, op, Some(&d), &[], budget).expect("gJ(D)");
     let gjk = df_jk_gradient(n, &s.prep, &dfbs, op, Some(&d_kept), &[], budget).expect("gJ(D~)");
-    let identity = &(&g_reuse - &g_rec) - &(&gjk - &gj);
+    let identity = &(&g_reuse - &unscreened) - &(&gjk - &gj);
     let drop = &d - &d_kept;
     let fro = |a: &Array2<f64>| a.iter().map(|x| x * x).sum::<f64>().sqrt();
     Anchors {
         ident: max_abs(&identity),
-        delta: max_abs(&(&g_reuse - &g_rec)),
+        routes: max_abs(&(&g_reuse - &g_rec)),
+        delta: max_abs(&(&g_reuse - &unscreened)),
         r: fro(&drop) / fro(&d),
         g_j_max: max_abs(&gj),
         dropped: screen.total_pairs() - screen.ncols(),
@@ -219,7 +253,7 @@ fn anchors(s: &Setup, thresh: f64) -> Anchors {
 #[test]
 fn without_screening_reuse_is_bitwise_the_recompute() {
     let s = setup(butane());
-    let (reuse, rec, _) = reuse_and_recompute(&s, &config(0.0));
+    let Gradients { reuse, rec, .. } = reuse_and_recompute(&s, &config(0.0));
     assert_eq!(bits(&reuse), bits(&rec));
     assert!(max_abs(&rec) > 1e-3, "vacuous: ~zero gradient");
 }
@@ -228,12 +262,17 @@ fn check_identity_and_bound(s: &Setup, thresh: f64, label: &str) {
     let a = anchors(s, thresh);
     let bar_g = 4.0 * 2.0 * a.r * a.g_j_max;
     eprintln!(
-        "[{label}] thresh {thresh:e}: dropped {}/{} pairs, r = {:.3e}, |g_reuse - g_rec| = {:.3e}, \
+        "[{label}] thresh {thresh:e}: dropped {}/{} pairs, r = {:.3e}, |g_reuse - g_unscreened| = {:.3e}, \
          identity residual = {:.3e} (bar 1e-11), scaling bar {:.3e} (ratio {:.3e}), max|gJ| = {:.3e}",
         a.dropped, a.total, a.r, a.delta, a.ident, bar_g, a.delta / bar_g, a.g_j_max
     );
     assert!(a.delta > 1e-10, "vacuous: screening changed nothing");
     assert!(a.ident < 1e-11, "identity residual {:.3e}", a.ident);
+    assert!(
+        a.routes < 1e-11,
+        "the recomputed gradient differs from the kept tensor's by {:.3e}",
+        a.routes
+    );
     assert!(
         a.delta < bar_g,
         "difference {:.3e} above bar {bar_g:.3e}",
@@ -243,14 +282,14 @@ fn check_identity_and_bound(s: &Setup, thresh: f64, label: &str) {
 }
 
 #[test]
-fn screened_reuse_matches_the_density_masked_recompute_on_water() {
+fn screened_gradients_match_the_density_masked_one_on_water() {
     let s = setup(water_xyz());
     let t = first_dropping_thresh(&s);
     check_identity_and_bound(&s, t, "water");
 }
 
 #[test]
-fn screened_reuse_matches_the_density_masked_recompute_on_butane() {
+fn screened_gradients_match_the_density_masked_one_on_butane() {
     check_identity_and_bound(&setup(butane()), 1e-5, "butane");
 }
 
@@ -301,11 +340,15 @@ fn screened_gradient_is_the_derivative_of_the_screened_energy() {
     let s = setup(water_xyz());
     let thresh = first_dropping_thresh(&s);
     eprintln!("[FD] threshold {thresh:e}");
-    let (g_reuse, g_rec, _) = reuse_and_recompute(&s, &config(thresh));
+    let Gradients {
+        reuse: g_reuse,
+        unscreened,
+        ..
+    } = reuse_and_recompute(&s, &config(thresh));
     let h = 2e-3; // Bohr
     let cfg = config(thresh);
     let mut worst_reuse: f64 = 0.0;
-    let mut worst_rec: f64 = 0.0;
+    let mut worst_unscreened: f64 = 0.0;
     let mut floor: f64 = 0.0;
     for (atom, axis) in [(0usize, 2usize), (1, 0), (2, 2)] {
         let e = |step: f64| {
@@ -323,24 +366,24 @@ fn screened_gradient_is_the_derivative_of_the_screened_energy() {
         floor = floor.max((fd - fd2).abs());
         let (er, ec) = (
             (g_reuse[(atom, axis)] - fd).abs(),
-            (g_rec[(atom, axis)] - fd).abs(),
+            (unscreened[(atom, axis)] - fd).abs(),
         );
         eprintln!(
-            "[FD] atom {atom} axis {axis}: fd {fd:.9}, reuse err {er:.3e}, recompute err {ec:.3e}, fd(h)-fd(h/2) {:.2e}",
+            "[FD] atom {atom} axis {axis}: fd {fd:.9}, reuse err {er:.3e}, unscreened err {ec:.3e}, fd(h)-fd(h/2) {:.2e}",
             (fd - fd2).abs()
         );
         worst_reuse = worst_reuse.max(er);
-        worst_rec = worst_rec.max(ec);
+        worst_unscreened = worst_unscreened.max(ec);
     }
     assert!(
-        (&g_reuse - &g_rec).iter().any(|v| v.abs() > 1e-9),
-        "vacuous: the routes agree, the screen changed nothing"
+        (&g_reuse - &unscreened).iter().any(|v| v.abs() > 1e-9),
+        "vacuous: the screen changed nothing"
     );
     eprintln!(
-        "[FD] worst: reuse {worst_reuse:.3e}, recompute {worst_rec:.3e}, FD step floor {floor:.2e}"
+        "[FD] worst: reuse {worst_reuse:.3e}, unscreened {worst_unscreened:.3e}, FD step floor {floor:.2e}"
     );
     assert!(
-        worst_reuse <= worst_rec + 2.0 * floor + 1e-7,
+        worst_reuse <= worst_unscreened + 2.0 * floor + 1e-7,
         "the screened route is farther from the screened energy's derivative"
     );
 }

@@ -1,6 +1,6 @@
 //! The aux-major RI-JK tensors of several MPI ranks from one distributed fill.
 //!
-//! When the pair-major tensor ([`crate::df_pair`]) declines (it does not fit,
+//! When the pair-major tensor ([`crate::df_pair`]) declines (a named `jk_storage`,
 //! an f32 RI-K, a non-Cholesky metric, `FERRIC_DF_LAYOUT=aux`, ...), an RI-JK
 //! SCF on `R` ranks holds per rank the aux band `[p0, p1)`
 //! ([`ParallelContext::aux_band`]) of the packed raw tensor `(P|μν)` for

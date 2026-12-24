@@ -61,6 +61,45 @@ the files only.
   its volume in PBE/aug-cc-pVDZ, 0.1% in cc-pVDZ), a box ending 6 Bohr from the
   atoms cut the MBD volumes (free Li 24%), and that box made steps of about
   1e-7 Ha in the MBD energy as atoms moved.
+- **RI-J keeps the same shell pairs wherever its integrals live.** The tensor
+  held in memory dropped the pairs `integral_thresh` screens; on disk,
+  recomputed, on a GPU or shared with RI-K it kept them all, and Split-RI-J,
+  which `jk_storage = "auto"` takes when memory is short, dropped more. All now
+  keep the pairs of the tensor held in memory. Split-RI-J's far-field form is
+  used where its error is below one rounding (it was 1e-14 relative). J moves
+  by up to about 1e-11 at the default threshold.
+- **RI-JK keeps the same shell pairs in every memory state.** The default route
+  screened K's pairs (`integral_thresh`) only while its tensor fitted; short
+  memory changed to tensors that hold every pair, which moved K by about 2e-12
+  at the default. The tensor is now kept in bands of auxiliary rows instead, in
+  memory, on disk or recomputed.
+- **RI-J gradients leave out the pairs the energy left out.** A gradient that
+  read the tensor the SCF kept did so already; one that recomputed the
+  integrals, because memory did not keep it, used every pair. Both now
+  differentiate the screened energy and agree to rounding (they differed by
+  terms below `integral_thresh`). The threshold is saved in checkpoints.
+- **Short memory no longer drops the local exchange route.** With `ri_k_local`
+  set, RI-K tensors that did not fit fell back to the untruncated exchange. The
+  local route now keeps its tensor in bands of auxiliary rows, in memory, on
+  disk or recomputed, with the same truncation and bound.
+- **Several MPI ranks no longer drop or tighten the local exchange route.** A
+  range-separated hybrid with `ri_k_local` ran the untruncated exchange on more
+  than one rank; each rank now holds its share of the two tensors. The
+  truncation, there and for the other hybrids, is planned from the auxiliary
+  rows of all ranks, so it is the one-rank run's.
+- **CASSCF with `integrals = "auto"` gives one energy at every memory budget.**
+  When the dense integrals do not fit it computes them directly, now at a
+  Schwarz threshold of 1e-13 (was 1e-12), which leaves the energy the dense
+  one's to rounding. `integrals = "direct"` keeps its 1e-12 default.
+- **A direct SCF ends at the in-core store's energy.** With four-centre J and K
+  and no `integral_thresh` written, the build an SCF converges on is a full one
+  screened at 1e-13 (it was an increment at 1e-12, or for open shells a full
+  build at 1e-12). `eri = "auto"`, which takes the store or the direct build by
+  memory, therefore gives one energy: C6H14 and C12H26 in def2-SVP moved from
+  1.0e-10 and 3.6e-10 Ha to 5e-13 Ha from the store. Four-centre J/K builds
+  after such an SCF (response, Z-vector, stability, OO-MP2) are screened at
+  1e-13 too, also when the store was given up for their memory. A written
+  `integral_thresh`, 1e-12 included, is kept in every build.
 - **Meta-GGA ground states run on a 150 x 434 grid (was 75 x 302).** SCAN,
   r2SCAN, TPSS and their hybrids now have one default grid, the one TDDFT
   already used, in the SCF, its gradient and Hessian, RPA/GW references and

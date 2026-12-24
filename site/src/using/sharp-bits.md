@@ -190,8 +190,12 @@ from its root; see [Installation](./installation.md#what-the-wheel-does-not-cont
 RI-J and RI-K tensors are f64 unless you name f32 (`[scf] ri_j_precision`,
 `ri_k_precision`, `[precision] mixed_kernels`), for a small molecule and a large
 one, with much memory or little. A tensor that does not fit is spilled,
-recomputed or replaced by Split-RI-J at the same precision; the run gets slower,
-not different. One exception is the starting guess: when memory is very short a
+recomputed or replaced by Split-RI-J at the same precision and with the same
+integrals left out; the run gets slower,
+not different. Four-centre J and K (`eri = "auto"`) and the CASSCF integrals
+(`integrals = "auto"`) are held in memory when they fit and computed directly
+when they do not, with the same energy to rounding. A written
+`[scf] integral_thresh` is kept as it is, and then the two differ by its error. One exception is the starting guess: when memory is very short a
 guess stage can be dropped, with a warning, and an SCF that has several solutions
 can then reach another one (see [below](#memory-budget_gb-does-not-cap-the-whole-process)). Energies of pure functionals moved by about 1e-7 Ha per atom when
 f64 became the default for them too (December 2026); `ri_j_precision = "f32"`

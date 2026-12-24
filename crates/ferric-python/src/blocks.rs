@@ -2160,9 +2160,9 @@ impl PyAoIntegrals {
     /// builder `run_rhf` switches to when the stored RI-J tensor would not
     /// fit in memory. It stores no 3-index tensor and recomputes the
     /// integrals in contracted form on every build, so memory stays at the
-    /// (naux, naux) metric factor plus shell-pair data. Shell pairs and aux
-    /// shells below `integral_thresh` are skipped (`<= 0` keeps all). Plain
-    /// Coulomb operator only.
+    /// (naux, naux) metric factor plus shell-pair data. The shell
+    /// pairs the stored tensor drops at `integral_thresh` are skipped (`<= 0`
+    /// keeps all). Plain Coulomb operator only.
     #[pyo3(signature = (aux, integral_thresh=1e-12))]
     fn split_ri_j(
         &self,

@@ -230,15 +230,17 @@ impl<'a> UOoJk<'a> {
                 bounds,
                 budget_bytes,
             } => {
+                // As exact as the in-core store that `make_room` may have dropped.
+                let thresh = bounds.screen.full_build(1e-12);
                 let mut j_tot = Array2::zeros((n, n));
                 let mut k_a = Array2::zeros((n, n));
                 let mut k_b = Array2::zeros((n, n));
-                DirectJ::new(ctx, prep, bounds, 1e-12, *budget_bytes)
+                DirectJ::new(ctx, prep, bounds, thresh, *budget_bytes)
                     .build(&(d_a + d_b), &mut j_tot)?;
-                let mut dk = DirectK::new(ctx, prep, bounds, 1e-12, *budget_bytes);
+                let mut dk = DirectK::new(ctx, prep, bounds, thresh, *budget_bytes);
                 <DirectK as KBuilder>::build(&mut dk, d_a, &mut k_a)?;
                 if with_b {
-                    let mut dk = DirectK::new(ctx, prep, bounds, 1e-12, *budget_bytes);
+                    let mut dk = DirectK::new(ctx, prep, bounds, thresh, *budget_bytes);
                     <DirectK as KBuilder>::build(&mut dk, d_b, &mut k_b)?;
                 }
                 Ok((j_tot, k_a, k_b))

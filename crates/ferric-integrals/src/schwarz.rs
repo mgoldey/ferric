@@ -605,21 +605,6 @@ impl ShellBounds {
         aux_table(op, dfbs, flavor)
     }
 
-    /// The per-aux-shell factors `max_{a ∈ P} sqrt(|v[a, a]|)` read off an
-    /// already built aux metric `v` (no engine call); shell `P` covers
-    /// functions `offs[P]..offs[P] + dims[P]`. Their maximum is
-    /// [`crate::three_index_source::pair_screen::aux_schwarz_max`] of `v`.
-    pub fn aux_from_metric(v: &Array2<f64>, dims: &[usize], offs: &[usize]) -> Vec<f64> {
-        dims.iter()
-            .zip(offs)
-            .map(|(&n, &o)| {
-                (o..o + n)
-                    .map(|a| v[(a, a)].abs().sqrt())
-                    .fold(0.0_f64, f64::max)
-            })
-            .collect()
-    }
-
     /// The `nsh × nsh` factor table.
     pub fn q(&self) -> &Array2<f64> {
         &self.q

@@ -754,7 +754,7 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
         density_max_conv: s.density_max_conv,
         diis_size: Some(s.diis_size),
         diis_flavor: Some(diis_flavor),
-        integral_thresh: Some(s.integral_thresh),
+        integral_thresh: cfg.written_integral_thresh(),
         k_builder,
         cosx: Some(cosx),
         df_j_aux,
@@ -11218,6 +11218,7 @@ mod scf_config_lowering_tests {
         c.diis_switch_thresh = cfg.scf.diis_switch_thresh.unwrap_or(1e-1);
         c.smearing_sigma = cfg.scf.smearing_sigma;
         c.integral_thresh = cfg.scf.integral_thresh;
+        c.integral_thresh_named = cfg.written_integral_thresh().is_some();
         // Verbatim then; the solver refused an unknown spelling, which
         // `old_first_error` reports where the lowering now does.
         c.k_builder = ferric_scf::options::KBuilderKind::parse_opt(cfg.scf.k_builder.as_deref())

@@ -14,10 +14,12 @@
 //! 6.1 manual (§2.8.2) is: same Coulomb energy as standard RI-J, largest gains
 //! for bases with many high-l functions (about 2x over standard RI-J), slightly
 //! more memory, SCF and gradients only. The construction below is the
-//! McMurchie-Davidson reading of the idea. It adds two controlled approximations
-//! on top of RI-J, both described below: the far-field Boys asymptote
-//! ([`FAR_EPS`], relative error <= 1e-14 per term) and the (orbital pair, aux
-//! shell) Schwarz screen at `thresh`. The three-centre integral is never completed. It is split
+//! McMurchie-Davidson reading of the idea. It computes the stored RI-J's J to
+//! rounding: the same shell pairs are kept, by the same bound at the same
+//! threshold ("Screening" below), and the far-field Boys form is used only
+//! where its error is below one rounding ([`FAR_EPS`]). `jk_storage = "auto"`
+//! can therefore take it when memory is short without changing the
+//! approximation. The three-centre integral is never completed. It is split
 //! at the Hermite level, and the density or the fit coefficients are contracted
 //! in between.
 //!
@@ -59,16 +61,17 @@
 //! Boys table up to order [`MAX_LTOT`], an R recursion of arbitrary order,
 //! and a solid-harmonic generator for aux shells with l = 5, 6.
 //!
-//! # Screening (consistent with RI-J's `integral_thresh`)
+//! # Screening (the stored RI-J's)
 //!
-//! Shell pairs are kept with the rule [`PairScreen`](ferric_integrals::three_index_source::PairScreen)
-//! uses for stored RI-J: `Q_AB · max_P Q_P > thresh`. Within a kept pair, an
-//! aux shell K is skipped when `Q_AB · Q_K <= thresh`, `Q_K = max_{P∈K} √(P|P)`.
-//! By Schwarz, every element dropped either way satisfies `|(P|μν)| <= thresh`,
-//! which is the same per-element guarantee the stored tier gives. Both passes
-//! use the SAME kept set, so J is exactly `B̃ᵀ V⁻¹ B̃ D` for one effective
-//! tensor `B̃`. The screen is density-independent: E_J stays a smooth quadratic
-//! form in D. `thresh <= 0` keeps everything except primitive pairs whose
+//! Shell pairs are kept with the rule of [`PairScreen`](ferric_integrals::three_index_source::PairScreen),
+//! the one every stored RI-J tier applies: `Q_AB · max_P Q_P > thresh`. A kept
+//! pair keeps every aux shell. A second, per-aux-shell cut (`Q_AB · Q_K <=
+//! thresh`) would drop elements the stored tensor holds: on C6H14 / def2-SVP
+//! it saved 0.3% of the blocks at 1e-12 and moved J by 3e-12 (1.4% and 4e-10
+//! at 1e-10). Both passes use the same kept set, so J is exactly
+//! `B̃ᵀ V⁻¹ B̃ D` for one effective tensor `B̃`, the stored route's. The screen
+//! is density-independent: E_J stays a smooth quadratic form in D.
+//! `thresh <= 0` keeps everything except primitive pairs whose
 //! `|c_a c_b| e^{-μR²}` underflows [`PRIM_SCREEN`].
 //!
 //! # Far field (large T)
@@ -80,7 +83,8 @@
 //! `2π^{5/2} (pq)^{-3/2} Σ H S`: a point-multipole interaction, with no
 //! exponent left but the two charges. A term is far when `T >=
 //! T_far[l_ab + l_K]`, the smallest `T` at which that bound is below
-//! [`FAR_EPS`] = 1e-14 for every order (`far_t_table`). Every aux function
+//! [`FAR_EPS`] = 2^-53, one rounding, for every order (`far_t_table`): `T_far`
+//! runs from 34.5 (`L = 0`) to 70.75 (`L = 14`). Every aux function
 //! sits on one atom, so per (primitive pair, aux atom) one tensor `S(P−Q)` and
 //! one contraction serve all of the atom's far aux primitives:
 //!
@@ -95,10 +99,11 @@
 //! its own multipole. Both passes use the same far/near rule, so `J` is still
 //! `B̃ᵀ V⁻¹ B̃ D` for one tensor `B̃`. The error per term is at most
 //! `FAR_EPS` times the term's `|.|` sum (the R recursion is linear, and its
-//! `|.|` recursion bounds the error), the scale the tests use. On
-//! n-C20H42 / def2-SVP, 71% of terms are far and need 13x fewer tensor
-//! evaluations; the d and J passes are 1.7x and 1.6x faster, with
-//! `max|Δd_P| = 3e-13` on `|d_P| <= 1.1e3`. The `_abs` scale passes and
+//! `|.|` recursion bounds the error), the scale the tests use: less than the
+//! rounding of the kernel it replaces. At the former bound of 1e-14 (`T_far`
+//! 10 to 13% smaller, so `|P-Q|` 5 to 7% shorter) 71% of the terms of
+//! n-C20H42 / def2-SVP were far, with 13x fewer tensor evaluations, and the d
+//! and J passes 1.7x and 1.6x faster. The `_abs` scale passes and
 //! [`SplitRiJ::set_far_field`]`(false)` use the exact kernel for every term.
 //!
 //! # Determinism
@@ -120,8 +125,8 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::md3c1e;
 use ferric_integrals::operator::{Operator, OperatorKind};
-use ferric_integrals::schwarz::ShellBounds;
 use ferric_integrals::shell_pairs::{packed_len, PairCut, PairOrder, ShellPairSet, Triangle};
+use ferric_integrals::three_index_source::pair_screen::aux_schwarz_max;
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ndarray::{Array1, Array2, OwnedRepr};
 use ndarray_linalg::cholesky::{CholeskyFactorized, FactorizeC, SolveC};
@@ -147,8 +152,9 @@ pub const PRIM_SCREEN: f64 = 1e-30;
 /// over all pairs in the stored order in every task layout).
 const AUX_BLOCK: usize = 8;
 
-/// Relative error allowed per far-field term (see the module doc, "Far field").
-pub const FAR_EPS: f64 = 1e-14;
+/// Relative error allowed per far-field term, one rounding of a f64 (see the
+/// module doc, "Far field").
+pub const FAR_EPS: f64 = f64::EPSILON / 2.0;
 
 /// Split-RI-J builders constructed in this process (test observable).
 static CONSTRUCTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -885,8 +891,6 @@ fn load_shells(prep: &PreparedBasis, max_l: usize, what: &str) -> Result<Vec<She
 struct ShellPair {
     a: u32,
     b: u32,
-    /// Schwarz bound `Q_AB`.
-    q: f64,
     prim0: u32,
     prim1: u32,
 }
@@ -951,8 +955,6 @@ pub struct SplitRiJ {
     pairs: Vec<ShellPair>,
     prims: Vec<PrimPair>,
     h_len: usize,
-    /// `Q_K = max_{P∈K} √(P|P)` per aux shell.
-    aux_q: Vec<f64>,
     /// Offset of aux shell K's primitive Hermite vectors in the G store.
     g_off: Vec<usize>,
     g_len: usize,
@@ -967,8 +969,6 @@ pub struct SplitRiJ {
     c2s_abs: Vec<Vec<f64>>,
     thresh: f64,
     total_shell_pairs: usize,
-    kept_blocks: usize,
-    total_blocks: usize,
     v_chol: CholeskyFactorized<OwnedRepr<f64>>,
     /// The shared memory pool's record of [`Self::memory_bytes`], held for the
     /// builder's lifetime (soft: inert when no pool is installed or it is full,
@@ -988,16 +988,9 @@ impl std::fmt::Debug for SplitRiJ {
     }
 }
 
-/// The keep rule of one (shell pair, aux shell) block: the shell-pair rule
-/// with the aux shell's own factor `qk` (every block kept at `thresh <= 0`).
-#[inline]
-fn block_cut(thresh: f64, qk: &f64) -> PairCut<'_> {
-    PairCut::above(thresh, std::slice::from_ref(qk))
-}
-
 impl SplitRiJ {
     /// Build for `obs`/`aux`, computing the aux Coulomb metric. `integral_thresh`
-    /// is `[scf] integral_thresh` (`<= 0` keeps every shell pair and aux shell).
+    /// is `[scf] integral_thresh` (`<= 0` keeps every shell pair).
     pub fn new(
         op: Operator,
         obs: &PreparedBasis,
@@ -1043,8 +1036,7 @@ impl SplitRiJ {
                 v.dim()
             )));
         }
-        let aux_q = ShellBounds::aux_from_metric(&v, aux.shell_dims(), aux.shell_offsets());
-        let q_aux_max = aux_q.iter().copied().fold(0.0_f64, f64::max);
+        let q_aux_max = aux_schwarz_max(&v);
         let q = ferric_integrals::schwarz::schwarz(op, obs)?;
         let thresh = integral_thresh;
 
@@ -1052,8 +1044,6 @@ impl SplitRiJ {
         let mut prims = Vec::new();
         let mut h_len = 0usize;
         let nsh = obs_sh.len();
-        let mut kept_blocks = 0usize;
-        let total_blocks = packed_len(nsh) * aux_sh.len();
         // The one shell-pair rule (PairScreen's).
         let kept_pairs = ShellPairSet::build(
             q.view(),
@@ -1062,7 +1052,6 @@ impl SplitRiJ {
             PairOrder::RowMajor,
         );
         for (s1, s2) in kept_pairs.iter() {
-            let qab = q[(s1, s2)];
             let (sa, sb) = (&obs_sh[s1], &obs_sh[s2]);
             let prim0 = prims.len() as u32;
             let ab = [
@@ -1097,14 +1086,9 @@ impl SplitRiJ {
             if prims.len() as u32 == prim0 {
                 continue;
             }
-            kept_blocks += aux_q
-                .iter()
-                .filter(|&&qk| block_cut(thresh, &qk).keeps(qab))
-                .count();
             pairs.push(ShellPair {
                 a: s1 as u32,
                 b: s2 as u32,
-                q: qab,
                 prim0,
                 prim1: prims.len() as u32,
             });
@@ -1143,7 +1127,6 @@ impl SplitRiJ {
             pairs,
             prims,
             h_len,
-            aux_q,
             g_off,
             g_len,
             aux_blocks,
@@ -1153,8 +1136,6 @@ impl SplitRiJ {
             c2s_abs,
             thresh,
             total_shell_pairs: packed_len(nsh),
-            kept_blocks,
-            total_blocks,
             v_chol,
             _charge: ferric_core::memory::pool::Reservation::inert(POOL_LABEL),
         };
@@ -1179,11 +1160,6 @@ impl SplitRiJ {
     /// Kept and total orbital shell pairs.
     pub fn shell_pair_counts(&self) -> (usize, usize) {
         (self.pairs.len(), self.total_shell_pairs)
-    }
-
-    /// Kept and total (shell pair, aux shell) blocks.
-    pub fn block_counts(&self) -> (usize, usize) {
-        (self.kept_blocks, self.total_blocks)
     }
 
     /// Resident bytes outside a build (pair lists, Cholesky factor) plus the
@@ -1326,11 +1302,6 @@ impl SplitRiJ {
         } else {
             &self.c2s[l]
         }
-    }
-
-    #[inline]
-    fn keep_block(&self, sp: &ShellPair, k: usize) -> bool {
-        block_cut(self.thresh, &self.aux_q[k]).keeps(sp.q)
     }
 
     fn e_tables<const ABS: bool>(&self, sp: &ShellPair, pp: &PrimPair, scr: &mut Scratch) {
@@ -1547,9 +1518,6 @@ impl SplitRiJ {
                     continue;
                 }
                 for (kk, k) in (k0..k1).enumerate() {
-                    if !self.keep_block(sp, k) {
-                        continue;
-                    }
                     let sk = &self.aux[k];
                     let (lk, nk) = (sk.l, n_herm(sk.l));
                     let ltot = lab + lk;
@@ -1682,9 +1650,6 @@ impl SplitRiJ {
                 far_terms.clear();
                 let mut l_far = 0;
                 for (kk, k) in (k0..k1).enumerate() {
-                    if !self.keep_block(sp, k) {
-                        continue;
-                    }
                     let sk = &self.aux[k];
                     let (lk, nk) = (sk.l, n_herm(sk.l));
                     let ltot = lab + lk;
@@ -1764,9 +1729,6 @@ impl SplitRiJ {
                 let r2 = x[0] * x[0] + x[1] * x[1] + x[2] * x[2];
                 let mut l_far = None;
                 for k in k0..k1 {
-                    if !self.keep_block(sp, k) {
-                        continue;
-                    }
                     let sk = &self.aux[k];
                     let (lk, nk) = (sk.l, n_herm(sk.l));
                     let ltot = lab + lk;
@@ -1860,9 +1822,6 @@ impl SplitRiJ {
                     }
                 }
                 for (kk, k) in (k0..k1).enumerate() {
-                    if !self.keep_block(sp, k) {
-                        continue;
-                    }
                     let sk = &self.aux[k];
                     let (lk, nk) = (sk.l, n_herm(sk.l));
                     let tab = sum_table(lab, lk);
@@ -2005,9 +1964,6 @@ impl SplitRiJ {
         for pp in &self.prims[sp.prim0 as usize..sp.prim1 as usize] {
             wpair.iter_mut().for_each(|x| *x = 0.0);
             for (k, sk) in self.aux.iter().enumerate() {
-                if !self.keep_block(sp, k) {
-                    continue;
-                }
                 let (lk, nk) = (sk.l, n_herm(sk.l));
                 let ltot = lab + lk;
                 let tab = sum_table(lab, lk);
@@ -2064,9 +2020,6 @@ impl SplitRiJ {
             scr.wl.clear();
             scr.wl.resize(nj, [0.0; LANES]);
             for (k, sk) in self.aux.iter().enumerate() {
-                if !self.keep_block(sp, k) {
-                    continue;
-                }
                 let (lk, nk) = (sk.l, n_herm(sk.l));
                 let tab = sum_table(lab, lk);
                 let x = lane_offsets(chunk, sk.center);

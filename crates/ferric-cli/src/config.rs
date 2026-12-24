@@ -4582,12 +4582,29 @@ impl Config {
     /// the run's default. A config with no raw text (not from
     /// [`load_config`]) counts any value but the default as set.
     pub(crate) fn written_density_conv(&self) -> Option<f64> {
+        self.written_scf(
+            "density_conv",
+            self.scf.density_conv,
+            default_density_conv(),
+        )
+    }
+
+    /// `[scf] integral_thresh` under the same rule. A written value holds for
+    /// every build; an omitted one tightens the build the SCF converges on.
+    pub(crate) fn written_integral_thresh(&self) -> Option<f64> {
+        self.written_scf(
+            "integral_thresh",
+            self.scf.integral_thresh,
+            default_integral_thresh(),
+        )
+    }
+
+    fn written_scf(&self, key: &str, value: f64, default: f64) -> Option<f64> {
         let written = self
             .written_keys
             .get("scf")
-            .is_some_and(|keys| keys.contains_key("density_conv"));
-        let value = self.scf.density_conv;
-        (written || value != default_density_conv()).then_some(value)
+            .is_some_and(|keys| keys.contains_key(key));
+        (written || value != default).then_some(value)
     }
 
     /// The warning for an explicit `[scf] density_conv` looser than the

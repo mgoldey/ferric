@@ -130,7 +130,7 @@ $\partial E/\partial\kappa_{pq} = 2(F_{pq} - F_{qp})$. Equations:
 | `max_iter` (`casscf_max_iter`) | 300 | macro iterations |
 | `max_step` (`casscf_max_step`) | 0.2 | cap on the largest step element (rad) |
 | `optimizer` (`casscf_optimizer`) | `"ah"` | `"ah"`: augmented-Hessian step on the exact orbital Hessian at fixed RDMs, with a trust radius; `"bfgs"`: inverse BFGS from an approximate diagonal Hessian |
-| `integrals` (`casscf_integrals`) | `"auto"` | `"auto"`: dense when the block fits in half of the memory budget, else direct; `"direct"`: J, K and $(pu\|vw)$ from shell quartets every iteration, screening threshold `integral_thresh` (`casscf_integral_thresh`, 1e-12); `"dense"`: the $n_\text{bas}^4$ AO block; `"ri"`: density-fitted integrals in `auxbasis` (`casscf_auxbasis`, required, a bundled set such as `def2-universal-jkfit`), $n_\text{aux}n_\text{bas}^2$ held, a different Hamiltonian; never chosen by `"auto"` |
+| `integrals` (`casscf_integrals`) | `"auto"` | `"auto"`: dense when the block fits in half of the memory budget, else direct with a screening threshold of 1e-13, the same energy to rounding; `"direct"`: J, K and $(pu\|vw)$ from shell quartets every iteration, screening threshold `integral_thresh` (`casscf_integral_thresh`, 1e-12); `"dense"`: the $n_\text{bas}^4$ AO block; `"ri"`: density-fitted integrals in `auxbasis` (`casscf_auxbasis`, required, a bundled set such as `def2-universal-jkfit`), $n_\text{aux}n_\text{bas}^2$ held, a different Hamiltonian; never chosen by `"auto"` |
 | `ci_conv_thresh` | 1e-10 | Davidson residual $\lVert Hc - Ec\rVert$ of every CI solve; a solve that misses it returns an error |
 
 The default step (`optimizer = "ah"`) is the lowest eigenvector of the

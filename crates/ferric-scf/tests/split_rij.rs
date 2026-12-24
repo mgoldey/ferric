@@ -156,7 +156,7 @@ fn check_system(xyz: &str, orb: &str) {
     let s = system(xyz, orb);
     let op = Operator::coulomb();
     let v = coulomb_metric_2c(op, &s.aux).unwrap();
-    // thresh 0: the split kernel keeps every block, as the unscreened reference.
+    // thresh 0: the split kernel keeps every shell pair, as the unscreened reference.
     let mut sr = SplitRiJ::with_metric(op, &s.obs, &s.aux, v.clone(), 0.0).unwrap();
     let k = sr.rounding_depth();
     let b = reference_tensor(&s);
@@ -385,8 +385,8 @@ fn split_rij_is_bit_identical_across_thread_counts() {
     }
 }
 
-/// The (shell pair, aux shell) screen drops only elements with
-/// `|(P|μν)| <= Q_μν Q_P <= Q_AB Q_K <= thresh` (Schwarz), so
+/// The shell-pair screen drops only elements with
+/// `|(P|μν)| <= Q_μν Q_P <= Q_AB max_P Q_P <= thresh` (Schwarz), so
 /// `|d_P(thresh) - d_P(0)| <= thresh · Σ_μν |D_μν|` plus both runs' rounding.
 #[test]
 fn split_rij_screen_error_obeys_the_schwarz_bound() {
@@ -395,7 +395,7 @@ fn split_rij_screen_error_obeys_the_schwarz_bound() {
     let thresh = 1e-8;
     let full = SplitRiJ::new(op, &s.obs, &s.aux, 0.0).unwrap();
     let scr = SplitRiJ::new(op, &s.obs, &s.aux, thresh).unwrap();
-    let (kept, total) = scr.block_counts();
+    let (kept, total) = scr.shell_pair_counts();
     assert!(
         kept < total,
         "nothing screened at {thresh}: the test would be vacuous"
@@ -414,7 +414,7 @@ fn split_rij_screen_error_obeys_the_schwarz_bound() {
         })
         .collect();
     check("screened d_P", d1.iter(), d0.iter(), tol.iter());
-    eprintln!("benzene/def2-svp screen {thresh}: kept {kept} of {total} blocks");
+    eprintln!("benzene/def2-svp screen {thresh}: kept {kept} of {total} shell pairs");
 }
 
 /// A zero density gives an exactly zero J (poisoned output fully overwritten).

@@ -433,7 +433,7 @@
     "crates/ferric-scf/src/fock_assembly.rs": {
       "count": 2,
       "class": "N",
-      "reason": "J by Split-RI-J when free memory does not hold the tensor the numeric budget does, recorded as a change; the local route of range-separated RI-K, a change recorded with choices"
+      "reason": "J by Split-RI-J (the same shell pairs, equal to rounding) when free memory does not hold the tensor the numeric budget does, recorded as a change; the tensors of range-separated local RI-K whole or in bands of aux rows (the same truncation), recorded"
     },
     "crates/ferric-scf/src/gradient/deriv_walk.rs": {
       "count": 1,
@@ -448,7 +448,7 @@
     "crates/ferric-scf/src/incore_jk.rs": {
       "count": 1,
       "class": "N",
-      "reason": "last resort before a refusal: an in-core ERI store that eri = auto chose is given up when a stage after the SCF does not fit beside it; integral-direct J/K at the same threshold follows, about 1e-10 Ha apart, printed and recorded as eri-after-scf"
+      "reason": "last resort before a refusal: an in-core ERI store that eri = auto chose is given up when a stage after the SCF does not fit beside it; the integral-direct J/K that follow are screened at 1e-13 (incore_jk::ScreenSlot) and equal it to rounding, printed and recorded as eri-after-scf"
     },
     "crates/ferric-scf/src/properties.rs": {
       "count": 1,

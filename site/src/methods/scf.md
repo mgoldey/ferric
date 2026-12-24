@@ -171,10 +171,15 @@ always wins, on every RI-JK tensor layout and MPI rank count (with
 `"f32"` the pair-major tensor builds K and J comes from the f32 RI-J tensor
 beside it). The one rule is `ferric_scf::df_j::resolve_ri_j_precision`.
 
-Memory decides only where the tensor lives. On one rank, an f64 tensor that does
-not fit the budget (8 GiB when none is set) or the free memory is replaced by
-Split-RI-J, which stores no tensor: the same RI-J in f64, equal to the integral
-threshold (below 1e-9 Ha in the tests). An f32 tensor that is not held (too
+Memory decides only where the tensor lives. The default RI-JK route holds one
+pair-major tensor for J and K. When it does not fit, it stays and is kept in
+bands of auxiliary rows, in memory, on disk or recomputed, on any number of MPI
+ranks; J and K leave out the same shell pairs and the energy moves by rounding.
+The run prints and records it. Without RI-K, or on the other tensor layouts, on
+one rank, an f64 J tensor that does not fit the budget (8 GiB when none is set)
+or the free memory is replaced by Split-RI-J, which stores no tensor: the same RI-J in f64, on the same shell
+pairs, equal to rounding. Every tier leaves out the pairs `integral_thresh`
+drops, in memory, on disk, recomputed or on a GPU. An f32 tensor that is not held (too
 large, or `jk_storage` is `disk`/`direct`) is read from f64 rows, in memory, on
 disk or recomputed, through the same rounding. Both print a notice. The
 free-atom SCFs of the MINAO guess always use f64.
@@ -270,6 +275,8 @@ library `RhfConfig::ri_k_precision`) chooses the stored precision:
   on the rounded operator, so the energy carries a first-order error,
   bracketed by the variational sandwich the tests check.
 
+The rest of this section is about the runs that hold separate J and K tensors:
+a named `jk_storage`, an f32 or device K, or a metric with near-null modes.
 When J and K share one auxiliary basis, the raw tensor RI-J keeps is held
 packed instead of unpacked whenever the unpacked one would not leave room
 for the dressed band beside it. When even the packed raw tensor and the
@@ -402,8 +409,9 @@ the local SCF's density, so they match the local energy only to the size of
 its error; the bound says nothing about forces. Leave both the key and
 `FERRIC_RI_K_LOCAL` unset for a tight optimization. A signed density (a guess or projector density split
 into positive and negative parts) takes the dense K, since each part's bound
-would be against that part, not the whole. On several MPI ranks each rank holds its share
-of `tol` by its share of the auxiliary rows.
+would be against that part, not the whole. On several MPI ranks the truncation is planned
+from the auxiliary rows of all of them, so the bound and the energy are the
+one-rank run's.
 
 The bound is loose: the measured errors below sit four to six orders of
 magnitude under it. It is also a bound on the whole molecule, not per atom,
@@ -482,9 +490,14 @@ route.
   the pair screen (`integral_thresh`; it moves K by about 2e-12 at the default).
 - **The guess iteration** builds K from the guess density's eigenfactor, as
   the Coulomb route does, instead of through the `naux · n³` density path.
-- **Both or neither.** A pair-major tensor holds both triangles. When the two
-  do not fit the memory budget together, the run says so and keeps the
-  aux-major route. Runs over several MPI ranks also keep it.
+- **Short memory.** A pair-major tensor holds both triangles. When the two do
+  not fit the memory budget together, half of each is kept, in memory, on disk
+  or recomputed, and read a band of auxiliary rows at a time. The run prints and
+  records it. The local route, its truncation and its bound are the same; the
+  energy moves by rounding.
+- **Several MPI ranks.** Each rank holds its share of the auxiliary rows of both
+  tensors, whole or in bands. The truncation is planned from the rows of all
+  ranks, so it is the one-rank run's.
 
 Measured, ωB97X / def2-SVP / `def2-universal-jkfit`, same water chains,
 `energy_conv = 1e-9`, CLI, 4 threads, 15 GB box (2026-12-22). Errors are
@@ -1213,9 +1226,8 @@ aug-cc-pVDZ variant, (H2O)6: same iteration count screened or not).
 that when stored as the packed symmetric triangle). When it does not fit, J is
 built by Split-RI-J, which stores no tensor and on danuglipron PBE/def2-SVP
 took 81 s for the whole SCF against 46 s with the tensor in memory and about
-590 s spilling or recomputing it. A tensor K still needs is spilled to disk or
-recomputed each iteration, whichever a measurement on the machine says is
-cheaper (`[scf] jk_storage`). It is two to three orders of magnitude faster
+590 s spilling or recomputing it. With RI-K, half of the tensor J and K share is
+kept, in memory if that fits, else on disk or recomputed each iteration. It is two to three orders of magnitude faster
 per build than anything else here. Its error is a fitting error, not zero, and
 it grows with system size.
 
@@ -1679,8 +1691,12 @@ serves.
 `"auto"` (the default) takes the store when it needs at most a quarter of the numeric
 budget and J and K are both exact four-centre (no RI, COSX, LinK or range
 separation); otherwise, and under MPI, the build is direct. `"direct"` is the
-screened direct build and gives bit-for-bit the same output as before the key
-existed. `"incore"` on a fitted or seminumerical route is an error. In-core
+screened direct build. It converges on a full build screened at 1e-13, not on
+an increment, so its energy is the store's to rounding (5e-13 Ha for C₆H₁₄ and
+C₁₂H₂₆ in def2-SVP), whichever of the two memory allows. When a stage after the
+SCF needs the store's memory, `"auto"` gives the store up and later J/K builds
+are direct at 1e-13 as well. An `integral_thresh` you write replaces 1e-13
+everywhere. `"incore"` on a fitted or seminumerical route is an error. In-core
 and direct J/K agree to a rounding bound derived from the summation length
 (the largest measured ratio to that bound is 9e-3), and the in-core result
 does not depend on the thread count.

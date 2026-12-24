@@ -281,10 +281,10 @@ $c$ into auxiliary Hermite vectors before the orbital side, so the
 $n_{\rm cart}^3$ integral block is never formed. The memory cost is that of
 the vectors, and the time cost is one integral evaluation per build.
 
-Two approximations are added on top of RI-J: the large-argument asymptote of
-the Boys function where its relative error is at most $10^{-14}$ per term
-(`FAR_EPS`), and a Schwarz-type screen on (orbital pair, auxiliary shell)
-blocks at `integral_thresh`. It applies to the Coulomb operator with orbital
+It leaves out the shell pairs the stored RI-J leaves out at `integral_thresh`,
+and no others. The Boys function is replaced by its large-argument asymptote
+only where the relative error of that is at most $2^{-53}$ per term
+(`FAR_EPS`), one rounding. So its $J$ is the stored RI-J's to rounding. It applies to the Coulomb operator with orbital
 $l \le 4$ and auxiliary $l \le 6$.
 
 `scripts/scf_jk_builders_sympy.py` (claims S1–S3, N1–N8, N10) proves that the
@@ -425,8 +425,8 @@ sulfamethoxazole).
 
 ## Split-RI-J {#ri-j-ri-k-split-ri-j-split-ri-j}
 
-Split-RI-J (derived in @sec:ri-j-ri-k-split-ri-j-equations) is RI-J to the
-tolerances of its two approximations, not to rounding. It is chosen by `jk_storage = "split"`, or by `"auto"` when the
+Split-RI-J (derived in @sec:ri-j-ri-k-split-ri-j-equations) is the stored
+RI-J to rounding, not bit for bit. It is chosen by `jk_storage = "split"`, or by `"auto"` when the
 three-index tensor does not fit the budget
 (`crates/ferric-scf/tests/auto_split_rij.rs`). It trades memory for time: it
 stores nothing of size $N_{\rm aux}N^2$, and pays one three-index integral
