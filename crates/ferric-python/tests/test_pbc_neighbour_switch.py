@@ -1,6 +1,6 @@
 """The smooth neighbour switch (issue #495) through the Python KS bindings.
 
-`neighbour_switch` W (Angstrom, default 0.0 = the hard cutoff) maps to
+`neighbour_switch` W (Angstrom, default 0.0 = no taper) maps to
 `ferric_pbc::dft::PeriodicGridConfig::neighbour_switch` (Bohr) on every
 binding that takes a periodic XC grid: run_rks_gamma, run_uks_gamma,
 run_roks_gamma, run_rks_kpts, run_uks_kpts, run_roks_kpts. The library's
@@ -12,8 +12,8 @@ validation_pbc_grid_switch*.rs; this file checks the BINDING:
   an automatic-cutoff run equals the run at the explicit cutoff 10 Bohr + W,
   energy to 1e-12 and grid-point count exactly. A W left in Angstrom (a 1.89x
   unit slip) moves the automatic D to 10 Bohr + 1.06 while the explicit run
-  stays at 12 Bohr, so the energies split; a dropped W leaves the automatic
-  run at the hard 10 Bohr (asserted different from the switched one).
+  stays at 12 Bohr, so the energies split; a dropped W leaves the exact grid,
+  which has no cutoff.
 * The switch changes the energy by the library's measured amount: at
   D = 10 Bohr, W = 2 Bohr on the #504 H2 cell (20, 50) grid, Gamma,
   E(W) - E(hard) is the library's +7.236e-6 Ha
@@ -98,8 +98,8 @@ def test_switch_reaches_the_library_cutoff_in_angstrom(basis, name):
     """Automatic cutoff with W == explicit 10 Bohr + W (the library adds W)."""
     auto = _run(name, basis, None, W)
     explicit = _run(name, basis, D + W, W)
-    hard_auto = _run(name, basis, None)
-    assert auto.converged and explicit.converged and hard_auto.converged
+    hard = _run(name, basis, D)
+    assert auto.converged and explicit.converged and hard.converged
     assert auto.n_grid_points == explicit.n_grid_points, name
     assert abs(auto.energy - explicit.energy) < 1e-12, (
         name,
@@ -108,7 +108,7 @@ def test_switch_reaches_the_library_cutoff_in_angstrom(basis, name):
     )
     # The switch did something. (The grid-point count does not tell: the
     # (20, 50) radial grid has no shell between 10 and 12 Bohr here, measured.)
-    assert abs(auto.energy - hard_auto.energy) > 1e-7, name
+    assert abs(auto.energy - hard.energy) > 1e-7, name
     if name == "run_rks_gamma":
         assert math.isclose(auto.neighbour_cutoff, D + W, rel_tol=0, abs_tol=1e-12)
 

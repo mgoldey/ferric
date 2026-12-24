@@ -247,8 +247,8 @@ fn kscf_config(
 }
 
 /// Periodic XC grid from the Python knobs (`neighbour_cutoff` in Ångström;
-/// `None` = `max(10 Bohr, covering-radius bound)`; `neighbour_switch` W in
-/// Ångström, `PeriodicGridConfig::neighbour_switch`: `0.0` = the hard cutoff,
+/// `None` = no cutoff, the exact partition weights; `neighbour_switch` W in
+/// Ångström, `PeriodicGridConfig::neighbour_switch`: `0.0` = no taper,
 /// `W > 0` the smooth taper over the last W before the cutoff; anything not
 /// finite or negative is a `ValueError` here). `n_radial`/`n_angular` are
 /// validated by the Rust grid builder (a refusal → `ValueError`).
@@ -2121,13 +2121,16 @@ fn check_gamma_open_ks(s: &PbcSetup, functional: &str, restricted_open: bool) ->
 /// ValueError); any other meta-GGA (a raw component such as MGGA_X_TPSS) is a
 /// ValueError;
 /// VV10 and double hybrids are refused. Grid: Treutler-Ahlrichs `n_radial` x
-/// Lebedev `n_angular` per atom with SSF partitioning over periodic images
-/// within `neighbour_cutoff` (Å; None = max(10 Bohr, covering-radius
-/// bound)). `neighbour_switch` W (Å, default 0.0 = the hard cutoff, issue
+/// Lebedev `n_angular` per atom with SSF partitioning over periodic images.
+/// By default (`neighbour_cutoff=None`) every point uses the images that affect
+/// its weight, so the weights are those of the infinite crystal and the energy
+/// is smooth in the atoms and the cell. A `neighbour_cutoff` (Å) keeps only
+/// the images within it: the energy then jumps as an image crosses it.
+/// `neighbour_switch` W (Å, default 0.0 = no taper, issue
 /// #495) tapers each image atom's presence to zero over the last W before
 /// the cutoff, so the energy stays continuous as images cross it; the force
 /// and stress carry the taper's derivative. With W > 0 the automatic cutoff
-/// grows by W and an explicit one must exceed the covering bound by W
+/// is max(10 Bohr, covering-radius bound) + W and an explicit one must exceed the covering bound by W
 /// (`ferric_pbc::dft::PeriodicGridConfig::neighbour_switch`); a negative or
 /// non-finite W is a ValueError. Every KS binding (`run_rks_gamma`,
 /// `run_roks_gamma`, `run_rks_kpts`, `run_uks_kpts`, `run_roks_kpts`) takes
@@ -3902,10 +3905,9 @@ fn krks_driver(
 /// a range-separated hybrid's exchange, and with a derivative it is accepted
 /// for any non-meta-GGA functional and SCAN / r2SCAN / TPSS / SCAN0 / TPSSh at
 /// any lambda (another hybrid or range-separated meta-GGA with a split is a
-/// ValueError, the library gate). With `with_gradient` (and
-/// for finite-difference checks) set `neighbour_cutoff` (Å) explicitly: the
-/// default depends on the atom positions in a large sparse cell and the force
-/// omits that dependence. ECP cells are supported, derivatives included. A 1x1x1 Gamma mesh equals
+/// ValueError, the library gate). The default grid (no `neighbour_cutoff`) is
+/// the one to use with derivatives and finite differences: a cutoff makes the
+/// energy jump, and the force does not see the jumps. ECP cells are supported, derivatives included. A 1x1x1 Gamma mesh equals
 /// `run_rks_gamma` and an N-point mesh equals the N-fold supercell / N.
 ///
 /// Validated vs crates/ferric-pbc/tests/pbc_krks.rs (PySCF 2.13 KRKS).

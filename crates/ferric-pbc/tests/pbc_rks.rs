@@ -427,7 +427,7 @@ fn uniform_rks(su: &Setup, grid: &PeriodicGrid, xc: &str) -> f64 {
     r.energy
 }
 
-/// The default grid construction (SSF, D = 10, 75×302) against the numpy
+/// The prototype's grid construction (SSF, D = 10, 75×302) against the numpy
 /// prototype's own construction: identical point count and energies. The
 /// residual vs the spectrally converged uniform reference is the partition
 /// error (LDA −3.8e-4 Ha here; Becke −4.2e-4, PySCF A1 −4.4e-4).
@@ -472,10 +472,15 @@ fn ssf_grid_rks_matches_the_prototype_construction() {
     let lda = rks(&su, "LDA", ssf_grid(75, 302, 10.0)).scf.energy;
     let d = lda - H2_PYSCF_UNIFORM_LDA;
     assert!(-4.0e-4 < d && d < -3.5e-4, "partition error {d}");
-    // Default config == (75, 302) SSF with the automatic D (= 10 here).
+    // The default grid is (75, 302) SSF with no cutoff: it needs images past
+    // 10 Bohr, and a mask 1.2 times farther gives the same energy.
     let def = rks(&su, "LDA", PeriodicGridConfig::default());
-    assert_eq!(def.neighbour_cutoff, 10.0);
-    assert!((def.scf.energy - lda).abs() < 1e-12);
+    assert!(def.neighbour_cutoff > 15.0, "{}", def.neighbour_cutoff);
+    let far = rks(&su, "LDA", ssf_grid(75, 302, 1.2 * def.neighbour_cutoff));
+    let (shift, miss) = (def.scf.energy - lda, def.scf.energy - far.scf.energy);
+    eprintln!("default grid: E - E(D = 10) {shift:.3e}, E - E(converged D) {miss:.1e}");
+    assert!(miss.abs() < 1e-11, "{miss:e}");
+    assert!(shift.abs() > 1e-8 && shift.abs() < 1e-4, "{shift:e}");
 }
 
 // ───────────────────────────────────── (3b) refinement orders 434 / 590
@@ -677,7 +682,7 @@ fn too_small_neighbour_cutoff_is_refused() {
     }
     let e = PeriodicGrid::build(&cell, &ssf_grid(30, 50, 1.0)).unwrap_err();
     assert!(e.to_string().contains("neighbour_cutoff D = 1"), "{e}");
-    // Automatic D: max(10, bound); a huge box raises it to the bound.
+    // Automatic mask D: max(10, bound); a huge box raises it to the bound.
     assert_eq!(resolve_neighbour_cutoff(&cell, None).unwrap().0, 10.0);
     let big = h2_cell(40.0);
     let (d, b) = resolve_neighbour_cutoff(&big, None).unwrap();
