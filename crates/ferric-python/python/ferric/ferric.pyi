@@ -8878,6 +8878,9 @@ def run_adc3(
     in it). Cost and memory are EOM-CCSD's: ``O(no^2 nv^4)`` per product and
     ``nv^4`` for ``vvvv``. No oscillator strengths, no triplets. An
     unconverged root raises.
+    ``n_roots`` may be as large as the number of singlet singles and doubles;
+    roots with a small ``singles_weight`` are double excitations, which are
+    treated to first order only.
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.

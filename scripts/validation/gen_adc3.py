@@ -22,6 +22,14 @@ roots, of which the lowest NROOTS are kept (more guesses than roots, as in
 gen_eom_ccsd.py, so a low root no guess touches is unlikely to be skipped;
 the 6-31G dense check shows the kernel and the dense roots agree).
 
+PySCF stores the doubles y_ijab without the singlet symmetry y_ijab = y_jiba, so
+its matrix also has eigenvalues with y_ijab = -y_jiba, which are not
+excitation energies. The dense route diagonalizes the restriction to the
+symmetric vectors (the matrix maps them to symmetric vectors; asserted) and
+stores the lowest of the others. h4_pairs/6-31g asks for enough roots
+to pass that one, so a solver that lets the others in returns a wrong list.
+PySCF's own `kernel` starts from singles and is not run there.
+
 Run (light; under a minute):
     uv run --no-sync python scripts/validation/gen_adc3.py
 """
@@ -40,17 +48,20 @@ ROW = "adc3"
 CASES = {
     ("h2o", "6-31g"): common.MOL_DIR / "h2o.xyz",
     ("h2o", "cc-pvdz"): common.MOL_DIR / "h2o.xyz",
+    ("h4_pairs", "6-31g"): common.MOL_DIR / "h4_pairs.xyz",
 }
 AUX = {"6-31g": "cc-pvdz-ri", "cc-pvdz": "cc-pvdz-ri"}
 NROOTS = 5
 NGUESS = 10
+# Cases that ask for more roots than NROOTS, past the lowest nonsinglet eigenvalue.
+MANY_ROOTS = {"h4_pairs": 40}
 DENSE_MAX_DIM = 3000
 MAX_MEMORY_MB = 4000
 
 
 ROOTS_DENSE = (
     "lowest real eigenvalues of the whole matrix built column by column from "
-    "radc_ee matvec (numpy eigvals)"
+    "radc_ee matvec, restricted to y_ijab = y_jiba (numpy eigvals)"
 )
 ROOTS_KERNEL = (
     f"lowest {NROOTS} of the {NGUESS} roots of PySCF's own Davidson "
@@ -76,6 +87,29 @@ def make_eris(eri, nocc):
     vvvv = np.ascontiguousarray(eri[v, v, v, v].transpose(0, 2, 1, 3))
     eris.vvvv = vvvv.reshape(nvir * nvir, nvir * nvir)
     return eris
+
+
+def singlet_roots(a, nocc, nvir):
+    """(roots with y_ijab = y_jiba, roots with y_ijab = -y_jiba) of the dense matrix."""
+    import numpy as np
+
+    nov = nocc * nvir
+    y = np.arange(nov**2).reshape(nocc, nocc, nvir, nvir)
+    swap = np.concatenate([np.arange(nov), nov + y.transpose(1, 0, 3, 2).ravel()])
+    k = np.arange(len(a))
+    pairs = k[k < swap]
+    plus = np.eye(len(a))[:, np.concatenate([k[k == swap], pairs])]
+    plus[swap[pairs], np.arange(len(a) - len(pairs) - len(pairs), plus.shape[1])] = 1.0
+    minus = np.eye(len(a))[:, pairs]
+    minus[swap[pairs], np.arange(len(pairs))] = -1.0
+    image = a @ plus
+    assert np.max(np.abs(image - image[swap])) < 1e-12
+
+    def positive(basis):
+        w = np.linalg.eigvals(np.linalg.pinv(basis) @ a @ basis)
+        return np.sort(w[(np.abs(w.imag) < 1e-10) & (w.real > 1e-10)].real)
+
+    return positive(plus), positive(minus)
 
 
 def run_case(system, basis_name, xyz):
@@ -118,9 +152,15 @@ def run_case(system, basis_name, xyz):
     myadc.max_memory = MAX_MEMORY_MB
     myadc.conv_tol = 1e-12
     myadc.tol_residual = 1e-8
-    e_kernel, _, _, _ = myadc.kernel(nroots=NGUESS, eris=eris)
-    e_kernel = np.sort(np.asarray(e_kernel))[:NROOTS]
+    many = MANY_ROOTS.get(system)
+    if many is None:
+        e_kernel, _, _, _ = myadc.kernel(nroots=NGUESS, eris=eris)
+        e_kernel = np.sort(np.asarray(e_kernel))[:NROOTS]
+    else:
+        e_kernel = []
+        myadc.kernel(nroots=1, eris=eris)  # for the amplitudes only
     e_mp = float(myadc.e_corr)
+    other = []
 
     ee = radc_ee.RADCEE(myadc)
     m11 = ee.get_imds(eris)
@@ -129,10 +169,12 @@ def run_case(system, basis_name, xyz):
     if dim <= DENSE_MAX_DIM:
         cols = [matvec(u) for u in np.eye(dim)]
         a = np.array(cols).T
-        w = np.linalg.eigvals(a)
-        real = w[(np.abs(w.imag) < 1e-10) & (w.real > 1e-10)].real
-        roots = np.sort(real)[:NROOTS]
-        assert np.max(np.abs(roots - e_kernel)) < 1e-7, (roots, e_kernel)
+        singlet, other = singlet_roots(a, nocc, mol.nao_nr() - nocc)
+        roots = singlet[: many or NROOTS]
+        if many is None:
+            assert np.max(np.abs(roots - e_kernel)) < 1e-7, (roots, e_kernel)
+        else:
+            assert other[0] < roots[-1] - 1e-3, (other[0], roots[-1])
         root_source = "dense"
     else:
         roots = e_kernel
@@ -182,6 +224,7 @@ def run_case(system, basis_name, xyz):
             "pyscf_kernel_excitation_energies": [
                 float(x) for x in np.asarray(e_kernel)
             ],
+            "lowest_nonsinglet_eigenvalue": float(other[0]) if len(other) else None,
             "m11_trace": float(np.trace(m11)),
             "m11_frobenius": float(np.linalg.norm(m11)),
             "m11_max_asymmetry": m11_asym,
@@ -215,7 +258,7 @@ def run_case(system, basis_name, xyz):
 def main() -> int:
     only = set(sys.argv[1:])
     for (system, basis_name), xyz in CASES.items():
-        if only and basis_name not in only:
+        if only and not only & {basis_name, system}:
             continue
         payload = run_case(system, basis_name, xyz)
         path = common.write_reference(ROW, system, basis_name, payload)

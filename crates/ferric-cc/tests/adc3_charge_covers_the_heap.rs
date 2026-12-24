@@ -2,12 +2,12 @@
 //! at the least budget the run is admitted in: what is charged covers the
 //! operator, the Davidson subspace and the vectors the solver holds beside it.
 //!
-//! Water/cc-pVDZ, one frozen core orbital, ten roots, so that the block of trial
+//! Water/cc-pVDZ, one frozen core orbital, twenty roots, so that the block of trial
 //! vectors is the largest part of a product's working set.
 //!
 //! `heap high-water <= charge + SLACK`. SLACK = 512 KiB is for what the plan
 //! leaves out (integral engine buffers, orbital coefficients and energies, the
-//! projected matrices). The vectors beside the subspace are four times that, so
+//! projected matrices). The vectors beside the subspace are more than three times that, so
 //! the test fails when they are not charged, which it checks.
 //!
 //! Keep this file to ONE test (see `counting`).
@@ -29,7 +29,7 @@ use ferric_solve::{nonsymmetric_space_for, nonsymmetric_work_vectors};
 use ferric_tensors::store::StoragePolicy;
 
 const SLACK: usize = 512 << 10;
-const N_ROOTS: usize = 10;
+const N_ROOTS: usize = 20;
 
 #[test]
 fn adc3_charge_covers_the_heap_at_the_least_budget() {
