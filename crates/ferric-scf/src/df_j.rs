@@ -983,6 +983,26 @@ impl<'a> DfJ<'a> {
         let _ = site;
     }
 
+    /// Would the next [`JBuilder::build`] try the device? `false` without the
+    /// `gpu` feature.
+    fn device_wants_j(&self) -> bool {
+        #[cfg(feature = "gpu")]
+        {
+            crate::df_j_gpu::wants_j(&self.device, self.j_site())
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            false
+        }
+    }
+
+    /// The site the device gate is asked with: the SCF's, else this tensor's.
+    #[cfg(feature = "gpu")]
+    fn j_site(&self) -> DeviceSite {
+        self.device_site
+            .unwrap_or_else(|| DeviceSite::f64_tensor(self.source.nao()))
+    }
+
     /// Leave `bytes` of the device pool free when the RI-J tensor is uploaded
     /// (the DF-K footprint of the same SCF, see
     /// [`DfK::device_footprint_bytes`](crate::df_k::DfK::device_footprint_bytes)).
@@ -1584,15 +1604,13 @@ impl JBuilder for DfJ<'_> {
         // declines to the host path below for every reason it cannot run.
         #[cfg(feature = "gpu")]
         {
+            let site = self.j_site();
             let v_chol = &self.v_chol;
             let solve = |d_p: &Array1<f64>| {
                 v_chol
                     .solvec(d_p)
                     .map_err(|e| FerricError::Lapack(format!("DF-J metric solve failed: {e}")))
             };
-            let site = self
-                .device_site
-                .unwrap_or_else(|| DeviceSite::f64_tensor(self.source.nao()));
             if crate::df_j_gpu::try_build(
                 &mut self.device,
                 &mut self.source,
