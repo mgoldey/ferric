@@ -7,19 +7,19 @@
 //! whitened copy. At ε = 0 the pattern keeps every amplitude, so the ragged
 //! pair space is known from the shapes as well. On top of those a method
 //! holds its own planes (the dRPA Riccati working sets, the LinLCCD ladder
-//! integrals, the OP-MP3 RI source). [`local_memory_check`](crate::local_memory::local_memory_check) charges all of
+//! integrals, the OP-MP3 RI source). [`local_memory_check`] charges all of
 //! them, at the method's SMALLEST tier, from the shapes alone, so a run that
 //! cannot fit is refused before the localization and the integrals, and,
-//! from the CLI, before the SCF ([`LocalShapes::pre_scf`](crate::local_memory::LocalShapes::pre_scf)).
+//! from the CLI, before the SCF ([`LocalShapes::pre_scf`]).
 //!
-//! The method supplies its own part through [`LocalMemoryModel`](crate::local_memory::LocalMemoryModel); this
+//! The method supplies its own part through [`LocalMemoryModel`]; this
 //! module owns the shared planes and the verdict, so the rule is written
 //! once.
 //!
 //! ## Never stricter than the run
 //!
 //! Every plane charged here is allocated by the run, and lives as long as
-//! its [`Lifetime`](ferric_core::memory::plan::Lifetime) says, so the charge is a lower bound on the run's peak:
+//! its [`Lifetime`] says, so the charge is a lower bound on the run's peak:
 //! the check refuses only a run that cannot fit. Planes whose size depends
 //! on the ε pattern at ε > 0 (the ragged pairs, the solver working sets) are
 //! NOT charged here; the solvers charge them when the pattern exists, and

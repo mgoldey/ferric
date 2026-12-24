@@ -4,7 +4,7 @@
 //! spatial orbitals, one per spin channel. We store each string as a `u64`
 //! bitmask: bit `p` set means active orbital `p` is occupied, so an active
 //! space holds at most
-//! [`MAX_ACTIVE_ORBITALS`](crate::strings::MAX_ACTIVE_ORBITALS) orbitals (in
+//! [`MAX_ACTIVE_ORBITALS`] orbitals (in
 //! practice <= ~14).
 //!
 //! The full FCI determinant list factorizes as the outer product of the

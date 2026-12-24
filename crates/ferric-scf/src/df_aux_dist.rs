@@ -3,7 +3,7 @@
 //! When the pair-major tensor ([`crate::df_pair`]) declines (it does not fit,
 //! an f32 RI-K, a non-Cholesky metric, `FERRIC_DF_LAYOUT=aux`, ...), an RI-JK
 //! SCF on `R` ranks holds per rank the aux band `[p0, p1)`
-//! ([`ParallelContext::aux_band`](ferric_core::parallel::ParallelContext::aux_band)) of the packed raw tensor `(P|μν)` for
+//! ([`ParallelContext::aux_band`]) of the packed raw tensor `(P|μν)` for
 //! RI-J and of DF-K's dressed tensor `M (P|μν)` (`M` the metric factor of
 //! [`crate::df_k`]). Before this module each rank computed the WHOLE raw
 //! tensor to dress its band (`R` times the integrals and the memory of one

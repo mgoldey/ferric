@@ -41,13 +41,13 @@
 //! and is stiffer (`H_rel <= H_oo`). Its lowest eigenpair comes from the
 //! block Davidson of [`ferric_scf::stability::davidson_lowest_confirmed`] on the
 //! approximate diagonal of
-//! [`CasScfProblem::approx_hessian_diag`](crate::casscf::CasScfProblem::approx_hessian_diag).
+//! [`CasScfProblem::approx_hessian_diag`].
 //!
 //! A negative eigenvalue below the noise floor makes the converged point a
 //! saddle of the CASSCF energy within the active-space partition:
-//! [`CasScfStabilityMode::Follow`] rotates the orbitals by [`FOLLOW_STEP`](crate::casscf_stability::FOLLOW_STEP)
+//! [`CasScfStabilityMode::Follow`] rotates the orbitals by [`FOLLOW_STEP`]
 //! along the eigenvector (the sign with the lower energy, halving the step
-//! when neither lowers it) and converges again, at most [`MAX_FOLLOW`](crate::casscf_stability::MAX_FOLLOW) times.
+//! when neither lowers it) and converges again, at most [`MAX_FOLLOW`] times.
 //! Equations and measurements: `book/src/17-multireference/05-casscf.md#casscf-second-order-check`.
 
 use crate::casscf::{CasScfPoint, CasScfProblem};

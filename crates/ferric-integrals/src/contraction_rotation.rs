@@ -20,7 +20,7 @@
 //! A GROUP is the shells of one atom with the same `l`, the same `pure`
 //! flag and bitwise the same exponent list. Two stages:
 //!
-//! 1. **Diffuse projection** ([`RotationLevel::Rot1`](crate::contraction_rotation::RotationLevel::Rot1)). Inside a group,
+//! 1. **Diffuse projection** ([`RotationLevel::Rot1`]). Inside a group,
 //!    every column `k` with more than one non-zero coefficient whose support
 //!    contains the primitive `q` of a single-primitive column `s` of the
 //!    group is replaced by
@@ -31,7 +31,7 @@
 //!
 //!    with its zero primitives DROPPED (the single-primitive columns used are
 //!    zero-dropped too).
-//! 2. **Optimized general contraction** ([`RotationLevel::Ogc`](crate::contraction_rotation::RotationLevel::Ogc), on top of
+//! 2. **Optimized general contraction** ([`RotationLevel::Ogc`], on top of
 //!    stage 1; Hashimoto, Hirao and Tatewaki, Chem. Phys. Lett. 243, 190
 //!    (1995)). The `n ≥ 2` remaining long columns of a group that share one
 //!    exponent list (cc-pVDZ/cc-pVTZ C: the 1s and 2s columns) are
@@ -46,7 +46,7 @@
 //!    column the tightest (cc-pVDZ C s: 8, 8 → 7, 7 primitives).
 //!
 //!    The group's transform is refused (the group keeps stage 1) when the
-//!    1-norm condition number of its `T` block exceeds [`OGC_MAX_COND`](crate::contraction_rotation::OGC_MAX_COND)
+//!    1-norm condition number of its `T` block exceeds [`OGC_MAX_COND`]
 //!    (cc-pVDZ C s: 1.8, H s: 1.6).
 //!
 //! # The transform (exact)
@@ -64,8 +64,8 @@
 //! stage 2 composes `T = T₁ T₂`. Every integral is multilinear in the
 //! orbitals and a rotated shell has the same `l`, centre and AO layout as
 //! its parent, so a matrix built on the rotated shells transforms
-//! EXACTLY: `X = T X' Tᵀ` ([`RotatedBasis::back_transform_rows`](crate::contraction_rotation::RotatedBasis::back_transform_rows)), and a
-//! density contracts as `D' = Tᵀ D T` ([`AoTranspose::matrix`](crate::contraction_rotation::AoTranspose::matrix)). A screen
+//! EXACTLY: `X = T X' Tᵀ` ([`RotatedBasis::back_transform_rows`]), and a
+//! density contracts as `D' = Tᵀ D T` ([`AoTranspose::matrix`]). A screen
 //! run on the rotated shells keeps a different quartet set than the parent
 //! walk, so results agree with the unrotated build to the screening
 //! precision, not bitwise.
@@ -74,10 +74,10 @@
 //!
 //! * `ferric-pbc`'s Gamma and k-point short-range 3-centre walks and the
 //!   hcore SR attraction (stage 1 only; `ferric_pbc::sr_rotation`), through
-//!   [`RotatedBasis::detect`](crate::contraction_rotation::RotatedBasis::detect).
+//!   [`RotatedBasis::detect`].
 //! * `ferric-scf`'s direct four-centre SCF J/K builder (`DirectJK`, stages 1
 //!   and 2 by default; `FERRIC_GC_ROTATE`), through
-//!   [`RotatedBasis::detect_prepared`](crate::contraction_rotation::RotatedBasis::detect_prepared).
+//!   [`RotatedBasis::detect_prepared`].
 //!
 //! # Numerics
 //!
@@ -85,8 +85,8 @@
 //!   Pople sp shells — no group has a single-primitive column or two long
 //!   columns over one exponent list), detection returns `None` and the
 //!   caller runs its unrotated code path bit for bit.
-//! * Guard: a stage-1 column whose `T_kk < `[`COLUMN_ROTATION_MIN_DIAG`](crate::contraction_rotation::COLUMN_ROTATION_MIN_DIAG) or
-//!   with an `|T_ks| > `[`COLUMN_ROTATION_MAX_COEF`](crate::contraction_rotation::COLUMN_ROTATION_MAX_COEF) is left unrotated (its
+//! * Guard: a stage-1 column whose `T_kk < `[`COLUMN_ROTATION_MIN_DIAG`] or
+//!   with an `|T_ks| > `[`COLUMN_ROTATION_MAX_COEF`] is left unrotated (its
 //!   row of `T` stays the identity); cc-pVDZ C has `T_ks` 0.0032 and 0.58.
 //! * The back-transforms are fixed serial loops, so they are bitwise
 //!   identical across thread counts.

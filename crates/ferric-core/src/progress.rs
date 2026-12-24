@@ -57,7 +57,7 @@
 //! molecular SCF only. The free-atom SCFs of the SAD/MINAO guess run on
 //! worker threads and are not reported (the run log keeps them as
 //! `guess_scf_iter`). Post-SCF solvers do not emit yet;
-//! [`ProgressEvent`](crate::progress::ProgressEvent) is `#[non_exhaustive]`
+//! [`ProgressEvent`] is `#[non_exhaustive]`
 //! so they can be added without breaking an observer.
 
 use std::cell::{Cell, RefCell};

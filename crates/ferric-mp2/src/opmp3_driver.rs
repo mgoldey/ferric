@@ -4,7 +4,7 @@
 //! `E_NBS` ([`crate::opmp3_reference`]), the MP3 amplitudes, `W^(2)`,
 //! `W^(3)` and every model ([`crate::opmp3`]).
 //!
-//! The amplitude stage takes one of two routes ([`Opmp3Route`](crate::opmp3_driver::Opmp3Route)): a
+//! The amplitude stage takes one of two routes ([`Opmp3Route`]): a
 //! closed-shell (RHF/RKS) reference with RI integrals takes the spin-adapted
 //! spatial route of [`crate::opmp3_closed_shell`]; every other run (open
 //! shell, exact integrals) takes the spin-blocked unrestricted MP3 of
@@ -12,10 +12,10 @@
 //!
 //! Every total is `E_HF[ρ] + E_NBS + E_c(model)` (the paper's definition).
 //!
-//! The drivers take the [`PreparedSystem`](ferric_scf::PreparedSystem)
+//! The drivers take the [`PreparedSystem`]
 //! (molecule with the basis set's ECP applied, prepared basis, Coulomb
 //! Schwarz bounds, context) and a fitting basis prepared on it
-//! ([`PreparedAux`](ferric_scf::PreparedAux)), so the reference, the HF Fock
+//! ([`PreparedAux`]), so the reference, the HF Fock
 //! build and the amplitudes all see one molecule and one basis.
 
 use crate::opmp3::{paper_x_ss, Opmp3Models, WMatrices, PAPER_X_SS};

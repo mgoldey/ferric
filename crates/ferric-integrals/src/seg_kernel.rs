@@ -19,7 +19,7 @@
 //! basis loaders' p) with `l1 + l2 + l3 + l4 <= 2`:
 //! `(ss|ss)`, the one-p classes with the p anywhere, `(ps|ps)` in every
 //! arrangement and `(pp|ss)` / `(ss|pp)`. Anything else (`d` and higher,
-//! pure p, `L > 2`) is [`Eval::NotCovered`](crate::seg_kernel::Eval::NotCovered) and stays on libint2.
+//! pure p, `L > 2`) is [`Eval::NotCovered`] and stays on libint2.
 //!
 //! * **Operator:** the Coulomb operator only.
 //! * **Normalisation:** libint's: the primitive norm folded into each

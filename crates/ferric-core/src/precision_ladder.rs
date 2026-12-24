@@ -8,18 +8,18 @@
 //! first build of every SCF, every one-shot build, and every build once the
 //! density has settled. The ladder alone does not make a converged exit f64
 //! (the SCF's exit gate is a different test), so each user also keeps a record
-//! of its last mixed build ([`PrecisionLadder::keep_mixed`](crate::precision_ladder::PrecisionLadder::keep_mixed)) and, at a
-//! converged exit, replaces it by an f64 rebuild ([`PrecisionLadder::take_mixed`](crate::precision_ladder::PrecisionLadder::take_mixed)):
+//! of its last mixed build ([`PrecisionLadder::keep_mixed`]) and, at a
+//! converged exit, replaces it by an f64 rebuild ([`PrecisionLadder::take_mixed`]):
 //! the XC evaluators swap the mixed V_xc for an f64 one before the final
 //! diagonalisation, the SCF J/K ladder (`ferric_scf::jk_ladder`) refuses the
 //! exit and runs the remaining iterations in f64.
 //!
 //! This is the ladder `ferric-dft`'s `ks.rs` introduced for `xc-vxc`, extracted
-//! without a change of arithmetic: [`PrecisionLadder::step_with`](crate::precision_ladder::PrecisionLadder::step_with) is the former
-//! `MixedLadder::step_with` and [`rms_diff`](crate::precision_ladder::rms_diff) the former `ks.rs` helper, so the
+//! without a change of arithmetic: [`PrecisionLadder::step_with`] is the former
+//! `MixedLadder::step_with` and [`rms_diff`] the former `ks.rs` helper, so the
 //! XC path is bit-identical.
 //!
-//! Counters ([`counters`](crate::precision_ladder::counters)) are process-wide and monotone, per [`LadderSite`](crate::precision_ladder::LadderSite):
+//! Counters ([`counters`]) are process-wide and monotone, per [`LadderSite`]:
 //! the builds the ladder was consulted for while mixed was requested, the
 //! builds that kept a mixed contribution, and the converged exits whose last
 //! mixed contribution was rebuilt in f64.

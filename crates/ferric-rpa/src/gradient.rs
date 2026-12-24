@@ -12,7 +12,7 @@
 //!
 //! The analytic gradient (3-centre ERI derivatives + Z-vector orbital
 //! response, the RI-MP2 gradient's structure) is
-//! [`crate::gradient_analytic`]; [`RpaGradientMethod`](crate::gradient::RpaGradientMethod) picks one of the two
+//! [`crate::gradient_analytic`]; [`RpaGradientMethod`] picks one of the two
 //! for the optimizer, and this route stays its oracle.
 
 use ferric_core::basis::BasisSet;

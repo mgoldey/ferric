@@ -1,4 +1,4 @@
-//! The [`Certificate`](ferric_core::certificate::Certificate) of an SCF / KS-DFT result: capability and grade from
+//! The [`Certificate`] of an SCF / KS-DFT result: capability and grade from
 //! `ferric_core::certificate::METHOD_KIND_GRADES`, the measured error of the
 //! solver's energy anchor (`ferric_core::certificate::anchors`), the
 //! approximations the solve ran with, and warnings for conditions the solver already

@@ -23,25 +23,25 @@
 //! doublet cation of a symmetric molecule can have two: the symmetric one
 //! (the hole delocalized over symmetry-equivalent centres) and a
 //! symmetry-broken one (the hole localized on one of them). Which one an
-//! independent SCF reaches depends on its guess, and [`tune_omega`](crate::omega_tuning::tune_omega)'s
+//! independent SCF reaches depends on its guess, and [`tune_omega`]'s
 //! golden-section search visits ω out of order, so independent solves can
 //! return a J curve assembled from two branches.
 //!
-//! Two mechanisms address this, both on [`OmegaTuneConfig`](crate::omega_tuning::OmegaTuneConfig):
+//! Two mechanisms address this, both on [`OmegaTuneConfig`]:
 //!
-//! * **Continuation** ([`OmegaTuneConfig::continuation`](crate::omega_tuning::OmegaTuneConfig::continuation), default OFF —
-//!   see [`DEFAULT_CONTINUATION`](crate::omega_tuning::DEFAULT_CONTINUATION) for the measurement that decided that): each
+//! * **Continuation** ([`OmegaTuneConfig::continuation`], default OFF —
+//!   see [`DEFAULT_CONTINUATION`] for the measurement that decided that): each
 //!   state is seeded from the converged orbitals of the already-evaluated ω
 //!   NEAREST in ω — not the previous evaluation, which under golden section
 //!   is a different thing. The first evaluation has no neighbour and falls
-//!   back to the solver's own guess. [`OmegaEval::seed`](crate::omega_tuning::OmegaEval::seed) records which was used.
-//! * **Branch consistency** ([`OmegaTuneConfig::branch_tol`](crate::omega_tuning::OmegaTuneConfig::branch_tol), on by default): after
+//!   back to the solver's own guess. [`OmegaEval::seed`] records which was used.
+//! * **Branch consistency** ([`OmegaTuneConfig::branch_tol`], on by default): after
 //!   each cation solve, its spin-population asymmetry over symmetry-equivalent
-//!   atoms ([`spin_population_asymmetry`](crate::omega_tuning::spin_population_asymmetry)) is compared with the nearest
+//!   atoms ([`spin_population_asymmetry`]) is compared with the nearest
 //!   already-evaluated ω. A jump beyond the tolerance sets
-//!   [`OmegaEval::branch_changed`](crate::omega_tuning::OmegaEval::branch_changed), and [`OmegaTuneResult::branch_warning`](crate::omega_tuning::OmegaTuneResult::branch_warning)
+//!   [`OmegaEval::branch_changed`], and [`OmegaTuneResult::branch_warning`]
 //!   carries the human-readable account. ⟨S²⟩ travels on every
-//!   [`OmegaEval`](crate::omega_tuning::OmegaEval) but is NOT gated on: its smooth ω-drift is measured to be
+//!   [`OmegaEval`] but is NOT gated on: its smooth ω-drift is measured to be
 //!   three orders of magnitude larger than the asymmetry signal that separates
 //!   the branches.
 //!
@@ -52,18 +52,18 @@
 //! Hessian, and the onset it detects is a CURVATURE change that no energy,
 //! ⟨S²⟩ or population observable sees (N2⁺: ⟨S²⟩ and J stay smooth while the
 //! Hessian's lowest eigenvalue changes sign). So
-//! [`OmegaTuneConfig::check_cation_stability`](crate::omega_tuning::OmegaTuneConfig::check_cation_stability) (default ON) runs
+//! [`OmegaTuneConfig::check_cation_stability`] (default ON) runs
 //! [`crate::stability::uhf_internal_stability`] on every cation and records a
-//! [`CationStability`](crate::omega_tuning::CationStability) per [`OmegaEval`](crate::omega_tuning::OmegaEval):
+//! [`CationStability`] per [`OmegaEval`]:
 //!
 //! * `Analysed` — λ_min, the verdict and the noise floor. A tuned ω* whose
-//!   cation is an internal saddle is an ERROR from [`tune_omega`](crate::omega_tuning::tune_omega): it is not a
+//!   cation is an internal saddle is an ERROR from [`tune_omega`]: it is not a
 //!   valid tuned ω, and returning it with a flag would let a caller that never
 //!   reads the flag use it. A saddle at a non-ω* point, or a marginal /
 //!   unconverged verdict anywhere, is reported in
-//!   [`OmegaTuneResult::stability_warning`](crate::omega_tuning::OmegaTuneResult::stability_warning).
+//!   [`OmegaTuneResult::stability_warning`].
 //! * `NotAnalysed(skip)` — the Hessian cannot be built for this functional
-//!   (VV10 such as ωB97X-V: [`StabilitySkip::Vv10Kernel`](crate::stability::StabilitySkip::Vv10Kernel)). This is
+//!   (VV10 such as ωB97X-V: [`StabilitySkip::Vv10Kernel`]). This is
 //!   NEVER read as stable: it is recorded per eval, summarised in
 //!   `stability_warning` and printed to stderr.
 //!

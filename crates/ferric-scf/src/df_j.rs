@@ -34,7 +34,7 @@
 //! # f32 tensor storage (`[scf] ri_j_precision = "f32"`, opt-in)
 //!
 //! The RI-J raw tensor is f64 unless f32 is named
-//! ([`RiJPrecision`](crate::df_j::RiJPrecision): `RhfConfig::ri_j_precision`,
+//! ([`RiJPrecision`]: `RhfConfig::ri_j_precision`,
 //! CLI `[scf] ri_j_precision`, Python `ri_j_precision=`, or `dfj-f32` in
 //! `[precision] mixed_kernels`). No task, functional, system size, memory
 //! budget or device changes that. The f32 tier
@@ -57,9 +57,9 @@
 //! `Σ|B̂||x| ≤ (1+u32)Σ|B||x| + ηΣ|x|`. So, for whatever vector a pass is given,
 //!
 //!   pass 1: `|d̂_P − (Bw)_P| ≤ ε_d·(|B||w|)_P + (1+γ)·η·Σ|w|`,
-//!           `ε_d = u32 + γ_cols(u64)(1+u32)`             ([`dfj_f32_d_error_factor`](crate::df_j::dfj_f32_d_error_factor))
+//!           `ε_d = u32 + γ_cols(u64)(1+u32)`             ([`dfj_f32_d_error_factor`])
 //!   pass 2: `|Ĵ_k − (Bᵀc)_k| ≤ ε_J·(|B|ᵀ|c|)_k + (1+γ)·η·Σ|c|`,
-//!           `ε_J = u32 + γ_band(u64)(1+u32)`             ([`dfj_f32_j_error_factor`](crate::df_j::dfj_f32_j_error_factor))
+//!           `ε_J = u32 + γ_band(u64)(1+u32)`             ([`dfj_f32_j_error_factor`])
 //!
 //! `cols` = stored columns (n(n+1)/2 or the kept pairs), `band` = aux rows of
 //! this rank. These are the factors of the device kernel `dfj-pack`
@@ -72,7 +72,7 @@
 //! EXACTLY (both passes read the same `B̂`), so
 //! `Ê_J − E_J = cᵀ δB w + ½ δdᵀV⁻¹δd`; the first term is
 //! `≤ ε_EJ·S_J`, `S_J = |c|ᵀ|B||w|`, `ε_EJ = u32 + γ_cols(u64) + γ_naux(u64)`
-//! ([`dfj_f32_energy_error_factor`](crate::df_j::dfj_f32_energy_error_factor), the `jk_ladder` budget's ε_EJ); the second
+//! ([`dfj_f32_energy_error_factor`], the `jk_ladder` budget's ε_EJ); the second
 //! is ≥ 0 and carries 1/λ_min(V), so `ε_EJ·S_J` is a first-order ESTIMATE.
 //!
 //! Converged energy. With no f64 copy the SCF converges to the stationary

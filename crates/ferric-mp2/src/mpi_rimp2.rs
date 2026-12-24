@@ -1,16 +1,16 @@
 //! MPI-distributed closed-shell RI-MP2 energy.
 //!
-//! [`run_mpi_ri_mp2`](crate::mpi_rimp2::run_mpi_ri_mp2) distributes every expensive stage of
+//! [`run_mpi_ri_mp2`] distributes every expensive stage of
 //! [`crate::rimp2::ri_mp2_spin_components`] across the ranks of a
-//! [`ParallelContext`](ferric_core::parallel::ParallelContext), each computed by exactly one rank, and calls the same
+//! [`ParallelContext`], each computed by exactly one rank, and calls the same
 //! kernels the serial path does on the rank's share:
 //!
 //! | stage | serial kernel | partition |
 //! |---|---|---|
-//! | raw `(P|μν)` fill | `ThreeIndexSource::build_band` | contiguous AUX SHELLS, balanced on function count ([`aux_shell_bands`](crate::mpi_rimp2::aux_shell_bands)) |
+//! | raw `(P|μν)` fill | `ThreeIndexSource::build_band` | contiguous AUX SHELLS, balanced on function count ([`aux_shell_bands`]) |
 //! | MO transform `c_occᵀ (P|μν) c_vir` | `rimp2::mo_transform_rows` | the same aux rows |
 //! | transpose to occupied ownership | one ragged all-to-all | rank `r` receives `(P|ia)` for all `P` and its occupied columns |
-//! | dressing `B = L⁻¹ (P|ia)` | `mo_factors::dress_mo_rows` | owned occupied columns ([`occupied_owners`](crate::mpi_rimp2::occupied_owners)), widened to the 128-column blocks of `par_gemm_into` |
+//! | dressing `B = L⁻¹ (P|ia)` | `mo_factors::dress_mo_rows` | owned occupied columns ([`occupied_owners`]), widened to the 128-column blocks of `par_gemm_into` |
 //! | tail exchange | one ragged all-to-all, or (over budget) a ring of `size − 1` shifts | rank `r` receives the dressed columns `j ≥ i0_r` it does not own: all at once, or rank `r + k`'s block at step `k` |
 //! | pair energies `B_iᵀ B_{j≥i}` | `rimp2::pair_partials_from_blocks`, or `rimp2::pair_energy_of_block` per ring block | owned occupied `i` |
 //! | energy | `rimp2::sum_pair_partials` | per-`i` partials all-reduced (each has one nonzero owner) and summed in `i` order |
@@ -62,12 +62,12 @@
 //! (its packing copies the panels and its K loop does not depend on N, so it
 //! should not); the tests bound the difference at 1e-11 Eh and print the
 //! bits. Above one rank the stage runs on the rank pool
-//! ([`on_rank_pool`](crate::mpi_rimp2::on_rank_pool)), and whether the metric
+//! ([`on_rank_pool`]), and whether the metric
 //! factor runs on a pool worker or not moves its last bits, so a serial
 //! reference is comparable bit for bit only when taken there too.
 //!
 //! The reference orbitals and the metric factor are BROADCAST from rank 0
-//! ([`share_reference`](crate::mpi_rimp2::share_reference), [`ParallelContext::broadcast_from_root`](ferric_core::parallel::ParallelContext::broadcast_from_root)) so every
+//! ([`share_reference`], [`ParallelContext::broadcast_from_root`]) so every
 //! rank transforms with identical bits: a rank whose degenerate occupied
 //! orbitals were rotated differently would otherwise mix two bases.
 //!

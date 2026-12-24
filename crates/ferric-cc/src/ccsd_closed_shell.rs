@@ -56,7 +56,7 @@
 //!
 //! [`CcsdLadder::Auto`] (the default) takes the dense route when the packed
 //! block fits the budget and the RI route otherwise (see
-//! [`plan_ladder`](crate::ccsd_closed_shell::plan_ladder)); `Dense` and `Ri`
+//! [`plan_ladder`]); `Dense` and `Ri`
 //! force one route.
 //!
 //! ## What leaves memory under a tight budget
@@ -67,7 +67,7 @@
 //! one sweep over `ovvv` per iteration (`8·no·nv³` bytes) is much cheaper than
 //! rebuilding `(ac|bd)` (`naux·nv⁴` flops). `ovvv` goes to scratch disk, or
 //! is rebuilt from the RI blocks panel by panel when the disk has no room.
-//! [`cs_ccsd_plan`](crate::ccsd_closed_shell::cs_ccsd_plan) makes the
+//! [`cs_ccsd_plan`] makes the
 //! decision; the energy has the same bits wherever the three live. A budget
 //! that does not hold two blocks of the rows of `ovvv` gets halves of a block,
 //! recorded, since the last digits can then differ from a larger budget's. What stays

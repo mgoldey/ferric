@@ -8,7 +8,7 @@
 //! dense route. Compared with the t1-dressed form below this halves the GEMMs
 //! that build `W` and drops the `2 naux nv^2` of `Bx` and `L`.
 //!
-//! [`ri_ladder_contract`](crate::ri_ladder::ri_ladder_contract) is the t1-dressed form, which needs no `ovvv`
+//! [`ri_ladder_contract`] is the t1-dressed form, which needs no `ovvv`
 //! integrals at all. The solver no longer calls it; the tests use it as an
 //! independent construction of the same ladder. The rest of these notes
 //! describe it.

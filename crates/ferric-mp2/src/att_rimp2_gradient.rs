@@ -19,26 +19,26 @@
 //!   come from the HF stationarity condition and the Coulomb Fock matrix.
 //!
 //! The scaling `s` enters as the spin scaling `c_os = c_ss = s`
-//! ([`SpinScaling`](crate::rimp2::SpinScaling)). The QQR-3 screened energy (`screen_thresh`) is not
+//! ([`SpinScaling`]). The QQR-3 screened energy (`screen_thresh`) is not
 //! differentiated and is refused.
 //!
 //! The terfc-attenuated energy `E_HF[1/r] + E_c[terfc(r; r0, ω)/r]` (no
 //! scaling; the `att_operator = "terfc"` energy of the CLI) has the same
 //! gradient with terfc in place of erfc
 //! (`book/src/15-correlated-gradients/02-rimp2-gradient.md#rimp2-gradient-attenuated-erfc-ri-mp2`):
-//! [`terfc_rimp2_gradient_analytical`](crate::att_rimp2_gradient::terfc_rimp2_gradient_analytical),
-//! [`total_terfc_rimp2_gradient_on`](crate::att_rimp2_gradient::total_terfc_rimp2_gradient_on).
+//! [`terfc_rimp2_gradient_analytical`],
+//! [`total_terfc_rimp2_gradient_on`].
 //! The 3c/2c derivative integrals come from the terf table engine
 //! (`book/src/04-operators/02-terf-table-engine.md#terf-table-engine-derivative-integrals`). On a
 //! UHF reference the terfc energy `E_UHF + E_c[terfc]`
 //! ([`crate::u_rimp2::u_ri_mp2`] on terfc) has the unrestricted gradient
 //! with the same split
 //! (`book/src/15-correlated-gradients/07-u-rimp2-gradient.md#u-rimp2-gradient-attenuated-erfc-variant`):
-//! [`u_terfc_rimp2_gradient_analytical`](crate::att_rimp2_gradient::u_terfc_rimp2_gradient_analytical),
-//! [`total_u_terfc_rimp2_gradient_on`](crate::att_rimp2_gradient::total_u_terfc_rimp2_gradient_on).
+//! [`u_terfc_rimp2_gradient_analytical`],
+//! [`total_u_terfc_rimp2_gradient_on`].
 //!
-//! On a UHF reference ([`u_att_rimp2_gradient_analytical`](crate::att_rimp2_gradient::u_att_rimp2_gradient_analytical),
-//! [`total_u_att_rimp2_gradient_on`](crate::att_rimp2_gradient::total_u_att_rimp2_gradient_on)) the energy is
+//! On a UHF reference ([`u_att_rimp2_gradient_analytical`],
+//! [`total_u_att_rimp2_gradient_on`]) the energy is
 //! `E_UHF[1/r] + s · (E_αα + E_ββ + E_αβ)[erfc]`
 //! (`book/src/10-mp2/04-attenuated-mp2.md#attenuated-mp2`) and the
 //! gradient is the unrestricted RI-MP2 gradient of

@@ -23,7 +23,7 @@
 //! 4. Auto: `0.8 × detect_available_bytes()` — 80% of detected available RAM
 //!    (Linux: cgroup limit ∧ `/proc/meminfo MemAvailable`; macOS:
 //!    `host_statistics64` free + inactive pages; Windows: `GlobalMemoryStatusEx`
-//!    — see [`sys`](crate::memory::sys)), leaving headroom.
+//!    — see [`sys`]), leaving headroom.
 //! 5. Final fallback: `DEFAULT_BUDGET_BYTES` (2 GiB) when detection fails. This
 //!    is never silent: the first time a process lands here it prints one stderr
 //!    warning naming the value and how to set `[memory] budget_gb` /
@@ -31,13 +31,13 @@
 //!
 //! A budget the run was opened with (the CLI's `[memory] budget_gb`, a Python
 //! call's `memory_budget_gb`) is carried by the process pool
-//! ([`pool::MemoryPool::set_budget_bytes`](crate::memory::pool::MemoryPool::set_budget_bytes)) and ranks just below `explicit`,
+//! ([`pool::MemoryPool::set_budget_bytes`]) and ranks just below `explicit`,
 //! so a call that passes `None` sees it too.
 //!
-//! The auto tier is read once per process and kept ([`resolve_budget`](crate::memory::resolve_budget)), so a
+//! The auto tier is read once per process and kept ([`resolve_budget`]), so a
 //! run is consistent with itself. Admission still reads live memory: the pool
 //! is opened at the smaller of the kept and the live figure, and
-//! [`budget_left_now`](crate::memory::budget_left_now) is live.
+//! [`budget_left_now`] is live.
 //!
 //! # Admission and numerical choices
 //!
@@ -45,17 +45,17 @@
 //! it may decide only what cannot change a number: whether a job is admitted,
 //! and which storage tier (memory, disk, recompute) holds a tensor. A route,
 //! a storage precision, a subspace size or a width that cuts a sum is decided
-//! from the shape and [`numeric_budget`](crate::memory::numeric_budget): the set budget, else the fixed
-//! [`NOMINAL_BUDGET_BYTES`](crate::memory::NOMINAL_BUDGET_BYTES). When live memory cannot take that choice, the
+//! from the shape and [`numeric_budget`]: the set budget, else the fixed
+//! [`NOMINAL_BUDGET_BYTES`]. When live memory cannot take that choice, the
 //! data moves to disk or is recomputed; only where that is impossible does
-//! the choice change, and [`choices`](crate::memory::choices) then records it.
+//! the choice change, and [`choices`] then records it.
 //!
 //! # Under MPI
 //!
 //! Tiers 1-3 and 5 are per process: each rank of `mpirun -np N` gets the
 //! whole set figure. Tier 4 measures the NODE, which every rank on it shares,
 //! so `resolve_budget` divides it among the node-local ranks
-//! ([`node_sharers`](crate::memory::node_sharers)) when this process runs in
+//! ([`node_sharers`]) when this process runs in
 //! a multi-rank MPI world.
 //!
 //! The resolved value and the source it came from are returned together by
