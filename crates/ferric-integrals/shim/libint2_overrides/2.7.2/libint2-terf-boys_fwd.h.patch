@@ -1,0 +1,10 @@
+--- boys_fwd.h.stock
++++ boys_fwd.h
+@@ -55,6 +55,7 @@
+   template <typename Real, int K> struct r12_xx_K_gm_eval;
+   template <typename Real> struct erf_coulomb_gm_eval;
+   template <typename Real> struct erfc_coulomb_gm_eval;
++  template <typename Real> struct terf_gm_eval;
+   }  // namespace os_core_ints
+ 
+   /*

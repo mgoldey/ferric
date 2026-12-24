@@ -466,7 +466,7 @@ Coverage is libint **2.7.2 only**. The tracked terf patch fails 3 of 3 hunks on 
 #234 item.
 
 A `FERRIC_LIBINT2_TERF` build uses a libint 2.7.2 prefix with ferric's terf patches applied
-(`wiki/perf-tasks/patches/libint2-terf-*.patch`). The `boys.h` part of that patch adds `os_core_ints::terf_gm_eval`, which
+(`2.7.2/libint2-terf-*.patch`, see `2.7.2/TERF_PATCHES.md`; verify with `scripts/check_libint_terf_patches.py`). The `boys.h` part of that patch adds `os_core_ints::terf_gm_eval`, which
 derived from a `CoreEvalScratch` holding a `std::vector` (never used: the hook fills `Gm` directly) and had a
 non-`const` `operator()`. Stock `GenericGmEval::eval` copied it per primitive quartet, i.e. one heap allocation and free
 per call, and the prefix's `boys.h` was not hash-matched, so the override (and with it the erf/erfc copy fix and the
