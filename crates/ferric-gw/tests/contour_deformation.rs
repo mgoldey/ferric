@@ -1,7 +1,7 @@
 //! Contour deformation (`qp_continuation = "contour"`) against the exact
 //! Casida pole sum of the same W, and its conditioning against Padé.
 //!
-//! H2O / cc-pVDZ (cc-pvdz-ri), RHF, the default PDEP truncation
+//! H2O / cc-pVDZ (cc-pvdz-ri), RHF, a PDEP truncation
 //! (`trunc_thresh = 1e-4`, 60 of 84 modes kept) and a 40-point
 //! Gauss–Legendre W rule. The exact reference is built here, independently
 //! of `ferric_gw::contour`, from the projected tensor `M` alone: with
@@ -104,6 +104,7 @@ fn pdep_cfg_n(n_points: usize) -> PdepRpaConfig {
             n_points,
             u0: 0.5,
         },
+        trunc_thresh: 1e-4,
         need_inv_dielectric_freq: true,
         need_eigenvalues_freq: true,
         ..Default::default()

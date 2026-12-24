@@ -169,12 +169,11 @@ fn exact_drpa_equals_local_eps_zero_and_says_exact() {
 /// `rs-mp2-rpa` under `[local]` against the exact RI scan, water/cc-pVDZ
 /// (all electrons, cc-pVDZ-RI), erf split at the default omega, formulation B.
 ///
-/// Tolerances are DERIVED, not fitted. The exact scan integrates the ring
-/// over 20 Gauss-Legendre frequencies and the local solve is exact in
-/// frequency, so even eps = 0 differs by the scan's quadrature error:
-/// measured 3e-6 Ha for water; the bar is 1e-5. At eps = 1e-4 the measured
-/// local error against the converged scan is 1.6e-5 (B); adding the
-/// quadrature error, the bar is 5e-5. The finite-eps run must also differ
+/// The scan's default quadrature is converged (its error bound on water is
+/// below 1e-13 Ha) and the local solve is exact in frequency, so eps = 0
+/// differs by the Riccati solve's stop alone; the bar is 1e-6. At eps = 1e-4
+/// the measured local error against the converged scan is 1.6e-5 (B); the bar
+/// is 5e-5. The finite-eps run must also differ
 /// from the eps = 0 one by more than 1e-6 (reachability: a route that ignored
 /// eps would reproduce the eps = 0 number). The printout must carry the
 /// certificate `local` line and the per-range block.
@@ -199,7 +198,7 @@ fn rs_mp2_rpa_local_matches_the_ri_scan_and_states_eps() {
     let zero = go("rs_eps0", &at("0.0"));
     let fin = go("rs_eps1e4", &at("1e-4"));
     let (e0, e1) = (tot(&zero) - tot(&exact), tot(&fin) - tot(&exact));
-    assert!(e0.abs() < 1e-5, "eps = 0 vs scan {e0:e}");
+    assert!(e0.abs() < 1e-6, "eps = 0 vs scan {e0:e}");
     assert!(e1.abs() < 5e-5, "eps = 1e-4 vs scan {e1:e}");
     assert!(
         (e1 - e0).abs() > 1e-6,

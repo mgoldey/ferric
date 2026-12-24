@@ -3151,27 +3151,29 @@ pub struct RpaCfg {
     pub frozen_core: FrozenCore,
     /// Number of imaginary-frequency quadrature points.
     ///
-    /// The fallback when unset is 20 for a pdep-rpa energy run, 16 for
-    /// `task = "optimize"` (finite-difference gradients re-run the RPA energy
-    /// 6·natoms times), and `ferric_gw::DEFAULT_N_QUAD` (40) for `gw`, whose
-    /// KS-started QP energies need more points (see that constant's
-    /// calibration). The scheme fallback is `gauss-legendre` on every surface
-    /// (see `quadrature`), matching the library `QuadratureConfig::default()`.
+    /// Unset: `ferric_rpa::config::DEFAULT_RPA_QUAD_POINTS` (20) for every RPA
+    /// correlation energy and gradient, `ferric_gw::DEFAULT_N_QUAD` (28) for
+    /// `gw` and `bse-tda`.
     pub n_quad: Option<usize>,
     /// Imaginary-frequency quadrature scheme. One of:
-    ///   "gauss-legendre" | "gl"           — GL nodes mapped via ω = u₀(1+x)/(1−x) (default)
+    ///   "elliptic"                        — midpoint rule on the reference's excitation energies, with a
+    ///                                       stated error bound (default of the RPA energies and gradients)
+    ///   "gauss-legendre" | "gl"           — GL nodes mapped via ω = u₀(1+x)/(1−x) (default of gw and bse-tda)
     ///   "minimax" | "mm"                  — GL nodes with literature-optimized u₀(n_quad)
     ///   "chebyshev-tan" | "chebyshev" | "ct" — Eshuis-Yarkony-Furche Chebyshev-2 nodes, ω = u₀ tan(π(1+x)/4)
     ///
-    /// Unknown values are a hard error. `u0` is honoured by "gauss-legendre" and
-    /// "chebyshev-tan"; "minimax" derives u₀ from `n_quad` and ignores it.
+    /// Unknown values are a hard error, and so is "elliptic" for `gw` and
+    /// `bse-tda`. `u0` is honoured by "gauss-legendre" and "chebyshev-tan";
+    /// "minimax" and "elliptic" set their own scale and ignore it with a
+    /// warning. `u0` without `quadrature` selects "gauss-legendre".
     pub quadrature: Option<String>,
+    /// Drop dielectric modes with |λ − 1| at or below this. Unset is 0: every
+    /// mode is kept, for energies, gradients and GW alike.
     pub trunc_thresh: Option<f64>,
     /// Nuclear gradient of `task = "optimize"`: `"analytic"` (Z-vector relaxed
     /// densities; full-rank, dense chi0, Coulomb only) or `"fd"` (3-point
     /// central finite difference, h = 5e-4 Bohr, `6 N_atoms` RHF + RPA
-    /// energies). Unset: analytic when the configuration allows it (an unset
-    /// `trunc_thresh` is then 0), else finite differences with the reason
+    /// energies). Unset: analytic when the configuration allows it, else finite differences with the reason
     /// printed and recorded in the certificate. An explicit `"analytic"` with
     /// a truncating `trunc_thresh` or a sparse `chi0_sparsity` is an error.
     /// Unknown values are a hard error.
@@ -3182,21 +3184,16 @@ pub struct RpaCfg {
     #[serde(alias = "davidson_conv_thresh")]
     pub eigensolver_conv_thresh: Option<f64>,
     /// χ₀ sparsity strategy. One of:
-    ///   "dense"            — dense MO-basis χ₀ (default; fastest ≤~20 atoms)
+    ///   "dense"            — dense MO-basis χ₀ (default, exact)
     ///   "boys"             — Boys-screened, default thresh 1e-4
     ///   `"boys:<thresh>"`    — Boys-screened with explicit threshold, e.g. "boys:1e-3"
-    ///   "auto"             — pick Dense/Boys by atom count (cutoff 30, thresh 1e-4)
-    ///   `"auto:<cutoff>"`    — auto with explicit atom cutoff, e.g. "auto:24"
-    ///   `"auto:<cutoff>:<thresh>"` — auto with explicit cutoff and Boys threshold
     ///
-    /// Recommendations (see `boys-screening-crossover`): Boys-screening's
-    /// per-orbital tile overhead makes it SLOWER than Dense below ~20 atoms and a
-    /// win only above the naphthalene-scale crossover, so the conservative auto
-    /// cutoff is 30. The 1e-4 default threshold keeps the auto-switch energy
-    /// within ~µHa of Dense; loosen to 1e-3 only on large aromatics where ~50%
-    /// pair reduction costs <1e-4 Ha. For reproducible benchmarks across sizes,
-    /// pin "dense" explicitly rather than "auto".
+    /// Only the name selects the screening; the molecule's size never does.
+    /// `"auto"` (which used to switch at 30 atoms) still parses, runs the dense
+    /// χ₀ and warns.
     pub chi0_sparsity: Option<String>,
+    /// Scale (Eₕ) of the "gauss-legendre" and "chebyshev-tan" maps. Unset:
+    /// 1.5 for the default grid of `gw` and `bse-tda`, else 0.5.
     pub u0: Option<f64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub run_diagnostics: bool,
@@ -3369,15 +3366,48 @@ impl RpaCfg {
         keys
     }
 
-    /// `[rpa] u0` (default: the library's quadrature scale).
-    pub fn quadrature_scale(&self) -> f64 {
-        self.u0
-            .unwrap_or(ferric_rpa::config::QuadratureConfig::default().u0)
+    /// The frequency quadrature of an RPA correlation energy or gradient.
+    pub fn rpa_quadrature(&self) -> Result<ferric_rpa::config::QuadratureConfig, String> {
+        use ferric_rpa::config::QuadratureConfig;
+        QuadratureConfig::from_keys(
+            self.quadrature.as_deref(),
+            self.n_quad,
+            self.u0,
+            QuadratureConfig::elliptic_default(),
+        )
+        .map_err(|e| format!("[rpa] {e}"))
+    }
+
+    /// The W grid of `gw` and `bse-tda`.
+    pub fn gw_quadrature(&self) -> Result<ferric_rpa::config::QuadratureConfig, String> {
+        ferric_gw::quadrature_from_keys(self.quadrature.as_deref(), self.n_quad, self.u0)
+            .map_err(|e| format!("[rpa] {e}"))
+    }
+
+    /// The PDEP-RPA configuration of the `[rpa]` keys on `quadrature`
+    /// ([`Self::rpa_quadrature`] or [`Self::gw_quadrature`]): the library's
+    /// defaults with every key that was set applied.
+    pub fn pdep_config(
+        &self,
+        quadrature: ferric_rpa::config::QuadratureConfig,
+        frozen_core: usize,
+        memory_budget_bytes: Option<usize>,
+    ) -> Result<ferric_rpa::PdepRpaConfig, String> {
+        self.warn_unused_conv_thresh();
+        let d = ferric_rpa::PdepRpaConfig::default();
+        Ok(ferric_rpa::PdepRpaConfig {
+            frozen_core,
+            trunc_thresh: self.trunc_thresh.unwrap_or(d.trunc_thresh),
+            quadrature,
+            run_diagnostics: self.run_diagnostics,
+            chi0_sparsity: self.parse_chi0_sparsity()?,
+            memory_budget_bytes,
+            ..d
+        })
     }
 
     /// The dRPA configuration of every rs-mp2-rpa route: the library's
-    /// defaults (20 Gauss-Legendre points, full rank) with the `[rpa]` keys
-    /// that kind reads applied.
+    /// defaults with the `[rpa]` keys that kind reads applied.
     pub fn rs_mp2_rpa_drpa(
         &self,
         memory_budget_bytes: Option<usize>,
@@ -3385,11 +3415,7 @@ impl RpaCfg {
         let d = ferric_rpa::RsMp2RpaConfig::default().drpa;
         Ok(ferric_rpa::PdepRpaConfig {
             trunc_thresh: self.trunc_thresh.unwrap_or(d.trunc_thresh),
-            quadrature: ferric_rpa::config::QuadratureConfig {
-                scheme: self.parse_quadrature()?,
-                n_points: self.n_quad.unwrap_or(d.quadrature.n_points),
-                u0: self.quadrature_scale(),
-            },
+            quadrature: self.rpa_quadrature()?,
             memory_budget_bytes,
             ..d
         })
@@ -3400,19 +3426,6 @@ impl RpaCfg {
         self.allow_partial_npz.unwrap_or(false)
     }
 
-    /// Parse the `chi0_sparsity` TOML string into a [`ferric_rpa::config::Chi0Sparsity`].
-    ///
-    /// Accepted forms (case-insensitive, whitespace-trimmed); an optional
-    /// `@<radius_bohr>` suffix on the boys/auto forms sets the G6 centroid
-    /// distance pre-filter (omit → ∞ = filter off, byte-identical to pre-G6):
-    ///   None / "dense"                 → Dense (default; backward compatible)
-    ///   "boys"                         → BoysScreened { thresh: 1e-4, dist: ∞ }
-    ///   `"boys:<thresh>"`                → BoysScreened with that threshold
-    ///   `"boys:<thresh>@<radius>"`       → …and that distance-cutoff radius (Bohr)
-    ///   "auto"                         → Auto { cutoff: 30, thresh: 1e-4, dist ∞ }
-    ///   `"auto:<cutoff>"`                → Auto with that atom cutoff
-    ///   `"auto:<cutoff>:<thresh>"`       → …and that Boys threshold
-    ///   `"auto:<cutoff>:<thresh>@<rad>"` → …and that distance-cutoff radius (Bohr)
     /// `[rpa] gradient` through the strict shared parser; `None` when unset
     /// (the default then resolves by `RpaGradientMethod::resolve_default`).
     pub fn requested_gradient(
@@ -3425,21 +3438,8 @@ impl RpaCfg {
             .transpose()
     }
 
-    /// `trunc_thresh` of an RPA `task = "optimize"`. An explicit value wins.
-    /// Unset, the analytic gradient (the default, or `gradient = "analytic"`)
-    /// differentiates the full-rank energy, so the fallback is 0; an explicit
-    /// `gradient = "fd"` keeps the 1e-4 truncation of the energy runs.
-    pub fn optimize_trunc_thresh(
-        &self,
-        requested: Option<ferric_rpa::gradient::RpaGradientMethod>,
-    ) -> f64 {
-        use ferric_rpa::gradient::RpaGradientMethod;
-        self.trunc_thresh.unwrap_or(match requested {
-            Some(RpaGradientMethod::FiniteDifference { .. }) => 1e-4,
-            _ => 0.0,
-        })
-    }
-
+    /// `[rpa] chi0_sparsity` through `Chi0Sparsity::parse_config_str`, which
+    /// lists the accepted forms.
     pub fn parse_chi0_sparsity(&self) -> Result<ferric_rpa::config::Chi0Sparsity, String> {
         // Canonical parser lives on the type (shared with the Python bindings).
         ferric_rpa::config::Chi0Sparsity::parse_config_str(self.chi0_sparsity.as_deref())
@@ -3455,25 +3455,6 @@ impl RpaCfg {
                  threshold; remove the key"
             );
         }
-    }
-
-    /// Parse the `[rpa] quadrature` TOML string into a [`ferric_rpa::config::QuadratureScheme`],
-    /// warning if `u0` was set but the chosen scheme ignores it.
-    ///
-    /// Unknown strings are an error (they used to silently run Gauss-Legendre).
-    pub fn parse_quadrature(&self) -> Result<ferric_rpa::config::QuadratureScheme, String> {
-        let scheme =
-            ferric_rpa::config::QuadratureScheme::parse_config_str(self.quadrature.as_deref())
-                .map_err(|e| format!("[rpa] quadrature: {e}"))?;
-        if self.u0.is_some() && !scheme.honours_u0() {
-            eprintln!(
-                "warning: [rpa] u0 is ignored by quadrature = \"{}\" \
-                 (it derives u0 from n_quad); remove u0 or pick \
-                 \"gauss-legendre\"/\"chebyshev-tan\"",
-                self.quadrature.as_deref().unwrap_or("minimax")
-            );
-        }
-        Ok(scheme)
     }
 }
 
@@ -12226,24 +12207,58 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    /// CLI default scheme with no `[rpa] quadrature` key is Gauss-Legendre
-    /// (documented in site/src/reference/input.md). Mutation: a `MiniMax`
-    /// fallback in `QuadratureScheme::parse_config_str(None)` fails this.
+    /// The default grids of site/src/reference/input.md: elliptic for the RPA
+    /// energies, Gauss-Legendre for GW. A named key is kept on both.
     #[test]
-    fn rpa_quadrature_unset_is_gauss_legendre() {
-        let cfg = RpaCfg::default();
+    fn rpa_quadrature_defaults_and_named_keys() {
+        use ferric_rpa::config::{QuadratureConfig, QuadratureScheme};
+        let unset = RpaCfg::default();
         assert_eq!(
-            cfg.parse_quadrature().unwrap(),
-            ferric_rpa::config::QuadratureScheme::GaussLegendre
+            unset.rpa_quadrature().unwrap(),
+            QuadratureConfig::elliptic_default()
         );
-        let mm = RpaCfg {
-            quadrature: Some("minimax".into()),
+        assert_eq!(
+            unset.gw_quadrature().unwrap(),
+            ferric_gw::default_quadrature()
+        );
+        let named = |s: &str| RpaCfg {
+            quadrature: Some(s.into()),
             ..RpaCfg::default()
         };
-        assert_eq!(
-            mm.parse_quadrature().unwrap(),
-            ferric_rpa::config::QuadratureScheme::MiniMax
-        );
+        for q in [
+            named("minimax").rpa_quadrature().unwrap(),
+            named("minimax").gw_quadrature().unwrap(),
+        ] {
+            assert_eq!(q.scheme, QuadratureScheme::MiniMax);
+        }
+        assert!(named("elliptic").rpa_quadrature().is_ok());
+        let e = named("elliptic").gw_quadrature().unwrap_err();
+        assert!(e.contains("[rpa] quadrature"), "{e}");
+        assert!(named("gauss").rpa_quadrature().is_err());
+    }
+
+    /// The `[rpa]` keys reach the library configuration; unset keeps full rank
+    /// and the dense chi0.
+    #[test]
+    fn pdep_config_is_the_library_default_plus_the_keys() {
+        let unset = RpaCfg::default();
+        let c = unset
+            .pdep_config(unset.rpa_quadrature().unwrap(), 2, Some(7))
+            .unwrap();
+        assert_eq!((c.frozen_core, c.memory_budget_bytes), (2, Some(7)));
+        assert_eq!(c.trunc_thresh, 0.0);
+        assert_eq!(c.chi0_sparsity, ferric_rpa::Chi0Sparsity::Dense);
+        let set = RpaCfg {
+            trunc_thresh: Some(1e-4),
+            chi0_sparsity: Some("boys".into()),
+            run_diagnostics: true,
+            ..RpaCfg::default()
+        };
+        let c = set
+            .pdep_config(set.rpa_quadrature().unwrap(), 0, None)
+            .unwrap();
+        assert_eq!((c.trunc_thresh, c.run_diagnostics), (1e-4, true));
+        assert_ne!(c.chi0_sparsity, ferric_rpa::Chi0Sparsity::Dense);
     }
 
     // ---- [output]: the JSON run log's config surface ----
@@ -14436,7 +14451,7 @@ formulation = "delta-lr"
                 dist_cutoff: INF
             }
         );
-        // boys/auto with an explicit `@<radius>` distance cutoff (Bohr).
+        // boys with an explicit `@<radius>` distance cutoff (Bohr).
         assert_eq!(
             mk(Some("boys:1e-3@12")).unwrap(),
             Chi0Sparsity::BoysScreened {
@@ -14444,48 +14459,16 @@ formulation = "delta-lr"
                 dist_cutoff: 12.0
             }
         );
-        assert_eq!(
-            mk(Some("auto:24:5e-4@8")).unwrap(),
-            Chi0Sparsity::Auto {
-                boys_thresh: 5e-4,
-                atom_cutoff: 24,
-                dist_cutoff: 8.0
-            }
-        );
-        // auto with defaults (cutoff 30, thresh 1e-4), explicit cutoff, explicit cutoff+thresh.
-        assert_eq!(
-            mk(Some("auto")).unwrap(),
-            Chi0Sparsity::Auto {
-                boys_thresh: 1e-4,
-                atom_cutoff: 30,
-                dist_cutoff: INF
-            }
-        );
-        assert_eq!(
-            mk(Some("auto:24")).unwrap(),
-            Chi0Sparsity::Auto {
-                boys_thresh: 1e-4,
-                atom_cutoff: 24,
-                dist_cutoff: INF
-            }
-        );
-        assert_eq!(
-            mk(Some("auto:24:5e-4")).unwrap(),
-            Chi0Sparsity::Auto {
-                boys_thresh: 5e-4,
-                atom_cutoff: 24,
-                dist_cutoff: INF
-            }
-        );
-        // case-insensitive + whitespace tolerant.
-        assert_eq!(
-            mk(Some("  AUTO ")).unwrap(),
-            Chi0Sparsity::Auto {
-                boys_thresh: 1e-4,
-                atom_cutoff: 30,
-                dist_cutoff: INF
-            }
-        );
+        // "auto" names no approximation: the dense chi0 at any size.
+        for auto in [
+            "auto",
+            "auto:24",
+            "auto:24:5e-4",
+            "auto:24:5e-4@8",
+            "  AUTO ",
+        ] {
+            assert_eq!(mk(Some(auto)).unwrap(), Chi0Sparsity::Dense, "{auto}");
+        }
         // garbage → error (not silently ignored).
         assert!(mk(Some("frobnicate")).is_err());
         assert!(mk(Some("boys:notanumber")).is_err());
@@ -16118,6 +16101,10 @@ mod cli_wired_keys_tests {
         let c = |extra: &str| cfg("rs-mp2-rpa", "energy", 1, extra);
         let d = c("").rpa.rs_mp2_rpa_drpa(None).unwrap();
         assert_eq!((d.quadrature.n_points, d.trunc_thresh), (20, 0.0));
+        assert_eq!(
+            d.quadrature.scheme,
+            ferric_rpa::config::QuadratureScheme::Elliptic
+        );
         let set = c("[rpa]\nn_quad = 12\nu0 = 0.7\nquadrature = \"ct\"\ntrunc_thresh = 1e-5\n");
         set.validate_cli_wired_keys().unwrap();
         let d = set.rpa.rs_mp2_rpa_drpa(Some(7)).unwrap();
@@ -17328,19 +17315,24 @@ mod rpa_gradient_default_tests {
     }
 
     /// An unset `[rpa] gradient` is not parsed to a method (it resolves in
-    /// `RpaGradientMethod::resolve_default`), and the unset `trunc_thresh` of
-    /// an optimization is 0 for it and for `"analytic"`, 1e-4 for `"fd"`.
+    /// `RpaGradientMethod::resolve_default`), and the unset `trunc_thresh` is 0
+    /// whatever the gradient method.
     #[test]
-    fn unset_gradient_resolves_late_and_trunc_thresh_follows_the_method() {
+    fn unset_gradient_resolves_late_and_every_method_is_full_rank() {
+        let trunc = |c: &RpaCfg| {
+            c.pdep_config(c.rpa_quadrature().unwrap(), 0, None)
+                .unwrap()
+                .trunc_thresh
+        };
         let c = rpa(None, None);
         let req = c.requested_gradient().unwrap();
         assert_eq!(req, None);
-        assert_eq!(c.optimize_trunc_thresh(req), 0.0);
+        assert_eq!(trunc(&c), 0.0);
 
         let c = rpa(Some("analytic"), None);
         let req = c.requested_gradient().unwrap();
         assert_eq!(req, Some(RpaGradientMethod::Analytic));
-        assert_eq!(c.optimize_trunc_thresh(req), 0.0);
+        assert_eq!(trunc(&c), 0.0);
 
         let c = rpa(Some("fd"), None);
         let req = c.requested_gradient().unwrap();
@@ -17348,10 +17340,10 @@ mod rpa_gradient_default_tests {
             req,
             Some(RpaGradientMethod::FiniteDifference { .. })
         ));
-        assert_eq!(c.optimize_trunc_thresh(req), 1e-4);
+        assert_eq!(trunc(&c), 0.0);
 
         let c = rpa(None, Some(1e-3));
-        assert_eq!(c.optimize_trunc_thresh(None), 1e-3);
+        assert_eq!(trunc(&c), 1e-3);
         assert!(rpa(Some("numeric"), None).requested_gradient().is_err());
     }
 

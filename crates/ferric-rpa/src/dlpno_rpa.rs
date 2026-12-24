@@ -317,7 +317,8 @@ fn rpa_energy_in_reduced_basis(
     let n_keep = config.n_kept_modes(&lz.eigenvalues);
     let v_kept = lz.eigenvectors.slice(s![.., ..n_keep]).to_owned();
 
-    let (quad_freqs, quad_weights) = crate::quadrature::build_quadrature(&config.quadrature);
+    let grid = crate::quadrature::build_quadrature(&config.quadrature, &[(eps_occ, eps_vir)])?;
+    let (quad_freqs, quad_weights) = (grid.freqs, grid.weights);
     let summands = crate::energy::eval_trace_log_summands_budgeted(
         &v_kept,
         b_ov,

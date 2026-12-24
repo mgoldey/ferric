@@ -688,8 +688,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
              the lowest five singlets match an independent numpy BSE-TDA to 2e-10 Ha given \
              the same quasiparticle energies (H2O cc-pVDZ/aug-cc-pVDZ, NH3 and CH2O cc-pVDZ), \
              but those come from the internal G0W0 at the [rpa] settings of this run, which \
-             match PySCF only at n_quad = 100 and trunc_thresh = 0 (the defaults are \
-             coarser).",
+             are compared with PySCF only on its own grid (n_quad = 100, u0 = 0.5).",
         ),
         before_scf: Some(crate::preflight_bse_tda),
         energy: Some(Energy::OnReference(|r| {

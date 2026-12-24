@@ -147,20 +147,6 @@ fn terf_b_refuses_the_boys_screened_chi0() {
     assert_refused(run(&sys, &cfg), "chi0_sparsity");
 }
 
-/// `Auto` resolves to the Boys-screened chi0 once the molecule has at least
-/// `atom_cutoff` atoms; H2 has two.
-#[test]
-fn terf_b_refuses_an_auto_sparsity_that_resolves_to_boys() {
-    let sys = h2();
-    let mut cfg = terf_b();
-    cfg.drpa.chi0_sparsity = Chi0Sparsity::Auto {
-        boys_thresh: 1e-4,
-        atom_cutoff: 2,
-        dist_cutoff: f64::INFINITY,
-    };
-    assert_refused(run(&sys, &cfg), "chi0_sparsity");
-}
-
 #[test]
 fn terf_b_refuses_the_inverse_dielectric() {
     let sys = h2();

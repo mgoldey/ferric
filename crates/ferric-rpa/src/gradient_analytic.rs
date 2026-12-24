@@ -469,14 +469,18 @@ pub fn rpa_analytic_gradient_from_rhf(
     let _charge = plan.commit()?;
     let eps = rhf.eps_r();
     let (first, nocc_total) = (ri.first_occ, ri.nocc_total);
-    let (freqs, weights) = build_quadrature(&cfg.quadrature);
+    let (eps_occ, eps_vir) = (
+        &eps[first..nocc_total],
+        &eps[nocc_total..nocc_total + ri.nvir],
+    );
+    let grid = build_quadrature(&cfg.quadrature, &[(eps_occ, eps_vir)])?;
     let dens = acc.time("frequency loop (Γ, P_oo, P_vv)", || {
         rpa_ri_densities(
             &ri.b_ov,
-            &eps[first..nocc_total],
-            &eps[nocc_total..nocc_total + ri.nvir],
-            &freqs,
-            &weights,
+            eps_occ,
+            eps_vir,
+            &grid.freqs,
+            &grid.weights,
             order,
         )
     })?;

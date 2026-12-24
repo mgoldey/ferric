@@ -141,7 +141,7 @@ impl PyRsMp2RpaResult {
 /// "coupled-rings"; `attenuator` "erf" with `omega` in A^-1, "terf" with
 /// `r0` in A, or "both": the erf points of `omega`, then the terf points of
 /// `r0`, from one SCF and one Coulomb stage). `n_quad`: frequency points of
-/// every dRPA (default 20).
+/// every dRPA (default 20, elliptic rule).
 ///
 /// On ROHF orbitals (`read_reference`) `total_energy` includes `e_singles`.
 ///
@@ -1118,7 +1118,6 @@ pub(crate) fn run_pdep_rpa(
         read_reference_other_build,
     )?;
     let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
-    use ferric_rpa::config::{QuadratureConfig, QuadratureScheme, SternheimerConfig};
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let prop_kwargs = PropertyKwargs {
         properties,
@@ -1164,6 +1163,23 @@ pub(crate) fn run_pdep_rpa(
     }
 
     use ferric_rpa::{run_pdep_rpa_on, PdepRpaConfig};
+    let cfg = PdepRpaConfig {
+        run_diagnostics,
+        // Off by default: the stack is N_quad x M^2 doubles the energy does
+        // not need, and asking for it keeps the static-eigenbasis route.
+        need_inv_dielectric_freq: with_inv_dielectric_freq,
+        ..crate::gw::PdepArgs {
+            frozen_core: frozen_core.unwrap_or(0),
+            n_quad,
+            quadrature,
+            u0,
+            trunc_thresh,
+            eigensolver_conv_thresh,
+            chi0_sparsity,
+            memory_budget_gb,
+        }
+        .for_rpa()?
+    };
 
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
@@ -1200,39 +1216,6 @@ pub(crate) fn run_pdep_rpa(
         &df_guess,
     )?;
 
-    // Canonical parser (shared with the CLI): unknown schemes error rather than
-    // silently running Gauss-Legendre.
-    let scheme = QuadratureScheme::parse_config_str(quadrature)
-        .map_err(|e| crate::errors::input_err(format!("quadrature: {e}")))?;
-    if u0.is_some() && !scheme.honours_u0() {
-        eprintln!(
-            "warning: u0 is ignored by quadrature='minimax' (it derives u0 from \
-             n_quad); pass quadrature='gauss-legendre' or 'chebyshev-tan' to use it"
-        );
-    }
-    warn_unused_conv_thresh(eigensolver_conv_thresh);
-    let cfg = PdepRpaConfig {
-        frozen_core: frozen_core.unwrap_or(0),
-        // The analytic gradient differentiates the full-rank energy.
-        trunc_thresh: trunc_thresh.unwrap_or(if with_gradient { 0.0 } else { 1e-4 }),
-        eigensolver_max_vecs: 0,
-        quadrature: QuadratureConfig {
-            scheme,
-            n_points: n_quad.unwrap_or(20),
-            u0: u0.unwrap_or(0.5),
-        },
-        sternheimer: SternheimerConfig::default(),
-        run_diagnostics,
-        eigensolver: ferric_rpa::Eigensolver::default(),
-        chi0_backend: ferric_rpa::config::Chi0Backend::default(),
-        chi0_sparsity: ferric_rpa::config::Chi0Sparsity::parse_config_str(chi0_sparsity)
-            .map_err(make_err)?,
-        memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
-        // Off by default: the stack is N_quad x M^2 doubles the energy does
-        // not need, and asking for it keeps the static-eigenbasis route.
-        need_inv_dielectric_freq: with_inv_dielectric_freq,
-        need_eigenvalues_freq: true,
-    };
     let r = run_pdep_rpa_on(&dfbs, &rhf, &cfg).map_err(make_err)?;
     if !r.eigensolver_converged {
         eprintln!(
@@ -1365,7 +1348,7 @@ pub(crate) fn run_u_pdep_rpa(
     energy_only: bool,
 ) -> PyResult<PyPdepRpaResult> {
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
-    use ferric_rpa::config::{Chi0Sparsity, QuadratureConfig, QuadratureScheme, SternheimerConfig};
+    use ferric_rpa::config::Chi0Sparsity;
     const WHO: &str = "run_u_pdep_rpa";
     // Every keyword is checked before the SCF.
     let spin = crate::gw::parse_open_shell_reference(reference, "run_pdep_rpa")?;
@@ -1389,20 +1372,26 @@ pub(crate) fn run_u_pdep_rpa(
         )));
     }
     let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
-    let scheme = QuadratureScheme::parse_config_str(quadrature)
-        .map_err(|e| crate::errors::input_err(format!("quadrature: {e}")))?;
-    let chi0_sparsity = Chi0Sparsity::parse_config_str(chi0_sparsity).map_err(make_err)?;
-    if let Chi0Sparsity::BoysScreened { .. } = chi0_sparsity.resolve(mol.inner.atoms.len()) {
+    let cfg = ferric_rpa::PdepRpaConfig {
+        need_eigenvalues_freq: !energy_only,
+        ..crate::gw::PdepArgs {
+            frozen_core: frozen_core.unwrap_or(0),
+            n_quad,
+            quadrature,
+            u0,
+            trunc_thresh,
+            eigensolver_conv_thresh,
+            chi0_sparsity,
+            memory_budget_gb,
+        }
+        .for_rpa()?
+    };
+    if let Chi0Sparsity::BoysScreened { .. } = cfg.chi0_sparsity {
         return Err(crate::errors::input_err(format!(
-            "{WHO}: chi0_sparsity {chi0_sparsity:?} resolves to the Boys-screened chi0, which is \
-             closed-shell only; use chi0_sparsity=\"dense\" (or run_pdep_rpa on a closed shell)"
+            "{WHO}: chi0_sparsity {:?} is the Boys-screened chi0, which is closed-shell only; \
+             use chi0_sparsity=\"dense\" (or run_pdep_rpa on a closed shell)",
+            cfg.chi0_sparsity
         )));
-    }
-    if u0.is_some() && !scheme.honours_u0() {
-        eprintln!(
-            "warning: u0 is ignored by quadrature='minimax' (it derives u0 from \
-             n_quad); pass quadrature='gauss-legendre' or 'chebyshev-tan' to use it"
-        );
     }
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let sys = prepare(py, mol, basis_set)?;
@@ -1446,25 +1435,6 @@ pub(crate) fn run_u_pdep_rpa(
             &scf_config,
             spin,
         )?,
-    };
-    warn_unused_conv_thresh(eigensolver_conv_thresh);
-    let cfg = ferric_rpa::PdepRpaConfig {
-        frozen_core: frozen_core.unwrap_or(0),
-        trunc_thresh: trunc_thresh.unwrap_or(1e-4),
-        eigensolver_max_vecs: 0,
-        quadrature: QuadratureConfig {
-            scheme,
-            n_points: n_quad.unwrap_or(20),
-            u0: u0.unwrap_or(0.5),
-        },
-        sternheimer: SternheimerConfig::default(),
-        run_diagnostics: false,
-        eigensolver: ferric_rpa::Eigensolver::default(),
-        chi0_backend: ferric_rpa::config::Chi0Backend::default(),
-        chi0_sparsity,
-        memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
-        need_inv_dielectric_freq: false,
-        need_eigenvalues_freq: !energy_only,
     };
     let r = py
         .detach(|| {

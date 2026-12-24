@@ -75,43 +75,92 @@ use ferric_core::orbitals::{ActiveOccupied, OrbitalSpace, OrbitalSpaces};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_rpa::config::PdepRpaConfig;
+use ferric_rpa::config::{PdepRpaConfig, QuadratureConfig, QuadratureScheme};
 use ferric_rpa::{run_pdep_rpa, PdepRpaResult};
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::Array1;
 
-/// Clone a PDEP-RPA config with `need_inv_dielectric_freq` forced on. Every GW
-/// method's Σ_c reads `PdepRpaResult.inv_dielectric_freq`, so the GW crate sets
-/// the flag itself rather than trusting the external caller to have set it
+/// The PDEP-RPA config a GW run screens with: `cfg` on
+/// [`self_energy_quadrature`], with `need_inv_dielectric_freq` forced on. Every
+/// GW method's Σ_c reads `PdepRpaResult.inv_dielectric_freq`, so the GW crate
+/// sets the flag itself rather than trusting the external caller to have set it
 /// (M9 memory gate: energy-only RPA runs default it off).
 fn with_inv_dielectric(cfg: &PdepRpaConfig) -> PdepRpaConfig {
-    let mut c = cfg.clone();
-    c.need_inv_dielectric_freq = true;
-    c
+    PdepRpaConfig {
+        need_inv_dielectric_freq: true,
+        quadrature: self_energy_quadrature(&cfg.quadrature),
+        ..cfg.clone()
+    }
 }
 
-/// Default number of Gauss–Legendre points (u₀ = 0.5) of the W frequency
-/// grid for GW and U-GW, as the CLI `gw` kind and Python `run_gw` /
-/// `run_u_gw` use it when `n_quad` is unset. GW has its own default because it
-/// needs more points than PDEP-RPA correlation energies (20 points there).
+/// Default number of frequency points of the W grid for GW, U-GW and BSE, as
+/// the CLI kinds `gw` and `bse-tda` and Python `run_gw`, `run_u_gw` and
+/// `run_bse_*` use it when `n_quad` is unset.
+pub const DEFAULT_N_QUAD: usize = 28;
+
+/// Scale u₀ (Eₕ) of the default W grid's Gauss–Legendre map.
+pub const DEFAULT_QUAD_U0: f64 = 1.5;
+
+/// The default W grid of every GW and BSE run: Gauss–Legendre with
+/// [`DEFAULT_N_QUAD`] points and u₀ = [`DEFAULT_QUAD_U0`].
 ///
-/// Calibrated 2026-11-06 against the validated settings (n_quad = 100,
-/// trunc_thresh = 0) on H2O, NH3, CH4, CO, N2, HF, C2H4 and CH2O at cc-pVDZ
-/// (H2O, NH3 and N2 also at aug-cc-pVDZ), plus OH and NH2. The HOMO/LUMO
-/// error depends on the starting point. From @HF, evGW₀@HF, evGW@HF and
-/// U-G0W0@UHF it is ≤ 0.08 meV at any n_quad ≥ 20. From G0W0@PBE it is
-/// 21.5 meV at 20 points (NH3/cc-pVDZ HOMO), 9.3 meV at 30 and 5.7 meV at 40,
-/// and it does not fall monotonically with n_quad (3.3 meV at 60, 1.5 at 50).
-/// The bar is 10 meV on HOMO and LUMO, and
-/// `tests/validation_gw_defaults.rs` pins it. Those @PBE numbers were taken
-/// with the plain Gauss–Legendre Σc sum, which does not converge in n_quad
-/// for states far from ε_F. Since 2026-11-09 every driver on the default
-/// scaled Gauss–Legendre grid integrates the Σc kernel exactly against the
-/// interpolated W (`sigma::sigma_c_at_z_product`); other grids (e.g.
-/// Chebyshev–Tan) keep the plain sum. Between 40 and 100 points the whole QP
-/// window (HOMO−2 … LUMO+2) of G0W0@PBE (CH2O, NH3) has a 1 meV bar, and so
-/// do the α/β frontier states (HOMO, LUMO) of U-G0W0@UKS (OH, NH2).
-pub const DEFAULT_N_QUAD: usize = 40;
+/// Σ_c integrates its kernel exactly against W interpolated on mapped
+/// Gauss–Legendre nodes (`sigma::sigma_c_at_z_product`), so the grid is not the
+/// elliptic rule of the RPA correlation energies, whose error bound covers the
+/// energy integrand and not Σ_c.
+///
+/// The pair was chosen on G0W0@HF and G0W0@PBE at full rank, every occupied
+/// state and the lowest virtual ones, against at least 120 points: H2O, NH3,
+/// CO, CH2O, C2H4, HCl, Ne and LiH at cc-pVDZ and H2O at aug-cc-pVDZ. The worst
+/// state misses by 0.02 meV. At 24 points the LiH HOMO misses by 0.2 meV; at
+/// u₀ = 0.5 with 40 points core states miss by up to 1.8 meV and the HOMO by
+/// 4 meV (HCl). `tests/validation_gw_defaults.rs` pins the frontier states
+/// against 100 points at u₀ = 0.5.
+pub fn default_quadrature() -> QuadratureConfig {
+    QuadratureConfig {
+        scheme: QuadratureScheme::GaussLegendre,
+        n_points: DEFAULT_N_QUAD,
+        u0: DEFAULT_QUAD_U0,
+    }
+}
+
+/// The W grid the user keys `quadrature`, `n_quad` and `u0` ask for
+/// ([`QuadratureConfig::from_keys`] over [`default_quadrature`]), for the CLI
+/// `[rpa]` section and Python alike. Naming the elliptic rule is an error.
+pub fn quadrature_from_keys(
+    scheme: Option<&str>,
+    n_points: Option<usize>,
+    u0: Option<f64>,
+) -> Result<QuadratureConfig, String> {
+    let q = QuadratureConfig::from_keys(scheme, n_points, u0, default_quadrature())?;
+    if q.scheme == QuadratureScheme::Elliptic {
+        return Err(
+            "quadrature = \"elliptic\" bounds the error of RPA correlation energies, not of the \
+             GW self-energy; use \"gauss-legendre\" (the GW default), \"minimax\" or \
+             \"chebyshev-tan\""
+                .to_string(),
+        );
+    }
+    Ok(q)
+}
+
+/// The W grid a run with `q` uses. [`PdepRpaConfig::default`] carries the
+/// elliptic rule of the RPA energies, which Σ_c cannot use
+/// ([`default_quadrature`]): that default becomes the GW default, and an
+/// elliptic rule with another number of points keeps the number on the GW map.
+/// Any other scheme runs as given.
+pub fn self_energy_quadrature(q: &QuadratureConfig) -> QuadratureConfig {
+    if *q == QuadratureConfig::elliptic_default() {
+        default_quadrature()
+    } else if q.scheme == QuadratureScheme::Elliptic {
+        QuadratureConfig {
+            n_points: q.n_points,
+            ..default_quadrature()
+        }
+    } else {
+        q.clone()
+    }
+}
 
 /// The system every GW stage reads: the molecule, the orbital and
 /// auxiliary bases, and the two-electron operator of the RI factorization.

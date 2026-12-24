@@ -180,7 +180,7 @@ fn gw_logs_a_certificate_record_with_the_calibrated_envelope_caveat() {
     let warned = c["warnings"].as_array().unwrap().iter().any(|w| {
         w.as_str()
             .unwrap()
-            .contains("u0 = 0.5, n_quad = 16, trunc_thresh = 1e-4")
+            .contains("u0 = 1.5, n_quad = 16, trunc_thresh = 0")
     });
     assert!(warned, "{c}");
 }

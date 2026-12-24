@@ -2,8 +2,8 @@
 //!
 //! `validation_gw.rs` proves ferric's GW against PySCF `gw_ac`/`ugw_ac` at
 //! matched settings (`n_quad = 100`, `trunc_thresh = 0`, evGW to 1e-7 Ha).
-//! The CLI and Python defaults are coarser: Gauss–Legendre
-//! `n_quad = ferric_gw::DEFAULT_N_QUAD` (40), `trunc_thresh = 1e-4`,
+//! The CLI and Python defaults use fewer frequencies: Gauss–Legendre
+//! `ferric_gw::default_quadrature` (28 points, u₀ = 1.5), full rank,
 //! `ev_conv_thresh = 1e-4`, `max_ev_iter = 20`. This file pins the difference
 //! between the two, ferric against ferric on the same SCF:
 //!
@@ -16,7 +16,17 @@
 //!     --test validation_gw_defaults --run-ignored only
 //! ```
 //!
-//! # The calibration this pins (2026-11-06, plain Σc quadrature)
+//! # Why these defaults
+//!
+//! With the Σc kernel integrated exactly (`sigma::sigma_c_at_z_product`) the
+//! frequency error left is W's interpolation. Against at least 120 points at
+//! full rank, G0W0@HF and @PBE of H2O, NH3, CO, CH2O, C2H4, HCl, Ne and LiH at
+//! cc-pVDZ and H2O at aug-cc-pVDZ, the default grid misses by at most 0.02 meV
+//! over every occupied state and the lowest virtual ones; 40 points at u₀ = 0.5
+//! with `trunc_thresh = 1e-4` missed by up to 4 meV (HCl HOMO) and 1.8 meV
+//! (CO 1s). What remains at the defaults is `ev_conv_thresh` (0.11 meV).
+//!
+//! # Earlier calibration (2026-11-06, plain Σc quadrature, u₀ = 0.5)
 //!
 //! One knob at a time from the validated settings, H2O, NH3, CH4, CO, N2, HF,
 //! C2H4, CH2O at cc-pVDZ (H2O, NH3, N2 also at aug-cc-pVDZ), OH and NH2
@@ -24,16 +34,15 @@
 //!
 //! | knob | G0W0@PBE | @HF starts (G0W0, evGW₀, evGW, U-G0W0@UHF) |
 //! |---|---:|---:|
-//! | n_quad 20 (old default) | 21.5 meV (NH3/cc-pVDZ HOMO) | 0.05 meV |
+//! | n_quad 20 | 21.5 meV (NH3/cc-pVDZ HOMO) | 0.05 meV |
 //! | n_quad 30 | 9.3 meV (CH2O LUMO) | 0.06 meV |
-//! | n_quad 40 (default) | 5.7 meV (NH3/cc-pVDZ HOMO) | 0.06 meV |
-//! | trunc_thresh 1e-4 (default) | 0.26 meV | 0.04 meV |
+//! | n_quad 40 | 5.7 meV (NH3/cc-pVDZ HOMO) | 0.06 meV |
+//! | trunc_thresh 1e-4 | 0.26 meV | 0.04 meV |
 //! | ev_conv_thresh 1e-4 (default) | — | 0.11 meV |
 //!
-//! `BAR_MEV` = 10 meV. Why that bar: it is an order of magnitude below the
-//! ~0.1 eV scatter between GW codes on GW100 and below the basis-set error of
-//! cc-pVDZ, so the defaults do not change any conclusion drawn at the
-//! validated settings.
+//! `BAR_MEV` = 1 meV: two orders of magnitude below the ~0.1 eV scatter
+//! between GW codes on GW100, and above the 0.1 meV of `ev_conv_thresh` and the
+//! 0.06 meV the 100-point reference grid at u₀ = 0.5 may itself be off by.
 //!
 //! Since 2026-11-09 the closed-shell drivers integrate the Σc kernel exactly
 //! too (`sigma::sigma_c_at_z_product`; wiki/notes/gw-deep-states-2026-11-09).
@@ -69,7 +78,7 @@ use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_gw::vxc_mo::{vxc_diagonal_mo_on_grids, JkRoute};
-use ferric_gw::{run_gw, run_u_gw, GwConfig, GwMethod, DEFAULT_N_QUAD};
+use ferric_gw::{default_quadrature, run_gw, run_u_gw, GwConfig, GwMethod, DEFAULT_N_QUAD};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_rpa::config::{PdepRpaConfig, QuadratureConfig, QuadratureScheme};
@@ -80,7 +89,7 @@ use ferric_scf::uhf::solve_uhf;
 
 const HA_TO_MEV: f64 = 27_211.386_245_988;
 /// Worst |ΔE_QP| on HOMO and LUMO the defaults may show (see the module doc).
-const BAR_MEV: f64 = 10.0;
+const BAR_MEV: f64 = 1.0;
 
 fn workspace_root() -> PathBuf {
     let looks_like_root = |p: &Path| {
@@ -130,7 +139,7 @@ fn default_pdep(n_quad: usize) -> PdepRpaConfig {
     PdepRpaConfig {
         quadrature: QuadratureConfig {
             n_points: n_quad,
-            ..Default::default()
+            ..default_quadrature()
         },
         need_inv_dielectric_freq: true,
         ..Default::default()
@@ -392,7 +401,7 @@ fn closed_window(system: &str, xc: &str) -> impl Fn(usize) -> Vec<f64> {
             &sys.dfbs,
             Operator::coulomb(),
             &scf,
-            &pdep_at(n_quad, 0.0),
+            &pdep_at(n_quad),
             &GwConfig::default(),
             Some(&vxc),
         )
@@ -420,17 +429,17 @@ fn window_worst_mev(ctx: &str, what: &str, a: &[f64], b: &[f64]) -> f64 {
     w
 }
 
-/// n_quad 40 (the default) vs 100 within `CLOSED_NQUAD_BAR_MEV` on every
+/// The default grid vs 100 points within `CLOSED_NQUAD_BAR_MEV` on every
 /// window state; the coarse control MISSES that bar, so the comparison sees
 /// the frequency grid.
 fn closed_nquad_case(system: &str) {
     let go = closed_window(system, "pbe");
     let ctx = format!("{system} G0W0@PBE");
     let v = go(100);
-    let w40 = window_worst_mev(&ctx, "n_quad = 40", &go(DEFAULT_N_QUAD), &v);
+    let w_def = window_worst_mev(&ctx, "default grid", &go(DEFAULT_N_QUAD), &v);
     assert!(
-        w40 <= CLOSED_NQUAD_BAR_MEV,
-        "{ctx}: n_quad 40 vs 100 differ by {w40:.4} meV > {CLOSED_NQUAD_BAR_MEV} meV on the window"
+        w_def <= CLOSED_NQUAD_BAR_MEV,
+        "{ctx}: the default grid vs 100 points differ by {w_def:.4} meV > {CLOSED_NQUAD_BAR_MEV} meV on the window"
     );
     let wc = window_worst_mev(
         &ctx,
@@ -460,7 +469,7 @@ fn g0w0_pbe_nh3_window_converges_in_n_quad() {
 /// U-G0W0@UKS/PBE (OH, NH2): the frequency integral of Σc is done by product
 /// integration (`sigma::sigma_c_at_z_product`), so the frontier QP energies
 /// converge in n_quad. MEASURED 2026-11-08 (wiki/notes/ugw-uks-2026-11-08):
-/// OH and NH2 frontier states agree between n_quad = 40 and 100 to
+/// OH and NH2 frontier states agree between n_quad = 40 and 100 (u₀ = 0.5) to
 /// ≤ 0.005 meV; with the plain quadrature the OH β HOMO moves 66 meV
 /// between 80 and 100 and was off by up to 1.7 eV at 40.
 const UKS_NQUAD_BAR_MEV: f64 = 1.0;
@@ -517,33 +526,34 @@ fn uks_frontier(system: &str) -> impl Fn(&PdepRpaConfig, &GwConfig) -> [[f64; 2]
     }
 }
 
-fn pdep_at(n_quad: usize, trunc: f64) -> PdepRpaConfig {
-    PdepRpaConfig {
-        trunc_thresh: trunc,
-        ..default_pdep(n_quad)
+/// The default grid at its own point count, else `n_quad` points of the
+/// validated map (u₀ = 0.5), on which the coarse controls were measured.
+fn pdep_at(n_quad: usize) -> PdepRpaConfig {
+    if n_quad == DEFAULT_N_QUAD {
+        return default_pdep(n_quad);
     }
+    let mut c = validated_pdep();
+    c.quadrature.n_points = n_quad;
+    c
 }
 
-/// U-G0W0@UKS converges in n_quad: the default grid (40) vs 100 at full
-/// rank within `UKS_NQUAD_BAR_MEV`; the full defaults within the row's
-/// `BAR_MEV`; and the coarse control (6 points) MISSES the 1 meV bar, so
-/// the comparison sees the frequency grid.
+/// U-G0W0@UKS converges in n_quad: the defaults vs 100 points within
+/// `UKS_NQUAD_BAR_MEV` and the row's `BAR_MEV`; and the coarse control
+/// MISSES the 1 meV bar, so the comparison sees the frequency grid.
 fn uks_case(system: &str) {
     let go = uks_frontier(system);
     let gw0 = GwConfig::default();
-    let v = go(&pdep_at(100, 0.0), &gw0);
-    let d40 = go(&pdep_at(DEFAULT_N_QUAD, 0.0), &gw0);
-    let coarse = go(&pdep_at(UKS_COARSE_N_QUAD, 0.0), &gw0);
+    let v = go(&pdep_at(100), &gw0);
+    let coarse = go(&pdep_at(UKS_COARSE_N_QUAD), &gw0);
     let defaults = go(&default_pdep(DEFAULT_N_QUAD), &gw0);
     let mut worst_coarse = 0.0_f64;
     for (s, spin) in ["alpha", "beta"].iter().enumerate() {
         let ctx = format!("{system} U-G0W0@UKS {spin}");
-        let w = worst_mev(&ctx, "n_quad = 40", d40[s], v[s]);
+        let w = assert_defaults_within_bar(&ctx, [v[s], defaults[s]]);
         assert!(
             w <= UKS_NQUAD_BAR_MEV,
-            "{ctx}: n_quad 40 vs 100 differ by {w:.4} meV > {UKS_NQUAD_BAR_MEV} meV"
+            "{ctx}: the default grid vs 100 points differ by {w:.4} meV > {UKS_NQUAD_BAR_MEV} meV"
         );
-        assert_defaults_within_bar(&ctx, [v[s], defaults[s]]);
         worst_coarse = worst_coarse.max(worst_mev(
             &ctx,
             &format!("n_quad = {UKS_COARSE_N_QUAD}"),

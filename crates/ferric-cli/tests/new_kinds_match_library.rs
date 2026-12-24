@@ -299,7 +299,7 @@ fn drpa_matches_the_library() {
 /// frequency route (`ferric_rpa::exact_drpa_config` through
 /// `run_pdep_rpa_energy`), which also equals `amplitude_drpa` at eps = 0 and
 /// the canonical plasmon formula within the CLI-vs-library bar (the
-/// quadrature error at `EXACT_DRPA_QUAD_POINTS` is far below it, see
+/// quadrature error of the default rule is far below it, see
 /// `ferric-rpa/tests/validation_drpa_frequency.rs`).
 #[test]
 fn exact_drpa_matches_the_library_frequency_route() {

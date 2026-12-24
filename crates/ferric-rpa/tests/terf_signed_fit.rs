@@ -26,9 +26,9 @@
 //! * Identity bar (ferric vs `c_minus_sr`, same algebra): `10 κ ε |E|`
 //!   with κ the larger condition number of `V_C`, `V_s` and ε the machine
 //!   epsilon, plus the quadrature bar for dRPA terms.
-//! * Quadrature bar: 48-point Gauss–Legendre (`EXACT_DRPA_QUAD_POINTS`, the
-//!   order at which `tests/validation_drpa_frequency.rs` reaches the rounding
-//!   floor against the plasmon formula). Set to 1e-8 Ha and shown REACHED by
+//! * Quadrature bar: the default elliptic rule, which
+//!   `tests/validation_drpa_frequency.rs` holds to the rounding floor against
+//!   the plasmon formula. Set to 1e-8 Ha and shown REACHED by
 //!   the same check on the Coulomb dRPA of the same system.
 //! * Fit bar (ferric vs `signed_pinv`, `sandwich` on the counterpoise
 //!   interaction of `E_dRPA − dMP2`): 0.5 µHa. `scripts/gen_terf_signed_fit_refs.py`
@@ -199,11 +199,6 @@ fn plasmon(k: &Array2<f64>, d: &Array1<f64>) -> f64 {
 fn drpa_cfg() -> PdepRpaConfig {
     PdepRpaConfig {
         trunc_thresh: 0.0,
-        quadrature: ferric_rpa::config::QuadratureConfig {
-            scheme: ferric_rpa::config::QuadratureScheme::GaussLegendre,
-            n_points: ferric_rpa::energy_route::EXACT_DRPA_QUAD_POINTS,
-            u0: 0.5,
-        },
         ..Default::default()
     }
 }

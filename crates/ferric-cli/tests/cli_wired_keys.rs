@@ -787,7 +787,7 @@ fn gw_rohf_reference_matches_the_library() {
     let gw_toml = |reference: &str| {
         format!(
             "{TIGHT}[rpa]\nauxbasis = \"cc-pvdz-ri\"\nn_quad = 16\nquadrature = \"gauss-legendre\"\n\
-             trunc_thresh = 0.0\n\n[gw]\nmethod = \"g0w0\"\n{reference}"
+             u0 = 0.5\ntrunc_thresh = 0.0\n\n[gw]\nmethod = \"g0w0\"\n{reference}"
         )
     };
     let rohf_out = run_ok(

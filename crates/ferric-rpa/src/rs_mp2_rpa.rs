@@ -224,10 +224,7 @@ impl Default for RsMp2RpaConfig {
             r0: 3.18,
             terf_omega: None,
             frozen_core: 0,
-            drpa: PdepRpaConfig {
-                trunc_thresh: 0.0,
-                ..Default::default()
-            },
+            drpa: PdepRpaConfig::default(),
             formulation: RsMp2RpaFormulation::DeltaLr,
             rings: RingSelection::Needed,
         }
@@ -345,9 +342,7 @@ pub fn scan_peak_bytes(
     let _ = n_omega;
     let nov = shape.nocc.saturating_mul(shape.nvir);
     let stream = ferric_mp2::rimp2::mo_stream_scratch_bytes(shape.naux, nov);
-    // The default selects no Boys screening at any atom count (dense
-    // sparsity), so the route does not depend on the molecule.
-    let planes = scan_drpa_planes(&RsMp2RpaConfig::default(), 0);
+    let planes = scan_drpa_planes(&RsMp2RpaConfig::default());
     charged_on_route(
         crate::budget::scan_charge(shape, budget_bytes, nov, stream),
         shape,
@@ -386,7 +381,7 @@ pub fn scan_charge_for(
 ) -> Result<(crate::budget::PeakEstimateShape, crate::budget::ScanCharge), FerricError> {
     let shape = scan_shape(mol, obs, obs.nbasis(), dfbs, cfg)?;
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.drpa.memory_budget_bytes);
-    let planes = scan_drpa_planes(cfg, mol.atoms.len());
+    let planes = scan_drpa_planes(cfg);
     Ok((shape, charge_of(shape, cfg, budget, planes)))
 }
 
@@ -449,9 +444,9 @@ fn panel_budget_of(cfg: &RsMp2RpaConfig) -> Option<usize> {
 /// energy-only configuration ([`energy_only_drpa_cfg`]). With the default
 /// `trunc_thresh = 0`, dense χ₀ and dense sparsity that is the aux-basis
 /// log-det, which forms no static eigenbasis.
-fn scan_drpa_planes(cfg: &RsMp2RpaConfig, n_atoms: usize) -> crate::budget::EnergyRoutePlanes {
+fn scan_drpa_planes(cfg: &RsMp2RpaConfig) -> crate::budget::EnergyRoutePlanes {
     use crate::budget::EnergyRoutePlanes;
-    match crate::energy_route::static_route_required(&energy_only_drpa_cfg(cfg), n_atoms) {
+    match crate::energy_route::static_route_required(&energy_only_drpa_cfg(cfg)) {
         Some(_) => EnergyRoutePlanes::StaticEigenbasis,
         None => EnergyRoutePlanes::AuxBasisLogDet,
     }
@@ -616,7 +611,7 @@ fn energy_only_drpa_cfg(cfg: &RsMp2RpaConfig) -> PdepRpaConfig {
 /// ([`crate::energy::signed_drpa_energy`]): it forms no eigenvalues and no
 /// static eigenbasis, so the dRPA options that need one have no meaning for it
 /// and are refused rather than ignored.
-fn refuse_unsupported_signed_drpa(cfg: &RsMp2RpaConfig, mol: &Molecule) -> Result<(), FerricError> {
+fn refuse_unsupported_signed_drpa(cfg: &RsMp2RpaConfig) -> Result<(), FerricError> {
     let why = if cfg.drpa.trunc_thresh > 0.0 {
         Some(format!(
             "trunc_thresh = {} (PDEP truncation)",
@@ -624,14 +619,8 @@ fn refuse_unsupported_signed_drpa(cfg: &RsMp2RpaConfig, mol: &Molecule) -> Resul
         ))
     } else if !matches!(cfg.drpa.chi0_backend, crate::config::Chi0Backend::Dense) {
         Some(format!("chi0_backend = {:?}", cfg.drpa.chi0_backend))
-    } else if let crate::Chi0Sparsity::BoysScreened { .. } =
-        cfg.drpa.chi0_sparsity.resolve(mol.atoms.len())
-    {
-        Some(format!(
-            "chi0_sparsity = {:?} (the Boys-screened chi0 for this {}-atom molecule)",
-            cfg.drpa.chi0_sparsity,
-            mol.atoms.len()
-        ))
+    } else if let crate::Chi0Sparsity::BoysScreened { .. } = cfg.drpa.chi0_sparsity {
+        Some(format!("chi0_sparsity = {:?}", cfg.drpa.chi0_sparsity))
     } else if cfg.drpa.need_inv_dielectric_freq {
         Some("need_inv_dielectric_freq = true".to_string())
     } else {
@@ -1039,7 +1028,7 @@ fn scan_impl(
     let terf_flags = lr_terf_flags(ops, cfg)?;
     let signed = terf_flags.iter().any(|&t| t);
     if signed && need.contains(&Range::Lr) {
-        refuse_unsupported_signed_drpa(cfg, mol)?;
+        refuse_unsupported_signed_drpa(cfg)?;
     }
 
     // Resolved ONCE: the preflight budget check and the stage-seam RSS
@@ -1074,7 +1063,7 @@ fn scan_impl(
         ops.len()
     );
     let held = if signed { held_b_ov_bytes(&[shape]) } else { 0 };
-    let planes = scan_drpa_planes(cfg, mol.atoms.len());
+    let planes = scan_drpa_planes(cfg);
     // Refuses every case `panel_budgets` would size as `NoRoom`, so no loop
     // below runs on that sentinel.
     crate::budget::check_scan_resident(
@@ -1766,17 +1755,14 @@ fn scan_impl_unrestricted(
     let terf_flags = lr_terf_flags(ops, cfg)?;
     let signed = terf_flags.iter().any(|&t| t);
     if signed && need.contains(&Range::Lr) {
-        refuse_unsupported_signed_drpa(cfg, mol)?;
+        refuse_unsupported_signed_drpa(cfg)?;
     }
     // The screened chi0 is closed-shell only (run_u_pdep_rpa refuses it too).
-    if let crate::Chi0Sparsity::BoysScreened { .. } =
-        cfg.drpa.chi0_sparsity.resolve(mol.atoms.len())
-    {
+    if let crate::Chi0Sparsity::BoysScreened { .. } = cfg.drpa.chi0_sparsity {
         return Err(FerricError::General(format!(
-            "rs-mp2-rpa: chi0_sparsity {:?} resolves to the Boys-screened chi0 for this \
-             {}-atom molecule, which has no open-shell version; use chi0_sparsity = \"dense\"",
-            cfg.drpa.chi0_sparsity,
-            mol.atoms.len()
+            "rs-mp2-rpa: chi0_sparsity {:?} is the Boys-screened chi0, which has no open-shell \
+             version; use chi0_sparsity = \"dense\"",
+            cfg.drpa.chi0_sparsity
         )));
     }
     let reference = (
@@ -1789,7 +1775,7 @@ fn scan_impl_unrestricted(
 
     let resolved_budget_bytes =
         ferric_core::memory::resolve_budget_bytes(cfg.drpa.memory_budget_bytes);
-    if open_scan_is_stored(cfg, mol.atoms.len()) {
+    if open_scan_is_stored(cfg) {
         let store = UStore::new(
             format!(
                 "U-RS-MP2-RPA (naux={}, points={}, formulations={formulations:?})",
@@ -1802,11 +1788,11 @@ fn scan_impl_unrestricted(
             resolved_budget_bytes,
         )?;
         crate::refuse_ungapped_spins(store.energies())?;
-        let (freqs, weights) = crate::quadrature::build_quadrature(&cfg.drpa.quadrature);
+        let grid = crate::quadrature::build_quadrature(&cfg.drpa.quadrature, &store.energies())?;
         let case = StoredOpenCase {
             store: &store,
-            freqs,
-            weights,
+            freqs: grid.freqs,
+            weights: grid.weights,
         };
         return scan_points(&case, ops, &terf_flags, &need, formulations, reference);
     }
@@ -1880,8 +1866,8 @@ fn scan_impl_unrestricted(
 /// Whether the open-shell scan keeps its factors on the tensor store: the
 /// dRPA is the aux-basis log-det (as [`scan_drpa_planes`] decides for a closed
 /// shell) and no GPU kernel, which reads dense factors, is in play.
-fn open_scan_is_stored(cfg: &RsMp2RpaConfig, n_atoms: usize) -> bool {
-    scan_drpa_planes(cfg, n_atoms) == crate::budget::EnergyRoutePlanes::AuxBasisLogDet
+fn open_scan_is_stored(cfg: &RsMp2RpaConfig) -> bool {
+    scan_drpa_planes(cfg) == crate::budget::EnergyRoutePlanes::AuxBasisLogDet
         && !ferric_mp2::rimp2::device_in_play()
 }
 
@@ -1904,7 +1890,7 @@ pub fn open_scan_plan(
     dfbs: &PreparedBasis,
     cfg: &RsMp2RpaConfig,
 ) -> Result<Option<UStorePlan>, FerricError> {
-    if !open_scan_is_stored(cfg, mol.atoms.len()) {
+    if !open_scan_is_stored(cfg) {
         return Ok(None);
     }
     let shape = crate::u_b_ov_store::u_store_shape(
@@ -2197,13 +2183,13 @@ mod tests {
         use crate::budget::EnergyRoutePlanes::{AuxBasisLogDet, StaticEigenbasis};
         let mut c = RsMp2RpaConfig::default();
         c.drpa.need_eigenvalues_freq = true;
-        assert_eq!(scan_drpa_planes(&c, 3), AuxBasisLogDet);
-        assert!(crate::energy_route::static_route_required(&energy_only_drpa_cfg(&c), 3).is_none());
+        assert_eq!(scan_drpa_planes(&c), AuxBasisLogDet);
+        assert!(crate::energy_route::static_route_required(&energy_only_drpa_cfg(&c)).is_none());
         c.drpa.trunc_thresh = 1e-4;
-        assert_eq!(scan_drpa_planes(&c, 3), StaticEigenbasis);
+        assert_eq!(scan_drpa_planes(&c), StaticEigenbasis);
         c.drpa.trunc_thresh = 0.0;
         c.drpa.chi0_backend = crate::config::Chi0Backend::Laplace { n_quad: 5 };
-        assert_eq!(scan_drpa_planes(&c, 3), StaticEigenbasis);
+        assert_eq!(scan_drpa_planes(&c), StaticEigenbasis);
     }
 
     /// The log-det dRPA phase is charged its frequency scratch alone: no
@@ -2388,7 +2374,7 @@ mod tests {
         );
         assert!(dense.drpa_soft < quad_scratch_bytes_at_width(shape, nov));
         cfg.drpa.chi0_backend = crate::config::Chi0Backend::Laplace { n_quad: 5 };
-        let planes = scan_drpa_planes(&cfg, 3);
+        let planes = scan_drpa_planes(&cfg);
         assert_eq!(
             planes,
             crate::budget::EnergyRoutePlanes::StaticEigenbasis,

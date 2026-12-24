@@ -493,14 +493,18 @@ fn keys() -> Vec<Key> {
         key!("rpa", "auxbasis", "RI auxiliary basis", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s(DEFAULT_CORRELATION_AUX) }),
         key!("rpa", "frozen_core", "as [mp2] frozen_core", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("0") }),
         key!("rpa", "n_quad", "frequency quadrature points", |c| {
-            if c.is(&["gw"]) { n("40") } else if c.energy() { n("20") } else { n("16") }
+            if c.is(&["gw", "bse-tda"]) { n("28") } else { n("20") }
         }),
-        key!("rpa", "quadrature", "gauss-legendre | minimax | chebyshev-tan", |_| s("gauss-legendre")),
-        key!("rpa", "u0", "quadrature scale (ignored under minimax)", |_| n("0.5")),
-        key!("rpa", "trunc_thresh", "PDEP truncation; 0 = full rank", |c| n(if c.is(&["rs-mp2-rpa"]) { "0.0" } else { "1e-4" })),
+        key!("rpa", "quadrature", "elliptic (RPA energies and gradients) | gauss-legendre | minimax | chebyshev-tan", |c| {
+            s(if c.is(&["gw", "bse-tda"]) { "gauss-legendre" } else { "elliptic" })
+        }),
+        key!("rpa", "u0", "scale of the gauss-legendre and chebyshev-tan maps (Hartree)", |c| {
+            if c.is(&["gw", "bse-tda"]) { n("1.5") } else { Off("read by gauss-legendre and chebyshev-tan only") }
+        }),
+        key!("rpa", "trunc_thresh", "PDEP truncation; 0 = full rank", |_| n("0.0")),
         key!("rpa", "gradient", "fd | analytic", |_| Off("pdep-rpa with task = \"optimize\" or \"frequencies\" only")),
         key!("rpa", "eigensolver_conv_thresh", "no effect: the static eigensolve does not iterate (alias davidson_conv_thresh)", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("1e-6") }),
-        key!("rpa", "chi0_sparsity", "dense | boys[:thresh] | auto[:cutoff[:thresh]], optionally @radius", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s("dense") }),
+        key!("rpa", "chi0_sparsity", "dense | boys[:thresh][@radius]", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s("dense") }),
         key!("rpa", "run_diagnostics", "print PDEP diagnostics", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("false") }),
         key!("rpa", "export_eigpot_prefix", "write <prefix>_eigpot_NNN.cube", |c| if c.is(&["pdep-rpa"]) { Unset("no cube files") } else { Off("pdep-rpa only") }),
         key!("rpa", "export_eigpot_count", "", |_| Off("only with export_eigpot_prefix (default 10)")),

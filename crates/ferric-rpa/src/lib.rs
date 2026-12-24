@@ -112,7 +112,6 @@ pub use energy_route::{
     aux_route_charge, aux_route_charge_bytes, aux_route_charge_bytes_on, aux_route_charge_on,
     exact_drpa_config, run_pdep_rpa_energy, run_pdep_rpa_energy_from_intermediates,
     run_pdep_rpa_energy_on, run_u_pdep_rpa_energy, run_u_pdep_rpa_energy_on, RpaEnergyRoute,
-    EXACT_DRPA_QUAD_POINTS,
 };
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -778,16 +777,11 @@ pub fn run_pdep_rpa_on(
 /// 3-index quantities outside the dressed `b_ov` (the Boys-screened chi0
 /// recomputes its own fit), so a non-Coulomb fit can never be silently
 /// mixed with a Coulomb one.
-fn check_fit_supported(
-    fit: &RiFit,
-    config: &PdepRpaConfig,
-    natoms: usize,
-    who: &str,
-) -> Result<(), FerricError> {
+fn check_fit_supported(fit: &RiFit, config: &PdepRpaConfig, who: &str) -> Result<(), FerricError> {
     if fit.is_coulomb() {
         return Ok(());
     }
-    if !matches!(config.chi0_sparsity.resolve(natoms), Chi0Sparsity::Dense) {
+    if !matches!(config.chi0_sparsity, Chi0Sparsity::Dense) {
         return Err(FerricError::General(format!(
             "{who}: the {} fit supports chi0_sparsity = dense only (the Boys-screened chi0 \
              builds its own Coulomb-fitted 3-index tensor)",
@@ -841,7 +835,7 @@ pub fn run_pdep_rpa_fitted(
     fit: &RiFit,
 ) -> Result<PdepRpaResult, FerricError> {
     ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
-    check_fit_supported(fit, config, mol.atoms.len(), "PDEP-RPA")?;
+    check_fit_supported(fit, config, "PDEP-RPA")?;
     // Bound at FUNCTION scope: the planes stay resident through
     // `compute_rpa_intermediates` and the whole
     // `run_pdep_rpa_from_intermediates` solve below.
@@ -953,36 +947,9 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     // per-orbital aux-row screening). Only used by the static
     // eigensolve when `chi0_sparsity = BoysScreened`. The
     // energy integration still uses the dense b_ov path for correctness.
-    // Resolve Auto → Dense/BoysScreened by atom count (boys-screening-crossover).
-    let resolved_sparsity = config.chi0_sparsity.resolve(mol.atoms.len());
-    if let Chi0Sparsity::Auto {
-        boys_thresh,
-        atom_cutoff,
-        ..
-    } = config.chi0_sparsity
-    {
-        let picked = match resolved_sparsity {
-            Chi0Sparsity::BoysScreened {
-                thresh,
-                dist_cutoff,
-            } => {
-                format!("BoysScreened{{{thresh:e}, dist_cutoff {dist_cutoff}}}")
-            }
-            _ => "Dense".to_string(),
-        };
-        let cmp = if mol.atoms.len() >= atom_cutoff {
-            "≥"
-        } else {
-            "<"
-        };
-        eprintln!(
-            "chi0_sparsity auto: {} atoms {cmp} cutoff {atom_cutoff} → {picked} (boys_thresh {boys_thresh:e})",
-            mol.atoms.len()
-        );
-    }
     let _t_screen_build =
         crate::timing::Stage::start("pdep:boys_screen_build(localize+screened_3idx)");
-    let screened_bov_opt: Option<ScreenedBov> = match resolved_sparsity {
+    let screened_bov_opt: Option<ScreenedBov> = match config.chi0_sparsity {
         Chi0Sparsity::Dense => None,
         Chi0Sparsity::BoysScreened {
             thresh,
@@ -1000,9 +967,6 @@ pub(crate) fn run_pdep_rpa_eigensolve(
             )?;
             Some(sb)
         }
-        // `resolve` never returns Auto; this arm is unreachable but keeps the
-        // match exhaustive without a catch-all that could hide a future variant.
-        Chi0Sparsity::Auto { .. } => unreachable!("resolve() collapses Auto"),
     };
     _t_screen_build.end();
 
@@ -1075,7 +1039,8 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     let eigenpotentials_aux = inter.v_inv_sqrt.t().dot(&eigenvectors);
 
     // Step 5: Build quadrature grid.
-    let (quad_freqs, quad_weights) = quadrature::build_quadrature(&config.quadrature);
+    let grid = quadrature::build_quadrature(&config.quadrature, &[(&eps_occ, &eps_vir)])?;
+    let (quad_freqs, quad_weights) = (grid.freqs, grid.weights);
 
     Ok(EigensolveStage {
         eigenvectors,
@@ -1468,7 +1433,8 @@ pub fn run_pdep_rpa_from_parts(
     // c = Fᵀ·u, the ONE `RpaIntermediates::v_inv_sqrt` convention (#573) —
     // the same back-transform as `run_pdep_rpa_eigensolve`. (`F·u` is correct only for an untransposed RS-GDF map.)
     let eigenpotentials_aux = inter.v_inv_sqrt.t().dot(&eigenvectors);
-    let (quad_freqs, quad_weights) = quadrature::build_quadrature(&config.quadrature);
+    let grid = quadrature::build_quadrature(&config.quadrature, &[(eps_occ, eps_vir)])?;
+    let (quad_freqs, quad_weights) = (grid.freqs, grid.weights);
 
     let logdet_ok = !config.need_eigenvalues_freq && !config.need_inv_dielectric_freq;
     let (e_rpa, eigenvalues_freq) = if logdet_ok {
@@ -1595,11 +1561,10 @@ pub(crate) fn refuse_ungapped_spins(spins: [(&[f64], &[f64]); 2]) -> Result<(), 
 ///
 /// # Refused (config honesty: errors, never silent)
 ///
-/// * `chi0_sparsity = BoysScreened`, and `Auto` whenever it resolves to
-///   `BoysScreened` for this molecule. The screened χ₀ representation
+/// * `chi0_sparsity = BoysScreened`. The screened χ₀ representation
 ///   ([`screen::build_screened_bov_boys`]) is built from a closed-shell
 ///   reference (`mos_r`, `fock_r`, `nelec / 2` occupied); no per-spin
-///   version exists. `Auto` resolving to `Dense` runs the dense path.
+///   version exists.
 /// * `chi0_backend = Laplace` with `need_inv_dielectric_freq = true`: the
 ///   inverse-dielectric stack is built on the Dense backend only.
 ///
@@ -1653,7 +1618,7 @@ pub fn run_u_pdep_rpa_fitted(
 ) -> Result<PdepRpaResult, FerricError> {
     use ferric_mp2::rimp2::compute_rpa_intermediates_spin_fitted;
     use ferric_scf::Spin;
-    check_fit_supported(fit, config, mol.atoms.len(), "U-PDEP-RPA")?;
+    check_fit_supported(fit, config, "U-PDEP-RPA")?;
 
     if matches!(rhf.spin, Spin::Restricted) {
         return Err(FerricError::General(
@@ -1662,13 +1627,12 @@ pub fn run_u_pdep_rpa_fitted(
     }
     // Refuse the Boys-screened χ₀ before any integral work: the screened
     // representation is closed-shell only (see the doc comment).
-    if let Chi0Sparsity::BoysScreened { .. } = config.chi0_sparsity.resolve(mol.atoms.len()) {
+    if let Chi0Sparsity::BoysScreened { .. } = config.chi0_sparsity {
         return Err(FerricError::General(format!(
-            "run_u_pdep_rpa: chi0_sparsity {:?} resolves to the Boys-screened χ₀ for this \
-             {}-atom molecule, which is implemented for closed-shell (RHF) references only; \
-             use chi0_sparsity = \"dense\" for an open-shell reference",
-            config.chi0_sparsity,
-            mol.atoms.len()
+            "run_u_pdep_rpa: chi0_sparsity {:?} is the Boys-screened χ₀, which is implemented \
+             for closed-shell (RHF) references only; use chi0_sparsity = \"dense\" for an \
+             open-shell reference",
+            config.chi0_sparsity
         )));
     }
     let e_singles = reference_singles(mol, rhf, config.frozen_core)?;
@@ -2214,7 +2178,11 @@ fn u_pdep_rpa_core(
     // two different ones).
     let eigenpotentials_aux = inter_a.v_inv_sqrt.t().dot(&eigenvectors);
 
-    let (quad_freqs, quad_weights) = quadrature::build_quadrature(&config.quadrature);
+    let grid = quadrature::build_quadrature(
+        &config.quadrature,
+        &[(eps_occ_a, eps_vir_a), (eps_occ_b, eps_vir_b)],
+    )?;
+    let (quad_freqs, quad_weights) = (grid.freqs, grid.weights);
 
     let freq_chan_a = channel::RpaChannel::new(&inter_a.b_ov, eps_occ_a, eps_vir_a);
     let freq_chan_b = channel::RpaChannel::new(&inter_b.b_ov, eps_occ_b, eps_vir_b);

@@ -151,15 +151,15 @@ pub(crate) fn optimize_result_certificate(
 ///
 /// - `"pdep-rpa"`: closed-shell RHF + RI-dRPA, the CLI's `[rpa]` optimize
 ///   route (`ferric_rpa::optimize::optimize_geometry_rpa`). Needs `auxbasis`;
-///   `frozen_core`, `memory_budget_gb`, `n_quad` (16), `quadrature`
-///   (gauss-legendre). The reference RHF is exact four-centre and follows
+///   `frozen_core`, `memory_budget_gb`, `n_quad` (20), `quadrature`
+///   (elliptic). The reference RHF is exact four-centre and follows
 ///   `scf_max_iter`, `scf_energy_conv`, `scf_density_conv` (default 1e-9, as
 ///   for `"rimp2"`) and `scf_eri`; `scf_jk`, the RI precisions,
 ///   `point_charges` and `external_field` raise. `rpa_gradient`: `"analytic"` (Z-vector, full rank, dense
 ///   chi0, Coulomb; raises with a nonzero `trunc_thresh`) or `"fd"` (h = 5e-4
 ///   Bohr); unset runs analytic where it applies and finite differences
 ///   otherwise, the reason recorded in the certificate. `trunc_thresh` unset
-///   is 0 for analytic and 1e-4 for an explicit `"fd"`.
+///   is 0 (full rank).
 ///
 /// `"rimp2"`, `"scs-mp2"`, `"att-rimp2"` and `"scs-mp2-2terfc"` also run open
 /// shells; the other correlated methods are closed-shell only. None takes `xc`,
@@ -1167,11 +1167,8 @@ fn run_optimize_rimp2(
 }
 
 /// The RPA settings of `run_optimize` and `run_frequencies` with
-/// `method="pdep-rpa"`, the CLI's optimize settings (`n_quad` 16,
-/// Gauss-Legendre) with the strict parsers, plus the requested gradient
-/// (`None`: resolve the default). An unset `trunc_thresh` is 0 for the
-/// analytic gradient (the default) and the energy runs' 1e-4 for an explicit
-/// `rpa_gradient="fd"`.
+/// `method="pdep-rpa"`: those of the energy ([`crate::gw::PdepArgs::for_rpa`]),
+/// plus the requested gradient (`None`: resolve the default).
 fn rpa_gradient_config(
     frozen_core: Option<usize>,
     rpa_gradient: Option<&str>,
@@ -1183,44 +1180,31 @@ fn rpa_gradient_config(
     ferric_rpa::PdepRpaConfig,
     Option<ferric_rpa::gradient::RpaGradientMethod>,
 )> {
-    use ferric_rpa::config::{QuadratureConfig, QuadratureScheme, SternheimerConfig};
     use ferric_rpa::gradient::RpaGradientMethod;
     let requested = rpa_gradient
         .map(RpaGradientMethod::parse_config_str)
         .transpose()
         .map_err(|e| value_error(format!("rpa_gradient: {e}")))?;
-    let scheme = QuadratureScheme::parse_config_str(quadrature)
-        .map_err(|e| value_error(format!("quadrature: {e}")))?;
-    let trunc_thresh = trunc_thresh.unwrap_or(match requested {
-        Some(RpaGradientMethod::FiniteDifference { .. }) => 1e-4,
-        _ => 0.0,
-    });
     let cfg = ferric_rpa::PdepRpaConfig {
-        frozen_core: frozen_core.unwrap_or(0),
-        trunc_thresh,
-        eigensolver_max_vecs: 0,
-        quadrature: QuadratureConfig {
-            scheme,
-            n_points: n_quad.unwrap_or(16),
-            u0: 0.5,
-        },
-        sternheimer: SternheimerConfig::default(),
-        run_diagnostics: false,
-        eigensolver: ferric_rpa::Eigensolver::default(),
-        chi0_backend: ferric_rpa::config::Chi0Backend::default(),
-        chi0_sparsity: ferric_rpa::config::Chi0Sparsity::Dense,
         memory_budget_bytes,
-        need_inv_dielectric_freq: false,
         need_eigenvalues_freq: false,
+        ..crate::gw::PdepArgs {
+            frozen_core: frozen_core.unwrap_or(0),
+            n_quad,
+            quadrature,
+            trunc_thresh,
+            ..Default::default()
+        }
+        .for_rpa()?
     };
     Ok((cfg, requested))
 }
 
 /// `method="pdep-rpa"`: `ferric_rpa::optimize::optimize_geometry_rpa`, the
-/// driver of the CLI's pdep-rpa `optimize`, with the CLI's settings
-/// (`n_quad` 16, Gauss-Legendre). `rpa_gradient` unset resolves through
+/// driver of the CLI's pdep-rpa `optimize`, with the CLI's settings.
+/// `rpa_gradient` unset resolves through
 /// `RpaGradientMethod::resolve_default`: analytic when the configuration is
-/// full-rank, dense and Coulomb (unset `trunc_thresh` is then 0), else finite
+/// full-rank (the default), dense and Coulomb, else finite
 /// differences, the reason recorded in the certificate's `gradient` entry.
 /// `rpa_gradient="analytic"` with a truncating `trunc_thresh` raises.
 fn run_optimize_pdep_rpa(

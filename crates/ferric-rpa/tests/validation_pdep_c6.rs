@@ -11,9 +11,9 @@
 //!
 //! `ferric_rpa::dispersion::pdep_dynamic_polarizability(.., Becke, None)`:
 //!
-//! * `freqs`/`weights`: `quadrature::build_quadrature(&cfg.quadrature)`; the
-//!   default (MiniMax, n = 20) is Gauss-Legendre mapped by ω = u₀(1+x)/(1−x)
-//!   with u₀ = 0.5.
+//! * `freqs`/`weights`: `QuadratureConfig::range_free` of `cfg.quadrature`; the
+//!   default (n = 20) is Gauss-Legendre mapped by ω = u₀(1+x)/(1−x) with
+//!   u₀ = 0.5.
 //! * `molecular[k]` (`properties::molecular_dynamic_polarizability`): the
 //!   closed-shell DIRECT-RPA (time-dependent Hartree, no exchange kernel)
 //!   dipole polarizability with an RI Coulomb kernel, frozen_core = 0
@@ -432,7 +432,8 @@ fn molecular_row(system: &str) {
     let r = &c.r;
 
     // --- Quadrature: ferric's nodes are the reference's (rebuilt with numpy).
-    let (freqs, weights) = build_quadrature(&PdepRpaConfig::default().quadrature);
+    let grid = build_quadrature(&PdepRpaConfig::default().quadrature.range_free(), &[]).unwrap();
+    let (freqs, weights) = (grid.freqs, grid.weights);
     let f_ref = vec1(r, "/quadrature/freqs", ctx);
     let w_ref = vec1(r, "/quadrature/weights", ctx);
     assert_eq!(freqs.len(), f_ref.len(), "{ctx}: node count differs");

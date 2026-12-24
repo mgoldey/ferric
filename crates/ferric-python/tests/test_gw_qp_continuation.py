@@ -32,7 +32,7 @@ def runs():
     out = {}
     for cont in (None, "pade", "hybrid", "contour", "Contour"):
         out[cont] = ferric.run_gw(
-            mol, bs, aux, qp_mos=QP_MOS, n_quad=40, qp_continuation=cont
+            mol, bs, aux, qp_mos=QP_MOS, n_quad=40, u0=0.5, qp_continuation=cont
         )
     return mol, bs, aux, out
 
@@ -49,7 +49,7 @@ def test_open_shell_default_is_contour():
     bs, aux = ferric.BasisSet.bundled("sto-3g"), ferric.BasisSet.bundled("cc-pvdz-ri")
     out = {
         cont: ferric.run_u_gw(
-            oh, bs, aux, qp_mos=(3, 6), n_quad=40, qp_continuation=cont
+            oh, bs, aux, qp_mos=(3, 6), n_quad=40, u0=0.5, qp_continuation=cont
         )
         for cont in (None, "contour", "hybrid")
     }

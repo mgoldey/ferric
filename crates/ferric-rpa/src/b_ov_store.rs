@@ -651,8 +651,8 @@ fn stored_panels(
 /// The closed-shell aux-basis log-det dRPA energy on the store route `plan`:
 /// `B` from the AO source into its panels ([`BOvPanels::build`], with the
 /// operator's [`MetricFactor`] — the dressing `compute_rpa_intermediates`
-/// uses), then the panel-outer frequency loop. Returns the summands and
-/// `naux`.
+/// uses), then the panel-outer frequency loop. Returns the summands,
+/// `naux` and the frequency grid.
 ///
 /// [`MetricFactor`]: ferric_mp2::metric_factor::MetricFactor
 pub(crate) fn stored_aux_summands(
@@ -665,7 +665,7 @@ pub(crate) fn stored_aux_summands(
     ),
     config: &crate::config::PdepRpaConfig,
     plan: &StoredPlan,
-) -> Result<(Vec<f64>, usize), FerricError> {
+) -> Result<(Vec<f64>, usize, crate::quadrature::FrequencyGrid), FerricError> {
     let (mol, obs, dfbs, op, rhf) = sys;
     let fc = config.frozen_core;
     let nocc_total = (mol.nelec() as usize) / 2;
@@ -683,15 +683,12 @@ pub(crate) fn stored_aux_summands(
     let mut b = BOvPanels::build_in_passes(&mut src, &m, coeffs, widths, &plan.residency)?;
     t.end();
     let e = rhf.eps_r();
-    let (quad_freqs, _) = crate::quadrature::build_quadrature(&config.quadrature);
+    let spin = (&e[fc..fc + nocc], &e[nocc_total..nocc_total + nvir]);
+    let grid = crate::quadrature::build_quadrature(&config.quadrature, &[spin])?;
     let t = crate::timing::Stage::start("pdep:freq_quad(aux-basis logdet, stored B)");
-    let summands = b.trace_log_summands(
-        &e[fc..fc + nocc],
-        &e[nocc_total..nocc_total + nvir],
-        &quad_freqs,
-    )?;
+    let summands = b.trace_log_summands(spin.0, spin.1, &grid.freqs)?;
     t.end();
-    Ok((summands, m.nrows()))
+    Ok((summands, m.nrows(), grid))
 }
 
 #[cfg(test)]

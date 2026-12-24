@@ -528,7 +528,13 @@ fn ts_or_mbd_c6(
     };
     let z: Vec<usize> = mol.atoms.iter().map(|a| a.z as usize).collect();
     let ratio = ts_volume_ratios(inp, &z, &vols, rep)?;
-    let (freqs, weights) = build_quadrature(&rpa_cfg.quadrature);
+    let (freqs, weights) = match build_quadrature(&rpa_cfg.quadrature.range_free(), &[]) {
+        Ok(g) => (g.freqs, g.weights),
+        Err(e) => {
+            rep.warn(&format!("warning: TS C6 skipped: {e}"));
+            return None;
+        }
+    };
     let is_mbd = c6_source == C6Source::Mbd;
     let dp_res = if is_mbd {
         let positions: Vec<[f64; 3]> = mol.atoms.iter().map(|a| [a.x, a.y, a.zpos]).collect();

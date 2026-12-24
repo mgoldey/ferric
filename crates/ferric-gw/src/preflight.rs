@@ -20,11 +20,12 @@
 //! (`ferric_rpa::preflight_ceiling_closed_shell`) already reads only the
 //! molecule and the bases; [`gw`] and [`bse`] run it before the SCF too.
 //!
-//! Only planes whose size is fixed by the inputs are counted. At the default
-//! PDEP truncation (`trunc_thresh > 0`) the mode count is not known until the
-//! screening runs, so the inverse-dielectric stack and the projected tensor are
-//! left to the late guards; at full rank (`trunc_thresh == 0`) the mode count
-//! is `naux` and the stack is counted beside `b_full`, as `run_gw` does.
+//! Only planes whose size is fixed by the inputs are counted. At full rank
+//! (`trunc_thresh == 0`, the default) the mode count is `naux` and the
+//! inverse-dielectric stack is counted beside `b_full`, as `run_gw` does. With
+//! a PDEP truncation (`trunc_thresh > 0`) the mode count is not known until the
+//! screening runs, so the stack and the projected tensor are left to the late
+//! guards.
 //!
 //! A refusal is [`FerricError::MemoryExhausted`] (Python: `MemoryBudgetError`,
 //! also a `RuntimeError`), and names what would make the job fit.
@@ -89,7 +90,7 @@ fn full_rank_stack_bytes(shape: &Shape, pdep_cfg: &PdepRpaConfig) -> usize {
         shape
             .naux
             .saturating_mul(shape.naux)
-            .saturating_mul(pdep_cfg.quadrature.n_points)
+            .saturating_mul(crate::self_energy_quadrature(&pdep_cfg.quadrature).n_points)
             .saturating_mul(8)
     } else {
         0
@@ -134,7 +135,7 @@ fn check_b_full(
         format!(
             " plus the full-rank inverse-dielectric stack ({} x {n}x{n} = {:.2} GB; \
              trunc_thresh > 0 shrinks it)",
-            pdep_cfg.quadrature.n_points,
+            crate::self_energy_quadrature(&pdep_cfg.quadrature).n_points,
             gb(stack),
             n = shape.naux,
         )
@@ -280,7 +281,8 @@ mod tests {
             memory_budget_bytes: Some(budget),
             ..Default::default()
         };
-        c.quadrature.n_points = 20;
+        // Gauss-Legendre, 20 points.
+        c.quadrature = ferric_rpa::config::QuadratureConfig::default();
         c
     }
 

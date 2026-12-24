@@ -1066,9 +1066,13 @@ pub(crate) fn signed_drpa_energy_panelled(
     quadrature: &crate::config::QuadratureConfig,
     allowance: PanelAllowance,
 ) -> Result<f64, FerricError> {
-    let (freqs, weights) = crate::quadrature::build_quadrature(quadrature);
-    let summands = eval_signed_summands_panelled(channels, &freqs, allowance)?;
-    Ok(rpa_correlation_energy_from_summands(&weights, &summands))
+    let spins: Vec<_> = channels.iter().map(|c| (c.eps_occ, c.eps_vir)).collect();
+    let grid = crate::quadrature::build_quadrature(quadrature, &spins)?;
+    let summands = eval_signed_summands_panelled(channels, &grid.freqs, allowance)?;
+    Ok(rpa_correlation_energy_from_summands(
+        &grid.weights,
+        &summands,
+    ))
 }
 
 /// The frequency loop both log-det entries share: per worker, scale the
@@ -1265,7 +1269,7 @@ mod tests {
 
     fn quad48() -> crate::config::QuadratureConfig {
         crate::config::QuadratureConfig {
-            n_points: crate::energy_route::EXACT_DRPA_QUAD_POINTS,
+            n_points: 48,
             ..Default::default()
         }
     }
@@ -1359,7 +1363,9 @@ mod tests {
     fn signed_logdet_with_empty_minus_block_is_the_unsigned_route() {
         let (pos, _, eo, ev) = signed_model(7);
         let zero = Array2::<f64>::zeros((5, pos.ncols()));
-        let (freqs, _) = crate::quadrature::build_quadrature(&quad48());
+        let freqs = crate::quadrature::build_quadrature(&quad48(), &[])
+            .unwrap()
+            .freqs;
         let ch = SignedChannel {
             pos: &pos,
             neg: &zero,
