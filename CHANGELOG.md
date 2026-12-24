@@ -22,7 +22,10 @@ the files only.
   molecules were off by up to 6e-8 Ha at 1e-6 and are within 2e-10 Ha at 1e-8,
   for 3 to 4 more iterations. `[scf] density_conv` (Python `scf_density_conv`)
   still sets it. A reference file saved at a looser threshold is still accepted
-  at the default: the SCF continues from it.
+  at the default: the SCF continues from it. An SCF that spends all its
+  iterations between the two values still gives its correlated energy: with
+  `density_conv` left out, the run warns with the value it reached and the
+  certificate records it. With `density_conv` named, missing it is an error.
 - **`ferric.solvers` runs the Rust solvers.** `davidson`, `davidson_rpa`,
   `solve_linear` and `Diis` keep their interface and now need the extension
   module. `davidson_rpa` measures a residual as
@@ -367,10 +370,15 @@ the files only.
   def2-universal-jkfit to stay inside Avogadro's time limits, and the log says so.
 - **`run_optimize` takes `g_max_thresh`, `g_rms_thresh` and `trust_radius`.**
 - **`run_oo_rimp2` and `run_mp2_v` accept open-shell molecules** in Python.
-- **`ferric.mlip.write_extxyz` takes `energy_key` and `forces_key`**, for example
-  `REF_energy` and `REF_forces` for MACE.
+- **`ferric.mlip.write_extxyz` takes `energy_key`, `forces_key` and `stress_key`**,
+  for example `REF_energy`, `REF_forces` and `REF_stress` for MACE.
 - **`elliptic_quadrature(n_quad, emin, emax)`** in Python: the points, weights and
   error bound of the RPA frequency rule.
+- **Stress labels in the ML training-data export.** `ferric.mlip` writes the
+  stress a `FerricCalculator` has cached for a periodic cell to extended XYZ and
+  ASE databases (eV/Angstrom^3, ASE's Voigt order and sign, `stress_unit` in the
+  metadata; `Frame.stress` in Python). It is never computed by the export. A
+  frame without a stress is written as before.
 - **Dropped basis functions are reported.** An SCF in a nearly linearly
   dependent basis drops functions; it now says so: a `lindep` output line
   (threshold, functions kept and dropped, smallest overlap eigenvalue kept), a

@@ -316,7 +316,7 @@ def test_a_hooked_gradient_without_fock_hook_grad_names_the_kwarg(basis):
     with pytest.raises(ValueError, match="fock_hook_grad"):
         ferric.run_rhf(mol, basis, fock_hook=_zero_hook, with_gradient=True)
     with pytest.raises(ValueError, match="fock_hook_grad"):
-        ferric.run_dft(mol, basis, fock_hook=_zero_hook, with_gradient=True)
+        ferric.run_dft(mol, basis, "LDA", fock_hook=_zero_hook, with_gradient=True)
 
     def spin_hook(da, db):
         return 0.0, np.zeros_like(da), np.zeros_like(db)

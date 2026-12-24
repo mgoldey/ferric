@@ -107,7 +107,7 @@ print(f"RI-MP2 total energy: {mp2.total_energy:.10f} Ha")
 ```
 
 ```text
-RI-MP2 total energy: -76.2308014541 Ha
+RI-MP2 total energy: -76.2308014544 Ha
 ```
 
 The TOML version changes the `[basis]` name and the method kind,
@@ -154,7 +154,7 @@ print(f"{ump2.total_energy:.10f}")
 <!-- doctest-output -->
 ```text
 True -75.3938389266
--75.5448419088
+-75.5448419146
 ```
 
 On the command line, write the geometry to `oh.xyz`:

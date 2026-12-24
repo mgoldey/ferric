@@ -122,7 +122,7 @@ Labels of two orbitals of the same space are unordered pairs ($r \le s$,
 $i \le j$).
 
 The class energies of N2 in a CAS(6,6) in 6-31G at the equilibrium bond
-length and at 2.2 Å, from the `ae1dd614b` build. `E_ref` is the CASSCF
+length and at 2.2 Å, from the `4cd32d995` build. `E_ref` is the CASSCF
 energy; the eight classes sum to `E_corr`. Stretching the bond moves weight
 from `Sir` to `Srsi`, and `Si` and `Sij`, the classes that put core
 electrons into the active space, both fall about sixfold:
@@ -141,14 +141,14 @@ for r in (1.0977, 2.2):
 
 ```text
 R=1.0977 A  E_ref=-109.0155467897  E_corr=-0.0677332148  E_total=-109.0832800045
-    Sr     -0.0036056774
+    Sr     -0.0036056773
     Si     -0.0018705679
     Sijrs  -0.0083581900
     Sijr   -0.0018545956
     Srsi   -0.0161200561
     Srs    -0.0099971602
     Sij    -0.0054974236
-    Sir    -0.0204295440
+    Sir    -0.0204295439
 R=2.2 A  E_ref=-108.7665723034  E_corr=-0.0609713685  E_total=-108.8275436719
     Sr     -0.0038105195
     Si     -0.0003100652
@@ -157,7 +157,7 @@ R=2.2 A  E_ref=-108.7665723034  E_corr=-0.0609713685  E_total=-108.8275436719
     Srsi   -0.0247685751
     Srs    -0.0119003706
     Sij    -0.0008708970
-    Sir    -0.0093153993
+    Sir    -0.0093153994
 ```
 
 ### Orbitals

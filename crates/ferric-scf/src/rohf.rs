@@ -1168,7 +1168,9 @@ fn solve_rohf_impl(
                 .guard
                 .accept(converged, m.err_max, iter, &mut st.diis, ctx.is_root())
         {
-            if let Some(r) = st.converged(&inp, &xc, &jk, (energy, iter), m.f_eff)? {
+            let root = ctx.is_root();
+            let report = crate::density_target::rohf_report(config, iter, m.sig, m.err_max, root);
+            if let Some(r) = st.converged(&inp, &xc, &jk, (energy, iter, report), m.f_eff)? {
                 return Ok(keep_for_gradient(&inp, &mut jk, r));
             }
             continue;
@@ -1687,11 +1689,18 @@ impl RohfState {
     ) -> Result<Option<bool>, FerricError> {
         let config = inp.config;
         let (nocc_double, nocc_open) = inp.nocc;
+        let cap = self.guard.iteration_cap(config.max_iter);
+        let last = self.mon.is_last(config, (iter, cap), m.err_max);
         let conv_exit = crate::rhf::scf_converged(
             m.sig,
             config.energy_conv,
-            config.density_conv,
+            crate::density_target::in_force(config, last),
             config.density_max_conv,
+        );
+        self.guard.note_fallback(
+            crate::density_target::fallback_met(config, m.sig),
+            m.err_max,
+            iter,
         );
         // A converged exit after a mixed J/K build is refused: this iteration
         // is redone in f64 at the same density, from a clean DIIS history and
@@ -1710,6 +1719,7 @@ impl RohfState {
             &mut self.mon,
             (energy, m.err_max, iter),
             config,
+            converged,
         )?;
 
         // FERRIC_ROHF_TRACE=1: per-iter diagnostic of plateau dynamics.
@@ -1776,7 +1786,7 @@ impl RohfState {
         inp: &RohfInputs<'_, '_>,
         xc: &crate::driver::OpenShellXc<'_>,
         jk: &crate::driver::OpenShellJk<'_>,
-        (energy, iter): (f64, usize),
+        (energy, iter, report): (f64, usize, Option<crate::result::ConvergenceReport>),
         f_eff: Array2<f64>,
     ) -> Result<Option<ScfResult>, FerricError> {
         let (nocc_double, nocc_open) = inp.nocc;
@@ -1848,7 +1858,7 @@ impl RohfState {
             cosx_final: None,
             cosx_schedule: None,
             rsh_lr: None,
-            convergence: None,
+            convergence: report,
             precision: Default::default(),
             relativistic: None,
         };

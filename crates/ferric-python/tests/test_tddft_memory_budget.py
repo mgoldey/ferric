@@ -60,8 +60,16 @@ def test_a_generous_budget_changes_nothing(system, solver):
     assert free.memory_projected_peak_gb == held.memory_projected_peak_gb
     assert not free.memory_budget_explicit
     assert held.memory_budget_explicit
-    # memory_budget_gb is GiB in, and the report prints GB (10^9 B).
-    assert held.memory_budget_gb == pytest.approx(8 * 1024**3 / 1e9)
+    # memory_budget_gb is GiB in, and the report prints GB (10^9 B), less the
+    # in-core integrals the reference still holds (well under 1 MB here). A
+    # fitted reference holds nothing.
+    held_bytes = 8 * 1024**3 - held.memory_budget_gb * 1e9
+    assert -1 < held_bytes < 1e6
+    jk = "def2-universal-jkfit"
+    fitted = ferric.run_tddft(
+        mol, bs, aux, memory_budget_gb=8.0, df_j_aux=jk, df_k_aux=jk, **kw
+    )
+    assert fitted.memory_budget_gb == pytest.approx(8 * 1024**3 / 1e9, rel=1e-12)
     assert free.memory_budget_gb > held.memory_budget_gb or free.memory_budget_gb > 1.0
 
 

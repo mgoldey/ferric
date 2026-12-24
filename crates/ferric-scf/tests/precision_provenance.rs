@@ -65,8 +65,12 @@ fn f64_scf_results_carry_the_explicit_f64_record() {
         serde_json::json!({"precision": "f64", "counter_scope": "process", "kernels": []})
     );
 
-    // RKS with RI-J at its default: all f64.
-    let lda = RhfConfig::default().with_xc("LDA");
+    // RKS with exact J, and with J fitted at its default precision: all f64.
+    let exact = RhfConfig::default().with_xc("LDA");
+    let ks = rhf(WATER, "sto-3g", &exact);
+    assert_eq!(ks.precision, PrecisionRecord::f64(), "RKS, exact J");
+    let fit = ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap();
+    let lda = exact.with_df_j_aux(fit);
     let ks = rhf(WATER, "sto-3g", &lda);
     assert!(ks.converged);
     assert_eq!(ks.precision, PrecisionRecord::f64(), "RKS, f64 RI-J");

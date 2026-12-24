@@ -590,7 +590,7 @@ pub(crate) fn run_tddft(
     // ground-state model goes to the response.
     scf_cfg.pcm = tddft_pcm.as_ref().map(|p| p.pcm.clone());
     scf_cfg.three_index_budget_bytes = budget.unwrap_or(0);
-    scf_cfg.density_conv = ferric_scf::options::CORRELATED_REFERENCE_DENSITY_CONV;
+    scf_cfg.set_correlated_density_conv();
     let (scf, read_from, grid) = if let Some(xc_name) = functional {
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
             .ri_k_local(scf_ri_k_local)

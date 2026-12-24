@@ -518,7 +518,8 @@ def water_dz():
     bs = ferric.BasisSet.bundled("cc-pvdz")
     aux = ferric.BasisSet.bundled("cc-pvdz-ri")
     ints = ferric.AoIntegrals(mol, bs)
-    scf = ferric.run_rhf(mol, bs)  # run_tddft's internal SCF, default thresholds
+    # The SCF run_tddft runs internally.
+    scf = ferric.run_rhf(mol, bs, density_conv=1e-8)
     return mol, bs, aux, ints, scf
 
 

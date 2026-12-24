@@ -184,7 +184,7 @@ section @sec:python-cube-provenance-cube-files.
 A minimal reader needs only numpy. The snippet below writes the bundle for
 water / cc-pVDZ with PDEP $C_6$, then reads it back: every key with its shape
 and dtype, the two string tags, the molecular $C_6$, the remainder identity
-and the certificate's keys. Output from the `589b50832` build, with the
+and the certificate's keys. Output from the `4cd32d995` build, with the
 middle of the key list cut at `...` (30 keys in all):
 
 ```python
@@ -223,14 +223,14 @@ alpha_tensor           (3, 3)             float64
 orbital_centers        (24, 3)            float64
 orbital_energies       (24,)              float64
 orbital_spreads        (24,)              float64
-pdep_eigenvectors      (84, 60)           float64
+pdep_eigenvectors      (84, 84)           float64
 resp_charges           (3,)               float64
 c6_partition: hirshfeld
 c6_source   : pdep
-c6_molecular_iso: 11.51382707982529
-c6_iso.sum() (not the molecular C6): 5.940022214949585
+c6_molecular_iso: 11.513825826450711
+c6_iso.sum() (not the molecular C6): 5.940021702889854
 max |alpha_ct + alpha_atomic.sum(0) - alpha_tensor|: 0.0
-certificate keys: ['approximations', 'build', 'capability', 'grade', 'grade_source', 'measured_error', 'precision', 'routes', 'warnings']
+certificate keys: ['approximations', 'build', 'capability', 'grade', 'grade_source', 'measured_error', 'precision', 'routes', 'settings', 'warnings']
 ```
 
 Every key is optional, so a consumer tests membership (`"alpha_ct" in f`)

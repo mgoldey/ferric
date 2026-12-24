@@ -12,7 +12,7 @@ CAS-CI in the current orbitals (sections @sec:determinants–@sec:rdms), then an
 $C \leftarrow C\exp(K)$ from the gradient at those fixed RDMs.
 
 Water in a CAS(4,4) in 6-31G shows the size of the effect, from the
-`3f612e0b3` build. The CAS-CI on RHF orbitals is 1.1 mHa below RHF; letting
+`4cd32d995` build. The CAS-CI on RHF orbitals is 1.1 mHa below RHF; letting
 the orbitals relax lowers the energy by another 52 mHa. The natural
 occupations (`canonicalize=True` returns natural active orbitals) show what
 changed: on RHF orbitals the active space is almost a closed shell, while
@@ -38,8 +38,8 @@ print("occupations CASSCF  :", " ".join(f"{x:.4f}" for x in np.diag(sc.dm1)))
 
 ```text
 E_RHF    = -75.9838311136
-E_CASCI  = -75.9849549438  (36 determinants)
-E_CASSCF = -76.0369690965  iterations=22  |g|=2.15e-08  converged=True
+E_CASCI  = -75.9849549437  (36 determinants)
+E_CASSCF = -76.0369690965  iterations=22  |g|=2.25e-08  converged=True
 occupations CAS-CI  : 1.9997 1.9986 0.0011 0.0006
 occupations CASSCF  : 1.9782 1.9752 0.0236 0.0230
 ```

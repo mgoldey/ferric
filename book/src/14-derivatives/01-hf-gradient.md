@@ -136,7 +136,7 @@ fourth-order stencil. The analytic formula with the code's $W$ and $\Gamma$
 matches to $3\times10^{-11}$ (RHF), $2\times10^{-11}$ (UHF) and
 $2\times10^{-11}$ (ROHF).
 
-Both checks on a real molecule, from the `589b50832` build: water in
+Both checks on a real molecule, from the `4cd32d995` build: water in
 cc-pVDZ, pushed off its minimum so the forces are not zero. The rows of the
 analytic gradient sum to zero at the level of rounding, and two components
 match a central difference of the energy ($h = 10^{-3}$ Bohr) to about
@@ -170,12 +170,12 @@ for atom, axis in ((0, 2), (1, 1)):
 
 ```text
 analytic gradient (Ha/Bohr):
- [[ 4.22569852e-16 -2.39602914e-02  3.31319737e-02]
- [-2.26713528e-16  2.89788597e-02 -2.47658342e-02]
- [-1.95856324e-16 -5.01856830e-03 -8.36613955e-03]]
-sum over atoms (translational invariance): [-3.94430453e-30 -2.77555756e-17 -1.33226763e-15]
-atom 0 axis 2: analytic 0.0331319737  FD 0.0331318859  diff 8.8e-08
-atom 1 axis 1: analytic 0.0289788597  FD 0.0289787254  diff 1.3e-07
+ [[ 5.70313339e-16 -2.39602918e-02  3.31319742e-02]
+ [-5.28342546e-16  2.89788603e-02 -2.47658348e-02]
+ [-4.19707929e-17 -5.01856845e-03 -8.36613936e-03]]
+sum over atoms (translational invariance): [-2.83989926e-29 -1.85962357e-15 -1.42108547e-14]
+atom 0 axis 2: analytic 0.0331319742  FD 0.0331318859  diff 8.8e-08
+atom 1 axis 1: analytic 0.0289788603  FD 0.0289787255  diff 1.3e-07
 ```
 
 > **Verified equation {#eq:scf-grad-pulay}** · the Pulay term is $-\mathrm{tr}[W\,S^x]$
@@ -414,7 +414,7 @@ occupation weight 1 in $W$, and exchange terms
 $-\tfrac12\sum_\sigma T^x(D_\sigma,D_\sigma) - \sum_\sigma T^x(Z_\sigma,D_\sigma)$.
 
 **What it means.** The response is small and it matters. On water/6-31G at a
-(30,110) COSX grid, from the `3f612e0b3` build, analytic and fourth-order
+(30,110) COSX grid, from the `4cd32d995` build, analytic and fourth-order
 finite-difference gradients ($h = 10^{-3}$ Bohr, COSX final pass off) agree to
 $2\times10^{-11}$ to $5\times10^{-11}$ Ha/Bohr with the fit on and off. In the
 toy model of the script the explicit derivative alone, without the Z-vector,
@@ -451,12 +451,12 @@ for fit in (False, True):
 ```
 
 ```text
-overlap_fit=False: sum over atoms 5.5e-15
-  atom 0 axis 2: analytic 0.0404145573  FD 0.0404145573  diff 3.9e-11
-  atom 1 axis 1: analytic 0.0132062280  FD 0.0132062280  diff 2.1e-11
-overlap_fit=True: sum over atoms 2.8e-15
-  atom 0 axis 2: analytic 0.0401515131  FD 0.0401515132  diff 4.9e-11
-  atom 1 axis 1: analytic 0.0133607665  FD 0.0133607665  diff 5.0e-11
+overlap_fit=False: sum over atoms 3.1e-15
+  atom 0 axis 2: analytic 0.0404145573  FD 0.0404145573  diff 1.2e-11
+  atom 1 axis 1: analytic 0.0132062280  FD 0.0132062279  diff 2.3e-11
+overlap_fit=True: sum over atoms 4.6e-15
+  atom 0 axis 2: analytic 0.0401515132  FD 0.0401515132  diff 3.2e-11
+  atom 1 axis 1: analytic 0.0133607665  FD 0.0133607665  diff 3.4e-11
 ```
 
 Leave the final pass on (the default) and the same differences become

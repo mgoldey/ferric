@@ -253,7 +253,7 @@ $s_{k,x}, s_{k,y}, s_{k,z}$ for the $k$-th kept mode.
 >
 > <!-- verified: id=pol.mode-expansion; script=scripts/rpa_response_modes_sympy.py; claim=M2; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-rpa/src/response_modes.rs::polarizability_from_modes; rust_test=ferric-rpa/tests/response_modes.rs::full_rank_modes_reconstruct_the_static_polarizability; registry=rpa-polarizability-c6 -->
 
-Water / cc-pVDZ, from the `589b50832` build: the dielectric form of
+Water / cc-pVDZ, from the `4cd32d995` build: the dielectric form of
 `run_pdep_rpa` and the mode form of `response_modes` with all 84 modes
 agree to $4\times10^{-16}$ Bohr$^3$. The leading 10 modes alone leave
 $\alpha_{\rm iso}$ 1% high, since the dropped modes screen too, and the
@@ -273,7 +273,8 @@ alpha = np.asarray(r.alpha_tensor)
 print("alpha_tensor (Bohr^3):\n", alpha)
 print("alpha_iso = Tr/3 =", np.trace(alpha) / 3)
 
-rhf = ferric.run_rhf(mol, bs)
+# The density threshold run_pdep_rpa gives its own reference.
+rhf = ferric.run_rhf(mol, bs, density_conv=1e-8)
 # A large n_modes is clamped to the dressed auxiliary dimension: every mode kept.
 modes = ferric.response_modes(mol, bs, aux, rhf, n_modes=10_000, omega=0.0)
 full = np.asarray(modes.polarizability_from_modes())
@@ -294,15 +295,15 @@ for u in (0.0, 0.5, 1.0, 2.0):
 
 ```text
 alpha_tensor (Bohr^3):
- [[ 2.03909217e+00  1.41768136e-15 -4.84218500e-16]
- [ 1.41768136e-15  4.09661992e+00 -1.93510960e-14]
- [-4.84218500e-16 -1.93510960e-14  3.19683930e+00]]
-alpha_iso = Tr/3 = 3.110850466940373
+ [[ 2.03909234e+00  2.76174194e-15 -3.57572376e-16]
+ [ 2.76174194e-15  4.09661955e+00  3.93279182e-15]
+ [-3.57572376e-16  3.93279182e-15  3.19683863e+00]]
+alpha_iso = Tr/3 = 3.1108501741129735
 n_modes kept: 84 of naux 84
-lambda_min (>= 1): 1.0000000000000002
-max |mode form - dielectric form|: 4.440892098500626e-16
-alpha_iso, 10 modes: 3.1460968880402302
-alpha_bare iso (no screening): 4.149029589112157
+lambda_min (>= 1): 0.9999999999999997
+max |mode form - dielectric form|: 5.329070518200751e-15
+alpha_iso, 10 modes: 3.146096589133975
+alpha_bare iso (no screening): 4.149029132195236
 u =  0.0  alpha_iso(iu) = 3.110850
 u =  0.5  alpha_iso(iu) = 2.721055
 u =  1.0  alpha_iso(iu) = 2.110306

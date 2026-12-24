@@ -327,10 +327,11 @@ pub fn save(
     path: &str,
     key: &str,
     sys: &PreparedSystem,
-    identity: ScfIdentity,
+    mut identity: ScfIdentity,
     plan: &ReferencePlan<'_>,
     result: &ScfResult,
 ) -> Result<(), CliError> {
+    identity.density_conv = ferric_scf::density_target::met_by(result, plan.config);
     let reuse = key == REUSE_KEY;
     let (key, config) = (plan.surface.key(key), plan.config);
     if !sys.ctx().is_root() {

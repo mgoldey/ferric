@@ -44,14 +44,18 @@ def bases():
     return orbital, ferric.BasisSet.bundled("def2-svp-rifit")
 
 
+# The density threshold of a correlated reference.
+CONV = {"density_conv": 1e-8}
+
+
 @functools.cache
 def rhf():
-    return ferric.run_rhf(hi(), bases()[0])
+    return ferric.run_rhf(hi(), bases()[0], **CONV)
 
 
 @functools.cache
 def uhf():
-    return ferric.run_uhf(hi(1, 2), bases()[0])
+    return ferric.run_uhf(hi(1, 2), bases()[0], **CONV)
 
 
 @functools.cache

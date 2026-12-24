@@ -125,7 +125,15 @@
       "mutation": "u_rimp2.rs: the beta-beta pair energy uses the alpha orbital energies.",
       "evidence": "crates/ferric-mp2/tests/validation_u_rimp2.rs",
       "test": "u_rimp2_oh_ccpvdz_vs_pyscf_dfump2",
-      "result": null
+      "result": {
+        "patch_sha256": "4f678e889dce0a977a451aa51a22a59f20a8f09c9841e1dec2572a1c0a40751c",
+        "base_commit": "4cd32d995ed8c81b60a535da4c1d56fd38654bff",
+        "failing_test": "u_rimp2_oh_ccpvdz_vs_pyscf_dfump2",
+        "assertion": "crates/ferric-mp2/tests/validation_u_rimp2.rs:168",
+        "message": "oh/cc-pvdz ump2: E_bb -0.011675578481 vs reference -0.011814219831 (|d| 1.39e-4 >= 1e-8)",
+        "baseline_run": true,
+        "date": "2026-12-24"
+      }
     },
     {
       "anchor": "MP3",

@@ -11,7 +11,8 @@
 //!    (c_old = F_pdep·u, d_old = F_gw⁻¹·c_old) — so GW/BSE consume the same
 //!    dressed vectors as before, up to roundoff.
 //! 2. erf (F_pdep is the SYMMETRIC eigh V^{-1/2}): redress with that same
-//!    symmetric factor returns u (the symmetric/pseudo-inverse branch).
+//!    symmetric factor returns u (the symmetric/pseudo-inverse branch) for
+//!    every mode that screens, and the same screened interaction for all.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -25,6 +26,7 @@ use ferric_rpa::{run_pdep_rpa, PdepRpaConfig};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_testkit::compare::max_abs_diff;
+use ndarray::{Array1, Array2, Axis};
 use ndarray_linalg::{Diag, SolveTriangular, UPLO};
 
 fn setup(
@@ -107,18 +109,32 @@ fn erf_symmetric_factor_redress_recovers_dressed_eigenvectors() {
         .flat_map(|i| ((i + 1)..f.ncols()).map(move |j| (i, j)))
         .fold(0.0_f64, |m, (i, j)| m.max(f[(i, j)].abs()));
     assert!(upper > 1e-6 * scale, "erf factor unexpectedly triangular");
-    let (d, dev) = w_pdep::redress_with_check(&f, &pdep.eigenpotentials).unwrap();
-    let err_u = max_abs_diff(&d, &pdep.dressed_eigenvectors);
+    let d = w_pdep::redress_eigenpotentials(&f, &pdep.eigenpotentials).unwrap();
+    let u = &pdep.dressed_eigenvectors;
+
+    // The factor drops the null space of the erf metric. At full rank the
+    // modes that lie there are kept with λ = 1 and come back as zero columns;
+    // they screen nothing. Every mode that screens comes back exactly.
+    let screens: Vec<usize> = (0..d.ncols())
+        .filter(|&a| (pdep.eigenvalues_static[a] - 1.0).abs() > 1e-8)
+        .collect();
+    assert!(!screens.is_empty());
+    let pick = |x: &Array2<f64>| x.select(Axis(1), &screens);
+    let err_u = max_abs_diff(&pick(&d), &pick(u));
+    let weights = Array1::from(w_pdep::static_weights(&pdep.eigenvalues_static));
+    let screened = |x: &Array2<f64>| (x * &weights).dot(&x.t());
+    let err_w = max_abs_diff(&screened(&d), &screened(u));
     eprintln!(
-        "erf(0.2): M={} max|‖d‖²-1|={dev:.3e} max|d-u|={err_u:.3e}",
-        d.ncols()
-    );
-    assert!(
-        dev <= 1e-8,
-        "redressed column norms deviate from 1 by {dev:.3e}"
+        "erf(0.2): M={}, {} screen, max|d-u|={err_u:.3e} max|dW|={err_w:.3e}",
+        d.ncols(),
+        screens.len()
     );
     assert!(
         err_u <= 1e-8,
         "redress does not recover the dressed eigenvectors: {err_u:.3e}"
+    );
+    assert!(
+        err_w <= 1e-8,
+        "the static screened interaction changed by {err_w:.3e}"
     );
 }

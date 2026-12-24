@@ -255,7 +255,7 @@ integral turns the two $t_1t_1$ terms of $\tau$ into twice one of them.
 >
 > <!-- verified: id=cc.ccsd.spin-orbital; script=scripts/cc_ccsd_eom_brute_force_sympy.py; claim=ccsd-residual; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-cc/src/ccsd.rs::ccsd; rust_test=ferric-cc/tests/validation_cc.rs::ccsd_spin_orbital_matches_df_reference; registry=ccsd -->
 
-Both limits from Python, from the `589b50832` build. For water in cc-pVDZ,
+Both limits from Python, from the `4cd32d995` build. For water in cc-pVDZ,
 RI-MP2 is the energy of the first CCD iterate, and CCD and CCSD go below it.
 For H2 in cc-pVDZ, CCSD equals a CAS-CI over all ten orbitals, which is full
 CI, and (T) vanishes because there is no third electron to excite. The H2
@@ -295,16 +295,16 @@ print(f"H2  (T)      = {cc.t_correction:.2e}")
 ```
 
 ```text
-spin-orbital CCD converged in 13 iterations. E_corr = -0.2127715786
-closed-shell CCSD converged in 10 iterations. E_corr = -0.2135061893
+closed-shell CCD converged in 10 iterations. E_corr = -0.2127715788
+closed-shell CCSD converged in 10 iterations. E_corr = -0.2135061894
 closed-shell CCSD converged in 8 iterations. E_corr = -0.0347001387
-water  E_c(MP2)  = -0.2040334567
-water  E_c(CCD)  = -0.2127715786
-water  E_c(CCSD) = -0.2135061893
+water  E_c(MP2)  = -0.2040334571
+water  E_c(CCD)  = -0.2127715788
+water  E_c(CCSD) = -0.2135061894
 H2  E(CCSD)  = -1.1634150977
 H2  E(FCI)   = -1.1634139335
 H2  CCSD-FCI = -1.16e-06  (RI error)
-H2  (T)      = 2.81e-20
+H2  (T)      = 2.48e-19
 ```
 
 The proof builds $\hat H$, $\hat T$ and $e^{-\hat T}\hat He^{\hat T}$ as

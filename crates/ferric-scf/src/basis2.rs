@@ -255,6 +255,7 @@ fn secondary_config(config: &RhfConfig) -> RhfConfig {
     c.init_guess_density = None;
     c.check_stability = false;
     c.scf_stability_descent = false;
+    c.density_conv_fallback = None;
     c
 }
 

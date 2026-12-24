@@ -93,7 +93,7 @@ section @sec:pdep-frequency-loop proves it must be, and falls with the number
 of modes kept, faster once the threshold passes into the steep tail of the
 spectrum.
 
-The same numbers from Python, from the `589b50832` build: the modes kept and
+The same numbers from Python, from the `4cd32d995` build: the modes kept and
 the energy error at five thresholds, against a full-rank run on the same
 20-node Gauss–Legendre grid (water / cc-pVDZ). That grid itself misses the integral
 by $3.4\times10^{-6}$ Ha (section @sec:quadratures-defaults), more than the
@@ -115,7 +115,7 @@ for tau in [1e-1, 1e-2, 1e-3, 1e-4, 1e-5]:
 ```
 
 ```text
-full rank: 84 modes, E_c = -0.2312229690
+full rank: 84 modes, E_c = -0.2312229688
 tau=1e-01:  15 modes, E_c - E_c(full) = +1.04e-02
 tau=1e-02:  36 modes, E_c - E_c(full) = +5.25e-04
 tau=1e-03:  51 modes, E_c - E_c(full) = +1.49e-05

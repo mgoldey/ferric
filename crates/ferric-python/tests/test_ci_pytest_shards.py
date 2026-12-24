@@ -205,7 +205,7 @@ def test_the_script_reports_a_failing_test(tmp_path, failing):
     (tmp_path / "test_x.py").write_text(f"def test_x():\n    assert not {failing}\n")
     script = REPO / "scripts" / "ci-pytest-shard.sh"
     out = subprocess.run(
-        ["bash", str(script), "1", "2", "here"],
+        [conftest.git_bash(), str(script), "1", "2", "here"],
         cwd=tmp_path,
         env={**os.environ, "VPY": sys.executable, "GITHUB_STEP_SUMMARY": "summary"},
         capture_output=True,
@@ -213,6 +213,22 @@ def test_the_script_reports_a_failing_test(tmp_path, failing):
     )
     assert out.returncode == failing, out.stdout + out.stderr
     assert "### pytest (here, shard 1/2)" in (tmp_path / "summary").read_text()
+
+
+@pytest.mark.parametrize("git", ["cmd/git.exe", "bin/git.exe", "mingw64/bin/git.exe"])
+def test_windows_uses_the_bash_beside_git(tmp_path, git):
+    """A plain "bash" is the WSL launcher there: seven tests failed on it."""
+    bash = tmp_path / "Git" / "bin" / "bash.exe"
+    bash.parent.mkdir(parents=True)
+    bash.touch()
+    found = conftest.git_bash("win32", lambda _: str(tmp_path / "Git" / git))
+    assert found == str(bash)
+    assert conftest.git_bash("linux") == "bash"
+
+
+def test_windows_without_git_bash_fails():
+    with pytest.raises(pytest.fail.Exception, match="no bash of a Git"):
+        conftest.git_bash("win32", lambda _: None)
 
 
 def test_ci_scripts_runs_only_files_that_need_no_build():

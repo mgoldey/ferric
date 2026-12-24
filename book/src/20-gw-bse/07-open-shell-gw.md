@@ -207,7 +207,7 @@ error. U-sc-COHSEX is not implemented and returns an error.
 UHF (UKS). The CLI solves UHF with maximum overlap after five DIIS iterations
 when the multiplicity is above 1, for `task = "energy"` only.
 
-OH / cc-pVDZ, U-G0W0@UHF at the matched settings, from the `3f612e0b3`
+OH / cc-pVDZ, U-G0W0@UHF at the matched settings, from the `4cd32d995`
 build. OH has 5 $\alpha$ and 4 $\beta$ electrons, so each spin has its own
 HOMO and LUMO and its own continuation line.
 
@@ -230,7 +230,7 @@ for spin, nocc, emf, eqp in (("alpha", 5, r.eps_mf_a, r.eps_qp_a), ("beta", 4, r
 
 ```text
 alpha HOMO  -14.8301 ->  -13.5693 eV   LUMO    5.0303 ->    4.7747 eV
-beta  HOMO  -13.5836 ->  -12.5325 eV   LUMO    3.7465 ->    1.8415 eV
+beta  HOMO  -13.5836 ->  -12.5325 eV   LUMO    3.7465 ->    1.8414 eV
 ```
 
 The $\beta$ gap, 17.3 eV at the mean field, is smaller than the $\alpha$

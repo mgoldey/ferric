@@ -216,6 +216,61 @@ fn closed_shell_ccsd_refuses_an_unconverged_scf() {
     assert!(!stdout.contains("CCSD corr"), "stdout:\n{stdout}");
 }
 
+/// An SCF that spends its iterations between the default density threshold of a
+/// correlated reference (1e-8) and the plain SCF default (1e-6): with
+/// `density_conv` left out the correlated step runs, warns once with the value
+/// reached, and the certificate records it; with it named, the run is refused.
+/// `run` = (method, molecule block, `max_iter` that lands between the two).
+fn between_the_density_thresholds(run: (&str, &str, usize)) {
+    let (kind, molecule, max_iter) = run;
+    let input = |scf: &str| {
+        run_toml(&format!(
+            "[molecule]\n{molecule}\n\n[basis]\nname = \"sto-3g\"\n\n\
+             [scf]\nmax_iter = {max_iter}\n{scf}\n[method]\nkind = \"{kind}\"\n\n\
+             [mp2]\nauxbasis = \"cc-pvdz-ri\"\n",
+        ))
+    };
+    let out = input("");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        out.status.success(),
+        "{kind}: stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let warned = stderr
+        .matches("The calculation goes on with these orbitals")
+        .count();
+    assert_eq!(warned, 1, "{kind}: stderr:\n{stderr}");
+    assert!(
+        stdout.contains("it was accepted at 1e-6"),
+        "{kind}: the certificate must record it:\n{stdout}"
+    );
+
+    let named = input("density_conv = 1e-8\n");
+    let stderr = String::from_utf8_lossy(&named.stderr);
+    assert!(
+        !named.status.success(),
+        "{kind}: a named threshold that is missed must fail:\n{stderr}"
+    );
+    assert!(stderr.contains("did not converge"), "{kind}: {stderr}");
+}
+
+#[test]
+fn closed_shell_reference_between_the_density_thresholds() {
+    between_the_density_thresholds(("ccsd", "xyz = \"testdata/molecules/water.xyz\"", 6));
+}
+
+#[test]
+fn open_shell_reference_between_the_density_thresholds() {
+    between_the_density_thresholds((
+        "rimp2",
+        "xyz = \"testdata/molecules/water.xyz\"\ncharge = 1\nmultiplicity = 2",
+        9,
+    ));
+}
+
 /// The same for the closed-shell LinLCCD kind (RI route), which printed an
 /// energy on an unconverged SCF without a word on stderr.
 #[test]

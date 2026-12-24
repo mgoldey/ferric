@@ -76,7 +76,7 @@ pub fn scf_certificate(mol: &Molecule, result: &ScfResult, config: &RhfConfig) -
     c = with_lindep(c, result);
     c = with_eri_route(c, config)
         .with_run_choices()
-        .with_setting("convergence", convergence_text(config))
+        .with_setting("convergence", convergence_text(result, config))
         .with_setting("stability", stability_text(result, config));
     stability_warnings(&mut c, result);
     c = relativistic_cap(c, result);
@@ -92,17 +92,25 @@ pub fn scf_certificate(mol: &Molecule, result: &ScfResult, config: &RhfConfig) -
         };
         c = c.cap_grade(Grade::Ungraded, why);
     }
+    if let Some(r) = crate::density_target::accepted_at_fallback(result, config) {
+        c.push_warning(format!(
+            "the SCF ended after {} iterations with an RMS density change of {:.1e}, above the \
+             default {:e} for a correlated calculation; it was accepted at {:e}",
+            result.iterations, r.dp_rms, config.density_conv, r.density_conv
+        ));
+    }
     c
 }
 
 /// The convergence thresholds `config` stops an SCF on, in words.
-fn convergence_text(config: &RhfConfig) -> String {
+fn convergence_text(result: &ScfResult, config: &RhfConfig) -> String {
     let max = config.density_max_conv.map_or(String::new(), |m| {
         format!(", largest density change < {m:e}")
     });
     format!(
         "RMS density change < {:e}{max}, energy change < {:e} Ha",
-        config.density_conv, config.energy_conv
+        crate::density_target::met_by(result, config),
+        config.energy_conv
     )
 }
 

@@ -347,7 +347,7 @@ and the Laplace result must reproduce the opposite-spin energy of
 `scs_mp2` to within the quadrature error. Section @sec:laplace-mp2-anchors gives the measured
 agreement.
 
-For water in cc-pVDZ (the `589b50832` build) the error against the
+For water in cc-pVDZ (the `4cd32d995` build) the error against the
 canonical RI value falls from $3.72\times10^{-4}$ to $4.94\times10^{-8}$ Ha
 as `n_quad` goes from 3 to 7:
 
@@ -366,10 +366,10 @@ for n in (3, 5, 7):
 ```
 
 ```text
-E_OS (canonical RI) = -0.1524402132
-n_quad=3: E_OS = -0.1528123252  error = -3.72e-04
-n_quad=5: E_OS = -0.1524478826  error = -7.67e-06
-n_quad=7: E_OS = -0.1524402626  error = -4.94e-08
+E_OS (canonical RI) = -0.1524402134
+n_quad=3: E_OS = -0.1528123255  error = -3.72e-04
+n_quad=5: E_OS = -0.1524478828  error = -7.67e-06
+n_quad=7: E_OS = -0.1524402628  error = -4.94e-08
 ```
 
 ## Two spins {#laplace-mp2-open-shell}

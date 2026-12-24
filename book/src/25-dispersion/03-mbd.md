@@ -288,7 +288,7 @@ $\omega = 0.6$ and 0.43, $f = 1$) the ratio is $1 + 8.11\times10^{-4}$ at 6 Bohr
 and $1 + 5.89\times10^{-7}$ at 20 Bohr (`scripts/mbd_coupled_dipole_sympy.py`,
 check `two-oscillator-ratio`).
 
-The same limit in ferric, from the `589b50832` build: Ar$_2$ with free-atom
+The same limit in ferric, from the `4cd32d995` build: Ar$_2$ with free-atom
 volume ratios and $\beta = 0.83$, then MBD@rsSCS for water at PBE/cc-pVDZ,
 once inside the SCF and once from the standalone energy with the SCF's
 volume ratios.
@@ -321,8 +321,8 @@ R =  10.0 Bohr  E_MBD = -6.238680e-05  -C6/R^6 = -6.430000e-05  ratio = 0.970246
 R =  15.0 Bohr  E_MBD = -5.643989e-06  -C6/R^6 = -5.644993e-06  ratio = 0.999822  C6_rsSCS = [64.29999999941695, 64.29999999941695]
 R =  20.0 Bohr  E_MBD = -1.004688e-06  -C6/R^6 = -1.004687e-06  ratio = 1.000001  C6_rsSCS = [64.29999999940162, 64.2999999994016]
 R =  30.0 Bohr  E_MBD = -8.820303e-08  -C6/R^6 = -8.820302e-08  ratio = 1.000000  C6_rsSCS = [64.2999999994016, 64.2999999994016]
-water PBE+MBD: E_disp = -0.00024228853342078693 volume ratios = [0.9631543356796384, 0.5818934328900807, 0.5818934328900766]
-standalone E_MBD = -0.00024228853342078693  alpha_TS = [5.201033412670047, 2.6185204480053628, 2.6185204480053446]  alpha_rsSCS = [5.018088320383405, 2.1613451373827854, 2.1613451373827703]
+water PBE+MBD: E_disp = -0.0002422931361025782 volume ratios = [0.963171277676153, 0.58196365113868, 0.5819636511386743]
+standalone E_MBD = -0.0002422931361025782  alpha_TS = [5.2011248994512265, 2.61883643012406, 2.6188364301240346]  alpha_rsSCS = [5.018050931151036, 2.161614925954169, 2.1616149259541486]
 ```
 
 The ratio is 0.970 at 10 Bohr and 1.000001 at 20 Bohr. Screening moves the

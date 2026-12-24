@@ -44,7 +44,7 @@ a non-zero gradient there at its converged point, and a $z = 0$ gradient
 would then be wrong.
 
 The OO-RI-MP2 gradient is therefore a gradient of a different energy, not a
-correction to the RI-MP2 one. Water in cc-pVDZ, from the `589b50832` build:
+correction to the RI-MP2 one. Water in cc-pVDZ, from the `4cd32d995` build:
 orbital optimization lowers the energy by 0.9 mHa and moves the forces by up
 to $1.4\times10^{-3}$ Ha/Bohr, and the OO gradient still sums to zero over
 the atoms:
@@ -69,17 +69,17 @@ print("OO column sums:", oo.gradient().sum(axis=0))
 
 ```text
 OO-RI-MP2: E = -76.2317003688, converged = True, |g_orb| = 7.28e-08
-RI-MP2:    E = -76.2308014541
+RI-MP2:    E = -76.2308014544
 OO-RI-MP2 nuclear gradient:
- [[-3.00434952e-18 -9.43581151e-16 -1.30298665e-02]
- [ 1.09869673e-16 -3.02047945e-03  6.51493327e-03]
- [-1.06865324e-16  3.02047945e-03  6.51493327e-03]]
+ [[ 1.23989336e-16  6.96057795e-16 -1.30298665e-02]
+ [-2.74420956e-17 -3.02047945e-03  6.51493327e-03]
+ [-9.65472401e-17  3.02047945e-03  6.51493327e-03]]
 RI-MP2 nuclear gradient:
- [[ 1.54964619e-17 -6.12080915e-15 -1.15882284e-02]
- [ 2.62402135e-16 -2.38280667e-03  5.79411421e-03]
- [-2.77898597e-16  2.38280667e-03  5.79411421e-03]]
-difference (max abs): 0.0014416381145162457
-OO column sums: [ 2.95822839e-30 -7.91207377e-15 -1.86725635e-14]
+ [[-2.64664967e-16  4.82014602e-15 -1.15880559e-02]
+ [-6.41928107e-17 -2.38280713e-03  5.79402794e-03]
+ [ 3.28857778e-16  2.38280713e-03  5.79402794e-03]]
+difference (max abs): 0.0014418106615369589
+OO column sums: [ 4.70851353e-30  4.09091164e-15 -1.20146948e-14]
 ```
 
 The gradient is the assembly of section @sec:rimp2-gradient with $z = 0$,

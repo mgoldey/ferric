@@ -99,7 +99,7 @@ UMP2 unchanged.
 > <!-- verified: id=mp2.u.spin-blocks; script=scripts/mp2_variant_identities.py; claim=2; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/u_rimp2.rs::same_spin_block_energy, ferric-mp2/src/u_rimp2.rs::opposite_spin_block_energy; rust_test=ferric-mp2/tests/validation_u_rimp2.rs::u_rimp2_oh_ccpvdz_vs_pyscf_dfump2; registry=u-ri-mp2 -->
 
 Here are the spin blocks for the OH radical in cc-pVDZ, from the
-`589b50832` build. `run_rimp2` picks the UHF reference from the multiplicity,
+`4cd32d995` build. `run_rimp2` picks the UHF reference from the multiplicity,
 and `run_scs_mp2` with both weights at 1 returns the two groups of the split
 above:
 
@@ -126,10 +126,10 @@ print("OS fraction       = %.3f" % (s.e_os / (s.e_os + s.e_ss)))
 ```text
 reference: UHF
 E_UHF       = -75.3938460335
-E_c(UMP2)   = -0.1509932670
-E_OS = E_ab        = -0.1141556216
-E_SS = E_aa + E_bb = -0.0368376453
-sum               = -0.1509932670
+E_c(UMP2)   = -0.1509932727
+E_OS = E_ab        = -0.1141556258
+E_SS = E_aa + E_bb = -0.0368376469
+sum               = -0.1509932727
 OS fraction       = 0.756
 ```
 

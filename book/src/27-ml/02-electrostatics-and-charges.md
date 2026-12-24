@@ -197,7 +197,7 @@ of them fits the difference between definitions. Pick one scheme for a
 dataset and record which; the NPZ key name is the only tag the charges carry.
 
 The numbers behind panel (a), with the ESP at the nuclei and on the surface,
-all from one RHF/cc-pVDZ density, from the `589b50832` build:
+all from one RHF/cc-pVDZ density, from the `4cd32d995` build:
 
 ```python
 import numpy as np
@@ -224,13 +224,13 @@ print("surface points:", np.asarray(pts).shape, " buried:", n_buried,
 ```
 
 ```text
-mulliken   O -0.3054  H +0.1527 +0.1527  sum +1.55e-15
-lowdin     O -0.4808  H +0.2404 +0.2404  sum +9.66e-15
-hirshfeld  O -0.3216  H +0.1608 +0.1608  sum +5.55e-16
+mulliken   O -0.3054  H +0.1527 +0.1527  sum -1.33e-15
+lowdin     O -0.4808  H +0.2404 +0.2404  sum +1.43e-14
+hirshfeld  O -0.3216  H +0.1608 +0.1608  sum +1.78e-15
 chelpg     O -0.7400  H +0.3700 +0.3700  sum +0.00e+00
 resp       O -0.7400  H +0.3700 +0.3700  sum +0.00e+00
-ESP at nuclei (Hartree/e): [-22.34264733809706, -1.0034463361416686, -1.0034463361416641]
-surface points: (154, 3)  buried: 176  ESP range: -0.044758491203114925 0.04182960525836821
+ESP at nuclei (Hartree/e): [-22.3426475318675, -1.0034464858117342, -1.0034464858117307]
+surface points: (154, 3)  buried: 176  ESP range: -0.044758473677314115 0.04182960120461754
 ```
 
 Every scheme sums to the neutral charge to $10^{-14}$ or better. The oxygen

@@ -171,7 +171,7 @@ the default knobs: no surface ESP, and the $C_6$ block from the default `ts`
 source. Reading it back needs only numpy. The snippet below writes the
 water/cc-pVDZ bundle, lists its keys, checks the charge-transfer identity of
 section @sec:polarizability-pdep-c6-per-atom-split-charge on the arrays
-themselves, and reads the certificate. From the `589b50832` build, with the
+themselves, and reads the certificate. From the `4cd32d995` build, with the
 key listing trimmed (`...`) to the keys of the polarizability and $C_6$
 blocks and a few others, and the certificate's `build` line (the full
 commit hash, `dirty: False`) trimmed as well:
@@ -203,7 +203,7 @@ with np.load("water.npz") as f:
 ```
 
 ```text
-total energy (not in the NPZ): -76.25799077123932
+total energy (not in the NPZ): -76.25798754412432
 property gaps: []
 alpha_atomic             float64  (3, 3, 3)
 alpha_atomic_dynamic     float64  (3, 20, 3, 3)
@@ -213,17 +213,17 @@ alpha_tensor             float64  (3, 3)
 c6_iso                   float64  (3, 3)
 c6_molecular_iso         float64  (1,)
 ...
-certificate              uint8    (746,)
+certificate              uint8    (1282,)
 ...
 mo_coeffs                float64  (24, 24)
 ...
-pdep_eigenvectors        float64  (84, 60)
+pdep_eigenvectors        float64  (84, 84)
 ...
 max |alpha_ct + sum alpha_atomic - alpha_tensor|: 0.0
-c6_iso.sum() = 45.38239500919036  c6_molecular_iso = 45.38239500919036
+c6_iso.sum() = 45.382396757739386  c6_molecular_iso = 45.382396757739386
 capability: pdep-rpa  grade: proven
 ...
-measured_error: None
+measured_error: {'evidence': 'crates/ferric-rpa/tests/validation_rpa_gradient.rs', 'quantity': 'correlation energy', 'reference': 'gw.rpa.RPA', 'units': 'Ha', 'value': 9.2e-13}
 ```
 
 The full listing has 29 keys. `esp_surface`, `esp_points`,

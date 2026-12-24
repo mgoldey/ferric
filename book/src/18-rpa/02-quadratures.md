@@ -368,7 +368,7 @@ of two molecules at the same nodes, so their grid cannot depend on the
 molecule. `QuadratureConfig::range_free` replaces the elliptic rule by
 Gauss–Legendre at $u_0 = 0.5$ with the same number of points.
 
-The same convergence on the Python side, from the `3f612e0b3` build: the
+The same convergence on the Python side, from the `4cd32d995` build: the
 full-rank energy of water / cc-pVDZ against the number of nodes, for
 Gauss–Legendre and the Chebyshev-tan map, measured from a 96-node
 Gauss–Legendre run rather than from a plasmon reference.
@@ -390,18 +390,18 @@ for scheme in ["gauss-legendre", "chebyshev-tan"]:
 ```
 
 ```text
-gauss-legendre  n=  8  E_c=-0.231575889230  E_c - E_c(GL,96)=-3.56e-04
-gauss-legendre  n= 16  E_c=-0.231216906009  E_c - E_c(GL,96)=+2.64e-06
-gauss-legendre  n= 20  E_c=-0.231222968951  E_c - E_c(GL,96)=-3.42e-06
-gauss-legendre  n= 24  E_c=-0.231219461038  E_c - E_c(GL,96)=+8.58e-08
-gauss-legendre  n= 32  E_c=-0.231219560344  E_c - E_c(GL,96)=-1.35e-08
-gauss-legendre  n= 48  E_c=-0.231219546916  E_c - E_c(GL,96)=-5.02e-11
-chebyshev-tan   n=  8  E_c=-0.230166784099  E_c - E_c(GL,96)=+1.05e-03
-chebyshev-tan   n= 16  E_c=-0.231058388653  E_c - E_c(GL,96)=+1.61e-04
-chebyshev-tan   n= 20  E_c=-0.231106247133  E_c - E_c(GL,96)=+1.13e-04
-chebyshev-tan   n= 24  E_c=-0.231147674205  E_c - E_c(GL,96)=+7.19e-05
-chebyshev-tan   n= 32  E_c=-0.231179296718  E_c - E_c(GL,96)=+4.03e-05
-chebyshev-tan   n= 48  E_c=-0.231201208855  E_c - E_c(GL,96)=+1.83e-05
+gauss-legendre  n=  8  E_c=-0.231575889119  E_c - E_c(GL,96)=-3.56e-04
+gauss-legendre  n= 16  E_c=-0.231216905891  E_c - E_c(GL,96)=+2.64e-06
+gauss-legendre  n= 20  E_c=-0.231222968832  E_c - E_c(GL,96)=-3.42e-06
+gauss-legendre  n= 24  E_c=-0.231219460920  E_c - E_c(GL,96)=+8.58e-08
+gauss-legendre  n= 32  E_c=-0.231219560226  E_c - E_c(GL,96)=-1.35e-08
+gauss-legendre  n= 48  E_c=-0.231219546798  E_c - E_c(GL,96)=-5.02e-11
+chebyshev-tan   n=  8  E_c=-0.230166783977  E_c - E_c(GL,96)=+1.05e-03
+chebyshev-tan   n= 16  E_c=-0.231058388538  E_c - E_c(GL,96)=+1.61e-04
+chebyshev-tan   n= 20  E_c=-0.231106247016  E_c - E_c(GL,96)=+1.13e-04
+chebyshev-tan   n= 24  E_c=-0.231147674088  E_c - E_c(GL,96)=+7.19e-05
+chebyshev-tan   n= 32  E_c=-0.231179296600  E_c - E_c(GL,96)=+4.03e-05
+chebyshev-tan   n= 48  E_c=-0.231201208737  E_c - E_c(GL,96)=+1.83e-05
 ```
 
 The 20-node Gauss–Legendre grid misses by $-3.4\times10^{-6}$ Ha

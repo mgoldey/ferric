@@ -15,10 +15,10 @@ Run as a script: water/cc-pVDZ, asserting the DF roots equal
 roots equal PySCF ``tdscf.TDA`` to the same bar when PySCF is installed.
 Hartree.
 
-``run_tddft`` converges its own RHF at ``run_rhf``'s default thresholds, and
-CIS roots move to first order with the orbitals (5e-8 Ha between that SCF and
-a 1e-11 one on water/cc-pVDZ). The driver comparison therefore takes its
-orbitals from ``run_rhf`` at the same defaults (``orbitals_of``).
+CIS roots move to first order with the orbitals (8e-8 Ha between a density
+threshold of 1e-6 and one of 1e-8 on water/cc-pVDZ). ``run_tddft`` converges
+its own RHF to 1e-8, so the driver comparison takes its orbitals from
+``run_rhf`` at the same threshold (``orbitals_of``).
 """
 
 from __future__ import annotations
@@ -105,7 +105,7 @@ def main() -> None:
     ints = ferric.AoIntegrals(mol, bs)
     w_df = cis_singlets(
         ints,
-        orbitals_of(ferric.run_rhf(mol, bs), ints.nelec // 2),
+        orbitals_of(ferric.run_rhf(mol, bs, density_conv=1e-8), ints.nelec // 2),
         3,
         aux,
     )

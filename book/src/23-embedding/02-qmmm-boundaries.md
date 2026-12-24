@@ -347,7 +347,7 @@ Cut ethane at its C–C bond and keep one methyl group in the QM region. The
 snippet runs the four boundary schemes at RHF/6-31G, then checks the RCD full
 gradient: its column sums, and a central difference across the cut on the MM
 host carbon with the partition rebuilt at each displacement. From the
-`589b50832` build:
+`4cd32d995` build:
 
 ```python
 # Ethane C1-C2 cut: QM = C1 + its three H, MM = C2 + its three H. Prints energies per scheme, the
@@ -398,7 +398,7 @@ keep         E = -40.2867556873  total MM charge = -0.000  min link-H/charge = 0
 delete-host  E = -40.1799079285  total MM charge = +0.270  min link-H/charge = 1.3158175785419497 A
 rc           E = -40.1963977554  total MM charge = -0.000  min link-H/charge = 0.8151711323397068 A
 rcd          E = -40.2155151278  total MM charge = -0.000  min link-H/charge = 0.8151711323397068 A
-column sums of full_gradient: [-1.46323925e-15 -1.18481613e-15  5.76119014e-14]
+column sums of full_gradient: [ 1.83880688e-15 -3.79904441e-16  5.95669347e-14]
 dE/dz(C2): analytic +0.01371129  central difference +0.01371153  diff -2.4e-07
 ```
 

@@ -22,9 +22,9 @@
 //!
 //! System: water / cc-pVDZ, `method.kind = "pdep-rpa"`, RHF reference with
 //! EXACT J/K (`[scf] df_j_aux = df_k_aux = "exact"`, so PySCF's exact-ERI RHF
-//! is a like-for-like reference; the CLI's pdep-rpa default is RI-JK, whose
-//! fitting error would otherwise sit under every full-chain bar),
-//! `[rpa] auxbasis = "cc-pvdz-ri"`, every export knob at its default (on) plus
+//! is a like-for-like reference),
+//! `[rpa] auxbasis = "cc-pvdz-ri"`, `trunc_thresh = 1e-4` (the cut of the
+//! reference spectrum), every export knob at its default (on) plus
 //! `compute_esp_surface = true`.
 //!
 //! # The foreign reader
@@ -134,6 +134,9 @@ const REF: &str = "testdata/reference/validation/npz/h2o_cc-pvdz.json";
 const XYZ: &str = "testdata/molecules/validation/h2o.xyz";
 const BASIS: &str = "cc-pvdz";
 const AUX: &str = "cc-pvdz-ri";
+/// The truncation the reference spectrum is cut at (`gen_npz.py`); named in the
+/// input, since the default keeps every mode.
+const TRUNC_THRESH: f64 = 1e-4;
 /// CLI default `[rpa] n_quad`.
 const N_QUAD: usize = 20;
 
@@ -282,7 +285,8 @@ fn run_cli(tag: &str, rpa_extra: &str) -> (String, String, PathBuf) {
          [method]\nkind = \"pdep-rpa\"\n\n\
          [scf]\nmax_iter = 200\nenergy_conv = 1e-9\ndensity_conv = 1e-10\n\
          df_j_aux = \"exact\"\ndf_k_aux = \"exact\"\n\n\
-         [rpa]\nauxbasis = \"{AUX}\"\nexport_npz = \"{}\"\n{rpa_extra}\n",
+         [rpa]\nauxbasis = \"{AUX}\"\ntrunc_thresh = {TRUNC_THRESH:e}\n\
+         export_npz = \"{}\"\n{rpa_extra}\n",
         npz.display()
     );
     std::fs::write(&toml, body).expect("write validation TOML");

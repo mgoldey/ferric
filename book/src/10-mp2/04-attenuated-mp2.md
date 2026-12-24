@@ -120,7 +120,7 @@ Check the limits of (@eq:attenuated-mp2-5) at $s = 1$.
   0 at every $r > 0$, the correlation energy vanishes, and (@eq:attenuated-mp2-5) is
   Hartree–Fock.
 
-Both limits on water in aug-cc-pVDZ, from the `18375bead` build. The
+Both limits on water in aug-cc-pVDZ, from the `4cd32d995` build. The
 `os.environ` line points `FERRIC_TERF_TABLE_DIR` at the repository's
 `terf-tables/`, which terfc needs (see "Runtime tables" below). erfc runs from
 $\omega = 10^{-4}$ Å⁻¹, where it is RI-MP2, to 5 Å⁻¹, where 2% of the
@@ -156,16 +156,16 @@ for r0 in (0.5, 2.0, 10.0):                         # Angstrom
 
 ```text
 terfc r0 = 1.05 Å (default for aug-cc-pvdz; Goldey & Head-Gordon, Chem. Phys. Lett. 608, 249 (2014); dissertation Table 6.2)
-RI-MP2                E_c = -0.22190484
-erfc  omega = 0.0001  E_c = -0.22190484  fraction of MP2 = 1.0000
-erfc  omega = 0.1000  E_c = -0.22180076  fraction of MP2 = 0.9995
-erfc  omega = 0.4200  E_c = -0.21461209  fraction of MP2 = 0.9671
-erfc  omega = 1.0000  E_c = -0.15913105  fraction of MP2 = 0.7171
+RI-MP2                E_c = -0.22190483
+erfc  omega = 0.0001  E_c = -0.22190483  fraction of MP2 = 1.0000
+erfc  omega = 0.1000  E_c = -0.22180075  fraction of MP2 = 0.9995
+erfc  omega = 0.4200  E_c = -0.21461208  fraction of MP2 = 0.9671
+erfc  omega = 1.0000  E_c = -0.15913104  fraction of MP2 = 0.7171
 erfc  omega = 5.0000  E_c = -0.00494427  fraction of MP2 = 0.0223
-terfc r0 = table      E_c = -0.21998892  fraction of MP2 = 0.9914
+terfc r0 = table      E_c = -0.21998891  fraction of MP2 = 0.9914
 terfc r0 =  0.50      E_c = -0.18057945  fraction of MP2 = 0.8138
 terfc r0 =  2.00      E_c = -0.22187158  fraction of MP2 = 0.9999
-terfc r0 = 10.00      E_c = -0.22190485  fraction of MP2 = 1.0000
+terfc r0 = 10.00      E_c = -0.22190484  fraction of MP2 = 1.0000
 ```
 
 The dissertation fitted between these two ends. At aug-cc-pVDZ on S66 the

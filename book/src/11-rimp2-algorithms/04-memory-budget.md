@@ -88,44 +88,41 @@ section @sec:streaming-transform-memory-pass come on top of the first.
 
 ## The admission check {#memory-budget-admission-check}
 
-Before any three-index work, the driver calls `check_mo_side_alloc`. It adds
+Before any three-index work, `check_mo_side_alloc` adds
 
-$$ \underbrace{8 N_{\mathrm{aux}} n_o n_v}_{B_{ov}} \;+\; \underbrace{8\, n_o n_v^2 \cdot n_w}_{G^{(i)},\ n_w \text{ workers}} \;\big[\, +\ 8 N_{\mathrm{aux}} n_v^2 \ (B_{vv}) \,\big] \label{eq:memory-budget-1} $$
+$$ \underbrace{8 N_{\mathrm{aux}} n_o n_v}_{B_{ov}} \;+\; \underbrace{8\, n_o n_v^2}_{G^{(i)},\ \text{one worker}} \;\big[\, +\ 8 N_{\mathrm{aux}} n_v^2 \ (B_{vv}) \,\big] \label{eq:memory-budget-1} $$
 
-and passes the sum to `check_alloc`, which returns an error naming the size,
-the budget and the `[memory] budget_gb` / `FERRIC_MEM_BUDGET_GB` knobs when
-the sum exceeds the budget. Here is the sum in the code, with the
-saturating arithmetic written as plain products and the error label
-shortened:
+and returns an error naming the size, the budget and the `[memory] budget_gb`
+/ `FERRIC_MEM_BUDGET_GB` knobs when the sum exceeds the budget. Here is the
+sum in the code, with the saturating arithmetic written as plain products:
 
 ```rust
-let n_workers = rayon::current_num_threads().max(1); // n_w
 let b_flat = naux * nocc * nvir * 8;                 // B_ov
-let g_i = nocc * nvir * nvir * 8 * n_workers;        // G^(0) per worker, n_w of them
+let g_i = nocc * nvir * nvir * 8;                    // G^(0), one worker
 let b_vv = if include_b_vv { naux * nvir * nvir * 8 } else { 0 }; // B_vv
-ferric_core::memory::check_alloc(&format!(/* ... */), b_flat + g_i + b_vv, budget_bytes)
+WorkerWidth::admit(&label, b_flat + b_vv, g_i, budget_bytes)
 ```
 
 $G^{(i)}$ is allocated inside the parallel loop, so each active worker holds
-one. The widest is $G^{(0)}$, so the check charges $n_o n_v^2$ doubles per
-worker. For benzene in cc-pVDZ the sum is $6.56 + 12 \cdot 1.45 = 24.0$ MB
-on 12 workers and $8.0$ MB on one.
+one. The check counts one, and the loop then runs as many workers as the rest
+of the budget holds: whether a job is admitted does not depend on the number
+of threads. For benzene in cc-pVDZ the sum is $6.56 + 1.45 = 8.0$ MB.
 
 The $B_{vv}$ term is included only by the paths that build it
 (`compute_mp2_intermediates_impl`, used by the gradient and polarizability
-paths); the energy passes `false`. $B_{vv}$ is $n_v/n_o$ times $B_{ov}$,
-so on any basis with more virtuals than occupied orbitals it is the largest
-MO-side term. $n_w$ is `rayon::current_num_threads()`.
+paths). $B_{vv}$ is $n_v/n_o$ times $B_{ov}$, so on any basis with more
+virtuals than occupied orbitals it is the largest MO-side term.
 
 `mo_side_alloc_bytes` is the same sum without the $G^{(i)}$ term. It is pure,
 so callers can report a size without running the check.
 
-For water in cc-pVDZ with cc-pVDZ-RI, $B_{ov}$ is 63 840 bytes and
-$G^{(i)}$ is 14 440 bytes per worker, so on a 12-thread pool the sum is
-237 120 bytes. A budget of $10^{-5}$ GiB (10 737 bytes) is refused before any
-three-index work, and 1 GiB admits (the `589b50832` build). The message
-prints both sizes in GB to two decimals, which at this scale reads
-"0.00 GB" for each:
+The energy needs less. When $B_{ov}$ does not fit beside $G^{(i)}$,
+`OvStorePlan` puts it on scratch disk and reads it back in panels of occupied
+orbitals, with the same energy bit for bit. For water in cc-pVDZ with
+cc-pVDZ-RI, $B_{ov}$ is 63 840 bytes and $G^{(i)}$ is 14 440 bytes. A budget
+of $5 \cdot 10^{-5}$ GiB (53 687 bytes), less than $B_{ov}$ alone, runs; one
+of $3 \cdot 10^{-5}$ GiB (32 212 bytes) is refused. The message prints both
+sizes in GB to two decimals, which at this scale reads "0.00 GB" for each:
 
 ```python
 # Water/cc-pVDZ, cc-pVDZ-RI: B_ov = 8*84*5*19 = 63 840 bytes, G^(i) = 8*5*19*19 = 14 440 bytes per worker.
@@ -135,17 +132,23 @@ mol = ferric.Molecule.from_xyz("testdata/molecules/water.xyz")
 bs = ferric.BasisSet.bundled("cc-pvdz")
 aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 
-for gb in (1e-5, 1.0):  # 10 kB is below B_ov alone; 1 GB admits
+for gb in (3e-5, 5e-5, 1.0):  # refused; B_ov on disk; B_ov in memory
     try:
         r = ferric.run_rimp2(mol, bs, aux, scf_jk="exact", memory_budget_gb=gb)
         print(f"budget {gb:g} GB: E_corr = {r.mp2_corr:.10f}")
-    except Exception as e:  # the check_alloc error names the size, the budget and the knobs
+    except Exception as e:  # the error names the size, the budget and the knobs
         print(f"budget {gb:g} GB: refused: {e}")
 ```
 
 ```text
-budget 1e-05 GB: refused: General error: RI-MP2 MO-side blocks (naux=84, nocc=5, nvir=19, 12 workers) requires 0.00 GB; budget is 0.00 GB — raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB or shrink the system
-budget 1 GB: E_corr = -0.2040334567
+budget 3e-05 GB: refused: RI-MP2 requires 0.00 GB; budget is 0.00 GB — raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB or shrink the system
+  memory plan [RI-MP2]: peak 0.000 GB of 0.000 GB budget
+         0.000 GB  resident      RI-MP2 pair-loop g_i (one worker)
+         0.000 GB  transient     RI-MP2 B(P|ia) panel being produced (1 occupied)
+         0.000 GB  resident      RI-MP2 B(P|ia) occupied panels #0
+
+budget 5e-05 GB: E_corr = -0.2040334571
+budget 1 GB: E_corr = -0.2040334571
 ```
 
 The worker count in the message is `rayon::current_num_threads()`; the run
@@ -214,12 +217,6 @@ budget inside the band completes
 
 ## Known limits (2026-11-15) {#memory-budget-known-limits-2026-11}
 
-- `check_mo_side_alloc` is a hard check that includes $n_w \cdot G^{(i)}$
-  (equation @eq:memory-budget-1). Admission of the closed-shell energy therefore depends on
-  the rayon worker count, which the doc comment of `charge_mo_side_soft`
-  rules out for the pool charge of the same quantity. For benzene in
-  cc-pVDZ, a budget of 20 MB is admitted on one worker (8.0 MB) and refused
-  on 12 (24.0 MB).
 - The packed-in-core test reads the shared pool's free bytes when a pool is
   installed. The tier sets the block structure of the transform, so with a
   pool installed and a budget between the packed and unpacked sizes, the

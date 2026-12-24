@@ -133,6 +133,8 @@ fn run_system(sys: &System) {
         let cfg = PdepRpaConfig {
             frozen_core: 0,
             trunc_thresh: thresh,
+            // The nodes of the full reference, which this path takes from the run.
+            quadrature: cfg_full.quadrature.range_free(),
             ..Default::default()
         };
 

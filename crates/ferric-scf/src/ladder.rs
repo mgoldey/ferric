@@ -860,6 +860,8 @@ fn df_pre_stage_config(base: &RhfConfig, aux: &str) -> Result<RhfConfig, FerricE
     // stage: COSX next to a named df_k_aux is refused, and LinK is skipped
     // with a warning, so neither belongs in the pre-stage.
     df_cfg.k_builder = None;
+    // A start, not a reference: its cap is its normal end.
+    df_cfg.density_conv_fallback = None;
 
     // MEASURED: running the DF pre-stage to its STALL POINT (rather than to a
     // loosened threshold) is a win at both bases, benzene, 4 threads, idle box:

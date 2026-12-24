@@ -37,7 +37,7 @@ WHAT EACH REFERENCE IS
 * pdep_eigenvectors: the columns E of the generalized symmetric problem
   (V + Pi) E = V E Lambda, E^T V E = I, with V = (P|Q) and
   Pi = 4 sum_ia (P|ia)(ia|Q) / (e_a - e_i), sorted by descending lambda and
-  truncated at lambda - 1 > TRUNC_THRESH (ferric's default trunc_thresh). The
+  truncated at lambda - 1 > TRUNC_THRESH (the test names the same trunc_thresh). The
   derivation: ferric diagonalises eps~ = I + V^-1/2 Pi V^-1/2 (eigenvectors U)
   and exports E = V^-1/2 U, and substituting U = V^1/2 E gives the generalized
   problem above. The kept SUBSPACE is compared (projector E E^T), which is
@@ -82,7 +82,7 @@ AUX = "cc-pvdz-ri"  # ferric-cli config::DEFAULT_CORRELATION_AUX, also set in th
 SWAP_AUX = "def2-universal-jkfit"  # negative control only
 WRONG_BASIS = "def2-svp"  # negative control only
 
-TRUNC_THRESH = 1e-4  # PdepRpaConfig trunc_thresh default (CLI default too)
+TRUNC_THRESH = 1e-4  # named by validation_npz.rs; ferric's default keeps every mode
 TRUNC_MARGIN = 1e-6
 
 # esp_on_surface defaults in the CLI: esp_surface_vdw_scale 1.4, n_angular 110

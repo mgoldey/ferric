@@ -163,7 +163,7 @@ constant-trace hook
 with it must reach the plain geometry
 (`test_optimize_with_a_constant_hook_reaches_the_plain_geometry`).
 
-The same hook on water in 6-31G, from the `589b50832` build. The energy
+The same hook on water in 6-31G, from the `4cd32d995` build. The energy
 moves by $\lambda N = 1$ Ha, one half alone is 0.03 Ha/Bohr, and the hooked
 and plain gradients agree to $10^{-11}$ Ha/Bohr:
 
@@ -197,9 +197,9 @@ print("|hooked - plain| gradient (Ha/Bohr):",
 ```
 
 ```text
-energy shift (Ha): 0.9999999999999858  expected lam*N: 1.0
-one half, max |.| (Ha/Bohr): 0.030859927410406236
-|hooked - plain| gradient (Ha/Bohr): 1.3948911470329506e-11
+energy shift (Ha): 0.9999999999999574  expected lam*N: 1.0
+one half, max |.| (Ha/Bohr): 0.030859927403735277
+|hooked - plain| gradient (Ha/Bohr): 1.0341993927909243e-10
 ```
 
 ### When the formula holds

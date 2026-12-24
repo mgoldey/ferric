@@ -517,7 +517,7 @@ fixed-grid Hessian is the exact derivative of a different energy, and on
 distorted water it misses the production surface's curvature by 3.0 cm⁻¹.
 
 From Python the two routes sit one keyword apart. Here is water in 6-31G
-with PBE, from the `589b50832` build: the analytic moving-grid Hessian
+with PBE, from the `4cd32d995` build: the analytic moving-grid Hessian
 against `hessian="fd"`, central differences of the analytic gradient at
 the default step and SCF thresholds:
 
@@ -540,10 +540,10 @@ print("fd gradient evaluations:", fd.n_gradient_evaluations, " fd asymmetry:", f
 
 ```text
 analytic source: analytic-moving-grid  fd source: finite-difference
-analytic cm-1: ['1551.700', '3878.556', '4020.652']
-fd       cm-1: ['1551.629', '3878.579', '4020.851']
-max |diff| cm-1: 0.1991081593241688
-fd gradient evaluations: 18  fd asymmetry: 2.319192026284389e-05
+analytic cm-1: ['1550.331', '3879.325', '4021.800']
+fd       cm-1: ['1550.269', '3879.345', '4021.995']
+max |diff| cm-1: 0.1947787113672348
+fd gradient evaluations: 18  fd asymmetry: 2.3287019641604623e-05
 ```
 
 The 0.2 cm⁻¹ here is the error of the default `"fd"` settings. Its

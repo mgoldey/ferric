@@ -151,6 +151,15 @@ def dft(**kw):
     return lambda: ferric.run_dft(mol(WATER), basis("sto-3g"), **kw)
 
 
+def rij(precision):
+    """PBE with a named J fit, stored in `precision`."""
+    return dft(
+        functional="PBE",
+        df_j_aux="def2-universal-jkfit",
+        ri_j_precision=precision,
+    )
+
+
 def rimp2():
     import ferric
 
@@ -176,7 +185,7 @@ def case_pbe_gradient():
     assert g.shape == (3, 3) and np.isfinite(g).all(), g
     assert abs(g.sum(axis=0)).max() < 1e-6, f"gradient not translation invariant: {g}"
     oz = g[0, 2]
-    assert abs(oz - (-0.118760275)) < 1e-6, f"O z gradient {oz:.9f}, Linux -0.118760275"
+    assert abs(oz - (-0.118750597)) < 1e-6, f"O z gradient {oz:.9f}, Linux -0.118750597"
     return f"O z {oz:.9f}"
 
 
@@ -197,7 +206,7 @@ def case_tda_b3lyp():
         functional="b3lyp",
         n_roots=1,
     )
-    root, ref = float(td.excitation_energies[0]), 0.279955745721
+    root, ref = float(td.excitation_energies[0]), 0.279951638695
     assert abs(root - ref) < 1e-6, f"TDA root {root:.12f}, Linux {ref:.12f}"
     return f"{root:.12f} (|dE| {abs(root - ref):.1e})"
 
@@ -231,8 +240,13 @@ def case_cli():
 # name -> callable returning a short result string (raises on failure).
 # Linux energies: the spike's same-code Linux build
 # (2026-11-09), re-checked on main before this file landed.
-# The KS values (pbe*, lda, *-water-ccpvdz, tda, pbe-gradient) are on the
-# default grid (75x302, SSF partition), re-taken 2026-12-22.
+# The KS values (pbe*, lda, *-water-ccpvdz, tda, pbe-gradient) are the defaults
+# of 2026-12-24: exact J and K, the 75x302 grid (150x434 for r2SCAN), SSF
+# partition. Checked that day against PySCF with exact J and K on the same flat
+# Becke grid (B3LYP and r2SCAN to 1e-12 Ha, LDA and PBE in STO-3G to 3e-8, the
+# TDA root to 4e-10 with the same fitted response, the gradient to 1e-9), and
+# on the default grid against PySCF at 200x974 (energies within 1.1e-6 Ha). The
+# pbe-rij cases name the fit and the precision, so no default moves them.
 CASES = {
     "identity": case_identity,
     "variant": case_variant,
@@ -240,21 +254,20 @@ CASES = {
     "freq-analytic": case_freq_analytic,
     "cli": case_cli,
     "rhf-water": energy_case(rhf_water, -74.963146800039, 1e-8),
-    "rimp2-water-ccpvdz": energy_case(rimp2, -76.2308014541, 1e-7),
-    "pbe": energy_case(dft(functional="PBE"), -75.2262102742, 1e-6),
-    "pbe-rij-f64": energy_case(
-        dft(functional="PBE", ri_j_precision="f64"), -75.2262099594, 1e-6
-    ),
+    "rimp2-water-ccpvdz": energy_case(rimp2, -76.2308014545, 1e-7),
+    "pbe": energy_case(dft(functional="PBE"), -75.2257707286, 1e-6),
+    "pbe-rij-f64": energy_case(rij("f64"), -75.2262099594, 1e-6),
+    "pbe-rij-f32": energy_case(rij("f32"), -75.2262102742, 1e-6),
     "pbe-flat-grid": energy_case(
-        dft(functional="PBE", grid_prune="none"), -75.2262104675, 1e-6
+        dft(functional="PBE", grid_prune="none"), -75.2257709219, 1e-6
     ),
-    "lda": energy_case(dft(functional="LDA"), -74.7326568890, 1e-6),
+    "lda": energy_case(dft(functional="LDA"), -74.7322182198, 1e-6),
     # The bundled libxc is built with -DDISABLE_KXC=ON (build-blas-xc.sh):
     # exc/vxc (B3LYP, r2SCAN) and fxc (TDA) must still match Linux, where
     # wheels.yml smoke-test pins the same three values at 1e-8.
-    "b3lyp-water-ccpvdz": energy_case(ks_water_ccpvdz("b3lyp"), -76.420410663767, 1e-6),
+    "b3lyp-water-ccpvdz": energy_case(ks_water_ccpvdz("b3lyp"), -76.420393683580, 1e-6),
     "r2scan-water-ccpvdz": energy_case(
-        ks_water_ccpvdz("r2scan"), -76.381433942222, 1e-6
+        ks_water_ccpvdz("r2scan"), -76.381402733383, 1e-6
     ),
     "tda-b3lyp-water": case_tda_b3lyp,
     "pbe-gradient": case_pbe_gradient,

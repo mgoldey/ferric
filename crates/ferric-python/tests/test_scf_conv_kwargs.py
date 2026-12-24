@@ -4,14 +4,17 @@ Naming rule: a bare `max_iter` / `energy_conv` / `density_conv` belongs to a
 driver whose method IS the SCF (`run_rhf`, `run_uhf`, ...). Every other driver
 (post-SCF methods, geometry and path drivers) takes `scf_max_iter`,
 `scf_energy_conv`, `scf_density_conv` with the meaning and defaults of
-`run_rhf`'s (density_conv 1e-6, energy_conv 1e-3), so a caller can tighten the
+`run_rhf`'s (density_conv 1e-6, energy_conv 1e-3; the reference of a post-SCF
+energy converges to density_conv 1e-8), so a caller can tighten the
 orbitals the correlated / response / geometry step is built on.
 
 Pinned here:
-  * omitting the keywords is bit-identical to passing the `run_rhf` defaults
+  * omitting the keywords is bit-identical to passing the driver's defaults
     explicitly (the keyword layer adds nothing when unset);
   * a tighter `density_conv` moves the reference SCF energy toward a tightly
     converged `run_rhf` and changes the result by a small amount only;
+  * an SCF that ends between 1e-8 and 1e-6 goes on with a warning when
+    `scf_density_conv` is left out, and fails when it is named;
   * the keywords actually reach the SCF (a tiny `max_iter` fails to converge).
 """
 
@@ -26,6 +29,8 @@ AUX = ferric.BasisSet.bundled("cc-pvdz-ri")
 
 # RhfConfig defaults, as run_rhf documents them.
 DEFAULTS = dict(scf_energy_conv=1e-3, scf_density_conv=1e-6)
+# The reference of a post-SCF energy.
+POST_SCF_DEFAULTS = dict(scf_energy_conv=1e-3, scf_density_conv=1e-8)
 TIGHT = dict(scf_density_conv=1e-10)
 LOOSE = dict(scf_density_conv=1e-4)
 ULTRA = dict(scf_energy_conv=1e-13, scf_density_conv=1e-12)
@@ -38,7 +43,7 @@ def _ref_energy(**kw) -> float:
 
 def test_rimp2_omitted_is_bit_identical_to_explicit_defaults():
     a = ferric.run_rimp2(MOL, BS, AUX)
-    b = ferric.run_rimp2(MOL, BS, AUX, **DEFAULTS)
+    b = ferric.run_rimp2(MOL, BS, AUX, **POST_SCF_DEFAULTS)
     assert a.rhf_energy == b.rhf_energy
     assert a.total_energy == b.total_energy
     assert a.mp2_corr == b.mp2_corr
@@ -65,9 +70,35 @@ def test_rimp2_max_iter_reaches_the_scf():
         ferric.run_rimp2(MOL, BS, AUX, scf_max_iter=1)
 
 
+OH = ferric.Molecule.from_xyz_string("2\nOH\nO 0 0 0\nH 0 0 0.97\n", 0, 2)
+
+
+@pytest.mark.parametrize("mol, scf", [(MOL, ferric.run_rhf), (OH, ferric.run_uhf)])
+@pytest.mark.parametrize("run", ["rimp2", "tddft"])
+def test_scf_between_the_density_thresholds(mol, scf, run, capfd):
+    def go(**kw):
+        if run == "rimp2":
+            return ferric.run_rimp2(mol, BS, AUX, **kw)
+        return ferric.run_tddft(mol, BS, AUX, n_roots=2, **kw)
+
+    # The guess of the reference, so the same iterations.
+    guess = {"df_guess": False} if mol is MOL else {}
+    scf_guess = {"scf_df_guess": False} if mol is MOL else {}
+    iters = scf(mol, BS, density_conv=1e-6, **guess).iterations
+    assert iters < scf(mol, BS, density_conv=1e-8, **guess).iterations
+
+    capfd.readouterr()
+    r = go(scf_max_iter=iters, **scf_guess)
+    err = capfd.readouterr().err
+    assert err.count("The calculation goes on with these orbitals") == 1, err
+    assert any("it was accepted at 1e-6" in w for w in r.certificate["warnings"])
+    with pytest.raises(Exception, match="(?i)converge"):
+        go(scf_max_iter=iters, scf_density_conv=1e-8, **scf_guess)
+
+
 def test_tddft_omitted_is_bit_identical_to_explicit_defaults():
     a = ferric.run_tddft(MOL, BS, AUX, n_roots=3)
-    b = ferric.run_tddft(MOL, BS, AUX, n_roots=3, **DEFAULTS)
+    b = ferric.run_tddft(MOL, BS, AUX, n_roots=3, **POST_SCF_DEFAULTS)
     assert list(a.excitation_energies) == list(b.excitation_energies)
     assert list(a.oscillator_strengths) == list(b.oscillator_strengths)
 
@@ -107,7 +138,7 @@ def test_oo_rimp2_scf_max_iter_reaches_the_reference_scf():
 
 def test_oo_rimp2_omitted_is_bit_identical_to_explicit_defaults():
     a = ferric.run_oo_rimp2(MOL, BS, AUX)
-    b = ferric.run_oo_rimp2(MOL, BS, AUX, **DEFAULTS)
+    b = ferric.run_oo_rimp2(MOL, BS, AUX, **POST_SCF_DEFAULTS)
     assert a.total_energy == b.total_energy
 
 
