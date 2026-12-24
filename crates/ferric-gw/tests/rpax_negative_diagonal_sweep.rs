@@ -1,8 +1,8 @@
 //! Investigation (task #68): sweep for a negative-diagonal alpha tensor from
 //! `run_rpax_static_polarizability` (the CLI/Python-wired RPAx@KS static
-//! polarizability path). See docs/rpax-negative-diagonal-investigation.md for
-//! the write-up. This test file is diagnostic/exploratory, not a pinned
-//! regression gate (grades are printed, not all asserted).
+//! polarizability path). The cause is in the doc of
+//! `ferric_gw::bse::check_alpha_diagonal_positive`. This test file is
+//! diagnostic/exploratory, not a pinned regression gate (grades are printed, not all asserted).
 //!
 //! Sweeps a handful of small molecules/geometries (closed-shell only, since
 //! `run_rpax_static_polarizability` hard-errors on non-Restricted references)
@@ -245,9 +245,8 @@ fn sweep_negative_diagonal() {
     }
 
     eprintln!("\n=== SWEEP SUMMARY: any_negative_diagonal = {any_negative} ===");
-    // Deliberately not asserting here -- this test's job is to REPORT, see
-    // docs/rpax-negative-diagonal-investigation.md for the verdict drawn from
-    // the printed output.
+    // Deliberately not asserting here -- this test's job is to REPORT;
+    // `rpax_alpha_diagonal_guard.rs` asserts the refusal.
 }
 
 #[test]

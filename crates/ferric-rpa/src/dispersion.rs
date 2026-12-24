@@ -73,9 +73,8 @@ pub struct DynamicPolarizability {
 /// `crates/ferric-rpa/tests/s9_per_atom_c6_consistency.rs` — both the spike
 /// probes and `bounded_divergence_pair_sum_vs_molecular_c6_water` (the
 /// regression test asserting the gap is bounded, not a bug that got fixed)
-/// — and `docs/dosd-c6-rpa-vs-ts.md`'s "Numerical notes" for the analogous
-/// H2 case. If you want the DOSD-comparable molecular total, use
-/// `c6_molecular_iso`, not `c6_iso_pair.sum()`.
+/// — H2 shows the same: pair sum 6.88 a.u. against 9.22. If you want
+/// the DOSD-comparable molecular total, use `c6_molecular_iso`, not `c6_iso_pair.sum()`.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct C6Result {
@@ -157,7 +156,7 @@ pub enum C6Source {
     /// Modestly improves TS's worst case (soft covalent atoms like Si) but
     /// does not fully repair it — screening a still-imperfect free-atom
     /// polarizability reference can only refine it, not replace it. See
-    /// `docs/VALIDATION.md`'s "MBD@TS screening" row for current numbers.
+    /// the MBD@TS row of `site/src/reference/validation.md` for its checks.
     Mbd,
 }
 

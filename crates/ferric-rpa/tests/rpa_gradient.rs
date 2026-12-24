@@ -17,7 +17,7 @@ fn h2o() -> Molecule {
 }
 
 // NH3, C3v, same geometry as testdata/molecules/nh3.xyz (already used by the
-// RHF/RI-MP2 rows in docs/VALIDATION.md). Unlike H2 (trivial linear symmetry,
+// RHF/RI-MP2 checks). Unlike H2 (trivial linear symmetry,
 // x/y forced to vanish) or the water translational-invariance-only STO-3G
 // smoke test, NH3 has no coordinate-axis symmetry to exploit, so every one of
 // its 4 atoms x 3 coords = 12 gradient components is a genuine independent

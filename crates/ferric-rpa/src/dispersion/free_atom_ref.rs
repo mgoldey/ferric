@@ -15,8 +15,7 @@
 //! ratio that is physically meaningful — and hard-skips TS C6 with a
 //! warning if that live SCF fails, rather than dividing by a hardcoded number.
 //!
-//! Z≤18 `vol_free` is `None` (docs/vol-free-verification.md, G7;
-//! docs/perf-tasks/G8-fix-vol-free-table.md): hardcoded values checked against
+//! Z≤18 `vol_free` is `None`: hardcoded values checked against
 //! ferric's own free-atom UKS/RKS-PBE + Becke-volume pipeline disagreed by
 //! 11%–98% for N, O, F, Ne, Na, Mg, Al, Si, P, S, Cl, Ar (growing with Z), and
 //! TS PRL Table I does not tabulate vol_free. The CLI runs a scale-consistent
@@ -54,7 +53,7 @@ pub fn ts_free_atom(z: usize) -> Option<(f64, f64, Option<f64>)> {
     //                        is skipped with a warning — no fabricated denominator.
     //                        (Z≤18 carry `None`: hardcoded values disagreed
     //                        11%–98% with a live free-atom PBE/Becke calc — see
-    //                        the module doc and docs/vol-free-verification.md.)
+    //                        the module doc.)
     let row = match z {
         1 => (4.500, 6.500, None),       // H
         2 => (1.380, 1.460, None),       // He

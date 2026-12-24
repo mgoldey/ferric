@@ -95,10 +95,9 @@ fn water_mol() -> Molecule {
 const PAIR_SUM_GAP_LOWER_PCT: f64 = -80.0;
 const PAIR_SUM_GAP_UPPER_PCT: f64 = -5.0;
 
-/// DOSD-anchor probe: PBE reference, aug-cc-pVDZ, matching the validated
-/// dRPA@PBE methodology from docs/dosd-c6-rpa-vs-ts.md (water DOSD=45.3 a.u.,
-/// aug-cc-pVDZ dRPA@PBE reported there is the aug-cc-pVTZ row; aDZ is cheaper
-/// for a spike and the ~15-19% systematic-underbind story is basis-independent
+/// DOSD-anchor probe: PBE reference, aug-cc-pVDZ, matching the
+/// dRPA@PBE runs against DOSD (water DOSD=45.3 a.u.; aDZ is cheaper than aTZ
+/// and the ~15-19% systematic-underbind story is basis-independent
 /// in SIGN, which is all this probe needs).
 #[test]
 #[ignore = "spike probe: cargo test -p ferric-rpa --release --test s9_per_atom_c6_consistency -- --ignored --nocapture"]

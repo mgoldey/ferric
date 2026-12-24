@@ -318,10 +318,10 @@ fn pdep_dynamic_c6_free_he_vs_reference() {
 ///
 /// Tolerance rationale: this is RPA@PBE, which has a well-documented,
 /// systematic, ALWAYS-underbinding bias on this exact quantity —
-/// `docs/dosd-c6-rpa-vs-ts.md` reports static α₀ error −11.8% (aug-cc-pVDZ)
+/// static α₀ error −11.8% (aug-cc-pVDZ)
 /// / −8.8% (aug-cc-pVTZ) and C6_iso error −18.6% (aDZ) / −15.0% (aTZ) vs
-/// experiment, averaged over 15 DOSD molecules; `docs/rpa-vs-ts-statistical-
-/// verdict.md` gives N2 C6_iso specifically at −10.6% (aTZ). This test runs
+/// experiment, averaged over 15 DOSD molecules, with N2 C6_iso
+/// specifically at −10.6% (aTZ). This test runs
 /// aug-cc-pVDZ, so the aDZ figures are the relevant anchor: allow 25% on
 /// α∥/α⊥ (documented bias ~12% + molecule-to-molecule margin) and 30% on
 /// C6_iso (documented bias ~19% + margin, C6 amplifies the α error
@@ -477,13 +477,13 @@ fn anisotropic_c6_vs_kumar_meath() {
         assert!(
             apar_err < 0.25,
             "{label}: α∥={a_par0:.3} vs literature {lit_apar:.1} a.u., rel err {:.1}% exceeds the \
-             25% RPA@PBE/aDZ static-α tolerance (docs/dosd-c6-rpa-vs-ts.md: aDZ bias ~11.8%)",
+             25% RPA@PBE/aDZ static-α tolerance (mean aDZ bias over 15 DOSD molecules ~11.8%)",
             100.0 * apar_err
         );
         assert!(
             aperp_err < 0.25,
             "{label}: α⊥={a_perp0:.3} vs literature {lit_aperp:.1} a.u., rel err {:.1}% exceeds the \
-             25% RPA@PBE/aDZ static-α tolerance (docs/dosd-c6-rpa-vs-ts.md: aDZ bias ~11.8%)",
+             25% RPA@PBE/aDZ static-α tolerance (mean aDZ bias over 15 DOSD molecules ~11.8%)",
             100.0 * aperp_err
         );
 
@@ -491,7 +491,7 @@ fn anisotropic_c6_vs_kumar_meath() {
         assert!(
             c6_err < 0.30,
             "{label}: C6_iso={c6_iso:.2} vs DOSD {c6_dosd:.1}, rel err {:.1}% exceeds the 30% \
-             RPA@PBE/aDZ C6 tolerance (docs/dosd-c6-rpa-vs-ts.md: aDZ C6 bias ~18.6%)",
+             RPA@PBE/aDZ C6 tolerance (mean aDZ C6 bias over 15 DOSD molecules ~18.6%)",
             100.0 * c6_err
         );
 

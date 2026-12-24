@@ -1,6 +1,6 @@
 //! Streaming and file-backed tensors shared by every correlated method.
 //!
-//! See `docs/design/tensor-store.md`. In short: a method declares its large
+//! A method declares its large
 //! tensors as [`StoreWant`]s in its memory plan, [`decide_all`] keeps them in
 //! memory when the plan fits and moves them to scratch disk in the method's order
 //! when it does not, and the method reads and updates them in panels through

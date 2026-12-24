@@ -106,8 +106,7 @@ pub struct C6Provenance<'a> {
 /// The correct DOSD-comparable molecular C6 is [`Self::c6_molecular_iso`],
 /// which is now written to the NPZ as the `c6_molecular_iso` scalar — a
 /// consumer wanting "the" molecular C6 reads THAT key, and never sums
-/// `c6_iso`. See also `docs/dosd-c6-rpa-vs-ts.md`'s "Numerical notes" for the
-/// analogous H2 case (6.88 pair-sum vs 9.22 correct).
+/// `c6_iso`. H2 shows the same (6.88 pair-sum vs 9.22 correct).
 ///
 /// STRUCTURAL NOTE (2026-09-16): the per-atom arrays and their
 /// [`C6Provenance`] are grouped in ONE struct behind ONE `Option` precisely

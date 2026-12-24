@@ -208,7 +208,7 @@ pub fn unsupported_task_message(task: &str) -> String {
 }
 
 /// Print a one-line epistemic-status warning to stderr if `method` is a
-/// Smoke/Stub-grade `method.kind` per `docs/VALIDATION.md`. No-op (and no
+/// Smoke/Stub-grade `method.kind` in the method table (`methods.rs`). No-op (and no
 /// output) for Proven / Proven (narrow) methods.
 fn warn_if_epistemically_unproven(method: &str) {
     if let Some(text) = epistemic_warning(method) {
@@ -1511,11 +1511,9 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // virtual-block shift instead of silently running to max_iter. `build_ladder`
     // (config.rs) dispatches on `base.xc` -- KS-DFT runs get `ksdft_ladder`
     // (starts from the caller's own max_iter, carries the DFT grid), plain RHF
-    // gets `default_ladder_from` (hard-codes DF-JK, HF-tuned rung budgets). See
-    // docs/profiles-2026-07-14.md finding (2) + its 2026-07-19 correction note
-    // (the CLI's `ksdft` path previously fell through to the HF-tuned ladder,
-    // which starves rung 0 of iterations and walked the whole ladder to
-    // MaxIter instead of converging) + the ksdft_ladder tests in
+    // gets `default_ladder_from` (hard-codes DF-JK, HF-tuned rung budgets). The
+    // HF-tuned ladder starves rung 0 of a KS-DFT run of iterations and walks
+    // the whole ladder to MaxIter; see the ksdft_ladder tests in
     // ferric-scf/src/ladder.rs.
     if rhf_config.symmetry {
         // `Config::validate_symmetry_keys` admitted only kind "rhf"/"ksdft" + energy
@@ -8050,8 +8048,8 @@ fn run_tdhf_static_polarizability(
     let (mol, prep) = (sys.mol(), sys.basis());
     // RPAx@KS static (omega=0) polarizability only. SCOPE: this method
     // is deliberately narrow -- static alpha, nothing else. Do not
-    // extend this arm to surface C6/dynamic alpha(iw); docs/VALIDATION.md
-    // records a validated negative result for that extension of this
+    // extend this arm to surface C6/dynamic alpha(iw):
+    // site/src/reference/validation.md records a negative result for that extension of this
     // exact kernel (C6 stays ~63% low regardless of gap, worse than
     // ferric's production dRPA/PDEP C6 pipeline). See
     // ferric_gw::bse::run_rpax_static_polarizability's doc comment.

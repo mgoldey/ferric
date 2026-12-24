@@ -467,10 +467,9 @@ impl TdaDftResult {
     /// indices) and its weight `X²`. Use this — not nearest-energy matching —
     /// when comparing state-by-state against a reference code.
     ///
-    /// `docs/VALIDATION.md` records that BSE-TDA's reported MAE is only a
-    /// LOWER BOUND because naive nearest-energy matching mis-assigned a bright
-    /// π→π* to a dark root. This accessor exists so that mistake is not
-    /// repeated here.
+    /// An MAE from naive nearest-energy matching is only a LOWER BOUND: on the
+    /// BSE-TDA benchmark it mis-assigned a bright π→π* to a dark root.
+    /// This accessor exists so that mistake is not repeated here.
     pub fn dominant_pair(&self, state: usize) -> ((usize, usize), f64) {
         let x = self.x.column(state);
         let mut best = (0usize, 0.0f64);

@@ -7,8 +7,8 @@
 //!
 //! # State matching is by CHARACTER, not by energy order
 //!
-//! `docs/VALIDATION.md` records that BSE-TDA's reported MAE is only a LOWER
-//! BOUND because naive nearest-energy matching assigned a bright π→π* to a dark
+//! An MAE from naive nearest-energy matching is only a LOWER
+//! BOUND: on the BSE-TDA benchmark it assigned a bright π→π* to a dark
 //! root and double-assigned three N-heterocycle states. That failure mode is
 //! avoided here: each PySCF state carries its dominant `(i, a)` pair, and we
 //! match on that, then check the energies of the matched pairs. A test that

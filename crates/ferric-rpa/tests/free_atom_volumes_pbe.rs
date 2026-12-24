@@ -1,8 +1,7 @@
 //! Free-atom UKS/RKS-PBE + Becke-volume pipeline check for Z=1..=18.
 //!
 //! `free_atom_ref::ts_free_atom` carries no `vol_free` table for Z≤18 (the
-//! hardcoded entries disagreed 11%–98% with a live calc; see
-//! docs/perf-tasks/G7-verify-vol-free-table.md), so the live free-atom SCF is
+//! hardcoded entries disagreed 11%–98% with a live calc), so the live free-atom SCF is
 //! the ONLY source of the TS vol_free denominator. This test does not compare
 //! against a table; its job is a **robustness gate**: for every Z=1..=18 at its ground-state
 //! multiplicity, does the live free-atom SCF actually converge and yield a
@@ -20,9 +19,6 @@
 //! this computes exactly `v_free = ∫ ρ_atom(r) |r|³ dr` — the TS vol_free
 //! denominator.
 //!
-//! See docs/vol-free-verification.md (the G7 result table + per-element
-//! verdicts + root-cause dig + the G8 disposition update).
-//!
 //!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test free_atom_volumes_pbe \
 //!     --release -- --nocapture --ignored
 //!
@@ -32,12 +28,9 @@
 //!
 //! This file also has a second, smaller `#[ignore]`d test,
 //! `diagnose_becke_vs_hirshfeld_grid_truncation`, which cross-checks the
-//! primary test's `atomic_effective_volumes_becke` (unbounded Becke-Lebedev
-//! quadrature) against `atomic_effective_volumes_hirshfeld` (the fixed
-//! 6-Bohr-margin real-space cubic grid `ferric-cli`'s actual free-atom TS
-//! fallback uses) on 6 representative elements, to separate "disagreement
-//! is a grid/truncation artifact" from "disagreement is a real difference
-//! vs the table" (see docs/vol-free-verification.md "Reading the pattern").
+//! primary test's `atomic_effective_volumes_becke` against
+//! `atomic_effective_volumes_hirshfeld` on 6 representative elements. Both use
+//! the same atom-centred Becke-Lebedev grid.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -116,8 +109,8 @@ fn free_atom_scf_converges_z1_18_pbe() {
          containing it. Reuses the exact SCF convention ferric-cli/src/lib.rs \
          uses (xc=PBE, fractional_occ for open shells, mom_after_iter=5, Becke \
          partition; single free atom => Becke w=1 everywhere, so this is exactly \
-         v_free = integral rho(r) |r|^3 dr). Also prints the G7 aug-cc-pVTZ \
-         reference volumes for the record (docs/vol-free-verification.md)."
+         v_free = integral rho(r) |r|^3 dr). Also prints the aug-cc-pVTZ \
+         volumes for the record."
     );
     println!();
     println!(
@@ -189,8 +182,8 @@ fn free_atom_scf_converges_z1_18_pbe() {
 /// 6-Bohr lattice that would is reachable as
 /// `atomic_effective_volumes_hirshfeld_on_grid` on `hirshfeld_volume_grid`,
 /// and the `Becke<->Hirsh%` column below would need to call that to measure it.
-/// It is a cheap agreement probe; it carries no conclusion about the vol_free
-/// table (see docs/vol-free-verification.md for that).
+/// It is a cheap agreement probe; it carries no conclusion about published
+/// free-atom volumes.
 #[test]
 #[ignore] // slow: 6 free-atom UKS-PBE solves at aug-cc-pVTZ; diagnostic only.
 fn diagnose_becke_vs_hirshfeld_grid_truncation() {

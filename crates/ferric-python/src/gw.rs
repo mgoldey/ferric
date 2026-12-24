@@ -10,8 +10,7 @@ use crate::reference_file::{
 // ── GW (closed-shell: G0W0 / COHSEX / evGW0 / evGW) ──
 //
 // `run_u_gw` is wired below; `bse.rs`'s `run_bse_tda` is wired further down
-// (see `run_cis_tda`/`run_bse_c6`/`run_bse_c6_ks`'s still-open note there) —
-// see docs/open-work-triage-2026-07-14-open.md #54.
+// (see `run_cis_tda`/`run_bse_c6`/`run_bse_c6_ks`'s note there).
 
 #[pyclass(frozen)]
 #[pyo3(name = "GwResult")]
@@ -464,7 +463,7 @@ pub(crate) fn run_gw(
 // ── U-GW (open-shell: U-G0W0 / U-COHSEX / U-evGW0 / U-evGW) ──
 //
 // BSE-TDA (`run_bse_tda`) is closed-shell only and wired further down
-// (see the "── BSE-TDA ──" section) — see docs/open-work-triage-2026-07-14-open.md #54.
+// (see the "── BSE-TDA ──" section).
 
 #[pyclass(frozen)]
 #[pyo3(name = "UGwResult")]
@@ -816,11 +815,9 @@ pub(crate) fn run_u_gw(
 
 // ── BSE-TDA (closed-shell singlet excitation energies on a G0W0@HF reference) ──
 //
-// `run_cis_tda`/`run_bse_c6`/`run_bse_c6_ks` are NOT wired here — see
-// docs/open-work-triage-2026-07-14-open.md #54. `run_cis_tda` is a
+// `run_cis_tda`/`run_bse_c6`/`run_bse_c6_ks` are NOT wired here. `run_cis_tda` is a
 // diagnostic-only assembly cross-check (not a production entry point, per
-// its own doc comment in `ferric_gw::bse`); the C6/dispersion variants are
-// lower-priority per the G9 task brief and still open.
+// its own doc comment in `ferric_gw::bse`); the C6 variants give C6 about 63% low.
 
 #[pyclass(frozen)]
 #[pyo3(name = "BseResult")]
@@ -1356,10 +1353,10 @@ says so. `pcm_full_self_energy=True` (needs `pcm_state_specific=True`) replaces 
 // ── TDHF/RPAx static polarizability (closed-shell, KS reference) ──
 //
 // `run_bse_c6`/`run_bse_c6_ks` (the dynamic alpha(iw)/C6 variants of this same
-// kernel) are deliberately NOT wired here. docs/VALIDATION.md's "Correlation /
-// response (RPA, GW, BSE)" table records a validated negative result: C6 from
+// kernel) are deliberately NOT wired here: C6 from
 // alpha(iw) on this kernel stays ~63% low regardless of the HOMO-LUMO gap,
-// worse than ferric's production dRPA/PDEP C6 pipeline. Only the STATIC
+// worse than ferric's production dRPA/PDEP C6 pipeline
+// (site/src/reference/validation.md). Only the STATIC
 // (omega=0) polarizability is exposed as a production entry point.
 
 #[pyclass(frozen)]

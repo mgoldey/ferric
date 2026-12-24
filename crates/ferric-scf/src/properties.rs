@@ -475,7 +475,7 @@ pub fn electric_field_at_atoms(
 /// free-atom SCF density (ferric-cli's TS-C6 branch), NOT read from a table:
 /// `ferric_rpa::dispersion::free_atom_ref::ts_free_atom`'s `vol_free` is `None`
 /// for every Z (no sourced hardcoded free-atom volume — see that module's
-/// doc and docs/vol-free-verification.md). The live-SCF free-atom volume is
+/// doc). The live-SCF free-atom volume is
 /// the only denominator on a scale consistent with `v_A`.
 pub fn atomic_effective_volumes_becke(
     mol: &Molecule,

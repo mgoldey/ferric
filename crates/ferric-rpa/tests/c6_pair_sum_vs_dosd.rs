@@ -26,8 +26,9 @@
 //! (`scripts/dosd2/results.json`, 80/80 entries) against
 //! `scripts/dosd2/refs.json` (Toulouse et al. arXiv:1305.0107 Table III,
 //! Meath-school DOSD). The interpretation — that the residual is ferric's
-//! documented RPA@PBE/aug-cc-pVDZ systematic underbinding and not a bug — is
-//! argued in `docs/dosd-c6-rpa-vs-ts.md` and is NOT re-derived here.
+//! RPA@PBE/aug-cc-pVDZ systematic underbinding and not a bug — rests on the
+//! same sign and size over the 15-molecule DOSD set (mean C6 error −18.6%), and
+//! is NOT re-derived here.
 //!
 //! Two tests:
 //!   1. `partition_and_source_labels_round_trip_through_the_strict_parsers`
@@ -146,8 +147,8 @@ const N2O_C6_FERRIC_RECORDED: f64 = 156.472;
 ///   * The ACTUAL observed agreement is -15.4% (156.472 vs 184.9), recorded
 ///     2026-07-20. That is the measurement.
 ///   * That residual is ferric's DOCUMENTED, systematic RPA@PBE/aug-cc-pVDZ
-///     underbinding, not scatter: `docs/dosd-c6-rpa-vs-ts.md` reports a mean
-///     aug-cc-pVDZ C6 bias of ~18.6% over the DOSD set, and the sibling test
+///     underbinding, not scatter: the mean
+///     aug-cc-pVDZ C6 bias is ~18.6% over the 15-molecule DOSD set, and the sibling test
 ///     `dispersion_c6.rs::anisotropic_c6_vs_kumar_meath` already uses a 30%
 ///     bar for exactly this quantity at exactly this level of theory.
 ///   * So the bar is set at the SAME 30% as that sibling test, which leaves

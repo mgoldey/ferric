@@ -963,7 +963,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "scale demo, run explicitly: cargo test -p ferric-cc ccsd_t_scale_butane -- --ignored --nocapture (see docs/ccsdt-roadmap-decision.md)"]
+    #[ignore = "scale demo, run explicitly: cargo test -p ferric-cc ccsd_t_scale_butane -- --ignored --nocapture"]
     fn ccsd_t_scale_butane_sto3g() {
         // Butane (C4H10, testdata/molecules/alkane_4.xyz) / STO-3G: nbas=30,
         // no=17, nv=13 spatial -> no2=34, nv2=26 spin-orbitals. This is the

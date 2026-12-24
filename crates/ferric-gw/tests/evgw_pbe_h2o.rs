@@ -1,10 +1,9 @@
 //! evGW0@PBE / evGW@PBE for H2O/cc-pVDZ — smoke tests for the KS-reference
-//! plumbing added to `sigma::run_evgw0`/`sigma::run_evgw` (the evGW@KS gap
-//! documented in docs/open-work-triage item #37).
+//! plumbing added to `sigma::run_evgw0`/`sigma::run_evgw` (evGW@KS).
 //!
 //! No PySCF/MOLGW numerical reference exists yet for evGW0/evGW@KS
 //! specifically (only G0W0@PBE has one, in `g0w0_pbe_h2o.rs`), so these are
-//! graded "smoke" per docs/VALIDATION.md's convention: they assert the run
+//! smoke tests: they assert the run
 //! converges to a physically sane quasiparticle energy and that the KS
 //! static shift (Σx − vxc) is actually being applied (result differs from
 //! the HF-reference run), rather than inventing a fabricated reference

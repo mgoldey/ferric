@@ -30,8 +30,8 @@
 //!
 //! Run the sweeps with:  cargo test -p ferric-rpa --test attenuated_alpha_c6_probe -- --nocapture --ignored
 //! Those remain `#[ignore]`d so they never gate CI (they print, they do not
-//! assert physics) — see `docs/VALIDATION.md`'s "Attenuated / screened RPA"
-//! row for the current grade split (limits: Proven (narrow); α/C6 sweeps: Smoke).
+//! assert physics). The checked attenuated energies are in
+//! `site/src/reference/validation.md`.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
