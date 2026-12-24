@@ -462,22 +462,23 @@ $\varphi^{-1}$. From the default bracket of width 0.9 to the tolerance
 $5\times10^{-3}$ takes 11 steps after the first two evaluations, 13
 evaluations in all, well inside the cap of 24. The function returns the
 evaluated $\omega$ with the smallest $\lvert J\rvert$, not the midpoint of the
-final bracket. This is one step of the loop in `tune_omega`, unchanged:
+final bracket. This is one step of the loop in `golden_section`, which
+`tune_omega` calls, unchanged:
 
-<!-- excerpt: ferric-scf/src/omega_tuning.rs::tune_omega -->
+<!-- excerpt: ferric-scf/src/omega_tuning.rs::golden_section -->
 ```rust
 if fc < fd {
     b = d;
     d = c;
     fd = fc;
     c = b - (b - a) * INVPHI;
-    fc = f(c, &mut evals, &mut seeds, &mut warnings)?;
+    fc = f(c)?;
 } else {
     a = c;
     c = d;
     fc = fd;
     d = a + (b - a) * INVPHI;
-    fd = f(d, &mut evals, &mut seeds, &mut warnings)?;
+    fd = f(d)?;
 }
 ```
 
@@ -495,16 +496,17 @@ $5\times10^{-3}$ first at $k = 11$ ($4.5\times10^{-3}$).
 
 If $\lvert J\rvert$ has one minimum in the bracket, the minimum stays inside
 $[a, b]$, and so does the best point evaluated. The error of $\omega^*$ is
-therefore below the tolerance. Two cases need care.
+therefore below the tolerance. `converged` is true when both hold: the bracket
+is narrower than `omega_tol`, and $J$ changes sign over the evaluations.
+Otherwise the best point is still returned, and `search_warning` says why:
 
-- *No root in the bracket.* $\lvert J\rvert$ then falls monotonically towards one
-  end. The search returns a point next to that end and `converged` is true,
-  because `converged` refers to the bracket width. The returned $J$ is the
-  only sign of it: check that it is small.
-- *A cap equal to the evaluations needed.* The loop tests the width before
-  each step and stops when `max_evals` is reached. With `max_evals = 13` and
-  the default bracket the last step brings the width to $4.5\times10^{-3}$ and
-  `converged` is still false. The default cap of 24 is not affected.
+- *No root in the bracket.* $\lvert J\rvert$ falls towards one end, or has a
+  minimum above zero, and the search ends there with $J$ of one sign
+  everywhere. Widen the bracket. A root closer than `omega_tol` to an end can
+  give the same warning, with a small $\lvert J\rvert$.
+- *Too few evaluations.* The bracket is still wider than `omega_tol` after
+  `max_evals`. The default bracket and tolerance need 13; the default cap is
+  24.
 
 > **Verified equation @eq:hybrids-tuning-curvature** · the condition and the search
 >
@@ -517,7 +519,7 @@ therefore below the tolerance. Two cases need care.
 > | | |
 > |---|---|
 > | Proof | `scripts/omega_tuning_sympy.py`, checks `orbital-energy-is-slope`, `curvature`, `koopmans-frozen`, `golden-ratio`, `search-steps`, `best-in-bracket`, `no-root`, `cap-flag` |
-> | Negative control | the runner flips the sign of $\varepsilon_{\rm HOMO}$, uses 0.6 for `INVPHI`, swaps the branches, drops the exchange integrals; each turns its check red |
+> | Negative control | the runner flips the sign of $\varepsilon_{\rm HOMO}$, uses 0.6 for `INVPHI`, swaps the branches, drops the exchange integrals, ignores the sign of $J$, ignores the final width; each turns its check red |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
 > | Code | `ferric-scf/src/omega_tuning.rs::{eval_j_seeded,tune_omega}` |
 > | Code test | `omega_star_h2o_wb97xv_vs_pyscf` in `crates/ferric-scf/tests/validation_rsh_omega.rs` |

@@ -142,7 +142,7 @@ fn tune_omega_h2_converges_and_improves_j() {
         "H2 raised a branch flag: {:?}",
         r.branch_warning
     );
-    assert!(r.converged);
+    assert!(r.converged, "{:?}", r.search_warning);
     let j_lo = r
         .evals
         .iter()
@@ -156,4 +156,26 @@ fn tune_omega_h2_converges_and_improves_j() {
         );
     }
     assert!(r.omega > cfg.omega_lo && r.omega < cfg.omega_hi);
+}
+
+/// J(ω) of H2/6-31G is positive up to about 0.78 Bohr⁻¹ (PySCF: 0.025 Ha at
+/// 0.5, −0.0009 at 0.8), so [0.2, 0.5] holds no root. The run returns its best
+/// point, next to the upper end, and does not call it converged.
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn tune_omega_reports_a_bracket_without_a_root() {
+    let (mol, prep, bounds) = h2_631g();
+    let cfg = OmegaTuneConfig {
+        functional: "wB97X-V".into(),
+        omega_lo: 0.2,
+        omega_hi: 0.5,
+        omega_tol: 0.12,
+        ..Default::default()
+    };
+    let r = tune_omega(&ParallelContext::default(), &mol, &prep, &bounds, &cfg).unwrap();
+    assert!(!r.converged);
+    let w = r.search_warning.as_deref().expect("a reason");
+    assert!(w.contains("same sign"), "{w}");
+    assert!(r.to_string().contains("SEARCH WARNING"), "{r}");
+    assert!(r.omega > 0.35 && r.j > 0.01, "{r}");
 }

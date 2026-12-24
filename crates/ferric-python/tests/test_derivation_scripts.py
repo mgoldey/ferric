@@ -348,6 +348,8 @@ CASES = [
                 "FAIL [curvature]",
             ),
             ("INVPHI = 0.6180339887498949", "INVPHI = 0.6", "FAIL [search-steps]"),
+            ("< tol and changes", "< tol", "FAIL [no-root]"),
+            ("(b - a) < tol and", "len(evals) < max_evals and", "FAIL [cap-flag]"),
             ("if fc < fd:", "if fc > fd:", "FAIL [best-in-bracket]"),
             (
                 "return coul[i, j] - exch[i, j]",

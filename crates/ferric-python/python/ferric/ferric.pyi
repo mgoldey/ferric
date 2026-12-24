@@ -10096,6 +10096,12 @@ def tune_omega(
 ) -> dict[str, object]:
     """Optimal tuning of range-separation omega for an RSH functional.
 
+    ``converged`` is True when ``omega`` is a root of J to within ``omega_tol``:
+    the search met the tolerance and J changes sign over the evaluations.
+    Otherwise ``search_warning`` gives the reason (no root in the bracket, or
+    ``max_evals`` spent) and ``omega`` is still the evaluated omega with the
+    smallest |J|.
+
     ``check_cation_stability`` (default True) runs the UKS internal-stability
     analysis on every cation. Each ``evals`` dict gains ``cation_lambda_min``
     (Ha/rad^2 or None), ``cation_stability`` ("stable", "unstable",

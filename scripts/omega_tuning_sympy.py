@@ -24,15 +24,19 @@ interior points, q = INVPHI.
      wB97X-V (the table in the book) comes out in order.
   6  best-in-bracket (numpy): for 400 random unimodal |J| the point returned is
      within the final bracket of the minimum, so its error is below omega_tol.
-  7  no-root (numpy): if J has no root in the bracket the search still ends
-     with converged = true at the edge nearest the root; |J| tells the user.
-  8  cap-flag (numpy): the width is tested at the top of the loop, so a cap
-     equal to the evaluations needed (13) ends with a bracket below omega_tol
-     and converged = false. The default cap of 24 is not affected.
+  7  no-root (numpy): if J has no root in the bracket the search ends at the
+     edge nearest the root with a bracket below omega_tol; J then has one sign
+     at every evaluation, and converged is false. Over the 400 functions of
+     check 6 with a root farther than omega_tol from both edges J always
+     changes sign.
+  8  cap-flag (numpy): a cap equal to the evaluations needed (13) meets the
+     tolerance and is converged; one less is not.
 
 Mutations (each turns the named check red):
   - J with the sign of eps_H flipped                  [curvature]
   - INVPHI as 0.6                                     [search-steps]
+  - converged without the sign change of J            [no-root]
+  - the width tested before a step only               [cap-flag]
   - the branches of the comparison swapped            [best-in-bracket]
   - the exchange part of the two-electron term dropped [koopmans-frozen]
 
@@ -132,11 +136,7 @@ def tune(jfun, lo=0.1, hi=1.0, tol=5e-3, max_evals=24):
     c = b - (b - a) * INVPHI
     d = a + (b - a) * INVPHI
     fc, fd = f(c), f(d)
-    converged = False
-    while len(evals) < max_evals:
-        if (b - a) < tol:
-            converged = True
-            break
+    while (b - a) >= tol and len(evals) < max_evals:
         if fc < fd:
             b, d, fd = d, c, fc
             c = b - (b - a) * INVPHI
@@ -146,6 +146,9 @@ def tune(jfun, lo=0.1, hi=1.0, tol=5e-3, max_evals=24):
             d = a + (b - a) * INVPHI
             fd = f(d)
     best = min(evals, key=lambda e: abs(e[1]))
+    signs = {np.sign(j) for _, j in evals}
+    changes = signs not in ({1.0}, {-1.0})
+    converged = (b - a) < tol and changes
     return best, evals, converged, (a, b)
 
 
@@ -188,18 +191,14 @@ def search():
         worst = max(worst, abs(best[0] - root) if conv else 1.0)
     check("best-in-bracket", worst < 5e-3, f"largest error {worst:.2e}")
 
-    best, _, converged, _ = tune(lambda w: 0.3 * (1.5 - w))
+    best, _, converged, (a, b) = tune(lambda w: 0.3 * (1.5 - w))
     check(
         "no-root",
-        converged and best[0] > 0.99 and abs(best[1]) > 0.1,
+        not converged and b - a < 5e-3 and best[0] > 0.99 and abs(best[1]) > 0.1,
         f"omega* {best[0]:.4f}, J {best[1]:.3f}, converged {converged}",
     )
-    _, evals, converged, (a, b) = tune(lambda w: 0.5 - w, max_evals=13)
-    check(
-        "cap-flag",
-        len(evals) == 13 and b - a < 5e-3 and not converged,
-        f"bracket {b - a:.3e} < 5e-3, converged {converged}",
-    )
+    caps = {cap: tune(lambda w: 0.5 - w, max_evals=cap)[2] for cap in (12, 13)}
+    check("cap-flag", caps == {12: False, 13: True}, f"converged by cap {caps}")
 
 
 if __name__ == "__main__":
