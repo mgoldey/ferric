@@ -34,6 +34,55 @@ fn embedded() -> RhfConfig {
     c
 }
 
+/// The free-atom volume is `∫ ρ r³` over all space. For an s-only atom each
+/// pair of primitives contributes `4π/p³`, so the reference is a closed form
+/// (PySCF UHF density, `results/batch4/gaps-dispersion/closed_form.py`), with
+/// no quadrature in it. Catches: a density floor in the Hirshfeld weight (H is
+/// 1.2e-3 low in cc-pVDZ and 6.0e-3 in aug-cc-pVDZ with 1e-12), a grid that
+/// ends too close to the atom (Li loses 24% at 6 Bohr).
+#[test]
+fn free_atom_volume_is_the_whole_r3_moment() {
+    let ctx = ParallelContext::default();
+    let op = Operator::coulomb();
+    for (z, bname, exact) in [
+        (1usize, "cc-pvdz", 7.303957026154415),
+        (1, "aug-cc-pvdz", 7.579021694358769),
+        (3, "cc-pvdz", 94.262302900485),
+        (3, "aug-cc-pvdz", 95.01875027747714),
+    ] {
+        let bs = basis::bundled(bname).expect("basis");
+        let v = live_free_atom_volume(&ctx, z, &bs, op, &base()).expect("volume");
+        let rel = (v / exact - 1.0).abs();
+        println!("Z={z} {bname}: v = {v:.9}, exact {exact:.9}, rel {rel:.1e}");
+        assert!(rel < 3e-6, "Z={z} {bname}: {v} vs {exact} ({rel:.2e})");
+    }
+}
+
+/// An isolated atom has volume ratio 1 whichever proatom weights it: the SCF
+/// proatom of the molecular volumes and the Slater one of the free volume must
+/// give the same number. Catches a floor on either side of the ratio.
+#[test]
+fn an_isolated_atom_has_volume_ratio_one() {
+    use ferric_core::mol::Molecule;
+    use ferric_rpa::dispersion::{mbd_rsscs_for_density, MbdFreeAtomCache, MbdRsscsConfig};
+    use ferric_scf::screening::SchwarzBounds;
+
+    let ctx = ParallelContext::default();
+    let bs = basis::bundled("aug-cc-pvdz").expect("basis");
+    let op = Operator::coulomb();
+    let mol = Molecule::parse_xyz("1\nH\nH 0 0 0\n", 0, 2).expect("H");
+    let cache = MbdFreeAtomCache::build(&ctx, &mol, &bs, op, &base()).expect("cache");
+    let prep = ferric_integrals::basis_bridge::PreparedBasis::new(&mol, &bs).expect("prep");
+    let bounds = SchwarzBounds::compute(op, &prep).expect("bounds");
+    let scf = ferric_scf::uhf::solve_uhf(&ctx, &mol, &prep, &bounds, &base()).expect("scf");
+    let cfg = MbdRsscsConfig::with_beta(0.83);
+    let out = mbd_rsscs_for_density(&cache, &mol, &bs, scf.density_total(), &cfg, false)
+        .expect("volumes");
+    let ratio = out.volume_ratios[0];
+    // The two SCFs of the same atom differ by their convergence only.
+    assert!((ratio - 1.0).abs() < 1e-6, "isolated H ratio {ratio}");
+}
+
 /// Catches: the environment leaking into the free-atom SCF (external
 /// potential, COSMO). Bit-identical, because the stripped configuration IS
 /// the vacuum one. O (open-shell triplet, UHF path) and Ne (closed-shell, RHF

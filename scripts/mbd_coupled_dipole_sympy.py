@@ -5,7 +5,7 @@ Theory: `book/src/25-dispersion/03-mbd.md#mbd`.
 Code: crates/ferric-rpa/src/dispersion/mbd_rsscs.rs (MBD@rsSCS: t_bare, t_gg,
 rsscs_screen, rsscs_forward, rsscs_backward, t_bare_vjp, t_gg_vjp,
 fermi_partials, mbd_rsscs_gradient), dispersion/mbd_scf.rs
-(orthonormality_term, the lattice response of mbd_rsscs_impl) and
+(orthonormality_term) and
 dispersion/mbd.rs (dipole_coupling_tensor, mbd_screen, the full-range SCS of
 the C6 path). Book: book/src/25-dispersion/03-mbd.md. Every check prints "FAIL [<name>]"
 when it fails, and the script exits nonzero if any did.
@@ -69,10 +69,6 @@ E = 1/2 sum_p sqrt(lambda_p) - 3/2 sum_A w_A.
      equals -1/2 Tr[V D S' D] (closed shell), -sum_s Tr[V D_s S' D_s] (UKS,
      each spin separately) and -Tr[S' W_Q], W_Q = D_a V D_a + P_c V P_c
      + 1/2 (P_c V P_o + P_o V P_c) (ROKS, closed and open as one set).
- 14  lattice-term (mbd_scf.rs lattice response): on a toy Hirshfeld volume
-     (fixed density matrix over atom-centred Gaussians, a lattice that moves
-     with the centroid), the total derivative equals the fixed-lattice term
-     minus 1/N of its sum over atoms, with the lattice term 7% of the total.
 
 Mutations (each turns the named check red):
   - the -3/2 sum w reference energy as -1 sum w                  [qho-vs-frequency]
@@ -88,7 +84,6 @@ Mutations (each turns the named check red):
   - the ratio chain rule's r^(-2/3) as r^(-1/3)                  [ratio-chain-rule]
   - the closed-shell -1/2 Tr[V D S' D] as -1 Tr[...]             [orthonormality-term]
   - the ROKS closed-open cross term of W_Q dropped               [orthonormality-term]
-  - the lattice term dropped                                     [lattice-term]
 
 Run: python3 scripts/mbd_coupled_dipole_sympy.py  (needs sympy, numpy)
 """
@@ -794,59 +789,6 @@ def orthonormality_terms():
     )
 
 
-def lattice_term():
-    """mbd_scf.rs lattice response: the volume lattice is anchored to the atom
-    centroid, so dv/dR_B = dv/dR_B|lattice - (1/N) sum_C dv/dR_C|lattice."""
-    n = 3
-    pos = np.array([[0.0, 0.0, 0.0], [1.8, 0.3, -0.2], [-0.4, 1.6, 0.5]])
-    coef = rng.uniform(0.5, 1.5, (n, n))
-    coef = coef + coef.T  # a fixed "D" over one s Gaussian per atom
-    expo = np.array([0.9, 0.6, 0.7])
-    g1 = np.linspace(-3.0, 3.0, 15)
-    base = np.stack(np.meshgrid(g1, g1, g1, indexing="ij"), -1).reshape(-1, 3)
-
-    def volumes(p, lattice_shift):
-        pts = base + lattice_shift
-        phi = np.exp(
-            -expo[None, :] * np.sum((pts[:, None, :] - p[None, :, :]) ** 2, -1)
-        )
-        rho = np.einsum("gm,mn,gn->g", phi, coef, phi)
-        pro = np.exp(-1.2 * np.sqrt(np.sum((pts[:, None, :] - p[None, :, :]) ** 2, -1)))
-        wgt = pro / pro.sum(axis=1, keepdims=True)
-        r3 = np.sum((pts[:, None, :] - p[None, :, :]) ** 2, -1) ** 1.5
-        return np.einsum("ga,g,ga->a", wgt, rho, r3)
-
-    cvec = rng.uniform(0.5, 1.5, n)  # c_A = dE/dv_A
-
-    def e_full(p):
-        return cvec @ volumes(p, p.mean(axis=0))
-
-    shift0 = pos.mean(axis=0)
-    full, fixed = np.zeros((n, 3)), np.zeros((n, 3))
-    for b, x in np.ndindex(n, 3):
-
-        def f_full(t, b=b, x=x):
-            p = pos.copy()
-            p[b, x] += t
-            return e_full(p)
-
-        def f_fixed(t, b=b, x=x):
-            p = pos.copy()
-            p[b, x] += t
-            return cvec @ volumes(p, shift0)
-
-        full[b, x] = richardson(f_full, 1e-3)
-        fixed[b, x] = richardson(f_fixed, 1e-3)
-    lattice = np.tile(-fixed.sum(axis=0) / n, (n, 1))
-    err = np.max(np.abs(full - (fixed + lattice))) / np.max(np.abs(full))
-    size = np.max(np.abs(lattice)) / np.max(np.abs(full))
-    check(
-        "lattice-term",
-        err < 1e-8 and size > 1e-4,
-        f"rel {err:.1e}; lattice term {size:.1e} of the gradient",
-    )
-
-
 symbolic()
 numeric()
 london_second_order()
@@ -854,7 +796,6 @@ two_oscillator_ratio()
 vjp_symbolic()
 gradient_numeric()
 orthonormality_terms()
-lattice_term()
 
 if FAILED:
     print(f"\n{len(FAILED)} check(s) failed: {FAILED}")

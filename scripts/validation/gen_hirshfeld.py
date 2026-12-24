@@ -40,10 +40,11 @@ partition of the home atom folded into w_g). Two proatom sources:
     v_A = sum_g h^3 rho(r_g) w_A(r_g) |r_g - R_A|^3
 
 on a UNIFORM Cartesian lattice (`GridSpec::bounding_box`, spacing h = 0.20 Bohr,
-6 Bohr margin, n = ceil(L / h) points per axis, origin at the box corner), same
-Hirshfeld weight and 1e-12 floor, no renormalization. ferric-cli uses it for the
-TS volume ratios: molecule with the SCF proatom, free-atom denominator with
-`None` on a single atom.
+6 Bohr margin, n = ceil(L / h) points per axis, origin at the box corner)
+(`atomic_effective_volumes_hirshfeld_on_grid`) and on the (75, 590) Becke-Lebedev
+grid, with w_A = rho0_A / sum_B rho0_B: no floor and no renormalization. The
+weight of a single atom is 1, so a free-atom volume is the plain moment
+int rho r^3.
 
 THE DESIGN: SAME DENSITY, SAME PROATOMS, TWO CODES
 --------------------------------------------------
@@ -71,17 +72,19 @@ Stored alongside, as MEASUREMENTS (asserted loosely or not at all):
   the tabulation error of ferric's `RadialProatom`;
 * the Hirshfeld volumes on a dense Becke-Lebedev grid: the lattice's error
   (spacing AND the 6 Bohr box truncation);
-* per free atom, the `None`-path single-atom lattice volume against the same
-  integral with weight 1: the effect of the 1e-12 floor on the TS denominator.
+* per free atom, the single-atom lattice volume against the dense grid.
 
 Run (light; a couple of minutes):
     scripts/validation/run_slot.sh --light -- \\
         uv run --no-sync python scripts/validation/gen_hirshfeld.py
     (a trailing system name restricts, e.g. `... gen_hirshfeld.py co`)
+    `... gen_hirshfeld.py --volumes` recomputes only the volumes of the
+    committed files, from the densities and proatom tables stored in them.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 import time
@@ -117,7 +120,11 @@ FINE_STEP = 0.005  # tabulation-error measurement only
 FINE_N = 6000
 SPHERE_LEBEDEV = 302  # ferric uses 110; both exact here (see docstring)
 
-EPS_FLOOR = 1e-12  # ferric: `rho_sum[g] + eps_floor`
+EPS_FLOOR = 1e-12  # ferric's charges: `rho_sum[g] + eps_floor`; volumes have none
+
+WEIGHT_DEFINITION = (
+    "charges rho0_A / (sum_B rho0_B + 1e-12); volumes rho0_A / sum_B rho0_B"
+)
 
 FERRIC_GRID = gp.FERRIC_GRID  # (75, 110)
 DENSE_GRID = gp.DENSE_GRID  # (200, 590)
@@ -337,7 +344,7 @@ def hirshfeld_volumes(mol, rho, wg, rho0, pts) -> list[float]:
     import numpy as np
 
     xyz = np.asarray(mol.atom_coords(unit="Bohr"))
-    w = hirshfeld_weights(rho0)
+    w = rho0 / np.maximum(rho0.sum(axis=0), sys.float_info.min)
     vol = []
     for a in range(mol.natm):
         r3 = np.linalg.norm(pts - xyz[a], axis=1) ** 3
@@ -419,19 +426,9 @@ def gen(only: set[str]) -> list[Path]:
                         mol, rho, wg, proatoms_on(mol, pts, fine)
                     )
                     out[tag]["scf_proatom_fine_table"] = {"charges": q_fine}
-                    xyz_b = np.asarray(mol.atom_coords(unit="Bohr"))
-                    w = hirshfeld_weights(proatoms_on(mol, pts, tab))
-                    out[tag]["hirshfeld_volumes_scf_proatom"] = [
-                        float(
-                            np.sum(
-                                w[a]
-                                * rho
-                                * wg
-                                * np.linalg.norm(pts - xyz_b[a], axis=1) ** 3
-                            )
-                        )
-                        for a in range(mol.natm)
-                    ]
+                    out[tag]["hirshfeld_volumes_scf_proatom"] = hirshfeld_volumes(
+                        mol, rho, wg, proatoms_on(mol, pts, tab), pts
+                    )
 
             # --- Independent quadrature: PySCF's own molecular grid (its Becke
             # partition with Treutler radii adjustment, NWChem pruning, level 9).
@@ -528,7 +525,7 @@ def gen(only: set[str]) -> list[Path]:
                 },
                 "measurements": measurements,
                 "definition": {
-                    "weight": "rho0_A / (sum_B rho0_B + 1e-12)",
+                    "weight": WEIGHT_DEFINITION,
                     "charges": "Z_A - (N_e / sum_B n_B) n_A on ferric's (75,110) TA-M4 x "
                     "Lebedev Becke grid",
                     "scf_proatom": "RadialProatom table r_k = 0.05 k (k=1..600) Bohr, "
@@ -591,11 +588,7 @@ def gen(only: set[str]) -> list[Path]:
             dv = LATTICE_SPACING**3
             rho = density_on(amol, adm, lpts)
             r = np.linalg.norm(lpts, axis=1)
-            xi = slater_xi(z)
-            rho0 = z * xi**3 / math.pi * np.exp(-2.0 * xi * r)
-            w = rho0 / (rho0 + EPS_FLOOR)
-            v_ferric = float(np.sum(w * rho * r**3) * dv)
-            v_w1 = float(np.sum(rho * r**3) * dv)
+            v_lattice = float(np.sum(rho * r**3) * dv)
             pts, wg, _ = becke_grid(amol, DENSE_GRID)
             rr = np.linalg.norm(pts, axis=1)
             v_exact = float(np.sum(density_on(amol, adm, pts) * rr**3 * wg))
@@ -613,12 +606,10 @@ def gen(only: set[str]) -> list[Path]:
                     "scf": a["scf"],
                     "overlap_ferric_order": a["overlap_ferric_order"],
                     "density_total_ferric_order": a["density_total_ferric_order"],
-                    "volume_ferric_none_lattice": v_ferric,
-                    "volume_weight_one_lattice": v_w1,
+                    "volume_lattice": v_lattice,
                     "volume_dense_grid": v_exact,
                     "measurements": {
-                        "floor_loss_rel": (v_w1 - v_ferric) / v_w1,
-                        "lattice_vs_dense_rel": (v_ferric - v_exact) / v_exact,
+                        "lattice_vs_dense_rel": (v_lattice - v_exact) / v_exact,
                     },
                     "provenance": common.provenance(
                         code="PySCF + numpy",
@@ -647,7 +638,7 @@ def gen(only: set[str]) -> list[Path]:
             written.append(path)
             print(
                 f"free {a['symbol']:2s} {basis_name:9s} E={a['scf']['energy']:.10f} "
-                f"v_ferric={v_ferric:.6f} v_w=1={v_w1:.6f} v_dense={v_exact:.6f}",
+                f"v_lattice={v_lattice:.6f} v_dense={v_exact:.6f}",
                 flush=True,
             )
     return written
@@ -740,10 +731,97 @@ def gen_anchor(basis_name: str, atoms: dict) -> Path:
     return common.write_reference(ROW, ANCHOR_SYSTEM, basis_name, payload)
 
 
+def regen_volumes() -> list[Path]:
+    """Recompute the volumes of the committed files from their own densities."""
+    import numpy as np
+
+    written = []
+    radii = PROATOM_STEP * np.arange(1, PROATOM_N + 1)
+
+    def pyscf_density(data, mol, symbols):
+        perm = gp.ferric_ao_permutation(mol, data["basis"], symbols)
+        return gp.to_ferric_order(
+            np.array(data["density_total_ferric_order"]), np.argsort(perm)
+        )
+
+    def save(path, data):
+        system = path.stem.removesuffix(f"_{data['basis']}")
+        written.append(common.write_reference(ROW, system, data["basis"], data))
+
+    for basis_name in BASES:
+        for system in SYSTEMS:
+            path = common.REF_DIR / ROW / f"{system}_{basis_name}.json"
+            data = json.loads(path.read_text())
+            xyz = common.MOL_DIR / f"{system}.xyz"
+            mol = common.build_pyscf_mol(xyz, basis_name)
+            dm = pyscf_density(data, mol, common.read_xyz(xyz)[0])
+            tab = {
+                int(z): (
+                    lambda r, t=np.array(a["proatom_rho"]): table_eval(radii, t, r)
+                )
+                for z, a in data["free_atoms"].items()
+            }
+            lpts, _ = lattice(mol)
+            dpts, dwg, _ = becke_grid(mol, DENSE_GRID)
+            lwg = np.full(len(lpts), LATTICE_SPACING**3)
+            vols = [
+                hirshfeld_volumes(
+                    mol, density_on(mol, dm, p), w, proatoms_on(mol, p, tab), p
+                )
+                for p, w in ((lpts, lwg), (dpts, dwg))
+            ]
+            old = data["hirshfeld_volumes"]
+            for key, new in zip(
+                ("scf_proatom_lattice", "scf_proatom_dense_grid"), vols
+            ):
+                rel = max(abs(a / b - 1) for a, b in zip(new, old[key]))
+                print(f"{system} {basis_name} {key}: moved by {rel:.1e} rel")
+                old[key] = new
+            data["charges"]["detail"]["dense_grid"]["hirshfeld_volumes_scf_proatom"] = (
+                vols[1]
+            )
+            data["measurements"]["volumes_lattice_vs_dense_max_rel"] = max(
+                abs(a - b) / abs(b) for a, b in zip(*vols)
+            )
+            data["definition"]["weight"] = WEIGHT_DEFINITION
+            save(path, data)
+        for atom in ("h_atom", "c_atom", "o_atom"):
+            path = common.REF_DIR / ROW / f"{atom}_volume_{basis_name}.json"
+            data = json.loads(path.read_text())
+            xyz = common.MOL_DIR / f"{atom}.xyz"
+            mol = common.build_pyscf_mol(
+                xyz, basis_name, multiplicity=data["multiplicity"]
+            )
+            dm = pyscf_density(data, mol, common.read_xyz(xyz)[0])
+            lpts, _ = lattice(mol)
+            dpts, dwg, _ = becke_grid(mol, DENSE_GRID)
+            v_lattice, v_dense = (
+                float(
+                    np.sum(density_on(mol, dm, p) * np.linalg.norm(p, axis=1) ** 3 * w)
+                )
+                for p, w in ((lpts, LATTICE_SPACING**3), (dpts, dwg))
+            )
+            print(f"{atom} {basis_name}: lattice {v_lattice:.9f} dense {v_dense:.9f}")
+            for key in ("volume_ferric_none_lattice", "volume_weight_one_lattice"):
+                if key in data:
+                    print(f"    old {key} {data.pop(key):.9f}")
+            out = {}
+            for key, val in data.items():
+                if key == "volume_dense_grid":
+                    out["volume_lattice"] = v_lattice
+                out[key] = val
+            out["volume_lattice"], out["volume_dense_grid"] = v_lattice, v_dense
+            out["measurements"] = {"lattice_vs_dense_rel": v_lattice / v_dense - 1}
+            save(path, out)
+    return written
+
+
 def main(argv: list[str]) -> int:
     t0 = time.time()
-    only = {a.lower() for a in argv[1:]}
-    paths = gen(only)
+    if argv[1:] == ["--volumes"]:
+        paths = regen_volumes()
+    else:
+        paths = gen({a.lower() for a in argv[1:]})
     for p in paths:
         print("wrote", p.relative_to(common.ROOT))
     print(f"total {time.time() - t0:.0f} s")

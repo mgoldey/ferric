@@ -192,11 +192,95 @@ pub fn hirshfeld_volume_grid_config() -> ferric_dft::grid::AtomicGridConfig {
 /// "memory ceiling" note behind the 2026-07-13 16-17 GB incidents).
 pub const HIRSHFELD_VOLUME_CHUNK_POINTS: usize = 8192;
 
+/// The denominator of a Hirshfeld weight `ρ⁰_A / Σ_B ρ⁰_B`: the promolecule
+/// density itself, guarded only against a division by zero where every
+/// proatom has underflowed (there each weight is 0).
+///
+/// No density floor. A floor such as 1e-12 sets the weight to zero in a tail
+/// the `r³` moment still samples: the free hydrogen atom weighted by its
+/// compact Slater proatom lost 4.0% of its volume (PBE/aug-cc-pVDZ), and the
+/// Li of LiH 0.06% with SCF proatoms. Without it the weight of an isolated
+/// atom is 1 for any proatom, so its volume ratio is 1.
+fn promolecule_denominator(sum: f64) -> f64 {
+    sum.max(f64::MIN_POSITIVE)
+}
+
+/// The proatoms of one molecule and where they sit: what every Hirshfeld
+/// volume routine needs at a grid point.
+struct Promolecule {
+    pos: Vec<[f64; 3]>,
+    proatoms: Vec<Option<RadialProatom>>,
+    slater: Vec<SlaterProatom>,
+}
+
+/// One atom's part of a [`Promolecule`] at one grid point.
+#[derive(Clone, Copy, Default)]
+struct ProatomAt {
+    /// `r − R_A`.
+    d: [f64; 3],
+    /// `|r − R_A|`.
+    r: f64,
+    /// `ρ⁰_A`.
+    rho0: f64,
+    /// `dρ⁰_A/dr`.
+    drho0: f64,
+}
+
+impl ProatomAt {
+    fn r3(&self) -> f64 {
+        self.r * self.r * self.r
+    }
+}
+
+impl Promolecule {
+    /// Neutral proatoms of `proatom`, or the Slater fallback for an atom it
+    /// returns `None` for. The provider (which may run an SCF) is called once
+    /// per distinct element.
+    fn new(mol: &Molecule, proatom: Option<&ProatomProvider>) -> Self {
+        let mut by_z: std::collections::BTreeMap<i32, Option<RadialProatom>> =
+            std::collections::BTreeMap::new();
+        let proatoms = mol
+            .atoms
+            .iter()
+            .map(|atom| {
+                by_z.entry(atom.z)
+                    .or_insert_with(|| proatom.and_then(|p| p(atom.z, 0)))
+                    .clone()
+            })
+            .collect();
+        Self {
+            pos: mol.atoms.iter().map(|a| [a.x, a.y, a.zpos]).collect(),
+            proatoms,
+            slater: mol.atoms.iter().map(SlaterProatom::for_atom).collect(),
+        }
+    }
+
+    /// Fill `out` (one entry per atom) at `p`; returns the weights'
+    /// denominator ([`promolecule_denominator`]).
+    fn at(&self, p: [f64; 3], out: &mut [ProatomAt]) -> f64 {
+        let mut sum = 0.0;
+        for (a, o) in out.iter_mut().enumerate() {
+            let c = self.pos[a];
+            let d = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+            let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let (rho0, drho0) = match &self.proatoms[a] {
+                Some(pa) => pa.value_and_deriv(r),
+                None => self.slater[a].value_and_deriv(r),
+            };
+            *o = ProatomAt { d, r, rho0, drho0 };
+            sum += rho0;
+        }
+        promolecule_denominator(sum)
+    }
+}
+
 /// Per-atom effective volume via Hirshfeld partitioning:
 /// ```text
-///   v_A = ∫ w^A_Hirsh(r) ρ(r) |r − R_A|³ dV,   w^A = ρ⁰_A / (Σ_B ρ⁰_B + 1e-12)
+///   v_A = ∫ w^A_Hirsh(r) ρ(r) |r − R_A|³ dV,   w^A = ρ⁰_A / Σ_B ρ⁰_B
 /// ```
-/// This is the partition the TS dispersion model was calibrated for.
+/// This is the partition the TS dispersion model was calibrated for. For one
+/// atom the weight is 1 whatever the proatom, so the free-atom volume is the
+/// plain moment `∫ ρ r³`.
 ///
 /// `proatom` supplies each atom's neutral free-atom density ρ⁰_A (ferric-cli
 /// passes [`scf_proatom_provider`](super::scf_proatom_provider)); with `None`, or for
@@ -223,11 +307,12 @@ pub const HIRSHFELD_VOLUME_CHUNK_POINTS: usize = 8192;
 /// [`hirshfeld_volume_grid_config`], which is NOT the XC grid; read its doc
 /// before changing it.
 ///
-/// The lattice is still reachable as
-/// [`atomic_effective_volumes_hirshfeld_on_grid`] on
-/// [`hirshfeld_volume_grid`], which is what MBD@rsSCS integrates on (its
-/// gradient's lattice-response term is derived for a lattice; see
-/// [`mbd_volume_grid`]).
+/// TS and MBD@rsSCS both use these volumes, for the molecule and for the free
+/// atoms. The points move with their atoms and their number never changes, so
+/// the volumes are smooth in the nuclear coordinates;
+/// [`hirshfeld_volume_gradient`] is their exact derivative. The lattice is
+/// still reachable as [`atomic_effective_volumes_hirshfeld_on_grid`] on
+/// [`hirshfeld_volume_grid`].
 ///
 /// Evaluated in [`HIRSHFELD_VOLUME_CHUNK_POINTS`]-point chunks so neither
 /// `chi` nor `D·chi` is ever materialized for the whole grid.
@@ -273,18 +358,9 @@ pub fn atomic_effective_volumes_hirshfeld(
         natoms,
     )?;
 
-    // Proatom tables are fetched ONCE per atom, outside the point loop: the
-    // provider runs a free-atom SCF behind the scenes on a miss, so calling it
-    // per chunk would re-solve every atom O(npts/chunk) times.
-    let mut fallback_atoms: Vec<usize> = Vec::new();
-    let proatoms: Vec<Option<RadialProatom>> = (0..natoms)
-        .map(|a| {
-            let pa = proatom.and_then(|p| p(mol.atoms[a].z, 0));
-            if pa.is_none() {
-                fallback_atoms.push(a);
-            }
-            pa
-        })
+    let promolecule = Promolecule::new(mol, proatom);
+    let fallback_atoms: Vec<usize> = (0..natoms)
+        .filter(|&a| promolecule.proatoms[a].is_none())
         .collect();
     if !fallback_atoms.is_empty() && fallback_atoms.len() < natoms {
         // Mixing SCF proatoms with the crude Slater model across atoms of one
@@ -299,15 +375,10 @@ pub fn atomic_effective_volumes_hirshfeld(
             fallback_atoms.len()
         );
     }
-    let slater: Vec<SlaterProatom> = mol.atoms.iter().map(SlaterProatom::for_atom).collect();
-    let pos: Vec<[f64; 3]> = mol.atoms.iter().map(|at| [at.x, at.y, at.zpos]).collect();
 
-    const EPS_FLOOR: f64 = 1e-12;
     let mut vol = vec![0.0_f64; natoms];
     let mut g0 = 0usize;
-    // Scratch reused across chunks so the per-atom proatom values are not
-    // reallocated 70+ times per chunk.
-    let mut rho0 = vec![0.0_f64; natoms];
+    let mut at = vec![ProatomAt::default(); natoms];
     while g0 < npts {
         let g1 = (g0 + chunk).min(npts);
         let points: Vec<[f64; 3]> = grid[g0..g1].iter().map(|g| g.xyz).collect();
@@ -327,29 +398,10 @@ pub fn atomic_effective_volumes_hirshfeld(
             for mu in 0..nbf {
                 rho += chi[(mu, gc)] * d_chi[(mu, gc)];
             }
-            // Σ_B ρ⁰_B(r) first: the Hirshfeld weight needs the whole
-            // promolecule before any atom's share can be taken.
-            let mut rho_sum = 0.0_f64;
-            for a in 0..natoms {
-                let dx = pt[0] - pos[a][0];
-                let dy = pt[1] - pos[a][1];
-                let dz = pt[2] - pos[a][2];
-                let r = (dx * dx + dy * dy + dz * dz).sqrt();
-                let r0 = match &proatoms[a] {
-                    Some(p) => p.at(r),
-                    None => slater[a].at(r),
-                };
-                rho0[a] = r0;
-                rho_sum += r0;
-            }
-            let inv = 1.0 / (rho_sum + EPS_FLOOR);
+            let den = promolecule.at(*pt, &mut at);
             let w_rho = grid[g].weight * rho;
-            for a in 0..natoms {
-                let dx = pt[0] - pos[a][0];
-                let dy = pt[1] - pos[a][1];
-                let dz = pt[2] - pos[a][2];
-                let r3 = (dx * dx + dy * dy + dz * dz).powf(1.5);
-                vol[a] += rho0[a] * inv * w_rho * r3;
+            for (v, p) in vol.iter_mut().zip(&at) {
+                *v += p.rho0 / den * w_rho * p.r3();
             }
         }
         g0 = g1;
@@ -373,52 +425,6 @@ pub fn atomic_effective_volumes_hirshfeld(
 /// [`atomic_effective_volumes_hirshfeld_on_grid`] accepts.
 pub fn hirshfeld_volume_grid(mol: &Molecule) -> ferric_integrals::ao_grid::GridSpec {
     ferric_integrals::ao_grid::GridSpec::bounding_box(mol, hirshfeld_margin(), hirshfeld_spacing())
-}
-
-/// The lattice MBD@rsSCS integrates its Hirshfeld volumes on: the same
-/// spacing and margin as [`hirshfeld_volume_grid`], but anchored to the
-/// CENTROID c of the nuclei instead of the bounding box. Points are
-/// `c + i·h` along each axis, `i = −m..=m`, `m = ceil((max_A |R_A − c| + margin)/h)`.
-///
-/// Why: on the bounding-box lattice the points follow whichever atom is
-/// extreme on each axis, so the volumes are not differentiable where two atoms
-/// tie for the extreme (water's two H share z). Here every point moves by
-/// exactly `1/N` of an atom's displacement, so the lattice response of the
-/// volumes is the smooth term `−(1/N) Σ_B ∂v/∂R_B|_lattice fixed` (translation
-/// invariance at fixed D). A change of `m` re-labels the points and adds or
-/// drops an edge row at least `margin` from every nucleus, so the volumes stay
-/// continuous.
-pub fn mbd_volume_grid(mol: &Molecule) -> ferric_integrals::ao_grid::GridSpec {
-    let h = hirshfeld_spacing();
-    let margin = hirshfeld_margin();
-    let n = mol.atoms.len().max(1) as f64;
-    let mut c = [0.0_f64; 3];
-    for a in &mol.atoms {
-        c[0] += a.x / n;
-        c[1] += a.y / n;
-        c[2] += a.zpos / n;
-    }
-    let mut origin = [0.0_f64; 3];
-    let mut counts = [1usize; 3];
-    for k in 0..3 {
-        let half = mol
-            .atoms
-            .iter()
-            .map(|a| ([a.x, a.y, a.zpos][k] - c[k]).abs())
-            .fold(0.0_f64, f64::max);
-        let m = ((half + margin) / h).ceil() as usize;
-        origin[k] = c[k] - m as f64 * h;
-        counts[k] = 2 * m + 1;
-    }
-    ferric_integrals::ao_grid::GridSpec {
-        origin,
-        n_x: counts[0],
-        n_y: counts[1],
-        n_z: counts[2],
-        step_x: [h, 0.0, 0.0],
-        step_y: [0.0, h, 0.0],
-        step_z: [0.0, 0.0, h],
-    }
 }
 
 /// Reject a lattice the Hirshfeld volume loops cannot integrate on: they read
@@ -451,15 +457,12 @@ fn check_axis_aligned_grid(
 /// The same Hirshfeld volume integral as [`atomic_effective_volumes_hirshfeld`],
 /// but on a caller-supplied uniform **lattice** `grid` (axis-aligned; cell
 /// volume `step_x[0]·step_y[1]·step_z[2]`) instead of the atom-centred
-/// Becke–Lebedev grid. Holding one `grid` fixed while atoms move is the
-/// "lattice fixed" convention of [`hirshfeld_volume_gradient`], which is why
-/// MBD@rsSCS integrates here, on [`mbd_volume_grid`].
+/// Becke–Lebedev grid. An independent quadrature to check that grid against;
+/// no energy uses it.
 ///
 /// A lattice cannot resolve the nuclear cusp and does not carry the molecular
 /// point group, so this quadrature is the less accurate of the two: see
-/// [`hirshfeld_volume_grid`] for the measured errors. Use it only when the
-/// caller needs a geometry-independent point set (i.e. a gradient whose
-/// lattice-response term is derived for one).
+/// [`hirshfeld_volume_grid`] for the measured errors.
 pub fn atomic_effective_volumes_hirshfeld_on_grid(
     mol: &Molecule,
     obs_bs: &ferric_core::basis::BasisSet,
@@ -542,7 +545,6 @@ pub fn atomic_effective_volumes_hirshfeld_on_grid(
         }
     }
 
-    let eps_floor = 1e-12;
     let mut vol = vec![0.0_f64; natoms];
     for a in 0..natoms {
         let (rax, ray, raz) = (mol.atoms[a].x, mol.atoms[a].y, mol.atoms[a].zpos);
@@ -554,7 +556,7 @@ pub fn atomic_effective_volumes_hirshfeld_on_grid(
                 for iz in 0..grid.n_z {
                     let z = grid.origin[2] + iz as f64 * hz;
                     let g = (ix * grid.n_y + iy) * grid.n_z + iz;
-                    let w = rho_free[a][g] / (rho_sum[g] + eps_floor);
+                    let w = rho_free[a][g] / promolecule_denominator(rho_sum[g]);
                     let dx = x - rax;
                     let dy = y - ray;
                     let dz = z - raz;
@@ -568,22 +570,23 @@ pub fn atomic_effective_volumes_hirshfeld_on_grid(
     Ok(vol)
 }
 
-/// Lattice points per chunk of [`hirshfeld_volume_gradient`]. A constant (not
-/// derived from the thread count or the budget), so the chunk partition — and
-/// with it the order of the final fold — is a pure function of the lattice.
+/// Grid points per chunk of [`hirshfeld_volume_gradient`] and
+/// [`hirshfeld_volume_density_derivative`]. A constant (not derived from the
+/// thread count or the budget), so the chunk partition — and with it the order
+/// of the final fold — is a pure function of the grid.
 pub const HIRSHFELD_GRAD_CHUNK_POINTS: usize = 1024;
 
-/// Distance (Bohr) below which [`hirshfeld_volume_gradient`] treats a lattice
+/// Distance (Bohr) below which [`hirshfeld_volume_gradient`] treats a grid
 /// point as sitting on a nucleus, where the proatom gradient direction
 /// `d_B / r_B` is undefined (the Slater proatom's cusp).
 const NUCLEUS_TOL: f64 = 1e-9;
 
-/// Bytes [`hirshfeld_volume_gradient`] holds at its peak, split out so the
-/// formula can be checked by hand. Per chunk in flight: `chi`, the three
-/// `∇chi` planes and `D·chi` (5 × `(nbf, chunk)`), plus the point list and
-/// the per-point scalars (`ρ`, `q`, 3 coordinates — 5 × `chunk`). Shared:
-/// the symmetrized density `(nbf, nbf)` and one `(natoms, 3)` partial per
-/// chunk.
+/// Bytes [`hirshfeld_volume_gradient`] holds at its peak besides the grid
+/// ([`ferric_dft::grid::response_grid_bytes`]), split out so the formula can be
+/// checked by hand. Per chunk in flight: `chi`, the three `∇chi` planes and
+/// `D·chi` (5 × `(nbf, chunk)`), the per-point scalars (5 × `chunk`) and the
+/// Becke weight-derivative work space (12 × `natoms²`). Shared: the symmetrized
+/// density `(nbf, nbf)` and one `(natoms, 3)` partial per chunk.
 pub fn estimate_hirshfeld_volume_gradient_bytes(
     nbf: usize,
     natoms: usize,
@@ -596,6 +599,7 @@ pub fn estimate_hirshfeld_volume_gradient_bytes(
         .saturating_mul(5)
         .saturating_add(5)
         .saturating_mul(chunk_points)
+        .saturating_add(natoms.saturating_mul(natoms).saturating_mul(12))
         .saturating_mul(F64_BYTES);
     let d_sym = nbf.saturating_mul(nbf).saturating_mul(F64_BYTES);
     let partials = n_chunks
@@ -609,53 +613,53 @@ pub fn estimate_hirshfeld_volume_gradient_bytes(
 }
 
 /// Nuclear derivative of the contracted Hirshfeld volumes of
-/// [`atomic_effective_volumes_hirshfeld_on_grid`]:
+/// [`atomic_effective_volumes_hirshfeld`]:
 /// ```text
-///   G[B, :] = Σ_A de_dv[A] · ∂v_A/∂R_B
+///   G[B, :] = Σ_A de_dv[A] · dv_A/dR_B
 /// ```
-/// at FIXED AO density matrix `D` and FIXED lattice `grid`: basis functions
-/// and proatoms move with their atoms, the lattice points do not. This is the
-/// exact derivative of the quadrature `atomic_effective_volumes_hirshfeld_on_grid`
-/// evaluates on the same `grid`, not of the continuous
-/// integral: there is no lattice-response term, so Σ_B G[B, :] need not vanish.
+/// at FIXED AO density matrix `D`. Basis functions, proatoms and grid points
+/// move with their atoms and the Becke weights follow, so this is the exact
+/// derivative of the quadrature the energy evaluates, and Σ_B G[B, :] = 0.
 ///
-/// With `v_A = Σ_g dV w_A ρ |r−R_A|³`, `w_A = ρ⁰_A / (S + ε)`,
-/// `S = Σ_C ρ⁰_C`, `ε = 1e-12` (the energy's floor), `d_C = r − R_C`,
-/// `r_C = |d_C|` and `q(g) = Σ_A de_dv[A] w_A r_A³`, each lattice point adds
+/// With `Σ_A de_dv[A] v_A = Σ_g W_g q ρ`, `w_A = ρ⁰_A / S`, `S = Σ_C ρ⁰_C`,
+/// `d_C = r − R_C`, `r_C = |d_C|` and `q(g) = Σ_A de_dv[A] w_A r_A³`, the
+/// derivative of `q ρ` at a fixed point is
 /// ```text
-///   (i)   −2 dV q Σ_{μ on B} ∇χ_μ (D_s χ)_μ           ∂ρ/∂R_B, D_s = (D + Dᵀ)/2
-///   (ii)  dV ρ (de_dv[B] r_B³ − q) g_B / (S + ε)       ∂w_A/∂R_B = (δ_AB − w_A) g_B/(S+ε)
-///   (iii) −3 dV ρ de_dv[B] w_B r_B d_B                 ∂r_B³/∂R_B
+///   t_B = −2 q Σ_{μ on B} ∇χ_μ (D_s χ)_μ         (i)   ∂ρ/∂R_B, D_s = (D + Dᵀ)/2
+///       + ρ (de_dv[B] r_B³ − q) g_B / S            (ii)  ∂w_A/∂R_B = (δ_AB − w_A) g_B/S
+///       − 3 ρ de_dv[B] w_B r_B d_B                 (iii) ∂r_B³/∂R_B
 /// ```
 /// where `g_B = ∂ρ⁰_B/∂R_B = −ρ⁰_B'(r_B) d_B / r_B` (0 at `r_B = 0`, where the
 /// Slater profile has a cusp and the tabulated proatom, an even function of
-/// r, is flat).
-/// `ρ⁰_B'` is [`RadialProatom::deriv`] for a provider proatom and
-/// [`SlaterProatom::value_and_deriv`] for the Slater fallback; each atom uses
-/// the same proatom the energy uses (`proatom(z, 0)`, else the Slater). The
-/// provider is called once per distinct element.
+/// r, is flat). A point rides on its home atom H. Its integrand depends on
+/// `r − R_C` only, so moving the point adds `−Σ_C t_C` to H:
+/// ```text
+///   G[B] = Σ_g { W_g (t_B − δ_BH Σ_C t_C) + (dW_g/dR_B) q ρ }
+/// ```
+/// `dW_g/dR_B` is [`ferric_dft::grid::ResponseGrid::weight1_row`].
 ///
-/// Evaluated in [`HIRSHFELD_GRAD_CHUNK_POINTS`]-point lattice chunks, in
-/// parallel; per-chunk `(natoms, 3)` partials are folded in ascending chunk
-/// order, so the result does not depend on the thread count.
+/// Each atom uses the same proatom the energy uses (`proatom(z, 0)`, else the
+/// Slater one).
+///
+/// Evaluated in [`HIRSHFELD_GRAD_CHUNK_POINTS`]-point chunks, in parallel;
+/// per-chunk `(natoms, 3)` partials are folded in ascending chunk order, so
+/// the result does not depend on the thread count.
 ///
 /// # Errors
 ///
-/// `de_dv` or `density` of the wrong size, a non-axis-aligned `grid`, an AO
-/// evaluation failure, or a peak (see
-/// [`estimate_hirshfeld_volume_gradient_bytes`]) above the memory budget.
+/// `de_dv` or `density` of the wrong size, an AO evaluation failure, or a peak
+/// (see [`estimate_hirshfeld_volume_gradient_bytes`]) above the memory budget.
 pub fn hirshfeld_volume_gradient(
     mol: &Molecule,
     obs_bs: &ferric_core::basis::BasisSet,
     density: &Array2<f64>,
     proatom: Option<&ProatomProvider>,
-    grid: &ferric_integrals::ao_grid::GridSpec,
     de_dv: &[f64],
 ) -> Result<Array2<f64>, FerricError> {
+    use ferric_dft::grid::{build_response_grid, response_grid_bytes};
     use ferric_integrals::ao_grid::{collect_shells, eval_shell_and_grad};
 
     const LABEL: &str = "hirshfeld_volume_gradient";
-    check_axis_aligned_grid(LABEL, grid)?;
     let natoms = mol.atoms.len();
     if de_dv.len() != natoms {
         return Err(FerricError::General(format!(
@@ -687,19 +691,20 @@ pub fn hirshfeld_volume_gradient(
         .map(|s| ferric_core::basis::num_functions(s.l, s.pure))
         .collect();
 
-    let hx = grid.step_x[0];
-    let hy = grid.step_y[1];
-    let hz = grid.step_z[2];
-    let dv = hx * hy * hz;
-    let npts = grid.n_x * grid.n_y * grid.n_z;
+    // The energy's points and weights, bit for bit, with each weight's
+    // nuclear derivative available per point.
+    let grid = build_response_grid(mol, &hirshfeld_volume_grid_config())?;
+    let npts = grid.points.len();
     let chunk = HIRSHFELD_GRAD_CHUNK_POINTS;
     let chunk_starts: Vec<usize> = (0..npts).step_by(chunk).collect();
     let n_chunks = chunk_starts.len();
 
     // Admitted with one chunk in flight; the budget then sets how many run at
     // once, never the partition or the fold.
-    let at =
-        |workers| estimate_hirshfeld_volume_gradient_bytes(nbf, natoms, chunk, n_chunks, workers);
+    let at = |workers| {
+        estimate_hirshfeld_volume_gradient_bytes(nbf, natoms, chunk, n_chunks, workers)
+            .saturating_add(response_grid_bytes(npts, natoms))
+    };
     let label = format!("{LABEL} (nbf={nbf}, npts={npts}, natoms={natoms}, chunk={chunk})");
     let width = WorkerWidth::admit_in_pool(
         &label,
@@ -716,45 +721,11 @@ pub fn hirshfeld_volume_gradient(
         d *= 0.5;
         d
     };
-
-    // Per-atom proatom (same choice as the energy), one provider call per Z.
-    let mut by_z: std::collections::BTreeMap<i32, Option<RadialProatom>> =
-        std::collections::BTreeMap::new();
-    let mut pro: Vec<Option<RadialProatom>> = Vec::with_capacity(natoms);
-    let mut slater: Vec<SlaterProatom> = Vec::with_capacity(natoms);
-    let mut pos: Vec<[f64; 3]> = Vec::with_capacity(natoms);
-    for atom in &mol.atoms {
-        let z_a = atom.z;
-        let pa = by_z
-            .entry(z_a)
-            .or_insert_with(|| proatom.and_then(|p| p(z_a, 0)))
-            .clone();
-        pro.push(pa);
-        slater.push(SlaterProatom::for_atom(atom));
-        pos.push([atom.x, atom.y, atom.zpos]);
-    }
-
-    let eps_floor = 1e-12;
-    let (n_y, n_z) = (grid.n_y, grid.n_z);
-    let origin = grid.origin;
+    let promolecule = Promolecule::new(mol, proatom);
 
     let chunk_partial = |g0: usize| -> Result<Vec<[f64; 3]>, FerricError> {
-        let g1 = (g0 + chunk).min(npts);
-        let c = g1 - g0;
-        // Lattice coordinates, same arithmetic as the energy loops.
-        let pts: Vec<[f64; 3]> = (g0..g1)
-            .map(|g| {
-                let ix = g / (n_y * n_z);
-                let rem = g % (n_y * n_z);
-                let iy = rem / n_z;
-                let iz = rem % n_z;
-                [
-                    origin[0] + ix as f64 * hx,
-                    origin[1] + iy as f64 * hy,
-                    origin[2] + iz as f64 * hz,
-                ]
-            })
-            .collect();
+        let pts = &grid.points[g0..(g0 + chunk).min(npts)];
+        let c = pts.len();
 
         // χ and ∇χ for this chunk, serially (no nested parallelism, so at
         // most one wave of chunks is ever resident).
@@ -771,9 +742,9 @@ pub fn hirshfeld_volume_gradient(
                 }
                 eval_shell_and_grad(
                     sh,
-                    p[0] - sh.center[0],
-                    p[1] - sh.center[1],
-                    p[2] - sh.center[2],
+                    p.xyz[0] - sh.center[0],
+                    p.xyz[1] - sh.center[1],
+                    p.xyz[2] - sh.center[2],
                     &mut buf[..n],
                     &mut gbuf,
                 )
@@ -797,72 +768,67 @@ pub fn hirshfeld_volume_gradient(
         }
 
         let mut local = vec![[0.0_f64; 3]; natoms];
-        let mut q = vec![0.0_f64; c];
-        let mut rho0 = vec![0.0_f64; natoms];
-        let mut drho0 = vec![0.0_f64; natoms];
-        let mut dvec = vec![[0.0_f64; 3]; natoms];
-        let mut rr = vec![0.0_f64; natoms];
-        for gc in 0..c {
-            let p = pts[gc];
-            let mut s = 0.0;
-            for a in 0..natoms {
-                let d = [p[0] - pos[a][0], p[1] - pos[a][1], p[2] - pos[a][2]];
-                let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-                let (v, dvdr) = match &pro[a] {
-                    Some(pa) => pa.value_and_deriv(r),
-                    None => slater[a].value_and_deriv(r),
-                };
-                dvec[a] = d;
-                rr[a] = r;
-                rho0[a] = v;
-                drho0[a] = dvdr;
-                s += v;
+        // W_g t_B: to atom B, and back out of the point's home atom.
+        let mut ride = |b: usize, home: usize, k: usize, t: f64| {
+            if b != home {
+                local[b][k] += t;
+                local[home][k] -= t;
             }
-            let den = s + eps_floor;
-            let mut qg = 0.0;
-            for a in 0..natoms {
-                qg += de_dv[a] * (rho0[a] / den) * rr[a] * rr[a] * rr[a];
-            }
-            q[gc] = qg;
-            let rho_g = rho[gc];
-            for b in 0..natoms {
-                let r = rr[b];
-                let d = dvec[b];
-                let r3 = r * r * r;
+        };
+        let mut wq = vec![0.0_f64; c];
+        let mut atoms = vec![ProatomAt::default(); natoms];
+        let mut dw = vec![[0.0_f64; 3]; natoms];
+        let mut dw_sum = vec![[0.0_f64; 3]; natoms];
+        let mut scratch = grid.row_scratch();
+        for (gc, p) in pts.iter().enumerate() {
+            let den = promolecule.at(p.xyz, &mut atoms);
+            let q: f64 = atoms
+                .iter()
+                .zip(de_dv)
+                .map(|(a, c)| c * (a.rho0 / den) * a.r3())
+                .sum();
+            let w_rho = p.weight * rho[gc];
+            wq[gc] = p.weight * q;
+            for (b, a) in atoms.iter().enumerate() {
                 // (ii): g_B = −ρ⁰_B'(r_B) d_B / r_B. At the nucleus the
-                // Slater proatom has a cusp and d_B/r_B no direction; a
-                // lattice point there is common (the bounding-box lattice
-                // puts an atom that is extreme in x, y and z on a point)
-                // and sits at r ~ 1e-16, not 0, so the guard is a distance:
-                // zero is the symmetric subgradient a central difference
-                // sees. The tabulated proatom is even in r, so its term
-                // vanishes there anyway.
-                if r > NUCLEUS_TOL {
-                    let f = dv * rho_g * (de_dv[b] * r3 - qg) / den * (-drho0[b] / r);
+                // Slater proatom has a cusp and d_B/r_B no direction, so the
+                // guard is a distance: zero is the symmetric subgradient a
+                // central difference sees. The tabulated proatom is even in
+                // r, so its term vanishes there anyway.
+                if a.r > NUCLEUS_TOL {
+                    let slope = -a.drho0 / den / a.r;
+                    let f = w_rho * (de_dv[b] * a.r3() - q) * slope;
                     for k in 0..3 {
-                        local[b][k] += f * d[k];
+                        ride(b, p.home_atom, k, f * a.d[k]);
                     }
                 }
                 // (iii)
-                let f3 = -3.0 * dv * rho_g * de_dv[b] * (rho0[b] / den) * r;
+                let f3 = -3.0 * w_rho * de_dv[b] * (a.rho0 / den) * a.r;
                 for k in 0..3 {
-                    local[b][k] += f3 * d[k];
+                    ride(b, p.home_atom, k, f3 * a.d[k]);
+                }
+            }
+            // The weight's own derivative.
+            grid.weight1_row(g0 + gc, &mut scratch, &mut dw);
+            for (s, d) in dw_sum.iter_mut().zip(&dw) {
+                for k in 0..3 {
+                    s[k] += d[k] * q * rho[gc];
                 }
             }
         }
 
-        // (i): −2 dV q Σ_{μ on B} ∇χ_μ (D_s χ)_μ.
+        // (i): −2 W q Σ_{μ on B} ∇χ_μ (D_s χ)_μ.
         for mu in 0..nbf {
-            let b = ao_atom[mu];
-            let mut acc = [0.0_f64; 3];
-            for gc in 0..c {
-                let t = q[gc] * d_chi[(mu, gc)];
-                for k in 0..3 {
-                    acc[k] += t * dchi[k][(mu, gc)];
+            for (gc, p) in pts.iter().enumerate() {
+                let t = -2.0 * wq[gc] * d_chi[(mu, gc)];
+                for (k, g) in dchi.iter().enumerate() {
+                    ride(ao_atom[mu], p.home_atom, k, t * g[(mu, gc)]);
                 }
             }
+        }
+        for (l, s) in local.iter_mut().zip(&dw_sum) {
             for k in 0..3 {
-                local[b][k] += -2.0 * dv * acc[k];
+                l[k] += s[k];
             }
         }
         Ok(local)
@@ -887,12 +853,12 @@ pub fn hirshfeld_volume_gradient(
 }
 
 /// Density-matrix derivative of the contracted Hirshfeld volumes of
-/// [`atomic_effective_volumes_hirshfeld_on_grid`]:
+/// [`atomic_effective_volumes_hirshfeld`]:
 /// ```text
-///   V_μν = ∂(Σ_A c_A v_A)/∂D_μν = Σ_g dV q(r_g) χ_μ(r_g) χ_ν(r_g),
+///   V_μν = ∂(Σ_A c_A v_A)/∂D_μν = Σ_g W_g q(r_g) χ_μ(r_g) χ_ν(r_g),
 ///   q(r) = Σ_A c_A w_A(r) |r − R_A|³
 /// ```
-/// on the same lattice, proatoms and floor as the volumes (`c` = `de_dv`).
+/// on the same grid and proatoms as the volumes (`c` = `de_dv`).
 /// Symmetric. Contracted with a density-matrix change δD it gives the
 /// first-order change of Σ_A c_A v_A at fixed geometry; the MBD nuclear
 /// gradient uses it for the orbital-orthonormality term −½ Tr[V D S^x D].
@@ -900,14 +866,12 @@ pub fn hirshfeld_volume_density_derivative(
     mol: &Molecule,
     obs_bs: &ferric_core::basis::BasisSet,
     proatom: Option<&ProatomProvider>,
-    grid: &ferric_integrals::ao_grid::GridSpec,
     de_dv: &[f64],
 ) -> Result<Array2<f64>, FerricError> {
     use ferric_core::memory::plan::F64_BYTES;
     use ferric_integrals::ao_grid::{collect_shells, eval_shell};
 
     const LABEL: &str = "hirshfeld_volume_density_derivative";
-    check_axis_aligned_grid(LABEL, grid)?;
     let natoms = mol.atoms.len();
     if de_dv.len() != natoms {
         return Err(FerricError::General(format!(
@@ -923,11 +887,8 @@ pub fn hirshfeld_volume_density_derivative(
         .collect();
     let nbf: usize = shell_nf.iter().sum();
 
-    let hx = grid.step_x[0];
-    let hy = grid.step_y[1];
-    let hz = grid.step_z[2];
-    let dv = hx * hy * hz;
-    let npts = grid.n_x * grid.n_y * grid.n_z;
+    let grid = ferric_dft::grid::build_atomic_grid(mol, &hirshfeld_volume_grid_config());
+    let npts = grid.len();
     let chunk = HIRSHFELD_GRAD_CHUNK_POINTS;
     let chunk_starts: Vec<usize> = (0..npts).step_by(chunk).collect();
     let n_chunks = chunk_starts.len();
@@ -954,62 +915,31 @@ pub fn hirshfeld_volume_density_derivative(
     )?;
     let _charge = width.charge(&label, LABEL, groups.len())?;
 
-    let mut by_z: std::collections::BTreeMap<i32, Option<RadialProatom>> =
-        std::collections::BTreeMap::new();
-    let mut pro: Vec<Option<RadialProatom>> = Vec::with_capacity(natoms);
-    let mut slater: Vec<SlaterProatom> = Vec::with_capacity(natoms);
-    let mut pos: Vec<[f64; 3]> = Vec::with_capacity(natoms);
-    for atom in &mol.atoms {
-        let z_a = atom.z;
-        let pa = by_z
-            .entry(z_a)
-            .or_insert_with(|| proatom.and_then(|p| p(z_a, 0)))
-            .clone();
-        pro.push(pa);
-        slater.push(SlaterProatom::for_atom(atom));
-        pos.push([atom.x, atom.y, atom.zpos]);
-    }
-    let eps_floor = 1e-12;
-    let (n_y, n_z) = (grid.n_y, grid.n_z);
-    let origin = grid.origin;
+    let promolecule = Promolecule::new(mol, proatom);
 
     let chunk_contrib = |g0: usize| -> Result<Array2<f64>, FerricError> {
-        let g1 = (g0 + chunk).min(npts);
-        let c = g1 - g0;
+        let pts = &grid[g0..(g0 + chunk).min(npts)];
+        let c = pts.len();
         let mut chi = Array2::<f64>::zeros((nbf, c));
         let mut qchi = Array2::<f64>::zeros((nbf, c));
         let mut buf = [0.0f64; 15];
-        for (gc, g) in (g0..g1).enumerate() {
-            let ix = g / (n_y * n_z);
-            let rem = g % (n_y * n_z);
-            let iy = rem / n_z;
-            let iz = rem % n_z;
-            let p = [
-                origin[0] + ix as f64 * hx,
-                origin[1] + iy as f64 * hy,
-                origin[2] + iz as f64 * hz,
-            ];
-            let mut s = 0.0;
-            let mut num = 0.0;
-            for a in 0..natoms {
-                let d = [p[0] - pos[a][0], p[1] - pos[a][1], p[2] - pos[a][2]];
-                let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-                let r0 = match &pro[a] {
-                    Some(pa) => pa.at(r),
-                    None => slater[a].at(r),
-                };
-                s += r0;
-                num += de_dv[a] * r0 * r * r * r;
-            }
-            let q = dv * num / (s + eps_floor);
+        let mut atoms = vec![ProatomAt::default(); natoms];
+        for (gc, p) in pts.iter().enumerate() {
+            let den = promolecule.at(p.xyz, &mut atoms);
+            let q: f64 = p.weight
+                * atoms
+                    .iter()
+                    .zip(de_dv)
+                    .map(|(a, c)| c * (a.rho0 / den) * a.r3())
+                    .sum::<f64>();
             let mut row0 = 0usize;
             for (sh, &n) in shells.iter().zip(&shell_nf) {
                 buf.fill(0.0);
                 eval_shell(
                     sh,
-                    p[0] - sh.center[0],
-                    p[1] - sh.center[1],
-                    p[2] - sh.center[2],
+                    p.xyz[0] - sh.center[0],
+                    p.xyz[1] - sh.center[1],
+                    p.xyz[2] - sh.center[2],
                     &mut buf[..n],
                 )
                 .map_err(|e| FerricError::General(format!("{LABEL}: {e}")))?;

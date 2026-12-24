@@ -7,12 +7,13 @@
 //!     never took effect).
 //!   * `radial_proatom_deriv_matches_fd_everywhere` — the interpolant slope.
 //!   * `hirshfeld_volume_gradient_matches_fd_*` — THE construction test:
-//!     analytic ∂(Σ_A c_A v_A)/∂R vs central FD of the on-grid volumes with D and
-//!     the lattice held fixed.
+//!     analytic d(Σ_A c_A v_A)/dR vs central FD of the volumes at fixed D, the
+//!     atom-centred grid rebuilt at every geometry.
+//!   * `mbd_is_smooth_where_a_box_lattice_gained_a_row` — fine energy scan and
+//!     gradient vs FD across two geometries where a lattice changed its size.
 //!
 //! Measurements (`#[ignore]`, they print; the main session reads them):
-//!   * `measure_translation_sum_with_fixed_lattice`
-//!   * `measure_full_pipeline_fd_rks_pbe`
+//!   * `measure_full_pipeline_fd`
 //!
 //!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test mbd_scf_gradient --release
 //!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test mbd_scf_gradient --release \
@@ -21,7 +22,6 @@
 use ferric_core::basis::{self, BasisSet};
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
-use ferric_integrals::ao_grid::GridSpec;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_rpa::dispersion::{
@@ -41,14 +41,12 @@ const H2O_XYZ: &str = "3\nwater\nO 0.000000 0.000000 0.117300\nH 0.000000 0.7572
 const NH3_XYZ: &str = "4\nammonia\nN 0.000000 0.000000 0.116489\nH 0.000000 0.939731 -0.271808\nH 0.813831 -0.469865 -0.271808\nH -0.813831 -0.469865 -0.271808\n";
 
 /// Bar for the Slater-proatom construction test, relative to max(1, max|G|).
-/// Measured 2.5e-8 abs (1.1e-8 rel) at h = 1e-4 Bohr, H2O/STO-3G; a one-sided
-/// cusp derivative on the lattice point that coincides with a nucleus missed
-/// by 2.3e-3.
+/// At h = 1e-4 Bohr, H2O/STO-3G.
 const FD_TOL_SMOOTH_REL: f64 = 1e-6;
 /// Bar for the tabulated-proatom construction test, relative to
 /// max(1, max|G|). The proatom interpolant is C2 in r (knots included), so the
-/// test runs at the same h = 1e-4 Bohr as the Slater one. Measured 6.5e-9 abs
-/// (3.7e-9 rel), H2O/STO-3G; a zero proatom slope misses by 2.6.
+/// test runs at the same h = 1e-4 Bohr as the Slater one. A zero proatom slope
+/// misses by 2.6.
 const FD_TOL_TABULATED_REL: f64 = 5e-8;
 
 fn rhf_density(mol: &Molecule, bs: &BasisSet, cfg: &RhfConfig) -> Array2<f64> {
@@ -99,12 +97,6 @@ fn synthetic_provider() -> impl Fn(i32, i32) -> Option<RadialProatom> {
     }
 }
 
-/// A lattice coarser than production so the FD loop stays fast; any fixed
-/// lattice is a valid construction test.
-fn test_grid(mol: &Molecule) -> GridSpec {
-    GridSpec::bounding_box(mol, 5.0, 0.25)
-}
-
 fn displaced(mol: &Molecule, atom: usize, k: usize, h: f64) -> Molecule {
     let mut m = mol.clone();
     match k {
@@ -119,13 +111,12 @@ fn contracted(v: &[f64], c: &[f64]) -> f64 {
     v.iter().zip(c).map(|(a, b)| a * b).sum()
 }
 
-/// Central FD of Σ_A c_A v_A on a FIXED `grid` and FIXED `d`.
+/// Central FD of Σ_A c_A v_A at FIXED `d`; the grid follows the atoms.
 fn fd_contracted_volumes(
     mol: &Molecule,
     bs: &BasisSet,
     d: &Array2<f64>,
     proatom: Option<&ProatomProvider>,
-    grid: &GridSpec,
     c: &[f64],
     h: f64,
 ) -> Array2<f64> {
@@ -133,22 +124,11 @@ fn fd_contracted_volumes(
     let mut out = Array2::<f64>::zeros((n, 3));
     for a in 0..n {
         for k in 0..3 {
-            let vp = atomic_effective_volumes_hirshfeld_on_grid(
-                &displaced(mol, a, k, h),
-                bs,
-                d,
-                proatom,
-                grid,
-            )
-            .expect("v+");
-            let vm = atomic_effective_volumes_hirshfeld_on_grid(
-                &displaced(mol, a, k, -h),
-                bs,
-                d,
-                proatom,
-                grid,
-            )
-            .expect("v-");
+            let v = |s: f64| {
+                atomic_effective_volumes_hirshfeld(&displaced(mol, a, k, s * h), bs, d, proatom)
+                    .expect("volumes")
+            };
+            let (vp, vm) = (v(1.0), v(-1.0));
             out[(a, k)] = (contracted(&vp, c) - contracted(&vm, c)) / (2.0 * h);
         }
     }
@@ -284,9 +264,11 @@ fn radial_proatom_deriv_matches_fd_everywhere() {
 /// volumes are unchanged, but a gradient that uses D instead of (D+Dᵀ)/2 in
 /// ∂ρ/∂R = −2 Σ_{μ∈B} ∇χ_μ (Dχ)_μ fails.
 /// Catches: a wrong sign or factor in any of terms (i) ∂ρ/∂R, (ii) ∂w/∂R
-/// (including the ε placement and the −w_A cross term), (iii) ∂|r−R|³/∂R, a
-/// wrong AO→atom map, a missing dV, the D-symmetrization, a wrong Slater
-/// radial derivative, and any chunk-fold bug (the lattice spans many chunks).
+/// (including the −w_A cross term), (iii) ∂|r−R|³/∂R, the motion of a point
+/// with its home atom or its Becke-weight derivative dropped or misassigned, a
+/// wrong AO→atom map, the D-symmetrization, a wrong Slater radial derivative,
+/// and any chunk-fold bug (the grid spans many chunks). The gradient's sum over
+/// atoms is zero because the grid moves with the molecule.
 #[test]
 fn hirshfeld_volume_gradient_matches_fd_slater_proatom() {
     let (mol, bs, d) = h2o_sto3g();
@@ -297,11 +279,17 @@ fn hirshfeld_volume_gradient_matches_fd_slater_proatom() {
             d_ns[(i, j)] += 0.01 * ((i as f64) - (j as f64)) / (n as f64);
         }
     }
-    let grid = test_grid(&mol);
     let c = [0.7, -1.3, 0.45];
-    let an = hirshfeld_volume_gradient(&mol, &bs, &d_ns, None, &grid, &c).unwrap();
-    let fd = fd_contracted_volumes(&mol, &bs, &d_ns, None, &grid, &c, 1e-4);
+    let an = hirshfeld_volume_gradient(&mol, &bs, &d_ns, None, &c).unwrap();
+    let fd = fd_contracted_volumes(&mol, &bs, &d_ns, None, &c, 1e-4);
     compare("slater proatom", &an, &fd, FD_TOL_SMOOTH_REL);
+    for k in 0..3 {
+        let sum = an.column(k).sum();
+        assert!(
+            sum.abs() < 1e-11 * max_abs(&an),
+            "translation, axis {k}: {sum:.3e}"
+        );
+    }
 }
 
 /// THE construction test, tabulated provider proatom.
@@ -312,37 +300,12 @@ fn hirshfeld_volume_gradient_matches_fd_slater_proatom() {
 #[test]
 fn hirshfeld_volume_gradient_matches_fd_tabulated_proatom() {
     let (mol, bs, d) = h2o_sto3g();
-    let grid = test_grid(&mol);
     let p = synthetic_provider();
     let pref: &ProatomProvider = &p;
     let c = [-0.6, 1.1, 0.25];
-    let an = hirshfeld_volume_gradient(&mol, &bs, &d, Some(pref), &grid, &c).unwrap();
-    let fd = fd_contracted_volumes(&mol, &bs, &d, Some(pref), &grid, &c, 1e-4);
+    let an = hirshfeld_volume_gradient(&mol, &bs, &d, Some(pref), &c).unwrap();
+    let fd = fd_contracted_volumes(&mol, &bs, &d, Some(pref), &c, 1e-4);
     compare("tabulated proatom", &an, &fd, FD_TOL_TABULATED_REL);
-}
-
-/// Measurement, not a check: with the lattice held fixed the quadrature is not
-/// translation invariant, so Σ_B G[B,:] ≠ 0. Prints its size relative to
-/// max|G| on the production lattice. Would catch nothing by itself; it sizes
-/// the lattice-fixed approximation.
-#[test]
-#[ignore = "measurement: prints the translation sum of the fixed-lattice volume gradient"]
-fn measure_translation_sum_with_fixed_lattice() {
-    let (mol, bs, d) = h2o_sto3g();
-    let grid = hirshfeld_volume_grid(&mol);
-    for (label, c) in [
-        ("c = (1,1,1)", [1.0, 1.0, 1.0]),
-        ("c = (0.7,-1.3,0.45)", [0.7, -1.3, 0.45]),
-    ] {
-        let g = hirshfeld_volume_gradient(&mol, &bs, &d, None, &grid, &c).unwrap();
-        let s: Vec<f64> = (0..3).map(|k| g.column(k).sum()).collect();
-        let m = max_abs(&g);
-        println!(
-            "{label}: sum_B G = {:?}, max|G| = {m:.6e}, |sum|/max|G| = {:?}",
-            s,
-            s.iter().map(|v| v.abs() / m).collect::<Vec<_>>()
-        );
-    }
 }
 
 fn rks_pbe() -> RhfConfig {
@@ -438,6 +401,61 @@ fn mbd_gradient_matches_fd_with_reorthonormalized_orbitals() {
         "orth term {:.3e} below the bar",
         max_abs(&orth)
     );
+}
+
+/// Bar on the second difference of E_MBD over a 2e-4 Bohr step (Ha). The
+/// smooth curvature gives 1e-12 (PySCF prototype, PBE/def2-SVPD).
+const SECOND_DIFFERENCE_TOL: f64 = 1e-10;
+
+/// No jump in the energy surface. A volume lattice that ends 6 Bohr from the
+/// outermost atom gains a row as atoms move apart. For water/def2-SVPD that
+/// happened as soon as one H left the molecular plane (x = 0) and again at
+/// x = 0.3 Bohr, where the energy stepped by 6e-8 and 5e-8 Ha (PBE, PySCF
+/// densities, 0.2 Bohr spacing): second differences of 1.3e-7 and 4.9e-8 Ha,
+/// 500 times this bar or more, and a finite-difference gradient off by
+/// 2.5e-5 Ha/Bohr at h = 1e-3. Orbitals are carried along and
+/// re-orthonormalized, so no SCF noise enters.
+#[test]
+fn mbd_is_smooth_where_a_box_lattice_gained_a_row() {
+    let bs = basis::bundled("def2-svpd").expect("def2-svpd");
+    let op = Operator::coulomb();
+    let ctx = ParallelContext::default();
+    let cfg = tight_hf();
+    let mbd_cfg = MbdRsscsConfig::for_functional("PBE").expect("beta");
+    let planar = Molecule::parse_xyz(H2O_XYZ, 0, 1).expect("h2o");
+    let cache = MbdFreeAtomCache::build(&ctx, &planar, &bs, op, &cfg).expect("cache");
+    for x0 in [0.0, 0.3] {
+        let mol = displaced(&planar, 1, 0, x0);
+        let (c0, d0) = rhf_occ(&mol, &bs, &cfg);
+        let carried = |m: &Molecule| reorthonormalized_density(m, &bs, &c0);
+        let e: Vec<f64> = (-3..=3)
+            .map(|k| {
+                let m = displaced(&mol, 1, 0, f64::from(k) * 2e-4);
+                mbd_rsscs_for_density(&cache, &m, &bs, &carried(&m), &mbd_cfg, false)
+                    .expect("mbd")
+                    .energy
+            })
+            .collect();
+        for (k, w) in e.windows(3).enumerate() {
+            let d2 = w[2] - 2.0 * w[1] + w[0];
+            println!("x0 = {x0}, point {k}: second difference {d2:.2e} Ha");
+            assert!(
+                d2.abs() < SECOND_DIFFERENCE_TOL,
+                "x0 = {x0}, point {k}: second difference {d2:.3e} Ha is a jump"
+            );
+        }
+        let g = mbd_rsscs_for_density(&cache, &mol, &bs, &d0, &mbd_cfg, true)
+            .expect("mbd")
+            .gradient_unrelaxed
+            .expect("gradient");
+        let fd = fd_mbd(&mol, &bs, &cache, &mbd_cfg, 1e-3, carried);
+        let diff = max_abs(&(&g - &fd));
+        println!(
+            "x0 = {x0}: max|g| = {:.3e}, max|g - FD| = {diff:.3e}",
+            max_abs(&g)
+        );
+        assert!(diff < FD_ORTH_TOL, "x0 = {x0}: gradient vs FD {diff:.3e}");
+    }
 }
 
 fn scf(mol: &Molecule, bs: &BasisSet, cfg: &RhfConfig) -> ferric_scf::ScfResult {
@@ -552,7 +570,7 @@ fn full_pipeline_fd_check(label: &str, cfg: &RhfConfig, mbd_cfg: &MbdRsscsConfig
         "exact gradient vs full FD: {diff:.3e} >= {FD_FULL_TOL:.1e}"
     );
     // Translation invariance of the exact gradient: every term is invariant
-    // (the lattice-response term makes the volume part so by construction).
+    // (the volume part because its grid moves with the atoms).
     for k in 0..3 {
         let sum: f64 = g.column(k).sum();
         assert!(
@@ -568,7 +586,7 @@ fn full_pipeline_fd_check(label: &str, cfg: &RhfConfig, mbd_cfg: &MbdRsscsConfig
 }
 
 /// Measurement, not a validation. Full pipeline at displaced geometries
-/// (lattice rebuilt by `hirshfeld_volume_grid` each time), central FD of
+/// (grid rebuilt each time), central FD of
 /// E_MBD, decomposed:
 ///   FD_full  — SCF re-solved: the true derivative of the pipeline.
 ///   FD_orth  — reference orbitals kept, only re-orthonormalized: the

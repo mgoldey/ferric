@@ -81,7 +81,7 @@ Volume ratios r_A = v_A / v_free,A are built the way ferric-cli builds them
 the molecule, `None` proatom on the isolated atom for the denominator):
   * h2o, co, ch3oh x {cc-pvdz, def2-svp}: read from the committed Hirshfeld row
     (hirshfeld/<sys>_<basis>.json `hirshfeld_volumes.scf_proatom_lattice` over
-    hirshfeld/<el>_atom_volume_<basis>.json `volume_ferric_none_lattice`), the
+    hirshfeld/<el>_atom_volume_<basis>.json `volume_lattice`), the
     PySCF+numpy mirror of ferric's construction that validation_hirshfeld.rs
     checks ferric against.
   * ch4, benzene x cc-pvdz: computed here with gen_hirshfeld.py's own functions
@@ -454,7 +454,7 @@ def ratios_from_hirshfeld_ref(system, basis):
     for s in sorted(set(symbols)):
         z = common.z_of(s)
         f = common.REF_DIR / "hirshfeld" / f"{ELEM_FILE[z]}_atom_volume_{basis}.json"
-        vfree[s] = json.loads(f.read_text())["volume_ferric_none_lattice"]
+        vfree[s] = json.loads(f.read_text())["volume_lattice"]
         files[s] = str(f.relative_to(common.ROOT))
     ratios = [v / vfree[s] for v, s in zip(vols, symbols)]
     src = {
@@ -462,7 +462,7 @@ def ratios_from_hirshfeld_ref(system, basis):
         "molecular_volumes": f"testdata/reference/validation/hirshfeld/{system}_{basis}.json"
         " hirshfeld_volumes.scf_proatom_lattice",
         "free_atom_volumes": {
-            s: f + " volume_ferric_none_lattice" for s, f in files.items()
+            s: f + " volume_lattice" for s, f in files.items()
         },
         "v_mol": vols,
         "v_free": vfree,
@@ -501,7 +501,7 @@ def ratios_from_pyscf_lattice(system, basis):
     for s in sorted(set(symbols)):
         z = common.z_of(s)
         f = common.REF_DIR / "hirshfeld" / f"{ELEM_FILE[z]}_atom_volume_{basis}.json"
-        vfree[s] = json.loads(f.read_text())["volume_ferric_none_lattice"]
+        vfree[s] = json.loads(f.read_text())["volume_lattice"]
         files[s] = str(f.relative_to(common.ROOT))
     ratios = [v / vfree[s] for v, s in zip(vols, symbols)]
     src = {
@@ -510,7 +510,7 @@ def ratios_from_pyscf_lattice(system, basis):
         "rhf": scf_info,
         "lattice_n": nlat,
         "free_atom_volumes": {
-            s: f + " volume_ferric_none_lattice" for s, f in files.items()
+            s: f + " volume_lattice" for s, f in files.items()
         },
         "v_mol": vols,
         "v_free": vfree,

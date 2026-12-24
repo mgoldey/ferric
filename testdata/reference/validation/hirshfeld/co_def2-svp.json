@@ -4052,8 +4052,8 @@
           ]
         },
         "hirshfeld_volumes_scf_proatom": [
-          30.16527237757248,
-          19.405048959755042
+          30.165273547712218,
+          19.405048983932655
         ]
       },
       "pyscf_native_grid": {
@@ -4070,12 +4070,12 @@
   },
   "hirshfeld_volumes": {
     "scf_proatom_lattice": [
-      30.157930708356353,
-      19.40532192409029
+      30.157931036464092,
+      19.405321946221342
     ],
     "scf_proatom_dense_grid": [
-      30.16527237757248,
-      19.405048959755042
+      30.165273547712218,
+      19.405048983932655
     ],
     "lattice": {
       "spacing_bohr": 0.2,
@@ -4095,10 +4095,10 @@
     "charges_slater_ferric_grid_vs_dense_max_abs": 5.811662843413501e-05,
     "charges_table_0p05_vs_0p005_dense_max_abs": 6.907919924969974e-08,
     "charges_scf_vs_slater_proatom_max_abs": 0.23296290270668063,
-    "volumes_lattice_vs_dense_max_rel": 0.00024338149923640515
+    "volumes_lattice_vs_dense_max_rel": 0.00024340940374740556
   },
   "definition": {
-    "weight": "rho0_A / (sum_B rho0_B + 1e-12)",
+    "weight": "charges rho0_A / (sum_B rho0_B + 1e-12); volumes rho0_A / sum_B rho0_B",
     "charges": "Z_A - (N_e / sum_B n_B) n_A on ferric's (75,110) TA-M4 x Lebedev Becke grid",
     "scf_proatom": "RadialProatom table r_k = 0.05 k (k=1..600) Bohr, exp of the even natural cubic spline of ln rho (mirrored knots), linear-in-ln rho tail; neutral free-atom UHF (H 2S, C 3P, O 3P) in the molecule's basis",
     "slater": "Z xi^3/pi exp(-2 xi r), xi = 1/R_BS from slater_xi_for_z",

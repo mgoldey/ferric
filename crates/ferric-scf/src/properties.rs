@@ -100,7 +100,7 @@ pub use hirshfeld_grid::{
     estimate_hirshfeld_grid_scan_bytes, estimate_hirshfeld_volume_gradient_bytes,
     hirshfeld_charges, hirshfeld_charges_report, hirshfeld_i_charges, hirshfeld_i_charges_report,
     hirshfeld_volume_density_derivative, hirshfeld_volume_gradient, hirshfeld_volume_grid,
-    hirshfeld_volume_grid_config, mbd_volume_grid, nbf_for_basis, preflight_hirshfeld_grid_scan,
+    hirshfeld_volume_grid_config, nbf_for_basis, preflight_hirshfeld_grid_scan,
     preflight_hirshfeld_grid_scan_reserved, HirshfeldCharges, HirshfeldIConfig, HirshfeldIResult,
     HIRSHFELD_GRAD_CHUNK_POINTS, HIRSHFELD_VOLUME_CHUNK_POINTS,
 };

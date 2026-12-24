@@ -8,10 +8,10 @@
 use ferric_core::basis;
 use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
 use ferric_core::FerricError;
-use ferric_integrals::ao_grid::GridSpec;
+use ferric_dft::grid::{atomic_grid_point_count, response_grid_bytes};
 use ferric_scf::properties::{
     estimate_hirshfeld_volume_gradient_bytes, hirshfeld_volume_density_derivative,
-    hirshfeld_volume_gradient, HIRSHFELD_GRAD_CHUNK_POINTS,
+    hirshfeld_volume_gradient, hirshfeld_volume_grid_config, HIRSHFELD_GRAD_CHUNK_POINTS,
 };
 use ferric_testkit::pool::CleanSlot;
 use ndarray::Array2;
@@ -53,23 +53,25 @@ fn the_verdict_does_not_read_the_thread_count() {
     let mol = ferric_testkit::molecules::water_xyz();
     let bs = basis::bundled("sto-3g").unwrap();
     let (nbf, natoms) = (7, mol.atoms.len());
-    let grid = GridSpec::bounding_box(&mol, 5.0, 0.4);
-    let npts = grid.n_x * grid.n_y * grid.n_z;
+    let npts = atomic_grid_point_count(&mol, &hirshfeld_volume_grid_config(), None).unwrap();
     let chunk = HIRSHFELD_GRAD_CHUNK_POINTS;
     let n_chunks = npts.div_ceil(chunk);
     assert!(n_chunks > 8, "vacuous: {n_chunks} chunks for eight threads");
     let d = Array2::from_shape_fn((nbf, nbf), |(i, j)| 1.0 / (1.0 + i.abs_diff(j) as f64));
     let c = [0.7, -0.4, 1.1];
 
-    let bytes = |w| estimate_hirshfeld_volume_gradient_bytes(nbf, natoms, chunk, n_chunks, w);
+    let bytes = |w| {
+        estimate_hirshfeld_volume_gradient_bytes(nbf, natoms, chunk, n_chunks, w)
+            + response_grid_bytes(npts, natoms)
+    };
     check(bytes(0), bytes(1) - bytes(0), || {
-        hirshfeld_volume_gradient(&mol, &bs, &d, None, &grid, &c)
+        hirshfeld_volume_gradient(&mol, &bs, &d, None, &c)
     });
     // One group: two (nbf, chunk) planes and an nbf² GEMM temporary; held for
     // the call: 16 group accumulators and the output.
     check(
         17 * nbf * nbf * 8,
         (2 * nbf * chunk + nbf * nbf) * 8,
-        || hirshfeld_volume_density_derivative(&mol, &bs, None, &grid, &c),
+        || hirshfeld_volume_density_derivative(&mol, &bs, None, &c),
     );
 }

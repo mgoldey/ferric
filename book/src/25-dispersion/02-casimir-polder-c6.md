@@ -225,58 +225,59 @@ volume is $v = \tfrac{15}2Z^{-3}$. Along this family
 $\alpha\propto v^{4/3}$, not $v$, and the frequency moves with $Z$. The
 linear law is an empirical choice of the TS model.
 
-**What the ratio of an isolated atom is.** By definition it is 1. The weight
-is $w_A = p_A/(\sum_Cp_C + 10^{-12})$, and for one atom it is 1 as long as the
-proatom density $p$ is far above the floor. The code uses two proatoms. The
-molecular volumes use free-atom SCF densities (`scf_proatom_provider`). The
-free-atom volume (`live_free_atom_volume_with`) passes no provider and falls
-back to one Slater function,
-$p(r) = Z\xi^3e^{-2\xi r}/\pi$ with $\xi$ the inverse Bragg–Slater radius.
-For hydrogen, $\xi = 2.12$ Bohr$^{-1}$ makes $p$ much more compact than the atom,
-and it crosses the floor at
+**What the ratio of an isolated atom is.** It is 1. The weight is
+$w_A = p_A/\sum_Cp_C$, which for one atom is 1 whatever its proatom density
+$p$ is. That matters because the code uses two proatoms. The molecular volumes
+use free-atom SCF densities (`scf_proatom_provider`). The free-atom volume
+(`live_free_atom_volume`) passes no provider and falls back to one Slater
+function, $p(r) = Z\xi^3e^{-2\xi r}/\pi$ with $\xi$ the inverse Bragg–Slater
+radius. Both give $\int\rho\,r^3$.
 
-$$ r_\epsilon = \frac1{2\xi}\ln\frac{Z\xi^3}{\pi\epsilon} = 6.79\ \text{Bohr} , $$
+The denominator has no floor, only a guard against $0/0$ at the smallest
+normal double. A floor $\epsilon$ cuts the tail where $p < \epsilon$, and
+$r^3\rho$ still samples that region. For hydrogen, $\xi = 2.12$ Bohr$^{-1}$
+makes $p$ much more compact than the atom, and it falls below
+$\epsilon = 10^{-12}$ at
 
-inside the region that $r^3\rho$ still samples. The free volume loses its
-tail, the molecular one does not, and the ratio of an isolated hydrogen atom
-is above 1. A transcription of the two weights gives:
+$$ r_\epsilon = \frac1{2\xi}\ln\frac{Z\xi^3}{\pi\epsilon} = 6.79\ \text{Bohr} . $$
 
-| Free hydrogen atom | $v^{\mathrm{free}}$ low by | isolated-atom ratio |
+The free volume would lose its tail there and the molecular one, with its SCF
+proatoms, would not:
+
+| Free hydrogen atom | $v^{\mathrm{free}}$ | low by, with $\epsilon = 10^{-12}$ |
 |---|---|---|
-| exact $1s$ density | 0.86% | 1.0086 |
-| UHF / aug-cc-pVDZ | 0.60% | 1.0060 |
-| UHF / cc-pVDZ | 0.12% | 1.0012 |
+| exact $1s$ density | 7.5 | 0.86% |
+| UHF / aug-cc-pVDZ | 7.5790 | 0.60% |
+| UHF / cc-pVDZ | 7.3040 | 0.12% |
+| PBE / aug-cc-pVDZ | 8.7637 | 4.0% |
 
-The TS hydrogen polarizability is high by the same fraction and its $C_6$ by
-twice that. Helium in aug-cc-pVDZ is off by $7\times10^{-5}$, and the other
-elements tried (Li to Ne, Na, Si, S, Cl and Ar) by less than $10^{-5}$, because their
-Slater functions are more diffuse.
+The TS hydrogen polarizability would be high by the same fraction and its
+$C_6$ by twice that.
 
-MBD@rsSCS divides by a free volume with a second truncation. The lattice of
-`mbd_volume_grid` ends 6 Bohr from a lone atom, while inside a molecule it
-extends 6 Bohr past the outermost atom. In aug-cc-pVDZ the free volume on that
-lattice is low by 0.69% (H, floor included), 0.54% (C) and 0.31% (O) against the same
-density on a 12 Bohr lattice with $w = 1$; in cc-pVDZ by 0.15%, 0.02% and
-$7\times10^{-8}$. That error does not cancel for an atom in the interior of a
-molecule.
+The integral must also reach far enough. The quadrature is the 75-shell
+Treutler–Ahlrichs radial rule with 590 Lebedev points per shell, which has no
+outer edge. For H, Li, C and O it agrees with 400 shells to
+$1.1\times10^{-6}$ relative. A grid that ends 6 Bohr from the atom loses
+2.3% of carbon and 24% of lithium at PBE/aug-cc-pVDZ, and that does not cancel for an atom inside a molecule. MBD@rsSCS uses the same
+volumes (@sec:mbd-gradient-scf-density).
 
 > **Verified equation @eq:ts-volume-ratio** · the volume scaling, and where it is a model
 >
 > The coded $\omega_A$ does not depend on $\varrho_A$, the pole integral gives
 > both forms of $C_6^{AB}$, a stretched density has $s^3$ times the volume, and
 > the first-order function solves its equation, all symbolically. The
-> isolated-atom ratio for the exact hydrogen density is integrated at 25
-> digits.
+> isolated-atom volume and ratio for the exact hydrogen density are integrated
+> at 25 digits.
 >
 > | | |
 > |---|---|
-> | Proof | `scripts/ts_volume_ratio_sympy.py`, checks `frequency-unchanged`, `combination-rule`, `volume-scales-as-cube`, `hydrogenic-exponent`, `slater-norm`, `isolated-atom-floor` |
-> | Negative control | the runner scales $C_6$ by $\varrho$, weights by $r^2$, drops the $r^2/2Z$ term, lowers the floor to $10^{-60}$; each turns its check red |
+> | Proof | `scripts/ts_volume_ratio_sympy.py`, checks `frequency-unchanged`, `combination-rule`, `volume-scales-as-cube`, `hydrogenic-exponent`, `slater-norm`, `isolated-atom` |
+> | Negative control | the runner scales $C_6$ by $\varrho$, weights by $r^2$, drops the $r^2/2Z$ term, adds a floor of $10^{-12}$ to the weight; each turns its check red |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-rpa/src/dispersion/mbd.rs::ts_atom_params`, `ferric-rpa/src/dispersion/mbd_rsscs.rs::ts_params_from_volume_ratios`, `ferric-rpa/src/dispersion/mbd_scf.rs::live_free_atom_volume_with` |
+> | Code | `ferric-rpa/src/dispersion/mbd.rs::ts_atom_params`, `ferric-rpa/src/dispersion/mbd_rsscs.rs::ts_params_from_volume_ratios`, `ferric-rpa/src/dispersion/mbd_scf.rs::live_free_atom_volume` |
 > | Code test | `ts_dynamic_round_trip_c6` in `crates/ferric-rpa/src/dispersion.rs` |
 >
-> <!-- verified: id=disp.ts.volume-ratio; script=scripts/ts_volume_ratio_sympy.py; claim=frequency-unchanged; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-rpa/src/dispersion/mbd.rs::ts_atom_params, ferric-rpa/src/dispersion/mbd_rsscs.rs::ts_params_from_volume_ratios, ferric-rpa/src/dispersion/mbd_scf.rs::live_free_atom_volume_with; rust_test=ferric-rpa/src/dispersion.rs::ts_dynamic_round_trip_c6; registry=ts-volume-ratio -->
+> <!-- verified: id=disp.ts.volume-ratio; script=scripts/ts_volume_ratio_sympy.py; claim=frequency-unchanged; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-rpa/src/dispersion/mbd.rs::ts_atom_params, ferric-rpa/src/dispersion/mbd_rsscs.rs::ts_params_from_volume_ratios, ferric-rpa/src/dispersion/mbd_scf.rs::live_free_atom_volume; rust_test=ferric-rpa/src/dispersion.rs::ts_dynamic_round_trip_c6; registry=ts-volume-ratio -->
 
 ## The direct-RPA per-atom polarizability {#casimir-polder-c6-direct-rpa-per-atom}
 

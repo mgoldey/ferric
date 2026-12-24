@@ -573,8 +573,8 @@ fn ts_or_mbd_c6(
 /// warning) when no scale-consistent free-atom volume is available.
 ///
 /// vol_free comes ONLY from a live free-atom SCF in the same basis and SCF
-/// settings, then Hirshfeld on the isolated atom (weight 1 wherever the Slater
-/// ρ⁰ is above the 1e-12 floor) on the SAME atom-centred Becke–Lebedev
+/// settings, then `∫ ρ r³` of the isolated atom (its Hirshfeld weight is 1) on
+/// the SAME atom-centred Becke–Lebedev
 /// quadrature the molecular volumes were integrated on, so the ratio is
 /// scale-consistent. There is deliberately NO table fallback: the hardcoded
 /// `ts_free_atom` vol_free values were on a mismatched integration scale and

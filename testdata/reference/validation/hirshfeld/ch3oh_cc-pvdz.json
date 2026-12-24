@@ -7990,12 +7990,12 @@
           ]
         },
         "hirshfeld_volumes_scf_proatom": [
-          26.755297203803966,
-          19.27973325926611,
-          4.904204564314015,
-          4.928767733846598,
-          4.928767733846757,
-          4.47130580458946
+          26.75529721304988,
+          19.27973326330055,
+          4.904204691540497,
+          4.9287678708260465,
+          4.928767870826207,
+          4.471305884438157
         ]
       },
       "pyscf_native_grid": {
@@ -8016,20 +8016,20 @@
   },
   "hirshfeld_volumes": {
     "scf_proatom_lattice": [
-      26.75526159637847,
-      19.279682829461173,
-      4.903948580938911,
-      4.928181962656885,
-      4.9283083231197224,
-      4.471150481780964
+      26.75526160529082,
+      19.27968283349562,
+      4.903948645236094,
+      4.9281820031315435,
+      4.92830836603197,
+      4.4711505216367
     ],
     "scf_proatom_dense_grid": [
-      26.755297203803966,
-      19.27973325926611,
-      4.904204564314015,
-      4.928767733846598,
-      4.928767733846757,
-      4.47130580458946
+      26.75529721304988,
+      19.27973326330055,
+      4.904204691540497,
+      4.9287678708260465,
+      4.928767870826207,
+      4.471305884438157
     ],
     "lattice": {
       "spacing_bohr": 0.2,
@@ -8049,10 +8049,10 @@
     "charges_slater_ferric_grid_vs_dense_max_abs": 0.0002332101864256364,
     "charges_table_0p05_vs_0p005_dense_max_abs": 2.0168026182432186e-07,
     "charges_scf_vs_slater_proatom_max_abs": 0.7214156886874514,
-    "volumes_lattice_vs_dense_max_rel": 0.00011884739175077289
+    "volumes_lattice_vs_dense_max_rel": 0.00011886696834939057
   },
   "definition": {
-    "weight": "rho0_A / (sum_B rho0_B + 1e-12)",
+    "weight": "charges rho0_A / (sum_B rho0_B + 1e-12); volumes rho0_A / sum_B rho0_B",
     "charges": "Z_A - (N_e / sum_B n_B) n_A on ferric's (75,110) TA-M4 x Lebedev Becke grid",
     "scf_proatom": "RadialProatom table r_k = 0.05 k (k=1..600) Bohr, exp of the even natural cubic spline of ln rho (mirrored knots), linear-in-ln rho tail; neutral free-atom UHF (H 2S, C 3P, O 3P) in the molecule's basis",
     "slater": "Z xi^3/pi exp(-2 xi r), xi = 1/R_BS from slater_xi_for_z",

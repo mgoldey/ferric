@@ -2,47 +2,32 @@
 //! molecular density, the MBD@rsSCS energy, and its nuclear gradient.
 //!
 //! The volume ratio of atom A is `r_A = v_A / v_A^free`, with
-//! `v_A = ∫ w_A ρ |r − R_A|³` from
-//! [`atomic_effective_volumes_hirshfeld_on_grid`] on
-//! [`mbd_volume_grid`] and `v_A^free` the same integral on the same lattice for
-//! the isolated neutral atom ([`live_free_atom_volume_with`] with
-//! [`FreeAtomVolumeQuadrature::Lattice`], so the ratio is on one integration
-//! scale). Both use free-atom SCFs that [`MbdFreeAtomCache`] solves once per
-//! element.
+//! `v_A = ∫ w_A ρ |r − R_A|³` from [`atomic_effective_volumes_hirshfeld`] and
+//! `v_A^free` the same integral on the same atom-centred Becke–Lebedev
+//! quadrature for the isolated neutral atom ([`live_free_atom_volume`]): the
+//! volumes and ratios of the TS C6 path. Both use free-atom SCFs that
+//! [`MbdFreeAtomCache`] solves once per element.
 //!
-//! MBD stays on the lattice while the TS C6 path moved to the atom-centred
-//! Becke–Lebedev grid: `mbd_volume_grid`'s points move by exactly 1/N of every
-//! atom's displacement, which is what makes the lattice-response term below a
-//! single translation-invariance identity. A Becke grid moves WITH the atoms
-//! and would need its own weight-derivative (grid-response) term in
-//! [`hirshfeld_volume_gradient`], validated by FD — a separate piece of work.
-//! The BOUNDING-BOX lattice's measured error against the dense Becke reference
-//! is 5.0e-5 to 2.4e-4 relative on the molecular volumes and 1.1e-5 to 1.7e-3
-//! on the free-atom ones (`tests/validation_hirshfeld.rs`); the centroid
-//! lattice this path uses has not been measured against that reference,
-//! because no reference was generated on it. What is measured is that the two
-//! lattices agree with each other to 8.7e-8 to 1.8e-4 on the free atoms
-//! (`tests/measure_free_atom_quadratures.rs`), so the centroid lattice is of
-//! the same accuracy class. Whatever that error is, it is now the SAME error
-//! in numerator and denominator and so largely cancels in the ratio (a `v_free` from the bounding-box
-//! lattice with numerators from the centroid one would not cancel).
+//! Why this grid: the `r³` moment of a diffuse atom reaches far out (cutting
+//! it at 6 Bohr loses 24% of a free Li and 2.3% of a free C in aug-cc-pVDZ, PBE),
+//! its radial shells cover that tail to 1.1e-6 relative or better (H, Li, C, O
+//! in cc-pVDZ and aug-cc-pVDZ, 75 against 400 shells), and its points are a
+//! fixed set riding on the atoms, so the volumes have no jumps as atoms move.
 //!
 //! The exact nuclear gradient, returned by [`mbd_rsscs_for_scf`], is
 //! ```text
 //!   dE/dR_B = ∂E/∂R_B |_{ratios fixed}                      (mbd_rsscs_gradient)
-//!           + Σ_A c_A ∂v_A/∂R_B |_{D fixed, lattice fixed}  (hirshfeld_volume_gradient)
+//!           + Σ_A c_A dv_A/dR_B |_{D fixed, grid riding}    (hirshfeld_volume_gradient)
 //!           − ½ Tr[V D Sˣ D]   (UKS: − Σ_σ Tr[V D_σ Sˣ D_σ];   (orthonormality)
 //!                               ROKS: − Tr[Sˣ W_Q], see below)
-//!           − (1/N) Σ_C Σ_A c_A ∂v_A/∂R_C |_{D, lattice}     (lattice response)
 //!           + Σ_ai Z_ai ∂F_ai/∂R_B                           (orbital relaxation)
 //!   c_A = (∂E/∂r_A) / v_A^free,   V = ∂(Σ_A c_A v_A)/∂D
 //! ```
-//! The first four are the derivative with the occupied orbitals held fixed
+//! The first three are the derivative with the occupied orbitals held fixed
 //! (`gradient_unrelaxed`, also returned by [`mbd_rsscs_for_density`]); the
-//! orthonormality term keeps them orthonormal as the basis moves; the lattice
-//! term follows [`mbd_volume_grid`], whose points move by 1/N of every atom's
-//! displacement (translation invariance at fixed D turns the lattice shift
-//! into minus the sum of the fixed-lattice term). The relaxation term is the
+//! orthonormality term keeps them orthonormal as the basis moves. The volume
+//! term carries the motion of the grid points and of their Becke weights, so
+//! its sum over atoms vanishes. The relaxation term is the
 //! KS Z-vector of [`ferric_scf::zvector_ks`] (closed-shell for RKS, coupled
 //! α/β for UKS, three-block closed/open/virtual for ROKS) with V as its
 //! right-hand side; MBD depends on the total density, so both spins see the
@@ -88,50 +73,13 @@ use crate::dispersion::mbd_rsscs::{
     mbd_rsscs_energy, mbd_rsscs_gradient, MbdRsscsConfig, MbdRsscsResult,
 };
 use crate::properties::{
-    atomic_effective_volumes_hirshfeld, atomic_effective_volumes_hirshfeld_on_grid,
-    hirshfeld_volume_gradient, mbd_volume_grid, ProatomProvider,
+    atomic_effective_volumes_hirshfeld, hirshfeld_volume_gradient, ProatomProvider,
 };
 
-/// The quadrature a free-atom volume is integrated on.
-///
-/// The ratio `v_A / v_A^free` is only meaningful when numerator and
-/// denominator are on the SAME integration scale (CLAUDE.md's TS/MBD honesty
-/// note: a mismatched `vol_free` is what inflated Si's TS C6 by ~2x). Since
-/// the TS path and MBD@rsSCS integrate their MOLECULAR volumes differently,
-/// the denominator has to be selectable rather than fixed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FreeAtomVolumeQuadrature {
-    /// The atom-centred Becke–Lebedev grid of
-    /// [`crate::properties::atomic_effective_volumes_hirshfeld`] — what the TS
-    /// C6 path integrates its molecular volumes on.
-    Becke,
-    /// The uniform Cartesian lattice of [`mbd_volume_grid`] — what MBD@rsSCS
-    /// integrates its molecular volumes on, because its gradient's
-    /// lattice-response term is derived for a lattice.
-    ///
-    /// On a one-atom molecule the centroid IS the nucleus, so the nucleus sits
-    /// exactly on a node, where ρ has its cusp. MEASURED against the
-    /// [`Becke`](FreeAtomVolumeQuadrature::Becke) denominator
-    /// (`tests/measure_free_atom_quadratures.rs`, cc-pVDZ / def2-SVP):
-    /// this lattice puts the free-atom volume 3.33e-4 (H), 2.25e-4 (C) and
-    /// 1.06e-5 (O) relative LOW at cc-pVDZ, and 3.34e-4 / 2.93e-4 / 9.96e-6 at
-    /// def2-SVP. (The bounding-box lattice, which is what this denominator came
-    /// from before the TS path moved, is lower still: 5.12e-4 / 3.24e-4 /
-    /// 1.07e-5.) The free-atom Becke value does not depend on the grid size at
-    /// all — it is identical from Lebedev 110 to 590 — so these gaps are the
-    /// lattice's.
-    ///
-    /// MBD keeps the lattice anyway, so that error cancels against the same
-    /// error in its molecular volumes rather than being added to them, which
-    /// is the whole reason this variant exists.
-    Lattice,
-}
-
 /// Free-atom TS volume `v_free` of neutral element `z` in basis `bs` — the
-/// denominator of the Hirshfeld volume ratio, on the [`Becke`
-/// quadrature](FreeAtomVolumeQuadrature::Becke) that ferric-cli's TS C6 path
-/// uses for its molecular volumes. [`live_free_atom_volume_with`] selects
-/// another.
+/// denominator of the Hirshfeld volume ratio, on the quadrature of
+/// [`atomic_effective_volumes_hirshfeld`] that the molecular volumes of TS and
+/// MBD@rsSCS are integrated on.
 ///
 /// Computed the way ferric-cli's TS C6 path computes it:
 ///
@@ -143,8 +91,10 @@ pub enum FreeAtomVolumeQuadrature {
 ///   pool; if that solve returns an error, it is retried once with `xc = None`
 ///   and `fractional_occ = false` (HF/UHF);
 /// * `v_free = atomic_effective_volumes_hirshfeld(atom, bs, D_atom, None)[0]`
-///   — the single-atom Hirshfeld integral with the Slater proatom weight
-///   (1 wherever the Slater ρ⁰ is above the 1e-12 floor).
+///   — for one atom the Hirshfeld weight is 1, so this is `∫ ρ r³` over all
+///   space (7.5 Bohr³ for the exact hydrogen atom). Its radial quadrature is
+///   converged to 1.1e-6 relative or better (H, Li, C and O in cc-pVDZ and
+///   aug-cc-pVDZ, PBE, against 400 shells).
 ///
 /// The free atom carries `bs`'s effective core potential for `z`, if any
 /// (`Molecule::apply_ecp`), as the molecule's SCF does, so an ECP atom's free
@@ -168,21 +118,6 @@ pub fn live_free_atom_volume(
     bs: &BasisSet,
     op: Operator,
     rhf_config: &RhfConfig,
-) -> Result<f64, FerricError> {
-    live_free_atom_volume_with(ctx, z, bs, op, rhf_config, FreeAtomVolumeQuadrature::Becke)
-}
-
-/// [`live_free_atom_volume`] with an explicit quadrature for the volume
-/// integral, so a caller can match the denominator to the scale its molecular
-/// volumes are on. Everything else — the free-atom SCF, the environment
-/// stripping, the HF/UHF retry, the one-thread pool — is identical.
-pub fn live_free_atom_volume_with(
-    ctx: &ParallelContext,
-    z: usize,
-    bs: &BasisSet,
-    op: Operator,
-    rhf_config: &RhfConfig,
-    quadrature: FreeAtomVolumeQuadrature,
 ) -> Result<f64, FerricError> {
     let zi = z as i32;
     let sym = ferric_core::elements::z_to_symbol(zi).ok_or_else(|| {
@@ -254,18 +189,7 @@ pub fn live_free_atom_volume_with(
         Ok(pool) => ferric_core::exec::in_pool(&pool, solve_with_fallback),
         Err(_) => solve_with_fallback(),
     }?;
-    let v = match quadrature {
-        FreeAtomVolumeQuadrature::Becke => {
-            atomic_effective_volumes_hirshfeld(&free_mol, bs, &density, None)?
-        }
-        FreeAtomVolumeQuadrature::Lattice => atomic_effective_volumes_hirshfeld_on_grid(
-            &free_mol,
-            bs,
-            &density,
-            None,
-            &mbd_volume_grid(&free_mol),
-        )?,
-    };
+    let v = atomic_effective_volumes_hirshfeld(&free_mol, bs, &density, None)?;
     let v0 = v.first().copied().ok_or_else(|| {
         FerricError::General(format!(
             "live_free_atom_volume: empty volume vector for Z={z}"
@@ -322,21 +246,7 @@ impl MbdFreeAtomCache {
             })?;
             let zu = usize::try_from(z)
                 .map_err(|_| FerricError::General(format!("MbdFreeAtomCache: invalid Z={z}")))?;
-            // Lattice, NOT Becke: these free volumes are the denominator of
-            // ratios whose numerators `mbd_rsscs_impl` integrates on
-            // `mbd_volume_grid`. A Becke denominator against a lattice
-            // numerator would make the ratio carry the DIFFERENCE between the
-            // two quadratures (~2e-4 relative, per
-            // `FreeAtomVolumeQuadrature::Lattice`'s doc) instead of cancelling
-            // it.
-            let vf = live_free_atom_volume_with(
-                ctx,
-                zu,
-                bs,
-                op,
-                rhf_config,
-                FreeAtomVolumeQuadrature::Lattice,
-            )?;
+            let vf = live_free_atom_volume(ctx, zu, bs, op, rhf_config)?;
             proatoms.insert(z, pa);
             free_volumes.insert(zu, vf);
         }
@@ -396,8 +306,8 @@ pub struct MbdScfResult {
     pub null_mode: Option<ferric_scf::zvector_ks::NullModeDiagnostics>,
     /// Term 1 alone (ratios fixed), for diagnostics/tests.
     pub gradient_fixed_ratios: Option<Array2<f64>>,
-    /// Volume term at fixed AO density matrix (AOs and proatoms follow the
-    /// atoms), for diagnostics/tests.
+    /// Volume term at fixed AO density matrix (AOs, proatoms and the
+    /// quadrature follow the atoms), for diagnostics/tests.
     pub gradient_volume_fixed_d: Option<Array2<f64>>,
     /// Orbital-orthonormality term −½ Tr[V D S^x D], V = ∂(Σ c_A v_A)/∂D,
     /// for diagnostics/tests.
@@ -410,12 +320,11 @@ pub struct MbdScfResult {
 /// MBD@rsSCS energy (and, with `want_gradient`, nuclear gradient) for the
 /// total AO density `density_total` of `mol` in `bs`.
 ///
-/// Volumes: [`atomic_effective_volumes_hirshfeld_on_grid`] on
-/// [`mbd_volume_grid`]`(mol)` with `cache`'s proatoms; ratios against
-/// `cache`'s free volumes. Gradient: `∂E/∂R|_ratios` from
+/// Volumes: [`atomic_effective_volumes_hirshfeld`] with `cache`'s proatoms;
+/// ratios against `cache`'s free volumes. Gradient: `∂E/∂R|_ratios` from
 /// [`mbd_rsscs_gradient`] plus [`hirshfeld_volume_gradient`] contracted with
-/// `de_dv_A = (∂E/∂r_A) / v_A^free` on the same lattice, plus the
-/// orthonormality and lattice-response terms: `gradient_unrelaxed`, the
+/// `de_dv_A = (∂E/∂r_A) / v_A^free`, plus the
+/// orthonormality term: `gradient_unrelaxed`, the
 /// derivative with the occupied orbitals held fixed (see the module doc).
 /// The orbital relaxation needs the SCF: [`mbd_rsscs_for_scf`]. The gradient
 /// requires a closed-shell density (checked:
@@ -567,16 +476,9 @@ fn mbd_rsscs_impl(
     }
     let positions: Vec<[f64; 3]> = mol.atoms.iter().map(|a| [a.x, a.y, a.zpos]).collect();
 
-    let grid = mbd_volume_grid(mol);
     let provider = cache.proatom();
     let provider_ref: &ProatomProvider = &provider;
-    let volumes = atomic_effective_volumes_hirshfeld_on_grid(
-        mol,
-        bs,
-        density_total,
-        Some(provider_ref),
-        &grid,
-    )?;
+    let volumes = atomic_effective_volumes_hirshfeld(mol, bs, density_total, Some(provider_ref))?;
     let volume_ratios: Vec<f64> = volumes
         .iter()
         .zip(&free_volumes)
@@ -622,25 +524,9 @@ fn mbd_rsscs_impl(
         .zip(&free_volumes)
         .map(|(d, vf)| d / vf)
         .collect();
-    let term2 =
-        hirshfeld_volume_gradient(mol, bs, density_total, Some(provider_ref), &grid, &de_dv)?;
-    let (orth, v) = orthonormality_term(
-        mol,
-        bs,
-        density_total,
-        occupied,
-        provider_ref,
-        &grid,
-        &de_dv,
-    )?;
-    // Lattice response: every point of `mbd_volume_grid` moves by 1/N of each
-    // atom's displacement, and at fixed D, ∂v/∂(lattice shift) = −Σ_B ∂v/∂R_B.
-    let mut lattice = Array2::<f64>::zeros((natoms, 3));
-    for k in 0..3 {
-        let shift = -term2.column(k).sum() / natoms as f64;
-        lattice.column_mut(k).fill(shift);
-    }
-    let full = &fixed + &term2 + &orth + &lattice;
+    let term2 = hirshfeld_volume_gradient(mol, bs, density_total, Some(provider_ref), &de_dv)?;
+    let (orth, v) = orthonormality_term(mol, bs, density_total, occupied, provider_ref, &de_dv)?;
+    let full = &fixed + &term2 + &orth;
     Ok(MbdScfResult {
         energy: g.result.energy,
         volumes,
@@ -672,7 +558,6 @@ fn orthonormality_term(
     density_total: &Array2<f64>,
     occupied: OccupiedDensities<'_>,
     provider: &ProatomProvider,
-    grid: &ferric_integrals::ao_grid::GridSpec,
     de_dv: &[f64],
 ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
     let prep = PreparedBasis::new(mol, bs)?;
@@ -719,13 +604,7 @@ fn orthonormality_term(
             }
         }
     }
-    let v = crate::properties::hirshfeld_volume_density_derivative(
-        mol,
-        bs,
-        Some(provider),
-        grid,
-        de_dv,
-    )?;
+    let v = crate::properties::hirshfeld_volume_density_derivative(mol, bs, Some(provider), de_dv)?;
     let g = match occupied {
         OccupiedDensities::Closed => {
             let dvd = density_total.dot(&v).dot(density_total);

@@ -3,32 +3,36 @@
 
 Theory: `book/src/25-dispersion/03-mbd.md#mbd-gradient-hirshfeld-volumes`.
 Code: crates/ferric-scf/src/properties/hirshfeld_grid.rs
-(hirshfeld_volume_gradient, hirshfeld_volume_density_derivative,
-mbd_volume_grid) and crates/ferric-rpa/src/dispersion/mbd_scf.rs
+(hirshfeld_volume_gradient, hirshfeld_volume_density_derivative),
+crates/ferric-dft/src/becke.rs (home_weight_grad), grid.rs (weight1_row) and crates/ferric-rpa/src/dispersion/mbd_scf.rs
 (mbd_rsscs_impl, orthonormality_term, mbd_rsscs_for_scf).
 The energy of the volume ratios is a pair model here: the rsSCS energy and its
 backward pass are proved in scripts/mbd_coupled_dipole_sympy.py, and only
 dE/dr_A and dE/dR_B|_r enter this part. Every check prints "FAIL [<name>]" when
 it fails, and the script exits nonzero if any did.
 
-Notation (atomic units). v_A = sum_g dV w_A rho l_A^3, d_A = r_g - R_A,
-l_A = |d_A|, w_A = p_A / (sum_C p_C + eps), p_A(l) the proatom, eps = 1e-12;
-c_A = (dE/dr_A)/v_A^free, phi = sum_A c_A w_A l_A^3.
+Notation (atomic units). v_A = sum_g W_g w_A rho l_A^3, d_A = r_g - R_A,
+l_A = |d_A|, w_A = p_A / sum_C p_C, p_A(l) the proatom; W_g is the radial and
+angular weight times the Becke weight of the point's home atom, and the point
+rides on that atom. c_A = (dE/dr_A)/v_A^free, phi = sum_A c_A w_A l_A^3.
 
   1  volume-point-terms (sympy): for three atoms with undefined proatoms p_C(l)
      and undefined basis functions chi_mu(x, y, z), and a NON-symmetric D, the
      derivative of phi rho at a fixed point with respect to R_B is the coded
      sum of the density, weight and radial terms, in every direction.
-  2  density-derivative (sympy): d(sum_A c_A v_A)/dD_mn = sum_g dV phi chi_m chi_n.
+  2  density-derivative (sympy): d(sum_A c_A v_A)/dD_mn = sum_g W_g phi chi_m chi_n.
   3  nucleus-guard (numpy): on a point at a nucleus the Slater proatom has a
      cusp; the coded guard (zero weight term) equals the central difference.
-  4  volume-gradient-vs-fd (numpy): the transcribed loop equals a Richardson
-     difference of the transcribed volumes on a fixed lattice.
-  5  pipeline-rks, pipeline-uks (numpy, independent route): the five-term sum
-     equals a Richardson difference of a full SCF (exact s-Gaussian integrals,
-     a hybrid with half of the exact exchange) + volumes on the centroid
-     lattice + energy, for a closed shell and for a doublet.
-  6  terms-nonzero (numpy): each of the five terms is larger than 1e-4 of the
+  4  volume-gradient-vs-fd (numpy): the transcribed loop (the three terms, the
+     ride of the point on its home atom, the Becke-weight derivative) equals a
+     Richardson difference of the transcribed volumes with the grid rebuilt at
+     every geometry, and its sum over atoms is zero.
+  5  pipeline-rks, pipeline-uks (numpy, independent route): the sum of the
+     terms equals a Richardson difference of a full SCF (exact s-Gaussian
+     integrals, a hybrid with half of the exact exchange) + volumes on the
+     atom-centred grid + energy, for a closed shell and for a doublet.
+  6  terms-nonzero (numpy): each of the five terms (the volume gradient split
+     into its fixed-grid part and the grid response) is larger than 1e-4 of the
      gradient, far above the 1e-7 bar, so no check passes because a term is
      absent.
 
@@ -37,7 +41,8 @@ Mutations (each turns the named check red):
   - the radial term's 3 as 2                          [volume-gradient-vs-fd]
   - the density term from D instead of (D + D^T)/2    [volume-gradient-vs-fd]
   - the UKS right-hand side -2 Q_vo as -4 Q_vo        [pipeline-uks]
-  - the lattice term's sign                           [pipeline-rks]
+  - the Becke-weight derivative dropped               [volume-gradient-vs-fd]
+  - the ride of the points on their atoms dropped     [pipeline-rks]
 
 Run: python3 scripts/mbd_hirshfeld_gradient_sympy.py  (needs sympy, numpy, scipy)
 """
@@ -50,7 +55,6 @@ from scipy.special import erf
 
 FAILED = []
 rng = np.random.default_rng(20261224)
-EPS = 1e-12
 
 
 def check(name, ok, detail=""):
@@ -74,7 +78,6 @@ def point_terms_symbolic():
     r = sp.symbols("x y z", real=True)
     pos = [sp.symbols(f"X{a} Y{a} Z{a}", real=True) for a in range(n)]
     cc = sp.symbols(f"c0:{n}", real=True)
-    eps = sp.symbols("epsilon", positive=True)
     dm = sp.Matrix(n, n, lambda i, j: sp.Symbol(f"D{i}{j}", real=True))
     s = sp.Symbol("s", real=True)
     pro = [sp.Function(f"p{a}") for a in range(n)]
@@ -84,7 +87,7 @@ def point_terms_symbolic():
     d = [[r[k] - pos[a][k] for k in range(3)] for a in range(n)]
     ell = [sp.sqrt(sum(q**2 for q in d[a])) for a in range(n)]
     p = [pro[a](ell[a]) for a in range(n)]
-    den = sum(p) + eps
+    den = sum(p)
     phi = sum(cc[a] * p[a] / den * ell[a] ** 3 for a in range(n))
     chi = [basis[a](*d[a]) for a in range(n)]
     rho = sum(dm[i, j] * chi[i] * chi[j] for i in range(n) for j in range(n))
@@ -92,13 +95,13 @@ def point_terms_symbolic():
 
     exact = True
     # The difference is a Laurent polynomial in l_A, p_A, p_A', the basis
-    # functions, their derivatives and T = sum_C p_C + eps: expand() decides it.
+    # functions, their derivatives and T = sum_C p_C: expand() decides it.
     big_l, big_p = sp.symbols("L0:3", positive=True), sp.symbols("P0:2", positive=True)
     big_t = sp.Symbol("T", positive=True)
     names = [(ell[a], big_l[a]) for a in range(n)]
     names += [(ell[a] ** 2, big_l[a] ** 2) for a in range(n)]
     names += [(pro[a](big_l[a]), big_p[a]) for a in range(2)]
-    names += [(pro[2](big_l[2]), big_t - big_p[0] - big_p[1] - eps)]
+    names += [(pro[2](big_l[2]), big_t - big_p[0] - big_p[1])]
     for b in range(n):
         dp = sp.diff(pro[b](s), s).subs(s, ell[b]).doit()
         for k in range(3):
@@ -133,15 +136,82 @@ class Mol:
     at = np.array([0, 0, 1, 1, 2, 2])
     xi = np.array([1.69, 1.0, 1.0])
     v_free = np.array([5.0, 9.0, 9.0])
-    h, m = 0.55, 9  # fixed point count, so the lattice never gains a row
 
     norm = (2.0 * expo / np.pi) ** 0.75
 
+    @staticmethod
+    def shells():
+        """The un-partitioned points of one atom, (offsets, weights): 14 radial
+        shells of the 26-point octahedral rule. Coarse on purpose: the
+        gradient must be the derivative of the sum, converged or not."""
+        x = np.array(list(np.ndindex(3, 3, 3))) - 1.0
+        n2 = np.sum(x**2, -1)
+        x, n2 = x[n2 > 0], n2[n2 > 0]
+        w = np.array([0.0, 1 / 21, 4 / 105, 27 / 840])[n2.astype(int)]
+        t = np.arange(1, 15) / 15.0
+        r = 1.5 * t / (1.0 - t)
+        wr = 4.0 * np.pi * r**2 * 1.5 / (1.0 - t) ** 2 / 15.0
+        pts = r[:, None, None] * (x / np.sqrt(n2)[:, None])[None]
+        return pts.reshape(-1, 3), (wr[:, None] * w[None]).ravel()
+
     @classmethod
-    def lattice(cls, pos):
-        ax = cls.h * np.arange(-cls.m, cls.m + 1)
-        g = np.stack(np.meshgrid(ax, ax, ax, indexing="ij"), -1).reshape(-1, 3)
-        return pos.mean(axis=0) + g
+    def grid(cls, pos):
+        """Points, weights, home atoms and radial-angular factors."""
+        off, w = cls.shells()
+        pts = (pos[:, None] + off[None]).reshape(-1, 3)
+        home = np.repeat(np.arange(len(pos)), len(off))
+        scale = np.tile(w, len(pos))
+        cell = becke_cells(pos, pts)[0]
+        frac = cell[np.arange(len(pts)), home] / cell.sum(axis=1)
+        return pts, scale * frac, home, scale
+
+
+def step(mu):
+    """Becke's cell function 1/2 (1 - f(f(f(mu)))) and its derivative."""
+    f, df = mu, np.ones_like(mu)
+    for _ in range(3):
+        f, df = 1.5 * f - 0.5 * f**3, df * 1.5 * (1.0 - f**2)
+    return 0.5 * (1.0 - f), -0.5 * df
+
+
+def becke_cells(pos, pts):
+    """P_A(r) and dP_A/dR_C at a fixed point."""
+    n = len(pos)
+    d = pts[:, None, :] - pos[None]
+    ell = np.sqrt(np.sum(d**2, -1))
+    unit = d / np.maximum(ell, 1e-300)[:, :, None]
+    cell = np.ones((len(pts), n))
+    dcell = np.zeros((len(pts), n, n, 3))
+    for a in range(n):
+        s, ds = {}, {}
+        for b in range(n):
+            if a != b:
+                rab = pos[a] - pos[b]
+                dist = np.linalg.norm(rab)
+                mu = (ell[:, a] - ell[:, b]) / dist
+                s[b], slope = step(mu)
+                pair = mu[:, None] * rab / dist**2
+                ds[b] = (
+                    slope[:, None] * (-unit[:, a] / dist - pair),
+                    slope[:, None] * (unit[:, b] / dist + pair),
+                )
+        for b, sb in s.items():
+            rest = np.prod([sc for c, sc in s.items() if c != b], axis=0)
+            cell[:, a] = sb * rest
+            dcell[:, a, a] += rest[:, None] * ds[b][0]
+            dcell[:, a, b] += rest[:, None] * ds[b][1]
+    return cell, dcell
+
+
+def weight_response(pos, pts, home, scale):
+    """dW_g/dR_C with the point riding on its home atom (weight1_row)."""
+    cell, dcell = becke_cells(pos, pts)
+    g = np.arange(len(pts))
+    tot = cell.sum(axis=1)
+    out = dcell[g, home] / tot[:, None, None]
+    out -= (cell[g, home] / tot**2)[:, None, None] * dcell.sum(axis=1)
+    out[g, home] -= out.sum(axis=1)  # the weight depends on r - R_C only
+    return scale[:, None, None] * out
 
 
 def proatom(ell, xi, z):
@@ -158,41 +228,48 @@ def point_data(pos, pts):
     return d, ell, p, dp, chi, dchi
 
 
-def volumes(pos, dens, pts):
-    """atomic_effective_volumes_hirshfeld_on_grid."""
+def volumes(pos, dens, grid):
+    """atomic_effective_volumes_hirshfeld."""
+    pts, wg = grid[:2]
     _, ell, p, _, chi, _ = point_data(pos, pts)
     rho = np.einsum("gm,mn,gn->g", chi, dens, chi)
-    w = p / (p.sum(axis=1, keepdims=True) + EPS)
-    return Mol.h**3 * np.einsum("ga,g,ga->a", w, rho, ell**3)
+    w = p / p.sum(axis=1, keepdims=True)
+    return np.einsum("g,ga,g,ga->a", wg, w, rho, ell**3)
 
 
-def volume_gradient(pos, dens, pts, cvec):
-    """hirshfeld_volume_gradient."""
-    dv = Mol.h**3
+def volume_gradient(pos, dens, grid, cvec):
+    """hirshfeld_volume_gradient: (part at fixed grid, response of the grid)."""
+    pts, wg, home, scale = grid
     d, ell, p, dp, chi, dchi = point_data(pos, pts)
     d_sym = 0.5 * (dens + dens.T)
     d_chi = chi @ d_sym
     rho = np.sum(chi * d_chi, axis=1)
-    den = p.sum(axis=1) + EPS
+    den = p.sum(axis=1)
     phi = np.sum(cvec * p / den[:, None] * ell**3, axis=1)
-    out = np.zeros_like(pos)
+    t = np.zeros((len(pts), *pos.shape))  # t[g, B] = W_g d(phi rho)/dR_B
     for b in range(len(pos)):
         away = ell[:, b] > 1e-9
         g_b = np.zeros_like(d[:, b])
         g_b[away] = -(dp[away, b] / ell[away, b])[:, None] * d[away, b]
-        weight = dv * rho * (cvec[b] * ell[:, b] ** 3 - phi) / den
-        radial = -3.0 * dv * rho * cvec[b] * (p[:, b] / den) * ell[:, b]
-        out[b] = weight @ g_b + radial @ d[:, b]
+        weight = wg * rho * (cvec[b] * ell[:, b] ** 3 - phi) / den
+        radial = -3.0 * wg * rho * cvec[b] * (p[:, b] / den) * ell[:, b]
+        t[:, b] = weight[:, None] * g_b + radial[:, None] * d[:, b]
     for mu, b in enumerate(Mol.at):
-        out[b] += -2.0 * dv * (phi * d_chi[:, mu]) @ dchi[:, mu]
-    return out
+        t[:, b] += (-2.0 * wg * phi * d_chi[:, mu])[:, None] * dchi[:, mu]
+    fixed = t.sum(axis=0)
+    # The point rides on its home atom: -sum_C t_C there.
+    ride = np.zeros_like(pos)
+    np.add.at(ride, home, -t.sum(axis=1))
+    dw = weight_response(pos, pts, home, scale)
+    ride += np.einsum("gbk,g->bk", dw, phi * rho)
+    return fixed, ride
 
 
-def density_derivative(pos, pts, cvec):
+def density_derivative(pos, grid, cvec):
     """hirshfeld_volume_density_derivative."""
+    pts, wg = grid[:2]
     _, ell, p, _, chi, _ = point_data(pos, pts)
-    den = p.sum(axis=1) + EPS
-    q = Mol.h**3 * (p * ell**3) @ cvec / den
+    q = wg * ((p * ell**3) @ cvec) / p.sum(axis=1)
     return (chi * q[:, None]).T @ chi
 
 
@@ -202,26 +279,31 @@ def quadrature_checks():
     dens = a @ a.T / 6.0 + 0.1 * rng.standard_normal((6, 6))  # not symmetric
     cvec = np.array([0.7, -0.4, 1.3])
 
-    def fd(pts, h=2e-3, rich=True):
+    def fd(grid_of, h=2e-3, rich=True):
         out = np.zeros_like(pos)
         for b, k in np.ndindex(3, 3):
 
             def f(t, b=b, k=k):
                 q = pos.copy()
                 q[b, k] += t
-                return cvec @ volumes(q, dens, pts)
+                return cvec @ volumes(q, dens, grid_of(q))
 
             out[b, k] = richardson(f, h) if rich else (f(h) - f(-h)) / (2.0 * h)
         return out
 
-    pts = Mol.lattice(pos)
-    an = volume_gradient(pos, dens, pts, cvec)
-    err = np.max(np.abs(an - fd(pts))) / np.max(np.abs(an))
-    check("volume-gradient-vs-fd", err < 1e-9, f"rel {err:.1e}")
+    an = sum(volume_gradient(pos, dens, Mol.grid(pos), cvec))
+    err = np.max(np.abs(an - fd(Mol.grid))) / np.max(np.abs(an))
+    shift = np.max(np.abs(an.sum(axis=0))) / np.max(np.abs(an))
+    check(
+        "volume-gradient-vs-fd",
+        err < 1e-9 and shift < 1e-12,
+        f"rel {err:.1e}, sum over atoms {shift:.0e}",
+    )
 
-    at_nucleus = pos[1:2].copy()
-    an = volume_gradient(pos, dens, at_nucleus, cvec)
-    err = np.max(np.abs(an - fd(at_nucleus, 1e-5, False))) / np.max(np.abs(an))
+    # One fixed point on a nucleus: the part at fixed grid alone.
+    one = (pos[1:2].copy(), np.ones(1), np.array([1]), np.ones(1))
+    an = volume_gradient(pos, dens, one, cvec)[0]
+    err = np.max(np.abs(an - fd(lambda q: one, 1e-5, False))) / np.max(np.abs(an))
     check("nucleus-guard", err < 1e-7, f"rel {err:.1e}")
 
 
@@ -325,7 +407,7 @@ def pipeline(name, nocc, closed):
 
     def e_full(p):
         dens = total_density(scf(p, nocc, cs))
-        return pair_energy(p, volumes(p, dens, Mol.lattice(p)) / Mol.v_free)
+        return pair_energy(p, volumes(p, dens, Mol.grid(p)) / Mol.v_free)
 
     def displaced(b, k, t):
         p = pos.copy()
@@ -333,8 +415,8 @@ def pipeline(name, nocc, closed):
         return p
 
     dens = total_density(cs)
-    pts = Mol.lattice(pos)
-    ratio = volumes(pos, dens, pts) / Mol.v_free
+    grid = Mol.grid(pos)
+    ratio = volumes(pos, dens, grid) / Mol.v_free
     de_dr = np.array(
         [
             richardson(lambda t, a=a: pair_energy(pos, ratio + t * np.eye(3)[a]), 1e-2)
@@ -342,7 +424,7 @@ def pipeline(name, nocc, closed):
         ]
     )
     cvec = de_dr / Mol.v_free  # c_A = (dE/dr_A) / v_A^free
-    q_ao = density_derivative(pos, pts, cvec)
+    q_ao = density_derivative(pos, grid, cvec)
 
     # The Z-vector: H from the integrals, right-hand side from Q.
     _, h, eri = integrals(pos)
@@ -404,9 +486,9 @@ def pipeline(name, nocc, closed):
         return np.concatenate(res)
 
     terms = {
-        k: np.zeros((3, 3)) for k in ("explicit", "volume", "ortho", "lattice", "relax")
+        k: np.zeros((3, 3)) for k in ("explicit", "volume", "grid", "ortho", "relax")
     }
-    terms["volume"] = volume_gradient(pos, dens, pts, cvec)
+    terms["volume"], terms["grid"] = volume_gradient(pos, dens, grid, cvec)
     fd = np.zeros((3, 3))
 
     def slope(f, b, k, step=1e-2):
@@ -425,7 +507,6 @@ def pipeline(name, nocc, closed):
         fx = slope(brillouin_block, b, k)  # both spins, concatenated
         terms["relax"][b, k] = z @ fx[: len(z)]
         fd[b, k] = slope(e_full, b, k, 2e-2)
-    terms["lattice"][:] = -terms["volume"].sum(axis=0) / 3.0
     total = sum(terms.values())
     top = np.max(np.abs(fd))
     err = np.max(np.abs(total - fd)) / top

@@ -33,15 +33,13 @@
 //!   ANGSTROM_TO_BOHR` = 1/0.52917721092 (the generator uses the same
 //!   `common.ANGSTROM_TO_BOHR`). The Slater rows resolve the constant: the
 //!   pre-#337 factor 1.8897259886 (7.2e-8 relative away) misses the
-//!   same-density charge bar by 4–11e-8 e and the free-atom volume bar by
-//!   9.6e-10 relative (issue #516).
+//!   same-density charge bar by 4–11e-8 e (issue #516).
 //!
 //! `atomic_effective_volumes_hirshfeld` integrates Σ_g w_g ρ w_A |r − R_A|³
-//! with the same weight on the SAME atom-centred Becke–Lebedev grid, with no
+//! with w_A = ρ⁰_A/Σ_B ρ⁰_B (no floor) on the atom-centred Becke–Lebedev grid, with no
 //! renormalization. `atomic_effective_volumes_hirshfeld_on_grid` is the same
 //! integral on a uniform lattice (`GridSpec::bounding_box`, h = 0.20 Bohr,
-//! 6 Bohr margin) — the quadrature MBD@rsSCS uses, and this row's negative
-//! control for the one above.
+//! 6 Bohr margin), this row's negative control for the one above.
 //!
 //! # The reference
 //!
@@ -131,7 +129,7 @@
 //! | ∫ρ − N_e on the volume grid (e) | 2.0e-7 | 2e-6 |
 //! | CH3OH mirror-equivalent H volumes (rel) | 2.9e-14 | 1e-10 |
 //! | free-atom weight-one moment vs the dense grid (rel) | 8.1e-13 | 1e-11 |
-//! | free-atom 1e-12 weight-floor loss (rel) | 1.2e-3 (H) | 1e-2 |
+//! | free-atom production volume vs its weight-one moment (rel) | not yet run | 1e-12 |
 //! | lattice volumes, same density (rel) | 3.2e-13 | 1e-11 |
 //! | free-atom lattice volume, same density (rel) | 6.9e-14 | 1e-11 |
 //! | RHF energy (Ha) | 9.3e-12 | 1e-10 |
@@ -257,17 +255,12 @@ const TOL_MIRROR_REL: f64 = 1e-10;
 /// integrand of a spherical free atom is exactly what a radial-times-Lebedev
 /// rule integrates. Bar ~12x that.
 const TOL_VOL_FREE_ATOM_WEIGHT_ONE_REL: f64 = 1e-11;
-/// How much of a free atom's volume the 1e-12 Hirshfeld weight floor is
-/// allowed to remove. Measured: 1.2e-3 (H, whose Slater ρ⁰ crosses 1e-12 at
-/// ~6.6 Bohr, inside the region `r³` weights up), 3.4e-10 (C), 7.0e-11 (O).
-/// Bar ~8x the H value. This is a DEFINITION difference from the reference,
-/// which applies no floor at all; it is bounded here rather than asserted to
-/// zero so that a floor that started eating a percent of the volume would
-/// fail.
-const TOL_VOL_FREE_ATOM_FLOOR_LOSS: f64 = 1e-2;
-/// The bounding-box lattice's error on the SAME un-floored free-atom moment,
+/// The production free-atom volume against the weight-one sum on the same
+/// grid: the same sum up to the rounding of a weight `x/x`.
+const TOL_FREE_ATOM_WEIGHT_REL: f64 = 1e-12;
+/// The bounding-box lattice's error on the same free-atom moment,
 /// over the whole {H, C, O} x {cc-pVDZ, def2-SVP} set (from the reference's
-/// `volume_weight_one_lattice` vs `volume_dense_grid`).
+/// `volume_lattice` vs `volume_dense_grid`).
 ///
 /// The control is a SET-level one — "the lattice misses the anchor SOMEWHERE
 /// on the set" — not a per-atom one, because oxygen's lattice moment happens
@@ -942,37 +935,18 @@ fn weight_one_volume_on_the_production_grid(mol: &Molecule, bs: &BasisSet, d: &A
 ///
 /// # The anchor
 ///
-/// One atom is the trivial limit of the Hirshfeld partition: `w^A =
-/// ρ⁰_A/(ρ⁰_A + 1e-12)` is 1 wherever ρ⁰ is above the floor, so the volume
-/// reduces to the plain moment `∫ ρ r³` with no partition left in it. The
-/// reference's `volume_dense_grid` is that moment on a dense (200,590)
-/// Becke-Lebedev grid WITH NO WEIGHT AT ALL, so the quantity that must equal
-/// it is the weight-one integral, which it does to 1e-12 —
-/// [`TOL_VOL_FREE_ATOM_WEIGHT_ONE_REL`].
+/// One atom is the trivial limit of the Hirshfeld partition: its weight is 1
+/// whatever the proatom, so the volume is the plain moment `∫ ρ r³` with no
+/// partition left in it. The reference's `volume_dense_grid` is that moment on
+/// a dense (200,590) Becke-Lebedev grid with no weight at all. The production
+/// value must equal both the weight-one sum on its own grid
+/// ([`TOL_FREE_ATOM_WEIGHT_REL`]) and the reference
+/// ([`TOL_VOL_FREE_ATOM_WEIGHT_ONE_REL`]). A 1e-12 floor in the weight, for
+/// one, removes 1.2e-3 of hydrogen's volume.
 ///
-/// # The 1e-12 weight floor is NOT quadrature error
-///
-/// The production `None` volume applies `ρ⁰/(ρ⁰ + 1e-12)`, and for hydrogen
-/// the single-Slater ρ⁰ (ξ = 2.1167 Bohr⁻¹) drops below 1e-12 at about
-/// 6.6 Bohr, where the `r³` weight still has real mass. The floor therefore
-/// removes 1.2e-3 of H's volume — and that is a definition difference from
-/// the reference, not an integration error. Measured here in BOTH places it
-/// can be seen, so neither can be mistaken for the other:
-///
-/// * weight-one vs `volume_dense_grid`: 1e-12 (the quadrature), and
-/// * floored vs weight-one: the floor loss, bounded by
-///   [`TOL_VOL_FREE_ATOM_FLOOR_LOSS`]. The reference's own
-///   `measurements/floor_loss_rel` is printed beside it but NOT asserted
-///   against: it was measured on the lattice, which covers the region beyond
-///   the ρ⁰ = 1e-12 shell differently, so the two are not the same number
-///   (1.19e-3 here vs 8.48e-4 there for H).
-///
-/// Carbon and oxygen have no such loss (3.4e-10 and 7.0e-11): their ρ⁰ stays
-/// above the floor far enough out that `r³` has nothing left to weight.
-///
-/// Returns `(weight_one_rel, floor_loss_rel, lattice_rel)` for the set-level
-/// control in the caller.
-fn free_atom_volume_row(symbol_lc: &str, basis_name: &str) -> (f64, f64, f64) {
+/// Returns `(weight_one_rel, lattice_rel)` for the set-level control in the
+/// caller.
+fn free_atom_volume_row(symbol_lc: &str, basis_name: &str) -> (f64, f64) {
     let system = format!("{symbol_lc}_atom");
     let r = reference(&format!("{system}_volume"), basis_name);
     let ctx = format!("{system}/{basis_name}");
@@ -990,33 +964,16 @@ fn free_atom_volume_row(symbol_lc: &str, basis_name: &str) -> (f64, f64, f64) {
         TOL_VOL_FREE_ATOM_WEIGHT_ONE_REL,
     );
 
-    // The production value, and the floor that separates it from the anchor.
     let v = atomic_effective_volumes_hirshfeld(&mol, &bs, &d_ref, None).unwrap();
-    let floor_loss = (w1 - v[0]) / w1;
-    assert!(
-        (0.0..TOL_VOL_FREE_ATOM_FLOOR_LOSS).contains(&floor_loss),
-        "{ctx}: the 1e-12 weight floor removes {floor_loss:.2e} of the free-atom volume, \
-         outside [0, {TOL_VOL_FREE_ATOM_FLOOR_LOSS:.0e}) — a floor loss this large is no \
-         longer a tail effect"
-    );
-    // MEASUREMENT, not an assertion: the reference measured the same floor on
-    // the LATTICE. The two numbers are NOT expected to agree closely — the
-    // floor cuts whatever each grid places beyond the ρ⁰ = 1e-12 shell
-    // (~6.6 Bohr for H), and the lattice is a 12-Bohr cube while the Becke
-    // radial rule reaches 13.6 Bohr, so they cover that region differently.
-    // Measured H: 1.19e-3 here vs 8.48e-4 on the lattice. Printed so the
-    // difference is on the record rather than asserted as a property it is
-    // not.
-    let ref_floor = num_ctx(&r, "/measurements/floor_loss_rel", &ctx);
-    eprintln!(
-        "{ctx}: weight-1 {w1:.9} vs dense {dense:.9} ({w1_rel:.2e} rel); floored {:.9}; \
-         floor loss {floor_loss:.3e} ([measurement] reference, on the lattice: \
-         {ref_floor:.3e})",
-        v[0]
+    check(
+        &ctx,
+        "free-atom production volume vs weight-1 moment",
+        (v[0] - w1).abs() / w1,
+        TOL_FREE_ATOM_WEIGHT_REL,
     );
 
-    // The lattice entry point MBD@rsSCS still uses, on its own lattice: its
-    // same-density pin is unchanged, at the floating-point bar.
+    // The lattice entry point on its own lattice, at the floating-point bar.
+    let ref_lat = num_ctx(&r, "/volume_lattice", &ctx);
     let v_lat = atomic_effective_volumes_hirshfeld_on_grid(
         &mol,
         &bs,
@@ -1028,27 +985,22 @@ fn free_atom_volume_row(symbol_lc: &str, basis_name: &str) -> (f64, f64, f64) {
     check(
         &ctx,
         "free-atom lattice volume same-D (rel)",
-        max_rel_diff(&v_lat, &[num_ctx(&r, "/volume_ferric_none_lattice", &ctx)]),
+        max_rel_diff(&v_lat, &[ref_lat]),
         TOL_VOL_SAME_REL,
     );
-    // The lattice's own error on the un-floored moment, from the reference's
-    // two lattice numbers: this is what the quadratures must be separated by.
-    let lattice_rel = (num_ctx(&r, "/volume_weight_one_lattice", &ctx) - dense).abs() / dense;
-
-    (w1_rel, floor_loss, lattice_rel)
+    // The lattice's own error: what the quadratures must be separated by.
+    (w1_rel, (ref_lat - dense).abs() / dense)
 }
 
 #[test]
 #[ignore = "validation: Hirshfeld"]
 fn hirshfeld_free_atom_volumes_vs_numpy() {
     let mut worst_w1 = 0.0_f64;
-    let mut worst_floor = 0.0_f64;
     let mut worst_lattice = 0.0_f64;
     for b in BASES {
         for sym in ["h", "c", "o"] {
-            let (w1, floor, lat) = free_atom_volume_row(sym, b);
+            let (w1, lat) = free_atom_volume_row(sym, b);
             worst_w1 = worst_w1.max(w1);
-            worst_floor = worst_floor.max(floor);
             worst_lattice = worst_lattice.max(lat);
         }
     }
@@ -1058,12 +1010,10 @@ fn hirshfeld_free_atom_volumes_vs_numpy() {
     // set, not for every atom: oxygen's lattice volume lands 1.1e-5 relative
     // from the dense value, which is far outside the 1e-12 anchor bar but is
     // not itself a dramatic failure. Hydrogen is the one that fails loudly.
-    // Both quantities are the UN-FLOORED moment, so the floor plays no part in
-    // this comparison.
     eprintln!(
         "free-atom volumes: worst weight-1 vs dense {worst_w1:.2e} rel (bar \
          {TOL_VOL_FREE_ATOM_WEIGHT_ONE_REL:.0e}); worst lattice weight-1 vs dense \
-         {worst_lattice:.2e} rel; worst 1e-12 floor loss {worst_floor:.2e}"
+         {worst_lattice:.2e} rel"
     );
     assert!(
         worst_lattice > LATTICE_FREE_ATOM_MIN_WORST_REL,
