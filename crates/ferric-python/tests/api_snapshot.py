@@ -49,6 +49,16 @@ def _sig(obj) -> list[dict] | None:
     return out
 
 
+# CPython's Py_TPFLAGS_DISALLOW_INSTANTIATION (Include/object.h).
+_DISALLOW_INSTANTIATION = 1 << 7
+
+
+def _constructor(cls) -> list[dict] | None:
+    """`None` for a class Python code cannot create. pyo3 0.27 marks those with
+    the type flag, and `inspect` then reports `object`'s empty signature."""
+    return None if cls.__flags__ & _DISALLOW_INSTANTIATION else _sig(cls)
+
+
 def _member_kind(cls, name: str) -> str:
     raw = inspect.getattr_static(cls, name)
     if isinstance(raw, staticmethod):
@@ -165,7 +175,7 @@ def generate(module=None, names=None) -> dict:
                 if kind != "attribute":
                     entry["signature"] = _sig(getattr(obj, m))
                 members[m] = entry
-            classes[name] = {"constructor": _sig(obj), "members": members}
+            classes[name] = {"constructor": _constructor(obj), "members": members}
             if issubclass(obj, BaseException):
                 classes[name]["bases"] = [b.__name__ for b in obj.__bases__]
         elif callable(obj):

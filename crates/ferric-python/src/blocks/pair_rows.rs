@@ -26,8 +26,7 @@ fn formed<'py>(
     form: impl FnOnce(ArrayViewMut2<'_, f64>) -> Result<(), FerricError> + Send,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let mut out = Array2::<f64>::zeros((rows, cols));
-    py.allow_threads(|| form(out.view_mut()))
-        .map_err(input_err)?;
+    py.detach(|| form(out.view_mut())).map_err(input_err)?;
     Ok(PyArray2::from_owned_array(py, out))
 }
 

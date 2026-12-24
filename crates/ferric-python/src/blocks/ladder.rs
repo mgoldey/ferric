@@ -68,7 +68,7 @@ pub(super) fn ri_ladder<'py>(
     let b = b_vv.as_array().to_owned().into_dyn();
     let t = tau.as_array().to_owned().into_dyn();
     let z = py
-        .allow_threads(|| pl::ri_ladder_contract_bare(&b, &t, blk.max(1)))
+        .detach(|| pl::ri_ladder_contract_bare(&b, &t, blk.max(1)))
         .map_err(make_err)?;
     let z = z.into_dimensionality::<Ix4>().map_err(make_err)?;
     debug_assert_eq!(z.dim(), (no, no, nv, nv));
@@ -168,7 +168,7 @@ pub(super) fn ri_ladder_undressed<'py>(
         None => ndarray::ArrayD::zeros(ndarray::IxDyn(&[no, no, nv, nv])),
     };
     let store = &b_vv.inner;
-    py.allow_threads(|| {
+    py.detach(|| {
         ferric_tensors::contract::ladder::ri_ladder_undressed_into(store, &t, blk.max(1), &mut z)
     })
     .map_err(make_err)?;
@@ -266,7 +266,7 @@ impl PyPackedLadder {
         let slice = rw
             .as_slice_mut()
             .map_err(|_| crate::errors::input_err("out must be C-contiguous"))?;
-        py.allow_threads(|| self.inner.add_into(ij0, slice))
+        py.detach(|| self.inner.add_into(ij0, slice))
             .map_err(make_err)
     }
     fn __repr__(&self) -> String {
@@ -305,7 +305,7 @@ pub(super) fn row_panels_gemm_acc(
     let w = w.as_array();
     let mut o = out.as_array_mut();
     let store = &t.inner;
-    py.allow_threads(|| cp::row_panels_gemm_acc(w, store, &mut o))
+    py.detach(|| cp::row_panels_gemm_acc(w, store, &mut o))
         .map_err(make_err)
 }
 

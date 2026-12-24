@@ -203,7 +203,7 @@ fn lift(parked: &Parked, e: FerricError) -> PyErr {
 
 /// Fill every run of `panel` with `producer(r0, r1, c0, c1)`.
 fn fill_runs(producer: &Py<PyAny>, panel: PanelRunsMut<'_>) -> PyResult<()> {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         for mut run in panel.into_runs() {
             let (r, c) = (&run.rows, &run.cols);
             let obj = producer.call1(py, (r.start, r.end, c.start, c.end))?;

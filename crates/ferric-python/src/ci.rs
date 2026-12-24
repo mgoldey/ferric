@@ -60,7 +60,7 @@ stored_method_result!(PyCasCiResult, total_energy: e_total, certificate: certifi
 impl PyCasCiResult {
     /// Validation certificate (schema of `RhfResult.certificate`).
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// CI coefficients, shape `(n_alpha_strings, n_beta_strings)`; strings in
@@ -156,7 +156,7 @@ fn run_casci(
         gc_kernel: None,
     };
     let rhf = py
-        .allow_threads(|| rhf_start(&sys, start, budget))
+        .detach(|| rhf_start(&sys, start, budget))
         .map_err(make_err)?;
     let cfg = ferric_ci::CasCiConfig {
         n_active,
@@ -170,7 +170,7 @@ fn run_casci(
         compute_rdms,
     };
     let r = py
-        .allow_threads(|| ferric_ci::driver::casci_on(&sys, &rhf, &cfg))
+        .detach(|| ferric_ci::driver::casci_on(&sys, &rhf, &cfg))
         .map_err(make_err)?;
 
     let mut cert = Certificate::ungraded(CAPABILITY).with_build(build_stamp());
@@ -267,7 +267,7 @@ stored_method_result!(PyCasScfResult, total_energy: e_total, certificate: certif
 impl PyCasScfResult {
     /// Validation certificate (schema of `RhfResult.certificate`).
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// CI coefficients, shape `(n_alpha_strings, n_beta_strings)`, in the
@@ -414,7 +414,7 @@ fn run_casscf(
         gc_kernel: None,
     };
     let rhf = py
-        .allow_threads(|| rhf_start(&sys, start, budget))
+        .detach(|| rhf_start(&sys, start, budget))
         .map_err(make_err)?;
     let cfg = ferric_ci::CasScfConfig {
         n_active,
@@ -436,7 +436,7 @@ fn run_casscf(
         ..Default::default()
     };
     let r = py
-        .allow_threads(|| ferric_ci::driver::casscf_on(&sys, &rhf, &cfg))
+        .detach(|| ferric_ci::driver::casscf_on(&sys, &rhf, &cfg))
         .map_err(make_err)?;
 
     let cert = ferric_core::certificate::with_anchor_envelope(
@@ -546,7 +546,7 @@ stored_method_result!(PyNevpt2Result, total_energy: e_total, certificate: certif
 impl PyNevpt2Result {
     /// Validation certificate (schema of `RhfResult.certificate`).
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// Class energies (Ha), keyed by PySCF's names `Sr`, `Si`, `Sijrs`,
@@ -659,7 +659,7 @@ fn run_nevpt2(
         gc_kernel: None,
     };
     let rhf = py
-        .allow_threads(|| rhf_start(&sys, start, budget))
+        .detach(|| rhf_start(&sys, start, budget))
         .map_err(make_err)?;
     let cfg = ferric_ci::CasScfConfig {
         n_active,
@@ -680,7 +680,7 @@ fn run_nevpt2(
         ..Default::default()
     };
     let run = py
-        .allow_threads(|| ferric_ci::driver::nevpt2_on(&sys, &rhf, on, &cfg))
+        .detach(|| ferric_ci::driver::nevpt2_on(&sys, &rhf, on, &cfg))
         .map_err(make_err)?;
     let cert = ferric_core::certificate::with_anchor_envelope(
         ferric_ci::certificate::nevpt2_certificate(on, &cfg, run.reference_stability.as_ref())

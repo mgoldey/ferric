@@ -96,7 +96,7 @@ pub(super) fn xc_text(name: &str, grids: &ferric_scf::ks_gradient::KsGradGrids) 
 }
 
 /// JSON text as a Python object (dicts, lists, str, numbers, None).
-pub(super) fn json_to_py(py: Python<'_>, json: &str) -> PyResult<PyObject> {
+pub(super) fn json_to_py(py: Python<'_>, json: &str) -> PyResult<Py<PyAny>> {
     Ok(py.import("json")?.call_method1("loads", (json,))?.unbind())
 }
 
@@ -125,7 +125,7 @@ pub(super) fn certificate_from_blocks(
     approximations: Vec<(String, String)>,
     warnings: Vec<String>,
     reference: Option<Bound<'_, PyAny>>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let records = records
         .iter()
         .enumerate()

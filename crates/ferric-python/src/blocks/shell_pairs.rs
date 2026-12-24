@@ -69,7 +69,7 @@ impl PyShellBounds {
         let flavor = flavor_of(flavor)?;
         let prep = &ints.prep;
         let inner = py
-            .allow_threads(|| ShellBounds::compute(op, prep, flavor))
+            .detach(|| ShellBounds::compute(op, prep, flavor))
             .map_err(make_err)?;
         Ok(Self { inner })
     }
@@ -103,7 +103,7 @@ impl PyShellBounds {
         let flavor = flavor_of(flavor)?;
         let dfbs = ints.aux_prep(aux)?;
         let q = py
-            .allow_threads(|| ShellBounds::aux(op, &dfbs, flavor))
+            .detach(|| ShellBounds::aux(op, &dfbs, flavor))
             .map_err(make_err)?;
         Ok(PyArray1::from_vec(py, q))
     }

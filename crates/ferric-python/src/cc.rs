@@ -146,7 +146,7 @@ pub(crate) fn py_ladder_route(r: &ferric_cc::CcResult) -> (Option<String>, Optio
 impl PyCcResult {
     #[doc = method_certificate_doc!()]
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     fn __repr__(&self) -> String {
@@ -323,7 +323,7 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
     let scf_df_guess = a.scf_df_guess;
     if raw_mol.multiplicity > 1 {
         return py
-            .allow_threads(|| {
+            .detach(|| {
                 run_u_ccsd_inner(
                     raw_mol,
                     &ebasis,
@@ -355,7 +355,7 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
     // agree to 1.9e-16 when fed identical amplitudes, and to 7.8e-10..6.9e-7
     // against PySCF's `ccsd_t()` — inside the ~5e-6 Ha RI floor.
     let (r, t_correction, certificate_data, fno) = py
-        .allow_threads(|| -> Result<_, DriverError> {
+        .detach(|| -> Result<_, DriverError> {
             let sys = PreparedSystem::new(raw_mol, &ebasis)?;
             let aux = sys.prepare_aux(&eaux)?;
             let rhf_config = with_k_builder(&rhf_config, k_builder)?;
@@ -612,7 +612,7 @@ impl PyEomCcsdResult {
     /// Validation certificate (see `RhfResult.certificate`), capability
     /// `"eom-ccsd"`.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     /// Singlet excitation energies ω (Hartree), ascending.
@@ -741,7 +741,7 @@ pub(crate) fn run_eom_ccsd(
         memory_budget_bytes: budget,
     };
     let (rhf_energy, cc, eom, reference) = py
-        .allow_threads(|| -> Result<_, DriverError> {
+        .detach(|| -> Result<_, DriverError> {
             let sys = PreparedSystem::new(raw_mol, &ebasis)?;
             let dfbs = sys.prepare_aux(&eaux)?;
             let rhf_config = with_k_builder(&rhf_config, k_builder)?;
@@ -805,7 +805,7 @@ impl PyAdc2Result {
     /// Validation certificate (see `RhfResult.certificate`), capability
     /// `"adc2"`.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     /// Singlet excitation energies ω (Hartree), ascending.
@@ -926,7 +926,7 @@ pub(crate) fn run_adc2(
         memory_budget_bytes: budget,
     };
     let (rhf_energy, adc, reference) = py
-        .allow_threads(|| -> Result<_, DriverError> {
+        .detach(|| -> Result<_, DriverError> {
             let sys = PreparedSystem::new(raw_mol, &ebasis)?;
             let dfbs = sys.prepare_aux(&eaux)?;
             let rhf_config = with_k_builder(&rhf_config, k_builder)?;
@@ -971,7 +971,7 @@ impl PyAdc3Result {
     /// Validation certificate (see `RhfResult.certificate`), capability
     /// `"adc3"`.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     /// Singlet excitation energies ω (Hartree), ascending.
@@ -1077,7 +1077,7 @@ pub(crate) fn run_adc3(
         memory_budget_bytes: budget,
     };
     let (rhf_energy, adc, reference) = py
-        .allow_threads(|| -> Result<_, DriverError> {
+        .detach(|| -> Result<_, DriverError> {
             let sys = PreparedSystem::new(raw_mol, &ebasis)?;
             let dfbs = sys.prepare_aux(&eaux)?;
             let rhf_config = with_k_builder(&rhf_config, k_builder)?;

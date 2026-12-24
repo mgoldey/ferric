@@ -168,12 +168,12 @@ impl<'py> Given<'py> {
                 "operand {k}: {e}; give the number of the earlier operand to use a tensor twice"
             ))
         };
-        if let Ok(x) = obj.downcast::<PyPanels>() {
+        if let Ok(x) = obj.cast::<PyPanels>() {
             let x = x.try_borrow_mut().map_err(|e| busy(&e))?;
             errors.push(x.err.clone());
             return Ok(Given::Panels(x));
         }
-        if let Ok(x) = obj.downcast::<PyPanelStore>() {
+        if let Ok(x) = obj.cast::<PyPanelStore>() {
             return Ok(Given::Store(x.try_borrow().map_err(|e| busy(&e))?));
         }
         if let Ok(x) = obj.extract::<PyReadonlyArrayDyn<'py, f64>>() {
@@ -232,7 +232,7 @@ impl<'py> Given<'py> {
 fn run_memory(p: &ContractPlan, operands: &[Bound<'_, PyAny>]) -> PyResult<MemoryPlan> {
     let mut m = p.memory_plan();
     for (k, x) in operands.iter().enumerate() {
-        let Ok(x) = x.downcast::<PyArrayDyn<f64>>() else {
+        let Ok(x) = x.cast::<PyArrayDyn<f64>>() else {
             continue;
         };
         if !x.is_c_contiguous() {
@@ -295,7 +295,7 @@ fn execute_contraction<'py>(
     let out = out.unwrap_or_else(|| {
         PyArrayDyn::<f64>::zeros(py, IxDyn(&p.output_shape()), false).into_any()
     });
-    let done = if let Ok(store) = out.downcast::<PyPanelStore>() {
+    let done = if let Ok(store) = out.cast::<PyPanelStore>() {
         let mut store = (store.try_borrow_mut())
             .map_err(|e| input_err(format!("out is also an operand ({e})")))?;
         contract(&p, sources, Dest::Store(&mut store.inner), scale, beta)

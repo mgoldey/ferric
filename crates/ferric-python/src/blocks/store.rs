@@ -113,7 +113,7 @@ pub(super) fn py_producer(
     slot: ErrSlot,
 ) -> impl FnMut(usize, ArrayViewMut2<'_, f64>) -> Result<(), FerricError> + 'static {
     move |r0, mut out| {
-        Python::with_gil(|py| -> PyResult<()> {
+        Python::attach(|py| -> PyResult<()> {
             let n = out.nrows();
             let arr = PyArray2::<f64>::zeros(py, (n, cols), false);
             let ret = producer.call1(py, (r0, arr.clone()))?;
@@ -394,7 +394,8 @@ impl PyPanels {
         let a: Array2<f64> = a.as_array().to_owned();
         let (rows, cols) = a.dim();
         let p = Panels::build(rows, cols, what, &r, move |r0, mut out| {
-            out.assign(&a.slice(s![r0..r0 + out.nrows(), ..]));
+            let rows = out.nrows();
+            out.assign(&a.slice(s![r0..r0 + rows, ..]));
             Ok(())
         })
         .map_err(make_err)?;
@@ -436,7 +437,7 @@ impl PyPanels {
             .map_err(|e| lift(&self.err, e))
     }
     /// `f(r0, panel)` on panel `k`, returning what `f` returns.
-    fn with_panel(&mut self, py: Python<'_>, k: usize, f: Bound<'_, PyAny>) -> PyResult<PyObject> {
+    fn with_panel(&mut self, py: Python<'_>, k: usize, f: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let mut buf = Vec::new();
         self.inner
             .with_panel(k, &mut buf, |r0, v| {
@@ -758,8 +759,7 @@ impl PyVecHistory {
         }
         let v = vec_of(&v);
         let h = &self.inner;
-        py.allow_threads(|| h.dots_with(&slots, &v))
-            .map_err(make_err)
+        py.detach(|| h.dots_with(&slots, &v)).map_err(make_err)
     }
     /// `sum_i c[i] * entry(slots[i])`, accumulated in slot order from zero.
     fn combine<'py>(
@@ -780,7 +780,7 @@ impl PyVecHistory {
         }
         let mut out = vec![0.0; self.inner.dim()];
         let h = &self.inner;
-        py.allow_threads(|| h.combine(&c, &slots, &mut out))
+        py.detach(|| h.combine(&c, &slots, &mut out))
             .map_err(make_err)?;
         Ok(PyArray1::from_vec(py, out))
     }
@@ -803,7 +803,7 @@ impl PyVecHistory {
         }
         let mut out: Vec<f64> = x.iter().copied().collect();
         let h = &self.inner;
-        py.allow_threads(|| h.project_out(panel, &mut out))
+        py.detach(|| h.project_out(panel, &mut out))
             .map_err(make_err)?;
         let out = ndarray::Array2::from_shape_vec(x.dim(), out).expect("the shape of x");
         Ok(PyArray2::from_owned_array(py, out))

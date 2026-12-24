@@ -35,7 +35,7 @@ fn syrk_upper_accumulate<'py>(
             a.nrows()
         )));
     }
-    py.allow_threads(|| ferric_rpa::sternheimer::syrk_upper_accumulate(a.view(), &mut c, beta));
+    py.detach(|| ferric_rpa::sternheimer::syrk_upper_accumulate(a.view(), &mut c, beta));
     Ok(c.to_pyarray(py))
 }
 
@@ -67,7 +67,7 @@ fn gw_screened_elements_rows<'py>(
         )));
     }
     let out = py
-        .allow_threads(|| ferric_gw::sigma::screened_elements_rows(&rows, &m, &w))
+        .detach(|| ferric_gw::sigma::screened_elements_rows(&rows, &m, &w))
         .map_err(|e| crate::errors::from_core(&e))?;
     Ok(out.iter().map(|a| a.to_pyarray(py)).collect())
 }

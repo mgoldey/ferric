@@ -442,7 +442,7 @@ impl PyQmmmResult {
     /// (MM charges, boundary scheme, link atoms, polarizable sites) and the MM force field are
     /// approximations; a run that did not converge is a warning.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     /// `dE/dR` on the QM molecule as solved: real QM atoms then link
@@ -904,7 +904,7 @@ impl PyQmmmOptimizeResult {
     /// (MM charges, boundary scheme, link atoms, polarizable sites), the MM atoms that moved and the optimizer settings are
     /// approximations; a run that did not converge is a warning.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     /// The partition at the final (optimized) geometry.

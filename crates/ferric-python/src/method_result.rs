@@ -110,6 +110,6 @@ pub(crate) fn total_energy_getter<R: MethodResult>(r: &R) -> f64 {
 pub(crate) fn certificate_getter<R: MethodResult>(
     py: pyo3::Python<'_>,
     r: &R,
-) -> pyo3::PyResult<pyo3::PyObject> {
+) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
     crate::certificate_dict(py, &r.certificate())
 }

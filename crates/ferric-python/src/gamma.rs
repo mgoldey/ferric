@@ -80,7 +80,7 @@ impl PyGammaRhfResult {
     /// Validation certificate (see `GammaOpenShellResult.certificate`):
     /// capability `"rhf-gamma"`, `grade` `"ungraded"`.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// Stage timings and counters: hcore (setup, S/T, SR/LR attraction,
@@ -733,9 +733,7 @@ pub(crate) fn run_rhf_gamma(
     };
     let config = RhfConfig::periodic(density_conv, max_iter);
     let run = py
-        .allow_threads(|| {
-            gamma_rhf_driver(&cell, &prep, exx, omega_bohr, &jk_choice, &config, want)
-        })
+        .detach(|| gamma_rhf_driver(&cell, &prep, exx, omega_bohr, &jk_choice, &config, want))
         .map_err(make_err)?;
     let (naux, naux_kept, n_dropped) = match run.rsgdf_counts {
         Some((n, k, d)) => (Some(n), Some(k), Some(d)),

@@ -62,7 +62,7 @@ pub(super) fn ri_imat_panels<'py>(
         panel_rows: panel_rows.unwrap_or(nmo).clamp(1, nmo.max(1)),
     };
     let imat = py
-        .allow_threads(|| {
+        .detach(|| {
             let bs = b.as_slice().expect("standard layout");
             // Panel of rows [q0, q0 + n): the aux-major block b[:, q0..q0+n, :].
             let mut panels = Panels::build(nmo, naux * nmo, "python b_full", &res, |q0, mut v| {

@@ -54,7 +54,7 @@ fn event_dict<'py>(py: Python<'py>, event: &ProgressEvent<'_>) -> PyResult<Bound
 fn observer(callback: Py<PyAny>) -> impl FnMut(&ProgressEvent<'_>) + 'static {
     let mut warned = false;
     move |event| {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let outcome = event_dict(py, event).and_then(|d| callback.call1(py, (d,)));
             if let Err(e) = outcome {
                 if !warned {

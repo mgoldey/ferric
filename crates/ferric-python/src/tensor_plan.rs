@@ -752,7 +752,7 @@ impl PyNativeProgram {
     }
 }
 
-fn to_py(py: Python<'_>, a: ArrayD<f64>) -> PyResult<PyObject> {
+fn to_py(py: Python<'_>, a: ArrayD<f64>) -> PyResult<Py<PyAny>> {
     if a.ndim() == 0 {
         let v = *a.iter().next().expect("0-d array holds one element");
         return Ok(v.into_pyobject(py)?.into_any().unbind());
@@ -790,7 +790,7 @@ impl PyNativeProgram {
         outs: Vec<Option<Bound<'_, PyArrayDyn<f64>>>>,
         accumulate: bool,
         scale: f64,
-    ) -> PyResult<Vec<Option<PyObject>>> {
+    ) -> PyResult<Vec<Option<Py<PyAny>>>> {
         if !outs.is_empty() && outs.len() != self.prog.outputs.len() {
             return Err(crate::errors::input_err(
                 "outs needs one entry per program output",
@@ -800,7 +800,7 @@ impl PyNativeProgram {
         // Compute owned results first; the output arrays are not borrowed yet,
         // so an output that aliases an input cannot panic the extraction.
         let res = py
-            .allow_threads(|| -> Result<Vec<ArrayD<f64>>, String> {
+            .detach(|| -> Result<Vec<ArrayD<f64>>, String> {
                 let mut st = self.lock();
                 let res = self.prog.exec(&mut st.slots, &views, scale, &self.allocs)?;
                 drop(st);
@@ -851,13 +851,13 @@ impl PyNativeProgram {
         py: Python<'_>,
         batch: Vec<Vec<PyReadonlyArrayDyn<'_, f64>>>,
         scale: f64,
-    ) -> PyResult<Vec<Vec<PyObject>>> {
+    ) -> PyResult<Vec<Vec<Py<PyAny>>>> {
         let items: Vec<Vec<_>> = batch
             .iter()
             .map(|it| it.iter().map(|a| a.as_array()).collect())
             .collect();
         let results = py
-            .allow_threads(|| -> Result<Vec<Vec<ArrayD<f64>>>, String> {
+            .detach(|| -> Result<Vec<Vec<ArrayD<f64>>>, String> {
                 let scratch = AtomicU64::new(0);
                 items
                     .par_iter()

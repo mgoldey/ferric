@@ -180,7 +180,7 @@ pub(crate) fn run_omega_ri(
         pair_fraction: None,
         virtual_fraction: None,
     };
-    py.allow_threads(|| -> Result<(), ferric_core::error::FerricError> {
+    py.detach(|| -> Result<(), ferric_core::error::FerricError> {
         match method_s.as_str() {
             "rimp2" => {
                 let cfg = RiMp2Config {

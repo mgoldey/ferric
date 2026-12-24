@@ -26,7 +26,7 @@
 //! catching what it caught.
 
 use pyo3::prelude::*;
-use pyo3::sync::GILOnceCell;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyTuple, PyType};
 
 use ferric_core::{ErrorCategory, FerricError as CoreError};
@@ -103,8 +103,8 @@ impl Kind {
     }
 }
 
-static ROOT: GILOnceCell<Py<PyType>> = GILOnceCell::new();
-static CLASSES: GILOnceCell<Vec<Py<PyType>>> = GILOnceCell::new();
+static ROOT: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+static CLASSES: PyOnceLock<Vec<Py<PyType>>> = PyOnceLock::new();
 
 fn root(py: Python<'_>) -> PyResult<&Bound<'_, PyType>> {
     let t = ROOT.get_or_try_init(py, || -> PyResult<Py<PyType>> {
@@ -127,7 +127,7 @@ fn make_type<'py>(
 ) -> PyResult<Py<PyType>> {
     let bases = PyTuple::new(py, bases)?;
     let ty = py.get_type::<PyType>().call1((name, bases, ns))?;
-    Ok(ty.downcast_into::<PyType>()?.unbind())
+    Ok(ty.cast_into::<PyType>()?.unbind())
 }
 
 fn classes(py: Python<'_>) -> PyResult<&[Py<PyType>]> {
@@ -166,7 +166,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// already on a thread that may hold or acquire it, and the class table is
 /// built once under it.
 pub(crate) fn raise(kind: Kind, msg: String) -> PyErr {
-    Python::with_gil(|py| match classes(py) {
+    Python::attach(|py| match classes(py) {
         Ok(cls) => PyErr::from_type(cls[kind.idx()].bind(py).clone(), (msg,)),
         // Class creation cannot fail in practice; fall back to the builtin.
         Err(_) => match kind {

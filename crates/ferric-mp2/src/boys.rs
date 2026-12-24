@@ -935,7 +935,8 @@ impl<'a> NewtonSystem<'a> {
     fn deflate(p: &Array2<f64>, flat: &[Array2<f64>]) -> Array2<f64> {
         let mut out = p.clone();
         for v in flat {
-            out.scaled_add(-antisym_dot(v, &out), v);
+            let c = -antisym_dot(v, &out);
+            out.scaled_add(c, v);
         }
         out
     }

@@ -37,8 +37,10 @@ pub(crate) enum FrozenCoreArg {
     Count(usize),
 }
 
-impl<'py> FromPyObject<'py> for FrozenCoreArg {
-    fn extract_bound(obj: &Bound<'py, PyAny>) -> PyResult<Self> {
+impl<'a, 'py> FromPyObject<'a, 'py> for FrozenCoreArg {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
         // `bool` is a SUBCLASS of `int` in Python, so this check must come
         // first: `extract::<usize>()` accepts `True` and yields 1, which would
         // silently freeze one orbital for a caller who meant "use the

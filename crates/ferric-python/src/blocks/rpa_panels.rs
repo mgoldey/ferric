@@ -205,7 +205,7 @@ pub(super) fn dielectrics_over_panels<'py>(
         .outer_iter()
         .map(|r| r.to_owned())
         .collect();
-    let eps = if let Ok(panels) = b_ov.downcast::<PyBOvPanels>() {
+    let eps = if let Ok(panels) = b_ov.cast::<PyBOvPanels>() {
         let mut p = panels.borrow_mut();
         if width.is_some_and(|w| w != p.inner.width()) {
             return Err(crate::errors::input_err(format!(
@@ -220,7 +220,7 @@ pub(super) fn dielectrics_over_panels<'py>(
         })?;
         let view = b.as_array();
         let w = width.unwrap_or(view.ncols()).max(1);
-        py.allow_threads(|| core_dielectrics(&mut DenseOvPanels::new(view, w), &scales))
+        py.detach(|| core_dielectrics(&mut DenseOvPanels::new(view, w), &scales))
             .map_err(make_err)?
     };
     Ok(stacked(py, &eps))
@@ -260,7 +260,7 @@ pub(super) fn dielectrics_over_channels<'py>(
         })
         .collect();
     let eps = py
-        .allow_threads(|| {
+        .detach(|| {
             let mut ch: Vec<OvChannel<'_>> = srcs
                 .iter_mut()
                 .zip(&scales)

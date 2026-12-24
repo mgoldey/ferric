@@ -34,7 +34,7 @@ impl PyOptimizeResult {
     /// warnings it inherits, `gradient` and `optimizer` are recorded as
     /// approximations, and a run with `converged = False` is `not graded`.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     /// The optimized geometry as a new `Molecule`.
@@ -768,7 +768,7 @@ fn run_optimize_scf(
     };
     let spec = resolve_frequency_dispersion(k.dispersion, k.xc, fref, cfg)?;
     let r = py
-        .allow_threads(|| scf_optimize(emol, basis_name, cfg, opt_config, spin, spec.as_ref()))
+        .detach(|| scf_optimize(emol, basis_name, cfg, opt_config, spin, spec.as_ref()))
         .map_err(make_err)?;
     let mut certificate_data = optimize_result_certificate(&r, opt_config, basis_name, cfg, spin);
     if let Some(d) = k.dispersion {
@@ -859,7 +859,7 @@ fn run_optimize_hooked(
         lowest: None,
         last: None,
     };
-    let r = py.allow_threads(|| {
+    let r = py.detach(|| {
         ferric_scf::optimize::optimize_geometry_with_energy_gradient(emol, opt_config, |m| {
             step.evaluate(m, &mut h)
         })
@@ -915,7 +915,7 @@ impl HookedStep<'_> {
         let op = Operator::coulomb();
         let bounds = SchwarzBounds::compute_for_screening(op, &prep, self.cfg.screening)?;
         let cfg = ferric_scf::raw_handoff::with_fresh_handoff(self.cfg);
-        let geometry = Python::with_gil(|py| h.set_geometry(py, m));
+        let geometry = Python::attach(|py| h.set_geometry(py, m));
         self.stash(geometry)?;
         let r = hooked_solve(m, &prep, &bounds, &cfg, self.spin, h)?;
         if !r.converged {
@@ -931,7 +931,7 @@ impl HookedStep<'_> {
             Spin::RestrictedOpen => ferric_scf::gradient::restricted_open_scf_gradient,
         }(m, &prep, bs, op, &bounds, &cfg, &r)?;
         let open = self.spin != Spin::Restricted;
-        let g = Python::with_gil(|py| self.grad.add_to(py, g, &r, open, m));
+        let g = Python::attach(|py| self.grad.add_to(py, g, &r, open, m));
         let g = self.stash(g)?;
         let e = r.energy;
         self.record(m, r);
@@ -1148,7 +1148,7 @@ fn run_optimize_rimp2(
         ferric_mp2::optimize::optimize_geometry_rimp2_on
     };
     let r = py
-        .allow_threads(|| {
+        .detach(|| {
             driver(
                 emol,
                 &obs,
@@ -1249,7 +1249,7 @@ fn run_optimize_pdep_rpa(
     let obs = basis::bundled(basis_name).map_err(make_err)?;
     let aux = basis::bundled(k.auxbasis.unwrap_or_default()).map_err(make_err)?;
     let r = py
-        .allow_threads(|| {
+        .detach(|| {
             ferric_rpa::optimize::optimize_geometry_rpa(
                 emol, &obs, &aux, op, &rpa_cfg, opt_config, route,
             )
@@ -1307,7 +1307,7 @@ fn run_optimize_scs_mp2(
     let aux = basis::bundled(k.auxbasis.unwrap_or_default()).map_err(make_err)?;
     let ext = cfg.external_potential.clone();
     let r = py
-        .allow_threads(|| {
+        .detach(|| {
             ferric_mp2::optimize::optimize_geometry_scs_mp2_on(
                 emol,
                 &obs,
@@ -1394,7 +1394,7 @@ fn run_optimize_scs_mp2_2terfc(
     let aux = basis::bundled(k.auxbasis.unwrap_or_default()).map_err(make_err)?;
     let ext = cfg.external_potential.clone();
     let r = py
-        .allow_threads(|| {
+        .detach(|| {
             ferric_mp2::optimize::optimize_geometry_scs_mp2_2terfc_on(
                 emol,
                 &obs,
@@ -1502,7 +1502,7 @@ fn run_optimize_att_rimp2(
             ferric_mp2::optimize::optimize_geometry_terfc_rimp2_on
         };
         let r = py
-            .allow_threads(|| {
+            .detach(|| {
                 driver(
                     emol,
                     &obs,
@@ -1550,7 +1550,7 @@ fn run_optimize_att_rimp2(
         ferric_mp2::optimize::optimize_geometry_att_rimp2_on
     };
     let r = py
-        .allow_threads(|| {
+        .detach(|| {
             driver(
                 emol,
                 &obs,
@@ -1730,7 +1730,7 @@ fn run_optimize_oo_rimp2(
     let obs = basis::bundled(basis_name).map_err(make_err)?;
     let aux = basis::bundled(k.auxbasis.unwrap_or_default()).map_err(make_err)?;
     let r = py
-        .allow_threads(|| {
+        .detach(|| {
             ferric_mp2::optimize::optimize_geometry_oo_rimp2(
                 emol,
                 &obs,
@@ -1849,7 +1849,7 @@ impl PyFrequencyResult {
     /// the Hessian construction is recorded as the `hessian` approximation,
     /// and each imaginary frequency count is a warning.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     /// The geometry the frequencies were computed at.
@@ -1868,7 +1868,7 @@ impl PyFrequencyResult {
         temperature: f64,
         pressure: f64,
         symmetry_number: u32,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let cfg = ferric_scf::thermo::ThermoConfig {
             temperature,
             pressure,
@@ -1911,7 +1911,7 @@ impl PyFrequencyResult {
         // The cache's lock is taken INSIDE allow_threads, so a waiting thread
         // has released the GIL.
         let a = py
-            .allow_threads(|| {
+            .detach(|| {
                 cache.get_or_try_init(|| {
                     let apt = ferric_scf::infrared::dipole_derivatives_field(
                         &ctx,
@@ -2525,7 +2525,7 @@ fn run_frequencies_pdep_rpa(
     let m = EcpMolecule::new(mol.inner.clone(), &obs).into_mol();
     let delta_used = fcfg.delta;
     let r = py
-        .allow_threads(|| {
+        .detach(|| {
             let mut warm = ferric_scf::warm_start::ScfWarmStart::anchored(fcfg.scf_warm_start);
             let (energy, _) = ferric_rpa::gradient::total_rpa_gradient_by(
                 &m,
@@ -2655,7 +2655,7 @@ fn run_frequencies_att_rimp2(
     let m = EcpMolecule::new(mol.inner.clone(), &obs).into_mol();
     let delta_used = fcfg.delta;
     let r = py
-        .allow_threads(|| {
+        .detach(|| {
             let mut warm = ferric_scf::warm_start::ScfWarmStart::anchored(fcfg.scf_warm_start);
             let eval =
                 |g: &Molecule, warm: &mut ferric_scf::warm_start::ScfWarmStart| match terfc_op {
@@ -2825,7 +2825,7 @@ fn run_frequencies_mp2_family(
     let op = Operator::coulomb();
     let delta_used = fcfg.delta;
     let r = py
-        .allow_threads(|| {
+        .detach(|| {
             let surface =
                 |g: &Molecule,
                  warm: &mut ScfWarmStart|
@@ -2998,7 +2998,7 @@ pub(crate) fn run_xtb_energy_gradient(
         let cfg = xtb_config(method, accuracy, scc_max_iter, electronic_temp)?;
         let m = mol.inner.clone();
         let (e, g) = py
-            .allow_threads(|| ferric_xtb::xtb_energy_gradient(&m, cfg))
+            .detach(|| ferric_xtb::xtb_energy_gradient(&m, cfg))
             .map_err(make_err)?;
         Ok((e, g.rows().into_iter().map(|r| r.to_vec()).collect()))
     }
@@ -3044,7 +3044,7 @@ pub(crate) fn run_xtb_optimize(
         };
         let m = mol.inner.clone();
         let r = py
-            .allow_threads(|| ferric_xtb::optimize_geometry_xtb(&m, cfg, &opt_config))
+            .detach(|| ferric_xtb::optimize_geometry_xtb(&m, cfg, &opt_config))
             .map_err(make_err)?;
         let certificate_data = ferric_core::certificate::Certificate::ungraded("optimize:xtb")
             .warn("GFN-xTB is a semiempirical method with no validation grade in ferric");
@@ -3089,7 +3089,7 @@ pub(crate) fn run_xtb_frequencies(
         }
         let m = mol.inner.clone();
         let r = py
-            .allow_threads(|| ferric_xtb::harmonic_frequencies_xtb(&m, cfg, delta))
+            .detach(|| ferric_xtb::harmonic_frequencies_xtb(&m, cfg, delta))
             .map_err(make_err)?;
         let certificate_data = ferric_core::certificate::Certificate::ungraded("frequencies:xtb")
             .warn("GFN-xTB is a semiempirical method with no validation grade in ferric");

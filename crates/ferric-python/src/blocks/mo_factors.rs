@@ -101,7 +101,7 @@ pub(super) fn build_source(
 
 /// A dressing matrix: a `MetricFactor` (unsigned) or an `(nout, naux)` array.
 pub(super) fn factor_matrix(obj: &Bound<'_, PyAny>) -> PyResult<Array2<f64>> {
-    if let Ok(f) = obj.downcast::<PyMetricFactor>() {
+    if let Ok(f) = obj.cast::<PyMetricFactor>() {
         return f.get().inner.matrix().cloned().map_err(make_err);
     }
     let a: PyReadonlyArray2<'_, f64> = obj.extract().map_err(|_| {
@@ -142,7 +142,7 @@ impl PyMetricFactor {
         let op = parse_op(operator, omega, r0)?;
         let dfbs = this.aux_prep(aux)?;
         let inner = py
-            .allow_threads(|| MetricFactor::for_operator(op, &dfbs))
+            .detach(|| MetricFactor::for_operator(op, &dfbs))
             .map_err(make_err)?;
         this.log
             .note(this.op_use("metric_factor", operator, omega, Some(aux)));
@@ -281,7 +281,7 @@ pub(super) fn dressed_mo_blocks<'py>(
         ));
     }
     let blocks = py
-        .allow_threads(|| {
+        .detach(|| {
             if direct {
                 let mo: Vec<MoPair<'_>> = coeffs.iter().map(|(l, r)| MoPair::new(l, r)).collect();
                 let row_bytes = nao.saturating_mul(nao).saturating_mul(8).max(1);
@@ -361,7 +361,7 @@ pub(super) fn dressed_factor_panels(
         Tier::Memory | Tier::Disk => a.nbasis(),
     });
     let ao = py
-        .allow_threads(|| AoRows::for_rows((op, o, a), rows, r.tier))
+        .detach(|| AoRows::for_rows((op, o, a), rows, r.tier))
         .map_err(make_err)?;
     let widths = (r, build_rows.unwrap_or(r.panel_rows));
     let panels =

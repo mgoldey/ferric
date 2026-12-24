@@ -80,10 +80,8 @@ impl PyDftResult {
         let cache = &self.xc_cache;
         // The cache's lock is taken INSIDE allow_threads, so a waiting thread
         // has released the GIL and cannot deadlock the thread computing.
-        py.allow_threads(|| {
-            cache.get_or_try_init(|| ferric_scf::rhf::ks_vxc_closed(mol, bs, cfg, d))
-        })
-        .map_err(make_err)
+        py.detach(|| cache.get_or_try_init(|| ferric_scf::rhf::ks_vxc_closed(mol, bs, cfg, d)))
+            .map_err(make_err)
     }
 }
 
@@ -137,13 +135,13 @@ impl PyDftResult {
     /// with a `dispersion` approximation when a correction was added to
     /// `total_energy`.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// Precision provenance of this KS-DFT SCF (see `RhfResult.precision`;
     /// the `xc-vxc` kernel carries a `ladder` record).
     #[getter]
-    fn precision(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn precision(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         precision_dict(py, &self.scf_data.precision)
     }
     /// Storage precision of the RI-J tensor the SCF actually used: `"f32"`
@@ -326,7 +324,7 @@ impl PyDoubleHybridResult {
     /// `scf ...` (the reference's), `ri`, `frozen-core` and
     /// `spin-component-scaling`.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     fn __repr__(&self) -> String {
@@ -427,7 +425,7 @@ fn run_wb97x_l_v_kind(
     }
     dh_cfg.cc.memory_budget_bytes = budget;
     let (dh, ks, cfg) = py
-        .allow_threads(|| run_wb97x_l_v_on(&dfbs, &cfg, &dh_cfg))
+        .detach(|| run_wb97x_l_v_on(&dfbs, &cfg, &dh_cfg))
         .map_err(make_err)?;
     let reference = reference_certificate(mol, &ks, &cfg, &basis_set.inner);
     let certificate_data =
@@ -814,7 +812,7 @@ pub(crate) fn run_dft(
     ri_k_local_aux: Option<bool>,
     stability_max_iter: Option<usize>,
     stability_max_subspace: Option<usize>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_dft", dm0.is_some(), guess, guess_basis)?;
     let hook = crate::scf::parse_fock_hook("run_dft", fock_hook, fock_hook_grad, with_gradient)?;
@@ -1045,7 +1043,7 @@ pub(crate) fn run_dft(
             let bs_owned = basis_set.inner.clone();
             let scf_ref = &rhf;
             Some(
-                py.allow_threads(|| {
+                py.detach(|| {
                     evaluate_dispersion(
                         spec,
                         ctx,
@@ -1413,7 +1411,7 @@ pub(crate) fn run_ksdft(
     grid_partition: Option<&str>,
     ri_k_local: Option<f64>,
     ri_k_local_aux: Option<bool>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     run_dft(
         py,

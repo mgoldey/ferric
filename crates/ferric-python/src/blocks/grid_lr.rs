@@ -90,7 +90,7 @@ impl PyGridLrCoulomb {
         let d = checked_density(density, self.inner.nao())?;
         let _pool = crate::memory_scope::enter(self.memory_budget_gb);
         let b = &self.inner;
-        let out = py.allow_threads(|| b.build(&d)).map_err(make_err)?;
+        let out = py.detach(|| b.build(&d)).map_err(make_err)?;
         Ok((PyArray2::from_owned_array(py, out.matrix), out.energy))
     }
     fn __repr__(&self) -> String {

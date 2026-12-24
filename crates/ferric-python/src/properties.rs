@@ -51,8 +51,10 @@ pub(crate) struct SharedReference {
     pub(crate) config: Arc<RhfConfig>,
 }
 
-impl<'py> FromPyObject<'py> for DensitySource<'py> {
-    fn extract_bound(ob: &Bound<'py, PyAny>) -> PyResult<Self> {
+impl<'a, 'py> FromPyObject<'a, 'py> for DensitySource<'py> {
+    type Error = PyErr;
+
+    fn extract(ob: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
         if let Ok(r) = ob.extract::<PyRef<'py, PyRhfResult>>() {
             return Ok(DensitySource::Rhf(r));
         }
@@ -104,7 +106,7 @@ fn on_density_without_gil<T: Send>(
     let emol = ecp_molecule(mol, basis_set);
     let bs = &basis_set.inner;
     let reference = result.shared();
-    py.allow_threads(|| {
+    py.detach(|| {
         let prep = PreparedBasis::new(&emol, bs)?;
         f(&emol, &prep, &reference.scf.density_total)
     })
@@ -148,11 +150,11 @@ pub(crate) fn esp_at_points(
     let emol = ecp_molecule(mol, basis_set);
     let bs = &basis_set.inner;
     let prep = py
-        .allow_threads(|| PreparedBasis::new(&emol, bs))
+        .detach(|| PreparedBasis::new(&emol, bs))
         .map_err(make_err)?;
     let pts = points_to_vec(&points)?;
     let reference = result.shared();
-    py.allow_threads(|| {
+    py.detach(|| {
         ferric_scf::properties::esp_at_points(&emol, &prep, &reference.scf.density_total, &pts)
     })
     .map_err(make_err)
@@ -223,7 +225,7 @@ pub(crate) fn hirshfeld_charges(
     let job = HirshfeldJob::new(mol, basis_set, &result, proatom)?;
     // Owned values only cross the GIL release: the free-atom SCFs can take
     // seconds per element.
-    let report = py.allow_threads(|| job.run()).map_err(make_err)?;
+    let report = py.detach(|| job.run()).map_err(make_err)?;
     // `proatom="slater"` asks for the crude model on every atom (and says so
     // on stderr); a fallback under "scf" is a free-atom SCF that failed.
     if job.use_scf && !report.fallback_atoms.is_empty() {
@@ -677,7 +679,7 @@ pub(crate) fn write_cube(
         memory_budget_gb,
     )?;
     // The grid evaluation and the file write touch no Python object.
-    py.allow_threads(|| {
+    py.detach(|| {
         let chi = ferric_export::eval_basis_on_grid(mol, bs, &grid).map_err(Fail::Grid)?;
         let (vals, comment): (Vec<f64>, String) = match field {
             Field::Density => {

@@ -48,7 +48,7 @@ impl PyMdResult {
     /// seed are recorded as approximations. For `run_aimd` the SCF at the
     /// final geometry is folded in as the reference.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     /// Step index of each recorded frame.
@@ -367,7 +367,7 @@ pub(crate) fn run_aimd(
     };
     let mut writers = Writers::open(trajectory_path, energies_path)?;
     let r = py
-        .allow_threads(|| {
+        .detach(|| {
             aimd(
                 &emol,
                 &bs,
@@ -490,9 +490,7 @@ pub(crate) fn run_ffmd(
     let mut writers = Writers::open(trajectory_path, energies_path)?;
     let top = &topology.inner;
     let md = py
-        .allow_threads(|| {
-            ferric_mm::run_ffmd(top, &system, &method, &config, &mut writers.observers())
-        })
+        .detach(|| ferric_mm::run_ffmd(top, &system, &method, &config, &mut writers.observers()))
         .map_err(crate::make_err)?;
     let certificate_data = md_certificate(&md);
     Ok(PyMdResult {

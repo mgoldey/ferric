@@ -206,7 +206,7 @@ impl PyCdftResult {
     /// population), the Becke weight grid and the outer-loop settings are
     /// approximations; an unconverged inner SCF or constraint is a warning.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     fn density_alpha<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
@@ -625,7 +625,7 @@ pub(crate) fn run_cdft(
     // Release the GIL for the whole constrained solve. Everything the closure
     // touches is an owned Rust value built above.
     let r = py
-        .allow_threads(|| {
+        .detach(|| {
             ferric_scf::cdft_driver::solve_cdft_uhf(
                 sys.ctx(),
                 emol,
@@ -720,7 +720,7 @@ impl PyCdftCouplingResult {
     /// carry the prefix `state B`; the Wu-Van Voorhis formula is recorded as
     /// an approximation.
     #[getter]
-    fn certificate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
     }
     fn __repr__(&self) -> String {
