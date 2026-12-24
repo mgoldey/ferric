@@ -275,6 +275,7 @@ fn real_frequency_w_matches_imaginary_axis_and_pole_sum() {
         }
     }
     let (mut worst_iw, mut worst_w, mut worst_dw) = (0.0f64, 0.0f64, 0.0f64);
+    let inv = inv.to_matrices().unwrap();
     let n_act = eps.len();
     for (p, n) in [
         (0, 0),

@@ -1614,7 +1614,6 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
             Some(rung0) => decide_df_guess(&cfg, &rung0.config, mol, df_guess_aux.as_deref())?,
             None => ferric_scf::ladder::DfGuessPlan {
                 reason: Some("empty ladder".into()),
-                requested: None,
                 aux: String::new(),
             },
         };

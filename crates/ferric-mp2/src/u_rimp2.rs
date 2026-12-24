@@ -2972,12 +2972,13 @@ mod tests {
         let (want_aa, _) = same_spin_pair_kernel(ch_a, false);
         let (want_bb, _) = same_spin_pair_kernel(ch_b, false);
         let (want_ab, _) = opposite_spin_pair_kernel(ch_a, ch_b, false);
-        let panels = |b: &Array2<f64>, no: usize, rows: usize, tier: Tier| {
+        fn panels(b: &Array2<f64>, no: usize, rows: usize, tier: Tier) -> Panels<'_> {
             let r = Residency {
                 tier,
                 panel_rows: rows,
             };
-            Panels::build(no, naux * nv, "test B", &r, |i0, mut v| {
+            let (naux, nv) = (b.nrows(), b.ncols() / no);
+            Panels::build(no, naux * nv, "test B", &r, move |i0, mut v| {
                 let blk = b.slice(ndarray::s![.., i0 * nv..(i0 + v.nrows()) * nv]);
                 let flat = blk.as_standard_layout();
                 v.as_slice_mut()
@@ -2986,7 +2987,7 @@ mod tests {
                 Ok(())
             })
             .unwrap()
-        };
+        }
         assert_eq!(crate::rimp2::pair_grid(no_b, nv).block(), 2);
         for rows in [no_a, 3, 1] {
             let mut first: Option<[u64; 5]> = None;
