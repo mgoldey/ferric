@@ -27,6 +27,13 @@ pub const MP2_V: ParameterFit = ParameterFit {
     frozen_core: true,
 };
 
+/// The notice of an MP2-V run on an open-shell reference
+/// ([`crate::att_vv10::AttVv10Result::is_open_shell_extrapolation`]).
+pub const MP2_V_OPEN_SHELL: &str =
+    "MP2-V on an open-shell reference: (r0, b, C) were fitted on S66, which is entirely \
+     CLOSED-SHELL dimers. There is no published open-shell MP2-V parameterization -- this is \
+     unparameterized extrapolation.";
+
 /// SCS-MP2(2terfc): both r0 and both spin factors
 /// ([`crate::terfc_r0::SCS_2TERFC_TABLE`]).
 pub const SCS_MP2_2TERFC: ParameterFit = ParameterFit {

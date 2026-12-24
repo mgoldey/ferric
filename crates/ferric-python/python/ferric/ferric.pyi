@@ -2841,6 +2841,12 @@ class OoRiMp2Result:
     @property
     def grad_norm(self) -> float: ...
     @property
+    def reference(self) -> str:
+        """The reference the optimisation started from: "RHF", or "UHF" for an
+        open-shell molecule."""
+        ...
+
+    @property
     def scf_jk(self) -> str:
         """How the reference SCF built J/K: "exact", "rijk" or "rijcosx"."""
         ...
@@ -3167,6 +3173,12 @@ class Mp2VResult:
     @property
     def total_energy(self) -> float:
         """E_HF + E_c^attMP2 + E_nl^VV10."""
+        ...
+
+    @property
+    def reference(self) -> str:
+        """The SCF reference: "RHF", or "UHF" for an open-shell molecule
+        (``rhf_energy`` is then the UHF energy, ``e_os`` = E_ab, ``e_ss`` = E_aa + E_bb)."""
         ...
 
     @property
@@ -7339,6 +7351,10 @@ def run_oo_rimp2(
     frozen_core > 0 raises ValueError (the core rotations are not
     optimised).
 
+    An open-shell molecule (multiplicity > 1) starts from the UHF reference and
+    optimises the two spins' orbitals independently (unrestricted OO-RI-MP2, energy
+    only: with_gradient=True raises ValueError). `reference` says which ran.
+
     `oo_max_iter` caps the orbital-optimization iterations (bare `max_iter` is a
     deprecated alias that warns). `scf_max_iter`, `scf_energy_conv`,
     `scf_density_conv` control the internal reference RHF, as in `run_rhf`.
@@ -7809,6 +7825,10 @@ def run_mp2_v(
     omega_bohr: float | None = None,
 ) -> Mp2VResult:
     """MP2-V: attenuated MP2 + Eq-11-damped VV10. r0 in Angstrom, omega in Angstrom^-1.
+
+    An open-shell molecule (multiplicity > 1) runs the unrestricted attenuated MP2 on a
+    UHF reference and raises a RuntimeWarning: (r0, b, C) were fitted on closed-shell
+    dimers only. `reference` says which ran.
 
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on

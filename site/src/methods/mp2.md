@@ -52,8 +52,8 @@ Derivation and proof: `book/src/10-mp2/12-mp2-f12.md#mp2-f12`. Measurements:
 then take unrestricted RI-MP2 (UMP2, as PySCF `mp.MP2(uhf)`) or unrestricted
 OO-RI-MP2. `[mp2] kappa` is refused on an open shell. From Python,
 `run_rimp2` does the same (UHF + UMP2 when `multiplicity > 1`;
-`result.reference` says which, and `kappa` raises); `run_oo_rimp2` is closed
-shell only.
+`result.reference` says which, and `kappa` raises), and `run_oo_rimp2` runs the
+unrestricted OO-RI-MP2 (energy only: `with_gradient=True` raises).
 
 **ROHF-MP2.** `[mp2] reference = "rohf"` (Python `run_rimp2(reference="rohf")`)
 runs the open-shell `rimp2` energy on ROHF orbitals, which avoids the spin
@@ -122,8 +122,8 @@ and of PySCF's UHF + DF-UMP2 energy on an erfc fit (see the
 
 `mp3` and `run_mp3` also take a UHF reference, energy only
 ([below](#orbital-optimized-mp2-and-mp3)). `laplace-mp2` and `run_laplace_mp2` are closed shell only. `mp2-v` switches to a UHF reference
-when `multiplicity > 1` (CLI, energy only); Python `run_mp2_v` is closed shell
-only.
+when `multiplicity > 1` (energy only), and so does Python `run_mp2_v`; both warn
+that its parameters were fitted on closed-shell dimers only.
 
 **The reference SCF: exact, RI-JK or RIJCOSX.** The `auxbasis` above fits the
 correlation step only. The reference SCF is a separate choice, `scf_jk` on

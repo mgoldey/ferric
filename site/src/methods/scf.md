@@ -1767,7 +1767,7 @@ ferric.run_ccsd(mol, obs, aux, read_reference="water-ref.npz")
 ferric.run_mp3(mol, obs, aux, reference_file="water-ref.npz")
 ```
 
-The closed-shell-only drivers (`run_eom_ccsd`, `run_mp3`, `run_mp2_v`, the
+The closed-shell-only drivers (`run_eom_ccsd`, `run_mp3`, the
 Laplace drivers, `run_drpa`, `run_linlccd`, `run_pdep_rpa`, `run_gw`) refuse a
 file on an open-shell molecule.
 

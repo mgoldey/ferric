@@ -965,13 +965,13 @@ See [QM/MM](./qmmm.md) for a worked example.
 | Name | Purpose | CLI |
 |---|---|---|
 | `run_rimp2` | RI-MP2 on an RHF reference; UHF + unrestricted RI-MP2 when `multiplicity > 1` (`reference` says which). Exact by default; `local=`/`eps=` for the local approximation. `with_gradient=True` adds the analytic gradient (closed-shell exact RI-MP2 on an exact-J/K RHF). | `rimp2` |
-| `run_oo_rimp2` | Orbital-optimized RI-MP2 (level-shifted Newton + DIIS + Cayley rotation). Closed shell only; open-shell OO-RI-MP2 is CLI-only. `with_gradient=True` adds the analytic gradient (`frozen_core=0`, converged loop). | `oo-rimp2` |
+| `run_oo_rimp2` | Orbital-optimized RI-MP2 (level-shifted Newton + DIIS + Cayley rotation). UHF start and unrestricted OO-RI-MP2 when `multiplicity > 1` (`reference` says which). `with_gradient=True` adds the analytic gradient (closed shell, `frozen_core=0`, converged loop). | `oo-rimp2` |
 | `run_mp3` | MP3 on an RHF reference, with RI integrals. | `mp3` |
 | `run_attenuated_rimp2` | RI-MP2 with the erfc-attenuated operator; ω in Å⁻¹, default 0.420. | `att-rimp2` |
 | `run_terfc_rimp2` | RI-MP2 with the exact tempered-erfc operator at one cutoff `r0` (Å); needs the terfc tables. | — |
 | `run_scs_mp2` | Spin-component-scaled MP2 (defaults c_OS = 6/5, c_SS = 1/3). `relativistic="x2c1e"` for an X2C reference. | `scs-mp2` |
 | `run_scs_mp2_2terfc` | Dual-attenuated SCS-MP2(2terfc); needs the terfc tables. | `scs-mp2-2terfc` |
-| `run_mp2_v` | MP2-V: attenuated MP2 plus damped VV10 nonlocal correlation. | `mp2-v` |
+| `run_mp2_v` | MP2-V: attenuated MP2 plus damped VV10 nonlocal correlation; UHF when `multiplicity > 1` (with a warning: fitted on closed shells). | `mp2-v` |
 | `run_double_hybrid` | B2PLYP or DSD-PBEP86 double hybrid; UKS reference for `multiplicity > 1` or `unrestricted=True`; `dispersion="d3bj"` selects the kind's D3(BJ) set; the result carries a `certificate` (Proven). `kind="wb97x-l-v"` runs ωB97X-L-V (closed-shell; `lambda_` / `omega` override the published 0.6 and 0.1 Bohr⁻¹; `dispersion=` raises). | `b2plyp`, `dsd-pbep86`, `wb97x-l-v` |
 | `run_laplace_mp2` | Laplace-transform RI-MP2 (default 7 quadrature points). | `laplace-mp2` |
 | `run_laplace_sos_mp2` | Laplace-transform SOS-MP2, `E = c_os · E_OS`; MO, AO or AO-sparse formulations. UHF reference for `multiplicity > 1` (MO only). | `laplace-sos-mp2` |

@@ -5113,11 +5113,7 @@ fn run_mp2_v(
     // The library flags this itself; surface it rather than let a user read an
     // open-shell number as if the parameters had been fitted for it.
     if mp2v.is_open_shell_extrapolation() {
-        eprintln!(
-            "[warning] MP2-V on an open-shell reference: (r0, b, C) were fitted on S66, which is \
-             entirely CLOSED-SHELL dimers. There is no published open-shell MP2-V \
-             parameterization -- this is unparameterized extrapolation."
-        );
+        eprintln!("[warning] {}", ferric_mp2::parameter_fit::MP2_V_OPEN_SHELL);
     }
 
     let attenuator = match att_cfg.attenuator {
