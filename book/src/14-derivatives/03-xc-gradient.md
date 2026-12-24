@@ -323,8 +323,7 @@ Partners $p$ on the same atom as $i$ stay in $\partial f_i/\partial\mathbf r_i$;
 their contributions cancel pairwise in the sum over that atom's points, as
 the rigid-pair limit above requires. $\partial f_i/\partial\mathbf r_i$ is a pair
 sum of the same shape as $f_i$ itself (`ferric-dft/src/vv10.rs::vv10_egrad`),
-over the same cell list and cutoff, so it differentiates the pairs the
-energy kept.
+over the same pairs.
 
 The weight factor $\rho_i(\beta + f_i)$ comes out of the energy pair sum,
 next to $v_\rho$ and $v_\sigma$
@@ -425,7 +424,7 @@ add_weight_response(&mut grad, &weight1, 0, grid.len(), |g| vv.de_dw[g]);
 
 `ferric-dft/src/vv10.rs::compute_vv10_potentials` and
 `compute_vv10_gradient_pieces` run the same pair sum as the SCF energy (the
-40 Bohr cutoff and the $\rho < 10^{-8}$ skip included), so $v_\rho$, $v_\sigma$
+$\rho < 10^{-8}$ skip included), so $v_\rho$, $v_\sigma$
 and $\rho_i(\beta + f_i)$ are the derivatives of the energy the SCF computed.
 `ferric-dft/src/gradient.rs::vv10_ao_and_home_terms` forms $m = D\chi$ and
 $D\,\partial_b\chi$ once for both of its terms.

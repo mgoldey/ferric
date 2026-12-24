@@ -31,6 +31,11 @@ the files only.
   functional's default (was 99 / 302), and `grid_prune`, `grid_weight_cut` and
   `grid_partition` act. `"none"`, `0` and `"becke"` give the old grid. With no
   grid key nothing changes.
+- **VV10 sums every pair of grid points.** It dropped pairs more than about
+  40 Bohr apart on molecules longer than about 80 Bohr, which put a small step
+  in the energy of fragments pulled apart. Shorter molecules keep their numbers
+  bit for bit; a long one moves by under about 1e-8 Ha and its VV10 pass costs
+  the full pair sum. `Vv10Screen` (Rust) still screens by a named radius.
 - **`ks_gradient_closed`, `ks_gradient_uks` and `ks_gradient_roks` (Rust)
   differentiate the grid the SCF ran on**, which the SCF result now records
   (`ScfResult::xc_grids`). They used the default grid whatever the SCF ran on,
