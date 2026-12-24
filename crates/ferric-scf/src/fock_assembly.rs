@@ -819,13 +819,14 @@ fn nearby_k(
 
 /// The default shared RI-JK route: RI-J and DF-K on one pair-major dressed
 /// tensor ([`crate::df_pair`]), or [`PairRoute::Declined`] (with the metric
-/// work done so far) when the run keeps the aux-major tensors. An explicit `jk_storage` names the aux-major tensors' placement,
-/// so only `auto` takes the pair route; the rest of the gate is
-/// [`DfK::try_pair_major`].
+/// work done so far) when the run keeps the aux-major tensors. An explicit
+/// `jk_storage` names the aux-major tensors' placement, so only `auto` takes
+/// the pair route; the rest of the gate is [`DfK::try_pair_major`], and no
+/// part of it reads memory.
 ///
 /// The pair tensor's J is f64 (two GEMVs over the f64 dressed tensor K
 /// reads). An f32 RI-J (resolved before this choice by
-/// [`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision): an
+/// [`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision): a
 /// named `"f32"`) still takes the route
 /// for K, and the caller builds J from the f32 aux-major tensor it asks for
 /// ([`DfJ::new_for_jk`]). Until 2026-11-28 an explicit f32 request took this
@@ -855,7 +856,7 @@ fn pair_major_fitters<'a>(
             budget,
             pair_thresh,
             k.precision,
-            (k.gc_rotation, k.ri_k_local),
+            k.gc_rotation,
         )? {
             PairRoute::Taken(tensor) if ctx.reduces() => {
                 let df_j = RiJ::Pair(crate::df_pair::PairJ::new_on(tensor.clone(), ctx));
@@ -2371,9 +2372,9 @@ mod tests {
 
     /// Free memory that does not hold the fitted J/K tensors the budget does
     /// changes the algorithm, recorded as a change, and not the approximation:
-    /// J by Split-RI-J (from a J-only tensor, one shared with RI-K, or the
-    /// pair-major tensor) is the same RI-J, and K the same RI-K, to 1e-9 of
-    /// the f64 tensors'. An f32 request, whatever named it, keeps the f32
+    /// J by Split-RI-J (from a J-only tensor or an aux-major one shared with
+    /// RI-K), or J and K from the pair-major tensor in bands, is the same RI-J
+    /// and the same RI-K, to 1e-9 of the f64 tensors'. An f32 request, whatever named it, keeps the f32
     /// tensor's values.
     #[test]
     fn free_memory_changes_the_fitted_jk_algorithm_and_not_the_matrices() {
@@ -2440,7 +2441,8 @@ mod tests {
             assert!(max(&j64) > 1.0, "vacuous J");
             assert_eq!(max(&k64) > 1e-2, case.1, "vacuous K");
             let (got, j, k) = run(case, F64, small);
-            assert_eq!(got, ("split", F64, true), "{case:?}");
+            let short = if case.0 { "pair" } else { "split" };
+            assert_eq!(got, (short, F64, true), "{case:?}");
             assert!(max(&(&j - &j64)) < 1e-9, "{case:?}: J");
             assert!(max(&(&k - &k64)) < 1e-9, "{case:?}: K");
         }
@@ -2455,15 +2457,16 @@ mod tests {
         }
     }
 
-    /// RI-JK with the local route asked for, free memory and the budget ample or
-    /// short: the pair-major tensor, whole or in bands, with the same J and the
-    /// same truncated K, recorded as a change of route.
+    /// RI-JK with and without the local route, free memory and the budget ample
+    /// or short: the pair-major tensor, whole or in bands, with the same J and
+    /// the same K (truncated by the local route, or missing the pairs a coarse
+    /// screen drops), recorded as a change of route.
     ///
-    /// MUTATION: plan with `PairMajor::plan_on` in `DfK::try_pair_major` whatever
-    /// the tolerance: the short runs take the aux-major tensors and the dense K
-    /// (RED).
+    /// MUTATION: plan with `PairMajor::plan_on` in `DfK::try_pair_major`, and
+    /// decline on `None`: the short runs take the aux-major tensors, whose K is
+    /// dense and unscreened (RED).
     #[test]
-    fn short_memory_keeps_the_local_exchange_route() {
+    fn short_memory_keeps_the_pair_screened_and_the_local_exchange() {
         if ferric_testkit::pool::rerun_in_own_process() {
             return;
         }
@@ -2487,7 +2490,7 @@ mod tests {
             (((i * 7 + j * 13 + 3) % 17) as f64 / 17.0 - 0.45) * (-d).exp()
         });
         let d = c.dot(&c.t());
-        let run = |tol, numeric: usize, capacity: usize| {
+        let run = |(tol, thresh): (Option<f64>, f64), numeric: usize, capacity: usize| {
             let _layout = crate::df_pair::override_pair_layout_for_test(true);
             pool::install_global(pool::MemoryPool::with_capacity_bytes(capacity));
             let budget = JkBudget {
@@ -2501,11 +2504,12 @@ mod tests {
                 site: ferric_core::gpu::DeviceSite::plain(nao),
             };
             let mut request = DfKRequest::plain(crate::df_k::RiKPrecision::F64);
-            request.ri_k_local = Some(tol);
+            request.ri_k_local = tol;
             let aux = (Some(&jk), Some(&jk));
-            let (j, k) =
-                build_df_jk_impl(&ctx, &mol, op, &prep, aux, budget, 1e-10, resolved, request)
-                    .unwrap();
+            let (j, k) = build_df_jk_impl(
+                &ctx, &mol, op, &prep, aux, budget, thresh, resolved, request,
+            )
+            .unwrap();
             let (mut j, mut k) = (j.unwrap(), k.unwrap());
             assert!(matches!(j, RiJ::Pair(_)) && k.is_pair_major());
             let (mut jm, mut km) = (Array2::zeros((nao, nao)), Array2::zeros((nao, nao)));
@@ -2522,14 +2526,20 @@ mod tests {
                 .zip(b)
                 .fold(0.0_f64, |m, (x, y)| m.max((x - y).abs()))
         };
-        let (banded, j0, k0) = run(1e-2, ROOM, ROOM);
-        assert!(!banded);
-        let cut = max(&k0, &run(1e-9, ROOM, ROOM).2);
-        assert!(cut > 1e-8, "vacuous: the local route moves K by {cut:e}");
-        for (numeric, capacity) in [(ROOM, small), (small, ROOM)] {
-            let (banded, j, k) = run(1e-2, numeric, capacity);
-            assert!(banded, "not recorded");
-            assert!(max(&j, &j0) < 1e-11 && max(&k, &k0) < 1e-11);
+        // Each approximation, and the finer one it must differ from.
+        for (approx, finer) in [
+            ((Some(1e-2), 1e-10), (Some(1e-9), 1e-10)),
+            ((None, 1e-6), (None, 0.0)),
+        ] {
+            let (banded, j0, k0) = run(approx, ROOM, ROOM);
+            assert!(!banded);
+            let cut = max(&k0, &run(finer, ROOM, ROOM).2);
+            assert!(cut > 1e-9, "vacuous: {approx:?} moves K by {cut:e}");
+            for (numeric, capacity) in [(ROOM, small), (small, ROOM)] {
+                let (banded, j, k) = run(approx, numeric, capacity);
+                assert!(banded, "{approx:?}: not recorded");
+                assert!(max(&j, &j0) < 1e-11 && max(&k, &k0) < 1e-11, "{approx:?}");
+            }
         }
     }
 

@@ -1034,8 +1034,8 @@ fn mpi_pair_major_rank_different_tiers_keep_the_scf_in_lockstep() {
             .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
             .with_density_conv(1e-9)
             .with_max_iter(100);
-        // The short-pool test's configuration: declined on several ranks,
-        // the short rank's tensors land on another tier.
+        // The short-pool test's configuration: the short rank's tensors land
+        // on another tier.
         cfg.three_index_budget_bytes = naux * n * n * 8 - 8;
         let solve = |ctx: &ParallelContext| {
             match kind {
@@ -1128,8 +1128,9 @@ fn mpi_pair_major_an_f32_ri_j_one_rank_cannot_hold_is_f32_on_every_rank() {
     let n = obs.nbasis();
     let (p0, p1) = world.aux_band(naux);
     let f32_band = (p1 - p0) * n * (n + 1) / 2 * 4;
-    // Half its f32 band: every tensor of the short rank spills, so both
-    // layouts fall to the per-rank builders, whose f32 tensor does not fit there.
+    // Half its f32 band: every tensor of the short rank leaves memory. The pair
+    // layout keeps K's tensor in bands on every rank; the aux layout falls to
+    // the per-rank builders. The f32 J tensor does not fit there either way.
     let short_budget = if short_rank { f32_band / 2 } else { 0 };
     for pair in [true, false] {
         let route = if pair { "pair" } else { "aux" };

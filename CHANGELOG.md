@@ -22,6 +22,11 @@ the files only.
   keep the pairs of the tensor held in memory. Split-RI-J's far-field form is
   used where its error is below one rounding (it was 1e-14 relative). J moves
   by up to about 1e-11 at the default threshold.
+- **RI-JK keeps the same shell pairs in every memory state.** The default route
+  screened K's pairs (`integral_thresh`) only while its tensor fitted; short
+  memory changed to tensors that hold every pair, which moved K by about 2e-12
+  at the default. The tensor is now kept in bands of auxiliary rows instead, in
+  memory, on disk or recomputed.
 - **Short memory no longer drops the local exchange route.** With `ri_k_local`
   set, RI-K tensors that did not fit fell back to the untruncated exchange. The
   local route now keeps its tensor in bands of auxiliary rows, in memory, on

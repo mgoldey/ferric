@@ -631,27 +631,25 @@ impl<'a> DfK<'a> {
     /// plain (not composite) Coulomb one, K is stored at f64 and not on the
     /// device, DF-K would try the Cholesky factor ([`attempts_cholesky`]:
     /// `FERRIC_DFK_METRIC=auto`, as on an energy run),
-    /// the numeric budget holds the tensor and so do `budget.live` and the
-    /// pool (a refusal by the last two is recorded), and the Cholesky route
-    /// certifies the metric. `thresh` is the Schwarz threshold of the pair
-    /// screen (`[scf] integral_thresh`); `gc_rotation` the configured
-    /// contraction rotation (`[scf] gc_rotation`), resolved against
-    /// `FERRIC_GC_ROTATE` as every other builder resolves it.
+    /// and the Cholesky route certifies the metric. Memory is no part of it: a
+    /// tensor that the budget, `budget.live` or the pool does not hold whole
+    /// is kept in bands of aux rows ([`PairMajor::plan_kept`], recorded), so
+    /// J and K leave out the same shell pairs in every memory state. `thresh`
+    /// is the Schwarz threshold of the pair screen (`[scf] integral_thresh`);
+    /// `gc_rotation` the configured contraction rotation (`[scf]
+    /// gc_rotation`), resolved against `FERRIC_GC_ROTATE` as every other
+    /// builder resolves it.
     ///
-    /// The size and pool checks come before the `O(naux³)` factorisation; a
-    /// decline after the metric or the factor were computed hands them on,
-    /// so the aux-major route computes neither again. With the local route asked
-    /// for (`ri_k_local`, resolved as [`Self::with_local_tol`] does) the tensor's
-    /// size declines nothing: one that memory does not hold is kept in bands
-    /// ([`PairMajor::plan_kept`]), so memory never drops that route.
+    /// A decline after the metric was computed hands it on, so the aux-major
+    /// route does not compute it again.
     ///
     /// [`PairMajor::plan_kept`]: crate::df_pair::PairMajor::plan_kept
     ///
     /// On several ranks of `ctx` the tensor is spread over them
     /// ([`PairMajor::build_on`]) and every decision is agreed (`all_true`):
-    /// the gate, the budget and pool test (each rank's own share), and the
-    /// Cholesky certificate, at the same three serial points on every rank,
-    /// so the ranks take one route together. One rank: no collective.
+    /// the gate, the Cholesky certificate, and whether every rank's memory
+    /// holds its share whole, at the same serial points on every rank, so the
+    /// ranks take one route together. One rank: no collective.
     ///
     /// [`PairMajor::build_on`]: crate::df_pair::PairMajor::build_on
     pub(crate) fn try_pair_major(
@@ -661,7 +659,7 @@ impl<'a> DfK<'a> {
         budget: crate::fock_assembly::JkBudget,
         thresh: f64,
         precision: RiKPrecision,
-        (gc_rotation, ri_k_local): (Option<crate::direct_jk::GcRotate>, Option<f64>),
+        gc_rotation: Option<crate::direct_jk::GcRotate>,
     ) -> Result<PairRoute<std::sync::Arc<crate::df_pair::PairMajor>>, FerricError> {
         use crate::df_pair::PairMajor;
         let what = "pair-major set-up";
@@ -684,56 +682,30 @@ impl<'a> DfK<'a> {
             return Ok(PairRoute::Declined(None));
         }
         let v = agree_ok(ctx, coulomb_metric_2c(op, dfbs), what)?;
-        let declined = |v, cholesky| Ok(PairRoute::Declined(Some(MetricWork { v, cholesky })));
         let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
-        // The tensor is held on the column-rotated shells the direct builder
-        // uses (`[scf] gc_rotation`, else `FERRIC_GC_ROTATE`, default both
-        // stages): a generally contracted basis fills faster and screens
-        // more pairs there.
-        // `FERRIC_GC_ROTATE` too is each rank's own: its parse is agreed,
-        // and so is the certificate that decides between its error and a
-        // decline, so the ranks leave together.
-        let level = crate::direct_jk::GcRotate::resolve(gc_rotation);
-        if !ctx.all_true(level.is_ok(), "pair-major set-up: the gc rotation") {
-            // A malformed value is reported only for a metric the Cholesky
-            // route certifies, as when the factor was computed first.
-            let certified = timed_certified_cholesky(&v).is_some();
-            if !all_ranks_vote_cholesky(Some(ctx), certified) {
-                return declined(v, Some(None));
-            }
-            return Err(level.err().unwrap_or_else(|| {
-                FerricError::General(format!(
-                    "{what}: another rank's gc_rotation failed (its error is in its own output)"
-                ))
-            }));
-        }
-        let level = level?.level();
-        let bases = (obs, dfbs);
-        let screen = (q_aux_max, thresh);
-        let local = crate::df_pair::local::resolve_local_tol(ri_k_local);
-        // One rank's `FERRIC_RI_K_LOCAL` is enough: the ranks keep one tensor.
-        let local = !ctx.all_true(
-            !matches!(agree_ok(ctx, local, what)?, Some(_)),
-            "pair-major set-up: the local route",
-        );
-        let plan = if local {
-            let site = crate::fock_assembly::RI_JK_ROUTE;
-            PairMajor::plan_kept(ctx, op, bases, screen, level, (budget, site)).map(Some)
-        } else {
-            PairMajor::plan_on(ctx, op, bases, screen, level, budget)
-        };
-        // Exactly one vote per decision on every rank, whatever it decided:
-        // a rank whose plan failed (the rotation, the Schwarz bounds) fails
-        // with the others instead of leaving them in the vote.
-        let Some(plan) = crate::rank_agree::agree_plan(ctx, plan, what)? else {
-            return declined(v, None);
-        };
+        // The metric decides before memory does, so a decline is the same in
+        // every memory state and records nothing about the tensor's tier.
         let linv = timed_certified_cholesky(&v);
         let certified_everywhere = all_ranks_vote_cholesky(Some(ctx), linv.is_some());
         let Some(linv) = linv.filter(|_| certified_everywhere) else {
-            drop(plan); // releases the tensor's pool charge
-            return declined(v, Some(None));
+            return Ok(PairRoute::Declined(Some(MetricWork {
+                v,
+                cholesky: Some(None),
+            })));
         };
+        drop(v);
+        // The tensor is held on the column-rotated shells the direct builder
+        // uses (`[scf] gc_rotation`, else `FERRIC_GC_ROTATE`, default both
+        // stages): a generally contracted basis fills faster and screens
+        // more pairs there. `FERRIC_GC_ROTATE` too is each rank's own: its
+        // parse is agreed, so the ranks leave together.
+        let level = crate::direct_jk::GcRotate::resolve(gc_rotation);
+        let level = agree_ok(ctx, level, "pair-major set-up: the gc rotation")?.level();
+        // One screen and one tensor in every memory state: what memory does
+        // not hold whole is held in bands.
+        let site = crate::fock_assembly::RI_JK_ROUTE;
+        let screen = (q_aux_max, thresh);
+        let plan = PairMajor::plan_kept(ctx, op, (obs, dfbs), screen, level, (budget, site))?;
         let tensor = plan.build(&linv)?;
         crate::df_pair::note_pair_major_taken(&tensor);
         Ok(PairRoute::Taken(std::sync::Arc::new(tensor)))
@@ -888,7 +860,7 @@ impl<'a> DfK<'a> {
 
     /// A one-rank DF-K on the pair-major tensor of `(op, obs, dfbs)` with the
     /// Schwarz threshold `thresh`, when [`Self::try_pair_major`] takes the
-    /// route under an unbounded budget; `None` when it declines. Test hook.
+    /// route; `None` when it declines. Test hook.
     #[doc(hidden)]
     pub fn pair_major_for_test(
         op: Operator,
@@ -905,7 +877,7 @@ impl<'a> DfK<'a> {
                 crate::fock_assembly::JkBudget::explicit(budget),
                 thresh,
                 RiKPrecision::F64,
-                (None, None),
+                None,
             )? {
                 PairRoute::Taken(t) => Some(Self::from_pair_major(t, budget, None)),
                 PairRoute::Declined(_) => None,

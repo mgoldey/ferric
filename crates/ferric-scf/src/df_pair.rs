@@ -50,11 +50,11 @@
 //!
 //! # When memory does not hold it
 //!
-//! A run that asks for the local route ([`local`](crate::df_pair::local)) keeps
-//! this tensor whatever the memory: its `ν ≤ μ` half then lives in bands of
-//! aux rows in memory, on disk or recomputed, and J and K are summed band by
-//! band (`df_pair_bands.rs`). Without the local route a tensor that does not
-//! fit leaves the run on the aux-major tensors.
+//! The SCF keeps this tensor whatever the memory: its `ν ≤ μ` half then lives
+//! in bands of aux rows in memory, on disk or recomputed, and J and K are
+//! summed band by band (`df_pair_bands.rs`). Leaving it for the aux-major
+//! tensors would change which pairs K drops, and the local route
+//! ([`local`](crate::df_pair::local)) has no aux-major form.
 //!
 //! # Error of the screen
 //!
@@ -623,7 +623,7 @@ impl PairPlan<'_> {
     /// Fill and dress the planned tensor with a rectangular factor: `m` is
     /// `(modes, naux)` with `MᵀM` the (truncated) inverse metric, and the
     /// tensor holds `modes` rows ([`PairMajor::fill_dress_modes`]). The plan
-    /// must have been made for `modes` rows ([`PairMajor::plan_rows`]) on one
+    /// must have been made for `modes` rows ([`PairPlan::hold`]) on one
     /// rank.
     pub(crate) fn build_modes(self, m: &Array2<f64>) -> Result<PairMajor, FerricError> {
         use ferric_integrals::contraction_rotation::DerivRotMutant;
@@ -1763,9 +1763,7 @@ impl PairMajor {
     /// ([`PairLayout::rank_peak_bytes`]) and the charge its band; a set-up
     /// whose exchange would not fit MPI's `int` counts is declined.
     ///
-    /// The numeric budget decides the route. A tensor it holds and live memory
-    /// does not has no other tier (K reads it whole), so that decline changes
-    /// the route and is recorded.
+    /// [`Self::plan_kept`], which the SCF takes, keeps such a tensor in bands.
     pub fn plan_on<'b>(
         ctx: &ParallelContext,
         op: Operator,
@@ -1774,8 +1772,11 @@ impl PairMajor {
         level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
         budget: JkBudget,
     ) -> Result<Option<PairPlan<'b>>, FerricError> {
-        let screen = (q_aux_max, thresh);
-        Self::plan_rows(ctx, op, (obs, dfbs), screen, level, (budget, dfbs.nbasis()))
+        let mut plan = Self::plan_layout(op, (obs, dfbs), (q_aux_max, thresh), level)?;
+        Ok(plan
+            .hold(ctx, budget, dfbs.nbasis())
+            .is_ok()
+            .then_some(plan))
     }
 
     /// Bytes of the one-rank tensor [`Self::plan`] would charge, without
@@ -1796,35 +1797,8 @@ impl PairMajor {
         Ok(layout.tensor_bytes(dfbs.nbasis()))
     }
 
-    /// [`Self::plan_on`] for a tensor of `naux` dressed rows, which is fewer
-    /// than the aux functions when the metric's near-null modes are dropped
-    /// ([`PairPlan::build_modes`], one rank).
-    pub(crate) fn plan_rows<'b>(
-        ctx: &ParallelContext,
-        op: Operator,
-        (obs, dfbs): (&'b PreparedBasis, &'b PreparedBasis),
-        (q_aux_max, thresh): (f64, f64),
-        level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
-        (budget, naux): (JkBudget, usize),
-    ) -> Result<Option<PairPlan<'b>>, FerricError> {
-        let mut plan = Self::plan_layout(op, (obs, dfbs), (q_aux_max, thresh), level)?;
-        // Memory that cannot hold the tensor is a reason to take the
-        // aux-major route (which can spill or recompute), not to end the run.
-        match plan.hold(ctx, budget, naux) {
-            Ok(()) => Ok(Some(plan)),
-            Err(short) => {
-                if matches!(short, Short::Memory(_)) {
-                    let site = crate::fock_assembly::RI_JK_ROUTE;
-                    short.record(site, "the aux-major tensors".into(), budget.numeric);
-                }
-                Ok(None)
-            }
-        }
-    }
-
-    /// [`Self::plan_on`] for a run whose approximation needs this tensor (the
-    /// local route): one that memory does not hold is kept in bands
-    /// ([`PairPlan::band`]), recorded at `site`, on every rank of `ctx` when
+    /// [`Self::plan_on`] for a run whose approximation is this tensor's: one
+    /// that memory does not hold is kept in bands ([`PairPlan::band`]), recorded at `site`, on every rank of `ctx` when
     /// any rank's memory is short. A collective on several ranks.
     pub(crate) fn plan_kept<'b>(
         ctx: &ParallelContext,
@@ -2814,61 +2788,51 @@ mod tests {
         }
     }
 
-    /// A pair route that declines after computing DF-K's metric (the tensor
-    /// does not fit the budget) hands that metric to the aux-major route,
-    /// and the RHF energy is the opted-out aux-major run's bit for bit.
-    /// Catches a handed-on metric or factor that differs from the one the
-    /// aux-major route computes itself, and a decline that takes the pair
-    /// route anyway.
+    /// A budget that does not hold the pair-major tensor keeps it, in bands,
+    /// and the RHF energy is the ample budget's to rounding, at a screen
+    /// coarse enough that the unscreened energy is another one.
+    ///
+    /// MUTATION: plan with `PairMajor::plan_on` in `DfK::try_pair_major` and
+    /// decline on `None`: the set-up counter stays 0 and the short run gives
+    /// the unscreened K (RED).
     #[test]
-    fn a_declined_pair_route_gives_the_aux_major_energy_bit_for_bit() {
+    fn a_short_budget_keeps_the_pair_screened_energy() {
         use crate::rhf::{solve_rhf, RhfConfig};
         let sys = system("def2-svp");
         let op = Operator::coulomb();
         let full = PairLayout::schwarz(op, &sys.obs, sys.q_aux_max, 0.0)
             .unwrap()
             .tensor_bytes(sys.dfbs.nbasis());
-        let budget = full / 2;
-        let declined = {
-            let _g = override_pair_layout_for_test(true);
-            DfK::try_pair_major(
-                &serial(),
-                op,
-                (&sys.obs, &sys.dfbs),
-                crate::fock_assembly::JkBudget::explicit(budget),
-                1e-12,
-                crate::df_k::RiKPrecision::F64,
-                (None, None),
-            )
-            .unwrap()
-        };
-        assert!(
-            matches!(declined, crate::df_k::PairRoute::Declined(Some(_))),
-            "the attempt must decline after computing the metric"
-        );
         let mol = Molecule::parse_xyz(TWO_WATERS, 0, 1).unwrap();
         let ctx = ferric_core::parallel::ParallelContext::default();
         let bounds = crate::screening::SchwarzBounds::compute(op, &sys.obs).unwrap();
-        let mut cfg = RhfConfig::default()
-            .with_energy_conv(1e-3)
-            .with_density_conv(1e-9)
-            .with_max_iter(100)
-            .with_df_j_aux(crate::options::AuxBasis::parse(AUX).unwrap())
-            .with_df_k_aux(crate::options::AuxBasis::parse(AUX).unwrap())
-            .with_ri_j_precision(crate::df_j::RiJPrecision::F64);
-        cfg.three_index_budget_bytes = budget;
-        let run = |pair: bool| {
-            let _g = override_pair_layout_for_test(pair);
+        let run = |budget: usize, thresh: f64| {
+            let mut cfg = RhfConfig::default()
+                .with_energy_conv(1e-3)
+                .with_density_conv(1e-9)
+                .with_max_iter(100)
+                .with_df_j_aux(crate::options::AuxBasis::parse(AUX).unwrap())
+                .with_df_k_aux(crate::options::AuxBasis::parse(AUX).unwrap())
+                .with_ri_j_precision(crate::df_j::RiJPrecision::F64);
+            cfg.three_index_budget_bytes = budget;
+            cfg.integral_thresh = thresh;
+            let _g = override_pair_layout_for_test(true);
             let before = pair_major_count_for_test();
             let r = solve_rhf(&ctx, &mol, &sys.obs, op, &bounds, &cfg).unwrap();
-            (r.energy, pair_major_count_for_test() - before)
+            assert!(
+                pair_major_count_for_test() > before,
+                "budget {budget}: no pair-major set-up"
+            );
+            r.energy
         };
-        let (e_aux, taken_aux) = run(false);
-        let (e_pair, taken_pair) = run(true);
-        assert_eq!((taken_aux, taken_pair), (0, 0), "a pair route was taken");
+        const COARSE: f64 = 1e-4;
+        let ample = run(4 * full, COARSE);
+        let cut = (ample - run(4 * full, 0.0)).abs();
+        assert!(cut > 1e-9, "vacuous: the screen moves E by {cut:e}");
+        let short = run(full / 2, COARSE);
         assert!(
-            e_pair.to_bits() == e_aux.to_bits(),
-            "declined pair route {e_pair} vs aux-major {e_aux}"
+            (short - ample).abs() < 1e-10,
+            "short budget {short:.14} vs ample {ample:.14}"
         );
     }
 

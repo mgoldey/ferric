@@ -161,9 +161,13 @@ always wins, on every RI-JK tensor layout and MPI rank count (with
 `"f32"` the pair-major tensor builds K and J comes from the f32 RI-J tensor
 beside it). The one rule is `ferric_scf::df_j::resolve_ri_j_precision`.
 
-Memory decides only where the tensor lives. On one rank, an f64 tensor that does
-not fit the budget (8 GiB when none is set) or the free memory is replaced by
-Split-RI-J, which stores no tensor: the same RI-J in f64, on the same shell
+Memory decides only where the tensor lives. The default RI-JK route holds one
+pair-major tensor for J and K. When it does not fit, it stays and is kept in
+bands of auxiliary rows, in memory, on disk or recomputed, on any number of MPI
+ranks; J and K leave out the same shell pairs and the energy moves by rounding.
+The run prints and records it. Without RI-K, or on the other tensor layouts, on
+one rank, an f64 J tensor that does not fit the budget (8 GiB when none is set)
+or the free memory is replaced by Split-RI-J, which stores no tensor: the same RI-J in f64, on the same shell
 pairs, equal to rounding. Every tier leaves out the pairs `integral_thresh`
 drops, in memory, on disk, recomputed or on a GPU. An f32 tensor that is not held (too
 large, or `jk_storage` is `disk`/`direct`) is read from f64 rows, in memory, on
@@ -261,6 +265,8 @@ library `RhfConfig::ri_k_precision`) chooses the stored precision:
   on the rounded operator, so the energy carries a first-order error,
   bracketed by the variational sandwich the tests check.
 
+The rest of this section is about the runs that hold separate J and K tensors:
+a named `jk_storage`, an f32 or device K, or a metric with near-null modes.
 When J and K share one auxiliary basis, the raw tensor RI-J keeps is held
 packed instead of unpacked whenever the unpacked one would not leave room
 for the dressed band beside it. When even the packed raw tensor and the
@@ -1204,9 +1210,8 @@ aug-cc-pVDZ variant, (H2O)6: same iteration count screened or not).
 that when stored as the packed symmetric triangle). When it does not fit, J is
 built by Split-RI-J, which stores no tensor and on danuglipron PBE/def2-SVP
 took 81 s for the whole SCF against 46 s with the tensor in memory and about
-590 s spilling or recomputing it. A tensor K still needs is spilled to disk or
-recomputed each iteration, whichever a measurement on the machine says is
-cheaper (`[scf] jk_storage`). It is two to three orders of magnitude faster
+590 s spilling or recomputing it. With RI-K, half of the tensor J and K share is
+kept, in memory if that fits, else on disk or recomputed each iteration. It is two to three orders of magnitude faster
 per build than anything else here. Its error is a fitting error, not zero, and
 it grows with system size.
 
