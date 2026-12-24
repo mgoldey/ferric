@@ -22,7 +22,10 @@ the files only.
   molecules were off by up to 6e-8 Ha at 1e-6 and are within 2e-10 Ha at 1e-8,
   for 3 to 4 more iterations. `[scf] density_conv` (Python `scf_density_conv`)
   still sets it. A reference file saved at a looser threshold is still accepted
-  at the default: the SCF continues from it.
+  at the default: the SCF continues from it. An SCF that spends all its
+  iterations between the two values still gives its correlated energy: with
+  `density_conv` left out, the run warns with the value it reached and the
+  certificate records it. With `density_conv` named, missing it is an error.
 - **Meta-GGA ground states run on a 150 x 434 grid (was 75 x 302).** SCAN,
   r2SCAN, TPSS and their hybrids now have one default grid, the one TDDFT
   already used, in the SCF, its gradient and Hessian, RPA/GW references and

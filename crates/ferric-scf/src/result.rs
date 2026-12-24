@@ -202,8 +202,9 @@ pub struct ScfResult {
     /// they were judged against, so a failed (or barely passed) run is
     /// diagnosable without re-running under `FERRIC_SCF_TRACE`. Set by
     /// `solve_rhf` (converged and non-converged exits) and by `solve_uhf`'s
-    /// converged and max-iteration results; `None` for ROHF/ROKS and for
-    /// hand-built results. Purely a report: nothing reads it back, so
+    /// converged and max-iteration results; `None` for hand-built results
+    /// and for ROHF/ROKS, except one accepted at the fallback density
+    /// threshold (`crate::density_target`). Purely a report: nothing reads it back, so
     /// energies and iteration counts are bit-identical with or without it.
     pub convergence: Option<ConvergenceReport>,
     /// The secondary-basis guess stage (`RhfConfig::guess_basis`): basis,

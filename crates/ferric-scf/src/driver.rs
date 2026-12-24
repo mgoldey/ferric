@@ -1325,8 +1325,11 @@ pub(crate) fn bail_if_diverged_or_stalled(
     mon: &mut ScfMonitor,
     (energy, err_max, iter): (f64, f64, usize),
     config: &RhfConfig,
+    accepted: bool,
 ) -> Result<(), FerricError> {
-    if mon.diverging(energy, config.divergence_tol) || mon.stalled(err_max, config.stall_window) {
+    if mon.diverging(energy, config.divergence_tol)
+        || (mon.stalled(err_max, config.stall_window) && !accepted)
+    {
         return Err(FerricError::ScfConvergence {
             iterations: iter,
             last_energy: mon.prev_e,
@@ -2022,6 +2025,21 @@ impl ScfMonitor {
         let Some(w) = window else { return false };
         self.errmax_history.push(err_max);
         crate::rhf::stall_detected(&self.errmax_history, w, err_max)
+    }
+
+    /// What [`Self::stalled`] will answer for this iteration, without
+    /// recording it.
+    pub fn will_stall(&self, err_max: f64, window: Option<usize>) -> bool {
+        let Some(w) = window else { return false };
+        let mut history = self.errmax_history.clone();
+        history.push(err_max);
+        crate::rhf::stall_detected(&history, w, err_max)
+    }
+
+    /// Does the solve end with pass `iter` of at most `cap` if the gate does
+    /// not accept it?
+    pub fn is_last(&self, config: &RhfConfig, (iter, cap): (usize, usize), err_max: f64) -> bool {
+        iter == cap || self.will_stall(err_max, config.stall_window)
     }
 
     /// Bank this iteration's energy as `prev_e` for the next iteration.

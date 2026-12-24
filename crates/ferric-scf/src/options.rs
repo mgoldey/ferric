@@ -315,6 +315,9 @@ pub struct ScfOptions {
     pub energy_conv: Option<f64>,
     /// [`RhfConfig::density_conv`].
     pub density_conv: Option<f64>,
+    /// [`RhfConfig::density_conv_fallback`], set by
+    /// [`ScfOptions::for_correlated_reference`].
+    pub density_conv_fallback: Option<f64>,
     /// [`RhfConfig::density_max_conv`]: `Some(x)` also gates the exit on
     /// the largest density change being below `x`.
     pub density_max_conv: Option<f64>,
@@ -429,11 +432,15 @@ impl ScfOptions {
     }
 
     /// These options for the reference SCF of a post-SCF energy: an unset
-    /// `density_conv` becomes [`CORRELATED_REFERENCE_DENSITY_CONV`].
+    /// `density_conv` becomes [`CORRELATED_REFERENCE_DENSITY_CONV`], with
+    /// [`DEFAULT_SCF_DENSITY_CONV`] as its fallback
+    /// ([`crate::density_target`]).
     #[must_use]
     pub fn for_correlated_reference(mut self) -> Self {
-        self.density_conv
-            .get_or_insert(CORRELATED_REFERENCE_DENSITY_CONV);
+        if self.density_conv.is_none() {
+            self.density_conv = Some(CORRELATED_REFERENCE_DENSITY_CONV);
+            self.density_conv_fallback = Some(DEFAULT_SCF_DENSITY_CONV);
+        }
         self
     }
 
@@ -465,6 +472,7 @@ impl ScfOptions {
             max_iter,
             energy_conv,
             density_conv,
+            density_conv_fallback,
             density_max_conv,
             diis_size,
             diis_flavor,
@@ -514,6 +522,7 @@ impl ScfOptions {
         if let Some(v) = density_conv {
             c.density_conv = v;
         }
+        c.density_conv_fallback = density_conv_fallback;
         if let Some(m) = density_max_conv {
             if !(m.is_finite() && m > 0.0) {
                 return Err(FerricError::General(format!(
@@ -1694,6 +1703,7 @@ mod tests {
             max_iter: _,                  // lowered
             energy_conv: _,               // lowered
             density_conv: _,              // lowered
+            density_conv_fallback: _,     // lowered (for_correlated_reference)
             density_max_conv: _,          // lowered
             diis_size: _,                 // lowered
             diis_flavor: _,               // lowered

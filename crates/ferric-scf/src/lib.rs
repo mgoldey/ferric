@@ -168,6 +168,8 @@ pub mod semicanonical;
 /// The second-order singles energy of a ROHF reference.
 pub mod singles;
 pub use cosmo::{CosmoCavity, CosmoConfig, CosmoResult};
+/// The density threshold the SCF exit gate applies, and its fallback.
+pub mod density_target;
 /// Integral-direct Coulomb (J) matrix builder.
 pub mod direct_j;
 /// Combined integral-direct J+K Fock builder.

@@ -580,7 +580,7 @@ impl ScfConv {
     fn apply(self, cfg: &mut RhfConfig) {
         cfg.max_iter = self.max_iter.unwrap_or(cfg.max_iter);
         cfg.energy_conv = self.energy_conv.unwrap_or(cfg.energy_conv);
-        cfg.density_conv = self.density_conv.unwrap_or(cfg.density_conv);
+        cfg.override_density_conv(self.density_conv);
         cfg.ri_k_local = self.ri_k_local.or(cfg.ri_k_local);
     }
 }

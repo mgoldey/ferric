@@ -1566,6 +1566,7 @@ impl UhfState {
             &mut jk.cosx_sched,
             UhfIterGradients {
                 iter,
+                last: self.mon.is_last(config, (iter, config.max_iter), err_max),
                 sig,
                 err_max,
                 err: [&self.err_a, &self.err_b],
@@ -1589,8 +1590,15 @@ impl UhfState {
                 return Ok(UhfGate::Redo);
             }
         };
-        crate::driver::bail_if_diverged_or_stalled(&mut self.mon, (energy, err_max, iter), config)?;
+        crate::driver::bail_if_diverged_or_stalled(
+            &mut self.mon,
+            (energy, err_max, iter),
+            config,
+            conv_exit.is_some(),
+        )?;
         Ok(if iter > 1 && conv_exit.is_some() {
+            let (report, root) = (self.last_report.as_mut(), inp.ctx.is_root());
+            crate::density_target::note_accepted(config, report, root);
             UhfGate::Converged(swapped)
         } else {
             UhfGate::Iterate
@@ -2564,6 +2572,8 @@ const SWAP_GRADIENT_FLOOR: f64 = 1e-6;
 /// One iteration's inputs to [`UhfExitGate::decide`].
 struct UhfIterGradients<'a> {
     iter: usize,
+    /// The solve ends with this iteration if the gate does not accept it.
+    last: bool,
     sig: crate::rhf::ConvergenceSignals,
     /// max over spins of |F_σD_σS − SD_σF_σ| (AO basis, pre-DIIS).
     err_max: f64,
@@ -2687,7 +2697,10 @@ impl UhfExitGate {
         announce: bool,
         report: &mut Option<crate::result::ConvergenceReport>,
     ) -> (Option<ScfExit>, bool) {
-        let (econv, dconv) = (config.energy_conv, config.density_conv);
+        let (econv, dconv) = (
+            config.energy_conv,
+            crate::density_target::in_force(config, it.last),
+        );
         let prev_err_max = self
             .prev_err_max
             .replace(it.err_max)
@@ -3670,6 +3683,7 @@ mod tests {
             &mut None,
             UhfIterGradients {
                 iter: 12,
+                last: false,
                 sig: signals(2.4e-12, 3.4e-8),
                 err_max: 0.136,
                 err: [&err, &err],
@@ -3716,6 +3730,7 @@ mod tests {
                 &mut None,
                 UhfIterGradients {
                     iter,
+                    last: false,
                     sig: signals(1e-9, 1.0),
                     err_max: 1e-9,
                     err: [&err, &err],
@@ -4086,6 +4101,7 @@ mod tests {
                 &mut None,
                 UhfIterGradients {
                     iter,
+                    last: false,
                     sig,
                     err_max,
                     err: [&err, &err],

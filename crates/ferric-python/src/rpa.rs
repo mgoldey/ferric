@@ -1225,7 +1225,7 @@ pub(crate) fn run_pdep_rpa(
         // The analytic gradient's reference setting (`rpa_analytic_gradient`,
         // the CLI optimize path): an energy-grade density threshold leaves
         // an SCF residual that the Z-vector does not remove.
-        scf_config.density_conv = 1e-9;
+        scf_config.set_density_conv(1e-9);
     }
     // Same opt-out spellings as run_rhf; unset is the exact four-centre J/K.
     let mut scf_config = df_aux.apply(scf_config)?;

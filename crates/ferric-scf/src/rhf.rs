@@ -46,6 +46,10 @@ pub struct RhfConfig {
     pub energy_conv: f64,
     /// Convergence threshold on the RMS density change. Default 1e-6.
     pub density_conv: f64,
+    /// The threshold a solve that ends without meeting `density_conv` is still
+    /// accepted at, with a warning ([`crate::density_target`]). `Some` only for
+    /// the default threshold of a correlated reference. Default `None`.
+    pub density_conv_fallback: Option<f64>,
     /// Optional threshold on the largest element of the density change
     /// (ORCA's `TolMaxP`): when set, an exit also needs `dp_max` below it.
     /// Default `None`: the exit tests `density_conv` and `energy_conv` only,
@@ -669,6 +673,7 @@ impl Default for RhfConfig {
             max_iter: crate::options::DEFAULT_SCF_MAX_ITER,
             energy_conv: crate::options::DEFAULT_SCF_ENERGY_CONV,
             density_conv: crate::options::DEFAULT_SCF_DENSITY_CONV,
+            density_conv_fallback: None,
             density_max_conv: None,
             diis_size: crate::options::DEFAULT_DIIS_SIZE,
             diis_flavor: crate::diis::DiisFlavor::Pulay,
@@ -846,7 +851,7 @@ impl RhfConfig {
     /// Set the density convergence threshold (dp_rms).
     #[must_use]
     pub fn with_density_conv(mut self, thresh: f64) -> Self {
-        self.density_conv = thresh;
+        self.set_density_conv(thresh);
         self
     }
     /// Set the energy convergence threshold (|ΔE|, Ha).
@@ -3921,6 +3926,8 @@ impl RhfState {
         let config = inp.config;
         let is_root = inp.ctx.is_root();
         let sig = self.mon.signals(energy);
+        let last = self.mon.is_last(config, (iter, config.max_iter), err_max);
+        let density_conv = crate::density_target::in_force(config, last);
         let conv_exit = crate::cosx_schedule::gate(
             &mut jk.cosx_sched,
             iter,
@@ -3928,7 +3935,7 @@ impl RhfState {
             scf_converged(
                 sig,
                 config.energy_conv,
-                config.density_conv,
+                density_conv,
                 config.density_max_conv,
             ),
         );
@@ -3948,7 +3955,7 @@ impl RhfState {
             inp.x,
             &self.err,
             iter,
-            config.density_conv,
+            density_conv,
             is_root,
             &mut self.last_report,
         );
@@ -3978,7 +3985,7 @@ impl RhfState {
         // Stall: running-min err_max over a window stopped falling. Robust to
         // oscillation (a wide-band limit cycle has net-zero running-min change).
         // Only fires above the 1e-4 floor — below it the ΔD stopping test decides.
-        if self.mon.stalled(err_max, config.stall_window) {
+        if self.mon.stalled(err_max, config.stall_window) && conv_exit.is_none() {
             if scf_trace() {
                 let w = config.stall_window.unwrap_or(0);
                 eprintln!("SCF stalled at iter={iter}: err_max={err_max:.3e} (no progress over {w} iters)");
@@ -3986,7 +3993,10 @@ impl RhfState {
             return Ok(RhfGate::Stop(ScfExit::Stalled));
         }
         Ok(match conv_exit {
-            Some(exit) if iter > 1 => RhfGate::Converged(exit),
+            Some(exit) if iter > 1 => {
+                crate::density_target::note_accepted(config, self.last_report.as_mut(), is_root);
+                RhfGate::Converged(exit)
+            }
             _ => RhfGate::Iterate,
         })
     }

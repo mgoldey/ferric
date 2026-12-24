@@ -424,6 +424,7 @@ impl ScfEntryPoint {
             max_iter,
             energy_conv,
             density_conv,
+            density_conv_fallback: None,
             // No Python kwarg yet: the default (dp_max not gated).
             density_max_conv: None,
             diis_size,

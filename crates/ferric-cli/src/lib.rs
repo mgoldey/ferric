@@ -749,6 +749,7 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
         max_iter: Some(s.max_iter),
         energy_conv: Some(s.energy_conv),
         density_conv: cfg.written_density_conv(),
+        density_conv_fallback: None,
         density_max_conv: s.density_max_conv,
         diis_size: Some(s.diis_size),
         diis_flavor: Some(diis_flavor),
@@ -11173,11 +11174,13 @@ mod scf_config_lowering_tests {
         // converges to 1e-9, and a correlated energy's to 1e-8, unless
         // `[scf] density_conv` says otherwise.
         let gradient = matches!(task, "optimize" | "frequencies") && cfg.method.kind == "rimp2";
-        c.density_conv = match cfg.scf.density_conv {
-            v if gradient && v == 1e-6 => 1e-9,
-            v if v == 1e-6 && !methods::entry(&cfg.method.kind).is_scf() => 1e-8,
-            v => v,
-        };
+        match cfg.scf.density_conv {
+            v if gradient && v == 1e-6 => c.density_conv = 1e-9,
+            v if v == 1e-6 && !methods::entry(&cfg.method.kind).is_scf() => {
+                c.set_correlated_density_conv();
+            }
+            v => c.density_conv = v,
+        }
         c.diis_size = cfg.scf.diis_size;
         c.diis_flavor = cfg
             .scf

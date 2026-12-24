@@ -258,7 +258,8 @@ mod tests {
     /// `start_config` (through `ScfOptions`) reproduces the config the RHF
     /// start built before roadmap item 11(a): the
     /// `RhfConfig { three_index_budget_bytes, ..Default::default() }` literal,
-    /// the three threshold overrides, then `screening` (the literal's
+    /// the three threshold overrides (an unnamed `density_conv` is the
+    /// correlated default), then `screening` (the literal's
     /// `..start_config(..)` update in `rhf_start`), field for field
     /// (`Debug` text; `RhfConfig` has no `PartialEq`).
     #[test]
@@ -269,7 +270,7 @@ mod tests {
             cfg.three_index_budget_bytes = budget.unwrap_or(0);
             cfg.max_iter = start.max_iter.unwrap_or(cfg.max_iter);
             cfg.energy_conv = start.energy_conv.unwrap_or(cfg.energy_conv);
-            cfg.density_conv = start.density_conv.unwrap_or(cfg.density_conv);
+            cfg.set_reference_density_conv(start.density_conv);
             cfg.screening = screening;
             cfg.gc_rotation = start.gc_rotation;
             cfg.jk_digest = start.jk_digest;
