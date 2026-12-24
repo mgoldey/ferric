@@ -507,8 +507,8 @@ fn ts_or_mbd_c6(
         }
     };
     let z: Vec<usize> = mol.atoms.iter().map(|a| a.z as usize).collect();
-    let ratio = match ts_volume_ratios(inp) {
-        Ok(ratio) => ratio,
+    let (ratio, atom_functional) = match ts_volume_ratios(inp) {
+        Ok(found) => found,
         Err(e) => {
             rep.warn(&format!(
                 "warning: TS C6 skipped — no free-atom/molecular volume ratio: {e}. No tabulated \
@@ -551,7 +551,7 @@ fn ts_or_mbd_c6(
     };
     let ts_res = casimir_polder_c6(&dp);
     rep.info(&format!(
-        "Computed {} C6: {} atoms; molecular C6 = {:.3} a.u.",
+        "Computed {} C6: {} atoms; molecular C6 = {:.3} a.u. ({atom_functional} free atoms)",
         if is_mbd { "MBD" } else { "TS" },
         z.len(),
         ts_res.c6_molecular_iso
@@ -560,14 +560,15 @@ fn ts_or_mbd_c6(
 }
 
 /// Molecular / free-atom volume ratios for the TS model: the ones of the MBD
-/// energy, from [`crate::dispersion::MbdFreeAtomCache`].
+/// energy, from [`crate::dispersion::MbdFreeAtomCache`], and the functional of
+/// the free atoms.
 ///
 /// TS volumes always use the Hirshfeld partition, the one TS was parameterized
 /// with (PRL 102, 073005 (2009)); Becke cells ignore atom sizes and give the H
 /// atoms of a π system ratios far above 1. `c6_partition` governs only the shape
 /// tensor. Both volumes are integrated on the same quadrature and weighted with
 /// the same free atoms.
-fn ts_volume_ratios(inp: &PropertyInputs) -> Result<Vec<f64>, FerricError> {
+fn ts_volume_ratios(inp: &PropertyInputs) -> Result<(Vec<f64>, String), FerricError> {
     let mol = inp.mol();
     let atoms = crate::dispersion::MbdFreeAtomCache::build(
         inp.ctx(),
@@ -588,7 +589,9 @@ fn ts_volume_ratios(inp: &PropertyInputs) -> Result<Vec<f64>, FerricError> {
         })?;
         Ok(volume / free)
     };
-    mol.atoms.iter().zip(volumes).map(ratio).collect()
+    let ratios = mol.atoms.iter().zip(volumes).map(ratio);
+    let ratios = ratios.collect::<Result<Vec<f64>, _>>()?;
+    Ok((ratios, atoms.functional().to_string()))
 }
 
 /// C6 and per-atom dynamic α from the requested source.

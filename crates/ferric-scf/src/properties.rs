@@ -106,7 +106,7 @@ pub use hirshfeld_grid::{
     HIRSHFELD_GRAD_CHUNK_POINTS, HIRSHFELD_VOLUME_CHUNK_POINTS,
 };
 pub use slater_proatom::SlaterProatom;
-pub use spherical_atom::SphericalFreeAtom;
+pub use spherical_atom::{free_atom_functional, SphericalFreeAtom};
 
 /// Evaluate the electrostatic potential V(R_A) at each nuclear position,
 /// excluding the divergent self-interaction Z_A/|R_A − R_A|.

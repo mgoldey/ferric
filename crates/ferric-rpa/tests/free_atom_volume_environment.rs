@@ -230,12 +230,12 @@ fn free_atom_volume_of_an_ecp_atom_uses_the_ecp() {
     assert!(v.is_finite() && v > 0.0, "iodine free volume {v}");
 }
 
-/// The free atom of a run with exact exchange is the LDA atom, so no exchange
-/// setting of the run reaches it: Hartree–Fock, a range-separated hybrid on
-/// fitted exchange and the same hybrid with exact short-range exchange give one
-/// volume, bit for bit. A semi-local run has its own.
+/// The free atom of Hartree–Fock and of a hybrid without a semi-local parent is
+/// the LDA atom, so no exchange setting of the run reaches it: Hartree–Fock, a
+/// range-separated hybrid on fitted exchange and the same hybrid with exact
+/// short-range exchange give one volume, bit for bit. PBE0 has the PBE atom.
 #[test]
-fn runs_with_exact_exchange_share_one_free_atom() {
+fn the_free_atom_follows_the_parent_functional() {
     let ctx = ParallelContext::default();
     let bs = basis::bundled("6-31g").expect("6-31g");
     let volume = |cfg: &RhfConfig| {
@@ -253,4 +253,6 @@ fn runs_with_exact_exchange_share_one_free_atom() {
     }
     let own = volume(&pbe());
     assert!((own - hf).abs() > 1e-5 * hf, "PBE {own} vs LDA {hf}");
+    let pbe0 = volume(&base().with_xc("PBE0"));
+    assert_eq!(pbe0.to_bits(), own.to_bits(), "PBE0 {pbe0} vs PBE {own}");
 }

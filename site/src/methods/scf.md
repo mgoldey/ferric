@@ -658,8 +658,9 @@ simple-dftd3, no real-space cutoff is applied (it drops triples beyond
 inputs are Tkatchenko–Scheffler free-atom α, C6 and R_vdW scaled by Hirshfeld
 volume ratios v_A / v_A^free of the converged SCF density; the free-atom
 volumes come from live free-atom SCFs in the same basis. The free atom is
-spherical and not spin-polarised, the convention of FHI-aims, and takes the
-molecule's functional, or the LDA when that has exact exchange. It is solved
+spherical and not spin-polarised, the convention of FHI-aims. It takes the
+molecule's functional if that is semi-local, the parent of a hybrid (PBE for PBE0
+and HSE06), or LDA where there is no parent. The output names it. It is solved
 for the isolated atom: point charges, external fields, implicit
 solvent, polarizable sites and cDFT constraints of the molecular run are not
 applied to it. The

@@ -249,9 +249,41 @@ $v^{\mathrm{free}}$. The Hirshfeld charges and the partition of the direct-RPA
 polarizability keep the spin-polarised ground-state atom
 (`scf_proatom_provider`).
 
-The atom uses the molecule's functional when it is semi-local. When it has
-exact exchange (Hartree–Fock and every hybrid) the atom is an LDA one, as in
-FHI-aims.
+The atom uses the molecule's functional when that is semi-local. For hybrids the
+codes disagree:
+
+| Code | Free atom of a hybrid run |
+|---|---|
+| FHI-aims | the manual gives LDA (keyword `valence`), and elsewhere says that the choice varies between hybrids and is documented only in the source (keyword `atomic_solver_xc`); both passages are about the atom behind the minimal basis and the initial density, and the TS and MBD sections name no functional |
+| Quantum ESPRESSO | the atomic density in the pseudopotential file, so the functional the file was made with (`tsvdw.f90`) |
+| libmbd's PySCF interface | the hybrid itself; Hartree–Fock is refused |
+
+ferric takes the semi-local parent where there is one, and LDA for Hartree–Fock
+and for hybrids without a parent (`free_atom_functional`):
+
+| Run | Free atom |
+|---|---|
+| PBE0, HSE03, HSE06, SRSH-PBE | PBE |
+| B3LYP, CAM-B3LYP, B2PLYP | BLYP |
+| TPSSh; SCAN0; r$^2$SCAN0 | TPSS; SCAN; r$^2$SCAN |
+| M06-2X, $\omega$B97 family, DSD double hybrids, Hartree–Fock | LDA |
+
+The output names the functional of the free atoms. The choice moves the molecular
+TS $C_6$ (a.u., aug-cc-pVDZ) by this much:
+
+| Run | LDA atom | parent's atom (ferric) | the hybrid's own atom |
+|---|---|---|---|
+| PBE0, H$_2$O | 38.40 | 39.53 | 37.85 |
+| PBE0, CH$_3$OH | 193.1 | 197.6 | 184.7 |
+| PBE0, C$_6$H$_6$ | 1718.5 | 1741.7 | 1605.9 |
+| HSE06, H$_2$O | 38.39 | 39.53 | 38.28 |
+| HSE06, C$_6$H$_6$ | 1718.4 | 1741.7 | 1622.6 |
+| B3LYP, H$_2$O | 39.77 | 39.87 | 38.70 |
+| B3LYP, C$_6$H$_6$ | 1734.2 | 1721.1 | 1619.2 |
+
+LDA or parent is a matter of 1–3%. The hybrid's own atom is 3–8% below the
+parent's. The PBE0 MBD energies of these molecules move by at most 0.5% between
+LDA and parent.
 
 How much does the convention matter? At the PBE basis limit the free H atom has
 10.49 Bohr³; spin-polarised it has 8.67 (Q-Chem's manual quotes 8.68 for its
@@ -268,18 +300,23 @@ data, which are FHI-aims', in PBE/aug-cc-pVDZ:
 
 The MBD part of the peptide–methanol interaction energy is −1.562 kcal/mol with
 libmbd's ratios, −1.645 with spin-polarised atoms and −1.532 with spherical
-ones. In aug-cc-pVTZ the methanol deviations are 7.3% and 1.6%. The molecular TS
-$C_6$ (a.u.) falls, which is not an improvement for every molecule against the
-experimental oscillator-strength values (DOSD):
+ones. In aug-cc-pVTZ the methanol deviations are 7.3% and 1.6%.
+
+The spherical atom is the convention of the other codes. It is not better for
+every molecule. Against the experimental oscillator-strength values (DOSD) the
+molecular TS $C_6$ (a.u.) of H$_2$ and CH$_4$ gets worse, and that of H$_2$O and
+C$_6$H$_6$ better:
 
 | PBE/aug-cc-pVDZ | DOSD | spin-polarised | spherical |
 |---|---|---|---|
-| H$_2$ | 12.1 | 9.17 | 6.28 |
-| H$_2$O | 45.3 | 49.14 | 42.47 |
-| CH$_4$ | 129.7 | 136.77 | 110.32 |
-| C$_6$H$_6$ | 1765 | 1993.6 | 1748.0 |
+| H$_2$ | 12.1 | 9.17 (−24%) | 6.28 (−48%) |
+| CH$_4$ | 129.7 | 136.77 (+5%) | 110.32 (−15%) |
+| H$_2$O | 45.3 | 49.14 (+8%) | 42.47 (−6%) |
+| C$_6$H$_6$ | 1765 | 1993.6 (+13%) | 1748.0 (−1%) |
 
-These numbers are from an independent PySCF program. ferric still differs from
+These numbers are from an independent PySCF program. It gives the water volume
+ratios of libmbd's own test (0.95199 and 0.54979, PBE/def2-SVP) to every digit.
+ferric still differs from
 FHI-aims in four ways. It solves the atom in the Gaussian basis of the molecule
 and not on a radial grid. It has no confining potential. Its LDA is Slater
 exchange with VWN5 correlation and not PW92 (at most $5.2\times10^{-4}$ of the
@@ -535,7 +572,7 @@ script.
 
 | Source | Used for |
 |---|---|
-| FHI-aims manual, keyword `valence`; Q-Chem manual, Tkatchenko–Scheffler section | the convention of the free atom, published free volumes |
+| FHI-aims manual, keywords `valence` and `atomic_solver_xc`; Quantum ESPRESSO `Modules/tsvdw.f90`; libmbd `src/pymbd/pyscf.py`; Q-Chem manual, Tkatchenko–Scheffler section | the convention of the free atom, its functional, published free volumes |
 | `crates/ferric-scf/src/properties/spherical_atom.rs` | the free atom |
 | section @sec:polarizabilities-from-dielectric-modes-dielectric-form | (@eq:casimir-polder-c6-1)–(@eq:disp-c6-kernel-vs-casida) |
 | `crates/ferric-rpa/src/dispersion.rs`, `crates/ferric-rpa/src/properties/per_atom.rs`, `crates/ferric-rpa/src/dispersion/free_atom_ref.rs`, `crates/ferric-rpa/src/property_bundle.rs` | the loops, the free-atom data, the TS volume ratios |

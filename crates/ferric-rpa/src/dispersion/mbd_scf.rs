@@ -65,7 +65,8 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::properties::{
-    scf_proatom_radii, spherically_averaged_proatom, RadialProatom, SphericalFreeAtom,
+    free_atom_functional, scf_proatom_radii, spherically_averaged_proatom, RadialProatom,
+    SphericalFreeAtom,
 };
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::screening::SchwarzBounds;
@@ -152,6 +153,7 @@ pub fn live_free_atom_volume(
 #[derive(Debug, Clone)]
 pub struct MbdFreeAtomCache {
     atoms: BTreeMap<i32, FreeAtom>,
+    functional: String,
 }
 
 impl MbdFreeAtomCache {
@@ -174,7 +176,10 @@ impl MbdFreeAtomCache {
                 slot.insert(FreeAtom::solve(ctx, atom.z, bs, op, rhf_config)?);
             }
         }
-        Ok(Self { atoms })
+        Ok(Self {
+            atoms,
+            functional: free_atom_functional(rhf_config)?,
+        })
     }
 
     /// Proatom provider over the cached elements: neutral (`q == 0`) only;
@@ -189,6 +194,11 @@ impl MbdFreeAtomCache {
             }
             self.atoms.get(&z).map(|a| a.proatom.clone())
         }
+    }
+
+    /// The functional the free atoms were solved with ([`free_atom_functional`]).
+    pub fn functional(&self) -> &str {
+        &self.functional
     }
 
     /// Cached free-atom volume of element `z` (Bohr³).
@@ -379,16 +389,10 @@ fn mbd_rsscs_impl(
         let zu = usize::try_from(atom.z).map_err(|_| {
             FerricError::General(format!("mbd_rsscs_for_density: invalid Z={}", atom.z))
         })?;
-        if !cache.proatoms.contains_key(&atom.z) {
-            return Err(FerricError::General(format!(
-                "mbd_rsscs_for_density: atom {i} ({}, Z={zu}) has no cached proatom; \
-                 build the MbdFreeAtomCache from a molecule containing every element",
-                atom.symbol
-            )));
-        }
         let vf = cache.free_volume(zu).ok_or_else(|| {
             FerricError::General(format!(
-                "mbd_rsscs_for_density: atom {i} ({}, Z={zu}) has no cached free-atom volume",
+                "mbd_rsscs_for_density: atom {i} ({}, Z={zu}) has no cached free atom; \
+                 build the MbdFreeAtomCache from a molecule containing every element",
                 atom.symbol
             ))
         })?;

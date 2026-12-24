@@ -2247,9 +2247,18 @@ struct DispersionCorrection {
     params: String,
     /// Dispersion energy (Hartree), ADDED to the SCF energy.
     energy: f64,
-    /// MBD@rsSCS only: the range-separation β and the Hirshfeld volume ratios
-    /// v_A / v_A^free the TS inputs were scaled by.
-    mbd: Option<(f64, Vec<f64>)>,
+    /// MBD@rsSCS only.
+    mbd: Option<MbdDetails>,
+}
+
+/// What an MBD@rsSCS correction was evaluated with.
+struct MbdDetails {
+    /// The range-separation β.
+    beta: f64,
+    /// The Hirshfeld volume ratios v_A / v_A^free the TS inputs were scaled by.
+    volume_ratios: Vec<f64>,
+    /// The functional of the free atoms behind the ratios.
+    free_atoms: String,
 }
 
 impl DispersionCorrection {
@@ -2268,10 +2277,10 @@ impl DispersionCorrection {
                     scf_energy + self.energy
                 );
             }
-            Some((beta, _)) => {
+            Some(m) => {
                 println!(
-                    "  E(MBD@rsSCS) = {:+.10} Hartree [beta: {beta}, functional: {}]",
-                    self.energy, self.params
+                    "  E(MBD@rsSCS) = {:+.10} Hartree [beta: {}, functional: {}, free atoms: {}]",
+                    self.energy, m.beta, self.params, m.free_atoms
                 );
                 println!(
                     "  energy     = {:.10} Hartree (KS-DFT + MBD@rsSCS)",
@@ -2288,9 +2297,13 @@ impl DispersionCorrection {
             "params": self.params,
             "energy": self.energy,
         });
-        if let (Some((beta, ratios)), Some(obj)) = (&self.mbd, v.as_object_mut()) {
-            obj.insert("beta".to_string(), serde_json::json!(beta));
-            obj.insert("volume_ratios".to_string(), serde_json::json!(ratios));
+        if let (Some(m), Some(obj)) = (&self.mbd, v.as_object_mut()) {
+            obj.insert("beta".to_string(), serde_json::json!(m.beta));
+            obj.insert(
+                "volume_ratios".to_string(),
+                serde_json::json!(m.volume_ratios),
+            );
+            obj.insert("free_atoms".to_string(), serde_json::json!(m.free_atoms));
         }
         v
     }
@@ -2357,7 +2370,11 @@ fn dispersion_correction(
                         model: "MBD@rsSCS",
                         params: functional,
                         energy: r.energy,
-                        mbd: Some((mcfg.beta, r.volume_ratios)),
+                        mbd: Some(MbdDetails {
+                            beta: mcfg.beta,
+                            volume_ratios: r.volume_ratios,
+                            free_atoms: cache.functional().to_string(),
+                        }),
                     })
                 }
             }
@@ -2437,7 +2454,11 @@ impl DispersionGradientModel {
                     model: "MBD@rsSCS",
                     params: functional.clone(),
                     energy: r.energy,
-                    mbd: Some((mcfg.beta, r.volume_ratios)),
+                    mbd: Some(MbdDetails {
+                        beta: mcfg.beta,
+                        volume_ratios: r.volume_ratios,
+                        free_atoms: cache.functional().to_string(),
+                    }),
                 };
                 Ok((c, g))
             }
@@ -9019,9 +9040,9 @@ fn print_frequency_energy(
                     "  E(D3BJ)           = {:+.10} Hartree [params: {}]",
                     d.energy, d.params
                 ),
-                Some((beta, _)) => println!(
-                    "  E(MBD@rsSCS)      = {:+.10} Hartree [beta: {beta}, functional: {}]",
-                    d.energy, d.params
+                Some(m) => println!(
+                    "  E(MBD@rsSCS)      = {:+.10} Hartree [beta: {}, functional: {}, free atoms: {}]",
+                    d.energy, m.beta, d.params, m.free_atoms
                 ),
             }
             match res.hessian_source {

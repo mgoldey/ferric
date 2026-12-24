@@ -37,10 +37,10 @@ const COMMUTATOR_TOL: f64 = 1e-8;
 /// the elements tried in def2-TZVPD at most 20.
 const MAX_ITERATIONS: usize = 200;
 const DIIS_SIZE: usize = 8;
-/// The functional of the free atom when the molecule's has exact exchange:
-/// Slater exchange with VWN5. FHI-aims uses the PW92 correlation, which changes
+/// The functional of the free atom when the run's has exact exchange and no
+/// parent in [`PARENT_FUNCTIONALS`]: Slater exchange with VWN5. FHI-aims uses the PW92 correlation, which changes
 /// the volume by at most 5.2e-4 relative (H, Li, C, O, Cl, Fe).
-const HYBRID_ATOM_XC: &str = "LDA";
+const NO_PARENT_XC: &str = "LDA";
 
 /// `(n, l)` in the order the shells of a neutral atom fill.
 const FILLING_ORDER: [(usize, usize); 17] = [
@@ -141,25 +141,77 @@ fn shell_electrons(z: i32, n_core: i32) -> Result<[Vec<usize>; 4], FerricError> 
     Ok(out)
 }
 
-/// The functional of the free atom of a run with `config`: the run's own when it
-/// is semi-local, and the LDA when the run has exact exchange (Hartree–Fock and
-/// every hybrid).
+/// The semi-local parent of each hybrid that has one, as `(hybrid, parent)`.
+/// Hybrids are named as [`parent_functional`] normalises them.
 ///
-/// This is FHI-aims' rule: "For DFT-LDA/GGA, the same xc functional [...] is
-/// also used to define the self-consistent free atom. For any methods involving
-/// Hartree-Fock exchange (e.g., hybrid functionals), the free atom is generated
-/// using the pw-lda LDA functional". A meta-GGA run uses its own functional too;
-/// the manual does not cover that case.
-fn atom_functional(config: &RhfConfig) -> Result<String, FerricError> {
+/// Fitted hybrids without a semi-local form of their own (M06-2X, the wB97
+/// family) and the DSD double hybrids have no entry.
+const PARENT_FUNCTIONALS: [(&str, &str); 11] = [
+    ("PBE0", "PBE"),
+    ("PBEH", "PBE"),
+    ("HSE03", "PBE"),
+    ("HSE06", "PBE"),
+    ("SRSHPBE", "PBE"),
+    ("B3LYP", "BLYP"),
+    ("CAMB3LYP", "BLYP"),
+    ("B2PLYP", "BLYP"),
+    ("TPSSH", "TPSS"),
+    ("SCAN0", "SCAN"),
+    ("R2SCAN0", "r2SCAN"),
+];
+
+/// The [`PARENT_FUNCTIONALS`] entry of `name`: a friendly name or a libxc
+/// identifier, in any case and with or without `-` and `_`. Parameters in
+/// parentheses (`SRSH-PBE(...)`) are ignored.
+fn parent_functional(name: &str) -> Option<&'static str> {
+    let key: String = name
+        .chars()
+        .take_while(|c| *c != '(')
+        .filter(|c| !matches!(c, '-' | '_') && !c.is_whitespace())
+        .collect::<String>()
+        .to_uppercase();
+    let key = ["HYBGGAXC", "HYBMGGAXC", "HYBMGGAX"]
+        .iter()
+        .find_map(|prefix| key.strip_prefix(prefix))
+        .unwrap_or(&key);
+    PARENT_FUNCTIONALS
+        .iter()
+        .find(|(hybrid, _)| *hybrid == key)
+        .map(|&(_, parent)| parent)
+}
+
+/// The functional of the free atoms of a run with `config`:
+///
+/// | the run | its free atoms |
+/// |---|---|
+/// | semi-local functional | the same functional |
+/// | hybrid with a semi-local parent ([`PARENT_FUNCTIONALS`]) | the parent |
+/// | any other hybrid, Hartree–Fock | LDA |
+///
+/// Codes agree on the first row only. For hybrids Quantum ESPRESSO takes the
+/// density in the pseudopotential file, so its generating functional; libmbd's
+/// PySCF interface solves the atom with the hybrid itself and refuses
+/// Hartree–Fock; FHI-aims' manual gives an LDA atom under `valence` and says
+/// under `atomic_solver_xc` that the choice for hybrids varies.
+///
+/// # Errors
+///
+/// A functional name libxc does not resolve.
+pub fn free_atom_functional(config: &RhfConfig) -> Result<String, FerricError> {
     let Some(name) = config.xc.as_deref() else {
-        return Ok(HYBRID_ATOM_XC.to_string());
+        return Ok(NO_PARENT_XC.to_string());
     };
     let def = xc_def_from_name(name).map_err(|e| {
         FerricError::General(format!("spherical free atom: functional {name}: {e}"))
     })?;
     let mix = k_mix_from_xc_def(&def);
     let semilocal = mix.sr == 0.0 && mix.lr == 0.0;
-    Ok(if semilocal { name } else { HYBRID_ATOM_XC }.to_string())
+    let atom = if semilocal {
+        name
+    } else {
+        parent_functional(name).unwrap_or(NO_PARENT_XC)
+    };
+    Ok(atom.to_string())
 }
 
 /// One angular momentum of the atom's basis.
@@ -211,7 +263,7 @@ pub struct SphericalFreeAtom {
 impl SphericalFreeAtom {
     /// Solve neutral element `z` in basis `bs` with the numerical settings of
     /// `config` (grid, density fitting of J, thresholds, relativity, memory)
-    /// and the functional [`atom_functional`] picks. The molecule's
+    /// and the functional [`free_atom_functional`] picks. The molecule's
     /// environment, starting density and convergence aids are not used.
     ///
     /// # Errors
@@ -257,7 +309,7 @@ impl SphericalFreeAtom {
         let channels = channels(sym, &prep, &s, electrons)?;
 
         let mut atom_config = config.clone();
-        atom_config.xc = Some(atom_functional(config)?);
+        atom_config.xc = Some(free_atom_functional(config)?);
         atom_config.xc_omega = None;
         let xc = crate::rhf::molecular_ks_xc(&molecule, &basis, &atom_config, None)?
             .ok_or_else(|| FerricError::General("spherical free atom: no functional".into()))?;
@@ -406,22 +458,38 @@ mod tests {
         assert!(shell_electrons(53, 7).is_err());
     }
 
-    /// Hartree–Fock and hybrid runs take the LDA atom, semi-local ones their
-    /// own functional.
+    /// Each run's free-atom functional, under every spelling of a name, and
+    /// every name in the table resolves.
     #[test]
-    fn exact_exchange_runs_take_the_lda_atom() {
+    fn hybrids_take_their_parents_atom() {
         let xc = |name: Option<&str>| {
             let c = RhfConfig {
                 xc: name.map(str::to_string),
                 ..RhfConfig::default()
             };
-            atom_functional(&c).unwrap()
+            free_atom_functional(&c).unwrap()
         };
+        for (run, atom) in [
+            ("PBE", "PBE"),
+            ("r2SCAN", "r2SCAN"),
+            ("PBE0", "PBE"),
+            ("pbe0", "PBE"),
+            ("HYB_GGA_XC_PBEH", "PBE"),
+            ("HSE06", "PBE"),
+            ("HYB_GGA_XC_HSE06", "PBE"),
+            ("SRSH-PBE(alpha=0.35, eps=37.5, omega=0.192)", "PBE"),
+            ("B3LYP", "BLYP"),
+            ("TPSSh", "TPSS"),
+            ("SCAN0", "SCAN"),
+            ("M06-2X", "LDA"),
+            ("wB97X-V", "LDA"),
+        ] {
+            assert_eq!(xc(Some(run)), atom, "{run}");
+        }
         assert_eq!(xc(None), "LDA");
-        assert_eq!(xc(Some("PBE0")), "LDA");
-        assert_eq!(xc(Some("HSE06")), "LDA");
-        assert_eq!(xc(Some("PBE")), "PBE");
-        assert_eq!(xc(Some("r2SCAN")), "r2SCAN");
+        for (_, parent) in PARENT_FUNCTIONALS {
+            assert_eq!(xc(Some(parent)), parent, "{parent} is not semi-local");
+        }
     }
 
     /// The density holds the atom's electrons and is spherical by

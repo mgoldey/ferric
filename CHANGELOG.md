@@ -17,9 +17,13 @@ the files only.
 
 - **TS and MBD free atoms are spherical and not spin-polarised, as in FHI-aims.**
   Both the Hirshfeld weights and the free volumes of the ratios use them. TS C6
-  and MBD@rsSCS energies change; there is no setting for the old convention. A
-  run with exact exchange (Hartree-Fock, hybrids) takes an LDA free atom, also as
-  in FHI-aims. Hirshfeld charges and the RPA polarizability partition keep the
+  and MBD@rsSCS energies change; there is no setting for the old convention. The
+  switch is for agreement with the other codes. **Against experiment (DOSD) H2 and
+  CH4 get worse**: 9.17 to 6.28 a.u. for 12.1, and 136.8 to 110.3 for 129.7. H2O
+  and benzene get better: 49.1 to 42.5 for 45.3, and 1994 to 1748 for 1765. A
+  hybrid takes the atom of its semi-local parent (PBE for PBE0 and HSE06, BLYP for
+  B3LYP); Hartree-Fock and hybrids without a parent take the LDA atom. The output
+  names the atom's functional. Hirshfeld charges and the RPA polarizability partition keep the
   spin-polarised atoms. In aug-cc-pVDZ (PySCF prototype; the old column already
   has the converged volumes of the next entry):
 
@@ -29,10 +33,11 @@ the files only.
   | H2O, PBE | 49.14 | 42.47 | -2.463 | -2.409 |
   | CH4, PBE | 136.77 | 110.32 | -9.530 | -9.611 |
   | C6H6, PBE | 1993.6 | 1748.0 | -79.82 | -77.48 |
-  | H2, PBE0 | 8.69 | 5.40 | -0.879 | -0.768 |
-  | H2O, PBE0 | 45.61 | 38.36 | -2.435 | -2.376 |
-  | CH4, PBE0 | 132.46 | 103.40 | -9.555 | -9.661 |
-  | C6H6, PBE0 | 1984.4 | 1717.2 | -79.56 | -76.88 |
+  | H2, PBE0 | 8.69 | 5.95 | -0.799 | -0.713 |
+  | H2O, PBE0 | 45.61 | 39.53 | -2.152 | -2.101 |
+  | CH4, PBE0 | 132.46 | 107.01 | -8.221 | -8.281 |
+  | CH3OH, PBE0 | 229.5 | 197.6 | -13.31 | -13.10 |
+  | C6H6, PBE0 | 1984.4 | 1741.7 | -69.72 | -67.69 |
 - **TS and MBD volume ratios are converged in the density tail, and smooth.** The
   Hirshfeld volumes of the molecule and of the free atoms come from one
   atom-centred grid. Before, a density floor cut the free hydrogen atom (4% of
