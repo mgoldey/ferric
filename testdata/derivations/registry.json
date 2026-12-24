@@ -2006,6 +2006,14 @@
       "scripts": [
         "scripts/ts_volume_ratio_sympy.py"
       ]
+    },
+    "ks-omega-tuning": {
+      "book": [
+        "book/src/09-kohn-sham/04-hybrids.md#hybrids-tuning"
+      ],
+      "scripts": [
+        "scripts/omega_tuning_sympy.py"
+      ]
     }
   },
   "gaps": {
@@ -2068,12 +2076,6 @@
       "reason": "the masked Riccati solve is proven only in its exact limit (eps = 0, where it is the drpa method); no script or external reference checks the finite-threshold error model",
       "book": [
         "book/src/18-rpa/06-local-drpa.md#local-drpa"
-      ]
-    },
-    "ks-omega-tuning": {
-      "reason": "tune_omega runs the range-separated hybrid of ks-hybrid-rsh at several omega; the tuning criterion J(omega) (the ionization-potential condition) is a definition stated in book section #hybrids-tuning, and the golden-section bookkeeping (11 steps from 0.9 to 5e-3, the best evaluated point returned) is checked against PySCF there but transcribed in no sympy script",
-      "book": [
-        "book/src/09-kohn-sham/04-hybrids.md#hybrids-tuning"
       ]
     }
   }

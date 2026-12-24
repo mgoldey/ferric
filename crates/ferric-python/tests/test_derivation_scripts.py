@@ -339,6 +339,24 @@ CASES = [
         ],
     ),
     (
+        "omega_tuning_sympy.py",
+        20,
+        [
+            (
+                "return eps_homo + e_cation - e_neutral",
+                "return -eps_homo + e_cation - e_neutral",
+                "FAIL [curvature]",
+            ),
+            ("INVPHI = 0.6180339887498949", "INVPHI = 0.6", "FAIL [search-steps]"),
+            ("if fc < fd:", "if fc > fd:", "FAIL [best-in-bracket]"),
+            (
+                "return coul[i, j] - exch[i, j]",
+                "return coul[i, j]",
+                "FAIL [koopmans-frozen]",
+            ),
+        ],
+    ),
+    (
         "laplace_open_shell_sos_sympy.py",
         15,
         [
