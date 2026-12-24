@@ -221,7 +221,7 @@ mol = ferric.Molecule.from_xyz("testdata/molecules/oh.xyz", multiplicity=2)
 bs = ferric.BasisSet.bundled("cc-pvdz")
 aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 
-r = ferric.run_u_gw(mol, bs, aux, method="g0w0", n_quad=100, trunc_thresh=0.0)
+r = ferric.run_u_gw(mol, bs, aux, method="g0w0", n_quad=100, u0=0.5, trunc_thresh=0.0)
 mo = list(r.mo_indices)
 for spin, nocc, emf, eqp in (("alpha", 5, r.eps_mf_a, r.eps_qp_a), ("beta", 4, r.eps_mf_b, r.eps_qp_b)):
     h, l = mo.index(nocc - 1), mo.index(nocc)

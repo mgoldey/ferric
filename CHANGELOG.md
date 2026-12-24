@@ -15,6 +15,30 @@ the files only.
 
 ### Changed
 
+- **One frequency rule for every RPA energy and gradient, with a printed error
+  bound.** `pdep-rpa`, `rs-mp2-rpa`, `drpa`, their gradients and the Python
+  drivers use 20 points of an elliptic midpoint rule placed on the range of the
+  orbital-energy differences (`quadrature = "elliptic"`). They used 20, 16 or 48
+  Gauss-Legendre points at `u0 = 0.5` depending on the kind and task, with no
+  error estimate: 20 points missed water/cc-pVDZ by 3.4e-6 Ha, and 48 points
+  all-electron Ne/cc-pVQZ by 1.3e-5 Ha. The run prints the grid and its bound and
+  warns above 1e-6. `u0` without `quadrature` selects Gauss-Legendre; an input
+  that names only `n_quad` now runs the elliptic rule with that many points.
+- **RPA, GW and BSE are full rank by default.** An unset `trunc_thresh` is 0 for
+  every kind and task, `gradient = "fd"` included; it was 1e-4 except for
+  `rs-mp2-rpa`, `drpa` and the analytic gradient. Name `trunc_thresh = 1e-4` for the old
+  runs. GW and BSE hold more memory at full rank; a run whose budget no longer
+  fits is refused before the SCF with that key in the message.
+- **GW and BSE share one default grid**: Gauss-Legendre with 28 points at
+  `u0 = 1.5`. GW used 40 and `bse-tda` 20 points at `u0 = 0.5`. `n_quad` without
+  `u0` still runs at `u0 = 0.5`.
+- **`chi0_sparsity = "auto"` no longer screens.** It switched to the
+  Boys-screened χ₀ at 30 atoms, so the approximation depended on the size of the
+  molecule. It now runs dense and warns; `"boys"` asks for the screening.
+- **Open-shell `pdep-rpa`, `gw` and `mp2-v` honour `[scf] mom_after_iter`.** They
+  overwrote it with 5; unset, the UHF is now the one the `uhf` kind solves.
+  `mom_after_iter = 5` restores the old reference. Python `run_u_gw` and
+  `run_u_pdep_rpa` take `scf_mom_after_iter=`.
 - **The RI-J tensor is f64 unless f32 is named.** An energy with RI-J alone (a
   pure or range-separated functional, RIJCOSX) stored it in f32 by default, and
   a tensor that did not fit memory changed to Split-RI-J in f64, so the energy
@@ -125,6 +149,8 @@ the files only.
 
 ### Added
 
+- **`elliptic_quadrature(n_quad, emin, emax)`** in Python: the points, weights and
+  error bound of the RPA frequency rule.
 - **Dropped basis functions are reported.** An SCF in a nearly linearly
   dependent basis drops functions; it now says so: a `lindep` output line
   (threshold, functions kept and dropped, smallest overlap eigenvalue kept), a

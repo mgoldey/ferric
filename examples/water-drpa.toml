@@ -1,6 +1,7 @@
 # EXACT direct RPA (dRPA@HF), closed-shell: ln det(1 + Pi) - tr Pi
-# integrated over imaginary frequency in the dressed aux basis (Gauss-Legendre,
-# 48 points), nothing truncated and no static eigensolve. The drCCD Riccati
+# integrated over imaginary frequency in the dressed aux basis (20 points of the
+# elliptic rule, whose error bound the run prints), nothing truncated and no
+# static eigensolve. The drCCD Riccati
 # solve (Python ferric.run_drpa) and the canonical plasmon formula are
 # algorithms for this same energy.
 #

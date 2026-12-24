@@ -313,8 +313,9 @@ pair sum.
 | 4 | (@eq:casimir-polder-c6-1) for every pair, element-wise tensors, molecular $C_6$ | $N_{\mathrm{atom}}^2 n_u$ | `casimir_polder_c6` |
 
 The TS source skips steps 1–3 apart from the static tensor and the volumes.
-The grid is the run's RPA quadrature: 20-point Gauss–Legendre with
-$u_0 = 0.5$ by default. On the single-pole model with
+The grid must be the same for every molecule, so it is not the elliptic rule of
+the RPA energies: it is 20-point Gauss–Legendre with $u_0 = 0.5$ by default,
+and `n_quad` sets its size (section @sec:quadratures-defaults). On the single-pole model with
 $\omega_{A,B} \approx 0.43\ E_h$ it reproduces the London value to
 $3\times10^{-14}$ relative (`scripts/rpa_c6_polarizability_sympy.py`, check
 `c6-default-grid`); the mapped rule converges geometrically on this

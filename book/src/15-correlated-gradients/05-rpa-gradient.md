@@ -12,11 +12,24 @@ collected frequency by frequency.
 
 The analytic dRPA gradient differentiates the energy of section @sec:pdep at full
 rank (`trunc_thresh = 0`) on a fixed $n$-point imaginary-frequency grid
-$(u_k, w_k)$ of `crates/ferric-rpa/src/quadrature.rs`. Every scheme there
-(Gauss-Legendre, MiniMax, ChebyshevTan) has nodes and weights that depend
-only on $(n, u_0)$, never on the molecule, so the grid has no geometry
+$(u_k, w_k)$ of `crates/ferric-rpa/src/quadrature.rs`. The nodes and weights
+of the Gauss–Legendre, MiniMax and Chebyshev–Tan grids depend only on
+$(n, u_0)$, never on the molecule. On them the grid has no geometry
 derivative, and the result is the exact derivative of the $n$-point sum, not
-of the converged integral. At $n = 6$ it must match a finite difference of
+of the converged integral.
+
+The nodes of the default elliptic rule follow the smallest and largest
+orbital-energy differences (section @sec:quadratures-elliptic). The gradient
+holds them fixed. The term it leaves out is the derivative of the energy with
+respect to $a$ and $b$, and that is the derivative of the quadrature error
+alone: the converged integral does not depend on the interval. The error
+(@eq:rpa-quad-elliptic) varies with $y$ and $K'$ on the scale $K'/(2\pi n)$, and $y$
+and $K'$ follow $\ln a$ and $\ln b$. So the term is of the order of the energy's
+error bound times $2\pi n/K'$, about 20 for water / cc-pVDZ, times the change of
+$\ln a$ or $\ln b$ per Bohr. With a bound of $2\times10^{-14}$ Ha there it cannot
+be seen.
+
+On a coarse Gauss–Legendre grid the distinction shows. At $n = 6$ it must match a finite difference of
 the 6-point energy, which differs from the 40-point one by
 $3\times10^{-4}$ Ha/Bohr on distorted H2O. The route is the
 frequency-integrated relaxed density of Burow, Bates, Furche and Eshuis. The
@@ -375,7 +388,7 @@ product per virtual: the RI-MP2 density cost times $n$.
 | Option | Values | Default | Effect |
 |---|---|---|---|
 | `[rpa] gradient` (Python `rpa_gradient`) | `"fd"`, `"analytic"` | this one where `check_analytic_scope` accepts the configuration, else `"fd"` | the finite-difference gradient (3-point, $6N_{\mathrm{at}}$ energies) or this one |
-| `[rpa] n_quad`, `u0`, `quadrature` | | as in section @sec:quadratures | the grid that is differentiated |
+| `[rpa] n_quad`, `u0`, `quadrature` | | as in section @sec:quadratures: elliptic, 20 points, the energy's grid | the grid that is differentiated |
 | `[rpa] frozen_core` | integer | as for the energy | the core-active block |
 
 An explicit `"analytic"` raises, and an unset gradient falls back to `"fd"`

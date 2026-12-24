@@ -125,7 +125,7 @@ mol = ferric.Molecule.from_xyz("testdata/molecules/water.xyz")
 bs = ferric.BasisSet.bundled("cc-pvdz")
 aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 
-kw = dict(n_quad=100, trunc_thresh=0.0)
+kw = dict(n_quad=100, u0=0.5, trunc_thresh=0.0)
 cx = ferric.run_gw(mol, bs, aux, method="cohsex", **kw)
 g0 = ferric.run_gw(mol, bs, aux, method="g0w0", **kw)
 print(" MO   eps_HF(eV)  COHSEX(eV)  G0W0(eV)  Z_cohsex")

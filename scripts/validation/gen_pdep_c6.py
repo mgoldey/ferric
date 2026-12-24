@@ -8,9 +8,9 @@ WHAT FERRIC COMPUTES (read from the loops, not the doc comments)
 ----------------------------------------------------------------
 `ferric_rpa::dispersion::pdep_dynamic_polarizability(.., Becke, None)` returns
 
-  freqs, weights   `quadrature::build_quadrature(&cfg.quadrature)`. Default
-                   config = MiniMax, n = 20, which is the Gauss-Legendre map
-                   w = u0 (1+x)/(1-x) with u0 = optimized_u0(20) = 0.5 and
+  freqs, weights   `quadrature::build_quadrature` on `range_free()` of the config's
+                   quadrature. By default that is Gauss-Legendre, n = 20:
+                   w = u0 (1+x)/(1-x) with u0 = 0.5 and
                    weight w_GL * 2 u0 / (1-x)^2. Reproduced here with
                    numpy.polynomial.legendre.leggauss (an independent GL
                    routine); the Rust test asserts ferric's nodes equal these.
@@ -105,7 +105,7 @@ CASES = (
 )
 SWAP_AUX = "def2-universal-jkfit"  # negative control the Rust test swaps in
 
-# ferric PdepRpaConfig::default().quadrature: MiniMax, n = 20 -> GL map, u0 = 0.5
+# ferric PdepRpaConfig::default().quadrature.range_free(): Gauss-Legendre, n = 20, u0 = 0.5
 N_QUAD = 20
 U0 = 0.5
 

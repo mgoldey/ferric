@@ -191,8 +191,7 @@ so both spins must share one $M$.
 - A restricted (closed-shell) result passed to the unrestricted driver.
 - A spin whose highest occupied orbital is not below its lowest virtual.
   Some $\Delta_i^a \le 0$ then, and the frequency integral is undefined.
-- The Boys-screened $\chi_0$ (`chi0_sparsity = "boys"`, or `"auto"` when it
-  resolves to Boys), whose screened tiles are built from restricted orbitals.
+- The Boys-screened $\chi_0$ (`chi0_sparsity = "boys"`), whose screened tiles are built from restricted orbitals.
 
 ## The singles of a ROHF reference {#open-shell-dielectric-singles}
 

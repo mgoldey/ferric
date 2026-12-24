@@ -438,9 +438,12 @@ Each form costs something different, which is why each has one job.
 Step 2 is one symmetric rank-$k$ update (SYRK) of the scaled factor, a BLAS3
 operation.
 
-`exact_drpa_config` fixes `trunc_thresh = 0`, Gauss–Legendre with 48 nodes at
-$u_0 = 0.5$, the dense $\chi_0$ and no eigenvalue requests. That is exactly
-the condition under which `run_pdep_rpa_energy` skips the static eigensolve.
+`exact_drpa_config` is the default `PdepRpaConfig` with the frozen core and the
+memory budget of the run: `trunc_thresh = 0`, 20 nodes of the elliptic rule
+(section @sec:quadratures-elliptic), the dense $\chi_0$ and no eigenvalue
+requests. That is exactly the condition under which `run_pdep_rpa_energy` skips
+the static eigensolve, so `drpa` and a default `pdep-rpa` energy are the same
+calculation.
 Any other setting falls back to the PDEP route of section @sec:pdep, and the
 reason is printed. The log line and the certificate name the route taken.
 
@@ -472,13 +475,14 @@ committed tests named there.
 
 | Quantity | Systems | Error | Test |
 |---|---|---|---|
-| Frequency route vs an independent numpy plasmon dRPA on PySCF integrals | H2, water, n-butane at 6-31G and cc-pVDZ, n-octane at 6-31G, every frozen core | $\le 2.7\times10^{-10}$ Ha | `crates/ferric-rpa/tests/validation_drpa_frequency.rs` |
+| Frequency route vs an independent numpy plasmon dRPA on PySCF integrals | H2, water, n-butane at 6-31G and cc-pVDZ, n-octane at 6-31G, every frozen core | within $3\times10^{-10}$ Ha plus rounding | `crates/ferric-rpa/tests/validation_drpa_frequency.rs` |
 | Riccati route vs the same references | same | $\le 3.0\times10^{-11}$ Ha | `crates/ferric-mp2/tests/validation_drpa_amplitude.rs` |
 | Riccati vs frequency route | water and n-hexane / cc-pVDZ | $\le 4.3\times10^{-11}$ Ha | `crates/ferric-rpa/tests/validation_drpa_frequency.rs` |
 
-The frequency-route bar, $2.7\times10^{-10}$ Ha, is the number the
-quadrature convergence table gives at 48 nodes (section @sec:quadratures). The Riccati
-route has no quadrature.
+The quadrature error of the frequency route is bounded, and the run prints the
+bound (section @sec:quadratures-elliptic); in these systems it is far below the
+bar. What remains is the difference of the SCF and the integrals between the
+codes, and rounding. The Riccati route has no quadrature.
 
 ## Sources {#drpa-three-ways-sources}
 
