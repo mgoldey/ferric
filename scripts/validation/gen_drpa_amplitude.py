@@ -9,7 +9,7 @@ equations in the Boys-localized basis, B_iajb = 2 (ia|jb) over the ACTIVE
 occupieds (the lowest `frozen_core` canonical MOs dropped), Coulomb-metric
 density fitting with the aux basis passed in, E_c = 1/2 sum B o T. At eps = 0
 nothing is truncated and the Riccati root equals the plasmon-formula dRPA
-(proof notebook wiki/notebooks/12-amplitude-threshold-drpa.ipynb). ferric's
+(book/src/18-rpa/01-drpa-three-ways.md). ferric's
 in-crate reference `canonical_plasmon_drpa` states the spin factors this
 script reproduces:
 

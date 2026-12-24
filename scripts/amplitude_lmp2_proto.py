@@ -9,8 +9,7 @@ pattern, masked preconditioned-CG amplitude solve, Hylleraas-variational
 energy. NO sparse maps / local DF here: J is exact dense. Nothing about
 speed or scaling may be quoted from this prototype.
 
-Design note: wiki/amplitude-threshold-lmp2.md (anchor + artifact hypothesis
-defined there BEFORE any sweep).
+Derivation: book/src/13-local-mp2/01-amplitude-lmp2.md.
 
 Usage (always under a memory cap, 1 CPU):
   scripts/ferric-limited --max=1500M --high=1200M -- \

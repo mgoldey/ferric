@@ -273,7 +273,7 @@ $p > q$ (module documentation of `crates/ferric-ci/src/casscf.rs`).
   `crates/ferric-mp2/src/orbital_rotation.rs` records that the closed-shell
   driver once used the reversed Cayley form. Any derivation older than that
   module is suspect for the sign of $\kappa$ and of the gradient.
-- `wiki/sympy_derivations.md:210-211` writes the generator as the operator
+- Some derivations write the generator as the operator
   $\hat\kappa = \sum_{ai}\kappa_{ai}(a^\dagger_a a_i - a^\dagger_i a_a)$. That
   matches the matrix convention above.
 - The letter $\kappa$ has two other meanings in the sources. It is the

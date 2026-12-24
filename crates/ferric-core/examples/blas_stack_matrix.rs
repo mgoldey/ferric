@@ -16,8 +16,9 @@
 //! `FERRIC_PRINT_BLAS_CONFIG=1` prints `openblas_get_config()` and the thread
 //! counts OpenBLAS reports.
 //!
-//! This is the reproducer behind wiki/notes/blas-threads-2026-11-08; it is kept
-//! so the crash matrix can be re-measured against a different OpenBLAS.
+//! This is the reproducer behind the stack size of `ferric_core::blas_threads`;
+//! it is kept so the crash matrix can be re-measured against a different
+//! OpenBLAS.
 
 use ndarray::Array2;
 use ndarray_linalg::{Cholesky, Determinant, Eigh, Inverse, UPLO};

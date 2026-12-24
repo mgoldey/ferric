@@ -1005,8 +1005,8 @@ fn sigma_c_at_nodes_from_screened(
 /// ([`sigma_c_at_z_product`]) whenever the W quadrature is a scaled
 /// Gauss–Legendre rule, and falls back to the plain sum of [`sigma_c_at_z`]
 /// otherwise. The closed-shell drivers (G0W0, evGW₀, evGW, and the MPI
-/// sweep) all come through here. Measured against the exact Casida pole sum
-/// (wiki/notes/gw-deep-states-2026-11-09): the plain sum does not converge
+/// sweep) all come through here. Measured against the exact Casida pole sum:
+/// the plain sum does not converge
 /// in `n_quad` for states away from the frontier (H2O/cc-pVDZ G0W0@PBE
 /// HOMO−2: +136, −102, −9.7 meV from the exact-Σc QP at 40, 100, 200
 /// points), the product rule is within 0.004 meV from 40 points on.

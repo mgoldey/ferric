@@ -10,7 +10,7 @@ inside an install prefix of that version reproduces the file byte for byte.
 | `2.13.1/` | conda-forge `libint-2.13.1-h83f5b4b_0.conda` (`scripts/install-libint.sh`) | `890ab0261a2be2517d3d4cedfd7d07e2a1c6be7b6f057dc7ea2ea418e17067c1` | `0x0f6f0c23194e18ad` |
 
 Override sha256 (what `patch -p1` of the committed `.patch` onto the stock file reproduces): 2.7.2
-`3a419864297b2d39b7f4a0b5edd54d2497b43b98ae40e0bac5c39c55506f93c9`, 2.13.1
+`d81eb1f4ead264d17eea725ce96fa0742cf4fdeefb746b8ba046788f714fed96`, 2.13.1
 `14c8bdfd4d8fb41e0c4e5091de1c45e84fe5f5840c6cdcfb1c40419a368f343e`.
 
 Windows (MSVC) portability: both overrides map `posix_memalign` to `_aligned_malloc` under `_MSC_VER`, free the two
@@ -465,8 +465,8 @@ Coverage is libint **2.7.2 only**. The tracked terf patch fails 3 of 3 hunks on 
 `FERRIC_REQUIRE_PATCHED_BOYS=1`) and keeps every defect listed above. Porting the terf patch to 2.13.1 is a remaining
 #234 item.
 
-A `FERRIC_LIBINT2_TERF` build uses a libint 2.7.2 prefix with ferric's terf patches applied
-(`wiki/perf-tasks/patches/libint2-terf-*.patch`). The `boys.h` part of that patch adds `os_core_ints::terf_gm_eval`, which
+A `FERRIC_LIBINT2_TERF` build uses a libint 2.7.2 prefix with ferric's terf patches applied, one
+each to `boys.h`, `boys_fwd.h`, `engine.h` and `engine.impl.h`; only the first is in this repository. It adds `os_core_ints::terf_gm_eval`, which
 derived from a `CoreEvalScratch` holding a `std::vector` (never used: the hook fills `Gm` directly) and had a
 non-`const` `operator()`. Stock `GenericGmEval::eval` copied it per primitive quartet, i.e. one heap allocation and free
 per call, and the prefix's `boys.h` was not hash-matched, so the override (and with it the erf/erfc copy fix and the
@@ -474,8 +474,8 @@ per call, and the prefix's `boys.h` was not hash-matched, so the override (and w
 
 The change:
 
-* `build_support/boys_policy.rs` lists the terf-patched 2.7.2 `boys.h` (stock 2.7.2 plus `2.7.2/libint2-terf-boys.h.patch`,
-  a byte-identical copy of the wiki's `libint2-terf-boys.h.patch`; FNV-1a 64 `0xb793aeae3c7decd3`, sha256
+* `build_support/boys_policy.rs` lists the terf-patched 2.7.2 `boys.h` (stock 2.7.2 plus `2.7.2/libint2-terf-boys.h.patch`;
+  FNV-1a 64 `0xb793aeae3c7decd3`, sha256
   `fd1748b349c1d3b41924d11f5c85cdcf6c6bba2c004881645bb138a463e0dafd`) as `TERF_BOYS_H_FNV1A64`. For it build.rs puts
   `2.7.2/` first on the include path, like for stock 2.7.2, and also defines `FERRIC_LIBINT2_TERF_BOYS`.
 * The 2.7.2 override defines `terf_gm_eval` only under `FERRIC_LIBINT2_TERF_BOYS` (three guarded blocks: `<array>`, the

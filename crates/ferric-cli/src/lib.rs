@@ -3329,7 +3329,8 @@ fn mask_certificate_lines(m: &ferric_mp2::lmp2_mask_certificate::MaskCertificate
 /// reference and the error against it are printed only with `[local]
 /// reference = true` (OPT-IN: it is a full N^5 canonical RI-MP2 over the
 /// global 3-index tensor -- the object the integral-direct path exists to
-/// avoid). Measured record of the direct path: wiki/amplitude-threshold-lmp2.md.
+/// avoid). The direct path is described in
+/// `book/src/13-local-mp2/02-integral-direct.md`.
 ///
 /// `op` is the correlation operator: the system's Coulomb operator for
 /// `rimp2`, the attenuated one for `att-rimp2` (`run_att_rimp2_local`).
@@ -7504,7 +7505,7 @@ fn export_pdep_npz_bundle(
                 "note: NPZ c6_iso/c6_aniso are per-atom PAIR tensors, not the \
                          molecular C6 total — do not sum them to approximate it (can be \
                          20-58% off). Read the NPZ key \"c6_molecular_iso\" for the \
-                         correct DOSD-comparable value (project wiki: dosd-c6-rpa-vs-ts.md). \
+                         value to compare with experiment (site/src/using/export.md). \
                          The per-atom arrays are a PARTITION CONVENTION, not an \
                          observable; the NPZ keys \"c6_partition\"/\"c6_source\" record \
                          which one produced them (decode with .tobytes().decode())."

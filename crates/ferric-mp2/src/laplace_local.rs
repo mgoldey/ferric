@@ -14,8 +14,8 @@
 //!
 //! The first version of this module kept the virtual index in AOs, with the
 //! AO virtual pseudo-density `Q(t) = C_v e^{-tε} C_vᵀ`, and truncated that AO
-//! index to a sphere around each LMO. Measured on C12H26/6-31G (2026-11-07,
-//! wiki/notes/laplace-aosparse-2026-11-07/): E_OS = -8.01 / -0.940 / -0.924 /
+//! index to a sphere around each LMO. Measured on C12H26/6-31G
+//! (2026-11-07): E_OS = -8.01 / -0.940 / -0.924 /
 //! -0.871 Ha at r = 4 / 6 / 8 / 10 Bohr, against the exact -0.8654 (STO-3G
 //! hid this). The cause is the AO cut itself (see TA below): it breaks the
 //! orthogonality of the virtual side to LMO i. With localized virtuals the

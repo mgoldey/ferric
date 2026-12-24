@@ -349,7 +349,7 @@ orbitals, plus 1e-10 Ha. PySCF's gradients (2e-7 to 1e-6) set it.
   | 12e in 12 | 853,776 | not run | 0.83 / 0.18 s | 15.4 / 5.0 s | not run |
 
   The CAS-CI wall includes the integral transform; peak RSS at 12e in 12
-  is 0.31 GB. Raw logs: `wiki/notes/t020-sigma-2026-11-06/`.
+  is 0.31 GB.
 - The Davidson subspace needs `2 * max_subspace * N_det * 8` bytes.
   `memory_budget_bytes` bounds the integral transform and the subspace;
   `None` resolves through `FERRIC_MEM_BUDGET_GB`, then 0.8 of available RAM,

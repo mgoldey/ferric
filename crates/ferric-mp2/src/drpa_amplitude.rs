@@ -1,7 +1,7 @@
 //! Amplitude-threshold direct RPA (drCCD Riccati) in the localized basis —
-//! Rust port of `scripts/amplitude_rpa_proto.py`, built AFTER the SymPy
-//! proof notebook `wiki/notebooks/12-amplitude-threshold-drpa.ipynb`, which
-//! establishes everything the anchors here rely on:
+//! Rust port of `scripts/amplitude_rpa_proto.py`. The derivation is
+//! `book/src/18-rpa/06-local-drpa.md` and `01-drpa-three-ways.md`. What the
+//! anchors here rely on:
 //!
 //! 1. the drCCD Riccati root ≡ the plasmon-formula dRPA energy (exact
 //!    symbolic scalar; 50-digit matrix identity) — so the canonical-plasmon
@@ -34,11 +34,9 @@
 //! `riccati_masked_solve`. `amplitude_drpa_dense` (the original V1
 //! dense compound-space solver) is retained as the independent
 //! cross-check. Nothing here carries a cost or scaling claim of its own —
-//! the assembly's measured record lives in
-//! `wiki/amplitude-threshold-lmp2.md` §27-§31. dRPA also has no
-//! same-spin exchange diagrams by FORMULATION (see the SS section of
-//! `wiki/amplitude-threshold-drpa.md`) — that is not a property of the
-//! threshold. Closed-shell, library-only.
+//! the assembly is measured in `book/src/13-local-mp2/02-integral-direct.md`.
+//! dRPA also has no same-spin exchange diagrams by FORMULATION — that is not a
+//! property of the threshold. Closed-shell, library-only.
 
 use ferric_scf::PreparedAux;
 use ndarray::{s, Array2, Array4};
@@ -106,8 +104,10 @@ pub struct AmplitudeDrpaConfig {
     /// behavior EXACTLY (always fp_rtol, independent of eps — including at
     /// eps = 0, where eps_rtol_factor * eps = 0 regardless of the factor,
     /// so the eps=0 exactness anchors are unaffected either way). `Some(c)`
-    /// activates the link; calibrated value and subdominance evidence are
-    /// in wiki/amplitude-threshold-drpa.md.
+    /// activates the link. The front ends' value is
+    /// [`ACCELERATED_EPS_RTOL_FACTOR`]; `eps_linked_rtol_is_subdominant_to_truncation`
+    /// (`tests/drpa_amplitude.rs`) holds the added error to 10% of the
+    /// truncation error.
     pub eps_rtol_factor: Option<f64>,
 }
 

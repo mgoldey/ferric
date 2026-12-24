@@ -19,10 +19,9 @@
 //!
 //! Thompson & Ochsenfeld, "Distance-including rigorous upper bounds and tight
 //! estimates for two-electron integrals over long- and short-range operators",
-//! J. Chem. Phys. 147, 144101 (2017), doi:10.1063/1.4994190. Read locally from
-//! the verbatim reprint as Publication I of Thompson's LMU dissertation,
-//! `wiki/papers/thompson-2020-lmu-dissertation-integral-bounds.pdf`, PDF pages
-//! 63-72. The published abstract separates the two families explicitly:
+//! J. Chem. Phys. 147, 144101 (2017), doi:10.1063/1.4994190. Read from
+//! the verbatim reprint as Publication I of Thompson's dissertation (LMU
+//! Munich, 2020), PDF pages 63-72. The published abstract separates the two families explicitly:
 //!
 //!   - a **rigorous** bound (CSB, Eq. (8)), demonstrated for operators with
 //!     *exponential distance decay* (`e^-r12` and `erfc(0.11 r12)/r12`);

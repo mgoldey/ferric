@@ -7,7 +7,7 @@
 //! npts)` χ/∇χ cache per Newton macro step, re-evaluate libxc's second
 //! derivatives on every product, and back-project over the whole grid with
 //! no screening, twice (one GEMM chain per spin) even for a closed shell.
-//! Measured on C8H18/def2-TZVP PBE (wiki/notes/scf-second-order-cost-2026-11):
+//! Measured on C8H18/def2-TZVP PBE:
 //! 3.6 s per product against ~0.2 s for a whole production V_xc build.
 //!
 //! # What

@@ -1,5 +1,5 @@
 //! Classical external potentials: fixed point charges and a uniform
-//! external electric field. See wiki/superpowers/specs/2026-07-10-external-potentials-design.md.
+//! external electric field. Derivation: `book/src/23-embedding/01-external-potentials.md`.
 
 use crate::mol::Molecule;
 use crate::special::erf;

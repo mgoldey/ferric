@@ -1,5 +1,5 @@
 //! SR-MP2 + LR-RPA range-separated correlation (Δ-form B and coupled-rings T).
-//! See wiki/superpowers/specs/2026-06-09-sr-mp2-lr-rpa-design.md.
+//! See `book/src/26-rs-mp2-rpa/04-two-formulations.md`.
 
 use std::collections::BTreeSet;
 

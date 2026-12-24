@@ -522,7 +522,7 @@ fn ts_volume_ratios(
                      come from a live SCF on the same integration scale as the \
                      molecular volume; the old hardcoded-table fallback was \
                      removed because it is on a mismatched scale and was never \
-                     sourced for most elements (project wiki: vol-free-verification.md). \
+                     sourced for most elements. \
                      Refusing to fabricate a C6 from a mismatched denominator \
                      (same convention as the Z>18 hard-error path — see \
                      ts_atom_params). Use \

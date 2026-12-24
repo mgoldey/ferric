@@ -1,6 +1,6 @@
 //! Anchors for the amplitude-threshold dRPA (Rust port of
 //! scripts/amplitude_rpa_proto.py). The formulation identities behind these
-//! bars are PROVED in wiki/notebooks/12-amplitude-threshold-drpa.ipynb
+//! bars are PROVED in book/src/18-rpa/01-drpa-three-ways.md and 06-local-drpa.md
 //! (Riccati ≡ plasmon exactly; rotation invariance; first-order error
 //! structure), so a failure here is an implementation bug by construction.
 use ferric_core::basis;
@@ -413,9 +413,8 @@ fn diis_matches_plain_fixed_point() {
 
 /// ε-linked stopping tolerance: loosening the fixed-point rtol down to
 /// ~ε must stay sub-dominant to the eps truncation error itself — the
-/// REQUIRED measurement before eps_rtol_factor gets a non-None default.
-/// Calibration table + the c value chosen are in
-/// wiki/amplitude-threshold-drpa.md (dated section).
+/// measurement behind `ACCELERATED_EPS_RTOL_FACTOR`; the value chosen is
+/// explained at `c` below.
 #[test]
 fn eps_linked_rtol_is_subdominant_to_truncation() {
     let su = setup("water.xyz", "6-31g", "cc-pvdz-ri");
@@ -440,7 +439,7 @@ fn eps_linked_rtol_is_subdominant_to_truncation() {
     // (r_tight.e_corr_plasmon_canonical is the eps=0-class continuum
     // limit); the truncation error is what tightening rtol can never fix.
     let trunc = (r_tight.e_corr - r_tight.e_corr_plasmon_canonical).abs();
-    // calibrated c: see wiki/amplitude-threshold-drpa.md. c=1.0 looked
+    // calibrated c: c=1.0 looked
     // safe on alkane_8/alkane_12 (1.5-2.5% of truncation) but FAILS on
     // water at eps=1e-3 (86% of a much smaller truncation error, 4.2e-5
     // vs the alkanes' ~1e-2) — a genuine per-system truncation-scale

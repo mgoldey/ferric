@@ -2462,8 +2462,8 @@ pub fn check_alpha_diagonal_positive(
          reproduces it, and the bare-exchange limit matches PySCF CPHF). REMEDY: re-run with a nonzero scissor (~0.3-0.4 Ha for small \
          molecules; [gw] scissor in the CLI TOML, scissor= in Python) to widen the diagonal \
          toward the true GW gap, or source the diagonal from real G0W0 quasiparticle energies. \
-         Full diagonal: ({:+.6e}, {:+.6e}, {:+.6e}). Root cause: \
-         project wiki, rpax-negative-diagonal-investigation.md",
+         Full diagonal: ({:+.6e}, {:+.6e}, {:+.6e}). See \
+         site/src/methods/rpa-gw.md",
         tensor[0][0], tensor[1][1], tensor[2][2]
     )))
 }

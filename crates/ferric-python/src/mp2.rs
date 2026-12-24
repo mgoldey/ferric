@@ -1683,8 +1683,7 @@ pub(crate) fn drpa_result_to_dict(
 /// max(1e-12, eps_rtol_factor*eps)); `0.0` disables it. It is a no-op at
 /// eps = 0, so it is a ValueError on the exact method. Both knobs change
 /// which point on the same truncated-equation solution manifold is returned,
-/// calibrated to stay within ~10% of eps's own truncation error
-/// (wiki/amplitude-threshold-drpa.md, "Subdominance calibration").
+/// calibrated to stay within ~10% of eps's own truncation error.
 ///
 /// Returns a dict: e_corr, e_corr_plasmon_canonical, total_energy,
 /// rhf_energy, keep_fraction, pair_fraction, iterations, relres, converged,

@@ -1,7 +1,7 @@
 //! Anchors for SOSEX and rCCD (RPAx).
 //!
 //! The identities behind these bars are PROVED against a full spin-orbital
-//! antisymmetrized Riccati oracle in `wiki/notebooks/15-sosex-rccd.ipynb`,
+//! antisymmetrized Riccati oracle (`scripts/gen_rccd_oracle_refs.py`),
 //! so a failure here is an implementation bug by construction.
 //!
 //! EXACTNESS ANCHOR FIRST (repo Experimental Protocol): the trivial limit

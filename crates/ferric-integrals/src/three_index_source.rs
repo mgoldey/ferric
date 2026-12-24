@@ -666,7 +666,7 @@ fn fast_path_plan(
 /// every band row): the per-μ dressing it
 /// replaced took 1.74 s (narrow GEMMs re-reading the whole raw tensor once per
 /// 64 output rows); band-tall GEMMs take 1.25 s at 256 columns, 1.16 s at 512,
-/// and 1.21 s at 1024 with 1024-row tiles; see wiki/notes/dfk-dress-2026-11-07.
+/// and 1.21 s at 1024 with 1024-row tiles.
 const DRESS_COL_BLOCK: usize = 512;
 
 /// `out += m_rows · panel`, one GEMM per block of `rows` rows ([`DRESS_ROWS`])

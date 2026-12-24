@@ -428,7 +428,7 @@
 +
 +#ifdef FERRIC_LIBINT2_TERF_BOYS
 +  // ferric patch (issue #234): the terf evaluator of a terf-patched 2.7.2
-+  // prefix (stock + wiki/perf-tasks/patches/libint2-terf-*.patch), whose
++  // prefix (stock + ferric's terf patches), whose
 +  // boys.h this file replaces. build.rs defines FERRIC_LIBINT2_TERF_BOYS only
 +  // for that prefix. Its operator() is const and stateless, so it joins the
 +  // const-reference call path: the stock terf patch inherited an (unused)

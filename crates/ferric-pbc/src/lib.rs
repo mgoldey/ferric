@@ -2,11 +2,9 @@
 //! k-point SCF, MP2 and dRPA, forces and stress, used by the CLI `[cell]`
 //! section and the Python `run_*_{gamma,kpts}` functions.
 //!
-//! Provenance notes in this crate cite `reference/pbc/` prototypes
-//! (`pbc_*.py`, `FINDINGS.md`, `stage1-design.md`). Only `reference/pbc/bench/`
-//! and a few design notes are in the repository; the rest are archived,
-//! untracked, under `wiki/archive/ferric-pbc-residue-2026-10-25/reference/pbc/`
-//! in the main checkout.
+//! Provenance notes in this crate cite the prototypes in `prototypes/pbc/`
+//! (`pbc_*.py`, `FINDINGS.md`, `stage1-design.md`), some of them by the older
+//! directory name `reference/pbc/`.
 //!
 //! * [`lattice`] — [`Cell`]: a [`Molecule`](ferric_core::mol::Molecule)
 //!   plus three lattice vectors, with volume, reciprocal vectors, real-space
@@ -223,7 +221,7 @@
 //! Units: Bohr and Hartree throughout; G vectors in Bohr⁻¹.
 //!
 //! Bound by the Python bindings (`ferric-python`, `src/pbc.rs`) and the CLI
-//! (`ferric-cli`, the `[cell]` path); `wiki/archive/ferric-pbc-residue-2026-10-25/reference/pbc/stage1-design.md` holds
+//! (`ferric-cli`, the `[cell]` path); `prototypes/pbc/stage1-design.md` holds
 //! the staging plan.
 
 pub mod budget;

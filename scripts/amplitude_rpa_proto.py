@@ -29,8 +29,7 @@ formula on the SAME integrals is independent-algorithm cross-check #1, and
 PySCF's adiabatic-connection frequency integration (pyscf.gw.rpa.RPA, DF
 integrals) is the truly independent construction #2.
 
-Design note: wiki/amplitude-threshold-drpa.md (anchor + artifact hypothesis
-registered there BEFORE any sweep).
+Derivation: book/src/18-rpa/06-local-drpa.md.
 
 Usage (always under a memory cap):
   scripts/ferric-limited --max=2G --high=1800M -- nice -n 10 \
@@ -55,7 +54,7 @@ import amplitude_lmp2_proto as lmp2  # shared machinery; NOT modified
 
 log = lmp2.log
 
-# Anchor bars (registered in wiki/amplitude-threshold-drpa.md Sec 4):
+# Anchor bars, fixed before any sweep:
 BAR_RICCATI = 1e-9  # localized eps=0 Riccati vs canonical Riccati
 BAR_PLASMON = 1e-9  # canonical Riccati vs plasmon formula (same integrals)
 BAR_AC = 5e-5  # canonical Riccati vs PySCF AC dRPA (DF + quadrature)
