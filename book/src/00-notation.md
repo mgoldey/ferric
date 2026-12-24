@@ -378,7 +378,7 @@ atomic units. The user surfaces do not all agree:
 | TOML `[mp2] att_r0` and the other $r_0$ keys | $r_0$ | Å | `ferric-cli/src/config.rs::att_rimp2_operator` |
 | TOML `[dft] omega` (`wb97x-l-v`) | $\omega$ | Bohr$^{-1}$ | `site/src/reference/input.md`, `[dft]` |
 | TOML `[cell] omega`, `gdf_omega` (Ewald splits) | $\omega$ | inverse of `[cell] unit`, Å$^{-1}$ by default | `site/src/reference/input.md`, `[cell]` |
-| Python `run_attenuated_rimp2(omega=)` and the other MP2 entry points | $\omega$ | Å$^{-1}$ | `run_attenuated_rimp2` in `crates/ferric-python/python/ferric/ferric.pyi` |
+| Python `run_attenuated_rimp2(omega_ang=)` and the other MP2 entry points | $\omega$ | Å$^{-1}$ | `run_attenuated_rimp2` in `crates/ferric-python/python/ferric/ferric.pyi` |
 | Python `AoIntegrals` `operator='erf'/'erfc'` | $\omega$ | Bohr$^{-1}$ | `AoIntegrals` in `crates/ferric-python/python/ferric/ferric.pyi` |
 | Python range-separated functional property `omega` | $\omega$ | Bohr$^{-1}$ | `TddftResult.omega` in `crates/ferric-python/python/ferric/ferric.pyi` |
 | Dissertation | $\omega$, $r_0$ | Å$^{-1}$, Å | `dissertation.txt:1538`, `:3739` (the text extraction drops the exponent of Å$^{-1}$) |

@@ -260,7 +260,7 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rs_mp2_rpa(
     py: Python<'_>,
@@ -289,6 +289,8 @@ pub(crate) fn run_rs_mp2_rpa(
     rings: Option<&str>,
     scf_ri_k_local: Option<f64>,
     n_quad: Option<usize>,
+    omega_ang: Option<&Bound<'_, PyAny>>,
+    omega_bohr: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyAny>> {
     if n_quad == Some(0) {
         return Err(crate::errors::input_err("n_quad must be at least 1"));
@@ -359,7 +361,13 @@ pub(crate) fn run_rs_mp2_rpa(
     let terf = matches!(atten, ferric_rpa::rs_mp2_rpa::Attenuator::Terf);
     // The scan axis is `omega` for erf and `terf_omega` for terf; a list on
     // the other one has no meaning and is refused.
-    let (omegas, omega_seq) = rs_scan_axis::<f64>(omega, "omega")?;
+    let ang_inv = crate::omega_unit::OmegaUnit::AngstromInverse;
+    let picked =
+        crate::omega_unit::pick(py, "run_rs_mp2_rpa", ang_inv, omega, omega_ang, omega_bohr)?;
+    let (omegas, omega_seq) = rs_scan_axis::<f64>(picked.map(|(o, _)| o), "omega")?;
+    // Å⁻¹ from here on, whichever name gave it.
+    let to_ang_inv = picked.map_or(1.0, |(_, unit)| unit.factor_to(ang_inv));
+    let omegas = omegas.map(|v| v.iter().map(|w| w * to_ang_inv).collect::<Vec<f64>>());
     let (terf_omegas, terf_seq) = rs_scan_axis::<f64>(terf_omega, "terf_omega")?;
     let (r0s, r0_seq) = rs_scan_axis::<f64>(r0, "r0")?;
     if both && (omegas.is_none() || r0s.is_none() || terf_seq) {

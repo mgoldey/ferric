@@ -29,9 +29,9 @@ GRID = {"n_radial": 40, "n_angular": 110}
 def test_gamma_mesh_equals_the_gamma_binding(h2, basis, functional):
     # k-mesh 1x1x1 (Gamma-centred) is the Gamma point: pbc_krks.rs pins the
     # library at 1e-9 Ha.
-    g = ferric.run_rks_gamma(h2, _cubic(), basis, functional, omega=OMEGA, **GRID)
+    g = ferric.run_rks_gamma(h2, _cubic(), basis, functional, omega_ang=OMEGA, **GRID)
     k = ferric.run_rks_kpts(
-        h2, _cubic(), basis, functional, (1, 1, 1), omega=OMEGA, **GRID
+        h2, _cubic(), basis, functional, (1, 1, 1), omega_ang=OMEGA, **GRID
     )
     assert k.converged and k.nk == 1 and k.mesh == (1, 1, 1)
     assert k.functional == functional and k.n_grid_points == g.n_grid_points
@@ -41,7 +41,9 @@ def test_gamma_mesh_equals_the_gamma_binding(h2, basis, functional):
 
 
 def test_two_k_mesh_runs_and_reports_the_mesh(h2, basis):
-    r = ferric.run_rks_kpts(h2, _cubic(), basis, "PBE", (1, 1, 2), omega=OMEGA, **GRID)
+    r = ferric.run_rks_kpts(
+        h2, _cubic(), basis, "PBE", (1, 1, 2), omega_ang=OMEGA, **GRID
+    )
     assert r.converged and r.nk == 2 and len(r.mo_energy) == 2 and len(r.kpts) == 2
     assert r.homo < r.lumo
 
@@ -61,7 +63,7 @@ def test_unsupported_combinations_are_refused_by_name(h2, h_atom, basis):
         )
     # The k-point KS stress is wired (test_pbc_kpoint_open_shell_and_stress.py).
     r = ferric.run_rks_kpts(
-        h2, lat, basis, "LDA", (1, 1, 2), omega=OMEGA, with_stress=True, **GRID
+        h2, lat, basis, "LDA", (1, 1, 2), omega_ang=OMEGA, with_stress=True, **GRID
     )
     assert r.stress().shape == (3, 3)
     r = ferric.run_rks_kpts(
@@ -70,7 +72,7 @@ def test_unsupported_combinations_are_refused_by_name(h2, h_atom, basis):
         basis,
         "PBE0",
         (1, 1, 2),
-        omega=OMEGA,
+        omega_ang=OMEGA,
         with_gradient=True,
         with_stress=True,
         **GRID,
@@ -88,14 +90,14 @@ HSE06_RSGDF_112 = -1.3484931727
 def test_range_separated_hybrid_runs_on_rsgdf(h2, h_atom, basis):
     lat = _cubic()
     r = ferric.run_rks_kpts(
-        h2, lat, basis, "HSE06", (1, 1, 2), omega=OMEGA, **RSGDF, **GRID
+        h2, lat, basis, "HSE06", (1, 1, 2), omega_ang=OMEGA, **RSGDF, **GRID
     )
     assert r.converged
     assert abs(r.energy - HSE06_RSGDF_112) < 1e-7, f"{r.energy!r}"
     # The reported constant is the MIXED one that was applied, not the
     # full-Coulomb mesh constant of a global hybrid on the same mesh.
     p = ferric.run_rks_kpts(
-        h2, lat, basis, "PBE0", (1, 1, 2), omega=OMEGA, **RSGDF, **GRID
+        h2, lat, basis, "PBE0", (1, 1, 2), omega_ang=OMEGA, **RSGDF, **GRID
     )
     assert abs(r.energy - p.energy) > 1e-4
     assert abs(r.madelung - p.madelung) > 1e-2
@@ -108,7 +110,7 @@ def test_range_separated_hybrid_runs_on_rsgdf(h2, h_atom, basis):
         basis,
         "HSE06",
         (1, 1, 2),
-        omega=OMEGA,
+        omega_ang=OMEGA,
         with_gradient=True,
         with_stress=True,
         **RSGDF,
@@ -124,7 +126,7 @@ def test_range_separated_hybrid_runs_on_rsgdf(h2, h_atom, basis):
         basis,
         "HYB_GGA_XC_WB97X",
         (1, 1, 2),
-        omega=OMEGA,
+        omega_ang=OMEGA,
         with_stress=True,
         **RSGDF,
         **GRID,
@@ -137,7 +139,7 @@ def test_range_separated_hybrid_runs_on_rsgdf(h2, h_atom, basis):
             basis,
             "wB97X-V",
             (1, 1, 2),
-            omega=OMEGA,
+            omega_ang=OMEGA,
             with_stress=True,
             **RSGDF,
             **GRID,
@@ -157,11 +159,11 @@ HSE06_DENSE_112 = -1.3482880002
 
 def test_range_separated_hybrid_runs_on_dense_jk(h2, basis):
     lat = _cubic()
-    d = ferric.run_rks_kpts(h2, lat, basis, "HSE06", (1, 1, 2), omega=OMEGA, **GRID)
+    d = ferric.run_rks_kpts(h2, lat, basis, "HSE06", (1, 1, 2), omega_ang=OMEGA, **GRID)
     assert d.converged
     assert abs(d.energy - HSE06_RSGDF_112) < 1e-3, f"{d.energy!r}"
     assert abs(d.energy - HSE06_DENSE_112) < 1e-8, f"{d.energy!r}"
-    p = ferric.run_rks_kpts(h2, lat, basis, "PBE0", (1, 1, 2), omega=OMEGA, **GRID)
+    p = ferric.run_rks_kpts(h2, lat, basis, "PBE0", (1, 1, 2), omega_ang=OMEGA, **GRID)
     assert abs(d.energy - p.energy) > 1e-4
     assert abs(d.madelung - p.madelung) > 1e-2
     # The dense-AFT force and stress are wired (anchors:
@@ -172,7 +174,7 @@ def test_range_separated_hybrid_runs_on_dense_jk(h2, basis):
         basis,
         "HSE06",
         (1, 1, 2),
-        omega=OMEGA,
+        omega_ang=OMEGA,
         with_gradient=True,
         with_stress=True,
         **GRID,
@@ -185,9 +187,9 @@ def test_range_separated_hybrid_runs_on_dense_jk(h2, basis):
 def test_gamma_meta_gga_energy_equals_the_one_point_mesh(h2, basis, functional):
     # Gamma meta-GGA (issue #355): closed-shell energy, anchored to the 1x1x1
     # k-mesh on the same grid (pbc_krks.rs pins both against PySCF).
-    g = ferric.run_rks_gamma(h2, _cubic(), basis, functional, omega=OMEGA, **GRID)
+    g = ferric.run_rks_gamma(h2, _cubic(), basis, functional, omega_ang=OMEGA, **GRID)
     k = ferric.run_rks_kpts(
-        h2, _cubic(), basis, functional, (1, 1, 1), omega=OMEGA, **GRID
+        h2, _cubic(), basis, functional, (1, 1, 1), omega_ang=OMEGA, **GRID
     )
     assert g.converged and k.converged
     assert abs(k.energy - g.energy) < 1e-8, f"{k.energy!r} vs {g.energy!r}"
@@ -201,7 +203,7 @@ def test_gamma_meta_gga_refusals_are_early_and_exact(h2, basis):
         match=r"^run_rks_gamma: functional \"MGGA_X_TPSS\": .*"
         r"Gamma-point RKS supports only the validated SCAN / r2SCAN / TPSS meta-GGAs",
     ):
-        ferric.run_rks_gamma(h2, lat, basis, "MGGA_X_TPSS", omega=OMEGA, **GRID)
+        ferric.run_rks_gamma(h2, lat, basis, "MGGA_X_TPSS", omega_ang=OMEGA, **GRID)
     # Forces / stress with a meta-GGA at Gamma are the 1x1x1 route on the
     # SCF's own J (issue #492): SCAN / r2SCAN / TPSS on dense-AFT or RS-GDF
     # (the RS-GDF anchors, TPSS included, are test_pbc_gamma_mgga_derivs.py),
@@ -212,7 +214,7 @@ def test_gamma_meta_gga_refusals_are_early_and_exact(h2, basis):
         lat,
         basis,
         "TPSS",
-        omega=OMEGA,
+        omega_ang=OMEGA,
         with_gradient=True,
         with_stress=True,
         **GRID,
@@ -229,7 +231,7 @@ def test_gamma_meta_gga_refusals_are_early_and_exact(h2, basis):
                 lat,
                 basis,
                 "MGGA_X_TPSS",
-                omega=OMEGA,
+                omega_ang=OMEGA,
                 **{kw: True},
                 **GRID,
                 **RSGDF,
@@ -247,16 +249,18 @@ def test_gamma_meta_gga_refusals_are_early_and_exact(h2, basis):
 def test_gamma_range_separated_hybrid_equals_the_one_point_mesh(
     h2, basis, functional, jk
 ):
-    g = ferric.run_rks_gamma(h2, _cubic(), basis, functional, omega=OMEGA, **jk, **GRID)
+    g = ferric.run_rks_gamma(
+        h2, _cubic(), basis, functional, omega_ang=OMEGA, **jk, **GRID
+    )
     k = ferric.run_rks_kpts(
-        h2, _cubic(), basis, functional, (1, 1, 1), omega=OMEGA, **jk, **GRID
+        h2, _cubic(), basis, functional, (1, 1, 1), omega_ang=OMEGA, **jk, **GRID
     )
     assert g.converged and k.converged
     assert abs(k.energy - g.energy) < 1e-8, f"{k.energy!r} vs {g.energy!r}"
     # c_sr is reported, and the mixed (applied) Madelung constant, as the mesh.
     assert g.exact_exchange_fraction == k.exact_exchange_fraction
     assert abs(g.madelung - k.madelung) < 1e-12
-    p = ferric.run_rks_gamma(h2, _cubic(), basis, "PBE0", omega=OMEGA, **jk, **GRID)
+    p = ferric.run_rks_gamma(h2, _cubic(), basis, "PBE0", omega_ang=OMEGA, **jk, **GRID)
     assert abs(g.energy - p.energy) > 1e-4
 
 
@@ -273,7 +277,14 @@ def test_gamma_range_separated_hybrid_refusals(h2, h_atom, basis):
             r"HSE06 / CAM-B3LYP",
         ):
             ferric.run_rks_gamma(
-                h2, lat, basis, "HYB_GGA_XC_WB97X", omega=OMEGA, **kw, **RSGDF, **GRID
+                h2,
+                lat,
+                basis,
+                "HYB_GGA_XC_WB97X",
+                omega_ang=OMEGA,
+                **kw,
+                **RSGDF,
+                **GRID,
             )
     with pytest.raises(
         ValueError,
@@ -285,12 +296,12 @@ def test_gamma_range_separated_hybrid_refusals(h2, h_atom, basis):
             lat,
             basis,
             "HYB_GGA_XC_WB97X",
-            omega=OMEGA,
+            omega_ang=OMEGA,
             with_stress=True,
             **GRID,
         )
     with pytest.raises(ValueError, match="VV10"):
-        ferric.run_rks_gamma(h2, lat, basis, "wB97X-V", omega=OMEGA, **GRID)
+        ferric.run_rks_gamma(h2, lat, basis, "wB97X-V", omega_ang=OMEGA, **GRID)
 
 
 def test_gamma_range_separated_hybrid_takes_range_split(h2, basis):
@@ -298,10 +309,10 @@ def test_gamma_range_separated_hybrid_takes_range_split(h2, basis):
     # Gamma J: the energy is the unsplit one to the fit's truncation (the
     # derivatives are anchored in test_pbc_range_split_derivs.py).
     off = ferric.run_rks_gamma(
-        h2, _cubic(), basis, "HSE06", omega=OMEGA, **RSGDF, **GRID
+        h2, _cubic(), basis, "HSE06", omega_ang=OMEGA, **RSGDF, **GRID
     )
     on = ferric.run_rks_gamma(
-        h2, _cubic(), basis, "HSE06", omega=OMEGA, range_split=True, **RSGDF, **GRID
+        h2, _cubic(), basis, "HSE06", omega_ang=OMEGA, range_split=True, **RSGDF, **GRID
     )
     assert on.converged and abs(on.energy - off.energy) < 1e-9
     c = on.timings["counters"]
@@ -315,12 +326,12 @@ def test_gamma_dense_budget_counts_rsh(h2, basis):
     # BEFORE any tensor is built.
     cap = 3e-7
     r = ferric.run_rks_gamma(
-        h2, lat, basis, "PBE0", omega=OMEGA, max_eri_gb=cap, **GRID
+        h2, lat, basis, "PBE0", omega_ang=OMEGA, max_eri_gb=cap, **GRID
     )
     assert r.converged
     with pytest.raises(ValueError, match=r"dense AFT ERI tensors need 640 bytes"):
         ferric.run_rks_gamma(
-            h2, lat, basis, "HSE06", omega=OMEGA, max_eri_gb=cap, **GRID
+            h2, lat, basis, "HSE06", omega_ang=OMEGA, max_eri_gb=cap, **GRID
         )
 
 

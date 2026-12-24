@@ -63,7 +63,7 @@ from the molecule. The geometry-changing drivers (`run_frequencies`,
 | `point_charges=` / `smeared_charges=` on `run_rhf`, `run_uhf`, `run_rohf`, `run_dft`, … | Bohr, charges in e |
 | `external_field=` | Hartree atomic units |
 | `esp_at_points(..., points)` | points in Bohr; potential in atomic units |
-| `omega` on `run_attenuated_rimp2`, `run_rs_mp2_rpa` | Å⁻¹ (default 0.420) |
+| `omega_ang` / `omega_bohr` on every driver with a range-separation or attenuation ω (`run_attenuated_rimp2`, `run_rs_mp2_rpa`, `run_rimp2`, `run_mp2_v`, `run_double_hybrid`, `run_optimize`, `run_frequencies`, the periodic drivers) | Å⁻¹ / Bohr⁻¹. A bare `omega` still works and warns: it is read in Å⁻¹, except by `run_double_hybrid` (Bohr⁻¹) |
 | `r0` on the terfc drivers | Å |
 | `omega` / `r0` on `compute_eri3_mo`, `compute_metric_2c` | Bohr⁻¹ / Bohr (raw, unlike the `run_*` drivers) |
 | `QmmmSystem(..., coords_angstrom)` | Ångström |
@@ -367,7 +367,7 @@ Other members of the family use the same call shape:
 
 <!-- doctest -->
 ```python
-att   = ferric.run_attenuated_rimp2(water, bs_dz, aux, omega=0.420)  # Å⁻¹
+att   = ferric.run_attenuated_rimp2(water, bs_dz, aux, omega_ang=0.420)  # Å⁻¹
 scs   = ferric.run_scs_mp2(water, bs_dz, aux)
 sos   = ferric.run_laplace_sos_mp2(water, bs_dz, aux)
 oo    = ferric.run_oo_rimp2(water, bs_dz, aux)

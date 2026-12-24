@@ -84,7 +84,7 @@ def _tri():
 def _uks(atoms, lat, basis, functional, mesh, mult=2, **kw):
     kw = {**GRID_SMALL, **SCF, **kw}
     return ferric.run_uks_kpts(
-        _mol(atoms, mult), lat, basis, functional, mesh, omega=OMEGA, **kw
+        _mol(atoms, mult), lat, basis, functional, mesh, omega_ang=OMEGA, **kw
     )
 
 
@@ -97,7 +97,7 @@ def test_singlet_uks_equals_rks(basis, functional):
         basis,
         functional,
         (1, 1, 2),
-        omega=OMEGA,
+        omega_ang=OMEGA,
         **GRID_SMALL,
         **SCF,
     )
@@ -114,7 +114,7 @@ def test_gamma_uks_rsh_equals_the_one_point_mesh(basis, functional):
         _tri(),
         basis,
         functional,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         density_conv=1e-11,
         **GRID_SMALL,
     )
@@ -132,7 +132,7 @@ def test_gamma_uks_rsh_equals_the_one_point_mesh(basis, functional):
         _tri(),
         basis,
         "PBE0",
-        omega=OMEGA,
+        omega_ang=OMEGA,
         density_conv=1e-11,
         **GRID_SMALL,
     )
@@ -148,7 +148,7 @@ def test_binding_reaches_the_library_energy_of_the_cli_anchor(functional):
         bs,
         functional,
         (1, 1, 2),
-        omega=OMEGA,
+        omega_ang=OMEGA,
         **CLI_GRID,
         **SCF,
     )
@@ -178,7 +178,7 @@ def test_cam_b3lyp_polarized_gamma_matches_the_pyscf_pin(basis):
         _tri(),
         basis,
         CAM,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         density_conv=1e-11,
         n_radial=75,
         n_angular=302,
@@ -222,7 +222,7 @@ def test_rsgdf_energy_runs_and_open_tpss_derivatives_stay_refused(basis):
         _tri(),
         basis,
         "HSE06",
-        omega=OMEGA,
+        omega_ang=OMEGA,
         density_conv=1e-11,
         **rs,
         **GRID_SMALL,
@@ -243,7 +243,7 @@ def test_derivatives_gamma_meta_gga_and_wb97x_stay_refused(basis):
         basis,
         "SCAN",
         (1, 1, 2),
-        omega=OMEGA,
+        omega_ang=OMEGA,
         with_gradient=True,
         jk="rsgdf",
         auxbasis="cc-pvdz-ri",
@@ -251,7 +251,7 @@ def test_derivatives_gamma_meta_gga_and_wb97x_stay_refused(basis):
     assert np.abs(r.gradient()).max() > 1e-3
     with pytest.raises(ValueError, match="validated for HSE06 / CAM-B3LYP"):
         ferric.run_uks_gamma(
-            _mol(H3_SCAN_ATOMS, 2), lat, basis, wb, omega=OMEGA, with_stress=True
+            _mol(H3_SCAN_ATOMS, 2), lat, basis, wb, omega_ang=OMEGA, with_stress=True
         )
     # Gamma UKS / ROKS meta-GGA: the SCAN / r2SCAN energy runs (#498,
     # test_pbc_open_shell_mgga_energy.py) and so do their force and stress
@@ -285,5 +285,5 @@ def test_derivatives_gamma_meta_gga_and_wb97x_stay_refused(basis):
     # (#492); another range-separated hybrid is refused by name.
     with pytest.raises(ValueError, match="validated for HSE06 / CAM-B3LYP"):
         ferric.run_roks_gamma(
-            _mol(H3_SCAN_ATOMS, 2), lat, basis, wb, omega=OMEGA, with_stress=True
+            _mol(H3_SCAN_ATOMS, 2), lat, basis, wb, omega_ang=OMEGA, with_stress=True
         )

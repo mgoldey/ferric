@@ -33,7 +33,7 @@ print(atoms.calc.results["certificate"])     # ferric's validation certificate
 | `auxbasis` | `None` | RI basis, required by `rimp2` / `oo-rimp2`; for a periodic cell it is passed as `auxbasis` (with `options={"jk": "rsgdf"}`) |
 | `charge`, `multiplicity` | `0`, `1` | Electron count and spin |
 | `kpts` | `None` | Periodic only: `None` is the Gamma point, `(n1, n2, n3)` a k-point mesh |
-| `options` | `None` | A dict passed unchanged to the ferric driver as keyword arguments (`density_conv`, `solvent`, `point_charges`, `jk`, `omega`, ...) |
+| `options` | `None` | A dict passed unchanged to the ferric driver as keyword arguments (`density_conv`, `solvent`, `point_charges`, `jk`, `omega_ang`, ...) |
 
 An unknown parameter raises `CalculatorSetupError`; driver keywords go in
 `options`, where the driver's own checks apply.

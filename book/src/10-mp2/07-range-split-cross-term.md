@@ -157,7 +157,7 @@ mol = ferric.Molecule.from_xyz("testdata/molecules/water.xyz")
 bs = ferric.BasisSet.bundled("cc-pvdz")
 aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 
-r = ferric.run_rs_mp2_rpa(mol, bs, aux, omega=0.420, formulation="delta-lr")  # omega in 1/Angstrom
+r = ferric.run_rs_mp2_rpa(mol, bs, aux, omega_ang=0.420, formulation="delta-lr")
 print(f"E_MP2[1/r]  = {r.e_mp2_full:.8f} Ha")
 print(f"E_MP2[erfc] = {r.e_sr_mp2:.8f} Ha")
 print(f"E_MP2[erf]  = {r.e_lr_mp2:.8f} Ha")

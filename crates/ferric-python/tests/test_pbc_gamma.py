@@ -130,7 +130,7 @@ def test_energy_is_omega_independent(h2, basis, runs):
     # 0.8 Bohr^-1 (the Rust suite's split) expressed in 1/Angstrom.
     omega = 0.8 / BOHR_IN_ANGSTROM
     r = ferric.run_rhf_gamma(
-        h2, _cubic_angstrom(A_BOHR), basis, exxdiv="ewald", omega=omega
+        h2, _cubic_angstrom(A_BOHR), basis, exxdiv="ewald", omega_ang=omega
     )
     assert abs(r.omega - omega) < 1e-12
     assert abs(r.omega - runs["ewald"].omega) > 0.1  # really a different split
@@ -205,7 +205,7 @@ def dense_at_rust_omega(h2, basis):
     lat = _cubic_angstrom(A_BOHR)
     return {
         exx: ferric.run_rhf_gamma(
-            h2, lat, basis, exxdiv=exx, omega=HCORE_OMEGA_ANGSTROM
+            h2, lat, basis, exxdiv=exx, omega_ang=HCORE_OMEGA_ANGSTROM
         )
         for exx in ("ewald", "none")
     }
@@ -222,7 +222,7 @@ def test_rsgdf_fitting_error_matches_rust_suite(
         _cubic_angstrom(A_BOHR),
         basis,
         exxdiv=exx,
-        omega=HCORE_OMEGA_ANGSTROM,
+        omega_ang=HCORE_OMEGA_ANGSTROM,
         jk="rsgdf",
         auxbasis=aux,
     )

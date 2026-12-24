@@ -181,8 +181,7 @@ pub(crate) fn optimize_result_certificate(
     scf_relativistic=None, fock_hook=None, fock_hook_grad=None, coordinates=None,
     rpa_gradient=None, n_quad=None, quadrature=None, trunc_thresh=None, omega=None,
     initial_hessian=None, trust_update=None, att_operator=None, r0=None,
-    r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None,
-))]
+    r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_optimize(
     py: Python<'_>,
@@ -233,7 +232,17 @@ pub(crate) fn run_optimize(
     r0_nonbonded: Option<f64>,
     resume: Option<&str>,
     scf_ri_k_local: Option<f64>,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyOptimizeResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_optimize",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
@@ -2038,8 +2047,7 @@ impl PyFrequencyResult {
     method="scf", auxbasis=None, frozen_core=None, rpa_gradient=None, n_quad=None,
     quadrature=None, trunc_thresh=None, omega=None, scf_jk=None, jk_auxbasis=None,
     memory_budget_gb=None, oo_max_iter=None, oo_grad_conv=None, c_os=None, c_ss=None,
-    att_operator=None, r0=None, r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None,
-))]
+    att_operator=None, r0=None, r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_frequencies(
     py: Python<'_>,
@@ -2087,7 +2095,17 @@ pub(crate) fn run_frequencies(
     r0_nonbonded: Option<f64>,
     resume: Option<&str>,
     scf_ri_k_local: Option<f64>,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyFrequencyResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_frequencies",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.

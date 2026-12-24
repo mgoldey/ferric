@@ -480,7 +480,7 @@ fn run_wb97x_l_v_kind(
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, kind="b2plyp", frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, dispersion=None, unrestricted=false, lambda_=None, omega=None, scf_df_guess=None, scf_ri_k_local=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, kind="b2plyp", frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, dispersion=None, unrestricted=false, lambda_=None, omega=None, scf_df_guess=None, scf_ri_k_local=None, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_double_hybrid(
     py: Python<'_>,
@@ -501,7 +501,17 @@ pub(crate) fn run_double_hybrid(
     omega: Option<f64>,
     scf_df_guess: Option<bool>,
     scf_ri_k_local: Option<f64>,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyDoubleHybridResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_double_hybrid",
+        crate::omega_unit::OmegaUnit::BohrInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.

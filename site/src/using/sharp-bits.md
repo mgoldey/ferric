@@ -145,8 +145,10 @@ benzene and 9.5 for a 71-atom drug molecule.
 |---|---|---|
 | Molecule geometry input (`from_xyz`, `from_xyz_string`, `.xyz` files) | Python, CLI | Ångström |
 | Coordinates inside the Rust library | Rust | Bohr |
-| Attenuation ω: `[mp2] omega` (`att-rimp2`, `rs-mp2-rpa`), `[mp2] mp2v_omega` (`mp2-v`); `omega=` of `run_attenuated_rimp2`, `run_rs_mp2_rpa`, `run_mp2_v`, and `terf_omega=` of `run_rs_mp2_rpa` | CLI TOML, Python | Å⁻¹ |
+| Attenuation ω: `[mp2] omega` (`att-rimp2`, `rs-mp2-rpa`), `[mp2] mp2v_omega` (`mp2-v`); `terf_omega=` of `run_rs_mp2_rpa`, `att_omega=` of `run_rimp2`, and `gdf_omega=` of the periodic drivers | CLI TOML, Python | Å⁻¹ |
 | Double-hybrid ω: `[dft] omega` (`wb97x-l-v`) | CLI TOML | Bohr⁻¹ |
+| `omega_ang=`, `omega_bohr=` of every `run_*` driver with an ω | Python | Å⁻¹, Bohr⁻¹ |
+| `omega=` of the same drivers (kept for old scripts; it warns and names the unit) | Python | Å⁻¹, except `run_double_hybrid`: Bohr⁻¹ |
 | `tune_omega` (bracket and result); `omega=` of `compute_eri3_mo` and `compute_metric_2c` | Python | Bohr⁻¹ |
 | Range-separation ω | Rust configs | Bohr⁻¹ |
 | `QmmmSystem(...)` coordinates | Python | Ångström |

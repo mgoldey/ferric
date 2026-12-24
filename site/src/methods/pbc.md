@@ -49,7 +49,7 @@ truncation.
 `examples/h2-cell-rhf.toml`, `examples/h2-cell-kpts-rhf.toml`,
 `examples/h2-cell-kpts-rhf-stress.toml`, `examples/h2-cell-rks-opt.toml`.
 
-**Python.** Coordinates and lattice rows in Å, `omega`/`gdf_omega` in Å⁻¹:
+**Python.** Coordinates and lattice rows in Å, `omega_ang`/`gdf_omega` in Å⁻¹ (`omega_bohr` for Bohr⁻¹):
 
 - Gamma point: `run_rhf_gamma`, `run_uhf_gamma`, `run_rohf_gamma`,
   `run_rks_gamma`, `run_uks_gamma`, `run_roks_gamma`, `run_mp2_gamma`,

@@ -130,7 +130,7 @@ def test_att_rimp2_omega_reaches_the_gradient(tmp_path, h2):
         method="att-rimp2",
         auxbasis=AUX,
         scf_jk="exact",
-        omega=0.8,
+        omega_ang=0.8,
         delta=5e-3,
     )
     _same(rec, py)
@@ -178,11 +178,11 @@ def test_att_rimp2_refusals(h2):
         )
     with pytest.raises(ValueError, match="omega"):
         ferric.run_frequencies(
-            h2, "cc-pvdz", method="att-rimp2", auxbasis=AUX, omega=-1.0
+            h2, "cc-pvdz", method="att-rimp2", auxbasis=AUX, omega_ang=-1.0
         )
     # att-rimp2-only kwargs are refused by the other methods.
     with pytest.raises(ValueError, match="not read by"):
-        ferric.run_frequencies(h2, "cc-pvdz", omega=0.4)
+        ferric.run_frequencies(h2, "cc-pvdz", omega_ang=0.4)
     with pytest.raises(ValueError, match="not read by"):
         ferric.run_frequencies(
             h2, "cc-pvdz", method="pdep-rpa", auxbasis=AUX, scf_jk="exact"
@@ -343,7 +343,7 @@ def test_mp2_family_frequency_refusals(h2):
                 ferric.run_frequencies(h2, "cc-pvdz", method=method, auxbasis=AUX, **kw)
         with pytest.raises(ValueError, match="omega"):
             ferric.run_frequencies(
-                h2, "cc-pvdz", method=method, auxbasis=AUX, omega=0.4
+                h2, "cc-pvdz", method=method, auxbasis=AUX, omega_ang=0.4
             )
     # scs-mp2 and oo-rimp2 read their own kwargs only.
     with pytest.raises(ValueError, match="c_os"):

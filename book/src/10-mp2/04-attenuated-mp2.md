@@ -25,7 +25,7 @@ coefficients are zero. Section @sec:mp2-v adds a model tail back.
 | Rust (erfc) | `ferric-mp2/src/attenuated.rs::attenuated_ri_mp2` |
 | Rust (terfc) | `ferric-mp2/src/rimp2.rs::ri_mp2` with `Operator::terfc` (`ferric-integrals/src/operator.rs`) |
 | CLI | `method.kind = "att-rimp2"`, `[mp2] att_operator = "erfc"` (default) or `"terfc"` |
-| Python | `run_attenuated_rimp2(omega=)` (erfc); `run_terfc_rimp2(r0=)` (terfc); `run_rimp2(att_operator=, omega=, att_r0=, att_omega=)` for the local MP2 of chapter @sec:local-mp2 only (a `ValueError` on the exact method) |
+| Python | `run_attenuated_rimp2(omega_ang=)` (erfc); `run_terfc_rimp2(r0=)` (terfc); `run_rimp2(att_operator=, omega_ang=, att_r0=, att_omega=)` for the local MP2 of chapter @sec:local-mp2 only (a `ValueError` on the exact method) |
 
 ## The two kernels {#attenuated-mp2-kernels}
 
@@ -141,7 +141,7 @@ aux = ferric.BasisSet.bundled("aug-cc-pvdz-ri")
 mp2 = ferric.run_rimp2(mol, bs, aux)
 print("RI-MP2                E_c = %.8f" % mp2.mp2_corr)
 for omega in (1e-4, 0.1, 0.420, 1.0, 5.0):          # Angstrom^-1
-    r = ferric.run_attenuated_rimp2(mol, bs, aux, omega=omega)
+    r = ferric.run_attenuated_rimp2(mol, bs, aux, omega_ang=omega)
     print("erfc  omega = %6.4f  E_c = %.8f  fraction of MP2 = %.4f"
           % (omega, r.mp2_corr, r.mp2_corr / mp2.mp2_corr))
 # terfc needs FERRIC_TERF_TABLE_DIR

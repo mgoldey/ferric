@@ -296,7 +296,7 @@ MP2-V defaults are not basis-aware.
 
 | Variant | `method.kind` | Example | Python |
 |---|---|---|---|
-| erfc | `att-rimp2` | `examples/water-attmp2.toml` | `run_attenuated_rimp2(..., omega=0.420)` (Å⁻¹) |
+| erfc | `att-rimp2` | `examples/water-attmp2.toml` | `run_attenuated_rimp2(..., omega_ang=0.420)` (Å⁻¹) |
 | terfc | `att-rimp2` with `[mp2] att_operator = "terfc"`, `att_r0` (Å) | `examples/water-attmp2-terfc.toml` | `run_terfc_rimp2(..., r0=...)` |
 | SCS-MP2 (Grimme) | `scs-mp2` | `examples/water-scs-mp2.toml` | `run_scs_mp2(..., c_os=, c_ss=)` |
 | SCS-MP2(2terfc) | `scs-mp2-2terfc` | `examples/water-scs-mp2-2terfc.toml` | `run_scs_mp2_2terfc(...)` |
@@ -348,7 +348,7 @@ by a fitted dispersion term. Two formulations:
 - `coupled-rings`: \\( E_{MP2}[\text{Coulomb}] + \Delta dRPA[\text{Coulomb}] - \Delta dRPA[\text{erfc}] \\), two dRPA calls; includes the mixed short/long-range ring diagrams.
 
 **Run it.** `method.kind = "rs-mp2-rpa"` (`examples/water-rs-mp2-rpa.toml`,
-`[mp2] formulation`); Python `run_rs_mp2_rpa(..., omega=0.420, formulation="delta-lr")`.
+`[mp2] formulation`); Python `run_rs_mp2_rpa(..., omega_ang=0.420, formulation="delta-lr")`.
 `attenuator = "terf"` needs the [terf tables](../using/installation.md#the-terf-and-terfc-tables).
 
 **Scanning ω.** `omega_scan` and `formulations` run several points in one job
@@ -357,7 +357,7 @@ Coulomb stage (MP2 spin components, and for `coupled-rings` the Coulomb dRPA)
 run once, and each ω adds only its erf and erfc intermediates, shared between
 the two formulations. Each (ω, formulation) result equals a separate
 single-ω run bit for bit, and peak memory does not grow with the number of
-points. Python takes lists: `run_rs_mp2_rpa(..., omega=[0.2, 0.42, 0.673],
+points. Python takes lists: `run_rs_mp2_rpa(..., omega_ang=[0.2, 0.42, 0.673],
 formulation=["delta-lr", "coupled-rings"])` returns a list of results,
 ω-major.
 

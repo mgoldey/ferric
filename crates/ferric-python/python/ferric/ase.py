@@ -30,7 +30,7 @@ periodicity raises ``CalculatorSetupError`` (ferric's periodic code is 3-D
 only).
 
 ``options`` is passed unchanged to the ferric driver as keyword arguments
-(``density_conv``, ``jk``, ``omega``, ``solvent`` ...), so every driver
+(``density_conv``, ``jk``, ``omega_ang``, ``solvent`` ...), so every driver
 refusal applies. A property is computed only when ASE asks for it; asking for
 ``forces`` adds ``with_gradient=True`` and ``stress`` adds ``with_stress=True``
 to the same call. The molecular SCF and Kohn-Sham drivers run with

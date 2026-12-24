@@ -70,7 +70,7 @@ def _rks(atoms, basis, functional="PBE", mesh=(1, 1, 3), **kw):
         basis,
         functional,
         mesh,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         **GRID,
         **SCF,
         **kw,
@@ -84,7 +84,7 @@ def _uks(atoms, basis, functional="PBE", mesh=(1, 1, 2), mult=2, lat=None, **kw)
         basis,
         functional,
         mesh,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         **GRID,
         **SCF,
         **kw,
@@ -98,7 +98,7 @@ def _roks(atoms, basis, functional="PBE", mesh=(1, 1, 2), lat=None, **kw):
         basis,
         functional,
         mesh,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         **GRID,
         **SCF,
         **kw,
@@ -111,7 +111,7 @@ def _rohf(atoms, basis, mesh=(1, 1, 2), lat=None, **kw):
         lat if lat is not None else _lat(H3_A),
         basis,
         mesh,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         **SCF,
         **kw,
     )
@@ -200,7 +200,7 @@ def test_rks_stress_trace_matches_isotropic_strain(basis, functional):
             basis,
             functional,
             (1, 1, 3),
-            omega=OMEGA,
+            omega_ang=OMEGA,
             **GRID,
             **SCF,
         ).energy
@@ -232,7 +232,7 @@ def test_rks_one_point_mesh_equals_the_gamma_binding_force_and_stress(
         _lat(H2_A),
         basis,
         functional,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         density_conv=1e-12,
         with_gradient=True,
         with_stress=True,
@@ -320,7 +320,7 @@ def test_uks_force_and_stress_match_fd(basis, functional):
             basis,
             functional,
             (1, 1, 2),
-            omega=OMEGA,
+            omega_ang=OMEGA,
             **GRID,
             **SCF,
         ).energy
@@ -335,7 +335,7 @@ def test_uks_result_carries_the_ks_fields_and_hf_results_do_not(basis):
     assert r.n_grid_points > 0 and abs(r.electrons_on_grid - 3.0) < 5e-2
     assert r.mo_energy_beta is not None and len(r.mo_energy) == r.nk
     u = ferric.run_uhf_kpts(
-        _mol(H3_ATOMS, 2), _lat(H3_A), basis, (1, 1, 2), omega=OMEGA, **SCF
+        _mol(H3_ATOMS, 2), _lat(H3_A), basis, (1, 1, 2), omega_ang=OMEGA, **SCF
     )
     assert u.functional is None and u.e_xc is None and u.n_grid_points is None
 
@@ -347,7 +347,7 @@ def test_closed_shell_molecule_through_uks_equals_rks_energy_and_force(basis):
         basis,
         "PBE",
         (1, 1, 3),
-        omega=OMEGA,
+        omega_ang=OMEGA,
         with_gradient=True,
         **GRID,
         **SCF,
@@ -375,7 +375,7 @@ def test_uks_one_point_mesh_equals_the_gamma_binding(basis):
         _lat(H3_A),
         basis,
         "PBE",
-        omega=OMEGA,
+        omega_ang=OMEGA,
         density_conv=1e-12,
         with_gradient=True,
         with_stress=True,
@@ -421,13 +421,13 @@ def test_restricted_open_shell_force_and_stress_match_fd(basis, method):
                 basis,
                 "PBE",
                 (1, 1, 2),
-                omega=OMEGA,
+                omega_ang=OMEGA,
                 **GRID,
                 **SCF,
                 **kw,
             )
         return ferric.run_rohf_kpts(
-            _mol(atoms, 2), _lat(a), basis, (1, 1, 2), omega=OMEGA, **SCF, **kw
+            _mol(atoms, 2), _lat(a), basis, (1, 1, 2), omega_ang=OMEGA, **SCF, **kw
         )
 
     r = run(H3_ATOMS, with_gradient=True, with_stress=True)
@@ -452,7 +452,7 @@ def test_roks_and_rohf_one_point_mesh_equal_the_gamma_bindings(basis):
         _lat(H3_A),
         basis,
         "PBE",
-        omega=OMEGA,
+        omega_ang=OMEGA,
         density_conv=1e-12,
         with_gradient=True,
         with_stress=True,
@@ -463,7 +463,7 @@ def test_roks_and_rohf_one_point_mesh_equal_the_gamma_bindings(basis):
         _mol(H3_ATOMS, 2),
         _lat(H3_A),
         basis,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         density_conv=1e-12,
         with_gradient=True,
         with_stress=True,

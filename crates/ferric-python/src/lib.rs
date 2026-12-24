@@ -89,6 +89,7 @@ mod md;
 mod memory_scope;
 mod mp2;
 mod omega_ri;
+mod omega_unit;
 mod opmp3;
 mod parallel;
 mod pbc;

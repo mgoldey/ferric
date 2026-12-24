@@ -204,7 +204,9 @@ def test_periodic_stress_matches_ase_numerical_stress():
         "H2", positions=np.asarray(H2_BOHR) * Bohr, cell=np.eye(3) * CELL_A, pbc=True
     )
     atoms.calc = FerricCalculator(
-        method="rhf", basis="sto-3g", options={"omega": OMEGA, "density_conv": 1e-10}
+        method="rhf",
+        basis="sto-3g",
+        options={"omega_ang": OMEGA, "density_conv": 1e-10},
     )
     stress = atoms.get_stress()
     numeric = calculate_numerical_stress(atoms, eps=1e-4)

@@ -636,8 +636,7 @@ pub(crate) fn parse_gamma_options(
     mol, lattice, basis_set, exxdiv="ewald", omega=None, max_eri_gb=None,
     max_iter=200, density_conv=1e-10, jk="dense", auxbasis=None,
     memory_budget_gb=None, with_gradient=false, with_stress=false,
-    range_split=None, gdf_omega=None, sr_column_rotation=None,
-))]
+    range_split=None, gdf_omega=None, sr_column_rotation=None, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rhf_gamma(
     py: Python<'_>,
@@ -657,7 +656,17 @@ pub(crate) fn run_rhf_gamma(
     range_split: Option<&Bound<'_, PyAny>>,
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyGammaRhfResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_rhf_gamma",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let val_err = |m: String| crate::errors::input_err(m);
     let GammaOptions {
