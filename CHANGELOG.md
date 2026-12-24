@@ -15,6 +15,20 @@ the files only.
 
 ### Changed
 
+- **Thermochemistry counts the rotational symmetry number from the geometry.**
+  It was 1 unless set. Water now has 2, which raises G by RT ln 2 and lowers the
+  rotational entropy by 1.38 cal/mol/K. The number is printed; an explicit
+  `symmetry_number` still wins. `ferric.rotational_symmetry_number(mol, tol=)`
+  returns it alone.
+- **A COSX geometry optimization ends with the final-grid pass of a single
+  point**, so its last energy is the one a single point at that geometry prints.
+- **`omega=` in the Python drivers warns and states its unit.** `omega_ang`
+  (1/Angstrom) and `omega_bohr` (1/Bohr) name it; the old name keeps its value.
+- **`FerricCalculator` warns when it falls back to STO-3G** because no basis was
+  named.
+- **The "parameters used outside their fit" notice covers `att-rimp2` and
+  `scs-mp2-2terfc`** when their defaults are used with another basis. Named
+  parameters get no notice.
 - **The RI-J tensor is f64 unless f32 is named.** An energy with RI-J alone (a
   pure or range-separated functional, RIJCOSX) stored it in f32 by default, and
   a tensor that did not fit memory changed to Split-RI-J in f64, so the energy
@@ -125,6 +139,15 @@ the files only.
 
 ### Added
 
+- **The certificate states the SCF convergence thresholds** a molecular run used,
+  and whether the stability of the SCF solution was checked.
+- **TDA reports the roots at or below zero that it leaves out**, in
+  `TddftResult.nonpositive_roots`, a warning and the certificate. The excitation
+  energies are still the lowest positive roots.
+- **`run_optimize` takes `g_max_thresh`, `g_rms_thresh` and `trust_radius`.**
+- **`run_oo_rimp2` and `run_mp2_v` accept open-shell molecules** in Python.
+- **`ferric.mlip.write_extxyz` takes `energy_key` and `forces_key`**, for example
+  `REF_energy` and `REF_forces` for MACE.
 - **Dropped basis functions are reported.** An SCF in a nearly linearly
   dependent basis drops functions; it now says so: a `lindep` output line
   (threshold, functions kept and dropped, smallest overlap eigenvalue kept), a
@@ -551,6 +574,13 @@ the files only.
 
 ### Fixed
 
+- **Open-shell OO-MP2 no longer stops after the SCF at a budget its first check
+  admitted.** It runs from the least budget the check accepts, which is smaller
+  than the least one that used to finish. `eri = "incore"` can still stop there.
+- **A tensor placement narrowed by a small set budget is recorded as that**, not
+  as "changed by live memory".
+- **`ferric.mlip.frames` converts ASE `Atoms` from ASE's unit constants to
+  ferric's.**
 - **RPAx takes the memory it is charged.** Beside the stored matrices, a run held
   19 matrices of the size of the excitation space and was charged for 10. It now
   frees each one after its last use, holds 8 and is charged for 8, so an `rpax`
