@@ -49,7 +49,9 @@ and warns about the names (checked with MACE 0.3.16 and ASE 3.29). The small
 batch size is for the three frames above: MACE drops an incomplete batch, and
 its default of 10 would leave nothing to train on. `E0s=average` fits the
 atomic energies to the data; for a real training set compute them with ferric at
-the same level of theory.
+the same level of theory. For good energies add `--swa`: MACE then trains a
+second stage with a larger weight on the energy; the first stage mostly fits the
+forces.
 
 ## Inputs
 
