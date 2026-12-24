@@ -60,8 +60,8 @@ def water():
 
 
 def _rhf(mol, bs, **kw):
-    """run_rhf with the MP2 entry points' own SCF defaults (RhfConfig::default)."""
-    return ferric.run_rhf(mol, bs, energy_conv=1e-3, density_conv=1e-6, **kw).energy
+    """run_rhf with the MP2 entry points' own SCF defaults."""
+    return ferric.run_rhf(mol, bs, energy_conv=1e-3, density_conv=1e-8, **kw).energy
 
 
 @pytest.mark.parametrize("name", ["run_rimp2", "run_scs_mp2"])

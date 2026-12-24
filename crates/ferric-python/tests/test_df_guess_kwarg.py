@@ -164,9 +164,13 @@ def dz_ri():
     return ferric.BasisSet.bundled("cc-pvdz-ri")
 
 
+# The default density threshold of a correlated energy's reference SCF.
+CORRELATED = {"density_conv": 1e-8}
+
+
 @pytest.fixture(scope="module")
 def default_rhf(water, dz):
-    r = ferric.run_rhf(water, dz)
+    r = ferric.run_rhf(water, dz, **CORRELATED)
     assert r.df_guess["ran"], r.df_guess
     return r
 
@@ -178,7 +182,7 @@ NH2 = ferric.Molecule.from_xyz_string(
 
 @pytest.fixture(scope="module")
 def plain_rhf(water, dz):
-    return ferric.run_rhf(water, dz, df_guess=False)
+    return ferric.run_rhf(water, dz, df_guess=False, **CORRELATED)
 
 
 def _rimp2(mol, bs, aux, **kw):
@@ -249,14 +253,14 @@ def test_tddft_scf_df_guess(water, dz, dz_ri):
     # Unset and True are the same solve; False starts elsewhere and lands on
     # the same fixed point: the excitation energies are first order in the
     # reference density, so they differ by at most 2 * density_conv (default
-    # 1e-6), the bound of GRADIENT_BOUND's derivation (measured 4.0e-8 Ha).
+    # 1e-8), the bound of GRADIENT_BOUND's derivation.
     def omegas(**kw):
         r = ferric.run_tddft(water, dz, dz_ri, n_roots=2, **kw)
         return np.asarray(r.excitation_energies)
 
     on = omegas()
     np.testing.assert_array_equal(omegas(scf_df_guess=True), on)
-    assert np.abs(omegas(scf_df_guess=False) - on).max() < 2e-6
+    assert np.abs(omegas(scf_df_guess=False) - on).max() < 2e-8
     omegas(functional="PBE", scf_df_guess=True)
     with pytest.raises(ValueError, match="closed-shell solve only"):
         omegas(reference="unrestricted", scf_df_guess=True)
