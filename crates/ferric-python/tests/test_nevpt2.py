@@ -98,3 +98,30 @@ def test_bad_input_is_refused(mol):
         ferric.run_nevpt2(mol, bs, 4, (3, 1))
     with pytest.raises(Exception, match="converge"):
         ferric.run_nevpt2(mol, bs, 4, (2, 2), casscf_max_iter=2)
+
+
+def test_canonical_orbitals_fix_the_orientation_of_degenerate_pairs():
+    """`canonical_orbitals` returns the same orbitals, up to sign, whatever
+    orbitals span the block, on N2's virtual space with its two pi* pairs; it
+    diagonalizes the block."""
+    mol = ferric.Molecule.from_xyz_string("2\n\nN 0 0 0\nN 0 0 1.0977\n")
+    bs = ferric.BasisSet.bundled("6-31g")
+    ints = ferric.AoIntegrals(mol, bs)
+    c = np.asarray(ferric.run_rhf(mol, bs, energy_conv=1e-12).mo_coefficients())
+    s = np.asarray(ints.overlap())
+    occ, virt = c[:, :7], c[:, 7:]
+    j, k = ints.jk(2.0 * occ @ occ.T)
+    f = np.asarray(ints.hcore()) + np.asarray(j) - 0.5 * np.asarray(k)
+    ref, eps = ferric.canonical_orbitals(mol, bs, f, virt)
+    np.testing.assert_allclose(ref.T @ f @ ref, np.diag(eps), atol=1e-11)
+    assert np.sum(np.diff(eps) < 1e-9) >= 2, "no degenerate pairs"
+    rng = np.random.default_rng(3)
+    for _ in range(3):
+        q, _ = np.linalg.qr(rng.standard_normal((virt.shape[1],) * 2))
+        got, e = ferric.canonical_orbitals(mol, bs, f, virt @ q)
+        np.testing.assert_allclose(e, eps, atol=1e-12)
+        np.testing.assert_allclose(
+            np.abs(ref.T @ s @ got), np.eye(len(eps)), atol=1e-10
+        )
+    with pytest.raises(ValueError, match="nbasis"):
+        ferric.canonical_orbitals(mol, bs, f, virt[:-1])

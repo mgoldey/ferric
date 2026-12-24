@@ -11601,10 +11601,25 @@ def run_nevpt2(
     ``casscf_auxbasis``, ``casscf_stability`` and its limits as in ``run_casscf`` (``"ri"`` also density-fits the
     SC-NEVPT2 integrals, and is refused with ``reference="casci"``). Dyall
     zeroth-order Hamiltonian; core and virtual
-    orbitals canonical in ``F^I + F^A``, as PySCF ``mrpt.NEVPT``. Raises
+    orbitals canonical in ``F^I + F^A``, as PySCF ``mrpt.NEVPT``, degenerate
+    ones along the molecule's symmetry axes (PySCF with ``symmetry=True``). Raises
     when the reference does not converge, for ``n_alpha != n_beta``, and
     when the memory budget cannot hold the dense AO integrals and the
     ``n_active**6`` intermediates. Single root."""
+    ...
+
+def canonical_orbitals(
+    mol: Molecule,
+    basis_set: BasisSet,
+    fock: NDArray[np.float64],
+    c_block: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Canonical orbitals of one Fock block, as CASSCF and SC-NEVPT2 form them.
+    ``fock`` is the AO Fock matrix and ``c_block`` (``nbasis x n``) the
+    orbitals spanning the block. Returns ``(orbitals, energies)``, energies
+    ascending. Orbitals within 1e-6 Ha of their neighbour are one degenerate
+    group, turned to lie along the molecule's own symmetry axes, so the
+    result does not depend on the input orbitals or the thread count."""
     ...
 
 # ── Tensor store and panel blocks (blocks/{memory_plan,store,mo_factors,ladder,rpa_panels}.rs) ──
