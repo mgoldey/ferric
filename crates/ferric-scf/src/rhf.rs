@@ -3341,7 +3341,7 @@ impl<'a> RhfJk<'a> {
         // threshold, in place of the increment: the energy, F, the error
         // vector and the convergence test are then all its own, and equal to
         // the in-core store's to rounding. If the test fails, the loop goes on.
-        let last = st.mon.may_converge(inp.config);
+        let last = st.mon.may_converge(inp.config, iter == inp.config.max_iter);
         if let Some(djk) = self.direct_jk.as_mut() {
             djk.set_thresh(inp.config.build_thresh(last));
         }

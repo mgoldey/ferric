@@ -1116,7 +1116,9 @@ fn solve_rohf_impl(
         let head = ctx.check_interrupted();
         let d_total = &st.d_a + &st.d_b;
         st.record_density_change(&d_total);
-        let last = st.mon.may_converge(config);
+        let last = st
+            .mon
+            .may_converge(config, iter == st.guard.iteration_cap(config.max_iter));
         let direct_incremental = jk.begin_iteration(iter, last, config);
         // ROHF caches no occupied MO block (its densities are built from the
         // integer closed/open blocks), so the DF-K and RSH exchange take the

@@ -430,7 +430,7 @@ pub struct PairMajor {
     /// `w = p1 − p0` the held rows.
     data: Vec<f64>,
     /// The tensor when memory does not hold it whole.
-    bands: Option<bands::Bands>,
+    bands: Option<Box<bands::Bands>>,
     /// The half-transformed intermediate of [`Self::build_k_occ`], reused.
     k_scratch: std::sync::Mutex<KScratch>,
     /// Norms over the held aux rows of each stored column, for the local
@@ -1478,7 +1478,7 @@ impl PairMajor {
             rows,
             layout,
             data: Vec::new(),
-            bands: Some(bands),
+            bands: Some(Box::new(bands)),
             k_scratch: std::sync::Mutex::new(KScratch::default()),
             col_norms: std::sync::OnceLock::new(),
             rot: None,
@@ -1554,7 +1554,7 @@ impl PairMajor {
     }
     /// Bytes of the tensor in memory.
     pub fn bytes(&self) -> usize {
-        self.data.len() * 8 + self.bands.as_ref().map_or(0, bands::Bands::resident_bytes)
+        self.data.len() * 8 + self.bands.as_ref().map_or(0, |b| b.resident_bytes())
     }
     /// Whether memory did not hold the tensor and it is kept in bands.
     pub fn is_banded(&self) -> bool {
@@ -1987,7 +1987,7 @@ impl PairMajor {
     }
 
     /// [`Self::build_k_occ_stored`] on a tensor kept in `bands`.
-    fn build_k_occ_banded(
+    fn build_k_occ_in_bands(
         &self,
         bands: &bands::Bands,
         c: &Array2<f64>,
@@ -2023,7 +2023,7 @@ impl PairMajor {
         }
         let nocc = c.ncols();
         if let Some(bands) = &self.bands {
-            return self.build_k_occ_banded(bands, c, k, (band_bytes, tol));
+            return self.build_k_occ_in_bands(bands, c, k, (band_bytes, tol));
         }
         // The local route (`local`): the pivoted Cholesky factor of C Cᵀ in
         // place of C, when a tolerance is set and a truncation meets it.

@@ -729,8 +729,10 @@ pub(crate) fn build_df_fitters<'a>(
         })
         .map(|r| r.with_rsh_sr_exact(env.sr_exact.is_some()))
         .map(|r| match &df_j {
-            Some(RiJ::Stored(_) | RiJ::Split(_)) => r.with_j_pair_thresh(config.integral_thresh),
-            Some(RiJ::Pair(_)) | None => r,
+            Some(crate::split_rij::RiJ::Stored(_) | crate::split_rij::RiJ::Split(_)) => {
+                r.with_j_pair_thresh(config.integral_thresh)
+            }
+            Some(crate::split_rij::RiJ::Pair(_)) | None => r,
         });
     if ctx.is_root() {
         // A range-separated hybrid holds the tolerance on its two fitters.
@@ -2011,10 +2013,13 @@ impl ScfMonitor {
 
     /// Whether the SCF can converge on the Fock build about to run: the ΔP
     /// its convergence decision will read is recorded already and passes.
-    pub fn may_converge(&self, config: &RhfConfig) -> bool {
+    /// `last_pass`: no iteration is left after this one, so the fallback
+    /// threshold counts ([`crate::density_target`]). A solve that ends on a
+    /// stall is not known in advance and keeps its increment.
+    pub fn may_converge(&self, config: &RhfConfig, last_pass: bool) -> bool {
         crate::rhf::density_settled(
             (self.dp_rms, self.dp_max),
-            config.density_conv,
+            crate::density_target::in_force(config, last_pass),
             config.density_max_conv,
         )
     }

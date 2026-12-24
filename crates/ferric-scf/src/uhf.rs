@@ -1018,7 +1018,7 @@ fn solve_uhf_impl(
             )
         });
         let d_total = &st.d_a + &st.d_b;
-        let last = st.mon.may_converge(config)
+        let last = st.mon.may_converge(config, iter == config.max_iter)
             || st
                 .exit_gate
                 .may_accept_swap(st.mon.dp_max, config.density_conv);

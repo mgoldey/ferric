@@ -1256,7 +1256,7 @@ pub fn build_rsh_lr_dfk<'a>(
         mol,
         (prep, &dfbs_prep),
         Operator::erf(omega),
-        ooc_budget,
+        (ooc_budget, None),
         request.into().validated()?,
     )
 }
