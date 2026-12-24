@@ -52,7 +52,9 @@ pub(crate) struct Beside {
 /// Where `nq` factors of `nmo × nmo`, `held` bytes of them charged to the pool
 /// already, live beside `beside` in `budget`, read `panel` at a time:
 /// `[memory] storage` decides as everywhere ([`decide_all`]). When they fit
-/// only without the work arrays, they fit; when nothing fits they stay in
+/// only without the work arrays, they fit; counted bytes
+/// ([`ferric_core::memory::pool::MemoryPool::count`]) keep them out of memory,
+/// not off the disk; when nothing fits they stay in
 /// memory, and the subspace's own charge refuses the run or lets it go.
 ///
 /// # Errors
@@ -66,18 +68,21 @@ pub(crate) fn factor_tier(
     budget: Option<usize>,
 ) -> Result<Tier, FerricError> {
     use ferric_core::memory::plan::{Lifetime, MemoryPlan};
-    use ferric_core::memory::{pool::global_available_bytes, resolve_budget_bytes};
+    use ferric_core::memory::pool::{global_available_bytes, global_reservable_bytes};
     storage_policy()?;
-    let free = global_available_bytes().map_or(usize::MAX, |a| a.saturating_add(held));
-    let room = resolve_budget_bytes(budget).min(free);
-    let decide = |work: usize| {
+    let budget = ferric_core::memory::resolve_budget_bytes(budget);
+    let room =
+        |free: Option<usize>| budget.min(free.map_or(usize::MAX, |a| a.saturating_add(held)));
+    let decide = |room: usize, work: usize| {
         let mut plan = MemoryPlan::with_budget_bytes(room, label);
         plan.reserve("Davidson subspace", beside.space / 8, Lifetime::Resident);
         plan.reserve("one product", work / 8, Lifetime::Transient);
         decide_all(&mut plan, &[want(shape, panel)]).map(|r| r[0].tier)
     };
-    Ok(decide(beside.work)
-        .or_else(|_| decide(0))
+    let free = room(global_available_bytes());
+    Ok(decide(free, beside.work)
+        .or_else(|_| decide(free, 0))
+        .or_else(|_| decide(room(global_reservable_bytes()), 0))
         .unwrap_or(Tier::Memory))
 }
 

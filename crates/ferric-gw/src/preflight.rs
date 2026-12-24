@@ -20,6 +20,9 @@
 //! (`ferric_rpa::preflight_ceiling_closed_shell`) already reads only the
 //! molecule and the bases; [`gw`] and [`bse`] run it before the SCF too.
 //!
+//! The modes and the dressing factor, `4 naux²` at full rank, are carried by every
+//! run: they help decide where the stack goes and refuse nothing.
+//!
 //! Only planes whose size is fixed by the inputs are counted. At full rank
 //! (`trunc_thresh == 0`, the default) the mode count is `naux` and the
 //! inverse-dielectric stack is counted beside `b_full`, as `run_gw` does: whole
@@ -108,6 +111,24 @@ fn full_rank_stack(
     Ok(Some((tier, held(tier))))
 }
 
+/// [`full_rank_stack`] beside `planes` and what every run carries: the modes and
+/// one dressing factor. The run counts those and is not refused for them; here
+/// they only send the stack to disk.
+fn placed_stack(
+    shape: &Shape,
+    pdep_cfg: &PdepRpaConfig,
+    planes: usize,
+    budget_bytes: usize,
+) -> Result<Option<(Tier, usize)>, FerricError> {
+    let carried =
+        budget::mode_bytes(shape.naux, shape.naux).saturating_add(budget::factor_bytes(shape.naux));
+    full_rank_stack(
+        shape,
+        pdep_cfg,
+        (planes.saturating_add(carried), budget_bytes),
+    )
+}
+
 fn gb(bytes: usize) -> f64 {
     bytes as f64 / 1e9
 }
@@ -150,7 +171,7 @@ fn check_b_full(
     let core = budget::core_exchange_bytes(shape.naux, rows, frozen_core.min(1), 1);
     let turn = full_rank_turn((shape.naux, rows, n_act), pdep_cfg, gw_cfg);
     let planes = b_full.saturating_add(core.max(turn));
-    let stack = full_rank_stack(shape, pdep_cfg, (planes, budget_bytes))?;
+    let stack = placed_stack(shape, pdep_cfg, planes, budget_bytes)?;
     let need = planes.saturating_add(stack.map_or(0, |(_, bytes)| bytes));
     if need <= budget_bytes {
         return Ok(());
@@ -489,6 +510,37 @@ mod tests {
         let full = b_full + stack + turn;
         assert!(gw_planes(&s, &pdep(0.0, 0), &with_budget(full)).is_ok());
         assert!(gw_planes(&s, &pdep(0.0, 0), &with_budget(full - 8)).is_err());
+    }
+
+    /// The modes and `V^{-1/2}` (`4 naux²`) send the stack to disk and refuse
+    /// nothing. Planted mistake: leave them out of the tier decision, or put
+    /// them in the refused need.
+    #[test]
+    fn the_carried_matrices_only_place_the_stack() {
+        let s = Shape {
+            nbf: 100,
+            naux: 400,
+            nocc: 10,
+        };
+        let p = pdep(0.0, 0);
+        let nodes = crate::self_energy_quadrature(&p.quadrature).n_points;
+        let square = 400 * 400 * 8;
+        let g = |b: usize| GwConfig {
+            memory_budget_bytes: Some(b),
+            ..Default::default()
+        };
+        let occupied = s.space(0).unwrap().active_occupied();
+        let rows = crate::sigma_rows(&qp_window(&s, &g(0)), occupied, &g(0)).len();
+        let planes =
+            budget::b_full_rows_bytes(400, rows, 100) + full_rank_turn((400, rows, 100), &p, &g(0));
+        let carried = budget::mode_bytes(400, 400) + budget::factor_bytes(400);
+        assert_eq!(carried, 4 * square);
+        let tier = |b| placed_stack(&s, &p, planes, b).unwrap().unwrap().0;
+        let all = planes + nodes * square;
+        assert_eq!(tier(all + carried), Tier::Memory);
+        assert_eq!(tier(all + carried - 8), Tier::Disk);
+        assert!(gw_planes(&s, &p, &g(all)).is_ok());
+        assert!(gw_planes(&s, &p, &g(planes + 2 * square)).is_ok());
     }
 
     /// n-dodecane/cc-pVDZ, ten roots matrix-free: the check asks for `b_full`,

@@ -498,13 +498,15 @@ pub(crate) fn bse_gw_config(nmo: usize, frozen_core: usize, pdep_cfg: &PdepRpaCo
 
 /// `pdep`'s modes on `mob`'s dressed functions, with `mob` rotated to them when
 /// they are complete ([`mo_b::MoB::rotate_to`]); [`projection`] then reads them.
+/// With them the pool's count of the modes, to hold as long.
 fn modes_in_place(
     mob: &mut mo_b::MoB,
     pdep: &ferric_rpa::PdepRpaResult,
-) -> Result<Array2<f64>, FerricError> {
+) -> Result<(Array2<f64>, ferric_core::memory::pool::Reservation), FerricError> {
     let (v_dressed, _dev) = w_pdep::redress_with_check(&mob.v_inv_sqrt, &pdep.eigenpotentials)?;
+    let count = crate::budget::count_modes(&v_dressed);
     mob.rotate_to(&v_dressed)?;
-    Ok(v_dressed)
+    Ok((v_dressed, count))
 }
 
 /// BSE reads every (p, q) pair of the dressed RI tensor: refuse one that
@@ -800,6 +802,7 @@ fn run_bse(
     // ended when `run_gw` returned, so free it rather than hold it uncharged
     // through b_full, m_proj, the dense A and its eigensolve.
     gw.pdep.inv_dielectric_freq = None;
+    let _vectors = crate::budget::count_vectors(&gw.pdep);
 
     // Conditioning diagnostic: name the MOs whose QP solve is poorly determined
     // and which are about to land on the TDA diagonal. Observability only — the
@@ -891,7 +894,7 @@ fn run_bse(
     //    window is every active MO) and its projection M[α,p,q] = Σ_P Ṽ_α b̃^P_pq,
     //    which at full rank is the same tensor rotated in place.
     full_rows(method.label(), &mob)?;
-    let v_dressed = modes_in_place(&mut mob, &gw.pdep)?;
+    let (v_dressed, _modes) = modes_in_place(&mut mob, &gw.pdep)?;
     let m_proj = projection(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?; // (M, n_act, n_act), local MO indices
     let m_modes = m_proj.shape()[0];
 
@@ -971,7 +974,7 @@ fn run_bse(
     // Matrix-free route: never forms the (ia) matrices.
     if let BseSolver::Davidson { n_roots, settings } = &opts.solver {
         // Read no more: two copies of the modes and the screening's results.
-        drop((v_dressed, gw));
+        drop((v_dressed, _modes, gw, _vectors));
         let own_modes = m_proj.into_own();
         let out = bse_davidson(
             method,
@@ -1712,6 +1715,7 @@ pub fn run_bse_c6(
     )?;
     // Dead from here, as in run_bse_tda: C6 reads the static modes only.
     gw.pdep.inv_dielectric_freq = None;
+    let _vectors = crate::budget::count_vectors(&gw.pdep);
     // Same all-MO QP diagonal as run_bse_tda, so the same conditioning
     // diagnostic applies. C6 weights the whole α(iω) tail rather than one
     // low-lying root, so a single poorly-determined high-virtual QP energy
@@ -1735,7 +1739,7 @@ pub fn run_bse_c6(
     // Projected screened modes + bare integrals (same path as run_bse_tda),
     // on the dressed tensor GW built (its window is every active MO).
     full_rows("BSE-C6", &mob)?;
-    let v_dressed = modes_in_place(&mut mob, &gw.pdep)?;
+    let (v_dressed, _modes) = modes_in_place(&mut mob, &gw.pdep)?;
     let m_proj = projection(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?;
     let m_modes = m_proj.shape()[0];
     // Reduced screening weight; screened W = bare v + Σ w_α MM (mode-set-robust,
@@ -1945,6 +1949,7 @@ pub fn run_bse_c6_ks(
 
     // PDEP screening modes from the KS response.
     let pdep = ferric_rpa::run_pdep_rpa(mol, obs, dfbs, op, ks, pdep_cfg)?;
+    let _vectors = crate::budget::count_vectors(&pdep);
     {
         let lmax = pdep
             .eigenvalues_static
@@ -1973,7 +1978,7 @@ pub fn run_bse_c6_ks(
         frozen_core,
         pdep_cfg.memory_budget_bytes,
     )?;
-    let v_dressed = modes_in_place(&mut mob, &pdep)?;
+    let (v_dressed, _modes) = modes_in_place(&mut mob, &pdep)?;
     let m_proj = projection(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?;
     let m_modes = m_proj.shape()[0];
     // Screened W = bare v + reduced-screening correction. Using the COMPLETE
@@ -2446,6 +2451,7 @@ pub fn rpax_static_polarizability_with_screening(
         }
         RpaxScreening::Bare => None,
     };
+    let _vectors = pdep.as_ref().map(crate::budget::count_vectors);
 
     // Fail-fast on the dense (A±B) buffers: apb + amb + sysm co-resident, same
     // 3 n×n f64 buffers as run_bse_c6_ks's per-frequency solve (here there's
@@ -2470,7 +2476,7 @@ pub fn rpax_static_polarizability_with_screening(
     // then the bare integral.
     let screening_modes = match &pdep {
         Some(pdep) => {
-            let v_dressed = modes_in_place(&mut mob, pdep)?;
+            let (v_dressed, _modes) = modes_in_place(&mut mob, pdep)?;
             let m_proj = projection(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?;
             let w_red: Vec<f64> = pdep
                 .eigenvalues_static
@@ -3158,7 +3164,7 @@ mod tests {
         full_rows("test", &mob).unwrap();
         let mut full = mo_b::build_full_b(&mol, &obs, &dfbs, op, &rhf, 0, None).unwrap();
         // GW rotated its tensor to the modes; the same rotation of the other one.
-        let v = modes_in_place(&mut full, &gw.pdep).unwrap();
+        let (v, _modes) = modes_in_place(&mut full, &gw.pdep).unwrap();
         assert!(mob.is_rotated_to(&v) && full.is_rotated_to(&v));
         assert_eq!(mob.b_full.dim(), full.b_full.dim());
         for (x, y) in mob.b_full.iter().zip(full.b_full.iter()) {

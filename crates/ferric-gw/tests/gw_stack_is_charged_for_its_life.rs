@@ -114,20 +114,70 @@ fn the_stack_charge_holds_its_bytes_and_the_guards_see_the_rest() {
     assert_eq!(stack_bytes, 16 * m * m * 8);
 
     let pool = Installed::new(ROOMY);
-    let before = pool::global().unwrap().available_bytes();
+    let before = pool::global().unwrap().reservable_bytes();
     let charge = StackCharge::of(&pdep).unwrap();
     assert_eq!(charge.bytes(), stack_bytes);
     assert_eq!(
-        before - pool::global().unwrap().available_bytes(),
+        before - pool::global().unwrap().reservable_bytes(),
         stack_bytes,
         "the stack is not charged to the pool"
     );
+    // The two vector sets are counted beside it. Planted mistake: leave them out.
+    assert_eq!(pool::global().unwrap().counted_bytes(), 2 * m * m * 8);
     assert_eq!(charge.beside(Some(10 * stack_bytes)), Some(9 * stack_bytes));
     assert_eq!(budget::budget_beside(Some(123), 0), Some(123));
     assert_eq!(budget::budget_beside(None, 0), None);
     drop(charge);
     assert_eq!(pool::global().unwrap().available_bytes(), before);
     drop(pool);
+}
+
+/// The dressing factor, the dressed modes and the two vector sets of W, four
+/// `naux × naux` at full rank, are in the reported peak beside the stack and
+/// `b_full`. Planted mistake: count none of them (the peak is short).
+#[test]
+fn the_carried_matrices_are_in_the_reported_peak() {
+    let _serial = lock();
+    let (mol, obs, dfbs, rhf) = water();
+    let pool = Installed::new(ROOMY);
+    let cfg = gw_cfg(GwMethod::G0W0);
+    let op = Operator::coulomb();
+    let done = run_gw(&mol, &obs, &dfbs, op, &rhf, &pdep_cfg(), &cfg, None);
+    drop(done.unwrap());
+    let naux = dfbs.nbasis();
+    let need = (16 + 4) * naux * naux * 8 + budget::b_full_rows_bytes(naux, 3, obs.nbasis());
+    let peak = pool.peak();
+    assert!(peak >= need, "peak {peak} B of the {need} B held at once");
+    assert_eq!(pool::global().unwrap().counted_bytes(), 0);
+}
+
+/// A capacity of exactly the stack and `b_full` holds them with everything that
+/// is carried beside them, and the ledger says it went over. Planted mistake:
+/// reserve `V^{-1/2}` or the vectors (the second plane is refused).
+#[test]
+fn the_carried_matrices_refuse_nothing() {
+    let _serial = lock();
+    let (mol, obs, dfbs, rhf) = water();
+    let op = Operator::coulomb();
+    let pdep = ferric_rpa::run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &pdep_cfg()).unwrap();
+    let naux = dfbs.nbasis();
+    let square = naux * naux * 8;
+    let hard = budget::inv_dielectric_stack_bytes(&pdep) + budget::b_full_bytes(naux, 9);
+    let _pool = Installed::new(hard);
+    let _stack = StackCharge::of(&pdep).unwrap();
+    let _mo_b = ferric_gw::mo_b::MoB::from_parts(
+        ndarray::Array3::zeros((naux, 9, 9)),
+        ndarray::Array2::zeros((naux, naux)),
+        naux,
+        9,
+        0,
+        5,
+        vec![0.0; 9],
+    )
+    .expect("the counted matrices must not refuse b_full");
+    let ledger = pool::global().unwrap();
+    assert_eq!(ledger.counted_bytes(), 3 * square);
+    assert_eq!(ledger.over_budget_bytes(), Some(hard + 3 * square));
 }
 
 /// evGW's peak stays within `max(RPA peak + b_full, G0W0 peak)`: the rebuild
@@ -174,8 +224,8 @@ fn evgw_frees_the_old_stack_before_the_rebuild() {
     let naux = dfbs.nbasis();
     let b_full = budget::b_full_bytes(naux, nbf);
     let stack = 16 * naux * naux * 8;
-    // Beside the rebuild: b_full and the modes it is rotated to.
-    let modes = naux * naux * 8;
+    // Beside the rebuild: b_full, the modes it is rotated to and V^{-1/2}.
+    let modes = 2 * naux * naux * 8;
     let bound = (rpa_peak + b_full + modes).max(g0w0_peak);
     assert!(
         evgw_peak <= bound,

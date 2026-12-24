@@ -259,6 +259,40 @@ pub(crate) fn projection_bytes(mo_b: &crate::mo_b::MoB, m_modes: usize) -> usize
     projection_shape_bytes((mo_b.naux, mo_b.n_rows(), mo_b.n_act), m_modes)
 }
 
+/// Bytes of the modes a self-energy stage keeps beside its tensors: the two
+/// `(naux, m_modes)` vector sets of the PDEP result and their dressed copy.
+pub fn mode_bytes(naux: usize, m_modes: usize) -> usize {
+    naux.saturating_mul(m_modes).saturating_mul(3 * F64_BYTES)
+}
+
+/// Bytes of one [`crate::mo_b::MoB`]'s dressing factor `V^{-1/2}`.
+pub fn factor_bytes(naux: usize) -> usize {
+    naux.saturating_mul(naux).saturating_mul(F64_BYTES)
+}
+
+/// The pool's count of the dressed modes `v`, for as long as they live. Counted,
+/// never refused ([`ferric_core::memory::pool::MemoryPool::count`]).
+pub(crate) fn count_modes(v: &ndarray::Array2<f64>) -> ferric_core::memory::pool::Reservation {
+    ferric_core::memory::pool::count_global("GW dressed modes", v.len() * F64_BYTES)
+}
+
+/// [`count_modes`] of the two vector sets a PDEP result carries.
+pub(crate) fn count_vectors(
+    pdep: &ferric_rpa::PdepRpaResult,
+) -> ferric_core::memory::pool::Reservation {
+    let words = pdep.eigenpotentials.len() + pdep.dressed_eigenvectors.len();
+    ferric_core::memory::pool::count_global("GW eigenpotentials of W", words * F64_BYTES)
+}
+
+/// Free what a rebuild of W replaces, before it starts: the stack, its charge
+/// and the vectors.
+pub(crate) fn free_screening(pdep: &mut ferric_rpa::PdepRpaResult, stack: StackCharge) {
+    pdep.inv_dielectric_freq = None;
+    pdep.eigenpotentials = Default::default();
+    pdep.dressed_eigenvectors = Default::default();
+    drop(stack);
+}
+
 /// Move `pdep`'s inverse-dielectric stack to scratch disk when the stage that
 /// reads it does not fit beside it in memory: `held` bytes are resident already
 /// (and charged to the pool), `coming` are still to be allocated. The matrices
@@ -306,9 +340,11 @@ pub fn budget_beside(budget: Option<usize>, held: usize) -> Option<usize> {
 /// `b_full` and `m_proj`. Holding this charge for the stack's life lets the
 /// pool see it, and [`StackCharge::beside`] lets the ceiling guards
 /// (`guard_b_full`, `guard_m_proj`) compare against what it leaves. HARD:
-/// the stack already exists, there is nothing to fall back to.
+/// the stack already exists, there is nothing to fall back to. The PDEP vectors,
+/// which live as long, are counted beside it and never refused.
 pub struct StackCharge {
     bytes: usize,
+    _vectors: ferric_core::memory::pool::Reservation,
     _charge: ferric_core::memory::pool::Reservation,
 }
 
@@ -328,10 +364,11 @@ impl StackCharge {
         Ok(Self {
             bytes,
             _charge: ferric_core::memory::pool::reserve_global(&label, bytes)?,
+            _vectors: count_vectors(pdep),
         })
     }
 
-    /// The charged bytes.
+    /// The stack's bytes, without the vectors.
     pub fn bytes(&self) -> usize {
         self.bytes
     }

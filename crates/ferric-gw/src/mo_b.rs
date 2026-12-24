@@ -80,6 +80,8 @@ pub struct MoB {
     /// Inert when no pool is installed -- the trivial limit that keeps the
     /// unbudgeted path bit-identical (`tests/mwe_gw_pool_is_inert_without_a_pool.rs`).
     _charge: ferric_core::memory::pool::Reservation,
+    /// The pool's count of `v_inv_sqrt`.
+    _factor: ferric_core::memory::pool::Reservation,
     /// The modes `V` that `b_full` is rotated to, `None` while it holds the
     /// dressed auxiliary functions themselves; see [`MoB::rotate_to`].
     frame: Option<Frame>,
@@ -109,6 +111,15 @@ fn charge_b_full(
     ferric_core::memory::pool::reserve_global(
         &format!("GW dressed MO tensor b_full ({naux}x{n_rows}x{n_act})"),
         crate::budget::b_full_rows_bytes(naux, n_rows, n_act),
+    )
+}
+
+/// The pool's count of one `V^{-1/2}`: it lowers what the stores beside it see,
+/// and refuses nothing.
+fn count_factor(naux: usize) -> ferric_core::memory::pool::Reservation {
+    ferric_core::memory::pool::count_global(
+        "GW dressing factor V^-1/2",
+        crate::budget::factor_bytes(naux),
     )
 }
 
@@ -148,6 +159,7 @@ impl MoB {
             eps_act,
             core_sigma_x: None,
             _charge,
+            _factor: count_factor(naux),
             frame: None,
         })
     }
@@ -549,6 +561,7 @@ fn build_mo_bs(
     let t = crate::timing::Stage::start("gw:mo_b:metric(V^-1/2)");
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
     let v_inv_sqrt = MetricFactor::cholesky(&v2c)?.into_matrix()?;
+    let _factor = count_factor(naux);
     t.end();
 
     let t = crate::timing::Stage::start("gw:mo_b:ao_source(ERI3)");
@@ -687,7 +700,7 @@ fn admit_core(
 ) -> Result<AdmittedCore, FerricError> {
     guard_core_panel(budget, naux, (n_rows, n_act))?;
     let held = crate::budget::b_full_rows_bytes(naux, n_rows, n_act).saturating_mul(n_spins);
-    let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
+    let free = ferric_core::memory::pool::global_reservable_bytes().unwrap_or(usize::MAX);
     let room = budget.saturating_sub(held).min(free);
     let width = crate::budget::core_exchange_width(naux, n_rows, n_core, n_spins, room);
     let _charge = ferric_core::memory::pool::reserve_global(
@@ -820,6 +833,7 @@ fn build_mo_bs_from_source(
                 eps_act: sp.eps_full[range.clone()].to_vec(),
                 core_sigma_x: with_core.then_some(sx),
                 _charge: charge,
+                _factor: count_factor(naux),
                 frame: None,
             })
         })

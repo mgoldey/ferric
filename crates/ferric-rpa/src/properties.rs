@@ -1835,6 +1835,17 @@ pub fn molecular_dynamic_polarizability_pdep(
     let y = u.t().dot(b_ov);
 
     let freqs = &rpa.quad_freqs;
+    // Counted, not refused: `B`, its projection, and a matrix for each frequency
+    // in flight beside the store's own copy of its node.
+    let m = y.nrows();
+    let in_flight = rayon::current_num_threads().min(freqs.len());
+    let per_worker = (m * m * 8).saturating_add(winv.node_buffer_bytes());
+    let _held = ferric_core::memory::pool::count_global(
+        "PDEP dynamic polarizability",
+        (b_ov.len() + y.len())
+            .saturating_mul(8)
+            .saturating_add(per_worker.saturating_mul(in_flight)),
+    );
     // Each ω is independent — parallelize over frequencies. No scratch to
     // hoist here (unlike the full-naux siblings): `wpi`/`p` are small
     // (M × M / length-M, M = truncated PDEP rank) and cheaply allocated

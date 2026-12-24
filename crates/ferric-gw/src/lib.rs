@@ -520,7 +520,9 @@ pub fn run_u_gw(
         let shape = (dfbs.nbasis(), rows.len(), n - gw_cfg.frozen_core);
         stage_bytes(shape, gw_cfg.frozen_core, &pdep)
     });
-    let coming = coming[0].saturating_add(coming[1]);
+    let coming = coming[0]
+        .saturating_add(coming[1])
+        .saturating_add(carried_bytes(dfbs.nbasis(), 2, &pdep));
     budget::make_room(&mut pdep, (0, coming), gw_cfg.memory_budget_bytes)?;
     // As in `run_gw`: the stack is charged for its life, guards see the rest.
     let stack = budget::StackCharge::of(&pdep)?;
@@ -541,6 +543,7 @@ pub fn run_u_gw(
     let t = timing::Stage::start("gw:redress");
     let (v_dressed, dress_dev) =
         w_pdep::redress_with_check(&mo_b_a.v_inv_sqrt, &pdep.eigenpotentials)?;
+    let modes = budget::count_modes(&v_dressed);
     t.end();
     eprintln!("ferric-gw [U]: redressed eigenpotentials, max |‖V_α‖² − 1| = {dress_dev:.3e}");
     // At full rank the projection M replaces b_full in place (`MoB::rotate_to`).
@@ -575,20 +578,24 @@ pub fn run_u_gw(
             &v_dressed,
             vxc_diag,
         ),
-        GwMethod::EvGw => u_sigma::run_u_evgw(
-            mol,
-            obs,
-            dfbs,
-            op,
-            scf,
-            pdep_cfg,
-            &mut mo_b_a,
-            &mut mo_b_b,
-            (pdep, stack),
-            qp_range,
-            gw_cfg,
-            vxc_diag,
-        ),
+        // evGW dresses its own modes.
+        GwMethod::EvGw => {
+            drop((v_dressed, modes));
+            u_sigma::run_u_evgw(
+                mol,
+                obs,
+                dfbs,
+                op,
+                scf,
+                pdep_cfg,
+                &mut mo_b_a,
+                &mut mo_b_b,
+                (pdep, stack),
+                qp_range,
+                gw_cfg,
+                vxc_diag,
+            )
+        }
         GwMethod::ScCohsex => Err(FerricError::General(
             "U-sc-COHSEX not implemented; see plan P2.".into(),
         )),
@@ -609,6 +616,13 @@ fn stage_bytes(shape: (usize, usize, usize), frozen_core: usize, pdep: &PdepRpaR
 }
 
 /// Say on stderr which loops of an unrestricted run did not converge.
+/// Bytes a stage counts and is not refused for: the modes and one dressing
+/// factor a spin. They decide whether the stack stays in memory.
+fn carried_bytes(naux: usize, n_spins: usize, pdep: &PdepRpaResult) -> usize {
+    budget::mode_bytes(naux, pdep.eigenpotentials.ncols())
+        .saturating_add(budget::factor_bytes(naux).saturating_mul(n_spins))
+}
+
 fn warn_unconverged(result: &UGwResult, gw_cfg: &GwConfig) {
     if !result.outer_converged {
         eprintln!(
@@ -736,7 +750,11 @@ pub(crate) fn run_gw_keep_b(
     t.end();
     let rows = sigma_rows(&qp_range, space.active_occupied(), gw_cfg);
     let shape = (dfbs.nbasis(), rows.len(), nmo - gw_cfg.frozen_core);
-    let coming = stage_bytes(shape, gw_cfg.frozen_core, &pdep);
+    let coming = stage_bytes(shape, gw_cfg.frozen_core, &pdep).saturating_add(carried_bytes(
+        dfbs.nbasis(),
+        1,
+        &pdep,
+    ));
     budget::make_room(&mut pdep, (0, coming), gw_cfg.memory_budget_bytes)?;
     // The stack stays resident through Σc: charge it for its life and guard
     // every later tensor against what it leaves (`budget::StackCharge`).
@@ -765,6 +783,7 @@ pub(crate) fn run_gw_keep_b(
     let t = timing::Stage::start("gw:redress");
     let (v_dressed, dress_dev) =
         w_pdep::redress_with_check(&mo_b.v_inv_sqrt, &pdep.eigenpotentials)?;
+    let modes = budget::count_modes(&v_dressed);
     t.end();
     eprintln!("ferric-gw: redressed eigenpotentials, max |‖V_α‖² − 1| = {dress_dev:.3e}");
     // At full rank the projection M replaces b_full in place (`MoB::rotate_to`).
@@ -803,20 +822,23 @@ pub(crate) fn run_gw_keep_b(
             vxc_diag,
         ),
         // evGW rebuilds the stack: it takes the charge over and releases it
-        // with the old stack before each rebuild.
-        GwMethod::EvGw => sigma::run_evgw(
-            mol,
-            obs,
-            dfbs,
-            op,
-            rhf,
-            pdep_cfg,
-            &mut mo_b,
-            (pdep, stack),
-            qp_range,
-            gw_cfg,
-            vxc_diag,
-        ),
+        // with the old stack before each rebuild. It dresses its own modes.
+        GwMethod::EvGw => {
+            drop((v_dressed, modes));
+            sigma::run_evgw(
+                mol,
+                obs,
+                dfbs,
+                op,
+                rhf,
+                pdep_cfg,
+                &mut mo_b,
+                (pdep, stack),
+                qp_range,
+                gw_cfg,
+                vxc_diag,
+            )
+        }
         GwMethod::ScCohsex => Err(FerricError::General(
             "sc-COHSEX not implemented in spike P0; see plan P2.".into(),
         )),

@@ -235,10 +235,15 @@ mod inner {
         // projection both draw on this rank's own pool) run in one closure
         // whose result is agreed, so that no rank returns before the vote
         // the others are in.
+        let _modes = crate::budget::count_modes(v_dressed);
         let local = (|| {
+            // `v_dressed` is in both the pool's count and `mode_bytes`: on the
+            // safe side, for a choice between memory and disk only.
             let beside = (
-                crate::budget::mo_b_bytes(mo_b),
-                crate::budget::projection_bytes(mo_b, m_modes),
+                crate::budget::mo_b_bytes(mo_b)
+                    .saturating_add(crate::budget::factor_bytes(mo_b.naux)),
+                crate::budget::projection_bytes(mo_b, m_modes)
+                    .saturating_add(crate::budget::mode_bytes(mo_b.naux, m_modes)),
             );
             crate::budget::make_room(&mut pdep, beside, gw_cfg.memory_budget_bytes)?;
             let stack = crate::budget::StackCharge::of(&pdep)?;
