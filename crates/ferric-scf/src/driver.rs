@@ -187,18 +187,31 @@ fn warn_guess_fallback(solver: &str, err: &FerricError) {
     }
 }
 
-/// One element's MINAO block that could not be built.
+/// One element's MINAO block whose first route failed.
 pub(crate) struct LostGuessBlock {
     pub z: i32,
     pub route: &'static str,
     pub reason: String,
+    /// The block used instead; `None` leaves it zero.
+    pub stand_in: Option<&'static str>,
 }
 
 /// What losing `block` does to the guess. With every element lost the density is
 /// zero, so the first Fock matrix is hcore; otherwise the rest of MINAO remains.
 fn guess_block_lost_text(block: &LostGuessBlock, all_lost: bool) -> String {
-    let LostGuessBlock { z, route, reason } = block;
+    let LostGuessBlock {
+        z,
+        route,
+        reason,
+        stand_in,
+    } = block;
     let sym = ferric_core::elements::z_to_symbol(*z).unwrap_or("?");
+    if let Some(used) = stand_in {
+        return format!(
+            "[ferric] WARNING: MINAO: {route} failed for {sym} (Z={z}), so its block of the guess \
+             density is that of {used}. The SCF may take more iterations. Cause: {reason}"
+        );
+    }
     let outcome = if all_lost {
         "no element has a block, so the guess density is zero and the first Fock matrix is hcore"
     } else {
@@ -215,7 +228,7 @@ fn guess_block_lost_text(block: &LostGuessBlock, all_lost: bool) -> String {
 /// memory is one way to get here.
 pub(crate) fn report_lost_guess_blocks(mut lost: Vec<LostGuessBlock>, n_elements: usize) {
     lost.sort_by_key(|b| b.z);
-    let all_lost = lost.len() >= n_elements;
+    let all_lost = lost.iter().filter(|b| b.stand_in.is_none()).count() >= n_elements;
     for block in &lost {
         eprintln!("{}", guess_block_lost_text(block, all_lost));
         if let Some(rl) = crate::runlog::log() {
@@ -225,6 +238,7 @@ pub(crate) fn report_lost_guess_blocks(mut lost: Vec<LostGuessBlock>, n_elements
                     "z": block.z,
                     "route": block.route,
                     "reason": block.reason,
+                    "stand_in": block.stand_in,
                     "all_elements_lost": all_lost,
                 }),
             );
@@ -2121,6 +2135,7 @@ mod raw_budget_tests {
             z: 8,
             route: "free-atom SCF",
             reason: "no memory".into(),
+            stand_in: None,
         };
         let some = guess_block_lost_text(&block, false);
         assert!(some.contains("failed for O (Z=8)"), "{some}");
@@ -2131,6 +2146,13 @@ mod raw_budget_tests {
         let all = guess_block_lost_text(&block, true);
         assert!(all.contains("first Fock matrix is hcore"), "{all}");
         assert!(!all.contains("partial"), "{all}");
+        let kept = LostGuessBlock {
+            stand_in: Some("the core-Hamiltonian (GWH) atom"),
+            ..block
+        };
+        let kept = guess_block_lost_text(&kept, false);
+        assert!(kept.contains("is that of the core-Hamiltonian"), "{kept}");
+        assert!(!kept.contains("left zero"), "{kept}");
     }
 }
 

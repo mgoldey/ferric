@@ -595,7 +595,6 @@ ferric-scf::df_gradient_raw_reuse_pool	33.698
 ferric-scf::df_gradient_raw_reuse_pure	3.704
 ferric-scf::df_gradient_screened_j_handoff	40.470
 ferric-scf::df_guess	1.228
-ferric-scf::df_guess_cost	0.646
 ferric-scf::df_guess_memory	16.130
 ferric-scf::df_guess_plan	4.231
 ferric-scf::df_handoff_scf_route	0.815

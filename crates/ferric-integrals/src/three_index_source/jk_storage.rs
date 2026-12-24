@@ -141,6 +141,40 @@ pub fn set_jk_storage(value: Option<JkStorage>) {
     OVERRIDE.store(value.map_or(UNSET, JkStorage::code), Ordering::Relaxed);
 }
 
+/// Run `f`, and where free memory refuses it
+/// ([`FerricError::MemoryExhausted`]) run it again with every three-centre
+/// tensor recomputed instead of stored ([`JkStorage::Direct`]): the same
+/// result, slower. The rerun is recorded under `site`.
+///
+/// Only the default policy gives way. A named one (`memory`, `disk`,
+/// `direct`, `split`) stands and the refusal is returned. The policy is
+/// process-wide, so a fit built on another thread meanwhile is recomputed too.
+pub fn recompute_if_refused<T>(
+    site: &'static str,
+    mut f: impl FnMut() -> Result<T, FerricError>,
+) -> Result<T, FerricError> {
+    struct Restore(u8);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OVERRIDE.store(self.0, Ordering::Relaxed);
+        }
+    }
+    match f() {
+        Err(FerricError::MemoryExhausted(why)) if jk_storage() == JkStorage::Auto => {
+            let direct = JkStorage::Direct.code();
+            let _restore = Restore(OVERRIDE.swap(direct, Ordering::Relaxed));
+            ferric_core::memory::choices::record_changed(
+                site,
+                "integrals recomputed in every build",
+                ferric_core::memory::resolve_numeric_budget(None),
+                why,
+            );
+            f()
+        }
+        done => done,
+    }
+}
+
 /// Where a built source lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {

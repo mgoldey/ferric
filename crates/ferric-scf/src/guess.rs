@@ -1,6 +1,7 @@
 //! Initial density matrix guess for the SCF procedure.
 
 use ferric_core::FerricError;
+use ferric_integrals::three_index_source::recompute_if_refused;
 use ndarray::Array2;
 use ndarray_linalg::Eigh;
 
@@ -890,9 +891,10 @@ fn atomic_hcore_density(
 /// Off-diagonal atom-atom blocks stay zero (standard SAD/MINAO structure). The
 /// blocks are NEUTRAL atoms, so the block diagonal is trace-exact
 /// (`tr(D·S) == nelec`) for a neutral molecule only; for an ion the count is off
-/// by the charge until the first Fock build and aufbau step. If a per-element build
-/// fails, that atom's block is left zero and the molecular SCF fills it in from
-/// the other (seeded) atoms — still far better than a bare molecular-hcore guess.
+/// by the charge until the first Fock build and aufbau step. A free-atom SCF that
+/// free memory refuses runs again with its integrals recomputed, which gives the
+/// same block. One that fails otherwise gives its atom the block of
+/// `atomic_hcore_density`; only when that fails too is the block left zero.
 pub fn minao_projection_guess(
     mol: &ferric_core::mol::Molecule,
     prep: &ferric_integrals::basis_bridge::PreparedBasis,
@@ -963,24 +965,34 @@ pub fn minao_projection_guess(
             atomic_hcore_density(z, bs)
         } else {
             // Cheap, high-quality light-atom free-atom SCF block.
-            free_atom_density(z, bs)
+            recompute_if_refused("free-atom guess", || free_atom_density(z, bs))
+        };
+        let route = if use_no_scf {
+            "GWH no-SCF"
+        } else {
+            "free-atom SCF"
+        };
+        let report = |reason: String, stand_in: Option<&'static str>| {
+            lost.lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(crate::driver::LostGuessBlock {
+                    z,
+                    route,
+                    reason,
+                    stand_in,
+                });
+        };
+        let built = match built {
+            Err(e) if !use_no_scf => atomic_hcore_density(z, bs)
+                .inspect(|_| report(e.to_string(), Some("the core-Hamiltonian (GWH) atom")))
+                .map_err(|_| e),
+            built => built,
         };
 
         match built {
             Ok(full) => full.slice(ndarray::s![..nao, ..nao]).to_owned(),
             Err(e) => {
-                let route = if use_no_scf {
-                    "GWH no-SCF"
-                } else {
-                    "free-atom SCF"
-                };
-                lost.lock().unwrap_or_else(|p| p.into_inner()).push(
-                    crate::driver::LostGuessBlock {
-                        z,
-                        route,
-                        reason: e.to_string(),
-                    },
-                );
+                report(e.to_string(), None);
                 Array2::zeros((nao, nao))
             }
         }

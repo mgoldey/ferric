@@ -1771,63 +1771,49 @@ A closed-shell SCF with a four-centre J or K build (or COSX exchange) first
 runs a cheap density-fitted SCF on `def2-universal-jkfit` and starts from its
 density (`[scf] df_guess`, on by default; Python `df_guess=`). From that
 start the exact SCF typically needs 5 or 6 Fock builds instead of about 12
-from the atomic guess, so the pre-stage pays whenever a fitted iteration is
-much cheaper than an exact one.
+from the atomic guess.
 
-That holds for compact molecules and for larger or diffuse bases, and fails
-for long, sparse systems in small bases: there Schwarz screening keeps the
-exact build growing roughly as N², while the fitted exchange grows as
-N³ to N⁴. Left unset, `df_guess` therefore decides per run from a cost
-estimate made before any SCF iteration (the Schwarz-surviving quartets against
-the fitted work `naux·nbf²·nocc`; the run log's `df_guess_cost` record has
-the numbers):
-
-- it runs to the fitted SCF's stall point where fitted builds are very cheap
-  (benzene, alkanes, short chains);
-- it stops at a loose threshold where they are cheap but not very cheap;
-- it is skipped where a fitted build costs about as much as an exact one
-  (from about 32 waters in a chain in def2-SVP). The stderr line says so.
+Whether it runs, and where it stops, follow the input alone: never the size of
+the molecule, the free memory or an estimate of what it costs. The fitted SCF
+runs to the point where it stops improving, 25 iterations at most. When its
+integrals do not fit in memory they are recomputed in every iteration, which
+gives the same density more slowly.
 
 A Kohn-Sham pre-stage integrates XC on a coarse 50 × 110 grid: the guess only
 needs a starting density, and on the production grid its grid build and XC
 were most of its cost.
 
-MEASURED 2026-12-20, 4 threads, exact J/K, wall time per run (before = the
-previous default, tight pre-stage on the SCF's own grid; water chains on a
-flat 75 × 302 grid, the others on the default grid):
+Wall time per run, 4 threads, exact J and K:
 
-| system | policy | before | after | `df_guess = false` |
-|---|---|---:|---:|---:|
-| (H2O)8, PBE0/def2-SVP | tight | 7.41 s | 4.98 s | 7.84 s |
-| (H2O)16, PBE0/def2-SVP | tight | 19.20 s | 14.73 s | 21.29 s |
-| (H2O)24, PBE0/def2-SVP | loose | 49.68 s | 37.68 s | 48.67 s |
-| (H2O)32, PBE0/def2-SVP | skipped | 104.69 s | 78.69 s | 79.34 s |
-| (H2O)48, PBE0/def2-SVP | skipped | 320.43 s | 184.99 s | 186.64 s |
-| benzene, HF/aug-cc-pVDZ | tight | 5.73 s | 5.82 s | 8.11 s |
-| benzene, PBE0/aug-cc-pVDZ | tight | 6.34 s | 5.78 s | 7.01 s |
-| benzene, PBE0/def2-TZVP | tight | 8.43 s | 8.30 s | 11.56 s |
-| dodecane, HF/cc-pVDZ | tight | 18.89 s | 19.35 s | 35.45 s |
-| dodecane, PBE0/def2-SVP | tight | 16.56 s | 15.81 s | 30.52 s |
-| C24H50, HF/cc-pVDZ | tight | 90.41 s | 93.30 s | 181.57 s |
-| ferrocene, PBE0/def2-SVP | tight | 13.35 s | 11.47 s | 22.68 s |
-| Mo(CO)6, PBE0/def2-SVP (Mo ECP) | tight | 7.98 s | 7.44 s | 9.28 s |
+| system | with the pre-stage | `df_guess = false` |
+|---|---:|---:|
+| (H2O)8, PBE0/def2-SVP | 4.98 s | 7.84 s |
+| (H2O)16, PBE0/def2-SVP | 14.73 s | 21.29 s |
+| benzene, HF/aug-cc-pVDZ | 5.82 s | 8.11 s |
+| benzene, PBE0/aug-cc-pVDZ | 5.78 s | 7.01 s |
+| benzene, PBE0/def2-TZVP | 8.30 s | 11.56 s |
+| dodecane, HF/cc-pVDZ | 19.35 s | 35.45 s |
+| dodecane, PBE0/def2-SVP | 15.81 s | 30.52 s |
+| C24H50, HF/cc-pVDZ | 93.30 s | 181.57 s |
+| ferrocene, PBE0/def2-SVP | 11.47 s | 22.68 s |
+| Mo(CO)6, PBE0/def2-SVP (Mo ECP) | 7.44 s | 9.28 s |
 
-The Hartree-Fock rows run the same pre-stage before and after (no grid to
-coarsen, same policy), so their differences are run-to-run noise. Final
-energies agree within 5e-10 Ha across the three columns. Ferrocene needs 22
-exact iterations from the atomic guess and 6 after the pre-stage. Water with
-both O-H bonds stretched to 1.5x and N2 at 1.5x its bond length (HF and PBE0,
-def2-SVP/TZVP) reach the same energy with and without it, in 5 or 6 exact
-iterations after it against 10 to 12 without.
+The final energies agree within 5e-10 Ha. Ferrocene needs 22 exact iterations
+from the atomic guess and 6 after the pre-stage. Water with both O-H bonds
+stretched to 1.5x and N2 at 1.5x its bond length (HF and PBE0, def2-SVP/TZVP)
+reach the same energy with and without it, in 5 or 6 exact iterations after it
+against 10 to 12 without.
 
-**When to set it yourself.** Leave it unset for single-point energies. Set
-`df_guess = false` when you supply a good starting point another way (a
-reference file, `guess_basis`, a nearby geometry) or when you time the exact
-SCF alone. An explicit `df_guess = true` always runs the pre-stage, loosely
-where the estimate would have skipped it. A system whose SCF needs many more
-iterations than usual from the atomic guess (ferrocene above: 22) moves the
-balance toward the pre-stage, so try `df_guess = true` there if the skip line
-appears.
+**When to turn it off.** Set `df_guess = false`
+
+- for a long, sparse system in a small basis. Screening keeps its exact build
+  cheap while the fitted exchange grows as N³ to N⁴, so the pre-stage costs
+  more than it saves. Water chains in def2-SVP break even near 24 molecules.
+  With the pre-stage on the full grid, 32 waters took 105 s against 79 s
+  without it, and 48 waters 320 s against 187 s; the coarse grid narrows that;
+- when you supply a good starting point another way (a reference file,
+  `guess_basis`, a nearby geometry);
+- when you time the exact SCF alone.
 
 ### Secondary-basis guess (Q-Chem `BASIS2`)
 

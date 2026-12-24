@@ -240,8 +240,9 @@ When a charged allocation does not fit, the result depends on the allocation:
   a few ulp between runs that charge the ledger differently.
 - A dressed tensor that fits the budget but not beside the resident raw tensor
   spills instead of stopping the job, unless `jk_storage = "memory"`.
-- A DF-guess pre-stage that runs out of memory is abandoned with a warning, and
-  the SCF starts from its usual guess. That changes iterations and can select a
+- A DF-guess pre-stage that is refused memory runs again with its integrals
+  recomputed, which gives the same starting density. If that is refused too, it
+  is abandoned with a warning and the SCF starts from its usual guess. That changes iterations and can select a
   different SCF solution, a larger effect than any bit-level one. An explicit
   `jk_storage = "memory"` that does not fit, and any memory failure under MPI, stop
   the job instead. A spill directory that is full also stops it, and

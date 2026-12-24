@@ -17,7 +17,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::ladder::{
-    solve_rhf_with_df_guess, with_df_pre_stage_refused, DfGuessResult, DF_GUESS_DEFAULT_AUX,
+    solve_rhf_with_df_guess, with_df_pre_stage_refused, DfGuessResult, Refuse, DF_GUESS_DEFAULT_AUX,
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -126,6 +126,26 @@ fn a_band_only_the_pool_refuses_runs_the_guess_on_a_spilled_tensor() {
     same_energy(got.result.energy, ample.result.energy);
 }
 
+/// A pre-stage whose stored tensors are refused runs again on recomputed ones:
+/// the SCF starts from the same density as with ample memory, not from another
+/// guess.
+#[test]
+fn a_refused_stored_tensor_recomputes_the_same_starting_density() {
+    use ferric_integrals::three_index_source::{jk_storage, JkStorage};
+    let _s = slot();
+    let (mol, prep) = water();
+    let budget = tensor_bytes(&mol, &prep) * 4;
+    let ample = run(budget, None).expect("ample");
+    let got = with_df_pre_stage_refused(Refuse::Stored, || run(budget, None)).expect("recompute");
+    assert!(got.fallback.is_none(), "fell back: {:?}", got.fallback);
+    assert_eq!(got.df_iterations, ample.df_iterations);
+    // One fitted SCF, its integrals stored or recomputed: rounding apart.
+    assert!((got.df_energy - ample.df_energy).abs() < 1e-10);
+    assert_eq!(got.result.iterations, ample.result.iterations);
+    same_energy(got.result.energy, ample.result.energy);
+    assert_eq!(jk_storage(), JkStorage::Auto, "the policy is restored");
+}
+
 /// A guess that genuinely cannot get its memory gives way, says so in the
 /// result, and reaches the same energy.
 ///
@@ -147,7 +167,7 @@ fn a_memory_failure_of_the_guess_falls_back_to_the_same_energy() {
 
     let pool = MemoryPool::with_capacity_bytes(needed * 4);
     install_global(pool.clone());
-    let got = with_df_pre_stage_refused(|| run(needed * 4, None));
+    let got = with_df_pre_stage_refused(Refuse::Always, || run(needed * 4, None));
     assert_eq!(pool.outstanding_bytes(), 0, "the failed stage must release");
     clear_global();
     assert!(
@@ -305,7 +325,7 @@ fn under_mpi_a_memory_failure_of_the_guess_stays_an_error() {
     let mut cfg = RhfConfig::default();
     cfg.three_index_budget_bytes = needed * 4;
     let ctx = ParallelContext { rank: 0, size: 2 };
-    let got = with_df_pre_stage_refused(|| {
+    let got = with_df_pre_stage_refused(Refuse::Always, || {
         solve_rhf_with_df_guess(&ctx, &mol, &prep, op, &bounds, &cfg, None)
     });
     assert!(

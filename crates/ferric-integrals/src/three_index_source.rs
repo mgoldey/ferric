@@ -12,7 +12,9 @@ pub use dressed_packed::{DressedLayout, DressedRows, PackedDressOutcome};
 pub use f32_store::{
     local_f32_vote, F32Declined, F32Outcome, F32Rounding, F32Vote, F32_UNDERFLOW_ABS,
 };
-pub use jk_storage::{jk_storage, set_jk_storage, validate_jk_storage, JkStorage};
+pub use jk_storage::{
+    jk_storage, recompute_if_refused, set_jk_storage, validate_jk_storage, JkStorage,
+};
 pub use pair_screen::PairScreen;
 
 use crate::basis_bridge::PreparedBasis;
