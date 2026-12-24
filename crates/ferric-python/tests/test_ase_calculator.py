@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -203,7 +204,9 @@ def test_periodic_stress_matches_ase_numerical_stress():
         "H2", positions=np.asarray(H2_BOHR) * Bohr, cell=np.eye(3) * CELL_A, pbc=True
     )
     atoms.calc = FerricCalculator(
-        method="rhf", basis="sto-3g", options={"omega": OMEGA, "density_conv": 1e-10}
+        method="rhf",
+        basis="sto-3g",
+        options={"omega_ang": OMEGA, "density_conv": 1e-10},
     )
     stress = atoms.get_stress()
     numeric = calculate_numerical_stress(atoms, eps=1e-4)
@@ -252,6 +255,22 @@ def test_setup_refusals():
     slab.calc = FerricCalculator()
     with pytest.raises(CalculatorSetupError, match="3-D only"):
         slab.get_potential_energy()
+
+
+def test_omitted_basis_warns_once_and_a_named_one_does_not():
+    atoms = Atoms("H2", positions=[(0, 0, 0), (0, 0, 0.74)])
+    atoms.calc = FerricCalculator()
+    with pytest.warns(UserWarning, match="STO-3G"):
+        atoms.get_potential_energy()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        atoms.positions[1, 2] += 0.01
+        atoms.get_potential_energy()
+        atoms.calc = FerricCalculator(basis="sto-3g")
+        atoms.get_potential_energy()
+        atoms.calc = FerricCalculator()
+        atoms.calc.set(basis="sto-3g")
+        atoms.get_potential_energy()
 
 
 def _python(code):

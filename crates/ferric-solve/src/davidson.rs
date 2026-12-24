@@ -164,7 +164,12 @@ pub struct RitzPairs {
     /// The lowest roots found, ascending: `n_roots` of them, or fewer only in
     /// an [`Unconverged`] outcome.
     pub eigenvalues: Vec<f64>,
-    /// The unit vector of each.
+    /// Ritz values at or below [`SymmetricOptions::root_floor`], ascending: not
+    /// roots, not converged, and empty without a floor. Each is an upper bound
+    /// on the eigenvalue of its rank, so there are at least this many
+    /// eigenvalues there.
+    pub below_floor: Vec<f64>,
+    /// The unit vector of each root.
     pub vectors: Vec<Vec<f64>>,
     /// The residual norm of every tracked root; the first
     /// `eigenvalues.len()` belong to the pairs above.
@@ -265,9 +270,16 @@ impl Outcome {
     }
 }
 
+/// The ascending `values` that `floor` drops, which come first.
+fn below(values: &[f64], floor: Option<f64>) -> Vec<f64> {
+    let dropped = |v: &f64| floor.is_some_and(|f| *v <= f);
+    values.iter().copied().take_while(dropped).collect()
+}
+
 /// The tracked Ritz pairs of one step.
 struct Tracked {
     theta: Vec<f64>,
+    below_floor: Vec<f64>,
     x: Vec<Vec<f64>>,
     r: Vec<Vec<f64>>,
     norms: Vec<f64>,
@@ -292,7 +304,13 @@ impl Tracked {
             zip_apply(r, x, |ax, x| *ax -= t * x);
             norms.push(op.residual_norm(t, r));
         }
-        Ok(Self { theta, x, r, norms })
+        Ok(Self {
+            theta,
+            below_floor: below(&ritz.values, floor),
+            x,
+            r,
+            norms,
+        })
     }
 
     /// The corrections of the roots `expand` selects, made from the residuals.
@@ -319,6 +337,7 @@ impl Tracked {
         self.x.truncate(n_roots);
         RitzPairs {
             eigenvalues: self.theta,
+            below_floor: self.below_floor,
             vectors: self.x,
             residuals: self.norms,
             iterations: count.iterations,
@@ -445,7 +464,11 @@ fn every_root<O: SymmetricOperator + ?Sized>(
     let picks: Vec<usize> = (0..dim)
         .filter(|&k| opts.root_floor.is_none_or(|f| all.values[k] > f))
         .collect();
-    let pairs = all.into_pairs(&picks, |t, r| op.residual_norm(t, r));
+    let below_floor = below(&all.values, opts.root_floor);
+    let pairs = RitzPairs {
+        below_floor,
+        ..all.into_pairs(&picks, |t, r| op.residual_norm(t, r))
+    };
     let reason = if picks.len() < dim {
         Stall::TooFewRoots {
             found: picks.len(),

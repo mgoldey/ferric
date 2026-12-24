@@ -101,10 +101,10 @@ def _run(basis, f, lat=None, atoms=H3, **kw):
     lat = _lat(A) if lat is None else lat
     if f is None:
         return ferric.run_rohf_gamma(
-            _mol(atoms, 2), lat, basis, omega=OMEGA, density_conv=1e-12, **kw
+            _mol(atoms, 2), lat, basis, omega_ang=OMEGA, density_conv=1e-12, **kw
         )
     return ferric.run_roks_gamma(
-        _mol(atoms, 2), lat, basis, f, omega=OMEGA, density_conv=1e-12, **GRID, **kw
+        _mol(atoms, 2), lat, basis, f, omega_ang=OMEGA, density_conv=1e-12, **GRID, **kw
     )
 
 
@@ -112,10 +112,10 @@ def _k1(basis, f, **kw):
     mesh = (1, 1, 1)
     if f is None:
         return ferric.run_rohf_kpts(
-            _mol(H3, 2), _lat(A), basis, mesh, omega=OMEGA, **kw
+            _mol(H3, 2), _lat(A), basis, mesh, omega_ang=OMEGA, **kw
         )
     return ferric.run_roks_kpts(
-        _mol(H3, 2), _lat(A), basis, f, mesh, omega=OMEGA, **GRID, **kw
+        _mol(H3, 2), _lat(A), basis, f, mesh, omega_ang=OMEGA, **GRID, **kw
     )
 
 

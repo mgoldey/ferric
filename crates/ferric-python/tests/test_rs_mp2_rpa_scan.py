@@ -32,12 +32,12 @@ def _args():
 
 def test_scan_matches_scalar_calls_bitwise():
     mol, bs, aux = _args()
-    scan = ferric.run_rs_mp2_rpa(mol, bs, aux, omega=_OMEGAS, formulation=_FORMS)
+    scan = ferric.run_rs_mp2_rpa(mol, bs, aux, omega_ang=_OMEGAS, formulation=_FORMS)
     assert isinstance(scan, list) and len(scan) == 4
     k = 0
     for w in _OMEGAS:
         for f in _FORMS:
-            one = ferric.run_rs_mp2_rpa(mol, bs, aux, omega=w, formulation=f)
+            one = ferric.run_rs_mp2_rpa(mol, bs, aux, omega_ang=w, formulation=f)
             assert not isinstance(one, list)
             for name in _FIELDS:
                 assert getattr(scan[k], name) == getattr(one, name), (w, f, name)
@@ -48,7 +48,7 @@ def test_scalar_calls_return_one_result():
     mol, bs, aux = _args()
     assert not isinstance(ferric.run_rs_mp2_rpa(mol, bs, aux), list)
     # A one-element list is still a scan.
-    r = ferric.run_rs_mp2_rpa(mol, bs, aux, omega=[0.42])
+    r = ferric.run_rs_mp2_rpa(mol, bs, aux, omega_ang=[0.42])
     assert isinstance(r, list) and len(r) == 1
 
 
@@ -91,9 +91,9 @@ def test_open_shell_both_scan_matches_the_separate_scans_bitwise():
     mol = ferric.Molecule.from_xyz_string("2\n\nO 0 0 0\nH 0 0 0.97\n", multiplicity=2)
     _, bs, aux = _args()
     both = ferric.run_rs_mp2_rpa(
-        mol, bs, aux, omega=_OMEGAS, r0=[1.2], attenuator="both", formulation=_FORMS
+        mol, bs, aux, omega_ang=_OMEGAS, r0=[1.2], attenuator="both", formulation=_FORMS
     )
-    erf = ferric.run_rs_mp2_rpa(mol, bs, aux, omega=_OMEGAS, formulation=_FORMS)
+    erf = ferric.run_rs_mp2_rpa(mol, bs, aux, omega_ang=_OMEGAS, formulation=_FORMS)
     terf = ferric.run_rs_mp2_rpa(
         mol, bs, aux, r0=[1.2], attenuator="terf", formulation=_FORMS
     )

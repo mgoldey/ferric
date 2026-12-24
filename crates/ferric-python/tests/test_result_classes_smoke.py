@@ -70,7 +70,7 @@ def test_omega_ri_result(water, bs, aux):
 
 
 def test_rs_mp2_rpa_result(water, bs, aux):
-    r = ferric.run_rs_mp2_rpa(water, bs, aux, omega=0.5)
+    r = ferric.run_rs_mp2_rpa(water, bs, aux, omega_ang=0.5)
     assert type(r).__name__ == "RsMp2RpaResult"
 
 
@@ -114,7 +114,7 @@ def test_eom_ccsd_result(water, bs, aux):
 
 
 def test_mp2_v_result(water, bs, aux):
-    r = ferric.run_mp2_v(water, bs, aux, omega=0.5)
+    r = ferric.run_mp2_v(water, bs, aux, omega_ang=0.5)
     assert type(r).__name__ == "Mp2VResult"
 
 

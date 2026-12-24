@@ -63,7 +63,7 @@ from the molecule. The geometry-changing drivers (`run_frequencies`,
 | `point_charges=` / `smeared_charges=` on `run_rhf`, `run_uhf`, `run_rohf`, `run_dft`, … | Bohr, charges in e |
 | `external_field=` | Hartree atomic units |
 | `esp_at_points(..., points)` | points in Bohr; potential in atomic units |
-| `omega` on `run_attenuated_rimp2`, `run_rs_mp2_rpa` | Å⁻¹ (default 0.420) |
+| `omega_ang` / `omega_bohr` on every driver with a range-separation or attenuation ω (`run_attenuated_rimp2`, `run_rs_mp2_rpa`, `run_rimp2`, `run_mp2_v`, `run_double_hybrid`, `run_optimize`, `run_frequencies`, the periodic drivers) | Å⁻¹ / Bohr⁻¹. A bare `omega` still works and warns: it is read in Å⁻¹, except by `run_double_hybrid` (Bohr⁻¹) |
 | `r0` on the terfc drivers | Å |
 | `omega` / `r0` on `compute_eri3_mo`, `compute_metric_2c` | Bohr⁻¹ / Bohr (raw, unlike the `run_*` drivers) |
 | `QmmmSystem(..., coords_angstrom)` | Ångström |
@@ -295,9 +295,10 @@ method is the SCF itself (`run_rhf`, `run_uhf`, `run_rohf`, `run_dft`,
 among others (MP2, CC, RPA, GW, TDDFT, orbital optimization, constrained DFT,
 frequencies, geometry optimizers, saddle and IRC searches), so its SCF knobs are
 `scf_max_iter`, `scf_energy_conv` and `scf_density_conv`, with the meaning of
-`run_rhf`'s. The defaults are `run_rhf`'s too, except that the gradient-based
-drivers (`run_optimize`, `run_frequencies`) converge the density to 1e-9 instead
-of 1e-6. Another stage's iteration knob is stage-named
+`run_rhf`'s. The defaults are `run_rhf`'s too, except that `run_optimize` and
+`run_frequencies` with a correlated `method` converge the density to 1e-9
+instead of 1e-6 (with `method="scf"` they keep 1e-6), and `run_opmp3` to 1e-8.
+`result.certificate["settings"]` holds the thresholds a run used. Another stage's iteration knob is stage-named
 (`oo_max_iter`, `max_outer`, `max_steps`, `eigensolver_*`). The bare spellings
 that older releases accepted on `run_cdft`, `run_frequencies` and
 `run_oo_rimp2` (`max_iter` there) still work, warn with a
@@ -367,7 +368,7 @@ Other members of the family use the same call shape:
 
 <!-- doctest -->
 ```python
-att   = ferric.run_attenuated_rimp2(water, bs_dz, aux, omega=0.420)  # Å⁻¹
+att   = ferric.run_attenuated_rimp2(water, bs_dz, aux, omega_ang=0.420)  # Å⁻¹
 scs   = ferric.run_scs_mp2(water, bs_dz, aux)
 sos   = ferric.run_laplace_sos_mp2(water, bs_dz, aux)
 oo    = ferric.run_oo_rimp2(water, bs_dz, aux)
@@ -964,13 +965,13 @@ See [QM/MM](./qmmm.md) for a worked example.
 | Name | Purpose | CLI |
 |---|---|---|
 | `run_rimp2` | RI-MP2 on an RHF reference; UHF + unrestricted RI-MP2 when `multiplicity > 1` (`reference` says which). Exact by default; `local=`/`eps=` for the local approximation. `with_gradient=True` adds the analytic gradient (closed-shell exact RI-MP2 on an exact-J/K RHF). | `rimp2` |
-| `run_oo_rimp2` | Orbital-optimized RI-MP2 (level-shifted Newton + DIIS + Cayley rotation). Closed shell only; open-shell OO-RI-MP2 is CLI-only. `with_gradient=True` adds the analytic gradient (`frozen_core=0`, converged loop). | `oo-rimp2` |
+| `run_oo_rimp2` | Orbital-optimized RI-MP2 (level-shifted Newton + DIIS + Cayley rotation). UHF start and unrestricted OO-RI-MP2 when `multiplicity > 1` (`reference` says which). `with_gradient=True` adds the analytic gradient (closed shell, `frozen_core=0`, converged loop). | `oo-rimp2` |
 | `run_mp3` | MP3 on an RHF reference, with RI integrals. | `mp3` |
 | `run_attenuated_rimp2` | RI-MP2 with the erfc-attenuated operator; ω in Å⁻¹, default 0.420. | `att-rimp2` |
 | `run_terfc_rimp2` | RI-MP2 with the exact tempered-erfc operator at one cutoff `r0` (Å); needs the terfc tables. | — |
 | `run_scs_mp2` | Spin-component-scaled MP2 (defaults c_OS = 6/5, c_SS = 1/3). `relativistic="x2c1e"` for an X2C reference. | `scs-mp2` |
 | `run_scs_mp2_2terfc` | Dual-attenuated SCS-MP2(2terfc); needs the terfc tables. | `scs-mp2-2terfc` |
-| `run_mp2_v` | MP2-V: attenuated MP2 plus damped VV10 nonlocal correlation. | `mp2-v` |
+| `run_mp2_v` | MP2-V: attenuated MP2 plus damped VV10 nonlocal correlation; UHF when `multiplicity > 1` (with a warning: fitted on closed shells). | `mp2-v` |
 | `run_double_hybrid` | B2PLYP or DSD-PBEP86 double hybrid; UKS reference for `multiplicity > 1` or `unrestricted=True`; `dispersion="d3bj"` selects the kind's D3(BJ) set; the result carries a `certificate` (Proven). `kind="wb97x-l-v"` runs ωB97X-L-V (closed-shell; `lambda_` / `omega` override the published 0.6 and 0.1 Bohr⁻¹; `dispersion=` raises). | `b2plyp`, `dsd-pbep86`, `wb97x-l-v` |
 | `run_laplace_mp2` | Laplace-transform RI-MP2 (default 7 quadrature points). | `laplace-mp2` |
 | `run_laplace_sos_mp2` | Laplace-transform SOS-MP2, `E = c_os · E_OS`; MO, AO or AO-sparse formulations. UHF reference for `multiplicity > 1` (MO only). | `laplace-sos-mp2` |

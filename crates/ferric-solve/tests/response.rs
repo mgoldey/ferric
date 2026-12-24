@@ -245,6 +245,30 @@ fn root_in_a_block_no_start_vector_touches_is_found() {
     }
 }
 
+/// An eigenvalue below zero is not a root but is reported: the lowest Ritz
+/// value bounds it from above (Rayleigh-Ritz), and the roots are the ones
+/// above it.
+#[test]
+fn a_negative_eigenvalue_is_reported_beside_the_roots() {
+    let (mut d, e) = diag_and_coupling(7, 0.02);
+    d[0] = -0.5;
+    let a = with_diag(&d, &e);
+    let (w, _) = a.eigh(UPLO::Lower).unwrap();
+    assert!(w[0] < 0.0 && w[1] > 0.0, "construction: {} {}", w[0], w[1]);
+    let floor = DIM as f64 * f64::EPSILON * spectral_norm(&a);
+    for max_space in [Some(DIM), None] {
+        let out = davidson_tda(|x| Ok(a.dot(x)), &d, N_ROOTS, &settings(max_space)).unwrap();
+        assert_eq!(out.nonpositive.len(), 1, "{:?}", out.nonpositive);
+        let low = out.nonpositive[0];
+        assert!(low < 0.0 && low >= w[0] - floor, "{low} against {}", w[0]);
+        for k in 0..N_ROOTS {
+            let de = (out.eigenvalues[k] - w[k + 1]).abs();
+            let bar = out.residuals[k] + floor;
+            assert!(de <= bar, "root {k}: off by {de:e}, bar {bar:e}");
+        }
+    }
+}
+
 /// Both failures are errors naming the solve: the iteration cap, and
 /// fewer positive roots than wanted.
 #[test]
@@ -387,6 +411,7 @@ where
         if tg.len() == n_roots && corr.ncols() == 0 {
             return Ok(DavidsonOutcome {
                 eigenvalues: tg.iter().map(|&j| theta[j]).collect(),
+                nonpositive: Vec::new(),
                 vectors: x,
                 residuals,
                 iterations: iter,

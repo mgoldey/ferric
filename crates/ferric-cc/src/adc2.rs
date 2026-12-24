@@ -380,9 +380,7 @@ fn plan_run(
         run.block, shape.no
     );
     if run.block < want {
-        let free = live_bytes as f64 / 1e9;
-        let why = format!("{free:.3} GB free do not hold blocks of {want}");
-        choices::record_changed(SITE, chosen, numeric, why);
+        choices::record_short(SITE, chosen, numeric, &format!("blocks of {want}"));
     } else if want < full {
         let why = format!("blocks of {full} do not fit");
         choices::record_narrowed(SITE, chosen, numeric, why);

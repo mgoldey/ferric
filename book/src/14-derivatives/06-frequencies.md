@@ -462,11 +462,13 @@ same frequencies, geometry, masses and constants.
 >
 > <!-- verified: id=freq.rrho-thermo; script=scripts/rrho_thermo_sympy.py; claim=N1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/thermo.rs::rrho_thermochemistry_with_masses; rust_test=ferric-scf/src/thermo.rs::thermo_matches_exact_in_the_trivial_limit; registry=rrho-thermo -->
 
-**The symmetry number is an input.** The default is $\sigma = 1$. ferric
-detects Abelian point groups only, so it cannot count the proper rotations
-of NH3 or CH4. With $\sigma = 1$ for a molecule whose true value is
-$\sigma$, $S_{\rm rot}$ is too large by $k_{\rm B}\ln\sigma$ and $G$ too low by
-$k_{\rm B}T\ln\sigma$.
+**The symmetry number is counted from the geometry** unless it is given:
+`ferric-core/src/symmetry/detect.rs::rotational_symmetry_number` tries every
+rotation that sends one non-collinear pair of atoms to an equivalent pair, and
+counts those that map all atoms onto their like within 0.01 Bohr. This covers
+non-Abelian groups (3 for NH3, 12 for CH4). A given value that is too small by a
+factor $s$ makes $S_{\rm rot}$ too large by $k_{\rm B}\ln s$ and $G$ too low by
+$k_{\rm B}T\ln s$.
 
 ### Infrared intensities
 

@@ -466,7 +466,16 @@ override on a range-separated functional is refused.
 **Triplets.** `spin = "triplet"` drops the Coulomb term and uses the
 \\(f_{\alpha\alpha} - f_{\alpha\beta}\\) kernel. Oscillator strengths are exactly 0. A
 triplet Casida problem with \\(\Omega^2 < 0\\) (a triplet instability of the
-reference, e.g. RHF ethylene) is an error; TDA has no such failure.
+reference, e.g. RHF ethylene) is an error. TDA still returns its positive roots.
+
+**Negative TDA roots.** The excitation energies are the lowest positive roots.
+A TDA root at or below zero, singlet, triplet or open shell, is left out of them
+and reported: a warning, the certificate, and `TddftResult.nonpositive_roots`
+(Hartree). A negative one means the reference is not the lowest SCF solution, so
+check it with the SCF stability analysis before using the other roots. The dense
+solver lists every such root; the Davidson solver lists the ones it meets, as
+unconverged upper bounds. OH (²Π) has a root near zero, the rotation between its
+two degenerate components, which can come out on either side.
 
 **Open shells.** A molecule with `multiplicity > 1` runs on a UHF (no
 functional) or UKS reference (`examples/nh2-tddft-uks.toml`; Python

@@ -473,7 +473,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "dominant_pairs excitation_energies fxc_included grid "
             "hole_weights hole_weights_by_partition iterations kernel "
             "memory_budget_explicit memory_budget_gb memory_plan "
-            "memory_projected_peak_gb method n_roots omega "
+            "memory_projected_peak_gb method n_roots nonpositive_roots omega "
             "oscillator_strengths particle_weights "
             "particle_weights_by_partition pcm_epsilon pcm_epsilon_response "
             "pcm_n_tesserae pcm_solvation reference residuals s2 "

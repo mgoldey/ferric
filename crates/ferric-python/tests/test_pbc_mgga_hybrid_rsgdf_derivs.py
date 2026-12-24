@@ -68,7 +68,7 @@ def _k(basis, f, atoms=H2, n=(1, 1, 2), grid=None, scf=None, **kw):
         basis,
         f,
         n,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         **(grid or FD_GRID),
         **(scf or FD_KSCF),
         **kw,
@@ -81,7 +81,7 @@ def _g(basis, f, atoms=H2, grid=None, **kw):
         _lat(4.0),
         basis,
         f,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         density_conv=1e-12,
         **(grid or FD_GRID),
         **kw,
@@ -219,14 +219,14 @@ def _pin_run(basis, route, f, jk, **kw):
             basis,
             f,
             (1, 1, 2),
-            omega=OMEGA,
+            omega_ang=OMEGA,
             **PGRID,
             **PKSCF,
             **kj,
             **kw,
         )
     return ferric.run_rks_gamma(
-        _mol(H2), _lat(4.0), basis, f, omega=OMEGA, **PGRID, **PGSCF, **kj, **kw
+        _mol(H2), _lat(4.0), basis, f, omega_ang=OMEGA, **PGRID, **PGSCF, **kj, **kw
     )
 
 
@@ -287,7 +287,7 @@ def test_kpoint_rsgdf_hybrid_stress_trace_matches_isotropic_strain(basis):
             basis,
             f,
             (1, 1, 2),
-            omega=OMEGA,
+            omega_ang=OMEGA,
             **FD_GRID,
             **FD_KSCF,
             **RSGDF,
@@ -358,7 +358,7 @@ def test_lc_tmlyp_stress_trace_matches_isotropic_strain(basis, jk):
                     basis,
                     LC,
                     (1, 1, 2),
-                    omega=OMEGA,
+                    omega_ang=OMEGA,
                     **FD_GRID,
                     **FD_KSCF,
                     **jk,
@@ -368,7 +368,7 @@ def test_lc_tmlyp_stress_trace_matches_isotropic_strain(basis, jk):
                 _lat(4.0 * (1.0 + s)),
                 basis,
                 LC,
-                omega=OMEGA,
+                omega_ang=OMEGA,
                 density_conv=1e-12,
                 **FD_GRID,
                 **jk,

@@ -1446,10 +1446,9 @@ pub struct FrequenciesCfg {
     pub temperature: Option<f64>,
     /// RRHO thermochemistry pressure in Pa (default 101325, one atmosphere).
     pub pressure: Option<f64>,
-    /// Rotational symmetry number of the RRHO thermochemistry (default 1).
-    /// ferric does not detect it: set 2 for water (C2v), 3 for NH3, 12 for
-    /// CH4. A value of 1 for a molecule whose true number is `s` makes the
-    /// entropy too large by `R ln s`.
+    /// Rotational symmetry number of the RRHO thermochemistry. Omitted: the
+    /// proper rotations of the geometry are counted (2 for water, 3 for NH3,
+    /// 12 for CH4), with atoms matched within 0.01 Bohr. A value is used as is.
     pub symmetry_number: Option<u32>,
     /// IR intensities (km/mol) from the dipole derivative along each mode:
     /// six extra SCF + gradient evaluations in a field of +-1e-3 a.u.
@@ -4113,7 +4112,9 @@ pub struct ScfCfg {
     /// library default; ROHF/ROKS, which has no final pass, skips it with a
     /// note). `true` without `cosx_final_grid` uses
     /// `ferric_scf::cosx_k::COSX_DEFAULT_FINAL_GRID`; `false` with an explicit
-    /// `cosx_final_grid` is a hard error. Gradient tasks run without it.
+    /// `cosx_final_grid` is a hard error. Gradients and
+    /// frequencies run without it; an optimization runs it once, at the
+    /// geometry it ends on.
     pub cosx_final_pass: Option<bool>,
     /// The COSX final grid, same table as `cosx_grid`. Setting it turns the
     /// final pass on.

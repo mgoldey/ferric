@@ -2467,17 +2467,20 @@ class FrequencyResult:
         self,
         temperature: float = 298.15,
         pressure: float = 101325.0,
-        symmetry_number: int = 1,
+        symmetry_number: int | None = None,
     ) -> dict[str, Any]:
         """Ideal-gas rigid-rotor / harmonic-oscillator thermochemistry (PySCF
         ``hessian.thermo`` conventions) at ``temperature`` (K) and ``pressure``
         (Pa, default one atmosphere).
 
-        ``symmetry_number`` is the rotational symmetry number (default 1; ferric
-        does not detect it: 2 for water, 3 for NH3, 12 for CH4). Imaginary modes
-        are left out of the vibrational terms with a ``RuntimeWarning``.
+        ``symmetry_number`` is the rotational symmetry number. Omitted, it is
+        counted from the geometry (:func:`rotational_symmetry_number`: 2 for
+        water, 3 for NH3, 12 for CH4), with a ``RuntimeWarning`` when the
+        geometry is close to a higher symmetry; a value is used as is. Imaginary
+        modes are left out of the vibrational terms with a ``RuntimeWarning``.
 
-        Keys: ``temperature_k``, ``pressure_pa``, ``symmetry_number``, ``rotor``
+        Keys: ``temperature_k``, ``pressure_pa``, ``symmetry_number``,
+        ``symmetry_number_source`` ("detected" or "given"), ``rotor``
         ("atom", "linear", "nonlinear"), ``rotational_constants_ghz``, ``e0``
         (= ``energy``), ``zpe``, ``n_imaginary_excluded``, ``warnings``, and
         ``electronic``, ``translational``, ``rotational``, ``vibrational``,
@@ -2838,6 +2841,12 @@ class OoRiMp2Result:
     @property
     def grad_norm(self) -> float: ...
     @property
+    def reference(self) -> str:
+        """The reference the optimisation started from: "RHF", or "UHF" for an
+        open-shell molecule."""
+        ...
+
+    @property
     def scf_jk(self) -> str:
         """How the reference SCF built J/K: "exact", "rijk" or "rijcosx"."""
         ...
@@ -3164,6 +3173,12 @@ class Mp2VResult:
     @property
     def total_energy(self) -> float:
         """E_HF + E_c^attMP2 + E_nl^VV10."""
+        ...
+
+    @property
+    def reference(self) -> str:
+        """The SCF reference: "RHF", or "UHF" for an open-shell molecule
+        (``rhf_energy`` is then the UHF energy, ``e_os`` = E_ab, ``e_ss`` = E_aa + E_bb)."""
         ...
 
     @property
@@ -4331,6 +4346,14 @@ class TddftResult:
         ...
 
     @property
+    def nonpositive_roots(self) -> NDArray[np.float64]:
+        """TDA eigenvalues (Hartree) at or below zero, ascending, left out of
+        ``excitation_energies``: a negative one means the reference is not
+        the lowest SCF solution. From the Davidson solver they are unconverged upper bounds. Empty for Casida, where a negative
+        squared energy is an error."""
+        ...
+
+    @property
     def oscillator_strengths(self) -> NDArray[np.float64]:
         """Length-gauge oscillator strengths (dimensionless), one per root,
         PySCF convention (f = 2/3 * omega * |sqrt(2) sum_ia (X+Y)_ia <i|r|a>|^2)."""
@@ -4531,6 +4554,8 @@ def run_rhf_gamma(
     range_split: float | bool | None = None,
     gdf_omega: float | None = None,
     sr_column_rotation: bool | None = None,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> GammaRhfResult:
     """Closed-shell Gamma-point periodic RHF.
 
@@ -4588,6 +4613,9 @@ def run_rhf_gamma(
     ValueError with jk="dense".
     Every Gamma binding below takes it; the k-point bindings do not
     (TypeError; their RS-GDF energy builds run the library default, rotated).
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
     """
     ...
 
@@ -5116,9 +5144,15 @@ def run_uhf_gamma(
     range_split: float | bool | None = None,
     gdf_omega: float | None = None,
     sr_column_rotation: bool | None = None,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> GammaOpenShellResult:
     """Gamma-point periodic UHF. ewald_start "staged" (default) | "direct",
-    exxdiv="ewald" only (ValueError with "none")."""
+    exxdiv="ewald" only (ValueError with "none").
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
+    """
     ...
 
 def auto_gdf_omega(
@@ -5168,9 +5202,15 @@ def run_rohf_gamma(
     range_split: float | bool | None = None,
     gdf_omega: float | None = None,
     sr_column_rotation: bool | None = None,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> GammaOpenShellResult:
     """Gamma-point periodic ROHF. KNOWN LIMITATION: does not converge on the
-    triclinic 4H s+p triplet (non-convergence is an error, not a number)."""
+    triclinic 4H s+p triplet (non-convergence is an error, not a number).
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
+    """
     ...
 
 def run_uks_gamma(
@@ -5196,6 +5236,8 @@ def run_uks_gamma(
     gdf_omega: float | None = None,
     sr_column_rotation: bool | None = None,
     neighbour_switch: float = 0.0,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> GammaOpenShellResult:
     """Gamma-point periodic UKS (LDA/GGA/global hybrids, and range-separated
     (CAM) GGA hybrids as an energy: any libxc one is accepted, "HSE06" and
@@ -5219,7 +5261,11 @@ def run_uks_gamma(
     derivative); the automatic cutoff then grows by W and an explicit one must
     exceed the covering bound by W. Negative or non-finite W raises
     ValueError. Every KS binding (run_rks_gamma, run_roks_gamma, run_rks_kpts,
-    run_uks_kpts, run_roks_kpts) takes neighbour_switch with this contract."""
+    run_uks_kpts, run_roks_kpts) takes neighbour_switch with this contract.
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
+    """
     ...
 
 def run_roks_gamma(
@@ -5245,6 +5291,8 @@ def run_roks_gamma(
     gdf_omega: float | None = None,
     sr_column_rotation: bool | None = None,
     neighbour_switch: float = 0.0,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> GammaOpenShellResult:
     """Gamma-point periodic ROKS (functional/grid contract of run_uks_gamma:
     range-separated hybrids run as an energy, dense or RS-GDF, with
@@ -5263,7 +5311,11 @@ def run_roks_gamma(
     split or not).
     max_iter=None:
     600 with a 0.05 Ha ramped level shift for a hybrid (a > 0 or range-separated),
-    else 200 and no shift."""
+    else 200 and no shift.
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
+    """
     ...
 
 def run_rks_gamma(
@@ -5288,6 +5340,8 @@ def run_rks_gamma(
     gdf_omega: float | None = None,
     sr_column_rotation: bool | None = None,
     neighbour_switch: float = 0.0,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> GammaRksResult:
     """Closed-shell Gamma-point periodic RKS; open shells raise ValueError.
     Meta-GGA: only SCAN / r2SCAN / TPSS, the hybrids SCAN0 / TPSSh, the
@@ -5299,7 +5353,11 @@ def run_rks_gamma(
     k = 0 point of the k-point RSH exchange (dense or RS-GDF); with_gradient /
     with_stress run for HSE06 and CAM-B3LYP on either J/K (the 1x1x1 k-point
     force and stress on the SCF's exchange) and raise for any other
-    range-separated hybrid (wB97X: energy only)."""
+    range-separated hybrid (wB97X: energy only).
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
+    """
     ...
 
 def run_mp2_gamma(
@@ -5319,9 +5377,15 @@ def run_mp2_gamma(
     range_split: float | bool | None = None,
     gdf_omega: float | None = None,
     sr_column_rotation: bool | None = None,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> GammaCorrelationResult:
     """Gamma RHF + MP2 in one call. exxdiv (the reference's) and denominators
-    ("shifted" | "unshifted") are required."""
+    ("shifted" | "unshifted") are required.
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
+    """
     ...
 
 def run_drpa_gamma(
@@ -5342,10 +5406,16 @@ def run_drpa_gamma(
     range_split: float | bool | None = None,
     gdf_omega: float | None = None,
     sr_column_rotation: bool | None = None,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> GammaCorrelationResult:
     """Gamma RHF + dRPA in one call. jk="dense" is the exact plasmon formula
     (quad_points there is a ValueError); jk="rsgdf" uses frequency quadrature
-    (quad_points, None = 40)."""
+    (quad_points, None = 40).
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
+    """
     ...
 
 def run_rhf_kpts(
@@ -5367,6 +5437,8 @@ def run_rhf_kpts(
     gdf_omega: float | None = None,
     with_gradient: bool = False,
     with_stress: bool = False,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> KpointScfResult:
     """Closed-shell k-point RHF. centring "gamma" | "mp" (strict).
     range_split: the Gamma bindings' opt-in RS-GDF range split (jk="rsgdf").
@@ -5375,7 +5447,11 @@ def run_rhf_kpts(
     the Gamma bindings), range_split included (any lambda). The hcore and
     J/K the SCF built stay in memory for the derivative and are charged
     against memory_budget_gb (jk="rsgdf"), so a derivative run needs the
-    energy's tensors plus the derivative's own working set."""
+    energy's tensors plus the derivative's own working set.
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
+    """
     ...
 
 def run_uhf_kpts(
@@ -5398,10 +5474,16 @@ def run_uhf_kpts(
     gdf_omega: float | None = None,
     with_gradient: bool = False,
     with_stress: bool = False,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> KpointScfResult:
     """k-point UHF; s2 is the giant (supercell) determinant's <S^2>.
     range_split, with_gradient and with_stress as run_rhf_kpts (the forces and
-    stress differentiate the final, Ewald, stage)."""
+    stress differentiate the final, Ewald, stage).
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
+    """
     ...
 
 def run_rks_kpts(
@@ -5428,6 +5510,8 @@ def run_rks_kpts(
     range_split: float | bool | None = None,
     gdf_omega: float | None = None,
     neighbour_switch: float = 0.0,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> KpointRksResult:
     """Closed-shell k-point RKS (LDA / GGA / global hybrids and the pure
     meta-GGAs SCAN / r2SCAN / TPSS, the hybrid meta-GGAs SCAN0 / TPSSh (force and
@@ -5447,7 +5531,11 @@ def run_rks_kpts(
     ValueError). Set neighbour_cutoff (Angstrom)
     explicitly with with_gradient / with_stress or finite differences: the
     default depends on the atom positions in a large sparse cell and the
-    derivative omits that."""
+    derivative omits that.
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
+    """
     ...
 
 def run_uks_kpts(
@@ -5475,6 +5563,8 @@ def run_uks_kpts(
     range_split: float | bool | None = None,
     gdf_omega: float | None = None,
     neighbour_switch: float = 0.0,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> KpointScfResult:
     """k-point UKS (LDA / GGA / global hybrids; spin state from the Molecule's
     multiplicity, electrons per cell). Mesh, ewald_start and jk as
@@ -5488,7 +5578,11 @@ def run_uks_kpts(
     range-separated GGA hybrid on either J/K; range_split is differentiated at
     any lambda for any non-meta-GGA functional and SCAN / r2SCAN / TPSS, a hybrid
     meta-GGA with a split raises). Derivatives of other meta-GGAs, and VV10 raise ValueError. with_gradient / with_stress as run_rks_kpts (dense
-    or RS-GDF J/K) for LDA / GGA / global hybrids."""
+    or RS-GDF J/K) for LDA / GGA / global hybrids.
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
+    """
     ...
 
 def run_roks_kpts(
@@ -5517,6 +5611,8 @@ def run_roks_kpts(
     gdf_omega: float | None = None,
     level_shift: float | None = None,
     neighbour_switch: float = 0.0,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> KpointScfResult:
     """k-point ROKS (restricted open-shell Kohn-Sham, Roothaan effective Fock)
     with the arguments of run_uks_kpts; LDA / GGA / global hybrids and the
@@ -5530,7 +5626,11 @@ def run_roks_kpts(
     stress (the ROHF orbital-gradient gate). level_shift=None: a 0.05 Ha ramped level shift for a hybrid
     (a > 0 or range-separated), else no shift; max_iter stays 200 either way.
     A float >= 0 overrides it (0.0 disables it); negative or non-finite
-    raises ValueError. The applied value is result.level_shift."""
+    raises ValueError. The applied value is result.level_shift.
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
+    """
     ...
 
 def run_rohf_kpts(
@@ -5553,10 +5653,16 @@ def run_rohf_kpts(
     with_stress: bool = False,
     range_split: float | bool | None = None,
     gdf_omega: float | None = None,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> KpointScfResult:
     """k-point ROHF: run_roks_kpts without a functional (no XC result fields).
     Forces and stress run with jk="dense" or jk="rsgdf", split (any lambda)
-    or unsplit."""
+    or unsplit.
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
+    """
     ...
 
 def run_mp2_kpts(
@@ -5577,8 +5683,14 @@ def run_mp2_kpts(
     memory_budget_gb: float | None = None,
     frozen_core: int | str | None = None,
     gdf_omega: float | None = None,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> KpointCorrelationResult:
-    """k-point RHF + KMP2 in one call (exxdiv and denominators required)."""
+    """k-point RHF + KMP2 in one call (exxdiv and denominators required).
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
+    """
     ...
 
 def run_drpa_kpts(
@@ -5601,9 +5713,15 @@ def run_drpa_kpts(
     energy: str = "quadrature",
     quad_points: int | None = None,
     gdf_omega: float | None = None,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> KpointCorrelationResult:
     """k-point RHF + k-dRPA. energy "quadrature" (default) | "plasmon" |
-    "second-order"; quad_points only with "quadrature"."""
+    "second-order"; quad_points only with "quadrature".
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
+    """
     ...
 
 @overload
@@ -6333,6 +6451,11 @@ def run_optimize(
     r0_nonbonded: float | None = None,
     resume: str | None = None,
     scf_ri_k_local: float | None = None,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
+    g_max_thresh: float | None = None,
+    g_rms_thresh: float | None = None,
+    trust_radius: float | None = None,
 ) -> OptimizeResult:
     """Geometry optimization on any surface with an analytic or finite-difference gradient.
 
@@ -6340,10 +6463,16 @@ def run_optimize(
     estimate, trust radius, step count) in that file after every step and continues
     from it when it exists. A file written by another call (method, basis, SCF
     settings, search settings, other kwargs, starting geometry) or another build
-    raises; `max_steps` and `e_conv` may change. With `scf_warm_start=False` the
+    raises; `max_steps`, `e_conv`, `g_max_thresh` and `g_rms_thresh` may change. With `scf_warm_start=False` the
     resumed run repeats the uninterrupted one bit for bit; with the warm start (the
     default) the first SCF after a resume starts from the default guess, so the path
     agrees to the SCF convergence level. Not with `fock_hook`.
+
+    The search has converged when the last energy change is below `e_conv` (1e-6 Ha), the
+    largest gradient component below `g_max_thresh` (4.5e-4 Ha/Bohr) and the RMS gradient
+    below `g_rms_thresh` (3e-4 Ha/Bohr); `max_steps` is 100. `trust_radius` (0.1 Bohr) is
+    the starting step limit. The defaults are the CLI's `[optimize]` ones; a value that is
+    not finite and positive raises.
 
     `method` picks the surface:
 
@@ -6455,6 +6584,9 @@ def run_optimize(
     Each route calls the library driver the CLI's `task = "optimize"` calls for the same
     `method.kind`. The certificate's capability is "optimize:<kind>" (rhf, ksdft, uhf,
     rohf, rimp2, scs-mp2, att-rimp2, oo-rimp2, pdep-rpa).
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
     """
     ...
 
@@ -6474,6 +6606,9 @@ def run_optimize_uhf(
     coordinates: Literal["cartesian", "internal"] | None = None,
     memory_budget_gb: float | None = None,
     scf_ri_k_local: float | None = None,
+    g_max_thresh: float | None = None,
+    g_rms_thresh: float | None = None,
+    trust_radius: float | None = None,
 ) -> OptimizeResult:
     """Geometry optimization (UHF): `run_optimize(..., reference="uhf")`.
 
@@ -6481,7 +6616,8 @@ def run_optimize_uhf(
 
     The spin state comes from the `Molecule`'s multiplicity, as in `run_uhf`.
     `scf_max_iter`, `scf_energy_conv`, `scf_density_conv` control the SCF at every
-    geometry, `scf_warm_start` the guess and `coordinates` the step coordinates, as in
+    geometry, `scf_warm_start` the guess, `coordinates` the step coordinates and
+    `e_conv`, `g_max_thresh`, `g_rms_thresh`, `trust_radius` the search, as in
     `run_optimize`.
     """
     ...
@@ -6607,6 +6743,15 @@ def run_ffmd(
     """
     ...
 
+def rotational_symmetry_number(mol: Molecule, tol: float | None = None) -> int:
+    """Rotational symmetry number of `mol`: how many proper rotations, the
+    identity included, map it onto itself. 1 for HF, 2 for water, 3 for NH3, 12
+    for CH4 and benzene; every point group is covered. Atoms count as matched
+    within `tol` Bohr (default 0.01). Ghost atoms are ignored.
+    `FrequencyResult.thermo` uses it unless given a `symmetry_number`.
+    """
+    ...
+
 def run_frequencies(
     mol: Molecule,
     basis_name: str,
@@ -6654,6 +6799,8 @@ def run_frequencies(
     r0_nonbonded: float | None = None,
     resume: str | None = None,
     scf_ri_k_local: float | None = None,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> FrequencyResult:
     """Harmonic vibrational frequencies.
 
@@ -6766,6 +6913,9 @@ def run_frequencies(
     Hessian is always the finite difference of the KS + MBD analytic gradient,
     so `hessian="analytic"` and `hessian="analytic-moving-grid"` raise with
     it.
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
     """
     ...
 
@@ -6986,6 +7136,8 @@ def run_rimp2(
     f12_df_aux: BasisSet | None = None,
     f12_geminal: Literal["slater", "stg-6g"] | None = None,
     reference: str | None = None,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     `f12_cabs` (a BasisSet, e.g. ``ferric.basis("cc-pvdz-f12-optri")``) adds the
@@ -7173,6 +7325,9 @@ def run_rimp2(
     shell or unrestricted reference, fitted J/K, ...). A gradient is taken
     from the converged reference, so with_gradient=True follows the same
     rule. With read_reference the decision is part of the file's identity.
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
     """
     ...
 
@@ -7205,6 +7360,10 @@ def run_oo_rimp2(
     unconverged loop raises RuntimeError and the error follows grad_conv.
     frozen_core > 0 raises ValueError (the core rotations are not
     optimised).
+
+    An open-shell molecule (multiplicity > 1) starts from the UHF reference and
+    optimises the two spins' orbitals independently (unrestricted OO-RI-MP2, energy
+    only: with_gradient=True raises ValueError). `reference` says which ran.
 
     `oo_max_iter` caps the orbital-optimization iterations (bare `max_iter` is a
     deprecated alias that warns). `scf_max_iter`, `scf_energy_conv`,
@@ -7471,6 +7630,8 @@ def run_attenuated_rimp2(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     scf_ri_k_local: float | None = None,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> AttenuatedMp2Result:
     """Attenuated RI-MP2 (erfc(omega*r)/r). omega in Angstrom^-1.
 
@@ -7492,6 +7653,9 @@ def run_attenuated_rimp2(
     to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
     """
     ...
 
@@ -7667,8 +7831,14 @@ def run_mp2_v(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     scf_ri_k_local: float | None = None,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> Mp2VResult:
     """MP2-V: attenuated MP2 + Eq-11-damped VV10. r0 in Angstrom, omega in Angstrom^-1.
+
+    An open-shell molecule (multiplicity > 1) runs the unrestricted attenuated MP2 on a
+    UHF reference and raises a RuntimeWarning: (r0, b, C) were fitted on closed-shell
+    dimers only. `reference` says which ran.
 
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
@@ -7684,6 +7854,9 @@ def run_mp2_v(
     to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
     """
     ...
 
@@ -7784,6 +7957,8 @@ def run_rs_mp2_rpa(
     rings: str | None = None,
     scf_ri_k_local: float | None = None,
     n_quad: int | None = None,
+    omega_ang: float | Sequence[float] | None = None,
+    omega_bohr: float | Sequence[float] | None = None,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
 
@@ -7833,6 +8008,9 @@ def run_rs_mp2_rpa(
     to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
     """
     ...
 
@@ -9546,6 +9724,8 @@ def run_double_hybrid(
     omega: float | None = None,
     scf_df_guess: bool | None = None,
     scf_ri_k_local: float | None = None,
+    omega_ang: float | None = None,
+    omega_bohr: float | None = None,
 ) -> DoubleHybridResult:
     """Double hybrid. MP2-based: kind="b2plyp" (Grimme 2006) or "dsd-pbep86"
     (Kozuch and Martin 2013, no dispersion: 0.72 HF, 0.28 PBE, 0.44 P86,
@@ -9581,6 +9761,9 @@ def run_double_hybrid(
     to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
+    A bare `omega` is read in 1/Bohr and raises a FutureWarning.
     """
     ...
 

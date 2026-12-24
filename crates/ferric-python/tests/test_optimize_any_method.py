@@ -642,3 +642,35 @@ def test_correlated_gradient_reference_follows_scf_density_conv(method):
     with pytest.warns(RuntimeWarning, match="forces lose accuracy"):
         loose = energies(scf_density_conv=1e-3)
     assert loose != default
+
+
+def test_gradient_thresholds_and_trust_radius_are_read():
+    """The CLI's [optimize] g_max_thresh, g_rms_thresh and trust_radius."""
+    water = ferric.Molecule.from_xyz_string(WATER)
+    default = ferric.run_optimize(water, "sto-3g", **SCF_CONV)
+    tight = ferric.run_optimize(
+        water, "sto-3g", g_max_thresh=1e-6, g_rms_thresh=1e-6, **SCF_CONV
+    )
+    assert default.converged and tight.converged
+    assert tight.steps > default.steps
+    assert tight.energy <= default.energy + 1e-9
+    short = ferric.run_optimize(water, "sto-3g", trust_radius=0.01, **SCF_CONV)
+    assert short.energy_trace[1] != default.energy_trace[1]
+    search = next(
+        a["detail"]
+        for a in ferric.run_optimize_uhf(
+            water, "sto-3g", g_max_thresh=1e-3, g_rms_thresh=5e-4, trust_radius=0.05
+        ).certificate["approximations"]
+        if a["name"] == "optimizer"
+    )
+    for part in ("trust radius 0.05 Bohr", "g_max 1e-3", "g_rms 5e-4"):
+        assert part in search, search
+
+
+@pytest.mark.parametrize("key", ["g_max_thresh", "g_rms_thresh", "trust_radius"])
+@pytest.mark.parametrize("bad", [0.0, -1e-3, float("nan")])
+def test_a_threshold_that_is_not_positive_raises(key, bad):
+    with pytest.raises(ValueError, match=f"{key} must be finite and > 0"):
+        ferric.run_optimize(
+            ferric.Molecule.from_xyz_string(WATER), "sto-3g", **{key: bad}
+        )

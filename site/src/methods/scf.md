@@ -26,6 +26,28 @@ multiplicity)`), not on the solver call.
 `density_conv = 1e-6` by default; `energy_conv` (default 1e-3) is a sanity
 bound, not the convergence target; a value below the estimated noise floor of the
 energy change draws a warning (see [sharp bits](../using/sharp-bits.md)).
+Every molecular run states the thresholds it used on the `setting` lines of the
+certificate it prints (`scf convergence` on a correlated method's).
+
+The stability of the solution is **not** checked by default: a converged SCF can
+be a saddle point rather than a minimum, most often for open shells, stretched
+bonds and transition metals. The certificate says so on its `stability` line.
+Turn the check on with `[scf] check_stability = true`, or let
+`stability_descent = true` (Python `stability_descent=True`) check it and follow
+a saddle to a lower solution. ROHF has no check.
+
+| Run | Default `density_conv` |
+|---|---|
+| SCF energies, and SCF optimizations and frequencies | 1e-6 |
+| The reference SCF of a correlated energy (MP2, CC, RPA, GW, TDDFT, double hybrids) | 1e-6 |
+| OP-MP3 | 1e-8 |
+| The reference SCF of a correlated gradient: optimizing or taking frequencies with an MP2 kind or `pdep-rpa` | 1e-9 |
+| Periodic SCF at the Gamma point | 1e-10 |
+
+An HF or Kohn-Sham energy has an error of second order in the density change; a correlation
+energy and its gradient are of first order in it. Set `density_conv = 1e-9`
+(Python `scf_density_conv=1e-9`) on both runs when you compare a correlated
+energy with the energy of an optimization step.
 
 **Accuracy.** Proven (`rhf`, `uhf`, `rohf`).
 
@@ -947,13 +969,18 @@ vibrational terms with a warning. The masses are those of the frequency
 calculation (isotope-averaged standard atomic weights); the constants are
 CODATA 2018.
 
-The rotational symmetry number `[frequencies] symmetry_number` defaults to 1.
-ferric does not detect it, so set it: 2 for water or CO2, 3 for NH3, 12 for
-CH4. With the default, a molecule whose true number is σ gets an entropy too
-large by `R ln σ` (1.38 cal/(mol K) for σ = 2) and a G too low by `RT ln σ`.
+The rotational symmetry number σ lowers the entropy by `R ln σ` (1.38
+cal/(mol K) for σ = 2) and raises G by `RT ln σ`. ferric counts the proper
+rotations that map the geometry onto itself, for every point group: 2 for water
+or CO2, 3 for NH3, 12 for CH4 and benzene. Atoms count as matched within 0.01
+Bohr, and isotopes are told apart. The output prints the number and says that it
+was detected. If a tolerance of 0.1 Bohr gives a larger number, the geometry is
+probably not fully optimized, and a warning names both. `[frequencies]
+symmetry_number` overrides the count.
 
 Python: `fr = ferric.run_frequencies(...)`, then
-`fr.thermo(temperature=298.15, pressure=101325.0, symmetry_number=2)`
+`fr.thermo(temperature=298.15, pressure=101325.0)`, with `symmetry_number=` to
+override the count (`ferric.rotational_symmetry_number(mol)` gives it alone),
 returns a dict of the parts (Hartree and Hartree/K per molecule; the
 `.pyi` lists the keys). The CLI prints a table and writes the same numbers
 to the `thermochemistry` field of the run log's `frequencies` record.
@@ -1316,7 +1343,10 @@ most of the error (0.02 kcal/mol on an isodesmic alkane reaction at the flat
   final grid (table below). With RI-J on (RIJCOSX) the same pass also
   replaces the fitted Coulomb energy by the four-centre one on the converged
   density (one J-only direct build; see *RIJCOSX* above). It is energy-only:
-  gradients and geometry tasks run without it.
+  gradients, frequencies and the steps of an optimization run without it. An
+  RHF, UHF, RKS or UKS optimization runs one more SCF, with the pass, at the
+  geometry it ends on, and reports that energy: the one a single point at that
+  geometry gives.
 - `cosx_grid_schedule = false` (default). `true` runs the early SCF
   iterations on a coarse pruned `{ radial = 25, angular = 110, prune = "sgx" }`
   grid and switches to `cosx_grid` once the largest density-matrix change
@@ -1435,8 +1465,9 @@ exact-exchange gradient paired with the same COSX energy misses those finite
 differences by 4e-5–2e-4 Ha/Bohr (HO2 and NH2, B3LYP and ROHF, STO-3G). The
 MBD@rsSCS gradient's orbital-response term on a UKS or ROKS reference uses the
 same COSX derivative. The gradient differentiates the SCF-grid energy: with
-`cosx_final_pass` the reported energy is the final-grid one, so geometry tasks
-run without the pass and a gradient of a final-pass result is refused (an
+`cosx_final_pass` the reported energy is the final-grid one, so gradients are
+taken without the pass (an optimization adds it once, at its last geometry)
+and a gradient of a final-pass result is refused (an
 ORCA-style gradient evaluated on the final grid misses finite differences of
 the final-grid energy by 4.6e-7–7.3e-7 Ha/Bohr on water/6-31G, so it is not
 used). Refused for gradient tasks before the SCF runs: fitted COSX with a
@@ -1742,7 +1773,7 @@ ferric.run_ccsd(mol, obs, aux, read_reference="water-ref.npz")
 ferric.run_mp3(mol, obs, aux, reference_file="water-ref.npz")
 ```
 
-The closed-shell-only drivers (`run_eom_ccsd`, `run_mp3`, `run_mp2_v`, the
+The closed-shell-only drivers (`run_eom_ccsd`, `run_mp3`, the
 Laplace drivers, `run_drpa`, `run_linlccd`, `run_pdep_rpa`, `run_gw`) refuse a
 file on an open-shell molecule.
 

@@ -135,9 +135,10 @@ build their integrals from the auxiliary basis you pass. The fair PySCF
 comparison is `cc.CCSD(mf).density_fit(...)`, not plain `cc.CCSD(mf)`, which
 uses exact four-index integrals.
 
-**Range-separation ω is in Å⁻¹ in the `run_*` drivers.** `omega` on
-`run_attenuated_rimp2` and `run_rs_mp2_rpa` is in Å⁻¹ (default 0.420). PySCF,
-and ferric's low-level `compute_eri3_mo` and `compute_metric_2c`, take Bohr⁻¹.
+**Name the unit of the range-separation ω.** The `run_*` drivers take
+`omega_ang` (Å⁻¹) or `omega_bohr` (Bohr⁻¹, PySCF's unit); a bare `omega` is read
+in Å⁻¹ by most of them and warns. ferric's low-level `compute_eri3_mo` and
+`compute_metric_2c` take `omega` in Bohr⁻¹.
 
 **Point charges are in Bohr; `QmmmSystem` coordinates are in Å.**
 `point_charges=` on `run_rhf` and the other SCF drivers takes Bohr. PySCF's

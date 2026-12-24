@@ -27,8 +27,8 @@
 
 use crate::oo_rimp2::rijk_route;
 use crate::oo_rimp2::{
-    b_full_least_bytes, gradient_b_blocks, lowdin_orthonormalize, semicanonical_rotation,
-    split_b_full, OoRiMp2AoTensors,
+    b_full_floor_bytes, b_full_least_bytes, gradient_b_blocks, lowdin_orthonormalize,
+    semicanonical_rotation, split_b_full, OoRiMp2AoTensors,
 };
 use crate::orbital_gradient_gemm::GradientB;
 use crate::orbital_rotation::cayley_rotation;
@@ -200,6 +200,16 @@ impl<'a> UOoJk<'a> {
         match self {
             UOoJk::Exact { .. } => None,
             UOoJk::Fitted(r) => r.route(),
+        }
+    }
+
+    /// Leave `bytes` of the memory pool free for what a stage is about to charge:
+    /// four-centre J/K give up what they keep between builds
+    /// ([`ferric_scf::incore_jk::make_room`]); fitted J/K took their tier beside
+    /// the run's least and keep it.
+    fn make_room(&self, bytes: usize) {
+        if let UOoJk::Exact { bounds, .. } = self {
+            ferric_scf::incore_jk::make_room(bounds, bytes);
         }
     }
 
@@ -411,8 +421,14 @@ fn u_amplitude_bytes(nocc_a: usize, nvir_a: usize, nocc_b: usize, nvir_b: usize)
 /// whole optimization, beside the point's amplitudes and `b_ov` and the
 /// largest of: one spin's `b_full` streamed out of it with both spins' B
 /// blocks ([`split_b_full`]); the gradient's intermediates; a second point's
-/// amplitudes while a step is tried.
-fn u_oo_source_budget((naux, nao): (usize, usize), sp: &USpaces, budget: usize) -> usize {
+/// amplitudes while a step is tried. A pool that does not hold the usable
+/// source beside [`u_oo_beside_bytes`] gives it what they leave, so it streams a
+/// few rows at a time and the run is not refused; that moves no bit.
+fn u_oo_source_budget(
+    (naux, nao): (usize, usize),
+    sp: &USpaces,
+    budget: usize,
+) -> Result<usize, FerricError> {
     let ov = sp
         .nocc_a
         .saturating_mul(sp.nvir_a)
@@ -427,7 +443,11 @@ fn u_oo_source_budget((naux, nao): (usize, usize), sp: &USpaces, budget: usize) 
     let nmo = sp.nocc_total_a + sp.nvir_a;
     let b_stage = point.saturating_add(u_gradient_b_bytes(naux, sp));
     let b_full = split_b_full((naux, nao, nmo), b_stage, budget).source_budget;
-    crate::mo_factors::usable_source_budget(left.min(b_full), (naux, nao), budget)
+    let usable = crate::mo_factors::usable_source_budget(left.min(b_full), (naux, nao), budget);
+    Ok(match ferric_core::memory::pool::global_available_bytes() {
+        Some(free) => usable.min(free.saturating_sub(u_oo_beside_bytes(naux, sp)?)),
+        None => usable,
+    })
 }
 
 /// Bytes an evaluated point keeps: its amplitudes and both spins' `b_ov`.
@@ -440,20 +460,35 @@ fn u_point_bytes(naux: usize, sp: &USpaces) -> usize {
         .saturating_add(naux.saturating_mul(ov).saturating_mul(8))
 }
 
-/// Bytes [`u_oo_ri_mp2`] charges at least beside the AO source and the J/K
-/// builders: a point's amplitudes with its gradient's intermediates.
-fn u_oo_least_bytes(naux: usize, sp: &USpaces) -> usize {
-    crate::u_rimp2::u_gradient_intermediate_elems(naux, sp.nocc_a, sp.nvir_a, sp.nocc_b, sp.nvir_b)
-        .saturating_mul(8)
-        .saturating_add(u_amplitude_bytes(
-            sp.nocc_a, sp.nvir_a, sp.nocc_b, sp.nvir_b,
-        ))
+/// Bytes [`u_oo_ri_mp2`] holds at least beside the AO source and the J/K
+/// builders: a point (amplitudes and `b_ov`) with the larger of its gradient's
+/// intermediates and the amplitudes of the next point, or the narrowest `b_full`.
+fn u_oo_beside_bytes(naux: usize, sp: &USpaces) -> Result<usize, FerricError> {
+    let kernel = crate::u_rimp2::u_gradient_intermediate_elems(
+        naux, sp.nocc_a, sp.nvir_a, sp.nocc_b, sp.nvir_b,
+    )
+    .saturating_mul(8);
+    let next = u_amplitude_bytes(sp.nocc_a, sp.nvir_a, sp.nocc_b, sp.nvir_b);
+    let policy = ferric_tensors::store::storage_policy()?;
+    let b_full = b_full_floor_bytes(naux, sp.nocc_total_a + sp.nvir_a, policy);
+    Ok(u_point_bytes(naux, sp)
+        .saturating_add(kernel.max(next))
+        .max(b_full))
+}
+
+/// The least budget of a [`u_oo_ri_mp2`] run on `nmo` orbitals: what
+/// [`u_oo_beside_bytes`] counts beside an AO source streamed one aux row at a time
+/// (two are held).
+fn u_oo_least_bytes(naux: usize, nmo: usize, sp: &USpaces) -> Result<usize, FerricError> {
+    let source = 2usize.saturating_mul(nmo).saturating_mul(nmo) * 8;
+    Ok(u_oo_beside_bytes(naux, sp)?.saturating_add(source))
 }
 
 /// Refuse a [`u_oo_ri_mp2`] run whose amplitudes and gradient cannot fit
 /// `budget_bytes`, as [`crate::oo_rimp2::oo_ri_mp2_preflight`] does for a closed
-/// shell. The AO source and the J/K builders are not counted, so a budget
-/// between this and the least one that runs is refused only after the SCF.
+/// shell. A budget this admits runs: the AO source streams in what is left, and
+/// the J/K builders give up what they keep between builds. An in-core ERI store
+/// asked for by name (`[scf] eri = "incore"`) is kept, and is not counted here.
 ///
 /// # Errors
 ///
@@ -479,9 +514,21 @@ pub fn u_oo_ri_mp2_preflight(
     };
     ferric_core::memory::check_alloc(
         "U-OO-RI-MP2 amplitudes and gradient intermediates",
-        u_oo_least_bytes(naux, &sp),
+        u_oo_least_bytes(naux, nmo, &sp)?,
+        budget_bytes,
+    )?;
+    // The check `compute_u_mp2_amplitudes` makes at every point.
+    crate::rimp2::check_u_mo_side_alloc(
+        "U-MP2 amplitudes",
+        naux,
+        sp.nocc_a,
+        sp.nvir_a,
+        sp.nocc_b,
+        sp.nvir_b,
+        3,
         budget_bytes,
     )
+    .map(drop)
 }
 
 /// Bytes of both spins' gradient B blocks.
@@ -654,6 +701,9 @@ fn u_evaluate_point(
         sp.nocc_total_b,
         e_hf,
     );
+    jk.make_room(u_amplitude_bytes(
+        sp.nocc_a, sp.nvir_a, sp.nocc_b, sp.nvir_b,
+    ));
     let amps = compute_u_mp2_amplitudes(mol, obs, dfbs, op, &scf_view, mp2_cfg)?;
     Ok(UPoint {
         e_hf,
@@ -749,6 +799,10 @@ fn u_gradient_solver_frame(
         // OOOV-type blocks and the Γ row stacks) have no blocked fallback, so
         // their charges are hard.
         let b_bytes = u_gradient_b_bytes(naux, sp);
+        let kernel =
+            crate::u_rimp2::u_gradient_intermediate_elems(naux, nocc_a, nvir_a, nocc_b, nvir_b)
+                .saturating_mul(8);
+        jk.make_room(kernel);
         let _b_charge = crate::rimp2::charge_mo_side("U-OO-RI-MP2 gradient B blocks", b_bytes)?;
         // The J/K builders are live too.
         let charged = u_point_bytes(naux, sp)
@@ -773,9 +827,7 @@ fn u_gradient_solver_frame(
         acc.stop(tok);
         let _grad_charge = crate::rimp2::charge_mo_side(
             "U-OO-RI-MP2 gradient intermediates (ooov + Γ)",
-            crate::u_rimp2::u_gradient_intermediate_elems(naux, nocc_a, nvir_a, nocc_b, nvir_b)
-                .saturating_mul(8)
-                .saturating_sub(b_bytes),
+            kernel.saturating_sub(b_bytes),
         )?;
         let tok = acc.begin("gradient: U-MP2 integral response");
         let g = compute_u_mp2_orbital_gradient_timed(&p.amps, &ba, &bb, acc);
@@ -1020,12 +1072,16 @@ pub fn u_oo_ri_mp2(
     // `check_u_amplitude_alloc`/`check_u_gradient_b_alloc`. Each spin's
     // `b_full` (naux·nmo²) is on the store, one at a time, and the AO source
     // is built at what they leave (`u_oo_source_budget`).
-    let source_budget = u_oo_source_budget((dfbs.nbasis(), nbas), &sp, budget_bytes);
+    //
+    // What the run holds beside the source and the J/K builders stays reserved
+    // while those choose their tiers, so that they leave it free; an in-core ERI
+    // store left by the SCF goes first if it is in the way.
+    let naux = dfbs.nbasis();
+    let beside = u_oo_beside_bytes(naux, &sp)?;
+    ferric_scf::incore_jk::make_room(bounds, u_oo_least_bytes(naux, nbas, &sp)?);
+    let source_budget = u_oo_source_budget((naux, nbas), &sp, budget_bytes)?;
+    let room = crate::rimp2::charge_mo_side("U-OO-RI-MP2 amplitudes and gradient", beside)?;
     let ao = OoRiMp2AoTensors::build_with_budget(obs, dfbs, op, source_budget)?;
-    // The J/K builders keep what the pool has free: the least of the point and
-    // its gradient stays reserved while they choose their tiers.
-    let least = u_oo_least_bytes(dfbs.nbasis(), &sp);
-    let room = crate::rimp2::charge_mo_side("U-OO-RI-MP2 amplitudes and gradient", least)?;
     let jk = UOoJk::for_reference(&ctx, mol, obs, bounds, uhf, budget_bytes)?;
     drop(room);
     let jk_route = jk.fitted_route().cloned();
@@ -1525,11 +1581,12 @@ mod tests {
             first_occ: 0,
         };
         let ao = naux * nao * nao * 8;
-        assert!(u_oo_source_budget((naux, nao), &sp, 200_000_000_000) >= ao);
+        let at = |budget| u_oo_source_budget((naux, nao), &sp, budget).unwrap();
+        assert!(at(200_000_000_000) >= ao);
         let least = 64 * nao * nao * 8;
         // Less than the amplitudes alone: the smallest usable source.
-        assert_eq!(u_oo_source_budget((naux, nao), &sp, 2 * ao), least);
-        assert_eq!(u_oo_source_budget((naux, nao), &sp, 1000), 1000);
+        assert_eq!(at(2 * ao), least);
+        assert_eq!(at(1000), 1000);
     }
 
     const U_FD_STEP: f64 = 1e-3;

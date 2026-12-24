@@ -228,6 +228,7 @@ where
         }
         let pairs = RitzPairs {
             eigenvalues: r.omega,
+            below_floor: Vec::new(),
             vectors: sums,
             residuals,
             iterations,

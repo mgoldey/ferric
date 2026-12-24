@@ -25,7 +25,8 @@ message about SCF convergence instead of one naming the multiplicity.
 
 `run_rimp2` is NOT refused: an open-shell molecule gets a UHF reference and
 unrestricted RI-MP2 (UMP2), checked against PySCF at the bottom of this file.
-Nor are run_attenuated_rimp2, run_terfc_rimp2, run_scs_mp2,
+Nor are run_oo_rimp2 and run_mp2_v (test_open_shell_oo_rimp2_mp2v.py),
+run_attenuated_rimp2, run_terfc_rimp2, run_scs_mp2,
 run_scs_mp2_2terfc and run_rs_mp2_rpa, which take the same UHF route
 (checked against run_rimp2's UMP2 below). run_ccsd and run_ccsd_t take a UHF
 reference and spin-blocked UCCSD / UCCSD(T) (checked against PySCF in
@@ -203,14 +204,14 @@ def test_attenuated_and_scs_family_take_the_uhf_route(triplet_water, bases):
     assert abs(scs.e_os + scs.e_ss - ump2.mp2_corr) < 1e-10, (scs.e_os, scs.e_ss)
     assert abs(scs.scs_corr - (1.2 * scs.e_os + scs.e_ss / 3.0)) < 1e-12
     assert abs(scs.rhf_energy - ump2.rhf_energy) < 1e-8
-    att = ferric.run_attenuated_rimp2(triplet_water, bs, aux, omega=1e-4)
+    att = ferric.run_attenuated_rimp2(triplet_water, bs, aux, omega_ang=1e-4)
     assert att.reference == "UHF"
     assert abs(att.mp2_corr - ump2.mp2_corr) < 1e-6, (att.mp2_corr, ump2.mp2_corr)
     att0 = ferric.run_attenuated_rimp2(triplet_water, bs, aux)
     assert abs(att0.mp2_corr - ump2.mp2_corr) > 1e-3  # the attenuation is real
     # run_rs_mp2_rpa defaults to an RI-JK reference; "exact" gives the same
     # UHF run_rimp2 builds.
-    rs = ferric.run_rs_mp2_rpa(triplet_water, bs, aux, omega=0.02, scf_jk="exact")
+    rs = ferric.run_rs_mp2_rpa(triplet_water, bs, aux, omega_ang=0.02, scf_jk="exact")
     assert rs.reference == "UHF"
     assert abs(rs.e_mp2_full - ump2.mp2_corr) < 1e-10
     assert abs(rs.e_corr - ump2.mp2_corr) < 1e-6, (rs.e_corr, ump2.mp2_corr)

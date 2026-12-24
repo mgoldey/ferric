@@ -156,7 +156,7 @@ See [Coupled cluster](../methods/cc.md) and
 | `water-dsd-pbep86.toml` | H2O / cc-pVDZ | `dsd-pbep86` | — | Proven grade (Kozuch and Martin 2013, no dispersion); same notice as `water-b2plyp.toml`. |
 | `nh2-b2plyp.toml` | NH2 doublet / cc-pVDZ | `b2plyp` | — | UKS reference with unrestricted RI-MP2 spin components (energy only). |
 | `nh2-dsd-pbep86-d3bj.toml` | NH2 doublet / cc-pVDZ | `dsd-pbep86` + `[dft] dispersion = "d3bj"` | — | The DSD-PBEP86-D3(BJ) refit set on a UKS reference. |
-| `water-b2plyp.toml` | H2O / cc-pVDZ | `b2plyp` | — | Proven grade; prints a notice that the default grid and RI-J storage are outside the evidence. Aux `cc-pvdz-rifit` (an alias of `cc-pvdz-ri`). |
+| `water-b2plyp.toml` | H2O / cc-pVDZ | `b2plyp` | — | Proven grade; prints a notice that the default grid is outside the evidence. Aux `cc-pvdz-rifit` (an alias of `cc-pvdz-ri`). |
 
 ## Multireference
 

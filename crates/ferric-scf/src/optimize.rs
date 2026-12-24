@@ -2099,6 +2099,45 @@ pub(crate) fn require_converged(res: &ScfResult) -> Result<(), FerricError> {
     }
 }
 
+/// The single-point SCF of a COSX run at the geometry an optimization ended
+/// on: `config` with its final-grid pass, which the optimizer's own SCFs leave
+/// out ([`gradient_task_config`](crate::gradient::gradient_task_config)), started from the optimizer's
+/// `last` SCF at `mol`. It converges in an iteration or two and adds one
+/// exchange build on the final grid; its `energy` is the one a single point at
+/// `mol` reports.
+///
+/// `Ok(None)` when a single point has no such pass: exchange is not COSX (or
+/// not used by the functional), the pass is off, or the reference is ROHF.
+pub fn cosx_single_point(
+    ctx: &ParallelContext,
+    mol: &Molecule,
+    basis_name: &str,
+    op: Operator,
+    config: &RhfConfig,
+    last: &ScfResult,
+) -> Result<Option<ScfResult>, FerricError> {
+    // The route the solver took: density fitting can override `k_builder`.
+    let cosx = crate::certificate::scf_jk_route(last, config)
+        .and_then(|r| r.pluggable_k(config.k_builder))
+        == Some(crate::options::KBuilderKind::Cosx);
+    if !cosx || config.cosx.final_grid.is_none() || last.spin == Spin::RestrictedOpen {
+        return Ok(None);
+    }
+    let bs = ferric_core::basis::bundled(basis_name)?;
+    let prep = PreparedBasis::new(mol, &bs)?;
+    let bounds = SchwarzBounds::compute_for_screening(op, &prep, config.screening)?;
+    let mut warm = ScfWarmStart::new(true);
+    warm.remember(mol, &prep, last);
+    let res = match last.spin {
+        Spin::Unrestricted => {
+            crate::warm_start::solve_uhf_warm(ctx, mol, &prep, &bounds, config, &mut warm)?
+        }
+        _ => solve_rhf_warm(ctx, mol, &prep, op, &bounds, config, &mut warm)?,
+    };
+    require_converged(&res)?;
+    Ok(res.cosx_final.is_some().then_some(res))
+}
+
 /// Optimize a geometry on an arbitrary surface supplied as a closure.
 ///
 /// `energy_and_gradient(mol)` returns `(E, dE/dR)` in Hartree and Hartree/Bohr

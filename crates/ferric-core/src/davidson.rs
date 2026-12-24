@@ -67,6 +67,10 @@ pub struct DavidsonOutcome {
     /// The lowest `n_roots` positive eigenvalues (ω for TDA, Ω for Casida),
     /// ascending.
     pub eigenvalues: Array1<f64>,
+    /// Ritz values at or below [`POSITIVE_ROOT`] in the last subspace, ascending
+    /// (TDA and ADC(2) only; a negative Casida `Ω²` is an error): not converged,
+    /// each an upper bound on an eigenvalue.
+    pub nonpositive: Vec<f64>,
     /// Column n: TDA `X_n` (unit norm); Casida `(X+Y)_n` with
     /// `(X+Y)·(X−Y) = 1`.
     pub vectors: Array2<f64>,

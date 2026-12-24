@@ -166,6 +166,12 @@ pub(crate) fn optimize_result_certificate(
 /// `dispersion` or `solvent`, and every kwarg a method does not read raises
 /// `ValueError` rather than being ignored.
 ///
+/// The search has converged when the last energy change is below `e_conv`
+/// (1e-6 Ha), the largest gradient component below `g_max_thresh`
+/// (4.5e-4 Ha/Bohr) and the RMS gradient below `g_rms_thresh`
+/// (3e-4 Ha/Bohr); `max_steps` is 100. `trust_radius` (0.1 Bohr) is the
+/// starting step limit. The defaults are the CLI's `[optimize]` ones.
+///
 /// The SCF of every step starts from the previous step's orbitals
 /// (`scf_warm_start`, default True). Each route calls the library driver the
 /// CLI's `task = "optimize"` calls for the same `method.kind`.
@@ -181,8 +187,8 @@ pub(crate) fn optimize_result_certificate(
     scf_relativistic=None, fock_hook=None, fock_hook_grad=None, coordinates=None,
     rpa_gradient=None, n_quad=None, quadrature=None, trunc_thresh=None, omega=None,
     initial_hessian=None, trust_update=None, att_operator=None, r0=None,
-    r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None,
-))]
+    r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None, omega_ang=None, omega_bohr=None,
+    g_max_thresh=None, g_rms_thresh=None, trust_radius=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_optimize(
     py: Python<'_>,
@@ -233,7 +239,20 @@ pub(crate) fn run_optimize(
     r0_nonbonded: Option<f64>,
     resume: Option<&str>,
     scf_ri_k_local: Option<f64>,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
+    g_max_thresh: Option<f64>,
+    g_rms_thresh: Option<f64>,
+    trust_radius: Option<f64>,
 ) -> PyResult<PyOptimizeResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_optimize",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
@@ -305,7 +324,13 @@ pub(crate) fn run_optimize(
     // with the all-electron count against ECP integrals.
     let bs = basis::bundled(basis_name).map_err(make_err)?;
     let emol = EcpMolecule::new(mol.inner.clone(), &bs).into_mol();
-    let mut opt_config = optimize_config(max_steps, e_conv, scf_warm_start, coordinates)?;
+    let mut opt_config = optimize_config(
+        max_steps,
+        e_conv,
+        (g_max_thresh, g_rms_thresh, trust_radius),
+        scf_warm_start,
+        coordinates,
+    )?;
     if let Some(s) = initial_hessian {
         opt_config.initial_hessian = Some(
             ferric_scf::optimize::InitialHessian::parse_config_str(s)
@@ -328,7 +353,8 @@ pub(crate) fn run_optimize(
         }
         // Everything the call reads besides the SCF configuration (in the
         // SCF identity) and the search settings (added by the optimizer);
-        // max_steps and e_conv only decide when to stop.
+        // max_steps, e_conv and the gradient thresholds only decide when to
+        // stop.
         let call = format!(
             "run_optimize method={method_name:?} reference={reference:?} spin={spin:?} {k:?}"
         );
@@ -375,7 +401,7 @@ pub(crate) fn run_optimize(
 /// `run_uhf` -- there is no `multiplicity` kwarg here, and passing a
 /// closed-shell molecule simply runs UHF on a singlet.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_name, max_steps=None, e_conv=None, point_charges=None, external_field=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, solvent=None, pcm_lebedev_order=None, scf_warm_start=None, coordinates=None, memory_budget_gb=None, scf_ri_k_local=None))]
+#[pyo3(signature = (mol, basis_name, max_steps=None, e_conv=None, point_charges=None, external_field=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, solvent=None, pcm_lebedev_order=None, scf_warm_start=None, coordinates=None, memory_budget_gb=None, scf_ri_k_local=None, g_max_thresh=None, g_rms_thresh=None, trust_radius=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_optimize_uhf(
     py: Python<'_>,
@@ -394,6 +420,9 @@ pub(crate) fn run_optimize_uhf(
     coordinates: Option<&str>,
     memory_budget_gb: Option<f64>,
     scf_ri_k_local: Option<f64>,
+    g_max_thresh: Option<f64>,
+    g_rms_thresh: Option<f64>,
+    trust_radius: Option<f64>,
 ) -> PyResult<PyOptimizeResult> {
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     run_optimize(
@@ -445,6 +474,11 @@ pub(crate) fn run_optimize_uhf(
         None,
         None,
         scf_ri_k_local,
+        None,
+        None,
+        g_max_thresh,
+        g_rms_thresh,
+        trust_radius,
     )
 }
 
@@ -731,20 +765,31 @@ fn correlated_reference_config(
 fn optimize_config(
     max_steps: Option<usize>,
     e_conv: Option<f64>,
+    (g_max_thresh, g_rms_thresh, trust_radius): (Option<f64>, Option<f64>, Option<f64>),
     scf_warm_start: Option<bool>,
     coordinates: Option<&str>,
 ) -> PyResult<OptimizeConfig> {
+    let d = OptimizeConfig::default();
+    let positive = |name: &str, v: Option<f64>, default: f64| match v {
+        Some(v) if !(v.is_finite() && v > 0.0) => Err(value_error(format!(
+            "run_optimize: {name} must be finite and > 0 (got {v})"
+        ))),
+        v => Ok(v.unwrap_or(default)),
+    };
     let coord_system = match coordinates {
         None => ferric_scf::optimize::CoordSystem::Cartesian,
         Some(s) => ferric_scf::optimize::CoordSystem::parse_config_str(s)
             .map_err(crate::errors::input_err)?,
     };
     Ok(OptimizeConfig {
-        max_steps: max_steps.unwrap_or(100),
-        e_conv: e_conv.unwrap_or(1e-6),
-        scf_warm_start: scf_warm_start.unwrap_or(true),
+        max_steps: max_steps.unwrap_or(d.max_steps),
+        e_conv: e_conv.unwrap_or(d.e_conv),
+        g_max_thresh: positive("g_max_thresh", g_max_thresh, d.g_max_thresh)?,
+        g_rms_thresh: positive("g_rms_thresh", g_rms_thresh, d.g_rms_thresh)?,
+        trust_radius: positive("trust_radius", trust_radius, d.trust_radius)?,
+        scf_warm_start: scf_warm_start.unwrap_or(d.scf_warm_start),
         coord_system,
-        ..Default::default()
+        ..d
     })
 }
 
@@ -1389,6 +1434,7 @@ fn run_optimize_scs_mp2_2terfc(
 ) -> PyResult<PyOptimizeResult> {
     require_reference_follows_multiplicity("scs-mp2-2terfc", emol, spin)?;
     let scs_config = scs_2terfc_gradient_config("run_optimize", basis_name, k)?;
+    warn_gradient_outside_fit(py, "scs-mp2-2terfc", basis_name, k, emol);
     let scf_jk = mp2_gradient_scf_jk(k, basis_name, "scs-mp2-2terfc", cfg)?;
     let obs = basis::bundled(basis_name).map_err(make_err)?;
     let aux = basis::bundled(k.auxbasis.unwrap_or_default()).map_err(make_err)?;
@@ -1415,6 +1461,30 @@ fn run_optimize_scs_mp2_2terfc(
         opt_config,
         spin,
     ))
+}
+
+/// [`crate::mp2::warn_outside_fit`] for the gradient runs of `att-rimp2` and
+/// `scs-mp2-2terfc`; silent when the caller named the parameters.
+fn warn_gradient_outside_fit(
+    py: Python<'_>,
+    kind: &str,
+    basis_name: &str,
+    k: &OptimizeKwargs,
+    mol: &Molecule,
+) {
+    use ferric_mp2::parameter_fit as fit;
+    let set = match (kind, k.att_operator) {
+        ("scs-mp2-2terfc", _) => [k.r0_bonded, k.r0_nonbonded, k.c_os, k.c_ss]
+            .iter()
+            .any(Option::is_none)
+            .then_some(fit::SCS_MP2_2TERFC),
+        ("att-rimp2", Some("terfc")) => k.r0.is_none().then_some(fit::ATT_MP2_TERFC),
+        ("att-rimp2", _) => k.omega.is_none().then_some(fit::ATT_MP2_ERFC),
+        _ => None,
+    };
+    if let Some(set) = set {
+        crate::mp2::warn_outside_fit(py, set, basis_name, k.frozen_core.unwrap_or(0), mol);
+    }
 }
 
 /// The terfc operator of an att-rimp2 gradient run (`caller` prefixes the
@@ -1484,6 +1554,7 @@ fn run_optimize_att_rimp2(
     k: &OptimizeKwargs,
     spin: ferric_scf::Spin,
 ) -> PyResult<PyOptimizeResult> {
+    warn_gradient_outside_fit(py, "att-rimp2", basis_name, k, emol);
     if let Some(terfc_op) =
         att_terfc_operator("run_optimize", k.att_operator, k.r0, k.omega, basis_name)?
     {
@@ -1859,15 +1930,16 @@ impl PyFrequencyResult {
             inner: self.molecule.clone(),
         }
     }
-    /// RRHO thermochemistry (dict; see the .pyi). Imaginary modes are left
-    /// out with a `RuntimeWarning`.
-    #[pyo3(signature = (temperature=298.15, pressure=101325.0, symmetry_number=1))]
+    /// RRHO thermochemistry (dict; see the .pyi). `symmetry_number` omitted is
+    /// counted from the geometry. Imaginary modes are left out with a
+    /// `RuntimeWarning`.
+    #[pyo3(signature = (temperature=298.15, pressure=101325.0, symmetry_number=None))]
     fn thermo(
         &self,
         py: Python<'_>,
         temperature: f64,
         pressure: f64,
-        symmetry_number: u32,
+        symmetry_number: Option<u32>,
     ) -> PyResult<Py<PyAny>> {
         let cfg = ferric_scf::thermo::ThermoConfig {
             temperature,
@@ -2035,8 +2107,7 @@ impl PyFrequencyResult {
     method="scf", auxbasis=None, frozen_core=None, rpa_gradient=None, n_quad=None,
     quadrature=None, trunc_thresh=None, omega=None, scf_jk=None, jk_auxbasis=None,
     memory_budget_gb=None, oo_max_iter=None, oo_grad_conv=None, c_os=None, c_ss=None,
-    att_operator=None, r0=None, r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None,
-))]
+    att_operator=None, r0=None, r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_frequencies(
     py: Python<'_>,
@@ -2084,7 +2155,17 @@ pub(crate) fn run_frequencies(
     r0_nonbonded: Option<f64>,
     resume: Option<&str>,
     scf_ri_k_local: Option<f64>,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyFrequencyResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_frequencies",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
@@ -2651,6 +2732,7 @@ fn run_frequencies_att_rimp2(
     let obs = basis::bundled(basis_name).map_err(make_err)?;
     let aux = basis::bundled(aux_name).map_err(make_err)?;
     let m = EcpMolecule::new(mol.inner.clone(), &obs).into_mol();
+    warn_gradient_outside_fit(py, "att-rimp2", basis_name, k, &m);
     let delta_used = fcfg.delta;
     let r = py
         .detach(|| {
@@ -2811,6 +2893,7 @@ fn run_frequencies_mp2_family(
             memory_budget_bytes: budget,
         }
     };
+    warn_gradient_outside_fit(py, kind, basis_name, k, &m);
     let scs_2terfc_config = if kind == "scs-mp2-2terfc" {
         Some(scs_2terfc_gradient_config(
             "run_frequencies",
@@ -2971,6 +3054,20 @@ pub(crate) fn xtb_unavailable() -> PyErr {
         "this ferric build was compiled without the `xtb` feature (libxtb); \
          rebuild with `cargo build --release -p ferric-python --features xtb`",
     )
+}
+
+/// Rotational symmetry number: the number of proper rotations that map the
+/// molecule onto itself, atoms matched within `tol` Bohr (default 0.01). Ghost
+/// atoms are ignored. The default of `FrequencyResult.thermo`.
+#[pyfunction]
+#[pyo3(signature = (mol, tol=None))]
+pub(crate) fn rotational_symmetry_number(mol: &PyMolecule, tol: Option<f64>) -> PyResult<u32> {
+    use ferric_core::symmetry;
+    // Like elements have like masses here, so equal weights tell nothing apart.
+    let masses = vec![1.0; mol.inner.atoms.len()];
+    let tol = tol.unwrap_or(symmetry::SYMMETRY_NUMBER_TOL);
+    symmetry::rotational_symmetry_number(&mol.inner, &masses, tol)
+        .map_err(|e| value_error(e.to_string()))
 }
 
 /// GFN-xTB energy (Hartree) and gradient (Hartree/Bohr, one `[x, y, z]` row

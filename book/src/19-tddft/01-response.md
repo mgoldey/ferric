@@ -317,6 +317,12 @@ diagonalization in place of two, and it never needs $\mathbf A-\mathbf B$ to
 be positive definite, so it runs on references where Casida fails. The
 cost is the $\mathbf B$ shift of each root, $-b^2/(2a)$ in the scalar case.
 
+An eigenvalue of $\mathbf A$ can be negative. Since
+$\mathbf A = \tfrac12[(\mathbf A+\mathbf B)+(\mathbf A-\mathbf B)]$, one of the two
+stability matrices then has a negative eigenvalue, and the reference is not a
+minimum. ferric returns the lowest `n_roots` eigenvalues above $10^{-10}$ Ha and
+reports the others in `TddftResult.nonpositive_roots` with a warning.
+
 TDA and Casida side by side for water / 6-31G, from the `589b50832` build,
 at HF (CIS and TDHF), PBE and B3LYP. Every Casida root lies below its TDA
 partner, by 0.003 to 0.09 eV. At B3LYP the second and third roots change

@@ -121,7 +121,7 @@ def basis(tmp_path_factory):
 
 
 def _rhf(atoms, basis, **kw):
-    return ferric.run_rhf_gamma(_mol(atoms), _cubic(H2_A), basis, omega=OMEGA, **kw)
+    return ferric.run_rhf_gamma(_mol(atoms), _cubic(H2_A), basis, omega_ang=OMEGA, **kw)
 
 
 @pytest.fixture(scope="module")
@@ -175,7 +175,7 @@ def test_rhf_dense_stress_trace_matches_isotropic_scaling(basis, rhf_dense):
         f = 1.0 + s
         atoms = [tuple(f * c for c in p) for p in H2_ATOMS]
         return ferric.run_rhf_gamma(
-            _mol(atoms), _cubic(f * H2_A), basis, omega=OMEGA
+            _mol(atoms), _cubic(f * H2_A), basis, omega_ang=OMEGA
         ).energy
 
     de = (e_scaled(FD_H) - e_scaled(-FD_H)) / (2.0 * FD_H)
@@ -210,7 +210,7 @@ def test_rhf_rsgdf_gradient_matches_fd_of_own_energy(basis, rhf_dense):
 def test_uks_pbe_gradient_matches_fd_of_own_energy(basis):
     def run(at, **kw):
         return ferric.run_uks_gamma(
-            _mol(at, 2), _cubic(H3_A), basis, "PBE", omega=OMEGA, **KS_GRID, **kw
+            _mol(at, 2), _cubic(H3_A), basis, "PBE", omega_ang=OMEGA, **KS_GRID, **kw
         )
 
     r = run(H3_ATOMS, with_gradient=True)

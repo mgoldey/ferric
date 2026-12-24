@@ -552,12 +552,11 @@ fn place_panels(
 }
 
 /// Put the panel width of the store route in the run record. Panels of whole
-/// blocks of the sum over them move no bit; a narrower one is a change where
-/// the budget had chosen `wanted` columns and the free memory did not hold them.
+/// blocks of the sum over them move no bit; a narrower one is recorded with
+/// what was short where the budget had chosen `wanted` columns.
 fn note_store_panels(
     numeric: ferric_core::memory::BudgetResolution,
     (width, wanted, nov): (usize, usize, usize),
-    live: usize,
 ) {
     use ferric_core::memory::choices;
     const SITE: &str = crate::energy::FREQUENCY_PANEL_SITE;
@@ -565,11 +564,8 @@ fn note_store_panels(
     if whole_panels(nov, width) {
         choices::record(SITE, chosen, numeric);
     } else if width < wanted {
-        let why = format!(
-            "the budget's panels of {wanted} columns do not fit in {:.3} GB",
-            live as f64 / 1e9
-        );
-        choices::record_changed(SITE, chosen, numeric, why);
+        let what = format!("the budget's panels of {wanted} columns");
+        choices::record_short(SITE, chosen, numeric, &what);
     } else {
         let why = format!("its panels are not whole blocks of {SYRK_SUM_BLOCK} columns");
         choices::record_narrowed(SITE, chosen, numeric, why);
@@ -590,7 +586,7 @@ fn stored_plan(
     let ((plan, residency, (width, per_pass)), wanted) =
         stored_panels(config, of, (numeric, live))?;
     let _charge = ferric_core::memory::pool::reserve_global(plan.label(), plan.peak_bytes())?;
-    note_store_panels(numeric, (width, wanted, of.0.nocc * of.0.nvir), live);
+    note_store_panels(numeric, (width, wanted, of.0.nocc * of.0.nvir));
     Ok(StoredPlan {
         residency,
         width,

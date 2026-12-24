@@ -73,9 +73,38 @@ pub fn disk_fits(needed: u64, free: u64) -> bool {
     needed.saturating_add(headroom_bytes(free)) <= free
 }
 
-/// Free bytes in `dir`, or `None` when it cannot be measured.
+thread_local! {
+    /// Set inside [`with_ample_disk`].
+    static AMPLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Free bytes in `dir`, or `None` when it cannot be measured (and inside
+/// [`with_ample_disk`]).
 pub fn free_bytes(dir: &std::path::Path) -> Option<u64> {
+    if asks_only() {
+        return None;
+    }
     free_bytes_at(dir)
+}
+
+/// What the planner `plan` answers if the scratch disk had room for every
+/// store, on this thread: how a caller tells a plan that failed for want of
+/// disk from one that failed for want of memory. Nothing it decides may be run,
+/// so [`super::move_notice`] prints nothing in it.
+pub fn with_ample_disk<R>(plan: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            AMPLE.set(self.0);
+        }
+    }
+    let _restore = Restore(AMPLE.replace(true));
+    plan()
+}
+
+/// Whether this thread is inside [`with_ample_disk`].
+pub(super) fn asks_only() -> bool {
+    AMPLE.get()
 }
 
 /// Refuse a scratch write of `needed` bytes for `what` that the scratch directory
@@ -101,6 +130,19 @@ pub fn preflight(needed: u64, what: &str) -> Result<(), FerricError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Catches: an ample-disk question that leaks out of its closure.
+    #[test]
+    fn ample_disk_is_assumed_only_inside_the_question() {
+        let dir = std::env::temp_dir();
+        assert!(free_bytes(&dir).is_some(), "vacuous: unmeasurable");
+        with_ample_disk(|| {
+            assert_eq!(free_bytes(&dir), None);
+            with_ample_disk(|| ());
+            assert_eq!(free_bytes(&dir), None);
+        });
+        assert!(free_bytes(&dir).is_some());
+    }
 
     #[test]
     fn explicit_beats_env_beats_temp() {

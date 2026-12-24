@@ -122,7 +122,7 @@ def test_h_atom_hf_matches_pinned_pyscf_uhf(h_atom, basis, fn, exx):
 def test_uhf_ewald_minus_none_is_the_madelung_shift(h_atom, basis):
     lat = _cubic()
     e = {
-        x: ferric.run_uhf_gamma(h_atom, lat, basis, exxdiv=x, omega=OMEGA)
+        x: ferric.run_uhf_gamma(h_atom, lat, basis, exxdiv=x, omega_ang=OMEGA)
         for x in ("none", "ewald")
     }
     # E_ewald - E_none = -v_M N_e / 2, N_e = 1.
@@ -143,7 +143,7 @@ def test_h_atom_lda_matches_pinned_prototype_ssf_grid(h_atom, basis, fn):
 
 
 def test_h2_rks_lda_matches_pinned_prototype_ssf_grid(h2, basis):
-    r = ferric.run_rks_gamma(h2, _cubic(), basis, "LDA", omega=OMEGA)
+    r = ferric.run_rks_gamma(h2, _cubic(), basis, "LDA", omega_ang=OMEGA)
     assert r.converged and r.n_grid_points == H2_SSF_NPTS
     assert abs(r.energy - H2_RKS_LDA) < TOL, f"{r.energy!r}"
     # Default cutoff: max(10 Bohr, covering bound) = 10 Bohr for this cube.
@@ -164,7 +164,7 @@ CORR_CASES = [
 
 @pytest.mark.parametrize("exx,den", CORR_CASES)
 def test_h2_mp2_matches_pinned_pyscf_rmp2(h2, basis, exx, den):
-    r = ferric.run_mp2_gamma(h2, _cubic(), basis, exx, den, omega=OMEGA)
+    r = ferric.run_mp2_gamma(h2, _cubic(), basis, exx, den, omega_ang=OMEGA)
     assert r.method == "mp2" and r.denominators == den and r.exxdiv == exx
     assert abs(r.correlation_energy - H2_MP2[den]) < 1e-9, f"{r.correlation_energy!r}"
     assert abs(r.e_os + r.e_ss - r.correlation_energy) < 1e-14
@@ -174,7 +174,7 @@ def test_h2_mp2_matches_pinned_pyscf_rmp2(h2, basis, exx, den):
 
 @pytest.mark.parametrize("exx,den", CORR_CASES)
 def test_h2_drpa_matches_pinned_pyscf_drpa(h2, basis, exx, den):
-    r = ferric.run_drpa_gamma(h2, _cubic(), basis, exx, den, omega=OMEGA)
+    r = ferric.run_drpa_gamma(h2, _cubic(), basis, exx, den, omega_ang=OMEGA)
     assert r.method == "drpa" and r.e_os is None
     assert r.quad_points is None  # dense = exact plasmon formula
     assert abs(r.correlation_energy - H2_DRPA[den]) < 1e-9, f"{r.correlation_energy!r}"
@@ -191,7 +191,7 @@ def test_h2_krhf_112_matches_pinned_pyscf_krhf(h2, basis, exx):
         basis,
         (1, 1, 2),
         exxdiv=exx,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         energy_conv=1e-13,
         grad_conv=1e-11,
     )
@@ -209,7 +209,7 @@ def test_h_atom_kuhf_112_matches_pinned_pyscf_kuhf(h_atom, basis, exx):
         basis,
         (1, 1, 2),
         exxdiv=exx,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         energy_conv=1e-13,
         grad_conv=1e-10,
     )
@@ -228,7 +228,7 @@ def test_h2_kmp2_112_matches_pinned_pyscf_kmp2(h2, basis, exx, den):
         (1, 1, 2),
         exx,
         den,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         energy_conv=1e-13,
         grad_conv=1e-11,
     )
@@ -251,7 +251,7 @@ def test_one_point_mesh_kdrpa_is_the_gamma_drpa_pin(h2, basis, energy, den):
         (1, 1, 1),
         "ewald",
         den,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         energy_conv=1e-13,
         grad_conv=1e-11,
         energy=energy,
@@ -370,12 +370,12 @@ def test_hi_ecp_kmesh_rhf_equals_supercell_gamma_rhf(hi_basis, exx):
         hi_basis,
         (1, 1, 3),
         exxdiv=exx,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         energy_conv=1e-13,
         grad_conv=1e-10,
     )
     rg = ferric.run_rhf_gamma(
-        sc, _hi_lattice(3), hi_basis, exxdiv=exx, omega=OMEGA, density_conv=1e-10
+        sc, _hi_lattice(3), hi_basis, exxdiv=exx, omega_ang=OMEGA, density_conv=1e-10
     )
     assert rk.converged and rg.converged
     assert rk.nao == 5 and len(rk.mo_energy) == 3

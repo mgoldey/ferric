@@ -234,6 +234,7 @@ pub fn davidson_nonsymmetric<O: BlockOperator + ?Sized>(
         let now = step(&basis, targets, &precond, settings.conv_tol)?;
         let pairs = RitzPairs {
             eigenvalues: targets.iter().map(|p| p.theta).collect(),
+            below_floor: Vec::new(),
             vectors: now.x,
             residuals: now.norms,
             iterations,

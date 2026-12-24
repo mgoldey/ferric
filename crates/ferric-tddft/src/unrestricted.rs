@@ -319,6 +319,7 @@ fn solve_dense_u(
                 x: amplitudes.clone(),
                 roots: Roots {
                     omega,
+                    nonpositive: crate::tddft::nonpositive_roots(&w),
                     amplitudes,
                     xmy: None,
                     residuals,
@@ -337,6 +338,7 @@ fn solve_dense_u(
                 x,
                 roots: Roots {
                     omega,
+                    nonpositive: Vec::new(),
                     amplitudes,
                     xmy: Some(xmy),
                     residuals,
@@ -372,6 +374,7 @@ fn solve_davidson_u(
         x,
         roots: Roots {
             omega: out.eigenvalues,
+            nonpositive: out.nonpositive,
             amplitudes: out.vectors,
             xmy,
             residuals: out.residuals,
@@ -811,8 +814,10 @@ pub(crate) fn run_unrestricted(
         &mut acc,
     )?;
 
+    crate::tddft::warn_nonpositive(&ur.roots.nonpositive);
     Ok(TddftResult {
         excitation_energies: ur.roots.omega.to_vec(),
+        nonpositive_roots: ur.roots.nonpositive,
         oscillator_strengths,
         transition_dipoles,
         method: config.method,

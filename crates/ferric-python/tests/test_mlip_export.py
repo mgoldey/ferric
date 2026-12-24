@@ -224,6 +224,83 @@ def test_asedb_round_trip(tmp_path):
     assert db.count("qc_method=hf") == 2 and db.count("qc_method=pbe") == 0
 
 
+def _ase_to_ferric(value, force=False):
+    """The same label in ferric's constants instead of those of ``ase.units``."""
+    from ase.units import Bohr, Hartree
+
+    if force:
+        return value * ((HARTREE_EV / BOHR_ANGSTROM) / (Hartree / Bohr))
+    return value * (HARTREE_EV / Hartree)
+
+
+def test_extxyz_custom_label_keys(tmp_path):
+    """MACE's default key names: read back as info and arrays, same numbers,
+    and nothing left under ASE's names."""
+    pytest.importorskip("ase", reason="ASE is an optional dependency")
+    from ase.io import read
+
+    path = tmp_path / "mace.xyz"
+    n = mlip.write_extxyz(
+        path, _two_frames(), energy_key="REF_energy", forces_key="REF_forces"
+    )
+    assert n == 2
+    text = path.read_text()
+    assert "REF_energy=" in text and ":REF_forces:R:3" in text
+    assert " energy=" not in text and ":forces:R:3" not in text
+    back = read(path, index=":", format="extxyz")
+    for atoms, frame in zip(back, mlip.frames(_two_frames()), strict=True):
+        assert atoms.info["REF_energy"] == pytest.approx(frame.energy, abs=1e-8)
+        np.testing.assert_allclose(atoms.arrays["REF_forces"], frame.forces, atol=1e-8)
+        assert atoms.info["qc_method"] == "hf"
+
+
+def test_extxyz_one_custom_key_keeps_the_other_standard(tmp_path):
+    pytest.importorskip("ase", reason="ASE is an optional dependency")
+    from ase.io import read
+
+    path = tmp_path / "half.xyz"
+    mlip.write_extxyz(path, _result(), energy_key="REF_energy")
+    atoms = read(path, format="extxyz")
+    (frame,) = mlip.frames(_result())
+    assert atoms.info["REF_energy"] == pytest.approx(frame.energy, abs=1e-8)
+    np.testing.assert_allclose(atoms.get_forces(), frame.forces, atol=1e-8)
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        {"energy_key": "has space"},
+        {"energy_key": "qc_method"},
+        {"energy_key": "forces"},
+        {"forces_key": "positions"},
+        {"energy_key": "REF", "forces_key": "REF"},
+    ],
+)
+def test_extxyz_bad_label_keys_refuse(keys, tmp_path):
+    pytest.importorskip("ase", reason="ASE is an optional dependency")
+    with pytest.raises(ValueError, match="_key"):
+        mlip.write_extxyz(tmp_path / "bad.xyz", _result(), **keys)
+    assert not (tmp_path / "bad.xyz").exists()
+
+
+def test_ase_and_qcschema_routes_give_the_same_labels():
+    """One calculation exported by both routes: the calculator converts with
+    ``ase.units``, and the export must not carry that difference (1.7e-5 eV at
+    76 Ha) into the training set."""
+    pytest.importorskip("ase", reason="ASE is an optional dependency")
+    from ase.units import Bohr, Hartree
+
+    atoms, calc, _ = _cached_water()
+    calc.results = {
+        "energy": ENERGY * Hartree,
+        "forces": -np.array(GRADIENT) * (Hartree / Bohr),
+    }
+    (from_atoms,) = mlip.frames(atoms)
+    (from_schema,) = mlip.frames(_result())
+    assert from_atoms.energy == pytest.approx(from_schema.energy, rel=1e-14)
+    np.testing.assert_allclose(from_atoms.forces, from_schema.forces, rtol=1e-14)
+
+
 def test_ase_atoms_with_ferric_calculator_composes():
     pytest.importorskip("ase", reason="ASE is an optional dependency")
     from ase import Atoms
@@ -242,8 +319,8 @@ def test_ase_atoms_with_ferric_calculator_composes():
     calc.atoms = atoms.copy()
     calc.results = {"energy": -2000.0, "free_energy": -2000.0, "forces": forces}
     (f,) = mlip.frames(atoms)
-    assert f.energy == -2000.0
-    np.testing.assert_array_equal(f.forces, forces)
+    assert f.energy == pytest.approx(_ase_to_ferric(-2000.0), rel=1e-14)
+    np.testing.assert_allclose(f.forces, _ase_to_ferric(forces, force=True), rtol=1e-14)
     assert f.info["qc_method"] == "dft" and f.info["qc_functional"] == "pbe"
     assert f.info["qc_dispersion"] == "d3bj" and f.info["qc_basis"] == "sto-3g"
     assert (f.info["qc_charge"], f.info["qc_multiplicity"]) == (0, 1)
@@ -278,8 +355,8 @@ def test_atoms_export_keeps_raw_labels_under_constraints():
     atoms, _, forces = _cached_water()
     atoms.set_constraint(FixAtoms(indices=[0]))
     (f,) = mlip.frames(atoms)
-    np.testing.assert_array_equal(f.forces, forces)
-    assert f.forces[0, 2] == 0.3
+    np.testing.assert_allclose(f.forces, _ase_to_ferric(forces, force=True), rtol=1e-14)
+    assert f.forces[0, 2] == pytest.approx(0.3, rel=1e-7)
 
 
 @pytest.mark.parametrize("missing", ["forces", "stale"])

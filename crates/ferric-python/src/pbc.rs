@@ -1949,8 +1949,7 @@ fn gamma_open_entry(
     max_eri_gb=None, max_iter=200, density_conv=1e-10, jk="dense",
     auxbasis=None, memory_budget_gb=None, with_gradient=false, with_stress=false,
     range_split=None,
-    gdf_omega=None, sr_column_rotation=None,
-))]
+    gdf_omega=None, sr_column_rotation=None, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_uhf_gamma(
     py: Python<'_>,
@@ -1971,7 +1970,17 @@ fn run_uhf_gamma(
     range_split: Option<&Bound<'_, PyAny>>,
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyGammaOpenShellResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_uhf_gamma",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uhf_gamma", kind = PbcKind::Uhf;
@@ -2015,8 +2024,7 @@ fn run_uhf_gamma(
     max_eri_gb=None, max_iter=200, density_conv=1e-10, jk="dense",
     auxbasis=None, memory_budget_gb=None, with_gradient=false, with_stress=false,
     range_split=None,
-    gdf_omega=None, sr_column_rotation=None,
-))]
+    gdf_omega=None, sr_column_rotation=None, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_rohf_gamma(
     py: Python<'_>,
@@ -2037,7 +2045,17 @@ fn run_rohf_gamma(
     range_split: Option<&Bound<'_, PyAny>>,
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyGammaOpenShellResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_rohf_gamma",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_rohf_gamma", kind = PbcKind::Rohf;
@@ -2126,8 +2144,7 @@ fn check_gamma_open_ks(s: &PbcSetup, functional: &str, restricted_open: bool) ->
     neighbour_cutoff=None, with_gradient=false, with_stress=false,
     range_split=None,
     gdf_omega=None, sr_column_rotation=None,
-    neighbour_switch=0.0,
-))]
+    neighbour_switch=0.0, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_uks_gamma(
     py: Python<'_>,
@@ -2153,7 +2170,17 @@ fn run_uks_gamma(
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
     neighbour_switch: f64,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyGammaOpenShellResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_uks_gamma",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uks_gamma", kind = PbcKind::Uks(functional);
@@ -2222,8 +2249,7 @@ fn run_uks_gamma(
     neighbour_cutoff=None, with_gradient=false, with_stress=false,
     range_split=None,
     gdf_omega=None, sr_column_rotation=None,
-    neighbour_switch=0.0,
-))]
+    neighbour_switch=0.0, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_roks_gamma(
     py: Python<'_>,
@@ -2249,7 +2275,17 @@ fn run_roks_gamma(
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
     neighbour_switch: f64,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyGammaOpenShellResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_roks_gamma",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_roks_gamma", kind = PbcKind::Roks(functional);
@@ -2483,8 +2519,7 @@ fn gamma_rsh_derivatives(
     neighbour_cutoff=None, with_gradient=false, with_stress=false,
     range_split=None,
     gdf_omega=None, sr_column_rotation=None,
-    neighbour_switch=0.0,
-))]
+    neighbour_switch=0.0, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_rks_gamma(
     py: Python<'_>,
@@ -2509,7 +2544,17 @@ fn run_rks_gamma(
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
     neighbour_switch: f64,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyGammaRksResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_rks_gamma",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_rks_gamma";
     let a = pbc_args!(
@@ -2788,8 +2833,7 @@ fn run_gamma_corr(
     mol, lattice, basis_set, exxdiv, denominators, omega=None, max_eri_gb=None,
     max_iter=200, density_conv=1e-10, jk="dense", auxbasis=None,
     memory_budget_gb=None, frozen_core=None, range_split=None,
-    gdf_omega=None, sr_column_rotation=None,
-))]
+    gdf_omega=None, sr_column_rotation=None, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_mp2_gamma(
     py: Python<'_>,
@@ -2809,7 +2853,17 @@ fn run_mp2_gamma(
     range_split: Option<&Bound<'_, PyAny>>,
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyGammaCorrelationResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_mp2_gamma",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core =
@@ -2846,8 +2900,7 @@ fn run_mp2_gamma(
     mol, lattice, basis_set, exxdiv, denominators, omega=None, max_eri_gb=None,
     max_iter=200, density_conv=1e-10, jk="dense", auxbasis=None,
     memory_budget_gb=None, frozen_core=None, quad_points=None, range_split=None,
-    gdf_omega=None, sr_column_rotation=None,
-))]
+    gdf_omega=None, sr_column_rotation=None, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_drpa_gamma(
     py: Python<'_>,
@@ -2868,7 +2921,17 @@ fn run_drpa_gamma(
     range_split: Option<&Bound<'_, PyAny>>,
     gdf_omega: Option<f64>,
     sr_column_rotation: Option<bool>,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyGammaCorrelationResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_drpa_gamma",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core =
@@ -3428,8 +3491,7 @@ fn krhf_driver(
     mol, lattice, basis_set, mesh, exxdiv="ewald", centring="gamma", omega=None,
     max_eri_gb=None, max_iter=200, energy_conv=1e-12, grad_conv=1e-9,
     jk="dense", auxbasis=None, memory_budget_gb=None, range_split=None,
-    gdf_omega=None, with_gradient=false, with_stress=false,
-))]
+    gdf_omega=None, with_gradient=false, with_stress=false, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_rhf_kpts(
     py: Python<'_>,
@@ -3451,7 +3513,17 @@ fn run_rhf_kpts(
     gdf_omega: Option<f64>,
     with_gradient: bool,
     with_stress: bool,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyKpointScfResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_rhf_kpts",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_rhf_kpts";
     let a = pbc_args!(
@@ -3528,8 +3600,7 @@ fn kuhf_driver(
     ewald_start=None, omega=None, max_eri_gb=None, max_iter=200,
     energy_conv=1e-12, grad_conv=1e-9, jk="dense", auxbasis=None,
     memory_budget_gb=None, range_split=None,
-    gdf_omega=None, with_gradient=false, with_stress=false,
-))]
+    gdf_omega=None, with_gradient=false, with_stress=false, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_uhf_kpts(
     py: Python<'_>,
@@ -3552,7 +3623,17 @@ fn run_uhf_kpts(
     gdf_omega: Option<f64>,
     with_gradient: bool,
     with_stress: bool,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyKpointScfResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_uhf_kpts",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uhf_kpts", kind = PbcKind::Uhf;
@@ -3835,8 +3916,7 @@ fn krks_driver(
     jk="dense", auxbasis=None, memory_budget_gb=None, n_radial=75, n_angular=302,
     neighbour_cutoff=None, with_gradient=false, with_stress=false,
     range_split=None, gdf_omega=None,
-    neighbour_switch=0.0,
-))]
+    neighbour_switch=0.0, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_rks_kpts(
     py: Python<'_>,
@@ -3863,7 +3943,17 @@ fn run_rks_kpts(
     range_split: Option<&Bound<'_, PyAny>>,
     gdf_omega: Option<f64>,
     neighbour_switch: f64,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyKpointRksResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_rks_kpts",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_rks_kpts";
     let a = pbc_args!(
@@ -4085,8 +4175,7 @@ fn kroks_driver(
     energy_conv=1e-12, grad_conv=1e-9, jk="dense", auxbasis=None,
     memory_budget_gb=None, n_radial=75, n_angular=302, neighbour_cutoff=None,
     with_gradient=false, with_stress=false, range_split=None, gdf_omega=None,
-    neighbour_switch=0.0,
-))]
+    neighbour_switch=0.0, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_uks_kpts(
     py: Python<'_>,
@@ -4114,7 +4203,17 @@ fn run_uks_kpts(
     range_split: Option<&Bound<'_, PyAny>>,
     gdf_omega: Option<f64>,
     neighbour_switch: f64,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyKpointScfResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_uks_kpts",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uks_kpts", kind = PbcKind::Uks(functional);
@@ -4265,8 +4364,7 @@ fn kpoint_open_entry(
     memory_budget_gb=None, n_radial=75, n_angular=302, neighbour_cutoff=None,
     with_gradient=false, with_stress=false, range_split=None, gdf_omega=None,
     level_shift=None,
-    neighbour_switch=0.0,
-))]
+    neighbour_switch=0.0, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_roks_kpts(
     py: Python<'_>,
@@ -4295,7 +4393,17 @@ fn run_roks_kpts(
     gdf_omega: Option<f64>,
     level_shift: Option<f64>,
     neighbour_switch: f64,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyKpointScfResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_roks_kpts",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_roks_kpts", kind = PbcKind::Roks(functional);
@@ -4327,8 +4435,7 @@ fn run_roks_kpts(
     ewald_start=None, omega=None, max_eri_gb=None, max_iter=200,
     energy_conv=1e-12, grad_conv=1e-9, jk="dense", auxbasis=None,
     memory_budget_gb=None, with_gradient=false, with_stress=false,
-    range_split=None, gdf_omega=None,
-))]
+    range_split=None, gdf_omega=None, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_rohf_kpts(
     py: Python<'_>,
@@ -4351,7 +4458,17 @@ fn run_rohf_kpts(
     with_stress: bool,
     range_split: Option<&Bound<'_, PyAny>>,
     gdf_omega: Option<f64>,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyKpointScfResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_rohf_kpts",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_rohf_kpts", kind = PbcKind::Rohf;
@@ -4677,8 +4794,7 @@ fn run_kcorr(
     omega=None, max_eri_gb=None, max_iter=200, energy_conv=1e-12,
     grad_conv=1e-9, jk="dense", auxbasis=None, memory_budget_gb=None,
     frozen_core=None,
-    gdf_omega=None,
-))]
+    gdf_omega=None, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_mp2_kpts(
     py: Python<'_>,
@@ -4699,7 +4815,17 @@ fn run_mp2_kpts(
     memory_budget_gb: Option<f64>,
     frozen_core: Option<FrozenCoreArg>,
     gdf_omega: Option<f64>,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyKpointCorrelationResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_mp2_kpts",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core =
@@ -4737,8 +4863,7 @@ fn run_mp2_kpts(
     omega=None, max_eri_gb=None, max_iter=200, energy_conv=1e-12,
     grad_conv=1e-9, jk="dense", auxbasis=None, memory_budget_gb=None,
     frozen_core=None, energy="quadrature", quad_points=None,
-    gdf_omega=None,
-))]
+    gdf_omega=None, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_drpa_kpts(
     py: Python<'_>,
@@ -4761,7 +4886,17 @@ fn run_drpa_kpts(
     energy: &str,
     quad_points: Option<usize>,
     gdf_omega: Option<f64>,
+    omega_ang: Option<f64>,
+    omega_bohr: Option<f64>,
 ) -> PyResult<PyKpointCorrelationResult> {
+    let omega = crate::omega_unit::resolve(
+        py,
+        "run_drpa_kpts",
+        crate::omega_unit::OmegaUnit::AngstromInverse,
+        omega,
+        omega_ang,
+        omega_bohr,
+    )?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core =

@@ -1218,6 +1218,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     for line in cfg.frozen_core_audit_lines(ecp.mol()) {
         eprintln!("[ferric] {line}");
     }
+    warn_parameters_outside_fit(&cfg, ecp.mol());
 
     // `[scf] screening` is resolved ONCE, in `prepare_system`, so the SAME
     // kind governs BOTH mechanisms:
@@ -4977,25 +4978,6 @@ fn run_scs_mp2_2terfc(
     Ok(())
 }
 
-/// `method.kind = "mp2-v"`: attenuated MP2 + long-range VV10 dispersion
-/// ("MP2-V", Goldey/Belzunces/Head-Gordon, JCTC 11, 4159 (2015)).
-///
-/// Structured after `run_att_rimp2`/`run_scs_mp2_2terfc` (same aux-basis
-/// resolution, same Å→Bohr boundary, same print block) with two additions the
-/// library API forces:
-///
-///  * MP2-V's VV10 half needs the **unprepared** `BasisSet` (`obs_bs`) on top
-///    of the `PreparedBasis`, because it evaluates AOs and their gradients on a
-///    real-space grid (`ferric_dft::ao_grid::eval_basis_and_grad_on_points`),
-///    which the shell-list form carries and `PreparedBasis` does not. `bs` was
-///    already threaded to every arm, so this costs nothing.
-///  * Spin dispatch, following the `run_ccsd` precedent exactly: branch on
-///    `result.spin` and call the matching library entry point. The open-shell
-///    reference itself comes from `main()`'s pre-arm SCF, whose UHF+MOM
-///    fallback `mp2-v` opts into alongside `pdep-rpa`/`gw` (the shared
-///    `solve_rhf` ignores multiplicity and fails outright on an odd-electron
-///    molecule). So `result` is already UHF here for `multiplicity > 1`; this
-///    function never re-solves.
 /// Run-time notices for `rs-mp2-rpa`. The implementation is Proven at the
 /// default omega against PySCF (see `site/src/reference/validation.md`); the
 /// omega parameterization is not benchmarked, and the terf/terfc split has no
@@ -5020,41 +5002,51 @@ fn rs_mp2_rpa_notices(terf: bool) -> Vec<String> {
     out
 }
 
-/// Run-time notices that the MP2-V PARAMETERS (r0, b, C) are being used outside
-/// the setting they were fitted in. The implementation is Proven (narrow); the
-/// parameterization is not benchmarked (see `site/src/reference/validation.md`),
-/// so these survive the grade. Not a `warning` of the method table, which is
-/// reserved for kinds that are not Proven.
-fn mp2v_parameterization_notices(
-    frozen_core: usize,
-    fitted_frozen_core: usize,
-    basis: Option<&str>,
-    terfc: bool,
-) -> Vec<String> {
-    let mut out = Vec::new();
-    if frozen_core == 0 {
-        out.push(
-            "MP2-V with frozen_core = 0: (r0, b, C) were fitted with the frozen-core \
-             approximation; an all-electron run is unparameterized extrapolation."
-                .to_string(),
-        );
-    } else if frozen_core != fitted_frozen_core {
-        out.push(format!(
-            "MP2-V with frozen_core = {frozen_core}: (r0, b, C) were fitted with the standard \
-             frozen core of {fitted_frozen_core} orbital(s) for this molecule; a different count \
-             is unparameterized extrapolation."
-        ));
+/// Print the notices of a run that uses an attenuated MP2 method's fitted
+/// parameters outside the setting they were fitted in
+/// ([`ferric_mp2::parameter_fit`]), for every task. The implementations are
+/// Proven (narrow); their parameterizations are not benchmarked here, so this
+/// is not a `warning` of the method table. A run that names every parameter
+/// itself is told nothing, except for MP2-V, whose notice also covers named ones.
+fn warn_parameters_outside_fit(cfg: &Config, mol: &Molecule) {
+    for line in parameter_fit_notices(cfg, mol) {
+        eprintln!("[warning] {line}");
     }
-    // Exactly aug-cc-pVTZ: aug-cc-pVTZ-PP / -DK etc. are different bases.
-    let atz = basis.is_some_and(|b| b.eq_ignore_ascii_case("aug-cc-pvtz"));
-    if !atz {
-        out.push(format!(
-            "MP2-V in basis {}: (r0, b, C) were fitted for aug-cc-pVTZ, no counterpoise; \
-             another basis is unparameterized extrapolation.",
-            basis.unwrap_or("<custom path>")
-        ));
-    }
-    if !terfc {
+}
+
+/// The lines of [`warn_parameters_outside_fit`].
+fn parameter_fit_notices(cfg: &Config, mol: &Molecule) -> Vec<String> {
+    use ferric_mp2::parameter_fit as fit;
+    let mp2 = &cfg.mp2;
+    let set = match cfg.method.kind.as_str() {
+        "mp2-v" => Some(fit::MP2_V),
+        "scs-mp2-2terfc" => {
+            let named = [mp2.r0_bonded, mp2.r0_nonbonded, mp2.c_os, mp2.c_ss];
+            named
+                .iter()
+                .any(Option::is_none)
+                .then_some(fit::SCS_MP2_2TERFC)
+        }
+        "att-rimp2" => match mp2.att_rimp2_op() {
+            Ok(config::AttRimp2Op::Erfc) => mp2.omega.is_none().then_some(fit::ATT_MP2_ERFC),
+            Ok(config::AttRimp2Op::Terfc) => mp2.att_r0.is_none().then_some(fit::ATT_MP2_TERFC),
+            Err(_) => None,
+        },
+        _ => None,
+    };
+    let Some(set) = set else {
+        return Vec::new();
+    };
+    let mut out = set.notices(
+        cfg.basis.name.as_deref(),
+        mp2.frozen_core.resolve(mol),
+        mol.auto_frozen_core(),
+    );
+    let erfc = mp2
+        .mp2v_attenuator
+        .as_deref()
+        .is_some_and(|a| a.trim().eq_ignore_ascii_case("erfc"));
+    if set == fit::MP2_V && erfc {
         out.push(
             "MP2-V with the erfc attenuator: the fitted (r0, b, C) belong to terfc and do \
              not transfer to erfc."
@@ -5064,6 +5056,25 @@ fn mp2v_parameterization_notices(
     out
 }
 
+/// `method.kind = "mp2-v"`: attenuated MP2 + long-range VV10 dispersion
+/// ("MP2-V", Goldey/Belzunces/Head-Gordon, JCTC 11, 4159 (2015)).
+///
+/// Structured after `run_att_rimp2`/`run_scs_mp2_2terfc` (same aux-basis
+/// resolution, same Å→Bohr boundary, same print block) with two additions the
+/// library API forces:
+///
+///  * MP2-V's VV10 half needs the **unprepared** `BasisSet` (`obs_bs`) on top
+///    of the `PreparedBasis`, because it evaluates AOs and their gradients on a
+///    real-space grid (`ferric_dft::ao_grid::eval_basis_and_grad_on_points`),
+///    which the shell-list form carries and `PreparedBasis` does not. `bs` was
+///    already threaded to every arm, so this costs nothing.
+///  * Spin dispatch, following the `run_ccsd` precedent exactly: branch on
+///    `result.spin` and call the matching library entry point. The open-shell
+///    reference itself comes from `main()`'s pre-arm SCF, whose UHF+MOM
+///    fallback `mp2-v` opts into alongside `pdep-rpa`/`gw` (the shared
+///    `solve_rhf` ignores multiplicity and fails outright on an odd-electron
+///    molecule). So `result` is already UHF here for `multiplicity > 1`; this
+///    function never re-solves.
 fn run_mp2_v(
     cfg: &Config,
     sys: &PreparedSystem,
@@ -5100,20 +5111,7 @@ fn run_mp2_v(
     // The library flags this itself; surface it rather than let a user read an
     // open-shell number as if the parameters had been fitted for it.
     if mp2v.is_open_shell_extrapolation() {
-        eprintln!(
-            "[warning] MP2-V on an open-shell reference: (r0, b, C) were fitted on S66, which is \
-             entirely CLOSED-SHELL dimers. There is no published open-shell MP2-V \
-             parameterization -- this is unparameterized extrapolation."
-        );
-    }
-
-    for line in mp2v_parameterization_notices(
-        att_cfg.frozen_core,
-        mol.auto_frozen_core(),
-        cfg.basis.name.as_deref(),
-        att_cfg.attenuator == AttVv10Attenuator::Terfc,
-    ) {
-        eprintln!("[warning] {line}");
+        eprintln!("[warning] {}", ferric_mp2::parameter_fit::MP2_V_OPEN_SHELL);
     }
 
     let attenuator = match att_cfg.attenuator {
@@ -6967,8 +6965,10 @@ fn print_double_hybrid_result(
 
 /// Run-time notices for `b2plyp` and `dsd-pbep86`. Each closed-shell energy
 /// is Proven against PySCF at the settings of its `validation_*_pyscf.rs`
-/// (see `site/src/reference/validation.md`); the default KS grid and RI-J
-/// storage are not those settings. `d3bj` names the D3(BJ) set, and
+/// (see `site/src/reference/validation.md`); the default KS grid is not one of
+/// those settings. The quoted shifts are the last recorded output of
+/// `default_grid_and_ri_j_storage_shift_the_total` in those tests; run it again
+/// after a change of the default grid or fit and update them here. `d3bj` names the D3(BJ) set, and
 /// `open_shell` a UKS reference, whose evidence is the small-molecule
 /// comparison of `validation_udh_pyscf.rs`. Not a
 /// `warning` of the method table, which is reserved for kinds that are not Proven.
@@ -7004,8 +7004,9 @@ fn double_hybrid_notices(method: &str, d3bj: bool, open_shell: bool) -> Vec<Stri
          for it."
     } else {
         "The energy is validated against PySCF on the flat (75, 110) Becke grid; the finer \
-         default grid (75, 302 pruned, SSF partition), measured with f32 RI-J storage, \
-         shifts the total by a measured {shift} Ha at most on the validation systems."
+         default grid (75, 302 pruned, SSF partition) shifts the total by up to {shift} Ha on \
+         the validation systems, a figure taken with the former f32 RI-J storage, which \
+         accounts for about 1e-6 Ha of it."
     };
     let scope = scope.replace("{shift}", shift);
     vec![format!(
@@ -9495,10 +9496,91 @@ fn run_optimize(
     optimize(run, &opt_config)
 }
 
+/// The end of an SCF optimization: the geometry, the energy and the
+/// certificate. `label` precedes "Optimization Result" (`""` or `"UHF "`).
+///
+/// The optimizer walks on the SCF-grid energy of a COSX run, the one its
+/// gradient differentiates. A single point adds a final-grid pass, so one is
+/// run here at the returned geometry and its energy is the final one
+/// ([`ferric_scf::optimize::cosx_single_point`]).
+fn report_scf_optimization(
+    run: GeometryRun<'_>,
+    opt_config: &OptimizeConfig,
+    label: &str,
+    opt_result: &ferric_scf::optimize::OptimizeResult,
+    last_scf: LastScf,
+) -> Result<(), CliError> {
+    let GeometryRun {
+        method,
+        cfg,
+        ctx,
+        bs,
+        op,
+        rhf_config,
+        ..
+    } = run;
+    println!("\nFinal Optimized Geometry (Bohr):");
+    for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
+        println!(
+            "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
+            i, atom.symbol, atom.x, atom.y, atom.zpos
+        );
+    }
+    let mut final_scf = last_scf.take_for(&opt_result.mol);
+    let mut energy = opt_result.energy;
+    let single_point = final_scf.as_ref().map(|last| {
+        ferric_scf::optimize::cosx_single_point(
+            ctx,
+            &opt_result.mol,
+            &bs.name,
+            op,
+            rhf_config,
+            last,
+        )
+    });
+    match single_point {
+        Some(Ok(Some(scf))) => {
+            if let Some(f) = scf.cosx_final {
+                energy += f.e_final - f.e_scf_grid;
+                if let Some(rl) = ferric_scf::runlog::log() {
+                    rl.note("cosx_final_pass", cosx_final_json(&f));
+                }
+            }
+            final_scf = Some(scf);
+        }
+        // The optimization stands without it: report its own energy.
+        Some(Err(e)) => eprintln!(
+            "warning: the COSX final-grid pass at the optimized geometry failed ({e}); the final \
+             energy is that of the SCF grid"
+        ),
+        Some(Ok(None)) | None => {}
+    }
+    println!("\n{label}Optimization Result:");
+    println!("  converged  = {}", opt_result.converged);
+    println!("  steps      = {}", opt_result.steps);
+    println!("  final E    = {energy:.10} Hartree");
+    if let Some(scf) = &final_scf {
+        print_cosx_final(scf);
+    }
+    certify_optimization(
+        method,
+        cfg,
+        ctx,
+        bs,
+        op,
+        rhf_config,
+        opt_config,
+        &opt_result.mol,
+        final_scf,
+        (opt_result.converged, opt_result.steps, energy),
+        opt_result.search,
+        "analytic",
+    )
+}
+
 /// `task = "optimize"` of `rhf` and `ksdft`: RHF, or RKS with a functional.
 fn run_optimize_rhf(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Result<(), CliError> {
     let GeometryRun {
-        method,
         cfg,
         ctx,
         mol,
@@ -9548,38 +9630,12 @@ fn run_optimize_rhf(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Result
         },
     )
     .map_err(|e| CliError::verbatim(format!("error during optimization: {e}")))?;
-    println!("\nFinal Optimized Geometry (Bohr):");
-    for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
-        println!(
-            "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
-            i, atom.symbol, atom.x, atom.y, atom.zpos
-        );
-    }
-    println!("\nOptimization Result:");
-    println!("  converged  = {}", opt_result.converged);
-    println!("  steps      = {}", opt_result.steps);
-    println!("  final E    = {:.10} Hartree", opt_result.energy);
-    certify_optimization(
-        method,
-        cfg,
-        ctx,
-        bs,
-        op,
-        rhf_config,
-        opt_config,
-        &opt_result.mol,
-        last_scf.take_for(&opt_result.mol),
-        (opt_result.converged, opt_result.steps, opt_result.energy),
-        opt_result.search,
-        "analytic",
-    )?;
-    Ok(())
+    report_scf_optimization(run, opt_config, "", &opt_result, last_scf)
 }
 
 /// `task = "optimize"` of `uhf`: UHF, or UKS with a functional.
 fn run_optimize_uhf(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Result<(), CliError> {
     let GeometryRun {
-        method,
         cfg,
         ctx,
         mol,
@@ -9625,38 +9681,12 @@ fn run_optimize_uhf(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Result
         },
     )
     .map_err(|e| CliError::verbatim(format!("error during {label} optimization: {e}")))?;
-    println!("\nFinal Optimized Geometry (Bohr):");
-    for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
-        println!(
-            "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
-            i, atom.symbol, atom.x, atom.y, atom.zpos
-        );
-    }
-    println!("\n{label} Optimization Result:");
-    println!("  converged  = {}", opt_result.converged);
-    println!("  steps      = {}", opt_result.steps);
-    println!("  final E    = {:.10} Hartree", opt_result.energy);
-    certify_optimization(
-        method,
-        cfg,
-        ctx,
-        bs,
-        op,
-        rhf_config,
-        opt_config,
-        &opt_result.mol,
-        last_scf.take_for(&opt_result.mol),
-        (opt_result.converged, opt_result.steps, opt_result.energy),
-        opt_result.search,
-        "analytic",
-    )?;
-    Ok(())
+    report_scf_optimization(run, opt_config, &format!("{label} "), &opt_result, last_scf)
 }
 
 /// `task = "optimize"` of `rohf`: ROHF, or ROKS with a functional.
 fn run_optimize_rohf(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Result<(), CliError> {
     let GeometryRun {
-        method,
         cfg,
         ctx,
         mol,
@@ -9700,32 +9730,7 @@ fn run_optimize_rohf(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Resul
         },
     )
     .map_err(|e| CliError::verbatim(format!("error during {label} optimization: {e}")))?;
-    println!("\nFinal Optimized Geometry (Bohr):");
-    for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
-        println!(
-            "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
-            i, atom.symbol, atom.x, atom.y, atom.zpos
-        );
-    }
-    println!("\n{label} Optimization Result:");
-    println!("  converged  = {}", opt_result.converged);
-    println!("  steps      = {}", opt_result.steps);
-    println!("  final E    = {:.10} Hartree", opt_result.energy);
-    certify_optimization(
-        method,
-        cfg,
-        ctx,
-        bs,
-        op,
-        rhf_config,
-        opt_config,
-        &opt_result.mol,
-        last_scf.take_for(&opt_result.mol),
-        (opt_result.converged, opt_result.steps, opt_result.energy),
-        opt_result.search,
-        "analytic",
-    )?;
-    Ok(())
+    report_scf_optimization(run, opt_config, &format!("{label} "), &opt_result, last_scf)
 }
 
 /// `task = "optimize"`, `kind = "pdep-rpa"`: the RHF + dRPA surface on the
@@ -11006,43 +11011,61 @@ mod pre_scf_refusal_tests {
 }
 
 #[cfg(test)]
-mod mp2v_notice_tests {
-    use super::mp2v_parameterization_notices as notices;
+mod parameter_fit_notice_tests {
+    use super::{parameter_fit_notices, Config, Molecule};
 
-    #[test]
-    fn published_setting_is_silent() {
-        assert!(notices(1, 1, Some("aug-cc-pVTZ"), true).is_empty());
+    fn notices(kind: &str, basis: &str, mp2: &str) -> Vec<String> {
+        let cfg: Config = toml::from_str(&format!(
+            "[molecule]\nxyz = \"w.xyz\"\n[basis]\nname = \"{basis}\"\n\
+             [method]\nkind = \"{kind}\"\n[mp2]\n{mp2}\n"
+        ))
+        .unwrap();
+        let water = "3\n\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n";
+        parameter_fit_notices(&cfg, &Molecule::parse_xyz(water, 0, 1).unwrap())
     }
 
     #[test]
-    fn nonzero_mismatch_warns() {
-        let n = notices(2, 1, Some("aug-cc-pvtz"), true);
-        assert_eq!(n.len(), 1);
-        assert!(n[0].contains("frozen_core = 2") && n[0].contains("of 1"));
-    }
-
-    #[test]
-    fn pp_and_dk_variants_warn() {
-        for b in ["aug-cc-pvtz-pp", "aug-cc-pVTZ-DK"] {
-            let n = notices(1, 1, Some(b), true);
-            assert_eq!(n.len(), 1, "{b}");
-            assert!(n[0].contains(b));
+    fn the_fitted_setting_is_silent() {
+        for (kind, basis, mp2) in [
+            ("mp2-v", "aug-cc-pvtz", "frozen_core = 1"),
+            ("scs-mp2-2terfc", "aug-cc-pvtz", "frozen_core = 1"),
+            ("att-rimp2", "aug-cc-pvdz", ""),
+            (
+                "att-rimp2",
+                "cc-pvdz",
+                "frozen_core = 1\natt_operator = \"terfc\"",
+            ),
+            ("rimp2", "cc-pvdz", ""),
+        ] {
+            assert!(notices(kind, basis, mp2).is_empty(), "{kind} {basis}");
         }
     }
 
     #[test]
-    fn all_electron_warns() {
-        let n = notices(0, 1, Some("aug-cc-pvtz"), true);
-        assert_eq!(n.len(), 1);
-        assert!(n[0].contains("frozen_core = 0"));
+    fn another_basis_or_core_warns() {
+        assert_eq!(notices("att-rimp2", "cc-pvdz", "").len(), 1);
+        assert_eq!(
+            notices("att-rimp2", "cc-pvdz", "att_operator = \"terfc\"").len(),
+            1
+        );
+        assert_eq!(
+            notices("scs-mp2-2terfc", "aug-cc-pvtz", "frozen_core = 0").len(),
+            1
+        );
+        let n = notices(
+            "mp2-v",
+            "cc-pvdz",
+            "frozen_core = 1\nmp2v_attenuator = \"erfc\"",
+        );
+        assert_eq!(n.len(), 2);
+        assert!(n[0].contains("cc-pvdz") && n[1].contains("erfc"));
     }
 
     #[test]
-    fn other_basis_and_erfc_warn() {
-        let n = notices(1, 1, Some("cc-pvdz"), false);
-        assert_eq!(n.len(), 2);
-        assert!(n[0].contains("cc-pvdz") && n[1].contains("erfc"));
-        assert!(notices(1, 1, None, true)[0].contains("<custom path>"));
+    fn named_parameters_are_the_callers_own() {
+        assert!(notices("att-rimp2", "cc-pvdz", "omega = 0.3").is_empty());
+        let all = "r0_bonded = 0.8\nr0_nonbonded = 1.1\nc_os = 1.0\nc_ss = 1.0";
+        assert!(notices("scs-mp2-2terfc", "cc-pvdz", all).is_empty());
     }
 }
 

@@ -98,6 +98,52 @@ fn optimize_prints_and_logs_the_final_point_certificate() {
     assert_eq!(back.grade, ferric_core::certificate::Grade::Proven);
 }
 
+/// The optimizer walks on the SCF-grid energy; the run then reports the energy
+/// a single point at the returned geometry reports.
+#[test]
+fn a_cosx_optimization_ends_with_the_final_grid_pass() {
+    let body = |xyz: &str, task: &str| {
+        format!(
+            "[molecule]\nxyz = \"{xyz}\"\n[basis]\nname = \"sto-3g\"\n\
+             [method]\nkind = \"rhf\"\ntask = \"{task}\"\n\
+             [scf]\nk_builder = \"cosx\"\ndensity_conv = 1e-9\n"
+        )
+    };
+    let (stdout, records) = run(
+        "opt_h2_cosx",
+        &body("testdata/molecules/h2.xyz", "optimize"),
+    );
+    let pass = record(&records, "cosx_final_pass");
+    let end = record(&records, "run_end");
+    let (e_scf, e_final) = (
+        pass["e_scf_grid"].as_f64().unwrap(),
+        pass["e_final"].as_f64().unwrap(),
+    );
+    assert_ne!(e_scf, e_final, "the two grids give different energies");
+    let e = end["energy"].as_f64().unwrap();
+    assert!((e - e_final).abs() < 1e-8, "{e} vs {e_final}");
+    assert!(stdout.contains("COSX final grid: E(SCF grid"), "{stdout}");
+    let c = record(&records, "certificate");
+    assert!(approx(c, "scf cosx").contains("final"), "{c}");
+
+    // The single point at the same geometry.
+    let coords: Vec<f64> = end["extra"]["final_coords_bohr"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_f64().unwrap() * ferric_core::units::BOHR_TO_ANGSTROM)
+        .collect();
+    let xyz = workspace_root().join("target/task_certificate_cli_test/opt_h2_cosx_final.xyz");
+    let atoms: String = coords
+        .chunks(3)
+        .map(|r| format!("H {:.14} {:.14} {:.14}\n", r[0], r[1], r[2]))
+        .collect();
+    std::fs::write(&xyz, format!("2\n\n{atoms}")).unwrap();
+    let (_, sp) = run("sp_h2_cosx", &body(xyz.to_str().unwrap(), "energy"));
+    let e_sp = record(&sp, "run_end")["energy"].as_f64().unwrap();
+    assert!((e - e_sp).abs() < 1e-8, "{e} vs single point {e_sp}");
+}
+
 #[test]
 fn an_unconverged_optimization_is_not_graded() {
     let (_, records) = run(

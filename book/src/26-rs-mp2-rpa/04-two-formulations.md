@@ -23,7 +23,7 @@ The plan:
 |---|---|
 | Rust | `ferric-rpa/src/rs_mp2_rpa.rs::{rs_mp2_lr_rpa,RsMp2RpaFormulation,RsMp2RpaConfig,RsMp2RpaResult}` |
 | CLI | `method.kind = "rs-mp2-rpa"` with `[mp2] formulation`, `omega`, `attenuator`, `r0`, `terf_omega`, `frozen_core`, `auxbasis` (`examples/water-rs-mp2-rpa.toml`) |
-| Python | `run_rs_mp2_rpa(mol, basis_set, auxbasis, omega=, formulation=, attenuator=, r0=, terf_omega=, frozen_core=)` |
+| Python | `run_rs_mp2_rpa(mol, basis_set, auxbasis, omega_ang=, formulation=, attenuator=, r0=, terf_omega=, frozen_core=)` |
 
 ## The energies {#two-formulations-energies}
 

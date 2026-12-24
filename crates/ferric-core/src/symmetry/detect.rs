@@ -184,6 +184,129 @@ impl Cloud {
     }
 }
 
+/// Rotational symmetry number of a molecule: the number of proper rotations
+/// (identity included) of the full point group, non-Abelian groups included.
+/// 1 for C1/Cs/Ci/Cnv-infinity, 2 for C2v and D-infinity-h, 3 for C3v, 12 for
+/// Td and D6h, 24 for Oh, 60 for Ih.
+///
+/// `tol` is the atom-matching distance in Bohr (see
+/// [`super::SYMMETRY_NUMBER_TOL`]) and `masses`, one per atom, tells isotopes
+/// apart: HDO has 1. Ghost atoms are ignored.
+///
+/// A rotation of a nonlinear molecule is fixed by where it sends two atoms
+/// that are not collinear with the centre. So each pair of atoms that could be
+/// the image of one such pair gives one candidate rotation, and the ones that
+/// map every atom onto its like are counted. Nothing is assumed about the
+/// axes. Near the edge of `tol` the accepted rotations may fail to form a
+/// group; the tolerance is then halved until they do, so the result is always
+/// the order of a rotation group.
+pub fn rotational_symmetry_number(
+    mol: &Molecule,
+    masses: &[f64],
+    tol: f64,
+) -> Result<u32, FerricError> {
+    if masses.len() != mol.atoms.len() || !(tol > 0.0 && tol.is_finite()) {
+        return Err(FerricError::General(format!(
+            "rotational symmetry number: {} masses for {} atoms, tolerance {tol} (one mass per \
+             atom and a positive tolerance are needed)",
+            masses.len(),
+            mol.atoms.len()
+        )));
+    }
+    let mut real = mol.clone();
+    real.atoms.retain(|a| !a.ghost);
+    let masses: Vec<f64> = mol
+        .atoms
+        .iter()
+        .zip(masses)
+        .filter(|(a, _)| !a.ghost)
+        .map(|(_, &m)| m)
+        .collect();
+    if real.atoms.is_empty() {
+        return Err(FerricError::General(
+            "rotational symmetry number: no atoms".into(),
+        ));
+    }
+    let cloud = Cloud::new(&real, charge_centroid(&real), tol);
+    let mut tol = tol;
+    loop {
+        let perms = proper_rotations(&cloud, &masses, tol);
+        let set: std::collections::HashSet<&Vec<usize>> = perms.iter().collect();
+        let closed = perms.iter().all(|p| {
+            perms
+                .iter()
+                .all(|q| set.contains(&p.iter().map(|&i| q[i]).collect::<Vec<_>>()))
+        });
+        if closed {
+            return Ok(perms.len() as u32);
+        }
+        tol *= 0.5;
+    }
+}
+
+/// Atom permutations of the proper rotations that map `cloud` onto itself
+/// within `tol`. An atom has one (the identity) and a linear molecule one or
+/// two; the turns about the axis of a linear molecule move no atom.
+fn proper_rotations(cloud: &Cloud, masses: &[f64], tol: f64) -> Vec<Vec<usize>> {
+    let n = cloud.pts.len();
+    let keeps_masses = |p: &Vec<usize>| (0..n).all(|i| masses[p[i]] == masses[i]);
+    let identity: Vec<usize> = (0..n).collect();
+    // The farthest atom and the one farthest from its axis: no other atom has a
+    // longer lever arm, so an error in placing these two is not magnified.
+    let farthest = |f: &dyn Fn(V3) -> f64| {
+        (0..n)
+            .max_by(|&i, &j| f(cloud.pts[i]).total_cmp(&f(cloud.pts[j])))
+            .expect("at least one atom")
+    };
+    let a = farthest(&norm);
+    let pa = cloud.pts[a];
+    if norm(pa) <= tol {
+        return vec![identity];
+    }
+    let b = farthest(&|p| norm(cross(pa, p)));
+    let pb = cloud.pts[b];
+    if norm(cross(pa, pb)) <= tol * norm(pa) {
+        // Linear: a turn about a perpendicular axis acts as the inversion.
+        let inversion = [[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
+        let turned = cloud.find_perm(&inversion, tol).filter(keeps_masses);
+        return std::iter::once(identity).chain(turned).collect();
+    }
+    let unit = |v: V3| scale(v, 1.0 / norm(v));
+    let from = frame_from(unit(pa), pb);
+    // A rotation that moves no atom by more than `tol` from its image changes
+    // no distance used here by more than `2 tol`.
+    let near = |x: f64, y: f64| (x - y).abs() <= 2.0 * tol;
+    let mut perms = Vec::new();
+    for (i, &pi) in cloud.pts.iter().enumerate() {
+        if cloud.keys[i] != cloud.keys[a] || !near(norm(pi), norm(pa)) {
+            continue;
+        }
+        for (j, &pj) in cloud.pts.iter().enumerate() {
+            if j == i
+                || cloud.keys[j] != cloud.keys[b]
+                || !near(norm(pj), norm(pb))
+                || !near(dist(pi, pj), dist(pa, pb))
+            {
+                continue;
+            }
+            // R = to^T from takes the frame of (a, b) to the frame of (i, j).
+            let to = frame_from(unit(pi), pj);
+            let mut r = [[0.0; 3]; 3];
+            for (row, out) in r.iter_mut().enumerate() {
+                for (col, e) in out.iter_mut().enumerate() {
+                    *e = (0..3).map(|k| to[k][row] * from[k][col]).sum();
+                }
+            }
+            if let Some(p) = cloud.find_perm(&r, tol).filter(keeps_masses) {
+                if !perms.contains(&p) {
+                    perms.push(p);
+                }
+            }
+        }
+    }
+    perms
+}
+
 fn is_symmetry_direction(cloud: &Cloud, v: V3, tol: f64) -> bool {
     cloud.find_perm(&c2_matrix(v), tol).is_some()
         || cloud.find_perm(&mirror_matrix(v), tol).is_some()

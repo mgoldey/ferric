@@ -52,8 +52,8 @@ Derivation and proof: `book/src/10-mp2/12-mp2-f12.md#mp2-f12`. Measurements:
 then take unrestricted RI-MP2 (UMP2, as PySCF `mp.MP2(uhf)`) or unrestricted
 OO-RI-MP2. `[mp2] kappa` is refused on an open shell. From Python,
 `run_rimp2` does the same (UHF + UMP2 when `multiplicity > 1`;
-`result.reference` says which, and `kappa` raises); `run_oo_rimp2` is closed
-shell only.
+`result.reference` says which, and `kappa` raises), and `run_oo_rimp2` runs the
+unrestricted OO-RI-MP2 (energy only: `with_gradient=True` raises).
 
 **ROHF-MP2.** `[mp2] reference = "rohf"` (Python `run_rimp2(reference="rohf")`)
 runs the open-shell `rimp2` energy on ROHF orbitals, which avoids the spin
@@ -122,8 +122,8 @@ and of PySCF's UHF + DF-UMP2 energy on an erfc fit (see the
 
 `mp3` and `run_mp3` also take a UHF reference, energy only
 ([below](#orbital-optimized-mp2-and-mp3)). `laplace-mp2` and `run_laplace_mp2` are closed shell only. `mp2-v` switches to a UHF reference
-when `multiplicity > 1` (CLI, energy only); Python `run_mp2_v` is closed shell
-only.
+when `multiplicity > 1` (energy only), and so does Python `run_mp2_v`; both warn
+that its parameters were fitted on closed-shell dimers only.
 
 **The reference SCF: exact, RI-JK or RIJCOSX.** The `auxbasis` above fits the
 correlation step only. The reference SCF is a separate choice, `scf_jk` on
@@ -253,7 +253,7 @@ through VV10.
 
 **Parameterization.** The attenuation parameters are fitted, and each fit belongs to one basis. The aug-cc-pVTZ sets that ferric ships as
 defaults were fitted on S66 without counterpoise and with frozen core
-(stated in `crates/ferric-mp2/src/scs.rs`):
+(the fits are recorded in `crates/ferric-mp2/src/parameter_fit.rs` and stated in `crates/ferric-mp2/src/scs.rs`):
 
 | Variant | Parameters | Basis of the fit | Source |
 |---|---|---|---|
@@ -263,7 +263,12 @@ defaults were fitted on S66 without counterpoise and with frozen core
 | MP2-V | \\( r_0 \\) = 1.00 Å, b = 11.0, C = 0.0089, terfc | aug-cc-pVTZ, no counterpoise, frozen core | Goldey, Belzunces & Head-Gordon 2015 |
 
 Running a fitted variant in another basis, with counterpoise, or with
-`frozen_core = 0` (the default) is extrapolation outside the fit.
+`frozen_core = 0` (the default) is extrapolation outside the fit. The run goes
+ahead and prints a warning that names the basis or the frozen core that differs:
+in the CLI for every task, in Python as a `RuntimeWarning`. The warning is about
+ferric's default parameters, so naming them yourself (`omega`, `att_r0`, or all
+four of the 2terfc model) turns it off; MP2-V always warns. For erfc only the
+basis is checked, because the 2012 paper does not state its core treatment.
 
 **Default terfc \\( r_0 \\) by basis.** With `att_operator = "terfc"` and no
 `att_r0` (Python `run_terfc_rimp2` without `r0`), the run uses the S66-optimal
@@ -296,7 +301,7 @@ MP2-V defaults are not basis-aware.
 
 | Variant | `method.kind` | Example | Python |
 |---|---|---|---|
-| erfc | `att-rimp2` | `examples/water-attmp2.toml` | `run_attenuated_rimp2(..., omega=0.420)` (Å⁻¹) |
+| erfc | `att-rimp2` | `examples/water-attmp2.toml` | `run_attenuated_rimp2(..., omega_ang=0.420)` (Å⁻¹) |
 | terfc | `att-rimp2` with `[mp2] att_operator = "terfc"`, `att_r0` (Å) | `examples/water-attmp2-terfc.toml` | `run_terfc_rimp2(..., r0=...)` |
 | SCS-MP2 (Grimme) | `scs-mp2` | `examples/water-scs-mp2.toml` | `run_scs_mp2(..., c_os=, c_ss=)` |
 | SCS-MP2(2terfc) | `scs-mp2-2terfc` | `examples/water-scs-mp2-2terfc.toml` | `run_scs_mp2_2terfc(...)` |
@@ -348,7 +353,7 @@ by a fitted dispersion term. Two formulations:
 - `coupled-rings`: \\( E_{MP2}[\text{Coulomb}] + \Delta dRPA[\text{Coulomb}] - \Delta dRPA[\text{erfc}] \\), two dRPA calls; includes the mixed short/long-range ring diagrams.
 
 **Run it.** `method.kind = "rs-mp2-rpa"` (`examples/water-rs-mp2-rpa.toml`,
-`[mp2] formulation`); Python `run_rs_mp2_rpa(..., omega=0.420, formulation="delta-lr")`.
+`[mp2] formulation`); Python `run_rs_mp2_rpa(..., omega_ang=0.420, formulation="delta-lr")`.
 `attenuator = "terf"` needs the [terf tables](../using/installation.md#the-terf-and-terfc-tables).
 
 **Scanning ω.** `omega_scan` and `formulations` run several points in one job
@@ -357,7 +362,7 @@ Coulomb stage (MP2 spin components, and for `coupled-rings` the Coulomb dRPA)
 run once, and each ω adds only its erf and erfc intermediates, shared between
 the two formulations. Each (ω, formulation) result equals a separate
 single-ω run bit for bit, and peak memory does not grow with the number of
-points. Python takes lists: `run_rs_mp2_rpa(..., omega=[0.2, 0.42, 0.673],
+points. Python takes lists: `run_rs_mp2_rpa(..., omega_ang=[0.2, 0.42, 0.673],
 formulation=["delta-lr", "coupled-rings"])` returns a list of results,
 ω-major.
 
@@ -379,6 +384,12 @@ difference of the fitted energy to 1.2e-8 Ha/Bohr (H2O / STO-3G), and at the
 end of a water optimization the analytic gradient matches the fitted
 energy's finite difference to the stencil's h² error (3.1e-7 at h = 1e-3,
 7.7e-8 at h = 5e-4) while missing the four-centre energy's by 2.0e-5.
+
+A memory budget the orbital optimization does not fit is refused before the SCF,
+for closed and open shells; the least one admitted runs, with the AO integrals
+streamed and, in an open shell, the SCF's in-core ERI store replaced by direct J/K
+where it is in the way (printed and recorded). Only a store named with
+`[scf] eri = "incore"` stays, and can still end the run after the SCF.
 
 **MP3** (`mp3`, `examples/water-mp3.toml`, `run_mp3`): spin-orbital
 third-order Møller–Plesset through the `einsum!` framework. Proven.
