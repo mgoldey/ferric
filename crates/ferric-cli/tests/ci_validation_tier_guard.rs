@@ -238,7 +238,17 @@ fn shard_filter(job: &str) -> (String, Vec<String>) {
             .unwrap_or_else(|| {
                 panic!("validation filter tail {tail:?} is not ` and not (...)`; extend this guard")
             });
-        inner.split(" or ").map(str::to_string).collect()
+        inner
+            .split(" or ")
+            .map(|t| {
+                // Each excluded test is written `(binary_id(=C::B) and test(=T))`:
+                // the parentheses keep the filter from resting on precedence.
+                t.strip_prefix('(')
+                    .and_then(|t| t.strip_suffix(')'))
+                    .unwrap_or(t)
+                    .to_string()
+            })
+            .collect()
     };
     (lit.to_string(), excluded)
 }
