@@ -143,10 +143,10 @@ bounds that residual by 0.05 Ha for H2 at $\omega = 0.5$ Bohr⁻¹. That is a
 smoke check that the three energies are wired, not a measurement of $X$.
 
 For water in cc-pVDZ at $\omega = 0.420$ Å⁻¹, from the `589b50832` build, the
-three energies and the residual are below. `run_rs_mp2_rpa` converges its
-reference with RI-JK by default, so its $E_{\mathrm{MP2}}[1/r]$ differs from
+three energies and the residual are below. That build converged the
+`run_rs_mp2_rpa` reference with RI-JK by default, so its $E_{\mathrm{MP2}}[1/r]$ differs from
 the value of section @sec:closed-shell-ri-mp2 by $2.5\times10^{-5}$ Ha;
-`scf_jk="exact"` gives an exact-$J/K$ reference. The residual is 5 mEh, larger than
+the default is now an exact-$J/K$ reference. The residual is 5 mEh, larger than
 the long-range energy itself; it is $X$ plus the three fitting differences,
 and this run does not separate the two:
 

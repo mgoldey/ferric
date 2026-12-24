@@ -392,7 +392,7 @@ fn pbe_input(tag: &str, waters: usize, budget_gb: f64) -> PathBuf {
         format!(
             "[molecule]\nxyz = \"{}\"\n[basis]\nname = \"6-31g\"\n[method]\nkind = \"ksdft\"\n\
              [dft]\nfunctional = \"PBE\"\n[memory]\nbudget_gb = {budget_gb}\n\
-             [output]\njson = \"{}\"\n[scf]\n{SCF}",
+             [output]\njson = \"{}\"\n[scf]\ndf_j_aux = \"def2-universal-jkfit\"\n{SCF}",
             path.display(),
             json.display(),
         ),

@@ -60,7 +60,7 @@ fn screened_a_minus_b_vs_direct_amb() {
         &obs,
         op,
         &bounds,
-        &RhfConfig::default().with_xc("PBE"),
+        &RhfConfig::default().with_xc("PBE").with_ks_fits(),
     )
     .unwrap();
 

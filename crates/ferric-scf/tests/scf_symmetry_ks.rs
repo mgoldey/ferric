@@ -76,7 +76,7 @@ fn run_sym(mol: &Molecule, basis_name: &str, cfg: &RhfConfig) -> Result<Symmetri
         .map_err(|e| e.to_string())
 }
 
-/// PBE with the KS defaults (75x110 grid, RI-J with def2-universal-jkfit).
+/// PBE on RI-J with def2-universal-jkfit.
 /// `energy_conv` is only a sanity bound under RI-J; the density gate decides.
 fn ks(symmetry: bool) -> RhfConfig {
     let mut c = RhfConfig::default()
@@ -84,7 +84,8 @@ fn ks(symmetry: bool) -> RhfConfig {
         .with_xc("PBE")
         .with_density_conv(1e-9)
         .with_energy_conv(1e-8)
-        .with_max_iter(200);
+        .with_max_iter(200)
+        .with_ks_fits();
     c.symmetry = symmetry;
     c
 }

@@ -47,7 +47,8 @@ fn input(extra: &str) -> String {
         "[molecule]\nxyz = \"testdata/molecules/h2co.xyz\"\n[basis]\nname = \"6-31g\"\n\
          [method]\nkind = \"tda\"\n[tddft]\nn_roots = {N}\nxc = \"B3LYP\"\nsolver = \"davidson\"\n\
          [mp2]\nauxbasis = \"cc-pvdz-ri\"\n[dft]\ngrid_radial = 75\ngrid_angular = 110\n\
-         grid_prune = \"none\"\ngrid_weight_cut = 0\n[scf]\nri_j_precision = \"f64\"\n\
+         grid_prune = \"none\"\ngrid_weight_cut = 0\n[scf]\ndf_j_aux = \"def2-universal-jkfit\"\n\
+         df_k_aux = \"def2-universal-jkfit\"\nri_j_precision = \"f64\"\n\
          density_conv = 1e-8\n{extra}"
     )
 }

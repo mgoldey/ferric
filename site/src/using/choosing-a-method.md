@@ -49,10 +49,11 @@ Notes on the table:
   with counterpoise correction, or with `frozen_core = 0` (the default), you
   are extrapolating. See
   [The MP2 family](../methods/mp2.md#attenuated-mp2).
-- KS-DFT uses density fitting by default (`def2-universal-jkfit`), and the
-  fitting error grows with system size. Turn it off or match it before
-  comparing with an exact-Coulomb code; see
-  [SCF and DFT](../methods/scf.md#kohnsham-dft).
+- Energies build J and K exactly. Density fitting (RI-JK) is several times
+  faster and its error grows with system size: name it for every energy you
+  compare, or for none; see
+  [Making it faster](../methods/scf.md#making-it-faster). KS-DFT and MP2-family
+  optimizations and frequencies fit by default.
 - CC results are sensitive to the aux basis: at CC accuracy the RI error
   depends on the auxiliary set. See [Coupled cluster](../methods/cc.md).
 
@@ -60,7 +61,8 @@ Notes on the table:
 
 Every correlated method needs an RI auxiliary basis (`[mp2] auxbasis` or
 `[rpa] auxbasis`; the `auxbasis` argument in Python). Use the set built for
-your orbital basis. The bundled pairs are:
+your orbital basis; the CLI does when you omit the key, and
+`ferric.matched_ri_auxbasis(name)` returns it. The bundled pairs are:
 
 | Orbital basis | RI (correlation) aux | JK aux (for `df_j_aux` / `df_k_aux`) |
 |---|---|---|
@@ -72,10 +74,11 @@ your orbital basis. The bundled pairs are:
 Each RIFIT set in the table also loads under ORCA's `<orbital>/c` name (for
 example `def2-tzvp/c`), each JKFIT set under `<orbital>/jk` (for example
 `aug-cc-pvtz/jk`), and `def2-universal-jkfit` as `def2/jk`. STO-3G, the
-Pople sets and the pcseg family have no matching RI set; pair them with a
+Pople sets and the pcseg family have no matching RI set (the CLI falls back to
+`cc-pvdz-ri` and warns); pair them with a
 `def2` or `cc` RIFIT set of similar quality. Any other orbital set goes in
 through `[basis] path` as a Gaussian-94 file (orbital basis only).
-`def2-universal-jkfit` is the default JK set for KS-DFT.
+`def2-universal-jkfit` is the JK set of KS-DFT optimizations and frequencies.
 
 ## When nothing here fits
 

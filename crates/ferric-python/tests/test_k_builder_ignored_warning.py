@@ -1,12 +1,10 @@
-"""`k_builder` superseded by density-fitted exchange must say so, `direct` included.
+"""A named `k_builder` runs, or the call says why it does not.
 
-User report (0.1.0rc10): `run_dft(..., functional="B3LYP", k_builder="direct")`
-was inert under the auto-defaulted RI-K (bitwise the default energy) and
-printed nothing, while `k_builder="link"` in the same state printed the
-IGNORED warning. A memory benchmark of "direct" was then read as a measurement
-of the direct builder. The warning is printed by the SCF layer on stderr, so
-these tests read it with `capfd` (file-descriptor capture sees Rust's
-`eprintln!`).
+An exact reference has no density-fitted exchange for a builder to lose to, a
+builder named next to a named RI-K set is an error, and a functional without
+exact exchange warns that the builder does nothing. The warning is printed by
+the SCF layer on stderr, so these tests read it with `capfd` (file-descriptor
+capture sees Rust's `eprintln!`).
 
 Also pins `BasisSet.n_functions(mol)`, the documented `nbf` / `naux` count used
 to size the density-fitting tensors.
@@ -23,7 +21,7 @@ ferric = pytest.importorskip("ferric")
 WATER = str(
     Path(__file__).resolve().parents[3] / "testdata" / "molecules" / "water.xyz"
 )
-DIRECT_IGNORED = 'k_builder = "direct" is IGNORED because density-fitted J/K is active'
+JK = "def2-universal-jkfit"
 
 
 @pytest.fixture(scope="module")
@@ -31,27 +29,25 @@ def water():
     return ferric.Molecule.from_xyz(WATER), ferric.BasisSet.bundled("sto-3g")
 
 
-def test_run_dft_hybrid_direct_is_inert_and_warns(water, capfd):
-    """The reported case: B3LYP's default RI-K supersedes `direct`."""
+def test_run_dft_hybrid_direct_is_the_default_builder(water, capfd):
+    """B3LYP: `direct` names the exchange an omitted setting already builds."""
     mol, bs = water
     default = ferric.run_dft(mol, bs, "B3LYP").total_energy
     capfd.readouterr()
     direct = ferric.run_dft(mol, bs, "B3LYP", k_builder="direct").total_energy
     err = capfd.readouterr().err
-    assert direct == default, "k_builder='direct' under RI-K must be inert"
-    assert DIRECT_IGNORED in err, err
-    assert "exchange comes from DF-K" in err, err
+    assert abs(direct - default) < 1e-10
+    assert "IGNORED" not in err, err
 
 
-def test_run_dft_hybrid_direct_with_exact_k_is_honoured_and_silent(water, capfd):
-    """`df_k_aux=""` turns RI-K off: K then comes from the direct builder, so
-    `direct` is honoured and no IGNORED line may appear."""
+def test_a_builder_without_exchange_to_build_warns(water, capfd):
+    """PBE has no exact exchange: `link` changes nothing and says so."""
     mol, bs = water
     capfd.readouterr()
-    r = ferric.run_dft(mol, bs, "B3LYP", k_builder="direct", df_k_aux="")
+    ferric.run_dft(mol, bs, "PBE", k_builder="link")
     err = capfd.readouterr().err
-    assert r.converged
-    assert "IGNORED" not in err, err
+    assert 'k_builder = "link" is IGNORED' in err, err
+    assert "no exact exchange" in err, err
 
 
 def test_run_rhf_direct_without_density_fitting_is_silent(water, capfd):
@@ -64,19 +60,20 @@ def test_run_rhf_direct_without_density_fitting_is_silent(water, capfd):
     assert "IGNORED" not in err, err
 
 
-def test_run_rhf_direct_with_named_df_k_warns(water, capfd):
-    """HF with an explicitly named RI-K: `direct` is superseded, and says so."""
+@pytest.mark.parametrize("builder", ["direct", "link", "cosx"])
+def test_a_builder_beside_a_named_ri_k_set_is_an_error(water, builder):
+    """Two different exchange builders named at once, on HF and on KS."""
     mol, bs = water
-    capfd.readouterr()
-    ferric.run_rhf(
-        mol,
-        bs,
-        k_builder="direct",
-        df_j_aux="def2-universal-jkfit",
-        df_k_aux="def2-universal-jkfit",
-    )
-    err = capfd.readouterr().err
-    assert DIRECT_IGNORED in err, err
+    kw = {"k_builder": builder, "df_j_aux": JK, "df_k_aux": JK}
+    for run in (
+        lambda: ferric.run_rhf(mol, bs, **kw),
+        lambda: ferric.run_dft(mol, bs, "B3LYP", **kw),
+        lambda: ferric.run_pdep_rpa(
+            mol, bs, ferric.BasisSet.bundled("cc-pvdz-ri"), **kw
+        ),
+    ):
+        with pytest.raises(ValueError, match="two different exchange builders"):
+            run()
 
 
 def test_n_functions_counts_orbital_and_auxiliary_functions(water):
@@ -124,15 +121,14 @@ def sparse(tmp_path, monkeypatch):
     return ferric.Molecule.from_xyz(str(xyz)), ferric.BasisSet.bundled("sto-3g")
 
 
-EXACT = {"df_j_aux": "", "df_k_aux": ""}
 UNSET_RUNS = {
     "run_rhf": lambda m, b, **kw: ferric.run_rhf(m, b, **kw),
     "run_rhf gradient": lambda m, b, **kw: ferric.run_rhf(
         m, b, with_gradient=True, **kw
     ),
-    "run_dft": lambda m, b, **kw: ferric.run_dft(m, b, "PBE0", **EXACT, **kw),
+    "run_dft": lambda m, b, **kw: ferric.run_dft(m, b, "PBE0", **kw),
     "run_rimp2": lambda m, b, **kw: ferric.run_rimp2(
-        m, b, ferric.BasisSet.bundled("cc-pvdz-ri"), scf_jk="exact", **kw
+        m, b, ferric.BasisSet.bundled("cc-pvdz-ri"), **kw
     ),
 }
 

@@ -193,7 +193,8 @@ fn hybrid_reference_runs_with_the_xc_kernel_under_an_ample_budget() {
     let ks_cfg = RhfConfig::default()
         .with_xc("B3LYP")
         .with_density_conv(1e-8)
-        .with_max_iter(200);
+        .with_max_iter(200)
+        .with_ks_fits();
     let ks = solve_rhf(&ctx, &mol, &obs, op, &bounds, &ks_cfg).unwrap();
     assert!(
         ks.converged,

@@ -65,6 +65,7 @@ fn run_case(label: &str, xyz: &str, xc: &str, expected_file: &str) {
         .with_dft_grid(ferric_dft::grid::AtomicGridConfig::default())
         .with_xc(xc)
         .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_ks_fits()
         .with_energy_conv(ENERGY_CONV)
         .with_density_conv(DENSITY_CONV);
     let res = solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg).unwrap();

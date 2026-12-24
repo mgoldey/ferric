@@ -929,7 +929,7 @@ fn periodic_grid(plan: &PeriodicPlan) -> PeriodicGridConfig {
 // differentiate the SAME energy).
 
 fn rks_config(plan: &PeriodicPlan) -> GammaRksConfig {
-    let mut c = GammaRksConfig::new(plan.functional.as_deref().unwrap_or("LDA"));
+    let mut c = GammaRksConfig::new(plan.functional.as_deref().unwrap_or_default());
     (c.grid, c.exxdiv, c.scf) = (periodic_grid(plan), plan.exxdiv, gamma_scf_config(plan));
     c
 }
@@ -1505,7 +1505,7 @@ fn krks_config(plan: &PeriodicPlan, s: &Setup) -> KRksConfig {
     let mut c = KRksConfig::new(
         &s.cell,
         plan.exxdiv,
-        plan.functional.as_deref().unwrap_or("LDA"),
+        plan.functional.as_deref().unwrap_or_default(),
     );
     c.krhf.scf = kscf_config(plan);
     c.krhf.hcore = khcore_config(plan, s);
@@ -1807,7 +1807,7 @@ impl KDerivCtx<'_> {
     }
 
     fn functional(&self) -> &str {
-        self.plan.functional.as_deref().unwrap_or("LDA")
+        self.plan.functional.as_deref().unwrap_or_default()
     }
 
     /// Run `solve(dm0)` from the warm start's density for this problem (if
@@ -2410,7 +2410,7 @@ fn kuks_config(plan: &PeriodicPlan, s: &Setup) -> KUksConfig {
     let mut c = KUksConfig::new(
         &s.cell,
         plan.exxdiv,
-        plan.functional.as_deref().unwrap_or("LDA"),
+        plan.functional.as_deref().unwrap_or_default(),
     );
     (c.kuhf, c.grid) = (kuhf_config(plan, s), periodic_grid(plan));
     c
@@ -2430,7 +2430,7 @@ fn kroks_config(plan: &PeriodicPlan, s: &Setup) -> KRoksConfig {
     let mut c = KRoksConfig::new(
         &s.cell,
         plan.exxdiv,
-        plan.functional.as_deref().unwrap_or("LDA"),
+        plan.functional.as_deref().unwrap_or_default(),
     );
     (c.rohf, c.grid) = (krohf_config(plan, s), periodic_grid(plan));
     c
@@ -3314,7 +3314,7 @@ fn gamma_roks_derivs(x: &GammaDerivCtx<'_>) -> Result<KStressRun, FerricError> {
         // SCAN / r2SCAN run; everything else is refused by name before any
         // integral work.
         ferric_pbc::dft::check_gamma_roks_request(
-            plan.functional.as_deref().unwrap_or("LDA"),
+            plan.functional.as_deref().unwrap_or_default(),
             &[ferric_pbc::kxcgrad::Deriv::Stress],
         )?;
     }

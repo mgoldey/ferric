@@ -481,7 +481,8 @@ fn vv10_nlc_grid_survives_a_pruned_main_grid() {
             prune: Some(PruneScheme::NwchemLike),
             weight_cut: None,
             partition: ferric_dft::becke::PartitionScheme::Becke,
-        });
+        })
+        .with_ks_fits();
     cfg.nlc_grid = Some(AtomicGridConfig {
         n_radial: 50,
         n_angular: 50,

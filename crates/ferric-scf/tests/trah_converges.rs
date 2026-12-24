@@ -119,7 +119,8 @@ fn rks_pbe_trah_matches_diis_and_engages_the_gga_kernel() {
         .with_energy_conv(1e-9)
         .with_density_conv(1e-7)
         .with_max_iter(200)
-        .with_level_shift(0.2);
+        .with_level_shift(0.2)
+        .with_ks_fits();
     let mut cfg_trah = cfg_diis.clone();
     cfg_trah.trah_trigger = Some(1e-2);
 

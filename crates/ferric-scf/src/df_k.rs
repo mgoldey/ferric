@@ -93,7 +93,8 @@ use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
 use ferric_integrals::shell_pairs::packed_len;
 use ferric_integrals::three_index_source::{
-    DressedLayout, DressedRows, F32Rounding, PackedDressOutcome, ThreeIndexSource,
+    jk_storage, DressedLayout, DressedRows, F32Rounding, JkStorage, PackedDressOutcome,
+    ThreeIndexSource,
 };
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ndarray::{Array2, Array3, ArrayView3};
@@ -1596,6 +1597,19 @@ impl<'a> DfK<'a> {
         ctx: Option<&'a ParallelContext>,
         precision: RiKPrecision,
     ) -> Result<Self, FerricError> {
+        let place = (budget_bytes, jk_storage());
+        Self::new_banded_stored(op, (obs, dfbs), place, ctx, precision)
+    }
+
+    /// [`DfK::new_banded_with_precision`] under the run's own storage policy
+    /// (`place`: the budget and that policy).
+    pub(crate) fn new_banded_stored(
+        op: Operator,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        (budget_bytes, policy): (usize, JkStorage),
+        ctx: Option<&'a ParallelContext>,
+        precision: RiKPrecision,
+    ) -> Result<Self, FerricError> {
         let naux = dfbs.nbasis();
         let (p0, p1) = match ctx {
             Some(c) => c.aux_band(naux),
@@ -1611,7 +1625,8 @@ impl<'a> DfK<'a> {
         // square band of a device mode reserves nothing, as on the shared
         // RI-JK route).
         let beside = Self::packed_band_bytes(p1 - p0, obs.nbasis(), precision);
-        let mut raw = ThreeIndexSource::build_beside(op, obs, dfbs, budget_bytes, beside)?;
+        let mut raw = ThreeIndexSource::build_beside(op, obs, dfbs, budget_bytes, beside)?
+            .with_storage(policy);
         let v = coulomb_metric_2c(op, dfbs)?;
         let (factor, route) = dfk_metric_factor(op, dfbs, &v, None, ctx)?;
         Self::from_raw(
@@ -1861,18 +1876,17 @@ impl<'a> DfK<'a> {
         ctx: &'a ParallelContext,
         op: Operator,
         (obs, dfbs): (&PreparedBasis, &PreparedBasis),
-        budget_bytes: usize,
+        (budget_bytes, policy): (usize, JkStorage),
         precision: RiKPrecision,
         metric: Option<MetricWork>,
     ) -> Result<Result<(Self, ThreeIndexSource), Option<MetricWork>>, FerricError> {
-        use ferric_integrals::three_index_source::{jk_storage, JkStorage};
         let (nao, naux) = (obs.nbasis(), dfbs.nbasis());
         let requested = effective_precision(precision);
         // `reduces`, not `size > 1`: the set-up exchange needs a live world. A
         // context pinned to one rank of several without one (`for_rank`, a
         // rank-local test of the band) builds its band alone, as before.
         let eligible = ctx.reduces()
-            && matches!(jk_storage(), JkStorage::Auto | JkStorage::Memory)
+            && matches!(policy, JkStorage::Auto | JkStorage::Memory)
             && !device_wants_square(nao, requested)
             && !(requested == RiKPrecision::F64 && square_forced());
         if !ctx.all_true(eligible, "aux-major MPI set-up: eligibility") {
@@ -1970,7 +1984,7 @@ impl<'a> DfK<'a> {
             budget_bytes,
             Some(ctx),
         );
-        Ok(Ok((df_k, raw)))
+        Ok(Ok((df_k, raw.with_storage(policy))))
     }
 
     /// The distributed fill's packed `(raw, dressed)` bands as sources: the

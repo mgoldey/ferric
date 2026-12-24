@@ -79,7 +79,7 @@ fn water(
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let cfg = RhfConfig::default();
     let cfg = match xc {
-        Some(xc) => cfg.with_xc(xc),
+        Some(xc) => cfg.with_xc(xc).with_ks_fits(),
         None => cfg,
     };
     let scf = solve_rhf(&ParallelContext::default(), &mol, &obs, op, &bounds, &cfg).unwrap();

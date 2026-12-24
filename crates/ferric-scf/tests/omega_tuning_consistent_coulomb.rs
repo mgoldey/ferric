@@ -1,16 +1,10 @@
 //! Both states of an ω-tuning evaluation must use the SAME Coulomb treatment.
 //!
-//! The cation is range-separated UKS, and `solve_uhf` takes no auto-default
-//! aux basis; `solve_rhf` auto-selects RI-J for a functional when `df_j_aux`
-//! is unset. With no resolution, the neutral ran RI-J and the cation exact J,
-//! so the ΔSCF IP carried the neutral's fitting error (2.3e-5 to 2.8e-5 Ha for
-//! ωB97X-V/def2-SVP H2O, ~1.4e-4 Bohr⁻¹ in ω*). `state_scf_config` therefore
-//! resolves an unset `df_j_aux` to exact J; a named aux basis reaches both
-//! solvers, which fit J on it for ω > 0 as for any functional.
-//!
-//! The end-to-end test carries its own negative control: the unresolved
-//! default config must give DIFFERENT routes, so the equality it asserts for
-//! the resolved config is not vacuous.
+//! The neutral is RKS and the cation range-separated UKS. A neutral on RI-J
+//! next to a cation on exact J puts the neutral's fitting error into the ΔSCF
+//! IP (2.3e-5 to 2.8e-5 Ha for ωB97X-V/def2-SVP H2O, ~1.4e-4 Bohr⁻¹ in ω*). An
+//! unset `df_j_aux` is exact J in both solvers; a named aux basis reaches both,
+//! which fit J on it for ω > 0 as for any functional.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -38,15 +32,11 @@ fn cfg_with(df_j_aux: Option<&str>) -> OmegaTuneConfig {
 }
 
 #[test]
-fn unset_resolves_to_exact_j_and_a_named_aux_passes_through() {
+fn unset_is_exact_j_and_a_named_aux_passes_through() {
     let unset = state_scf_config(&cfg_with(None), 0.4).expect("unset is accepted");
     assert_eq!(
-        unset
-            .df_j_aux
-            .as_ref()
-            .map(ferric_scf::options::AuxBasis::label),
-        Some(""),
-        "unset must resolve to exact J"
+        unset.df_j_aux, None,
+        "unset stays unset, which every solver builds exactly"
     );
     assert_eq!(unset.xc_omega, Some(0.4));
     assert_eq!(
@@ -75,8 +65,7 @@ fn j_route(r: &ScfResult) -> Option<String> {
 }
 
 /// End to end on water/STO-3G, ωB97X-V at ω = 0.4: the neutral RKS and the
-/// cation UKS record the same J route (exact J) under the resolved config,
-/// and different routes under the unresolved one.
+/// cation UKS record the same J route: exact when unset, the named fit else.
 #[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn neutral_and_cation_run_the_same_coulomb_route() {
@@ -119,18 +108,5 @@ fn neutral_and_cation_run_the_same_coulomb_route() {
         j_route(&cat_ri),
         j_route(&neutral_ri),
         "named aux: J routes differ"
-    );
-
-    // Negative control: the same config with df_j_aux left unresolved.
-    let mut unresolved = resolved;
-    unresolved.df_j_aux = None;
-    let neutral_raw = solve_rhf(&ctx, &mol, &prep, op, &bounds, &unresolved).unwrap();
-    let cat_raw = solve_uhf(&ctx, &cation, &prep, &bounds, &unresolved).unwrap();
-    assert_ne!(
-        j_route(&neutral_raw),
-        j_route(&cat_raw),
-        "control: unresolved, the neutral auto-selects RI-J and the RSH cation \
-         stays exact, so the routes must differ -- if they do not, the equality \
-         above is not testing anything"
     );
 }

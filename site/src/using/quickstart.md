@@ -124,13 +124,11 @@ kind = "rimp2"
 auxbasis = "cc-pvdz-ri"
 ```
 
-The CLI prints −76.2307900547 Ha, 1.1e-5 Ha from the Python number: by default it
-also density-fits the Hartree–Fock step, and `run_rimp2` does not. With
-`[scf] jk = "exact"` the two agree.
+The CLI prints the same energy: both build the Hartree–Fock step exactly.
 
-Always name `auxbasis`. If it is omitted ferric uses `cc-pvdz-ri` whatever the
-orbital basis is, and a set that is too small gives a wrong energy without a
-warning: 1.2e-3 Ha for water in aug-cc-pVTZ. This is
+`auxbasis` belongs to the orbital basis. The CLI and Python pick the matched set
+when you leave it out, and warn when none is bundled. A set that is too small gives a
+wrong energy: `cc-pvdz-ri` costs 1.2e-3 Ha for water in aug-cc-pVTZ. This is
 [`examples/water-rimp2.toml`](https://github.com/mgoldey/ferric/blob/main/examples/water-rimp2.toml).
 
 ## 4. Radicals and other open shells
@@ -190,7 +188,36 @@ electrons instead of computing the closed-shell state. Not every method has an
 open-shell form: see
 [open shells in the CLI](../reference/validation.md#open-shells-in-the-cli).
 
-## 5. Where to next
+## 5. Making it faster
+
+Energies use exact integrals for the Hartree–Fock or DFT step. On a molecule
+of thirty atoms or more, name a faster route:
+
+| Method | CLI | Python |
+|---|---|---|
+| HF, DFT | `[scf]` `df_j_aux = "def2-universal-jkfit"` and `df_k_aux = "def2-universal-jkfit"` | the same two keywords |
+| MP2 family | `[scf] jk = "rijk"` | `scf_jk="rijk"` |
+
+Both fit the Coulomb and exchange matrices (RI-JK). n-decane / def2-SVP, 4
+threads, one run each:
+
+| Method | exact | RI-JK | energy difference |
+|---|---:|---:|---:|
+| PBE | 14.0 s | 3.9 s | 2.4e-4 Ha |
+| PBE0 | 14.0 s | 5.2 s | 1.6e-4 Ha |
+| RI-MP2 | 8.0 s | 3.2 s | 2.4e-4 Ha |
+
+Use the same route for every energy you subtract. Two other exchange builders
+suit particular cases: `k_builder = "link"` is exact and faster on long
+systems, and `k_builder = "cosx"` is for large basis sets. For MP2 and coupled
+cluster, `frozen_core = "auto"` leaves the core electrons out of the
+correlation. See Making it faster for [SCF and DFT](../methods/scf.md#making-it-faster)
+and for [MP2](../methods/mp2.md#making-it-faster).
+
+Geometry optimizations and frequencies with a functional or an MP2-family
+method fit already, and the run log says so.
+
+## 6. Where to next
 
 | You want to | Go to |
 |---|---|

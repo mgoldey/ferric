@@ -130,11 +130,6 @@ def test_pdep_rpa_refuses(water, kwargs, match):
         )
 
 
-def test_pdep_rpa_needs_auxbasis(water):
-    with pytest.raises(ValueError, match="auxbasis"):
-        ferric.run_optimize(water, BASIS, method="pdep-rpa", max_steps=1)
-
-
 @pytest.mark.parametrize(
     "kwargs", [{"rpa_gradient": "fd"}, {"n_quad": 8}, {"trunc_thresh": 0.0}]
 )
@@ -167,8 +162,6 @@ def test_frequencies_pdep_rpa_refuses_scf_kwargs_and_scf_refuses_rpa_kwargs():
     h2 = ferric.Molecule.from_xyz_string(H2)
     with pytest.raises(ValueError, match="xc"):
         ferric.run_frequencies(h2, "cc-pvdz", method="pdep-rpa", auxbasis=AUX, xc="pbe")
-    with pytest.raises(ValueError, match="auxbasis"):
-        ferric.run_frequencies(h2, "cc-pvdz", method="pdep-rpa")
     with pytest.raises(ValueError, match="not read by"):
         ferric.run_frequencies(h2, "cc-pvdz", rpa_gradient="fd")
     with pytest.raises(ValueError, match="unknown method"):

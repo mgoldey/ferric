@@ -464,12 +464,12 @@ fn stability_descent_is_refused_off_the_rhf_uhf_ksdft_route() {
 /// `ksdft` PBE with a 99x302 grid is the library KS solve on
 /// `AtomicGridConfig::production_sized(99, 302)` (the default scheme and cutoff
 /// at that size, as the Python `grid_radial=99, grid_angular=302` grid), under
-/// the CLI's default RI-JK aux for KS. Negative control: the default 75x110
+/// the CLI's default exact J/K. Negative control: the default 75x110
 /// grid differs.
 #[test]
 fn dft_grid_keys_match_the_library_grid() {
     let l = lib("water.xyz", 1, "sto-3g");
-    let jk = Some(ferric_scf::options::AuxBasis::default_jk());
+    let jk = Some(ferric_scf::options::AuxBasis::Off);
     let e_lib = rhf(&l, &{
         let mut c = tight().with_xc("PBE").with_dft_grid(
             ferric_dft::grid::AtomicGridConfig::production_sized(99, 302),
@@ -516,7 +516,7 @@ fn dft_grid_keys_are_refused_where_they_cannot_apply() {
             1,
             "sto-3g",
             "ksdft",
-            "[dft]\ngrid_angular = 147\n",
+            "[dft]\nfunctional = \"PBE\"\ngrid_angular = 147\n",
         ),
         &["grid_angular", "Lebedev"],
     );
@@ -738,10 +738,7 @@ fn oo_max_iter_reaches_both_the_closed_and_open_shell_paths() {
 fn gw_rohf_reference_matches_the_library() {
     use ferric_rpa::config::{QuadratureConfig, QuadratureScheme};
     let l = lib("oh.xyz", 2, "sto-3g");
-    let jk = Some(ferric_scf::options::AuxBasis::default_jk());
-    let mut scf_cfg = tight();
-    scf_cfg.df_j_aux = jk.clone();
-    scf_cfg.df_k_aux = jk;
+    let scf_cfg = tight();
     let scf = ferric_scf::rohf::solve_rohf(
         &l.ctx,
         &l.mol,
@@ -1194,13 +1191,7 @@ fn rs_mp2_rpa_terf_omega_matches_the_library() {
     const ANG2BOHR: f64 = ferric_core::units::ANGSTROM_TO_BOHR;
     let (r0_ang, w_ang) = (1.2, 2.5);
     let l = lib("water.xyz", 1, "sto-3g");
-    let jk = Some(ferric_scf::options::AuxBasis::default_jk());
-    let r = rhf(&l, &{
-        let mut c = tight();
-        c.df_j_aux = jk.clone();
-        c.df_k_aux = jk;
-        c
-    });
+    let r = rhf(&l, &tight());
     let aux = basis::bundled("cc-pvdz-ri").unwrap();
     let dfbs = PreparedBasis::new(&l.mol, &aux).unwrap();
     let rs = ferric_rpa::rs_mp2_lr_rpa(
@@ -1357,7 +1348,7 @@ fn jk_storage_places_the_tensor_without_changing_the_energy() {
     // the placement this test is about.
     let job = |storage: &str, budget: &str| {
         let extra = format!(
-            "[memory]\nbudget_gb = {budget}\n{TIGHT}jk_storage = \"{storage}\"\nri_j_precision = \"f64\"\n[dft]\nfunctional = \"PBE\"\n"
+            "[memory]\nbudget_gb = {budget}\n{TIGHT}jk_storage = \"{storage}\"\ndf_j_aux = \"def2-universal-jkfit\"\nri_j_precision = \"f64\"\n[dft]\nfunctional = \"PBE\"\n"
         );
         body("alkane_3.xyz", 1, "def2-svp", "ksdft", &extra)
     };

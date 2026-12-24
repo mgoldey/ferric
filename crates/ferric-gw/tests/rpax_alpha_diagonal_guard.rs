@@ -74,7 +74,7 @@ fn run_water_sto3g(
         &obs,
         op,
         &bounds,
-        &RhfConfig::default().with_xc("PBE"),
+        &RhfConfig::default().with_xc("PBE").with_ks_fits(),
     )
     .unwrap();
     assert!(

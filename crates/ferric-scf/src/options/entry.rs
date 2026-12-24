@@ -6,10 +6,9 @@
 //! (strings, PyO3 objects) into typed values, in the order that fixes which
 //! error a call with several bad keywords raises, collect them in an
 //! [`ScfKwargs`], and call [`ScfEntryPoint::options`]. That function is the
-//! one place the per-entry-point policy lives: the Kohn-Sham JK-fit
-//! defaults and the RIJCOSX rule, `run_dft`'s symmetry and `"LDA"` defaults,
-//! and which knobs an entry point refuses because its solver cannot honour
-//! them ([`ScfEntryPoint::refused`], each with its reason). The rows of the
+//! one place the per-entry-point policy lives: the omitted J/K settings
+//! ([`crate::scf_jk::defaults`]), the required functional, and which knobs an
+//! entry point refuses because its solver cannot honour them ([`ScfEntryPoint::refused`], each with its reason). The rows of the
 //! per-frontend default table in [`crate::options`] are this function.
 //!
 //! A refused knob never reaches the solver: the Python signatures do not
@@ -30,12 +29,9 @@ use ndarray::Array2;
 
 use crate::ladder::DF_GUESS_CLOSED_SHELL;
 
-use super::{
-    ks_jk_fit_defaults, AuxBasis, Guess, KBuilderKind, ScfOptions, Stability, TrahTrigger,
-};
-
-/// `run_dft`'s functional when the caller names none.
-pub const DEFAULT_DFT_FUNCTIONAL: &str = "LDA";
+use super::{AuxBasis, Guess, KBuilderKind, ScfOptions, Stability, TrahTrigger};
+use crate::df_j::RiJTask;
+use crate::scf_jk::defaults::{omitted_jk, ReferenceClass};
 
 /// One of the six Python molecular SCF entry points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -336,13 +332,11 @@ impl ScfEntryPoint {
 
     /// The exchange-correlation functional this entry point solves with for
     /// a `functional=` of `given`: `None` (Hartree-Fock) for the HF entry
-    /// points, `given` or [`DEFAULT_DFT_FUNCTIONAL`] for `run_dft`, `given`
-    /// for `run_uks` / `run_roks`, where it is required.
+    /// points, `given` for the Kohn-Sham ones, where it is required.
     pub fn functional(self, given: Option<&str>) -> Result<Option<&str>, EntryOptionError> {
         match self {
             ScfEntryPoint::Rhf | ScfEntryPoint::Uhf | ScfEntryPoint::Rohf => Ok(None),
-            ScfEntryPoint::Dft => Ok(Some(given.unwrap_or(DEFAULT_DFT_FUNCTIONAL))),
-            ScfEntryPoint::Uks | ScfEntryPoint::Roks => given
+            ScfEntryPoint::Dft | ScfEntryPoint::Uks | ScfEntryPoint::Roks => given
                 .map(Some)
                 .ok_or(EntryOptionError::MissingFunctional(self)),
         }
@@ -350,21 +344,16 @@ impl ScfEntryPoint {
 
     /// The [`ScfOptions`] for a call of this entry point with `kw`. Pure.
     ///
-    /// An unset (`None`) keyword keeps the `RhfConfig` default, except
-    /// where this entry point's policy names its own default:
+    /// An unset (`None`) keyword keeps the `RhfConfig` default, except:
     ///
-    /// * Kohn-Sham: `df_j_aux` defaults to
-    ///   [`DEFAULT_JK_AUX`](crate::options::DEFAULT_JK_AUX), and so does
-    ///   `df_k_aux` except under COSX
-    ///   ([`df_k_aux_or_default`](crate::options::df_k_aux_or_default));
-    ///   `xc` is the functional, `run_dft`'s defaulting to
-    ///   [`DEFAULT_DFT_FUNCTIONAL`].
+    /// * Omitted `df_j_aux` / `df_k_aux` are exact, for Hartree-Fock and
+    ///   Kohn-Sham alike ([`crate::scf_jk::defaults`]).
     /// * `symmetry` and `irrep_nelec` lower as given; `irrep_nelec` never
     ///   turns symmetry on by itself.
     ///
-    /// Errors: a knob of [`refused`](Self::refused) set, `run_uks` /
-    /// `run_roks` without a functional, or `run_dft` with `irrep_nelec` but
-    /// not `symmetry` (its binding refuses that first, with its own
+    /// Errors: a knob of [`refused`](Self::refused) set, a Kohn-Sham entry
+    /// point without a functional, `k_builder` next to a `df_k_aux` fit, or
+    /// `run_dft` with `irrep_nelec` but not `symmetry` (its binding refuses that first, with its own
     /// message; `run_rhf`'s solve path refuses it).
     pub fn options(self, kw: ScfKwargs<'_>) -> Result<ScfOptions, EntryOptionError> {
         if let Some((knob, reason)) = self.refused().iter().find(|(k, _)| k.is_set(&kw)) {
@@ -417,7 +406,6 @@ impl ScfEntryPoint {
             rsh_lr_anchor,
             rsh_sr_ace,
         } = kw;
-        let ks = self.is_kohn_sham();
         let xc = self.functional(functional)?.map(str::to_string);
         let symmetry = match self {
             // run_rhf lowers `irrep_nelec` without `symmetry` as given: its
@@ -431,18 +419,8 @@ impl ScfEntryPoint {
             // Refused above when set.
             _ => None,
         };
-        // Kohn-Sham: RI-J / RI-K on by default (PySCF's density_fit
-        // convention), with the RIJCOSX rule for RI-K (under k_builder="cosx"
-        // no RI-K default; a NAMED df_k_aux with HF exchange or a global
-        // hybrid is the SCF's conflict). Hartree-Fock: exact J and K unless
-        // named.
-        let (df_j_aux, df_k_aux) = if ks {
-            let (j, k) = ks_jk_fit_defaults(k_builder, df_j_aux, df_k_aux, AuxBasis::default_jk());
-            (Some(j), k)
-        } else {
-            (df_j_aux, df_k_aux)
-        };
-        Ok(ScfOptions {
+        let reference = ReferenceClass::of_functional(xc.as_deref());
+        let mut options = ScfOptions {
             max_iter,
             energy_conv,
             density_conv,
@@ -493,7 +471,15 @@ impl ScfEntryPoint {
             rsh_lr_anchor,
             rsh_sr_ace,
             verbose: None,
-        })
+        };
+        // These entry points compute one energy, with or without its gradient.
+        options
+            .fill_omitted_jk(&omitted_jk(reference, RiJTask::Energy, "", None))
+            .map_err(|reason| EntryOptionError::Contradiction {
+                entry: self,
+                reason,
+            })?;
+        Ok(options)
     }
 }
 
@@ -602,8 +588,15 @@ pub enum EntryOptionError {
         /// Why its solver cannot honour it.
         reason: &'static str,
     },
-    /// `run_uks` / `run_roks` without a functional.
+    /// A Kohn-Sham entry point without a functional.
     MissingFunctional(ScfEntryPoint),
+    /// Two J/K keywords that name different builders.
+    Contradiction {
+        /// The entry point.
+        entry: ScfEntryPoint,
+        /// The keywords and how to resolve them.
+        reason: String,
+    },
     /// `irrep_nelec` without `symmetry=True` (`run_dft`).
     IrrepNelecWithoutSymmetry(ScfEntryPoint),
 }
@@ -622,7 +615,14 @@ impl fmt::Display for EntryOptionError {
                 knob.python_names().join(" / ")
             ),
             EntryOptionError::MissingFunctional(entry) => {
-                write!(f, "{}: a functional is required", entry.name())
+                write!(
+                    f,
+                    "{}: a functional is required, for example functional=\"PBE\"",
+                    entry.name()
+                )
+            }
+            EntryOptionError::Contradiction { entry, reason } => {
+                write!(f, "{}: {reason}", entry.name())
             }
             EntryOptionError::IrrepNelecWithoutSymmetry(entry) => {
                 write!(f, "{}: irrep_nelec requires symmetry=True", entry.name())
@@ -744,18 +744,38 @@ mod tests {
     }
 
     #[test]
-    fn open_shell_ks_needs_a_functional() {
-        for entry in [ScfEntryPoint::Uks, ScfEntryPoint::Roks] {
+    fn kohn_sham_needs_a_functional() {
+        for entry in [ScfEntryPoint::Dft, ScfEntryPoint::Uks, ScfEntryPoint::Roks] {
             assert_eq!(
                 entry.options(ScfKwargs::default()).unwrap_err(),
                 EntryOptionError::MissingFunctional(entry)
             );
         }
-        let c = ScfEntryPoint::Dft
-            .options(ScfKwargs::default())
-            .unwrap()
-            .into_rhf_config(crate::df_j::RiJTask::default())
-            .unwrap();
-        assert_eq!(c.xc.as_deref(), Some(DEFAULT_DFT_FUNCTIONAL));
+    }
+
+    /// Closed or open shell, Hartree-Fock or Kohn-Sham: omitted J and K are
+    /// exact, and a builder next to a K fit is refused.
+    #[test]
+    fn omitted_jk_is_exact_at_every_entry_point() {
+        for entry in ALL {
+            let o = entry.options(base(entry)).unwrap();
+            assert_eq!((o.df_j_aux, o.df_k_aux), (None, None));
+            let clash = ScfKwargs {
+                k_builder: Some(KBuilderKind::Link),
+                df_k_aux: Some(AuxBasis::default_jk()),
+                ..base(entry)
+            };
+            assert!(matches!(
+                entry.options(clash),
+                Err(EntryOptionError::Contradiction { .. })
+            ));
+        }
+        // rsh_sr_exchange = "link" keeps the long range on its fitter.
+        let link_sr = ScfKwargs {
+            rsh_sr_exchange: Some(crate::RshSrExchange::Link),
+            ..ks_kw()
+        };
+        let o = ScfEntryPoint::Dft.options(link_sr).unwrap();
+        assert_eq!((o.df_j_aux, o.df_k_aux), (None, None));
     }
 }

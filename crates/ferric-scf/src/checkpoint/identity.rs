@@ -363,6 +363,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         divergence_tol: _,
         cdft_max_outer: _,
         three_index_budget_bytes: _,
+        jk_storage: _,
         verbose: _,
         // Asks for a post-SCF diagnostic, whose absence on a restored result reads
         // "not checked".

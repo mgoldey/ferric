@@ -57,8 +57,8 @@
 //!
 //! # RI-K (global hybrids)
 //!
-//! When the SCF's exchange matrix is the fitted one (`df_k_aux` named or
-//! auto-defaulted for a hybrid, or a recorded RI-K route), the exchange energy is
+//! When the SCF's exchange matrix is the fitted one (`df_k_aux` named
+//! or a recorded RI-K route), the exchange energy is
 //! `−(a/4) Tr[D K_DF(D)]`, i.e. the one closed-shell channel of
 //! [`crate::hessian_df_k`] with weight `α = −a/4` (the Hartree-Fock `−¼`
 //! scaled by `a`) and `X = √2 C_occ`. Every RI-K piece is linear in `α` at fixed
@@ -325,26 +325,14 @@ pub fn rks_moving_grid_hessian_check(
         name,
         &crate::ks_gradient::KsGradGrids::from_config(config).main,
     )?;
-    let resolve = |requested: &Option<AuxBasis>, needed: bool| match requested {
-        None if needed => Some(AuxBasis::default_jk()),
-        None => Some(AuxBasis::Off),
-        Some(a) => Some(a.clone()),
-    };
-    let hf = RhfConfig {
+    let mut hf = RhfConfig {
         xc: None,
-        df_j_aux: resolve(&config.df_j_aux, true),
-        df_k_aux: resolve(&config.df_k_aux, grid.exact_exchange() > 0.0),
         ..config.clone()
     };
     // A pure functional builds no K, whatever `df_k_aux` names.
-    let hf = if grid.exact_exchange() == 0.0 {
-        RhfConfig {
-            df_k_aux: Some(AuxBasis::Off),
-            ..hf
-        }
-    } else {
-        hf
-    };
+    if grid.exact_exchange() == 0.0 {
+        hf.df_k_aux = Some(AuxBasis::Off);
+    }
     super::available(
         Reference::Rhf,
         mol,
@@ -405,9 +393,8 @@ pub(super) fn functional_refusal(
 }
 
 /// `config` as the closed-shell checklist sees it: no functional, and an unset
-/// `df_j_aux` resolved the way `solve_rhf` resolves it (a Kohn-Sham SCF fits J
-/// over the default basis), so the SAME `RhfConfig` serves the SCF and the
-/// Hessian. A stated basis that differs from the recorded route is refused here
+/// fit taken from the SCF's recorded route where that is the default JK-fit
+/// set. A stated basis that differs from the recorded route is refused here
 /// with a Kohn-Sham message.
 pub(super) fn checklist_config(
     rks: &ScfResult,
@@ -442,8 +429,8 @@ pub(super) fn checklist_config(
             return Err(FerricError::General(format!(
                 "the analytic Kohn-Sham Hessian: the SCF fitted {what} over {recorded:?} but the \
                  configuration states {key} = {named:?}. Pass the RhfConfig the SCF ran with \
-                 ({key} = None means the default {:?} where the SCF fits {what}, as in \
-                 solve_rhf; Some(\"\") means exact {what}). Do not fall back to \
+                 ({key} = None means exact {what}, or the default {:?} where the SCF \
+                 recorded it). Do not fall back to \
                  harmonic_frequencies for a KS result: it differentiates the moving-grid surface \
                  (with the Becke weight response), a different one; rks_moving_grid_hessian is \
                  the analytic Hessian of that surface.",

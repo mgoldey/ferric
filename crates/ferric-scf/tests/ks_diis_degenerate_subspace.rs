@@ -61,7 +61,8 @@ fn rks_pbe_converges_at_default_diis_size() {
         // Generous, but far past the ~8 iterations a healthy run needs: the
         // unfixed code failed at ANY cap (it drifted away from the solution
         // rather than approaching it slowly).
-        .with_max_iter(100);
+        .with_max_iter(100)
+        .with_ks_fits();
 
     let res = solve_rhf(&ctx, &mol, &obs, Operator::coulomb(), &bounds, &cfg).unwrap();
     eprintln!(
@@ -100,7 +101,8 @@ fn converged_energy_is_independent_of_diis_size() {
         let mut cfg = RhfConfig::default()
             .with_xc("PBE")
             .with_density_conv(1e-8)
-            .with_max_iter(100);
+            .with_max_iter(100)
+            .with_ks_fits();
         cfg.diis_size = size;
         let res = solve_rhf(&ctx, &mol, &obs, Operator::coulomb(), &bounds, &cfg).unwrap();
         eprintln!(

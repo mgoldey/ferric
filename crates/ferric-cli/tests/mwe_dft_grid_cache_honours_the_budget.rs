@@ -86,7 +86,8 @@ fn workspace_root() -> PathBuf {
 }
 
 /// Run a KS-DFT job at the given `[memory] budget_gb`, with the budget env
-/// vars explicitly CLEARED.
+/// vars explicitly CLEARED. J is fitted (`df_j_aux`): its tensor can be
+/// recomputed in blocks, so the starved run gets past J to the grid.
 ///
 /// Clearing them is the crux: `FERRIC_MEM_BUDGET_GB` already reached the grid
 /// cache before this fix, so leaving it set (or inherited from the CI
@@ -104,6 +105,7 @@ fn run_dft(tag: &str, budget_gb: &str) -> (bool, String, String) {
              [basis]\nname = \"cc-pvdz\"\n\n\
              [method]\nkind = \"ksdft\"\n\n\
              [dft]\nfunctional = \"PBE\"\n\n\
+             [scf]\ndf_j_aux = \"def2-universal-jkfit\"\n\n\
              [memory]\nbudget_gb = {budget_gb}\n"
         ),
     )

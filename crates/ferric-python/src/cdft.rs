@@ -274,8 +274,7 @@ impl PyCdftResult {
 /// The key `cdft_coupling` compares to decide whether two cDFT states share
 /// one Hamiltonian.
 ///
-/// Keyed on the EFFECTIVE fitting choice: solve_uhf has no auto-default and
-/// build_df_jk treats Some("") as "do not fit", so unset and "" are the same
+/// Keyed on the EFFECTIVE fitting choice: solve_uhf fits only on a named set, so unset and "" are the same
 /// exact-J/K Hamiltonian and must not look different here. The nuclear
 /// Hamiltonian too: a ghost centre (`@He`) keeps the basis and AO overlap
 /// identical while removing a nucleus, so the overlap check alone cannot see

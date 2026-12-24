@@ -109,12 +109,13 @@ multiplicity > 1), and in Python through
   is the grid of every other functional, and of a meta-GGA before Dec 2026.
   SCAN itself is not converged to 1e-4 eV in its excitation energies on any
   grid tried; r2SCAN is the smoother choice.
-- Density fitting: **RI-J and RI-K are on by default** for `ksdft` and
-  `run_dft` (`def2-universal-jkfit`), while `rhf` is exact by default. In
-  Python, `df_j_aux=""` selects exact Coulomb. The fitting error grows with
-  size: measured at PBE/STO-3G against exact J it was 0.28 kcal/mol for water,
-  1.16 for benzene and 9.5 for a 71-atom drug molecule. Compare with an
-  exact-Coulomb code only after turning fitting off, or at matched fitting.
+- J and K: **an energy uses exact four-centre J and K** unless you name a
+  fit, for every functional and spin, as `rhf` does. Optimizations,
+  frequencies and MD fit both on `def2-universal-jkfit`, and the run log says
+  so. `df_j_aux` and `df_k_aux` name the fits
+  ([Making it faster](#making-it-faster)). The fitting error grows with size:
+  at PBE/STO-3G against exact J it was 0.28 kcal/mol for water, 1.16 for
+  benzene and 9.5 for a 71-atom drug molecule.
 - Meta-GGAs get an automatic 0.5 Ha virtual-block level shift (ramped to zero
   at convergence) when you set none, because τ amplifies grid noise and plain
   DIIS limit-cycles.
@@ -1031,9 +1032,39 @@ reaction path both ways to show which minima the saddle connects (measured
 about 71 gradients per branch on NH3 inversion). Both refuse
 multiplicity ≠ 1.
 
+## Making it faster
+
+Every SCF energy uses exact four-centre J and K unless you name something
+faster. Three choices replace them:
+
+| Choice | CLI `[scf]` | Python `run_rhf`, `run_dft`, `run_uks`, ... | What changes |
+|---|---|---|---|
+| RI-JK | `df_j_aux = "def2-universal-jkfit"`, `df_k_aux = "def2-universal-jkfit"` | the same two keywords | J and K are density-fitted. The first thing to try, for a pure functional above all: it needs `df_j_aux` only. |
+| COSX | `k_builder = "cosx"`; with `df_j_aux` named as well it is RIJCOSX | the same keywords | K on a grid. For large basis sets on systems too big for RI-JK. |
+| LinK | `k_builder = "link"` | the same keyword | Exact K with distant pairs skipped. Faster than the default builder from about 8 waters on; below that the default's in-core integral store is faster. |
+
+The MP2-family kinds take RI-JK and RIJCOSX as `[scf] jk = "rijk"` or
+`"rijcosx"` (Python `scf_jk=`), which also picks the fitting set; see
+[MP2](./mp2.md#making-it-faster).
+
+n-decane / def2-SVP, 4 threads, one run each:
+
+| Functional | exact J and K | RI-JK | energy difference |
+|---|---:|---:|---:|
+| PBE | 14.0 s | 3.9 s | 2.4e-4 Ha |
+| PBE0 | 14.0 s | 5.2 s | 1.6e-4 Ha |
+
+Use one choice for every energy you subtract. The fitting error is an error in
+the total energy that grows with the molecule; much of it cancels between
+similar structures, and none of it cancels between a fitted and an exact
+energy.
+
+A named builder always runs. A builder next to a named `df_k_aux` asks for two
+exchange builders and is an error.
+
 ## Choosing how exchange is built
 
-Four ways to build K, and the choice is a real one, measured on this code.
+Four ways to build K, measured on this code.
 Butane, one thread; TZ is def2-TZVP (184 functions), QZ is def2-QZVP (528).
 
 | `[scf]` setting | What it is | Exact? | Scope |
@@ -1041,41 +1072,38 @@ Butane, one thread; TZ is def2-TZVP (184 functions), QZ is def2-QZVP (528).
 | `k_builder = "direct"` *(default)* | Schwarz-screened direct four-centre J + K, from the in-core ERI store where `eri = "auto"` takes it | yes | all SCF types |
 | `k_builder = "link"` | LinK: pair-list-screened direct K, with J in the same pass; runs only when named | yes (== direct to 9e-12 Ha, butane/def2-SVP) | RHF, UHF, ROHF |
 | `df_j_aux` / `df_k_aux` | density-fitted J and K (RI-JK) | fitting error, grows with size (see *Kohn–Sham DFT* above) | all SCF types |
-| `k_builder = "cosx"` | seminumerical (COSX) K on a grid; with RI-J active this is RIJCOSX | grid-dependent error, see below | RHF/UHF/ROHF and their Kohn–Sham variants, Coulomb operator only; analytic gradient for all six (see below) |
-| `jk = "rijk"` | RI-J + RI-K for the reference SCF of an MP2-family kind, on `jk_aux` | fitting error, below the RI-MP2 fit error on the matched set (see *MP2*) | MP2-family kinds; the default with `jk` omitted for a closed-shell energy and for `rimp2` / `scs-mp2` / `oo-rimp2` optimizations, whose gradient checks its peak memory against `[memory] budget_gb` first |
+| `k_builder = "cosx"` | seminumerical (COSX) K on a grid; with `df_j_aux` named this is RIJCOSX | grid-dependent error, see below | RHF/UHF/ROHF and their Kohn–Sham variants, Coulomb operator only; analytic gradient for all six (see below) |
+| `jk = "rijk"` | RI-J + RI-K for the reference SCF of an MP2-family kind, on `jk_aux` | fitting error, below the RI-MP2 fit error on the matched set (see *MP2*) | MP2-family kinds; the default for their optimizations and frequencies, whose gradient checks its peak memory against `[memory] budget_gb` first |
 
 **Which route runs.** RHF, UHF and ROHF and their Kohn–Sham variants take
 J and K from one decision, made from `df_j_aux`, `df_k_aux`, `k_builder`, the
 functional's exact-exchange mix and the spin case. The run's `SCF J/K` line,
 the JSON log and the certificate state the route that ran, and the certificate
-lists LinK or COSX only when they actually run. For J, `name` is a fitting
-basis such as `def2-universal-jkfit`:
+lists LinK or COSX only when they actually run. An omitted key means the same
+in the CLI and in Python, for a closed and an open shell:
 
-| Functional | Spin | `df_j_aux` omitted | `df_j_aux = ""` | `df_j_aux = name` |
-|---|---|---|---|---|
-| none (Hartree–Fock) | any | four-centre J | four-centre J | RI-J on `name` |
-| any functional | closed shell | RI-J on `def2-universal-jkfit` | four-centre J | RI-J on `name` |
-| any functional | open shell | four-centre J (the CLI and the Python `run_uks` / `run_roks` / `run_dft` entry points name `def2-universal-jkfit`) | four-centre J | RI-J on `name` |
+| Run | omitted `df_j_aux` | omitted `df_k_aux` |
+|---|---|---|
+| any energy | four-centre J | exact K |
+| Kohn–Sham optimization, frequencies, MD | RI-J on `def2-universal-jkfit` | RI-K on `def2-universal-jkfit`; with a `k_builder` named, that builder |
+| Hartree–Fock optimization, frequencies, MD | four-centre J | exact K |
 
-J does not depend on the range-separation parameter ω, so a range-separated
-hybrid fits J exactly as a global hybrid does, for UKS and ROKS as for RKS.
-For K:
+`""` selects the exact route anywhere, and a basis name such as
+`def2-universal-jkfit` the fit on it. "Exact K" is the four-centre builder, or
+the one `k_builder` names. A pure functional has no K. A range-separated hybrid
+has two exchange bands, short and long range: a fit is a pair of fitters on one
+basis, and exact K builds each band from four-centre integrals (its two passes
+make an exact iteration cost more than a global hybrid's). J does not depend on
+the range-separation parameter ω.
 
-| Functional | Spin | `df_k_aux` omitted | `df_k_aux = ""` | `df_k_aux = name` |
-|---|---|---|---|---|
-| none (Hartree–Fock) | any | exact K | exact K | RI-K on `name` |
-| global hybrid | closed shell | RI-K on `def2-universal-jkfit` | exact K | RI-K on `name` |
-| global hybrid | open shell | exact K (as for J, the entry points above name the fit) | exact K | RI-K on `name` |
-| pure (no exact exchange) | any | no K | no K | no K |
-| range-separated (ω > 0) | any | short-range / long-range pair on `def2-universal-jkfit` | error | pair on `name` |
+A geometry run and an energy of the same Kohn–Sham input therefore differ by
+the fitting error. To compare them, name the same `df_j_aux` and `df_k_aux` in
+both.
 
-"Exact K" is the four-centre builder, or the one `k_builder` names. In Python,
-`run_optimize` and `run_frequencies` with `xc=` and no `df_*_aux` fit J and K on
-`def2-universal-jkfit` for RKS, UKS and ROKS alike, so a geometry run matches
-`run_uks`, `run_roks`, `run_dft` and the CLI for the same input. Under a
-range-separated hybrid in the CLI, UKS and ROKS therefore run RI-JK (NH2 /
-6-31G CAM-B3LYP moved from −55.8219504993 to −55.8219773531 Ha for UKS when
-J became fitted). `omega` tuning accepts a named `df_j_aux`.
+In Rust, `solve_rhf`, `solve_uhf` and `solve_rohf` build exact J and K when the
+fields of `RhfConfig` are unset, for every functional; `with_ks_fits()` names
+the fits of a Kohn–Sham optimization.
+`omega` tuning accepts a named `df_j_aux`.
 
 **Time for one exchange build** (seconds, butane, one thread):
 
@@ -1231,24 +1259,17 @@ density: at its default screens K(D_last) + K(ΔD) does not reproduce K(D)
 closely enough.
 `k_builder` is honoured by UHF and ROHF as well as RHF: the open-shell solvers
 build K_α and K_β from one builder instance, refreshing its density-dependent
-state per spin. `link` is skipped with a warning, never silently,
-whenever density-fitted J/K is active, and so is an explicit `direct` whenever
-exchange is not built by the direct four-centre builder (RI-K active, a pure
-functional, or a range-separated one); `direct` with RI-J alone is honoured.
-Both `link` and `cosx` are skipped with
-a warning when the functional uses no exact exchange or is range-separated
-(exchange then comes from the SR/LR fitters). For a Kohn–Sham hybrid, whose
-RI-J and RI-K are on by default, `direct` needs `df_k_aux = ""`; `link` needs
-`df_j_aux = ""` as well: the resolver keeps `link` only when J is not density
-fitted (COSX is the one K builder it pairs with RI-J), and with RI-J off J
-comes from the direct four-centre J builder.
+state per spin. A named builder leaves K unfitted, and one next to a named
+`df_k_aux` is an error. `link` beside four-centre J builds J and K in one pass;
+beside a named `df_j_aux` it builds K alone. For a range-separated hybrid
+`link` builds both bands. A builder is skipped, with a warning, only where it
+has nothing to build: any of them for a pure functional, and `cosx` for a
+range-separated one, whose exchange is then exact (`rsh_lr_exchange = "cosx"`
+is COSX for the long-range band).
 
-**RIJCOSX.** `k_builder = "cosx"` combines with density-fitted Coulomb: when
-RI-J is active (`df_j_aux` named, or the Kohn–Sham default), J comes from RI-J
-and K from COSX, as in ORCA's RIJCOSX and Psi4's DFDIRJ+COSX. COSX then
-replaces RI-K: the Kohn–Sham RI-K default is not applied, and an explicitly
-named `df_k_aux` next to `k_builder = "cosx"` is an error. `df_j_aux = ""`
-keeps exact J with COSX K. The two approximations add: on water/6-31G (HF) the
+**RIJCOSX.** With `df_j_aux` named next to `k_builder = "cosx"`, J comes from
+RI-J and K from COSX, as in ORCA's RIJCOSX and Psi4's DFDIRJ+COSX. With
+`df_j_aux` omitted an energy keeps exact J beside COSX K. The two approximations add: on water/6-31G (HF) the
 COSX error is 7.140e-6 Ha with exact J and 7.141e-6 Ha with RI-J, and the
 cross term is second order (2.8–5.8 × the product of the two errors; 7.8e-10
 Ha at the (50,110) grid, 2.3e-11 Ha at (75,302)). Gradients take J from the
@@ -1478,15 +1499,17 @@ restricted-open-shell response).
 ### Long-range exchange of range-separated hybrids
 
 A range-separated hybrid needs two exchange matrices, `K[erfc]` (short range)
-and `K[erf]` (long range). By default the closed-shell RKS solve fits both on
-`df_k_aux`; `rsh_sr_exchange = "link"` (Python) builds the short-range one
-exactly. `[scf] rsh_lr_exchange` and `rsh_lr_anchor` (the same keywords on
+and `K[erf]` (long range). An energy builds both exactly. A named `df_k_aux`,
+or the default of an optimization, fits both on one basis. The keys of this
+section mix the two on a closed shell; naming one leaves the other band on the
+fitter, `df_k_aux` or `def2-universal-jkfit`. `rsh_sr_exchange = "link"`
+(Python) builds the short-range band exactly. `[scf] rsh_lr_exchange` and `rsh_lr_anchor` (the same keywords on
 Python `run_dft`) choose the long-range builder
 (`ferric-scf/src/rsh_lr.rs`):
 
 | Setting | Long-range `K[erf]` | Error against exact erf exchange |
 |---|---|---|
-| `rsh_lr_exchange = "fitted"` (default) | erf RI-K fitter over `df_k_aux` | the fit error, 1.3e-10 Ha on water / 6-31G ωB97X |
+| `rsh_lr_exchange = "fitted"` | erf RI-K fitter over `df_k_aux` | the fit error, 1.3e-10 Ha on water / 6-31G ωB97X |
 | `rsh_lr_exchange = "cosx"` | COSX on the erf kernel, `cosx_grid` grid, no long-range RI-K tensor | the grid error: 8.6e-6 Ha at (20, 50), 2.0e-9 Ha at (60, 302) unpruned, same molecule |
 | `rsh_lr_exchange = "link"` | exact erf LinK every iteration (CSB bounds under `screening = "csam"`) | none (the reference) |
 | `rsh_lr_anchor = "link"` with `"cosx"` or `"fitted"` | the cheap builder, anchored to exact erf LinK | below 1e-13 Ha on water against `"link"`: two exact builds per SCF |
@@ -1808,63 +1831,49 @@ A closed-shell SCF with a four-centre J or K build (or COSX exchange) first
 runs a cheap density-fitted SCF on `def2-universal-jkfit` and starts from its
 density (`[scf] df_guess`, on by default; Python `df_guess=`). From that
 start the exact SCF typically needs 5 or 6 Fock builds instead of about 12
-from the atomic guess, so the pre-stage pays whenever a fitted iteration is
-much cheaper than an exact one.
+from the atomic guess.
 
-That holds for compact molecules and for larger or diffuse bases, and fails
-for long, sparse systems in small bases: there Schwarz screening keeps the
-exact build growing roughly as N², while the fitted exchange grows as
-N³ to N⁴. Left unset, `df_guess` therefore decides per run from a cost
-estimate made before any SCF iteration (the Schwarz-surviving quartets against
-the fitted work `naux·nbf²·nocc`; the run log's `df_guess_cost` record has
-the numbers):
-
-- it runs to the fitted SCF's stall point where fitted builds are very cheap
-  (benzene, alkanes, short chains);
-- it stops at a loose threshold where they are cheap but not very cheap;
-- it is skipped where a fitted build costs about as much as an exact one
-  (from about 32 waters in a chain in def2-SVP). The stderr line says so.
+Whether it runs, and where it stops, follow the input alone: never the size of
+the molecule, the free memory or an estimate of what it costs. The fitted SCF
+runs to the point where it stops improving, 25 iterations at most. When its
+integrals do not fit in memory they are recomputed in every iteration, which
+gives the same density more slowly.
 
 A Kohn-Sham pre-stage integrates XC on a coarse 50 × 110 grid: the guess only
 needs a starting density, and on the production grid its grid build and XC
 were most of its cost.
 
-MEASURED 2026-12-20, 4 threads, exact J/K, wall time per run (before = the
-previous default, tight pre-stage on the SCF's own grid; water chains on a
-flat 75 × 302 grid, the others on the default grid):
+Wall time per run, 4 threads, exact J and K:
 
-| system | policy | before | after | `df_guess = false` |
-|---|---|---:|---:|---:|
-| (H2O)8, PBE0/def2-SVP | tight | 7.41 s | 4.98 s | 7.84 s |
-| (H2O)16, PBE0/def2-SVP | tight | 19.20 s | 14.73 s | 21.29 s |
-| (H2O)24, PBE0/def2-SVP | loose | 49.68 s | 37.68 s | 48.67 s |
-| (H2O)32, PBE0/def2-SVP | skipped | 104.69 s | 78.69 s | 79.34 s |
-| (H2O)48, PBE0/def2-SVP | skipped | 320.43 s | 184.99 s | 186.64 s |
-| benzene, HF/aug-cc-pVDZ | tight | 5.73 s | 5.82 s | 8.11 s |
-| benzene, PBE0/aug-cc-pVDZ | tight | 6.34 s | 5.78 s | 7.01 s |
-| benzene, PBE0/def2-TZVP | tight | 8.43 s | 8.30 s | 11.56 s |
-| dodecane, HF/cc-pVDZ | tight | 18.89 s | 19.35 s | 35.45 s |
-| dodecane, PBE0/def2-SVP | tight | 16.56 s | 15.81 s | 30.52 s |
-| C24H50, HF/cc-pVDZ | tight | 90.41 s | 93.30 s | 181.57 s |
-| ferrocene, PBE0/def2-SVP | tight | 13.35 s | 11.47 s | 22.68 s |
-| Mo(CO)6, PBE0/def2-SVP (Mo ECP) | tight | 7.98 s | 7.44 s | 9.28 s |
+| system | with the pre-stage | `df_guess = false` |
+|---|---:|---:|
+| (H2O)8, PBE0/def2-SVP | 4.98 s | 7.84 s |
+| (H2O)16, PBE0/def2-SVP | 14.73 s | 21.29 s |
+| benzene, HF/aug-cc-pVDZ | 5.82 s | 8.11 s |
+| benzene, PBE0/aug-cc-pVDZ | 5.78 s | 7.01 s |
+| benzene, PBE0/def2-TZVP | 8.30 s | 11.56 s |
+| dodecane, HF/cc-pVDZ | 19.35 s | 35.45 s |
+| dodecane, PBE0/def2-SVP | 15.81 s | 30.52 s |
+| C24H50, HF/cc-pVDZ | 93.30 s | 181.57 s |
+| ferrocene, PBE0/def2-SVP | 11.47 s | 22.68 s |
+| Mo(CO)6, PBE0/def2-SVP (Mo ECP) | 7.44 s | 9.28 s |
 
-The Hartree-Fock rows run the same pre-stage before and after (no grid to
-coarsen, same policy), so their differences are run-to-run noise. Final
-energies agree within 5e-10 Ha across the three columns. Ferrocene needs 22
-exact iterations from the atomic guess and 6 after the pre-stage. Water with
-both O-H bonds stretched to 1.5x and N2 at 1.5x its bond length (HF and PBE0,
-def2-SVP/TZVP) reach the same energy with and without it, in 5 or 6 exact
-iterations after it against 10 to 12 without.
+The final energies agree within 5e-10 Ha. Ferrocene needs 22 exact iterations
+from the atomic guess and 6 after the pre-stage. Water with both O-H bonds
+stretched to 1.5x and N2 at 1.5x its bond length (HF and PBE0, def2-SVP/TZVP)
+reach the same energy with and without it, in 5 or 6 exact iterations after it
+against 10 to 12 without.
 
-**When to set it yourself.** Leave it unset for single-point energies. Set
-`df_guess = false` when you supply a good starting point another way (a
-reference file, `guess_basis`, a nearby geometry) or when you time the exact
-SCF alone. An explicit `df_guess = true` always runs the pre-stage, loosely
-where the estimate would have skipped it. A system whose SCF needs many more
-iterations than usual from the atomic guess (ferrocene above: 22) moves the
-balance toward the pre-stage, so try `df_guess = true` there if the skip line
-appears.
+**When to turn it off.** Set `df_guess = false`
+
+- for a long, sparse system in a small basis. Screening keeps its exact build
+  cheap while the fitted exchange grows as N³ to N⁴, so the pre-stage costs
+  more than it saves. Water chains in def2-SVP break even near 24 molecules.
+  With the pre-stage on the full grid, 32 waters took 105 s against 79 s
+  without it, and 48 waters 320 s against 187 s; the coarse grid narrows that;
+- when you supply a good starting point another way (a reference file,
+  `guess_basis`, a nearby geometry);
+- when you time the exact SCF alone.
 
 ### Secondary-basis guess (Q-Chem `BASIS2`)
 

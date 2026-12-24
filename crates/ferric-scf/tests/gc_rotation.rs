@@ -857,7 +857,7 @@ fn consumers(request: Option<Option<GcRotate>>) -> Vec<Array2<f64>> {
         .with_density_conv(1e-9)
         .with_gc_rotation(GcRotate::Off);
     cfg.xc = Some("PBE0".into());
-    // Four-centre J and K (a functional defaults to RI-JK).
+    // Four-centre J and K.
     cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::Off);
     cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::Off);
     cfg.eri = EriMode::Direct;
@@ -967,7 +967,7 @@ fn ks_and_rohf_gradients_rotated_match_unrotated() {
             .with_density_conv(1e-9)
             .with_gc_rotation(mode);
         c.xc = xc.map(Into::into);
-        // Four-centre J and K (a functional defaults to RI-JK).
+        // Four-centre J and K.
         c.df_j_aux = Some(ferric_scf::options::AuxBasis::Off);
         c.df_k_aux = Some(ferric_scf::options::AuxBasis::Off);
         c.eri = EriMode::Direct;

@@ -49,8 +49,7 @@
 //! Systems: H2O, NH3 × {RHF, PBE, B3LYP} × {6-31G, cc-pVDZ}; UHF for OH (²Π),
 //! planar CH3 (²A2''), HO2 (²A'') at 6-31G; UKS-PBE and ROHF for CH3 at 6-31G.
 //! J/K are EXACT (4-index) on both sides: `df_j_aux = df_k_aux = Some("")`,
-//! the explicit no-fit sentinel — `None` would auto-enable RI-J for closed-
-//! shell KS (`rhf.rs` `resolve_aux`). Grid: ferric's default (75,110)
+//! the explicit no-fit sentinel. Grid: ferric's default (75,110)
 //! unpruned Becke with Becke-1988 radii == the generator's PySCF grid.
 //!
 //! # Projection at a non-stationary geometry
@@ -372,7 +371,7 @@ fn scf_config(method: &str) -> (RhfConfig, FrequencyReference) {
     // does. ROHF skips stability by design in ferric (see the UHF/ROHF row).
     let unrestricted = reference == FrequencyReference::Uhf;
     let mut cfg = RhfConfig::default()
-        // Explicit EXACT J/K: `None` auto-enables RI-J for closed-shell KS.
+        // Exact J/K, named.
         .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
         .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
         .with_energy_conv(SCF_ENERGY_CONV)

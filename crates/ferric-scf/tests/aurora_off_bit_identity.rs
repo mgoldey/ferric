@@ -156,6 +156,7 @@ fn solve(case: &Case, touch_aurora: bool) -> (f64, usize, bool) {
     cfg.df_j_aux = case
         .xc
         .map(|_| ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+    cfg = cfg.with_ks_fits();
     if touch_aurora {
         cfg.aurora.enabled = false;
     }

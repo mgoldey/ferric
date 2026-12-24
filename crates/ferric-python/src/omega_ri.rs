@@ -87,7 +87,7 @@ pub(crate) fn run_omega_ri(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     omega_bohr: f64,
     method: &str,
     frozen_core: Option<FrozenCoreArg>,
@@ -107,6 +107,14 @@ pub(crate) fn run_omega_ri(
     read_reference_other_build: bool,
     scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyOmegaRiResult> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_omega_ri",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
@@ -143,8 +151,9 @@ pub(crate) fn run_omega_ri(
         method != "rpa" && mol.inner.multiplicity != 1,
         "the MP2 methods are closed-shell only (method = \"rpa\" accepts UHF)",
     )?;
-    let (rhf_config, _jk) = mp2_exact_default_config(
+    let (rhf_config, _jk) = mp2_reference_config(
         "run_omega_ri",
+        &basis_set.inner.name,
         None,
         memory_budget_gb,
         None,

@@ -243,8 +243,6 @@ def test_setup_refusals():
         FerricCalculator().set(xc="PBE")
     with pytest.raises(CalculatorSetupError, match="not available"):
         _water(method="ccsd").get_potential_energy()
-    with pytest.raises(CalculatorSetupError, match="auxbasis"):
-        _water(method="rimp2").get_potential_energy()
     with pytest.raises(CalculatorSetupError, match="functional"):
         _water(method="uks", multiplicity=3).get_potential_energy()
     with pytest.raises(PropertyNotImplementedError, match="periodic"):

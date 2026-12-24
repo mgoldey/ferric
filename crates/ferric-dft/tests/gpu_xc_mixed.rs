@@ -247,7 +247,8 @@ fn a_mixed_device_scf_matches_the_f64_host_scf() {
     let cfg = RhfConfig::default()
         .with_xc("PBE")
         .with_density_conv(1e-10)
-        .with_energy_conv(1e-8);
+        .with_energy_conv(1e-8)
+        .with_ks_fits();
     let run = |host: bool| {
         let _seam = SeamGuard::set(&FORCE_HOST, host);
         solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg).unwrap()

@@ -65,6 +65,7 @@ fn empty_and_zero_charges_reproduce_the_vacuum_roots_bit_for_bit() {
                 .with_density_conv(1e-8)
                 .with_external_potential(ext);
             cfg.xc = xc.map(str::to_string);
+            cfg = cfg.with_ks_fits();
             let scf =
                 solve_rhf(&ParallelContext::default(), &mol, &obs, op, &bounds, &cfg).unwrap();
             assert!(scf.converged);

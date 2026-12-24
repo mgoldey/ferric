@@ -502,8 +502,7 @@ fn inconsistent_fits_are_refused() {
     assert!(msg.contains("not a converged"), "{msg}");
 }
 
-/// The SAME `RhfConfig` (`df_j_aux` unset, so the SCF fits J over the default
-/// basis) drives `solve_rhf` and the Hessian.
+/// The SAME `RhfConfig` (the fits of a Kohn-Sham optimization) drives `solve_rhf` and the Hessian.
 #[test]
 fn the_same_default_config_serves_the_scf_and_the_hessian() {
     if !has_deriv2() {
@@ -517,8 +516,8 @@ fn the_same_default_config_serves_the_scf_and_the_hessian() {
         .with_dft_grid(grid_cfg())
         .with_max_iter(200)
         .with_energy_conv(1e-13)
-        .with_density_conv(1e-11);
-    assert!(cfg.df_j_aux.is_none());
+        .with_density_conv(1e-11)
+        .with_ks_fits();
     let prod = solve_rhf(
         &ctx,
         &r.mol,

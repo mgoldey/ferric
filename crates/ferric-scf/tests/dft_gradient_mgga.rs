@@ -42,6 +42,7 @@ fn cfg_for(xc: &str) -> RhfConfig {
         .with_dft_grid(ferric_dft::grid::AtomicGridConfig::default())
         .with_xc(xc)
         .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_ks_fits()
         .with_energy_conv(1e-9)
         .with_density_conv(1e-8)
         .with_max_iter(500)

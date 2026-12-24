@@ -32,6 +32,7 @@ fn cfg() -> RhfConfig {
         .with_energy_conv(1e-8)
         .with_density_conv(1e-8)
         .with_max_iter(500)
+        .with_ks_fits()
 }
 
 fn fd_gradient(xyz: &str, basis_name: &str, delta: f64) -> Array2<f64> {

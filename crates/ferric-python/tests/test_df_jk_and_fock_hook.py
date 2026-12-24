@@ -136,7 +136,8 @@ def test_zero_hook_is_bit_identical_to_no_hook():
 
 def test_zero_hook_is_bit_identical_in_run_dft():
     mol, bs, _ = _water("sto-3g")
-    plain = ferric.run_dft(mol, bs, functional="PBE", **TIGHT)
+    # A hooked SCF has no DF-guess pre-stage: the same start for both.
+    plain = ferric.run_dft(mol, bs, functional="PBE", df_guess=False, **TIGHT)
     hooked = ferric.run_dft(mol, bs, functional="PBE", fock_hook=_zero_hook, **TIGHT)
     assert hooked.total_energy == plain.total_energy
 
@@ -446,8 +447,7 @@ def test_run_uhf_refuses_settings_that_ignore_the_hook(kwargs, match):
 # ── hooks under density fitting ──
 #
 # The hooked solvers take the same RhfConfig, so df_j_aux / df_k_aux apply
-# to a hooked SCF exactly as to a plain one (run_dft's RI-J/RI-K defaults
-# included). Same anchors as above, with the fits on.
+# to a hooked SCF exactly as to a plain one. Same anchors as above, with the fits on.
 
 DF = {"df_j_aux": "cc-pvdz-ri", "df_k_aux": "cc-pvdz-ri"}
 

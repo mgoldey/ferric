@@ -486,7 +486,7 @@ impl PreparedSystem {
         if !plan.run() {
             return Ok((plain()?, None));
         }
-        let (r, pre) = plan.scope(|| guessed(&plan.aux))?.split();
+        let (r, pre) = guessed(&plan.aux)?.split();
         Ok((r, Some(pre)))
     }
 

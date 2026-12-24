@@ -462,13 +462,4 @@ mod tests {
             assert!(err.contains(needle), "{toml}: {err}");
         }
     }
-
-    #[test]
-    fn omitted_jk_is_exact_with_f12() {
-        let c = cfg("[f12]\ncabs = \"cc-pvdz-f12-optri\"\n", "rimp2", 1);
-        let j = c.omitted_scf_jk();
-        assert!(j.why.contains("[f12]"), "{}", j.why);
-        let plain = cfg("", "rimp2", 1).omitted_scf_jk();
-        assert!(plain.why.contains("MP2-family"), "{}", plain.why);
-    }
 }

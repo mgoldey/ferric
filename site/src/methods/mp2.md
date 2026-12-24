@@ -134,24 +134,22 @@ every MP2-family Python driver (`[scf] jk` in the CLI, task `energy`, and
 basis. It is never the MP2 `auxbasis`, because an MP2-fit set used for K costs
 mHa.
 
-In the CLI an omitted `[scf] jk` gives a closed-shell energy of these kinds,
-a closed-shell `rimp2`, `scs-mp2` or `oo-rimp2` optimization, and an
-open-shell `rimp2` or `scs-mp2` optimization,
-`"rijk"` on the JK-fit set matched to the orbital basis: `cc-pvtz-jkfit` for
-cc-pVDZ and cc-pVTZ, `cc-pvqz-jkfit` for cc-pVQZ, `aug-cc-pvXz-jkfit` for
-aug-cc-pVXZ, `def2-universal-jkfit` for every other basis. The reference stays
-four-centre for an open-shell energy and for an input that sets a key only
-the four-centre route reads (`k_builder`, `eri`, `screening`,
-`df_increments`, `df_guess = true`, `df_guess_aux`). `rs-mp2-rpa` takes
-`"rijk"` on `def2-universal-jkfit`. The run prints `Reference SCF J/K:` with
-the route, its aux set and why it was chosen, and the certificate lists the fit
-as `scf ri-j` and `scf ri-k` with the aux set (an optimization's `gradient`
-line names the RI-JK reference). `jk = "exact"` gives the four-centre
-reference. Python's `run_optimize` resolves an omitted `scf_jk` for
-`method="rimp2"`, `"scs-mp2"` and `"oo-rimp2"` the same way (four-centre for
-`oo-rimp2` when `scf_eri` is set). The energy entry points' `scf_jk` keyword
-defaults to `"exact"` (`jk_auxbasis` default `def2-universal-jkfit`). Every
-result echoes `scf_jk` and `jk_auxbasis`.
+With the setting omitted, every energy uses the exact reference, closed and
+open shell, in the CLI and in Python. The optimizations and frequencies of
+`rimp2`, `scs-mp2`, `oo-rimp2`, `att-rimp2` and `scs-mp2-2terfc` default to
+`"rijk"`, unless the input sets a key only the four-centre route reads
+(`k_builder`, `eri`, `screening`, `df_increments`, `df_guess = true`,
+`df_guess_aux`). A `"rijk"` or `"rijcosx"` without a named set uses the JK-fit
+set matched to the orbital basis, whether you wrote the mode out or it is the
+default: `cc-pvtz-jkfit` for cc-pVDZ and cc-pVTZ, `cc-pvqz-jkfit` for cc-pVQZ,
+`aug-cc-pvXz-jkfit` for aug-cc-pVXZ, `def2-universal-jkfit` for every other
+basis. The run prints `Reference SCF J/K:` with the route, its aux set and why
+it was chosen, and the certificate lists the fit as `scf ri-j` and `scf ri-k`
+with the aux set (an optimization's `gradient` line names the RI-JK
+reference). Every Python result echoes `scf_jk` and `jk_auxbasis`.
+
+An energy and an optimization of the same input therefore differ by the
+fitting error of the reference. Name `jk` in both to compare them.
 
 **Memory of the fitted gradient.** The gradient on an RI-JK reference keeps
 the reference's RI-J and RI-K tensors for the Z-vector and differentiates the
@@ -190,12 +188,12 @@ matched set halves the total shift relative to def2-universal-jkfit and stays
 below the fit error; both shifts are positive, so they add: on propane/cc-pVTZ
 the deviation from conventional MP2 grows from 91 to 155 µHa. Named
 f32 RI-J storage (`ri_j_precision = "f32"`) moves the fitted octane energy by 2.7 µHa (cc-pVDZ)
-and 3.9 µHa (cc-pVTZ), toward the four-centre value. On butane/cc-pVDZ the
-default moves `rimp2`, `scs-mp2`, `att-rimp2`, `laplace-sos-mp2` and
+and 3.9 µHa (cc-pVTZ), toward the four-centre value. On butane/cc-pVDZ
+`jk = "rijk"` moves `rimp2`, `scs-mp2`, `att-rimp2`, `laplace-sos-mp2` and
 `oo-rimp2` alike, by +30 to +32 µHa.
 
 An unknown mode, `jk_auxbasis` with `"exact"`, or a `k_builder` the mode would
-override is an error (so is any `k_builder` on `rs-mp2-rpa`'s RI-JK default, in the CLI as in Python). A
+override is an error. A
 `jk_auxbasis` whose name lacks "jkfit" draws a warning. `oo-rimp2` accepts
 `"exact"` and `"rijk"`: orbital optimisation rebuilds J/K at every orbital step
 on the reference's own route, so under `"rijk"` its HF energy, orbital steps
@@ -205,8 +203,8 @@ molecule follows an RI-JK reference the same way, per spin. In the CLI a fitted
 reference cannot be combined with `[scf] df_increments` (an exact-J/K scheme)
 or an explicit `df_guess = true`, and it skips the default DF-guess
 pre-stage. At aug-cc-pVTZ
-the four-centre SCF is most of an MP2 single point, so a fitted reference is the
-usual choice for interaction-energy benchmarks. The fitting error is small and
+the four-centre SCF is most of an MP2 single point, so name a fitted reference
+for interaction-energy benchmarks. The fitting error is small and
 largely cancels in a counterpoise-corrected interaction energy. Measured with
 PySCF DF-MP2 (frozen core, `aug-cc-pvXz-ri` for MP2) on the S66 water dimer:
 
@@ -227,7 +225,30 @@ well-separated dimer against twice the monomer
 
 **Knobs.** `frozen_core` defaults to 0 (all electrons correlated). Several
 published parameterizations below assume frozen core, so set it when you use
-them.
+them. An omitted `auxbasis` is the RI set matched to the orbital basis; with
+none bundled (STO-3G, the Pople and pcseg sets) or one that lacks
+an element of the molecule, it is `cc-pvdz-ri` with a warning that names better
+choices. The CLI and the Python drivers follow the same rule, and
+`ferric.matched_ri_auxbasis("cc-pvtz")` returns the matched name.
+
+### Making it faster
+
+The reference SCF is usually the larger part of an RI-MP2 energy, so start
+there. Each of these is a choice you name:
+
+| Choice | CLI | Python `run_rimp2` | What changes |
+|---|---|---|---|
+| RI-JK reference | `[scf] jk = "rijk"` | `scf_jk="rijk"` | The SCF's J and K are fitted on the matched JK-fit set. |
+| RIJCOSX reference | `[scf] jk = "rijcosx"` | `scf_jk="rijcosx"` | J is fitted and K built on a grid. For large basis sets where the RI-JK tensors do not fit in memory. |
+| LinK reference | `[scf] k_builder = "link"` | `k_builder="link"` | Still exact; faster on long systems. |
+| Frozen core | `[mp2] frozen_core = "auto"` | `frozen_core="auto"` | The core electrons are left out of the correlation. This is a different energy, not an approximation to the all-electron one: use it on every species you compare. |
+
+n-decane / def2-SVP RI-MP2, 4 threads, one run each: 8.0 s with the exact
+reference and 3.2 s with `jk = "rijk"`, a total energy 2.4e-4 Ha apart.
+
+`jk_aux` (Python `jk_auxbasis`) names another JK-fit set. Use one reference for
+every energy you subtract. [SCF: Making it faster](./scf.md#making-it-faster)
+has the same choices for Hartree–Fock and DFT.
 
 ## Attenuated MP2
 

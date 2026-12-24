@@ -702,22 +702,16 @@ pub fn eval_j_seeded(
 ///
 /// Both states must build J the same way, or the IP (and ω*) inherits the
 /// difference: measured 2.3e-5 to 2.8e-5 Ha in the IP for ωB97X-V/def2-SVP
-/// H2O, ≈1.4e-4 Bohr⁻¹ in ω*. The cation is range-separated UKS, and
-/// `solve_uhf` takes no auto-default aux, while `solve_rhf` auto-selects RI-J
-/// for a functional when `df_j_aux` is unset. So an unset `df_j_aux` resolves
-/// to exact J (`Some("")`) for both states; `""` or a named aux basis reaches
-/// both solvers as given, which fit J on it identically (the J/K route,
+/// H2O, ≈1.4e-4 Bohr⁻¹ in ω*. An unset `df_j_aux` or `df_k_aux` is the exact
+/// four-centre build for both states; `""` or a named aux basis reaches both
+/// solvers as given, which fit J on it identically (the J/K route,
 /// `ferric_scf::resolve_jk_route`).
 pub fn state_scf_config(cfg: &OmegaTuneConfig, omega: f64) -> Result<RhfConfig, FerricError> {
-    let mut scf = RhfConfig {
+    Ok(RhfConfig {
         xc: Some(cfg.functional.clone()),
         xc_omega: Some(omega),
         ..cfg.scf.clone()
-    };
-    if scf.df_j_aux.is_none() {
-        scf.df_j_aux = Some(crate::options::AuxBasis::Off);
-    }
-    Ok(scf)
+    })
 }
 
 /// Index of the already-evaluated ω NEAREST to `omega`, or `None` when there

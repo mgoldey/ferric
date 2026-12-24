@@ -119,7 +119,7 @@ fn library_energy(functional: &str) -> f64 {
 #[test]
 fn cli_kpoint_ksdft_equals_library_solve_krks_bit_for_bit() {
     for (tag, kind, dft, functional) in [
-        ("lda", "ksdft", "", "LDA"),
+        ("lda", "ksdft", "[dft]\nfunctional = \"LDA\"", "LDA"),
         ("pbe", "rhf", "[dft]\nfunctional = \"PBE\"", "PBE"),
         ("pbe0", "ksdft", "[dft]\nfunctional = \"PBE0\"", "PBE0"),
     ] {

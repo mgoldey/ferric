@@ -2671,6 +2671,7 @@ mod tests {
             .with_density_conv(1e-9)
             .with_max_iter(200);
         cfg.xc = xc.map(str::to_string);
+        cfg = cfg.with_ks_fits();
         let scf = solve_rhf(&ParallelContext::default(), &mol, &obs, op, &bounds, &cfg).unwrap();
         assert!(scf.converged);
         Case {

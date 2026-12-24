@@ -145,10 +145,8 @@ impl PyRsMp2RpaResult {
 ///
 /// On ROHF orbitals (`read_reference`) `total_energy` includes `e_singles`.
 ///
-/// `scf_jk` / `jk_auxbasis` work as in `run_rimp2`, BUT THE DEFAULT DIFFERS:
-/// this entry point has always used RI-JK, so `scf_jk` defaults to "rijk"
-/// (on "def2-universal-jkfit") here, not "exact". Pass `scf_jk="exact"` for
-/// four-centre J/K. A `k_builder` under "rijk" is a ValueError (it used to
+/// `scf_jk` / `jk_auxbasis` work as in `run_rimp2` (default "exact"), except
+/// that `jk_auxbasis` alone selects "rijk". A `k_builder` under "rijk" is a ValueError (it used to
 /// be ignored with a warning). The mode actually used is echoed as
 /// `result.scf_jk` / `result.jk_auxbasis`.
 ///
@@ -260,13 +258,13 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None, omega_ang=None, omega_bohr=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None, omega_ang=None, omega_bohr=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rs_mp2_rpa(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     omega: Option<&Bound<'_, PyAny>>,
     frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
@@ -292,6 +290,14 @@ pub(crate) fn run_rs_mp2_rpa(
     omega_ang: Option<&Bound<'_, PyAny>>,
     omega_bohr: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyAny>> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_rs_mp2_rpa",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     if n_quad == Some(0) {
         return Err(crate::errors::input_err("n_quad must be at least 1"));
     }
@@ -316,15 +322,15 @@ pub(crate) fn run_rs_mp2_rpa(
         read_reference_other_build,
     )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
-    // The default differs from the other MP2 entry points: this one has
-    // always used RI-JK on def2-universal-jkfit (same convention as pdep-rpa).
+    // `jk_auxbasis` alone has always selected RI-JK here.
+    let scf_jk = scf_jk.or(jk_auxbasis.map(|_| "rijk"));
     let (cfg_rhf, jk) = mp2_reference_config(
         "run_rs_mp2_rpa",
+        &basis_set.inner.name,
         k_builder,
         memory_budget_gb,
         scf_jk,
         jk_auxbasis,
-        ferric_scf::scf_jk::ScfJkMode::RiJk,
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
         scf_ri_j_precision,
     )?;
@@ -1041,7 +1047,7 @@ impl PyPdepRpaResult {
 /// doubles). It keeps the static-eigenbasis route (`result.route`).
 #[pyfunction]
 #[pyo3(signature = (
-    mol, basis_set, auxbasis,
+    mol, basis_set, auxbasis=None,
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     run_diagnostics=false, k_builder=None, chi0_sparsity=None,
@@ -1065,7 +1071,7 @@ pub(crate) fn run_pdep_rpa(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     frozen_core: Option<FrozenCoreArg>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
@@ -1118,6 +1124,14 @@ pub(crate) fn run_pdep_rpa(
     read_reference_other_build: bool,
     scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyPdepRpaResult> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_pdep_rpa",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
@@ -1213,9 +1227,8 @@ pub(crate) fn run_pdep_rpa(
         // an SCF residual that the Z-vector does not remove.
         scf_config.density_conv = 1e-9;
     }
-    // Same opt-out spellings as run_rhf; unset keeps the exact four-centre J/K
-    // (the CLI's pdep-rpa reference defaults to RI-JK on def2-universal-jkfit).
-    let mut scf_config = df_aux.apply(scf_config);
+    // Same opt-out spellings as run_rhf; unset is the exact four-centre J/K.
+    let mut scf_config = df_aux.apply(scf_config)?;
     scf_config.external_potential = build_external_potential(point_charges, external_field);
     scf_config.pcm = pcm;
     let df_guess =
@@ -1321,7 +1334,7 @@ pub(crate) fn run_pdep_rpa(
 /// (`run_u_gw`'s). `dm0` together with a reference-file keyword is refused.
 #[pyfunction]
 #[pyo3(signature = (
-    mol, basis_set, auxbasis, *,
+    mol, basis_set, auxbasis=None, *,
     reference=None, dm0=None,
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
@@ -1337,7 +1350,7 @@ pub(crate) fn run_u_pdep_rpa(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     reference: Option<&str>,
     dm0: Option<&Bound<'_, PyAny>>,
     frozen_core: Option<FrozenCoreArg>,
@@ -1362,6 +1375,14 @@ pub(crate) fn run_u_pdep_rpa(
     energy_only: bool,
     scf_mom_after_iter: Option<usize>,
 ) -> PyResult<PyPdepRpaResult> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_u_pdep_rpa",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use ferric_rpa::config::Chi0Sparsity;
     const WHO: &str = "run_u_pdep_rpa";
@@ -1422,7 +1443,7 @@ pub(crate) fn run_u_pdep_rpa(
         k_builder,
         budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
-    )?);
+    )?)?;
     scf_config.mom_after_iter = scf_mom_after_iter.unwrap_or(0);
     let (scf, read_from) = match dm0 {
         Some(d) => {
@@ -1656,7 +1677,7 @@ fn rpax_channel_dict<'py>(
 /// Returns `run_rpax`'s dict with `uhf_energy` in place of `rhf_energy` and `route = "ri"`.
 #[pyfunction]
 #[pyo3(signature = (
-    mol, basis_set, auxbasis, frozen_core=None, operator=None,
+    mol, basis_set, auxbasis=None, frozen_core=None, operator=None,
     k_builder=None, memory_budget_gb=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None,
     save_reference=None, read_reference=None, reference_file=None,
@@ -1667,7 +1688,7 @@ pub(crate) fn run_u_rpax(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     frozen_core: Option<FrozenCoreArg>,
     operator: Option<OperatorSpec>,
     k_builder: Option<&str>,
@@ -1681,6 +1702,14 @@ pub(crate) fn run_u_rpax(
     reference_file: Option<String>,
     read_reference_other_build: bool,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_u_rpax",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     const WHO: &str = "run_u_rpax";
     // Every keyword is checked before the SCF.
     let fc = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?.unwrap_or(0);

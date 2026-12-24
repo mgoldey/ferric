@@ -1,7 +1,6 @@
 //! A DF-K fitter is built only when its K reaches the Fock matrix.
 //!
-//! `run_dft` names `def2-universal-jkfit` for `df_k_aux` on EVERY functional,
-//! and `solve_rhf` used to honour that for a pure GGA: it built the DfK and ran
+//! `solve_rhf` used to honour a named `df_k_aux` for a pure GGA: it built the DfK and ran
 //! `build_from_occ` every iteration, then multiplied the K by k_mix = 0
 //! (danuglipron PBE/STO-3G: setup:df_fitters 91 s, jk_build 33 s). The gate
 //! that removes it must (a) not move a pure functional's energy and (b) not

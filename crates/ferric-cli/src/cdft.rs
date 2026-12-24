@@ -383,7 +383,7 @@ pub fn run(
     config.cdft_stability_descent = c
         .stability_descent
         .unwrap_or(defaults.cdft_stability_descent);
-    crate::log_jk_path(&config, true);
+    crate::log_jk_path(&config);
     let r = ferric_scf::cdft_driver::solve_cdft_uhf(ctx, mol, prep, bs, bounds, &config)
         .map_err(CliError::msg)?;
     let max_constraint_error = r.max_residual();

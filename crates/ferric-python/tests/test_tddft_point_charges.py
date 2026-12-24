@@ -7,9 +7,8 @@ JSON (testdata/reference/validation/tddft_embedded/).
 
 Bars: `TOL_EV = 2e-5` eV is the Rust test's bar (SCF convergence of the two
 codes; the grid, the RI-JK reference SCF in f64 and the response RI are
-matched by the kwargs below). The HF route of `run_tddft` converges an
-exact-integral RHF while the reference fits J and K over def2-universal-jkfit,
-so for HF only the field-induced shift is compared, to `HF_SHIFT_TOL_EV`: the
+matched by the kwargs below). The HF case below leaves J and K exact while
+the reference fits them over def2-universal-jkfit, so for HF only the field-induced shift is compared, to `HF_SHIFT_TOL_EV`: the
 RI-JK error of the roots themselves (3.8e-4 eV on water) cancels in the shift
 to 1.5e-5 eV or less on the cases below.
 
@@ -44,6 +43,8 @@ MATCHED = dict(
     grid_prune="none",
     grid_weight_cut=0,
     grid_partition="becke",
+    df_j_aux="def2-universal-jkfit",
+    df_k_aux="def2-universal-jkfit",
     scf_ri_j_precision="f64",
     scf_density_conv=1e-8,
 )

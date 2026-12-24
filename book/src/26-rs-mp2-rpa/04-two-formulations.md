@@ -414,8 +414,9 @@ third order for any fit.
 ## A run on water {#two-formulations-run}
 
 Water in cc-pVDZ, both formulations and both attenuators at their defaults,
-from the `18375bead` build. `run_rs_mp2_rpa` uses RI-JK for the reference by
-default; `scf_jk="exact"` gives the exact-J/K reference the anchors use. The
+from the `18375bead` build, whose default reference was RI-JK on
+`def2-universal-jkfit`. The default is now the exact-J/K reference the anchors
+use. The
 `os.environ` line points at the repository's `terf-tables/`:
 
 ```python

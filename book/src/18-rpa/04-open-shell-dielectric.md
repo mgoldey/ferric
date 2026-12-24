@@ -224,8 +224,8 @@ range split, to SR-MP2 + LR-RPA (section @sec:two-formulations-open-shell).
 The `[rpa]` options of section @sec:pdep apply. The CLI runs UHF with maximum
 overlap after five DIIS iterations before the RPA step, to keep the
 occupation pattern of an open-shell atom from reordering. The OH radical in
-cc-pVDZ, from the `1d8589149` CLI build (default RI-JK SCF, every option at
-its default):
+cc-pVDZ, from the `1d8589149` CLI build (RI-JK SCF, that build's default; every
+other option at its default):
 
 ```toml
 [molecule]

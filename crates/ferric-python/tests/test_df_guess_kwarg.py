@@ -143,11 +143,14 @@ def test_run_dft_hybrid_exact_k(water, dz):
     assert on.iterations < off.iterations, (on.iterations, off.iterations)
 
 
-def test_run_dft_default_fits_jk_so_unset_stays_off(water, dz):
+def test_run_dft_unset_runs_unless_jk_are_fitted(water, dz):
     r = ferric.run_dft(water, dz, functional="PBE0", **TIGHT)
+    assert r.df_guess["ran"] is True and r.df_guess["reason"] is None
+    fit = {"df_j_aux": "def2-universal-jkfit", "df_k_aux": "def2-universal-jkfit"}
+    r = ferric.run_dft(water, dz, functional="PBE0", **fit, **TIGHT)
     assert r.df_guess["ran"] is False and "no four-centre" in r.df_guess["reason"]
     with pytest.raises(ValueError, match="no four-centre"):
-        ferric.run_dft(water, dz, functional="PBE0", df_guess=True, **TIGHT)
+        ferric.run_dft(water, dz, functional="PBE0", df_guess=True, **fit, **TIGHT)
 
 
 # The correlated drivers that solve their own closed-shell reference take
@@ -213,7 +216,15 @@ DRIVERS = [
         {"df_j_aux": "def2-universal-jkfit", "df_k_aux": "def2-universal-jkfit"},
         "no four-centre",
     ),
-    (_gw, {"xc": "PBE"}, "no four-centre"),
+    (
+        _gw,
+        {
+            "xc": "PBE",
+            "df_j_aux": "def2-universal-jkfit",
+            "df_k_aux": "def2-universal-jkfit",
+        },
+        "no four-centre",
+    ),
 ]
 IDS = ["run_rimp2", "run_eom_ccsd", "run_adc2", "run_adc3", "run_pdep_rpa", "run_gw"]
 
@@ -246,8 +257,7 @@ def test_tddft_scf_df_guess(water, dz, dz_ri):
     on = omegas()
     np.testing.assert_array_equal(omegas(scf_df_guess=True), on)
     assert np.abs(omegas(scf_df_guess=False) - on).max() < 2e-6
-    with pytest.raises(ValueError, match="does not apply here: no four-centre"):
-        omegas(functional="PBE", scf_df_guess=True)
+    omegas(functional="PBE", scf_df_guess=True)
     with pytest.raises(ValueError, match="closed-shell solve only"):
         omegas(reference="unrestricted", scf_df_guess=True)
 

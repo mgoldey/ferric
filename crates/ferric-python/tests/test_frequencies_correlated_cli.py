@@ -166,8 +166,6 @@ def test_pdep_rpa_equals_the_cli_bit_for_bit(tmp_path, h2):
 
 
 def test_att_rimp2_refusals(h2):
-    with pytest.raises(ValueError, match="auxbasis"):
-        ferric.run_frequencies(h2, "cc-pvdz", method="att-rimp2")
     with pytest.raises(ValueError, match="not read by"):
         ferric.run_frequencies(
             h2, "cc-pvdz", method="att-rimp2", auxbasis=AUX, xc="pbe"
@@ -333,8 +331,6 @@ def test_oo_rimp2_loop_kwargs_reach_the_orbital_optimization(tmp_path, h2):
 def test_mp2_family_frequency_refusals(h2):
     oh = ferric.Molecule.from_xyz_string(OH, 0, 2)
     for method in ("rimp2", "scs-mp2", "oo-rimp2"):
-        with pytest.raises(ValueError, match="auxbasis"):
-            ferric.run_frequencies(h2, "cc-pvdz", method=method)
         refused = [{"xc": "pbe"}, {"hessian": "fd"}]
         if method == "oo-rimp2":
             refused += [{"scf_eri": "direct"}, {"scf_max_iter": 50}]

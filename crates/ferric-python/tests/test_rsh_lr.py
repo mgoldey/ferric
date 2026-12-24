@@ -27,7 +27,7 @@ def setup():
 @pytest.fixture(scope="module")
 def fitted(setup):
     mol, bs = setup
-    return ferric.run_dft(mol, bs, XC)
+    return ferric.run_dft(mol, bs, XC, rsh_lr_exchange="fitted")
 
 
 @pytest.fixture(scope="module")
@@ -36,9 +36,9 @@ def link(setup):
     return ferric.run_dft(mol, bs, XC, rsh_lr_exchange="link")
 
 
-def test_default_is_fitted_and_unchanged(setup, fitted):
+def test_fitted_names_ri_k(setup, fitted):
     mol, bs = setup
-    again = ferric.run_dft(mol, bs, XC, rsh_lr_exchange="fitted")
+    again = ferric.run_dft(mol, bs, XC, df_k_aux="def2-universal-jkfit")
     assert again.total_energy == fitted.total_energy
     assert again.iterations == fitted.iterations
     assert fitted.rsh_lr is None

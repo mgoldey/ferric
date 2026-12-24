@@ -123,12 +123,12 @@ class Job:
 def _with_f64_rij(fn, *args, **kwargs):
     """Call a ferric SCF driver with f64 RI-J storage when it runs Kohn-Sham.
 
-    Kohn-Sham runs RI-J, whose f32 storage default jitters the energy between
-    nearby geometries by ~0.3 % of the gradient (the plugin's finite-difference
-    test fails on it); ferric's own geometry drivers default to f64 for that
-    reason. Single points use it too, so every energy the plugin reports lies
-    on one surface. ferric releases before that default (<= 0.1.0rc10) store
-    f64 already and have no such keyword.
+    ferric up to 0.1.0rc13 fits J by default and stores it in f32, which jitters
+    the energy between nearby geometries by ~0.3 % of the gradient (the plugin's
+    finite-difference test fails on it). Single points ask for f64 too, so every
+    energy the plugin reports lies on one surface. Later releases build J
+    exactly and warn that the setting is unused. ferric releases before the f32
+    default (<= 0.1.0rc10) have no such keyword.
     """
     if "xc" in kwargs or "functional" in kwargs:
         try:

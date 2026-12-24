@@ -108,7 +108,8 @@ fn rks_pbe_newton_engages_gga_fxc_and_matches_diis() {
         .with_energy_conv(1e-9)
         .with_density_conv(1e-7)
         .with_max_iter(200)
-        .with_level_shift(0.2);
+        .with_level_shift(0.2)
+        .with_ks_fits();
     let mut cfg_newton = cfg_diis.clone();
     cfg_newton.newton_trigger = 1e-2;
 
@@ -760,7 +761,8 @@ fn rsh_newton_trigger_runs_no_hvp() {
         .with_xc("wB97X-V")
         .with_energy_conv(1e-9)
         .with_density_conv(1e-7)
-        .with_max_iter(200);
+        .with_max_iter(200)
+        .with_ks_fits();
     cfg.newton_trigger = 1e-2;
     let before = hvp_calls_on_this_thread();
     let res = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();

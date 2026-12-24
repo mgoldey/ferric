@@ -206,10 +206,13 @@ dft = ferric.run_dft(water, bs_dz, functional="b3lyp")
 print(f"B3LYP {dft.total_energy:.10f}")
 ```
 
-`run_dft` is closed-shell only, and its default functional is LDA. It uses
-density fitting by default (`def2-universal-jkfit`); `run_rhf` does not. Every
-functional gets RI-J; a global hybrid also gets RI-K, and a range-separated
-one two RI-K fitters (short- and long-range); a pure functional builds no RI-K.
+`run_dft` is closed-shell only, and `functional=` is required. J and K are
+exact, as in `run_rhf`. `df_j_aux="def2-universal-jkfit"` fits J (RI-J) and
+`df_k_aux="def2-universal-jkfit"` fits K (RI-K): several times faster, with an
+error that grows with the molecule
+([Making it faster](../methods/scf.md#making-it-faster)). A range-separated
+functional gets two RI-K fitters (short- and long-range); a pure functional
+builds no K.
 For a range-separated functional, `rsh_sr_exchange="link"` builds the
 short-range exchange exactly with LinK each iteration and fits only the
 long-range part; pair it with `screening="csb"`, the quartet bound that makes
@@ -224,10 +227,14 @@ builder to exact LinK, which takes two exact builds per SCF and reports an
 energy exact at the anchor and through first order in the density change,
 with the second-order term from the cheap builder (see
 [long-range exchange of range-separated hybrids](../methods/scf.md#long-range-exchange-of-range-separated-hybrids)).
-Pass `df_j_aux="exact"` for conventional four-centre Coulomb when you
-compare against an exact-Coulomb code. `run_uks`, `run_roks`, `run_optimize` and
-`run_frequencies` with `xc=` take the same default for RKS, UKS and ROKS alike, so a
-geometry run and a single point of the same input use the same J/K. The RI-J tensor is stored in f64,
+`run_uks`, `run_roks` and the reference SCF of every correlated energy are exact
+by default too. `run_optimize`, `run_frequencies` and `run_aimd` with `xc=` fit
+both on `def2-universal-jkfit`, for RKS, UKS and ROKS alike, so name the same
+`df_j_aux` and `df_k_aux` (or `"exact"`) when you compare their energies with a
+single point. `ferric.default_scf_jk("ks", basis, task="geometry")` returns what
+an omitted setting means, for any reference and task, and
+`ferric.matched_jk_auxbasis(basis)` and `ferric.matched_ri_auxbasis(basis)` name
+the fitting sets built for an orbital basis. A named RI-J tensor is stored in f64,
 whatever the task, the system size or the memory. `ri_j_precision="f32"` stores
 it in f32 at every size (half the memory; about 1e-7 Ha per atom of energy
 shift, see [RI-J tensor precision](../methods/scf.md#ri-j-tensor-precision)),
@@ -242,11 +249,9 @@ tensor is sized by its own auxiliary basis: RI-K's has
 `naux_K * nbf * (nbf + 1) / 2` elements (`naux_K * nbf**2` in a `[gpu]` mode
 that may build K on the device), RI-J's at most `naux_J * nbf * (nbf + 1) / 2`
 (Schwarz pair screening can drop AO pairs). `BasisSet.n_functions(mol)` gives
-`nbf` and each `naux`. For a global hybrid, `df_k_aux=""` selects exact
-four-centre K and builds no RI-K tensor. While RI-K is active `k_builder` is
-ignored with a warning: `k_builder="direct"` needs `df_k_aux=""`, and
-`"link"` needs `df_j_aux=""` as well, since RI-J replaces the four-centre
-pass LinK builds J and K in. Wherever a driver takes `df_j_aux` / `df_k_aux`, the value
+`nbf` and each `naux`. `k_builder` names the builder of an exact K; next to a
+named `df_k_aux` it raises. `k_builder="cosx"` with `df_j_aux` named is
+RIJCOSX. Wherever a driver takes `df_j_aux` / `df_k_aux`, the value
 may also be a `BasisSet` object, which is then the fitting basis itself; a
 trimmed or edited fitting set built with `BasisSet.from_bse_json` runs
 through the same SCF, gradients, Hessians and checkpoints as a bundled one. A
@@ -268,7 +273,7 @@ the open-shell entry points are `run_uks(mol, bs, "pbe")` (unrestricted) and
 as a required argument, return the `UhfResult` of `run_uhf` (α and β densities,
 orbital energies, MOs and occupations, `certificate`) and accept
 `with_gradient=True` for the analytic gradient. Their SCF settings are
-`run_dft`'s (RI-J/RI-K through `def2-universal-jkfit`, the production grid,
+`run_dft`'s (exact J and K unless a fit is named, the production grid,
 `dm0=(D_a, D_b)`), and they take `k_builder` (with the `cosx_*` settings),
 `solvent` and `fock_hook`. `run_roks` has no COSX final-grid pass: the default
 one is skipped, and `cosx_final_pass=True` or a `cosx_final_grid` raises.
@@ -488,8 +493,6 @@ r = ferric.run_pdep_rpa(
     properties=True,
     c6_source="pdep",                     # "ts" (default), "pdep" or "mbd"
     c6_partition="becke",                 # unset: the source's default
-    df_j_aux="def2-universal-jkfit",      # the CLI's reference SCF is RI-JK
-    df_k_aux="def2-universal-jkfit",
 )
 r.alpha_tensor          # (3, 3) molecular static polarizability
 r.alpha_atomic          # (N, 3, 3) per-atom intrinsic Becke polarizability
@@ -512,11 +515,8 @@ and `c6_aniso` are per-atom-pair tensors that depend on the partition, and the
 partition-independent molecular value is `c6_molecular_iso`.
 
 For the same settings the arrays are bitwise the CLI's NPZ arrays, because
-both call one library function. "Same settings" includes the reference SCF:
-the CLI's `pdep-rpa` reference uses RI-JK on `def2-universal-jkfit` and a
-DF-guess pre-stage, while `run_pdep_rpa` uses exact J/K and no pre-stage unless
-`df_j_aux=` / `df_k_aux=` are passed, so a default Python run and a default CLI
-run differ at the SCF convergence level (about 5e-14 with tight thresholds).
+both call one library function. "Same settings" includes the reference SCF,
+whose J and K are exact by default in both.
 
 A property that fails is `None`, listed in `r.property_gaps`, and raised as a
 `RuntimeWarning` (the same text the CLI prints, e.g. a skipped TS C6). With
@@ -925,7 +925,7 @@ See [Constrained DFT](../methods/cdft.md) for a worked example.
 | Name | Purpose | CLI |
 |---|---|---|
 | `run_optimize` | Geometry optimization (basis by name). `method="scf"` (default): RHF/UHF/ROHF, RKS/UKS/ROKS with `xc=` (`reference=`, unset: by multiplicity), `dispersion=` as in `run_dft`, `df_j_aux` / `df_k_aux` as in `run_frequencies`; `method="rimp2"` (`auxbasis=`, `scf_jk="exact"`/`"rijk"`), `method="scs-mp2"` (as `"rimp2"`, plus `c_os=` / `c_ss=`, defaults 6/5 and 1/3), `method="oo-rimp2"` (`auxbasis=`, `scf_jk="exact"`/`"rijk"`, `oo_max_iter`, `oo_grad_conv`), `method="att-rimp2"` (as `"rimp2"`, plus `omega=` in Å⁻¹, erfc; or `att_operator="terfc"` with `r0=` in Å), `method="scs-mp2-2terfc"` (as `"rimp2"`, plus `r0_bonded=` / `r0_nonbonded=` in Å, defaults 0.75 / 1.05, and `c_os=` / `c_ss=`, defaults 1.27 / 4.05) and `method="pdep-rpa"` (`auxbasis=`, `rpa_gradient=`, `n_quad=`), closed shell; `"rimp2"`, `"scs-mp2"`, `"att-rimp2"` and `"scs-mp2-2terfc"` also on a UHF open shell (ROHF raises). A kwarg the method does not read raises. `run_optimize_uhf` is `reference="uhf"`. `solvent` / `pcm_lebedev_order` optimize on the IEF-PCM surface (`method="scf"`); `scf_warm_start=False` re-guesses every geometry's SCF instead of starting from the previous geometry's orbitals (`[optimize] scf_warm_start`); `coordinates="cartesian"` (default) or `"internal"` (redundant internal coordinates) sets the step coordinates for every method (`[optimize] coordinates`), and anything else raises `ValueError`; `coordinates="internal"` together with `point_charges=` or `external_field=` also raises `ValueError`, because fixed charges and a field exert a net force and torque that internal steps cannot follow (use `"cartesian"`; `solvent=` is fine); `initial_hessian="lindh"` (default) or `"simple"` and `trust_update="ratio"` (default) or `"fixed"` set the BFGS start and the trust-radius rule (`[optimize] initial_hessian`, `trust_update`). | `task = "optimize"` |
-| `run_frequencies` | Harmonic frequencies from the analytic Hessian (RHF, UHF, ROHF with exact J/K, or RI-J / RI-K) or finite differences of the analytic gradient; RHF/UHF/ROHF or their KS variants. Closed-shell KS and UKS (`reference="uhf"`) (LDA/GGA, pure or global hybrid) use the analytic moving-grid Hessian under the default `hessian="auto"` (explicitly: `hessian="analytic-moving-grid"`); other KS references use finite differences. `method="pdep-rpa"`, `"att-rimp2"`, `"rimp2"`, `"scs-mp2"`, `"scs-mp2-2terfc"` and `"oo-rimp2"` (`auxbasis=` required) difference the analytic gradient of that method centrally, as the CLI's `task = "frequencies"` does for those kinds; `att-rimp2` reads `omega=` (inverse Angstrom), `att_operator=` and `r0=` (Å), `scf_jk=`, `jk_auxbasis=` and `frozen_core=`; `rimp2` (UHF reference and unrestricted gradient when the molecule's multiplicity is above 1), `scs-mp2` (`c_os=`, `c_ss=`; likewise), `scs-mp2-2terfc` (`r0_bonded=`, `r0_nonbonded=`, `c_os=`, `c_ss=`; UHF when the multiplicity is above 1) and `oo-rimp2` (`oo_max_iter=`, `oo_grad_conv=`, `frozen_core` 0) read the same reference kwargs, with `oo-rimp2` closed shell only; `pdep-rpa` reads `rpa_gradient=`, `n_quad=`, `quadrature=` and `trunc_thresh=`; neither gives IR intensities. `scf_warm_start=True` (opt-in) starts every displaced SCF of a finite-difference Hessian from the reference geometry's orbitals (`[frequencies] scf_warm_start`); pair it with a tighter `scf_density_conv`. | `task = "frequencies"` |
+| `run_frequencies` | Harmonic frequencies from the analytic Hessian (RHF, UHF, ROHF with exact J/K, or RI-J / RI-K) or finite differences of the analytic gradient; RHF/UHF/ROHF or their KS variants. Closed-shell KS and UKS (`reference="uhf"`) (LDA/GGA, pure or global hybrid) use the analytic moving-grid Hessian under the default `hessian="auto"` (explicitly: `hessian="analytic-moving-grid"`); other KS references use finite differences. `method="pdep-rpa"`, `"att-rimp2"`, `"rimp2"`, `"scs-mp2"`, `"scs-mp2-2terfc"` and `"oo-rimp2"` (`auxbasis=`, omitted: the matched set) difference the analytic gradient of that method centrally, as the CLI's `task = "frequencies"` does for those kinds; `att-rimp2` reads `omega=` (inverse Angstrom), `att_operator=` and `r0=` (Å), `scf_jk=`, `jk_auxbasis=` and `frozen_core=`; `rimp2` (UHF reference and unrestricted gradient when the molecule's multiplicity is above 1), `scs-mp2` (`c_os=`, `c_ss=`; likewise), `scs-mp2-2terfc` (`r0_bonded=`, `r0_nonbonded=`, `c_os=`, `c_ss=`; UHF when the multiplicity is above 1) and `oo-rimp2` (`oo_max_iter=`, `oo_grad_conv=`, `frozen_core` 0) read the same reference kwargs, with `oo-rimp2` closed shell only; `pdep-rpa` reads `rpa_gradient=`, `n_quad=`, `quadrature=` and `trunc_thresh=`; neither gives IR intensities. `scf_warm_start=True` (opt-in) starts every displaced SCF of a finite-difference Hessian from the reference geometry's orbitals (`[frequencies] scf_warm_start`); pair it with a tighter `scf_density_conv`. | `task = "frequencies"` |
 | `run_xtb_energy_gradient` | GFN1/GFN2/GFN-FF energy and gradient (Hartree, Hartree/Bohr). Present in every build; raises `RuntimeError` unless the extension was built with the `xtb` cargo feature (libxtb on the loader path). | no CLI kind |
 | `run_xtb_optimize` | Geometry optimization on a GFN-xTB surface with the `run_optimize` BFGS driver; `max_steps` bounds geometry steps, `scc_max_iter` the SCC at each geometry, and an unconverged SCC raises. Certificate is `not graded`. | no CLI kind |
 | `run_xtb_frequencies` | Harmonic frequencies on a GFN-xTB surface: central differences of the xTB gradient (`6N` evaluations), shared mass-weighting and translation/rotation projection. | no CLI kind |
@@ -989,8 +989,9 @@ See [QM/MM](./qmmm.md) for a worked example.
 `run_scs_mp2`, `run_scs_mp2_2terfc`, `run_mp2_v`, `run_laplace_mp2`,
 `run_laplace_sos_mp2` and `run_rs_mp2_rpa` take `scf_jk="exact"|"rijk"|"rijcosx"`
 and `jk_auxbasis=` to choose how the reference SCF builds J and K, and their
-results echo `scf_jk` and `jk_auxbasis`. The default is `"exact"`, except for
-`run_rs_mp2_rpa`, whose default is `"rijk"`. `run_oo_rimp2` and
+results echo `scf_jk` and `jk_auxbasis`. The default is `"exact"`.
+`run_optimize` and `run_frequencies` of these methods default to `"rijk"`. A
+fitted mode without `jk_auxbasis` uses the set matched to the orbital basis. `run_oo_rimp2` and
 `run_optimize(method="oo-rimp2")` accept `"exact"` and `"rijk"` (the orbital
 steps rebuild J/K on the reference's route) and raise on `"rijcosx"`. See
 [The MP2 family](../methods/mp2.md).
@@ -1042,7 +1043,8 @@ paths are closed shell.
 
 ### Coupled cluster
 
-All use RI integrals from the `auxbasis` argument. The reference is RHF; for a
+All use RI integrals from `auxbasis` (omitted: the set matched to the orbital
+basis). The reference is RHF; for a
 molecule with `multiplicity > 1`, `run_ccsd` and `run_ccsd_t` run the
 spin-blocked UCCSD and UCCSD(T) on UHF, and the others refuse it.
 

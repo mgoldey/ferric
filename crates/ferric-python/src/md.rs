@@ -334,8 +334,7 @@ pub(crate) fn run_aimd(
         .ri_k_local(scf_ri_k_local)
         .apply(&mut cfg);
     cfg.xc = xc.map(str::to_string);
-    cfg.df_j_aux = crate::geometry_df_aux(xc, df_j_aux);
-    cfg.df_k_aux = crate::geometry_df_aux(xc, df_k_aux);
+    crate::geometry_fits(&mut cfg, df_j_aux, df_k_aux)?;
     geometry_task_scf(&mut cfg, None)?;
     let bs = basis::bundled(basis_name).map_err(make_err)?;
     let emol = EcpMolecule::new(mol.inner.clone(), &bs).into_mol();

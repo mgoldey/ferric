@@ -181,6 +181,7 @@ fn compare(xc: Option<&str>, key: &str, obs_name: &str, tol_ev: f64, n_check: us
         .with_density_conv(1e-8)
         .with_max_iter(200);
     cfg.xc = xc.map(|s| s.to_string());
+    cfg = cfg.with_ks_fits();
     let ks = solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg).unwrap();
     assert!(ks.converged, "{key}: reference SCF did not converge");
 

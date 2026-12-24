@@ -164,8 +164,9 @@ The setup behind these numbers:
   asked; a current one needs `k_builder = "link"` to run these timings, and
   its default, the direct builder, has not been timed against NWChem in this
   setup. At 48 atoms it runs the density-fitted pre-stage and 5 exact
-  iterations, at 96 atoms it skips the pre-stage and runs 12. Schwarz
-  threshold 1e-12.
+  iterations, at 96 atoms it skipped the pre-stage and ran 12
+  (a current build needs `df_guess = false` for that). Schwarz threshold
+  1e-12.
 - **NWChem:** Ubuntu 24.04's package linked to Ubuntu's OpenBLAS, 4 MPI
   ranks with 1 thread each, `direct`. It sets its Schwarz threshold to 1e-9
   from the energy target and stops after 10 iterations.

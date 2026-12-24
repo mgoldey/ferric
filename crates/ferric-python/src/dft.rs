@@ -353,6 +353,7 @@ struct Wb97xLVArgs<'a> {
     lambda: Option<f64>,
     omega: Option<f64>,
     scf_df_guess: Option<bool>,
+    df_aux: crate::DfAuxKwargs,
 }
 
 /// `run_double_hybrid(kind="wb97x-l-v")`: the driver the CLI's
@@ -402,16 +403,23 @@ fn run_wb97x_l_v_kind(
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let mol = sys.mol();
     let budget = budget_bytes_from_gb(a.memory_budget_gb);
-    // The reference config of `run_wb97x_l_v`: the functional itself on
-    // RI-J/RI-K, which is also what the certificate must name.
-    let cfg = ks_jkfit_config(
+    // The reference config of `run_wb97x_l_v`, which is also what the
+    // certificate must name.
+    let cfg = ks_reference_config(
         rhf_config_conv(a.k_builder, budget, a.conv)?,
         WB97X_L_V_NAME,
         parse_ri_j_precision(a.scf_ri_j_precision)?,
-    );
-    // This reference fits J and K, so there is no pre-stage to run: unset and
-    // `False` change nothing, and an explicit `True` is the shared refusal.
-    crate::scf::reference_plan("run_double_hybrid", a.scf_df_guess, &cfg, mol)?;
+        &a.df_aux,
+    )?;
+    // `run_wb97x_l_v_on` solves its own ladder: unset and `False` change
+    // nothing, and an explicit `True` is refused.
+    crate::scf::plan_df_guess(
+        "run_double_hybrid",
+        a.scf_df_guess,
+        &cfg,
+        mol,
+        Some("the wB97X-L-V reference has no fitted pre-stage"),
+    )?;
     // Published lambda / omega unless overridden, as the CLI's `[dft]` keys.
     let mut dh_cfg = DoubleHybridConfig::default();
     if let Some(lambda) = a.lambda {
@@ -479,14 +487,17 @@ fn run_wb97x_l_v_kind(
 /// Pass `"auto"` for the standard small-core count of this molecule (what
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
+///
+/// `df_j_aux` / `df_k_aux`: density-fitted J / K for the reference SCF, with
+/// `run_rhf`'s spellings. Unset is exact four-centre J/K.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, kind="b2plyp", frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, dispersion=None, unrestricted=false, lambda_=None, omega=None, scf_df_guess=None, scf_ri_k_local=None, omega_ang=None, omega_bohr=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, kind="b2plyp", frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, dispersion=None, unrestricted=false, lambda_=None, omega=None, scf_df_guess=None, scf_ri_k_local=None, omega_ang=None, omega_bohr=None, *, df_j_aux=None, df_k_aux=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_double_hybrid(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     kind: &str,
     frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
@@ -503,6 +514,8 @@ pub(crate) fn run_double_hybrid(
     scf_ri_k_local: Option<f64>,
     omega_ang: Option<f64>,
     omega_bohr: Option<f64>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyDoubleHybridResult> {
     let omega = crate::omega_unit::resolve(
         py,
@@ -512,6 +525,15 @@ pub(crate) fn run_double_hybrid(
         omega_ang,
         omega_bohr,
     )?;
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_double_hybrid",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
+    let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
@@ -536,6 +558,7 @@ pub(crate) fn run_double_hybrid(
                 lambda: lambda_,
                 omega,
                 scf_df_guess,
+                df_aux,
             },
         );
     }
@@ -577,7 +600,7 @@ pub(crate) fn run_double_hybrid(
         budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
-    let cfg = ks_jkfit_config(cfg, dh_kind.xc_name(), ri_j_precision);
+    let cfg = ks_reference_config(cfg, dh_kind.xc_name(), ri_j_precision, &df_aux)?;
 
     let df_guess =
         crate::scf::reference_plan_for("run_double_hybrid", scf_df_guess, &cfg, mol, open_shell)?;
@@ -649,31 +672,24 @@ pub(crate) fn run_double_hybrid(
 /// `SymmetricRhfResult` for the symmetrized geometry; `irrep_nelec` pins
 /// electrons per irrep. Refused with `with_gradient` or `dispersion`.
 ///
-/// Density fitting is on by default. `df_j_aux` and `df_k_aux` are set
-/// independently, each defaulting to `def2-universal-jkfit`, so RI-J and
-/// RI-K can use different auxiliary bases with different sizes (`naux_J` and
-/// `naux_K` below):
+/// `functional` is required. J and K are exact four-centre unless a keyword
+/// asks for a faster approximation:
 ///
-/// - Coulomb: RI-J for every functional. `df_j_aux` names another auxiliary
-///   basis; `df_j_aux=""` selects conventional four-centre J. RI-J keeps the
-///   raw packed `(P|mn)` (f32 when it fits, `ri_j_precision`) of at most
+/// - `df_j_aux="def2-universal-jkfit"`: RI-J, for every functional. It keeps
+///   the raw packed `(P|mn)` (f32 when it fits, `ri_j_precision`) of at most
 ///   `naux_J * nbf * (nbf + 1) / 2` elements (Schwarz pair screening can
 ///   drop AO pairs).
-/// - Exchange, by functional:
+/// - `df_k_aux="def2-universal-jkfit"`: RI-K, for a functional with exact
+///   exchange; a pure functional builds no K. A global hybrid keeps a second
+///   three-index tensor, the metric-dressed packed `(P|mn)` (f64,
+///   `ri_k_precision`) of `naux_K * nbf * (nbf + 1) / 2` elements
+///   (`naux_K * nbf**2` in a `[gpu]` mode that may build K on the device). A
+///   range-separated hybrid keeps two, for the erfc and the erf range.
+/// - `k_builder="cosx"`: the exchange of a global hybrid on a grid (COSX); with
+///   `df_j_aux` that is RIJCOSX.
 ///
-///   - pure (LDA/GGA/meta-GGA): no exact exchange, so no RI-K tensor is
-///     built and `df_k_aux` has no effect.
-///   - global hybrid (B3LYP, PBE0, ...): RI-K, a second three-index tensor
-///     beside RI-J's: the metric-dressed packed `(P|mn)` (f64,
-///     `ri_k_precision`) of `naux_K * nbf * (nbf + 1) / 2` elements
-///     (`naux_K * nbf**2` in a `[gpu]` mode that may build K on the
-///     device). `df_k_aux=""` selects exact four-centre K and builds no
-///     RI-K tensor.
-///   - range-separated hybrid (wB97X-V, CAM-B3LYP, ...): exchange only via
-///     two RI-K fitters (short-range erfc and long-range erf), each its own
-///     dressed tensor; `df_k_aux=""` raises RuntimeError.
-///   - `k_builder="cosx"`: COSX replaces RI-K (RIJCOSX), RI-J stays on;
-///     a named `df_k_aux` next to it raises.
+/// The two auxiliary bases are independent and may differ. `""` is the
+/// exact build written out.
 ///
 /// A `df_j_aux` / `df_k_aux` value may also be a `BasisSet`, used as the
 /// fitting basis itself (for example a trimmed set built with
@@ -682,21 +698,21 @@ pub(crate) fn run_double_hybrid(
 /// gives the same run as its name. An unknown name raises `ValueError`
 /// before any integral is computed.
 ///
-/// - `k_builder` (`"direct"`, `"link"`, `"cosx"`) picks the
-///   exact-exchange builder and is honoured only where exchange is not
-///   density-fitted. While RI-K is active (the hybrid default) `"direct"`
-///   and `"link"` are IGNORED with a warning, as is any `k_builder` for a
-///   pure or range-separated functional. For a hybrid, `"direct"` needs
-///   `df_k_aux=""`; `"link"` needs `df_j_aux=""` as well, because LinK
-///   builds J and K in one four-centre pass, which RI-J replaces.
-/// - `rsh_sr_exchange` (`"fitted"` default, `"link"`): for a
+/// - `k_builder` (`"direct"`, `"link"`, `"cosx"`) picks the exchange builder.
+///   `"direct"` is the default written out. `"link"` screens the exchange of
+///   large, sparse molecules, both ranges of a range-separated hybrid
+///   included. A named
+///   builder runs, with exact J or beside `df_j_aux`; next to a named
+///   `df_k_aux` it raises, since the two name different exchange builders. A
+///   pure functional builds no exchange and warns.
+/// - `rsh_sr_exchange` (`"fitted"`, `"link"`; unset: exact): for a
 ///   range-separated hybrid, `"link"` builds the short-range (erfc)
 ///   exchange exactly with LinK every iteration and keeps only the
 ///   long-range (erf) part density-fitted. Closed-shell only: an
 ///   unrestricted or open-shell run, stability analysis, Hessians and
 ///   response properties raise. The gradient differentiates the mixed
 ///   energy. No effect without a range-separated functional.
-/// - `rsh_lr_exchange` (`"fitted"` default, `"cosx"`, `"link"`): for a
+/// - `rsh_lr_exchange` (`"fitted"`, `"cosx"`, `"link"`; unset: exact): for a
 ///   range-separated hybrid, `"cosx"` builds the long-range (erf) exchange
 ///   by COSX on the `cosx_grid` grid (`cosx_overlap_fit` applies) and builds
 ///   no long-range RI-K tensor; `"link"` builds it exactly with erf LinK
@@ -911,8 +927,8 @@ pub(crate) fn run_dft(
             fock_hook.is_some(),
         )?;
     }
-    // run_dft's policy (RI-J / RI-K on by default, the RIJCOSX rule, the
-    // "LDA" default) is `ScfEntryPoint::Dft`'s (ferric_scf::options::entry).
+    // run_dft's policy (exact J and K by default, the RIJCOSX rule, a required
+    // functional) is `ScfEntryPoint::Dft`'s (ferric_scf::options::entry).
     // Parsed last of the keywords: an unknown spelling was the solver's
     // refusal before the binding parsed it (same class and text).
     let k_builder = crate::parse_k_builder(k_builder)?;
@@ -1567,7 +1583,7 @@ struct OpenKsKwargs<'a, 'py> {
 }
 
 /// Shared body of [`run_uks`] / [`run_roks`]: the KS-DFT SCF config of
-/// `run_dft` (RI-J/RI-K default `def2-universal-jkfit`, the same default grid)
+/// `run_dft` (exact J and K by default, the same default grid)
 /// handed to `solve_uhf` / `solve_rohf` with `RhfConfig::xc` set, which is
 /// the route the CLI takes for `kind = "ksdft"` on an open-shell molecule
 /// (UKS) and `kind = "rohf"` with `[dft] functional` (ROKS). Result, gradient
@@ -1771,19 +1787,18 @@ fn run_open_ks(
 /// `with_gradient=True` (the analytic UKS gradient, `ks_gradient_uks`, at the
 /// RI-J precision `f64` unless `ri_j_precision` says otherwise).
 ///
-/// The SCF settings are `run_dft`'s: RI-J and RI-K through
-/// `def2-universal-jkfit` unless `df_j_aux` / `df_k_aux` say `""` (exact),
-/// the production Becke-Lebedev grid unless `grid_*` say otherwise, the
+/// The SCF settings are `run_dft`'s: exact four-centre J and K unless
+/// `df_j_aux` / `df_k_aux` name a fitting set or `k_builder` a builder, the
+/// production Becke-Lebedev grid unless `grid_*` say otherwise, the
 /// default `RhfConfig` convergence gates. Range-separated hybrids and
 /// meta-GGAs run (energy and gradient); for a VV10 functional (`wB97X-V`) the
 /// gradient agrees with finite differences of the energy to 6e-6 Ha/Bohr
 /// (NH2/6-31G), against ~1e-7 for the others. `run_dft` stays the
-/// closed-shell entry point and refuses `multiplicity > 1`. With
-/// `k_builder="cosx"` there is no RI-K default (as in `run_dft`), and for HF
-/// exchange and global hybrids COSX builds the exchange (tuned by the
-/// `cosx_*` keywords, as in `run_uhf`); with RI-J left on that is RIJCOSX,
-/// and an explicit `df_j_aux=""` keeps exact J. Pure and range-separated
-/// functionals ignore `k_builder="cosx"` (with a warning).
+/// closed-shell entry point and refuses `multiplicity > 1`.
+/// `k_builder="cosx"` builds the exchange of a global hybrid on a grid (tuned
+/// by the `cosx_*` keywords, as in `run_uhf`), with exact J or, with
+/// `df_j_aux`, as RIJCOSX. Pure and range-separated functionals ignore it
+/// (with a warning).
 ///
 /// The keywords after `relativistic` are `run_uhf`'s, with its meaning
 /// (`solve_uhf` honours them with a functional too): `diis_size`,

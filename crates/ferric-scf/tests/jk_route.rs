@@ -110,8 +110,8 @@ fn cfg(j: Option<&str>, k: Option<&str>, kb: Option<&str>) -> RhfConfig {
     c
 }
 
-fn route(x: JkExchange, spin: Spin, j: Option<&str>, k: Option<&str>) -> JkRoute {
-    resolve_jk_route(&cfg(j, k, None), x, spin).unwrap()
+fn route(x: JkExchange, j: Option<&str>, k: Option<&str>) -> JkRoute {
+    resolve_jk_route(&cfg(j, k, None), x).unwrap()
 }
 
 const OPEN: [Spin; 2] = [Spin::Unrestricted, Spin::RestrictedOpen];
@@ -121,115 +121,92 @@ fn s(x: &str) -> Option<ferric_scf::FitBasis> {
     Some(ferric_scf::FitBasis::bundled(x).unwrap())
 }
 
-/// The J column of the table. MUTATION: give the open-shell arm `None` for
-/// J under ω > 0 (the pre-fix `j_aux_eff`) and the RSH-named rows fail.
+/// The J column of the table: a fit runs when it is named, for every
+/// functional. MUTATION: any default fit for an unset J fails the first row.
 #[test]
 fn route_table_j() {
-    for spin in ALL {
-        for x in [hf(), pure(), hybrid(), rsh()] {
-            assert_eq!(route(x, spin, Some(""), None).j_aux, None, "{spin:?} {x:?}");
-            assert_eq!(
-                route(x, spin, Some(OTHER), None).j_aux,
-                s(OTHER),
-                "{spin:?} {x:?}"
-            );
-        }
-        assert_eq!(route(hf(), spin, None, None).j_aux, None, "HF {spin:?}");
-    }
-    for x in [pure(), hybrid(), rsh()] {
-        assert_eq!(
-            route(x, Spin::Restricted, None, None).j_aux,
-            s(AUX),
-            "{x:?}"
-        );
-        for spin in OPEN {
-            assert_eq!(route(x, spin, None, None).j_aux, None, "{spin:?} {x:?}");
-        }
+    for x in [hf(), pure(), hybrid(), rsh()] {
+        assert_eq!(route(x, None, None).j_aux, None, "{x:?}");
+        assert_eq!(route(x, Some(""), None).j_aux, None, "{x:?}");
+        assert_eq!(route(x, Some(OTHER), None).j_aux, s(OTHER), "{x:?}");
     }
 }
 
-/// The K column, the SR/LR pair and `k_df_routed`.
+/// The K column, the SR/LR pair and `k_own_route`.
 #[test]
 fn route_table_k() {
-    for spin in ALL {
-        // HF: exact unless named.
-        let r = route(hf(), spin, None, None);
-        assert_eq!((r.k_aux, r.rsh_pair, r.k_df_routed), (None, None, false));
-        assert_eq!(route(hf(), spin, None, Some("")).k_aux, None);
-        let r = route(hf(), spin, None, Some(OTHER));
-        assert_eq!((r.k_aux, r.k_df_routed), (s(OTHER), true));
-        // Pure: no K, a named fit is dropped but still routes K as fitted.
-        let r = route(pure(), spin, None, Some(OTHER));
-        assert_eq!(
-            (r.k_aux, r.rsh_pair, r.k_df_routed, r.k_consumed),
-            (None, None, true, false)
-        );
-        let r = route(pure(), spin, None, None);
-        assert_eq!((r.k_aux, r.k_df_routed), (None, false));
-        // Global hybrid named / opted out.
-        assert_eq!(route(hybrid(), spin, None, Some(OTHER)).k_aux, s(OTHER));
-        assert_eq!(route(hybrid(), spin, None, Some("")).k_aux, None);
-        // RSH: no ω = 0 K, the pair on the named or default aux.
-        let r = route(rsh(), spin, None, None);
-        assert_eq!(
-            (r.k_aux, r.rsh_pair, r.k_df_routed),
-            (None, Some((s(AUX).unwrap(), 0.33)), true)
-        );
-        let r = route(rsh(), spin, None, Some(OTHER));
-        assert_eq!(r.rsh_pair, Some((s(OTHER).unwrap(), 0.33)));
+    for x in [hf(), hybrid()] {
+        for unfitted in [None, Some("")] {
+            let r = route(x, None, unfitted);
+            assert_eq!((r.k_aux, r.rsh_pair, r.k_own_route), (None, None, false));
+        }
+        let r = route(x, None, Some(OTHER));
+        assert_eq!((r.k_aux, r.k_own_route), (s(OTHER), true));
     }
-    // The restricted auto-default for a hybrid; none for the open shells.
-    assert_eq!(route(hybrid(), Spin::Restricted, None, None).k_aux, s(AUX));
-    for spin in OPEN {
-        let r = route(hybrid(), spin, None, None);
-        assert_eq!((r.k_aux, r.k_df_routed), (None, false), "{spin:?}");
+    // Pure: no K, a named fit is dropped but still routes K as fitted.
+    let r = route(pure(), None, Some(OTHER));
+    assert_eq!(
+        (r.k_aux, r.rsh_pair, r.k_own_route, r.k_consumed),
+        (None, None, true, false)
+    );
+    let r = route(pure(), None, None);
+    assert_eq!((r.k_aux, r.k_own_route), (None, false));
+    // RSH: no ω = 0 K; both bands exact, or the pair on the named aux.
+    for unfitted in [None, Some("")] {
+        let r = route(rsh(), None, unfitted);
+        assert_eq!((&r.k_aux, &r.rsh_pair, r.k_own_route), (&None, &None, true));
+        assert!(r.rsh_is_exact());
     }
+    let r = route(rsh(), None, Some(OTHER));
+    assert_eq!(r.rsh_pair, Some((s(OTHER).unwrap(), 0.33)));
+    // A key that keeps one band on a fitter fits it on the default set.
+    let mut c = cfg(None, None, None);
+    c.rsh_sr_exchange = ferric_scf::RshSrExchange::Link;
+    let r = resolve_jk_route(&c, rsh()).unwrap();
+    assert_eq!(r.rsh_pair, Some((s(AUX).unwrap(), 0.33)));
 }
 
 /// `k_builder`: COSX replaces the ω = 0 DF-K (and is refused next to a named
-/// one); LinK needs exact J and K; neither runs for pure or RSH exchange.
-/// MUTATION: `pluggable_k` ignoring RI-J (LinK certified under fitted J, the
-/// pre-route certificate rule) fails the LinK-under-RI-J row.
+/// one); LinK runs beside four-centre J and beside RI-J, and builds both
+/// bands of an exact range-separated pair.
 #[test]
 fn route_table_k_builder() {
     use ferric_scf::options::KBuilderKind as K;
-    for spin in ALL {
-        let c = resolve_jk_route(&cfg(Some(AUX), None, Some("cosx")), hybrid(), spin).unwrap();
-        assert!(
-            c.cosx_k
-                && c.k_aux.is_none()
-                && c.j_aux.as_ref().map(ferric_scf::FitBasis::label) == Some(AUX)
-        );
-        assert_eq!(
-            c.pluggable_k(Some(K::Cosx)),
-            Some(K::Cosx),
-            "RIJCOSX {spin:?}"
-        );
-        assert!(resolve_jk_route(&cfg(None, Some(OTHER), Some("cosx")), hf(), spin).is_err());
-        let c = resolve_jk_route(&cfg(None, Some(""), Some("cosx")), hf(), spin).unwrap();
-        assert!(c.cosx_k);
-        for x in [pure(), rsh()] {
-            let c = resolve_jk_route(&cfg(None, None, Some("cosx")), x, spin).unwrap();
-            assert!(!c.cosx_k);
-            assert_eq!(c.pluggable_k(Some(K::Cosx)), None, "{x:?}");
-            assert_eq!(c.pluggable_k(Some(K::Link)), None, "{x:?}");
-        }
-        let exact = route(hf(), spin, Some(""), Some(""));
-        assert_eq!(exact.pluggable_k(Some(K::Link)), Some(K::Link));
-        assert_eq!(exact.pluggable_k(Some(K::Direct)), None);
-        let rij = route(hf(), spin, Some(AUX), Some(""));
-        assert_eq!(
-            rij.pluggable_k(Some(K::Link)),
-            None,
-            "LinK under RI-J {spin:?}"
-        );
-        let rik = route(hf(), spin, Some(""), Some(AUX));
-        assert_eq!(
-            rik.pluggable_k(Some(K::Link)),
-            None,
-            "LinK under RI-K {spin:?}"
-        );
+    let c = resolve_jk_route(&cfg(Some(AUX), None, Some("cosx")), hybrid()).unwrap();
+    assert!(
+        c.cosx_k
+            && c.k_aux.is_none()
+            && c.j_aux.as_ref().map(ferric_scf::FitBasis::label) == Some(AUX)
+    );
+    assert_eq!(c.pluggable_k(Some(K::Cosx)), Some(K::Cosx), "RIJCOSX");
+    assert!(resolve_jk_route(&cfg(None, Some(OTHER), Some("cosx")), hf()).is_err());
+    let c = resolve_jk_route(&cfg(None, Some(""), Some("cosx")), hf()).unwrap();
+    assert!(c.cosx_k);
+    for x in [pure(), rsh()] {
+        let c = resolve_jk_route(&cfg(None, None, Some("cosx")), x).unwrap();
+        assert!(!c.cosx_k);
+        assert_eq!(c.pluggable_k(Some(K::Cosx)), None, "{x:?}");
     }
+    let exact = route(hf(), Some(""), Some(""));
+    assert_eq!(exact.pluggable_k(Some(K::Link)), Some(K::Link));
+    assert_eq!(exact.pluggable_k(Some(K::Direct)), None);
+    let rij = route(hf(), Some(AUX), Some(""));
+    assert_eq!(
+        rij.pluggable_k(Some(K::Link)),
+        Some(K::Link),
+        "LinK beside RI-J"
+    );
+    let rik = route(hf(), Some(""), Some(AUX));
+    assert_eq!(rik.pluggable_k(Some(K::Link)), None, "LinK under RI-K");
+    for kb in ["direct", "link"] {
+        let named = |x| resolve_jk_route(&cfg(None, None, Some(kb)), x).unwrap();
+        assert_eq!(named(hybrid()).k_aux, None, "{kb}");
+        assert!(!named(hybrid()).k_own_route, "{kb}");
+        assert!(named(rsh()).rsh_is_exact(), "{kb}");
+    }
+    let c = resolve_jk_route(&cfg(None, None, Some("link")), rsh()).unwrap();
+    assert_eq!(c.pluggable_k(Some(K::Link)), Some(K::Link), "RSH");
+    assert_eq!(c.pluggable_k(Some(K::Cosx)), None, "RSH");
 }
 
 // ── 2. solvers record the route; the certificate reads it ────────────────
@@ -329,7 +306,7 @@ fn solvers_record_the_route_they_resolve() {
         Option<&'static str>,
         Option<&'static str>,
     );
-    let cases: [Case; 8] = [
+    let cases: [Case; 11] = [
         (None, None, None, None),
         (None, Some(AUX), Some(AUX), None),
         (None, Some(AUX), Some(""), Some("link")),
@@ -338,6 +315,9 @@ fn solvers_record_the_route_they_resolve() {
         (cam, Some(AUX), Some(AUX), None),
         (cam, Some(""), None, None),
         (cam, None, None, None),
+        (cam, Some(""), Some(""), None),
+        (cam, Some(AUX), Some(""), Some("link")),
+        (Some("B3LYP"), Some(AUX), None, Some("link")),
     ];
     for (xc, j, k, kb) in cases {
         for spin in ALL {
@@ -348,7 +328,7 @@ fn solvers_record_the_route_they_resolve() {
             };
             let config = tight(xc, j, k, kb);
             let r = solve(sy, spin, &config);
-            let route = scf_jk_route(&r, &config).expect("route resolves");
+            let route = scf_jk_route(&config).expect("route resolves");
             assert!(
                 route.matches_record(r.df_jk.as_ref()),
                 "{spin:?} {xc:?} j={j:?} k={k:?}: route {route:?} but the SCF recorded {:?}",
@@ -442,4 +422,52 @@ fn closed_shell_uks_cam_b3lyp_equals_rks() {
         uks.energy,
         rks.energy
     );
+}
+
+/// Exact range-separated exchange (`df_k_aux = Off`), CAM-B3LYP:
+///
+/// * it differs from the fitted pair by an RI-K error (the same band as the
+///   RI-J anchor's: above 1e-7 Ha, so something exact ran, and below 1e-3 Ha,
+///   so neither band was lost or doubled; each is worth more than 0.1 Ha);
+/// * LinK (`k_builder = "link"`) gives the direct builder's energy;
+/// * closed-shell water through UKS equals RKS;
+/// * naming `k_builder = "direct"` with every fit unset runs the exact pair.
+///
+/// Bars: 1e-8 Ha for UKS against RKS (as `closed_shell_uks_cam_b3lyp_equals_rks`)
+/// and for LinK against direct (integral screens at 1e-12 or tighter).
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn exact_rsh_exchange_on_every_solver() {
+    let cam = Some("HYB_GGA_XC_CAM_B3LYP");
+    let water = sys(WATER_XYZ, 0, 1, "6-31g");
+    let cation = sys(WATER_XYZ, 1, 2, "6-31g");
+    let exact = tight(cam, Some(""), Some(""), None);
+    let link = tight(cam, Some(""), Some(""), Some("link"));
+    let fitted = tight(cam, Some(""), Some(AUX), None);
+    for spin in ALL {
+        let sy = if spin == Spin::Restricted {
+            &water
+        } else {
+            &cation
+        };
+        let e = solve(sy, spin, &exact);
+        assert!(
+            e.df_jk.as_ref().is_none_or(|r| r.rsh_k.is_none()),
+            "{spin:?}"
+        );
+        let fit = (solve(sy, spin, &fitted).energy - e.energy).abs();
+        let lk = (solve(sy, spin, &link).energy - e.energy).abs();
+        eprintln!("{spin:?}: |fitted - exact| = {fit:.3e}, |LinK - direct| = {lk:.3e}");
+        assert!((1e-7..1e-3).contains(&fit), "{spin:?}: {fit:e}");
+        assert!(lk < 1e-8, "{spin:?}: {lk:e}");
+    }
+    let rks = solve(&water, Spin::Restricted, &exact).energy;
+    let uks = solve(&water, Spin::Unrestricted, &exact).energy;
+    assert!((rks - uks).abs() < 1e-8, "RKS {rks} UKS {uks}");
+    let named = solve(
+        &water,
+        Spin::Restricted,
+        &tight(cam, Some(""), None, Some("direct")),
+    );
+    assert!((named.energy - rks).abs() < 1e-10, "{} {rks}", named.energy);
 }

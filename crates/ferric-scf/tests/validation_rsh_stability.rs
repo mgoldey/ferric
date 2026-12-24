@@ -40,8 +40,7 @@
 //! | cation state | default guess, NOT stability-followed | same (minao, not followed) |
 //!
 //! The J row matters and is the trap `omega_tuning::state_scf_config` names:
-//! `solve_uhf` takes no auto-default aux, while `solve_rhf` auto-selects RI-J
-//! for a functional. Only the UKS cation is run here, so there is no
+//! both states need the same J. Only the UKS cation is run here, so there is no
 //! RKS-vs-UKS mismatch to make — but `df_j_aux = Some("")` is set explicitly
 //! so the configuration states exact J instead of relying on the default.
 //!

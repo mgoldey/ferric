@@ -103,8 +103,8 @@ pub(crate) fn optimize_result_certificate(
 /// - `"rimp2"`: RI-MP2 (analytic Z-vector gradient): RHF + RI-MP2 on a
 ///   singlet, UHF + unrestricted RI-MP2 on an open-shell molecule or with
 ///   `reference="uhf"` (`reference="rohf"` raises: the gradient needs a UHF
-///   reference). Needs
-///   `auxbasis` (the RI basis, e.g. `"cc-pvdz-ri"`). `scf_jk` is `"rijk"`
+///   reference). `auxbasis` is the RI basis (unset: the set matched to the
+///   orbital basis). `scf_jk` is `"rijk"`
 ///   (default, on `jk_auxbasis`, unset the JK-fit set matched to the orbital
 ///   basis: cc-pvtz-jkfit for cc-pVDZ/cc-pVTZ, def2-universal-jkfit for a
 ///   basis without a matched set) or `"exact"`, resolved as the CLI resolves
@@ -118,7 +118,7 @@ pub(crate) fn optimize_result_certificate(
 ///   selects when `scf_jk` is unset). `frozen_core` and
 ///   `memory_budget_gb` as in `run_rimp2`.
 /// - `"oo-rimp2"`: closed-shell orbital-optimized RI-MP2 (zero-response
-///   gradient at the converged orbitals). Needs `auxbasis`; `scf_jk` is
+///   gradient at the converged orbitals). `auxbasis` as there; `scf_jk` is
 ///   `"rijk"` or `"exact"` with the default of `"rimp2"` (four-centre when
 ///   `scf_eri` is set) on `jk_auxbasis`, whose fitted J/K the
 ///   orbital steps and the gradient reuse (RI-J stored in f64); `frozen_core`
@@ -150,8 +150,8 @@ pub(crate) fn optimize_result_certificate(
 ///   other kwarg as for `"rimp2"`.
 ///
 /// - `"pdep-rpa"`: closed-shell RHF + RI-dRPA, the CLI's `[rpa]` optimize
-///   route (`ferric_rpa::optimize::optimize_geometry_rpa`). Needs `auxbasis`;
-///   `frozen_core`, `memory_budget_gb`, `n_quad` (20), `quadrature`
+///   route (`ferric_rpa::optimize::optimize_geometry_rpa`). `auxbasis` as for
+///   `"rimp2"`; `frozen_core`, `memory_budget_gb`, `n_quad` (20), `quadrature`
 ///   (elliptic). The reference RHF is exact four-centre and follows
 ///   `scf_max_iter`, `scf_energy_conv`, `scf_density_conv` (default 1e-9, as
 ///   for `"rimp2"`) and `scf_eri`; `scf_jk`, the RI precisions,
@@ -260,7 +260,7 @@ pub(crate) fn run_optimize(
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     // Before any setup: no method here has an X2C-1e gradient.
     refuse_relativistic_kwarg(scf_relativistic, "analytic nuclear gradient (run_optimize)")?;
-    let k = OptimizeKwargs {
+    let mut k = OptimizeKwargs {
         xc,
         dispersion,
         df_j_aux,
@@ -295,6 +295,10 @@ pub(crate) fn run_optimize(
     let method = parse_optimize_method(method)?;
     let spin = parse_optimize_reference(reference, &mol.inner)?;
     refuse_unread_optimize_kwargs(method, spin, &k)?;
+    if method != OptimizeMethod::Scf {
+        k.auxbasis =
+            crate::system::correlation_aux("run_optimize", k.auxbasis, basis_name, &mol.inner);
+    }
     let external_potential = build_external_potential(point_charges, external_field);
     let cfg = if matches!(method, OptimizeMethod::Scf | OptimizeMethod::OoRiMp2) {
         let mut cfg = ferric_scf::options::ScfOptions {
@@ -302,12 +306,11 @@ pub(crate) fn run_optimize(
             pcm: build_pcm_config(solvent, pcm_lebedev_order)?,
             ..Default::default()
         }
-        .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
+        .into_rhf_config(ferric_scf::df_j::RiJTask::Geometry)
         .py()?;
         k.scf_conv.apply(&mut cfg);
         cfg.xc = xc.map(str::to_string);
-        cfg.df_j_aux = crate::geometry_df_aux(xc, k.df_j_aux.clone());
-        cfg.df_k_aux = crate::geometry_df_aux(xc, k.df_k_aux.clone());
+        crate::geometry_fits(&mut cfg, k.df_j_aux.clone(), k.df_k_aux.clone())?;
         geometry_task_scf(&mut cfg, scf_ri_j_precision)?;
         cfg.ri_k_precision = parse_ri_k_precision(scf_ri_k_precision)?;
         cfg.eri = crate::scf::parse_eri(scf_eri)?;
@@ -692,11 +695,6 @@ fn refuse_unread_optimize_kwargs(
             ],
             who,
         )?;
-    }
-    if k.auxbasis.is_none() {
-        return Err(value_error(format!(
-            "run_optimize: method=\"{who}\" needs auxbasis= (the RI basis, e.g. \"cc-pvdz-ri\")"
-        )));
     }
     if matches!(
         method,
@@ -1628,32 +1626,29 @@ fn run_optimize_att_rimp2(
     ))
 }
 
-/// `scf_jk` / `jk_auxbasis` of an MP2-family optimize on `basis_name`, by
-/// the CLI's rule for an omitted `[scf] jk` (`ferric-cli`
-/// `Config::omitted_scf_jk`): unset, RI-JK on the JK-fit set matched to the
-/// orbital basis (`ferric_scf::scf_jk::matched_jk_aux`), or four-centre when
-/// `scf_eri` (read only by the four-centre route) is set; `jk_auxbasis`
-/// without `scf_jk` raises, as `[scf] jk_aux` without `jk` does.
+/// `scf_jk` / `jk_auxbasis` of an MP2-family optimize or frequencies on
+/// `basis_name`, by the rule the CLI uses for an omitted `[scf] jk`
+/// (`ferric_scf::scf_jk::defaults::omitted_jk`): RI-JK on the JK-fit set
+/// matched to the orbital basis, or four-centre when `scf_eri` (read only by
+/// the four-centre route) is set. A fitted default is said on stderr;
+/// `jk_auxbasis` without `scf_jk` raises, as `[scf] jk_aux` without `jk` does.
 fn optimize_scf_jk(k: &OptimizeKwargs, basis_name: &str) -> PyResult<ferric_scf::scf_jk::ScfJk> {
-    use ferric_scf::scf_jk::{matched_jk_aux, ScfJk, ScfJkKeys, ScfJkMode};
-    if k.scf_jk.is_none() {
-        if let Some(a) = k.jk_auxbasis {
-            return Err(value_error(format!(
-                "run_optimize: jk_auxbasis = \"{a}\" is only read with scf_jk = \"rijk\""
-            )));
-        }
-    }
-    let default = if k.scf_eri.is_some() {
-        ScfJkMode::Exact
-    } else {
-        ScfJkMode::RiJk
-    };
-    let mut jk = ScfJk::resolve(k.scf_jk, k.jk_auxbasis, None, default, ScfJkKeys::PYTHON)
+    use ferric_scf::scf_jk::defaults::{omitted_jk, ReferenceClass};
+    use ferric_scf::scf_jk::{ScfJk, ScfJkKeys};
+    let omitted = omitted_jk(
+        ReferenceClass::Mp2Gradient,
+        ferric_scf::df_j::RiJTask::Geometry,
+        basis_name,
+        k.scf_eri
+            .map(|_| "scf_eri reads the four-centre route".to_string()),
+    );
+    let jk = ScfJk::resolve(k.scf_jk, k.jk_auxbasis, None, &omitted, ScfJkKeys::PYTHON)
         .map_err(|e| value_error(format!("run_optimize: {e}")))?;
-    if k.scf_jk.is_none() && jk.mode == ScfJkMode::RiJk {
-        jk.aux = Some(
-            ferric_scf::FitBasis::bundled(matched_jk_aux(basis_name))
-                .map_err(|e| value_error(format!("run_optimize: {e}")))?,
+    if k.scf_jk.is_none() && jk.is_fitted() {
+        eprintln!(
+            "[ferric] reference SCF J/K: {} (scf_jk omitted: {})",
+            jk.label(None),
+            omitted.why
         );
     }
     Ok(jk)
@@ -2010,8 +2005,8 @@ impl PyFrequencyResult {
 ///
 /// `df_j_aux` / `df_k_aux` density-fit the Coulomb and exchange of every SCF
 /// the run does, with `run_rhf`'s spellings. Unset is exact J/K for HF and,
-/// with `xc`, RI-J and RI-K on def2-universal-jkfit for every reference (the
-/// CLI's default; `"none"` for exact). The analytic
+/// with `xc`, RI-J and RI-K on def2-universal-jkfit for every reference (faster
+/// than an energy's exact default; `"none"` for exact). The analytic
 /// RHF, UHF and ROHF Hessians then differentiate the fitted energy (RI-J,
 /// RI-K or both; ferric_scf::hessian_df / hessian_df_k), and the
 /// finite-difference path differences the fitted analytic gradient. RI with
@@ -2195,7 +2190,11 @@ pub(crate) fn run_frequencies(
         df_k_aux: None,
         scf_ri_j_precision,
         scf_ri_k_precision,
-        auxbasis,
+        auxbasis: if method == "scf" {
+            auxbasis
+        } else {
+            crate::system::correlation_aux("run_frequencies", auxbasis, basis_name, &mol.inner)
+        },
         frozen_core,
         scf_jk,
         jk_auxbasis,
@@ -2448,16 +2447,15 @@ pub(crate) fn run_frequencies(
         external_potential: build_external_potential(point_charges, external_field),
         ..Default::default()
     }
-    .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
+    .into_rhf_config(ferric_scf::df_j::RiJTask::Geometry)
     .py()?;
     // Unset keeps the RhfConfig defaults (200, 1e-3, 1e-6), as before.
     scf_cfg.max_iter = max_iter.unwrap_or(scf_cfg.max_iter);
     scf_cfg.energy_conv = energy_conv.unwrap_or(scf_cfg.energy_conv);
     scf_cfg.density_conv = density_conv.unwrap_or(scf_cfg.density_conv);
     // Unset = exact J/K for HF, def2-universal-jkfit with `xc` (the CLI's
-    // rule, `geometry_df_aux`); same opt-out spellings as run_rhf.
-    scf_cfg.df_j_aux = crate::geometry_df_aux(xc, df_j_aux);
-    scf_cfg.df_k_aux = crate::geometry_df_aux(xc, df_k_aux);
+    // rule, `geometry_fits`); same opt-out spellings as run_rhf.
+    crate::geometry_fits(&mut scf_cfg, df_j_aux, df_k_aux)?;
     geometry_task_scf(&mut scf_cfg, scf_ri_j_precision)?;
     scf_cfg.ri_k_precision = parse_ri_k_precision(scf_ri_k_precision)?;
     scf_cfg.ri_k_local = scf_ri_k_local;
@@ -2549,13 +2547,7 @@ fn run_frequencies_pdep_rpa(
 ) -> PyResult<PyFrequencyResult> {
     use ferric_rpa::gradient::{RpaGradientMethod, RpaGradientRoute};
     use ferric_scf::frequencies::FrequencyConfig;
-    let aux_name = k.auxbasis.ok_or_else(|| {
-        value_error(
-            "run_frequencies: method=\"pdep-rpa\" needs auxbasis= (the RI basis, e.g. \
-             \"cc-pvdz-ri\")"
-                .to_string(),
-        )
-    })?;
+    let aux_name = k.auxbasis.unwrap_or_default();
     let ref_cfg = correlated_reference_config(py, "run_frequencies", k, None)?;
     let mut fcfg = FrequencyConfig::default();
     if let Some(d) = delta {
@@ -2660,13 +2652,7 @@ fn run_frequencies_att_rimp2(
     py: Python<'_>,
 ) -> PyResult<PyFrequencyResult> {
     use ferric_scf::frequencies::FrequencyConfig;
-    let aux_name = k.auxbasis.ok_or_else(|| {
-        value_error(
-            "run_frequencies: method=\"att-rimp2\" needs auxbasis= (the RI basis, e.g. \
-             \"cc-pvdz-ri\")"
-                .to_string(),
-        )
-    })?;
+    let aux_name = k.auxbasis.unwrap_or_default();
     let cfg = &correlated_reference_config(py, "run_frequencies", k, None)?;
     // The reference follows the molecule's multiplicity, as the CLI's does:
     // UHF + the unrestricted gradient for an open shell.
@@ -2824,12 +2810,7 @@ fn run_frequencies_mp2_family(
 ) -> PyResult<PyFrequencyResult> {
     use ferric_scf::frequencies::{harmonic_frequencies_from_gradient, FrequencyConfig};
     use ferric_scf::warm_start::ScfWarmStart;
-    let aux_name = k.auxbasis.ok_or_else(|| {
-        value_error(format!(
-            "run_frequencies: method=\"{kind}\" needs auxbasis= (the RI basis, e.g. \
-             \"cc-pvdz-ri\")"
-        ))
-    })?;
+    let aux_name = k.auxbasis.unwrap_or_default();
     // The reference is fixed by the molecule's multiplicity, as the CLI's
     // is: UHF + the unrestricted gradient for an open shell.
     let spin = mp2_frequency_spin(kind, reference, mol.inner.multiplicity)?;

@@ -176,6 +176,7 @@ fn a_bad_local_tolerance_is_refused_before_a_route_is_picked() {
             pair_thresh: 1e-12,
             gc_rotation: None,
             config_budget: 0,
+            storage: ferric_integrals::three_index_source::jk_storage(),
         };
         let got = ferric_scf::build_rsh_dfk_pair(
             &ctx,

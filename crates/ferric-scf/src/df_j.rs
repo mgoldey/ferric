@@ -103,7 +103,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::shell_pairs::packed_len;
 use ferric_integrals::three_index_source::{
-    F32Declined, F32Rounding, PairScreen, ThreeIndexSource,
+    jk_storage, F32Declined, F32Rounding, JkPlacement, JkStorage, PairScreen, ThreeIndexSource,
 };
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ndarray::linalg::general_mat_vec_mul;
@@ -633,7 +633,7 @@ impl<'a> DfJ<'a> {
             (0, naux),
             None,
             f32_rounding(),
-            &crate::rank_agree::f32_vote(ctx),
+            (jk_storage(), &crate::rank_agree::f32_vote(ctx)),
         );
         // The rank-local rest (the metric and its factor, or the f64 build)
         // is agreed: the caller's next collective (a CPHF J/K reduction)
@@ -728,6 +728,23 @@ impl<'a> DfJ<'a> {
         precision: RiJPrecision,
         site: DeviceSite,
     ) -> Result<Self, FerricError> {
+        let bases = (mol, obs, dfbs);
+        let place = (budget_bytes, jk_storage());
+        Self::new_for_jk_stored(op, bases, place, ctx, pair_thresh, precision, site)
+    }
+
+    /// [`DfJ::new_for_jk`] under the run's own storage policy: `place` is the
+    /// budget and that policy.
+    pub(crate) fn new_for_jk_stored(
+        op: Operator,
+        (mol, obs, dfbs): (&ferric_core::mol::Molecule, &PreparedBasis, &PreparedBasis),
+        place: (usize, JkStorage),
+        ctx: Option<&'a ParallelContext>,
+        pair_thresh: f64,
+        precision: RiJPrecision,
+        site: DeviceSite,
+    ) -> Result<Self, FerricError> {
+        let budget_bytes = place.0;
         let naux = dfbs.nbasis();
         let band = match ctx {
             Some(c) => c.aux_band(naux),
@@ -742,7 +759,7 @@ impl<'a> DfJ<'a> {
         let mut v = crate::rank_agree::agree_on(ctx, v, stage)?;
         if dfj_f32_wanted(precision) {
             let bases = (mol, obs, dfbs);
-            match Self::try_new_f32(op, bases, budget_bytes, band, ctx, pair_thresh, v)? {
+            match Self::try_new_f32(op, bases, place, band, ctx, pair_thresh, v)? {
                 // The f32 tensor never goes to the device: no site to route by.
                 Ok(me) => return Ok(me),
                 Err(back) => v = back,
@@ -750,7 +767,7 @@ impl<'a> DfJ<'a> {
         }
         let screen = pair_screen_for(op, obs, &v, pair_thresh, site);
         let t = Stage::start("dfj:f64-tensor");
-        let source = jk_source(op, (mol, obs, dfbs), budget_bytes, band, screen)?;
+        let source = jk_source(op, (mol, obs, dfbs), place, band, screen)?;
         t.end();
         let mut me = Self::from_source_and_metric(source, v, budget_bytes, ctx)?;
         me.route_device_by(site);
@@ -783,7 +800,7 @@ impl<'a> DfJ<'a> {
     fn try_new_f32(
         op: Operator,
         (mol, obs, dfbs): (&ferric_core::mol::Molecule, &PreparedBasis, &PreparedBasis),
-        budget_bytes: usize,
+        (budget_bytes, policy): (usize, JkStorage),
         band: (usize, usize),
         ctx: Option<&'a ParallelContext>,
         pair_thresh: f64,
@@ -800,13 +817,14 @@ impl<'a> DfJ<'a> {
             band,
             screen.clone(),
             f32_rounding(),
-            &crate::rank_agree::f32_vote(ctx),
+            (policy, &crate::rank_agree::f32_vote(ctx)),
         )?;
         t.end();
         match built {
             Ok(source) => Self::from_source_and_metric(source, v, budget_bytes, ctx).map(Ok),
             Err(why) if why.is_placement() => {
-                let s = jk_source(op, (mol, obs, dfbs), budget_bytes, band, screen.clone())?;
+                let place = (budget_bytes, policy);
+                let s = jk_source(op, (mol, obs, dfbs), place, band, screen.clone())?;
                 note_f32_streamed(&why, &s);
                 let s = s.read_as_ri_j_f32(screen, f32_rounding());
                 Self::from_source_and_metric(s, v, budget_bytes, ctx).map(Ok)
@@ -1046,11 +1064,11 @@ impl DfJ<'_> {
 
 /// The f64 raw tensor `new_for_jk` holds: the pair-screened in-core tier when
 /// `screen` drops pairs and the compressed band fits, otherwise the full
-/// tensor under `[scf] jk_storage`.
+/// tensor under the storage policy `policy`.
 fn jk_source(
     op: Operator,
     (mol, obs, dfbs): (&ferric_core::mol::Molecule, &PreparedBasis, &PreparedBasis),
-    budget_bytes: usize,
+    (budget_bytes, policy): (usize, JkStorage),
     band: (usize, usize),
     screen: Option<std::sync::Arc<PairScreen>>,
 ) -> Result<ThreeIndexSource, FerricError> {
@@ -1062,12 +1080,18 @@ fn jk_source(
             budget_bytes,
             band,
             screen,
+            policy,
         )?;
         if let Some(source) = built {
             return Ok(source);
         }
     }
-    ThreeIndexSource::build_for_jk(op, mol, obs, dfbs, budget_bytes, band, false)
+    let place = JkPlacement {
+        policy,
+        dressed_for_k: false,
+        dressed_beside: 0,
+    };
+    ThreeIndexSource::build_for_jk_placed(op, mol, (obs, dfbs), budget_bytes, band, place)
 }
 
 /// The f64-tier RI-J pair screen for `pair_thresh`, or `None` to keep every

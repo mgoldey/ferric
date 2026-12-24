@@ -103,6 +103,7 @@ fn run(dir: &Path, stem: &str, toml: &str) -> Result<Vec<serde_json::Value>, Str
     Ok(text
         .lines()
         .map(|l| serde_json::from_str(l).expect("run-log line parses"))
+        .filter(|v| !is_omitted_aux_warning(v))
         .map(normalize)
         .collect())
 }
@@ -166,8 +167,6 @@ const AS_WRITTEN: &[&str] = &[
     "max_iter",
     "energy_conv",
     "density_conv",
-    // `functional = "LDA"` as written; the resolved functional is `xc`.
-    "functional",
 ];
 
 fn strip(v: &mut serde_json::Value) {
@@ -200,6 +199,14 @@ fn normalize(mut v: serde_json::Value) -> serde_json::Value {
         }
     }
     v
+}
+
+/// The warning that an omitted `auxbasis` has no matched set (sto-3g, 6-31g):
+/// the full file writes the set the minimal run falls back to.
+fn is_omitted_aux_warning(v: &serde_json::Value) -> bool {
+    v["text"]
+        .as_str()
+        .is_some_and(|t| t.starts_with("auxbasis is omitted"))
 }
 
 /// The records of one log that the other lacks (logs compared as multisets;

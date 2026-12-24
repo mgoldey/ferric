@@ -29,9 +29,8 @@
 //!   KS-DFT row's recipe).
 //! * J/K: `solve_rohf` resolves `j_aux = df_j_aux` and `k_aux = df_k_aux`
 //!   when exact exchange is used (`ferric_scf::resolve_jk_route`), through the same
-//!   `fock_assembly::build_df_jk` as `solve_uhf`; the CLI's
-//!   `scf_xc_and_aux_defaults` puts def2-universal-jkfit in both for a
-//!   functional. So PBE is RI-J, B3LYP is RI-J + RI-K; PySCF
+//!   `fock_assembly::build_df_jk` as `solve_uhf`; this
+//!   test names def2-universal-jkfit for both. So PBE is RI-J, B3LYP is RI-J + RI-K; PySCF
 //!   `ROKS(...).density_fit(aux)` is the same.
 //! * Coupling: ferric's `roothaan_fock` is a port of PySCF
 //!   `get_roothaan_fock` (Guest–Saunders). The converged ENERGY does not depend

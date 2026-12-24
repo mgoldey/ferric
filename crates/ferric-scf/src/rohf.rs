@@ -968,7 +968,7 @@ fn solve_rohf_impl(
         crate::driver::xc_plan(xc_contrib.as_deref()),
     )?;
     crate::driver::refuse_exact_sr(&env, "restricted open-shell (ROHF/ROKS) SCF")?;
-    let rsh_response = crate::driver::rsh_response(&env, k_mix);
+    let rsh_response = crate::driver::rsh_response((ctx, prep), &env, k_mix);
     let n = prep.nbasis();
     let (nocc_double, nocc_open) = rohf_nocc(mol)?;
     let nocc_a = nocc_double + nocc_open;
@@ -1005,8 +1005,7 @@ fn solve_rohf_impl(
     let coulomb_op = bounds.op;
     // The J/K route: one decision for all three solvers
     // (`fock_assembly::resolve_jk_route`, whose module doc tabulates every
-    // case). The open-shell solvers fit only over a NAMED aux basis (no auto
-    // default), J fits for a range-separated hybrid exactly as for any
+    // case). J fits for a range-separated hybrid exactly as for any
     // other functional, and with `k_builder = "cosx"` COSX replaces the
     // ω = 0 DF-K (a named `df_k_aux` alongside it is refused).
     let jk_route = crate::fock_assembly::resolve_jk_route(
@@ -1015,7 +1014,6 @@ fn solve_rohf_impl(
             functional: xc_contrib.is_some(),
             k_mix,
         },
-        Spin::RestrictedOpen,
     )?;
     let (df_j, df_k, df_jk_route) = crate::driver::build_df_fitters(
         &mut phases,
@@ -1032,8 +1030,7 @@ fn solve_rohf_impl(
     let pluggable_k = rohf_pluggable_k(
         (ctx, mol, prep, config),
         (&env, &link_bound, coulomb_op),
-        (df_j.is_some(), jk_route.k_df_routed, df_k.is_some()),
-        (need_k, k_mix.omega),
+        &jk_route,
     )?;
     let mut jk = crate::driver::OpenShellJk::new(
         (ctx, prep, bounds, config),
@@ -1347,19 +1344,9 @@ fn rohf_pluggable_k<'a>(
         &'a crate::screening::LinkBound<'a>,
         ferric_integrals::operator::Operator,
     ),
-    (df_j, k_df_routed, df_k): (bool, bool, bool),
-    (need_k, omega): (bool, f64),
+    jk_route: &crate::fock_assembly::JkRoute,
 ) -> Result<Option<Box<dyn KBuilder + 'a>>, FerricError> {
-    let pluggable_k_kind = crate::fock_assembly::resolve_k_builder(
-        config.k_builder,
-        df_j,
-        k_df_routed,
-        df_k,
-        need_k,
-        omega,
-    );
-    let pluggable_k_kind =
-        crate::fock_assembly::narrow_k_builder_to_supported(pluggable_k_kind, need_k, omega);
+    let pluggable_k_kind = jk_route.construct_k(config.k_builder);
     crate::cosx_schedule::refuse(pluggable_k_kind, &config.cosx, "ROHF/ROKS")?;
     if pluggable_k_kind == Some(crate::options::KBuilderKind::Cosx)
         && config.cosx.final_grid.is_some()

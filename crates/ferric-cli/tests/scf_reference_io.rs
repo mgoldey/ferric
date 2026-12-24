@@ -456,7 +456,11 @@ fn the_keys_are_refused_where_no_shared_reference_is_solved() {
             ),
             "read only with",
         ),
-        ("ksdft", bare("ksdft", &save), "kind = \"ksdft\""),
+        (
+            "ksdft",
+            bare("ksdft", &format!("{save}[dft]\nfunctional = \"PBE\"\n")),
+            "kind = \"ksdft\"",
+        ),
         ("uhf", bare_oh("uhf", &read_key(&file)), "kind = \"uhf\""),
         ("rohf", bare_oh("rohf", &save), "kind = \"rohf\""),
         ("double_hybrid", bare("b2plyp", &save), "save_reference"),

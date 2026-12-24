@@ -10,7 +10,9 @@
 //! | `"rijk"`    | RI-J on `jk_aux`       | RI-K on `jk_aux`       |
 //! | `"rijcosx"` | RI-J on `jk_aux`       | COSX (seminumerical)   |
 //!
-//! `jk_aux` defaults to [`DEFAULT_SCF_JK_AUX`](crate::scf_jk::DEFAULT_SCF_JK_AUX).
+//! `jk_aux` defaults to the JK-fit set matched to the orbital basis
+//! ([`matched_jk_aux`](crate::scf_jk::matched_jk_aux)); what an omitted
+//! `scf_jk` means is [`defaults`](crate::scf_jk::defaults).
 //! It is the SCF's JK-fitting basis and is deliberately a different knob from
 //! the correlation method's RI auxiliary basis: an MP2-fit basis used for K
 //! costs mHa-scale error.
@@ -20,11 +22,14 @@
 //! (an opt-out spelling), and a `k_builder` that the mode would silently
 //! override are all errors, never a quiet pick.
 
+pub mod defaults;
+
 use crate::options::{AuxBasis, KBuilderKind};
 use crate::rhf::RhfConfig;
+use defaults::OmittedJk;
 
-/// The JK-fitting basis `"rijk"` / `"rijcosx"` use when none is named: the
-/// same default the SCF layer auto-applies for a functional.
+/// The JK-fitting basis of an orbital basis with no matched set of its own:
+/// the same one the SCF layer auto-applies for a functional.
 pub const DEFAULT_SCF_JK_AUX: &str = crate::fock_assembly::DEFAULT_JK_AUX;
 
 /// The JK-fitting basis Weigend fitted for the orbital basis `orbital`
@@ -287,10 +292,12 @@ impl ScfJk {
     /// so a conflict quotes it; the frontend parses it into the config's
     /// [`KBuilderKind`], which an `"exact"` reference keeps).
     ///
-    /// `mode = None` takes `default` (an entry point's historical behaviour,
-    /// so the unset case stays bit-identical). Errors:
+    /// `mode = None` takes `omitted`'s ([`defaults::omitted_jk`]), and a
+    /// fitted mode without a `jk_aux` takes its basis, so that `"rijk"`
+    /// written out is the fitted default. Errors:
     /// * an unknown `mode`;
-    /// * `jk_aux` with `"exact"` (it would be read by nothing);
+    /// * `jk_aux` with `"exact"` or without a `mode` (it would be read by
+    ///   nothing);
     /// * `jk_aux` spelled as an opt-out (`"exact"`, `"none"`, `""`, ...),
     ///   which would silently turn the fit off;
     /// * a `jk_aux` that is not a bundled basis;
@@ -300,11 +307,12 @@ impl ScfJk {
         mode: Option<&str>,
         jk_aux: Option<&str>,
         k_builder: Option<&str>,
-        default: ScfJkMode,
+        omitted: &OmittedJk,
         keys: ScfJkKeys,
     ) -> Result<Self, String> {
+        let named = mode.is_some();
         let mode = match mode {
-            None => default,
+            None => omitted.mode,
             Some(m) => ScfJkMode::parse_config_str(m).map_err(|e| format!("{}: {e}", keys.mode))?,
         };
         check_k_builder(mode, k_builder, keys)?;
@@ -318,9 +326,16 @@ impl ScfJk {
                     m = keys.mode
                 ))
             }
+            (_, Some(a)) if !named => {
+                return Err(format!(
+                    "{aux} = \"{a}\" is only read with {m} = \"rijk\" or \"rijcosx\"; name {m} \
+                     too",
+                    aux = keys.aux,
+                    m = keys.mode
+                ))
+            }
             (_, None) => Some(
-                crate::FitBasis::bundled(DEFAULT_SCF_JK_AUX)
-                    .map_err(|e| format!("{}: {e}", keys.aux))?,
+                crate::FitBasis::bundled(omitted.aux).map_err(|e| format!("{}: {e}", keys.aux))?,
             ),
             (_, Some(a)) => Some(checked_aux(mode, a, keys)?),
         };
@@ -382,8 +397,8 @@ impl ScfJk {
     }
 
     /// Write this choice into the reference SCF's config. `"exact"` clears
-    /// both fit names (pure HF never auto-defaults them, so this is the
-    /// historical four-centre path) and leaves `k_builder` alone.
+    /// both fit names (a Hartree-Fock reference never auto-defaults them) and
+    /// leaves `k_builder` alone.
     pub fn apply(&self, cfg: &mut RhfConfig) {
         match self.mode {
             ScfJkMode::Exact => {
@@ -430,14 +445,13 @@ fn fit_label(aux: &Option<AuxBasis>) -> Option<String> {
 
 /// Classify `cfg`'s J/K fields the way the HF solvers act on them
 /// (`fock_assembly::resolve_k_builder` for `need_k`, `omega = 0`): unset
-/// and [`AuxBasis::Off`] fit nothing; a DF-K, or a DF-J with a non-COSX
-/// builder, overrides `k_builder`. The fits are named by
+/// and [`AuxBasis::Off`] fit nothing; a DF-K overrides `k_builder`, a DF-J
+/// alone does not (the builder then supplies K). The fits are named by
 /// [`label`](crate::FitBasis::label).
 pub fn effective_jk(cfg: &RhfConfig) -> EffectiveJk {
     let (j_aux, k_aux) = (fit_label(&cfg.df_j_aux), fit_label(&cfg.df_k_aux));
     let kb = cfg.k_builder.filter(|k| *k != KBuilderKind::Direct);
-    let overridden = k_aux.is_some() || (j_aux.is_some() && kb != Some(KBuilderKind::Cosx));
-    let k_builder = if overridden { None } else { kb };
+    let k_builder = if k_aux.is_some() { None } else { kb };
     let mode = match (&j_aux, &k_aux, k_builder) {
         (None, None, _) => "exact",
         (Some(j), Some(k), _) if j == k => "rijk",
@@ -489,13 +503,19 @@ fn checked_aux(mode: ScfJkMode, aux: &str, keys: ScfJkKeys) -> Result<crate::Fit
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::df_j::RiJTask;
+
+    /// An MP2-family reference in a basis with no matched JK-fit set.
+    fn omitted(task: RiJTask) -> OmittedJk {
+        defaults::omitted_jk(defaults::ReferenceClass::Mp2Gradient, task, "sto-3g", None)
+    }
 
     fn resolved(mode: Option<&str>, aux: Option<&str>, kb: Option<&str>) -> ScfJk {
-        ScfJk::resolve(mode, aux, kb, ScfJkMode::Exact, ScfJkKeys::PYTHON).unwrap()
+        ScfJk::resolve(mode, aux, kb, &omitted(RiJTask::Energy), ScfJkKeys::PYTHON).unwrap()
     }
 
     fn err(mode: Option<&str>, aux: Option<&str>, kb: Option<&str>) -> String {
-        ScfJk::resolve(mode, aux, kb, ScfJkMode::Exact, ScfJkKeys::PYTHON).unwrap_err()
+        ScfJk::resolve(mode, aux, kb, &omitted(RiJTask::Energy), ScfJkKeys::PYTHON).unwrap_err()
     }
 
     fn kind(kb: Option<&str>) -> Option<KBuilderKind> {
@@ -556,8 +576,28 @@ mod tests {
         assert_eq!(cfg.df_j_aux, plain.df_j_aux);
         assert_eq!(cfg.df_k_aux, plain.df_k_aux);
         assert_eq!(cfg.k_builder, plain.k_builder);
-        let rs = ScfJk::resolve(None, None, None, ScfJkMode::RiJk, ScfJkKeys::PYTHON).unwrap();
-        assert_eq!(rs.mode, ScfJkMode::RiJk);
+        let geometry = omitted(RiJTask::Geometry);
+        let fitted = ScfJk::resolve(None, None, None, &geometry, ScfJkKeys::PYTHON).unwrap();
+        assert_eq!(fitted.mode, ScfJkMode::RiJk);
+        let aux = Some("cc-pvtz-jkfit");
+        let e = ScfJk::resolve(None, aux, None, &geometry, ScfJkKeys::PYTHON).unwrap_err();
+        assert!(e.contains("only read with scf_jk"), "{e}");
+    }
+
+    /// `"rijk"` written out takes the basis the fitted default takes.
+    #[test]
+    fn a_named_mode_without_a_basis_takes_the_matched_one() {
+        for task in [RiJTask::Energy, RiJTask::Geometry] {
+            let rule =
+                defaults::omitted_jk(defaults::ReferenceClass::Mp2Gradient, task, "cc-pVDZ", None);
+            for mode in ["rijk", "rijcosx"] {
+                let jk = ScfJk::resolve(Some(mode), None, None, &rule, ScfJkKeys::CLI).unwrap();
+                assert_eq!(
+                    jk.aux.as_ref().map(crate::FitBasis::label),
+                    Some("cc-pvtz-jkfit")
+                );
+            }
+        }
     }
 
     #[test]
@@ -726,7 +766,7 @@ mod tests {
         let e = route(jk, None, Some("cosx"));
         assert_eq!((e.mode, e.k_builder), ("rijcosx", Some(KBuilderKind::Cosx)));
         let e = route(jk, None, Some("link"));
-        assert_eq!((e.mode, e.k_builder), ("ri-j", None), "DF-J overrides link");
+        assert_eq!((e.mode, e.k_builder), ("ri-j", Some(KBuilderKind::Link)));
         assert_eq!(route(jk, Some("cc-pvtz-jkfit"), None).mode, "mixed");
         assert_eq!(route(None, jk, None).mode, "mixed");
         for m in ["rijk", "rijcosx"] {

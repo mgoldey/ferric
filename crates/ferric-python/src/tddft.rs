@@ -299,8 +299,8 @@ fn check_hartree_kernel(
 
 /// Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
 ///     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
-///     "tdhf"); a functional converges that KS reference (RI-JK,
-///     def2-universal-jkfit) and adds the (ia|f_xc|jb) kernel block to A (and B
+///     "tdhf"); a functional converges that KS reference (exact four-centre
+///     J and K) and adds the (ia|f_xc|jb) kernel block to A (and B
 ///     for Casida) on the same grid.
 ///
 ///     Grid: the grid_* kwargs and their defaults are run_dft's: 150x434 for a
@@ -418,9 +418,13 @@ fn check_hartree_kernel(
 ///     the resolved default (FERRIC_MEM_BUDGET_GB, a cgroup limit, or total RAM).
 ///     TddftResult.memory_projected_peak_gb reports what was declared; it is a lower bound on
 ///     the process peak, measured at 1.5 to 3.0 times smaller (see the methods page).
+///
+///     df_j_aux / df_k_aux: density-fitted J / K for the reference SCF, with
+///     run_rhf's spellings. Unset is exact four-centre J/K, with and without a
+///     functional.
 #[pyfunction]
 #[pyo3(signature = (
-    mol, basis_set, auxbasis, functional=None, n_roots=3, method="tda",
+    mol, basis_set, auxbasis=None, functional=None, n_roots=3, method="tda",
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
     grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None, scf_ri_j_precision=None,
     solver="auto", spin="singlet", reference="auto", scf_df_guess=None,
@@ -429,13 +433,14 @@ fn check_hartree_kernel(
     amplitudes=false, atom_character=None, memory_budget_gb=None,
     save_reference=None, read_reference=None, reference_file=None,
     read_reference_other_build=false, kernel="full", grid_partition=None, scf_ri_k_local=None,
+    *, df_j_aux=None, df_k_aux=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tddft(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     functional: Option<&str>,
     n_roots: usize,
     method: &str,
@@ -467,8 +472,19 @@ pub(crate) fn run_tddft(
     kernel: &str,
     grid_partition: Option<&str>,
     scf_ri_k_local: Option<f64>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyTddftResult> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_tddft",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
     use crate::reference_file::{
         solve_ks_ladder_reference, solve_open_shell_reference, solve_rhf_reference,
         with_read_route, ReferenceFile,
@@ -578,7 +594,12 @@ pub(crate) fn run_tddft(
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
             .ri_k_local(scf_ri_k_local)
             .apply(&mut scf_cfg);
-        scf_cfg = ks_jkfit_config(scf_cfg, xc_name, parse_ri_j_precision(scf_ri_j_precision)?);
+        scf_cfg = ks_reference_config(
+            scf_cfg,
+            xc_name,
+            parse_ri_j_precision(scf_ri_j_precision)?,
+            &df_aux,
+        )?;
         let cfg = &mut scf_cfg;
         cfg.dft_grid = resolve_dft_grid_with_cut(
             Some(xc_name),
@@ -609,6 +630,7 @@ pub(crate) fn run_tddft(
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
             .ri_k_local(scf_ri_k_local)
             .apply(&mut scf_cfg);
+        scf_cfg = df_aux.apply(scf_cfg)?;
         let df_guess = crate::scf::reference_plan_for(
             "run_tddft",
             scf_df_guess,

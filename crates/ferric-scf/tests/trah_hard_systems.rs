@@ -95,7 +95,8 @@ fn terpinyl_cation_pbe_ladder_vs_trah() {
     let base = RhfConfig::default()
         .with_xc("PBE")
         .with_energy_conv(1e-8)
-        .with_density_conv(1e-7);
+        .with_density_conv(1e-7)
+        .with_ks_fits();
 
     let t0 = Instant::now();
     let plain = solve_rhf_ladder(&ctx, &mol, &prep, op, &bounds, &ksdft_ladder(&base)).unwrap();
@@ -138,7 +139,8 @@ fn benzene_b3lyp_ladder_vs_trah() {
     let base = RhfConfig::default()
         .with_xc("B3LYP")
         .with_energy_conv(1e-8)
-        .with_density_conv(1e-7);
+        .with_density_conv(1e-7)
+        .with_ks_fits();
 
     let t0 = Instant::now();
     let plain = solve_rhf_ladder(&ctx, &mol, &prep, op, &bounds, &ksdft_ladder(&base)).unwrap();
@@ -183,6 +185,7 @@ fn water_iteration_and_walltime_comparison() {
             .with_density_conv(1e-8)
             .with_max_iter(300);
         diis.xc = xc.clone();
+        diis = diis.with_ks_fits();
         let mut newton = diis.clone();
         newton.newton_trigger = 1e-2;
         let mut trah = diis.clone();

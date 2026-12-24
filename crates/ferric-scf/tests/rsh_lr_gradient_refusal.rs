@@ -24,7 +24,7 @@ fn gradient(route: RshLrExchange, anchor: Option<RshLrAnchor>) -> Result<(), Str
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let ctx = ParallelContext::default();
-    let mut cfg = RhfConfig::default().with_xc(XC);
+    let mut cfg = RhfConfig::default().with_xc(XC).with_ks_fits();
     cfg.rsh_lr_exchange = route;
     cfg.rsh_lr_anchor = anchor;
     let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
