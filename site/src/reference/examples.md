@@ -1,8 +1,10 @@
 # Examples
 
-This page indexes every input file in `examples/`. There are 103 TOML files.
-Three Python scripts that build methods from `AoIntegrals` blocks are in
+This page indexes every input file in `examples/`. There are 112 TOML files.
+Twelve Python scripts that build methods from `AoIntegrals` blocks are in
 `examples/python/` ([Python bindings](../using/python.md#building-blocks)).
+`examples/integrations/` (two scripts) and `examples/notebooks/` (five notebooks)
+are not indexed here.
 Run a TOML file from the repository root:
 
 ```bash
@@ -11,7 +13,7 @@ OPENBLAS_NUM_THREADS=1 cargo run --release --bin ferric -- examples/water-rhf.to
 
 ## What CI checks
 
-CI parses every shipped example and runs the three listed below. The test
+CI parses every shipped example and runs the four listed below. The test
 `all_shipped_examples_parse` (in `crates/ferric-cli/src/config.rs`) loads
 every `examples/*.toml` and `examples/full/*.toml` through the strict parser.
 It also checks that each file's `[molecule] xyz` path exists. It does not
