@@ -1,20 +1,29 @@
 //! Writing a PDEP-RPA property bundle: the NPZ feature file and the
 //! eigenpotential cube files.
 //!
-//! The data (`PdepProperties`, `PropertyInputs`, `PdepRpaResult`) is computed
-//! and owned by `ferric-rpa`; this module only turns it into files, so the
-//! method crate no longer depends on the writer. The CLI (`[rpa] export_npz`)
-//! and the Python `run_pdep_rpa(export_npz=...)` both call it, so the files are
-//! the same by construction.
+//! `ferric-rpa` computes the data. It arrives here as the plain record
+//! `ferric_scf::property_record::PdepProperties` and the arrays of
+//! [`Eigenpotentials`], so neither crate depends on the other. The CLI
+//! (`[rpa] export_npz`) and the Python `run_pdep_rpa(export_npz=...)` both call
+//! it, so the files are the same by construction.
 
 use crate::ml::{
     C6Export, C6Provenance, ChargeSchemes, DispersionBundle, NpzBundle, PolarizabilityBundle,
 };
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
-use ferric_rpa::property_bundle::{PdepProperties, PropertyInputs, PropertyReporter};
-use ferric_rpa::PdepRpaResult;
-use ferric_scf::result::Spin;
+use ferric_scf::property_record::{PdepProperties, PropertyReporter};
+use ferric_scf::result::{ScfResult, Spin};
+use ndarray::Array2;
+
+/// The kept PDEP modes, borrowed from the RPA result.
+#[derive(Debug, Clone, Copy)]
+pub struct Eigenpotentials<'a> {
+    /// Auxiliary-basis coefficients, one column per kept mode.
+    pub coefficients: &'a Array2<f64>,
+    /// Static eigenvalues λ(0), one per column of [`Self::coefficients`].
+    pub eigenvalues: &'a [f64],
+}
 
 /// Write the NPZ feature bundle: the property arrays plus the reference's MOs
 /// and density, the PDEP eigenpotentials and the result certificate.
@@ -25,21 +34,20 @@ use ferric_scf::result::Spin;
 /// the file only on [`NpzWrite::Written`].
 pub fn write_pdep_npz(
     path: &str,
-    inp: &PropertyInputs,
+    result: &ScfResult,
     props: &PdepProperties,
-    rpa_result: &PdepRpaResult,
+    modes: Eigenpotentials,
     certificate_json: &str,
 ) -> Result<NpzWrite, crate::cube::ExportError> {
     if !ferric_core::parallel::writes_artifacts() {
         return Ok(NpzWrite::OtherRank);
     }
-    let result = inp.result;
     let restricted = result.spin == Spin::Restricted;
     let dm_ref = props.density_matrix.then(|| result.density_total());
     let bundle = NpzBundle {
         mo_coeffs: restricted.then(|| result.mos_r()),
         orbital_energies: restricted.then(|| result.eps_r()),
-        pdep_eigenvectors: Some(&rpa_result.eigenpotentials),
+        pdep_eigenvectors: Some(modes.coefficients),
         boys_coeffs: None,
         orbital_centers: props.orbital_centers.as_ref(),
         orbital_spreads: props.orbital_spreads.as_deref(),
@@ -126,7 +134,7 @@ pub fn export_eigenpotential_cubes(
     mol: &Molecule,
     aux_name: &str,
     aux_bs: &BasisSet,
-    rpa_result: &PdepRpaResult,
+    modes: Eigenpotentials,
     rep: &mut dyn PropertyReporter,
 ) -> Vec<String> {
     use crate::cube::GridSpec;
@@ -134,7 +142,7 @@ pub fn export_eigenpotential_cubes(
     if !ferric_core::parallel::writes_artifacts() {
         return Vec::new();
     }
-    let n_export = spec.count.min(rpa_result.n_eigenpotentials);
+    let n_export = spec.count.min(modes.coefficients.ncols());
     let grid = GridSpec::bounding_box(mol, spec.margin, spec.spacing);
     rep.info(&format!(
         "Exporting {} eigenpotential cubes (grid {}×{}×{}, spacing {} Bohr)…",
@@ -142,13 +150,8 @@ pub fn export_eigenpotential_cubes(
     ));
     let mut written = Vec::new();
     for alpha in 0..n_export {
-        let coeffs: Vec<f64> = rpa_result
-            .eigenpotentials
-            .column(alpha)
-            .iter()
-            .copied()
-            .collect();
-        let lam = rpa_result.eigenvalues_static[alpha];
+        let coeffs = modes.coefficients.column(alpha).to_vec();
+        let lam = modes.eigenvalues[alpha];
         let path = format!("{prefix}_eigpot_{:03}.cube", alpha);
         let comment = format!(
             "PDEP eigenpotential α={alpha} λ(0)={lam:.6}: its charge density (basis {aux_name})"

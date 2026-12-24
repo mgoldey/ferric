@@ -7380,7 +7380,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
             mol,
             aux_name,
             &aux_bs,
-            &rpa_result,
+            eigenpotentials(&rpa_result),
             &mut ferric_rpa::property_bundle::StdReporter,
         );
     }
@@ -7411,6 +7411,16 @@ fn print_pdep_route_and_modes(r: &ferric_rpa::PdepRpaResult) {
             "Eigenpotentials kept:  {n} / {n} (every mode; no static eigensolve)",
             n = r.n_eigenpotentials
         ),
+    }
+}
+
+/// The kept modes of an RPA result, as the file writers take them.
+fn eigenpotentials(
+    r: &ferric_rpa::PdepRpaResult,
+) -> ferric_export::pdep_bundle::Eigenpotentials<'_> {
+    ferric_export::pdep_bundle::Eigenpotentials {
+        coefficients: &r.eigenpotentials,
+        eigenvalues: &r.eigenvalues_static,
     }
 }
 
@@ -7478,7 +7488,13 @@ fn export_pdep_npz_bundle(
         })?;
     let rpa_cert_json = rpa_cert.to_json().to_string();
     // A file the caller asked for and did not get is not a warning.
-    let written = write_pdep_npz(npz_path, inputs, &props, rpa_result, &rpa_cert_json);
+    let written = write_pdep_npz(
+        npz_path,
+        inputs.result,
+        &props,
+        eigenpotentials(rpa_result),
+        &rpa_cert_json,
+    );
     let write_error = written
         .as_ref()
         .err()

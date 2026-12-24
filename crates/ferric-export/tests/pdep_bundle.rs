@@ -18,7 +18,7 @@
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
-use ferric_export::pdep_bundle::{write_pdep_npz, NpzWrite};
+use ferric_export::pdep_bundle::{write_pdep_npz, Eigenpotentials, NpzWrite};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_rpa::property_bundle::{
@@ -78,7 +78,11 @@ fn npz_from_a_property_bundle_has_the_documented_keys_shapes_and_dtypes() {
     let path = dir.join("bundle.npz");
     let path_str = path.to_str().unwrap();
     let cert = "{\"anchor\":\"pdep_bundle\"}";
-    let wrote = write_pdep_npz(path_str, &inputs, &props, &rpa, cert).unwrap();
+    let modes = Eigenpotentials {
+        coefficients: &rpa.eigenpotentials,
+        eigenvalues: &rpa.eigenvalues_static,
+    };
+    let wrote = write_pdep_npz(path_str, &rhf, &props, modes, cert).unwrap();
     assert_eq!(wrote, NpzWrite::Written);
 
     // Dimensions from the inputs, not from the file.
