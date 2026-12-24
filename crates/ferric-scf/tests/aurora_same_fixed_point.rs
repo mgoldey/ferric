@@ -58,6 +58,7 @@ fn pair(
     cfg_diis.xc = xc.map(|s| s.to_string());
     cfg_diis.df_j_aux =
         xc.map(|_| ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+    cfg_diis = cfg_diis.with_ks_fits();
     let mut cfg_aurora = cfg_diis.clone();
     cfg_aurora.aurora = AuroraConfig {
         enabled: true,

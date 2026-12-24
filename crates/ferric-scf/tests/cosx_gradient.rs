@@ -500,10 +500,7 @@ fn cosx_gradient_approaches_exact_exchange_gradient_as_the_grid_is_refined() {
 
 /// EXACT-K PATHS UNCHANGED. The dispatchers and the `_with_exchange` entry point
 /// must reproduce the historical calls BIT FOR BIT whenever COSX is not the
-/// SCF's exchange — including `k_builder = "cosx"` under the KS RI-J
-/// auto-default, where the SCF ignores COSX: there the SCF energy must also be
-/// bit-identical to the no-cosx run, which is what ties `scf_exchange_is_cosx`
-/// to the solver's own rule end to end.
+/// SCF's exchange.
 #[test]
 fn exact_k_gradients_are_bit_identical_through_the_dispatch() {
     let basis = "sto-3g";
@@ -520,15 +517,14 @@ fn exact_k_gradients_are_bit_identical_through_the_dispatch() {
     let b = rhf_gradient(&mol, &prep, op, &bounds, &r, None).unwrap();
     assert!(a == b, "RHF dispatch differs from rhf_gradient");
 
-    // B3LYP with the DF auto-default and no k_builder: the dispatcher and
-    // `_with_exchange(None)` are exactly `ks_gradient_closed`. (With
-    // k_builder = "cosx" the same config is RIJCOSX now — RI-J + COSX K, see
-    // `tests/cosx_rijcosx.rs` — so it no longer belongs to the exact-K set.)
+    // B3LYP on RI-J + RI-K and no k_builder: the dispatcher and
+    // `_with_exchange(None)` are exactly `ks_gradient_closed`.
     let plain = RhfConfig::default()
         .with_xc("B3LYP")
         .with_energy_conv(1e-6)
         .with_density_conv(1e-7)
-        .with_max_iter(300);
+        .with_max_iter(300)
+        .with_ks_fits();
     assert!(!scf_exchange_is_cosx(&plain, false).unwrap());
     let r_plain = solve_restricted(&mol, basis, &plain);
     let a = restricted_scf_gradient(&mol, &prep, &bs, op, &bounds, &plain, &r_plain).unwrap();
@@ -541,12 +537,14 @@ fn exact_k_gradients_are_bit_identical_through_the_dispatch() {
         a == b && b == c,
         "KS dispatch / _with_exchange(None) differ from ks_gradient_closed"
     );
-    let with_cosx = plain
+    let mut with_cosx = plain;
+    with_cosx.df_k_aux = None;
+    let with_cosx = with_cosx
         .with_k_builder(ferric_scf::options::KBuilderKind::Cosx)
         .with_cosx(cosx_production_nofit());
     assert!(
         scf_exchange_is_cosx(&with_cosx, false).unwrap(),
-        "RI-J auto-default + cosx is RIJCOSX, not exact K"
+        "RI-J + cosx is RIJCOSX, not exact K"
     );
 }
 

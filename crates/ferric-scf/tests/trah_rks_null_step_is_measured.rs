@@ -101,6 +101,7 @@ fn declined_null_step_does_not_declare_convergence() {
             .with_energy_conv(1e-10)
             .with_density_conv(1e-8)
             .with_max_iter(200)
-            .with_level_shift(0.0),
+            .with_level_shift(0.0)
+            .with_ks_fits(),
     );
 }

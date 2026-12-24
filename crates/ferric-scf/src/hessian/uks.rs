@@ -160,8 +160,7 @@ pub fn uks_moving_grid_hessian_check(
     )?;
     // The UKS response holds one MO table per spin (`PolarizedKs::response_mo`).
     grid.check_response_table(2 * prep.nbasis())?;
-    // `solve_uhf` fits J (K) only over a NAMED auxiliary basis: unset means
-    // exact (unlike the closed-shell KS SCF, which defaults to RI-J).
+    // Unset means exact.
     let resolve = |requested: &Option<AuxBasis>| Some(requested.clone().unwrap_or(AuxBasis::Off));
     let exx = grid.exact_exchange();
     let hf = RhfConfig {

@@ -902,7 +902,7 @@ fn screened_fxc_cache_is_budget_checked_without_a_pool() {
     let dd = Array2::<f64>::from_shape_fn((n, n), |_| 0.01 * rng.next_f64());
     let dd = &dd + &dd.t();
     let cfg = |bytes: usize| {
-        let mut c = RhfConfig::default().with_xc("PBE");
+        let mut c = RhfConfig::default().with_xc("PBE").with_ks_fits();
         c.three_index_budget_bytes = bytes;
         c
     };
@@ -975,7 +975,7 @@ fn uks_stability_fxc_is_dense_when_it_fits_else_screened_else_refused() {
         XcBatchConfig::default(),
     )
     .unwrap();
-    let cfg = RhfConfig::default().with_xc("PBE");
+    let cfg = RhfConfig::default().with_xc("PBE").with_ks_fits();
     let mut rng = Xorshift64(0x0DDB_A11C_AFE5_7A7E);
     let dd = Array2::<f64>::from_shape_fn((n, n), |_| 0.01 * rng.next_f64());
     let dd = &dd + &dd.t();

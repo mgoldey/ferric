@@ -1480,7 +1480,8 @@ mod tests {
                 ..Default::default()
             }),
             ..Default::default() // use_sad_guess defaults true ⇒ MINAO
-        };
+        }
+        .with_ks_fits();
         let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).expect("Cu2 RKS-PBE");
         let dt = t0.elapsed().as_secs_f64();
         let eps = r.eps_r();

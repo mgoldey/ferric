@@ -972,11 +972,7 @@ pub fn df_guess_blocker(base: &RhfConfig, mol: &Molecule, df_aux: Option<&str>) 
         return Some("MOM follows the guess orbitals".into());
     }
     let exchange = crate::fock_assembly::JkExchange::from_config(base);
-    let route = match crate::fock_assembly::resolve_jk_route(
-        base,
-        exchange,
-        crate::result::Spin::Restricted,
-    ) {
+    let route = match crate::fock_assembly::resolve_jk_route(base, exchange) {
         Ok(r) => r,
         Err(e) => return Some(format!("the J/K route does not resolve: {e}")),
     };
@@ -1426,7 +1422,8 @@ mod tests {
             xc: Some("B3LYP".to_string()),
             max_iter: 100,
             ..Default::default()
-        };
+        }
+        .with_ks_fits();
         let ladder = ksdft_ladder(&base);
         // Every rung must keep the functional (else it silently runs bare HF).
         assert!(

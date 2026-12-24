@@ -757,13 +757,9 @@ mod tests {
     /// exact, and a builder next to a K fit is refused.
     #[test]
     fn omitted_jk_is_exact_at_every_entry_point() {
-        let fit = |a: Option<&AuxBasis>| a.is_some_and(|a| a.fit().is_some());
         for entry in ALL {
             let o = entry.options(base(entry)).unwrap();
-            assert!(!fit(o.df_j_aux.as_ref()) && !fit(o.df_k_aux.as_ref()));
-            // Kohn-Sham says so: unset would be the solver's own fit.
-            let off = entry.is_kohn_sham().then_some(AuxBasis::Off);
-            assert_eq!((o.df_j_aux, o.df_k_aux), (off.clone(), off));
+            assert_eq!((o.df_j_aux, o.df_k_aux), (None, None));
             let clash = ScfKwargs {
                 k_builder: Some(KBuilderKind::Link),
                 df_k_aux: Some(AuxBasis::default_jk()),
@@ -780,6 +776,6 @@ mod tests {
             ..ks_kw()
         };
         let o = ScfEntryPoint::Dft.options(link_sr).unwrap();
-        assert_eq!((o.df_j_aux, o.df_k_aux), (Some(AuxBasis::Off), None));
+        assert_eq!((o.df_j_aux, o.df_k_aux), (None, None));
     }
 }

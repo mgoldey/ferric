@@ -226,11 +226,12 @@ fn rohf_link_ch3_ccpvdz() {
 
 #[test]
 fn rks_b3lyp_rijcosx_water_ccpvdz() {
-    // A hybrid functional: RI-J auto-defaults, so COSX supplies K (RIJCOSX).
+    // RIJCOSX: RI-J named, COSX supplies K.
     let mol = load("../../testdata/molecules/water.xyz", 1);
     let cfg = RhfConfig::default()
         .with_k_builder(KBuilderKind::Cosx)
-        .with_xc("B3LYP");
+        .with_xc("B3LYP")
+        .with_ks_fits();
     check_untouched(
         "RKS B3LYP RIJCOSX water/cc-pVDZ",
         ab(Solver::Rhf, &mol, "cc-pvdz", &cfg),
@@ -238,13 +239,13 @@ fn rks_b3lyp_rijcosx_water_ccpvdz() {
 }
 
 #[test]
-fn uks_pbe0_rijcosx_ch3_ccpvdz() {
+fn uks_pbe0_cosx_ch3_ccpvdz() {
     let mol = load(CH3, 2);
     let cfg = RhfConfig::default()
         .with_k_builder(KBuilderKind::Cosx)
         .with_xc("PBE0");
     check_untouched(
-        "UKS PBE0 RIJCOSX CH3/cc-pVDZ",
+        "UKS PBE0 COSX (exact J) CH3/cc-pVDZ",
         ab(Solver::Uhf, &mol, "cc-pvdz", &cfg),
     );
 }

@@ -145,7 +145,8 @@ fn ks_cfg(irrep_nelec: Option<Vec<(String, usize)>>) -> RhfConfig {
         .with_max_iter(200)
         // The references are PySCF on the flat (75,110) grid (gen_scf_symmetry.py:
         // prune=None), not the pruned KS default AtomicGridConfig::production().
-        .with_dft_grid(AtomicGridConfig::default());
+        .with_dft_grid(AtomicGridConfig::default())
+        .with_ks_fits();
     c.symmetry = true;
     c.irrep_nelec = irrep_nelec;
     c

@@ -660,7 +660,7 @@ fn production_wired_rik_mutants_each_fail_the_hessian_anchor() {
 }
 
 /// The production SCF (grid built by `solve_rhf`, RI-J + RI-K route recorded,
-/// the default basis for both when the configuration leaves them unset) gives
+/// the fits of a Kohn-Sham optimization) gives
 /// the same Hessian as the injected fixed-grid RI-JK SCF; a configuration
 /// naming a different exchange fit is refused.
 #[test]
@@ -680,8 +680,8 @@ fn production_ri_jk_scf_result_gives_the_same_hessian() {
         // store the same f64 tensor for the two Hessians to agree to 5e-10.
         // (With an f32 tensor the production Hessian follows its f32 SCF
         // and moves by 6.5e-7, measured.)
-        .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64);
-    assert!(cfg.df_j_aux.is_none() && cfg.df_k_aux.is_none());
+        .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
+        .with_ks_fits();
     let prod = solve_rhf(
         &ctx,
         &r.mol,

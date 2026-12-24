@@ -567,7 +567,7 @@ fn rohf_df_k_with_link_builder_warns_and_skips() {
 // ── (e2) `k_builder = "direct"` under density fitting: warned, not silent ────
 //
 // User report (0.1.0rc10): `run_dft(..., k_builder="direct")` was inert under
-// the auto-defaulted RI-K. Now a named builder runs unless `df_k_aux` names a
+// the fitted default of that version. A named builder runs unless `df_k_aux` names a
 // fit; then the child asserts the inertness (bitwise the run without
 // `k_builder`) and the parent the warning. MUTATION: restoring the
 // link/cosx-only gate in `fock_assembly::k_builder_ignored_warning` turns the
@@ -631,9 +631,8 @@ fn probe_child_rohf_df_k_with_direct_builder() {
     assert_inert("ROHF", &plain, &with_kb);
 }
 
-/// The reported case: a global hybrid whose RI-J and RI-K come from the
-/// Kohn–Sham auto-default (no `df_*_aux` set). Naming the builder makes it
-/// run: bitwise the run with K opted out, and not the fitted one.
+/// The reported case: a global hybrid with no `df_*_aux` set. Naming the
+/// builder runs it: bitwise the run with K opted out, and not the fitted one.
 #[test]
 fn probe_child_rks_auto_df_with_direct_builder() {
     if !probe_armed() {
@@ -651,7 +650,8 @@ fn probe_child_rks_auto_df_with_direct_builder() {
             })
     };
     let op = Operator::coulomb();
-    let plain = solve_rhf(&ctx, &mol, &prep, op, &bounds, &b3lyp(None)).expect("rks");
+    let plain =
+        solve_rhf(&ctx, &mol, &prep, op, &bounds, &b3lyp(None).with_ks_fits()).expect("rks");
     let with_kb =
         solve_rhf(&ctx, &mol, &prep, op, &bounds, &b3lyp(Some("direct"))).expect("rks+direct");
     let mut off = b3lyp(None);
@@ -764,10 +764,9 @@ fn rsh_cfg(kb: Option<&str>) -> RhfConfig {
         })
 }
 
-/// CHILD: an RSH functional routes exchange through the SR/LR DF-K fitters, so
-/// a pluggable K has nothing to do. Same semantics as `solve_rhf` (where the
-/// RSH auto-defaulted DF-K triggers the IGNORED warning): warn, and produce
-/// bitwise the plain run.
+/// CHILD: an RSH functional builds exchange as an SR/LR pair, so a pluggable
+/// ω = 0 K has nothing to do. Same semantics as `solve_rhf`: warn, and
+/// produce bitwise the plain run.
 #[test]
 fn probe_child_uks_rsh_with_cosx_builder() {
     if !probe_armed() {
@@ -806,7 +805,8 @@ fn probe_child_uks_rsh_with_direct_builder() {
     }
     let (mol, prep, bounds) = setup(CH3_XYZ, 0, 2, "sto-3g", Operator::coulomb());
     let ctx = ParallelContext::default();
-    let plain = solve_uhf(&ctx, &mol, &prep, &bounds, &rsh_cfg(None)).expect("uks rsh");
+    let plain =
+        solve_uhf(&ctx, &mol, &prep, &bounds, &rsh_cfg(None).with_ks_fits()).expect("uks rsh");
     let with_kb =
         solve_uhf(&ctx, &mol, &prep, &bounds, &rsh_cfg(Some("direct"))).expect("uks rsh+direct");
     let mut off = rsh_cfg(None);

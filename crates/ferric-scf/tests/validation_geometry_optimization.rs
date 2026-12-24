@@ -29,8 +29,7 @@
 //! start geometry (`testdata/molecules/validation/<sys>_opt_start.xyz`).
 //! geomeTRIC is not installed in the project venv, which is why scipy drives
 //! it. PySCF was fed ferric's own basis JSON and Bohr geometry; J/K are EXACT
-//! 4-index on both sides (`df_j_aux = df_k_aux = Some("")`; `None` would
-//! auto-enable RI-J for closed-shell KS); KS grid (75,110) unpruned Becke with
+//! 4-index on both sides (`df_j_aux = df_k_aux = Some("")`); KS grid (75,110) unpruned Becke with
 //! Becke-1988 radii (ferric's default).
 //!
 //! * closed shell: H2O, NH3, CH2O × RHF/6-31G, B3LYP/6-31G, PBE/cc-pVDZ
@@ -374,7 +373,7 @@ fn check_close(ctx: &str, what: &str, got: f64, want: f64, tol: f64) -> f64 {
 fn scf_config(m: &Method) -> RhfConfig {
     let unrestricted = m.kind == Kind::Uhf;
     let mut c = RhfConfig::default()
-        // Explicit EXACT J/K: `None` auto-enables RI-J for closed-shell KS.
+        // Exact J/K, named.
         .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
         .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
         .with_energy_conv(SCF_ENERGY_CONV)

@@ -60,15 +60,16 @@ fn fock_residual(xc: &str, mutate_d: impl Fn(&Array2<f64>) -> Array2<f64>) -> (f
     let mut cfg = RhfConfig::default().with_xc(xc).with_density_conv(1e-10);
     cfg.energy_conv = 1e-10;
     cfg.three_index_budget_bytes = BUDGET;
-    // Exact four-centre J (and K for a global hybrid): with `None` a functional
-    // auto-defaults to RI-J / RI-K, which the rebuild below would not match.
-    // RSH exchange exists only as SR/LR RI-K, so `df_k_aux` stays unset there
-    // (the SCF and `build_rsh_dfk_pair(None)` then use the same default aux).
+    // Exact four-centre J (and K for a global hybrid), which the rebuild below
+    // matches; it rebuilds range-separated exchange with the SR/LR RI-K pair on
+    // the default JK-fit set, named here.
     let mix = ferric_dft::libxc::xc_def_from_name(xc).unwrap();
     cfg.df_j_aux = Some(crate::options::AuxBasis::Off);
-    if mix.cam.is_none() {
-        cfg.df_k_aux = Some(crate::options::AuxBasis::Off);
-    }
+    cfg.df_k_aux = Some(if mix.cam.is_none() {
+        crate::options::AuxBasis::Off
+    } else {
+        crate::options::AuxBasis::default_jk()
+    });
     let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
     assert!(r.converged, "{xc}: SCF did not converge");
     let d = &r.density_total;

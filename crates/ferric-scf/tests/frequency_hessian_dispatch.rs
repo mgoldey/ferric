@@ -849,7 +849,7 @@ fn ecp_molecule_is_analytic_and_matches_fd() {
 /// only incidentally and misleadingly — UKS in the CPHF ("orbital Hessian is
 /// not positive definite ... not a stable minimum", on NH2/CH3/OH/H2O+ at
 /// STO-3G and 6-31G; CH3/STO-3G only at pᵀAp = -1.5e-9, so nothing guarantees
-/// it), RKS by its default RI-J route (and, with exact J, again in the CPHF),
+/// it), RKS by an RI-J route (and, with exact J, again in the CPHF),
 /// and ROKS by `rohf_hessian`'s stored-vs-rebuilt spin-Fock check.
 #[test]
 fn kohn_sham_result_with_a_hartree_fock_config_is_refused() {

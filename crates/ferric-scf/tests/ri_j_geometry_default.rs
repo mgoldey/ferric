@@ -32,7 +32,8 @@ fn config(p: Option<RiJPrecision>) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_xc("PBE")
         .with_energy_conv(1e-10)
-        .with_density_conv(1e-9);
+        .with_density_conv(1e-9)
+        .with_ks_fits();
     c.ri_j_precision = p;
     c
 }

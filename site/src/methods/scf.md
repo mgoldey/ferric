@@ -1067,9 +1067,9 @@ A geometry run and an energy of the same Kohn–Sham input therefore differ by
 the fitting error. To compare them, name the same `df_j_aux` and `df_k_aux` in
 both.
 
-Rust callers of `solve_rhf` who leave both fields of `RhfConfig` unset with a
-functional still get the fits on `def2-universal-jkfit`;
-`ferric_scf::scf_jk::defaults::fill_omitted_fits` applies the rule above.
+In Rust, `solve_rhf`, `solve_uhf` and `solve_rohf` build exact J and K when the
+fields of `RhfConfig` are unset, for every functional; `with_ks_fits()` names
+the fits of a Kohn–Sham optimization.
 `omega` tuning accepts a named `df_j_aux`.
 
 **Time for one exchange build** (seconds, butane, one thread):

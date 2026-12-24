@@ -148,7 +148,7 @@ pub struct ScfResult {
     /// result). The analytic gradients (`rhf_gradient`, `uhf_gradient`,
     /// `rohf_gradient`, `ks_gradient_*`) read this field and differentiate the
     /// SAME approximate energy: without it they could only re-derive the
-    /// solver's aux-basis resolution (auto-defaults, the `Some("")` opt-out,
+    /// solver's aux-basis resolution (the exact default, the `Some("")` opt-out,
     /// the consumption gates), and a re-derivation that drifts from the
     /// solver pairs an RI energy with an exact-integral gradient.
     pub df_jk: Option<DfJkRoute>,

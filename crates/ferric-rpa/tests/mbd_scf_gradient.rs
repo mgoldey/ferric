@@ -351,6 +351,7 @@ fn rks_pbe() -> RhfConfig {
         .with_max_iter(300)
         .with_energy_conv(1e-11)
         .with_density_conv(1e-9)
+        .with_ks_fits()
 }
 
 /// Occupied MOs of a closed-shell SCF and its density.

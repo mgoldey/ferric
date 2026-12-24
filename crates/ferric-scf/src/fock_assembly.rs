@@ -19,32 +19,31 @@
 //! in `ScfResult::df_jk` (via [`JkRoute::record`]), and the certificate and
 //! the CLI's `SCF J/K` line read the same decision back. Every combination:
 //!
-//! | Functional | Spin | `df_j_aux` unset | `df_j_aux = ""` | `df_j_aux = name` |
-//! |---|---|---|---|---|
-//! | none (HF) | any | four-centre J | four-centre J | RI-J on `name` |
-//! | any functional | restricted | RI-J on `def2-universal-jkfit` | four-centre J | RI-J on `name` |
-//! | any functional | open | four-centre J | four-centre J | RI-J on `name` |
+//! | `df_j_aux` unset or `""` | `df_j_aux = name` |
+//! |---|---|
+//! | four-centre J | RI-J on `name` |
 //!
 //! J does not depend on ω: a range-separated hybrid fits J exactly as a
 //! global hybrid does, in all three solvers.
 //!
-//! | Functional | Spin | `df_k_aux` unset | `df_k_aux = ""` | `df_k_aux = name` |
-//! |---|---|---|---|---|
-//! | none (HF) | any | exact K | exact K | RI-K on `name` |
-//! | global hybrid | restricted | RI-K on `def2-universal-jkfit` | exact K | RI-K on `name` |
-//! | global hybrid | open | exact K | exact K | RI-K on `name` |
-//! | pure (no exact exchange) | any | no K | no K | no K (the fit is dropped) |
-//! | range-separated (ω > 0) | any | SR/LR pair on `def2-universal-jkfit` | exact SR/LR pair ([`ExactRsh`]) | SR/LR pair on `name` |
+//! | Functional | `df_k_aux` unset or `""` | `df_k_aux = name` |
+//! |---|---|---|
+//! | none (HF), global hybrid | exact K | RI-K on `name` |
+//! | pure (no exact exchange) | no K | no K (the fit is dropped) |
+//! | range-separated (ω > 0) | exact SR/LR pair ([`ExactRsh`]) | SR/LR pair on `name` |
+//!
+//! Both tables hold for every solver. An unset `df_k_aux` beside an `rsh_*`
+//! key that keeps one band of a range-separated exchange on a fitter
+//! ([`keeps_an_rsh_fitter`]) fits that band on `def2-universal-jkfit`. The
+//! fitted defaults of optimizations and frequencies are the front ends'
+//! (`crate::scf_jk::defaults`), written into the config.
 //!
 //! "exact K" is the four-centre builder, or the pluggable one `k_builder`
-//! names. The frontends write `df_j_aux`/`df_k_aux` out themselves
-//! (`crate::scf_jk`: exact for an energy), so the unset column is what a
-//! library caller gets. `k_builder` is honoured only where exchange is not
-//! density-fitted, and naming one turns the unset K fit off:
+//! names. `k_builder` is honoured only where exchange is not density-fitted:
 //!
-//! - `"cosx"`: replaces the ω = 0 exchange of HF and global hybrids (auto
-//!   default included), with RI-J kept where the J row above fits it (the
-//!   RIJCOSX composite). A NAMED `df_k_aux` next to it is an error. Ignored
+//! - `"cosx"`: replaces the ω = 0 exchange of HF and global hybrids, beside
+//!   RI-J where `df_j_aux` names a fit (the RIJCOSX composite).
+//!   A NAMED `df_k_aux` next to it is an error. Ignored
 //!   (with a warning) for pure and range-separated functionals.
 //! - `"link"`: beside four-centre J, J is built in LinK's own pass
 //!   (`KBuilder::build_jk`, `KBuilder::build_jk_open`); beside RI-J it builds
@@ -53,11 +52,6 @@
 //! - `"direct"`, or unset: the combined direct four-centre builder, which
 //!   `eri` may serve from the in-core store. No solver takes `"link"` or
 //!   `"cosx"` unless the config names it.
-//!
-//! The open-shell solvers take no auto default because their callers (CLI,
-//! Python `run_uks`/`run_roks`/`run_dft`, the geometry drivers) name the KS
-//! default aux explicitly; a library caller passing `None` to `solve_uhf`
-//! gets the four-centre route it has always had.
 //!
 //! Before this module each solver carried its own verbatim copy of the RSH
 //! fitter-pair construction and the per-density RSH fold, so an exchange-
@@ -170,50 +164,30 @@ pub(crate) fn keeps_an_rsh_fitter(config: &crate::rhf::RhfConfig, omega: f64) ->
     config.rsh_sr_exchange == RshSrExchange::Link || crate::rsh_lr::nondefault_route(config, omega)
 }
 
-/// The aux basis of a range-separated SR/LR fitter pair: `df_k_aux`, else
-/// `DEFAULT_JK_AUX`. `None` (both bands from the four-centre integrals,
-/// [`ExactRsh`]) for an explicit `AuxBasis::Off`, and for an unset `df_k_aux`
-/// next to a named four-centre `k_builder` (`"direct"`, `"link"`), unless
-/// another key keeps a fitter ([`keeps_an_rsh_fitter`]). One rule for
-/// `build_rsh_dfk_pair` and the route.
+/// The aux basis of a range-separated SR/LR fitter pair: `df_k_aux`, or
+/// `DEFAULT_JK_AUX` where it is unset and another key keeps a fitter
+/// ([`keeps_an_rsh_fitter`]). `None`: both bands from the four-centre
+/// integrals ([`ExactRsh`]). One rule for `build_rsh_dfk_pair` and the route.
 pub(crate) fn rsh_pair_aux(config: &crate::rhf::RhfConfig, omega: f64) -> Option<crate::FitBasis> {
-    match (&config.df_k_aux, config.k_builder) {
-        (Some(a), _) => a.fit().cloned(),
-        (None, Some(KBuilderKind::Direct | KBuilderKind::Link))
-            if !keeps_an_rsh_fitter(config, omega) =>
-        {
-            None
-        }
-        (None, _) => Some(crate::FitBasis::default_jk()),
+    match &config.df_k_aux {
+        Some(a) => a.fit().cloned(),
+        None => keeps_an_rsh_fitter(config, omega).then(crate::FitBasis::default_jk),
     }
 }
 
 /// Resolve the J/K route of an SCF: what `config`'s `df_j_aux`, `df_k_aux`
-/// and `k_builder` mean for `exchange` in the `spin` solver. The table in
-/// the module doc lists every case. `Spin::Unrestricted` and
-/// `Spin::RestrictedOpen` resolve identically.
+/// and `k_builder` mean for `exchange`, in every solver. The tables in the
+/// module doc list every case.
 ///
 /// `Err` for `k_builder = "cosx"` next to a fitted `df_k_aux` (two builders
 /// for one exchange matrix, `cosx_replaces_df_k`).
 pub fn resolve_jk_route(
     config: &crate::rhf::RhfConfig,
     exchange: JkExchange,
-    spin: crate::result::Spin,
 ) -> Result<JkRoute, FerricError> {
-    let restricted = spin == crate::result::Spin::Restricted;
     let omega = exchange.k_mix.omega;
     let k_consumed = exchange.k_consumed();
-    // The restricted solver auto-defaults a functional's fits; `Off` is the
-    // explicit four-centre opt-out on every solver.
-    let auto_j = restricted && exchange.functional;
-    // A named builder is what runs, so no fit is assumed next to it.
-    let auto_k = auto_j && exchange.k_mix.sr > 0.0 && config.k_builder.is_none();
-    let resolve = |requested: Option<&AuxBasis>, auto: bool| -> Option<crate::FitBasis> {
-        match requested {
-            None => auto.then(crate::FitBasis::default_jk),
-            Some(a) => a.fit().cloned(),
-        }
-    };
+    let named = |a: &Option<AuxBasis>| a.as_ref().and_then(AuxBasis::fit).cloned();
     // The K that a single ω = 0 exchange builder supplies reaches F only for
     // HF and global hybrids; a range-separated hybrid takes its exchange
     // from the SR/LR pair, a pure functional takes none.
@@ -224,18 +198,18 @@ pub fn resolve_jk_route(
         k_single_consumed,
     )?;
     let k_aux = if k_single_consumed && !cosx_k {
-        resolve(config.df_k_aux.as_ref(), auto_k)
+        named(&config.df_k_aux)
     } else {
         None
     };
-    let named_k = config.df_k_aux.as_ref().is_some_and(|a| a.fit().is_some());
+    let named_k = named(&config.df_k_aux).is_some();
     let rsh_pair = if omega > 0.0 {
         rsh_pair_aux(config, omega).map(|a| (a, omega))
     } else {
         None
     };
     Ok(JkRoute {
-        j_aux: resolve(config.df_j_aux.as_ref(), auto_j),
+        j_aux: named(&config.df_j_aux),
         k_own_route: k_aux.is_some() || omega > 0.0 || (!k_consumed && named_k),
         k_aux,
         rsh_pair,
@@ -1579,7 +1553,7 @@ pub(crate) fn k_builder_ignored_warning(
     }
     Some(format!(
         "[ferric] warning: k_builder = \"{kb}\" is IGNORED because density-fitted J/K is active \
-         (df_j_aux/df_k_aux set, or auto-defaulted for a functional); {}",
+         (df_j_aux/df_k_aux name a fit); {}",
         exchange_route_when_df_active(df_k_present, need_k, omega)
     ))
 }
@@ -1594,8 +1568,8 @@ pub(crate) fn k_builder_ignored_warning(
 /// and warnings.
 ///
 /// * `Ok(true)` — COSX supplies K: the solver must NOT build the ω = 0 DF-K
-///   (neither auto-defaulted nor requested) and takes J from DF-J if one is
-///   active, else from the four-centre builder.
+///   and takes J from DF-J if one is active, else from the four-centre
+///   builder.
 /// * `Ok(false)` — not a COSX run, or COSX does not apply to this exchange.
 /// * `Err` — `k_builder = "cosx"` together with an EXPLICITLY NAMED `df_k_aux`
 ///   (a non-empty name): two exchange builders were requested for one K. A

@@ -52,7 +52,8 @@ fn facade_rhf_rimp2_pbe0_water_def2svp() -> Result<(), FerricError> {
     let ks_cfg = RhfConfig::default()
         .with_xc("PBE0")
         .with_energy_conv(1e-10)
-        .with_density_conv(1e-8);
+        .with_density_conv(1e-8)
+        .with_ks_fits();
     let pbe0 = solve_rhf(&ctx, &mol, &obs, op, &bounds, &ks_cfg)?;
     assert!(
         (pbe0.energy - (-76.276_283_065_365_13)).abs() < 2e-5,

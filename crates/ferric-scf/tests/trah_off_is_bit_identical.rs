@@ -168,7 +168,8 @@ fn rks_pbe_trah_off_is_bit_identical() {
         .with_energy_conv(1e-9)
         .with_density_conv(1e-7)
         .with_max_iter(200)
-        .with_level_shift(0.2);
+        .with_level_shift(0.2)
+        .with_ks_fits();
     let mut with_cfg = base.clone();
     with_cfg.trah = ferric_scf::trah::TrahConfig {
         radius0: 0.005,

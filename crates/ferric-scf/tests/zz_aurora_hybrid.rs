@@ -25,7 +25,8 @@ fn run(xyz: &str, bas: &str, xc: &str, aurora: bool) -> (usize, usize, f64, f64,
         .with_xc(xc)
         .with_energy_conv(1e-10)
         .with_density_conv(1e-8)
-        .with_max_iter(200);
+        .with_max_iter(200)
+        .with_ks_fits();
     cfg.aurora = AuroraConfig {
         enabled: aurora,
         ..Default::default()

@@ -61,7 +61,10 @@ fn water(xc: Option<&str>) -> Sys {
     let bounds = SchwarzBounds::compute(Operator::coulomb(), &obs).unwrap();
     let mut cfg = RhfConfig::default();
     if let Some(xc) = xc {
-        cfg = cfg.with_xc(xc).with_dft_grid(AtomicGridConfig::default());
+        cfg = cfg
+            .with_xc(xc)
+            .with_dft_grid(AtomicGridConfig::default())
+            .with_ks_fits();
     }
     let scf = solve_rhf(
         &ParallelContext::default(),

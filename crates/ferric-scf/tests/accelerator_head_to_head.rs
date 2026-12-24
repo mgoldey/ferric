@@ -85,6 +85,7 @@ fn run(xyz: &str, bas: &str, xc: Option<&str>, arm: Arm) -> Row {
         .with_density_conv(1e-8)
         .with_max_iter(300);
     cfg.xc = xc.map(|s| s.to_string());
+    cfg = cfg.with_ks_fits();
     cfg.aurora = AuroraConfig {
         enabled: arm == Arm::Aurora,
         ..Default::default()

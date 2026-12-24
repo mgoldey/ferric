@@ -199,8 +199,8 @@ impl AuxBasis {
         }
     }
 
-    /// [`DEFAULT_JK_AUX`], the auxiliary basis the Kohn-Sham entry points
-    /// fit with when the caller names none.
+    /// [`DEFAULT_JK_AUX`], the fit a Kohn-Sham optimization or
+    /// frequency run defaults to.
     pub fn default_jk() -> Self {
         Self::Fit(crate::FitBasis::default_jk())
     }
@@ -1208,9 +1208,9 @@ mod tests {
     }
 
     /// The omitted fit is the one line of the old construction that changed:
-    /// exact instead of def2-universal-jkfit.
+    /// unset, which is exact, instead of def2-universal-jkfit.
     fn resolve_df_aux(requested: Option<&str>) -> Option<AuxBasis> {
-        Some(requested.map_or(AuxBasis::Off, |a| AuxBasis::parse(a).unwrap()))
+        requested.map(|a| AuxBasis::parse(a).unwrap())
     }
 
     /// `run_dft` before the lowering. `k.cosx` is what `resolve_cosx_kwargs`

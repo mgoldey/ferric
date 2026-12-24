@@ -312,28 +312,21 @@ fn geometry_df_guess_warning(
 /// follows the key. The advice is the opt-out `kind` / `task` accepts:
 /// `[scf] jk = "exact"` where `jk` is read (`config::scf_jk_governs`),
 /// else `df_j_aux = ""` / `df_k_aux = ""` (and no COSX `k_builder`).
-/// `open_shell` picks the unrestricted resolution (no auto-default fit).
 /// On RIJCOSX with the md3c1e backend `gc_rotation` is dropped from `keys`:
 /// the COSX kernel runs on the rotated shells (`gc_kernel` still warns).
 fn gc_rotation_route_warning(
     keys: &[&str],
     rhf_config: &RhfConfig,
-    open_shell: bool,
     (kind, task): (&str, &str),
 ) -> Option<String> {
     if keys.is_empty() {
         return None;
     }
-    let spin = if open_shell {
-        ferric_scf::Spin::Unrestricted
-    } else {
-        ferric_scf::Spin::Restricted
-    };
     let exchange = ferric_scf::JkExchange::from_config(rhf_config);
     if kind == "gw" && exchange.functional && exchange.k_consumed() {
         return None;
     }
-    let route = ferric_scf::resolve_jk_route(rhf_config, exchange, spin).ok()?;
+    let route = ferric_scf::resolve_jk_route(rhf_config, exchange).ok()?;
     let direct_j = route.j_aux.is_none();
     let direct_k = route.k_consumed
         && route.omega <= 0.0
@@ -387,7 +380,7 @@ fn gc_rotation_route_warning(
 
 /// Print [`gc_rotation_route_warning`] and write it to the run log as a
 /// `warning` note.
-fn warn_gc_rotation_without_four_centre(cfg: &Config, rhf_config: &RhfConfig, open_shell: bool) {
+fn warn_gc_rotation_without_four_centre(cfg: &Config, rhf_config: &RhfConfig) {
     let keys: Vec<&str> = [
         ("gc_rotation", cfg.scf.gc_rotation.is_some()),
         ("gc_kernel", cfg.scf.gc_kernel.is_some()),
@@ -395,12 +388,9 @@ fn warn_gc_rotation_without_four_centre(cfg: &Config, rhf_config: &RhfConfig, op
     .into_iter()
     .filter_map(|(k, set)| set.then_some(k))
     .collect();
-    let Some(text) = gc_rotation_route_warning(
-        &keys,
-        rhf_config,
-        open_shell,
-        (&cfg.method.kind, &cfg.method.task),
-    ) else {
+    let Some(text) =
+        gc_rotation_route_warning(&keys, rhf_config, (&cfg.method.kind, &cfg.method.task))
+    else {
         return;
     };
     eprintln!("warning: {text}");
@@ -1408,7 +1398,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     }
     warn_unused_default_keys(&cfg);
     warn_loose_gradient_density_conv(&cfg);
-    warn_gc_rotation_without_four_centre(&cfg, &rhf_config, mol.multiplicity > 1);
+    warn_gc_rotation_without_four_centre(&cfg, &rhf_config);
 
     // Resolve/validate [scf] df_guess_aux up front (config-honesty: a knob
     // that would silently do nothing under df_guess = false is a hard error)
@@ -1621,7 +1611,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         // KS-DFT still auto-selects an aux above, so state which one ran rather
         // than leaving a CLI-vs-library energy comparison to guesswork.
         if let Some(rung0) = ladder.first() {
-            log_jk_path(&rung0.config, false);
+            log_jk_path(&rung0.config);
         }
         let plan = match ladder.first() {
             // `df_increments = true` (ignored on this route, warned above)
@@ -2566,20 +2556,14 @@ fn log_scf_dispersion(scf_energy: f64, dispersion: Option<&DispersionCorrection>
 ///
 /// The line states the route the solver resolves
 /// (`ferric_scf::resolve_jk_route`, the decision every SCF solver builds
-/// from), so it cannot drift from what runs. `open_shell` picks the UHF/ROHF
-/// resolution (no auto-default aux) over the RHF one. An unparseable
+/// from), so it cannot drift from what runs. An unparseable
 /// functional name is reported by the SCF itself and counts as HF exchange
 /// here.
-fn log_jk_path(scf: &RhfConfig, open_shell: bool) {
-    let spin = if open_shell {
-        ferric_scf::Spin::Unrestricted
-    } else {
-        ferric_scf::Spin::Restricted
-    };
+fn log_jk_path(scf: &RhfConfig) {
     let exchange = ferric_scf::JkExchange::from_config(scf);
     // A cosx + named df_k_aux conflict is refused by the SCF right after this
     // line; describe the request as written until then.
-    let Ok(route) = ferric_scf::resolve_jk_route(scf, exchange, spin) else {
+    let Ok(route) = ferric_scf::resolve_jk_route(scf, exchange) else {
         eprintln!(
             "[ferric] SCF J/K: {}",
             config::describe_jk_path(
@@ -2848,7 +2832,7 @@ fn solve_open_shell_reference(
         );
     }
     let uhf_cfg = open_shell_reference_config(method, rhf_config);
-    log_jk_path(&uhf_cfg, true);
+    log_jk_path(&uhf_cfg);
     if rohf {
         solve_rohf(ctx, mol, prep, sys.op(), bounds, &uhf_cfg)
     } else {
@@ -6761,12 +6745,10 @@ fn run_mp2_double_hybrid_arm(run: PreScf<'_>, base_kind: DoubleHybridKind) -> Re
     warn_ignored_dh_functional(cfg, method, base_kind, dh_kind);
     // `rhf_config.df_*_aux` already carry `[scf] df_j_aux`/`df_k_aux` through
     // the shared spelling parser (`""`/"exact"/"none"/"off" -> the `""`
-    // no-fit sentinel, a name -> that aux). Only an OMITTED key takes the
-    // default of a Kohn-Sham energy, as in `ksdft` and `run_wb97x_l_v`.
+    // no-fit sentinel, a name -> that aux); an omitted key is exact.
     let mut ks_cfg = rhf_config.clone();
     ks_cfg.xc = Some(dh_kind.xc_name().to_string());
-    ferric_scf::scf_jk::defaults::fill_omitted_fits(&mut ks_cfg).map_err(CliError::msg)?;
-    log_jk_path(&ks_cfg, false);
+    log_jk_path(&ks_cfg);
 
     let open_shell = mol.multiplicity > 1;
     // From here `ks_cfg` is the config of the ladder rung that converged.
@@ -6854,7 +6836,7 @@ fn solve_double_hybrid_reference(
 ) -> Result<(ferric_scf::result::ScfResult, RhfConfig), CliError> {
     let (ctx, mol, prep, bounds) = (sys.ctx(), sys.mol(), sys.basis(), sys.bounds());
     let (ks, reached) = if mol.multiplicity > 1 {
-        log_jk_path(ks_cfg, true);
+        log_jk_path(ks_cfg);
         let ks = solve_uhf(ctx, mol, prep, bounds, ks_cfg).map_err(|e| {
             CliError::msg(format!(
                 "UKS reference for method.kind = \"{method}\" failed: {e}"
@@ -8229,7 +8211,7 @@ fn run_uhf(
             ctx, mol, prep, bounds, rhf_config,
         )?)
     } else {
-        log_jk_path(rhf_config, true);
+        log_jk_path(rhf_config);
         solve_uhf(ctx, mol, prep, bounds, rhf_config)?
     };
     let s_ov = ferric_integrals::oneelectron::overlap(prep);
@@ -8311,7 +8293,7 @@ fn run_rohf(
     rhf_config: &RhfConfig,
 ) -> Result<(), CliError> {
     let (ctx, mol, prep, op, bounds) = (sys.ctx(), sys.mol(), sys.basis(), sys.op(), sys.bounds());
-    log_jk_path(rhf_config, true);
+    log_jk_path(rhf_config);
     let result = solve_rohf(ctx, mol, prep, op, bounds, rhf_config)?;
     let nelec = mol.nelec() as i64;
     let two_s = mol.multiplicity as i64 - 1;
@@ -11244,12 +11226,11 @@ mod scf_config_lowering_tests {
             .scf
             .cosx_config(router_allowed)
             .unwrap_or_else(|e| panic!("error: {e}"));
-        // Omitted fits: unset (exact) for Hartree-Fock, off for a Kohn-Sham
-        // energy, def2-universal-jkfit for a Kohn-Sham geometry task (K only
+        // Omitted fits: unset (exact) for Hartree-Fock and every energy,
+        // def2-universal-jkfit for a Kohn-Sham geometry task (K only
         // without a named builder).
         let default_fit = |k: bool| match (&xc, ri_j_task_for(task)) {
-            (None, _) => None,
-            (_, ferric_scf::df_j::RiJTask::Energy) => Some(ferric_scf::options::AuxBasis::Off),
+            (None, _) | (_, ferric_scf::df_j::RiJTask::Energy) => None,
             _ if k && cfg.scf.k_builder.is_some() => None,
             _ => Some(ferric_scf::options::AuxBasis::default_jk()),
         };
@@ -11448,57 +11429,47 @@ mod scf_config_lowering_tests {
             backend: ferric_scf::cosx_k::CosxBackend::CosxA,
             ..Default::default()
         });
-        let pbe = RhfConfig::default().with_xc("PBE");
-        let pbe0 = RhfConfig::default().with_xc("PBE0");
-        let wb97x = RhfConfig::default().with_xc("HYB_GGA_XC_WB97X");
+        let pbe_exact = RhfConfig::default().with_xc("PBE");
+        let pbe = pbe_exact.clone().with_ks_fits();
+        let pbe0 = RhfConfig::default().with_xc("PBE0").with_ks_fits();
+        let wb97x = RhfConfig::default()
+            .with_xc("HYB_GGA_XC_WB97X")
+            .with_ks_fits();
         let pbe0_exact = RhfConfig::default()
             .with_xc("PBE0")
             .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
             .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
         let rimp2 = ("rimp2", "optimize");
         let ksdft = ("ksdft", "energy");
-        for (name, c, open, run, warns) in [
-            ("hf", &hf, false, ("rhf", "energy"), false),
-            ("rijk", &rijk, false, rimp2, true),
-            ("rijk open", &rijk, true, rimp2, true),
-            (
-                "ri-j + direct K",
-                &rij_direct_k,
-                false,
-                ("rhf", "energy"),
-                false,
-            ),
-            ("rijcosx", &rijcosx, false, ("rhf", "energy"), true),
-            ("rijcosx cosx-a", &rijcosx_a, false, ("rhf", "energy"), true),
-            ("pbe (auto RI-J, no K)", &pbe, false, ksdft, true),
-            ("pbe open (four-centre J)", &pbe, true, ksdft, false),
-            ("pbe0 (auto RI-JK)", &pbe0, false, ksdft, true),
-            ("pbe0 opted out", &pbe0_exact, false, ksdft, false),
+        for (name, c, run, warns) in [
+            ("hf", &hf, ("rhf", "energy"), false),
+            ("rijk", &rijk, rimp2, true),
+            ("ri-j + direct K", &rij_direct_k, ("rhf", "energy"), false),
+            ("rijcosx", &rijcosx, ("rhf", "energy"), true),
+            ("rijcosx cosx-a", &rijcosx_a, ("rhf", "energy"), true),
+            ("pbe (RI-J, no K)", &pbe, ksdft, true),
+            ("pbe (four-centre J)", &pbe_exact, ksdft, false),
+            ("pbe0 (RI-JK)", &pbe0, ksdft, true),
+            ("pbe0 opted out", &pbe0_exact, ksdft, false),
             // GW's exact-exchange diagonal is four-centre under gc_rotation.
-            ("gw@pbe0", &pbe0, false, ("gw", "energy"), false),
-            ("gw@wb97x", &wb97x, false, ("gw", "energy"), false),
-            (
-                "gw@pbe (no exact exchange)",
-                &pbe,
-                false,
-                ("gw", "energy"),
-                true,
-            ),
+            ("gw@pbe0", &pbe0, ("gw", "energy"), false),
+            ("gw@wb97x", &wb97x, ("gw", "energy"), false),
+            ("gw@pbe (no exact exchange)", &pbe, ("gw", "energy"), true),
         ] {
             // The md3c1e COSX kernel follows gc_rotation (not gc_kernel).
             let rot_reaches_cosx = name == "rijcosx";
-            let w = gc_rotation_route_warning(&["gc_rotation"], c, open, run);
+            let w = gc_rotation_route_warning(&["gc_rotation"], c, run);
             assert_eq!(w.is_some(), warns && !rot_reaches_cosx, "{name}: {w:?}");
             if let Some(w) = w {
                 assert!(w.contains("[scf] gc_rotation does not"), "{w}");
             }
             // `gc_kernel` alone, and both, warn the same way.
-            let w = gc_rotation_route_warning(&["gc_kernel"], c, open, run);
+            let w = gc_rotation_route_warning(&["gc_kernel"], c, run);
             assert_eq!(w.is_some(), warns, "{name} gc_kernel: {w:?}");
             if let Some(w) = w {
                 assert!(w.contains("[scf] gc_kernel does not"), "{w}");
             }
-            let w = gc_rotation_route_warning(&["gc_rotation", "gc_kernel"], c, open, run);
+            let w = gc_rotation_route_warning(&["gc_rotation", "gc_kernel"], c, run);
             if let Some(w) = w {
                 let want = if rot_reaches_cosx {
                     "[scf] gc_kernel does not"
@@ -11507,7 +11478,7 @@ mod scf_config_lowering_tests {
                 };
                 assert!(w.contains(want), "{w}");
             }
-            assert_eq!(gc_rotation_route_warning(&[], c, open, run), None, "{name}");
+            assert_eq!(gc_rotation_route_warning(&[], c, run), None, "{name}");
         }
         // The advice is the opt-out the kind accepts: `jk = "exact"` where
         // `[scf] jk` is read, the df_*_aux opt-out (and no COSX) elsewhere.
@@ -11525,11 +11496,10 @@ mod scf_config_lowering_tests {
             (&pbe0, ("ksdft", "optimize"), df, jk),
             (&pbe, ("gw", "energy"), df, jk),
         ] {
-            let w = gc_rotation_route_warning(&["gc_rotation"], c, false, run).unwrap();
+            let w = gc_rotation_route_warning(&["gc_rotation"], c, run).unwrap();
             assert!(w.ends_with(want) && !w.contains(not), "{run:?}: {w}");
         }
-        let w =
-            gc_rotation_route_warning(&["gc_kernel"], &rijcosx, false, ("rhf", "energy")).unwrap();
+        let w = gc_rotation_route_warning(&["gc_kernel"], &rijcosx, ("rhf", "energy")).unwrap();
         assert!(w.ends_with("and drop k_builder = \"cosx\""), "{w}");
     }
 

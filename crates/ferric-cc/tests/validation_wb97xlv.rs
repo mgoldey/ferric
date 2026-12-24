@@ -325,8 +325,8 @@ fn dh_tight() -> DoubleHybridConfig {
 /// (`AtomicGridConfig::default()`; the reference is PySCF with prune=None,
 /// gen_wb97xlv.py, not the pruned KS default `AtomicGridConfig::production()`)
 /// and the default VV10 (50,50) grid.
-/// `exact_j`: explicit conventional J (`Some("")`); K stays RI in the
-/// attenuated metrics with def2-universal-jkfit (the only RSH-K path).
+/// `exact_j` names exact J (the default where no fit is named); K is RI in the
+/// attenuated metrics with def2-universal-jkfit, as the reference.
 fn ks_config(exact_j: bool) -> RhfConfig {
     let mut cfg = RhfConfig::default()
         // The PySCF RI-J reference fits J in f64. The f32 RI-J tensor moves
@@ -343,10 +343,7 @@ fn ks_config(exact_j: bool) -> RhfConfig {
     if exact_j {
         cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::Off);
     }
-    assert!(
-        cfg.df_k_aux.is_none(),
-        "RSH K must use the default jkfit aux"
-    );
+    cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::default_jk());
     cfg
 }
 
@@ -587,7 +584,7 @@ fn wb97xlv_h2o_def2svp_components_vs_pyscf() {
     assert!((dh.total_energy - (dh.e_ks + dh.e_c_scaled)).abs() < 1e-12);
 }
 
-/// Closed shell, production path: `run_wb97x_l_v` defaults (RI-J + RSH DF-K,
+/// Closed shell through `run_wb97x_l_v` with the fits named (RI-J + RSH DF-K,
 /// def2-universal-jkfit) vs the reference's RI-J block.
 #[test]
 #[ignore = "validation: ωB97X-L-V components"]
@@ -600,7 +597,7 @@ fn wb97xlv_h2o_def2svp_production_rij_vs_pyscf() {
         &sys.obs,
         &sys.dfbs,
         &sys.bounds,
-        &ks_config(false),
+        &ks_config(false).with_ks_fits(),
         &dh_tight(),
     )
     .unwrap_or_else(|e| panic!("{ctx}: run_wb97x_l_v: {e:?}"));

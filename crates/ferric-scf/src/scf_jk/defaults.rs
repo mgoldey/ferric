@@ -60,7 +60,6 @@ pub struct OmittedJk {
     pub aux: &'static str,
     /// One phrase naming the rule that chose `mode`.
     pub why: String,
-    reference: ReferenceClass,
 }
 
 /// The one rule of the module table. `exact_because` names a setting that
@@ -97,7 +96,6 @@ pub fn omitted_jk(
             _ => matched_jk_aux(orbital),
         },
         why,
-        reference,
     }
 }
 
@@ -115,26 +113,19 @@ impl OmittedJk {
     /// * A fitted default leaves K omitted next to a named `k_builder`, which
     ///   then builds it.
     /// * `k_keeps_fit` (another key of a range-separated functional keeps one
-    ///   exchange band on a fitter) leaves K omitted too: the solver's own
-    ///   fitter default.
-    /// * On an exact Kohn-Sham run the omitted fits come back as
-    ///   [`AuxBasis::Off`]: the solver would otherwise fit them itself.
+    ///   exchange band on a fitter) leaves K omitted too: the solver fits
+    ///   that band and no other.
+    /// * On an exact run they stay omitted, which every solver builds exactly.
     pub fn fits(
         &self,
         k_builder: Option<KBuilderKind>,
         (j, k): (Option<AuxBasis>, Option<AuxBasis>),
         k_keeps_fit: bool,
     ) -> Result<(Option<AuxBasis>, Option<AuxBasis>), String> {
-        let unset = match self.fit()? {
-            Some(fit) => Some(AuxBasis::Fit(fit)),
-            None if self.reference == ReferenceClass::KohnSham => Some(AuxBasis::Off),
-            None => None,
-        };
-        let unset_k = match &unset {
-            Some(AuxBasis::Fit(_)) if k_builder.is_some() => None,
-            _ if k_keeps_fit => None,
-            other => other.clone(),
-        };
+        let unset = self.fit()?.map(AuxBasis::Fit);
+        let unset_k = unset
+            .clone()
+            .filter(|_| k_builder.is_none() && !k_keeps_fit);
         Ok((j.or(unset), k.or(unset_k)))
     }
 
@@ -195,7 +186,8 @@ impl ScfOptions {
 }
 
 /// Fill the J/K fits `cfg` leaves out, for the reference its functional
-/// (`cfg.xc`) and its task (`cfg.ri_j_task`) name. MP2-family gradients resolve through
+/// (`cfg.xc`) and its task (`cfg.ri_j_task`) name: a fit for a Kohn-Sham
+/// geometry task, nothing for an energy. MP2-family gradients resolve through
 /// [`ScfJk::resolve`](super::ScfJk::resolve) instead.
 pub fn fill_omitted_fits(cfg: &mut RhfConfig) -> Result<(), String> {
     let reference = ReferenceClass::of_functional(cfg.xc.as_deref());
@@ -349,7 +341,7 @@ mod tests {
         let none = (None, None);
         assert_eq!(
             energy.fits(None, none.clone(), false).unwrap(),
-            (off.clone(), off.clone())
+            none.clone()
         );
         assert_eq!(
             geometry.fits(None, none.clone(), false).unwrap(),
@@ -357,15 +349,15 @@ mod tests {
         );
         for kb in [KBuilderKind::Direct, KBuilderKind::Link, KBuilderKind::Cosx] {
             let k = |rule: &OmittedJk| rule.fits(Some(kb), none.clone(), false).unwrap().1;
-            assert_eq!((k(&energy), k(&geometry)), (off.clone(), None));
+            assert_eq!((k(&energy), k(&geometry)), (None, None));
         }
         assert_eq!(
-            energy.fits(None, none.clone(), true).unwrap(),
-            (off.clone(), None)
+            geometry.fits(None, none.clone(), true).unwrap(),
+            (jk(), None)
         );
         assert_eq!(
             energy.fits(None, (jk(), None), false).unwrap(),
-            (jk(), off.clone())
+            (jk(), None)
         );
         assert_eq!(
             geometry
@@ -373,7 +365,6 @@ mod tests {
                 .unwrap(),
             (off.clone(), off)
         );
-        // Hartree-Fock: unset is already exact in the solver.
         let hf = omitted_jk(ReferenceClass::HartreeFock, RiJTask::Geometry, "", None);
         assert_eq!(hf.fits(None, none, false).unwrap(), (None, None));
     }
@@ -405,7 +396,7 @@ mod tests {
             o.fill_omitted_jk(&energy).unwrap();
             o.df_k_aux
         };
-        assert_eq!(k(ScfOptions::default()), Some(AuxBasis::Off));
+        assert_eq!(k(ScfOptions::default()), None);
         assert_eq!(
             k(ScfOptions {
                 rsh_lr_exchange: Some(crate::RshLrExchange::Fitted),

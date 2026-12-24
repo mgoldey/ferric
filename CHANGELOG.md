@@ -28,6 +28,11 @@ the files only.
   = `"def2-universal-jkfit"`, or `[scf] jk = "rijk"` (`scf_jk="rijk"`) in the
   MP2 family, and are several times faster on larger molecules: see "Making it
   faster" on the SCF page. `ferric.default_scf_jk` returns the rule.
+- **Rust: unset `df_j_aux` and `df_k_aux` are exact in every solver.**
+  `solve_rhf` fitted both when a functional was set, and all three solvers
+  fitted the exchange of a range-separated one. `RhfConfig::with_ks_fits()`
+  names those fits. `resolve_jk_route` and `scf_jk_route` lose the argument
+  that told closed and open shells apart.
 - **Range-separated hybrids can run without fitting.** Exact short- and
   long-range exchange now exists for closed and open shells and is the default
   of an energy; `df_k_aux = ""` used to be refused.

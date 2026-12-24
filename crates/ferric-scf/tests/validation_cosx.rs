@@ -282,8 +282,8 @@ fn check_harness(s: &Setup, r: &Value) {
     );
 }
 
-/// `xc = None` is RHF. J is always exact four-centre (`df_j_aux = ""` for KS,
-/// which otherwise defaults to RI-J), so COSX is the only approximation.
+/// `xc = None` is RHF. J is always exact four-centre (`df_j_aux = ""` for KS),
+/// so COSX is the only approximation.
 fn scf_cfg(xc: Option<&str>, cosx: Option<CosxConfig>) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_cosx(cosx.clone().unwrap_or_default())

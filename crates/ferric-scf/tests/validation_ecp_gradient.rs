@@ -342,10 +342,9 @@ fn ks_grids() -> KsGradGrids {
     }
 }
 
-/// KS config: PBE with EXACT four-centre J, to match plain PySCF KS. The
-/// closed-shell solver auto-defaults a functional to RI-J, so it opts out with
-/// `Some("")`; the open-shell solvers read `df_j_aux` verbatim, so `None` is
-/// exact there. `check_case` asserts the SCF recorded no RI-J either way.
+/// KS config: PBE with EXACT four-centre J, to match plain PySCF KS:
+/// named (`Some("")`) on RKS, unset on the open shells. `check_case` asserts
+/// the SCF recorded no RI-J either way.
 fn ks_config(kind: Kind) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_xc(KS_XC)

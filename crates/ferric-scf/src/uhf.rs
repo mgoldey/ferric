@@ -881,8 +881,7 @@ fn solve_uhf_impl(
     let coulomb_op = bounds.op;
     // The J/K route: one decision for all three solvers
     // (`fock_assembly::resolve_jk_route`, whose module doc tabulates every
-    // case). The open-shell solvers fit only over a NAMED aux basis (no auto
-    // default), J fits for a range-separated hybrid exactly as for any
+    // case). J fits for a range-separated hybrid exactly as for any
     // other functional, and with `k_builder = "cosx"` COSX replaces the
     // ω = 0 DF-K (a named `df_k_aux` alongside it is refused).
     let jk_route = crate::fock_assembly::resolve_jk_route(
@@ -891,7 +890,6 @@ fn solve_uhf_impl(
             functional: xc_contrib.is_some(),
             k_mix,
         },
-        Spin::Unrestricted,
     )?;
     let (df_j, df_k, df_jk_route) = crate::driver::build_df_fitters(
         &mut phases,

@@ -148,13 +148,12 @@ pub fn with_scf_envelope(
     )
 }
 
-/// The J/K route `config` resolves to for `result`'s solver
-/// (`ferric_scf::resolve_jk_route`, the decision the solver built from), or
-/// `None` for a config the solver refuses. For a solve with this `config` it
-/// names the same fitted builders as `result.df_jk`
+/// The J/K route `config` resolves to (`ferric_scf::resolve_jk_route`, the
+/// decision every solver builds from), or `None` for a config the solver
+/// refuses. For a solve with this `config` it names the same fitted builders as the result's `df_jk`
 /// ([`crate::JkRoute::matches_record`]).
-pub fn scf_jk_route(result: &ScfResult, config: &RhfConfig) -> Option<crate::JkRoute> {
-    crate::resolve_jk_route(config, crate::JkExchange::from_config(config), result.spin).ok()
+pub fn scf_jk_route(config: &RhfConfig) -> Option<crate::JkRoute> {
+    crate::resolve_jk_route(config, crate::JkExchange::from_config(config)).ok()
 }
 
 /// An integration grid as certificates write it:
@@ -214,7 +213,7 @@ fn approximations(
     }
     // The pluggable exchange builder the solver ran: the route's decision,
     // so a `k_builder` that density fitting overrode is not certified.
-    let pluggable = scf_jk_route(result, config).and_then(|r| r.pluggable_k(config.k_builder));
+    let pluggable = scf_jk_route(config).and_then(|r| r.pluggable_k(config.k_builder));
     match pluggable {
         Some(KBuilderKind::Link) => out.push(("link", "LinK screened exchange".to_string())),
         Some(KBuilderKind::Cosx) => {

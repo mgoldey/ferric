@@ -5350,8 +5350,7 @@ impl ScfCfg {
             // instead of converging on rung 0 the way `ksdft_ladder` does in
             // ~8s -- see docs/profiles-2026-07-14.md's 2026-07-19 correction
             // note). `ksdft_ladder` is the KS-DFT-specific sibling: it starts
-            // rung 0 from the caller's own level_shift/max_iter, only
-            // auto-defaults DF-JK aux when `xc.is_some()`, and carries the
+            // rung 0 from the caller's own level_shift/max_iter and carries the
             // DFT grid through every rung. `ferric-python`'s run_dft/run_ksdft
             // paths already call `ksdft_ladder` directly (lib.rs) -- this
             // brings the CLI's `ksdft` path in line with that, instead of

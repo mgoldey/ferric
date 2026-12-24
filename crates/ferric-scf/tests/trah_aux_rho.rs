@@ -80,6 +80,7 @@ fn run_with_aux(
         .with_density_conv(1e-8)
         .with_max_iter(300);
     cfg.xc = xc.map(|s| s.to_string());
+    cfg = cfg.with_ks_fits();
     cfg.trah_trigger = Some(1e-2);
     cfg.trah = TrahConfig {
         aux_curvature: aux,
@@ -266,6 +267,7 @@ fn run_diis(xyz: &str, bas: &str, xc: Option<&str>) -> usize {
         .with_density_conv(1e-8)
         .with_max_iter(300);
     cfg.xc = xc.map(|s| s.to_string());
+    cfg = cfg.with_ks_fits();
     solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg)
         .expect("scf")
         .iterations

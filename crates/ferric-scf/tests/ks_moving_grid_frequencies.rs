@@ -423,9 +423,8 @@ fn auto_sends_a_system_above_the_response_table_cap_to_fd_before_the_scf() {
     assert_eq!(auto.hessian_source, HessianSource::AnalyticMovingGrid);
 }
 
-/// An unset `df_j_aux` / `df_k_aux` is the SCF's default fitting basis
-/// (`def2-universal-jkfit` for J, and for K of a hybrid): the predicate probes
-/// it and `Auto` runs the moving-grid Hessian on that route.
+/// With the fits of a Kohn-Sham frequency run (`def2-universal-jkfit` for J,
+/// and for K of a hybrid) the predicate probes them and `Auto` runs the moving-grid Hessian on that route.
 #[test]
 fn auto_takes_the_default_fitting_route() {
     if !has_deriv2() {
@@ -433,8 +432,7 @@ fn auto_takes_the_default_fitting_route() {
     }
     let water = Molecule::parse_xyz(WATER, 0, 1).unwrap();
     for xc in ["PBE", "B3LYP"] {
-        let cfg = ks(xc);
-        assert!(cfg.df_j_aux.is_none() && cfg.df_k_aux.is_none());
+        let cfg = ks(xc).with_ks_fits();
         let auto = freq(&water, &cfg, FrequencyReference::Rhf, HessianMethod::Auto);
         assert_eq!(
             auto.hessian_source,

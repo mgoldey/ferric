@@ -110,7 +110,8 @@ fn rks_density(xyz: &str, basis_name: &str) -> (Molecule, basis::BasisSet, Array
     let cfg = RhfConfig::default()
         .with_xc("wB97X-V")
         .with_energy_conv(1e-8)
-        .with_density_conv(1e-6);
+        .with_density_conv(1e-6)
+        .with_ks_fits();
     let res = solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg).unwrap();
     (mol, bs, res.density_total)
 }
@@ -122,6 +123,7 @@ fn uks_total_density(xyz: &str, basis_name: &str) -> (Molecule, basis::BasisSet,
     let bounds = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
     let cfg = RhfConfig::default()
         .with_xc("wB97X-V")
+        .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk())
         .with_energy_conv(1e-8)
         .with_density_conv(1e-6)
         .with_max_iter(400);

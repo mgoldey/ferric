@@ -156,7 +156,7 @@ fn h2o(r: &Value) -> H2o {
     }
 }
 
-/// Exact J (empty name = opt out of the RI auto-default), as the reference.
+/// Exact J, as the reference.
 /// K: exact for a global hybrid; a range-separated functional's SCF exchange
 /// is RI-K only in ferric (driver.rs refuses `df_k_aux = ""` for ω > 0), so
 /// there `df_k_aux` stays at its def2-universal-jkfit default and the
