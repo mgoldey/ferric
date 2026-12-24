@@ -60,7 +60,8 @@
 //! * Genuinely unusable guesses are errors: an element missing from the
 //!   secondary basis, an ECP core count that differs between the two bases
 //!   (the electron counts would differ), a non-finite secondary density, and
-//!   a projected occupied space that is near-singular in the target basis.
+//!   projected occupied orbitals that are linearly dependent in the target
+//!   basis (nearly dependent ones get a warning).
 //! * A secondary basis with more functions than the target is allowed, with
 //!   a warning.
 //! * An explicit starting point (`init_guess_density`, or caller-supplied
@@ -83,17 +84,13 @@ use crate::result::ScfResult;
 use crate::rhf::RhfConfig;
 use crate::screening::SchwarzBounds;
 use ferric_core::basis::BasisSet;
+use ferric_core::lowdin::lowdin_orthonormalize;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ndarray::{s, Array2, Axis};
 use ndarray_linalg::Eigh;
-
-/// Smallest eigenvalue of `Cᵀ S_bb C` accepted for a projected occupied
-/// block before its Löwdin orthonormalisation. Below this the secondary
-/// occupied space is not representable in the target basis.
-pub const MIN_PROJECTED_OCC_EIGENVALUE: f64 = 1e-8;
 
 /// How the secondary-basis solution is carried into the target basis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -315,31 +312,6 @@ fn occupied_natural_orbitals(
     Ok(c)
 }
 
-/// Löwdin-orthonormalise the columns of `c` in metric `s`:
-/// `C (Cᵀ S C)^{-1/2}`. Errors when `Cᵀ S C` is near-singular.
-pub fn lowdin_orthonormalize(c: &Array2<f64>, s: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
-    if c.ncols() == 0 {
-        return Ok(c.clone());
-    }
-    let m = c.t().dot(s).dot(c);
-    let (w, v) = m
-        .eigh(ndarray_linalg::UPLO::Upper)
-        .map_err(|e| FerricError::Lapack(format!("guess_basis Löwdin: {e}")))?;
-    let wmin = w.iter().cloned().fold(f64::INFINITY, f64::min);
-    if wmin < MIN_PROJECTED_OCC_EIGENVALUE {
-        return Err(FerricError::General(format!(
-            "guess_basis: the projected occupied space is near-singular in the target basis \
-             (smallest eigenvalue of C^T S C = {wmin:.3e} < {MIN_PROJECTED_OCC_EIGENVALUE:e}); \
-             the secondary basis is not representable in the target basis"
-        )));
-    }
-    let mut vs = v.clone();
-    for (j, &wj) in w.iter().enumerate() {
-        vs.column_mut(j).mapv_inplace(|x| x / wj.sqrt());
-    }
-    Ok(c.dot(&vs.dot(&v.t())))
-}
-
 /// Complete an S-orthonormal occupied block `c_occ` (n × k) to an n × n MO
 /// set: the S-orthonormal complement within the lindep-filtered target space
 /// follows, and any filtered directions are zero columns (as the solvers'
@@ -361,13 +333,24 @@ fn complete_mo_set(c_occ: &Array2<f64>, s: &Array2<f64>) -> Result<Array2<f64>, 
     Ok(c)
 }
 
+/// Löwdin orthonormalisation of projected occupied orbitals in the target
+/// metric. Orbitals the target basis can hardly tell apart are a poor guess,
+/// not a wrong one, so they get a warning.
+fn orthonormalize_projected(
+    c: &Array2<f64>,
+    s_bb: &Array2<f64>,
+) -> Result<Array2<f64>, FerricError> {
+    let who = "guess_basis: occupied orbitals projected onto the target basis";
+    Ok(lowdin_orthonormalize(c, s_bb, who)?.into_vectors_warning(who))
+}
+
 /// Overlap projection of one S_small-orthonormal occupied block.
 pub fn project_occupied(
     p: &Array2<f64>,
     s_bb: &Array2<f64>,
     c_small_occ: &Array2<f64>,
 ) -> Result<Array2<f64>, FerricError> {
-    lowdin_orthonormalize(&p.dot(c_small_occ), s_bb)
+    orthonormalize_projected(&p.dot(c_small_occ), s_bb)
 }
 
 /// `P D Pᵀ`.
@@ -622,7 +605,7 @@ fn rohf_overlap_mos(
     let cd = project_occupied(p, s_bb, &docc_s)?;
     let mut co = p.dot(&socc_s);
     co = &co - &cd.dot(&cd.t().dot(s_bb).dot(&co));
-    let co = lowdin_orthonormalize(&co, s_bb)?;
+    let co = orthonormalize_projected(&co, s_bb)?;
     let mut occ = Array2::<f64>::zeros((s_bb.nrows(), nocc_a));
     occ.slice_mut(s![.., ..nocc_b]).assign(&cd);
     occ.slice_mut(s![.., nocc_b..]).assign(&co);

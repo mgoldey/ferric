@@ -54,6 +54,7 @@ pub mod layout;
 /// Dense linear algebra helpers: divide-and-conquer symmetric eigensolvers
 /// (`eigh_dc`, `eigvalsh_dc`), a threaded GEMM (`par_gemm`) and an LU log-determinant (`logdet_lu`).
 pub mod linalg;
+pub mod lowdin;
 /// Memory budget discovery and enforcement.
 pub mod memory;
 /// Lindh (1995) model Hessian, the initial Hessian of the geometry optimizer.

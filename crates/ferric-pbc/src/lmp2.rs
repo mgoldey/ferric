@@ -9,7 +9,8 @@
 //! (the LINEAR, non-stationary form [`ferric_mp2::lmp2_amplitude::linear_energy`];
 //! switching to the stationary Hylleraas form is an open decision), the R⁻⁶ pair gate
 //! ([`ferric_mp2::lmp2_amplitude::pair_gate_keep_with`]) and the VV-HV
-//! orthonormalisations (`canonical_orth`, `lowdin`, `pivoted_cholesky_order`).
+//! orthonormalisations (`canonical_orth`, `orthonormal_hard_virtuals`,
+//! `pivoted_cholesky_order`).
 //! What periodicity changes is implemented here:
 //!
 //! 1. **Localisation: Berghold/Resta, not Boys.** At Gamma the orbitals are
@@ -135,7 +136,8 @@ use ferric_core::basis::{BasisSet, Shell};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_mp2::lmp2_amplitude::{
-    canonical_orth, linear_energy, lowdin, pair_gate_keep_with, pivoted_cholesky_order,
+    canonical_orth, linear_energy, orthonormal_hard_virtuals, pair_gate_keep_with,
+    pivoted_cholesky_order,
 };
 use ferric_mp2::ragged::{pair_block_from_g_cand_gated, solve_ragged, PairBlock, Ragged};
 use ferric_mp2::rimp2::active_occ;
@@ -1073,7 +1075,7 @@ fn periodic_vvhv(
             sel.column_mut(k).assign(&xn.column(p));
             sel_parents.push(parents[p]);
         }
-        let mut ch = lowdin(&sel, s)?;
+        let mut ch = orthonormal_hard_virtuals(&sel, s)?;
         let fh = ch.t().dot(&fock.dot(&ch));
         let mut by_atom: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (k, &a) in sel_parents.iter().enumerate() {

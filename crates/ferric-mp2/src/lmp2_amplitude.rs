@@ -76,6 +76,7 @@ use std::collections::HashMap;
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
 use ferric_core::linalg::max_or_nan;
+use ferric_core::lowdin::lowdin_orthonormalize;
 use ferric_core::memory::trace;
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::retained_mos;
@@ -778,31 +779,19 @@ fn eigvalsh(m: &Array2<f64>) -> Result<Vec<f64>, FerricError> {
     ferric_core::linalg::eigvalsh_dc(m, ferric_core::linalg::Uplo::Lower)
 }
 
-/// Symmetric (Löwdin) orthonormalization of the columns of `c` w.r.t. `s`.
-///
-/// `pub` (visibility only, 2026-09-24) so ferric-pbc's Gamma LMP2 builds its
-/// periodic VV-HV space with the SAME orthonormalization; the body is
-/// unchanged, so the molecular path is byte-identical.
-pub fn lowdin(c: &Array2<f64>, s: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
-    let o = c.t().dot(&s.dot(c));
-    let (w, v) = eigh(&o)?;
-    let wmin = w.iter().cloned().fold(f64::INFINITY, f64::min);
-    if wmin < 1e-10 {
-        return Err(FerricError::General(format!(
-            "lmp2_amplitude: Löwdin set near-singular (min eig {wmin:.2e})"
-        )));
-    }
-    let mut vs = v.clone();
-    for (k, wk) in w.iter().enumerate() {
-        let f = 1.0 / wk.sqrt();
-        vs.column_mut(k).mapv_inplace(|x| x * f);
-    }
-    Ok(c.dot(&vs.dot(&v.t())))
+/// The selected hard virtuals, Löwdin-orthonormalized in the metric `s`. `pub`
+/// so ferric-pbc's Gamma LMP2 builds its periodic VV-HV space the same way.
+pub fn orthonormal_hard_virtuals(
+    c: &Array2<f64>,
+    s: &Array2<f64>,
+) -> Result<Array2<f64>, FerricError> {
+    let who = "local MP2 hard virtuals";
+    Ok(lowdin_orthonormalize(c, s, who)?.into_vectors_warning(who))
 }
 
 /// Canonical orthonormalization keeping the `rank` largest-eigenvalue
 /// directions; errors if the kept spectrum dips below the lindep floor.
-/// `pub` for ferric-pbc (visibility only; see [`lowdin`]).
+/// `pub` for ferric-pbc, like [`pivoted_cholesky_order`].
 pub fn canonical_orth(
     c: &Array2<f64>,
     s: &Array2<f64>,
@@ -858,7 +847,7 @@ fn select_pivot(d: &[f64]) -> (usize, f64) {
 
 /// Greedy pivoted Cholesky on a PSD matrix; returns `rank` pivot indices.
 /// Near-ties (within [`PIVOT_TIE_RTOL`] relative) go to the lowest index.
-/// `pub` for ferric-pbc (visibility only; see [`lowdin`]).
+/// `pub` for ferric-pbc.
 pub fn pivoted_cholesky_order(m: &Array2<f64>, rank: usize) -> Result<Vec<usize>, FerricError> {
     let n = m.nrows();
     let mut d: Vec<f64> = (0..n).map(|i| m[(i, i)]).collect();
@@ -1269,7 +1258,7 @@ fn build_vvhv_traced(
             sel_parents.push(parents[p]);
             hard_aos.push(keep_cols[p].0);
         }
-        let mut ch = lowdin(&sel, &s)?;
+        let mut ch = orthonormal_hard_virtuals(&sel, &s)?;
         // per-atom pseudo-canonicalization (block-diagonal — cannot
         // delocalize, unlike full semicanonicalization)
         // Only the ATOM-DIAGONAL blocks F^h_AA = C_{h,A}ᵀ F C_{h,A} are read
@@ -4318,7 +4307,7 @@ H 4.65332561 1.15247121 -2.06186400
                 sel_parents.push(parents[p]);
                 hard_aos.push(keep_cols[p].0);
             }
-            let mut ch = lowdin(&sel, &s)?;
+            let mut ch = orthonormal_hard_virtuals(&sel, &s)?;
             let f_ao = rhf.fock_r();
             let fh = ch.t().dot(&f_ao.dot(&ch));
             let mut by_atom: HashMap<usize, Vec<usize>> = HashMap::new();
