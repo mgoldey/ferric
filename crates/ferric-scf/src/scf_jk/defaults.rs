@@ -150,6 +150,23 @@ impl OmittedJk {
         (cfg.df_j_aux, cfg.df_k_aux) = self.fits(cfg.k_builder, given, keeps)?;
         Ok(())
     }
+
+    /// The run-log line of a run whose omitted Coulomb fit (`key`, as the
+    /// front end spells it) took a fitted default, which an energy does not.
+    /// `cfg` is the filled config; `None` when the default is exact.
+    pub fn fitted_line(&self, key: &str, cfg: &RhfConfig) -> Option<String> {
+        if self.mode == ScfJkMode::Exact {
+            return None;
+        }
+        let j = cfg.df_j_aux.as_ref()?.fit()?;
+        let k = cfg.df_k_aux.as_ref().and_then(AuxBasis::fit);
+        Some(format!(
+            "SCF J/K: {} on {} ({key} omitted: {})",
+            if k.is_some() { "RI-J + RI-K" } else { "RI-J" },
+            j.label(),
+            self.why
+        ))
+    }
 }
 
 impl ScfOptions {
@@ -359,6 +376,24 @@ mod tests {
         // Hartree-Fock: unset is already exact in the solver.
         let hf = omitted_jk(ReferenceClass::HartreeFock, RiJTask::Geometry, "", None);
         assert_eq!(hf.fits(None, none, false).unwrap(), (None, None));
+    }
+
+    /// Only a run that took a fitted default says so.
+    #[test]
+    fn a_fitted_default_is_logged() {
+        let line = |task| {
+            let mut cfg = RhfConfig::default().with_xc("PBE");
+            let rule = omitted_jk(ReferenceClass::KohnSham, task, "", None);
+            rule.fill(&mut cfg).unwrap();
+            rule.fitted_line("df_j_aux", &cfg)
+        };
+        assert_eq!(line(RiJTask::Energy), None);
+        let text = line(RiJTask::Geometry).unwrap();
+        assert!(
+            text.contains("RI-J + RI-K on def2-universal-jkfit (df_j_aux omitted: ")
+                && text.contains("an energy defaults to exact"),
+            "{text}"
+        );
     }
 
     /// `"fitted"` written out for a range-separated band is not overwritten by

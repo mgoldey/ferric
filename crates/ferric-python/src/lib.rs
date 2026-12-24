@@ -747,18 +747,22 @@ impl DfAuxKwargs {
 }
 
 /// `df_j_aux` / `df_k_aux` of a geometry driver (`run_optimize`,
-/// `run_frequencies`, `run_aimd`) on `cfg`, by the rule the CLI uses
-/// (`ferric_scf::scf_jk::defaults`): with a functional an omitted fit is
-/// `def2-universal-jkfit` for RKS, UKS and ROKS alike; without one it stays
-/// exact. Opt-out spellings are exact either way.
+/// `run_frequencies`, `run_saddle`, `run_irc`, `run_aimd`) on `cfg`, by the
+/// rule the CLI uses (`ferric_scf::scf_jk::defaults`): with a functional an
+/// omitted fit is `def2-universal-jkfit` for RKS, UKS and ROKS alike, said on
+/// stderr; without one it stays exact. Opt-out spellings are exact either way.
 fn geometry_fits(cfg: &mut RhfConfig, j: Option<AuxArg>, k: Option<AuxArg>) -> PyResult<()> {
     use ferric_scf::scf_jk::defaults::{omitted_jk, ReferenceClass};
     cfg.df_j_aux = j.map(AuxArg::into_inner);
     cfg.df_k_aux = k.map(AuxArg::into_inner);
     let reference = ReferenceClass::of_functional(cfg.xc.as_deref());
-    omitted_jk(reference, ferric_scf::df_j::RiJTask::Geometry, "", None)
-        .fill(cfg)
-        .map_err(crate::errors::input_err)
+    let omitted = omitted_jk(reference, ferric_scf::df_j::RiJTask::Geometry, "", None);
+    let j_omitted = cfg.df_j_aux.is_none();
+    omitted.fill(cfg).map_err(crate::errors::input_err)?;
+    if let Some(line) = omitted.fitted_line("df_j_aux", cfg).filter(|_| j_omitted) {
+        eprintln!("[ferric] {line}");
+    }
+    Ok(())
 }
 
 /// One COSX grid kwarg: `(radial, angular)` (flat) or `(radial, angular,
@@ -1672,7 +1676,7 @@ fn run_saddle(
         three_index_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         ..Default::default()
     }
-    .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
+    .into_rhf_config(ferric_scf::df_j::RiJTask::Geometry)
     .py()?;
     ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
         .ri_k_local(scf_ri_k_local)
@@ -1920,7 +1924,7 @@ fn run_irc(
         three_index_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         ..Default::default()
     }
-    .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
+    .into_rhf_config(ferric_scf::df_j::RiJTask::Geometry)
     .py()?;
     ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
         .ri_k_local(scf_ri_k_local)

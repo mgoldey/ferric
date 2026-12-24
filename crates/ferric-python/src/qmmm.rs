@@ -1006,6 +1006,10 @@ pub(crate) fn run_optimize_qmmm(
     let mut scf = RhfConfig::default();
     scf.three_index_budget_bytes = budget_bytes_from_gb(memory_budget_gb).unwrap_or(0);
     geometry_task_scf(&mut scf, scf_ri_j_precision)?;
+    if is_ks {
+        scf.xc = xc.map(str::to_string);
+        crate::geometry_fits(&mut scf, None, None)?;
+    }
     ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
         .ri_k_local(scf_ri_k_local)
         .apply(&mut scf);

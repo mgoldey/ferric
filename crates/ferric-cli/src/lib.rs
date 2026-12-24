@@ -481,18 +481,11 @@ fn apply_scf_jk(cfg: &Config, task: &str, rhf_config: &mut RhfConfig) -> Result<
 /// The run-log line of a Kohn-Sham geometry task whose omitted `df_j_aux`
 /// took the fitted default, which an energy does not.
 fn fitted_default_line(cfg: &Config, task: &str, rhf_config: &RhfConfig) -> Option<String> {
-    let omitted = cfg.omitted_scf_jk(task);
-    let fitted = omitted.mode != ferric_scf::scf_jk::ScfJkMode::Exact;
-    let j = rhf_config.df_j_aux.as_ref()?.fit()?;
-    (fitted && cfg.scf.df_j_aux.is_none()).then(|| {
-        let k = rhf_config.df_k_aux.as_ref().and_then(|a| a.fit());
-        format!(
-            "SCF J/K: {} on {} ([scf] df_j_aux omitted: {})",
-            if k.is_some() { "RI-J + RI-K" } else { "RI-J" },
-            j.label(),
-            omitted.why
-        )
-    })
+    if cfg.scf.df_j_aux.is_some() {
+        return None;
+    }
+    cfg.omitted_scf_jk(task)
+        .fitted_line("[scf] df_j_aux", rhf_config)
 }
 
 /// The run-log line naming the reference SCF's J/K route: what `[scf] jk`

@@ -286,7 +286,7 @@ pub(crate) fn run_optimize(
             pcm: build_pcm_config(solvent, pcm_lebedev_order)?,
             ..Default::default()
         }
-        .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
+        .into_rhf_config(ferric_scf::df_j::RiJTask::Geometry)
         .py()?;
         k.scf_conv.apply(&mut cfg);
         cfg.xc = xc.map(str::to_string);
@@ -2402,7 +2402,7 @@ pub(crate) fn run_frequencies(
         external_potential: build_external_potential(point_charges, external_field),
         ..Default::default()
     }
-    .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
+    .into_rhf_config(ferric_scf::df_j::RiJTask::Geometry)
     .py()?;
     // Unset keeps the RhfConfig defaults (200, 1e-3, 1e-6), as before.
     scf_cfg.max_iter = max_iter.unwrap_or(scf_cfg.max_iter);

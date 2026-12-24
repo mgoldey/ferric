@@ -11,6 +11,7 @@ fits: a certificate records what the run built, not what was asked for.
 - the correlation set is the RI set matched to the orbital basis.
 """
 
+import contextlib
 import pathlib
 import re
 import subprocess
@@ -201,6 +202,25 @@ def test_a_geometry_task_fits_the_same_in_both_front_ends(tmp_path, kind):
     assert _cli_fits(tmp_path, xyz, multiplicity, kind, "frequencies", sections) == py
     fitted = {name for name, _ in py} & {"ri-j", "ri-k"}
     assert bool(fitted) == (kind in FITTED_GEOMETRY), py
+
+
+def _saddle(mol, **kwargs):
+    # One step from a minimum need not converge; the line comes first.
+    with contextlib.suppress(RuntimeError):
+        ferric.run_saddle(mol, BASIS, max_steps=1, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "run", [lambda mol, **kw: ferric.run_frequencies(mol, BASIS, **kw), _saddle]
+)
+def test_a_fitted_geometry_default_is_said(capfd, run):
+    mol = ferric.Molecule.from_xyz_string(H2, 0, 1)
+    run(mol, xc="PBE")
+    err = capfd.readouterr().err
+    assert "RI-J + RI-K on def2-universal-jkfit (df_j_aux omitted" in err
+    assert "an energy defaults to exact" in err
+    run(mol)
+    assert "df_j_aux omitted" not in capfd.readouterr().err
 
 
 def test_the_rule_is_readable_from_python():
