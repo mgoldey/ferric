@@ -456,14 +456,16 @@ impl ThreeIndexSource {
             band,
             screen,
             rounding,
-            &local_f32_vote,
+            (jk_storage(), &local_f32_vote),
         )
     }
 
     /// [`Self::build_ri_j_f32`] for one band of a tensor whose bands several
     /// ranks hold: the fit (before anything is charged or built) and the
     /// f32 range of the built band (before it is kept) are each agreed with
-    /// `vote`, so every rank stores its band at one precision.
+    /// `vote`, so every rank stores its band at one precision. `policy` is
+    /// the run's storage policy.
+    #[allow(clippy::too_many_arguments)]
     pub fn build_ri_j_f32_voted(
         op: Operator,
         (obs, dfbs): (&PreparedBasis, &PreparedBasis),
@@ -471,9 +473,8 @@ impl ThreeIndexSource {
         (band_p0, band_p1): (usize, usize),
         screen: Option<Arc<PairScreen>>,
         rounding: F32Rounding,
-        vote: F32Vote<'_>,
+        (policy, vote): (JkStorage, F32Vote<'_>),
     ) -> Result<F32Outcome<Self>, FerricError> {
-        let policy = jk_storage();
         // `split` stores a J tensor only where Split-RI-J cannot run (it is then
         // placed as under `auto`), so it takes the f32 tier the same way.
         if !matches!(
@@ -579,6 +580,7 @@ impl ThreeIndexSource {
             band_p0,
             band_p1,
             backend: Backend::InCoreF32 { data, screen },
+            storage: None,
             _charge,
         }))
     }
@@ -606,7 +608,7 @@ impl ThreeIndexSource {
 
     /// The f64 bytes a raw tensor of this shape holds in core when placed by
     /// the budget alone, `beside_bytes` held next to it (the placement of
-    /// `build_for_jk_beside` and `dress_first_wanted` without their pool
+    /// `build_for_jk_placed` and `dress_first_wanted` without their pool
     /// checks): unpacked when it and the band beside it fit, else packed when
     /// that fits beside the band, else none (dress-first, spilled or
     /// recomputed). The pool can only push the real placement down this
@@ -676,7 +678,7 @@ impl ThreeIndexSource {
         if self.is_ri_j_f32() {
             return Ok((self, None));
         }
-        let policy = jk_storage();
+        let policy = self.storage();
         // `split` stores a J tensor only where Split-RI-J cannot run (it is then
         // placed as under `auto`), so it takes the f32 tier the same way.
         if !matches!(
@@ -783,6 +785,7 @@ impl ThreeIndexSource {
             band_p0: self.band_p0,
             band_p1: self.band_p1,
             backend: Backend::InCoreF32 { data, screen },
+            storage: None,
             _charge: charge,
         };
         drop(self);
@@ -861,6 +864,7 @@ impl ThreeIndexSource {
                 at,
                 rounding,
             })),
+            storage: None,
             _charge: Reservation::inert("RI-J f32 values read from an f64 source"),
         }
     }

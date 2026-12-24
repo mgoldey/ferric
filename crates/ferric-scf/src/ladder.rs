@@ -11,7 +11,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_integrals::three_index_source::recompute_if_refused;
+use ferric_integrals::three_index_source::{recompute_if_refused, JkStorage};
 
 /// One rung of an SCF convergence ladder.
 #[derive(Debug, Clone)]
@@ -618,8 +618,8 @@ fn with_df_pre_stage<T>(
         return exact(None).map(|r| DfGuessed::pre_stage_skipped(r, why));
     }
     let t = ferric_core::timing::Stage::start("scf:df-pre-stage");
-    let run = || {
-        if PRE_STAGE_REFUSED.with(|c| c.get().refuses()) {
+    let run = |storage: JkStorage| {
+        if PRE_STAGE_REFUSED.with(|c| c.get().refuses(storage)) {
             return Err(FerricError::MemoryExhausted(
                 "memory pool exhausted: the DF-guess pre-stage was refused by \
                  `with_df_pre_stage_refused` (a test seam)"
@@ -628,15 +628,16 @@ fn with_df_pre_stage<T>(
         }
         let mut df_cfg = df_pre_stage_config(base, aux)?;
         df_cfg.init_guess_density = start.cloned();
+        df_cfg.jk_storage = Some(storage);
         ferric_core::memory::choices::in_stage("df-guess", || {
             solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
         })
     };
     // One rank must not run again while the others are inside its collectives.
     let pre_stage = if ctx.size <= 1 {
-        recompute_if_refused("df-guess storage", run)
+        recompute_if_refused("df-guess storage", base.storage(), run)
     } else {
-        run()
+        run(base.storage())
     };
     t.end();
     match pre_stage {
@@ -678,11 +679,10 @@ pub enum Refuse {
 }
 
 impl Refuse {
-    fn refuses(self) -> bool {
-        use ferric_integrals::three_index_source::{jk_storage, JkStorage};
+    fn refuses(self, storage: JkStorage) -> bool {
         match self {
             Self::Never => false,
-            Self::Stored => jk_storage() != JkStorage::Direct,
+            Self::Stored => storage != JkStorage::Direct,
             Self::Always => true,
         }
     }

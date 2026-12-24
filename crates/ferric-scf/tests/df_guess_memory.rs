@@ -131,7 +131,6 @@ fn a_band_only_the_pool_refuses_runs_the_guess_on_a_spilled_tensor() {
 /// guess.
 #[test]
 fn a_refused_stored_tensor_recomputes_the_same_starting_density() {
-    use ferric_integrals::three_index_source::{jk_storage, JkStorage};
     let _s = slot();
     let (mol, prep) = water();
     let budget = tensor_bytes(&mol, &prep) * 4;
@@ -143,7 +142,43 @@ fn a_refused_stored_tensor_recomputes_the_same_starting_density() {
     assert!((got.df_energy - ample.df_energy).abs() < 1e-10);
     assert_eq!(got.result.iterations, ample.result.iterations);
     same_energy(got.result.energy, ample.result.energy);
-    assert_eq!(jk_storage(), JkStorage::Auto, "the policy is restored");
+}
+
+/// A rerun on recomputed integrals stays inside its own run: while one thread
+/// repeats it, another sees the process's policy unchanged and holds its own
+/// tensor in memory.
+#[test]
+fn a_recomputed_rerun_does_not_reach_a_concurrent_run() {
+    use ferric_integrals::three_index_source::{jk_storage, recompute_if_refused, JkStorage};
+    let _s = slot();
+    let start = std::sync::Barrier::new(2);
+    let in_rerun = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            start.wait();
+            let policies = std::cell::RefCell::new(Vec::new());
+            let got = recompute_if_refused("test rerun", JkStorage::Auto, |policy| {
+                policies.borrow_mut().push(policy);
+                if policy == JkStorage::Auto {
+                    return Err(FerricError::MemoryExhausted("test".into()));
+                }
+                in_rerun.wait(); // the other thread looks now
+                in_rerun.wait();
+                Ok(policy)
+            });
+            assert_eq!(got.unwrap(), JkStorage::Direct);
+            assert_eq!(*policies.borrow(), [JkStorage::Auto, JkStorage::Direct]);
+        });
+        start.wait();
+        in_rerun.wait();
+        let seen = jk_storage();
+        in_rerun.wait();
+        assert_eq!(
+            seen,
+            JkStorage::Auto,
+            "the rerun moved another run's policy"
+        );
+    });
 }
 
 /// A guess that genuinely cannot get its memory gives way, says so in the

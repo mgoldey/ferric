@@ -1,7 +1,7 @@
 //! Initial density matrix guess for the SCF procedure.
 
 use ferric_core::FerricError;
-use ferric_integrals::three_index_source::recompute_if_refused;
+use ferric_integrals::three_index_source::{jk_storage, recompute_if_refused, JkStorage};
 use ndarray::Array2;
 use ndarray_linalg::Eigh;
 
@@ -203,7 +203,7 @@ pub fn sad_guess(
         let atom_d = if let Some(cached) = atom_density_cache.get(&z) {
             cached.clone()
         } else {
-            let atom_d_full = free_atom_density(z, bs)?;
+            let atom_d_full = free_atom_density(z, bs, jk_storage())?;
             let d_block = atom_d_full.slice(ndarray::s![..nao, ..nao]).to_owned();
             atom_density_cache.insert(z, d_block.clone());
             d_block
@@ -306,6 +306,7 @@ fn spherically_symmetrize_atomic_block(
 fn free_atom_density(
     z: i32,
     bs: &ferric_core::basis::BasisSet,
+    storage: JkStorage,
 ) -> Result<Array2<f64>, FerricError> {
     use crate::rhf::{solve_rhf, RhfConfig};
     use crate::screening::SchwarzBounds;
@@ -375,6 +376,7 @@ fn free_atom_density(
                 // serial time; with RI-JK the whole MINAO guess is 59 ms.
                 df_j_aux: Some(crate::options::AuxBasis::default_jk()),
                 df_k_aux: Some(crate::options::AuxBasis::default_jk()),
+                jk_storage: Some(storage),
                 // f64 tensor whatever is named for the molecule: an atom's
                 // RI-J tensor is tiny.
                 ri_j_precision: Some(crate::df_j::RiJPrecision::F64),
@@ -399,6 +401,7 @@ fn free_atom_density(
                 // RI-JK for the same reason as the closed-shell branch above.
                 df_j_aux: Some(crate::options::AuxBasis::default_jk()),
                 df_k_aux: Some(crate::options::AuxBasis::default_jk()),
+                jk_storage: Some(storage),
                 // f64 tensor whatever is named for the molecule: an atom's
                 // RI-J tensor is tiny.
                 ri_j_precision: Some(crate::df_j::RiJPrecision::F64),
@@ -544,7 +547,7 @@ pub fn sad_guess_smallbasis(
             cached.clone()
         } else if !has_high_l {
             // Light atom: identical same-basis free-atom solve as sad_guess.
-            let block = free_atom_density(z, bs)?
+            let block = free_atom_density(z, bs, jk_storage())?
                 .slice(ndarray::s![..nao, ..nao])
                 .to_owned();
             atom_density_cache.insert(z, block.clone());
@@ -684,7 +687,7 @@ fn project_smallbasis_density(
     }
 
     // Free-atom density in the small basis alone.
-    let d_small = free_atom_density(z, small_bs)?;
+    let d_small = free_atom_density(z, small_bs, jk_storage())?;
     if d_small.nrows() != n_s || d_small.ncols() != n_s {
         return Err(FerricError::General(format!(
             "project_smallbasis_density: small-basis free-atom density shape {:?} != ({n_s},{n_s}) for Z={z}",
@@ -965,7 +968,9 @@ pub fn minao_projection_guess(
             atomic_hcore_density(z, bs)
         } else {
             // Cheap, high-quality light-atom free-atom SCF block.
-            recompute_if_refused("free-atom guess", || free_atom_density(z, bs))
+            recompute_if_refused("free-atom guess", jk_storage(), |storage| {
+                free_atom_density(z, bs, storage)
+            })
         };
         let route = if use_no_scf {
             "GWH no-SCF"

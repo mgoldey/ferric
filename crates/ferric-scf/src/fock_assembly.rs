@@ -86,7 +86,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::shell_pairs::packed_len;
-use ferric_integrals::three_index_source::{jk_storage, JkStorage};
+use ferric_integrals::three_index_source::{jk_storage, JkPlacement, JkStorage};
 use ndarray::Array2;
 
 /// What a failed (or elsewhere failed) multi-rank RI-J set-up names.
@@ -328,16 +328,19 @@ pub struct JkBudget {
     /// What the route is chosen from
     /// ([`ferric_core::memory::resolve_numeric_budget`]).
     pub numeric: ferric_core::memory::BudgetResolution,
+    /// Where the raw tensors are kept (`RhfConfig::storage`).
+    pub storage: JkStorage,
 }
 
 impl JkBudget {
-    /// `live` bytes for the tensors, the route from the config's budget
-    /// (`RhfConfig::three_index_budget_bytes`, 0 when unset).
-    pub fn new(live: usize, config_bytes: usize) -> Self {
+    /// `live` bytes for the tensors, kept under `storage`, the route from the
+    /// config's budget (`RhfConfig::three_index_budget_bytes`, 0 when unset).
+    pub fn new(live: usize, config_bytes: usize, storage: JkStorage) -> Self {
         let set = crate::rhf::set_three_index_budget(config_bytes);
         Self {
             live,
             numeric: ferric_core::memory::resolve_numeric_budget(set),
+            storage,
         }
     }
 
@@ -348,7 +351,7 @@ impl JkBudget {
         self
     }
 
-    /// One explicit budget for both.
+    /// One explicit budget for both, the process's storage policy.
     pub fn explicit(bytes: usize) -> Self {
         Self {
             live: bytes,
@@ -356,6 +359,7 @@ impl JkBudget {
                 bytes,
                 source: ferric_core::memory::BudgetSource::Explicit,
             },
+            storage: jk_storage(),
         }
     }
 }
@@ -524,6 +528,7 @@ fn build_df_jk_impl<'a>(
     let (j_precision, j_site) = (resolved.precision, resolved.site);
     let k_precision = k_request.precision;
     let ooc_budget = budget.live;
+    let storage = budget.storage;
     if j_aux.is_none() && k_aux.is_none() {
         return Ok((None, None));
     }
@@ -536,7 +541,10 @@ fn build_df_jk_impl<'a>(
             // Several ranks: the shared tensor is striped for DF-K, and
             // Split-RI-J runs on one rank only.
             if ctx.size > 1 {
-                warn_split_bypassed("it runs on one rank only, and this run has several");
+                warn_split_bypassed(
+                    storage,
+                    "it runs on one rank only, and this run has several",
+                );
             }
             let dfbs = ja.prepare(mol)?;
             // Same aux basis on both sides: build the raw (P|μν) tensor ONCE and
@@ -587,12 +595,10 @@ fn build_df_jk_impl<'a>(
                     PairRoute::Taken((pair_j, df_k)) => {
                         drop(pair_j);
                         let left = ooc_budget.saturating_sub(df_k.resident_tensor_bytes());
-                        let df_j = DfJ::new_for_jk(
+                        let df_j = DfJ::new_for_jk_stored(
                             op,
-                            mol,
-                            prep,
-                            &dfbs,
-                            left,
+                            (mol, prep, &dfbs),
+                            (left, storage),
                             Some(ctx),
                             j_pair_thresh,
                             j_precision,
@@ -618,22 +624,26 @@ fn build_df_jk_impl<'a>(
                 // Leave room for the packed dressed band DF-K will hold beside
                 // the raw tensor (`DfK::packed_band_bytes`).
                 let beside = DfK::packed_band_bytes(naux, prep.nbasis(), k_precision);
-                let mut raw =
-                    if dress_first(op, (prep, &dfbs), ooc_budget, beside, k_precision, true) {
-                        DRESS_FIRST_TAKEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        ThreeIndexSource::build_dress_stream(op, mol, prep, &dfbs, ooc_budget)?
-                    } else {
-                        ThreeIndexSource::build_for_jk_beside(
-                            op,
-                            mol,
-                            prep,
-                            &dfbs,
-                            ooc_budget,
-                            (0, naux),
-                            true,
-                            beside,
-                        )?
+                let place = (ooc_budget, storage);
+                let mut raw = if dress_first(op, (prep, &dfbs), place, beside, k_precision, true) {
+                    DRESS_FIRST_TAKEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    ThreeIndexSource::build_dress_stream(op, mol, prep, &dfbs, ooc_budget)?
+                        .with_storage(storage)
+                } else {
+                    let k_too = JkPlacement {
+                        policy: storage,
+                        dressed_for_k: true,
+                        dressed_beside: beside,
                     };
+                    ThreeIndexSource::build_for_jk_placed(
+                        op,
+                        mol,
+                        (prep, &dfbs),
+                        ooc_budget,
+                        (0, naux),
+                        k_too,
+                    )?
+                };
                 let df_k = Some(DfK::from_full_raw_with_metric(
                     &mut raw,
                     &dfbs,
@@ -653,7 +663,7 @@ fn build_df_jk_impl<'a>(
                 // integrals per build (an f32 request keeps its
                 // values and pays for that pass).
                 let mut split = split_j_for_shared_raw(op, (prep, &dfbs), budget, beside, resolved);
-                let raw = if !split && jk_storage() == JkStorage::Auto {
+                let raw = if !split && storage == JkStorage::Auto {
                     match DfJ::from_streamed_source_f32(
                         raw,
                         op,
@@ -674,7 +684,7 @@ fn build_df_jk_impl<'a>(
                     raw
                 };
                 if !split
-                    && jk_storage() == JkStorage::Auto
+                    && storage == JkStorage::Auto
                     && !raw.is_resident()
                     && auto_may_split(op, (prep, &dfbs), resolved)
                 {
@@ -706,8 +716,9 @@ fn build_df_jk_impl<'a>(
             // band for RI-J and its dressed band for DF-K
             // (`crate::df_aux_dist`); declined, each rank fills the whole
             // raw tensor below.
+            let place = (ooc_budget, storage);
             if let Ok((df_k, raw)) =
-                DfK::try_distributed_aux(ctx, op, (prep, &dfbs), ooc_budget, k_precision, metric)?
+                DfK::try_distributed_aux(ctx, op, (prep, &dfbs), place, k_precision, metric)?
             {
                 let df_k = Some(df_k);
                 let df_j = DfJ::from_source_beside(
@@ -727,12 +738,10 @@ fn build_df_jk_impl<'a>(
                 yield_device_to_k(&mut df_j, &df_k);
                 return Ok((df_j, df_k));
             }
-            let df_j = DfJ::new_for_jk(
+            let df_j = DfJ::new_for_jk_stored(
                 op,
-                mol,
-                prep,
-                &dfbs,
-                ooc_budget,
+                (mol, prep, &dfbs),
+                place,
                 Some(ctx),
                 j_pair_thresh,
                 j_precision,
@@ -741,11 +750,10 @@ fn build_df_jk_impl<'a>(
             // Agreed before DF-K's set-up below, whose metric vote is a
             // collective.
             let df_j = Some(RiJ::Stored(agree_ok(ctx, df_j, RI_J_SET_UP)?));
-            let df_k = Some(DfK::new_banded_with_precision(
+            let df_k = Some(DfK::new_banded_stored(
                 op,
-                prep,
-                &dfbs,
-                ooc_budget,
+                (prep, &dfbs),
+                place,
                 Some(ctx),
                 k_precision,
             )?);
@@ -787,7 +795,8 @@ fn own_basis_fitters<'a>(
             // says so).
             let left = budget_beside(budget.live, ri_j_resident_bytes(df_j.as_ref()));
             let dfbs = k_aux.prepare(mol)?;
-            DfK::new_banded_with_precision(op, prep, &dfbs, left, Some(ctx), k_precision)
+            let place = (left, budget.storage);
+            DfK::new_banded_stored(op, (prep, &dfbs), place, Some(ctx), k_precision)
         })
         .transpose()?;
     yield_device_to_k(&mut df_j, &df_k);
@@ -855,7 +864,7 @@ fn pair_major_fitters<'a>(
     pair_thresh: f64,
     k: DfKRequest,
 ) -> Result<PairRoute<(RiJ<'a>, DfK<'a>)>, FerricError> {
-    if jk_storage() != JkStorage::Auto {
+    if budget.storage != JkStorage::Auto {
         return Ok(PairRoute::Declined(None));
     }
     Ok(
@@ -935,24 +944,23 @@ fn budget_placed_band_bytes(band_bytes: usize, budget: usize) -> usize {
 fn dress_first(
     op: Operator,
     (prep, dfbs): (&PreparedBasis, &PreparedBasis),
-    budget: usize,
+    (budget, storage): (usize, JkStorage),
     dressed: usize,
     k_precision: crate::df_k::RiKPrecision,
     shared_with_j: bool,
 ) -> bool {
     use ferric_integrals::three_index_source::ThreeIndexSource;
     let (nao, naux) = (prep.nbasis(), dfbs.nbasis());
-    let taken = matches!(jk_storage(), JkStorage::Auto | JkStorage::Split)
+    let taken = matches!(storage, JkStorage::Auto | JkStorage::Split)
         && DfK::dresses_streamed_raw_packed(k_precision, nao)
         && ThreeIndexSource::dress_first_wanted(nao, naux, budget, dressed)
         && (!shared_with_j || crate::split_rij::SplitRiJ::supports(op, prep, dfbs));
     if taken {
         let packed = naux * packed_len(nao) * 8;
         eprintln!(
-            "[jk_storage] {}: the raw 3-index tensor ({:.2} GB packed) and DF-K's dressed \
+            "[jk_storage] {storage}: the raw 3-index tensor ({:.2} GB packed) and DF-K's dressed \
              band ({:.2} GB) do not fit the memory budget ({:.2} GB) together; raw is \
              recomputed once to dress K and not held",
-            jk_storage(),
             packed as f64 / 1e9,
             dressed as f64 / 1e9,
             budget as f64 / 1e9,
@@ -972,11 +980,9 @@ pub fn dress_first_count_for_test() -> usize {
 
 /// `jk_storage = "split"` asked for, but J is built from a stored tensor:
 /// say why, once per process. No-op for every other policy.
-fn warn_split_bypassed(why: &str) {
-    use ferric_integrals::three_index_source::{jk_storage, JkStorage};
+fn warn_split_bypassed(storage: JkStorage, why: &str) {
     static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if jk_storage() == JkStorage::Split && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
-    {
+    if storage == JkStorage::Split && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         eprintln!(
             "[ferric] warning: jk_storage = \"split\" not used for RI-J: {why}; \
              the RI-J tensor is stored as under \"auto\""
@@ -1017,12 +1023,14 @@ fn j_only_builder<'a>(
 ) -> Result<RiJ<'a>, FerricError> {
     let (j_precision, j_site) = (resolved.precision, resolved.site);
     use crate::split_rij::SplitRiJ;
-    use ferric_integrals::three_index_source::{jk_storage, JkStorage};
     let single = ctx.size <= 1;
-    match jk_storage() {
+    match budget.storage {
         // Single rank only: it does not stripe the aux band.
         JkStorage::Split if !single => {
-            warn_split_bypassed("it runs on one rank only, and this run has several");
+            warn_split_bypassed(
+                budget.storage,
+                "it runs on one rank only, and this run has several",
+            );
         }
         JkStorage::Split => {
             return Ok(RiJ::Split(Box::new(SplitRiJ::new(
@@ -1059,12 +1067,10 @@ fn j_only_builder<'a>(
         }
         _ => {}
     }
-    let df_j = DfJ::new_for_jk(
+    let df_j = DfJ::new_for_jk_stored(
         op,
-        mol,
-        prep,
-        dfbs,
-        budget.live,
+        (mol, prep, dfbs),
+        (budget.live, budget.storage),
         Some(ctx),
         j_pair_thresh,
         j_precision,
@@ -1085,7 +1091,7 @@ fn split_j_for_shared_raw(
     dressed: usize,
     resolved: ResolvedRiJPrecision,
 ) -> bool {
-    match jk_storage() {
+    match budget.storage {
         JkStorage::Split => true,
         JkStorage::Auto if auto_may_split(op, bases, resolved) => {
             let numeric = budget.numeric.bytes;
@@ -1209,6 +1215,8 @@ pub struct RshKRequest {
     /// `RhfConfig::three_index_budget_bytes`, 0 when unset: the budget the
     /// local route is chosen from (`JkBudget::new`). Read only with `local`.
     pub config_budget: usize,
+    /// Where the raw tensors are kept (`RhfConfig::storage`).
+    pub storage: JkStorage,
 }
 
 impl RshKRequest {
@@ -1242,6 +1250,7 @@ impl From<crate::df_k::RiKPrecision> for RshKRequest {
             pair_thresh: 0.0,
             gc_rotation: None,
             config_budget: 0,
+            storage: jk_storage(),
         }
     }
 }
@@ -1358,7 +1367,7 @@ fn pair_tensors_fit(
     let need = bytes(Operator::erfc(omega))?.saturating_add(bytes(Operator::erf(omega))?);
     let room = ferric_core::memory::pool::global().map_or(usize::MAX, |p| p.available_bytes());
     let have = budget.min(room);
-    let numeric = JkBudget::new(budget, request.config_budget).numeric;
+    let numeric = JkBudget::new(budget, request.config_budget, request.storage).numeric;
     if need <= have.min(numeric.bytes) {
         return Ok(true);
     }
@@ -1398,7 +1407,7 @@ fn rsh_fitter<'a>(
         let tensor = DfK::try_pair_major_attenuated(
             op,
             (prep, dfbs),
-            JkBudget::new(budget, request.config_budget),
+            JkBudget::new(budget, request.config_budget, request.storage),
             request.pair_thresh,
             k_precision,
             request.gc_rotation,
@@ -1411,11 +1420,13 @@ fn rsh_fitter<'a>(
     }
     let (p0, p1) = ctx.aux_band(dfbs.nbasis());
     let beside = DfK::packed_band_bytes(p1 - p0, prep.nbasis(), k_precision);
-    if !dress_first(op, (prep, dfbs), budget, beside, k_precision, false) {
-        return DfK::new_banded_with_precision(op, prep, dfbs, budget, Some(ctx), k_precision);
+    let place = (budget, request.storage);
+    if !dress_first(op, (prep, dfbs), place, beside, k_precision, false) {
+        return DfK::new_banded_stored(op, (prep, dfbs), place, Some(ctx), k_precision);
     }
     RSH_DRESS_FIRST_TAKEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let mut raw = ThreeIndexSource::build_dress_stream(op, mol, prep, dfbs, budget)?;
+    let mut raw = ThreeIndexSource::build_dress_stream(op, mol, prep, dfbs, budget)?
+        .with_storage(request.storage);
     DfK::from_full_raw_with_precision(&mut raw, prep, dfbs, op, budget, Some(ctx), k_precision)
 }
 
@@ -2336,6 +2347,63 @@ mod tests {
         );
     }
 
+    /// Two concurrent set-ups with different storage settings each keep their
+    /// own: one holds its raw tensor, the other recomputes it, and J is the
+    /// same.
+    #[test]
+    fn concurrent_runs_keep_their_own_storage() {
+        use crate::fock::JBuilder;
+        let mol = ferric_testkit::molecules::water_xyz();
+        let prep =
+            PreparedBasis::new(&mol, &ferric_core::basis::bundled("6-31g").unwrap()).unwrap();
+        let nao = prep.nbasis();
+        let d = Array2::from_shape_fn((nao, nao), |(i, j)| 1.0 / (1.0 + i.abs_diff(j) as f64));
+        let both = std::sync::Barrier::new(2);
+        let run = |storage: JkStorage| {
+            let ctx = ParallelContext::default();
+            let jk = crate::FitBasis::default_jk();
+            let budget = JkBudget {
+                storage,
+                ..JkBudget::explicit(1 << 30)
+            };
+            both.wait();
+            let (j, _) = build_df_jk_impl(
+                &ctx,
+                &mol,
+                Operator::coulomb(),
+                &prep,
+                (Some(&jk), None),
+                budget,
+                0.0,
+                ResolvedRiJPrecision {
+                    precision: RiJPrecision::F64,
+                    source: crate::df_j::RiJPrecisionSource::Default,
+                    site: ferric_core::gpu::DeviceSite::plain(nao),
+                },
+                DfKRequest::plain(crate::df_k::RiKPrecision::F64),
+            )
+            .unwrap();
+            let mut j = j.unwrap();
+            both.wait();
+            let held = match &j {
+                RiJ::Stored(s) => s.source().is_resident(),
+                _ => panic!("{storage} names a stored tensor"),
+            };
+            let mut out = Array2::zeros((nao, nao));
+            j.build(&d, &mut out).unwrap();
+            (held, out)
+        };
+        let ((held, a), (recomputed, b)) = std::thread::scope(|s| {
+            let other = s.spawn(|| run(JkStorage::Direct));
+            let here = run(JkStorage::Memory);
+            (here, other.join().unwrap())
+        });
+        assert!(held, "\"memory\" must hold its tensor");
+        assert!(!recomputed, "\"direct\" must not hold its tensor");
+        let worst = (&a - &b).iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        assert!(worst < 1e-10, "J moved by {worst:e}");
+    }
+
     /// Free memory that does not hold the fitted J/K tensors the budget does
     /// changes the algorithm, recorded as a change, and not the approximation:
     /// J by Split-RI-J (from a J-only tensor, one shared with RI-K, or the
@@ -2369,6 +2437,7 @@ mod tests {
             let budget = JkBudget {
                 live: ROOM,
                 numeric: resolve_numeric_budget(Some(ROOM)),
+                storage: JkStorage::Auto,
             };
             let resolved = ResolvedRiJPrecision {
                 precision,

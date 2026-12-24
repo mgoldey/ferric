@@ -348,7 +348,11 @@ pub fn solve_rhf_with_df_increments(
         prep,
         Some(&fit),
         Some(&fit),
-        crate::fock_assembly::JkBudget::new(ooc_budget, base.three_index_budget_bytes),
+        crate::fock_assembly::JkBudget::new(
+            ooc_budget,
+            base.three_index_budget_bytes,
+            base.storage(),
+        ),
         0.0,
         base.resolved_ri_j_precision(ferric_core::gpu::DeviceSite::plain(prep.nbasis())),
         crate::fock_assembly::DfKRequest {

@@ -372,6 +372,10 @@ pub struct RhfConfig {
     /// the `FERRIC_MEM_BUDGET_GB` / `FERRIC_OOC_BUDGET_GB` env vars; env fills in
     /// only when this is 0; then auto-detect 0.8×RAM; then a 2 GiB fallback).
     pub three_index_budget_bytes: usize,
+    /// Where this SCF keeps its raw RI-J/K tensors. `None`: the process's
+    /// policy (`[scf] jk_storage`, `FERRIC_JK_STORAGE`). Read through
+    /// [`RhfConfig::storage`].
+    pub jk_storage: Option<ferric_integrals::three_index_source::JkStorage>,
     /// Optional externally-supplied initial density matrix. When `Some(d)`, the
     /// SCF loop uses this density as the starting point instead of computing an
     /// hcore or SAD guess internally. Shape must match `(nbasis, nbasis)`. The
@@ -700,6 +704,7 @@ impl Default for RhfConfig {
             fractional_occ: false,
             // 0 = "unset" → resolve_three_index_budget auto-detects (0.8×RAM).
             three_index_budget_bytes: 0,
+            jk_storage: None,
             init_guess_density: None,
             guess_basis: None,
             use_sad_guess: true,
@@ -916,6 +921,13 @@ impl RhfConfig {
     pub fn with_check_stability(mut self, check: bool) -> Self {
         self.check_stability = check;
         self
+    }
+    /// Where this SCF keeps its raw RI-J/K tensors: [`Self::jk_storage`], else
+    /// the process's policy.
+    #[must_use]
+    pub fn storage(&self) -> ferric_integrals::three_index_source::JkStorage {
+        self.jk_storage
+            .unwrap_or_else(ferric_integrals::three_index_source::jk_storage)
     }
     /// Settings of a stability eigensolve under this config: the default ones
     /// with [`Self::stability_limits`] and the memory budget.

@@ -13,7 +13,7 @@ pub use f32_store::{
     local_f32_vote, F32Declined, F32Outcome, F32Rounding, F32Vote, F32_UNDERFLOW_ABS,
 };
 pub use jk_storage::{
-    jk_storage, recompute_if_refused, set_jk_storage, validate_jk_storage, JkStorage,
+    jk_storage, recompute_if_refused, set_jk_storage, validate_jk_storage, JkPlacement, JkStorage,
 };
 pub use pair_screen::PairScreen;
 
@@ -1482,6 +1482,10 @@ pub struct ThreeIndexSource {
     band_p0: usize,
     band_p1: usize,
     backend: Backend,
+    /// The storage policy of the run that built this tensor
+    /// ([`Self::with_storage`]); `None`: the process's ([`jk_storage`]). It
+    /// places what is derived from this tensor (its f32 copy, a dressed band).
+    storage: Option<JkStorage>,
     /// The shared-memory-pool charge for whatever this source actually holds
     /// resident, held for the source's whole LIFETIME.
     ///
@@ -1602,6 +1606,7 @@ impl ThreeIndexSource {
                 band_p0: 0,
                 band_p1: naux,
                 backend: Backend::InCore(eri),
+                storage: None,
                 _charge,
             });
         }
@@ -1635,6 +1640,7 @@ impl ThreeIndexSource {
                 scratch,
                 screen: None,
             },
+            storage: None,
             _charge,
         })
     }
@@ -1823,6 +1829,7 @@ impl ThreeIndexSource {
             band_p0,
             band_p1,
             backend: Backend::InCore(eri),
+            storage: None,
             _charge,
         })
     }
@@ -1936,6 +1943,7 @@ impl ThreeIndexSource {
             band_p0,
             band_p1,
             backend: Backend::DiskSpill { file, scratch },
+            storage: None,
             _charge,
         })
     }
@@ -1986,6 +1994,7 @@ impl ThreeIndexSource {
                 packed,
                 scratch: None,
             },
+            storage: None,
             _charge,
         })
     }
@@ -2057,6 +2066,7 @@ impl ThreeIndexSource {
                 packed,
                 scratch: None,
             },
+            storage: None,
             _charge,
         })
     }
@@ -2102,6 +2112,7 @@ impl ThreeIndexSource {
             band_p0,
             band_p1,
             backend: Backend::InCoreF32 { data, screen: None },
+            storage: None,
             _charge,
         }))
     }
@@ -2150,6 +2161,7 @@ impl ThreeIndexSource {
             band_p0,
             band_p1,
             backend: Backend::InCorePairScreened { data, screen },
+            storage: None,
             _charge,
         })
     }
@@ -2218,7 +2230,7 @@ impl ThreeIndexSource {
         let (in_core_charge, memory_refused) =
             admit_dressed_in_core(needed, budget_bytes, fast_path_fits);
         let in_core = in_core_charge.is_some();
-        if memory_refused && jk_storage() == JkStorage::Memory {
+        if memory_refused && raw.storage() == JkStorage::Memory {
             return Err(FerricError::General(format!(
                 "jk_storage = \"memory\": the dressed 3-index tensor ({:.3} GB) fits the budget \
                  but not beside what is already resident. Raise [memory] budget_gb or use \
@@ -2278,6 +2290,7 @@ impl ThreeIndexSource {
                 band_p0,
                 band_p1,
                 backend: Backend::InCore(out_incore.expect("in_core implies Some")),
+                storage: None,
                 _charge: in_core_charge.expect("in_core implies a charge"),
             });
         }
@@ -2365,6 +2378,7 @@ impl ThreeIndexSource {
             // In-core: the whole dressed band is resident, already debited at
             // the decision. Spilled: the band is on disk and only what a
             // read-back pass holds is resident.
+            storage: None,
             _charge: match in_core_charge {
                 Some(charge) => charge,
                 None => charge_three_index_soft(

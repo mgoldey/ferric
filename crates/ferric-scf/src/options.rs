@@ -1721,6 +1721,7 @@ mod tests {
             scf_stability_descent: _,     // lowered (stability_descent)
             fractional_occ: _,            // default
             three_index_budget_bytes: _,  // lowered
+            jk_storage: _,                // default (the process's policy)
             init_guess_density: _,        // lowered
             guess_basis: _,               // lowered
             use_sad_guess: _,             // lowered
