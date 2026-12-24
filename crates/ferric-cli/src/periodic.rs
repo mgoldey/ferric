@@ -1020,6 +1020,15 @@ fn gamma_rks_driver(
     Ok((r, sys.hc.enn, t))
 }
 
+/// What the radius printed after it is: where the XC grid's image atoms end.
+fn image_rule_text(plan: &PeriodicPlan) -> &'static str {
+    if periodic_grid(plan).exact_support() {
+        "exact partition, images to"
+    } else {
+        "neighbour cutoff"
+    }
+}
+
 fn run_gamma_rks(cfg: &Config, plan: &PeriodicPlan, s: &Setup) -> Result<Outcome, CliError> {
     let (r, enn, t) = gamma_rks_driver(plan, s).map_err(CliError::msg)?;
     print_header(cfg, plan, s);
@@ -1030,11 +1039,7 @@ fn run_gamma_rks(cfg: &Config, plan: &PeriodicPlan, s: &Setup) -> Result<Outcome
         r.n_grid_points,
         plan.n_radial,
         plan.n_angular,
-        if periodic_grid(plan).exact_support() {
-            "exact partition, images to"
-        } else {
-            "neighbour cutoff"
-        },
+        image_rule_text(plan),
         r.neighbour_cutoff,
         r.electrons_on_grid
     );

@@ -839,11 +839,198 @@ struct WeightedPoint<T> {
     payload: T,
 }
 
+/// Which image atoms enter the partition at a point: those within a mask, or
+/// the exact SSF support.
+struct ImageRule<'a> {
+    cell: &'a Cell,
+    /// Positions and atomic numbers of the cell atoms.
+    pos: Vec<[f64; 3]>,
+    zs: Vec<i32>,
+    recip: [[f64; 3]; 3],
+    reach: SsfReach,
+    /// The mask cutoff, or `None` for the exact SSF support.
+    mask: Option<f64>,
+    bound: f64,
+}
+
+impl<'a> ImageRule<'a> {
+    fn new(cell: &'a Cell, cfg: &PeriodicGridConfig) -> Result<Self, FerricError> {
+        let (mask, bound) = if cfg.exact_support() {
+            (None, covering_radius_bound(cell))
+        } else {
+            let (d, bound) = resolve_neighbour_cutoff_switched(
+                cell,
+                cfg.neighbour_cutoff,
+                cfg.neighbour_switch,
+            )?;
+            (Some(d), bound)
+        };
+        let zs: Vec<i32> = cell.mol().atoms.iter().map(|a| a.z).collect();
+        Ok(Self {
+            reach: SsfReach::new(&zs),
+            recip: cell.reciprocal(),
+            pos: cell.positions(),
+            cell,
+            zs,
+            mask,
+            bound,
+        })
+    }
+
+    /// Zero weight decided from one image per cell atom, before any table: a
+    /// point far from its home atom has some atom much nearer to it.
+    fn out_of_reach(&self, home: usize, xyz: &[f64; 3]) -> bool {
+        let r = dist3(xyz, &self.pos[home]);
+        r > self.bound
+            && self.pos.iter().zip(&self.zs).any(|(c, &z)| {
+                let v = frac_to_cart(self.cell.lattice(), rounded_offset(&self.recip, c, xyz));
+                r > self.reach.kappa(self.zs[home], z) * dot3(&v, &v).sqrt()
+            })
+    }
+
+    /// The partition list at `xyz`: `Ok(None)` when the weight of `home` is 0,
+    /// `Err(radius)` when `table` must reach `radius` to decide.
+    fn neighbours(
+        &self,
+        table: &ImageTable,
+        home: usize,
+        xyz: [f64; 3],
+    ) -> Result<Option<PointNeighbours>, f64> {
+        match self.mask {
+            Some(d) => Ok(Some(table.within(xyz, d))),
+            None if self.out_of_reach(home, &xyz) => Ok(None),
+            None => table.support(&self.reach, xyz, self.bound),
+        }
+    }
+
+    /// Distance to the farthest atom of the list at `xyz` (the cutoff, with a
+    /// mask).
+    fn furthest(&self, nb: &PointNeighbours, xyz: &[f64; 3]) -> f64 {
+        match self.mask {
+            Some(d) => d,
+            // The exact list is nearest first.
+            None => nb.atoms.last().map_or(0.0, |a| dist3(&a.xyz, xyz)),
+        }
+    }
+}
+
+/// The lattice translations of the image tables, and the radius they cover.
+struct ImageRange {
+    radius: f64,
+    trans: Vec<[f64; 3]>,
+}
+
+impl ImageRange {
+    /// With a mask, every image atom within 2D of a home atom can be within D
+    /// of one of its (|offset| <= D) points. For the exact support this is the
+    /// first guess; the range grows to what the points ask for.
+    fn new(rule: &ImageRule) -> Result<Self, FerricError> {
+        let radius = 2.0
+            * rule
+                .mask
+                .unwrap_or(DEFAULT_NEIGHBOUR_CUTOFF.max(rule.bound));
+        let trans = match rule.mask {
+            Some(_) => rule.cell.translations(radius)?,
+            None => translations_covering(rule.cell, radius)?,
+        };
+        Ok(Self { radius, trans })
+    }
+
+    fn grow(&mut self, rule: &ImageRule, radius: f64) -> Result<(), FerricError> {
+        self.radius = radius;
+        self.trans = translations_covering(rule.cell, radius)?;
+        Ok(())
+    }
+
+    fn table(&self, rule: &ImageRule, home: usize) -> ImageTable {
+        let table = ImageTable::new(rule.cell, &self.trans, home, self.radius);
+        match rule.mask {
+            Some(_) => table,
+            None => table.nearest_first(),
+        }
+    }
+}
+
+/// The points of the atomic grid of an atom at `centre` and their radial ×
+/// angular weights. Shells beyond a mask are left out: their home atom is not
+/// within it, so their weight is 0 by construction.
+fn atomic_points(
+    centre: &[f64; 3],
+    z: i32,
+    n_radial: usize,
+    (leb_pts, leb_w): (&[[f64; 3]], &[f64]),
+    mask: Option<f64>,
+) -> Vec<([f64; 3], f64)> {
+    let (rs, ws) = treutler_ahlrichs_m4(z, n_radial);
+    let mut pre = Vec::new();
+    for (r, w_r) in rs.iter().zip(&ws) {
+        if mask.is_some_and(|d| *r > d) {
+            continue;
+        }
+        for (u, w_l) in leb_pts.iter().zip(leb_w) {
+            pre.push((
+                [
+                    centre[0] + r * u[0],
+                    centre[1] + r * u[1],
+                    centre[2] + r * u[2],
+                ],
+                w_r * w_l,
+            ));
+        }
+    }
+    pre
+}
+
+/// `weigh(point, neighbours)` at every point of `pre` that has a partition
+/// list, in the order of `pre`. The points whose list needs images beyond
+/// `range` are done again after it has grown.
+fn weigh_points<T, F>(
+    rule: &ImageRule,
+    range: &mut ImageRange,
+    home: usize,
+    pre: &[([f64; 3], f64)],
+    weigh: F,
+) -> Result<Vec<Option<WeightedPoint<T>>>, FerricError>
+where
+    T: Send,
+    F: Fn([f64; 3], f64, &PointNeighbours) -> WeightedPoint<T> + Sync,
+{
+    let mut done: Vec<Option<WeightedPoint<T>>> = pre.iter().map(|_| None).collect();
+    let mut todo: Vec<usize> = (0..pre.len()).collect();
+    loop {
+        let table = range.table(rule, home);
+        let got: Vec<Result<Option<WeightedPoint<T>>, f64>> = todo
+            .par_iter()
+            .map(|&i| {
+                let (xyz, w_rl) = pre[i];
+                let nb = rule.neighbours(&table, home, xyz)?;
+                Ok(nb.map(|nb| weigh(xyz, w_rl, &nb)))
+            })
+            .collect();
+        let mut wanted = range.radius;
+        let mut again = Vec::new();
+        for (&i, g) in todo.iter().zip(got) {
+            match g {
+                Ok(p) => done[i] = p,
+                Err(r) => {
+                    wanted = wanted.max(r);
+                    again.push(i);
+                }
+            }
+        }
+        if again.is_empty() {
+            return Ok(done);
+        }
+        todo = again;
+        range.grow(rule, wanted)?;
+    }
+}
+
 /// The A2 construction shared by [`PeriodicGrid::build`] and
 /// [`build_response_grid`] (one code path, so both produce the same points
 /// and weights). For every candidate point `per_point(nb, nb_cells, h, xyz,
 /// home, w_rl)` gets the image atoms of the point's partition list
-/// ([`ImageTable::support`], or [`ImageTable::within`] a mask; the home atom
+/// ([`ImageRule::neighbours`]; the home atom
 /// always included, at index `h`), the CELL atom each image belongs to, the point,
 /// its home cell atom and the radial × angular weight; it returns the
 /// partition weight `w` and a payload. The point's weight is `w_rl · w`, and
@@ -861,22 +1048,12 @@ where
     F: Fn(&PartitionKernel, &[NeighbourAtom], &[usize], usize, [f64; 3], usize, f64) -> (f64, T)
         + Sync,
 {
-    // The mask cutoff, or `None` for the exact SSF support.
-    let (mask, bound) = if cfg.exact_support() {
-        (None, covering_radius_bound(cell))
-    } else {
-        let (d, bound) =
-            resolve_neighbour_cutoff_switched(cell, cfg.neighbour_cutoff, cfg.neighbour_switch)?;
-        (Some(d), bound)
-    };
-    let kern = PartitionKernel::new(cfg, mask.unwrap_or(0.0));
-    let pos = cell.positions();
-    let zs: Vec<i32> = cell.mol().atoms.iter().map(|a| a.z).collect();
-    let reach = SsfReach::new(&zs);
+    let rule = ImageRule::new(cell, cfg)?;
+    let kern = PartitionKernel::new(cfg, rule.mask.unwrap_or(0.0));
     let (leb_pts, leb_w) = lebedev(cfg.n_angular);
 
     // Upper bound on the point count before anything is generated.
-    let n_max = pos.len() * cfg.n_radial * leb_pts.len();
+    let n_max = rule.pos.len() * cfg.n_radial * leb_pts.len();
     ledger.reserve(
         "periodic grid points",
         bytes_of(
@@ -885,101 +1062,28 @@ where
         ),
     )?;
 
-    // With a mask, every image atom within 2D of a home atom can be within D
-    // of one of its (|offset| <= D) points. For the exact support this is the
-    // first guess; the table grows to what the points ask for.
-    let mut radius = 2.0 * mask.unwrap_or(DEFAULT_NEIGHBOUR_CUTOFF.max(bound));
-    let mut trans = match mask {
-        Some(_) => cell.translations(radius)?,
-        None => translations_covering(cell, radius)?,
-    };
-    // Zero weight decided from one image per cell atom, before any table: a
-    // point far from its home atom has some atom much nearer to it.
-    let (lattice, recip) = (cell.lattice(), cell.reciprocal());
-    let out_of_reach = |home: usize, xyz: &[f64; 3]| {
-        let r = dist3(xyz, &pos[home]);
-        r > bound
-            && pos.iter().zip(&zs).any(|(c, &z)| {
-                let v = frac_to_cart(lattice, rounded_offset(&recip, c, xyz));
-                r > reach.kappa(zs[home], z) * dot3(&v, &v).sqrt()
-            })
-    };
+    let mut range = ImageRange::new(&rule)?;
     let mut points: Vec<(GridPoint, T)> = Vec::new();
     let mut n_generated = 0usize;
     let mut nb_total = 0usize;
     let mut furthest = 0.0_f64;
-    for (home, r_a) in pos.iter().enumerate() {
-        let (rs, ws) = treutler_ahlrichs_m4(zs[home], cfg.n_radial);
-        let mut pre: Vec<([f64; 3], f64)> = Vec::new();
-        for (r, w_r) in rs.iter().zip(&ws) {
-            if mask.is_some_and(|d| *r > d) {
-                continue; // home not within D: weight 0 by construction
-            }
-            for (u, w_l) in leb_pts.iter().zip(&leb_w) {
-                pre.push((
-                    [r_a[0] + r * u[0], r_a[1] + r * u[1], r_a[2] + r * u[2]],
-                    w_r * w_l,
-                ));
-            }
-        }
+    for (home, r_a) in rule.pos.iter().enumerate() {
+        let angular = (&leb_pts[..], &leb_w[..]);
+        let pre = atomic_points(r_a, rule.zs[home], cfg.n_radial, angular, rule.mask);
         n_generated += pre.len();
-        let mut table = ImageTable::new(cell, &trans, home, radius);
-        if mask.is_none() {
-            table = table.nearest_first();
-        }
-        let mut done: Vec<Option<WeightedPoint<T>>> = pre.iter().map(|_| None).collect();
-        let mut todo: Vec<usize> = (0..pre.len()).collect();
-        loop {
-            let got: Vec<Result<Option<WeightedPoint<T>>, f64>> = todo
-                .par_iter()
-                .map(|&i| {
-                    let (xyz, w_rl) = pre[i];
-                    let nb = match mask {
-                        Some(d) => table.within(xyz, d),
-                        None if out_of_reach(home, &xyz) => return Ok(None),
-                        None => match table.support(&reach, xyz, bound)? {
-                            Some(nb) => nb,
-                            None => return Ok(None),
-                        },
-                    };
-                    let (w, payload) =
-                        per_point(&kern, &nb.atoms, &nb.cell_atom, nb.home, xyz, home, w_rl);
-                    // The exact list is nearest first.
-                    let furthest = match mask {
-                        Some(d) => d,
-                        None => nb.atoms.last().map_or(0.0, |a| dist3(&a.xyz, &xyz)),
-                    };
-                    Ok(Some(WeightedPoint {
-                        point: GridPoint {
-                            xyz,
-                            weight: w_rl * w,
-                            home_atom: home,
-                        },
-                        n_neighbours: nb.atoms.len(),
-                        furthest,
-                        payload,
-                    }))
-                })
-                .collect();
-            let mut wanted = radius;
-            let mut again = Vec::new();
-            for (&i, g) in todo.iter().zip(got) {
-                match g {
-                    Ok(p) => done[i] = p,
-                    Err(r) => {
-                        wanted = wanted.max(r);
-                        again.push(i);
-                    }
-                }
+        let done = weigh_points(&rule, &mut range, home, &pre, |xyz, w_rl, nb| {
+            let (w, payload) = per_point(&kern, &nb.atoms, &nb.cell_atom, nb.home, xyz, home, w_rl);
+            WeightedPoint {
+                point: GridPoint {
+                    xyz,
+                    weight: w_rl * w,
+                    home_atom: home,
+                },
+                n_neighbours: nb.atoms.len(),
+                furthest: rule.furthest(nb, &xyz),
+                payload,
             }
-            if again.is_empty() {
-                break;
-            }
-            todo = again;
-            radius = wanted;
-            trans = translations_covering(cell, radius)?;
-            table = ImageTable::new(cell, &trans, home, radius).nearest_first();
-        }
+        })?;
         for p in done.into_iter().flatten() {
             nb_total += p.n_neighbours;
             furthest = furthest.max(p.furthest);
@@ -990,8 +1094,8 @@ where
     }
     Ok(GeneratedPoints {
         points,
-        d_cut: mask.unwrap_or(furthest),
-        bound,
+        d_cut: rule.mask.unwrap_or(furthest),
+        bound: rule.bound,
         n_generated,
         nb_total,
     })
