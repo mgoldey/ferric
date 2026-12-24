@@ -195,7 +195,13 @@ $$
 $W$ is the attraction by six point charges, a pair at $\pm d$ on each axis of
 the molecule's own frame, with charges $q_x, q_y, q_z = 1, 2, 4$. The axes are
 those of the largest Abelian point group, completed by the directions of atoms
-where the group fixes fewer than three. $W$ then has the group's symmetry, so
+where the group fixes fewer than three. A molecule can have several kinds of
+such axes: in a square they pass through the atoms or through the bond
+midpoints. `ferric` then takes the kind with the fewest atoms on it, and for
+kinds that are still equal the one with the smallest fourth moment of the
+nuclear charges along the axes. Both are properties of the geometry, so neither
+the orientation of the input nor rounding of the coordinates changes the
+energy. $W$ then has the group's symmetry, so
 the orbitals are symmetry-adapted, which is what a program working in that
 group uses. On the pair $(\cos m\varphi, \sin m\varphi)$ of a linear molecule
 the splitting is proportional to
@@ -507,6 +513,7 @@ block is built.
 | the same | N2 CAS(6,6) at 2.2 Å / 6-31G | $2.1\times10^{-8}$ Ha | `crates/ferric-ci/tests/nevpt2.rs` |
 | vs PySCF `mrpt.NEVPT` with `symmetry=True`, CAS-CI on RHF orbitals | N2 CAS(6,6), NH3 CAS(2,2) / 6-31G | $\le 10^{-12}$ Ha | `crates/ferric-ci/tests/nevpt2.rs` |
 | the same molecule from randomly turned core and virtual orbitals | N2, NH3, CH4, Cl2 / 6-31G | $\le 10^{-15}$ Ha | `crates/ferric-ci/tests/nevpt2.rs` |
+| the same molecule turned, or with one atom moved $10^{-9}$ Å | square C4H4$^{2+}$ CAS(2,3) / 6-31G, benzene CAS(4,4) / STO-3G | $\le 10^{-8}$ Ha | `crates/ferric-ci/tests/nevpt2.rs` |
 | one closed-shell active orbital vs MP2 pair sums | H2O / 6-31G | $8.1\times10^{-15}$ Ha | `crates/ferric-ci/tests/nevpt2.rs` |
 | classes with an empty external space | H2, LiH | exactly 0 | `crates/ferric-ci/tests/nevpt2.rs` |
 
@@ -523,6 +530,15 @@ energies. PySCF without symmetry leaves the orientation of degenerate orbitals
 to LAPACK, which moves N2's `Srs` by up to $1.8\times10^{-7}$ Ha, so that bar
 carries the spread. The comparison with PySCF in its symmetry-adapted orbitals
 needs no such allowance.
+
+Where a distortion lifts a degeneracy, the limit of the energy can depend on
+the direction of the distortion. A square reached from a rectangle keeps the
+axes through the bond midpoints, and one reached from a rhombus the axes through
+the atoms. For the square dication C4H4$^{2+}$ (CAS(2,3) / 6-31G) the limit from
+the rhombus is $1.3\times10^{-6}$ Ha lower, and for the lowest triplet of
+neutral cyclobutadiene (CAS(4,4) / 6-31G) the two frames differ by
+$4.5\times10^{-5}$ Ha. This is a property of strong contraction, and no choice
+of axes removes it. `ferric` uses the rectangle's axes for the square.
 
 ## What is proven and what is not {#nevpt2-proven}
 

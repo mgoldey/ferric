@@ -21,6 +21,10 @@ const CLASS_REP_CAP: usize = 100;
 const DIRECTION_MERGE: f64 = 5e-7;
 /// Two directions with |cos| below this are treated as orthogonal.
 const ORTHOGONAL_COS: f64 = 1e-3;
+/// Frames whose moments ([`FrameResult::moments`], at most 1 per unit charge)
+/// differ by less than this are equivalent. Rounding is below 1e-13; the two
+/// kinds of frame of a regular 12-gon, the closest case, differ by 1e-3.
+const MOMENT_MARGIN: f64 = 1e-6;
 
 /// Result of [`detect`].
 #[derive(Debug, Clone)]
@@ -405,6 +409,65 @@ impl FrameResult {
     }
 }
 
+impl FrameResult {
+    /// The axes that carry a C2 rotation or a mirror normal. The others are
+    /// not fixed by the symmetry.
+    fn fixed_axes(&self) -> impl Iterator<Item = V3> + '_ {
+        (0..3)
+            .filter(|&x| self.ops.contains(&(3 - x)) || self.ops.contains(&(7 - x)))
+            .map(|x| self.axes[x])
+    }
+
+    fn atoms_on_axes(&self, cloud: &Cloud, tol: f64) -> usize {
+        let on = |p: &V3| self.fixed_axes().any(|a| norm(cross(a, *p)) <= tol);
+        cloud.pts.iter().filter(|p| on(p)).count()
+    }
+
+    /// Charge-weighted means of `sum_a (a.r)^p` over the fixed axes `a`, for
+    /// p = 4, 8, 12 with `r` in units of the farthest atom's distance: the
+    /// same for frames that a symmetry of the molecule, a sign or a
+    /// permutation of the axes relates. The two kinds of D2h frame of an
+    /// n-fold axis exist for n = 4, 8, 12, ..., and p = n is the first power
+    /// that tells them apart.
+    fn moments(&self, cloud: &Cloud) -> [f64; 3] {
+        let far = cloud.pts.iter().map(|p| norm(*p)).fold(0.0, f64::max);
+        let charge: f64 = cloud.keys.iter().map(|k| f64::from(k.0)).sum();
+        let mut m = [0.0; 3];
+        if far == 0.0 || charge == 0.0 {
+            return m;
+        }
+        for (p, k) in cloud.pts.iter().zip(&cloud.keys) {
+            for a in self.fixed_axes() {
+                let u4 = (dot(a, *p) / far).powi(4);
+                for (m, x) in m.iter_mut().zip([u4, u4 * u4, u4 * u4 * u4]) {
+                    *m += f64::from(k.0) / charge * x;
+                }
+            }
+        }
+        m
+    }
+
+    /// Whether this frame ranks above `other`: the higher score; then fewer
+    /// atoms on the fixed axes (bond midpoints rather than atoms for a square,
+    /// the frame of the rectangle it is the limit of); then the smaller
+    /// moment. Equivalent frames rank equal.
+    fn beats(&self, other: &FrameResult, cloud: &Cloud, tol: f64) -> bool {
+        let by_score = self.score().cmp(&other.score());
+        let ranked = by_score.then_with(|| {
+            let on = |f: &FrameResult| f.atoms_on_axes(cloud, tol);
+            on(other).cmp(&on(self))
+        });
+        if ranked.is_ne() {
+            return ranked.is_gt();
+        }
+        self.moments(cloud)
+            .into_iter()
+            .zip(other.moments(cloud))
+            .find(|(a, b)| (a - b).abs() > MOMENT_MARGIN)
+            .is_some_and(|(a, b)| a < b)
+    }
+}
+
 fn evaluate_frame(cloud: &Cloud, axes: M3, tol: f64) -> FrameResult {
     let mut ops = Vec::new();
     let mut perms = Vec::new();
@@ -457,14 +520,15 @@ fn canonical_c2v(cloud: &Cloud, best: FrameResult, tol: f64) -> FrameResult {
     best
 }
 
-/// Highest-order frame built from the symmetry directions (first wins ties).
-fn best_frame(cloud: &Cloud, dirs: &[V3], tol: f64) -> FrameResult {
+/// Every frame with z along one of `dirs` and x along another one
+/// perpendicular to it, or along an arbitrary one.
+fn candidate_frames(dirs: &[V3]) -> Vec<M3> {
     let z_choices: Vec<V3> = if dirs.is_empty() {
         vec![[0.0, 0.0, 1.0]]
     } else {
         dirs.to_vec()
     };
-    let mut best: Option<FrameResult> = None;
+    let mut frames = Vec::new();
     for &z in &z_choices {
         let mut xs: Vec<V3> = dirs
             .iter()
@@ -472,17 +536,28 @@ fn best_frame(cloud: &Cloud, dirs: &[V3], tol: f64) -> FrameResult {
             .filter(|u| dot(*u, z).abs() < ORTHOGONAL_COS)
             .collect();
         xs.push(arbitrary_perpendicular(z));
-        for x in xs {
-            let cand = evaluate_frame(cloud, frame_from(z, x), tol);
-            if best.as_ref().map_or(true, |b| cand.score() > b.score()) {
-                best = Some(cand);
-            }
-        }
-        if best.as_ref().is_some_and(|b| b.ops.len() == 8) {
-            break;
-        }
+        frames.extend(xs.into_iter().map(|x| frame_from(z, x)));
     }
-    best.expect("at least one frame is evaluated")
+    frames
+}
+
+/// The highest-ranking candidate frame ([`FrameResult::beats`]); the first of
+/// equivalent ones. A non-Abelian group can have several kinds of largest
+/// Abelian subgroup frame (D4h: in-plane axes through the atoms or through the
+/// bond midpoints of a square), so every candidate is compared: the kind is
+/// then a property of the geometry, not of the input axes or of rounding.
+fn best_frame(cloud: &Cloud, dirs: &[V3], tol: f64) -> FrameResult {
+    candidate_frames(dirs)
+        .into_iter()
+        .map(|axes| evaluate_frame(cloud, axes, tol))
+        .reduce(|best, cand| {
+            if cand.beats(&best, cloud, tol) {
+                cand
+            } else {
+                best
+            }
+        })
+        .expect("at least one frame is evaluated")
 }
 
 /// Replace each atom by the average of the images that land on it, in the
@@ -625,4 +700,35 @@ fn dist(a: V3, b: V3) -> f64 {
 }
 fn matvec(m: &M3, v: V3) -> V3 {
     [dot(m[0], v), dot(m[1], v), dot(m[2], v)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A D2h molecule offers three symmetry directions whatever its size, so
+    /// the search compares nine frames.
+    #[test]
+    fn a_large_d2h_molecule_has_nine_candidate_frames() {
+        let mut xyz = String::from("104\n\n");
+        for i in 0..13 {
+            let t = f64::from(i);
+            let p = [
+                1.0 + 1.1 * t,
+                0.7 + 0.3 * (t * 1.7).sin().abs(),
+                0.9 + 0.05 * t,
+            ];
+            for s in OP_SIGNS {
+                let q: Vec<f64> = (0..3).map(|k| f64::from(s[k]) * p[k]).collect();
+                xyz += &format!("C {} {} {}\n", q[0], q[1], q[2]);
+            }
+        }
+        let mol = Molecule::parse_xyz(&xyz, 0, 1).unwrap();
+        let tol = super::super::DEFAULT_SYMMETRY_TOL;
+        let cloud = Cloud::new(&mol, charge_centroid(&mol), tol);
+        let dirs = symmetry_directions(&cloud, tol);
+        assert_eq!(dirs.len(), 3);
+        assert_eq!(candidate_frames(&dirs).len(), 9);
+        assert_eq!(best_frame(&cloud, &dirs, tol).ops.len(), 8);
+    }
 }

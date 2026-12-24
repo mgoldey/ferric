@@ -77,6 +77,13 @@ the files only.
   -109.0832800042). Molecules without degenerate orbitals are unchanged.
   `run_casscf(canonicalize=True)` orients its core and virtual orbitals the same
   way, and Python has the step as `canonical_orbitals`.
+  A square or a hexagon has two kinds of symmetry axes, through the atoms and
+  through the bond midpoints. The geometry now picks the kind, so the energy
+  does not depend on the orientation of the molecule or on rounding of its
+  coordinates; square cyclobutadiene / 6-31G CAS(4,4) moved by 4.5e-5 Ha. Where
+  a distortion lifts a degeneracy, the limit of the strongly contracted energy
+  can still depend on the direction of the distortion: that belongs to the
+  method.
 - **Thermochemistry counts the rotational symmetry number from the geometry.**
   It was 1 unless set. Water now has 2, which raises G by RT ln 2 and lowers the
   rotational entropy by 1.38 cal/mol/K. The number is printed; an explicit
