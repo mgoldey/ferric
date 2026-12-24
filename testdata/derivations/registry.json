@@ -1962,6 +1962,15 @@
       "scripts": [
         "scripts/cc_adc2_singlets_sympy.py"
       ]
+    },
+    "rpa-gradient-metric-term": {
+      "book": [
+        "book/src/15-correlated-gradients/05-rpa-gradient.md#rpa-gradient-metric-term",
+        "book/src/15-correlated-gradients/05-rpa-gradient.md#rpa-gradient-assembly"
+      ],
+      "scripts": [
+        "scripts/rpa_gradient_sympy.py"
+      ]
     }
   },
   "gaps": {
@@ -1988,12 +1997,6 @@
       "reason": "the per-spin factorization of ferric-cc/src/u_ccsd.rs::update_amps (PySCF uccsd.update_amps: per-spin F, the six W_ovvo ring blocks, the ladders) is not displayed in the book or transcribed in a script; u-ccsd proves the amplitude blocks, the energy split and the (T) classes, and the residual itself is held to the spin-orbital ccsd_uhf_spin_orbital solver amplitude by amplitude in Rust",
       "book": [
         "book/src/16-coupled-cluster/08-uccsd.md#uccsd-equations"
-      ]
-    },
-    "rpa-gradient-metric-term": {
-      "reason": "rpa_gradient_sympy.py uses a unit RI metric, so the two-centre gamma term of the RI-dRPA gradient has no proof; the mp2_gradient_sympy.py part G non-unit-metric model is the one to reuse. Evidence is the Rust FD tests",
-      "book": [
-        "book/src/15-correlated-gradients/05-rpa-gradient.md#rpa-gradient-assembly"
       ]
     },
     "ks-zvector-null-mode": {

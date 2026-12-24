@@ -1,6 +1,6 @@
 # RI-dRPA gradient {#rpa-gradient}
 
-<!-- status: ready; registry: rpa-gradient -->
+<!-- status: ready; registry: rpa-gradient, rpa-gradient-metric-term -->
 
 The direct RPA correlation energy sums ring diagrams to all orders: an
 electron–hole pair is created, propagates, and creates the next pair through
@@ -317,9 +317,106 @@ $$ W_{oo} = -\tfrac12Y_{oo} - 2\mathbf C_o^{\mathsf T}G[D_2]\mathbf C_o, \qquad 
 $\tilde\Gamma = M^{\mathsf T}\Gamma$, that is
 $\tilde\Gamma^Q_{ia} = \sum_PM_{PQ}\Gamma^P_{ia}$, back-transformed to AOs,
 and $\gamma_{PQ} = \sum_{ia}\tilde\Gamma^P_{ia}c^Q_{ia}$ with
-$c = V^{-1}(Q|ia)$. Because $U_{oo}$ is fixed at $-\tfrac12S^{(x)}_{oo}$,
+$c = V^{-1}(Q|ia)$; section @sec:rpa-gradient-metric-term derives these two
+terms. Because $U_{oo}$ is fixed at $-\tfrac12S^{(x)}_{oo}$,
 the $G[D^{(1)}]$ overlap term of $P^{\mathrm{AO}}$ and the one of the
 Z-vector combine into the single $G[D_2]$ term of $W_{oo}$.
+
+### The metric term {#rpa-gradient-metric-term}
+
+The factor $B$ depends on the geometry through the three-center integrals
+and through the metric. Where do the last two terms of the gradient come
+from, and why does no derivative of $M$ appear? Write $U_{Q,ia} = (Q|ia)$ at
+fixed orbitals, so that $B = MU$, and $\mathbf K = B^{\mathsf T}B$.
+
+By Sylvester's identity (section @sec:rpa-gradient-energy-b-f) $E_c$ is a
+function of $\mathbf K$ alone. Insert $M^{\mathsf T}M = V^{-1}$:
+
+$$ \mathbf K = U^{\mathsf T}M^{\mathsf T}MU = U^{\mathsf T}V^{-1}U . $$
+
+$M$ has dropped out. Let $\mathcal G = \partial E_c/\partial\mathbf K$, taken
+symmetric. The chain rule through $\mathbf K = B^{\mathsf T}B$ gives
+
+$$ \Gamma = \frac{\partial E_c}{\partial B} = 2B\mathcal G . $$
+
+Now differentiate $\mathbf K = U^{\mathsf T}V^{-1}U$ at fixed orbitals. Use
+$\partial_xV^{-1} = -V^{-1}(\partial_xV)V^{-1}$ and $c = V^{-1}U$:
+
+$$ \partial_x\mathbf K = (\partial_xU)^{\mathsf T}c + c^{\mathsf T}\partial_xU - c^{\mathsf T}(\partial_xV)\,c . $$
+
+Contract with $\mathcal G$. The first two terms give the same trace, because
+$\mathcal G$ is symmetric:
+
+$$ \operatorname{tr}(\mathcal G\,\partial_x\mathbf K) = 2\operatorname{tr}\big(\mathcal G\,c^{\mathsf T}\partial_xU\big) - \operatorname{tr}\big(\mathcal G\,c^{\mathsf T}(\partial_xV)\,c\big) . $$
+
+The back-transformed density is the same matrix in another form,
+$\tilde\Gamma = M^{\mathsf T}\Gamma = 2M^{\mathsf T}MU\mathcal G = 2c\,\mathcal G$.
+Substitute it in both terms:
+
+$$ \operatorname{tr}(\mathcal G\,\partial_x\mathbf K) = \sum_{Q,ia}\tilde\Gamma^Q_{ia}\,\partial_x(Q|ia) - \tfrac12\sum_{PQ}\gamma_{PQ}\,\partial_xV_{PQ}, \qquad \gamma = \tilde\Gamma c^{\mathsf T} = 2c\,\mathcal G\,c^{\mathsf T} . \label{eq:rpa-gradient-metric} $$
+
+The factor $\tfrac12$ is a count. $U$ enters $\mathbf K$ twice and $V^{-1}$
+enters once, while $\tilde\Gamma$ carries the 2 of the first count.
+$\gamma$ is symmetric because $\mathcal G$ is.
+
+For the RPA energy $\tilde\Gamma$ can be written without $M$. From
+$\Gamma = \pi^{-1}\sum_kw_kQ_kBg_k$ and
+
+$$ M^{\mathsf T}Q_kM = \big(V + U g_kU^{\mathsf T}\big)^{-1} - V^{-1}, $$
+
+it is
+
+$$ \tilde\Gamma = \frac1\pi\sum_kw_k\Big[\big(V + Ug_kU^{\mathsf T}\big)^{-1} - V^{-1}\Big]U g_k . $$
+
+To see the first identity, write
+$\mathbf 1 + \Pi_k = M(V + Ug_kU^{\mathsf T})M^{\mathsf T}$, which holds because
+$MVM^{\mathsf T} = \mathbf 1$, and invert. So the Cholesky factor
+$M = L^{-1}$ and the symmetric $M = V^{-1/2}$ give the same $\tilde\Gamma$ and
+the same gradient.
+
+**Limit.** With one auxiliary function and one pair, $\mathbf K = U^2/V$. Then
+$\partial_x\mathbf K = 2(U/V)\partial_xU - (U/V)^2\partial_xV$, the two terms of
+(@eq:rpa-gradient-metric) with $c = U/V$.
+
+`ferric-mp2/src/gradient.rs::ri_response_gradient_channels` evaluates both
+terms from $y = M^{\mathsf T}x = \tilde\Gamma/4$ with one channel of weight 2:
+
+<!-- excerpt: ferric-mp2/src/gradient.rs::ri_response_gradient_channels -->
+```rust
+let c_fit = with_blas_threads(opt_in_blas_threads(), || v_inv_sqrt.t().dot(ch.b_ov)); // c = M^T B
+let g = with_blas_threads(opt_in_blas_threads(), || {
+    -ch.weight * c_fit.dot(&ch.y_ov.t()) // -2 c y^T
+});
+```
+
+| Code | Equation |
+|---|---|
+| 3-center weight $2(G_P + G_P^{\mathsf T})$, $G_P = \mathbf C_oy_P\mathbf C_v^{\mathsf T}$ | $4y = \tilde\Gamma$, because $\partial_x(P\vert\mu\nu)$ is symmetric in $\mu\nu$ |
+| 2-center weight $-2\,c\,y^{\mathsf T}$ | $-\tfrac12c\,\tilde\Gamma^{\mathsf T} = -\tfrac12\gamma^{\mathsf T}$ |
+
+The three-center integrals of this section are those of the correlation
+factor. A fitted reference has its own metric terms, which belong to
+$G^{[x]}$ (section @sec:rimp2-gradient).
+
+> **Verified equation @eq:rpa-gradient-metric** · the 2-center term of the RI-dRPA gradient
+>
+> In symbols, for two auxiliary functions, two pairs and one frequency:
+> the total derivative of $S(\Pi)$ along arbitrary $\partial_xU$ and
+> $\partial_xV$, the symmetry of $\gamma$, and
+> $M^{\mathsf T}QM = (V + UgU^{\mathsf T})^{-1} - V^{-1}$ for a triangular $M$.
+> In numbers: the full gradient of $E_{\mathrm{RHF}} + E_c$ with a
+> geometry-dependent non-unit metric against a Richardson difference, with
+> and without a frozen core, for $M = L^{-1}$ and $M = V^{-1/2}$.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/rpa_gradient_sympy.py`, checks `metric-term`, `metric-gamma-symmetric`, `metric-push-through`, `gradient-vs-fd-metric`, `gradient-vs-fd-metric-frozen-core` |
+> | Negative control | the runner drops the $\tfrac12$ and flips the sign of the 2-center weight |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/gradient.rs::ri_response_gradient_channels` |
+> | Code test | `h2o_matches_fd5_of_the_same_quadrature` in `crates/ferric-rpa/tests/rpa_analytic_gradient.rs` |
+>
+> <!-- verified: id=rpa.grad.metric; script=scripts/rpa_gradient_sympy.py; claim=gradient-vs-fd-metric; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/gradient.rs::ri_response_gradient_channels; rust_test=ferric-rpa/tests/rpa_analytic_gradient.rs::h2o_matches_fd5_of_the_same_quadrature; registry=rpa-gradient-metric-term -->
 
 ### Frozen core {#rpa-gradient-frozen-core}
 
@@ -428,17 +525,19 @@ analytic one needs one energy pass and one Z-vector.
 
 `scripts/rpa_gradient_sympy.py` checks the gradient on a toy closed-shell
 system with $x$-dependent $S$ and $h$ and exactly factorized integrals
-$(\mu\nu|\lambda\sigma) = \sum_PL_{P,\mu\nu}L_{P,\lambda\sigma}$. The metric is
-the unit matrix, so the $\gamma$ term of the gradient vanishes there. The
+$(\mu\nu|\lambda\sigma) = \sum_PL_{P,\mu\nu}L_{P,\lambda\sigma}$. It runs
+once with a unit RI metric and once with three-center integrals and a metric
+of the correlation factor that both depend on $x$. With the unit metric the
 Lagrangian expression of section @sec:rpa-gradient-assembly, with
 $\Gamma = 4x$ and $P = 2p$ from the transcribed `rpa_ri_densities`, equals a
 Richardson central difference of $E_{\mathrm{RHF}} + E_c$ with the RHF
 re-solved at $x \pm h$ to $2\times10^{-12}$, and to $3\times10^{-11}$ with
-one frozen core orbital. The script also checks $\Gamma$ and $P$ directly as
+one frozen core orbital. With the $x$-dependent metric the agreement is
+$5\times10^{-11}$, where the 2-center term is $-0.19$ Ha/Bohr. The script also checks $\Gamma$ and $P$ directly as
 derivatives of $E_c(B, F_{oo}, F_{vv})$ with off-diagonal Fock blocks, the
-divided difference $g^{[1]}$ and the second-order integral. The $\gamma$
-term, with a non-unit metric, is covered by the Rust tests of the table
-above, not by the script.
+divided difference $g^{[1]}$ and the second-order integral. The model has an
+exact reference; the derivative terms of a fitted reference are proven in
+`scripts/mp2_gradient_sympy.py`.
 
 ## Sources {#rpa-gradient-sources}
 

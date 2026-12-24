@@ -423,6 +423,16 @@ CASES = [
                 "+ 2.0 * (cv.T @ g_op(lt, p_ao) @ co)",
                 "FAIL [gradient-vs-fd]",
             ),
+            (
+                "g2c = -weight * c_fit @ y_ov.T",
+                "g2c = weight * c_fit @ y_ov.T",
+                "FAIL [gradient-vs-fd-metric]",
+            ),
+            (
+                "def metric_term(half=sp.Rational(1, 2)):",
+                "def metric_term(half=sp.Integer(1)):",
+                "FAIL [metric-term]",
+            ),
         ],
     ),
     (
