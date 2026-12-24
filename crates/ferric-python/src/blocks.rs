@@ -1962,13 +1962,14 @@ impl PyAoIntegrals {
     ) -> PyResult<PyXcFunctional> {
         use ferric_dft::xc_trait::XcContribution;
         let main = super::resolve_dft_grid_with_cut(
+            Some(functional),
             grid_radial,
             grid_angular,
             grid_prune,
             grid_weight_cut,
             grid_partition,
         )?
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+        .unwrap_or_else(|| ferric_dft::grid::AtomicGridConfig::for_functional(Some(functional)));
         let grids = ferric_scf::ks_gradient::KsGradGrids {
             main,
             nlc: ferric_dft::grid::AtomicGridConfig::default_nlc(),

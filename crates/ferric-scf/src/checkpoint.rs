@@ -341,6 +341,9 @@ impl Checkpoint {
             // Not stored: the functional is part of `identity` (its `xc` key),
             // which a restore must match before it uses anything here.
             xc: _,
+            // Not stored, as `xc`: the grids are part of `identity` (its
+            // `dft_grid` and `nlc_grid` keys).
+            xc_grids: _,
             // Not stored, as `xc`: the core Hamiltonian is part of `identity`
             // (its `relativistic` key).
             relativistic: _,
@@ -555,6 +558,7 @@ impl Checkpoint {
         // A struct literal, so a new ScfResult field must be decided here.
         Ok(ScfResult {
             pcm: None,
+            xc_grids: crate::ks_gradient::KsGradGrids::record(config),
             spin,
             energy,
             density_total,

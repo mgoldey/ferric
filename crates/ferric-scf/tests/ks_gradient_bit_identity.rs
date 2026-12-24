@@ -333,7 +333,9 @@ fn all_cases() -> Vec<(&'static str, Array2<f64>)> {
         )
         .unwrap(),
     ));
-    let scan = scf(&w, Ref::Rks, &cfg("scan", false, None));
+    // The recorded bits are of the 75 x 302 grid, not the meta-GGA default.
+    let production = cfg("scan", false, None).with_dft_grid(AtomicGridConfig::production());
+    let scan = scf(&w, Ref::Rks, &production);
     out.push((
         "rks_scan",
         ks_gradient_closed(m, p, bs, op, b, "scan", &scan, None).unwrap(),

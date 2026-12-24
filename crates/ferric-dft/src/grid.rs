@@ -281,7 +281,9 @@ impl Default for AtomicGridConfig {
 impl AtomicGridConfig {
     /// The KS SCF's default XC grid, used wherever a KS code path finds no
     /// explicit grid (`RhfConfig::dft_grid = None`: the SCF, its gradients,
-    /// Hessians, response and TDDFT, so they all see the same grid): 75 radial
+    /// Hessians, response and TDDFT, so they all see the same grid) and the
+    /// functional is no meta-GGA ([`for_functional`](Self::for_functional)
+    /// decides): 75 radial
     /// x 302 angular per atom, pruned with [`PruneScheme::NwchemRadial`] (H/He
     /// 50 and Li-Ne 66 radial shells; angular regions `[26, 110, 302, 302,
     /// 302]`) and a [`DEFAULT_WEIGHT_CUT`] weight cutoff. The same class as
@@ -346,13 +348,33 @@ impl AtomicGridConfig {
         }
     }
 
-    /// The default main grid of a meta-GGA TDA/TDDFT run (reference SCF and
-    /// f_xc kernel): [`production_sized`](Self::production_sized)`(150, 434)`,
-    /// i.e. `nwchem-radial` pruning and the default weight cutoff at 150 x 434.
-    /// See [`response_default_grid`] for when it applies.
+    /// The default main grid of a meta-GGA:
+    /// [`production_sized`](Self::production_sized)`(150, 434)`, i.e.
+    /// `nwchem-radial` pruning and the default weight cutoff at 150 x 434.
+    /// See [`for_functional`](Self::for_functional) for when it applies.
     #[must_use]
-    pub fn meta_gga_response() -> Self {
+    pub fn meta_gga() -> Self {
         Self::production_sized(150, 434)
+    }
+
+    /// The main grid a Kohn-Sham run on functional `xc` uses when the caller
+    /// set none: [`meta_gga`](Self::meta_gga) when `xc` [`is_meta_gga`], else
+    /// [`production`](Self::production) (also for Hartree-Fock, `xc = None`,
+    /// and for a name that does not resolve, which the driver refuses itself).
+    ///
+    /// The SCF, its gradient and Hessian, the f_xc kernel and TDDFT all take it
+    /// from here, so one functional has one default grid. The τ-dependent
+    /// integrand of a meta-GGA converges more slowly with the grid than a
+    /// GGA's: on the production grid the r2SCAN roots of water sit up to
+    /// 1.4e-3 eV from a flat 200 x 974 grid, on this one 7.8e-5 eV (6-31G) and
+    /// 1.0e-5 eV (aug-cc-pVDZ).
+    #[must_use]
+    pub fn for_functional(xc: Option<&str>) -> Self {
+        if xc.is_some_and(is_meta_gga) {
+            Self::meta_gga()
+        } else {
+            Self::production()
+        }
     }
 
     /// The default VV10 nonlocal grid (50 x 50, unpruned): the one every SCF
@@ -548,25 +570,18 @@ fn flat_quadrature_points(mol: &Molecule, cfg: &AtomicGridConfig) -> Vec<(usize,
     pre
 }
 
-/// The main grid a TDA/TDDFT run on functional `xc` uses when the caller set
-/// no grid key: [`AtomicGridConfig::meta_gga_response`] when `xc` has a
-/// meta-GGA (τ-dependent, [`FunctionalFamily::MetaGga`]) component, else
-/// `None` (the caller's usual default, [`AtomicGridConfig::production`]).
-///
-/// The reference SCF and the f_xc kernel share it. On the production grid the
-/// r2SCAN roots of water sit up to 1.4e-3 eV from a flat 200 x 974 grid; on this
-/// one, 7.8e-5 eV (6-31G) and 1.0e-5 eV (aug-cc-pVDZ).
-/// `None` for HF (`xc = None`), any non-meta-GGA functional, and a name that
-/// does not resolve (the TDDFT driver refuses that itself).
+/// Whether functional `xc` has a meta-GGA (τ-dependent,
+/// [`FunctionalFamily::MetaGga`]) component; `false` for a name that does not
+/// resolve.
 ///
 /// [`FunctionalFamily::MetaGga`]: crate::libxc::FunctionalFamily::MetaGga
 #[must_use]
-pub fn response_default_grid(xc: Option<&str>) -> Option<AtomicGridConfig> {
-    let def = crate::libxc::xc_def_from_name(xc?).ok()?;
-    def.funcs
-        .iter()
-        .any(|f| f.family() == crate::libxc::FunctionalFamily::MetaGga)
-        .then(AtomicGridConfig::meta_gga_response)
+pub fn is_meta_gga(xc: &str) -> bool {
+    crate::libxc::xc_def_from_name(xc).is_ok_and(|def| {
+        def.funcs
+            .iter()
+            .any(|f| f.family() == crate::libxc::FunctionalFamily::MetaGga)
+    })
 }
 
 /// Build the molecular grid with **opt-in angular pruning**.
@@ -1883,9 +1898,9 @@ mod tests {
         }
     }
 
-    /// Meta-GGA functionals (and only they) get the finer response grid.
+    /// Meta-GGA functionals (and only they) get the finer default grid.
     #[test]
-    fn response_default_grid_is_finer_for_meta_gga_only() {
+    fn the_default_grid_is_finer_for_meta_gga_only() {
         let key = |g: &AtomicGridConfig| (g.n_radial, g.n_angular, g.prune, g.weight_cut);
         let fine = (
             150,
@@ -1893,10 +1908,13 @@ mod tests {
             Some(PruneScheme::NwchemRadial),
             Some(DEFAULT_WEIGHT_CUT),
         );
-        assert_eq!(key(&AtomicGridConfig::meta_gga_response()), fine);
+        assert_eq!(key(&AtomicGridConfig::meta_gga()), fine);
         for xc in ["r2SCAN", "SCAN", "TPSS"] {
-            let g = response_default_grid(Some(xc)).unwrap_or_else(|| panic!("{xc}: no grid"));
-            assert_eq!(key(&g), fine, "{xc}");
+            assert_eq!(
+                key(&AtomicGridConfig::for_functional(Some(xc))),
+                fine,
+                "{xc}"
+            );
         }
         for xc in [
             None,
@@ -1905,7 +1923,11 @@ mod tests {
             Some("B3LYP"),
             Some("no-such-xc"),
         ] {
-            assert!(response_default_grid(xc).is_none(), "{xc:?}");
+            assert_eq!(
+                key(&AtomicGridConfig::for_functional(xc)),
+                key(&AtomicGridConfig::production()),
+                "{xc:?}"
+            );
         }
     }
 }

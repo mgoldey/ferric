@@ -237,8 +237,7 @@ pub struct TddftConfig {
     /// complete kernel (VV10) is refused.
     pub xc: Option<String>,
     /// Integration grid for the f_xc kernel. Must match the grid the reference
-    /// SCF used (`RhfConfig::dft_grid`; `AtomicGridConfig::production()` when that
-    /// is `None`), or the kernel is evaluated on a different quadrature than
+    /// SCF used (`KsGradGrids::from_config` of its configuration, main grid), or the kernel is evaluated on a different quadrature than
     /// the density it linearizes. Ignored for an HF reference.
     pub grid: AtomicGridConfig,
     /// Override the exact-exchange fraction on the `−c_HF` terms. `None`

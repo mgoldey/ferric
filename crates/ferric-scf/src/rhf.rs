@@ -131,7 +131,8 @@ pub struct RhfConfig {
     /// (byte-identical path). Hard error via libxc if `xc` has no `_omega`
     /// parameter (never silently ignored).
     pub xc_omega: Option<f64>,
-    /// Main DFT grid spec. `None` = `AtomicGridConfig::production()` (75x302,
+    /// Main DFT grid spec. `None` = `AtomicGridConfig::for_functional`:
+    /// `meta_gga()` (150x434) for a meta-GGA, else `production()` (75x302,
     /// `nwchem-radial` pruned, 1e-14 weight cut) on every KS path.
     pub dft_grid: Option<ferric_dft::grid::AtomicGridConfig>,
     /// NLC (VV10) grid spec. `None` = `AtomicGridConfig::default_nlc()` (flat
@@ -613,8 +614,8 @@ pub struct RhfConfig {
     pub ri_k_local: Option<f64>,
     /// `[scf] ri_k_local_aux`: with [`ri_k_local`](Self::ri_k_local) set, fit
     /// each group of density vectors with nearby auxiliary functions only
-    /// ([`crate::df_k_nearby`]), at the same tolerance, on molecules extended
-    /// enough for it to pay. `false` (the default) leaves it to
+    /// ([`crate::df_k_nearby`]), at the same tolerance, whatever the
+    /// molecule's size. `false` (the default) leaves it to
     /// `FERRIC_RI_K_LOCAL_AUX`, then off.
     pub ri_k_local_aux: Option<bool>,
     /// How the direct four-centre J/K builds digest each quartet block
@@ -2309,14 +2310,8 @@ pub(crate) fn molecular_ks_xc(
     let Some(name) = config.xc.as_deref() else {
         return Ok(None);
     };
-    let main = config
-        .dft_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
-    let nlc = config
-        .nlc_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::default_nlc);
+    let crate::ks_gradient::KsGradGrids { main, nlc } =
+        crate::ks_gradient::KsGradGrids::from_config(config);
     // Thread the caller's `[memory] budget_gb` into the grid AO cache --
     // the largest single allocation in a DFT job. This used to call the
     // UNbudgeted `new_with_omega`, which resolves from env/auto-detect
@@ -2405,6 +2400,7 @@ fn solve_rhf_impl_recorded(
     r.precision = probe.finish(ferric_core::gpu::provenance::SCF_KERNELS);
     r.xc = xc;
     r.relativistic = config.relativistic;
+    r.xc_grids = crate::ks_gradient::KsGradGrids::record(config);
     Ok(r)
 }
 
@@ -4118,6 +4114,7 @@ impl RhfState {
         );
         Ok(ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::Restricted,
             energy,
@@ -4163,6 +4160,7 @@ impl RhfState {
         let d = &self.d;
         ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::Restricted,
             energy,

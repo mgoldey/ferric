@@ -3,8 +3,8 @@
 //! usage: vv10_scaling <xyz> <basis> <n_radial> <n_angular> <spec>...
 //!   spec = dense | prod | cut:R:k | tail:R:k | fast_cut:R:k | fast_tail:R:k
 //!   (R in Bohr, k = cells per R; fast_* also tabulate the damping factor)
-//!     dense  exact O(N^2) pair sum (no cutoff)
-//!     prod   the production path (40 Bohr cell list, `vv10_energy_on_density`)
+//!     dense  complete O(N^2) pair sum
+//!     prod   the production path (`vv10_energy_on_density`: the same sum)
 //!     cut    Vv10Screen truncation only;  tail  truncation + monopole far field
 //! Prints, per spec and per damping (terfc r0=1 A linked, and undamped):
 //! E_nl, active points, near/far pair evaluations, wall seconds.

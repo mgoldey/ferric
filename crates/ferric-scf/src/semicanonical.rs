@@ -76,7 +76,7 @@ impl<'a> XcSpec<'a> {
         let main = self
             .grid
             .clone()
-            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+            .unwrap_or_else(|| ferric_dft::grid::AtomicGridConfig::for_functional(Some(self.name)));
         let nlc = self
             .nlc_grid
             .clone()
@@ -414,6 +414,7 @@ impl SemicanonicalOrbitals {
         let d_b = occ_dens(&self.mos_beta, self.nocc_beta);
         ScfResult {
             pcm: None,
+            xc_grids: rohf.xc_grids.clone(),
             guess_basis: None,
             spin: Spin::Unrestricted,
             energy: rohf.energy,

@@ -629,7 +629,7 @@ impl ParallelCfg {
     }
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct DftCfg {
     /// XC functional name: "LDA", "PBE", "B3LYP", "HSE06-V", or any libxc name.
@@ -769,9 +769,10 @@ impl DftCfg {
     /// `[dft] grid_weight_cut` (see [`Self::grid_weight_cut`]) sets the
     /// config's `weight_cut`.
     ///
-    /// All four unset returns `None`: the production grid
-    /// (`AtomicGridConfig::production`, 75x302, nwchem-radial, 1e-14 weight
-    /// cutoff), which every KS path resolves `None` to. Any one set
+    /// All unset returns `None`: the default grid of the run's functional `xc`
+    /// (`AtomicGridConfig::for_functional`: 150x434 for a meta-GGA, else
+    /// 75x302; nwchem-radial, 1e-14 weight cutoff), which every KS path
+    /// resolves `None` to. Any one set
     /// materialises an explicit config: unset sizes from that grid, and an
     /// unset `grid_prune` / `grid_weight_cut` keeps its scheme / cutoff
     /// (`AtomicGridConfig::production_sized`; `"none"` / `0` turn them off).
@@ -780,24 +781,26 @@ impl DftCfg {
     pub fn grid_config(
         &self,
         prune: Option<ferric_dft::prune::PruneScheme>,
+        xc: Option<&str>,
     ) -> Result<Option<ferric_dft::grid::AtomicGridConfig>, String> {
         let weight_cut = self.grid_weight_cut()?;
         self.refuse_sizes_with_defgrid(prune)?;
         if !self.sets_any_grid_key() {
             return Ok(None);
         }
-        self.explicit_grid(prune, weight_cut).map(Some)
+        self.explicit_grid(prune, weight_cut, xc).map(Some)
     }
 
     /// The explicit grid [`Self::grid_config`] builds once any grid key is
-    /// set: unset sizes from the production grid, and an unset `grid_prune` /
+    /// set: unset sizes from the default grid of `xc`, and an unset `grid_prune` /
     /// `grid_weight_cut` keeps the production scheme / cutoff at that size.
     fn explicit_grid(
         &self,
         prune: Option<ferric_dft::prune::PruneScheme>,
         weight_cut: Option<f64>,
+        xc: Option<&str>,
     ) -> Result<ferric_dft::grid::AtomicGridConfig, String> {
-        let default = ferric_dft::grid::AtomicGridConfig::production();
+        let default = ferric_dft::grid::AtomicGridConfig::for_functional(xc);
         let n_radial = self.grid_radial.unwrap_or(default.n_radial);
         let n_angular = self.grid_angular.unwrap_or(default.n_angular);
         let sized = ferric_dft::grid::AtomicGridConfig::production_sized(n_radial, n_angular);
@@ -1403,12 +1406,11 @@ pub struct FrequenciesCfg {
     /// and/or RI-K) and a basis up to f functions (RHF
     /// and UHF also with optional external charges or field; an ECP is analytic
     /// for all three, with RI-J/RI-K too, but not together with an external
-    /// potential on the fitted routes); for closed-shell Kohn-Sham the
+    /// potential on the fitted routes); for RKS and UKS the
     /// `"analytic-moving-grid"` Hessian below wherever it applies; finite
-    /// differences otherwise (always for UKS, ROKS, meta-GGA, VV10,
-    /// range-separated hybrids, ECPs or external potentials with a functional,
-    /// `[dft] grid_prune`, `[dft] dispersion`, and a response AO table above
-    /// its 2 GiB cap: basis functions x grid points x 4 for a GGA). An error
+    /// differences otherwise (always for ROKS, meta-GGA, VV10,
+    /// range-separated hybrids, external potentials with a functional and
+    /// `[dft] dispersion = "mbd"`), whatever the system's size. An error
     /// raised by an analytic path after the SCF
     /// (a stored-versus-rebuilt Fock mismatch, a non-converged or
     /// non-positive-curvature response, a very large first-order rotation) is
@@ -3954,14 +3956,14 @@ pub struct ScfCfg {
     /// pivoted Cholesky factor of the density, keeping only nearby factor
     /// elements and orbital columns, under a per-build bound of `tol` on the
     /// change in the exchange energy (`ferric_scf::df_pair::local`). A build
-    /// whose bound would exceed `tol`, or that would not be cheaper, runs
-    /// the dense K. A range-separated hybrid's two halves share `tol`. No
+    /// whose bound would exceed `tol` runs the dense K; the molecule's size
+    /// plays no part. A range-separated hybrid's two halves share `tol`. No
     /// effect without RI-K.
     pub ri_k_local: Option<f64>,
     /// Nearby auxiliary fits: with `ri_k_local` set, `true` fits each group of
     /// density vectors with the auxiliary functions near it only, at the same
-    /// tolerance (`ferric_scf::df_k_nearby`), when the molecule is extended
-    /// enough for that to pay. Omitted: `FERRIC_RI_K_LOCAL_AUX`, then off. One
+    /// tolerance (`ferric_scf::df_k_nearby`), whatever the molecule's size (it
+    /// is slower than the global fit on a compact one). Omitted: `FERRIC_RI_K_LOCAL_AUX`, then off. One
     /// rank, f64, no effect on range-separated hybrids or without RI-K.
     pub ri_k_local_aux: Option<bool>,
     /// Exchange builder: "direct" (default), "link", or "cosx" (seminumerical
@@ -5667,34 +5669,39 @@ impl Config {
         }
     }
 
-    /// Does this run build a Kohn-Sham integration grid at all? `[dft]
-    /// grid_prune` only means something when it does.
+    /// Does this run build an integration grid the `[dft]` grid keys describe?
+    /// A Kohn-Sham run does, and so does a constrained one, whose weight
+    /// operator is integrated on it with or without a functional.
     fn runs_a_ks_grid(&self) -> bool {
+        self.ks_grid_functional().is_some() || self.cdft.is_some()
+    }
+
+    /// The functional integrated on the run's Kohn-Sham grid, wherever its
+    /// name comes from; `None` when the run builds no grid.
+    fn ks_grid_functional(&self) -> Option<String> {
         match methods::entry(&self.method.kind).functional {
-            Functional::HartreeFock => false,
-            Functional::Dft(_) => self.ks_functional().is_some(),
-            Functional::Rpa => self.rpa.xc.is_some(),
-            Functional::Tddft => self.tddft.xc.is_some(),
-            Functional::DoubleHybrid { .. } => true,
+            Functional::HartreeFock => None,
+            Functional::Dft(_) => self.ks_functional(),
+            Functional::Rpa => self.rpa.xc.clone(),
+            Functional::Tddft => self.tddft.xc.clone(),
+            Functional::DoubleHybrid { name, .. } => Some(name().to_string()),
         }
     }
 
     /// The run's main KS grid (`RhfConfig::dft_grid`): the `[dft]` grid keys
-    /// ([`DftCfg::grid_config`]) when any is set; otherwise, for
-    /// `kind = "tda" | "tddft"` on a meta-GGA `[tddft] xc`, the finer response
-    /// grid ([`ferric_dft::grid::response_default_grid`]), which the reference
-    /// SCF and the f_xc kernel share; otherwise `None` (the production grid).
+    /// ([`DftCfg::grid_config`]) when any is set, otherwise `None`: the
+    /// functional's default
+    /// ([`ferric_dft::grid::AtomicGridConfig::for_functional`]). A constrained
+    /// run may write the two sizes in `[cdft]` instead.
     pub fn main_dft_grid(
         &self,
         prune: Option<ferric_dft::prune::PruneScheme>,
     ) -> Result<Option<ferric_dft::grid::AtomicGridConfig>, String> {
-        let explicit = self.dft.grid_config(prune)?;
-        if explicit.is_some() || !methods::entry(&self.method.kind).is_tddft() {
-            return Ok(explicit);
+        let xc = self.ks_grid_functional();
+        match &self.cdft {
+            Some(c) => crate::cdft::main_grid(c, &self.dft, prune, xc.as_deref()),
+            None => self.dft.grid_config(prune, xc.as_deref()),
         }
-        Ok(ferric_dft::grid::response_default_grid(
-            self.tddft.xc.as_deref(),
-        ))
     }
 
     /// Refuse a `[dft]` key that the selected `method.kind` never reads.
@@ -5745,7 +5752,8 @@ impl Config {
         if self.dft.sets_grid_size() {
             // Values first (they are errors on any kind), then whether this
             // kind builds a grid for them to size at all.
-            self.dft.grid_config(None)?;
+            self.dft
+                .grid_config(None, self.ks_grid_functional().as_deref())?;
             if !self.runs_a_ks_grid() {
                 return Err(format!(
                     "[dft] grid_radial / grid_angular have no Kohn-Sham grid to size: \
@@ -7152,76 +7160,60 @@ mod compat_guard_tests {
             .map(|g| (g.n_radial, g.n_angular, g.prune, g.weight_cut))
     }
 
-    /// (a) A meta-GGA `tda`/`tddft` run with no grid key runs on the finer
-    /// response grid (150 x 434, nwchem-radial, default weight cut).
+    /// (a) With no grid key every kind passes `None`, the default grid of its
+    /// functional, and that functional is the one the kind integrates.
     #[test]
-    fn meta_gga_tddft_defaults_to_the_finer_grid() {
-        use ferric_dft::prune::PruneScheme;
-        let fine = Some((
-            150,
-            434,
-            Some(PruneScheme::NwchemRadial),
-            Some(ferric_dft::grid::DEFAULT_WEIGHT_CUT),
-        ));
-        for kind in ["tda", "tddft"] {
-            for xc in ["r2SCAN", "SCAN", "TPSS"] {
-                let c = cfg(kind, "energy", &format!("[tddft]\nxc = \"{xc}\"\n"));
-                assert_eq!(main_grid_key(&c), fine, "{kind}/{xc}");
-            }
+    fn a_run_without_grid_keys_takes_its_functionals_default_grid() {
+        let cases = [
+            ("tda", "[tddft]\nxc = \"PBE\"\n", Some("PBE")),
+            ("tddft", "[tddft]\nxc = \"r2SCAN\"\n", Some("r2SCAN")),
+            ("tda", "", None),
+            ("ksdft", "[dft]\nfunctional = \"r2SCAN\"\n", Some("r2SCAN")),
+            ("rhf", "[dft]\nfunctional = \"SCAN\"\n", Some("SCAN")),
+            ("pdep-rpa", "[rpa]\nxc = \"r2SCAN\"\n", Some("r2SCAN")),
+            // A stray [tddft] xc on a non-TDDFT kind must not reach its grid.
+            (
+                "ksdft",
+                "[dft]\nfunctional = \"PBE\"\n[tddft]\nxc = \"r2SCAN\"\n",
+                Some("PBE"),
+            ),
+        ];
+        for (kind, extra, xc) in cases {
+            let c = cfg(kind, "energy", extra);
+            assert_eq!(main_grid_key(&c), None, "{kind} {extra}");
+            assert_eq!(c.ks_grid_functional().as_deref(), xc, "{kind} {extra}");
         }
     }
 
-    /// (b) Any one explicit grid key wins, exactly as on every other kind.
+    /// (b) Any one explicit grid key wins; the unset sizes stay the meta-GGA
+    /// default's, for the ground state as for the response.
     #[test]
-    fn explicit_grid_keys_override_the_meta_gga_tddft_default() {
+    fn explicit_grid_keys_keep_the_meta_gga_default_sizes() {
         use ferric_dft::prune::PruneScheme;
         let cut = Some(ferric_dft::grid::DEFAULT_WEIGHT_CUT);
         let cases = [
             (
                 "grid_radial = 99\n",
-                (99, 302, Some(PruneScheme::NwchemRadial), cut),
+                (99, 434, Some(PruneScheme::NwchemRadial), cut),
             ),
             (
-                "grid_angular = 434\n",
-                (75, 434, Some(PruneScheme::NwchemRadial), cut),
+                "grid_angular = 302\n",
+                (150, 302, Some(PruneScheme::NwchemRadial), cut),
             ),
-            ("grid_prune = \"none\"\n", (75, 302, None, cut)),
+            ("grid_prune = \"none\"\n", (150, 434, None, cut)),
             (
                 "grid_weight_cut = 0\n",
-                (75, 302, Some(PruneScheme::NwchemRadial), None),
+                (150, 434, Some(PruneScheme::NwchemRadial), None),
             ),
         ];
         for (keys, want) in cases {
-            let c = cfg(
-                "tda",
-                "energy",
-                &format!("[tddft]\nxc = \"r2SCAN\"\n[dft]\n{keys}"),
-            );
-            assert_eq!(main_grid_key(&c), Some(want), "{keys}");
-        }
-    }
-
-    /// (c) Non-meta-GGA TDDFT, HF TDDFT and every non-TDDFT kind keep `None`
-    /// (the production grid), the same value as before the meta-GGA default.
-    #[test]
-    fn non_meta_gga_and_non_tddft_runs_keep_the_production_grid() {
-        let cases = [
-            ("tda", "[tddft]\nxc = \"PBE\"\n"),
-            ("tddft", "[tddft]\nxc = \"B3LYP\"\n"),
-            ("tddft", "[tddft]\nxc = \"LDA\"\n"),
-            ("tda", ""),
-            ("ksdft", "[dft]\nfunctional = \"r2SCAN\"\n"),
-            ("rhf", "[dft]\nfunctional = \"SCAN\"\n"),
-            ("pdep-rpa", "[rpa]\nxc = \"r2SCAN\"\n"),
-            // A stray [tddft] xc on a non-TDDFT kind must not reach its grid.
-            (
-                "ksdft",
-                "[dft]\nfunctional = \"r2SCAN\"\n[tddft]\nxc = \"r2SCAN\"\n",
-            ),
-        ];
-        for (kind, extra) in cases {
-            let c = cfg(kind, "energy", extra);
-            assert_eq!(main_grid_key(&c), None, "{kind} {extra}");
+            for (kind, extra) in [
+                ("tda", format!("[tddft]\nxc = \"r2SCAN\"\n[dft]\n{keys}")),
+                ("ksdft", format!("[dft]\nfunctional = \"r2SCAN\"\n{keys}")),
+            ] {
+                let c = cfg(kind, "energy", &extra);
+                assert_eq!(main_grid_key(&c), Some(want), "{kind} {keys}");
+            }
         }
     }
 
@@ -16563,19 +16555,19 @@ mod cli_wired_keys_tests {
         );
         c.validate_dft_section().unwrap();
         c.validate_cli_wired_keys().unwrap();
-        let g = c.dft.grid_config(None).unwrap().unwrap();
+        let g = c.dft.grid_config(None, None).unwrap().unwrap();
         let sized = ferric_dft::grid::AtomicGridConfig::production_sized(99, 302);
         assert_eq!((g.n_radial, g.n_angular, g.prune), (99, 302, sized.prune));
         assert_eq!(g.weight_cut, sized.weight_cut);
         // One key alone keeps the other at the production default.
         let c = cfg("ksdft", "energy", 1, "[dft]\ngrid_angular = 302\n");
-        let g = c.dft.grid_config(None).unwrap().unwrap();
+        let g = c.dft.grid_config(None, None).unwrap().unwrap();
         let d = ferric_dft::grid::AtomicGridConfig::production();
         assert_eq!((g.n_radial, g.n_angular), (d.n_radial, 302));
         // No key at all: None, which every KS path resolves to the production grid.
         assert!(cfg("ksdft", "energy", 1, "")
             .dft
-            .grid_config(None)
+            .grid_config(None, None)
             .unwrap()
             .is_none());
     }
@@ -16593,7 +16585,10 @@ mod cli_wired_keys_tests {
                 &format!("[dft]\ngrid_angular = {n_ang}\n"),
             );
             c.validate_dft_section().unwrap();
-            assert_eq!(c.dft.grid_config(None).unwrap().unwrap().n_angular, n_ang);
+            assert_eq!(
+                c.dft.grid_config(None, None).unwrap().unwrap().n_angular,
+                n_ang
+            );
         }
         let zero = cfg("ksdft", "energy", 1, "[dft]\ngrid_radial = 0\n");
         assert!(zero.validate_dft_section().unwrap_err().contains("> 0"));
@@ -16627,7 +16622,7 @@ mod cli_wired_keys_tests {
     fn grid_partition_parses_strictly() {
         use ferric_dft::becke::PartitionScheme;
         let c = cfg("ksdft", "energy", 1, "[dft]\nfunctional = \"PBE\"\n");
-        assert!(c.dft.grid_config(None).unwrap().is_none());
+        assert!(c.dft.grid_config(None, None).unwrap().is_none());
         assert_eq!(
             ferric_dft::grid::AtomicGridConfig::production().partition,
             ferric_dft::grid::DEFAULT_PARTITION
@@ -16646,7 +16641,7 @@ mod cli_wired_keys_tests {
             );
             c.validate_dft_section().unwrap();
             c.validate_cli_wired_keys().unwrap();
-            let g = c.dft.grid_config(None).unwrap().unwrap();
+            let g = c.dft.grid_config(None, None).unwrap().unwrap();
             let d = ferric_dft::grid::AtomicGridConfig::production();
             assert_eq!(
                 (g.n_radial, g.n_angular, g.prune, g.weight_cut),
@@ -16663,12 +16658,12 @@ mod cli_wired_keys_tests {
             "[dft]\ngrid_radial = 99\ngrid_angular = 434\ngrid_partition = \"becke\"\n",
         );
         c.validate_cli_wired_keys().unwrap();
-        let g = c.dft.grid_config(None).unwrap().unwrap();
+        let g = c.dft.grid_config(None, None).unwrap().unwrap();
         assert_eq!((g.n_radial, g.n_angular), (99, 434));
         assert_eq!(g.partition, PartitionScheme::Becke);
         // A size key alone keeps the production partition.
         let c = cfg("ksdft", "energy", 1, "[dft]\ngrid_angular = 434\n");
-        let g = c.dft.grid_config(None).unwrap().unwrap();
+        let g = c.dft.grid_config(None, None).unwrap().unwrap();
         assert_eq!(g.partition, ferric_dft::grid::DEFAULT_PARTITION);
         // Unknown values are errors.
         let c = cfg(
@@ -16679,7 +16674,7 @@ mod cli_wired_keys_tests {
         );
         let e = c.validate_dft_section().unwrap_err();
         assert!(e.contains("grid_partition"), "{e}");
-        assert!(c.dft.grid_config(None).is_err());
+        assert!(c.dft.grid_config(None, None).is_err());
         // No KS grid to partition, and gw's fixed v_xc grid.
         let e = cfg("rhf", "energy", 1, "[dft]\ngrid_partition = \"becke\"\n")
             .validate_dft_section()
@@ -16703,7 +16698,7 @@ mod cli_wired_keys_tests {
         // Absent: no cutoff, and no explicit grid config at all.
         let c = cfg("ksdft", "energy", 1, "[dft]\nfunctional = \"PBE\"\n");
         assert!(c.dft.grid_weight_cut.is_none());
-        assert!(c.dft.grid_config(None).unwrap().is_none());
+        assert!(c.dft.grid_config(None, None).unwrap().is_none());
 
         // Present and valid: the production grid with this cutoff.
         let c = cfg(
@@ -16714,7 +16709,7 @@ mod cli_wired_keys_tests {
         );
         c.validate_dft_section().unwrap();
         c.validate_cli_wired_keys().unwrap();
-        let g = c.dft.grid_config(None).unwrap().unwrap();
+        let g = c.dft.grid_config(None, None).unwrap().unwrap();
         let d = ferric_dft::grid::AtomicGridConfig::production();
         assert_eq!(
             (g.n_radial, g.n_angular, g.prune),
@@ -16730,7 +16725,7 @@ mod cli_wired_keys_tests {
         );
         let g = c
             .dft
-            .grid_config(Some(ferric_dft::prune::PruneScheme::NwchemLike))
+            .grid_config(Some(ferric_dft::prune::PruneScheme::NwchemLike), None)
             .unwrap()
             .unwrap();
         assert_eq!((g.n_radial, g.n_angular), (99, 302));
@@ -16751,7 +16746,7 @@ mod cli_wired_keys_tests {
                 &format!("[dft]\ngrid_weight_cut = {zero}\n"),
             );
             assert_eq!(c.dft.grid_weight_cut(), Ok(None), "{zero}");
-            let g = c.dft.grid_config(None).unwrap().unwrap();
+            let g = c.dft.grid_config(None, None).unwrap().unwrap();
             assert_eq!(g.weight_cut, None, "{zero}");
             assert_eq!(
                 g.prune,
@@ -16771,7 +16766,7 @@ mod cli_wired_keys_tests {
             );
             let e = c.dft.grid_weight_cut().unwrap_err();
             assert!(e.contains("grid_weight_cut"), "{bad}: {e}");
-            assert!(c.dft.grid_config(None).is_err(), "{bad}");
+            assert!(c.dft.grid_config(None, None).is_err(), "{bad}");
             assert!(c.validate_dft_section().is_err(), "{bad}");
         }
 

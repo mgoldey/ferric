@@ -11,9 +11,10 @@
 //! (step 1e-3 Bohr, SCF converged to 1e-11 Ha) on the default grid, where the
 //! old code was already right: agreement is 0.9e-7..1.4e-7 Ha/Bohr, so
 //! `BAR = 3e-7` is ~2x the floor. The non-default rows must meet the same bar. The second
-//! assertion of `check` takes the plain `ks_gradient_*` entry points (which
-//! differentiate the default grid by construction, i.e. the pre-fix pairing) and
-//! requires them to miss by >= 10x the bar, so the anchor can discriminate.
+//! assertion of `check` differentiates the default grid whatever the SCF ran on
+//! and requires that pairing to miss by >= 10x the bar, so the anchor can
+//! discriminate. The plain `ks_gradient_{closed,uks,roks}` take the grid from
+//! the SCF result: `gradients` requires them to equal the production gradient.
 // RI-J pinned to the f64 tensor (`ri_j_precision: Some(F64)` in every config
 // here): these tests validate f64 implementation code against finite
 // differences, another tier or f64 reference values at bars below the f32
@@ -31,7 +32,11 @@ use ferric_integrals::operator::Operator;
 use ferric_scf::gradient::{
     restricted_open_scf_gradient, restricted_scf_gradient, unrestricted_scf_gradient,
 };
-use ferric_scf::ks_gradient::{ks_gradient_closed, ks_gradient_roks, ks_gradient_uks};
+use ferric_scf::ks_gradient::{
+    ks_gradient_closed, ks_gradient_closed_with_exchange_on_grids, ks_gradient_roks,
+    ks_gradient_roks_with_exchange_on_grids, ks_gradient_uks,
+    ks_gradient_uks_with_exchange_on_grids, KsGradGrids,
+};
 use ferric_scf::optimize::{optimize_geometry, OptimizeConfig};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::rohf::solve_rohf;
@@ -85,39 +90,58 @@ fn energy(kind: Kind, mol: &Molecule, cfg: &RhfConfig) -> f64 {
     }
 }
 
-/// (production gradient, plain default-grid-gradient) at `mol`.
+/// (production gradient, gradient on the default grid) at `mol`.
+///
+/// The plain `ks_gradient_*` entry point is given no grid and must return the
+/// production gradient: it reads the grid from the SCF result.
 fn gradients(kind: Kind, mol: &Molecule, xc: &str, cfg: &RhfConfig) -> (Array2<f64>, Array2<f64>) {
     let bs = basis::bundled(BASIS).unwrap();
     let prep = PreparedBasis::new(mol, &bs).unwrap();
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let ctx = ParallelContext::default();
-    match kind {
-        Kind::Rks => {
-            let r = solve_rhf(&ctx, mol, &prep, op, &bounds, cfg).unwrap();
+    let grids = KsGradGrids::default();
+    macro_rules! three {
+        ($r:expr, $production:ident, $plain:ident, $on_grids:ident) => {{
+            let r = $r.unwrap();
             (
-                restricted_scf_gradient(mol, &prep, &bs, op, &bounds, cfg, &r).unwrap(),
-                ks_gradient_closed(mol, &prep, &bs, op, &bounds, xc, &r, None).unwrap(),
+                $production(mol, &prep, &bs, op, &bounds, cfg, &r).unwrap(),
+                $plain(mol, &prep, &bs, op, &bounds, xc, &r, None).unwrap(),
+                $on_grids(mol, &prep, &bs, op, &bounds, xc, &r, None, None, &grids).unwrap(),
             )
-        }
-        Kind::Uks => {
-            let r = solve_uhf(&ctx, mol, &prep, &bounds, cfg).unwrap();
-            (
-                unrestricted_scf_gradient(mol, &prep, &bs, op, &bounds, cfg, &r).unwrap(),
-                ks_gradient_uks(mol, &prep, &bs, op, &bounds, xc, &r, None).unwrap(),
-            )
-        }
-        Kind::Roks => {
-            let r = solve_rohf(&ctx, mol, &prep, op, &bounds, cfg).unwrap();
-            (
-                restricted_open_scf_gradient(mol, &prep, &bs, op, &bounds, cfg, &r).unwrap(),
-                ks_gradient_roks(mol, &prep, &bs, op, &bounds, xc, &r, None).unwrap(),
-            )
-        }
+        }};
     }
+    let (production, plain, default) = match kind {
+        Kind::Rks => three!(
+            solve_rhf(&ctx, mol, &prep, op, &bounds, cfg),
+            restricted_scf_gradient,
+            ks_gradient_closed,
+            ks_gradient_closed_with_exchange_on_grids
+        ),
+        Kind::Uks => three!(
+            solve_uhf(&ctx, mol, &prep, &bounds, cfg),
+            unrestricted_scf_gradient,
+            ks_gradient_uks,
+            ks_gradient_uks_with_exchange_on_grids
+        ),
+        Kind::Roks => three!(
+            solve_rohf(&ctx, mol, &prep, op, &bounds, cfg),
+            restricted_open_scf_gradient,
+            ks_gradient_roks,
+            ks_gradient_roks_with_exchange_on_grids
+        ),
+    };
+    let off = (&production - &plain)
+        .iter()
+        .fold(0.0f64, |m, v| m.max(v.abs()));
+    assert!(
+        off < 1e-11,
+        "the plain entry point is {off:.3e} from the gradient of the SCF's grid"
+    );
+    (production, default)
 }
 
-/// (max|production - FD|, max|plain default-grid gradient - FD|) over all coordinates.
+/// (max|production - FD|, max|default-grid gradient - FD|) over all coordinates.
 fn residuals(
     kind: Kind,
     xyz: &str,

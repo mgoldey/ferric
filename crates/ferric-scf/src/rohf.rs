@@ -397,7 +397,7 @@ impl FxcKernelStore {
     }
 
     /// [`build`](Self::build) as an SCF-side caller builds it: on the SCF's
-    /// grid (`config.dft_grid`, else the production grid) with its ω
+    /// grid (`config.dft_grid`, else the functional's default) with its ω
     /// override, the AO planes gated on [`dense_fxc_limit`] and charged for
     /// the store's lifetime. A store that does not fit is a
     /// [`FerricError::MemoryExhausted`] raised before the planes exist.
@@ -423,10 +423,7 @@ impl FxcKernelStore {
         d: (&Array2<f64>, &Array2<f64>),
         charge: ferric_dft::fxc::AoCharge,
     ) -> Result<Self, FerricError> {
-        let grid = config
-            .dft_grid
-            .clone()
-            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+        let grid = crate::ks_gradient::KsGradGrids::from_config(config).main;
         Self::build_on(mol, prep, &grid, (xc_name, config.xc_omega), d, charge)
     }
 
@@ -880,6 +877,7 @@ fn solve_rohf_impl_recorded(
     r.precision = probe.finish(ferric_core::gpu::provenance::SCF_KERNELS);
     r.xc = xc;
     r.relativistic = config.relativistic;
+    r.xc_grids = crate::ks_gradient::KsGradGrids::record(config);
     Ok(r)
 }
 
@@ -1834,6 +1832,7 @@ impl RohfState {
         }
         let result = ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::RestrictedOpen,
             energy,
@@ -2150,6 +2149,7 @@ impl RohfState {
         let density_total = &d_a + &d_b;
         ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::RestrictedOpen,
             energy: mon.prev_e,

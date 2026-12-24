@@ -4302,7 +4302,7 @@ class TddftResult:
         ``capability`` ``"tda"`` or ``"tddft"``, ``grade`` ``"proven_narrow"``
         capped by the SCF reference's. A KS run lists ``response-grid`` in
         ``approximations`` (the grid the reference SCF and the f_xc kernel
-        shared, equal to ``grid``, with whether it was the meta-GGA response
+        shared, equal to ``grid``, with whether it was the meta-GGA
         default 150 x 434 or an explicit ``grid_*`` choice); a meta-GGA run
         also warns that its roots are grid-sensitive. Every run lists
         ``eigensolver``: the solver, the root count and the largest root
@@ -5705,8 +5705,8 @@ def run_rhf(
 
     ri_k_local_aux=True (default None: FERRIC_RI_K_LOCAL_AUX, then off; the
     CLI's [scf] ri_k_local_aux), with ri_k_local set, also fits each group of
-    density vectors with nearby auxiliary functions only, on molecules
-    extended enough for it to pay. Half of ri_k_local then bounds the
+    density vectors with nearby auxiliary functions only, at every size
+    (slower than the global fit on a compact molecule). Half of ri_k_local then bounds the
     truncation of the density and half is held against a measured estimate of
     the fit's loss, not a proven bound. Same kwarg on run_uhf, run_rohf,
     run_dft, run_uks, run_roks and run_ksdft; True without a tolerance raises
@@ -6256,6 +6256,9 @@ def run_cdft(
     scf_ri_k_local: float | None = None,
     stability_max_iter: int | None = None,
     stability_max_subspace: int | None = None,
+    grid_prune: str | None = None,
+    grid_weight_cut: float | None = None,
+    grid_partition: str | None = None,
 ) -> CdftResult:
     """Constrained UHF/UKS (Wu-Van Voorhis cDFT) with Becke fragment populations.
 
@@ -6266,7 +6269,9 @@ def run_cdft(
     descended from and the lower constraint-satisfying state kept (skipped for UKS).
     ``stability_max_iter`` / ``stability_max_subspace`` limit its eigensolve, as in
     ``run_rhf`` (``ValueError`` with ``stability_descent=False``).
-    The weight grid defaults to 99 x 302. Unset SCF knobs take the Rust ``RhfConfig``
+    The weight grid defaults to a flat 99 x 302, the functional's to its own default;
+    any of the ``grid_*`` keywords of ``run_dft`` puts both on the grid they describe there.
+    Unset SCF knobs take the Rust ``RhfConfig``
     defaults (``max_iter`` 200); ``df_*_aux`` unset = exact J/K.
     """
     ...
@@ -6727,11 +6732,8 @@ def run_frequencies(
     functions; for Kohn-Sham (`xc` with `reference="rhf"` or `"uhf"`) the
     `"analytic-moving-grid"` Hessian below wherever it applies; and a finite
     difference of analytic gradients otherwise (ROKS, meta-GGA, VV10,
-    range-separated hybrids, external potentials with `xc`, MBD@rsSCS
-    `dispersion`, and large systems whose response AO table -- basis
-    functions x grid points x 4 for a GGA, 8 bytes each -- exceeds 2 GiB: on
-    the default grid a GGA above about 8,100 basis functions x atoms). The
-    choice is made before the SCF; an error an analytic path raises after it
+    range-separated hybrids, external potentials with `xc`, and MBD@rsSCS
+    `dispersion`), whatever the system's size. The choice is made before the SCF; an error an analytic path raises after it
     (a non-converged SCF; for ROHF a Fock-consistency failure from a loose
     convergence threshold; a non-converging response, non-positive curvature)
     is raised, not retried with finite differences; `"analytic"` raises if the Hartree-Fock
@@ -7978,9 +7980,10 @@ def run_dft(
     a zero correction".
 
     `grid_radial` / `grid_angular` / `grid_prune` set the main XC grid. All
-    `None` (the default) is the production grid: 75x302 pruned with
-    `"nwchem-radial"` (50 radial shells for H/He, 66 for Li-Ne) and a 1e-14
-    weight cutoff. A size given alone keeps that scheme at that size. `grid_angular`
+    `None` (the default) is 75x302, or 150x434 for a meta-GGA (SCAN, r2SCAN,
+    TPSS, TPSSh, M06-2X, ...), pruned with `"nwchem-radial"` (50/75 of the
+    radial shells for H/He, 66/75 for Li-Ne) and a 1e-14 weight cutoff. A key
+    left out keeps the default's value. `grid_angular`
     must be a supported Lebedev order: 6, 14, 26, 38, 50, 74, 86, 110, 146,
     170, 194, 230, 266, 302, 350, 434, 590, 770, 974, 1202, 1454, 1730, 2030,
     2354, 2702, 3074, 3470, 3890, 4334, 4802, 5294 or 5810 (every
@@ -8246,8 +8249,11 @@ def dft_grid_point_count(
     grid_prune: str | None = None,
     grid_weight_cut: float | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    functional: str | None = None,
 ) -> int:
     """Number of points in the main XC grid `run_dft` builds with these kwargs.
+
+    `functional` picks the default size: 150x434 for a meta-GGA, else 75x302.
 
     With the default 1e-14 weight cutoff every point's Becke weight is
     evaluated (about the cost of building the grid, without its memory);
@@ -9417,13 +9423,11 @@ def run_tddft(
     Closed-shell singlets only: triplet, unrestricted and solvent= raise
     ValueError. TddftResult.kernel and .fxc_included report it.
 
-    Grid: the grid_* kwargs mean what they mean in run_dft. With none set, a
-    meta-GGA (SCAN, r2SCAN, TPSS, or a hybrid such as TPSSh, M06-2X) runs
-    on 150x434 nwchem-radial (default
-    weight cut), every other functional on the production 75x302
-    nwchem-radial grid. There r2SCAN water roots sit up to 1.4e-3 eV
-    from a flat 200x974 grid; on 150x434, within 1e-4 eV. Any grid_* kwarg
-    replaces that default. With functional=None a grid_* kwarg is a
+    Grid: the grid_* kwargs and their defaults are run_dft's: 150x434 for a
+    meta-GGA (SCAN, r2SCAN, TPSS, or a hybrid such as TPSSh, M06-2X), 75x302
+    for every other functional. On 75x302 r2SCAN water roots sit up to
+    1.4e-3 eV from a flat 200x974 grid; on 150x434, within 1e-4 eV.
+    With functional=None a grid_* kwarg is a
     ValueError. TddftResult.grid reports the grid used.
 
     Range-separated hybrids (e.g. "HYB_GGA_XC_CAM_B3LYP", "HYB_GGA_XC_WB97X")

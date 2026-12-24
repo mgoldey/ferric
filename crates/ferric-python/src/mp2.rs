@@ -1422,6 +1422,7 @@ impl SuppliedOrbitals {
         let fock_alpha = sce.dot(&sc.t());
         Ok(ScfResult {
             pcm: None,
+            xc_grids: None,
             spin: ferric_scf::Spin::Restricted,
             energy,
             density_total: &density_alpha * 2.0,

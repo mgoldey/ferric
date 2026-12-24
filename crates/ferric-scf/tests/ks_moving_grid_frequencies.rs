@@ -381,46 +381,30 @@ fn auto_falls_back_to_finite_differences_where_unsupported() {
     }
 }
 
-/// The response's resident AO table is the one refusal that depends on the
-/// system's SIZE (basis functions x grid points), so `Auto` must decide it
-/// before the SCF, through the same size check the Hessian runs
-/// (`ks_fixed_grid::check_response_table`). A test-only cap on this thread
-/// makes H2 / STO-3G "too large": 2 basis functions x 16500 points x 1 plane
-/// (LDA) x 8 bytes = 264000 bytes. Below that cap the explicit route is
-/// refused BEFORE its SCF (the SCF configured here cannot converge in one
-/// iteration, so a refusal after it would be `ScfConvergence`), and `Auto`
-/// runs finite differences, bit for bit; just above it `Auto` is the
-/// moving-grid Hessian (the pass condition is reachable).
+/// `Auto` stays on the analytic Hessian whatever the budget: a budget that does
+/// not hold the response's orbitals on the grid moves them to disk. (That the
+/// Hessian's bits do not move is `hessian_store_tiers.rs`; here the SCF itself
+/// also runs at the small budget, so the frequencies agree to 1e-3 cm^-1.)
 #[test]
-fn auto_sends_a_system_above_the_response_table_cap_to_fd_before_the_scf() {
+fn auto_stays_analytic_when_the_response_does_not_fit_the_budget() {
     if !has_deriv2() {
         return;
     }
-    use ferric_scf::ks_fixed_grid::ResponseTableCapOverride;
+    use ferric_scf::hessian::with_cphf_block_for_test;
     let h2 = Molecule::parse_xyz("2\nh2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
-    // The flat 75 x 110 grid, so the point count (2 x 8250) is derivable.
-    let cfg = ks("LDA").with_dft_grid(AtomicGridConfig::default());
-    let rhf = FrequencyReference::Rhf;
-    {
-        let _cap = ResponseTableCapOverride::new(263_999);
-        let one_iteration = cfg
-            .clone()
-            .with_max_iter(1)
-            .with_energy_conv(1e-14)
-            .with_density_conv(1e-14);
-        let msg = run(&h2, "sto-3g", one_iteration, rhf);
-        assert!(
-            msg.contains("resident AO table") && msg.contains("2 basis functions x 16500"),
-            "{msg}"
-        );
-        let auto = freq(&h2, &cfg, rhf, HessianMethod::Auto);
-        let fd = freq(&h2, &cfg, rhf, HessianMethod::FiniteDifference);
-        assert_eq!(auto.hessian_source, HessianSource::FiniteDifference);
-        assert_same(&auto, &fd, "above the cap");
+    let at = |bytes: usize| {
+        let mut cfg = ks("PBE").with_dft_grid(AtomicGridConfig::default());
+        cfg.three_index_budget_bytes = bytes;
+        with_cphf_block_for_test(1, || {
+            freq(&h2, &cfg, FrequencyReference::Rhf, HessianMethod::Auto)
+        })
+    };
+    // 2 MOs x 16500 points x 4 planes x 8 bytes = 1.06 MB.
+    let (small, ample) = (at(1 << 20), at(1 << 30));
+    assert_eq!(small.hessian_source, HessianSource::AnalyticMovingGrid);
+    for (a, b) in small.frequencies.iter().zip(&ample.frequencies) {
+        assert!((a - b).abs() < 1e-3, "{a} vs {b} cm^-1");
     }
-    let _cap = ResponseTableCapOverride::new(264_000);
-    let auto = freq(&h2, &cfg, rhf, HessianMethod::Auto);
-    assert_eq!(auto.hessian_source, HessianSource::AnalyticMovingGrid);
 }
 
 /// An unset `df_j_aux` / `df_k_aux` is the SCF's default fitting basis

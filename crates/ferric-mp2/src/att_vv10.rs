@@ -1019,10 +1019,8 @@ pub struct Vv10ScreenedEnergy {
 
 /// [`vv10_energy_on_density`] with an explicit pair screen.
 ///
-/// `screen = None` is the exact dense pair sum (NOT the production 40 Bohr
-/// cell-list path used by [`vv10_energy_on_density`], which is vacuous below
-/// roughly 3 cells = 120 Bohr of molecular extent); it is the reference the
-/// screened energies are measured against.
+/// `screen = None` is the complete pair sum of [`vv10_energy_on_density`]; it is
+/// the reference the screened energies are measured against.
 pub fn vv10_energy_on_density_screened(
     mol: &Molecule,
     obs_bs: &ferric_core::basis::BasisSet,

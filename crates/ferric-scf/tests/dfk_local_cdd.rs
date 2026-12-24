@@ -11,8 +11,8 @@
 //! * The route is off unless a tolerance is set; a bad tolerance is refused.
 //! * Separated fragments with a block-diagonal factor get their own groups,
 //!   so the pair's local K is each fragment's own on its block.
-//! * The cost gate keeps the dense path for one water and takes the local
-//!   route on a water chain with a short-ranged factor.
+//! * The route acts at every size, from one water to a chain, within its
+//!   bound.
 //! * With `ri_k_local = 1e-8`, RHF and UHF (doublet cation) Hartree-Fock
 //!   energies on a six-water chain match the dense route to 1e-8 Ha.
 //!
@@ -26,8 +26,8 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::df_pair::local::{
-    override_local_force_for_test, override_local_tol_for_test,
-    override_local_untruncated_for_test, pivoted_cholesky_of_factor, resolve_local_tol,
+    override_local_tol_for_test, override_local_untruncated_for_test, pivoted_cholesky_of_factor,
+    resolve_local_tol,
 };
 use ferric_scf::df_pair::PairMajor;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
@@ -83,11 +83,9 @@ fn banded_factor(n: usize, m: usize, width: f64) -> Array2<f64> {
     })
 }
 
-/// K for factor `c` with the route at `tol` (`None`: off). `force` skips the
-/// cost gate, so a small test system still takes the local route.
-fn k_with(t: &PairMajor, c: &Array2<f64>, tol: Option<f64>, force: bool) -> Array2<f64> {
+/// K for factor `c` with the route at `tol` (`None`: off).
+fn k_with(t: &PairMajor, c: &Array2<f64>, tol: Option<f64>) -> Array2<f64> {
     let _t = override_local_tol_for_test(tol);
-    let _f = override_local_force_for_test(force);
     let n = t.nao();
     let mut k = Array2::<f64>::zeros((n, n));
     t.build_k_occ(c, &mut k).unwrap();
@@ -142,10 +140,10 @@ fn an_untruncated_local_k_is_the_dense_k() {
         let (t, n) = tensor(&chain(4), name, rotated);
         assert_eq!(t.is_rotated(), rotated, "{name}: rotation");
         let c = banded_factor(n, 20, 12.0);
-        let dense = k_with(&t, &c, None, false);
+        let dense = k_with(&t, &c, None);
         let local = {
             let _x = override_local_untruncated_for_test(true);
-            k_with(&t, &c, Some(1e-6), true)
+            k_with(&t, &c, Some(1e-6))
         };
         let big = max_abs(&dense);
         let diff = max_abs(&(&local - &dense));
@@ -171,16 +169,13 @@ fn the_exchange_energy_change_is_within_the_bound_and_the_bound_within_the_toler
     let (t, n) = tensor(&chain(8), "def2-svp", false);
     let c = banded_factor(n, 40, 4.0);
     let p = c.dot(&c.t());
-    let dense = k_with(&t, &c, None, false);
+    let dense = k_with(&t, &c, None);
     let mut taken = 0;
     for tol in [1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8] {
-        let bound = {
-            let _f = override_local_force_for_test(true);
-            t.local_bound_for_test(&c, tol)
-        };
+        let bound = t.local_bound_for_test(&c, tol);
         let Some(bound) = bound else { continue };
         taken += 1;
-        let local = k_with(&t, &c, Some(tol), true);
+        let local = k_with(&t, &c, Some(tol));
         let de: f64 = (&local - &dense)
             .iter()
             .zip(p.iter())
@@ -222,17 +217,14 @@ fn the_bound_covers_the_part_the_cholesky_factor_leaves_out() {
         "the factor must stop early"
     );
     let p = c.dot(&c.t());
-    let dense = k_with(&t, &c, None, false);
-    let local = k_with(&t, &c, Some(1e-2), true);
+    let dense = k_with(&t, &c, None);
+    let local = k_with(&t, &c, Some(1e-2));
     let de: f64 = (&local - &dense)
         .iter()
         .zip(p.iter())
         .map(|(a, b)| a * b)
         .sum();
-    let bound = {
-        let _f = override_local_force_for_test(true);
-        t.local_bound_for_test(&c, 1e-2)
-    };
+    let bound = t.local_bound_for_test(&c, 1e-2);
     assert!(
         de.abs() > 1e-2 || bound.is_none(),
         "loss {de:e} too small to test, bound {bound:?}"
@@ -260,7 +252,7 @@ fn the_local_k_is_bit_identical_across_thread_counts() {
             .num_threads(threads)
             .build()
             .unwrap()
-            .install(|| k_with(&t, &c, Some(1e-6), true))
+            .install(|| k_with(&t, &c, Some(1e-6)))
     };
     let (a, b) = (run(1), run(3));
     assert!(
@@ -279,7 +271,6 @@ fn the_local_k_does_not_depend_on_the_reduction_budget() {
     let (t, n) = tensor(&chain(4), "def2-svp", false);
     let c = banded_factor(n, 40, 6.0);
     let _t = override_local_tol_for_test(Some(1e-6));
-    let _f = override_local_force_for_test(true);
     let run = |band| {
         let mut k = Array2::<f64>::zeros((n, n));
         t.build_k_occ_banded(&c, &mut k, band).unwrap();
@@ -360,15 +351,14 @@ fn separated_fragments_get_their_own_groups_and_their_own_k() {
     c2.slice_mut(ndarray::s![n.., 15..]).assign(&c1);
     let tol = 1e-2;
     let (b1, b2) = {
-        let _f = override_local_force_for_test(true);
         (
             t1.local_bound_for_test(&c1, tol).unwrap(),
             t2.local_bound_for_test(&c2, tol).unwrap(),
         )
     };
     assert!((b2 - 2.0 * b1).abs() <= 1e-7 * b2, "bounds {b1:e} {b2:e}");
-    let d1 = k_with(&t1, &c1, Some(tol), true) - k_with(&t1, &c1, None, false);
-    let d2 = k_with(&t2, &c2, Some(tol), true) - k_with(&t2, &c2, None, false);
+    let d1 = k_with(&t1, &c1, Some(tol)) - k_with(&t1, &c1, None);
+    let d2 = k_with(&t2, &c2, Some(tol)) - k_with(&t2, &c2, None);
     let scale = max_abs(&d1);
     assert!(scale > 1e-8, "the step truncates something: {scale:e}");
     for r in [0, n] {
@@ -380,18 +370,27 @@ fn separated_fragments_get_their_own_groups_and_their_own_k() {
     assert!(cross <= 1e-6 * scale, "cross block {cross:e} of {scale:e}");
 }
 
-/// The cost gate: one water's supports cover the molecule, so the dense path
-/// stays; a twelve-water chain's (factor decaying over 3 functions) do not.
+/// The tolerance alone turns the route on: from one water, whose supports cover
+/// the molecule, to a chain, every size takes a truncation within it.
 #[test]
-fn the_cost_gate_keeps_dense_for_one_water_and_goes_local_on_a_chain() {
-    let (t, n) = tensor(&chain(1), "def2-svp", false);
-    assert!(t
-        .local_bound_for_test(&banded_factor(n, 5, 3.0), 1e-6)
-        .is_none());
-    let (t, n) = tensor(&chain(12), "def2-svp", false);
-    assert!(t
-        .local_bound_for_test(&banded_factor(n, 60, 3.0), 1e-6)
-        .is_some());
+fn the_local_route_acts_at_every_size() {
+    const TOL: f64 = 1e-6;
+    for nw in [1, 2, 4, 8, 12] {
+        let (t, n) = tensor(&chain(nw), "def2-svp", false);
+        let c = banded_factor(n, 5 * nw, 3.0);
+        let bound = t.local_bound_for_test(&c, TOL).expect("dense K");
+        let de = ((k_with(&t, &c, Some(TOL)) - k_with(&t, &c, None)) * c.dot(&c.t()))
+            .sum()
+            .abs();
+        // A few ulps of tr(P K) beside the bound: the two sums are ordered
+        // differently.
+        let scale = (k_with(&t, &c, None) * c.dot(&c.t())).sum().abs();
+        assert!(bound <= TOL, "{nw} waters: bound {bound:e}");
+        assert!(
+            de <= bound + 1e-13 * scale,
+            "{nw} waters: {de:e} over {bound:e}"
+        );
+    }
 }
 
 fn energy_or_plateau(r: Result<ferric_scf::ScfResult, FerricError>) -> f64 {
@@ -405,8 +404,7 @@ fn energy_or_plateau(r: Result<ferric_scf::ScfResult, FerricError>) -> f64 {
 /// SCF energies with `ri_k_local = 1e-8` against the dense route: RHF on a
 /// six-water chain and UHF on its doublet cation (two spin factors, the β one
 /// of different rank). Bar 1e-8 Ha, the tolerance: an error in either
-/// channel's K is mHa. The gate may keep a six-water chain dense on some
-/// builds; the energy bar holds either way.
+/// channel's K is mHa.
 #[test]
 fn local_rhf_and_uhf_energies_match_the_dense_route() {
     // The dense runs read FERRIC_RI_K_LOCAL; hold the lock so the parser

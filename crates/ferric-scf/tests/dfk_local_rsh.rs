@@ -19,7 +19,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::df_k::{DfK, DfkMetricRoute, RiKPrecision};
-use ferric_scf::df_pair::local::{override_local_force_for_test, override_local_tol_for_test};
+use ferric_scf::df_pair::local::override_local_tol_for_test;
 use ferric_scf::df_pair::pair_major_count_for_test;
 use ferric_scf::fock::KBuilder;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
@@ -251,7 +251,6 @@ fn each_half_stays_within_its_reported_bound() {
     let mut stopped = Array2::<f64>::zeros((n, 2));
     stopped[(1, 0)] = 4096.0;
     stopped[(2, 1)] = 1.0 / 4096.0;
-    let _f = override_local_force_for_test(true);
     for op in [Operator::erfc(OMEGA), Operator::erf(OMEGA)] {
         for (what, c, tols) in [
             ("banded", banded_factor(n, 30, 6.0), [1e-2, 1e-4]),
@@ -331,11 +330,10 @@ fn wb97x_energies_match_the_default_route_closed_and_open_shell() {
 /// the pair is twice what it changes in one. The bound of the pair is twice
 /// one chain's, so the pair gets twice the tolerance: at an equal one it can
 /// take a tighter step, and then the two changes differ by up to the
-/// tolerance. The cost gate is off, since it would keep the short chain dense.
+/// tolerance.
 #[test]
 fn far_apart_fragments_add_no_error() {
     const TOL: f64 = 1e-3;
-    let _f = override_local_force_for_test(true);
     let one = chain(3);
     let atoms: Vec<&str> = one.lines().skip(2).collect();
     let far = atoms.iter().map(|l| {

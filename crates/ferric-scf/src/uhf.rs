@@ -752,6 +752,7 @@ fn solve_uhf_impl_recorded(
     r.precision = probe.finish(ferric_core::gpu::provenance::SCF_KERNELS);
     r.xc = xc;
     r.relativistic = config.relativistic;
+    r.xc_grids = crate::ks_gradient::KsGradGrids::record(config);
     Ok(r)
 }
 
@@ -1776,6 +1777,7 @@ impl UhfState {
         );
         Ok(ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::Unrestricted,
             energy,
@@ -1834,6 +1836,7 @@ impl UhfState {
         let density_total = &self.d_a + &self.d_b;
         ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::Unrestricted,
             energy: self.mon.prev_e,
@@ -2348,10 +2351,7 @@ fn uks_fxc_response<'s>(
     let name = config.xc.as_deref().expect("xc_contrib implies Some(xc)");
     // Evaluated only on the dense fallback (it reads this process's RSS).
     let budget = || {
-        let main = config
-            .dft_grid
-            .clone()
-            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+        let main = crate::ks_gradient::KsGradGrids::from_config(config).main;
         let needed = fxc_kernel_duplicate_bytes(prep.nbasis(), mol.atoms.len(), &main);
         (needed, crate::rohf::fxc_no_pool_budget(config))
     };

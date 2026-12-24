@@ -127,6 +127,7 @@ GRIDS: dict[str, dict] = {
     "75x194": {"grid_radial": 75, "grid_angular": 194, "grid_prune": "nwchem-radial"},
     "75x302": {"grid_radial": 75, "grid_angular": 302, "grid_prune": "nwchem-radial"},
     "75x434": {"grid_radial": 75, "grid_angular": 434, "grid_prune": "nwchem-radial"},
+    "150x434": {"grid_radial": 150, "grid_angular": 434, "grid_prune": "nwchem-radial"},
     "defgrid2": {"grid_prune": "defgrid2"},
     "defgrid3": {"grid_prune": "defgrid3"},
     "flat-75x302": {"grid_radial": 75, "grid_angular": 302, "grid_prune": "none"},
@@ -146,13 +147,13 @@ def molecule(name: str) -> ferric.Molecule:
     return ferric.Molecule.from_xyz_string(f"{len(atoms)}\n{name}\n{body}")
 
 
-def run(mol: ferric.Molecule, grid: dict, repeat: int) -> tuple[float, float]:
+def run(mol: ferric.Molecule, xc: str, grid: dict, repeat: int) -> tuple[float, float]:
     basis = ferric.BasisSet.bundled("def2-svp")
     times, energy = [], None
     for _ in range(repeat):
         t0 = time.perf_counter()
         res = ferric.run_dft(
-            mol, basis, functional="pbe0", energy_conv=1e-10, density_conv=1e-8, **grid
+            mol, basis, functional=xc, energy_conv=1e-10, density_conv=1e-8, **grid
         )
         times.append(time.perf_counter() - t0)
         energy = res.energy
@@ -163,17 +164,23 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--systems", default=",".join(SYSTEMS))
     ap.add_argument("--grids", default=",".join(GRIDS))
+    ap.add_argument("--functional", default="pbe0")
     ap.add_argument("--repeat", type=int, default=3)
+    ap.add_argument("--reference-radial", type=int, default=REFERENCE["grid_radial"])
     ap.add_argument("--json", help="write the rows here too")
     args = ap.parse_args()
+    # A meta-GGA needs more radial shells in the reference than a GGA.
+    reference = REFERENCE | {"grid_radial": args.reference_radial}
     rows = []
     for name in args.systems.split(","):
         mol = molecule(name)
-        run(mol, {}, 1)  # warm-up
-        e_ref, t_ref = run(mol, REFERENCE, 1)
+        run(mol, args.functional, {}, 1)  # warm-up
+        e_ref, t_ref = run(mol, args.functional, reference, 1)
         for g in args.grids.split(","):
-            e, t = run(mol, GRIDS[g], args.repeat)
-            npts = ferric.dft_grid_point_count(mol, **GRIDS[g])
+            e, t = run(mol, args.functional, GRIDS[g], args.repeat)
+            npts = ferric.dft_grid_point_count(
+                mol, functional=args.functional, **GRIDS[g]
+            )
             row = {
                 "system": name,
                 "grid": g,

@@ -662,15 +662,13 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
     let ri_j_precision = s.ri_j_precision_resolved().map_err(CliError::msg)?;
     // Validated in `load_config`; `None` = the library default.
     let ri_k_precision = s.ri_k_precision_resolved().map_err(CliError::msg)?;
-    // `None` is the production grid (`AtomicGridConfig::production`:
-    // 75x110, nwchem-radial, 1e-14 weight cutoff), which every KS path
-    // resolves `None` to. A `[dft]` grid key materialises an explicit config,
+    // `None` is the functional's default grid
+    // (`AtomicGridConfig::for_functional`), which every KS path resolves
+    // `None` to. A `[dft]` grid key materialises an explicit config,
     // and it touches the MAIN grid only: `nlc_grid` stays `None` so the
     // VV10/NLC grid keeps its flat 50x50 default, where pruning has no valid
     // table. `[dft] grid_radial`/`grid_angular` size the same main grid (unset
-    // sizes keep the 75x110 default); all keys unset is `None`, except on a
-    // meta-GGA `tda`/`tddft` run, which defaults to the finer response grid
-    // (`Config::main_dft_grid`).
+    // sizes keep that default's).
     let dft_grid = cfg.main_dft_grid(grid_prune).map_err(CliError::msg)?;
     // `"initial"` holds the configured guess's occupied block (the CLI has no
     // dm0 input).
@@ -7624,7 +7622,7 @@ fn gw_open_shell_reference_label(cfg: &Config) -> Result<&'static str, String> {
     })
 }
 
-/// The MO diagonal of the KS reference's `V_xc` for GW (default grids), its
+/// The MO diagonal of the KS reference's `V_xc` for GW (on the SCF's grids), its
 /// exact exchange built under the run's `[scf] gc_rotation` and `jk_digest`
 /// (the reference SCF's direct J/K settings).
 fn gw_vxc_diagonal(
@@ -7634,13 +7632,14 @@ fn gw_vxc_diagonal(
     xc_name: &str,
     scf: &ferric_scf::result::ScfResult,
 ) -> Result<(ndarray::Array1<f64>, ndarray::Array1<f64>), CliError> {
+    let grids = ferric_scf::ks_gradient::KsGradGrids::from_result(scf, xc_name);
     ferric_gw::vxc_mo::vxc_diagonal_mo_on_grids(
         mol,
         bs,
         xc_name,
         scf,
-        &ferric_dft::grid::AtomicGridConfig::production(),
-        &ferric_dft::grid::AtomicGridConfig::default_nlc(),
+        &grids.main,
+        &grids.nlc,
         ferric_gw::vxc_mo::JkRoute {
             gc_rotation: cfg.scf.gc_rotation_resolved().map_err(CliError::msg)?,
             jk_digest: cfg.scf.jk_digest_resolved().map_err(CliError::msg)?,
@@ -10396,10 +10395,7 @@ fn run_tddft_arm(
         // parameter used to be `_budget_bytes`, accepted and dropped.
         memory_budget_bytes: budget_bytes,
         xc: cfg.tddft.xc.clone(),
-        grid: rhf_config
-            .dft_grid
-            .clone()
-            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production),
+        grid: ferric_scf::ks_gradient::KsGradGrids::from_config(rhf_config).main,
         c_hf_override: cfg.tddft.c_hf,
         solver: cfg.tddft.solver().map_err(CliError::msg)?,
         davidson: ferric_tddft::davidson::DavidsonSettings::default(),

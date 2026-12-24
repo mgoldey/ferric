@@ -410,7 +410,7 @@ matrices, `"davidson"` is matrix-free (an unconverged root raises), and
 `result.solver` and `result.residuals` report what ran. With `functional=...` it includes the
 `(ia|f_xc|jb)` exchange-correlation kernel; VV10 functionals are refused
 because their kernel is not built. A τ-only meta-GGA
-(SCAN, r2SCAN, TPSS, and hybrids such as TPSSh and M06-2X) defaults to a 150 × 434 grid; `result.grid` reports the
+(SCAN, r2SCAN, TPSS, and hybrids such as TPSSh and M06-2X) defaults to a 150 × 434 grid, as in `run_dft`; `result.grid` reports the
 grid the reference SCF and the kernel shared, and `result.certificate` lists it
 as `response-grid`. With no
 `functional`, it is CIS (`method="tda"`) or TDHF (`method="casida"`). Both

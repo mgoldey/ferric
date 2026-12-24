@@ -319,6 +319,7 @@ pub fn decode(bytes: &[u8], key: &str, nbasis: usize) -> Result<ScfResult, Strin
     }
     Ok(ScfResult {
         pcm: None,
+        xc_grids: None,
         spin: Spin::Restricted,
         energy,
         density_total,

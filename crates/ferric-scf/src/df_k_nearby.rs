@@ -60,7 +60,9 @@
 //! With `N_v` vectors, `D` functions per domain and `A` columns per group the
 //! work per build is `N_v D² A + N_v D A²`: linear in the molecule. What stays
 //! above linear is planning (one dense `n × n` by `n × groups` product, the
-//! pivoted Cholesky factor) and whatever else the SCF does.
+//! pivoted Cholesky factor) and whatever else the SCF does. In a compact
+//! molecule a domain is most of the molecule and this K costs more than the
+//! global fit's; it runs all the same, since the settings alone choose the fit.
 
 use crate::df_pair::local::pivoted_cholesky_of_factor;
 use ferric_core::blas_ffi::{dgemm_, dsyrk_, dtrmm_};
@@ -107,16 +109,6 @@ const RADIUS_MIN: usize = 6;
 const RADIUS_GROWTH: usize = 3;
 /// Nearer than this (Å) every auxiliary atom is in the first band.
 const CORE: usize = 3;
-
-/// Largest expected domain, as a fraction of the auxiliary basis, that is
-/// worth taking ([`NearbyK::pays`]), and the radius (Å) it is counted at.
-///
-/// Measured against the global fit (PBE0 / def2-SVP water chains, 4 threads,
-/// whole runs): slower at 32 waters (0.20 of the basis); at 48 (0.13) and 64
-/// faster at 1e-5 Ha and level at 1e-6; at 96 the global fit's tensor no longer
-/// fits 15 GB.
-const GATE_FRACTION: f64 = 1.0 / 6.0;
-const GATE_RADIUS: f64 = 9.0;
 
 /// Densities further than this (largest element) from the last ones of their
 /// run are still moving: an SCF at such a step is far from its exit, so a build
@@ -659,27 +651,6 @@ impl NearbyK {
         }
         last.push(p.clone());
         moved
-    }
-
-    /// Whether the nearby fit is expected to cost less than the global one: the
-    /// auxiliary functions within `GATE_RADIUS` of an atom, averaged over the
-    /// atoms, are at most `GATE_FRACTION` of the molecule's. Geometry only,
-    /// so it is known before the first density.
-    pub fn pays(&self) -> bool {
-        if crate::df_pair::local::gate_lifted() {
-            return true;
-        }
-        let near: usize = self
-            .xyz
-            .iter()
-            .map(|&a| {
-                (self.xyz.iter().zip(&self.aux))
-                    .filter(|&(&x, _)| dist(a, x) <= GATE_RADIUS)
-                    .map(|(_, r)| r.len())
-                    .sum::<usize>()
-            })
-            .sum();
-        near as f64 <= GATE_FRACTION * (self.naux() * self.xyz.len()) as f64
     }
 
     /// AO functions.

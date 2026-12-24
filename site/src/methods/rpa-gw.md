@@ -701,10 +701,10 @@ on UHF (TDA), match PySCF `tdscf.uhf.get_ab` to at most 5.0e-7 eV, with
 an unrestricted reference is certified Smoke.
 
 **Meta-GGA response needs a finer grid.** A TDA/TDDFT run on a meta-GGA
-(SCAN, r2SCAN, TPSS) with no `[dft]` grid key (Python: no `grid_*` kwarg)
-runs its reference SCF and its f_xc kernel on 150 × 434 with the default
-`nwchem-radial` pruning and 1e-14 weight cut. Every other functional keeps
-the production 75 × 302 grid. Any grid key replaces the meta-GGA default.
+(SCAN, r2SCAN, TPSS) runs its reference SCF and its f_xc kernel on the
+[meta-GGA default grid](scf.md), 150 × 434 with `nwchem-radial` pruning and
+1e-14 weight cut, as the ground state does. Every other functional keeps
+75 × 302. A `[dft]` grid key (Python: a `grid_*` kwarg) replaces its own value.
 The run prints the grid it used (CLI: the `TDDFT grid` line; Python:
 `TddftResult.grid`).
 
