@@ -240,8 +240,11 @@ pub fn decide_all(
 }
 
 /// The line [`decide_all`] prints when `w` of `method` leaves memory for
-/// `tier`.
+/// `tier`. Silent inside [`super::scratch::with_ample_disk`], which runs nothing.
 pub fn move_notice(method: &str, w: &StoreWant, tier: Tier) {
+    if super::scratch::asks_only() {
+        return;
+    }
     let whence = match tier {
         Tier::Disk => format!(
             "it is kept on scratch disk in {}",

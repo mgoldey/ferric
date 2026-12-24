@@ -133,18 +133,24 @@ pub fn record_changed(
 }
 
 /// Record and print that `site` took `chosen` because `what`, which `budget`
-/// itself holds, did not fit in the process pool. A pool of the budget itself is
-/// short only of what the run holds beside `what`, which repeats at the same
-/// budget: [`record_narrowed`]. Any other pool (a smaller one is the free
-/// memory of a run whose budget is not set, a larger one serves other calls too)
-/// or none is short by live memory: [`record_changed`].
+/// itself holds, did not fit in the process pool. A pool of the budget itself,
+/// or of the set budget `budget` is the rest of, is short only of what the run
+/// holds beside `what`, which repeats at the same budget: [`record_narrowed`].
+/// Any other pool (a smaller one is the free memory of a run whose budget is not
+/// set, a larger one serves other calls too) or none is short by live memory:
+/// [`record_changed`]. Disk that is short is neither: [`record_fitted`].
 pub fn record_short(
     site: &'static str,
     chosen: impl Into<String>,
     budget: BudgetResolution,
     what: &str,
 ) {
-    if pool::global().is_some_and(|p| p.capacity_bytes() == budget.bytes) {
+    let set = super::resolve_numeric_budget(None).explicit_bytes();
+    let repeats = pool::global().is_some_and(|p| {
+        let capacity = p.capacity_bytes();
+        capacity == budget.bytes || (set == Some(capacity) && budget.bytes < capacity)
+    });
+    if repeats {
         let why = format!("{what} do not fit beside what the run already holds");
         record_narrowed(site, chosen, budget, why);
     } else {

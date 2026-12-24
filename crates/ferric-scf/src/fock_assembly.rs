@@ -1065,8 +1065,9 @@ enum SplitReason {
 /// free bytes (8eb6856e9), a tiny budget spills them and their SCFs take
 /// Split-RI-J instead of failing, so both are logged in one run.
 ///
-/// A switch forced by free memory is also recorded as a change of the J/K
-/// route ([`ferric_core::memory::choices`], the certificate).
+/// A switch forced by free memory is also recorded on the J/K route
+/// ([`ferric_core::memory::choices`], the certificate): as a change, or in a
+/// pool of the set budget as a budget too small.
 fn note_auto_split(why: SplitReason, budget: JkBudget) {
     let guess = crate::runlog::in_sub_solve();
     let reason = match why {
@@ -1079,11 +1080,11 @@ fn note_auto_split(why: SplitReason, budget: JkBudget) {
         if guess { " (free-atom guess SCF)" } else { "" }
     );
     if why == SplitReason::FreeMemory && !guess {
-        ferric_core::memory::choices::record_changed(
+        ferric_core::memory::choices::record_short(
             RI_JK_ROUTE,
             SPLIT_J,
             budget.numeric,
-            reason.to_string(),
+            "the integrals of a stored RI-J tensor",
         );
     }
     if let Some(rl) = crate::runlog::log() {
