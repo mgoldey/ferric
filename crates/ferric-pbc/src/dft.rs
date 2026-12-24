@@ -2859,10 +2859,7 @@ impl GammaRksConfig {
             grid: PeriodicGridConfig::default(),
             exxdiv: ExxDiv::Ewald,
             xc: PeriodicXcConfig::default(),
-            scf: RhfConfig::periodic(
-                crate::DEFAULT_PERIODIC_SCF_DENSITY_CONV,
-                crate::DEFAULT_PERIODIC_SCF_MAX_ITER,
-            ),
+            scf: crate::gamma_scf_defaults(),
         }
     }
 }

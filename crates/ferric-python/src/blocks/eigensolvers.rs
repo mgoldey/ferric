@@ -306,12 +306,17 @@ fn power_lower_bound(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(davidson_casida, m)?)?;
-    m.add_function(wrap_pyfunction!(davidson_casida_from, m)?)?;
     m.add_function(wrap_pyfunction!(dense_symmetric, m)?)?;
     m.add_function(wrap_pyfunction!(augmented_hessian_step, m)?)?;
     m.add_function(wrap_pyfunction!(lanczos, m)?)?;
     m.add_function(wrap_pyfunction!(dense_from_operator, m)?)?;
     m.add_function(wrap_pyfunction!(rayleigh_ritz, m)?)?;
-    m.add_function(wrap_pyfunction!(power_lower_bound, m)?)
+    m.add_function(wrap_pyfunction!(power_lower_bound, m)?)?;
+    register_casida(m)
+}
+
+/// The Casida solvers.
+fn register_casida(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(davidson_casida, m)?)?;
+    m.add_function(wrap_pyfunction!(davidson_casida_from, m)?)
 }

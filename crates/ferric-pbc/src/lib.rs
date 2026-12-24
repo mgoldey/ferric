@@ -366,3 +366,11 @@ pub const DEFAULT_PERIODIC_SCF_MAX_ITER: usize = 200;
 /// `density_conv` of a Gamma-point SCF. A k-point SCF converges on
 /// [`KScfConfig`]'s `energy_conv` and `grad_conv` instead.
 pub const DEFAULT_PERIODIC_SCF_DENSITY_CONV: f64 = 1e-10;
+
+/// The SCF settings a Gamma-point configuration starts from.
+pub(crate) fn gamma_scf_defaults() -> ferric_scf::rhf::RhfConfig {
+    ferric_scf::rhf::RhfConfig::periodic(
+        DEFAULT_PERIODIC_SCF_DENSITY_CONV,
+        DEFAULT_PERIODIC_SCF_MAX_ITER,
+    )
+}

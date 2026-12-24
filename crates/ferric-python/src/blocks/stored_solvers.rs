@@ -462,10 +462,15 @@ pub(super) fn davidson_nonsymmetric_from<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(davidson_symmetric, m)?)?;
+    m.add_function(wrap_pyfunction!(davidson_nonsymmetric, m)?)?;
+    register_from_start(m)
+}
+
+/// The solvers that take start vectors, with their settings and the DIIS history.
+fn register_from_start(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyStoreDiis>()?;
     m.add_class::<PyDavidsonSettings>()?;
-    m.add_function(wrap_pyfunction!(davidson_symmetric, m)?)?;
     m.add_function(wrap_pyfunction!(davidson_symmetric_extended, m)?)?;
-    m.add_function(wrap_pyfunction!(davidson_nonsymmetric_from, m)?)?;
-    m.add_function(wrap_pyfunction!(davidson_nonsymmetric, m)?)
+    m.add_function(wrap_pyfunction!(davidson_nonsymmetric_from, m)?)
 }

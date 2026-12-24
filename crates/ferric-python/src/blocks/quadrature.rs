@@ -46,7 +46,11 @@ fn gauss_legendre_frequency(n: usize, u0: f64) -> PyResult<(Vec<f64>, Vec<f64>)>
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(elliptic_quadrature, m)?)?;
+    m.add_function(wrap_pyfunction!(elliptic_quadrature, m)?)
+}
+
+/// The Gauss-Legendre rules.
+pub(super) fn register_gauss_legendre(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gauss_legendre, m)?)?;
     m.add_function(wrap_pyfunction!(gauss_legendre_frequency, m)?)
 }

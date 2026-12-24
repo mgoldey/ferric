@@ -4311,7 +4311,7 @@ fn einsum(
 }
 
 /// The submodules' registrations, in the order the module adds them.
-const PARTS: [Register; 31] = [
+const PARTS: [Register; 32] = [
     register_classes,
     cosx_builder::register_builders,
     linear_solvers::register,
@@ -4340,6 +4340,7 @@ const PARTS: [Register; 31] = [
     laplace_os::register,
     rpa_panels::register,
     quadrature::register,
+    quadrature::register_gauss_legendre,
     partition::register,
     subspace_union::register,
     contract_plan::register,

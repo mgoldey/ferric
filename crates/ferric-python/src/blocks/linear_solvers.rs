@@ -353,8 +353,13 @@ pub(super) fn gmres<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(gmres, m)?)?;
+    register_pcg(m)
+}
+
+/// The conjugate-gradient solvers.
+fn register_pcg(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pcg, m)?)?;
     m.add_function(wrap_pyfunction!(pcg_block, m)?)?;
-    m.add_function(wrap_pyfunction!(pcg_with, m)?)?;
-    m.add_function(wrap_pyfunction!(gmres, m)?)
+    m.add_function(wrap_pyfunction!(pcg_with, m)?)
 }

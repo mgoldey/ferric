@@ -142,9 +142,13 @@ pub fn live_free_atom_volume(
     op: Operator,
     rhf_config: &RhfConfig,
 ) -> Result<f64, FerricError> {
-    let z = i32::try_from(z)
-        .map_err(|_| FerricError::General(format!("live_free_atom_volume: invalid Z={z}")))?;
-    Ok(FreeAtom::solve(ctx, z, bs, op, rhf_config)?.volume)
+    FreeAtom::solve(ctx, element_number(z)?, bs, op, rhf_config).map(|a| a.volume)
+}
+
+/// `z` in the type of [`ferric_core::mol::Atom::z`].
+fn element_number(z: usize) -> Result<i32, FerricError> {
+    i32::try_from(z)
+        .map_err(|_| FerricError::General(format!("live_free_atom_volume: invalid Z={z}")))
 }
 
 /// Per-element free-atom data for the TS and MBD@rsSCS volume ratios, built once

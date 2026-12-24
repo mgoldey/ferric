@@ -2271,6 +2271,26 @@ struct MbdDetails {
 }
 
 impl DispersionCorrection {
+    /// The MBD@rsSCS result `r` at `beta` for the damping of `functional`, on
+    /// the free atoms of `cache`.
+    fn mbd(
+        functional: String,
+        beta: f64,
+        r: ferric_rpa::dispersion::mbd_scf::MbdScfResult,
+        cache: &ferric_rpa::dispersion::mbd_scf::MbdFreeAtomCache,
+    ) -> Self {
+        Self {
+            model: "MBD@rsSCS",
+            params: functional,
+            energy: r.energy,
+            mbd: Some(MbdDetails {
+                beta,
+                volume_ratios: r.volume_ratios,
+                free_atoms: cache.functional().to_string(),
+            }),
+        }
+    }
+
     /// The dispersion lines of an SCF printout: the uncorrected KS energy, the
     /// correction, and the corrected total on the `energy` line.
     fn print(&self, scf_energy: f64) {
@@ -2306,13 +2326,10 @@ impl DispersionCorrection {
             "params": self.params,
             "energy": self.energy,
         });
-        if let (Some(m), Some(obj)) = (&self.mbd, v.as_object_mut()) {
-            obj.insert("beta".to_string(), serde_json::json!(m.beta));
-            obj.insert(
-                "volume_ratios".to_string(),
-                serde_json::json!(m.volume_ratios),
-            );
-            obj.insert("free_atoms".to_string(), serde_json::json!(m.free_atoms));
+        if let Some(m) = &self.mbd {
+            v["beta"] = m.beta.into();
+            v["volume_ratios"] = m.volume_ratios.clone().into();
+            v["free_atoms"] = m.free_atoms.clone().into();
         }
         v
     }
@@ -2375,16 +2392,7 @@ fn dispersion_correction(
                         &mcfg,
                         false,
                     )
-                    .map(|r| DispersionCorrection {
-                        model: "MBD@rsSCS",
-                        params: functional,
-                        energy: r.energy,
-                        mbd: Some(MbdDetails {
-                            beta: mcfg.beta,
-                            volume_ratios: r.volume_ratios,
-                            free_atoms: cache.functional().to_string(),
-                        }),
-                    })
+                    .map(|r| DispersionCorrection::mbd(functional, mcfg.beta, r, &cache))
                 }
             }
         }
@@ -2451,24 +2459,15 @@ impl DispersionGradientModel {
                 cache,
                 mcfg,
             } => {
-                let r = ferric_rpa::dispersion::mbd_scf::mbd_rsscs_for_scf(
+                let mut r = ferric_rpa::dispersion::mbd_scf::mbd_rsscs_for_scf(
                     ctx, cache, mol, bs, op, rhf_config, scf, mcfg,
                 )?;
-                let g = r.gradient.ok_or_else(|| {
+                let g = r.gradient.take().ok_or_else(|| {
                     ferric_core::FerricError::General(
                         "MBD@rsSCS returned no gradient although one was requested".to_string(),
                     )
                 })?;
-                let c = DispersionCorrection {
-                    model: "MBD@rsSCS",
-                    params: functional.clone(),
-                    energy: r.energy,
-                    mbd: Some(MbdDetails {
-                        beta: mcfg.beta,
-                        volume_ratios: r.volume_ratios,
-                        free_atoms: cache.functional().to_string(),
-                    }),
-                };
+                let c = DispersionCorrection::mbd(functional.clone(), mcfg.beta, r, cache);
                 Ok((c, g))
             }
         }

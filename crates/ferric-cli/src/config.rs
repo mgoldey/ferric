@@ -1,6 +1,8 @@
 use crate::key_table;
 use crate::methods::{self, Functional, GradientReference};
 use ferric_core::mol::Molecule;
+use ferric_mp2::attenuated::DEFAULT_OMEGA_PER_ANGSTROM;
+use ferric_mp2::laplace::DEFAULT_LAPLACE_POINTS;
 use ferric_scf::scf_jk::defaults::{omitted_jk, OmittedJk, ReferenceClass};
 // The method-kind route lists live in `ferric_core::capability`, the one
 // table the CLI's checks and the Python bindings both read.
@@ -2696,14 +2698,12 @@ pub enum AttRimp2Op {
 impl Mp2Cfg {
     /// `[mp2] omega`, Å⁻¹ (default 0.420).
     pub fn omega_per_angstrom(&self) -> f64 {
-        self.omega
-            .unwrap_or(ferric_mp2::attenuated::DEFAULT_OMEGA_PER_ANGSTROM)
+        self.omega.unwrap_or(DEFAULT_OMEGA_PER_ANGSTROM)
     }
 
     /// `[mp2] n_quad`, the Laplace points (default 7).
     pub fn laplace_points(&self) -> usize {
-        self.n_quad
-            .unwrap_or(ferric_mp2::laplace::DEFAULT_LAPLACE_POINTS)
+        self.n_quad.unwrap_or(DEFAULT_LAPLACE_POINTS)
     }
 
     /// `[mp2] formulation` as written (default `"delta-lr"`).
