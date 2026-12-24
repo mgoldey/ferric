@@ -2637,6 +2637,37 @@ CASES = [
         ],
     ),
     (
+        "pbc_rsgdf_options_sympy.py",
+        300,
+        [
+            (
+                "s = pair_ft(obs, obs, zero, kp) - pair_ft(os, os, zero, kp)",
+                "s = pair_ft(obs, obs, zero, kp)",
+                "[FAIL] (claim split-tensors)",
+            ),
+            (
+                "sr_three(obs, oc, ac) + sr_three(oc, os, ac)\n    j2",
+                "sr_three(obs, oc, ac) + sr_three(obs, os, ac)\n    j2",
+                "[FAIL] (claim split-tensors)",
+            ),
+            (
+                "v_sr = -full * np.expm1(-k2 / (4 * OMEGA**2))",
+                "g2 = ((kv - q @ RECIP) ** 2).sum(1) + 1e-9; v_sr = -4 * np.pi / g2 / VOLUME * np.expm1(-g2 / (4 * OMEGA**2))",
+                "[FAIL] (claim split-tensors)",
+            ),
+            (
+                "return e, f * libint(ll, e, c)",
+                "return e, libint(ll, e, c)",
+                "[FAIL] (claim split-factor)",
+            ),
+            (
+                "off = long[q] / single[q] * np.sqrt(norm2(ll, exps, single) / s_k)",
+                "off = long[q] / single[q]",
+                "[FAIL] (claim rotation-map)",
+            ),
+        ],
+    ),
+    (
         "dft_becke_weight_grad_sympy.py",
         120,
         [
