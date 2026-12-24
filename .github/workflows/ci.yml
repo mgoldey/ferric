@@ -2490,7 +2490,7 @@ jobs:
             --test mpi_loop_lockstep \
             --test mpi_budget_agreement \
             --test mpi_rank_faults
-          build -p ferric-rpa --test mpi_rpa_freq_banding
+          build -p ferric-rpa --test mpi_rpa_freq_banding --test mpi_rpa_is_charged
           build -p ferric-gw  --test mpi_gw_qp_banding
           build -p ferric-mp2 --test mpi_rimp2_banding --test mpi_shared_reference \
             --test mpi_lmp2_direct --test mpi_rimp2_collective
@@ -2518,7 +2518,8 @@ jobs:
                       mpi_pair_major \
                       mpi_xc_grid mpi_loop_lockstep mpi_budget_agreement \
                       mpi_rank_faults \
-                      mpi_rpa_freq_banding mpi_gw_qp_banding \
+                      mpi_rpa_freq_banding mpi_rpa_is_charged \
+                      mpi_gw_qp_banding \
                       mpi_rimp2_banding mpi_shared_reference mpi_rimp2_cli \
                       mpi_lmp2_direct mpi_rimp2_collective \
                       mpi_reduce_in_place mpi_exchange_validation; do
@@ -2845,6 +2846,7 @@ jobs:
           run_ranks mpi_budget_agreement                   1 mpi_budget_agreement_ 2
           run_ranks mpi_rank_faults                        1 mpi_rank_faults_ 17
           run_ranks mpi_rpa_freq_banding                   1 _water 3
+          run_ranks mpi_rpa_is_charged                     1 every_rank_charges_what_it_holds 1
           run_ranks mpi_gw_qp_banding                      1 _water_g0w0 3
           run_ranks mpi_reduce_in_place                    1 '' 4
           run_ranks mpi_exchange_validation                1 '' 5
@@ -2874,6 +2876,7 @@ jobs:
           run_ranks mpi_budget_agreement                   2 mpi_budget_agreement_ 2
           run_ranks mpi_rank_faults                        2 mpi_rank_faults_ 17
           run_ranks mpi_rpa_freq_banding                   2 _water 3
+          run_ranks mpi_rpa_is_charged                     2 every_rank_charges_what_it_holds 1
           run_ranks mpi_gw_qp_banding                      2 _water_g0w0 3
           run_ranks mpi_reduce_in_place                    2 '' 4
           run_ranks mpi_exchange_validation                2 '' 5
@@ -2903,6 +2906,7 @@ jobs:
           run_ranks mpi_budget_agreement                   3 mpi_budget_agreement_ 2
           run_ranks mpi_rank_faults                        3 mpi_rank_faults_ 17
           run_ranks mpi_rpa_freq_banding                   3 _water 3
+          run_ranks mpi_rpa_is_charged                     3 every_rank_charges_what_it_holds 1
           run_ranks mpi_gw_qp_banding                      3 _water_g0w0 3
           run_ranks mpi_reduce_in_place                    3 '' 4
           run_ranks mpi_exchange_validation                3 '' 5

@@ -1187,16 +1187,39 @@ pub fn eval_inv_dielectric_matrices(
     quad_freqs: &[f64],
     (allowance, tier): (PanelAllowance, Tier),
 ) -> Result<InverseDielectric, FerricError> {
+    let nodes: Vec<usize> = (0..quad_freqs.len()).collect();
+    inv_dielectric_at_nodes(
+        (eigenvectors, b_ov),
+        (eps_occ, eps_vir),
+        (quad_freqs, &nodes),
+        (allowance, tier),
+    )
+}
+
+/// [`eval_inv_dielectric_matrices`] at the nodes `nodes` of `quad_freqs` only
+/// (one MPI rank's share), in a store with a place for every node. The places
+/// of the others hold nothing yet.
+pub(crate) fn inv_dielectric_at_nodes(
+    (eigenvectors, b_ov): (&Array2<f64>, &Array2<f64>),
+    (eps_occ, eps_vir): (&[f64], &[f64]),
+    (quad_freqs, nodes): (&[f64], &[usize]),
+    (allowance, tier): (PanelAllowance, Tier),
+) -> Result<InverseDielectric, FerricError> {
     let m = eigenvectors.ncols();
+    let shape = (quad_freqs.len(), m);
+    if nodes.is_empty() {
+        return InverseDielectric::build(shape, tier, |_| Ok(()));
+    }
+    let mine: Vec<f64> = nodes.iter().map(|&k| quad_freqs[k]).collect();
     let y = project_onto_modes(eigenvectors, b_ov);
     let nov = y.ncols();
     let allowance = allowance.beside(y.len().saturating_mul(8));
     let width = panel_width(m, nov, panel_sizing_workers(), allowance);
     warn_if_panel_collapsed(width, nov, allowance);
 
-    InverseDielectric::build((quad_freqs.len(), m), tier, |put| {
+    InverseDielectric::build(shape, tier, |put| {
         per_node(
-            quad_freqs,
+            &mine,
             (scratch_bytes(m, width, 2), allowance),
             || {
                 (
@@ -1204,9 +1227,9 @@ pub fn eval_inv_dielectric_matrices(
                     Array2::<f64>::zeros((m, m)),
                 )
             },
-            |(rhs_scaled, out), k, omega| {
+            |(rhs_scaled, out), i, omega| {
                 assemble_projected_dielectric(&y, (eps_occ, eps_vir), omega, rhs_scaled, out);
-                put(k, inverse_less_identity(out, "PDEP-basis")?)
+                put(nodes[i], inverse_less_identity(out, "PDEP-basis")?)
             },
         )
         .map(|_| ())
