@@ -673,6 +673,10 @@ pub(crate) fn build_df_fitters<'a>(
                 .find_map(|k| k.borrow().local_tol())
         });
         note_unused_ri_k_local(config.ri_k_local, held);
+        note_unused_ri_k_local_aux(
+            config.ri_k_local_aux,
+            df_k.as_ref().is_some_and(DfK::is_nearby),
+        );
     }
     Ok((df_j, df_k, df_jk_route))
 }
@@ -699,6 +703,29 @@ pub(crate) fn note_unused_ri_k_local(requested: Option<f64>, held: Option<f64>) 
         "[ferric] warning: ri_k_local is set, but this SCF does not build its exchange \
          on the pair-major RI-K route (it needs fitted exchange, RI-K, for Hartree-Fock \
          or a hybrid, held within the memory budget), so the setting has no effect here; said once per process"
+    );
+    true
+}
+
+/// Set once the [`note_unused_ri_k_local_aux`] warning has been printed.
+static RI_K_LOCAL_AUX_UNUSED_NOTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// The warning, once per process, that `ri_k_local_aux = true` reached an SCF
+/// that cannot build its exchange with nearby fits, so the global fit ran.
+/// `FERRIC_RI_K_LOCAL_AUX` alone never warns. Returns whether it printed.
+pub(crate) fn note_unused_ri_k_local_aux(requested: Option<bool>, taken: bool) -> bool {
+    if requested != Some(true)
+        || taken
+        || RI_K_LOCAL_AUX_UNUSED_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        return false;
+    }
+    eprintln!(
+        "[ferric] warning: ri_k_local_aux is set, but this SCF does not take the nearby \
+         auxiliary fits (they need fitted f64 exchange, RI-K, for Hartree-Fock or a global \
+         hybrid, one MPI rank, and no Newton or TRAH steps or stability check), so the \
+         setting has no effect here; said once per process"
     );
     true
 }

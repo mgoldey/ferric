@@ -40,8 +40,10 @@
 //! open one, so with `α ≤ 1` each build's exchange-energy error is at most
 //! `β`. The route takes `(τ, σ)` = (factor cut, column screen) from a
 //! schedule, loosest first, and keeps the first pair whose `β ≤ tol`; when
-//! none does, or the result is not cheaper than the dense route, K is the
-//! dense route's. The bound is rigorous for the K it builds (up to rounding);
+//! none does, K is the dense route's. A build that meets `tol` always takes the
+//! local route, whatever the molecule's size and shape: no cost rule turns it
+//! off. The bound is rigorous for the K it builds (up to
+//! rounding);
 //! it says nothing about the RI fit itself, which is the dense route's. The
 //! SCF energy moves by the same amount to first order (the error enters
 //! through the functional at its stationary density).
@@ -60,8 +62,8 @@
 //! per group stop growing once the chain is longer than the density's decay
 //! length, so the reduction grows ~N² (the aux index stays global: the
 //! Coulomb-metric dressing is not local in `P`). In a compact cluster of up
-//! to ~150 atoms the supports are most of the molecule and the cost gate
-//! keeps the dense path.
+//! to ~150 atoms the supports are most of the molecule and the route costs
+//! about what the dense one does, or more.
 //!
 //! # Not covered
 //!
@@ -115,10 +117,6 @@ const CHOL_TOL: f64 = 1e-14;
 /// holds one fixed 256 MiB buffer (`super::HALF_TRANSFORM_BYTES`).
 const GROUP_T_BYTES: usize = 64 * 1024 * 1024;
 
-/// The local route takes over only when its flop estimate is below this
-/// fraction of the dense path's.
-const GATE_FRACTION: f64 = 0.6;
-
 /// Largest tolerance accepted, in Hartree.
 pub const MAX_TOL: f64 = 1e-2;
 
@@ -164,38 +162,23 @@ impl std::fmt::Display for LocalTol {
 
 thread_local! {
     static TOL_CELL: std::cell::Cell<Option<LocalTol>> = const { std::cell::Cell::new(None) };
-    static FORCE_CELL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static EXACT_CELL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 static TOL_OVERRIDE: ThreadOverride<LocalTol> = ThreadOverride::new(&TOL_CELL);
-static FORCE_OVERRIDE: ThreadOverride<bool> = ThreadOverride::new(&FORCE_CELL);
 static EXACT_OVERRIDE: ThreadOverride<bool> = ThreadOverride::new(&EXACT_CELL);
 
 /// Restores the previous [`override_local_tol_for_test`] setting on drop.
 #[doc(hidden)]
 pub type LocalTolOverrideGuard = ThreadOverrideGuard<LocalTol>;
-/// Restores the previous [`override_local_force_for_test`] setting on drop.
+/// Restores the previous [`override_local_untruncated_for_test`] setting on drop.
 #[doc(hidden)]
-pub type LocalForceOverrideGuard = ThreadOverrideGuard<bool>;
+pub type LocalUntruncatedOverrideGuard = ThreadOverrideGuard<bool>;
 
 /// Use `tol` in place of `FERRIC_RI_K_LOCAL` on THIS thread until the guard
 /// drops (a config value still wins). Test hook.
 #[doc(hidden)]
 pub fn override_local_tol_for_test(tol: Option<f64>) -> LocalTolOverrideGuard {
     TOL_OVERRIDE.set(LocalTol(tol))
-}
-
-/// Skip the cost gate (not the error bound) on THIS thread until the guard
-/// drops. Test hook.
-#[doc(hidden)]
-pub fn override_local_force_for_test(on: bool) -> LocalForceOverrideGuard {
-    FORCE_OVERRIDE.set(on)
-}
-
-/// The cost gates are lifted on this thread
-/// ([`override_local_force_for_test`]).
-pub(crate) fn gate_lifted() -> bool {
-    FORCE_OVERRIDE.get() == Some(true)
 }
 
 /// The factor's truncation is off on this thread
@@ -208,7 +191,7 @@ pub(crate) fn untruncated() -> bool {
 /// THIS thread until the guard drops: the local K is then the dense K in
 /// another summation order. Test hook.
 #[doc(hidden)]
-pub fn override_local_untruncated_for_test(on: bool) -> LocalForceOverrideGuard {
+pub fn override_local_untruncated_for_test(on: bool) -> LocalUntruncatedOverrideGuard {
     EXACT_OVERRIDE.set(on)
 }
 
@@ -520,8 +503,7 @@ impl PairMajor {
 
     /// The local plan for factor `c` at tolerance `tol`: the first schedule
     /// step whose bound is within the band's share of `tol`, or `None` when
-    /// none is, or when the plan is not cheaper than the dense route (unless
-    /// the test override skips that gate).
+    /// none is.
     pub(crate) fn local_plan(&self, c: &Array2<f64>, tol: f64) -> Option<LocalPlan> {
         let (n, w) = (self.layout.nao, self.held());
         let nocc = c.ncols();
@@ -537,29 +519,25 @@ impl PairMajor {
             return None;
         }
         let debug = std::env::var_os("FERRIC_RI_K_LOCAL_DEBUG").is_some();
-        let (wf, nf, of) = (w as f64, n as f64, nocc as f64);
-        let sig: f64 = (0..n).map(|mu| self.layout.partners(mu).len() as f64).sum();
-        let dense = 2.0 * wf * sig * of + wf * of * nf * nf;
         let exact = [(0.0, 0.0)];
-        let schedule: &[(f64, f64)] = if EXACT_OVERRIDE.get() == Some(true) {
-            &exact
-        } else {
-            &SCHEDULE
-        };
+        let schedule: &[(f64, f64)] = if untruncated() { &exact } else { &SCHEDULE };
         for &(tau, sigma) in schedule {
             let cut = tau * lmax;
             let bounds = self.group_bounds(&l, &piv, cut);
             let (groups, bound) = self.screened(&bounds, sigma, &p);
-            let local: f64 = groups
-                .iter()
-                .map(|g| {
-                    let gf = g.vecs.len() as f64;
-                    let a = g.cols.len() as f64;
-                    let ht: f64 = g.cols.iter().map(|&(_, k0, k1)| (k1 - k0) as f64).sum();
-                    2.0 * wf * ht * gf + wf * gf * a * a
-                })
-                .sum();
             if debug {
+                let (wf, nf, of) = (w as f64, n as f64, nocc as f64);
+                let sig: f64 = (0..n).map(|mu| self.layout.partners(mu).len() as f64).sum();
+                let dense = 2.0 * wf * sig * of + wf * of * nf * nf;
+                let local: f64 = groups
+                    .iter()
+                    .map(|g| {
+                        let gf = g.vecs.len() as f64;
+                        let a = g.cols.len() as f64;
+                        let ht: f64 = g.cols.iter().map(|&(_, k0, k1)| (k1 - k0) as f64).sum();
+                        2.0 * wf * ht * gf + wf * gf * a * a
+                    })
+                    .sum();
                 let amean = groups.iter().map(|g| g.cols.len()).sum::<usize>() as f64
                     / groups.len().max(1) as f64;
                 eprintln!(
@@ -569,10 +547,6 @@ impl PairMajor {
             }
             let bound = bound + resid;
             if bound <= share {
-                let forced = FORCE_OVERRIDE.get() == Some(true);
-                if !forced && local > GATE_FRACTION * dense {
-                    return None;
-                }
                 return Some(LocalPlan {
                     l,
                     cut,

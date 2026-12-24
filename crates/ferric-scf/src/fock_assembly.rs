@@ -492,7 +492,7 @@ fn build_df_jk_impl<'a>(
             // V^{-1/2}-dressed copy, so raw survives and is then MOVED into DfJ,
             // which does retain it (it applies V^{-1} every iteration).
             //
-            // K by nearby auxiliary fits, when asked for and worth it: no shared
+            // K by nearby auxiliary fits, when asked for: no shared
             // tensor, J by its own builder.
             if let Some(k) = nearby_k(ctx, op, (prep, &dfbs), j_pair_thresh, k_request)? {
                 // A stored J tensor grows as N² and K's integrals as N: J keeps
@@ -741,10 +741,10 @@ fn own_basis_fitters<'a>(
 /// The nearby-aux K of a run that asks for one (`[scf] ri_k_local_aux`) and
 /// can take it: one rank, the plain Coulomb operator, f64 storage, no planned
 /// Newton step or stability check (their iterative solvers need one linear
-/// operator, and this K picks its domains anew for every density), and a
-/// molecule extended enough for it to pay
-/// ([`NearbyK::pays`](crate::df_k_nearby::NearbyK::pays)). `None` leaves the
-/// other routes to decide, `ri_k_local`'s included.
+/// operator, and this K picks its domains anew for every density). The
+/// molecule's size and shape play no part. `None` leaves the other routes to
+/// decide, `ri_k_local`'s included, and the driver says that the setting did
+/// nothing.
 fn nearby_k(
     ctx: &ParallelContext,
     op: Operator,
@@ -769,7 +769,7 @@ fn nearby_k(
         return Ok(None);
     }
     let k = crate::df_k_nearby::NearbyK::new(op, prep, dfbs, thresh, tol, 0)?;
-    Ok(k.pays().then(|| k.for_scf()))
+    Ok(Some(k.for_scf()))
 }
 
 /// The default shared RI-JK route: RI-J and DF-K on one pair-major dressed

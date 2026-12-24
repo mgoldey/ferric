@@ -614,8 +614,8 @@ pub struct RhfConfig {
     pub ri_k_local: Option<f64>,
     /// `[scf] ri_k_local_aux`: with [`ri_k_local`](Self::ri_k_local) set, fit
     /// each group of density vectors with nearby auxiliary functions only
-    /// ([`crate::df_k_nearby`]), at the same tolerance, on molecules extended
-    /// enough for it to pay. `false` (the default) leaves it to
+    /// ([`crate::df_k_nearby`]), at the same tolerance, whatever the
+    /// molecule's size. `false` (the default) leaves it to
     /// `FERRIC_RI_K_LOCAL_AUX`, then off.
     pub ri_k_local_aux: Option<bool>,
     /// How the direct four-centre J/K builds digest each quartet block

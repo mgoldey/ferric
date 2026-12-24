@@ -4,13 +4,15 @@ It sets ``RhfConfig::ri_k_local_aux`` (the CLI's ``[scf] ri_k_local_aux``):
 beside a ``ri_k_local`` tolerance, fit each group of density vectors with
 nearby auxiliary functions only. The K-level checks are the Rust tests in
 ``crates/ferric-scf/tests/dfk_nearby_aux.rs``; here the keyword is taken by
-every entry point, needs a tolerance, and leaves a molecule too small for it
-to pay on the route it had.
+every entry point, needs a tolerance, acts on a molecule of any size, and warns
+where the SCF cannot use it.
 """
 
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 
 import ferric
 import pytest
@@ -53,6 +55,27 @@ def test_false_turns_it_off_whatever_the_variable_holds(monkeypatch):
     run("run_rhf", ri_k_local_aux=False)
 
 
-def test_a_small_molecule_keeps_its_route():
-    local = run("run_rhf", ri_k_local=1e-6)
-    assert run("run_rhf", ri_k_local=1e-6, ri_k_local_aux=True) == local
+def _stderr_of(**kw):
+    code = (
+        "import sys\n"
+        f"sys.path.insert(0, {os.path.dirname(__file__)!r})\n"
+        "from test_ri_k_local_aux_kwarg import run\n"
+        f"run('run_rhf', ri_k_local=1e-6, ri_k_local_aux=True, **{kw!r})\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    return out.stderr
+
+
+def test_it_acts_on_a_small_molecule_within_the_tolerance():
+    dense = run("run_rhf")
+    near = run("run_rhf", ri_k_local=1e-6, ri_k_local_aux=True)
+    assert abs(near - dense) <= 1e-6, (near, dense)
+    # Taken: a run that keeps the global fit says so.
+    assert "ri_k_local_aux is set, but" not in _stderr_of()
+
+
+def test_a_run_that_cannot_take_it_warns_once():
+    err = _stderr_of(stability_descent=True)
+    assert err.count("ri_k_local_aux is set, but") == 1, err

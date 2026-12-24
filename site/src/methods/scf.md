@@ -354,9 +354,11 @@ and dropped parts of `L`, and takes the loosest of five truncation steps whose
 `β ≤ tol`. Since the exchange energy is `−α tr(P K)` (closed shell) or
 `−(α/2) Σ_σ tr(P_σ K_σ)` (open shell) with `α ≤ 1`, every build's
 exchange-energy error at its density is at most `tol`. When no step meets
-`tol`, or the local build would cost more than 0.6 of the dense one, that
-build runs the dense K. The bound covers the K of each build; the converged
-SCF energy moves by the same amount to first order, which is an empirical
+`tol` that build runs the dense K. The size and shape of the molecule do not
+switch the route off, so a compact molecule can run slower than with the key
+unset (`FERRIC_RI_K_LOCAL_DEBUG=1` prints each build's cost against the dense
+one). The truncation step can differ along a scan, and the energy then moves by
+less than `tol`. The bound covers the K of each build; the converged SCF energy moves by the same amount to first order, which is an empirical
 statement, not a proven one. Newton steps and orbital stability analysis
 that reuse the SCF's exchange builder see the same local K; the bound is on
 the exchange energy, not on their Hessian eigenvalues, so check a marginal
@@ -377,11 +379,12 @@ so a larger system is held to a tighter step for the same `tol`.
 Measured, PBE0 / def2-SVP / `def2-universal-jkfit`, water chains 2.85 Å
 apart, `energy_conv = 1e-8`, `density_conv = 1e-7`, CLI, 4 threads, local
 minus dense total energy (2026-12-22; whole-run wall times on a shared box,
-so compare within a row):
+so compare within a row; the `dense` entry predates the removal of a cost rule
+that kept such builds dense):
 
 | waters (atoms) | `tol` 1e-3 | 1e-4 | 1e-5 | 1e-6 | 1e-7 | dense wall | local wall (1e-6) |
 |---|---|---|---|---|---|---|---|
-| 16 (48) | 1.6e-8 | 4.0e-10 | 4.0e-10 | dense (gate) | 4.6e-13 | 7.8 s | 7.2 s |
+| 16 (48) | 1.6e-8 | 4.0e-10 | 4.0e-10 | dense | 4.6e-13 | 7.8 s | 7.2 s |
 | 24 (72) | 4.1e-8 | 5.3e-10 | 5.3e-10 | 1.8e-12 | 1.8e-12 | 21.0 s | 15.8 s |
 | 32 (96) | 5.0e-8 | 7.7e-10 | 9.1e-12 | 9.1e-12 | 1.8e-12 | 53.4 s | 26.3 s |
 | 48 (144) | 1.2e-9 | 1.2e-9 | 2.1e-11 | 1.8e-12 | < 1e-13 | 210 s | 64 s |
@@ -396,18 +399,16 @@ so compare within a row):
   tight SCF convergence: local minus dense 2.866e-8 Ha against 2.867e-8 for
   twice one chain (1e-11 apart). At 60 Å they are 1.1e-9 apart (8.1e-9
   before the grouping change): the chains' own interaction shifts the
-  density, and elements near the truncation thresholds move. The cost gate
-  is the remaining exception, because it is decided for the whole molecule:
-  a 7-water chain alone keeps the dense K (the local build would cost
-  about 0.9 of it), while two of them go local, so the pair's error is
-  5.0e-9 Ha against 0 for one chain at `tol = 1e-3` (2.6e-11 at `1e-4`, and
-  under 1e-12 at `1e-6`). Every difference stays far inside `tol`; the
+  density, and elements near the truncation thresholds move. The truncation
+  step is chosen for the whole molecule, so two fragments together can take a
+  tighter one than each alone. Every difference stays far inside `tol`; the
   route is size consistent to within its tolerance, not exactly.
 - **Open shell.** The 16-water chain cation (UKS PBE0, doublet) at
   `tol = 1e-6`: −8.1e-9 Ha.
 - **Range-separated hybrids.** See the next section.
 - **Compact clusters.** In a 3×3×3 block of 27 waters (81 atoms) every
-  group's support is most of the molecule and the gate keeps the dense K.
+  group's support is most of the molecule, so there is nothing to save: leave
+  the key unset.
 
 The scaling gain is on extended systems: on these chains the reduction grows
 about N² against the dense route's N⁴, so RI-K per iteration at 144 atoms
@@ -484,8 +485,8 @@ the kept-modes one by 7e-14).
 - **Other functionals**, 16 waters at `1e-6`: CAM-B3LYP 1.2e-10 Ha, HSE06
   1.3e-12 Ha. Open shell: the 12-water cation (UKS ωB97X, doublet) below 1e-12.
 - **Compact clusters** get no locality gain: in an 18-water block (54 atoms)
-  the gate keeps the dense K, and the run still goes from 43 s to 22 s from the
-  pair-major layout and the guess iteration. A 27-water block (81 atoms) needs
+  the dense K on the pair-major tensors took the run from 43 s to 22 s, from the
+  layout and the guess iteration alone. A 27-water block (81 atoms) needs
   11.5 GB for the two tensors, did not fit, and ran as before (261 s unset,
   274 s set).
 
@@ -527,11 +528,12 @@ than 0.01 (largest element) the fit may miss its half by up to 1000 times;
 builds near convergence may not. If a rigorous bound matters more than the cost,
 use `ri_k_local` alone.
 
-**When it is used.** On a compact molecule a domain is most of the molecule and
-this route is slower than the global fit (about six times per build on a 3×3×3
-block of 27 waters), so it is taken only when the auxiliary functions within
-9 Å of an atom are at most a sixth of the basis, averaged over the atoms: about
-48 waters in a chain. Everything else runs as with `ri_k_local` alone.
+**When to use it.** On long molecules, from about 48 waters in a chain. With the
+key set, every size takes it. On a compact molecule a domain is most of the
+molecule and this route is slower than the global fit (about six times per build
+on a 3×3×3 block of 27 waters). An SCF that cannot take it (several MPI ranks, a
+range-separated hybrid, f32 storage, exact or COSX exchange, or the second-order
+runs below) uses the global fit and prints one warning per process.
 
 Measured, PBE0 / def2-SVP / `def2-universal-jkfit`, water chains 2.85 Å apart,
 `energy_conv = 1e-8`, `density_conv = 1e-7`, CLI, 4 threads, 15 GB of memory
@@ -565,7 +567,7 @@ is as fast at `1e-6` and has the smaller error.
   `1e-5`; two of them at `2e-5` lose 6.712e-7 Ha 60 Å apart, twice that to
   2e-10 Ha, and 6.888e-7 Ha 14 Å apart. No group spans two pieces of the
   Schwarz pair graph. As for `ri_k_local`, additivity holds to within `tol` and
-  not exactly: the tolerance, the radius and the gate are the whole molecule's.
+  not exactly: the tolerance and the radius are the whole molecule's.
 - **Smoothness.** Moving one water of a 16-water chain by 0.2 Å in 0.02 Å steps
   at `tol = 1e-5` changes the error from 4.05e-7 to 3.96e-7 Ha, with no step
   above 3e-9 Ha.
@@ -578,8 +580,6 @@ is as fast at `1e-6` and has the smaller error.
   Nothing bounds this; leave the key unset for a tight optimization.
 - **Open shell.** The 16-water chain cation (UKS PBE0, doublet) at
   `tol = 1e-5`: +2.5e-6 Ha, 79 iterations against 73.
-
-The runs below 48 waters had the gate lifted, which an input cannot do.
 
 Runs set to take Newton, augmented-Hessian or TRAH steps, or to check or descend
 a stability, keep the `ri_k_local` route: their solvers need one linear

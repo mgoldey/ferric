@@ -3956,14 +3956,14 @@ pub struct ScfCfg {
     /// pivoted Cholesky factor of the density, keeping only nearby factor
     /// elements and orbital columns, under a per-build bound of `tol` on the
     /// change in the exchange energy (`ferric_scf::df_pair::local`). A build
-    /// whose bound would exceed `tol`, or that would not be cheaper, runs
-    /// the dense K. A range-separated hybrid's two halves share `tol`. No
+    /// whose bound would exceed `tol` runs the dense K; the molecule's size
+    /// plays no part. A range-separated hybrid's two halves share `tol`. No
     /// effect without RI-K.
     pub ri_k_local: Option<f64>,
     /// Nearby auxiliary fits: with `ri_k_local` set, `true` fits each group of
     /// density vectors with the auxiliary functions near it only, at the same
-    /// tolerance (`ferric_scf::df_k_nearby`), when the molecule is extended
-    /// enough for that to pay. Omitted: `FERRIC_RI_K_LOCAL_AUX`, then off. One
+    /// tolerance (`ferric_scf::df_k_nearby`), whatever the molecule's size (it
+    /// is slower than the global fit on a compact one). Omitted: `FERRIC_RI_K_LOCAL_AUX`, then off. One
     /// rank, f64, no effect on range-separated hybrids or without RI-K.
     pub ri_k_local_aux: Option<bool>,
     /// Exchange builder: "direct" (default), "link", or "cosx" (seminumerical

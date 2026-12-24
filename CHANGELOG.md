@@ -184,16 +184,15 @@ the files only.
   (the LK idea of Aquilante, Pedersen & Lindh 2007, with Ochsenfeld's CDD
   factor). The fit is unchanged. Each build computes a rigorous bound on its
   exchange-energy error and takes the loosest truncation within `tol`; a
-  build that cannot meet it, or would not be cheaper, runs the dense K. Off
+  build that cannot meet it runs the dense K. The route acts at every size
+  (no cost rule turns it off), so leave it unset on compact molecules. Off
   by default: with the key and `FERRIC_RI_K_LOCAL` unset, K is bit for bit
   the dense route's. PBE0 /
   def2-SVP / def2-universal-jkfit water chains, 4 threads, `tol = 1e-6`:
   144 atoms 210 s -> 64 s, energy within 1.8e-12 Ha of the dense route;
   error per water constant with chain length. Size consistent to within
   `tol`, not exactly: Cholesky vectors are grouped within one fragment, so
-  two 15-water chains 500 Å apart match twice one to 1e-11 Ha at `1e-3`, but
-  the cost gate is decided for the whole molecule (a 7-water chain alone
-  keeps the dense K, two of them go local: 5.0e-9 Ha apart at `1e-3`). An
+  two 15-water chains 500 Å apart match twice one to 1e-11 Ha at `1e-3`. An
   explicit setting that an SCF cannot use (exact or COSX K, a pure
   functional) prints one warning per process;
   the CLI refuses the key, and Python `scf_ri_k_local`, on correlated
@@ -223,8 +222,9 @@ the files only.
   measured estimate of the fit's loss, which is not. PBE0 / def2-SVP water
   chains, 4 threads, 15 GB of memory: 288 atoms in 263 s at `tol = 1e-6`, where
   the global fit needs 230 GB of disk. At 192 atoms 110 s -> 73 s at `1e-5`
-  (+6.7e-7 Ha) and no gain at `1e-6`. Smaller or compact molecules keep the
-  global fit.
+  (+6.7e-7 Ha) and no gain at `1e-6`. It acts at every
+  size and is slower than the global fit on compact molecules; a run that cannot
+  take it says so once.
   See *SCF: Nearby auxiliary fits*.
 
 - **Route capability table and up-front refusals.** The method-kind route

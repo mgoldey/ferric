@@ -604,6 +604,11 @@ impl<'a> DfK<'a> {
         matches!(self.dressed, Dressed::Pair(_))
     }
 
+    /// Whether K is built by nearby auxiliary fits ([`crate::df_k_nearby`]).
+    pub(crate) fn is_nearby(&self) -> bool {
+        matches!(self.dressed, Dressed::Nearby(_))
+    }
+
     /// Set the local route's tolerance (`[scf] ri_k_local`, else the test
     /// override, else `FERRIC_RI_K_LOCAL`, else off;
     /// [`crate::df_pair::local::resolve_local_tol`]). Resolved here, on the

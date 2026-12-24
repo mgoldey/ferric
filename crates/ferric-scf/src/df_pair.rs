@@ -1746,8 +1746,7 @@ impl PairMajor {
         }
         let nocc = c.ncols();
         // The local route (`local`): the pivoted Cholesky factor of C Cᵀ in
-        // place of C, only when a tolerance is set and its bound and the
-        // cost gate take it.
+        // place of C, when a tolerance is set and a truncation meets it.
         if self.build_k_occ_local(c, k, band_bytes, tol)?.is_some() {
             return Ok(());
         }

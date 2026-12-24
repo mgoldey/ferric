@@ -843,8 +843,8 @@ pub(crate) fn parse_relativistic(
 ///
 ///     ri_k_local_aux=True (default None: FERRIC_RI_K_LOCAL_AUX, then off; the
 ///     CLI's [scf] ri_k_local_aux), with ri_k_local set, also fits each group of
-///     density vectors with nearby auxiliary functions only, on molecules
-///     extended enough for it to pay. Half of ri_k_local then bounds the
+///     density vectors with nearby auxiliary functions only, at every size
+///     (slower than the global fit on a compact molecule). Half of ri_k_local then bounds the
 ///     truncation of the density and half is held against a measured estimate of
 ///     the fit's loss, not a proven bound. Same kwarg on run_uhf, run_rohf,
 ///     run_dft, run_uks, run_roks and run_ksdft; True without a tolerance raises
