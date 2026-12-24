@@ -219,8 +219,8 @@ Done:
    and `Molecule.charge`/`multiplicity` getters.
 6a. The `ferric_scf::options` lowering extended to `run_dft`, `run_uks` and
     `run_roks` (oracle-tested against their old `rhf_config_budgeted`
-    construction), with the RIJCOSX rule as
-    `ferric_scf::options::df_k_aux_or_default`.
+    construction). What an omitted J/K, fitting-set or auxbasis setting
+    means is `ferric_scf::scf_jk::defaults`, for both front ends.
 6b. The keyword-argument drift between the six SCF entry points filled
     additively (appended kwargs, default `None` = the old behaviour, and in
     `ferric.pyi`) wherever a sibling with the same solver already took the
@@ -390,8 +390,8 @@ Done:
       link libpython; `cargo test -p ferric-python` failed to link.
     - It does not provide the explicit serialize schema item 13 needs: that
       schema is Python-side.
--  COSX for `run_uks`/`run_roks`: they now apply
-   `df_k_aux_or_default`. Before, they applied the RI-K default even under
+-  COSX for `run_uks`/`run_roks`: they apply the shared rule that a named
+   `k_builder` leaves K unfitted. Before, they applied the RI-K default even under
    COSX, so a COSX call with HF exchange or a global hybrid (the functionals
    whose exchange COSX takes) that left `df_k_aux` unset or named a basis
    failed with a `df_k_aux` conflict. An explicit opt-out (`df_k_aux=""`)
@@ -460,7 +460,7 @@ Done:
       (`FerricError::General`, so Python still raises
       `RuntimeError("General error: unknown k_builder ...")`).
       `COSX_K_BUILDER` and the solver-side check are gone;
-      `df_k_aux_or_default`, the J/K route, the certificate, `EffectiveJk`
+      the J/K route, the certificate, `EffectiveJk`
       and the COSX schedule take the enum. `ScfJk` no longer copies the
       builder (`ScfJk::label` takes the config's). The checkpoint identity
       keeps the old `Debug` text (`Some("cosx")`).
@@ -493,12 +493,13 @@ Done:
       error can switch, including from a `ValueError` to the
       `RuntimeError`; with one, nothing changes.
       `tests/test_k_builder_parse_order.py` pins both sides of the line.
-    - `options::ks_jk_fit_defaults`: the one home of the Kohn-Sham JK-fit
-      default of the Python KS entry points (`ScfEntryPoint::options`) and
-      `ksdft_ladder` (which had its own copy), with the RIJCOSX rule. The
-      CLI's per-kind defaults (`Config::scf_xc_and_aux_defaults`) are
-      deliberately separate and share only the RIJCOSX rule
-      (`df_k_aux_or_default`).
+    - `scf_jk::defaults`: the one home of what an omitted setting means, for
+      the CLI, the Python entry points and `ksdft_ladder`. `omitted_jk`
+      gives the J/K mode of a `ReferenceClass` and task (exact for every
+      energy, fitted for Kohn-Sham and MP2-family geometry tasks),
+      `ScfOptions::fill_omitted_jk` and `fill_omitted_fits` write it into
+      the options, `refuse_builder_beside_k_fit` refuses two exchange
+      builders, and `omitted_ri_aux` picks the correlation fitting set.
     - `ri_j_task` is the argument of `ScfOptions::into_rhf_config`, not an
       option.
     - `ferric-python`: `parse_fock_hook` returns one
@@ -1074,7 +1075,7 @@ Done:
    a functional, COSX, ...) is refused by
    `refuse_unsupported_correlated_reference`. Neither `jk_digest` nor
    `gc_rotation` is an `exact_route_key` any more: they no longer move an
-   omitted `[scf] jk` off the RI-JK default (#714 and #717 had added
+   omitted `[scf] jk` of a gradient task off the RI-JK default (#714 and #717 had added
    them), so they change only the last bits of whatever four-centre builds
    a route runs. A `gc_rotation` on an SCF with no four-centre direct J or
    K build (RI-JK, RIJCOSX, a pure functional on RI-J) warns that it does

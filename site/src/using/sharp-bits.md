@@ -110,34 +110,29 @@ A symptom of the same floor: with a large point-charge field (`point_charges=` o
 
 **Do:** tighten `density_conv`, not `energy_conv`.
 
-## Density fitting is on in `run_dft` but off in `run_rhf`
+## An energy is exact, an optimization is density-fitted
 
-**What happens:** comparing a ferric DFT energy with a code that uses exact
-Coulomb gives a discrepancy that grows with molecule size.
+**What happens:** the last energy of a DFT or MP2-family optimization differs
+from an energy run at the same geometry, by more for a larger molecule.
 
-**Why:** `run_dft`, `run_ksdft` and the CLI's `ksdft` density-fit Coulomb
-(RI-J) with `def2-universal-jkfit` by default, and, for functionals with exact
-exchange (hybrids and range-separated hybrids), exchange (RI-K) with the same
-basis. `run_rhf` builds exact four-centre J and K unless you pass `df_j_aux`/`df_k_aux`. The
-difference is the fitting error that density fitting always carries. Against exact J at PBE/STO-3G it is 0.28 kcal/mol for water, 1.16 for
-benzene and 9.5 for a 71-atom drug molecule.
+**Why:** an energy builds the SCF's J and K from exact four-centre integrals.
+Optimizations, frequencies and MD with a functional, and the optimizations and
+frequencies of the MP2 family, fit them (RI-JK) unless you say otherwise. The
+difference is the fitting error: at PBE/STO-3G it is 0.28 kcal/mol for water,
+1.16 for benzene and 9.5 for a 71-atom drug molecule. The CLI's run log says
+when a run takes the fitted default, and the certificate lists the fits.
 
 **Do:**
 
-- To compare with an exact-Coulomb code (ORCA with `NORI`, PySCF without
-  `density_fit()`), pass `df_j_aux="exact"` to `run_dft` or `run_ksdft`, and
-  `df_k_aux="exact"` too for a hybrid. `""`, `"none"`, `"off"` and
-  `"conventional"` mean the same. `run_rhf`, `run_uhf` and the CLI's `[scf]` keys take
-  the same names. The CLI's `SCF J/K` log line then reads `RI-JK via` with a
-  blank name; the run uses exact J and K.
-- Or fit on both sides: `density_fit(auxbasis="def2-universal-jkfit")` in
-  PySCF, or `run_rhf(..., df_j_aux="def2-universal-jkfit",
-  df_k_aux="def2-universal-jkfit")` in ferric, so J and K are both fitted on
-  both sides.
-- `run_qmmm` (KS methods), `run_gw` and `run_u_gw` with `xc`, `run_tddft`
-  with a functional, `run_tdhf_static_polarizability`, `run_double_hybrid`
-  and `run_rs_mp2_rpa` always density-fit their reference SCF with
-  `def2-universal-jkfit` and have no opt-out.
+- Take the energies you compare from energy runs, all exact or all fitted.
+- To fit an energy too, name `df_j_aux="def2-universal-jkfit"` and
+  `df_k_aux="def2-universal-jkfit"` (MP2 family: `[scf] jk = "rijk"`, Python
+  `scf_jk="rijk"`).
+- To make an optimization exact, set both keys to `""` (MP2 family:
+  `jk = "exact"`). `"exact"`, `"none"`, `"off"` and `"conventional"` mean the
+  same as `""`.
+- To compare with another code, match its fitting: PySCF's `density_fit()` and
+  ORCA's default are fitted; PySCF without it and ORCA's `NORI` are exact.
 
 ## Units differ by interface and by accessor
 

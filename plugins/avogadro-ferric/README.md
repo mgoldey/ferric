@@ -174,9 +174,11 @@ exported cjson equals ferric's own evaluation of each mode, and the cube.
 - Elements H to Kr (Z = 1 to 36). No unit cells.
 - Energy and gradient for all four references go through `run_qmmm` with every
   atom in the QM region. With an empty MM region this is ferric's gas-phase
-  SCF; the tests check it against `run_rhf` / `run_uhf`. Kohn-Sham steps use
-  f64 RI-J storage, because the f32 default jitters the surface by about 0.3 %
-  of the gradient. That jitter is enough to fail the finite-difference check.
+  SCF; the tests check it against `run_rhf` / `run_uhf`. Kohn-Sham steps ask
+  for f64 RI-J storage: ferric up to 0.1.0rc13 fits J by default and stores it
+  in f32, which jitters the surface by about 0.3 % of the gradient, enough to
+  fail the finite-difference check. Later releases build J exactly for an
+  energy, and print a warning that the setting is unused.
 
 ## Configuration file
 

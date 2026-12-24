@@ -15,6 +15,43 @@ the files only.
 
 ### Changed
 
+- **Every energy builds J and K exactly unless you name a fit.** The CLI fitted
+  the reference SCF of closed-shell MP2-family, `pdep-rpa`, `gw`, `bse-tda`,
+  `tda`, `tddft`, `rs-mp2-rpa`, `tdhf-static-polarizability` and all `ksdft`
+  energies; Python fitted `run_dft`, `run_ksdft`, `run_uks`, `run_roks`,
+  `run_rs_mp2_rpa`, `run_double_hybrid` and the Kohn-Sham references of GW,
+  TDDFT and QM/MM. An omitted setting now means the same in both, for closed
+  and open shells: exact for an energy, density-fitted for Kohn-Sham and
+  MP2-family optimizations and frequencies and for Kohn-Sham MD (the run log
+  says so). Water/cc-pVDZ `rimp2` from the CLI: -76.2307900547 to
+  -76.2308014530 Ha. The old energies come back with `df_j_aux` and `df_k_aux`
+  = `"def2-universal-jkfit"`, or `[scf] jk = "rijk"` (`scf_jk="rijk"`) in the
+  MP2 family, and are several times faster on larger molecules: see "Making it
+  faster" on the SCF page. `ferric.default_scf_jk` returns the rule.
+- **Range-separated hybrids can run without fitting.** Exact short- and
+  long-range exchange now exists for closed and open shells and is the default
+  of an energy; `df_k_aux = ""` used to be refused.
+- **`jk = "rijk"` written out uses the JK-fit set matched to the orbital
+  basis**, as the omitted default did; it used `def2-universal-jkfit`.
+- **An omitted `auxbasis` is the RI set matched to the orbital basis**, not
+  always `cc-pvdz-ri`. Water RI-MP2 correlation in aug-cc-pVTZ: -0.2847706637
+  to -0.2835586784 Ha. Where none is bundled, or it lacks an element,
+  `cc-pvdz-ri` stays, with a warning that names larger sets. The ASE calculator
+  follows the same rule and asks for one where there is no match.
+  `ferric.matched_ri_auxbasis` and `ferric.matched_jk_auxbasis` name the sets.
+- **A named `k_builder` runs.** `link` next to a fitted J, or on a
+  range-separated functional, was ignored with a warning. A builder next to a
+  named `df_k_aux` is an error. RIJCOSX on a functional now needs `df_j_aux`
+  named; without it J is exact.
+- **A missing functional is an error.** `kind = "ksdft"`, `run_dft` and
+  `run_ksdft` ran LDA.
+- **The starting guess follows the input only.** The DF-guess pre-stage no
+  longer reads a cost estimate or the free memory: it runs wherever it applies
+  (see `df_guess`), and recomputes its integrals when they do not fit. Long,
+  sparse systems in small bases, where it was skipped, are slower with it: 48
+  waters in PBE0/def2-SVP take 313 to 320 s against 187 s with
+  `df_guess = false`. The `df_guess_cost` run-log record is gone.
+- **`ri_j_precision` and `ri_k_precision` warn when the SCF fits no J or K.**
 - **The RI-J tensor is f64 unless f32 is named.** An energy with RI-J alone (a
   pure or range-separated functional, RIJCOSX) stored it in f32 by default, and
   a tensor that did not fit memory changed to Split-RI-J in f64, so the energy
@@ -671,18 +708,7 @@ the files only.
 
 ### Changed
 
-- **The default DF-guess pre-stage pays for itself or is skipped.** Left
-  unset, `df_guess` now estimates before any SCF iteration how a fitted J/K
-  build compares with an exact one (Schwarz-surviving quartets against
-  `naux·nbf²·nocc`; run log `df_guess_cost`). Where fitted builds are very
-  cheap it runs to its stall point as before; where they are only cheap it
-  stops at the loose threshold; where they cost about as much as exact ones
-  (long, sparse systems in small bases) it is skipped, with a stderr line
-  saying so. An explicit `df_guess = true` always runs it. A Kohn-Sham
-  pre-stage now integrates XC on a coarse 50 x 110 grid. PBE0/def2-SVP water
-  chains, exact J/K, 4 threads: 24 waters 49.7 s -> 37.7 s, 48 waters
-  320.4 s -> 185.0 s (skipped); dodecane and benzene keep the pre-stage
-  (see the SCF page).
+- **A Kohn-Sham DF-guess pre-stage integrates XC on a coarse 50 x 110 grid.**
 
 ## [0.1.0rc13] - 2026-12-08
 

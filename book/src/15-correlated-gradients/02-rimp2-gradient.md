@@ -341,20 +341,15 @@ gradient's density has occupied rank.
 >
 > <!-- verified: id=mp2.grad.fitted-reference; script=scripts/mp2_gradient_sympy.py; claim=F; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/response_jk.rs::{fitted_bilinear_gradient,signed_channels}; rust_test=ferric-mp2/tests/rimp2_gradient_rijk.rs::rijk_gradient_matches_fd_of_the_fitted_energy_water; registry=ri-mp2-gradient -->
 
-**Which reference the CLI uses.** With `[scf] jk` omitted, a closed-shell
-MP2-family run takes the fitted reference on the JK set matched to the
-orbital basis, for `energy` and for geometry tasks alike
-(`Config::omitted_scf_jk` in `crates/ferric-cli/src/config.rs`). The
-open-shell `rimp2`, `att-rimp2` and `scs-mp2-2terfc` gradient tasks take it
-too (section @sec:u-rimp2-gradient). Any other open-shell run, or an input that sets a key only
-the four-center route reads, keeps the four-center reference. Python
-`run_optimize(method="rimp2")` resolves an unset `scf_jk` by the same rule;
-`run_rimp2` defaults to `"exact"`. A closed-shell `rimp2`, `scs-mp2` or
-`oo-rimp2` optimization takes the fitted default too. The matched set is
+**Which reference runs by default.** With `[scf] jk` (Python `scf_jk`)
+omitted, an MP2-family optimization or frequency run takes the fitted
+reference on the JK set matched to the orbital basis, closed and open shell
+(section @sec:u-rimp2-gradient), unless the input sets a key only the
+four-center route reads. Every energy takes the four-center reference. The CLI
+and Python share the rule, `ferric-scf/src/scf_jk/defaults.rs::omitted_jk`.
+The matched set is
 `ferric-scf/src/scf_jk.rs::matched_jk_aux`; for cc-pVDZ it is Weigend's
-cc-pVTZ-JKFIT, since no cc-pVDZ-JKFIT exists. No fitted default was measured
-for an open shell, which is why the other open-shell runs keep the
-four-center reference. The fitted gradient's peak memory is about
+cc-pVTZ-JKFIT, since no cc-pVDZ-JKFIT exists. The fitted gradient's peak memory is about
 twice that of the four-center route (2.1 times at dodecane/cc-pVDZ, 8.3
 against 4.0 GB), so the gradient declares that peak before the reference SCF
 and refuses a budget below it (`ferric-mp2/src/gradient_memory.rs::fitted_gradient_plan`;

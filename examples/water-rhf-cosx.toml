@@ -1,9 +1,8 @@
 # RHF with COSX seminumerical exchange (Neese 2009; Izsak-Neese 2011 overlap fit).
 #
 # k_builder = "cosx" replaces the direct 4-centre K by a grid-based
-# seminumerical K. J is integral-direct here; with df_j_aux set (or for a
-# Kohn-Sham run, where RI-J is the default) J comes from RI-J and the run is
-# RIJCOSX. A named df_k_aux next to k_builder = "cosx" is an error. RHF, UHF
+# seminumerical K. J is integral-direct here; with df_j_aux set, J comes from
+# RI-J and the run is RIJCOSX. A named df_k_aux next to k_builder = "cosx" is an error. RHF, UHF
 # and ROHF all honour k_builder.
 #
 # cosx_grid defaults to { radial = 35, angular = 194, prune = "sgx" } (pruned

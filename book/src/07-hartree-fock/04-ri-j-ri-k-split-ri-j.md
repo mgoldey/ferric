@@ -5,10 +5,10 @@
 Density fitting (chapter @sec:density-fitting) expands each orbital product
 $\chi_\mu\chi_\nu$ in an auxiliary basis, so the four-centre integrals of
 section @sec:direct-and-incremental factor into three-centre ones that are computed once per geometry
-and stored. It is the default for Kohn–Sham runs and for the reference SCF
-of the MP2-family kinds (`[scf] jk = "rijk"` with `jk` omitted), and opt-in
-for a plain Hartree–Fock run; the route table in `site/src/methods/scf.md`,
-"Choosing how exchange is built", lists which route runs when. Coulomb and exchange use the fit differently. The Coulomb matrix
+and stored. It is the default of Kohn–Sham and MP2-family optimizations and
+frequencies, and opt-in for every energy; the route table in
+`site/src/methods/scf.md`, "Choosing how exchange is built", lists which route
+runs when. Coulomb and exchange use the fit differently. The Coulomb matrix
 is the potential of one charge cloud, the density, so one fit per iteration
 is enough. Exchange has no single cloud, because the density connects the two
 electrons of each integral, so every exchange product has to be fitted.
