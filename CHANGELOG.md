@@ -287,10 +287,15 @@ the files only.
   def2-universal-jkfit to stay inside Avogadro's time limits, and the log says so.
 - **`run_optimize` takes `g_max_thresh`, `g_rms_thresh` and `trust_radius`.**
 - **`run_oo_rimp2` and `run_mp2_v` accept open-shell molecules** in Python.
-- **`ferric.mlip.write_extxyz` takes `energy_key` and `forces_key`**, for example
-  `REF_energy` and `REF_forces` for MACE.
+- **`ferric.mlip.write_extxyz` takes `energy_key`, `forces_key` and `stress_key`**,
+  for example `REF_energy`, `REF_forces` and `REF_stress` for MACE.
 - **`elliptic_quadrature(n_quad, emin, emax)`** in Python: the points, weights and
   error bound of the RPA frequency rule.
+- **Stress labels in the ML training-data export.** `ferric.mlip` writes the
+  stress a `FerricCalculator` has cached for a periodic cell to extended XYZ and
+  ASE databases (eV/Angstrom^3, ASE's Voigt order and sign, `stress_unit` in the
+  metadata; `Frame.stress` in Python). It is never computed by the export. A
+  frame without a stress is written as before.
 - **Dropped basis functions are reported.** An SCF in a nearly linearly
   dependent basis drops functions; it now says so: a `lindep` output line
   (threshold, functions kept and dropped, smallest overlap eigenvalue kept), a

@@ -1,8 +1,9 @@
 # Training data for ML potentials
 
-`ferric.mlip` exports geometries, energies and forces as extended XYZ and as
-an [ASE database](https://wiki.fysik.dtu.dk/ase/ase/db/db.html), the two
-formats that machine-learned interatomic potential trainers read. It converts
+`ferric.mlip` exports geometries, energies, forces and, for periodic cells,
+stress as extended XYZ and as an
+[ASE database](https://wiki.fysik.dtu.dk/ase/ase/db/db.html), the two formats
+that machine-learned interatomic potential trainers read. It converts
 results ferric already computed; it runs nothing itself.
 
 ASE is optional. Building the frames needs only numpy; the writers import ASE
@@ -27,6 +28,38 @@ results = [
 write_extxyz("train.xyz", results)    # 3 frames
 write_asedb("train.db", results)      # appended to the database
 ```
+
+## Stress for periodic cells
+
+A periodic frame carries its stress when the `FerricCalculator` has computed it.
+Ask for the three labels in one calculation:
+
+```python
+from ase import Atoms
+from ferric.ase import FerricCalculator
+from ferric.mlip import write_extxyz
+
+crystals = []
+for a in (2.8, 3.0, 3.2):
+    atoms = Atoms("H2", positions=[(0, 0, 0), (0, 0, 0.74)], cell=[a, a, a], pbc=True)
+    atoms.calc = FerricCalculator(method="rks", functional="pbe", basis="sto-3g")
+    atoms.calc.calculate(atoms, ["energy", "forces", "stress"])
+    crystals.append(atoms)
+write_extxyz("crystals.xyz", crystals)
+```
+
+This is a toy cell at the Gamma point, chosen to finish in under a minute. A real
+training set needs a converged k-point mesh (`kpts=`) and basis; see
+[Periodic systems](../methods/pbc.md).
+
+`get_forces()` followed by `get_stress()` is not the same: the second call runs
+again and keeps only its own label. In that order the export raises `ValueError`,
+because the forces are gone. In the other order the forces are there and the
+stress is not, so the frame is written without one.
+
+The export never computes a missing stress and never writes zeros for it.
+Molecules and QCSchema results have none, and one file can mix frames with and
+without.
 
 ## Training with MACE
 
@@ -53,6 +86,41 @@ the same level of theory. For good energies add `--swa`: MACE then trains a
 second stage with a larger weight on the energy; the first stage mostly fits the
 forces.
 
+To train on stress as well, name its key and choose a loss that uses it:
+
+```bash
+mace_run_train --name=crystals --train_file=crystals.xyz --valid_fraction=0.1 \
+    --E0s=average --energy_key=energy --forces_key=forces --stress_key=stress \
+    --loss=stress --compute_stress=True --batch_size=2
+```
+
+Or write the crystals under MACE's names and leave the three key options out:
+
+```python
+write_extxyz("crystals.xyz", crystals,
+             energy_key="REF_energy", forces_key="REF_forces", stress_key="REF_stress")
+```
+
+MACE's stress has the same sign and unit as ferric's. The default `weighted` loss
+ignores stress.
+
+With `--stress_key=stress`, MACE trains a frame that has no stress towards zero. In a
+file that mixes crystals and molecules, give the molecules no weight. Set it on the
+frames, because the export does not copy the input's `atoms.info`:
+
+```python
+from ferric.mlip import frames, write_extxyz
+
+labelled = frames(crystals + molecules)
+for frame in labelled:
+    if frame.stress is None:
+        frame.info["config_stress_weight"] = 0.0
+write_extxyz("mixed.xyz", labelled)
+```
+
+The MACE flags and weights here come from reading MACE 0.3.16's source; the stress
+training itself has not been run.
+
 ## Inputs
 
 One input or an iterable of them:
@@ -61,12 +129,12 @@ One input or an iterable of them:
   `driver="gradient"`. A failed result, an energy-only result and a molecule
   with ghost atoms raise `ValueError`: none is a usable label.
 * An ASE `Atoms` whose calculator is a `ferric.ase.FerricCalculator` with
-  energy and forces computed. Any other calculator raises `ValueError`,
+  energy and forces computed, and the stress too if it is wanted. Any other calculator raises `ValueError`,
   because the level of theory could not be recorded.
 
 `ferric.mlip.frames(results)` returns the normalised `Frame` list (and needs no
 ASE for QCSchema inputs); `to_atoms(results)` returns ASE `Atoms` with the
-energy and forces in a `SinglePointCalculator`.
+energy, forces and any stress in a `SinglePointCalculator`.
 
 ## Units
 
@@ -77,6 +145,7 @@ The units are stated in the data, not inherited from the input.
 | positions | Angstrom | Bohr times `BOHR_TO_ANGSTROM` |
 | energy | eV | Hartree times `HARTREE_TO_EV` |
 | forces | eV/Angstrom | minus the gradient, times `HARTREE_TO_EV / BOHR_TO_ANGSTROM` |
+| stress | eV/Angstrom^3 | not in QCSchema; from `FerricCalculator` only, in Hartree/Bohr^3 times `HARTREE_TO_EV / BOHR_TO_ANGSTROM**3` |
 
 The factors are `ferric.units`' (27.211386245988 eV per Hartree, 0.52917721092
 Angstrom per Bohr), the same numbers the Rust crates use; `ase.units` differs
@@ -85,7 +154,13 @@ converts with `ase.units`, so the labels of an `Atoms` input are rescaled to
 `ferric.units`: both input kinds give the same numbers for one calculation.
 A gradient of 1 Hartree/Bohr is a force of
 -51.42208 eV/Angstrom. Every frame carries `energy_unit`, `forces_unit` and
-`positions_unit`.
+`positions_unit`, and `stress_unit` when it has a stress.
+
+The stress is `(1/V) dE/d(strain)`, so a cell under compression has negative
+diagonal components. `Frame.stress` holds six numbers in ASE's Voigt order (xx, yy, zz,
+yz, xz, xy). ASE writes them to extended XYZ as the full nine-component tensor and
+returns the six on reading. Under another `stress_key`, ASE reads the (3, 3) tensor into
+`atoms.info`.
 
 ## Metadata
 
@@ -102,5 +177,6 @@ level of theory.
 | `ferric_version` | The version of the ferric that made the result |
 | `ferric_git_sha`, `ferric_dirty` | The build stamp, `ferric.__build__` (from the result's `provenance.build` for a QCSchema result). Without a stamp, `ferric_git_sha` is `"unknown"` and `ferric_dirty` is absent |
 | `energy_unit`, `forces_unit`, `positions_unit` | The units above |
+| `stress_unit` | The unit above, only on a frame with a stress |
 
 For an `Atoms` input the version and stamp are those of the running ferric.

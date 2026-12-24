@@ -9,7 +9,11 @@ Anchors:
   -27.211386245988 / 0.52917721092 = -51.42208...  eV/Angstrom (the
   well-known 51.42 eV/Angstrom per atomic unit of force).
 * Round trip through ``ase.io.read`` (extxyz) and ``ase.db`` returns the same
-  geometry, energy, forces and level-of-theory metadata.
+  geometry, energy, forces, stress and level-of-theory metadata.
+* Stress: six distinct components pin the Voigt order through both formats, and
+  one periodic run compares the exported label with the driver's own tensor,
+  converted with the constants above. ``test_ase_calculator.py`` checks the
+  calculator's stress against finite differences of the energy.
 * The input is a synthetic QCSchema ``AtomicResult`` (the shape
   ``ferric.qcschema.run`` returns), so the conversion tests need no SCF; one
   test runs the real driver and is the only one that needs the extension to
@@ -224,13 +228,12 @@ def test_asedb_round_trip(tmp_path):
     assert db.count("qc_method=hf") == 2 and db.count("qc_method=pbe") == 0
 
 
-def _ase_to_ferric(value, force=False):
-    """The same label in ferric's constants instead of those of ``ase.units``."""
+def _ase_to_ferric(value, per_bohr=0):
+    """The same label in ferric's constants instead of those of ``ase.units``;
+    ``per_bohr`` is the power of 1/Bohr in its unit (force 1, stress 3)."""
     from ase.units import Bohr, Hartree
 
-    if force:
-        return value * ((HARTREE_EV / BOHR_ANGSTROM) / (Hartree / Bohr))
-    return value * (HARTREE_EV / Hartree)
+    return value * ((HARTREE_EV / BOHR_ANGSTROM**per_bohr) / (Hartree / Bohr**per_bohr))
 
 
 def test_extxyz_custom_label_keys(tmp_path):
@@ -254,6 +257,53 @@ def test_extxyz_custom_label_keys(tmp_path):
         assert atoms.info["qc_method"] == "hf"
 
 
+def test_extxyz_custom_stress_key(tmp_path):
+    """MACE's default key names on a file that mixes a crystal and a molecule:
+    the stress reads back as its tensor, only on the crystal, and ASE's own
+    labels are gone."""
+    pytest.importorskip("ase", reason="ASE is an optional dependency")
+    from ase.io import read
+
+    path = tmp_path / "mace_stress.xyz"
+    inputs = [_cached_crystal(), _result()]
+    mlip.write_extxyz(
+        path,
+        inputs,
+        energy_key="REF_energy",
+        forces_key="REF_forces",
+        stress_key="REF_stress",
+    )
+    text = path.read_text()
+    assert text.count("REF_stress=") == 1 and " stress=" not in text
+    crystal, molecule = read(path, index=":", format="extxyz")
+    (frame, _) = mlip.frames(inputs)
+    np.testing.assert_allclose(
+        crystal.info["REF_stress"],
+        _ase_to_ferric(np.array(STRESS_TENSOR), per_bohr=3),
+        atol=1e-8,
+    )
+    assert crystal.info["REF_energy"] == pytest.approx(frame.energy, abs=1e-8)
+    np.testing.assert_allclose(crystal.arrays["REF_forces"], frame.forces, atol=1e-8)
+    assert crystal.info["stress_unit"] == "eV/Angstrom^3"
+    assert crystal.calc is None or not crystal.calc.results
+    assert "REF_stress" not in molecule.info and "stress_unit" not in molecule.info
+
+
+def test_extxyz_custom_stress_key_alone_leaves_the_calculator(tmp_path):
+    """Only the stress is renamed: energy and forces stay under ASE's names."""
+    pytest.importorskip("ase", reason="ASE is an optional dependency")
+    from ase.io import read
+
+    path = tmp_path / "stress_only.xyz"
+    mlip.write_extxyz(path, _cached_crystal(), stress_key="REF_stress")
+    atoms = read(path, format="extxyz")
+    (frame,) = mlip.frames(_cached_crystal())
+    assert "stress" not in atoms.calc.results
+    assert atoms.info["REF_stress"].shape == (3, 3)
+    assert atoms.get_potential_energy() == pytest.approx(frame.energy, abs=1e-8)
+    np.testing.assert_allclose(atoms.get_forces(), frame.forces, atol=1e-8)
+
+
 def test_extxyz_one_custom_key_keeps_the_other_standard(tmp_path):
     pytest.importorskip("ase", reason="ASE is an optional dependency")
     from ase.io import read
@@ -274,12 +324,18 @@ def test_extxyz_one_custom_key_keeps_the_other_standard(tmp_path):
         {"energy_key": "forces"},
         {"forces_key": "positions"},
         {"energy_key": "REF", "forces_key": "REF"},
+        {"stress_key": "has space"},
+        {"stress_key": "stress_unit"},
+        {"stress_key": "energy"},
+        {"stress_key": "virial"},
+        {"forces_key": "stress"},
+        {"energy_key": "REF", "stress_key": "REF"},
     ],
 )
 def test_extxyz_bad_label_keys_refuse(keys, tmp_path):
     pytest.importorskip("ase", reason="ASE is an optional dependency")
     with pytest.raises(ValueError, match="_key"):
-        mlip.write_extxyz(tmp_path / "bad.xyz", _result(), **keys)
+        mlip.write_extxyz(tmp_path / "bad.xyz", _cached_crystal(), **keys)
     assert not (tmp_path / "bad.xyz").exists()
 
 
@@ -320,7 +376,7 @@ def test_ase_atoms_with_ferric_calculator_composes():
     calc.results = {"energy": -2000.0, "free_energy": -2000.0, "forces": forces}
     (f,) = mlip.frames(atoms)
     assert f.energy == pytest.approx(_ase_to_ferric(-2000.0), rel=1e-14)
-    np.testing.assert_allclose(f.forces, _ase_to_ferric(forces, force=True), rtol=1e-14)
+    np.testing.assert_allclose(f.forces, _ase_to_ferric(forces, per_bohr=1), rtol=1e-14)
     assert f.info["qc_method"] == "dft" and f.info["qc_functional"] == "pbe"
     assert f.info["qc_dispersion"] == "d3bj" and f.info["qc_basis"] == "sto-3g"
     assert (f.info["qc_charge"], f.info["qc_multiplicity"]) == (0, 1)
@@ -355,7 +411,7 @@ def test_atoms_export_keeps_raw_labels_under_constraints():
     atoms, _, forces = _cached_water()
     atoms.set_constraint(FixAtoms(indices=[0]))
     (f,) = mlip.frames(atoms)
-    np.testing.assert_allclose(f.forces, _ase_to_ferric(forces, force=True), rtol=1e-14)
+    np.testing.assert_allclose(f.forces, _ase_to_ferric(forces, per_bohr=1), rtol=1e-14)
     assert f.forces[0, 2] == pytest.approx(0.3, rel=1e-7)
 
 
@@ -374,6 +430,151 @@ def test_atoms_export_never_starts_a_calculation(missing, monkeypatch):
     monkeypatch.setattr(calc, "calculate", boom)
     with pytest.raises(ValueError, match="never computes"):
         mlip.frames(atoms)
+
+
+# Six distinct values: any swap of the Voigt order (xx, yy, zz, yz, xz, xy) shows.
+STRESS = np.array([0.11, -0.22, 0.33, 0.044, -0.055, 0.066])
+STRESS_TENSOR = [[0.11, 0.066, -0.055], [0.066, -0.22, 0.044], [-0.055, 0.044, 0.33]]
+CELL = np.array([[4.0, 0.0, 0.0], [0.3, 4.2, 0.0], [0.1, -0.2, 4.5]])
+
+
+def _cached_crystal(stress=STRESS):
+    """A periodic H2 with cached labels, as one calculate() call leaves them."""
+    from ase import Atoms
+    from ferric.ase import FerricCalculator
+
+    atoms = Atoms("H2", positions=[(0.1, 0, 0), (0.1, 0, 0.74)], cell=CELL, pbc=True)
+    calc = FerricCalculator(method="rhf", basis="sto-3g")
+    atoms.calc = calc
+    calc.atoms = atoms.copy()
+    calc.results = {
+        "energy": -30.0,
+        "free_energy": -30.0,
+        "forces": np.array([[0.0, 0.0, 0.3], [0.0, 0.0, -0.3]]),
+    }
+    if stress is not None:
+        calc.results["stress"] = stress.copy()
+    return atoms
+
+
+def test_atoms_stress_is_exported_when_cached():
+    pytest.importorskip("ase", reason="ASE is an optional dependency")
+    atoms = _cached_crystal()
+    (f,) = mlip.frames(atoms)
+    np.testing.assert_allclose(f.stress, _ase_to_ferric(STRESS, per_bohr=3), rtol=1e-14)
+    np.testing.assert_array_equal(f.cell, CELL)
+    assert f.info["stress_unit"] == "eV/Angstrom^3"
+    # a copy: editing the frame must not edit the calculator's cache
+    f.stress[0] = 9.0
+    assert atoms.calc.results["stress"][0] == STRESS[0]
+
+
+def test_stress_round_trips_through_both_formats(tmp_path):
+    pytest.importorskip("ase", reason="ASE is an optional dependency")
+    from ase.db import connect
+    from ase.io import read
+
+    atoms = _cached_crystal()
+    mlip.write_extxyz(tmp_path / "s.xyz", atoms)
+    mlip.write_asedb(tmp_path / "s.db", atoms)
+    row = connect(str(tmp_path / "s.db")).get(1)
+    for back in (read(tmp_path / "s.xyz", format="extxyz"), row.toatoms()):
+        assert back.pbc.all()
+        np.testing.assert_allclose(back.cell, CELL, atol=1e-8)
+        np.testing.assert_allclose(back.get_stress(), STRESS, atol=1e-8)
+        np.testing.assert_allclose(
+            back.get_stress(voigt=False), STRESS_TENSOR, atol=1e-8
+        )
+    assert row.stress_unit == "eV/Angstrom^3"
+
+
+def test_frames_without_stress_are_written_without_one(tmp_path):
+    """No stress is an absent label, not zeros, and leaves the file as it was."""
+    pytest.importorskip("ase", reason="ASE is an optional dependency")
+    from ase.calculators.calculator import PropertyNotImplementedError
+    from ase.db import connect
+    from ase.io import read
+
+    water, _, _ = _cached_water()
+    inputs = [_result(), water, _cached_crystal(stress=None)]
+    for f in mlip.frames(inputs):
+        assert f.stress is None and "stress_unit" not in f.info
+    mlip.write_extxyz(tmp_path / "n.xyz", inputs)
+    mlip.write_asedb(tmp_path / "n.db", inputs)
+    assert "stress" not in (tmp_path / "n.xyz").read_text()
+    rows = [row.toatoms() for row in connect(str(tmp_path / "n.db")).select()]
+    for back in read(tmp_path / "n.xyz", index=":", format="extxyz") + rows:
+        assert "stress" not in back.calc.results
+        with pytest.raises(PropertyNotImplementedError):
+            back.get_stress()
+
+
+def test_mixed_file_keeps_stress_on_the_right_frame(tmp_path):
+    pytest.importorskip("ase", reason="ASE is an optional dependency")
+    from ase.io import read
+
+    path = tmp_path / "mixed.xyz"
+    assert mlip.write_extxyz(path, [_result(), _cached_crystal()]) == 2
+    molecule, crystal = read(path, index=":", format="extxyz")
+    assert "stress" not in molecule.calc.results
+    np.testing.assert_allclose(crystal.get_stress(), STRESS, atol=1e-8)
+
+
+def test_hand_built_frame_and_weight_reach_the_file(tmp_path):
+    """A Frame built without stress_unit still states it, the caller's info dict is
+    left alone, and a per-frame weight (the guide's MACE recipe) is written."""
+    pytest.importorskip("ase", reason="ASE is an optional dependency")
+    from ase.io import read
+
+    info = {"qc_method": "hf"}
+    crystal = mlip.Frame(
+        ("H",), np.zeros((1, 3)), -1.0, np.zeros((1, 3)), info, CELL, STRESS
+    )
+    (molecule,) = mlip.frames(_result())
+    molecule.info["config_stress_weight"] = 0.0
+    path = tmp_path / "hand.xyz"
+    mlip.write_extxyz(path, [crystal, molecule])
+    a, b = read(path, index=":", format="extxyz")
+    assert a.info["stress_unit"] == "eV/Angstrom^3" and info == {"qc_method": "hf"}
+    assert b.info["config_stress_weight"] == 0.0 and "stress_unit" not in b.info
+
+
+def test_real_periodic_stress_exports_the_drivers_tensor(tmp_path):
+    """End to end: one calculation for all three labels, then the file's stress is
+    the driver's symmetrised Hartree/Bohr^3 tensor in eV/Angstrom^3."""
+    pytest.importorskip("ase", reason="ASE is an optional dependency")
+    from ase import Atoms
+    from ase.io import read
+    from ferric.ase import FerricCalculator
+
+    # The off-axis H2 cell of test_ase_calculator.py's finite-difference check.
+    atoms = Atoms(
+        "H2",
+        positions=np.array([(0.3, 0.2, 0.1), (0.35, 0.12, 1.5)]) * BOHR_ANGSTROM,
+        cell=np.eye(3) * 4.0 * BOHR_ANGSTROM,
+        pbc=True,
+    )
+    atoms.calc = FerricCalculator(
+        method="rhf", basis="sto-3g", options={"omega_ang": 0.8 / BOHR_ANGSTROM}
+    )
+    atoms.calc.calculate(atoms, ["energy", "forces", "stress"])
+    sigma = np.asarray(atoms.calc.ferric_result.stress())
+    expected = 0.5 * (sigma + sigma.T) * HARTREE_EV / BOHR_ANGSTROM**3
+    assert np.abs(expected).max() > 1e-3, "trivial stress, the check is vacuous"
+
+    path = tmp_path / "crystal.xyz"
+    mlip.write_extxyz(path, atoms)
+    back = read(path, format="extxyz")
+    # The label itself is exact to rounding; extended XYZ keeps eight decimals.
+    (frame,) = mlip.frames(atoms)
+    np.testing.assert_allclose(
+        frame.stress,
+        expected[[0, 1, 2, 1, 0, 0], [0, 1, 2, 2, 2, 1]],
+        rtol=1e-13,
+        atol=1e-16,
+    )
+    np.testing.assert_allclose(back.get_stress(voigt=False), expected, atol=1e-8)
+    np.testing.assert_allclose(back.get_forces(), frame.forces, atol=1e-8)
 
 
 def test_real_qcschema_gradient_converts_exactly():
