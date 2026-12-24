@@ -292,7 +292,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | Label | Section | Sources | Code | Status |
 |---|---|---|---|---|
 | `drpa-three-ways` | dRPA three ways: frequency integral, plasmon formula, ring amplitudes | S `rpa_drpa_pdep_sympy.py`†; R drpa; P derivation §7–9 | `ferric-rpa/src/energy.rs::rpa_correlation_energy`, `ferric-rpa/src/diagnostics.rs::ri_drpa_energy`, `ferric-mp2/src/drpa_amplitude.rs::canonical_plasmon_drpa` | ready |
-| `quadratures` | Imaginary-frequency quadratures | none | `ferric-rpa/src/quadrature.rs::{build_quadrature,chebyshev_tan_nodes,gauss_legendre_nodes}` | ready |
+| `quadratures` | Imaginary-frequency quadratures | none | `ferric-rpa/src/quadrature.rs::build_quadrature`; `ferric-quadrature/src/frequency.rs::{gauss_legendre_nodes,chebyshev_tan_nodes}` | ready |
 | `pdep` | Projective dielectric eigenpotentials | S `rpa_drpa_pdep_sympy.py`†; R pdep-rpa; W §7 | `ferric-rpa/src/lib.rs::run_pdep_rpa`, `ferric-rpa/src/sternheimer.rs::{dielectric_matrix,dielectric_apply}`, `ferric-rpa/src/static_eigs.rs::full_rank_static_eigs` | ready |
 | `open-shell-dielectric` | Open-shell dielectric | R u-pdep-rpa | `ferric-rpa/src/lib.rs::run_u_pdep_rpa`, `ferric-rpa/src/sternheimer.rs::dielectric_matrix_unrestricted` | ready |
 | `laplace-ao-chi0` | Imaginary-time and AO forms of $\chi_0$ | none | `ferric-rpa/src/laplace_chi0.rs::dielectric_matrix_laplace`, `ferric-rpa/src/ao_rpa.rs::ao_rpa_correlation_energy` | ready |
