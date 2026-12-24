@@ -1,6 +1,6 @@
 """ferric.solvers: Davidson, RPA Davidson, DIIS and preconditioned CG.
 
-Two layers. The pure-numpy tests check each solver against numpy.linalg on
+Two layers. The first tests check each solver against numpy.linalg on
 random operators and exercise the restart, linear-dependence, stall and
 non-convergence paths. The integration tests build operators on ferric's
 blocks and check the solvers reproduce ferric's own drivers:
@@ -23,30 +23,15 @@ misses np.linalg.solve.
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from pathlib import Path
 
+import ferric
 import numpy as np
 import pytest
-
-try:
-    import ferric
-    from ferric import solvers
-except ImportError:  # extension missing: load the pure module by path
-    ferric = None
-    _path = Path(__file__).resolve().parents[1] / "python" / "ferric" / "solvers.py"
-    _spec = importlib.util.spec_from_file_location("ferric_solvers_standalone", _path)
-    solvers = importlib.util.module_from_spec(_spec)
-    # dataclass resolves its module through sys.modules (CPython 3.10 fails without).
-    sys.modules[_spec.name] = solvers
-    _spec.loader.exec_module(solvers)
+from ferric import solvers
 
 ROOT = Path(__file__).resolve().parents[3]
 WATER = ROOT / "testdata" / "molecules" / "water.xyz"
-needs_ferric = pytest.mark.skipif(
-    ferric is None, reason="ferric extension not importable"
-)
 
 
 def _sym_dd(n, seed, spread=1.0, offdiag=0.05):
@@ -195,8 +180,7 @@ def test_davidson_raises_convergence_error_with_the_last_iterate():
     assert isinstance(info.value, RuntimeError)
     result = info.value.result
     assert result.n_iter == 3 and not result.converged.all()
-    if ferric is not None and hasattr(ferric, "ConvergenceError"):
-        assert solvers.ConvergenceError is ferric.ConvergenceError
+    assert solvers.ConvergenceError is ferric.ConvergenceError
 
 
 def test_davidson_rejects_bad_arguments():
@@ -338,14 +322,14 @@ def test_diis_tuple_and_list_structure_round_trips():
         )
 
 
-def test_diis_drops_oldest_on_a_singular_b_matrix():
+def test_diis_leaves_out_dependent_errors():
     diis = solvers.Diis(max_vecs=5)
     e = np.array([1.0, 2.0, 3.0])
     assert np.array_equal(diis.update(np.array([1.0]), e), [1.0])
-    # The same error twice: B is exactly singular; the oldest pair is dropped.
+    # The same error twice: B is exactly singular, so the newest x comes back.
     out = diis.update(np.array([5.0]), e)
-    assert np.isfinite(out).all() and len(diis) == 1
     np.testing.assert_allclose(out, [5.0])
+    assert len(diis) == 2
     # start delays extrapolation; a zero error returns the newest x.
     d2 = solvers.Diis(start=3)
     assert d2.update(7.0, 1.0) == 7.0
@@ -429,32 +413,80 @@ def test_solve_linear_tiny_rhs_does_not_underflow_to_converged_zero():
     assert zero.converged.all() and zero.n_iter == 0 and zero.n_matvec == 0
 
 
-def test_davidson_rpa_subspace_never_exceeds_max_space(monkeypatch):
-    MAX_SPACE = 6
-    # The collapse basis (up to 2 nroots columns) plus the appended corrections
-    # (up to 2 per unconverged root) used to reach 4 nroots > max_space.
+@pytest.mark.parametrize("max_space", [6, 8])
+def test_davidson_rpa_subspace_never_exceeds_max_space(max_space):
+    # 60 dimensions, so the products of an orthonormal block of the subspace
+    # and the room left for it are what the cap allows: two roots ask for up to
+    # four corrections, and a collapse leaves up to max_space - 2 vectors.
     a, b = _rpa_pair(60, 3)
-    sizes = []
-    real_eigh = np.linalg.eigh
+    blocks = []
 
-    def spy(x, *args, **kw):
-        sizes.append(x.shape[0])
-        return real_eigh(x, *args, **kw)
+    def apb(v):
+        blocks.append(v.copy())
+        return (a + b) @ v
 
-    monkeypatch.setattr(np.linalg, "eigh", spy)
     res = solvers.davidson_rpa(
-        lambda v: (a + b) @ v,
+        apb,
         lambda v: (a - b) @ v,
         np.diag(a),
         2,
         tol=1e-6,
         max_iter=500,
-        max_space=MAX_SPACE,
+        max_space=max_space,
     )
-    monkeypatch.undo()
-    assert res.n_restart > 0 and max(sizes) <= MAX_SPACE
+    assert res.n_restart > 0
+    # Between collapses the blocks are orthonormal to each other, so a run of
+    # them is one subspace: none is wider than the cap.
+    run = np.zeros((60, 0))
+    for v in blocks:
+        joined = np.hstack([run, v])
+        orthonormal = np.abs(joined.T @ joined - np.eye(joined.shape[1])).max() < 1e-10
+        run = joined if orthonormal else v
+        assert run.shape[1] <= max_space
     w = np.linalg.eigvals(np.block([[a, b], [-b, -a]])).real
     np.testing.assert_allclose(res.eigenvalues, np.sort(w[w > 0])[:2], atol=1e-5)
+
+
+@pytest.mark.parametrize("symmetric", [True, False])
+def test_davidson_nonpositive_roots_guess_and_all_roots(symmetric):
+    # The Rust drivers count roots above a floor and pick their own start; here
+    # negative eigenvalues are roots and the guess is used.
+    a = _sym_dd(40, 14) - 20.0 * np.eye(40)
+    if not symmetric:
+        t = np.eye(40) + 0.01 * np.random.default_rng(15).standard_normal((40, 40))
+        a = t @ a @ np.linalg.inv(t)
+    w = np.sort(np.linalg.eigvals(a).real)
+    guess = np.random.default_rng(16).standard_normal((40, 5))
+    res = solvers.davidson(
+        lambda v: a @ v, np.diag(a), 3, guess=guess, tol=1e-9, symmetric=symmetric
+    )
+    assert w[0] < 0.0
+    np.testing.assert_allclose(res.eigenvalues, w[:3], atol=1e-9)
+    small = a[:4, :4]
+    res = solvers.davidson(
+        lambda v: small @ v, np.diag(small), 4, tol=1e-9, symmetric=symmetric
+    )
+    np.testing.assert_allclose(
+        res.eigenvalues, np.sort(np.linalg.eigvals(small).real), atol=1e-9
+    )
+
+
+def test_solve_linear_continues_a_drifted_recurrence():
+    # The product carries an error the recursive residual does not see until it
+    # is formed again; the solve goes on from the true residual.
+    a = _spd(30, 17)
+    b = np.ones((30, 2))
+    calls = []
+
+    def matvec(v):
+        calls.append(v.shape[1])
+        noise = 1e-7 if len(calls) == 2 else 0.0
+        return a @ v + noise * v
+
+    res = solvers.solve_linear(matvec, b, precond=np.diag(a), tol=1e-11, max_iter=500)
+    true = np.linalg.norm(b - a @ res.x, axis=0)
+    assert np.all(true <= 1e-11 * np.linalg.norm(b, axis=0) * 1.01)
+    assert res.n_matvec == sum(calls)
 
 
 def test_solve_linear_scales_by_max_component_not_overflowing_norm():
@@ -517,7 +549,6 @@ def _df_response_ops(ints, aux, scf):
     return a_op, b_op, delta
 
 
-@needs_ferric
 def test_davidson_cis_matches_run_tddft_tda(water_dz):
     mol, bs, aux, ints, scf = water_dz
     a_op, _, delta = _df_response_ops(ints, aux, scf)
@@ -528,7 +559,6 @@ def test_davidson_cis_matches_run_tddft_tda(water_dz):
     )
 
 
-@needs_ferric
 def test_davidson_rpa_matches_run_tddft_rpa(water_dz):
     mol, bs, aux, ints, scf = water_dz
     a_op, b_op, delta = _df_response_ops(ints, aux, scf)
@@ -582,7 +612,6 @@ def _apb_jk(ints, c, e, no):
     return apply, delta
 
 
-@needs_ferric
 def test_davidson_on_jk_gives_dense_rhf_stability_eigenvalues(water_631g_exact):
     _, _, ints, _, c, e, no = water_631g_exact
     apply, delta = _apb_jk(ints, c, e, no)
@@ -601,7 +630,6 @@ def test_davidson_on_jk_gives_dense_rhf_stability_eigenvalues(water_631g_exact):
     assert res.eigenvalues[0] > 0  # the RHF solution is a minimum
 
 
-@needs_ferric
 def test_solve_linear_cphf_matches_ferric_cphf(water_631g_exact):
     _, _, ints, _, c, e, no = water_631g_exact
     apply, delta = _apb_jk(ints, c, e, no)
@@ -629,7 +657,6 @@ def test_solve_linear_cphf_matches_ferric_cphf(water_631g_exact):
     assert np.all(np.diag(alpha) > 1.0)  # a.u., water 6-31G is ~ 3-8
 
 
-@needs_ferric
 def test_diis_rhf_from_blocks_matches_run_rhf(water_631g_exact):
     _, _, ints, scf, *_ = water_631g_exact
     s, h = ints.overlap(), ints.hcore()
