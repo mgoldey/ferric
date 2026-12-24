@@ -321,6 +321,24 @@ CASES = [
         ],
     ),
     (
+        "ts_volume_ratio_sympy.py",
+        20,
+        [
+            ("c6 = x * x * c6_free", "c6 = x * c6_free", "FAIL [frequency-unchanged]"),
+            ("MOMENT = 3  #", "MOMENT = 2  #", "FAIL [volume-scales-as-cube]"),
+            (
+                "g = -(r / z**2 + r**2 / (2 * z)) * phi0",
+                "g = -(r / z**2) * phi0",
+                "FAIL [hydrogenic-exponent]",
+            ),
+            (
+                'EPS = mp.mpf("1e-12")',
+                'EPS = mp.mpf("1e-60")',
+                "FAIL [isolated-atom-floor]",
+            ),
+        ],
+    ),
+    (
         "laplace_open_shell_sos_sympy.py",
         15,
         [

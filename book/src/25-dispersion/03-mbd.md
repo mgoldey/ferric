@@ -559,8 +559,10 @@ term by term:
 | relaxation | $\sum_{ai}Z_{ai}\,\partial F_{ai}/\partial\mathbf R_B$ with the Kohn–Sham Z-vector driven by $\mathbf Q$ | `ferric_scf::zvector_ks` |
 
 The free-atom volumes use the same lattice
-(`FreeAtomVolumeQuadrature::Lattice`), so a lattice error in the free-atom
-denominator cancels against the same error in the molecular volumes. The
+(`FreeAtomVolumeQuadrature::Lattice`), so the error of the 0.2 Bohr spacing in
+the free-atom denominator cancels against the same error in the molecular
+volumes. The truncation at 6 Bohr does not cancel; its size is in
+@sec:casimir-polder-c6-volume-ratio. The
 density derivative is
 `ferric-scf/src/properties/hirshfeld_grid.rs::hirshfeld_volume_density_derivative`:
 
