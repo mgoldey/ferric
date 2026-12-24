@@ -15,6 +15,17 @@ the files only.
 
 ### Changed
 
+- **SC-NEVPT2 no longer depends on the thread count when orbitals are
+  degenerate.** The strongly contracted energy depends on how degenerate core or
+  virtual orbitals are oriented inside their group, and that was left to the
+  eigensolver: N2 / 6-31G CAS(6,6) moved by up to 1.8e-7 Ha with the number of
+  BLAS threads, all of it in `Srs`. Degenerate orbitals now lie along the
+  molecule's own symmetry axes, as in PySCF with `symmetry=True`.
+  `examples/n2-nevpt2.toml` gives -109.0832800045 Ha (was -109.0832798283 to
+  -109.0832800042). Molecules without degenerate orbitals are unchanged.
+  `run_casscf(canonicalize=True)` orients its core and virtual orbitals the same
+  way, and Python has the step as `canonical_orbitals`.
+
 - **The RI-J tensor is f64 unless f32 is named.** An energy with RI-J alone (a
   pure or range-separated functional, RIJCOSX) stored it in f32 by default, and
   a tensor that did not fit memory changed to Split-RI-J in f64, so the energy

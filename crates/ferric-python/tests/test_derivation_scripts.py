@@ -952,6 +952,7 @@ CASES = [
         "nevpt2_sympy.py",
         10,
         [
+            ("qx, qy, _ = axis_charges()", "qx = qy = 1", "FAIL O5"),
             (
                 'a -= perm(x["f3ca"], (1, 4, 0, 2, 5, 3))',
                 'a += perm(x["f3ca"], (1, 4, 0, 2, 5, 3))',
