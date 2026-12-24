@@ -596,7 +596,7 @@ pub(crate) fn run_tddft(
                 solve_ks_ladder_reference(file, &sys, cfg, &df_guess)?;
             (scf, read_from)
         };
-        (scf, read_from, grid)
+        (scf, read_from, Some(grid))
     } else {
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
             .ri_k_local(scf_ri_k_local)
@@ -614,15 +614,11 @@ pub(crate) fn run_tddft(
         } else {
             solve_rhf_reference(file, "run_tddft", &sys, &scf_cfg, &df_guess)?
         };
-        (
-            scf,
-            read_from,
-            ferric_dft::grid::AtomicGridConfig::default(),
-        )
+        (scf, read_from, None)
     };
     let scf = scf.into_converged().map_err(make_err)?;
 
-    let grid_used = functional.map(|_| {
+    let grid_used = grid.as_ref().map(|grid| {
         (
             grid.n_radial,
             grid.n_angular,

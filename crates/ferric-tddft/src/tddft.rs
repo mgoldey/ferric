@@ -82,6 +82,7 @@ use ferric_mp2::mo_factors::{
     usable_source_budget, MoPair, ROW_GRID,
 };
 use ferric_mp2::rimp2::{eri3_budget_bytes, mo_stream_scratch_bytes, MO_STREAM_CHUNK};
+use ferric_scf::ks_gradient::KsGradGrids;
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_solve::casida::davidson_casida;
 use ferric_solve::response::davidson_tda;
@@ -236,10 +237,12 @@ pub struct TddftConfig {
     /// hybrid takes its c_sr, c_lr and ω from libxc; a functional without a
     /// complete kernel (VV10) is refused.
     pub xc: Option<String>,
-    /// Integration grid for the f_xc kernel. Must match the grid the reference
-    /// SCF used (`KsGradGrids::from_config` of its configuration, main grid), or the kernel is evaluated on a different quadrature than
-    /// the density it linearizes. Ignored for an HF reference.
-    pub grid: AtomicGridConfig,
+    /// Integration grid for the f_xc kernel. `None` (default) takes the grid
+    /// the reference SCF ran on ([`Self::response_grid`]); another grid
+    /// evaluates the kernel on a different quadrature than the density it
+    /// linearizes. Ignored for an HF reference. The grid a run used is
+    /// [`TddftResult::grid`].
+    pub grid: Option<AtomicGridConfig>,
     /// Override the exact-exchange fraction on the `−c_HF` terms. `None`
     /// (default) takes it from `xc` (1 for an HF reference). An override is a
     /// deliberate model change and is only accepted WITH a functional: an HF
@@ -281,8 +284,17 @@ pub struct TddftConfig {
 }
 
 impl TddftConfig {
-    /// `n_roots` singlets by `method` on an HF reference, default grid, no
-    /// budget pin and no `c_HF` override. Set `xc` for a KS reference.
+    /// The f_xc kernel's grid of a run on reference `scf`: [`Self::grid`] when
+    /// set, else the grid `scf` recorded, else the default of [`Self::xc`]
+    /// ([`KsGradGrids::from_result`]). `None` for an HF reference.
+    pub fn response_grid(&self, scf: &ScfResult) -> Option<AtomicGridConfig> {
+        let xc = self.xc.as_deref()?;
+        let recorded = || KsGradGrids::from_result(scf, xc).main;
+        Some(self.grid.clone().unwrap_or_else(recorded))
+    }
+
+    /// `n_roots` singlets by `method` on an HF reference, no budget pin and no
+    /// `c_HF` override. Set `xc` for a KS reference; its grid is the SCF's.
     pub fn new(n_roots: usize, method: TddftMethod) -> Self {
         Self {
             n_roots,
@@ -291,15 +303,15 @@ impl TddftConfig {
         }
     }
 
-    /// Three TDA singlets on an HF reference: production grid, automatic
-    /// solver, no budget pin and no `c_HF` override.
+    /// Three TDA singlets on an HF reference: automatic solver, no budget pin
+    /// and no `c_HF` override.
     fn hf_singlets() -> Self {
         Self {
             n_roots: 3,
             method: TddftMethod::Tda,
             memory_budget_bytes: None,
             xc: None,
-            grid: AtomicGridConfig::production(),
+            grid: None,
             c_hf_override: None,
             solver: TddftSolver::Auto,
             davidson: DavidsonSettings::default(),
@@ -360,6 +372,9 @@ pub struct TddftResult {
     /// every KS reference — there is no kernel-less DFT path — and false only
     /// for an HF reference, where the kernel is identically zero.
     pub fxc_included: bool,
+    /// The grid of the f_xc kernel ([`TddftConfig::response_grid`]); `None` for
+    /// an HF reference.
+    pub grid: Option<AtomicGridConfig>,
     /// The response kernel the roots were computed with (copied from the
     /// config); `Hartree` means `c_hf = c_lr = 0` and no f_xc by construction.
     pub kernel: ResponseKernel,
@@ -2181,7 +2196,8 @@ fn transition_properties(
 ///
 ///   * HF reference: `c_HF = 1`, no kernel — CIS (TDA) or TDHF (Casida).
 ///   * LDA / GGA / global hybrid / τ-only meta-GGA: `c_HF` from the
-///     functional, kernel from [`ferric_dft::lr_kernel`] on `config.grid`.
+///     functional, kernel from [`ferric_dft::lr_kernel`] on
+///     [`TddftConfig::response_grid`].
 ///
 /// Coulomb and exchange integrals are RI (Coulomb metric) over `dfbs`.
 /// `config.solver` picks the dense or the Davidson eigensolver (module docs).
@@ -2252,10 +2268,12 @@ pub fn run_tddft(
     let dim = space.dim();
     let solver = config.solver.resolve(dim, config.n_roots.min(dim));
 
+    let grid = config.response_grid(scf);
     let points = acc.time("f_xc kernel setup", || {
         xc_def
             .as_ref()
-            .map(|_| kernel_points(mol, &config.grid))
+            .zip(grid.as_ref())
+            .map(|(_, g)| kernel_points(mol, g))
             .transpose()
     })?;
     dense_storage_notice("TDDFT", solver, space.dim())?;
@@ -2341,6 +2359,7 @@ pub fn run_tddft(
         s2: vec![restricted_s2(config.spin); roots.omega.len()],
         s2_reference: 0.0,
         fxc_included,
+        grid,
         kernel: config.kernel,
         solver,
         amplitudes,
@@ -3095,7 +3114,7 @@ mod tests {
             n_roots: 5,
             method,
             xc: xc.map(str::to_string),
-            grid: AtomicGridConfig::production(),
+            grid: Some(AtomicGridConfig::production()),
             solver,
             spin,
             ..TddftConfig::default()

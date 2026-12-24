@@ -42,6 +42,12 @@ the files only.
   so after an SCF on another grid they missed the gradient of its energy by up
   to ~3e-4 Ha/Bohr. The CLI and Python already passed the SCF's grid. The GW
   `V_xc` correction takes its grid from the same record.
+- **TDDFT from Rust takes its kernel grid from the reference SCF.**
+  `TddftConfig::grid` and `TdaDftConfig::grid` are now `Option`s; unset, the
+  kernel runs on the grid the SCF recorded. They defaulted to 75 x 302 for every
+  functional, so a meta-GGA response, or one after an SCF on a set grid, could
+  run on another grid than its reference. `TddftResult::grid` reports the grid.
+  The CLI and Python already passed the SCF's grid.
 - **`hessian = "auto"` stays analytic for RKS and UKS at any size.** It fell to
   finite differences when the response's basis functions on the grid took more
   than 2 GiB, and `"analytic-moving-grid"` refused such a system. The response

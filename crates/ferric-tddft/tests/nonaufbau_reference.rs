@@ -58,7 +58,7 @@ fn tda_of_a_state_that_is_not_aufbau_matches_pyscf() {
         let config = TddftConfig {
             n_roots: PYSCF.len(),
             method: TddftMethod::Tda,
-            grid: grid(),
+            grid: Some(grid()),
             xc: Some("LDA".into()),
             solver,
             ..Default::default()

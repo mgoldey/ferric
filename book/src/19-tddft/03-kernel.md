@@ -19,7 +19,7 @@ incomplete. A refused functional costs only the error message.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-tddft/src/tddft.rs::resolve_response_xc`, `ferric-dft/src/lr_kernel.rs::resolve_response_xc`, `ferric-dft/src/grid.rs::response_default_grid` |
+| Rust | `ferric-tddft/src/tddft.rs::resolve_response_xc`, `ferric-dft/src/lr_kernel.rs::resolve_response_xc`, `ferric-tddft/src/tddft.rs::TddftConfig::response_grid` |
 | CLI | `[tddft] xc`, `c_hf` |
 
 ## The gate {#kernel-gate}
@@ -88,11 +88,11 @@ both available (section @sec:triplets). UHF and UKS references take the
 spin-conserving problem of section @sec:unrestricted through the same gate; ROHF and
 ROKS references are refused there.
 
-The kernel is evaluated on `TddftConfig.grid`, the grid of the reference
-SCF. For a meta-GGA the default is 150 × 434 with NWChem radial pruning
-(`ferric-dft/src/grid.rs::response_default_grid`, which returns
-`AtomicGridConfig::meta_gga_response`), because the $\tau$ kernel is more
-grid-sensitive than the LDA and GGA ones. The finer default keeps the
+The kernel is evaluated on the grid of the reference SCF, which the SCF
+result records, unless `TddftConfig::grid` names another. For a meta-GGA the
+SCF's default is 150 × 434 with NWChem radial pruning
+(`ferric-dft/src/grid.rs::AtomicGridConfig::for_functional`), because the
+$\tau$ terms are more grid-sensitive than the LDA and GGA ones. The finer default keeps the
 radial pruning and raises the shell count, so the thinned atoms still have
 enough shells (section @sec:kernel-grid-sensitivity measures it). An
 explicit grid key wins.
@@ -162,7 +162,7 @@ TDDFT excitation energies".
 |---|---|---|
 | B3LYP roots vs PySCF on the reference's flat 75 × 110 grid (implementation error at a fixed grid) | $\le 2.8\times10^{-6}$ eV | `crates/ferric-tddft/tests/validation_tddft.rs` |
 | r2SCAN water roots, 150 × 434 default vs flat 200 × 974 | $7.8\times10^{-5}$ eV (6-31G), $1.0\times10^{-5}$ eV (aug-cc-pVDZ) | `water_631g_r2scan_default_grid_matches_fine_flat_grid` in the same file |
-| r2SCAN on the default KS grid (75 × 302) vs flat 200 × 974 (grid error; against PySCF on one flat 75 × 110 grid the roots agree to $2.1\times10^{-6}$ eV) | $1.4\times10^{-3}$ eV | the same |
+| r2SCAN on the 75 × 302 grid vs flat 200 × 974 (grid error; against PySCF on one flat 75 × 110 grid the roots agree to $2.1\times10^{-6}$ eV) | $1.4\times10^{-3}$ eV | the same |
 
 ## The Hartree-only kernel (direct RPA) {#kernel-hartree}
 

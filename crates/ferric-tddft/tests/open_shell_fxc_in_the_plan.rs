@@ -47,7 +47,7 @@ fn every_pool_the_disk_tier_fits_runs_under_auto() {
             solver: TddftSolver::Dense,
             memory_budget_bytes: Some(capacity),
             xc: Some("PBE0".to_string()),
-            grid: grid.clone(),
+            grid: Some(grid.clone()),
             ..Default::default()
         };
         let r = run_tddft(&mol, &obs, &dfbs, &uks, &cfg);

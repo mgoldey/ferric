@@ -85,7 +85,7 @@ fn empty_and_zero_charges_reproduce_the_vacuum_roots_bit_for_bit() {
                 let cfg = TddftConfig {
                     n_roots: 5,
                     method,
-                    grid: grid.clone(),
+                    grid: Some(grid.clone()),
                     xc: xc.map(str::to_string),
                     solver: TddftSolver::Dense,
                     ..Default::default()
