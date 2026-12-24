@@ -60,7 +60,7 @@ LAYERS = [
 # edge is gone fails, so the list only holds what exists.
 SAME_LAYER = {
     ("ferric-tensors", "ferric-tensor-macro"): "a procedural macro needs its own crate",
-    ("ferric-integrals", "ferric-quadrature"): "the ECP and Gaussian-geminal integrals use its Gauss-Legendre rules",
+    ("ferric-integrals", "ferric-quadrature"): "ECP radial integrals use its rules",
     ("ferric-mm", "ferric-md"): "force-field dynamics uses the shared integrators",
     ("ferric-gw", "ferric-rpa"): "GW builds on the RPA screened interaction",
     ("ferric-pbc", "ferric-rpa"): "periodic RPA uses the molecular frequency integral",

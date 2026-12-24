@@ -25,7 +25,7 @@ ENTRIES = [
     ("boys_fwd.h", "edd0891d88927640781d8f20f7a45adb58c5f06fc6e42cc78509905302df655d",  # pragma: allowlist secret
      "0e5b0efff5886de9d3a335094449f2be07900e78b9c6808161b8097593bc9ac3",  # pragma: allowlist secret
      "3038faa49cbfbd8989da854d292000623c0cb75cdce3d1be7746e0280b6ab71e"),  # pragma: allowlist secret
-    ("boys.h", "bc4d513e012588ce94cedd43b8af1bef6f9f01982a446505263428d5d764c89e",  # pragma: allowlist secret
+    ("boys.h", "551cbf66892cacdea0ad22a0e3f15e447a5bccca521885af413eb6d7790caabf",  # pragma: allowlist secret
      "880592b9026352c871c96877a43788edd22edb0b1057ab5a73657c40b3a61505",  # pragma: allowlist secret
      "fd1748b349c1d3b41924d11f5c85cdcf6c6bba2c004881645bb138a463e0dafd"),  # pragma: allowlist secret
     ("engine.h", "7ac857d926386d64dc5434e2a2a83452c01edb283b0c8428c145c3ff7a631e35",  # pragma: allowlist secret
