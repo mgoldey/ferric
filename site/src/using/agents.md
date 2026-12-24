@@ -92,7 +92,8 @@ read the `result` record ([Run logs](run-logs.md)).
    results bit-identical across thread counts.
 5. **Under-converged density.** `energy_conv` alone doesn't converge the
    density. Correlation energies and properties inherit the full first-order
-   density error. E_HF doesn't, because it's variational. Set `density_conv`.
+   density error. E_HF doesn't, because it's variational. `density_conv` is the
+   key that converges it (default 1e-8 for a correlated energy).
 6. **Serialize QM jobs.** Two concurrent ferric runs slow each other by more
    than half. Measured: a pair of them pushed a single point that normally
    takes seconds past a 15-minute timeout. Each run wants all the cores and

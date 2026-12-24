@@ -312,12 +312,12 @@ fn keys() -> Vec<Key> {
             n(if c.is(&["opmp3"]) { "1e-10" } else { "1e-3" })
         }),
         key!("scf", "density_conv", "density-change threshold, the convergence signal", |c| {
-            n(if c.is(&["opmp3"]) {
-                "1e-8"
-            } else if crate::config::re_solves_reference(&c.kind, &c.task) {
+            n(if crate::config::re_solves_reference(&c.kind, &c.task) {
                 "1e-9"
-            } else {
+            } else if crate::methods::entry(&c.kind).is_scf() {
                 "1e-6"
+            } else {
+                "1e-8"
             })
         }),
         key!("scf", "density_max_conv", "exit test on the largest density change (ORCA TolMaxP)", |_| Unset("no max-element test; the density and energy changes gate the exit, with the orbital-gradient check")),

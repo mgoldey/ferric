@@ -39,13 +39,23 @@ a saddle to a lower solution. ROHF has no check.
 | Run | Default `density_conv` |
 |---|---|
 | SCF energies, and SCF optimizations and frequencies | 1e-6 |
-| The reference SCF of a correlated energy (MP2, CC, RPA, GW, TDDFT, double hybrids) | 1e-6 |
-| OP-MP3 | 1e-8 |
+| The reference SCF of a correlated energy (MP2, CC, RPA, GW, TDDFT, CAS methods, OP-MP3, double hybrids) | 1e-8 |
 | The reference SCF of a correlated gradient: optimizing or taking frequencies with an MP2 kind or `pdep-rpa` | 1e-9 |
 | Periodic SCF at the Gamma point | 1e-10 |
 
 An HF or Kohn-Sham energy has an error of second order in the density change; a correlation
-energy and its gradient are of first order in it. Set `density_conv = 1e-9`
+energy and its gradient are of first order in it. Largest error of the total
+RI-MP2, CCSD and RPA energies of water, OH, NH2, H2CO and benzene (cc-pVDZ;
+RPA on the closed shells only) against an SCF converged to 1e-10, with the
+iterations each threshold adds to the 1e-6 run:
+
+| `density_conv` | Largest error (Ha) | Extra iterations |
+|---|---|---|
+| 1e-6 | 6e-8 | 0 |
+| 1e-7 | 5e-9 | 2 |
+| 1e-8 | 1e-10 | 3 to 4 |
+
+Set `density_conv = 1e-9`
 (Python `scf_density_conv=1e-9`) on both runs when you compare a correlated
 energy with the energy of an optimization step.
 

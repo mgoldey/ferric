@@ -547,9 +547,9 @@ fn budget_bytes_from_gb(memory_budget_gb: Option<f64>) -> Option<usize> {
 /// (`run_rhf`/`run_uhf`/`run_rohf`/`run_dft`/`run_qmmm`, ...) spells them bare;
 /// every other driver (post-SCF methods, geometry/path drivers) spells them
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`, so `max_iter` never
-/// has to guess which stage it caps. `None` leaves the `RhfConfig` default
-/// untouched, so omitting all three is byte-identical to a call that never
-/// had them.
+/// has to guess which stage it caps. `None` keeps the value of the driver's
+/// config: for a post-SCF energy ([`rhf_config_budgeted`]) `density_conv` is
+/// `ferric_scf::options::CORRELATED_REFERENCE_DENSITY_CONV`.
 #[derive(Debug, Clone, Copy, Default)]
 struct ScfConv {
     max_iter: Option<usize>,
@@ -641,6 +641,7 @@ fn rhf_config_budgeted(
         three_index_budget_bytes: budget_bytes,
         ..Default::default()
     }
+    .for_correlated_reference()
     .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
     .py()
 }

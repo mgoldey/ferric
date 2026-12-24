@@ -65,6 +65,15 @@ pub const DEFAULT_SCF_MAX_ITER: usize = 200;
 pub const DEFAULT_SCF_ENERGY_CONV: f64 = 1e-3;
 /// Default RMS density-change gate ([`RhfConfig::density_conv`]).
 pub const DEFAULT_SCF_DENSITY_CONV: f64 = 1e-6;
+/// Default RMS density-change gate of the reference SCF of a post-SCF energy
+/// (MP2, coupled cluster, RPA, GW, BSE, TDDFT, CAS, double hybrids).
+///
+/// An SCF energy has an error of second order in the density error, an energy
+/// computed on its orbitals one of first order. Total RI-MP2, CCSD and
+/// RPA energies of water, OH, NH2, H2CO and benzene in cc-pVDZ against a
+/// reference converged to 1e-10 are off by up to 6e-8 Ha at 1e-6, 5e-9 Ha at
+/// 1e-7 and 1e-10 Ha at 1e-8, which costs 2 to 4 more iterations than 1e-6.
+pub const CORRELATED_REFERENCE_DENSITY_CONV: f64 = 1e-8;
 /// Default DIIS subspace size ([`RhfConfig::diis_size`]).
 pub const DEFAULT_DIIS_SIZE: usize = 8;
 /// Default integral screening threshold ([`RhfConfig::integral_thresh`]).
@@ -415,6 +424,15 @@ impl ScfOptions {
     pub fn for_gradient_reference(mut self) -> Self {
         self.density_conv
             .get_or_insert(RhfConfig::GRADIENT_REFERENCE_DENSITY_CONV);
+        self
+    }
+
+    /// These options for the reference SCF of a post-SCF energy: an unset
+    /// `density_conv` becomes [`CORRELATED_REFERENCE_DENSITY_CONV`].
+    #[must_use]
+    pub fn for_correlated_reference(mut self) -> Self {
+        self.density_conv
+            .get_or_insert(CORRELATED_REFERENCE_DENSITY_CONV);
         self
     }
 

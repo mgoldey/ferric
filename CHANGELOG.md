@@ -15,6 +15,14 @@ the files only.
 
 ### Changed
 
+- **The reference SCF of a correlated energy converges its density to 1e-8 (was
+  1e-6).** This is the default of every kind but `rhf`, `uhf`, `rohf` and
+  `ksdft`, in the CLI and Python. The energies of these methods are of first
+  order in the density error: total RI-MP2, CCSD and RPA energies of five small
+  molecules were off by up to 6e-8 Ha at 1e-6 and are within 1e-10 Ha at 1e-8,
+  for 3 to 4 more iterations. `[scf] density_conv` (Python `scf_density_conv`)
+  still sets it. A reference file saved at a looser threshold is still accepted
+  at the default: the SCF continues from it.
 - **Meta-GGA ground states run on a 150 x 434 grid (was 75 x 302).** SCAN,
   r2SCAN, TPSS and their hybrids now have one default grid, the one TDDFT
   already used, in the SCF, its gradient and Hessian, RPA/GW references and

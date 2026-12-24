@@ -752,7 +752,7 @@ pub(crate) fn local_correlation_operator(
 /// local model dict).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
@@ -1697,7 +1697,7 @@ pub(crate) fn drpa_result_to_dict(
 /// integral_direct).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule; the amplitude solver leaves the core
 /// it replaces out of the minimal basis that defines its valence virtuals.
@@ -1851,7 +1851,7 @@ pub(crate) fn run_drpa(
 /// calling `run_drpa` separately at each eps with the same kwargs.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule; the amplitude solver leaves the core
 /// it replaces out of the minimal basis that defines its valence virtuals.
@@ -1987,7 +1987,7 @@ pub(crate) fn run_drpa_scan(
 /// plus cg_iterations, converged and e_corr_exact).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` solves.
@@ -2755,7 +2755,7 @@ impl PyMp3Result {
 }
 
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` solves.
@@ -2949,7 +2949,7 @@ impl PyLaplaceMp2Result {
 }
 
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` solves.
@@ -3158,7 +3158,7 @@ impl PySosMp2Result {
 /// the AO path fails fast with a clear error rather than overshooting it.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
@@ -3338,7 +3338,7 @@ impl PyAttenuatedMp2Result {
 }
 
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
@@ -3488,7 +3488,7 @@ pub(crate) fn warn_outside_fit(
 /// ValueError. An explicit `r0` always wins.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
@@ -3709,7 +3709,7 @@ impl PyScsMp2Result {
 }
 
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
@@ -3820,7 +3820,7 @@ pub(crate) fn run_scs_mp2(
 /// tables (`pip install "ferric[terf]"`). The parameters are the aug-cc-pVTZ fit (r0=0.75/1.05 Å, c_OS=1.27, c_SS=4.05); other bases need explicit r0_bonded and r0_nonbonded (ValueError otherwise).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
@@ -4028,7 +4028,7 @@ impl PyMp2VResult {
 /// double-counts short range, measurement-only). b defaults 11.0, c 0.0089.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` solves.
@@ -4221,7 +4221,7 @@ pub(crate) fn run_mp2_v(
 /// adds `mp2_coulomb_corr` (plain RI-MP2 correlation, same SCF/aux/frozen core).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` solves.
@@ -4355,7 +4355,7 @@ pub(crate) fn run_mp2_v_scan(
 /// (Ha) per spec. Closed shell, post-HF; no MP2 is run.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` solves. `memory_budget_gb` (GiB) bounds the reference SCF as in `run_rhf`.

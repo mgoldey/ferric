@@ -332,8 +332,8 @@ fn check_hartree_kernel(
 ///     problem with Omega^2 < 0 (a triplet instability of the reference) raises.
 ///     Any other value is a ValueError. Coulomb/exchange response
 ///     integrals are RI over `auxbasis`. `scf_max_iter`, `scf_energy_conv`,
-///     `scf_density_conv` set the reference SCF as in `run_rhf` (defaults unchanged
-///     when omitted).
+///     `scf_density_conv` set the reference SCF as in `run_rhf` (same defaults,
+///     but `scf_density_conv` 1e-8).
 ///
 ///     solver: "dense" (full A, B and eigh), "davidson" (matrix-free block
 ///     Davidson; an unconverged root raises) or "auto" (dense up to
@@ -590,6 +590,7 @@ pub(crate) fn run_tddft(
     // ground-state model goes to the response.
     scf_cfg.pcm = tddft_pcm.as_ref().map(|p| p.pcm.clone());
     scf_cfg.three_index_budget_bytes = budget.unwrap_or(0);
+    scf_cfg.density_conv = ferric_scf::options::CORRELATED_REFERENCE_DENSITY_CONV;
     let (scf, read_from, grid) = if let Some(xc_name) = functional {
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
             .ri_k_local(scf_ri_k_local)

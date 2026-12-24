@@ -597,6 +597,49 @@ fn a_tighter_reference_is_accepted_and_gives_the_saving_runs_energy() {
     assert!(entry["file_threads"].as_u64().is_some(), "{entry}");
 }
 
+/// A file saved at the looser `density_conv` an earlier build had as its
+/// default is not refused by a run at today's default: the SCF continues from
+/// it to the default threshold, closed and open shell. A tighter threshold the
+/// input asks for still refuses the file.
+#[test]
+fn a_looser_reference_is_continued_to_the_default_threshold() {
+    for (tag, make) in [
+        ("closed", bare as fn(&str, &str) -> String),
+        ("open", bare_oh),
+    ] {
+        let file = scratch().join(format!("looser_{tag}.npz"));
+        let _ = std::fs::remove_file(&file);
+        let save = format!("density_conv = 1e-6\n{}", path_key("save_reference", &file));
+        ok(&format!("looser_{tag}_save"), &make("rimp2", &save));
+        let fresh = ok(&format!("looser_{tag}_fresh"), &make("rimp2", ""));
+        let read = ok(
+            &format!("looser_{tag}_read"),
+            &make("rimp2", &read_key(&file)),
+        );
+        let e = |r: &Run| f64::from_bits(r.total_bits("rimp2"));
+        let d = (e(&read) - e(&fresh)).abs();
+        assert!(d < 1e-9, "{tag}: continued - fresh = {d:e} Ha");
+        assert!(
+            read.stderr.contains("the SCF continues from it"),
+            "{}",
+            read.stderr
+        );
+        let extra = &read.run_end()["extra"];
+        let n = extra["scf_iterations"].as_u64().unwrap_or(0);
+        let cold = fresh.run_end()["extra"]["scf_iterations"].as_u64().unwrap();
+        assert!(0 < n && n < cold, "{tag}: {n} iterations, {cold} cold");
+        assert_eq!(
+            extra["scf_reference"]["file_density_conv"].as_f64(),
+            Some(1e-6)
+        );
+        let e = refused(
+            &format!("looser_{tag}_tight"),
+            &make("rimp2", &format!("density_conv = 1e-9\n{}", read_key(&file))),
+        );
+        assert!(e.contains("looser than the requested"), "{e}");
+    }
+}
+
 fn routes(run: &Run, kind: &str) -> Vec<(String, String)> {
     let r = run
         .records

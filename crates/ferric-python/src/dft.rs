@@ -479,7 +479,7 @@ fn run_wb97x_l_v_kind(
 /// unrestricted RI-MP2 on the UKS orbitals.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_dft` (`run_uks` for the unrestricted route) solves.

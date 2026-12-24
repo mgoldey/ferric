@@ -89,6 +89,7 @@ fn start_config(
         screening: Some(screening),
         ..Default::default()
     }
+    .for_correlated_reference()
     .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)?;
     cfg.gc_rotation = gc_rotation;
     cfg.jk_digest = jk_digest;

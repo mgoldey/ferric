@@ -247,7 +247,7 @@ fn with_continuation(
 /// `ferric_gw::vxc_mo::vxc_diagonal_mo`).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// `save_reference` / `read_reference` / `reference_file` /
 /// `read_reference_other_build`: the reference-file keywords of `run_rimp2`,
@@ -580,7 +580,7 @@ impl PyUGwResult {
 /// equation (same contract as `run_gw`).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 /// `scf_mom_after_iter`: `run_uhf`'s `mom_after_iter` (maximum-overlap pinning of the
 /// occupied set after this many iterations; default 0, none).
 ///
@@ -1243,7 +1243,7 @@ from the `(ia)` space; it gets no quasiparticle energy, so `result.eps_qp[p]` is
 self-energy, whose difference from v_xc shifts the quasiparticle energies with `xc`.
 
 `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 
 `df_j_aux` / `df_k_aux`: the reference SCF builds J and K exactly unless these name a fitting
 set, in `run_rhf`'s spellings (`"def2-universal-jkfit"`, a `BasisSet`, `"off"`).
@@ -1444,7 +1444,7 @@ impl PyTdhfStaticPolarizabilityResult {
 /// chi0_sparsity/memory_budget_gb) plus `frozen_core`.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
-/// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_dft` solves.

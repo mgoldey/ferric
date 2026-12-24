@@ -819,9 +819,12 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
         .map_err(|e| CliError::msg(format!("{input_path}: [scf] {e}")))?;
     // The energy, the certificate's reference SCF and the correlated
     // gradients' per-geometry reference SCFs all run on this config; only the
-    // default `density_conv` is tighter for a gradient.
+    // default `density_conv` is tighter for a correlated energy, and tighter
+    // still for a correlated gradient.
     let options = if config::re_solves_reference(&cfg.method.kind, task) {
         options.for_gradient_reference()
+    } else if !methods::entry(&cfg.method.kind).is_scf() {
+        options.for_correlated_reference()
     } else {
         options
     };
@@ -1810,7 +1813,11 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
             "method": cfg.method.kind,
             "task": task,
             // Iterations THIS run took: none when the reference was read.
-            "scf_iterations": if reference_read.is_some() { 0 } else { result.iterations },
+            "scf_iterations": match &reference_read {
+                // A read reference took none, unless the SCF continued from it.
+                Some((record, _)) => record["continued_iterations"].as_u64().unwrap_or(0) as usize,
+                None => result.iterations,
+            },
             "energy_is": if entry.is_scf() { "total" } else { "scf_reference_only" },
         });
         // With a dispersion correction, `energy` is the corrected TOTAL (what
@@ -11163,10 +11170,12 @@ mod scf_config_lowering_tests {
         c.max_iter = cfg.scf.max_iter;
         c.energy_conv = cfg.scf.energy_conv;
         // The one intended difference: a correlated gradient's reference
-        // converges to 1e-9 unless `[scf] density_conv` says otherwise.
+        // converges to 1e-9, and a correlated energy's to 1e-8, unless
+        // `[scf] density_conv` says otherwise.
         let gradient = matches!(task, "optimize" | "frequencies") && cfg.method.kind == "rimp2";
         c.density_conv = match cfg.scf.density_conv {
             v if gradient && v == 1e-6 => 1e-9,
+            v if v == 1e-6 && !methods::entry(&cfg.method.kind).is_scf() => 1e-8,
             v => v,
         };
         c.diis_size = cfg.scf.diis_size;
