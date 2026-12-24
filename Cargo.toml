@@ -128,7 +128,7 @@ codegen-units = 1
 opt-level = "s"
 [profile.wheel.package.ferric-export]
 opt-level = "s"
-[profile.wheel.package.toml_edit]
+[profile.wheel.package.toml_parser]
 opt-level = "s"
 [profile.wheel.package.toml]
 opt-level = "s"

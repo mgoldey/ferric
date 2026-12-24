@@ -904,6 +904,8 @@ fn full_examples_are_generated() {
     let present: BTreeSet<String> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        // Running an example leaves its log and geometry next to it.
+        .filter(|name| name.ends_with(".toml"))
         .collect();
     let extra: Vec<&String> = present.difference(&expected).collect();
     assert!(
