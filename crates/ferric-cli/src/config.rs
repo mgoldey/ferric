@@ -9087,10 +9087,11 @@ pub struct CellCfg {
     /// Periodic XC grid Lebedev points (Kohn-Sham routes only; default 302).
     pub n_angular: Option<usize>,
     /// Periodic XC grid image cutoff in `unit` (Kohn-Sham routes only; absent
-    /// = max(10 Bohr, covering-radius bound)).
+    /// = no cutoff, the exact partition weights; with `neighbour_switch` W,
+    /// max(10 Bohr, covering-radius bound) + W).
     pub neighbour_cutoff: Option<f64>,
     /// Width (in `unit`) of the smooth taper on the XC grid's neighbour mask
-    /// (Kohn-Sham routes only; absent or 0 = the hard cutoff).
+    /// (Kohn-Sham routes only; absent or 0 = no taper).
     pub neighbour_switch: Option<f64>,
 }
 
@@ -9363,7 +9364,7 @@ pub struct PeriodicPlan {
     pub n_radial: usize,
     pub n_angular: usize,
     pub neighbour_cutoff_bohr: Option<f64>,
-    /// `[cell] neighbour_switch` in Bohr (0 = hard cutoff).
+    /// `[cell] neighbour_switch` in Bohr (0 = no taper).
     pub neighbour_switch_bohr: f64,
     /// The resolved `[cell] sr_column_rotation`: the hcore and RS-GDF builds
     /// run their SR walks column-rotated. Only ever `true` with `jk =

@@ -1026,8 +1026,17 @@ fn run_gamma_rks(cfg: &Config, plan: &PeriodicPlan, s: &Setup) -> Result<Outcome
     print_aux_counts(&t);
     crate::report_lindep(&r.scf);
     println!(
-        "  grid       = {} points ({}x{}, neighbour cutoff {:.4} Bohr), {:.8} electrons",
-        r.n_grid_points, plan.n_radial, plan.n_angular, r.neighbour_cutoff, r.electrons_on_grid
+        "  grid       = {} points ({}x{}, {} {:.4} Bohr), {:.8} electrons",
+        r.n_grid_points,
+        plan.n_radial,
+        plan.n_angular,
+        if periodic_grid(plan).exact_support() {
+            "exact partition, images to"
+        } else {
+            "neighbour cutoff"
+        },
+        r.neighbour_cutoff,
+        r.electrons_on_grid
     );
     println!("  iterations = {}", r.scf.iterations);
     println!("  converged  = {}", r.scf.converged);
@@ -3669,7 +3678,9 @@ fn run_periodic_cell_relax(
     let cc = CellCoords::new(cr.mode, plan.lattice_bohr, n_atoms).map_err(CliError::msg)?;
     let pos0: Vec<f64> = base.atoms.iter().flat_map(|a| [a.x, a.y, a.zpos]).collect();
     let x0 = cc.initial(&pos0).map_err(CliError::msg)?;
-    // The XC grid's image cutoff D is resolved ONCE and held (its automatic
+    // By default the XC grid has no image cutoff: its weights are those of the
+    // infinite crystal at every trial cell. A cutoff D that is named, or that a
+    // `neighbour_switch` needs, is resolved ONCE and held (its automatic
     // value is a function of the cell; a step in D is a step in the energy).
     // The grid needs D >= (covering-radius bound of the cell) + switch width,
     // and the bound grows with the cell, so an automatic D is chosen to cover
@@ -3677,7 +3688,7 @@ fn run_periodic_cell_relax(
     // automatic D whenever that already covers them); an explicit `[cell]
     // neighbour_cutoff` is taken as given. Each trial cell is checked against
     // the held D below.
-    let grid_cutoff = if plan.route.kohn_sham() {
+    let grid_cutoff = if plan.route.kohn_sham() && !periodic_grid(plan).exact_support() {
         let width = plan.neighbour_switch_bohr;
         let (d_auto, bound0) = ferric_pbc::dft::resolve_neighbour_cutoff_switched(
             &s.cell,

@@ -71,8 +71,8 @@ There is no factor $\Omega$ and no $1/N_k$: the weights carry the volume.
 
 **Which atoms compete.** The weight of an atom at $\mathbf r$ is a ratio
 $P_A/\sum_BP_B$ of cell functions (section @sec:grids-becke-partition), and the
-list of atoms must end somewhere. ferric takes every image atom within a
-distance $D$ **of the point**. The choice of centre matters. With this rule the
+list of atoms must end somewhere. The simplest rule takes every image atom within
+a distance $D$ **of the point**. The choice of centre matters. With this rule the
 list depends on $\mathbf r$ alone, so all the homes that see the point use the
 same denominator, and @eq:pbc-xc-partition holds exactly at any $D$ for which the
 list is not empty. A list drawn around the home atom, or around the cell, would
@@ -82,8 +82,7 @@ sum to one.
 The list is never empty when $D$ is at least the covering radius of the atom
 lattice, $\max_{\mathbf r}\min_{A,\mathbf L}|\mathbf r - \mathbf R_A - \mathbf L|$.
 `ferric-pbc/src/dft.rs::covering_radius_bound` bounds that radius from above and
-the build refuses a smaller $D$. The automatic $D$ is the larger of 10 Bohr and
-the bound.
+the build refuses a smaller $D$. The default list has no $D$ (below).
 
 > **Verified equation {#eq:pbc-xc-cell-integral}** · whole atomic spheres integrate one cell
 >
@@ -126,16 +125,21 @@ atom $E$ takes part when $d_E < \kappa d_C$, so what is sufficient is
 $d_B \ge \kappa^2d_C$. The difference is not only formal. Put three equal atoms
 on a line through the point at distances 1 (the nearest), 2.2 on the other side,
 and 4.6 beyond the first. The third has weight 0, since $4.6 > 4.56$, but
-leaving it out moves the weight of the first by $1.8\times10^{-3}$. In a crystal
-the bound $\kappa^2$ times the covering radius is pessimistic, because the
-near shells are full; on the 4 Bohr H$_2$ cell the weights stop moving
-between $D = 20$ and 24 Bohr
-(`ssf_weights_do_not_move_past_the_compact_support` in
-`crates/ferric-pbc/src/dft.rs`). The default 10 Bohr is below that, and some
-weights of this cell differ from the untruncated ones by $1.5\times10^{-4}$
-(`default_cutoff_truncates_ssf_weights`, same file). They still form an exact
-partition of unity, so the effect on an integral is a change of quadrature
-error, which vanishes as the atomic grids are refined.
+leaving it out moves the weight of the first by $1.8\times10^{-3}$. In crystals
+the error of a list cut at $\kappa d_C$ is as large: up to
+$1.6\times10^{-3}$ on the 4 Bohr H$_2$ cell and $1.4\times10^{-3}$ on
+primitive diamond.
+
+A ball of radius $\kappa^2d_C$ would be sufficient but wasteful: up to 92 times
+$d_C$ for Li and H. The default grid finds the smaller list at every point
+(`ferric-dft/src/becke.rs::SsfReach::support`): the atoms within reach of having
+weight, then every atom whose factor in the cell function of an atom that does
+have weight is not exactly 1. The weights are then those of the infinite crystal
+to rounding ($3\times10^{-16}$ against a list twice as far, on eight cells from
+diamond to a 25 Bohr box of water), so they are as smooth in the atomic
+positions as the step function itself. Cell functions below $10^{-24}$ of the
+nearest atom's are counted as zero. A typical point of a dense cell needs 100 to
+200 images; one in the middle of a 40 Bohr vacuum gap needs several thousand.
 
 > **Verified equation {#eq:pbc-xc-ssf-support}** · where the SSF weights stop depending on the list
 >
@@ -143,18 +147,20 @@ error, which vanishes as the atomic grids are refined.
 > $\kappa = 41/9$ for equal radii and 9.6 at the clipped size adjustment.
 > Dropping it from the list can still change the other weights; dropping an atom
 > beyond $\kappa$ times the distance of every contributing atom cannot.
+> $\kappa^2d_\text{min}$ is therefore always far enough.
 >
 > | | |
 > |---|---|
 > | Proof | `scripts/pbc_xc_sympy.py`, claim `ssf-support` |
 > | Negative control | the claim itself requires the atom at $4.6\,d_\text{min}$ to move a weight |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-dft/src/becke.rs::ssf_smoothing` |
-> | Code test | `ssf_weights_do_not_move_past_the_compact_support` in `crates/ferric-pbc/src/dft.rs` |
+> | Code | `ferric-dft/src/becke.rs::SsfReach` |
+> | Code test | `support_weights_are_those_of_a_converged_list` in `crates/ferric-pbc/src/dft.rs` |
 >
-> <!-- verified: id=pbc.xc.ssf-support; script=scripts/pbc_xc_sympy.py; claim=ssf-support; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-dft/src/becke.rs::ssf_smoothing; rust_test=ferric-pbc/src/dft.rs::ssf_weights_do_not_move_past_the_compact_support; registry=pbc-ks -->
+> <!-- verified: id=pbc.xc.ssf-support; script=scripts/pbc_xc_sympy.py; claim=ssf-support; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-dft/src/becke.rs::SsfReach; rust_test=ferric-pbc/src/dft.rs::support_weights_are_those_of_a_converged_list; registry=pbc-ks -->
 
-**The taper.** With a hard $D$ below the support, a weight jumps when an image
+**The cutoff and the taper.** The key `neighbour_cutoff = D` replaces the exact
+list by every image within $D$ of the point. Below the support a weight then jumps when an image
 crosses $D$ from a point, and so does the energy. The key
 `neighbour_switch = W` replaces the mask by a presence $f_C = f(d_C)$ that falls
 smoothly from 1 at $D - W$ to 0 at $D$:
@@ -165,7 +171,8 @@ P_B = f_B\prod_{C\ne B}\big[1 - f_C(1 - s_{BC})\big] . \label{eq:pbc-xc-taper} $
 An atom with $f = 1$ enters as before. One with $f = 0$ has $P = 0$ and
 contributes a factor 1 to every other atom, so it is absent. The list still
 depends on $\mathbf r$ alone, so @eq:pbc-xc-partition is still exact, provided the
-fully present zone $D - W$ covers space. The default is $W = 0$, the hard mask.
+fully present zone $D - W$ covers space. $W = 0$ is the hard mask. Becke's cell
+functions have no compact support, so that partition always uses a mask.
 
 **The uniform grid.** The alternative `ferric-pbc/src/dft.rs::PeriodicGrid::uniform`
 takes points at fixed fractional coordinates with weight $\Omega/N$. It has no

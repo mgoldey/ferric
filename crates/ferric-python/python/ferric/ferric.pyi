@@ -4799,7 +4799,7 @@ class GammaRksResult:
     def n_grid_points(self) -> int: ...
     @property
     def neighbour_cutoff(self) -> float:
-        """Neighbour cutoff used, Angstrom."""
+        """Neighbour cutoff used, or by default the farthest image any grid weight needed, Angstrom."""
         ...
     @property
     def electrons_on_grid(self) -> float: ...
@@ -5276,12 +5276,13 @@ def run_uks_gamma(
     the Gamma J's aux basis and config); the SCAN0 / TPSSh hybrids run the same
     energy, with_gradient and with_stress on either J (#731); the
     range-separated LC-TMLYP on jk="dense" only (jk="rsgdf" raises); every
-    other meta-GGA (a raw component such as MGGA_X_TPSS) raises; VV10 raises. neighbour_cutoff in Angstrom (None = max(10
-    Bohr, covering bound)). neighbour_switch W in Angstrom (default 0.0 = the
-    hard cutoff): W > 0 tapers each image atom's presence in the grid
+    other meta-GGA (a raw component such as MGGA_X_TPSS) raises; VV10 raises. neighbour_cutoff in Angstrom (None = no
+    cutoff: the partition weights of the infinite crystal; a value keeps only the
+    images within it, and the energy jumps as one crosses). neighbour_switch W
+    in Angstrom (default 0.0 = no taper): W > 0 tapers each image atom's presence in the grid
     partition to zero over the last W before the cutoff, so the energy is
     continuous as images cross it (force and stress include the taper's
-    derivative); the automatic cutoff then grows by W and an explicit one must
+    derivative); the automatic cutoff is then max(10 Bohr, covering bound) + W and an explicit one must
     exceed the covering bound by W. Negative or non-finite W raises
     ValueError. Every KS binding (run_rks_gamma, run_roks_gamma, run_rks_kpts,
     run_uks_kpts, run_roks_kpts) takes neighbour_switch with this contract.
@@ -5551,10 +5552,9 @@ def run_rks_kpts(
     either runs for any non-meta-GGA functional and for the pure meta-GGAs
     SCAN / r2SCAN / TPSS and the SCAN0 / TPSSh hybrids at any lambda (another
     hybrid or range-separated meta-GGA with a split is a
-    ValueError). Set neighbour_cutoff (Angstrom)
-    explicitly with with_gradient / with_stress or finite differences: the
-    default depends on the atom positions in a large sparse cell and the
-    derivative omits that.
+    ValueError). Use the default grid (no
+    neighbour_cutoff) with with_gradient / with_stress or finite differences: a
+    cutoff makes the energy jump, and the derivative does not see the jumps.
 
     `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
     A bare `omega` is read in 1/Angstrom and raises a FutureWarning.

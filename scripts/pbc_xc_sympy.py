@@ -255,6 +255,13 @@ def claim_ssf_support():
     # The clipped adjustment is the worst case, and it is unfavourable at -1/2.
     ok &= abs(float(kappa(-sp.Rational(1, 2))) - 9.6) < 0.05
     ok &= float(kappa(sp.Rational(1, 2))) < 41 / 9
+    # The root as `SsfReach::new` evaluates it (regular at adj = 0), and kappa > 1.
+    for adj in (sp.Rational(-1, 2), sp.Rational(-1, 5), 0, sp.Rational(1, 2)):
+        k = edge - adj
+        root = 2 * k / (1 + sp.sqrt(1 - 4 * adj * k))
+        ok &= sp.simplify(root + adj * (1 - root**2) - edge) == 0
+        ok &= sp.simplify((1 + root) / (1 - root) - kappa(adj)) == 0
+        ok &= float(kappa(adj)) > 1
     # d_C = 1 (nearest), d_E = 11/5, and B beyond kappa d_C = 41/9 = 4.556.
     near, other = Fr(-1), Fr(11, 5)
     without = ssf_weights_line([near, other])
