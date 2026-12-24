@@ -39,11 +39,6 @@ fn in_evidence_grids(q: &QuadratureConfig, n_points: &[usize]) -> bool {
             && n_points.contains(&q.n_points))
 }
 
-/// The frequency rule of a run, for its certificate.
-fn quadrature_label(q: &QuadratureConfig) -> String {
-    format!("{:?}, {} points", q.scheme, q.n_points).to_lowercase()
-}
-
 /// PDEP-RPA (`pdep-rpa`) run with `cfg`. The PDEP-RPA energy anchor is
 /// attached inside the scope of its evidence (see `in_pdep_anchor_scope`).
 pub fn pdep_rpa_certificate(
@@ -55,7 +50,7 @@ pub fn pdep_rpa_certificate(
     let mut c = Certificate::for_post_scf("pdep-rpa", reference)
         .with_ri(aux)
         .with_frozen_core(cfg.frozen_core)
-        .with_approximation("frequency-quadrature", quadrature_label(&cfg.quadrature));
+        .with_approximation("frequency-quadrature", cfg.quadrature.label());
     c = with_anchor_in_scope(c, "PDEP-RPA", in_pdep_anchor_scope(reference, cfg))
         .with_route("rpa-energy", r.route.describe());
     // The aux-basis route runs only when every mode is kept, so nothing is
@@ -112,7 +107,7 @@ pub fn exact_drpa_certificate(
     r: &PdepRpaResult,
 ) -> Certificate {
     ferric_scf::certificate::ri_correlation_certificate("drpa", reference, aux, cfg.frozen_core, op)
-        .with_approximation("frequency-quadrature", quadrature_label(&cfg.quadrature))
+        .with_approximation("frequency-quadrature", cfg.quadrature.label())
         .with_route("rpa-energy", r.route.describe())
 }
 
@@ -159,10 +154,7 @@ pub fn rs_mp2_rpa_certificate(
             "range-separation",
             format!("{split}, {:?}", cfg.formulation),
         )
-        .with_approximation(
-            "frequency-quadrature",
-            quadrature_label(&cfg.drpa.quadrature),
-        );
+        .with_approximation("frequency-quadrature", cfg.drpa.quadrature.label());
     with_anchor_in_scope(c, "RS-MP2-RPA", in_rs_mp2_rpa_anchor_scope(reference, cfg))
 }
 

@@ -9107,7 +9107,13 @@ def run_pdep_rpa(
     energy differences, which gives an estimate of the quadrature error
     (``elliptic_quadrature``). "gauss-legendre" and "chebyshev-tan" (scale
     ``u0``, default 0.5) and "minimax" have none; ``u0`` alone selects
-    "gauss-legendre".
+    "gauss-legendre". Those three do not read the excitation energies.
+    "minimax" is not a minimax rule: it is "gauss-legendre" with a tabulated
+    scale (0.3 up to 8 points, 0.4 up to 16, 0.5 above). On the integral of
+    e/(w^2 + e^2) it misses by 4e-7 or less for e between 0.3 and 3 Hartree at
+    16 points and by 4.5% at e = 45 Hartree (2e-6 at 48 points). The error of
+    "chebyshev-tan" falls only as 1/n_quad^2: 2e-3 at 20 points and 4e-4 at 48
+    for e near 1 Hartree.
 
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
@@ -9299,6 +9305,7 @@ def run_gw(
     Defaults: 48 Gauss-Legendre points with u0 = 1 for W, trunc_thresh = 0
     (full rank), ev_conv_thresh = 1e-4 Ha. The two
     are a pair: n_quad without u0 runs at u0 = 0.5.
+    quadrature="minimax" and "chebyshev-tan" are described in run_pdep_rpa.
     quadrature="elliptic", the rule of the RPA energies, raises ValueError: its
     error bound does not cover the self-energy.
 

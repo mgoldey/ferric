@@ -134,7 +134,6 @@ aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 rpa = ferric.run_pdep_rpa(
     mol, bs, aux, 
     trunc_thresh=1e-4, 
-    quadrature="minimax", 
     n_quad=30
 )
 

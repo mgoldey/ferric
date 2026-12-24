@@ -3161,7 +3161,7 @@ pub struct RpaCfg {
     ///   "elliptic"                        — midpoint rule on the reference's excitation energies, with a
     ///                                       printed error estimate (default of the RPA energies and gradients)
     ///   "gauss-legendre" | "gl"           — GL nodes mapped via ω = u₀(1+x)/(1−x) (default of gw and bse-tda)
-    ///   "minimax" | "mm"                  — GL nodes with literature-optimized u₀(n_quad)
+    ///   "minimax" | "mm"                  — not a minimax rule: "gauss-legendre" with u₀ from a table in n_quad
     ///   "chebyshev-tan" | "chebyshev" | "ct" — Eshuis-Yarkony-Furche Chebyshev-2 nodes, ω = u₀ tan(π(1+x)/4)
     ///
     /// Unknown values are a hard error, and so is "elliptic" for `gw` and

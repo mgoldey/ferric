@@ -89,7 +89,17 @@ impl FrequencyGrid {
             (None, QuadratureScheme::GaussLegendre) => {
                 format!("Gauss-Legendre {n} points, u0 = {}", cfg.u0)
             }
-            (None, other) => format!("{other:?} {n} points"),
+            (None, QuadratureScheme::ChebyshevTan) => format!(
+                "Chebyshev-tan {n} points, u0 = {}, not placed on the excitation energies; \
+                 its error falls as 1/n^2",
+                cfg.u0
+            ),
+            (None, QuadratureScheme::MiniMax) => format!(
+                "Gauss-Legendre {n} points at the tabulated scale u0 = {} (\"minimax\"), not \
+                 placed on the excitation energies",
+                tabulated_u0(n)
+            ),
+            (None, QuadratureScheme::Elliptic) => format!("elliptic {n} points"),
         }
     }
 }
@@ -173,7 +183,7 @@ pub fn build_quadrature(
             });
         }
         QuadratureScheme::GaussLegendre => gauss_legendre_nodes(n, cfg.u0),
-        QuadratureScheme::MiniMax => gauss_legendre_nodes(n, optimized_u0(n)),
+        QuadratureScheme::MiniMax => gauss_legendre_nodes(n, tabulated_u0(n)),
         QuadratureScheme::ChebyshevTan => chebyshev_tan_nodes(n, cfg.u0),
     };
     Ok(FrequencyGrid {
@@ -218,8 +228,9 @@ pub fn grid_of_reference(
 }
 
 /// u₀ for the `MiniMax` scheme: a three-entry step table in `n` (0.3 for n ≤ 8,
-/// 0.4 for n ≤ 16, 0.5 above) feeding the mapped Gauss-Legendre nodes.
-fn optimized_u0(n: usize) -> f64 {
+/// 0.4 for n ≤ 16, 0.5 above) feeding the mapped Gauss-Legendre nodes. It reads
+/// no excitation energy, and nothing in it is a minimax fit.
+pub(crate) fn tabulated_u0(n: usize) -> f64 {
     match n {
         1..=8 => 0.3,
         9..=16 => 0.4,
@@ -399,5 +410,24 @@ mod tests {
                 assert!((ratio - 1.0).abs() < 0.01, "u0 = {u0}, d = {e}: {ratio}");
             }
         }
+    }
+
+    /// The log names what each fixed rule is. Planted mistake: print the
+    /// scheme's name alone.
+    #[test]
+    fn the_printed_line_says_what_the_fixed_rules_are() {
+        let line = |scheme: QuadratureScheme, n_points| {
+            let cfg = QuadratureConfig {
+                scheme,
+                n_points,
+                u0: 1.0,
+            };
+            build_quadrature(&cfg, &[]).unwrap().describe(&cfg)
+        };
+        let mm = line(QuadratureScheme::MiniMax, 16);
+        assert!(mm.starts_with("Gauss-Legendre 16 points"), "{mm}");
+        assert!(mm.contains("tabulated scale u0 = 0.4"), "{mm}");
+        let ct = line(QuadratureScheme::ChebyshevTan, 48);
+        assert!(ct.contains("u0 = 1") && ct.contains("1/n^2"), "{ct}");
     }
 }

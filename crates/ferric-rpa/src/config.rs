@@ -332,7 +332,7 @@ pub struct QuadratureConfig {
     /// Honoured by [`QuadratureScheme::GaussLegendre`] and
     /// [`QuadratureScheme::ChebyshevTan`]. Not read by
     /// [`QuadratureScheme::MiniMax`], which derives u₀ from `n_points`
-    /// (`optimized_u0`), nor by [`QuadratureScheme::Elliptic`], which takes its
+    /// (a three-entry table), nor by [`QuadratureScheme::Elliptic`], which takes its
     /// scale from the orbital energies: see [`QuadratureScheme::honours_u0`].
     pub u0: f64,
 }
@@ -345,6 +345,18 @@ impl QuadratureConfig {
             scheme: QuadratureScheme::Elliptic,
             n_points: DEFAULT_RPA_QUAD_POINTS,
             ..Self::default()
+        }
+    }
+
+    /// The rule for a certificate.
+    pub fn label(&self) -> String {
+        match self.scheme {
+            QuadratureScheme::MiniMax => format!(
+                "minimax (gauss-legendre, tabulated u0 = {}), {} points",
+                crate::quadrature::tabulated_u0(self.n_points),
+                self.n_points
+            ),
+            _ => format!("{:?}, {} points", self.scheme, self.n_points).to_lowercase(),
         }
     }
 
@@ -420,9 +432,15 @@ pub enum QuadratureScheme {
     /// nodes tan-mapped to [0,∞), largest node about 0.4 of Gauss-Legendre's
     /// at equal (n, u₀). Recommended with `Chi0Backend::Laplace`, which uses
     /// the dense kernel at nodes with ω·t_max > π/2; this grid has fewer of
-    /// them. See [`crate::quadrature::chebyshev_tan_nodes`].
+    /// them. Its error falls only as n⁻²: relative to `∫e/(ω² + e²)dω`,
+    /// `(h²/24)(u₀/e + e/u₀)` with `h = π/(n + 1)`. It does not read the
+    /// excitation energies. See [`crate::quadrature::chebyshev_tan_nodes`].
     ChebyshevTan,
-    /// GL nodes with literature-optimized u₀ scale (Furche, JCP 2005).
+    /// [`GaussLegendre`](Self::GaussLegendre) with u₀ from a table in the number
+    /// of points (0.3 up to 8, 0.4 up to 16, 0.5 above). Not a minimax rule: it
+    /// does not read the excitation energies. On `∫e/(ω² + e²)dω` 16 points are
+    /// off by 4e-7 or less for e of 0.3 to 3 Eₕ and by 4.5 % at 45 Eₕ. For a
+    /// rule on the excitation energies use [`Elliptic`](Self::Elliptic).
     MiniMax,
     /// Gauss-Legendre nodes mapped to [0,∞) via ω = u₀(1+x)/(1−x).
     GaussLegendre,
