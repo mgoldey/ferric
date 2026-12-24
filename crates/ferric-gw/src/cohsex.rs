@@ -291,6 +291,14 @@ impl Projection<'_> {
             Self::Own(m) => Some(m),
         }
     }
+
+    /// [`Projection::beside_b_full`] by value, which ends the borrow of `b_full`.
+    pub fn into_own(self) -> Option<MProj> {
+        match self {
+            Self::InPlace(_) => None,
+            Self::Own(m) => Some(m),
+        }
+    }
 }
 
 /// `M = Vᵀ·B̃` for the modes `v_dressed`: a view of `b_full` when it is rotated

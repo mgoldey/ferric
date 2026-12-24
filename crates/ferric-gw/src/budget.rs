@@ -239,9 +239,19 @@ pub(crate) fn projection_shape_bytes(
     if m_modes < naux {
         return m_proj_rows_bytes(m_modes, n_rows, n_act).saturating_add(check);
     }
+    rotation_bytes((naux, n_rows, n_act), true)
+}
+
+/// Bytes a full-rank stage adds to `b_full` of `(naux, n_rows, n_act)`: the
+/// copy of the modes, beside it one rotation block
+/// ([`crate::mo_b::MoB::rotate_to`]) and then, with `contour`, the contour
+/// screening check's three `naux²` matrices.
+pub(crate) fn rotation_bytes((naux, n_rows, n_act): (usize, usize, usize), contour: bool) -> usize {
+    let square = naux.saturating_mul(naux).saturating_mul(F64_BYTES);
     let width = crate::mo_b::rotation_width(naux, n_rows.saturating_mul(n_act));
     let block = naux.saturating_mul(width).saturating_mul(F64_BYTES);
-    square(naux).saturating_add(block.max(check))
+    let check = if contour { square.saturating_mul(3) } else { 0 };
+    square.saturating_add(block.max(check))
 }
 
 /// [`projection_shape_bytes`] of a built `mo_b`.

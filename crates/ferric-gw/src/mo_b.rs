@@ -246,6 +246,12 @@ impl MoB {
         Ok(true)
     }
 
+    /// `b_full` and its charge; everything else, the frame's copy of the modes
+    /// included, is freed.
+    pub(crate) fn into_b_full(self) -> (Array3<f64>, ferric_core::memory::pool::Reservation) {
+        (self.b_full, self._charge)
+    }
+
     /// Number of rows `b_full` holds.
     pub fn n_rows(&self) -> usize {
         self.rows.len()

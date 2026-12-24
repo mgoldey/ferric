@@ -21,6 +21,8 @@
 pub mod assign;
 /// Bethe-Salpeter equation (BSE-TDA) for optical excitations.
 pub mod bse;
+// The RI factors of the matrix-free BSE kernel, in memory or on scratch disk.
+mod bse_factors;
 /// IEF-PCM response term of the BSE kernel.
 pub mod bse_pcm;
 /// Plane sizes for ferric-gw's large tensors, shared by the pool gates and
