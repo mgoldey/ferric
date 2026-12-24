@@ -270,7 +270,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `uccsd` | Unrestricted CCSD and CCSD(T) | S `cc_uccsd_spin_blocks_sympy.py`; R u-ccsd, u-ccsd-t | `ferric-cc/src/u_ccsd.rs::u_ccsd`, `ferric-cc/src/u_ccsd_t.rs::u_ccsd_t` | ready |
 | `fno` | Frozen natural orbitals with a ΔMP2 correction | S `fno_mp2_sympy.py`; R fno-ccsd | `ferric-cc/src/fno.rs::fno_reference`, `ferric-cc/src/fno.rs::pair_energy` | edit |
 | `adc2` | Strict ADC(2) singlets | S `cc_adc2_singlets_sympy.py`; R adc2 | `ferric-cc/src/adc2.rs::adc2_singlets`, `ferric-cc/src/adc2.rs::Adc2Operator` | edit |
-| `adc3` | Strict ADC(3) singlets | R adc3 (gap) | `ferric-cc/src/adc3.rs::adc3_singlets`, `ferric-cc/src/adc3.rs::Adc3Operator` | edit |
+| `adc3` | Strict ADC(3) singlets | S `cc_adc3_singlets_sympy.py`; R adc3 | `ferric-cc/src/adc3.rs::adc3_singlets`, `ferric-cc/src/adc3.rs::Adc3Operator` | edit |
 
 ### Part VIII. Multireference
 
