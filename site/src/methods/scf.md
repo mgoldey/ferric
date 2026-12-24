@@ -53,7 +53,7 @@ iterations each threshold adds to the 1e-6 run:
 |---|---|---|
 | 1e-6 | 6e-8 | 0 |
 | 1e-7 | 5e-9 | 2 |
-| 1e-8 | 1e-10 | 3 to 4 |
+| 1e-8 | 2e-10 | 3 to 4 |
 
 Set `density_conv = 1e-9`
 (Python `scf_density_conv=1e-9`) on both runs when you compare a correlated

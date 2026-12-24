@@ -69,10 +69,11 @@ pub const DEFAULT_SCF_DENSITY_CONV: f64 = 1e-6;
 /// (MP2, coupled cluster, RPA, GW, BSE, TDDFT, CAS, double hybrids).
 ///
 /// An SCF energy has an error of second order in the density error, an energy
-/// computed on its orbitals one of first order. Total RI-MP2, CCSD and
-/// RPA energies of water, OH, NH2, H2CO and benzene in cc-pVDZ against a
-/// reference converged to 1e-10 are off by up to 6e-8 Ha at 1e-6, 5e-9 Ha at
-/// 1e-7 and 1e-10 Ha at 1e-8, which costs 2 to 4 more iterations than 1e-6.
+/// computed on its orbitals one of first order. Total RI-MP2 and CCSD
+/// energies of water, OH, NH2, H2CO and benzene and dRPA energies of the
+/// closed shells among them, in cc-pVDZ against a reference converged to
+/// 1e-10, are off by up to 6e-8 Ha at 1e-6, 5e-9 Ha at 1e-7 and 2e-10 Ha at
+/// 1e-8, which costs 3 or 4 more iterations than 1e-6.
 pub const CORRELATED_REFERENCE_DENSITY_CONV: f64 = 1e-8;
 /// Default DIIS subspace size ([`RhfConfig::diis_size`]).
 pub const DEFAULT_DIIS_SIZE: usize = 8;
