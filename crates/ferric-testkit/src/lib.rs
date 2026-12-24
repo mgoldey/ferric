@@ -25,6 +25,8 @@
 //! * [`matrices`]: seeded symmetric matrices of a known spectrum.
 //! * [`mod@reference`]: typed accessors for the JSON reference files under
 //!   `testdata/reference`.
+//! * [`rounding`]: how far two evaluations of one summed energy may differ by
+//!   rounding alone, from the energy and the number of terms.
 //! * [`paths`]: the workspace root and `testdata` locations.
 //! * [`molecules`]: the standard molecules loaded from `testdata/molecules`.
 //! * [`lindep`]: exactly linearly dependent basis sets and the molecules they
@@ -43,4 +45,5 @@ pub mod mpi_budget;
 pub mod paths;
 pub mod pool;
 pub mod reference;
+pub mod rounding;
 pub mod tiers;
