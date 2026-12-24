@@ -104,9 +104,11 @@ following the analytic stress, optionally at an external pressure
 - Smoothness. The energy the stress differentiates must not jump between steps.
   Held at the initial cell: the nuclear-attraction split `omega`, the RS-GDF
   `gdf_omega` (also `"auto"`, resolved once), the basis and aux basis, the XC
-  grid settings, and the k mesh (fractional, so it follows the cell). The XC
-  grid's image cutoff is held too; its automatic value covers cell lengths up to
-  1.5× the initial ones, and a step outside that coverage stops with an error
+  grid settings, and the k mesh (fractional, so it follows the cell). The
+  default XC grid has no image cutoff to hold: its partition weights are those of
+  the infinite crystal at every cell. A named `neighbour_cutoff` is held, and so
+  is the automatic one of a `neighbour_switch`, which covers cell lengths up to
+  1.5× the initial ones; a step outside that coverage stops with an error
   naming `[cell] neighbour_cutoff`. Selected
   per deformed cell by the library: the image lists and G spheres of the
   lattice sums (precision targets 1e-8 to 1e-14, far below the optimizer's
