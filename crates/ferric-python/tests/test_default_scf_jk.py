@@ -51,6 +51,11 @@ def _rpax(mol, bs):
     return ferric.run_rpax(mol, bs, _aux(), ferric.run_rhf(mol, bs))
 
 
+# The 2terfc model has published parameters in aug-cc-pVTZ only, so a run in
+# any other basis names all four.
+TERFC2 = {"r0_bonded": 0.75, "r0_nonbonded": 1.05, "c_os": 1.27, "c_ss": 4.05}
+TERFC2_MP2 = "[mp2]\n" + "".join(f"{k} = {v}\n" for k, v in TERFC2.items())
+
 # kind -> (sections of the CLI input, the same run through the binding)
 ENERGY = {
     "rhf": ("", _scf("run_rhf")),
@@ -63,7 +68,7 @@ ENERGY = {
     "att-rimp2": ("", _correlated("run_attenuated_rimp2")),
     "mp2-v": ("", _correlated("run_mp2_v")),
     "scs-mp2": ("", _correlated("run_scs_mp2")),
-    "scs-mp2-2terfc": ("", _correlated("run_scs_mp2_2terfc")),
+    "scs-mp2-2terfc": (TERFC2_MP2, _correlated("run_scs_mp2_2terfc", **TERFC2)),
     "laplace-mp2": ("", _correlated("run_laplace_mp2")),
     "laplace-sos-mp2": ("", _correlated("run_laplace_sos_mp2")),
     "pdep-rpa": ("", _correlated("run_pdep_rpa")),
@@ -108,7 +113,7 @@ GEOMETRY = {
     "scs-mp2": ("", {"method": "scs-mp2"}),
     "oo-rimp2": ("", {"method": "oo-rimp2"}),
     "att-rimp2": ("", {"method": "att-rimp2"}),
-    "scs-mp2-2terfc": ("", {"method": "scs-mp2-2terfc"}),
+    "scs-mp2-2terfc": (TERFC2_MP2, {"method": "scs-mp2-2terfc", **TERFC2}),
 }
 TERF = {"mp2-v", "scs-mp2-2terfc"}
 # Fitted by default for a geometry; the HF and RPA references stay exact.
