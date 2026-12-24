@@ -4,7 +4,7 @@
 //! Scope is D2h and its seven subgroups (C1, Ci, Cs, C2, C2v, C2h, D2, D2h),
 //! the groups SCF programs use for orbital blocking. A molecule of higher
 //! symmetry (Td, D6h, D-infinity-h, ...) is handled by its largest Abelian
-//! subgroup. [`rotational_symmetry_number`](crate::symmetry::rotational_symmetry_number)
+//! subgroup. [`rotational_symmetry_number`]
 //! is the exception: it counts the proper rotations of the full point group.
 //!
 //! # Frame convention
@@ -99,7 +99,7 @@ pub fn require_no_external_potential(ext: Option<&ExternalPotential>) -> Result<
 pub const DEFAULT_SYMMETRY_TOL: f64 = 1e-4;
 
 /// Tolerance in Bohr of the rotational symmetry number used in
-/// thermochemistry. Wider than [`DEFAULT_SYMMETRY_TOL`](crate::symmetry::DEFAULT_SYMMETRY_TOL)
+/// thermochemistry. Wider than [`DEFAULT_SYMMETRY_TOL`]
 /// because no integral depends on it and an optimization stops with atoms about
 /// 1e-3 Bohr from their symmetric positions; 0.01 Bohr is still far below the
 /// amplitude of any zero-point motion.

@@ -195,7 +195,7 @@ impl MoB {
     /// fewer modes than `naux`, or an `erf`/`terf` metric whose null modes were
     /// dropped (columns shorter than one), `b_full` stays as it is.
     ///
-    /// The columns are rotated a block at a time ([`rotation_width`], from the
+    /// The columns are rotated a block at a time (`rotation_width`, from the
     /// shape alone). The choice reads `v` only, never the memory left.
     ///
     /// # Errors

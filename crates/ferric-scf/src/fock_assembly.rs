@@ -261,7 +261,7 @@ impl JkRoute {
         (!self.k_own_route && self.k_consumed && self.omega <= 0.0).then_some(kind)
     }
 
-    /// Range-separated exchange with neither band fitted ([`ExactRsh`]).
+    /// Range-separated exchange with neither band fitted (`ExactRsh`).
     pub fn rsh_is_exact(&self) -> bool {
         self.omega > 0.0 && self.rsh_pair.is_none()
     }
