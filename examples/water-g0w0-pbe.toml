@@ -17,7 +17,6 @@ xc = "pbe"
 n_quad = 16
 quadrature = "gauss-legendre"
 trunc_thresh = 0.0
-eigensolver_conv_thresh = 1e-7
 
 [gw]
 method = "g0w0"
