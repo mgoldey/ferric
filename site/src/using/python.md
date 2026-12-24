@@ -270,7 +270,9 @@ orbital energies, MOs and occupations, `certificate`) and accept
 `with_gradient=True` for the analytic gradient. Their SCF settings are
 `run_dft`'s (RI-J/RI-K through `def2-universal-jkfit`, the production grid,
 `dm0=(D_a, D_b)`), and they take `k_builder` (with the `cosx_*` settings),
-`solvent` and `fock_hook`. Dispersion and symmetry are not offered.
+`solvent` and `fock_hook`. `run_roks` has no COSX final-grid pass: the default
+one is skipped, and `cosx_final_pass=True` or a `cosx_final_grid` raises.
+Dispersion and symmetry are not offered.
 Energy and certificate equal the CLI (`kind = "ksdft"` on an open-shell
 molecule, `kind = "rohf"` with `[dft] functional`) bit for bit.
 Unrestricted Kohn–Sham is also reachable inside other drivers:

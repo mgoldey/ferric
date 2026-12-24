@@ -884,7 +884,8 @@ wavenumbers move by ≤ 0.071 cm⁻¹ (water / STO-3G, LDA, PBE, B3LYP). Under
 external potentials, `[dft] dispersion = "mbd"`, COSX, implicit solvent,
 fractional occupations, MOM, and systems whose response AO table (basis
 functions × grid points × 4 for a GGA, 8 bytes each) exceeds 2 GiB (a GGA
-above about 67 million basis functions × grid points) run finite differences; `"analytic-moving-grid"`
+above about 67 million basis functions × grid points for RKS, half that for UKS,
+which holds one table per spin) run finite differences; `"analytic-moving-grid"`
 refuses them before the SCF.
 
 For UKS, `"auto"` takes the analytic Hessian at every size: measured

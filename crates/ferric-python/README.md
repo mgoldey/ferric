@@ -76,8 +76,12 @@ The optional `k_builder` argument accepted by the RHF-based solvers takes
 `"direct"` (default), `"link"` (LinK, exact) or `"cosx"` (seminumerical
 exchange, Coulomb operator only; the `cosx_grid`, `cosx_overlap_fit`,
 `cosx_final_pass` and `cosx_final_grid` arguments of the SCF calls set its grid
-and fit). All three are
-honoured by the RHF, UHF, ROHF, UKS and ROKS solvers. See the book's *Choosing how
+and fit; `run_rohf` and `run_roks` have no final-grid pass: the default one is
+skipped, and `cosx_final_pass=True` or a `cosx_final_grid` raises). The RHF, UHF,
+ROHF, UKS and ROKS solvers all take it. `"direct"` and `"link"` act only on exact
+J/K: while density fitting is active, which is the default with a functional,
+they are ignored with a warning, so also pass `df_j_aux="none"` and
+`df_k_aux="none"`. See the book's *Choosing how
 exchange is built* for when each pays.
 
 The optional `frozen_core` argument accepted by the correlated solvers takes an

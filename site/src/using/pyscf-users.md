@@ -124,8 +124,11 @@ when you compare against exact-Coulomb PySCF.
 H and He, 66 for Li-Ne, 75 for the rest) and a 1e-14 weight cutoff. PySCF's default
 (`grids.level = 3`) uses 302 angular points for H through Ne and 434 from Na
 on, with 50 radial points for H and 75 for C–Ne, and prunes with
-`nwchem_prune`. Expect grid-level differences in DFT energies; set
-`grid_radial`, `grid_angular` and `grid_prune` to match.
+`nwchem_prune`. Expect grid-level differences in DFT energies.
+The two pruned grids cannot be made identical: the pruning tables and the default
+partition (SSF here, Becke in PySCF) differ too. To compare implementations, use
+an unpruned grid of one size in both codes, with `grid_prune="none"`,
+`grid_partition="becke"` and `grid_weight_cut=0` in ferric.
 
 **Correlated methods use RI integrals throughout.** ferric's CCSD and CCSD(T)
 build their integrals from the auxiliary basis you pass. The fair PySCF

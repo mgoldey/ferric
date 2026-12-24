@@ -154,7 +154,13 @@ True -75.3938389266
 -75.5448419088
 ```
 
-In TOML, add the multiplicity and change the kind:
+On the command line, write the geometry to `oh.xyz`:
+
+```bash
+printf '2\nhydroxyl radical\nO 0.000000 0.000000 0.000000\nH 0.000000 0.000000 0.970000\n' > oh.xyz
+```
+
+and in the TOML add the multiplicity and change the kind:
 
 ```toml
 [molecule]
