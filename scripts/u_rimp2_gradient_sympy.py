@@ -87,6 +87,15 @@ def energy_weights(ba, bb, taa, tbb, tab):
 
 
 # ================================================================ part S
+def is_zero(expr):
+    """Exact zero test of a rational function: its numerator expands to 0.
+
+    `sp.simplify` decides the same question, but searches for a short form of a
+    nonzero difference and takes most of a minute over it.
+    """
+    return sp.expand(sp.fraction(sp.together(expr))[0]) == 0
+
+
 def part_s():
     print("S: dE/dB^s = 2 x^s (symbolic)")
     no, nv = 2, 2
@@ -123,8 +132,8 @@ def part_s():
     xa, xb = energy_weights(ba, bb, taa, tbb, tab)
     bad = 0
     for i, a in itertools.product(range(no), range(nv)):
-        bad += sp.simplify(sp.diff(e, ba[0, i, a]) - 2 * xa[0, i, a]) != 0
-        bad += sp.simplify(sp.diff(e, bb[0, i, a]) - 2 * xb[0, i, a]) != 0
+        bad += not is_zero(sp.diff(e, ba[0, i, a]) - 2 * xa[0, i, a])
+        bad += not is_zero(sp.diff(e, bb[0, i, a]) - 2 * xb[0, i, a])
     print(f"  {'ok  ' if bad == 0 else 'FAIL S'} dE/dB^a = 2 x^a and dE/dB^b = 2 x^b")
     if bad:
         FAILED.append("S: dE/dB")
