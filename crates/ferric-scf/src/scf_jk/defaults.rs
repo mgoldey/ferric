@@ -17,6 +17,10 @@
 //!
 //! An omitted correlation fitting set is the one matched to the orbital
 //! basis ([`omitted_ri_aux`]).
+//!
+//! A fitting set generated from the orbital basis (`"acd"`, `"accd"`) is a
+//! named setting, so its names belong where a name becomes a set, ahead of
+//! [`omitted_ri_aux`] and [`matched_ri_aux`]; an omitted one never becomes it.
 
 use super::{matched_jk_aux, ScfJkMode, DEFAULT_SCF_JK_AUX};
 use crate::df_j::RiJTask;
