@@ -107,7 +107,7 @@ pub(crate) fn grid_response_bytes(npts: usize, natoms: usize) -> usize {
 
 /// Bytes [`build_response_grid`] leaves resident for its caller (grid points,
 /// their radial-angular factors and the Becke pair table).
-pub(crate) fn response_grid_bytes(npts: usize, natoms: usize) -> usize {
+pub fn response_grid_bytes(npts: usize, natoms: usize) -> usize {
     resident_after_build(&response_grid_plan(npts, natoms))
 }
 
@@ -968,17 +968,17 @@ pub fn build_atomic_grid_with_response_pruned(
     Ok((rg.points, weight1))
 }
 
-/// The KS gradient's grid without a stored `weight1`: the points (and weights)
-/// of [`build_atomic_grid_with_response_pruned`] — the energy grid
+/// The grid of the KS and Hirshfeld-volume gradients, without a stored
+/// `weight1`: the points (and weights) of [`build_atomic_grid_with_response_pruned`] — the energy grid
 /// [`build_atomic_grid_pruned`]`(mol, cfg, cfg.prune)`, bit for bit — plus each
 /// point's radial-angular factor `w_r · w_l` and the Becke pair table, so that
 /// any point's `weight1` row can be formed when it is needed
 /// ([`ResponseGrid::weight1_row`], the same bits as the stored row). Holding
 /// `npts · natoms · 3` f64 of `weight1` is what this avoids (~0.9 GB on the
 /// 98-atom C32H66 production grid).
-pub(crate) struct ResponseGrid {
+pub struct ResponseGrid {
     /// The grid points, in the energy grid's order.
-    pub(crate) points: Vec<GridPoint>,
+    pub points: Vec<GridPoint>,
     /// `w_r · w_l` of each point (`points[g].weight` is this times the home
     /// atom's Becke weight).
     scale: Vec<f64>,
@@ -986,27 +986,29 @@ pub(crate) struct ResponseGrid {
 }
 
 /// Per-thread work space of [`ResponseGrid::weight1_row`].
-pub(crate) struct ResponseRowScratch {
+pub struct ResponseRowScratch {
     grad: BeckeGradScratch,
     dw_home: Vec<[f64; 3]>,
 }
 
 impl ResponseGrid {
     /// Work space for [`Self::weight1_row`].
-    pub(crate) fn row_scratch(&self) -> ResponseRowScratch {
+    pub fn row_scratch(&self) -> ResponseRowScratch {
         ResponseRowScratch {
             grad: self.table.grad_scratch(),
             dw_home: vec![[0.0; 3]; self.natoms()],
         }
     }
 
-    pub(crate) fn natoms(&self) -> usize {
+    /// Atoms of the molecule the grid was built for (the length of a
+    /// [`Self::weight1_row`]).
+    pub fn natoms(&self) -> usize {
         self.table.natoms()
     }
 
     /// Row `g` of [`build_atomic_grid_with_response_pruned`]'s `weight1`, bit
     /// for bit, into `out` (length `natoms`).
-    pub(crate) fn weight1_row(&self, g: usize, s: &mut ResponseRowScratch, out: &mut [[f64; 3]]) {
+    pub fn weight1_row(&self, g: usize, s: &mut ResponseRowScratch, out: &mut [[f64; 3]]) {
         let p = &self.points[g];
         self.table
             .home_weight_grad(p.xyz, p.home_atom, &mut s.grad, &mut s.dw_home);
@@ -1016,8 +1018,12 @@ impl ResponseGrid {
 
 /// [`ResponseGrid`] for `cfg` (its points are the energy grid of
 /// [`build_atomic_grid_pruned`]`(mol, cfg, cfg.prune)`, bit for bit), after
-/// checking [`response_grid_plan`] against the budget.
-pub(crate) fn build_response_grid(
+/// checking the bytes it and its staging list hold against the budget.
+///
+/// # Errors
+///
+/// An invalid `cfg.weight_cut` or a grid over the budget.
+pub fn build_response_grid(
     mol: &Molecule,
     cfg: &AtomicGridConfig,
 ) -> Result<ResponseGrid, FerricError> {
