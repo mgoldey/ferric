@@ -6428,6 +6428,9 @@ def run_optimize(
     scf_ri_k_local: float | None = None,
     omega_ang: float | None = None,
     omega_bohr: float | None = None,
+    g_max_thresh: float | None = None,
+    g_rms_thresh: float | None = None,
+    trust_radius: float | None = None,
 ) -> OptimizeResult:
     """Geometry optimization on any surface with an analytic or finite-difference gradient.
 
@@ -6435,10 +6438,16 @@ def run_optimize(
     estimate, trust radius, step count) in that file after every step and continues
     from it when it exists. A file written by another call (method, basis, SCF
     settings, search settings, other kwargs, starting geometry) or another build
-    raises; `max_steps` and `e_conv` may change. With `scf_warm_start=False` the
+    raises; `max_steps`, `e_conv`, `g_max_thresh` and `g_rms_thresh` may change. With `scf_warm_start=False` the
     resumed run repeats the uninterrupted one bit for bit; with the warm start (the
     default) the first SCF after a resume starts from the default guess, so the path
     agrees to the SCF convergence level. Not with `fock_hook`.
+
+    The search has converged when the last energy change is below `e_conv` (1e-6 Ha), the
+    largest gradient component below `g_max_thresh` (4.5e-4 Ha/Bohr) and the RMS gradient
+    below `g_rms_thresh` (3e-4 Ha/Bohr); `max_steps` is 100. `trust_radius` (0.1 Bohr) is
+    the starting step limit. The defaults are the CLI's `[optimize]` ones; a value that is
+    not finite and positive raises.
 
     `method` picks the surface:
 
@@ -6572,6 +6581,9 @@ def run_optimize_uhf(
     coordinates: Literal["cartesian", "internal"] | None = None,
     memory_budget_gb: float | None = None,
     scf_ri_k_local: float | None = None,
+    g_max_thresh: float | None = None,
+    g_rms_thresh: float | None = None,
+    trust_radius: float | None = None,
 ) -> OptimizeResult:
     """Geometry optimization (UHF): `run_optimize(..., reference="uhf")`.
 
@@ -6579,7 +6591,8 @@ def run_optimize_uhf(
 
     The spin state comes from the `Molecule`'s multiplicity, as in `run_uhf`.
     `scf_max_iter`, `scf_energy_conv`, `scf_density_conv` control the SCF at every
-    geometry, `scf_warm_start` the guess and `coordinates` the step coordinates, as in
+    geometry, `scf_warm_start` the guess, `coordinates` the step coordinates and
+    `e_conv`, `g_max_thresh`, `g_rms_thresh`, `trust_radius` the search, as in
     `run_optimize`.
     """
     ...

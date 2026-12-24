@@ -166,6 +166,12 @@ pub(crate) fn optimize_result_certificate(
 /// `dispersion` or `solvent`, and every kwarg a method does not read raises
 /// `ValueError` rather than being ignored.
 ///
+/// The search has converged when the last energy change is below `e_conv`
+/// (1e-6 Ha), the largest gradient component below `g_max_thresh`
+/// (4.5e-4 Ha/Bohr) and the RMS gradient below `g_rms_thresh`
+/// (3e-4 Ha/Bohr); `max_steps` is 100. `trust_radius` (0.1 Bohr) is the
+/// starting step limit. The defaults are the CLI's `[optimize]` ones.
+///
 /// The SCF of every step starts from the previous step's orbitals
 /// (`scf_warm_start`, default True). Each route calls the library driver the
 /// CLI's `task = "optimize"` calls for the same `method.kind`.
@@ -181,7 +187,8 @@ pub(crate) fn optimize_result_certificate(
     scf_relativistic=None, fock_hook=None, fock_hook_grad=None, coordinates=None,
     rpa_gradient=None, n_quad=None, quadrature=None, trunc_thresh=None, omega=None,
     initial_hessian=None, trust_update=None, att_operator=None, r0=None,
-    r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None, omega_ang=None, omega_bohr=None))]
+    r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None, omega_ang=None, omega_bohr=None,
+    g_max_thresh=None, g_rms_thresh=None, trust_radius=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_optimize(
     py: Python<'_>,
@@ -234,6 +241,9 @@ pub(crate) fn run_optimize(
     scf_ri_k_local: Option<f64>,
     omega_ang: Option<f64>,
     omega_bohr: Option<f64>,
+    g_max_thresh: Option<f64>,
+    g_rms_thresh: Option<f64>,
+    trust_radius: Option<f64>,
 ) -> PyResult<PyOptimizeResult> {
     let omega = crate::omega_unit::resolve(
         py,
@@ -314,7 +324,13 @@ pub(crate) fn run_optimize(
     // with the all-electron count against ECP integrals.
     let bs = basis::bundled(basis_name).map_err(make_err)?;
     let emol = EcpMolecule::new(mol.inner.clone(), &bs).into_mol();
-    let mut opt_config = optimize_config(max_steps, e_conv, scf_warm_start, coordinates)?;
+    let mut opt_config = optimize_config(
+        max_steps,
+        e_conv,
+        (g_max_thresh, g_rms_thresh, trust_radius),
+        scf_warm_start,
+        coordinates,
+    )?;
     if let Some(s) = initial_hessian {
         opt_config.initial_hessian = Some(
             ferric_scf::optimize::InitialHessian::parse_config_str(s)
@@ -337,7 +353,8 @@ pub(crate) fn run_optimize(
         }
         // Everything the call reads besides the SCF configuration (in the
         // SCF identity) and the search settings (added by the optimizer);
-        // max_steps and e_conv only decide when to stop.
+        // max_steps, e_conv and the gradient thresholds only decide when to
+        // stop.
         let call = format!(
             "run_optimize method={method_name:?} reference={reference:?} spin={spin:?} {k:?}"
         );
@@ -384,7 +401,7 @@ pub(crate) fn run_optimize(
 /// `run_uhf` -- there is no `multiplicity` kwarg here, and passing a
 /// closed-shell molecule simply runs UHF on a singlet.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_name, max_steps=None, e_conv=None, point_charges=None, external_field=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, solvent=None, pcm_lebedev_order=None, scf_warm_start=None, coordinates=None, memory_budget_gb=None, scf_ri_k_local=None))]
+#[pyo3(signature = (mol, basis_name, max_steps=None, e_conv=None, point_charges=None, external_field=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, solvent=None, pcm_lebedev_order=None, scf_warm_start=None, coordinates=None, memory_budget_gb=None, scf_ri_k_local=None, g_max_thresh=None, g_rms_thresh=None, trust_radius=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_optimize_uhf(
     py: Python<'_>,
@@ -403,6 +420,9 @@ pub(crate) fn run_optimize_uhf(
     coordinates: Option<&str>,
     memory_budget_gb: Option<f64>,
     scf_ri_k_local: Option<f64>,
+    g_max_thresh: Option<f64>,
+    g_rms_thresh: Option<f64>,
+    trust_radius: Option<f64>,
 ) -> PyResult<PyOptimizeResult> {
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     run_optimize(
@@ -454,6 +474,11 @@ pub(crate) fn run_optimize_uhf(
         None,
         None,
         scf_ri_k_local,
+        None,
+        None,
+        g_max_thresh,
+        g_rms_thresh,
+        trust_radius,
     )
 }
 
@@ -740,20 +765,31 @@ fn correlated_reference_config(
 fn optimize_config(
     max_steps: Option<usize>,
     e_conv: Option<f64>,
+    (g_max_thresh, g_rms_thresh, trust_radius): (Option<f64>, Option<f64>, Option<f64>),
     scf_warm_start: Option<bool>,
     coordinates: Option<&str>,
 ) -> PyResult<OptimizeConfig> {
+    let d = OptimizeConfig::default();
+    let positive = |name: &str, v: Option<f64>, default: f64| match v {
+        Some(v) if !(v.is_finite() && v > 0.0) => Err(value_error(format!(
+            "run_optimize: {name} must be finite and > 0 (got {v})"
+        ))),
+        v => Ok(v.unwrap_or(default)),
+    };
     let coord_system = match coordinates {
         None => ferric_scf::optimize::CoordSystem::Cartesian,
         Some(s) => ferric_scf::optimize::CoordSystem::parse_config_str(s)
             .map_err(crate::errors::input_err)?,
     };
     Ok(OptimizeConfig {
-        max_steps: max_steps.unwrap_or(100),
-        e_conv: e_conv.unwrap_or(1e-6),
-        scf_warm_start: scf_warm_start.unwrap_or(true),
+        max_steps: max_steps.unwrap_or(d.max_steps),
+        e_conv: e_conv.unwrap_or(d.e_conv),
+        g_max_thresh: positive("g_max_thresh", g_max_thresh, d.g_max_thresh)?,
+        g_rms_thresh: positive("g_rms_thresh", g_rms_thresh, d.g_rms_thresh)?,
+        trust_radius: positive("trust_radius", trust_radius, d.trust_radius)?,
+        scf_warm_start: scf_warm_start.unwrap_or(d.scf_warm_start),
         coord_system,
-        ..Default::default()
+        ..d
     })
 }
 
