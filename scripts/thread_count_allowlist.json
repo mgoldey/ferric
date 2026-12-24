@@ -361,9 +361,9 @@
       "reason": "admission and storage tier beside the numeric budget, which sets the widths; only as the last resort, when free memory holds those widths on no tier, does it narrow them, printed and recorded as changed by live memory"
     },
     "crates/ferric-mp2/src/u_oo_rimp2.rs": {
-      "count": 2,
-      "class": "T",
-      "reason": "tests"
+      "count": 3,
+      "class": "BT",
+      "reason": "storage tier of the AO source, which streams in fewer rows when the pool is short and moves no bit (u_oo_rimp2_budget_covers_the_heap_on_every_tier compares the tiers bitwise); tests"
     },
     "crates/ferric-mp2/src/zvector.rs": {
       "count": 4,
@@ -386,9 +386,9 @@
       "reason": "frequencies run at a time, each on its own at a panel width fixed beforehand"
     },
     "crates/ferric-rpa/src/lib.rs": {
-      "count": 1,
-      "class": "N",
-      "reason": "panels of the frequency loop when the pool holds no full-width one, recorded"
+      "count": 2,
+      "class": "BN",
+      "reason": "memory or disk for the inverse-dielectric matrices, which come back bit for bit (both_tiers_give_every_matrix_back_bit_for_bit); panels of the frequency loop when the pool holds no full-width one, recorded"
     },
     "crates/ferric-rpa/src/properties.rs": {
       "count": 1,
@@ -445,6 +445,11 @@
       "class": "N",
       "reason": "the CPHF block, whose narrowing is recorded"
     },
+    "crates/ferric-scf/src/incore_jk.rs": {
+      "count": 1,
+      "class": "N",
+      "reason": "last resort before a refusal: an in-core ERI store that eri = auto chose is given up when a stage after the SCF does not fit beside it; integral-direct J/K at the same threshold follows, about 1e-10 Ha apart, printed and recorded as eri-after-scf"
+    },
     "crates/ferric-scf/src/properties.rs": {
       "count": 1,
       "class": "T",
@@ -481,9 +486,9 @@
       "reason": "test"
     },
     "crates/ferric-scf/src/semicanonical.rs": {
-      "count": 1,
-      "class": "B",
-      "reason": "storage tier of the f64 SR and LR tensors"
+      "count": 2,
+      "class": "AB",
+      "reason": "partials held at a time by the exact range-separated K, folded in group order; storage tier of the f64 SR and LR tensors"
     }
   }
 }

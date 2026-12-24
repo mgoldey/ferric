@@ -634,7 +634,10 @@ fn a_looser_reference_is_continued_to_the_default_threshold() {
         );
         let e = refused(
             &format!("looser_{tag}_tight"),
-            &make("rimp2", &format!("density_conv = 1e-9\n{}", read_key(&file))),
+            &make(
+                "rimp2",
+                &format!("density_conv = 1e-9\n{}", read_key(&file)),
+            ),
         );
         assert!(e.contains("looser than the requested"), "{e}");
     }
