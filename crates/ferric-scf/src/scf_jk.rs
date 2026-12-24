@@ -352,12 +352,17 @@ impl ScfJk {
         ))
     }
 
-    /// A warning when the JK-fitting basis is not a JK-fit set (its name
-    /// lacks "jkfit"): an MP2-fit (`-ri`/`-rifit`) basis used for K costs
-    /// mHa-scale error. `None` when there is nothing to warn about.
+    /// A warning when the JK-fitting basis is neither a JK-fit set (its name
+    /// contains "jkfit") nor a generated one: an MP2-fit (`-ri`/`-rifit`)
+    /// basis used for K costs mHa-scale error. `None` when there is nothing to
+    /// warn about.
     pub fn aux_warning(&self, keys: ScfJkKeys) -> Option<String> {
         let aux = self.aux.as_ref()?.label();
-        (!aux.to_ascii_lowercase().contains("jkfit")).then(|| {
+        // A generated set fits the orbital products themselves, so it serves
+        // J, K and correlation alike.
+        let for_exchange = aux.to_ascii_lowercase().contains("jkfit")
+            || ferric_core::basis::acd::is_generated_name(aux);
+        (!for_exchange).then(|| {
             format!(
                 "{} = \"{aux}\" is not a JK-fitting set (its name lacks \"jkfit\"); an \
                  MP2/RI-fit basis used for exchange costs mHa-scale error. Prefer \
