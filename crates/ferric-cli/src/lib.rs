@@ -67,7 +67,6 @@ use ferric_mp2::mp3::mp3_energy_on;
 use ferric_mp2::oo_rimp2::{oo_ri_mp2_on, OoRiMp2Config};
 use ferric_mp2::rimp2::RiMp2Config;
 use ferric_mp2::scs::{scs_mp2_2terfc_on, scs_mp2_on, ScsMp2Config, ScsMp2TerfcConfig};
-use ferric_rpa::config::{QuadratureConfig, SternheimerConfig};
 use ferric_rpa::PdepRpaConfig;
 use ferric_scf::optimize::{
     optimize_geometry_rohf_with_scf_correction, optimize_geometry_uhf_with_scf_correction,
@@ -1527,14 +1526,11 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // reference it would solve, built only when a key is set.
     let reference_action = cfg.scf.reference_keys().action();
     let reference_keys = reference_action.is_some();
-    let open_shell_config =
-        reference_keys.then(|| open_shell_reference_config(method, &rhf_config));
     let reference_plan = if reference_keys {
         let plan = route
             .plan(
                 &cfg,
                 &rhf_config,
-                open_shell_config.as_ref().unwrap_or(&rhf_config),
                 df_guess_aux.as_deref(),
                 df_increments_aux.as_deref(),
             )
@@ -2674,12 +2670,11 @@ impl ReferenceRoute {
     }
 
     /// What decides the reference on this route besides the molecule and
-    /// basis. `open_shell` is [`open_shell_reference_config`]'s copy.
+    /// basis.
     fn plan<'a>(
         self,
         cfg: &Config,
         rhf_config: &'a RhfConfig,
-        open_shell: &'a RhfConfig,
         df_guess_aux: Option<&str>,
         df_increments_aux: Option<&str>,
     ) -> Result<reference_io::ReferencePlan<'a>, String> {
@@ -2709,10 +2704,10 @@ impl ReferenceRoute {
                     config::OpenShellReference::Uhf => Spin::Unrestricted,
                     config::OpenShellReference::Rohf => Spin::RestrictedOpen,
                 };
-                plan(spin, open_shell, format!("gw {label}"))
+                plan(spin, rhf_config, format!("gw {label}"))
             }
-            Self::Rohf => plan(Spin::RestrictedOpen, open_shell, "solve_rohf".to_string()),
-            Self::OpenShell => plan(Spin::Unrestricted, open_shell, "solve_uhf".to_string()),
+            Self::Rohf => plan(Spin::RestrictedOpen, rhf_config, "solve_rohf".to_string()),
+            Self::OpenShell => plan(Spin::Unrestricted, rhf_config, "solve_uhf".to_string()),
             Self::DfGuess => plan(
                 Spin::Restricted,
                 rhf_config,
@@ -2726,17 +2721,6 @@ impl ReferenceRoute {
             Self::Plain => plan(Spin::Restricted, rhf_config, "solve_rhf".to_string()),
         })
     }
-}
-
-/// The configuration an open-shell reference is solved with: the run's, with
-/// maximum-overlap pinning after 5 DIIS iterations for `pdep-rpa`, `gw` and
-/// `mp2-v` (it prevents orbital reordering on open-shell atoms).
-fn open_shell_reference_config(method: &str, rhf_config: &RhfConfig) -> RhfConfig {
-    let mut uhf_cfg = rhf_config.clone();
-    if methods::entry(method).open_shell.pins_occupations() {
-        uhf_cfg.mom_after_iter = 5;
-    }
-    uhf_cfg
 }
 
 /// `[gpu] backend = "cuest"`: refuse everything the cuEST route does not run,
@@ -2803,12 +2787,10 @@ fn report_cuest_run(run: ferric_scf::cuest_route::BackendRun) -> ferric_scf::res
 /// `Config::validate_multiplicity` admitted (rimp2, oo-rimp2, pdep-rpa, gw,
 /// mp2-v, all task = "energy").
 ///
-/// pdep-rpa/mp2-v keep the MOM-from-iteration-5 UHF they have always been
-/// given here (both consume this one: `run_pdep_rpa` hands it to the
-/// unrestricted PDEP-RPA, mp2-v dispatches on `result.spin`). gw does not come here: its
-/// UHF/ROHF is `gw_open_shell_reference`, which `run_gw` reuses. rimp2/oo-rimp2
-/// get the plain UHF that `kind = "uhf"` runs with the same `[scf]` keys, so
-/// the reference energy an open-shell RI-MP2 run prints IS the `uhf` energy.
+/// Every kind gets the UHF that `kind = "uhf"` runs with the same `[scf]`
+/// keys (`mom_after_iter` among them), so the reference energy it prints is
+/// the `uhf` energy. gw does not come here: its UHF/ROHF is
+/// `gw_open_shell_reference`, which `run_gw` reuses.
 /// `route` = [`ReferenceRoute::Rohf`] runs `solve_rohf` in its place.
 fn solve_open_shell_reference(
     method: &str,
@@ -2829,12 +2811,11 @@ fn solve_open_shell_reference(
              ({label}) reference of method.kind = \"{method}\""
         );
     }
-    let uhf_cfg = open_shell_reference_config(method, rhf_config);
-    log_jk_path(&uhf_cfg, true);
+    log_jk_path(rhf_config, true);
     if rohf {
-        solve_rohf(ctx, mol, prep, sys.op(), bounds, &uhf_cfg)
+        solve_rohf(ctx, mol, prep, sys.op(), bounds, rhf_config)
     } else {
-        solve_uhf(ctx, mol, prep, bounds, &uhf_cfg)
+        solve_uhf(ctx, mol, prep, bounds, rhf_config)
     }
     .map_err(|e| {
         CliError::msg(format!(
@@ -4330,8 +4311,7 @@ fn run_rs_mp2_rpa(
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         formulation,
         rings: cfg.mp2.rs_rings(),
-        // [rpa] n_quad, quadrature, u0 and trunc_thresh (PDEP truncation of
-        // the dRPA solves; unset = 0, full rank).
+        // [rpa] n_quad, quadrature, u0 and trunc_thresh.
         drpa: cfg
             .rpa
             .rs_mp2_rpa_drpa(budget_bytes)
@@ -4345,8 +4325,11 @@ fn run_rs_mp2_rpa(
     }
 
     let r = match &local {
-        None => ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_on(&dfbs, result, &rs_cfg)
-            .map_err(CliError::msg)?,
+        None => {
+            print_rs_frequency_grid(&rs_cfg, mol, result)?;
+            ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_on(&dfbs, result, &rs_cfg)
+                .map_err(CliError::msg)?
+        }
         Some(m) => {
             // eps and the PCG stop come from the shared `[local]` model; the
             // library route refuses what it cannot mask (terf, open shell).
@@ -4379,6 +4362,20 @@ fn run_rs_mp2_rpa(
         &r,
         false,
     );
+    Ok(())
+}
+
+/// The frequency-grid line of an `rs-mp2-rpa` run, shared by all its dRPA terms.
+fn print_rs_frequency_grid(
+    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    mol: &ferric_core::mol::Molecule,
+    result: &ferric_scf::result::ScfResult,
+) -> Result<(), CliError> {
+    let drpa = PdepRpaConfig {
+        frozen_core: rs_cfg.frozen_core,
+        ..rs_cfg.drpa.clone()
+    };
+    print_frequency_grid(&drpa, mol, result)?;
     Ok(())
 }
 
@@ -4827,6 +4824,7 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
     for line in rs_mp2_rpa_notices(matches!(attenuator, Attenuator::Terf)) {
         eprintln!("[warning] {line}");
     }
+    print_rs_frequency_grid(&rs_cfg, mol, ctx.result)?;
     let mut axis = OmegaAxis {
         attenuator,
         omegas_ang: &omegas_ang,
@@ -5070,8 +5068,8 @@ fn parameter_fit_notices(cfg: &Config, mol: &Molecule) -> Vec<String> {
 ///    already threaded to every arm, so this costs nothing.
 ///  * Spin dispatch, following the `run_ccsd` precedent exactly: branch on
 ///    `result.spin` and call the matching library entry point. The open-shell
-///    reference itself comes from `main()`'s pre-arm SCF, whose UHF+MOM
-///    fallback `mp2-v` opts into alongside `pdep-rpa`/`gw` (the shared
+///    reference itself comes from `main()`'s pre-arm SCF, whose UHF
+///    route every open-shell kind takes (the shared
 ///    `solve_rhf` ignores multiplicity and fails outright on an odd-electron
 ///    molecule). So `result` is already UHF here for `multiplicity > 1`; this
 ///    function never re-solves.
@@ -6030,6 +6028,32 @@ fn run_drpa(
     Ok(())
 }
 
+/// The frequency grid an RPA run of `rpa_cfg` on `result` integrates with: its
+/// size and, for the default rule, the bound on its error.
+fn frequency_grid(
+    rpa_cfg: &PdepRpaConfig,
+    mol: &ferric_core::mol::Molecule,
+    result: &ferric_scf::result::ScfResult,
+) -> Result<ferric_rpa::quadrature::FrequencyGrid, CliError> {
+    Ok(ferric_rpa::quadrature::grid_of_reference(
+        &rpa_cfg.quadrature,
+        mol,
+        result,
+        rpa_cfg.frozen_core,
+    )?)
+}
+
+/// [`frequency_grid`], printed as one line.
+fn print_frequency_grid(
+    rpa_cfg: &PdepRpaConfig,
+    mol: &ferric_core::mol::Molecule,
+    result: &ferric_scf::result::ScfResult,
+) -> Result<ferric_rpa::quadrature::FrequencyGrid, CliError> {
+    let grid = frequency_grid(rpa_cfg, mol, result)?;
+    println!("Frequency grid: {}", grid.describe(&rpa_cfg.quadrature));
+    Ok(grid)
+}
+
 /// Exact `drpa` (no `[local]`): `ferric_rpa::exact_drpa_config` through
 /// `ferric_rpa::run_pdep_rpa_energy`, which takes the aux-basis log-det route
 /// (no static eigensolve, nothing truncated). The log, the printout and the
@@ -6049,16 +6073,14 @@ fn run_exact_drpa(
         .map_err(|e| CliError::verbatim(format!("error: {e}\n{EXACT_DRPA_MEMORY_HINT}")))?;
     let route = r.route.describe();
     eprintln!("[ferric] RPA energy route: {route}");
+    let grid = frequency_grid(&rpa_cfg, mol, result)?;
     let e_total = result.energy + r.e_rpa;
     println!("{}", model_label("dRPA", None));
     println!("  basis / aux           = {} / {aux_name}", bs.name);
     println!("  RHF energy            = {:.10} Ha", result.energy);
     println!("  E_corr(dRPA)          = {:.10} Ha", r.e_rpa);
     println!("  total energy          = {e_total:.10} Ha");
-    println!(
-        "  route: {route}; Gauss-Legendre {} points",
-        rpa_cfg.quadrature.n_points
-    );
+    println!("  route: {route}; {}", grid.describe(&rpa_cfg.quadrature));
     let cert = print_certificate(&ferric_rpa::certificate::exact_drpa_certificate(
         scf_cert, &aux_name, &op, &rpa_cfg, &r,
     ));
@@ -6076,6 +6098,7 @@ fn run_exact_drpa(
                 "local": serde_json::Value::Null,
                 "route": route,
                 "quadrature_points": rpa_cfg.quadrature.n_points,
+                "quadrature_error_estimate": grid.estimate.map(|b| b.relative_error),
                 "certificate": cert,
             }),
         );
@@ -7296,29 +7319,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
         .unwrap_or(config::DEFAULT_CORRELATION_AUX);
     let aux_bs = basis::bundled(aux_name)?;
     let dfbs = sys.prepare_aux(&aux_bs)?;
-    let scheme = cfg
-        .rpa
-        .parse_quadrature()
-        .map_err(|e| CliError::verbatim(format!("config error: {e}")))?;
-    cfg.rpa.warn_unused_conv_thresh();
     let rpa_cfg = PdepRpaConfig {
-        frozen_core: cfg.rpa.frozen_core.resolve(mol),
-        trunc_thresh: cfg.rpa.trunc_thresh.unwrap_or(1e-4),
-        eigensolver_max_vecs: 0,
-        quadrature: QuadratureConfig {
-            scheme,
-            n_points: cfg.rpa.n_quad.unwrap_or(20),
-            u0: cfg.rpa.quadrature_scale(),
-        },
-        sternheimer: SternheimerConfig::default(),
-        run_diagnostics: cfg.rpa.run_diagnostics,
-        eigensolver: ferric_rpa::Eigensolver::default(),
-        chi0_backend: ferric_rpa::config::Chi0Backend::default(),
-        chi0_sparsity: cfg
-            .rpa
-            .parse_chi0_sparsity()
-            .map_err(|e| CliError::verbatim(format!("config error: {e}")))?,
-        memory_budget_bytes: budget_bytes,
         // CLI RPA energy + NPZ property export; the property paths that
         // consume the inverse-dielectric stack rebuild their own
         // dielectric, so energy-only here is correct (M9 gate).
@@ -7330,6 +7331,14 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
         // Opting out skips the per-frequency diagonalization and takes the
         // LU log-det path for the correlation energy.
         need_eigenvalues_freq: false,
+        ..cfg
+            .rpa
+            .rpa_quadrature()
+            .and_then(|q| {
+                cfg.rpa
+                    .pdep_config(q, cfg.rpa.frozen_core.resolve(mol), budget_bytes)
+            })
+            .map_err(|e| CliError::verbatim(format!("config error: {e}")))?
     };
     // The cube and NPZ exports read the static eigenpotentials; an energy-only
     // run lets the library skip the eigensolve when `trunc_thresh = 0`
@@ -7337,7 +7346,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
     let exports = cfg.rpa.export_eigpot_prefix.is_some() || cfg.rpa.export_npz.is_some();
     let fit = cfg.ri_fit().map_err(CliError::msg)?;
     // For open-shell molecules (multiplicity > 1) `result` is the shared
-    // UHF + MOM reference (`solve_open_shell_reference`, or the
+    // UHF reference (`solve_open_shell_reference`, or the
     // `read_reference` file): dispatch to the unrestricted RPA on it.
     let (rpa_result, ref_label) = if mol.multiplicity > 1 {
         let rr = if exports {
@@ -7388,6 +7397,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
     let total = result.energy + rpa_result.e_corr_total();
     println!("Total ({ref_label}+RPA):       {total:>20.10} Hartree");
     print_pdep_route_and_modes(&rpa_result);
+    let grid = print_frequency_grid(&rpa_cfg, mol, result)?;
     if let Some(e_diag) = rpa_result.e_rpa_dft_diag {
         println!("RI-dRPA check:         {:>20.10} Hartree", e_diag);
     }
@@ -7411,6 +7421,8 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,
                 "eigensolver_converged": rpa_result.eigensolver_converged,
+                "quadrature_points": rpa_cfg.quadrature.n_points,
+                "quadrature_error_estimate": grid.estimate.map(|b| b.relative_error),
             }),
         );
     }
@@ -7581,9 +7593,7 @@ fn export_pdep_npz_bundle(
 ///
 /// `[gw] reference` = `"uhf"` (default) runs `solve_uhf`, `"rohf"` runs
 /// `solve_rohf` -- UKS/ROKS when `[rpa] xc` put a functional in
-/// `rhf_config.xc` -- both with MOM after 5 DIIS iterations, the same
-/// precedent as the `pdep-rpa` open-shell dispatch and the Python
-/// `run_u_gw(reference=)`. `ferric_gw::run_u_gw` accepts either reference.
+/// `rhf_config.xc` -- with the run's `[scf]` keys. `ferric_gw::run_u_gw` accepts either reference.
 fn gw_open_shell_reference(
     cfg: &Config,
     sys: &PreparedSystem,
@@ -7591,10 +7601,9 @@ fn gw_open_shell_reference(
 ) -> Result<(ferric_scf::result::ScfResult, &'static str), String> {
     let (ctx, mol, prep, op, bounds) = (sys.ctx(), sys.mol(), sys.basis(), sys.op(), sys.bounds());
     let label = gw_open_shell_reference_label(cfg)?;
-    let scf_cfg = open_shell_reference_config("gw", rhf_config);
     let result = match cfg.gw.parse_reference()? {
-        config::OpenShellReference::Uhf => solve_uhf(ctx, mol, prep, bounds, &scf_cfg),
-        config::OpenShellReference::Rohf => solve_rohf(ctx, mol, prep, op, bounds, &scf_cfg),
+        config::OpenShellReference::Uhf => solve_uhf(ctx, mol, prep, bounds, rhf_config),
+        config::OpenShellReference::Rohf => solve_rohf(ctx, mol, prep, op, bounds, rhf_config),
     };
     result
         .map(|r| (r, label))
@@ -7657,10 +7666,6 @@ fn gw_configs(
     mol: &Molecule,
     budget_bytes: Option<usize>,
 ) -> Result<(PdepRpaConfig, ferric_gw::GwConfig), CliError> {
-    let scheme = cfg
-        .rpa
-        .parse_quadrature()
-        .map_err(|e| CliError::verbatim(format!("config error: {e}")))?;
     // frozen_core must match between the PDEP (W) build and the GW self-
     // energy (Σ) build for self-consistency (see GwConfig::frozen_core
     // doc). [gw].frozen_core is the source of truth when set; otherwise
@@ -7670,32 +7675,17 @@ fn gw_configs(
         .frozen_core
         .unwrap_or(cfg.rpa.frozen_core)
         .resolve(mol);
-    cfg.rpa.warn_unused_conv_thresh();
     let rpa_cfg = PdepRpaConfig {
-        frozen_core: gw_frozen_core,
-        trunc_thresh: cfg.rpa.trunc_thresh.unwrap_or(1e-4),
-        eigensolver_max_vecs: 0,
-        quadrature: QuadratureConfig {
-            scheme,
-            // GW's own default (40), not pdep-rpa's 20: see
-            // ferric_gw::DEFAULT_N_QUAD for the calibration.
-            n_points: cfg.rpa.n_quad.unwrap_or(ferric_gw::DEFAULT_N_QUAD),
-            u0: cfg.rpa.quadrature_scale(),
-        },
-        sternheimer: SternheimerConfig::default(),
-        run_diagnostics: cfg.rpa.run_diagnostics,
-        eigensolver: ferric_rpa::Eigensolver::default(),
-        chi0_backend: ferric_rpa::config::Chi0Backend::default(),
-        chi0_sparsity: cfg
-            .rpa
-            .parse_chi0_sparsity()
-            .map_err(|e| CliError::verbatim(format!("config error: {e}")))?,
-        memory_budget_bytes: budget_bytes,
         // run_gw forces this on internally regardless of what's set
         // here (GW's Σ_c needs the inverse-dielectric stack), but set
         // it explicitly for clarity at the call site too.
         need_inv_dielectric_freq: true,
         need_eigenvalues_freq: true,
+        ..cfg
+            .rpa
+            .gw_quadrature()
+            .and_then(|q| cfg.rpa.pdep_config(q, gw_frozen_core, budget_bytes))
+            .map_err(|e| CliError::verbatim(format!("config error: {e}")))?
     };
     let gw_cfg = ferric_gw::GwConfig {
         frozen_core: gw_frozen_core,
@@ -7718,10 +7708,6 @@ fn bse_tda_pdep_config(
     mol: &Molecule,
     budget_bytes: Option<usize>,
 ) -> Result<(PdepRpaConfig, usize), CliError> {
-    let scheme = cfg
-        .rpa
-        .parse_quadrature()
-        .map_err(|e| CliError::verbatim(format!("config error: {e}")))?;
     // frozen_core must match between the PDEP (W) build and the BSE/GW
     // self-energy build for self-consistency, same as the "gw" arm.
     // [gw].frozen_core is the source of truth when set; otherwise fall
@@ -7731,30 +7717,17 @@ fn bse_tda_pdep_config(
         .frozen_core
         .unwrap_or(cfg.rpa.frozen_core)
         .resolve(mol);
-    cfg.rpa.warn_unused_conv_thresh();
     let rpa_cfg = PdepRpaConfig {
-        frozen_core: bse_frozen_core,
-        trunc_thresh: cfg.rpa.trunc_thresh.unwrap_or(1e-4),
-        eigensolver_max_vecs: 0,
-        quadrature: QuadratureConfig {
-            scheme,
-            n_points: cfg.rpa.n_quad.unwrap_or(20),
-            u0: cfg.rpa.quadrature_scale(),
-        },
-        sternheimer: SternheimerConfig::default(),
-        run_diagnostics: cfg.rpa.run_diagnostics,
-        eigensolver: ferric_rpa::Eigensolver::default(),
-        chi0_backend: ferric_rpa::config::Chi0Backend::default(),
-        chi0_sparsity: cfg
-            .rpa
-            .parse_chi0_sparsity()
-            .map_err(|e| CliError::verbatim(format!("config error: {e}")))?,
-        memory_budget_bytes: budget_bytes,
         // run_bse_tda runs GW internally, which forces this on regardless
         // of what's set here; set it explicitly for clarity at the call
         // site too (matches the "gw" arm).
         need_inv_dielectric_freq: true,
         need_eigenvalues_freq: true,
+        ..cfg
+            .rpa
+            .gw_quadrature()
+            .and_then(|q| cfg.rpa.pdep_config(q, bse_frozen_core, budget_bytes))
+            .map_err(|e| CliError::verbatim(format!("config error: {e}")))?
     };
     Ok((rpa_cfg, bse_frozen_core))
 }
@@ -7841,11 +7814,12 @@ fn run_gw(
     let aux_bs = basis::bundled(aux_name)?;
     let dfbs = sys.prepare_aux(&aux_bs)?;
     let (rpa_cfg, gw_cfg) = gw_configs(cfg, mol, budget_bytes)?;
+    print_frequency_grid(&rpa_cfg, mol, result)?;
     let ha_to_ev = 27.211_386_245_988_f64;
     if mol.multiplicity > 1 {
         // Open-shell path: `try_run()` already solved the reference through
         // `gw_open_shell_reference` (UHF, or ROHF for `[gw] reference =
-        // "rohf"`; UKS/ROKS with `[rpa] xc`, MOM after 5 iterations), so
+        // "rohf"`; UKS/ROKS with `[rpa] xc`), so
         // `result` is that reference; dispatch to run_u_gw.
         let ref_label = gw_open_shell_reference_label(cfg).map_err(CliError::msg)?;
         // KS reference (RPA@PBE0-style): [rpa].xc set ⇒ `result` above is
@@ -8085,6 +8059,7 @@ fn run_bse_tda(
     let aux_bs = basis::bundled(aux_name)?;
     let dfbs = sys.prepare_aux(&aux_bs)?;
     let (rpa_cfg, bse_frozen_core) = bse_tda_pdep_config(cfg, mol, budget_bytes)?;
+    print_frequency_grid(&rpa_cfg, mol, result)?;
     let ha_to_ev = 27.211_386_245_988_f64;
     let bse = ferric_gw::bse::run_bse_tda_on(&dfbs, result, &rpa_cfg, bse_frozen_core)?;
     println!(
@@ -8168,40 +8143,23 @@ fn run_tdhf_static_polarizability(
         .unwrap_or(config::DEFAULT_CORRELATION_AUX);
     let aux_bs = basis::bundled(aux_name)?;
     let dfbs = sys.prepare_aux(&aux_bs)?;
-    let scheme = cfg
-        .rpa
-        .parse_quadrature()
-        .map_err(|e| CliError::verbatim(format!("config error: {e}")))?;
     let frozen_core = cfg
         .gw
         .frozen_core
         .unwrap_or(cfg.rpa.frozen_core)
         .resolve(mol);
     let scissor = cfg.gw.scissor_shift();
-    cfg.rpa.warn_unused_conv_thresh();
     let rpa_cfg = PdepRpaConfig {
-        frozen_core,
-        trunc_thresh: cfg.rpa.trunc_thresh.unwrap_or(1e-4),
-        eigensolver_max_vecs: 0,
-        quadrature: QuadratureConfig {
-            scheme,
-            n_points: cfg.rpa.n_quad.unwrap_or(20),
-            u0: cfg.rpa.quadrature_scale(),
-        },
-        sternheimer: SternheimerConfig::default(),
-        run_diagnostics: cfg.rpa.run_diagnostics,
-        eigensolver: ferric_rpa::Eigensolver::default(),
-        chi0_backend: ferric_rpa::config::Chi0Backend::default(),
-        chi0_sparsity: cfg
-            .rpa
-            .parse_chi0_sparsity()
-            .map_err(|e| CliError::verbatim(format!("config error: {e}")))?,
-        memory_budget_bytes: budget_bytes,
         // No GW self-energy build in this path (static screening
         // modes from run_pdep_rpa only) -- unlike "gw"/"bse-tda",
         // this does NOT need the inverse-dielectric frequency stack.
         need_inv_dielectric_freq: false,
         need_eigenvalues_freq: true,
+        ..cfg
+            .rpa
+            .rpa_quadrature()
+            .and_then(|q| cfg.rpa.pdep_config(q, frozen_core, budget_bytes))
+            .map_err(|e| CliError::verbatim(format!("config error: {e}")))?
     };
     let res = ferric_gw::bse::run_rpax_static_polarizability_on(
         &dfbs,
@@ -9394,39 +9352,26 @@ fn rpa_gradient_setup(
         .as_deref()
         .unwrap_or(config::DEFAULT_CORRELATION_AUX);
     let aux_bs = basis::bundled(aux_name)?;
-    let scheme = cfg
-        .rpa
-        .parse_quadrature()
-        .map_err(|e| CliError::verbatim(format!("config error: {e}")))?;
     let requested = cfg
         .rpa
         .requested_gradient()
         .map_err(|e| CliError::verbatim(format!("config error: {e}")))?;
-    cfg.rpa.warn_unused_conv_thresh();
     let rpa_cfg = PdepRpaConfig {
-        frozen_core: cfg.rpa.frozen_core.resolve(mol),
-        trunc_thresh: cfg.rpa.optimize_trunc_thresh(requested),
-        eigensolver_max_vecs: 0,
-        quadrature: QuadratureConfig {
-            scheme,
-            n_points: cfg.rpa.n_quad.unwrap_or(16),
-            u0: cfg.rpa.quadrature_scale(),
-        },
-        sternheimer: SternheimerConfig::default(),
         run_diagnostics: false,
-        eigensolver: ferric_rpa::Eigensolver::default(),
-        chi0_backend: ferric_rpa::config::Chi0Backend::default(),
-        chi0_sparsity: cfg
-            .rpa
-            .parse_chi0_sparsity()
-            .map_err(|e| CliError::verbatim(format!("config error: {e}")))?,
-        memory_budget_bytes: budget_bytes,
         // CLI RPA optimize is energy/gradient only (M9 gate).
         need_inv_dielectric_freq: false,
         // Energy/gradient only: no consumer reads `eigenvalues_freq`
         // here, so skip the per-frequency diagonalization and take the
         // LU log-det path for the correlation energy.
         need_eigenvalues_freq: false,
+        ..cfg
+            .rpa
+            .rpa_quadrature()
+            .and_then(|q| {
+                cfg.rpa
+                    .pdep_config(q, cfg.rpa.frozen_core.resolve(mol), budget_bytes)
+            })
+            .map_err(|e| CliError::verbatim(format!("config error: {e}")))?
     };
     let (gradient, fallback) = match requested {
         Some(g) => (g, None),

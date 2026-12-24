@@ -115,9 +115,9 @@ Three cautions apply when you use the certificate as a trust label.
    The trust level of an exported property is that of its own validation row
    (section @sec:reproducibility-and-grades).
 2. **`measured_error` is often absent.** The `pdep-rpa` anchor covers frozen
-   core 0, `trunc_thresh` 0 or below, and Gauss–Legendre with 6 or 40 points
-   at $u_0 = 0.5$ (`site/src/reference/validation.md`, "Certificates"). The
-   default 20-point grid, or any truncation, is outside that scope and gives
+   core 0, `trunc_thresh` 0 or below, and either the default elliptic grid or
+   Gauss–Legendre with 6 or 40 points at $u_0 = 0.5$ (`site/src/reference/validation.md`, "Certificates"). Another
+   grid, or any truncation, is outside that scope and gives
    no `measured_error`. Absence means "no anchor for these settings", not
    "no error".
 3. **Composed results are ungraded.** `certificate_from_blocks` records the

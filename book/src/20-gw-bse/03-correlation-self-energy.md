@@ -295,7 +295,7 @@ BLAS summation order inside each GEMM.
 ## Numerical anchors {#correlation-self-energy-numerical-anchors}
 
 From `site/src/reference/validation.md` (the `gw` row and the G0W0 rows of its
-anchors table), at matched settings `n_quad = 100` and `trunc_thresh = 0`:
+anchors table), at matched settings `n_quad = 100`, `u0 = 0.5` and `trunc_thresh = 0`:
 
 | Quantity | Reference | Error | Test |
 |---|---|---|---|
@@ -308,9 +308,9 @@ section @sec:continuation-and-qp-equation-numerical-anchors.
 
 **Known limits (2026-11-19).** The grade is Proven (narrow). Narrow means:
 states far from $\epsilon_F$ with split spectral weight are limited by the
-analytic continuation (section @sec:continuation-and-qp-equation), and the
-defaults (`n_quad = 40`, `trunc_thresh = 1e-4`) are coarser than the matched
-settings, within 10 meV for HOMO and LUMO. A $W$ grid that is not a scaled
+analytic continuation (section @sec:continuation-and-qp-equation). The
+defaults (48 points at $u_0 = 1$, full rank) are held within 1 meV of the
+matched settings for HOMO and LUMO. A $W$ grid that is not a scaled
 Gauss–Legendre rule keeps the plain sum and its near-$\epsilon_F$ error.
 
 ## Sources {#correlation-self-energy-sources}

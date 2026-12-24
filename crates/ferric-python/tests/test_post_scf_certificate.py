@@ -74,13 +74,13 @@ def test_pdep_gw_bse_certificates():
     g = ferric.run_gw(mol, bs, aux).certificate
     assert g["capability"] == "gw"
     assert g["grade"] == "proven_narrow"
-    # The GW defaults (n_quad = 40, trunc_thresh = 1e-4) are inside the
-    # calibrated envelope: no settings caveat, and the run used 40 points.
+    # The GW defaults (48 points, u0 = 1, full rank) are inside the
+    # calibrated envelope: no settings caveat.
     assert not any("n_quad" in w for w in g["warnings"]), g
     quad = [
         a["detail"] for a in g["approximations"] if a["name"] == "frequency-quadrature"
     ]
-    assert quad == ["gausslegendre, 40 points"], quad
+    assert quad == ["gausslegendre, 48 points"], quad
     b = ferric.run_bse_tda(mol, bs, aux).certificate
     assert b["capability"] == "bse-tda"
     assert b["grade"] == "smoke"
@@ -327,11 +327,15 @@ def test_pdep_rpa_anchor_follows_its_evidence_settings():
     mol = ferric.Molecule.from_xyz_string(_WATER)
     dz = ferric.BasisSet.bundled("cc-pvdz")
     dz_ri = ferric.BasisSet.bundled("cc-pvdz-ri")
-    c = ferric.run_pdep_rpa(mol, dz, dz_ri, n_quad=6, trunc_thresh=0.0).certificate
-    assert _anchored(c)
-    assert not _anchored(ferric.run_pdep_rpa(mol, dz, dz_ri, n_quad=6).certificate)
-    c = ferric.run_pdep_rpa(mol, dz, dz_ri, n_quad=6, trunc_thresh=0.0, frozen_core=1)
-    assert not _anchored(c.certificate)
+
+    def anchored(**kw):
+        return _anchored(ferric.run_pdep_rpa(mol, dz, dz_ri, **kw).certificate)
+
+    assert anchored()
+    assert anchored(n_quad=6, quadrature="gauss-legendre")
+    assert not anchored(n_quad=6)
+    assert not anchored(trunc_thresh=1e-4)
+    assert not anchored(frozen_core=1)
 
 
 def test_casscf_and_nevpt2_anchors_follow_their_evidence_settings():

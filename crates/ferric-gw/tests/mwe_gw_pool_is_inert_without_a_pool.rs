@@ -600,10 +600,7 @@ fn the_smallest_completing_pool_gives_the_same_bits_and_is_worker_independent() 
     //     n_workers=N) [in-core]" needs 0.001 GB ...
     //
     // i.e. the first hard plane of the run is the one that does not fit, and
-    // every later plane fits beside it or declines. MEASURED 2026-12-06
-    // (water/STO-3G + cc-pVDZ-RI, naux = m = 84, nocc = 5, nvir = 2, nov = 10,
-    // n_quad = 8): 873_600 B at 2 workers, 900_480 B at 6, each exactly the
-    // hard charge that then counted the pool's workers.
+    // every later plane fits beside it or declines.
     //
     // History: until 8eb6856e9 the floor was that charge PLUS the in-core AO
     // tensor (naux * nao^2 * 8 = 32_928 B): the unpacked (P|mn) tier asked
@@ -614,13 +611,13 @@ fn the_smallest_completing_pool_gives_the_same_bits_and_is_worker_independent() 
     // run completes 32_928 B lower. That is the intended behaviour of that
     // fix, not a lost charge: the recompute tier holds no resident tensor.
     //
-    // The `clones` term of `budget::estimate_peak_bytes` once grew the floor
-    // with the pool (min(8, w) copies of the projection). The preflight now
-    // charges ONE worker's copy and the loop runs as many as fit, so the floor
-    // is the same number on any pool. What this test asserts is that ferric-gw
-    // adds nothing on top either: NO room for this crate's QP scratch
-    // (59_136 B at 6 workers). If the GW soft gate were greedy, the minimum
-    // would have to grow by at least its own scratch.
+    // The preflight charges one worker's scratch and the loop runs as many
+    // workers as fit, and the inverse-dielectric stack at its disk tier, so the
+    // floor is the same number on any pool. The Σ stage after it holds less:
+    // `b_full`, the modes it is rotated to and two matrices of the stack. What
+    // this test asserts is that ferric-gw adds nothing on top: NO room for this
+    // crate's QP scratch (59_136 B at 6 workers). If the GW soft gate were
+    // greedy, the minimum would have to grow by at least its own scratch.
     let rpa_hard = {
         let shape = ferric_rpa::budget::PeakEstimateShape {
             naux: RI_NAUX,
@@ -631,8 +628,9 @@ fn the_smallest_completing_pool_gives_the_same_bits_and_is_worker_independent() 
             n_keep: RI_NAUX,
             grid: None,
             nao: STO3G_NACT,
-            // run_gw forces the inverse-dielectric stack on.
-            need_inv_dielectric: true,
+            // run_gw forces the inverse-dielectric stack on; a pool this small
+            // sends it to scratch disk, two matrices at a time in memory.
+            inv_dielectric: Some(ferric_tensors::store::Tier::Disk),
         };
         ferric_rpa::budget::closed_shell_run_charge(
             shape,
@@ -665,14 +663,13 @@ fn n_quad_points() -> usize {
 }
 
 /// ferric-gw bytes OUTSTANDING at the instant the QP-sweep gate asks: `b_full`
-/// and `m_proj`, both live, both charged.
+/// and the modes it is rotated to, both live, both charged.
 ///
 /// Derived from `ferric_gw::budget` -- the same module the gates charge
 /// through -- so a shape or formula change cannot leave this stale.
 fn budget_at_gate() -> usize {
-    // Full rank (`trunc_thresh = 0`), so m_modes == naux.
-    ferric_gw::budget::b_full_bytes(RI_NAUX, STO3G_NACT)
-        + ferric_gw::budget::m_proj_bytes(RI_NAUX, STO3G_NACT)
+    // Full rank (`trunc_thresh = 0`): the projection is b_full itself.
+    ferric_gw::budget::b_full_bytes(RI_NAUX, STO3G_NACT) + RI_NAUX * RI_NAUX * 8
 }
 
 #[test]

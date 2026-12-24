@@ -26,7 +26,7 @@
 //! −3e-16 on water/cc-pVDZ with and without frozen core, 5.7e-7 on n-octane
 //! and 6.1e-7 on n-hexadecane at cc-pVDZ/cc-pVDZ-RI, 2026-11-14; 9.1e-7 on
 //! n-dodecane all-electron, naux 1036 of which 848 clear `1e-4`, 2026-12-05),
-//! so a test that every mode clears the default `1e-4` would fail on every
+//! so a test that every mode clears `1e-4` would fail on every
 //! system and cost one more `ε̃` build. Built and measured 2026-12-05 as a
 //! Cholesky certificate at the smallest node: it failed at n-dodecane and
 //! cost 0.11-0.15 s per run, so it was withdrawn. (The CLI printed that run
@@ -45,35 +45,14 @@ use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ndarray::Array2;
 
-/// Gauss-Legendre points of the exact dRPA ([`exact_drpa_config`]).
-///
-/// From the convergence table in `tests/validation_drpa_frequency.rs`: the
-/// smallest order at which the error against the plasmon formula (which has
-/// no quadrature) reaches the rounding floor on every system there, frozen
-/// core 0 included. All-electron runs need it: the core excitations push the
-/// integrand out to large `ω`, and 32 points still miss by 1.4e-8 Eh on
-/// water/cc-pVDZ. Past the floor the mapped rule's growing weights amplify
-/// rounding, so more points move the energy by about 1e-9 Eh at 200 points.
-pub const EXACT_DRPA_QUAD_POINTS: usize = 48;
-
 /// The configuration under which [`run_pdep_rpa_energy`] returns the exact
-/// closed-shell dRPA energy: nothing truncated, energy only, dense χ₀,
-/// Gauss-Legendre with [`EXACT_DRPA_QUAD_POINTS`] points at `u0 = 0.5`. It
-/// always takes the aux-basis log-det route. The CLI's `method.kind = "drpa"`
+/// closed-shell dRPA energy: the defaults (nothing truncated, dense χ₀, the
+/// elliptic frequency rule), energy only. It always takes the aux-basis log-det route. The CLI's `method.kind = "drpa"`
 /// without `[local]` runs exactly this.
 pub fn exact_drpa_config(frozen_core: usize, memory_budget_bytes: Option<usize>) -> PdepRpaConfig {
     PdepRpaConfig {
         frozen_core,
-        trunc_thresh: 0.0,
-        quadrature: crate::config::QuadratureConfig {
-            scheme: crate::config::QuadratureScheme::GaussLegendre,
-            n_points: EXACT_DRPA_QUAD_POINTS,
-            u0: 0.5,
-        },
-        chi0_backend: Chi0Backend::Dense,
-        chi0_sparsity: Chi0Sparsity::Dense,
         memory_budget_bytes,
-        need_inv_dielectric_freq: false,
         need_eigenvalues_freq: false,
         ..Default::default()
     }
@@ -159,17 +138,14 @@ impl RpaEnergyRoute {
 
 /// Why `config` must keep the static-eigenbasis route, decided from the
 /// configuration alone; `None` when the aux-basis log-det route may run.
-pub(crate) fn static_route_required(
-    config: &PdepRpaConfig,
-    n_atoms: usize,
-) -> Option<&'static str> {
+pub(crate) fn static_route_required(config: &PdepRpaConfig) -> Option<&'static str> {
     if config.need_eigenvalues_freq {
         Some("the caller asked for the per-frequency eigenvalues")
     } else if config.need_inv_dielectric_freq {
         Some("the caller asked for the inverse-dielectric stack")
     } else if !matches!(config.chi0_backend, Chi0Backend::Dense) {
         Some("the Laplace chi0 backend has no aux-basis evaluator")
-    } else if !matches!(config.chi0_sparsity.resolve(n_atoms), Chi0Sparsity::Dense) {
+    } else if !matches!(config.chi0_sparsity, Chi0Sparsity::Dense) {
         Some("chi0_sparsity selects the Boys-screened eigensolve")
     } else if config.trunc_thresh > 0.0 {
         Some("trunc_thresh > 0 truncates the static modes")
@@ -213,7 +189,7 @@ pub fn run_pdep_rpa_energy(
     config: &PdepRpaConfig,
 ) -> Result<PdepRpaResult, FerricError> {
     ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
-    if let Some(reason) = static_route_required(config, mol.atoms.len()) {
+    if let Some(reason) = static_route_required(config) {
         note_static_route(reason);
         return crate::run_pdep_rpa(mol, obs, dfbs, op, rhf, config);
     }
@@ -221,16 +197,10 @@ pub fn run_pdep_rpa_energy(
     // under `storage = "disk"`): see `crate::b_ov_store`.
     let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
     if let Some(plan) = crate::b_ov_store::plan_stored_route(mol, obs, nmo, dfbs, config)? {
-        let (summands, naux) =
+        let (summands, naux, grid) =
             crate::b_ov_store::stored_aux_summands((mol, obs, dfbs, op, rhf), config, &plan)?;
-        let (quad_freqs, quad_weights) = quadrature::build_quadrature(&config.quadrature);
-        let e_rpa = energy::rpa_correlation_energy_from_summands(&quad_weights, &summands);
-        return Ok(aux_route_result(
-            naux,
-            e_rpa,
-            (quad_freqs, quad_weights),
-            None,
-        ));
+        let e_rpa = energy::rpa_correlation_energy_from_summands(&grid.weights, &summands);
+        return Ok(aux_route_result(naux, e_rpa, grid, None));
     }
     let mut pool_charge = crate::preflight_check_closed_shell(
         mol,
@@ -298,7 +268,7 @@ pub fn run_u_pdep_rpa_energy(
     } else if config.run_diagnostics {
         Some("run_diagnostics reads the dense B(P|ia)")
     } else {
-        static_route_required(config, mol.atoms.len())
+        static_route_required(config)
     };
     // The static route also words the refusal of a restricted reference.
     if reason.is_some() || matches!(scf.spin, ferric_scf::Spin::Restricted) {
@@ -309,21 +279,21 @@ pub fn run_u_pdep_rpa_energy(
     }
     let e_singles = crate::reference_singles(mol, scf, config.frozen_core)?;
     let view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let (freqs, weights) = quadrature::build_quadrature(&config.quadrature);
     let store = crate::u_b_ov_store::UStore::new(
         format!("U-dRPA aux log-det (naux={})", dfbs.nbasis()),
         (mol, obs, dfbs, &view),
         config.frozen_core,
-        (Default::default(), freqs.len()),
+        (Default::default(), config.quadrature.n_points),
         ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
     )?;
     crate::refuse_ungapped_spins(store.energies())?;
+    let grid = quadrature::build_quadrature(&config.quadrature, &store.energies())?;
     let mut b = store.build(op, false)?;
     let t = crate::timing::Stage::start("updep:freq_quad(aux-basis logdet, stored B)");
-    let summands = store.trace_log_summands(&mut b, None, &freqs)?;
+    let summands = store.trace_log_summands(&mut b, None, &grid.freqs)?;
     t.end();
-    let e_rpa = energy::rpa_correlation_energy_from_summands(&weights, &summands);
-    let r = aux_route_result(dfbs.nbasis(), e_rpa, (freqs, weights), None);
+    let e_rpa = energy::rpa_correlation_energy_from_summands(&grid.weights, &summands);
+    let r = aux_route_result(dfbs.nbasis(), e_rpa, grid, None);
     Ok(PdepRpaResult { e_singles, ..r })
 }
 
@@ -391,7 +361,7 @@ pub(crate) fn energy_from_intermediates_panelled(
 ) -> Result<PdepRpaResult, FerricError> {
     let (mol, obs, dfbs, op, rhf) = sys;
     ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
-    if let Some(reason) = static_route_required(config, mol.atoms.len()) {
+    if let Some(reason) = static_route_required(config) {
         if note {
             note_static_route(reason);
         }
@@ -402,7 +372,14 @@ pub(crate) fn energy_from_intermediates_panelled(
             dfbs,
             op,
             rhf,
-            (config, freq),
+            (
+                config,
+                freq,
+                crate::inverse_dielectric::placement(
+                    (config.quadrature.n_points, inter.naux),
+                    true,
+                )?,
+            ),
         );
     }
     let (eps_occ, eps_vir) = active_energies(inter, rhf);
@@ -426,35 +403,30 @@ fn aux_basis_log_det_energy(
     config: &PdepRpaConfig,
     freq: energy::PanelAllowance,
 ) -> Result<PdepRpaResult, FerricError> {
-    let (quad_freqs, quad_weights) = quadrature::build_quadrature(&config.quadrature);
+    let grid = quadrature::build_quadrature(&config.quadrature, &[(eps_occ, eps_vir)])?;
     let t_quad = crate::timing::Stage::start("pdep:freq_quad(aux-basis logdet)");
     let summands = energy::eval_trace_log_summands_aux_panelled(
         &inter.b_ov,
         eps_occ,
         eps_vir,
-        &quad_freqs,
+        &grid.freqs,
         freq,
     )?;
     t_quad.end();
-    let e_rpa = energy::rpa_correlation_energy_from_summands(&quad_weights, &summands);
+    let e_rpa = energy::rpa_correlation_energy_from_summands(&grid.weights, &summands);
     let e_rpa_dft_diag = if config.run_diagnostics {
         Some(crate::diagnostics::ri_drpa_energy(
             &inter.b_ov,
             eps_occ,
             eps_vir,
-            &quad_freqs,
-            &quad_weights,
+            &grid.freqs,
+            &grid.weights,
             config.memory_budget_bytes,
         )?)
     } else {
         None
     };
-    Ok(aux_route_result(
-        inter.naux,
-        e_rpa,
-        (quad_freqs, quad_weights),
-        e_rpa_dft_diag,
-    ))
+    Ok(aux_route_result(inter.naux, e_rpa, grid, e_rpa_dft_diag))
 }
 
 /// The [`PdepRpaResult`] of the aux-basis log-det route: the energy, the
@@ -463,7 +435,7 @@ fn aux_basis_log_det_energy(
 pub(crate) fn aux_route_result(
     naux: usize,
     e_rpa: f64,
-    (quad_freqs, quad_weights): (Vec<f64>, Vec<f64>),
+    grid: quadrature::FrequencyGrid,
     e_rpa_dft_diag: Option<f64>,
 ) -> PdepRpaResult {
     PdepRpaResult {
@@ -473,8 +445,8 @@ pub(crate) fn aux_route_result(
         eigenvalues_static: Vec::new(),
         eigenpotentials: Array2::zeros((naux, 0)),
         dressed_eigenvectors: Array2::zeros((naux, 0)),
-        quad_freqs,
-        quad_weights,
+        quad_freqs: grid.freqs,
+        quad_weights: grid.weights,
         eigenvalues_freq: Array2::zeros((0, 0)),
         inv_dielectric_freq: None,
         e_rpa_dft_diag,

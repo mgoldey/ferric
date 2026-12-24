@@ -189,19 +189,10 @@ pub(crate) enum Functional {
 pub(crate) enum OpenShellSolve {
     /// `solve_uhf`.
     Uhf,
-    /// `solve_uhf` with maximum-overlap occupations after 5 iterations.
-    UhfMom,
     /// UHF, or ROHF with `[mp2] reference = "rohf"`.
     Mp2Reference,
-    /// UHF or ROHF by `[gw] reference`, with maximum-overlap occupations.
+    /// UHF or ROHF by `[gw] reference` (UKS or ROKS with `[rpa] xc`).
     GwReference,
-}
-
-impl OpenShellSolve {
-    /// Whether the solve pins the occupations by maximum overlap.
-    pub fn pins_occupations(self) -> bool {
-        matches!(self, Self::UhfMom | Self::GwReference)
-    }
 }
 
 /// What an omitted `[scf] jk` means.
@@ -499,7 +490,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
     },
     MethodEntry {
         kind: "mp2-v",
-        open_shell: OpenShellSolve::UhfMom,
+        open_shell: OpenShellSolve::Uhf,
         open_shell_hint: Some(NO_GRADIENT_OF_ANY_SHELL),
         scf_jk: Some(OmittedJkRule::Matched),
         keys: mp2_keys(&[
@@ -593,7 +584,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
     MethodEntry {
         kind: "pdep-rpa",
         functional: Functional::Rpa,
-        open_shell: OpenShellSolve::UhfMom,
+        open_shell: OpenShellSolve::Uhf,
         open_shell_hint: Some(
             "kind = \"{kind}\" accepts an open-shell molecule for task = \"energy\" only; its \
              task = \"{task}\" path builds an RHF reference",
@@ -688,8 +679,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
              the lowest five singlets match an independent numpy BSE-TDA to 2e-10 Ha given \
              the same quasiparticle energies (H2O cc-pVDZ/aug-cc-pVDZ, NH3 and CH2O cc-pVDZ), \
              but those come from the internal G0W0 at the [rpa] settings of this run, which \
-             match PySCF only at n_quad = 100 and trunc_thresh = 0 (the defaults are \
-             coarser).",
+             are compared with PySCF only on its own grid (n_quad = 100, u0 = 0.5).",
         ),
         before_scf: Some(crate::preflight_bse_tda),
         energy: Some(Energy::OnReference(|r| {

@@ -472,7 +472,8 @@ fn shown<T: Debug, E>(resolved: Result<T, E>) -> Option<String> {
 /// Whether `[section] key = value`, which the run of `cfg` does not read, is
 /// the default. A key whose default depends on the kind (`[rpa] n_quad` and
 /// `trunc_thresh`, `[mp2] c_os` and `c_ss`) has none here: a run of another kind that writes it
-/// asked for something.
+/// asked for something. `[rpa] quadrature` and `u0` pass at the values full
+/// example files have written out for kinds that do not read them.
 fn is_default(cfg: &Config, run: &Run<'_>, section: &str, key: &str, value: &toml::Value) -> bool {
     match section {
         "scf" => same_as_omitted::<ScfCfg>(key, value, |s| match key {
@@ -499,10 +500,12 @@ fn is_default(cfg: &Config, run: &Run<'_>, section: &str, key: &str, value: &tom
         }),
         // Has no effect on any run, whatever its value.
         "rpa" if key == "eigensolver_conv_thresh" => true,
+        "rpa" if key == "quadrature" => value
+            .as_str()
+            .is_some_and(|v| v == "gauss-legendre" || v == "elliptic"),
+        "rpa" if key == "u0" => value.as_float() == Some(0.5),
         "rpa" => same_as_omitted::<RpaCfg>(key, value, |s| match key {
-            "quadrature" => shown(s.parse_quadrature()),
             "chi0_sparsity" => shown(s.parse_chi0_sparsity()),
-            "u0" => Some(s.quadrature_scale().to_string()),
             "allow_partial_npz" => Some(s.allows_partial_npz().to_string()),
             "cube_spacing" | "cube_margin" | "export_eigpot_count" => {
                 Some(format!("{:?}", crate::eigpot_cube_spec(s)))

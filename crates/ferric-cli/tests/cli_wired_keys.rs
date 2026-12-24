@@ -739,7 +739,7 @@ fn gw_rohf_reference_matches_the_library() {
     use ferric_rpa::config::{QuadratureConfig, QuadratureScheme};
     let l = lib("oh.xyz", 2, "sto-3g");
     let jk = Some(ferric_scf::options::AuxBasis::default_jk());
-    let mut scf_cfg = tight().with_mom_after_iter(5);
+    let mut scf_cfg = tight();
     scf_cfg.df_j_aux = jk.clone();
     scf_cfg.df_k_aux = jk;
     let scf = ferric_scf::rohf::solve_rohf(

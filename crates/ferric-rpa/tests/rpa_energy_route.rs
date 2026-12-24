@@ -293,7 +293,7 @@ fn a_truncating_threshold_keeps_the_static_route() {
     };
     let full = run(0.0);
     assert_eq!(full.route, RpaEnergyRoute::AuxBasisLogDet);
-    let truncated = run(PdepRpaConfig::default().trunc_thresh);
+    let truncated = run(1e-4);
     assert_eq!(truncated.route, RpaEnergyRoute::StaticEigenbasis);
     println!(
         "water/cc-pVDZ fc=1: {} of {} modes kept at 1e-4",

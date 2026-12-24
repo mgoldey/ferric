@@ -129,47 +129,61 @@ pub(crate) fn parse_open_shell_reference(
     }
 }
 
-/// The PDEP screening (W) keywords shared by `run_gw`, `run_u_gw`,
-/// `run_bse_tda` and `run_tdhf_static_polarizability`.
-struct PdepArgs<'a> {
-    frozen_core: usize,
-    n_quad: Option<usize>,
-    quadrature: Option<&'a str>,
-    u0: Option<f64>,
-    trunc_thresh: Option<f64>,
-    eigensolver_conv_thresh: Option<f64>,
-    chi0_sparsity: Option<&'a str>,
-    memory_budget_gb: Option<f64>,
+/// The PDEP keywords shared by `run_pdep_rpa`, `run_u_pdep_rpa`, `run_gw`,
+/// `run_u_gw`, `run_bse_tda`, `run_tdhf_static_polarizability` and the
+/// pdep-rpa gradients. Unset ones keep the library's defaults.
+#[derive(Default)]
+pub(crate) struct PdepArgs<'a> {
+    pub(crate) frozen_core: usize,
+    pub(crate) n_quad: Option<usize>,
+    pub(crate) quadrature: Option<&'a str>,
+    pub(crate) u0: Option<f64>,
+    pub(crate) trunc_thresh: Option<f64>,
+    pub(crate) eigensolver_conv_thresh: Option<f64>,
+    pub(crate) chi0_sparsity: Option<&'a str>,
+    pub(crate) memory_budget_gb: Option<f64>,
 }
 
 impl PdepArgs<'_> {
-    /// The PDEP config, with `default_n_quad` frequency points when `n_quad`
-    /// is unset. The inverse-dielectric frequency stack is on: the GW
-    /// self-energy build forces it on regardless, so it is set explicitly
-    /// for clarity at the call site too.
-    fn config(&self, default_n_quad: usize) -> PyResult<ferric_rpa::PdepRpaConfig> {
-        use ferric_rpa::config::{QuadratureConfig, QuadratureScheme, SternheimerConfig};
-        let scheme = QuadratureScheme::parse_config_str(self.quadrature)
-            .map_err(|e| crate::errors::input_err(format!("quadrature: {e}")))?;
+    /// The configuration of a dRPA run: the elliptic rule by default.
+    pub(crate) fn for_rpa(&self) -> PyResult<ferric_rpa::PdepRpaConfig> {
+        use ferric_rpa::config::QuadratureConfig;
+        self.on(QuadratureConfig::from_keys(
+            self.quadrature,
+            self.n_quad,
+            self.u0,
+            QuadratureConfig::elliptic_default(),
+        ))
+    }
+
+    /// The configuration of W in GW and BSE: the GW grid by default, with the
+    /// inverse-dielectric frequency stack the self-energy reads.
+    fn for_gw(&self) -> PyResult<ferric_rpa::PdepRpaConfig> {
+        Ok(ferric_rpa::PdepRpaConfig {
+            need_inv_dielectric_freq: true,
+            ..self.on(ferric_gw::quadrature_from_keys(
+                self.quadrature,
+                self.n_quad,
+                self.u0,
+            ))?
+        })
+    }
+
+    fn on(
+        &self,
+        quadrature: Result<ferric_rpa::config::QuadratureConfig, String>,
+    ) -> PyResult<ferric_rpa::PdepRpaConfig> {
         warn_unused_conv_thresh(self.eigensolver_conv_thresh);
+        let d = ferric_rpa::PdepRpaConfig::default();
         Ok(ferric_rpa::PdepRpaConfig {
             frozen_core: self.frozen_core,
-            trunc_thresh: self.trunc_thresh.unwrap_or(1e-4),
-            eigensolver_max_vecs: 0,
-            quadrature: QuadratureConfig {
-                scheme,
-                n_points: self.n_quad.unwrap_or(default_n_quad),
-                u0: self.u0.unwrap_or(0.5),
-            },
-            sternheimer: SternheimerConfig::default(),
-            run_diagnostics: false,
-            eigensolver: ferric_rpa::Eigensolver::default(),
-            chi0_backend: ferric_rpa::config::Chi0Backend::default(),
+            trunc_thresh: self.trunc_thresh.unwrap_or(d.trunc_thresh),
+            quadrature: quadrature
+                .map_err(|e| crate::errors::input_err(format!("quadrature: {e}")))?,
             chi0_sparsity: ferric_rpa::config::Chi0Sparsity::parse_config_str(self.chi0_sparsity)
                 .map_err(make_err)?,
             memory_budget_bytes: budget_bytes_from_gb(self.memory_budget_gb),
-            need_inv_dielectric_freq: true,
-            need_eigenvalues_freq: true,
+            ..d
         })
     }
 }
@@ -327,7 +341,7 @@ pub(crate) fn run_gw(
         chi0_sparsity,
         memory_budget_gb,
     }
-    .config(ferric_gw::DEFAULT_N_QUAD)?;
+    .for_gw()?;
     let gw_cfg = with_continuation(
         gw_config(
             gw_method,
@@ -564,6 +578,8 @@ impl PyUGwResult {
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// `scf_mom_after_iter`: `run_uhf`'s `mom_after_iter` (maximum-overlap pinning of the
+/// occupied set after this many iterations; default 0, none).
 ///
 /// `save_reference` / `read_reference` / `reference_file` /
 /// `read_reference_other_build`: the reference-file keywords of `run_rimp2`
@@ -588,6 +604,7 @@ impl PyUGwResult {
     save_reference=None, read_reference=None, reference_file=None,
     read_reference_other_build=false,
     *, scf_ri_k_local=None, qp_continuation=None, contour_max_w_evals=None, df_j_aux=None, df_k_aux=None,
+    scf_mom_after_iter=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_gw(
@@ -625,6 +642,7 @@ pub(crate) fn run_u_gw(
     contour_max_w_evals: Option<usize>,
     df_j_aux: Option<crate::AuxArg>,
     df_k_aux: Option<crate::AuxArg>,
+    scf_mom_after_iter: Option<usize>,
 ) -> PyResult<PyUGwResult> {
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
@@ -664,9 +682,7 @@ pub(crate) fn run_u_gw(
         budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
-    // MOM after 5 DIIS iters prevents orbital reordering on open-shell atoms
-    // (same precedent as the CLI's "pdep-rpa"/"gw" open-shell dispatch).
-    cfg.mom_after_iter = 5;
+    cfg.mom_after_iter = scf_mom_after_iter.unwrap_or(0);
     if let Some(xc_name) = xc {
         cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
     }
@@ -719,7 +735,7 @@ pub(crate) fn run_u_gw(
         chi0_sparsity,
         memory_budget_gb,
     }
-    .config(ferric_gw::DEFAULT_N_QUAD)?;
+    .for_gw()?;
     let gw_cfg = with_continuation(
         gw_config(
             gw_method,
@@ -1077,7 +1093,7 @@ macro_rules! bse_pyfunction {
                 chi0_sparsity,
                 memory_budget_gb,
             }
-            .config(20)?;
+            .for_gw()?;
             let bse_opts = ferric_gw::bse::BseOptions {
                 solver: bse_solver,
                 pcm: bse_pcm,
@@ -1467,23 +1483,18 @@ pub(crate) fn run_tdhf_static_polarizability(
     let (scf, cfg) = ks_ladder_reference(&sys, cfg, &df_guess)?;
 
     let fc = frozen_core.unwrap_or(0);
-    let pdep_cfg = ferric_rpa::PdepRpaConfig {
-        // No GW self-energy build in this path (static screening modes from
-        // run_pdep_rpa only) — does not need the inverse-dielectric
-        // frequency stack that run_bse_tda/run_gw force on.
-        need_inv_dielectric_freq: false,
-        ..PdepArgs {
-            frozen_core: fc,
-            n_quad,
-            quadrature,
-            u0,
-            trunc_thresh,
-            eigensolver_conv_thresh,
-            chi0_sparsity,
-            memory_budget_gb,
-        }
-        .config(20)?
-    };
+    // Static screening modes only: no inverse-dielectric frequency stack.
+    let pdep_cfg = PdepArgs {
+        frozen_core: fc,
+        n_quad,
+        quadrature,
+        u0,
+        trunc_thresh,
+        eigensolver_conv_thresh,
+        chi0_sparsity,
+        memory_budget_gb,
+    }
+    .for_rpa()?;
 
     let r = run_rpax_static_polarizability_on(&dfbs, &scf, &pdep_cfg, fc, scissor.unwrap_or(0.0))
         .map_err(make_err)?;

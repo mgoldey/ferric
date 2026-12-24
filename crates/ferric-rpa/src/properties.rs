@@ -876,7 +876,7 @@ pub(crate) fn preflight_grid_path(
         nvir,
         // The grid paths run their own frequency loops; n_quad drives wall time
         // rather than peak resident bytes, so the value here is immaterial to
-        // the estimate — see `need_inv_dielectric` below, which is the one
+        // the estimate — see `inv_dielectric` below, which is the one
         // condition that changes that.
         n_quad: 1,
         n_workers: 1, // the loops run as many as the budget has room for
@@ -895,7 +895,7 @@ pub(crate) fn preflight_grid_path(
         // retain `inv_dielectric_freq` (the PDEP dynamic-alpha path) run
         // `run_pdep_rpa` first, and ITS preflight charges the stack from the
         // live config flag — so charging it again here would double-count.
-        need_inv_dielectric: false,
+        inv_dielectric: None,
         // The AO tensor belongs to the INTERMEDIATES stage, which
         // `run_pdep_rpa`'s preflight already charges from the same budget
         // before this grid accumulation runs. Charging it again here would
@@ -1767,6 +1767,7 @@ pub fn molecular_dynamic_polarizability_pdep(
     op: Operator,
     memory_budget_bytes: Option<usize>,
 ) -> Result<Vec<[[f64; 3]; 3]>, FerricError> {
+    use crate::inverse_dielectric::DielectricNodes;
     use ferric_integrals::blas_threads::with_blas_threads;
     use rayon::prelude::*;
 
@@ -1837,7 +1838,7 @@ pub fn molecular_dynamic_polarizability_pdep(
     // Each ω is independent — parallelize over frequencies. No scratch to
     // hoist here (unlike the full-naux siblings): `wpi`/`p` are small
     // (M × M / length-M, M = truncated PDEP rank) and cheaply allocated
-    // fresh per element; `winv[k]` is precomputed and indexed read-only.
+    // fresh per element; node `k` of `winv` is precomputed and indexed read-only.
     // BLAS pinned to 1 inside the rayon region per repo convention, uniform
     // with the full-rank siblings even though the per-element GEMM here is
     // small (M, not naux).
@@ -1857,7 +1858,7 @@ pub fn molecular_dynamic_polarizability_pdep(
                 let p: [ndarray::Array1<f64>; 3] = std::array::from_fn(|d| y.dot(&mu_g[d]));
                 // W̃_k + I  (M × M).
                 let wpi = {
-                    let mut m = winv[k].clone();
+                    let mut m = winv.node(k)?.view().to_owned();
                     for d in 0..m.nrows() {
                         m[(d, d)] += 1.0;
                     }
@@ -1879,10 +1880,10 @@ pub fn molecular_dynamic_polarizability_pdep(
                         t[j][i] = avg;
                     }
                 }
-                t
+                Ok(t)
             })
-            .collect::<Vec<[[f64; 3]; 3]>>()
-    });
+            .collect::<Result<_, FerricError>>()
+    })?;
     Ok(out)
 }
 

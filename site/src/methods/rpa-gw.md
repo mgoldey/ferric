@@ -18,19 +18,49 @@ there.**
 
 **PDEP** (projective dielectric eigenpotentials) then works in the
 eigenbasis of the static dielectric matrix in that RI space. Eigenpotentials
-whose eigenvalue is within `trunc_thresh` of 1 (default 1e-4) carry almost no
-screening and are dropped, so the frequency-dependent work runs in a smaller
-basis. That compression, not the removal of the empty-state sum, is what PDEP
-contributes here. How much it saves depends on the threshold; runs that need
-the full-rank answer set `trunc_thresh = 0.0`, as the GW, BSE and \\( C_6 \\)
-examples do.
+whose eigenvalue is within `trunc_thresh` of 1 carry almost no screening. The
+default, 0, keeps every one. A positive `trunc_thresh`, for example 1e-4, drops
+them, so the frequency-dependent work runs in a smaller basis and the energy
+moves by an amount that depends on the threshold. That compression, not the
+removal of the empty-state sum, is what PDEP contributes here.
 
-A `pdep-rpa` energy run with `trunc_thresh = 0` and no export (no
+A default `pdep-rpa` energy run (full rank, dense χ₀) with no export (no
 `export_npz`, no `export_eigpot_prefix`) skips the static eigensolve: with
 every mode kept the eigenbasis is a full rotation of the RI space, the
 log-det and the trace are invariant under it, and the CLI evaluates them in
 the RI space directly (the "aux-basis log-det" route, named in the log and
 the certificate). A positive `trunc_thresh` keeps the eigensolve.
+
+### The frequency grid
+
+Every RPA correlation energy and gradient (`pdep-rpa`, `rs-mp2-rpa`, `drpa`;
+closed and open shell) uses one rule: 20 points of an elliptic midpoint rule
+placed on the range of the reference's orbital-energy differences. Its error
+on that range has a closed form, and the run prints it as an estimate:
+
+```text
+Frequency grid: 20 elliptic points on excitation energies ... to ... Eh, estimated relative error ...
+```
+
+The energy error is about that number times the sum of squares of the fitted
+(ia|P) integrals, counted per spin, or less. It is an estimate and not a bound:
+the range ends at twice the largest orbital-energy difference, and a strongly
+screened system could have an excitation above that. With `terf` attenuation the
+interaction is not positive, and an excitation could also lie below the range.
+The estimate is about 2e-10 when the largest
+difference is a thousand times the smallest, 3e-8 at ten thousand and 9e-7 at a
+hundred thousand; above 1e-6 the run warns. Raise `[rpa] n_quad` to lower it.
+`quadrature = "gauss-legendre"` with `n_quad` and `u0` gives the
+fixed grid that other codes use, which has no estimate: 48 points miss all-electron
+Ne/cc-pVQZ by 1.3e-5 Eh where the elliptic rule at 20 points is converged. The
+derivation is in the
+[book](https://github.com/mgoldey/ferric/blob/main/book/src/18-rpa/02-quadratures.md#quadratures-elliptic);
+Python `ferric.elliptic_quadrature(n_quad, emin, emax)` returns the nodes,
+weights and the largest relative error for energies in `[emin, emax]`.
+
+GW and BSE need another grid for the self-energy: Gauss–Legendre with 48 points
+at `u0 = 1`. Polarizabilities at imaginary frequency and C6 use 20 points at
+`u0 = 0.5`, the same for every molecule, because pairs of molecules are combined.
 
 ### Response modes as real-space densities
 
@@ -82,7 +112,7 @@ on an imaginary-frequency quadrature.
   [PDEP-RPA properties](../using/python.md#pdep-rpa-properties-and-the-npz-bundle)). Proven.
 - **U-PDEP-RPA**, open shell over a spin-summed dielectric. From the CLI, set
   `method.kind = "pdep-rpa"` with `multiplicity > 1` and `task = "energy"`: the
-  CLI solves UHF (UKS with `[rpa] xc`) with MOM after 5 iterations and runs
+  CLI solves UHF (UKS with `[rpa] xc`) with the `[scf]` settings and runs
   U-PDEP-RPA on it. From Python, `ferric.run_u_pdep_rpa(mol, basis, aux)` runs
   the same code (`reference="uhf"` or `"rohf"`; Python `run_pdep_rpa` stays
   closed shell). It solves the reference itself, or starts from the caller's
@@ -95,9 +125,8 @@ on an imaginary-frequency quadrature.
   blocks (see the [anchors](../reference/validation.md#anchors)).
   It runs the `Dense` (default) and `Projected` eigensolvers, PDEP truncation
   (`trunc_thresh`), the Dense and Laplace χ₀ backends and `run_diagnostics`
-  (full-basis U-RI-dRPA check). It refuses `chi0_sparsity = "boys"`, and
-  `"auto"` when that resolves to Boys for the molecule: the Boys-screened χ₀
-  is closed shell only.
+  (full-basis U-RI-dRPA check). It refuses `chi0_sparsity = "boys"`: the
+  Boys-screened χ₀ is closed shell only.
 - **Attenuated RPA**: short-range correlation with an erfc operator.
 - **RS-MP2 + LR-RPA**: short-range MP2 plus long-range dRPA, on the
   [MP2 page](./mp2.md#rs-mp2--lr-rpa).
@@ -106,12 +135,12 @@ The static dielectric matrix is diagonalized once, in full, by a dense
 eigensolver; `trunc_thresh` drops modes after that. Geometry optimization with `pdep-rpa` is supported
 (`task = "optimize"`) on a closed-shell RHF reference.
 The nuclear gradient comes from `[rpa] gradient`: `"analytic"` is
-the RI-dRPA gradient with Z-vector relaxed densities, the exact derivative of
-the n-point quadrature sum (one RHF, one frequency loop, one CPHF solve), and
+the RI-dRPA gradient with Z-vector relaxed densities, the derivative of
+the n-point quadrature sum at fixed frequencies (one RHF, one frequency loop, one CPHF solve), and
 `"fd"` takes three-point finite differences of the RHF plus RPA energy. Unset,
 the analytic gradient runs whenever it applies (closed shell, all-electron or
-frozen core, Coulomb operator, `trunc_thresh = 0`, dense `chi0_sparsity`, and
-an unset `trunc_thresh` is then 0); otherwise the run uses finite differences
+frozen core, Coulomb operator, `trunc_thresh = 0`, dense `chi0_sparsity`, the
+defaults); otherwise the run uses finite differences
 and the printed note and the certificate's `gradient` entry give the reason.
 An explicit `"analytic"` with a truncating `trunc_thresh` is an error. On
 distorted H2O, NH3 and CH4 / cc-pVDZ with cc-pVDZ-RI at n = 16 the analytic
@@ -134,7 +163,7 @@ gradient (`6 N_atoms` gradients). The keys are in the
 only. It is **exact by default**: nothing is truncated
 (`examples/water-drpa.toml`). Without `[local]` the CLI integrates
 ln det(1 + Π(iω)) − tr Π(iω) over imaginary frequency in the dressed
-auxiliary basis, Gauss–Legendre with 48 points at `u0 = 0.5`, with no static
+auxiliary basis with [the 20-point elliptic rule](#the-frequency-grid), with no static
 eigensolve (the "aux-basis log-det" route; the log and the certificate name
 it). Python `ferric.run_drpa` without `local` runs the drCCD Riccati
 equations in the Boys-localized basis instead. The frequency route, the
@@ -310,11 +339,6 @@ triplet channel goes unstable between 1.0 and 1.5 Å, and from there only the
 direct and singlet-exchange variants have energies; every variant then
 underbinds against FCI, SO2 least (+46 mEh at 4 Å against dRPA's +94).
 
-The same run found that the exact dRPA route above, at its 48 frequency
-points, misses the plasmon value for all-electron Ne/cc-pVQZ by 1.3e-5 Eh;
-at 96 points the two agree to 1e-9. The core excitations need more points
-than the valence validation measured.
-
 ## GW
 
 The equations and conventions of this section, the BSE-TDA and the RPAx
@@ -345,7 +369,7 @@ as the GW100 harness uses); a reference file saved from such an SCF is read
 back only by a call naming the same aux bases.
 
 **Accuracy.** Proven (narrow). At matched settings (`[rpa] n_quad = 100`,
-`trunc_thresh = 0`) G0W0@HF matches PySCF `gw_ac` to ≤1.6e-7 Ha. Against
+`u0 = 0.5`, `trunc_thresh = 0`) G0W0@HF matches PySCF `gw_ac` to ≤1.6e-7 Ha. Against
 the grid-free dRPA pole sum, G0W0@HF and G0W0@PBE agree to ≤1.8e-8 Ha,
 U-G0W0@UKS to ≤2.7e-8 Ha and U-G0W0@UHF to ≤1.2e-5 Ha (table below). Every driver, closed and open shell, integrates
 the Σc frequency kernel exactly against the interpolated W (product
@@ -353,13 +377,12 @@ integration) whenever the frequency grid is the scaled Gauss–Legendre rule;
 other grids fall back to the plain sum. The plain sum cannot resolve the
 kernel for states away from the frontier or close to the per-spin Fermi
 level (the OH β HOMO and LUMO sit 0.015 Ha away); PySCF `gw_ac`/`ugw_ac`
-carry that error. The defaults are Gauss–Legendre `n_quad = 40` (GW has its
-own default; `pdep-rpa` and the other RPA energy kinds use 20),
-`trunc_thresh = 1e-4` and, for evGW₀/evGW, `ev_conv_thresh = 1e-4` Ha. At the
-defaults the HOMO and LUMO stay within 10 meV of the matched settings. Every
-quasiparticle state of the default window (HOMO−2 to LUMO+2) of G0W0@PBE
-moves ≤0.06 meV between `n_quad` 40 and 100 (CH2O, NH3), and U-G0W0@UKS on
-OH and NH2 ≤0.005 meV. Σc is taken to the real axis by contour
+carry that error. The defaults are Gauss–Legendre `n_quad = 48` at `u0 = 1`,
+full rank (`trunc_thresh = 0`) and, for evGW₀/evGW, `ev_conv_thresh = 1e-4` Ha.
+`n_quad` without `u0` runs at `u0 = 0.5`. At the defaults the HOMO and LUMO are
+held within 1 meV of the matched settings. On G0W0@HF and G0W0@PBE for eight
+small molecules the grid misses valence states by at most 0.0001 meV and core
+states by at most 0.002 meV, against 120 points. Σc is taken to the real axis by contour
 deformation with the real-frequency W (`[gw] qp_continuation = "contour"`,
 Python `qp_continuation=`, the default for every reference), which is within
 3e-9 Ha of the exact real-axis roots on every validation set, HF and KS,
@@ -410,8 +433,8 @@ singlet excitation energies match an independent numpy BSE-TDA (PySCF
 density-fitted integrals, static RPA W) to 1.8e-10 Ha and their oscillator
 strengths to 2.6e-9, for H2O at cc-pVDZ and aug-cc-pVDZ and NH3 and CH2O at
 cc-pVDZ. The quasiparticle energies come from the internal G0W0@HF,
-which matches PySCF only at `[rpa] n_quad = 100` and `trunc_thresh = 0`; the
-defaults are coarser. The core and high-virtual quasiparticle energies are
+whose agreement with PySCF is recorded at `[rpa] n_quad = 100`, `u0 = 0.5` and
+`trunc_thresh = 0`; the defaults are those of `gw`. The core and high-virtual quasiparticle energies are
 ill-conditioned, which moves the lowest five excitations by at most
 2.2e-7 Ha.
 

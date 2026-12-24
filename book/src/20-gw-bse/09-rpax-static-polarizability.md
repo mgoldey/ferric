@@ -247,7 +247,7 @@ does not fit.
 |---|---|
 | `[gw] scissor` | adds a constant to every virtual KS energy; 0.3 to 0.4 Ha for small molecules. It sets the answer: water / aug-cc-pVDZ at PBE gives $\alpha_{\rm iso}$ 11.05, 8.61 and 7.33 a.u. at 0.20, 0.36 and 0.50 Ha |
 | `[rpa] xc` | required: the CLI refuses an HF reference |
-| `trunc_thresh` | the CLI default is $10^{-4}$; the validation runs at 0 |
+| `trunc_thresh` | default 0, as in the validation |
 
 **Why the diagonal guard exists.** At `scissor = 0` the kernel can give a
 negative $\alpha$ diagonal even for small closed-shell molecules at

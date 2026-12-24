@@ -302,11 +302,16 @@ fn u_ri_drpa_diagnostic_h_atom_matches_pyscf() {
     let eps_occ_b: Vec<f64> = uhf.eps_b()[..ib.nocc].to_vec();
     let eps_vir_b: Vec<f64> = uhf.eps_b()[ib.nocc_total..ib.nocc_total + ib.nvir].to_vec();
 
-    let (freqs, weights) = build_quadrature(&QuadratureConfig {
-        scheme: QuadratureScheme::GaussLegendre,
-        n_points: 20,
-        u0: 0.5,
-    });
+    let grid = build_quadrature(
+        &QuadratureConfig {
+            scheme: QuadratureScheme::GaussLegendre,
+            n_points: 20,
+            u0: 0.5,
+        },
+        &[],
+    )
+    .unwrap();
+    let (freqs, weights) = (grid.freqs, grid.weights);
 
     let chan_a = ferric_rpa::channel::RpaChannel::new(&ia.b_ov, &eps_occ_a, &eps_vir_a);
     let chan_b = ferric_rpa::channel::RpaChannel::new(&ib.b_ov, &eps_occ_b, &eps_vir_b);
@@ -893,25 +898,6 @@ fn u_refuses_options_it_cannot_run() {
     };
     let e = run(&boys).unwrap_err().to_string();
     assert!(e.contains("Boys-screened"), "{e}");
-
-    let mut auto_boys = cfg_full_basis();
-    auto_boys.chi0_sparsity = Chi0Sparsity::Auto {
-        boys_thresh: 1e-4,
-        atom_cutoff: 1,
-        dist_cutoff: f64::INFINITY,
-    };
-    let e = run(&auto_boys).unwrap_err().to_string();
-    assert!(e.contains("Boys-screened"), "{e}");
-
-    let mut auto_dense = cfg_full_basis();
-    auto_dense.chi0_sparsity = Chi0Sparsity::Auto {
-        boys_thresh: 1e-4,
-        atom_cutoff: 1000,
-        dist_cutoff: f64::INFINITY,
-    };
-    let e_auto = run(&auto_dense).unwrap().e_rpa;
-    let e_dense = run(&cfg_full_basis()).unwrap().e_rpa;
-    assert_eq!(e_auto, e_dense, "Auto→Dense must be the dense path");
 
     let mut lap_inv = cfg_full_basis();
     lap_inv.chi0_backend = Chi0Backend::Laplace { n_quad: 7 };

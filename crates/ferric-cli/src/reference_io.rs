@@ -202,8 +202,7 @@ impl ReferenceKeys {
 pub struct ReferencePlan<'a> {
     /// The reference's spin treatment.
     pub spin: Spin,
-    /// The configuration handed to the solver (the open-shell routes change
-    /// `mom_after_iter` on a copy of the run's configuration).
+    /// The configuration handed to the solver.
     pub config: &'a RhfConfig,
     /// Which driver converges it, with what the driver reads besides
     /// `config` (the DF-guess aux, for example). Compared as text.

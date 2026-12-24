@@ -250,7 +250,7 @@ fn main() {
             let (retained, total, thresh_val) = match cfg.sparsity {
                 // Auto picks Dense/Boys by atom count at runtime; for this diagnostic
                 // we report it like Dense (no static screening stats to show).
-                Chi0Sparsity::Dense | Chi0Sparsity::Auto { .. } => (0usize, 0usize, 0.0_f64),
+                Chi0Sparsity::Dense => (0usize, 0usize, 0.0_f64),
                 Chi0Sparsity::BoysScreened {
                     thresh,
                     dist_cutoff,

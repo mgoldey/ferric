@@ -94,9 +94,9 @@ spectrum.
 
 The same numbers from Python, from the `589b50832` build: the modes kept and
 the energy error at five thresholds, against a full-rank run on the same
-default 20-node grid (water / cc-pVDZ). That grid itself misses the integral
+20-node Gauss–Legendre grid (water / cc-pVDZ). That grid itself misses the integral
 by $3.4\times10^{-6}$ Ha (section @sec:quadratures-defaults), more than the
-truncation error at the default $\tau = 10^{-4}$.
+truncation error at $\tau = 10^{-4}$.
 
 ```python
 import ferric
@@ -105,10 +105,11 @@ mol = ferric.Molecule.from_xyz("testdata/molecules/water.xyz")
 bs = ferric.BasisSet.bundled("cc-pvdz")
 aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 
-full = ferric.run_pdep_rpa(mol, bs, aux, trunc_thresh=0.0)
+grid = dict(quadrature="gauss-legendre", n_quad=20, u0=0.5)
+full = ferric.run_pdep_rpa(mol, bs, aux, trunc_thresh=0.0, **grid)
 print(f"full rank: {full.n_eigenpotentials} modes, E_c = {full.e_rpa:.10f}")
 for tau in [1e-1, 1e-2, 1e-3, 1e-4, 1e-5]:
-    r = ferric.run_pdep_rpa(mol, bs, aux, trunc_thresh=tau)
+    r = ferric.run_pdep_rpa(mol, bs, aux, trunc_thresh=tau, **grid)
     print(f"tau={tau:.0e}: {r.n_eigenpotentials:3d} modes, E_c - E_c(full) = {r.e_rpa - full.e_rpa:+.2e}")
 ```
 
@@ -210,7 +211,7 @@ $\mathbf B$ with itself, in panels whose memory follows the budget, and
 diagonalizes it once. The comment beside that arm in
 `crates/ferric-rpa/src/lib.rs` records why the targeted solve lost. RI
 auxiliary sets have 20 to 30 functions per atom, so a physical threshold
-keeps most modes (60 of 84, 71%, for water at the default threshold in the
+keeps most modes (60 of 84, 71%, for water at $\tau = 10^{-4}$ in the
 example above), and a dense diagonalization beats a narrow Krylov iteration
 at that fraction. The
 savings of truncation are in steps 5 to 7, not in step 2.
@@ -325,11 +326,12 @@ prints that reason. The reasons, checked in this order:
 1. the caller asked for the per-frequency eigenvalues (`need_eigenvalues_freq`);
 2. the caller asked for the inverse-dielectric stack (`need_inv_dielectric_freq`);
 3. the $\chi_0$ backend is not `Chi0Backend::Dense` (the Laplace backend has no aux-basis evaluator);
-4. `chi0_sparsity` resolves to anything but dense (the Boys-screened eigensolve);
+4. `chi0_sparsity` is not dense (the Boys-screened eigensolve);
 5. `trunc_thresh` $> 0$.
 
-The CLI `drpa` kind takes the aux-basis route; a `pdep-rpa` run with the
-default `trunc_thresh` takes the static route.
+The CLI `drpa` kind and a `pdep-rpa` energy at the defaults take the aux-basis
+route. A positive `trunc_thresh`, a property bundle or an eigenpotential export
+takes the static route.
 
 ## Reproducibility and memory {#pdep-reproducibility-memory}
 
@@ -345,10 +347,10 @@ worker thread in the frequency loop. `[memory] budget_gb` sets the panel width.
 
 | Option | Values | Default | Effect |
 |---|---|---|---|
-| `[rpa] trunc_thresh`, `trunc_thresh=` | $\ge 0$ | $10^{-4}$ | $\tau$ in (@eq:pdep-3); 0 keeps every mode |
+| `[rpa] trunc_thresh`, `trunc_thresh=` | $\ge 0$ | 0 | $\tau$ in (@eq:pdep-3); 0 keeps every mode |
 | `[rpa] eigensolver_conv_thresh`, `eigensolver_conv_thresh=` | float | none | no effect, with a warning when set: the static eigensolve does not iterate |
-| `[rpa] chi0_sparsity` | `dense`, `boys`, `auto` | `dense` | the Boys-screened static solve |
-| `[rpa] quadrature`, `n_quad`, `u0` | section @sec:quadratures | Gauss–Legendre, 20, 0.5 | frequency grid |
+| `[rpa] chi0_sparsity` | `dense`, `boys[:thresh][@radius]` | `dense` | the Boys-screened static solve; only the name selects it, never the size of the molecule. `auto` runs the dense solve and warns |
+| `[rpa] quadrature`, `n_quad`, `u0` | section @sec:quadratures | elliptic, 20, not read | frequency grid |
 | `[rpa] frozen_core`, `frozen_core=` | integer | 0 | frozen occupied orbitals (the `drpa` kind reads `[mp2] frozen_core` instead) |
 
 ## Numerical anchors {#pdep-numerical-anchors}

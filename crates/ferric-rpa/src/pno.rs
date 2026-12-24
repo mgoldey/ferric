@@ -269,7 +269,8 @@ pub fn run_pdep_rpa_osv(
     let n_keep = config.n_kept_modes(eigvals);
     let v_kept = eigvecs.slice(s![.., ..n_keep]).to_owned();
 
-    let (quad_freqs, quad_weights) = crate::quadrature::build_quadrature(&config.quadrature);
+    let grid = crate::quadrature::build_quadrature(&config.quadrature, &[(&eps_occ, &eps_vir)])?;
+    let (quad_freqs, quad_weights) = (grid.freqs, grid.weights);
     // Energy-only path: this function returns just `e_c` and never surfaces the
     // per-frequency eigenvalues, so take the LU log-det route
     // (ln det ε + tr(I − ε) ≡ Σ_α [ln λ_α + (1 − λ_α)]) and skip the

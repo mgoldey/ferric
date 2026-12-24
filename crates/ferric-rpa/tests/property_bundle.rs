@@ -308,11 +308,12 @@ fn c6_provenance_tracks_the_parsed_source_and_partition() {
         "PDEP source carries alpha_ct(i omega)"
     );
     assert_eq!(c6.alpha_atomic_dynamic.len(), 3);
-    // The exported nodes and weights are the configured quadrature, built
+    // The exported nodes and weights are the molecule-free grid, built
     // independently here (a dropped or swapped weight changes them).
-    let (freqs, weights) = ferric_rpa::quadrature::build_quadrature(&w.cfg.quadrature);
-    assert_eq!(c6.freqs, freqs);
-    assert_eq!(c6.weights, weights);
+    let grid =
+        ferric_rpa::quadrature::build_quadrature(&w.cfg.quadrature.range_free(), &[]).unwrap();
+    assert_eq!(c6.freqs, grid.freqs);
+    assert_eq!(c6.weights, grid.weights);
     assert!(c6.weights.iter().all(|&x| x > 0.0) && c6.weights != c6.freqs);
     // partition = "becke" means the per-atom alpha(i omega) is the direct Becke
     // dynamic call at those nodes (a Hirshfeld partition differs at O(1e-2)).

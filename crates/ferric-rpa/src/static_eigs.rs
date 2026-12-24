@@ -436,11 +436,12 @@ mod tests {
     }
 
     /// RPA correlation energy from per-frequency eigenvalues on the default
-    /// frequency quadrature.
+    /// range-free frequency quadrature.
     fn energy_from(eigs_at: impl Fn(&[f64]) -> Array2<f64>) -> f64 {
-        let (freqs, weights) =
-            crate::quadrature::build_quadrature(&crate::config::QuadratureConfig::default());
-        crate::energy::rpa_correlation_energy(&weights, &eigs_at(&freqs))
+        let grid =
+            crate::quadrature::build_quadrature(&crate::config::QuadratureConfig::default(), &[])
+                .unwrap();
+        crate::energy::rpa_correlation_energy(&grid.weights, &eigs_at(&grid.freqs))
     }
 
     /// ANCHOR (open shell): the spin-summed `ε̃_U(0) = I + Π_α + Π_β` by one

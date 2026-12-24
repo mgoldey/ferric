@@ -66,7 +66,6 @@ the files only.
   -109.0832800042). Molecules without degenerate orbitals are unchanged.
   `run_casscf(canonicalize=True)` orients its core and virtual orbitals the same
   way, and Python has the step as `canonical_orbitals`.
-
 - **Thermochemistry counts the rotational symmetry number from the geometry.**
   It was 1 unless set. Water now has 2, which raises G by RT ln 2 and lowers the
   rotational entropy by 1.38 cal/mol/K. The number is printed; an explicit
@@ -81,6 +80,35 @@ the files only.
 - **The "parameters used outside their fit" notice covers `att-rimp2` and
   `scs-mp2-2terfc`** when their defaults are used with another basis. Named
   parameters get no notice.
+- **One frequency rule for every RPA energy and gradient, with a printed error
+  estimate.** `pdep-rpa`, `rs-mp2-rpa`, `drpa`, their gradients and the Python
+  drivers use 20 points of an elliptic midpoint rule placed on the range of the
+  orbital-energy differences (`quadrature = "elliptic"`). They used 20, 16 or 48
+  Gauss-Legendre points at `u0 = 0.5` depending on the kind and task, with no
+  error estimate: 20 points missed water/cc-pVDZ by 3.4e-6 Ha, and 48 points
+  all-electron Ne/cc-pVQZ by 1.3e-5 Ha. The run prints the grid and the estimated error and
+  warns above 1e-6. `u0` without `quadrature` selects Gauss-Legendre; an input
+  that names only `n_quad` now runs the elliptic rule with that many points.
+- **RPA, GW and BSE are full rank by default.** An unset `trunc_thresh` is 0 for
+  every kind and task, `gradient = "fd"` included; it was 1e-4 except for
+  `rs-mp2-rpa`, `drpa` and the analytic gradient. Name `trunc_thresh = 1e-4` for the old
+  runs.
+- **Full-rank GW and BSE need less memory than the truncated default did.** The
+  three-index tensor is rotated to the dielectric modes in place instead of
+  copied, and the inverse dielectric matrices go to scratch disk, one frequency
+  at a time, when they do not fit. The result has the same bits on either tier.
+  The matrix-free BSE solver keeps one set of factors instead of two.
+- **GW and BSE share one default grid**: Gauss-Legendre with 48 points at
+  `u0 = 1`. GW used 40 and `bse-tda` 20 points at `u0 = 0.5`, which missed core
+  states by up to 0.04 meV and by several eV, respectively. `n_quad` without
+  `u0` still runs at `u0 = 0.5`.
+- **`chi0_sparsity = "auto"` no longer screens.** It switched to the
+  Boys-screened χ₀ at 30 atoms, so the approximation depended on the size of the
+  molecule. It now runs dense and warns; `"boys"` asks for the screening.
+- **Open-shell `pdep-rpa`, `gw` and `mp2-v` honour `[scf] mom_after_iter`.** They
+  overwrote it with 5; unset, the UHF is now the one the `uhf` kind solves.
+  `mom_after_iter = 5` restores the old reference. Python `run_u_gw` and
+  `run_u_pdep_rpa` take `scf_mom_after_iter=`.
 - **The RI-J tensor is f64 unless f32 is named.** An energy with RI-J alone (a
   pure or range-separated functional, RIJCOSX) stored it in f32 by default, and
   a tensor that did not fit memory changed to Split-RI-J in f64, so the energy
@@ -200,6 +228,8 @@ the files only.
 - **`run_oo_rimp2` and `run_mp2_v` accept open-shell molecules** in Python.
 - **`ferric.mlip.write_extxyz` takes `energy_key` and `forces_key`**, for example
   `REF_energy` and `REF_forces` for MACE.
+- **`elliptic_quadrature(n_quad, emin, emax)`** in Python: the points, weights and
+  error bound of the RPA frequency rule.
 - **Dropped basis functions are reported.** An SCF in a nearly linearly
   dependent basis drops functions; it now says so: a `lindep` output line
   (threshold, functions kept and dropped, smallest overlap eigenvalue kept), a

@@ -341,6 +341,12 @@ fn ts_free_atom_table_read_back() {
     assert_eq!(mismatched, recorded, "Z>18 mismatch set changed");
 }
 
+/// Nodes and weights of ferric's α(iω) grid.
+fn default_grid() -> (Vec<f64>, Vec<f64>) {
+    let g = build_quadrature(&QuadratureConfig::default(), &[]).unwrap();
+    (g.freqs, g.weights)
+}
+
 /// EXACTNESS ANCHOR (written first): volume ratio 1 → α_eff = α_free and
 /// ω = 4C6_free/(3α_free²) exactly; the Casimir–Polder C6_AA on ferric's own
 /// default grid reproduces C6_free to the quadrature error; heteronuclear pairs
@@ -349,7 +355,7 @@ fn ts_free_atom_table_read_back() {
 #[ignore = "validation: TS C6 — ratio-1 exactness anchor"]
 fn ts_ratio_one_reproduces_free_atom_c6() {
     let a = load("anchors_model");
-    let (freqs, weights) = build_quadrature(&QuadratureConfig::default());
+    let (freqs, weights) = default_grid();
     let ref_nodes = {
         let mut v = vec1(&a, "/ferric_default_grid/freqs", "anchors");
         v.sort_by(f64::total_cmp);
@@ -421,7 +427,7 @@ fn ts_ratio_one_reproduces_free_atom_c6() {
 #[test]
 #[ignore = "validation: TS C6 — pymbd TS C6 from ferric's volume ratios"]
 fn ts_c6_matches_pymbd_same_inputs() {
-    let (own_f, own_w) = build_quadrature(&QuadratureConfig::default());
+    let (own_f, own_w) = default_grid();
     for &(system, basis) in SYSTEMS {
         let ctx = format!("{system}/{basis}");
         let r = load(&format!("{system}_{basis}"));
@@ -497,7 +503,7 @@ fn ts_c6_matches_pymbd_same_inputs() {
 #[test]
 #[ignore = "validation: MBD@TS — single-atom exactness anchor"]
 fn mbd_single_atom_is_unscreened() {
-    let (f, w) = build_quadrature(&QuadratureConfig::default());
+    let (f, w) = default_grid();
     for z in [1usize, 6, 7, 8] {
         let ctx = format!("single atom Z={z}");
         let st = iso_static(&[1.0]);

@@ -7,8 +7,9 @@
 //! with PySCF at matched settings (`n_quad = 100`, `trunc_thresh = 0`); a run
 //! at other settings carries a warning naming its own. The `gw` row also
 //! grades the measured error of the GW defaults against those settings, so a
-//! `gw` run warns only outside that calibrated envelope (Gauss–Legendre,
-//! u₀ = 0.5, `n_quad ≥ DEFAULT_N_QUAD`, `trunc_thresh ≤ 1e-4`). The build
+//! `gw` run warns only outside that calibrated envelope: `trunc_thresh ≤ 1e-4`
+//! on Gauss–Legendre with u₀ = 1 and `n_quad ≥ DEFAULT_N_QUAD`, or u₀ = 0.5
+//! and `n_quad ≥ 40`. The build
 //! stamp comes from the reference certificate.
 
 use ferric_core::certificate::{Certificate, Grade};
@@ -20,25 +21,29 @@ use crate::{GwConfig, GwMethod, GwResult, UGwResult};
 /// The quadrature size of the matched-settings PySCF comparison.
 pub const MATCHED_N_QUAD: usize = 100;
 
-/// The largest PDEP truncation inside GW's calibrated envelope (the default).
+/// The largest PDEP truncation inside GW's calibrated envelope.
 pub const CALIBRATED_TRUNC_THRESH: f64 = 1e-4;
+
+/// The Gauss–Legendre maps of GW's calibrated envelope: (u₀, fewest points).
+const CALIBRATED_GRIDS: [(f64, usize); 2] =
+    [(crate::DEFAULT_QUAD_U0, crate::DEFAULT_N_QUAD), (0.5, 40)];
 
 /// The settings envelope a screening certificate is graded on.
 #[derive(Clone, Copy)]
 enum Envelope {
     /// Only the matched PySCF settings (`bse-tda`).
     Matched,
-    /// GW: Gauss–Legendre with u₀ = 0.5, `n_quad ≥ DEFAULT_N_QUAD`,
+    /// GW: Gauss–Legendre on one of `CALIBRATED_GRIDS`,
     /// `trunc_thresh ≤ CALIBRATED_TRUNC_THRESH`. Inside it the error
     /// against the matched settings is measured at ≤ 10 meV on HOMO/LUMO
-    /// (`crate::DEFAULT_N_QUAD`).
+    /// (`crate::default_quadrature`).
     GwCalibrated,
 }
 
 /// Approximations and the settings warning of the PDEP screening a GW-type
 /// result is built on.
 fn screening(c: Certificate, aux: &str, rpa: &PdepRpaConfig, env: Envelope) -> Certificate {
-    let q = &rpa.quadrature;
+    let q = &crate::self_energy_quadrature(&rpa.quadrature);
     let mut c = c
         .with_ri(aux)
         .with_frozen_core(rpa.frozen_core)
@@ -54,26 +59,32 @@ fn screening(c: Certificate, aux: &str, rpa: &PdepRpaConfig, env: Envelope) -> C
     }
     match env {
         Envelope::Matched => {
-            if q.n_points != MATCHED_N_QUAD || rpa.trunc_thresh != 0.0 {
+            if q.n_points != MATCHED_N_QUAD || q.u0 != 0.5 || rpa.trunc_thresh != 0.0 {
                 c.push_warning(format!(
                     "agreement with PySCF is recorded at n_quad = {MATCHED_N_QUAD}, \
-                     trunc_thresh = 0; this run uses n_quad = {}, trunc_thresh = {:e}",
-                    q.n_points, rpa.trunc_thresh
+                     u0 = 0.5, trunc_thresh = 0; this run uses n_quad = {}, u0 = {}, \
+                     trunc_thresh = {:e}",
+                    q.n_points, q.u0, rpa.trunc_thresh
                 ));
             }
         }
         Envelope::GwCalibrated => {
             let inside = q.scheme == QuadratureScheme::GaussLegendre
-                && q.u0 == 0.5
-                && q.n_points >= crate::DEFAULT_N_QUAD
+                && CALIBRATED_GRIDS
+                    .iter()
+                    .any(|&(u0, n)| q.u0 == u0 && q.n_points >= n)
                 && rpa.trunc_thresh <= CALIBRATED_TRUNC_THRESH;
             if !inside {
                 c.push_warning(format!(
                     "the error against the PySCF-matched settings (n_quad = {MATCHED_N_QUAD}, \
                      trunc_thresh = 0) is measured at <= 10 meV on HOMO/LUMO only for \
-                     Gauss-Legendre (u0 = 0.5) with n_quad >= {}, trunc_thresh <= {:e}; this \
-                     run uses {:?}, u0 = {}, n_quad = {}, trunc_thresh = {:e}",
-                    crate::DEFAULT_N_QUAD,
+                     Gauss-Legendre with u0 = {} and n_quad >= {}, or u0 = {} and n_quad >= {}, \
+                     and trunc_thresh <= {:e}; this run uses {:?}, u0 = {}, n_quad = {}, \
+                     trunc_thresh = {:e}",
+                    CALIBRATED_GRIDS[0].0,
+                    CALIBRATED_GRIDS[0].1,
+                    CALIBRATED_GRIDS[1].0,
+                    CALIBRATED_GRIDS[1].1,
                     CALIBRATED_TRUNC_THRESH,
                     q.scheme,
                     q.u0,
@@ -426,7 +437,10 @@ mod tests {
         gw_base(
             &rhf(),
             "cc-pvdz-ri",
-            &rpa(crate::DEFAULT_N_QUAD, CALIBRATED_TRUNC_THRESH),
+            &PdepRpaConfig {
+                quadrature: crate::default_quadrature(),
+                ..Default::default()
+            },
             &GwConfig::default(),
         )
     }
@@ -436,11 +450,26 @@ mod tests {
         let c = base_gw();
         assert_eq!(c.capability, "gw");
         assert_eq!(c.grade, Grade::ProvenNarrow);
+        assert_eq!(names(&c), ["ri", "frequency-quadrature", "gw-method"]);
         assert_eq!(
-            names(&c),
+            c.approximations[1].detail, "gausslegendre, 48 points",
+            "the library default reads as the grid that runs"
+        );
+        assert_eq!(c.approximations[2].detail, "G0W0");
+        // `PdepRpaConfig::default()` runs, and is graded, as the GW default.
+        let lib = gw_base(
+            &rhf(),
+            "cc-pvdz-ri",
+            &PdepRpaConfig::default(),
+            &GwConfig::default(),
+        );
+        assert_eq!(lib.approximations[1], c.approximations[1]);
+        assert!(lib.warnings.is_empty(), "{:?}", lib.warnings);
+        let cut = gw_base(&rhf(), "a", &rpa(40, 1e-4), &GwConfig::default());
+        assert_eq!(
+            names(&cut),
             ["ri", "frequency-quadrature", "pdep-truncation", "gw-method"]
         );
-        assert_eq!(c.approximations[3].detail, "G0W0");
         // The defaults are inside the calibrated envelope: no caveat.
         assert!(c.warnings.is_empty(), "{:?}", c.warnings);
         // Inside the envelope, matched settings included: no caveat.
@@ -533,18 +562,13 @@ mod tests {
         assert_eq!(b.grade, Grade::Smoke);
         assert_eq!(b.warnings.len(), 1);
         assert!(b.warnings[0].contains("MO(s) [2] are suspect"));
-        // BSE-TDA is graded at the matched settings only: the GW defaults
-        // still warn there.
+        // BSE-TDA is graded at the matched settings only: its defaults
+        // still warn.
         let r_ok = BseResult {
             qp_suspect_mos: vec![],
             ..r
         };
-        let bd = bse_tda_certificate(
-            &rhf(),
-            "a",
-            &rpa(crate::DEFAULT_N_QUAD, CALIBRATED_TRUNC_THRESH),
-            &r_ok,
-        );
+        let bd = bse_tda_certificate(&rhf(), "a", &PdepRpaConfig::default(), &r_ok);
         assert_eq!(bd.warnings.len(), 1);
         assert!(bd.warnings[0].contains("agreement with PySCF is recorded at n_quad = 100"));
         let t = tdhf_static_polarizability_certificate(&rhf(), "a", &rpa(20, 1e-4), 0.36);

@@ -3726,8 +3726,9 @@ class PdepRpaResult:
     @property
     def inv_dielectric_freq(self) -> list[NDArray[np.float64]] | None:
         """Per-frequency dynamic inverse-dielectric matrices eps^-1 - 1 in the
-        fixed PDEP eigenvector basis (length N_quad, each (M, M)). None
-        unless ``run_pdep_rpa(with_inv_dielectric_freq=True)``."""
+        fixed PDEP eigenvector basis (length N_quad, each (M, M)). A run
+        short of memory keeps them on scratch disk; this property reads all of
+        them into memory. None unless ``run_pdep_rpa(with_inv_dielectric_freq=True)``."""
         ...
 
     @property
@@ -3917,7 +3918,7 @@ class GwResult:
     @property
     def certificate(self) -> dict[str, Any]:
         """Validation certificate (schema of ``RhfResult.certificate``):
-        ``capability`` (``"gw"``; a run off ``n_quad = 100``, ``trunc_thresh = 0`` warns), its grade capped by the reference SCF's,
+        ``capability`` (``"gw"``; a run off ``u0 = 1`` with 48 points or ``u0 = 0.5`` with 40 warns), its grade capped by the reference SCF's,
         the method's settings in ``approximations`` and the reference's as
         ``"scf <name>"``, and ``warnings``."""
         ...
@@ -6522,8 +6523,8 @@ def run_optimize(
       `run_scs_mp2_2terfc`; the other kwargs as for "rimp2". `r0_bonded` and
       `r0_nonbonded` raise for every other method.
     - "pdep-rpa": closed-shell RHF + RI-dRPA (Coulomb), the CLI's `[rpa]` optimize
-      route. Needs `auxbasis`; `frozen_core`, `memory_budget_gb`, `n_quad` (default 16),
-      `quadrature` (default "gauss-legendre") as in `run_pdep_rpa`. The reference RHF is
+      route. Needs `auxbasis`; `frozen_core`, `memory_budget_gb`, `n_quad` and
+      `quadrature` as in `run_pdep_rpa` (20 points, "elliptic"). The reference RHF is
       exact four-centre and follows `scf_max_iter`, `scf_energy_conv`,
       `scf_density_conv` (default 1e-9) and `scf_eri`; `scf_jk`, the RI precisions,
       `point_charges` and `external_field` raise. `rpa_gradient` picks the gradient:
@@ -6531,8 +6532,8 @@ def run_optimize(
       Coulomb only; with a nonzero `trunc_thresh` it raises); "fd" is the 3-point central
       difference of RHF + RPA at h = 5e-4 Bohr (6 N_atoms energies). Unset, the analytic
       gradient runs whenever it applies, and finite differences otherwise, with the reason
-      recorded in the certificate's `gradient` entry. `trunc_thresh` unset is 0 for the
-      analytic gradient and 1e-4 for an explicit "fd". `rpa_gradient`, `n_quad`,
+      recorded in the certificate's `gradient` entry. `trunc_thresh` unset is 0
+      (full rank). `rpa_gradient`, `n_quad`,
       `quadrature` and `trunc_thresh` raise for every other method.
 
     "rimp2", "scs-mp2", "att-rimp2" and "scs-mp2-2terfc" also run open shells; the other
@@ -7973,7 +7974,8 @@ def run_rs_mp2_rpa(
     run_rimp2 (``reference_file`` reads the file when it exists, else solves
     the SCF and saves it there).
 
-    `n_quad`: Gauss-Legendre frequency points of every dRPA (default 20).
+    `n_quad`: frequency points of every dRPA (default 20) on the elliptic rule, whose
+    error bound follows from the orbital energies (see `run_pdep_rpa`).
 
     A ROHF reference (from `read_reference`) adds its second-order singles
     energy (`result.e_singles`) to `total_energy`, the same at every omega and
@@ -9044,6 +9046,15 @@ def run_pdep_rpa(
 ) -> PdepRpaResult:
     """PDEP-RPA (dielectric eigendecomposition RPA).
 
+    DEFAULTS. Every dielectric mode is kept (``trunc_thresh=0``; a positive
+    value drops modes) and chi0 is dense (``chi0_sparsity="boys"`` or
+    ``"boys:<eps>"`` screens it on localized orbitals). ``quadrature`` is
+    "elliptic" with ``n_quad`` = 20 points placed on the range of the orbital
+    energy differences, which gives an estimate of the quadrature error
+    (``elliptic_quadrature``). "gauss-legendre" and "chebyshev-tan" (scale
+    ``u0``, default 0.5) and "minimax" have none; ``u0`` alone selects
+    "gauss-legendre".
+
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
     run_rimp2 (``reference_file`` reads the file when it exists, else solves
@@ -9082,8 +9093,8 @@ def run_pdep_rpa(
     ``task = "optimize"`` uses), read with ``result.gradient()``: (natoms, 3),
     Hartree/Bohr, the Molecule's atom order, the same layout as
     ``RiMp2Result.gradient()``. It differentiates the full-rank dense Coulomb
-    RPA on an exact four-centre closed-shell RHF reference, so an unset
-    trunc_thresh is 0 (instead of 1e-4) and an unset scf_density_conv is 1e-9.
+    RPA on an exact four-centre closed-shell RHF reference; an unset
+    scf_density_conv is 1e-9.
     These raise ValueError before any integral is computed: multiplicity > 1,
     a nonzero trunc_thresh, chi0_sparsity other than "dense", k_builder="cosx",
     df_j_aux / df_k_aux, point_charges / external_field / solvent, properties /
@@ -9091,7 +9102,8 @@ def run_pdep_rpa(
 
     with_inv_dielectric_freq=True also returns the per-frequency
     inverse-dielectric matrices (``result.inv_dielectric_freq``,
-    N_quad x M x M doubles). It keeps the static-eigenbasis route
+    N_quad x M x M doubles, on scratch disk when they do not fit the memory
+    budget). It keeps the static-eigenbasis route
     (``result.route``).
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
@@ -9137,6 +9149,7 @@ def run_u_pdep_rpa(
     read_reference_other_build: bool = False,
     scf_ri_k_local: float | None = None,
     energy_only: bool = False,
+    scf_mom_after_iter: int | None = None,
 ) -> PdepRpaResult:
     """Open-shell PDEP-RPA (U-PDEP-RPA): the RPA correlation energy from the
     spin-summed dielectric eps = I + Pi_alpha + Pi_beta, on a UHF reference
@@ -9148,21 +9161,23 @@ def run_u_pdep_rpa(
     run_pdep_rpa's). Any other ``reference`` raises ValueError.
 
     The quadrature, truncation and eigensolver keywords and their defaults are
-    run_pdep_rpa's (n_quad = 20 Gauss-Legendre, trunc_thresh = 1e-4).
-    chi0_sparsity "boys" (or "auto" resolving to it) is closed-shell only and
-    raises ValueError before the SCF.
+    run_pdep_rpa's (n_quad = 20 on the elliptic rule, trunc_thresh = 0).
+    chi0_sparsity "boys" is closed-shell only and raises ValueError before the
+    SCF.
 
     The reference SCF is solved here with run_uhf / run_rohf's settings
     (exact J/K unless df_j_aux / df_k_aux name an aux basis, with run_rhf's
-    spellings; an unknown name raises ValueError before the SCF), MOM-pinned
-    after 5 DIIS iterations as in run_u_gw. To use a reference converged
+    spellings; an unknown name raises ValueError before the SCF).
+    ``scf_mom_after_iter`` is run_uhf's mom_after_iter (default 0: aufbau
+    occupations). To use a reference converged
     elsewhere (another guess, another stationary point), pass its spin
     densities as ``dm0=(D_alpha, D_beta)``, checked as run_uhf checks it (traces
     must match the molecule's alpha / beta electron counts): a converged pair
     restarts at that solution in one or two iterations, including a closed-shell
     pair (no spin-symmetry-breaking turn is applied to a supplied density). A
     UHF reference holds the density's occupied set from the first iteration
-    (``mom_reference="initial"``), so a non-aufbau pair stays on its state; a
+    (``mom_reference="initial"``) unless ``scf_mom_after_iter`` is given, so a
+    non-aufbau pair stays on its state; a
     ROHF reference has no such option and follows aufbau from the density's
     orbitals. Or store it with
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
@@ -9228,10 +9243,11 @@ def run_gw(
     the fresh run's. A KS reference the level-shift ladder converged beyond
     its first rung is not saved (a warning says so).
 
-    Defaults: n_quad = 40 Gauss-Legendre points for W (GW's own default; the
-    RPA energy paths use 20), trunc_thresh = 1e-4, ev_conv_thresh = 1e-4 Ha.
-    Calibrated against the validated settings (n_quad = 100, trunc_thresh = 0):
-    HOMO/LUMO within 10 meV (G0W0@PBE worst 5.7 meV; @HF starts < 0.1 meV).
+    Defaults: 48 Gauss-Legendre points with u0 = 1 for W, trunc_thresh = 0
+    (full rank), ev_conv_thresh = 1e-4 Ha. The two
+    are a pair: n_quad without u0 runs at u0 = 0.5.
+    quadrature="elliptic", the rule of the RPA energies, raises ValueError: its
+    error bound does not cover the self-energy.
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` (`run_dft` with `xc`) solves.
@@ -9302,11 +9318,14 @@ def run_u_gw(
     contour_max_w_evals: int | None = None,
     df_j_aux: str | BasisSet | None = None,
     df_k_aux: str | BasisSet | None = None,
+    scf_mom_after_iter: int | None = None,
 ) -> UGwResult:
     """Open-shell U-G0W0/U-COHSEX/U-evGW0/U-evGW on a UHF/ROHF (UKS/ROKS with
     ``xc``) reference.
 
-    Same defaults as run_gw (n_quad = 40, trunc_thresh = 1e-4).
+    Same defaults as run_gw (48 Gauss-Legendre points, u0 = 1, trunc_thresh = 0).
+    ``scf_mom_after_iter`` is run_uhf's mom_after_iter for the reference SCF
+    (default 0: aufbau occupations).
 
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
@@ -10256,6 +10275,16 @@ def laplace_opposite_spin_range(
     (closed shell) or two ``(eps_occ, eps_vir)`` pairs: the sums over the two
     spins of their smallest and largest excitation energies. ValueError when
     a space is empty or the smallest denominator is not positive."""
+    ...
+
+def elliptic_quadrature(
+    n_quad: int, emin: float, emax: float
+) -> tuple[list[float], list[float], float]:
+    """``(points, weights, error_bound)`` of the frequency rule the RPA
+    correlation energies use: ``integral_0^inf f(w) dw ~ sum_k weights[k]
+    f(points[k])`` for sums of ``e/(w**2 + e**2)`` with every ``e`` in
+    ``[emin, emax]``. ``error_bound`` bounds the relative error of each term.
+    ValueError unless ``n_quad >= 1`` and ``0 < emin <= emax``."""
     ...
 
 def laplace_quadrature(

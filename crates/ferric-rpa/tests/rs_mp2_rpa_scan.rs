@@ -389,7 +389,7 @@ fn preflight_estimate_is_independent_of_the_number_of_points() {
             n_workers: 8,
             n_keep: 1512,
             grid: None,
-            need_inv_dielectric: false,
+            inv_dielectric: None,
             nao,
         };
         let one = scan_peak_bytes(shape, 1, budget);

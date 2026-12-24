@@ -75,43 +75,95 @@ use ferric_core::orbitals::{ActiveOccupied, OrbitalSpace, OrbitalSpaces};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_rpa::config::PdepRpaConfig;
+use ferric_rpa::config::{PdepRpaConfig, QuadratureConfig, QuadratureScheme};
 use ferric_rpa::{run_pdep_rpa, PdepRpaResult};
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::Array1;
 
-/// Clone a PDEP-RPA config with `need_inv_dielectric_freq` forced on. Every GW
-/// method's Σ_c reads `PdepRpaResult.inv_dielectric_freq`, so the GW crate sets
-/// the flag itself rather than trusting the external caller to have set it
+/// The PDEP-RPA config a GW run screens with: `cfg` on
+/// [`self_energy_quadrature`], with `need_inv_dielectric_freq` forced on. Every
+/// GW method's Σ_c reads `PdepRpaResult.inv_dielectric_freq`, so the GW crate
+/// sets the flag itself rather than trusting the external caller to have set it
 /// (M9 memory gate: energy-only RPA runs default it off).
 fn with_inv_dielectric(cfg: &PdepRpaConfig) -> PdepRpaConfig {
-    let mut c = cfg.clone();
-    c.need_inv_dielectric_freq = true;
-    c
+    PdepRpaConfig {
+        need_inv_dielectric_freq: true,
+        quadrature: self_energy_quadrature(&cfg.quadrature),
+        ..cfg.clone()
+    }
 }
 
-/// Default number of Gauss–Legendre points (u₀ = 0.5) of the W frequency
-/// grid for GW and U-GW, as the CLI `gw` kind and Python `run_gw` /
-/// `run_u_gw` use it when `n_quad` is unset. GW has its own default because it
-/// needs more points than PDEP-RPA correlation energies (20 points there).
+/// Default number of frequency points of the W grid for GW, U-GW and BSE, as
+/// the CLI kinds `gw` and `bse-tda` and Python `run_gw`, `run_u_gw` and
+/// `run_bse_*` use it when `n_quad` is unset.
+pub const DEFAULT_N_QUAD: usize = 48;
+
+/// Scale u₀ (Eₕ) of the default W grid's Gauss–Legendre map.
+pub const DEFAULT_QUAD_U0: f64 = 1.0;
+
+/// The default W grid of every GW and BSE run: Gauss–Legendre with
+/// [`DEFAULT_N_QUAD`] points and u₀ = [`DEFAULT_QUAD_U0`].
 ///
-/// Calibrated 2026-11-06 against the validated settings (n_quad = 100,
-/// trunc_thresh = 0) on H2O, NH3, CH4, CO, N2, HF, C2H4 and CH2O at cc-pVDZ
-/// (H2O, NH3 and N2 also at aug-cc-pVDZ), plus OH and NH2. The HOMO/LUMO
-/// error depends on the starting point. From @HF, evGW₀@HF, evGW@HF and
-/// U-G0W0@UHF it is ≤ 0.08 meV at any n_quad ≥ 20. From G0W0@PBE it is
-/// 21.5 meV at 20 points (NH3/cc-pVDZ HOMO), 9.3 meV at 30 and 5.7 meV at 40,
-/// and it does not fall monotonically with n_quad (3.3 meV at 60, 1.5 at 50).
-/// The bar is 10 meV on HOMO and LUMO, and
-/// `tests/validation_gw_defaults.rs` pins it. Those @PBE numbers were taken
-/// with the plain Gauss–Legendre Σc sum, which does not converge in n_quad
-/// for states far from ε_F. Since 2026-11-09 every driver on the default
-/// scaled Gauss–Legendre grid integrates the Σc kernel exactly against the
-/// interpolated W (`sigma::sigma_c_at_z_product`); other grids (e.g.
-/// Chebyshev–Tan) keep the plain sum. Between 40 and 100 points the whole QP
-/// window (HOMO−2 … LUMO+2) of G0W0@PBE (CH2O, NH3) has a 1 meV bar, and so
-/// do the α/β frontier states (HOMO, LUMO) of U-G0W0@UKS (OH, NH2).
-pub const DEFAULT_N_QUAD: usize = 40;
+/// Σ_c integrates its kernel exactly against W interpolated on mapped
+/// Gauss–Legendre nodes (`sigma::sigma_c_at_z_product`), so the grid is not the
+/// elliptic rule of the RPA correlation energies, which is built for the
+/// energy integrand and not for Σ_c.
+///
+/// The pair was chosen on G0W0@HF and G0W0@PBE at full rank, every occupied
+/// state and the lowest virtual ones, against 120 points: H2O, NH3, CO, CH2O,
+/// C2H4, HCl, Ne and LiH at cc-pVDZ, H2O at aug-cc-pVDZ and HCl at cc-pVTZ. The
+/// error is at most 0.0001 meV on valence and 0.002 meV on core states, and
+/// nowhere above that of 40 or 20 points at u₀ = 0.5 except for LiH, where both
+/// are below 1e-6 meV (the table is in `book/src/18-rpa/02-quadratures.md`).
+/// Fewer points at u₀ = 1.5 (28) are worse than 40 at u₀ = 0.5 for LiH, Ne and
+/// NH3. `tests/validation_gw_defaults.rs` pins the frontier states against 100
+/// points at u₀ = 0.5.
+pub fn default_quadrature() -> QuadratureConfig {
+    QuadratureConfig {
+        scheme: QuadratureScheme::GaussLegendre,
+        n_points: DEFAULT_N_QUAD,
+        u0: DEFAULT_QUAD_U0,
+    }
+}
+
+/// The W grid the user keys `quadrature`, `n_quad` and `u0` ask for
+/// ([`QuadratureConfig::from_keys`] over [`default_quadrature`]), for the CLI
+/// `[rpa]` section and Python alike. The default is a pair: a named `n_quad`
+/// without `u0` runs at u₀ = 0.5, the map of the PySCF comparisons. Naming the
+/// elliptic rule is an error.
+pub fn quadrature_from_keys(
+    scheme: Option<&str>,
+    n_points: Option<usize>,
+    u0: Option<f64>,
+) -> Result<QuadratureConfig, String> {
+    let default = match n_points {
+        None => default_quadrature(),
+        Some(_) => QuadratureConfig::default(),
+    };
+    let q = QuadratureConfig::from_keys(scheme, n_points, u0, default)?;
+    if q.scheme == QuadratureScheme::Elliptic {
+        return Err(
+            "quadrature = \"elliptic\" is the rule of the RPA correlation energies, not of \
+             the GW self-energy; use \"gauss-legendre\" (the GW default), \"minimax\" or \
+             \"chebyshev-tan\""
+                .to_string(),
+        );
+    }
+    Ok(q)
+}
+
+/// The W grid a run with `q` uses. [`PdepRpaConfig::default`] carries the
+/// elliptic rule of the RPA energies, which Σ_c cannot use
+/// ([`default_quadrature`]): that default becomes the GW default, and an
+/// elliptic rule with another number of points keeps the number, at u₀ = 0.5
+/// ([`QuadratureConfig::range_free`]). Any other scheme runs as given.
+pub fn self_energy_quadrature(q: &QuadratureConfig) -> QuadratureConfig {
+    if *q == QuadratureConfig::elliptic_default() {
+        default_quadrature()
+    } else {
+        q.range_free()
+    }
+}
 
 /// The system every GW stage reads: the molecule, the orbital and
 /// auxiliary bases, and the two-electron operator of the RI factorization.
@@ -461,8 +513,16 @@ pub fn run_u_gw(
     // regardless of what the external caller left in `pdep_cfg` (M9 gate).
     let pdep_cfg = &with_inv_dielectric(pdep_cfg);
     let t = timing::Stage::start("ugw:pdep(U-PDEP-RPA, W)");
-    let pdep = run_u_pdep_rpa(mol, obs, dfbs, op, scf, pdep_cfg)?;
+    let mut pdep = run_u_pdep_rpa(mol, obs, dfbs, op, scf, pdep_cfg)?;
     t.end();
+    // n_α ≥ n_β: the alpha window covers both spins' occupied rows.
+    let rows = sigma_rows(&qp_range, alpha.active_occupied(), gw_cfg);
+    let coming = [nmo, nmo_beta].map(|n| {
+        let shape = (dfbs.nbasis(), rows.len(), n - gw_cfg.frozen_core);
+        stage_bytes(shape, gw_cfg.frozen_core, &pdep)
+    });
+    let coming = coming[0].saturating_add(coming[1]);
+    budget::make_room(&mut pdep, (0, coming), gw_cfg.memory_budget_bytes)?;
     // As in `run_gw`: the stack is charged for its life, guards see the rest.
     let stack = budget::StackCharge::of(&pdep)?;
     let gw_cfg_beside = &GwConfig {
@@ -470,21 +530,23 @@ pub fn run_u_gw(
         ..gw_cfg.clone()
     };
     let t = timing::Stage::start("ugw:mo_b(both spins)");
-    // n_α ≥ n_β: the alpha window covers both spins' occupied rows.
     let mo_b_pair = mo_b::build_window_b_both_spins(
         GwSystem::new(mol, obs, dfbs, op),
         scf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,
-        sigma_rows(&qp_range, alpha.active_occupied(), gw_cfg),
+        rows,
     );
     t.end();
-    let (mo_b_a, mo_b_b) = mo_b_pair?;
+    let (mut mo_b_a, mut mo_b_b) = mo_b_pair?;
     let t = timing::Stage::start("gw:redress");
     let (v_dressed, dress_dev) =
         w_pdep::redress_with_check(&mo_b_a.v_inv_sqrt, &pdep.eigenpotentials)?;
     t.end();
     eprintln!("ferric-gw [U]: redressed eigenpotentials, max |‖V_α‖² − 1| = {dress_dev:.3e}");
+    // At full rank the projection M replaces b_full in place (`MoB::rotate_to`).
+    mo_b_a.rotate_to(&v_dressed)?;
+    mo_b_b.rotate_to(&v_dressed)?;
 
     let result = match gw_cfg.method {
         GwMethod::G0W0 => u_sigma::run_u_g0w0(
@@ -521,8 +583,8 @@ pub fn run_u_gw(
             op,
             scf,
             pdep_cfg,
-            &mo_b_a,
-            &mo_b_b,
+            &mut mo_b_a,
+            &mut mo_b_b,
             (pdep, stack),
             qp_range,
             gw_cfg,
@@ -534,6 +596,17 @@ pub fn run_u_gw(
     }?;
     warn_unconverged(&result, gw_cfg);
     Ok(result)
+}
+
+/// What one spin's Σ stage allocates beside the inverse-dielectric stack:
+/// `b_full` of `shape` `(naux, rows, n_act)`, then one frozen orbital's exchange
+/// block while it is built or the projection onto `pdep`'s modes after.
+fn stage_bytes(shape: (usize, usize, usize), frozen_core: usize, pdep: &PdepRpaResult) -> usize {
+    let (naux, rows, n_act) = shape;
+    let core = budget::core_exchange_bytes(naux, rows, frozen_core.min(1), 1);
+    budget::b_full_rows_bytes(naux, rows, n_act).saturating_add(core.max(
+        budget::projection_shape_bytes(shape, pdep.eigenpotentials.ncols()),
+    ))
 }
 
 /// Say on stderr which loops of an unrestricted run did not converge.
@@ -614,7 +687,8 @@ pub fn run_gw(
 
 /// [`run_gw`], also handing back the dressed RI tensor it built (the
 /// quasiparticle window's rows of `b_full`, every row when `qp_mos` spans all
-/// MOs), so BSE reuses it instead of building it a second time.
+/// MOs; rotated to the run's modes at full rank, [`mo_b::MoB::rotate_to`]), so
+/// BSE reuses it instead of building it a second time.
 pub(crate) fn run_gw_keep_b(
     sys: GwSystem<'_>,
     rhf: &ScfResult,
@@ -659,8 +733,12 @@ pub(crate) fn run_gw_keep_b(
     //    GW Σ_c needs the inverse-dielectric stack — force the flag (M9 gate).
     let pdep_cfg = &with_inv_dielectric(pdep_cfg);
     let t = timing::Stage::start("gw:pdep(PDEP-RPA, W)");
-    let pdep = run_pdep_rpa(mol, obs, dfbs, op, rhf, pdep_cfg)?;
+    let mut pdep = run_pdep_rpa(mol, obs, dfbs, op, rhf, pdep_cfg)?;
     t.end();
+    let rows = sigma_rows(&qp_range, space.active_occupied(), gw_cfg);
+    let shape = (dfbs.nbasis(), rows.len(), nmo - gw_cfg.frozen_core);
+    let coming = stage_bytes(shape, gw_cfg.frozen_core, &pdep);
+    budget::make_room(&mut pdep, (0, coming), gw_cfg.memory_budget_bytes)?;
     // The stack stays resident through Σc: charge it for its life and guard
     // every later tensor against what it leaves (`budget::StackCharge`).
     let stack = budget::StackCharge::of(&pdep)?;
@@ -677,10 +755,10 @@ pub(crate) fn run_gw_keep_b(
         rhf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,
-        sigma_rows(&qp_range, space.active_occupied(), gw_cfg),
+        rows,
     );
     t.end();
-    let mo_b = mo_b?;
+    let mut mo_b = mo_b?;
 
     // 3. Re-dress the eigenpotentials from physical aux coefficients into
     //    mo_b's dressed basis: with B̃ = F·(Q|mn), F = mo_b.v_inv_sqrt, the
@@ -690,6 +768,8 @@ pub(crate) fn run_gw_keep_b(
         w_pdep::redress_with_check(&mo_b.v_inv_sqrt, &pdep.eigenpotentials)?;
     t.end();
     eprintln!("ferric-gw: redressed eigenpotentials, max |‖V_α‖² − 1| = {dress_dev:.3e}");
+    // At full rank the projection M replaces b_full in place (`MoB::rotate_to`).
+    mo_b.rotate_to(&v_dressed)?;
 
     // 4. Dispatch by method.
     let result = match gw_cfg.method {
@@ -732,7 +812,7 @@ pub(crate) fn run_gw_keep_b(
             op,
             rhf,
             pdep_cfg,
-            &mo_b,
+            &mut mo_b,
             (pdep, stack),
             qp_range,
             gw_cfg,

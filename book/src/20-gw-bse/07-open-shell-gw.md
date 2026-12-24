@@ -183,13 +183,12 @@ continuation in 80-digit arithmetic. The code takes a mid-gap per spin in
 | 2 | spin-summed U-PDEP-RPA (section @sec:open-shell-dielectric): modes of $\tilde\varepsilon_U(0)$, the $\tilde W_d(iu_k)$ stack | `ferric_rpa::run_u_pdep_rpa` |
 | 3 | $B_\alpha$, $B_\beta$ in one auxiliary basis | `build_full_b_both_spins` |
 | 4 | redress the shared eigenpotentials once | `redress_with_check` |
-| 5 | per spin: $B^\xi_\sigma = \hat U^{\mathsf T}B_\sigma$, $\Sigma^x_\sigma$ | `project_b_into_pdep`, `sigma_x_diag` |
+| 5 | per spin: $B^\xi_\sigma = \hat U^{\mathsf T}B_\sigma$ (in place at full rank), $\Sigma^x_\sigma$ | `MoB::rotate_to`, `projection`, `sigma_x_diag` |
 | 6 | per spin, per state: the continuation and the root of sections @sec:correlation-self-energy and @sec:continuation-and-qp-equation, with $\epsilon_{F,\sigma}$ and $\delta_{\sigma p}$ | `qp_per_spin_g0w0` |
 | 7 | COHSEX instead of 6 for the static method | `run_u_cohsex` |
 
 The drivers are `run_u_g0w0`, `run_u_evgw0` and `run_u_evgw`, and
-`run_u_cohsex` for the static method. Both spins' projected tensors are live
-together, so the pool check sums them before either is built
+`run_u_cohsex` for the static method. In a truncated run both spins' projected tensors are live beside the originals, so the pool check sums them before either is built
 (`guard_m_proj_both_spins`).
 
 **Why the product rule matters most here.** The product-integration rule of
@@ -221,7 +220,7 @@ mol = ferric.Molecule.from_xyz("testdata/molecules/oh.xyz", multiplicity=2)
 bs = ferric.BasisSet.bundled("cc-pvdz")
 aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 
-r = ferric.run_u_gw(mol, bs, aux, method="g0w0", n_quad=100, trunc_thresh=0.0)
+r = ferric.run_u_gw(mol, bs, aux, method="g0w0", n_quad=100, u0=0.5, trunc_thresh=0.0)
 mo = list(r.mo_indices)
 for spin, nocc, emf, eqp in (("alpha", 5, r.eps_mf_a, r.eps_qp_a), ("beta", 4, r.eps_mf_b, r.eps_qp_b)):
     h, l = mo.index(nocc - 1), mo.index(nocc)

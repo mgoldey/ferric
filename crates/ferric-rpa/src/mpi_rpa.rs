@@ -43,10 +43,8 @@
 //! term ever needs a partial-rank result before it's assembled, so ONE
 //! `Allreduce(sum)` (not DF-J's/RI-MP2's two-stage pattern) suffices.
 //!
-//! `inv_dielectric_freq` is `Vec<Array2<f64>>` (one M×M matrix per ω_k)
-//! rather than a flat `Array2`; it is flattened into a zero-padded
-//! `(n_quad, m*m)` buffer for the same Allreduce treatment, then unflattened
-//! back into `Vec<Array2<f64>>`.
+//! `inv_dielectric_freq` (one M×M matrix per ω_k) gets the same Allreduce as a
+//! zero-padded `(n_quad, m*m)` buffer, which then is its in-memory store.
 //!
 //! ## What is NOT distributed here
 //!
@@ -80,13 +78,14 @@
 
 #[cfg(feature = "mpi")]
 mod inner {
-    use crate::energy::dielectric_lapack_err;
+    use crate::energy::{dielectric_lapack_err, PanelAllowance};
+    use crate::inverse_dielectric::{DielectricNodes, InverseDielectric};
     use crate::sternheimer::{build_scale_factors, dielectric_matrix_from_projection};
     use ferric_core::parallel::ParallelContext;
     use ferric_core::FerricError;
     use ferric_integrals::blas_threads::with_blas_threads;
+    use ferric_tensors::store::Tier;
     use ndarray::Array2;
-    use ndarray_linalg::Inverse;
     use rayon::prelude::*;
 
     /// MPI-distributed variant of [`crate::energy::eval_eigenvalues_at_frequencies`].
@@ -174,9 +173,9 @@ mod inner {
     /// Same round-robin-over-frequency + zero-padded-Allreduce shape as
     /// [`eval_eigenvalues_at_frequencies_mpi`], applied to the M×M
     /// inverse-dielectric matrices instead of the M-length eigenvalue rows:
-    /// each rank computes only its own ω_k's `W̃_d(iω_k)` matrix, flattens the
-    /// `n_quad` matrices into one zero-padded `(n_quad, m*m)` buffer,
-    /// `Allreduce(sum)`s it, then unflattens back into `Vec<Array2<f64>>`.
+    /// each rank runs the serial loop on its own ω_k, puts the matrices in one
+    /// zero-padded `(n_quad, m*m)` buffer and `Allreduce(sum)`s it. Every rank
+    /// keeps all of them in memory.
     pub fn eval_inv_dielectric_matrices_mpi(
         ctx: &ParallelContext,
         eigenvectors: &Array2<f64>,
@@ -184,38 +183,33 @@ mod inner {
         eps_occ: &[f64],
         eps_vir: &[f64],
         quad_freqs: &[f64],
-    ) -> Result<Vec<Array2<f64>>, FerricError> {
+    ) -> Result<InverseDielectric, FerricError> {
         let n_quad = quad_freqs.len();
         let m = eigenvectors.ncols();
         let size = ctx.size.max(1);
-        let rank = ctx.rank;
+        let my_idx: Vec<usize> = (0..n_quad).filter(|k| k % size == ctx.rank).collect();
 
-        let y = eigenvectors.t().dot(b_ov);
-        let my_idx: Vec<usize> = (0..n_quad).filter(|k| k % size == rank).collect();
-
-        let my_mats: Vec<(usize, Array2<f64>)> = with_blas_threads(1, || {
-            my_idx
-                .par_iter()
-                .map(|&k| {
-                    let omega = quad_freqs[k];
-                    let scale = build_scale_factors(eps_occ, eps_vir, omega);
-                    let eps_proj = dielectric_matrix_from_projection(&y, &scale);
-                    let mut winv = eps_proj.inv().map_err(|e| {
-                        dielectric_lapack_err("PDEP-basis dielectric inversion failed", e)
-                    })?;
-                    for d in 0..m {
-                        winv[(d, d)] -= 1.0;
-                    }
-                    Ok((k, winv))
-                })
-                .collect::<Result<Vec<(usize, Array2<f64>)>, FerricError>>()
-        })?;
-
-        // Flatten into a zero-padded (n_quad, m*m) buffer for a single Allreduce.
+        // This rank's nodes from the serial loop, into a zero-padded
+        // (n_quad, m*m) buffer for a single Allreduce.
         let mut local = Array2::<f64>::zeros((n_quad, m * m));
-        for (k, mat) in &my_mats {
-            let flat = mat.as_standard_layout();
-            local.row_mut(*k).assign(&flat.to_shape(m * m).unwrap());
+        if !my_idx.is_empty() {
+            let my_freqs: Vec<f64> = my_idx.iter().map(|&k| quad_freqs[k]).collect();
+            let mine = crate::energy::eval_inv_dielectric_matrices(
+                eigenvectors,
+                b_ov,
+                eps_occ,
+                eps_vir,
+                &my_freqs,
+                (PanelAllowance::Unbudgeted, Tier::Memory),
+            )?;
+            for (i, &k) in my_idx.iter().enumerate() {
+                let node = mine.node(i)?;
+                local
+                    .row_mut(k)
+                    .iter_mut()
+                    .zip(node.view())
+                    .for_each(|(x, &w)| *x = w);
+            }
         }
 
         let flat_global = if let Some(world) = ctx.world() {
@@ -231,16 +225,7 @@ mod inner {
             local
         };
 
-        // Unflatten back into per-frequency M×M matrices.
-        let mut out = Vec::with_capacity(n_quad);
-        for k in 0..n_quad {
-            let row = flat_global.row(k).to_owned();
-            let mat = Array2::from_shape_vec((m, m), row.to_vec()).map_err(|e| {
-                FerricError::General(format!("inv-dielectric unflatten failed: {e}"))
-            })?;
-            out.push(mat);
-        }
-        Ok(out)
+        InverseDielectric::from_vec(n_quad, m, flat_global.into_raw_vec_and_offset().0)
     }
 
     /// MPI-distributed top-level PDEP-RPA energy calculation.

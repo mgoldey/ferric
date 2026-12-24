@@ -419,8 +419,8 @@ pub fn effective_dynamic_partition(
 /// PDEP-RPA per-atom dynamic polarizability α^A(iω) (Phase 2 source).
 ///
 /// Evaluates the per-atom polarizability tensors at the imaginary-frequency
-/// quadrature nodes drawn from `cfg.quadrature` (the same Gauss-Legendre grid
-/// the RPA correlation energy uses), so the resulting `weights` are the exact
+/// quadrature nodes of `cfg.quadrature` in its range-free form
+/// ([`crate::config::QuadratureConfig::range_free`]), so the resulting `weights` are the exact
 /// Casimir-Polder weights for [`casimir_polder_c6`].
 ///
 /// Unlike [`ts_dynamic_polarizability`], this is a genuine frequency-dependent
@@ -444,7 +444,9 @@ pub fn pdep_dynamic_polarizability(
     partition: DispersionPartition,
     proatom: Option<&crate::properties::ProatomProvider>,
 ) -> Result<DynamicPolarizability, FerricError> {
-    let (freqs, weights) = crate::quadrature::build_quadrature(&cfg.quadrature);
+    // Range-free: C6 between two molecules needs both on one grid.
+    let grid = crate::quadrature::build_quadrature(&cfg.quadrature.range_free(), &[])?;
+    let (freqs, weights) = (grid.freqs, grid.weights);
 
     // The Hirshfeld dynamic per-atom path is closed-shell only. For open-shell
     // references fall back to the Becke partition, which has a complete per-spin
