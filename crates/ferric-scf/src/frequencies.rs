@@ -16,10 +16,10 @@
 //! error is `O(delta^2)` truncation plus `O(eps_scf / delta)` noise, rather
 //! than `O(eps_scf / delta^2)`.
 //!
-//! [`harmonic_frequencies_analytic`](crate::frequencies::harmonic_frequencies_analytic) instead calls
+//! [`harmonic_frequencies_analytic`] instead calls
 //! [`crate::hessian::rhf_hessian`] (one SCF, no displacements) and shares steps
-//! 3-5 of the pipeline below; [`harmonic_frequencies_analytic_uhf`](crate::frequencies::harmonic_frequencies_analytic_uhf) and
-//! [`harmonic_frequencies_analytic_rohf`](crate::frequencies::harmonic_frequencies_analytic_rohf) do the
+//! 3-5 of the pipeline below; [`harmonic_frequencies_analytic_uhf`] and
+//! [`harmonic_frequencies_analytic_rohf`] do the
 //! same with [`crate::hessian::uhf_hessian`] and [`crate::hessian::rohf_hessian`].
 //! They cover closed-shell RHF, UHF (any multiplicity) and ROHF with exact
 //! four-centre J/K or with RI-J and/or RI-K and refuse
@@ -31,14 +31,14 @@
 //! probe, which [`harmonic_frequencies`] consults first, and otherwise after the
 //! SCF.
 //!
-//! [`harmonic_frequencies_with_scf_correction`](crate::frequencies::harmonic_frequencies_with_scf_correction)
+//! [`harmonic_frequencies_with_scf_correction`]
 //! is the finite-difference path on the surface `E_SCF + E_corr` for a
 //! correction (dispersion) evaluated from the converged SCF at every displaced
 //! geometry, on every reference (RHF/RKS, UHF/UKS, ROHF/ROKS); it never uses
 //! the analytic Hessian, so the SCF and the correction parts of its Hessian
 //! come from one construction. It is the route of a density-dependent
 //! correction (MBD@rsSCS).
-//! [`harmonic_frequencies_with_geometric_correction`](crate::frequencies::harmonic_frequencies_with_geometric_correction)
+//! [`harmonic_frequencies_with_geometric_correction`]
 //! serves a correction that depends on the geometry only and carries its own
 //! analytic Hessian (D3(BJ)): wherever [`harmonic_frequencies`] would use an
 //! analytic SCF Hessian, it adds the correction's Hessian to it; otherwise it

@@ -2,7 +2,7 @@
 //! dense matrix (test-scale), and the sigma-vector (`sigma = H c`) entry
 //! points over the α/β-string determinant list.
 //!
-//! [`sigma`](crate::hamiltonian::sigma) is the production matvec: the
+//! [`sigma`] is the production matvec: the
 //! string-driven direct build in [`crate::sigma`] (Knowles–Handy / Olsen
 //! σ1/σ2/σ3), never `O(N_det²)`. [`crate::hamiltonian::sigma_naive`] and
 //! [`crate::hamiltonian::dense_hamiltonian`] apply

@@ -1,5 +1,5 @@
-//! Dressed RI factors as [`Panels`](ferric_tensors::store::Panels) (in memory, on disk, or recomputed),
-//! from AO rows that are dense or integral-direct ([`AoRows`](crate::panel_contract::AoRows)).
+//! Dressed RI factors as [`Panels`] (in memory, on disk, or recomputed),
+//! from AO rows that are dense or integral-direct ([`AoRows`]).
 //!
 //! A method supplies shapes and coefficients and gets every access path of
 //! [`ferric_tensors::store`] with the same arithmetic. The contractions that

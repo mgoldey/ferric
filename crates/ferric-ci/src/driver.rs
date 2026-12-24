@@ -1,16 +1,16 @@
 //! Molecule-to-energy drivers for CASSCF and SC-NEVPT2.
 //!
 //! Each driver runs the exact-J/K Coulomb RHF that starts the calculation
-//! ([`rhf_start`](crate::driver::rhf_start)), then two-step CASSCF
-//! ([`casscf_on`](crate::driver::casscf_on)), CAS-CI
-//! ([`casci_on`](crate::driver::casci_on)) or a CASSCF or CAS-CI
-//! reference plus SC-NEVPT2 ([`nevpt2_on`](crate::driver::nevpt2_on)).
+//! ([`rhf_start`]), then two-step CASSCF
+//! ([`casscf_on`]), CAS-CI
+//! ([`casci_on`]) or a CASSCF or CAS-CI
+//! reference plus SC-NEVPT2 ([`nevpt2_on`]).
 //! The Python bindings (`ferric.run_casci`, `ferric.run_casscf`,
 //! `ferric.run_nevpt2`) and the CLI kinds (`method.kind = "casscf"`,
 //! `"nevpt2"`) call these functions, so the same input gives the same number
 //! on both surfaces.
 //!
-//! Every driver takes the [`PreparedSystem`](ferric_scf::PreparedSystem)
+//! Every driver takes the [`PreparedSystem`]
 //! (molecule with the basis set's ECP applied, its prepared basis), so a
 //! frontend cannot hand the kernels a molecule and a basis that disagree
 //! about the ECP. The kernels underneath

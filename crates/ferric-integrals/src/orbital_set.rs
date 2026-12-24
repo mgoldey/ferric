@@ -2,7 +2,7 @@
 //! the spatial curve (design `ordering-sparsity.md` §4.6).
 //!
 //! Localized orbitals come out of a localizer in whatever order its rotations
-//! leave them; sorting them by centroid on the same [`CurveFrame`](ferric_core::layout::CurveFrame) as the
+//! leave them; sorting them by centroid on the same [`CurveFrame`] as the
 //! atoms makes orbital index ranges spatially compact, so orbital × AO tiles
 //! and orbital domains become a few contiguous runs.
 

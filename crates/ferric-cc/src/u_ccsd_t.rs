@@ -40,7 +40,7 @@
 //!
 //! The integrals that set the size are `(te|up)`, `n_occ n_vir^3` per pair of
 //! spins, stored by the occupied index `p`. In memory they are read in place.
-//! When they do not fit ([`u_ccsd_t_plan`](crate::u_ccsd_t::u_ccsd_t_plan))
+//! When they do not fit ([`u_ccsd_t_plan`])
 //! they go to scratch disk, or are rebuilt from the RI factors, and the
 //! canonical triples run in tiles of occupied spin orbitals: at most three
 //! tiles of integrals are in memory at once. Each triple's partial is stored

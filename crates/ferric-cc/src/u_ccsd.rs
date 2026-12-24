@@ -12,12 +12,12 @@
 //!
 //! Integrals are chemist blocks `(pq|rs) = sum_P B^P_pq B^P_rs` from per-spin
 //! dressed RI 3-index blocks
-//! ([`URiBlocks`](crate::u_ccsd::URiBlocks)), so the method is DF-UCCSD on
+//! ([`URiBlocks`]), so the method is DF-UCCSD on
 //! the auxiliary basis passed in.
 //!
 //! # Memory
 //!
-//! Three kinds of tensor may leave memory ([`u_ccsd_plan`](crate::u_ccsd::u_ccsd_plan)),
+//! Three kinds of tensor may leave memory ([`u_ccsd_plan`]),
 //! in this order: the DIIS history; the four `(kd|ac)` blocks with three
 //! virtual indices, on scratch disk or rebuilt from the RI blocks, each read
 //! once per iteration ([`ferric_tensors::contract::pair_rows`]); and the pp

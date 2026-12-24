@@ -30,14 +30,14 @@
 //! * **K** `K_mb = Σ_{l a} (m l|a b) D_la` splits by which triangle holds the
 //!   integral. Task `t` gathers, for each `l`, the stored prefix of row
 //!   `pair(t, l)` unpacked to `X_l[a, b]` (zero where `pair(a, b) >
-//!   pair(t, l)`), in fixed blocks of [`k_l_block`](crate::incore_jk::k_l_block)`(n)` values of `l`, and one GEMM of
+//!   pair(t, l)`), in fixed blocks of [`k_l_block`]`(n)` values of `l`, and one GEMM of
 //!   the slab's transpose with `[vec D | vec Dᵀ]` gives row `t` of `K`
 //!   (the terms with `pair(a, b) ≤ pair(m, l)`) and column `t` (the terms
 //!   with `pair(a, b) > pair(m, l)`, read from row `pair(a, b)`), less the
 //!   `pair(a, b) = pair(m, l)` terms the row part already has. A worker
-//!   holds at most [`K_SLAB_DOUBLES`](crate::incore_jk::K_SLAB_DOUBLES) (or `n²`) doubles. Any `D` is accepted, symmetric or not:
+//!   holds at most [`K_SLAB_DOUBLES`] (or `n²`) doubles. Any `D` is accepted, symmetric or not:
 //!   `K[D]_mb = Σ (m l|a b) D_la` exactly as the direct builder's 8-fold
-//!   scatter forms it. From [`PACKED_K_MIN_N`](crate::incore_jk::PACKED_K_MIN_N) functions up the same
+//!   scatter forms it. From [`PACKED_K_MIN_N`] functions up the same
 //!   row and column parts are summed straight from the packed row (an
 //!   `axpy` per row segment and a fixed-order dot for its mirror image),
 //!   with no slab: about four times faster at 200-280 functions.
@@ -48,29 +48,29 @@
 //! RI-MP2 Z-vector's CPHF 11.8 s against 14.5 s.
 //!
 //! Each J row block and each K row is computed by one task over a fixed
-//! partition (row blocks of [`J_ROW_BLOCK`](crate::incore_jk::J_ROW_BLOCK), one task per `m`, `l` blocks of
-//! [`k_l_block`](crate::incore_jk::k_l_block)`(n)`), so the result does not depend on the thread count.
+//! partition (row blocks of [`J_ROW_BLOCK`], one task per `m`, `l` blocks of
+//! [`k_l_block`]`(n)`), so the result does not depend on the thread count.
 //!
 //! # Lifetime and staleness
 //!
 //! The store belongs to ONE geometry. It lives in the
-//! [`SchwarzBounds`](crate::screening::SchwarzBounds) of that geometry
+//! [`SchwarzBounds`] of that geometry
 //! (`bounds.incore`), which every driver already rebuilds per geometry
 //! (optimizer step, finite-difference displacement), so the store is dropped
 //! with the bounds it was built for. As a second line, every use checks the
-//! store against the [`PreparedBasis`](ferric_integrals::basis_bridge::PreparedBasis) it is about to serve (atom positions
+//! store against the [`PreparedBasis`] it is about to serve (atom positions
 //! and charges, shell layout and exponents, operator) and refuses a mismatch
 //! with an error rather than returning another geometry's J/K.
 //!
 //! # Who builds it and who uses it
 //!
 //! `solve_rhf` / `solve_uhf` / `solve_rohf` clear the slot on entry
-//! ([`begin_scf`](crate::incore_jk::begin_scf)), so the guess Fock build is always direct and an SCF's
+//! ([`begin_scf`]), so the guess Fock build is always direct and an SCF's
 //! bits do not depend on what ran before it on the same bounds; a repeat SCF
 //! on one geometry (a CDFT outer loop, a cold retry) rebuilds the store, at
-//! about the cost of one direct J/K build. [`attach_for_scf`](crate::incore_jk::attach_for_scf) is called by
+//! about the cost of one direct J/K build. [`attach_for_scf`] is called by
 //! the same drivers once their J/K route is known. It builds the store when `[scf] eri`
-//! ([`EriMode`](crate::incore_jk::EriMode)) asks for it and the route is exact four-centre J and K with
+//! ([`EriMode`]) asks for it and the route is exact four-centre J and K with
 //! the plain Coulomb operator (no RI, COSX, LinK or range separation), and
 //! clears the slot otherwise. The direct builders (`DirectJK::build`,
 //! `DirectJK::build_uhf`, `rhf::build_jk*`, the block and spin response

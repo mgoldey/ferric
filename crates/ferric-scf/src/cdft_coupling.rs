@@ -6,7 +6,7 @@
 //! occupied-MO overlap M = (C_a^occ)ᵀ S C_b^occ = U Σ Vᵀ (Löwdin pairing);
 //! the determinant overlap is the product of singular values, and one-body
 //! elements use the division-free cofactor form of
-//! [`cross_one_body`](crate::cdft_coupling::cross_one_body), which is exact
+//! [`cross_one_body`], which is exact
 //! and continuous for any number of zero singular values.
 //!
 //! # The raw element (constraint-offset invariant form)
@@ -37,7 +37,7 @@
 //! occupied MOs (equal to the target at convergence), so the invariance holds
 //! exactly for any operator offset, not only to the outer-loop tolerance.
 //! Charge (`SpinChannel::Total`) constraints only: the same ŵ acts on both
-//! spins here, as in [`cross_one_body`](crate::cdft_coupling::cross_one_body).
+//! spins here, as in [`cross_one_body`].
 //!
 //! References: Q. Wu & T. Van Voorhis, J. Chem. Phys. 125, 164105 (2006);
 //! B. Kaduk, T. Kowalczyk & T. Van Voorhis, Chem. Rev. 112, 321 (2012).

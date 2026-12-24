@@ -64,7 +64,7 @@
 //! reported for every channel, and each variant that needs an unstable
 //! channel is reported as unavailable with the reason instead of an energy.
 //! Eigenvalues within
-//! [`ZERO_MODE_TOL`](crate::exchange_variants::ZERO_MODE_TOL) of zero are
+//! [`ZERO_MODE_TOL`] of zero are
 //! zero modes of a symmetry-broken reference and give the `Ω → 0` limit,
 //! with a note in the result; SO2 and SO1 are unavailable when `A − B` and
 //! `A + B` of the channel they use have one together, because its amplitude

@@ -37,10 +37,10 @@
 //!
 //! Both J/K routes of the closed-shell gradient are supported: four-centre and
 //! RI-JK on one auxiliary basis, read from the reference's recorded route.
-//! SCS-MP2 ([`u_scs_mp2_gradient_analytical`](crate::u_rimp2_gradient::u_scs_mp2_gradient_analytical))
+//! SCS-MP2 ([`u_scs_mp2_gradient_analytical`])
 //! is the same gradient with the same-spin and opposite-spin products weighted
 //! by `c_ss` and `c_os`.
-//! A ROHF reference is refused (see [`u_rimp2_gradient_analytical`](crate::u_rimp2_gradient::u_rimp2_gradient_analytical)).
+//! A ROHF reference is refused (see [`u_rimp2_gradient_analytical`]).
 
 use crate::gradient::{
     ri_response_gradient_channels, scs_rimp2_config, scs_scaling, RiResponse, RiResponseChannel,

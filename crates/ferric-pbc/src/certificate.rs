@@ -1,4 +1,4 @@
-//! [`Certificate`](ferric_core::certificate::Certificate)s of periodic results. No periodic capability has a row in
+//! [`Certificate`]s of periodic results. No periodic capability has a row in
 //! the `method.kind` matrix of `site/src/reference/validation.md`, so every
 //! periodic certificate is [`Grade::Ungraded`](ferric_core::certificate::Grade::Ungraded)
 //! with no grade source; it records the J/K route, the auxiliary basis, the

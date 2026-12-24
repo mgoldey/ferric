@@ -3,7 +3,7 @@
 //!
 //! The doubles amplitudes are held in three spin blocks: αα `(i<j, a<b)`, ββ
 //! `(I<J, A<B)` and αβ `(iJ, aB)` (α first)
-//! ([`SpinPair`](ferric_tensors::contract::spin_ladder::SpinPair)). With
+//! ([`SpinPair`]). With
 //! `D = ε_i + ε_j − ε_a − ε_b`,
 //!
 //! ```text
@@ -56,8 +56,8 @@
 //!
 //! # Integrals
 //!
-//! [`UMp3Eri::Ri`](crate::u_mp3::UMp3Eri::Ri) (metric RI of `op`) or
-//! [`UMp3Eri::Exact`](crate::u_mp3::UMp3Eri::Exact) (four-centre AO integrals,
+//! [`UMp3Eri::Ri`] (metric RI of `op`) or
+//! [`UMp3Eri::Exact`] (four-centre AO integrals,
 //! [`crate::exact_mo`]). Both run the same code ([`crate::u_mp3_eri`]).
 //!
 //! # Memory
@@ -72,7 +72,7 @@
 //! budget ([`crate::third_order`]), so memory, disk and recompute give the same
 //! bits, at any thread count. The whole call is pre-flighted before the first
 //! large allocation, and the peak it checks is the one it charges to the
-//! shared pool ([`u_mp3_plan`](crate::u_mp3::u_mp3_plan)).
+//! shared pool ([`u_mp3_plan`]).
 
 use crate::ao_eri::AoEri;
 use crate::exact_mo::{mo_pass_elems, mo_setup_elems, mo_store_dims, ExactIntegrals, MO_LABELS};

@@ -15,7 +15,7 @@
 //!   Gauss-Legendre's, and u₀ moves it more than the scheme does.
 //!
 //! Defaults differ by entry point only in `n_points`: see
-//! [`QuadratureConfig`](crate::config::QuadratureConfig). The library `Default`,
+//! [`QuadratureConfig`]. The library `Default`,
 //! the CLI and every Python binding resolve an unset scheme to `GaussLegendre`.
 
 use crate::config::{QuadratureConfig, QuadratureScheme};

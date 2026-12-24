@@ -31,7 +31,7 @@
 //! `hirshfeld_i_charges` integrates on the uniform Cartesian lattice of
 //! `ferric_integrals::ao_grid::GridSpec`; the other two integrate on the
 //! atom-centred Becke–Lebedev grid of `ferric_dft::grid::build_atomic_grid`. Their proatoms come from a caller-supplied
-//! [`ProatomProvider`](ferric_scf::properties::ProatomProvider) — normally
+//! [`ProatomProvider`] — normally
 //! [`ferric_scf::properties::scf_proatom_provider`] — with the single-Slater
 //! proatom of [`slater_xi_for_z`](ferric_scf::properties::slater_xi_for_z) as the
 //! fallback.

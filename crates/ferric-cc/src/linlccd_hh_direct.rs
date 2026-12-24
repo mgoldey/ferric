@@ -24,8 +24,8 @@
 //! (`#linlccd-hh-direct-open-shell` there): the opposite-spin block, with
 //! `V = (ia|JB)` and `W = (ik|JL)` over all pairs, and per spin the
 //! antisymmetrized block over `i<j`, `a<b`, with `V = (ia|jb) − (ib|ja)` and
-//! `W = (ik|jl) − (il|jk)`. [`solve_spin_block`](crate::linlccd_hh_direct::solve_spin_block) does each; the closed-shell
-//! [`solve`](crate::linlccd_hh_direct::solve) is the all-pairs block with both factors equal and its own energy
+//! `W = (ik|jl) − (il|jk)`. [`solve_spin_block`] does each; the closed-shell
+//! [`solve`] is the all-pairs block with both factors equal and its own energy
 //! formula.
 //!
 //! # Memory

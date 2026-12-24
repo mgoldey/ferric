@@ -971,7 +971,10 @@ fn check_member<R: std::io::Read>(
     file_len: u64,
 ) -> Result<(), CheckpointError> {
     use std::io::Read as _;
-    let name = member.name().to_string();
+    let name = match member.name() {
+        Ok(name) => name.into_owned(),
+        Err(e) => return Err(CheckpointError::Format(format!("a member's name: {e}"))),
+    };
     let bad = |why: &str| CheckpointError::Format(format!("member {name}: {why}"));
     if member.compression() != zip::CompressionMethod::Stored {
         return Err(bad(

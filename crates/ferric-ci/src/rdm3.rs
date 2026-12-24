@@ -59,7 +59,7 @@
 //! order, so the lists' single-channel phase is the full phase (as in σ1).
 //!
 //! Cost: `O(N_det · n_exc · n²)` to build the `L` blocks and
-//! `O(3 N_det n⁶)` for the GEMMs. Memory: [`nevpt_rdm_memory_elems`](crate::rdm3::nevpt_rdm_memory_elems).
+//! `O(3 N_det n⁶)` for the GEMMs. Memory: [`nevpt_rdm_memory_elems`].
 
 use crate::granularity::{self, Region};
 use crate::hamiltonian::DeterminantSpace;
