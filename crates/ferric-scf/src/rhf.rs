@@ -2512,7 +2512,7 @@ fn solve_rhf_impl(
         crate::driver::refuse_exact_sr(&env, "stability analysis")?;
         crate::rsh_lr::refuse_nondefault(config, k_mix.omega, "stability analysis")?;
     }
-    let rsh_response = crate::driver::rsh_response(&env, k_mix);
+    let rsh_response = crate::driver::rsh_response((ctx, prep), &env, k_mix);
     let n = prep.nbasis();
     let nocc = rhf_nocc(mol)?;
     let d = rhf_initial_density(&mut phases, mol, prep, config, &env, nocc)?;
@@ -2805,10 +2805,10 @@ struct RhfRoute {
     /// HF (k_mix = {1, 1, 0}) and ω = 0 hybrids.
     k_buf_consumed: bool,
     /// A pluggable K builder (LinK or COSX) is only consumed on the non-DF
-    /// path (see the branch structure of [`RhfJk::build_fock`]): when DF-J or
-    /// DF-K is active it would be built and then silently ignored — a
-    /// pre-existing silent no-op for "link" — so `resolve_k_builder` warns
-    /// and skips construction.
+    /// path or beside DF-J (see the branch structure of
+    /// [`RhfJk::build_fock`]): when DF-K is active it would be built and then
+    /// silently ignored, so `JkRoute::construct_k` warns and skips
+    /// construction.
     df_any: bool,
     /// The pluggable K builder this run constructs, if any.
     pluggable_k: Option<KBuilderKind>,
@@ -2864,7 +2864,7 @@ impl RhfRoute {
         // the run takes the `df_any` branch (DirectJ + DfK) rather than the
         // combined DirectJK path, which would build a 4-centre K for a functional
         // that has no use for it.
-        let df_k_skipped = jk_route.k_df_routed && jk_route.k_aux.is_none();
+        let df_k_skipped = jk_route.k_own_route && jk_route.k_aux.is_none();
         let (df_j, df_k, df_jk_route) = crate::driver::build_df_fitters(
             phases,
             ctx,
@@ -2877,22 +2877,7 @@ impl RhfRoute {
             functional.then_some(k_mix),
         )?;
         let df_any = df_j.is_some() || df_k.is_some() || df_k_skipped;
-        // DF-J alone does not override COSX (RIJCOSX: J from DfJ, K from COSX);
-        // an active or dropped DF-K does. A pure / RSH functional cannot consume
-        // a pluggable K at all (`narrow_k_builder_to_supported` warns).
-        let pluggable_k = crate::fock_assembly::resolve_k_builder(
-            config.k_builder,
-            df_j.is_some(),
-            df_k.is_some() || df_k_skipped,
-            df_k.is_some(),
-            k_consumed,
-            k_mix.omega,
-        );
-        let pluggable_k = crate::fock_assembly::narrow_k_builder_to_supported(
-            pluggable_k,
-            k_consumed,
-            k_mix.omega,
-        );
+        let pluggable_k = jk_route.construct_k(config.k_builder);
         let route = RhfRoute {
             k_buf_consumed,
             df_any,
@@ -3395,6 +3380,12 @@ impl<'a> RhfJk<'a> {
                 f,
                 (k_mix.sr, k_mix.lr, 0.5),
             )?;
+        } else if let Some(exact) = inp.env.rsh_exact.as_ref() {
+            // `df_k_aux = Off`: both bands from the four-centre integrals.
+            let c = (k_mix.sr, k_mix.lr);
+            let (k, q) = exact.exchange((inp.ctx, inp.prep), &st.d, c)?;
+            self.total_quartets += q;
+            f.scaled_add(-0.5, &k);
         } else if k_mix.omega > 0.0 {
             // Range-separated: SR/LR DfK fitters were built once before the
             // loop (geometry-only). Only the D-dependent contraction runs here.
@@ -3507,9 +3498,8 @@ impl<'a> RhfJk<'a> {
         phases: &mut ferric_core::timing::PhaseAccumulator,
     ) -> Result<(), FerricError> {
         if self.k_builder.is_some() {
-            // RIJCOSX: J came from DF-J above, K from the pluggable
-            // builder (COSX — the only one `resolve_k_builder` admits next
-            // to an active DF-J).
+            // J came from DF-J above, K from the pluggable builder (COSX:
+            // the RIJCOSX composite; or LinK).
             self.build_pluggable_k(iter, d)?;
         } else if let Some(dfk) = self.df_k.as_mut() {
             // O(naux·n²·nocc) C_occ half-transform instead of the

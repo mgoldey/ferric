@@ -293,7 +293,31 @@ pub fn semicanonicalize(
     //   HF / no XC  -> full K[D_sigma]
     //   plain hybrid -> k_mix.sr * K[D_sigma]
     //   RSH          -> c_sr*K_SR[D_sigma] + c_lr*K_LR[D_sigma]
-    if k_mix.omega > 0.0 {
+    let fitted_pair = rohf.df_jk.as_ref().is_some_and(|r| r.rsh_k.is_some());
+    if k_mix.omega > 0.0 && !fitted_pair {
+        // The SCF's exact pair (`fock_assembly::ExactRsh`).
+        use ferric_integrals::operator::Operator;
+        let budget = ferric_core::memory::resolve_budget_bytes(None);
+        let band = |op: Operator| -> Result<SchwarzBounds, FerricError> {
+            let b = SchwarzBounds::compute(op, prep)?;
+            b.gc.copy_request_from(&bounds.gc);
+            b.digest.copy_from(&bounds.digest);
+            b.gc_kernel.copy_from(&bounds.gc_kernel);
+            Ok(b)
+        };
+        let exact = crate::fock_assembly::ExactRsh {
+            sr: Some(band(Operator::erfc(k_mix.omega))?),
+            lr: Some(band(Operator::erf(k_mix.omega))?),
+            link: false,
+            thresh: integral_thresh,
+            budget,
+            state: Default::default(),
+        };
+        for (d, f) in [(d_a, &mut f_a), (d_b, &mut f_b)] {
+            let (k, _) = exact.exchange((ctx, prep), d, (k_mix.sr, k_mix.lr))?;
+            f.scaled_add(-1.0, &k);
+        }
+    } else if k_mix.omega > 0.0 {
         let ooc_budget = ferric_core::memory::resolve_budget_bytes(None);
         let (mut dfk_sr, mut dfk_lr) = crate::fock_assembly::build_rsh_dfk_pair(
             ctx,

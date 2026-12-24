@@ -430,14 +430,13 @@ fn fit_label(aux: &Option<AuxBasis>) -> Option<String> {
 
 /// Classify `cfg`'s J/K fields the way the HF solvers act on them
 /// (`fock_assembly::resolve_k_builder` for `need_k`, `omega = 0`): unset
-/// and [`AuxBasis::Off`] fit nothing; a DF-K, or a DF-J with a non-COSX
-/// builder, overrides `k_builder`. The fits are named by
+/// and [`AuxBasis::Off`] fit nothing; a DF-K overrides `k_builder`, a DF-J
+/// alone does not (the builder then supplies K). The fits are named by
 /// [`label`](crate::FitBasis::label).
 pub fn effective_jk(cfg: &RhfConfig) -> EffectiveJk {
     let (j_aux, k_aux) = (fit_label(&cfg.df_j_aux), fit_label(&cfg.df_k_aux));
     let kb = cfg.k_builder.filter(|k| *k != KBuilderKind::Direct);
-    let overridden = k_aux.is_some() || (j_aux.is_some() && kb != Some(KBuilderKind::Cosx));
-    let k_builder = if overridden { None } else { kb };
+    let k_builder = if k_aux.is_some() { None } else { kb };
     let mode = match (&j_aux, &k_aux, k_builder) {
         (None, None, _) => "exact",
         (Some(j), Some(k), _) if j == k => "rijk",
@@ -726,7 +725,7 @@ mod tests {
         let e = route(jk, None, Some("cosx"));
         assert_eq!((e.mode, e.k_builder), ("rijcosx", Some(KBuilderKind::Cosx)));
         let e = route(jk, None, Some("link"));
-        assert_eq!((e.mode, e.k_builder), ("ri-j", None), "DF-J overrides link");
+        assert_eq!((e.mode, e.k_builder), ("ri-j", Some(KBuilderKind::Link)));
         assert_eq!(route(jk, Some("cc-pvtz-jkfit"), None).mode, "mixed");
         assert_eq!(route(None, jk, None).mode, "mixed");
         for m in ["rijk", "rijcosx"] {

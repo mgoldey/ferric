@@ -27,6 +27,22 @@ pub struct DirectK<'a> {
     rot_pool: Option<crate::engine_pool::EnginePool>,
 }
 
+/// What a [`DirectK`] keeps between builds (its engines and the resolved
+/// contraction rotation), for an owner that makes a new builder on the same
+/// basis and bounds for each build.
+#[derive(Default)]
+pub(crate) struct DirectKState {
+    pool: Option<crate::engine_pool::EnginePool>,
+    gc: crate::direct_jk::gc_rotation::BuilderGc,
+    rot_pool: Option<crate::engine_pool::EnginePool>,
+}
+
+impl std::fmt::Debug for DirectKState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DirectKState").finish_non_exhaustive()
+    }
+}
+
 impl<'a> std::fmt::Debug for DirectK<'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DirectK")
@@ -54,6 +70,24 @@ impl<'a> DirectK<'a> {
             pool: None,
             gc: Default::default(),
             rot_pool: None,
+        }
+    }
+
+    /// This builder with the engines and rotation of `state`, taken from a
+    /// builder on the same basis and bounds ([`Self::into_state`]).
+    pub(crate) fn with_state(mut self, state: DirectKState) -> Self {
+        self.pool = state.pool;
+        self.gc = state.gc;
+        self.rot_pool = state.rot_pool;
+        self
+    }
+
+    /// The engines and rotation, for the next builder ([`Self::with_state`]).
+    pub(crate) fn into_state(self) -> DirectKState {
+        DirectKState {
+            pool: self.pool,
+            gc: self.gc,
+            rot_pool: self.rot_pool,
         }
     }
 

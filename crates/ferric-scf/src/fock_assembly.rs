@@ -34,18 +34,22 @@
 //! | global hybrid | restricted | RI-K on `def2-universal-jkfit` | exact K | RI-K on `name` |
 //! | global hybrid | open | exact K | exact K | RI-K on `name` |
 //! | pure (no exact exchange) | any | no K | no K | no K (the fit is dropped) |
-//! | range-separated (ω > 0) | any | SR/LR pair on `def2-universal-jkfit` | refused | SR/LR pair on `name` |
+//! | range-separated (ω > 0) | any | SR/LR pair on `def2-universal-jkfit` | exact SR/LR pair ([`ExactRsh`]) | SR/LR pair on `name` |
 //!
 //! "exact K" is the four-centre builder, or the pluggable one `k_builder`
-//! names. `k_builder` is honoured only where exchange is not density-fitted:
+//! names. The frontends write `df_j_aux`/`df_k_aux` out themselves
+//! (`crate::scf_jk`: exact for an energy), so the unset column is what a
+//! library caller gets. `k_builder` is honoured only where exchange is not
+//! density-fitted, and naming one turns the unset K fit off:
 //!
 //! - `"cosx"`: replaces the ω = 0 exchange of HF and global hybrids (auto
 //!   default included), with RI-J kept where the J row above fits it (the
 //!   RIJCOSX composite). A NAMED `df_k_aux` next to it is an error. Ignored
 //!   (with a warning) for pure and range-separated functionals.
-//! - `"link"`: needs exact J as well as exact K; ignored, with a warning,
-//!   under any RI-J or RI-K. J is built in LinK's own pass
-//!   (`KBuilder::build_jk`, `KBuilder::build_jk_open`).
+//! - `"link"`: beside four-centre J, J is built in LinK's own pass
+//!   (`KBuilder::build_jk`, `KBuilder::build_jk_open`); beside RI-J it builds
+//!   K alone. It builds both bands of an exact range-separated pair. Ignored,
+//!   with a warning, under a named RI-K.
 //! - `"direct"`, or unset: the combined direct four-centre builder, which
 //!   `eri` may serve from the in-core store. No solver takes `"link"` or
 //!   `"cosx"` unless the config names it.
@@ -148,23 +152,39 @@ pub struct JkRoute {
     pub rsh_pair: Option<(crate::FitBasis, f64)>,
     /// `k_builder = "cosx"` supplies the ω = 0 exchange in place of RI-K.
     pub cosx_k: bool,
-    /// Exchange is density-fitted, or a requested fit was dropped because
-    /// the functional uses no exact exchange: a pluggable `k_builder` is
-    /// then overridden (`resolve_k_builder`'s `df_k_active`).
-    pub k_df_routed: bool,
+    /// The ω = 0 four-centre or pluggable K builder is not used: exchange is
+    /// density-fitted, or range-separated (the fitted pair or the exact
+    /// one), or a requested fit was dropped because the functional uses no
+    /// exact exchange.
+    pub k_own_route: bool,
     /// Whether the SCF consumes exact exchange ([`JkExchange::k_consumed`]).
     pub k_consumed: bool,
     /// ω of the functional (0 for HF, pure and global hybrids).
     pub omega: f64,
 }
 
+/// Whether a range-separated exchange key of `config` keeps one band on a
+/// density fitter: `rsh_sr_exchange = "link"` (the long-range one),
+/// `rsh_lr_exchange`, `rsh_lr_anchor` and `rsh_sr_ace`.
+pub(crate) fn keeps_an_rsh_fitter(config: &crate::rhf::RhfConfig, omega: f64) -> bool {
+    config.rsh_sr_exchange == RshSrExchange::Link || crate::rsh_lr::nondefault_route(config, omega)
+}
+
 /// The aux basis of a range-separated SR/LR fitter pair: `df_k_aux`, else
-/// `DEFAULT_JK_AUX`; `None` for an explicit `AuxBasis::Off`. One rule for
+/// `DEFAULT_JK_AUX`. `None` (both bands from the four-centre integrals,
+/// [`ExactRsh`]) for an explicit `AuxBasis::Off`, and for an unset `df_k_aux`
+/// next to a named four-centre `k_builder` (`"direct"`, `"link"`), unless
+/// another key keeps a fitter ([`keeps_an_rsh_fitter`]). One rule for
 /// `build_rsh_dfk_pair` and the route.
-pub(crate) fn rsh_pair_aux(df_k_aux: Option<&AuxBasis>) -> Option<crate::FitBasis> {
-    match df_k_aux {
-        None => Some(crate::FitBasis::default_jk()),
-        Some(a) => a.fit().cloned(),
+pub(crate) fn rsh_pair_aux(config: &crate::rhf::RhfConfig, omega: f64) -> Option<crate::FitBasis> {
+    match (&config.df_k_aux, config.k_builder) {
+        (Some(a), _) => a.fit().cloned(),
+        (None, Some(KBuilderKind::Direct | KBuilderKind::Link))
+            if !keeps_an_rsh_fitter(config, omega) =>
+        {
+            None
+        }
+        (None, _) => Some(crate::FitBasis::default_jk()),
     }
 }
 
@@ -186,7 +206,8 @@ pub fn resolve_jk_route(
     // The restricted solver auto-defaults a functional's fits; `Off` is the
     // explicit four-centre opt-out on every solver.
     let auto_j = restricted && exchange.functional;
-    let auto_k = auto_j && (exchange.k_mix.sr > 0.0 || omega > 0.0);
+    // A named builder is what runs, so no fit is assumed next to it.
+    let auto_k = auto_j && exchange.k_mix.sr > 0.0 && config.k_builder.is_none();
     let resolve = |requested: Option<&AuxBasis>, auto: bool| -> Option<crate::FitBasis> {
         match requested {
             None => auto.then(crate::FitBasis::default_jk),
@@ -209,13 +230,13 @@ pub fn resolve_jk_route(
     };
     let named_k = config.df_k_aux.as_ref().is_some_and(|a| a.fit().is_some());
     let rsh_pair = if omega > 0.0 {
-        rsh_pair_aux(config.df_k_aux.as_ref()).map(|a| (a, omega))
+        rsh_pair_aux(config, omega).map(|a| (a, omega))
     } else {
         None
     };
     Ok(JkRoute {
         j_aux: resolve(config.df_j_aux.as_ref(), auto_j),
-        k_df_routed: k_aux.is_some() || omega > 0.0 || (!k_consumed && named_k),
+        k_own_route: k_aux.is_some() || omega > 0.0 || (!k_consumed && named_k),
         k_aux,
         rsh_pair,
         cosx_k,
@@ -259,8 +280,43 @@ impl JkRoute {
     /// that describe a finished run (the certificate).
     pub fn pluggable_k(&self, k_builder: Option<KBuilderKind>) -> Option<KBuilderKind> {
         let kind = k_builder.filter(|k| *k != KBuilderKind::Direct)?;
-        let overridden = self.k_df_routed || (self.j_aux.is_some() && kind != KBuilderKind::Cosx);
-        (!overridden && self.k_consumed && self.omega <= 0.0).then_some(kind)
+        if self.rsh_is_exact() {
+            // LinK builds both bands ([`ExactRsh::link`]).
+            return (kind == KBuilderKind::Link).then_some(kind);
+        }
+        (!self.k_own_route && self.k_consumed && self.omega <= 0.0).then_some(kind)
+    }
+
+    /// Range-separated exchange with neither band fitted ([`ExactRsh`]).
+    pub fn rsh_is_exact(&self) -> bool {
+        self.omega > 0.0 && self.rsh_pair.is_none()
+    }
+
+    /// The pluggable ω = 0 exchange builder the solver constructs for
+    /// `k_builder`, warning when this route runs something else in its
+    /// place. `None` for the exact range-separated pair too, which runs
+    /// `"direct"` or `"link"` itself.
+    pub(crate) fn construct_k(&self, k_builder: Option<KBuilderKind>) -> Option<KBuilderKind> {
+        let kb = k_builder?;
+        if self.rsh_is_exact() {
+            if kb == KBuilderKind::Cosx {
+                eprintln!(
+                    "[ferric] warning: k_builder = \"cosx\" is IGNORED because the short-range \
+                     and long-range exchange of this functional are built from the exact \
+                     four-centre integrals; rsh_lr_exchange = \"cosx\" is the COSX route of a \
+                     range-separated functional"
+                );
+            }
+            return None;
+        }
+        let kind = resolve_k_builder(
+            Some(kb),
+            self.k_own_route,
+            self.k_aux.is_some(),
+            self.k_consumed,
+            self.omega,
+        );
+        narrow_k_builder_to_supported(kind, self.k_consumed, self.omega)
     }
 }
 
@@ -1440,12 +1496,11 @@ fn ri_j_resident_bytes(df_j: Option<&RiJ<'_>>) -> usize {
 /// The precedence rule (RIJCOSX):
 ///
 /// * an active DF-K (`df_k_active`) always wins — a pluggable K would be
-///   built and thrown away, so it is skipped WITH A WARNING;
-/// * an active DF-J alone skips `"link"` (its J comes from the combined
-///   four-centre pass, which DF-J replaces), but NOT `"cosx"`: COSX supplies
-///   only K, so DF-J + COSX is the RIJCOSX composite (Neese et al. 2009;
-///   ORCA RIJCOSX, Psi4 `DFDIRJ+COSX`). The solvers then take J from `DfJ`
-///   and K from COSX.
+///   built and thrown away, so it is skipped WITH A WARNING (the frontends
+///   refuse the pair before that, `scf_jk::jk_fits`);
+/// * an active DF-J alone skips nothing: J comes from `DfJ` and K from the
+///   named builder. With `"cosx"` that is the RIJCOSX composite (Neese et
+///   al. 2009; ORCA RIJCOSX, Psi4 `DFDIRJ+COSX`).
 ///
 /// The IGNORED warning fires for every explicitly passed value the
 /// density-fitted path overrides, `"direct"` included: an inert `"direct"`
@@ -1456,7 +1511,7 @@ fn ri_j_resident_bytes(df_j: Option<&RiJ<'_>>) -> usize {
 /// four-centre builder, so the request is honoured. See
 /// [`k_builder_ignored_warning`].
 ///
-/// `df_k_active` is [`JkRoute::k_df_routed`]: a DF-K the route builds, the
+/// `df_k_active` is [`JkRoute::k_own_route`]: a DF-K the route builds, the
 /// SR/LR pair of a range-separated functional, or a requested fit dropped
 /// because the functional uses no exact exchange. With `k_builder = "cosx"` the solvers
 /// never build the ω = 0 DF-K in the first place (see
@@ -1465,7 +1520,6 @@ fn ri_j_resident_bytes(df_j: Option<&RiJ<'_>>) -> usize {
 /// [`exchange_route_when_df_active`].
 pub(crate) fn resolve_k_builder(
     k_builder: Option<KBuilderKind>,
-    df_j_active: bool,
     df_k_active: bool,
     df_k_present: bool,
     need_k: bool,
@@ -1473,8 +1527,7 @@ pub(crate) fn resolve_k_builder(
 ) -> Option<KBuilderKind> {
     let kb = k_builder?;
     let pluggable = (kb != KBuilderKind::Direct).then_some(kb);
-    let overridden = df_k_active || (df_j_active && kb != KBuilderKind::Cosx);
-    if overridden {
+    if df_k_active {
         if let Some(msg) = k_builder_ignored_warning(kb, df_k_active, df_k_present, need_k, omega) {
             eprintln!("{msg}");
         }
@@ -1886,6 +1939,61 @@ impl DeltaFock {
     }
 }
 
+/// The exact four-centre exchange of a range-separated functional,
+/// `c_SR K[erfc(ω)] + c_LR K[erf(ω)]`, with neither band fitted
+/// (`df_k_aux = AuxBasis::Off`). Built once per SCF by `driver::prepare`; the
+/// Fock builds and the orbital-Hessian response both run it, so they cannot
+/// disagree about the operator.
+#[derive(Debug)]
+pub struct ExactRsh {
+    /// Screening bounds of `erfc(ω)`; `None` when `c_SR` is 0.
+    pub(crate) sr: Option<crate::screening::SchwarzBounds>,
+    /// Screening bounds of `erf(ω)`; `None` when `c_LR` is 0.
+    pub(crate) lr: Option<crate::screening::SchwarzBounds>,
+    /// `k_builder = "link"`: LinK builds the bands, else the direct builder.
+    pub(crate) link: bool,
+    pub(crate) thresh: f64,
+    /// The resolved memory budget, which sizes the reduction bands.
+    pub(crate) budget: usize,
+    /// The direct builders' engines, kept between builds (SR, LR).
+    pub(crate) state: std::cell::RefCell<[crate::direct_k::DirectKState; 2]>,
+}
+
+impl ExactRsh {
+    /// `c_sr K[erfc](d) + c_lr K[erf](d)` of a symmetric density, and the
+    /// shell quartets computed.
+    pub(crate) fn exchange(
+        &self,
+        (ctx, prep): (&ParallelContext, &PreparedBasis),
+        d: &Array2<f64>,
+        (c_sr, c_lr): (f64, f64),
+    ) -> Result<(Array2<f64>, usize), FerricError> {
+        let mut total = Array2::<f64>::zeros(d.raw_dim());
+        let mut quartets = 0;
+        let mut state = self.state.borrow_mut();
+        for ((c, bounds), kept) in [(c_sr, &self.sr), (c_lr, &self.lr)]
+            .into_iter()
+            .zip(state.iter_mut())
+        {
+            let Some(bounds) = bounds else { continue };
+            let (k, q) = if self.link {
+                exact_link_k(ctx, prep, bounds, bounds.op, (self.thresh, self.budget), d)?
+            } else {
+                let mut dk =
+                    crate::direct_k::DirectK::new(ctx, prep, bounds, self.thresh, self.budget)
+                        .with_state(std::mem::take(kept));
+                let mut k = Array2::<f64>::zeros(d.raw_dim());
+                let built = <crate::direct_k::DirectK as KBuilder>::build(&mut dk, d, &mut k);
+                *kept = dk.into_state();
+                (k, built?)
+            };
+            total.scaled_add(c, &k);
+            quartets += q;
+        }
+        Ok((total, quartets))
+    }
+}
+
 /// What the exact short-range build of [`subtract_rsh_exchange_sr_exact`]
 /// runs on.
 pub(crate) struct ExactSr<'r> {
@@ -2038,6 +2146,54 @@ pub(crate) fn subtract_rsh_exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `erfc + erf = 1/r`: with unit coefficients the exact pair is the
+    /// Coulomb exchange, by the direct builder and by LinK, on a second build
+    /// (kept engines) as on the first.
+    #[test]
+    fn the_exact_rsh_bands_add_up_to_the_coulomb_exchange() {
+        let mol = ferric_core::mol::Molecule::parse_xyz(
+            "3\nw\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n",
+            0,
+            1,
+        )
+        .unwrap();
+        let bs = ferric_core::basis::bundled("6-31g").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let ctx = ParallelContext::default();
+        let bounds = |op| crate::screening::SchwarzBounds::compute(op, &prep).unwrap();
+        let n = prep.nbasis();
+        // Symmetric, indefinite, no structure.
+        let d = Array2::from_shape_fn((n, n), |(i, j)| {
+            ((i * j + i + j) as f64).sin() + if i == j { 1.0 } else { 0.0 }
+        });
+        let full_bounds = bounds(Operator::coulomb());
+        let budget = 1usize << 30;
+        let mut full = Array2::<f64>::zeros((n, n));
+        <crate::direct_k::DirectK as KBuilder>::build(
+            &mut crate::direct_k::DirectK::new(&ctx, &prep, &full_bounds, 1e-14, budget),
+            &d,
+            &mut full,
+        )
+        .unwrap();
+        for link in [false, true] {
+            let pair = ExactRsh {
+                sr: Some(bounds(Operator::erfc(0.33))),
+                lr: Some(bounds(Operator::erf(0.33))),
+                link,
+                thresh: 1e-14,
+                budget,
+                state: Default::default(),
+            };
+            for build in 0..2 {
+                let (k, q) = pair.exchange((&ctx, &prep), &d, (1.0, 1.0)).unwrap();
+                let err = (&k - &full).iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+                assert!(q > 0 && err < 1e-10, "link={link} build {build}: {err:e}");
+                let (sr, _) = pair.exchange((&ctx, &prep), &d, (1.0, 0.0)).unwrap();
+                assert!((&k - &sr).iter().any(|x| x.abs() > 1e-3), "no LR band");
+            }
+        }
+    }
 
     /// The two halves' tolerances, weighted by the functional's exchange
     /// coefficients, add up to at most the requested one, and neither is ever
@@ -2332,23 +2488,21 @@ mod tests {
         }
     }
 
-    /// The one overridden-path `"direct"` that is honoured: DF-J alone next
-    /// to a consumed ω = 0 exact exchange (HF, or a global hybrid with
-    /// `df_k_aux = ""`). K then comes from the direct four-centre builder, so
-    /// a warning would be false. `"link"` in the same state is still skipped
-    /// (DF-J replaces the combined pass it rides on) and still warned.
-    ///
-    /// MUTATION: drop the `direct_k_runs` early return and the first assert
-    /// goes RED.
+    /// DF-J alone next to a consumed ω = 0 exact exchange (HF, or a global
+    /// hybrid with `df_k_aux = ""`): K comes from the builder named, so
+    /// `"direct"` does not warn and `"link"` and `"cosx"` are constructed.
     #[test]
-    fn direct_beside_df_j_alone_is_honoured_and_silent() {
+    fn a_named_builder_runs_beside_df_j_alone() {
         assert_eq!(
             k_builder_ignored_warning(KBuilderKind::Direct, false, false, true, 0.0),
             None
         );
-        let link = k_builder_ignored_warning(KBuilderKind::Link, false, false, true, 0.0)
-            .expect("link under DF-J alone is skipped, so it must warn");
-        assert!(link.contains("direct 4-centre builder"), "{link}");
+        for kb in [KBuilderKind::Link, KBuilderKind::Cosx] {
+            assert_eq!(
+                resolve_k_builder(Some(kb), false, false, true, 0.0),
+                Some(kb)
+            );
+        }
     }
 
     /// Without any density fitting nothing overrides `"direct"`: it resolves
@@ -2358,12 +2512,12 @@ mod tests {
     fn direct_without_density_fitting_resolves_unchanged() {
         for need_k in [true, false] {
             assert_eq!(
-                resolve_k_builder(Some(KBuilderKind::Direct), false, false, false, need_k, 0.0),
+                resolve_k_builder(Some(KBuilderKind::Direct), false, false, need_k, 0.0),
                 None
             );
         }
         assert_eq!(
-            resolve_k_builder(Some(KBuilderKind::Link), false, false, false, true, 0.0),
+            resolve_k_builder(Some(KBuilderKind::Link), false, false, true, 0.0),
             Some(KBuilderKind::Link)
         );
     }

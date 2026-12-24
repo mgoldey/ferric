@@ -1413,8 +1413,7 @@ Next, each as its own PR following the patterns above:
       `run_rhf`'s three refusals fold into one `validate` at the point the
       first of them runs today.
     - The "overridden" rule (a pluggable builder is skipped when `k_aux`
-      is set, or `j_aux` is set and the builder is not COSX) is still
-      written in three places: `scf_jk::effective_jk`,
+      is set) is still written in three places: `scf_jk::effective_jk`,
       `JkRoute::pluggable_k` and `fock_assembly::resolve_k_builder`.
     - The `ferric.pyi` `symmetry=True` overloads still admit keywords the
       blocked solve refuses (`point_charges`, `external_field`,

@@ -148,48 +148,55 @@ fn route_table_j() {
     }
 }
 
-/// The K column, the SR/LR pair and `k_df_routed`.
+/// The K column, the SR/LR pair and `k_own_route`.
 #[test]
 fn route_table_k() {
     for spin in ALL {
         // HF: exact unless named.
         let r = route(hf(), spin, None, None);
-        assert_eq!((r.k_aux, r.rsh_pair, r.k_df_routed), (None, None, false));
+        assert_eq!((r.k_aux, r.rsh_pair, r.k_own_route), (None, None, false));
         assert_eq!(route(hf(), spin, None, Some("")).k_aux, None);
         let r = route(hf(), spin, None, Some(OTHER));
-        assert_eq!((r.k_aux, r.k_df_routed), (s(OTHER), true));
+        assert_eq!((r.k_aux, r.k_own_route), (s(OTHER), true));
         // Pure: no K, a named fit is dropped but still routes K as fitted.
         let r = route(pure(), spin, None, Some(OTHER));
         assert_eq!(
-            (r.k_aux, r.rsh_pair, r.k_df_routed, r.k_consumed),
+            (r.k_aux, r.rsh_pair, r.k_own_route, r.k_consumed),
             (None, None, true, false)
         );
         let r = route(pure(), spin, None, None);
-        assert_eq!((r.k_aux, r.k_df_routed), (None, false));
+        assert_eq!((r.k_aux, r.k_own_route), (None, false));
         // Global hybrid named / opted out.
         assert_eq!(route(hybrid(), spin, None, Some(OTHER)).k_aux, s(OTHER));
         assert_eq!(route(hybrid(), spin, None, Some("")).k_aux, None);
         // RSH: no ω = 0 K, the pair on the named or default aux.
         let r = route(rsh(), spin, None, None);
         assert_eq!(
-            (r.k_aux, r.rsh_pair, r.k_df_routed),
+            (r.k_aux, r.rsh_pair, r.k_own_route),
             (None, Some((s(AUX).unwrap(), 0.33)), true)
         );
+        assert!(!r.rsh_is_exact());
         let r = route(rsh(), spin, None, Some(OTHER));
         assert_eq!(r.rsh_pair, Some((s(OTHER).unwrap(), 0.33)));
+        // Opted out: both bands from the four-centre integrals.
+        let r = route(rsh(), spin, None, Some(""));
+        assert_eq!((&r.k_aux, &r.rsh_pair, r.k_own_route), (&None, &None, true));
+        assert!(r.rsh_is_exact());
     }
     // The restricted auto-default for a hybrid; none for the open shells.
     assert_eq!(route(hybrid(), Spin::Restricted, None, None).k_aux, s(AUX));
     for spin in OPEN {
         let r = route(hybrid(), spin, None, None);
-        assert_eq!((r.k_aux, r.k_df_routed), (None, false), "{spin:?}");
+        assert_eq!((r.k_aux, r.k_own_route), (None, false), "{spin:?}");
     }
 }
 
 /// `k_builder`: COSX replaces the ω = 0 DF-K (and is refused next to a named
-/// one); LinK needs exact J and K; neither runs for pure or RSH exchange.
-/// MUTATION: `pluggable_k` ignoring RI-J (LinK certified under fitted J, the
-/// pre-route certificate rule) fails the LinK-under-RI-J row.
+/// one); LinK runs beside four-centre J and beside RI-J, and builds both
+/// bands of an exact range-separated pair; a named builder leaves no unset K
+/// fit to override it.
+/// MUTATION: `auto_k` ignoring `k_builder` fits K beside a named builder and
+/// fails the hybrid rows.
 #[test]
 fn route_table_k_builder() {
     use ferric_scf::options::KBuilderKind as K;
@@ -220,8 +227,8 @@ fn route_table_k_builder() {
         let rij = route(hf(), spin, Some(AUX), Some(""));
         assert_eq!(
             rij.pluggable_k(Some(K::Link)),
-            None,
-            "LinK under RI-J {spin:?}"
+            Some(K::Link),
+            "LinK beside RI-J {spin:?}"
         );
         let rik = route(hf(), spin, Some(""), Some(AUX));
         assert_eq!(
@@ -229,6 +236,15 @@ fn route_table_k_builder() {
             None,
             "LinK under RI-K {spin:?}"
         );
+        for kb in ["direct", "link"] {
+            let named = |x| resolve_jk_route(&cfg(None, None, Some(kb)), x, spin).unwrap();
+            assert_eq!(named(hybrid()).k_aux, None, "{kb} {spin:?}");
+            assert!(!named(hybrid()).k_own_route, "{kb} {spin:?}");
+            assert!(named(rsh()).rsh_is_exact(), "{kb} {spin:?}");
+        }
+        let c = resolve_jk_route(&cfg(None, None, Some("link")), rsh(), spin).unwrap();
+        assert_eq!(c.pluggable_k(Some(K::Link)), Some(K::Link), "RSH {spin:?}");
+        assert_eq!(c.pluggable_k(Some(K::Cosx)), None, "RSH {spin:?}");
     }
 }
 
@@ -329,7 +345,7 @@ fn solvers_record_the_route_they_resolve() {
         Option<&'static str>,
         Option<&'static str>,
     );
-    let cases: [Case; 8] = [
+    let cases: [Case; 11] = [
         (None, None, None, None),
         (None, Some(AUX), Some(AUX), None),
         (None, Some(AUX), Some(""), Some("link")),
@@ -338,6 +354,9 @@ fn solvers_record_the_route_they_resolve() {
         (cam, Some(AUX), Some(AUX), None),
         (cam, Some(""), None, None),
         (cam, None, None, None),
+        (cam, Some(""), Some(""), None),
+        (cam, Some(AUX), Some(""), Some("link")),
+        (Some("B3LYP"), Some(AUX), None, Some("link")),
     ];
     for (xc, j, k, kb) in cases {
         for spin in ALL {
@@ -442,4 +461,52 @@ fn closed_shell_uks_cam_b3lyp_equals_rks() {
         uks.energy,
         rks.energy
     );
+}
+
+/// Exact range-separated exchange (`df_k_aux = Off`), CAM-B3LYP:
+///
+/// * it differs from the fitted pair by an RI-K error (the same band as the
+///   RI-J anchor's: above 1e-7 Ha, so something exact ran, and below 1e-3 Ha,
+///   so neither band was lost or doubled; each is worth more than 0.1 Ha);
+/// * LinK (`k_builder = "link"`) gives the direct builder's energy;
+/// * closed-shell water through UKS equals RKS;
+/// * naming `k_builder = "direct"` with every fit unset runs the exact pair.
+///
+/// Bars: 1e-8 Ha for UKS against RKS (as `closed_shell_uks_cam_b3lyp_equals_rks`)
+/// and for LinK against direct (integral screens at 1e-12 or tighter).
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn exact_rsh_exchange_on_every_solver() {
+    let cam = Some("HYB_GGA_XC_CAM_B3LYP");
+    let water = sys(WATER_XYZ, 0, 1, "6-31g");
+    let cation = sys(WATER_XYZ, 1, 2, "6-31g");
+    let exact = tight(cam, Some(""), Some(""), None);
+    let link = tight(cam, Some(""), Some(""), Some("link"));
+    let fitted = tight(cam, Some(""), Some(AUX), None);
+    for spin in ALL {
+        let sy = if spin == Spin::Restricted {
+            &water
+        } else {
+            &cation
+        };
+        let e = solve(sy, spin, &exact);
+        assert!(
+            e.df_jk.as_ref().is_none_or(|r| r.rsh_k.is_none()),
+            "{spin:?}"
+        );
+        let fit = (solve(sy, spin, &fitted).energy - e.energy).abs();
+        let lk = (solve(sy, spin, &link).energy - e.energy).abs();
+        eprintln!("{spin:?}: |fitted - exact| = {fit:.3e}, |LinK - direct| = {lk:.3e}");
+        assert!((1e-7..1e-3).contains(&fit), "{spin:?}: {fit:e}");
+        assert!(lk < 1e-8, "{spin:?}: {lk:e}");
+    }
+    let rks = solve(&water, Spin::Restricted, &exact).energy;
+    let uks = solve(&water, Spin::Unrestricted, &exact).energy;
+    assert!((rks - uks).abs() < 1e-8, "RKS {rks} UKS {uks}");
+    let named = solve(
+        &water,
+        Spin::Restricted,
+        &tight(cam, Some(""), None, Some("direct")),
+    );
+    assert!((named.energy - rks).abs() < 1e-10, "{} {rks}", named.energy);
 }

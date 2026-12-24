@@ -1026,7 +1026,7 @@ pub fn df_guess_blocker(base: &RhfConfig, mol: &Molecule, df_aux: Option<&str>) 
         Ok(r) => r,
         Err(e) => return Some(format!("the J/K route does not resolve: {e}")),
     };
-    let exact_k = route.k_consumed && route.omega == 0.0 && !route.cosx_k && !route.k_df_routed;
+    let exact_k = route.k_consumed && route.omega == 0.0 && !route.cosx_k && !route.k_own_route;
     let cosx_k = route.k_consumed && route.cosx_k;
     if route.j_aux.is_some() && !exact_k && !cosx_k {
         return Some("no four-centre J or K build and no COSX K (J/K are density-fitted)".into());

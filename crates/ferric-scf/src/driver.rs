@@ -89,6 +89,10 @@ pub(crate) struct ScfEnv<'a> {
     /// the SCF's `screening`. Then `dfk_sr` is `None` and only `dfk_lr` is
     /// fitted.
     pub sr_exact: Option<crate::screening::SchwarzBounds>,
+    /// `df_k_aux = AuxBasis::Off` with ω > 0: both bands from the
+    /// four-centre erfc and erf integrals. Then the two fitters and
+    /// `sr_exact` are `None`.
+    pub rsh_exact: Option<crate::fock_assembly::ExactRsh>,
 }
 
 /// The budget RI-J/K setup decides against, allowing for what a deferred XC
@@ -316,40 +320,66 @@ fn note_xc_commit(done: &ferric_dft::xc_trait::XcCommit) {
     }
 }
 
-/// What [`rsh_exchange`] builds: the SR and LR fitters, and the erfc bounds
-/// of an exactly built SR band.
+/// What [`rsh_exchange`] builds: the SR and LR fitters, the erfc bounds of an
+/// exactly built SR band, and the exact pair of a run that fits neither.
 type RshExchangeParts<'a> = (
     Option<RefCell<DfK<'a>>>,
     Option<RefCell<DfK<'a>>>,
     Option<crate::screening::SchwarzBounds>,
+    Option<crate::fock_assembly::ExactRsh>,
 );
 
-/// The erfc screening bounds the exact short-range band (`rsh_sr_exchange =
-/// "link"`) is built on, carrying the rotation request the K builder reads.
-fn exact_sr_bounds(
+/// The screening bounds an exactly built band of a range-separated exchange
+/// (`op`: erfc or erf) runs on, carrying the rotation, digest and kernel
+/// requests the K builder reads.
+fn exact_band_bounds(
     prep: &PreparedBasis,
     config: &RhfConfig,
-    omega: f64,
+    op: ferric_integrals::operator::Operator,
 ) -> Result<crate::screening::SchwarzBounds, FerricError> {
     // CSAM's estimate is not defined for a short-range kernel; the
     // paper (Thompson & Ochsenfeld 2017) recommends CSB there, which is
     // also rigorous. Schwarz and CSB pass through unchanged.
-    let sr_kind = match config.screening {
+    let kind = match config.screening {
         crate::screening::ScreeningKind::Csam => crate::screening::ScreeningKind::Csb,
         kind => kind,
     };
-    let sr = crate::screening::SchwarzBounds::compute_for_screening(
-        ferric_integrals::operator::Operator::erfc(omega),
-        prep,
-        sr_kind,
-    )?;
-    sr.gc.set_request(config.gc_rotation);
-    Ok(sr)
+    let bounds = crate::screening::SchwarzBounds::compute_for_screening(op, prep, kind)?;
+    bounds.gc.set_request(config.gc_rotation);
+    bounds.digest.set(config.jk_digest);
+    bounds.gc_kernel.set(config.gc_kernel);
+    Ok(bounds)
 }
 
-/// A range-separated functional's exchange (ω > 0): the fitted SR/LR pair,
-/// or under `rsh_sr_exchange = "link"` the LR fitter plus the erfc bounds
-/// LinK screens the exact SR band with.
+/// The exact four-centre exchange of a range-separated functional that fits
+/// neither band: each band's bounds (a band with a zero coefficient is not
+/// built), and whether LinK (`k_builder = "link"`) builds them.
+fn exact_rsh(
+    prep: &PreparedBasis,
+    config: &RhfConfig,
+    k_mix: &ferric_dft::xc_trait::KMix,
+    budget: usize,
+) -> Result<crate::fock_assembly::ExactRsh, FerricError> {
+    use ferric_integrals::operator::Operator;
+    let band = |c: f64, op: Operator| {
+        (c != 0.0)
+            .then(|| exact_band_bounds(prep, config, op))
+            .transpose()
+    };
+    Ok(crate::fock_assembly::ExactRsh {
+        sr: band(k_mix.sr, Operator::erfc(k_mix.omega))?,
+        lr: band(k_mix.lr, Operator::erf(k_mix.omega))?,
+        link: config.k_builder == Some(crate::options::KBuilderKind::Link),
+        thresh: config.integral_thresh,
+        budget,
+        state: Default::default(),
+    })
+}
+
+/// A range-separated functional's exchange (ω > 0): the fitted SR/LR pair;
+/// under `rsh_sr_exchange = "link"` the LR fitter plus the erfc bounds LinK
+/// screens the exact SR band with; or with `df_k_aux = AuxBasis::Off` the
+/// exact pair ([`exact_rsh`]).
 fn rsh_exchange<'a>(
     ctx: &'a ParallelContext,
     mol: &Molecule,
@@ -359,17 +389,18 @@ fn rsh_exchange<'a>(
     ooc_budget: usize,
 ) -> Result<RshExchangeParts<'a>, FerricError> {
     let omega = k_mix.omega;
-    // RSH exchange is density-fitted ONLY (at least its long-range half):
-    // there is no conventional four-centre erf exchange path, so the explicit
-    // opt-out `df_k_aux = AuxBasis::Off` cannot be honoured. Refuse it by name.
-    let Some(aux) = crate::fock_assembly::rsh_pair_aux(config.df_k_aux.as_ref()) else {
-        return Err(FerricError::General(format!(
-            "density-fitted exchange cannot be turned off for a \
-             range-separated functional (omega = {}): ferric builds RSH \
-             exchange only via RI-K. Leave df_k_aux unset or name an aux \
-             basis; df_j_aux may still be turned off.",
-            omega
-        )));
+    let Some(aux) = crate::fock_assembly::rsh_pair_aux(config, omega) else {
+        if crate::fock_assembly::keeps_an_rsh_fitter(config, omega) {
+            return Err(FerricError::General(
+                "df_k_aux turns density-fitted exchange off, but rsh_sr_exchange / \
+                 rsh_lr_exchange / rsh_lr_anchor / rsh_sr_ace keep part of a range-separated \
+                 functional's exchange on a fitter. Leave df_k_aux unset or name an aux basis \
+                 with them, or remove them for exact exchange"
+                    .into(),
+            ));
+        }
+        let exact = exact_rsh(prep, config, k_mix, ooc_budget)?;
+        return Ok((None, None, None, Some(exact)));
     };
     // Every rank resolves the tolerance (FERRIC_RI_K_LOCAL may differ
     // between them): one vote, so a bad value fails on every rank before
@@ -398,19 +429,20 @@ fn rsh_exchange<'a>(
         } else {
             None
         };
-        (None, lr, Some(exact_sr_bounds(prep, config, omega)?))
+        let erfc = ferric_integrals::operator::Operator::erfc(omega);
+        (None, lr, Some(exact_band_bounds(prep, config, erfc)?), None)
     } else if !lr_fitted {
         let sr = crate::raw_handoff::with_metric_capture(config, || {
             crate::fock_assembly::build_rsh_sr_dfk(ctx, mol, prep, &aux, omega, ooc_budget, request)
         })?;
-        (Some(RefCell::new(sr)), None, None)
+        (Some(RefCell::new(sr)), None, None, None)
     } else {
         let (sr, lr) = crate::raw_handoff::with_metric_capture(config, || {
             crate::fock_assembly::build_rsh_dfk_pair(
                 ctx, mol, prep, &aux, omega, ooc_budget, request,
             )
         })?;
-        (Some(RefCell::new(sr)), Some(RefCell::new(lr)), None)
+        (Some(RefCell::new(sr)), Some(RefCell::new(lr)), None, None)
     };
     Ok(parts)
 }
@@ -478,10 +510,10 @@ pub(crate) fn prepare<'a>(
         _ => None,
     };
     let ooc_budget = raw_budget(ctx, config.three_index_budget_bytes, xc_plan);
-    let (dfk_sr, dfk_lr, sr_exact) = if k_mix.omega > 0.0 {
+    let (dfk_sr, dfk_lr, sr_exact, rsh_exact) = if k_mix.omega > 0.0 {
         rsh_exchange(ctx, mol, prep, config, k_mix, ooc_budget)?
     } else {
-        (None, None, None)
+        (None, None, None, None)
     };
     Ok(ScfEnv {
         s,
@@ -494,6 +526,7 @@ pub(crate) fn prepare<'a>(
         dfk_sr,
         dfk_lr,
         sr_exact,
+        rsh_exact,
     })
 }
 
@@ -586,14 +619,22 @@ pub(crate) fn refuse_exact_sr(env: &ScfEnv<'_>, what: &str) -> Result<(), Ferric
 
 /// The ONE SR/LR exchange response every Hessian matvec in a solve uses —
 /// Newton steps, TRAH steps and the post-SCF stability eigensolve alike. It
-/// borrows the SAME two fitters `subtract_rsh_exchange` assembles the
-/// converged Fock from and reads the SAME `k_mix`, so the Fock and the
+/// borrows the SAME two fitters (or runs the same exact pair, `env.rsh_exact`)
+/// the converged Fock is assembled from and reads the SAME `k_mix`, so the Fock and the
 /// Hessian cannot disagree about the kernel (the #314 defect). `None` at
 /// omega == 0, where the matvecs keep their untouched plain-Coulomb path.
 pub(crate) fn rsh_response<'r>(
+    (ctx, prep): (&'r ParallelContext, &'r PreparedBasis),
     env: &'r ScfEnv<'_>,
     k_mix: KMix,
 ) -> Option<crate::rsh_response::RshResponse<'r>> {
+    if let Some(exact) = env.rsh_exact.as_ref() {
+        return Some(crate::rsh_response::RshResponse::exact(
+            (ctx, prep),
+            exact,
+            (k_mix.sr, k_mix.lr, k_mix.omega),
+        ));
+    }
     match (env.dfk_sr.as_ref(), env.dfk_lr.as_ref()) {
         (Some(sr), Some(lr)) => Some(crate::rsh_response::RshResponse::new(
             sr,
@@ -762,6 +803,8 @@ pub(crate) fn incremental_iteration(enabled: bool, have_last: bool, iter: usize)
 /// global mutex), so a loop-local builder would pay that construction every
 /// iteration.
 pub(crate) struct OpenShellJk<'a> {
+    ctx: &'a ParallelContext,
+    prep: &'a PreparedBasis,
     /// The injected (periodic) J/K pair; pre-empts every molecular builder.
     pub(crate) inj_jk: Option<(Box<dyn JBuilder + 'a>, Box<dyn KBuilder + 'a>)>,
     pub(crate) df_j: Option<crate::split_rij::RiJ<'a>>,
@@ -914,6 +957,8 @@ impl<'a> OpenShellJk<'a> {
                 .as_deref_mut()
                 .is_some_and(crate::fock::KBuilder::fuses_coulomb);
         Ok(OpenShellJk {
+            ctx,
+            prep,
             inj_jk,
             df_j,
             df_k,
@@ -976,7 +1021,14 @@ impl<'a> OpenShellJk<'a> {
         let h = &env.h;
         let mut f_a: Array2<f64> = h + &self.j_buf;
         let mut f_b: Array2<f64> = h + &self.j_buf;
-        if k_mix.omega > 0.0 {
+        if let Some(exact) = env.rsh_exact.as_ref() {
+            let c = (k_mix.sr, k_mix.lr);
+            for (d, f) in [(d_a, &mut f_a), (d_b, &mut f_b)] {
+                let (k, q) = exact.exchange((self.ctx, self.prep), d, c)?;
+                f.scaled_add(-1.0, &k);
+                self.total_quartets += q;
+            }
+        } else if k_mix.omega > 0.0 {
             let mut dfk_sr = env
                 .dfk_sr
                 .as_ref()
