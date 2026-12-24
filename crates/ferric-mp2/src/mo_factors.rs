@@ -17,13 +17,13 @@
 //! - the dressing sums over `Q` in chunks at multiples of `chunk` in the
 //!   GLOBAL aux index (`DressStream` buffers a chunk that straddles two source
 //!   blocks), its output rows in blocks of the auxiliary grid and its columns
-//!   in blocks of whole left orbitals ([`MoPair::dress_grid`](crate::mo_factors::MoPair::dress_grid));
+//!   in blocks of whole left orbitals ([`MoPair::dress_grid`]);
 //! - the pair loop forms `g_i` in blocks of whole right orbitals
 //!   (`pair_grid`).
 //!
 //! A panel that holds part of a block of left orbitals is computed with the
 //! rest of its block and keeps its own part, unless the pair has blocks of its
-//! own ([`MoPair::on_left_grid`](crate::mo_factors::MoPair::on_left_grid)).
+//! own ([`MoPair::on_left_grid`]).
 
 use crate::rimp2::{mo_transform_pairs_into, pair_gemm, pair_grid, DressRows};
 use ferric_core::FerricError;

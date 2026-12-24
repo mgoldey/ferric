@@ -1,6 +1,6 @@
-//! [`Certificate`](ferric_core::certificate::Certificate)s of the MP2-family results: capability and grade from
+//! [`Certificate`]s of the MP2-family results: capability and grade from
 //! `ferric_core::certificate::METHOD_KIND_GRADES`, folded with the SCF
-//! reference's certificate ([`Certificate::for_post_scf`](ferric_core::certificate::Certificate::for_post_scf)), plus the
+//! reference's certificate ([`Certificate::for_post_scf`]), plus the
 //! settings each method ran with.
 //!
 //! Built after the solve from the config the method ran with; nothing here

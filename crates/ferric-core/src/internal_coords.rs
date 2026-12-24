@@ -32,7 +32,7 @@
 //!   residual of the back-transformation), but convergence on such systems is
 //!   not expected to beat Cartesians by much.
 //! - Near-linear angles are **excluded** from dihedral construction
-//!   ([`LINEAR_ANGLE_COS_CUTOFF`](crate::internal_coords::LINEAR_ANGLE_COS_CUTOFF)) because a dihedral about a 180-degree angle
+//!   ([`LINEAR_ANGLE_COS_CUTOFF`]) because a dihedral about a 180-degree angle
 //!   is mathematically undefined: its reference plane degenerates. This is the
 //!   classic failure mode and the guard is tested directly.
 //! - Bond perception is distance-based only (no valence, bond-order or
@@ -50,8 +50,8 @@
 //!   scheme and the generalized inverse used here.
 //! - H. B. Schlegel, "Estimating the Hessian for gradient-type geometry
 //!   optimization", Theor. Chim. Acta 66, 333 (1984) — the empirical initial
-//!   Hessian in [`InternalCoords::initial_hessian_diagonal`](crate::internal_coords::InternalCoords::initial_hessian_diagonal).
-//! - B. P. Pritchard et al. / CCDC: covalent radii in [`COVALENT_RADII_ANGSTROM`](crate::internal_coords::COVALENT_RADII_ANGSTROM)
+//!   Hessian in [`InternalCoords::initial_hessian_diagonal`].
+//! - B. P. Pritchard et al. / CCDC: covalent radii in [`COVALENT_RADII_ANGSTROM`]
 //!   are the Cordero 2008 consensus set (Dalton Trans. 2008, 2832).
 
 use crate::mol::Molecule;

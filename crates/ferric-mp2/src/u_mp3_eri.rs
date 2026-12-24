@@ -7,7 +7,7 @@
 //! spin-blocked reference two. Two sources give the same integrals:
 //!
 //! - **RI**: `(pq|rs) = Σ_P B^P_pq B^P_rs` with `B = L⁻¹ (P|pq)`: `B_oo` and
-//!   `B_ov` in memory, `B_vv` as [`Panels`](ferric_tensors::store::Panels) of aux rows (in memory, on disk,
+//!   `B_ov` in memory, `B_vv` as [`Panels`] of aux rows (in memory, on disk,
 //!   or recomputed from the AO integrals on every read).
 //! - **Exact**: the AO tensor as a store ([`crate::ao_eri`]), transformed one
 //!   index at a time ([`crate::exact_mo`]). The blocks with at most two virtuals

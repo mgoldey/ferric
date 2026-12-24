@@ -3,7 +3,7 @@
 //! Ferric works in Bohr internally and takes Ångström at its surfaces (XYZ
 //! geometry, attenuation radii r₀, range-separation ω in Å⁻¹, cavity and
 //! Becke radii, covalent radii). All of them convert through
-//! [`ANGSTROM_TO_BOHR`](crate::units::ANGSTROM_TO_BOHR) so that a length given in Å lands in the same frame as
+//! [`ANGSTROM_TO_BOHR`] so that a length given in Å lands in the same frame as
 //! the geometry.
 //!
 //! The Bohr radius is the CODATA 2010 value, 0.52917721092 Å. It is PySCF's

@@ -46,7 +46,7 @@
 //! tensor stores ([`ferric_tensors::store`]): `B_vv` as `naux` rows `P` of
 //! `nv²`; `T1` and the residual `R` as `no²` rows `(i,j)` of `nv²`. On top,
 //! stage by stage
-//! ([`cs_opmp3_memory_plan`](crate::opmp3_closed_shell::cs_opmp3_memory_plan)):
+//! ([`cs_opmp3_memory_plan`]):
 //!
 //! 1. RI setup: the metric; the AO rows held at once (`ao_rows`: the dense
 //!    `eri3`, or integral-direct blocks), one chunk of MO rows and the `B_vv`
@@ -75,10 +75,10 @@
 //! others are [`ferric_tensors::store::PanelStore`]s in memory or on disk. The
 //! `W` panels of the pp ladder and the ring kernels are never stored.
 //!
-//! Every width ([`CsOpmp3Widths`](crate::opmp3_closed_shell::CsOpmp3Widths)) is a
+//! Every width ([`CsOpmp3Widths`]) is a
 //! function of the shape and the numeric budget only, never of the tier or the
 //! thread count, so memory, disk and recompute give the same bits, at any
-//! thread count ([`decide_run`](crate::third_order::decide_run) records the runs whose free memory does not
+//! thread count ([`decide_run`] records the runs whose free memory does not
 //! hold those widths). Sums over aux rows run in blocks of [`GEMM_K_BLOCK`](ferric_tensors::einsum::GEMM_K_BLOCK)
 //! rows, so panels of whole blocks give the same bits at any width. On a budget
 //! where everything fits in memory the panels are the full extents (one panel
@@ -88,7 +88,7 @@
 //!
 //! # Energies alone
 //!
-//! [`cs_mp3_energies`](crate::opmp3_closed_shell::cs_mp3_energies) (MP2 and
+//! [`cs_mp3_energies`] (MP2 and
 //! MP3) stops at the traces: `E3 = Σ R·T1` over the same ladders and rings, with
 //! the pp ladder overlapped in packed form and the rest a panel at a time. It
 //! forms no `W`, keeps neither `R` nor `Z±`, and drops stage 5 and the

@@ -1,7 +1,7 @@
 //! Blocks of exact MO integrals from the AO tensor read in panels
 //! ([`crate::ao_eri`]), one orbital index cut into blocks.
 //!
-//! [`MoPass`](crate::exact_mo::MoPass) forms `(pq|ra) = Σ C_μp C_νq C_λr C_σa (μν|λσ)` as rows
+//! [`MoPass`] forms `(pq|ra) = Σ C_μp C_νq C_λr C_σa (μν|λσ)` as rows
 //! `[a, (q p r)]` for the orbitals `a` of a range, in four quarter transforms:
 //!
 //! ```text
@@ -11,9 +11,9 @@
 //!
 //! The first two contract trailing indices of one row `μ`, so an AO panel is
 //! only a number of rows and moves no bit: memory, disk and recompute agree at
-//! any panel width. Each GEMM covers one block of [`FIRST_BLOCK`](crate::exact_mo::FIRST_BLOCK) orbitals `a`,
+//! any panel width. Each GEMM covers one block of [`FIRST_BLOCK`] orbitals `a`,
 //! so neither does a range of whole blocks. What a pass holds grows with its
-//! range ([`mo_pass_elems`](crate::exact_mo::mo_pass_elems)): `nbas² · n_a · n_q` between the two halves.
+//! range ([`mo_pass_elems`]): `nbas² · n_a · n_q` between the two halves.
 
 use crate::ao_eri::AoEri;
 use crate::third_order::Widths;

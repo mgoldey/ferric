@@ -28,7 +28,7 @@
 //!    cut gives an orthonormal basis of the span. Its nonzero eigenvalues are
 //!    NOT bounded below by 1: two nearly parallel subspaces at angle θ give
 //!    `1 ± cos θ` (≈ 5e-5 at θ = 0.01), so the cut also decides when a
-//!    direction is too nearly dependent to keep ([`subspace_union`](ferric_mp2::local_pno::subspace_union)).
+//!    direction is too nearly dependent to keep ([`subspace_union`]).
 //! 2. **Orthogonalize.** Automatic — the eigenvectors of a symmetric `M` are
 //!    orthonormal by construction.
 //! 3. **Semicanonicalize.** See below. NOT optional.

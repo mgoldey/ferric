@@ -68,7 +68,7 @@
 //!
 //! # Short-range (erfc) attenuation
 //!
-//! [`PairBounds::attenuate_erfc`](crate::cosx_screen::PairBounds::attenuate_erfc) tightens the bound for the kernel
+//! [`PairBounds::attenuate_erfc`] tightens the bound for the kernel
 //! `erfc(ω|r - C|)/|r - C|` (range-separated COSX). With `T = q R²` and
 //! `t = ω/√(ω² + q)` the Gaussian integral becomes
 //! `(2π/q) ∫_t^1 e^{-T u²} du <= (2π/q) (1 - t) e^{-t² T}` (the integrand
@@ -84,11 +84,11 @@
 //!
 //! # Cost
 //!
-//! [`PairBounds::estimate`](crate::cosx_screen::PairBounds::estimate) costs one `sqrt`, one division and ~6 flops per
+//! [`PairBounds::estimate`] costs one `sqrt`, one division and ~6 flops per
 //! primitive pair of the shell pair — the same loop shape as the kernel's
 //! Boys evaluation but without the `exp`/table lookup and without the
 //! R-tensor/contraction work behind it (hundreds of flops per primitive pair
-//! per point). [`PairBounds::any_exceeds`](crate::cosx_screen::PairBounds::any_exceeds) adds an O(1) early-out on the
+//! per point). [`PairBounds::any_exceeds`] adds an O(1) early-out on the
 //! pair's total weight `Σ β` so negligible-overlap pairs never enter the
 //! per-point loop.
 

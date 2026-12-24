@@ -21,9 +21,9 @@
 //! terms needs adapting; the ring-retaining closed-shell LCCD/CEPA(0) is
 //! `ferric_mp2::lccd_cepa0`, a different method.
 //!
-//! [`LadderVariant::Hh`](crate::linlccd::LadderVariant::Hh) and [`LadderVariant::DriversOnly`](crate::linlccd::LadderVariant::DriversOnly) are solved
+//! [`LadderVariant::Hh`] and [`LadderVariant::DriversOnly`] are solved
 //! directly, without iterating ([`crate::linlccd_hh_direct`]). What follows
-//! is [`LadderVariant::Full`](crate::linlccd::LadderVariant::Full), whose pp ladder couples every `(a,b)`.
+//! is [`LadderVariant::Full`], whose pp ladder couples every `(a,b)`.
 //!
 //! # Contractions
 //!
@@ -56,7 +56,7 @@
 //! the solve allocates after it), the build of `(ia|jb)`, the ladder scratch.
 //! `eri3_ao` is on the store too, read in its one pass.
 //!
-//! [`cs_linlccd_plan`](crate::linlccd_closed_shell::cs_linlccd_plan) decides.
+//! [`cs_linlccd_plan`] decides.
 //! What leaves memory first is the DIIS history, then `(ia|jb)`, then `B_vv`;
 //! the pp route is the dense one if any of these places lets it fit. The DIIS
 //! depth is the last knob: `CcConfig::diis_subspace` unless not even that

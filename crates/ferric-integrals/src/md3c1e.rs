@@ -30,14 +30,14 @@
 //! **grid-independent**; they are built once per primitive pair, outside the
 //! grid loop. Only the R-tensor sees the grid point, through `T = p|P-r_g|²`
 //! (Boys function) and the components of `P - r_g`, and its recursion is a
-//! pure multiply-add chain that vectorizes over a tile of [`TILE`](crate::md3c1e::TILE) points.
+//! pure multiply-add chain that vectorizes over a tile of [`TILE`] points.
 //! That split is exactly what libint2 cannot exploit (its per-primitive work
 //! runs inside the per-charge loop; see `scripts/3c1e_spec.md` §2).
 //!
 //! # Conventions reproduced (all verified against the tree, see the spec §5)
 //!
 //! * Shell order/offsets: `PreparedBasis` order (atom-major, basis order within
-//!   the atom). Obtained via [`PreparedBasis::located_shells`](crate::basis_bridge::PreparedBasis::located_shells).
+//!   the atom). Obtained via [`PreparedBasis::located_shells`].
 //! * Cartesian components: CCA order (`lx` descending, then `ly` descending),
 //!   i.e. `xx, xy, xz, yy, yz, zz`. Cartesian shells carry ONE shell-wide
 //!   normalization (the `(l,0,0)` component is unit-normalized; `xy` is not) —
@@ -49,7 +49,7 @@
 //! * Pure (spherical) shells only for `l >= 2`, ordered `m = -l..=+l`
 //!   (libint2 STANDARD). The transform matrix is the crate's existing
 //!   `ecp::cart2sph` table (libcint convention) rescaled by `√(4π/(2l+1))`
-//!   into ferric's Cartesian convention — see [`ferric_cart2sph`](crate::md3c1e::ferric_cart2sph). A pure
+//!   into ferric's Cartesian convention — see [`ferric_cart2sph`]. A pure
 //!   `l = 1` shell is rejected (ferric never constructs one; libint2 would
 //!   order it `y, z, x`).
 //! * General contractions are already split into separate segmented shells by
@@ -61,7 +61,7 @@
 //! `F_n(T)` for `n <= 8` (`l_a + l_b <= 8`, i.e. up to g-g). For `T < 35`: a
 //! 10-term Taylor expansion about the nearest node of a table with spacing
 //! `1/8` (node values from the spec's Taylor-series/downward-recursion
-//! evaluator, [`boys_direct`](crate::md3c1e::boys_direct)), then downward recursion; for `T >= 35`: the
+//! evaluator, [`boys_direct`]), then downward recursion; for `T >= 35`: the
 //! asymptotic `F_0 = ½√(π/T)` and upward recursion. The switch is at 35, not
 //! the common 25, because the asymptotic form's neglected `erfc` tail is
 //! `1.5e-12` relative at `T = 25` and `< 1e-16` only from `T ≈ 35` (measured
@@ -70,7 +70,7 @@
 //!
 //! # Range-separated kernels (erf / erfc)
 //!
-//! [`Md3c1e::with_point_kernel`](crate::md3c1e::Md3c1e::with_point_kernel) swaps `1/|r - r_g|` for the attenuated
+//! [`Md3c1e::with_point_kernel`] swaps `1/|r - r_g|` for the attenuated
 //! `erf(ω|r - r_g|)/|r - r_g|` or `erfc(ω|r - r_g|)/|r - r_g|` (the point-charge
 //! potentials range-separated hybrids need). Only the Boys seed changes.
 //! Writing `erf(ωr)/r = (2/√π) ∫_0^ω e^{-s²r²} ds` and integrating the primitive
@@ -98,7 +98,7 @@
 //! the R-tensor `[(n,t,u,v)][TILE]`, and the output block `[nf_a][nf_b][G]`
 //! (grid innermost). A COSX K builder consumes that layout directly:
 //! `Y[o1+i][g] += blk[i][j][g] * F[o2+j][g]` is a vector operation over `g`.
-//! Use [`Md3c1e::for_each_pair`](crate::md3c1e::Md3c1e::for_each_pair) for that; [`Md3c1e::a_matrices`](crate::md3c1e::Md3c1e::a_matrices) assembles
+//! Use [`Md3c1e::for_each_pair`] for that; [`Md3c1e::a_matrices`] assembles
 //! dense `(G, nbf, nbf)` matrices for tests and small G.
 
 use ferric_core::error::FerricError;

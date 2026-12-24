@@ -81,7 +81,7 @@
 //!
 //! The raw `(P|μν)` tensor is read once, so it is never stored: it is
 //! computed one aux-shell-aligned block at a time (at most
-//! [`GRADIENT_3C_BLOCK_CAP_BYTES`](crate::df_gradient::GRADIENT_3C_BLOCK_CAP_BYTES)
+//! [`GRADIENT_3C_BLOCK_CAP_BYTES`]
 //! and a quarter of the budget), contracted into `d_P` / `L^s`, and freed.
 //! Resident beside that block: the `(naux, m_s²)` exchange intermediates per
 //! channel (`m_s` = density rank, i.e. the occupied count), a handful of

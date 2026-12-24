@@ -1,6 +1,6 @@
 //! Rigid-rotor / harmonic-oscillator (RRHO) thermochemistry of an ideal gas.
 //!
-//! [`rrho_thermochemistry`](crate::thermo::rrho_thermochemistry) turns harmonic wavenumbers, the geometry and the
+//! [`rrho_thermochemistry`] turns harmonic wavenumbers, the geometry and the
 //! electronic energy into translational, rotational, vibrational and
 //! electronic internal energy `E`, enthalpy `H`, entropy `S`, Gibbs energy
 //! `G`, and heat capacities `Cv`, `Cp`, at a temperature `T` and pressure `P`.
@@ -25,10 +25,10 @@
 //!
 //! Imaginary modes (negative wavenumbers) are left out of the vibrational
 //! sums, as in PySCF, and each run that drops one records a warning in
-//! [`Thermochemistry::warnings`](crate::thermo::Thermochemistry::warnings). The rotational symmetry number sigma is the
+//! [`Thermochemistry::warnings`]. The rotational symmetry number sigma is the
 //! number of proper rotations of the geometry's point group, counted by
 //! [`rotational_symmetry_number`] (2 for water, 3 for NH3, 12 for CH4) unless
-//! [`ThermoConfig::symmetry_number`](crate::thermo::ThermoConfig::symmetry_number) gives it.
+//! [`ThermoConfig::symmetry_number`] gives it.
 //! A sigma too small by a factor `s` makes the rotational entropy too large by
 //! `R ln s`.
 //!

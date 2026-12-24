@@ -4,9 +4,9 @@
 //!
 //! # Partition
 //!
-//! Rank `r` stores the rows `P` of its own run ([`Distribution`](ferric_tensors::dist::Distribution)) for every
+//! Rank `r` stores the rows `P` of its own run ([`Distribution`]) for every
 //! column `ia`, as an ordinary panel tensor in memory, on disk or recomputed
-//! ([`LocalRows`](crate::ring_response::LocalRows)); ranks may differ in tier. No rank ever holds the whole `B`.
+//! ([`LocalRows`]); ranks may differ in tier. No rank ever holds the whole `B`.
 //!
 //! `Π_PQ(iω) = Σ_ia B_P,ia s_ia(ω)² B_Q,ia` is symmetric, so each pair of ranks
 //! needs one tile. On the ring, rank `v` computes its tile with rank `v + d` for
@@ -23,7 +23,7 @@
 //! ranks: 1.6 GB at `naux` = 10,000, 40 GB at 50,000. Beyond what one rank can
 //! hold (or beyond MPI's count limit on the tiles of one frequency, reached
 //! near `naux` = 65,000) a distributed factorization is needed; there is none
-//! here, and [`RingPlan::decide`](crate::ring_response::RingPlan::decide) or its memory check refuses.
+//! here, and [`RingPlan::decide`] or its memory check refuses.
 //!
 //! A rank factors its frequencies side by side, each on one BLAS thread, also
 //! when it has only one: a threaded LU rounds differently, and since the number
@@ -33,7 +33,7 @@
 //!
 //! # Memory and traffic
 //!
-//! [`RingPlan`](crate::ring_response::RingPlan) is a pure function of the shape, the number of ranks and the
+//! [`RingPlan`] is a pure function of the shape, the number of ranks and the
 //! budget. When the tiles of all frequencies do not fit, or leave room for very
 //! low panels only, the frequencies go in batches, each with its own ring: more
 //! bytes sent, less memory. It predicts the bytes each rank sends exactly.
@@ -43,14 +43,14 @@
 //! The same sums as on one rank, cut at other places: equal to rounding, not to
 //! the bit. At one number of ranks the storage tiers give the same bits, every
 //! rank returns the same bits, and so do all widths of a plan whose panels hold
-//! whole blocks of [`AUX_BLOCK`](ferric_tensors::grid::AUX_BLOCK) rows: the products run block by block. A
+//! whole blocks of [`AUX_BLOCK`] rows: the products run block by block. A
 //! budget too small for one block gives lower panels, which is recorded.
 //!
 //! # Operators and spins
 //!
 //! The rows are any dressed factor's. A signed factor (terf: Coulomb minus
-//! terfc) stacks its two row sets and finishes with [`Finish::Signed`](crate::ring_response::Finish::Signed); the
-//! spins of an open shell are two [`RingChannel`](crate::ring_response::RingChannel)s.
+//! terfc) stacks its two row sets and finishes with [`Finish::Signed`]; the
+//! spins of an open shell are two [`RingChannel`]s.
 
 use crate::energy::{dielectric_trace_log_summand, NOMINAL_PANEL_WORKERS};
 use crate::sternheimer::{

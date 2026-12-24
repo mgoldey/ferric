@@ -11,9 +11,9 @@
 //! basis functions. That term alone can exceed the RI-J tensor several times
 //! over, and the Python entry points install no memory pool to refuse it.
 //!
-//! [`fitted_gradient_plan`](crate::gradient_memory::fitted_gradient_plan) declares the peak from the shapes before anything
+//! [`fitted_gradient_plan`] declares the peak from the shapes before anything
 //! is allocated: the terms resident from the J/K route set-up to the end of
-//! the gradient, plus the largest stage transient. [`preflight_fitted_gradient`](crate::gradient_memory::preflight_fitted_gradient)
+//! the gradient, plus the largest stage transient. [`preflight_fitted_gradient`]
 //! checks it against the budget and errors with the breakdown when it does
 //! not fit. A loop whose workers each hold scratch is charged ONE worker: the
 //! loops themselves run as many as the budget has room for

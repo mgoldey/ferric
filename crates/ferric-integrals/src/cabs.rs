@@ -6,7 +6,7 @@
 //! exposes single-basis 1e blocks (`scf_compute_1e_block(eng, bs, s1, s2)`).
 //!
 //! Rather than extend the FFI, we MERGE OBS and RIBS into one basis
-//! ([`PreparedBasis::union`](crate::basis_bridge::PreparedBasis::union): per atom, OBS shells followed by RIBS shells),
+//! ([`PreparedBasis::union`]: per atom, OBS shells followed by RIBS shells),
 //! compute the full (nobs+nri)² overlap, and slice out the OBS×RIBS
 //! off-diagonal block. OBS functions are NOT globally contiguous — they
 //! interleave per atom — so the block is gathered through the per-AO

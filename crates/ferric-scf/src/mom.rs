@@ -1,6 +1,6 @@
 //! Maximum-Overlap Method (MOM) orbital ordering, used by the RHF, UHF and
 //! ROHF (and KS) drivers when `mom_after_iter` is set, and by UHF/UKS from
-//! the first iteration under [`MomReference::Initial`](crate::mom::MomReference::Initial).
+//! the first iteration under [`MomReference::Initial`].
 //!
 //! After diagonalizing the Fock matrix to get a new C, MOM picks the
 //! `n_closed` and `n_open` new MOs that have maximum *AO-overlap* with the

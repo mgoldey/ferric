@@ -1,7 +1,7 @@
-//! [`Certificate`](ferric_core::certificate::Certificate)s of the coupled-cluster results (`ccsd`, `ccd`,
+//! [`Certificate`]s of the coupled-cluster results (`ccsd`, `ccd`,
 //! `ccsd(t)`, `linlccd`): capability and grade from
 //! `ferric_core::certificate::METHOD_KIND_GRADES`, folded with the SCF
-//! reference ([`Certificate::for_post_scf`](ferric_core::certificate::Certificate::for_post_scf)), plus the settings of the run.
+//! reference ([`Certificate::for_post_scf`]), plus the settings of the run.
 //! The build stamp comes from the reference.
 
 use ferric_core::certificate::{with_anchor_in_scope, Certificate};

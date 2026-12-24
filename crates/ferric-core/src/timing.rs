@@ -6,10 +6,10 @@
 //!
 //! Two shapes:
 //!
-//! - [`Stage`](crate::timing::Stage) — a one-shot scoped timer that prints `[timing] <label> <ms>` to
+//! - [`Stage`] — a one-shot scoped timer that prints `[timing] <label> <ms>` to
 //!   stderr at `.end()`. Right for a stage that runs ONCE per job (the RPA
 //!   eigensolve, a 3-index tensor build).
-//! - [`PhaseAccumulator`](crate::timing::PhaseAccumulator) — sums repeated phases across many iterations and
+//! - [`PhaseAccumulator`] — sums repeated phases across many iterations and
 //!   prints ONE table at the end. Right for the SCF loop, where a per-`.end()`
 //!   print would emit `n_iter × n_phase` lines interleaved with the SCF
 //!   convergence table and drown it.

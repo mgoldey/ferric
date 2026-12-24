@@ -27,17 +27,17 @@
 //!   the `(n, naux·nocc)` intermediate, one `DSYRK` per fixed chunk of its
 //!   `(P, i)` index, the partials folded in chunk order. With
 //!   `[scf] ri_k_local` set, the local route
-//!   ([`local`](crate::df_pair::local)) replaces `C` by the pivoted Cholesky
+//!   ([`local`]) replaces `C` by the pivoted Cholesky
 //!   factor of `C Cᵀ` and works group by group on the functions near each
 //!   group's vectors, within a stated error bound.
 //!
 //! # Several MPI ranks
 //!
-//! [`PairMajor::build_on`](crate::df_pair::PairMajor::build_on) spreads the tensor over the ranks by AUX row: each
+//! [`PairMajor::build_on`] spreads the tensor over the ranks by AUX row: each
 //! rank holds `B_μ[ν][P]` for `P` in its band (`ParallelContext::aux_band`)
 //! and every stored pair, so J and K are band-local (the `g_P` of J is
 //! complete for the band's `P`) and each build ends with one all-reduce of
-//! the `n × n` J or K ([`PairJ`](crate::df_pair::PairJ), `DfK`). The set-up is spread by ORBITAL
+//! the `n × n` J or K ([`PairJ`], `DfK`). The set-up is spread by ORBITAL
 //! shell instead, since dressing mixes all `P`: each rank fills and dresses
 //! the `ν ≤ μ` columns of a contiguous, cost-balanced range of shells
 //! (`PairLayout::shell_ranges`), then one `MPI_Alltoallv` moves every

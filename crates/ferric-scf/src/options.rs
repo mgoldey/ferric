@@ -1,38 +1,38 @@
-//! Frontend-neutral SCF options and their lowering to [`RhfConfig`](crate::rhf::RhfConfig).
+//! Frontend-neutral SCF options and their lowering to [`RhfConfig`].
 //!
 //! Frontends (the Python `run_rhf` / `run_uhf` / `run_rohf` and the Kohn-Sham
 //! `run_dft` / `run_uks` / `run_roks`, and the CLI `[scf]` section) parse
 //! their own
-//! surface syntax (strings, PyO3 objects, TOML) into an [`ScfOptions`](crate::options::ScfOptions), then
-//! call [`ScfOptions::into_rhf_config`](crate::options::ScfOptions::into_rhf_config). The lowering is pure: no I/O, no
+//! surface syntax (strings, PyO3 objects, TOML) into an [`ScfOptions`], then
+//! call [`ScfOptions::into_rhf_config`]. The lowering is pure: no I/O, no
 //! environment reads, no process exit, no printing. It owns the defaults (the
-//! named consts below, which [`RhfConfig::default`](crate::rhf::RhfConfig::default) also reads) and the knob
+//! named consts below, which [`RhfConfig::default`] also reads) and the knob
 //! semantics (e.g. "an explicit `level_shift` turns off the meta-GGA automatic
 //! shift"), so two frontends cannot drift apart on them.
 //!
 //! Frontend-specific checks with their own error type and message (Python
 //! `ValueError`s, say) stay in the frontend and run BEFORE the lowering; the
-//! lowering's own checks are a backstop that returns [`FerricError`](ferric_core::FerricError).
+//! lowering's own checks are a backstop that returns [`FerricError`].
 //!
-//! `UhfConfig` and `RohfConfig` are aliases of [`RhfConfig`](crate::rhf::RhfConfig), so the one
+//! `UhfConfig` and `RohfConfig` are aliases of [`RhfConfig`], so the one
 //! lowering serves all three Hartree-Fock flavors. Per-flavor policy (which
 //! knobs a given entry point exposes) is expressed by which fields that
 //! entry point sets: an unset (`None`) field always keeps the
-//! [`RhfConfig::default`](crate::rhf::RhfConfig::default) value.
+//! [`RhfConfig::default`] value.
 //!
 //! Cross-option defaults that more than one frontend applies before filling
-//! an [`ScfOptions`](crate::options::ScfOptions) live in the shared crates as
+//! an [`ScfOptions`] live in the shared crates as
 //! pure functions: the omitted J/K settings and fitting sets in
 //! [`crate::scf_jk::defaults`].
 //!
 //! # Per-frontend defaults
 //!
-//! What each frontend puts in the [`ScfOptions`](crate::options::ScfOptions)
+//! What each frontend puts in the [`ScfOptions`]
 //! fields that differ between them when the caller says nothing ("unset" =
-//! the field is `None`, so the [`RhfConfig::default`](crate::rhf::RhfConfig::default)
+//! the field is `None`, so the [`RhfConfig::default`]
 //! value applies). "exact" and the fitted defaults of geometry tasks are
 //! [`crate::scf_jk::defaults`]. A caller's explicit value always wins (aux spellings through
-//! [`AuxBasis::parse`](crate::options::AuxBasis::parse)).
+//! [`AuxBasis::parse`]).
 //!
 //! | Frontend | `df_j_aux` | `df_k_aux` | `guess` | `cosx` | `ri_j_task` | `xc` |
 //! |---|---|---|---|---|---|---|
@@ -41,7 +41,7 @@
 //! | CLI `[scf]` | exact J for an energy, the fitted default for Kohn-Sham and MP2-family geometry tasks | as `df_j_aux`; not fitted next to a named `k_builder` | `[scf] guess`, else SAD | `[scf] cosx_*` and the `[gpu]` fp64 router | from `method.task`: geometry for `optimize` / `frequencies` / `md`, else energy | the kind's functional (`[dft]`, `[rpa] xc`, `[tddft] xc`), else unset |
 //!
 //! `ri_j_task` is not an option but the argument of
-//! [`ScfOptions::into_rhf_config`](crate::options::ScfOptions::into_rhf_config):
+//! [`ScfOptions::into_rhf_config`]:
 //! the task class the frontend runs.
 //!
 //! Both front ends fill an omitted J or K with the rule of

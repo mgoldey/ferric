@@ -1,6 +1,6 @@
-//! [`Certificate`](ferric_core::certificate::Certificate)s of GW, BSE-TDA and RPAx static-polarizability results:
+//! [`Certificate`]s of GW, BSE-TDA and RPAx static-polarizability results:
 //! capability and grade from `ferric_core::certificate::METHOD_KIND_GRADES`,
-//! folded with the SCF reference ([`Certificate::for_post_scf`](ferric_core::certificate::Certificate::for_post_scf)), plus the
+//! folded with the SCF reference ([`Certificate::for_post_scf`]), plus the
 //! settings and convergence state of the run.
 //!
 //! The `bse-tda` row of `site/src/reference/validation.md` grades agreement

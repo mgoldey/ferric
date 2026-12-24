@@ -705,71 +705,74 @@ fn rewrite_child_toml_budget(toml_path: &Path, budget_gb: f64) {
 /// rewritten: `MemoryCfg::budget_gb()` falls back to the alias, so leaving the
 /// alias alone would reopen the same hole for older templates.
 ///
-/// # Why a line rewrite rather than a parse-and-reserialize
+/// # Why a line rewrite first
 ///
 /// Round-tripping through `toml::Value` would reorder tables, drop every
-/// comment, and normalize float formatting across the whole document — a large,
-/// lossy diff to a file a user may well read when debugging a batch. This walks
-/// the lines instead, tracking the current table header so it edits ONLY keys
-/// inside `[memory]`; a `budget_gb` under any other table (say a
-/// `[some_other_section]`, or a nested `[memory.something]`) is left untouched.
+/// comment, and normalize float formatting across the whole document: a large,
+/// lossy diff to a file a user may well read when debugging a batch. So
+/// [`rewrite_memory_lines`] edits the lines instead. It does not know all of
+/// TOML (`memory = { budget_gb = 24.0 }`, `memory.budget_gb`, quoted keys,
+/// headers inside multi-line strings), so its result is used only when it parses
+/// to exactly the intended document; otherwise that document is written out.
+///
+/// `None` when the template sets no budget, or does not parse (the child
+/// reports that).
 fn apply_per_child_budget_to_toml(
     contents: &str,
     budget_gb: f64,
     on_override: &mut dyn FnMut(&str, &str),
 ) -> Option<String> {
+    let mut intended: toml::Table = toml::from_str(contents).ok()?;
+    let memory = intended.get_mut("memory")?.as_table_mut()?;
+    let mut changed = false;
+    for key in ["budget_gb", "three_index_budget_gb"] {
+        if let Some(old) = memory.remove(key) {
+            on_override(&old.to_string(), key);
+            changed = true;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    memory.insert("budget_gb".to_string(), toml::Value::Float(budget_gb));
+    let edited = rewrite_memory_lines(contents, budget_gb);
+    if toml::from_str::<toml::Table>(&edited).is_ok_and(|t| t == intended) {
+        return Some(edited);
+    }
+    toml::to_string(&intended).ok()
+}
+
+/// `contents` with the first plain budget key under a `[memory]` header line
+/// replaced by `budget_gb`, and any further one dropped (twice the same key is
+/// a TOML error, and a stale alias would mislead a reader).
+fn rewrite_memory_lines(contents: &str, budget_gb: f64) -> String {
     let mut out = String::with_capacity(contents.len() + 32);
     let mut in_memory_table = false;
-    let mut changed = false;
-    // Whether the canonical replacement key has already been written. TOML
-    // forbids a table header appearing twice, so one flag for the whole
-    // document is enough to keep exactly one `budget_gb` in `[memory]`.
     let mut emitted = false;
-    // Preserve the input's exact final-newline behaviour: `lines()` drops it.
-    let had_trailing_newline = contents.ends_with('\n');
-
     for line in contents.lines() {
         let trimmed = line.trim();
-        if let Some(header) = trimmed.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
-            // Exactly `[memory]` — NOT `[memory.sub]` (a different table) and
-            // not `[[memory]]` (an array of tables, which `header` would leave
-            // as "[memory"). Both correctly fail this comparison.
+        // Up to the first `]`: a comment may follow the header. Neither
+        // `[memory.sub]` nor `[[memory]]` compares equal.
+        if let Some((header, _)) = trimmed.strip_prefix('[').and_then(|h| h.split_once(']')) {
             in_memory_table = header.trim() == "memory";
-            out.push_str(line);
-            out.push('\n');
-            continue;
-        }
-        if in_memory_table {
-            if let Some((key, value)) = split_toml_key_value(trimmed) {
-                if key == "budget_gb" || key == "three_index_budget_gb" {
-                    on_override(value, key);
-                    changed = true;
-                    // Emit the canonical `budget_gb` once, at the position of
-                    // the FIRST budget key seen; any further budget key (e.g. a
-                    // template setting both `budget_gb` and the deprecated
-                    // `three_index_budget_gb`) is dropped rather than rewritten
-                    // — emitting it twice would be a duplicate-key TOML parse
-                    // error, and leaving the stale alias in place would be a
-                    // misleading artifact in a file users read while debugging.
-                    if !emitted {
-                        out.push_str(&format_toml_float(budget_gb));
-                        emitted = true;
-                    }
-                    continue;
-                }
+        } else if in_memory_table
+            && split_toml_key_value(trimmed)
+                .is_some_and(|(key, _)| key == "budget_gb" || key == "three_index_budget_gb")
+        {
+            if !emitted {
+                out.push_str(&format_toml_float(budget_gb));
+                emitted = true;
             }
+            continue;
         }
         out.push_str(line);
         out.push('\n');
     }
-
-    if !changed {
-        return None;
-    }
-    if !had_trailing_newline {
+    // `lines()` drops the final newline, or its absence.
+    if !contents.ends_with('\n') {
         out.pop();
     }
-    Some(out)
+    out
 }
 
 /// Render the `budget_gb = <value>` line, forcing a TOML **float** literal.
@@ -978,6 +981,59 @@ kind = \"rimp2\"
         let template = "[memory]\n# no budget set here\n";
         let (out, _) = apply(template, 3.0);
         assert!(out.is_none());
+    }
+
+    /// Every spelling of the key TOML allows reaches the child as its share, and
+    /// the rest of the document keeps its values.
+    #[test]
+    fn every_spelling_of_the_memory_budget_is_overridden() {
+        for memory in [
+            "memory = { budget_gb = 24.0 }",
+            "memory = {\n  budget_gb = 24.0,\n}",
+            "memory = { three_index_budget_gb = 24.0 }",
+            "memory.budget_gb = 24.0",
+            "[memory]\n\"budget_gb\" = 24.0",
+            "[memory] # per node\nbudget_gb = 24.0",
+            "note = \"\"\"\n[memory]\nbudget_gb = 5\n\"\"\"\nmemory.budget_gb = 24.0",
+        ] {
+            let template = format!("{memory}\n[other] # not memory\nbudget_gb = 99.0\n");
+            let (out, notices) = apply(&template, 3.0);
+            let out = out.unwrap_or_else(|| panic!("not rewritten: {memory}"));
+            let v: toml::Value = toml::from_str(&out).unwrap();
+            let table = v["memory"].as_table().unwrap();
+            assert_eq!(table["budget_gb"].as_float(), Some(3.0), "{memory}");
+            assert_eq!(table.len(), 1, "the old key must not survive: {memory}");
+            assert_eq!(v["other"]["budget_gb"].as_float(), Some(99.0), "{memory}");
+            assert_eq!(notices.len(), 1, "{memory}: {notices:?}");
+            assert_eq!(notices[0].0, "24.0", "{memory}");
+        }
+    }
+
+    /// A quoted key beside a plain alias: the line walk alone would leave two
+    /// `budget_gb` keys, which no child could parse.
+    #[test]
+    fn quoted_and_plain_budget_keys_leave_one_budget() {
+        for header in ["[memory]", "[memory] # per node"] {
+            let template =
+                format!("{header}\nthree_index_budget_gb = 24.0\n\"budget_gb\" = 20.0\n");
+            let (out, notices) = apply(&template, 3.0);
+            let v: toml::Table = toml::from_str(&out.unwrap()).unwrap();
+            let memory = v["memory"].as_table().unwrap();
+            assert_eq!(memory.len(), 1);
+            assert_eq!(memory["budget_gb"].as_float(), Some(3.0));
+            assert_eq!(notices.len(), 2);
+        }
+    }
+
+    /// Text that looks like a budget inside a string is not one.
+    #[test]
+    fn a_memory_section_inside_a_string_is_not_rewritten() {
+        let text = "\n[memory]\nbudget_gb = 5\n";
+        let template = format!("note = \"\"\"\n{text}\"\"\"\nmemory.budget_gb = 24.0\n");
+        let (out, _) = apply(&template, 3.0);
+        let v: toml::Table = toml::from_str(&out.unwrap()).unwrap();
+        assert_eq!(v["note"].as_str(), Some(text));
+        assert_eq!(v["memory"]["budget_gb"].as_float(), Some(3.0));
     }
 
     /// The rewrite must be scoped to the `[memory]` table: a `budget_gb` key
