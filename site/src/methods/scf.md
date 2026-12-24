@@ -570,8 +570,9 @@ is as fast at `1e-6` and has the smaller error.
   global fit's. Along one oxygen coordinate, central differences of the two
   energies differ from the two gradients by amounts 1.6e-7 Ha/Bohr apart.
   Nothing bounds this; set `ri_k_local_aux = false` for a tight optimization.
-  RI-MP2-family gradients, which only `FERRIC_RI_K_LOCAL_AUX` reaches, have not
-  been measured with it: unset the variable for them.
+  RI-MP2-family gradients have not been measured with it. OO-RI-MP2's RI-JK
+  reference takes the key; the others' take only `FERRIC_RI_K_LOCAL_AUX`. For
+  these gradients set the key to `false` and unset the variable.
 - **Open shell.** The 16-water chain cation (UKS PBE0, doublet) at
   `tol = 1e-5`: +2.5e-6 Ha, 79 iterations against 73.
 
