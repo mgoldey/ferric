@@ -347,7 +347,7 @@ fn empty_operand_does_not_hide_an_extent_mismatch() {
 /// Timing: batched path vs a loop of unbatched contractions vs a hand-written
 /// baseline. `--ignored --nocapture`, release, OPENBLAS_NUM_THREADS=1.
 #[test]
-#[ignore]
+#[ignore = "correctness: asserts batched and unbatched results agree"]
 fn bench_batched_vs_unbatched() {
     use ndarray::linalg::general_mat_mul;
     use std::time::Instant;

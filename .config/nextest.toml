@@ -239,3 +239,79 @@ slow-timeout = { period = "300s", terminate-after = 22 }
 [[profile.validation.overrides]]
 filter = 'binary_id(=ferric-scf::validation_scf_ladder) and test(=cr_co6_default_ladder_reaches_stable_rhf_minimum)'
 slow-timeout = { period = "300s", terminate-after = 45 }
+
+# ── Solvent TDDFT validation (validation_tddft_pcm.rs) ────────────────────────
+# MEASURED in CI, ubuntu-22.04, 2 tests at a time at a 3 GB budget (main's
+# validation run 51468563235 and the batch 3 dispatch 07d1e264c; the two ran on
+# different runner CPUs, and the same test took up to 1.6x longer on the slower):
+#   dfhbi_cam_b3lyp 1031 / 1393 s, chlorobenzene 1073 / 1262 s, thiophene
+#   550 / 861 s, formaldehyde aug-cc-pVDZ 1541 s (1800 s on the slow one: killed),
+#   methaniminium aug-cc-pVDZ never finished in 1800 s on either.
+# The profile's 1800 s was therefore inside the spread of the tests it covers.
+# Every test of the binary gets 3600 s (300 s x 12): 2.6x the slowest test that
+# finished (1393 s) and 2.2x the one that took 1541 s. The srsh_matrix tests of
+# formaldehyde and methaniminium are split in two (a heavy `_point_a` and
+# `_other_points`, the rest 15-26 s per point), so the limit of each is its own.
+# More specific overrides come first: nextest uses the first match.
+
+# Methaniminium point A (never finished in 1750 s): NOT measured. Estimated from
+# formaldehyde's 1608 s for point A by the basis size (6 atoms and 82 basis
+# functions against 4 and 64; the cost as about the fourth power): ~4400 s, ~7000 s
+# at the 1.6x spread. Bound 300 s x 36 = 10800 s. The first weekly run measures it,
+# and this number is then replaced by 2x that measurement. A timeout shows as
+# TIMEOUT, not as a pass.
+[[profile.validation.overrides]]
+filter = 'binary_id(=ferric-tddft::validation_tddft_pcm) and test(=srsh_matrix_methaniminium_aug_cc_pvdz_point_a)'
+slow-timeout = { period = "300s", terminate-after = 36 }
+
+# The two azobenzenes run in a job each (ci.yml `validation-solvent-*`) at a
+# 5 GiB budget they set themselves.
+# * aminonitroazobenzene: 2 h 12 min on 3 threads at 5 GiB through the disk route
+#   (measured, batch 3 check) = 7920 s; CI/local ratio 1.31 (the slowest
+#   comparable test of this file, ecp_gradient_ch2i_uhf, above) -> ~10400 s;
+#   with the 1.6x spread ~16600 s. Bound 300 s x 66 = 19800 s (5.5 h), under the
+#   job's 355 min and GitHub's 360 min.
+# * azobenzene: NOT measured at 5 GiB (the CI runs were refused at 3 GB after
+#   780 s). Estimated from aminonitroazobenzene by the number of atoms and
+#   electrons (24 against 28 atoms, the cost as about the fourth power): ~0.5x,
+#   i.e. ~5200 s on CI, 8300 s at the 1.6x spread. Bound 300 s x 36 = 10800 s.
+#   The first weekly run measures it.
+[[profile.validation.overrides]]
+filter = 'binary_id(=ferric-tddft::validation_tddft_pcm) and test(=srsh_matrix_aminonitroazobenzene_def2_svpd)'
+slow-timeout = { period = "300s", terminate-after = 66 }
+
+[[profile.validation.overrides]]
+filter = 'binary_id(=ferric-tddft::validation_tddft_pcm) and test(=srsh_matrix_azobenzene_def2_svpd)'
+slow-timeout = { period = "300s", terminate-after = 36 }
+
+[[profile.validation.overrides]]
+filter = 'binary_id(=ferric-tddft::validation_tddft_pcm)'
+slow-timeout = { period = "300s", terminate-after = 12 }
+
+# ── The weekly ignored tests (ci.yml `ignored-tests`) ─────────────────────────
+# The ignored tests that are neither tiered, validation, MPI nor isolated
+# (scripts/ci_ignored_weekly.py says which). No retries: a failure here is
+# reported, not retried away. Their reasons name times from ~10 s to ~70 min
+# measured on a dev box; 3600 s each covers all but the four named below and the cosx_mixed_error_law cells, and a
+# test that exceeds it shows as TIMEOUT in the run summary.
+[profile.weekly-ignored]
+fail-fast = false
+retries = 0
+test-threads = 2
+slow-timeout = { period = "300s", terminate-after = 12 }
+
+[profile.weekly-ignored.junit]
+path = "junit-weekly-ignored.xml"
+
+# directjk_matches_pyscf_alkane_8_unscreened and its three siblings: ">69 min
+# measured" in their own #[ignore] reasons. 2x of 69 min, 300 s x 28 = 140 min.
+[[profile.weekly-ignored.overrides]]
+filter = 'binary_id(=ferric-scf::screening_exactness)'
+slow-timeout = { period = "300s", terminate-after = 28 }
+
+# The mixed-precision K error law: C4 took 26 min at load ~14, C8/C12 "hours when
+# the box is loaded", C16/C20 "tens of minutes" per default-grid build (their
+# own #[ignore] reasons). 300 s x 36 = 180 min; the first weekly run measures them.
+[[profile.weekly-ignored.overrides]]
+filter = 'binary_id(=ferric-scf::cosx_mixed_error_law)'
+slow-timeout = { period = "300s", terminate-after = 36 }

@@ -1,12 +1,12 @@
 diff --git a/crates/ferric-mp2/src/attenuated.rs b/crates/ferric-mp2/src/attenuated.rs
-index cc43383..e961c7b 100644
+index c6cd1edad..f855cdb71 100644
 --- a/crates/ferric-mp2/src/attenuated.rs
 +++ b/crates/ferric-mp2/src/attenuated.rs
-@@ -266,6 +266,7 @@ pub fn attenuated_ri_mp2(
-         let ri_config = RiMp2Config {
-             frozen_core: config.frozen_core,
-             memory_budget_bytes: config.memory_budget_bytes,
-+            metric_op: Some(Operator::coulomb()),
-             ..Default::default()
-         };
-         ri_mp2_spin_components_any(mol, obs, dfbs, op, rhf, &ri_config)?
+@@ -296,6 +296,7 @@ pub fn attenuated_ri_mp2(
+         frozen_core: config.frozen_core,
+         memory_budget_bytes: config.memory_budget_bytes,
+         eri3_screen_thresh: config.screen_thresh,
++        metric_op: Some(Operator::coulomb()),
+         ..Default::default()
+     };
+     let sc = ri_mp2_spin_components_any(mol, obs, dfbs, op, rhf, &ri_config)?;

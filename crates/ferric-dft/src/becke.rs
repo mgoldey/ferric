@@ -2786,7 +2786,7 @@ pub(crate) mod partition_over_tests {
     /// other atom (`w <= P_home / P_X` up to rounding). `cargo test -p
     /// ferric-dft --lib --release -- --ignored --nocapture count_home_first_skips`.
     #[test]
-    #[ignore = "count harness, run by hand"]
+    #[ignore = "correctness: asserts the home-first Becke skip count and weights are exact (wrong == 0); was: count harness, run by hand"]
     fn count_home_first_skips() {
         let root =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/molecules");

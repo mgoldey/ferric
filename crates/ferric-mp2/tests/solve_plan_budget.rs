@@ -433,7 +433,7 @@ fn solve_plan_bytes_report() {
 /// `FERRIC_PLAN_TIMING_ALKANES` lists the chain lengths (default "12").
 /// Run with `--ignored --nocapture --test-threads=1`.
 #[test]
-#[ignore = "timing report; run explicitly"]
+#[ignore = "correctness: asserts planned and indexed solves give the same energy bits; was: timing report; run explicitly"]
 fn planned_vs_indexed_solve_timing_report() {
     use ferric_mp2::lmp2_amplitude::{solve_under_rtol_policy, CgRtolPolicy};
     let ns: Vec<usize> = std::env::var("FERRIC_PLAN_TIMING_ALKANES")

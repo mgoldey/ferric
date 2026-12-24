@@ -390,7 +390,7 @@ fn h2o_matches_fd5_of_ferrics_own_energy() {
 /// Measured once (release, OPENBLAS_NUM_THREADS=1, box load ~4-5): analytic
 /// 38.4 s, FD 1556.6 s, |g_a - g_fd|_max 2.25e-8.
 #[test]
-#[ignore = "timing: ~120 RHF + RPA energies on hexane / cc-pVDZ"]
+#[ignore = "correctness: asserts the analytic RPA gradient equals finite differences to 1e-6; was: timing: ~120 RHF + RPA energies on hexane / cc-pVDZ"]
 fn hexane_analytic_vs_fd_timing() {
     let xyz = workspace_root().join("testdata/molecules/alkane_6.xyz");
     let mol = Molecule::load_xyz_with_charge(xyz.to_str().unwrap(), 0, 1).unwrap();

@@ -111,7 +111,7 @@ fn second_difference_mixed(
 }
 
 #[test]
-#[ignore = "sizing probe (~25 s quadrature, ~150 s libecpint): see benchmarks/hessian-sizing/REPORT.md"]
+#[ignore = "correctness: asserts the ECP first-derivative stencil gives the second derivative to 1e-5; was: sizing probe (~25 s quadrature, ~150 s libecpint): see benchmarks/hessian-sizing/REPORT.md"]
 fn ecp_first_derivative_stencil_gives_second_derivatives() {
     let bs = basis::bundled("def2-svp").unwrap();
     let mut mol = Molecule::parse_xyz(XYZ, 1, 1).unwrap();

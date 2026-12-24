@@ -94,6 +94,7 @@ use ferric_scf::rhf::RhfConfig;
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::ScfResult;
 use ferric_testkit::reference::num_ctx;
+use ferric_testkit::rounding::summed_energy_rounding_allowance;
 use serde_json::Value;
 
 const ROW_DIR: &str = "testdata/reference/validation/dsd_pbep86_pyscf";
@@ -120,6 +121,13 @@ const CASES: [(&str, &str, &str); 6] = [
 // both SCFs are converged (7.1e-13, CH4 / cc-pVDZ), which is libint vs libcint
 // rounding and the grid-weight summation order.
 const SAFETY: f64 = 4.0;
+/// The E_KS term of the bars is the 1e-13 measured on the first six cases. The
+/// loose-vs-tight E_KS difference is rounding of the summed energy, not SCF
+/// convergence, so `ferric_scf_convergence_term` holds it to
+/// `ferric_testkit::rounding::summed_energy_rounding_allowance` (derived from
+/// the energy and the number of terms), not to this constant; the bar keeps this
+/// measured constant: deriving the bars' E_KS term as well would widen them, which
+/// is a separate decision.
 const CONV_E_KS: f64 = 1.0e-13;
 const CONV_E_OS: f64 = 2.5e-11;
 const CONV_E_SS: f64 = 2.6e-11;
@@ -360,7 +368,11 @@ fn ferric_scf_convergence_term() {
             .abs()
             .max((loose.ks.eps_alpha[nocc] - tight.ks.eps_alpha[nocc]).abs());
         let d = [
-            ("E_KS", (loose.ks.energy - tight.ks.energy).abs(), CONV_E_KS),
+            (
+                "E_KS",
+                (loose.ks.energy - tight.ks.energy).abs(),
+                summed_energy_rounding_allowance(loose.ks.energy, loose.prep.nbasis().pow(2)),
+            ),
             (
                 "E_OS",
                 (a.spin_components.e_os - b.spin_components.e_os).abs(),

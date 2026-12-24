@@ -12,7 +12,6 @@ ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
 rayon = { workspace = true }
 openblas-src = { workspace = true }
-serde = { workspace = true }
 thiserror = { workspace = true }
 log = "0.4"
 # The tensor store's scratch files (moved from ferric-integrals' 3-index spill).

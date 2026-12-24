@@ -327,7 +327,7 @@ fn cpks_static_relaxed_dipole_vs_pyscf() {
 /// Run: cargo test --release -p ferric-mp2 --test cpks_polar \
 ///        cpks_attenuation_sweep -- --ignored --nocapture
 #[test]
-#[ignore]
+#[ignore = "correctness: asserts the attenuated alpha is physical and dyn(omega=0) equals static"]
 fn cpks_attenuation_sweep() {
     use ferric_mp2::cpks_polar::mp2_polarizability_analytic;
     use ferric_mp2::rimp2::RiMp2Config;
@@ -522,7 +522,7 @@ fn cpks_dynamic_alpha_w0_matches_static() {
 /// Run: cargo test --release -p ferric-mp2 --test cpks_polar \
 ///        cpks_c6_attenuation_sweep -- --ignored --nocapture
 #[test]
-#[ignore]
+#[ignore = "correctness: asserts the attenuated C6 inputs are physical and consistent"]
 fn cpks_c6_attenuation_sweep() {
     use ferric_mp2::cpks_polar::cphf_c6_molecular;
     use ferric_mp2::rimp2::RiMp2Config;
@@ -591,7 +591,7 @@ fn cpks_c6_attenuation_sweep() {
 /// Run: cargo test --release -p ferric-mp2 --test cpks_polar \
 ///        cpks_frozen_mp2_c6_sweep -- --ignored --nocapture
 #[test]
-#[ignore]
+#[ignore = "correctness: asserts the frozen-core MP2 C6 sweep is physical and consistent"]
 fn cpks_frozen_mp2_c6_sweep() {
     use ferric_mp2::cpks_polar::frozen_mp2_c6_molecular;
     use ferric_mp2::rimp2::RiMp2Config;

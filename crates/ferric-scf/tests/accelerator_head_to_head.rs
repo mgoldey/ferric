@@ -105,7 +105,7 @@ fn run(xyz: &str, bas: &str, xc: Option<&str>, arm: Arm) -> Row {
 }
 
 #[test]
-#[ignore = "measurement harness: run deliberately, ideally on a quiet box"]
+#[ignore = "correctness: asserts AURORA and TRAH reach the DIIS state (energy agreement 1e-7); was: measurement harness: run deliberately, ideally on a quiet box"]
 fn diis_vs_aurora_vs_trah() {
     // Closed-shell RHF and RKS, spanning a size range. The RKS/PBE water row
     // is the case TRAH used to FAIL on (200 iters, stale dp_rms) and now

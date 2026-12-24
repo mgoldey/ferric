@@ -95,6 +95,39 @@ def owner(path, roots, src_dirs):
     die(f"{path}: not a target root nor under a library's src/ (shared test module?)")
 
 
+def fn_names(lines, i, rel):
+    """The test fn names an attribute on line `i` of `lines` stands for.
+
+    The first `fn` within 40 lines after it; for a `$name` inside a
+    macro_rules!, every name the macro is invoked with in the same file."""
+    name = None
+    for line in lines[i + 1 : i + 40]:
+        m = FN.match(line)
+        if m:
+            name = m.group(1)
+            break
+    if name is None:
+        die(f"{rel}:{i + 1}: no fn follows the ignore attribute")
+    if not name.startswith("$"):
+        return [name]
+    macro = None
+    for line in reversed(lines[:i]):
+        m = re.match(r"^\s*macro_rules!\s+([A-Za-z_][A-Za-z0-9_]*)", line)
+        if m:
+            macro = m.group(1)
+            break
+    if macro is None:
+        die(f"{rel}:{i + 1}: {name} outside a macro_rules!")
+    names = re.findall(
+        rf"^\s*{macro}!\s*[\(\[{{]\s*([A-Za-z_][A-Za-z0-9_]*)",
+        "\n".join(lines),
+        re.M,
+    )
+    if not names:
+        die(f"{rel}:{i + 1}: macro {macro}! is never invoked")
+    return names
+
+
 def scan(root):
     """{binary_id: set of (module prefix, test fn name)}, and the count found."""
     roots, src_dirs = targets(root)
@@ -140,32 +173,7 @@ def scan(root):
             # MALLOC_PERTURB_; a tier tag silently drops a test from that set.
             die(f"{rel}: a tier tag in malloc-perturb canary binary {bid}")
         for i in hits:
-            name = None
-            for line in lines[i + 1 : i + 40]:
-                m = FN.match(line)
-                if m:
-                    name = m.group(1)
-                    break
-            if name is None:
-                die(f"{rel}:{i + 1}: no fn follows the tier attribute")
-            names = [name]
-            if name.startswith("$"):
-                macro = None
-                for line in reversed(lines[:i]):
-                    m = re.match(r"^\s*macro_rules!\s+([A-Za-z_][A-Za-z0-9_]*)", line)
-                    if m:
-                        macro = m.group(1)
-                        break
-                if macro is None:
-                    die(f"{rel}:{i + 1}: {name} outside a macro_rules!")
-                names = re.findall(
-                    rf"^\s*{macro}!\s*[\(\[{{]\s*([A-Za-z_][A-Za-z0-9_]*)",
-                    "\n".join(lines),
-                    re.M,
-                )
-                if not names:
-                    die(f"{rel}:{i + 1}: macro {macro}! is never invoked")
-            for n in names:
+            for n in fn_names(lines, i, rel):
                 if (prefix, n) in found[bid]:
                     die(f"{rel}: test {n} tiered twice in {bid}")
                 found[bid].add((prefix, n))
@@ -187,7 +195,8 @@ def filterset(found):
     return " | ".join(terms) if terms else "none()"
 
 
-def check(found, list_json):
+def check_listed(found, list_json, what):
+    """Fail unless the filter matched exactly the tests in `found`."""
     data = json.load(open(list_json))
     got = defaultdict(set)
     for bid, suite in data["rust-suites"].items():
@@ -210,14 +219,18 @@ def check(found, list_json):
     n_got = sum(len(v) for v in got.values())
     if n_got != n_src:
         problems.append(
-            f"filter matched {n_got} ignored tests, source has {n_src} tiered"
+            f"filter matched {n_got} ignored tests, source has {n_src} {what}"
         )
     if problems:
         print("\n".join(problems[:40]), file=sys.stderr)
         die(f"{len(problems)} problem(s)")
     print(
-        f"ci_test_tiers: {n_src} tiered tests in {len(found)} binaries, filter matches exactly"
+        f"ci_test_tiers: {n_src} {what} tests in {len(found)} binaries, filter matches exactly"
     )
+
+
+def check(found, list_json):
+    check_listed(found, list_json, "tiered")
 
 
 def main():

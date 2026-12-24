@@ -375,7 +375,7 @@ fn ch_uks_saddle_state_is_refused() {
 ///   pipeline energy between ±h, not a constant offset of the analytic
 ///   gradient.
 #[test]
-#[ignore = "measurement"]
+#[ignore = "correctness: asserts the degenerate-case null mode is detected and the relaxation is resolvable; was: measurement"]
 fn measure_degenerate_cases() {
     for (label, rf, xyz, basis, xc) in [
         ("OH/STO-3G UKS-PBE", Reference::Uks, OH_XYZ, "sto-3g", "PBE"),
