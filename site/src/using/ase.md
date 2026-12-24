@@ -28,7 +28,7 @@ print(atoms.calc.results["certificate"])     # ferric's validation certificate
 | Parameter | Default | Meaning |
 |---|---|---|
 | `method` | `"hf"` | See the table below |
-| `basis` | `"sto-3g"` | A bundled basis name or a `ferric.BasisSet` |
+| `basis` | `"sto-3g"`, with a warning | A bundled basis name or a `ferric.BasisSet`. Name it: STO-3G is a minimal basis with poor geometries and energies, so a calculator that falls back to it warns once |
 | `functional` | `None` | XC functional, required by the Kohn-Sham methods |
 | `auxbasis` | `None` | RI basis, required by `rimp2` / `oo-rimp2`; for a periodic cell it is passed as `auxbasis` (with `options={"jk": "rsgdf"}`) |
 | `charge`, `multiplicity` | `0`, `1` | Electron count and spin |

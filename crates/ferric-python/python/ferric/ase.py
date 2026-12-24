@@ -48,6 +48,10 @@ before. A fractional initial-charge sum, non-collinear (N, 3) magnetic moments
 or a magnetic-moment sum that is not an integer (within 1e-3) raise
 ``CalculatorSetupError``. An explicit value always wins.
 
+Name the ``basis``. A calculator built without one runs STO-3G
+and warns (``UserWarning``) at its first calculation: a minimal
+basis gives poor geometries and energies.
+
 ``dipole`` (e*Angstrom, about the coordinate origin; origin-independent for a
 neutral molecule) is available for the molecular SCF and Kohn-Sham methods
 (rhf, uhf, rohf, rks, uks, roks): the SCF density contracted with
@@ -63,6 +67,8 @@ calculator is built and in ``set()``. Any ``set()`` discards the cached SCF.
 """
 
 from __future__ import annotations
+
+import warnings
 
 import numpy as np
 
@@ -127,6 +133,8 @@ class FerricCalculator(Calculator):
     ]
     # Every parameter changes the energy surface, so any change in set() resets.
     discard_results_on_any_change = True
+    # Whether a caller named the basis; the default gets one warning.
+    _basis_named = False
     default_parameters = {
         "method": "hf",
         "basis": "sto-3g",
@@ -161,6 +169,8 @@ class FerricCalculator(Calculator):
                 f"FerricCalculator: unknown parameter(s) {unknown}"
             )
         _check_scheme(kwargs)
+        if "basis" in kwargs:
+            self._basis_named = True
         return Calculator.set(self, **kwargs)
 
     def reset(self):
@@ -180,6 +190,15 @@ class FerricCalculator(Calculator):
                 "FerricCalculator: stress needs a 3-D periodic cell (atoms.pbc all True)"
             )
         p = self.parameters
+        if not self._basis_named:
+            self._basis_named = True  # one warning per calculator
+            warnings.warn(
+                f"FerricCalculator: no basis was given, so this runs {p.basis.upper()}, a "
+                "minimal basis whose geometries and energies are poor; pass basis=, for "
+                'example basis="def2-svp"',
+                UserWarning,
+                stacklevel=2,
+            )
         charge, multiplicity = self._charge_multiplicity(atoms)
         if want_dipole or want_charges:
             method = self._method(_PERIODIC if periodic else _MOLECULAR)
