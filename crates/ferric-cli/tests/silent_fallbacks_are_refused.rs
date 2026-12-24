@@ -200,8 +200,13 @@ const TIGHT_SCF: &str = "[scf]\ndensity_conv = 1e-8\nenergy_conv = 1e-10\nmax_it
 /// PySCF UKS/PBE/STO-3G gas-phase energy of OH at 0.97 Angstrom
 /// (testdata/reference/oh_sto-3g_uqmmm_dft_pbe.json, `e_gas_phase`), the
 /// number `ferric-scf/tests/qmmm_dft_vs_pyscf.rs` holds `solve_uhf` to within
-/// 2e-5 under RI-JK; the CLI's default is exact J and K.
+/// 2e-5. The reference fits J in def2-universal-jkfit, so a run compared with it
+/// names that set.
 const PYSCF_OH_UKS_PBE_STO3G: f64 = -74.57265754425002;
+
+/// The same calculation with four-centre J, the CLI's default (PySCF 2.13.1,
+/// the script's grid: (75, 110) unpruned, Becke radii).
+const PYSCF_OH_UKS_PBE_STO3G_EXACT_J: f64 = -74.5722321512995;
 
 fn read_reference(name: &str) -> serde_json::Value {
     let path = workspace_root().join("testdata/reference").join(name);
@@ -221,24 +226,21 @@ fn read_reference(name: &str) -> serde_json::Value {
 #[test]
 fn ksdft_on_a_doublet_runs_uks_and_matches_pyscf() {
     let xyz = oh_097_xyz("ksdft_on_a_doublet_runs_uks_and_matches_pyscf");
-    let out = run_ok(
-        "ksdft_oh_uks",
-        &body_at(
-            &xyz,
-            2,
-            "sto-3g",
-            "ksdft",
-            "energy",
-            &format!("[dft]\nfunctional = \"PBE\"\n\n{TIGHT_SCF}"),
-        ),
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("UKS[PBE]/sto-3g"), "{stdout}");
-    let e = stdout_value(&out, "energy ");
-    assert!(
-        (e - PYSCF_OH_UKS_PBE_STO3G).abs() < 2e-5,
-        "CLI UKS/PBE {e:.10} vs PySCF {PYSCF_OH_UKS_PBE_STO3G:.10}"
-    );
+    let run = |tag: &str, fit: &str, want: f64| {
+        let extra = format!("[dft]\nfunctional = \"PBE\"\n\n{TIGHT_SCF}{fit}");
+        let out = run_ok(tag, &body_at(&xyz, 2, "sto-3g", "ksdft", "energy", &extra));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("UKS[PBE]/sto-3g"), "{stdout}");
+        let e = stdout_value(&out, "energy ");
+        assert!(
+            (e - want).abs() < 2e-5,
+            "{tag}: CLI UKS/PBE {e:.10} vs PySCF {want:.10}"
+        );
+        out
+    };
+    let fitted = "df_j_aux = \"def2-universal-jkfit\"\n";
+    run("ksdft_oh_uks_fitted", fitted, PYSCF_OH_UKS_PBE_STO3G);
+    let out = run("ksdft_oh_uks", "", PYSCF_OH_UKS_PBE_STO3G_EXACT_J);
     // The J/K line names the exact Coulomb and says a pure GGA builds no K.
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(

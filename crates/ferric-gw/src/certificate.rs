@@ -499,14 +499,18 @@ mod tests {
                 .len(),
             1
         );
-        let mut u0 = rpa(100, 0.0);
-        u0.quadrature.u0 = 1.0;
-        assert_eq!(
-            gw_base(&rhf(), "a", &u0, &GwConfig::default())
-                .warnings
-                .len(),
-            1
-        );
+        // Each map scale has its own fewest points; no other scale is calibrated.
+        let first = crate::DEFAULT_N_QUAD;
+        for (u0, n, warns) in [
+            (crate::DEFAULT_QUAD_U0, first, 0),
+            (crate::DEFAULT_QUAD_U0, first - 1, 1),
+            (2.0, 100, 1),
+        ] {
+            let mut r = rpa(n, 0.0);
+            r.quadrature.u0 = u0;
+            let c = gw_base(&rhf(), "a", &r, &GwConfig::default());
+            assert_eq!(c.warnings.len(), warns, "u0 = {u0}, {n} points");
+        }
     }
 
     #[test]

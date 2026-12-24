@@ -66,6 +66,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex::coulomb_metric_2c;
+use ferric_rpa::config::{QuadratureConfig, QuadratureScheme};
 use ferric_rpa::rs_mp2_rpa::{
     rs_mp2_lr_rpa, rs_mp2_lr_rpa_scan, Attenuator, RsMp2RpaConfig, RsMp2RpaFormulation,
 };
@@ -401,12 +402,24 @@ fn paths_without_a_terf_fit_are_unchanged() {
         RsMp2RpaFormulation::DeltaLr,
         RsMp2RpaFormulation::CoupledRings,
     ];
+    // The pins were recorded on this grid, the default of that time.
+    let pinned_grid = || PdepRpaConfig {
+        quadrature: QuadratureConfig {
+            scheme: QuadratureScheme::GaussLegendre,
+            n_points: 20,
+            u0: 0.5,
+        },
+        ..Default::default()
+    };
     let erf = rs_mp2_lr_rpa_scan(
         &sys.mol,
         &sys.obs,
         &sys.dfbs,
         &sys.rhf,
-        &RsMp2RpaConfig::default(),
+        &RsMp2RpaConfig {
+            drpa: pinned_grid(),
+            ..Default::default()
+        },
         &[0.222, 0.5],
         &both,
     )
@@ -450,6 +463,7 @@ fn paths_without_a_terf_fit_are_unchanged() {
         &RsMp2RpaConfig {
             attenuator: Attenuator::Terf,
             formulation: RsMp2RpaFormulation::CoupledRings,
+            drpa: pinned_grid(),
             ..Default::default()
         },
     )
