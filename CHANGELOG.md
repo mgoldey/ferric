@@ -22,6 +22,10 @@ the files only.
   keep the pairs of the tensor held in memory. Split-RI-J's far-field form is
   used where its error is below one rounding (it was 1e-14 relative). J moves
   by up to about 1e-11 at the default threshold.
+- **Short memory no longer drops the local exchange route.** With `ri_k_local`
+  set, RI-K tensors that did not fit fell back to the untruncated exchange. The
+  local route now keeps its tensor in bands of auxiliary rows, in memory, on
+  disk or recomputed, with the same truncation and bound.
 - **Meta-GGA ground states run on a 150 x 434 grid (was 75 x 302).** SCAN,
   r2SCAN, TPSS and their hybrids now have one default grid, the one TDDFT
   already used, in the SCF, its gradient and Hessian, RPA/GW references and

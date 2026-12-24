@@ -340,7 +340,9 @@ impl JkBudget {
 
 /// The record of numerical choices names the fitted J/K route under this.
 pub(crate) const RI_JK_ROUTE: &str = "ri-jk-route";
-/// That record's text for Split-RI-J.
+/// ... and the tensors of a range-separated hybrid's local route under this.
+pub(crate) const RSH_RI_K_LOCAL: &str = "rsh-ri-k-local";
+/// The fitted J/K record's text for Split-RI-J.
 const SPLIT_J: &str = "J by Split-RI-J";
 
 /// Build the (optional) DF-J and DF-K fitters for one non-RSH (ω = 0) SCF
@@ -853,7 +855,7 @@ fn pair_major_fitters<'a>(
             budget,
             pair_thresh,
             k.precision,
-            k.gc_rotation,
+            (k.gc_rotation, k.ri_k_local),
         )? {
             PairRoute::Taken(tensor) if ctx.reduces() => {
                 let df_j = RiJ::Pair(crate::df_pair::PairJ::new_on(tensor.clone(), ctx));
@@ -1277,7 +1279,7 @@ pub fn build_rsh_sr_dfk<'a>(
         mol,
         (prep, &dfbs_prep),
         Operator::erfc(omega),
-        ooc_budget,
+        (ooc_budget, None),
         request.into().validated()?,
     )
 }
@@ -1299,8 +1301,9 @@ pub fn build_rsh_dfk_pair<'a>(
     install_tier_drop_note();
     let dfbs_prep = aux.prepare(mol)?;
     let bases = (prep, &dfbs_prep);
-    let request = pair_request(ctx, bases, omega, ooc_budget, request)?;
-    let sr = rsh_fitter(ctx, mol, bases, Operator::erfc(omega), ooc_budget, request)?;
+    let short = local_pair_short(ctx, bases, omega, ooc_budget, request)?;
+    let (sr_op, lr_op) = (Operator::erfc(omega), Operator::erf(omega));
+    let sr = rsh_fitter(ctx, mol, bases, sr_op, (ooc_budget, short), request)?;
     // The SR band stays resident for the whole SCF, so the LR fitter is built
     // against what it leaves: the pair never holds more than the budget
     // between them. With a pool the pool already says so for the tiers it
@@ -1308,88 +1311,71 @@ pub fn build_rsh_dfk_pair<'a>(
     // read the budget, and against the full budget the LR band was spilled
     // (C24/def2-SVP CAM-B3LYP: both bands on disk, 417 s of Fock assembly).
     let lr_budget = budget_beside(ooc_budget, sr.resident_tensor_bytes());
-    let lr = rsh_fitter(ctx, mol, bases, Operator::erf(omega), lr_budget, request)?;
+    let lr = rsh_fitter(ctx, mol, bases, lr_op, (lr_budget, short), request)?;
     Ok((sr, lr))
 }
 
-/// `request` for both fitters of the pair: the local route dropped when
-/// one rank's two pair-major tensors would not fit ([`pair_tensors_fit`]).
-fn pair_request(
+/// Why memory does not hold the two pair-major tensors of the local route
+/// together, `None` when it does or no local route was asked for. A pair-major
+/// tensor holds both triangles, so with only one half held whole the other
+/// would be built against what is left: both are then kept in bands
+/// ([`crate::df_pair::PairPlan::band`]), the same K at the same truncation.
+fn local_pair_short(
     ctx: &ParallelContext,
     bases: (&PreparedBasis, &PreparedBasis),
     omega: f64,
     budget: usize,
-    mut request: RshKRequest,
-) -> Result<RshKRequest, FerricError> {
-    if request.local.is_some()
-        && !ctx.reduces()
-        && !pair_tensors_fit(bases, omega, budget, request)?
-    {
-        request.local = None;
-    }
-    Ok(request)
-}
-
-/// Whether the pair-major tensors of both halves fit `budget` and the pool
-/// together. A pair-major tensor holds both triangles, so where few pairs are
-/// screened (a compact molecule) it is twice the packed aux-major band: with
-/// only one half fitting, the other would be built against what is left and
-/// spilled, which is slower than two packed bands in memory. A no is printed
-/// and recorded with its reason, the budget or the free memory.
-fn pair_tensors_fit(
-    bases: (&PreparedBasis, &PreparedBasis),
-    omega: f64,
-    budget: usize,
     request: RshKRequest,
-) -> Result<bool, FerricError> {
+) -> Result<Option<crate::df_pair::Short>, FerricError> {
+    use crate::df_pair::Short;
+    if request.local.is_none() || ctx.reduces() {
+        return Ok(None);
+    }
     let bytes = |op| DfK::pair_major_bytes(op, bases, request.pair_thresh, request.gc_rotation);
     let need = bytes(Operator::erfc(omega))?.saturating_add(bytes(Operator::erf(omega))?);
     let room = ferric_core::memory::pool::global().map_or(usize::MAX, |p| p.available_bytes());
-    let have = budget.min(room);
     let numeric = JkBudget::new(budget, request.config_budget, request.storage).numeric;
-    if need <= have.min(numeric.bytes) {
-        return Ok(true);
-    }
-    use ferric_core::memory::choices;
-    let (site, chosen) = ("rsh-ri-k-local", "the aux-major tensors, no local route");
-    let gb = |b: usize| b as f64 / 1e9;
-    if need > numeric.bytes {
-        let why = format!(
-            "the two pair-major tensors need {:.2} GB of {:.2} GB",
-            gb(need),
-            gb(numeric.bytes)
-        );
-        choices::record_narrowed(site, chosen, numeric, why);
+    Ok(if need > numeric.bytes {
+        Some(Short::Budget(need))
+    } else if need > budget.min(room) {
+        Some(Short::Memory(need))
     } else {
-        let what = format!("the {:.2} GB of the two pair-major tensors", gb(need));
-        choices::record_short(site, chosen, numeric, &what);
-    }
-    Ok(false)
+        None
+    })
 }
 
 /// One fitter of the RSH pair ([`build_rsh_dfk_pair`]): the raw tensor placed
 /// beside the band it is dressed into ([`DfK::new_banded_with_precision`]),
 /// or, when raw and band do not fit `budget` together but the band and the
 /// dressing's stream do, raw recomputed in one streamed pass to dress the
-/// band and never held ([`dress_first`]; bitwise the resident dressing).
+/// band and never held ([`dress_first`]; bitwise the resident dressing). With
+/// the local route asked for, its pair-major tensor instead: whole when it
+/// fits and `short` is `None`, else in bands.
 fn rsh_fitter<'a>(
     ctx: &'a ParallelContext,
     mol: &Molecule,
     (prep, dfbs): (&PreparedBasis, &PreparedBasis),
     op: Operator,
-    budget: usize,
+    (budget, short): (usize, Option<crate::df_pair::Short>),
     request: RshKRequest,
 ) -> Result<DfK<'a>, FerricError> {
     use ferric_integrals::three_index_source::ThreeIndexSource;
     let k_precision = request.precision;
     if request.local.is_some() && !ctx.reduces() {
+        let route = JkBudget::new(budget, request.config_budget, request.storage);
+        // Two banded tensors have half the budget each.
+        let route = if short.is_some() {
+            route.halved()
+        } else {
+            route
+        };
         let tensor = DfK::try_pair_major_attenuated(
             op,
             (prep, dfbs),
-            JkBudget::new(budget, request.config_budget, request.storage),
+            route,
             request.pair_thresh,
             k_precision,
-            request.gc_rotation,
+            (request.gc_rotation, short),
         )?;
         if let Some((tensor, route)) = tensor {
             return DfK::from_pair_major(tensor, budget, None)
@@ -2466,6 +2452,84 @@ mod tests {
             let (got, j, _) = run(case, F32, small);
             assert_eq!(got, ("stored", F32, false), "{case:?}: f32 when short");
             assert!(max(&(&j - &j32)) < 1e-11, "{case:?}: not the f32 values");
+        }
+    }
+
+    /// RI-JK with the local route asked for, free memory and the budget ample or
+    /// short: the pair-major tensor, whole or in bands, with the same J and the
+    /// same truncated K, recorded as a change of route.
+    ///
+    /// MUTATION: plan with `PairMajor::plan_on` in `DfK::try_pair_major` whatever
+    /// the tolerance: the short runs take the aux-major tensors and the dense K
+    /// (RED).
+    #[test]
+    fn short_memory_keeps_the_local_exchange_route() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use crate::fock::{JBuilder, KBuilder};
+        use ferric_core::memory::{choices, pool, resolve_numeric_budget};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/molecules/alkane_6.xyz"
+        );
+        let mol = Molecule::load_xyz(path).unwrap();
+        let set = ferric_core::basis::bundled("def2-svp").unwrap();
+        let prep = PreparedBasis::new(&mol, &set).unwrap();
+        let (ctx, op) = (ParallelContext::default(), Operator::coulomb());
+        let jk = crate::FitBasis::default_jk();
+        let (nao, naux) = (prep.nbasis(), jk.prepare(&mol).unwrap().nbasis());
+        const ROOM: usize = 1 << 33;
+        let small = nao * nao * naux;
+        let c = Array2::from_shape_fn((nao, 20), |(i, j)| {
+            let d = (i as f64 - (j * nao / 20) as f64).abs() / 6.0;
+            (((i * 7 + j * 13 + 3) % 17) as f64 / 17.0 - 0.45) * (-d).exp()
+        });
+        let d = c.dot(&c.t());
+        let run = |tol, numeric: usize, capacity: usize| {
+            let _layout = crate::df_pair::override_pair_layout_for_test(true);
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(capacity));
+            let budget = JkBudget {
+                live: numeric,
+                numeric: resolve_numeric_budget(Some(numeric)),
+                storage: JkStorage::Auto,
+            };
+            let resolved = ResolvedRiJPrecision {
+                precision: RiJPrecision::F64,
+                source: crate::df_j::RiJPrecisionSource::Default,
+                site: ferric_core::gpu::DeviceSite::plain(nao),
+            };
+            let mut request = DfKRequest::plain(crate::df_k::RiKPrecision::F64);
+            request.ri_k_local = Some(tol);
+            let aux = (Some(&jk), Some(&jk));
+            let (j, k) =
+                build_df_jk_impl(&ctx, &mol, op, &prep, aux, budget, 1e-10, resolved, request)
+                    .unwrap();
+            let (mut j, mut k) = (j.unwrap(), k.unwrap());
+            assert!(matches!(j, RiJ::Pair(_)) && k.is_pair_major());
+            let (mut jm, mut km) = (Array2::zeros((nao, nao)), Array2::zeros((nao, nao)));
+            j.build(&d, &mut jm).unwrap();
+            k.build_from_occ(&c, &mut km).unwrap();
+            let banded = choices::snapshot()
+                .iter()
+                .any(|c| c.site == RI_JK_ROUTE && c.chosen.contains("aux rows at a time"));
+            pool::clear_global();
+            (banded, jm, km)
+        };
+        let max = |a: &Array2<f64>, b: &Array2<f64>| {
+            a.iter()
+                .zip(b)
+                .fold(0.0_f64, |m, (x, y)| m.max((x - y).abs()))
+        };
+        let (banded, j0, k0) = run(1e-2, ROOM, ROOM);
+        assert!(!banded);
+        let cut = max(&k0, &run(1e-9, ROOM, ROOM).2);
+        assert!(cut > 1e-8, "vacuous: the local route moves K by {cut:e}");
+        for (numeric, capacity) in [(ROOM, small), (small, ROOM)] {
+            let (banded, j, k) = run(1e-2, numeric, capacity);
+            assert!(banded, "not recorded");
+            assert!(max(&j, &j0) < 1e-11 && max(&k, &k0) < 1e-11);
         }
     }
 

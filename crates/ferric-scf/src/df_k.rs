@@ -640,7 +640,12 @@ impl<'a> DfK<'a> {
     ///
     /// The size and pool checks come before the `O(naux³)` factorisation; a
     /// decline after the metric or the factor were computed hands them on,
-    /// so the aux-major route computes neither again.
+    /// so the aux-major route computes neither again. With the local route asked
+    /// for (`ri_k_local`, resolved as [`Self::with_local_tol`] does) the tensor's
+    /// size declines nothing: one that memory does not hold is kept in bands
+    /// ([`PairMajor::plan_kept`]), so memory never drops that route.
+    ///
+    /// [`PairMajor::plan_kept`]: crate::df_pair::PairMajor::plan_kept
     ///
     /// On several ranks of `ctx` the tensor is spread over them
     /// ([`PairMajor::build_on`]) and every decision is agreed (`all_true`):
@@ -656,7 +661,7 @@ impl<'a> DfK<'a> {
         budget: crate::fock_assembly::JkBudget,
         thresh: f64,
         precision: RiKPrecision,
-        gc_rotation: Option<crate::direct_jk::GcRotate>,
+        (gc_rotation, ri_k_local): (Option<crate::direct_jk::GcRotate>, Option<f64>),
     ) -> Result<PairRoute<std::sync::Arc<crate::df_pair::PairMajor>>, FerricError> {
         use crate::df_pair::PairMajor;
         let what = "pair-major set-up";
@@ -703,7 +708,20 @@ impl<'a> DfK<'a> {
             }));
         }
         let level = level?.level();
-        let plan = PairMajor::plan_on(ctx, op, (obs, dfbs), (q_aux_max, thresh), level, budget);
+        let bases = (obs, dfbs);
+        let screen = (q_aux_max, thresh);
+        let local = crate::df_pair::local::resolve_local_tol(ri_k_local);
+        // One rank's `FERRIC_RI_K_LOCAL` is enough: the ranks keep one tensor.
+        let local = !ctx.all_true(
+            !matches!(agree_ok(ctx, local, what)?, Some(_)),
+            "pair-major set-up: the local route",
+        );
+        let plan = if local {
+            let site = crate::fock_assembly::RI_JK_ROUTE;
+            PairMajor::plan_kept(ctx, op, bases, screen, level, (budget, site)).map(Some)
+        } else {
+            PairMajor::plan_on(ctx, op, bases, screen, level, budget)
+        };
         // Exactly one vote per decision on every rank, whatever it decided:
         // a rank whose plan failed (the rotation, the Schwarz bounds) fails
         // with the others instead of leaving them in the vote.
@@ -724,9 +742,13 @@ impl<'a> DfK<'a> {
     /// The pair-major tensor of a range-separated hybrid's `erfc` or `erf`
     /// operator, for the local exchange route ([`crate::df_pair::local`]):
     /// `None` when the run keeps the aux-major tensor (another operator, the
-    /// `FERRIC_DF_LAYOUT=aux` opt-out, f32 storage, a device K, a square-tensor
-    /// request, or a tensor that does not fit `budget` and the pool).
-    /// One rank. The fit is the aux-major route's: `erfc` is dressed with the
+    /// `FERRIC_DF_LAYOUT=aux` opt-out, f32 storage, a device K or a square-tensor
+    /// request). A tensor that does not fit `budget` and the pool, or any with
+    /// `banded` set, is kept in bands instead
+    /// ([`PairPlan::band`](crate::df_pair::PairPlan::band)), recorded at
+    /// [`RSH_RI_K_LOCAL`](crate::fock_assembly::RSH_RI_K_LOCAL). One rank.
+    ///
+    /// The fit is the aux-major route's: `erfc` is dressed with the
     /// certified Cholesky factor as there, and `erf`, whose metric has
     /// near-null modes in every JK-fit basis, with the kept eigenmodes
     /// ([`metric_modes_factor`]). What differs is the pair screen, whose
@@ -738,7 +760,10 @@ impl<'a> DfK<'a> {
         budget: crate::fock_assembly::JkBudget,
         thresh: f64,
         precision: RiKPrecision,
-        gc_rotation: Option<crate::direct_jk::GcRotate>,
+        (gc_rotation, banded): (
+            Option<crate::direct_jk::GcRotate>,
+            Option<crate::df_pair::Short>,
+        ),
     ) -> Result<Option<(std::sync::Arc<crate::df_pair::PairMajor>, DfkMetricRoute)>, FerricError>
     {
         use crate::df_pair::PairMajor;
@@ -760,21 +785,13 @@ impl<'a> DfK<'a> {
         let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
         let level = crate::direct_jk::GcRotate::resolve(gc_rotation)?.level();
         let ctx = ParallelContext::for_rank(0, 1);
-        let plan = |rows: usize| {
-            PairMajor::plan_rows(
-                &ctx,
-                op,
-                (obs, dfbs),
-                (q_aux_max, thresh),
-                level,
-                (budget, rows),
-            )
-        };
-        // Sized for every aux function first: a tensor that does not fit is
-        // declined before the `O(naux³)` factorisation the aux-major route
-        // would then repeat.
-        let Some(full) = plan(dfbs.nbasis())? else {
-            return Ok(None);
+        let mut plan = PairMajor::plan_layout(op, (obs, dfbs), (q_aux_max, thresh), level)?;
+        let site = crate::fock_assembly::RSH_RI_K_LOCAL;
+        let keep = |plan: &mut crate::df_pair::PairPlan<'_>, rows: usize| {
+            let short = banded.or_else(|| plan.hold(&ctx, budget, rows).err());
+            if let Some(short) = short {
+                plan.band(&ctx, budget, rows, (site, short));
+            }
         };
         let linv = if attempts_cholesky(op, setting) {
             timed_certified_cholesky(&v)
@@ -782,14 +799,13 @@ impl<'a> DfK<'a> {
             None
         };
         let (tensor, route) = match linv {
-            Some(linv) => (full.build(&linv)?, DfkMetricRoute::Cholesky),
+            Some(linv) => {
+                keep(&mut plan, dfbs.nbasis());
+                (plan.build(&linv)?, DfkMetricRoute::Cholesky)
+            }
             None => {
-                // Replanned for the kept modes, no more than the rows that fit.
-                drop(full);
                 let m = metric_modes_factor(op, dfbs, &v)?;
-                let Some(plan) = plan(m.nrows())? else {
-                    return Ok(None);
-                };
+                keep(&mut plan, m.nrows());
                 (plan.build_modes(&m)?, DfkMetricRoute::Eigh)
             }
         };
@@ -833,8 +849,14 @@ impl<'a> DfK<'a> {
     ) -> Result<Option<Self>, FerricError> {
         let budget = usize::MAX / 4;
         let route = crate::fock_assembly::JkBudget::explicit(budget);
-        let tensor =
-            Self::try_pair_major_attenuated(op, bases, route, thresh, RiKPrecision::F64, None)?;
+        let tensor = Self::try_pair_major_attenuated(
+            op,
+            bases,
+            route,
+            thresh,
+            RiKPrecision::F64,
+            (None, None),
+        )?;
         tensor
             .map(|(t, route)| {
                 Self::from_pair_major(t, budget, None)
@@ -883,7 +905,7 @@ impl<'a> DfK<'a> {
                 crate::fock_assembly::JkBudget::explicit(budget),
                 thresh,
                 RiKPrecision::F64,
-                None,
+                (None, None),
             )? {
                 PairRoute::Taken(t) => Some(Self::from_pair_major(t, budget, None)),
                 PairRoute::Declined(_) => None,

@@ -72,6 +72,8 @@
 //! one pair-major tensor for `erfc` and one for `erf`
 //! (`DfK::try_pair_major_attenuated`) and `tol` shared between them
 //! ([`RshKRequest::local_share`](crate::fock_assembly::RshKRequest::local_share)).
+//! A tensor that memory does not hold is kept in bands of aux rows, planned
+//! from the norms of all of them, so memory never drops or loosens this route.
 //! On several MPI ranks each rank plans
 //! from its own aux band against `tol · w / naux` (its share of the rows), so
 //! the ranks' bounds sum to at most `tol`.
@@ -331,7 +333,10 @@ fn abs_matvec(p: &Array2<f64>, x: &[f64]) -> Vec<f64> {
 }
 
 impl PairMajor {
-    fn column_norms(&self) -> &[f64] {
+    pub(super) fn column_norms(&self) -> &[f64] {
+        if let Some(bands) = &self.bands {
+            return &bands.norms;
+        }
         self.col_norms.get_or_init(|| {
             let w = self.held();
             self.data
@@ -585,15 +590,22 @@ impl PairMajor {
         let Some(tol) = tol else {
             return Ok(None);
         };
-        let Some(LocalPlan {
-            l,
-            cut,
-            groups,
-            bound,
-        }) = self.local_plan(c, tol)
-        else {
+        let Some(plan) = self.local_plan(c, tol) else {
             return Ok(None);
         };
+        self.run_local_plan(&plan, k, band_bytes)?;
+        Ok(Some(plan.bound))
+    }
+
+    /// K over the held rows as `plan` cuts it ([`Self::build_k_occ_local`]).
+    /// The plan may come from a tensor of more rows of the same layout, of
+    /// which this one is a band.
+    pub(super) fn run_local_plan(
+        &self,
+        LocalPlan { l, cut, groups, .. }: &LocalPlan,
+        k: &mut Array2<f64>,
+        band_bytes: usize,
+    ) -> Result<(), FerricError> {
         let n = self.layout.nao;
         k.fill(0.0);
         let w = self.held();
@@ -627,7 +639,7 @@ impl PairMajor {
             let batch = &groups[g0..g1];
             let partials: Vec<Array2<f64>> = batch
                 .par_iter()
-                .map(|g| self.local_group_k(g, &l, cut))
+                .map(|g| self.local_group_k(g, l, *cut))
                 .collect::<Result<_, _>>()?;
             for (g, kg) in batch.iter().zip(partials.iter()) {
                 for (a, &(mu, _, _)) in g.cols.iter().enumerate() {
@@ -646,7 +658,7 @@ impl PairMajor {
                 k[(nu, mu)] = k[(mu, nu)];
             }
         }
-        Ok(Some(bound))
+        Ok(())
     }
 
     /// One group's partial `T_gᵀ T_g` over its `A_g` columns (lower triangle

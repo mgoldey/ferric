@@ -473,9 +473,12 @@ route.
   the pair screen (`integral_thresh`; it moves K by about 2e-12 at the default).
 - **The guess iteration** builds K from the guess density's eigenfactor, as
   the Coulomb route does, instead of through the `naux · n³` density path.
-- **Both or neither.** A pair-major tensor holds both triangles. When the two
-  do not fit the memory budget together, the run says so and keeps the
-  aux-major route. Runs over several MPI ranks also keep it.
+- **Short memory.** A pair-major tensor holds both triangles. When the two do
+  not fit the memory budget together, half of each is kept, in memory, on disk
+  or recomputed, and read a band of auxiliary rows at a time. The run prints and
+  records it. The local route, its truncation and its bound are the same; the
+  energy moves by rounding. Runs over several MPI ranks keep the default route
+  and print a warning.
 
 Measured, ωB97X / def2-SVP / `def2-universal-jkfit`, same water chains,
 `energy_conv = 1e-9`, CLI, 4 threads, 15 GB box (2026-12-22). Errors are
