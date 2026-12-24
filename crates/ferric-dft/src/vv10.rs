@@ -831,7 +831,6 @@ pub fn add_vv10_scratch(
         e_nl,
         vrho,
         vsig,
-        active,
         ..
     } = out;
 
@@ -842,15 +841,8 @@ pub fn add_vv10_scratch(
     // One reused scratch buffer serves all four GEMM operands (refilled per use).
     let buf = scratch.ensure((nbf, npts));
 
-    let s: Array1<f64> = (0..npts)
-        .map(|g| {
-            if active[g] {
-                grid[g].weight * vrho[g]
-            } else {
-                0.0
-            }
-        })
-        .collect();
+    // `vrho` and `vsig` are zero on inactive points.
+    let s: Array1<f64> = (0..npts).map(|g| grid[g].weight * vrho[g]).collect();
     scale_columns_into(chi.view(), &s, buf);
     // Digestion GEMM (nbf, npts)·(npts, nbf), outside any rayon region — this
     // whole function runs once per KS iteration at the top level (called from
@@ -862,13 +854,7 @@ pub fn add_vv10_scratch(
     for axis in 0..3 {
         let dchi_axis = dchi.index_axis(Axis(0), axis);
         let f_ax: Array1<f64> = (0..npts)
-            .map(|g| {
-                if active[g] {
-                    2.0 * grid[g].weight * vsig[g] * dens.grad[(axis, g)]
-                } else {
-                    0.0
-                }
-            })
+            .map(|g| 2.0 * grid[g].weight * vsig[g] * dens.grad[(axis, g)])
             .collect();
         scale_columns_into(chi.view(), &f_ax, buf);
         // Same opt-in-raise digestion GEMM as the LDA-like piece above.
