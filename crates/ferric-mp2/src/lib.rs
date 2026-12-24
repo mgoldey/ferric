@@ -132,6 +132,9 @@ pub mod scs_2terfc_gradient;
 pub mod spinorbital;
 /// Spin-orbital integral/amplitude helpers for unrestricted references.
 pub mod spinorbital_u;
+/// Where the attenuated methods' parameters were fitted, and the notices of a
+/// run outside that setting.
+pub mod parameter_fit;
 pub mod terfc_r0;
 /// Widths and store decisions shared by the third-order doubles methods.
 pub mod third_order;

@@ -3308,6 +3308,15 @@ pub(crate) fn run_attenuated_rimp2(
         screen_thresh: None,
         memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
     };
+    if omega.is_none() {
+        warn_outside_fit(
+            py,
+            ferric_mp2::parameter_fit::ATT_MP2_ERFC,
+            &basis_set.inner.name,
+            cfg.frozen_core,
+            mol,
+        );
+    }
     let r = attenuated_ri_mp2_on(&dfbs, &rhf, &cfg).map_err(make_err)?;
     let certificate_data = ferric_core::certificate::with_anchor_envelope(
         ferric_mp2::certificate::att_rimp2_certificate(
@@ -3335,6 +3344,20 @@ pub(crate) fn run_attenuated_rimp2(
         jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),
         certificate_data,
     })
+}
+
+/// Warn when a run uses `fit`'s parameters outside the setting they were
+/// fitted in ([`ferric_mp2::parameter_fit`], the CLI's notices).
+pub(crate) fn warn_outside_fit(
+    py: Python<'_>,
+    fit: ferric_mp2::parameter_fit::ParameterFit,
+    basis_name: &str,
+    frozen_core: usize,
+    mol: &Molecule,
+) {
+    for line in fit.notices(Some(basis_name), frozen_core, mol.auto_frozen_core()) {
+        crate::scf::emit_runtime_warning(py, line);
+    }
 }
 
 // ── terfc-attenuated RI-MP2 (exact terfc via interpolation tables) ──
@@ -3416,6 +3439,15 @@ pub(crate) fn run_terfc_rimp2(
     }
     let r0_bohr = resolved.r0_angstrom * ANGSTROM_TO_BOHR;
     let terfc_op = Operator::terfc(r0_bohr);
+    if r0.is_none() {
+        warn_outside_fit(
+            py,
+            ferric_mp2::parameter_fit::ATT_MP2_TERFC,
+            &basis_set.inner.name,
+            frozen_core.unwrap_or(0),
+            mol,
+        );
+    }
     let mp2_config = RiMp2Config {
         frozen_core: frozen_core.unwrap_or(0),
         memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
@@ -3739,6 +3771,18 @@ pub(crate) fn run_scs_mp2_2terfc(
     if cfg.r0_nonbonded <= cfg.r0_bonded {
         return Err(crate::errors::input_err("r0_nonbonded must be > r0_bonded"));
     }
+    if [r0_bonded, r0_nonbonded, c_os, c_ss]
+        .iter()
+        .any(Option::is_none)
+    {
+        warn_outside_fit(
+            py,
+            ferric_mp2::parameter_fit::SCS_MP2_2TERFC,
+            &basis_set.inner.name,
+            cfg.frozen_core,
+            mol,
+        );
+    }
     let r = scs_mp2_2terfc_on(&dfbs, &rhf, &cfg).map_err(make_err)?;
     let certificate_data = ferric_mp2::certificate::scs_mp2_2terfc_certificate(
         &with_read_route(
@@ -3962,6 +4006,13 @@ pub(crate) fn run_mp2_v(
     cfg.frozen_core = frozen_core.unwrap_or(0);
     cfg.memory_budget_bytes = budget_bytes_from_gb(memory_budget_gb);
 
+    warn_outside_fit(
+        py,
+        ferric_mp2::parameter_fit::MP2_V,
+        &basis_set.inner.name,
+        cfg.frozen_core,
+        mol,
+    );
     let r = att_mp2_vv10_on(&dfbs, &rhf, &cfg).map_err(make_err)?;
     let (e_os, e_ss) = match &r.spin_components {
         AttVv10SpinComponents::Restricted(s) => (s.e_os, s.e_ss),

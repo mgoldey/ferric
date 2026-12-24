@@ -253,7 +253,7 @@ through VV10.
 
 **Parameterization.** The attenuation parameters are fitted, and each fit belongs to one basis. The aug-cc-pVTZ sets that ferric ships as
 defaults were fitted on S66 without counterpoise and with frozen core
-(stated in `crates/ferric-mp2/src/scs.rs`):
+(the fits are recorded in `crates/ferric-mp2/src/parameter_fit.rs` and stated in `crates/ferric-mp2/src/scs.rs`):
 
 | Variant | Parameters | Basis of the fit | Source |
 |---|---|---|---|
@@ -263,7 +263,12 @@ defaults were fitted on S66 without counterpoise and with frozen core
 | MP2-V | \\( r_0 \\) = 1.00 Å, b = 11.0, C = 0.0089, terfc | aug-cc-pVTZ, no counterpoise, frozen core | Goldey, Belzunces & Head-Gordon 2015 |
 
 Running a fitted variant in another basis, with counterpoise, or with
-`frozen_core = 0` (the default) is extrapolation outside the fit.
+`frozen_core = 0` (the default) is extrapolation outside the fit. The run goes
+ahead and prints a warning that names the basis or the frozen core that differs:
+in the CLI for every task, in Python as a `RuntimeWarning`. The warning is about
+ferric's default parameters, so naming them yourself (`omega`, `att_r0`, or all
+four of the 2terfc model) turns it off; MP2-V always warns. For erfc only the
+basis is checked, because the 2012 paper does not state its core treatment.
 
 **Default terfc \\( r_0 \\) by basis.** With `att_operator = "terfc"` and no
 `att_r0` (Python `run_terfc_rimp2` without `r0`), the run uses the S66-optimal

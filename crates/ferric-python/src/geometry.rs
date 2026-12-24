@@ -1398,6 +1398,7 @@ fn run_optimize_scs_mp2_2terfc(
 ) -> PyResult<PyOptimizeResult> {
     require_reference_follows_multiplicity("scs-mp2-2terfc", emol, spin)?;
     let scs_config = scs_2terfc_gradient_config("run_optimize", basis_name, k)?;
+    warn_gradient_outside_fit(py, "scs-mp2-2terfc", basis_name, k, emol);
     let scf_jk = mp2_gradient_scf_jk(k, basis_name, "scs-mp2-2terfc", cfg)?;
     let obs = basis::bundled(basis_name).map_err(make_err)?;
     let aux = basis::bundled(k.auxbasis.unwrap_or_default()).map_err(make_err)?;
@@ -1424,6 +1425,30 @@ fn run_optimize_scs_mp2_2terfc(
         opt_config,
         spin,
     ))
+}
+
+/// [`crate::mp2::warn_outside_fit`] for the gradient runs of `att-rimp2` and
+/// `scs-mp2-2terfc`; silent when the caller named the parameters.
+fn warn_gradient_outside_fit(
+    py: Python<'_>,
+    kind: &str,
+    basis_name: &str,
+    k: &OptimizeKwargs,
+    mol: &Molecule,
+) {
+    use ferric_mp2::parameter_fit as fit;
+    let set = match (kind, k.att_operator) {
+        ("scs-mp2-2terfc", _) => [k.r0_bonded, k.r0_nonbonded, k.c_os, k.c_ss]
+            .iter()
+            .any(Option::is_none)
+            .then_some(fit::SCS_MP2_2TERFC),
+        ("att-rimp2", Some("terfc")) => k.r0.is_none().then_some(fit::ATT_MP2_TERFC),
+        ("att-rimp2", _) => k.omega.is_none().then_some(fit::ATT_MP2_ERFC),
+        _ => None,
+    };
+    if let Some(set) = set {
+        crate::mp2::warn_outside_fit(py, set, basis_name, k.frozen_core.unwrap_or(0), mol);
+    }
 }
 
 /// The terfc operator of an att-rimp2 gradient run (`caller` prefixes the
@@ -1493,6 +1518,7 @@ fn run_optimize_att_rimp2(
     k: &OptimizeKwargs,
     spin: ferric_scf::Spin,
 ) -> PyResult<PyOptimizeResult> {
+    warn_gradient_outside_fit(py, "att-rimp2", basis_name, k, emol);
     if let Some(terfc_op) =
         att_terfc_operator("run_optimize", k.att_operator, k.r0, k.omega, basis_name)?
     {
@@ -2672,6 +2698,7 @@ fn run_frequencies_att_rimp2(
     let obs = basis::bundled(basis_name).map_err(make_err)?;
     let aux = basis::bundled(aux_name).map_err(make_err)?;
     let m = EcpMolecule::new(mol.inner.clone(), &obs).into_mol();
+    warn_gradient_outside_fit(py, "att-rimp2", basis_name, k, &m);
     let delta_used = fcfg.delta;
     let r = py
         .detach(|| {
@@ -2832,6 +2859,7 @@ fn run_frequencies_mp2_family(
             memory_budget_bytes: budget,
         }
     };
+    warn_gradient_outside_fit(py, kind, basis_name, k, &m);
     let scs_2terfc_config = if kind == "scs-mp2-2terfc" {
         Some(scs_2terfc_gradient_config(
             "run_frequencies",
