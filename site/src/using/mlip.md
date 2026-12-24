@@ -88,11 +88,24 @@ mace_run_train --name=crystals --train_file=crystals.xyz --valid_fraction=0.1 \
 ```
 
 MACE's stress has the same sign and unit as ferric's. The default `weighted` loss
-ignores stress. In a file that mixes crystals and molecules, set
-`atoms.info["config_stress_weight"] = 0.0` on the molecules: with
-`--stress_key=stress`, MACE otherwise trains a frame that has no stress towards
-zero. This paragraph and its command come from reading MACE 0.3.16's source; the
-stress training itself has not been run.
+ignores stress.
+
+With `--stress_key=stress`, MACE trains a frame that has no stress towards zero. In a
+file that mixes crystals and molecules, give the molecules no weight. Set it on the
+frames, because the export does not copy the input's `atoms.info`:
+
+```python
+from ferric.mlip import frames, write_extxyz
+
+labelled = frames(crystals + molecules)
+for frame in labelled:
+    if frame.stress is None:
+        frame.info["config_stress_weight"] = 0.0
+write_extxyz("mixed.xyz", labelled)
+```
+
+The MACE flags and weights here come from reading MACE 0.3.16's source; the stress
+training itself has not been run.
 
 ## Inputs
 

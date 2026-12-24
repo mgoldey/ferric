@@ -148,6 +148,8 @@ def to_atoms(results: Any) -> list:
             labels["stress"] = frame.stress
         atoms.calc = SinglePointCalculator(atoms, **labels)
         atoms.info.update(frame.info)
+        if frame.stress is not None:  # also for a Frame built by hand
+            atoms.info["stress_unit"] = STRESS_UNIT
         atoms_list.append(atoms)
     return atoms_list
 

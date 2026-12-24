@@ -391,6 +391,25 @@ def test_mixed_file_keeps_stress_on_the_right_frame(tmp_path):
     np.testing.assert_allclose(crystal.get_stress(), STRESS, atol=1e-8)
 
 
+def test_hand_built_frame_and_weight_reach_the_file(tmp_path):
+    """A Frame built without stress_unit still states it, the caller's info dict is
+    left alone, and a per-frame weight (the guide's MACE recipe) is written."""
+    pytest.importorskip("ase", reason="ASE is an optional dependency")
+    from ase.io import read
+
+    info = {"qc_method": "hf"}
+    crystal = mlip.Frame(
+        ("H",), np.zeros((1, 3)), -1.0, np.zeros((1, 3)), info, CELL, STRESS
+    )
+    (molecule,) = mlip.frames(_result())
+    molecule.info["config_stress_weight"] = 0.0
+    path = tmp_path / "hand.xyz"
+    mlip.write_extxyz(path, [crystal, molecule])
+    a, b = read(path, index=":", format="extxyz")
+    assert a.info["stress_unit"] == "eV/Angstrom^3" and info == {"qc_method": "hf"}
+    assert b.info["config_stress_weight"] == 0.0 and "stress_unit" not in b.info
+
+
 def test_real_periodic_stress_exports_the_drivers_tensor(tmp_path):
     """End to end: one calculation for all three labels, then the file's stress is
     the driver's symmetrised Hartree/Bohr^3 tensor in eV/Angstrom^3."""
