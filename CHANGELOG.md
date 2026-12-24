@@ -125,6 +125,11 @@ the files only.
 
 ### Added
 
+- **Stress labels in the ML training-data export.** `ferric.mlip` writes the
+  stress a `FerricCalculator` has cached for a periodic cell to extended XYZ and
+  ASE databases (eV/Angstrom^3, ASE's Voigt order and sign, `stress_unit` in the
+  metadata; `Frame.stress` in Python). It is never computed by the export. A
+  frame without a stress is written as before.
 - **Dropped basis functions are reported.** An SCF in a nearly linearly
   dependent basis drops functions; it now says so: a `lindep` output line
   (threshold, functions kept and dropped, smallest overlap eigenvalue kept), a
