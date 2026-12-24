@@ -2203,6 +2203,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_qmmm, m)?)?;
     m.add_function(wrap_pyfunction!(run_optimize_qmmm, m)?)?;
     m.add_function(wrap_pyfunction!(run_frequencies, m)?)?;
+    m.add_function(wrap_pyfunction!(rotational_symmetry_number, m)?)?;
     m.add_function(wrap_pyfunction!(run_xtb_energy_gradient, m)?)?;
     m.add_function(wrap_pyfunction!(run_xtb_optimize, m)?)?;
     m.add_function(wrap_pyfunction!(run_aimd, m)?)?;

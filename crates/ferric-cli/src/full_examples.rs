@@ -566,7 +566,7 @@ fn keys() -> Vec<Key> {
         key!("frequencies", "scf_warm_start", "warm-start the displaced SCFs", |c| if c.scf_kind() { Off("finite-difference Hessians only") } else { n("false") }),
         key!("frequencies", "temperature", "thermochemistry temperature, K", |_| n("298.15")),
         key!("frequencies", "pressure", "thermochemistry pressure, Pa", |_| n("101325.0")),
-        key!("frequencies", "symmetry_number", "rotational symmetry number", |_| n("1")),
+        key!("frequencies", "symmetry_number", "rotational symmetry number", |_| Unset("counted from the geometry")),
         key!("frequencies", "ir_intensities", "IR intensities from the dipole derivative", |c| n(if c.scf_kind() { "true" } else { "false" })),
         key!("frequencies", "resume", "keep each displaced gradient in a resume file and reuse it: true (<input stem>.freq-resume.jsonl) or a path", |_| Unset("no resume file is kept")),
         // ---- [cas] / [cas.ci] / [opmp3]

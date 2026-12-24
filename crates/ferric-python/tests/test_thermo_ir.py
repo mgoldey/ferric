@@ -127,6 +127,11 @@ def test_thermo_matches_pyscf_on_the_same_hessian(
         )
     pmol, masses = _pyscf_mol(mol.symbols(), mol.coords(), "sto-3g", spin=spin)
     assert pthermo.rotational_symmetry_number(pmol) == sigma
+    assert ferric.rotational_symmetry_number(mol) == sigma
+    assert fr.thermo() == {
+        **fr.thermo(symmetry_number=sigma),
+        "symmetry_number_source": "detected",
+    }
     for t, p in points:
         ours = fr.thermo(temperature=t, pressure=p, symmetry_number=sigma)
         with _Codata2018():
@@ -157,6 +162,27 @@ def test_wrong_symmetry_number_is_visible(water_run):
         abs((two["total"]["gibbs"] - one["total"]["gibbs"]) - 298.15 * r * np.log(2))
         < 1e-12
     )
+
+
+@pytest.mark.parametrize(
+    ("xyz", "sigma"),
+    [
+        (OH, 1),
+        (WATER, 2),
+        ("4\n\nN 0 0 0.1\nH 0.94 0 -0.3\nH -0.47 0.814 -0.3\nH -0.47 -0.814 -0.3\n", 3),
+        (
+            "5\n\nC 0 0 0\nH 0.63 0.63 0.63\nH -0.63 -0.63 0.63\nH -0.63 0.63 -0.63\n"
+            "H 0.63 -0.63 -0.63\n",
+            12,
+        ),
+    ],
+    ids=["OH", "water", "ammonia", "methane"],
+)
+def test_rotational_symmetry_number(xyz, sigma):
+    mol = ferric.Molecule.from_xyz_string(xyz, multiplicity=2 if xyz is OH else 1)
+    assert ferric.rotational_symmetry_number(mol) == sigma
+    with pytest.raises(ValueError, match="tolerance"):
+        ferric.rotational_symmetry_number(mol, tol=0.0)
 
 
 def test_thermo_refuses_bad_inputs(water_run):

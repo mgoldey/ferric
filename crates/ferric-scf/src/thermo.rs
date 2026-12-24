@@ -25,11 +25,12 @@
 //!
 //! Imaginary modes (negative wavenumbers) are left out of the vibrational
 //! sums, as in PySCF, and each run that drops one records a warning in
-//! [`Thermochemistry::warnings`](crate::thermo::Thermochemistry::warnings). The rotational symmetry number is an
-//! input ([`ThermoConfig::symmetry_number`](crate::thermo::ThermoConfig::symmetry_number), default 1): ferric does not
-//! detect non-Abelian point groups, so it cannot count the proper rotations
-//! of, say, NH3 (sigma 3) or CH4 (sigma 12). With sigma = 1 the rotational
-//! entropy is too large by `R ln sigma`.
+//! [`Thermochemistry::warnings`](crate::thermo::Thermochemistry::warnings). The rotational symmetry number sigma is the
+//! number of proper rotations of the geometry's point group, counted by
+//! [`rotational_symmetry_number`] (2 for water, 3 for NH3, 12 for CH4) unless
+//! [`ThermoConfig::symmetry_number`](crate::thermo::ThermoConfig::symmetry_number) gives it.
+//! A sigma too small by a factor `s` makes the rotational entropy too large by
+//! `R ln s`.
 //!
 //! Constants are CODATA 2018. Lengths are converted to metres with ferric's
 //! own Bohr radius ([`ferric_core::units::BOHR_RADIUS_ANGSTROM`]), the value
@@ -37,6 +38,7 @@
 //! geometry the user gave in Angstrom.
 
 use ferric_core::mol::Molecule;
+use ferric_core::symmetry::{rotational_symmetry_number, SYMMETRY_NUMBER_TOL};
 use ferric_core::units::BOHR_RADIUS_ANGSTROM;
 use ferric_core::FerricError;
 
@@ -70,8 +72,9 @@ pub struct ThermoConfig {
     pub pressure: f64,
     /// Rotational symmetry number: the number of proper rotations of the
     /// point group (1 for C1/Cs/Ci/C_inf_v, 2 for C2v and D_inf_h, 3 for C3v,
-    /// 12 for Td). Default 1; ferric does not detect it.
-    pub symmetry_number: u32,
+    /// 12 for Td). `None` (default) counts them at the geometry, with atoms
+    /// matched within [`SYMMETRY_NUMBER_TOL`]; a given value is used as is.
+    pub symmetry_number: Option<u32>,
 }
 
 impl Default for ThermoConfig {
@@ -79,7 +82,7 @@ impl Default for ThermoConfig {
         Self {
             temperature: DEFAULT_TEMPERATURE_K,
             pressure: ATMOSPHERE_PA,
-            symmetry_number: 1,
+            symmetry_number: None,
         }
     }
 }
@@ -100,7 +103,7 @@ impl ThermoConfig {
                 self.pressure
             )));
         }
-        if self.symmetry_number == 0 {
+        if self.symmetry_number == Some(0) {
             return Err(FerricError::General(
                 "rotational symmetry number must be >= 1".into(),
             ));
@@ -183,12 +186,15 @@ pub struct Thermochemistry {
     pub total: ThermoTerm,
     /// Rotor type.
     pub rotor: Rotor,
+    /// Rotational symmetry number used: the configured one, else the detected.
+    pub symmetry_number: u32,
     /// Rotational constants in GHz, largest first: none for an atom, one for
     /// a linear molecule, three otherwise.
     pub rotational_constants_ghz: Vec<f64>,
     /// Number of imaginary modes left out of the vibrational sums.
     pub n_imaginary_excluded: usize,
-    /// Warnings about the evaluation (imaginary modes dropped).
+    /// Warnings about the evaluation (imaginary modes dropped, a geometry close
+    /// to a higher symmetry than the one counted).
     pub warnings: Vec<String>,
 }
 
@@ -356,6 +362,24 @@ pub fn rrho_thermochemistry_with_masses(
         ));
     }
 
+    let symmetry_number = match config.symmetry_number {
+        Some(n) => n,
+        None => {
+            let n = rotational_symmetry_number(mol, masses_amu, SYMMETRY_NUMBER_TOL)?;
+            let loose_tol = 10.0 * SYMMETRY_NUMBER_TOL;
+            let loose = rotational_symmetry_number(mol, masses_amu, loose_tol)?;
+            if loose > n {
+                warnings.push(format!(
+                    "thermochemistry: the geometry has rotational symmetry number {n} within \
+                     {SYMMETRY_NUMBER_TOL} Bohr but {loose} within {loose_tol} Bohr; if the \
+                     molecule has the higher symmetry, optimize the geometry further or set \
+                     symmetry_number = {loose} (the entropy changes by R ln({loose}/{n}))"
+                ));
+            }
+            n
+        }
+    };
+
     let electronic = ThermoTerm::new(
         e0,
         e0,
@@ -365,7 +389,7 @@ pub fn rrho_thermochemistry_with_masses(
         t,
     );
     let translational = translational(masses_amu.iter().sum(), t, config.pressure);
-    let rotational = rotational(rotor, &b_hz, f64::from(config.symmetry_number), t);
+    let rotational = rotational(rotor, &b_hz, f64::from(symmetry_number), t);
     let (vibrational, zpe) = vibrational(&real, t);
     let parts = [electronic, translational, rotational, vibrational];
     let sum = |f: fn(&ThermoTerm) -> f64| parts.iter().map(f).sum::<f64>();
@@ -389,6 +413,7 @@ pub fn rrho_thermochemistry_with_masses(
         vibrational,
         total,
         rotor,
+        symmetry_number,
         rotational_constants_ghz,
         n_imaginary_excluded,
         warnings,
@@ -420,7 +445,9 @@ impl Thermochemistry {
         serde_json::json!({
             "temperature_k": self.config.temperature,
             "pressure_pa": self.config.pressure,
-            "symmetry_number": self.config.symmetry_number,
+            "symmetry_number": self.symmetry_number,
+            "symmetry_number_source":
+                if self.config.symmetry_number.is_some() { "given" } else { "detected" },
             "rotor": self.rotor.label(),
             "rotational_constants_ghz": self.rotational_constants_ghz,
             "e0": json_f64(self.e0),
@@ -511,21 +538,44 @@ mod tests {
         )
         .unwrap();
         let f = [1600.0, 3700.0, 3800.0];
-        let one = rrho_thermochemistry(&mol, &f, 0.0, &ThermoConfig::default()).unwrap();
-        let two = rrho_thermochemistry(
-            &mol,
-            &f,
-            0.0,
-            &ThermoConfig {
-                symmetry_number: 2,
+        let with = |symmetry_number| {
+            let cfg = ThermoConfig {
+                symmetry_number,
                 ..ThermoConfig::default()
-            },
-        )
-        .unwrap();
+            };
+            rrho_thermochemistry(&mol, &f, 0.0, &cfg).unwrap()
+        };
+        let (one, two, detected) = (with(Some(1)), with(Some(2)), with(None));
+        assert_eq!(detected.symmetry_number, 2);
+        assert_eq!(detected.rotational, two.rotational);
+        assert_eq!(detected.to_json()["symmetry_number_source"], "detected");
+        assert_eq!(one.to_json()["symmetry_number_source"], "given");
         let d = one.rotational.entropy - two.rotational.entropy;
         assert!((d - R_EH * 2f64.ln()).abs() < 1e-18);
         assert_eq!(one.rotor, Rotor::Nonlinear);
         assert_eq!(one.rotational_constants_ghz.len(), 3);
+    }
+
+    /// A geometry short of its symmetry by more than the tolerance keeps the
+    /// lower number and says so; a given number is not second-guessed.
+    #[test]
+    fn a_nearly_symmetric_geometry_warns() {
+        let mol = Molecule::parse_xyz(
+            "3\n\nO 0 0 0.1173\nH 0 0.7772 -0.4692\nH 0 -0.7572 -0.4692\n",
+            0,
+            1,
+        )
+        .unwrap();
+        let f = [1600.0, 3700.0, 3800.0];
+        let th = rrho_thermochemistry(&mol, &f, 0.0, &ThermoConfig::default()).unwrap();
+        assert_eq!(th.symmetry_number, 1);
+        assert!(th.warnings.len() == 1 && th.warnings[0].contains("symmetry_number = 2"));
+        let given = ThermoConfig {
+            symmetry_number: Some(1),
+            ..ThermoConfig::default()
+        };
+        let th = rrho_thermochemistry(&mol, &f, 0.0, &given).unwrap();
+        assert!(th.warnings.is_empty());
     }
 
     /// Imaginary modes are dropped with a warning; the ZPE matches
@@ -557,7 +607,7 @@ mod tests {
                 ..Default::default()
             },
             ThermoConfig {
-                symmetry_number: 0,
+                symmetry_number: Some(0),
                 ..Default::default()
             },
         ] {

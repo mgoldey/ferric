@@ -2467,17 +2467,20 @@ class FrequencyResult:
         self,
         temperature: float = 298.15,
         pressure: float = 101325.0,
-        symmetry_number: int = 1,
+        symmetry_number: int | None = None,
     ) -> dict[str, Any]:
         """Ideal-gas rigid-rotor / harmonic-oscillator thermochemistry (PySCF
         ``hessian.thermo`` conventions) at ``temperature`` (K) and ``pressure``
         (Pa, default one atmosphere).
 
-        ``symmetry_number`` is the rotational symmetry number (default 1; ferric
-        does not detect it: 2 for water, 3 for NH3, 12 for CH4). Imaginary modes
-        are left out of the vibrational terms with a ``RuntimeWarning``.
+        ``symmetry_number`` is the rotational symmetry number. Omitted, it is
+        counted from the geometry (:func:`rotational_symmetry_number`: 2 for
+        water, 3 for NH3, 12 for CH4), with a ``RuntimeWarning`` when the
+        geometry is close to a higher symmetry; a value is used as is. Imaginary
+        modes are left out of the vibrational terms with a ``RuntimeWarning``.
 
-        Keys: ``temperature_k``, ``pressure_pa``, ``symmetry_number``, ``rotor``
+        Keys: ``temperature_k``, ``pressure_pa``, ``symmetry_number``,
+        ``symmetry_number_source`` ("detected" or "given"), ``rotor``
         ("atom", "linear", "nonlinear"), ``rotational_constants_ghz``, ``e0``
         (= ``energy``), ``zpe``, ``n_imaginary_excluded``, ``warnings``, and
         ``electronic``, ``translational``, ``rotational``, ``vibrational``,
@@ -6599,6 +6602,15 @@ def run_ffmd(
     `cutoff_angstrom` switches the nonbonded sum to OpenMM's `CutoffNonPeriodic`
     (reaction-field Coulomb, truncated LJ); unset sums every pair. The MD kwargs
     and the output files as in `run_aimd`. Python only (no CLI task).
+    """
+    ...
+
+def rotational_symmetry_number(mol: Molecule, tol: float | None = None) -> int:
+    """Rotational symmetry number of `mol`: how many proper rotations, the
+    identity included, map it onto itself. 1 for HF, 2 for water, 3 for NH3, 12
+    for CH4 and benzene; every point group is covered. Atoms count as matched
+    within `tol` Bohr (default 0.01). Ghost atoms are ignored.
+    `FrequencyResult.thermo` uses it unless given a `symmetry_number`.
     """
     ...
 

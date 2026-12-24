@@ -119,7 +119,7 @@ fn thermo_and_ir_are_printed_logged_and_match_the_library() {
     let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
     let cfg = ThermoConfig {
         temperature: 350.0,
-        symmetry_number: 2,
+        symmetry_number: Some(2),
         ..ThermoConfig::default()
     };
     let lib = rrho_thermochemistry(&mol, &freqs, e0, &cfg).unwrap();
@@ -171,14 +171,19 @@ fn thermo_and_ir_are_printed_logged_and_match_the_library() {
 
 #[test]
 fn symmetry_number_moves_s_rot_and_ir_can_be_switched_off() {
-    let (o1, r1) = run_cli("water_s1", "rhf", "ir_intensities = false\n");
+    let (o1, r1) = run_cli(
+        "water_s1",
+        "rhf",
+        "ir_intensities = false\nsymmetry_number = 1\n",
+    );
     let (o2, r2) = run_cli(
         "water_s2",
         "rhf",
         "ir_intensities = false\nsymmetry_number = 2\n",
     );
-    assert!(o1.status.success() && o2.status.success());
-    let (r1, r2) = (r1.unwrap(), r2.unwrap());
+    let (od, rd) = run_cli("water_detected", "rhf", "ir_intensities = false\n");
+    assert!(o1.status.success() && o2.status.success() && od.status.success());
+    let (r1, r2, rd) = (r1.unwrap(), r2.unwrap(), rd.unwrap());
     let s = |r: &serde_json::Value| {
         r["thermochemistry"]["rotational"]["entropy"]
             .as_f64()
@@ -190,7 +195,12 @@ fn symmetry_number_moves_s_rot_and_ir_can_be_switched_off() {
     let stdout = String::from_utf8_lossy(&o1.stdout);
     assert!(!stdout.contains("IR (km/mol)"));
     assert!(stdout.contains("ir_intensities = false"), "{stdout}");
-    assert!(stdout.contains("symmetry number 1 (default"), "{stdout}");
+    assert!(stdout.contains("symmetry number 1 (from ["), "{stdout}");
+    // Omitted, C2v water gets its 2 from the geometry.
+    assert_eq!(s(&rd), s(&r2));
+    assert_eq!(rd["thermochemistry"]["symmetry_number_source"], "detected");
+    let stdout = String::from_utf8_lossy(&od.stdout);
+    assert!(stdout.contains("symmetry number 2 (detected"), "{stdout}");
 }
 
 #[test]

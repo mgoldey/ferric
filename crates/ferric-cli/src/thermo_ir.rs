@@ -8,6 +8,7 @@ use crate::error::CliError;
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
+use ferric_core::symmetry::SYMMETRY_NUMBER_TOL;
 use ferric_integrals::operator::Operator;
 use ferric_scf::frequencies::{FrequencyReference, FrequencyResult};
 use ferric_scf::infrared::{ir_spectrum, IrSpectrum, DEFAULT_IR_FIELD};
@@ -38,7 +39,7 @@ pub(crate) fn thermo_config(f: &crate::config::FrequenciesCfg) -> Result<ThermoC
     let tc = ThermoConfig {
         temperature: f.temperature.unwrap_or(d.temperature),
         pressure: f.pressure.unwrap_or(d.pressure),
-        symmetry_number: f.symmetry_number.unwrap_or(d.symmetry_number),
+        symmetry_number: f.symmetry_number,
     };
     if let Err(e) = tc.validate() {
         return Err(CliError::msg(format!("[frequencies]: {e}")));
@@ -174,11 +175,11 @@ impl FrequencyExtras {
             "\n  Thermochemistry (RRHO): T = {:.2} K, P = {:.1} Pa, symmetry number {}{}",
             c.temperature,
             c.pressure,
-            c.symmetry_number,
-            if c.symmetry_number == 1 {
-                " (default; set [frequencies] symmetry_number)"
+            th.symmetry_number,
+            if c.symmetry_number.is_some() {
+                " (from [frequencies] symmetry_number)".to_string()
             } else {
-                ""
+                format!(" (detected, atoms matched within {SYMMETRY_NUMBER_TOL} Bohr)")
             }
         );
         let consts: Vec<String> = th

@@ -1859,15 +1859,16 @@ impl PyFrequencyResult {
             inner: self.molecule.clone(),
         }
     }
-    /// RRHO thermochemistry (dict; see the .pyi). Imaginary modes are left
-    /// out with a `RuntimeWarning`.
-    #[pyo3(signature = (temperature=298.15, pressure=101325.0, symmetry_number=1))]
+    /// RRHO thermochemistry (dict; see the .pyi). `symmetry_number` omitted is
+    /// counted from the geometry. Imaginary modes are left out with a
+    /// `RuntimeWarning`.
+    #[pyo3(signature = (temperature=298.15, pressure=101325.0, symmetry_number=None))]
     fn thermo(
         &self,
         py: Python<'_>,
         temperature: f64,
         pressure: f64,
-        symmetry_number: u32,
+        symmetry_number: Option<u32>,
     ) -> PyResult<Py<PyAny>> {
         let cfg = ferric_scf::thermo::ThermoConfig {
             temperature,
@@ -2973,6 +2974,20 @@ pub(crate) fn xtb_unavailable() -> PyErr {
         "this ferric build was compiled without the `xtb` feature (libxtb); \
          rebuild with `cargo build --release -p ferric-python --features xtb`",
     )
+}
+
+/// Rotational symmetry number: the number of proper rotations that map the
+/// molecule onto itself, atoms matched within `tol` Bohr (default 0.01). Ghost
+/// atoms are ignored. The default of `FrequencyResult.thermo`.
+#[pyfunction]
+#[pyo3(signature = (mol, tol=None))]
+pub(crate) fn rotational_symmetry_number(mol: &PyMolecule, tol: Option<f64>) -> PyResult<u32> {
+    use ferric_core::symmetry;
+    // Like elements have like masses here, so equal weights tell nothing apart.
+    let masses = vec![1.0; mol.inner.atoms.len()];
+    let tol = tol.unwrap_or(symmetry::SYMMETRY_NUMBER_TOL);
+    symmetry::rotational_symmetry_number(&mol.inner, &masses, tol)
+        .map_err(|e| value_error(e.to_string()))
 }
 
 /// GFN-xTB energy (Hartree) and gradient (Hartree/Bohr, one `[x, y, z]` row

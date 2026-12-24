@@ -239,9 +239,9 @@ State these in any write-up. They define the scope of the claim.
   gas-phase Hessian away from its own minimum.
 * **Thermochemistry is ideal gas, rigid rotor, harmonic.** Every frequency run
   reports the zero-point energy, enthalpy, entropy and free energy
-  ([SCF and DFT](../methods/scf.md#thermochemistry-and-ir-intensities)). Set
-  `[frequencies] symmetry_number`: it is not detected, and the default 1 makes
-  the entropy of a symmetric molecule too large.
+  ([SCF and DFT](../methods/scf.md#thermochemistry-and-ir-intensities)). The
+  rotational symmetry number is counted from the geometry and printed;
+  `[frequencies] symmetry_number` overrides it.
 * **Relative energies only.** Absolute totals carry basis-set and functional
   errors far larger than the differences you are interpreting.
 

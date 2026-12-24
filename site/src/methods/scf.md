@@ -941,13 +941,18 @@ vibrational terms with a warning. The masses are those of the frequency
 calculation (isotope-averaged standard atomic weights); the constants are
 CODATA 2018.
 
-The rotational symmetry number `[frequencies] symmetry_number` defaults to 1.
-ferric does not detect it, so set it: 2 for water or CO2, 3 for NH3, 12 for
-CH4. With the default, a molecule whose true number is σ gets an entropy too
-large by `R ln σ` (1.38 cal/(mol K) for σ = 2) and a G too low by `RT ln σ`.
+The rotational symmetry number σ lowers the entropy by `R ln σ` (1.38
+cal/(mol K) for σ = 2) and raises G by `RT ln σ`. ferric counts the proper
+rotations that map the geometry onto itself, for every point group: 2 for water
+or CO2, 3 for NH3, 12 for CH4 and benzene. Atoms count as matched within 0.01
+Bohr, and isotopes are told apart. The output prints the number and says that it
+was detected. If a tolerance of 0.1 Bohr gives a larger number, the geometry is
+probably not fully optimized, and a warning names both. `[frequencies]
+symmetry_number` overrides the count.
 
 Python: `fr = ferric.run_frequencies(...)`, then
-`fr.thermo(temperature=298.15, pressure=101325.0, symmetry_number=2)`
+`fr.thermo(temperature=298.15, pressure=101325.0)`, with `symmetry_number=` to
+override the count (`ferric.rotational_symmetry_number(mol)` gives it alone),
 returns a dict of the parts (Hartree and Hartree/K per molecule; the
 `.pyi` lists the keys). The CLI prints a table and writes the same numbers
 to the `thermochemistry` field of the run log's `frequencies` record.
