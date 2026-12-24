@@ -667,14 +667,15 @@ pub struct DftCfg {
     /// converged (the XC grid-response term is built on the pruned grid).
     pub grid_prune: Option<String>,
     /// Radial points per atom on the MAIN DFT grid. Omitted = the library
-    /// default (`AtomicGridConfig::production()`, 75). Must be > 0. Same meaning
+    /// default (`AtomicGridConfig::for_functional`: 75, or 150 for a meta-GGA).
+    /// Must be > 0. Same meaning
     /// as the Python `grid_radial=` kwarg.
     ///
     /// Optimize / frequency runs use the same grid for the analytic XC
     /// gradient as for the energy.
     pub grid_radial: Option<usize>,
     /// Lebedev order (angular points per radial shell) on the MAIN DFT grid.
-    /// Omitted = the library default (302). Must be a supported Lebedev order
+    /// Omitted = the library default (302, or 434 for a meta-GGA). Must be a supported Lebedev order
     /// (`ferric_dft::prune::SUPPORTED_LEBEDEV_ORDERS`); anything else is an
     /// error here rather than a panic inside the grid build.
     pub grid_angular: Option<usize>,
