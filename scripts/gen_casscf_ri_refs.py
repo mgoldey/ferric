@@ -213,6 +213,9 @@ def one(name, src, n_core, n_active, nelecas) -> dict:
         ci = mcscf.CASCI(mf_df, n_active, nelecas)
         ci.verbose = 0
         ci.fcisolver.conv_tol = FCI_CONV_TOL
+        # CASCI.kernel re-diagonalizes the core and virtual blocks by default,
+        # which turns N2's degenerate pairs arbitrarily.
+        ci.canonicalization = False
         ci.kernel(c_p)
         runs.append(
             (float(ci.e_tot), nevpt_classes(ci) if nelecas[0] == nelecas[1] else {})
