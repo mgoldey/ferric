@@ -1,6 +1,6 @@
 # Exchange and correlation on a periodic grid {#periodic-xc}
 
-<!-- status: edit; registry: pbc-ks -->
+<!-- status: edit; registry: pbc-ks, pbc-mgga -->
 
 The semilocal exchange-correlation energy of a crystal is an integral over one
 cell of a function of the density. A molecular code already has a grid for such
@@ -17,7 +17,8 @@ This section answers both, then differentiates the resulting sum:
    (@sec:periodic-xc-weight-derivative);
 3. $E_{xc}$ and $V_{xc}(k)$ from Bloch orbitals (@sec:periodic-xc-potential);
 4. the force (@sec:periodic-xc-force) and the strain derivative
-   (@sec:periodic-xc-strain) of $E_{xc}$.
+   (@sec:periodic-xc-strain) of $E_{xc}$;
+5. the terms a meta-GGA adds to each (@sec:periodic-xc-mgga).
 
 | Symbol | Meaning | Code name |
 |---|---|---|
@@ -451,13 +452,94 @@ $\sigma_{ab} - \sigma_{ba}$ is the size of the quadrature error. That is a prope
 of the energy and not an error in its derivative. A cell optimizer uses the
 symmetric part.
 
+## Meta-GGA: the kinetic-energy density {#periodic-xc-mgga}
+
+A meta-GGA adds one argument per spin,
+
+$$ \tau_\sigma = \frac{1}{2N_k}\sum_k\sum_i\sum_{\mu\nu}D^\sigma_{\mu\nu}(k)\,\partial_i\phi_{\mu k}(\partial_i\phi_{\nu k})^* , \label{eq:pbc-xc-tau} $$
+
+and $e$ becomes $e(\rho, \sigma, \tau)$ with $v_{\tau\sigma} = \partial e/\partial\tau_\sigma$.
+$\tau_\sigma$ is real because $D^\sigma(k)$ is Hermitian, and lattice-periodic for the reason
+$\rho_\sigma$ is. The gradient acts on the full Bloch function, so $\tau$ contains the
+kinetic energy of the crystal momentum. A closed shell uses the total $D$ and the total
+$\tau$.
+
+Everything in the previous three sections stands, with $e$, $v_\rho$ and $v_\sigma$ now
+evaluated at $\tau$. Each step gains one term.
+
+**The potential.** $\tau_\sigma$ is linear in $D^\sigma$. The coefficient of
+$\delta D_{\mu\nu}$ is $\tfrac12W_gv_{\tau\sigma}\sum_i\partial_i\phi_\mu(\partial_i\phi_\nu)^*$, so
+
+$$ V^{\tau,\sigma}(k)_{\mu\nu} = \sum_g\tfrac12W_g\,v_{\tau\sigma}\sum_i(\partial_i\phi_{\mu k})^*\,\partial_i\phi_{\nu k} \label{eq:pbc-xc-vtau} $$
+
+is added to $V^\sigma_{xc}(k)$. It is the derivative with respect to the density
+matrix, which is what the SCF needs; $\delta E/\delta\rho(\mathbf r)$ is never formed.
+
+**The force.** An atom move changes $\partial_i\phi_\mu$ by $-\partial_j\partial_i\phi_\mu$ for
+$\mu \in A$. Both factors of @eq:pbc-xc-tau vary, and the two terms are complex
+conjugates. The doubling meets the $\tfrac12$:
+
+$$ \frac{\partial\tau_\sigma}{\partial R_{A,j}} = -\frac1{N_k}\sum_k\operatorname{Re}\sum_{\mu\in A}\sum_i\partial_j\partial_i\phi_{\mu k}\,m^{i,\sigma}_{\mu k} . \label{eq:pbc-xc-tau-force} $$
+
+The prefactor is $-1$ where that of $\rho$ is $-2$. No new AO quantity is needed: the
+GGA already evaluates the AO Hessian and $m^i$. $W_gv_{\tau\sigma}\,\partial\tau_\sigma/\partial R_{A,j}$
+joins $a_{g,A,j}$ of @eq:pbc-xc-x1. X3 is minus the sum of $a_{g,A}$ over the atoms, and
+translation invariance holds for $\tau$ as for $\rho$, so X3 picks up the motion of $\tau$ at
+the point with no $\nabla\tau$ evaluated. X4 uses $e$ and has no change.
+
+**The strain.** $d(\partial_i\phi_\mu)/d\varepsilon_{ab}$ is the second moment of
+@eq:pbc-xc-moments. The same cancellation gives
+
+$$ \frac{d\tau_\sigma}{d\varepsilon_{ab}} = \frac1{N_k}\sum_k\operatorname{Re}\sum_\mu\sum_i m^{i,ab}_{\mu k}\,m^{i,\sigma}_{\mu k} , \label{eq:pbc-xc-tau-strain} $$
+
+and $\sum_gW_gv_{\tau\sigma}\,d\tau_\sigma/d\varepsilon_{ab}$ joins @eq:pbc-xc-strain-ao. The weight
+response does not change.
+
+**Check against a homogeneous system.** Scale lengths by $1 + \lambda$, that is
+$\varepsilon = \lambda\,1$, on the uniform grid. There $\mathbf O_g = \mathbf r_g$, and for a plane wave
+of fixed fractional $k$ the Bloch function keeps its value while its gradient falls as
+$1 - \lambda$. So $d\tau/d\lambda = -2\tau$ at a fixed number of waves in the cell. In Gaussians
+the exponent is fixed instead and the change enters through the moments; the proof covers that
+case.
+
+**Spin.** $\tau_\alpha$ and $\tau_\beta$ enter $e$ separately, and each spin's terms use its own
+$v_{\tau\sigma}$ and $D^\sigma$. For $D^\alpha = D^\beta$ any exchange of the two labels has
+no effect, so a closed-shell comparison cannot detect one. The proof and the
+polarized tests use $D^\alpha \ne D^\beta$. ROKS uses the same terms on its two spin
+densities.
+
+> **Verified equation {#eq:pbc-xc-mgga}** · the $\tau$ terms of the potential, force and strain
+>
+> For a closed-shell $e(\rho, \sigma, \tau)$ and a polarized one with a
+> $\tau_\alpha\tau_\beta$ term, on complex Bloch orbitals: $V_{xc}(k) + V^\tau(k)$ is $N_k$ times the
+> derivative of $E_{xc}$, X1 + X3 + X4 with @eq:pbc-xc-tau-force is its derivative with
+> respect to every atom, and the AO and weight terms with @eq:pbc-xc-tau-strain are its nine
+> strain derivatives on both grids, all to $10^{-14}$. The one-sided form of
+> $\partial\tau$ is proved symbolically (claim `tau-variation`).
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/pbc_xc_sympy.py`, claims `mgga-vxc-bloch`, `mgga-force`, `mgga-strain`, `tau-variation` |
+> | Negative control | the runner drops the $\tfrac12$ of $V^\tau$, gives the force term the prefactor $-2$, and doubles the strain term |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-pbc/src/kxcgrad.rs::{chunk_tau,add_vtau}`, `ferric-pbc/src/kuxcgrad.rs::kpoint_uks_gradient`, `ferric-pbc/src/kxcstress.rs::kpoint_rks_stress` |
+> | Code test | `fixed_density_xc_force_matches_fd_of_exc` in `crates/ferric-pbc/tests/pbc_kxcgrad_mgga.rs`, `polarized_fixed_density_xc_stress_matches_fd` in `crates/ferric-pbc/tests/pbc_kuxc_mgga.rs` |
+>
+> <!-- verified: id=pbc.xc.mgga; script=scripts/pbc_xc_sympy.py; claim=mgga-force; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-pbc/src/kxcgrad.rs::{chunk_tau,add_vtau}; rust_test=ferric-pbc/tests/pbc_kxcgrad_mgga.rs::fixed_density_xc_force_matches_fd_of_exc; registry=pbc-mgga -->
+
+**Gamma.** The Gamma energy evaluates @eq:pbc-xc-tau with real AOs
+(`ferric-pbc/src/dft.rs::PeriodicXc`). The Gamma force and stress are the mesh
+code on a $1\times1\times1$ mesh (`ferric-pbc/src/gamma_mgga.rs`). Exact exchange in a hybrid
+meta-GGA is linear in the energy and adds the terms of sections @sec:forces and
+@sec:exchange-divergence-rsh-derivatives.
+
 ## What is proven and what is not {#periodic-xc-limits}
 
 The proof's functional is invented, with every derivative nonzero, and its grid has
 five arbitrary points per atom. The identities hold for any functional, points and
 weights, so neither has to be physical. The proof does not cover these:
 
-- The density floor. Below it the code sets $v_\rho$, $v_\sigma$ to zero while the
+- The density floor. Below it the code sets $v_\rho$, $v_\sigma$ and $v_\tau$ to zero while the
   energy keeps libxc's value, so the potential and the derivatives omit the
   contribution of those points.
 - The AO extent screen (`ao_threshold`, $10^{-15}$).

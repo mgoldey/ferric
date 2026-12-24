@@ -2531,6 +2531,21 @@ CASES = [
                 "volume_response = 0 * np.eye(3)",
                 "[FAIL] (claim xc-strain)",
             ),
+            (
+                "(d1[k, i].conj() * (0.5 * wts * vt[s]))",
+                "(d1[k, i].conj() * (wts * vt[s]))",
+                "[FAIL] (claim mgga-vxc-bloch)",
+            ),
+            (
+                "+= -1 / NK * wts * vt[s] * t[mu].real",
+                "+= -2 / NK * wts * vt[s] * t[mu].real",
+                "[FAIL] (claim mgga-force)",
+            ),
+            (
+                "+= 1 / NK * np.sum(wts * vt[s] * t.sum(0).real)",
+                "+= 2 / NK * np.sum(wts * vt[s] * t.sum(0).real)",
+                "[FAIL] (claim mgga-strain)",
+            ),
         ],
     ),
     (

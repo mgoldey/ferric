@@ -286,8 +286,8 @@ every point has an atom within $D$, so `PeriodicGrid::build` refuses a $D$
 below a bound on the covering radius. The range-separated exchange $K$ of a
 CAM hybrid uses the kernel of section @sec:exchange-divergence. Section
 @sec:periodic-xc derives the quadrature, $V_{xc}(k)$ and the partition-weight
-derivatives in the force and stress. The meta-GGA $\tau$ terms have no proof
-script (registry gap `pbc-mgga`).
+derivatives in the force and stress, and section @sec:periodic-xc-mgga the
+meta-GGA $\tau$ terms.
 
 ## The algorithm {#kpoint-scf-algorithm}
 

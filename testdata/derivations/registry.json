@@ -1355,6 +1355,14 @@
         "scripts/pbc_ewald_pairft_stress_sympy.py"
       ]
     },
+    "pbc-mgga": {
+      "book": [
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-mgga"
+      ],
+      "scripts": [
+        "scripts/pbc_xc_sympy.py"
+      ]
+    },
     "pbc-mp2": {
       "book": [
         "book/src/24-periodic/09-mp2-drpa.md#mp2-drpa",
@@ -2030,9 +2038,6 @@
       "book": [
         "book/src/24-periodic/03-nuclear-attraction.md#nuclear-attraction-ecp"
       ]
-    },
-    "pbc-mgga": {
-      "reason": "the periodic meta-GGA (gamma_mgga.rs and the k-point tau terms) energy, force and stress have no book derivation and no sympy proof"
     },
     "pbc-stress-xc-ecp-rsgdf": {
       "reason": "step 5 of the stress assembly in 24.8: the XC, ECP and RS-GDF strain terms (stress.rs xc_stress, ecp_strain_term, the strained fit tensors) have no derivation and no proof; they are tested only against finite differences of ferric's own energy",

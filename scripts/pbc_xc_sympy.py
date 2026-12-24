@@ -48,6 +48,16 @@ Claims (each prints "(claim X)"; the script exits nonzero on a mismatch):
         home atom, dW from the image list) and on the uniform grid (anchor =
         the point, dw = w delta_ab).
 
+  tau-variation     Symbolically: one Cartesian term of
+        tau = (1/2 N_k) sum D d_i phi (d_i phi)* varies by -1 Re sum_{mu in A}
+        d_j d_i phi m^i under an atom move; the 1/2 cancels the doubling.
+
+  mgga-vxc-bloch, mgga-force, mgga-strain
+        the three claims above for a closed-shell functional of
+        (rho, sigma, tau) and a polarised one with per-spin tau: V^tau(k),
+        the X1 term with prefactor -1 (X3 and X4 unchanged), and the strain
+        term from m2 with prefactor 1.
+
 The model: a triclinic cell, three atoms, s and p Gaussians, a three-point
 mesh that contains a k != -k pair, random Hermitian D(k), a few arbitrary
 grid points per atom, and a made-up functional with every derivative nonzero.
@@ -70,7 +80,13 @@ build_response_grid, build_strain_grid, eval_strain;
 crates/ferric-pbc/src/grad.rs xc_gradient; crates/ferric-pbc/src/stress.rs
 xc_stress; crates/ferric-pbc/src/kxcgrad.rs and kxcstress.rs (k-points).
 
+For tau, additionally chunk_tau and add_vtau of kxcgrad.rs, kuxcgrad.rs and
+kuxcstress.rs (per spin), gamma_mgga.rs (the 1x1x1 route).
+
 Mutations (each turns the script red; the runner applies them):
+  - the 1/2 of V^tau dropped (mgga-vxc-bloch), the tau force term with the
+    density's prefactor -2 (mgga-force), the tau strain term doubled
+    (mgga-strain);
   - the neighbour list chosen by distance from the cell's origin instead of
     from the point (cell-integral);
   - the slope of the size adjustment dropped (weight-derivative);
@@ -300,6 +316,8 @@ OFFSETS = [RNG.uniform(-1.1, 1.1, (5, 3)) for _ in range(NAT)]
 WRL = [RNG.uniform(0.4, 1.3, 5) for _ in range(NAT)]
 UFRAC = RNG.uniform(0, 1, (9, 3))  # the uniform-grid case: fixed fractional
 CLOSED, POLAR = "closed", "polarised"
+CLOSED_TAU, POLAR_TAU = "closed tau", "polarised tau"
+TAU_KINDS = (CLOSED_TAU, POLAR_TAU)
 UNIFORM = "uniform"
 
 
@@ -457,9 +475,12 @@ def claim_ao_variation():
     p0 = sum(dm[0, n] * sp.conjugate(phi[n]) for n in range(2))
     m0 = sum(dm[0, n] * sp.conjugate(di[n]) for n in range(2))
     drho = sp.diff(sp.expand(bil(ph, ph)), eps).subs(eps, 0)
+    dtau = sp.diff(sp.expand(bil(dph, dph)) / 2, eps).subs(eps, 0)
     dgrad = sp.diff(sp.expand(2 * sp.re(sp.expand(bil(dph, ph)))), eps).subs(eps, 0)
     ok = sp.expand(drho + 2 * sp.re(sp.expand(dj * p0))) == 0
     ok &= sp.expand(dgrad + 2 * sp.re(sp.expand(dij * p0 + dj * m0))) == 0
+    tau_ok = sp.expand(dtau + sp.re(sp.expand(dij * m0))) == 0
+    check("tau-variation", bool(tau_ok), "one Cartesian term: -1 Re, not -2")
     # Strain moments on an explicit p-type Gaussian.
     al = sp.Rational(7, 10)
     e = sp.Matrix(3, 3, sp.symbols("e:9", real=True))
@@ -492,9 +513,22 @@ def make_functional():
     ep += -(rb ** q(4, 3)) * (1 + sbb / (6 + sbb))
     ep += q(3, 10) * sab * ra / (2 + rb) - q(1, 5) * ra * rb / (1 + ra + rb)
     cv, pv = (ra, saa), (ra, rb, saa, sab, sbb)
-    closed = sp.lambdify(cv, [ec] + [sp.diff(ec, v) for v in cv], "numpy")
-    polar = sp.lambdify(pv, [ep] + [sp.diff(ep, v) for v in pv], "numpy")
-    return {CLOSED: closed, POLAR: polar}
+    ta, tb = sp.symbols("ta tb", positive=True)
+    # tau enters through rho- and sigma-dependent factors, with a cross-spin
+    # term, so every mixed derivative is nonzero.
+    ect = ec + q(1, 4) * ta * ra / (1 + ra) - ta**2 / (3 + ta + saa)
+    ept = ep + q(1, 4) * ta * ra / (1 + ra) - q(1, 3) * tb * rb / (2 + rb + sbb)
+    ept += q(1, 6) * ta * tb / (1 + ta + saa)
+    forms = {
+        CLOSED: (ec, cv),
+        POLAR: (ep, pv),
+        CLOSED_TAU: (ect, (*cv, ta)),
+        POLAR_TAU: (ept, (*pv, ta, tb)),
+    }
+    return {
+        kind: sp.lambdify(v, [f] + [sp.diff(f, x) for x in v], "numpy")
+        for kind, (f, v) in forms.items()
+    }
 
 
 FUNC = make_functional()
@@ -593,9 +627,10 @@ def energy(pos, lat, dms, spin, gridkind="atom", ddm=None):
         for q, f in enumerate([v, *g]):
             vals[0, :, q, m] = (f @ cos.T).T
             vals[1, :, q, m] = (f @ sin.T).T
-    rho, grad = [], []
+    rho, grad, tau = [], [], []
     for s, dk in enumerate(dms):
         r, gr = np.zeros(npt, complex), np.zeros((3, npt), complex)
+        t = np.zeros(npt, complex)
         for k in range(NK):
             dr, di = dk[k].real.astype(complex), dk[k].imag.astype(complex)
             if ddm is not None:
@@ -617,19 +652,24 @@ def energy(pos, lat, dms, spin, gridkind="atom", ddm=None):
             r += bil(0, 0) / NK
             for i in _3:
                 gr[i] += (bil(i + 1, 0) + bil(0, i + 1)) / NK
+                t += 0.5 * bil(i + 1, i + 1) / NK
         rho.append(r)
         grad.append(gr)
-    return np.sum(wts * _eps(spin, rho, grad)[0])
+        tau.append(t)
+    return np.sum(wts * _eps(spin, rho, grad, tau)[0])
 
 
-def _eps(spin, rho, grad):
+def _eps(spin, rho, grad, tau):
+    """[e, de/drho.., de/dsigma.., de/dtau..] at every point."""
+    ts = tau if spin in TAU_KINDS else []
+
     def dot(x, y):
         return (x * y).sum(axis=0)
 
-    if spin == CLOSED:
-        return FUNC[CLOSED](rho[0], dot(grad[0], grad[0]))
+    if len(rho) == 1:
+        return FUNC[spin](rho[0], dot(grad[0], grad[0]), *ts)
     sig = [dot(grad[0], grad[0]), dot(grad[0], grad[1]), dot(grad[1], grad[1])]
-    return FUNC[POLAR](rho[0], rho[1], *sig)
+    return FUNC[spin](rho[0], rho[1], *sig, *ts)
 
 
 # ----------------------------------------------------------------------------
@@ -703,9 +743,13 @@ def analytic(dms, spin, gridkind="atom"):
     grad = [
         sum(2 * (d1[k] * p[k][None]).sum(1).real for k in range(NK)) / NK for p in pk
     ]
-    ker = _eps(spin, rho, grad)
+    tau = [
+        sum(0.5 * (d1[k] * m[k]).sum((0, 1)).real for k in range(NK)) / NK for m in mk
+    ]
+    ker = _eps(spin, rho, grad, tau)
     eps = ker[0]
-    if spin == CLOSED:
+    vt = ker[len(ker) - len(dms) :] if spin in TAU_KINDS else None
+    if len(dms) == 1:
         vr, cv = [ker[1]], [2 * ker[2] * grad[0]]
     else:
         vr = [ker[1], ker[2]]
@@ -721,6 +765,8 @@ def analytic(dms, spin, gridkind="atom"):
             for i in _3:
                 h = (phi[k].conj() * (wts * cv[s][i])) @ d1[k, i].T
                 v = v + h + h.conj().T
+                if vt is not None:
+                    v = v + (d1[k, i].conj() * (0.5 * wts * vt[s])) @ d1[k, i].T
             vs.append(v)
             p, md = pk[s][k], mk[s][k]
             for j in _3:
@@ -729,12 +775,19 @@ def analytic(dms, spin, gridkind="atom"):
                     t = t + cv[s][i] * (d2[k, j, i] * p + d1[k, j] * md[i])
                 for mu in range(NAO):
                     a_pt[:, AT[mu], j] += -2 / NK * wts * t[mu].real
+                if vt is not None:
+                    t = sum(d2[k, j, i] * md[i] for i in _3)
+                    for mu in range(NAO):
+                        a_pt[:, AT[mu], j] += -1 / NK * wts * vt[s] * t[mu].real
             for a in _3:
                 for b in _3:
                     t = vr[s] * m1[k, a, b] * p
                     for i in _3:
                         t = t + cv[s][i] * (m2[k, i, a, b] * p + m1[k, a, b] * md[i])
                     strain_ao[a, b] += 2 / NK * np.sum(wts * t.sum(0).real)
+                    if vt is not None:
+                        t = sum(m2[k, i, a, b] * md[i] for i in _3)
+                        strain_ao[a, b] += 1 / NK * np.sum(wts * vt[s] * t.sum(0).real)
         vxc.append(vs)
     x1 = a_pt.sum(axis=0)
     x3, x4 = np.zeros((NAT, 3)), np.zeros((NAT, 3))
@@ -750,6 +803,7 @@ def analytic(dms, spin, gridkind="atom"):
 # Claims on the full model
 # ----------------------------------------------------------------------------
 CASES = [(CLOSED, 1), (POLAR, 2)]
+TAU_CASES = [(CLOSED_TAU, 1), (POLAR_TAU, 2)]
 
 
 def claim_vxc(name="vxc-bloch", cases=CASES):
@@ -832,6 +886,9 @@ def main():
     claim_vxc()
     claim_force()
     claim_strain()
+    claim_vxc("mgga-vxc-bloch", TAU_CASES)
+    claim_force("mgga-force", TAU_CASES)
+    claim_strain("mgga-strain", TAU_CASES)
     if FAILURES:
         print(f"{len(FAILURES)} FAILED: {FAILURES}")
         sys.exit(1)
