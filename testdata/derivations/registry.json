@@ -1971,6 +1971,14 @@
       "scripts": [
         "scripts/rpa_gradient_sympy.py"
       ]
+    },
+    "ks-zvector-null-mode": {
+      "book": [
+        "book/src/15-correlated-gradients/04-ks-zvector.md#ks-zvector-null-mode"
+      ],
+      "scripts": [
+        "scripts/ks_zvector_sympy.py"
+      ]
     }
   },
   "gaps": {
@@ -1997,12 +2005,6 @@
       "reason": "the per-spin factorization of ferric-cc/src/u_ccsd.rs::update_amps (PySCF uccsd.update_amps: per-spin F, the six W_ovvo ring blocks, the ladders) is not displayed in the book or transcribed in a script; u-ccsd proves the amplitude blocks, the energy split and the (T) classes, and the residual itself is held to the spin-orbital ccsd_uhf_spin_orbital solver amplitude by amplitude in Rust",
       "book": [
         "book/src/16-coupled-cluster/08-uccsd.md#uccsd-equations"
-      ]
-    },
-    "ks-zvector-null-mode": {
-      "reason": "the null-mode projection of the KS Z-vector solve (zvector_ks.rs) has no sympy claim; ks_zvector_sympy.py proves the RKS/UKS/ROKS response equations on models without a null mode",
-      "book": [
-        "book/src/15-correlated-gradients/04-ks-zvector.md#ks-zvector"
       ]
     },
     "linlccd-local": {

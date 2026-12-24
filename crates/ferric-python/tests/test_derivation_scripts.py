@@ -2900,6 +2900,16 @@ CASES = [
                 "return alpha + closed",
                 "FAIL Z4 ROKS",
             ),
+            (
+                "sgt = s0 @ model.gen.T",
+                "sgt = model.gen.T",
+                "FAIL Z5 UKS: the state breaks the symmetry and H u = 0",
+            ),
+            (
+                "def claim_z5_symbols(dropped_scale=1)",
+                "def claim_z5_symbols(dropped_scale=-1)",
+                "FAIL Z5 symbols",
+            ),
         ],
     ),
     (

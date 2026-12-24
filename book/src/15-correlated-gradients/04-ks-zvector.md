@@ -1,6 +1,6 @@
 # Kohn–Sham Z-vector for post-SCF corrections {#ks-zvector}
 
-<!-- status: ready; registry: ks-zvector -->
+<!-- status: ready; registry: ks-zvector, ks-zvector-null-mode -->
 
 A many-body dispersion energy evaluated from a converged Kohn–Sham density
 has the same problem as MP2 on Hartree–Fock orbitals. It depends on the
@@ -349,25 +349,161 @@ the trial densities are small.
 | UKS | $vo$ per spin, coupled through $\delta J$ of the total density | $-2V_{vo}$ per spin | $\tfrac12$ |
 | ROKS | $vc$, $vo$, $oc$ | $-(4V_{vc}, 2V_{vo}, 2V_{oc})$ | $\tfrac12$ |
 
-For a linear ²Π radical the Hessian has a null mode: rotation about the
-molecular axis mixes the degenerate orbitals without changing the energy.
-The open-shell solvers detect it and project it out. The closed-shell solve
-has no such projection, so a closed-shell reference with a near-null mode
-ends in the curvature error.
+## The axis-rotation null mode {#ks-zvector-null-mode}
 
-The test is on the axis-rotation mode $u$, the occupied-virtual part of the
-rotation generator, normalized. It counts as the null mode when its
-gap-metric Rayleigh quotient $u\cdot Hu/u\cdot Mu$ is below $0.05$ in
-magnitude (`ferric-scf/src/zvector_ks.rs::NULL_RAYLEIGH_TOL`). Then, if
-$|\mathrm{rhs}\cdot u|/\lVert\mathrm{rhs}\rVert \le 10^{-3}$
-(`ferric-scf/src/zvector_ks.rs::NULL_RHS_TOL`), $u$ is projected out of the
-right-hand side and of every iterate, so $Z_u = 0$. A larger overlap is
-refused: the property is then not invariant under the axis rotation, and
-its derivative is not determined by the Z-vector equation. Setting
-$Z_u = 0$ is exact in the symmetric limit, where a symmetric property has no
-right-hand side along $u$ and $u\cdot\partial F/\partial R = 0$. The
-diagnostics are returned as
-`ferric-scf/src/zvector_ks.rs::NullModeDiagnostics`.
+Take the OH radical. Three electrons sit in its two π orbitals, so one spin
+fills $\pi_x$ and leaves $\pi_y$ empty. Any other direction around the axis
+would do as well, and the energy is the same for all of them. The
+Kohn–Sham state is one point on a circle of equal-energy states. Moving
+along the circle is an occupied–virtual rotation, and it costs nothing, so
+the orbital Hessian has a zero eigenvalue. The equation $HZ = b$ then has
+either no solution or infinitely many. This section shows that the
+relaxation term is still well defined, and why the solver may drop the
+mode.
+
+### The mode {#ks-zvector-null-mode-generator}
+
+Let $\mathbf n$ be the axis and $\Lambda = (\mathbf n\times\mathbf r)\cdot\nabla$ the
+generator of a rotation of the electrons about it, with $\mathbf r$ measured
+from a nucleus on the axis. Every nucleus lies on the axis, so $\Lambda$ maps
+each AO shell onto itself:
+
+$$ \Lambda\chi_\mu = \sum_\nu G_{\mu\nu}\chi_\nu . $$
+
+`ferric-scf/src/zvector_ks.rs::axis_rotation_generator` fits each shell block of
+$G$ to AO values and gradients on a sphere, and refuses a fit residual above
+$10^{-10}$. A rotated orbital $\Lambda\psi_i = \sum_\mu C_{\mu i}\Lambda\chi_\mu$
+has the coefficients $\delta\mathbf C = G^{\mathsf T}\mathbf C$. Write them in the
+MO basis, $\delta\mathbf C = \mathbf C\kappa$, and multiply by
+$\mathbf C^{\mathsf T}S$:
+
+$$ \kappa = \mathbf C^{\mathsf T}SG^{\mathsf T}\mathbf C . $$
+
+$\Lambda$ is anti-Hermitian, $\langle\Lambda\chi_\mu|\chi_\nu\rangle = -\langle\chi_\mu|\Lambda\chi_\nu\rangle$,
+which reads $GS = -SG^{\mathsf T}$. So $\kappa$ is antisymmetric, as a rotation
+must be. Its density-changing blocks, stacked and normalized, are the mode
+
+$$ u_{pq} \propto \big(\mathbf C_p^{\mathsf T}SG^{\mathsf T}\mathbf C_q\big), \qquad pq = vo \text{ per spin (UKS)}, \quad vc,\ vo,\ oc \text{ (ROKS)} . \label{eq:ks-zvector-null-mode} $$
+
+It is absent when every occupied π orbital has its partner occupied, or in a
+Σ state: the rotation then mixes occupied orbitals only.
+`ferric-scf/src/zvector_ks.rs::axis_rotation_mode` returns none if
+$\max|u|$ before normalization is below $10^{-8}$.
+
+### Three zeros {#ks-zvector-null-mode-zeros}
+
+**$Hu = 0$.** Rotate the converged orbitals by an angle $\theta$. The energy
+functional is invariant, so the rotated orbitals are converged too:
+$F_{ai}(\theta) = 0$ for every $\theta$. Differentiate at $\theta = 0$. The
+occupied–occupied and virtual–virtual parts of $\kappa$ mix elements of
+$F_{ai}$ among themselves, and those are zero. What is left is the
+occupied–virtual part, $(Hu)_{ai} = 0$.
+
+**$b\cdot u = 0$.** The right-hand side is $b = -cV_{vo}$, and
+$c\,\kappa\cdot V_{vo}$ is the change of $Q$ under $\kappa$. A property that is
+invariant under the rotation, such as the MBD energy, does not change. So
+$b$ is orthogonal to $u$, and $HZ = b$ has solutions $Z_\perp + \beta u$ with
+any $\beta$.
+
+**$u\cdot\partial_xF = 0$.** By $F_{ai} = c^{-1}\partial E/\partial\kappa_{ai}$, this
+product is $c^{-1}\,\partial_\theta\partial_xE$, the change of a force
+component of the SCF energy when the electrons turn about the axis. For a
+displacement $x$ along the axis the molecule stays linear, $E$ does not
+depend on $\theta$ at any $x$, and the derivative vanishes. For a displacement
+perpendicular to the axis, turning the electrons by $\theta$ is the same as
+turning the displacement by $-\theta$. The force along
+$(\cos\theta, -\sin\theta)$ is $g_x\cos\theta - g_y\sin\theta$, so the derivative is
+$-g_y$, the other perpendicular force. A state with real π orbitals keeps
+the two mirror planes through the axis, one containing the occupied orbital
+and one perpendicular to it. They make both perpendicular forces zero.
+
+With the three zeros the relaxation term does not depend on $\beta$:
+
+$$ (Z_\perp + \beta u)\cdot\partial_xF = Z_\perp\cdot\partial_xF . $$
+
+The same holds on the other side of the argument. The orbital response
+$H\kappa^x = -\partial_xF$ is fixed only up to a multiple of $u$, a turn of the
+state about the axis, and $Q$ does not see it. The solver takes $\beta = 0$.
+
+### The projected solve {#ks-zvector-null-mode-projected}
+
+With $P = \mathbf 1 - uu^{\mathsf T}$ the solver treats
+
+$$ PHP\,Z = Pb, \qquad PZ = Z . $$
+
+`ferric-scf/src/zvector_ks.rs::project_out` acts on the right-hand side, on
+every Hessian product and on every preconditioned residual. All conjugate
+gradient vectors then stay in the range of $P$, where $PHP$ is positive
+definite if $u$ is the only null mode, and the effective preconditioner
+$PM^{-1}P$ is symmetric.
+
+<!-- excerpt: ferric-scf/src/zvector_ks.rs::project_out -->
+```rust
+let d = inner_blocks(u, x); // u . x
+for (xk, uk) in x.iter_mut().zip(u) {
+    xk.scaled_add(-d, uk); // x - (u . x) u
+}
+```
+
+### When the symmetry is only approximate {#ks-zvector-null-mode-approximate}
+
+The XC grid is not invariant under a rotation, so the computed energy has a
+slightly uneven circle. What does the projection then cost? Split the space
+into $u$ and its complement:
+
+$$ H = \begin{pmatrix}\lambda & w^{\mathsf T}\\ w & A\end{pmatrix}, \qquad b = \begin{pmatrix}\beta_u\\ b_\perp\end{pmatrix}, \qquad \partial_xF = \begin{pmatrix}\varphi\\ f_\perp\end{pmatrix} . $$
+
+The projected solve gives $b_\perp\cdot A^{-1}f_\perp$. Eliminate the
+complement from the full equation, and the difference is one term with the
+Schur complement of $A$ in the denominator:
+
+$$ b\cdot H^{-1}\partial_xF - b_\perp\cdot A^{-1}f_\perp = \frac{\big(\beta_u - w\cdot A^{-1}b_\perp\big)\big(\varphi - w\cdot A^{-1}f_\perp\big)}{\lambda - w\cdot A^{-1}w} . \label{eq:ks-zvector-null-schur} $$
+
+Let the breaking be of size $\eta$. The three zeros make $\lambda$, $w$,
+$\beta_u$ and $\varphi$ all of order $\eta$. The numerator is of order
+$\eta^2$ and the denominator of order $\eta$, so the dropped term is of order
+$\eta$ whatever the sign of $\lambda$. The full solve would keep a ratio of two
+grid errors and, for $\lambda < 0$, conjugate gradient would stop with the
+curvature error.
+
+(@eq:ks-zvector-null-schur) also shows when projection would be wrong. If the
+property is not invariant, $\beta_u$ is of order one and the dropped term
+grows as $\varphi/\lambda$, a ratio of two grid errors.
+`ferric-scf/src/zvector_ks.rs::accept_null_mode` therefore makes two tests:
+
+| Test | Constant | Outcome |
+|---|---|---|
+| $\lvert u\cdot Hu/u\cdot Mu\rvert < 0.05$, $M$ the gap preconditioner | `ferric-scf/src/zvector_ks.rs::NULL_RAYLEIGH_TOL` | else $u$ is an ordinary direction and nothing is projected |
+| $\lvert b\cdot u\rvert/\lVert b\rVert \le 10^{-3}$ | `ferric-scf/src/zvector_ks.rs::NULL_RHS_TOL` | else an error: the derivative is not determined by the Z-vector equation |
+
+The diagnostics are returned as
+`ferric-scf/src/zvector_ks.rs::NullModeDiagnostics`. The open-shell solvers
+do this. The closed-shell solve has no such projection, so a closed-shell
+reference with a near-null mode ends in the curvature error.
+
+> **Verified equations @eq:ks-zvector-null-mode and @eq:ks-zvector-null-schur** · the null mode and its projection
+>
+> A model of σ functions and $(x, y)$ π pairs with exactly invariant
+> integrals and one π electron, UKS and ROKS: $Hu = 0$, $b\cdot u = 0$, and
+> $u\cdot\partial_xF = 0$ for the stretch and both bends. The caller's part plus
+> the projected relaxation equals a Richardson difference of $Q$ with the SCF
+> re-solved. (@eq:ks-zvector-null-schur) and its order in $\eta$ hold in
+> symbols, and a symmetry-breaking term in the ROKS model shows the linear
+> error. A property that is not invariant exceeds the overlap bar.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/ks_zvector_sympy.py`, claim Z5 |
+> | Negative control | the runner builds the mode without the overlap matrix, and flips the sign of the Schur term |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-scf/src/zvector_ks.rs::{axis_rotation_mode,accept_null_mode,project_out,solve_relaxation}` |
+> | Code test | `projected_z_has_no_null_mode_component` in `crates/ferric-scf/src/zvector_ks.rs` |
+>
+> <!-- verified: id=ks.zvector.null-mode; script=scripts/ks_zvector_sympy.py; claim=Z5; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/zvector_ks.rs::{axis_rotation_mode,accept_null_mode,project_out,solve_relaxation}; rust_test=ferric-scf/src/zvector_ks.rs::projected_z_has_no_null_mode_component; registry=ks-zvector-null-mode -->
+
+The proof covers the algebra. It does not cover the value $0.05$, which rests
+on the measurements of section @sec:ks-zvector-proven, or the fitted $G$ of a real basis, which the
+code checks by its own residual.
 
 ## Refused inputs {#ks-zvector-refused-inputs}
 
@@ -408,7 +544,7 @@ the RKS gradient to $3.0\times10^{-14}$ and $2.7\times10^{-14}$.
 
 ### What is proven and what is not {#ks-zvector-proven}
 
-`scripts/ks_zvector_sympy.py` holds five claims:
+`scripts/ks_zvector_sympy.py` holds six claims:
 
 | Claim | What it checks |
 |---|---|
@@ -417,6 +553,7 @@ the RKS gradient to $3.0\times10^{-14}$ and $2.7\times10^{-14}$.
 | Z2 | the coded central-difference contraction against the same $\sum Z\cdot\partial_xF$, and its $O(t^2)$ error, with and without XC |
 | Z3 | the UKS solve and contraction against the finite difference, and the $\alpha = \beta$ limit |
 | Z4 | the ROKS three-block solve, the symmetry of the transcribed product, and the contraction against the finite difference, with the closed-open cross term of the fixed path as a negative control |
+| Z5 | the axis-rotation null mode of section @sec:ks-zvector-null-mode: the three zeros, the projected solve for UKS and ROKS, and the first-order error under broken symmetry |
 
 The null-mode threshold rests on measurements recorded in the code
 (`ferric-scf/src/zvector_ks.rs::NULL_RAYLEIGH_TOL`). On OH, CH and NO at
@@ -429,9 +566,9 @@ measured is $0.127$, the negative second mode of the CH UKS saddle. The
 threshold $0.05$ sits 5 times above the first and 2.5 times below the
 second. The softest eigenvector is the axis rotation to $|\cos| \ge 0.99999$.
 The grid lifts the exact continuum zero only through its anisotropy, so the
-sign of the quotient is grid noise. The sympy claims do not cover the
-null-mode projection. Unit tests in the `degenerate_somo_investigation`
-module of `crates/ferric-scf/src/zvector_ks.rs` do:
+sign of the quotient is grid noise. Claim Z5 proves the projection on a
+model. On real molecules it is tested by the `degenerate_somo_investigation`
+module of `crates/ferric-scf/src/zvector_ks.rs`:
 `axis_mode_is_the_softest_hessian_direction`,
 `projected_z_has_no_null_mode_component` and
 `non_axisymmetric_property_is_refused`; the measurement itself is the
@@ -441,7 +578,7 @@ ignored test `measure_open_shell_hessian_null_mode`.
 
 | Source | What it gives |
 |---|---|
-| `scripts/ks_zvector_sympy.py`, claims Z0 to Z4 | the proofs |
+| `scripts/ks_zvector_sympy.py`, claims Z0 to Z5 | the proofs |
 | module documentation of `crates/ferric-scf/src/zvector_ks.rs` | the scope and refusals |
 | section @sec:lagrangian-zvector | the Lagrangian argument |
 
