@@ -174,9 +174,12 @@ def test_diis_size(name, water, nh2, b631g):
 def test_trah_trigger(name, water, nh2, b631g):
     run = ks(name)
     mol = water if name == "dft" else nh2
+    # Without the density-fitted pre-stage, which leaves the closed-shell run
+    # too few iterations for the counts to differ.
+    kw = TIGHT | ({"df_guess": False} if name == "dft" else {})
     _same_state_new_path(
-        lambda: run(mol, b631g, **TIGHT),
-        lambda: run(mol, b631g, trah_trigger=0.5, **TIGHT),
+        lambda: run(mol, b631g, **kw),
+        lambda: run(mol, b631g, trah_trigger=0.5, **kw),
     )
     with pytest.raises(ValueError, match="trah_trigger must be a positive number"):
         run(mol, b631g, trah_trigger=0.0)

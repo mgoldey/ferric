@@ -103,15 +103,16 @@ def test_dense_bse_refused_before_the_scf(system, fn):
     # cc-pVDZ water: nocc=5, nvir=19, (ia)=95; the dense matrices need
     # 95^2 * 8 B per matrix (72 kB; 1 for TDA, 8 for the full problem), the
     # all-MO b_full 84*24*24*8 = 387 kB. 100 kB fits neither, so b_full is
-    # what is named; 0.00045 GiB (483 kB) fits b_full and the TDA matrix but
-    # not the full problem's eight (578 kB).
+    # what is named; 0.0005 GiB (537 kB) fits b_full with the two
+    # inverse-dielectric matrices in memory beside it (500 kB) and the TDA
+    # matrix, but not the full problem's eight (578 kB).
     out, events = scf_events(lambda: run(mol, bs, aux, memory_budget_gb=1e-4))
     assert isinstance(out, ferric.MemoryBudgetError), out
     assert isinstance(out, RuntimeError)
     assert "before the reference SCF" in str(out) and "b_full" in str(out)
     assert events == []
     if fn == "run_bse_full":
-        out, events = scf_events(lambda: run(mol, bs, aux, memory_budget_gb=4.5e-4))
+        out, events = scf_events(lambda: run(mol, bs, aux, memory_budget_gb=5e-4))
         assert isinstance(out, ferric.MemoryBudgetError), out
         assert 'solver="davidson"' in str(out) and "(ia) matrices" in str(out)
         assert events == []
