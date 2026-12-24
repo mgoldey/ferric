@@ -243,6 +243,9 @@ impl PreparedSystem {
     ///
     /// A reference of another molecule in a basis of the same size (or of
     /// another geometry) is not detected.
+    ///
+    /// The stage that asks starts here, so the integrals the SCF kept give up
+    /// their memory when it needs them ([`crate::incore_jk::lend_store`]).
     pub fn check_reference(&self, scf: &ScfResult) -> Result<(), FerricError> {
         use crate::result::Spin;
         let beta = (scf.mos_beta.is_some(), scf.eps_beta.is_some());
@@ -275,6 +278,7 @@ impl PreparedSystem {
                  {nbasis} functions"
             ));
         }
+        crate::incore_jk::lend_store(&self.bounds);
         Ok(())
     }
 

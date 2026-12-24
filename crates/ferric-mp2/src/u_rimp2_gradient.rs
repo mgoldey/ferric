@@ -701,6 +701,7 @@ pub(crate) fn u_terms_gradient_timed(
         overlap_deriv_contract,
     };
     let (nocc_a, nocc_b) = check_reference(mol, uhf, corr, bounds.op, obs)?;
+    ferric_scf::incore_jk::lend_store(bounds);
     let uhf = &*uhf.retained()?;
     for (eps, nocc) in [
         (Some(&uhf.eps_alpha), nocc_a),

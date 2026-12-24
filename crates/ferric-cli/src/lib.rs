@@ -1774,6 +1774,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     let Some(Energy::OnReference(run)) = methods::entry(method).energy else {
         unreachable!("every other kind of energy returned above");
     };
+    ferric_scf::incore_jk::lend_store(bounds);
     run(PostScf {
         cfg: &cfg,
         sys: &sys,
