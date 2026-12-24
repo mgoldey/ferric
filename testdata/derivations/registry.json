@@ -1373,6 +1373,15 @@
         "scripts/hf_energy_sympy.py"
       ]
     },
+    "pbc-ecp": {
+      "book": [
+        "book/src/24-periodic/03-nuclear-attraction.md#nuclear-attraction-ecp",
+        "book/src/24-periodic/03-nuclear-attraction.md#nuclear-attraction-ecp-derivatives"
+      ],
+      "scripts": [
+        "scripts/pbc_ecp_sympy.py"
+      ]
+    },
     "pbc-mp2": {
       "book": [
         "book/src/24-periodic/09-mp2-drpa.md#mp2-drpa",
@@ -2041,12 +2050,6 @@
       "reason": "linlccd with [local] (amplitude threshold): cc_triples_weights_and_linlccd_spin_adaptation_sympy.py proves the eps = 0 equations only; the pair gate and the truncation have no derivation or claim, and the Rust anchors are at eps = 0",
       "book": [
         "book/src/16-coupled-cluster/07-local-cc.md#local-cc-amplitude-threshold-linlccd"
-      ]
-    },
-    "pbc-ecp": {
-      "reason": "the periodic ECP lattice sum V_ECP(k) = sum_L e^{ikL} V^L, its transpose symmetry and the supercell unfolding are written down in 24.3, but the ECP energy, force and strain terms have no sympy proof (ferric-pbc/src/ecp.rs)",
-      "book": [
-        "book/src/24-periodic/03-nuclear-attraction.md#nuclear-attraction-ecp"
       ]
     },
     "pbc-stress-xc-ecp-rsgdf": {

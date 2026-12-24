@@ -256,7 +256,7 @@ $$
 | 2 | each reciprocal energy: $-\delta_{ab}E + \Omega^{-1}\sum_{\mathbf G}[v'(-2G_aG_b)\Phi + v\,d\Phi]$, with $d\Phi$ from the pair-transform strain | `ferric-pbc/src/pair_ft.rs::pair_ft_strain_chunked` |
 | 3 | overlap-coupled terms: the force's matrix $M$ contracted with per-image pair vectors | `ferric-pbc/src/stress.rs::gamma_rhf_stress` |
 | 4 | Madelung: $-\tfrac\alpha2\sum_\sigma\operatorname{tr}(D_\sigma SD_\sigma S)\,dv_M/d\varepsilon$ | `ferric-pbc/src/ewald.rs::madelung_strain` |
-| 5 | XC, ECP and RS-GDF terms | `ferric-pbc/src/stress.rs::xc_stress`, `ferric-pbc/src/stress.rs::ecp_strain_term`; XC in section @sec:periodic-xc-strain, the others not derived here |
+| 5 | XC, ECP and RS-GDF terms | `ferric-pbc/src/stress.rs::xc_stress`, `ferric-pbc/src/stress.rs::ecp_strain_term`; XC in section @sec:periodic-xc-strain, ECP in section @sec:nuclear-attraction-ecp-derivatives, RS-GDF not derived here |
 
 Step 3 is the force's $M$ (Pulay, the $c_0Z_\text{tot}$ term and the Madelung
 $S$ term) with a different derivative of $S$: an overlap element between a
@@ -318,11 +318,12 @@ For s functions $dS/d\varepsilon$ is the $\mathbf G = 0$ case of
 
 **Step 5.** Section @sec:periodic-xc-strain derives the XC strain, in which the
 grid points and weights move with the atoms and the cell (@eq:pbc-xc-strain).
-The ECP strain and the RS-GDF strain (the
+Section @sec:nuclear-attraction-ecp-derivatives derives the ECP strain
+(@eq:pbc-ecp-strain). The RS-GDF strain (the
 three-centre and metric tensors under strain, the fit-derivative of
-@eq:pbc-grad-rsgdf with strained integrals) have no section and no proof
-here. They are tested against finite differences of ferric's own energy
-only, and recorded as gaps in `testdata/derivations/registry.json`.
+@eq:pbc-grad-rsgdf with strained integrals) has no section and no proof
+here. It is tested against finite differences of ferric's own energy
+only, and recorded as a gap in `testdata/derivations/registry.json`.
 
 ## Options {#stress-options}
 
@@ -491,7 +492,7 @@ driver: `with_stress=True` is the stress.
   either J/K).
 - VV10 is refused. Per-functional support is listed in the `stress` row of
   the `[cell]` table in `site/src/reference/input.md`.
-- The ECP and RS-GDF strain terms are not derived on this page.
+- The RS-GDF strain terms are not derived on this page.
 
 ## Sources {#stress-sources}
 

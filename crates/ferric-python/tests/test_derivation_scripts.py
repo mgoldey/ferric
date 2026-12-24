@@ -2606,6 +2606,37 @@ CASES = [
         ],
     ),
     (
+        "pbc_ecp_sympy.py",
+        300,
+        [
+            (
+                "centre = -(bra + ket)",
+                "centre = bra + ket",
+                "[FAIL] (claim ecp-force)",
+            ),
+            (
+                "p[ROWS[:, 1]] + l)",
+                "p[ROWS[:, 1]])",
+                "[FAIL] (claim ecp-strain)",
+            ),
+            (
+                "phases = [np.exp(2j",
+                "phases = [np.exp(-2j",
+                "[FAIL] (claim ecp-weight)",
+            ),
+            (
+                "(2 * l + 1) * f * env",
+                "f * env",
+                "[FAIL] (claim ecp-kernel)",
+            ),
+            (
+                "envelope = radial_k(al, be, ze, ra, rb)",
+                "envelope = al * be / (al + be) * (ra + rb) ** 2",
+                "[FAIL] (claim ecp-screen)",
+            ),
+        ],
+    ),
+    (
         "dft_becke_weight_grad_sympy.py",
         120,
         [
