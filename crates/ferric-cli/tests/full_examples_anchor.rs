@@ -9,9 +9,9 @@
 //! after removing the fields that are not results: wall-clock times, the
 //! timestamp, memory high-water marks, and the `run_start` fields that echo a
 //! key *as written* (an omitted `ri_j_precision` is logged as `null` with
-//! source `default`, the written one as `"f32"` with source `explicit`; the
+//! source `default`, the written one as `"f64"` with source `explicit`; the
 //! resolved precision is compared), and the labels that say why a value was
-//! chosen (`precision_source`, "requested f32: default" against "explicit",
+//! chosen (`precision_source`, "requested f64: default" against "explicit",
 //! "[default]" against "[explicit grid keys]" in the certificate). The
 //! free-atom guess SCFs interleave their records, so the logs are compared as
 //! multisets of records with `seq` removed; every record still carries its
@@ -119,8 +119,8 @@ const VOLATILE: &[&str] = &[
     // The auto budget is 0.8 x the RAM available at that moment.
     "memory_budget_bytes",
     "build_seconds",
-    // Why a value was chosen ("default", "explicit", "geometry-task
-    // default", "ri-jk default"); the value itself is compared.
+    // Why a value was chosen ("default", "explicit"); the value itself is
+    // compared.
     "precision_source",
     // The free-atom guess SCFs of different elements interleave their
     // records, so record order (and with it `seq`) is not reproducible; the
@@ -133,13 +133,7 @@ const VOLATILE: &[&str] = &[
 fn strip_labels(s: &str) -> String {
     let mut out = s.replace(" [explicit grid keys]", " [default]");
     for prec in ["f32", "f64"] {
-        for src in [
-            "default",
-            "explicit",
-            "geometry-task default",
-            "gpu default",
-            "ri-jk default",
-        ] {
+        for src in ["default", "explicit"] {
             out = out.replace(&format!(" (requested {prec}: {src})"), "");
         }
     }

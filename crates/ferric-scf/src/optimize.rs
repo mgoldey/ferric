@@ -601,8 +601,6 @@ fn optimize_rhf(
         rhf_config,
         df_guess,
     } = scf;
-    // Geometry task: an unset `ri_j_precision` resolves to f64 (jagged f32
-    // surface; `RhfConfig::ri_j_task`), an explicit one is kept.
     refuse_internal_coordinates_in_fixed_frame(opt_config.coord_system, rhf_config)?;
     let rhf_config = &rhf_config.for_geometry_task();
     let warm = RefCell::new(ScfWarmStart::new(opt_config.scf_warm_start).with_df_guess(df_guess));
@@ -705,8 +703,6 @@ pub fn optimize_geometry_uhf_with_scf_correction(
     opt_config: &OptimizeConfig,
     mut correction: impl FnMut(&Molecule, &ScfResult) -> Result<(f64, Option<Array2<f64>>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
-    // Geometry task: an unset `ri_j_precision` resolves to f64 (jagged f32
-    // surface; `RhfConfig::ri_j_task`), an explicit one is kept.
     refuse_internal_coordinates_in_fixed_frame(opt_config.coord_system, uhf_config)?;
     let uhf_config = &uhf_config.for_geometry_task();
     let warm = RefCell::new(ScfWarmStart::new(opt_config.scf_warm_start));
@@ -760,8 +756,6 @@ pub fn optimize_geometry_rohf_with_scf_correction(
     opt_config: &OptimizeConfig,
     mut correction: impl FnMut(&Molecule, &ScfResult) -> Result<(f64, Option<Array2<f64>>), FerricError>,
 ) -> Result<OptimizeResult, FerricError> {
-    // Geometry task: an unset `ri_j_precision` resolves to f64 (jagged f32
-    // surface; `RhfConfig::ri_j_task`), an explicit one is kept.
     refuse_internal_coordinates_in_fixed_frame(opt_config.coord_system, rohf_config)?;
     let rohf_config = &rohf_config.for_geometry_task();
     let warm = RefCell::new(ScfWarmStart::new(opt_config.scf_warm_start));

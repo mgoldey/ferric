@@ -186,14 +186,11 @@ fn approximations(
     let route = result.df_jk.as_ref();
     if let Some(r) = route.filter(|r| r.j_aux.is_some()) {
         let a = r.j_aux.as_ref().map_or("", crate::FitBasis::label);
-        // What ran, then what was requested and why (`explicit`, or the
-        // default: f64 for geometry/frequency tasks and beside a fitted ω = 0
-        // K, the recorded `k_aux`).
+        // What ran, then what was requested and why (`explicit`,
+        // `mixed_kernels` or the f64 default).
         let req = crate::df_j::resolve_ri_j_precision(
-            config.ri_j_task,
             config.ri_j_precision,
             crate::df_j::ri_j_site_for_functional(result.mos_alpha.nrows(), result.xc.as_deref()),
-            r.k_aux.is_some(),
         );
         out.push((
             "ri-j",
@@ -217,10 +214,7 @@ fn approximations(
     }
     // The pluggable exchange builder the solver ran: the route's decision,
     // so a `k_builder` that density fitting overrode is not certified.
-    // With `k_builder` unset, the default a restricted solve recorded.
-    let pluggable = scf_jk_route(result, config)
-        .and_then(|r| r.pluggable_k(config.k_builder))
-        .or_else(|| config.k_builder_route.get());
+    let pluggable = scf_jk_route(result, config).and_then(|r| r.pluggable_k(config.k_builder));
     match pluggable {
         Some(KBuilderKind::Link) => out.push(("link", "LinK screened exchange".to_string())),
         Some(KBuilderKind::Cosx) => {

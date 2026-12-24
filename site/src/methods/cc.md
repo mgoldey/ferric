@@ -84,9 +84,9 @@ cc-pVDZ with `cc-pvdz-ri`, RI-CCSD differs from exact-integral CCSD by about
 | Closed-shell (T) | H2O / cc-pVDZ | PySCF `ccsd_t()` | ~1e-6 Ha (test asserts 1e-4) | `ferric-cc/src/ccsd_t_closed_shell.rs::closed_shell_t_h2o_ccpvdz_matches_pyscf` |
 | Streaming vs dense spin-orbital (T) | H2O / cc-pVDZ | ferric's former dense path | 5e-16 Ha | `ferric-cc/src/ccsd_t.rs::streaming_matches_dense_h2o_ccpvdz` |
 
-**Limits.** Closed-shell entry points only in the CLI and Python. The
-spin-adapted (T) rejects spin-orbital amplitudes with a typed error rather
-than mixing conventions.
+**Limits.** Energies only. The reference is RHF for a closed shell and UHF for
+an open shell; ROHF orbitals are refused. The spin-adapted (T) rejects
+spin-orbital amplitudes with a typed error rather than mixing conventions.
 
 ## Particle-particle ladder: dense or RI
 
@@ -341,7 +341,7 @@ finite as the HOMO–LUMO gap closes, where MP2 diverges.
 no other quantum chemistry code implements LinLCCD(hh), so its energy is
 checked against an independent numpy solve of the same equations on PySCF
 density-fitted integrals (H2O and NH3 through the closed-shell path, and UHF
-OH through the library-only open-shell path; agreement ≤1.2e-12 Ha). With
+OH through the open-shell path; agreement ≤1.2e-12 Ha). With
 the ladder off it reduces exactly to RI-MP2, and with exact integrals its
 driver terms reproduce canonical MP2.
 
@@ -398,8 +398,9 @@ Python `ferric.run_double_hybrid(mol, bs, aux, kind="b2plyp")`.
 **B2PLYP is Proven** (Grimme 2006 parameters: 0.53 HF, 0.47 B88, 0.73 LYP,
 0.27 PT2): the total energy matches PySCF built from the definition to
 1.3e-11 Ha on H2O, NH3 and CH4 (cc-pVDZ, def2-SVP), at the flat (75, 110) grid
-and f64 RI-J storage. The CLI's defaults (pruned grid, f32 RI-J) shift the total
-by up to 1.0e-6 Ha.
+and f64 RI-J storage. The CLI runs a different default grid (pruned 75 × 302), so
+a default run carries no anchor; with an f32 RI-J tensor, no longer the default,
+the measured shift was up to 1.0e-6 Ha.
 
 **DSD-PBEP86 is Proven** as the no-dispersion set of Kozuch and Martin 2013
 (0.72 HF, 0.28 PBE exchange, 0.44 P86 correlation, c_os = 0.51, c_ss = 0.36; the

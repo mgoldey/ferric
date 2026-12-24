@@ -86,7 +86,7 @@ one exists; otherwise ferric differences analytic gradients.
 | Reference | Default construction | Agreement |
 |---|---|---|
 | RHF, UHF, ROHF (exact or RI J/K, ECPs allowed) | analytic | RHF ≤ 1.6e-7 Ha/Bohr² vs PySCF analytic; frequencies ≤ 6.9e-4 cm⁻¹ |
-| RKS, UKS: LDA, GGA, global hybrids, exact or RI J/K, ECPs allowed, optionally D3(BJ) (its analytic Hessian is added), unpruned grid | analytic on the moving grid (grid response included) | see the validation row "Analytic closed-shell KS Hessian on the MOVING grid" |
+| RKS, UKS: LDA, GGA, global hybrids, exact or RI J/K, ECPs allowed, optionally D3(BJ) (its analytic Hessian is added), flat or pruned grid | analytic on the moving grid (grid response included); finite differences if the UKS response solve fails | see the validation row "Analytic closed-shell KS Hessian on the MOVING grid" |
 | everything else (ROKS, meta-GGA, VV10, range-separated hybrids, MBD@rsSCS) | finite differences of analytic gradients | same-step vs PySCF 2.4e-7 Ha/Bohr², 7.5e-4 cm⁻¹; HF FD vs analytic 2.75e-5 Ha/Bohr², 0.10 cm⁻¹ (the 5e-3 Bohr step) |
 
 A KS Hessian from PySCF's analytic code differs from ferric's by 5–35 cm⁻¹,
@@ -143,8 +143,8 @@ facts make a trajectory frame usable as a label directly.
   @sec:training-labels-nuclear-gradients-forces (`rhf`, `uhf`, `rohf` or
   `ksdft`), with the grade and agreement given there.
 - The CLI `task = "md"` and the Python `run_aimd` mark their SCF as a
-  geometry task, so an unset `ri_j_precision` resolves to f64
-  (`ferric-cli/src/lib.rs::ri_j_task_for`). The f32 jitter of section
+  geometry task (`ferric-cli/src/lib.rs::ri_j_task_for`), and the default
+  `ri_j_precision` is f64 for every task. The f32 jitter of section
   @sec:reproducibility-and-grades-precision-convergence-defaults-move does
   not enter the trajectory's energies.
 

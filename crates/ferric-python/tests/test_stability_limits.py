@@ -75,7 +75,7 @@ def test_casscf_limits():
         casscf_stability_max_iter=1,
         casscf_stability_max_subspace=4,
     )
-    assert short.stability_verdict == "INDETERMINATE"
+    assert short.stability_verdict == "INDETERMINATE (eigensolver not converged)"
     with pytest.raises(
         ValueError, match="casscf_stability_max_iter must be at least 1"
     ):

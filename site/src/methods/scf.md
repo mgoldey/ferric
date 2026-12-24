@@ -114,40 +114,30 @@ derived in [DFT derivations](./dft-derivations.md).
 
 ### RI-J tensor precision
 
-The RI-J three-index tensor is stored as **f32 by default for single
-points with RI-J alone** and **f64 by default beside a fitted K (RI-JK) and
-for geometry and frequency tasks**
-(`[scf] ri_j_precision = "f32"|"f64"`; Python `ri_j_precision=`, or
-`scf_ri_j_precision=` on drivers with more than one iterative stage;
-library `RhfConfig::ri_j_precision`). Each integral is rounded to the
+The RI-J three-index tensor is stored in **f64 by default**: for every task,
+functional, system size, memory budget and device. **f32 is used only when you
+name it** (`[scf] ri_j_precision = "f32"`; Python `ri_j_precision=`, or
+`scf_ri_j_precision=` on drivers with more than one iterative stage; library
+`RhfConfig::ri_j_precision`; or `dfj-f32` in `[precision] mixed_kernels`), and
+then at every size. The precision is part of the method, so it does not change
+under you as a molecule grows or a machine runs short of memory. (Until
+December 2026 an energy with RI-J alone used f32 by default, and switched to
+f64 where the f32 tensor did not fit.)
+
+With f32 each integral is rounded to the
 nearest f32 once; both RI-J contractions multiply the stored values by f64
 vectors and accumulate in f64, and the fitted density, the metric solve and
-J itself stay f64. The tensor takes half the memory. `"f64"` stores the
-tensor in f64 and reproduces the former default bit for bit (measured:
-identical energies, gradients and iteration counts for water and
-sulfamethoxazole, PBE and B3LYP, and RHF with RI-J). An explicit value
+J itself stay f64. The tensor takes half the memory. An explicit value
 always wins, on every RI-JK tensor layout and MPI rank count (with
 `"f32"` the pair-major tensor builds K and J comes from the f32 RI-J tensor
-beside it). Omitted, the precision is resolved in one place, before the
-RI-JK tensor layout is chosen (`ferric_scf::df_j::resolve_ri_j_precision`,
-from `RhfConfig::ri_j_task` and whether the SCF fits the ω = 0 exchange):
+beside it). The one rule is `ferric_scf::df_j::resolve_ri_j_precision`.
 
-| task | omitted `ri_j_precision` resolves to |
-|---|---|
-| CLI `task = "optimize"` / `"frequencies"`; Python `run_optimize`, `run_optimize_uhf`, `run_optimize_qmmm`, `run_frequencies`, `run_saddle`, `run_irc`; library `optimize_geometry*`, `harmonic_frequencies*`, `optimize_qmmm` | f64 (geometry-task default) |
-| everything else with the ω = 0 exchange density-fitted too (RI-JK: Hartree-Fock, global hybrids, the RI-JK reference of MP2, GW, ...) | f64 (ri-jk default: K is the cost there, and the default pair-major RI-JK tensor contracts J in f64) |
-| everything else (RI-J alone: pure and range-separated functionals, RIJCOSX) | f32, or f64 under a `[gpu]` mode that may build J on the device (it needs the f64 tensor) |
-
-The geometry default is f64 because the f32 surface is jagged (below):
-optimizers and finite-difference Hessians compare energies and gradients at
-nearby geometries, where the f32 jitter is as large as the convergence
-criteria. `ri_j_precision = "f32"` in an optimisation is still honoured.
-
-On one rank, a default f32 tensor that does not fit the budget (8 GiB when none
-is set) or the free memory is replaced by Split-RI-J, which has no tensor and is
-f64 (with a notice). With an explicit `"f32"`, or on several ranks, the tensor
-is read from disk or recomputed with the same rounding instead. An f32 request
-falls back to f64 (with a notice) when `jk_storage` is `disk`/`direct`. The
+Memory decides only where the tensor lives. On one rank, an f64 tensor that does
+not fit the budget (8 GiB when none is set) or the free memory is replaced by
+Split-RI-J, which stores no tensor: the same RI-J in f64, equal to the integral
+threshold (below 1e-9 Ha in the tests). An f32 tensor that is not held (too
+large, or `jk_storage` is `disk`/`direct`) is read from f64 rows, in memory, on
+disk or recomputed, through the same rounding. Both print a notice. The
 free-atom SCFs of the MINAO guess always use f64.
 
 The SCF converges on the operator built from the rounded tensor, so the
@@ -164,30 +154,20 @@ on water and 2.1e-4 Ha/Bohr on sulfamethoxazole, against 5e-7 and 9.5e-7 with
 f64, i.e. an energy jitter of about 2e-7 Ha (water) and 9e-7 Ha
 (sulfamethoxazole) between nearby geometries; at a 5e-3 Bohr step the f32
 residual fell to 3.6e-6 and 2.2e-5 Ha/Bohr. That jitter is the size of the
-optimiser's default energy-change criterion (1e-6 Ha), which is why geometry
-and frequency tasks default to f64; for your own finite-difference work on
-single-point energies, set `ri_j_precision = "f64"`. The precision used and
+optimiser's default energy-change criterion (1e-6 Ha), so do not name f32 for
+geometry work or finite differences. The precision used and
 why is recorded in the certificate (`ri-j` entry: "aux …, f64 tensor storage
-(requested f64: geometry-task default)"; the reason is `explicit`,
-`geometry-task default`, `gpu default` or `default`), the run log (the
+(requested f64: default)"; the reason is `explicit`, `mixed_kernels` or
+`default`), the run log (the
 `run_start` header's `ri_j_precision_resolved` / `ri_j_precision_source` /
-`ri_j_task`, each `ri_j_tensor` record's `precision_source`, plus a
+`ri_j_task`, a label, each `ri_j_tensor` record's `precision_source`, plus a
 `dfj-f32` entry in the precision record) and `result.ri_j_precision` in
 Python.
 
-**The default f32 tensor and memory.** The f32 tensor is held in memory only.
-When the budget or the free memory does not hold it, J comes from Split-RI-J in
-f64 and the run says so on stderr and in the certificate. This is the same RI-J
-without the rounding. An
-energy (and everything correlated on that reference) can therefore move by
-up to ~1e-5 Ha between a run that holds the f32 tensor and one that does
-not: the f32 and f64 tensors of benzene/aug-cc-pVDZ (def2-universal-jkfit)
-give RHF references 5.3e-6 Ha apart and rs-mp2-rpa totals 7.8e-6 Ha apart.
-`ri_j_precision = "f64"` removes that change, but
-energies can still differ in the last bits when the budget changes the
-`jk_storage` tier (with it, the same benzene run agrees to 7e-13 Ha from
-0.12 GiB to an unset budget). The f32 default is kept: it halves the tensor and its error
-is the measured one below.
+The f32 and f64 tensors of benzene/aug-cc-pVDZ (def2-universal-jkfit) give RHF
+references 5.3e-6 Ha apart and rs-mp2-rpa totals 7.8e-6 Ha apart. In f64 the
+same run agrees to 7e-13 Ha from a 0.12 GiB to an unset budget: only the last
+bits follow the `jk_storage` tier.
 
 Measured, def2-SVP, `def2-universal-jkfit`, default grid and thresholds,
 f32 minus f64 (2026-11-07):
@@ -836,13 +816,14 @@ vacuum.
 
 **Gradients.** Analytic nuclear gradients for RHF, UHF, ROHF and KS-DFT
 (including meta-GGA, with grid response), checked against finite differences
-and, for DFT, against PySCF. RI-MP2 and SCS-MP2 also have analytic
-gradients, closed shell only (there is no unrestricted MP2 nuclear gradient).
+and, for DFT, against PySCF. RI-MP2, SCS-MP2 and the attenuated
+variants also have analytic gradients, on RHF and UHF references
+([The MP2 family](./mp2.md)).
 
 **Optimization.** `method.task = "optimize"` for `rhf`, `uhf`, `rohf`,
-`ksdft`, `rimp2`, `scs-mp2`, `oo-rimp2` and `pdep-rpa`
+`ksdft`, `rimp2`, `scs-mp2`, `att-rimp2`, `scs-mp2-2terfc`, `oo-rimp2` and `pdep-rpa`
 (`examples/h2_opt.toml`, `examples/h2-lda-opt.toml`); on an open-shell
-molecule only `uhf`, `rohf` and `ksdft`. Python `ferric.run_optimize` covers
+molecule all of these but `rhf`, `oo-rimp2` and `pdep-rpa`. Python `ferric.run_optimize` covers
 the same SCF and MP2 routes (`reference=`, `xc=`, `dispersion=`, `solvent=`,
 `method="rimp2"`, `"scs-mp2"` (with `c_os=` / `c_ss=`) or `"oo-rimp2"`)
 through the same library drivers. The SCS-MP2 gradient is the relaxed RI-MP2
@@ -877,8 +858,8 @@ translations and rotations projected out. The Hessian is:
   a coupled-perturbed KS solve (all nuclear coordinates solved together, one
   J/K integral pass per iteration).
 - **Central finite differences of the analytic gradient** everywhere else
-  (ROKS, meta-GGA, VV10, range-separated hybrids, KS with an ECP or an
-  external potential, pruned grids, `[dft] dispersion`, RI J/K with an
+  (ROKS, meta-GGA, VV10, range-separated hybrids, KS with an
+  external potential, `[dft] dispersion = "mbd"`, RI J/K with an
   external potential or an ill-conditioned fitting metric, solvent, polarizable
   embedding, g functions, ROHF with an external potential): 6N gradient
   evaluations. The displacement `[frequencies] delta` (default 5e-3 Bohr) is a
@@ -900,12 +881,12 @@ error: ≤ 5e-7 cm⁻¹ against Richardson-extrapolated FD at a tight SCF
 coupled-perturbed KS solve instead of 6N gradients. Against the default
 `"fd"` (step 5e-3 Bohr, default SCF), which `"auto"` ran for KS before, the
 wavenumbers move by ≤ 0.071 cm⁻¹ (water / STO-3G, LDA, PBE, B3LYP). Under
-`"auto"`, ROKS, meta-GGA, VV10, range-separated hybrids, ECPs,
-external potentials, pruned grids, `[dft] dispersion`, COSX, implicit solvent,
+`"auto"`, ROKS, meta-GGA, VV10, range-separated hybrids,
+external potentials, `[dft] dispersion = "mbd"`, COSX, implicit solvent,
 fractional occupations, MOM, and systems whose response AO table (basis
-functions × grid points × 4 for a GGA, 8 bytes each) exceeds 2 GiB (on the
-default 75×110 grid, a GGA above about 8,100 basis functions × atoms, e.g.
-about 30 atoms at def2-SVP) run finite differences; `"analytic-moving-grid"`
+functions × grid points × 4 for a GGA, 8 bytes each) exceeds 2 GiB (a GGA
+above about 67 million basis functions × grid points for RKS, half that for UKS,
+which holds one table per spin) run finite differences; `"analytic-moving-grid"`
 refuses them before the SCF.
 
 For UKS, `"auto"` takes the analytic Hessian at every size: measured
@@ -1024,9 +1005,8 @@ Butane, one thread; TZ is def2-TZVP (184 functions), QZ is def2-QZVP (528).
 
 | `[scf]` setting | What it is | Exact? | Scope |
 |---|---|---|---|
-| *(default)* | exact four-centre J + K: fused LinK (J and K in one pass) for a closed-shell solve, unless the in-core ERI store serves it; the combined direct builder for open shells | yes | all SCF types |
-| `k_builder = "direct"` | Schwarz-screened direct four-centre J + K, also for closed shells | yes | all SCF types |
-| `k_builder = "link"` | LinK: pair-list-screened direct K (closed shell: J in the same pass) | yes (== direct to 9e-12 Ha, butane/def2-SVP) | RHF, UHF, ROHF |
+| `k_builder = "direct"` *(default)* | Schwarz-screened direct four-centre J + K, from the in-core ERI store where `eri = "auto"` takes it | yes | all SCF types |
+| `k_builder = "link"` | LinK: pair-list-screened direct K, with J in the same pass; runs only when named | yes (== direct to 9e-12 Ha, butane/def2-SVP) | RHF, UHF, ROHF |
 | `df_j_aux` / `df_k_aux` | density-fitted J and K (RI-JK) | fitting error, grows with size (see *Kohn–Sham DFT* above) | all SCF types |
 | `k_builder = "cosx"` | seminumerical (COSX) K on a grid; with RI-J active this is RIJCOSX | grid-dependent error, see below | RHF/UHF/ROHF and their Kohn–Sham variants, Coulomb operator only; analytic gradient for all six (see below) |
 | `jk = "rijk"` | RI-J + RI-K for the reference SCF of an MP2-family kind, on `jk_aux` | fitting error, below the RI-MP2 fit error on the matched set (see *MP2*) | MP2-family kinds; the default with `jk` omitted for a closed-shell energy and for `rimp2` / `scs-mp2` / `oo-rimp2` optimizations, whose gradient checks its peak memory against `[memory] budget_gb` first |

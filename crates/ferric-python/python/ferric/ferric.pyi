@@ -1763,10 +1763,8 @@ class RhfResult:
     @property
     def ri_j_precision(self) -> str | None:
         """Storage precision of the RI-J tensor the SCF actually used:
-        ``"f32"`` (f64 accumulation; the default with RI-J alone) or
-        ``"f64"`` (the default beside a fitted K, ``ri_j_precision="f64"``,
-        or an f32 request whose tensor did not fit). ``None`` when J was not
-        density-fitted."""
+        ``"f64"`` (the default) or ``"f32"`` (when named; f64 accumulation).
+        ``None`` when J was not density-fitted."""
         ...
     @property
     def ri_k_precision(self) -> str | None:
@@ -3334,10 +3332,8 @@ class DftResult:
     @property
     def ri_j_precision(self) -> str | None:
         """Storage precision of the RI-J tensor the SCF actually used:
-        ``"f32"`` (f64 accumulation; the default with RI-J alone) or
-        ``"f64"`` (the default beside a fitted K, ``ri_j_precision="f64"``,
-        or an f32 request whose tensor did not fit). ``None`` when J was not
-        density-fitted."""
+        ``"f64"`` (the default) or ``"f32"`` (when named; f64 accumulation).
+        ``None`` when J was not density-fitted."""
         ...
     @property
     def ri_k_precision(self) -> str | None:
@@ -5736,10 +5732,7 @@ def run_rhf(
     Hartree/Bohr). It differentiates the SCF the run built: exact or
     density-fitted J/K, COSX exchange (the final-grid pass is dropped, so
     energy and gradient share the SCF grid), point charges / smeared charges
-    / external field and IEF-PCM solvent. A gradient run is a geometry task:
-    an unset ri_j_precision is "f64" (an explicit one is kept), so pass
-    ri_j_precision="f64" to energy-only runs that must lie on the same
-    surface (finite differences, line searches). An unconverged SCF raises
+    / external field and IEF-PCM solvent. An unconverged SCF raises
     RuntimeError, and so do occupations smearing_sigma leaves fractional.
     ValueError before the SCF: symmetry=True / irrep_nelec, a fock_hook
     without fock_hook_grad, and the COSX setups the gradient cannot
@@ -5825,20 +5818,17 @@ def run_rhf(
     "none" / "off" / "conventional" select conventional four-centre integrals
     (the same spellings run_dft accepts, also for run_uhf / run_rohf).
 
-    ri_j_precision: storage of the RI-J three-index tensor, "f32" (half the
-    memory, f64 accumulation) or "f64"; any other value raises ValueError, and
-    it is ignored without RI-J. Unset, it is "f32" with RI-J alone (a pure or
-    range-separated functional on fitted J, RIJCOSX) and "f64" when the
-    omega = 0 exchange is density-fitted too (RI-JK); an explicit value is
+    ri_j_precision: storage of the RI-J three-index tensor, "f64" (the default,
+    whatever the task, the functional, the size or the memory) or "f32" (half the
+    memory, f64 accumulation; only when named, and then at every size); any other
+    value raises ValueError, and it is ignored without RI-J. An explicit value is
     honoured on every RI-JK tensor layout and MPI rank count. The same setting is ``ri_j_precision`` on run_uhf / run_rohf /
     run_dft / run_ksdft / run_qmmm and ``scf_ri_j_precision`` on drivers with
     more than one iterative stage (run_cdft, run_frequencies, the MP2 family,
     GW, TDDFT, ...). Gradients, Hessians, optimisation and frequencies follow
     the SCF's value; ``result.ri_j_precision`` and the certificate's ``ri-j``
-    entry say what was used and why. The geometry and frequency drivers
-    (run_optimize, run_optimize_uhf, run_optimize_qmmm, run_frequencies,
-    run_saddle, run_irc) default to "f64" instead (the f32 energy surface
-    jitters between nearby geometries); an explicit "f32" is honoured there.
+    entry say what was used and why. The f32 energy surface jitters between
+    nearby geometries: do not name it for geometry work.
 
     ri_k_precision: storage of the RI-K (DF-K) V^{-1/2}-dressed three-index
     tensor, "f64" (default) or "f32" (strict). Both hold
@@ -6359,7 +6349,7 @@ def run_optimize(
       gradient from one set of parameters. `df_j_aux` / `df_k_aux` density-fit J / K as
       in `run_frequencies` (unset: exact four-centre J/K for HF; with `xc`,
       RI-J/RI-K on def2-universal-jkfit for RKS, UKS and ROKS as in the CLI);
-      `scf_ri_j_precision` (unset: "f64" on geometry tasks) / `scf_ri_k_precision`.
+      `scf_ri_j_precision` (unset: "f64") / `scf_ri_k_precision`.
     - "rimp2": RI-MP2 (analytic Z-vector gradient): RHF + RI-MP2 on a singlet, UHF +
       unrestricted RI-MP2 on an open-shell molecule or with `reference="uhf"`
       (`reference="rohf"` raises: the gradient needs a UHF reference). Needs `auxbasis` (the
@@ -6899,7 +6889,7 @@ def run_saddle(
     `scf_warm_start` (default True) starts each step's SCF from the previous
     step's orbitals; False re-guesses them. The FD Hessians stay cold.
     `scf_ri_j_precision` ("f32" or "f64"; RI-J runs with `xc`): unset is "f64",
-    as for every geometry task; an explicit "f32" is honoured.
+    as for every task; an explicit "f32" is honoured.
     """
     ...
 
@@ -6933,7 +6923,7 @@ def run_irc(
     point (as in `run_optimize`); an unconverged SCF raises. `scf_warm_start`
     (default True) starts each point's SCF from the previous point's orbitals;
     False re-guesses every SCF. `scf_ri_j_precision` ("f32" or "f64"; RI-J runs
-    with `xc`): unset is "f64", as for every geometry task; an explicit "f32" is
+    with `xc`): unset is "f64", as for every task; an explicit "f32" is
     honoured.
     """
     ...

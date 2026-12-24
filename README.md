@@ -67,6 +67,10 @@ printf '3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH
 OPENBLAS_NUM_THREADS=1 ferric water-rhf.toml
 ```
 
+For a radical or a triplet, set the multiplicity and call `run_uhf`, `run_rohf`,
+`run_uks` or `run_roks`; `run_rhf` and `run_dft` refuse unpaired electrons.
+`run_rimp2`, `run_ccsd` and `run_ccsd_t` take both.
+
 Continue with [Your first calculation](https://matthew.thegoldeys.com/ferric/using/quickstart.html)
 and the [Sharp bits](https://matthew.thegoldeys.com/ferric/using/sharp-bits.html).
 
@@ -106,7 +110,7 @@ agree to 1.6e-7. How the exchange builders scale with system size:
 
 | Family | Examples | Page |
 |---|---|---|
-| SCF and DFT | RHF/UHF/ROHF, RKS/UKS/ROKS via libxc (LDA to meta-GGA, range-separated hybrids, VV10, D3(BJ)), analytic gradients, optimization, frequencies (analytic Hessian for RHF/UHF/ROHF and closed-shell KS LDA/GGA; finite differences otherwise), PCM/COSMO solvation | [SCF and DFT](https://matthew.thegoldeys.com/ferric/methods/scf.html) |
+| SCF and DFT | RHF/UHF/ROHF, RKS/UKS/ROKS via libxc (LDA to meta-GGA, range-separated hybrids, VV10, D3(BJ)), analytic gradients, optimization, frequencies (analytic Hessian for RHF/UHF/ROHF and RKS/UKS LDA/GGA; finite differences otherwise), PCM/COSMO solvation | [SCF and DFT](https://matthew.thegoldeys.com/ferric/methods/scf.html) |
 | MP2 family | RI-MP2, attenuated MP2, SCS-MP2 and SCS-MP2(2terfc), OO-MP2, Laplace and SOS-MP2, MP3, local MP2, MP2-V | [The MP2 family](https://matthew.thegoldeys.com/ferric/methods/mp2.html) |
 | Coupled cluster | CCD, CCSD, CCSD(T), LinLCCD, double hybrids | [Coupled cluster](https://matthew.thegoldeys.com/ferric/methods/cc.html) |
 | Response | PDEP-RPA, GW (G0W0, COHSEX, evGW), BSE-TDA, TDDFT/TDA, polarizabilities and C6 | [RPA and GW](https://matthew.thegoldeys.com/ferric/methods/rpa-gw.html) |
@@ -135,7 +139,7 @@ page.
 ## Speed against NWChem, Psi4 and PySCF
 
 Exact-integral PBE0 (no density fitting) against NWChem 7.2.2, on linear
-water chains with def2-SVP, ferric on its default settings. Whole-process
+water chains with def2-SVP, ferric with `k_builder = "link"`. Whole-process
 wall time in seconds, 4 threads per code, runs one at a time and alternating
 between the codes on the same 4-core Intel Xeon (2.30 GHz) VM with 15 GB of
 RAM, median of 3 runs:
@@ -156,8 +160,10 @@ The setup behind these numbers:
   J/K fold and the DF-guess cost check (#812, #816 and #819). Its input
   sets only what the comparison needs (density fitting off with
   `df_j_aux = ""` and `df_k_aux = ""`, the grid and the thresholds below);
-  everything else is default. By default it then runs fused LinK
-  exchange; at 48 atoms it runs the density-fitted pre-stage and 5 exact
+  everything else is default. The build measured ran LinK without being
+  asked; a current one needs `k_builder = "link"` to run these timings, and
+  its default, the direct builder, has not been timed against NWChem in this
+  setup. At 48 atoms it runs the density-fitted pre-stage and 5 exact
   iterations, at 96 atoms it skips the pre-stage and runs 12. Schwarz
   threshold 1e-12.
 - **NWChem:** Ubuntu 24.04's package linked to Ubuntu's OpenBLAS, 4 MPI

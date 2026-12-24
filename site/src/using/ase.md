@@ -68,8 +68,7 @@ refusals carry over: for example `run_rhf` refuses a gradient with
 SCF. The docstrings in `ferric.pyi` list each driver's rules.
 
 The molecular SCF and Kohn-Sham drivers run with `ri_j_precision="f64"` unless
-`options` sets it, so energies and forces come from the same surface. The f32
-RI-J default of energy-only `run_rhf` / `run_dft` calls gives an energy surface
+`options` sets it, the drivers' own default. An f32 RI-J tensor gives an energy surface
 that is jagged between nearby geometries.
 
 `calc.results["certificate"]` holds the certificate of the run

@@ -15,6 +15,20 @@ the files only.
 
 ### Changed
 
+- **The RI-J tensor is f64 unless f32 is named.** An energy with RI-J alone (a
+  pure or range-separated functional, RIJCOSX) stored it in f32 by default, and
+  a tensor that did not fit memory changed to Split-RI-J in f64, so the energy
+  could move by up to ~1e-5 Ha with the size of the molecule or the free memory.
+  An unset `ri_j_precision` is now f64 for every task, functional, size, budget
+  and device, in Rust, the CLI and Python. Energies of those runs move by about
+  1e-7 Ha per atom, and the stored tensor takes twice the memory. `ri_j_precision
+  = "f32"`, or `dfj-f32` in `[precision] mixed_kernels` (which used to change
+  nothing), asks for f32 and gets it at every size and under every
+  `jk_storage` tier, `disk` and `direct` included.
+- **A named f32 RI-K stays f32 under `[gpu] mode = "auto"`.** From 512 basis
+  functions on, a run with a GPU computed it in f64 instead. The size gate now
+  decides only where an f64 K runs; `mode = "on"` still builds K in f64 on the
+  device and says so.
 - **MPI: a set memory budget is per rank in RI-MP2 too.** Distributed RI-MP2
   divided the budget among the ranks of a node once more: with a set budget each
   rank planned with the figure divided by the ranks, with an automatic one with
@@ -94,19 +108,13 @@ the files only.
   `u_mp2_double_hybrid` refuses ROKS and ROHF orbitals, and the RI-MP2
   gradients refuse Kohn-Sham and semicanonicalized ROHF references.
 
-- **Exact closed-shell J/K defaults to fused LinK.** With `k_builder`
-  unset, an RHF/RKS solve on the exact four-centre route (no RI-J/RI-K,
-  Coulomb operator, global hybrid or HF) builds J and K with LinK's fused
-  walk instead of the combined direct builder, unless the in-core ERI store
-  serves the run (`eri = "incore"`, or `auto` on a compact molecule). The
-  fused walk computes the same quartets and digests exchange only where its
-  key passes; energies match the direct builder to about 1e-10 Eh. PBE0 /
-  def2-SVP water chains, 4 threads: 96 atoms 65.5 s direct against 62.9 s
-  fused. `k_builder = "direct"` (`[scf] k_builder`, Python
-  `k_builder="direct"`) keeps the direct builder, as do an explicit
-  `eri = "direct"` / `"incore"` and a `jk_digest` choice (config or
-  `FERRIC_JK_DIGEST`); the certificate lists
-  `link` when the default took it. Open-shell solves are unchanged.
+- **LinK builds J and K in one pass.** With `k_builder = "link"` (`[scf]
+  k_builder`, Python `k_builder="link"`), an SCF with exact four-centre J no
+  longer runs a direct J pass beside LinK's exchange: one walk computes the
+  direct builder's quartets once and digests exchange only where its key
+  passes. Energies match the direct builder to about 1e-10 Eh. LinK runs only
+  when it is named; an unset `k_builder` is the combined direct builder, or
+  the in-core ERI store where `eri = "auto"` takes it.
 - **Faster exact J/K builds, same bits.** The pair digest folds only the
   rows each reduction group wrote, and the Schwarz-screened direct walk
   visits only ket pairs that can pass the screen: J/K time over a 96-atom

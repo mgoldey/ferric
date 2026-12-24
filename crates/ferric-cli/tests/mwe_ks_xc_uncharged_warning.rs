@@ -60,7 +60,7 @@ fn a_budget_that_holds_raw_but_not_xc_runs_and_says_so() {
     let aux = basis::bundled("def2-universal-jkfit").unwrap();
     let aux = PreparedBasis::new(&mol, &aux).unwrap();
     // The budget is sized against the square f64 RI-J tensor, so the run pins
-    // `ri_j_precision = "f64"` (the default f32 tensor is half this size).
+    // `ri_j_precision = "f64"` (the default; an f32 tensor is half this size).
     let tensor = aux.nbasis() * obs.nbasis() * obs.nbasis() * 8;
     let budget_gb = (23 * tensor / 2) as f64 / (1u64 << 30) as f64;
 

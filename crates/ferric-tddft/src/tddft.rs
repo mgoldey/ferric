@@ -53,7 +53,7 @@ pub use crate::character::{
 use crate::davidson::{DavidsonOutcome, DavidsonSettings};
 use crate::matvec::ExchangeTensors;
 use crate::matvec::ResponseOperator;
-use crate::pcm::PcmKernel;
+use crate::pcm::{DeclaredPcm, PcmKernel};
 pub use crate::pcm::{PcmSolvation, TddftPcm};
 use crate::vv_store::{vv_blocks, vv_pair, RebuiltVv, VvFactor};
 use ferric_core::exec::WorkerWidth;
@@ -2266,14 +2266,14 @@ pub fn run_tddft(
         (&space, mix, dfbs.nbasis(), obs.nbasis()),
         xc_def.as_ref().zip(points.as_ref().map(Vec::len)),
     );
-    // The PCM kernel declares its own planes, so it is built before the
-    // commit and the committed peak holds them.
-    let (pcm_kernel, pcm_record) =
-        pcm_response(config, (mol, obs), &space, solver, &mut plan, &mut acc)?;
+    let (pcm_declared, pcm_record) = declare_pcm(config, mol, &space, solver, &mut plan)?;
     let need = RiNeed::restricted(mix, coulomb_factor(config.spin));
     let sets = response_sets((dfbs.nbasis(), obs.nbasis()), &space, mix, need, "");
     let vv = place_vv(&mut plan, &sets, config.memory_budget_bytes)?;
     let _charge = commit_plan(&plan)?;
+    let pcm_kernel = pcm_declared
+        .map(|d| acc.time("PCM response setup", || d.build(obs, &[&space])))
+        .transpose()?;
     let ri = build_response_tensors(
         RiInputs::new(obs, dfbs, config, "").with_vv([vv[0], vv.get(1).copied().flatten()]),
         &space,
@@ -2414,17 +2414,16 @@ pub(crate) fn check_reference_solvent(scf: &ScfResult, cfg: &TddftPcm) -> Result
     }
 }
 
-/// The restricted run's PCM response kernel and the record of what ran,
-/// both `None` without [`TddftConfig::pcm`]. The kernel's planes (and the
-/// dense block for the dense solver) are declared in `plan`.
-fn pcm_response(
-    config: &TddftConfig,
-    (mol, obs): (&Molecule, &PreparedBasis),
+/// The restricted run's PCM response kernel, declared in `plan` (with the
+/// dense block for the dense solver) but not built, and the record of what
+/// runs; both `None` without [`TddftConfig::pcm`].
+fn declare_pcm<'a>(
+    config: &'a TddftConfig,
+    mol: &Molecule,
     space: &OvSpace,
     solver: TddftSolver,
     plan: &mut MemoryPlan,
-    acc: &mut PhaseAccumulator,
-) -> Result<(Option<PcmKernel>, Option<PcmResponseRecord>), FerricError> {
+) -> Result<(Option<DeclaredPcm<'a>>, Option<PcmResponseRecord>), FerricError> {
     let Some(p) = config.pcm.as_ref() else {
         return Ok((None, None));
     };
@@ -2437,11 +2436,9 @@ fn pcm_response(
     if solver == TddftSolver::Dense {
         reserve_pcm_dense(plan, space.dim());
     }
-    let kernel = acc.time("PCM response setup", || {
-        PcmKernel::build(p, mol, obs, &[space], plan)
-    })?;
-    let record = PcmResponseRecord::new(p, kernel.n_tesserae(), true);
-    Ok((Some(kernel), Some(record)))
+    let declared = DeclaredPcm::new(p, mol, &[space], plan)?;
+    let record = PcmResponseRecord::new(p, declared.n_tesserae(), true);
+    Ok((Some(declared), Some(record)))
 }
 
 /// The dense PCM block (`L_σᵀ Q L_τ`, its transpose and the scaled copy)

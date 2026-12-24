@@ -923,7 +923,6 @@ fn solve_rohf_impl(
 ) -> Result<ScfResult, FerricError> {
     crate::mom::check_reference(config, "ROHF", false)?;
     crate::incore_jk::begin_scf(bounds);
-    config.k_builder_route.set(None);
     // The response, Newton and stability builds on these bounds follow the
     // SCF's contraction rotation (`direct_jk::gc_rotation::GcSlot`).
     bounds.gc.set_request(config.gc_rotation);

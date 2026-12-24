@@ -697,11 +697,14 @@ mod tests {
         let serial = |r: &[f64]| r.iter().fold(0.0, |a, b| a + b);
         let want = serial(&terms);
         assert!(want < -1e-3, "vacuous energy {want:e}");
-        // Not vacuous: some two-way split of these terms has other bits.
+        // Not vacuous: some split into two or three groups has other bits. The
+        // last bits of the terms vary with the CPU, and ten two-way splits
+        // alone can all round alike.
+        let n = terms.len();
+        let grouped =
+            |j: usize, k: usize| serial(&terms[..j]) + (serial(&terms[j..k]) + serial(&terms[k..]));
         assert!(
-            (1..terms.len()).any(|k| {
-                (serial(&terms[..k]) + serial(&terms[k..])).to_bits() != want.to_bits()
-            }),
+            (1..n).any(|j| (j + 1..=n).any(|k| grouped(j, k).to_bits() != want.to_bits())),
             "these terms cannot tell one grouping from another"
         );
         for threads in [1, 2, 3, 8] {

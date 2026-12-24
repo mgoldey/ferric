@@ -191,32 +191,18 @@ fn temp_file(name: &str, text: &str) -> String {
     path.display().to_string()
 }
 
-/// cc-pVDZ with a hydrogen s shell entered twice, as the Gaussian-94 text
-/// `[basis] path` reads: one exact copy on every hydrogen.
-fn doubled_cc_pvdz() -> String {
-    let bs = ferric_core::basis::bundled("cc-pvdz").expect("cc-pvdz");
-    let bs = ferric_testkit::lindep::with_duplicate_shell(&bs, 1);
-    let mut text = String::new();
-    for (symbol, z) in [("H", 1), ("N", 7), ("O", 8)] {
-        text += &format!("{symbol} 0\n");
-        for sh in &bs.shells[&z] {
-            let l = ["S", "P", "D"][sh.l as usize];
-            text += &format!("{l} {} 1.00\n", sh.exponents.len());
-            for (a, c) in sh.exponents.iter().zip(&sh.coefficients) {
-                text += &format!("{a:e} {c:e}\n");
-            }
-        }
-        text += "****\n";
-    }
-    text
-}
-
 /// Every SCF kind, and a correlated method on one, prints, logs and certifies
 /// the two functions the doubled shell adds on two hydrogens. In plain cc-pVDZ
 /// no line, record or certificate entry appears.
 #[test]
 fn dropped_functions_are_printed_logged_and_certified() {
-    let doubled = format!("path = {:?}", temp_file("doubled.g94", &doubled_cc_pvdz()));
+    let doubled = format!(
+        "path = {:?}",
+        temp_file(
+            "doubled.g94",
+            &ferric_testkit::lindep::doubled_cc_pvdz_g94()
+        )
+    );
     let geometry = temp_file(
         "lindep_nh2.xyz",
         "3\n\nN 0.0 0.0 0.141750\nH 0.0 0.806460 -0.496124\nH 0.0 -0.806460 -0.496124\n",

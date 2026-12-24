@@ -88,10 +88,8 @@ driver's own checks apply.
 | `hessian` driver (`hf`, `scf`, DFT) | `max_iter`, `energy_conv`, `density_conv`, `df_j_aux`, `df_k_aux` |
 | `properties` driver | the family's keywords above, plus `properties` |
 
-A gradient run is a geometry task: an unset `ri_j_precision` is `"f64"` there,
-while an energy run keeps the driver default. Set `ri_j_precision` explicitly
-when an energy and a gradient (or finite differences of energies) must lie on
-the same surface.
+An unset `ri_j_precision` is `"f64"` for energies and gradients alike, so both
+lie on the same surface.
 
 ## Properties driver
 

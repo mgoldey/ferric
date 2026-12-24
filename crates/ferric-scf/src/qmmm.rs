@@ -2433,8 +2433,6 @@ pub fn optimize_qmmm(
 
     let mut energies: Vec<f64> = Vec::new();
     let mut warm = crate::warm_start::ScfWarmStart::new(cfg.opt.scf_warm_start);
-    // Geometry task: an unset `ri_j_precision` resolves to f64
-    // (`RhfConfig::ri_j_task`), an explicit one is kept.
     let scf = cfg.scf.for_geometry_task();
 
     // Initial Hessian: an unset one is the molecular default (Lindh). The

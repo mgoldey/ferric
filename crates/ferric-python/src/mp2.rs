@@ -1107,8 +1107,7 @@ pub(crate) fn run_rimp2_exact(
         kappa,
         ..Default::default()
     };
-    // A gradient is a geometry task: an unset RI-J precision resolves to f64
-    // (no effect on a four-centre reference).
+    // A gradient is a geometry task.
     let rhf_config = if with_gradient {
         rhf_config.for_geometry_task()
     } else {
@@ -2524,8 +2523,7 @@ pub(crate) fn run_oo_rimp2(
              frozen_core=\"auto\" is nonzero for every molecule heavier than helium",
         ));
     }
-    // A gradient is a geometry task: an unset RI-J precision resolves to f64
-    // (no effect on a four-centre reference).
+    // A gradient is a geometry task.
     let rhf_config = if with_gradient {
         rhf_config.for_geometry_task()
     } else {
@@ -2536,7 +2534,7 @@ pub(crate) fn run_oo_rimp2(
     let (mol, op) = (sys.mol(), sys.op());
     ferric_mp2::oo_rimp2::oo_ri_mp2_preflight(
         mol,
-        sys.basis().nbasis(),
+        ferric_scf::lindep::retained_orbitals(sys.basis()).map_err(make_err)?,
         dfbs.basis().nbasis(),
         frozen_core.unwrap_or(0),
         ferric_core::memory::resolve_budget_bytes(budget_bytes_from_gb(memory_budget_gb)),

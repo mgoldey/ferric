@@ -49,7 +49,7 @@ const TOL: f64 = 1e-8;
 /// wB97M-V bar. RI-J (f64) and RI-K with the same auxiliary basis in both
 /// codes plus VV10 on the (50, 50) NLC grid; measured 5.9e-8 Ha. The fitted
 /// hybrid GGAs and pure TPSS agree with PySCF at matched fitting to ~3e-7
-/// with ferric's f32 RI-J default (`dft_b3lyp.rs` / `dft_wb97xv.rs` use 5e-5);
+/// with an f32 RI-J tensor (`dft_b3lyp.rs` / `dft_wb97xv.rs` use 5e-5);
 /// 1e-6 sits above the measured fitted agreement and two to three decades
 /// below what a lost exchange range (1.1 Ha with c_sr zeroed) or τ Fock term
 /// (5.6e-4 Ha) moves this energy.
@@ -245,7 +245,7 @@ fn r2scan0_nh2_uks_vs_pyscf() {
 /// meta-GGA plus VV10 on the (50, 50) NLC grid, through the paths the GGA
 /// ωB97X-V uses. ferric builds range-separated exchange only by RI-K, so this
 /// case fits J and K with def2-universal-jkfit in both codes, with ferric's
-/// RI-J in f64 (the f32 default is a separate, documented approximation).
+/// RI-J in f64 (f32 storage is a separate, documented approximation).
 /// Bar: `RSH_TOL`, set from the measured agreement (see the constant).
 #[test]
 fn wb97m_v_h2o_rks_vs_pyscf() {

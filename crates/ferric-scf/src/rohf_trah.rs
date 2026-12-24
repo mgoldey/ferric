@@ -721,7 +721,10 @@ pub fn rohf_second_order(
             |v: &[f64]| rohf_exact_hessian_matvec(&pt.c, &pt.f_a_mo, &pt.f_b_mo, nd, no, &resp, v);
         let diag = rohf_hessian_diagonal(&pt.f_a_mo, &pt.f_b_mo, nd, no);
         let dcfg = StabilityConfig {
-            conv_thresh: 1e-8,
+            // Above the noise of a finite-difference XC response (H symmetric to
+            // 1e-7..1e-10), below which a residual stalls and the check would
+            // report nothing. The eigenvalue's error is second order in it.
+            conv_thresh: 1e-6,
             memory_budget_bytes: cfg.budget_bytes,
             ..StabilityConfig::default()
         };

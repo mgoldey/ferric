@@ -98,20 +98,19 @@ pub struct RhfConfig {
     /// basis, which would introduce mHa-scale error in K.
     pub df_k_aux: Option<crate::options::AuxBasis>,
     /// Storage precision of the RI-J raw 3-index tensor (`[scf]
-    /// ri_j_precision`, Python `ri_j_precision=`): `None` = the default for
-    /// [`Self::ri_j_task`]
-    /// ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision): f32
-    /// for a single point, f64 for a geometry/frequency task or when a
-    /// `[gpu]` mode may build J on the device), `Some(F64)` the f64 tensor
-    /// (bit-identical to the pre-2026-11-07 default), `Some(F32)` f32 storage
-    /// with f64 accumulation; an explicit value always wins. Ignored without
+    /// ri_j_precision`, Python `ri_j_precision=`): `None` = the f64 tensor,
+    /// for every task, functional, system size and memory budget, unless
+    /// `dfj-f32` is named in `[precision] mixed_kernels`
+    /// ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision));
+    /// `Some(F32)` f32 storage with f64 accumulation, at every size; an
+    /// explicit value always wins. Ignored without
     /// RI-J. What was used is recorded in
     /// [`DfJkRoute::ri_j_precision`](crate::result::DfJkRoute::ri_j_precision),
     /// which the gradient and Hessian follow.
     pub ri_j_precision: Option<crate::df_j::RiJPrecision>,
-    /// What this SCF's energy is used for, which picks the default of an
-    /// unset [`Self::ri_j_precision`]: [`RiJTask::Energy`](crate::df_j::RiJTask)
-    /// (default, f32) or `Geometry` (f64). The geometry and frequency drivers
+    /// What this SCF's energy is used for: a label for the run log and the
+    /// checkpoint ([`RiJTask`](crate::df_j::RiJTask)); it changes no number.
+    /// The geometry and frequency drivers
     /// (`optimize_geometry*`, `harmonic_frequencies*`, `optimize_qmmm`, the
     /// CLI `task = "optimize"`/`"frequencies"`, Python `run_optimize*`,
     /// `run_frequencies`, `run_saddle`, `run_irc`) set `Geometry` through
@@ -598,11 +597,6 @@ pub struct RhfConfig {
     /// from, for the certificate. Written by the solver.
     #[doc(hidden)]
     pub eri_route: crate::incore_jk::EriRouteRecord,
-    /// Internal: the exchange builder the last restricted SCF on this config
-    /// took by default (`k_builder` unset), for the certificate. Written by
-    /// the solver.
-    #[doc(hidden)]
-    pub k_builder_route: crate::options::KBuilderRecord,
     /// The internal contraction rotation of generally contracted shells
     /// (cc-pVXZ) in the exact four-centre J/K builds
     /// ([`crate::direct_jk::GcRotate`]; `crate::direct_jk::gc_rotation`):
@@ -728,7 +722,6 @@ impl Default for RhfConfig {
             raw_handoff: None,
             eri: crate::incore_jk::EriMode::Auto,
             eri_route: Default::default(),
-            k_builder_route: Default::default(),
             gc_rotation: None,
             ri_k_local: None,
             ri_k_local_aux: None,
@@ -748,22 +741,12 @@ impl RhfConfig {
     }
 
     /// The RI-J storage precision this config's SCF requests on `site`, and
-    /// why ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision) of
-    /// [`Self::ri_j_task`], [`Self::ri_j_precision`] and whether `route`, the
-    /// SCF's J/K route, fits the exchange too
-    /// ([`JkRoute::fits_k`](crate::fock_assembly::JkRoute::fits_k)); `None`
-    /// counts as RI-J alone).
+    /// why ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision)).
     pub fn resolved_ri_j_precision(
         &self,
         site: ferric_core::gpu::DeviceSite,
-        route: Option<&crate::fock_assembly::JkRoute>,
     ) -> crate::df_j::ResolvedRiJPrecision {
-        crate::df_j::resolve_ri_j_precision(
-            self.ri_j_task,
-            self.ri_j_precision,
-            site,
-            route.is_some_and(crate::fock_assembly::JkRoute::fits_k),
-        )
+        crate::df_j::resolve_ri_j_precision(self.ri_j_precision, site)
     }
 
     /// This config marked as a geometry/frequency task
@@ -2546,22 +2529,13 @@ fn solve_rhf_impl(
         config.diis_flavor != crate::diis::DiisFlavor::Pulay && config.diis_switch_thresh > 0.0,
         env.ooc_budget,
     );
-    let (mut route, df_j, df_k) = RhfRoute::resolve(
+    let (route, df_j, df_k) = RhfRoute::resolve(
         &mut phases,
         (ctx, mol, op, prep, config),
         &env,
         k_mix,
         xc_contrib.is_some(),
     )?;
-    route.pluggable_k = default_exact_k_builder(
-        &route,
-        (ctx, op, prep, bounds, config),
-        env.ooc_budget,
-        inj_jk.is_some(),
-    );
-    config
-        .k_builder_route
-        .set(route.pluggable_k.filter(|_| config.k_builder.is_none()));
 
     // `LinkBound::SchwarzRef` applies whichever refinement the wrapped value
     // carries — CSB's Eq. (8) `min` for `csb_m`, CSAM's multiplicative factor
@@ -2754,51 +2728,6 @@ fn rhf_initial_density(
     };
     phases.stop(guess_t);
     Ok(d)
-}
-
-/// The exchange builder of a closed-shell SCF whose `k_builder` is unset:
-/// fused LinK ([`crate::link_k::LinkK`], J and K in one pass) on the exact
-/// four-centre route with the Coulomb operator, unless the in-core store will
-/// serve the run (`eri = "incore"`, or `auto` on a compact molecule, where
-/// the store's dense J/K is faster). The fused walk computes the same
-/// quartets as `DirectJK` and digests exchange only where its key passes
-/// (energies equal to the direct builder's to about 1e-10 Ha): measured on
-/// PBE0/def2-SVP water chains, 4 threads, 96 atoms 65.5 s direct against
-/// 62.9 s fused, a tie at 48 atoms. `k_builder = "direct"` keeps the
-/// combined direct builder, and so does `eri = "direct"` or `"incore"` or a
-/// `jk_digest` choice, in the config or `FERRIC_JK_DIGEST` (each names one
-/// of its routes). A named builder, a density-fitted route, an injected J/K
-/// pair or a range-separated / pure functional keep what the route resolved.
-fn default_exact_k_builder(
-    route: &RhfRoute,
-    (ctx, op, prep, bounds, config): (
-        &ParallelContext,
-        Operator,
-        &PreparedBasis,
-        &SchwarzBounds,
-        &RhfConfig,
-    ),
-    budget_bytes: usize,
-    injected: bool,
-) -> Option<KBuilderKind> {
-    // An explicit `eri` ("direct" or "incore") or `jk_digest`, in the config
-    // or in `FERRIC_JK_DIGEST`, names the combined direct builder's own
-    // routes, so either keeps it.
-    let exact = config.k_builder.is_none()
-        && config.eri == crate::incore_jk::EriMode::Auto
-        && config.jk_digest.is_none()
-        && ferric_core::config::env_lookup(crate::quartet_scatter::JK_DIGEST_ENV).is_none()
-        && route.pluggable_k.is_none()
-        && !route.df_any
-        && route.k_buf_consumed
-        && !injected
-        && op == Operator::coulomb()
-        && bounds.op == Operator::coulomb();
-    if exact && !crate::incore_jk::store_would_serve(ctx, prep, bounds, config, budget_bytes) {
-        Some(KBuilderKind::Link)
-    } else {
-        route.pluggable_k
-    }
 }
 
 /// The LinK screening bound for `KBuilderKind::Link`, else `None`.

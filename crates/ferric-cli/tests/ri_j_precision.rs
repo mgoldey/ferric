@@ -1,13 +1,11 @@
 //! `[scf] ri_j_precision`, end to end through the CLI: the default stores the
-//! RI-J tensor as f32 for `task = "energy"` and f64 for `task = "optimize"` /
-//! `"frequencies"` (Matt 2026-11-08: the f32 surface is jagged between nearby
-//! geometries), `"f64"` and `"f32"` are honoured as given on every task, the
-//! run log records the requested precision and why (`run_start` header,
-//! `ri_j_tensor` `precision_source`), the run log
-//! records the precision the tensor was stored at (`ri_j_tensor`) and the
-//! certificate names it, the f64 run equals the library `solve_rhf` with
-//! `ri_j_precision: Some(F64)` bit for bit, and an unknown value is refused
-//! before any integral is built.
+//! RI-J tensor as f64 for every task, functional, molecule size and budget,
+//! `"f64"` and `"f32"` are honoured as given on every task, the run log records
+//! the requested precision and why (`run_start` header, `ri_j_tensor`
+//! `precision_source`) and the precision the tensor was stored at
+//! (`ri_j_tensor`), the certificate names it, the f64 run equals the library
+//! `solve_rhf` with `ri_j_precision: Some(F64)` bit for bit, and an unknown
+//! value is refused before any integral is built.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -133,17 +131,16 @@ fn library_energy(p: RiJPrecision) -> f64 {
 }
 
 #[test]
-fn the_default_is_f32_and_each_explicit_value_is_honoured_and_recorded() {
+fn the_default_is_f64_and_each_explicit_value_is_honoured_and_recorded() {
     let (d_used, d_e, d_cert) = outcome(&input("default", ""));
-    assert_eq!(d_used, "f32", "default");
+    assert_eq!(d_used, "f64", "default");
     assert!(
-        d_cert.ends_with("f32 tensor storage (requested f32: default)"),
+        d_cert.ends_with("f64 tensor storage (requested f64: default)"),
         "{d_cert}"
     );
 
     let (f32_used, f32_e, _) = outcome(&input("f32", "ri_j_precision = \"f32\"\n"));
     assert_eq!(f32_used, "f32");
-    assert_eq!(f32_e.to_bits(), d_e.to_bits(), "explicit f32 != default");
 
     let (f64_used, f64_e, f64_cert) = outcome(&input("f64", "ri_j_precision = \"f64\"\n"));
     assert_eq!(f64_used, "f64");
@@ -151,28 +148,52 @@ fn the_default_is_f32_and_each_explicit_value_is_honoured_and_recorded() {
         f64_cert.ends_with("f64 tensor storage (requested f64: explicit)"),
         "{f64_cert}"
     );
+    assert_eq!(f64_e.to_bits(), d_e.to_bits(), "explicit f64 != default");
     assert_ne!(
         f64_e.to_bits(),
-        d_e.to_bits(),
+        f32_e.to_bits(),
         "f32 left the energy unchanged"
     );
     // The CLI's f64 run is the library's f64 run.
     assert_eq!(f64_e.to_bits(), library_energy(RiJPrecision::F64).to_bits());
-    assert_eq!(d_e.to_bits(), library_energy(RiJPrecision::F32).to_bits());
+    assert_eq!(f32_e.to_bits(), library_energy(RiJPrecision::F32).to_bits());
 }
 
-/// An f32 request whose tensor is not held in f32 says so, and why, where the
-/// run is read later: the `ri_j_tensor` record, a record of the reason, and the
-/// certificate. Under `auto` a 10 kB budget (below the ~40 kB f32 tensor)
-/// gives the default Split-RI-J in f64 (`ri_j_auto_split`), while an explicit
-/// f32 keeps the f32 values, streamed (`ri_j_f32_streamed`), and so the energy
-/// of a run with room; under `disk` the f32 tier is declined by the policy
-/// (`ri_j_f32_declined`).
+/// Naming the kernel `dfj-f32` names the f32 tensor, for an energy and for a
+/// geometry task, and the records say where the request came from.
 #[test]
-fn an_f32_request_that_is_not_held_in_f32_is_recorded_with_the_reason() {
+fn naming_dfj_f32_in_mixed_kernels_asks_for_the_f32_tensor() {
+    const MIXED: &str = "[precision]\nmode = \"mixed\"\nmixed_kernels = [\"dfj-f32\"]\n";
+    let (used, e, cert) = outcome(&input("mixed", MIXED));
+    assert_eq!(used, "f32");
+    assert!(cert.ends_with("(requested f32: mixed_kernels)"), "{cert}");
+    assert_eq!(e.to_bits(), library_energy(RiJPrecision::F32).to_bits());
+    let toml = input_task(
+        "mixed-opt",
+        "optimize",
+        &format!("{MIXED}[optimize]\nmax_steps = 1\n"),
+    );
+    run(&toml);
+    let (_, resolved, source, _) = header(&toml);
+    assert_eq!((&*resolved, &*source), ("f32", "mixed_kernels"));
+}
+
+/// Memory places the tensor and never changes its precision. A 10 kB budget
+/// (below the ~40 kB f32 tensor) runs an unset key as Split-RI-J in f64
+/// (`ri_j_auto_split`) at the energy of a run with room, and an f32 request on
+/// the f32 values, streamed (`ri_j_f32_streamed`), as `jk_storage = "disk"`
+/// does. The f32 and f64 energies differ by 6e-7 Ha here, so neither can pass
+/// for the other.
+#[test]
+fn a_tight_budget_keeps_the_precision_and_the_energy() {
     const TIGHT: &str = "[memory]\nbudget_gb = 1e-5\n";
     let f32_set = "ri_j_precision = \"f32\"\n";
-    let (_, roomy, _) = outcome(&input("roomy", f32_set));
+    let (_, roomy32, _) = outcome(&input("roomy32", f32_set));
+    let (_, roomy64, _) = outcome(&input("roomy64", ""));
+    assert!(
+        (roomy32 - roomy64).abs() > 1e-8,
+        "vacuous: {roomy32} {roomy64}"
+    );
     let cases = [
         (
             "default",
@@ -193,9 +214,9 @@ fn an_f32_request_that_is_not_held_in_f32_is_recorded_with_the_reason() {
         (
             "disk",
             format!("{f32_set}jk_storage = \"disk\"\n"),
-            "f64",
+            "f32",
             "explicit",
-            "ri_j_f32_declined",
+            "ri_j_f32_streamed",
             "keeps the tensor out of core",
         ),
     ];
@@ -204,20 +225,19 @@ fn an_f32_request_that_is_not_held_in_f32_is_recorded_with_the_reason() {
         let (used, e, cert) = outcome(&toml);
         assert_eq!(used, stored, "{tag}: the stored precision");
         let last = records(&toml, "ri_j_tensor").pop().unwrap();
-        assert_eq!(last["precision_requested"], "f32", "{tag}: {last}");
+        assert_eq!(last["precision_requested"], stored, "{tag}: {last}");
         let notes = records(&toml, kind);
         assert_eq!(notes.len(), 1, "{tag}: {kind} records {notes:?}");
         let reason = notes[0]["reason"].as_str().unwrap();
         assert!(reason.contains(why), "{tag}: {reason}");
         assert!(
             cert.ends_with(&format!(
-                "{stored} tensor storage (requested f32: {source})"
+                "{stored} tensor storage (requested {stored}: {source})"
             )),
             "{tag}: {cert}"
         );
-        if stored == "f32" {
-            assert!((e - roomy).abs() < 1e-10, "{tag}: {e} vs {roomy}");
-        }
+        let roomy = if stored == "f32" { roomy32 } else { roomy64 };
+        assert!((e - roomy).abs() < 1e-10, "{tag}: {e} vs {roomy}");
     }
 }
 
@@ -262,15 +282,14 @@ fn molecule_tensors(toml: &Path) -> Vec<(String, String)> {
     out
 }
 
-/// Geometry and frequency tasks default to the f64 tensor (recorded as the
-/// task default), an explicit `"f32"` is honoured for them (recorded as
-/// explicit), and the same input as `task = "energy"` still defaults to f32.
+/// Geometry and frequency tasks default to the f64 tensor, an explicit `"f32"`
+/// is honoured for them (recorded as explicit), and the same input as `task = "energy"` resolves alike.
 #[test]
 fn geometry_and_frequency_tasks_default_to_f64_and_honour_an_explicit_f32() {
     const OPT: &str = "[optimize]\nmax_steps = 2\n";
     for task in ["optimize", "frequencies"] {
         let extra_default = if task == "optimize" { OPT } else { "" };
-        // Unset: f64, because of the task.
+        // Unset: f64.
         let toml = input_task(&format!("{task}-default"), task, extra_default);
         let o = run(&toml);
         assert!(o.status.success(), "{task}: {}", text(&o));
@@ -279,7 +298,7 @@ fn geometry_and_frequency_tasks_default_to_f64_and_honour_an_explicit_f32() {
             (
                 serde_json::Value::Null,
                 "f64".into(),
-                "geometry-task default".into(),
+                "default".into(),
                 "geometry".into()
             ),
             "{task}"
@@ -289,7 +308,7 @@ fn geometry_and_frequency_tasks_default_to_f64_and_honour_an_explicit_f32() {
         for t in &tensors {
             assert_eq!(
                 (t.0.as_str(), t.1.as_str()),
-                ("f64", "geometry-task default"),
+                ("f64", "default"),
                 "{task}: {tensors:?}"
             );
         }
@@ -315,12 +334,12 @@ fn geometry_and_frequency_tasks_default_to_f64_and_honour_an_explicit_f32() {
             "{task} f32: {tensors:?}"
         );
         assert!(
-            tensors.iter().all(|t| t.1 != "geometry-task default"),
+            tensors.iter().all(|t| t.1 != "default"),
             "{task} f32: {tensors:?}"
         );
     }
 
-    // A single point keeps the f32 default (and says why).
+    // A single point has the same default.
     let toml = input("energy-header", "");
     let o = run(&toml);
     assert!(o.status.success(), "{}", text(&o));
@@ -328,14 +347,14 @@ fn geometry_and_frequency_tasks_default_to_f64_and_honour_an_explicit_f32() {
         header(&toml),
         (
             serde_json::Value::Null,
-            "f32".into(),
+            "f64".into(),
             "default".into(),
             "energy".into()
         )
     );
     assert_eq!(
         molecule_tensors(&toml).last().unwrap(),
-        &("f32".to_string(), "default".to_string())
+        &("f64".to_string(), "default".to_string())
     );
 }
 
@@ -346,4 +365,70 @@ fn an_unknown_ri_j_precision_is_refused() {
     assert!(!o.status.success(), "{}", text(&o));
     let t = text(&o);
     assert!(t.contains("ri_j_precision") && t.contains("\"f64\""), "{t}");
+}
+
+/// `(waters, a budget in GB below the molecule's stored f64 RI-J tensor)`.
+const TIGHT_PBE: [(usize, f64); 2] = [(1, 6e-5), (6, 4e-3)];
+
+/// Water and six waters (18 atoms), PBE through RI-J.
+fn pbe_input(tag: &str, waters: usize, budget_gb: f64) -> PathBuf {
+    let toml = input_task(tag, "energy", "");
+    let water = [
+        ("O", 0.0, 0.0, 0.1173),
+        ("H", 0.0, 0.7572, -0.4692),
+        ("H", 0.0, -0.7572, -0.4692),
+    ];
+    let mut xyz = format!("{}\n\n", 3 * waters);
+    for i in 0..waters {
+        for (el, x, y, z) in water {
+            xyz += &format!("{el} {} {y} {z}\n", x + 3.0 * i as f64);
+        }
+    }
+    let path = toml.with_file_name("mol.xyz");
+    std::fs::write(&path, xyz).unwrap();
+    let json = toml.with_file_name("run.jsonl");
+    std::fs::write(
+        &toml,
+        format!(
+            "[molecule]\nxyz = \"{}\"\n[basis]\nname = \"6-31g\"\n[method]\nkind = \"ksdft\"\n\
+             [dft]\nfunctional = \"PBE\"\n[memory]\nbudget_gb = {budget_gb}\n\
+             [output]\njson = \"{}\"\n[scf]\n{SCF}",
+            path.display(),
+            json.display(),
+        ),
+    )
+    .unwrap();
+    toml
+}
+
+/// Neither the molecule's size nor the budget changes the precision or the
+/// approximations of a pure-functional run, and a budget below the stored
+/// tensor leaves the energy where it was. With the f32 default (before
+/// 2026-12-23) the roomy runs stored f32 and the tight ones ran f64.
+#[test]
+fn size_and_budget_change_neither_precision_nor_approximation() {
+    let mut seen: Option<serde_json::Value> = None;
+    for (waters, tight) in TIGHT_PBE {
+        let mut energies = Vec::new();
+        for (tag, budget) in [("roomy", 3.0), ("tight", tight)] {
+            let toml = pbe_input(&format!("pbe-{waters}-{tag}"), waters, budget);
+            let (used, e, _) = outcome(&toml);
+            assert_eq!(used, "f64", "{waters} waters, {tag}");
+            let (_, resolved, source, _) = header(&toml);
+            assert_eq!((&*resolved, &*source), ("f64", "default"));
+            let split = records(&toml, "ri_j_auto_split").len();
+            assert_eq!(split, usize::from(tag == "tight"), "{waters} waters, {tag}");
+            let end = records(&toml, "run_end").pop().unwrap();
+            let names: serde_json::Value = end["extra"]["certificate"]["approximations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a["name"].clone())
+                .collect();
+            assert_eq!(*seen.get_or_insert(names.clone()), names);
+            energies.push(e);
+        }
+        let moved = (energies[0] - energies[1]).abs();
+        assert!(moved < 1e-9, "{waters} waters: {energies:?}");
+    }
 }

@@ -59,7 +59,7 @@ check_stability = false  # diagnostic orbital-Hessian check of the converged SCF
 # aurora: AURORA auxiliary-curvature accelerator; not read here: closed-shell rhf only
 # trah_trigger: DIIS error below which the TRAH solver takes over; not read here: rhf and uhf only
 # jk_storage: RI tensor storage: auto | memory | disk | direct | split; not read here: only with RI-J or RI-K
-# ri_j_precision: RI-J tensor storage precision: f32 | f64 (omitted: f64 with RI-K or for optimize/frequencies/md, f32 for an energy with RI-J alone); not read here: only with RI-J
+# ri_j_precision: RI-J tensor storage precision: f32 | f64 (omitted: f64); not read here: only with RI-J
 # ri_k_precision: RI-K tensor storage precision: f64 | f32; not read here: only with RI-K
 # ri_k_local: local RI-K tolerance in Hartree, (0, 1e-2] (omitted: FERRIC_RI_K_LOCAL, then off); not read here: only with RI-K
 # ri_k_local_aux: with ri_k_local: fit with nearby auxiliary functions only (omitted: FERRIC_RI_K_LOCAL_AUX, then off); not read here: only with RI-K

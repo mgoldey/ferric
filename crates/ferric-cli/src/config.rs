@@ -3933,11 +3933,10 @@ pub struct ScfCfg {
     /// machine. `memory` errors when it does not fit; `disk` always spills;
     /// `direct` always recomputes. Omitted: `FERRIC_JK_STORAGE` if set.
     pub jk_storage: Option<String>,
-    /// Storage precision of the RI-J three-index tensor: `"f32"` (default:
-    /// half the memory, f64 accumulation; measured converged-energy shift
-    /// +5.4e-6 Ha on danuglipron PBE/def2-SVP) or `"f64"` (bit-identical to
-    /// the default before 2026-11-07). Omitted = f32, or f64 when a `[gpu]`
-    /// mode may build J on the device. Gradients, optimize, Hessians and
+    /// Storage precision of the RI-J three-index tensor: `"f64"` (the
+    /// default for every task, functional, size, budget and device) or `"f32"`
+    /// (half the memory, f64 accumulation; measured converged-energy shift
+    /// +5.4e-6 Ha on danuglipron PBE/def2-SVP). Gradients, optimize, Hessians and
     /// frequencies follow the SCF's value. Ignored without RI-J.
     pub ri_j_precision: Option<String>,
     /// Storage precision of the RI-K (DF-K) V^{-1/2}-dressed three-index
@@ -6031,8 +6030,7 @@ impl Config {
     /// `[pcm]` section, run by [`load_config`] so a bad value fails at load
     /// time on every entry point.
     /// `dfj-f32` in `[precision] mixed_kernels` names the f32 RI-J tensor
-    /// (`[scf] ri_j_precision` alone sets the storage: f32 by default with
-    /// RI-J alone, f64 beside a fitted K); naming it next to
+    /// (`ferric_scf::df_j::resolve_ri_j_precision`); naming it next to
     /// `ri_j_precision = "f64"` asks for both precisions and is refused.
     fn check_ri_j_precision_against_mixed_kernels(&self) -> Result<(), String> {
         let gpu_kernels = match &self.gpu {
@@ -12997,7 +12995,7 @@ json = [1, 2]
     }
 
     /// `[scf] ri_j_precision` is strict: `"f32"` and `"f64"` parse to the
-    /// library values, omitted is `None` (the library default, f32), anything
+    /// library values, omitted is `None` (the library default, f64), anything
     /// else errors at load; `"f64"` next to `dfj-f32` in `mixed_kernels` is
     /// refused as a contradiction.
     #[test]

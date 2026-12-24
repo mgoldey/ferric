@@ -227,18 +227,15 @@ with the second-order term from the cheap builder (see
 Pass `df_j_aux="exact"` for conventional four-centre Coulomb when you
 compare against an exact-Coulomb code. `run_uks`, `run_roks`, `run_optimize` and
 `run_frequencies` with `xc=` take the same default for RKS, UKS and ROKS alike, so a
-geometry run and a single point of the same input use the same J/K. The RI-J tensor is stored as f32 by
-default (half the memory; about 1e-7 Ha per atom of energy shift, see
-[RI-J tensor precision](../methods/scf.md#ri-j-tensor-precision));
-`ri_j_precision="f64"` restores the f64 tensor bit for bit, any other value
-than `"f32"`/`"f64"` raises `ValueError`, and `dft.ri_j_precision` says which
-was used. Drivers with more than one iterative stage (`run_frequencies`,
-`run_cdft`, the MP2 family, GW, TDDFT, ...) spell it `scf_ri_j_precision`.
-The geometry and frequency drivers (`run_optimize`, `run_optimize_uhf`,
-`run_optimize_qmmm`, `run_frequencies`, `run_saddle`, `run_irc`) default to
-the f64 tensor instead, because the f32 energy surface jitters between nearby
-geometries; `scf_ri_j_precision="f32"` there is still honoured, and the
-certificate's `ri-j` entry says which was requested and why.
+geometry run and a single point of the same input use the same J/K. The RI-J tensor is stored in f64,
+whatever the task, the system size or the memory. `ri_j_precision="f32"` stores
+it in f32 at every size (half the memory; about 1e-7 Ha per atom of energy
+shift, see [RI-J tensor precision](../methods/scf.md#ri-j-tensor-precision)),
+any other value than `"f32"`/`"f64"` raises `ValueError`, and
+`dft.ri_j_precision` says which was used. Drivers with more than one iterative
+stage (`run_frequencies`, `run_cdft`, the MP2 family, GW, TDDFT, ...) spell it
+`scf_ri_j_precision`. The certificate's `ri-j` entry says which was requested
+and why.
 The RI-K tensor (hybrids, HF with `df_k_aux`) is a second three-index
 tensor beside RI-J's. `df_j_aux` and `df_k_aux` are independent, so each
 tensor is sized by its own auxiliary basis: RI-K's has
@@ -272,7 +269,10 @@ as a required argument, return the `UhfResult` of `run_uhf` (α and β densities
 orbital energies, MOs and occupations, `certificate`) and accept
 `with_gradient=True` for the analytic gradient. Their SCF settings are
 `run_dft`'s (RI-J/RI-K through `def2-universal-jkfit`, the production grid,
-`dm0=(D_a, D_b)`); dispersion, COSX, symmetry and `fock_hook` are not offered.
+`dm0=(D_a, D_b)`), and they take `k_builder` (with the `cosx_*` settings),
+`solvent` and `fock_hook`. `run_roks` has no COSX final-grid pass: the default
+one is skipped, and `cosx_final_pass=True` or a `cosx_final_grid` raises.
+Dispersion and symmetry are not offered.
 Energy and certificate equal the CLI (`kind = "ksdft"` on an open-shell
 molecule, `kind = "rohf"` with `[dft] functional`) bit for bit.
 Unrestricted Kohn–Sham is also reachable inside other drivers:
@@ -294,8 +294,10 @@ method is the SCF itself (`run_rhf`, `run_uhf`, `run_rohf`, `run_dft`,
 `run_ksdft`, `run_qmmm`). Every other driver solves a reference SCF as one stage
 among others (MP2, CC, RPA, GW, TDDFT, orbital optimization, constrained DFT,
 frequencies, geometry optimizers, saddle and IRC searches), so its SCF knobs are
-`scf_max_iter`, `scf_energy_conv` and `scf_density_conv`, with the meaning and
-defaults of `run_rhf`'s. Another stage's iteration knob is stage-named
+`scf_max_iter`, `scf_energy_conv` and `scf_density_conv`, with the meaning of
+`run_rhf`'s. The defaults are `run_rhf`'s too, except that the gradient-based
+drivers (`run_optimize`, `run_frequencies`) converge the density to 1e-9 instead
+of 1e-6. Another stage's iteration knob is stage-named
 (`oo_max_iter`, `max_outer`, `max_steps`, `eigensolver_*`). The bare spellings
 that older releases accepted on `run_cdft`, `run_frequencies` and
 `run_oo_rimp2` (`max_iter` there) still work, warn with a
@@ -889,7 +891,7 @@ capability is Python-only. How well each one is validated is on
 
 | Name | Purpose | CLI |
 |---|---|---|
-| `run_rhf` | Closed-shell RHF with the full SCF knob set, point charges, field and IEF-PCM solvent; `with_gradient=True` adds the analytic gradient (an unset `ri_j_precision` is then `"f64"`). | `rhf` |
+| `run_rhf` | Closed-shell RHF with the full SCF knob set, point charges, field and IEF-PCM solvent; `with_gradient=True` adds the analytic gradient. | `rhf` |
 | `run_uhf` | Unrestricted HF; α/β counts come from the molecule's charge and multiplicity. `with_gradient=True` as for `run_rhf`. | `uhf` |
 | `run_rohf` | Restricted open-shell HF (Guest–Saunders coupling); returns a `UhfResult`. `with_gradient=True` as for `run_rhf`. | `rohf` |
 | `run_dft` | Closed-shell Kohn–Sham DFT (LDA/GGA/hybrid/RSH/meta-GGA, pure or hybrid, by name), optional dispersion (`dispersion="d3bj"` or `"mbd"`, added to the energy and, with `with_gradient=True`, to the gradient) and analytic gradient. | `ksdft` |
@@ -1039,14 +1041,15 @@ paths are closed shell.
 
 ### Coupled cluster
 
-All use RI integrals from the `auxbasis` argument and a closed-shell RHF
-reference.
+All use RI integrals from the `auxbasis` argument. The reference is RHF; for a
+molecule with `multiplicity > 1`, `run_ccsd` and `run_ccsd_t` run the
+spin-blocked UCCSD and UCCSD(T) on UHF, and the others refuse it.
 
 | Name | Purpose | CLI |
 |---|---|---|
 | `run_ccd` | CCD correlation energy. | `ccd` |
-| `run_ccsd` | Spin-adapted closed-shell CCSD. `relativistic="x2c1e"` for an X2C reference. | `ccsd` |
-| `run_ccsd_t` | CCSD plus the spin-adapted (T) correction. `relativistic="x2c1e"` for an X2C reference. | `ccsd(t)` |
+| `run_ccsd` | CCSD, spin-adapted for a closed shell. `relativistic="x2c1e"` for an X2C reference. | `ccsd` |
+| `run_ccsd_t` | CCSD plus the (T) correction. `relativistic="x2c1e"` for an X2C reference. | `ccsd(t)` |
 | `CcResult` | `correlation_energy` and `t_correction` (`None` without triples). No reference energy. | |
 | `run_eom_ccsd` | EE-EOM-CCSD singlet excitation energies on the spin-adapted CCSD. | `eom-ccsd` |
 | `EomCcsdResult` | `excitation_energies`, `residuals`, `singles_weight`, `r1(k)` / `r2(k)` (right eigenvectors), `rhf_energy`, `ccsd_correlation_energy`, `certificate`. | |

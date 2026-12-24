@@ -172,20 +172,28 @@ pub(crate) struct PcmKernel {
     q: Array2<f64>,
 }
 
-impl PcmKernel {
-    /// Build the cavity (from `cfg.pcm`), `Q_sym` at the response dielectric
-    /// and `L_σ` for each of `spaces`, charging both to `plan`.
-    pub(crate) fn build(
-        cfg: &TddftPcm,
+/// A [`PcmKernel`] whose cavity is fixed and whose arrays are in the plan, but
+/// not built yet.
+///
+/// Two steps, because `B(P|ab)` leaves memory only once the plan names every
+/// array of the run: a check of the plan before that placement refuses runs
+/// the disk tier fits.
+#[must_use = "the declared arrays are built by `build`"]
+pub(crate) struct DeclaredPcm<'a> {
+    cfg: &'a TddftPcm,
+    tess: Vec<ferric_pcm::Tessera>,
+}
+
+impl<'a> DeclaredPcm<'a> {
+    /// Build the cavity of `cfg.pcm` (`O(n_tess)`) and declare in `plan` what
+    /// [`DeclaredPcm::build`] allocates for `spaces`. The caller places the
+    /// other tensors and commits the plan in between.
+    pub(crate) fn new(
+        cfg: &'a TddftPcm,
         mol: &Molecule,
-        obs: &PreparedBasis,
         spaces: &[&OvSpace],
         plan: &mut MemoryPlan,
     ) -> Result<Self, FerricError> {
-        // The cavity first: it costs O(n_tess) and fixes `nt`, so the setup
-        // peak below is checked against the budget BEFORE the (n_tess)^2
-        // matrices exist. The context is then built once, directly at the
-        // response dielectric (no ground-state context to derive it from).
         let tess = match cfg.pcm.cavity.as_ref() {
             Some(t) => t.clone(),
             None => ferric_pcm::build_cavity(mol, &cfg.pcm.cavity_config())?,
@@ -209,12 +217,28 @@ impl PcmKernel {
             PCM_SETUP_MATRICES.saturating_mul(nt.saturating_mul(nt)),
             Lifetime::Transient,
         );
-        plan.check()?;
+        Ok(Self { cfg, tess })
+    }
+
+    /// Number of tesserae.
+    pub(crate) fn n_tesserae(&self) -> usize {
+        self.tess.len()
+    }
+
+    /// `Q_sym` at the response dielectric and `L_σ` for each of `spaces`, the
+    /// ones declared.
+    pub(crate) fn build(
+        self,
+        obs: &PreparedBasis,
+        spaces: &[&OvSpace],
+    ) -> Result<PcmKernel, FerricError> {
+        // The context is built once, directly at the response dielectric (no
+        // ground-state context to derive it from).
         let resp_cfg = PcmConfig {
-            epsilon: cfg.response_epsilon(),
-            ..cfg.pcm.clone()
+            epsilon: self.cfg.response_epsilon(),
+            ..self.cfg.pcm.clone()
         };
-        let ctx = PcmContext::from_tesserae(tess, &resp_cfg)?;
+        let ctx = PcmContext::from_tesserae(self.tess, &resp_cfg)?;
         let q = ctx.response_matrix()?;
         let l = spaces
             .iter()
@@ -228,9 +252,11 @@ impl PcmKernel {
                 )
             })
             .collect::<Result<_, _>>()?;
-        Ok(Self { l, q })
+        Ok(PcmKernel { l, q })
     }
+}
 
+impl PcmKernel {
     /// `(L_σᵀ Q_sym Σ_τ L_τ x_τ)_σ` for the spin-stacked block `x` (rows:
     /// each spin's `ia` in turn), in the same layout.
     pub(crate) fn apply(&self, x: &Array2<f64>) -> Array2<f64> {

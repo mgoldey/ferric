@@ -46,10 +46,9 @@
 //! - `"link"`: needs exact J as well as exact K; ignored, with a warning,
 //!   under any RI-J or RI-K. J is built in LinK's own pass
 //!   (`KBuilder::build_jk`, `KBuilder::build_jk_open`).
-//! - `"direct"`: the combined direct four-centre builder, named. Unset, a
-//!   closed-shell solve on the exact route takes fused LinK unless the
-//!   in-core ERI store serves it (`rhf::default_exact_k_builder`); the
-//!   open-shell solvers take the direct builder.
+//! - `"direct"`, or unset: the combined direct four-centre builder, which
+//!   `eri` may serve from the in-core store. No solver takes `"link"` or
+//!   `"cosx"` unless the config names it.
 //!
 //! The open-shell solvers take no auto default because their callers (CLI,
 //! Python `run_uks`/`run_roks`/`run_dft`, the geometry drivers) name the KS
@@ -71,7 +70,7 @@
 //! are convergence-critical — folding them into one spin-generic driver is a
 //! separate, carefully-validated refactor, not a drive-by extraction.
 
-use crate::df_j::{DfJ, ResolvedRiJPrecision, RiJPrecision, RiJPrecisionSource};
+use crate::df_j::{DfJ, ResolvedRiJPrecision, RiJPrecision};
 use crate::df_k::{DfK, PairRoute};
 use crate::fock::KBuilder;
 use crate::options::{AuxBasis, KBuilderKind};
@@ -244,15 +243,6 @@ impl JkRoute {
         )
     }
 
-    /// Whether the ω = 0 exchange (HF, global hybrids) is density-fitted
-    /// (RI-K), what makes an unset `ri_j_precision` f64
-    /// ([`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision)). A
-    /// range-separated SR/LR pair does not count: its J is built alone (it
-    /// never shares a tensor with K) and keeps the RI-J default.
-    pub fn fits_k(&self) -> bool {
-        self.k_aux.is_some()
-    }
-
     /// Whether `record` (an SCF's `df_jk`) names the same fitted builders as
     /// this route: the RI-J aux, the ω = 0 RI-K aux and the SR/LR pair.
     /// Storage precisions are not part of the route.
@@ -348,8 +338,7 @@ const SPLIT_J: &str = "J by Split-RI-J";
 /// `j_precision` is the RESOLVED [`RiJPrecision`] of the RI-J tensor and why
 /// (`config.resolved_ri_j_precision()`); the builder's own
 /// [`RiJ::precision`](crate::split_rij::RiJ::precision) says what was used
-/// (f64 for an f32 request under a `disk`/`direct` storage policy, and
-/// Split-RI-J has no tensor).
+/// (f64 under `jk_storage = "split"`: Split-RI-J has no tensor).
 /// What an SCF asks of its DF-K beyond the aux basis: the storage
 /// precision (`config.ri_k_precision`, resolved) and the configured
 /// contraction rotation (`[scf] gc_rotation`, unresolved) the pair-major
@@ -408,19 +397,17 @@ pub(crate) fn build_df_jk<'a>(
     k_request: DfKRequest,
 ) -> Result<(Option<RiJ<'a>>, Option<DfK<'a>>), FerricError> {
     let j_precision = resolved.precision;
-    let mut out = crate::df_j::with_request_source(resolved.source, || {
-        build_df_jk_impl(
-            ctx,
-            mol,
-            op,
-            prep,
-            (j_aux, k_aux),
-            budget,
-            j_pair_thresh,
-            resolved,
-            k_request,
-        )
-    })?;
+    let mut out = build_df_jk_impl(
+        ctx,
+        mol,
+        op,
+        prep,
+        (j_aux, k_aux),
+        budget,
+        j_pair_thresh,
+        resolved,
+        k_request,
+    )?;
     // Every stored route (including a tensor shared with DF-K) gates its
     // device build on the SCF's site.
     if let Some(j) = out.0.as_mut().and_then(RiJ::as_stored_mut) {
@@ -607,7 +594,7 @@ fn build_df_jk_impl<'a>(
                 // or recomputes becomes RI-J's f32 tensor by one streamed pass
                 // when f32 is asked for and fits beside the dressed band, and
                 // failing that J is Split-RI-J too, not a pass over the
-                // integrals per build (an explicit f32 request keeps its
+                // integrals per build (an f32 request keeps its
                 // values and pays for that pass).
                 let mut split = split_j_for_shared_raw(op, (prep, &dfbs), budget, beside, resolved);
                 let raw = if !split && jk_storage() == JkStorage::Auto {
@@ -635,7 +622,7 @@ fn build_df_jk_impl<'a>(
                     && !raw.is_resident()
                     && auto_may_split(op, (prep, &dfbs), resolved)
                 {
-                    note_auto_split(SplitReason::FreeMemory, budget, j_precision);
+                    note_auto_split(SplitReason::FreeMemory, budget);
                     split = true;
                 }
                 let mut df_j = Some(if split {
@@ -794,7 +781,7 @@ fn nearby_k(
 /// The pair tensor's J is f64 (two GEMVs over the f64 dressed tensor K
 /// reads). An f32 RI-J (resolved before this choice by
 /// [`resolve_ri_j_precision`](crate::df_j::resolve_ri_j_precision): an
-/// explicit `"f32"`, never an unset key under RI-JK) still takes the route
+/// named `"f32"`) still takes the route
 /// for K, and the caller builds J from the f32 aux-major tensor it asks for
 /// ([`DfJ::new_for_jk`]). Until 2026-11-28 an explicit f32 request took this
 /// route and ran f64 J (commit e20f7f242).
@@ -802,7 +789,7 @@ fn nearby_k(
 /// Every rank count takes it alike: on several ranks of `ctx` the tensor is
 /// spread over them ([`crate::df_pair::PairMajor::build_on`]) and J and K
 /// sum the ranks' partials. Until 2026-11-28 only one rank took it, so the
-/// same input ran f64 RI-J on one rank and the default f32 aux-major RI-J on
+/// same input ran f64 RI-J on one rank and the then default f32 aux-major RI-J on
 /// several (water/cc-pVDZ RHF: 6.3e-7 Ha apart).
 fn pair_major_fitters<'a>(
     ctx: &'a ParallelContext,
@@ -942,17 +929,16 @@ fn warn_split_bypassed(why: &str) {
 }
 
 /// May `auto` build J by Split-RI-J when memory does not hold the tensor? Not
-/// for an explicit f32 request, which keeps the f32 values from any tier (the
-/// default f32 does not ask for them: Split-RI-J is the same RI-J without the
-/// rounding), nor for an operator or bases Split-RI-J does not support.
+/// for an f32 request, which keeps the f32 values from any tier (Split-RI-J is
+/// f64, and memory never changes the precision), nor for an operator or bases
+/// Split-RI-J does not support.
 fn auto_may_split(
     op: Operator,
     (prep, dfbs): (&PreparedBasis, &PreparedBasis),
     resolved: ResolvedRiJPrecision,
 ) -> bool {
-    let f32_asked_for = resolved.source == RiJPrecisionSource::Explicit
-        && crate::df_j::dfj_f32_wanted(resolved.precision);
-    !f32_asked_for && crate::split_rij::SplitRiJ::supports(op, prep, dfbs)
+    !crate::df_j::dfj_f32_wanted(resolved.precision)
+        && crate::split_rij::SplitRiJ::supports(op, prep, dfbs)
 }
 
 /// The RI-J builder when J has its own tensor (no DF-K sharing it).
@@ -998,7 +984,6 @@ fn j_only_builder<'a>(
                 (prep, dfbs),
                 [(budget.numeric.bytes, usize::MAX), (budget.live, free)],
                 Some((j_pair_thresh, j_site, &v)),
-                j_precision,
             );
             if !(by_budget && now) {
                 let why = if by_budget {
@@ -1006,7 +991,7 @@ fn j_only_builder<'a>(
                 } else {
                     SplitReason::Budget
                 };
-                note_auto_split(why, budget, j_precision);
+                note_auto_split(why, budget);
                 return Ok(RiJ::Split(Box::new(SplitRiJ::with_metric(
                     op,
                     prep,
@@ -1050,9 +1035,9 @@ fn split_j_for_shared_raw(
             let numeric = budget.numeric.bytes;
             let left = budget_beside(numeric, budget_placed_band_bytes(dressed, numeric));
             let rooms = [(left, usize::MAX)];
-            let [fits] = DfJ::stored_fits(op, bases, rooms, None, resolved.precision);
+            let [fits] = DfJ::stored_fits(op, bases, rooms, None);
             if !fits {
-                note_auto_split(SplitReason::Budget, budget, resolved.precision);
+                note_auto_split(SplitReason::Budget, budget);
             }
             !fits
         }
@@ -1069,19 +1054,8 @@ enum SplitReason {
     FreeMemory,
 }
 
-/// What the energy may differ by when Split-RI-J (f64) replaces a tensor of
-/// `precision`; empty for an f64 one.
-fn split_differs(precision: RiJPrecision) -> &'static str {
-    if crate::df_j::dfj_f32_wanted(precision) {
-        ". The energy can differ by the f32 storage error (up to ~1e-5 Ha) from a run that \
-         held the f32 tensor; ri_j_precision = \"f64\" removes that"
-    } else {
-        ""
-    }
-}
-
-/// `auto` chose Split-RI-J: say so once per build (stderr and the run log,
-/// whose `ri_j_tensor` record then shows an f32 request stored as f64).
+/// `auto` chose Split-RI-J for an f64 tensor memory does not hold (the same
+/// RI-J at the same precision): say so once per build (stderr and the run log).
 ///
 /// A free-atom SCF of the MINAO guess ([`crate::runlog::in_sub_solve`]) makes
 /// its own choice for its own tensor, and records it as
@@ -1092,18 +1066,16 @@ fn split_differs(precision: RiJPrecision) -> &'static str {
 /// Split-RI-J instead of failing, so both are logged in one run.
 ///
 /// A switch forced by free memory is also recorded as a change of the J/K
-/// route ([`ferric_core::memory::choices`], the certificate). Where the tensor
-/// would have been f32, both say what the energy may differ by.
-fn note_auto_split(why: SplitReason, budget: JkBudget, precision: RiJPrecision) {
+/// route ([`ferric_core::memory::choices`], the certificate).
+fn note_auto_split(why: SplitReason, budget: JkBudget) {
     let guess = crate::runlog::in_sub_solve();
     let reason = match why {
         SplitReason::Budget => "the RI-J tensor does not fit the memory budget",
         SplitReason::FreeMemory => "the RI-J tensor does not fit the free memory",
     };
-    let differs = split_differs(precision);
     eprintln!(
         "[jk_storage] auto{}: {reason}; J by Split-RI-J (f64, recomputed in contracted form \
-         each build, no stored J tensor){differs}",
+         each build, no stored J tensor)",
         if guess { " (free-atom guess SCF)" } else { "" }
     );
     if why == SplitReason::FreeMemory && !guess {
@@ -1111,7 +1083,7 @@ fn note_auto_split(why: SplitReason, budget: JkBudget, precision: RiJPrecision) 
             RI_JK_ROUTE,
             SPLIT_J,
             budget.numeric,
-            format!("{reason}{differs}"),
+            reason.to_string(),
         );
     }
     if let Some(rl) = crate::runlog::log() {
@@ -2155,7 +2127,7 @@ mod tests {
                 0.0,
                 ResolvedRiJPrecision {
                     precision: RiJPrecision::F32,
-                    source: RiJPrecisionSource::Explicit,
+                    source: crate::df_j::RiJPrecisionSource::Explicit,
                     site: ferric_core::gpu::DeviceSite::plain(nao),
                 },
                 DfKRequest::plain(RiKPrecision::F64),
@@ -2212,7 +2184,8 @@ mod tests {
     /// changes the algorithm, recorded as a change, and not the approximation:
     /// J by Split-RI-J (from a J-only tensor, one shared with RI-K, or the
     /// pair-major tensor) is the same RI-J, and K the same RI-K, to 1e-9 of
-    /// the f64 tensors'. An explicit f32 request keeps the f32 tensor's values.
+    /// the f64 tensors'. An f32 request, whatever named it, keeps the f32
+    /// tensor's values.
     #[test]
     fn free_memory_changes_the_fitted_jk_algorithm_and_not_the_matrices() {
         if ferric_testkit::pool::rerun_in_own_process() {
@@ -2234,7 +2207,7 @@ mod tests {
         const ROOM: usize = 1 << 33;
         let d = Array2::from_shape_fn((nao, nao), |(i, j)| 1.0 / (1.0 + i.abs_diff(j) as f64));
         // J's route and stored precision, whether a change was recorded, J, K.
-        let run = |(pair, with_k): (bool, bool), precision, source, capacity: usize| {
+        let run = |(pair, with_k): (bool, bool), precision, capacity: usize| {
             let _layout = crate::df_pair::override_pair_layout_for_test(pair);
             pool::install_global(pool::MemoryPool::with_capacity_bytes(capacity));
             let budget = JkBudget {
@@ -2243,7 +2216,7 @@ mod tests {
             };
             let resolved = ResolvedRiJPrecision {
                 precision,
-                source,
+                source: crate::df_j::RiJPrecisionSource::Default,
                 site: ferric_core::gpu::DeviceSite::plain(nao),
             };
             let k_request = DfKRequest::plain(crate::df_k::RiKPrecision::F64);
@@ -2270,27 +2243,24 @@ mod tests {
         };
         let max = |a: &Array2<f64>| a.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
         use RiJPrecision::{F32, F64};
-        use RiJPrecisionSource::Explicit;
         for case in [(false, false), (false, true), (true, true)] {
-            let (got, j64, k64) = run(case, F64, Explicit, ROOM);
+            let (got, j64, k64) = run(case, F64, ROOM);
             let held = if case.0 { "pair" } else { "stored" };
             assert_eq!(got, (held, F64, false), "{case:?}: with room");
             assert!(max(&j64) > 1.0, "vacuous J");
             assert_eq!(max(&k64) > 1e-2, case.1, "vacuous K");
-            for (precision, source) in [(F64, Explicit), (F32, RiJPrecisionSource::Default)] {
-                let (got, j, k) = run(case, precision, source, small);
-                assert_eq!(got, ("split", F64, true), "{case:?} {precision}");
-                assert!(max(&(&j - &j64)) < 1e-9, "{case:?} {precision}: J");
-                assert!(max(&(&k - &k64)) < 1e-9, "{case:?} {precision}: K");
-            }
+            let (got, j, k) = run(case, F64, small);
+            assert_eq!(got, ("split", F64, true), "{case:?}");
+            assert!(max(&(&j - &j64)) < 1e-9, "{case:?}: J");
+            assert!(max(&(&k - &k64)) < 1e-9, "{case:?}: K");
         }
         for case in [(false, false), (false, true)] {
-            let (_, j64, _) = run(case, F64, Explicit, ROOM);
-            let (got, j32, _) = run(case, F32, Explicit, ROOM);
+            let (_, j64, _) = run(case, F64, ROOM);
+            let (got, j32, _) = run(case, F32, ROOM);
             assert_eq!(got, ("stored", F32, false), "{case:?}");
             assert!(max(&(&j32 - &j64)) > 1e-9, "vacuous: f32 rounds nothing");
-            let (got, j, _) = run(case, F32, Explicit, small);
-            assert_eq!(got, ("stored", F32, false), "{case:?}: explicit f32");
+            let (got, j, _) = run(case, F32, small);
+            assert_eq!(got, ("stored", F32, false), "{case:?}: f32 when short");
             assert!(max(&(&j - &j32)) < 1e-11, "{case:?}: not the f32 values");
         }
     }

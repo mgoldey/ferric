@@ -243,9 +243,8 @@ def test_the_gradient_is_none_without_the_flag_and_the_energy_is_unchanged(b631g
     plain = ferric.run_uks(_molecule("oh"), b631g, "PBE", **TIGHT)
     assert plain.gradient() is None
     with_g = ferric.run_uks(_molecule("oh"), b631g, "PBE", with_gradient=True, **TIGHT)
-    # A gradient run resolves an unset RI-J precision to f64 (geometry task), so
-    # the energy moves by the f32 RI-J fitting-storage error only.
-    assert abs(plain.energy - with_g.energy) < 1e-5
+    # Both runs fit J on the f64 tensor, whatever the task.
+    assert abs(plain.energy - with_g.energy) < 1e-8
     assert with_g.gradient().shape == (2, 3)
 
 

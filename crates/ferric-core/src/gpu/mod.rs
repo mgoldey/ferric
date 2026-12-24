@@ -290,6 +290,18 @@ pub fn installed_settings() -> Option<&'static GpuSettings> {
     INSTALLED.get().map(|(s, _)| s)
 }
 
+/// Is `k` named in the mixed-precision allowlist in force? Reads the installed
+/// settings, or resolves the environment without installing anything, so an
+/// SCF that asks never freezes the lazy settings. A malformed variable counts
+/// as not named (the lazy settings degrade to f64 for it too).
+pub fn mixed_kernel_named(k: MixedKernel) -> bool {
+    match installed_settings() {
+        Some(s) => s.mixed_allows(k),
+        None => GpuSettings::resolve(GpuSettingsExplicit::default(), crate::config::env_lookup)
+            .is_ok_and(|(s, _)| s.mixed_allows(k)),
+    }
+}
+
 /// The installed status without initialising it (see [`installed_settings`]).
 pub fn installed_status() -> Option<&'static GpuStatus> {
     INSTALLED.get().map(|(_, st)| st)

@@ -172,12 +172,10 @@ default grid. The forces sum to zero to $10^{-14}$. The central differences
 ($h = 10^{-3}$ Bohr) match the analytic gradient to 7.0e-8 and 1.1e-7
 Ha/Bohr, the $O(h^2)$ error of the stencil and the 1e-7 of the custom-grid
 row in the anchors table below. Every run stores the RI-J tensor in f64,
-as in section @sec:df-jk-gradient. Without `ri_j_precision="f64"` the
-energy-only runs keep the f32 default, and the same comparison misses by
+as in section @sec:df-jk-gradient. With `ri_j_precision="f32"` the same comparison misses by
 1.1e-5 and 1.3e-5 Ha/Bohr: the f32 rounding of the fitted Coulomb energy,
-divided by $2h$. The default also moves the analytic gradient itself by
-1.6e-7 and 1.3e-7 Ha/Bohr, because `run_dft(with_gradient=True)` does not
-switch RI-J to f64 on its own; that gradient is the derivative of the
+divided by $2h$. It also moves the analytic gradient itself by
+1.6e-7 and 1.3e-7 Ha/Bohr; that gradient is the derivative of the
 rounded functional (section @sec:df-jk-gradient-options-change-equation).
 
 ```python
@@ -191,7 +189,7 @@ bs = ferric.BasisSet.bundled("6-31g")
 
 def run(x, grad=False):
     mol = ferric.Molecule.from_arrays(sym, x, units="bohr")
-    # f64 RI-J storage on every run: energy-only runs default to f32
+    # f64 RI-J storage on every run (the default)
     return ferric.run_dft(mol, bs, functional="PBE", energy_conv=1e-11, density_conv=1e-9,
                           ri_j_precision="f64", with_gradient=grad)
 

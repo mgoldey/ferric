@@ -40,6 +40,9 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
+const DZ: &str = "name = \"cc-pvdz\"";
+const TZ: &str = "name = \"cc-pvtz\"";
+
 const GIB: f64 = (1u64 << 30) as f64;
 
 /// Run `kind` on water/cc-pVDZ (charge/multiplicity as given) at `budget_gb`;
@@ -57,10 +60,10 @@ fn run_extra(
     budget_gb: f64,
     extra: &str,
 ) -> (Output, usize) {
-    run_in("cc-pvdz", tag, kind, (charge, mult), budget_gb, extra)
+    run_in(DZ, tag, kind, (charge, mult), budget_gb, extra)
 }
 
-/// [`run_extra`] in another orbital basis.
+/// [`run_extra`] with another line in `[basis]`.
 fn run_in(
     basis: &str,
     tag: &str,
@@ -81,7 +84,7 @@ fn run_in(
         format!(
             "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\ncharge = {charge}\n\
              multiplicity = {mult}\n\
-             [basis]\nname = \"{basis}\"\n\
+             [basis]\n{basis}\n\
              [method]\nkind = \"{kind}\"\n\
              [memory]\nbudget_gb = {budget_gb:.12e}\n{extra}"
         ),
@@ -244,7 +247,7 @@ fn oo_rimp2_with_rijk_leaves_its_gradient_room_or_is_refused_before_the_scf() {
         let value = line.and_then(|l| l.split_whitespace().nth(2));
         value.unwrap_or_else(|| panic!("{text}")).to_string()
     };
-    for (basis, state, tight) in [("cc-pvtz", (0, 1), 0.005), ("cc-pvdz", (1, 2), 0.002)] {
+    for (basis, state, tight) in [(TZ, (0, 1), 0.005), (DZ, (1, 2), 0.002)] {
         let kind = "oo-rimp2";
         let ample = run_in(basis, "oo_ample", kind, state, 1.0, extra);
         assert_ran("oo-rimp2 at an ample budget", &ample);
@@ -252,6 +255,13 @@ fn oo_rimp2_with_rijk_leaves_its_gradient_room_or_is_refused_before_the_scf() {
         assert_ran("oo-rimp2 at a tight budget", &short);
         assert_eq!(energy(&short.0), energy(&ample.0), "{basis}");
     }
+    // Exact J/K needs little beside the gradient: here `b_full` is recomputed,
+    // in less room than its disk panels take.
+    let exact = "[mp2]\nauxbasis = \"cc-pvdz-ri\"\n";
+    let [ample, short] =
+        [1.0, 0.0007].map(|b| run_in(DZ, "oo_exact", "oo-rimp2", (0, 1), b, exact));
+    assert_ran("oo-rimp2 at the least budget with exact J/K", &short);
+    assert_eq!(energy(&short.0), energy(&ample.0));
     let (mut mol, nbas, naux) = shapes();
     let closed =
         floor(|b| ferric_mp2::oo_rimp2::oo_ri_mp2_preflight(&mol, nbas, naux, 0, b).is_ok());
@@ -260,9 +270,41 @@ fn oo_rimp2_with_rijk_leaves_its_gradient_room_or_is_refused_before_the_scf() {
         floor(|b| ferric_mp2::u_oo_rimp2::u_oo_ri_mp2_preflight(&mol, nbas, naux, 0, b).is_ok());
     for (state, need) in [((0, 1), closed), ((1, 2), open)] {
         let gb = 0.5 * need as f64 / GIB;
-        let (out, iters) = run_in("cc-pvdz", "oo_least", "oo-rimp2", state, gb, extra);
+        let (out, iters) = run_in(DZ, "oo_least", "oo-rimp2", state, gb, extra);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && stderr.contains("refused before the SCF"));
         assert_eq!(iters, 0, "{stderr}");
     }
+}
+
+/// Two copied hydrogen shells, which the SCF drops, take no room in the check:
+/// at a budget that holds the gradient of the 24 orbitals kept but not of 26,
+/// both spins pass the check and reach the SCF, and the closed shell finishes.
+#[test]
+fn oo_rimp2_counts_the_orbitals_the_scf_keeps() {
+    let (mut mol, kept, naux) = shapes();
+    let file = std::env::temp_dir().join(format!("ferric_doubled_{}.g94", std::process::id()));
+    std::fs::write(&file, ferric_testkit::lindep::doubled_cc_pvdz_g94()).expect("write the basis");
+    let doubled = format!("path = {:?}", file.display().to_string());
+    let extra = "[mp2]\nauxbasis = \"cc-pvdz-ri\"\n";
+    let closed = |mol: &Molecule, nmo| {
+        floor(|b| ferric_mp2::oo_rimp2::oo_ri_mp2_preflight(mol, nmo, naux, 0, b).is_ok())
+    };
+    let open = |mol: &Molecule, nmo| {
+        floor(|b| ferric_mp2::u_oo_rimp2::u_oo_ri_mp2_preflight(mol, nmo, naux, 0, b).is_ok())
+    };
+    let gap = [closed(&mol, kept), closed(&mol, kept + 2)];
+    (mol.charge, mol.multiplicity) = (1, 2);
+    let gap_open = [open(&mol, kept), open(&mol, kept + 2)];
+    for (state, [least, over]) in [((0, 1), gap), ((1, 2), gap_open)] {
+        assert!(least < over);
+        let gb = (over - 1) as f64 / GIB;
+        let (out, iters) = run_in(&doubled, "oo_doubled", "oo-rimp2", state, gb, extra);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(iters > 0 && !stderr.contains("before the SCF"), "{stderr}");
+        if state == (0, 1) {
+            assert!(out.status.success(), "{stderr}");
+        }
+    }
+    std::fs::remove_file(&file).expect("remove the basis file");
 }

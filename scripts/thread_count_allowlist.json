@@ -271,7 +271,7 @@
       "reason": "splits the machine's budget over child processes, each of which gets a set budget"
     },
     "crates/ferric-dft/src/gradient.rs": {
-      "count": 3,
+      "count": 2,
       "class": "N",
       "reason": "batch capped by the numeric budget; a batch the pool narrows is recorded"
     },
