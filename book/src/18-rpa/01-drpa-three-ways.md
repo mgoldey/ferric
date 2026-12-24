@@ -386,7 +386,7 @@ equation and equal to the iterated amplitudes; `determinant-product` checks
 $\det(\mathbf 1 + \boldsymbol\Pi(iu)) = \prod_n(u^2 + \Omega_n^2)/(u^2 + \Delta_n^2)$
 at three values of $u$.
 
-Water / 6-31G with the oxygen core frozen, from the `589b50832` build, runs two of the
+Water / 6-31G with the oxygen core frozen, from the `4cd32d995` build, runs two of the
 routes: the Riccati solve of `run_drpa` and the full-rank frequency integral
 of `run_pdep_rpa` on 48 Gauss–Legendre nodes. The last two lines put dRPA
 next to direct MP2, $2E_{\mathrm{OS}}$, the second-order term of the ring
@@ -412,11 +412,11 @@ print(f"MP2 = E_OS + E_SS       {mp2.e_os + mp2.e_ss:.10f}")
 ```
 
 ```text
-dRPA, Riccati           -0.1370918099
-dRPA, frequency (48 GL) -0.1370918099
-difference              1.94e-15
-2 E_OS (direct MP2)     -0.1959636980
-MP2 = E_OS + E_SS       -0.1278349610
+dRPA, Riccati           -0.1370918106
+dRPA, frequency (48 GL) -0.1370918106
+difference              2.03e-15
+2 E_OS (direct MP2)     -0.1959636992
+MP2 = E_OS + E_SS       -0.1278349618
 ```
 
 The rings beyond second order remove 30% of direct MP2 here

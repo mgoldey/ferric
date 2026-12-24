@@ -471,7 +471,7 @@ for eps in (1e-5, 1e-4, 1e-3):
 ```
 
 ```text
-exact -0.599645225098  direct trivial maps -0.599645225098  diff +2.71e-13 Ha
+exact -0.599645228144  direct trivial maps -0.599645226433  diff +1.71e-09 Ha
 eps=  1e-05  in-core  99.9990%  direct (default maps)  99.9991%
 eps=  1e-04  in-core  99.8929%  direct (default maps)  99.8931%
 eps=  1e-03  in-core  96.5805%  direct (default maps)  96.5812%

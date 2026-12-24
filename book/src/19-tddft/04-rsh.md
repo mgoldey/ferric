@@ -175,7 +175,7 @@ wherever it lives.
 >
 > <!-- verified: id=td.rsh.split; script=scripts/tddft_response_sympy.py; claim=A4; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-tddft/src/tddft.rs::build_b_matrix; rust_test=ferric-tddft/src/tddft.rs::range_separated_exchange_reduces_to_the_global_hybrid; registry=tddft -->
 
-B3LYP against CAM-B3LYP for water / 6-31G (TDA), from the `589b50832`
+B3LYP against CAM-B3LYP for water / 6-31G (TDA), from the `4cd32d995`
 build. CAM-B3LYP raises each of the five roots, by 0.03 to 0.15 eV. The
 comparison changes more than the long-range term: CAM-B3LYP also has a
 different $c_{\rm sr}$ (0.19) and a different semilocal part, and water's
@@ -199,9 +199,9 @@ for xc in ("B3LYP", "HYB_GGA_XC_CAM_B3LYP"):
 
 ```text
 B3LYP c_sr 0.2 c_lr 0.2 omega 0.0
-  roots (eV): [7.8261, 9.95555, 10.01225, 12.45036, 14.80836]
+  roots (eV): [7.82601, 9.95585, 10.01243, 12.45094, 14.8084]
 HYB_GGA_XC_CAM_B3LYP c_sr 0.19 c_lr 0.65 omega 0.33
-  roots (eV): [7.9152, 10.08533, 10.10049, 12.59825, 14.83606]
+  roots (eV): [7.91517, 10.08558, 10.10065, 12.59869, 14.8362]
 ```
 
 ## Numerical anchors {#rsh-numerical-anchors}

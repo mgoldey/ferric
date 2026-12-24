@@ -395,7 +395,7 @@ cation (section @sec:stability), because a cation that is an internal saddle can
 smooth $J$ and $\langle S^2\rangle$; only the Hessian's lowest eigenvalue
 changes sign.
 
-Water with ωB97X-V in def2-SVP, from the `589b50832` build, sorted by
+Water with ωB97X-V in def2-SVP, from the `4cd32d995` build, sorted by
 $\omega$. The search makes 13 evaluations and returns the evaluated point
 with the smallest $\lvert J\rvert$. For this functional the build skips
 step 4 with a warning on stderr: ωB97X-V carries VV10, and the VV10
@@ -415,20 +415,20 @@ for e in sorted(res["evals"], key=lambda e: e["omega"]):
 ```
 
 ```text
-omega* = 0.5057647468726341  J = -0.00016734847345856174  evaluations: 13
+omega* = 0.5057647468726341  J = -0.0001677429085014115  evaluations: 13
   omega=0.31246  eps_HOMO=-0.406423  J=+4.869e-02
   omega=0.44377  eps_HOMO=-0.444084  J=+1.326e-02
-  omega=0.47477  eps_HOMO=-0.451253  J=+6.306e-03
-  omega=0.49392  eps_HOMO=-0.455392  J=+2.251e-03
-  omega=0.50124  eps_HOMO=-0.456917  J=+7.484e-04
-  omega=0.50404  eps_HOMO=-0.457492  J=+1.813e-04
-  omega=0.50576  eps_HOMO=-0.457845  J=-1.673e-04
-  omega=0.50683  eps_HOMO=-0.458062  J=-3.821e-04
-  omega=0.50856  eps_HOMO=-0.458412  J=-7.285e-04
-  omega=0.51308  eps_HOMO=-0.459321  J=-1.629e-03
-  omega=0.52492  eps_HOMO=-0.461648  J=-3.942e-03
-  omega=0.57508  eps_HOMO=-0.470704  J=-1.306e-02
-  omega=0.65623  eps_HOMO=-0.482924  J=-2.573e-02
+  omega=0.47477  eps_HOMO=-0.451253  J=+6.305e-03
+  omega=0.49392  eps_HOMO=-0.455393  J=+2.250e-03
+  omega=0.50124  eps_HOMO=-0.456918  J=+7.480e-04
+  omega=0.50404  eps_HOMO=-0.457492  J=+1.809e-04
+  omega=0.50576  eps_HOMO=-0.457845  J=-1.677e-04
+  omega=0.50683  eps_HOMO=-0.458063  J=-3.825e-04
+  omega=0.50856  eps_HOMO=-0.458413  J=-7.289e-04
+  omega=0.51308  eps_HOMO=-0.459322  J=-1.629e-03
+  omega=0.52492  eps_HOMO=-0.461649  J=-3.942e-03
+  omega=0.57508  eps_HOMO=-0.470705  J=-1.306e-02
+  omega=0.65623  eps_HOMO=-0.482925  J=-2.573e-02
 ```
 
 Golden section keeps a bracket and two interior points at the fractions

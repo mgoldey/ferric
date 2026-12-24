@@ -355,12 +355,12 @@ print(f"         {cc.t_correction:.10f}  (T)")
 ```
 
 ```text
-closed-shell CCSD converged in 10 iterations. E_corr = -0.2135061893
+closed-shell CCSD converged in 10 iterations. E_corr = -0.2135061894
 RHF      -76.0267679974
-RI-MP2   -76.2308014541  (corr -0.2040334567)
-CCSD(T)  -76.2433412449  total
-         -0.2135061893  CCSD correlation
-         -0.0030670582  (T)
+RI-MP2   -76.2308014544  (corr -0.2040334571)
+CCSD(T)  -76.2433412447  total
+         -0.2135061894  CCSD correlation
+         -0.0030670580  (T)
 ```
 
 The first line is progress output that the CCSD solver prints to stdout.

@@ -294,7 +294,7 @@ in a test.
 
 Further tests are in `crates/ferric-gw/tests/rpax_*.rs`.
 
-The aug-cc-pVDZ rows and the scissor-0 refusal, from the `3f612e0b3`
+The aug-cc-pVDZ rows and the scissor-0 refusal, from the `4cd32d995`
 build. Each run takes under a second. The script cuts the error message at
 200 characters.
 
@@ -318,10 +318,10 @@ except Exception as e:
 ```
 
 ```text
-scissor 0.20 Ha: diag  10.663  11.618  10.863  alpha_iso 11.048 a.u.
+scissor 0.20 Ha: diag  10.664  11.619  10.863  alpha_iso 11.048 a.u.
 scissor 0.36 Ha: diag   7.956   9.354   8.509  alpha_iso  8.606 a.u.
 scissor 0.50 Ha: diag   6.681   8.040   7.260  alpha_iso  7.327 a.u.
-scissor 0 raised: RuntimeError General error: run_rpax_static_polarizability: unphysical static polarizability -- every Cartesian diagonal element must be strictly positive, but alpha_xx = -6.779359e1 (negative). A non-positive alp
+scissor 0 raised: ComputationError General error: run_rpax_static_polarizability: unphysical static polarizability -- every Cartesian diagonal element must be strictly positive, but alpha_xx = -6.755651e1 (negative). A non-positive alp
 ```
 
 The same run at cc-pVDZ gives the diagonal 3.173, 7.120, 5.318 and

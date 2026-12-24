@@ -189,7 +189,7 @@ packing, the independence of the two $\tau$ channels, and the values
 against PySCF's `eval_xc`.
 
 The same check by hand, on water / cc-pVDZ at the SCF's own grid, from the
-`589b50832` build. The step is $h = 10^{-4}$ along $X$, and the central
+`4cd32d995` build. The step is $h = 10^{-4}$ along $X$, and the central
 difference and the trace agree to $2.8\times10^{-9}$ (PBE) and
 $1.2\times10^{-9}$ (SCAN) relative. In absolute terms both are under $10^{-10}$, inside the
 $10^{-9}$ bound the test asserts for $\lvert\mathrm dE_{xc}/\mathrm dt\rvert < 1$:
@@ -218,8 +218,8 @@ for name in ("PBE", "SCAN"):
 ```
 
 ```text
-PBE   E_xc=-9.27952661  FD dE_xc/dt=2.8974334905e-02  Tr[V_xc X]=2.8974334987e-02  rel=2.8e-09
-SCAN  E_xc=-9.34363993  FD dE_xc/dt=2.9795784284e-02  Tr[V_xc X]=2.9795784320e-02  rel=1.2e-09
+PBE   E_xc=-9.27952111  FD dE_xc/dt=2.8971533004e-02  Tr[V_xc X]=2.8971532942e-02  rel=2.1e-09
+SCAN  E_xc=-9.34277329  FD dE_xc/dt=2.9850820891e-02  Tr[V_xc X]=2.9850820922e-02  rel=1.1e-09
 ```
 
 **The dense reference in code.** `ferric-dft/src/vxc.rs::semilocal_vxc_closed_scratch`

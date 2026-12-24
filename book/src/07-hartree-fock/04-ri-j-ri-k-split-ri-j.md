@@ -407,7 +407,7 @@ compares the first-order error estimate (`dfj_f32_energy_error_factor` times
 $|c|^{\mathsf T}|B||w|$, which grows with the system) with a tolerance, and
 nothing falls back to f64 on it. `dfj_f32_storage.rs` checks the error window
 on its test molecules only. A large system, or an energy difference at the
-µEh scale, gets the f32 result unless `ri_j_precision = "f64"` is set.
+µEh scale, gets the f32 result whenever `ri_j_precision = "f32"` is named.
 
 RI-K stores the dressed tensor as the packed lower triangle on the CPU, f64 by
 default; that tier is bit-identical to the square tensor

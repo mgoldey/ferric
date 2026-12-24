@@ -308,7 +308,7 @@ partial += wt * v / (k.eijk[n] - e_abc);                                   // W~
 >
 > <!-- verified: id=cc.t.kernel; script=scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py; claim=4b; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-cc/src/ccsd_t_closed_shell.rs::{raw_w_pair,triple_energy,pair_job_energy,ccsd_t_closed_shell}; rust_test=ferric-cc/src/ccsd_t_closed_shell.rs::closed_shell_t_matches_spin_orbital_t_h2o_ccpvdz; registry=ccsd-t -->
 
-For scale, from the `589b50832` build: on water in cc-pVDZ the closed-shell
+For scale, from the `4cd32d995` build: on water in cc-pVDZ the closed-shell
 (T) adds $-3.07$ mHa to a CCSD correlation energy of $-213.5$ mHa, 1.4 per
 cent of it.
 
@@ -327,9 +327,9 @@ print(f"(T) / E_c(CCSD) = {r.t_correction / r.correlation_energy:.4f}")
 ```
 
 ```text
-closed-shell CCSD converged in 10 iterations. E_corr = -0.2135061893
-E_c(CCSD) = -0.2135061893
-E_(T)     = -0.0030670582
+closed-shell CCSD converged in 10 iterations. E_corr = -0.2135061894
+E_c(CCSD) = -0.2135061894
+E_(T)     = -0.0030670580
 (T) / E_c(CCSD) = 0.0144
 ```
 

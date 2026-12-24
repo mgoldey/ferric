@@ -348,7 +348,7 @@ with PySCF.
 
 ## Running it {#external-potentials-running-it}
 
-Here are the limits of this page on water in cc-pVDZ, from the `589b50832`
+Here are the limits of this page on water in cc-pVDZ, from the `4cd32d995`
 build: the empty charge list against vacuum, a smeared charge as its width
 shrinks to the point charge, the origin of the field term, and the net force
 of a uniform field on a neutral molecule.
@@ -393,16 +393,16 @@ print("sum of gradient rows (neutral, expect ~0):", g.sum(axis=0))
 ```
 
 ```text
-E(vacuum)               = -76.026767997377
-E(empty charge list)    = -76.026767997377   diff = 0.0e+00
+E(vacuum)               = -76.026767997376
+E(empty charge list)    = -76.026767997376   diff = 0.0e+00
 E(point charge)         = -76.051032944123   shift = -0.024265 Ha
   smeared w =  2.00 Bohr: E - E(point) = -1.883e-03
   smeared w =  1.00 Bohr: E - E(point) = -2.485e-05
   smeared w =  0.50 Bohr: E - E(point) = -1.629e-06
   smeared w =  0.10 Bohr: E - E(point) = -4.475e-08
-  smeared w =  0.01 Bohr: E - E(point) = -4.410e-10
-E(field) = -76.018909023183; translated by 3 A: diff = -1.1e-13
-sum of gradient rows (neutral, expect ~0): [-2.09048140e-29 -4.69277395e-14 -3.86668475e-11]
+  smeared w =  0.01 Bohr: E - E(point) = -4.411e-10
+E(field) = -76.018909023183; translated by 3 A: diff = -2.8e-14
+sum of gradient rows (neutral, expect ~0): [ 1.73549399e-29  1.68511038e-14 -3.87454513e-11]
 ```
 
 An empty charge list gives the vacuum energy bit for bit. The smeared charge

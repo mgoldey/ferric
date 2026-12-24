@@ -237,7 +237,7 @@ that scales $R$ to unit norm.
 > <!-- verified: id=cc.eom.cis-limit; script=scripts/cc_ccsd_eom_brute_force_sympy.py; claim=cis-limit; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-cc/src/eom_ccsd.rs::{EomCcsdOperator,spin_norm}; rust_test=ferric-cc/tests/eom_ccsd_anchors.rs::t_zero_singles_block_is_cis; registry=eom-ccsd -->
 
 The singles weight is how the output tells single from double excitations.
-The three lowest singlet roots of water in cc-pVDZ, from the `589b50832`
+The three lowest singlet roots of water in cc-pVDZ, from the `4cd32d995`
 build, are all about 95 per cent singles:
 
 ```python
@@ -257,10 +257,10 @@ print("ladder route:", r.ladder_route, " Davidson iterations:", r.iterations)
 ```
 
 ```text
-closed-shell CCSD converged in 10 iterations. E_corr = -0.2135061893
-root 0: omega = 0.29994798 Ha = 8.1620 eV, singles weight 0.9515, residual 7.8e-07
-root 1: omega = 0.37568493 Ha = 10.2229 eV, singles weight 0.9537, residual 3.0e-07
-root 2: omega = 0.39810274 Ha = 10.8329 eV, singles weight 0.9506, residual 4.1e-07
+closed-shell CCSD converged in 10 iterations. E_corr = -0.2135061894
+root 0: omega = 0.29994794 Ha = 8.1620 eV, singles weight 0.9515, residual 8.1e-07
+root 1: omega = 0.37568489 Ha = 10.2229 eV, singles weight 0.9537, residual 3.9e-07
+root 2: omega = 0.39810273 Ha = 10.8329 eV, singles weight 0.9506, residual 3.6e-07
 ladder route: dense  Davidson iterations: 12
 ```
 

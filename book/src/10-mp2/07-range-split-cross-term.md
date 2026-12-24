@@ -142,7 +142,7 @@ The unit test
 bounds that residual by 0.05 Ha for H2 at $\omega = 0.5$ Bohr⁻¹. That is a
 smoke check that the three energies are wired, not a measurement of $X$.
 
-For water in cc-pVDZ at $\omega = 0.420$ Å⁻¹, from the `589b50832` build, the
+For water in cc-pVDZ at $\omega = 0.420$ Å⁻¹, from the `4cd32d995` build, the
 three energies and the residual are below. That build converged the
 `run_rs_mp2_rpa` reference with RI-JK by default, so its $E_{\mathrm{MP2}}[1/r]$ differs from
 the value of section @sec:closed-shell-ri-mp2 by $2.5\times10^{-5}$ Ha;
@@ -165,10 +165,10 @@ print(f"residual E[1/r] - E[erfc] - E[erf] = {r.e_mp2_full - r.e_sr_mp2 - r.e_lr
 ```
 
 ```text
-E_MP2[1/r]  = -0.20400857 Ha
-E_MP2[erfc] = -0.19862440 Ha
-E_MP2[erf]  = -0.00014730 Ha
-residual E[1/r] - E[erfc] - E[erf] = -0.00523687 Ha  (X plus fit differences)
+E_MP2[1/r]  = -0.20403346 Ha
+E_MP2[erfc] = -0.19864825 Ha
+E_MP2[erf]  = -0.00014733 Ha
+residual E[1/r] - E[erfc] - E[erf] = -0.00523787 Ha  (X plus fit differences)
 ```
 
 ## Known limits {#range-split-cross-term-limits}

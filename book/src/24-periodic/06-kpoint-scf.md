@@ -144,7 +144,7 @@ $X(k) = \sum_{\mathbf L}e^{ik\cdot\mathbf L}X^\text{sc}_{(\mu0),(\nu\mathbf L)}$
 maps the supercell Fock matrix to $F(k)$. A shifted mesh is a
 twisted-boundary supercell and has no such anchor.
 
-The anchor in numbers, from the `589b50832` build: H2/STO-3G in a 5 Bohr cubic
+The anchor in numbers, from the `4cd32d995` build: H2/STO-3G in a 5 Bohr cubic
 cell on a $1\times1\times3$ Gamma-centred mesh, against the tripled cell at
 $\Gamma$, per primitive cell. The two agree to $5\times10^{-14}$ Ha under both
 `exxdiv` conventions:
@@ -168,7 +168,7 @@ for exx in ("ewald", "none"):
 ```
 
 ```text
-exxdiv=ewald  E(1x1x3 mesh)/cell=-1.228803447495  E(supercell)/3=-1.228803447495  diff=-4.88e-14
+exxdiv=ewald  E(1x1x3 mesh)/cell=-1.228803447495  E(supercell)/3=-1.228803447495  diff=-4.95e-14
 exxdiv=none   E(1x1x3 mesh)/cell=-1.077069004631  E(supercell)/3=-1.077069004631  diff=-4.91e-14
 ```
 

@@ -278,7 +278,8 @@ Points about it:
   serves TRAH and the stability analysis; the RHF Newton step itself is
   gated to $\omega = 0$.
 
-On water / cc-pVDZ (the `589b50832` build) all three routes reach the same
+On water / cc-pVDZ (the `4cd32d995` build, without the density-fitted
+pre-stage) all three routes reach the same
 energy. Newton steps (`soscf=True`) save two iterations over DIIS alone, and
 TRAH engaged at $\max\lvert e\rvert < 10^{-2}$ saves three:
 
@@ -296,7 +297,7 @@ runs = {
     "trah_trigger=1e-2": {"trah_trigger": 1e-2},
 }
 for label, kw in runs.items():
-    r = ferric.run_rhf(mol, bs, max_iter=200, **kw)
+    r = ferric.run_rhf(mol, bs, max_iter=200, df_guess=False, **kw)
     print(f"{label:18s} E = {r.energy:.10f}  converged={r.converged}  iterations={r.iterations}")
 ```
 

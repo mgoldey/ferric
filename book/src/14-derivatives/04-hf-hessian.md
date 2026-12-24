@@ -149,7 +149,7 @@ $\sum_B H_{(A,\alpha),(B,\beta)} = 0$.
 > <!-- verified: id=scf.hess.assembled; script=scripts/hf_hessian_sympy.py; claim=H1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/hessian.rs::{rhf_hessian,uhf_hessian,assemble_response},ferric-scf/src/hessian/rohf.rs::rohf_hessian; rust_test=ferric-scf/tests/validation_rhf_hessian.rs::h2o_ccpvdz; registry=hf-hessian -->
 
 Both checks on the analytic RHF Hessian of water in cc-pVDZ at its
-minimum, from the `3f612e0b3` build. The geometry file is the output of
+minimum, from the `4cd32d995` build. The geometry file is the output of
 `run_optimize` from `testdata/molecules/water.xyz` at RHF/cc-pVDZ, with
 largest gradient component $5.6\times10^{-9}$ Ha/Bohr ($r_{\rm OH} =
 0.9463$ Å, 104.61°). `asymmetry` is the largest
@@ -174,10 +174,10 @@ print("projected translation/rotation (cm^-1):", r.trans_rot_frequencies)
 ```
 
 ```text
-hessian_source: analytic  asymmetry: 8.886169577948522e-12
-max |sum over atoms B of H[(A,a),(B,b)]|: 4.039935053157251e-12
-frequencies (cm^-1): [1775.6538704934494, 4113.408094041156, 4211.724258205592]
-projected translation/rotation (cm^-1): [-2.046605246237348e-05, -1.6496913227920158e-05, -3.467573733374684e-09, 5.610652235453035e-09, 1.7164128291438074e-05, 5.148442298581013e-05]
+hessian_source: analytic  asymmetry: 8.88650264485591e-12
+max |sum over atoms B of H[(A,a),(B,b)]|: 6.8452465917800964e-12
+frequencies (cm^-1): [1775.6538704918128, 4113.408094172593, 4211.724258309063]
+projected translation/rotation (cm^-1): [-5.2881103001671825e-05, -1.9979230215964937e-05, -4.4108220419886616e-09, 1.6907494401379484e-21, 6.052160480499395e-06, 5.166567652657228e-05]
 ```
 
 > **Verified equation {#eq:scf-hess-occ-occ-rotation}** · the occupied-occupied rotation and the closed-shell limit
@@ -655,7 +655,7 @@ of its single orbital set.
 > <!-- verified: id=scf.hess.fitted-jk-assembled; script=scripts/df_jk_hessian_sympy.py; claim=H1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/hessian.rs::rhf_hessian_parts_with,ferric-scf/src/hessian/uhf_df.rs::uhf_hessian_parts_with; rust_test=ferric-scf/tests/df_hessian_rik.rs::full_hessian_with_ri_j_and_ri_k_matches_fd_631g; registry=hf-hessian -->
 
 Water in cc-pVDZ with RI-J and RI-K over def2-universal-jkfit, from the
-`3f612e0b3` build. The analytic Hessian passes the two checks of
+`4cd32d995` build. The analytic Hessian passes the two checks of
 section @sec:hf-hessian-equations at $10^{-11}$. The central-difference route
 misses it by $8\times10^{-6}$ Ha/Bohr², which is that route's own truncation
 error: `FD_ROUTE_ERROR` ($6.8\times10^{-6}$) records it at its best, and it
@@ -679,11 +679,11 @@ print("fd       (cm^-1):", fd.frequencies)
 ```
 
 ```text
-hessian_source: analytic  asymmetry: 9.531403444285047e-12
-max |sum over atoms B of H[(A,a),(B,b)]|: 5.4126148008037944e-12
-max |H_analytic - H_fd|: 7.989890846160641e-06
-analytic (cm^-1): [1808.6749545771356, 3953.6225657066593, 4047.317991517345]
-fd       (cm^-1): [1808.6153598331366, 3953.6479968160584, 4047.341700901662]
+hessian_source: analytic  asymmetry: 9.504813602845275e-12
+max |sum over atoms B of H[(A,a),(B,b)]|: 4.057809643853716e-12
+max |H_analytic - H_fd|: 7.98992789996511e-06
+analytic (cm^-1): [1808.6749546980604, 3953.622565854174, 4047.317991676193]
+fd       (cm^-1): [1808.6153598411402, 3953.6479967783225, 4047.3417008963415]
 ```
 
 **Design choices.** $M$ is never formed for RI-J. Every $Mv$ is a

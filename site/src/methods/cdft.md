@@ -82,6 +82,9 @@ r = ferric.run_cdft(
     stability_descent=False,
     grid_radial=99,
     grid_angular=302,
+    grid_prune="none",
+    grid_weight_cut=0.0,
+    grid_partition="becke",
 )
 print(r.converged)
 print(f"{r.energy:.6f}")

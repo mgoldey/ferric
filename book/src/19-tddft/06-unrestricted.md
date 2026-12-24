@@ -318,7 +318,7 @@ independent construction. It asserts agreement to $10^{-10}$ on every root,
 and the Rust test compares ferric's values with the recorded ones.
 
 NH2 at PBE / 6-31G and closed-shell water through the unrestricted route,
-from the `589b50832` build. On NH2 most roots sit near the doublet value
+from the `4cd32d995` build. On NH2 most roots sit near the doublet value
 0.75, and roots 3 and 6 are strongly spin-contaminated ($\langle S^2\rangle
 \approx 2.7$). On water each root has $\langle S^2\rangle$ 0 or 2, and the
 energies are the restricted singlets and triplets of the example in
@@ -345,17 +345,17 @@ for n in range(u.n_roots):
 ```
 
 ```text
-NH2 PBE: <S^2> of the reference 0.7516594991540426
-  root 1:   2.21686 eV  <S^2> 0.75262  f 0.00508
-  root 2:   7.05954 eV  <S^2> 0.75241  f 0.00000
-  root 3:   7.49707 eV  <S^2> 2.66798  f 0.00407
-  root 4:   8.26795 eV  <S^2> 0.75118  f 0.00684
-  root 5:   8.59155 eV  <S^2> 0.83434  f 0.11157
-  root 6:   9.19905 eV  <S^2> 2.70998  f 0.00308
-  root 7:  10.24358 eV  <S^2> 0.75158  f 0.00000
-  root 8:  11.00321 eV  <S^2> 0.79357  f 0.13017
+NH2 PBE: <S^2> of the reference 0.7516593127558977
+  root 1:   2.21751 eV  <S^2> 0.75262  f 0.00508
+  root 2:   7.05951 eV  <S^2> 0.75241  f 0.00000
+  root 3:   7.49764 eV  <S^2> 2.66806  f 0.00406
+  root 4:   8.26797 eV  <S^2> 0.75118  f 0.00684
+  root 5:   8.59210 eV  <S^2> 0.83426  f 0.11160
+  root 6:   9.19954 eV  <S^2> 2.71001  f 0.00308
+  root 7:  10.24382 eV  <S^2> 0.75158  f 0.00000
+  root 8:  11.00387 eV  <S^2> 0.79354  f 0.13017
   water UHF root 1:   8.46195 eV  <S^2> 2.00000
-  water UHF root 2:   9.40530 eV  <S^2> 0.00000
+  water UHF root 2:   9.40529 eV  <S^2> 0.00000
   water UHF root 3:  10.28941 eV  <S^2> 2.00000
   water UHF root 4:  10.71261 eV  <S^2> 2.00000
   water UHF root 5:  11.34728 eV  <S^2> 0.00000

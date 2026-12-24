@@ -231,7 +231,7 @@ a fixed order. The class energies are reported.
 > <!-- verified: id=cc.ut.classes; script=scripts/cc_uccsd_spin_blocks_sympy.py; claim=2; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-cc/src/u_ccsd_t.rs::u_ccsd_t; rust_test=ferric-cc/tests/uccsd_anchors.rs::nh2_spin_blocked_matches_spin_orbital; registry=u-ccsd-t -->
 
 The spin blocks and the (T) classes on the OH doublet in cc-pVDZ with a UHF
-reference, from the `589b50832` build. The three CCSD blocks add up to the
+reference, from the `4cd32d995` build. The three CCSD blocks add up to the
 correlation energy and the four weighted classes to $E_{(T)}$:
 
 ```python
@@ -254,11 +254,11 @@ print(f"sum = {sum(t):.10f}  (E_(T) = {r.t_correction:.10f})")
 ```
 
 ```text
-UCCSD converged in 14 iterations. E_corr = -0.1656309441 (last step 8.6e-9)
+UCCSD converged in 14 iterations. E_corr = -0.1656309503 (last step 8.6e-9)
 reference: uhf
-E_aa + E_ab + E_bb = -0.0239666087 + -0.1307179666 + -0.0109463687 = -0.1656309441  (E_c = -0.1656309441)
+E_aa + E_ab + E_bb = -0.0239666105 + -0.1307179709 + -0.0109463689 = -0.1656309503  (E_c = -0.1656309503)
 (T) classes aaa, aab, abb, bbb: -4.003e-05, -1.033e-03, -6.709e-04, -9.353e-06
-sum = -0.0017530828  (E_(T) = -0.0017530828)
+sum = -0.0017530834  (E_(T) = -0.0017530834)
 ```
 
 **Frozen core.** `frozen_core` drops the lowest `frozen_core` orbitals of

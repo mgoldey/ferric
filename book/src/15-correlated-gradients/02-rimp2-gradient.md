@@ -180,7 +180,7 @@ zero on its own, and so does the gradient. The Rust tests check this sum
 (`test_analytical_gradient_translational_invariance` in
 `crates/ferric-mp2/src/gradient.rs`).
 
-The sum on water in cc-pVDZ (cc-pVDZ-RI fit), from the `589b50832` build,
+The sum on water in cc-pVDZ (cc-pVDZ-RI fit), from the `4cd32d995` build,
 once with an exact four-centre reference and once with RI-JK. Each column of
 the gradient sums to zero at the level of rounding on both routes:
 
@@ -204,16 +204,16 @@ for jk in ("exact", "rijk"):
 ```text
 [exact] E_total = -76.2308014544  E_corr = -0.2040334571
 [exact] gradient (Ha/Bohr):
-[[ 4.60607537e-16 -1.22090380e-14 -1.15880548e-02]
- [-7.36944339e-16 -2.38280741e-03  5.79402742e-03]
- [ 2.76336802e-16  2.38280741e-03  5.79402742e-03]]
-[exact] column sums: [ 2.26797510e-30 -1.51788304e-15 -2.04176953e-14]
-[rijk] E_total = -76.2307439925  E_corr = -0.2040085497
+[[ 2.81001017e-16 -6.03683770e-15 -1.15880548e-02]
+ [ 2.90408541e-17 -2.38280739e-03  5.79402742e-03]
+ [-3.10041871e-16  2.38280739e-03  5.79402742e-03]]
+[exact] column sums: [-3.84569691e-30 -2.79810897e-15 -1.14595833e-14]
+[rijk] E_total = -76.2307900551  E_corr = -0.2040252295
 [rijk] gradient (Ha/Bohr):
-[[ 2.14433932e-16  5.36246310e-15 -1.15645579e-02]
- [-1.38393024e-15 -2.37992275e-03  5.78227894e-03]
- [ 1.16949631e-15  2.37992275e-03  5.78227894e-03]]
-[rijk] column sums: [-9.69492303e-26 -1.03346151e-15 -1.64694647e-14]
+[[ 2.73878880e-16 -3.56472206e-15 -1.15848937e-02]
+ [-5.08779602e-16 -2.38311752e-03  5.79244687e-03]
+ [ 2.34900722e-16  2.38311752e-03  5.79244687e-03]]
+[rijk] column sums: [-4.48664640e-30  3.13291060e-15 -8.48973669e-15]
 ```
 
 ### The overlap weight in code

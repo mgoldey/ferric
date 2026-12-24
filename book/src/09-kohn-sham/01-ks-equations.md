@@ -195,7 +195,7 @@ terms. They are the Fock hook (`e_hook`, section @sec:fock-hooks), COSMO
 and PCM solvation (`e_cosmo`, `e_pcm`, chapter @sec:implicit-solvation) and
 polarizable embedding (`e_pol`, section @sec:polarizable-embedding).
 
-Water in cc-pVDZ, from the `589b50832` build, shows the factor. For Slater
+Water in cc-pVDZ, from the `4cd32d995` build, shows the factor. For Slater
 exchange alone the ratio $\mathrm{Tr}[DV_{xc}]/E_{xc}$ is $\tfrac43$ to six
 digits; for PBE, which mixes in gradient terms of other degree, it is a
 different number again:
@@ -216,8 +216,8 @@ for name in ("LDA_X", "PBE"):
 ```
 
 ```text
-LDA_X  E=-75.18981222  E_xc=-8.10448253  Tr[D V_xc]=-10.80597671  ratio=1.333333
-PBE    E=-76.33351081  E_xc=-9.27952661  Tr[D V_xc]=-11.93826782  ratio=1.286517
+LDA_X  E=-75.18979055  E_xc=-8.10448731  Tr[D V_xc]=-10.80598307  ratio=1.333333
+PBE    E=-76.33348179  E_xc=-9.27952111  Tr[D V_xc]=-11.93826415  ratio=1.286517
 ```
 
 **The density floor.** $E_{xc} = \sum_g w_g\rho_g\epsilon_g$ is summed over

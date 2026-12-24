@@ -414,9 +414,7 @@ third order for any fit.
 ## A run on water {#two-formulations-run}
 
 Water in cc-pVDZ, both formulations and both attenuators at their defaults,
-from the `18375bead` build, whose default reference was RI-JK on
-`def2-universal-jkfit`. The default is now the exact-J/K reference the anchors
-use. The
+from the `4cd32d995` build, on the exact-J/K reference the anchors use. The
 `os.environ` line points at the repository's `terf-tables/`:
 
 ```python
@@ -440,10 +438,10 @@ for att in ("erf", "terf"):                    # erf at omega = 0.420 A^-1; terf
 ```text
 erf   E_MP2[C] = -0.20403346  E_MP2[lr] = -0.00014733  2E_OS[lr] = -0.00019046
       B: E_dRPA[lr] = -0.00018798  E_c = -0.20403098  naive A = -0.19883623
-      T: dRPA[C] - 2E_OS[C] = 0.07365746  dRPA[sr] - 2E_OS[sr] = 0.07149869  E_c = -0.20187469
+      T: dRPA[C] - 2E_OS[C] = 0.07366088  dRPA[sr] - 2E_OS[sr] = 0.07150210  E_c = -0.20187468
 terf  E_MP2[C] = -0.20403346  E_MP2[lr] = -0.00000244  2E_OS[lr] = -0.00000318
       B: E_dRPA[lr] = -0.00000318  E_c = -0.20403345  naive A = -0.20407882
-      T: dRPA[C] - 2E_OS[C] = 0.07365746  dRPA[sr] - 2E_OS[sr] = 0.07373603  E_c = -0.20411203
+      T: dRPA[C] - 2E_OS[C] = 0.07366088  dRPA[sr] - 2E_OS[sr] = 0.07373945  E_c = -0.20411203
 ```
 
 With erf, B lies 2.48 µHa above MP2 and T 2.16 mHa above it; the naive

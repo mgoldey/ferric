@@ -15,7 +15,7 @@ stationary. At a stationary point the nuclear gradient needs no orbital
 response (the Z-vector solve of section @sec:lagrangian-zvector), so it takes the form of a
 variational SCF gradient. The relaxation also lowers the energy: for the
 bundled water in cc-pVDZ, plain RI-MP2 lies $8.989\times10^{-4}$ Ha above
-the OO-RI-MP2 minimum (the `589b50832` build).
+the OO-RI-MP2 minimum (the `4cd32d995` build).
 
 ```python
 import ferric
@@ -32,7 +32,7 @@ print(f"RI-MP2 - OO-RI-MP2 = {mp2.total_energy - oo.total_energy:.3e} Ha")
 ```
 
 ```text
-RI-MP2     E = -76.2308014541
+RI-MP2     E = -76.2308014544
 OO-RI-MP2  E = -76.2317003687  converged = True
 RI-MP2 - OO-RI-MP2 = 8.989e-04 Ha
 ```
