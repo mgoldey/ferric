@@ -500,9 +500,15 @@ fn is_default(cfg: &Config, run: &Run<'_>, section: &str, key: &str, value: &tom
         }),
         // Has no effect on any run, whatever its value.
         "rpa" if key == "eigensolver_conv_thresh" => true,
-        "rpa" if key == "quadrature" => value
-            .as_str()
-            .is_some_and(|v| v == "gauss-legendre" || v == "elliptic"),
+        "rpa" if key == "quadrature" => {
+            use ferric_rpa::config::QuadratureScheme::{self, Elliptic, GaussLegendre};
+            value.as_str().is_some_and(|v| {
+                matches!(
+                    QuadratureScheme::parse_config_str(v),
+                    Ok(Elliptic | GaussLegendre)
+                )
+            })
+        }
         "rpa" if key == "u0" => value.as_float() == Some(0.5),
         "rpa" => same_as_omitted::<RpaCfg>(key, value, |s| match key {
             "chi0_sparsity" => shown(s.parse_chi0_sparsity()),
