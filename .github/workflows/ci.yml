@@ -407,6 +407,14 @@ jobs:
       - name: ferric-testkit is dev-only
         run: python3 scripts/check_testkit_dev_only.py
 
+      # A crate may depend only on crates below it (LAYERS in the script).
+      - name: crate layers
+        run: python3 scripts/check_crate_layers.py
+
+      # The working notes are not in the repository: no tracked file may cite them.
+      - name: no wiki citations
+        run: python3 scripts/check_no_wiki_citations.py
+
       # A terf/terfc test that returns when the tables are missing passes
       # without running (finding 12 of the 2026-12-22 audit). They are in the
       # repository; a test finds them with ferric_testkit::paths::use_terf_tables().
