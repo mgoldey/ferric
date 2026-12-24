@@ -88,7 +88,7 @@ pub(super) fn fields_of<T: DeserializeOwned>() -> BTreeSet<&'static str> {
 /// whose serde fields are its accepted keys. Keyed by the table name as
 /// written in a heading (`scf.ladder` for the `[[scf.ladder]]` array of
 /// tables). A new `[section]` is one row here.
-const SECTION_FIELDS: &[(&str, fn() -> BTreeSet<&'static str>)] = &[
+pub(super) const SECTION_FIELDS: &[(&str, fn() -> BTreeSet<&'static str>)] = &[
     ("molecule", fields_of::<MoleculeCfg>),
     ("basis", fields_of::<BasisCfg>),
     ("method", fields_of::<MethodCfg>),
@@ -123,6 +123,13 @@ const SECTION_FIELDS: &[(&str, fn() -> BTreeSet<&'static str>)] = &[
     ("external_potential", fields_of::<ExternalPotentialCfg>),
     ("cell", fields_of::<CellCfg>),
 ];
+
+/// The accepted keys of one table of [`SECTION_FIELDS`].
+pub(super) fn accepted_keys(table: &str) -> BTreeSet<&'static str> {
+    let row = SECTION_FIELDS.iter().find(|(name, _)| *name == table);
+    let (_, fields) = row.unwrap_or_else(|| panic!("no struct mapped for [{table}]"));
+    fields()
+}
 
 /// The accepted keys of every table in [`SECTION_FIELDS`].
 fn accepted_keys_by_section() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
