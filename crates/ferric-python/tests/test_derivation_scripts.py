@@ -488,6 +488,64 @@ CASES = [
         ],
     ),
     (
+        "cc_adc3_singlets_sympy.py",
+        60,
+        [
+            (
+                'TERMS_RS = rust("adc3_terms.rs")',
+                'TERMS_RS = rust("adc3_terms.rs").replace(\'spec: "ijab,jLAa,IiDb->IDLA"\', \'spec: "ijab,jLDa,IiAb->IDLA"\', 1)',
+                "FAIL [m11-third]",
+            ),
+            (
+                'TERMS_RS = rust("adc3_terms.rs")',
+                'TERMS_RS = rust("adc3_terms.rs").replace(\'coef: -2.0,\\n        spec: "Iiab,Labi->IL"\', \'coef: -1.0,\\n        spec: "Iiab,Labi->IL"\', 1)',
+                "FAIL [m11-second]",
+            ),
+            (
+                'TERMS_RS = rust("adc3_terms.rs")',
+                'TERMS_RS = rust("adc3_terms.rs").replace(\'s1.scaled_add(2.0, &ein_n("ILab,LbDa->ID"\', \'s1.scaled_add(-2.0, &ein_n("ILab,LbDa->ID"\', 1)',
+                "FAIL [m11-third]",
+            ),
+            (
+                'TERMS_RS = rust("adc3_terms.rs")',
+                'TERMS_RS = rust("adc3_terms.rs").replace(\'s1.scaled_add(-3.0, &ein_n("ijab,ikab,IDkj->ID"\', \'s1.scaled_add(-2.0, &ein_n("ijab,ikab,IDkj->ID"\', 1)',
+                "FAIL [m12-second]",
+            ),
+            (
+                'TERMS_RS = rust("adc3_terms.rs")',
+                'TERMS_RS = rust("adc3_terms.rs").replace(\'scaled_add(-1.0, &ein_n("Ia,iJCb,iaDb->IJCD"\', \'scaled_add(1.0, &ein_n("Ia,iJCb,iaDb->IJCD"\', 1)',
+                "FAIL [m21-second]",
+            ),
+            (
+                'TERMS_RS = rust("adc3_terms.rs")',
+                'TERMS_RS = rust("adc3_terms.rs").replace(\'s2.scaled_add(1.0, &ein_n("ijab,abcd->ijcd"\', \'s2.scaled_add(0.5, &ein_n("ijab,abcd->ijcd"\', 1)',
+                "FAIL [m22-first]",
+            ),
+            (
+                'ADC3_RS = rust("adc3.rs")',
+                'ADC3_RS = rust("adc3.rs").replace(\'t2.scaled_add(2.0, &ein("kcbj,kica->ijab"\', \'t2.scaled_add(1.0, &ein("kcbj,kica->ijab"\', 1)',
+                "FAIL [amplitudes]",
+            ),
+            (
+                'ADC3_RS = rust("adc3.rs")',
+                'ADC3_RS = rust("adc3.rs").replace(\'vvvv: ein("Pac,Pbd->abcd"\', \'vvvv: ein("Pab,Pcd->abcd"\', 1)',
+                "FAIL [amplitudes]",
+            ),
+            ("S2_RANKS = (1, 2)", "S2_RANKS = (2,)", "FAIL [m12-second]"),
+            (
+                "x2 = orthonormal(corr[1], [ground, x1])",
+                "x2 = orthonormal(corr[1], [ground])",
+                "FAIL [isr]",
+            ),
+            ("HALF = sp.Rational(1, 2)", "HALF = sp.Integer(1)", "FAIL [bch-orders]"),
+            (
+                "SWAP = sp.Rational(1, 2)",
+                "SWAP = sp.Integer(1)",
+                "FAIL [singlet-metric]",
+            ),
+        ],
+    ),
+    (
         "cc_uccsd_update_amps_sympy.py",
         10,
         [
