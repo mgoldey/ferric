@@ -769,7 +769,7 @@ impl NearbyK {
                 }
                 let outer = shell(r);
                 self.radius = r;
-                self.ratio = (outer > 0.0).then(|| loss / outer);
+                self.ratio = (outer > 0.0).then_some(loss / outer);
             }
             self.report.fit_error = beyond;
             self.report.factor_bound = plan.bound;
