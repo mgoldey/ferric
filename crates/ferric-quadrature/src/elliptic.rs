@@ -5,8 +5,9 @@
 //! a relative error that has a closed form, so `n` points come with a bound
 //! ([`EllipticRule::error_bound`]) before anything is evaluated. The nodes are
 //! `ω = a·sc(u|k')`, `k = a/b`, at the midpoints of `n` equal steps of `u` on
-//! `[0, K']`: the substitution of Hale, Higham and Trefethen (SIAM J. Numer.
-//! Anal. 46, 2505, 2008). In `u` the integrand has period `2K'` and its
+//! `[0, K']`: the substitution of N. Hale, N. J. Higham and
+//! L. N. Trefethen, "Computing A^α, log(A), and Related Matrix Functions by
+//! Contour Integrals", SIAM J. Numer. Anal. 46, 2505-2523 (2008). In `u` the integrand has period `2K'` and its
 //! nearest poles sit on `Im u = ±K` whatever `e`, so the midpoint rule
 //! converges as `exp(−2πnK/K')`: `n` grows with the logarithm of `b/a` only.
 //!

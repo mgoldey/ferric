@@ -170,7 +170,8 @@ $$ f_e(u) = \frac{e}{u^2 + e^2}, \qquad \int_0^\infty f_e\,du = \frac{\pi}{2}, $
 
 well for every $e$ in an interval $[a, b]$ that holds all the $\Delta_s$ and
 $\Omega_s$ integrates the energy well. The substitution is the one of Hale,
-Higham and Trefethen (SIAM J. Numer. Anal. 46, 2505, 2008).
+Higham and Trefethen ("Computing $A^\alpha$, $\log(A)$, and related
+matrix functions by contour integrals", SIAM J. Numer. Anal. 46, 2505–2523, 2008).
 
 **The nodes.** Let $k = a/b$, $k' = \sqrt{1 - k^2}$, and let $K$ and $K'$ be
 the complete elliptic integrals of the moduli $k$ and $k'$. All Jacobi functions
