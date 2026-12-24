@@ -504,6 +504,12 @@ jobs:
           # notice paths run; the real-device test skips with a printed notice.
           OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --features gpu --locked --test gpu_section -- --nocapture 2>&1 | tee gpu-section.log
           grep -q 'skipping: no usable CUDA device' gpu-section.log
+          # ferric-scf's unit tests in a gpu-feature build (13 tests in hessian::cpks_block_tests
+          # and df_j::many; 8 failed here only with the feature on, and no job ran them).
+          # They need no device. cargo test passes on an empty filter, so the log must show
+          # at least one test run (a renamed module would otherwise leave this step green).
+          OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --features gpu --locked --lib -- cpks_block_tests df_j::many 2>&1 | tee gpu-scf-lib.log
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed' gpu-scf-lib.log
 
       # rustdoc is built HERE, not in docs.yml, and the reason is structural:
       # `cargo doc` does not link, but it DOES run build scripts, and
@@ -2056,7 +2062,7 @@ jobs:
           # this exclusion list against those jobs' filters.
           cargo nextest run --profile validation --locked "${ARGS[@]}" \
             --partition "count:${{ matrix.partition }}/8" \
-            --run-ignored only -E 'binary(/^validation_/) and not (binary_id(=ferric-scf::validation_scf_ladder) and test(=cr_co6_default_ladder_reaches_stable_rhf_minimum) or binary_id(=ferric-tddft::validation_tddft_pcm) and test(=srsh_matrix_azobenzene_def2_svpd) or binary_id(=ferric-tddft::validation_tddft_pcm) and test(=srsh_matrix_aminonitroazobenzene_def2_svpd))'
+            --run-ignored only -E 'binary(/^validation_/) and not ((binary_id(=ferric-scf::validation_scf_ladder) and test(=cr_co6_default_ladder_reaches_stable_rhf_minimum)) or (binary_id(=ferric-tddft::validation_tddft_pcm) and test(=srsh_matrix_azobenzene_def2_svpd)) or (binary_id(=ferric-tddft::validation_tddft_pcm) and test(=srsh_matrix_aminonitroazobenzene_def2_svpd)))'
 
       # ── Python half of the tier: `@pytest.mark.validation` tests ──────────
       # Excluded everywhere else by pyproject's `addopts = -m "not validation"`
