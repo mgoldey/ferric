@@ -330,6 +330,9 @@ def davidson_rpa(
     heuristic, so pass a ``guess`` overlapping the wanted roots when ``diag``
     does not order them.
 
+    A ``max_space`` of fewer than about 4 vectors per root converges slowly: each
+    collapse of the subspace then discards most of what it had learned.
+
     Raises ConvergenceError (``err.result`` = last iterate) as :func:`davidson`.
     """
     d, n, max_space = _check_common(diag, nroots, max_space, tol, max_iter)
