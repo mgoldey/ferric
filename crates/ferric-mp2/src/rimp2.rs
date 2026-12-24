@@ -1923,8 +1923,11 @@ impl<A> RiMp2Prep<A> {
 
 /// The closed-shell spin components from occupied panels of `B(P|ia)`
 /// ([`crate::mo_factors::ov_panels`]): [`spin_components_from_b_ov_kappa_cpu`]'s
-/// pair arithmetic through [`crate::mo_factors::ov_pair_loop`], `wave`
-/// occupied orbitals at a time.
+/// pair arithmetic through [`crate::mo_factors::ov_pair_tile_loop_signed`],
+/// `wave` occupied orbitals at a time, the pairs of each in tiles (one block of
+/// the [`pair_grid`] of right orbitals). The tiles hand back the value of each
+/// pair and [`PairSums`] folds them in ascending `j`, as the loop over whole
+/// `g_i` did, so the energy has its bits at any wave, tier or core count.
 pub(crate) fn spin_components_from_store(
     b: &mut Panels<'_>,
     eps: &[f64],
@@ -1932,18 +1935,89 @@ pub(crate) fn spin_components_from_store(
     kappa: Option<f64>,
     wave: usize,
 ) -> Result<SpinComponents, FerricError> {
+    use crate::mo_factors::{ov_pair_tile_loop_signed, PairFactors};
     let (nocc, nvir, _, _) = dims;
-    let mut partials = Vec::with_capacity(nocc);
-    crate::mo_factors::ov_pair_loop(
-        b,
+    let mut sums = PairSums::new(nocc, true);
+    ov_pair_tile_loop_signed(
+        PairFactors {
+            left: b,
+            right: None,
+        },
         None,
         (nvir, nvir),
         true,
         wave,
-        |i, g| pair_partial_of_block(&g, eps, dims, kappa, i),
-        |_, p| partials.push(p),
+        |i, js, g| tile_pair_values(&g, i, js, eps, dims, kappa),
+        |i, js, vals| sums.add(i, js, &vals),
     )?;
-    Ok(sum_pair_partials(&partials))
+    Ok(sum_pair_partials(&sums.finish()))
+}
+
+/// An energy of one pair, or two (`(e_os, e_ss)`, or `(energy, direct)`).
+pub(crate) type PairVal = (f64, f64);
+
+/// The `(e_os, e_ss)` of each pair `(i, j)`, `j` in `js`, from the tile's
+/// block `g[a, (j − js.start)·nvir + b] = (ia|jb)`: [`pair_energy_of_block`]
+/// on each pair's own block, the arithmetic of [`pair_energy`].
+pub(crate) fn tile_pair_values(
+    g: &ndarray::ArrayView2<'_, f64>,
+    i: usize,
+    js: std::ops::Range<usize>,
+    eps: &[f64],
+    (_, nvir, first_occ, nocc_total): (usize, usize, usize, usize),
+    kappa: Option<f64>,
+) -> Vec<PairVal> {
+    let eps_vir = &eps[nocc_total..nocc_total + nvir];
+    js.clone()
+        .map(|j| {
+            let c = (j - js.start) * nvir;
+            pair_energy_of_block(
+                &g.slice(ndarray::s![.., c..c + nvir]),
+                eps[first_occ + i] + eps[first_occ + j],
+                eps_vir,
+                kappa,
+            )
+        })
+        .collect()
+}
+
+/// The per-`i` sums of the pair values of tiles that arrive in ascending
+/// `(i, j)`: `acc += fac · value` in ascending `j`, the order of
+/// [`pair_partial_of_block`]'s loop, whatever the tiles' width or the pool.
+/// `fac = 2` for an off-diagonal pair of a triangular loop (it stands in for
+/// its mirror), 1 otherwise.
+pub(crate) struct PairSums {
+    triangular: bool,
+    acc: Vec<PairVal>,
+}
+
+impl PairSums {
+    /// Zero sums for the orbitals `0..rows`.
+    pub(crate) fn new(rows: usize, triangular: bool) -> Self {
+        Self {
+            triangular,
+            acc: vec![(0.0, 0.0); rows],
+        }
+    }
+
+    /// Add the values of the pairs `(i, j)`, `j` in `js` (`vals[j − js.start]`).
+    pub(crate) fn add(&mut self, i: usize, js: std::ops::Range<usize>, vals: &[PairVal]) {
+        let acc = &mut self.acc[i];
+        for (k, v) in vals.iter().enumerate() {
+            let fac = if self.triangular && js.start + k != i {
+                2.0
+            } else {
+                1.0
+            };
+            acc.0 += fac * v.0;
+            acc.1 += fac * v.1;
+        }
+    }
+
+    /// The sums, one per orbital in order.
+    pub(crate) fn finish(self) -> Vec<PairVal> {
+        self.acc
+    }
 }
 
 /// Whether an RI-MP2 ENERGY under `op` may use the `rimp2-energy` mixed kernel
@@ -4871,10 +4945,19 @@ pub(crate) mod store_tests {
     }
 
     /// The occupied-panel pair loop: one panel gives the aux-major loop's
-    /// bits; at any panel height the tier and the wave change no bit.
+    /// bits; at any panel height the tier, the wave and the core count change
+    /// no bit. The second shape has 130 virtuals, so the pair grid cuts the
+    /// right orbitals in blocks of 2 and every `i` has several tiles (the
+    /// first shape has one tile per `i`).
     #[test]
     fn ov_pair_loop_bits_follow_the_panel_height_only() {
-        let (naux, nocc, nvir) = (37, 5, 7);
+        for (naux, nocc, nvir) in [(37, 5, 7), (9, 5, 130)] {
+            ov_pair_loop_bits_at((naux, nocc, nvir));
+        }
+        assert_eq!(pair_grid(5, 130).block(), 2, "the shape must cut tiles");
+    }
+
+    fn ov_pair_loop_bits_at((naux, nocc, nvir): (usize, usize, usize)) {
         let mut seed = 3u64;
         let mut r = || {
             seed = seed
@@ -4898,11 +4981,12 @@ pub(crate) mod store_tests {
                 spin_components_cpu_at_width(&b_ov, &eps, dims, kappa, WorkerWidth::UNBOUNDED);
             for panel in [nocc, 2, 1, 3] {
                 let mut first: Option<[u64; 3]> = None;
-                for (tier, wave) in [
-                    (Tier::Memory, 64),
-                    (Tier::Memory, 1),
-                    (Tier::Disk, 3),
-                    (Tier::Recompute, 2),
+                for (tier, wave, threads) in [
+                    (Tier::Memory, 64, 1),
+                    (Tier::Memory, 64, 6),
+                    (Tier::Memory, 1, 2),
+                    (Tier::Disk, 3, 3),
+                    (Tier::Recompute, 2, 6),
                 ] {
                     let r = Residency {
                         tier,
@@ -4918,8 +5002,16 @@ pub(crate) mod store_tests {
                         Ok(())
                     })
                     .unwrap();
-                    let got = spin_components_from_store(&mut st, &eps, dims, kappa, wave).unwrap();
-                    let what = format!("{tier:?} panel {panel} wave {wave} kappa {kappa:?}");
+                    let pool = rayon::ThreadPoolBuilder::new()
+                        .num_threads(threads)
+                        .build()
+                        .unwrap();
+                    let got = pool
+                        .install(|| spin_components_from_store(&mut st, &eps, dims, kappa, wave))
+                        .unwrap();
+                    let what = format!(
+                        "{tier:?} panel {panel} wave {wave} threads {threads} kappa {kappa:?} nvir {nvir}"
+                    );
                     if panel == nocc {
                         assert_eq!(bits(&got), bits(&want), "{what}: vs aux-major");
                     } else {

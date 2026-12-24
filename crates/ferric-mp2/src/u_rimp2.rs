@@ -570,18 +570,22 @@ pub fn u_pair_energies_from_panels<'p>(
     Ok((c, [d_aa, d_bb]))
 }
 
-/// `(E_σσ, D_σσ)` of [`u_pair_energies_from_panels`].
+/// `(E_σσ, D_σσ)` of [`u_pair_energies_from_panels`]: the pairs of each `i` in
+/// tiles of one block of the right orbitals' grid, the value of each pair from
+/// [`same_spin_pair_value`] (and the direct one from
+/// [`crate::rimp2::tile_pair_values`]), folded in ascending `j` by
+/// [`crate::rimp2::PairSums`] as [`same_spin_block_energy`] does.
 fn same_spin_from_panels(
     f: &mut SpinPanels<'_, '_>,
     c: SpinChannel,
     wave: usize,
     direct: bool,
 ) -> Result<(f64, f64), FerricError> {
-    use crate::mo_factors::{ov_pair_loop_signed, PairFactors};
+    use crate::mo_factors::{ov_pair_tile_loop_signed, PairFactors};
+    use crate::rimp2::{tile_pair_values, PairSums, PairVal};
     let dims = (c.nocc, c.nvir, c.first_occ, c.nocc_total);
-    let mut parts: Vec<f64> = Vec::with_capacity(c.nocc);
-    let mut partials = Vec::new();
-    ov_pair_loop_signed(
+    let mut sums = PairSums::new(c.nocc, true);
+    ov_pair_tile_loop_signed(
         PairFactors {
             left: &mut *f.pos,
             right: None,
@@ -593,29 +597,41 @@ fn same_spin_from_panels(
         (c.nvir, c.nvir),
         true,
         wave,
-        |i, g| {
-            let d = direct.then(|| crate::rimp2::pair_partial_of_block(&g, c.eps, dims, None, i));
-            (same_spin_block_energy(&g, i, c), d)
+        |i, js, g| {
+            let d = direct.then(|| tile_pair_values(&g, i, js.clone(), c.eps, dims, None));
+            js.clone()
+                .enumerate()
+                .map(|(k, j)| {
+                    let col = k * c.nvir;
+                    let g_ij = g.slice(ndarray::s![.., col..col + c.nvir]);
+                    let dv = d.as_ref().map_or(0.0, |d| d[k].0);
+                    (same_spin_pair_value(&g_ij, i, j, c), dv)
+                })
+                .collect::<Vec<PairVal>>()
         },
-        |_, (e, d)| {
-            parts.push(e);
-            partials.extend(d);
-        },
+        |i, js, vals| sums.add(i, js, &vals),
     )?;
-    Ok((
-        parts.into_iter().sum(),
-        crate::rimp2::sum_pair_partials(&partials).e_os,
-    ))
+    let sums = sums.finish();
+    let e: f64 = sums.iter().map(|v| 0.25 * v.0).sum();
+    let partials: Vec<(f64, f64)> = if direct {
+        sums.iter().map(|v| (v.1, 0.0)).collect()
+    } else {
+        Vec::new()
+    };
+    Ok((e, crate::rimp2::sum_pair_partials(&partials).e_os))
 }
 
-/// `E_αβ` of [`u_pair_energies_from_panels`].
+/// `E_αβ` of [`u_pair_energies_from_panels`]: the beta orbitals of each `i` in
+/// tiles of one block of their grid, each tile's [`opposite_spin_tile_energy`]
+/// added in ascending `J`.
 fn opposite_spin_from_panels<'p>(
     a: SpinPanels<'_, 'p>,
     b: SpinPanels<'_, 'p>,
     (ch_a, ch_b): (SpinChannel, SpinChannel),
     wave: usize,
 ) -> Result<f64, FerricError> {
-    use crate::mo_factors::{ov_pair_loop_signed, PairFactors};
+    use crate::mo_factors::{ov_pair_tile_loop_signed, PairFactors};
+    use crate::rimp2::PairSums;
     let neg = match (a.neg, b.neg) {
         (Some(na), Some(nb)) => Some(PairFactors {
             left: na,
@@ -628,8 +644,8 @@ fn opposite_spin_from_panels<'p>(
             ))
         }
     };
-    let mut parts: Vec<f64> = Vec::with_capacity(ch_a.nocc);
-    ov_pair_loop_signed(
+    let mut sums = PairSums::new(ch_a.nocc, false);
+    ov_pair_tile_loop_signed(
         PairFactors {
             left: a.pos,
             right: Some(b.pos),
@@ -638,10 +654,10 @@ fn opposite_spin_from_panels<'p>(
         (ch_a.nvir, ch_b.nvir),
         false,
         wave,
-        |i, g| opposite_spin_block_energy(&g, i, ch_a, ch_b),
-        |_, e| parts.push(e),
+        |i, js, g| vec![(opposite_spin_tile_energy(&g, i, js, ch_a, ch_b), 0.0)],
+        |i, js, vals| sums.add(i, js, &vals),
     )?;
-    Ok(parts.into_iter().sum())
+    Ok(sums.finish().into_iter().map(|v| v.0).sum())
 }
 
 /// [`u_ri_mp2`] on the system `aux` was prepared on; see [`PreparedAux`] for
@@ -1047,36 +1063,51 @@ pub struct SpinChannel<'a> {
 /// the one the inline loop had (j ascending, a, b ascending).
 #[inline]
 pub(crate) fn same_spin_block_energy(g_i: &ArrayView2<f64>, i: usize, ch: SpinChannel) -> f64 {
+    let nvir = ch.nvir;
+    let mut energy_i = 0.0;
+    for j in i..ch.nocc {
+        let fac = if i == j { 1.0 } else { 2.0 };
+        let jcol = (j - i) * nvir; // column offset within the tail
+        let g_ij = g_i.slice(ndarray::s![.., jcol..jcol + nvir]);
+        energy_i += fac * same_spin_pair_value(&g_ij, i, j, ch);
+    }
+    0.25 * energy_i
+}
+
+/// `sum_ab K^2 / D` of one pair `(i, j)` from its own block
+/// `g_ij[a, b] = (ia|jb)`, `K = g_ab - g_ba`, `a`, `b` ascending: the inner sum
+/// of [`same_spin_block_energy`], which the tiles of the panel loop
+/// ([`same_spin_from_panels`]) fold in the same order.
+#[inline]
+pub(crate) fn same_spin_pair_value(
+    g_ij: &ArrayView2<f64>,
+    i: usize,
+    j: usize,
+    ch: SpinChannel,
+) -> f64 {
     let SpinChannel {
         eps,
-        nocc,
         nvir,
         first_occ,
         nocc_total,
         ..
     } = ch;
     let eps_i = eps[first_occ + i];
-    let mut energy_i = 0.0;
-    for j in i..nocc {
-        let fac = if i == j { 1.0 } else { 2.0 };
-        let jcol = (j - i) * nvir; // column offset within the tail
-        let eps_j = eps[first_occ + j];
-        let mut energy_ij = 0.0;
-        for a in 0..nvir {
-            let eps_a = eps[nocc_total + a];
-            for b_idx in 0..nvir {
-                let eps_b = eps[nocc_total + b_idx];
-                let g_ab = g_i[(a, jcol + b_idx)]; // (ia|jb)
-                let g_ba = g_i[(b_idx, jcol + a)]; // (ib|ja)
-                let k = g_ab - g_ba;
-                let denom = eps_i + eps_j - eps_a - eps_b;
-                let t_val = k / denom;
-                energy_ij += t_val * k;
-            }
+    let eps_j = eps[first_occ + j];
+    let mut energy_ij = 0.0;
+    for a in 0..nvir {
+        let eps_a = eps[nocc_total + a];
+        for b_idx in 0..nvir {
+            let eps_b = eps[nocc_total + b_idx];
+            let g_ab = g_ij[(a, b_idx)]; // (ia|jb)
+            let g_ba = g_ij[(b_idx, a)]; // (ib|ja)
+            let k = g_ab - g_ba;
+            let denom = eps_i + eps_j - eps_a - eps_b;
+            let t_val = k / denom;
+            energy_ij += t_val * k;
         }
-        energy_i += fac * energy_ij;
     }
-    0.25 * energy_i
+    energy_ij
 }
 
 /// The energy-only pair arithmetic of one alpha-occupied block `i` of the
@@ -1090,15 +1121,31 @@ pub(crate) fn opposite_spin_block_energy(
     ch_a: SpinChannel,
     ch_b: SpinChannel,
 ) -> f64 {
+    opposite_spin_tile_energy(g_i, i, 0..ch_b.nocc, ch_a, ch_b)
+}
+
+/// The part of [`opposite_spin_block_energy`] over the beta orbitals `js`, from
+/// the columns of those orbitals, `g[a, (J − js.start)*nvir_b + B]`, in the
+/// order of the full loop (a, J, B ascending). The tiles of the panel loop
+/// ([`opposite_spin_from_panels`]) add these in ascending `js`, so one tile
+/// per `i` is the full block's sum and several differ from it by rounding.
+#[inline]
+pub(crate) fn opposite_spin_tile_energy(
+    g: &ArrayView2<f64>,
+    i: usize,
+    js: std::ops::Range<usize>,
+    ch_a: SpinChannel,
+    ch_b: SpinChannel,
+) -> f64 {
     let eps_i = ch_a.eps[ch_a.first_occ + i];
     let mut energy_i = 0.0;
     for a in 0..ch_a.nvir {
         let eps_av = ch_a.eps[ch_a.nocc_total + a];
-        for jj in 0..ch_b.nocc {
+        for jj in js.clone() {
             let eps_j = ch_b.eps[ch_b.first_occ + jj];
             for bb_idx in 0..ch_b.nvir {
                 let eps_bv = ch_b.eps[ch_b.nocc_total + bb_idx];
-                let eri = g_i[(a, jj * ch_b.nvir + bb_idx)];
+                let eri = g[(a, (jj - js.start) * ch_b.nvir + bb_idx)];
                 let denom = eps_i + eps_j - eps_av - eps_bv;
                 let t_val = eri / denom;
                 energy_i += t_val * eri;
@@ -2875,6 +2922,133 @@ mod tests {
             diff_amp_total < 1e-12,
             "amplitude-path total disagrees with old scalar loop: diff={diff_amp_total:e}"
         );
+    }
+
+    /// The panel loops cut each `g_i` into tiles of one block of the pair
+    /// grid (130 virtuals: blocks of 2 right orbitals). The same-spin energies
+    /// have the bits of the aux-major kernels (the fold over `j` is theirs); the
+    /// opposite-spin one adds one partial sum per tile, so it agrees to
+    /// rounding. At any core count, tier and panel height (3 cuts a block
+    /// across two panels) the loops return the same bits as each other.
+    #[test]
+    fn u_panel_loops_tile_the_pairs_and_keep_the_energy() {
+        use ferric_tensors::store::{Panels, Residency, Tier};
+        let (naux, nv, no_a, no_b) = (9usize, 130usize, 4usize, 3usize);
+        let mut seed = 5u64;
+        let mut rand = |n: usize, m: usize| {
+            Array2::from_shape_fn((n, m), |_| {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                0.4 * (((seed >> 11) as f64) / ((1u64 << 53) as f64) - 0.5)
+            })
+        };
+        let (b_a, b_b) = (rand(naux, no_a * nv), rand(naux, no_b * nv));
+        let eps = |no: usize, shift: f64| -> Vec<f64> {
+            (0..no + nv)
+                .map(|k| {
+                    if k < no {
+                        -2.0 + shift + 0.1 * k as f64
+                    } else {
+                        0.3 * (k - no + 1) as f64
+                    }
+                })
+                .collect()
+        };
+        let (eps_a, eps_b) = (eps(no_a, 0.0), eps(no_b, 0.05));
+        fn chan<'a>(
+            b: &'a Array2<f64>,
+            eps: &'a [f64],
+            (nocc, nv): (usize, usize),
+        ) -> SpinChannel<'a> {
+            SpinChannel {
+                b,
+                eps,
+                nocc,
+                nvir: nv,
+                first_occ: 0,
+                nocc_total: nocc,
+            }
+        }
+        let (ch_a, ch_b) = (
+            chan(&b_a, &eps_a, (no_a, nv)),
+            chan(&b_b, &eps_b, (no_b, nv)),
+        );
+        let (want_aa, _) = same_spin_pair_kernel(ch_a, false);
+        let (want_bb, _) = same_spin_pair_kernel(ch_b, false);
+        let (want_ab, _) = opposite_spin_pair_kernel(ch_a, ch_b, false);
+        let panels = |b: &Array2<f64>, no: usize, rows: usize, tier: Tier| {
+            let r = Residency {
+                tier,
+                panel_rows: rows,
+            };
+            Panels::build(no, naux * nv, "test B", &r, |i0, mut v| {
+                let blk = b.slice(ndarray::s![.., i0 * nv..(i0 + v.nrows()) * nv]);
+                let flat = blk.as_standard_layout();
+                v.as_slice_mut()
+                    .unwrap()
+                    .copy_from_slice(flat.as_slice().unwrap());
+                Ok(())
+            })
+            .unwrap()
+        };
+        assert_eq!(crate::rimp2::pair_grid(no_b, nv).block(), 2);
+        for rows in [no_a, 3, 1] {
+            let mut first: Option<[u64; 5]> = None;
+            for (tier, wave, threads) in [
+                (Tier::Memory, 64, 1),
+                (Tier::Memory, 64, 6),
+                (Tier::Memory, 1, 2),
+                (Tier::Disk, 3, 3),
+                (Tier::Recompute, 2, 6),
+            ] {
+                let (mut pa, mut pb) = (
+                    panels(&b_a, no_a, rows, tier),
+                    panels(&b_b, no_b, rows, tier),
+                );
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap();
+                let (c, d) = pool
+                    .install(|| {
+                        u_pair_energies_from_panels(
+                            SpinPanels {
+                                pos: &mut pa,
+                                neg: None,
+                            },
+                            SpinPanels {
+                                pos: &mut pb,
+                                neg: None,
+                            },
+                            (ch_a, ch_b),
+                            [wave, wave],
+                            true,
+                        )
+                    })
+                    .unwrap();
+                let what = format!("{tier:?} panel {rows} wave {wave} threads {threads}");
+                if rows == no_a {
+                    assert_eq!(c.e_aa.to_bits(), want_aa.to_bits(), "{what}: aa");
+                    assert_eq!(c.e_bb.to_bits(), want_bb.to_bits(), "{what}: bb");
+                } else {
+                    for (x, y) in [(c.e_aa, want_aa), (c.e_bb, want_bb)] {
+                        assert!((x - y).abs() <= 1e-12 * y.abs(), "{what}: {x} vs {y}");
+                    }
+                }
+                assert!(
+                    (c.e_ab - want_ab).abs() <= 1e-12 * want_ab.abs(),
+                    "{what}: ab {} vs {want_ab}",
+                    c.e_ab
+                );
+                assert!(
+                    d.iter().all(|x| x.is_finite() && *x != 0.0),
+                    "{what}: {d:?}"
+                );
+                let bits = [c.e_aa, c.e_bb, c.e_ab, d[0], d[1]].map(f64::to_bits);
+                assert_eq!(bits, *first.get_or_insert(bits), "{what}");
+            }
+        }
     }
 
     /// The same-spin amplitude kernel (pair-symmetric: g_i over j >= i, the
