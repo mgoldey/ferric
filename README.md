@@ -16,6 +16,9 @@ ferric is the bottom layer of a three-repository stack: ferric computes,
 funnel on it, and [attestation](https://github.com/mgoldey/attestation) checks
 what was run. ferric imports neither. See the [stack overview](docs/stack.md).
 
+[Design philosophy](site/src/reference/design-philosophy.md) explains how this
+repository is organised and where a new piece belongs.
+
 ## Install
 
 ```bash
@@ -317,6 +320,8 @@ OPENBLAS_NUM_THREADS=1 cargo test --workspace
 - **Security problems:** [SECURITY.md](https://github.com/mgoldey/ferric/blob/main/SECURITY.md).
 - **Changes:** [CONTRIBUTING.md](https://github.com/mgoldey/ferric/blob/main/CONTRIBUTING.md)
   has a setup in a few commands, the fast tests and what review checks.
+  [ARCHITECTURE.md](https://github.com/mgoldey/ferric/blob/main/ARCHITECTURE.md)
+  has the code conventions.
 
 ## Citing
 

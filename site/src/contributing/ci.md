@@ -6,7 +6,7 @@ What GitHub Actions runs on a pull request, and how to reproduce it.
 
 | Change | Workflow | Time |
 |---|---|---|
-| Rust, Python, tests, examples, build files | `ci.yml` | 65 to 100 minutes |
+| Rust, Python, tests, examples, build files | `ci.yml` | 65 minutes to about 2 hours |
 | Markdown or `site/` only | `docs-check.yml` | about a minute |
 | `book/`, theory indexes, proof scripts | also `book.yml` | minutes |
 

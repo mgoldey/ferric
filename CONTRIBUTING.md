@@ -78,7 +78,7 @@ bindings, the slower test tiers and mutation checks.
 4. Open the pull request against `main` and fill in the template.
 
 A maintainer has to approve the workflow run of a first-time contributor, so
-CI may not start at once. After that a code change takes 65 to 100 minutes; a
+CI may not start at once. After that a code change takes 65 minutes to about two hours; a
 change to Markdown or `site/` only runs a check of about a minute.
 [Continuous integration](site/src/contributing/ci.md) lists the jobs and the
 command that reproduces each one.
