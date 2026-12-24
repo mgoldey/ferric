@@ -227,9 +227,10 @@ at PBE/STO-3G against exact Coulomb: water 0.28, benzene 1.16, and a 71-atom
 drug molecule 9.5 kcal/mol. Compare like with like. `run_dft(...,
 df_j_aux="exact")` turns fitting off, or you can turn it on in the other code.
 
-**Grid.** ferric's KS-DFT default grid is `(75, 110)` (radial, angular), flat,
-with no pruning. PySCF's default `grid.level=3` is roughly `(75, 302)`. The
-difference is worth ~1e-5 Ha on water and grows with atom count, because
+**Grid.** ferric's KS-DFT default grid is `(75, 302)` (radial, angular), pruned
+with `nwchem-radial` (50 radial shells for H/He, 66 for Li-Ne). PySCF's default
+`grid.level=3` is roughly `(75, 302)` with `nwchem_prune`. A smaller grid such as
+`(75, 110)` differs by ~1e-5 Ha on water, and the difference grows with atom count, because
 grid error scales with the number of atoms, not the basis size. A small basis
 on a big molecule can be worse than a big basis on a small one. Match grids
 before you conclude anything.
