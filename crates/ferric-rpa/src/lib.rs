@@ -628,7 +628,11 @@ pub(crate) fn closed_shell_charge(
     let shape = budget::PeakEstimateShape {
         inv_dielectric: Some(stack_tier(
             shape,
-            (charge.total, charge.persistent, resolved.bytes),
+            (
+                charge.total,
+                charge.persistent.saturating_add(charge.drpa_hard),
+                resolved.bytes,
+            ),
             (width, nocc * nvir),
         )?),
         ..shape
@@ -638,20 +642,20 @@ pub(crate) fn closed_shell_charge(
 }
 
 /// Where the inverse-dielectric matrices of a run of `shape` go, given what the
-/// run needs with all of them in memory: `total` bytes at its peak, `persistent`
-/// of them from the pool at the start, and an occupied-virtual panel of `width`
+/// run needs with all of them in memory: `total` bytes at its peak, `hard` of
+/// them reserved from the pool (the persistent planes and the static eigensolve
+/// beside them), and an occupied-virtual panel of `width`
 /// of `nov` columns. They stay when that fits the budget and the pool and leaves
 /// the panel at least one block of the dielectric's sum, below which the last
 /// digits would follow the budget.
 fn stack_tier(
     shape: budget::PeakEstimateShape,
-    (total, persistent, budget_bytes): (usize, usize, usize),
+    (total, hard, budget_bytes): (usize, usize, usize),
     (width, nov): (usize, usize),
 ) -> Result<Tier, FerricError> {
     let room = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
-    let fits = total <= budget_bytes
-        && persistent <= room
-        && width >= nov.min(sternheimer::SYRK_SUM_BLOCK);
+    let fits =
+        total <= budget_bytes && hard <= room && width >= nov.min(sternheimer::SYRK_SUM_BLOCK);
     inverse_dielectric::placement((shape.n_quad, shape.n_keep), fits)
 }
 
