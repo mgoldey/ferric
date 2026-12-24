@@ -299,9 +299,10 @@ correlation energy and `x1(k)`. Closed shell only; refuses
 `multiplicity > 1`. There is no CLI kind.
 
 **Accuracy.** Not graded (no row in the
-[validation matrix](../reference/validation.md)). Ferric has no derivation of
-its own for these equations; the derivations registry lists ADC(3) as a gap.
-What pins it is agreement with PySCF on the same integrals:
+[validation matrix](../reference/validation.md)). The equations are derived in
+book section 16.11, and `scripts/cc_adc3_singlets_sympy.py` checks every coded
+term against the definition of ADC(3) in determinant space, by block and order.
+The compiled code is pinned by agreement with PySCF on the same integrals:
 
 | Quantity | System / basis | Reference | Agreement | Pinned by |
 |---|---|---|---|---|
