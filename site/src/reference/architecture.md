@@ -1,67 +1,8 @@
 # Architecture
 
-A Cargo workspace of focused crates, layered so that method crates depend on
-integrals and core, not on each other.
-
-```text
-                          +------------------+
-                          |   ferric-cli     |   TOML config -> most methods
-                          +--------+---------+   (+ ferric-python: pyo3 bindings)
-                                   |
-   +-----------+-----------+-------+------+-----------+------------+
-   |           |           |              |           |            |
-+--v----+ +----v----+ +----v----+   +-----v----+ +----v-----+ +---v------+
-|ferric | |ferric   | |ferric   |   |ferric    | |ferric    | |ferric    |
-|-scf   | |-mp2     | |-dft     |   |-rpa      | |-gw       | |-cc       |
-|RHF/UHF| |RI-MP2,  | |RKS/UKS/ |   |PDEP-RPA, | |G0W0,     | |CCD/CCSD/ |
-|/ROHF, | |OO,att,  | |ROKS,    |   |U-PDEP,   | |COHSEX,   | |(T)       |
-|KS-DFT,| |SCS,     | |libxc,   |   |response  | |evGW,     | +----------+
-|DIIS,  | |2terfc,  | |Becke    |   |props,    | |U-GW      |
-|MOM,AH,| |Laplace  | |grids,   |   |ESP/Hirsh/| +-----+----+
-|cDFT,  | +----+----+ |VV10     |   |NPZ export|       |
-|grads  |      |      +----+----+   +-----+----+       |
-+---+---+      |           |              |            |
-    |          +-----+-----+------+-------+------------+
-    |                |     |      |
-    |   +------------v--+ +v------v-----+   ferric-tensors (dense),
-    |   |ferric-export | |ferric-      |   ferric-quadrature (Laplace/grid roots)
-    |   |cube,NPZ,GTO  | |integrals    |   support crates
-    |   +--------------+ |libint2 FFI  |
-    |                    |shim/shim.cc |   Coulomb/erf/erfc, 1e/2e/3c/2c, derivs
-    +--------+-----------+------+------+
-             |                  |
-        +----v------------------v----+
-        |        ferric-core         |   Molecule, BasisSet, Shell, elements,
-        |                            |   BSE-JSON / G94 parsers, bundled bases
-        +----------------------------+
-```
-
-## Layers
-
-**`ferric-core`**: molecular structure, basis sets, shells, elements, and the
-BSE-JSON / Gaussian-94 parsers. Also the home of shared infrastructure:
-configuration (`ConfigVar`), memory budgets (`MemoryPlan`), the BLAS-thread
-hazard model, and MPI context.
-
-**`ferric-integrals`**: the libint2 FFI and its C++ shim. Coulomb, erf, erfc,
-Yukawa and Slater-geminal operators, fitted Gaussian geminals, and the
-truncated terf/terfc kernels; 1-electron, 2-electron, 3-center and 2-center
-integrals; first derivatives, and second derivatives for the Hessians. The shim wraps every libint2 call in `try`/`catch` and returns a
-sentinel, so a C++ exception never unwinds across the FFI boundary.
-
-**Method crates**: `ferric-scf`, `ferric-mp2`, `ferric-dft`, `ferric-rpa`,
-`ferric-gw`, `ferric-cc`, `ferric-ci`, `ferric-tddft`, `ferric-pcm`,
-`ferric-mm`, `ferric-xtb`, `ferric-d3` (Grimme D3(BJ) dispersion energy and
-gradient, optional ATM three-body term), `ferric-md` (molecular dynamics
-integrators and thermostats over any energy/gradient source; the SCF and MM
-front ends are `ferric_scf::run_aimd` and `ferric_mm::run_ffmd`).
-
-**Support**: `ferric-tensors` (the `einsum!` contraction macro),
-`ferric-solve` (iterative solvers: the symmetric block Davidson),
-`ferric-quadrature` (Lebedev grids, minimax Laplace roots), `ferric-export`
-(cube files, NPZ, GTO evaluation).
-
-**Interfaces**: `ferric-cli` (TOML-driven) and `ferric-python` (pyo3).
+Rules that every crate follows for threads, summation order, memory and errors.
+[Design philosophy](./design-philosophy.md) says which crates there are, what
+each one owns and how they depend on each other.
 
 ## Cross-cutting conventions
 

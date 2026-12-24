@@ -39,6 +39,7 @@
 # Background
 
 - [Where the methods come from](./idea/methods.md)
+- [Design philosophy](./reference/design-philosophy.md)
 - [Architecture](./reference/architecture.md)
 
 # Maintainer's research focus
