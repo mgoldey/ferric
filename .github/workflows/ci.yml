@@ -2245,6 +2245,13 @@ jobs:
       fail-fast: false
       matrix:
         partition: [1, 2, 3, 4, 5, 6, 7, 8]
+    # The debug info drop of build-tests: with line tables, the workspace's test
+    # binaries filled the 108 GB disk before any test ran (run 51667292821).
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: debuginfo
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_STRIP: debuginfo
     permissions:
       contents: read
     steps:

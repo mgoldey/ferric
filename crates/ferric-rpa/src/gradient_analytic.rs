@@ -437,6 +437,7 @@ pub fn rpa_analytic_gradient_from_rhf(
     ferric_scf::occupations::require_gap(mol, rhf, "RPA analytic gradient")?;
     check_analytic_scope(cfg, op)?;
     let mut acc = PhaseAccumulator::new().report_on_drop("RPA analytic gradient");
+    ferric_scf::incore_jk::lend_store(bounds);
     let ri = acc.time("intermediates (b_ov)", || {
         compute_rpa_intermediates(
             obs,

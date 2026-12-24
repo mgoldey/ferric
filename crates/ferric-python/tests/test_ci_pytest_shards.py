@@ -231,6 +231,21 @@ def test_windows_without_git_bash_fails():
         conftest.git_bash("win32", lambda _: None)
 
 
+def test_jobs_that_build_every_test_drop_debug_info():
+    """With line tables the workspace's test binaries fill a runner's disk."""
+    jobs = re.split(r"^  (?=[a-z][\w-]*:$)", CI.split("\njobs:\n")[1], flags=re.M)
+    code = {
+        job.split(":")[0]: re.sub(r"^\s*#.*$|\\\n", "", job, flags=re.M) for job in jobs
+    }
+    builds = re.compile(r"cargo nextest (?:run|archive)\b[^\n]*--workspace(?!-)")
+    found = {name for name, job in code.items() if builds.search(job)}
+    assert {"build-tests", "ignored-tests"} <= found
+    for name in found:
+        for key in ("DEV", "TEST"):
+            assert f'CARGO_PROFILE_{key}_DEBUG: "0"' in code[name], name
+            assert f"CARGO_PROFILE_{key}_STRIP: debuginfo" in code[name], name
+
+
 def test_ci_scripts_runs_only_files_that_need_no_build():
     """conftest skips any other file there in silence: the job has no wheel."""
     job = CI.split("\n  ci-scripts:\n", 1)[1].split("\n  # One check for", 1)[0]

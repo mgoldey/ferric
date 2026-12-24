@@ -179,9 +179,14 @@ quarter of the numeric budget (section @sec:determinism-and-memory-memory-budget
 incremental build is off with the store: a stored-integral build costs the
 same for $\Delta D$ as for $D$, so there is nothing to save. The store screens
 nothing and the direct build ends at $10^{-13}$, so the choice, which depends
-on memory, moves the energy by rounding only. A store given up after the SCF
-is replaced by direct builds at the same $10^{-13}$
-(`ferric-scf/src/incore_jk.rs::ScreenSlot`).
+on memory, moves the energy by rounding only.
+A stage after the SCF plans its memory with the whole budget. The store stays
+for the $J$ and $K$ builds of that stage, if it has any, and goes when a
+reservation needs its bytes (`crates/ferric-scf/src/incore_jk.rs::lend_store`).
+Later $J$ and $K$ are then integral-direct at the same $10^{-13}$
+(`crates/ferric-scf/src/incore_jk.rs::ScreenSlot`), equal to rounding, and the
+change is recorded as `eri-after-scf`. A store asked for with `eri = "incore"`
+stays, and every SCF decides on its own store.
 
 > **Verified equation {#eq:scf-incremental-jk}** · incremental builds
 >

@@ -274,7 +274,9 @@ fn ample_budget_is_bitwise_the_in_core_path() {
         let (sc_c, rpa_c) = parts(Operator::coulomb());
         let (sc_lr, rpa_lr) = parts(Operator::erf(w));
         let (sc_sr, rpa_sr) = parts(Operator::erfc(w));
-        let e_b = sc_c.e_total + rpa_lr - 2.0 * sc_lr.e_os;
+        // Summed as the driver does, `E_MP2[C] + (E_dRPA − 2E_OS)[lr]`: the other
+        // order rounds differently.
+        let e_b = sc_c.e_total + (rpa_lr - 2.0 * sc_lr.e_os);
         let e_t = sc_c.e_total + (rpa_c - 2.0 * sc_c.e_os) - (rpa_sr - 2.0 * sc_sr.e_os);
         assert_eq!(got[0].e_corr.to_bits(), e_b.to_bits(), "delta-lr");
         assert_eq!(got[1].e_corr.to_bits(), e_t.to_bits(), "coupled-rings");

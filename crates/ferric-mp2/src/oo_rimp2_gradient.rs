@@ -135,6 +135,7 @@ pub fn oo_ri_mp2_gradient(
     let nvir = nmo - nocc_total;
     let mut acc = PhaseAccumulator::new().report_on_drop("OO-RI-MP2 gradient");
 
+    ferric_scf::incore_jk::lend_store(bounds);
     let ctx = ferric_core::parallel::ParallelContext::default();
     let jk = acc.time("J/K route setup", || {
         ResponseJk::for_route(&ctx, mol, obs, bounds, result.jk_route.as_ref())

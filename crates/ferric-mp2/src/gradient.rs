@@ -226,6 +226,7 @@ pub(crate) fn rimp2_gradient_analytical_timed(
     controls: ZvectorControls,
     acc: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
+    ferric_scf::incore_jk::lend_store(bounds);
     let inter = rimp2_gradient_intermediates_timed(mol, obs, dfbs, op, rhf, config, acc)?;
     rimp2_gradient_from_intermediates_timed(
         mol, obs, dfbs, op, bounds, rhf, config, scaling, inter, ext, controls, acc,
@@ -1359,6 +1360,7 @@ pub(crate) fn rimp2_terms_gradient_timed(
     acc: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
     check_closed_reference(mol, rhf, config)?;
+    ferric_scf::incore_jk::lend_store(bounds);
     let rhf = &*rhf.retained()?;
     let mut sum: Option<(
         ferric_core::orbitals::OrbitalSpace,

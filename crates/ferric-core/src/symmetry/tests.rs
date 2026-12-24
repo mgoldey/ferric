@@ -760,3 +760,139 @@ fn open_operation_sets_are_rejected_and_all_eight_groups_accepted() {
         assert_eq!(irreps(ops).unwrap().len(), ops.len());
     }
 }
+
+/// `rings` of `(z, n, radius, first angle / deg)` in the xy plane.
+fn ring_molecule(rings: &[(i32, usize, f64, f64)]) -> Molecule {
+    let mut atoms = Vec::new();
+    for &(z, n, r, first) in rings {
+        for k in 0..n {
+            let t = first.to_radians() + std::f64::consts::TAU * k as f64 / n as f64;
+            atoms.push(atom(z, [r * t.cos(), r * t.sin(), 0.0]));
+        }
+    }
+    mol_of(atoms)
+}
+
+fn turned_about_z(mol: &Molecule, angle: f64) -> Molecule {
+    let (s, c) = angle.sin_cos();
+    let mut out = mol.clone();
+    for a in &mut out.atoms {
+        (a.x, a.y) = (c * a.x - s * a.y, s * a.x + c * a.y);
+    }
+    out
+}
+
+/// Atoms on the axes of the detected frame, and the framed geometry up to the
+/// order and signs of the axes (the smallest sorted list of rounded |x|).
+fn frame_kind(mol: &Molecule) -> (usize, Vec<(i32, [i64; 3])>) {
+    let det = detect(mol, DEFAULT_SYMMETRY_TOL).unwrap();
+    let framed: Vec<(i32, [f64; 3])> = det
+        .molecule
+        .atoms
+        .iter()
+        .map(|a| (a.z, [a.x.abs(), a.y.abs(), a.zpos.abs()]))
+        .collect();
+    let on = framed
+        .iter()
+        .filter(|(_, p)| p.iter().filter(|x| **x > 1e-3).count() < 2)
+        .count();
+    let list = |q: [usize; 3]| {
+        let mut v: Vec<_> = framed
+            .iter()
+            .map(|(z, p)| (*z, q.map(|k| (p[k] * 1e3).round() as i64)))
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    (on, orders.map(list).into_iter().min().unwrap())
+}
+
+/// A group with two kinds of largest Abelian subgroup frame: the kind follows
+/// from the geometry, not from the input axes, the atom order or rounding. In
+/// the last two molecules atoms lie on both kinds of axis, and the moments
+/// decide (powers 4 and 8).
+#[test]
+fn the_kind_of_frame_is_a_property_of_the_geometry() {
+    let octahedron = {
+        let mut m = ring_molecule(&[(9, 4, 3.0, 0.0), (16, 1, 0.0, 0.0)]);
+        m.atoms.push(atom(9, [0.0, 0.0, 3.0]));
+        m.atoms.push(atom(9, [0.0, 0.0, -3.0]));
+        m
+    };
+    let cases = [
+        (
+            "square",
+            ring_molecule(&[(6, 4, 1.94, 45.0), (1, 4, 3.98, 45.0)]),
+            0,
+        ),
+        (
+            "hexagon",
+            ring_molecule(&[(6, 6, 2.64, 0.0), (1, 6, 4.69, 0.0)]),
+            4,
+        ),
+        ("octahedron", octahedron, 3),
+        (
+            "two squares",
+            ring_molecule(&[(6, 4, 2.0, 0.0), (1, 4, 4.0, 45.0)]),
+            4,
+        ),
+        (
+            "two octagons",
+            ring_molecule(&[(6, 8, 3.4, 0.0), (1, 8, 5.5, 22.5)]),
+            4,
+        ),
+    ];
+    for (name, mol, on_axes) in cases {
+        let want = frame_kind(&mol);
+        assert_eq!(want.0, on_axes, "{name}: atoms on the axes");
+        for angle in [std::f64::consts::FRAC_PI_4, 0.5] {
+            assert_eq!(
+                frame_kind(&turned_about_z(&mol, angle)),
+                want,
+                "{name} turned {angle}"
+            );
+        }
+        let mut reversed = mol.clone();
+        reversed.atoms.reverse();
+        assert_eq!(frame_kind(&reversed), want, "{name}, atoms reversed");
+        for (x, y) in [(0.0, 1.9e-9), (1.9e-9, 0.0)] {
+            let mut moved = mol.clone();
+            moved.atoms[0].x += x;
+            moved.atoms[0].y += y;
+            assert_eq!(frame_kind(&moved), want, "{name}, one atom moved");
+        }
+        let mut tilted = mol.clone();
+        for a in &mut tilted.atoms {
+            [a.x, a.y, a.zpos] = rigid([a.x, a.y, a.zpos]);
+        }
+        assert_eq!(frame_kind(&tilted), want, "{name} tilted");
+    }
+}
+
+/// The square's frame is the one its rectangles have.
+#[test]
+fn a_square_has_the_frame_of_a_rectangle() {
+    let rectangle = |d: f64| {
+        let at = |x: f64, y: f64| atom(6, [x * (1.37 + d), y * (1.37 - d), 0.0]);
+        mol_of(vec![
+            at(1.0, 1.0),
+            at(-1.0, 1.0),
+            at(-1.0, -1.0),
+            at(1.0, -1.0),
+        ])
+    };
+    for d in [0.0, 1e-6, 1e-3, 1e-1] {
+        for angle in [0.0, 0.5] {
+            let (on, _) = frame_kind(&turned_about_z(&rectangle(d), angle));
+            assert_eq!(on, 0, "d = {d}, turned {angle}");
+        }
+    }
+}

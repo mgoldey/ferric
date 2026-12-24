@@ -72,12 +72,33 @@ fn atom_direction(pts: &[V3], axes: &[V3]) -> Option<V3> {
     Some(first.map(|x| x / n))
 }
 
+/// Swap the first two of three `axes` if that makes the charge-weighted
+/// `sum x^2 y^4 + y^2 z^4 + z^2 x^4` larger. An icosahedral or tetrahedral
+/// rotation group turns the axes into each other cyclically only, and has
+/// degenerate orbitals that all three Abelian labels leave together, so there
+/// the two cyclic orders orient them differently.
+fn cyclic_order(mol: &Molecule, pts: &[V3], axes: &mut [V3]) {
+    let (mut forward, mut backward, mut size) = (0.0, 0.0, 0.0);
+    for (a, p) in mol.atoms.iter().zip(pts) {
+        let [x, y, z] = [0, 1, 2].map(|k| dot(axes[k], *p).powi(2));
+        let q = f64::from(a.z);
+        forward += q * (x * y * y + y * z * z + z * x * x);
+        backward += q * (x * x * y + y * y * z + z * z * x);
+        size += q * (x + y + z).powi(3);
+    }
+    if backward - forward > 1e-6 * size {
+        axes.swap(0, 1);
+    }
+}
+
 /// Origin (centre of nuclear charge) and orthonormal axes, one per row, that
 /// turn with the molecule.
 ///
 /// The axes are those of the largest Abelian point group where it has three
 /// (D2, D2h, C2v) and its one axis where it has one (C2, C2h, Cs); the
-/// remaining axes point at atoms. In a linear molecule or an atom the axes
+/// remaining axes point at atoms. Where the molecule has several kinds of such
+/// axes, [`detect`] chooses by the geometry, and `cyclic_order` does the same
+/// for the order of three. In a linear molecule or an atom the axes
 /// that no atom fixes are arbitrary, and equivalent by symmetry.
 pub fn molecular_frame(mol: &Molecule) -> (V3, [V3; 3]) {
     let mut origin = [0.0; 3];
@@ -105,6 +126,9 @@ pub fn molecular_frame(mol: &Molecule) -> (V3, [V3; 3]) {
         }
         Err(_) => Vec::new(),
     };
+    if axes.len() == 3 {
+        cyclic_order(mol, &pts, &mut axes);
+    }
     while axes.len() < 3 {
         let next = atom_direction(&pts, &axes).unwrap_or_else(|| {
             // The Cartesian direction with the largest perpendicular part.
@@ -242,6 +266,39 @@ mod tests {
                     .map(|j| dot(want, f1[j]).abs())
                     .fold(0.0, f64::max);
                 assert!((c - 1.0).abs() < 1e-7, "{xyz} axis {k}: |cos| = {c}");
+            }
+        }
+    }
+
+    /// Three axes keep their order, up to a turn, in an icosahedral molecule,
+    /// whose symmetry holds the cyclic orders only.
+    #[test]
+    fn the_cyclic_order_of_an_icosahedron_is_fixed() {
+        let g = 0.5 * (1.0 + 5.0f64.sqrt());
+        let vertices = |swap: bool| {
+            let mut xyz = String::from("12\n\n");
+            for (a, b) in [(1.0, g), (1.0, -g), (-1.0, g), (-1.0, -g)] {
+                for k in 0..3 {
+                    let mut p = [0.0; 3];
+                    (p[(k + 1) % 3], p[(k + 2) % 3]) = (a, b);
+                    if swap {
+                        p.swap(0, 1);
+                    }
+                    xyz += &format!("B {} {} {}\n", p[0], p[1], p[2]);
+                }
+            }
+            Molecule::parse_xyz(&xyz, 0, 1).unwrap()
+        };
+        for swap in [false, true] {
+            let mol = vertices(swap);
+            let (_, f) = molecular_frame(&mol);
+            for a in &mol.atoms {
+                let p = f.map(|v| dot(v, [a.x, a.y, a.zpos]).abs());
+                let zero = (0..3).find(|&k| p[k] < 1e-6).expect("on a frame plane");
+                assert!(
+                    p[(zero + 1) % 3] < p[(zero + 2) % 3],
+                    "swapped input axes {swap}: {p:?}"
+                );
             }
         }
     }
