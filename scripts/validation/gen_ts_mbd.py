@@ -461,9 +461,7 @@ def ratios_from_hirshfeld_ref(system, basis):
         "kind": "committed Hirshfeld row (PySCF+numpy mirror of ferric's lattice volumes)",
         "molecular_volumes": f"testdata/reference/validation/hirshfeld/{system}_{basis}.json"
         " hirshfeld_volumes.scf_proatom_lattice",
-        "free_atom_volumes": {
-            s: f + " volume_lattice" for s, f in files.items()
-        },
+        "free_atom_volumes": {s: f + " volume_lattice" for s, f in files.items()},
         "v_mol": vols,
         "v_free": vfree,
     }
@@ -509,9 +507,7 @@ def ratios_from_pyscf_lattice(system, basis):
         "SCF proatom tables, ferric's 0.20 Bohr lattice)",
         "rhf": scf_info,
         "lattice_n": nlat,
-        "free_atom_volumes": {
-            s: f + " volume_lattice" for s, f in files.items()
-        },
+        "free_atom_volumes": {s: f + " volume_lattice" for s, f in files.items()},
         "v_mol": vols,
         "v_free": vfree,
     }

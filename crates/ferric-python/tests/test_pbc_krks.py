@@ -162,11 +162,15 @@ HSE06_DENSE_112 = -1.3482880002
 
 def test_range_separated_hybrid_runs_on_dense_jk(h2, basis):
     lat = _cubic()
-    d = ferric.run_rks_kpts(h2, lat, basis, "HSE06", (1, 1, 2), omega_ang=OMEGA, **PIN_GRID)
+    d = ferric.run_rks_kpts(
+        h2, lat, basis, "HSE06", (1, 1, 2), omega_ang=OMEGA, **PIN_GRID
+    )
     assert d.converged
     assert abs(d.energy - HSE06_RSGDF_112) < 1e-3, f"{d.energy!r}"
     assert abs(d.energy - HSE06_DENSE_112) < 1e-8, f"{d.energy!r}"
-    p = ferric.run_rks_kpts(h2, lat, basis, "PBE0", (1, 1, 2), omega_ang=OMEGA, **PIN_GRID)
+    p = ferric.run_rks_kpts(
+        h2, lat, basis, "PBE0", (1, 1, 2), omega_ang=OMEGA, **PIN_GRID
+    )
     assert abs(d.energy - p.energy) > 1e-4
     assert abs(d.madelung - p.madelung) > 1e-2
     # The dense-AFT force and stress are wired (anchors:
