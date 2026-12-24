@@ -37,12 +37,12 @@
 //!   `AtomicGridConfig::default()`) + VV10 on the default (50,50) unpruned; the
 //!   reference uses Becke-1988 radii adjust on BOTH grids. Pre-measured on
 //!   water RI-J: Treutler adjust on PySCF's NLC grid moves E_KS by 3.3e-7.
-//! * Exchange: ferric builds range-separated K ONLY by DF (K[erfc] and K[erf]
+//! * Exchange: range-separated K is fitted here (`df_k_aux`; K[erfc] and K[erf]
 //!   each in its own attenuated metric, def2-universal-jkfit); the reference
-//!   serves every K request that way (see the generator's `ks_class`).
-//! * Coulomb: EXACT J in the `ks` blocks (water: `df_j_aux = Some("")`; OH:
-//!   ROKS ignores `df_j_aux` for an RSH functional). Water's `ks_rij` block
-//!   is the production `run_wb97x_l_v` recipe (RI-J, jkfit).
+//!   serves every K request that way (see the generator's `ks_class`). The
+//!   default of an energy is exact.
+//! * Coulomb: EXACT J in the `ks` blocks. Water's `ks_rij` block is RI-J on
+//!   def2-universal-jkfit.
 //! * Correlation: all electrons (`DoubleHybridConfig` default frozen_core 0).
 //!
 //! # Two kinds of E_c comparison
