@@ -1962,6 +1962,78 @@
       "scripts": [
         "scripts/cc_adc2_singlets_sympy.py"
       ]
+    },
+    "rpa-gradient-metric-term": {
+      "book": [
+        "book/src/15-correlated-gradients/05-rpa-gradient.md#rpa-gradient-metric-term",
+        "book/src/15-correlated-gradients/05-rpa-gradient.md#rpa-gradient-assembly"
+      ],
+      "scripts": [
+        "scripts/rpa_gradient_sympy.py"
+      ]
+    },
+    "ks-zvector-null-mode": {
+      "book": [
+        "book/src/15-correlated-gradients/04-ks-zvector.md#ks-zvector-null-mode"
+      ],
+      "scripts": [
+        "scripts/ks_zvector_sympy.py"
+      ]
+    },
+    "u-ccsd-update-amps": {
+      "book": [
+        "book/src/16-coupled-cluster/08-uccsd.md#uccsd-update-amps"
+      ],
+      "scripts": [
+        "scripts/cc_uccsd_update_amps_sympy.py"
+      ]
+    },
+    "mbd-gradient": {
+      "book": [
+        "book/src/25-dispersion/03-mbd.md#mbd-gradient",
+        "book/src/25-dispersion/03-mbd.md#mbd-gradient-hirshfeld-volumes"
+      ],
+      "scripts": [
+        "scripts/mbd_hirshfeld_gradient_sympy.py",
+        "scripts/mbd_coupled_dipole_sympy.py"
+      ]
+    },
+    "ts-volume-ratio": {
+      "book": [
+        "book/src/25-dispersion/02-casimir-polder-c6.md#casimir-polder-c6-volume-ratio",
+        "book/src/25-dispersion/03-mbd.md#mbd-atomic-oscillators"
+      ],
+      "scripts": [
+        "scripts/ts_volume_ratio_sympy.py"
+      ]
+    },
+    "ks-omega-tuning": {
+      "book": [
+        "book/src/09-kohn-sham/04-hybrids.md#hybrids-tuning"
+      ],
+      "scripts": [
+        "scripts/omega_tuning_sympy.py"
+      ]
+    },
+    "linlccd-local": {
+      "book": [
+        "book/src/16-coupled-cluster/07-local-cc.md#local-cc-amplitude-threshold-linlccd",
+        "book/src/16-coupled-cluster/07-local-cc.md#local-cc-mask-error"
+      ],
+      "scripts": [
+        "scripts/local_amplitude_mask_sympy.py",
+        "scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py"
+      ]
+    },
+    "drpa-local": {
+      "book": [
+        "book/src/18-rpa/06-local-drpa.md#local-drpa",
+        "book/src/18-rpa/06-local-drpa.md#local-drpa-error-identity"
+      ],
+      "scripts": [
+        "scripts/local_amplitude_mask_sympy.py",
+        "scripts/rpa_drpa_pdep_sympy.py"
+      ]
     }
   },
   "gaps": {
@@ -1982,30 +2054,6 @@
       "reason": "ferric adds no equations over libxtb (built with -Dtblite=disabled); appendix D describes the binding and derives nothing, and there is no sympy proof",
       "book": [
         "book/src/appendix-d-xtb.md#appendix-d"
-      ]
-    },
-    "u-ccsd-update-amps": {
-      "reason": "the per-spin factorization of ferric-cc/src/u_ccsd.rs::update_amps (PySCF uccsd.update_amps: per-spin F, the six W_ovvo ring blocks, the ladders) is not displayed in the book or transcribed in a script; u-ccsd proves the amplitude blocks, the energy split and the (T) classes, and the residual itself is held to the spin-orbital ccsd_uhf_spin_orbital solver amplitude by amplitude in Rust",
-      "book": [
-        "book/src/16-coupled-cluster/08-uccsd.md#uccsd-equations"
-      ]
-    },
-    "rpa-gradient-metric-term": {
-      "reason": "rpa_gradient_sympy.py uses a unit RI metric, so the two-centre gamma term of the RI-dRPA gradient has no proof; the mp2_gradient_sympy.py part G non-unit-metric model is the one to reuse. Evidence is the Rust FD tests",
-      "book": [
-        "book/src/15-correlated-gradients/05-rpa-gradient.md#rpa-gradient-assembly"
-      ]
-    },
-    "ks-zvector-null-mode": {
-      "reason": "the null-mode projection of the KS Z-vector solve (zvector_ks.rs) has no sympy claim; ks_zvector_sympy.py proves the RKS/UKS/ROKS response equations on models without a null mode",
-      "book": [
-        "book/src/15-correlated-gradients/04-ks-zvector.md#ks-zvector"
-      ]
-    },
-    "linlccd-local": {
-      "reason": "linlccd with [local] (amplitude threshold): cc_triples_weights_and_linlccd_spin_adaptation_sympy.py proves the eps = 0 equations only; the pair gate and the truncation have no derivation or claim, and the Rust anchors are at eps = 0",
-      "book": [
-        "book/src/16-coupled-cluster/07-local-cc.md#local-cc-amplitude-threshold-linlccd"
       ]
     },
     "pbc-ecp": {
@@ -2037,24 +2085,6 @@
     },
     "pbc-kro-fock": {
       "reason": "the k-point ROHF/ROKS effective Fock matrix on a mesh (kroks.rs) is not written in 24.6 and no claim covers it (kuhf-supercell is unrestricted)"
-    },
-    "ts-volume-ratio": {
-      "reason": "the Tkatchenko-Scheffler free-atom volume ratio that scales alpha and C6 in 25.2 and 25.3 has no sympy proof"
-    },
-    "mbd-gradient": {
-      "reason": "the MBD@rsSCS nuclear gradient through the Hirshfeld volumes and its Z-vector orbital relaxation have no book derivation and no sympy proof (only the coupled-dipole energy of 25.3 is proven)"
-    },
-    "drpa-local": {
-      "reason": "the masked Riccati solve is proven only in its exact limit (eps = 0, where it is the drpa method); no script or external reference checks the finite-threshold error model",
-      "book": [
-        "book/src/18-rpa/06-local-drpa.md#local-drpa"
-      ]
-    },
-    "ks-omega-tuning": {
-      "reason": "tune_omega runs the range-separated hybrid of ks-hybrid-rsh at several omega; the tuning criterion J(omega) (the ionization-potential condition) is a definition stated in book section #hybrids-tuning, and the golden-section bookkeeping (11 steps from 0.9 to 5e-3, the best evaluated point returned) is checked against PySCF there but transcribed in no sympy script",
-      "book": [
-        "book/src/09-kohn-sham/04-hybrids.md#hybrids-tuning"
-      ]
     }
   }
 }

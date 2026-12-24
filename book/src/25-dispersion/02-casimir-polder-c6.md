@@ -1,6 +1,6 @@
 # Casimir–Polder $C_6$ from dynamic polarizabilities {#casimir-polder-c6}
 
-<!-- status: ready; registry: rpa-polarizability-c6 -->
+<!-- status: ready; registry: rpa-polarizability-c6, ts-volume-ratio -->
 
 D3 reads its $C_6$ from a table. Where does a $C_6$ come from in the first
 place? Two neutral fragments $A$ and $B$ far apart attract as
@@ -197,6 +197,87 @@ molecular $C_6$ doubles to 24.55 a.u. (pair sum 14.72 a.u.) while `ts` moves
 to 51.98 a.u., so the ratio falls from 3.9 to 2.1: about half of the gap at
 cc-pVDZ is the missing diffuse functions.
 
+### The volume ratio {#casimir-polder-c6-volume-ratio}
+
+Which parts of the TS scaling are identities, and which are assumptions?
+Start from one assumption: the polarizability of an atom in a molecule is
+proportional to its volume, $\bar\alpha_A = \varrho_A\alpha^{\mathrm{free}}_A$,
+and its frequency is that of the free atom. The rest follows.
+
+The single pole at frequency $\omega_A$ with
+$\omega_A = \tfrac43C_{6,A}/\bar\alpha_A^2$ keeps its frequency only if
+$C_{6,A} = \varrho_A^2C^{\mathrm{free}}_{6,A}$. Put two such poles in the
+Casimir–Polder integral. Each polarizability carries one factor of its own
+ratio and the frequencies do not move, so for every pair
+
+$$ C_6^{AB} = \varrho_A\varrho_B\,C^{AB}_{6,\mathrm{free}} = \frac{2\,C_{6,A}C_{6,B}}{\dfrac{\bar\alpha_B}{\bar\alpha_A}C_{6,A} + \dfrac{\bar\alpha_A}{\bar\alpha_B}C_{6,B}} . \label{eq:ts-volume-ratio} $$
+
+The second form is the first with the frequencies written through the
+homonuclear coefficients. The radius of @sec:mbd-atomic-oscillators scales as
+$\varrho_A^{1/3}$ for a geometric reason: stretch a density by $s$ at fixed
+norm, $\rho_s(\mathbf r) = s^{-3}\rho(\mathbf r/s)$, and
+$\int\rho_s\,r^3 = s^3\int\rho\,r^3$.
+
+The assumption itself is not an identity. One electron in the field of a
+charge $Z$ shows it. The first-order function in a unit field along $z$ is
+$-(r/Z^2 + r^2/2Z)\cos\theta\,\varphi_0$, so $\alpha = \tfrac92Z^{-4}$. The
+volume is $v = \tfrac{15}2Z^{-3}$. Along this family
+$\alpha\propto v^{4/3}$, not $v$, and the frequency moves with $Z$. The
+linear law is an empirical choice of the TS model.
+
+**What the ratio of an isolated atom is.** By definition it is 1. The weight
+is $w_A = p_A/(\sum_Cp_C + 10^{-12})$, and for one atom it is 1 as long as the
+proatom density $p$ is far above the floor. The code uses two proatoms. The
+molecular volumes use free-atom SCF densities (`scf_proatom_provider`). The
+free-atom volume (`live_free_atom_volume_with`) passes no provider and falls
+back to one Slater function,
+$p(r) = Z\xi^3e^{-2\xi r}/\pi$ with $\xi$ the inverse Bragg–Slater radius.
+For hydrogen, $\xi = 2.12$ Bohr$^{-1}$ makes $p$ much more compact than the atom,
+and it crosses the floor at
+
+$$ r_\epsilon = \frac1{2\xi}\ln\frac{Z\xi^3}{\pi\epsilon} = 6.79\ \text{Bohr} , $$
+
+inside the region that $r^3\rho$ still samples. The free volume loses its
+tail, the molecular one does not, and the ratio of an isolated hydrogen atom
+is above 1. A transcription of the two weights gives:
+
+| Free hydrogen atom | $v^{\mathrm{free}}$ low by | isolated-atom ratio |
+|---|---|---|
+| exact $1s$ density | 0.86% | 1.0086 |
+| UHF / aug-cc-pVDZ | 0.60% | 1.0060 |
+| UHF / cc-pVDZ | 0.12% | 1.0012 |
+
+The TS hydrogen polarizability is high by the same fraction and its $C_6$ by
+twice that. Helium in aug-cc-pVDZ is off by $7\times10^{-5}$, and the other
+elements tried (Li to Ne, Na, Si, S, Cl and Ar) by less than $10^{-5}$, because their
+Slater functions are more diffuse.
+
+MBD@rsSCS divides by a free volume with a second truncation. The lattice of
+`mbd_volume_grid` ends 6 Bohr from a lone atom, while inside a molecule it
+extends 6 Bohr past the outermost atom. In aug-cc-pVDZ the free volume on that
+lattice is low by 0.69% (H, floor included), 0.54% (C) and 0.31% (O) against the same
+density on a 12 Bohr lattice with $w = 1$; in cc-pVDZ by 0.15%, 0.02% and
+$7\times10^{-8}$. That error does not cancel for an atom in the interior of a
+molecule.
+
+> **Verified equation @eq:ts-volume-ratio** · the volume scaling, and where it is a model
+>
+> The coded $\omega_A$ does not depend on $\varrho_A$, the pole integral gives
+> both forms of $C_6^{AB}$, a stretched density has $s^3$ times the volume, and
+> the first-order function solves its equation, all symbolically. The
+> isolated-atom ratio for the exact hydrogen density is integrated at 25
+> digits.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/ts_volume_ratio_sympy.py`, checks `frequency-unchanged`, `combination-rule`, `volume-scales-as-cube`, `hydrogenic-exponent`, `slater-norm`, `isolated-atom-floor` |
+> | Negative control | the runner scales $C_6$ by $\varrho$, weights by $r^2$, drops the $r^2/2Z$ term, lowers the floor to $10^{-60}$; each turns its check red |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-rpa/src/dispersion/mbd.rs::ts_atom_params`, `ferric-rpa/src/dispersion/mbd_rsscs.rs::ts_params_from_volume_ratios`, `ferric-rpa/src/dispersion/mbd_scf.rs::live_free_atom_volume_with` |
+> | Code test | `ts_dynamic_round_trip_c6` in `crates/ferric-rpa/src/dispersion.rs` |
+>
+> <!-- verified: id=disp.ts.volume-ratio; script=scripts/ts_volume_ratio_sympy.py; claim=frequency-unchanged; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-rpa/src/dispersion/mbd.rs::ts_atom_params, ferric-rpa/src/dispersion/mbd_rsscs.rs::ts_params_from_volume_ratios, ferric-rpa/src/dispersion/mbd_scf.rs::live_free_atom_volume_with; rust_test=ferric-rpa/src/dispersion.rs::ts_dynamic_round_trip_c6; registry=ts-volume-ratio -->
+
 ## The direct-RPA per-atom polarizability {#casimir-polder-c6-direct-rpa-per-atom}
 
 The TS pole is a model. The `pdep` source computes $\alpha^A(iu)$ from the
@@ -344,9 +425,10 @@ Casimir–Polder C6" and "TS C6 and MBD@TS").
 | per-atom Becke $\alpha^A(iu)$ | same | same | $3.4\times10^{-14}$ rel. |
 | TS $\bar\alpha_A$, $\omega_A$, pair and molecular $C_6$ | H2O, CO, CH3OH, CH4, benzene | pymbd 0.15.0 given the same volume ratios | $\le 7.5\times10^{-16}$ rel. |
 
-The proofs cover the identities (@eq:disp-c6-pole-sum)–(@eq:disp-c6-kernel-vs-casida) on random models. The
-free-atom tables, the partitions and the volume ratios are checked against
-the references in this table, not by a proof script.
+The proofs cover the identities (@eq:disp-c6-pole-sum)–(@eq:disp-c6-kernel-vs-casida) on random models, and
+(@eq:ts-volume-ratio) covers the volume scaling. The free-atom tables and the
+partitions are checked against the references in this table, not by a proof
+script.
 
 ## Known limits (2026-11-15) {#casimir-polder-c6-limits}
 
@@ -357,6 +439,8 @@ the references in this table, not by a proof script.
   coefficient with a warning; no value is substituted.
 - These coefficients feed exports and analysis; no dispersion energy in
   ferric sums $-C_6^{AB}/R^6$ from them.
+- The free-atom volume of hydrogen is too small in diffuse bases, so its TS
+  ratio is too large (0.6% in aug-cc-pVDZ, @sec:casimir-polder-c6-volume-ratio).
 
 ## Sources {#casimir-polder-c6-sources}
 
@@ -364,7 +448,7 @@ the references in this table, not by a proof script.
 |---|---|
 | section @sec:polarizabilities-from-dielectric-modes-dielectric-form | (@eq:casimir-polder-c6-1)–(@eq:disp-c6-kernel-vs-casida) |
 | `crates/ferric-rpa/src/dispersion.rs`, `crates/ferric-rpa/src/properties/per_atom.rs`, `crates/ferric-rpa/src/dispersion/free_atom_ref.rs`, `crates/ferric-rpa/src/property_bundle.rs` | the loops, the free-atom data, the TS volume ratios |
-| `scripts/rpa_c6_polarizability_sympy.py` | verified boxes |
+| `scripts/rpa_c6_polarizability_sympy.py`, `scripts/ts_volume_ratio_sympy.py` | verified boxes |
 | book section @sec:polarizability-pdep-c6 | the exported arrays and their conventions |
 
 This section writes the imaginary frequency $u$, the orbital-energy gap

@@ -24,6 +24,17 @@ any did.
      integral term) equals a Richardson central difference of
      E_RHF + E_c with the RHF re-solved at x +/- h, with and without a
      frozen core orbital (the P_Ij block of "Frozen core").
+  5  Metric term (sympy): two auxiliary functions, two pairs, U_Pn(x) =
+     (P|n), V_PQ(x) = (P|Q) and one frequency. S(Pi) with Pi = M U g U^T M^T,
+     M^T M = V^-1, has the total derivative
+       sum G~ dU - 1/2 sum gamma dV,  G~ = M^T Gamma,  gamma = G~ (V^-1 U)^T,
+     G~ is rational in U and V (it holds for every factor M), gamma is
+     symmetric, and the coded scales (weight 2, y = G~/4) give the same two
+     weights.
+  6  Full gradient, non-unit metric (numpy): check 4 with the correlation
+     factor B = M U on x-dependent U and V, M = L^-1 (Cholesky, the code's
+     factor) and M = V^-1/2, transcribing ri_response_gradient_channels. The
+     same model without the gamma term misses the FD by more than 1e-3.
 
 Mutations (each turns the named check red):
   - Gamma accumulation scale w/(4 pi) -> w/(2 pi)             [gamma-vs-fd]
@@ -31,6 +42,8 @@ Mutations (each turns the named check red):
   - W_ai = z_ai e_i -> 1/2 z_ai e_i                           [gradient-vs-fd]
   - frozen-core P_Ij without its factor 1/2                   [gradient-vs-fd-frozen-core]
   - Z-vector right-hand side 4 G[P^AO] -> 2 G[P^AO]           [gradient-vs-fd]
+  - 2c weight -w c y^T -> +w c y^T                            [gradient-vs-fd-metric]
+  - gamma without its factor 1/2 in the symbolic model        [metric-term]
 
 Run: python3 scripts/rpa_gradient_sympy.py  (needs sympy, numpy, scipy)
 """
@@ -72,6 +85,51 @@ def symbolic():
         "second-order-integral",
         sp.simplify(integ - sp.pi / (2 * (x + y))) == 0,
         f"{sp.simplify(integ)}",
+    )
+
+
+# ---------------------------------------------------- 5. the metric term
+def metric_term(half=sp.Rational(1, 2)):
+    """d/dx of S(M U g U^T M^T) for M^T M = V^-1, with rational U(x), V(x)."""
+    x = sp.Symbol("x")
+    g = sp.diag(*sp.symbols("g1 g2", positive=True))
+    # Generic value and slope at x = 0; S needs only the first order.
+    u0 = sp.Matrix(2, 2, sp.symbols("u11 u12 u21 u22"))
+    u1 = sp.Matrix(2, 2, sp.symbols("s11 s12 s21 s22"))
+    v11, v12, v22, t11, t12, t22 = sp.symbols("v11 v12 v22 t11 t12 t22")
+    v0 = sp.Matrix([[v11, v12], [v12, v22]])
+    v1 = sp.Matrix([[t11, t12], [t12, t22]])
+    u, v = u0 + x * u1, v0 + x * v1
+    # Sylvester: det(1 + M U g U^T M^T) = det(V + U g U^T)/det V, and
+    # tr(M U g U^T M^T) = tr(V^-1 U g U^T); no factor M is left.
+    ratio = (v + u * g * u.T).det() / v.det()
+    trace = (v.adjugate() * u * g * u.T).trace() / v.det()
+    ds = (sp.diff(ratio, x) / ratio - sp.diff(trace, x)).subs(x, 0)
+    # M^T Q M = (V + U g U^T)^-1 - V^-1, so G~ = 2 M^T Q M U g is rational.
+    vinv = v0.inv()
+    mqm = (v0 + u0 * g * u0.T).inv() - vinv
+    gt = 2 * mqm * u0 * g
+    c_fit = vinv * u0
+    gam = gt * c_fit.T
+    rhs = (gt.T * u1).trace() - half * (gam.T * v1).trace()
+    check("metric-term", sp.simplify(sp.together(ds - rhs)) == 0, "dS/dx")
+    check(
+        "metric-gamma-symmetric",
+        sp.simplify(sp.together(gam[0, 1] - gam[1, 0])) == 0,
+        "gamma = gamma^T",
+    )
+    # The push-through step, with an explicit (lower-triangular) factor M.
+    m11, m21, m22 = sp.symbols("m11 m21 m22", positive=True)
+    m = sp.Matrix([[m11, 0], [m21, m22]])
+    pi = m * u0 * g * u0.T * m.T
+    lhs = m.T * ((sp.eye(2) + pi).inv() - sp.eye(2)) * m
+    vm = (m.T * m).inv()
+    rhs_m = (vm + u0 * g * u0.T).inv() - m.T * m
+    check(
+        "metric-push-through",
+        (lhs - rhs_m).applyfunc(lambda e: sp.simplify(sp.together(e)))
+        == sp.zeros(2, 2),
+        "M^T Q M = (V + U g U^T)^-1 - V^-1",
     )
 
 
@@ -210,6 +268,28 @@ class Toy:
         self.l0 = np.array([0.25 * sym(r.standard_normal((n, n))) for _ in range(naux)])
         self.l1 = np.array([0.1 * sym(r.standard_normal((n, n))) for _ in range(naux)])
 
+        # Three-centre integrals U and metric V of the correlation factor
+        # (check 6); V(x) is positive definite near x = 0.3.
+        a = 0.3 * r.standard_normal((naux, naux))
+        self.u0 = np.array([0.25 * sym(r.standard_normal((n, n))) for _ in range(naux)])
+        self.u1 = np.array([0.1 * sym(r.standard_normal((n, n))) for _ in range(naux)])
+        self.v0 = np.eye(naux) + a @ a.T
+        self.v1 = 0.3 * sym(r.standard_normal((naux, naux)))
+
+    def fit(self, x, factor):
+        """(U, dU, V, dV, M) of the correlation factor B = M U."""
+        if factor == "unit":
+            _, _, lt = self.at(x)
+            one = np.eye(self.naux)
+            return lt, self.l1, one, 0.0 * one, one
+        v = self.v0 + x * self.v1
+        if factor == "cholesky":
+            m = np.linalg.inv(np.linalg.cholesky(v))
+        else:
+            lam, w = np.linalg.eigh(v)
+            m = (w / np.sqrt(lam)) @ w.T
+        return self.u0 + x * self.u1, self.u1, v, self.v1, m
+
     def at(self, x):
         s = np.eye(self.n) + x * self.s1 + x * x * self.s2
         return s, self.h0 + x * self.h1, self.l0 + x * self.l1
@@ -270,16 +350,31 @@ def rhf(s, h, lt, nocc, c_guess=None):
     return e_hf, eps, c
 
 
-def total_energy(toy, x, nfc):
+def ri_response(gamma, b_ov, m, c_occ, c_vir, du, dv, weight=2.0):
+    """gradient.rs ri_response_gradient_channels, one channel: x = Gamma/4,
+    y = M^T x, 3c weight w (G + G^T), 2c weight -w C_fit y^T."""
+    naux = len(m)
+    y_ov = m.T @ (gamma.reshape(naux, -1) / 4.0)
+    y3 = y_ov.reshape(naux, c_occ.shape[1], c_vir.shape[1])
+    g3 = np.einsum("mi,Pia,na->Pmn", c_occ, y3, c_vir)
+    g3c = weight * (g3 + g3.transpose(0, 2, 1))
+    c_fit = m.T @ b_ov
+    g2c = -weight * c_fit @ y_ov.T
+    return np.sum(g3c * du), np.sum(g2c * dv)
+
+
+def total_energy(toy, x, nfc, factor="unit"):
     s, h, lt = toy.at(x)
     e_hf, eps, c = rhf(s, h, lt, toy.nocc)
     no = toy.nocc
-    b = np.einsum("mi,Pmn,na->Pia", c[:, nfc:no], lt, c[:, no:]).reshape(toy.naux, -1)
+    u, _, _, _, m = toy.fit(x, factor)
+    b = np.einsum("mi,Pmn,na->Pia", c[:, nfc:no], u, c[:, no:]).reshape(toy.naux, -1)
+    b = m @ b
     e_c, *_ = rpa_ri_densities(b, eps[nfc:no], eps[no:])
     return e_hf + e_c
 
 
-def analytic_gradient(toy, x, nfc):
+def analytic_gradient(toy, x, nfc, factor="unit"):
     s, h, lt = toy.at(x)
     sx, hx, lx = toy.ds(x), toy.h1, toy.l1
     _, eps, c = rhf(s, h, lt, toy.nocc)
@@ -295,7 +390,8 @@ def analytic_gradient(toy, x, nfc):
         - np.sum(w_hf * sx)
     )
 
-    bmo = np.einsum("mp,Pmn,nq->Ppq", c, lt, c)  # B^P_pq, unit metric
+    u, du, _, dv, m = toy.fit(x, factor)
+    bmo = np.einsum("PQ,mp,Qmn,nq->Ppq", m, c, u, c, optimize=True)  # B^P_pq
     b_ov = bmo[:, nfc:nocc, nocc:].reshape(naux, -1)
     _, x_ov, p_oo, p_vv = rpa_ri_densities(b_ov, eps[nfc:nocc], eps[nocc:])
     gamma = (4.0 * x_ov).reshape(naux, nocc - nfc, nv)  # Gamma^P_ia, active i
@@ -342,21 +438,28 @@ def analytic_gradient(toy, x, nfc):
     w_mat[:nocc, nocc:] = -y_mat[:nocc, nocc:]
     w_mat[nocc:, :nocc] = z * eps[None, :nocc]
     s_mo = c.T @ sx @ c
-    gamma_term = np.einsum("Pia,mi,Pmn,na->", gamma, c[:, nfc:nocc], lx, cv)
-    de_c = np.sum(d2 * (hx + g_deriv(lt, lx, d_hf))) + np.sum(w_mat * s_mo) + gamma_term
-    return de_hf + de_c, check_sym
+    three, two = ri_response(gamma, b_ov, m, c[:, nfc:nocc], cv, du, dv)
+    de_c = np.sum(d2 * (hx + g_deriv(lt, lx, d_hf))) + np.sum(w_mat * s_mo)
+    return de_hf + de_c + three + two, check_sym, two
 
 
 def gradient_checks():
-    for nfc, name in [(0, "gradient-vs-fd"), (1, "gradient-vs-fd-frozen-core")]:
+    for nfc, factor, name in [
+        (0, "unit", "gradient-vs-fd"),
+        (1, "unit", "gradient-vs-fd-frozen-core"),
+        (0, "cholesky", "gradient-vs-fd-metric"),
+        (1, "cholesky", "gradient-vs-fd-metric-frozen-core"),
+        (0, "symmetric", "gradient-vs-fd-metric-symmetric-factor"),
+    ]:
         toy = Toy(11)
         x0 = 0.3
-        ana, asym = analytic_gradient(toy, x0, nfc)
+        ana, asym, two = analytic_gradient(toy, x0, nfc, factor)
         h = 2e-3
 
         def cd(hh):
             return (
-                total_energy(toy, x0 + hh, nfc) - total_energy(toy, x0 - hh, nfc)
+                total_energy(toy, x0 + hh, nfc, factor)
+                - total_energy(toy, x0 - hh, nfc, factor)
             ) / (2 * hh)
 
         fd = (4 * cd(h) - cd(2 * h)) / 3  # Richardson, O(h^4)
@@ -365,9 +468,16 @@ def gradient_checks():
             abs(ana - fd) < 1e-9,
             f"analytic {ana:.12f} vs FD {fd:.12f} (|d| = {abs(ana - fd):.1e}, A asym {asym:.1e})",
         )
+        if factor != "unit":
+            check(
+                f"{name}-term-counts",
+                abs(two) > 1e-3,
+                f"the 2c term is {two:.6f}, so leaving it out misses the FD",
+            )
 
 
 symbolic()
+metric_term()
 first_variation()
 gradient_checks()
 

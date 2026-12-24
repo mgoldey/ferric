@@ -290,6 +290,99 @@ CASES = [
         ],
     ),
     (
+        "mbd_hirshfeld_gradient_sympy.py",
+        20,
+        [
+            (
+                "term_ii = rho * (cc[b] * ell[b] ** 3 - phi) / den * g_b",
+                "term_ii = rho * (cc[b] * ell[b] ** 3) / den * g_b",
+                "FAIL [volume-point-terms]",
+            ),
+            (
+                "radial = -3.0 * dv * rho",
+                "radial = -2.0 * dv * rho",
+                "FAIL [volume-gradient-vs-fd]",
+            ),
+            (
+                "d_sym = 0.5 * (dens + dens.T)",
+                "d_sym = dens",
+                "FAIL [volume-gradient-vs-fd]",
+            ),
+            (
+                "rhs = [-2.0 * c[:, k:].T",
+                "rhs = [-4.0 * c[:, k:].T",
+                "FAIL [pipeline-uks]",
+            ),
+            (
+                'terms["lattice"][:] = -terms["volume"].sum(axis=0) / 3.0',
+                'terms["lattice"][:] = terms["volume"].sum(axis=0) / 3.0',
+                "FAIL [pipeline-rks]",
+            ),
+        ],
+    ),
+    (
+        "ts_volume_ratio_sympy.py",
+        20,
+        [
+            ("c6 = x * x * c6_free", "c6 = x * c6_free", "FAIL [frequency-unchanged]"),
+            ("MOMENT = 3  #", "MOMENT = 2  #", "FAIL [volume-scales-as-cube]"),
+            (
+                "g = -(r / z**2 + r**2 / (2 * z)) * phi0",
+                "g = -(r / z**2) * phi0",
+                "FAIL [hydrogenic-exponent]",
+            ),
+            (
+                'EPS = mp.mpf("1e-12")',
+                'EPS = mp.mpf("1e-60")',
+                "FAIL [isolated-atom-floor]",
+            ),
+        ],
+    ),
+    (
+        "omega_tuning_sympy.py",
+        20,
+        [
+            (
+                "return eps_homo + e_cation - e_neutral",
+                "return -eps_homo + e_cation - e_neutral",
+                "FAIL [curvature]",
+            ),
+            ("INVPHI = 0.6180339887498949", "INVPHI = 0.6", "FAIL [search-steps]"),
+            ("if fc < fd:", "if fc > fd:", "FAIL [best-in-bracket]"),
+            (
+                "return coul[i, j] - exch[i, j]",
+                "return coul[i, j]",
+                "FAIL [koopmans-frozen]",
+            ),
+        ],
+    ),
+    (
+        "local_amplitude_mask_sympy.py",
+        30,
+        [
+            (
+                "ident = max(ident, abs(err - r @ g @ np",
+                "ident = max(ident, abs(err - r @ np",
+                "FAIL [mask-error-identity]",
+            ),
+            (
+                'out += np.einsum("acbd,icjd->iajb"',
+                'out -= np.einsum("acbd,icjd->iajb"',
+                "FAIL [operator-structure]",
+            ),
+            (
+                "return k + d @ t + t @ d + k @ t + t @ k + t @ k @ t",
+                "return k + d @ t + t @ d + k @ t + t @ k",
+                "FAIL [riccati-error-identity]",
+            ),
+            (
+                "return k + d * x + x * d + k * x + x * k + x * k * x",
+                "return k + d * x + x * d + 2 * k * x + x * k + x * k * x",
+                "FAIL [riccati-expansion]",
+            ),
+        ],
+    ),
+    (
         "laplace_open_shell_sos_sympy.py",
         15,
         [
@@ -395,6 +488,42 @@ CASES = [
         ],
     ),
     (
+        "cc_uccsd_update_amps_sympy.py",
+        10,
+        [
+            (
+                'woVvO = woVvO + 0.5 * ein("nJfB',
+                'woVvO = woVvO - 0.5 * ein("nJfB',
+                "FAIL [w-blocks]",
+            ),
+            (
+                'u2aa = u2aa + 2.0 * ein("iMaE',
+                'u2aa = u2aa + 1.0 * ein("iMaE',
+                "FAIL [t2-residual]",
+            ),
+            (
+                "def strict_hole_operand(oooo, ovoo, ovov, t1, tau, ladder=0.5):",
+                "def strict_hole_operand(oooo, ovoo, ovov, t1, tau, ladder=0.25):",
+                "FAIL [hole-operand]",
+            ),
+            (
+                'fa = fvva - 0.5 * ein("mb,me->be", t1a, fova)',
+                "fa = fvva",
+                "FAIL [t2-residual]",
+            ),
+            (
+                "def same_blocks(s, t1s, t2s, half=0.5):",
+                "def same_blocks(s, t1s, t2s, half=1.0):",
+                "FAIL [f-blocks]",
+            ),
+            (
+                "def symbolic(merged=sp.Rational(1, 2)):",
+                "def symbolic(merged=sp.Rational(1, 4)):",
+                "FAIL [tau-split]",
+            ),
+        ],
+    ),
+    (
         "rpa_gradient_sympy.py",
         20,
         [
@@ -422,6 +551,16 @@ CASES = [
                 "+ 4.0 * (cv.T @ g_op(lt, p_ao) @ co)",
                 "+ 2.0 * (cv.T @ g_op(lt, p_ao) @ co)",
                 "FAIL [gradient-vs-fd]",
+            ),
+            (
+                "g2c = -weight * c_fit @ y_ov.T",
+                "g2c = weight * c_fit @ y_ov.T",
+                "FAIL [gradient-vs-fd-metric]",
+            ),
+            (
+                "def metric_term(half=sp.Rational(1, 2)):",
+                "def metric_term(half=sp.Integer(1)):",
+                "FAIL [metric-term]",
             ),
         ],
     ),
@@ -2889,6 +3028,16 @@ CASES = [
                 "return alpha + closed + 0.5 * (cross + cross.T)",
                 "return alpha + closed",
                 "FAIL Z4 ROKS",
+            ),
+            (
+                "sgt = s0 @ model.gen.T",
+                "sgt = model.gen.T",
+                "FAIL Z5 UKS: the state breaks the symmetry and H u = 0",
+            ),
+            (
+                "def claim_z5_symbols(dropped_scale=1)",
+                "def claim_z5_symbols(dropped_scale=-1)",
+                "FAIL Z5 symbols",
             ),
         ],
     ),

@@ -45,6 +45,15 @@ Checks (each label carries "(claim X)"):
       + the 1/2 contraction of the coded three-block solve equals the FD; the
       transcribed product is symmetric; dropping the cross term of the fixed
       path misses (negative control).
+  Z5  The axis-rotation null mode (axis_rotation_mode, accept_null_mode,
+      project_out, solve_relaxation), UKS and ROKS, on a two-centre-like model of
+      sigma AOs and (x, y) pi pairs with exactly invariant integrals and a
+      state with one pi electron: u_k = left_k^T S G^T right_k has H u = 0,
+      b.u = 0 and u.dF/dx = 0 (stretch and both bends); fixed part + the
+      projected PCG solution equals the FD with the SCF re-solved; a
+      non-invariant property overlaps u. In symbols the full minus the
+      projected Z.dF is a Schur-complement term, first order in the symmetry
+      breaking eta, which the model confirms.
 
 Tolerances: the SCFs are converged to max|F_ai| < 1e-13, so Q (not
 variational) carries ~1e-13 and its Richardson difference at h = 1e-3 carries
@@ -60,6 +69,8 @@ Mutations (each turns the script red; exact one-occurrence substitutions):
   UKS right-hand side -4 V_vo instead of -2 V_vo           (Z3 fails)
   ROKS right-hand side 2 V_vc instead of 4 V_vc            (Z4 fails)
   ROKS Wdot without its closed-open cross term             (Z4 fails)
+  the mode built from G^T without the overlap S            (Z5 fails)
+  the Schur term with the wrong sign                       (Z5 fails)
 (The cross term of W itself vanishes at convergence, F_b,oc = 0, so a
 mutation of W alone is an identity; only its derivative Wdot carries it.)
 Exits nonzero on any failed check; prints "FAIL <label>".
@@ -85,6 +96,8 @@ CX = 0.25  # exact-exchange fraction
 CXC = 0.3  # strength of the LDA-type term
 Q2 = 0.4  # nonlinearity of Q
 T_SCALE = 1e-4  # zvector_ks.rs T_SCALE
+NULL_RAYLEIGH_TOL = 0.05  # zvector_ks.rs
+NULL_RHS_TOL = 1e-3  # zvector_ks.rs
 H_FD = 1e-3
 
 
@@ -93,6 +106,8 @@ def sym(m):
 
 
 class Model:
+    cx = CX
+
     def __init__(self, seed, cxc=CXC):
         rng = np.random.default_rng(seed)
         r = lambda s=1.0: s * sym(rng.standard_normal((N, N)))  # noqa: E731
@@ -170,7 +185,7 @@ class Model:
         _, kb = self.jk(db, x)
         exc, _, _ = self.vxc_spin(da, db, x)
         e = np.sum(self.at(self.h, x) * d) + 0.5 * np.sum(d * j)
-        return e - 0.5 * CX * (np.sum(da * ka) + np.sum(db * kb)) + exc
+        return e - 0.5 * self.cx * (np.sum(da * ka) + np.sum(db * kb)) + exc
 
     def fock_spin(self, da, db, x):
         j, _ = self.jk(da + db, x)
@@ -178,7 +193,7 @@ class Model:
         _, kb = self.jk(db, x)
         _, va, vb = self.vxc_spin(da, db, x)
         h = self.at(self.h, x)
-        return h + j - CX * ka + va, h + j - CX * kb + vb
+        return h + j - self.cx * ka + va, h + j - self.cx * kb + vb
 
     def dfock_spin(self, da, db, dda, ddb, x):
         """Response spin Focks (ResponseFock::apply_spin)."""
@@ -186,7 +201,7 @@ class Model:
         _, ka = self.jk(dda, x)
         _, kb = self.jk(ddb, x)
         fa, fb = self.fxc_spin(da, db, dda, ddb, x)
-        return j - CX * ka + fa, j - CX * kb + fb
+        return j - self.cx * ka + fa, j - self.cx * kb + fb
 
     def grad_expr_spin(self, da, db, w, x):
         """ks_gradient_uks_for_density: dE/dx at fixed (D_a, D_b) minus Tr[S' W]."""
@@ -195,7 +210,7 @@ class Model:
         _, ka1 = self.jk(da, x, True)
         _, kb1 = self.jk(db, x, True)
         g = np.sum(self.h[1] * d) + 0.5 * np.sum(d * j1)
-        g -= 0.5 * CX * (np.sum(da * ka1) + np.sum(db * kb1))
+        g -= 0.5 * self.cx * (np.sum(da * ka1) + np.sum(db * kb1))
         return g + self.exc_grad(da, db, x) - np.sum(self.s[1] * w)
 
     # ---- the post-SCF quantity ----
@@ -256,7 +271,7 @@ def solve_uks(model, x, na, nb, c0=None):
         rhs[m] = -1.0
         coef = np.linalg.lstsq(bm, rhs, rcond=None)[0][:m]
         fvec = sum(ci * h[0] for ci, h in zip(coef, hist))
-        fa, fb = fvec[: N * N].reshape(N, N), fvec[N * N :].reshape(N, N)
+        fa, fb = fvec.reshape(2, *s.shape)
         _, ca = sla.eigh(sym(fa), s)
         _, cb = sla.eigh(sym(fb), s)
     raise RuntimeError("UKS did not converge")
@@ -278,7 +293,8 @@ def roks_gradient_blocks(model, c, nc, no, x):
 
 def kappa_from(blocks, nc, no):
     na = nc + no
-    k = np.zeros((N, N))
+    n = na + blocks[0].shape[0]
+    k = np.zeros((n, n))
     k[na:, :nc], k[na:, nc:na], k[nc:na, :nc] = blocks
     return k - k.T
 
@@ -287,7 +303,8 @@ def solve_roks(model, x, nc, no, c0):
     """ROKS by Newton steps on (vc, vo, oc) with an FD Jacobian of the gradient."""
     s = model.at(model.s, x)
     c = lowdin(c0, s)
-    shapes = [(N - nc - no, nc), (N - nc - no, no), (no, nc)]
+    nv = len(s) - nc - no
+    shapes = [(nv, nc), (nv, no), (no, nc)]
     sizes = [a * b for a, b in shapes]
 
     def unpack(v):
@@ -314,7 +331,8 @@ def solve_roks(model, x, nc, no, c0):
             e = np.zeros(n)
             e[i] = eps
             jac[:, i] = (grad(c, e) - grad(c, -e)) / (2 * eps)
-        step = -np.linalg.solve(jac, g0)
+        # lstsq: the Jacobian of claim Z5's model has an exact null mode.
+        step = -np.linalg.lstsq(jac, g0, rcond=1e-7)[0]
         if np.abs(step).max() > 0.2:
             step *= 0.2 / np.abs(step).max()
         c = c @ sla.expm(kappa_from(unpack(step), nc, no))
@@ -344,6 +362,61 @@ def pcg_like_solve(hx, rhs):
         hmat[:, i] = np.concatenate([b.ravel() for b in hx(unpack(e))])
     sol = np.linalg.solve(hmat, np.concatenate([r.ravel() for r in rhs]))
     return unpack(sol), hmat
+
+
+def inner(a, b):
+    return sum(np.sum(x * y) for x, y in zip(a, b))
+
+
+def project_out(u, x):
+    """project_out: x - (u.x) u over the blocks, u a unit vector."""
+    d = inner(u, x)
+    return [xk - d * uk for xk, uk in zip(x, u)]
+
+
+def projected_pcg(hx, rhs, gaps, u):
+    """solve_relaxation with a mode: gap-preconditioned CG, proj on the right-hand
+    side, on every Hessian product and on every preconditioned residual."""
+    r = project_out(u, rhs)
+    bmax = max(np.abs(b).max() for b in r)
+
+    def precond(v):
+        return project_out(u, [b / g for b, g in zip(v, gaps)])
+
+    z = precond(r)
+    r = [a - b for a, b in zip(r, project_out(u, hx(z)))]
+    y = precond(r)
+    p, ry = y, inner(r, y)
+    for _ in range(200):
+        if max(np.abs(b).max() for b in r) <= 1e-13 * bmax:
+            return z
+        hp = project_out(u, hx(p))
+        a = ry / inner(p, hp)
+        z = [b + a * q for b, q in zip(z, p)]
+        r = [b - a * q for b, q in zip(r, hp)]
+        y = precond(r)
+        ry, old = inner(r, y), ry
+        p = [b + ry / old * q for b, q in zip(y, p)]
+    raise RuntimeError("projected PCG did not converge")
+
+
+def null_mode_solve(hx, rhs, gaps, pairs, sgt, info):
+    """detect_axis_null_mode + solve_relaxation. Block k of the mode is
+    left_k^T S G^T right_k; below the Rayleigh bar it is projected out."""
+    k = [left.T @ sgt @ right for left, right in pairs]
+    nrm = np.sqrt(inner(k, k))
+    u = [b / nrm for b in k]
+    hu = hx(u)
+    info["u"], info["hu"] = u, hu
+    info["rayleigh"] = inner(u, hu) / inner(u, [g * b for g, b in zip(gaps, u)])
+    info["rhs_overlap"] = abs(inner(rhs, u)) / np.sqrt(inner(rhs, rhs))
+    if abs(info["rayleigh"]) >= NULL_RAYLEIGH_TOL:
+        return pcg_like_solve(hx, rhs)[0]
+    return projected_pcg(hx, rhs, gaps, u)
+
+
+def diag_gap(vv, oo):
+    return np.diag(vv)[:, None] - np.diag(oo)[None, :]
 
 
 def rotated_projector(co, cv, z, tt, occ):
@@ -391,8 +464,8 @@ def rks_relaxation(model, c, nocc, x, v_ao, t_scale=T_SCALE):
     return 0.25 * (g_at(1.0) - g_at(-1.0)) / (2.0 * t), z, hmat
 
 
-def uks_relaxation(model, ca, cb, na, nb, x, v_ao):
-    """relaxation_gradient_unrestricted."""
+def uks_relaxation(model, ca, cb, na, nb, x, v_ao, sgt=None, info=None):
+    """relaxation_gradient_unrestricted; `sgt` = S G^T switches the null mode on."""
     blocks = []
     for c, n in ((ca, na), (cb, nb)):
         co, cv = c[:, :n], c[:, n:]
@@ -417,7 +490,12 @@ def uks_relaxation(model, ca, cb, na, nb, x, v_ao):
         return out
 
     rhs = [-2.0 * cv.T @ v_ao @ co for co, cv, _ in blocks]
-    z, _ = pcg_like_solve(hx, rhs)
+    if sgt is None:
+        z, _ = pcg_like_solve(hx, rhs)
+    else:
+        gaps = [diag_gap(*fmo[0]), diag_gap(*fmo[1])]
+        pairs = [(cv, co) for co, cv, _ in blocks]
+        z = null_mode_solve(hx, rhs, gaps, pairs, sgt, info)
     dda, ddb = dens(0, z[0]), dens(1, z[1])
     dfa, dfb = model.dfock_spin(da, db, dda, ddb, x)
     w_dot = sum(
@@ -457,7 +535,7 @@ def cayley(kappa, tt):
     return np.linalg.solve(eye - 0.5 * tt * kappa, eye + 0.5 * tt * kappa)
 
 
-def roks_relaxation(model, c, nc, no, x, v_ao):
+def roks_relaxation(model, c, nc, no, x, v_ao, sgt=None, info=None):
     """relaxation_gradient_roks: returns (contraction, Z blocks, Hessian matrix)."""
     na = nc + no
     cc, co, cv = c[:, :nc], c[:, nc:na], c[:, na:]
@@ -466,7 +544,7 @@ def roks_relaxation(model, c, nc, no, x, v_ao):
     f_a, f_b = model.fock_spin(d_a, d_b, x)
     fa, fb = c.T @ f_a @ c, c.T @ f_b @ c
     fs = fa + fb
-    rc, ro, rv = slice(0, nc), slice(nc, na), slice(na, N)
+    rc, ro, rv = slice(0, nc), slice(nc, na), slice(na, len(c))
     fs_vv, fs_cc = fs[rv, rv], fs[rc, rc]
     fa_vv, fa_oo, fa_oc = fa[rv, rv], fa[ro, ro], fa[ro, rc]
     fb_oo, fb_cc, fb_vo = fb[ro, ro], fb[rc, rc], fb[rv, ro]
@@ -507,7 +585,12 @@ def roks_relaxation(model, c, nc, no, x, v_ao):
         return product(xs, dfa, dfb)
 
     rhs = [-4.0 * cv.T @ v_ao @ cc, -2.0 * cv.T @ v_ao @ co, -2.0 * co.T @ v_ao @ cc]
-    z, hmat = pcg_like_solve(hx, rhs)
+    if sgt is None:
+        z, hmat = pcg_like_solve(hx, rhs)
+    else:
+        gaps = [diag_gap(fs_vv, fs_cc), diag_gap(fa_vv, fa_oo), diag_gap(fb_oo, fb_cc)]
+        pairs = [(cv, cc), (cv, co), (co, cc)]
+        z, hmat = null_mode_solve(hx, rhs, gaps, pairs, sgt, info), None
     dda, ddb = densities(z)
     dfa, dfb = model.dfock_spin(d_a, d_b, dda, ddb, x)
     w0 = roks_w(p_c, p_o, f_a, f_b)
@@ -679,6 +762,210 @@ def claim_z4(model):
     )
 
 
+# ---- the axis-rotation null mode ---------------------------------------------------
+
+
+class AxisModel(Model):
+    """Two sigma AOs and two (x, y) pi pairs on a line: every one- and two-electron
+    integral is invariant under a rotation of the electrons about the axis. The
+    XC term needs a grid, which is not, so it is off (cxc = 0). `eta` adds a
+    symmetry-breaking one-electron term, the stand-in for the grid anisotropy. Without XC the
+    full exchange keeps the occupied pi orbital below its empty partner."""
+
+    cx = 1.0
+
+    def __init__(self, seed, eta=0.0, aniso=0.0):
+        self.cxc = 0.0
+        rng = np.random.default_rng(seed)
+        r2 = lambda s: s * sym(rng.standard_normal((2, 2)))  # noqa: E731
+        e2 = np.eye(2)
+
+        def inv(sig, pi):
+            """An invariant one-electron matrix: sigma block + radial (x) 1."""
+            m = np.zeros((6, 6))
+            m[:2, :2], m[2:, 2:] = sig, np.kron(pi, e2)
+            return m
+
+        def aux(scale):
+            out = [inv(r2(scale), r2(scale)) for _ in range(3)]  # m = 0
+            for _ in range(2):  # |m| = 1 pairs: sigma-pi
+                t = scale * rng.standard_normal((2, 2))
+                for e in e2:
+                    m = np.zeros((6, 6))
+                    m[:2, 2:] = np.kron(t, e)
+                    out.append(m + m.T)
+            for _ in range(2):  # |m| = 2 pairs: pi-pi
+                t = r2(scale)
+                for e in ([[1, 0], [0, -1]], [[0, 1], [1, 0]]):
+                    m = np.zeros((6, 6))
+                    m[2:, 2:] = np.kron(t, e)
+                    out.append(m)
+            return np.array(out)
+
+        self.s = [np.eye(6) + inv(r2(0.1), r2(0.1)), inv(r2(0.08), r2(0.08))]
+        self.h = [
+            inv(np.diag([-3.0, 0.6]) + r2(0.2), np.diag([-2.0, 0.9]) + r2(0.2)),
+            inv(r2(0.3), r2(0.3)),
+        ]
+        self.l = [aux(0.2), aux(0.05)]
+        self.l[0][0] += 0.8 * np.eye(6)  # the monopole: J_xy > 2 K_xy
+        self.phi = [np.ones((1, 6)), np.zeros((1, 6))]
+        self.w = np.ones(1)
+        self.a = [inv(r2(1.0), r2(1.0)), inv(r2(0.5), r2(0.5))]
+        self.b = [inv(r2(0.5), r2(0.5)), inv(r2(0.3), r2(0.3))]
+        noise = [sym(rng.standard_normal((6, 6))) for _ in range(4)]
+        self.h = [m + eta * d for m, d in zip(self.h, noise[:2])]
+        self.a = [m + (eta + aniso) * d for m, d in zip(self.a, noise[2:])]
+        # Lambda chi_mu = sum_nu G_mu,nu chi_nu with Lambda = x d/dy - y d/dx.
+        self.gen = np.zeros((6, 6))
+        self.gen[2:, 2:] = np.kron(e2, [[0.0, -1.0], [1.0, 0.0]])
+
+    def guess(self):
+        """Core-Hamiltonian orbitals with pi_x put below pi_y."""
+        bias = np.kron(np.eye(2), np.diag([0.0, 0.5]))
+        h = self.h[0] + sla.block_diag(np.zeros((2, 2)), bias)
+        c = sla.eigh(h, self.s[0])[1]
+        return c, c
+
+    def bend(self, direction):
+        """dh of a displacement perpendicular to the axis: |m| = 1, sigma-pi."""
+        m = np.zeros((6, 6))
+        m[:2, 2:] = np.kron([[0.3, -0.2], [0.1, 0.4]], direction)
+        return m + m.T
+
+
+def claim_z5_symbols(dropped_scale=1):
+    """The projected solve against the full one, by the Schur complement of the
+    mode: H = [[lam, w^T], [w, A]], b = (beta, b_p), f = dF/dx = (phi, f_p)."""
+    lam, be, ph, eta = sp.symbols("lambda beta phi eta")
+    w = sp.Matrix(sp.symbols("w1 w2"))
+    a11, a12, a22 = sp.symbols("a11 a12 a22")
+    a = sp.Matrix([[a11, a12], [a12, a22]])
+    bp, fp = sp.Matrix(sp.symbols("b1 b2")), sp.Matrix(sp.symbols("f1 f2"))
+    h = sp.zeros(3, 3)
+    h[0, 0], h[0, 1:], h[1:, 0], h[1:, 1:] = lam, w.T, w, a
+    full = (h.inv() * sp.Matrix([be, *bp])).dot(sp.Matrix([ph, *fp]))
+    ai = a.inv()
+    proj = (ai * bp).dot(fp)
+    dropped = (be - w.dot(ai * bp)) * (ph - w.dot(ai * fp)) / (lam - w.dot(ai * w))
+    ok = sp.simplify(sp.together(full - proj - dropped_scale * dropped)) == 0
+    # lambda, w, beta and phi all of first order in the symmetry breaking.
+    small = {lam: eta * lam, be: eta * be, ph: eta * ph, w[0]: eta * w[0]}
+    small[w[1]] = eta * w[1]
+    first = sp.limit(sp.simplify(dropped.subs(small, simultaneous=True) / eta), eta, 0)
+    want = (be - w.dot(ai * bp)) * (ph - w.dot(ai * fp)) / lam
+    check(
+        "Z5 symbols: full - projected Z.dF = the Schur term, first order in eta (claim Z5)",
+        ok and sp.simplify(first - want) == 0,
+    )
+
+
+def claim_z5(seed=5):
+    na, nb = 2, 1  # alpha: sigma, pi_x; beta: sigma
+    model = AxisModel(seed)
+    s0 = model.s[0]
+    sgt = s0 @ model.gen.T
+    ca, cb = solve_uks(model, 0.0, na, nb, model.guess())
+    turn = sla.expm(0.4 * model.gen.T)  # any orientation is a solution
+    ca, cb = turn @ ca, turn @ cb
+    cr = solve_roks(model, 0.0, nb, na - nb, ca)
+
+    def dens(a, b):
+        return a[:, :na] @ a[:, :na].T, b[:, :nb] @ b[:, :nb].T
+
+    for tag, a, b in (("UKS", ca, cb), ("ROKS", cr, cr)):
+        da, db = dens(a, b)
+        v_ao = model.v(da + db, 0.0)
+        info = {}
+        if tag == "UKS":
+            rel, z = uks_relaxation(model, a, b, na, nb, 0.0, v_ao, sgt, info)
+            dd = -da @ model.s[1] @ da - db @ model.s[1] @ db
+        else:
+            rel, z, _ = roks_relaxation(model, a, nb, na - nb, 0.0, v_ao, sgt, info)
+            po = da - db
+            cross = po @ model.s[1] @ db
+            dd = -da @ model.s[1] @ da - db @ model.s[1] @ db - 0.5 * (cross + cross.T)
+        fixed = model.dq_dx(da + db, 0.0) + np.sum(v_ao * dd)
+
+        def q_of(h):
+            if tag == "UKS":
+                aa, bb = solve_uks(model, h, na, nb, (a, b))
+            else:
+                aa = bb = solve_roks(model, h, nb, na - nb, a)
+            return model.q(sum(dens(aa, bb)), h)
+
+        fd = richardson(q_of)
+        hu = max(np.abs(m).max() for m in info["hu"])
+        broken = np.abs(model.gen @ da @ model.gen.T - da)[2:, 2:].max()
+        check(
+            f"Z5 {tag}: the state breaks the symmetry and H u = 0, b.u = 0 (claim Z5)",
+            broken > 0.1 and hu < 1e-11 and info["rhs_overlap"] < 1e-11,
+            f"|dD| {broken:.2f} |Hu| {hu:.1e} b.u {info['rhs_overlap']:.1e}",
+        )
+        check(
+            f"Z5 {tag}: fixed part + projected relaxation = FD (claim Z5)",
+            abs(fixed + rel - fd) < bar(rel)
+            and abs(rel) > 1e-3
+            and abs(inner(info["u"], z)) < 1e-12,
+            f"|err| {abs(fixed + rel - fd):.1e} relax {rel:.3e}",
+        )
+
+    # u.dF/dx = 0 for a stretch and, by reflection, for either bend.
+    info = {}
+    da, db = dens(ca, cb)
+    uks_relaxation(model, ca, cb, na, nb, 0.0, model.v(da + db, 0.0), sgt, info)
+    u = info["u"]
+
+    def f_vo(h, dh):
+        s = s0 if dh is not None else model.at(model.s, h)
+        x = 0.0 if dh is not None else h
+        out, ps = [], []
+        for c, n in ((ca, na), (cb, nb)):
+            co = lowdin(c[:, :n], s)
+            cv = c[:, n:] - co @ (co.T @ s @ c[:, n:])
+            ps.append((co, lowdin(cv, s)))
+        focks = model.fock_spin(ps[0][0] @ ps[0][0].T, ps[1][0] @ ps[1][0].T, x)
+        for (co, cv), f in zip(ps, focks):
+            out.append(cv.T @ (f + (0 if dh is None else h * dh)) @ co)
+        return inner(u, out)
+
+    size = [richardson(lambda h: f_vo(h, None))]
+    size += [richardson(lambda h, e=e: f_vo(h, model.bend(e))) for e in np.eye(2)]
+    check(
+        "Z5: u.dF/dx = 0 along the stretch and both bends (claim Z5)",
+        max(abs(v) for v in size) < 1e-9,
+        f"{max(abs(v) for v in size):.1e}",
+    )
+
+    # A property that is not invariant has a right-hand side along u: refused.
+    bad = AxisModel(seed, aniso=0.3)
+    info = {}
+    uks_relaxation(bad, ca, cb, na, nb, 0.0, bad.v(da + db, 0.0), sgt, info)
+    check(
+        "Z5: a non-invariant property overlaps the mode above NULL_RHS_TOL (claim Z5)",
+        info["rhs_overlap"] > NULL_RHS_TOL,
+        f"b.u {info['rhs_overlap']:.1e}",
+    )
+
+    # Weakly broken symmetry: the projected term is off by O(eta).
+    errs = []
+    for eta in (4e-4, 2e-4, 1e-4):
+        m = AxisModel(seed, eta=eta)
+        c = solve_roks(m, 0.0, nb, na - nb, cr)
+        v_ao = m.v(sum(dens(c, c)), 0.0)
+        info = {}
+        rel = roks_relaxation(m, c, nb, na - nb, 0.0, v_ao, sgt, info)[0]
+        full = roks_relaxation(m, c, nb, na - nb, 0.0, v_ao)[0]
+        errs.append((rel - full, info["rayleigh"]))
+    ratios = [errs[i][0] / errs[i + 1][0] for i in range(2)]
+    check(
+        "Z5: with the symmetry broken at eta the projection error is O(eta) (claim Z5)",
+        all(1.7 < q < 2.3 for q in ratios)
+        and all(abs(e[1]) < NULL_RAYLEIGH_TOL for e in errs),
+        f"errors {[f'{e[0]:.1e}' for e in errs]} Rayleigh {[f'{e[1]:.1e}' for e in errs]}",
+    )
+
+
 def claim_symbols():
     """The closed-shell factor 4: dD = 2 C (kappa + kappa^T) C^T gives dQ = 4 kappa.V."""
     k, v_ai, v_ia = sp.symbols("kappa V_ai V_ia")
@@ -703,6 +990,8 @@ def main():
     claim_z1_z2(Model(11, cxc=0.0), " (no XC)")
     claim_z3(model)
     claim_z4(model)
+    claim_z5_symbols()
+    claim_z5()
     if failures:
         print(f"{len(failures)} check(s) failed")
         sys.exit(1)
