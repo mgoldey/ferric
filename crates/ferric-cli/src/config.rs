@@ -4109,7 +4109,9 @@ pub struct ScfCfg {
     /// library default; ROHF/ROKS, which has no final pass, skips it with a
     /// note). `true` without `cosx_final_grid` uses
     /// `ferric_scf::cosx_k::COSX_DEFAULT_FINAL_GRID`; `false` with an explicit
-    /// `cosx_final_grid` is a hard error. Gradient tasks run without it.
+    /// `cosx_final_grid` is a hard error. Gradients and
+    /// frequencies run without it; an optimization runs it once, at the
+    /// geometry it ends on.
     pub cosx_final_pass: Option<bool>,
     /// The COSX final grid, same table as `cosx_grid`. Setting it turns the
     /// final pass on.

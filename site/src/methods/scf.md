@@ -1337,7 +1337,10 @@ most of the error (0.02 kcal/mol on an isodesmic alkane reaction at the flat
   final grid (table below). With RI-J on (RIJCOSX) the same pass also
   replaces the fitted Coulomb energy by the four-centre one on the converged
   density (one J-only direct build; see *RIJCOSX* above). It is energy-only:
-  gradients and geometry tasks run without it.
+  gradients, frequencies and the steps of an optimization run without it. An
+  RHF, UHF, RKS or UKS optimization runs one more SCF, with the pass, at the
+  geometry it ends on, and reports that energy: the one a single point at that
+  geometry gives.
 - `cosx_grid_schedule = false` (default). `true` runs the early SCF
   iterations on a coarse pruned `{ radial = 25, angular = 110, prune = "sgx" }`
   grid and switches to `cosx_grid` once the largest density-matrix change
@@ -1456,8 +1459,9 @@ exact-exchange gradient paired with the same COSX energy misses those finite
 differences by 4e-5–2e-4 Ha/Bohr (HO2 and NH2, B3LYP and ROHF, STO-3G). The
 MBD@rsSCS gradient's orbital-response term on a UKS or ROKS reference uses the
 same COSX derivative. The gradient differentiates the SCF-grid energy: with
-`cosx_final_pass` the reported energy is the final-grid one, so geometry tasks
-run without the pass and a gradient of a final-pass result is refused (an
+`cosx_final_pass` the reported energy is the final-grid one, so gradients are
+taken without the pass (an optimization adds it once, at its last geometry)
+and a gradient of a final-pass result is refused (an
 ORCA-style gradient evaluated on the final grid misses finite differences of
 the final-grid energy by 4.6e-7–7.3e-7 Ha/Bohr on water/6-31G, so it is not
 used). Refused for gradient tasks before the SCF runs: fitted COSX with a

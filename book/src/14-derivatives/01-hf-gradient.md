@@ -624,7 +624,9 @@ on the geometry drivers:
   Z-vector here.
 - a result whose reported energy came from the COSX final pass: the gradient
   is that of the SCF-grid energy. The geometry drivers drop the final pass
-  (`ferric-scf/src/gradient.rs::gradient_task_config`).
+  (`ferric-scf/src/gradient.rs::gradient_task_config`); an SCF optimization
+  adds it back once, for the energy at its last geometry
+  (`ferric-scf/src/optimize.rs::cosx_single_point`).
 - ghost atoms, X2C, and COSMO, as for the exact-exchange gradient. The
   analytic Hessian refuses COSX, so frequencies with `hessian = "auto"` take
   finite differences of this gradient.

@@ -9501,10 +9501,91 @@ fn run_optimize(
     optimize(run, &opt_config)
 }
 
+/// The end of an SCF optimization: the geometry, the energy and the
+/// certificate. `label` precedes "Optimization Result" (`""` or `"UHF "`).
+///
+/// The optimizer walks on the SCF-grid energy of a COSX run, the one its
+/// gradient differentiates. A single point adds a final-grid pass, so one is
+/// run here at the returned geometry and its energy is the final one
+/// ([`ferric_scf::optimize::cosx_single_point`]).
+fn report_scf_optimization(
+    run: GeometryRun<'_>,
+    opt_config: &OptimizeConfig,
+    label: &str,
+    opt_result: &ferric_scf::optimize::OptimizeResult,
+    last_scf: LastScf,
+) -> Result<(), CliError> {
+    let GeometryRun {
+        method,
+        cfg,
+        ctx,
+        bs,
+        op,
+        rhf_config,
+        ..
+    } = run;
+    println!("\nFinal Optimized Geometry (Bohr):");
+    for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
+        println!(
+            "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
+            i, atom.symbol, atom.x, atom.y, atom.zpos
+        );
+    }
+    let mut final_scf = last_scf.take_for(&opt_result.mol);
+    let mut energy = opt_result.energy;
+    let single_point = final_scf.as_ref().map(|last| {
+        ferric_scf::optimize::cosx_single_point(
+            ctx,
+            &opt_result.mol,
+            &bs.name,
+            op,
+            rhf_config,
+            last,
+        )
+    });
+    match single_point {
+        Some(Ok(Some(scf))) => {
+            if let Some(f) = scf.cosx_final {
+                energy += f.e_final - f.e_scf_grid;
+                if let Some(rl) = ferric_scf::runlog::log() {
+                    rl.note("cosx_final_pass", cosx_final_json(&f));
+                }
+            }
+            final_scf = Some(scf);
+        }
+        // The optimization stands without it: report its own energy.
+        Some(Err(e)) => eprintln!(
+            "warning: the COSX final-grid pass at the optimized geometry failed ({e}); the final \
+             energy is that of the SCF grid"
+        ),
+        Some(Ok(None)) | None => {}
+    }
+    println!("\n{label}Optimization Result:");
+    println!("  converged  = {}", opt_result.converged);
+    println!("  steps      = {}", opt_result.steps);
+    println!("  final E    = {energy:.10} Hartree");
+    if let Some(scf) = &final_scf {
+        print_cosx_final(scf);
+    }
+    certify_optimization(
+        method,
+        cfg,
+        ctx,
+        bs,
+        op,
+        rhf_config,
+        opt_config,
+        &opt_result.mol,
+        final_scf,
+        (opt_result.converged, opt_result.steps, energy),
+        opt_result.search,
+        "analytic",
+    )
+}
+
 /// `task = "optimize"` of `rhf` and `ksdft`: RHF, or RKS with a functional.
 fn run_optimize_rhf(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Result<(), CliError> {
     let GeometryRun {
-        method,
         cfg,
         ctx,
         mol,
@@ -9554,38 +9635,12 @@ fn run_optimize_rhf(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Result
         },
     )
     .map_err(|e| CliError::verbatim(format!("error during optimization: {e}")))?;
-    println!("\nFinal Optimized Geometry (Bohr):");
-    for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
-        println!(
-            "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
-            i, atom.symbol, atom.x, atom.y, atom.zpos
-        );
-    }
-    println!("\nOptimization Result:");
-    println!("  converged  = {}", opt_result.converged);
-    println!("  steps      = {}", opt_result.steps);
-    println!("  final E    = {:.10} Hartree", opt_result.energy);
-    certify_optimization(
-        method,
-        cfg,
-        ctx,
-        bs,
-        op,
-        rhf_config,
-        opt_config,
-        &opt_result.mol,
-        last_scf.take_for(&opt_result.mol),
-        (opt_result.converged, opt_result.steps, opt_result.energy),
-        opt_result.search,
-        "analytic",
-    )?;
-    Ok(())
+    report_scf_optimization(run, opt_config, "", &opt_result, last_scf)
 }
 
 /// `task = "optimize"` of `uhf`: UHF, or UKS with a functional.
 fn run_optimize_uhf(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Result<(), CliError> {
     let GeometryRun {
-        method,
         cfg,
         ctx,
         mol,
@@ -9631,38 +9686,12 @@ fn run_optimize_uhf(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Result
         },
     )
     .map_err(|e| CliError::verbatim(format!("error during {label} optimization: {e}")))?;
-    println!("\nFinal Optimized Geometry (Bohr):");
-    for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
-        println!(
-            "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
-            i, atom.symbol, atom.x, atom.y, atom.zpos
-        );
-    }
-    println!("\n{label} Optimization Result:");
-    println!("  converged  = {}", opt_result.converged);
-    println!("  steps      = {}", opt_result.steps);
-    println!("  final E    = {:.10} Hartree", opt_result.energy);
-    certify_optimization(
-        method,
-        cfg,
-        ctx,
-        bs,
-        op,
-        rhf_config,
-        opt_config,
-        &opt_result.mol,
-        last_scf.take_for(&opt_result.mol),
-        (opt_result.converged, opt_result.steps, opt_result.energy),
-        opt_result.search,
-        "analytic",
-    )?;
-    Ok(())
+    report_scf_optimization(run, opt_config, &format!("{label} "), &opt_result, last_scf)
 }
 
 /// `task = "optimize"` of `rohf`: ROHF, or ROKS with a functional.
 fn run_optimize_rohf(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Result<(), CliError> {
     let GeometryRun {
-        method,
         cfg,
         ctx,
         mol,
@@ -9706,32 +9735,7 @@ fn run_optimize_rohf(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Resul
         },
     )
     .map_err(|e| CliError::verbatim(format!("error during {label} optimization: {e}")))?;
-    println!("\nFinal Optimized Geometry (Bohr):");
-    for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
-        println!(
-            "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
-            i, atom.symbol, atom.x, atom.y, atom.zpos
-        );
-    }
-    println!("\n{label} Optimization Result:");
-    println!("  converged  = {}", opt_result.converged);
-    println!("  steps      = {}", opt_result.steps);
-    println!("  final E    = {:.10} Hartree", opt_result.energy);
-    certify_optimization(
-        method,
-        cfg,
-        ctx,
-        bs,
-        op,
-        rhf_config,
-        opt_config,
-        &opt_result.mol,
-        last_scf.take_for(&opt_result.mol),
-        (opt_result.converged, opt_result.steps, opt_result.energy),
-        opt_result.search,
-        "analytic",
-    )?;
-    Ok(())
+    report_scf_optimization(run, opt_config, &format!("{label} "), &opt_result, last_scf)
 }
 
 /// `task = "optimize"`, `kind = "pdep-rpa"`: the RHF + dRPA surface on the
