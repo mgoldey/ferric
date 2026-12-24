@@ -1,40 +1,55 @@
 # Examples
 
-This page indexes every input file in `examples/`. There are 112 TOML files.
-Twelve Python scripts that build methods from `AoIntegrals` blocks are in
-`examples/python/` ([Python bindings](../using/python.md#building-blocks)).
+`examples/` has four sets of input files and a folder of Python scripts:
+
+| Folder | What it holds |
+|---|---|
+| `examples/methods/<kind>/` | The shortest input of each `method.kind` (`minimal.toml`), plus `open-shell.toml`, `optimize.toml` and `frequencies.toml` where the kind supports them, and the same number from Python (`python.py`). H<sub>2</sub>, water or OH; seconds each. |
+| `examples/approximations/<name>/` | Each approximation beside its exact partner (`exact.toml`), with the measured energy difference in the comment. |
+| `examples/full/` | Every key of every section written out at its default: one file per `method.kind`, and `<name>+<feature>.toml` files with a feature switched on ([Fully specified examples](./input.md#fully-specified-examples)). |
+| `examples/*.toml` | 106 larger or more special inputs, listed below. |
+| `examples/python/` | Methods built from `AoIntegrals` blocks ([Python bindings](../using/python.md#building-blocks)). |
+
 `examples/integrations/` (two scripts) and `examples/notebooks/` (five notebooks)
-are not indexed here.
-Run a TOML file from the repository root:
+are not indexed here. To start on a method, copy its `minimal.toml`. Run a file
+from the repository root:
 
 ```bash
-OPENBLAS_NUM_THREADS=1 cargo run --release --bin ferric -- examples/water-rhf.toml
+OPENBLAS_NUM_THREADS=1 cargo run --release --bin ferric -- examples/methods/rhf/minimal.toml
 ```
 
-Run all of them, with a pass/fail summary (about 15 minutes on six cores):
+Run them all, or only the small ones, with a pass/fail summary:
 
 ```bash
 make -C examples
+make -C examples small     # methods/ and approximations/
+make -C examples python    # the Python scripts; needs `import ferric`
 ```
 
 `examples/Makefile` lists its options at the top. An example passes when ferric
-exits without an error; no energy is compared.
+exits without an error and, if `examples/expected.txt` has a row for it, prints
+that number within the row's tolerance. Every file in `methods/` and
+`approximations/` has a row. The rows are ferric's own regression values; for
+the error against other programs see
+[Capabilities and validation](./validation.md).
 
 ## What CI checks
 
-CI parses every shipped example and runs the four listed below. The test
-`all_shipped_examples_parse` (in `crates/ferric-cli/src/config.rs`) loads
-every `examples/*.toml` and `examples/full/*.toml` through the strict parser.
-It also checks that each file's `[molecule] xyz` path exists. It does not
-execute the calculation or compare any energy.
+These tests run in `crates/ferric-cli`:
 
-`examples/full/` holds one fully specified input per `method.kind`: every key
-written at its default (see
-[Fully specified examples](./input.md#fully-specified-examples)). The test
-`full_examples_anchor.rs` runs each of them and the minimal input in its
-header, and requires identical run logs.
+- `all_shipped_examples_parse` loads every TOML file below `examples/` through
+  the strict parser and checks that its `[molecule] xyz` file exists. It runs no
+  calculation.
+- `every_method_kind_has_its_small_examples` requires the folder of each
+  `method.kind`, with the variants that kind supports.
+- `every_small_example_has_an_expected_energy` requires a row of
+  `examples/expected.txt` for each small input.
+- `full_examples_together_write_every_key` fails when an input key appears in no
+  file of `examples/full/`.
+- `full_examples_anchor.rs` runs each file of `examples/full/` and the minimal
+  input in its header, and requires identical run logs.
 
-Four examples are also executed by integration tests in
+Four of the larger examples are also executed by integration tests in
 `crates/ferric-cli/tests/`:
 
 | Example | Test | What the test asserts |
@@ -65,16 +80,11 @@ See [SCF and DFT](../methods/scf.md).
 | `water-rhf.toml` | H2O / STO-3G | `rhf` / energy | — | `water-qmmm.toml`'s header gives this geometry's energy as −74.9631468000. The file is commented to demonstrate `screening`. |
 | `water-rhf-cuest.toml` | H2O / cc-pVDZ | `rhf` / energy | — | `[gpu] backend = "cuest"`: SCF integrals on an NVIDIA GPU through cuEST. Needs a `--features cuest` build and an sm_80+ GPU. |
 | `benzene-rhf.toml` | benzene / cc-pVDZ | `rhf` | — | Exact 4-index J/K. |
-| `benzene-rhf-dfj.toml` | benzene / cc-pVDZ | `rhf` | — | RI-J only (`cc-pvdz-ri`). |
 | `benzene-rhf-rijk.toml` | benzene / cc-pVDZ | `rhf` | — | RI-JK (`def2-universal-jkfit`). |
-| `benzene-rhf-def2.toml` | benzene / def2-SVP | `rhf` | — | |
-| `benzene-rhf-def2-rijk.toml` | benzene / def2-SVP | `rhf` | — | RI-JK. |
-| `decane-rhf.toml` | decane / STO-3G | `rhf` | — | `k_builder = "link"`. |
 | `water-rhf-cosx.toml` | H2O / cc-pVDZ | `rhf` | "E(COSX) − E(direct) is reported in crates/ferric-scf/tests/cosx_scf.rs" | COSX exchange. |
 | `water-rhf-symmetry.toml` | H2O / STO-3G | `rhf` + `[scf] symmetry` | — | Point-group-blocked RHF (C2v); `irrep_nelec` shown commented. |
 | `h_uhf.toml` | H atom / STO-3G, doublet | `uhf` | — | |
 | `h2_opt.toml` | stretched H2 / STO-3G | `rhf` / optimize | — | |
-| `h2-rimp2-frequencies.toml` | H2 / cc-pVDZ | `rimp2` / frequencies | — | Central differences of the analytic RI-MP2 gradient (6 N gradients); also `scs-mp2`, `oo-rimp2`, `pdep-rpa`. |
 | `water-frequencies.toml` | H2O / STO-3G | `rhf` / frequencies | — | Finite-difference Hessian (`hessian = "fd"`). Check `Hessian asymmetry`. |
 | `water-rhf-md.toml` | H2O / STO-3G | `rhf` / md | "stays within 1.8e-5 Hartree of its start" (the conserved column) | Twenty NVE velocity Verlet steps of 0.25 fs from 300 K Maxwell-Boltzmann velocities; writes `water-rhf-md.md.xyz` and `.md.csv`. See [Molecular dynamics](../using/md.md). Run by `crates/ferric-cli/tests/md_task.rs`. |
 | `nh2-rohf-frequencies.toml` | NH2 doublet / cc-pVDZ | `rohf` / frequencies | `crates/ferric-scf/tests/validation_rohf_hessian.rs` | Analytic ROHF Hessian. |
@@ -178,7 +188,6 @@ See [RPA and GW](../methods/rpa-gw.md).
 | `h2o-pdep-rpa-props.toml` | H2O / cc-pVDZ | `pdep-rpa` | — | NPZ export. |
 | `benzene-pdep-rpa.toml` | benzene / def2-SVP | `pdep-rpa` | — | RI-JK SCF. |
 | `benzene-pdep-rpa-export.toml` | benzene / cc-pVDZ | `pdep-rpa` | — | Exports cube files. |
-| `benzene-rijk-pdep-rpa.toml` | benzene / cc-pVDZ | `pdep-rpa` | — | Full rank (`trunc_thresh = 0`). |
 | `water-c6-pdep.toml` | H2O / aug-cc-pVTZ | `pdep-rpa`, `c6_source = "pdep"` | "DOSD molecular reference (Meath/Toulouse): C6(H2O–H2O) = 45.3 a.u." | Compare the printed "molecular C6" line against it, not the sum of the NPZ `c6_iso` entries. Writes to `/tmp`. |
 | `argon-c6-rpa-pbe.toml` | Ar / aug-cc-pVTZ | `pdep-rpa` @PBE | "C6(Ar-Ar) = 56.4 a.u. vs DOSD 64.3 (-12%); the full He/Ne/Ar sweep gives mean \|err\| 8.9% at RPA@PBE — vs 39% at RPA@HF" | Writes to `/tmp`. |
 | `water-tdhf-static-alpha.toml` | H2O / cc-pVDZ | `tdhf-static-polarizability` @PBE | "alpha_iso = 5.20 a.u. … against the DOSD reference 9.64 a.u.: 46% LOW" | Sets `[gw] scissor = 0.36` Ha; at `scissor = 0` the run is refused (negative α diagonal). Static α only. Executed by a test (for the warning only). |
