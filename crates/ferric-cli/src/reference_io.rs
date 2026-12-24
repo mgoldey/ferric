@@ -30,7 +30,8 @@
 
 use crate::error::CliError;
 use ferric_scf::checkpoint::{
-    BuildStamp, Checkpoint, FieldClass, IdentityField, ReadMode, ScfIdentity,
+    BuildStamp, Checkpoint, CheckpointError, FieldClass, IdentityField, ReadMode, ReadVerdict,
+    ScfIdentity,
 };
 use ferric_scf::result::{ScfResult, Spin};
 use ferric_scf::rhf::RhfConfig;
@@ -382,6 +383,55 @@ pub struct ReadReference {
     pub provenance: String,
 }
 
+/// Check `ck` against the reference this run asks for, and say whether the SCF
+/// has to go on from it. A file saved at a looser `density_conv` than the
+/// default of a correlated reference (an earlier build's default was 1e-6) is
+/// not refused: it is accepted at its own threshold, and the SCF continues.
+fn check_identity(
+    ck: &Checkpoint,
+    current: &ScfIdentity,
+    allow_other_build: bool,
+) -> Result<(ReadVerdict, bool), CheckpointError> {
+    let default_conv = ferric_scf::options::CORRELATED_REFERENCE_DENSITY_CONV;
+    let mode = || ReadMode::Skip { allow_other_build };
+    match ck.check(current, &build_stamp(), mode()) {
+        Err(CheckpointError::Looser {
+            field,
+            file,
+            requested,
+        }) if field == "density_conv" && requested == default_conv => {
+            let at_file = ScfIdentity {
+                density_conv: file,
+                ..current.clone()
+            };
+            Ok((ck.check(&at_file, &build_stamp(), mode())?, true))
+        }
+        checked => Ok((checked?, false)),
+    }
+}
+
+/// What to do about a file refused with `e`, appended to the message.
+fn refusal_hint(e: &CheckpointError, reuse: bool, surface: Surface) -> String {
+    match e {
+        CheckpointError::Identity(_) if reuse => {
+            "; this run would solve a different reference. The file is never \
+             overwritten and the SCF is not re-solved in its place: move or delete it \
+             to solve and save this one, or name another reference_file"
+                .to_string()
+        }
+        CheckpointError::Identity(_) => {
+            "; this run would solve a different reference, so remove read_reference \
+             to solve it, or save one with these settings"
+                .to_string()
+        }
+        CheckpointError::OtherBuild { .. } => format!(
+            "; {} to accept it",
+            surface.set_true("read_reference_other_build")
+        ),
+        _ => String::new(),
+    }
+}
+
 /// Read `path` in place of the SCF this run would solve under `plan`.
 pub fn read(
     path: &str,
@@ -397,56 +447,8 @@ pub fn read(
     let fail = |e: String| CliError::msg(format!("{key} {path:?}: {e}"));
     let st = ferric_core::timing::Stage::start("reference read: file + checksum + identity");
     let ck = Checkpoint::read(Path::new(path)).map_err(|e| fail(e.to_string()))?;
-    let check = |current: &ScfIdentity| {
-        ck.check(
-            current,
-            &build_stamp(),
-            ReadMode::Skip { allow_other_build },
-        )
-    };
-    // A file saved at a looser `density_conv` than the default of a
-    // correlated reference (an earlier build's default was 1e-6) is not
-    // refused: it is read at its own threshold, and the SCF goes on from it.
-    let default_conv = ferric_scf::options::CORRELATED_REFERENCE_DENSITY_CONV;
-    let mut continues = false;
-    let verdict = check(current)
-        .or_else(|e| match e {
-            ferric_scf::checkpoint::CheckpointError::Looser {
-                ref field,
-                file,
-                requested,
-            } if field == "density_conv" && requested == default_conv => {
-                continues = true;
-                check(&ScfIdentity {
-                    density_conv: file,
-                    ..current.clone()
-                })
-            }
-            e => Err(e),
-        })
-        .map_err(|e| {
-            let hint = match e {
-                ferric_scf::checkpoint::CheckpointError::Identity(_) if reuse => {
-                    "; this run would solve a different reference. The file is never \
-                     overwritten and the SCF is not re-solved in its place: move or delete it \
-                     to solve and save this one, or name another reference_file"
-                        .to_string()
-                }
-                ferric_scf::checkpoint::CheckpointError::Identity(_) => {
-                    "; this run would solve a different reference, so remove read_reference \
-                     to solve it, or save one with these settings"
-                        .to_string()
-                }
-                ferric_scf::checkpoint::CheckpointError::OtherBuild { .. } => {
-                    format!(
-                        "; {} to accept it",
-                        surface.set_true("read_reference_other_build")
-                    )
-                }
-                _ => String::new(),
-            };
-            fail(format!("{e}{hint}"))
-        })?;
+    let (verdict, continues) = check_identity(&ck, current, allow_other_build)
+        .map_err(|e| fail(format!("{e}{}", refusal_hint(&e, reuse, surface))))?;
     st.end();
     let state = ck
         .final_state
