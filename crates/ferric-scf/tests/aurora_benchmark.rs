@@ -140,7 +140,7 @@ fn measure(label: &str, xyz: &str, basis_name: &str, aurora: bool) -> Measuremen
 }
 
 #[test]
-#[ignore = "measurement harness: run deliberately on a quiet box"]
+#[ignore = "correctness: asserts AURORA reaches the DIIS state; was: measurement harness: run deliberately on a quiet box"]
 fn aurora_vs_diis_cost_on_named_systems() {
     // Named systems of genuinely different size, closed-shell RHF throughout —
     // the regime the paper's Table S1 measures and the regime this port

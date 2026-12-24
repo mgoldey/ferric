@@ -1948,7 +1948,7 @@ mod tests {
     /// `OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=12 cargo test -p ferric-cc
     ///  --release perf_closed_shell_t -- --ignored --nocapture`.
     #[test]
-    #[ignore = "timing demo, run explicitly with --ignored --nocapture"]
+    #[ignore = "correctness: asserts the closed-shell (T) equals the spin-orbital reference to the bit and is a plausible energy; was: timing demo, run explicitly with --ignored --nocapture"]
     fn perf_closed_shell_t_vs_spin_orbital_h2o() {
         let s = setup(H2O, "aug-cc-pvdz");
         perf_ab(&s, "H2O/aug-cc-pVDZ", 3);
@@ -1958,7 +1958,7 @@ mod tests {
     /// 90% of the total CCSD(T) wall time, so the (T) speedup is very nearly
     /// the end-to-end speedup here.
     #[test]
-    #[ignore = "timing demo, run explicitly with --ignored --nocapture"]
+    #[ignore = "correctness: asserts the closed-shell (T) equals the spin-orbital reference to the bit and is a plausible energy; was: timing demo, run explicitly with --ignored --nocapture"]
     fn perf_closed_shell_t_vs_spin_orbital_ethane() {
         let xyz_path = format!(
             "{}/../../testdata/molecules/alkane_2.xyz",

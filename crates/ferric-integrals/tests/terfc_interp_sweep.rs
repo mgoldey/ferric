@@ -91,7 +91,7 @@ fn sweep_interp_vs_series_full_domain() {
 /// error found here sets the relative inflation of the terfc Schwarz factors
 /// (`schwarz::TERFC_TABLE_Q_INFLATION`).
 #[test]
-#[ignore = "benchmark: terfc interpolation sweep on sharp seams; --release --ignored --nocapture"]
+#[ignore = "correctness: asserts the terfc interpolation error stays under 1e-9; was: benchmark: terfc interpolation sweep on sharp seams; --release --ignored --nocapture"]
 fn sweep_interp_vs_series_sharp_seams() {
     let Some(dir) = table_dir() else {
         eprintln!("skip: no tables");

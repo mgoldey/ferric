@@ -65,7 +65,7 @@ fn bench_one(name: &str, xyz: &str, obs_name: &str, dfbs_name: &str, reps: usize
 }
 
 #[test]
-#[ignore = "benchmark: run with --release --ignored --nocapture"]
+#[ignore = "correctness: asserts scalar and einsum RI-MP2 energies agree to 1e-9; was: benchmark: run with --release --ignored --nocapture"]
 fn rimp2_scalar_vs_einsum_timing() {
     println!();
     println!("=== RI-MP2: scalar-loop vs einsum! (both include integral build) ===");

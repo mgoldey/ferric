@@ -301,7 +301,7 @@ fn run_diis(xyz: &str, bas: &str, xc: Option<&str>) -> usize {
 /// lands rho below 1. Prediction written before the measurement; direction and
 /// sign both confirmed.
 #[test]
-#[ignore = "measurement harness: run deliberately"]
+#[ignore = "correctness: asserts the exact-curvature rho stays near 1; was: measurement harness: run deliberately"]
 fn aux_curvature_biases_rho_below_one() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
 

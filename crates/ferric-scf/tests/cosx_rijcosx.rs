@@ -741,7 +741,7 @@ fn geometry_drivers_drop_the_final_pass() {
 /// FD(E_scf)|`, the size of the inconsistency (a) accepts by not pairing its
 /// gradient with E_final. Asserts only that (a) is the derivative of E_scf.
 #[test]
-#[ignore = "measurement: 36 SCFs with a final pass"]
+#[ignore = "correctness: asserts the final-pass gradient is the derivative of E_scf; was: measurement: 36 SCFs with a final pass"]
 fn final_pass_gradient_options_measured() {
     let basis = "6-31g";
     let mol = mol_of(WATER, 1);

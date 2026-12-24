@@ -299,7 +299,7 @@ fn bounds_enclose_the_true_mask_error_benzene() {
 /// certificate against the masked solve. Run with `--ignored --nocapture`
 /// under `box-lease run`.
 #[test]
-#[ignore = "measurement: ~minutes; prints the book's tables"]
+#[ignore = "correctness: asserts the mask certificate bounds bracket the true error; was: measurement: ~minutes; prints the book's tables"]
 fn measure_mask_certificate_octane_naphthalene() {
     println!(
         "| system | lambda | arm | eps | keep | err Ha | x/err | L/err | U/err | n_near/n_kept | \
