@@ -77,6 +77,7 @@ their absence is the default.
 |---|---|---|---|---|
 | `name` | string | — | a bundled name (case-insensitive) | e.g. `sto-3g`, `6-31g*`, `6-311++g**`, `cc-pvtz`, `aug-cc-pvqz`, `cc-pvdz-pp`, `def2-tzvpp`, `def2-qzvppd`, `pcseg-1`; the full list of 64 sets and their aliases is in [Bundled basis sets](../using/python.md#bundled-basis-sets). |
 | `path` | string | — | path to a Gaussian-94 file | Used only if `name` is absent. One of `name`/`path` is required. |
+| `aux_threshold` | float (Ha) | `1e-5` | `1e-10` to `1e-2` | Accuracy of a fitting basis spelled `"acd"` or `"accd"` (below). An error when the input spells none. |
 
 Auxiliary basis names used elsewhere (`auxbasis`, `df_*_aux`) come from the
 same table: `cc-pvdz-ri`, `cc-pvtz-rifit`, `aug-cc-pv{d,t,q}z-rifit`,
@@ -84,6 +85,31 @@ same table: `cc-pvdz-ri`, `cc-pvtz-rifit`, `aug-cc-pv{d,t,q}z-rifit`,
 `def2-qzvpp-rifit`, `def2-universal-jkfit`, `cc-pvtz-jkfit`, `cc-pvqz-jkfit`,
 `cc-pvdz-f12-optri`.
 `cc-pvdz-rifit` is an alias of `cc-pvdz-ri`; both names load the same set.
+
+A fitting-basis key also takes `"accd"` or `"acd"`: the set is generated from
+the orbital basis for the elements of the molecule, by atomic Cholesky
+decomposition. It serves J, K and correlation, and any orbital basis and
+element, also with a core potential.
+
+```toml
+[basis]
+name = "cc-pvtz"
+aux_threshold = 1e-5
+
+[mp2]
+auxbasis = "accd"
+```
+
+`aux_threshold` is the largest Coulomb self-energy, in Hartree, that a product
+of two orbital functions on one atom may keep outside the set; a smaller value
+gives more functions and a smaller fitting error. `accd` is the one to use:
+`acd` has the same functions in longer contractions and takes longer. The run
+prints the name, the threshold and the number of functions. A generated set has
+more functions than the published one for the same orbital basis. Avoid it for
+minimal bases such as STO-3G, whose products span too little (errors of mHa).
+A shell above the angular-momentum limit of the linked libint2 is an error, and
+`[cell]` runs do not take a generated set. The construction is
+derived in `book/src/06-density-fitting/06-atomic-cholesky.md`.
 
 ## `[method]` (required)
 

@@ -300,6 +300,7 @@ fn keys() -> Vec<Key> {
         key!("molecule", "multiplicity", "2S + 1", |c| Set(c.mult.to_string())),
         key!("basis", "name", "bundled basis name, case-insensitive (required unless path is set)", |_| Off("required")),
         key!("basis", "path", "Gaussian-94 basis file", |_| Off("read only when name is absent")),
+        key!("basis", "aux_threshold", "Hartree; accuracy of a fitting basis spelled \"acd\" or \"accd\", generated from the orbital basis", |_| Off("only with a fitting basis spelled \"acd\" or \"accd\" (default 1e-5)")),
         key!("method", "kind", "the method (required)", |_| Off("required")),
         key!("method", "task", "energy | optimize | frequencies | md", |c| s(&c.task)),
         // ---- [scf]

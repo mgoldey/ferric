@@ -155,6 +155,10 @@ pub struct Config {
     /// the run does not read (`crate::key_table`). Filled by [`load_config`].
     #[serde(skip)]
     pub(crate) written_keys: BTreeMap<String, toml::Table>,
+    /// One line per fitting basis generated for this run (`crate::acd_aux`).
+    /// Filled by [`load_config`].
+    #[serde(skip)]
+    pub(crate) generated_aux: Vec<String>,
 }
 
 impl Config {
@@ -3660,6 +3664,10 @@ fn default_multiplicity() -> usize {
 pub struct BasisCfg {
     pub name: Option<String>,
     pub path: Option<String>,
+    /// Threshold in Hartree of every fitting basis this input spells `"acd"`
+    /// or `"accd"` (default `ferric_core::basis::acd::DEFAULT_THRESHOLD`);
+    /// refused when it spells none. See `crate::acd_aux`.
+    pub aux_threshold: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -9147,6 +9155,7 @@ pub(crate) fn written_keys(text: &str) -> BTreeMap<String, toml::Table> {
 /// plans (which need the raw TOML to see which keys were actually written).
 fn validate_loaded(cfg: &mut Config, text: &str) -> Result<(), String> {
     cfg.written_keys = written_keys(text);
+    crate::acd_aux::resolve(cfg)?;
     cfg.validate_loaded_values()?;
     cfg.scf.energy_conv_set = scf_energy_conv_written(text);
     if cfg.cell.is_some() {

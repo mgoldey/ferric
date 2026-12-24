@@ -125,6 +125,16 @@ the files only.
 
 ### Added
 
+- **Fitting basis sets generated from the orbital basis.** A fitting-basis key
+  set to `"accd"` or `"acd"` builds the auxiliary set by atomic Cholesky
+  decomposition for the elements of the molecule, to `[basis] aux_threshold`
+  (default 1e-5 Ha). It serves J, K and correlation and needs no published
+  set, also for elements with a core potential. In Python:
+  `BasisSet.generate_aux(basis_set, mol, kind="accd", aux_threshold=1e-5)`, and
+  `BasisSet.name`. No default changes.
+- 2- and 3-centre integral engines allocate for the contractions they compute
+  instead of the fourth power of the longest one, so long auxiliary
+  contractions no longer take gigabytes.
 - **Dropped basis functions are reported.** An SCF in a nearly linearly
   dependent basis drops functions; it now says so: a `lindep` output line
   (threshold, functions kept and dropped, smallest overlap eigenvalue kept), a
