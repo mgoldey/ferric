@@ -109,7 +109,9 @@ def test_continuation_options_are_keyword_only(fn):
 
     params = inspect.signature(getattr(ferric, fn)).parameters
     tail = ["qp_continuation", "contour_max_w_evals", "df_j_aux", "df_k_aux"]
+    if fn == "run_u_gw":
+        tail.append("scf_mom_after_iter")
     for name in tail:
         assert params[name].kind is inspect.Parameter.KEYWORD_ONLY
-    assert list(params)[-4:] == tail
+    assert list(params)[-len(tail) :] == tail
     assert list(params).index("frozen_core") == list(params).index("qp_newton_damp") + 1

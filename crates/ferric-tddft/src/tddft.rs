@@ -431,7 +431,8 @@ pub struct ResponseMemory {
     pub projected_peak_bytes: usize,
     /// The ceiling the reservations were checked against: the caller's
     /// [`TddftConfig::memory_budget_bytes`] when set, else the resolved
-    /// default (env, cgroup or total RAM).
+    /// default (env, cgroup or total RAM), less what the run still holds in
+    /// the shared pool (the in-core integrals of an exact-J/K reference).
     pub budget_bytes: usize,
     /// Whether the budget came from the caller rather than the resolver.
     pub budget_explicit: bool,

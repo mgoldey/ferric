@@ -69,14 +69,15 @@ def _bs(name):
     return ferric.BasisSet.bundled(name)
 
 
+# A coarse rule with fixed nodes: cheap, and the gradient of its energy is exact.
+# The nodes of the default elliptic rule follow the orbital energies, which the
+# gradient leaves out; at 4 points that is 5e-4 Ha/Bohr, at the default 20 it is
+# below the bar (`test_gradient_of_the_default_rule`).
+COARSE = {"n_quad": N_QUAD, "quadrature": "gauss-legendre"}
+
+
 def _run(mol, **kw):
-    return ferric.run_pdep_rpa(
-        mol,
-        _bs(BASIS),
-        _bs(AUX),
-        n_quad=N_QUAD,
-        **kw,
-    )
+    return ferric.run_pdep_rpa(mol, _bs(BASIS), _bs(AUX), **{**COARSE, **kw})
 
 
 @pytest.fixture(scope="module")
@@ -125,6 +126,17 @@ def test_gradient_matches_central_difference(mol, graded, atom, axis):
         f"[fd] atom {atom} axis {axis}: analytic {got:+.10e} fd {fd:+.10e} "
         f"|diff| {abs(got - fd):.3e} bar {FD_BAR:.1e}; 4 energy evaluations"
     )
+    assert abs(got - fd) < FD_BAR, (got, fd, got - fd)
+
+
+def test_gradient_of_the_default_rule(mol):
+    def run(m, **kw):
+        return ferric.run_pdep_rpa(m, _bs(BASIS), _bs(AUX), **kw)
+
+    atom, axis = 1, 1
+    e = {k: run(_shifted(mol, atom, axis, k * H)).total_energy for k in (-2, -1, 1, 2)}
+    fd = (e[-2] - 8 * e[-1] + 8 * e[1] - e[2]) / (12 * H)
+    got = run(mol, with_gradient=True).gradient()[atom, axis]
     assert abs(got - fd) < FD_BAR, (got, fd, got - fd)
 
 

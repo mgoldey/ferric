@@ -6,12 +6,10 @@ for the same settings every array in the CLI's NPZ is BITWISE equal to the
 Python NPZ (`np.array_equal`, same dtype and shape), including the
 certificate, and the eigenpotential cubes are byte-identical.
 
-"Same settings" means: the same SCF convergence thresholds, RI-JK on
-def2-universal-jkfit (the CLI's pdep-rpa reference default; Python's default is
-exact J/K, so the Python side passes df_j_aux/df_k_aux), and the CLI's default
-DF-guess pre-stage turned off (`[scf] df_guess = false`; Python's fitted
-reference has no pre-stage to run, and a different starting density moves the converged SCF by ~5e-14,
-which every downstream array inherits). With those, the two SCFs are the same
+"Same settings" means: the same SCF convergence thresholds, exact J/K (both
+defaults), and the density-fitted starting guess turned off on both sides
+(a different starting density moves the converged SCF by ~5e-14, which every
+downstream array inherits). With those, the two SCFs are the same
 computation, so nothing weaker than bitwise equality is the right bar. The
 CLI runs in a subprocess through `ferric._cli_main` (the console script's entry
 point, same compiled extension).
@@ -41,14 +39,12 @@ ferric = pytest.importorskip("ferric")
 ROOT = Path(__file__).resolve().parents[3]
 MOLS = ROOT / "testdata" / "molecules"
 AUX = "cc-pvdz-ri"
-JK_AUX = "def2-universal-jkfit"
 
 SCF_PY = dict(
     scf_max_iter=200,
     scf_energy_conv=1e-10,
     scf_density_conv=1e-9,
-    df_j_aux=JK_AUX,
-    df_k_aux=JK_AUX,
+    scf_df_guess=False,
 )
 
 # (id, molecule, basis, [rpa] TOML extras, run_pdep_rpa kwargs). Water/TS also
