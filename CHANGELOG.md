@@ -270,6 +270,10 @@ the files only.
 - **TDA reports the roots at or below zero that it leaves out**, in
   `TddftResult.nonpositive_roots`, a warning and the certificate. The excitation
   energies are still the lowest positive roots.
+  BSE-TDA (`BseResult.nonpositive_roots`) and ADC(2)
+  (`Adc2Result.nonpositive_roots`) report them the same way.
+- **The Avogadro plugin names its density fit.** Its Kohn-Sham runs fit J and K in
+  def2-universal-jkfit to stay inside Avogadro's time limits, and the log says so.
 - **`run_optimize` takes `g_max_thresh`, `g_rms_thresh` and `trust_radius`.**
 - **`run_oo_rimp2` and `run_mp2_v` accept open-shell molecules** in Python.
 - **`ferric.mlip.write_extxyz` takes `energy_key` and `forces_key`**, for example
