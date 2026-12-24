@@ -1979,6 +1979,14 @@
       "scripts": [
         "scripts/ks_zvector_sympy.py"
       ]
+    },
+    "u-ccsd-update-amps": {
+      "book": [
+        "book/src/16-coupled-cluster/08-uccsd.md#uccsd-update-amps"
+      ],
+      "scripts": [
+        "scripts/cc_uccsd_update_amps_sympy.py"
+      ]
     }
   },
   "gaps": {
@@ -1999,12 +2007,6 @@
       "reason": "ferric adds no equations over libxtb (built with -Dtblite=disabled); appendix D describes the binding and derives nothing, and there is no sympy proof",
       "book": [
         "book/src/appendix-d-xtb.md#appendix-d"
-      ]
-    },
-    "u-ccsd-update-amps": {
-      "reason": "the per-spin factorization of ferric-cc/src/u_ccsd.rs::update_amps (PySCF uccsd.update_amps: per-spin F, the six W_ovvo ring blocks, the ladders) is not displayed in the book or transcribed in a script; u-ccsd proves the amplitude blocks, the energy split and the (T) classes, and the residual itself is held to the spin-orbital ccsd_uhf_spin_orbital solver amplitude by amplitude in Rust",
-      "book": [
-        "book/src/16-coupled-cluster/08-uccsd.md#uccsd-equations"
       ]
     },
     "linlccd-local": {

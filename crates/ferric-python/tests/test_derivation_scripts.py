@@ -395,6 +395,42 @@ CASES = [
         ],
     ),
     (
+        "cc_uccsd_update_amps_sympy.py",
+        10,
+        [
+            (
+                'woVvO = woVvO + 0.5 * ein("nJfB',
+                'woVvO = woVvO - 0.5 * ein("nJfB',
+                "FAIL [w-blocks]",
+            ),
+            (
+                'u2aa = u2aa + 2.0 * ein("iMaE',
+                'u2aa = u2aa + 1.0 * ein("iMaE',
+                "FAIL [t2-residual]",
+            ),
+            (
+                "def strict_hole_operand(oooo, ovoo, ovov, t1, tau, ladder=0.5):",
+                "def strict_hole_operand(oooo, ovoo, ovov, t1, tau, ladder=0.25):",
+                "FAIL [hole-operand]",
+            ),
+            (
+                'fa = fvva - 0.5 * ein("mb,me->be", t1a, fova)',
+                "fa = fvva",
+                "FAIL [t2-residual]",
+            ),
+            (
+                "def same_blocks(s, t1s, t2s, half=0.5):",
+                "def same_blocks(s, t1s, t2s, half=1.0):",
+                "FAIL [f-blocks]",
+            ),
+            (
+                "def symbolic(merged=sp.Rational(1, 2)):",
+                "def symbolic(merged=sp.Rational(1, 4)):",
+                "FAIL [tau-split]",
+            ),
+        ],
+    ),
+    (
         "rpa_gradient_sympy.py",
         20,
         [
