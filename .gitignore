@@ -118,6 +118,8 @@ site/book/
 # task = "md" default outputs (<input stem>.md.xyz / .md.csv beside the input).
 *.md.xyz
 *.md.csv
+# task = "optimize" geometry trail (<input stem>.opt.xyz beside the input).
+*.opt.xyz
 
 # Book build output (book/src is the source)
 /book/out/

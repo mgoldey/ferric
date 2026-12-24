@@ -11,6 +11,15 @@ Run a TOML file from the repository root:
 OPENBLAS_NUM_THREADS=1 cargo run --release --bin ferric -- examples/water-rhf.toml
 ```
 
+Run all of them, with a pass/fail summary (about 15 minutes on six cores):
+
+```bash
+make -C examples
+```
+
+`examples/Makefile` lists its options at the top. An example passes when ferric
+exits without an error; no energy is compared.
+
 ## What CI checks
 
 CI parses every shipped example and runs the four listed below. The test
