@@ -11,11 +11,12 @@ follow-up refactors that remove what is already there.
 
 ```
 ferric-core
-  -> ferric-tensors, ferric-solve (iterative solvers), ferric-quadrature
-    -> ferric-integrals, ferric-dft, ...
-      -> ferric-scf
-        -> correlated methods (ferric-mp2, ferric-cc, ferric-rpa, ferric-gw, ferric-tddft, ...)
-          -> frontends (ferric-cli, ferric-python)
+  -> ferric-tensors, ferric-quadrature (one-dimensional rules)
+    -> ferric-solve (iterative solvers), ferric-integrals
+      -> ferric-dft, ...
+        -> ferric-scf
+          -> correlated methods (ferric-mp2, ferric-cc, ferric-rpa, ferric-gw, ferric-tddft, ...)
+            -> frontends (ferric-cli, ferric-python)
 ```
 
 - **Dependencies point down.** `scripts/check_crate_layers.py` lists the crates of

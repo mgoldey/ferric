@@ -25,8 +25,9 @@ from pathlib import Path
 
 LAYERS = [
     ("base", ["ferric-core", "ferric-build-info", "ferric-einsum-spec"]),
-    ("tensors", ["ferric-tensors", "ferric-tensor-macro"]),
-    ("pieces", ["ferric-solve", "ferric-quadrature", "ferric-integrals"]),
+    # Numerics that know nothing of integrals; the integrals use them.
+    ("numerics", ["ferric-tensors", "ferric-tensor-macro", "ferric-quadrature"]),
+    ("pieces", ["ferric-solve", "ferric-integrals"]),
     (
         "models",
         [
@@ -60,7 +61,6 @@ LAYERS = [
 # edge is gone fails, so the list only holds what exists.
 SAME_LAYER = {
     ("ferric-tensors", "ferric-tensor-macro"): "a procedural macro needs its own crate",
-    ("ferric-integrals", "ferric-quadrature"): "ECP radial integrals use its rules",
     ("ferric-mm", "ferric-md"): "force-field dynamics uses the shared integrators",
     ("ferric-gw", "ferric-rpa"): "GW builds on the RPA screened interaction",
     ("ferric-pbc", "ferric-rpa"): "periodic RPA uses the molecular frequency integral",
