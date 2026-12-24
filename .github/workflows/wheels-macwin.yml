@@ -44,6 +44,10 @@ on:
         required: false
         default: ""
 
+permissions:
+  contents: read
+  actions: read
+
 env:
   CARGO_TERM_COLOR: always
   # rayon owns ferric's parallelism (see wheels.yml). No OPENBLAS_CORETYPE:

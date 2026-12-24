@@ -97,6 +97,12 @@ on:
 # leave a partial/inconsistent PyPI upload, while a cancelled *nightly* run
 # has nothing depending on it finishing. So: cancel freely for every non-tag
 # ref (schedule, workflow_dispatch), never for a tag ref.
+# The default for every job; publish and github-release ask for more.
+# actions: read covers a wheels-macwin run that takes another run's artifacts.
+permissions:
+  contents: read
+  actions: read
+
 concurrency:
   group: wheels-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}

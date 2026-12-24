@@ -38,6 +38,9 @@ on:
         required: false
         default: '["macos-arm64", "windows-x86_64"]'
 
+permissions:
+  contents: read
+
 env:
   # Source pins (libint2, OpenBLAS per platform, libxc, Eigen, cache version)
   # are in scripts/wheels/native-pins.env, loaded into the job env by the
