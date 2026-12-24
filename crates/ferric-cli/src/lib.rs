@@ -6971,8 +6971,10 @@ fn print_double_hybrid_result(
 
 /// Run-time notices for `b2plyp` and `dsd-pbep86`. Each closed-shell energy
 /// is Proven against PySCF at the settings of its `validation_*_pyscf.rs`
-/// (see `site/src/reference/validation.md`); the default KS grid and RI-J
-/// storage are not those settings. `d3bj` names the D3(BJ) set, and
+/// (see `site/src/reference/validation.md`); the default KS grid is not one of
+/// those settings. The quoted shifts are the last recorded output of
+/// `default_grid_and_ri_j_storage_shift_the_total` in those tests; run it again
+/// after a change of the default grid or fit and update them here. `d3bj` names the D3(BJ) set, and
 /// `open_shell` a UKS reference, whose evidence is the small-molecule
 /// comparison of `validation_udh_pyscf.rs`. Not a
 /// `warning` of the method table, which is reserved for kinds that are not Proven.
@@ -7008,8 +7010,9 @@ fn double_hybrid_notices(method: &str, d3bj: bool, open_shell: bool) -> Vec<Stri
          for it."
     } else {
         "The energy is validated against PySCF on the flat (75, 110) Becke grid; the finer \
-         default grid (75, 302 pruned, SSF partition), measured with f32 RI-J storage, \
-         shifts the total by a measured {shift} Ha at most on the validation systems."
+         default grid (75, 302 pruned, SSF partition) shifts the total by up to {shift} Ha on \
+         the validation systems, a figure taken with the former f32 RI-J storage, which \
+         accounts for about 1e-6 Ha of it."
     };
     let scope = scope.replace("{shift}", shift);
     vec![format!(

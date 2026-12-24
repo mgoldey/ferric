@@ -29,10 +29,10 @@
 //! NOT matched, because the codes have no common setting:
 //!
 //! * the CLI's KS default grid is the pruned
-//!   `AtomicGridConfig::production()` and its RI-J tensor storage is f32. This
-//!   test pins the flat grid and f64 storage (the certificate records both, and
-//!   the anchor is attached only to a reference that ran them). The effect of
-//!   the defaults on the total energy is measured below.
+//!   `AtomicGridConfig::production()`. This test pins the flat grid and f64
+//!   RI-J storage (the certificate records both, and the anchor is attached only
+//!   to a reference that ran them). The effect of the default grid on the total
+//!   energy is measured below.
 //!
 //! # Bar derivation (every term measured, none guessed)
 //!
@@ -54,8 +54,8 @@
 //! (4.1e-11 against 4.4e-11, 1.5e-11 against 1.4e-11): the PT2 term has no
 //! other source of disagreement at this level.
 //!
-//! The CLI's default grid (75 x 302 pruned, SSF partition), then with f32 RI-J
-//! storage, shifts the total by up to 5.9e-5 Ha (CH4; 2026-12-20, 9.9e-7 on the
+//! The CLI's default grid (75 x 302 pruned, SSF partition), with the f32 RI-J
+//! storage that was the default then, shifts the total by up to 5.9e-5 Ha (CH4; 2026-12-20, 9.9e-7 on the
 //! old 75 x 110 Becke default) against the pinned settings (`default_grid_and_ri_j_storage_shift_the_total`).
 //!
 //! # Artifact hypothesis vs physics hypothesis
