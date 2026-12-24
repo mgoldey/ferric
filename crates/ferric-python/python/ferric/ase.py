@@ -310,10 +310,6 @@ class FerricCalculator(Calculator):
             raise CalculatorSetupError("FerricCalculator: kpts needs a periodic cell")
         if want_forces:
             options["with_gradient"] = True
-        if method in ("rhf", "uhf", "rohf", "rks", "uks", "roks"):
-            # Energies and forces must come from one surface: an unset RI-J
-            # precision is f64 here, as on every ferric geometry entry point.
-            options.setdefault("ri_j_precision", "f64")
         if method in ("rhf", "uhf", "rohf"):
             result = getattr(ferric, f"run_{method}")(mol, basis, **options)
             return result, result.energy

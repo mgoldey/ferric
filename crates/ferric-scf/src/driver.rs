@@ -734,8 +734,43 @@ pub(crate) fn build_df_fitters<'a>(
                 .find_map(|k| k.borrow().local_tol())
         });
         note_unused_ri_k_local(config.ri_k_local, held);
+        let fitted_k = df_k.is_some() || env.dfk_sr.is_some() || env.dfk_lr.is_some();
+        for text in unused_ri_precisions(config, df_j.is_some(), fitted_k) {
+            warn_once(text);
+        }
     }
     Ok((df_j, df_k, df_jk_route))
+}
+
+/// The warnings that an explicitly set `ri_j_precision` or `ri_k_precision`
+/// reached an SCF that stores no fitted J or K tensor, so the key changes
+/// nothing. A precision taken from the environment or `[precision]
+/// mixed_kernels` never warns.
+fn unused_ri_precisions(config: &RhfConfig, fitted_j: bool, fitted_k: bool) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if config.ri_j_precision.is_some() && !fitted_j {
+        out.push(
+            "ri_j_precision is set, but this SCF does not fit J (RI-J), so the setting has no \
+             effect on it; name a fit (df_j_aux, or jk = \"rijk\") to use it",
+        );
+    }
+    if config.ri_k_precision.is_some() && !fitted_k {
+        out.push(
+            "ri_k_precision is set, but this SCF does not fit K (RI-K), so the setting has no \
+             effect on it; name a fit (df_k_aux, or jk = \"rijk\") to use it",
+        );
+    }
+    out
+}
+
+/// Print `text` as a warning, once per process for each text.
+fn warn_once(text: &'static str) {
+    static SAID: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|p| p.into_inner());
+    if !said.contains(&text) {
+        said.push(text);
+        eprintln!("[ferric] warning: {text}; said once per process");
+    }
 }
 
 /// Set once the [`note_unused_ri_k_local`] warning has been printed.
@@ -2127,6 +2162,20 @@ mod raw_budget_tests {
             drops.iter().any(|&d| (d as f64 - want).abs() < 0.25 * want),
             "budget fell by {drops:?}, want about {want}"
         );
+    }
+
+    #[test]
+    fn a_ri_precision_warns_only_without_its_fit() {
+        let mut cfg = RhfConfig::default();
+        assert!(unused_ri_precisions(&cfg, false, false).is_empty());
+        cfg.ri_j_precision = Some(crate::df_j::RiJPrecision::F64);
+        cfg.ri_k_precision = Some(crate::df_k::RiKPrecision::F32);
+        assert!(unused_ri_precisions(&cfg, true, true).is_empty());
+        let both = unused_ri_precisions(&cfg, false, false);
+        assert!(both[0].starts_with("ri_j_precision is set"), "{both:?}");
+        assert!(both[1].starts_with("ri_k_precision is set"), "{both:?}");
+        assert_eq!(unused_ri_precisions(&cfg, true, false), both[1..]);
+        assert_eq!(unused_ri_precisions(&cfg, false, true), both[..1]);
     }
 
     #[test]
