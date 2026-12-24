@@ -8,14 +8,22 @@
 //!    anchor below tests the IMPLEMENTATION, never the formulation;
 //! 2. the correlation energy is invariant under orthogonal rotations of the
 //!    pair basis — the license for solving in the Boys-localized basis;
-//! 3. dRPA is NON-VARIATIONAL: first order in both amplitude and integral
-//!    perturbations (unlike MP2's Hylleraas stationarity), so the canonical
+//! 3. dRPA is non-variational in the amplitudes: a solver error or a Fock
+//!    inconsistency enters the energy at FIRST order, so the canonical
 //!    reference is built on the exactly SEMICANONICALIZED recomputed Fock
 //!    (the Python rig measured a 4e-7 Fock inconsistency producing a 1.7e-9
-//!    anchor failure), and masked-solve energy errors are one-sided and
-//!    SUPERLINEAR in ε (a log-log slope above 1, not 1 and not 2; the local
-//!    MP2 C4 record is ~1.4 per decade of ε at λ-Boys λ = 10, ~1.2 with plain Boys,
-//!    `lmp2_certificate::MEASURED_SLOPE_C4`), not quadratic.
+//!    anchor failure).
+//!
+//! The error of the MASK is second order in the dropped couplings: with the
+//! adjoint `Λ` of the converged equation,
+//! `E(ε) − E(0) = Σ_dropped Λ R(T_ε) + ⟨Λ, δBδ⟩`, a product of two small
+//! factors plus a term quadratic in the amplitude error δ (book section
+//! `local-drpa-error-identity`, `scripts/local_amplitude_mask_sympy.py`). To
+//! lowest order it is a positive sum of squares, so the masked energy is
+//! usually too high, but the sign is not guaranteed: a dropped coupling that
+//! the ring terms nearly cancel can give a small negative error. In ε the error
+//! grows faster than linearly, because the number of dropped couplings grows
+//! too.
 //!
 //! Spin-adapted closed-shell drCCD: `B_iajb = 2 (ia|jb)`,
 //! `R(T) = B + F(T) + BT + TB + TBT = 0` with `F` the same non-canonical

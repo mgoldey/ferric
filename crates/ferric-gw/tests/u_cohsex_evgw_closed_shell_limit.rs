@@ -17,14 +17,14 @@
 //! only ever does perturbative (or Z-linearized) one-shot G0W0 — there is no
 //! outer eigenvalue loop and no static-screening (COHSEX) branch. This is a
 //! package-wide gap, not an open-shell-specific one: ferric's own
-//! CLOSED-shell COHSEX/evGW (`docs/VALIDATION.md`) is likewise validated
+//! CLOSED-shell COHSEX/evGW is likewise validated
 //! against experimental IPs on the GW100 subset, not PySCF, for the same
 //! reason.
 //!
 //! ## What this check does instead
 //!
 //! ferric's closed-shell COHSEX/evGW₀/evGW are GW100-benchmarked against
-//! experiment (69-molecule subset, `docs/gw100-whitepaper.md`) — a much
+//! experiment (69-molecule subset) — a much
 //! larger and independently-anchored validation than any single-molecule
 //! spike. The open-shell (U-) variants share the same `mo_b`/`w_pdep`
 //! machinery per spin channel (`u_cohsex.rs`, `u_sigma.rs::run_u_evgw0/

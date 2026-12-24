@@ -5,8 +5,7 @@
 //! for `scf_compute_dipole`) on any C++ exception, because a throw that unwinds
 //! across the `extern "C"` boundary into Rust is undefined behavior (the Rust
 //! declarations are `extern "C"`, not `extern "C-unwind"`). See the FFI
-//! exception-safety convention in CLAUDE.md and Lane 1 item 1 of
-//! docs/reliability-audit-2026-07-06.md.
+//! exception-safety convention in CLAUDE.md.
 //!
 //! This test drives libint2 into a *genuine* throwing situation and confirms the
 //! throw is caught at the C ABI boundary and surfaced as a clean Rust panic (via

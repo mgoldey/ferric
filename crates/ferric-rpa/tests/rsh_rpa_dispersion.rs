@@ -1,6 +1,5 @@
 //! Consistent range-separated RPA (RSH-RPA) for dispersion.
 //!
-//! See docs/superpowers/specs/2026-06-04-rsh-rpa-dispersion-design.md.
 //! The honest test of "does range-separation help dispersion": a long-range-
 //! corrected hybrid REFERENCE (SR-DFT + 100% LR-HF exchange via erf) paired with
 //! LONG-RANGE (erf) RPA correlation at a MATCHED ω — not a response-only kernel

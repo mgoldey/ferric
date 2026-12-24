@@ -14,7 +14,7 @@
 //! general contraction -- different individual basis functions, so a
 //! population reference built from PySCF's string-loaded basis would not be
 //! comparable to ferric atom-by-atom, even though both span the same
-//! variational space). See docs/basis-data-corrections.md and
+//! variational space). See
 //! `properties_lowdin.rs`'s doc comment for the full provenance chain.
 //!
 //! Reference JSONs: testdata/reference/{water,methane,h2}_cc-pvdz_mulliken.json.

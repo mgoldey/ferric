@@ -22,7 +22,7 @@
 //!    G0W0@HF-screened `run_bse_tda` path: oscillator strengths must be
 //!    finite, non-negative, and the same length as `omega`. The absolute BSE
 //!    excitation energies on this system are GW-gap-limited (see
-//!    h2o_bse_tda.rs / docs/bse-tda-water-gap-investigation.md) so this gate
+//!    h2o_bse_tda.rs) so this gate
 //!    does not re-litigate that; it only proves oscillator strengths flow
 //!    correctly through the GW-screened path, not just the bare-HF CIS path.
 //!

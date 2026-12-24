@@ -43,8 +43,9 @@ const TA_XI: &[f64] = &[
     1.5, 1.5, 1.5, 1.5, // Z=100..103
 ];
 
-/// Return the TA ξ parameter for atomic number `z`.
-fn ta_xi(z: i32) -> f64 {
+/// The Treutler–Ahlrichs radial scale ξ of atomic number `z` (dimensionless;
+/// shell radii are proportional to it).
+pub fn treutler_ahlrichs_xi(z: i32) -> f64 {
     let z = z as usize;
     if z < TA_XI.len() {
         TA_XI[z]
@@ -65,8 +66,13 @@ fn ta_xi(z: i32) -> f64 {
 /// Grid points are ordered from smallest to largest radius, matching the
 /// PySCF convention after the `r[::-1]` reversal.
 pub fn treutler_ahlrichs_m4(z: i32, n: usize) -> (Vec<f64>, Vec<f64>) {
+    treutler_ahlrichs_m4_scaled(treutler_ahlrichs_xi(z), n)
+}
+
+/// [`treutler_ahlrichs_m4`] with the radial scale ξ given instead of taken from
+/// the element.
+pub fn treutler_ahlrichs_m4_scaled(xi: f64, n: usize) -> (Vec<f64>, Vec<f64>) {
     let alpha = 0.6_f64;
-    let xi = ta_xi(z);
     let ln2 = xi / 2.0_f64.ln(); // = ξ / ln(2)
     let pi = std::f64::consts::PI;
     let np1 = (n + 1) as f64;
@@ -118,7 +124,7 @@ mod tests {
             (89, 3.685),
             (103, 1.5),
         ] {
-            assert_eq!(super::ta_xi(z), xi, "Z={z}");
+            assert_eq!(super::treutler_ahlrichs_xi(z), xi, "Z={z}");
         }
     }
 

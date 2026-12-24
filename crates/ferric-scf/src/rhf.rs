@@ -6368,9 +6368,8 @@ mod tests {
         );
     }
 
-    /// Coverage-widening companion to `pcm_water_solvation_energy_is_negative_and_reasonable_magnitude`
-    /// (see docs/VALIDATION.md's PCM entry / the "second system" cross-check task): that
-    /// original test is ONE point (water/STO-3G/eps=78.4). This helper drives the same
+    /// Coverage-widening companion to `pcm_water_solvation_energy_is_negative_and_reasonable_magnitude`:
+    /// that original test is ONE point (water/STO-3G/eps=78.4). This helper drives the same
     /// vacuum-vs-PCM comparison against an arbitrary molecule/basis/eps, so several
     /// independent systems can each get their own #[test] with their own PySCF reference
     /// number, all using the identical convention:

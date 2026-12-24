@@ -2243,7 +2243,11 @@ fn run_u_linlccd_dict(
 /// Returns a dict:
 ///
 /// * `omega`, `j`, `converged` — the tuned omega (Bohr^-1), its Koopmans
-///   residual J, and whether the golden-section search met `omega_tol`.
+///   residual J, and whether that is a root of J to within `omega_tol`: the
+///   search met the tolerance and J changes sign over the evaluations.
+/// * `search_warning` — `None` when `converged`, else the reason (no root in
+///   the bracket, or `max_evals` spent). `omega` is still the evaluated omega
+///   with the smallest |J|.
 /// * `branch_warning` — `None`, or a string naming every omega whose cation
 ///   changed electronic state relative to its nearest evaluated neighbour.
 ///   When this is set the J curve was assembled from more than one state and
@@ -2331,6 +2335,7 @@ pub(crate) fn tune_omega(
     d.set_item("omega", r.omega)?;
     d.set_item("j", r.j)?;
     d.set_item("converged", r.converged)?;
+    d.set_item("search_warning", r.search_warning.clone())?;
     d.set_item("branch_warning", r.branch_warning.clone())?;
     d.set_item("stability_warning", r.stability_warning.clone())?;
     let evals = pyo3::types::PyList::empty(py);

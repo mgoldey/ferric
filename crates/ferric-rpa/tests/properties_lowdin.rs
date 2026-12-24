@@ -23,8 +23,7 @@
 //! diffuse `1.0`). This was verified against the Basis Set Exchange
 //! (`https://www.basissetexchange.org/api/basis/cc-pvdz/format/{json,nwchem,
 //! gaussian94}`) across TWO independent BSE revisions (v0 "Original Basis Set
-//! Exchange", v1 "ccRepo/Grant Hill"), both citing Dunning 1989 -- see
-//! `docs/basis-data-corrections.md` for the full provenance chain.
+//! Exchange", v1 "ccRepo/Grant Hill"), both citing Dunning 1989.
 //!
 //! The two representations span the IDENTICAL variational space (rank-3
 //! s-block either way), so SCF energies agree to ~2e-13 Ha. But Löwdin

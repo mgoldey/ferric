@@ -29,8 +29,7 @@
 //! 4. Each surviving point's area is `4π·R_A² · w_i · swf` (the Lebedev
 //!    weight already sums to 1 over the *unpruned* sphere).
 //!
-//! **Measured effect (see `docs/VALIDATION.md`'s PCM row for the
-//! full numbers)**: UNLIKE the null result on the sibling COSMO
+//! **Measured effect**: UNLIKE the null result on the sibling COSMO
 //! crate (<0.5% shift there), this switching function is a real, substantial
 //! lever on PCM — but the outcome is a genuine trade, not a clean win.
 //! Against a hard cut, methanol's error (~3-4x too NEGATIVE) shrinks to under

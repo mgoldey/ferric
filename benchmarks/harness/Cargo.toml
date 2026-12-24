@@ -21,17 +21,19 @@ ferric-scf = { path = "../../crates/ferric-scf" }
 ferric-dft = { path = "../../crates/ferric-dft" }
 ferric-mp2 = { path = "../../crates/ferric-mp2" }
 ferric-rpa = { path = "../../crates/ferric-rpa" }
-ferric-gw = { path = "../../crates/ferric-gw" }
-ferric-cc = { path = "../../crates/ferric-cc" }
 ferric-tensors = { path = "../../crates/ferric-tensors" }
 ferric-quadrature = { path = "../../crates/ferric-quadrature" }
-ferric-export = { path = "../../crates/ferric-export" }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
 lapack-sys = { workspace = true }
 rayon = { workspace = true }
 openblas-src = { workspace = true }
 serde_json = { workspace = true }
+
+# Only examples use these two.
+[dev-dependencies]
+ferric-gw = { path = "../../crates/ferric-gw" }
+ferric-cc = { path = "../../crates/ferric-cc" }
 
 [features]
 # Forwards ferric-rpa's parked research routes (ao_rpa, pno, dlpno_rpa) to the

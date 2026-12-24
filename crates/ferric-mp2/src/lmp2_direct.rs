@@ -41,9 +41,9 @@
 //!
 //! If the locality is real: at FIXED radii/thresholds the extra error vs
 //! the eps-only path stays flat as the alkane grows, and strip sizes
-//! saturate past the onset. If a map is mis-constructed (the
-//! `docs/ao-laplace-locality-saturation.md` §5 failure class — mixed index
-//! sets), exactness will instead demand radii that track the molecular
+//! saturate past the onset. If a map is mis-constructed (mixed index
+//! sets, such as masking canonical orbital i by localized orbital i's domain),
+//! exactness will instead demand radii that track the molecular
 //! DIAMETER. These predictions differ, so the sweep can distinguish them.
 
 use ferric_integrals::engine_pool::DF_ERI_PRECISION;

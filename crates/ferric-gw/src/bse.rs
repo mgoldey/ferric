@@ -50,7 +50,7 @@
 //! Of these, only `run_rpax_static_polarizability` is wired into the
 //! CLI/Python surface — it is **static (ω=0) polarizability only**.
 //! `run_bse_c6`/`run_bse_c6_ks` (dynamic α(iω) and C6) are deliberately
-//! library-only: `docs/VALIDATION.md` records a validated negative result
+//! library-only: `site/src/reference/validation.md` records a negative result
 //! (C6 from this exact kernel stays ~63% low regardless of the HOMO-LUMO
 //! gap, worse than ferric's production dRPA/PDEP C6). See
 //! `run_rpax_static_polarizability`'s doc for the full caveat.
@@ -2423,8 +2423,7 @@ pub const ALPHA_DIAGONAL_ZERO_TOL: f64 = 1e-8;
 /// kernel gives the same negative α_xx (−2.680881, water/cc-pVDZ@PBE, scissor
 /// 0), ferric matches that build to 5e-9 relative where α is positive, and the
 /// bare-exchange limit equals PySCF CPHF (see
-/// `crates/ferric-gw/tests/validation_rpax_alpha.rs`). The root-cause
-/// investigation is in `docs/rpax-negative-diagonal-investigation.md`.
+/// `crates/ferric-gw/tests/validation_rpax_alpha.rs`).
 ///
 /// Following the workspace "honest failure over silent-wrong" convention (see
 /// CLAUDE.md Reliability Conventions: solver honesty, TS/MBD honesty), this
@@ -2554,8 +2553,8 @@ pub fn run_rpax_static_polarizability_on(
 ///
 /// This function and its CLI/Python wiring are **static polarizability
 /// only**. Do **not** use this method, or extrapolate from its output, for
-/// C6/dispersion coefficients. `docs/VALIDATION.md`'s "Correlation / response
-/// (RPA, GW, BSE)" table records a validated NEGATIVE result for the dynamic
+/// C6/dispersion coefficients. `site/src/reference/validation.md`
+/// records a NEGATIVE result for the dynamic
 /// extension of this exact kernel: the C6 built from α(iω) on the
 /// same kernel stays ~63% low regardless of the HOMO-LUMO gap (a scissor-
 /// shift scan from the KS gap to the true GW gap ruled out "just a gap
@@ -3046,7 +3045,7 @@ mod tests {
     /// and the message must name the axis, the value AND the remedy.
     #[test]
     fn alpha_diagonal_guard_fires_on_measured_negative_water_tensor() {
-        // Measured, docs/rpax-negative-diagonal-investigation.md step 1:
+        // Measured:
         // water/cc-pVDZ/PBE at scissor=0.0 -> diag (-2.6828, +14.5994, +16.4902),
         // iso +9.4690 (which on its own looks like a GOOD answer vs DOSD 9.64 --
         // exactly why a warning is not enough).

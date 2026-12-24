@@ -2,8 +2,6 @@
 //! Operator::erfc(ω) and check (a) it runs to completion, (b) the
 //! correlation energy is between 0 and the full-Coulomb RPA energy
 //! (since erfc kills the long-range piece).
-//!
-//! See docs/superpowers/specs/2026-05-19-rpa-to-gw-spike-design.md §7.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;

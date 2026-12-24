@@ -1,14 +1,11 @@
-//! CLI messages must not send readers to `docs/` paths.
+//! Messages and comments must not send readers to files that do not exist.
 //!
-//! `docs/` was removed from the repository (its contents live in the
-//! untracked project wiki), so a warning saying "see docs/VALIDATION.md"
-//! pointed at a file no user has. The published documentation is the mdBook
+//! The repository keeps one page in `docs/`. The published documentation is the mdBook
 //! under `site/src`; messages cite `site/src/reference/validation.md` and
 //! `site/src/using/quickstart.md`, which this test also checks exist.
 //!
-//! Scope: non-comment source lines only. Code comments citing `docs/<note>.md`
-//! are a historical record (the repo README explains the mapping to the wiki)
-//! and are deliberately left alone.
+//! CLI message lines may cite no `docs/` path at all. Any Rust line under
+//! `crates/`, comments included, may cite a `docs/` page only if it exists.
 
 use std::path::{Path, PathBuf};
 
@@ -59,6 +56,68 @@ fn no_message_cites_a_docs_path() {
         offenders.is_empty(),
         "user-facing strings cite unpublished paths (use site/src/...):\n  {}",
         offenders.join("\n  ")
+    );
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let path = entry.expect("directory entry").path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|x| x == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// The `docs/….md` paths named in `line`.
+fn cited_docs_pages(line: &str) -> Vec<&str> {
+    line.match_indices("docs/")
+        .filter_map(|(at, _)| {
+            let rest = &line[at..];
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c)))
+                .unwrap_or(rest.len());
+            let path = rest[..end].trim_end_matches('.');
+            path.ends_with(".md").then_some(path)
+        })
+        .collect()
+}
+
+#[test]
+fn a_docs_page_named_in_the_crates_exists() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    rust_files(&root.join("crates"), &mut files);
+    assert!(files.len() > 100, "scanned only {} files", files.len());
+    let mut missing = Vec::new();
+    for file in &files {
+        // This file spells out an example path below.
+        if file.ends_with("messages_cite_published_docs.rs") {
+            continue;
+        }
+        let src =
+            std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        for (i, line) in src.lines().enumerate() {
+            for page in cited_docs_pages(line) {
+                if !root.join(page).is_file() {
+                    missing.push(format!("{}:{}: {page}", file.display(), i + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "these lines cite pages that do not exist:\n  {}",
+        missing.join("\n  ")
+    );
+}
+
+#[test]
+fn docs_pages_are_found_in_a_line() {
+    assert_eq!(
+        cited_docs_pages("// see `docs/gone.md`, docs/a/b-1.md. and docs/ alone"),
+        ["docs/gone.md", "docs/a/b-1.md"]
     );
 }
 

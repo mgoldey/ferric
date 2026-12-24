@@ -16,7 +16,9 @@
 //! not quietly change the answer.
 //!
 //! Debug-trace toggles route through the shared [`crate::config::parse_toggle`] so `FERRIC_X=0`
-//! means off everywhere. See `docs/config-style.md` for the dev-facing rules.
+//! means off everywhere. A new knob that changes a number gets a TOML field and a
+//! descriptor here (TOML > env > default), declared once in the owning module; a
+//! print-only toggle is env-only (`FERRIC_<AREA>_TRACE` or `_DEBUG`).
 //!
 //! This is the foundational module (migration Group 1); call-site substitutions
 //! (Groups 2–8) are separate changes. The budget resolver in [`crate::memory`] is

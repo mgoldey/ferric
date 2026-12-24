@@ -1945,11 +1945,9 @@ mod tests {
         );
     }
 
-    /// Widen the AO-Laplace-vs-RI-MP2 cross-check beyond H2/cc-pVDZ (see
-    /// `docs/VALIDATION.md`'s "AO-Laplace MP2 (O(N))" row, previously graded
-    /// "one molecule"). Methane/cc-pVDZ is a genuinely different test: Td
-    /// symmetry, 5 occupied / 4 heavy-plus-H centers, and a much larger
-    /// HOMO-LUMO gap than H2 or water — Laplace-quadrature error is
+    /// Widen the AO-Laplace-vs-RI-MP2 cross-check beyond H2/cc-pVDZ.
+    /// Methane/cc-pVDZ is a genuinely different test: Td symmetry,
+    /// 5 occupied / 4 heavy-plus-H centers, and a much larger HOMO-LUMO gap than H2 or water — Laplace-quadrature error is
     /// gap-dependent (the minimax range is set by ymin = 2*(LUMO-HOMO)), so
     /// this exercises a different part of the quadrature's operating range.
     ///

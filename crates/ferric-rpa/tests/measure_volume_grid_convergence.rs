@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use ferric_core::basis::{self, BasisSet};
 use ferric_core::mol::Molecule;
 use ferric_dft::ao_grid::eval_basis_on_points;
-use ferric_dft::grid::{build_atomic_grid, AtomicGridConfig};
+use ferric_dft::grid::{build_atomic_grid_common_scale, AtomicGridConfig};
 use ferric_scf::properties::{scf_proatom_radii, slater_xi_for_z, RadialProatom};
 use ndarray::Array2;
 use serde_json::Value;
@@ -65,7 +65,7 @@ fn volumes_on(
     cfg: &AtomicGridConfig,
 ) -> (Vec<f64>, f64, usize) {
     let natoms = mol.atoms.len();
-    let grid = build_atomic_grid(mol, cfg);
+    let grid = build_atomic_grid_common_scale(mol, cfg);
     let points: Vec<[f64; 3]> = grid.iter().map(|g| g.xyz).collect();
     let chi = eval_basis_on_points(mol, bs, &points).unwrap();
     let d_chi = d.dot(&chi);
@@ -97,7 +97,7 @@ fn volumes_on(
             r0[a] = v;
             sum += v;
         }
-        let inv = 1.0 / (sum + 1e-12);
+        let inv = 1.0 / sum.max(f64::MIN_POSITIVE);
         for a in 0..natoms {
             let dx = gp.xyz[0] - pos[a][0];
             let dy = gp.xyz[1] - pos[a][1];
@@ -116,7 +116,7 @@ fn volumes_weight_one(
     d: &Array2<f64>,
     cfg: &AtomicGridConfig,
 ) -> f64 {
-    let grid = build_atomic_grid(mol, cfg);
+    let grid = build_atomic_grid_common_scale(mol, cfg);
     let points: Vec<[f64; 3]> = grid.iter().map(|g| g.xyz).collect();
     let chi = eval_basis_on_points(mol, bs, &points).unwrap();
     let d_chi = d.dot(&chi);
@@ -250,13 +250,9 @@ fn measure_volume_grid_convergence() {
                 };
                 let (v, _n, npts) = volumes_on(&mol, &bs, &d, &empty, &cfg);
                 // The reference `volume_dense_grid` applies NO Hirshfeld
-                // weight (gen_hirshfeld.py line ~596: `rho * rr**3 * wg`),
-                // while `volumes_on` applies ρ⁰/(ρ⁰+1e-12). On one atom that
-                // factor is 1 only where ρ⁰ > 1e-12; for H, ρ⁰_Slater drops
-                // below the floor around 6.6 Bohr and the r³ weight makes
-                // that tail matter. So the weight-one integral is the
-                // like-for-like comparison, and the gap between the two IS
-                // the floor loss.
+                // weight (gen_hirshfeld.py: `rho * rr**3 * wg`). On one atom
+                // the Hirshfeld weight is 1 whatever the proatom, so the two
+                // must agree.
                 let w1 = volumes_weight_one(&mol, &bs, &d, &cfg);
                 println!(
                     "  ({nr:3},{na:3}) npts {npts:7}: floored {:.9} ({:+.3e} rel) \

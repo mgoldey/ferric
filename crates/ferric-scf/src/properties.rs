@@ -95,16 +95,18 @@ pub fn hirshfeld_margin() -> f64 {
 
 mod hirshfeld_grid;
 mod slater_proatom;
+mod spherical_atom;
 pub use hirshfeld_grid::{
     atomic_effective_volumes_hirshfeld, atomic_effective_volumes_hirshfeld_on_grid,
     estimate_hirshfeld_grid_scan_bytes, estimate_hirshfeld_volume_gradient_bytes,
     hirshfeld_charges, hirshfeld_charges_report, hirshfeld_i_charges, hirshfeld_i_charges_report,
     hirshfeld_volume_density_derivative, hirshfeld_volume_gradient, hirshfeld_volume_grid,
-    hirshfeld_volume_grid_config, mbd_volume_grid, nbf_for_basis, preflight_hirshfeld_grid_scan,
+    hirshfeld_volume_grid_config, nbf_for_basis, preflight_hirshfeld_grid_scan,
     preflight_hirshfeld_grid_scan_reserved, HirshfeldCharges, HirshfeldIConfig, HirshfeldIResult,
     HIRSHFELD_GRAD_CHUNK_POINTS, HIRSHFELD_VOLUME_CHUNK_POINTS,
 };
 pub use slater_proatom::SlaterProatom;
+pub use spherical_atom::{free_atom_functional, SphericalFreeAtom};
 
 /// Evaluate the electrostatic potential V(R_A) at each nuclear position,
 /// excluding the divergent self-interaction Z_A/|R_A − R_A|.
@@ -475,7 +477,7 @@ pub fn electric_field_at_atoms(
 /// free-atom SCF density (ferric-cli's TS-C6 branch), NOT read from a table:
 /// `ferric_rpa::dispersion::free_atom_ref::ts_free_atom`'s `vol_free` is `None`
 /// for every Z (no sourced hardcoded free-atom volume — see that module's
-/// doc and docs/vol-free-verification.md). The live-SCF free-atom volume is
+/// doc). The live-SCF free-atom volume is
 /// the only denominator on a scale consistent with `v_A`.
 pub fn atomic_effective_volumes_becke(
     mol: &Molecule,
@@ -1025,8 +1027,7 @@ pub fn spherically_averaged_proatom(
 /// unavailable). Built by the caller from atomic SCF in the molecule's basis.
 pub type ProatomProvider<'a> = dyn Fn(i32, i32) -> Option<RadialProatom> + 'a;
 
-/// Spin multiplicity of the neutral free-atom SCF behind [`scf_proatom_provider`]
-/// (and ferric-cli's TS free-atom volumes).
+/// Spin multiplicity of the neutral free-atom SCF behind [`scf_proatom_provider`].
 pub fn proatom_ground_state_mult(z: i32) -> usize {
     match z {
         // Doublets: H, Li, B, F, Na, Al, Cl, Ga, Br (one unpaired p/s e⁻)
@@ -1054,6 +1055,10 @@ pub fn scf_proatom_radii() -> Vec<f64> {
 /// Hirshfeld proatom provider built from free-atom SCF densities in the
 /// molecule's own basis — the proatom ferric-cli and the Python
 /// `ferric.hirshfeld_charges` pass by default.
+///
+/// It serves the Hirshfeld charges and the Hirshfeld partition of RPA
+/// polarizabilities. The volume ratios of TS and MBD@rsSCS take
+/// [`SphericalFreeAtom`] instead, the convention of FHI-aims.
 ///
 /// For a neutral atom (`q == 0`) of element `z`, the returned closure solves the
 /// isolated atom at the origin in `bs` with multiplicity

@@ -3333,8 +3333,7 @@ pub struct RpaCfg {
     ///            Post-G8 (live free-atom SCF, no hardcoded vol_free table),
     ///            MBD screening modestly improves TS's worst case (SiH4 at
     ///            aug-cc-pVTZ: TS +28.7% vs DOSD, MBD +24.3%) rather than
-    ///            making it worse — see docs/VALIDATION.md's "MBD@TS
-    ///            screening" row for the full 10-molecule resweep. Residual
+    ///            making it worse. Residual
     ///            error remains real: screening a still-imperfect free-atom
     ///            reference for soft covalent atoms can't fully repair it.
     ///
@@ -3512,8 +3511,7 @@ pub struct GwCfg {
     /// molecules. That is now REFUSED in the library rather than returned, so a
     /// `scissor = 0.0` run on an affected system aborts with an actionable
     /// error naming ~0.3–0.4 Ha as the remedy — see
-    /// `ferric_gw::bse::check_alpha_diagonal_positive` and
-    /// `docs/rpax-negative-diagonal-investigation.md`. The default is left at
+    /// `ferric_gw::bse::check_alpha_diagonal_positive`. The default is left at
     /// 0.0 deliberately: silently substituting a nonzero scissor would change
     /// the physics behind the user's back.
     pub scissor: Option<f64>,
@@ -5347,8 +5345,7 @@ impl ScfCfg {
             // KS-DFT run of its rung-0 iteration budget (measured: benzene/
             // def2-SVP DF-B3LYP walks the whole 5-rung ladder to MaxIter
             // instead of converging on rung 0 the way `ksdft_ladder` does in
-            // ~8s -- see docs/profiles-2026-07-14.md's 2026-07-19 correction
-            // note). `ksdft_ladder` is the KS-DFT-specific sibling: it starts
+            // ~8s). `ksdft_ladder` is the KS-DFT-specific sibling: it starts
             // rung 0 from the caller's own level_shift/max_iter and carries the
             // DFT grid through every rung. `ferric-python`'s run_dft/run_ksdft
             // paths already call `ksdft_ladder` directly (lib.rs) -- this
@@ -14916,7 +14913,7 @@ kind = "rhf"
     /// iterations `ksdft_ladder`'s rung 0 gets. Measured effect: benzene/
     /// def2-SVP DF-B3LYP walked the whole 5-rung `default_ladder_from` escalation
     /// to `MaxIter` instead of converging on rung 0 in ~10 iterations the way
-    /// `ksdft_ladder` does (docs/profiles-2026-07-14.md 2026-07-19 correction).
+    /// `ksdft_ladder` does.
     #[test]
     fn empty_ladder_ksdft_base_dispatches_to_ksdft_ladder() {
         let base = ferric_scf::rhf::RhfConfig::default()

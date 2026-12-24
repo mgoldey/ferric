@@ -1,27 +1,17 @@
 //! Free-atom UKS/RKS-PBE + Becke-volume pipeline check for Z=1..=18.
 //!
 //! `free_atom_ref::ts_free_atom` carries no `vol_free` table for Z≤18 (the
-//! hardcoded entries disagreed 11%–98% with a live calc; see
-//! docs/perf-tasks/G7-verify-vol-free-table.md), so the live free-atom SCF is
-//! the ONLY source of the TS vol_free denominator. This test does not compare
-//! against a table; its job is a **robustness gate**: for every Z=1..=18 at its ground-state
-//! multiplicity, does the live free-atom SCF actually converge and yield a
-//! finite volume? An element that fails here would have TS C6 silently skipped
-//! for any molecule containing it (the honest behavior), so a regression to
-//! "flaky free-atom SCF" is worth catching.
+//! hardcoded entries disagreed 11%–98% with a live calc), so a live free-atom SCF is
+//! the only source of the TS vol_free denominator. That one is the spherical,
+//! non-spin-polarised atom checked by `every_tabulated_element_has_a_spherical_free_atom`;
+//! the UKS atoms of the other tests are the ones behind Hirshfeld charges
+//! (`scf_proatom_provider`).
 //!
-//! It reuses exactly the machinery `ferric-cli`'s TS-C6 branch uses (see
-//! `crates/ferric-cli/src/lib.rs` around the "Compute free-atom vol_free"
-//! comment): a free neutral-atom SCF at the correct ground-state multiplicity
-//! (UKS-PBE with `fractional_occ: true` for open-shell atoms to avoid the
-//! degenerate-p-shell GGA oscillation, RHF-PBE for closed shells), followed by
-//! `atomic_effective_volumes_becke` on the resulting density. For a single
-//! isolated atom the Becke partition weight is 1 everywhere (no neighbors), so
-//! this computes exactly `v_free = ∫ ρ_atom(r) |r|³ dr` — the TS vol_free
-//! denominator.
-//!
-//! See docs/vol-free-verification.md (the G7 result table + per-element
-//! verdicts + root-cause dig + the G8 disposition update).
+//! `free_atom_scf_converges_z1_18_pbe` is a robustness gate for those: for every
+//! Z=1..=18 at its ground-state multiplicity, does the free-atom SCF (UKS-PBE
+//! with `fractional_occ: true` for open-shell atoms, RKS-PBE for closed shells)
+//! converge and yield a finite volume? The Becke weight of a single atom is 1,
+//! so `atomic_effective_volumes_becke` gives `∫ ρ_atom(r) |r|³ dr`.
 //!
 //!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test free_atom_volumes_pbe \
 //!     --release -- --nocapture --ignored
@@ -32,12 +22,9 @@
 //!
 //! This file also has a second, smaller `#[ignore]`d test,
 //! `diagnose_becke_vs_hirshfeld_grid_truncation`, which cross-checks the
-//! primary test's `atomic_effective_volumes_becke` (unbounded Becke-Lebedev
-//! quadrature) against `atomic_effective_volumes_hirshfeld` (the fixed
-//! 6-Bohr-margin real-space cubic grid `ferric-cli`'s actual free-atom TS
-//! fallback uses) on 6 representative elements, to separate "disagreement
-//! is a grid/truncation artifact" from "disagreement is a real difference
-//! vs the table" (see docs/vol-free-verification.md "Reading the pattern").
+//! primary test's `atomic_effective_volumes_becke` against
+//! `atomic_effective_volumes_hirshfeld` on 6 representative elements. Both use
+//! the same atom-centred Becke-Lebedev grid.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -106,18 +93,8 @@ fn pbe_vol_free(z: usize, basis_name: &str) -> Option<f64> {
 #[ignore] // slow: 18 free-atom UKS-PBE solves at aug-cc-pVDZ; run explicitly.
 fn free_atom_scf_converges_z1_18_pbe() {
     println!(
-        "\nRobustness gate: does the live free-atom UKS/RKS-PBE + Becke-volume \
+        "\nRobustness gate: does the free-atom UKS/RKS-PBE + Becke-volume \
          pipeline converge and yield a finite v_free for every Z=1..=18?"
-    );
-    println!(
-        "The hardcoded vol_free table was removed (G8) — this live SCF is now \
-         the ONLY source of the TS vol_free denominator, so an element that \
-         fails here would have TS C6 silently skipped for any molecule \
-         containing it. Reuses the exact SCF convention ferric-cli/src/lib.rs \
-         uses (xc=PBE, fractional_occ for open shells, mom_after_iter=5, Becke \
-         partition; single free atom => Becke w=1 everywhere, so this is exactly \
-         v_free = integral rho(r) |r|^3 dr). Also prints the G7 aug-cc-pVTZ \
-         reference volumes for the record (docs/vol-free-verification.md)."
     );
     println!();
     println!(
@@ -169,10 +146,8 @@ fn free_atom_scf_converges_z1_18_pbe() {
 
     assert!(
         failed.is_empty(),
-        "live free-atom SCF failed to yield a finite volume for {:?} — TS C6 \
-         would be silently skipped for molecules containing these elements; \
-         fix the convergence issue (mirror the O/S/Si fractional_occ+MOM fix) \
-         rather than accepting a gap",
+        "free-atom SCF failed to yield a finite volume for {:?}: Hirshfeld charges of \
+         molecules containing these elements would fall back to Slater proatoms",
         failed.iter().map(|z| symbol(*z)).collect::<Vec<_>>()
     );
 }
@@ -189,8 +164,8 @@ fn free_atom_scf_converges_z1_18_pbe() {
 /// 6-Bohr lattice that would is reachable as
 /// `atomic_effective_volumes_hirshfeld_on_grid` on `hirshfeld_volume_grid`,
 /// and the `Becke<->Hirsh%` column below would need to call that to measure it.
-/// It is a cheap agreement probe; it carries no conclusion about the vol_free
-/// table (see docs/vol-free-verification.md for that).
+/// It is a cheap agreement probe; it carries no conclusion about published
+/// free-atom volumes.
 #[test]
 #[ignore] // slow: 6 free-atom UKS-PBE solves at aug-cc-pVTZ; diagnostic only.
 fn diagnose_becke_vs_hirshfeld_grid_truncation() {
@@ -243,4 +218,44 @@ fn diagnose_becke_vs_hirshfeld_grid_truncation() {
             z, sym, v_becke, v_hirsh, gap
         );
     }
+}
+
+/// PBE/def2-SVP volumes (Bohr³) of the spherical free atoms of H to Xe from an
+/// independent solver on PySCF integrals (`spherical_atom.py`, ECPs from Rb on).
+const PYSCF_SPHERICAL: [f64; 54] = [
+    8.304, 3.703, 102.597, 61.428, 46.321, 33.378, 24.874, 19.952, 16.151, 13.26, 119.19, 104.735,
+    111.221, 95.585, 79.632, 68.838, 59.071, 50.864, 228.535, 218.958, 187.42, 164.899, 147.58,
+    111.987, 122.076, 112.217, 103.784, 96.462, 75.154, 84.37, 111.655, 110.004, 102.534, 96.957,
+    89.891, 82.816, 270.833, 277.578, 249.547, 222.491, 178.847, 161.644, 168.427, 136.055,
+    127.366, 87.823, 110.875, 120.604, 163.601, 165.995, 161.086, 156.334, 148.663, 145.117,
+];
+
+/// Every element the TS table covers has a converged free atom with the right
+/// volume. An element that fails here loses its TS C6 and MBD energy.
+#[test]
+#[ignore = "54 atoms with four-centre J; run in release"]
+fn every_tabulated_element_has_a_spherical_free_atom() {
+    let ctx = ParallelContext::default();
+    let bs = basis::bundled("def2-svp").unwrap();
+    let config = RhfConfig::default().with_xc("PBE");
+    let mut failed = Vec::new();
+    for (i, &reference) in PYSCF_SPHERICAL.iter().enumerate() {
+        let z = i + 1;
+        let v = ferric_rpa::dispersion::live_free_atom_volume(
+            &ctx,
+            z,
+            &bs,
+            Operator::coulomb(),
+            &config,
+        );
+        println!("Z={z}: {v:?}, PySCF {reference}");
+        // The references are printed to 1e-3 Bohr³ (1.4e-4 of He).
+        if !v.is_ok_and(|v| (v / reference - 1.0).abs() < 3e-4) {
+            failed.push(z);
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "wrong or missing free atoms: Z = {failed:?}"
+    );
 }

@@ -1,14 +1,21 @@
 # Appendix D: The semiempirical interface (xTB) {#appendix-d}
 
-<!-- status: gap; registry: xtb -->
+<!-- status: ready; registry: xtb -->
 
 ferric can call the GFN family of semiempirical methods through the `xtb`
 library, for conformer screening and for relaxing a structure before a
 first-principles calculation. The methods themselves are not part of ferric:
 ferric passes a molecule across a C interface and takes back an energy, a
 gradient and partial charges. This appendix describes that interface. It
-derives nothing, and it has no machine-checked equation; the gap status in the
-header records that.
+derives nothing and has no machine-checked equation: the equations are in the
+papers below, and `testdata/derivations/registry.json` lists xTB under
+`external` for that reason.
+
+| Method | Primary paper |
+|---|---|
+| GFN2-xTB | C. Bannwarth, S. Ehlert and S. Grimme, J. Chem. Theory Comput. 15, 1652 (2019), doi:10.1021/acs.jctc.8b01176 |
+| GFN1-xTB | S. Grimme, C. Bannwarth and P. Shushkov, J. Chem. Theory Comput. 13, 1989 (2017), doi:10.1021/acs.jctc.7b00118 |
+| GFN-FF | S. Spicher and S. Grimme, Angew. Chem. Int. Ed. 59, 15665 (2020), doi:10.1002/anie.202004239 |
 
 | Entry point | Location |
 |---|---|

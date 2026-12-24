@@ -303,7 +303,7 @@ pub fn build_screened_bov(
     // accumulation into a full-naux `raw_full` for EVERY aux shell, deciding
     // which shells to keep only afterward — so the O(nvir) work ran on
     // screened-out shells too. That made the sparse path 10-50× slower than
-    // dense (docs/spikes/sparse-pdep-scaling.md).
+    // dense.
     //
     // Now we genuinely separate the two passes and let the cheap one gate the
     // expensive one:

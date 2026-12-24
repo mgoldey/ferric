@@ -282,11 +282,6 @@ CASES = [
                 "w_q = da @ v @ da + pc @ v @ pc",
                 "FAIL [orthonormality-term]",
             ),
-            (
-                "lattice = np.tile(-fixed.sum(axis=0) / n, (n, 1))",
-                "lattice = np.tile(0.0 * fixed.sum(axis=0) / n, (n, 1))",
-                "FAIL [lattice-term]",
-            ),
         ],
     ),
     (
@@ -299,8 +294,8 @@ CASES = [
                 "FAIL [volume-point-terms]",
             ),
             (
-                "radial = -3.0 * dv * rho",
-                "radial = -2.0 * dv * rho",
+                "radial = -3.0 * wg * rho",
+                "radial = -2.0 * wg * rho",
                 "FAIL [volume-gradient-vs-fd]",
             ),
             (
@@ -314,8 +309,13 @@ CASES = [
                 "FAIL [pipeline-uks]",
             ),
             (
-                'terms["lattice"][:] = -terms["volume"].sum(axis=0) / 3.0',
-                'terms["lattice"][:] = terms["volume"].sum(axis=0) / 3.0',
+                "ride += np.einsum(",
+                "ride += 0.0 * np.einsum(",
+                "FAIL [volume-gradient-vs-fd]",
+            ),
+            (
+                "np.add.at(ride, home, -t.sum(axis=1))",
+                "np.add.at(ride, home, 0.0 * t.sum(axis=1))",
                 "FAIL [pipeline-rks]",
             ),
         ],
@@ -332,9 +332,19 @@ CASES = [
                 "FAIL [hydrogenic-exponent]",
             ),
             (
-                'EPS = mp.mpf("1e-12")',
-                'EPS = mp.mpf("1e-60")',
-                "FAIL [isolated-atom-floor]",
+                'FLOOR = mp.mpf("0")',
+                'FLOOR = mp.mpf("1e-12")',
+                "FAIL [isolated-atom]",
+            ),
+            (
+                "return sp.Rational(1, 2 * l + 1)",
+                "return sp.Integer(1 if m == 0 else 0)",
+                "FAIL [spherical-shell]",
+            ),
+            (
+                "return sum(blocks, sp.zeros(*blocks[0].shape)) / len(blocks)",
+                "return blocks[len(blocks) // 2]",
+                "FAIL [averaged-fock]",
             ),
         ],
     ),
@@ -348,6 +358,8 @@ CASES = [
                 "FAIL [curvature]",
             ),
             ("INVPHI = 0.6180339887498949", "INVPHI = 0.6", "FAIL [search-steps]"),
+            ("< tol and changes", "< tol", "FAIL [no-root]"),
+            ("(b - a) < tol and", "len(evals) < max_evals and", "FAIL [cap-flag]"),
             ("if fc < fd:", "if fc > fd:", "FAIL [best-in-bracket]"),
             (
                 "return coul[i, j] - exch[i, j]",

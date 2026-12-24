@@ -1151,7 +1151,7 @@ pub fn default_ladder_from(base: &RhfConfig) -> Vec<Rung> {
 /// caller's `base` (so `xc`, `dft_grid`, `nlc_grid`, and any explicit DF-JK aux
 /// survive) and layers on the same 0 → 0.5 → 1.0 level-shift escalation plus
 /// stall/divergence early-abort. It fixes the DF-B3LYP DIIS limit-cycle
-/// (docs/profiles-2026-07-14.md finding (2)) the exact same way the virtual-
+/// (benzene/def2-SVP) the exact same way the virtual-
 /// block level shift fixes closed-shell heavy-atom RHF divergence: KS-DFT
 /// closed-shell IS `solve_rhf` with `cfg.xc = Some(...)`, so the shift damps
 /// the same overshooting orbital rotation.
@@ -1390,8 +1390,8 @@ mod tests {
         assert!(!l[2].restart, "rung 2 must inherit density");
     }
 
-    /// KS-DFT (B3LYP) via the level-shift ladder: benzene/def2-SVP, the
-    /// workload from docs/profiles-2026-07-14.md finding (2).
+    /// KS-DFT (B3LYP) via the level-shift ladder: benzene/def2-SVP, which
+    /// limit-cycles in DIIS without a shift.
     ///
     /// KS-DFT closed-shell IS `solve_rhf` with `cfg.xc = Some(...)`, so the same
     /// virtual-block level-shift ladder that fixes heavy-atom RHF divergence

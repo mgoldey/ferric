@@ -1,6 +1,6 @@
 //! Index layout: permutations, the spatial curve and sorted index sets.
 //!
-//! Design: `docs/design/ordering-sparsity.md` §4.1–4.3. The pieces are generic
+//! The pieces are generic
 //! (no basis or orbital types); methods supply the points and sizes.
 //!
 //! * [`Permutation`](crate::layout::Permutation): a bijection held both ways, block expansion

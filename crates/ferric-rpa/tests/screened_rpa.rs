@@ -364,11 +364,10 @@ fn naphthalene_g6_probe() {
     );
 }
 
-/// G6 MEASURED DEAD-END (see docs/pdep-boys-laplace-scaling.md "G6" section and
-/// docs/open-work-triage-2026-07-14-open.md #38): on n-hexane the distance
+/// G6 MEASURED DEAD-END: on n-hexane the distance
 /// pre-filter prunes NOTHING at any usable radius, so it cannot speed sparse-RPA
 /// up. This test pins that measured fact so a future change that *did* start
-/// pruning here would flip it and force a re-read of the analysis.
+/// pruning here would flip it and force a re-read of the root cause below.
 ///
 /// Root cause, measured (`FERRIC_G6_PROBE=1`): at thresh=1e-4 the *exact*
 /// pass-1 metric `|p_ii[P]|` already retains 100% of aux functions
@@ -421,7 +420,7 @@ fn n_hexane_dist_cutoff_is_measured_noop_at_production_radius() {
         sb_cut.total_retained, sb_inf.total_retained,
         "distance cutoff changed n-hexane retention — the measured dead-end (exact \
          metric keeps 100%, envelope can only prune a subset of that) would be broken; \
-         re-read docs/pdep-boys-laplace-scaling.md G6"
+         see this test's doc comment"
     );
     assert_eq!(
         sb_cut.p_lists, sb_inf.p_lists,

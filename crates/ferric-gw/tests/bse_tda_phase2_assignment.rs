@@ -7,10 +7,9 @@
 //! (`testdata/reference/thiel_set_subset.json`) and the raw ferric stdout for
 //! all ten molecules (`benchmarks/bse-tda-pilot/phase2-logs/*.log`) — and
 //! recomputes the MAE/MSE from scratch. It runs NO quantum chemistry: the
-//! aug-cc-pVDZ sweep behind those logs is expensive and was already done (see
-//! `docs/bse-tda-phase2-results.md`), and the defect being fixed here is in
-//! the ASSIGNMENT, not in the computed roots. Re-running the SCF/GW/BSE would
-//! not change a single computed (Ω, f) pair.
+//! aug-cc-pVDZ sweep behind those logs is expensive and was already
+//! done, and the defect being fixed here is in the ASSIGNMENT,
+//! not in the computed roots. Re-running the SCF/GW/BSE would not change a single computed (Ω, f) pair.
 //!
 //! What it pins:
 //!
@@ -179,15 +178,13 @@ fn naive_baseline_still_reproduces_the_published_0_482_ev() {
     );
 }
 
-/// The DEFECT, pinned — and a correction to the published caveat.
-///
-/// `docs/bse-tda-phase2-results.md` (and the VALIDATION.md row quoting it)
-/// says "all three N-heterocycles (pyrazine/pyridine/pyrimidine) have two
+/// The DEFECT, pinned — and a correction to the caveat first published with
+/// the benchmark, which
+/// said "all three N-heterocycles (pyrazine/pyridine/pyrimidine) have two
 /// reference states collapsing onto one ferric root". That UNDERCOUNTS:
 /// CYCLOPROPENE collapses too. Its two reference states (1¹B1 at 6.671 eV and
 /// 1¹B2 at 6.729 eV) are both nearest to the same computed root n=1 at 6.997
-/// eV — visible in that doc's OWN per-molecule table, which lists "n=1, 6.997"
-/// on both cyclopropene rows, but not carried into the prose caveat.
+/// eV — the caveat missed it.
 ///
 /// So the naive heuristic is non-injective on FOUR of ten molecules, not
 /// three. This test pins the true set; it was written asserting the

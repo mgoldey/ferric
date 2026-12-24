@@ -513,12 +513,10 @@
       0.0015362471408698311
     ]
   ],
-  "volume_ferric_none_lattice": 32.40997030113163,
-  "volume_weight_one_lattice": 32.4099703116559,
+  "volume_lattice": 32.4099703116559,
   "volume_dense_grid": 32.42047825374484,
   "measurements": {
-    "floor_loss_rel": 3.247231508808881e-10,
-    "lattice_vs_dense_rel": -0.0003241146700849911
+    "lattice_vs_dense_rel": -0.00032411434546708584
   },
   "provenance": {
     "code": "PySCF + numpy",

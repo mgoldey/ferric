@@ -396,7 +396,9 @@ two committed pieces:
 (`book/src/<page>.md#<label>` and the script); `test_derivation_registry.py`
 checks that each exists and that the script has a runner. A new method lands
 with both pieces in the same PR. A change to a method's working equations
-updates both. The `wiki/` notes are working notes, not the record: a
+updates both. A method whose equations live in another program that ferric only
+calls (xTB) goes under `external` instead, with the program, the binding and the
+primary papers. The `wiki/` notes are working notes, not the record: a
 derivation counts only once it is in a committed book section.
 
 The crate layout and cross-cutting conventions (threading, determinism,

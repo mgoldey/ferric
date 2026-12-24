@@ -376,9 +376,13 @@ pub struct OmegaTuneResult {
     pub j: f64,
     /// Every evaluation, in the order the golden-section search made them.
     pub evals: Vec<OmegaEval>,
-    /// Whether the bracket narrowed below `omega_tol` before `max_evals`
-    /// evaluations were spent.
+    /// Whether the search found a root of J to within `omega_tol`: the final
+    /// bracket is narrower than `omega_tol` and J changes sign over the
+    /// evaluations. When `false`, `search_warning` says which part failed.
     pub converged: bool,
+    /// Why `converged` is `false`, `None` when it is `true`. `omega` and `j`
+    /// are still the best evaluation.
+    pub search_warning: Option<String>,
     /// Human-readable account of every evaluation whose cation changed
     /// branch, `None` when the check found nothing (or was disabled — read
     /// [`OmegaTuneConfig::branch_tol`] to tell those apart). A J curve with
@@ -413,6 +417,7 @@ impl OmegaTuneResult {
     fn warning_suffix(&self) -> String {
         let mut out = String::new();
         for (tag, w) in [
+            ("SEARCH", &self.search_warning),
             ("BRANCH", &self.branch_warning),
             ("STABILITY", &self.stability_warning),
         ] {
@@ -769,7 +774,77 @@ fn branch_warning_for(
     ))
 }
 
+const INVPHI: f64 = 0.618_033_988_749_894_9;
+
+/// Golden-section minimization of `f` on `[lo, hi]`: the width of the final
+/// bracket, below `tol` unless `max_evals` calls were spent first. `f` is
+/// always called twice; the caller keeps the evaluations.
+fn golden_section(
+    (lo, hi): (f64, f64),
+    tol: f64,
+    max_evals: usize,
+    mut f: impl FnMut(f64) -> Result<f64, FerricError>,
+) -> Result<f64, FerricError> {
+    let (mut a, mut b) = (lo, hi);
+    let mut c = b - (b - a) * INVPHI;
+    let mut d = a + (b - a) * INVPHI;
+    let mut fc = f(c)?;
+    let mut fd = f(d)?;
+    let mut n = 2;
+    while (b - a) >= tol && n < max_evals {
+        if fc < fd {
+            b = d;
+            d = c;
+            fd = fc;
+            c = b - (b - a) * INVPHI;
+            fc = f(c)?;
+        } else {
+            a = c;
+            c = d;
+            fc = fd;
+            d = a + (b - a) * INVPHI;
+            fd = f(d)?;
+        }
+        n += 1;
+    }
+    Ok(b - a)
+}
+
+/// Why a finished search is not a root of J to within `omega_tol`, or `None`
+/// when it is. `js` holds J at every evaluation, `width` is the final bracket.
+fn search_warning_for(
+    js: &[f64],
+    best: &OmegaEval,
+    width: f64,
+    cfg: &OmegaTuneConfig,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if width >= cfg.omega_tol {
+        parts.push(format!(
+            "stopped after {} evaluations with a bracket of {width:.3e} Bohr⁻¹, above \
+             omega_tol = {:.3e}; raise max_evals",
+            js.len(),
+            cfg.omega_tol
+        ));
+    }
+    if js.iter().all(|&j| j > 0.0) || js.iter().all(|&j| j < 0.0) {
+        parts.push(format!(
+            "J has the same sign at every evaluated ω, so no root was found in [{}, {}]; \
+             ω* = {:.6} only has the smallest |J| = {:.3e} Ha; widen the bracket",
+            cfg.omega_lo,
+            cfg.omega_hi,
+            best.omega,
+            best.j.abs()
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
 /// Golden-section minimization of |J(ω)| over the bracket.
+///
+/// The evaluated ω with the smallest |J| is always returned. `converged` is
+/// `true` only when it is a root of J to within `omega_tol`;
+/// [`OmegaTuneResult::search_warning`] gives the reason otherwise.
 ///
 /// With [`OmegaTuneConfig::continuation`] on (it is OFF by default), each
 /// evaluation after the first is seeded from the nearest already-evaluated ω;
@@ -800,11 +875,7 @@ pub fn tune_omega(
     let mut seeds: Vec<OmegaSeedState> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
 
-    let f = |w: f64,
-             evals: &mut Vec<OmegaEval>,
-             seeds: &mut Vec<OmegaSeedState>,
-             warnings: &mut Vec<String>|
-     -> Result<f64, FerricError> {
+    let abs_j = |w: f64| -> Result<f64, FerricError> {
         let near = {
             let done: Vec<f64> = seeds.iter().map(|s| s.omega).collect();
             nearest_evaluated(&done, w)
@@ -828,37 +899,22 @@ pub fn tune_omega(
         seeds.push(carry);
         Ok(e.j.abs())
     };
-    const INVPHI: f64 = 0.618_033_988_749_894_9;
-    let (mut a, mut b) = (cfg.omega_lo, cfg.omega_hi);
-    let mut c = b - (b - a) * INVPHI;
-    let mut d = a + (b - a) * INVPHI;
-    let mut fc = f(c, &mut evals, &mut seeds, &mut warnings)?;
-    let mut fd = f(d, &mut evals, &mut seeds, &mut warnings)?;
-    let mut converged = false;
-    while evals.len() < cfg.max_evals {
-        if (b - a) < cfg.omega_tol {
-            converged = true;
-            break;
-        }
-        if fc < fd {
-            b = d;
-            d = c;
-            fd = fc;
-            c = b - (b - a) * INVPHI;
-            fc = f(c, &mut evals, &mut seeds, &mut warnings)?;
-        } else {
-            a = c;
-            c = d;
-            fc = fd;
-            d = a + (b - a) * INVPHI;
-            fd = f(d, &mut evals, &mut seeds, &mut warnings)?;
-        }
-    }
+    let width = golden_section(
+        (cfg.omega_lo, cfg.omega_hi),
+        cfg.omega_tol,
+        cfg.max_evals,
+        abs_j,
+    )?;
     let best = evals
         .iter()
         .cloned()
         .min_by(|x, y| x.j.abs().partial_cmp(&y.j.abs()).expect("NaN J"))
         .expect("at least two evaluations");
+    let js: Vec<f64> = evals.iter().map(|e| e.j).collect();
+    let search_warning = search_warning_for(&js, &best, width, cfg);
+    if let Some(m) = &search_warning {
+        eprintln!("tune_omega: {m}");
+    }
     let stability_warning = stability_report(&evals, &best)?;
     let branch_warning = if warnings.is_empty() {
         None
@@ -869,7 +925,8 @@ pub fn tune_omega(
         omega: best.omega,
         j: best.j,
         evals,
-        converged,
+        converged: search_warning.is_none(),
+        search_warning,
         branch_warning,
         stability_warning,
     })
@@ -970,6 +1027,24 @@ mod tests {
         }
     }
 
+    fn eval_at(omega: f64, cation_stability: CationStability) -> OmegaEval {
+        OmegaEval {
+            omega,
+            eps_homo: 0.0,
+            ip_delta_scf: 0.0,
+            j: 0.0,
+            e_cation: 0.0,
+            e_neutral: 0.0,
+            cation_s_squared: 0.75,
+            cation_spin_asymmetry: 0.0,
+            seed: OmegaSeed::Default,
+            cation_iterations: 1,
+            neutral_iterations: 1,
+            branch_changed: false,
+            cation_stability,
+        }
+    }
+
     /// Only a PROVEN saddle is a saddle and only a PROVEN minimum is stable:
     /// not-analysed, not-checked, marginal and indeterminate are neither.
     #[test]
@@ -996,27 +1071,76 @@ mod tests {
         assert_eq!(CationStability::NotChecked.lambda_min(), None);
     }
 
+    /// The search with an analytic J: evaluations of J, best point, width.
+    fn search(cfg: &OmegaTuneConfig, j: impl Fn(f64) -> f64) -> (Vec<f64>, OmegaEval, f64) {
+        let mut evals = Vec::new();
+        let width = golden_section(
+            (cfg.omega_lo, cfg.omega_hi),
+            cfg.omega_tol,
+            cfg.max_evals,
+            |w| {
+                let mut e = eval_at(w, CationStability::NotChecked);
+                e.j = j(w);
+                evals.push(e);
+                Ok(e.j.abs())
+            },
+        )
+        .unwrap();
+        let best = *evals
+            .iter()
+            .min_by(|x, y| x.j.abs().total_cmp(&y.j.abs()))
+            .unwrap();
+        (evals.iter().map(|e| e.j).collect(), best, width)
+    }
+
+    /// The default bracket and tolerance need 13 evaluations. A cap of exactly
+    /// 13 meets the tolerance and says so; 12 does not and says that. Catches:
+    /// the width tested only before a step, so the last one is never seen.
+    #[test]
+    fn a_tolerance_met_on_the_last_allowed_evaluation_is_met() {
+        for (max_evals, n, met) in [(24, 13, true), (13, 13, true), (12, 12, false)] {
+            let cfg = OmegaTuneConfig {
+                max_evals,
+                ..Default::default()
+            };
+            let (js, best, width) = search(&cfg, |w| 0.5 - w);
+            assert_eq!(js.len(), n, "cap {max_evals}");
+            assert_eq!(width < cfg.omega_tol, met, "cap {max_evals}: {width}");
+            let warning = search_warning_for(&js, &best, width, &cfg);
+            assert_eq!(warning.is_none(), met, "cap {max_evals}: {warning:?}");
+            if let Some(w) = warning {
+                assert!(w.contains("max_evals") && !w.contains("sign"), "{w}");
+            }
+        }
+    }
+
+    /// J without a root in the bracket: the best point is still returned, and
+    /// the outcome says that it is not a root. The root lies past the upper
+    /// end, past the lower end, or nowhere (J with a positive minimum inside).
+    /// Catches: convergence read from the bracket width alone.
+    #[test]
+    fn a_search_without_a_root_says_so() {
+        let cfg = OmegaTuneConfig::default();
+        let cases: [(fn(f64) -> f64, f64); 3] = [
+            (|w| 0.3 * (1.5 - w), 1.0),
+            (|w| 0.3 * (0.05 - w), 0.1),
+            (|w| (w - 0.4).powi(2) + 1e-3, 0.4),
+        ];
+        for (j, nearest) in cases {
+            let (js, best, width) = search(&cfg, j);
+            assert!(width < cfg.omega_tol);
+            assert!((best.omega - nearest).abs() < cfg.omega_tol, "{best:?}");
+            let w = search_warning_for(&js, &best, width, &cfg).expect("no root, no warning");
+            assert!(w.contains("same sign") && !w.contains("max_evals"), "{w}");
+        }
+    }
+
     /// The tuned point on a saddle is refused with ω and λ_min in the text; a
     /// saddle elsewhere and an un-analysable functional are warnings.
     #[test]
     fn stability_report_refuses_saddle_omega_star_and_flags_unknowns() {
-        let mk = |omega: f64, c: CationStability| OmegaEval {
-            omega,
-            eps_homo: 0.0,
-            ip_delta_scf: 0.0,
-            j: 0.0,
-            e_cation: 0.0,
-            e_neutral: 0.0,
-            cation_s_squared: 0.75,
-            cation_spin_asymmetry: 0.0,
-            seed: OmegaSeed::Default,
-            cation_iterations: 1,
-            neutral_iterations: 1,
-            branch_changed: false,
-            cation_stability: c,
-        };
-        let ok = mk(0.4, analysed(StabilityVerdict::Stable, 1e-2));
-        let bad = mk(0.6, analysed(StabilityVerdict::Unstable, -3e-3));
+        let ok = eval_at(0.4, analysed(StabilityVerdict::Stable, 1e-2));
+        let bad = eval_at(0.6, analysed(StabilityVerdict::Unstable, -3e-3));
         let err = stability_report(&[ok, bad], &bad).unwrap_err().to_string();
         assert!(
             err.contains("0.600000") && err.contains("-3.000e-3"),
@@ -1025,11 +1149,11 @@ mod tests {
         assert!(err.contains("0.400000"), "names the stable ω: {err}");
         let w = stability_report(&[ok, bad], &ok).unwrap().unwrap();
         assert!(w.contains("SADDLE") && w.contains("0.600000"), "{w}");
-        let v = mk(0.5, CationStability::NotAnalysed(StabilitySkip::Vv10Kernel));
+        let v = eval_at(0.5, CationStability::NotAnalysed(StabilitySkip::Vv10Kernel));
         let w = stability_report(&[v, v], &v).unwrap().unwrap();
         assert!(w.contains("NOT ANALYSED") && w.contains("VV10"), "{w}");
         assert_eq!(stability_report(&[ok], &ok).unwrap(), None);
-        let off = mk(0.5, CationStability::NotChecked);
+        let off = eval_at(0.5, CationStability::NotChecked);
         assert_eq!(stability_report(&[off], &off).unwrap(), None);
     }
 

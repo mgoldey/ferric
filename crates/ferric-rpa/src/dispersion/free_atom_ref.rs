@@ -7,19 +7,18 @@
 //! `vol_free` = ∫ ρ_atom(r) r³ dr is the free-atom effective Hirshfeld volume
 //! (a.u.). **This quantity is NOT tabulated in the TS paper.** In production TS
 //! implementations (FHI-aims, VASP, ASE) the volume ratio v_eff/v_free is
-//! computed on-the-fly from a PBE/LDA free-atom DFT run; there is no canonical
+//! computed on-the-fly from a free-atom DFT run; there is no canonical
 //! hard-coded table. **ferric follows suit: `vol_free` is `None` for EVERY Z.**
-//! The production TS C6 path (`ferric-cli`'s TS-C6 branch) supplies the
-//! denominator from a live free-atom SCF run on the SAME integration scale
-//! (same xc, same Hirshfeld quadrature) as the molecular volume — the only
-//! ratio that is physically meaningful — and hard-skips TS C6 with a
-//! warning if that live SCF fails, rather than dividing by a hardcoded number.
+//! TS C6 and MBD@rsSCS take the denominator from
+//! `MbdFreeAtomCache`: the spherical, non-spin-polarised atom of
+//! `ferric_scf::properties::SphericalFreeAtom`, in the molecule's basis and on
+//! the quadrature of the molecular volume. If that SCF fails, TS C6 is skipped
+//! with a warning and MBD@rsSCS is an error; no hardcoded number is used.
 //!
-//! Z≤18 `vol_free` is `None` (docs/vol-free-verification.md, G7;
-//! docs/perf-tasks/G8-fix-vol-free-table.md): hardcoded values checked against
+//! Z≤18 `vol_free` is `None`: hardcoded values checked against
 //! ferric's own free-atom UKS/RKS-PBE + Becke-volume pipeline disagreed by
 //! 11%–98% for N, O, F, Ne, Na, Mg, Al, Si, P, S, Cl, Ar (growing with Z), and
-//! TS PRL Table I does not tabulate vol_free. The CLI runs a scale-consistent
+//! TS PRL Table I does not tabulate vol_free. The CLI runs a
 //! live free-atom SCF and has no table fallback, consistent with this repo's
 //! no-silent-fallback / TS-MBD-honesty convention (`ts_atom_params` /
 //! `ts_dynamic_polarizability` / `mbd_screen` hard errors). Nothing in the
@@ -54,7 +53,7 @@ pub fn ts_free_atom(z: usize) -> Option<(f64, f64, Option<f64>)> {
     //                        is skipped with a warning — no fabricated denominator.
     //                        (Z≤18 carry `None`: hardcoded values disagreed
     //                        11%–98% with a live free-atom PBE/Becke calc — see
-    //                        the module doc and docs/vol-free-verification.md.)
+    //                        the module doc.)
     let row = match z {
         1 => (4.500, 6.500, None),       // H
         2 => (1.380, 1.460, None),       // He

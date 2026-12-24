@@ -210,7 +210,7 @@ pub fn unsupported_task_message(task: &str) -> String {
 }
 
 /// Print a one-line epistemic-status warning to stderr if `method` is a
-/// Smoke/Stub-grade `method.kind` per `docs/VALIDATION.md`. No-op (and no
+/// Smoke/Stub-grade `method.kind` in the method table (`methods.rs`). No-op (and no
 /// output) for Proven / Proven (narrow) methods.
 fn warn_if_epistemically_unproven(method: &str) {
     if let Some(text) = epistemic_warning(method) {
@@ -1516,11 +1516,9 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // virtual-block shift instead of silently running to max_iter. `build_ladder`
     // (config.rs) dispatches on `base.xc` -- KS-DFT runs get `ksdft_ladder`
     // (starts from the caller's own max_iter, carries the DFT grid), plain RHF
-    // gets `default_ladder_from` (hard-codes DF-JK, HF-tuned rung budgets). See
-    // docs/profiles-2026-07-14.md finding (2) + its 2026-07-19 correction note
-    // (the CLI's `ksdft` path previously fell through to the HF-tuned ladder,
-    // which starves rung 0 of iterations and walked the whole ladder to
-    // MaxIter instead of converging) + the ksdft_ladder tests in
+    // gets `default_ladder_from` (hard-codes DF-JK, HF-tuned rung budgets). The
+    // HF-tuned ladder starves rung 0 of a KS-DFT run of iterations and walks
+    // the whole ladder to MaxIter; see the ksdft_ladder tests in
     // ferric-scf/src/ladder.rs.
     if rhf_config.symmetry {
         // `Config::validate_symmetry_keys` admitted only kind "rhf"/"ksdft" + energy
@@ -1741,8 +1739,9 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
 
     // Same-basis Hirshfeld proatom: neutral free-atom SCF densities in the
     // molecule's OWN basis and SCF settings, built lazily per call. Shared by
-    // all Hirshfeld consumers (charges, effective volumes, per-atom
-    // polarizability) and by the Python `ferric.hirshfeld_charges` default.
+    // the Hirshfeld charges, the per-atom polarizability and the Python
+    // `ferric.hirshfeld_charges` default. The TS and MBD volume ratios use
+    // their own spherical free atoms (`MbdFreeAtomCache`).
     let proatom = ferric_scf::properties::scf_proatom_provider(ctx, &bs, op, &rhf_config);
 
     // `[dft] dispersion` is admitted only on a Kohn-Sham SCF (guarded above),
@@ -2257,9 +2256,18 @@ struct DispersionCorrection {
     params: String,
     /// Dispersion energy (Hartree), ADDED to the SCF energy.
     energy: f64,
-    /// MBD@rsSCS only: the range-separation β and the Hirshfeld volume ratios
-    /// v_A / v_A^free the TS inputs were scaled by.
-    mbd: Option<(f64, Vec<f64>)>,
+    /// MBD@rsSCS only.
+    mbd: Option<MbdDetails>,
+}
+
+/// What an MBD@rsSCS correction was evaluated with.
+struct MbdDetails {
+    /// The range-separation β.
+    beta: f64,
+    /// The Hirshfeld volume ratios v_A / v_A^free the TS inputs were scaled by.
+    volume_ratios: Vec<f64>,
+    /// The functional of the free atoms behind the ratios.
+    free_atoms: String,
 }
 
 impl DispersionCorrection {
@@ -2278,10 +2286,10 @@ impl DispersionCorrection {
                     scf_energy + self.energy
                 );
             }
-            Some((beta, _)) => {
+            Some(m) => {
                 println!(
-                    "  E(MBD@rsSCS) = {:+.10} Hartree [beta: {beta}, functional: {}]",
-                    self.energy, self.params
+                    "  E(MBD@rsSCS) = {:+.10} Hartree [beta: {}, functional: {}, free atoms: {}]",
+                    self.energy, m.beta, self.params, m.free_atoms
                 );
                 println!(
                     "  energy     = {:.10} Hartree (KS-DFT + MBD@rsSCS)",
@@ -2298,9 +2306,13 @@ impl DispersionCorrection {
             "params": self.params,
             "energy": self.energy,
         });
-        if let (Some((beta, ratios)), Some(obj)) = (&self.mbd, v.as_object_mut()) {
-            obj.insert("beta".to_string(), serde_json::json!(beta));
-            obj.insert("volume_ratios".to_string(), serde_json::json!(ratios));
+        if let (Some(m), Some(obj)) = (&self.mbd, v.as_object_mut()) {
+            obj.insert("beta".to_string(), serde_json::json!(m.beta));
+            obj.insert(
+                "volume_ratios".to_string(),
+                serde_json::json!(m.volume_ratios),
+            );
+            obj.insert("free_atoms".to_string(), serde_json::json!(m.free_atoms));
         }
         v
     }
@@ -2367,7 +2379,11 @@ fn dispersion_correction(
                         model: "MBD@rsSCS",
                         params: functional,
                         energy: r.energy,
-                        mbd: Some((mcfg.beta, r.volume_ratios)),
+                        mbd: Some(MbdDetails {
+                            beta: mcfg.beta,
+                            volume_ratios: r.volume_ratios,
+                            free_atoms: cache.functional().to_string(),
+                        }),
                     })
                 }
             }
@@ -2447,7 +2463,11 @@ impl DispersionGradientModel {
                     model: "MBD@rsSCS",
                     params: functional.clone(),
                     energy: r.energy,
-                    mbd: Some((mcfg.beta, r.volume_ratios)),
+                    mbd: Some(MbdDetails {
+                        beta: mcfg.beta,
+                        volume_ratios: r.volume_ratios,
+                        free_atoms: cache.functional().to_string(),
+                    }),
                 };
                 Ok((c, g))
             }
@@ -8070,8 +8090,8 @@ fn run_tdhf_static_polarizability(
     let (mol, prep) = (sys.mol(), sys.basis());
     // RPAx@KS static (omega=0) polarizability only. SCOPE: this method
     // is deliberately narrow -- static alpha, nothing else. Do not
-    // extend this arm to surface C6/dynamic alpha(iw); docs/VALIDATION.md
-    // records a validated negative result for that extension of this
+    // extend this arm to surface C6/dynamic alpha(iw):
+    // site/src/reference/validation.md records a negative result for that extension of this
     // exact kernel (C6 stays ~63% low regardless of gap, worse than
     // ferric's production dRPA/PDEP C6 pipeline). See
     // ferric_gw::bse::run_rpax_static_polarizability's doc comment.
@@ -9040,9 +9060,9 @@ fn print_frequency_energy(
                     "  E(D3BJ)           = {:+.10} Hartree [params: {}]",
                     d.energy, d.params
                 ),
-                Some((beta, _)) => println!(
-                    "  E(MBD@rsSCS)      = {:+.10} Hartree [beta: {beta}, functional: {}]",
-                    d.energy, d.params
+                Some(m) => println!(
+                    "  E(MBD@rsSCS)      = {:+.10} Hartree [beta: {}, functional: {}, free atoms: {}]",
+                    d.energy, m.beta, d.params, m.free_atoms
                 ),
             }
             match res.hessian_source {

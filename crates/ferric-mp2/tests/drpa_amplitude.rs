@@ -1,8 +1,8 @@
 //! Anchors for the amplitude-threshold dRPA (Rust port of
 //! scripts/amplitude_rpa_proto.py). The formulation identities behind these
 //! bars are PROVED in book/src/18-rpa/01-drpa-three-ways.md and 06-local-drpa.md
-//! (Riccati ≡ plasmon exactly; rotation invariance; first-order error
-//! structure), so a failure here is an implementation bug by construction.
+//! (Riccati ≡ plasmon exactly; rotation invariance), so a failure here is an
+//! implementation bug by construction.
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -156,8 +156,9 @@ fn mutated_virtual_space_fails_the_anchor() {
     assert!(de > 1e-7, "mutation NOT detected: |dE|={de:.3e}");
 }
 
-/// Masked-solve behavior: converges, error one-sided (under-correlation)
-/// and — per the proof notebook — expected ~linear in ε; iteration count
+/// Masked-solve behavior: converges, and the error of this molecule is
+/// one-sided (under-correlation), the sign of the leading term of the error,
+/// which is second order in the dropped couplings; iteration count
 /// must NOT grow when the mask tightens (masking removes ring coupling,
 /// measured in the Python rig).
 #[test]

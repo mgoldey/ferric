@@ -1,5 +1,5 @@
 {
-  "_doc": "Derivations registry (CONTRIBUTING.md, 'Every method has a derivation and a sympy proof'). routes: every derived CLI kind, analytic optimize/frequencies arm, CLI task = \"md\" kind (md:<kind>, from MD_KINDS) and Python entry point -> method ids. methods: book sections (book/src/<page>.md#<label>) plus sympy scripts, each run by a test under crates/ferric-python/tests. gaps: methods missing a piece, with the reason. Checked by crates/ferric-python/tests/test_derivation_registry.py.",
+  "_doc": "Derivations registry (CONTRIBUTING.md, 'Every method has a derivation and a sympy proof'). routes: every derived CLI kind, analytic optimize/frequencies arm, CLI task = \"md\" kind (md:<kind>, from MD_KINDS) and Python entry point -> method ids. methods: book sections (book/src/<page>.md#<label>) plus sympy scripts, each run by a test under crates/ferric-python/tests. gaps: methods missing a piece, with the reason. external: methods whose equations live in another program that ferric only calls, with the program, the binding, the book section that describes it and the primary papers. Checked by crates/ferric-python/tests/test_derivation_registry.py.",
   "routes": {
     "cli:att-rimp2": [
       "attenuated-mp2",
@@ -2116,12 +2116,32 @@
       ]
     }
   },
-  "gaps": {
+  "external": {
     "xtb": {
-      "reason": "ferric adds no equations over libxtb (built with -Dtblite=disabled); appendix D describes the binding and derives nothing, and there is no sympy proof",
+      "program": "xtb 6.7.1 (libxtb, built with -Dtblite=disabled)",
+      "reason": "ferric passes a molecule to libxtb and takes back an energy, a gradient and charges; it adds no equation of the methods",
+      "binding": "crates/ferric-xtb/src/calculator.rs",
       "book": [
         "book/src/appendix-d-xtb.md#appendix-d"
+      ],
+      "papers": [
+        {
+          "method": "GFN2-xTB",
+          "citation": "Bannwarth, Ehlert and Grimme, J. Chem. Theory Comput. 15, 1652 (2019)",
+          "doi": "10.1021/acs.jctc.8b01176"
+        },
+        {
+          "method": "GFN1-xTB",
+          "citation": "Grimme, Bannwarth and Shushkov, J. Chem. Theory Comput. 13, 1989 (2017)",
+          "doi": "10.1021/acs.jctc.7b00118"
+        },
+        {
+          "method": "GFN-FF",
+          "citation": "Spicher and Grimme, Angew. Chem. Int. Ed. 59, 15665 (2020)",
+          "doi": "10.1002/anie.202004239"
+        }
       ]
     }
-  }
+  },
+  "gaps": {}
 }
