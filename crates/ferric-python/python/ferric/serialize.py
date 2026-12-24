@@ -339,7 +339,14 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "velocities"
         ),
     ),
+    "MemoryCharge": _s("bytes"),
     "MemoryPlan": _s("budget_bytes label peak_bytes remaining_bytes"),
+    "MemoryPool": _s(
+        (
+            "available_bytes capacity_bytes counted_bytes outstanding_bytes "
+            "over_budget_bytes peak_bytes reservable_bytes"
+        ),
+    ),
     "MetricFactor": _s("kind matrix rows"),
     "MmTopology": _s(""),
     "Mp2VResult": _s(

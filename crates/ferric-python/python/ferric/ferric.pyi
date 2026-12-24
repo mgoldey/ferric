@@ -12155,6 +12155,49 @@ def canonical_orbitals(
 # (panels, read_rows, to_numpy) are copies. A Python producer runs with the
 # GIL held, one panel at a time (it serializes).
 
+class MemoryPool:
+    """A ledger of what is allocated now against one capacity, separate from the
+    pool of a running calculation. ``reserve`` raises when the bytes do not fit,
+    ``try_reserve`` returns ``None``, and ``count`` debits memory that is held
+    either way: it shows in ``peak_bytes``, turns ``try_reserve`` away and refuses
+    no ``reserve``. Passing the capacity that way prints one warning."""
+
+    def __init__(self, capacity_bytes: int) -> None: ...
+    def reserve(self, label: str, bytes: int) -> MemoryCharge:
+        """Debit ``bytes`` or raise ``MemoryBudgetError`` with the breakdown."""
+        ...
+    def try_reserve(self, label: str, bytes: int) -> MemoryCharge | None: ...
+    def count(self, label: str, bytes: int) -> MemoryCharge:
+        """Debit ``bytes`` whatever is left."""
+        ...
+    @property
+    def capacity_bytes(self) -> int: ...
+    @property
+    def available_bytes(self) -> int: ...
+    @property
+    def reservable_bytes(self) -> int:
+        """What a ``reserve`` can still take: ``available_bytes`` without the
+        counted bytes held against it."""
+        ...
+    @property
+    def outstanding_bytes(self) -> int: ...
+    @property
+    def counted_bytes(self) -> int: ...
+    @property
+    def peak_bytes(self) -> int: ...
+    @property
+    def over_budget_bytes(self) -> int | None:
+        """The most needed when the total passed the capacity, else ``None``."""
+        ...
+
+class MemoryCharge:
+    """Bytes debited from a :class:`MemoryPool`, given back by ``release()`` or
+    when the object goes away."""
+
+    @property
+    def bytes(self) -> int: ...
+    def release(self) -> None: ...
+
 class MemoryPlan:
     """A memory budget and the allocations declared against it (f64
     elements). ``budget_bytes=None`` resolves the budget as a driver does.
