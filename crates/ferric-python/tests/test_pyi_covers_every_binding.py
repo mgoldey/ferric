@@ -86,7 +86,8 @@ def stub() -> str:
 
 
 def _exported_functions(src: str) -> list[str]:
-    names = re.findall(r"wrap_pyfunction!\(\s*(\w+)", src)
+    # `wrap_pyfunction!(f, m)` or `wrap_pyfunction!(module::f, m)`: the last segment
+    names = re.findall(r"wrap_pyfunction!\(\s*(?:\w+::)*(\w+)", src)
     return [n for n in names if not n.startswith("_")]
 
 
@@ -141,7 +142,10 @@ def _exported_classes(src: str) -> list[str]:
         if "pyclass" in attrs:
             n = re.search(r'name\s*=\s*"(\w+)"', attrs)
             py_name[rust] = n.group(1) if n else rust
-    classes = [py_name.get(c, c) for c in re.findall(r"add_class::<\s*(\w+)\s*>", src)]
+    classes = [
+        py_name.get(c, c)
+        for c in re.findall(r"add_class::<\s*(?:\w+::)*(\w+)\s*>", src)
+    ]
     # The exception classes are built at module init (src/errors.rs), not
     # with `add_class`; `Kind::X => "NameError"` is where each name is spelled.
     builtin = {"ValueError", "RuntimeError", "NotImplementedError"}
@@ -167,6 +171,8 @@ def test_the_scan_finds_the_module(src):
     assert len(_exported_classes(src)) > 25
     assert "run_rhf" in _exported_functions(src)
     assert "RhfResult" in _exported_classes(src)
+    paths = "wrap_pyfunction!(a::b::f, m) wrap_pyfunction!(g, m)"
+    assert _exported_functions(paths) == ["f", "g"]
     assert "DEFAULT_TEMPERATURE_K" in _exported_constants(src)
 
 
