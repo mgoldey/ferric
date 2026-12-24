@@ -15,6 +15,24 @@ the files only.
 
 ### Changed
 
+- **TS and MBD free atoms are spherical and not spin-polarised, as in FHI-aims.**
+  Both the Hirshfeld weights and the free volumes of the ratios use them. TS C6
+  and MBD@rsSCS energies change; there is no setting for the old convention. A
+  run with exact exchange (Hartree-Fock, hybrids) takes an LDA free atom, also as
+  in FHI-aims. Hirshfeld charges and the RPA polarizability partition keep the
+  spin-polarised atoms. In aug-cc-pVDZ (PySCF prototype; the old column already
+  has the converged volumes of the next entry):
+
+  | | TS C6 old (a.u.) | new | E_MBD old (1e-4 Ha) | new |
+  |---|---|---|---|---|
+  | H2, PBE | 9.17 | 6.28 | -0.894 | -0.801 |
+  | H2O, PBE | 49.14 | 42.47 | -2.463 | -2.409 |
+  | CH4, PBE | 136.77 | 110.32 | -9.530 | -9.611 |
+  | C6H6, PBE | 1993.6 | 1748.0 | -79.82 | -77.48 |
+  | H2, PBE0 | 8.69 | 5.40 | -0.879 | -0.768 |
+  | H2O, PBE0 | 45.61 | 38.36 | -2.435 | -2.376 |
+  | CH4, PBE0 | 132.46 | 103.40 | -9.555 | -9.661 |
+  | C6H6, PBE0 | 1984.4 | 1717.2 | -79.56 | -76.88 |
 - **TS and MBD volume ratios are converged in the density tail, and smooth.** The
   Hirshfeld volumes of the molecule and of the free atoms come from one
   atom-centred grid. Before, a density floor cut the free hydrogen atom (4% of

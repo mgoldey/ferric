@@ -540,7 +540,9 @@ On an SCF density the volume ratios move with the nuclei too. The volumes
 $v_A = \sum_gW_g\,w_A(\mathbf r_g)\rho(\mathbf r_g)|\mathbf r_g - \mathbf R_A|^3$,
 with Hirshfeld weights $w_A = \rho^0_A/\sum_C\rho^0_C$, are the ones of the
 TS $C_6$ path (@sec:casimir-polder-c6-volume-ratio), for the molecule and for
-the free atoms, which are cached per element. Each grid point sits at a fixed
+the free atoms, which are cached per element. The free atoms are spherical and
+not spin-polarised, and they give both $\rho^0_A$ and $v_A^{\mathrm{free}}$.
+Each grid point sits at a fixed
 offset from one nucleus and $W_g$ is its Becke weight. The offsets depend on
 the elements of the molecule only (one radial scale for all atoms,
 @sec:casimir-polder-c6-volume-ratio). Points move with their

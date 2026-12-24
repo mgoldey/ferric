@@ -657,8 +657,10 @@ simple-dftd3, no real-space cutoff is applied (it drops triples beyond
 (range-separated self-consistent screening), added post-SCF. Its per-atom
 inputs are Tkatchenko–Scheffler free-atom α, C6 and R_vdW scaled by Hirshfeld
 volume ratios v_A / v_A^free of the converged SCF density; the free-atom
-volumes come from live free-atom SCFs in the same basis and SCF settings,
-solved for the isolated atom: point charges, external fields, implicit
+volumes come from live free-atom SCFs in the same basis. The free atom is
+spherical and not spin-polarised, the convention of FHI-aims, and takes the
+molecule's functional, or the LDA when that has exact exchange. It is solved
+for the isolated atom: point charges, external fields, implicit
 solvent, polarizable sites and cDFT constraints of the molecular run are not
 applied to it. The
 model itself is described under

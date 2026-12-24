@@ -1077,7 +1077,7 @@ fn free_atom_dfk<R>(f: impl FnOnce() -> R) -> R {
     crate::df_k::with_dfk_metric(crate::df_k::DfkMetricSetting::Eigh, f)
 }
 
-fn run_serial_pool<F, R>(f: F) -> R
+pub(crate) fn run_serial_pool<F, R>(f: F) -> R
 where
     F: FnOnce() -> R + Send,
     R: Send,

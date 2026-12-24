@@ -336,6 +336,16 @@ CASES = [
                 'FLOOR = mp.mpf("1e-12")',
                 "FAIL [isolated-atom]",
             ),
+            (
+                "return sp.Rational(1, 2 * l + 1)",
+                "return sp.Integer(1 if m == 0 else 0)",
+                "FAIL [spherical-shell]",
+            ),
+            (
+                "return sum(blocks, sp.zeros(*blocks[0].shape)) / len(blocks)",
+                "return blocks[len(blocks) // 2]",
+                "FAIL [averaged-fock]",
+            ),
         ],
     ),
     (

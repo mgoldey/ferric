@@ -5,8 +5,9 @@
 //! `v_A = ∫ w_A ρ |r − R_A|³` from [`atomic_effective_volumes_hirshfeld`] and
 //! `v_A^free` the same integral on the same atom-centred Becke–Lebedev
 //! quadrature for the isolated neutral atom ([`live_free_atom_volume`]): the
-//! volumes and ratios of the TS C6 path. Both use free-atom SCFs that
-//! [`MbdFreeAtomCache`] solves once per element.
+//! volumes and ratios of the TS C6 path. The weights `w_A` and `v_A^free` come
+//! from the same free atom, spherical and non-spin-polarised
+//! ([`SphericalFreeAtom`]), that [`MbdFreeAtomCache`] solves once per element.
 //!
 //! Why this grid: the `r³` moment of a diffuse atom reaches far out (cutting
 //! it at 6 Bohr loses 24% of a free Li and 2.3% of a free C in aug-cc-pVDZ, PBE),
@@ -63,10 +64,11 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_scf::properties::{proatom_ground_state_mult, scf_proatom_provider, RadialProatom};
-use ferric_scf::rhf::{solve_rhf, RhfConfig};
+use ferric_scf::properties::{
+    scf_proatom_radii, spherically_averaged_proatom, RadialProatom, SphericalFreeAtom,
+};
+use ferric_scf::rhf::RhfConfig;
 use ferric_scf::screening::SchwarzBounds;
-use ferric_scf::uhf::solve_uhf;
 use ndarray::Array2;
 
 use crate::dispersion::mbd_rsscs::{
@@ -76,42 +78,62 @@ use crate::properties::{
     atomic_effective_volumes_hirshfeld, hirshfeld_volume_gradient, ProatomProvider,
 };
 
-/// Free-atom TS volume `v_free` of neutral element `z` in basis `bs` — the
-/// denominator of the Hirshfeld volume ratio, on the quadrature of
+/// The free atom of one element as TS and MBD@rsSCS use it. Both numbers come
+/// from the same density, so numerator and denominator of a volume ratio know
+/// the same atom.
+#[derive(Debug, Clone)]
+struct FreeAtom {
+    /// Hirshfeld weight of the element's atoms in a molecule.
+    proatom: RadialProatom,
+    /// `v_free = ∫ ρ r³` (Bohr³).
+    volume: f64,
+}
+
+impl FreeAtom {
+    /// Solve [`SphericalFreeAtom`] for `z` and tabulate it.
+    fn solve(
+        ctx: &ParallelContext,
+        z: i32,
+        bs: &BasisSet,
+        op: Operator,
+        rhf_config: &RhfConfig,
+    ) -> Result<Self, FerricError> {
+        let atom = SphericalFreeAtom::solve(ctx, z, bs, op, rhf_config)?;
+        let volume =
+            atomic_effective_volumes_hirshfeld(&atom.molecule, &atom.basis, &atom.density, None)?
+                .first()
+                .copied()
+                .unwrap_or(f64::NAN);
+        if !(volume.is_finite() && volume > 0.0) {
+            return Err(FerricError::General(format!(
+                "free-atom volume of Z={z} is {volume}, not finite and > 0"
+            )));
+        }
+        let proatom =
+            spherically_averaged_proatom(z, &atom.basis, &atom.density, &scf_proatom_radii())?;
+        Ok(Self { proatom, volume })
+    }
+}
+
+/// Free-atom TS volume `v_free` (Bohr³) of neutral element `z` in basis `bs`:
+/// the denominator of the Hirshfeld volume ratio, on the quadrature of
 /// [`atomic_effective_volumes_hirshfeld`] that the molecular volumes of TS and
 /// MBD@rsSCS are integrated on.
 ///
-/// Computed the way ferric-cli's TS C6 path computes it:
+/// The atom is the spherical, non-spin-polarised one of [`SphericalFreeAtom`],
+/// the convention of FHI-aims. Its volume is larger than that of the
+/// spin-polarised ground state: 10.49 against 8.67 Bohr³ for H at the PBE basis
+/// limit.
 ///
-/// * the isolated atom at the origin, multiplicity
-///   [`proatom_ground_state_mult`], solved from a clone of `rhf_config` with
-///   `mom_after_iter = 5` for an open shell (0 otherwise), `max_iter` raised
-///   to at least 200, and `fractional_occ` for an open shell when `xc` is set;
-/// * UHF/UKS for an open shell, RHF/RKS for a singlet, on a one-thread rayon
-///   pool; if that solve returns an error, it is retried once with `xc = None`
-///   and `fractional_occ = false` (HF/UHF);
-/// * `v_free = atomic_effective_volumes_hirshfeld(atom, bs, D_atom, None)[0]`
-///   — for one atom the Hirshfeld weight is 1, so this is `∫ ρ r³` over all
-///   space (7.5 Bohr³ for the exact hydrogen atom). Its radial quadrature is
-///   converged to 1.1e-6 relative or better (H, Li, C and O in cc-pVDZ and
-///   aug-cc-pVDZ, PBE, against 400 shells).
-///
-/// The free atom carries `bs`'s effective core potential for `z`, if any
-/// (`Molecule::apply_ecp`), as the molecule's SCF does, so an ECP atom's free
-/// volume is the valence-density volume its molecular volume is compared to.
-///
-/// The free atom is ISOLATED: the molecule's environment (point charges and
-/// field, COSMO/PCM solvent, polarizable sites, cDFT constraints) is not
-/// applied to it, as for the proatoms of [`scf_proatom_provider`]. Otherwise
-/// a QM/MM or solvated run would divide by the volume of an atom polarized by
-/// an environment centred on someone else's coordinates. An SCF that returns
-/// unconverged counts as failed (it is retried with HF/UHF, then an error).
+/// It carries `bs`'s effective core potential for `z`, if any, so an ECP atom's
+/// free volume is the valence-density volume its molecular volume is compared
+/// to. The molecule's environment (point charges and field, COSMO/PCM solvent,
+/// polarizable sites, cDFT constraints) is not applied to it.
 ///
 /// # Errors
 ///
-/// Instead of skipping the element: an unknown element, a basis without it,
-/// a failed Schwarz bound, both SCF attempts failing, or a failed volume
-/// integral.
+/// Those of [`SphericalFreeAtom::solve`] and of the volume integral. Nothing is
+/// substituted.
 pub fn live_free_atom_volume(
     ctx: &ParallelContext,
     z: usize,
@@ -119,108 +141,25 @@ pub fn live_free_atom_volume(
     op: Operator,
     rhf_config: &RhfConfig,
 ) -> Result<f64, FerricError> {
-    let zi = z as i32;
-    let sym = ferric_core::elements::z_to_symbol(zi).ok_or_else(|| {
-        FerricError::General(format!("live_free_atom_volume: unknown element Z={z}"))
-    })?;
-    let free_xyz = format!("1\n{sym}\n{sym} 0 0 0\n");
-    let mult = proatom_ground_state_mult(zi);
-    let mut free_mol = Molecule::parse_xyz(&free_xyz, 0, mult)?;
-    // The basis set's ECP, as the molecule's SCF and `scf_proatom_provider`
-    // apply it: an ECP molecule's volumes come from its valence density, so
-    // the free-atom reference must too. A no-op for an all-electron basis.
-    free_mol.apply_ecp(bs);
-    let free_obs = PreparedBasis::new(&free_mol, bs)?;
-    let free_bounds = SchwarzBounds::compute(op, &free_obs)?;
-    let mut free_cfg = rhf_config.clone();
-    free_cfg.external_potential = None;
-    free_cfg.cosmo = None;
-    free_cfg.pcm = None;
-    free_cfg.polarizable = None;
-    free_cfg.constraints.clear();
-    // A free atom is solved in the input frame, never point-group blocked.
-    free_cfg.symmetry = false;
-    free_cfg.irrep_nelec = None;
-    // A starting density (`dm0`) has the molecule's basis dimension; the free
-    // atom starts from its own default guess.
-    free_cfg.init_guess_density = None;
-    free_cfg.cdft_lambda_init = None;
-    // Exact short-range exchange is a closed-shell RKS route (UKS refuses
-    // it); the free atom is solved on the fitted route, as the proatom is.
-    free_cfg.rsh_sr_exchange = ferric_scf::RshSrExchange::Fitted;
-    free_cfg.rsh_lr_exchange = ferric_scf::RshLrExchange::Fitted;
-    free_cfg.rsh_lr_anchor = None;
-    free_cfg.rsh_sr_ace = None;
-    free_cfg.mom_after_iter = if mult > 1 { 5 } else { 0 };
-    free_cfg.max_iter = free_cfg.max_iter.max(200);
-    if mult > 1 && free_cfg.xc.is_some() {
-        free_cfg.fractional_occ = true;
-    }
-    let solve_free = |cfg: &RhfConfig| -> Result<Array2<f64>, FerricError> {
-        let r = if mult > 1 {
-            solve_uhf(ctx, &free_mol, &free_obs, &free_bounds, cfg)?
-        } else {
-            solve_rhf(ctx, &free_mol, &free_obs, op, &free_bounds, cfg)?
-        };
-        if !r.converged {
-            return Err(FerricError::Convergence(format!(
-                "free-atom SCF for {sym} did not converge in {} iterations",
-                cfg.max_iter
-            )));
-        }
-        Ok(r.density_total().to_owned())
-    };
-    let solve_with_fallback = || -> Result<Array2<f64>, FerricError> {
-        solve_free(&free_cfg).or_else(|first| {
-            let mut hf_cfg = free_cfg.clone();
-            hf_cfg.xc = None;
-            hf_cfg.fractional_occ = false;
-            solve_free(&hf_cfg).map_err(|second| {
-                FerricError::General(format!(
-                    "live_free_atom_volume: free-atom SCF for {sym} (Z={z}, mult={mult}) \
-                     failed: {first}; HF/UHF retry failed: {second}"
-                ))
-            })
-        })
-    };
-    // One-thread pool (inline if it cannot be built), as ferric-cli's
-    // `run_serial`: rayon coordination dwarfs a one-atom Fock build.
-    let density = match rayon::ThreadPoolBuilder::new().num_threads(1).build() {
-        Ok(pool) => ferric_core::exec::in_pool(&pool, solve_with_fallback),
-        Err(_) => solve_with_fallback(),
-    }?;
-    let v = atomic_effective_volumes_hirshfeld(&free_mol, bs, &density, None)?;
-    let v0 = v.first().copied().ok_or_else(|| {
-        FerricError::General(format!(
-            "live_free_atom_volume: empty volume vector for Z={z}"
-        ))
-    })?;
-    if !(v0.is_finite() && v0 > 0.0) {
-        return Err(FerricError::General(format!(
-            "live_free_atom_volume: free-atom volume of Z={z} is {v0}, not finite and > 0"
-        )));
-    }
-    Ok(v0)
+    let z = i32::try_from(z)
+        .map_err(|_| FerricError::General(format!("live_free_atom_volume: invalid Z={z}")))?;
+    Ok(FreeAtom::solve(ctx, z, bs, op, rhf_config)?.volume)
 }
 
-/// Per-element free-atom data for MBD@rsSCS on SCF densities, built once and
-/// reused across geometries: the neutral free-atom proatom from
-/// [`scf_proatom_provider`] (the Hirshfeld weight) and the free-atom volume
-/// from [`live_free_atom_volume`] (the ratio denominator).
+/// Per-element free-atom data for the TS and MBD@rsSCS volume ratios, built once
+/// and reused across geometries: the proatom (the Hirshfeld weight) and the
+/// volume (the ratio denominator) of one [`SphericalFreeAtom`] per element.
 #[derive(Debug, Clone)]
 pub struct MbdFreeAtomCache {
-    proatoms: BTreeMap<i32, RadialProatom>,
-    free_volumes: BTreeMap<usize, f64>,
+    atoms: BTreeMap<i32, FreeAtom>,
 }
 
 impl MbdFreeAtomCache {
-    /// Solve each distinct element of `mol` once (two free-atom SCFs per
-    /// element: the proatom provider's and [`live_free_atom_volume`]'s).
+    /// Solve each distinct element of `mol` once.
     ///
     /// # Errors
     ///
-    /// Any element whose proatom provider returns `None` (free-atom SCF
-    /// failed or did not converge) or whose free volume fails. Nothing falls
+    /// Any element whose free atom fails (named in the message). Nothing falls
     /// back to a Slater proatom or a table volume here.
     pub fn build(
         ctx: &ParallelContext,
@@ -229,31 +168,13 @@ impl MbdFreeAtomCache {
         op: Operator,
         rhf_config: &RhfConfig,
     ) -> Result<Self, FerricError> {
-        let provider = scf_proatom_provider(ctx, bs, op, rhf_config);
-        let mut proatoms = BTreeMap::new();
-        let mut free_volumes = BTreeMap::new();
+        let mut atoms = BTreeMap::new();
         for atom in &mol.atoms {
-            let z = atom.z;
-            if proatoms.contains_key(&z) {
-                continue;
+            if let std::collections::btree_map::Entry::Vacant(slot) = atoms.entry(atom.z) {
+                slot.insert(FreeAtom::solve(ctx, atom.z, bs, op, rhf_config)?);
             }
-            let pa = provider(z, 0).ok_or_else(|| {
-                FerricError::General(format!(
-                    "MbdFreeAtomCache: no free-atom proatom for {} (Z={z}): its free-atom \
-                     SCF failed or did not converge",
-                    atom.symbol
-                ))
-            })?;
-            let zu = usize::try_from(z)
-                .map_err(|_| FerricError::General(format!("MbdFreeAtomCache: invalid Z={z}")))?;
-            let vf = live_free_atom_volume(ctx, zu, bs, op, rhf_config)?;
-            proatoms.insert(z, pa);
-            free_volumes.insert(zu, vf);
         }
-        Ok(Self {
-            proatoms,
-            free_volumes,
-        })
+        Ok(Self { atoms })
     }
 
     /// Proatom provider over the cached elements: neutral (`q == 0`) only;
@@ -266,13 +187,13 @@ impl MbdFreeAtomCache {
             if q != 0 {
                 return None;
             }
-            self.proatoms.get(&z).cloned()
+            self.atoms.get(&z).map(|a| a.proatom.clone())
         }
     }
 
     /// Cached free-atom volume of element `z` (Bohr³).
     pub fn free_volume(&self, z: usize) -> Option<f64> {
-        self.free_volumes.get(&z).copied()
+        self.atoms.get(&i32::try_from(z).ok()?).map(|a| a.volume)
     }
 }
 

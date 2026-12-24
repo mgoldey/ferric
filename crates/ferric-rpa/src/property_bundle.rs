@@ -506,28 +506,18 @@ fn ts_or_mbd_c6(
             return None;
         }
     };
-    // TS volumes must always use Hirshfeld partition — TS was parameterized
-    // with Hirshfeld volumes (TS PRL 2009). Becke volumes blow up for
-    // π-system H atoms (vol_ratio >> 1) because Becke is atom-size-blind;
-    // Hirshfeld proatom weights correctly compress H relative to C. The
-    // c6_partition setting only governs the alpha_static shape tensor, not
-    // these volumes.
-    let vols = match atomic_effective_volumes_hirshfeld(
-        mol,
-        bs,
-        result.density_total(),
-        Some(inp.proatom),
-    ) {
-        Ok(v) => v,
+    let z: Vec<usize> = mol.atoms.iter().map(|a| a.z as usize).collect();
+    let ratio = match ts_volume_ratios(inp) {
+        Ok(ratio) => ratio,
         Err(e) => {
             rep.warn(&format!(
-                "warning: TS C6 skipped — Hirshfeld effective volumes failed: {e}"
+                "warning: TS C6 skipped — no free-atom/molecular volume ratio: {e}. No tabulated \
+                 volume is substituted. Use c6_source=\"pdep\" for a dispersion source without \
+                 free-atom data."
             ));
             return None;
         }
     };
-    let z: Vec<usize> = mol.atoms.iter().map(|a| a.z as usize).collect();
-    let ratio = ts_volume_ratios(inp, &z, &vols, rep)?;
     let (freqs, weights) = match build_quadrature(&rpa_cfg.quadrature.range_free(), &[]) {
         Ok(g) => (g.freqs, g.weights),
         Err(e) => {
@@ -569,69 +559,36 @@ fn ts_or_mbd_c6(
     Some(ts_res)
 }
 
-/// Molecular / free-atom volume ratios for the TS model, or `None` (with a
-/// warning) when no scale-consistent free-atom volume is available.
+/// Molecular / free-atom volume ratios for the TS model: the ones of the MBD
+/// energy, from [`crate::dispersion::MbdFreeAtomCache`].
 ///
-/// vol_free comes ONLY from a live free-atom SCF in the same basis and SCF
-/// settings, then `∫ ρ r³` of the isolated atom (its Hirshfeld weight is 1) on
-/// the SAME atom-centred Becke–Lebedev
-/// quadrature the molecular volumes were integrated on, so the ratio is
-/// scale-consistent. There is deliberately NO table fallback: the hardcoded
-/// `ts_free_atom` vol_free values were on a mismatched integration scale and
-/// (for Z outside {H,He,C,N,O,F,Ne}) were never sourced. A genuine live-SCF
-/// failure SKIPS TS C6 with a warning instead of substituting a
-/// scale-mismatched denominator.
-fn ts_volume_ratios(
-    inp: &PropertyInputs,
-    z: &[usize],
-    vols: &[f64],
-    rep: &mut dyn PropertyReporter,
-) -> Option<Vec<f64>> {
-    let mut vol_free_computed: std::collections::HashMap<usize, f64> =
-        std::collections::HashMap::new();
-    for &zi in z.iter().collect::<std::collections::HashSet<_>>() {
-        if let Ok(vf) = crate::dispersion::live_free_atom_volume(
-            inp.ctx(),
-            zi,
-            inp.bs(),
-            inp.op(),
-            inp.rhf_config,
-        ) {
-            vol_free_computed.insert(zi, vf);
-        }
-    }
-    let mut ratio = Vec::with_capacity(z.len());
-    for (i, &zi) in z.iter().enumerate() {
-        let sym = ferric_core::elements::z_to_symbol(zi as i32).unwrap_or("?");
-        let vf = match vol_free_computed.get(&zi).copied() {
-            Some(v) => v,
-            None => {
-                rep.warn(&format!(
-                    "warning: TS C6 skipped — live free-atom SCF failed for \
-                     {sym} (Z={zi}) and no scale-consistent free-atom volume \
-                     is available. The TS free-atom vol_free denominator MUST \
-                     come from a live SCF on the same integration scale as the \
-                     molecular volume; the old hardcoded-table fallback was \
-                     removed because it is on a mismatched scale and was never \
-                     sourced for most elements (project wiki: vol-free-verification.md). \
-                     Refusing to fabricate a C6 from a mismatched denominator \
-                     (same convention as the Z>18 hard-error path — see \
-                     ts_atom_params). Use \
-                     c6_source=\"pdep\" for a table-free dispersion source."
-                ));
-                return None;
-            }
-        };
-        if vf <= 1e-10 {
-            rep.warn(&format!(
-                "warning: TS C6 skipped — degenerate free-atom volume \
-                 {vf:.3e} for {sym} (Z={zi})"
-            ));
-            return None;
-        }
-        ratio.push(vols[i] / vf);
-    }
-    Some(ratio)
+/// TS volumes always use the Hirshfeld partition, the one TS was parameterized
+/// with (PRL 102, 073005 (2009)); Becke cells ignore atom sizes and give the H
+/// atoms of a π system ratios far above 1. `c6_partition` governs only the shape
+/// tensor. Both volumes are integrated on the same quadrature and weighted with
+/// the same free atoms.
+fn ts_volume_ratios(inp: &PropertyInputs) -> Result<Vec<f64>, FerricError> {
+    let mol = inp.mol();
+    let atoms = crate::dispersion::MbdFreeAtomCache::build(
+        inp.ctx(),
+        mol,
+        inp.bs(),
+        inp.op(),
+        inp.rhf_config,
+    )?;
+    let volumes = atomic_effective_volumes_hirshfeld(
+        mol,
+        inp.bs(),
+        inp.result.density_total(),
+        Some(&atoms.proatom()),
+    )?;
+    let ratio = |(atom, volume): (&ferric_core::mol::Atom, f64)| -> Result<f64, FerricError> {
+        let free = atoms.free_volume(atom.z as usize).ok_or_else(|| {
+            FerricError::General(format!("no free-atom volume for {}", atom.symbol))
+        })?;
+        Ok(volume / free)
+    };
+    mol.atoms.iter().zip(volumes).map(ratio).collect()
 }
 
 /// C6 and per-atom dynamic α from the requested source.

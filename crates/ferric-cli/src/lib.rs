@@ -1734,8 +1734,9 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
 
     // Same-basis Hirshfeld proatom: neutral free-atom SCF densities in the
     // molecule's OWN basis and SCF settings, built lazily per call. Shared by
-    // all Hirshfeld consumers (charges, effective volumes, per-atom
-    // polarizability) and by the Python `ferric.hirshfeld_charges` default.
+    // the Hirshfeld charges, the per-atom polarizability and the Python
+    // `ferric.hirshfeld_charges` default. The TS and MBD volume ratios use
+    // their own spherical free atoms (`MbdFreeAtomCache`).
     let proatom = ferric_scf::properties::scf_proatom_provider(ctx, &bs, op, &rhf_config);
 
     // `[dft] dispersion` is admitted only on a Kohn-Sham SCF (guarded above),

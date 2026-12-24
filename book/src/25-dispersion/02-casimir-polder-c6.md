@@ -149,10 +149,11 @@ materials using atomic response functions*, PhD thesis, Technische
 Universität Berlin (2016), Table A.1 (the `C6(TS)` column of libMBD's
 `vdw-params.csv`). Any other element ($Z > 54$) is a hard error. $v_A^{\mathrm{free}}$ has no
 table at all. It
-comes only from a live free-atom SCF with the same basis and SCF settings,
+comes only from a live free-atom SCF in the molecule's basis
+(section @sec:casimir-polder-c6-volume-ratio says which free atom),
 integrated on the same atom-centred Becke–Lebedev quadrature as the
 molecular volumes, so the ratio compares like with like. If that SCF fails,
-or gives a free volume at or below $10^{-10}$, TS $C_6$ is skipped with a
+or gives a volume that is not positive, TS $C_6$ is skipped with a
 warning. The volume ratios are always
 Hirshfeld, whatever `c6_partition` says, because TS was parametrized with
 Hirshfeld volumes.
@@ -184,6 +185,9 @@ ts   C6_mol = 45.3824  sum of pair C6 = 45.3824  C6(O,O) = 14.9166  C6(O,H) = 5.
 pdep C6_mol = 11.5138  sum of pair C6 = 5.9400  C6(O,O) = 2.6284  C6(O,H) = 0.6572  C6(H,H') = 0.1707  gaps = []
 mbd  C6_mol = 41.2501  sum of pair C6 = 41.2501  C6(O,O) = 15.7118  C6(O,H) = 4.8248  C6(H,H') = 1.5598  gaps = []
 ```
+
+These numbers come from builds with spin-polarised free atoms; the `ts` and
+`mbd` ones are lower with the spherical atom of the next section.
 
 For `ts` and `mbd` the molecular tensor is the atom sum, so $C_{6,\mathrm{mol}}$
 equals the sum of the pair matrix to every printed digit. For `pdep` it does
@@ -225,11 +229,70 @@ volume is $v = \tfrac{15}2Z^{-3}$. Along this family
 $\alpha\propto v^{4/3}$, not $v$, and the frequency moves with $Z$. The
 linear law is an empirical choice of the TS model.
 
-**What the ratio of an isolated atom is.** It is 1. The weight is
-$w_A = p_A/\sum_Cp_C$, which for one atom is 1 whatever its proatom density
-$p$ is. That matters because the code uses two proatoms. The molecular volumes
-use free-atom SCF densities (`scf_proatom_provider`). The free-atom volume
-(`live_free_atom_volume`) passes no provider and falls back to one Slater
+**Which free atom.** The ratio needs a convention: a real carbon atom is a
+spin-polarised triplet and is not round. ferric takes the convention of
+FHI-aims, "the radially symmetric, non-spinpolarized free atom". Each
+$(n,l)$ shell of the ground-state configuration keeps its $q_{nl}$ electrons,
+spread evenly over the $2l+1$ orbitals and both spins, so carbon has a third of
+an electron in every 2p spin orbital:
+
+$$ \rho(\mathbf r) = \sum_{nl}\frac{q_{nl}}{2l+1}\sum_m|\varphi_{nl}(r)Y_{lm}|^2 = \sum_{nl}\frac{q_{nl}}{4\pi}\varphi_{nl}(r)^2 , \qquad \bar{\mathbf F}_l = \frac1{2l+1}\sum_m\mathbf F_{lm,lm} . $$
+
+The density is round because $\sum_m|Y_{lm}|^2 = (2l+1)/4\pi$. The radial
+orbitals of channel $l$ solve $\bar{\mathbf F}_l\mathbf c = \varepsilon\mathbf
+S_l\mathbf c$ with the averaged Kohn–Sham matrix, because the first-order
+energy change of a change $\delta\mathbf P$ of the radial density matrix is
+$\operatorname{tr}\bar{\mathbf F}_l\,\delta\mathbf P$. The electrons of a shell
+never depend on orbital energies, so no smearing is needed.
+`SphericalFreeAtom` gives both the proatom of the Hirshfeld weights and
+$v^{\mathrm{free}}$. The Hirshfeld charges and the partition of the direct-RPA
+polarizability keep the spin-polarised ground-state atom
+(`scf_proatom_provider`).
+
+The atom uses the molecule's functional when it is semi-local. When it has
+exact exchange (Hartree–Fock and every hybrid) the atom is an LDA one, as in
+FHI-aims.
+
+How much does the convention matter? At the PBE basis limit the free H atom has
+10.49 Bohr³; spin-polarised it has 8.67 (Q-Chem's manual quotes 8.68 for its
+spin-polarised atom, 10.32 for FHI-aims and 10.39 for Quantum ESPRESSO). C moves
+by 7% and O by 1% in aug-cc-pVDZ. Volume ratios against those in libmbd's test
+data, which are FHI-aims', in PBE/aug-cc-pVDZ:
+
+| Molecule | spin-polarised atoms, mean deviation | spherical atoms, mean deviation | MBD energy with libmbd's / spin-polarised / spherical ratios ($10^{-3}$ Ha) |
+|---|---|---|---|
+| methanol | +7.0% | −2.4% | −1.5246 / −1.5415 / −1.5176 |
+| peptide fragment | +6.3% | −2.3% | −6.185 / −6.302 / −6.143 |
+| peptide–methanol dimer | +6.2% | −2.1% | −10.199 / −10.465 / −10.102 |
+| benzene | +4.8% | −3.4% | −7.865 / −8.003 / −7.768 |
+
+The MBD part of the peptide–methanol interaction energy is −1.562 kcal/mol with
+libmbd's ratios, −1.645 with spin-polarised atoms and −1.532 with spherical
+ones. In aug-cc-pVTZ the methanol deviations are 7.3% and 1.6%. The molecular TS
+$C_6$ (a.u.) falls, which is not an improvement for every molecule against the
+experimental oscillator-strength values (DOSD):
+
+| PBE/aug-cc-pVDZ | DOSD | spin-polarised | spherical |
+|---|---|---|---|
+| H$_2$ | 12.1 | 9.17 | 6.28 |
+| H$_2$O | 45.3 | 49.14 | 42.47 |
+| CH$_4$ | 129.7 | 136.77 | 110.32 |
+| C$_6$H$_6$ | 1765 | 1993.6 | 1748.0 |
+
+These numbers are from an independent PySCF program. ferric still differs from
+FHI-aims in four ways. It solves the atom in the Gaussian basis of the molecule
+and not on a radial grid. It has no confining potential. Its LDA is Slater
+exchange with VWN5 correlation and not PW92 (at most $5.2\times10^{-4}$ of the
+volume). Relativity enters only through an effective core potential or
+`relativistic = "x2c1e"`.
+
+**What the ratio of an isolated atom is.** It is 1 when the atom in the
+"molecule" has the density of the free atom: a closed-shell atom with a
+semi-local functional. A spin-polarised H atom has $8.67/10.49 = 0.83$. The
+weight is $w_A = p_A/\sum_Cp_C$, which for one atom is 1 whatever its proatom
+density $p$ is. That matters because the code uses two proatoms. The molecular
+volumes use the spherical free atom. The free-atom volume
+(`live_free_atom_volume`) falls back to one Slater
 function, $p(r) = Z\xi^3e^{-2\xi r}/\pi$ with $\xi$ the inverse Bragg–Slater
 radius. Both give $\int\rho\,r^3$.
 
@@ -242,7 +305,7 @@ $\epsilon = 10^{-12}$ at
 $$ r_\epsilon = \frac1{2\xi}\ln\frac{Z\xi^3}{\pi\epsilon} = 6.79\ \text{Bohr} . $$
 
 The free volume would lose its tail there and the molecular one, with its SCF
-proatoms, would not:
+proatoms, would not (spin-polarised atoms):
 
 | Free hydrogen atom | $v^{\mathrm{free}}$ | low by, with $\epsilon = 10^{-12}$ |
 |---|---|---|
@@ -293,12 +356,13 @@ $-2.344\times10^{-4}$ Ha.
 > both forms of $C_6^{AB}$, a stretched density has $s^3$ times the volume, and
 > the first-order function solves its equation, all symbolically. The
 > isolated-atom volume and ratio for the exact hydrogen density are integrated
-> at 25 digits.
+> at 25 digits. For the spherical atom the density is shown to be round for
+> $l\le3$, and the averaged matrix to be the gradient of the energy.
 >
 > | | |
 > |---|---|
-> | Proof | `scripts/ts_volume_ratio_sympy.py`, checks `frequency-unchanged`, `combination-rule`, `volume-scales-as-cube`, `hydrogenic-exponent`, `slater-norm`, `isolated-atom` |
-> | Negative control | the runner scales $C_6$ by $\varrho$, weights by $r^2$, drops the $r^2/2Z$ term, adds a floor of $10^{-12}$ to the weight; each turns its check red |
+> | Proof | `scripts/ts_volume_ratio_sympy.py`, checks `frequency-unchanged`, `combination-rule`, `volume-scales-as-cube`, `hydrogenic-exponent`, `slater-norm`, `isolated-atom`, `spherical-shell`, `averaged-fock` |
+> | Negative control | the runner scales $C_6$ by $\varrho$, weights by $r^2$, drops the $r^2/2Z$ term, adds a floor of $10^{-12}$ to the weight, puts a shell into its $m=0$ orbital, takes the $m=0$ block for the averaged matrix; each turns its check red |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
 > | Code | `ferric-rpa/src/dispersion/mbd.rs::ts_atom_params`, `ferric-rpa/src/dispersion/mbd_rsscs.rs::ts_params_from_volume_ratios`, `ferric-rpa/src/dispersion/mbd_scf.rs::live_free_atom_volume` |
 > | Code test | `ts_dynamic_round_trip_c6` in `crates/ferric-rpa/src/dispersion.rs` |
@@ -471,6 +535,8 @@ script.
 
 | Source | Used for |
 |---|---|
+| FHI-aims manual, keyword `valence`; Q-Chem manual, Tkatchenko–Scheffler section | the convention of the free atom, published free volumes |
+| `crates/ferric-scf/src/properties/spherical_atom.rs` | the free atom |
 | section @sec:polarizabilities-from-dielectric-modes-dielectric-form | (@eq:casimir-polder-c6-1)–(@eq:disp-c6-kernel-vs-casida) |
 | `crates/ferric-rpa/src/dispersion.rs`, `crates/ferric-rpa/src/properties/per_atom.rs`, `crates/ferric-rpa/src/dispersion/free_atom_ref.rs`, `crates/ferric-rpa/src/property_bundle.rs` | the loops, the free-atom data, the TS volume ratios |
 | `scripts/rpa_c6_polarizability_sympy.py`, `scripts/ts_volume_ratio_sympy.py` | verified boxes |

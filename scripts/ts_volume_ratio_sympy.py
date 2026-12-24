@@ -5,7 +5,8 @@ Theory: `book/src/25-dispersion/02-casimir-polder-c6.md#casimir-polder-c6-volume
 Code: crates/ferric-rpa/src/dispersion/mbd.rs (ts_atom_params),
 dispersion/mbd_rsscs.rs (ts_params_from_volume_ratios), property_bundle.rs
 (ts_volume_ratios), dispersion/mbd_scf.rs (live_free_atom_volume),
-ferric-scf/src/properties/hirshfeld_grid.rs (promolecule_denominator) and
+ferric-scf/src/properties/hirshfeld_grid.rs (promolecule_denominator),
+ferric-scf/src/properties/spherical_atom.rs (SphericalFreeAtom) and
 ferric-scf/src/properties/slater_proatom.rs (SlaterProatom::single). Every
 check prints "FAIL [<name>]" when it fails, and the script exits nonzero if any
 did.
@@ -28,16 +29,23 @@ w = p/p = 1 for a single atom with proatom density p.
   5  slater-norm (sympy): the coded single Slater proatom holds Z electrons.
   6  isolated-atom (mpmath): for the exact hydrogen density the free volume
      weighted with the coded Slater proatom is 15/2, the value with the SCF
-     proatom, so the ratio of an isolated atom is 1. A floor in the denominator
+     proatom, so an atom with its free atom's density has ratio 1. A floor in the denominator
      breaks this: with 1e-12 the Slater density falls below it at 6.79 Bohr
      and the ratio is 1.0086. A grid that ends at R loses
      Gamma(6, 2 R)/Gamma(6), 2.0% at 6 Bohr.
+  7  spherical-shell (sympy): 1/(2l+1) of a shell in each of its orbitals gives
+     the density q/(4 pi) phi^2, without angles, for l = 0..3.
+  8  averaged-fock (sympy): with the density matrix 1/(2l+1) P in each m block,
+     dE = tr(F dD) = tr(Fbar dP) for any symmetric F, with Fbar the mean of the
+     m blocks of F, so the radial orbitals are eigenvectors of Fbar.
 
 Mutations (each turns the named check red):
   - C6 scaled by x instead of x^2                      [frequency-unchanged]
   - the volume weight l^3 as l^2                       [volume-scales-as-cube]
   - the first-order function without its r^2/2 term    [hydrogenic-exponent]
   - a floor of 1e-12 in the weight's denominator       [isolated-atom]
+  - a shell held in its m = 0 orbital                  [spherical-shell]
+  - the m = 0 block of F in place of the mean          [averaged-fock]
 
 Run: python3 scripts/ts_volume_ratio_sympy.py  (needs sympy, mpmath)
 """
@@ -51,6 +59,16 @@ FAILED = []
 MOMENT = 3  # v = int rho l^MOMENT
 FLOOR = mp.mpf("0")  # added to the denominator of the Hirshfeld weight
 R_BS_H = mp.mpf("0.25") / mp.mpf("0.529177210903")  # slater_xi_for_z(1) = 1/R
+
+
+def share(l, m):
+    """Fraction of the electrons of a shell in its orbital m."""
+    return sp.Rational(1, 2 * l + 1)
+
+
+def average(blocks):
+    """The radial matrix of a channel from the m blocks of F."""
+    return sum(blocks, sp.zeros(*blocks[0].shape)) / len(blocks)
 
 
 def check(name, ok, detail=""):
@@ -164,11 +182,40 @@ def isolated_atom():
     )
 
 
+def spherical_shell():
+    theta, phi = sp.symbols("theta phi", real=True)
+    ok = True
+    for l in range(4):
+        total = sum(
+            share(l, m) * sp.Abs(sp.Ynm(l, m, theta, phi).expand(func=True)) ** 2
+            for m in range(-l, l + 1)
+        )
+        for t, p in ((0.3, 0.7), (1.1, 2.0), (2.5, 4.0)):
+            value = sp.N(total.subs({theta: t, phi: p}), 20)
+            ok = ok and abs(value - sp.N(1 / (4 * sp.pi), 20)) < 1e-12
+    check("spherical-shell", ok, "sum_m |Y_lm|^2/(2l+1) = 1/(4 pi), l = 0..3")
+
+
+def averaged_fock():
+    ok = True
+    for l in (1, 2):
+        nm, n = 2 * l + 1, 2
+        size = nm * n
+        f = sp.Matrix(size, size, lambda i, j: sp.Symbol(f"f{min(i, j)}_{max(i, j)}"))
+        dp = sp.Matrix(n, n, lambda i, j: sp.Symbol(f"p{min(i, j)}_{max(i, j)}"))
+        dd = sp.diag(*[dp / nm] * nm)
+        blocks = [f[m * n : (m + 1) * n, m * n : (m + 1) * n] for m in range(nm)]
+        ok = ok and sp.expand((f * dd).trace() - (average(blocks) * dp).trace()) == 0
+    check("averaged-fock", ok, "tr(F dD) = tr(Fbar dP), p and d shells")
+
+
 if __name__ == "__main__":
     scaling()
     poles()
     hydrogenic()
     isolated_atom()
+    spherical_shell()
+    averaged_fock()
     if FAILED:
         print(f"\n{len(FAILED)} check(s) failed: {FAILED}")
         sys.exit(1)
