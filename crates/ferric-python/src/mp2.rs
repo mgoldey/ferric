@@ -734,8 +734,8 @@ pub(crate) fn local_correlation_operator(
 ///
 /// `scf_jk` sets how the reference SCF builds J/K: "exact" (default,
 /// four-centre), "rijk" (RI-J + RI-K) or "rijcosx" (RI-J + COSX K), fitted
-/// on `jk_auxbasis` (a bundled JK-fit name, default "def2-universal-jkfit";
-/// never `auxbasis`). Strict: an unknown mode, `jk_auxbasis` with "exact",
+/// on `jk_auxbasis` (a bundled JK-fit name, default the set matched to the
+/// orbital basis; never `auxbasis`). Strict: an unknown mode, `jk_auxbasis` with "exact",
 /// or a `k_builder` the mode overrides raise ValueError. Echoed as
 /// `result.scf_jk` / `result.jk_auxbasis`.
 ///
@@ -870,8 +870,9 @@ pub(crate) fn run_rimp2(
         read_reference_other_build,
     )?;
     let (att_keys, sets_att) = att_keys_from_kwargs(att_operator, omega, att_r0, att_omega);
-    let (mut rhf_config, jk) = mp2_exact_default_config(
+    let (mut rhf_config, jk) = mp2_reference_config(
         "run_rimp2",
+        &basis_set.inner.name,
         k_builder,
         memory_budget_gb,
         scf_jk,
@@ -1155,30 +1156,36 @@ pub(crate) fn run_rimp2_exact(
     })
 }
 
-/// The reference-SCF config of every MP2-family entry point: `k_builder`, the
-/// memory budget, and `scf_jk` / `jk_auxbasis` resolved by the ONE shared
-/// rule (`ferric_scf::scf_jk::ScfJk`), so "rijk" means the same `RhfConfig`
-/// in every function. `default` is the entry point's historical J/K mode,
-/// which keeps an unset `scf_jk` bit-identical to before. Errors are
-/// `ValueError` naming `who` (an unknown `k_builder` is
-/// [`parse_k_builder`]'s `RuntimeError`), raised before any integral is
-/// computed.
+/// The reference-SCF config of every MP2-family energy entry point:
+/// `k_builder`, the memory budget, and `scf_jk` / `jk_auxbasis` resolved by
+/// the rule the CLI uses (`ferric_scf::scf_jk`): omitted, exact four-centre J
+/// and K; `"rijk"` / `"rijcosx"` without `jk_auxbasis`, the JK-fit set matched
+/// to the orbital basis `orbital`. Errors are `ValueError` naming `who` (an
+/// unknown `k_builder` is [`parse_k_builder`]'s `RuntimeError`), raised before
+/// any integral is computed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mp2_reference_config(
     who: &str,
+    orbital: &str,
     k_builder: Option<&str>,
     memory_budget_gb: Option<f64>,
     scf_jk: Option<&str>,
     jk_auxbasis: Option<&str>,
-    default: ferric_scf::scf_jk::ScfJkMode,
     conv: ScfConv,
     ri_j_precision: Option<&str>,
 ) -> PyResult<(RhfConfig, ferric_scf::scf_jk::ScfJk)> {
+    use ferric_scf::scf_jk::defaults::{omitted_jk, ReferenceClass};
+    let omitted = omitted_jk(
+        ReferenceClass::HartreeFock,
+        ferric_scf::df_j::RiJTask::Energy,
+        orbital,
+        None,
+    );
     let jk = ferric_scf::scf_jk::ScfJk::resolve(
         scf_jk,
         jk_auxbasis,
         k_builder,
-        default,
+        &omitted,
         ferric_scf::scf_jk::ScfJkKeys::PYTHON,
     )
     .map_err(|e| crate::errors::input_err(format!("{who}: {e}")))?;
@@ -1196,45 +1203,20 @@ pub(crate) fn mp2_reference_config(
     Ok((cfg, jk))
 }
 
-/// [`mp2_reference_config`] with the exact four-centre default every
-/// MP2-family entry point except `run_rs_mp2_rpa` has always used.
-pub(crate) fn mp2_exact_default_config(
-    who: &str,
-    k_builder: Option<&str>,
-    memory_budget_gb: Option<f64>,
-    scf_jk: Option<&str>,
-    jk_auxbasis: Option<&str>,
-    conv: ScfConv,
-    ri_j_precision: Option<&str>,
-) -> PyResult<(RhfConfig, ferric_scf::scf_jk::ScfJk)> {
-    use ferric_scf::scf_jk::ScfJkMode;
-    mp2_reference_config(
-        who,
-        k_builder,
-        memory_budget_gb,
-        scf_jk,
-        jk_auxbasis,
-        ScfJkMode::Exact,
-        conv,
-        ri_j_precision,
-    )
-}
-
 // ── Reference-SCF preamble: see `system.rs` (`prepare`, `prepare_aux`) ──
 
-/// `cfg` turned into the KS reference config of the GW/TDHF/TDDFT entry
-/// points: functional `xc` with RI-J/RI-K on def2-universal-jkfit (as
-/// run_dft/run_ksdft default).
-pub(crate) fn ks_jkfit_config(
+/// `cfg` turned into the KS reference config of the GW, TDHF, TDDFT and
+/// double-hybrid entry points: functional `xc` on the fits `df_aux`
+/// ([`crate::DfAuxKwargs::apply`]: omitted, exact four-centre J and K).
+pub(crate) fn ks_reference_config(
     mut cfg: RhfConfig,
     xc: &str,
     ri_j_precision: Option<ferric_scf::df_j::RiJPrecision>,
-) -> RhfConfig {
+    df_aux: &crate::DfAuxKwargs,
+) -> PyResult<RhfConfig> {
     cfg.xc = Some(xc.to_string());
-    cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::default_jk());
     cfg.ri_j_precision = ri_j_precision;
-    cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::default_jk());
-    cfg
+    df_aux.apply(cfg)
 }
 
 /// The converged closed-shell KS reference run through the KS-DFT
@@ -2496,8 +2478,9 @@ pub(crate) fn run_oo_rimp2(
         max_iter,
         oo_max_iter,
     )?;
-    let (mut rhf_config, jk) = mp2_exact_default_config(
+    let (mut rhf_config, jk) = mp2_reference_config(
         "run_oo_rimp2",
+        &basis_set.inner.name,
         k_builder,
         memory_budget_gb,
         scf_jk,
@@ -2894,8 +2877,9 @@ pub(crate) fn run_laplace_mp2(
         read_reference_other_build,
     )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
-    let (rhf_config, jk) = mp2_exact_default_config(
+    let (rhf_config, jk) = mp2_reference_config(
         "run_laplace_mp2",
+        &basis_set.inner.name,
         k_builder,
         memory_budget_gb,
         scf_jk,
@@ -3099,8 +3083,9 @@ pub(crate) fn run_laplace_sos_mp2(
         read_reference_other_build,
     )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
-    let (rhf_config, jk) = mp2_exact_default_config(
+    let (rhf_config, jk) = mp2_reference_config(
         "run_laplace_sos_mp2",
+        &basis_set.inner.name,
         k_builder,
         memory_budget_gb,
         scf_jk,
@@ -3265,8 +3250,9 @@ pub(crate) fn run_attenuated_rimp2(
         read_reference_other_build,
     )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
-    let (rhf_config, jk) = mp2_exact_default_config(
+    let (rhf_config, jk) = mp2_reference_config(
         "run_attenuated_rimp2",
+        &basis_set.inner.name,
         k_builder,
         memory_budget_gb,
         scf_jk,
@@ -3373,8 +3359,9 @@ pub(crate) fn run_terfc_rimp2(
         read_reference_other_build,
     )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
-    let (rhf_config, jk) = mp2_exact_default_config(
+    let (rhf_config, jk) = mp2_reference_config(
         "run_terfc_rimp2",
+        &basis_set.inner.name,
         k_builder,
         memory_budget_gb,
         scf_jk,
@@ -3583,8 +3570,9 @@ pub(crate) fn run_scs_mp2(
         read_reference_other_build,
     )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
-    let (mut rhf_config, jk) = mp2_exact_default_config(
+    let (mut rhf_config, jk) = mp2_reference_config(
         "run_scs_mp2",
+        &basis_set.inner.name,
         k_builder,
         memory_budget_gb,
         scf_jk,
@@ -3681,8 +3669,9 @@ pub(crate) fn run_scs_mp2_2terfc(
         read_reference_other_build,
     )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
-    let (rhf_config, jk) = mp2_exact_default_config(
+    let (rhf_config, jk) = mp2_reference_config(
         "run_scs_mp2_2terfc",
+        &basis_set.inner.name,
         k_builder,
         memory_budget_gb,
         scf_jk,
@@ -3864,8 +3853,9 @@ pub(crate) fn run_mp2_v(
         read_reference_other_build,
     )?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
-    let (rhf_config, jk) = mp2_exact_default_config(
+    let (rhf_config, jk) = mp2_reference_config(
         "run_mp2_v",
+        &basis_set.inner.name,
         k_builder,
         memory_budget_gb,
         scf_jk,
@@ -3970,8 +3960,8 @@ pub(crate) fn run_mp2_v(
 /// vv10_e_nl: [per b]}`. `total(arm, k) = rhf_energy + att_mp2_corr +
 /// vv10_e_nl[k]`. Same units/semantics as `run_mp2_v`; closed shell, terfc
 /// only. `nlc_grid=(n_radial, n_angular)` (default (50, 50), the ferric NLC
-/// default). `df_j_aux`/`df_k_aux` default to def2-universal-jkfit (the A24
-/// grid convention); "exact" selects four-centre J/K. `include_coulomb_mp2=True`
+/// default). `df_j_aux`/`df_k_aux` name JK-fit sets for RI-J / RI-K; unset is
+/// exact four-centre J/K. `include_coulomb_mp2=True`
 /// adds `mp2_coulomb_corr` (plain RI-MP2 correlation, same SCF/aux/frozen core).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
@@ -4030,9 +4020,8 @@ pub(crate) fn run_mp2_v_scan(
         budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
-    rcfg.df_j_aux = crate::resolve_df_aux(df_j_aux);
     rcfg.ri_j_precision = ri_j_precision;
-    rcfg.df_k_aux = crate::resolve_df_aux(df_k_aux);
+    let rcfg = crate::DfAuxKwargs::new(df_j_aux, df_k_aux).apply(rcfg)?;
     let df_guess = crate::scf::reference_plan("run_mp2_v_scan", scf_df_guess, &rcfg, sys.mol())?;
     let rhf = sys
         .solve_rhf_reference(&rcfg, &df_guess)
@@ -4137,9 +4126,8 @@ pub(crate) fn run_vv10_variants(
         budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
-    rcfg.df_j_aux = crate::resolve_df_aux(df_j_aux);
     rcfg.ri_j_precision = parse_ri_j_precision(scf_ri_j_precision)?;
-    rcfg.df_k_aux = crate::resolve_df_aux(df_k_aux);
+    let rcfg = crate::DfAuxKwargs::new(df_j_aux, df_k_aux).apply(rcfg)?;
     let df_guess = crate::scf::reference_plan("run_vv10_variants", scf_df_guess, &rcfg, sys.mol())?;
     let rhf = sys
         .solve_rhf_reference(&rcfg, &df_guess)

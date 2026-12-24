@@ -518,8 +518,8 @@ impl PyQmmmResult {
 ///
 /// `method` is `"rhf"` (default), `"uhf"`, `"rks"` or `"uks"`. The SCF knobs
 /// mirror `run_rhf`/`run_ksdft`: `xc` selects the functional for `"rks"`/
-/// `"uks"` (required for those methods; RI-J/RI-K aux is set to
-/// `def2-universal-jkfit` automatically, matching `run_ksdft`) and is
+/// `"uks"` (required for those methods; J and K are exact four-centre unless
+/// `df_j_aux` / `df_k_aux` name a fitting set, as in `run_ksdft`) and is
 /// rejected for `"rhf"`/`"uhf"` (passing a functional to a method that
 /// ignores it would silently produce a plain-HF result). No MM force field
 /// is involved (unless `mm_topology=` is given): the energy is `E_QM` in
@@ -567,7 +567,7 @@ impl PyQmmmResult {
 /// tensors, and the capacity of the call's shared memory pool). `None` =
 /// `FERRIC_MEM_BUDGET_GB`, else 0.8 x available memory.
 #[pyfunction]
-#[pyo3(signature = (system, basis_name, method=None, xc=None, max_iter=None, energy_conv=None, density_conv=None, level_shift=None, mom_after_iter=None, guess=None, mm_topology=None, thole_a=None, ri_j_precision=None, polarization_exclusions=None, memory_budget_gb=None))]
+#[pyo3(signature = (system, basis_name, method=None, xc=None, max_iter=None, energy_conv=None, density_conv=None, level_shift=None, mom_after_iter=None, guess=None, mm_topology=None, thole_a=None, ri_j_precision=None, polarization_exclusions=None, memory_budget_gb=None, *, df_j_aux=None, df_k_aux=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_qmmm(
     system: &PyQmmmSystem,
@@ -585,6 +585,8 @@ pub(crate) fn run_qmmm(
     ri_j_precision: Option<&str>,
     polarization_exclusions: Option<&str>,
     memory_budget_gb: Option<f64>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyQmmmResult> {
     use ferric_scf::gradient::{
         rhf_gradient, rhf_gradient_with_polarizable, uhf_gradient, uhf_gradient_with_polarizable,
@@ -646,15 +648,9 @@ pub(crate) fn run_qmmm(
     config.use_sad_guess = parse_guess(guess)?;
     config.polarizable = polarizable;
     config.three_index_budget_bytes = budget_bytes_from_gb(memory_budget_gb).unwrap_or(0);
-    if is_ks {
-        config.xc = xc.map(|s| s.to_string());
-        // RI-J always on for KS-DFT (matches run_ksdft's density_fit
-        // convention); RI-K only matters for hybrids but is harmless
-        // otherwise (bypassed when k_mix.sr == 0 and k_mix.omega == 0).
-        config.df_j_aux = Some(ferric_scf::options::AuxBasis::default_jk());
-        config.ri_j_precision = parse_ri_j_precision(ri_j_precision)?;
-        config.df_k_aux = Some(ferric_scf::options::AuxBasis::default_jk());
-    }
+    config.xc = xc.map(|s| s.to_string());
+    config.ri_j_precision = parse_ri_j_precision(ri_j_precision)?;
+    let config = crate::DfAuxKwargs::new(df_j_aux, df_k_aux).apply(config)?;
     let ext = config.external_potential.as_ref();
     let (r, qm_grad) = match method {
         "rhf" => {

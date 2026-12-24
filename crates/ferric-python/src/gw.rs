@@ -363,7 +363,7 @@ pub(crate) fn run_gw(
     let (scf, cfg, vxc_diag, read_from) = if let Some(xc_name) = xc {
         // KS reference through the level-shift ladder (a file stores a
         // first-rung reference only).
-        let cfg = df_aux.apply(ks_jkfit_config(cfg, xc_name, ri_j_precision));
+        let cfg = ks_reference_config(cfg, xc_name, ri_j_precision, &df_aux)?;
         let df_guess = crate::scf::reference_plan("run_gw", scf_df_guess, &cfg, mol)?;
         let (scf, cfg, read_from) =
             solve_ks_ladder_reference(reference_file.as_ref(), &sys, &cfg, &df_guess)?;
@@ -386,7 +386,7 @@ pub(crate) fn run_gw(
         };
         (scf, cfg, Some(diag), read_from)
     } else {
-        let cfg = df_aux.apply(cfg);
+        let cfg = df_aux.apply(cfg)?;
         let df_guess = crate::scf::reference_plan("run_gw", scf_df_guess, &cfg, sys.mol())?;
         let (scf, read_from) =
             solve_rhf_reference(reference_file.as_ref(), "run_gw", &sys, &cfg, &df_guess)?;
@@ -667,10 +667,10 @@ pub(crate) fn run_u_gw(
     // MOM after 5 DIIS iters prevents orbital reordering on open-shell atoms
     // (same precedent as the CLI's "pdep-rpa"/"gw" open-shell dispatch).
     cfg.mom_after_iter = 5;
-    if let Some(xc_name) = xc {
-        cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
-    }
-    let cfg = df_aux.apply(cfg);
+    let cfg = match xc {
+        Some(xc_name) => ks_reference_config(cfg, xc_name, ri_j_precision, &df_aux)?,
+        None => df_aux.apply(cfg)?,
+    };
     let (scf, read_from) = solve_open_shell_reference(reference_file.as_ref(), &sys, &cfg, spin)?;
     let vxc_diag = if let Some(xc_name) = xc {
         // The certificate's reference is the SCF as solved (a ROKS reference
@@ -992,7 +992,8 @@ macro_rules! bse_pyfunction {
             solver=None, n_roots=None, davidson_conv_tol=None, davidson_max_iter=None,
             solvent=None, pcm_solvation="nonequilibrium", pcm_eps_optical=None,
             pcm_lebedev_order=None, pcm_state_specific=false,
-            pcm_full_self_energy=false, scf_ri_k_local=None))]
+            pcm_full_self_energy=false, scf_ri_k_local=None,
+            *, df_j_aux=None, df_k_aux=None))]
         #[allow(clippy::too_many_arguments)]
         pub(crate) fn $name(
             py: Python<'_>,
@@ -1025,7 +1026,10 @@ macro_rules! bse_pyfunction {
             pcm_state_specific: bool,
             pcm_full_self_energy: bool,
             scf_ri_k_local: Option<f64>,
+            df_j_aux: Option<crate::AuxArg>,
+            df_k_aux: Option<crate::AuxArg>,
         ) -> PyResult<PyBseResult> {
+            let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
             let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
             let bse_solver = parse_bse_solver(solver, n_roots, davidson_conv_tol, davidson_max_iter)?;
             // `solvent=`: the reference SCF is solvated and the response term is added to
@@ -1113,7 +1117,7 @@ macro_rules! bse_pyfunction {
             // through the level-shift ladder, with the v_mf diagonal built on
             // the grids that SCF ran on, exactly as `run_gw(xc=)` does.
             let (scf, cfg, vxc_diag) = if let Some(xc_name) = xc {
-                let cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
+                let cfg = ks_reference_config(cfg, xc_name, ri_j_precision, &df_aux)?;
                 let df_guess = crate::scf::reference_plan($label, scf_df_guess, &cfg, sys.mol())?;
                 let (scf, cfg, _) =
                     solve_ks_ladder_reference(None, &sys, &cfg, &df_guess)?;
@@ -1133,6 +1137,7 @@ macro_rules! bse_pyfunction {
                 };
                 (scf, cfg, Some(diag))
             } else {
+                let cfg = df_aux.apply(cfg)?;
                 let df_guess = crate::scf::reference_plan($label, scf_df_guess, &cfg, sys.mol())?;
                 let scf = sys
                     .solve_rhf_reference(&cfg, &df_guess)
@@ -1206,6 +1211,9 @@ self-energy, whose difference from v_xc shifts the quasiparticle energies with `
 
 `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+
+`df_j_aux` / `df_k_aux`: the reference SCF builds J and K exactly unless these name a fitting
+set, in `run_rhf`'s spellings (`"def2-universal-jkfit"`, a `BasisSet`, `"off"`).
 
 With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 `run_rhf` solves.
@@ -1286,7 +1294,7 @@ BSE on the same quasiparticle energies (H2O cc-pVDZ and aug-cc-pVDZ, NH3 cc-pVDZ
 whose A/B/Casida conventions are in turn checked against PySCF `tdscf.TDHF`. There
 is no comparison with a published BSE code, so the certificate is ungraded.
 
-`xc` and `scf_ri_j_precision` as for `run_bse_tda`: with `xc` the coupled problem is solved
+`xc`, `scf_ri_j_precision`, `df_j_aux` and `df_k_aux` as for `run_bse_tda`: with `xc` the coupled problem is solved
 on G0W0@KS quasiparticle energies and KS orbitals. An unstable kernel raises; on a hybrid
 reference that is the usual symptom of leaving the Sigma_x - v_mf shift out, which `xc=`
 never does.
@@ -1411,13 +1419,17 @@ impl PyTdhfStaticPolarizabilityResult {
 /// Pass `"auto"` for the standard small-core count of this molecule (what
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
+///
+/// `df_j_aux` / `df_k_aux`: density-fitted J / K for the reference SCF, with
+/// `run_rhf`'s spellings. Unset is exact four-centre J/K.
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_set, auxbasis, xc,
     scissor=None, frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None, scf_ri_k_local=None))]
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None, scf_ri_k_local=None,
+    *, df_j_aux=None, df_k_aux=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tdhf_static_polarizability(
     py: Python<'_>,
@@ -1441,8 +1453,11 @@ pub(crate) fn run_tdhf_static_polarizability(
     scf_ri_j_precision: Option<&str>,
     scf_df_guess: Option<bool>,
     scf_ri_k_local: Option<f64>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyTdhfStaticPolarizabilityResult> {
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
@@ -1461,7 +1476,7 @@ pub(crate) fn run_tdhf_static_polarizability(
         budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
-    let cfg = ks_jkfit_config(cfg, xc, ri_j_precision);
+    let cfg = ks_reference_config(cfg, xc, ri_j_precision, &df_aux)?;
     let df_guess =
         crate::scf::reference_plan("run_tdhf_static_polarizability", scf_df_guess, &cfg, mol)?;
     let (scf, cfg) = ks_ladder_reference(&sys, cfg, &df_guess)?;

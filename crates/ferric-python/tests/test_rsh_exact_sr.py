@@ -1,4 +1,4 @@
-"""`run_dft(rsh_sr_exchange="link")`: exact short-range exchange, fitted long range."""
+"""`run_dft(rsh_sr_exchange=)`: LinK short-range exchange, fitted long range."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def setup():
 
 def test_link_moves_the_energy_by_the_short_range_fit_error(setup):
     mol, bs = setup
-    fitted = ferric.run_dft(mol, bs, XC).total_energy
+    fitted = ferric.run_dft(mol, bs, XC, rsh_sr_exchange="fitted").total_energy
     link = ferric.run_dft(mol, bs, XC, rsh_sr_exchange="link").total_energy
     csb = ferric.run_dft(
         mol, bs, XC, rsh_sr_exchange="link", screening="csb"
@@ -43,10 +43,10 @@ def test_csam_runs_short_range_on_csb(setup):
     assert abs(csam.total_energy - csb.total_energy) < 1e-7
 
 
-def test_fitted_is_the_default(setup):
+def test_fitted_names_ri_k(setup):
     mol, bs = setup
     assert (
-        ferric.run_dft(mol, bs, XC).total_energy
+        ferric.run_dft(mol, bs, XC, df_k_aux="def2-universal-jkfit").total_energy
         == ferric.run_dft(mol, bs, XC, rsh_sr_exchange="fitted").total_energy
     )
 

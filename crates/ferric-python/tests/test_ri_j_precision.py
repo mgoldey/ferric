@@ -9,6 +9,7 @@ anything else raises ValueError before any integral.
 import ferric
 import pytest
 
+JK = "def2-universal-jkfit"
 WATER = "3\n\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n"
 
 
@@ -23,9 +24,9 @@ def _ri_j_detail(r, name="ri-j"):
 
 def test_run_dft_default_is_f64_and_explicit_values_are_honoured():
     bs = ferric.BasisSet.bundled("sto-3g")
-    d = ferric.run_dft(_water(), bs, "PBE")
-    f32 = ferric.run_dft(_water(), bs, "PBE", ri_j_precision="f32")
-    f64 = ferric.run_dft(_water(), bs, "PBE", ri_j_precision="f64")
+    d = ferric.run_dft(_water(), bs, "PBE", df_j_aux=JK)
+    f32 = ferric.run_dft(_water(), bs, "PBE", df_j_aux=JK, ri_j_precision="f32")
+    f64 = ferric.run_dft(_water(), bs, "PBE", df_j_aux=JK, ri_j_precision="f64")
     assert d.ri_j_precision == "f64"
     assert f32.ri_j_precision == "f32"
     assert f64.ri_j_precision == "f64"
@@ -67,7 +68,13 @@ def test_size_and_budget_change_neither_precision_nor_energy(waters, tight_gb):
     bs = ferric.BasisSet.bundled("sto-3g")
     roomy, tight = (
         ferric.run_dft(
-            mol, bs, "PBE", energy_conv=1e-11, density_conv=1e-9, memory_budget_gb=gb
+            mol,
+            bs,
+            "PBE",
+            energy_conv=1e-11,
+            density_conv=1e-9,
+            memory_budget_gb=gb,
+            df_j_aux=JK,
         )
         for gb in (3.0, tight_gb)
     )
@@ -97,7 +104,7 @@ def test_an_unknown_value_raises(bad):
 
 
 def test_frequencies_default_to_f64_and_honour_an_explicit_f32():
-    # PBE takes RI-J by default; "auto" runs the analytic moving-grid Hessian,
+    # A PBE geometry task takes RI-J by default; "auto" runs the analytic moving-grid Hessian,
     # whose reference SCF the certificate describes.
     d = ferric.run_frequencies(_water(), "sto-3g", xc="PBE")
     f32 = ferric.run_frequencies(_water(), "sto-3g", xc="PBE", scf_ri_j_precision="f32")
@@ -115,9 +122,9 @@ def test_frequencies_default_to_f64_and_honour_an_explicit_f32():
     assert d.energy == f64.energy
     assert d.energy != f32.energy
     assert d.frequencies == f64.frequencies
-    # The same molecule as a single point has the same default.
+    # The same molecule as a single point has exact J: no RI-J tensor.
     sp = ferric.run_dft(_water(), ferric.BasisSet.bundled("sto-3g"), "PBE")
-    assert sp.ri_j_precision == "f64"
+    assert sp.ri_j_precision is None
 
 
 def test_qmmm_optimize_defaults_to_f64_and_honours_an_explicit_f32():

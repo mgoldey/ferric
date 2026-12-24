@@ -150,7 +150,7 @@ SCF_RUNS = {
         m, bs, df_j_aux=JKFIT, df_k_aux=JKFIT, fock_hook=hook, memory_budget_gb=b
     ),
     "run_dft": lambda m, bs, hook, b: ferric.run_dft(
-        m, bs, functional="PBE", fock_hook=hook, memory_budget_gb=b
+        m, bs, functional="PBE", df_j_aux=JKFIT, fock_hook=hook, memory_budget_gb=b
     ),
 }
 

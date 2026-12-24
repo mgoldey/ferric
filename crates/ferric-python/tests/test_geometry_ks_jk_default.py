@@ -1,8 +1,8 @@
 """The Kohn-Sham geometry drivers take the CLI's J/K default for every spin.
 
 `run_optimize` and `run_frequencies` with `xc=` and no `df_j_aux` /
-`df_k_aux` fit J and K on def2-universal-jkfit for RKS, UKS and ROKS, as
-`run_dft` / `run_uks` / `run_roks` and the CLI's `task = "optimize"` do. HF
+`df_k_aux` fit J and K on def2-universal-jkfit for RKS, UKS and ROKS, as the
+CLI's `task = "optimize"` does (an energy, `run_dft` included, is exact). HF
 (no `xc`) stays four-centre.
 
 Each check compares the first SCF energy of a one-step optimization (the

@@ -7,8 +7,8 @@
 //! error a call with several bad keywords raises, collect them in an
 //! [`ScfKwargs`], and call [`ScfEntryPoint::options`]. That function is the
 //! one place the per-entry-point policy lives: the omitted J/K settings
-//! ([`crate::scf_jk::defaults`]), the required functional, and which knobs an entry point refuses because its solver cannot honour
-//! them ([`ScfEntryPoint::refused`], each with its reason). The rows of the
+//! ([`crate::scf_jk::defaults`]), the required functional, and which knobs an
+//! entry point refuses because its solver cannot honour them ([`ScfEntryPoint::refused`], each with its reason). The rows of the
 //! per-frontend default table in [`crate::options`] are this function.
 //!
 //! A refused knob never reaches the solver: the Python signatures do not
@@ -352,8 +352,8 @@ impl ScfEntryPoint {
     ///   turns symmetry on by itself.
     ///
     /// Errors: a knob of [`refused`](Self::refused) set, a Kohn-Sham entry
-    /// point without a functional, `k_builder` next to a `df_k_aux` fit, or `run_dft` with `irrep_nelec` but
-    /// not `symmetry` (its binding refuses that first, with its own
+    /// point without a functional, `k_builder` next to a `df_k_aux` fit, or
+    /// `run_dft` with `irrep_nelec` but not `symmetry` (its binding refuses that first, with its own
     /// message; `run_rhf`'s solve path refuses it).
     pub fn options(self, kw: ScfKwargs<'_>) -> Result<ScfOptions, EntryOptionError> {
         if let Some((knob, reason)) = self.refused().iter().find(|(k, _)| k.is_set(&kw)) {

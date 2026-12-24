@@ -595,10 +595,16 @@ def run_qmmm(
     ri_j_precision: str | None = None,
     polarization_exclusions: str | None = None,
     memory_budget_gb: float | None = None,
+    *,
+    df_j_aux: str | BasisSet | None = None,
+    df_k_aux: str | BasisSet | None = None,
 ) -> QmmmResult:
     """Embedded SCF ("rhf" default, "uhf", "rks" or "uks") energy + QM gradient + MM forces + full gradient.
 
     xc is required for "rks"/"uks" and rejected for "rhf"/"uhf".
+
+    J and K are exact four-centre unless df_j_aux / df_k_aux name a fitting set
+    (run_rhf's spellings); the gradients differentiate the energy that ran.
 
     An SCF that does not converge within max_iter raises ConvergenceError, for all four
     methods; no energy or forces are returned from it.
@@ -6142,8 +6148,8 @@ def run_uks(
     the analytic UKS gradient in result.gradient() (ks_gradient_uks), at the
     RI-J precision f64 unless ri_j_precision says otherwise, as for run_dft.
 
-    The SCF settings are run_dft's: RI-J and RI-K through def2-universal-jkfit
-    unless df_j_aux / df_k_aux say "" or "none" (exact), the production
+    The SCF settings are run_dft's: exact four-centre J and K unless df_j_aux /
+    df_k_aux name a fitting set or k_builder a builder, the production
     Becke-Lebedev grid unless grid_* say otherwise, run_rhf's convergence
     defaults. Range-separated hybrids and meta-GGAs run (energy and gradient); the
     gradient, VV10 (wB97X-V) included, agrees with finite differences of the
@@ -6352,8 +6358,8 @@ def run_optimize(
       `scf_ri_j_precision` (unset: "f64") / `scf_ri_k_precision`.
     - "rimp2": RI-MP2 (analytic Z-vector gradient): RHF + RI-MP2 on a singlet, UHF +
       unrestricted RI-MP2 on an open-shell molecule or with `reference="uhf"`
-      (`reference="rohf"` raises: the gradient needs a UHF reference). Needs `auxbasis` (the
-      RI basis name, e.g. "cc-pvdz-ri"); `scf_jk` "rijk" or "exact" on `jk_auxbasis`.
+      (`reference="rohf"` raises: the gradient needs a UHF reference). `auxbasis` names the
+      RI basis (unset: the set matched to the orbital basis); `scf_jk` "rijk" or "exact" on `jk_auxbasis`.
       Unset, `scf_jk` resolves as the CLI's omitted `[scf] jk`: "rijk" on the JK-fit
       set matched to the orbital basis (cc-pvtz-jkfit for cc-pVDZ / cc-pVTZ,
       def2-universal-jkfit for a basis without one); `jk_auxbasis` without `scf_jk`
@@ -6363,7 +6369,7 @@ def run_optimize(
       `memory_budget_gb` as in `run_rimp2`. The gradient driver solves its reference
       RHF / UHF at density_conv 1e-9, so the `scf_*` convergence kwargs raise.
     - "oo-rimp2": closed-shell OO-RI-MP2 (zero-response gradient at converged orbitals).
-      Needs `auxbasis`; `scf_jk` "rijk" or "exact" with the default of "rimp2"
+      `auxbasis` as there; `scf_jk` "rijk" or "exact" with the default of "rimp2"
       (four-centre when `scf_eri` is set) on `jk_auxbasis`, whose fitted J/K the
       orbital steps and the gradient reuse (RI-J stored in f64);
       `frozen_core` must be 0; `oo_max_iter` / `oo_grad_conv` control the orbital loop, the `scf_*` kwargs its starting RHF. An
@@ -6388,7 +6394,7 @@ def run_optimize(
       `run_scs_mp2_2terfc`; the other kwargs as for "rimp2". `r0_bonded` and
       `r0_nonbonded` raise for every other method.
     - "pdep-rpa": closed-shell RHF + RI-dRPA (Coulomb), the CLI's `[rpa]` optimize
-      route. Needs `auxbasis`; `frozen_core`, `memory_budget_gb`, `n_quad` (default 16),
+      route. `auxbasis` as for "rimp2"; `frozen_core`, `memory_budget_gb`, `n_quad` (default 16),
       `quadrature` (default "gauss-legendre") as in `run_pdep_rpa`. The reference RHF is
       exact four-centre and follows `scf_max_iter`, `scf_energy_conv`,
       `scf_density_conv` (default 1e-9) and `scf_eri`; `scf_jk`, the RI precisions,
@@ -6670,7 +6676,7 @@ def run_frequencies(
     `method="att-rimp2"`: RHF (UHF when the molecule's multiplicity is above 1) + attenuated RI-MP2
     (erfc(omega r)/r correlation) frequencies, central differences of its analytic nuclear gradient
     (`ferric_mp2::att_rimp2_gradient`), as the CLI's `kind = "att-rimp2"`,
-    `task = "frequencies"`. Needs `auxbasis`; `frozen_core` (default 0), `omega`
+    `task = "frequencies"`. `auxbasis` (unset: the RI set matched to the orbital basis), `frozen_core` (default 0), `omega`
     (inverse Angstrom, default 0.420), `scf_jk` ("exact" or "rijk"; unset is RI-JK
     on the matched JK-fit basis, or four-centre with `scf_eri`), `jk_auxbasis` and
     `memory_budget_gb` are as in `run_optimize(method="att-rimp2")`, and so are
@@ -6683,7 +6689,7 @@ def run_frequencies(
     of the analytic nuclear gradient of RHF + RI-MP2, SCS-MP2, orbital-optimized RI-MP2
     and SCS-MP2(2terfc), as the CLI's
     `task = "frequencies"` for those kinds (`ferric_mp2::gradient`,
-    `ferric_mp2::optimize::oo_rimp2_energy_gradient`). Need `auxbasis`; `frozen_core`
+    `ferric_mp2::optimize::oo_rimp2_energy_gradient`). `auxbasis`, `frozen_core`
     (default 0; must be 0 for `"oo-rimp2"`), `scf_jk`, `jk_auxbasis` and
     `memory_budget_gb` are as in `run_optimize` for the same method, `c_os` / `c_ss`
     (defaults 6/5 and 1/3) read by `"scs-mp2"` and `"scs-mp2-2terfc"` (whose defaults and
@@ -7123,7 +7129,7 @@ def run_rimp2(
 
     `scf_jk` sets how the reference SCF builds J/K: "exact" (default,
     four-centre), "rijk" (RI-J + RI-K) or "rijcosx" (RI-J + COSX K), fitted on
-    `jk_auxbasis` (a bundled JK-fit name, default "def2-universal-jkfit";
+    `jk_auxbasis` (a bundled JK-fit name, default the set matched to the orbital basis;
     never `auxbasis`). The same two kwargs, with the same rules, exist on
     every MP2-family entry point. Strict: an unknown mode, `jk_auxbasis` with
     "exact", or a `k_builder` the mode overrides raise ValueError. Echoed as
@@ -7806,10 +7812,9 @@ def run_rs_mp2_rpa(
     spin-summed U-MP2 and U-dRPA (eps = I + Pi_a + Pi_b) and
     dMP2 = E_ab + (D_aa + D_bb)/2 (`result.reference` says which).
 
-    `scf_jk` / `jk_auxbasis` as in `run_rimp2`, but the default differs: this
-    entry point has always used RI-JK, so `scf_jk` defaults to "rijk" (on
-    "def2-universal-jkfit") here, not "exact". A `k_builder` under "rijk" is
-    a ValueError. The mode used is echoed as `result.scf_jk`.
+    `scf_jk` / `jk_auxbasis` as in `run_rimp2` (default "exact"), except that
+    `jk_auxbasis` alone selects "rijk". A `k_builder` under "rijk" is a
+    ValueError. The mode used is echoed as `result.scf_jk`.
 
     `omega` (erf split) or `terf_omega` (terf split, at the fixed `r0`) and
     `formulation` each accept a list. A list for either returns a list of
@@ -8027,31 +8032,24 @@ def run_dft(
     convergence ladder); non-convergence returns converged=False with a
     RuntimeWarning.
 
-    Density fitting is on by default. ``df_j_aux`` and ``df_k_aux`` are set
-    independently, each defaulting to ``def2-universal-jkfit``, so RI-J and
-    RI-K can use different auxiliary bases with different sizes (``naux_J`` and
-    ``naux_K`` below):
+    ``functional`` is required. J and K are exact four-centre unless a keyword
+    asks for a faster approximation:
 
-    - Coulomb: RI-J for every functional. ``df_j_aux`` names another auxiliary
-      basis; ``df_j_aux=""`` selects conventional four-centre J. RI-J keeps the
-      raw packed ``(P|mn)`` (f32 when it fits, ``ri_j_precision``) of at most
+    - ``df_j_aux="def2-universal-jkfit"``: RI-J, for every functional. It keeps
+      the raw packed ``(P|mn)`` (f32 when it fits, ``ri_j_precision``) of at most
       ``naux_J * nbf * (nbf + 1) / 2`` elements (Schwarz pair screening can
       drop AO pairs).
-    - Exchange, by functional:
+    - ``df_k_aux="def2-universal-jkfit"``: RI-K, for a functional with exact
+      exchange; a pure functional builds no K. A global hybrid keeps a second
+      three-index tensor, the metric-dressed packed ``(P|mn)`` (f64,
+      ``ri_k_precision``) of ``naux_K * nbf * (nbf + 1) / 2`` elements
+      (``naux_K * nbf**2`` in a ``[gpu]`` mode that may build K on the device). A
+      range-separated hybrid keeps two, for the erfc and the erf range.
+    - ``k_builder="cosx"``: the exchange of a global hybrid on a grid (COSX); with
+      ``df_j_aux`` that is RIJCOSX.
 
-      - pure (LDA/GGA/meta-GGA): no exact exchange, so no RI-K tensor is
-        built and ``df_k_aux`` has no effect.
-      - global hybrid (B3LYP, PBE0, ...): RI-K, a SECOND three-index tensor
-        beside RI-J's: the V^-1/2-dressed packed ``(P|mn)`` (f64,
-        ``ri_k_precision``) of ``naux_K * nbf * (nbf + 1) / 2`` elements
-        (``naux_K * nbf**2`` in a ``[gpu]`` mode that may build K on the
-        device). ``df_k_aux=""`` selects exact four-centre K and builds no
-        RI-K tensor.
-      - range-separated hybrid (wB97X-V, CAM-B3LYP, ...): exchange only via
-        two RI-K fitters (short-range erfc and long-range erf), each its own
-        dressed tensor; ``df_k_aux=""`` raises RuntimeError.
-      - ``k_builder="cosx"``: COSX replaces RI-K (RIJCOSX), RI-J stays on;
-        a named ``df_k_aux`` next to it raises.
+    The two auxiliary bases are independent and may differ. ``""`` is the
+    exact build written out.
 
     A ``df_j_aux`` / ``df_k_aux`` value may also be a ``BasisSet``, used as the
     fitting basis itself (for example a trimmed set built with
@@ -8060,13 +8058,13 @@ def run_dft(
     gives the same run as its name. An unknown name raises ``ValueError``
     before any integral is computed.
 
-    - ``k_builder`` (``"direct"``, ``"link"``, ``"cosx"``) picks the
-      exact-exchange builder and is honoured only where exchange is not
-      density-fitted. While RI-K is active (the hybrid default) ``"direct"``
-      and ``"link"`` are IGNORED with a warning, as is any ``k_builder`` for a
-      pure or range-separated functional. For a hybrid, ``"direct"`` needs
-      ``df_k_aux=""``; ``"link"`` needs ``df_j_aux=""`` as well, because LinK
-      builds J and K in one four-centre pass, which RI-J replaces.
+    - ``k_builder`` (``"direct"``, ``"link"``, ``"cosx"``) picks the exchange builder.
+      ``"direct"`` is the default written out. ``"link"`` screens the exchange of
+      large, sparse molecules, both ranges of a range-separated hybrid
+      included. A named
+      builder runs, with exact J or beside ``df_j_aux``; next to a named
+      ``df_k_aux`` it raises, since the two name different exchange builders. A
+      pure functional builds no exchange and warns.
     - ``BasisSet.n_functions(mol)`` gives ``nbf`` (orbital basis) and the
       ``naux`` of an auxiliary basis, for a memory estimate.
     """
@@ -8135,41 +8133,33 @@ def run_dft(
     stability_max_subspace: int | None = None,
 ) -> SymmetricRhfResult:
     """Point-group-blocked closed-shell RKS (see the ``symmetry=True``
-    paragraph of the DftResult overload). Same density-fitting defaults:
+    paragraph of the DftResult overload). Same J and K settings:
 
-    Density fitting is on by default. ``df_j_aux`` and ``df_k_aux`` are set
-    independently, each defaulting to ``def2-universal-jkfit``, so RI-J and
-    RI-K can use different auxiliary bases with different sizes (``naux_J`` and
-    ``naux_K`` below):
+    ``functional`` is required. J and K are exact four-centre unless a keyword
+    asks for a faster approximation:
 
-    - Coulomb: RI-J for every functional. ``df_j_aux`` names another auxiliary
-      basis; ``df_j_aux=""`` selects conventional four-centre J. RI-J keeps the
-      raw packed ``(P|mn)`` (f32 when it fits, ``ri_j_precision``) of at most
+    - ``df_j_aux="def2-universal-jkfit"``: RI-J, for every functional. It keeps
+      the raw packed ``(P|mn)`` (f32 when it fits, ``ri_j_precision``) of at most
       ``naux_J * nbf * (nbf + 1) / 2`` elements (Schwarz pair screening can
       drop AO pairs).
-    - Exchange, by functional:
+    - ``df_k_aux="def2-universal-jkfit"``: RI-K, for a functional with exact
+      exchange; a pure functional builds no K. A global hybrid keeps a second
+      three-index tensor, the metric-dressed packed ``(P|mn)`` (f64,
+      ``ri_k_precision``) of ``naux_K * nbf * (nbf + 1) / 2`` elements
+      (``naux_K * nbf**2`` in a ``[gpu]`` mode that may build K on the device). A
+      range-separated hybrid keeps two, for the erfc and the erf range.
+    - ``k_builder="cosx"`` is not supported with ``symmetry=True`` (ValueError).
 
-      - pure (LDA/GGA/meta-GGA): no exact exchange, so no RI-K tensor is
-        built and ``df_k_aux`` has no effect.
-      - global hybrid (B3LYP, PBE0, ...): RI-K, a SECOND three-index tensor
-        beside RI-J's: the V^-1/2-dressed packed ``(P|mn)`` (f64,
-        ``ri_k_precision``) of ``naux_K * nbf * (nbf + 1) / 2`` elements
-        (``naux_K * nbf**2`` in a ``[gpu]`` mode that may build K on the
-        device). ``df_k_aux=""`` selects exact four-centre K and builds no
-        RI-K tensor.
-      - range-separated hybrid (wB97X-V, CAM-B3LYP, ...): exchange only via
-        two RI-K fitters (short-range erfc and long-range erf), each its own
-        dressed tensor; ``df_k_aux=""`` raises RuntimeError.
-      - ``k_builder="cosx"`` is not supported with ``symmetry=True``
-        (ValueError).
+    The two auxiliary bases are independent and may differ. ``""`` is the
+    exact build written out.
 
-    - ``k_builder`` (``"direct"``, ``"link"``, ``"cosx"``) picks the
-      exact-exchange builder and is honoured only where exchange is not
-      density-fitted. While RI-K is active (the hybrid default) ``"direct"``
-      and ``"link"`` are IGNORED with a warning, as is any ``k_builder`` for a
-      pure or range-separated functional. For a hybrid, ``"direct"`` needs
-      ``df_k_aux=""``; ``"link"`` needs ``df_j_aux=""`` as well, because LinK
-      builds J and K in one four-centre pass, which RI-J replaces.
+    - ``k_builder`` (``"direct"``, ``"link"``, ``"cosx"``) picks the exchange builder.
+      ``"direct"`` is the default written out. ``"link"`` screens the exchange of
+      large, sparse molecules, both ranges of a range-separated hybrid
+      included. A named
+      builder runs, with exact J or beside ``df_j_aux``; next to a named
+      ``df_k_aux`` it raises, since the two name different exchange builders. A
+      pure functional builds no exchange and warns.
     - ``BasisSet.n_functions(mol)`` gives ``nbf`` (orbital basis) and the
       ``naux`` of an auxiliary basis, for a memory estimate.
     """
@@ -8388,6 +8378,32 @@ def run_ksdft(
     ri_k_local_aux: bool | None = None,
 ) -> DftResult | SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
+    ...
+
+def default_scf_jk(
+    reference: str, basis: str, task: str = "energy"
+) -> tuple[str, str | None, str]:
+    """How a reference SCF builds J and K when the settings are omitted:
+    (mode, aux, why), with mode as in scf_jk= ("exact" or "rijk"), aux the
+    JK-fit set of a fitted mode (None for "exact") and why the rule in words.
+    The CLI and every entry point here use this rule.
+
+    reference: "hf", "ks" (a functional) or "mp2" (the Hartree-Fock reference
+    of an MP2-family method). task: "energy" or "geometry" (optimization,
+    frequencies, MD). basis is the orbital basis name; the "mp2" set is
+    matched to it."""
+    ...
+
+def matched_ri_auxbasis(basis: str) -> str | None:
+    """The bundled RI (MP2-fit) set matched to the orbital basis, which an
+    omitted correlation auxbasis becomes; None when none is bundled (the run
+    then uses cc-pvdz-ri and warns)."""
+    ...
+
+def matched_jk_auxbasis(basis: str) -> str:
+    """The bundled JK-fit set matched to the orbital basis, which
+    scf_jk="rijk" without jk_auxbasis uses: a Dunning set's own, else
+    def2-universal-jkfit."""
     ...
 
 def d3bj_energy(mol: Molecule, functional: str, s9: float = 0.0) -> float:
@@ -8873,8 +8889,7 @@ def run_pdep_rpa(
     pcm_lebedev_order are as in run_rhf.
 
     df_j_aux / df_k_aux select density-fitted J / K for the reference SCF, with
-    run_rhf's spellings. Unset keeps exact four-centre J/K; the CLI's pdep-rpa
-    reference defaults to RI-JK on "def2-universal-jkfit".
+    run_rhf's spellings. Unset is exact four-centre J/K.
 
     PROPERTIES. properties=True (or export_npz=) also computes the property
     bundle the CLI writes under ``[rpa]``, with the TOML key names and defaults
@@ -9075,8 +9090,8 @@ def run_gw(
 
     df_j_aux / df_k_aux (keyword-only): density-fitted J / K for the reference
     SCF, with run_rhf's spellings ("" / "exact" / "none" / "off" /
-    "conventional" select four-centre integrals). Unset keeps exact J/K on an
-    HF reference and RI-JK on "def2-universal-jkfit" with ``xc``. A name that
+    "conventional" select four-centre integrals). Unset is exact, with and
+    without ``xc``. A name that
     is not a bundled basis raises ValueError before the SCF. Both are part of a
     reference file's identity, so a file saved with RI-JK is read back only by
     a call naming the same aux bases (any other raises ValueError).
@@ -9154,8 +9169,8 @@ def run_u_gw(
 
     df_j_aux / df_k_aux (keyword-only): density-fitted J / K for the reference
     SCF, with run_rhf's spellings ("" / "exact" / "none" / "off" /
-    "conventional" select four-centre integrals). Unset keeps exact J/K on an
-    HF reference and RI-JK on "def2-universal-jkfit" with ``xc``. A name that
+    "conventional" select four-centre integrals). Unset is exact, with and
+    without ``xc``. A name that
     is not a bundled basis raises ValueError before the SCF. Both are part of a
     reference file's identity, so a file saved with RI-JK is read back only by
     a call naming the same aux bases (any other raises ValueError).
@@ -9192,6 +9207,9 @@ def run_bse_tda(
     pcm_state_specific: bool = False,
     pcm_full_self_energy: bool = False,
     scf_ri_k_local: float | None = None,
+    *,
+    df_j_aux: str | BasisSet | None = None,
+    df_k_aux: str | BasisSet | None = None,
 ) -> BseResult:
     """BSE-TDA singlet excitation energies on a closed-shell RHF reference.
 
@@ -9245,6 +9263,9 @@ def run_bse_tda(
     ``n = p`` self-energy by the full static COHSEX direct sum over the window,
     ``Sigma_p = (sum_a r_pa - sum_i r_pi) / 2`` (screened exchange plus Coulomb hole); the direct
     kernel term is unchanged. ``result.pcm_full_self_energy`` says which ran.
+
+    df_j_aux / df_k_aux: density-fitted J / K for the reference SCF, with
+    run_rhf's spellings. Unset is exact four-centre J/K.
     """
     ...
 
@@ -9278,6 +9299,9 @@ def run_bse_full(
     pcm_state_specific: bool = False,
     pcm_full_self_energy: bool = False,
     scf_ri_k_local: float | None = None,
+    *,
+    df_j_aux: str | BasisSet | None = None,
+    df_k_aux: str | BasisSet | None = None,
 ) -> BseResult:
     """Full (non-Tamm-Dancoff) BSE singlet excitation energies on a closed-shell
     RHF reference: ``run_bse_tda``'s G0W0@HF quasiparticles, static W and window,
@@ -9324,6 +9348,9 @@ def run_bse_full(
     ``n = p`` self-energy by the full static COHSEX direct sum over the window,
     ``Sigma_p = (sum_a r_pa - sum_i r_pi) / 2`` (screened exchange plus Coulomb hole); the direct
     kernel term is unchanged. ``result.pcm_full_self_energy`` says which ran.
+
+    df_j_aux / df_k_aux: density-fitted J / K for the reference SCF, with
+    run_rhf's spellings. Unset is exact four-centre J/K.
     """
     ...
 
@@ -9348,6 +9375,9 @@ def run_tdhf_static_polarizability(
     scf_ri_j_precision: str | None = None,
     scf_df_guess: bool | None = None,
     scf_ri_k_local: float | None = None,
+    *,
+    df_j_aux: str | BasisSet | None = None,
+    df_k_aux: str | BasisSet | None = None,
 ) -> TdhfStaticPolarizabilityResult:
     """RPAx@KS static polarizability (omega=0). xc is REQUIRED.
 
@@ -9364,6 +9394,9 @@ def run_tdhf_static_polarizability(
     to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    df_j_aux / df_k_aux: density-fitted J / K for the reference SCF, with
+    run_rhf's spellings. Unset is exact four-centre J/K.
     """
     ...
 
@@ -9402,11 +9435,14 @@ def run_tddft(
     kernel: str = "full",
     grid_partition: Literal["ssf", "becke"] | None = None,
     scf_ri_k_local: float | None = None,
+    *,
+    df_j_aux: str | BasisSet | None = None,
+    df_k_aux: str | BasisSet | None = None,
 ) -> TddftResult:
     """Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
-    "tdhf"); a functional converges that KS reference (RI-JK,
-    def2-universal-jkfit) and adds the (ia|f_xc|jb) kernel block to A (and B
+    "tdhf"); a functional converges that KS reference (exact
+    four-centre J and K) and adds the (ia|f_xc|jb) kernel block to A (and B
     for Casida) on the same grid.
 
     kernel: "full" (default) or "hartree" (alias "drpa"): the direct RPA /
@@ -9521,6 +9557,9 @@ def run_tddft(
     ceiling is the resolved default (FERRIC_MEM_BUDGET_GB, a cgroup limit, or total RAM).
     TddftResult.memory_projected_peak_gb reports what was declared; it is a lower bound on
     the process peak, measured at 1.5 to 3.0 times smaller (see the methods page).
+
+    df_j_aux / df_k_aux: density-fitted J / K for the reference SCF, with
+    run_rhf's spellings. Unset is exact four-centre J/K.
     """
     ...
 
@@ -9542,6 +9581,9 @@ def run_double_hybrid(
     omega: float | None = None,
     scf_df_guess: bool | None = None,
     scf_ri_k_local: float | None = None,
+    *,
+    df_j_aux: str | BasisSet | None = None,
+    df_k_aux: str | BasisSet | None = None,
 ) -> DoubleHybridResult:
     """Double hybrid. MP2-based: kind="b2plyp" (Grimme 2006) or "dsd-pbep86"
     (Kozuch and Martin 2013, no dispersion: 0.72 HF, 0.28 PBE, 0.44 P86,
@@ -9577,6 +9619,9 @@ def run_double_hybrid(
     to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    df_j_aux / df_k_aux: density-fitted J / K for the reference SCF, with
+    run_rhf's spellings. Unset is exact four-centre J/K.
     """
     ...
 

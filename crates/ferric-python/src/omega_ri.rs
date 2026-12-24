@@ -143,8 +143,9 @@ pub(crate) fn run_omega_ri(
         method != "rpa" && mol.inner.multiplicity != 1,
         "the MP2 methods are closed-shell only (method = \"rpa\" accepts UHF)",
     )?;
-    let (rhf_config, _jk) = mp2_exact_default_config(
+    let (rhf_config, _jk) = mp2_reference_config(
         "run_omega_ri",
+        &basis_set.inner.name,
         None,
         memory_budget_gb,
         None,

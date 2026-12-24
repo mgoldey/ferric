@@ -210,7 +210,7 @@ def test_stability_descent_on_run_dft(water, sto3g):
     RI-J builds on the certificate's counter) on a stable minimum, which it
     leaves where it is. The counter counts f32 builds only, so f32 is named."""
     run = ks("dft")
-    kw = {"ri_j_precision": "f32", **TIGHT}
+    kw = {"df_j_aux": "def2-universal-jkfit", "ri_j_precision": "f32", **TIGHT}
     plain = run(water, sto3g, **kw)
     checked = run(water, sto3g, stability_descent=True, **kw)
     assert _ri_j_calls(checked) > _ri_j_calls(plain)
@@ -259,7 +259,7 @@ def test_eri(name, water, nh2, sto3g):
     run = ks(name, "PBE0")
     mol = water if name == "dft" else nh2
     with pytest.raises(RuntimeError, match="needs the exact four-centre J and K route"):
-        run(mol, sto3g, eri="incore")
+        run(mol, sto3g, eri="incore", df_j_aux="def2-universal-jkfit")
     with pytest.raises(ValueError, match="eri: unknown value"):
         run(mol, sto3g, eri="bogus")
     e = {

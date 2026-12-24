@@ -194,6 +194,9 @@ pub fn opmp3_scf_config(config: &Opmp3Config) -> RhfConfig {
     if let Opmp3RefKind::Dft(f) = &config.reference {
         cfg.xc = Some(f.clone());
     }
+    // An unset fit next to a functional is RI-J/RI-K in the restricted solver.
+    ferric_scf::scf_jk::defaults::fill_omitted_fits(&mut cfg)
+        .expect("no J/K setting is named, so none can contradict another");
     cfg
 }
 

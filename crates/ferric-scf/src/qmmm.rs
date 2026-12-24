@@ -2251,6 +2251,7 @@ pub(crate) fn qmmm_qm_energy_and_gradient_warm(
     scf: &crate::rhf::RhfConfig,
     warm: &mut crate::warm_start::ScfWarmStart,
 ) -> Result<(f64, Array2<f64>, Array2<f64>), FerricError> {
+    use crate::scf_jk::defaults::fill_omitted_fits;
     let op = Operator::coulomb();
     let mol = system.to_qm_molecule();
     let prep = PreparedBasis::new(&mol, bs)?;
@@ -2258,12 +2259,13 @@ pub(crate) fn qmmm_qm_energy_and_gradient_warm(
     // Geometry steps use the SCF-grid energy (a COSX final pass is energy-only).
     let mut scf_cfg = crate::gradient::gradient_task_config(scf).into_owned();
     scf_cfg.external_potential = system.to_external_potential();
+    // An omitted J/K setting is a geometry step's.
+    scf_cfg.ri_j_task = crate::df_j::RiJTask::Geometry;
     match method {
         QmmmMethod::Rhf | QmmmMethod::Rks(_) => {
             if let QmmmMethod::Rks(xc) = method {
                 scf_cfg.xc = Some(xc.clone());
-                scf_cfg.df_j_aux = Some(crate::options::AuxBasis::default_jk());
-                scf_cfg.df_k_aux = Some(crate::options::AuxBasis::default_jk());
+                fill_omitted_fits(&mut scf_cfg).map_err(FerricError::General)?;
             }
             let r =
                 crate::warm_start::solve_rhf_warm(ctx, &mol, &prep, op, &bounds, &scf_cfg, warm)?;
@@ -2276,8 +2278,7 @@ pub(crate) fn qmmm_qm_energy_and_gradient_warm(
         QmmmMethod::Uhf | QmmmMethod::Uks(_) => {
             if let QmmmMethod::Uks(xc) = method {
                 scf_cfg.xc = Some(xc.clone());
-                scf_cfg.df_j_aux = Some(crate::options::AuxBasis::default_jk());
-                scf_cfg.df_k_aux = Some(crate::options::AuxBasis::default_jk());
+                fill_omitted_fits(&mut scf_cfg).map_err(FerricError::General)?;
             }
             let r = crate::warm_start::solve_uhf_warm(ctx, &mol, &prep, &bounds, &scf_cfg, warm)?;
             let g = crate::gradient::unrestricted_scf_gradient(

@@ -241,7 +241,7 @@ def test_setup_refusals():
     with pytest.raises(CalculatorSetupError, match="not available"):
         _water(method="ccsd").get_potential_energy()
     with pytest.raises(CalculatorSetupError, match="auxbasis"):
-        _water(method="rimp2").get_potential_energy()
+        _water(method="rimp2", basis="sto-3g").get_potential_energy()
     with pytest.raises(CalculatorSetupError, match="functional"):
         _water(method="uks", multiplicity=3).get_potential_energy()
     with pytest.raises(PropertyNotImplementedError, match="periodic"):

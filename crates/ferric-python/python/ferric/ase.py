@@ -22,7 +22,7 @@ UHF otherwise), ``"rhf"``, ``"uhf"``, ``"rohf"``, ``"dft"`` / ``"rks"``
 (closed-shell Kohn-Sham, ``run_dft``), ``"uks"`` and ``"roks"`` (open-shell
 Kohn-Sham, ``run_uks`` / ``run_roks``; ``"dft"`` is UKS for a multiplicity
 above 1), ``"rimp2"`` and ``"oo-rimp2"``
-(``auxbasis`` required). Periodic methods (``atoms.pbc`` all True):
+(``auxbasis`` defaults to the RI set matched to ``basis``). Periodic methods (``atoms.pbc`` all True):
 ``"hf"``, ``"rhf"``, ``"uhf"``, ``"rohf"``, ``"dft"``, ``"rks"``, ``"uks"``,
 ``"roks"`` at the Gamma point (``kpts=None``) or on a ``kpts=(n1, n2, n3)``
 mesh, through ``run_<method>_gamma`` / ``run_<method>_kpts``. Mixed
@@ -328,15 +328,17 @@ class FerricCalculator(Calculator):
             driver = getattr(ferric, f"run_{method}")
             result = driver(mol, basis, p.functional, **options)
             return result, result.energy
-        if p.auxbasis is None:
+        aux = p.auxbasis
+        if aux is None and isinstance(p.basis, str):
+            aux = ferric.matched_ri_auxbasis(p.basis)
+        if aux is None:
             raise CalculatorSetupError(
-                f"FerricCalculator: method {p.method!r} needs auxbasis="
+                f"FerricCalculator: method {p.method!r} needs auxbasis=: no bundled "
+                f"RI set is matched to the basis {p.basis!r}. Name one, such as "
+                "'cc-pvtz-ri' or 'def2-tzvp-rifit'"
             )
-        aux = (
-            p.auxbasis
-            if isinstance(p.auxbasis, ferric.BasisSet)
-            else ferric.BasisSet.bundled(p.auxbasis)
-        )
+        if not isinstance(aux, ferric.BasisSet):
+            aux = ferric.BasisSet.bundled(aux)
         driver = ferric.run_rimp2 if method == "rimp2" else ferric.run_oo_rimp2
         result = driver(mol, basis, aux, **options)
         return result, result.total_energy
