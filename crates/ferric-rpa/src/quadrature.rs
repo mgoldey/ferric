@@ -388,7 +388,7 @@ mod tests {
                 .sum()
         };
         let mut gl_worst = 0.0f64;
-        for d in [1.0, 5.0, 33.0, 100.0, 170.0] {
+        for d in [1.0_f64, 5.0, 33.0, 100.0, 170.0] {
             let b = 0.5;
             let exact = 0.5 * ((d * (d + 2.0 * b)).sqrt() - d - b);
             let err = (energy(&grid, d, b) - exact).abs();

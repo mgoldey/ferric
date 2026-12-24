@@ -4992,22 +4992,27 @@ pub(crate) mod store_tests {
                         tier,
                         panel_rows: panel,
                     };
-                    let mut st = Panels::build(nocc, naux * nvir, "test B", &r, |i0, mut v| {
-                        let n = v.nrows();
-                        let blk = b_ov.slice(ndarray::s![.., i0 * nvir..(i0 + n) * nvir]);
-                        let flat = blk.as_standard_layout();
-                        v.as_slice_mut()
-                            .unwrap()
-                            .copy_from_slice(flat.as_slice().unwrap());
-                        Ok(())
-                    })
-                    .unwrap();
+                    let build = || {
+                        Panels::build(nocc, naux * nvir, "test B", &r, |i0, mut v| {
+                            let n = v.nrows();
+                            let blk = b_ov.slice(ndarray::s![.., i0 * nvir..(i0 + n) * nvir]);
+                            let flat = blk.as_standard_layout();
+                            v.as_slice_mut()
+                                .unwrap()
+                                .copy_from_slice(flat.as_slice().unwrap());
+                            Ok(())
+                        })
+                        .unwrap()
+                    };
                     let pool = rayon::ThreadPoolBuilder::new()
                         .num_threads(threads)
                         .build()
                         .unwrap();
+                    // A `Panels` is not `Send`: it is built where it is used.
                     let got = pool
-                        .install(|| spin_components_from_store(&mut st, &eps, dims, kappa, wave))
+                        .install(|| {
+                            spin_components_from_store(&mut build(), &eps, dims, kappa, wave)
+                        })
                         .unwrap();
                     let what = format!(
                         "{tier:?} panel {panel} wave {wave} threads {threads} kappa {kappa:?} nvir {nvir}"

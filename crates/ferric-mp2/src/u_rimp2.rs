@@ -2997,16 +2997,15 @@ mod tests {
                 (Tier::Disk, 3, 3),
                 (Tier::Recompute, 2, 6),
             ] {
-                let (mut pa, mut pb) = (
-                    panels(&b_a, no_a, rows, tier),
-                    panels(&b_b, no_b, rows, tier),
-                );
                 let pool = rayon::ThreadPoolBuilder::new()
                     .num_threads(threads)
                     .build()
                     .unwrap();
                 let (c, d) = pool
                     .install(|| {
+                        // A `Panels` is not `Send`: it is built where it is used.
+                        let mut pa = panels(&b_a, no_a, rows, tier);
+                        let mut pb = panels(&b_b, no_b, rows, tier);
                         u_pair_energies_from_panels(
                             SpinPanels {
                                 pos: &mut pa,

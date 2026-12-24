@@ -1274,16 +1274,6 @@ mod tests {
         new_config(ScfEntryPoint::Dft, &k)
     }
 
-    /// `run_uks` with `functional` and `guess` given by `use_sad_guess`.
-    fn new_run_open_ks(k: Kw, functional: &'static str, use_sad_guess: bool) -> RhfConfig {
-        let k = Kw {
-            functional: Some(functional),
-            guess_sad: Some(use_sad_guess),
-            ..k
-        };
-        new_config(ScfEntryPoint::Uks, &k)
-    }
-
     /// One KS call checked against its oracle: `run_dft` as given, `run_uks`
     /// with and without `guess="hcore"` and `run_roks` (guess always MINAO),
     /// for `functional` (default `"PBE"`).

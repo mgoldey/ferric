@@ -1945,11 +1945,12 @@ pub fn run_evgw(
             let t = crate::timing::Stage::start("gw:evGW:pdep_rebuild");
             current_pdep = ferric_rpa::run_pdep_rpa(mol, obs, dfbs, op, &shifted_rhf, pdep_cfg)?;
             t.end();
+            let m_modes = current_pdep.eigenpotentials.ncols();
             crate::budget::make_room(
                 &mut current_pdep,
                 (
                     crate::budget::mo_b_bytes(mo_b),
-                    crate::budget::projection_bytes(mo_b, current_pdep.eigenpotentials.ncols()),
+                    crate::budget::projection_bytes(mo_b, m_modes),
                 ),
                 gw_cfg.memory_budget_bytes,
             )?;
@@ -2144,7 +2145,7 @@ mod tests {
         );
         let mut worst = 0.0_f64;
         for (b, &r) in batched.iter().zip(&rows) {
-            let one = screened_elements(r, &m_proj, &w_tilde);
+            let one = screened_elements(r, &m_proj, &w_tilde).unwrap();
             assert_eq!(b.dim(), (n_act, n_quad));
             for n in 0..n_act {
                 for (k, w) in w_tilde.iter().enumerate() {

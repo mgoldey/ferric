@@ -937,7 +937,7 @@ mod tests {
             let err = ContourScreen::for_config(
                 &cfg,
                 || panic!("the screening is built after the quadrature is checked"),
-                &[],
+                &Vec::new(),
                 &freqs,
                 &weights,
             )
@@ -953,7 +953,8 @@ mod tests {
             qp_continuation: QpContinuation::Pade,
             ..crate::GwConfig::default()
         };
-        let none = ContourScreen::for_config(&pade, || unreachable!(), &[], &freqs, &weights);
+        let none =
+            ContourScreen::for_config(&pade, || unreachable!(), &Vec::new(), &freqs, &weights);
         assert!(none.unwrap().is_none(), "pade needs no contour screening");
     }
 }
