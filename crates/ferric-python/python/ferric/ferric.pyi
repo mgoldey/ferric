@@ -8963,6 +8963,7 @@ def run_u_pdep_rpa(
     read_reference_other_build: bool = False,
     scf_ri_k_local: float | None = None,
     energy_only: bool = False,
+    scf_mom_after_iter: int | None = None,
 ) -> PdepRpaResult:
     """Open-shell PDEP-RPA (U-PDEP-RPA): the RPA correlation energy from the
     spin-summed dielectric eps = I + Pi_alpha + Pi_beta, on a UHF reference
@@ -8980,15 +8981,17 @@ def run_u_pdep_rpa(
 
     The reference SCF is solved here with run_uhf / run_rohf's settings
     (exact J/K unless df_j_aux / df_k_aux name an aux basis, with run_rhf's
-    spellings; an unknown name raises ValueError before the SCF), MOM-pinned
-    after 5 DIIS iterations as in run_u_gw. To use a reference converged
+    spellings; an unknown name raises ValueError before the SCF).
+    ``scf_mom_after_iter`` is run_uhf's mom_after_iter (default 0: aufbau
+    occupations). To use a reference converged
     elsewhere (another guess, another stationary point), pass its spin
     densities as ``dm0=(D_alpha, D_beta)``, checked as run_uhf checks it (traces
     must match the molecule's alpha / beta electron counts): a converged pair
     restarts at that solution in one or two iterations, including a closed-shell
     pair (no spin-symmetry-breaking turn is applied to a supplied density). A
     UHF reference holds the density's occupied set from the first iteration
-    (``mom_reference="initial"``), so a non-aufbau pair stays on its state; a
+    (``mom_reference="initial"``) unless ``scf_mom_after_iter`` is given, so a
+    non-aufbau pair stays on its state; a
     ROHF reference has no such option and follows aufbau from the density's
     orbitals. Or store it with
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
@@ -9128,11 +9131,14 @@ def run_u_gw(
     contour_max_w_evals: int | None = None,
     df_j_aux: str | BasisSet | None = None,
     df_k_aux: str | BasisSet | None = None,
+    scf_mom_after_iter: int | None = None,
 ) -> UGwResult:
     """Open-shell U-G0W0/U-COHSEX/U-evGW0/U-evGW on a UHF/ROHF (UKS/ROKS with
     ``xc``) reference.
 
     Same defaults as run_gw (28 Gauss-Legendre points, u0 = 1.5, trunc_thresh = 0).
+    ``scf_mom_after_iter`` is run_uhf's mom_after_iter for the reference SCF
+    (default 0: aufbau occupations).
 
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on

@@ -1300,8 +1300,9 @@ pub(crate) fn run_pdep_rpa(
 /// (`reference="rohf"`, semi-canonicalized per spin). The quadrature,
 /// truncation and eigensolver keywords and their defaults are `run_pdep_rpa`'s.
 ///
-/// The reference is solved here, MOM-pinned after 5 DIIS iterations as the
-/// CLI's open-shell `pdep-rpa` does. To use a reference the caller converged
+/// The reference is solved here with `run_uhf` / `run_rohf`'s settings;
+/// `scf_mom_after_iter` is `run_uhf`'s `mom_after_iter` (default 0).
+/// To use a reference the caller converged
 /// (another guess, another stationary point), pass its spin densities as
 /// `dm0=(D_alpha, D_beta)` (`run_uhf`'s `dm0`): a converged pair restarts at
 /// that solution. Or save / read it through the reference-file keywords
@@ -1317,6 +1318,7 @@ pub(crate) fn run_pdep_rpa(
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
     save_reference=None, read_reference=None, reference_file=None,
     read_reference_other_build=false, scf_ri_k_local=None, energy_only=false,
+    scf_mom_after_iter=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_pdep_rpa(
@@ -1346,6 +1348,7 @@ pub(crate) fn run_u_pdep_rpa(
     read_reference_other_build: bool,
     scf_ri_k_local: Option<f64>,
     energy_only: bool,
+    scf_mom_after_iter: Option<usize>,
 ) -> PyResult<PyPdepRpaResult> {
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use ferric_rpa::config::Chi0Sparsity;
@@ -1408,8 +1411,7 @@ pub(crate) fn run_u_pdep_rpa(
         budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?);
-    // MOM after 5 DIIS iterations, as the CLI's open-shell pdep-rpa and run_u_gw.
-    scf_config.mom_after_iter = 5;
+    scf_config.mom_after_iter = scf_mom_after_iter.unwrap_or(0);
     let (scf, read_from) = match dm0 {
         Some(d) => {
             let kind = match spin {
@@ -1417,13 +1419,13 @@ pub(crate) fn run_u_pdep_rpa(
                 _ => crate::blocks::OpenShell::Uhf,
             };
             // A supplied density names the starting state: hold its occupied
-            // set from the first iteration, or the delayed MOM's aufbau steps
-            // refill a non-aufbau hole before MOM starts. ROHF has no such
+            // set from the first iteration, or the aufbau steps refill a
+            // non-aufbau hole. An explicit `scf_mom_after_iter` is the
+            // caller's own choice and is kept. ROHF has no such
             // reference (MomReference::Initial is UHF/UKS only), so its
             // occupation follows aufbau from the density's orbitals.
-            if matches!(kind, crate::blocks::OpenShell::Uhf) {
+            if matches!(kind, crate::blocks::OpenShell::Uhf) && scf_mom_after_iter.is_none() {
                 scf_config.mom_reference = ferric_scf::mom::MomReference::Initial;
-                scf_config.mom_after_iter = 0;
             }
             let (r, _) =
                 crate::blocks::solve_open_shell(py, kind, &sys, &scf_config, None, Some(&d))?;

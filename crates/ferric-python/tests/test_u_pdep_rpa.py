@@ -192,7 +192,7 @@ def test_dm0_keeps_the_entry_on_the_callers_stationary_point():
 
 def test_dm0_core_hole_is_held_from_the_first_iteration():
     # The water cation's O 1s core hole (neutral RHF orbitals, beta 1s
-    # emptied). With MOM delayed to iteration 5 the aufbau steps refill the
+    # emptied). With a delayed MOM the aufbau steps refill the
     # hole (a state ~19 Ha lower) and the entry returns that state's RPA. It
     # must stay on the supplied state, for which RPA has no value: the O 1s
     # virtual lies below the occupied orbitals, so it refuses with the gap.
@@ -218,6 +218,11 @@ def test_dm0_core_hole_is_held_from_the_first_iteration():
         density_conv=1e-9,
     )
     assert refilled.energy < held.energy - 1.0  # reachability of the artifact
+    # An explicit scf_mom_after_iter is the caller's choice: run_uhf's state.
+    named = ferric.run_u_pdep_rpa(
+        cation, obs, aux, dm0=(d_a, d_b), scf_mom_after_iter=1, **TIGHT_SCF
+    )
+    assert abs(named.rhf_energy - refilled.energy) < 1e-8
     with pytest.raises(Exception, match="beta orbital energies are not gapped"):
         ferric.run_u_pdep_rpa(cation, obs, aux, dm0=(d_a, d_b), **TIGHT_SCF)
 

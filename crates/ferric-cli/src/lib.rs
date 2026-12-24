@@ -1527,14 +1527,11 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // reference it would solve, built only when a key is set.
     let reference_action = cfg.scf.reference_keys().action();
     let reference_keys = reference_action.is_some();
-    let open_shell_config =
-        reference_keys.then(|| open_shell_reference_config(method, &rhf_config));
     let reference_plan = if reference_keys {
         let plan = route
             .plan(
                 &cfg,
                 &rhf_config,
-                open_shell_config.as_ref().unwrap_or(&rhf_config),
                 df_guess_aux.as_deref(),
                 df_increments_aux.as_deref(),
             )
@@ -2674,12 +2671,11 @@ impl ReferenceRoute {
     }
 
     /// What decides the reference on this route besides the molecule and
-    /// basis. `open_shell` is [`open_shell_reference_config`]'s copy.
+    /// basis.
     fn plan<'a>(
         self,
         cfg: &Config,
         rhf_config: &'a RhfConfig,
-        open_shell: &'a RhfConfig,
         df_guess_aux: Option<&str>,
         df_increments_aux: Option<&str>,
     ) -> Result<reference_io::ReferencePlan<'a>, String> {
@@ -2709,10 +2705,10 @@ impl ReferenceRoute {
                     config::OpenShellReference::Uhf => Spin::Unrestricted,
                     config::OpenShellReference::Rohf => Spin::RestrictedOpen,
                 };
-                plan(spin, open_shell, format!("gw {label}"))
+                plan(spin, rhf_config, format!("gw {label}"))
             }
-            Self::Rohf => plan(Spin::RestrictedOpen, open_shell, "solve_rohf".to_string()),
-            Self::OpenShell => plan(Spin::Unrestricted, open_shell, "solve_uhf".to_string()),
+            Self::Rohf => plan(Spin::RestrictedOpen, rhf_config, "solve_rohf".to_string()),
+            Self::OpenShell => plan(Spin::Unrestricted, rhf_config, "solve_uhf".to_string()),
             Self::DfGuess => plan(
                 Spin::Restricted,
                 rhf_config,
@@ -2726,17 +2722,6 @@ impl ReferenceRoute {
             Self::Plain => plan(Spin::Restricted, rhf_config, "solve_rhf".to_string()),
         })
     }
-}
-
-/// The configuration an open-shell reference is solved with: the run's, with
-/// maximum-overlap pinning after 5 DIIS iterations for `pdep-rpa`, `gw` and
-/// `mp2-v` (it prevents orbital reordering on open-shell atoms).
-fn open_shell_reference_config(method: &str, rhf_config: &RhfConfig) -> RhfConfig {
-    let mut uhf_cfg = rhf_config.clone();
-    if methods::entry(method).open_shell.pins_occupations() {
-        uhf_cfg.mom_after_iter = 5;
-    }
-    uhf_cfg
 }
 
 /// `[gpu] backend = "cuest"`: refuse everything the cuEST route does not run,
@@ -2803,12 +2788,10 @@ fn report_cuest_run(run: ferric_scf::cuest_route::BackendRun) -> ferric_scf::res
 /// `Config::validate_multiplicity` admitted (rimp2, oo-rimp2, pdep-rpa, gw,
 /// mp2-v, all task = "energy").
 ///
-/// pdep-rpa/mp2-v keep the MOM-from-iteration-5 UHF they have always been
-/// given here (both consume this one: `run_pdep_rpa` hands it to the
-/// unrestricted PDEP-RPA, mp2-v dispatches on `result.spin`). gw does not come here: its
-/// UHF/ROHF is `gw_open_shell_reference`, which `run_gw` reuses. rimp2/oo-rimp2
-/// get the plain UHF that `kind = "uhf"` runs with the same `[scf]` keys, so
-/// the reference energy an open-shell RI-MP2 run prints IS the `uhf` energy.
+/// Every kind gets the UHF that `kind = "uhf"` runs with the same `[scf]`
+/// keys (`mom_after_iter` among them), so the reference energy it prints is
+/// the `uhf` energy. gw does not come here: its UHF/ROHF is
+/// `gw_open_shell_reference`, which `run_gw` reuses.
 /// `route` = [`ReferenceRoute::Rohf`] runs `solve_rohf` in its place.
 fn solve_open_shell_reference(
     method: &str,
@@ -2829,12 +2812,11 @@ fn solve_open_shell_reference(
              ({label}) reference of method.kind = \"{method}\""
         );
     }
-    let uhf_cfg = open_shell_reference_config(method, rhf_config);
-    log_jk_path(&uhf_cfg, true);
+    log_jk_path(rhf_config, true);
     if rohf {
-        solve_rohf(ctx, mol, prep, sys.op(), bounds, &uhf_cfg)
+        solve_rohf(ctx, mol, prep, sys.op(), bounds, rhf_config)
     } else {
-        solve_uhf(ctx, mol, prep, bounds, &uhf_cfg)
+        solve_uhf(ctx, mol, prep, bounds, rhf_config)
     }
     .map_err(|e| {
         CliError::msg(format!(
@@ -5012,8 +4994,8 @@ fn run_scs_mp2_2terfc(
 ///    already threaded to every arm, so this costs nothing.
 ///  * Spin dispatch, following the `run_ccsd` precedent exactly: branch on
 ///    `result.spin` and call the matching library entry point. The open-shell
-///    reference itself comes from `main()`'s pre-arm SCF, whose UHF+MOM
-///    fallback `mp2-v` opts into alongside `pdep-rpa`/`gw` (the shared
+///    reference itself comes from `main()`'s pre-arm SCF, whose UHF
+///    route every open-shell kind takes (the shared
 ///    `solve_rhf` ignores multiplicity and fails outright on an odd-electron
 ///    molecule). So `result` is already UHF here for `multiplicity > 1`; this
 ///    function never re-solves.
@@ -7360,7 +7342,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
     let exports = cfg.rpa.export_eigpot_prefix.is_some() || cfg.rpa.export_npz.is_some();
     let fit = cfg.ri_fit().map_err(CliError::msg)?;
     // For open-shell molecules (multiplicity > 1) `result` is the shared
-    // UHF + MOM reference (`solve_open_shell_reference`, or the
+    // UHF reference (`solve_open_shell_reference`, or the
     // `read_reference` file): dispatch to the unrestricted RPA on it.
     let (rpa_result, ref_label) = if mol.multiplicity > 1 {
         let rr = if exports {
@@ -7611,9 +7593,7 @@ fn export_pdep_npz_bundle(
 ///
 /// `[gw] reference` = `"uhf"` (default) runs `solve_uhf`, `"rohf"` runs
 /// `solve_rohf` -- UKS/ROKS when `[rpa] xc` put a functional in
-/// `rhf_config.xc` -- both with MOM after 5 DIIS iterations, the same
-/// precedent as the `pdep-rpa` open-shell dispatch and the Python
-/// `run_u_gw(reference=)`. `ferric_gw::run_u_gw` accepts either reference.
+/// `rhf_config.xc` -- with the run's `[scf]` keys. `ferric_gw::run_u_gw` accepts either reference.
 fn gw_open_shell_reference(
     cfg: &Config,
     sys: &PreparedSystem,
@@ -7621,10 +7601,9 @@ fn gw_open_shell_reference(
 ) -> Result<(ferric_scf::result::ScfResult, &'static str), String> {
     let (ctx, mol, prep, op, bounds) = (sys.ctx(), sys.mol(), sys.basis(), sys.op(), sys.bounds());
     let label = gw_open_shell_reference_label(cfg)?;
-    let scf_cfg = open_shell_reference_config("gw", rhf_config);
     let result = match cfg.gw.parse_reference()? {
-        config::OpenShellReference::Uhf => solve_uhf(ctx, mol, prep, bounds, &scf_cfg),
-        config::OpenShellReference::Rohf => solve_rohf(ctx, mol, prep, op, bounds, &scf_cfg),
+        config::OpenShellReference::Uhf => solve_uhf(ctx, mol, prep, bounds, rhf_config),
+        config::OpenShellReference::Rohf => solve_rohf(ctx, mol, prep, op, bounds, rhf_config),
     };
     result
         .map(|r| (r, label))
@@ -7838,7 +7817,7 @@ fn run_gw(
     if mol.multiplicity > 1 {
         // Open-shell path: `try_run()` already solved the reference through
         // `gw_open_shell_reference` (UHF, or ROHF for `[gw] reference =
-        // "rohf"`; UKS/ROKS with `[rpa] xc`, MOM after 5 iterations), so
+        // "rohf"`; UKS/ROKS with `[rpa] xc`), so
         // `result` is that reference; dispatch to run_u_gw.
         let ref_label = gw_open_shell_reference_label(cfg).map_err(CliError::msg)?;
         // KS reference (RPA@PBE0-style): [rpa].xc set ⇒ `result` above is

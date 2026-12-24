@@ -578,6 +578,8 @@ impl PyUGwResult {
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
+/// `scf_mom_after_iter`: `run_uhf`'s `mom_after_iter` (maximum-overlap pinning of the
+/// occupied set after this many iterations; default 0, none).
 ///
 /// `save_reference` / `read_reference` / `reference_file` /
 /// `read_reference_other_build`: the reference-file keywords of `run_rimp2`
@@ -602,6 +604,7 @@ impl PyUGwResult {
     save_reference=None, read_reference=None, reference_file=None,
     read_reference_other_build=false,
     *, scf_ri_k_local=None, qp_continuation=None, contour_max_w_evals=None, df_j_aux=None, df_k_aux=None,
+    scf_mom_after_iter=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_gw(
@@ -639,6 +642,7 @@ pub(crate) fn run_u_gw(
     contour_max_w_evals: Option<usize>,
     df_j_aux: Option<crate::AuxArg>,
     df_k_aux: Option<crate::AuxArg>,
+    scf_mom_after_iter: Option<usize>,
 ) -> PyResult<PyUGwResult> {
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
@@ -678,9 +682,7 @@ pub(crate) fn run_u_gw(
         budget_bytes_from_gb(memory_budget_gb),
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
-    // MOM after 5 DIIS iters prevents orbital reordering on open-shell atoms
-    // (same precedent as the CLI's "pdep-rpa"/"gw" open-shell dispatch).
-    cfg.mom_after_iter = 5;
+    cfg.mom_after_iter = scf_mom_after_iter.unwrap_or(0);
     if let Some(xc_name) = xc {
         cfg = ks_jkfit_config(cfg, xc_name, ri_j_precision);
     }

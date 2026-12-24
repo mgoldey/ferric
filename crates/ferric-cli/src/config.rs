@@ -5449,7 +5449,7 @@ impl ScfCfg {
 // from `run()` before any integral is computed.
 
 /// `method.kind`s that accept an open-shell molecule, per task. For
-/// `task = "energy"`, `pdep-rpa`/`gw`/`mp2-v` switch to a UHF(+MOM) reference
+/// `task = "energy"`, `pdep-rpa`/`gw`/`mp2-v` switch to a UHF reference
 /// themselves, and `rimp2`/`oo-rimp2` run their unrestricted variants
 /// (`u_ri_mp2`/`u_oo_ri_mp2`) on a UHF reference. `att-rimp2` (erfc and
 /// terfc), `scs-mp2` and `scs-mp2-2terfc` take the open-shell spin split of
