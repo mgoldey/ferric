@@ -806,7 +806,9 @@ value or a missing directory raises `ValueError`. `ferric.storage_policy()` and
 `ferric.scratch_dir()` report what is in force. All storage modes give identical
 bits; a disk-backed tensor needs the larger of 2 GB and 2% of the scratch free
 space as headroom, and a run that cannot have it is refused naming
-`scratch_dir`.
+`scratch_dir`. The periodic drivers (`run_*_gamma`, `run_*_kpts`) keep their
+tensors in memory; with either setting they raise a `RuntimeWarning` that it has
+no effect.
 
 `ferric.terf_table_dir()` returns the directory the
 [terf and terfc tables](./installation.md#the-terf-and-terfc-tables) are read

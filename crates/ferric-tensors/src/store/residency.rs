@@ -105,6 +105,27 @@ pub fn storage_policy() -> Result<StoragePolicy, FerricError> {
     }
 }
 
+/// The storage settings the user named (explicitly or by env), as
+/// `key = "value"`; empty when both are left at their defaults. For a run that
+/// stores nothing through this module and must say that they do nothing.
+pub fn named_settings() -> Vec<String> {
+    let explicit = match EXPLICIT_POLICY.load(Ordering::Relaxed) {
+        0 => None,
+        1 => Some("auto"),
+        2 => Some("memory"),
+        3 => Some("disk"),
+        _ => Some("recompute"),
+    };
+    let storage = explicit
+        .map(str::to_string)
+        .or_else(|| ferric_core::config::env_lookup(STORAGE_ENV).filter(|v| !v.trim().is_empty()));
+    let dir = super::scratch::named_scratch_dir().map(|d| d.display().to_string());
+    [("storage", storage), ("scratch_dir", dir)]
+        .into_iter()
+        .filter_map(|(key, value)| value.map(|v| format!("{key} = {v:?}")))
+        .collect()
+}
+
 /// One large tensor of a method.
 #[derive(Clone, Debug)]
 pub struct StoreWant {

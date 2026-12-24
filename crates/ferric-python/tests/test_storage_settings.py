@@ -1,6 +1,8 @@
 """`ferric.set_storage` / `storage_policy` / `scratch_dir`: the Python form of
 `[memory] storage` and `[memory] scratch_dir`."""
 
+import warnings
+
 import pytest
 
 import ferric
@@ -43,3 +45,24 @@ def test_scratch_dir_must_exist_and_be_a_directory(tmp_path):
     f.write_text("x")
     with pytest.raises(ValueError, match="not a directory"):
         ferric.set_storage(None, str(f))
+
+
+def _periodic_h2():
+    a = 4.0 * 0.529177210903
+    mol = ferric.Molecule.from_xyz_string("2\nh2\nH 0 0 0\nH 0 0 0.74\n")
+    lattice = [[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, a]]
+    return ferric.run_rhf_gamma(mol, lattice, ferric.BasisSet.bundled("sto-3g")).energy
+
+
+def test_a_periodic_run_warns_that_storage_does_nothing(monkeypatch, tmp_path):
+    monkeypatch.delenv("FERRIC_STORAGE", raising=False)
+    monkeypatch.delenv("FERRIC_SCRATCH_DIR", raising=False)
+    ferric.set_storage()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        plain = _periodic_h2()
+    ferric.set_storage("disk", str(tmp_path))
+    with pytest.warns(RuntimeWarning, match="no effect on a periodic run") as seen:
+        assert _periodic_h2() == pytest.approx(plain, abs=1e-12)
+    text = " ".join(str(w.message) for w in seen)
+    assert 'storage = "disk"' in text and str(tmp_path) in text

@@ -36,9 +36,35 @@ pub fn derivative_budget(explicit: Option<usize>, resident_bytes: usize) -> usiz
     resolve(explicit).saturating_sub(resident_bytes).max(1)
 }
 
+/// The warning of a periodic run given storage `settings` (`key = value`, from
+/// `ferric_tensors::store::named_settings`): the periodic drivers keep their
+/// tensors in memory and refuse what does not fit, so the settings do nothing.
+/// `None` when there are none. The CLI and Python both print this text.
+pub fn storage_ignored_warning(settings: &[String]) -> Option<String> {
+    (!settings.is_empty()).then(|| {
+        format!(
+            "[memory] {} has no effect on a periodic run: its tensors stay in memory, and one \
+             that does not fit its budget is refused, not written to disk or recomputed",
+            settings.join(" and ")
+        )
+    })
+}
+
 #[cfg(test)]
 mod derivative_budget_tests {
-    use super::derivative_budget;
+    use super::{derivative_budget, storage_ignored_warning};
+
+    #[test]
+    fn the_storage_warning_names_what_was_set_and_is_silent_otherwise() {
+        assert_eq!(storage_ignored_warning(&[]), None);
+        let set = [
+            "storage = \"disk\"".to_string(),
+            "scratch_dir = \"/x\"".into(),
+        ];
+        let w = storage_ignored_warning(&set).unwrap();
+        assert!(set.iter().all(|s| w.contains(s)), "{w}");
+        assert!(w.contains("no effect on a periodic run"), "{w}");
+    }
 
     #[test]
     fn subtracts_the_resident_bytes_and_floors_at_one() {

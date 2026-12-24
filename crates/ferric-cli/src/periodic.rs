@@ -100,6 +100,11 @@ pub fn run_periodic(cfg: &Config) -> Result<(), CliError> {
             "internal: run_periodic called without a periodic plan",
         ));
     };
+    if let Some(w) =
+        ferric_pbc::budget::storage_ignored_warning(&ferric_tensors::store::named_settings())
+    {
+        eprintln!("warning: {w}");
+    }
     // `gdf_omega = "auto"`: price the cell, then run as if the chosen value
     // had been written (an explicit `gdf_omega` never reaches this).
     let mut s = setup(cfg, plan0)?;

@@ -667,7 +667,7 @@ pub(crate) fn run_rhf_gamma(
         omega_ang,
         omega_bohr,
     )?;
-    let _pool = crate::memory_scope::enter(memory_budget_gb);
+    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
     let val_err = |m: String| crate::errors::input_err(m);
     let GammaOptions {
         exx,
