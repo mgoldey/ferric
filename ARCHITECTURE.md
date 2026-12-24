@@ -18,6 +18,9 @@ ferric-core
           -> frontends (ferric-cli, ferric-python)
 ```
 
+- **Dependencies point down.** `scripts/check_crate_layers.py` lists the crates of
+  each layer and fails on a dependency that points up, on one inside a layer
+  that is not named there with its reason, and on a crate it does not list.
 - **Method crates own policy.** Every default (convergence thresholds, auxiliary
   basis names, cross-option rules such as "no RI-K default under COSX") lives
   in the method crate as a named `const` or in a `Default` impl. Frontends do
