@@ -318,7 +318,7 @@ const E2E_LEVEL_SHIFT: f64 = 0.3;
 /// run to run (2026-11-12: 24 to more than 150 on the same point and build),
 /// so the old 150 left no margin, and a truncated inner solve fails the outer
 /// loop: the outer loop reads a truncated density as "the step went too far"
-/// and backtracks around a λ that was fine (`REPORT-281.md`).
+/// and backtracks around a λ that was fine (issue #281).
 ///
 /// The 2026-10-03 measurement that set the old 150, on this row (release,
 /// 99x302, level shift 0.3, started from NWChem's λ), as the largest
@@ -337,8 +337,7 @@ const E2E_LEVEL_SHIFT: f64 = 0.3;
 /// 106 — six iterations. The other five are BIT-IDENTICAL at 100 and 150 (same
 /// λ, N, E, outer count and inner counts), so the raise is free for them: a cap
 /// is an upper bound, and a solve that converges in 17 iterations cannot see
-/// it. `REPORT-281.md` has the full trace of how the old 100 made that
-/// point's OUTER loop fail.
+/// it. The old 100 made that point's OUTER loop fail (issue #281).
 const E2E_INNER_MAX_ITER: usize = 500;
 /// Deepest inner solve anywhere in this file, measured on CI 2026-11-12 (run
 /// 43292092895, three runners, bit-identical iteration counts): 97, with
@@ -1144,7 +1143,7 @@ fn solve_diabat(sys: &System, frag: usize, lambda_init: f64) -> CdftResult {
 /// deepest solve the row needs (`MEASURED_DEEPEST_INNER`) — a cap below it
 /// makes the OUTER loop fail, not merely slow down, because guard 1 reads a
 /// truncated inner solve as "the step went too far" and backtracks away from
-/// a λ that was never the problem (`REPORT-281.md`).
+/// a λ that was never the problem (issue #281).
 ///
 /// State B (hole on He2) is the mirror image of A, built by `mirror_det`
 /// (E_B = E_A, λ_B = λ_A by symmetry) instead of a second solve; at one point
@@ -1379,8 +1378,8 @@ fn he2_plus_aug_cc_pvdz_diabats_and_coupling_match_nwchem() {
 /// budget its longer journey requires (`LAM0_MAX_OUTER`, which is also
 /// `RhfConfig`'s own default). The candidate fixes the issue proposed —
 /// a symmetry-broken start, target continuation, re-seeding each inner solve
-/// including the FD probe — were therefore NOT implemented; `REPORT-283.md`
-/// records the N(λ) scan that rules each of them out as unnecessary, including
+/// including the FD probe — were therefore NOT implemented (issue #283): an
+/// N(λ) scan rules each of them out as unnecessary, including
 /// the direct measurement that the branch reachable from λ = 0 DOES contain
 /// the root (N falls smoothly from 1.0085 at λ = 0.4 through 1.0 at λ = 2.32).
 ///

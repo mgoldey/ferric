@@ -22,12 +22,13 @@
 //! tier). Their measured outcome, and the reason `DEFAULT_BRANCH_TOL` is 1e-7 —
 //! the branch switch moves the spin asymmetry by 2.7e-7, while ⟨S²⟩'s smooth
 //! ω-drift (1.06e-4 per 0.01 Bohr⁻¹) is three decades ABOVE the signal and so
-//! is reported but gated on by nothing — are recorded in REPORT-288.md; the
+//! is reported but gated on by nothing — come from issue #288; the
 //! numbers the ASSERTING tests depend on are restated at each assertion.
 //!
 //! # Mutations (run, with the observed failure)
 //!
-//! Recorded in REPORT-288.md's mutation ledger. Every mutation listed there
+//! The ledger is section 2.7 of `REPORT-288.md` in the git history (removed
+//! from the tree; `git log -- REPORT-288.md`). Every mutation listed there
 //! was run against a test in this file and observed to FAIL.
 
 use ferric_core::basis;
