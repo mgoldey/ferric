@@ -11,8 +11,9 @@
 //! of the function pairs at the default `integral_thresh`). The gradient reads
 //! that screened tensor as the SCF energy did: a dropped pair contributes
 //! zero to `d_P = Σ (P|μν) D_μν` and to the three-centre derivative pass, so
-//! the result is the gradient of the screened energy, not bitwise the
-//! recomputed unscreened one
+//! the result is the gradient of the screened energy. When no tensor is kept
+//! the gradient recomputes the integrals and leaves out the same pairs
+//! (`DfJkRoute::j_pair_thresh`), equal to rounding
 //! (`book/src/14-derivatives/02-df-jk-gradient.md#df-jk-gradient-pair-screened-ri-j`). Building the
 //! tensor unscreened instead made
 //! the SCF slower by what the gradient saved (MEASURED, 3 paired reps: wall

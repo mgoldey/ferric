@@ -1147,8 +1147,8 @@ fn pair_screen_for(
 /// The RI-J pair screen at `pair_thresh`, the same whatever holds the tensor
 /// or builds J; `None` when it keeps every pair: `pair_thresh <= 0`, nothing
 /// dropped, or an operator with no Schwarz table. `q_aux_max` is `max_P
-/// sqrt((P|P))` of the operator's own aux metric.
-fn pair_screen_with(
+/// sqrt((P|P))` of the operator's own aux metric. The gradient applies it too.
+pub(crate) fn pair_screen_with(
     op: Operator,
     obs: &PreparedBasis,
     q_aux_max: f64,

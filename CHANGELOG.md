@@ -27,6 +27,11 @@ the files only.
   memory changed to tensors that hold every pair, which moved K by about 2e-12
   at the default. The tensor is now kept in bands of auxiliary rows instead, in
   memory, on disk or recomputed.
+- **RI-J gradients leave out the pairs the energy left out.** A gradient that
+  read the tensor the SCF kept did so already; one that recomputed the
+  integrals, because memory did not keep it, used every pair. Both now
+  differentiate the screened energy and agree to rounding (they differed by
+  terms below `integral_thresh`). The threshold is saved in checkpoints.
 - **Short memory no longer drops the local exchange route.** With `ri_k_local`
   set, RI-K tensors that did not fit fell back to the untruncated exchange. The
   local route now keeps its tensor in bands of auxiliary rows, in memory, on

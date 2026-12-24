@@ -723,7 +723,11 @@ pub(crate) fn build_df_fitters<'a>(
                 .unwrap_or(crate::df_k::RiKPrecision::F64);
             r.with_ri_k_precision(stored)
         })
-        .map(|r| r.with_rsh_sr_exact(env.sr_exact.is_some()));
+        .map(|r| r.with_rsh_sr_exact(env.sr_exact.is_some()))
+        .map(|r| match &df_j {
+            Some(RiJ::Stored(_) | RiJ::Split(_)) => r.with_j_pair_thresh(config.integral_thresh),
+            Some(RiJ::Pair(_)) | None => r,
+        });
     if ctx.is_root() {
         // A range-separated hybrid holds the tolerance on its two fitters.
         let rsh = [&env.dfk_sr, &env.dfk_lr];
