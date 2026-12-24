@@ -607,7 +607,7 @@ pub(crate) struct PyPdepRpaResult {
     pub(crate) eigenvalues_static: Vec<f64>,
     pub(crate) eigenpotentials: Array2<f64>,
     pub(crate) dressed_eigenvectors: Array2<f64>,
-    pub(crate) inv_dielectric_freq: Option<Vec<Array2<f64>>>,
+    pub(crate) inv_dielectric_freq: Option<ferric_rpa::InverseDielectric>,
     pub(crate) route: &'static str,
     pub(crate) quad_freqs: Vec<f64>,
     pub(crate) quad_weights: Vec<f64>,
@@ -681,12 +681,16 @@ impl PyPdepRpaResult {
     /// ε̃_proj⁻¹ − I in the fixed PDEP eigenvector basis (length N_quad, each
     /// (M, M)). None unless `run_pdep_rpa(with_inv_dielectric_freq=True)`.
     #[getter]
-    fn inv_dielectric_freq<'py>(&self, py: Python<'py>) -> Option<Vec<Bound<'py, PyArray2<f64>>>> {
-        self.inv_dielectric_freq.as_ref().map(move |vs| {
-            vs.iter()
-                .map(|a| PyArray2::from_owned_array(py, a.clone()))
-                .collect()
-        })
+    fn inv_dielectric_freq<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Option<Vec<Bound<'py, PyArray2<f64>>>>> {
+        let Some(w) = &self.inv_dielectric_freq else {
+            return Ok(None);
+        };
+        let w = w.to_matrices().map_err(crate::make_err)?;
+        let arrays = w.into_iter().map(|a| PyArray2::from_owned_array(py, a));
+        Ok(Some(arrays.collect()))
     }
     /// Which construction produced `e_rpa`: "static-eigenbasis" (PDEP
     /// eigensolve of ε(0), frequency loop in the kept modes) or

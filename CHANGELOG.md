@@ -27,8 +27,12 @@ the files only.
 - **RPA, GW and BSE are full rank by default.** An unset `trunc_thresh` is 0 for
   every kind and task, `gradient = "fd"` included; it was 1e-4 except for
   `rs-mp2-rpa`, `drpa` and the analytic gradient. Name `trunc_thresh = 1e-4` for the old
-  runs. GW and BSE hold more memory at full rank; a run whose budget no longer
-  fits is refused before the SCF with that key in the message.
+  runs.
+- **Full-rank GW and BSE need less memory than the truncated default did.** The
+  three-index tensor is rotated to the dielectric modes in place instead of
+  copied, and the inverse dielectric matrices go to scratch disk, one frequency
+  at a time, when they do not fit. The result has the same bits on either tier.
+  The matrix-free BSE solver keeps one set of factors instead of two.
 - **GW and BSE share one default grid**: Gauss-Legendre with 28 points at
   `u0 = 1.5`. GW used 40 and `bse-tda` 20 points at `u0 = 0.5`. `n_quad` without
   `u0` still runs at `u0 = 0.5`.

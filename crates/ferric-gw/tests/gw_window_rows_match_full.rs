@@ -373,7 +373,7 @@ fn closed_shell_drivers_on_the_window_equal_the_full_build() {
         let pdep =
             ferric_rpa::run_pdep_rpa(&sys.mol, &sys.obs, &sys.dfbs, op, &sys.scf, &pcfg).unwrap();
         // Every row, with the frozen core's part of Σ_x (`build_full_b` has none).
-        let full = mo_b::build_window_b(
+        let mut full = mo_b::build_window_b(
             GwSystem::new(&sys.mol, &sys.obs, &sys.dfbs, op),
             &sys.scf,
             fc,
@@ -386,7 +386,7 @@ fn closed_shell_drivers_on_the_window_equal_the_full_build() {
         } else {
             qp.clone()
         };
-        let win = mo_b::build_window_b(
+        let mut win = mo_b::build_window_b(
             GwSystem::new(&sys.mol, &sys.obs, &sys.dfbs, op),
             &sys.scf,
             fc,
@@ -410,7 +410,7 @@ fn closed_shell_drivers_on_the_window_equal_the_full_build() {
                     qp_continuation: cont,
                     ..Default::default()
                 };
-                let run = |mb: &MoB| -> GwResult {
+                let run = |mb: &mut MoB| -> GwResult {
                     let p = pdep.clone();
                     match method {
                         GwMethod::G0W0 => {
@@ -443,7 +443,9 @@ fn closed_shell_drivers_on_the_window_equal_the_full_build() {
                     .unwrap()
                 };
                 let what = format!("{method:?} fc={fc} vxc={} {}", vx.is_some(), cont.as_str());
-                same_gw(&what, &run(&win), &run(&full));
+                // evGW leaves a tensor rotated to its last modes; the next
+                // method projects from there.
+                same_gw(&what, &run(&mut win), &run(&mut full));
             }
         }
     }

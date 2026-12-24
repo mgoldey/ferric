@@ -128,10 +128,11 @@ fn gw_and_bse_memory_and_window() {
         "[basis]\nname = \"cc-pvdz\"\n[method]\nkind = \"bse-tda\"\n[rpa]\nauxbasis = \"cc-pvdz-ri\"\n[memory]\nbudget_gb = 0.0001\n",
         &["run_bse_tda: refused before the reference SCF", "b_full"],
     );
-    // At full rank the GW stack (40 x 84^2 f64 = 2.3 MB) is counted.
+    // At full rank two matrices of the GW stack (2 x 84^2 f64 = 113 kB, the
+    // rest on scratch disk) are counted beside b_full.
     refused_before_scf(
         "gw_full_rank",
-        &format!("{gw}trunc_thresh = 0.0\n[memory]\nbudget_gb = 0.001\n"),
+        &format!("{gw}trunc_thresh = 0.0\n[memory]\nbudget_gb = 0.0001\n"),
         &[
             "run_gw: refused before the reference SCF",
             "inverse-dielectric stack",

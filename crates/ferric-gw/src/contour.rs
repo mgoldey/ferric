@@ -51,6 +51,7 @@ use crate::sigma::{
 };
 use ferric_core::FerricError;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
+use ferric_rpa::DielectricNodes;
 use ndarray::{s, Array1, Array2, Array3, ArrayView1, ArrayView2, Axis};
 use num_complex::Complex64;
 use std::cell::{Cell, RefCell};
@@ -327,7 +328,7 @@ impl<'a> RealFreqScreening<'a> {
     /// the run.
     pub fn check_against(
         &self,
-        inv_diel_freq: &[Array2<f64>],
+        inv_diel_freq: &dyn DielectricNodes,
         quad_freqs: &[f64],
     ) -> Result<(), FerricError> {
         let k = (0..quad_freqs.len())
@@ -348,12 +349,13 @@ impl<'a> RealFreqScreening<'a> {
             self.m.saturating_mul(self.m).saturating_mul(3 * 8),
         )?;
         let mine = self.inv_dielectric_minus_identity(-w * w)?;
-        let theirs = &inv_diel_freq[k];
+        let node = inv_diel_freq.node(k)?;
+        let theirs = node.view();
         let scale = theirs
             .iter()
             .fold(0.0f64, |m, v| m.max(v.abs()))
             .max(f64::MIN_POSITIVE);
-        let dev = (&mine - theirs).iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let dev = (&mine - &theirs).iter().fold(0.0f64, |m, v| m.max(v.abs()));
         if !(dev <= SCREENING_CHECK_RTOL * scale) {
             return Err(FerricError::General(format!(
                 "contour: the real-frequency screening does not reproduce the PDEP W at \
@@ -400,7 +402,7 @@ impl<'a> ContourScreen<'a> {
     /// scaled Gauss–Legendre rule is refused.
     pub fn new(
         scr: RealFreqScreening<'a>,
-        inv_diel_freq: &[Array2<f64>],
+        inv_diel_freq: &dyn DielectricNodes,
         quad_freqs: &[f64],
         quad_weights: &[f64],
         max_w_evals: usize,
@@ -428,7 +430,7 @@ impl<'a> ContourScreen<'a> {
     pub(crate) fn for_config(
         cfg: &crate::GwConfig,
         scr: impl FnOnce() -> Result<RealFreqScreening<'a>, FerricError>,
-        inv_diel_freq: &[Array2<f64>],
+        inv_diel_freq: &dyn DielectricNodes,
         quad_freqs: &[f64],
         quad_weights: &[f64],
     ) -> Result<Option<Self>, FerricError> {
@@ -515,10 +517,10 @@ impl<'s, 'a> ContourChannel<'s, 'a> {
         m_loc: usize,
         x: f64,
         m_proj: &Array3<f64>,
-        inv_diel_freq: &[Array2<f64>],
+        inv_diel_freq: &dyn DielectricNodes,
         eps: &[f64],
     ) -> Result<(f64, f64), FerricError> {
-        let w_nk = screened_elements(m_loc, m_proj, inv_diel_freq);
+        let w_nk = screened_elements(m_loc, m_proj, inv_diel_freq)?;
         let st = self.state(m_proj, m_loc);
         ContourSigma::new(&w_nk, st, eps)
             .value_slope(x)

@@ -204,11 +204,15 @@ fn mpi_rpa_np1_matches_serial_water() {
     let serial_invd = serial
         .inv_dielectric_freq
         .as_ref()
-        .expect("need_inv_dielectric_freq=true");
+        .expect("need_inv_dielectric_freq=true")
+        .to_matrices()
+        .unwrap();
     let mpi_invd = mpi_res
         .inv_dielectric_freq
         .as_ref()
-        .expect("need_inv_dielectric_freq=true");
+        .expect("need_inv_dielectric_freq=true")
+        .to_matrices()
+        .unwrap();
     assert_eq!(serial_invd.len(), mpi_invd.len());
     let mut max_invd_diff = 0.0_f64;
     for (a, b) in serial_invd.iter().zip(mpi_invd.iter()) {

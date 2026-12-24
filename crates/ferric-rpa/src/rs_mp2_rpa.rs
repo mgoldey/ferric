@@ -16,6 +16,7 @@ use ferric_mp2::rimp2::{
 };
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
+use ferric_tensors::store::Tier;
 
 use crate::energy::PanelAllowance;
 use crate::u_b_ov_store::{SpinFactors, UStore, UStoreLoad, UStorePlan};
@@ -414,7 +415,7 @@ fn scan_shape(
         // rs-mp2-rpa consumes the RPA correlation energy only; it never asks
         // for inv_dielectric_freq, so the per-frequency stack is built,
         // consumed and dropped rather than retained.
-        need_inv_dielectric: false,
+        inv_dielectric: None,
     })
 }
 
@@ -588,7 +589,7 @@ fn signed_drpa_bytes(
 /// off. The scan reports
 /// energies only, so the per-frequency inverse-dielectric stack (`n_quad`
 /// matrices of `naux²`) would be built, never read, and not charged by the
-/// pre-flight (`scan_shape` sets `need_inv_dielectric: false`); with the
+/// pre-flight (`scan_shape` sets `inv_dielectric: None`); with the
 /// flag off nothing reads or charges it. Every energy is unchanged: the
 /// stack is a side output.
 fn energy_only_drpa_cfg(cfg: &RsMp2RpaConfig) -> PdepRpaConfig {
@@ -2027,10 +2028,13 @@ impl SpinCase for OpenCase<'_> {
     fn ring(&self, (a, b): &mut SpinPair, _op: Operator) -> Result<f64, FerricError> {
         let c = &self.ctx;
         let _planes = c.drpa_guard()?;
-        Ok(
-            crate::u_pdep_rpa_from_intermediates(a, b, self.uhf, (&c.drpa_cfg, c.panels.drpa))?
-                .e_rpa,
-        )
+        Ok(crate::u_pdep_rpa_from_intermediates(
+            a,
+            b,
+            self.uhf,
+            (&c.drpa_cfg, c.panels.drpa, Tier::Memory),
+        )?
+        .e_rpa)
     }
 
     fn signed_ring(
@@ -2089,7 +2093,7 @@ mod tests {
             n_keep: 400,
             grid: None,
             nao: 60,
-            need_inv_dielectric: false,
+            inv_dielectric: None,
         }
     }
 
@@ -2172,7 +2176,7 @@ mod tests {
         assert_eq!(d.quadrature.n_points, cfg.drpa.quadrature.n_points);
         let shape = scan_shape_for_test();
         assert!(
-            !shape.need_inv_dielectric,
+            shape.inv_dielectric.is_none(),
             "the pre-flight charges no stack"
         );
 
@@ -3060,9 +3064,14 @@ mod tests {
             let mut b2 = b.clone();
             a2.b_ov *= s;
             b2.b_ov *= s;
-            crate::u_pdep_rpa_from_intermediates(&a2, &b2, &uhf, (&cfg, PanelAllowance::Unbudgeted))
-                .unwrap()
-                .e_rpa
+            crate::u_pdep_rpa_from_intermediates(
+                &a2,
+                &b2,
+                &uhf,
+                (&cfg, PanelAllowance::Unbudgeted, Tier::Memory),
+            )
+            .unwrap()
+            .e_rpa
         };
         let t = 5e-3;
         let (e1, e2) = (e_of(t), e_of(2.0 * t));

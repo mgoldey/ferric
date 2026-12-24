@@ -3711,8 +3711,9 @@ class PdepRpaResult:
     @property
     def inv_dielectric_freq(self) -> list[NDArray[np.float64]] | None:
         """Per-frequency dynamic inverse-dielectric matrices eps^-1 - 1 in the
-        fixed PDEP eigenvector basis (length N_quad, each (M, M)). None
-        unless ``run_pdep_rpa(with_inv_dielectric_freq=True)``."""
+        fixed PDEP eigenvector basis (length N_quad, each (M, M)). A run
+        short of memory keeps them on scratch disk; this property reads all of
+        them into memory. None unless ``run_pdep_rpa(with_inv_dielectric_freq=True)``."""
         ...
 
     @property
@@ -8917,7 +8918,8 @@ def run_pdep_rpa(
 
     with_inv_dielectric_freq=True also returns the per-frequency
     inverse-dielectric matrices (``result.inv_dielectric_freq``,
-    N_quad x M x M doubles). It keeps the static-eigenbasis route
+    N_quad x M x M doubles, on scratch disk when they do not fit the memory
+    budget). It keeps the static-eigenbasis route
     (``result.route``).
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is

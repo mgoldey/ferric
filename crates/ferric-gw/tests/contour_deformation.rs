@@ -254,8 +254,10 @@ fn real_frequency_w_matches_imaginary_axis_and_pole_sum() {
     let mut worst_mat = 0.0f64;
     for (k, &w) in freqs.iter().enumerate() {
         let mine = scr.inv_dielectric_minus_identity(-w * w).unwrap();
-        let scale = inv[k].iter().fold(0.0f64, |m, v| m.max(v.abs()));
-        let d = (&mine - &inv[k]).iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let node = ferric_rpa::DielectricNodes::node(inv, k).unwrap();
+        let theirs = node.view();
+        let scale = theirs.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let d = (&mine - &theirs).iter().fold(0.0f64, |m, v| m.max(v.abs()));
         worst_mat = worst_mat.max(d / scale);
     }
     eprintln!("(i) eps(-w_k^2)^-1 - I vs PDEP inv_diel_freq: worst rel {worst_mat:.2e}");

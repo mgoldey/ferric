@@ -110,7 +110,7 @@ fn the_stack_charge_holds_its_bytes_and_the_guards_see_the_rest() {
     let pdep = ferric_rpa::run_pdep_rpa(&mol, &obs, &dfbs, Operator::coulomb(), &rhf, &pdep_cfg())
         .unwrap();
     let stack_bytes = budget::inv_dielectric_stack_bytes(&pdep);
-    let m = pdep.inv_dielectric_freq.as_ref().unwrap()[0].nrows();
+    let m = pdep.inv_dielectric_freq.as_ref().unwrap().modes();
     assert_eq!(stack_bytes, 16 * m * m * 8);
 
     let pool = Installed::new(ROOMY);
@@ -174,7 +174,9 @@ fn evgw_frees_the_old_stack_before_the_rebuild() {
     let naux = dfbs.nbasis();
     let b_full = budget::b_full_bytes(naux, nbf);
     let stack = 16 * naux * naux * 8;
-    let bound = (rpa_peak + b_full).max(g0w0_peak);
+    // Beside the rebuild: b_full and the modes it is rotated to.
+    let modes = naux * naux * 8;
+    let bound = (rpa_peak + b_full + modes).max(g0w0_peak);
     assert!(
         evgw_peak <= bound,
         "evGW peak {evgw_peak} > bound {bound} (RPA {rpa_peak}, b_full {b_full}, \

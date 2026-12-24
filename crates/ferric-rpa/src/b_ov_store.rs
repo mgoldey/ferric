@@ -720,7 +720,7 @@ mod tests {
             n_keep: 400,
             grid: None,
             nao: 70,
-            need_inv_dielectric: false,
+            inv_dielectric: None,
         };
         let mut live_differs = false;
         for mb in 1..60usize {
@@ -760,7 +760,7 @@ mod tests {
             n_keep: 3000,
             grid: None,
             nao: 860,
-            need_inv_dielectric: false,
+            inv_dielectric: None,
         };
         let planes = crate::budget::EnergyRoutePlanes::AuxBasisLogDet;
         let nominal = BudgetResolution {

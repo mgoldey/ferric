@@ -33,15 +33,13 @@
 //! `estimate_peak_bytes` discards `n_quad` ON THE ENERGY PATH. That is CORRECT
 //! there: quadrature points are processed per-worker via `map_init` and never
 //! retained, so `n_quad` drives wall time, not peak resident bytes. The shape
-//! below sets `need_inv_dielectric: false` and this file's contracts depend on
+//! below sets `inv_dielectric: None` and this file's contracts depend on
 //! that staying a no-op.
 //!
-//! That `n_quad` is ignored holds only while `need_inv_dielectric` is false. Under
-//! `PdepRpaConfig::need_inv_dielectric_freq` — which `ferric_gw` sets for EVERY
-//! GW method — `eval_inv_dielectric_matrices` collects the per-frequency
-//! matrices into a RETAINED `Vec<Array2>`, and `n_quad` becomes a peak-resident
-//! multiplier worth 1.42 GB (plus 11.76 GB of concurrent `y` clones) at
-//! benzene-dimer/aTZ scale. `mwe_estimator_sees_inv_dielectric.rs` pins that
+//! That `n_quad` is ignored holds only while `inv_dielectric` is `None`. Under
+//! `PdepRpaConfig::need_inv_dielectric_freq`, which `ferric_gw` sets for every
+//! GW method, the per-frequency matrices are kept, and in memory `n_quad`
+//! multiplies them. `mwe_estimator_sees_inv_dielectric.rs` pins that
 //! branch; this file pins that the energy path is unaffected by it.
 
 use ferric_rpa::budget::{
@@ -63,7 +61,7 @@ fn energy_only_shape() -> PeakEstimateShape {
         // AO tensor not modelled by this case.
         nao: 0,
         // Energy path: no retained inverse-dielectric stack. See the module doc.
-        need_inv_dielectric: false,
+        inv_dielectric: None,
         naux: 2976,
         nocc: 150,
         nvir: 650,

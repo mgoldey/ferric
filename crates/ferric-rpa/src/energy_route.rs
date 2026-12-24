@@ -372,7 +372,14 @@ pub(crate) fn energy_from_intermediates_panelled(
             dfbs,
             op,
             rhf,
-            (config, freq),
+            (
+                config,
+                freq,
+                crate::inverse_dielectric::placement(
+                    (config.quadrature.n_points, inter.naux),
+                    true,
+                )?,
+            ),
         );
     }
     let (eps_occ, eps_vir) = active_energies(inter, rhf);

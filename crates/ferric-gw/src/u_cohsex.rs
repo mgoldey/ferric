@@ -9,7 +9,7 @@
 //! KS reference]. The self-energy is static, so there is no QP root search and
 //! the KS shift is a plain additive term.
 
-use crate::cohsex::{cohsex_pieces, project_b_into_pdep, sigma_x_diag};
+use crate::cohsex::{cohsex_pieces, projection, sigma_x_diag};
 use crate::mo_b::MoB;
 use crate::w_pdep;
 use crate::{GwConfig, UGwResult};
@@ -37,17 +37,12 @@ pub fn run_u_cohsex(
     let sigma_x_b_all = sigma_x_diag(mo_b_b)?;
     // Spin-summed pre-flight BEFORE either half exists: both projections (and
     // both co-resident b_full tensors) are live together from here through
-    // `cohsex_pieces` below, but each `project_b_into_pdep` gates only against
+    // `cohsex_pieces` below, but each `projection` gates only against
     // the whole budget on its own, so both would pass while the process holds
     // the sum.
-    crate::cohsex::guard_m_proj_both_mob(
-        v_dressed.ncols(),
-        mo_b_a,
-        mo_b_b,
-        gw_cfg.memory_budget_bytes,
-    )?;
-    let m_proj_a = project_b_into_pdep(mo_b_a, v_dressed, gw_cfg.memory_budget_bytes)?;
-    let m_proj_b = project_b_into_pdep(mo_b_b, v_dressed, gw_cfg.memory_budget_bytes)?;
+    crate::cohsex::guard_m_proj_both_mob(v_dressed, mo_b_a, mo_b_b, gw_cfg.memory_budget_bytes)?;
+    let m_proj_a = projection(mo_b_a, v_dressed, gw_cfg.memory_budget_bytes)?;
+    let m_proj_b = projection(mo_b_b, v_dressed, gw_cfg.memory_budget_bytes)?;
 
     let (dsex_a, scoh_a) = cohsex_pieces(mo_b_a, &m_proj_a, &w_static);
     let (dsex_b, scoh_b) = cohsex_pieces(mo_b_b, &m_proj_b, &w_static);

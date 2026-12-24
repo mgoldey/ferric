@@ -387,7 +387,7 @@ fn truncated_n_keep_still_charges_the_naux_wide_per_worker_scratch() {
         // AO tensor not modelled by this case.
         nao: 0,
         // Energy path: no retained inverse-dielectric stack.
-        need_inv_dielectric: false,
+        inv_dielectric: None,
         naux: 500,
         nocc: 10,
         nvir: 100,
@@ -444,7 +444,7 @@ fn untruncated_estimate_is_unchanged_for_the_production_shape() {
         // AO tensor not modelled by this case.
         nao: 0,
         // Energy path: no retained inverse-dielectric stack.
-        need_inv_dielectric: false,
+        inv_dielectric: None,
         naux,
         nocc,
         nvir,

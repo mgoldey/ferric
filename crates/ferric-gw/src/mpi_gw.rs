@@ -100,7 +100,7 @@ mod inner {
         eps_mf: &[f64],
         static_shifts: &[f64],
         m_proj: &ndarray::Array3<f64>,
-        inv_diel_freq: &[Array2<f64>],
+        inv_diel_freq: &dyn ferric_rpa::DielectricNodes,
         quad_weights: &[f64],
         quad_freqs: &[f64],
         eps_prop: &[f64],
@@ -144,7 +144,9 @@ mod inner {
             m_proj.shape()[2],
             quad_freqs.len(),
             1,
-            contour.map_or(0, |c| c.worker_scratch_bytes()),
+            contour
+                .map_or(0, |c| c.worker_scratch_bytes())
+                .saturating_add(inv_diel_freq.node_buffer_bytes()),
             0,
         );
         let local_rows: Result<Vec<(usize, QpRow)>, FerricError> =
@@ -195,6 +197,10 @@ mod inner {
     /// also want W itself distributed should build `pdep` via
     /// [`ferric_rpa::mpi_rpa::run_pdep_rpa_mpi`] before calling this (see
     /// module docs).
+    ///
+    /// At full rank, rotate `mo_b` to `v_dressed` first
+    /// ([`crate::mo_b::MoB::rotate_to`]), as `run_gw` does: the projection is
+    /// then `b_full` itself instead of a second tensor of its size.
     #[allow(clippy::too_many_arguments)]
     pub fn run_g0w0_mpi(
         ctx: &ParallelContext,
@@ -202,12 +208,12 @@ mod inner {
         rhf: &ferric_scf::ScfResult,
         mo_b: &crate::mo_b::MoB,
         v_dressed: &Array2<f64>,
-        pdep: ferric_rpa::PdepRpaResult,
+        mut pdep: ferric_rpa::PdepRpaResult,
         qp_range: std::ops::Range<usize>,
         gw_cfg: &crate::GwConfig,
         vxc_diag: Option<&ndarray::Array1<f64>>,
     ) -> Result<crate::GwResult, FerricError> {
-        use crate::cohsex::{project_b_into_pdep, sigma_x_diag};
+        use crate::cohsex::{projection, sigma_x_diag};
         use crate::sigma::{fermi_level, warn_if_unconverged};
         use ndarray::Array1;
 
@@ -232,9 +238,13 @@ mod inner {
         // whose result is agreed, so that no rank returns before the vote
         // the others are in.
         let local = (|| {
+            let beside = (
+                crate::budget::mo_b_bytes(mo_b),
+                crate::budget::projection_bytes(mo_b, m_modes),
+            );
+            crate::budget::make_room(&mut pdep, beside, gw_cfg.memory_budget_bytes)?;
             let stack = crate::budget::StackCharge::of(&pdep)?;
-            let m_proj =
-                project_b_into_pdep(mo_b, v_dressed, stack.beside(gw_cfg.memory_budget_bytes))?;
+            let m_proj = projection(mo_b, v_dressed, stack.beside(gw_cfg.memory_budget_bytes))?;
             if pdep.inv_dielectric_freq.is_none() {
                 return Err(FerricError::General(
                     "PDEP result missing inv_dielectric_freq (GW requires the dense χ₀ path)"

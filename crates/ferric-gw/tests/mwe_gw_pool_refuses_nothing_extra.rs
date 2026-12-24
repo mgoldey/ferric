@@ -188,8 +188,8 @@ fn the_migration_does_not_raise_the_smallest_completing_capacity() {
     // so bound it instead. ferric-gw's contribution is exactly these bytes:
     let naux = 84usize; // cc-pVDZ-RI on water
     let nbf = 7usize; // STO-3G on water
-    let gw_bytes =
-        ferric_gw::budget::b_full_bytes(naux, nbf) + ferric_gw::budget::m_proj_bytes(naux, nbf);
+                      // (full rank: b_full, which the projection replaces in place, and the modes).
+    let gw_bytes = ferric_gw::budget::b_full_bytes(naux, nbf) + naux * naux * 8;
 
     let min = smallest_completing("sto-3g", 1_000_000_000);
     eprintln!(

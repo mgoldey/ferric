@@ -20,7 +20,7 @@ eigenbasis as a fixed basis in which to build $W$ at every frequency.
 | $\lambda_\xi(0)$, $U_\xi$ | static eigenvalues and (dressed) eigenvectors | `PdepRpaResult::{eigenvalues_static, eigenpotentials}` |
 | $w_\xi = 1/\lambda_\xi(0) - 1$ | static weights | `static_weights` |
 | $\tilde W_d(iu_k)$ | $N_{\rm pdep}\times N_{\rm pdep}$ matrix per node | `PdepRpaResult::inv_dielectric_freq` |
-| $B^\xi_{pq}$ | $B$ projected on mode $\xi$ | `MProj`, from `project_b_into_pdep` |
+| $B^\xi_{pq}$ | $B$ projected on mode $\xi$ | `Projection`, from `projection` |
 | $W_{pq}(iu_k)$ | screened matrix element | `screened_elements` |
 
 | Entry point | Location |
@@ -153,11 +153,15 @@ into the mode basis:
 
 $$ B^\xi_{pq} = \sum_P \hat U^P_\xi\, B^P_{pq} . $$
 
-`ferric-gw/src/cohsex.rs::project_b_into_pdep` does this as one GEMM over the
-whole active square. It is the largest single matrix product in the GW code,
-it is rebuilt in every evGW iteration, and it is a hard memory charge
-(`guard_m_proj`): $N_{\rm pdep}\,n_{\rm act}^2$ doubles beside $B$ itself,
-which is $N_{\rm aux}\,n_{\rm act}^2$ at full rank.
+At full rank $\hat U$ is square and orthonormal, so this only rotates the
+auxiliary index, and $B$ itself is no longer needed: every contraction that
+sums over the auxiliary index gives the same value from $B^\xi$.
+`ferric-gw/src/mo_b.rs::MoB::rotate_to` overwrites $B$ with $B^\xi$ a block of
+columns at a time, and there is no second tensor. With fewer modes than
+$N_{\rm aux}$, `ferric-gw/src/cohsex.rs::project_b_into_pdep` makes
+$N_{\rm pdep}\,n_{\rm act}^2$ doubles beside $B$, one GEMM over the whole
+active square and a hard memory charge (`guard_m_proj`). Either is redone in
+every evGW iteration.
 
 **Check completeness.** For a complete orthonormal $\hat U$, insert
 $\sum_\xi \hat U_\xi\hat U_\xi^{\mathsf T} = \mathbf 1$ between the two $B$
@@ -169,7 +173,8 @@ $$ (pq|rs) + \sum_\xi w_\xi B^\xi_{pq}B^\xi_{rs} = \sum_\xi \lambda_\xi(0)^{-1} 
 
 because $1 + w_\xi = \lambda_\xi(0)^{-1}$. A truncated $\hat U$ does not
 satisfy the first identity. The code always uses the left-hand form, with the
-bare part from the full $B$, so it stays correct when modes are dropped.
+bare part from the sum over the full auxiliary index, so it stays correct when
+modes are dropped.
 
 > **Verified equation {#eq:gw-pdep-complete}** · a complete PDEP basis reproduces the bare integrals, and the screened kernel is its weighted sum
 >
@@ -203,9 +208,11 @@ them all. This is the loop of `ferric-gw/src/sigma.rs::screened_rows_by`, which
 
 <!-- excerpt: ferric-gw/src/sigma.rs::screened_rows_by -->
 ```rust
-for (k, wt) in w_tilde.iter().enumerate() {
+for k in 0..n_quad {
+    let wt = w_tilde.node(k)?;
     // wv = W_k V, shape (m_modes, ncols), ncols = states in the batch * n_act
     ferric_core::linalg::par_gemm_into(1.0, &wt.view(), &v.view(), 0.0, wv.view_mut());
+    drop(wt);
     col.fill(0.0); // (ncols,)
     for (v, wv) in v.rows().into_iter().zip(wv.rows()) {
         ndarray::Zip::from(&mut col)
@@ -230,7 +237,7 @@ for (k, wt) in w_tilde.iter().enumerate() {
 |---|---|---|---|
 | 1 | PDEP-RPA run: static modes and, at each node $u_k$, the full $\tilde W_d(iu_k)$ | chapter @sec:rpa, plus $N_{\rm pdep}^3$ per node for the inverse | `run_pdep_rpa`, `eval_inv_dielectric_matrices` |
 | 2 | redress $U$ into the dressed basis of $B$ | $N_{\rm aux}^2N_{\rm pdep}$ | `redress_with_check` |
-| 3 | $B^\xi_{pq}$ | $N_{\rm pdep}N_{\rm aux}n_{\rm act}^2$ | `project_b_into_pdep` |
+| 3 | $B^\xi_{pq}$ | $N_{\rm pdep}N_{\rm aux}n_{\rm act}^2$ | `MoB::rotate_to`, `projection` |
 | 4 | per state $p$ and node $k$: $W_{pq}(iu_k) = (B^{\bullet}_{pq})^{\mathsf T}\tilde W_d(iu_k)B^{\bullet}_{pq}$ for all $q$ | one GEMM per node and batch of states, $N_{\rm pdep}^2n_{\rm act}$ per state | `screened_elements_rows` |
 
 **Why the full matrix at every node.** Chapter @sec:rpa also computes the
@@ -246,7 +253,10 @@ $\Sigma^c$.
 
 The only GW-specific use of PDEP is the basis $\{\hat U_\xi\}$ above.
 `run_gw` and `run_u_gw` force the inverse-dielectric stack on
-(`need_inv_dielectric_freq = true`, through `with_inv_dielectric`).
+(`need_inv_dielectric_freq = true`, through `with_inv_dielectric`). The stack
+holds one $N_{\rm pdep}^2$ matrix per frequency. When it does not fit beside $B$
+in the memory budget it is kept on scratch disk and read one frequency at a time
+(`ferric-rpa/src/inverse_dielectric.rs::InverseDielectric`), with the same bits.
 
 | Option | Effect on $W$ |
 |---|---|

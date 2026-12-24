@@ -512,8 +512,16 @@ pub fn run_u_gw(
     // regardless of what the external caller left in `pdep_cfg` (M9 gate).
     let pdep_cfg = &with_inv_dielectric(pdep_cfg);
     let t = timing::Stage::start("ugw:pdep(U-PDEP-RPA, W)");
-    let pdep = run_u_pdep_rpa(mol, obs, dfbs, op, scf, pdep_cfg)?;
+    let mut pdep = run_u_pdep_rpa(mol, obs, dfbs, op, scf, pdep_cfg)?;
     t.end();
+    // n_α ≥ n_β: the alpha window covers both spins' occupied rows.
+    let rows = sigma_rows(&qp_range, alpha.active_occupied(), gw_cfg);
+    let coming = [nmo, nmo_beta].map(|n| {
+        let shape = (dfbs.nbasis(), rows.len(), n - gw_cfg.frozen_core);
+        stage_bytes(shape, gw_cfg.frozen_core, &pdep)
+    });
+    let coming = coming[0].saturating_add(coming[1]);
+    budget::make_room(&mut pdep, (0, coming), gw_cfg.memory_budget_bytes)?;
     // As in `run_gw`: the stack is charged for its life, guards see the rest.
     let stack = budget::StackCharge::of(&pdep)?;
     let gw_cfg_beside = &GwConfig {
@@ -521,21 +529,23 @@ pub fn run_u_gw(
         ..gw_cfg.clone()
     };
     let t = timing::Stage::start("ugw:mo_b(both spins)");
-    // n_α ≥ n_β: the alpha window covers both spins' occupied rows.
     let mo_b_pair = mo_b::build_window_b_both_spins(
         GwSystem::new(mol, obs, dfbs, op),
         scf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,
-        sigma_rows(&qp_range, alpha.active_occupied(), gw_cfg),
+        rows,
     );
     t.end();
-    let (mo_b_a, mo_b_b) = mo_b_pair?;
+    let (mut mo_b_a, mut mo_b_b) = mo_b_pair?;
     let t = timing::Stage::start("gw:redress");
     let (v_dressed, dress_dev) =
         w_pdep::redress_with_check(&mo_b_a.v_inv_sqrt, &pdep.eigenpotentials)?;
     t.end();
     eprintln!("ferric-gw [U]: redressed eigenpotentials, max |‖V_α‖² − 1| = {dress_dev:.3e}");
+    // At full rank the projection M replaces b_full in place (`MoB::rotate_to`).
+    mo_b_a.rotate_to(&v_dressed)?;
+    mo_b_b.rotate_to(&v_dressed)?;
 
     let result = match gw_cfg.method {
         GwMethod::G0W0 => u_sigma::run_u_g0w0(
@@ -572,8 +582,8 @@ pub fn run_u_gw(
             op,
             scf,
             pdep_cfg,
-            &mo_b_a,
-            &mo_b_b,
+            &mut mo_b_a,
+            &mut mo_b_b,
             (pdep, stack),
             qp_range,
             gw_cfg,
@@ -585,6 +595,17 @@ pub fn run_u_gw(
     }?;
     warn_unconverged(&result, gw_cfg);
     Ok(result)
+}
+
+/// What one spin's Σ stage allocates beside the inverse-dielectric stack:
+/// `b_full` of `shape` `(naux, rows, n_act)`, then one frozen orbital's exchange
+/// block while it is built or the projection onto `pdep`'s modes after.
+fn stage_bytes(shape: (usize, usize, usize), frozen_core: usize, pdep: &PdepRpaResult) -> usize {
+    let (naux, rows, n_act) = shape;
+    let core = budget::core_exchange_bytes(naux, rows, frozen_core.min(1), 1);
+    budget::b_full_rows_bytes(naux, rows, n_act).saturating_add(core.max(
+        budget::projection_shape_bytes(shape, pdep.eigenpotentials.ncols()),
+    ))
 }
 
 /// Say on stderr which loops of an unrestricted run did not converge.
@@ -665,7 +686,8 @@ pub fn run_gw(
 
 /// [`run_gw`], also handing back the dressed RI tensor it built (the
 /// quasiparticle window's rows of `b_full`, every row when `qp_mos` spans all
-/// MOs), so BSE reuses it instead of building it a second time.
+/// MOs; rotated to the run's modes at full rank, [`mo_b::MoB::rotate_to`]), so
+/// BSE reuses it instead of building it a second time.
 pub(crate) fn run_gw_keep_b(
     sys: GwSystem<'_>,
     rhf: &ScfResult,
@@ -710,8 +732,12 @@ pub(crate) fn run_gw_keep_b(
     //    GW Σ_c needs the inverse-dielectric stack — force the flag (M9 gate).
     let pdep_cfg = &with_inv_dielectric(pdep_cfg);
     let t = timing::Stage::start("gw:pdep(PDEP-RPA, W)");
-    let pdep = run_pdep_rpa(mol, obs, dfbs, op, rhf, pdep_cfg)?;
+    let mut pdep = run_pdep_rpa(mol, obs, dfbs, op, rhf, pdep_cfg)?;
     t.end();
+    let rows = sigma_rows(&qp_range, space.active_occupied(), gw_cfg);
+    let shape = (dfbs.nbasis(), rows.len(), nmo - gw_cfg.frozen_core);
+    let coming = stage_bytes(shape, gw_cfg.frozen_core, &pdep);
+    budget::make_room(&mut pdep, (0, coming), gw_cfg.memory_budget_bytes)?;
     // The stack stays resident through Σc: charge it for its life and guard
     // every later tensor against what it leaves (`budget::StackCharge`).
     let stack = budget::StackCharge::of(&pdep)?;
@@ -728,10 +754,10 @@ pub(crate) fn run_gw_keep_b(
         rhf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,
-        sigma_rows(&qp_range, space.active_occupied(), gw_cfg),
+        rows,
     );
     t.end();
-    let mo_b = mo_b?;
+    let mut mo_b = mo_b?;
 
     // 3. Re-dress the eigenpotentials from physical aux coefficients into
     //    mo_b's dressed basis: with B̃ = F·(Q|mn), F = mo_b.v_inv_sqrt, the
@@ -741,6 +767,8 @@ pub(crate) fn run_gw_keep_b(
         w_pdep::redress_with_check(&mo_b.v_inv_sqrt, &pdep.eigenpotentials)?;
     t.end();
     eprintln!("ferric-gw: redressed eigenpotentials, max |‖V_α‖² − 1| = {dress_dev:.3e}");
+    // At full rank the projection M replaces b_full in place (`MoB::rotate_to`).
+    mo_b.rotate_to(&v_dressed)?;
 
     // 4. Dispatch by method.
     let result = match gw_cfg.method {
@@ -783,7 +811,7 @@ pub(crate) fn run_gw_keep_b(
             op,
             rhf,
             pdep_cfg,
-            &mo_b,
+            &mut mo_b,
             (pdep, stack),
             qp_range,
             gw_cfg,

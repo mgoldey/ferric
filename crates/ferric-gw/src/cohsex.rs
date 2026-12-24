@@ -80,9 +80,9 @@ fn guard_m_proj(
     let msg = format!(
         "projected M tensor ({m_modes}×{n_rows}×{n_act}) plus the co-resident b_full \
          ({naux}×{n_rows}×{n_act}) = {:.2} GB exceeds the memory budget ({:.2} GB), and is \
-         rebuilt every evGW iteration (×2 for U-GW). Full-rank GW at this scale needs \
-         trunc_thresh > 0 (rank truncation shrinks the M half quadratically), a smaller \
-         active space, or a larger budget.",
+         rebuilt every evGW iteration (×2 for U-GW). It needs a larger trunc_thresh or \
+         trunc_thresh = 0 (every mode: b_full is then rotated in place and M needs no \
+         memory), a smaller active space, or a larger budget.",
         need as f64 / 1e9,
         budget as f64 / 1e9,
     );
@@ -145,11 +145,10 @@ fn sigma_x_diag_untimed(mo_b: &MoB) -> Array1<f64> {
 /// Project B̃^P_{mn} onto PDEP dressed eigenpotentials V_α^P:
 ///   M[(α, m, n)] = Σ_P V_α^P · B̃^P_{mn}
 ///
-/// Peak: a single (m_modes, n_act, n_act) f64 tensor. At full rank
-/// (`trunc_thresh = 0`, the default) m_modes = naux, so this is the same
-/// ~12.5 GB footprint as `b_full` and it is REBUILT every evGW outer iteration
-/// (and once per spin for U-GW). Rank truncation (`trunc_thresh > 0`) shrinks
-/// m_modes and this tensor quadratically.
+/// Peak: a single (m_modes, n_act, n_act) f64 tensor beside `b_full`, REBUILT
+/// every evGW outer iteration (and once per spin for U-GW). At full rank
+/// (`trunc_thresh = 0`, the default) the drivers rotate `b_full` in place
+/// instead ([`MoB::rotate_to`]) and read it through [`projection`].
 ///
 /// Gated by `guard_m_proj` against `memory_budget_bytes` (the caller's
 /// [`GwConfig::memory_budget_bytes`](crate::GwConfig::memory_budget_bytes), or
@@ -186,15 +185,19 @@ pub fn guard_m_proj_both_spins(
 }
 
 /// [`guard_m_proj_both_spins`] for the two spins' `MoB`s as built (their
-/// `b_full` may hold only the quasiparticle window's rows).
+/// `b_full` may hold only the quasiparticle window's rows). Passes when both are
+/// rotated to `v_dressed`: then [`projection`] allocates nothing.
 pub(crate) fn guard_m_proj_both_mob(
-    m_modes: usize,
+    v_dressed: &Array2<f64>,
     mo_b_a: &MoB,
     mo_b_b: &MoB,
     budget: Option<usize>,
 ) -> Result<(), FerricError> {
+    if mo_b_a.is_rotated_to(v_dressed) && mo_b_b.is_rotated_to(v_dressed) {
+        return Ok(());
+    }
     guard_m_proj_both_spins_rows(
-        m_modes,
+        v_dressed.ncols(),
         (mo_b_a.n_rows(), mo_b_a.n_act),
         (mo_b_b.n_rows(), mo_b_b.n_act),
         mo_b_a.naux,
@@ -259,6 +262,52 @@ impl std::ops::Deref for MProj {
     fn deref(&self) -> &Self::Target {
         &self.tensor
     }
+}
+
+/// The projected tensor `M` as a self-energy or kernel reads it.
+#[derive(Debug)]
+pub enum Projection<'b> {
+    /// `b_full` itself, rotated to the modes ([`MoB::rotate_to`]).
+    InPlace(&'b ndarray::Array3<f64>),
+    /// A tensor of its own beside `b_full`.
+    Own(MProj),
+}
+
+impl std::ops::Deref for Projection<'_> {
+    type Target = ndarray::Array3<f64>;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::InPlace(b) => b,
+            Self::Own(m) => m,
+        }
+    }
+}
+
+impl Projection<'_> {
+    /// The tensor that lives beside `b_full`, `None` when `M` is `b_full`.
+    pub fn beside_b_full(&self) -> Option<&ndarray::Array3<f64>> {
+        match self {
+            Self::InPlace(_) => None,
+            Self::Own(m) => Some(m),
+        }
+    }
+}
+
+/// `M = Vᵀ·B̃` for the modes `v_dressed`: a view of `b_full` when it is rotated
+/// to them, else [`project_b_into_pdep`]'s own tensor.
+///
+/// # Errors
+///
+/// As [`project_b_into_pdep`].
+pub fn projection<'b>(
+    mo_b: &'b MoB,
+    v_dressed: &Array2<f64>,
+    memory_budget_bytes: Option<usize>,
+) -> Result<Projection<'b>, FerricError> {
+    if mo_b.is_rotated_to(v_dressed) {
+        return Ok(Projection::InPlace(&mo_b.b_full));
+    }
+    project_b_into_pdep(mo_b, v_dressed, memory_budget_bytes).map(Projection::Own)
 }
 
 /// Projects the dressed MO tensor onto the PDEP modes:
@@ -337,8 +386,9 @@ pub fn project_b_into_pdep(
     // from any rayon worker, so this is safe even if a future caller breaks the
     // assumption.
     let t = crate::timing::Stage::start("gw:m_proj(projection GEMM)");
-    let m_flat: Array2<f64> =
-        with_blas_threads(opt_in_blas_threads(), || v_dressed.t().dot(&b_flat));
+    let m_flat: Array2<f64> = with_blas_threads(opt_in_blas_threads(), || {
+        mo_b.turn_to(v_dressed).t().dot(&b_flat)
+    });
     t.end();
     Ok(MProj {
         tensor: m_flat
@@ -440,7 +490,7 @@ pub fn run_cohsex(
     assert_eq!(w_static.len(), m_modes);
 
     // Project B̃ → M[(α,m,n)].
-    let m_proj = project_b_into_pdep(mo_b, v_dressed, gw_cfg.memory_budget_bytes)?;
+    let m_proj = projection(mo_b, v_dressed, gw_cfg.memory_budget_bytes)?;
 
     // ΔΣ_SEX(m) = −Σ_i Σ_α [1/λ_α(0) − 1] M[(α,m,i)]² = −Σ_i Σ_α w_α M²
     // Σ_COH(m)  = +½ Σ_p Σ_α  w_α                     M[(α,m,p)]²

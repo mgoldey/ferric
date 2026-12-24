@@ -96,7 +96,9 @@ fn inv_dielectric_freq_built_when_flag_set() {
     let winv = result
         .inv_dielectric_freq
         .as_ref()
-        .expect("flag set → inv_dielectric_freq must be Some");
+        .expect("flag set → inv_dielectric_freq must be Some")
+        .to_matrices()
+        .unwrap();
     assert_eq!(
         winv.len(),
         result.quad_freqs.len(),

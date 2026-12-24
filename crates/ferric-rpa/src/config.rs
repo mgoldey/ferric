@@ -203,8 +203,8 @@ pub struct PdepRpaConfig {
     /// 0.8×RAM > 2 GiB). Passed on to the `B(P|ia)` builders.
     pub memory_budget_bytes: Option<usize>,
     /// If true, materialize the per-frequency full inverse-dielectric matrices
-    /// `PdepRpaResult.inv_dielectric_freq` (nquad × M² dense stack, up to ~1.85 GB
-    /// at dimer/aTZ scale). Only the GW self-energy (ferric-gw sigma/u_sigma),
+    /// `PdepRpaResult.inv_dielectric_freq` (nquad matrices of M², in memory or on
+    /// scratch disk: [`crate::InverseDielectric`]). Only the GW self-energy (ferric-gw sigma/u_sigma),
     /// BSE, and the PDEP dynamic-polarizability property paths consume them; an
     /// energy-only RPA run leaves this `false` and never allocates the stack.
     /// Default `false` — set `true` at every call site that later reads
