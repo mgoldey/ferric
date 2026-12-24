@@ -23,6 +23,7 @@
 
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
+use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_scf::result::ScfResult;
@@ -36,7 +37,7 @@ use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 
 use crate::boys::LAMBDA_BOYS_SOLVER;
 use crate::lmp2_amplitude::{
-    boys_error, build_vvhv_traced_dense, canonical_orth, cross_overlap_with_minimal_atoms, eigh,
+    boys_error, build_vvhv_traced_dense, canonical_orth, cross_overlap_with_minimal_atoms,
     solve_spd, StageTimings, VvHv, LMP2_BOYS_MAX_SWEEPS,
 };
 use crate::lmp2_certificate::CertValue;
@@ -1001,7 +1002,7 @@ pub(crate) fn build_vvhv_local_with(
             for pos in by_atom.values() {
                 let blk =
                     Array2::from_shape_fn((pos.len(), pos.len()), |(r, c)| fgg[(pos[r], pos[c])]);
-                let (_, u) = eigh(&blk)?;
+                let (_, u) = eigh_dc(&blk, Uplo::Lower)?;
                 stats.n_fock_atom_blocks += 1;
                 for gi in 0..ng {
                     if let Some(b) = ch_b.get_mut(gi, g) {

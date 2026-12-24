@@ -54,6 +54,11 @@ pub fn dense_symmetric(a: Array2<f64>, wanted: Wanted) -> Result<DensePairs, Fer
 }
 
 /// Eigenvalues ascending, eigenvectors in the columns.
+///
+/// LAPACK `dsyev`, which works inside `a`, and not
+/// [`ferric_core::linalg::eigh_dc`], whose divide and conquer is faster but
+/// needs four more matrices of this size: [`whole_space_peak_elems`] plans for
+/// a workspace of a few vectors, and a job that fits today has to keep fitting.
 fn eigh(a: Array2<f64>) -> Result<(Vec<f64>, Array2<f64>), FerricError> {
     let (theta, y) = a
         .eigh_into(UPLO::Upper)

@@ -75,7 +75,7 @@ use std::collections::HashMap;
 
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
-use ferric_core::linalg::max_or_nan;
+use ferric_core::linalg::{eigh_dc, eigvalsh_dc, max_or_nan, Uplo};
 use ferric_core::lowdin::lowdin_orthonormalize;
 use ferric_core::memory::trace;
 use ferric_core::mol::Molecule;
@@ -760,24 +760,8 @@ impl VvHv {
 }
 
 // ---------------------------------------------------------------------------
-// small dense-linear-algebra helpers (nao-scale eigh via ndarray-linalg)
+// orthonormalization of the virtual spaces
 // ---------------------------------------------------------------------------
-
-pub(crate) fn eigh(m: &Array2<f64>) -> Result<(Vec<f64>, Array2<f64>), FerricError> {
-    use ndarray_linalg::Eigh;
-    let (w, v) = m
-        .eigh(ndarray_linalg::UPLO::Lower)
-        .map_err(|e| FerricError::General(format!("lmp2_amplitude eigh failed: {e}")))?;
-    Ok((w.to_vec(), v))
-}
-
-/// Ascending eigenvalues of a symmetric matrix, no eigenvectors (LAPACK
-/// `dsyevd` with `jobz = 'N'`, reading the same lower triangle as [`eigh`]).
-/// Not `ndarray_linalg::EigValsh`: in ndarray-linalg 0.17 it calls lax's
-/// `eigh(calc_eigenvec = true, ..)` and so computes the eigenvectors anyway.
-fn eigvalsh(m: &Array2<f64>) -> Result<Vec<f64>, FerricError> {
-    ferric_core::linalg::eigvalsh_dc(m, ferric_core::linalg::Uplo::Lower)
-}
 
 /// The selected hard virtuals, Löwdin-orthonormalized in the metric `s`. `pub`
 /// so ferric-pbc's Gamma LMP2 builds its periodic VV-HV space the same way.
@@ -799,7 +783,7 @@ pub fn canonical_orth(
 ) -> Result<Array2<f64>, FerricError> {
     const LINDEP: f64 = 1e-8;
     let o = c.t().dot(&s.dot(c));
-    let (w, v) = eigh(&o)?;
+    let (w, v) = eigh_dc(&o, Uplo::Lower)?;
     // eigh returns ascending; take the top `rank`.
     let n = w.len();
     if rank > n {
@@ -1272,7 +1256,7 @@ fn build_vvhv_traced(
         }
         for idx in by_atom.values() {
             let blk = ch.select(Axis(1), idx).t().dot(&fch.select(Axis(1), idx));
-            let (_, u) = eigh(&blk)?;
+            let (_, u) = eigh_dc(&blk, Uplo::Lower)?;
             let cols: Vec<ndarray::Array1<f64>> =
                 idx.iter().map(|&ic| ch.column(ic).to_owned()).collect();
             for (cnew, &ic) in idx.iter().enumerate() {
@@ -2435,8 +2419,8 @@ pub fn operator_lambda_min_lower_bound(
     f_oo: &Array2<f64>,
     f_vv: &Array2<f64>,
 ) -> Result<f64, FerricError> {
-    let eo = eigvalsh(f_oo)?;
-    let ev = eigvalsh(f_vv)?;
+    let eo = eigvalsh_dc(f_oo, Uplo::Lower)?;
+    let ev = eigvalsh_dc(f_vv, Uplo::Lower)?;
     let (Some(&homo), Some(&lumo)) = (eo.last(), ev.first()) else {
         return Ok(f64::NAN);
     };
@@ -4322,7 +4306,7 @@ H 4.65332561 1.15247121 -2.06186400
                         blk[(r, c)] = fh[(ir, ic)];
                     }
                 }
-                let (_, u) = eigh(&blk)?;
+                let (_, u) = eigh_dc(&blk, Uplo::Lower)?;
                 let cols: Vec<ndarray::Array1<f64>> =
                     idx.iter().map(|&ic| ch.column(ic).to_owned()).collect();
                 for (cnew, &ic) in idx.iter().enumerate() {
@@ -4491,8 +4475,8 @@ H 4.65332561 1.15247121 -2.06186400
         let vvhv = build_vvhv(&mol, &obs, &bs, &rhf).unwrap();
         let sp = localized_spaces(&mol, &obs, &rhf, 8, &vvhv).unwrap();
         let new = operator_lambda_min_lower_bound(&sp.f_oo, &sp.f_vv).unwrap();
-        let (eo, _) = eigh(&sp.f_oo).unwrap();
-        let (ev, _) = eigh(&sp.f_vv).unwrap();
+        let (eo, _) = eigh_dc(&sp.f_oo, Uplo::Lower).unwrap();
+        let (ev, _) = eigh_dc(&sp.f_vv, Uplo::Lower).unwrap();
         let old = 2.0 * (ev[0] - eo[eo.len() - 1]);
         eprintln!("lambda new {new:.17e} old {old:.17e}");
         assert!(old > 0.0);
