@@ -1504,6 +1504,47 @@ mod pair_sum_tests {
         Molecule::parse_xyz(&xyz, 0, 1).unwrap()
     }
 
+    /// The damped potentials are the derivatives of the damped energy: central
+    /// differences of `e_nl` in rho and sigma at the three points of largest
+    /// `w rho` agree with `w * vrho` / `w * vsig`. Damping changes the energy, so
+    /// an undamped potential fails.
+    #[test]
+    fn damped_potentials_are_the_derivative_of_the_damped_energy() {
+        let (params, grid, dens) = synthetic_density_on_grid(&chain(8), 8, 14);
+        let damping = Vv10Damping::Terfc {
+            r0_bohr: ferric_core::units::ANGSTROM_TO_BOHR,
+            omega_bohr_inv: None,
+        };
+        let eval =
+            |d: &DensityGrid| compute_vv10_damped_energy_and_potentials(&grid, d, &params, damping);
+        let (e, vrho, vsig) = eval(&dens);
+        let undamped = vv10_internal(&grid, &dens, &params).e_nl;
+        assert!((e - undamped).abs() > 1e-6, "the damping does nothing");
+        let mut order: Vec<usize> = (0..grid.len()).collect();
+        let charge = |g: usize| grid[g].weight * dens.rho[g];
+        order.sort_by(|&a, &b| charge(b).total_cmp(&charge(a)));
+        for &g in order.iter().take(3) {
+            let w = grid[g].weight;
+            let check = |what: &str, at: f64, an: f64, set: fn(&mut DensityGrid, usize, f64)| {
+                let h = 1e-5 * (1.0 + at);
+                let moved = |x: f64| {
+                    let mut d = dens.clone();
+                    set(&mut d, g, x);
+                    eval(&d).0
+                };
+                let fd = (moved(at + h) - moved(at - h)) / (2.0 * h);
+                assert!(
+                    (fd - an).abs() <= 1e-8 * (1.0 + an.abs()),
+                    "point {g} {what}: fd {fd:e} vs analytic {an:e}"
+                );
+            };
+            check("rho", dens.rho[g], w * vrho[g], |d, g, x| d.rho[g] = x);
+            check("sigma", dens.sigma[g], w * vsig[g], |d, g, x| {
+                d.sigma[g] = x
+            });
+        }
+    }
+
     /// `vsig` is ∂E_nl/∂σ (÷ w) at active points with σ < RHO_THRESH too:
     /// ω₀ depends on σ at every active point, so a σ-gated ∂ω₀/∂σ leaves
     /// that dependence out of V_nl (3.6e-6 relative in Tr[V_nl X] on
