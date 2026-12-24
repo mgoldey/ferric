@@ -336,13 +336,15 @@ impl PairMajor {
         if let (None, Some(bands)) = (self.col_norms.get(), &self.bands) {
             return &bands.norms;
         }
-        self.col_norms.get_or_init(|| {
-            let w = self.held();
-            self.data
-                .par_chunks(w.max(1))
-                .map(|col| col.iter().map(|v| v * v).sum::<f64>().sqrt())
-                .collect()
-        })
+        self.col_norms.get_or_init(|| self.held_column_norms())
+    }
+
+    /// The norm of every stored column over the rows held whole.
+    fn held_column_norms(&self) -> Vec<f64> {
+        self.data
+            .par_chunks(self.held().max(1))
+            .map(|col| col.iter().map(|v| v * v).sum::<f64>().sqrt())
+            .collect()
     }
 
     /// The connected component of every AO function in the Schwarz partner

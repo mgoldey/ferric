@@ -1986,6 +1986,22 @@ impl PairMajor {
         Ok(())
     }
 
+    /// [`Self::build_k_occ_stored`] on a tensor kept in `bands`.
+    fn build_k_occ_banded(
+        &self,
+        bands: &bands::Bands,
+        c: &Array2<f64>,
+        k: &mut Array2<f64>,
+        (band_bytes, tol): (usize, Option<f64>),
+    ) -> Result<(), FerricError> {
+        // One plan from every row's norms: the bands truncate alike.
+        let plan = tol.and_then(|tol| self.local_plan(c, tol));
+        self.sum_bands(bands, k, |t, part| match &plan {
+            Some(plan) => t.run_local_plan(plan, part, band_bytes),
+            None => t.build_k_occ_stored(c, part, band_bytes, None),
+        })
+    }
+
     /// `K = Σ_P (B_P C)(B_P C)ᵀ` for an `n × m` factor `C` (occupied orbitals
     /// with `D = C Cᵀ`, or any factor of a positive semidefinite density).
     /// `k` is overwritten and exactly symmetric.
@@ -2007,12 +2023,7 @@ impl PairMajor {
         }
         let nocc = c.ncols();
         if let Some(bands) = &self.bands {
-            // One plan from every row's norms: the bands truncate alike.
-            let plan = tol.and_then(|tol| self.local_plan(c, tol));
-            return self.sum_bands(bands, k, |t, part| match &plan {
-                Some(plan) => t.run_local_plan(plan, part, band_bytes),
-                None => t.build_k_occ_stored(c, part, band_bytes, None),
-            });
+            return self.build_k_occ_banded(bands, c, k, (band_bytes, tol));
         }
         // The local route (`local`): the pivoted Cholesky factor of C Cᵀ in
         // place of C, when a tolerance is set and a truncation meets it.

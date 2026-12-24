@@ -1073,7 +1073,21 @@ impl<'a> OpenShellJk<'a> {
     /// It is then a full one at the final threshold, as in the closed shell
     /// (`rhf::RhfJk::build_fock`), when J and K are both four-centre.
     pub(crate) fn begin_iteration(&mut self, iter: usize, last: bool, config: &RhfConfig) -> bool {
-        let thresh = config.build_thresh(last);
+        self.screen_four_centre_at(config.build_thresh(last));
+        let direct_incremental = !last
+            && incremental_iteration(self.incremental_direct, self.d_last_fock.is_some(), iter);
+        self.k_iter = iter;
+        if !direct_incremental {
+            self.j_buf.fill(0.0);
+            self.k_a_buf.fill(0.0);
+            self.k_b_buf.fill(0.0);
+        }
+        direct_incremental
+    }
+
+    /// Screen the builds from here on at `thresh` when J and K are both
+    /// four-centre.
+    fn screen_four_centre_at(&mut self, thresh: f64) {
         if let Some(djk) = self.direct_jk.as_mut() {
             djk.set_thresh(thresh);
         } else if self.df_j.is_none() && self.df_k.is_none() && self.pluggable_k.is_none() {
@@ -1084,15 +1098,6 @@ impl<'a> OpenShellJk<'a> {
                 dk.set_thresh(thresh);
             }
         }
-        let direct_incremental = !last
-            && incremental_iteration(self.incremental_direct, self.d_last_fock.is_some(), iter);
-        self.k_iter = iter;
-        if !direct_incremental {
-            self.j_buf.fill(0.0);
-            self.k_a_buf.fill(0.0);
-            self.k_b_buf.fill(0.0);
-        }
-        direct_incremental
     }
 
     /// The Fock build stage: J (and, on the combined path, K_α/K_β) into the

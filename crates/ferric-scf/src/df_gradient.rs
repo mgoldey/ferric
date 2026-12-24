@@ -586,6 +586,22 @@ fn density_on_kept_pairs(d: &Array2<f64>, screen: &PairScreen) -> Array2<f64> {
     out
 }
 
+/// `d` on the pairs the SCF energy kept: those of the kept tensor's own screen,
+/// else of the same screen built here from the metric `v`. `None` when every
+/// pair was kept.
+fn energy_density(
+    d: &Array2<f64>,
+    raw: Option<&RawRead<'_>>,
+    (op, obs, v): (Operator, &PreparedBasis, &Array2<f64>),
+    j_pair_thresh: f64,
+) -> Option<Array2<f64>> {
+    if let Some((_, screen)) = raw.and_then(|k| k.source().pair_screened()) {
+        return Some(density_on_kept_pairs(d, screen));
+    }
+    crate::df_j::pair_screen_with(op, obs, aux_schwarz_max(v), j_pair_thresh)
+        .map(|screen| density_on_kept_pairs(d, &screen))
+}
+
 /// The one pass over the raw `(P|μν)`: `d_P = Σ (P|μν) D_μν` for J (`j`:
 /// the density and whether the SCF's RI-J tensor was f32) and `L^s_P = Xᵀ
 /// (P|··) X` per exchange factor.
@@ -971,15 +987,8 @@ fn df_jk_gradient_core(
     // this density, to the derivative pass too: the pairs of the kept tensor's
     // own screen, else those of the same screen built here, so the gradient
     // does not depend on whether memory kept the tensor.
-    let screened_density = j_density.and_then(|d| {
-        let kept = raw.as_ref().and_then(|k| k.source().pair_screened());
-        if let Some((_, screen)) = kept {
-            return Some(density_on_kept_pairs(d, screen));
-        }
-        let q_aux_max = aux_schwarz_max(&v);
-        crate::df_j::pair_screen_with(op, obs, q_aux_max, j_pair_thresh)
-            .map(|screen| density_on_kept_pairs(d, &screen))
-    });
+    let screened_density =
+        j_density.and_then(|d| energy_density(d, raw.as_ref(), (op, obs, &v), j_pair_thresh));
     let j_density = screened_density.as_ref().or(j_density);
 
     let t_st = ferric_core::timing::Stage::start("dfg:3c-pass");
