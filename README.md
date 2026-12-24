@@ -200,7 +200,7 @@ that use the terf or terfc operator need their interpolation tables:
   [QCSchema](https://matthew.thegoldeys.com/ferric/using/qcschema.html).
 - **MLIP training data:** `ferric.mlip.write_extxyz` and `write_asedb` write
   energies and forces (eV, eV/Angstrom) from QCSchema gradient results or ASE
-  atoms. See [MLIP export](https://matthew.thegoldeys.com/ferric/using/mlip.html).
+  atoms, and stress (eV/Angstrom^3) for periodic cells. See [MLIP export](https://matthew.thegoldeys.com/ferric/using/mlip.html).
 - **QM/MM parameters:** `ferric.openmm` reads AMBER-form parameters from an
   OpenMM force field for ferric's MM layer. See
   [QM/MM](https://matthew.thegoldeys.com/ferric/using/qmmm.html).

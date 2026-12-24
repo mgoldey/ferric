@@ -1,7 +1,7 @@
 """Training-data export for machine-learned interatomic potentials.
 
-Writes geometries, energies and forces as extended XYZ and as an ASE
-database, from ferric's own result types rather than a recomputation:
+Writes geometries, energies, forces and, for periodic cells, stress as
+extended XYZ and as an ASE database, from ferric's own result types rather than a recomputation:
 
     import ferric.qcschema as qcs
     from ferric.mlip import write_asedb, write_extxyz
@@ -16,16 +16,25 @@ Inputs (one or an iterable of them; mixing is fine):
   ``driver="gradient"`` (a failed result, an energy-only result, or a result
   with ghost atoms raises ``ValueError``: it has no usable training label);
 * an ASE ``Atoms`` whose calculator is a ``ferric.ase.FerricCalculator`` with
-  energy and forces computed;
+  energy and forces computed, plus the stress when that is cached too;
 * a ``Frame``, which is what the two above become (``frames()`` returns them).
 
 Units are stated, not inherited. Every frame is in **positions Angstrom,
-energy eV, forces eV/Angstrom** whatever the input unit was. QCSchema is
+energy eV, forces eV/Angstrom, stress eV/Angstrom^3** whatever the input unit was. QCSchema is
 Bohr / Hartree / Hartree per Bohr; the conversion uses ``ferric.units``
 (``HARTREE_TO_EV`` and ``BOHR_TO_ANGSTROM``): ``forces = -gradient *
 HARTREE_TO_EV / BOHR_TO_ANGSTROM``. The extended XYZ comment line and the
 database row both carry ``energy_unit``, ``forces_unit`` and
-``positions_unit``.
+``positions_unit``, and ``stress_unit`` when the frame has a stress.
+
+Stress is ``(1/V) dE/d(strain)`` in ASE's Voigt order (xx, yy, zz, yz, xz,
+xy), taken unchanged from ``FerricCalculator``. It is exported only when it is
+already cached, so ask for all three labels in one calculation::
+
+    atoms.calc.calculate(atoms, ["energy", "forces", "stress"])
+
+A frame without a stress (every molecule, every QCSchema result) is written
+without one, never with zeros.
 
 Per-frame metadata (``Frame.info``; the extxyz comment line and the
 database's key-value pairs; every key is flat and prefixed so it cannot
@@ -40,7 +49,8 @@ collide with ASE's reserved database keys):
   ``provenance`` when it has one, else the running ``ferric.__build__``;
   ``ferric_git_sha`` is ``"unknown"`` and ``ferric_dirty`` absent when the
   build carries no stamp);
-* ``energy_unit``, ``forces_unit``, ``positions_unit``.
+* ``energy_unit``, ``forces_unit``, ``positions_unit``; ``stress_unit`` only
+  with a stress.
 
 ASE is optional. Building frames needs only numpy; ``write_extxyz``,
 ``write_asedb`` and ``to_atoms`` import ASE when called and raise
@@ -64,6 +74,7 @@ __all__ = [
     "ENERGY_UNIT",
     "FORCES_UNIT",
     "POSITIONS_UNIT",
+    "STRESS_UNIT",
     "Frame",
     "frames",
     "to_atoms",
@@ -74,6 +85,7 @@ __all__ = [
 ENERGY_UNIT = "eV"
 FORCES_UNIT = "eV/Angstrom"
 POSITIONS_UNIT = "Angstrom"
+STRESS_UNIT = "eV/Angstrom^3"
 
 _HARTREE_PER_BOHR_TO_EV_PER_ANGSTROM = HARTREE_TO_EV / BOHR_TO_ANGSTROM
 
@@ -85,7 +97,8 @@ class Frame:
     ``positions`` and ``forces`` are (N, 3) float arrays, ``energy`` a float.
     ``cell`` is a (3, 3) lattice in Angstrom for a periodic frame, else
     ``None``. ``info`` is the flat metadata dict described in the module
-    docstring."""
+    docstring. ``stress`` is (6,), eV/Angstrom^3 in ASE's Voigt order and sign,
+    or ``None`` when the result has none."""
 
     symbols: tuple[str, ...]
     positions: np.ndarray
@@ -93,6 +106,7 @@ class Frame:
     forces: np.ndarray
     info: dict[str, Any] = field(default_factory=dict)
     cell: np.ndarray | None = None
+    stress: np.ndarray | None = None
 
 
 def frames(results: Any) -> list[Frame]:
@@ -115,8 +129,8 @@ def frames(results: Any) -> list[Frame]:
 
 
 def to_atoms(results: Any) -> list:
-    """ASE ``Atoms`` (with a ``SinglePointCalculator`` holding energy and
-    forces, and ``info`` set) for each frame. Needs ASE."""
+    """ASE ``Atoms`` (with a ``SinglePointCalculator`` holding energy, forces
+    and any stress, and ``info`` set) for each frame. Needs ASE."""
     _require_ase()
     from ase import Atoms
     from ase.calculators.singlepoint import SinglePointCalculator
@@ -129,17 +143,19 @@ def to_atoms(results: Any) -> list:
             cell=frame.cell,
             pbc=frame.cell is not None,
         )
-        atoms.calc = SinglePointCalculator(
-            atoms, energy=frame.energy, forces=frame.forces
-        )
+        labels = {"energy": frame.energy, "forces": frame.forces}
+        if frame.stress is not None:
+            labels["stress"] = frame.stress
+        atoms.calc = SinglePointCalculator(atoms, **labels)
         atoms.info.update(frame.info)
         atoms_list.append(atoms)
     return atoms_list
 
 
 def write_extxyz(path: Any, results: Any) -> int:
-    """Write the frames as extended XYZ (energy and forces as ASE's standard
-    ``energy`` / ``forces`` properties, metadata on the comment line).
+    """Write the frames as extended XYZ (energy, forces and any stress as ASE's
+    standard ``energy`` / ``forces`` / ``stress`` properties, metadata on the
+    comment line; ASE writes the stress as its nine-component tensor).
     Returns the number of frames. Needs ASE."""
     _require_ase()
     from ase.io import write
@@ -238,7 +254,7 @@ def _from_atoms(atoms: Any) -> Frame:
             "the Atoms' calculator is not a FerricCalculator, so its level of theory "
             "cannot be recorded"
         )
-    # Read the calculator's own cached labels (eV, eV/Angstrom). Never let ASE
+    # Read the calculator's own cached labels (eV, eV/Angstrom, eV/Angstrom^3). Never let ASE
     # recompute (an export must not start a calculation) and never go through
     # atoms.get_forces(), which applies constraints such as FixAtoms and would
     # silently zero a training label.
@@ -251,6 +267,8 @@ def _from_atoms(atoms: Any) -> Frame:
         )
     energy = float(energy)
     forces = np.array(forces, dtype=float)
+    # Optional: absent for a molecule and for a periodic run that never asked.
+    stress = calc.get_property("stress", atoms, allow_calculation=False)
     p = calc.parameters
     charge, multiplicity = calc._charge_multiplicity(atoms)
     options = p.options or {}
@@ -264,6 +282,9 @@ def _from_atoms(atoms: Any) -> Frame:
         charge=charge,
         multiplicity=multiplicity,
     )
+    if stress is not None:
+        stress = np.array(stress, dtype=float)
+        info["stress_unit"] = STRESS_UNIT
     info.update(_stamp(None))
     periodic = bool(np.asarray(atoms.pbc).any())
     return Frame(
@@ -273,6 +294,7 @@ def _from_atoms(atoms: Any) -> Frame:
         forces,
         info,
         np.array(atoms.cell, dtype=float) if periodic else None,
+        stress,
     )
 
 
