@@ -304,11 +304,11 @@ impl PdepRpaConfig {
 }
 
 /// Points of the default [`QuadratureScheme::Elliptic`] rule, for every RPA
-/// correlation energy and gradient. The relative error bound is 2e-10 for
+/// correlation energy and gradient. The estimated relative error is 2e-10 for
 /// excitation energies spanning a factor 1e3, 3e-8 at 1e4 and 9e-7 at 1e5.
 pub const DEFAULT_RPA_QUAD_POINTS: usize = 20;
 
-/// Relative error bound of the elliptic rule above which a run warns.
+/// Estimated relative error of the elliptic rule above which a run warns.
 pub const QUAD_ERROR_WARN: f64 = 1e-6;
 
 /// Imaginary-frequency quadrature configuration.
@@ -413,8 +413,8 @@ impl Default for QuadratureConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub enum QuadratureScheme {
     /// Elliptic midpoint rule on the range of the reference's excitation
-    /// energies ([`ferric_quadrature::elliptic`]), with a closed-form bound on
-    /// its error. The default of the RPA energies.
+    /// energies ([`ferric_quadrature::elliptic`]), with a closed-form
+    /// estimate of its error. The default of the RPA energies.
     Elliptic,
     /// Eshuis-Yarkony-Furche modified Gauss-Chebyshev (JCP 2010): Chebyshev-2
     /// nodes tan-mapped to [0,∞), largest node about 0.4 of Gauss-Legendre's

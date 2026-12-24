@@ -6102,7 +6102,7 @@ fn run_exact_drpa(
                 "local": serde_json::Value::Null,
                 "route": route,
                 "quadrature_points": rpa_cfg.quadrature.n_points,
-                "quadrature_error_bound": grid.bounded.map(|b| b.error_bound),
+                "quadrature_error_estimate": grid.estimate.map(|b| b.relative_error),
                 "certificate": cert,
             }),
         );
@@ -7423,7 +7423,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
                 "scf_converged": result.converged,
                 "eigensolver_converged": rpa_result.eigensolver_converged,
                 "quadrature_points": rpa_cfg.quadrature.n_points,
-                "quadrature_error_bound": grid.bounded.map(|b| b.error_bound),
+                "quadrature_error_estimate": grid.estimate.map(|b| b.relative_error),
             }),
         );
     }

@@ -25,8 +25,8 @@ respect to $a$ and $b$, and that is the derivative of the quadrature error
 alone: the converged integral does not depend on the interval. The error
 (@eq:rpa-quad-elliptic) varies with $y$ and $K'$ on the scale $K'/(2\pi n)$, and $y$
 and $K'$ follow $\ln a$ and $\ln b$. So the term is of the order of the energy's
-error bound times $2\pi n/K'$, about 20 for water / cc-pVDZ, times the change of
-$\ln a$ or $\ln b$ per Bohr. With a bound of $2\times10^{-14}$ Ha there it cannot
+error estimate times $2\pi n/K'$, about 20 for water / cc-pVDZ, times the change of
+$\ln a$ or $\ln b$ per Bohr. With an estimate of $2\times10^{-14}$ Ha there it cannot
 be seen.
 
 On a coarse Gauss–Legendre grid the distinction shows. At $n = 6$ it must match a finite difference of

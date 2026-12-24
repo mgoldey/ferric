@@ -2979,6 +2979,11 @@ CASES = [
                 "return 2.0 / math.expm1(",
                 "FAIL Q8",
             ),
+            (
+                "(b_mat * (4.0 / d)) @ b_mat.T",
+                "(b_mat * (2.0 / d)) @ b_mat.T",
+                "FAIL Q10",
+            ),
         ],
     ),
     (

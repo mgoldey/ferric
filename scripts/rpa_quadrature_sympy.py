@@ -61,6 +61,10 @@ Checks (each label carries "(claim Qn)"):
   Q9  dRPA energies from random positive kernels: every excitation energy
       lies above the smallest orbital-energy difference, and the elliptic rule
       misses the plasmon value by at most 2 eta sum (B^P_ia)^2.
+  Q10 The largest excitation energy is at most the largest orbital-energy
+      difference times the square root of the largest eigenvalue of
+      1 + Pi(0), with equality for equal differences. Twice the largest
+      difference therefore holds it while that eigenvalue is at most 4.
 
 Mutations (each turns the script red; exact one-occurrence substitutions):
   Gauss-Legendre weight drops the factor 2 of the Jacobian      (Q3 fails)
@@ -69,6 +73,7 @@ Mutations (each turns the script red; exact one-occurrence substitutions):
   optimized_u0 middle entry 0.4 -> 0.5                          (Q6 fails)
   Elliptic mirror weight dw (a/u)(b/u) -> dw (b/u)              (Q8 fails)
   error bound 4/(e^X - 1) -> 2/(e^X - 1)                        (Q8 fails)
+  static Pi prefactor 4 -> 2                                    (Q10 fails)
 Exits nonzero on any failed check; prints "FAIL <label>".
 """
 
@@ -477,6 +482,28 @@ def claim_q9():
     )
 
 
+def claim_q10():
+    rng = np.random.default_rng(6)
+    ratio, equal = 0.0, 0.0
+    for spread in (1.0, 3.0, 40.0, 400.0):
+        for strength in (0.05, 0.5, 3.0):
+            d = np.sort(0.3 * spread ** rng.random(24))
+            b_mat = strength * rng.standard_normal((10, d.size))
+            half = np.sqrt(d)
+            m = np.diag(d**2) + 4 * half[:, None] * (b_mat.T @ b_mat) * half
+            top = math.sqrt(np.linalg.eigvalsh(m)[-1])
+            eps0 = np.eye(10) + (b_mat * (4.0 / d)) @ b_mat.T
+            limit = d.max() * math.sqrt(np.linalg.eigvalsh(eps0)[-1])
+            ratio = max(ratio, top / limit)
+            if spread == 1.0:
+                equal = max(equal, abs(top / limit - 1))
+    check(
+        "Q10 the largest excitation energy against the static screening (claim Q10)",
+        ratio <= 1 + 1e-12 and equal < 1e-12,
+        f"largest ratio {ratio:.4f}, equal differences off by {equal:.1e}",
+    )
+
+
 def main():
     claim_q1()
     claim_q2()
@@ -487,6 +514,7 @@ def main():
     claim_q7()
     claim_q8()
     claim_q9()
+    claim_q10()
     if failures:
         print(f"{len(failures)} check(s) failed")
         sys.exit(1)

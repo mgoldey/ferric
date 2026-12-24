@@ -3,7 +3,7 @@
 //! Four schemes:
 //! - `Elliptic`: the default of every RPA correlation energy and gradient. The
 //!   midpoint rule of [`ferric_quadrature::elliptic`] on the range of the
-//!   reference's excitation energies, with a closed-form bound on its error.
+//!   reference's excitation energies, with a closed-form estimate of its error.
 //! - `GaussLegendre`: standard GL nodes mapped to [0,∞) via ω = u₀(1+x)/(1−x).
 //!   Unbounded: max ω ~ 100 a.u. at n=20. The grid of the GW self-energy, whose
 //!   product integration needs it, and of the α(iω) and C6 grids, which
@@ -52,33 +52,35 @@ pub struct FrequencyGrid {
     pub freqs: Vec<f64>,
     /// Weights w_k.
     pub weights: Vec<f64>,
-    /// The elliptic rule's interval and error bound; `None` for the schemes
+    /// The elliptic rule's interval and error estimate; `None` for the schemes
     /// that have none.
-    pub bounded: Option<BoundedRange>,
+    pub estimate: Option<RangeEstimate>,
 }
 
-/// The interval the elliptic rule was built on and what it guarantees there.
+/// The interval the elliptic rule was built on and its error there.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BoundedRange {
+pub struct RangeEstimate {
     /// Smallest and largest energy of the interval, Eₕ ([`excitation_range`]).
     pub range: (f64, f64),
     /// Largest relative error η of `∫₀^∞ e/(ω² + e²) dω` for `e` in the
     /// interval. With a positive kernel whose excitation energies lie in the
     /// interval a dRPA energy is off by at most `η Σ_σ Σ_ia,P (B^P_iaσ)²`,
-    /// `2η Σ_ia,P (B^P_ia)²` for a closed shell.
-    pub error_bound: f64,
+    /// `2η Σ_ia,P (B^P_ia)²` for a closed shell. The interval's upper end is a
+    /// choice and terf kernels are not positive ([`excitation_range`]), so for
+    /// the energy this is an estimate, not a bound.
+    pub relative_error: f64,
 }
 
 impl FrequencyGrid {
     /// One line for the log, e.g. `20 elliptic points on excitation energies
-    /// 0.52 to 131 Eh, relative error bound 1.2e-10`.
+    /// 0.52 to 131 Eh, estimated relative error 1.2e-10`.
     pub fn describe(&self, cfg: &QuadratureConfig) -> String {
         let n = self.freqs.len();
-        match (&self.bounded, &cfg.scheme) {
+        match (&self.estimate, &cfg.scheme) {
             (Some(b), _) => format!(
-                "{n} elliptic points on excitation energies {:.3} to {:.4} Eh, relative error \
-                 bound {:.1e}",
-                b.range.0, b.range.1, b.error_bound
+                "{n} elliptic points on excitation energies {:.3} to {:.4} Eh, estimated \
+                 relative error {:.1e}",
+                b.range.0, b.range.1, b.relative_error
             ),
             (None, QuadratureScheme::GaussLegendre) => {
                 format!("Gauss-Legendre {n} points, u0 = {}", cfg.u0)
@@ -88,19 +90,20 @@ impl FrequencyGrid {
     }
 }
 
-/// The interval holding every excitation energy the dRPA frequency integrand
-/// has a pole at: from the smallest orbital-energy difference over all spins to
+/// The interval the elliptic rule is built on, for the excitation energies the
+/// dRPA frequency integrand has poles at: from the smallest orbital-energy difference over all spins to
 /// twice the largest. The kernel is positive, so the dRPA excitation energies
 /// lie above the smallest difference; the factor 2 leaves room for those the
 /// interaction lifts above the largest one (the rule's error depends on the
-/// logarithm of the interval's ends). Spins with no excitation are skipped;
+/// logarithm of the interval's ends). It covers them when no eigenvalue of the
+/// static dielectric matrix exceeds 4; a larger one, or a kernel that is not
+/// positive (terf), can put an excitation outside the interval. Spins with no excitation are skipped;
 /// with none at all the integrand is zero and the interval is `(1, 1)`.
 ///
 /// A reference with an occupied orbital above a virtual one has negative
 /// differences. The integrand depends on their squares, so the interval then
 /// covers their magnitudes, down to `1e-6` of the largest; the interaction can
-/// move an excitation below the smallest one, so the run warns that the error
-/// bound is an estimate.
+/// move an excitation below the smallest one, so the run warns.
 pub fn excitation_range(spins: &[SpinEnergies<'_>]) -> Result<(f64, f64), FerricError> {
     let min = |e: &[f64]| e.iter().copied().fold(f64::INFINITY, f64::min);
     let max = |e: &[f64]| e.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -131,15 +134,15 @@ pub fn excitation_range(spins: &[SpinEnergies<'_>]) -> Result<(f64, f64), Ferric
         .fold(hi, f64::min);
     eprintln!(
         "warning: an occupied orbital lies at or above a virtual one (smallest \
-         orbital-energy difference {lo:.3e} Eh); the error bound of the RPA frequency \
-         quadrature is an estimate"
+         orbital-energy difference {lo:.3e} Eh); an excitation may lie below the range of the RPA \
+         frequency grid, and its error estimate may be too small"
     );
     Ok((smallest, 2.0 * hi))
 }
 
 /// The grid of `cfg` for a run on `spins`, one entry per spin channel. Only
 /// [`QuadratureScheme::Elliptic`] reads the energies. Warns when its error
-/// bound is above [`QUAD_ERROR_WARN`].
+/// estimate is above [`QUAD_ERROR_WARN`].
 pub fn build_quadrature(
     cfg: &QuadratureConfig,
     spins: &[SpinEnergies<'_>],
@@ -152,16 +155,16 @@ pub fn build_quadrature(
             if rule.error_bound > QUAD_ERROR_WARN {
                 eprintln!(
                     "warning: {n} frequency points on excitation energies {:.3e} to {:.3e} Eh \
-                     leave a relative error bound of {:.1e}; raise n_quad",
+                     leave an estimated relative error of {:.1e}; raise n_quad",
                     range.0, range.1, rule.error_bound
                 );
             }
             return Ok(FrequencyGrid {
                 freqs: rule.nodes,
                 weights: rule.weights,
-                bounded: Some(BoundedRange {
+                estimate: Some(RangeEstimate {
                     range,
-                    error_bound: rule.error_bound,
+                    relative_error: rule.error_bound,
                 }),
             });
         }
@@ -172,7 +175,7 @@ pub fn build_quadrature(
     Ok(FrequencyGrid {
         freqs,
         weights,
-        bounded: None,
+        estimate: None,
     })
 }
 
@@ -364,7 +367,7 @@ mod tests {
         let ends: SpinEnergies = (&[-33.0, -0.9], &[0.1, 137.0]);
         let cfg = QuadratureConfig::elliptic_default();
         let grid = build_quadrature(&cfg, &[ends]).unwrap();
-        let eta = grid.bounded.unwrap().error_bound;
+        let eta = grid.estimate.unwrap().relative_error;
         assert!(eta < 1e-9, "{eta:e}");
         let gl = build_quadrature(
             &QuadratureConfig {

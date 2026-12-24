@@ -479,8 +479,8 @@ committed tests named there.
 | Riccati route vs the same references | same | $\le 3.0\times10^{-11}$ Ha | `crates/ferric-mp2/tests/validation_drpa_amplitude.rs` |
 | Riccati vs frequency route | water and n-hexane / cc-pVDZ | $\le 4.3\times10^{-11}$ Ha | `crates/ferric-rpa/tests/validation_drpa_frequency.rs` |
 
-The quadrature error of the frequency route is bounded, and the run prints the
-bound (section @sec:quadratures-elliptic); in these systems it is far below the
+The quadrature error of the frequency route has a closed-form estimate, which
+the run prints (section @sec:quadratures-elliptic); in these systems it is far below the
 bar. What remains is the difference of the SCF and the integrals between the
 codes, and rounding. The Riccati route has no quadrature.
 

@@ -35,24 +35,28 @@ the certificate). A positive `trunc_thresh` keeps the eigensolve.
 
 Every RPA correlation energy and gradient (`pdep-rpa`, `rs-mp2-rpa`, `drpa`;
 closed and open shell) uses one rule: 20 points of an elliptic midpoint rule
-placed on the range of the reference's orbital-energy differences. The rule has
-a closed-form bound on its relative error, and the run prints it:
+placed on the range of the reference's orbital-energy differences. Its error
+on that range has a closed form, and the run prints it as an estimate:
 
 ```text
-Frequency grid: 20 elliptic points on excitation energies ... to ... Eh, relative error bound ...
+Frequency grid: 20 elliptic points on excitation energies ... to ... Eh, estimated relative error ...
 ```
 
-The energy error is at most that number times the sum of squares of the fitted
-(ia|P) integrals, counted per spin. The bound is about 2e-10 when the largest
+The energy error is about that number times the sum of squares of the fitted
+(ia|P) integrals, counted per spin, or less. It is an estimate and not a bound:
+the range ends at twice the largest orbital-energy difference, and a strongly
+screened system could have an excitation above that. With `terf` attenuation the
+interaction is not positive, and an excitation could also lie below the range.
+The estimate is about 2e-10 when the largest
 difference is a thousand times the smallest, 3e-8 at ten thousand and 9e-7 at a
-hundred thousand; above 1e-6 the run warns. Raise `[rpa] n_quad` to tighten it.
+hundred thousand; above 1e-6 the run warns. Raise `[rpa] n_quad` to lower it.
 `quadrature = "gauss-legendre"` with `n_quad` and `u0` gives the
-fixed grid that other codes use, which has no bound: 48 points miss all-electron
+fixed grid that other codes use, which has no estimate: 48 points miss all-electron
 Ne/cc-pVQZ by 1.3e-5 Eh where the elliptic rule at 20 points is converged. The
 derivation is in the
 [book](https://github.com/mgoldey/ferric/blob/main/book/src/18-rpa/02-quadratures.md#quadratures-elliptic);
 Python `ferric.elliptic_quadrature(n_quad, emin, emax)` returns the nodes,
-weights and bound.
+weights and the largest relative error for energies in `[emin, emax]`.
 
 GW and BSE need another grid for the self-energy: Gauss–Legendre with 48 points
 at `u0 = 1`. Polarizabilities at imaginary frequency and C6 use 20 points at

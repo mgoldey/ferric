@@ -12,7 +12,7 @@ a few dozen points or fewer. Every frequency-route RPA energy in ferric (section
 the grids of this section.
 
 The plan: the grids mapped from a finite interval (@sec:quadratures-rule), the
-elliptic rule that follows the orbital energies and carries an error bound
+elliptic rule that follows the orbital energies and carries an error estimate
 (@sec:quadratures-elliptic), the defaults and how they were chosen
 (@sec:quadratures-defaults), then anchors and sources.
 
@@ -22,8 +22,8 @@ elliptic rule that follows the orbital energies and carries an error bound
 | $u_k, w_k$ | nodes and weights; $w_k$ includes the Jacobian | `freqs`, `weights` |
 | $u_0$ | scale of the map, Hartree | `u0` |
 | $n$ | number of nodes | `n_points` |
-| $[a, b]$ | interval holding the excitation energies, Hartree | `BoundedRange::range` |
-| $\eta$ | bound on the relative error of the elliptic rule | `error_bound` |
+| $[a, b]$ | interval holding the excitation energies, Hartree | `RangeEstimate::range` |
+| $\eta$ | largest relative error of the elliptic rule on $[a, b]$ | `EllipticRule::error_bound`, `RangeEstimate::relative_error` |
 
 The code names the imaginary frequency `omega`. The book writes $u$, so that
 $\omega$ stays the range-separation parameter (chapter @sec:notation, section @sec:notation-attenuated-coulomb-operators).
@@ -232,14 +232,26 @@ and $\eta\sum_\sigma\sum_{ia,P}(B^P_{ia\sigma})^2$ with one term per spin for an
 
 **The interval.** `ferric-rpa/src/quadrature.rs::excitation_range` takes $a$ as
 the smallest $\Delta$ over all spins, which is a rigorous lower end for a
-positive kernel, and $b$ as twice the largest $\Delta$. The upper end is a choice,
-not a theorem: the interaction lifts the top excitation above the largest
-$\Delta$ by about 3% at most in the systems of the next section, and a factor of 2
-costs little because the rule sees only $\ln(b/a)$. Two cases fall outside the
-proof. The long-range terf kernel is not positive, so an excitation may drop below
-$a$. A reference with an occupied orbital above a virtual one has negative
-$\Delta$; the interval then covers the magnitudes and the run warns that the
-bound is an estimate.
+positive kernel, and $b$ as twice the largest $\Delta$. The upper end is a choice.
+What it needs follows from the static dielectric matrix. The $\Omega_s^2$ are the
+eigenvalues of $\mathbf D^2 + 4\,\mathbf D^{1/2}\mathbf B^{\mathsf T}\mathbf B\,\mathbf D^{1/2}$ with
+$\mathbf D$ the diagonal matrix of the $\Delta_s$, and
+$\boldsymbol\Pi(0) = 4\,\mathbf B\mathbf D^{-1}\mathbf B^{\mathsf T}$ gives
+$4\,\mathbf B\mathbf D\mathbf B^{\mathsf T} \le \Delta_{\max}^2\,\boldsymbol\Pi(0)$. Therefore
+
+$$ \Omega_{\max} \le \Delta_{\max}\sqrt{\lambda_{\max}\big(\tilde{\boldsymbol\varepsilon}(0)\big)}, \qquad \tilde{\boldsymbol\varepsilon}(0) = \mathbf 1 + \boldsymbol\Pi(0), $$
+
+and $b = 2\Delta_{\max}$ covers every excitation when no eigenvalue of
+$\tilde{\boldsymbol\varepsilon}(0)$ exceeds 4 (claim Q10 of
+`scripts/rpa_quadrature_sympy.py`). The run does not test that condition, because
+the grid is chosen before $\boldsymbol\Pi$ exists, so it prints $\eta$ as an
+estimate. The condition is sufficient, not necessary: the top excitation lies
+at most about 3% above $\Delta_{\max}$ in the systems of the next section.
+
+Two cases leave the lower end open as well. The long-range terf kernel is not
+positive, so an excitation may drop below $a$. A reference with an occupied
+orbital above a virtual one has negative $\Delta$; the interval then covers the
+magnitudes, and the run warns.
 
 | Symbol | Code |
 |---|---|
@@ -255,7 +267,7 @@ bound is an estimate.
 >
 > | | |
 > |---|---|
-> | Proof | `scripts/rpa_quadrature_sympy.py`, claims Q7 (map, mirror image, periods), Q8 (error series and bound), Q9 (dRPA energies of random positive kernels inside $2\eta\sum B^2$) |
+> | Proof | `scripts/rpa_quadrature_sympy.py`, claims Q7 (map, mirror image, periods), Q8 (error series and bound), Q9 (dRPA energies of random positive kernels inside $2\eta\sum B^2$), Q10 (the top excitation) |
 > | Negative control | the runner drops a factor of the mirrored weight and halves the bound; both turn Q8 red |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
 > | Code | `ferric-quadrature/src/elliptic.rs::{EllipticRule,error_bound}` |
@@ -278,20 +290,20 @@ A run prints its grid on a `Frequency grid` line; for the elliptic rule the line
 gives $[a, b]$ and $\eta$. Naming `u0` without `quadrature` selects Gauss–Legendre, the map
 that $u_0$ scales. `n_quad` alone keeps the elliptic rule for the RPA kinds.
 
-**Why 20 points for the RPA energies.** The error bound (@eq:rpa-quad-elliptic)
+**Why 20 points for the RPA energies.** The error $\eta$ of (@eq:rpa-quad-elliptic)
 falls by a factor $e^{-2\pi K/K'}$ per point, and $K'/K$ grows only with the
-logarithm of $b/a$. At 20 points the relative bound $\eta$ is
+logarithm of $b/a$. At 20 points it is
 $2\times10^{-10}$ for $b/a = 10^3$, $3\times10^{-8}$ at $10^4$ and
 $9\times10^{-7}$ at $10^5$. A core orbital, or a tight function above it,
 raises $b$; a small gap lowers $a$. A run with $\eta > 10^{-6}$ prints a
 warning that names `n_quad`.
 
-A Gauss–Legendre grid at fixed $u_0$ has no such bound, and it fails where
+A Gauss–Legendre grid at fixed $u_0$ has no such estimate, and it fails where
 the range is wide. The errors below are against the plasmon formula on the
 same integrals, from a numpy implementation on PySCF density-fitted integrals
 (Hartree, every electron correlated).
 
-| System | $b/a$ | Gauss–Legendre 20 | Gauss–Legendre 48 | Elliptic 20 | Bound, elliptic 20 |
+| System | $b/a$ | Gauss–Legendre 20 | Gauss–Legendre 48 | Elliptic 20 | Estimate, elliptic 20 |
 |---|---|---|---|---|---|
 | LiH / cc-pVTZ | 47 | $1.8\times10^{-8}$ | $1\times10^{-13}$ | $-5\times10^{-15}$ | $5\times10^{-16}$ |
 | H2O / cc-pVDZ | 73 | $-3.4\times10^{-6}$ | $-5.0\times10^{-11}$ | $-2\times10^{-13}$ | $2\times10^{-14}$ |
@@ -300,7 +312,7 @@ same integrals, from a numpy implementation on PySCF density-fitted integrals
 | H2S / cc-pVTZ | 383 | $7.5\times10^{-7}$ | $-6.8\times10^{-8}$ | $-4\times10^{-13}$ | $9\times10^{-11}$ |
 | HBr / cc-pVTZ | 1820 | $4.9\times10^{-5}$ | $1.9\times10^{-7}$ | $-5.3\times10^{-10}$ | $1.2\times10^{-8}$ |
 
-Differences near $10^{-13}$ are rounding, which the bound does not include.
+Differences near $10^{-13}$ are rounding, which the estimate does not include.
 `drpa_frequency_quadrature_convergence_table` in
 `crates/ferric-rpa/tests/validation_drpa_frequency.rs` prints the elliptic
 rule at 4 to 48 points against independent plasmon references and asserts the
@@ -312,7 +324,7 @@ and that motion is left out: section @sec:rpa-gradient-options-scope.
 
 **Why GW has its own grid.** $\Sigma^c$ integrates its kernel exactly against
 $W$ interpolated on mapped Gauss–Legendre nodes (section
-@sec:correlation-self-energy), and the bound (@eq:rpa-quad-elliptic) covers
+@sec:correlation-self-energy), and the error formula (@eq:rpa-quad-elliptic) covers
 the energy integrand, not $\Sigma^c$. The default is 48 points at $u_0 = 1$.
 The table gives its error in the G0W0 quasiparticle energies beside that of the
 grids used before, 40 points for `gw` and 20 for `bse-tda`, both at $u_0 = 0.5$.
@@ -423,12 +435,12 @@ $u_0$ is configured.
 
 | Source | What it gives |
 |---|---|
-| `scripts/rpa_quadrature_sympy.py`, claims Q1 to Q9 | the proof |
+| `scripts/rpa_quadrature_sympy.py`, claims Q1 to Q10 | the proof |
 | `crates/ferric-rpa/src/config.rs` | the defaults table |
 
-**Known limits (2026-12-24).** The bound covers the quadrature of the dRPA
-energy. It does not cover rounding, the upper end of the interval, or a
-kernel that is not positive. The Gauss–Legendre, MiniMax and Chebyshev–Tan grids
-carry no bound, and the same $(n, u_0)$ is used for a small-gap and a large-gap
+**Known limits (2026-12-24).** The printed error covers the quadrature of the
+dRPA energy. It is an estimate: it does not cover rounding, an excitation above
+the interval, or a kernel that is not positive. The Gauss–Legendre, MiniMax and Chebyshev–Tan grids
+carry no estimate, and the same $(n, u_0)$ is used for a small-gap and a large-gap
 molecule. The GW grid was chosen on small molecules of light atoms; its error on
 core states of heavy atoms is not measured.

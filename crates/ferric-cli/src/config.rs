@@ -3157,7 +3157,7 @@ pub struct RpaCfg {
     pub n_quad: Option<usize>,
     /// Imaginary-frequency quadrature scheme. One of:
     ///   "elliptic"                        — midpoint rule on the reference's excitation energies, with a
-    ///                                       stated error bound (default of the RPA energies and gradients)
+    ///                                       printed error estimate (default of the RPA energies and gradients)
     ///   "gauss-legendre" | "gl"           — GL nodes mapped via ω = u₀(1+x)/(1−x) (default of gw and bse-tda)
     ///   "minimax" | "mm"                  — GL nodes with literature-optimized u₀(n_quad)
     ///   "chebyshev-tan" | "chebyshev" | "ct" — Eshuis-Yarkony-Furche Chebyshev-2 nodes, ω = u₀ tan(π(1+x)/4)

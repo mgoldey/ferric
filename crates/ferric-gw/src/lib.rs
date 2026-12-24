@@ -106,8 +106,8 @@ pub const DEFAULT_QUAD_U0: f64 = 1.0;
 ///
 /// Σ_c integrates its kernel exactly against W interpolated on mapped
 /// Gauss–Legendre nodes (`sigma::sigma_c_at_z_product`), so the grid is not the
-/// elliptic rule of the RPA correlation energies, whose error bound covers the
-/// energy integrand and not Σ_c.
+/// elliptic rule of the RPA correlation energies, which is built for the
+/// energy integrand and not for Σ_c.
 ///
 /// The pair was chosen on G0W0@HF and G0W0@PBE at full rank, every occupied
 /// state and the lowest virtual ones, against 120 points: H2O, NH3, CO, CH2O,
@@ -143,8 +143,8 @@ pub fn quadrature_from_keys(
     let q = QuadratureConfig::from_keys(scheme, n_points, u0, default)?;
     if q.scheme == QuadratureScheme::Elliptic {
         return Err(
-            "quadrature = \"elliptic\" bounds the error of RPA correlation energies, not of the \
-             GW self-energy; use \"gauss-legendre\" (the GW default), \"minimax\" or \
+            "quadrature = \"elliptic\" is the rule of the RPA correlation energies, not of \
+             the GW self-energy; use \"gauss-legendre\" (the GW default), \"minimax\" or \
              \"chebyshev-tan\""
                 .to_string(),
         );

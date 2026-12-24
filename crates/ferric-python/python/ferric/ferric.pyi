@@ -8866,7 +8866,7 @@ def run_pdep_rpa(
     value drops modes) and chi0 is dense (``chi0_sparsity="boys"`` or
     ``"boys:<eps>"`` screens it on localized orbitals). ``quadrature`` is
     "elliptic" with ``n_quad`` = 20 points placed on the range of the orbital
-    energy differences, which gives a bound on the quadrature error
+    energy differences, which gives an estimate of the quadrature error
     (``elliptic_quadrature``). "gauss-legendre" and "chebyshev-tan" (scale
     ``u0``, default 0.5) and "minimax" have none; ``u0`` alone selects
     "gauss-legendre".

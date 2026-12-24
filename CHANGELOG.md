@@ -16,12 +16,12 @@ the files only.
 ### Changed
 
 - **One frequency rule for every RPA energy and gradient, with a printed error
-  bound.** `pdep-rpa`, `rs-mp2-rpa`, `drpa`, their gradients and the Python
+  estimate.** `pdep-rpa`, `rs-mp2-rpa`, `drpa`, their gradients and the Python
   drivers use 20 points of an elliptic midpoint rule placed on the range of the
   orbital-energy differences (`quadrature = "elliptic"`). They used 20, 16 or 48
   Gauss-Legendre points at `u0 = 0.5` depending on the kind and task, with no
   error estimate: 20 points missed water/cc-pVDZ by 3.4e-6 Ha, and 48 points
-  all-electron Ne/cc-pVQZ by 1.3e-5 Ha. The run prints the grid and its bound and
+  all-electron Ne/cc-pVQZ by 1.3e-5 Ha. The run prints the grid and the estimated error and
   warns above 1e-6. `u0` without `quadrature` selects Gauss-Legendre; an input
   that names only `n_quad` now runs the elliptic rule with that many points.
 - **RPA, GW and BSE are full rank by default.** An unset `trunc_thresh` is 0 for

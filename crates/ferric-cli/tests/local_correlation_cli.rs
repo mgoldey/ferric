@@ -169,7 +169,7 @@ fn exact_drpa_equals_local_eps_zero_and_says_exact() {
 /// `rs-mp2-rpa` under `[local]` against the exact RI scan, water/cc-pVDZ
 /// (all electrons, cc-pVDZ-RI), erf split at the default omega, formulation B.
 ///
-/// The scan's default quadrature is converged (its error bound on water is
+/// The scan's default quadrature is converged (its error estimate on water is
 /// below 1e-13 Ha) and the local solve is exact in frequency, so eps = 0
 /// differs by the Riccati solve's stop alone; the bar is 1e-6. At eps = 1e-4
 /// the measured local error against the converged scan is 1.6e-5 (B); the bar
