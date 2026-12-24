@@ -2405,6 +2405,7 @@ fn solve_rhf_impl_recorded(
     r.precision = probe.finish(ferric_core::gpu::provenance::SCF_KERNELS);
     r.xc = xc;
     r.relativistic = config.relativistic;
+    r.xc_grids = crate::ks_gradient::KsGradGrids::record(config);
     Ok(r)
 }
 
@@ -4118,6 +4119,7 @@ impl RhfState {
         );
         Ok(ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::Restricted,
             energy,
@@ -4163,6 +4165,7 @@ impl RhfState {
         let d = &self.d;
         ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::Restricted,
             energy,

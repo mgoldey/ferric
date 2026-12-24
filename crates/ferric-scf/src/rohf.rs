@@ -880,6 +880,7 @@ fn solve_rohf_impl_recorded(
     r.precision = probe.finish(ferric_core::gpu::provenance::SCF_KERNELS);
     r.xc = xc;
     r.relativistic = config.relativistic;
+    r.xc_grids = crate::ks_gradient::KsGradGrids::record(config);
     Ok(r)
 }
 
@@ -1834,6 +1835,7 @@ impl RohfState {
         }
         let result = ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::RestrictedOpen,
             energy,
@@ -2150,6 +2152,7 @@ impl RohfState {
         let density_total = &d_a + &d_b;
         ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::RestrictedOpen,
             energy: mon.prev_e,

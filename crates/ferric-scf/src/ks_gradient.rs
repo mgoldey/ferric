@@ -79,11 +79,10 @@ use std::borrow::Cow;
 /// functional of the SCF's `dft_grid` (and, for VV10 functionals, its
 /// `nlc_grid`), including any angular pruning. `Default` is the SCF's own
 /// default pair (`AtomicGridConfig::production` main: 75x302 pruned with
-/// `nwchem-radial` and a 1e-14 weight cut; flat 50x50 nonlocal), so a caller that
-/// ran its SCF with no grid override gets identical bits from either entry
-/// point. A caller that set `dft_grid` / `nlc_grid` must pass
-/// [`KsGradGrids::from_config`]; the plain `ks_gradient_*` entry points always
-/// differentiate the default grids.
+/// `nwchem-radial` and a 1e-14 weight cut; flat 50x50 nonlocal). The entry
+/// points without a `grids` argument take the grids the SCF recorded in
+/// [`ScfResult::xc_grids`]; the `_on_grids` and `_for_density` ones take them
+/// from the caller ([`KsGradGrids::from_config`]).
 #[derive(Debug, Clone)]
 pub struct KsGradGrids {
     /// Main XC grid (`RhfConfig::dft_grid`).
@@ -111,6 +110,19 @@ impl KsGradGrids {
             main: config.dft_grid.clone().unwrap_or(d.main),
             nlc: config.nlc_grid.clone().unwrap_or(d.nlc),
         }
+    }
+
+    /// [`ScfResult::xc_grids`] of an SCF run with `config`: `None` without a
+    /// named functional.
+    pub(crate) fn record(config: &crate::rhf::RhfConfig) -> Option<Self> {
+        config.xc.as_ref().map(|_| Self::from_config(config))
+    }
+
+    /// The grids `result`'s SCF ran on; the defaults for a result that carries
+    /// no record (one built by hand).
+    #[must_use]
+    pub fn from_result(result: &ScfResult) -> Self {
+        result.xc_grids.clone().unwrap_or_default()
     }
 }
 
@@ -168,14 +180,14 @@ pub fn ks_gradient_closed_with_exchange(
     ext: Option<&ferric_core::external_potential::ExternalPotential>,
     cosx: Option<&crate::cosx_k::CosxConfig>,
 ) -> Result<Array2<f64>, FerricError> {
-    let grids = KsGradGrids::default();
+    let grids = KsGradGrids::from_result(result);
     KsGradInputs::new(mol, prep, bs, op, bounds, xc_name, result, ext)
         .scf_gradient(Spin::Restricted, &KsGradOpts::exchange(cosx, &grids))
 }
 
 /// [`ks_gradient_closed_with_exchange`] on the XC grids the SCF ran on: `grids` is
 /// normally [`KsGradGrids::from_config`] of the SCF's config. The plain entry
-/// point differentiates the default grids.
+/// point takes them from [`ScfResult::xc_grids`].
 #[allow(clippy::too_many_arguments)]
 pub fn ks_gradient_closed_with_exchange_on_grids(
     mol: &Molecule,
@@ -258,7 +270,7 @@ pub fn ks_gradient_closed_with_polarizable(
     sites: Option<&crate::polarizable::PolarizableSites>,
     dipoles: Option<&Array2<f64>>,
 ) -> Result<Array2<f64>, FerricError> {
-    let grids = KsGradGrids::default();
+    let grids = KsGradGrids::from_result(result);
     ks_gradient_closed_with_polarizable_on_grids(
         mol, prep, bs, op, bounds, xc_name, result, ext, sites, dipoles, &grids,
     )
@@ -337,14 +349,14 @@ pub fn ks_gradient_uks_with_exchange(
     ext: Option<&ferric_core::external_potential::ExternalPotential>,
     cosx: Option<&crate::cosx_k::CosxConfig>,
 ) -> Result<Array2<f64>, FerricError> {
-    let grids = KsGradGrids::default();
+    let grids = KsGradGrids::from_result(result);
     KsGradInputs::new(mol, prep, bs, op, bounds, xc_name, result, ext)
         .scf_gradient(Spin::Unrestricted, &KsGradOpts::exchange(cosx, &grids))
 }
 
 /// [`ks_gradient_uks_with_exchange`] on the XC grids the SCF ran on: `grids` is
 /// normally [`KsGradGrids::from_config`] of the SCF's config. The plain entry
-/// point differentiates the default grids.
+/// point takes them from [`ScfResult::xc_grids`].
 #[allow(clippy::too_many_arguments)]
 pub fn ks_gradient_uks_with_exchange_on_grids(
     mol: &Molecule,
@@ -424,7 +436,7 @@ pub fn ks_gradient_uks_with_polarizable(
     sites: Option<&crate::polarizable::PolarizableSites>,
     dipoles: Option<&Array2<f64>>,
 ) -> Result<Array2<f64>, FerricError> {
-    let grids = KsGradGrids::default();
+    let grids = KsGradGrids::from_result(result);
     ks_gradient_uks_with_polarizable_on_grids(
         mol, prep, bs, op, bounds, xc_name, result, ext, sites, dipoles, &grids,
     )
@@ -497,14 +509,14 @@ pub fn ks_gradient_roks_with_exchange(
     ext: Option<&ferric_core::external_potential::ExternalPotential>,
     cosx: Option<&crate::cosx_k::CosxConfig>,
 ) -> Result<Array2<f64>, FerricError> {
-    let grids = KsGradGrids::default();
+    let grids = KsGradGrids::from_result(result);
     KsGradInputs::new(mol, prep, bs, op, bounds, xc_name, result, ext)
         .scf_gradient(Spin::RestrictedOpen, &KsGradOpts::exchange(cosx, &grids))
 }
 
 /// [`ks_gradient_roks_with_exchange`] on the XC grids the SCF ran on: `grids` is
 /// normally [`KsGradGrids::from_config`] of the SCF's config. The plain entry
-/// point differentiates the default grids.
+/// point takes them from [`ScfResult::xc_grids`].
 #[allow(clippy::too_many_arguments)]
 pub fn ks_gradient_roks_with_exchange_on_grids(
     mol: &Molecule,

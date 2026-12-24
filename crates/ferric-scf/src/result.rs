@@ -166,6 +166,15 @@ pub struct ScfResult {
     /// otherwise be differentiated as the Hartree-Fock energy at KS orbitals
     /// and return a wrong Hessian silently.
     pub xc: Option<String>,
+    /// The XC grids this SCF's energy was integrated on (`RhfConfig::dft_grid`
+    /// / `nlc_grid`, defaults filled in), stamped with [`Self::xc`] from the
+    /// configuration that ran. `None` for Hartree-Fock, for a functional that
+    /// came through `PeriodicInjection::xc` and for a result built by hand.
+    ///
+    /// Read by `ks_gradient_{closed,uks,roks}` and their `_with_exchange` /
+    /// `_with_polarizable` forms, which so differentiate the energy the SCF
+    /// converged and not that of another grid.
+    pub xc_grids: Option<crate::ks_gradient::KsGradGrids>,
     /// ROHF/ROKS only: the converged SPIN Fock matrices `(F_α, F_β)` (AO
     /// basis, including XC and solvent terms). `fock_alpha` holds the Roothaan
     /// EFFECTIVE Fock for ROHF, whose diagonal blocks mix `F_α` and `F_β` by a

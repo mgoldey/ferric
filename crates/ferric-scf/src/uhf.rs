@@ -752,6 +752,7 @@ fn solve_uhf_impl_recorded(
     r.precision = probe.finish(ferric_core::gpu::provenance::SCF_KERNELS);
     r.xc = xc;
     r.relativistic = config.relativistic;
+    r.xc_grids = crate::ks_gradient::KsGradGrids::record(config);
     Ok(r)
 }
 
@@ -1776,6 +1777,7 @@ impl UhfState {
         );
         Ok(ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::Unrestricted,
             energy,
@@ -1834,6 +1836,7 @@ impl UhfState {
         let density_total = &self.d_a + &self.d_b;
         ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::Unrestricted,
             energy: self.mon.prev_e,

@@ -343,6 +343,7 @@ fn make_scf_view(
     let d_tot = &d_a + &d_b;
     ScfResult {
         pcm: None,
+        xc_grids: None,
         guess_basis: None,
         spin: Spin::Unrestricted,
         energy: e_hf,

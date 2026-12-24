@@ -414,6 +414,7 @@ impl SemicanonicalOrbitals {
         let d_b = occ_dens(&self.mos_beta, self.nocc_beta);
         ScfResult {
             pcm: None,
+            xc_grids: rohf.xc_grids.clone(),
             guess_basis: None,
             spin: Spin::Unrestricted,
             energy: rohf.energy,

@@ -560,6 +560,7 @@ fn scf_result(spin: Spin) -> crate::result::ScfResult {
     let s = final_state(spin, 7);
     crate::result::ScfResult {
         pcm: None,
+        xc_grids: None,
         spin,
         energy: s.energy,
         density_total: o.density_total,

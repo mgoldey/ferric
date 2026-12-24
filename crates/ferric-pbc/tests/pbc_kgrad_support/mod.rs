@@ -274,6 +274,7 @@ pub fn gamma_restricted(d: Array2<f64>) -> ScfResult {
     let n = d.nrows();
     ScfResult {
         pcm: None,
+        xc_grids: None,
         guess_basis: None,
         spin: Spin::Restricted,
         energy: 0.0,
@@ -309,6 +310,7 @@ pub fn gamma_unrestricted(da: Array2<f64>, db: Array2<f64>) -> ScfResult {
     let n = da.nrows();
     ScfResult {
         pcm: None,
+        xc_grids: None,
         guess_basis: None,
         spin: Spin::Unrestricted,
         energy: 0.0,
