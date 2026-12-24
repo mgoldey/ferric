@@ -6,10 +6,12 @@
 //!   (in `ferric-rpa`).
 //! - [`elliptic`]: the imaginary-frequency rule of the RPA energies, built on
 //!   a known range of excitation energies, with a closed-form error bound.
+//! - [`mod@gauss_legendre`]: the Gauss-Legendre rule on `[−1, 1]` and `[0, 1]`.
+//! - [`frequency`]: imaginary-frequency grids that need no energies: mapped
+//!   Gauss-Legendre and Chebyshev-Tan.
 //! - [`lebedev`] — Lebedev angular grids (re-exported by `ferric_dft::lebedev`).
 //!
-//! The range-free imaginary-frequency grids (Gauss-Legendre, MiniMax,
-//! Chebyshev-Tan) live in `ferric_rpa::quadrature`, not in this crate.
+//! `ferric_rpa::quadrature` chooses among the frequency rules for a reference.
 //!
 //! The minimax points/weights are extracted from the literature tables of
 //! Takatsuka, Ten-no, Hackbusch (JCP 129, 044112, 2008) via the Helmich-Paris
@@ -24,6 +26,10 @@
 /// Elliptic midpoint rule on `[0, ∞)` for Lorentzians with poles in a known interval.
 pub mod elliptic;
 
+// Documented by their own inner docs.
+pub mod frequency;
+pub mod gauss_legendre;
+
 /// Minimax-Laplace quadrature for `1/x` on `[1, R]` (Takatsuka/Ten-no/Hackbusch tables).
 pub mod minimax;
 
@@ -32,4 +38,5 @@ pub mod minimax;
 pub mod lebedev;
 
 pub use elliptic::EllipticRule;
+pub use gauss_legendre::{gauss_legendre, gauss_legendre_unit};
 pub use minimax::{select_minimax_points, LaplaceQuadrature};

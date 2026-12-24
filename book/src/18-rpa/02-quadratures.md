@@ -30,7 +30,7 @@ $\omega$ stays the range-separation parameter (chapter @sec:notation, section @s
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-rpa/src/quadrature.rs::{build_quadrature,gauss_legendre_nodes,chebyshev_tan_nodes}`, `ferric-quadrature/src/elliptic.rs::EllipticRule` |
+| Rust | `ferric-rpa/src/quadrature.rs::build_quadrature`; `ferric-quadrature/src/frequency.rs::{gauss_legendre_nodes,chebyshev_tan_nodes}`, `ferric-quadrature/src/gauss_legendre.rs::gauss_legendre`, `ferric-quadrature/src/elliptic.rs::EllipticRule` |
 | CLI | `[rpa] quadrature`, `n_quad`, `u0` |
 | Python | `quadrature=`, `n_quad=`, `u0=` of `run_pdep_rpa`, `run_gw` and the other frequency-route functions; `elliptic_quadrature(n_quad, emin, emax)` returns the nodes, weights and bound |
 
@@ -57,11 +57,15 @@ falling back to Gauss–Legendre.
 **The Gauss–Legendre map.** Differentiate $u = u_0(1 + x)/(1 - x)$ by the
 quotient rule: $du/dx = u_0\big[(1 - x) + (1 + x)\big]/(1 - x)^2 = 2u_0/(1 - x)^2$.
 The midpoint $x = 0$ maps to $u = u_0$.
-The rule on $(-1, 1)$ comes from `ferric-rpa/src/quadrature.rs::gl_nodes_weights`:
-Newton's method on the three-term recurrence of the Legendre polynomial
-$P_n$, started from $x^{(0)} = \cos\big(\pi(4i + 3)/(4n + 2)\big)$ for the
-$i$-th root, with weight $w^{\mathrm{GL}} = 2/\big((1 - x^2)P_n'(x)^2\big)$ at
-each root. The Gauss–Legendre nodes are
+The rule on $(-1, 1)$ comes from
+`ferric-quadrature/src/gauss_legendre.rs::gauss_legendre`: Newton's method on
+the three-term recurrence of the Legendre polynomial $P_n$, started from
+$x^{(0)} = \cos\big(\pi(4i + 3)/(4n + 2)\big)$ for the $i$-th root. The
+weight is $w^{\mathrm{GL}} = 2/\big((1 - x^2)P_n'(x)^2\big)$, which at a root
+equals $2(1 - x^2)/\big(nP_{n-1}(x)\big)^2$. The last two steps and the weight
+use twice the working precision, because the rounding of the recurrence would
+otherwise cost the weights two to three digits at 50 points. The nodes are then
+the exact ones rounded to double. The Gauss–Legendre nodes are
 symmetric about $x = 0$, so half of the nodes lie below $u_0$ and half
 above. $u_0$ is the frequency that splits the grid in two.
 
@@ -118,9 +122,9 @@ molecule's orbital energies. The elliptic rule below does.
 
 The Gauss–Legendre map in the code, unchanged:
 
-<!-- excerpt: ferric-rpa/src/quadrature.rs::gauss_legendre_nodes -->
+<!-- excerpt: ferric-quadrature/src/frequency.rs::gauss_legendre_nodes -->
 ```rust
-let (x, w) = gl_nodes_weights(n);
+let (x, w) = gauss_legendre(n);
 let freqs: Vec<f64> = x.iter().map(|&xi| u0 * (1.0 + xi) / (1.0 - xi)).collect();
 let weights: Vec<f64> = x
     .iter()
@@ -148,10 +152,10 @@ let weights: Vec<f64> = x
 > | Proof | `scripts/rpa_quadrature_sympy.py`, claims Q1 (Jacobians), Q2 (trapezoid form), Q3 (exactness anchor), Q4 (Lorentzian closed form, $n^{-2}$), Q5 (closed-form RPA integrands), Q6 (MiniMax) |
 > | Negative control | the pull-back of degree $2n$ must miss; the runner drops the factor 2 of the Gauss–Legendre Jacobian, squares $\sin\theta$ in the Chebyshev–Tan weight, doubles its $u_0\pi/4$, and changes the MiniMax table |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-rpa/src/quadrature.rs::{gauss_legendre_nodes,chebyshev_tan_nodes,build_quadrature}` |
-> | Code test | `chebyshev_tan_lorentzian_at_a_equals_u0_matches_closed_form` in `crates/ferric-rpa/src/quadrature.rs` |
+> | Code | `ferric-quadrature/src/frequency.rs::{gauss_legendre_nodes,chebyshev_tan_nodes}`, `ferric-rpa/src/quadrature.rs::build_quadrature` |
+> | Code test | `chebyshev_tan_lorentzian_at_a_equals_u0_matches_closed_form` in `crates/ferric-quadrature/src/frequency.rs` |
 >
-> <!-- verified: id=rpa.quad.mapped-weights; script=scripts/rpa_quadrature_sympy.py; claim=Q3; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-rpa/src/quadrature.rs::{gauss_legendre_nodes,chebyshev_tan_nodes,build_quadrature}; rust_test=ferric-rpa/src/quadrature.rs::chebyshev_tan_lorentzian_at_a_equals_u0_matches_closed_form; registry=pdep-rpa -->
+> <!-- verified: id=rpa.quad.mapped-weights; script=scripts/rpa_quadrature_sympy.py; claim=Q3; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-quadrature/src/frequency.rs::{gauss_legendre_nodes,chebyshev_tan_nodes},ferric-rpa/src/quadrature.rs::build_quadrature; rust_test=ferric-quadrature/src/frequency.rs::chebyshev_tan_lorentzian_at_a_equals_u0_matches_closed_form; registry=pdep-rpa -->
 
 The proof does not cover the half-below-$u_0$ split, the tail pull-back or
 the largest-node formula written out above; the last is pinned by the test
@@ -415,7 +419,7 @@ choice of $u_0$ and scheme for the Laplace $\chi_0$ backend is in section
 
 | Quantity | Value | Source |
 |---|---|---|
-| Chebyshev–Tan Lorentzian closed form, $u_0 \in \{0.2, 0.5, 1.3\}$, $n \in \{1, 4, 14, 20, 64\}$ | $10^{-13}$ | `chebyshev_tan_lorentzian_at_a_equals_u0_matches_closed_form` in `crates/ferric-rpa/src/quadrature.rs` |
+| Chebyshev–Tan Lorentzian closed form, $u_0 \in \{0.2, 0.5, 1.3\}$, $n \in \{1, 4, 14, 20, 64\}$ | $10^{-13}$ | `chebyshev_tan_lorentzian_at_a_equals_u0_matches_closed_form` in `crates/ferric-quadrature/src/frequency.rs` |
 | Chebyshev–Tan error per doubling of $n$: $\int_0^\infty a/(a^2 + u^2)\,du = \pi/2$ at $u_0 = 0.5$, $a \in \{0.3, 3\}$, $n = 20 \to 40 \to 80$ | ratio 3.5 to 4.5 | `chebyshev_tan_lorentzian_error_falls_as_n_to_the_minus_two` |
 | Chebyshev–Tan largest node against its closed form; ratio to the Gauss–Legendre largest node | $10^{-12}$ relative; ratio in 0.3 to 0.5 | `chebyshev_tan_largest_node_matches_closed_form` |
 | RPA correlation energy, H2O / cc-pVDZ: Chebyshev–Tan ($n = 20$, $u_0 = 0.5$) with the Laplace $\chi_0$ backend against Gauss–Legendre with the dense backend | within $5\times10^{-4}$ Ha | `closed_shell_rpa_laplace_chebyshev_matches_dense_h2o` in `crates/ferric-rpa/tests/u_pdep_rpa.rs` |

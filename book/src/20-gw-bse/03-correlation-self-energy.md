@@ -47,7 +47,7 @@ $$ \Sigma^c_p(z) = -\frac{1}{\pi}\sum_q \int_0^\infty du'\; W_{pq}(iu')\,\frac{z
 
 The integral uses the PDEP quadrature
 (`pdep.quad_freqs`, `pdep.quad_weights`): scaled Gauss–Legendre nodes
-$u = u_0(1+x)/(1-x)$ from `ferric-rpa/src/quadrature.rs::gauss_legendre_nodes`.
+$u = u_0(1+x)/(1-x)$ from `ferric-quadrature/src/frequency.rs::gauss_legendre_nodes`.
 
 **Where the occupied and virtual states separate.** The sum over $q$ runs
 over every active orbital, with no occupied/virtual distinction in the code.

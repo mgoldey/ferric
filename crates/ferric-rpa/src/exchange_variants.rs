@@ -770,15 +770,6 @@ fn unstable_reason(s: &ChannelStability) -> String {
     )
 }
 
-/// Gauss-Legendre nodes and weights on [0, 1].
-fn gl_unit(n: usize) -> (Vec<f64>, Vec<f64>) {
-    let (x, w) = crate::quadrature::gl_nodes_weights(n);
-    (
-        x.iter().map(|&xi| 0.5 * (xi + 1.0)).collect(),
-        w.iter().map(|&wi| 0.5 * wi).collect(),
-    )
-}
-
 impl RingProblem {
     /// The same problem with every two-electron block scaled by `lambda`.
     /// `E(λ)/λ²` tends to the second-order energy as `λ → 0`.
@@ -1057,7 +1048,7 @@ impl RingProblem {
         let d = &self.direct;
         let k = self.k();
         let tr_k: f64 = k.diag().sum();
-        let (nodes, weights) = gl_unit(points);
+        let (nodes, weights) = ferric_quadrature::gauss_legendre_unit(points);
         let mut e = 0.0;
         for (&alpha, &w) in nodes.iter().zip(&weights) {
             let label = format!("{}-exchange(alpha={alpha:.4})", d.name);
@@ -2282,7 +2273,7 @@ mod tests {
         assert!(u.rpax(Some(need)).is_ok());
         assert!(u.rpax(Some(need - 1)).is_err());
         // RPAx-I by the same coupling-constant rule on the full space.
-        let (nodes, weights) = gl_unit(8);
+        let (nodes, weights) = ferric_quadrature::gauss_legendre_unit(8);
         let e_ac: f64 = nodes
             .iter()
             .zip(&weights)
@@ -2588,7 +2579,7 @@ mod tests {
     fn rpax_i_refuses_a_path_that_ends_in_an_instability() {
         let p = crossing_problem();
         // The premise: no node of the default rule sees the instability.
-        let (nodes, _) = gl_unit(DEFAULT_COUPLING_POINTS);
+        let (nodes, _) = ferric_quadrature::gauss_legendre_unit(DEFAULT_COUPLING_POINTS);
         for &alpha in &nodes {
             let d = &p.direct;
             assert!(

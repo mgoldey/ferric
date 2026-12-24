@@ -3,9 +3,9 @@
 
 Derivation: `book/src/18-rpa/02-quadratures.md`, sections
 `{#quadratures-rule}` and `{#quadratures-elliptic}`.
-Code: crates/ferric-rpa/src/quadrature.rs (build_quadrature,
-gauss_legendre_nodes, gl_nodes_weights, legendre_and_deriv, optimized_u0,
-chebyshev_tan_nodes) and crates/ferric-quadrature/src/elliptic.rs
+Code: crates/ferric-rpa/src/quadrature.rs (build_quadrature, optimized_u0) and,
+in crates/ferric-quadrature/src, frequency.rs (gauss_legendre_nodes,
+chebyshev_tan_nodes), gauss_legendre.rs (gauss_legendre) and elliptic.rs
 (EllipticRule::new, error_bound, agm, sc_and_slope). The functions below
 transcribe those loops.
 
@@ -32,7 +32,8 @@ Checks (each label carries "(claim Qn)"):
       f(u(x)) du/dx is x^m is integrated exactly for every m <= 2n - 1 (to a
       rounding bound derived from the sum), and not for m = 2n (negative
       control). This pins the nodes, the Newton/recurrence transcription and
-      the Jacobian together.
+      the Jacobian together. The nodes on (-1, 1) are the 40-digit ones
+      rounded to double, the weights within 6 units of 2^-53 of theirs.
   Q4  Exactness anchor (Chebyshev-Tan): for f = u0/(u0^2 + u^2) the Jacobian
       cancels f, f u' = pi/4, so the rule equals
       (pi/4)(pi/(n + 1)) cot(pi/(2(n + 1))) at every n (rounding bound), and
@@ -94,43 +95,95 @@ def check(label, ok, detail=""):
         failures.append(label)
 
 
-# --- transcriptions of crates/ferric-rpa/src/quadrature.rs ----------------------
+# --- transcriptions of gauss_legendre.rs, frequency.rs and ferric-rpa's quadrature.rs
 
 
 def legendre_and_deriv(n, x):
-    if n == 0:
-        return 1.0, 0.0
-    if n == 1:
-        return x, 1.0
-    p_prev, p_curr = 1.0, x
+    p_prev, p = 1.0, x
     for k in range(2, n + 1):
-        p_next = ((2 * k - 1) * x * p_curr - (k - 1) * p_prev) / k
-        p_prev, p_curr = p_curr, p_next
-    dp = n * (x * p_curr - p_prev) / (x * x - 1.0)
-    return p_curr, dp
+        p_prev, p = p, ((2 * k - 1) * x * p - (k - 1) * p_prev) / k
+    return p, n * (x * p - p_prev) / (x * x - 1.0)
 
 
-def gl_nodes_weights(n):
-    x = [0.0] * n
-    w = [0.0] * n
-    for i in range((n + 1) // 2):
-        xi = math.cos(math.pi * (4 * i + 3) / (4 * n + 2))
-        for _ in range(100):
-            p, dp = legendre_and_deriv(n, xi)
-            dx = -p / dp
-            xi += dx
-            if abs(dx) < 1e-15:
-                break
-        _, dp = legendre_and_deriv(n, xi)
-        wi = 2.0 / ((1.0 - xi * xi) * dp * dp)
-        x[i], x[n - 1 - i] = -xi, xi
-        w[i], w[n - 1 - i] = wi, wi
-    pairs = sorted(zip(x, w))
-    return np.array([p[0] for p in pairs]), np.array([p[1] for p in pairs])
+def two_sum(a, b):
+    s = a + b
+    t = s - a
+    return s, (a - (s - t)) + (b - t)
+
+
+def two_prod(a, b):
+    def split(v):
+        c = 134217729.0 * v
+        hi = c - (c - v)
+        return hi, v - hi
+
+    p = a * b
+    (ah, al), (bh, bl) = split(a), split(b)
+    return p, ((ah * bh - p) + ah * bl + al * bh) + al * bl
+
+
+def dd_add(a, b):
+    s, e = two_sum(a[0], b[0])
+    return two_sum(s, e + (a[1] + b[1]))
+
+
+def dd_mul(a, b):
+    p, e = two_prod(a[0], b[0])
+    return two_sum(p, e + (a[0] * b[1] + a[1] * b[0]))
+
+
+def dd_div(a, k):
+    q = a[0] / k
+    p, e = two_prod(q, k)
+    return two_sum(q, ((a[0] - p) - e + a[1]) / k)
+
+
+def legendre_pair(n, x):
+    """P_n and P_{n-1} at x, all in double-double."""
+    p_prev, p = (1.0, 0.0), x
+    for k in range(2, n + 1):
+        up = dd_mul(dd_mul(x, p), (float(2 * k - 1), 0.0))
+        down = dd_mul(p_prev, (-float(k - 1), 0.0))
+        p_prev, p = p, dd_div(dd_add(up, down), float(k))
+    return p, p_prev
+
+
+def one_minus_square(x):
+    hi, lo = dd_mul(x, x)
+    return dd_add((1.0, 0.0), (-hi, -lo))[0]
+
+
+def root_and_weight(n, i):
+    start = math.cos(math.pi * (4 * i + 3) / (4 * n + 2))
+    for _ in range(100):
+        p, dp = legendre_and_deriv(n, start)
+        step = p / dp
+        start -= step
+        if abs(step) < 1e-15:
+            break
+    x = (start, 0.0)
+    for _ in range(2):
+        p, p_prev = legendre_pair(n, x)
+        dp = n * (p_prev[0] - x[0] * p[0]) / one_minus_square(x)
+        x = dd_add(x, (-p[0] / dp, 0.0))
+    slope = n * legendre_pair(n, x)[1][0]
+    return x[0], 2.0 * one_minus_square(x) / (slope * slope)
+
+
+def gauss_legendre(n):
+    x, w = np.zeros(n), np.zeros(n)
+    for i in range(n // 2):
+        node, weight = root_and_weight(n, i)
+        x[i], x[n - 1 - i] = -node, node
+        w[i], w[n - 1 - i] = weight, weight
+    if n % 2 == 1:
+        slope = n * legendre_pair(n, (0.0, 0.0))[1][0]
+        w[n // 2] = 2.0 / (slope * slope)
+    return x, w
 
 
 def gauss_legendre_nodes(n, u0):
-    x, w = gl_nodes_weights(n)
+    x, w = gauss_legendre(n)
     freqs = u0 * (1.0 + x) / (1.0 - x)
     weights = w * 2.0 * u0 / (1.0 - x) ** 2
     return freqs, weights
@@ -294,6 +347,20 @@ def claim_q3():
         "Q3 GL integrates pull-back x^m exactly for m <= 2n-1 (claim Q3)",
         worst < 1.0 and miss is not None and miss > 1e-6,
         f"worst err/bound {worst:.2f}; m = 2n error {miss:.1e} (must miss)",
+    )
+    rounded, worst_w = True, 0.0
+    with mp.workdps(40):
+        for n in (2, 3, 8, 20, 33, 48):
+            x, w = gauss_legendre(n)
+            for xi, wi in zip(x, w):
+                root = mp.findroot(lambda t, n=n: mp.legendre(n, t), mp.mpf(xi))
+                rounded &= abs(root) < 1e-30 if xi == 0.0 else float(root) == xi
+                exact = 2 * (1 - root**2) / (n * mp.legendre(n - 1, root)) ** 2
+                worst_w = max(worst_w, float(abs(wi - exact) / exact) * 2.0**53)
+    check(
+        "Q3 GL nodes are correctly rounded, weights to 6 units (claim Q3)",
+        rounded and worst_w < 6.0,
+        f"nodes rounded: {rounded}; worst weight {worst_w:.1f} units of 2^-53",
     )
 
 
