@@ -798,7 +798,7 @@ setting is refused. `method.kind = "tdhf-static-polarizability"` computes
 static α only. It needs a KS reference (`[rpa] xc`), and at the default
 `[gw] scissor = 0` it can hit an excitonic instability, which is reported as
 an error rather than a negative α; `examples/water-tdhf-static-alpha.toml`
-hits it as shipped, so set `scissor` to about 0.3–0.4 Ha.
+sets `scissor = 0.36` Ha to avoid it.
 
 ## Cite
 

@@ -49,7 +49,7 @@ The Energy column is the kind's grade. `task = "optimize"` and `task = "frequenc
 | `linlccd` | [16](16-coupled-cluster/index.md) | `run_linlccd` | Proven (narrow) | not graded | not graded |
 | `drpa` | [18](18-rpa/index.md) | `run_drpa`, `run_drpa_scan` (local ε scan) | Proven (narrow) | not graded | not graded |
 | `rpax` | [18](18-rpa/index.md) | `run_rpax` (closed shell), `run_u_rpax` (UHF) | Proven (narrow) | not graded | not graded |
-| `wb97x-l-v` | [10](10-mp2/index.md), [16](16-coupled-cluster/index.md) | none | Proven (narrow) | not graded | not graded |
+| `wb97x-l-v` | [10](10-mp2/index.md), [16](16-coupled-cluster/index.md) | `run_double_hybrid(kind="wb97x-l-v")` | Proven (narrow) | not graded | not graded |
 | `b2plyp` | [10](10-mp2/index.md), [16](16-coupled-cluster/index.md), [25](25-dispersion/index.md) | `run_double_hybrid(kind="b2plyp")` | Proven | not graded | not graded |
 | `dsd-pbep86` | [10](10-mp2/index.md), [16](16-coupled-cluster/index.md), [25](25-dispersion/index.md) | `run_double_hybrid(kind="dsd-pbep86")` | Proven | not graded | not graded |
 | `tda` | [19](19-tddft/index.md) | `run_tddft(method="tda")` | Proven (narrow) | not graded | not graded |

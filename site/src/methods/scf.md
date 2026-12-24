@@ -816,13 +816,14 @@ vacuum.
 
 **Gradients.** Analytic nuclear gradients for RHF, UHF, ROHF and KS-DFT
 (including meta-GGA, with grid response), checked against finite differences
-and, for DFT, against PySCF. RI-MP2 and SCS-MP2 also have analytic
-gradients, closed shell only (there is no unrestricted MP2 nuclear gradient).
+and, for DFT, against PySCF. RI-MP2, SCS-MP2 and the attenuated
+variants also have analytic gradients, on RHF and UHF references
+([The MP2 family](./mp2.md)).
 
 **Optimization.** `method.task = "optimize"` for `rhf`, `uhf`, `rohf`,
-`ksdft`, `rimp2`, `scs-mp2`, `oo-rimp2` and `pdep-rpa`
+`ksdft`, `rimp2`, `scs-mp2`, `att-rimp2`, `scs-mp2-2terfc`, `oo-rimp2` and `pdep-rpa`
 (`examples/h2_opt.toml`, `examples/h2-lda-opt.toml`); on an open-shell
-molecule only `uhf`, `rohf` and `ksdft`. Python `ferric.run_optimize` covers
+molecule all of these but `rhf`, `oo-rimp2` and `pdep-rpa`. Python `ferric.run_optimize` covers
 the same SCF and MP2 routes (`reference=`, `xc=`, `dispersion=`, `solvent=`,
 `method="rimp2"`, `"scs-mp2"` (with `c_os=` / `c_ss=`) or `"oo-rimp2"`)
 through the same library drivers. The SCS-MP2 gradient is the relaxed RI-MP2
@@ -857,8 +858,8 @@ translations and rotations projected out. The Hessian is:
   a coupled-perturbed KS solve (all nuclear coordinates solved together, one
   J/K integral pass per iteration).
 - **Central finite differences of the analytic gradient** everywhere else
-  (ROKS, meta-GGA, VV10, range-separated hybrids, KS with an ECP or an
-  external potential, pruned grids, `[dft] dispersion`, RI J/K with an
+  (ROKS, meta-GGA, VV10, range-separated hybrids, KS with an
+  external potential, `[dft] dispersion = "mbd"`, RI J/K with an
   external potential or an ill-conditioned fitting metric, solvent, polarizable
   embedding, g functions, ROHF with an external potential): 6N gradient
   evaluations. The displacement `[frequencies] delta` (default 5e-3 Bohr) is a
@@ -880,12 +881,12 @@ error: ≤ 5e-7 cm⁻¹ against Richardson-extrapolated FD at a tight SCF
 coupled-perturbed KS solve instead of 6N gradients. Against the default
 `"fd"` (step 5e-3 Bohr, default SCF), which `"auto"` ran for KS before, the
 wavenumbers move by ≤ 0.071 cm⁻¹ (water / STO-3G, LDA, PBE, B3LYP). Under
-`"auto"`, ROKS, meta-GGA, VV10, range-separated hybrids, ECPs,
-external potentials, pruned grids, `[dft] dispersion`, COSX, implicit solvent,
+`"auto"`, ROKS, meta-GGA, VV10, range-separated hybrids,
+external potentials, `[dft] dispersion = "mbd"`, COSX, implicit solvent,
 fractional occupations, MOM, and systems whose response AO table (basis
-functions × grid points × 4 for a GGA, 8 bytes each) exceeds 2 GiB (on the
-default 75×110 grid, a GGA above about 8,100 basis functions × atoms, e.g.
-about 30 atoms at def2-SVP) run finite differences; `"analytic-moving-grid"`
+functions × grid points × 4 for a GGA, 8 bytes each) exceeds 2 GiB (a GGA
+above about 67 million basis functions × grid points for RKS, half that for UKS,
+which holds one table per spin) run finite differences; `"analytic-moving-grid"`
 refuses them before the SCF.
 
 For UKS, `"auto"` takes the analytic Hessian at every size: measured

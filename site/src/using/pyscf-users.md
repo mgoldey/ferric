@@ -119,11 +119,16 @@ PBE/STO-3G against conventional J as 0.28 (water), 1.16 (benzene) and
 9.5 kcal/mol (a 71-atom drug molecule). Pass `df_j_aux="exact"` to `run_dft`
 when you compare against exact-Coulomb PySCF.
 
-**The DFT grid is smaller and not pruned.** ferric's default is 75 radial ×
-110 Lebedev angular points on every atom, with no pruning. PySCF's default
+**The DFT grid is similar but not identical.** ferric's default is 75 radial ×
+302 Lebedev angular points, pruned with `nwchem-radial` (50 radial shells for
+H and He, 66 for Li-Ne, 75 for the rest) and a 1e-14 weight cutoff. PySCF's default
 (`grids.level = 3`) uses 302 angular points for H through Ne and 434 from Na
 on, with 50 radial points for H and 75 for C–Ne, and prunes with
 `nwchem_prune`. Expect grid-level differences in DFT energies.
+The two pruned grids cannot be made identical: the pruning tables and the default
+partition (SSF here, Becke in PySCF) differ too. To compare implementations, use
+an unpruned grid of one size in both codes, with `grid_prune="none"`,
+`grid_partition="becke"` and `grid_weight_cut=0` in ferric.
 
 **Correlated methods use RI integrals throughout.** ferric's CCSD and CCSD(T)
 build their integrals from the auxiliary basis you pass. The fair PySCF
@@ -145,10 +150,10 @@ either way. ferric's `run_rhf`, `run_uhf`, `run_rohf` and `run_qmmm` do the
 same, so check `.converged`. `run_dft` and every correlated driver raise
 instead when their SCF does not converge.
 
-**TDDFT refuses some functionals.** ferric's `run_tddft` includes the f_xc
+**TDDFT refuses VV10 functionals.** ferric's `run_tddft` includes the f_xc
 response and matches PySCF `TDA`/`TDDFT` to 1e-3 eV for HF, LDA, PBE and
-B3LYP on the tested systems. It refuses meta-GGA, VV10 and range-separated functionals, which
-PySCF accepts, and it runs closed-shell references only.
+B3LYP on the tested systems. Meta-GGA and range-separated functionals and UHF/UKS
+references run too; VV10 functionals and ROHF/ROKS references are refused.
 
 **GW defaults to a Hartree–Fock reference.** PySCF's `gw.GW(mf)` runs on
 whatever `mf` you pass, usually a DFT one. `ferric.run_gw` runs its own HF

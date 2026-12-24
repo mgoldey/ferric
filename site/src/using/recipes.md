@@ -88,8 +88,9 @@ every TOML key, see the [input reference](../reference/input.md).
 
 Read this before running any ion, radical or metal center. `charge` and
 `multiplicity` are `[molecule]` keys. Most files in `examples/` leave them at
-their defaults (0 and 1). The open-shell exceptions are `examples/h_uhf.toml`
-and `examples/oh-ugw.toml`.
+their defaults (0 and 1). Open-shell inputs to start from: `examples/h_uhf.toml`
+(UHF), `examples/nh2-rohf-frequencies.toml` (ROHF), `examples/nh2-tddft-uks.toml`
+(UKS), `examples/nh2-b2plyp.toml` (double hybrid) and `examples/oh-ugw.toml` (GW).
 
 ```toml
 [molecule]
@@ -144,8 +145,14 @@ A radical (open-shell doublet) uses the same keys:
 [molecule]
 xyz = "radical.xyz"
 charge = 0
-multiplicity = 2    # one unpaired electron -> UHF/UKS
+multiplicity = 2    # one unpaired electron
 ```
+
+The multiplicity alone selects the open-shell route for `ksdft` (UKS), `rimp2`,
+`ccsd` and `ccsd(t)` (UHF reference), among others. Plain Hartree-Fock needs
+`kind = "uhf"` or `"rohf"`: `rhf` refuses an open shell. Which kinds have an
+open-shell route, and for which tasks:
+[open shells in the CLI](../reference/validation.md#open-shells-in-the-cli).
 
 From Python, multiplicity belongs to the molecule, not to the `run_*` call:
 `ferric.Molecule.from_xyz("x.xyz", charge=0, multiplicity=2)`.
@@ -220,9 +227,10 @@ at PBE/STO-3G against exact Coulomb: water 0.28, benzene 1.16, and a 71-atom
 drug molecule 9.5 kcal/mol. Compare like with like. `run_dft(...,
 df_j_aux="exact")` turns fitting off, or you can turn it on in the other code.
 
-**Grid.** ferric's KS-DFT default grid is `(75, 110)` (radial, angular), flat,
-with no pruning. PySCF's default `grid.level=3` is roughly `(75, 302)`. The
-difference is worth ~1e-5 Ha on water and grows with atom count, because
+**Grid.** ferric's KS-DFT default grid is `(75, 302)` (radial, angular), pruned
+with `nwchem-radial` (50 radial shells for H/He, 66 for Li-Ne). PySCF's default
+`grid.level=3` is roughly `(75, 302)` with `nwchem_prune`. A smaller grid such as
+`(75, 110)` differs by ~1e-5 Ha on water, and the difference grows with atom count, because
 grid error scales with the number of atoms, not the basis size. A small basis
 on a big molecule can be worse than a big basis on a small one. Match grids
 before you conclude anything.

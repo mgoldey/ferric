@@ -215,7 +215,7 @@ the CLI's `method.task`:
 |---|---|---|
 | `ferric.run_saddle(mol, basis, xc=...)` | P-RFO search for a first-order saddle point | Closed shell only (multiplicity 1), HF or KS. It raises if the start has no negative Hessian mode, so start from a guessed TS, not a minimum. The Hessian is built twice by central differences and Bofill-updated in between: `2(6N+1) + (steps+1)` gradients. |
 | `ferric.run_irc(mol, basis, mode=...)` | Follows the reaction path downhill in both directions, from the saddle to the two minima it connects | Closed shell only. Pass `SaddleResult.imaginary_mode` as `mode`. MEASURED ~71 gradients per direction on NH3 inversion. |
-| `ferric.run_frequencies(mol, basis, reference=..., xc=...)` (CLI: `task = "frequencies"`) | Harmonic frequencies from the analytic Hessian where it applies (RHF, UHF, ROHF, and closed-shell KS LDA/GGA through the moving-grid KS Hessian, all under the default `hessian="auto"`), otherwise finite differences of the analytic gradient (6N gradients). Negative entries are imaginary modes. `.normal_modes` gives the vectors. | RHF/UHF/ROHF and their KS variants. Check `.asymmetry` to judge whether the step size suited the system. `dispersion="d3bj"` or `"mbd"` (CLI: `[dft] dispersion`) adds the dispersion Hessian on RKS, UKS and ROKS. |
+| `ferric.run_frequencies(mol, basis, reference=..., xc=...)` (CLI: `task = "frequencies"`) | Harmonic frequencies from the analytic Hessian where it applies (RHF, UHF, ROHF, and RKS and UKS with LDA or GGA functionals, pure or global hybrid, through the moving-grid KS Hessian, all under the default `hessian="auto"`), otherwise finite differences of the analytic gradient (6N gradients). Negative entries are imaginary modes. `.normal_modes` gives the vectors. | RHF/UHF/ROHF and their KS variants. Check `.asymmetry` to judge whether the step size suited the system. `dispersion="d3bj"` or `"mbd"` (CLI: `[dft] dispersion`) adds the dispersion Hessian on RKS, UKS and ROKS. |
 
 One imaginary frequency is necessary but not sufficient for a transition state:
 a methyl rotor also gives one. Use `run_irc` to confirm that the saddle connects
@@ -227,18 +227,21 @@ State these in any write-up. They define the scope of the claim.
 
 * **Gas-phase cluster models.** There's no enzyme environment unless you add
   QM/MM ([QM/MM](qmmm.md)).
-* **Analytic Hessians for RHF, UHF and ROHF only.** Their frequencies use the
-  analytic Hessian (RHF and UHF also with an ECP or fixed external charges or
-  field; ROHF with neither); KS-DFT (ROKS included), implicit solvent and
-  polarizable embedding frequencies, and every TS search,
+* **Analytic Hessians do not cover everything.** They exist for RHF, UHF, ROHF,
+  and RKS and UKS with LDA or GGA functionals (pure or global hybrid). ROKS,
+  meta-GGA and range-separated functionals, and every TS search,
   use finite differences of analytic gradients (Step 5). That costs 6N
   gradients per Hessian, so a C10 cation Hessian is hundreds of gradient
   evaluations. Without Step 5 you
   have intermediate energies but no barriers, and kcat depends on barriers.
-* **No thermochemistry.** There's no entropy, enthalpy or free-energy
-  correction anywhere, from the CLI or Python. You can compute a zero-point
-  energy yourself from the frequencies (½Σhν over the real modes). Python's
-  `FrequencyResult` doesn't provide one.
+* **No solvated frequencies.** `optimize` runs with implicit solvent, but
+  `frequencies` refuses it, so a Hessian at a solvent-optimized geometry is a
+  gas-phase Hessian away from its own minimum.
+* **Thermochemistry is ideal gas, rigid rotor, harmonic.** Every frequency run
+  reports the zero-point energy, enthalpy, entropy and free energy
+  ([SCF and DFT](../methods/scf.md#thermochemistry-and-ir-intensities)). Set
+  `[frequencies] symmetry_number`: it is not detected, and the default 1 makes
+  the entropy of a symmetric molecule too large.
 * **Relative energies only.** Absolute totals carry basis-set and functional
   errors far larger than the differences you are interpreting.
 
@@ -254,7 +257,7 @@ State these in any write-up. They define the scope of the claim.
 | `exit Some(MaxIter)` | It was progressing and ran out of iterations. Raise `max_iter` (173 is normal for a delocalised cation) and check `energy_conv` is reachable under DF. |
 | `exit Some(Diverged)` | The energy climbed for several iterations in a row. Suspect the geometry or the charge/multiplicity before the solver. |
 | charge/multiplicity error | Your `.xyz` atom count is wrong. Read the arithmetic it prints. |
-| Disagreement with another code ~1e-5 Ha | Check the grid: ferric `(75,110)` vs PySCF ~`(75,302)`. Scales with atom count. |
+| Disagreement with another code ~1e-5 Ha | Check the grid: ferric's default is pruned `(75,302)` on the SSF partition, PySCF's level 3 is close but not identical. Match both grids to compare. Scales with atom count. |
 | Larger KS-DFT disagreement that grows with size | ferric density-fits Coulomb by default in KS-DFT. See [Recipes](recipes.md) §6. |
 | A correlation energy that moves when nothing physical changed | `density_conv` was never set. |
 
