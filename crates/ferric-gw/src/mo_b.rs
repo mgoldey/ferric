@@ -24,7 +24,7 @@ use ferric_integrals::threeindex;
 use ferric_mp2::metric_factor::MetricFactor;
 use ferric_mp2::mo_factors::{ao_source_budget_beside, dressed_mo_blocks, MoPair};
 use ferric_scf::{ScfResult, Spin};
-use ndarray::{s, Array1, Array2, Array3};
+use ndarray::{s, Array1, Array2, Array3, ArrayView2, ArrayViewMut2};
 use std::borrow::Cow;
 
 /// Dressed RI integrals over the full active-MO square.
@@ -222,27 +222,29 @@ impl MoB {
             ),
             Some(f) => (f._charge, Some(f.v)),
         };
-        let turn = before.map(|v0| v0.t().dot(v));
-        let turn = turn.as_ref().unwrap_or(v);
         let t = crate::timing::Stage::start("gw:m_proj(rotation in place)");
+        let mut copy = Array2::<f64>::zeros((n, width));
         let mut flat = self
             .b_full
             .view_mut()
             .into_shape_with_order((n, cols))
             .expect("b_full is in standard layout");
-        let mut copy = Array2::<f64>::zeros((n, width));
-        for c0 in (0..cols).step_by(width) {
-            let c1 = (c0 + width).min(cols);
-            let mut block = flat.slice_mut(s![.., c0..c1]);
-            let mut old = copy.slice_mut(s![.., ..c1 - c0]);
-            old.assign(&block);
-            ferric_core::linalg::par_gemm_into(1.0, &turn.t(), &old.view(), 0.0, block.view_mut());
-        }
+        let v = match before {
+            None => {
+                rotate_rows(&v.t(), flat, &mut copy);
+                v.clone()
+            }
+            // From V₀ to V: the overlap Vᵀ·V₀ is V₀ rotated like `b_full`, in
+            // its own memory, which then takes V.
+            Some(mut v0) => {
+                rotate_rows(&v.t(), v0.view_mut(), &mut copy);
+                rotate_rows(&v0.view(), flat.view_mut(), &mut copy);
+                v0.assign(v);
+                v0
+            }
+        };
         t.end();
-        self.frame = Some(Frame {
-            v: v.clone(),
-            _charge,
-        });
+        self.frame = Some(Frame { v, _charge });
         Ok(true)
     }
 
@@ -277,6 +279,18 @@ impl MoB {
 struct Frame {
     v: Array2<f64>,
     _charge: ferric_core::memory::pool::Reservation,
+}
+
+/// `a ← r·a` for a square `r`, through `copy`, a block of `a`'s columns at a time.
+fn rotate_rows(r: &ArrayView2<'_, f64>, mut a: ArrayViewMut2<'_, f64>, copy: &mut Array2<f64>) {
+    let (cols, width) = (a.ncols(), copy.ncols());
+    for c0 in (0..cols).step_by(width) {
+        let c1 = (c0 + width).min(cols);
+        let mut block = a.slice_mut(s![.., c0..c1]);
+        let mut old = copy.slice_mut(s![.., ..c1 - c0]);
+        old.assign(&block);
+        ferric_core::linalg::par_gemm_into(1.0, r, &old.view(), 0.0, block.view_mut());
+    }
 }
 
 /// Deviation of `‖V_α‖²` from one up to which [`MoB::rotate_to`] takes the modes
