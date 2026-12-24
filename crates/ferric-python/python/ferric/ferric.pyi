@@ -10001,6 +10001,22 @@ def ri_ov_pair_blocks(
     ValueError on shapes that are not ``nocc x nvir``."""
     ...
 
+def ri_pair_tiles(
+    nocc: int,
+    nvir: int,
+    nocc_right: int | None = None,
+    nvir_right: int | None = None,
+    triangular: bool = True,
+) -> list[tuple[int, int, int]]:
+    """The tiles ``(i, j0, j1)`` of the RI-MP2 and U-RI-MP2 pair-energy loops, in
+    the order the loops fold them: the pairs ``(i, j)``, ``j0 <= j < j1``, are
+    one block of the pair grid (one GEMM ``B_i^T B[:, j0*nvir_right :
+    j1*nvir_right]``) and one job of the pair arithmetic. ``triangular`` keeps
+    ``j >= i`` (same spin); ``nocc_right`` and ``nvir_right`` (default ``nocc``
+    and ``nvir``) are the second factor of an opposite-spin loop. The blocks
+    follow ``nvir_right`` only: never the core count, the memory or the tier."""
+    ...
+
 def u_rpa_trace_log_summands(
     b: tuple[NDArray[np.float64], NDArray[np.float64]],
     energies: tuple[

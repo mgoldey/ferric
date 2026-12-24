@@ -166,3 +166,36 @@ def test_u_b_ov_store_plan_moves_the_factors_off_memory():
     assert tight["peak_bytes"] <= whole
     with pytest.raises(ferric.MemoryBudgetError):
         ferric.u_b_ov_store_plan(shape, 1000)
+
+
+def _covered(tiles, nocc, nocc_right, triangular):
+    seen = np.zeros((nocc, nocc_right), dtype=int)
+    for i, j0, j1 in tiles:
+        assert 0 <= j0 < j1 <= nocc_right
+        seen[i, j0:j1] += 1
+    want = np.ones((nocc, nocc_right), dtype=int)
+    if triangular:
+        want = np.triu(want)
+    return np.array_equal(seen, want)
+
+
+def test_pair_tiles_cover_every_pair_once_in_order():
+    for nocc, nvir in [(1, 3), (5, 87), (9, 30), (50, 344)]:
+        tiles = ferric.ri_pair_tiles(nocc, nvir)
+        assert _covered(tiles, nocc, nocc, True)
+        assert tiles == sorted(tiles)
+    tiles = ferric.ri_pair_tiles(4, 20, nocc_right=6, nvir_right=50, triangular=False)
+    assert _covered(tiles, 4, 6, False)
+
+
+def test_pair_tiles_are_blocks_of_the_pair_grid():
+    # Blocks of 4 right orbitals for 87 virtuals (256 columns, rounded up to a
+    # power of two): no tile crosses a multiple of 4.
+    water = ferric.ri_pair_tiles(5, 87)
+    assert all(j0 // 4 == (j1 - 1) // 4 for _, j0, j1 in water)
+    # A triangular row starts at i, inside its block.
+    assert (3, 3, 4) in water and (4, 4, 5) in water
+    # More tiles than occupied orbitals: the cores beyond nocc have work.
+    assert len(water) > 5
+    # 344 virtuals: one right orbital per block, a tile per pair.
+    assert all(j1 - j0 == 1 for _, j0, j1 in ferric.ri_pair_tiles(50, 344))
