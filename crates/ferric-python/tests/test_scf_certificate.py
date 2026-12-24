@@ -60,6 +60,16 @@ def test_certificate_states_the_convergence_thresholds_used():
     assert "density change < 1e-7" in _setting(mp2, "scf convergence")[0]
 
 
+def test_certificate_says_whether_stability_was_checked():
+    # FAILS if an unchecked run reads as a checked one, or the reverse.
+    bs = ferric.BasisSet.bundled("sto-3g")
+    default = ferric.run_rhf(_water(), bs).certificate
+    assert _setting(default, "stability")[0].startswith("not checked")
+    checked = ferric.run_rhf(_water(), bs, stability_descent=True).certificate
+    assert "STABLE" in _setting(checked, "stability")[0].upper()
+    assert "not checked" not in _setting(checked, "stability")[0]
+
+
 def _anchor_warnings(c):
     return [w for w in c["warnings"] if "energy anchor" in w]
 

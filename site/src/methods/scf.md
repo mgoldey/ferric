@@ -29,6 +29,13 @@ energy change draws a warning (see [sharp bits](../using/sharp-bits.md)).
 Every molecular run states the thresholds it used on the `setting` lines of the
 certificate it prints (`scf convergence` on a correlated method's).
 
+The stability of the solution is **not** checked by default: a converged SCF can
+be a saddle point rather than a minimum, most often for open shells, stretched
+bonds and transition metals. The certificate says so on its `stability` line.
+Turn the check on with `[scf] check_stability = true`, or let
+`stability_descent = true` (Python `stability_descent=True`) check it and follow
+a saddle to a lower solution. ROHF has no check.
+
 | Run | Default `density_conv` |
 |---|---|
 | SCF energies, and SCF optimizations and frequencies | 1e-6 |

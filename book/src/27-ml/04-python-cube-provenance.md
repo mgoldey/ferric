@@ -86,7 +86,7 @@ from `crates/ferric-core/src/certificate.rs`:
 | `approximations` | `(name, detail)` pairs in effect: RI and its auxiliary basis, frozen core, local cutoffs, grids, Hessian construction, inherited SCF ones prefixed `scf ` | to split or filter a dataset by setting |
 | `precision` | `F64`, or `Mixed` with one record per kernel allowed to run mixed, when attached | to keep mixed-precision samples apart |
 | `warnings` | warnings raised during the run, duplicates dropped | to drop suspect samples |
-| `settings` | the SCF convergence thresholds (`convergence`, or `scf convergence` on a correlated result) | to keep loosely converged samples apart |
+| `settings` | the SCF convergence thresholds (`convergence`) and the stability verdict or `not checked` (`stability`); prefixed `scf ` on a correlated result | to keep loosely converged or unchecked samples apart |
 | `blocks`, `routes` | building-block records and exact routes, when used | composed or unusual paths |
 
 The grade has two spellings. The JSON form (the NPZ `certificate` key, and

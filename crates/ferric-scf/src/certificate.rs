@@ -76,7 +76,8 @@ pub fn scf_certificate(mol: &Molecule, result: &ScfResult, config: &RhfConfig) -
     c = with_lindep(c, result);
     c = with_eri_route(c, config)
         .with_run_choices()
-        .with_setting("convergence", convergence_text(config));
+        .with_setting("convergence", convergence_text(config))
+        .with_setting("stability", stability_text(result, config));
     stability_warnings(&mut c, result);
     c = relativistic_cap(c, result);
     if !result.converged {
@@ -103,6 +104,27 @@ fn convergence_text(config: &RhfConfig) -> String {
         "RMS density change < {:e}{max}, energy change < {:e} Ha",
         config.density_conv, config.energy_conv
     )
+}
+
+/// The stability checks that ran on `result`, or that none did.
+fn stability_text(result: &ScfResult, config: &RhfConfig) -> String {
+    let ran: Vec<String> = [&result.stability, &result.stability_external]
+        .into_iter()
+        .flatten()
+        .map(StabilityResult::summary)
+        .collect();
+    if !ran.is_empty() {
+        return ran.join("; ");
+    }
+    if result.spin == Spin::RestrictedOpen {
+        "not checked (there is no check for an ROHF solution)"
+    } else if config.check_stability {
+        "not checked: the requested check could not run (the SCF output says why)"
+    } else {
+        "not checked, so the solution may be a saddle point ([scf] check_stability = true, \
+         Python stability_descent=True)"
+    }
+    .to_string()
 }
 
 /// `c` with a `lindep` approximation when `result` dropped functions from a
@@ -680,6 +702,7 @@ pub fn cdft_certificate(
         reference
             .warnings
             .retain(|w| !w.starts_with("internal stability not checked"));
+        reference.settings.retain(|s| s.name != "stability");
     }
     let mut c = Certificate::ungraded(format!("cdft:{family}")).with_reference(&reference);
     for (i, k) in config.constraints.iter().enumerate() {
