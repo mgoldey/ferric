@@ -550,8 +550,11 @@ fn is_default(cfg: &Config, run: &Run<'_>, section: &str, key: &str, value: &tom
 }
 
 /// Whether the correlation fitting basis `name`, written in the section the
-/// run does not read, is the one it fits with: the other section's, or the
-/// default (`ferric_scf::scf_jk::defaults::matched_ri_aux`).
+/// run does not read, is the one it fits with: the other section's, or where
+/// that is omitted the default (`ferric_scf::scf_jk::defaults::matched_ri_aux`).
+/// `cc-pvdz-ri`, the default of every orbital basis before the matched sets,
+/// counts as the default too: inputs that copied it still run, with the
+/// warning.
 fn same_aux_as_run(cfg: &Config, run: &Run<'_>, name: &str) -> bool {
     use ferric_scf::scf_jk::defaults;
     let own = [("mp2", &cfg.mp2.auxbasis), ("rpa", &cfg.rpa.auxbasis)]
@@ -560,8 +563,13 @@ fn same_aux_as_run(cfg: &Config, run: &Run<'_>, name: &str) -> bool {
         .and_then(|(_, aux)| aux.as_deref());
     let stem = ferric_core::basis::bundled_stem;
     let orbital = cfg.basis.name.as_deref().unwrap_or_default();
-    let default = || defaults::matched_ri_aux(orbital).unwrap_or(defaults::UNMATCHED_RI_AUX);
-    stem(name).is_some() && stem(name) == stem(own.unwrap_or_else(default))
+    let same = |other: &str| stem(name).is_some() && stem(name) == stem(other);
+    match own {
+        Some(own) => same(own),
+        None => {
+            same(defaults::UNMATCHED_RI_AUX) || defaults::matched_ri_aux(orbital).is_some_and(same)
+        }
+    }
 }
 
 /// The keys `cfg` writes in `section` that its run does not read: those at
@@ -1113,6 +1121,16 @@ mod tests {
         // basis than the one asked for.
         let rest = "[mp2]\nauxbasis = \"cc-pvdz-ri\"\n[rpa]\nauxbasis = \"cc-pvtz-ri\"\n";
         assert!(check(&config("pdep-rpa", "energy", 1, rest)).is_err());
+        // With [rpa] auxbasis omitted the run fits with the set matched to the
+        // orbital basis; the old default still passes, with the warning.
+        for basis in ["cc-pvdz", "aug-cc-pvtz", "def2-svp"] {
+            let rest = "[mp2]\nauxbasis = \"cc-pvdz-ri\"\n";
+            let mut cfg = config("pdep-rpa", "energy", 1, rest);
+            cfg.basis.name = Some(basis.into());
+            assert_eq!(check(&cfg), Ok(()), "{basis}");
+            let w = unused_defaults_warning(&cfg).expect(basis);
+            assert!(w.contains("[mp2] auxbasis"), "{basis}: {w}");
+        }
         // A read key is not reported.
         let read = config("rhf", "energy", 1, "[scf]\nmom_after_iter = 0\n");
         assert_eq!(unused_defaults_warning(&read), None);
