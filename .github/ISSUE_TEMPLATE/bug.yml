@@ -1,0 +1,52 @@
+name: Bug
+description: A crash, an error that should not occur, or a setting that does nothing
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you expected, and what you got instead. Paste the full error.
+    validations:
+      required: true
+  - type: textarea
+    id: input
+    attributes:
+      label: Input
+      description: The smallest TOML file or Python script that shows it, with the geometry.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: build
+    attributes:
+      label: Build
+      description: Output of `ferric --version`, or of `python -c "import ferric; print(ferric.build_info())"`.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How ferric was installed
+      options:
+        - pip install (PyPI wheel)
+        - large-libint wheel from GitHub releases
+        - built from source
+        - built from source with MPI
+        - Avogadro plugin
+        - other
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Machine
+      description: Operating system, CPU, memory and thread count.
+      placeholder: Ubuntu 24.04, 8 cores, 32 GB, RAYON_NUM_THREADS=8
+  - type: textarea
+    id: certificate
+    attributes:
+      label: Certificate or output
+      description: The `certificate` block, if the run got that far, or the last lines of output.
+      render: text
