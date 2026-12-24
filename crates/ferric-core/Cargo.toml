@@ -17,7 +17,7 @@ rayon = { workspace = true }
 lapack-sys = { workspace = true }
 # Inflates the packed bundled basis sets (see build.rs). Pure Rust, and
 # already in Cargo.lock through flate2.
-miniz_oxide = "0.8"
+miniz_oxide = "0.9"
 mpi = { workspace = true, optional = true }
 cudarc = { workspace = true, optional = true }
 libloading = { workspace = true, optional = true }
@@ -51,7 +51,7 @@ test-seams = ["gpu"]
 [build-dependencies]
 # build.rs packs src/basis/bundled/*.json into one deduplicated, deflated blob.
 serde_json = { workspace = true }
-miniz_oxide = "0.8"
+miniz_oxide = "0.9"
 # `mpi` feature only: compile src/mpi_in_place.c against the MPI headers, the
 # way mpi-sys builds its own shim. Both are already in Cargo.lock via mpi-sys.
 cc = { workspace = true, optional = true }
