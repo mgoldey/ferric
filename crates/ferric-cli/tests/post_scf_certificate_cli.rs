@@ -369,7 +369,7 @@ fn tda_and_tddft_log_the_grid_they_ran_on() {
     // RKS anchor).
     assert!(own_warnings(&c).is_empty(), "{c}");
 
-    // A meta-GGA defaults to the finer response grid and says so.
+    // A meta-GGA defaults to the finer grid and says so.
     let (_, records) = run(
         "tda_r2scan",
         &format!("{WATER}[method]\nkind = \"tda\"\n[tddft]\nn_roots = 2\nxc = \"r2SCAN\"\n"),
@@ -383,7 +383,7 @@ fn tda_and_tddft_log_the_grid_they_ran_on() {
         .unwrap_or_else(|| panic!("no response-grid: {c}"));
     let d = g["detail"].as_str().unwrap();
     assert!(
-        d.starts_with("(150, 434)") && d.ends_with("[meta-GGA response default]"),
+        d.starts_with("(150, 434)") && d.ends_with("[meta-GGA default]"),
         "{d}"
     );
     assert_eq!(own_warnings(&c).len(), 1, "{c}");

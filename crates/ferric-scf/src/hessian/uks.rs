@@ -153,10 +153,7 @@ pub fn uks_moving_grid_hessian_check(
     let grid = FixedGridKs::new(
         mol,
         name,
-        &config
-            .dft_grid
-            .clone()
-            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production),
+        &crate::ks_gradient::KsGradGrids::from_config(config).main,
     )?;
     // `solve_uhf` fits J (K) only over a NAMED auxiliary basis: unset means
     // exact (unlike the closed-shell KS SCF, which defaults to RI-J).
@@ -271,10 +268,7 @@ pub fn uks_moving_grid_hessian_parts(
     crate::x2c::refuse_relativistic(uks.relativistic, "analytic Hessian")?;
     uks_refusal(uks, config)?;
     let name = config.xc.as_deref().unwrap_or_default();
-    let cfg = config
-        .dft_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+    let cfg = crate::ks_gradient::KsGradGrids::from_config(config).main;
     let grid = FixedGridKs::new(mol, name, &cfg)?;
     uks_hessian_parts_with(
         ctx,

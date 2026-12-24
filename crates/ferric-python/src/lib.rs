@@ -1043,8 +1043,9 @@ fn rsh_lr_dict(
 /// `grid_weight_cut` kwargs into the main KS grid config (`RhfConfig::dft_grid`).
 ///
 /// All `None` returns `None`, which every KS path resolves to
-/// `AtomicGridConfig::production()` (75x302, nwchem-radial, 1e-14 weight
-/// cutoff). Any one set materialises an explicit config: unset sizes from that
+/// `AtomicGridConfig::for_functional(xc)` (150x434 for a meta-GGA, else 75x302;
+/// nwchem-radial, 1e-14 weight cutoff). Any one set materialises an explicit
+/// config: unset sizes from that
 /// same grid, and an unset `grid_prune` / `grid_weight_cut` keeps the default
 /// scheme / cutoff (`AtomicGridConfig::production_sized`); `"none"` / `0.0`
 /// turn them off. It touches the MAIN grid only: the VV10/NLC grid keeps its
@@ -1063,6 +1064,7 @@ fn rsh_lr_dict(
 /// or infinite `grid_weight_cut` is a `ValueError`, mirroring the CLI's
 /// `[dft] grid_weight_cut`.
 fn resolve_dft_grid_with_cut(
+    xc: Option<&str>,
     grid_radial: Option<usize>,
     grid_angular: Option<usize>,
     grid_prune: Option<&str>,
@@ -1085,8 +1087,8 @@ fn resolve_dft_grid_with_cut(
             )))
         }
     };
-    // Absent keywords mean the production grid (`None`, which every KS path
-    // resolves to `AtomicGridConfig::production`). An explicit size keeps the
+    // Absent keywords mean the functional's default grid (`None`, which every
+    // KS path resolves to `AtomicGridConfig::for_functional`). An explicit size keeps the
     // default scheme and cutoff unless grid_prune / grid_weight_cut say
     // otherwise ("none", 0), exactly as the CLI's `[dft]` section does.
     let partition = match grid_partition {
@@ -1104,7 +1106,7 @@ fn resolve_dft_grid_with_cut(
     {
         return Ok(None);
     }
-    let default = ferric_dft::grid::AtomicGridConfig::production();
+    let default = ferric_dft::grid::AtomicGridConfig::for_functional(xc);
     let n_radial = grid_radial.unwrap_or(default.n_radial);
     let n_angular = grid_angular.unwrap_or(default.n_angular);
     let sized = ferric_dft::grid::AtomicGridConfig::production_sized(n_radial, n_angular);

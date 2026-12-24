@@ -273,7 +273,7 @@ def test_tddft_certificate_reports_the_grid_it_ran_on():
     mc = m.certificate
     grid = next(a for a in mc["approximations"] if a["name"] == "response-grid")
     assert grid["detail"].startswith("(150, 434)")
-    assert grid["detail"].endswith("[meta-GGA response default]")
+    assert grid["detail"].endswith("[meta-GGA default]")
     own = _own_warnings(mc)
     assert len(own) == 1 and "grid" in own[0]
 

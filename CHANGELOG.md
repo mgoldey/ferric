@@ -15,6 +15,28 @@ the files only.
 
 ### Changed
 
+- **Meta-GGA ground states run on a 150 x 434 grid (was 75 x 302).** SCAN,
+  r2SCAN, TPSS and their hybrids now have one default grid, the one TDDFT
+  already used, in the SCF, its gradient and Hessian, RPA/GW references and
+  TDDFT, in Rust, the CLI and Python. Their energies move by the error of the
+  old grid and an XC pass costs about three times as much; `grid_radial = 75`
+  with `grid_angular = 302` gives the old numbers. A single grid key on a
+  meta-GGA now keeps the other keys at that default (before: at 75 x 302).
+  Periodic runs keep their own grid. A checkpoint of a meta-GGA SCF on the old
+  default grid does not match the new one.
+- **`ks_gradient_closed`, `ks_gradient_uks` and `ks_gradient_roks` (Rust)
+  differentiate the grid the SCF ran on**, which the SCF result now records
+  (`ScfResult::xc_grids`). They used the default grid whatever the SCF ran on,
+  so after an SCF on another grid they missed the gradient of its energy by up
+  to ~3e-4 Ha/Bohr. The CLI and Python already passed the SCF's grid. The GW
+  `V_xc` correction takes its grid from the same record.
+- **`hessian = "auto"` stays analytic for RKS and UKS at any size.** It fell to
+  finite differences when the response's basis functions on the grid took more
+  than 2 GiB, and `"analytic-moving-grid"` refused such a system. The response
+  now keeps molecular orbitals on the grid in memory, on scratch disk or
+  recomputed, as the memory budget allows, with the same bits each way.
+- **DFT Hessians in GPU builds build many Coulomb matrices in one pass** where
+  no device takes the build; they built one at a time.
 - **The RI-J tensor is f64 unless f32 is named.** An energy with RI-J alone (a
   pure or range-separated functional, RIJCOSX) stored it in f32 by default, and
   a tensor that did not fit memory changed to Split-RI-J in f64, so the energy

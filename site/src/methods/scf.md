@@ -72,15 +72,21 @@ multiplicity > 1), and in Python through
   default (H 30/35/44, Li–Ne 38/44/53, Na–Ar 46/54/63 against 50/66/75) but
   more angular points (peak orders 194/302/590 for heavier atoms and 110/194/434
   for H and He, against 110). `defgrid2`, ORCA's default, moved PBE/def2-SVP
-  energies by 1e-3 to 4e-3 Ha from the flat grid. Setting only `grid_radial` /
-  `grid_angular` keeps the default scheme at that size. Optimization,
+  energies by 1e-3 to 4e-3 Ha from the flat grid. Setting only some of the
+  grid keys keeps the default's value for the others. Optimization,
   frequency (including the analytic moving-grid Hessian) and TDDFT runs use
   the grid the SCF ran on.
-- SCAN is the exception to "pruning costs nothing". On water/6-31G its
-  gradient error against a 99 × 590 grid is 2.1e-4 Ha/Bohr on the flat grid
-  and 5.6e-4 on the default, because the hydrogens lose radial shells.
-  r2SCAN (3.7e-4 flat, 3.6e-4 default) and PBE (unchanged) are not
-  affected. For SCAN, use `grid_prune = "nwchem"` or a larger grid.
+- A **meta-GGA** (SCAN, r2SCAN, TPSS, and hybrids such as TPSSh and M06-2X)
+  has a finer default, **150 × 434** with the same pruning and weight cutoff,
+  for energies, gradients, frequencies, TDDFT and an RPA or GW reference. Its
+  τ-dependent integrand converges more slowly with the grid, above all with
+  the radial shells: on water/6-31G the SCAN gradient on a pruned 75 × 110
+  grid was 5.6e-4 Ha/Bohr from a 99 × 590 grid, and pruning alone, which thins
+  the hydrogens' shells, made up more than half of it. An XC pass costs about
+  three times that of 75 × 302. `grid_radial = 75` with `grid_angular = 302`
+  is the grid of every other functional, and of a meta-GGA before Dec 2026.
+  SCAN itself is not converged to 1e-4 eV in its excitation energies on any
+  grid tried; r2SCAN is the smoother choice.
 - Density fitting: **RI-J and RI-K are on by default** for `ksdft` and
   `run_dft` (`def2-universal-jkfit`), while `rhf` is exact by default. In
   Python, `df_j_aux=""` selects exact Coulomb. The fitting error grows with

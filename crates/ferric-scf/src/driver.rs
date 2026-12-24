@@ -282,14 +282,8 @@ pub(crate) fn uks_xc_contribution(
     let Some(name) = config.xc.as_deref() else {
         return Ok(None);
     };
-    let main = config
-        .dft_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
-    let nlc = config
-        .nlc_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::default_nlc);
+    let crate::ks_gradient::KsGradGrids { main, nlc } =
+        crate::ks_gradient::KsGradGrids::from_config(config);
     let budget = (config.three_index_budget_bytes != 0).then_some(config.three_index_budget_bytes);
     let ks = ferric_dft::ks::KsXcUks::new_deferred_on(
         ranks,

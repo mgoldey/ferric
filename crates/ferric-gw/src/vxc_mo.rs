@@ -72,25 +72,25 @@ impl JkRoute {
 /// implementation detail of `KsXc`/`KsXcUks`, not guaranteed to be
 /// eagerly-materialized).
 ///
-/// For an SCF on the default grids (`AtomicGridConfig::production()` and
-/// `default_nlc()`) and the default `RhfConfig::gc_rotation` and
-/// `jk_digest` (unset); a reference SCF on other grids or with other direct
-/// J/K settings must use [`vxc_diagonal_mo_on_grids`] with them, or V_xc is
-/// not the potential that entered its Fock matrix (to the grid's accuracy,
-/// and to rounding for the J/K settings).
+/// On the grids the reference SCF recorded (`ScfResult::xc_grids`) and for the
+/// default `RhfConfig::gc_rotation` and `jk_digest` (unset); a reference SCF
+/// with other direct J/K settings must use [`vxc_diagonal_mo_on_grids`] with
+/// them, or V_xc is not the potential that entered its Fock matrix (to
+/// rounding).
 pub fn vxc_diagonal_mo(
     mol: &Molecule,
     bs: &BasisSet,
     xc_name: &str,
     scf: &ScfResult,
 ) -> Result<(Array1<f64>, Array1<f64>), FerricError> {
+    let grids = ferric_scf::ks_gradient::KsGradGrids::from_result(scf, xc_name);
     vxc_diagonal_mo_on_grids(
         mol,
         bs,
         xc_name,
         scf,
-        &AtomicGridConfig::production(),
-        &AtomicGridConfig::default_nlc(),
+        &grids.main,
+        &grids.nlc,
         JkRoute::default(),
     )
 }

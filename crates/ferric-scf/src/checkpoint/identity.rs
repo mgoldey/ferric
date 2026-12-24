@@ -386,7 +386,10 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
     let method = [
         ("xc", format!("{xc:?}")),
         ("xc_omega", format!("{xc_omega:?}")),
-        ("dft_grid", format!("{dft_grid:?}")),
+        (
+            "dft_grid",
+            format!("{:?}", stated_grid(xc.as_deref(), dft_grid)),
+        ),
         ("nlc_grid", format!("{nlc_grid:?}")),
         ("smearing_sigma", format!("{smearing_sigma:?}")),
         ("symmetry", format!("{symmetry:?}")),
@@ -521,6 +524,20 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
 /// The recorded `ri_k_local`: the tolerance the run's pair-major K uses
 /// (config, else `FERRIC_RI_K_LOCAL`, else `off`). A malformed variable keeps
 /// its raw text (the SCF itself refuses it).
+/// The main grid the identity states: the setting, except that an unset one is
+/// written out where the functional's default is not the production grid
+/// (a meta-GGA). A file from before meta-GGAs had their own default says
+/// `None` and so does not match one.
+fn stated_grid(
+    xc: Option<&str>,
+    set: &Option<ferric_dft::grid::AtomicGridConfig>,
+) -> Option<ferric_dft::grid::AtomicGridConfig> {
+    set.clone().or_else(|| {
+        xc.is_some_and(ferric_dft::grid::is_meta_gga)
+            .then(ferric_dft::grid::AtomicGridConfig::meta_gga)
+    })
+}
+
 fn ri_k_local_value(config: Option<f64>) -> String {
     match crate::df_pair::local::resolve_local_tol(config) {
         Ok(tol) => crate::df_pair::local::LocalTol(tol).to_string(),

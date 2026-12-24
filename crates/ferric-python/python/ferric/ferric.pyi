@@ -4302,7 +4302,7 @@ class TddftResult:
         ``capability`` ``"tda"`` or ``"tddft"``, ``grade`` ``"proven_narrow"``
         capped by the SCF reference's. A KS run lists ``response-grid`` in
         ``approximations`` (the grid the reference SCF and the f_xc kernel
-        shared, equal to ``grid``, with whether it was the meta-GGA response
+        shared, equal to ``grid``, with whether it was the meta-GGA
         default 150 x 434 or an explicit ``grid_*`` choice); a meta-GGA run
         also warns that its roots are grid-sensitive. Every run lists
         ``eigensolver``: the solver, the root count and the largest root
@@ -7975,9 +7975,10 @@ def run_dft(
     a zero correction".
 
     `grid_radial` / `grid_angular` / `grid_prune` set the main XC grid. All
-    `None` (the default) is the production grid: 75x302 pruned with
-    `"nwchem-radial"` (50 radial shells for H/He, 66 for Li-Ne) and a 1e-14
-    weight cutoff. A size given alone keeps that scheme at that size. `grid_angular`
+    `None` (the default) is 75x302, or 150x434 for a meta-GGA (SCAN, r2SCAN,
+    TPSS, TPSSh, M06-2X, ...), pruned with `"nwchem-radial"` (50/75 of the
+    radial shells for H/He, 66/75 for Li-Ne) and a 1e-14 weight cutoff. A key
+    left out keeps the default's value. `grid_angular`
     must be a supported Lebedev order: 6, 14, 26, 38, 50, 74, 86, 110, 146,
     170, 194, 230, 266, 302, 350, 434, 590, 770, 974, 1202, 1454, 1730, 2030,
     2354, 2702, 3074, 3470, 3890, 4334, 4802, 5294 or 5810 (every
@@ -8243,8 +8244,11 @@ def dft_grid_point_count(
     grid_prune: str | None = None,
     grid_weight_cut: float | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    functional: str | None = None,
 ) -> int:
     """Number of points in the main XC grid `run_dft` builds with these kwargs.
+
+    `functional` picks the default size: 150x434 for a meta-GGA, else 75x302.
 
     With the default 1e-14 weight cutoff every point's Becke weight is
     evaluated (about the cost of building the grid, without its memory);
@@ -9414,13 +9418,11 @@ def run_tddft(
     Closed-shell singlets only: triplet, unrestricted and solvent= raise
     ValueError. TddftResult.kernel and .fxc_included report it.
 
-    Grid: the grid_* kwargs mean what they mean in run_dft. With none set, a
-    meta-GGA (SCAN, r2SCAN, TPSS, or a hybrid such as TPSSh, M06-2X) runs
-    on 150x434 nwchem-radial (default
-    weight cut), every other functional on the production 75x302
-    nwchem-radial grid. There r2SCAN water roots sit up to 1.4e-3 eV
-    from a flat 200x974 grid; on 150x434, within 1e-4 eV. Any grid_* kwarg
-    replaces that default. With functional=None a grid_* kwarg is a
+    Grid: the grid_* kwargs and their defaults are run_dft's: 150x434 for a
+    meta-GGA (SCAN, r2SCAN, TPSS, or a hybrid such as TPSSh, M06-2X), 75x302
+    for every other functional. On 75x302 r2SCAN water roots sit up to
+    1.4e-3 eV from a flat 200x974 grid; on 150x434, within 1e-4 eV.
+    With functional=None a grid_* kwarg is a
     ValueError. TddftResult.grid reports the grid used.
 
     Range-separated hybrids (e.g. "HYB_GGA_XC_CAM_B3LYP", "HYB_GGA_XC_WB97X")

@@ -875,11 +875,12 @@ pub(crate) fn run_dft(
         cosx_final_grid,
         cosx_overlap_fit,
     )?;
-    // Main KS grid. `None` (no grid kwarg) keeps the production grid;
+    // Main KS grid. `None` (no grid kwarg) keeps the functional's default;
     // `ksdft_ladder` clones `cfg`, so every rung uses it. `grid_weight_cut=`
     // (off by default) rides the same config, so the gradient's grid response
     // drops the same points as the SCF grid.
     let dft_grid = resolve_dft_grid_with_cut(
+        functional,
         grid_radial,
         grid_angular,
         grid_prune,
@@ -1159,7 +1160,8 @@ pub(crate) fn refuse_dft_symmetry_extras(
 }
 
 /// Number of points in the main KS integration grid `run_dft` would build for
-/// `mol` with the same `grid_*` kwargs (same resolver, same builder). Lets a
+/// `mol` and `functional` (which picks the default size: a meta-GGA has a finer
+/// one) with the same `grid_*` kwargs (same resolver, same builder). Lets a
 /// caller see what pruning or a weight cutoff saves on their own molecule
 /// without running an SCF. Counts via
 /// `ferric_dft::grid::atomic_grid_point_count`: without `grid_weight_cut` it
@@ -1168,7 +1170,7 @@ pub(crate) fn refuse_dft_symmetry_extras(
 /// point's Becke weight (streamed, no grid allocated), so it costs about as
 /// much as building the grid.
 #[pyfunction]
-#[pyo3(signature = (mol, grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None, grid_partition=None))]
+#[pyo3(signature = (mol, grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None, grid_partition=None, functional=None))]
 pub(crate) fn dft_grid_point_count(
     mol: &PyMolecule,
     grid_radial: Option<usize>,
@@ -1176,15 +1178,17 @@ pub(crate) fn dft_grid_point_count(
     grid_prune: Option<&str>,
     grid_weight_cut: Option<f64>,
     grid_partition: Option<&str>,
+    functional: Option<&str>,
 ) -> PyResult<usize> {
     let cfg = resolve_dft_grid_with_cut(
+        functional,
         grid_radial,
         grid_angular,
         grid_prune,
         grid_weight_cut,
         grid_partition,
     )?
-    .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+    .unwrap_or_else(|| ferric_dft::grid::AtomicGridConfig::for_functional(functional));
     ferric_dft::grid::atomic_grid_point_count(&mol.inner, &cfg, cfg.prune).map_err(make_err)
 }
 
@@ -1553,7 +1557,7 @@ struct OpenKsKwargs<'a, 'py> {
 }
 
 /// Shared body of [`run_uks`] / [`run_roks`]: the KS-DFT SCF config of
-/// `run_dft` (RI-J/RI-K default `def2-universal-jkfit`, the production grid)
+/// `run_dft` (RI-J/RI-K default `def2-universal-jkfit`, the same default grid)
 /// handed to `solve_uhf` / `solve_rohf` with `RhfConfig::xc` set, which is
 /// the route the CLI takes for `kind = "ksdft"` on an open-shell molecule
 /// (UKS) and `kind = "rohf"` with `[dft] functional` (ROKS). Result, gradient
@@ -1634,6 +1638,7 @@ fn run_open_ks(
     let ri_j_precision = parse_ri_j_precision(ri_j_precision)?;
     let ri_k_precision = parse_ri_k_precision(ri_k_precision)?;
     let dft_grid = resolve_dft_grid_with_cut(
+        Some(functional),
         grid_radial,
         grid_angular,
         grid_prune,

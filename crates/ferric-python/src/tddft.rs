@@ -295,13 +295,11 @@ fn check_hartree_kernel(
 ///     def2-universal-jkfit) and adds the (ia|f_xc|jb) kernel block to A (and B
 ///     for Casida) on the same grid.
 ///
-///     Grid: the grid_* kwargs mean what they mean in run_dft. With none set, a
-///     meta-GGA (SCAN, r2SCAN, TPSS, or a hybrid such as TPSSh, M06-2X) runs
-///     on 150x434 nwchem-radial (default
-///     weight cut), every other functional on the production 75x302
-///     nwchem-radial grid. There r2SCAN water roots sit up to 1.4e-3 eV
-///     from a flat 200x974 grid; on 150x434, within 1e-4 eV. Any grid_* kwarg
-///     replaces that default. With functional=None a grid_* kwarg is a
+///     Grid: the grid_* kwargs and their defaults are run_dft's: 150x434 for a
+///     meta-GGA (SCAN, r2SCAN, TPSS, or a hybrid such as TPSSh, M06-2X), 75x302
+///     for every other functional. On 75x302 r2SCAN water roots sit up to
+///     1.4e-3 eV from a flat 200x974 grid; on 150x434, within 1e-4 eV.
+///     With functional=None a grid_* kwarg is a
 ///     ValueError. TddftResult.grid reports the grid used.
 ///
 ///     Range-separated hybrids (e.g. "HYB_GGA_XC_CAM_B3LYP", "HYB_GGA_XC_WB97X")
@@ -574,20 +572,15 @@ pub(crate) fn run_tddft(
             .apply(&mut scf_cfg);
         scf_cfg = ks_jkfit_config(scf_cfg, xc_name, parse_ri_j_precision(scf_ri_j_precision)?);
         let cfg = &mut scf_cfg;
-        // Explicit grid kwargs win; with none, a meta-GGA gets the finer
-        // response grid, everything else the production grid.
         cfg.dft_grid = resolve_dft_grid_with_cut(
+            Some(xc_name),
             grid_radial,
             grid_angular,
             grid_prune,
             grid_weight_cut,
             grid_partition,
-        )?
-        .or_else(|| ferric_dft::grid::response_default_grid(Some(xc_name)));
-        let grid = cfg
-            .dft_grid
-            .clone()
-            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+        )?;
+        let grid = ferric_scf::ks_gradient::KsGradGrids::from_config(cfg).main;
         let df_guess = crate::scf::reference_plan_for(
             "run_tddft",
             scf_df_guess,

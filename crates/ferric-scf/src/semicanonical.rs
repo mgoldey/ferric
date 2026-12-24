@@ -76,7 +76,7 @@ impl<'a> XcSpec<'a> {
         let main = self
             .grid
             .clone()
-            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+            .unwrap_or_else(|| ferric_dft::grid::AtomicGridConfig::for_functional(Some(self.name)));
         let nlc = self
             .nlc_grid
             .clone()

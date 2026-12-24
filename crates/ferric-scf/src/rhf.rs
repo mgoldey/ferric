@@ -131,7 +131,8 @@ pub struct RhfConfig {
     /// (byte-identical path). Hard error via libxc if `xc` has no `_omega`
     /// parameter (never silently ignored).
     pub xc_omega: Option<f64>,
-    /// Main DFT grid spec. `None` = `AtomicGridConfig::production()` (75x302,
+    /// Main DFT grid spec. `None` = `AtomicGridConfig::for_functional`:
+    /// `meta_gga()` (150x434) for a meta-GGA, else `production()` (75x302,
     /// `nwchem-radial` pruned, 1e-14 weight cut) on every KS path.
     pub dft_grid: Option<ferric_dft::grid::AtomicGridConfig>,
     /// NLC (VV10) grid spec. `None` = `AtomicGridConfig::default_nlc()` (flat
@@ -2309,14 +2310,8 @@ pub(crate) fn molecular_ks_xc(
     let Some(name) = config.xc.as_deref() else {
         return Ok(None);
     };
-    let main = config
-        .dft_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
-    let nlc = config
-        .nlc_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::default_nlc);
+    let crate::ks_gradient::KsGradGrids { main, nlc } =
+        crate::ks_gradient::KsGradGrids::from_config(config);
     // Thread the caller's `[memory] budget_gb` into the grid AO cache --
     // the largest single allocation in a DFT job. This used to call the
     // UNbudgeted `new_with_omega`, which resolves from env/auto-detect

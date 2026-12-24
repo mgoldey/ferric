@@ -323,10 +323,7 @@ pub fn rks_moving_grid_hessian_check(
     let grid = FixedGridKs::new(
         mol,
         name,
-        &config
-            .dft_grid
-            .clone()
-            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production),
+        &crate::ks_gradient::KsGradGrids::from_config(config).main,
     )?;
     let resolve = |requested: &Option<AuxBasis>, needed: bool| match requested {
         None if needed => Some(AuxBasis::default_jk()),
@@ -638,10 +635,7 @@ pub fn rks_fixed_grid_hessian_parts(
     crate::x2c::refuse_relativistic(rks.relativistic, "analytic Hessian")?;
     ks_refusal(rks, config)?;
     let name = config.xc.as_deref().unwrap_or_default();
-    let cfg = config
-        .dft_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+    let cfg = crate::ks_gradient::KsGradGrids::from_config(config).main;
     let grid = FixedGridKs::new(mol, name, &cfg)?;
     rks_fixed_grid_hessian_parts_with(
         ctx,
@@ -721,10 +715,7 @@ pub fn rks_moving_grid_hessian_parts(
     crate::x2c::refuse_relativistic(rks.relativistic, "analytic Hessian")?;
     ks_refusal(rks, config)?;
     let name = config.xc.as_deref().unwrap_or_default();
-    let cfg = config
-        .dft_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+    let cfg = crate::ks_gradient::KsGradGrids::from_config(config).main;
     let grid = FixedGridKs::new(mol, name, &cfg)?;
     rks_moving_grid_hessian_parts_with(
         ctx,

@@ -228,7 +228,8 @@ drug molecule 9.5 kcal/mol. Compare like with like. `run_dft(...,
 df_j_aux="exact")` turns fitting off, or you can turn it on in the other code.
 
 **Grid.** ferric's KS-DFT default grid is `(75, 302)` (radial, angular), pruned
-with `nwchem-radial` (50 radial shells for H/He, 66 for Li-Ne). PySCF's default
+with `nwchem-radial` (50 radial shells for H/He, 66 for Li-Ne), and `(150, 434)` for
+a meta-GGA such as r2SCAN. PySCF's default
 `grid.level=3` is roughly `(75, 302)` with `nwchem_prune`. A smaller grid such as
 `(75, 110)` differs by ~1e-5 Ha on water, and the difference grows with atom count, because
 grid error scales with the number of atoms, not the basis size. A small basis
