@@ -1,0 +1,192 @@
+"""`BasisSet.generate_aux`: fitting sets generated from the orbital basis.
+
+Reference: exact four-centre integrals of ferric itself (`AoIntegrals`), so
+every error below is the fitting error alone.
+
+Anchors:
+
+1. DEFINITION: on one atom the fitted self-energy of every orbital product is
+   within `aux_threshold` of the exact one, and never above it. A shell left
+   out, a wrong contraction or a wrong angular part breaks it.
+2. CONVERGENCE: the J, K, MP2 and erfc-attenuated MP2 errors of an atom fall
+   to rounding-level values with the threshold (one-centre functions span
+   every product there), and on a molecule they fall to the floor left by the
+   two-centre products.
+3. The existing fitted gradients match finite differences on a generated set.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+ferric = pytest.importorskip("ferric", reason="needs the compiled extension")
+
+WATER = "3\n\nO 0 0 0.117\nH 0 0.757 -0.47\nH 0 -0.757 -0.47\n"
+HI = "2\n\nH 0 0 0\nI 0 0 1.609\n"
+NE = "1\n\nNe 0 0 0\n"
+ERFC_OMEGA = 0.42  # Bohr^-1
+
+
+def _mol(xyz):
+    return ferric.Molecule.from_xyz_string(xyz)
+
+
+def _aux(basis, mol, threshold, kind="accd"):
+    return ferric.BasisSet.generate_aux(basis, mol, kind, aux_threshold=threshold)
+
+
+def _mp2(ov, eps, nocc):
+    occ, vir = eps[:nocc], eps[nocc:]
+    gaps = occ[:, None, None, None] - vir[None, :, None, None]
+    gaps = gaps + occ[None, None, :, None] - vir[None, None, None, :]
+    return np.sum(ov * (2 * ov - ov.transpose(0, 3, 2, 1)) / gaps)
+
+
+def _fit_errors(xyz, name, thresholds, kind="accd"):
+    """|error| of J, K, MP2 and erfc-MP2 [Ha] per threshold, shape (n, 4)."""
+    mol, basis = _mol(xyz), ferric.BasisSet.bundled(name)
+    scf = ferric.run_rhf(mol, basis, energy_conv=1e-10, density_conv=1e-8)
+    c, eps = np.asarray(scf.mo_coefficients()), np.asarray(scf.orbital_energies())
+    ints = ferric.AoIntegrals(mol, basis)
+    nocc = ints.nelec // 2
+    co, cv = c[:, :nocc], c[:, nocc:]
+    density = 2 * co @ co.T
+    coulomb, exchange = ints.jk(density)
+    exact = [0.5 * np.sum(density * coulomb), -0.25 * np.sum(density * exchange)]
+    operators = ({"operator": "coulomb"}, {"operator": "erfc", "omega": ERFC_OMEGA})
+    for op in operators:
+        exact.append(_mp2(ints.ao2mo(co, cv, co, cv, **op), eps, nocc))
+    rows = []
+    for threshold in thresholds:
+        aux = _aux(basis, mol, threshold, kind)
+        oo = ints.df_mo(aux, co, co, operator="coulomb")
+        fitted = [2 * np.sum(np.einsum("Pii->P", oo) ** 2), -np.sum(oo**2)]
+        for op in operators:
+            ov = ints.df_mo(aux, co, cv, **op)
+            fitted.append(
+                _mp2(np.einsum("Pia,Pjb->iajb", ov, ov, optimize=True), eps, nocc)
+            )
+        rows.append(np.abs(np.subtract(fitted, exact)))
+    return np.array(rows)
+
+
+@pytest.mark.parametrize("kind", ["acd", "accd"])
+@pytest.mark.parametrize("name", ["6-31g*", "def2-svp", "cc-pvdz"])
+def test_every_one_centre_product_is_fitted_to_the_threshold(name, kind):
+    mol, basis = _mol("1\n\nO 0 0 0\n"), ferric.BasisSet.bundled(name)
+    ints = ferric.AoIntegrals(mol, basis)
+    n = ints.nao
+    exact = np.einsum("ijij->ij", np.asarray(ints.eri()).reshape(n, n, n, n))
+    for threshold in (1e-3, 1e-6):
+        fit = ints.df_mo(_aux(basis, mol, threshold, kind), np.eye(n), np.eye(n))
+        left = exact - np.einsum("Pij,Pij->ij", fit, fit)
+        # acCD refits each kept product to 0.2 of the threshold.
+        assert left.max() <= 1.2 * threshold, (threshold, left.max())
+        assert left.min() >= -1e-10, (threshold, left.min())
+
+
+@pytest.mark.parametrize("name", ["6-31g*", "def2-svp", "cc-pvdz"])
+def test_atom_errors_vanish_with_the_threshold(name):
+    errors = _fit_errors(NE, name, (1e-3, 1e-7))
+    assert np.all(errors[1] < 5e-7), errors
+    assert np.all(errors[1] < errors[0]), errors
+
+
+@pytest.mark.parametrize(
+    ("xyz", "name"),
+    [(WATER, "6-31g*"), (WATER, "def2-svp"), (WATER, "cc-pvdz"), (HI, "def2-svp")],
+)
+def test_molecule_errors_fall_with_the_threshold(xyz, name):
+    """HI / def2-SVP carries the def2 core potential on iodine."""
+    loose, tight = _fit_errors(xyz, name, (1e-3, 1e-6))
+    assert np.all(tight < loose), (loose, tight)
+    assert np.all(tight < 3e-4), tight
+
+
+def _shift(xyz, atom, delta):
+    lines = xyz.splitlines()
+    fields = lines[2 + atom].split()
+    fields[3] = repr(float(fields[3]) + delta)
+    lines[2 + atom] = " ".join(fields)
+    return _mol("\n".join(lines) + "\n")
+
+
+def _five_point(energy, step_angstrom):
+    bohr = 0.529177210544
+    e = [energy(k * step_angstrom) for k in (1, -1, 2, -2)]
+    return (8 * (e[0] - e[1]) - (e[2] - e[3])) / (12 * step_angstrom / bohr)
+
+
+@pytest.mark.parametrize(("xyz", "name"), [(WATER, "6-31g*"), (HI, "def2-svp")])
+def test_the_fitted_hf_gradient_matches_finite_differences(xyz, name):
+    basis = ferric.BasisSet.bundled(name)
+    aux = _aux(basis, _mol(xyz), 1e-5)
+    keys = {
+        "df_j_aux": aux,
+        "df_k_aux": aux,
+        "df_guess": False,
+        "energy_conv": 1e-11,
+        "density_conv": 1e-9,
+    }
+    run = ferric.run_rhf(_mol(xyz), basis, with_gradient=True, **keys)
+    analytic = np.asarray(run.gradient())[1, 2]
+    numeric = _five_point(
+        lambda d: ferric.run_rhf(_shift(xyz, 1, d), basis, **keys).energy, 1e-3
+    )
+    assert analytic == pytest.approx(numeric, abs=1e-7)
+
+
+def test_the_rimp2_gradient_matches_finite_differences():
+    basis = ferric.BasisSet.bundled("6-31g*")
+    aux = _aux(basis, _mol(WATER), 1e-5)
+    keys = {
+        "scf_jk": "exact",
+        "scf_df_guess": False,
+        "scf_energy_conv": 1e-11,
+        "scf_density_conv": 1e-9,
+    }
+    grad = ferric.run_rimp2(
+        _mol(WATER), basis, aux, with_gradient=True, **keys
+    ).gradient
+    analytic = np.asarray(grad() if callable(grad) else grad)[1, 2]
+    numeric = _five_point(
+        lambda d: (
+            ferric.run_rimp2(_shift(WATER, 1, d), basis, aux, **keys).total_energy
+        ),
+        1e-3,
+    )
+    assert analytic == pytest.approx(numeric, abs=1e-7)
+
+
+def test_one_name_per_set_that_drivers_accept():
+    mol, basis = _mol(WATER), ferric.BasisSet.bundled("6-31g*")
+    loose, tight = _aux(basis, mol, 1e-3), _aux(basis, mol, 1e-5)
+    assert loose.name != tight.name
+    assert loose.name.startswith("accd(")
+    assert loose.n_functions(mol) < tight.n_functions(mol)
+    assert ferric.BasisSet.bundled(loose.name).shells(8) == loose.shells(8)
+    by_set = ferric.run_rhf(mol, basis, df_j_aux=loose, df_k_aux=loose).energy
+    by_name = ferric.run_rhf(
+        mol, basis, df_j_aux=loose.name, df_k_aux=loose.name
+    ).energy
+    assert by_set == by_name
+
+
+def test_bad_requests_are_refused():
+    mol, basis = _mol(WATER), ferric.BasisSet.bundled("cc-pvdz")
+    with pytest.raises(ValueError, match="kind"):
+        _aux(basis, mol, 1e-5, kind="cholesky")
+    for threshold in (0.0, 1e-12, 0.1):
+        with pytest.raises(ValueError, match="aux_threshold"):
+            _aux(basis, mol, threshold)
+    with pytest.raises(ValueError, match="generate_aux"):
+        ferric.BasisSet.bundled("accd")
+    with pytest.raises(ValueError, match="generate_aux"):
+        ferric.run_rhf(mol, basis, df_j_aux="accd")
+    # A g x g product needs l = 8.
+    neon, qz = _mol(NE), ferric.BasisSet.bundled("cc-pvqz")
+    limit = min(ferric.build_info()["libint_max_am"][k][0] for k in ("eri2", "eri3"))
+    if limit < 8:
+        with pytest.raises(ValueError, match="l = 8"):
+            _aux(qz, neon, 1e-10)
