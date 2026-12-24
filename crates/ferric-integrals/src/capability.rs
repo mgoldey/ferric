@@ -162,6 +162,18 @@ pub fn require_libint_class(
     )))
 }
 
+/// The largest auxiliary angular momentum with underived 3-centre and 2-centre
+/// integrals in the linked libint2: the `max_l` of
+/// `ferric_core::basis::acd::generate`. A derivative with a lower limit is
+/// refused by [`require_libint_class`] when it is asked for.
+pub fn max_auxiliary_l() -> i32 {
+    let table = libint_am_table();
+    [LibintClass::ThreeCentre, LibintClass::TwoCentre]
+        .map(|c| table[c.rows().0][0])
+        .into_iter()
+        .fold(i32::MAX, i32::min)
+}
+
 /// Whether `e` (possibly wrapped in another error's message) is a refusal of
 /// [`require_libint_class`].
 pub fn is_libint_class_unavailable(e: &FerricError) -> bool {
