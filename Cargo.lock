@@ -410,8 +410,8 @@ dependencies = [
  "ferric-rpa",
  "ferric-scf",
  "ferric-tensors",
- "lapack-sys",
- "ndarray",
+ "lapack-sys 0.14.0",
+ "ndarray 0.17.2",
  "ndarray-linalg",
  "openblas-src",
  "rayon",
@@ -437,7 +437,7 @@ dependencies = [
  "ferric-solve",
  "ferric-tensors",
  "ferric-testkit",
- "ndarray",
+ "ndarray 0.17.2",
  "ndarray-linalg",
  "rayon",
  "serde_json",
@@ -454,7 +454,7 @@ dependencies = [
  "ferric-solve",
  "ferric-tensors",
  "ferric-testkit",
- "ndarray",
+ "ndarray 0.17.2",
  "ndarray-linalg",
  "rayon",
  "serde_json",
@@ -483,7 +483,7 @@ dependencies = [
  "ferric-tensors",
  "ferric-testkit",
  "libc",
- "ndarray",
+ "ndarray 0.17.2",
  "num-complex",
  "rayon",
  "serde",
@@ -498,12 +498,12 @@ dependencies = [
  "build-probe-mpi",
  "cc",
  "cudarc",
- "lapack-sys",
+ "lapack-sys 0.14.0",
  "libc",
  "libloading 0.9.0",
  "miniz_oxide",
  "mpi",
- "ndarray",
+ "ndarray 0.17.2",
  "ndarray-linalg",
  "openblas-src",
  "rayon",
@@ -519,7 +519,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "ferric-core",
- "ndarray",
+ "ndarray 0.17.2",
  "serde",
  "serde_json",
  "thiserror",
@@ -530,7 +530,7 @@ name = "ferric-d3"
 version = "0.1.0"
 dependencies = [
  "ferric-core",
- "ndarray",
+ "ndarray 0.17.2",
  "serde_json",
 ]
 
@@ -543,7 +543,7 @@ dependencies = [
  "ferric-quadrature",
  "ferric-scf",
  "ferric-testkit",
- "ndarray",
+ "ndarray 0.17.2",
  "rayon",
  "serde",
  "serde_json",
@@ -563,7 +563,7 @@ dependencies = [
  "ferric-integrals",
  "ferric-rpa",
  "ferric-scf",
- "ndarray",
+ "ndarray 0.17.2",
  "ndarray-npy",
  "rayon",
  "thiserror",
@@ -585,7 +585,7 @@ dependencies = [
  "ferric-tensors",
  "ferric-testkit",
  "mpi",
- "ndarray",
+ "ndarray 0.17.2",
  "ndarray-linalg",
  "num-complex",
  "openblas-src",
@@ -605,7 +605,7 @@ dependencies = [
  "ferric-tensors",
  "ferric-testkit",
  "libc",
- "ndarray",
+ "ndarray 0.17.2",
  "rayon",
  "serde",
  "serde_json",
@@ -618,7 +618,7 @@ name = "ferric-md"
 version = "0.1.0"
 dependencies = [
  "ferric-core",
- "ndarray",
+ "ndarray 0.17.2",
 ]
 
 [[package]]
@@ -628,7 +628,7 @@ dependencies = [
  "ferric-core",
  "ferric-md",
  "ferric-testkit",
- "ndarray",
+ "ndarray 0.17.2",
  "serde",
  "serde_json",
 ]
@@ -648,7 +648,7 @@ dependencies = [
  "ferric-testkit",
  "libc",
  "mpi",
- "ndarray",
+ "ndarray 0.17.2",
  "ndarray-linalg",
  "rayon",
  "serde",
@@ -668,7 +668,7 @@ dependencies = [
  "ferric-solve",
  "ferric-testkit",
  "libc",
- "ndarray",
+ "ndarray 0.17.2",
  "ndarray-linalg",
  "num-complex",
  "rayon",
@@ -683,7 +683,7 @@ dependencies = [
  "ferric-integrals",
  "ferric-quadrature",
  "ferric-testkit",
- "ndarray",
+ "ndarray 0.17.2",
  "ndarray-linalg",
  "openblas-src",
  "rayon",
@@ -719,7 +719,7 @@ dependencies = [
  "ferric-tddft",
  "ferric-tensors",
  "ferric-xtb",
- "ndarray",
+ "ndarray 0.17.2",
  "numpy",
  "pyo3",
  "rayon",
@@ -730,7 +730,7 @@ name = "ferric-quadrature"
 version = "0.1.0"
 dependencies = [
  "ferric-core",
- "ndarray",
+ "ndarray 0.17.2",
  "serde",
  "serde_json",
  "thiserror",
@@ -751,7 +751,7 @@ dependencies = [
  "ferric-tensors",
  "ferric-testkit",
  "mpi",
- "ndarray",
+ "ndarray 0.17.2",
  "ndarray-linalg",
  "openblas-src",
  "rayon",
@@ -775,7 +775,7 @@ dependencies = [
  "ferric-tensors",
  "ferric-testkit",
  "mpi",
- "ndarray",
+ "ndarray 0.17.2",
  "ndarray-linalg",
  "ndarray-npy",
  "openblas-src",
@@ -785,7 +785,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
- "zip",
+ "zip 2.4.2",
 ]
 
 [[package]]
@@ -795,7 +795,7 @@ dependencies = [
  "ferric-core",
  "ferric-tensors",
  "ferric-testkit",
- "ndarray",
+ "ndarray 0.17.2",
  "ndarray-linalg",
  "openblas-src",
  "rayon",
@@ -815,7 +815,7 @@ dependencies = [
  "ferric-solve",
  "ferric-tensors",
  "ferric-testkit",
- "ndarray",
+ "ndarray 0.17.2",
  "ndarray-linalg",
  "rayon",
  "serde",
@@ -842,7 +842,7 @@ dependencies = [
  "ferric-tensor-macro",
  "libc",
  "log",
- "ndarray",
+ "ndarray 0.17.2",
  "ndarray-linalg",
  "openblas-src",
  "rayon",
@@ -857,7 +857,7 @@ version = "0.1.0"
 dependencies = [
  "ferric-core",
  "ferric-tensors",
- "ndarray",
+ "ndarray 0.17.2",
  "serde_json",
 ]
 
@@ -867,7 +867,7 @@ version = "0.1.0"
 dependencies = [
  "ferric-core",
  "ferric-scf",
- "ndarray",
+ "ndarray 0.17.2",
 ]
 
 [[package]]
@@ -894,6 +894,7 @@ checksum = "843fba2746e448b37e26a819579957415c8cef339bf08564fe8b7ddbd959573c"
 dependencies = [
  "crc32fast",
  "miniz_oxide",
+ "zlib-rs",
 ]
 
 [[package]]
@@ -930,10 +931,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0de51e6874e94e7bf76d726fc5d13ba782deca734ff60d5bb2fb2607c7406555"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi",
  "wasip2",
  "wasip3",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1022,6 +1025,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
+name = "js-sys"
+version = "0.3.107"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a"
+dependencies = [
+ "cfg-if",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "katexit"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1042,14 +1055,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "lax"
-version = "0.17.0"
+name = "lapack-sys"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1048f58cdc36e726e1c5ef81ec7ac9b1be2fce6b705786514b5a4f8c63487867"
+checksum = "314b879030845b68571809a6978e52d3b67ac5fba07e77b1b317b484092e2fb5"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "lax"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5043cf8e975964af8a16080388fc629632630a56916bedc4631b9dc6f8048d28"
 dependencies = [
  "cauchy",
  "katexit",
- "lapack-sys",
+ "lapack-sys 0.15.0",
  "num-traits",
  "openblas-src",
  "thiserror",
@@ -1212,6 +1234,21 @@ version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "882ed72dce9365842bf196bdeedf5055305f11fc8c03dee7bb0194a6cad34841"
 dependencies = [
+ "matrixmultiply",
+ "num-complex",
+ "num-integer",
+ "num-traits",
+ "portable-atomic",
+ "portable-atomic-util",
+ "rawpointer",
+]
+
+[[package]]
+name = "ndarray"
+version = "0.17.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "520080814a7a6b4a6e9070823bb24b4531daac8c4627e08ba5de8c5ef2f2752d"
+dependencies = [
  "approx",
  "cblas-sys",
  "libc",
@@ -1227,14 +1264,14 @@ dependencies = [
 
 [[package]]
 name = "ndarray-linalg"
-version = "0.17.0"
+version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "820b7fdcc3f1fd48c31f4c85bdefe93ef2d0e8b69ff955c4d499ea6db2f19d44"
+checksum = "eb0783188ff249ab498417e0477f7fade3b312d1d287314ca76de570d9a83ee0"
 dependencies = [
  "cauchy",
  "katexit",
  "lax",
- "ndarray",
+ "ndarray 0.17.2",
  "num-complex",
  "num-traits",
  "rand",
@@ -1243,15 +1280,15 @@ dependencies = [
 
 [[package]]
 name = "ndarray-npy"
-version = "0.9.1"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b313788c468c49141a9d9b6131fc15f403e6ef4e8446a0b2e18f664ddb278a9"
+checksum = "84837594eaa52f524d213d41130e52afe5a3896ea5a57468205a359f252f3e09"
 dependencies = [
  "byteorder",
- "ndarray",
+ "ndarray 0.17.2",
  "num-traits",
  "py_literal",
- "zip",
+ "zip 9.4.1",
 ]
 
 [[package]]
@@ -1322,7 +1359,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b94caae805f998a07d33af06e6a3891e38556051b8045c615470a71590e13e78"
 dependencies = [
  "libc",
- "ndarray",
+ "ndarray 0.16.1",
  "num-complex",
  "num-integer",
  "num-traits",
@@ -2015,6 +2052,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "typed-path"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
+
+[[package]]
 name = "typenum"
 version = "1.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2118,6 +2161,50 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5428f8bf88ea5ddc08faddef2ac4a67e390b88186c703ce6dbd955e1c145aca5"
 dependencies = [
  "wit-bindgen 0.51.0",
+]
+
+[[package]]
+name = "wasm-bindgen"
+version = "0.2.130"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c"
+dependencies = [
+ "cfg-if",
+ "rustversion",
+ "wasm-bindgen-macro",
+ "wasm-bindgen-shared",
+]
+
+[[package]]
+name = "wasm-bindgen-macro"
+version = "0.2.130"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9"
+dependencies = [
+ "quote",
+ "wasm-bindgen-macro-support",
+]
+
+[[package]]
+name = "wasm-bindgen-macro-support"
+version = "0.2.130"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a"
+dependencies = [
+ "bumpalo",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+ "wasm-bindgen-shared",
+]
+
+[[package]]
+name = "wasm-bindgen-shared"
+version = "0.2.130"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
+dependencies = [
+ "unicode-ident",
 ]
 
 [[package]]
@@ -2415,12 +2502,34 @@ dependencies = [
  "crc32fast",
  "crossbeam-utils",
  "displaydoc",
- "flate2",
  "indexmap",
  "memchr",
  "thiserror",
+]
+
+[[package]]
+name = "zip"
+version = "9.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23f17fbc870bfac28c6228aed7d6e6df352e26bf7015c4313727e16a7a01ce5e"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "getrandom 0.4.2",
+ "indexmap",
+ "libc",
+ "memchr",
+ "nix",
+ "typed-path",
+ "windows-sys 0.61.2",
  "zopfli",
 ]
+
+[[package]]
+name = "zlib-rs"
+version = "0.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
 
 [[package]]
 name = "zmij"

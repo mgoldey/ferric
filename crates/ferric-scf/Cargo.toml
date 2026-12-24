@@ -24,7 +24,7 @@ ndarray-linalg = { workspace = true }
 # compressed_npz (zip deflate + zopfli) is dead code in the wheel.
 # default-features = false also drops the other default, num-complex-0_4
 # (complex-element .npy read/write); nothing here stores complex arrays.
-ndarray-npy = { version = "0.9", default-features = false, features = ["npz"] }
+ndarray-npy = { version = "0.11", default-features = false, features = ["npz"] }
 openblas-src = { workspace = true }
 rayon = { workspace = true }
 # Pure-Rust FFTs for grid_lr's isolated (Hockney) convolution. MIT / MIT OR
@@ -67,7 +67,7 @@ cfmm-incomplete = []
 
 [dev-dependencies]
 # The checkpoint tests write a deflated npz to prove it is refused.
-ndarray-npy = { version = "0.9", default-features = false, features = ["compressed_npz"] }
+ndarray-npy = { version = "0.11", default-features = false, features = ["compressed_npz"] }
 ferric-testkit = { path = "../ferric-testkit" }
 # `fault-injection`: tests/mpi_xc_grid.rs fails one rank's XC stage on purpose.
 ferric-dft = { path = "../ferric-dft", features = ["fault-injection"] }
