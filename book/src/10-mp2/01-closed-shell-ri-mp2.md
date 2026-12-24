@@ -326,16 +326,6 @@ Three points about this loop:
   and BLAS runs single-threaded inside it. The tasks run in waves
   (`ferric-core/src/exec/width.rs::ordered_waves`) whose length is the number
   of $G^{(i)}$ blocks the memory budget holds, capped at the pool size.
-  A molecule with fewer occupied orbitals than cores would leave cores idle,
-  so the energy route that reads occupied panels
-  (`ferric-mp2/src/mo_factors.rs::ov_pair_tile_loop_signed`) cuts each
-  $G^{(i)}$ into tiles, one per block of the pair grid
-  (`ferric-mp2/src/mo_factors.rs::pair_tiles`: blocks of whole $j$ with at
-  least 256 columns), and fans the GEMMs and the pair arithmetic out over
-  `(i, block)`. A tile returns the value of each of its pairs and
-  `ferric-mp2/src/rimp2.rs::PairSums` adds them in ascending $j$, so the sums
-  are those of the loop over whole $G^{(i)}$. The tiles are the blocks the
-  GEMMs already ran in, so they hold no memory beyond the wave's $G^{(i)}$.
 - **Only pairs $j \ge i$ are visited.** `b_tail` starts at column $i n_v$,
   so the block for $j < i$ is never computed. The off-diagonal pairs carry
   weight 2, which is equation (@eq:mp2-cs-unique-pairs) below.
@@ -423,8 +413,7 @@ it.
   order of $i$ on one thread (the last lines of
   `ferric-mp2/src/rimp2.rs::spin_components_from_blocks`). The order does not
   depend on the wave length, so a budget that narrows the energy loop does not
-  change the bits. The pairs of one $i$ are added in ascending $j$ in the tiled
-  route too, whatever the tile, wave, tier or core count.
+  change the bits.
 - Every matrix product of the transform, the dressing and the pair loop covers
   a block of a grid set by the problem size (`ferric-tensors/src/grid.rs::Grid`),
   and the dressing sums the auxiliary index in chunks of

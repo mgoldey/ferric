@@ -19,8 +19,7 @@
 //!   blocks), its output rows in blocks of the auxiliary grid and its columns
 //!   in blocks of whole left orbitals ([`MoPair::dress_grid`](crate::mo_factors::MoPair::dress_grid));
 //! - the pair loop forms `g_i` in blocks of whole right orbitals
-//!   (`pair_grid`); the energy loops fan their pair arithmetic out over the same
-//!   blocks (`pair_tiles`), and fold each `i`'s pair values in ascending `j`.
+//!   (`pair_grid`).
 //!
 //! A panel that holds part of a block of left orbitals is computed with the
 //! rest of its block and keeps its own part, unless the pair has blocks of its
@@ -32,8 +31,7 @@ use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};
 use ferric_tensors::store::{PanelStore, Panels, Residency, Tier};
 use ndarray::{
-    s, Array2, ArrayBase, ArrayView2, ArrayView3, ArrayViewMut2, Axis, CowArray, DataMut, Ix2,
-    OwnedRepr,
+    s, Array2, ArrayBase, ArrayView2, ArrayView3, ArrayViewMut2, CowArray, DataMut, Ix2, OwnedRepr,
 };
 
 /// Left orbitals per GEMM of the MO transform. A half transform packs the
@@ -1098,100 +1096,6 @@ pub fn ov_pair_loop_signed<'p, T: Send>(
     mut consume: impl FnMut(usize, T),
 ) -> Result<(), FerricError> {
     use rayon::prelude::*;
-    for_each_wave(pos, neg, (nvl, nvr), triangular, wave, |w0, gs| {
-        let parts: Vec<T> = gs
-            .into_par_iter()
-            .enumerate()
-            .map(|(k, g)| task(w0 + k, g.view()))
-            .collect();
-        for (k, r) in parts.into_iter().enumerate() {
-            consume(w0 + k, r);
-        }
-    })
-}
-
-/// One tile of a pair loop: occupied `i` against the right orbitals
-/// `j0..j1`, which lie inside one block of the [`pair_grid`] (the first block
-/// of a triangular loop starts at `i`, not at its edge).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PairTile {
-    /// The left occupied orbital.
-    pub i: usize,
-    /// First right orbital.
-    pub j0: usize,
-    /// One past the last right orbital.
-    pub j1: usize,
-}
-
-/// The tiles of the rows `rows` against `nr` right orbitals of `nvr`
-/// virtuals, in ascending `(i, j0)`: each row cut at the blocks of the
-/// [`pair_grid`] (from `i` when `triangular`). They are the pieces the pair
-/// loop's GEMMs already run in, so they follow the shape only, never the core
-/// count, the panel height or the tier.
-pub fn pair_tiles(
-    rows: std::ops::Range<usize>,
-    nr: usize,
-    nvr: usize,
-    triangular: bool,
-) -> Vec<PairTile> {
-    let grid = pair_grid(nr, nvr);
-    let mut tiles = Vec::new();
-    for i in rows {
-        let lo = if triangular { i.min(nr) } else { 0 };
-        for (j0, j1) in grid.within(lo, nr) {
-            tiles.push(PairTile { i, j0, j1 });
-        }
-    }
-    tiles
-}
-
-/// [`ov_pair_loop_signed`] with the pair arithmetic fanned out over the
-/// [`pair_tiles`] of each wave instead of over its orbitals `i`, so that a
-/// molecule with fewer occupied orbitals than cores still has a job per core.
-/// `tile(i, js, g)` reads the block `g[a, (j − js.start)·nvr + b] = (ia|jb)`,
-/// `j` in `js` (a view into `g_i`), and `consume(i, js, value)` gets the values
-/// in ascending `(i, js.start)` whatever `wave` or the pool: a caller that
-/// folds them in that order has the bits of a loop over whole `g_i`
-/// ([`crate::rimp2::PairSums`]). No block is formed beyond the wave's `g_i`, so
-/// the memory plan is the one of [`ov_pair_loop_signed`].
-pub fn ov_pair_tile_loop_signed<'p, V: Send>(
-    pos: PairFactors<'_, 'p>,
-    neg: Option<PairFactors<'_, 'p>>,
-    (nvl, nvr): (usize, usize),
-    triangular: bool,
-    wave: usize,
-    tile: impl Fn(usize, std::ops::Range<usize>, ArrayView2<'_, f64>) -> V + Sync + Send,
-    mut consume: impl FnMut(usize, std::ops::Range<usize>, V),
-) -> Result<(), FerricError> {
-    use rayon::prelude::*;
-    let nr = pos.right.as_deref().map_or(pos.left.rows(), |r| r.rows());
-    for_each_wave(pos, neg, (nvl, nvr), triangular, wave, |w0, gs| {
-        let tiles = pair_tiles(w0..w0 + gs.len(), nr, nvr, triangular);
-        let values: Vec<V> = tiles
-            .par_iter()
-            .map(|t| {
-                let lo = if triangular { t.i.min(nr) } else { 0 };
-                let g = gs[t.i - w0].slice(s![.., (t.j0 - lo) * nvr..(t.j1 - lo) * nvr]);
-                tile(t.i, t.j0..t.j1, g)
-            })
-            .collect();
-        for (t, v) in tiles.iter().zip(values) {
-            consume(t.i, t.j0..t.j1, v);
-        }
-    })
-}
-
-/// The loop of [`ov_pair_loop_signed`] and [`ov_pair_tile_loop_signed`]: per
-/// wave of occupied orbitals `w0..`, the blocks `g_i` formed (`each(w0, gs)`
-/// reads them), in ascending order of waves.
-fn for_each_wave<'p>(
-    pos: PairFactors<'_, 'p>,
-    neg: Option<PairFactors<'_, 'p>>,
-    (nvl, nvr): (usize, usize),
-    triangular: bool,
-    wave: usize,
-    mut each: impl FnMut(usize, Vec<Array2<f64>>),
-) -> Result<(), FerricError> {
     let nl = pos.left.rows();
     let nr = pos.right.as_deref().map_or(nl, |r| r.rows());
     let pl = pos.left.panel_rows().max(1);
@@ -1223,7 +1127,14 @@ fn for_each_wave<'p>(
             if let Some(n) = neg.as_mut() {
                 n.add_blocks(kl, w0, (-1.0, 1.0), &mut gs)?;
             }
-            each(w0, gs);
+            let parts: Vec<T> = gs
+                .into_par_iter()
+                .enumerate()
+                .map(|(k, g)| task(w0 + k, g.view()))
+                .collect();
+            for (k, r) in parts.into_iter().enumerate() {
+                consume(w0 + k, r);
+            }
             w0 = w1;
         }
     }
@@ -1343,15 +1254,11 @@ impl<'b, 'p> HeldPair<'b, 'p> {
                 w0,
                 scale: (alpha, beta),
             };
-            // The blocks this panel holds whole run together, one GEMM per
-            // `(i, block)`; a block gathered from several panels runs when its
-            // last piece arrives. Each GEMM is the same call at any grouping.
-            let mut whole = Vec::new();
             for (a, b) in grid.within(j0, j1) {
                 let part = br.slice(s![.., (a - j0) * nvr..(b - j0) * nvr]);
                 let (b0, b1) = grid.cover(a, b);
                 if (b0, b1) == (a, b) {
-                    whole.push(((a, b), part));
+                    wave.add(part, (a, b), gs);
                     continue;
                 }
                 let held =
@@ -1361,10 +1268,9 @@ impl<'b, 'p> HeldPair<'b, 'p> {
                 if b == b1 {
                     // Orbitals before the first panel read are stale, and
                     // below every `j_lo` of this wave.
-                    wave.add(&[((b0, b1), held.slice(s![.., ..(b1 - b0) * nvr]))], gs);
+                    wave.add(held.slice(s![.., ..(b1 - b0) * nvr]), (b0, b1), gs);
                 }
             }
-            wave.add(&whole, gs);
         }
         Ok(())
     }
@@ -1405,35 +1311,22 @@ struct PairWave<'a> {
 }
 
 impl PairWave<'_> {
-    /// Add the right orbitals of each `((a, b), right)`, a run of whole
-    /// blocks of the grid (`right` holds the orbitals `[a, b)`, ascending and
-    /// apart), to every `g_i`: one GEMM per `(i, block)`, all of them at once.
-    /// They write disjoint columns of the `g_i`.
-    fn add(&self, blocks: &[((usize, usize), ArrayView2<'_, f64>)], gs: &mut [Array2<f64>]) {
+    /// Add the right orbitals `[a, b)`, inside one block of the grid, to every
+    /// `g_i`.
+    fn add(&self, right: ArrayView2<'_, f64>, (a, b): (usize, usize), gs: &mut [Array2<f64>]) {
         use rayon::prelude::*;
         let PairShape { nvl, nvr, .. } = self.shape;
         let ((i0, left), (alpha, beta)) = (&self.left, self.scale);
-        let mut jobs = Vec::new();
-        for (k, g) in gs.iter_mut().enumerate() {
+        gs.par_iter_mut().enumerate().for_each(|(k, g)| {
             let i = self.w0 + k;
             let lo = self.shape.j_lo(i);
-            let (mut rest, mut at) = (g.view_mut(), 0);
-            for (n, &((a, b), _)) in blocks.iter().enumerate() {
-                let from = lo.max(a);
-                if from >= b {
-                    continue;
-                }
-                let (c0, c1) = ((from - lo) * nvr, (b - lo) * nvr);
-                let (_, tail) = rest.split_at(Axis(1), c0 - at);
-                let (out, tail) = tail.split_at(Axis(1), c1 - c0);
-                (rest, at) = (tail, c1);
-                jobs.push((i, n, from, out));
+            let from = lo.max(a);
+            if from >= b {
+                return;
             }
-        }
-        jobs.into_par_iter().for_each(|(i, n, from, mut out)| {
-            let ((a, b), right) = blocks[n];
             let b_i = left.slice(s![.., (i - i0) * nvl..(i - i0 + 1) * nvl]);
             let b_r = right.slice(s![.., (from - a) * nvr..(b - a) * nvr]);
+            let mut out = g.slice_mut(s![.., (from - lo) * nvr..(b - lo) * nvr]);
             pair_gemm(alpha, &b_i, &b_r, (from, nvr), beta, &mut out);
         });
     }
@@ -1879,42 +1772,6 @@ mod tests {
                 assert!(got == want, "{tier:?}, pair loop, panels of {panel_rows}");
             }
         }
-    }
-
-    /// The tiles of a pair loop cover each pair once, in ascending order, each
-    /// inside one block of the pair grid, whatever the rows asked for; and they
-    /// are the blocks of the grid, so they follow the shape only.
-    #[test]
-    fn pair_tiles_cover_each_pair_once_in_grid_blocks() {
-        for (nl, nr, nvr, triangular) in [
-            (5, 5, 87, true),
-            (7, 7, 130, true),
-            (4, 6, 130, false),
-            (3, 9, 400, false),
-            (1, 1, 5, true),
-        ] {
-            let block = pair_grid(nr, nvr).block();
-            let tiles = pair_tiles(0..nl, nr, nvr, triangular);
-            let mut seen = vec![vec![0u8; nr]; nl];
-            for t in &tiles {
-                assert!(t.j0 < t.j1 && t.j1 <= nr, "{t:?}");
-                assert_eq!(t.j0 / block, (t.j1 - 1) / block, "{t:?} crosses a block");
-                (t.j0..t.j1).for_each(|j| seen[t.i][j] += 1);
-            }
-            assert!(tiles
-                .windows(2)
-                .all(|w| (w[0].i, w[0].j0) < (w[1].i, w[1].j0)));
-            for (i, row) in seen.iter().enumerate() {
-                for (j, &n) in row.iter().enumerate() {
-                    assert_eq!(n, u8::from(!triangular || j >= i), "pair ({i}, {j})");
-                }
-            }
-            // A wave's tiles are the same as the run's, row for row.
-            let rows = pair_tiles(1..nl, nr, nvr, triangular);
-            assert!(rows.iter().all(|t| tiles.contains(t)));
-        }
-        // More tiles than orbitals where the grid has several blocks.
-        assert!(pair_tiles(0..5, 5, 87, true).len() > 5);
     }
 
     /// Dressing MO rows transformed elsewhere gives the bits of the AO stream.

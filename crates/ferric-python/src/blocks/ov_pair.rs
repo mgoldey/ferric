@@ -185,33 +185,6 @@ pub(super) fn ri_ov_pair_blocks<'py>(
         .collect())
 }
 
-/// The tiles `(i, j0, j1)` of the RI-MP2 and U-RI-MP2 pair-energy loops
-/// ([`ferric_mp2::mo_factors::pair_tiles`]) for `nocc` occupied orbitals
-/// against `nocc_right` (default `nocc`): the pairs `(i, j)`, `j0 <= j < j1`,
-/// are one block of the pair grid (one GEMM `B_i^T B[:, j0*nvir_right :
-/// j1*nvir_right]`) and one job of the pair arithmetic, in the order the loops
-/// fold them. `triangular` keeps `j >= i`. The blocks depend on `nvir_right`
-/// (default `nvir`) only: never on the core count, the memory or the tier.
-#[pyfunction]
-#[pyo3(signature = (nocc, nvir, nocc_right=None, nvir_right=None, triangular=true))]
-pub(super) fn ri_pair_tiles(
-    nocc: usize,
-    nvir: usize,
-    nocc_right: Option<usize>,
-    nvir_right: Option<usize>,
-    triangular: bool,
-) -> Vec<(usize, usize, usize)> {
-    ferric_mp2::mo_factors::pair_tiles(
-        0..nocc,
-        nocc_right.unwrap_or(nocc),
-        nvir_right.unwrap_or(nvir),
-        triangular,
-    )
-    .into_iter()
-    .map(|t| (t.i, t.j0, t.j1))
-    .collect()
-}
-
 /// `ln det eps_k - tr(eps_k - I)` per frequency of the spin-summed dRPA,
 /// `eps(iw) = I + sum_s B_s S_s(w)^2 B_s^T`, `S^2 = 2 e_ia/(w^2 + e_ia^2)`,
 /// over occupied panels (`ferric_rpa::u_b_ov_store::u_trace_log_summands`).
