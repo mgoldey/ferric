@@ -28,7 +28,7 @@ use rayon::prelude::*;
 use crate::becke::{BeckeGradScratch, BeckeScratch, BeckeTable, PartitionScheme};
 use crate::lebedev::lebedev;
 use crate::prune::{angular_orders_for_atom, PruneScheme};
-use crate::radial::treutler_ahlrichs_m4;
+use crate::radial::{treutler_ahlrichs_m4, treutler_ahlrichs_m4_scaled, treutler_ahlrichs_xi};
 
 /// Below this many points, run the Becke-weight pass serially. Rayon
 /// spawn/join/steal overhead dominates on small (e.g. free-atom SAD) grids —
@@ -435,6 +435,34 @@ pub fn build_atomic_grid(mol: &Molecule, cfg: &AtomicGridConfig) -> Vec<GridPoin
     apply_weight_cut(weigh_points(mol, &pre, cfg.partition), cut)
 }
 
+/// [`build_atomic_grid`] with one radial scale for every atom: the largest
+/// [`treutler_ahlrichs_xi`] among the molecule's elements.
+///
+/// For integrands that weight the far tail, such as `ρ r³`. The Becke cell of a
+/// compact atom owns a share of far space, and with its own scale its shells
+/// end before the density of a diffuse neighbour does: in LiH the 75 shells of
+/// H reach 18 Bohr and the Li volume (aug-cc-pVDZ) is 1.4e-3 low. The number of
+/// points does not change. The scale depends on the elements only, so every
+/// point still moves rigidly with its atom.
+///
+/// # Panics
+///
+/// As [`build_atomic_grid`].
+pub fn build_atomic_grid_common_scale(mol: &Molecule, cfg: &AtomicGridConfig) -> Vec<GridPoint> {
+    let cut = active_weight_cut(cfg);
+    let xi = largest_radial_scale(mol);
+    let pre = flat_quadrature_points_scaled(mol, cfg, |_| xi);
+    apply_weight_cut(weigh_points(mol, &pre, cfg.partition), cut)
+}
+
+/// The largest [`treutler_ahlrichs_xi`] among the elements of `mol`.
+fn largest_radial_scale(mol: &Molecule) -> f64 {
+    mol.atoms
+        .iter()
+        .map(|a| treutler_ahlrichs_xi(a.z))
+        .fold(0.0, f64::max)
+}
+
 /// The active weight cutoff of `cfg`: `Ok(None)` when off (`weight_cut` unset
 /// or `Some(0.0)`), `Ok(Some(cut))` with a finite `cut > 0` when on, and `Err`
 /// for a negative, NaN or infinite cutoff (config honesty: an invalid cutoff is
@@ -551,11 +579,20 @@ pub fn atomic_quadrature_points(
 /// [`atomic_quadrature_points`] before any weight cutoff: every (atom, shell,
 /// angular point) of the flat grid.
 fn flat_quadrature_points(mol: &Molecule, cfg: &AtomicGridConfig) -> Vec<(usize, [f64; 3], f64)> {
+    flat_quadrature_points_scaled(mol, cfg, treutler_ahlrichs_xi)
+}
+
+/// [`flat_quadrature_points`] with the radial scale of element `z` given by `xi`.
+fn flat_quadrature_points_scaled(
+    mol: &Molecule,
+    cfg: &AtomicGridConfig,
+    xi: impl Fn(i32) -> f64,
+) -> Vec<(usize, [f64; 3], f64)> {
     let (lebedev_pts, lebedev_w) = lebedev(cfg.n_angular);
     let mut pre: Vec<(usize, [f64; 3], f64)> =
         Vec::with_capacity(mol.atoms.len() * cfg.n_radial * lebedev_pts.len());
     for (a_idx, atom) in mol.atoms.iter().enumerate() {
-        let (rs, ws) = treutler_ahlrichs_m4(atom.z, cfg.n_radial);
+        let (rs, ws) = treutler_ahlrichs_m4_scaled(xi(atom.z), cfg.n_radial);
         for (r, w_r) in rs.iter().zip(ws.iter()) {
             for (pt, w_l) in lebedev_pts.iter().zip(lebedev_w.iter()) {
                 let xyz = [
@@ -1033,6 +1070,30 @@ pub fn build_response_grid(
     build_response_grid_unchecked(mol, cfg, npts)
 }
 
+/// [`ResponseGrid`] whose points are [`build_atomic_grid_common_scale`]`(mol,
+/// cfg)`, bit for bit. The common scale does not depend on the positions, so
+/// the weight derivatives are those of any grid that rides on its atoms.
+///
+/// # Errors
+///
+/// A pruned `cfg` (the common-scale grid is flat), an invalid
+/// `cfg.weight_cut`, or a grid over the budget.
+pub fn build_response_grid_common_scale(
+    mol: &Molecule,
+    cfg: &AtomicGridConfig,
+) -> Result<ResponseGrid, FerricError> {
+    if cfg.prune.is_some() {
+        return Err(FerricError::General(
+            "build_response_grid_common_scale: the common-scale grid is not pruned".into(),
+        ));
+    }
+    weight_cut_threshold(cfg)?;
+    let npts = uncut_point_count(mol, cfg, None)?;
+    response_grid_plan(npts, mol.atoms.len()).check()?;
+    let xi = largest_radial_scale(mol);
+    response_grid_from_points(mol, cfg, flat_quadrature_points_scaled(mol, cfg, |_| xi))
+}
+
 /// [`build_response_grid`] with the plan already checked; `npts` is the uncut
 /// point count.
 ///
@@ -1046,8 +1107,16 @@ fn build_response_grid_unchecked(
     cfg: &AtomicGridConfig,
     npts: usize,
 ) -> Result<ResponseGrid, FerricError> {
+    response_grid_from_points(mol, cfg, response_staging(mol, cfg, npts)?)
+}
+
+/// The [`ResponseGrid`] of the un-partitioned points `pre`.
+fn response_grid_from_points(
+    mol: &Molecule,
+    cfg: &AtomicGridConfig,
+    pre: Vec<(usize, [f64; 3], f64)>,
+) -> Result<ResponseGrid, FerricError> {
     let cut = weight_cut_threshold(cfg)?;
-    let pre = response_staging(mol, cfg, npts)?;
     let table = BeckeTable::new_for_grad_with(mol, cfg.partition);
     let weigh = |s: &mut BeckeScratch, &(home_atom, xyz, scale): &(usize, [f64; 3], f64)| {
         let weight = scale * table.weight(xyz, home_atom, s);
@@ -1902,6 +1971,60 @@ mod tests {
                 "{prune:?}: weight cut 1e-14 dropped nothing on benzene"
             );
         }
+    }
+
+    /// `∫ e^{−a r²} r³ = 4π/a³` about the Li of LiH, with `a` in the range of
+    /// Li's diffuse primitives. One radial scale for the molecule integrates it;
+    /// H's own scale ends its shells inside the tail.
+    #[test]
+    fn a_common_radial_scale_reaches_a_diffuse_neighbours_tail() {
+        let at = |symbol: &str, z: i32, zpos: f64| Atom {
+            symbol: symbol.into(),
+            z,
+            x: 0.0,
+            y: 0.0,
+            zpos,
+            ghost: false,
+            n_core_ecp: 0,
+        };
+        let lih = Molecule {
+            atoms: vec![at("Li", 3, 0.0), at("H", 1, 3.0)],
+            charge: 0,
+            multiplicity: 1,
+        };
+        let cfg = AtomicGridConfig {
+            n_angular: 590,
+            ..Default::default()
+        };
+        let a = 0.02_f64;
+        let error = |grid: &[GridPoint]| {
+            let sum: f64 = grid
+                .iter()
+                .map(|p| {
+                    let r2: f64 = p.xyz.iter().map(|x| x * x).sum();
+                    p.weight * (-a * r2).exp() * r2.powf(1.5)
+                })
+                .sum();
+            (sum * a.powi(3) / (4.0 * std::f64::consts::PI) - 1.0).abs()
+        };
+        let common = build_atomic_grid_common_scale(&lih, &cfg);
+        let own = build_atomic_grid(&lih, &cfg);
+        // Python prototype of the same rules: 4.4e-7 and 1.3e-2.
+        assert!(error(&common) < 1e-6, "{:e}", error(&common));
+        assert!(error(&own) > 5e-3, "{:e}", error(&own));
+        assert_eq!(common.len(), own.len());
+
+        // The gradient's grid is the energy's, bit for bit.
+        let key = |p: &GridPoint| (p.xyz.map(f64::to_bits), p.weight.to_bits(), p.home_atom);
+        let rg = build_response_grid_common_scale(&lih, &cfg).unwrap();
+        assert!(rg.points.iter().map(key).eq(common.iter().map(key)));
+
+        // One element: the common scale is the atom's own.
+        let (c, o) = (
+            build_atomic_grid_common_scale(&h2(), &cfg),
+            build_atomic_grid(&h2(), &cfg),
+        );
+        assert!(c.iter().map(key).eq(o.iter().map(key)));
     }
 
     /// Meta-GGA functionals (and only they) get the finer default grid.

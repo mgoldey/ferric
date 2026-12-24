@@ -163,6 +163,13 @@ pub fn preflight_hirshfeld_grid_scan_reserved(
 /// angle in the region `r³` weights up — which is exactly why the XC grid's
 /// 110 is not a safe default here even though it is for the energy.
 ///
+/// The volumes build it with [`ferric_dft::grid::build_atomic_grid_common_scale`]:
+/// every atom's shells take the largest radial scale among the elements, so a
+/// compact atom's Becke cell reaches as far as a diffuse neighbour's density.
+/// With per-element scales the Li volume of LiH/aug-cc-pVDZ was 1.4e-3 low; now
+/// it is within 3e-6 of 300 shells, at the same number of points (Python
+/// prototype, PBE). The table above was measured with per-element scales.
+///
 /// Cost: 5.4x the XC grid's point count on CH3OH, once per volume call (a
 /// post-SCF property, not an SCF iteration), against a 6300x accuracy gain.
 pub fn hirshfeld_volume_grid_config() -> ferric_dft::grid::AtomicGridConfig {
@@ -288,10 +295,10 @@ impl Promolecule {
 /// [`SlaterProatom::for_atom`] (single exponential; valence shells for an ECP
 /// atom).
 ///
-/// Integrated on the **atom-centred Becke–Lebedev grid** — the same
-/// [`ferric_dft::grid::build_atomic_grid`] quadrature [`hirshfeld_charges`]
-/// uses, with the home-atom Becke factor already folded into each point's
-/// weight. The grid is radially dense at every nucleus and carries the
+/// Integrated on the **atom-centred Becke–Lebedev grid** of
+/// [`ferric_dft::grid::build_atomic_grid_common_scale`] (every atom's shells
+/// take the molecule's largest radial scale), with the home-atom Becke factor
+/// already folded into each point's weight. The grid is radially dense at every nucleus and carries the
 /// molecular point group, so symmetry-equivalent atoms integrate identically.
 ///
 /// MEASURED against the dense (200, 590) Becke reference in
@@ -323,10 +330,10 @@ pub fn atomic_effective_volumes_hirshfeld(
     proatom: Option<&ProatomProvider>,
 ) -> Result<Vec<f64>, FerricError> {
     use ferric_dft::ao_grid::eval_basis_on_points;
-    use ferric_dft::grid::build_atomic_grid;
+    use ferric_dft::grid::build_atomic_grid_common_scale;
 
     let natoms = mol.atoms.len();
-    let grid = build_atomic_grid(mol, &hirshfeld_volume_grid_config());
+    let grid = build_atomic_grid_common_scale(mol, &hirshfeld_volume_grid_config());
     let npts = grid.len();
 
     let nbf = density.nrows();
@@ -656,7 +663,7 @@ pub fn hirshfeld_volume_gradient(
     proatom: Option<&ProatomProvider>,
     de_dv: &[f64],
 ) -> Result<Array2<f64>, FerricError> {
-    use ferric_dft::grid::{build_response_grid, response_grid_bytes};
+    use ferric_dft::grid::{build_response_grid_common_scale, response_grid_bytes};
     use ferric_integrals::ao_grid::{collect_shells, eval_shell_and_grad};
 
     const LABEL: &str = "hirshfeld_volume_gradient";
@@ -693,7 +700,7 @@ pub fn hirshfeld_volume_gradient(
 
     // The energy's points and weights, bit for bit, with each weight's
     // nuclear derivative available per point.
-    let grid = build_response_grid(mol, &hirshfeld_volume_grid_config())?;
+    let grid = build_response_grid_common_scale(mol, &hirshfeld_volume_grid_config())?;
     let npts = grid.points.len();
     let chunk = HIRSHFELD_GRAD_CHUNK_POINTS;
     let chunk_starts: Vec<usize> = (0..npts).step_by(chunk).collect();
@@ -887,7 +894,8 @@ pub fn hirshfeld_volume_density_derivative(
         .collect();
     let nbf: usize = shell_nf.iter().sum();
 
-    let grid = ferric_dft::grid::build_atomic_grid(mol, &hirshfeld_volume_grid_config());
+    let grid =
+        ferric_dft::grid::build_atomic_grid_common_scale(mol, &hirshfeld_volume_grid_config());
     let npts = grid.len();
     let chunk = HIRSHFELD_GRAD_CHUNK_POINTS;
     let chunk_starts: Vec<usize> = (0..npts).step_by(chunk).collect();

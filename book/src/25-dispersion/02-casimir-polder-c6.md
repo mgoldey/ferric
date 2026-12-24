@@ -255,11 +255,37 @@ The TS hydrogen polarizability would be high by the same fraction and its
 $C_6$ by twice that.
 
 The integral must also reach far enough. The quadrature is the 75-shell
-Treutler–Ahlrichs radial rule with 590 Lebedev points per shell, which has no
-outer edge. For H, Li, C and O it agrees with 400 shells to
-$1.1\times10^{-6}$ relative. A grid that ends 6 Bohr from the atom loses
-2.3% of carbon and 24% of lithium at PBE/aug-cc-pVDZ, and that does not cancel for an atom inside a molecule. MBD@rsSCS uses the same
-volumes (@sec:mbd-gradient-scf-density).
+Treutler–Ahlrichs radial rule with 590 Lebedev points per shell. Its shell
+radii are proportional to an element's scale, and every atom of the molecule
+takes the largest one, because the Becke cell of a compact atom holds part of a
+diffuse neighbour's tail. In LiH, H's own scale would end its shells near 18
+Bohr and leave the Li volume 0.14% low in aug-cc-pVDZ; with the common scale it
+is within $3\times10^{-6}$ of 300 shells. The number of points is the same.
+The scale depends on the elements and not on the geometry, so the volumes stay
+smooth. MBD@rsSCS uses the same volumes (@sec:mbd-gradient-scf-density).
+
+How much do these two errors matter? It depends on how diffuse the free atom
+is, and they do not cancel in the ratio, because the atom in the molecule is
+compact. This is the error a floor of $10^{-12}$ and a box ending 6 Bohr from
+the nucleus make in the volumes (spin-polarised atoms, PBE):
+
+| Volume | Cause | cc-pVDZ | aug-cc-pVDZ |
+|---|---|---|---|
+| free H | floor, compact proatom | −0.12% | −4.0% |
+| free H | 6 Bohr box | −0.06% | −3.0% |
+| free C | 6 Bohr box | −0.02% | −2.3% |
+| free O | 6 Bohr box | $-7\times10^{-8}$ | −0.83% |
+| free Li | 6 Bohr box | −23% | −24% |
+| H in H$_2$ | floor, SCF proatom | $-7\times10^{-8}$ | $-6\times10^{-7}$ |
+| H in H$_2$ | 6 Bohr box | −0.03% | −1.1% |
+| C in CH$_4$ | 6 Bohr box | $-9\times10^{-7}$ | −0.14% |
+| Li in LiH | 6 Bohr box | −8.6% | −8.0% |
+
+ferric had both until December 2026. The floor alone raised the TS $C_6$ of
+H$_2$ by 8.5% in aug-cc-pVDZ and by 0.24% in cc-pVDZ. The box changed the MBD
+energy of LiH/cc-pVDZ from $-2.34\times10^{-4}$ to $-1.92\times10^{-4}$ Ha;
+boxes ending at 8, 10, 12 and 14 Bohr give $-2.276$, $-2.333$, $-2.343$ and
+$-2.344\times10^{-4}$ Ha.
 
 > **Verified equation @eq:ts-volume-ratio** · the volume scaling, and where it is a model
 >
@@ -440,8 +466,6 @@ script.
   coefficient with a warning; no value is substituted.
 - These coefficients feed exports and analysis; no dispersion energy in
   ferric sums $-C_6^{AB}/R^6$ from them.
-- The free-atom volume of hydrogen is too small in diffuse bases, so its TS
-  ratio is too large (0.6% in aug-cc-pVDZ, @sec:casimir-polder-c6-volume-ratio).
 
 ## Sources {#casimir-polder-c6-sources}
 

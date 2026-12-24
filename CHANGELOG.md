@@ -15,6 +15,12 @@ the files only.
 
 ### Changed
 
+- **TS and MBD volume ratios are converged in the density tail, and smooth.** The
+  Hirshfeld volumes of the molecule and of the free atoms come from one
+  atom-centred grid. Before, a density floor cut the free hydrogen atom (4% of
+  its volume in PBE/aug-cc-pVDZ, 0.1% in cc-pVDZ), a box ending 6 Bohr from the
+  atoms cut the MBD volumes (free Li 24%), and that box made steps of about
+  1e-7 Ha in the MBD energy as atoms moved.
 - **Meta-GGA ground states run on a 150 x 434 grid (was 75 x 302).** SCAN,
   r2SCAN, TPSS and their hybrids now have one default grid, the one TDDFT
   already used, in the SCF, its gradient and Hessian, RPA/GW references and

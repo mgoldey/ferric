@@ -538,8 +538,8 @@ fn distinct_z(mol: &Molecule) -> Vec<i32> {
 /// ρ r³ either.
 fn n_electrons_on_volume_grid(mol: &Molecule, bs: &BasisSet, d: &Array2<f64>) -> f64 {
     use ferric_dft::ao_grid::eval_basis_on_points;
-    use ferric_dft::grid::build_atomic_grid;
-    let grid = build_atomic_grid(mol, &hirshfeld_volume_grid_config());
+    use ferric_dft::grid::build_atomic_grid_common_scale;
+    let grid = build_atomic_grid_common_scale(mol, &hirshfeld_volume_grid_config());
     let points: Vec<[f64; 3]> = grid.iter().map(|g| g.xyz).collect();
     let chi = eval_basis_on_points(mol, bs, &points).expect("chi on the Becke grid");
     let d_chi = d.dot(&chi);
@@ -908,8 +908,8 @@ fn anchor_row(basis_name: &str) {
 /// about the quadrature and not a tautology.
 fn weight_one_volume_on_the_production_grid(mol: &Molecule, bs: &BasisSet, d: &Array2<f64>) -> f64 {
     use ferric_dft::ao_grid::eval_basis_on_points;
-    use ferric_dft::grid::build_atomic_grid;
-    let grid = build_atomic_grid(mol, &hirshfeld_volume_grid_config());
+    use ferric_dft::grid::build_atomic_grid_common_scale;
+    let grid = build_atomic_grid_common_scale(mol, &hirshfeld_volume_grid_config());
     let points: Vec<[f64; 3]> = grid.iter().map(|g| g.xyz).collect();
     let chi = eval_basis_on_points(mol, bs, &points).expect("chi");
     let d_chi = d.dot(&chi);

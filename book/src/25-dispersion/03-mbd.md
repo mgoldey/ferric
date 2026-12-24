@@ -541,7 +541,9 @@ $v_A = \sum_gW_g\,w_A(\mathbf r_g)\rho(\mathbf r_g)|\mathbf r_g - \mathbf R_A|^3
 with Hirshfeld weights $w_A = \rho^0_A/\sum_C\rho^0_C$, are the ones of the
 TS $C_6$ path (@sec:casimir-polder-c6-volume-ratio), for the molecule and for
 the free atoms, which are cached per element. Each grid point sits at a fixed
-offset from one nucleus and $W_g$ is its Becke weight. Points move with their
+offset from one nucleus and $W_g$ is its Becke weight. The offsets depend on
+the elements of the molecule only (one radial scale for all atoms,
+@sec:casimir-polder-c6-volume-ratio). Points move with their
 atoms and none appears or disappears, so the energy is a smooth function of
 the nuclear positions. With
 $c_A = (\partial E/\partial\varrho_A)/v_A^{\mathrm{free}}$,
