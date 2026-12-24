@@ -14,8 +14,7 @@
 //! and `K_{ia,jb} = (ia| f_αα + f_αβ |jb)` is the singlet XC-kernel block
 //! (PySCF `get_ab`'s `iajb`). With real orbitals `(ia|f_xc|jb) = (ia|f_xc|bj)`,
 //! so the same block enters A and B. It is built by
-//! [`ferric_dft::lr_kernel::fxc_ov_block`] — the SAME code the
-//! PySCF-validated `ferric_gw::tddft::run_tda_dft` uses — and the functional
+//! [`ferric_dft::lr_kernel::fxc_ov_block`], and the functional
 //! gate [`ferric_dft::lr_kernel::resolve_response_xc`] hard-refuses every
 //! functional without a complete kernel (VV10); τ-only meta-GGAs (SCAN /
 //! r2SCAN / TPSS) take the τ kernel. There is no kernel-less DFT path: a KS
@@ -1259,10 +1258,8 @@ pub(crate) fn build_b_matrix(
 /// ```
 ///
 /// with `|X|² − |Y|² = 1` (TDA: `Y = 0`, `|X| = 1`). The `√2` is the singlet
-/// spin-adaptation factor — the same one `ferric_gw::tddft` and `bse.rs` use,
-/// both cross-checked against PySCF's `oscillator_strength`. This helper
-/// previously omitted it (so TDA `f` was half PySCF's) and fed the Casida
-/// branch an un-normalized `(A−B)^{1/2} Z`; both are fixed here.
+/// spin-adaptation factor — the same one ferric-gw's `bse.rs` uses,
+/// both cross-checked against PySCF's `oscillator_strength`.
 #[allow(clippy::too_many_arguments)]
 fn oscillator_strengths(
     obs: &PreparedBasis,

@@ -13,6 +13,7 @@
 //! 27.7 nodes (the prototype's `radial_scheme.py`). The constants live here
 //! and nowhere else.
 
+use ferric_quadrature::gauss_legendre;
 use std::sync::OnceLock;
 
 /// Window half-width in units of `1/√p` (Gauss–Legendre windows).
@@ -53,39 +54,6 @@ impl Default for RadialRule {
 }
 
 type Rule = (Vec<f64>, Vec<f64>);
-
-/// Gauss–Legendre on [−1, 1] (Newton on the three-term recurrence, then one
-/// polishing step).
-fn gauss_legendre(n: usize) -> Rule {
-    let mut x = vec![0.0; n];
-    let mut w = vec![0.0; n];
-    let nf = n as f64;
-    for i in 0..n {
-        let mut z = (std::f64::consts::PI * (i as f64 + 0.75) / (nf + 0.5)).cos();
-        let mut pp = 0.0;
-        let mut polish = false;
-        for _ in 0..100 {
-            let (mut p1, mut p2) = (1.0_f64, 0.0_f64);
-            for j in 0..n {
-                let p3 = p2;
-                p2 = p1;
-                p1 = ((2 * j + 1) as f64 * z * p2 - j as f64 * p3) / (j + 1) as f64;
-            }
-            pp = nf * (z * p1 - p2) / (z * z - 1.0);
-            let z1 = z;
-            z = z1 - p1 / pp;
-            if polish {
-                break;
-            }
-            if (z - z1).abs() < 1e-15 {
-                polish = true;
-            }
-        }
-        x[i] = -z;
-        w[i] = 2.0 / ((1.0 - z * z) * pp * pp);
-    }
-    (x, w)
-}
 
 /// Gauss–Hermite (weight e^{−x²}) nodes, weights MULTIPLIED by e^{x²} (the
 /// envelope stays explicit in the integrand). Numerical Recipes `gauher`
@@ -136,17 +104,7 @@ fn gauss_hermite(n: usize) -> Rule {
 fn gl_table(n: usize) -> &'static Rule {
     static T: OnceLock<Vec<Rule>> = OnceLock::new();
     assert!((1..=MAX_NODES).contains(&n), "Gauss-Legendre n = {n}");
-    &T.get_or_init(|| {
-        (0..=MAX_NODES)
-            .map(|k| {
-                if k == 0 {
-                    (vec![], vec![])
-                } else {
-                    gauss_legendre(k)
-                }
-            })
-            .collect()
-    })[n]
+    &T.get_or_init(|| (0..=MAX_NODES).map(gauss_legendre).collect())[n]
 }
 
 fn gh_table(n: usize) -> &'static Rule {

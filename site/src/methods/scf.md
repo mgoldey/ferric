@@ -1906,8 +1906,9 @@ from it. `guess_projection` picks how the projection is done:
 
 `S_bb⁻¹` is the lindep-filtered pseudo-inverse from the canonical
 orthogonalizer. A secondary basis missing an element, a mismatched ECP core
-count, or a projected occupied space that is near-singular in the target
-basis are errors. A secondary basis larger than the target is allowed, with
+count, or projected occupied orbitals that are linearly dependent in the
+target basis to double precision are errors; nearly dependent ones get a
+warning. A secondary basis larger than the target is allowed, with
 a warning. The guess is refused with `symmetry = true` and on periodic
 systems. An explicit starting density or MOs take precedence, as they
 do over `guess = "minao"`. With `guess_basis` set, `guess = "minao" | "sad" |

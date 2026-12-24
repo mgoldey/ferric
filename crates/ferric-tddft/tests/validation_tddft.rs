@@ -13,7 +13,7 @@
 //! identifiers, and — the part that dominated the older library comparison —
 //! the response `(pq|rs)` built by the SAME Coulomb-metric RI over the SAME aux
 //! (`get_ab` with `ao2mo.general` replaced). So the RI error that set the
-//! 3e-3 / 3e-2 eV bars in `ferric-gw/tests/tda_dft_vs_pyscf.rs` cancels here,
+//! 3e-3 / 3e-2 eV bars in `tda_water_vs_pyscf.rs` cancels here,
 //! and what remains is SCF convergence and grid round-off.
 //!
 //! ASSUMPTION (to be confirmed by the first run, then tightened): the residual
@@ -42,16 +42,10 @@
 //! * `(c)` Casida vs TDA must differ (lowest root: Casida strictly below TDA by
 //!   more than the tolerance, on both sides) — catches a B matrix that is
 //!   silently zero, or the Casida arm falling through to TDA.
-//! * `(a)` anchor: `run_tddft` TDA equals `ferric_gw::tddft::run_tda_dft` (the
-//!   PySCF-validated library path; at HF, bit-identical to CIS per its own
-//!   anchor) — for HF, PBE and B3LYP — to 1e-8 Ha. Both use the shared
-//!   `ferric_dft::lr_kernel` block, so this pins the A-matrix assembly and
-//!   c_HF resolution of THIS driver against the validated one, independent of
-//!   PySCF.
 //!
 //! # Both solvers
 //!
-//! Every PySCF case and the library anchor run through BOTH eigensolvers,
+//! Every PySCF case runs through BOTH eigensolvers,
 //! `TddftSolver::Dense` and the matrix-free `TddftSolver::Davidson`, against
 //! the same bars: the Davidson route is an independent construction of the
 //! same roots (products instead of matrices, iterative instead of `eigh`).
@@ -519,70 +513,6 @@ fn h2co_augdz_b3lyp_same_grid_tda_keeps_the_density_tail() {
         "formaldehyde/aug-cc-pvdz/B3LYP on the reference grid: max |dOmega| {max_dev:.3e} eV \
          >= {SAME_GRID_BAR_EV:.0e} eV — the V_xc density floor is cutting the diffuse tail"
     );
-}
-
-/// (a) Anchor against the PySCF-validated library path, independent of any
-/// external reference: `run_tddft` TDA must reproduce
-/// `ferric_gw::tddft::run_tda_dft` (same reference, same RI aux, same
-/// grid, shared f_xc block). At HF that path is bit-identical to `run_cis_tda`
-/// (its own anchor), so this is also the CIS check.
-///
-/// The two drivers build their RI tensors through different code (`build_b_tensors`
-/// here, `mo_b::build_full_b` there), so agreement is to round-off, not bits:
-/// 1e-8 Ha is ~3e-7 eV, far below anything physical and far above round-off.
-#[test]
-#[ignore = "validation: TDA-DFT / TDDFT"]
-fn tda_matches_the_validated_library_tda_path() {
-    use ferric_gw::tddft::{run_tda_dft, TdaDftConfig};
-    let refj = load_ref("water", "6-31g");
-    for (xc, solver) in [None, Some("PBE"), Some("B3LYP"), Some("r2SCAN")]
-        .into_iter()
-        .flat_map(|xc| SOLVERS.map(|s| (xc, s)))
-    {
-        let s = setup(&refj, xc);
-        let ours = run(&s, xc, TddftMethod::Tda, 10, solver);
-        let lib = run_tda_dft(
-            &s.mol,
-            &s.obs,
-            &s.dfbs,
-            Operator::coulomb(),
-            &s.scf,
-            xc,
-            &TdaDftConfig {
-                grid: Some(reference_grid()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(lib.fxc_included, xc.is_some());
-        assert!((lib.c_hf - ours.c_hf).abs() < 1e-15, "{xc:?}: c_HF differs");
-        let mut max_d = 0.0_f64;
-        for (k, w) in ours.excitation_energies.iter().enumerate() {
-            let d = (w - lib.omega[k]).abs();
-            max_d = max_d.max(d);
-        }
-        println!("{xc:?}: run_tddft vs run_tda_dft max |dOmega| = {max_d:.2e} Ha");
-        assert!(
-            max_d < 1e-8,
-            "{xc:?}: user-facing TDA disagrees with the validated library TDA by {max_d:.2e} Ha"
-        );
-        // Oscillator strengths share the PySCF convention (sqrt(2) factor).
-        for k in 0..ours.oscillator_strengths.len() {
-            let d = (ours.oscillator_strengths[k] - lib.oscillator_strength[k]).abs();
-            // Degenerate pairs can rotate; only compare where the library's
-            // neighbours are well separated.
-            let lo = k == 0 || lib.omega[k] - lib.omega[k - 1] > 1e-4;
-            let hi = k + 1 >= lib.omega.len() || lib.omega[k + 1] - lib.omega[k] > 1e-4;
-            if lo && hi {
-                assert!(
-                    d < 1e-6,
-                    "{xc:?} state {k}: f {} vs library {}",
-                    ours.oscillator_strengths[k],
-                    lib.oscillator_strength[k]
-                );
-            }
-        }
-    }
 }
 
 /// (d) The meta-GGA response default grid

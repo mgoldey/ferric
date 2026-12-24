@@ -1009,39 +1009,22 @@ pub(crate) fn semicanonical_rotation(
     Ok((u, eps))
 }
 
-/// Löwdin (symmetric) re-orthonormalisation `C (CᵀSC)^{-1/2}`: the orthonormal
-/// set closest to `C`.
+/// Orthonormal orbitals from what DIIS on the MO coefficients returned:
+/// `C (CᵀSC)^{-1/2}`, the orthonormal set closest to `C`.
 ///
-/// Needed after DIIS extrapolation. DIIS on the MO coefficients returns a
-/// LINEAR COMBINATION of coefficient matrices, which is not orthonormal. The
-/// energy of a non-orthonormal `C` (non-idempotent `D = 2C_oC_oᵀ`) is not a
-/// determinant energy, and the analytic orbital gradient assumes
-/// orthonormality. Measured with a faithful emulation of this solver
-/// (`scripts/oo_mp2_stationarity_proto.py solve`): without this step the
+/// DIIS returns a LINEAR COMBINATION of coefficient matrices, which is not
+/// orthonormal. The energy of a non-orthonormal `C` (non-idempotent
+/// `D = 2C_oC_oᵀ`) is not a determinant energy, and the analytic orbital
+/// gradient assumes orthonormality. Measured with a faithful emulation of this
+/// solver (`scripts/oo_mp2_stationarity_proto.py solve`): without this step the
 /// converged `C` is off orthonormality by 4.9e-5 (H2/cc-pVDZ) to 2.4e-5
 /// (NH3/6-31G), which moved the converged energy by up to 7.8e-5 Ha.
-pub(crate) fn lowdin_orthonormalize(
+pub(crate) fn orthonormalize_extrapolated(
     c: &Array2<f64>,
     s: &Array2<f64>,
 ) -> Result<Array2<f64>, FerricError> {
-    use ndarray_linalg::{Eigh, UPLO};
-    let m = c.t().dot(s).dot(c);
-    let sym = 0.5 * (&m + &m.t());
-    let (w, v) = sym
-        .eigh(UPLO::Lower)
-        .map_err(|e| FerricError::General(format!("OO-RI-MP2 Löwdin eigh: {e}")))?;
-    let mut v_scaled = v.clone();
-    for (k, wk) in w.iter().enumerate() {
-        if wk.is_nan() || *wk <= 0.0 {
-            return Err(FerricError::General(format!(
-                "OO-RI-MP2 Löwdin: MO metric CᵀSC is not positive definite (eigenvalue {wk:.3e}); \
-                 the DIIS-extrapolated orbitals are linearly dependent"
-            )));
-        }
-        let f = 1.0 / wk.sqrt();
-        v_scaled.column_mut(k).mapv_inplace(|x| x * f);
-    }
-    Ok(c.dot(&v_scaled.dot(&v.t())))
+    let who = "OO-RI-MP2: DIIS-extrapolated orbitals";
+    Ok(ferric_core::lowdin::lowdin_orthonormalize(c, s, who)?.into_vectors_warning(who))
 }
 
 /// Everything the solver needs at one set of orbitals `c` (the solver's own
@@ -2569,7 +2552,7 @@ pub fn oo_ri_mp2(
     // is the antisymmetric gradient in the MO basis (g_full[a,i] = g[a,i],
     // g_full[i,a] = -g[a,i]).  This ensures the DIIS error has the same shape
     // as the trial vector (C). The extrapolated C is a linear combination and
-    // is Löwdin re-orthonormalised before use (see `lowdin_orthonormalize`).
+    // is Löwdin re-orthonormalised before use (see `orthonormalize_extrapolated`).
     let mut diis = if config.use_diis {
         Some(Diis::new(config.diis_size))
     } else {
@@ -2644,7 +2627,7 @@ pub fn oo_ri_mp2(
             let err_ao = c_new.dot(&g_antisym).dot(&c_new.t());
             c_new = diis_obj.step(&c_new, &err_ao);
             // A linear combination of orbital sets is not orthonormal.
-            c_new = lowdin_orthonormalize(&c_new, &s_ao)?;
+            c_new = orthonormalize_extrapolated(&c_new, &s_ao)?;
         }
 
         // Evaluate energy at the new (possibly DIIS-extrapolated) orbitals

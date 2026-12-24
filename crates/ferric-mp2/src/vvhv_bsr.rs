@@ -506,8 +506,7 @@ pub(crate) const NS_SWITCH_TOL: f64 = 1e-8;
 /// stopped one step before convergence.
 ///
 /// Errors when the iteration has not converged in 100 steps (a near-singular
-/// set; [`crate::lmp2_amplitude::lowdin`] rejects a minimum eigenvalue below
-/// 1e-10, which needs ~40 iterations here). Returns `o^{-1/2}` and the
+/// set: a smallest eigenvalue of 1e-10 needs ~40). Returns `o^{-1/2}` and the
 /// iteration count (products of the polishing step included).
 pub(crate) fn newton_schulz_inv_sqrt(
     o: &Bsr,

@@ -170,7 +170,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `vxc` | $V_{xc}$ matrix elements: LDA, GGA, meta-GGA | S `dft_vxc_matrix_elements_sympy.py`; R ks-semilocal, ks-mgga | `ferric-dft/src/vxc.rs::{semilocal_vxc_closed,semilocal_vxc_polarized}`, `ferric-dft/src/density_on_grid.rs::{eval_density_closed,eval_tau_closed}` | ready |
 | `hybrids` | Global and range-separated hybrids; tuning $\omega$ | R ks-hybrid-rsh *gap* (a proof script is in progress on `docs/derivations-backfill`); D 1.3.2 | `ferric-scf/src/rsh_response.rs::exchange_response`, `ferric-scf/src/omega_tuning.rs::tune_omega` | ready |
 | `vv10` | VV10 nonlocal correlation | S `dft_vv10_potential_sympy.py`; R ks-vv10 | `ferric-dft/src/vv10.rs::{compute_vv10_energy_and_potentials,add_vv10_scratch}` | ready |
-| `fxc` | $f_{xc}$ response kernels | S `dft_fxc_kernel_sympy.py` | `ferric-dft/src/fxc.rs::{LdaFxcKernel,GgaFxcKernel,MggaFxcKernel}`, `ferric-dft/src/lr_kernel.rs::{fxc_ov_block,singlet_fxc_ov_block}` | ready |
+| `fxc` | $f_{xc}$ response kernels | S `dft_fxc_kernel_sympy.py` | `ferric-dft/src/fxc.rs::{LdaFxcKernel,GgaFxcKernel,MggaFxcKernel}`, `ferric-dft/src/lr_kernel.rs::fxc_ov_block` | ready |
 | `cdft` | Constrained DFT and electron-transfer coupling | M cdft; R cdft *gap* | `ferric-dft/src/cdft.rs::build_weight_matrix`, `ferric-scf/src/cdft_driver.rs::solve_cdft_uhf`, `ferric-scf/src/cdft_coupling.rs::coupling_hab` | ready |
 
 ### Part V. The MP2 family

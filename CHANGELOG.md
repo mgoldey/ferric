@@ -23,6 +23,14 @@ the files only.
   for 3 to 4 more iterations. `[scf] density_conv` (Python `scf_density_conv`)
   still sets it. A reference file saved at a looser threshold is still accepted
   at the default: the SCF continues from it.
+- **`ferric.solvers` runs the Rust solvers.** `davidson`, `davidson_rpa`,
+  `solve_linear` and `Diis` keep their interface and now need the extension
+  module. `davidson_rpa` measures a residual as
+  `sqrt((|r+|^2 + |r-|^2)/2)` of the normalized root and skips roots with
+  `omega^2 <= 1e-10`; a callable preconditioner of `solve_linear` gets one
+  column at a time; `Diis` leaves a linearly dependent entry out of a step
+  instead of dropping it. With a tight `max_space` the number of iterations of
+  `davidson_rpa` changes either way.
 - **Meta-GGA ground states run on a 150 x 434 grid (was 75 x 302).** SCAN,
   r2SCAN, TPSS and their hybrids now have one default grid, the one TDDFT
   already used, in the SCF, its gradient and Hessian, RPA/GW references and
@@ -273,6 +281,12 @@ the files only.
 
 ### Added
 
+- **Python bindings of shared numerical pieces**:
+  `davidson_symmetric_extended`, `davidson_nonsymmetric_from`,
+  `davidson_casida_from`, `dense_symmetric`, `pcg_block`, `pcg_with`,
+  `gauss_legendre`, `gauss_legendre_frequency`, `becke_weights`,
+  `lowdin_orthonormalize`, `cayley_rotation`, `grouped_deterministic_sum` and
+  `redistribute`.
 - **The certificate states the SCF convergence thresholds** a molecular run used,
   and whether the stability of the SCF solution was checked.
 - **TDA reports the roots at or below zero that it leaves out**, in

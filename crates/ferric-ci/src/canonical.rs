@@ -23,13 +23,13 @@
 //! Orbitals outside a degenerate group are the plain eigenvectors.
 
 use ferric_core::external_potential::{ExternalPotential, PointCharge};
+use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::mol::Molecule;
 use ferric_core::symmetry::{detect, DEFAULT_SYMMETRY_TOL};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::{nuclear, nuclear_with_external};
 use ndarray::{s, Array2, ArrayView2};
-use ndarray_linalg::{Eigh, UPLO};
 use std::cell::OnceCell;
 
 /// Neighbouring eigenvalues of a Fock block closer than this (Ha) belong to
@@ -148,10 +148,7 @@ fn orienting_potential(mol: &Molecule, prep: &PreparedBasis) -> Array2<f64> {
 /// Eigenvalues (ascending) and eigenvectors of `(m + mᵀ)/2`.
 pub(crate) fn eigh(m: &Array2<f64>) -> Result<(Vec<f64>, Array2<f64>), FerricError> {
     let sym = 0.5 * (m + &m.t());
-    let (w, v) = sym
-        .eigh(UPLO::Lower)
-        .map_err(|e| FerricError::Lapack(format!("canonical orbitals: eigh: {e}")))?;
-    Ok((w.to_vec(), v))
+    eigh_dc(&sym, Uplo::Lower)
 }
 
 /// Canonical orbitals of Fock blocks of one molecule and basis.

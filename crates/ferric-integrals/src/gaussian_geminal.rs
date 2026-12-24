@@ -180,32 +180,6 @@ pub struct GeminalEngine {
     buf: Vec<f64>,
 }
 
-/// Gauss-Legendre nodes and weights on `(0, 1)`.
-fn gauss_legendre_unit(n: usize) -> Vec<(f64, f64)> {
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5)).cos();
-        let mut dp = 1.0;
-        for _ in 0..100 {
-            let (mut p0, mut p1) = (1.0, x);
-            for k in 2..=n {
-                let p2 = ((2 * k - 1) as f64 * x * p1 - (k - 1) as f64 * p0) / k as f64;
-                p0 = p1;
-                p1 = p2;
-            }
-            dp = n as f64 * (x * p1 - p0) / (x * x - 1.0);
-            let dx = p1 / dp;
-            x -= dx;
-            if dx.abs() < 1e-16 {
-                break;
-            }
-        }
-        let w = 2.0 / ((1.0 - x * x) * dp * dp);
-        out.push((0.5 * (x + 1.0), 0.5 * w));
-    }
-    out
-}
-
 impl GeminalEngine {
     /// Build the engine for the operator `terms` on the shells of `prep`.
     pub fn new(prep: &PreparedBasis, terms: Vec<GeminalTerm>) -> Result<Self, FerricError> {
@@ -253,7 +227,10 @@ impl GeminalEngine {
             terms,
             comps: (0..=MAX_L).map(cart_components).collect(),
             c2s: (0..=MAX_L).map(ferric_cart2sph).collect(),
-            nodes: gauss_legendre_unit(N_QUAD),
+            nodes: {
+                let (x, w) = ferric_quadrature::gauss_legendre_unit(N_QUAD);
+                x.into_iter().zip(w).collect()
+            },
             buf: Vec::new(),
         })
     }

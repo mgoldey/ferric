@@ -9,7 +9,8 @@
 //! (the LINEAR, non-stationary form [`ferric_mp2::lmp2_amplitude::linear_energy`];
 //! switching to the stationary Hylleraas form is an open decision), the R⁻⁶ pair gate
 //! ([`ferric_mp2::lmp2_amplitude::pair_gate_keep_with`]) and the VV-HV
-//! orthonormalisations (`canonical_orth`, `lowdin`, `pivoted_cholesky_order`).
+//! orthonormalisations (`canonical_orth`, `orthonormal_hard_virtuals`,
+//! `pivoted_cholesky_order`).
 //! What periodicity changes is implemented here:
 //!
 //! 1. **Localisation: Berghold/Resta, not Boys.** At Gamma the orbitals are
@@ -132,16 +133,18 @@ use crate::mp2::{
 use crate::pair_ft::pair_ft;
 use crate::rsgdf::{PeriodicFitParts, RsGdf};
 use ferric_core::basis::{BasisSet, Shell};
+use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_mp2::lmp2_amplitude::{
-    canonical_orth, linear_energy, lowdin, pair_gate_keep_with, pivoted_cholesky_order,
+    canonical_orth, linear_energy, orthonormal_hard_virtuals, pair_gate_keep_with,
+    pivoted_cholesky_order,
 };
 use ferric_mp2::ragged::{pair_block_from_g_cand_gated, solve_ragged, PairBlock, Ragged};
 use ferric_mp2::rimp2::active_occ;
 use ferric_scf::result::{ScfResult, Spin};
 use ndarray::{s, Array1, Array2, Array3, ArrayView1};
-use ndarray_linalg::{Eigh, Solve, UPLO};
+use ndarray_linalg::Solve;
 use num_complex::Complex64;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -670,8 +673,8 @@ pub fn mp2_closed_form_local(
             f_vv.dim()
         )));
     }
-    let (eo, uo) = eigh(f_oo, "closed-form F_oo")?;
-    let (ev, uv) = eigh(f_vv, "closed-form F_vv")?;
+    let (eo, uo) = eigh_dc(f_oo, Uplo::Upper)?;
+    let (ev, uv) = eigh_dc(f_vv, Uplo::Upper)?;
     let nrow = b_ov.nrows() + usize::from(head_column.is_some());
     let mut bc = Array2::<f64>::zeros((nrow, no * nv));
     let rotate_into = |bc: &mut Array2<f64>, p: usize, m: Array2<f64>| {
@@ -949,13 +952,6 @@ fn lattice_cross_overlap_with_minimal(
     ))
 }
 
-/// Upper-triangle symmetric eigendecomposition `(eigenvalues, eigenvectors)`; `who` labels
-/// the LAPACK error.
-fn eigh(m: &Array2<f64>, who: &str) -> Result<(Array1<f64>, Array2<f64>), FerricError> {
-    m.eigh(UPLO::Upper)
-        .map_err(|e| FerricError::Lapack(format!("gamma_lmp2 {who} eigh: {e}")))
-}
-
 struct Vvhv {
     c: Array2<f64>,
     n_l: usize,
@@ -1073,7 +1069,7 @@ fn periodic_vvhv(
             sel.column_mut(k).assign(&xn.column(p));
             sel_parents.push(parents[p]);
         }
-        let mut ch = lowdin(&sel, s)?;
+        let mut ch = orthonormal_hard_virtuals(&sel, s)?;
         let fh = ch.t().dot(&fock.dot(&ch));
         let mut by_atom: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (k, &a) in sel_parents.iter().enumerate() {
@@ -1082,7 +1078,7 @@ fn periodic_vvhv(
         for idx in by_atom.values() {
             let m = idx.len();
             let blk = Array2::from_shape_fn((m, m), |(r, c)| fh[(idx[r], idx[c])]);
-            let (_, u) = eigh(&blk, "hard-virtual block")?;
+            let (_, u) = eigh_dc(&blk, Uplo::Upper)?;
             let old: Vec<Array1<f64>> = idx.iter().map(|&k| ch.column(k).to_owned()).collect();
             for (cnew, &k) in idx.iter().enumerate() {
                 let mut acc = Array1::<f64>::zeros(nao);
@@ -1510,7 +1506,7 @@ impl GammaPairIntegrals {
                     )));
                 }
                 let jdd = Array2::from_shape_fn((d, d), |(r, c)| j2[(dom[r], dom[c])]);
-                let (ev, u) = eigh(&jdd, "domain metric")?;
+                let (ev, u) = eigh_dc(&jdd, Uplo::Upper)?;
                 let keep: Vec<usize> = (0..d).filter(|&k| ev[k] > *lindep).collect();
                 if keep.is_empty() {
                     return Err(FerricError::General(format!(

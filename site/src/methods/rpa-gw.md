@@ -778,11 +778,6 @@ grid-converged even at flat 150 × 590 (1.2e-3 eV from 200 × 590), so no grid
 here gets its roots to 1e-4 eV; the 150 × 434 default is 3.6e-3 eV from
 flat 150 × 590. Compare codes only on the same grid.
 
-A separate, **library-only** TDA-DFT in `ferric-gw/src/tddft.rs` uses the same
-kernel (`ferric_dft::lr_kernel`) and is pinned against PySCF
-(`ferric-gw/tests/tda_dft_vs_pyscf.rs`). The user-facing TDA reproduces it to
-1e-8 Ha for HF, PBE and B3LYP.
-
 ## Polarizabilities and dispersion coefficients
 
 **What exists.** Static molecular and atom-partitioned polarizabilities,

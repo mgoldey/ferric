@@ -15,7 +15,7 @@
 //! counts as unconverged, with an infinite residual, and both its real and its
 //! imaginary Ritz vector join the subspace.
 
-use crate::basis::{apply, orthonormalize, Basis};
+use crate::basis::{apply, orthonormalize, start_vectors, Basis};
 use crate::davidson::{ConvergedBy, NullDirection, Outcome, RitzPairs, Stall, Unconverged};
 use crate::operator::{columns_to_vecs, to_columns, BlockOperator};
 use crate::precond::{Olsen, Preconditioner};
@@ -95,10 +95,10 @@ struct Ritz {
     im: Option<Vec<f64>>,
 }
 
-/// The Ritz pairs of `g` above [`POSITIVE_ROOT`], ordered by real part. Of a
+/// The Ritz pairs of `g` above `floor`, ordered by real part. Of a
 /// conjugate pair only the member with `Im θ > 0` is listed: its vector carries
 /// both real directions.
-fn ritz_pairs(g: &Array2<f64>) -> Result<Vec<Ritz>, FerricError> {
+fn ritz_pairs(g: &Array2<f64>, floor: Option<f64>) -> Result<Vec<Ritz>, FerricError> {
     let (w, y) = g
         .eig()
         .map_err(|e| FerricError::Lapack(format!("{WHO}: subspace diagonalization failed: {e}")))?;
@@ -107,7 +107,7 @@ fn ritz_pairs(g: &Array2<f64>) -> Result<Vec<Ritz>, FerricError> {
     let complex = |k: usize| w[k].im.abs() > COMPLEX_REL * w[k].re.abs().max(1.0);
     Ok(order
         .into_iter()
-        .filter(|&k| w[k].re > POSITIVE_ROOT && !(complex(k) && w[k].im < 0.0))
+        .filter(|&k| floor.is_none_or(|f| w[k].re > f) && !(complex(k) && w[k].im < 0.0))
         .map(|k| Ritz {
             theta: w[k].re,
             re: y.column(k).iter().map(|c| c.re).collect(),
@@ -214,12 +214,85 @@ pub fn davidson_nonsymmetric<O: BlockOperator + ?Sized>(
         )));
     }
     let guess = guess_indices(diag, n_roots);
-    let max_space = nonsymmetric_space(settings, guess.len(), n_roots, dim);
+    let opts = NonsymmetricOptions {
+        n_roots,
+        conv_tol: settings.conv_tol,
+        max_iter: settings.max_iter,
+        max_space: nonsymmetric_space(settings, guess.len(), n_roots, dim),
+        keep: guess.len(),
+        root_floor: Some(POSITIVE_ROOT),
+        tier,
+    };
     let diag = diag.as_standard_layout();
     let precond = Olsen(diag.as_slice().expect("standard layout"));
+    let start = columns_to_vecs(&guess_vectors(dim, &guess));
+    iterate(op, &precond, start, &opts)
+}
 
-    let mut basis = Basis::new(WHO, max_space, dim, 1, tier)?;
-    let mut new = columns_to_vecs(&guess_vectors(dim, &guess));
+/// Settings of [`davidson_nonsymmetric_from`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NonsymmetricOptions {
+    /// Eigenpairs wanted, between 1 and the dimension.
+    pub n_roots: usize,
+    /// Converged when every residual norm is at or below this.
+    pub conv_tol: f64,
+    /// Rayleigh–Ritz steps at most (0 is read as 1).
+    pub max_iter: usize,
+    /// Vectors the subspace never exceeds, capped at the dimension. A complex
+    /// pair adds two directions per root, so below `keep + 2 n_roots` one can
+    /// stall the solve.
+    pub max_space: usize,
+    /// Lowest Ritz vectors kept by a restart, at least 1.
+    pub keep: usize,
+    /// Only Ritz values with a real part above this are roots. `None`: all are.
+    pub root_floor: Option<f64>,
+    /// Where the subspace and its images live; the same bits either way.
+    pub tier: Tier,
+}
+
+/// [`davidson_nonsymmetric`] from the span of `start` (any non-zero vectors,
+/// those that do not fit the subspace left out), with the caller's
+/// preconditioner and range of roots.
+///
+/// # Errors
+///
+/// As [`davidson_nonsymmetric`], and unusable start vectors.
+pub fn davidson_nonsymmetric_from<O, P>(
+    op: &mut O,
+    precond: &P,
+    start: Vec<Vec<f64>>,
+    opts: &NonsymmetricOptions,
+) -> Result<Outcome, FerricError>
+where
+    O: BlockOperator + ?Sized,
+    P: Preconditioner,
+{
+    let dim = start.first().map_or(0, Vec::len);
+    if opts.n_roots == 0 || opts.n_roots > dim {
+        return Err(FerricError::General(format!(
+            "{WHO}: {} roots asked for of a problem of {dim}",
+            opts.n_roots
+        )));
+    }
+    let opts = NonsymmetricOptions {
+        max_space: opts.max_space.clamp(1, dim),
+        keep: opts.keep.max(1),
+        ..*opts
+    };
+    let start = start_vectors(WHO, start, dim, opts.max_space)?;
+    iterate(op, precond, start, &opts)
+}
+
+/// The iteration from the orthonormal vectors `new`.
+fn iterate<O: BlockOperator + ?Sized>(
+    op: &mut O,
+    precond: &impl Preconditioner,
+    mut new: Vec<Vec<f64>>,
+    opts: &NonsymmetricOptions,
+) -> Result<Outcome, FerricError> {
+    let dim = new.first().map_or(0, Vec::len);
+    let n_roots = opts.n_roots;
+    let mut basis = Basis::new(WHO, opts.max_space, dim, 1, opts.tier)?;
     let (mut iterations, mut products, mut restarts) = (0, 0, 0);
     loop {
         products += new.len();
@@ -228,10 +301,10 @@ pub fn davidson_nonsymmetric<O: BlockOperator + ?Sized>(
         new.clear();
         iterations += 1;
 
-        let ritz = ritz_pairs(basis.projected(0))?;
+        let ritz = ritz_pairs(basis.projected(0), opts.root_floor)?;
         let targets = &ritz[..ritz.len().min(n_roots)];
         let found = targets.len();
-        let now = step(&basis, targets, &precond, settings.conv_tol)?;
+        let now = step(&basis, targets, precond, opts.conv_tol)?;
         let pairs = RitzPairs {
             eigenvalues: targets.iter().map(|p| p.theta).collect(),
             below_floor: Vec::new(),
@@ -249,15 +322,15 @@ pub fn davidson_nonsymmetric<O: BlockOperator + ?Sized>(
             Ok(Outcome::Unconverged(Unconverged {
                 reason,
                 best: pairs,
-                conv_tol: settings.conv_tol,
+                conv_tol: opts.conv_tol,
             }))
         };
-        if iterations >= settings.max_iter {
+        if iterations >= opts.max_iter {
             return stopped(Stall::MaxIterations);
         }
         if now.corrections.len() > basis.room() {
             let incoming = now.corrections.len();
-            collapse(&mut basis, ritz, guess.len(), incoming)?;
+            collapse(&mut basis, ritz, opts.keep, incoming)?;
             restarts += 1;
         }
         new = basis.orthonormalize(now.corrections, NULL, basis.room())?;

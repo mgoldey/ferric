@@ -10338,6 +10338,56 @@ def elliptic_quadrature(
     ValueError unless ``n_quad >= 1`` and ``0 < emin <= emax``."""
     ...
 
+def gauss_legendre(n: int) -> tuple[list[float], list[float]]:
+    """``(points, weights)`` of the ``n``-point Gauss-Legendre rule on
+    ``[-1, 1]``, points ascending; exact for polynomials of degree
+    ``2n - 1``. ValueError for ``n = 0``."""
+    ...
+
+def gauss_legendre_frequency(
+    n: int, u0: float = 0.5
+) -> tuple[list[float], list[float]]:
+    """The same rule moved to ``[0, inf)`` by ``w = u0 (1 + x)/(1 - x)``: the
+    ``quadrature="gauss-legendre"`` frequency grid of the RPA and GW drivers.
+    ValueError unless ``n >= 1`` and ``u0 > 0``."""
+    ...
+
+def becke_weights(mol: Molecule, points: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Becke's partition weights ``(npoints, natoms)`` at ``points``
+    ``(npoints, 3)`` in Bohr, with the Bragg-Slater size correction the DFT
+    grids use. Every row sums to 1."""
+    ...
+
+def lowdin_orthonormalize(
+    c: NDArray[np.float64], s: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], tuple[float, float], int]:
+    """The columns of ``c`` made orthonormal in the metric ``s``:
+    ``c (c^T s c)^(-1/2)``. Returns ``(vectors, (smallest, largest), passes)``,
+    the ends of the spectrum of ``c^T s c`` and the passes run (more than one
+    for a nearly dependent set). RuntimeError when the columns are linearly
+    dependent to double precision (``smallest <= 8 eps largest``)."""
+    ...
+
+def cayley_rotation(kappa: NDArray[np.float64]) -> NDArray[np.float64]:
+    """The orthogonal matrix ``(1 - kappa/2)^(-1) (1 + kappa/2)`` of an
+    antisymmetric ``kappa``: ``exp(kappa)`` through second order, the orbital
+    rotation of the orbital-optimized methods. ValueError when ``kappa`` is not
+    antisymmetric."""
+    ...
+
+def grouped_deterministic_sum(
+    make: Callable[[int], NDArray[np.float64]],
+    n_groups: int,
+    n: int,
+    band_bytes: int | None = None,
+) -> NDArray[np.float64]:
+    """``make(0) + make(1) + ...`` over ``n_groups`` arrays ``(n, n)``, formed on
+    several threads and added in ascending order, so the bits do not depend on
+    the thread count: the reduction of the J/K builders. ``band_bytes`` bounds
+    the arrays alive at once (at least one is). ``make`` is called from other
+    threads and in any order."""
+    ...
+
 def laplace_quadrature(
     n_quad: int, ymin: float, ymax: float
 ) -> tuple[list[float], list[float]]:
@@ -10584,6 +10634,21 @@ def exchange_plan(
     received per rank in each (default: MPI's count limit), the bytes each rank
     sends to the others, and each rank's largest send plus receive buffer.
     An error when the ranks do not hold exactly the wanted elements."""
+    ...
+
+def redistribute(
+    matrix: NDArray[np.float64],
+    held: list[tuple[int, int, int, int]],
+    wanted: list[tuple[int, int, int, int]],
+    panel_rows: int | None = None,
+    max_elems: int | None = None,
+    storage: str = "memory",
+) -> tuple[list[NDArray[np.float64]], list[int]]:
+    """Run the exchange ``exchange_plan`` describes on simulated ranks (threads
+    of this process, no MPI): each starts with its ``held`` section of
+    ``matrix`` in panels of ``panel_rows`` rows (default: one panel), in memory
+    or on scratch disk, and ends with its ``wanted`` one. Returns the wanted
+    sections and the bytes each rank sent."""
     ...
 
 def drpa_ring_plan(
@@ -10898,8 +10963,11 @@ class StoreDiis:
     def step(
         self, value: NDArray[np.float64], error: NDArray[np.float64]
     ) -> NDArray[np.float64]:
-        """Store ``value`` and ``error`` (same shape every call) and return
-        the extrapolated value (``value`` itself until two are held)."""
+        """Store ``value`` and ``error`` (each of one shape for every call) and
+        return the extrapolated value (``value`` itself until two are held)."""
+        ...
+    def __len__(self) -> int:
+        """Entries held."""
         ...
     def reset(self) -> None:
         """Forget every stored entry."""
@@ -10922,6 +10990,40 @@ def pcg(
     ``x0`` (default zero) the start. Returns ``(X (n, k), iterations,
     max|residual|)``, the last two per column; RuntimeError when a column
     does not converge or meets a direction with ``p.A p <= 0``."""
+    ...
+
+def pcg_block(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    rhs: NDArray[np.float64],
+    targets: list[float],
+    max_iter: list[int],
+    diag: NDArray[np.float64] | None = None,
+    precond: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None = None,
+) -> dict[str, Any]:
+    """``pcg`` from zero that reports how each column of ``rhs`` ``(n, k)`` ended
+    instead of raising. Column ``k`` stops at ``|residual|_2 <= targets[k]`` or
+    after ``max_iter[k]`` steps. The preconditioner is ``1/diag`` or ``precond``
+    on ``(n, 1)`` columns (default none). Returns ``x`` ``(n, k)`` and, per
+    column, ``iterations``, ``products``, ``residuals`` (recursive, not formed
+    from ``A x``), ``ends`` (``"converged"``, ``"max_iterations"``,
+    ``"curvature"`` for ``p.A p <= 0``, ``"breakdown"``) and ``curvatures``, the
+    ``p.A p`` that ended it (else nan)."""
+    ...
+
+def pcg_with(
+    vectors: Any,
+    residual: float,
+    tol: float,
+    max_iter: int = 200,
+) -> tuple[int, int, float, str]:
+    """The conjugate-gradient recurrence on vectors ``vectors`` keeps itself, on
+    disk or spread over processes. It has the methods ``product() -> p.A p``
+    (forms ``A p``), ``step(alpha, iteration) -> size`` (``x += alpha p``,
+    ``r -= alpha A p``, the size of the new ``r``), ``rz() -> r.M^-1 r`` and
+    ``turn(beta)`` (``p = M^-1 r + beta p``; ``beta`` is 0 the first time).
+    ``residual`` is the size of the first ``r``; a size at or below ``tol``
+    converges. Returns ``(iterations, products, residual, end)`` with the ends
+    of ``pcg_block``."""
     ...
 
 def gmres(
@@ -10964,6 +11066,48 @@ def davidson_symmetric(
     RuntimeError when it does not converge."""
     ...
 
+def davidson_symmetric_extended(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    diag: NDArray[np.float64],
+    start: NDArray[np.float64],
+    n_roots: int,
+    conv_tol: float = 1e-6,
+    max_iter: int = 100,
+    max_space: int | None = None,
+    extended_max_iter: int | None = None,
+    extended_max_space: int | None = None,
+    storage: str = "memory",
+) -> dict[str, Any]:
+    """``davidson_symmetric`` from the span of the columns of ``start``
+    ``(n, m)``, with the Jacobi preconditioner ``diag``, that reports how it
+    ended instead of raising. A solve that reaches ``max_iter`` goes on, once,
+    to ``extended_max_iter`` steps in all with a subspace of
+    ``extended_max_space`` when those are given. ``max_space`` defaults to
+    ``max(6 n_roots, 2 n_roots + 20)``. The roots are the lowest the start
+    reaches: one inside an invariant subspace never leaves it.
+
+    Returns ``eigenvalues``, ``vectors`` ``(n, n_roots)``, ``residuals``,
+    ``iterations``, ``products`` (vectors multiplied), ``restarts``, ``extended``
+    and ``stopped``: ``None`` when converged, else ``"max_iterations"``,
+    ``"no_new_direction"`` or ``"too_few_roots"`` with the last pairs."""
+    ...
+
+def davidson_nonsymmetric_from(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    diag: NDArray[np.float64],
+    start: NDArray[np.float64],
+    n_roots: int,
+    conv_tol: float = 1e-6,
+    max_iter: int = 100,
+    max_space: int | None = None,
+    root_floor: float | None = None,
+    storage: str = "memory",
+) -> dict[str, Any]:
+    """``davidson_nonsymmetric`` from the span of the columns of ``start``, for
+    roots with a real part above ``root_floor`` (default: any), with the result
+    and the preconditioner of ``davidson_symmetric_extended``."""
+    ...
+
 def davidson_nonsymmetric(
     matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
     diag: NDArray[np.float64],
@@ -10999,6 +11143,34 @@ def davidson_casida(
     differences. Returns ``(omega, X + Y (n, n_roots), residuals,
     iterations)`` with ``(X + Y).(X - Y) = 1``; RuntimeError when it does not
     converge or when ``A - B`` is not positive definite."""
+    ...
+
+def davidson_casida_from(
+    apply_pm: Callable[
+        [NDArray[np.float64]], tuple[NDArray[np.float64], NDArray[np.float64]]
+    ],
+    diag: NDArray[np.float64],
+    start: NDArray[np.float64],
+    n_roots: int,
+    conv_tol: float = 1e-6,
+    max_iter: int = 100,
+    max_space: int | None = None,
+    storage: str = "memory",
+) -> dict[str, Any]:
+    """``davidson_casida`` from the span of the columns of ``start``, in a
+    subspace that never exceeds ``max_space``, with the result of
+    ``davidson_symmetric_extended``: ``vectors`` holds ``X + Y`` and the extra
+    key ``partners`` ``X - Y``. NumericalError when ``A - B`` or ``A + B`` is not
+    positive definite."""
+    ...
+
+def dense_symmetric(
+    a: NDArray[np.float64], wanted: int | float, centre: float = 0.0
+) -> tuple[list[float], NDArray[np.float64]]:
+    """The eigenpairs of the symmetric matrix ``a`` (its upper triangle is read)
+    farthest from ``centre``, farthest first: ``wanted`` of them for an ``int``,
+    all beyond that distance for a ``float``. Returns
+    ``(eigenvalues, vectors)``."""
     ...
 
 def augmented_hessian_step(

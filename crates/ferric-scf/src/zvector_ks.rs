@@ -1134,22 +1134,14 @@ fn rotated_projector(
     tt: f64,
     occ: f64,
 ) -> Result<Array2<f64>, FerricError> {
-    use ndarray_linalg::{Eigh, UPLO};
     let nocc = co.ncols();
     if nocc == 0 {
         return Ok(Array2::zeros((co.nrows(), co.nrows())));
     }
     let ztz = z.t().dot(z);
     let m = Array2::<f64>::eye(nocc) + &(tt * tt * &ztz);
-    let (w, v) = m
-        .eigh(UPLO::Lower)
-        .map_err(|e| FerricError::Lapack(format!("Z-vector relaxation: {e}")))?;
-    let mut vs = v.clone();
-    for (j, wj) in w.iter().enumerate() {
-        let f = 1.0 / wj.sqrt();
-        vs.column_mut(j).mapv_inplace(|x| x * f);
-    }
-    let m_inv_sqrt = vs.dot(&v.t());
+    // M = 1 + t² ZᵀZ, so its smallest eigenvalue is at least 1.
+    let (m_inv_sqrt, _) = ferric_core::lowdin::symmetric_inverse_sqrt(&m)?;
     let ct = (co + &(tt * &cv.dot(z))).dot(&m_inv_sqrt);
     Ok(occ * ct.dot(&ct.t()))
 }
