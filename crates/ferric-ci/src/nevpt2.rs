@@ -20,7 +20,10 @@
 //! `F^I = h + J[D^c] − ½K[D^c]` (`D^c = 2 C_c C_cᵀ`) and
 //! `F = F^I + F^A`, `F^A = J[D^a] − ½K[D^a]`, `D^a = C_a γ C_aᵀ`. The core
 //! and virtual orbitals are the eigenvectors of the core and virtual blocks of
-//! `F` (PySCF `mcscf.CASCI.canonicalize`), and `ε` their eigenvalues. The
+//! `F` (PySCF `mcscf.CASCI.canonicalize`), and `ε` their eigenvalues. The pair
+//! classes depend on how degenerate core or virtual orbitals are oriented
+//! inside their group; [`crate::canonical`] fixes that by the molecule's
+//! symmetry axes, as a program working in the Abelian subgroup does. The
 //! active orbitals are used as given: every active index is summed, so the
 //! energy does not depend on the active basis (PySCF rotates to natural
 //! orbitals; the result is the same). With [`Nevpt2Config::canonicalize`]
@@ -57,6 +60,7 @@
 //! so ([`AoEri`](ferric_mp2::ao_eri::AoEri), [`RiTensor`](crate::ri::RiTensor)); a run whose other arrays do not fit is a
 //! [`FerricError::MemoryExhausted`] before any large allocation.
 
+use crate::canonical::BlockCanonicalizer;
 use crate::casscf::{dense_jk, CasScfConfig, CasScfResult};
 use crate::granularity::{self, Region};
 use crate::hamiltonian::DeterminantSpace;
@@ -75,7 +79,6 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::ao_eri::AoEri;
 use ferric_tensors::store::{Panels, Residency, Tier};
 use ndarray::{s, Array2, ArrayD, ArrayView2, IxDyn};
-use ndarray_linalg::{Eigh, UPLO};
 use rayon::prelude::*;
 
 /// Labels with `|N_l|` at or below this are skipped (PySCF
@@ -118,7 +121,8 @@ impl Nevpt2Integrals {
 pub struct Nevpt2Config {
     /// Diagonalize the core and virtual blocks of `F` (true), or use the
     /// given core and virtual orbitals after checking that both blocks are
-    /// diagonal within [`CANONICAL_TOL`] (false).
+    /// diagonal within [`CANONICAL_TOL`] (false). With degenerate core or
+    /// virtual orbitals the energy depends on the ones given.
     pub canonicalize: bool,
     /// Largest accepted `‖H c − E c‖` of the reference CI vector. The class
     /// formulas assume `Ψ_0` is an eigenvector of the active Hamiltonian.
@@ -1147,12 +1151,13 @@ fn place_integrals(
 }
 
 /// The rotation that makes the core (`..nc`) and virtual (`nocc..`) blocks of
-/// `F` diagonal, or 1 after checking that they are, if `canonicalize` is off.
+/// `F` (over the orbitals `c`) diagonal, or 1 after checking that they are, if
+/// `canonicalizer` is `None`.
 fn canonical_rotation(
     f_mo: &Array2<f64>,
-    nc: usize,
-    nocc: usize,
-    canonicalize: bool,
+    c: &Array2<f64>,
+    (nc, nocc): (usize, usize),
+    canonicalizer: Option<&BlockCanonicalizer<'_>>,
 ) -> Result<Array2<f64>, FerricError> {
     let nmo = f_mo.nrows();
     let mut u = Array2::<f64>::eye(nmo);
@@ -1161,11 +1166,8 @@ fn canonical_rotation(
             continue;
         }
         let blk = f_mo.slice(s![lo..hi, lo..hi]);
-        if canonicalize {
-            let sym = 0.5 * (&blk + &blk.t());
-            let (_, v) = sym
-                .eigh(UPLO::Lower)
-                .map_err(|e| FerricError::Lapack(format!("NEVPT2 canonicalize: {e}")))?;
+        if let Some(canon) = canonicalizer {
+            let v = canon.rotation(blk, c.slice(s![.., lo..hi]))?;
             u.slice_mut(s![lo..hi, lo..hi]).assign(&v);
         } else {
             let mut off = 0.0f64;
@@ -1281,10 +1283,18 @@ fn sc_nevpt2_on(
 
     // Generalized Fock and the canonical core and virtual orbitals.
     let da = ca.dot(&rd.dm1).dot(&ca.t());
-    let (j, k) = src.jk(&da, ca, rd.dm1.view())?;
-    let f_ao = &fi_ao + &j - &(0.5 * &k);
+    let f_ao = {
+        let (j, k) = src.jk(&da, ca, rd.dm1.view())?;
+        &fi_ao + &j - &(0.5 * &k)
+    };
     let f_mo = c.t().dot(&f_ao).dot(c);
-    let u = canonical_rotation(&f_mo, nc, nc + na, config.canonicalize)?;
+    let canonicalizer = BlockCanonicalizer::new(mol, prep);
+    let u = canonical_rotation(
+        &f_mo,
+        c,
+        (nc, nc + na),
+        config.canonicalize.then_some(&canonicalizer),
+    )?;
     let cn = c.dot(&u);
     let fock = cn.t().dot(&f_ao).dot(&cn);
     let mo_energy: Vec<f64> = fock.diag().to_vec();

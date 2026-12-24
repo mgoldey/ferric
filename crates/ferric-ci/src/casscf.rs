@@ -42,6 +42,7 @@
 //! iteration with no `nbas^4` array (see [`crate::casscf_ints`]). With
 //! `FERRIC_TIMING=1`, [`crate::casscf::optimize`] prints a phase table.
 
+use crate::canonical::{eigh, BlockCanonicalizer};
 pub use crate::casscf_ints::CasScfIntegrals;
 use crate::casscf_ints::IntegralBackend;
 pub use crate::casscf_stability::{CasScfStability, CasScfStabilityMode};
@@ -60,7 +61,6 @@ use ferric_mp2::ao_eri::AoEri;
 use ferric_scf::ScfResult;
 use ferric_tensors::store::{memory_only_notice, Panels, Residency, Tier};
 use ndarray::{s, Array2, ArrayView2};
-use ndarray_linalg::{Eigh, UPLO};
 
 /// Settings of a two-step CASSCF run.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -269,6 +269,7 @@ impl CasScfPoint {
 /// AO integrals, partition and the nonredundant rotation pairs.
 pub struct CasScfProblem<'a> {
     pub(crate) prep: &'a PreparedBasis,
+    mol: Molecule,
     h_ao: Array2<f64>,
     pub(crate) ints: IntegralBackend,
     route: CasScfIntegrals,
@@ -554,6 +555,7 @@ impl<'a> CasScfProblem<'a> {
         }
         crate::ci_storage_notice(&ci_config)?;
         Ok(CasScfProblem {
+            mol: mol.clone(),
             prep,
             h_ao,
             ints,
@@ -1068,7 +1070,8 @@ pub struct CasScfResult {
 /// Canonical orbitals at the point `pt` evaluated at orbitals `c`.
 ///
 /// The core and virtual blocks of `F^T = F^I + F^A` (MO basis) are
-/// diagonalized, eigenvalues ascending, and the active orbitals become the
+/// diagonalized, eigenvalues ascending and degenerate orbitals oriented by the
+/// molecule's axes ([`crate::canonical`]), and the active orbitals become the
 /// eigenvectors of the 1-RDM `γ`, occupations descending. Each new column
 /// is signed by [`sign_reference`]: its first AO coefficient within a
 /// relative 1e-6 of the largest magnitude is positive (the first index
@@ -1093,20 +1096,15 @@ pub fn canonicalize(
     let (nc, na, nmo) = (problem.n_core, problem.n_active, problem.nmo);
     let ft = &pt.f_inactive + &pt.f_active;
     let mut u = Array2::<f64>::zeros((nmo, nmo));
-    let eig_block = |m: ArrayView2<'_, f64>| -> Result<(Vec<f64>, Array2<f64>), FerricError> {
-        let sym = 0.5 * (&m + &m.t());
-        let (w, v) = sym
-            .eigh(UPLO::Lower)
-            .map_err(|e| FerricError::General(format!("CASSCF canonicalize: eigh: {e}")))?;
-        Ok((w.to_vec(), v))
-    };
+    let canonicalizer = BlockCanonicalizer::new(&problem.mol, problem.prep);
     for (lo, hi) in [(0, nc), (nc + na, nmo)] {
         if hi > lo {
-            let (_, v) = eig_block(ft.slice(s![lo..hi, lo..hi]))?;
+            let v =
+                canonicalizer.rotation(ft.slice(s![lo..hi, lo..hi]), c.slice(s![.., lo..hi]))?;
             u.slice_mut(s![lo..hi, lo..hi]).assign(&v);
         }
     }
-    let (occ, v) = eig_block(pt.rdms().dm1.view())?;
+    let (occ, v) = eigh(&pt.rdms().dm1)?;
     let mut order: Vec<usize> = (0..na).collect();
     order.sort_by(|&a, &b| occ[b].total_cmp(&occ[a]));
     for (k, &j) in order.iter().enumerate() {
