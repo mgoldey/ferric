@@ -372,6 +372,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `forces` | Forces | R pbc-ks *gap* | `ferric-pbc/src/grad.rs::gamma_rhf_gradient`, `ferric-pbc/src/kgrad.rs::kpoint_rhf_gradient` | edit |
 | `stress` | Stress | S `pbc_ewald_pairft_stress_sympy.py` | `ferric-pbc/src/stress.rs::gamma_rhf_stress`, `ferric-pbc/src/ewald.rs::ewald_nuclear_strain`, `ferric-pbc/src/pair_ft.rs::pair_ft_strain_chunked` | edit |
 | `mp2-drpa` | Periodic MP2 and dRPA | none; R pbc-mp2 *gap*, pbc-drpa *gap* | `ferric-pbc/src/mp2.rs::gamma_mp2`, `ferric-pbc/src/drpa.rs::gamma_drpa`, `ferric-pbc/src/kcorr.rs::{kpoint_mp2,kpoint_drpa}` | ready |
+| `periodic-xc` | Exchange and correlation on a periodic grid | S `pbc_xc_sympy.py`; R pbc-ks | `ferric-pbc/src/dft.rs::{PeriodicGrid,PeriodicXc}`, `ferric-pbc/src/kdft.rs::KPeriodicXc`, `ferric-pbc/src/grad.rs::xc_gradient`, `ferric-pbc/src/stress.rs::xc_stress` | edit |
 
 ### Part XIII. Dispersion
 

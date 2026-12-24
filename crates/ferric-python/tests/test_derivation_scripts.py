@@ -2493,6 +2493,47 @@ CASES = [
         ],
     ),
     (
+        "pbc_xc_sympy.py",
+        120,
+        [
+            (
+                "    centre = r\n",
+                "    centre = Fr(0)\n",
+                "[FAIL] (claim cell-integral)",
+            ),
+            (
+                "size_slope = 1 - 2 * ac * mu",
+                "size_slope = 1",
+                "[FAIL] (claim weight-derivative)",
+            ),
+            (
+                "2 * ker[3] * grad[0] + ker[4] * grad[1],",
+                "2 * ker[3] * grad[0],",
+                "[FAIL] (claim vxc-bloch)",
+            ),
+            (
+                "x3[homes[g]] -= a_pt[g].sum(axis=0)",
+                "x3[homes[g]] += a_pt[g].sum(axis=0)",
+                "[FAIL] (claim xc-force)",
+            ),
+            (
+                "fold[home] -= wrl * dw.sum(axis=0)",
+                "fold[home] -= 0 * dw.sum(axis=0)",
+                "[FAIL] (claim xc-force)",
+            ),
+            (
+                "anch.append(POS[home])",
+                "anch.append(r)",
+                "[FAIL] (claim xc-strain)",
+            ),
+            (
+                "volume_response = np.eye(3)",
+                "volume_response = 0 * np.eye(3)",
+                "[FAIL] (claim xc-strain)",
+            ),
+        ],
+    ),
+    (
         "dft_becke_weight_grad_sympy.py",
         120,
         [

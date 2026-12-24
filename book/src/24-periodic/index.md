@@ -20,7 +20,9 @@ divergence that the exchange energy inherits from the dropped $\mathbf G = 0$
 term. Section @sec:rsgdf replaces the dense Coulomb tensor by a range-separated
 density fit, and section @sec:kpoint-scf runs the SCF on a $k$-point mesh. Sections @sec:forces and
 @sec:stress differentiate the energy with respect to atoms and to strain, and
-section @sec:mp2-drpa adds MP2 and dRPA on the periodic reference.
+section @sec:mp2-drpa adds MP2 and dRPA on the periodic reference. Section
+@sec:periodic-xc covers the exchange-correlation energy on the periodic grid, with
+its potential, force and strain derivative.
 
 Notation. Lattice rows $\mathbf a_i$, cell volume $\Omega$ (in this chapter
 $\Omega$ is always the cell volume, never an excitation energy), translations

@@ -1331,6 +1331,19 @@
         "scripts/hf_energy_sympy.py"
       ]
     },
+    "pbc-ks": {
+      "book": [
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-one-cell",
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-potential",
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-force",
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-strain",
+        "book/src/24-periodic/06-kpoint-scf.md#kpoint-scf"
+      ],
+      "scripts": [
+        "scripts/pbc_xc_sympy.py",
+        "scripts/pbc_kpoint_corr_sympy.py"
+      ]
+    },
     "pbc-mp2": {
       "book": [
         "book/src/24-periodic/09-mp2-drpa.md#mp2-drpa",
@@ -1965,13 +1978,6 @@
     }
   },
   "gaps": {
-    "pbc-ks": {
-      "reason": "the energy functional, Fock convention, exxdiv and RS-GDF J/K are proven with pbc-hf (book sections #exchange-divergence and #rsgdf); the periodic XC grid quadrature and the XC force and stress terms have no book derivation and no sympy proof",
-      "book": [
-        "book/src/24-periodic/08-stress.md#stress-strain-moves",
-        "book/src/24-periodic/06-kpoint-scf.md#kpoint-scf"
-      ]
-    },
     "adc3": {
       "reason": "the equations are PySCF's restricted EE-ADC(3) (radc_ee.py), carried into Rust by scripts/gen_adc3_terms.py one contraction per einsum and checked against PySCF on like-for-like DF integrals (ferric-cc/tests/adc3_anchors.rs); ferric has no derivation of its own and no sympy proof of the third-order terms",
       "book": [

@@ -279,15 +279,15 @@ $f$,
 
 $$ \int_\text{cell}f = \sum_{\mathbf L}\sum_{A\in\text{cell}}\int_\text{cell}w_{A,\mathbf L}f = \sum_{A\in\text{cell}}\int_{\mathbb R^3}w_{A,0}\,f , $$
 
-because the translated cells tile space and $f$ is periodic. So the full
+because the translated cells tile space and $f$ is periodic (@eq:pbc-xc-cell-integral). So the full
 atomic grid of each cell atom, with no cut at the cell boundary, integrates
 over one cell. The cutoff $D$ keeps an exact partition of unity only when
 every point has an atom within $D$, so `PeriodicGrid::build` refuses a $D$
 below a bound on the covering radius. The range-separated exchange $K$ of a
-CAM hybrid uses the kernel of section @sec:exchange-divergence. The periodic
-quadrature, its partition-weight derivatives in the force and stress, and the
-meta-GGA $\tau$ terms have no proof script. That is why `pbc-ks` stays a
-registry gap and this section's status is `edit`.
+CAM hybrid uses the kernel of section @sec:exchange-divergence. Section
+@sec:periodic-xc derives the quadrature, $V_{xc}(k)$ and the partition-weight
+derivatives in the force and stress. The meta-GGA $\tau$ terms have no proof
+script (registry gap `pbc-mgga`).
 
 ## The algorithm {#kpoint-scf-algorithm}
 

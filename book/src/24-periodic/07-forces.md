@@ -176,8 +176,8 @@ $\partial w/\partial\mathbf R_B = \sum_{\mathbf L}\partial w/\partial\mathbf X_{
 force is translation invariant. The module documentation records a
 prototype measurement that the response is about $2$–$3\times10^{-3}$
 Ha/Bohr at a $(40, 50)$ grid, above optimization thresholds, so it is not
-optional; no test pins that figure. The XC rows have no proof script
-(registry gap `pbc-ks`).
+optional; no test pins that figure. Section @sec:periodic-xc-force derives
+the three terms (@eq:pbc-xc-force).
 
 **Consistency with the energy.** Every lattice sum in the force uses the
 energy's truncation: the same pair images, nucleus candidates and screens,
@@ -273,7 +273,8 @@ The Ewald nuclear gradient is part of section @sec:ewald's
 PySCF and finite differences in `ewald_gradient_matches_pyscf_grad_nuc_and_fd`.
 
 The two-electron, nuclear-attraction, overlap and RS-GDF rows are derived
-above and checked by `scripts/pbc_force_sympy.py`. The XC rows, the ECP rows
+above and checked by `scripts/pbc_force_sympy.py`, and the XC rows in section
+@sec:periodic-xc-force by `scripts/pbc_xc_sympy.py`. The ECP rows
 and the meta-GGA and range-separated variants are stated, not derived, and
 have no proof script; they are anchored by finite differences of ferric's
 own energy (@sec:forces-numerical-anchors). That is why this section's status
