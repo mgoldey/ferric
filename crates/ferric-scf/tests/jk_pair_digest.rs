@@ -832,6 +832,8 @@ fn align_phases_aligns_every_component() {
 fn child_bits() -> Vec<(u64, String)> {
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["child_prints_unset_config_bits", "--exact", "--nocapture"])
+        // With RUST_TEST_THREADS=1 libtest prints the test name on the line read here.
+        .env_remove("RUST_TEST_THREADS")
         .env(CHILD, "1")
         .env("FERRIC_JK_DIGEST", "legacy")
         .output()

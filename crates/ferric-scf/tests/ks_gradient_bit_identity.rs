@@ -490,7 +490,9 @@ fn all_cases() -> Vec<(&'static str, Array2<f64>)> {
                 )
                 .unwrap(),
             ));
-            let scan = scf(&o, r, &cfg("scan", false, None));
+            // The recorded grid, as for rks_scan.
+            let grid = AtomicGridConfig::production();
+            let scan = scf(&o, r, &cfg("scan", false, None).with_dft_grid(grid));
             out.push((name("scan"), plain("scan", &scan)));
             let wbv = scf(
                 &o,
