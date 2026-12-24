@@ -44,6 +44,62 @@ def test_becke_weights_partition_unity():
         ferric.becke_weights(mol, points[:, :2])
 
 
+def test_ssf_reach_keeps_a_weightless_atom_that_matters():
+    """Atoms on a line through the point at distances 1, 2.2, 4.6 and 10.1: the
+    third has no weight but moves the first's; the fourth changes nothing."""
+    x, z, r = np.zeros((4, 3)), [1, 1, 1, 1], [0.0, 0.0, 0.0]
+    x[:, 0] = [-1.0, 2.2, -4.6, 10.1]
+    reach = ferric.SsfReach(z)
+    kappa = reach.kappa(1, 1)
+    np.testing.assert_allclose(kappa, 1.64 / 0.36, rtol=1e-11)
+    assert reach.elements == [1]
+    assert reach.support(x, z, 0, r, 50.0) == ([0, 1, 2], None)
+    assert reach.support(x, z, 2, r, 50.0) == ([], None)
+    assert reach.weight(x, z, 2, r) == 0.0
+    atoms, radius = reach.support(x, z, 0, r, 5.0)
+    assert atoms is None
+    np.testing.assert_allclose(radius, 2.2 * kappa, rtol=1e-14)
+    w = [reach.weight(x[:n], z[:n], 0, r) for n in (2, 3, 4)]
+    assert abs(w[1] - w[0]) > 1e-3 and w[2] == w[1]
+
+
+def test_ssf_reach_gives_the_weight_of_a_lattice():
+    """In a cubic lattice of H and Li the support gives the weights over a far
+    larger set, and they sum to 1 over the atoms."""
+    n = np.arange(-6, 7)
+    t = 4.0 * np.stack(np.meshgrid(n, n, n), axis=-1).reshape(-1, 3)
+    x = np.concatenate([t, t + 1.9])
+    z = [1] * len(t) + [3] * len(t)
+    reach = ferric.SsfReach(z)
+    point = [0.9, 0.4, 1.1]
+    near = np.flatnonzero(np.linalg.norm(x - point, axis=1) < 8.0)
+    total = 0.0
+    for home in near.tolist():
+        atoms, _ = reach.support(x, z, home, point, 22.0)
+        if not atoms:
+            continue
+        w = reach.weight(x[atoms], [z[i] for i in atoms], atoms.index(home), point)
+        np.testing.assert_allclose(w, reach.weight(x, z, home, point), atol=1e-14)
+        total += w
+    np.testing.assert_allclose(total, 1.0, atol=1e-13)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda s: s.kappa(1, 3),
+        lambda s: s.weight(np.zeros((1, 3)), [3], 0, [0.0, 0.0, 0.0]),
+        lambda s: s.weight(np.zeros((1, 3)), [1], 1, [0.0, 0.0, 0.0]),
+        lambda s: s.weight(np.zeros((1, 2)), [1], 0, [0.0, 0.0, 0.0]),
+        lambda s: s.support(np.zeros((1, 3)), [1], 0, [1.0, 0.0, 0.0], 0.0),
+        lambda _: ferric.SsfReach([]),
+    ],
+)
+def test_ssf_reach_refuses_bad_input(call):
+    with pytest.raises(ValueError):
+        call(ferric.SsfReach([1]))
+
+
 def test_lowdin_orthonormalize_reports_the_conditioning():
     rng = np.random.default_rng(4)
     b = rng.standard_normal((12, 12))

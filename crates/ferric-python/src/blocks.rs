@@ -68,6 +68,7 @@ mod orthogonal;
 mod ov_pair;
 mod pair_domains;
 mod pair_rows;
+mod partition;
 mod provenance;
 mod quadrature;
 mod ragged_store;
@@ -4310,7 +4311,7 @@ fn einsum(
 }
 
 /// The submodules' registrations, in the order the module adds them.
-const PARTS: [Register; 30] = [
+const PARTS: [Register; 31] = [
     register_classes,
     cosx_builder::register_builders,
     linear_solvers::register,
@@ -4339,6 +4340,7 @@ const PARTS: [Register; 30] = [
     laplace_os::register,
     rpa_panels::register,
     quadrature::register,
+    partition::register,
     subspace_union::register,
     contract_plan::register,
 ];

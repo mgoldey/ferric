@@ -460,6 +460,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "SparsePanels": _s("kept_panels panel_rows tier total"),
     "SplitRiJ": _s("memory_bytes naux"),
+    "SsfReach": _s("elements"),
     "StoreDiis": _s(""),
     "StoreWant": _s("cols label movable panel_rows recomputable rows"),
     "SumBlocks": _s("block outer"),

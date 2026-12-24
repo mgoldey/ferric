@@ -10380,6 +10380,43 @@ def becke_weights(mol: Molecule, points: NDArray[np.float64]) -> NDArray[np.floa
     grids use. Every row sums to 1."""
     ...
 
+class SsfReach:
+    """How far the SSF (Stratmann-Scuseria-Frisch) partition reaches, for the
+    elements in ``z``. Atom ``B`` has no weight at a point farther from it than
+    ``kappa(B, C)`` times the distance of any atom ``C``, but it still changes
+    the weights of other atoms out to ``kappa`` times theirs. The default
+    periodic grids find the atoms of every point with :meth:`support`."""
+
+    def __init__(self, z: Sequence[int]) -> None: ...
+    @property
+    def elements(self) -> list[int]:
+        """The distinct elements, ascending."""
+        ...
+    def kappa(self, z_b: int, z_c: int) -> float: ...
+    def support(
+        self,
+        xyz: NDArray[np.float64],
+        z: Sequence[int],
+        home: int,
+        point: Sequence[float],
+        known: float,
+    ) -> tuple[list[int] | None, float | None]:
+        """The atoms that decide the weight of atom ``home`` at ``point`` in a
+        set, possibly infinite, of which ``xyz`` ``(n, 3)`` (Bohr) and ``z`` hold
+        every member within ``known`` of the point. Returns ``(indices, None)``,
+        nearest first and empty when the weight is 0, or ``(None, radius)`` when
+        the list must be complete out to ``radius`` to decide."""
+        ...
+    def weight(
+        self,
+        xyz: NDArray[np.float64],
+        z: Sequence[int],
+        home: int,
+        point: Sequence[float],
+    ) -> float:
+        """The weight of atom ``home`` at ``point`` over the atoms given."""
+        ...
+
 def lowdin_orthonormalize(
     c: NDArray[np.float64], s: NDArray[np.float64]
 ) -> tuple[NDArray[np.float64], tuple[float, float], int]:
