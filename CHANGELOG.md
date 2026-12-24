@@ -45,6 +45,15 @@ the files only.
   When the dense integrals do not fit it computes them directly, now at a
   Schwarz threshold of 1e-13 (was 1e-12), which leaves the energy the dense
   one's to rounding. `integrals = "direct"` keeps its 1e-12 default.
+- **A direct SCF ends at the in-core store's energy.** With four-centre J and K
+  and no `integral_thresh` written, the build an SCF converges on is a full one
+  screened at 1e-13 (it was an increment at 1e-12, or for open shells a full
+  build at 1e-12). `eri = "auto"`, which takes the store or the direct build by
+  memory, therefore gives one energy: C6H14 and C12H26 in def2-SVP moved from
+  1.0e-10 and 3.6e-10 Ha to 5e-13 Ha from the store. Four-centre J/K builds
+  after such an SCF (response, Z-vector, stability, OO-MP2) are screened at
+  1e-13 too, also when the store was given up for their memory. A written
+  `integral_thresh`, 1e-12 included, is kept in every build.
 - **Meta-GGA ground states run on a 150 x 434 grid (was 75 x 302).** SCAN,
   r2SCAN, TPSS and their hybrids now have one default grid, the one TDDFT
   already used, in the SCF, its gradient and Hessian, RPA/GW references and

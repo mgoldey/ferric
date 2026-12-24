@@ -1018,7 +1018,11 @@ fn solve_uhf_impl(
             )
         });
         let d_total = &st.d_a + &st.d_b;
-        let direct_incremental = jk.begin_iteration(iter);
+        let last = st.mon.may_converge(config)
+            || st
+                .exit_gate
+                .may_accept_swap(st.mon.dp_max, config.density_conv);
+        let direct_incremental = jk.begin_iteration(iter, last, config);
         let fock = jk.build_fock(
             direct_incremental,
             (&st.d_a, &st.d_b, &d_total),
@@ -2560,6 +2564,8 @@ const SWAP_MAX_DE: f64 = 1e-5;
 /// every iteration), and the energy error of a gradient g is O(g²); the ΔE
 /// bound still applies at full strength.
 const SWAP_GRADIENT_FLOOR: f64 = 1e-6;
+/// The smallest density move [`degenerate_swap_converged`] takes for a swap.
+const SWAP_MIN_DP: f64 = 0.1;
 
 /// One iteration's inputs to [`UhfExitGate::decide`].
 struct UhfIterGradients<'a> {
@@ -2673,6 +2679,15 @@ fn degenerate_flip(
 }
 
 impl UhfExitGate {
+    /// Whether [`degenerate_swap_converged`] can accept the Fock build about to
+    /// run: its conditions on what is known before the build.
+    fn may_accept_swap(&self, dp_max: f64, density_conv: f64) -> bool {
+        dp_max > SWAP_MIN_DP
+            && self
+                .prev_err_max
+                .is_some_and(|e| e < density_conv.max(SWAP_GRADIENT_FLOOR))
+    }
+
     /// The exit to take, and whether it is a degenerate-swap acceptance (the
     /// only exit whose MOs may be reordered; per spin, [`reorder_exit_mos`]).
     /// Not refused wholesale under `fractional_occ`: when the frontier is not
@@ -2818,7 +2833,7 @@ fn degenerate_swap_converged(
 ) -> bool {
     let bound = density_conv.max(SWAP_GRADIENT_FLOOR);
     iter > 2
-        && sig.dp_max > 0.1
+        && sig.dp_max > SWAP_MIN_DP
         && err_max < bound
         && prev_err_max < bound
         && sig.de < energy_conv.min(SWAP_MAX_DE)

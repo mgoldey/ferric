@@ -853,8 +853,9 @@ pub(crate) fn jk_ladder(df_j: bool, df_k: bool, env: &ScfEnv<'_>) -> crate::jk_l
 /// Psi4's 5 and amortizing the full-build cost, verified to hold the
 /// incremental-vs-full energy well within the direct-path noise floor. A full
 /// rebuild fires on iteration 1, whenever `iter % INCREMENTAL_FULL_REBUILD_EVERY
-/// == 1`, and whenever no last-Fock density is held. One value for all three
-/// drivers.
+/// == 1`, whenever no last-Fock density is held, and on a build the SCF can
+/// converge on ([`ScfMonitor::may_converge`], tested by the callers). One value
+/// for all three drivers.
 pub(crate) const INCREMENTAL_FULL_REBUILD_EVERY: usize = 8;
 
 /// The incremental-Fock schedule shared by every ΔD build (DirectJK closed
@@ -1067,9 +1068,24 @@ impl<'a> OpenShellJk<'a> {
     /// Zero the buffers unless this iteration accumulates onto them: on an
     /// incremental iteration they KEEP the previous iteration's J/K_σ (the
     /// delta is added onto them). Returns whether it is incremental.
-    pub(crate) fn begin_iteration(&mut self, iter: usize) -> bool {
-        let direct_incremental =
-            incremental_iteration(self.incremental_direct, self.d_last_fock.is_some(), iter);
+    ///
+    /// `last`: the SCF can converge on this build ([`ScfMonitor::may_converge`]).
+    /// It is then a full one at the final threshold, as in the closed shell
+    /// (`rhf::RhfJk::build_fock`), when J and K are both four-centre.
+    pub(crate) fn begin_iteration(&mut self, iter: usize, last: bool, config: &RhfConfig) -> bool {
+        let thresh = config.build_thresh(last);
+        if let Some(djk) = self.direct_jk.as_mut() {
+            djk.set_thresh(thresh);
+        } else if self.df_j.is_none() && self.df_k.is_none() && self.pluggable_k.is_none() {
+            if let Some(dj) = self.direct_j.as_mut() {
+                dj.set_thresh(thresh);
+            }
+            if let Some(dk) = self.direct_k.as_mut() {
+                dk.set_thresh(thresh);
+            }
+        }
+        let direct_incremental = !last
+            && incremental_iteration(self.incremental_direct, self.d_last_fock.is_some(), iter);
         self.k_iter = iter;
         if !direct_incremental {
             self.j_buf.fill(0.0);
@@ -1983,6 +1999,16 @@ impl ScfMonitor {
         self.dp_rms = f64::INFINITY;
         self.dp_max = f64::INFINITY;
         self.de_invalid_at = Some(self.prev_e.to_bits());
+    }
+
+    /// Whether the SCF can converge on the Fock build about to run: the ΔP
+    /// its convergence decision will read is recorded already and passes.
+    pub fn may_converge(&self, config: &RhfConfig) -> bool {
+        crate::rhf::density_settled(
+            (self.dp_rms, self.dp_max),
+            config.density_conv,
+            config.density_max_conv,
+        )
     }
 
     /// The settled signals for this iteration's convergence decision.

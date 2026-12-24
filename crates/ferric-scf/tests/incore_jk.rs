@@ -492,3 +492,152 @@ fn an_unset_k_builder_never_runs_link() {
     assert!(stored, "the in-core store serves compact water");
     assert_eq!((walks, certified), ((0, 0), false));
 }
+
+/// Hexane in STO-3G at tight convergence, `named`: as if the user wrote
+/// `integral_thresh = 1e-12`, the default's own value.
+fn hexane_config(eri: EriMode, named: bool) -> RhfConfig {
+    let mut cfg = RhfConfig::default()
+        .with_density_conv(1e-9)
+        .with_energy_conv(1e-7);
+    cfg.eri = eri;
+    cfg.integral_thresh_named = named;
+    cfg
+}
+
+/// The direct SCF ends on a full build at `FINAL_INTEGRAL_THRESH`, so it gives
+/// the energy of the unscreened store: `eri = "auto"`, which picks one of the
+/// two by memory, has one answer. BAR 1e-11 Ha; full builds at 1e-13 are 4e-13
+/// Ha from the store here. A named 1e-12 is kept in the last build as well,
+/// which then computes fewer quartets.
+///
+/// MUTATION: `last = false` in `RhfJk::build_fock` (the last build is an
+/// increment at 1e-12): RED at 1.2e-10 Ha.
+#[test]
+fn the_direct_scf_ends_at_the_stores_energy() {
+    let (mol, prep) = setup("alkane_6.xyz", "sto-3g");
+    let ctx = ParallelContext::default();
+    let op = Operator::coulomb();
+    let solve = |eri, named| {
+        let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+        let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &hexane_config(eri, named)).unwrap();
+        assert!(r.converged);
+        r
+    };
+    let store = solve(EriMode::Incore, false);
+    let direct = solve(EriMode::Direct, false);
+    let named = solve(EriMode::Direct, true);
+    let de = (direct.energy - store.energy).abs();
+    eprintln!(
+        "C6H14 RHF: |E_direct - E_incore| {de:.2e}, named 1e-12 {:.2e}; quartets {} and {}",
+        (named.energy - store.energy).abs(),
+        direct.computed_quartets,
+        named.computed_quartets
+    );
+    assert!(de < 1e-11, "|E_direct - E_incore| = {de:e}");
+    if direct.iterations == named.iterations {
+        assert!(
+            named.computed_quartets < direct.computed_quartets,
+            "a named threshold must hold for the last build"
+        );
+    }
+}
+
+/// The open shells: UHF, ROHF, and UKS with a pure functional, whose exact J
+/// has a builder of its own. Every open-shell build is a full one, so what the
+/// last one changes is its threshold: more quartets than with a named 1e-12, on
+/// the same iterations, and the store's energy to 1e-11 Ha where a store exists.
+///
+/// MUTATION: `last = false` in `OpenShellJk::begin_iteration`: RED, equal
+/// quartet counts.
+#[test]
+fn an_open_shell_direct_scf_ends_on_the_final_screen() {
+    use ferric_scf::{rohf::solve_rohf, uhf::solve_uhf};
+    let (mut mol, prep) = setup("alkane_6.xyz", "sto-3g");
+    mol.charge = 1;
+    mol.multiplicity = 2;
+    let ctx = ParallelContext::default();
+    let op = Operator::coulomb();
+    let solve = |kind: &str, eri, named| {
+        let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+        let mut cfg = hexane_config(eri, named);
+        if kind == "uks" {
+            cfg.xc = Some("PBE".into());
+        }
+        let r = if kind == "rohf" {
+            solve_rohf(&ctx, &mol, &prep, op, &bounds, &cfg)
+        } else {
+            solve_uhf(&ctx, &mol, &prep, &bounds, &cfg)
+        }
+        .unwrap();
+        assert!(r.converged, "{kind}");
+        r
+    };
+    for kind in ["uhf", "rohf", "uks"] {
+        let direct = solve(kind, EriMode::Direct, false);
+        let named = solve(kind, EriMode::Direct, true);
+        assert_eq!(direct.iterations, named.iterations, "{kind}");
+        assert!(
+            named.computed_quartets < direct.computed_quartets,
+            "{kind}: {} quartets, named {}",
+            direct.computed_quartets,
+            named.computed_quartets
+        );
+        if kind != "uks" {
+            let store = solve(kind, EriMode::Incore, false);
+            let de = (direct.energy - store.energy).abs();
+            assert!(de < 1e-11, "{kind}: |E_direct - E_incore| = {de:e}");
+        }
+    }
+}
+
+/// A store given up after the SCF (`make_room`, under short memory) leaves J
+/// and K as they were to rounding: the direct builds that follow are screened at
+/// `FINAL_INTEGRAL_THRESH` whatever looser value they ask for. BAR 5e-12 on the
+/// largest element of J: 1.0e-12 at 1e-13 and 2.0e-11 at 1e-12 against no
+/// screen (measured on this density).
+///
+/// MUTATION: `ScreenSlot::full_build` returning `thresh`: RED at 2e-11.
+#[test]
+fn builds_after_a_dropped_store_match_it() {
+    use ferric_scf::{incore_jk::release_store, options::FINAL_INTEGRAL_THRESH, rhf::build_jk};
+    let (mol, prep) = setup("alkane_6.xyz", "sto-3g");
+    let ctx = ParallelContext::default();
+    let op = Operator::coulomb();
+    let n = prep.nbasis();
+    for named in [false, true] {
+        let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+        let cfg = hexane_config(EriMode::Incore, named);
+        let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
+        let build = || {
+            let (mut j, mut k) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
+            build_jk(
+                &ctx,
+                &prep,
+                &bounds,
+                1e-12,
+                &r.density_total,
+                &mut j,
+                &mut k,
+            )
+            .unwrap();
+            (j, k)
+        };
+        let (j_store, k_store) = build();
+        release_store(&bounds);
+        assert!(bounds.incore.get().is_none());
+        let (j, k) = build();
+        let max =
+            |a: &Array2<f64>, b: &Array2<f64>| (a - b).iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        let (dj, dk) = (max(&j, &j_store), max(&k, &k_store));
+        eprintln!("store dropped, named {named}: |dJ| {dj:.2e} |dK| {dk:.2e}");
+        if named {
+            // The value the build asks for stays; this is the bar's guard too.
+            assert_eq!(bounds.screen.full_build(1e-12), 1e-12);
+            assert!(dj > 5e-12, "the bar no longer sees a 1e-12 screen: {dj:e}");
+        } else {
+            assert_eq!(bounds.screen.full_build(1e-12), FINAL_INTEGRAL_THRESH);
+            assert_eq!(bounds.screen.full_build(1e-15), 1e-15);
+            assert!(dj < 5e-12 && dk < 5e-12, "|dJ| {dj:e} |dK| {dk:e}");
+        }
+    }
+}

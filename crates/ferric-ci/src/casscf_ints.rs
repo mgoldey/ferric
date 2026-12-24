@@ -56,7 +56,7 @@ pub const DEFAULT_INTEGRAL_THRESH: f64 = 1e-12;
 /// against every quartet kept): C6H14 9.0e-12 Ha at 1e-12 and 3.4e-13 here,
 /// C12H26 3.3e-11 and 4.6e-13, for 4% and 8% more quartets; CASSCF(6,6) of
 /// hexatriene 3.6e-12 and 8.5e-14.
-pub const AUTO_INTEGRAL_THRESH: f64 = 1e-13;
+pub const AUTO_INTEGRAL_THRESH: f64 = ferric_scf::options::FINAL_INTEGRAL_THRESH;
 
 /// How a CASSCF problem gets its two-electron integrals.
 #[derive(Debug, Clone, Copy, PartialEq)]

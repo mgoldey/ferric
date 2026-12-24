@@ -891,6 +891,35 @@ impl IncoreSlot {
     }
 }
 
+/// The tightest screen of the four-centre builds on one [`SchwarzBounds`]
+/// after an SCF whose J and K came from the four-centre route
+/// ([`attach_for_scf`] records it; clones share it). The in-core store answers
+/// those builds unscreened while it is attached, and `eri = "auto"` attaches it
+/// or not, and [`make_room`] drops it, by memory; the direct builds that stand
+/// in for it are therefore screened at
+/// [`FINAL_INTEGRAL_THRESH`](crate::options::FINAL_INTEGRAL_THRESH) or
+/// tighter, which is equal to the store to rounding. Nothing is recorded when
+/// the user named `integral_thresh`: each build then keeps the threshold it
+/// asks for.
+#[derive(Clone, Default, Debug)]
+pub struct ScreenSlot(Arc<RwLock<Option<f64>>>);
+
+impl ScreenSlot {
+    fn set(&self, thresh: Option<f64>) {
+        if let Ok(mut g) = self.0.write() {
+            *g = thresh;
+        }
+    }
+
+    /// The threshold of a full four-centre build that asks for `thresh`.
+    pub fn full_build(&self, thresh: f64) -> f64 {
+        match self.0.read().map(|g| *g).unwrap_or_default() {
+            Some(t) => thresh.min(t),
+            None => thresh,
+        }
+    }
+}
+
 /// Detach any store from `bounds` at the start of an SCF, so every SCF
 /// decides its own store ([`attach_for_scf`]) and a repeat SCF on the same
 /// bounds builds J/K exactly as the first did. The open-shell guess runs
@@ -899,6 +928,7 @@ impl IncoreSlot {
 /// same bounds (CPHF, Z-vector, OO-MP2) still find it.
 pub fn begin_scf(bounds: &SchwarzBounds) {
     release_store(bounds);
+    bounds.screen.set(None);
 }
 
 /// Detach any store from `bounds`, which frees its memory and returns its
@@ -914,7 +944,8 @@ pub fn release_store(bounds: &SchwarzBounds) {
 /// `bytes` free, for a stage after the SCF that charges them and goes on
 /// building J/K: first the cached kernel data, which the next build makes again
 /// where it fits, then a store `eri = "auto"` chose. Without the store later
-/// builds are integral-direct, which is recorded
+/// builds are integral-direct at the screen of [`ScreenSlot`], the same J and K
+/// to rounding, which is recorded
 /// ([`ferric_core::memory::choices::record_short`]). A store asked for by name
 /// stays. Without a pool, or with the bytes free, nothing happens.
 pub fn make_room(bounds: &SchwarzBounds, bytes: usize) {
@@ -1094,6 +1125,11 @@ pub fn attach_for_scf(
         Ok(None)
     };
     let exact = direct_route && omega == 0.0 && bounds.op == Operator::coulomb();
+    // A named threshold is kept as each build asks for it.
+    let last = config.final_integral_thresh();
+    bounds
+        .screen
+        .set((exact && last != config.integral_thresh).then_some(last));
     match (mode, exact) {
         (EriMode::Direct, _) => return clear(),
         (EriMode::Auto, false) => return clear(),

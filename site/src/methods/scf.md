@@ -1678,8 +1678,12 @@ serves.
 `"auto"` (the default) takes the store when it needs at most a quarter of the numeric
 budget and J and K are both exact four-centre (no RI, COSX, LinK or range
 separation); otherwise, and under MPI, the build is direct. `"direct"` is the
-screened direct build and gives bit-for-bit the same output as before the key
-existed. `"incore"` on a fitted or seminumerical route is an error. In-core
+screened direct build. It converges on a full build screened at 1e-13, not on
+an increment, so its energy is the store's to rounding (5e-13 Ha for C₆H₁₄ and
+C₁₂H₂₆ in def2-SVP), whichever of the two memory allows. When a stage after the
+SCF needs the store's memory, `"auto"` gives the store up and later J/K builds
+are direct at 1e-13 as well. An `integral_thresh` you write replaces 1e-13
+everywhere. `"incore"` on a fitted or seminumerical route is an error. In-core
 and direct J/K agree to a rounding bound derived from the summation length
 (the largest measured ratio to that bound is 9e-3), and the in-core result
 does not depend on the thread count.

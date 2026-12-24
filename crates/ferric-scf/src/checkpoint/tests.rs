@@ -1272,6 +1272,9 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         ("integral_thresh", Route, |s| {
             s.config.integral_thresh = 1e-11
         }),
+        ("integral_thresh_named", Route, |s| {
+            s.config.integral_thresh_named = true
+        }),
         ("screening", Route, |s| {
             s.config.screening = crate::screening::ScreeningKind::Csb;
         }),
