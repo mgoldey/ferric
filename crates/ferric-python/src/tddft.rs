@@ -55,6 +55,7 @@ pub(crate) struct PyTddftResult {
     pub(crate) iterations: usize,
     pub(crate) residuals: Vec<f64>,
     pub(crate) excitation_energies: Vec<f64>,
+    pub(crate) nonpositive_roots: Vec<f64>,
     pub(crate) oscillator_strengths: Vec<f64>,
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
     /// `"nonequilibrium"` or `"equilibrium"` with `solvent=`; `None` in vacuum.
@@ -117,6 +118,13 @@ impl PyTddftResult {
     #[getter]
     fn excitation_energies<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_slice(py, &self.excitation_energies)
+    }
+    /// TDA eigenvalues at or below zero, left out of `excitation_energies`: a
+    /// negative one means the reference is not the lowest SCF solution. From the Davidson solver,
+    /// unconverged upper bounds. Empty for Casida.
+    #[getter]
+    fn nonpositive_roots<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.nonpositive_roots)
     }
     /// `<S^2>` of each root, same order as the energies.
     #[getter]
@@ -753,6 +761,7 @@ pub(crate) fn run_tddft(
             })
             .collect(),
         excitation_energies: r.excitation_energies,
+        nonpositive_roots: r.nonpositive_roots,
         oscillator_strengths: r.oscillator_strengths,
     })
 }

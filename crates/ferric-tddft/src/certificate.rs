@@ -239,6 +239,9 @@ pub fn tddft_certificate(
         c = c.with_approximation("pcm-response", pcm_label(p));
     }
     c = hartree_kernel_note(c, cfg, result);
+    if let Some(text) = crate::tddft::nonpositive_text(&result.nonpositive_roots) {
+        c.push_warning(text);
+    }
     if let Some(why) = outside_envelope(cfg.xc.as_deref(), result.spin, result.omega) {
         c = c.cap_grade(Grade::Smoke, why);
     }
@@ -353,6 +356,7 @@ mod tests {
     fn result(solver: TddftSolver) -> TddftResult {
         TddftResult {
             excitation_energies: vec![0.3, 0.4],
+            nonpositive_roots: Vec::new(),
             oscillator_strengths: vec![0.0, 0.1],
             transition_dipoles: vec![[0.0; 3]; 2],
             method: TddftMethod::Tda,

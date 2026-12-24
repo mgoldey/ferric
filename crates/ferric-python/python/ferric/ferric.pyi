@@ -4346,6 +4346,14 @@ class TddftResult:
         ...
 
     @property
+    def nonpositive_roots(self) -> NDArray[np.float64]:
+        """TDA eigenvalues (Hartree) at or below zero, ascending, left out of
+        ``excitation_energies``: a negative one means the reference is not
+        the lowest SCF solution. From the Davidson solver they are unconverged upper bounds. Empty for Casida, where a negative
+        squared energy is an error."""
+        ...
+
+    @property
     def oscillator_strengths(self) -> NDArray[np.float64]:
         """Length-gauge oscillator strengths (dimensionless), one per root,
         PySCF convention (f = 2/3 * omega * |sqrt(2) sum_ia (X+Y)_ia <i|r|a>|^2)."""

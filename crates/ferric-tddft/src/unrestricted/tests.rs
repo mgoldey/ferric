@@ -95,6 +95,46 @@ fn open_shell(xyz: &str, xc: Option<&str>) -> Case {
     }
 }
 
+/// RHF H2 at 3 Angstrom lies above the triplet state, so TDA has one negative
+/// root. The restricted triplet run and the unrestricted one (which holds the
+/// singlets and the triplets) report the same value beside the positive roots;
+/// Davidson reports an upper bound on it.
+#[test]
+fn a_state_below_the_reference_is_reported() {
+    let mol = Molecule::parse_xyz("2\n\nH 0.0 0.0 0.0\nH 0.0 0.0 3.0\n", 0, 1).unwrap();
+    let basis = |name| ferric_core::basis::bundled(name).unwrap();
+    let obs = PreparedBasis::new(&mol, &basis("6-31g")).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis("cc-pvdz-ri")).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+    let ctx = ParallelContext::default();
+    let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &scf_config(None)).unwrap();
+    let uhf = as_unrestricted(&rhf);
+    let solve = |scf: &ScfResult, spin, solver| {
+        let cfg = TddftConfig {
+            n_roots: 1,
+            spin,
+            solver,
+            ..TddftConfig::default()
+        };
+        let r = crate::run_tddft(&mol, &obs, &dfbs, scf, &cfg).unwrap();
+        assert!(r.excitation_energies.iter().all(|&w| w > 0.0));
+        assert_eq!(r.nonpositive_roots.len(), 1, "{:?}", r.nonpositive_roots);
+        let reference = ferric_core::certificate::Certificate::for_method_kind("rhf");
+        let c = crate::certificate::tddft_certificate(&reference, "cc-pvdz-ri", &cfg, &r, false);
+        assert!(c.warnings.iter().any(|w| w.contains("at or below zero")));
+        r.nonpositive_roots[0]
+    };
+    for (scf, spin) in [(&rhf, ResponseSpin::Triplet), (&uhf, ResponseSpin::Singlet)] {
+        let dense = solve(scf, spin, TddftSolver::Dense);
+        let same = solve(&rhf, ResponseSpin::Triplet, TddftSolver::Dense);
+        assert!(dense < -1e-3, "{dense}");
+        assert!((dense - same).abs() < 1e-9, "{dense} against {same}");
+        let bound = solve(scf, spin, TddftSolver::Davidson);
+        assert!(bound < 0.0 && bound >= dense - 1e-9, "{bound}, {dense}");
+    }
+}
+
 /// The restricted reference written as an unrestricted one with
 /// `C_α = C_β`, `ε_α = ε_β`, `D_α = D_β`.
 fn as_unrestricted(r: &ScfResult) -> ScfResult {

@@ -186,6 +186,7 @@ impl WholeSpace {
         drop(ay);
         RitzPairs {
             eigenvalues: picks.iter().map(|&k| values[k]).collect(),
+            below_floor: Vec::new(),
             vectors: picks.iter().map(|&k| y.column(k).to_vec()).collect(),
             residuals,
             iterations: 1,

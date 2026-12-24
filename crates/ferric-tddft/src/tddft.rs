@@ -325,6 +325,13 @@ pub struct TddftResult {
     /// Lowest `n_roots` positive excitation energies (Hartree) of the run's
     /// spin, ascending.
     pub excitation_energies: Vec<f64>,
+    /// Eigenvalues of the TDA matrix `A` at or below zero (not above 1e-10
+    /// Hartree), ascending; they are not in
+    /// [`excitation_energies`](Self::excitation_energies). A negative one means
+    /// the reference is not the lowest SCF solution. All of them from the dense solver; from Davidson the ones its
+    /// subspace holds, not converged, each an upper bound. Always empty for
+    /// Casida, where a negative `Ω²` is an error.
+    pub nonpositive_roots: Vec<f64>,
     /// Length-gauge oscillator strengths, PySCF convention
     /// (`f = (2/3) Ω |<0|r|n>|²`, `<0|r|n> = √2 Σ_ia (X+Y)_ia <i|r|a>` with
     /// `|X|² − |Y|² = 1`; `Y = 0` for TDA). Exactly zero for triplets
@@ -1699,22 +1706,56 @@ pub(crate) fn solve_casida(
     Ok((omega, xpy))
 }
 
-pub(crate) use ferric_core::davidson::{negative_omega_sq_error, NEGATIVE_OMEGA_SQ};
+pub(crate) use ferric_core::davidson::{negative_omega_sq_error, NEGATIVE_OMEGA_SQ, POSITIVE_ROOT};
 
 /// Indices of the lowest `n_roots` positive eigenvalues, ascending.
 fn lowest_positive_roots(eigenvalues: &Array1<f64>, n_roots: usize) -> Vec<usize> {
     let mut indices: Vec<usize> = (0..eigenvalues.len())
-        .filter(|&i| eigenvalues[i] > 1e-10)
+        .filter(|&i| eigenvalues[i] > POSITIVE_ROOT)
         .collect();
     indices.sort_by(|&a, &b| eigenvalues[a].total_cmp(&eigenvalues[b]));
     indices.truncate(n_roots);
     indices
 }
 
+/// The eigenvalues [`lowest_positive_roots`] leaves out, ascending.
+pub(crate) fn nonpositive_roots(eigenvalues: &Array1<f64>) -> Vec<f64> {
+    let mut out: Vec<f64> = eigenvalues
+        .iter()
+        .copied()
+        .filter(|&w| w <= POSITIVE_ROOT)
+        .collect();
+    out.sort_by(f64::total_cmp);
+    out
+}
+
+/// What [`TddftResult::nonpositive_roots`] mean, for the run's output and the
+/// certificate; `None` when there are none.
+pub(crate) fn nonpositive_text(roots: &[f64]) -> Option<String> {
+    let lowest = roots.first()?;
+    Some(format!(
+        "TDA has {} root(s) at or below zero (lowest {lowest:.6} Ha), left out of the excitation \
+         energies: a negative one means the reference is not the lowest SCF solution (check it \
+         with the SCF stability analysis)",
+        roots.len()
+    ))
+}
+
+/// Print [`nonpositive_text`] on stderr (rank 0).
+pub(crate) fn warn_nonpositive(roots: &[f64]) {
+    if let Some(text) = nonpositive_text(roots) {
+        if ferric_core::parallel::ParallelContext::default().is_root() {
+            eprintln!("[ferric] warning: {text}");
+        }
+    }
+}
+
 /// Roots of one solve: eigenvalues (ascending), amplitude columns (TDA `X`,
 /// Casida `X+Y`), residuals and the Davidson iteration count.
 pub(crate) struct Roots {
     pub(crate) omega: Array1<f64>,
+    /// [`TddftResult::nonpositive_roots`].
+    pub(crate) nonpositive: Vec<f64>,
     pub(crate) amplitudes: Array2<f64>,
     /// `X − Y = (A+B)(X+Y)/Ω` (Casida); `None` for TDA.
     pub(crate) xmy: Option<Array2<f64>>,
@@ -1879,6 +1920,7 @@ fn solve_dense(
             let residuals = tda_residuals(&a, &omega, &amplitudes);
             Ok(Roots {
                 omega,
+                nonpositive: nonpositive_roots(&w),
                 amplitudes,
                 xmy: None,
                 residuals,
@@ -1901,6 +1943,7 @@ fn solve_dense(
             let xmy = x_minus_y(&(&a + &b_mat).dot(&amplitudes), omega.as_slice().unwrap());
             Ok(Roots {
                 omega,
+                nonpositive: Vec::new(),
                 amplitudes,
                 xmy: Some(xmy),
                 residuals,
@@ -2014,6 +2057,7 @@ fn solve_davidson(
     };
     Ok(Roots {
         omega: out.eigenvalues,
+        nonpositive: out.nonpositive,
         amplitudes: out.vectors,
         xmy,
         residuals: out.residuals,
@@ -2329,8 +2373,10 @@ pub fn run_tddft(
         &mut acc,
     )?;
 
+    warn_nonpositive(&roots.nonpositive);
     Ok(TddftResult {
         excitation_energies: roots.omega.to_vec(),
+        nonpositive_roots: roots.nonpositive,
         oscillator_strengths,
         transition_dipoles,
         method: config.method,
