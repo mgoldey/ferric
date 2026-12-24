@@ -19,7 +19,7 @@ fn call_producer(producer: &Py<PyAny>, r: usize, out: &mut [f64]) -> Result<(), 
     Python::attach(|py| {
         let err = |e: PyErr| FerricError::General(format!("RaggedStore producer row {r}: {e}"));
         let obj = producer.call1(py, (r,)).map_err(err)?;
-        let arr: PyReadonlyArray1<'_, f64> = obj.bind(py).extract().map_err(err)?;
+        let arr: PyReadonlyArray1<'_, f64> = obj.bind(py).extract().map_err(|e| err(PyErr::from(e)))?;
         let v = arr.as_array();
         if v.len() != out.len() {
             return Err(FerricError::General(format!(
