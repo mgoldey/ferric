@@ -1321,6 +1321,8 @@ pub fn build_rsh_dfk_pair<'a>(
 /// tensor holds both triangles, so with only one half held whole the other
 /// would be built against what is left: both are then kept in bands
 /// ([`crate::df_pair::PairPlan::band`]), the same K at the same truncation.
+/// On several ranks each holds its share of the rows, and one short rank puts
+/// every rank's tensors in bands. A collective.
 fn local_pair_short(
     ctx: &ParallelContext,
     bases: (&PreparedBasis, &PreparedBasis),
@@ -1329,19 +1331,28 @@ fn local_pair_short(
     request: RshKRequest,
 ) -> Result<Option<crate::df_pair::Short>, FerricError> {
     use crate::df_pair::Short;
-    if request.local.is_none() || ctx.reduces() {
+    if request.local.is_none() {
         return Ok(None);
     }
     let bytes = |op| DfK::pair_major_bytes(op, bases, request.pair_thresh, request.gc_rotation);
-    let need = bytes(Operator::erfc(omega))?.saturating_add(bytes(Operator::erf(omega))?);
+    let both = bytes(Operator::erfc(omega))
+        .and_then(|sr| Ok(sr.saturating_add(bytes(Operator::erf(omega))?)));
+    let what = "range-separated local RI-K: the two tensors' size";
+    let need = ferric_core::rank_agree::agree_ok(ctx, both, what)?.div_ceil(ctx.size.max(1));
     let room = ferric_core::memory::pool::global().map_or(usize::MAX, |p| p.available_bytes());
     let numeric = JkBudget::new(budget, request.config_budget, request.storage).numeric;
-    Ok(if need > numeric.bytes {
+    let short = if need > numeric.bytes {
         Some(Short::Budget(need))
     } else if need > budget.min(room) {
         Some(Short::Memory(need))
     } else {
         None
+    };
+    let all_hold = ctx.all_true(short.is_none(), "range-separated local RI-K: memory");
+    Ok(if all_hold {
+        None
+    } else {
+        short.or(Some(Short::OtherRank))
     })
 }
 
@@ -1362,7 +1373,7 @@ fn rsh_fitter<'a>(
 ) -> Result<DfK<'a>, FerricError> {
     use ferric_integrals::three_index_source::ThreeIndexSource;
     let k_precision = request.precision;
-    if request.local.is_some() && !ctx.reduces() {
+    if request.local.is_some() {
         let route = JkBudget::new(budget, request.config_budget, request.storage);
         // Two banded tensors have half the budget each.
         let route = if short.is_some() {
@@ -1371,6 +1382,7 @@ fn rsh_fitter<'a>(
             route
         };
         let tensor = DfK::try_pair_major_attenuated(
+            ctx,
             op,
             (prep, dfbs),
             route,
@@ -1379,7 +1391,7 @@ fn rsh_fitter<'a>(
             (request.gc_rotation, short),
         )?;
         if let Some((tensor, route)) = tensor {
-            return DfK::from_pair_major(tensor, budget, None)
+            return DfK::from_pair_major(tensor, budget, ctx.reduces().then_some(ctx))
                 .with_metric_route(route)
                 .with_local_tol(request.local);
         }

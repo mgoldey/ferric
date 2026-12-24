@@ -536,8 +536,17 @@ impl PairPlan<'_> {
             self.ctx = Some(*ctx);
             let (p0, p1) = ctx.aux_band(naux);
             let peak = self.layout.rank_peak_bytes(naux, ctx.rank, ctx.size);
+            // A rectangular factor dresses out of place: the raw columns and
+            // the factor are beside the dressed columns.
+            let full = self.dfbs.nbasis();
+            let raw = if naux == full {
+                0
+            } else {
+                let mine = self.layout.shell_ranges(ctx.size)[ctx.rank];
+                (self.layout.lower_in(mine) + naux) * full * 8
+            };
             (
-                peak.ok_or(Short::Budget(usize::MAX))?,
+                peak.ok_or(Short::Budget(usize::MAX))?.saturating_add(raw),
                 self.layout.tensor_bytes(p1 - p0),
             )
         } else {
@@ -552,6 +561,26 @@ impl PairPlan<'_> {
         match self.charge {
             Some(_) => Ok(()),
             None => Err(Short::Memory(need)),
+        }
+    }
+
+    /// The tensor of `naux` dressed rows whole, or in bands ([`Self::band`],
+    /// recorded at `site`) when `banded` says so or memory does not hold it, on
+    /// every rank of `ctx` when on any. A collective on several ranks.
+    pub(crate) fn keep(
+        &mut self,
+        ctx: &ParallelContext,
+        budget: JkBudget,
+        naux: usize,
+        (site, banded): (&'static str, Option<Short>),
+    ) {
+        let held = match banded {
+            Some(short) => Err(short),
+            None => self.hold(ctx, budget, naux),
+        };
+        if !ctx.all_true(held.is_ok(), "pair-major set-up: the whole tensor") {
+            let short = held.err().unwrap_or(Short::OtherRank);
+            self.band(ctx, budget, naux, (site, short));
         }
     }
 
@@ -581,51 +610,19 @@ impl PairPlan<'_> {
     /// On several ranks a collective: every rank calls it, with the same
     /// plan, and holds rank 0's `linv` (broadcast) afterwards.
     pub fn build(self, linv: &Array2<f64>) -> Result<PairMajor, FerricError> {
-        use ferric_core::timing::Stage;
-        use ferric_integrals::contraction_rotation::DerivRotMutant;
-        let PairPlan {
-            op,
-            obs,
-            dfbs,
-            rot,
-            layout,
-            ctx,
-            charge,
-            bands,
-        } = self;
-        let ints = rot.as_ref().map_or(obs, |r| &r.prep);
-        let mut tensor = match ctx {
-            _ if bands.is_some() => {
-                let factor = bands::Factor::Cholesky(linv);
-                PairMajor::fill_bands(ctx, op, (ints, dfbs), layout, factor, bands)?
-            }
-            Some(ctx) => {
-                PairMajor::fill_dress_distributed(&ctx, op, (ints, dfbs), layout, linv, charge)?
-            }
-            None => {
-                let t = Stage::start("dfpair:fill");
-                let mut tensor = PairMajor::fill_charged(op, ints, dfbs, layout, charge)?;
-                t.end();
-                let t = Stage::start("dfpair:dress");
-                tensor.dress(linv)?;
-                t.end();
-                tensor
-            }
-        };
-        tensor.rot = rot.map(|basis| Rotation {
-            forward: basis.ao_transpose(DerivRotMutant::None),
-            t: basis.dense_t(),
-            basis,
-        });
-        Ok(tensor)
+        self.build_with(bands::Factor::Cholesky(linv))
     }
 
     /// Fill and dress the planned tensor with a rectangular factor: `m` is
     /// `(modes, naux)` with `MᵀM` the (truncated) inverse metric, and the
     /// tensor holds `modes` rows ([`PairMajor::fill_dress_modes`]). The plan
-    /// must have been made for `modes` rows ([`PairPlan::hold`]) on one
-    /// rank.
+    /// must have been made for `modes` rows ([`PairPlan::hold`]), the same
+    /// number on every rank. A collective as [`Self::build`] is.
     pub(crate) fn build_modes(self, m: &Array2<f64>) -> Result<PairMajor, FerricError> {
+        self.build_with(bands::Factor::Modes(m))
+    }
+
+    fn build_with(self, factor: bands::Factor<'_>) -> Result<PairMajor, FerricError> {
         use ferric_integrals::contraction_rotation::DerivRotMutant;
         let PairPlan {
             op,
@@ -637,18 +634,19 @@ impl PairPlan<'_> {
             charge,
             bands,
         } = self;
-        if ctx.is_some() {
-            return Err(FerricError::General(
-                "pair-major modes: the rectangular dressing runs on one rank".into(),
-            ));
-        }
         let ints = rot.as_ref().map_or(obs, |r| &r.prep);
-        let mut tensor = if bands.is_some() {
-            let factor = bands::Factor::Modes(m);
-            PairMajor::fill_bands(None, op, (ints, dfbs), layout, factor, bands)?
-        } else {
-            PairMajor::fill_dress_modes(op, (ints, dfbs), layout, m, charge)?
+        let mut tensor = match (ctx, bands) {
+            (ctx, Some(plan)) => {
+                PairMajor::fill_bands(ctx, op, (ints, dfbs), layout, factor, plan)?
+            }
+            (Some(ctx), None) => {
+                PairMajor::fill_dress_distributed(&ctx, op, (ints, dfbs), layout, factor, charge)?
+            }
+            (None, None) => PairMajor::fill_dress_whole(op, (ints, dfbs), layout, factor, charge)?,
         };
+        if let Some(ctx) = &ctx {
+            tensor.share_norms(ctx);
+        }
         tensor.rot = rot.map(|basis| Rotation {
             forward: basis.ao_transpose(DerivRotMutant::None),
             t: basis.dense_t(),
@@ -1333,24 +1331,64 @@ impl PairMajor {
         })
     }
 
+    /// The whole tensor on one rank, dressed with `factor`.
+    fn fill_dress_whole(
+        op: Operator,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        layout: PairLayout,
+        factor: bands::Factor<'_>,
+        charge: Option<Reservation>,
+    ) -> Result<Self, FerricError> {
+        use ferric_core::timing::Stage;
+        let linv = match factor {
+            bands::Factor::Cholesky(linv) => linv,
+            bands::Factor::Modes(m) => {
+                return Self::fill_dress_modes(op, (obs, dfbs), layout, m, charge);
+            }
+        };
+        let t = Stage::start("dfpair:fill");
+        let mut tensor = Self::fill_charged(op, obs, dfbs, layout, charge)?;
+        t.end();
+        let t = Stage::start("dfpair:dress");
+        tensor.dress(linv)?;
+        t.end();
+        Ok(tensor)
+    }
+
+    /// Replace this rank's column norms by those over the rows of every rank,
+    /// the same bits on each: the local route then plans, truncates and
+    /// bounds K as one rank does. A collective.
+    fn share_norms(&mut self, ctx: &ParallelContext) {
+        let mut norms: Vec<f64> = self.column_norms().iter().map(|v| v * v).collect();
+        // A rank with no rows (more ranks than aux functions) has no columns.
+        norms.resize(self.layout.stored(), 0.0);
+        ctx.all_reduce_sum(&mut norms);
+        ctx.broadcast_from_root(&mut norms);
+        norms.iter_mut().for_each(|v| *v = v.sqrt());
+        if let Some(bands) = &mut self.bands {
+            bands.norms = Vec::new();
+        }
+        self.col_norms = std::sync::OnceLock::from(norms);
+    }
+
     /// The set-up on several ranks ([`PairMajor::build_on`]): this rank fills
     /// and dresses the `ν ≤ μ` columns of its shells
     /// ([`PairLayout::shell_ranges`]) for every aux row, then one
     /// `MPI_Alltoallv` hands every rank the rows of its aux band of every
     /// such column, and each rank mirrors its band to `ν > μ`. Every held
     /// element is the single-rank tensor's bit for bit when every rank
-    /// dresses with the same `linv`, which is why rank 0's is broadcast
+    /// dresses with the same factor, which is why rank 0's is broadcast
     /// first. `charge` is this rank's band.
     fn fill_dress_distributed(
         ctx: &ParallelContext,
         op: Operator,
         (obs, dfbs): (&PreparedBasis, &PreparedBasis),
         layout: PairLayout,
-        linv: &Array2<f64>,
+        factor: bands::Factor<'_>,
         charge: Option<Reservation>,
     ) -> Result<Self, FerricError> {
         use ferric_core::timing::Stage;
-        let (naux, size, rank) = (dfbs.nbasis(), ctx.size, ctx.rank);
+        let (naux, size, rank) = (factor.rows(), ctx.size, ctx.rank);
         // Every rank built its layout alone; the exchange below trusts them
         // to be one layout. Checked collectively, so all ranks fail together.
         for (what, v) in [
@@ -1365,13 +1403,12 @@ impl PairMajor {
                 )));
             }
         }
-        // The broadcast below moves `naux²` values: every rank must pass
-        // that count (a mismatched one is an MPI type-signature error or a
-        // hang), so the shape is agreed before it, not checked after.
-        let shape = check_factor("pair-major MPI set-up", linv, naux);
-        agree_ok(ctx, shape, "pair-major MPI set-up: the metric factor")?;
-        let mut linv = linv.as_standard_layout().into_owned();
-        ctx.broadcast_from_root(linv.as_slice_mut().expect("standard layout"));
+        let copy = factor.root_copy(
+            ctx,
+            dfbs.nbasis(),
+            "pair-major MPI set-up: the metric factor",
+        )?;
+        let factor = factor.of(&copy);
         let ranges = layout.shell_ranges(size);
         let bands: Vec<(usize, usize)> = (0..size)
             .map(|r| ferric_core::parallel::aux_band_for(naux, r, size))
@@ -1381,11 +1418,11 @@ impl PairMajor {
         t.end();
         let t = Stage::start("dfpair:dress");
         let t2 = Stage::start("dfpair:dress-trmm");
-        let mine = mine.and_then(|mut m| m.dress(&layout, &linv).map(|()| m));
+        let mine = mine.and_then(|m| factor.dress(m, &layout));
         t2.end();
         // The copy is live through the fill and the dressing only
         // ([`PairLayout::rank_peak_bytes`]).
-        drop(linv);
+        drop(copy);
         // A rank whose fill or dressing failed must not leave the others in
         // the exchange.
         let mine = agree_ok(ctx, mine, "pair-major MPI set-up")?;
@@ -1417,29 +1454,23 @@ impl PairMajor {
         (obs, dfbs): (&PreparedBasis, &PreparedBasis),
         layout: PairLayout,
         factor: bands::Factor<'_>,
-        plan: Option<bands::BandPlan>,
+        plan: bands::BandPlan,
     ) -> Result<Self, FerricError> {
         let what = "pair-major band set-up";
-        let plan = plan.ok_or_else(|| FerricError::General(format!("{what}: no bands planned")))?;
         let layout = Arc::new(layout);
-        let (naux, shape) = match factor {
-            bands::Factor::Cholesky(m) => (m.nrows(), check_factor(what, m, dfbs.nbasis())),
-            bands::Factor::Modes(m) => (m.nrows(), Ok(())),
-        };
+        let naux = factor.rows();
         let rows = ctx.map_or((0, naux), |c| c.aux_band(naux));
-        let bands = match (&ctx, factor) {
-            (Some(ctx), bands::Factor::Cholesky(linv)) => {
-                // As in `fill_dress_distributed`: the shape before the broadcast.
-                agree_ok(ctx, shape, "pair-major band set-up: the metric factor")?;
-                let mut linv = linv.as_standard_layout().into_owned();
-                ctx.broadcast_from_root(linv.as_slice_mut().expect("standard layout"));
-                let factor = bands::Factor::Cholesky(&linv);
-                let built = bands::Bands::build(op, (obs, dfbs), &layout, rows, factor, &plan);
-                agree_ok(ctx, built, what)?
+        let build = |factor: bands::Factor<'_>| {
+            bands::Bands::build(op, (obs, dfbs), &layout, rows, factor, &plan)
+        };
+        let bands = match &ctx {
+            Some(ctx) => {
+                let copy = factor.root_copy(ctx, dfbs.nbasis(), what)?;
+                agree_ok(ctx, build(factor.of(&copy)), what)?
             }
-            _ => {
-                shape?;
-                bands::Bands::build(op, (obs, dfbs), &layout, rows, factor, &plan)?
+            None => {
+                factor.check(what, dfbs.nbasis())?;
+                build(factor)?
             }
         };
         Ok(Self {
@@ -1810,12 +1841,7 @@ impl PairMajor {
     ) -> Result<PairPlan<'b>, FerricError> {
         let plan = Self::plan_layout(op, bases, screen, level);
         let mut plan = agree_ok(ctx, plan, "pair-major set-up")?;
-        let naux = bases.1.nbasis();
-        let held = plan.hold(ctx, budget, naux);
-        if !ctx.all_true(held.is_ok(), "pair-major set-up: the whole tensor") {
-            let short = held.err().unwrap_or(Short::OtherRank);
-            plan.band(ctx, budget, naux, (site, short));
-        }
+        plan.keep(ctx, budget, bases.1.nbasis(), (site, None));
         Ok(plan)
     }
 

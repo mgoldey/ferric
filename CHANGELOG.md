@@ -36,6 +36,11 @@ the files only.
   set, RI-K tensors that did not fit fell back to the untruncated exchange. The
   local route now keeps its tensor in bands of auxiliary rows, in memory, on
   disk or recomputed, with the same truncation and bound.
+- **Several MPI ranks no longer drop or tighten the local exchange route.** A
+  range-separated hybrid with `ri_k_local` ran the untruncated exchange on more
+  than one rank; each rank now holds its share of the two tensors. The
+  truncation, there and for the other hybrids, is planned from the auxiliary
+  rows of all ranks, so it is the one-rank run's.
 - **Meta-GGA ground states run on a 150 x 434 grid (was 75 x 302).** SCAN,
   r2SCAN, TPSS and their hybrids now have one default grid, the one TDDFT
   already used, in the SCF, its gradient and Hessian, RPA/GW references and

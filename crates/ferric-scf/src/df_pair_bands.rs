@@ -18,6 +18,7 @@
 use super::{mirror_upper, LowerColumns, PairLayout, PairMajor};
 use crate::fock_assembly::JkBudget;
 use ferric_core::memory::pool::{try_reserve_global, Reservation};
+use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -121,6 +122,72 @@ pub(super) enum Factor<'a> {
     Modes(&'a Array2<f64>),
 }
 
+impl<'a> Factor<'a> {
+    fn matrix(self) -> &'a Array2<f64> {
+        match self {
+            Factor::Cholesky(m) | Factor::Modes(m) => m,
+        }
+    }
+
+    /// Dressed rows it gives.
+    pub(super) fn rows(self) -> usize {
+        self.matrix().nrows()
+    }
+
+    /// The same kind of factor, held by `m`.
+    pub(super) fn of(self, m: &Array2<f64>) -> Factor<'_> {
+        match self {
+            Factor::Cholesky(_) => Factor::Cholesky(m),
+            Factor::Modes(_) => Factor::Modes(m),
+        }
+    }
+
+    /// Refuse a factor whose shape does not fit `naux` aux functions.
+    pub(super) fn check(self, what: &str, naux: usize) -> Result<(), FerricError> {
+        match self {
+            Factor::Cholesky(m) => super::check_factor(what, m, naux),
+            Factor::Modes(m) if m.ncols() == naux => Ok(()),
+            Factor::Modes(m) => Err(FerricError::General(format!(
+                "{what}: the metric factor is {:?}, expected {naux} columns",
+                m.dim()
+            ))),
+        }
+    }
+
+    /// Rank 0's factor on every rank. The broadcast needs one count on all of
+    /// them (another is an MPI type error or a hang), so the shape is agreed
+    /// before it. A collective.
+    pub(super) fn root_copy(
+        self,
+        ctx: &ParallelContext,
+        naux: usize,
+        what: &str,
+    ) -> Result<Array2<f64>, FerricError> {
+        super::agree_ok(ctx, self.check(what, naux), what)?;
+        let (hi, lo) = ctx.all_reduce_extremes(self.rows() as f64);
+        if hi != lo {
+            return Err(FerricError::General(format!(
+                "{what}: the ranks' factors have {lo} to {hi} rows"
+            )));
+        }
+        let mut m = self.matrix().as_standard_layout().into_owned();
+        ctx.broadcast_from_root(m.as_slice_mut().expect("standard layout"));
+        Ok(m)
+    }
+
+    /// `raw` dressed.
+    pub(super) fn dress(
+        self,
+        mut raw: LowerColumns,
+        layout: &PairLayout,
+    ) -> Result<LowerColumns, FerricError> {
+        match self {
+            Factor::Cholesky(linv) => raw.dress(layout, linv).map(|()| raw),
+            Factor::Modes(m) => raw.dress_modes(layout, m),
+        }
+    }
+}
+
 /// The dressed `ν ≤ μ` columns of the shells `panel`, every row.
 fn dressed_panel(
     op: Operator,
@@ -131,13 +198,10 @@ fn dressed_panel(
 ) -> Result<LowerColumns, FerricError> {
     use ferric_core::timing::Stage;
     let t = Stage::start("dfpair:fill");
-    let mut raw = LowerColumns::fill(op, bases, layout, panel)?;
+    let raw = LowerColumns::fill(op, bases, layout, panel)?;
     t.end();
     let t = Stage::start("dfpair:dress");
-    let dressed = match factor {
-        Factor::Cholesky(linv) => raw.dress(layout, linv).map(|()| raw),
-        Factor::Modes(m) => raw.dress_modes(layout, m),
-    };
+    let dressed = factor.dress(raw, layout);
     t.end();
     dressed
 }
@@ -150,7 +214,8 @@ pub(super) struct Bands {
     /// Aux rows of each band, in the whole fit's numbering.
     cuts: Vec<(usize, usize)>,
     panels: Vec<(usize, usize)>,
-    /// Norm over every held row of each stored column.
+    /// Norm over every held row of each stored column; emptied once
+    /// [`PairMajor::share_norms`] has those over every rank's rows.
     pub(super) norms: Vec<f64>,
     /// The band [`PairMajor::unpack_square`] read last: its blocks are
     /// smaller than a band. Dropped by the next J or K, so one band is held.

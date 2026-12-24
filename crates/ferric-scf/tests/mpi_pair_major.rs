@@ -1256,3 +1256,65 @@ fn mpi_pair_major_an_f32_conversion_one_rank_cannot_hold_keeps_every_band_f64() 
         }
     }
 }
+
+/// A range-separated hybrid with `ri_k_local` keeps the local exchange route
+/// on every rank count, with its two tensors whole and in bands: the world
+/// energy is the one-rank run's to rounding, while the route itself moves it
+/// by far more, so a dropped route, or one truncated from a rank's own rows
+/// instead of all of them, shows.
+///
+/// MUTATIONS: skip the pair-major route in `rsh_fitter` when `ctx.reduces()`
+/// (what it did until 2026-12-24): RED at np 2 and 3 on the set-up count. Return
+/// at the top of `PairMajor::share_norms`: RED at np 2 and 3 on the energy.
+#[test]
+fn mpi_pair_major_range_separated_local_k_matches_one_rank() {
+    const TOL: f64 = 1e-3;
+    let _watchdog = Watchdog::start(std::time::Duration::from_secs(280));
+    let world = ParallelContext::default();
+    let one = ParallelContext::for_rank(0, 1);
+    // Three waters 2.85 Å apart in a chain.
+    let atoms: String = [0.0, 2.85, 5.7]
+        .iter()
+        .map(|x| {
+            format!(
+                "O {x:.6} 0 0\nH {:.6} 0 0\nH {:.6} 0.926627 0\n",
+                x + 0.9572,
+                x - 0.239987
+            )
+        })
+        .collect();
+    let mol = Molecule::parse_xyz(&format!("9\n\n{atoms}"), 0, 1).unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled(AUX).unwrap()).unwrap();
+    let square = obs.nbasis() * obs.nbasis() * dfbs.nbasis() * 8;
+    let run = |ctx: &ParallelContext, tol: f64, budget: usize| {
+        let mut cfg = ri_jk_config(None, budget)
+            .with_energy_conv(1e-11)
+            .with_ri_k_local(tol);
+        cfg.xc = Some("HYB_GGA_XC_WB97X".into());
+        ri_jk_rhf_with(ctx, &mol, &obs, cfg)
+    };
+    let reference = run(&one, TOL, 8 * square);
+    let cut = (reference.energy - run(&one, 1e-9, 8 * square).energy).abs();
+    assert!(cut > 1e-8, "vacuous: the route moves E by {cut:e}");
+    for (case, budget) in [("whole", 8 * square), ("bands", square / 8)] {
+        let got = run(&world, TOL, budget);
+        let (hi, lo) = extremes(&world, got.energy);
+        let (n_hi, n_lo) = extremes(&world, got.pair as f64);
+        let de = got.energy - reference.energy;
+        eprintln!(
+            "[rsh local] {case} rank {}/{}: E = {:.15}, against one rank {de:.3e}, \
+             pair set-ups {}, the route moves E by {cut:.3e}",
+            world.rank, world.size, got.energy, got.pair
+        );
+        assert!(
+            n_lo == 2.0 && n_hi == 2.0,
+            "{case}: the local route was dropped ({n_lo} to {n_hi} set-ups)"
+        );
+        assert!(
+            hi == lo,
+            "{case}: the ranks disagree ({lo:.15} .. {hi:.15})"
+        );
+        assert!(de.abs() <= 1e-10, "{case}: {de:e} against one rank");
+    }
+}

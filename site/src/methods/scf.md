@@ -399,8 +399,9 @@ the local SCF's density, so they match the local energy only to the size of
 its error; the bound says nothing about forces. Leave both the key and
 `FERRIC_RI_K_LOCAL` unset for a tight optimization. A signed density (a guess or projector density split
 into positive and negative parts) takes the dense K, since each part's bound
-would be against that part, not the whole. On several MPI ranks each rank holds its share
-of `tol` by its share of the auxiliary rows.
+would be against that part, not the whole. On several MPI ranks the truncation is planned
+from the auxiliary rows of all of them, so the bound and the energy are the
+one-rank run's.
 
 The bound is loose: the measured errors below sit four to six orders of
 magnitude under it. It is also a bound on the whole molecule, not per atom,
@@ -483,8 +484,10 @@ route.
   not fit the memory budget together, half of each is kept, in memory, on disk
   or recomputed, and read a band of auxiliary rows at a time. The run prints and
   records it. The local route, its truncation and its bound are the same; the
-  energy moves by rounding. Runs over several MPI ranks keep the default route
-  and print a warning.
+  energy moves by rounding.
+- **Several MPI ranks.** Each rank holds its share of the auxiliary rows of both
+  tensors, whole or in bands. The truncation is planned from the rows of all
+  ranks, so it is the one-rank run's.
 
 Measured, ωB97X / def2-SVP / `def2-universal-jkfit`, same water chains,
 `energy_conv = 1e-9`, CLI, 4 threads, 15 GB box (2026-12-22). Errors are

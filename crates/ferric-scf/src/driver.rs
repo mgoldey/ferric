@@ -412,12 +412,16 @@ fn rsh_exchange<'a>(
     };
     // Every rank resolves the tolerance (FERRIC_RI_K_LOCAL may differ
     // between them): one vote, so a bad value fails on every rank before
-    // the fitters' first collective.
+    // the fitters' first collective, and then rank 0's on all of them, so the
+    // ranks take one route.
     let local_tol = ferric_core::rank_agree::agree_ok(
         ctx,
         crate::df_pair::local::resolve_local_tol(config.ri_k_local),
         "range-separated local RI-K tolerance",
     )?;
+    let mut root_tol = [local_tol.unwrap_or(0.0)];
+    ctx.broadcast_from_root(&mut root_tol);
+    let local_tol = (root_tol[0] > 0.0).then_some(root_tol[0]);
     let request = crate::fock_assembly::RshKRequest {
         precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision),
         local: local_tol
@@ -800,8 +804,8 @@ pub(crate) fn note_unused_ri_k_local(requested: Option<f64>, held: Option<f64>) 
     }
     eprintln!(
         "[ferric] warning: ri_k_local is set, but this SCF does not build its exchange \
-         on the pair-major RI-K route (it needs fitted exchange, RI-K, for Hartree-Fock \
-         or a hybrid, held within the memory budget), so the setting has no effect here; said once per process"
+         on the pair-major RI-K route (it needs fitted f64 exchange, RI-K, on the CPU, for \
+         Hartree-Fock or a hybrid), so the setting has no effect here; said once per process"
     );
     true
 }
