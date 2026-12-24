@@ -2024,6 +2024,16 @@
         "scripts/local_amplitude_mask_sympy.py",
         "scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py"
       ]
+    },
+    "drpa-local": {
+      "book": [
+        "book/src/18-rpa/06-local-drpa.md#local-drpa",
+        "book/src/18-rpa/06-local-drpa.md#local-drpa-error-identity"
+      ],
+      "scripts": [
+        "scripts/local_amplitude_mask_sympy.py",
+        "scripts/rpa_drpa_pdep_sympy.py"
+      ]
     }
   },
   "gaps": {
@@ -2075,12 +2085,6 @@
     },
     "pbc-kro-fock": {
       "reason": "the k-point ROHF/ROKS effective Fock matrix on a mesh (kroks.rs) is not written in 24.6 and no claim covers it (kuhf-supercell is unrestricted)"
-    },
-    "drpa-local": {
-      "reason": "the masked Riccati solve is proven only in its exact limit (eps = 0, where it is the drpa method); no script or external reference checks the finite-threshold error model",
-      "book": [
-        "book/src/18-rpa/06-local-drpa.md#local-drpa"
-      ]
     }
   }
 }
