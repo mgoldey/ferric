@@ -185,7 +185,7 @@ fn parent_functional(name: &str) -> Option<&'static str> {
 /// | the run | its free atoms |
 /// |---|---|
 /// | semi-local functional | the same functional |
-/// | hybrid with a semi-local parent ([`PARENT_FUNCTIONALS`]) | the parent |
+/// | hybrid with a semi-local parent (`PARENT_FUNCTIONALS`) | the parent |
 /// | any other hybrid, Hartree–Fock | LDA |
 ///
 /// Codes agree on the first row only. For hybrids Quantum ESPRESSO takes the

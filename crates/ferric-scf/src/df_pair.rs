@@ -1794,7 +1794,7 @@ impl PairMajor {
     /// ([`PairLayout::rank_peak_bytes`]) and the charge its band; a set-up
     /// whose exchange would not fit MPI's `int` counts is declined.
     ///
-    /// [`Self::plan_kept`], which the SCF takes, keeps such a tensor in bands.
+    /// `plan_kept`, which the SCF takes, keeps such a tensor in bands.
     pub fn plan_on<'b>(
         ctx: &ParallelContext,
         op: Operator,
