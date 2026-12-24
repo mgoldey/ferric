@@ -39,9 +39,11 @@ SCRIPTS := $(call names,.py,$(ROOT)/examples/python/*.py)
 .PHONY: all python list build
 
 # $(1): the command. Writes <name>.log, and <name>.ok only on success, so a failure is retried.
+# An earlier <name>.ok is backdated first, so it cannot stand in for a rerun that fails.
 # Inputs name their files relative to the repository root, so everything runs there.
 define run
 @mkdir -p "$(@D)"; cd "$(ROOT)"; start=$$SECONDS; \
+if [ -e "$@" ]; then touch -t 197001020000 "$@"; fi; \
 timeout $(TIMEOUT) $(1) > "$(@:.ok=.log)" 2>&1; rc=$$?; t=$$((SECONDS - start)); \
 if [ $$rc -eq 0 ]; then echo "ok       $$t s  $*"; echo "$$t s" > "$@"; \
 elif [ $$rc -eq 124 ]; then echo "TIMEOUT  $$t s  $*"; \

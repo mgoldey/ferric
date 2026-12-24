@@ -36,11 +36,13 @@ looks for `REF_energy` and `REF_forces` by default and stops with "None of
 
 ```bash
 mace_run_train --name=water --train_file=train.xyz --valid_fraction=0.1 \
-    --E0s=average --energy_key=energy --forces_key=forces
+    --E0s=average --energy_key=energy --forces_key=forces --batch_size=2
 ```
 
 MACE warns that `energy` and `forces` are unsafe names and renames them itself as
-it loads the file. Checked with MACE 0.3.16 and ASE 3.29. `E0s=average` fits the
+it loads the file. Checked with MACE 0.3.16 and ASE 3.29. The small batch size is for the three
+frames above: MACE drops an incomplete batch, and its default of 10 would leave
+nothing to train on. `E0s=average` fits the
 atomic energies to the data; for a real training set compute them with ferric at
 the same level of theory.
 
