@@ -1972,10 +1972,8 @@ impl PyFrequencyResult {
 /// `reference="rhf"` or `"uhf"`) the "analytic-moving-grid" Hessian below
 /// wherever it applies; and a finite difference of the ANALYTIC gradient (6N
 /// gradient evaluations) otherwise (ROKS, meta-GGA, VV10, range-separated
-/// hybrids, external potentials with `xc=`, MBD@rsSCS `dispersion=`, and large
-/// systems whose response AO table -- basis functions x grid points x 4 for
-/// a GGA, 8 bytes each -- exceeds 2 GiB: on the default grid a GGA above
-/// about 8,100 basis functions x atoms). The choice is made before the SCF;
+/// hybrids, external potentials with `xc=`, and MBD@rsSCS `dispersion=`),
+/// whatever the system's size. The choice is made before the SCF;
 /// an error an analytic path raises after it (a non-converged SCF; for ROHF a
 /// Fock-consistency failure from a loose convergence threshold; a
 /// non-converging response, non-positive curvature) is raised, not retried

@@ -883,11 +883,11 @@ coupled-perturbed KS solve instead of 6N gradients. Against the default
 wavenumbers move by ≤ 0.071 cm⁻¹ (water / STO-3G, LDA, PBE, B3LYP). Under
 `"auto"`, ROKS, meta-GGA, VV10, range-separated hybrids,
 external potentials, `[dft] dispersion = "mbd"`, COSX, implicit solvent,
-fractional occupations, MOM, and systems whose response AO table (basis
-functions × grid points × 4 for a GGA, 8 bytes each) exceeds 2 GiB (a GGA
-above about 67 million basis functions × grid points for RKS, half that for UKS,
-which holds one table per spin) run finite differences; `"analytic-moving-grid"`
-refuses them before the SCF.
+fractional occupations and MOM run finite differences; `"analytic-moving-grid"`
+refuses them before the SCF. The size of the system does not enter: the
+response keeps the orbitals on the grid (MOs × grid points × 4 for a GGA, 8
+bytes each, per spin) in memory when the budget holds them, else on scratch
+disk, else it recomputes them, and the Hessian has the same bits each way.
 
 For UKS, `"auto"` takes the analytic Hessian at every size: measured
 (def2-SVP, default grid, exact J/K, 6 cores, wall seconds including the SCF,

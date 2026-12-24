@@ -1403,12 +1403,11 @@ pub struct FrequenciesCfg {
     /// and/or RI-K) and a basis up to f functions (RHF
     /// and UHF also with optional external charges or field; an ECP is analytic
     /// for all three, with RI-J/RI-K too, but not together with an external
-    /// potential on the fitted routes); for closed-shell Kohn-Sham the
+    /// potential on the fitted routes); for RKS and UKS the
     /// `"analytic-moving-grid"` Hessian below wherever it applies; finite
-    /// differences otherwise (always for UKS, ROKS, meta-GGA, VV10,
-    /// range-separated hybrids, ECPs or external potentials with a functional,
-    /// `[dft] grid_prune`, `[dft] dispersion`, and a response AO table above
-    /// its 2 GiB cap: basis functions x grid points x 4 for a GGA). An error
+    /// differences otherwise (always for ROKS, meta-GGA, VV10,
+    /// range-separated hybrids, external potentials with a functional and
+    /// `[dft] dispersion = "mbd"`), whatever the system's size. An error
     /// raised by an analytic path after the SCF
     /// (a stored-versus-rebuilt Fock mismatch, a non-converged or
     /// non-positive-curvature response, a very large first-order rotation) is

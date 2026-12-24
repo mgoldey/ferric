@@ -84,7 +84,8 @@ use ferric_integrals::ao_grid::{
 };
 use ferric_integrals::ao_grid_third::{eval_basis_third_on_points, THIRD_ORDER};
 use ferric_integrals::basis_bridge::PreparedBasis;
-pub use mo_response::MoRows;
+pub(crate) use mo_response::MO_TABLE_LABEL;
+pub use mo_response::{MoRows, ResponseBudget};
 use ndarray::{s, Array1, Array2, Array3, Array4, ArrayView2, Axis};
 pub use polarized::{PolarizedKs, PolarizedXcMoResponse, PolarizedXcResponse, SpinMutants};
 use rayon::prelude::*;
@@ -97,65 +98,6 @@ const BATCH: usize = 2048;
 /// its own weight-Hessian contraction; the task sums are added in order, so
 /// the result does not depend on the thread count).
 const WEIGHT_CHUNK: usize = 64;
-
-/// Largest `χ` table (bytes) the response kernel keeps resident for the CPHF
-/// matrix-vector products; a larger system is a typed error, not a silent
-/// re-evaluation per iteration.
-const RESPONSE_TABLE_MAX_BYTES: usize = 2 << 30;
-
-thread_local! {
-    /// Test-only override of [`RESPONSE_TABLE_MAX_BYTES`] on this thread
-    /// ([`ResponseTableCapOverride`]).
-    static RESPONSE_TABLE_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-}
-
-/// Lowers (or raises) the response-table cap on THIS thread while alive, so a
-/// test can exercise the size refusal on a small system. Restores the previous
-/// value on drop. Production never constructs one.
-#[doc(hidden)]
-pub struct ResponseTableCapOverride {
-    previous: Option<usize>,
-}
-
-impl ResponseTableCapOverride {
-    /// Cap the resident AO table at `max_bytes` on this thread.
-    pub fn new(max_bytes: usize) -> Self {
-        let previous = RESPONSE_TABLE_CAP.with(|c| c.replace(Some(max_bytes)));
-        ResponseTableCapOverride { previous }
-    }
-}
-
-impl Drop for ResponseTableCapOverride {
-    fn drop(&mut self) {
-        RESPONSE_TABLE_CAP.with(|c| c.set(self.previous));
-    }
-}
-
-/// THE size check of the KS Hessian response kernel's resident AO table
-/// (`nbf × npts × planes` doubles, planes 4 for a GGA and 1 for an LDA):
-/// [`FixedGridKs::response`] runs it after the SCF and
-/// `crate::hessian::rks_moving_grid_hessian_available` before it, so the
-/// pre-SCF predicate and the Hessian refuse exactly the same systems.
-pub fn check_response_table(nbf: usize, npts: usize, gga: bool) -> Result<(), FerricError> {
-    let planes = if gga { 4 } else { 1 };
-    let bytes = nbf
-        .saturating_mul(npts)
-        .saturating_mul(planes)
-        .saturating_mul(std::mem::size_of::<f64>());
-    let cap = RESPONSE_TABLE_CAP
-        .with(|c| c.get())
-        .unwrap_or(RESPONSE_TABLE_MAX_BYTES);
-    if bytes > cap {
-        return Err(FerricError::General(format!(
-            "the analytic Kohn-Sham Hessian (fixed or moving grid): the resident AO table of \
-             its response ({nbf} basis functions x {npts} grid points x {planes} planes, \
-             {:.3} GiB) exceeds the {:.3} GiB cap; use the finite-difference Hessian",
-            bytes as f64 / f64::powi(2.0, 30),
-            cap as f64 / f64::powi(2.0, 30)
-        )));
-    }
-    Ok(())
-}
 
 /// Scale factors on the pieces of the Hessian, for mutation tests.
 /// `Default` (all 1) is production; 0 drops a piece, 2 doubles it.
@@ -230,6 +172,7 @@ impl Default for MovingMutants {
 }
 
 /// The nuclei, basis and AO-to-atom map a derivative is taken at.
+#[derive(Clone)]
 pub struct XcGeometry<'a> {
     mol: &'a Molecule,
     bs: &'a BasisSet,
@@ -627,11 +570,6 @@ impl FixedGridKs {
     /// Number of grid points.
     pub fn npts(&self) -> usize {
         self.pts.len()
-    }
-
-    /// [`check_response_table`] for this grid and `nbf` basis functions.
-    pub fn check_response_table(&self, nbf: usize) -> Result<(), FerricError> {
-        check_response_table(nbf, self.npts(), self.gga)
     }
 
     fn ranges(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -1237,9 +1175,10 @@ impl FixedGridKs {
         (fw, gw)
     }
 
-    /// The kernel `D1 ↦ V1[D1]` of the response, with the AOs and the
-    /// functional's second derivatives at the converged density `d` kept
-    /// resident. `gradient_terms` scales `f_σ, f_ρσ, f_σσ` (1 in production).
+    /// The kernel `D1 ↦ V1[D1]` of the response, with the AOs (always in
+    /// memory) and the functional's second derivatives at the converged density
+    /// `d`. `gradient_terms` scales `f_σ, f_ρσ, f_σσ` (1 in production). The
+    /// oracle of [`Self::response_mo`], which the Hessian runs.
     pub fn response(
         &self,
         geo: &XcGeometry<'_>,
@@ -1249,42 +1188,42 @@ impl FixedGridKs {
     ) -> Result<XcResponse, FerricError> {
         let mut table = response_block::AoTable::zeros(d.nrows(), self.npts(), self.gga);
         let kernel = self.response_kernel(geo, d, (factor, gradient_terms), |g0, ao| {
-            table.store(g0, &ao.chi, ao.dchi.as_ref())
+            table.store(g0, &ao.chi, ao.dchi.as_ref());
+            Ok(())
         })?;
         Ok(XcResponse { table, kernel })
     }
 
     /// [`Self::response`] in the MO form the CPKS iterates in: the MOs `c`
     /// (the first `nocc` occupied) on the grid replace the AO table
-    /// ([`XcMoResponse`]). The table is `nmo × npts` per plane, at most the
-    /// AO table [`check_response_table`] charges.
-    pub fn response_mo(
-        &self,
-        geo: &XcGeometry<'_>,
+    /// ([`XcMoResponse`]). `budget` places that table in memory, on disk or
+    /// recomputed, with the same bits.
+    pub fn response_mo<'a>(
+        &'a self,
+        geo: &XcGeometry<'a>,
         d: &Array2<f64>,
-        (c, nocc): (&Array2<f64>, usize),
+        mos: (&Array2<f64>, usize),
         factor: f64,
         gradient_terms: f64,
-    ) -> Result<XcMoResponse, FerricError> {
-        let mut table = mo_response::MoTable::zeros(c.ncols(), nocc, self.npts(), self.gga);
+        budget: ResponseBudget,
+    ) -> Result<XcMoResponse<'a>, FerricError> {
+        let mut table = mo_response::MoTable::new(self, geo, &[mos], budget)?;
         let kernel = self.response_kernel(geo, d, (factor, gradient_terms), |g0, ao| {
-            table.store(c, g0, &ao.chi, ao.dchi.as_ref());
+            table.store(g0, ao)
         })?;
         Ok(XcMoResponse { table, kernel })
     }
 
     /// The response kernel at `d` over the whole grid, each batch's AOs
-    /// handed to `store(g0, ao)` (the table of the route being built). Runs
-    /// [`Self::check_response_table`] first.
+    /// handed to `store(g0, ao)` (the table of the route being built).
     fn response_kernel(
         &self,
         geo: &XcGeometry<'_>,
         d: &Array2<f64>,
         (factor, gradient_terms): (f64, f64),
-        mut store: impl FnMut(usize, &Ao),
+        mut store: impl FnMut(usize, &Ao) -> Result<(), FerricError>,
     ) -> Result<ResponseKernel, FerricError> {
         let npts = self.npts();
-        self.check_response_table(d.nrows())?;
         let mut kernel = ResponseKernel {
             w: Array1::from(self.w.clone()),
             g: self.gga.then(|| Array2::<f64>::zeros((3, npts))),
@@ -1293,7 +1232,7 @@ impl FixedGridKs {
         };
         for (g0, g1) in self.ranges() {
             let b = self.batch(geo, d, (g0, g1), Level::Value, true, gradient_terms)?;
-            store(g0, &b.ao);
+            store(g0, &b.ao)?;
             if let (Some(gp), Some(gd)) = (&b.grad, kernel.g.as_mut()) {
                 gd.slice_mut(s![.., g0..g1]).assign(&gp.g);
             }
@@ -1504,15 +1443,15 @@ impl XcResponse {
 /// (rows over the MOs `input`, occupied columns) of the density
 /// `D1 = 2 (C_r U C_oᵀ + C_o Uᵀ C_rᵀ)`, the projections `C_pᵀ V1[D1] C_o` on
 /// the MO rows `output`.
-pub struct XcMoResponse {
-    table: mo_response::MoTable,
+pub struct XcMoResponse<'a> {
+    table: mo_response::MoTable<'a>,
     kernel: ResponseKernel,
 }
 
-impl XcMoResponse {
+impl XcMoResponse<'_> {
     /// Occupied MOs of the table.
     pub fn nocc(&self) -> usize {
-        self.table.nocc()
+        self.table.nocc(0)
     }
 
     /// `C_outᵀ V1[D1(U)] C_o` for every rotation of `us`, in lockstep blocks.
@@ -1521,9 +1460,9 @@ impl XcMoResponse {
         us: &[&Array2<f64>],
         input: MoRows,
         output: MoRows,
-    ) -> Vec<Array2<f64>> {
+    ) -> Result<Vec<Array2<f64>>, FerricError> {
         let product = mo_response::MoProduct {
-            tables: &[&self.table],
+            table: &self.table,
             input,
             output,
             scale: 4.0,

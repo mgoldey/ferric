@@ -123,8 +123,8 @@ pub fn uks_moving_grid_hessian_preflight(
 /// counterpart of [`super::rks_moving_grid_hessian_available`]):
 /// [`uks_moving_grid_hessian_preflight`] plus the UHF Hessian's molecule- and
 /// basis-level checks on the fitting bases the SCF will use (`solve_uhf` fits
-/// only a named basis) and the size of
-/// the response's resident AO table. `HessianMethod::AnalyticMovingGrid` (which
+/// only a named basis). The size of the grid and basis does not enter.
+/// `HessianMethod::AnalyticMovingGrid` (which
 /// returns the error) and `HessianMethod::Auto` for a UKS reference (which runs
 /// finite differences instead) both consult it.
 pub fn uks_moving_grid_hessian_available(
@@ -158,8 +158,6 @@ pub fn uks_moving_grid_hessian_check(
             .clone()
             .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production),
     )?;
-    // The UKS response holds one MO table per spin (`PolarizedKs::response_mo`).
-    grid.check_response_table(2 * prep.nbasis())?;
     // `solve_uhf` fits J (K) only over a NAMED auxiliary basis: unset means
     // exact (unlike the closed-shell KS SCF, which defaults to RI-J).
     let resolve = |requested: &Option<AuxBasis>| Some(requested.clone().unwrap_or(AuxBasis::Off));
@@ -335,7 +333,8 @@ pub fn uks_hessian_parts_with(
     let nuclear = nuclear_term(mol, &hf);
     // The rank-local steps between the Fock check's collectives and the
     // CPHF's.
-    let (one_electron, overlap, mut fitted, kernel, g) = rank_local(ctx, || {
+    let geo = XcGeometry::new(mol, prep)?;
+    let (one_electron, overlap, mut fitted, g) = rank_local(ctx, || {
         let natoms = mol.atoms.len();
         let (da, db) = uhf_spin_densities(uks)?;
         let d = da + db;
@@ -370,7 +369,6 @@ pub fn uks_hessian_parts_with(
         )?;
         add_extra_first_order(&mut fitted.first, mol, prep, config)?;
         phases.stop(t);
-        let geo = XcGeometry::new(mol, prep)?;
         let pol: PolarizedKs<'_> = grid.polarized()?;
         let t = phases.begin("XC skeleton (2nd derivative)");
         fitted.two_electron += &pol.skeleton_hessian_for(mode, &geo, [da, db], &mutants.xc)?;
@@ -383,30 +381,36 @@ pub fn uks_hessian_parts_with(
             fitted.first.add(sp, v)?;
         }
         drop(vx);
+        let g = TwoElectronBuilder::new(ctx, prep, bounds)?;
+        Ok((one_electron, overlap, fitted, g))
+    })?;
+    let df_j = fitted_coulomb(ctx, mol, prep, uks)?;
+    let df_k = fitted.df_k.take();
+    // After the fitted J and K, which so find the memory they always had.
+    let t = phases.begin("XC response kernel build");
+    let kernel = rank_local(ctx, || {
+        let (da, db) = uhf_spin_densities(uks)?;
         let kernel_mutants = XcMutants {
             gradient_terms: mutants.response_gradient,
             spin: mutants.xc.spin,
             ..XcMutants::default()
         };
-        let t = phases.begin("XC response kernel build");
-        let kernel = pol.response_mo(
+        let n3 = 3 * mol.atoms.len();
+        let budget =
+            super::ks_response_budget(config, prep.nbasis(), (3, n3), df_k.as_ref(), &nocc);
+        grid.polarized()?.response_mo(
             &geo,
             [da, db],
             ([uks.mos_a(), uks.mos_b()], nocc),
             mutants.response_fxc,
             &kernel_mutants,
-        )?;
-        phases.stop(t);
-        let g = TwoElectronBuilder::new(ctx, prep, bounds)?;
-        Ok((one_electron, overlap, fitted, kernel, g))
+            budget,
+        )
     })?;
+    phases.stop(t);
     let g = g
         .with_run_budget(config)
-        .fitted(
-            fitted_coulomb(ctx, mol, prep, uks)?,
-            fitted.df_k.take(),
-            false,
-        )
+        .fitted(df_j, df_k, false)
         .with_uks_xc_mo_response(&kernel, exx * mutants.response_exx)
         .with_density_path_k_if(mutants.cphf_density_path_k);
     let t = phases.begin("coupled UKS CPHF");
