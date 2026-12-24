@@ -361,7 +361,8 @@ pub(crate) fn run_aimd(
     let spec = resolve_frequency_dispersion(dispersion, xc, fref, &cfg)?;
     let config = ferric_scf::AimdConfig {
         md,
-        scf_warm_start: scf_warm_start.unwrap_or(true),
+        scf_warm_start: scf_warm_start
+            .unwrap_or_else(|| ferric_scf::AimdConfig::default().scf_warm_start),
         masses_amu,
     };
     let mut writers = Writers::open(trajectory_path, energies_path)?;

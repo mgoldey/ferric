@@ -74,10 +74,11 @@ pub(crate) fn run_md(
     } else {
         None
     };
+    let d = ferric_scf::AimdConfig::default();
     let config = ferric_scf::AimdConfig {
         md,
-        scf_warm_start: md_cfg.scf_warm_start.unwrap_or(true),
-        masses_amu: None,
+        scf_warm_start: md_cfg.scf_warm_start.unwrap_or(d.scf_warm_start),
+        ..d
     };
     print_header(&config.md);
     let mut correction = |m: &Molecule, scf: &ferric_scf::result::ScfResult| match &model {

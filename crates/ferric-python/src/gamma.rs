@@ -725,7 +725,10 @@ pub(crate) fn run_rhf_gamma(
             (choice, Some(aux_bs.name))
         }
         None => {
-            let max_bytes = ferric_core::memory::gib_to_bytes(max_eri_gb.unwrap_or(0.5));
+            let max_bytes = max_eri_gb.map_or(
+                ferric_pbc::dense_aft::DEFAULT_DENSE_AFT_MAX_BYTES,
+                ferric_core::memory::gib_to_bytes,
+            );
             // Pre-flight the dense tensor BEFORE the hcore lattice sums
             // (DenseAftEri re-checks the same bound, so this cannot drift into
             // a silent pass).

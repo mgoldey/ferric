@@ -131,7 +131,7 @@ pub struct KScfConfig {
 impl Default for KScfConfig {
     fn default() -> Self {
         Self {
-            max_iter: 200,
+            max_iter: crate::DEFAULT_PERIODIC_SCF_MAX_ITER,
             energy_conv: 1e-12,
             grad_conv: 1e-9,
             diis_space: 8,

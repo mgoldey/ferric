@@ -638,12 +638,13 @@ pub(crate) fn run_qmmm(
             .polarizable_embedding(thole_a, ids.as_deref())
             .map_err(make_err)?
     };
+    let d = RhfConfig::default();
     let mut config = RhfConfig::default()
-        .with_max_iter(max_iter.unwrap_or_else(default_scf_max_iter))
-        .with_energy_conv(energy_conv.unwrap_or(1e-3))
-        .with_density_conv(density_conv.unwrap_or(1e-6))
-        .with_level_shift(level_shift.unwrap_or(0.0))
-        .with_mom_after_iter(mom_after_iter.unwrap_or(0))
+        .with_max_iter(max_iter.unwrap_or(d.max_iter))
+        .with_energy_conv(energy_conv.unwrap_or(d.energy_conv))
+        .with_density_conv(density_conv.unwrap_or(d.density_conv))
+        .with_level_shift(level_shift.unwrap_or(d.level_shift))
+        .with_mom_after_iter(mom_after_iter.unwrap_or(d.mom_after_iter))
         .with_external_potential(mm_sys.to_external_potential());
     config.use_sad_guess = parse_guess(guess)?;
     config.polarizable = polarizable;
@@ -1013,11 +1014,12 @@ pub(crate) fn run_optimize_qmmm(
     ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
         .ri_k_local(scf_ri_k_local)
         .apply(&mut scf);
+    let d = OptimizeConfig::default();
     let mut opt = OptimizeConfig {
-        max_steps: max_steps.unwrap_or(100),
-        e_conv: e_conv.unwrap_or(1e-6),
-        scf_warm_start: scf_warm_start.unwrap_or(true),
-        ..Default::default()
+        max_steps: max_steps.unwrap_or(d.max_steps),
+        e_conv: e_conv.unwrap_or(d.e_conv),
+        scf_warm_start: scf_warm_start.unwrap_or(d.scf_warm_start),
+        ..d
     };
     if let Some(s) = initial_hessian {
         opt.initial_hessian = Some(

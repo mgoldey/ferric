@@ -362,3 +362,9 @@ pub use uhf::{
     gamma_uhf, occupation_gaps, EwaldStart, GammaUhfConfig, GammaUhfIntegrals, GammaUhfResult,
     SpinGapReport,
 };
+
+/// Iteration cap of a periodic SCF, at Gamma and on a k mesh.
+pub const DEFAULT_PERIODIC_SCF_MAX_ITER: usize = 200;
+/// `density_conv` of a Gamma-point SCF. A k-point SCF converges on
+/// [`KScfConfig`]'s `energy_conv` and `grad_conv` instead.
+pub const DEFAULT_PERIODIC_SCF_DENSITY_CONV: f64 = 1e-10;

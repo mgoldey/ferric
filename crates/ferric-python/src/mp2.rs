@@ -1601,12 +1601,9 @@ pub(crate) fn run_rimp2_local(
 }
 
 /// Build an `AmplitudeDrpaConfig` from the shared `run_drpa`/`run_drpa_scan`
-/// kwargs. `diis`/`eps_rtol_factor` default ON at the BINDING level
-/// (diis=8, eps_rtol_factor=0.1) — the Rust library default stays
-/// None/off; these are the calibrated values from
-/// wiki/amplitude-threshold-drpa.md's 2026-08-17 DIIS+eps-link session
-/// (70-79 -> 8-11 iterations, energies within the measured subdominance
-/// bound, ~10% of truncation error). `diis=0` maps to `None` (disables
+/// kwargs. Unset `diis` and `eps_rtol_factor` are those of
+/// [`AmplitudeDrpaConfig::accelerated`], as in the CLI; the library's own
+/// `Default` keeps the plain damped iteration. `diis=0` maps to `None` (disables
 /// DIIS); `eps_rtol_factor=0.0` maps to `None` (disables the eps-link,
 /// which is also the eps=0 behavior regardless — see the Rust doc).
 pub(crate) fn drpa_config(
@@ -1618,8 +1615,7 @@ pub(crate) fn drpa_config(
     eps_rtol_factor: Option<f64>,
 ) -> ferric_mp2::drpa_amplitude::AmplitudeDrpaConfig {
     use ferric_mp2::drpa_amplitude::AmplitudeDrpaConfig;
-    let diis_subspace = diis.unwrap_or(8);
-    let eps_rtol = eps_rtol_factor.unwrap_or(0.1);
+    let d = AmplitudeDrpaConfig::accelerated();
     AmplitudeDrpaConfig {
         // The caller always resolves eps (0.0 for the exact method): there is
         // no default threshold.
@@ -1627,17 +1623,16 @@ pub(crate) fn drpa_config(
         frozen_core: frozen_core.unwrap_or(0),
         eri3_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         compute_reference,
-        diis: if diis_subspace == 0 {
-            None
-        } else {
-            Some(diis_subspace)
+        diis: match diis {
+            Some(0) => None,
+            Some(n) => Some(n),
+            None => d.diis,
         },
-        eps_rtol_factor: if eps_rtol == 0.0 {
-            None
-        } else {
-            Some(eps_rtol)
+        eps_rtol_factor: match eps_rtol_factor {
+            Some(c) => (c != 0.0).then_some(c),
+            None => d.eps_rtol_factor,
         },
-        ..Default::default()
+        ..d
     }
 }
 
@@ -2316,10 +2311,10 @@ pub(crate) fn tune_omega(
     defaults.scf.three_index_budget_bytes = budget_bytes_from_gb(memory_budget_gb).unwrap_or(0);
     let cfg = OmegaTuneConfig {
         functional: functional.to_string(),
-        omega_lo: omega_lo.unwrap_or(0.1),
-        omega_hi: omega_hi.unwrap_or(1.0),
-        omega_tol: omega_tol.unwrap_or(5e-3),
-        max_evals: max_evals.unwrap_or(24),
+        omega_lo: omega_lo.unwrap_or(defaults.omega_lo),
+        omega_hi: omega_hi.unwrap_or(defaults.omega_hi),
+        omega_tol: omega_tol.unwrap_or(defaults.omega_tol),
+        max_evals: max_evals.unwrap_or(defaults.max_evals),
         continuation: continuation.unwrap_or(defaults.continuation),
         // A non-positive tolerance is the documented "off" switch; anything
         // positive is taken literally rather than clamped, so a caller that
@@ -3029,7 +3024,7 @@ pub(crate) fn run_laplace_mp2(
     let r = laplace_ri_mp2_on(
         &dfbs,
         &rhf,
-        n_quad.unwrap_or(7),
+        n_quad.unwrap_or(ferric_mp2::laplace::DEFAULT_LAPLACE_POINTS),
         frozen_core.unwrap_or(0),
         budget,
     )
@@ -3043,7 +3038,7 @@ pub(crate) fn run_laplace_mp2(
             &auxbasis.inner.name,
             frozen_core.unwrap_or(0),
             &op,
-            n_quad.unwrap_or(7),
+            n_quad.unwrap_or(ferric_mp2::laplace::DEFAULT_LAPLACE_POINTS),
         ),
         "Laplace RI-MP2",
         mol,
@@ -3236,9 +3231,9 @@ pub(crate) fn run_laplace_sos_mp2(
     let form =
         SosFormulation::parse_config_str(formulation, domain_cutoff_bohr).map_err(make_err)?;
     let cfg = SosMp2Config {
-        c_os: c_os.unwrap_or(1.3),
+        c_os: c_os.unwrap_or(ferric_mp2::laplace::DEFAULT_SOS_C_OS),
         frozen_core: frozen_core.unwrap_or(0),
-        n_quad: n_quad.unwrap_or(7),
+        n_quad: n_quad.unwrap_or(ferric_mp2::laplace::DEFAULT_LAPLACE_POINTS),
         memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         domain_cutoff_bohr,
     };
@@ -3419,7 +3414,8 @@ pub(crate) fn run_attenuated_rimp2(
     let mol = sys.mol();
     // omega is supplied in Å⁻¹; convert to Bohr⁻¹ for the operator.
     let cfg = AttenuatedMp2Config {
-        omega: omega.unwrap_or(0.420) * ferric_core::units::BOHR_INV_PER_ANG_INV,
+        omega: omega.unwrap_or(ferric_mp2::attenuated::DEFAULT_OMEGA_PER_ANGSTROM)
+            * ferric_core::units::BOHR_INV_PER_ANG_INV,
         scaling: 1.0,
         frozen_core: frozen_core.unwrap_or(0),
         screen_thresh: None,
@@ -3785,9 +3781,10 @@ pub(crate) fn run_scs_mp2(
     let df_guess = crate::scf::reference_plan("run_scs_mp2", scf_df_guess, &rhf_config, sys.mol())?;
     let (rhf, read_from) = solve_reference(reference_file.as_ref(), &sys, &rhf_config, &df_guess)?;
     let mol = sys.mol();
+    let d = ScsMp2Config::default();
     let cfg = ScsMp2Config {
-        c_os: c_os.unwrap_or(6.0 / 5.0),
-        c_ss: c_ss.unwrap_or(1.0 / 3.0),
+        c_os: c_os.unwrap_or(d.c_os),
+        c_ss: c_ss.unwrap_or(d.c_ss),
         frozen_core: frozen_core.unwrap_or(0),
         memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
     };

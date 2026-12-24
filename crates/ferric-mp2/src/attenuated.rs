@@ -142,6 +142,10 @@ use ferric_scf::singles::{rohf_singles_energy, SinglesEnergy};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 
+/// The erfc attenuation `omega` of attenuated MP2 and of the range-separated
+/// MP2 + RPA, in Å⁻¹: the front ends' unit.
+pub const DEFAULT_OMEGA_PER_ANGSTROM: f64 = 0.420;
+
 /// Configuration for attenuated MP2.
 #[derive(Debug, Clone)]
 pub struct AttenuatedMp2Config {
@@ -168,7 +172,7 @@ pub struct AttenuatedMp2Config {
 impl Default for AttenuatedMp2Config {
     fn default() -> Self {
         Self {
-            omega: 0.420 * BOHR_INV_PER_ANG_INV, // 0.420 Å⁻¹ in Bohr⁻¹
+            omega: DEFAULT_OMEGA_PER_ANGSTROM * BOHR_INV_PER_ANG_INV,
             scaling: 1.0,
             frozen_core: 0,
             screen_thresh: None,

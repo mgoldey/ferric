@@ -99,6 +99,9 @@ fn check_bse_dense_alloc(
     )
 }
 
+/// Roots of [`BseSolver::Davidson`] unless a count is named.
+pub const DEFAULT_DAVIDSON_ROOTS: usize = 8;
+
 /// How the BSE eigenproblem is solved.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum BseSolver {

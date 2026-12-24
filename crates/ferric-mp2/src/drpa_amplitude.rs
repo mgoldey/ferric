@@ -111,7 +111,24 @@ pub struct AmplitudeDrpaConfig {
     pub eps_rtol_factor: Option<f64>,
 }
 
+/// DIIS subspace of [`AmplitudeDrpaConfig::accelerated`].
+pub const ACCELERATED_DIIS_SUBSPACE: usize = 8;
+/// `eps_rtol_factor` of [`AmplitudeDrpaConfig::accelerated`].
+pub const ACCELERATED_EPS_RTOL_FACTOR: f64 = 0.1;
+
 impl AmplitudeDrpaConfig {
+    /// The solver settings of the front ends: DIIS over
+    /// [`ACCELERATED_DIIS_SUBSPACE`] vectors, and a stopping tolerance tied to
+    /// `eps` by [`ACCELERATED_EPS_RTOL_FACTOR`]. Every other field is at its
+    /// default, whose solver is the plain damped iteration.
+    pub fn accelerated() -> Self {
+        Self {
+            diis: Some(ACCELERATED_DIIS_SUBSPACE),
+            eps_rtol_factor: Some(ACCELERATED_EPS_RTOL_FACTOR),
+            ..Self::default()
+        }
+    }
+
     /// The localized-basis assembly configuration of this dRPA run
     /// ([`AmplitudeLmp2Config::plain_boys`]: plain-Boys occupieds, `eps`,
     /// `frozen_core` and the 3-index budget from this config, every other
