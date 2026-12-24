@@ -313,7 +313,7 @@ the files only.
 
 - **Python bindings of shared numerical pieces**:
   `davidson_symmetric_extended`, `davidson_nonsymmetric_from`,
-  `davidson_casida_from`, `dense_symmetric`, `pcg_block`, `pcg_with`,
+  `davidson_casida_from` and their `DavidsonSettings`, `dense_symmetric`, `pcg_block`, `pcg_with`,
   `gauss_legendre`, `gauss_legendre_frequency`, `becke_weights`,
   `lowdin_orthonormalize`, `cayley_rotation`, `grouped_deterministic_sum` and
   `redistribute`.

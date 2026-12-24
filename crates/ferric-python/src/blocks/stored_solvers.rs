@@ -12,7 +12,8 @@
 //!   likewise;
 //! * `davidson_symmetric_extended` and `davidson_nonsymmetric_from` -- the same
 //!   two from the caller's start vectors, returning a dict that says how the
-//!   solve ended instead of raising: what `ferric.solvers` is written on.
+//!   solve ended instead of raising: what `ferric.solvers` is written on. Their
+//!   limits come in one `DavidsonSettings`.
 //!
 //! All give the same bits in memory and on disk.
 
@@ -234,6 +235,90 @@ pub(super) fn davidson_symmetric<'py>(
     py_pairs(matvec.py(), diag.len(), pairs, raised)
 }
 
+/// Where a Davidson solve from start vectors stops and where its subspace lives:
+/// the argument `settings` of `davidson_symmetric_extended`,
+/// `davidson_nonsymmetric_from` and `davidson_casida_from`.
+#[pyclass(name = "DavidsonSettings", frozen)]
+#[derive(Clone, Copy)]
+pub(super) struct PyDavidsonSettings {
+    pub(super) limits: DavidsonSettings,
+    pub(super) tier: Tier,
+}
+
+impl Default for PyDavidsonSettings {
+    fn default() -> Self {
+        Self {
+            limits: DavidsonSettings::default(),
+            tier: Tier::Memory,
+        }
+    }
+}
+
+#[pymethods]
+impl PyDavidsonSettings {
+    #[new]
+    #[pyo3(signature = (conv_tol=1e-6, max_iter=100, max_space=None, storage="memory"))]
+    fn new(
+        conv_tol: f64,
+        max_iter: usize,
+        max_space: Option<usize>,
+        storage: &str,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            limits: DavidsonSettings {
+                conv_tol,
+                max_iter,
+                max_space,
+            },
+            tier: history_tier(storage)?,
+        })
+    }
+
+    #[getter]
+    fn conv_tol(&self) -> f64 {
+        self.limits.conv_tol
+    }
+
+    #[getter]
+    fn max_iter(&self) -> usize {
+        self.limits.max_iter
+    }
+
+    #[getter]
+    fn max_space(&self) -> Option<usize> {
+        self.limits.max_space
+    }
+
+    /// `"memory"` or `"disk"`.
+    #[getter]
+    fn storage(&self) -> &'static str {
+        match self.tier {
+            Tier::Disk => "disk",
+            _ => "memory",
+        }
+    }
+
+    fn __repr__(&self) -> String {
+        let space = self.max_space().map_or("None".into(), |m| m.to_string());
+        format!(
+            "DavidsonSettings(conv_tol={:?}, max_iter={}, max_space={space}, storage={:?})",
+            self.conv_tol(),
+            self.max_iter(),
+            self.storage()
+        )
+    }
+}
+
+impl PyDavidsonSettings {
+    /// The cap on the subspace of a solve for `n_roots`.
+    pub(super) fn space(&self, n_roots: usize) -> usize {
+        let twenty_more = n_roots.saturating_mul(2).saturating_add(20);
+        self.limits
+            .max_space
+            .unwrap_or_else(|| n_roots.saturating_mul(6).max(twenty_more))
+    }
+}
+
 /// The columns of `start`, or an error unless it has `n` rows and a column.
 pub(super) fn start_columns(
     start: &PyReadonlyArray2<'_, f64>,
@@ -247,12 +332,6 @@ pub(super) fn start_columns(
         )));
     }
     Ok(start.columns().into_iter().map(|c| c.to_vec()).collect())
-}
-
-/// The default subspace cap of the solvers that take start vectors.
-pub(super) fn space_or_default(max_space: Option<usize>, n_roots: usize) -> usize {
-    let twenty_more = n_roots.saturating_mul(2).saturating_add(20);
-    max_space.unwrap_or_else(|| n_roots.saturating_mul(6).max(twenty_more))
 }
 
 /// What a solve of dimension `n` ended with, converged or not, as a dict.
@@ -282,29 +361,26 @@ pub(super) fn report(py: Python<'_>, n: usize, outcome: Outcome) -> PyResult<Bou
 
 /// The lowest `n_roots` eigenpairs of the real symmetric operator `matvec`, from
 /// the span of the columns of `start` and preconditioned by the diagonal
-/// `diag`. With `extended_max_iter`, a solve that reaches `max_iter` goes on
-/// once, in a subspace of `extended_max_space`. Returns a dict, whose
-/// `stopped` is `None` when the roots converged.
+/// `diag`. With `extended_max_iter`, a solve that reaches the `max_iter` of
+/// `settings` goes on once, in a subspace of `extended_max_space`. Returns a
+/// dict, whose `stopped` is `None` when the roots converged.
 #[pyfunction]
-#[pyo3(signature = (matvec, diag, start, n_roots, conv_tol=1e-6, max_iter=100, max_space=None, extended_max_iter=None, extended_max_space=None, storage="memory"))]
-#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (matvec, diag, start, n_roots, settings=None, extended_max_iter=None, extended_max_space=None))]
 pub(super) fn davidson_symmetric_extended<'py>(
     matvec: Bound<'py, PyAny>,
     diag: PyReadonlyArray1<'py, f64>,
     start: PyReadonlyArray2<'py, f64>,
     n_roots: usize,
-    conv_tol: f64,
-    max_iter: usize,
-    max_space: Option<usize>,
+    settings: Option<&PyDavidsonSettings>,
     extended_max_iter: Option<usize>,
     extended_max_space: Option<usize>,
-    storage: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
     let diag = diag.as_array().to_vec();
     let n = diag.len();
     check_n_roots(n_roots, n)?;
     let start = start_columns(&start, n)?;
-    let max_space = space_or_default(max_space, n_roots);
+    let settings = settings.copied().unwrap_or_default();
+    let max_space = settings.space(n_roots);
     let extension = match (extended_max_iter, extended_max_space) {
         (Some(max_iter), space) => Some(Extension {
             max_iter,
@@ -320,8 +396,8 @@ pub(super) fn davidson_symmetric_extended<'py>(
     let opts = SymmetricOptions {
         n_roots,
         n_track: n_roots,
-        conv_tol,
-        max_iter,
+        conv_tol: settings.limits.conv_tol,
+        max_iter: settings.limits.max_iter,
         max_space,
         keep: n_roots,
         restart: Restart::CollapseThenExpand,
@@ -329,7 +405,7 @@ pub(super) fn davidson_symmetric_extended<'py>(
         null_direction: NullDirection::Relative(1e-10),
         root_floor: None,
         accept_full_space: false,
-        tier: history_tier(storage)?,
+        tier: settings.tier,
     };
     let mut raised: Option<PyErr> = None;
     let out = {
@@ -351,31 +427,28 @@ pub(super) fn davidson_symmetric_extended<'py>(
 /// preconditioned by the diagonal `diag`. Only values above `root_floor` are
 /// roots (`None`: all). Returns the dict of `davidson_symmetric_extended`.
 #[pyfunction]
-#[pyo3(signature = (matvec, diag, start, n_roots, conv_tol=1e-6, max_iter=100, max_space=None, root_floor=None, storage="memory"))]
-#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (matvec, diag, start, n_roots, settings=None, root_floor=None))]
 pub(super) fn davidson_nonsymmetric_from<'py>(
     matvec: Bound<'py, PyAny>,
     diag: PyReadonlyArray1<'py, f64>,
     start: PyReadonlyArray2<'py, f64>,
     n_roots: usize,
-    conv_tol: f64,
-    max_iter: usize,
-    max_space: Option<usize>,
+    settings: Option<&PyDavidsonSettings>,
     root_floor: Option<f64>,
-    storage: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
     let diag = diag.as_array().to_vec();
     let n = diag.len();
     check_n_roots(n_roots, n)?;
     let start = start_columns(&start, n)?;
+    let settings = settings.copied().unwrap_or_default();
     let opts = NonsymmetricOptions {
         n_roots,
-        conv_tol,
-        max_iter,
-        max_space: space_or_default(max_space, n_roots),
+        conv_tol: settings.limits.conv_tol,
+        max_iter: settings.limits.max_iter,
+        max_space: settings.space(n_roots),
         keep: n_roots,
         root_floor,
-        tier: history_tier(storage)?,
+        tier: settings.tier,
     };
     let mut raised: Option<PyErr> = None;
     let out = {
@@ -390,6 +463,7 @@ pub(super) fn davidson_nonsymmetric_from<'py>(
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyStoreDiis>()?;
+    m.add_class::<PyDavidsonSettings>()?;
     m.add_function(wrap_pyfunction!(davidson_symmetric, m)?)?;
     m.add_function(wrap_pyfunction!(davidson_symmetric_extended, m)?)?;
     m.add_function(wrap_pyfunction!(davidson_nonsymmetric_from, m)?)?;

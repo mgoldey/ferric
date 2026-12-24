@@ -6,7 +6,7 @@
 use super::make_err;
 use super::stored_solvers::{call_array, call_matvec, check_n_roots, history_tier};
 use super::stored_solvers::{py_pairs, remember, PyPairs};
-use super::stored_solvers::{report, space_or_default, start_columns};
+use super::stored_solvers::{report, start_columns, PyDavidsonSettings};
 use crate::errors::{raise, Kind};
 use ferric_core::davidson::DavidsonSettings;
 use ferric_core::FerricError;
@@ -52,33 +52,30 @@ fn call_pair(apply_pm: &Bound<'_, PyAny>, x: &Array2<f64>) -> PyResult<(Array2<f
 }
 
 /// The lowest `n_roots` positive roots of the Casida pair `apply_pm` from the
-/// span of the columns of `start`, in a subspace that never exceeds
-/// `max_space`. Returns the dict of `davidson_symmetric_extended` with
+/// span of the columns of `start`, in a subspace that never exceeds the
+/// `max_space` of `settings`. Returns the dict of `davidson_symmetric_extended` with
 /// `vectors` holding `X+Y` and `partners` `X-Y`. An unstable reference is a
 /// `NumericalError`.
 #[pyfunction]
-#[pyo3(signature = (apply_pm, diag, start, n_roots, conv_tol=1e-6, max_iter=100, max_space=None, storage="memory"))]
-#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (apply_pm, diag, start, n_roots, settings=None))]
 fn davidson_casida_from<'py>(
     apply_pm: Bound<'py, PyAny>,
     diag: PyReadonlyArray1<'py, f64>,
     start: PyReadonlyArray2<'py, f64>,
     n_roots: usize,
-    conv_tol: f64,
-    max_iter: usize,
-    max_space: Option<usize>,
-    storage: &str,
+    settings: Option<&PyDavidsonSettings>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let diag = diag.as_array().to_vec();
     let n = diag.len();
     check_n_roots(n_roots, n)?;
     let start = start_columns(&start, n)?;
+    let settings = settings.copied().unwrap_or_default();
     let opts = CasidaOptions {
         n_roots,
-        conv_tol,
-        max_iter,
-        max_space: space_or_default(max_space, n_roots),
-        tier: history_tier(storage)?,
+        conv_tol: settings.limits.conv_tol,
+        max_iter: settings.limits.max_iter,
+        max_space: settings.space(n_roots),
+        tier: settings.tier,
     };
     let mut raised: Option<PyErr> = None;
     let apply = |x: &Array2<f64>| remember(call_pair(&apply_pm, x), &mut raised);

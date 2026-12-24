@@ -91,9 +91,7 @@ def test_davidson_casida_from_returns_both_vectors_within_its_space():
             d,
             start,
             3,
-            conv_tol=1e-9,
-            max_space=12,
-            storage=storage,
+            ferric.DavidsonSettings(conv_tol=1e-9, max_space=12, storage=storage),
         )
         assert r["stopped"] is None and r["restarts"] > 0
         om, xpy, xmy = np.array(r["eigenvalues"]), r["vectors"], r["partners"]

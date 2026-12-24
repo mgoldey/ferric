@@ -200,6 +200,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "CosxK": _s("cache_bytes last_timings nao npts"),
     "Cphf": _s("", "density"),
     "CurveFrame": _s("cell dims lo"),
+    "DavidsonSettings": _s("conv_tol max_iter max_space storage"),
     "DfJk": _s("naux"),
     "DfMoBatches": _s("aux_block aux_range batch_size naux path peak_gb"),
     "DftResult": _s(

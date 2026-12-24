@@ -11088,24 +11088,43 @@ def davidson_symmetric(
     RuntimeError when it does not converge."""
     ...
 
+class DavidsonSettings:
+    """Where a Davidson solve from start vectors stops: residual norm
+    ``conv_tol``, ``max_iter`` iterations, a subspace of ``max_space`` vectors
+    (default ``max(6 n_roots, 2 n_roots + 20)``) kept in ``storage``
+    (``"memory"`` or ``"disk"``; the same bits either way)."""
+
+    def __init__(
+        self,
+        conv_tol: float = 1e-6,
+        max_iter: int = 100,
+        max_space: int | None = None,
+        storage: str = "memory",
+    ) -> None: ...
+    @property
+    def conv_tol(self) -> float: ...
+    @property
+    def max_iter(self) -> int: ...
+    @property
+    def max_space(self) -> int | None: ...
+    @property
+    def storage(self) -> str: ...
+
 def davidson_symmetric_extended(
     matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
     diag: NDArray[np.float64],
     start: NDArray[np.float64],
     n_roots: int,
-    conv_tol: float = 1e-6,
-    max_iter: int = 100,
-    max_space: int | None = None,
+    settings: DavidsonSettings | None = None,
     extended_max_iter: int | None = None,
     extended_max_space: int | None = None,
-    storage: str = "memory",
 ) -> dict[str, Any]:
     """``davidson_symmetric`` from the span of the columns of ``start``
     ``(n, m)``, with the Jacobi preconditioner ``diag``, that reports how it
-    ended instead of raising. A solve that reaches ``max_iter`` goes on, once,
+    ended instead of raising. A solve that reaches the ``max_iter`` of
+    ``settings`` (default ``DavidsonSettings()``) goes on, once,
     to ``extended_max_iter`` steps in all with a subspace of
-    ``extended_max_space`` when those are given. ``max_space`` defaults to
-    ``max(6 n_roots, 2 n_roots + 20)``. The roots are the lowest the start
+    ``extended_max_space`` when those are given. The roots are the lowest the start
     reaches: one inside an invariant subspace never leaves it.
 
     Returns ``eigenvalues``, ``vectors`` ``(n, n_roots)``, ``residuals``,
@@ -11119,11 +11138,8 @@ def davidson_nonsymmetric_from(
     diag: NDArray[np.float64],
     start: NDArray[np.float64],
     n_roots: int,
-    conv_tol: float = 1e-6,
-    max_iter: int = 100,
-    max_space: int | None = None,
+    settings: DavidsonSettings | None = None,
     root_floor: float | None = None,
-    storage: str = "memory",
 ) -> dict[str, Any]:
     """``davidson_nonsymmetric`` from the span of the columns of ``start``, for
     roots with a real part above ``root_floor`` (default: any), with the result
@@ -11174,13 +11190,10 @@ def davidson_casida_from(
     diag: NDArray[np.float64],
     start: NDArray[np.float64],
     n_roots: int,
-    conv_tol: float = 1e-6,
-    max_iter: int = 100,
-    max_space: int | None = None,
-    storage: str = "memory",
+    settings: DavidsonSettings | None = None,
 ) -> dict[str, Any]:
     """``davidson_casida`` from the span of the columns of ``start``, in a
-    subspace that never exceeds ``max_space``, with the result of
+    subspace that never exceeds the ``max_space`` of ``settings``, with the result of
     ``davidson_symmetric_extended``: ``vectors`` holds ``X + Y`` and the extra
     key ``partners`` ``X - Y``. NumericalError when ``A - B`` or ``A + B`` is not
     positive definite."""

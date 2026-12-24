@@ -100,10 +100,11 @@ def test_davidson_symmetric_extended_goes_on_from_where_it_stopped():
         products.append(x.shape[1])
         return a @ x
 
-    def solve(**limits):
+    def solve(max_iter=100, **extended):
         products.clear()
+        settings = ferric.DavidsonSettings(conv_tol=1e-8, max_iter=max_iter)
         return ferric.davidson_symmetric_extended(
-            matvec, d, start, 4, conv_tol=1e-8, **limits
+            matvec, d, start, 4, settings, **extended
         )
 
     whole = solve(max_iter=100)
@@ -129,11 +130,33 @@ def test_davidson_nonsymmetric_from_counts_roots_above_the_floor_asked_for():
     d, start = np.diag(a).copy(), np.eye(80)[:, :12]
     for floor in (None, 0.0):
         r = ferric.davidson_nonsymmetric_from(
-            lambda x: a @ x, d, start, 3, conv_tol=1e-9, root_floor=floor
+            lambda x: a @ x,
+            d,
+            start,
+            3,
+            ferric.DavidsonSettings(conv_tol=1e-9),
+            root_floor=floor,
         )
         wanted = lams if floor is None else lams[lams > floor]
         assert r["stopped"] is None
         np.testing.assert_allclose(r["eigenvalues"], wanted[:3], atol=1e-8)
+
+
+def test_davidson_settings_hold_what_they_are_given():
+    s = ferric.DavidsonSettings()
+    assert (s.conv_tol, s.max_iter, s.max_space, s.storage) == (
+        1e-6,
+        100,
+        None,
+        "memory",
+    )
+    s = ferric.DavidsonSettings(1e-9, max_iter=7, max_space=30, storage="disk")
+    assert (s.conv_tol, s.max_iter, s.max_space, s.storage) == (1e-9, 7, 30, "disk")
+    assert repr(s) == (
+        'DavidsonSettings(conv_tol=1e-9, max_iter=7, max_space=30, storage="disk")'
+    )
+    with pytest.raises(ValueError):
+        ferric.DavidsonSettings(storage="recompute")
 
 
 class _Vectors:

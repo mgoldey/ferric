@@ -40,6 +40,7 @@ import numpy as np
 
 from .ferric import (
     ConvergenceError,
+    DavidsonSettings,
     NumericalError,
     StoreDiis,
     davidson_casida_from,
@@ -291,9 +292,7 @@ def davidson(
         d,
         start,
         nroots,
-        conv_tol=tol,
-        max_iter=max_iter,
-        max_space=max(max_space, start.shape[1]),
+        DavidsonSettings(tol, max_iter, max(max_space, start.shape[1])),
     )
     return _checked("davidson", out, _eigen_result(out, op, tol), nroots, tol)
 
@@ -346,9 +345,7 @@ def davidson_rpa(
         d,
         start,
         nroots,
-        conv_tol=tol,
-        max_iter=max_iter,
-        max_space=max(max_space, start.shape[1]),
+        DavidsonSettings(tol, max_iter, max(max_space, start.shape[1])),
     )
     result = _eigen_result(out, opp, tol)
     xpy, xmy = out["vectors"], out["partners"]
