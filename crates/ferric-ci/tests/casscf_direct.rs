@@ -391,3 +391,37 @@ fn a_negative_or_nan_integral_threshold_is_refused() {
         assert!(format!("{e}").contains("integral threshold"), "{e}");
     }
 }
+
+/// A budget that does not hold the dense block makes `Auto` direct, and the
+/// energy at one set of orbitals stays the dense route's to rounding.
+///
+/// MUTATION: `AUTO_INTEGRAL_THRESH = 1e-9`: RED.
+#[test]
+fn the_automatic_route_gives_one_energy_at_every_budget() {
+    let (mol, prep, rhf) = setup_text(&molecule_text("alkane_8.xyz"), "sto-3g");
+    let nbas = prep.nbasis();
+    let block = nbas.pow(4) * std::mem::size_of::<f64>();
+    let energy = |integrals, budget: usize| {
+        let cfg = CasScfConfig {
+            n_active: 4,
+            n_elec_active: (2, 2),
+            n_core: 31,
+            ci_conv_thresh: 1e-12,
+            integrals,
+            memory_budget_bytes: Some(budget),
+            ..Default::default()
+        };
+        let p = CasScfProblem::new(&mol, &prep, rhf.mos_r().ncols(), &cfg).unwrap();
+        (p.integrals(), p.energy(rhf.mos_r()).unwrap())
+    };
+    let auto = CasScfIntegrals::Auto;
+    let (route, ample) = energy(auto, 16 * block);
+    assert_eq!(route, CasScfIntegrals::Dense);
+    let (route, tight) = energy(auto, block + block / 2);
+    assert_eq!(route, CasScfIntegrals::auto_direct());
+    let (_, coarse) = energy(CasScfIntegrals::Direct { thresh: 1e-9 }, 16 * block);
+    let (de, cut) = ((tight - ample).abs(), (coarse - ample).abs());
+    eprintln!("auto direct against dense {de:.2e}, at 1e-9 {cut:.2e}");
+    assert!(cut > 1e-10, "vacuous: a 1e-9 screen moves E by {cut:e}");
+    assert!(de < 1e-11, "{de:e}");
+}

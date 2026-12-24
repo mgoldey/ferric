@@ -433,7 +433,8 @@ Hessian at fixed RDMs.
 
 - **Auto** (the default) takes the dense route when its $n_\text{bas}^4$
   block and transients fit in half of the numeric budget, and the direct
-  route otherwise.
+  route at `thresh` $= 10^{-13}$ otherwise. The dense route skips nothing, and
+  at that threshold neither route's energy differs by more than rounding.
 - **Direct** builds $J$ and $K$ with ferric-scf's direct builder
   (`build_jk_with_pool`, Schwarz and density screened), and $(pu|vw)$ for
   all $p$ by a direct half transform. Per canonical bra shell pair, every

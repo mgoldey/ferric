@@ -41,6 +41,10 @@ the files only.
   than one rank; each rank now holds its share of the two tensors. The
   truncation, there and for the other hybrids, is planned from the auxiliary
   rows of all ranks, so it is the one-rank run's.
+- **CASSCF with `integrals = "auto"` gives one energy at every memory budget.**
+  When the dense integrals do not fit it computes them directly, now at a
+  Schwarz threshold of 1e-13 (was 1e-12), which leaves the energy the dense
+  one's to rounding. `integrals = "direct"` keeps its 1e-12 default.
 - **Meta-GGA ground states run on a 150 x 434 grid (was 75 x 302).** SCAN,
   r2SCAN, TPSS and their hybrids now have one default grid, the one TDDFT
   already used, in the SCF, its gradient and Hessian, RPA/GW references and
