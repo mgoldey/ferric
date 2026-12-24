@@ -2117,10 +2117,10 @@ pub fn cosx_single_point(
     last: &ScfResult,
 ) -> Result<Option<ScfResult>, FerricError> {
     // The route the solver took: density fitting can override `k_builder`.
-    let cosx = crate::certificate::scf_jk_route(last, config)
+    let cosx = crate::certificate::scf_jk_route(config)
         .and_then(|r| r.pluggable_k(config.k_builder))
         == Some(crate::options::KBuilderKind::Cosx);
-    if !cosx || config.cosx.final_grid.is_none() || last.spin == Spin::RestrictedOpen {
+    if !cosx || config.cosx.final_grid.is_none() || last.spin == crate::Spin::RestrictedOpen {
         return Ok(None);
     }
     let bs = ferric_core::basis::bundled(basis_name)?;
@@ -2129,9 +2129,7 @@ pub fn cosx_single_point(
     let mut warm = ScfWarmStart::new(true);
     warm.remember(mol, &prep, last);
     let res = match last.spin {
-        Spin::Unrestricted => {
-            crate::warm_start::solve_uhf_warm(ctx, mol, &prep, &bounds, config, &mut warm)?
-        }
+        crate::Spin::Unrestricted => solve_uhf_warm(ctx, mol, &prep, &bounds, config, &mut warm)?,
         _ => solve_rhf_warm(ctx, mol, &prep, op, &bounds, config, &mut warm)?,
     };
     require_converged(&res)?;

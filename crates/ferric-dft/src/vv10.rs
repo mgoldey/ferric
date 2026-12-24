@@ -828,10 +828,7 @@ pub fn add_vv10_scratch(
     // Compute energy + per-point potentials via the shared pair-sum routine.
     let out = vv10_internal(grid, dens, params);
     let Vv10Internal {
-        e_nl,
-        vrho,
-        vsig,
-        ..
+        e_nl, vrho, vsig, ..
     } = out;
 
     // V_nl matrix contribution — same GEMM pattern as semilocal V_xc.
