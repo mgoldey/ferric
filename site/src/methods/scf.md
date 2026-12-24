@@ -163,8 +163,9 @@ beside it). The one rule is `ferric_scf::df_j::resolve_ri_j_precision`.
 
 Memory decides only where the tensor lives. On one rank, an f64 tensor that does
 not fit the budget (8 GiB when none is set) or the free memory is replaced by
-Split-RI-J, which stores no tensor: the same RI-J in f64, equal to the integral
-threshold (below 1e-9 Ha in the tests). An f32 tensor that is not held (too
+Split-RI-J, which stores no tensor: the same RI-J in f64, on the same shell
+pairs, equal to rounding. Every tier leaves out the pairs `integral_thresh`
+drops, in memory, on disk, recomputed or on a GPU. An f32 tensor that is not held (too
 large, or `jk_storage` is `disk`/`direct`) is read from f64 rows, in memory, on
 disk or recomputed, through the same rounding. Both print a notice. The
 free-atom SCFs of the MINAO guess always use f64.

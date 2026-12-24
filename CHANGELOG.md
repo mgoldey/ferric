@@ -15,6 +15,13 @@ the files only.
 
 ### Changed
 
+- **RI-J keeps the same shell pairs wherever its integrals live.** The tensor
+  held in memory dropped the pairs `integral_thresh` screens; on disk,
+  recomputed, on a GPU or shared with RI-K it kept them all, and Split-RI-J,
+  which `jk_storage = "auto"` takes when memory is short, dropped more. All now
+  keep the pairs of the tensor held in memory. Split-RI-J's far-field form is
+  used where its error is below one rounding (it was 1e-14 relative). J moves
+  by up to about 1e-11 at the default threshold.
 - **Meta-GGA ground states run on a 150 x 434 grid (was 75 x 302).** SCAN,
   r2SCAN, TPSS and their hybrids now have one default grid, the one TDDFT
   already used, in the SCF, its gradient and Hessian, RPA/GW references and

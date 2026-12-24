@@ -647,7 +647,8 @@ fn build_df_jk_impl<'a>(
                         Some(ctx),
                         j_precision,
                     )? {
-                        Ok(j) => {
+                        Ok(mut j) => {
+                            j.screen_pairs(op, prep, j_pair_thresh);
                             let mut df_j = Some(RiJ::Stored(j));
                             yield_device_to_k(&mut df_j, &df_k);
                             return Ok((df_j, df_k));
@@ -674,14 +675,16 @@ fn build_df_jk_impl<'a>(
                         j_pair_thresh,
                     )?))
                 } else {
-                    RiJ::Stored(DfJ::from_source_beside(
+                    let mut j = DfJ::from_source_beside(
                         raw,
                         op,
                         &dfbs,
                         (ooc_budget, rij_f32_beside(df_k.as_ref(), ooc_budget)),
                         Some(ctx),
                         j_precision,
-                    )?)
+                    )?;
+                    j.screen_pairs(op, prep, j_pair_thresh);
+                    RiJ::Stored(j)
                 });
                 yield_device_to_k(&mut df_j, &df_k);
                 return Ok((df_j, df_k));
@@ -705,6 +708,7 @@ fn build_df_jk_impl<'a>(
                 );
                 // As above: agreed before the SCF's first J/K reduction.
                 let mut df_j = agree_ok(ctx, df_j, RI_J_SET_UP)?;
+                df_j.screen_pairs(op, prep, j_pair_thresh);
                 if !crate::df_j::dfj_f32_wanted(j_precision) {
                     df_j.route_device_by(j_site);
                 }

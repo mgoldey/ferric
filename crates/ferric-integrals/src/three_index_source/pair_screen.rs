@@ -142,6 +142,25 @@ impl PairScreen {
     pub fn cols(&self) -> &[(u32, u32)] {
         &self.cols
     }
+    /// `(μ, ν <= μ)` of every function pair the screen drops, row-major: what
+    /// a tensor held unscreened must leave out to give the screened tensor's
+    /// J.
+    pub fn dropped_cols(&self) -> Vec<(u32, u32)> {
+        let packed = |mu: usize, nu: usize| mu * (mu + 1) / 2 + nu;
+        let mut kept = vec![false; self.total_pairs];
+        for &(mu, nu) in &self.cols {
+            kept[packed(mu as usize, nu as usize)] = true;
+        }
+        let mut out = Vec::with_capacity(self.total_pairs - self.cols.len());
+        let (mut mu, mut nu) = (0u32, 0u32);
+        for k in kept {
+            if !k {
+                out.push((mu, nu));
+            }
+            (mu, nu) = if nu == mu { (mu + 1, 0) } else { (mu, nu + 1) };
+        }
+        out
+    }
     /// Function pairs of the full packed triangle, `nao(nao+1)/2`.
     pub fn total_pairs(&self) -> usize {
         self.total_pairs
