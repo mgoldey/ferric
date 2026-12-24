@@ -155,8 +155,7 @@ pub struct EomShape {
 impl EomShape {
     /// Length of the packed singlet vector, `nov + nov(nov+1)/2`.
     pub fn dim(&self) -> usize {
-        let nov = self.no * self.nv;
-        nov + nov * (nov + 1) / 2
+        packed_len(self.no, self.nv)
     }
 
     /// Trial vectors the Davidson solve starts from.
@@ -671,10 +670,16 @@ fn sigma(
 
 // --------------------------------------------------------------- packing
 
+/// Length of the packed singlet vector, `nov + nov(nov+1)/2` with `nov = no·nv`.
+pub(crate) fn packed_len(no: usize, nv: usize) -> usize {
+    let nov = no.saturating_mul(nv);
+    nov.saturating_add(nov.saturating_mul(nov.saturating_add(1)) / 2)
+}
+
 /// `r1` then the lower triangle (row-major, `q ≤ p`) of `M[ia,jb] = r2[i,j,a,b]`.
-fn pack(r1: &ArrayD<f64>, r2: &ArrayD<f64>, no: usize, nv: usize) -> Array1<f64> {
+pub(crate) fn pack(r1: &ArrayD<f64>, r2: &ArrayD<f64>, no: usize, nv: usize) -> Array1<f64> {
     let nov = no * nv;
-    let mut out = Array1::<f64>::zeros(nov + nov * (nov + 1) / 2);
+    let mut out = Array1::<f64>::zeros(packed_len(no, nv));
     let mut k = 0;
     for i in 0..no {
         for a in 0..nv {
@@ -694,7 +699,11 @@ fn pack(r1: &ArrayD<f64>, r2: &ArrayD<f64>, no: usize, nv: usize) -> Array1<f64>
 }
 
 /// Inverse of [`pack`]: `r2` filled symmetrically.
-fn unpack(x: ndarray::ArrayView1<f64>, no: usize, nv: usize) -> (ArrayD<f64>, ArrayD<f64>) {
+pub(crate) fn unpack(
+    x: ndarray::ArrayView1<f64>,
+    no: usize,
+    nv: usize,
+) -> (ArrayD<f64>, ArrayD<f64>) {
     let nov = no * nv;
     let mut r1 = ArrayD::<f64>::zeros(IxDyn(&[no, nv]));
     let mut r2 = ArrayD::<f64>::zeros(IxDyn(&[no, no, nv, nv]));
@@ -775,8 +784,7 @@ impl EomCcsdOperator {
                 t2.dim()
             )));
         }
-        let nov = no * nv;
-        let dim = nov + nov * (nov + 1) / 2;
+        let dim = packed_len(no, nv);
         let settings = DavidsonSettings {
             max_space,
             ..Default::default()
@@ -841,8 +849,7 @@ impl EomCcsdOperator {
 
     /// Length of the packed singlet vector.
     pub fn dim(&self) -> usize {
-        let nov = self.no * self.nv;
-        nov + nov * (nov + 1) / 2
+        packed_len(self.no, self.nv)
     }
 
     /// `(no, nv)`: active occupied and virtual counts.

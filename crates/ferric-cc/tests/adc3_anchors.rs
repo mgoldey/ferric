@@ -24,6 +24,14 @@
 //! every test; cc-pVDZ (9120; PySCF's Davidson, lowest five of ten) is the
 //! validation tier in `validation_adc3.rs` (about 1.5 s in a release build).
 //!
+//! H4 (two H2 on a line) / 6-31G, forty roots: PySCF's matrix acts on every
+//! `y_ijab` and so has eigenvalues with `y_ijab = −y_jiba`, which are not singlet
+//! excitations. The lowest, 1.8547 Ha, lies among these forty roots. The
+//! reference is PySCF's matrix restricted to `y_ijab = y_jiba`; the solver
+//! must return that list, the same one the whole packed matrix gives, and not
+//! the nonsinglet eigenvalue. A solver on unpacked vectors converges to a list
+//! that is off by 4e-2 (measured in the Python prototype).
+//!
 //! # Bars and measured values
 //!
 //! * E_RHF 1e-9 and E_MP2 1e-10: two RHF solvers on the same exact
@@ -52,4 +60,9 @@ mod adc3_common;
 #[test]
 fn pyscf_adc3_water_631g() {
     adc3_common::run("h2o", "6-31g");
+}
+
+#[test]
+fn only_singlets_are_returned_h4_631g() {
+    adc3_common::run("h4_pairs", "6-31g");
 }

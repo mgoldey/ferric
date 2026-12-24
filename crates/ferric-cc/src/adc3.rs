@@ -7,12 +7,22 @@
 //! Singles (`ia`) and doubles (`ijab`, the closed-shell αβ amplitude) of a
 //! singlet excitation, in PySCF's representation:
 //!
-//! * `M11` to third order: built once as a dense `(o v) × (o v)` matrix from
-//!   the first-order doubles `t_ijab^(1)` (the MP1 amplitudes), the
-//!   second-order doubles `t^(2)` and the second-order singles `t_ia^(2)`;
+//! * `M11` to third order, from the first-order doubles `t_ijab^(1)` (the MP1
+//!   amplitudes), the second-order doubles `t^(2)` and the second-order singles
+//!   `t_ia^(2)`: built once as a dense `(o v) × (o v)` matrix, except five
+//!   `t^(1) t^(1)` terms that `sigma_terms` applies to each trial vector;
 //! * `M12`, `M21` to second order and `M22` to first order (the orbital-energy
 //!   diagonal plus the `oooo`, `vvvv` ladder and `ovvo`/`oovv` ring terms):
 //!   applied to each trial vector, never stored.
+//!
+//! # The singlet space
+//!
+//! A singlet has `y_ijab = y_jiba`, and the matrix maps such a vector to such a
+//! vector. On the `y_ijab = −y_jiba` complement it has eigenvalues that are not
+//! excitation energies, so the solver never sees that part: its vectors hold
+//! `x` and the lower triangle of `y` as an `(ia, jb)` matrix, the packing of
+//! [`crate::eom_ccsd`]. The packed matrix is the exact restriction to the
+//! singlets, and its eigenvalues are all the singlet roots.
 //!
 //! The doubles metric is `G = 1 − ½ P_ab`, so the matrix is not symmetric in
 //! the plain dot product and the eigenproblem goes to the non-symmetric
@@ -34,7 +44,7 @@
 //! `o² v²` per Davidson vector).
 
 use crate::adc3_terms::{sigma_terms, M11_TERMS};
-use crate::eom_ccsd::{ein, perm, unconverged, vector_by_vector};
+use crate::eom_ccsd::{ein, pack, packed_len, perm, unconverged, unpack, vector_by_vector};
 use ferric_core::davidson::{guess_count, guess_floor, DavidsonSettings};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
@@ -59,9 +69,12 @@ use std::collections::HashMap;
 /// Controls of an ADC(3) singlet solve.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Adc3Config {
-    /// Number of lowest singlet roots.
+    /// Number of lowest singlet roots, at most the singlet singles and doubles
+    /// ([`Adc3Operator::dim`]). Past the singles count some roots are double
+    /// excitations, which the first-order doubles block describes poorly: see
+    /// [`Adc3Result::singles_weight`].
     pub n_roots: usize,
-    /// Davidson residual-norm threshold (Hartree, unit vector). The matrix is
+    /// Davidson residual-norm threshold (Hartree, unit packed vector). The matrix is
     /// not symmetric, so the eigenvalue error is first order in it.
     pub conv_tol: f64,
     /// Davidson iteration cap.
@@ -126,8 +139,8 @@ pub struct Adc3Shape {
 /// The ADC(3) memory plan (elements of f64).
 ///
 /// Resident: the dense integral blocks (`vvvv` dominates), three amplitude
-/// sets, `M11`, and the Davidson vectors and products over the whole
-/// singles+doubles space. Transient: the AO 3-index tensor and the RI
+/// sets, `M11`, and the Davidson vectors and products over the packed
+/// singles+doubles singlet space. Transient: the AO 3-index tensor and the RI
 /// factors during setup, and one product: its intermediates (a few `o² v²`,
 /// and the `o v³` of the generated three-operand terms) beside the solver's
 /// block of trial vectors, their images and the Ritz vectors.
@@ -143,7 +156,7 @@ pub fn adc3_memory_plan(shape: Adc3Shape, budget_bytes: usize) -> MemoryPlan {
     let sq = |x: usize| x.saturating_mul(x);
     let oovv = sq(no).saturating_mul(sq(nv));
     let nov = no.saturating_mul(nv);
-    let dim = nov.saturating_add(oovv);
+    let dim = packed_len(no, nv);
     let mut plan =
         MemoryPlan::with_budget_bytes(budget_bytes, format!("ADC(3) singlets (no={no}, nv={nv})"));
     plan.reserve(
@@ -555,13 +568,18 @@ impl Adc3Operator {
             ));
         }
         let nov = no * nv;
+        let dim = packed_len(no, nv);
         let shape = Adc3Shape {
             no,
             nv,
             nbas: obs.nbasis(),
             naux: dfbs.nbasis(),
-            max_space: storage.max_space.min(nov + nov * nov),
-            work_vectors: storage.work_vectors,
+            max_space: storage.max_space.min(dim),
+            // Guess vectors, their images, the Ritz vectors and the diagonal:
+            // none of the three blocks exceeds the space.
+            work_vectors: storage
+                .work_vectors
+                .min(dim.saturating_mul(3).saturating_add(1)),
         };
         let pool = ferric_core::memory::pool::global();
         let mut budget = ferric_core::memory::resolve_budget_bytes(storage.memory_budget_bytes);
@@ -689,13 +707,17 @@ impl Adc3Operator {
         (self.no, self.nv)
     }
 
-    /// Length of a singles+doubles vector, `no·nv + no²·nv²`.
+    /// Length of a packed singlet vector, `nov + nov(nov+1)/2` with
+    /// `nov = no·nv`: the number of singlet singles and doubles.
     pub fn dim(&self) -> usize {
-        let (no, nv) = (self.no, self.nv);
-        no * nv + no * no * nv * nv
+        packed_len(self.no, self.nv)
     }
 
-    /// The third-order singles block, rows and columns ordered `(i, a)`.
+    /// The stored part of the third-order singles block, rows and columns
+    /// ordered `(i, a)`: PySCF's `get_imds`. Five `t^(1) t^(1)` terms of the
+    /// third order (with `oovv` and `ovvo`) are not in it: [`Self::apply`] adds
+    /// them, through `sigma_terms`, to every product. The whole block is
+    /// [`Self::apply`] on unit singles.
     pub fn m11(&self) -> &Array2<f64> {
         &self.m11
     }
@@ -705,33 +727,27 @@ impl Adc3Operator {
         self.e_mp2
     }
 
-    /// Diagonal of the whole matrix: `M11`'s, then `ε_a + ε_b − ε_i − ε_j`
-    /// (PySCF `get_diag`), the Davidson preconditioner.
+    /// The Davidson preconditioner, packed: the diagonal of [`Self::m11`], then
+    /// `ε_a + ε_b − ε_i − ε_j` (PySCF `get_diag`). An approximate diagonal: it
+    /// leaves out the first-order doubles terms, and the five third-order singles
+    /// terms `m11` lacks. Adding those five saves no products (Be, water and H4
+    /// in 6-31G, LiH in STO-3G: the same to 4 % more, averaged over eight sets
+    /// of start vectors).
     pub fn diagonal(&self) -> Array1<f64> {
         let (no, nv) = (self.no, self.nv);
-        let mut d = Array1::<f64>::zeros(self.dim());
-        for k in 0..no * nv {
-            d[k] = self.m11[[k, k]];
-        }
+        let d1 = ArrayD::from_shape_fn(IxDyn(&[no, nv]), |k| {
+            let p = k[0] * nv + k[1];
+            self.m11[[p, p]]
+        });
         let (eo, ev) = (&self.g.eo, &self.g.ev);
-        let mut k = no * nv;
-        for i in 0..no {
-            for j in 0..no {
-                for a in 0..nv {
-                    for b in 0..nv {
-                        d[k] = ev[a] + ev[b] - eo[i] - eo[j];
-                        k += 1;
-                    }
-                }
-            }
-        }
-        d
+        let d2 = ArrayD::from_shape_fn(IxDyn(&[no, no, nv, nv]), |k| {
+            ev[k[2]] + ev[k[3]] - eo[k[0]] - eo[k[1]]
+        });
+        pack(&d1, &d2, no, nv)
     }
 
-    /// `(x[i,a], y[i,j,a,b])` of a whole vector.
+    /// `(x[i,a], y[i,j,a,b])` of a packed vector, `y_ijab = y_jiba`.
     pub fn split(&self, v: ArrayView1<'_, f64>) -> Result<(ArrayD<f64>, ArrayD<f64>), FerricError> {
-        let (no, nv) = (self.no, self.nv);
-        let nov = no * nv;
         if v.len() != self.dim() {
             return Err(FerricError::General(format!(
                 "ADC(3): vector of length {} for a {}-dimensional space",
@@ -739,20 +755,12 @@ impl Adc3Operator {
                 self.dim()
             )));
         }
-        let r1 = v
-            .slice(s![..nov])
-            .to_owned()
-            .into_shape_with_order(IxDyn(&[no, nv]))
-            .map_err(|e| FerricError::General(format!("ADC(3) reshape: {e}")))?;
-        let r2 = v
-            .slice(s![nov..])
-            .to_owned()
-            .into_shape_with_order(IxDyn(&[no, no, nv, nv]))
-            .map_err(|e| FerricError::General(format!("ADC(3) reshape: {e}")))?;
-        Ok((r1, r2))
+        Ok(unpack(v, self.no, self.nv))
     }
 
-    /// The whole matrix times one singles+doubles vector (PySCF `matvec`).
+    /// The whole matrix times one packed singlet vector (PySCF `matvec`). The
+    /// doubles of the product have the symmetry of the vector's, so packing them
+    /// drops nothing.
     pub fn apply(&self, v: ArrayView1<'_, f64>) -> Result<Array1<f64>, FerricError> {
         let (no, nv) = (self.no, self.nv);
         let nov = no * nv;
@@ -769,12 +777,7 @@ impl Adc3Operator {
             *val *= ev[idx[2]] + ev[idx[3]] - eo[idx[0]] - eo[idx[1]];
         }
         sigma_terms(&self.g, &r1, &r2, &mut s1, &mut s2)?;
-        let mut out = Array1::<f64>::zeros(self.dim());
-        out.slice_mut(s![..nov])
-            .assign(&Array1::from_iter(s1.iter().copied()));
-        out.slice_mut(s![nov..])
-            .assign(&Array1::from_iter(s2.iter().copied()));
-        Ok(out)
+        Ok(pack(&s1, &s2, no, nv))
     }
 
     /// `‖x‖² + ⟨y, G y⟩`, `G = 1 − ½ P_ab`: the squared norm PySCF
@@ -823,7 +826,8 @@ pub fn adc3_singlets_on(
 ///
 /// # Errors
 ///
-/// See [`Adc3Operator::new`]; `n_roots == 0` or above the singles count; an
+/// See [`Adc3Operator::new`]; `n_roots == 0` or above the number of singlet
+/// singles and doubles ([`Adc3Operator::dim`]); an
 /// unconverged Davidson root.
 pub fn adc3_singlets(
     mol: &Molecule,
@@ -871,11 +875,11 @@ pub fn adc3_singlets(
         },
     )?;
     let (no, nv) = opr.sizes();
-    if cfg.n_roots > no * nv {
+    if cfg.n_roots > opr.dim() {
         return Err(FerricError::General(format!(
-            "ADC(3): n_roots = {} exceeds the {} singles",
+            "ADC(3): n_roots = {} exceeds the {} singlet singles and doubles",
             cfg.n_roots,
-            no * nv
+            opr.dim()
         )));
     }
     let diag = opr.diagonal();

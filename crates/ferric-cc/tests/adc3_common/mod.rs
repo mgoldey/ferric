@@ -1,4 +1,4 @@
-//! Shared driver of the ADC(3) PySCF anchors: `adc3_anchors.rs` (6-31G,
+//! Shared driver of the ADC(3) PySCF anchors: `adc3_anchors.rs` (water and H4, 6-31G,
 //! every commit) and `validation_adc3.rs` (cc-pVDZ, the weekly validation
 //! tier). Bars, measured values and mutations are documented in
 //! `adc3_anchors.rs`.
@@ -13,6 +13,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ndarray::{Array1, Array2};
+use ndarray_linalg::Eig;
 use serde_json::Value;
 
 const ROW_DIR: &str = "testdata/reference/validation/adc3";
@@ -21,6 +23,8 @@ const TOL_RHF: f64 = 1e-9;
 const TOL_MP2: f64 = 1e-10;
 const TOL_M11: f64 = 1e-9;
 const TOL_OMEGA: f64 = 1e-7;
+/// Up to this dimension the packed matrix is also diagonalized whole.
+const DENSE_MAX_DIM: usize = 200;
 
 fn workspace_root() -> PathBuf {
     let looks_like_root = |p: &Path| {
@@ -46,6 +50,24 @@ fn num(v: &Value, ptr: &str) -> f64 {
     v.pointer(ptr)
         .and_then(Value::as_f64)
         .unwrap_or_else(|| panic!("reference field {ptr} missing"))
+}
+
+/// The eigenvalues of the packed matrix, every column one product: real, and
+/// ascending above the solver's floor.
+fn dense_roots(opr: &Adc3Operator) -> Vec<f64> {
+    let n = opr.dim();
+    let mut a = Array2::<f64>::zeros((n, n));
+    for k in 0..n {
+        let mut e = Array1::<f64>::zeros(n);
+        e[k] = 1.0;
+        a.column_mut(k).assign(&opr.apply(e.view()).unwrap());
+    }
+    let (w, _) = a.eig().unwrap();
+    let im = w.iter().fold(0.0f64, |m, c| m.max(c.im.abs()));
+    assert!(im < 1e-10, "a complex eigenvalue: {im:e}");
+    let mut w: Vec<f64> = w.iter().map(|c| c.re).filter(|&w| w > 1e-10).collect();
+    w.sort_by(f64::total_cmp);
+    w
 }
 
 pub fn run(system: &str, basis_name: &str) {
@@ -102,7 +124,12 @@ pub fn run(system: &str, basis_name: &str) {
     )
     .unwrap();
     let t_build = t0.elapsed().as_secs_f64();
-    assert_eq!(opr.dim() as f64, num(&r, "/dim"));
+    // PySCF's vector holds every y_ijab, ferric's the pairs (ia) >= (jb).
+    let (no, nv) = opr.sizes();
+    let nov = no * nv;
+    assert_eq!((nov + nov * nov) as f64, num(&r, "/dim"));
+    assert_eq!(opr.dim(), nov + nov * (nov + 1) / 2);
+    let dense = (opr.dim() <= DENSE_MAX_DIM).then(|| dense_roots(&opr));
     let d_mp2 = (opr.mp2_correlation_energy() - num(&r, "/mp2/e_corr")).abs();
     assert!(d_mp2 < TOL_MP2, "E_MP2 off by {d_mp2:e}");
     let m11 = opr.m11();
@@ -138,6 +165,7 @@ pub fn run(system: &str, basis_name: &str) {
         "{system}/{basis_name}: build {t_build:.2} s; max |d eps| {d_eps:.1e}; M11 correlation \
          trace |d| {d_tr:.2e}, norm |d| {d_fr:.2e}, asym {asym:.1e}"
     );
+    let dim = opr.dim();
     drop(opr);
 
     let refs: Vec<f64> = r
@@ -168,6 +196,35 @@ pub fn run(system: &str, basis_name: &str) {
             "  root {k}: ferric {w:.10} PySCF {w_ref:.10} |d| = {d:.2e} (res {:.1e}, singles {:.3})",
             res.residuals[k], res.singles_weight[k]
         );
+    }
+    if let Some(dense) = dense {
+        // One root more than there are singlets is refused, by its true reason.
+        let all = Adc3Config {
+            n_roots: dim + 1,
+            ..Default::default()
+        };
+        let e = adc3_singlets(&mol, &obs, &dfbs, op, &rhf, 0, &all).unwrap_err();
+        assert!(
+            e.to_string()
+                .contains(&format!("{dim} singlet singles and doubles")),
+            "{e}"
+        );
+        let d = (res.excitation_energies.iter().zip(&dense))
+            .fold(0.0f64, |m, (w, e)| m.max((w - e).abs()));
+        println!("  against the whole packed matrix: |d| <= {d:.2e}");
+        assert!(d < TOL_OMEGA, "solver and dense roots differ by {d:e}");
+    }
+    // An eigenvalue of PySCF's matrix with y_ijab = -y_jiba: not a singlet.
+    if let Some(other) = r
+        .pointer("/adc3_singlets/lowest_nonsinglet_eigenvalue")
+        .and_then(Value::as_f64)
+    {
+        assert!(
+            other < refs[refs.len() - 1],
+            "vacuous: no root above {other}"
+        );
+        let near = (res.excitation_energies.iter()).fold(f64::MAX, |m, w| m.min((w - other).abs()));
+        assert!(near > 1e-4, "returned the nonsinglet eigenvalue {other}");
     }
     assert!(
         worst < TOL_OMEGA,

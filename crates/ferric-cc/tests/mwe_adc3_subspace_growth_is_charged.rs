@@ -21,8 +21,8 @@ const PLANNED: usize = 23;
 const GROWN: usize = 43;
 /// Vectors beside the subspace, enough that the product is the plan's largest
 /// transient.
-const WORK: usize = 80;
-const GROWN_WORK: usize = 110;
+const WORK: usize = 120;
+const GROWN_WORK: usize = 150;
 
 #[test]
 fn growth_past_the_plan_is_charged_to_the_pool() {
