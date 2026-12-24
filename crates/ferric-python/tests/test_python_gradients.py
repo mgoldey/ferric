@@ -262,7 +262,9 @@ def test_cosx_gradient_run_drops_the_final_grid_pass(sto3g):
 @pytest.mark.parametrize(
     "run, atoms, mult", [("run_rhf", WATER, 1), ("run_uhf", NH2, 2)]
 )
-def test_an_unset_ri_j_precision_is_f64_with_and_without_a_gradient(run, atoms, mult, sto3g):
+def test_an_unset_ri_j_precision_is_f64_with_and_without_a_gradient(
+    run, atoms, mult, sto3g
+):
     fn = getattr(ferric, run)
     kw = {"df_j_aux": "def2-universal-jkfit"}
 
