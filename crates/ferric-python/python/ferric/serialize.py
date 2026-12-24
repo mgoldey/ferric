@@ -343,7 +343,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "Mp2VResult": _s(
         (
             "att_mp2_corr certificate e_os e_ss jk_auxbasis jk_label n_nlc_points "
-            "rhf_energy scf_jk total_energy vv10_e_nl"
+            "reference rhf_energy scf_jk total_energy vv10_e_nl"
         ),
     ),
     "Mp3Result": _s("certificate e_corr e_hf e_mp2 e_mp3 e_total"),
@@ -365,7 +365,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "OoRiMp2Result": _s(
         (
             "certificate converged grad_norm hf_energy iterations jk_auxbasis jk_label "
-            "mp2_corr scf_jk total_energy"
+            "mp2_corr reference scf_jk total_energy"
         ),
         "gradient",
     ),
