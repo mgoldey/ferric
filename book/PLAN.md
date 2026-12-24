@@ -270,7 +270,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `uccsd` | Unrestricted CCSD and CCSD(T) | S `cc_uccsd_spin_blocks_sympy.py`; R u-ccsd, u-ccsd-t | `ferric-cc/src/u_ccsd.rs::u_ccsd`, `ferric-cc/src/u_ccsd_t.rs::u_ccsd_t` | ready |
 | `fno` | Frozen natural orbitals with a ΔMP2 correction | S `fno_mp2_sympy.py`; R fno-ccsd | `ferric-cc/src/fno.rs::fno_reference`, `ferric-cc/src/fno.rs::pair_energy` | edit |
 | `adc2` | Strict ADC(2) singlets | S `cc_adc2_singlets_sympy.py`; R adc2 | `ferric-cc/src/adc2.rs::adc2_singlets`, `ferric-cc/src/adc2.rs::Adc2Operator` | edit |
-| `adc3` | Strict ADC(3) singlets | R adc3 (gap) | `ferric-cc/src/adc3.rs::adc3_singlets`, `ferric-cc/src/adc3.rs::Adc3Operator` | gap |
+| `adc3` | Strict ADC(3) singlets | R adc3 (gap) | `ferric-cc/src/adc3.rs::adc3_singlets`, `ferric-cc/src/adc3.rs::Adc3Operator` | edit |
 
 ### Part VIII. Multireference
 
@@ -466,20 +466,20 @@ registry row and are the largest block of `gap` sections.
 | IV. Density functional theory | 7 | 0 | 0 | 0 | 7 |
 | V. The MP2 family | 20 | 5 | 1 | 6 | 32 |
 | VI. Derivatives | 12 | 3 | 0 | 0 | 15 |
-| VII. Coupled cluster | 7 | 3 | 1 | 0 | 11 |
+| VII. Coupled cluster | 7 | 4 | 0 | 0 | 11 |
 | VIII. Multireference | 6 | 0 | 0 | 0 | 6 |
 | IX. RPA, PDEP and GW | 14 | 0 | 0 | 2 | 16 |
 | X. Response and excited states | 9 | 2 | 0 | 0 | 11 |
 | XI. Environment | 5 | 4 | 0 | 0 | 9 |
-| XII. Periodic systems | 6 | 3 | 0 | 0 | 9 |
+| XII. Periodic systems | 6 | 4 | 0 | 0 | 10 |
 | XIII. Dispersion | 2 | 1 | 0 | 0 | 3 |
 | XIV. Capstone | 1 | 3 | 4 | 0 | 8 |
 | XV. Interfaces | 1 | 5 | 1 | 0 | 7 |
 | XVI. Dynamics | 0 | 1 | 0 | 0 | 1 |
 | Appendices | 4 | 0 | 0 | 0 | 4 |
-| **Total** | **104** | **57** | **8** | **9** | **178** |
+| **Total** | **104** | **59** | **7** | **9** | **179** |
 
-178 sections: 58% `ready`, 32% `edit`, 4% `gap` and 5% `verify`.
+179 sections: 58% `ready`, 33% `edit`, 4% `gap` and 5% `verify`.
 <!-- status-table:end -->
 
 ## 5. Gaps, ranked by how much rests on them
