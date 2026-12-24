@@ -55,3 +55,10 @@
 - [Einsum spec grammar](./reference/einsum.md)
 - [Rust API](./reference/api.md)
 - [References and citing](./reference/references.md)
+
+# Contributing
+
+- [Building and testing](./contributing/testing.md)
+- [Continuous integration](./contributing/ci.md)
+- [Writing documentation](./contributing/documentation.md)
+- [Releasing](./contributing/releasing.md)

@@ -24,7 +24,7 @@
 //! decision, alongside ferric-pbc's Gamma LMP2.
 //!
 //! MEASURED CORRECTION to the notebook's PSD claim (2026-09-06,
-//! proto_linlccd_pp_psd.py / WIKI-APPEND-linlccd-direct.md): in the
+//! scripts/queue/proto_linlccd_pp_psd.py): in the
 //! exchange pairing the ladder supermatrices are Σ_P Y_P ⊗ Y_P with Y_P
 //! symmetric — NOT a manifest Gram. The exact-integral operator is PSD by
 //! pointwise kernel positivity, but the RI projection breaks that
@@ -442,7 +442,7 @@ fn linlccd_masked_solve(
 /// proof-notebook license requires). `Full` adds the pp ladder as
 /// per-pair domain-FITTED factors ([`assemble_pp_fitted_direct`]) — that
 /// block's SPD contract is the MEASURED one from the Phase-1 prototype
-/// (proto_linlccd_pp_psd.py; GO verdict in WIKI-APPEND-linlccd-direct.md),
+/// (scripts/queue/proto_linlccd_pp_psd.py),
 /// not a Gram identity: re-run the measurement before extending it to new
 /// operators or regimes.
 #[allow(clippy::too_many_arguments)]
@@ -502,8 +502,8 @@ pub fn amplitude_linlccd_direct_with_virtuals(
         )?)
     };
     // Full tier: per-pair domain-FITTED pp factors — ported on the
-    // strength of the Phase-1 PSD measurement (GO verdict recorded in
-    // WIKI-APPEND-linlccd-direct.md); see PpFitted's doc for the license.
+    // strength of the Phase-1 PSD measurement
+    // (scripts/queue/proto_linlccd_pp_psd.py); see PpFitted's doc for the license.
     let pp_factors: Option<Vec<PpFitted>> = if variant.needs_vvvv_pub() {
         Some(assemble_pp_fitted_direct(
             mol, obs, dfbs, op, &spaces, &rg, dcfg,

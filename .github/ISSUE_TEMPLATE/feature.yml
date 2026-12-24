@@ -1,0 +1,27 @@
+name: Feature or method
+description: Something ferric should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What you want to calculate
+      description: The scientific question or the workflow, before the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What ferric would need
+      description: For example an input key, a Python function, a method or a file format.
+  - type: textarea
+    id: references
+    attributes:
+      label: Papers and other programs
+      description: For a method, the paper with the equations and a program whose numbers a test could use.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to work on this

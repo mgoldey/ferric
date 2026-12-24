@@ -2,6 +2,11 @@
 name = "ferric"
 version = "0.1.0"
 edition = "2021"
+homepage.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Rust-native quantum chemistry engine — facade crate re-exporting the public API"
 authors.workspace = true
 license.workspace = true

@@ -1305,9 +1305,8 @@ Next, each as its own PR following the patterns above:
       visible under `--features ferric-core/gpu`.
     - Follow-ups: use `#[expect(clippy::too_many_arguments)]` instead of
       `#[allow]` so a fixed offender's attribute becomes a warning (stable
-      since Rust 1.81; the manifests declare no `rust-version` and CI uses
-      stable, but check any pinned toolchain before the sweep, and the
-      ratchet already counts `expect`); shared `vec_f64` / `matrix` reference
+      since Rust 1.81, below the workspace `rust-version` of 1.89; CI uses
+      stable, and the ratchet already counts `expect`); shared `vec_f64` / `matrix` reference
       readers (their bodies differ today, so unify them with a decision on
       the panic text); and a `max_abs_diff_at` returning the location of the
       worst entry, for the tests that print it.
