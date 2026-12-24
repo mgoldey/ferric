@@ -112453,7 +112453,7 @@
   },
   "crates/ferric-scf/src/df_gradient.rs::df_jk_gradient_core::<anonymous>#5": {
     "cc": 1.0,
-    "mi": 156.35253864435316
+    "mi": 148.5531025049949
   },
   "crates/ferric-scf/src/df_gradient.rs::df_jk_gradient_core::<anonymous>#6": {
     "cc": 1.0,
@@ -114861,7 +114861,7 @@
   },
   "crates/ferric-scf/src/df_k.rs::impl:DfK<'a>::pair_major_attenuated_for_test": {
     "cc": 3.0,
-    "mi": 91.56259876328785
+    "mi": 85.43734774252026
   },
   "crates/ferric-scf/src/df_k.rs::impl:DfK<'a>::pair_major_attenuated_for_test::<anonymous>": {
     "cc": 1.0,
@@ -126273,7 +126273,7 @@
   },
   "crates/ferric-scf/src/incore_jk.rs::begin_scf": {
     "cc": 1.0,
-    "mi": 135.2862545389334
+    "mi": 127.65173409189691
   },
   "crates/ferric-scf/src/incore_jk.rs::direct_builder_for_scf": {
     "cc": 3.0,
