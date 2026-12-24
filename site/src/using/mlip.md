@@ -35,20 +35,22 @@ A periodic frame carries its stress when the `FerricCalculator` has computed it.
 Ask for the three labels in one calculation:
 
 ```python
-from ase.build import bulk
+from ase import Atoms
 from ferric.ase import FerricCalculator
 from ferric.mlip import write_extxyz
 
 crystals = []
-for a in (3.5, 3.6, 3.7):
-    atoms = bulk("C", "diamond", a=a)
-    atoms.calc = FerricCalculator(
-        method="rks", functional="pbe", basis="sto-3g", kpts=(2, 2, 2)
-    )
+for a in (2.8, 3.0, 3.2):
+    atoms = Atoms("H2", positions=[(0, 0, 0), (0, 0, 0.74)], cell=[a, a, a], pbc=True)
+    atoms.calc = FerricCalculator(method="rks", functional="pbe", basis="sto-3g")
     atoms.calc.calculate(atoms, ["energy", "forces", "stress"])
     crystals.append(atoms)
 write_extxyz("crystals.xyz", crystals)
 ```
+
+This is a toy cell at the Gamma point, chosen to finish in under a minute. A real
+training set needs a converged k-point mesh (`kpts=`) and basis; see
+[Periodic systems](../methods/pbc.md).
 
 `get_forces()` followed by `get_stress()` is not the same: the second call runs
 again and keeps only its own label. In that order the export raises `ValueError`,
