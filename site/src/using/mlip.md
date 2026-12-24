@@ -28,6 +28,22 @@ write_extxyz("train.xyz", results)    # 3 frames
 write_asedb("train.db", results)      # appended to the database
 ```
 
+## Training with MACE
+
+The files store the labels under ASE's own names, `energy` and `forces`. MACE
+looks for `REF_energy` and `REF_forces` by default and stops with "None of
+'REF_energy', 'REF_forces' ... found", so name the keys:
+
+```bash
+mace_run_train --name=water --train_file=train.xyz --valid_fraction=0.1 \
+    --E0s=average --energy_key=energy --forces_key=forces
+```
+
+MACE warns that `energy` and `forces` are unsafe names and renames them itself as
+it loads the file. Checked with MACE 0.3.16 and ASE 3.29. `E0s=average` fits the
+atomic energies to the data; for a real training set compute them with ferric at
+the same level of theory.
+
 ## Inputs
 
 One input or an iterable of them:
