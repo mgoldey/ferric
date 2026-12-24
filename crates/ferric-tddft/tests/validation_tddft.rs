@@ -188,7 +188,7 @@ fn run(
     let cfg = TddftConfig {
         n_roots,
         method,
-        grid: reference_grid(),
+        grid: Some(reference_grid()),
         xc: xc.map(str::to_string),
         solver,
         ..Default::default()
@@ -548,7 +548,7 @@ fn tda_matches_the_validated_library_tda_path() {
             &s.scf,
             xc,
             &TdaDftConfig {
-                grid: reference_grid(),
+                grid: Some(reference_grid()),
                 ..Default::default()
             },
         )
@@ -622,7 +622,7 @@ fn water_631g_r2scan_default_grid_matches_fine_flat_grid() {
         let t = TddftConfig {
             n_roots: N_CHECK,
             method: TddftMethod::Tda,
-            grid,
+            grid: Some(grid),
             xc: Some(xc.to_string()),
             ..Default::default()
         };

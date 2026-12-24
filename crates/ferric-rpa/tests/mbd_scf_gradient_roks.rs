@@ -391,7 +391,8 @@ fn roks_full_pipeline_fd_check(xc: &str, mbd_cfg: &MbdRsscsConfig) {
     let bs = basis::bundled("sto-3g").expect("sto-3g");
     let op = Operator::coulomb();
     let ctx = ParallelContext::default();
-    let cfg = ks(xc);
+    // The 75 x 302 grid the bars were met on, for a meta-GGA too.
+    let cfg = ks(xc).with_dft_grid(ferric_dft::grid::AtomicGridConfig::production());
     let mbd_cfg = *mbd_cfg;
     for (name, xyz, mult) in FAST_CASES {
         let mol = Molecule::parse_xyz(xyz, 0, mult).expect("mol");

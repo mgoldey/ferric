@@ -126,7 +126,7 @@ fn config(
         n_roots: N_CHECK,
         method,
         xc: xc.map(str::to_string),
-        grid: grid(),
+        grid: Some(grid()),
         solver,
         kernel,
         ..Default::default()

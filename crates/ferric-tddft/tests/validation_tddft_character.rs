@@ -102,7 +102,7 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>) {
             let tcfg = TddftConfig {
                 n_roots: N,
                 method,
-                grid: flat_grid(),
+                grid: Some(flat_grid()),
                 xc: xc.map(str::to_string),
                 solver,
                 ..Default::default()

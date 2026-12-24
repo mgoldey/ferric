@@ -277,12 +277,13 @@ def test_tddft_certificate_reports_the_grid_it_ran_on():
     own = _own_warnings(mc)
     assert len(own) == 1 and "grid" in own[0]
 
-    # An explicit grid choice is recorded as such.
+    # An explicit grid choice is recorded as such; the unset radial count stays
+    # the meta-GGA default.
     e = ferric.run_tddft(mol, bs, aux, functional="r2SCAN", n_roots=2, grid_angular=194)
     grid = next(
         a for a in e.certificate["approximations"] if a["name"] == "response-grid"
     )
-    assert grid["detail"].startswith("(75, 194)")
+    assert grid["detail"].startswith("(150, 194)")
     assert grid["detail"].endswith("[explicit grid keys]")
 
 

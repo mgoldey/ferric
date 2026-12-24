@@ -10395,7 +10395,7 @@ fn run_tddft_arm(
         // parameter used to be `_budget_bytes`, accepted and dropped.
         memory_budget_bytes: budget_bytes,
         xc: cfg.tddft.xc.clone(),
-        grid: ferric_scf::ks_gradient::KsGradGrids::from_config(rhf_config).main,
+        grid: Some(ferric_scf::ks_gradient::KsGradGrids::from_config(rhf_config).main),
         c_hf_override: cfg.tddft.c_hf,
         solver: cfg.tddft.solver().map_err(CliError::msg)?,
         davidson: ferric_tddft::davidson::DavidsonSettings::default(),
@@ -10424,11 +10424,8 @@ fn run_tddft_arm(
             p.response_epsilon()
         );
     }
-    if let Some(xc) = config.xc.as_deref() {
-        println!(
-            "{}",
-            tddft_grid_line(xc, &config.grid, cfg.dft.sets_any_grid_key())
-        );
+    if let Some((xc, grid)) = config.xc.as_deref().zip(config.grid.as_ref()) {
+        println!("{}", tddft_grid_line(xc, grid, cfg.dft.sets_any_grid_key()));
     }
 
     let r = ferric_tddft::run_tddft_on(&dfbs, result, &config)

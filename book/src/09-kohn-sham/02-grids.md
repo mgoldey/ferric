@@ -182,15 +182,17 @@ code uses:
 
 | Constructor | Radial $\times$ angular | Prune | Weight cut | Partition | Used for |
 |---|---|---|---|---|---|
-| `AtomicGridConfig::production()` | $75\times302$ | `NwchemRadial` | $10^{-14}$ | SSF | every KS path when no grid is set |
+| `AtomicGridConfig::production()` | $75\times302$ | `NwchemRadial` | $10^{-14}$ | SSF | LDA, GGA and hybrid-GGA runs when no grid is set |
 | `AtomicGridConfig::default()` | $75\times110$ | none | none | Becke | analysis grids, flat-grid tests |
 | `AtomicGridConfig::default_nlc()` | $50\times50$ | none | none | Becke | the VV10 nonlocal grid |
-| `AtomicGridConfig::meta_gga_response()` | $150\times434$ | `NwchemRadial` | $10^{-14}$ | SSF | `response_default_grid` when any component is a meta-GGA (TDDFT) |
+| `AtomicGridConfig::meta_gga()` | $150\times434$ | `NwchemRadial` | $10^{-14}$ | SSF | meta-GGA runs when no grid is set |
 
 A Kohn–Sham calculation with no grid set (`RhfConfig::dft_grid = None`, the
 CLI `[dft]` grid keys absent, the Python grid keywords `None`) runs on
-`production()`. Every KS path (SCF, gradients, Hessians, response, TDDFT)
-resolves `None` to this grid, so they all integrate on the same points.
+`AtomicGridConfig::for_functional(xc)`: `meta_gga()` when any component of
+the functional is a meta-GGA, else `production()`. The SCF records its grid in
+its result, and gradients, Hessians, the $f_{xc}$ kernel and TDDFT take it from
+there, so they all integrate on the same points.
 `default()` is the flat, uncut $75\times110$ grid. It is the quadrature for
 analysis code (Hirshfeld volumes, partitions, property grids) and for tests
 that pin flat-grid numbers; it is not the KS default. The VV10 grid is a
@@ -203,8 +205,8 @@ analytic gradient differentiates the energy on the grid the SCF ran on,
 pruning and weight cut included, by dropping exactly the same points.
 
 The region tables and point counts are tested in `prune::tests`, the $\xi$
-table against PySCF in `radial::tests`, and the finer meta-GGA response grid
-in `grid::tests::response_default_grid_is_finer_for_meta_gga_only`.
+table against PySCF in `radial::tests`, and the finer meta-GGA default
+in `grid::tests::the_default_grid_is_finer_for_meta_gga_only`.
 
 ![The default grid of water's atoms: the radius of each Treutler–Ahlrichs shell and its Lebedev order after pruning, for O (66 shells) and H (50 shells), with the region boundaries in units of the Bragg–Slater radius. The script checks its transcription of the grid against `ferric.dft_grid_point_count`. Script: `book/src/figures/09-kohn-sham/atomic_grid.py`.](../figures/09-kohn-sham/atomic_grid.svg)
 
@@ -400,11 +402,10 @@ differ from PySCF's by the grid error.
 
 | Option | Values | Default |
 |---|---|---|
-| `grid_radial`, `grid_angular` | any $n_r$; a supported Lebedev order | 75, 302 |
+| `grid_radial`, `grid_angular` | any $n_r$; a supported Lebedev order | 75, 302; 150, 434 for a meta-GGA |
 | `grid_prune` | `nwchem-radial`, `nwchem`, `defgrid1`–`defgrid3`, `none` (`sgx` is refused: it is the COSX grid's scheme) | `nwchem-radial` |
 | `grid_weight_cut` | a non-negative number; 0 keeps every point | $10^{-14}$ |
 | `grid_partition` | `ssf` (or `stratmann`), `becke` | `ssf` |
-| TDDFT with a meta-GGA | `response_default_grid` raises the grid to $150\times434$ unless set | |
 
 The value tables are in `site/src/reference/input.md`.
 

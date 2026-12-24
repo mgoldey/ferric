@@ -270,7 +270,7 @@ fn ks_kernel_planes_are_planned_and_refused_when_they_do_not_fit() {
                 method,
                 xc: Some("PBE".to_string()),
                 solver: TddftSolver::Dense,
-                grid: grid.clone(),
+                grid: Some(grid.clone()),
                 ..Default::default()
             };
             let tight = TddftConfig {

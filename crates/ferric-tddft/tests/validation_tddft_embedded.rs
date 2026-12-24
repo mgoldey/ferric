@@ -212,7 +212,7 @@ fn run(
     let cfg = TddftConfig {
         n_roots: N_CHECK,
         method,
-        grid: flat_grid(),
+        grid: Some(flat_grid()),
         xc: xc.map(str::to_string),
         solver,
         spin,

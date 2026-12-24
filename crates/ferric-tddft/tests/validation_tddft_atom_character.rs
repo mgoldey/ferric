@@ -152,7 +152,7 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>) {
                 let tcfg = TddftConfig {
                     n_roots: n_states,
                     method,
-                    grid: flat_grid(),
+                    grid: Some(flat_grid()),
                     xc: xc.map(str::to_string),
                     solver,
                     atom_character: schemes,
@@ -230,7 +230,7 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>) {
     let off = TddftConfig {
         n_roots: n_states,
         method: TddftMethod::Tda,
-        grid: flat_grid(),
+        grid: Some(flat_grid()),
         xc: xc.map(str::to_string),
         solver: TddftSolver::Dense,
         ..Default::default()

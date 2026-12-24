@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sympy proofs: ferric's per-point VV10 potentials are dE_nl/d(rho, sigma).
 
-Checks `vv10_internal_screened` (crates/ferric-dft/src/vv10.rs:908) on a
+Checks `vv10_internal_damped` (crates/ferric-dft/src/vv10.rs) on a
 two-point grid (self pairs included, as the dense loop includes p == i):
 
   E_nl = sum_i W_i rho_i [beta + 1/2 f_i],

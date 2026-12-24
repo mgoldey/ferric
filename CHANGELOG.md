@@ -35,13 +35,20 @@ the files only.
   40 Bohr apart on molecules longer than about 80 Bohr, which put a small step
   in the energy of fragments pulled apart. Shorter molecules keep their numbers
   bit for bit; a long one moves by under about 1e-8 Ha and its VV10 pass costs
-  the full pair sum. `Vv10Screen` (Rust) still screens by a named radius.
+  the full pair sum. `Vv10Screen`, `compute_vv10_screened` and
+  `vv10_energy_on_density_screened` (Rust), which nothing used, are removed.
 - **`ks_gradient_closed`, `ks_gradient_uks` and `ks_gradient_roks` (Rust)
   differentiate the grid the SCF ran on**, which the SCF result now records
   (`ScfResult::xc_grids`). They used the default grid whatever the SCF ran on,
   so after an SCF on another grid they missed the gradient of its energy by up
   to ~3e-4 Ha/Bohr. The CLI and Python already passed the SCF's grid. The GW
   `V_xc` correction takes its grid from the same record.
+- **TDDFT from Rust takes its kernel grid from the reference SCF.**
+  `TddftConfig::grid` and `TdaDftConfig::grid` are now `Option`s; unset, the
+  kernel runs on the grid the SCF recorded. They defaulted to 75 x 302 for every
+  functional, so a meta-GGA response, or one after an SCF on a set grid, could
+  run on another grid than its reference. `TddftResult::grid` reports the grid.
+  The CLI and Python already passed the SCF's grid.
 - **`hessian = "auto"` stays analytic for RKS and UKS at any size.** It fell to
   finite differences when the response's basis functions on the grid took more
   than 2 GiB, and `"analytic-moving-grid"` refused such a system. The response
