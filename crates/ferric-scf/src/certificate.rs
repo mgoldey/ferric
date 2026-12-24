@@ -74,7 +74,9 @@ pub fn scf_certificate(mol: &Molecule, result: &ScfResult, config: &RhfConfig) -
         c = c.with_approximation(name, detail);
     }
     c = with_lindep(c, result);
-    c = with_eri_route(c, config).with_run_choices();
+    c = with_eri_route(c, config)
+        .with_run_choices()
+        .with_setting("convergence", convergence_text(config));
     stability_warnings(&mut c, result);
     c = relativistic_cap(c, result);
     if !result.converged {
@@ -90,6 +92,17 @@ pub fn scf_certificate(mol: &Molecule, result: &ScfResult, config: &RhfConfig) -
         c = c.cap_grade(Grade::Ungraded, why);
     }
     c
+}
+
+/// The convergence thresholds `config` stops an SCF on, in words.
+fn convergence_text(config: &RhfConfig) -> String {
+    let max = config.density_max_conv.map_or(String::new(), |m| {
+        format!(", largest density change < {m:e}")
+    });
+    format!(
+        "RMS density change < {:e}{max}, energy change < {:e} Ha",
+        config.density_conv, config.energy_conv
+    )
 }
 
 /// `c` with a `lindep` approximation when `result` dropped functions from a

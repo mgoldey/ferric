@@ -43,6 +43,23 @@ def test_uhf_and_dft_certificates():
     assert "xc-grid" in [a["name"] for a in d["approximations"]]
 
 
+def _setting(c, name):
+    return [s["detail"] for s in c["settings"] if s["name"] == name]
+
+
+def test_certificate_states_the_convergence_thresholds_used():
+    # FAILS if a driver certifies thresholds other than those it ran with.
+    bs = ferric.BasisSet.bundled("sto-3g")
+    default = ferric.run_rhf(_water(), bs).certificate
+    (text,) = _setting(default, "convergence")
+    assert "density change < 1e-6" in text and "energy change < 1e-3 Ha" in text
+    tight = ferric.run_rhf(_water(), bs, density_conv=1e-8).certificate
+    assert "density change < 1e-8" in _setting(tight, "convergence")[0]
+    aux = ferric.BasisSet.bundled("cc-pvdz-ri")
+    mp2 = ferric.run_rimp2(_water(), bs, aux, scf_density_conv=1e-7).certificate
+    assert "density change < 1e-7" in _setting(mp2, "scf convergence")[0]
+
+
 def _anchor_warnings(c):
     return [w for w in c["warnings"] if "energy anchor" in w]
 

@@ -26,6 +26,21 @@ multiplicity)`), not on the solver call.
 `density_conv = 1e-6` by default; `energy_conv` (default 1e-3) is a sanity
 bound, not the convergence target; a value below the estimated noise floor of the
 energy change draws a warning (see [sharp bits](../using/sharp-bits.md)).
+Every molecular run states the thresholds it used on the `setting` lines of the
+certificate it prints (`scf convergence` on a correlated method's).
+
+| Run | Default `density_conv` |
+|---|---|
+| SCF energies, and SCF optimizations and frequencies | 1e-6 |
+| The reference SCF of a correlated energy (MP2, CC, RPA, GW, TDDFT, double hybrids) | 1e-6 |
+| OP-MP3 | 1e-8 |
+| The reference SCF of a correlated gradient: optimizing or taking frequencies with an MP2 kind or `pdep-rpa` | 1e-9 |
+| Periodic SCF at the Gamma point | 1e-10 |
+
+An HF or Kohn-Sham energy has an error of second order in the density change; a correlation
+energy and its gradient are of first order in it. Set `density_conv = 1e-9`
+(Python `scf_density_conv=1e-9`) on both runs when you compare a correlated
+energy with the energy of an optimization step.
 
 **Accuracy.** Proven (`rhf`, `uhf`, `rohf`).
 

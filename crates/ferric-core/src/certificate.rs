@@ -370,6 +370,12 @@ pub struct Certificate {
     /// for most certificates, and then absent from the JSON.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<Approximation>,
+    /// Settings that decide how far the result can be trusted without being
+    /// approximations or evidence, e.g. `("convergence", "RMS density change <
+    /// 1e-6, ...")`; empty for a certificate that records none, and then
+    /// absent from the JSON.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<Approximation>,
 }
 
 /// The [`TASK_KIND_GRADE_CAPS`] ceiling for `(task, kind)`, if it has one.
@@ -394,6 +400,7 @@ impl Certificate {
             warnings: Vec::new(),
             blocks: Vec::new(),
             routes: Vec::new(),
+            settings: Vec::new(),
         }
     }
 
@@ -444,7 +451,7 @@ impl Certificate {
     ///
     /// * The grade is capped at the reference's grade (an unconverged
     ///   reference is [`Grade::Ungraded`], so its post-SCF result is too).
-    /// * Each reference approximation and route is kept with its name
+    /// * Each reference approximation, route and setting is kept with its name
     ///   prefixed `scf ` (`scf ri-j`, `scf xc-grid`, `scf eri`, ...).
     /// * Each reference warning is kept, prefixed `scf reference: `.
     /// * The reference's build stamp is taken when this one has none.
@@ -458,6 +465,7 @@ impl Certificate {
         self.approximations
             .extend(scf_prefixed(&reference.approximations));
         self.routes.extend(scf_prefixed(&reference.routes));
+        self.settings.extend(scf_prefixed(&reference.settings));
         for w in &reference.warnings {
             self.push_warning(format!("scf reference: {w}"));
         }
@@ -519,6 +527,15 @@ impl Certificate {
     /// Append one exact route `(name, detail)` (see the `routes` field).
     pub fn with_route(mut self, name: impl Into<String>, detail: impl Into<String>) -> Self {
         self.routes.push(Approximation {
+            name: name.into(),
+            detail: detail.into(),
+        });
+        self
+    }
+
+    /// Append one setting `(name, detail)` (see the `settings` field).
+    pub fn with_setting(mut self, name: impl Into<String>, detail: impl Into<String>) -> Self {
+        self.settings.push(Approximation {
             name: name.into(),
             detail: detail.into(),
         });
@@ -640,6 +657,7 @@ impl fmt::Display for Certificate {
         }
         write_named(f, "approx      ", &self.approximations)?;
         write_named(f, "route       ", &self.routes)?;
+        write_named(f, "setting     ", &self.settings)?;
         match self.precision.as_ref().and_then(|p| p.get("precision")) {
             Some(serde_json::Value::String(p)) => writeln!(f, "  precision   = {p}")?,
             _ => writeln!(f, "  precision   = not recorded")?,
@@ -980,6 +998,20 @@ mod tests {
             .map(|&(t, k)| (t.to_string(), k.to_string()))
             .collect();
         assert_eq!(ours, page_task_rows(&page));
+    }
+
+    #[test]
+    fn settings_are_printed_and_carried_by_the_post_scf_certificate() {
+        let scf = Certificate::for_method_kind("rhf").with_setting("convergence", "RMS < 1e-6");
+        assert!(scf
+            .to_string()
+            .contains("  setting     = convergence: RMS < 1e-6\n"));
+        let mp2 = Certificate::for_post_scf("rimp2", &scf);
+        assert_eq!(mp2.settings.len(), 1);
+        assert_eq!(mp2.settings[0].name, "scf convergence");
+        // None recorded: no key, so older readers see the same JSON.
+        let bare = Certificate::for_method_kind("rhf").to_json();
+        assert!(bare.get("settings").is_none());
     }
 
     #[test]
