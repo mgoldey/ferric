@@ -1065,6 +1065,7 @@ All start from the canonical exact-J/K RHF orbitals of a closed-shell molecule.
 |---|---|---|
 | `run_casci` | CAS-CI, lowest root of the `(n_alpha, n_beta)` sector; `compute_rdms=True` returns the RDMs. | library only |
 | `run_casscf` | Two-step CASSCF; `casscf_grad_tol`, `casscf_energy_tol`, `casscf_max_iter`, `casscf_max_step`, `casscf_optimizer`, `casscf_integrals`, `casscf_integral_thresh`, `canonicalize`. Returns a `CasScfResult` with a `certificate`. | `casscf` |
+| `canonical_orbitals` | Canonical orbitals and energies of one Fock block, degenerate orbitals along the molecule's symmetry axes, as CASSCF and SC-NEVPT2 form them. | |
 | `run_nevpt2` | Strongly contracted NEVPT2 on a CASSCF (`reference="casscf"`) or CAS-CI (`"casci"`) reference, closed-shell active space (`n_alpha = n_beta`). Returns a `Nevpt2Result` with the eight class `energies`. | `nevpt2` |
 
 ### RPA, GW and excited states

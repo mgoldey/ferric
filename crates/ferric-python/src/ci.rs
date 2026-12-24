@@ -9,11 +9,14 @@ use crate::{budget_bytes_from_gb, make_err, prepare, PyBasisSet, PyMolecule};
 use ferric_ci::driver::{rhf_start, ScfStart};
 use ferric_core::certificate::{BuildStamp, Certificate};
 use ndarray::{Array2, Array4};
-use numpy::{IntoPyArray, PyArray2, PyArray4};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray4, PyReadonlyArray2};
 use pyo3::prelude::*;
 
 /// Library capability name on the certificate (no CLI `method.kind`).
 const CAPABILITY: &str = "casci";
+
+/// `(orbitals, energies)`.
+type OrbitalsAndEnergies<'py> = (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<f64>>);
 
 /// The build this extension was compiled from.
 fn build_stamp() -> BuildStamp {
@@ -586,7 +589,8 @@ impl PyNevpt2Result {
 ///     ``casscf_auxbasis``, ``casscf_stability`` and its limits as in ``run_casscf`` (``"ri"`` also density-fits the
 ///     SC-NEVPT2 integrals, and is refused with ``reference="casci"``). Dyall
 ///     zeroth-order Hamiltonian; core and virtual
-///     orbitals canonical in ``F^I + F^A``, as PySCF ``mrpt.NEVPT``. Raises
+///     orbitals canonical in ``F^I + F^A``, as PySCF ``mrpt.NEVPT``, degenerate
+///     ones along the molecule's symmetry axes (PySCF with ``symmetry=True``). Raises
 ///     when the reference does not converge, for ``n_alpha != n_beta``, and
 ///     when the memory budget cannot hold the dense AO integrals and the
 ///     ``n_active**6`` intermediates. Single root.
@@ -720,6 +724,42 @@ fn run_nevpt2(
     })
 }
 
+/// Canonical orbitals of one Fock block, as CASSCF and SC-NEVPT2 form them.
+///     ``fock`` is the AO Fock matrix and ``c_block`` (``nbasis x n``) the
+///     orbitals spanning the block. Returns ``(orbitals, energies)``, energies
+///     ascending. Orbitals within 1e-6 Ha of their neighbour are one degenerate
+///     group, turned to lie along the molecule's own symmetry axes, so the
+///     result does not depend on the input orbitals or the thread count.
+#[pyfunction]
+fn canonical_orbitals<'py>(
+    py: Python<'py>,
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    fock: PyReadonlyArray2<'py, f64>,
+    c_block: PyReadonlyArray2<'py, f64>,
+) -> PyResult<OrbitalsAndEnergies<'py>> {
+    let sys = prepare(py, mol, basis_set)?;
+    let (f, c) = (fock.as_array().to_owned(), c_block.as_array().to_owned());
+    let n = sys.basis().nbasis();
+    if f.dim() != (n, n) || c.nrows() != n {
+        return Err(crate::errors::input_err(format!(
+            "canonical_orbitals: fock {:?} and c_block {:?} need nbasis = {n} rows",
+            f.dim(),
+            c.dim()
+        )));
+    }
+    let (c, e) = py
+        .detach(|| {
+            let f_block = c.t().dot(&f).dot(&c);
+            let u = ferric_ci::canonical::BlockCanonicalizer::new(sys.mol(), sys.basis())
+                .rotation(f_block.view(), c.view())?;
+            let e = u.t().dot(&f_block).dot(&u).diag().to_owned();
+            Ok::<_, ferric_core::FerricError>((c.dot(&u), e))
+        })
+        .map_err(make_err)?;
+    Ok((c.into_pyarray(py), e.into_pyarray(py)))
+}
+
 /// Register `run_casci`, `run_casscf`, `run_nevpt2` and their result classes.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_casci, m)?)?;
@@ -727,5 +767,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_casscf, m)?)?;
     m.add_class::<PyCasScfResult>()?;
     m.add_function(wrap_pyfunction!(run_nevpt2, m)?)?;
-    m.add_class::<PyNevpt2Result>()
+    m.add_class::<PyNevpt2Result>()?;
+    m.add_function(wrap_pyfunction!(canonical_orbitals, m)?)
 }

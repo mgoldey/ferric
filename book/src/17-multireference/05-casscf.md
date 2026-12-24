@@ -980,13 +980,11 @@ in the MO blocks) and $e_\text{abs} = \max \sum_P |B_{P,mn}||B_{P,ls}|$:
 
 SC-NEVPT2 on the converged RI CASSCF, with the canonical orbitals used as
 given on both routes, agrees with the dense route within
-$2.5\times10^{-16}$ in every class (water, N2). Re-diagonalizing the core
-and virtual blocks instead (`canonicalize = true`) moves N2's $S_{rs}$ by
-$1.6\times10^{-8}$ between the two routes and by $1.2\times10^{-7}$ from the
-as-given value. N2's virtual $\pi$ pairs are degenerate, the eigensolver's
-rotation within them follows $10^{-14}$ differences in $F$, and the
-strongly contracted energy is not invariant to that rotation. The
-comparisons below therefore fix the orbitals.
+$2.5\times10^{-16}$ in every class (water, N2). The strongly contracted energy
+depends on how N2's degenerate virtual $\pi$ pairs are oriented, so
+`canonicalize` turns degenerate core and virtual orbitals onto the molecule's
+symmetry axes ([Orbitals](06-nevpt2.md#nevpt2-method)). The comparisons below use
+those orbitals in both codes.
 
 **RI against PySCF `density_fit()`.** The references come from
 `scripts/gen_casscf_ri_refs.py`, with PySCF built on ferric's basis data;

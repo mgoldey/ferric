@@ -44,10 +44,7 @@
 //! from the same integral engines), each AO element entering the energy with
 //! density weights at most 2 twice, plus the CI threshold. The NEVPT2 class
 //! bars add the spread of the PySCF value over the generator's repeated
-//! fixed-orbital runs (`nevpt2_class_spread`): on N2 PySCF's `Srs` moves by
-//! up to ~1e-7 Ha between repeats on identical orbitals and identical CAS-CI
-//! energies (labels whose norm is at rounding level enter `N / (Δ + K/N)`
-//! with a noise-dominated `K/N`); every other class repeats to ~1e-16.
+//! fixed-orbital runs (`nevpt2_class_spread`), which is rounding.
 //! Both codes use the stored canonical orbitals as given (no re-diagonalized
 //! degenerate pairs).
 
@@ -470,9 +467,7 @@ fn vs_pyscf(name: &str) {
         &mol,
         &prep,
         &reference,
-        // The stored orbitals are canonical; both codes use them as given
-        // (SC-NEVPT2 is not invariant to rotations within N2's degenerate π
-        // pairs, which a re-diagonalization picks arbitrarily).
+        // The stored orbitals are canonical; both codes use them as given.
         &Nevpt2Config {
             integrals: Nevpt2Integrals::Ri { aux: AUX },
             canonicalize: false,
