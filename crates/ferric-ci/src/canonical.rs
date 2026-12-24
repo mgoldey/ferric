@@ -97,7 +97,7 @@ fn cyclic_order(mol: &Molecule, pts: &[V3], axes: &mut [V3]) {
 /// The axes are those of the largest Abelian point group where it has three
 /// (D2, D2h, C2v) and its one axis where it has one (C2, C2h, Cs); the
 /// remaining axes point at atoms. Where the molecule has several kinds of such
-/// axes, [`detect`] chooses by the geometry, and [`cyclic_order`] does the same
+/// axes, [`detect`] chooses by the geometry, and `cyclic_order` does the same
 /// for the order of three. In a linear molecule or an atom the axes
 /// that no atom fixes are arbitrary, and equivalent by symmetry.
 pub fn molecular_frame(mol: &Molecule) -> (V3, [V3; 3]) {
