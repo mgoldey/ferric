@@ -713,6 +713,11 @@ fn rewrite_child_toml_budget(toml_path: &Path, budget_gb: f64) {
 /// the lines instead, tracking the current table header so it edits ONLY keys
 /// inside `[memory]`; a `budget_gb` under any other table (say a
 /// `[some_other_section]`, or a nested `[memory.something]`) is left untouched.
+///
+/// TOML has other spellings of the same key (`memory = { budget_gb = 24.0 }`,
+/// `memory.budget_gb = 24.0`, a quoted key). The result is therefore parsed, and
+/// a budget the line walk missed is replaced through `toml::Value`, at the price
+/// of the formatting described above.
 fn apply_per_child_budget_to_toml(
     contents: &str,
     budget_gb: f64,
@@ -730,7 +735,8 @@ fn apply_per_child_budget_to_toml(
 
     for line in contents.lines() {
         let trimmed = line.trim();
-        if let Some(header) = trimmed.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        // Up to the first `]`: a comment may follow the header.
+        if let Some((header, _)) = trimmed.strip_prefix('[').and_then(|h| h.split_once(']')) {
             // Exactly `[memory]` — NOT `[memory.sub]` (a different table) and
             // not `[[memory]]` (an array of tables, which `header` would leave
             // as "[memory"). Both correctly fail this comparison.
@@ -763,13 +769,38 @@ fn apply_per_child_budget_to_toml(
         out.push('\n');
     }
 
-    if !changed {
-        return None;
-    }
     if !had_trailing_newline {
         out.pop();
     }
-    Some(out)
+    replace_missed_budget(&out, budget_gb, on_override).or(changed.then_some(out))
+}
+
+/// Replace a `[memory]` budget that [`apply_per_child_budget_to_toml`]'s line
+/// walk did not recognize. `None` when `contents` does not parse (the child
+/// reports that) or already holds no budget but `budget_gb`.
+fn replace_missed_budget(
+    contents: &str,
+    budget_gb: f64,
+    on_override: &mut dyn FnMut(&str, &str),
+) -> Option<String> {
+    let mut doc: toml::Table = toml::from_str(contents).ok()?;
+    let memory = doc.get_mut("memory")?.as_table_mut()?;
+    let mut missed = false;
+    for key in ["budget_gb", "three_index_budget_gb"] {
+        if memory
+            .get(key)
+            .is_some_and(|v| v.as_float() != Some(budget_gb))
+        {
+            let old = memory.remove(key)?;
+            on_override(&old.to_string(), key);
+            missed = true;
+        }
+    }
+    if !missed {
+        return None;
+    }
+    memory.insert("budget_gb".to_string(), toml::Value::Float(budget_gb));
+    toml::to_string(&doc).ok()
 }
 
 /// Render the `budget_gb = <value>` line, forcing a TOML **float** literal.
@@ -978,6 +1009,31 @@ kind = \"rimp2\"
         let template = "[memory]\n# no budget set here\n";
         let (out, _) = apply(template, 3.0);
         assert!(out.is_none());
+    }
+
+    /// Every spelling of the key TOML allows reaches the child as its share, and
+    /// the rest of the document keeps its values.
+    #[test]
+    fn every_spelling_of_the_memory_budget_is_overridden() {
+        for memory in [
+            "memory = { budget_gb = 24.0 }",
+            "memory = {\n  budget_gb = 24.0,\n}",
+            "memory = { three_index_budget_gb = 24.0 }",
+            "memory.budget_gb = 24.0",
+            "[memory]\n\"budget_gb\" = 24.0",
+            "[memory] # per node\nbudget_gb = 24.0",
+        ] {
+            let template = format!("{memory}\n[other] # not memory\nbudget_gb = 99.0\n");
+            let (out, notices) = apply(&template, 3.0);
+            let out = out.unwrap_or_else(|| panic!("not rewritten: {memory}"));
+            let v: toml::Value = toml::from_str(&out).unwrap();
+            let table = v["memory"].as_table().unwrap();
+            assert_eq!(table["budget_gb"].as_float(), Some(3.0), "{memory}");
+            assert_eq!(table.len(), 1, "the old key must not survive: {memory}");
+            assert_eq!(v["other"]["budget_gb"].as_float(), Some(99.0), "{memory}");
+            assert_eq!(notices.len(), 1, "{memory}: {notices:?}");
+            assert_eq!(notices[0].0, "24.0", "{memory}");
+        }
     }
 
     /// The rewrite must be scoped to the `[memory]` table: a `budget_gb` key

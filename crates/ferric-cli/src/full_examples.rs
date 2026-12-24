@@ -15,7 +15,7 @@
 //! and three tests hold them to it:
 //!
 //! * `full_examples_are_generated`: each file on disk equals what the table
-//!   generates now, and no other file sits in `examples/full/`;
+//!   generates now, and no other `.toml` file sits in `examples/full/`;
 //! * `full_examples_name_every_key_of_their_sections`: in each file, every
 //!   serde field of every section (read from serde's own `FIELDS` table, so a
 //!   new config field fails here until it is classified) appears as a key or
