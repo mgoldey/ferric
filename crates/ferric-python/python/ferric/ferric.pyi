@@ -9058,7 +9058,8 @@ def run_gw(
     its first rung is not saved (a warning says so).
 
     Defaults: 28 Gauss-Legendre points with u0 = 1.5 for W, trunc_thresh = 0
-    (full rank), ev_conv_thresh = 1e-4 Ha. An unset u0 is 1.5 for any n_quad.
+    (full rank), ev_conv_thresh = 1e-4 Ha. The two
+    are a pair: n_quad without u0 runs at u0 = 0.5.
     quadrature="elliptic", the rule of the RPA energies, raises ValueError: its
     error bound does not cover the self-energy.
 

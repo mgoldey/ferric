@@ -4376,10 +4376,7 @@ fn print_rs_frequency_grid(
         frozen_core: rs_cfg.frozen_core,
         ..rs_cfg.drpa.clone()
     };
-    println!(
-        "Frequency grid: {}",
-        frequency_grid(&drpa, mol, result)?.describe(&drpa.quadrature.scheme)
-    );
+    print_frequency_grid(&drpa, mol, result)?;
     Ok(())
 }
 
@@ -6050,6 +6047,17 @@ fn frequency_grid(
     )?)
 }
 
+/// [`frequency_grid`], printed as one line.
+fn print_frequency_grid(
+    rpa_cfg: &PdepRpaConfig,
+    mol: &ferric_core::mol::Molecule,
+    result: &ferric_scf::result::ScfResult,
+) -> Result<ferric_rpa::quadrature::FrequencyGrid, CliError> {
+    let grid = frequency_grid(rpa_cfg, mol, result)?;
+    println!("Frequency grid: {}", grid.describe(&rpa_cfg.quadrature));
+    Ok(grid)
+}
+
 /// Exact `drpa` (no `[local]`): `ferric_rpa::exact_drpa_config` through
 /// `ferric_rpa::run_pdep_rpa_energy`, which takes the aux-basis log-det route
 /// (no static eigensolve, nothing truncated). The log, the printout and the
@@ -6076,10 +6084,7 @@ fn run_exact_drpa(
     println!("  RHF energy            = {:.10} Ha", result.energy);
     println!("  E_corr(dRPA)          = {:.10} Ha", r.e_rpa);
     println!("  total energy          = {e_total:.10} Ha");
-    println!(
-        "  route: {route}; {}",
-        grid.describe(&rpa_cfg.quadrature.scheme)
-    );
+    println!("  route: {route}; {}", grid.describe(&rpa_cfg.quadrature));
     let cert = print_certificate(&ferric_rpa::certificate::exact_drpa_certificate(
         scf_cert, &aux_name, &op, &rpa_cfg, &r,
     ));
@@ -7393,11 +7398,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
     let total = result.energy + rpa_result.e_corr_total();
     println!("Total ({ref_label}+RPA):       {total:>20.10} Hartree");
     print_pdep_route_and_modes(&rpa_result);
-    let grid = frequency_grid(&rpa_cfg, mol, result)?;
-    println!(
-        "Frequency grid: {}",
-        grid.describe(&rpa_cfg.quadrature.scheme)
-    );
+    let grid = print_frequency_grid(&rpa_cfg, mol, result)?;
     if let Some(e_diag) = rpa_result.e_rpa_dft_diag {
         println!("RI-dRPA check:         {:>20.10} Hartree", e_diag);
     }
@@ -7813,6 +7814,7 @@ fn run_gw(
     let aux_bs = basis::bundled(aux_name)?;
     let dfbs = sys.prepare_aux(&aux_bs)?;
     let (rpa_cfg, gw_cfg) = gw_configs(cfg, mol, budget_bytes)?;
+    print_frequency_grid(&rpa_cfg, mol, result)?;
     let ha_to_ev = 27.211_386_245_988_f64;
     if mol.multiplicity > 1 {
         // Open-shell path: `try_run()` already solved the reference through
@@ -8057,6 +8059,7 @@ fn run_bse_tda(
     let aux_bs = basis::bundled(aux_name)?;
     let dfbs = sys.prepare_aux(&aux_bs)?;
     let (rpa_cfg, bse_frozen_core) = bse_tda_pdep_config(cfg, mol, budget_bytes)?;
+    print_frequency_grid(&rpa_cfg, mol, result)?;
     let ha_to_ev = 27.211_386_245_988_f64;
     let bse = ferric_gw::bse::run_bse_tda_on(&dfbs, result, &rpa_cfg, bse_frozen_core)?;
     println!(

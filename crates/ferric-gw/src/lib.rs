@@ -111,8 +111,9 @@ pub const DEFAULT_QUAD_U0: f64 = 1.5;
 ///
 /// The pair was chosen on G0W0@HF and G0W0@PBE at full rank, every occupied
 /// state and the lowest virtual ones, against at least 120 points: H2O, NH3,
-/// CO, CH2O, C2H4, HCl, Ne and LiH at cc-pVDZ and H2O at aug-cc-pVDZ. The worst
-/// state misses by 0.02 meV. At 24 points the LiH HOMO misses by 0.2 meV; at
+/// CO, CH2O, C2H4, Ne and LiH at cc-pVDZ, H2O at aug-cc-pVDZ and HCl at
+/// cc-pVTZ. The worst valence state misses by 0.02 meV, the worst core state
+/// (HCl) by 0.08 meV. At 24 points the LiH HOMO misses by 0.2 meV; at
 /// u₀ = 0.5 with 40 points core states miss by up to 1.8 meV and the HOMO by
 /// 4 meV (HCl). `tests/validation_gw_defaults.rs` pins the frontier states
 /// against 100 points at u₀ = 0.5.
@@ -126,13 +127,19 @@ pub fn default_quadrature() -> QuadratureConfig {
 
 /// The W grid the user keys `quadrature`, `n_quad` and `u0` ask for
 /// ([`QuadratureConfig::from_keys`] over [`default_quadrature`]), for the CLI
-/// `[rpa]` section and Python alike. Naming the elliptic rule is an error.
+/// `[rpa]` section and Python alike. The default is a pair: a named `n_quad`
+/// without `u0` runs at u₀ = 0.5, the map of the PySCF comparisons. Naming the
+/// elliptic rule is an error.
 pub fn quadrature_from_keys(
     scheme: Option<&str>,
     n_points: Option<usize>,
     u0: Option<f64>,
 ) -> Result<QuadratureConfig, String> {
-    let q = QuadratureConfig::from_keys(scheme, n_points, u0, default_quadrature())?;
+    let default = match n_points {
+        None => default_quadrature(),
+        Some(_) => QuadratureConfig::default(),
+    };
+    let q = QuadratureConfig::from_keys(scheme, n_points, u0, default)?;
     if q.scheme == QuadratureScheme::Elliptic {
         return Err(
             "quadrature = \"elliptic\" bounds the error of RPA correlation energies, not of the \
@@ -147,18 +154,13 @@ pub fn quadrature_from_keys(
 /// The W grid a run with `q` uses. [`PdepRpaConfig::default`] carries the
 /// elliptic rule of the RPA energies, which Σ_c cannot use
 /// ([`default_quadrature`]): that default becomes the GW default, and an
-/// elliptic rule with another number of points keeps the number on the GW map.
-/// Any other scheme runs as given.
+/// elliptic rule with another number of points keeps the number, at u₀ = 0.5
+/// ([`QuadratureConfig::range_free`]). Any other scheme runs as given.
 pub fn self_energy_quadrature(q: &QuadratureConfig) -> QuadratureConfig {
     if *q == QuadratureConfig::elliptic_default() {
         default_quadrature()
-    } else if q.scheme == QuadratureScheme::Elliptic {
-        QuadratureConfig {
-            n_points: q.n_points,
-            ..default_quadrature()
-        }
     } else {
-        q.clone()
+        q.range_free()
     }
 }
 

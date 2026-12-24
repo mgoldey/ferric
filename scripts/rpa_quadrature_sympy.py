@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Imaginary-frequency quadratures of the RPA: the maps, their Jacobians, exactness.
 
-Derivation: `book/src/18-rpa/02-quadratures.md#quadratures-rule`.
+Derivation: `book/src/18-rpa/02-quadratures.md`, sections
+`{#quadratures-rule}` and `{#quadratures-elliptic}`.
 Code: crates/ferric-rpa/src/quadrature.rs (build_quadrature,
 gauss_legendre_nodes, gl_nodes_weights, legendre_and_deriv, optimized_u0,
-chebyshev_tan_nodes). The functions below transcribe those loops.
+chebyshev_tan_nodes) and crates/ferric-quadrature/src/elliptic.rs
+(EllipticRule::new, error_bound, agm, sc_and_slope). The functions below
+transcribe those loops.
 
 As coded, int_0^oo f(u) du ~ sum_k w_k f(u_k) with
   Gauss-Legendre: u = u0 (1 + x)/(1 - x),  w_k = w_k^GL 2 u0/(1 - x_k)^2
@@ -13,6 +16,8 @@ As coded, int_0^oo f(u) du ~ sum_k w_k f(u_k) with
   Chebyshev-Tan:  theta_k = pi k/(n + 1), x_k = cos theta_k,
                   u = u0 tan(pi (1 + x)/4),
                   w_k = pi/(n + 1) sin theta_k (u0 pi/4) sec^2(pi (1 + x_k)/4)
+  Elliptic:       u = a sc(t|k'), k = a/b, t_j = (j - 1/2) K'/n,
+                  w_j = a dn/cn^2 K'/n
 
 Checks (each label carries "(claim Qn)"):
   Q1  du/dx of both maps symbolically: 2 u0/(1 - x)^2 and
@@ -38,24 +43,39 @@ Checks (each label carries "(claim Qn)"):
       the one-mode dRPA integrand
       (1/2pi) int [ln(1 + 2bD/(u^2 + D^2)) - 2bD/(u^2 + D^2)] du
         = (sqrt(D (D + 2b)) - D - b)/2;
-      Gauss-Legendre and MiniMax at 48 nodes (the exact-dRPA order) to the
+      Gauss-Legendre and MiniMax at 48 nodes to the
       rounding bound of the sum, Chebyshev-Tan with error ratio 3.5 to 4.5 on
       each doubling n = 20 -> 40 -> 80.
   Q6  MiniMax is the Gauss-Legendre map with the tabulated u0, and the
       configured u0 does not change it; that table is 0.3/0.4/0.5 at the
       breakpoints 8 and 16 (Furche, JCP 122, 164106 (2005), as documented).
+  Q7  Elliptic map: d sc/dt = dn/cn^2 (symbolic, from the derivatives of sn
+      and cn); t -> K' - t sends u to ab/u; and the integrand
+      g(t) = e a dn/(a^2 sn^2 + e^2 cn^2) has period 2K' and changes sign
+      under t -> t + 2iK (30 digits, real and complex t).
+  Q8  The relative error of the elliptic rule on int e/(u^2 + e^2) du is
+      2 sum_l (-1)^l cos(2 pi n l y/K')/cosh(2 pi n l K/K') with
+      e = a/dn(y|k') (30 digits), so at most eta = 4/(exp(2 pi n K/K') - 1),
+      reached at e = a. The double-precision transcription of the code gives
+      the same nodes and weights to 1e-9 relative.
+  Q9  dRPA energies from random positive kernels: every excitation energy
+      lies above the smallest orbital-energy difference, and the elliptic rule
+      misses the plasmon value by at most 2 eta sum (B^P_ia)^2.
 
 Mutations (each turns the script red; exact one-occurrence substitutions):
   Gauss-Legendre weight drops the factor 2 of the Jacobian      (Q3 fails)
   Chebyshev-Tan weight uses sin^2 theta (no 1/sqrt(1-x^2))      (Q2, Q4 fail)
   Chebyshev-Tan Jacobian u0 pi/4 -> u0 pi/2                     (Q2, Q4 fail)
   optimized_u0 middle entry 0.4 -> 0.5                          (Q6 fails)
+  Elliptic mirror weight dw (a/u)(b/u) -> dw (b/u)              (Q8 fails)
+  error bound 4/(e^X - 1) -> 2/(e^X - 1)                        (Q8 fails)
 Exits nonzero on any failed check; prints "FAIL <label>".
 """
 
 import math
 import sys
 
+import mpmath as mp
 import numpy as np
 import sympy as sp
 
@@ -142,6 +162,57 @@ def build_quadrature(scheme, n, u0):
     if scheme == "chebyshev-tan":
         return chebyshev_tan_nodes(n, u0)
     raise ValueError(scheme)
+
+
+# --- transcription of crates/ferric-quadrature/src/elliptic.rs ------------------
+
+
+def agm(x, y):
+    for _ in range(64):
+        if abs(x - y) <= 1e-15 * abs(x):
+            break
+        x, y = 0.5 * (x + y), math.sqrt(x * y)
+    return 0.5 * (x + y)
+
+
+def elliptic_error_bound(n, a, b):
+    k = a / b
+    comp = math.sqrt((1.0 - k) * (1.0 + k))
+    if comp == 0.0:
+        return 0.0
+    ratio = agm(1.0, k) / agm(1.0, comp)
+    return 4.0 / math.expm1(2.0 * math.pi * n * ratio)
+
+
+def sc_and_slope(u, k):
+    a, c = [1.0], [math.sqrt((1.0 - k) * (1.0 + k))]
+    b = k
+    while c[-1] > 1e-16 * a[-1] and len(a) < 40:
+        c.append(0.5 * (a[-1] - b))
+        a.append(0.5 * (a[-1] + b))
+        b = math.sqrt(a[-2] * b)
+    steps = len(a) - 1
+    phi = 2.0**steps * a[-1] * u
+    for i in range(steps, 0, -1):
+        phi = 0.5 * (phi + math.asin(c[i] / a[i] * math.sin(phi)))
+    s, co = math.sin(phi), math.cos(phi)
+    dn = math.sqrt(co * co + k * k * s * s)
+    return s / co, dn / (co * co)
+
+
+def elliptic_nodes(n, a, b):
+    k = a / b
+    step = 0.5 * math.pi / agm(1.0, k) / n
+    nodes, weights = np.zeros(n), np.zeros(n)
+    for i in range((n + 1) // 2):
+        sc, slope = sc_and_slope((i + 0.5) * step, k)
+        w, dw = a * sc, a * slope * step
+        nodes[i], weights[i] = w, dw
+        j = n - 1 - i
+        if j != i:
+            nodes[j] = a * (b / w)
+            weights[j] = dw * (a / w) * (b / w)
+    return nodes, weights
 
 
 def rule(scheme, n, u0, f):
@@ -299,6 +370,113 @@ def claim_q6():
     )
 
 
+def jacobi(t, m):
+    return tuple(mp.ellipfun(name, t, m=m) for name in ("sn", "cn", "dn"))
+
+
+def claim_q7():
+    s, c, d = sp.symbols("sn cn dn", positive=True)
+    # sn' = cn dn, cn' = -sn dn; the quotient rule and sn^2 + cn^2 = 1.
+    slope = (c * d * c + s * s * d) / c**2
+    sym = sp.simplify(slope.subs(s, sp.sqrt(1 - c**2)) - d / c**2) == 0
+    worst = mp.mpf(0)
+    with mp.workdps(30):
+        for ratio in (5, 300):
+            a, b = mp.mpf("0.4"), mp.mpf("0.4") * ratio
+            k = a / b
+            m1 = 1 - k * k
+            kp, kk = mp.ellipk(m1), mp.ellipk(k * k)
+
+            def sc(t, m1=m1):
+                sn, cn, _ = jacobi(t, m1)
+                return sn / cn
+
+            def g(t, e, a=a, m1=m1):
+                sn, cn, dn = jacobi(t, m1)
+                return e * a * dn / (a**2 * sn**2 + e**2 * cn**2)
+
+            for t in (0.21 * kp, 0.77 * kp):
+                mirror = a * sc(kp - t) * a * sc(t) / (a * b) - 1
+                worst = max(worst, abs(mirror))
+                for z in (t, t + mp.mpc(0, 0.3) * kk):
+                    for e in (a, 2 * a, b):
+                        v = g(z, e)
+                        worst = max(worst, abs(g(z + 2 * kp, e) / v - 1))
+                        worst = max(worst, abs(g(z + mp.mpc(0, 2) * kk, e) / v + 1))
+    check(
+        "Q7 elliptic map: Jacobian, mirror image, periods (claim Q7)",
+        sym and worst < 1e-20,
+        f"symbolic {sym}, worst {mp.nstr(worst, 2)}",
+    )
+
+
+def claim_q8():
+    formula, over, reach, code = mp.mpf(0), mp.mpf(0), mp.inf, 0.0
+    with mp.workdps(30):
+        for ratio, n in ((5, 2), (30, 5), (30, 6), (1000, 10), (10000, 20)):
+            a, b = 0.3, 0.3 * ratio
+            k = mp.mpf(a) / mp.mpf(b)
+            m1 = 1 - k * k
+            kp, kk = mp.ellipk(m1), mp.ellipk(k * k)
+            eta = mp.mpf(elliptic_error_bound(n, a, b))
+            grid = []
+            for j in range(n):
+                sn, cn, dn = jacobi((j + mp.mpf(1) / 2) * kp / n, m1)
+                grid.append((a * sn / cn, a * dn / cn**2 * kp / n))
+            u, w = elliptic_nodes(n, a, b)
+            for j, (uj, wj) in enumerate(grid):
+                code = max(code, abs(u[j] / uj - 1), abs(w[j] / wj - 1))
+            for i in range(9):
+                y = kp * i / 8
+                e = a / jacobi(y, m1)[2]
+                got = 2 / mp.pi * sum(wj * e / (uj**2 + e**2) for uj, wj in grid) - 1
+                series = 2 * sum(
+                    (-1) ** m
+                    * mp.cos(2 * mp.pi * n * m * y / kp)
+                    / mp.cosh(2 * mp.pi * n * m * kk / kp)
+                    for m in range(1, 60)
+                )
+                formula = max(formula, abs(got - series))
+                over = max(over, abs(got) / eta)
+                if i == 0:
+                    reach = min(reach, abs(got) / eta)
+    check(
+        "Q8 elliptic rule error formula and bound (claim Q8)",
+        formula < 1e-20 and over < 1 + 1e-9 and reach > 0.7 and code < 1e-9,
+        f"formula {mp.nstr(formula, 2)}, error/bound max {mp.nstr(over, 4)}, "
+        f"at e = a min {mp.nstr(reach, 4)}, code nodes {float(code):.1e}",
+    )
+
+
+def claim_q9():
+    rng = np.random.default_rng(5)
+    worst, below, above = 0.0, np.inf, 0.0
+    for spread in (3.0, 40.0, 400.0):
+        d = np.sort(0.3 * spread ** rng.random(24))
+        b_mat = 0.12 * rng.standard_normal((10, d.size)) * np.sqrt(d / d.max())
+        half = np.sqrt(d)
+        m = np.diag(d**2) + 4 * half[:, None] * (b_mat.T @ b_mat) * half
+        omega = np.sqrt(np.linalg.eigvalsh(m))
+        t1 = (b_mat**2).sum()
+        exact = 0.5 * (omega - d).sum() - t1
+        lo, hi = d.min(), 2.0 * d.max()
+        below, above = min(below, omega.min() / lo), max(above, omega.max() / hi)
+        for n in (3, 5, 8):
+            got = 0.0
+            for u, w in zip(*elliptic_nodes(n, lo, hi)):
+                pi_mat = (b_mat * (4 * d / (u * u + d * d))) @ b_mat.T
+                lam = np.linalg.eigvalsh(pi_mat)
+                got += w * (np.log1p(lam) - lam).sum() / (2 * math.pi)
+            limit = 2 * elliptic_error_bound(n, lo, hi) * t1
+            worst = max(worst, abs(got - exact) / limit)
+    check(
+        "Q9 dRPA energies stay inside 2 eta sum B^2 (claim Q9)",
+        1e-3 < worst <= 1.0 and below >= 1.0 and above <= 1.0,
+        f"worst error/bound {worst:.2f}; excitation energies {below:.3f} x lower end, "
+        f"{above:.3f} x upper end",
+    )
+
+
 def main():
     claim_q1()
     claim_q2()
@@ -306,6 +484,9 @@ def main():
     claim_q4()
     claim_q5()
     claim_q6()
+    claim_q7()
+    claim_q8()
+    claim_q9()
     if failures:
         print(f"{len(failures)} check(s) failed")
         sys.exit(1)

@@ -22,13 +22,16 @@ fn gw_defaults_are_the_calibrated_values() {
         n_points: 9,
         ..QuadratureConfig::elliptic_default()
     });
-    assert_eq!((nine.n_points, nine.u0), (9, 1.5));
+    assert_eq!((nine.n_points, nine.u0), (9, 0.5));
     let named = QuadratureConfig::default();
     assert_eq!(self_energy_quadrature(&named), named);
-    // The user keys fill in from the GW default; the elliptic rule is refused.
+    // (28, 1.5) is a pair: n_quad alone keeps u0 = 0.5. The elliptic rule is
+    // refused.
     assert_eq!(quadrature_from_keys(None, None, None), Ok(q.clone()));
     let keyed = quadrature_from_keys(Some("gl"), Some(100), None).unwrap();
-    assert_eq!((keyed.n_points, keyed.u0), (100, 1.5));
+    assert_eq!((keyed.n_points, keyed.u0), (100, 0.5));
+    let scaled = quadrature_from_keys(None, Some(30), Some(1.5)).unwrap();
+    assert_eq!((scaled.n_points, scaled.u0), (30, 1.5));
     assert!(quadrature_from_keys(Some("elliptic"), None, None).is_err());
     let g = GwConfig::default();
     assert_eq!(g.ev_conv_thresh, 1e-4);

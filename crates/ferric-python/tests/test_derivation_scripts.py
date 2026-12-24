@@ -2969,6 +2969,16 @@ CASES = [
                 "    if n <= 16:\n        return 0.5",
                 "FAIL Q6",
             ),
+            (
+                "weights[j] = dw * (a / w) * (b / w)",
+                "weights[j] = dw * (b / w)",
+                "FAIL Q8",
+            ),
+            (
+                "return 4.0 / math.expm1(",
+                "return 2.0 / math.expm1(",
+                "FAIL Q8",
+            ),
         ],
     ),
     (

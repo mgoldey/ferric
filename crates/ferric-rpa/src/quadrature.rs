@@ -63,23 +63,26 @@ pub struct BoundedRange {
     /// Smallest and largest energy of the interval, Eₕ ([`excitation_range`]).
     pub range: (f64, f64),
     /// Largest relative error η of `∫₀^∞ e/(ω² + e²) dω` for `e` in the
-    /// interval. A dRPA energy is then off by at most `2η Σ_ia,P (B^P_ia)²`
-    /// times the spin factor (2 for a closed shell), for a positive kernel.
+    /// interval. With a positive kernel whose excitation energies lie in the
+    /// interval a dRPA energy is off by at most `η Σ_σ Σ_ia,P (B^P_iaσ)²`,
+    /// `2η Σ_ia,P (B^P_ia)²` for a closed shell.
     pub error_bound: f64,
 }
 
 impl FrequencyGrid {
     /// One line for the log, e.g. `20 elliptic points on excitation energies
     /// 0.52 to 131 Eh, relative error bound 1.2e-10`.
-    pub fn describe(&self, scheme: &QuadratureScheme) -> String {
+    pub fn describe(&self, cfg: &QuadratureConfig) -> String {
         let n = self.freqs.len();
-        match (&self.bounded, scheme) {
+        match (&self.bounded, &cfg.scheme) {
             (Some(b), _) => format!(
                 "{n} elliptic points on excitation energies {:.3} to {:.4} Eh, relative error \
                  bound {:.1e}",
                 b.range.0, b.range.1, b.error_bound
             ),
-            (None, QuadratureScheme::GaussLegendre) => format!("Gauss-Legendre {n} points"),
+            (None, QuadratureScheme::GaussLegendre) => {
+                format!("Gauss-Legendre {n} points, u0 = {}", cfg.u0)
+            }
             (None, other) => format!("{other:?} {n} points"),
         }
     }
