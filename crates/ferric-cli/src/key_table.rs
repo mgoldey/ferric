@@ -509,7 +509,9 @@ fn is_default(cfg: &Config, run: &Run<'_>, section: &str, key: &str, value: &tom
                 )
             })
         }
-        "rpa" if key == "u0" => value.as_float() == Some(0.5),
+        "rpa" if key == "u0" => value
+            .as_float()
+            .is_some_and(|v| v == 0.5 || v == ferric_gw::DEFAULT_QUAD_U0),
         "rpa" => same_as_omitted::<RpaCfg>(key, value, |s| match key {
             "chi0_sparsity" => shown(s.parse_chi0_sparsity()),
             "allow_partial_npz" => Some(s.allows_partial_npz().to_string()),

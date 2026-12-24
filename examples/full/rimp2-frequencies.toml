@@ -148,8 +148,8 @@ delta = 5e-3            # central-difference step, Bohr
 scf_warm_start = false  # warm-start the displaced SCFs
 temperature = 298.15    # thermochemistry temperature, K
 pressure = 101325.0     # thermochemistry pressure, Pa
-symmetry_number = 1     # rotational symmetry number
 ir_intensities = false  # IR intensities from the dipole derivative
+# symmetry_number: rotational symmetry number; unset by default: counted from the geometry
 # resume: keep each displaced gradient in a resume file and reuse it: true (<input stem>.freq-resume.jsonl) or a path; unset by default: no resume file is kept
 
 [memory]
