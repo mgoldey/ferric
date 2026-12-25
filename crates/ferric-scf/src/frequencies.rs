@@ -245,7 +245,10 @@ pub enum HessianMethod {
     /// its frequencies are central differences of the analytic gradient under
     /// `Auto` or `FiniteDifference`.
     Analytic,
-    /// Central differences of the analytic gradient (`6N` gradients).
+    /// Central differences of the analytic gradient (`6N` gradients). For
+    /// Kohn-Sham on the default grid it is good to about 1e-7 Ha/Bohr² at a
+    /// step of 5e-4 Bohr (the SSF weights and the weight cut limit it); a
+    /// larger step adds its `O(delta^2)` truncation, 6e-6 at 4e-3 on NH2.
     FiniteDifference,
     /// OPT-IN: the analytic Hessian of Kohn-Sham on the production (moving)
     /// grid, Becke weight response included: the surface the KS gradient

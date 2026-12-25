@@ -87,9 +87,9 @@
 //! skewed cell; see the comparison test), k-specific ECP mutants on the
 //! triclinic cell (`EcpWrongResidue` is a no-op on a 1x1x2 mesh because
 //! -L mod 2 == L mod 2, so it is unrunnable there; `EcpMeshCountModuli` is a
-//! no-op on every Gamma-centred mesh). The dense force loop below only
-//! asserts that the fit-acting force mutants are no-ops; the RS-GDF loop
-//! here is stress-only (6.97e-1 and 1.12e-1).
+//! no-op on every Gamma-centred mesh). On the dense source the fit-acting
+//! mutants are asserted to be no-ops; on the RS-GDF source every rotation
+//! mutant must move the force and the stress.
 
 mod common;
 
@@ -1034,114 +1034,151 @@ fn eps_cell(cell: &Cell, i: usize, j: usize, h: f64) -> Cell {
     cell.strained(&eps_at(i, j, h)).expect("strained")
 }
 
-/// PHYSICS (the anchor that does not use any derivative walk): analytic force
-/// on I x / H z and stress zz / xz / xx of the rotated + ECP k energy vs
-/// central FD of the ROTATED energy (rotation on in every displaced build;
-/// fresh hcore, dense AFT and SCF per point). Also: the rotated analytic
-/// equals the UNROTATED analytic of the same energy (ROT_VS_OFF_BAR, two
-/// constructions of one function), the walked-column counters equal the
-/// energy's (3), the ECP part is the unrotated one, and every
-/// production-wired rotation mutant moves the total (MUTANT_FLOOR).
-/// `RotFitWrongResidue` acts only on the fit and `RotSwapPair` only on a
-/// fit pair, so with the dense source they cannot move anything: they are
-/// asserted to leave the dense total UNCHANGED (a no-op by construction).
-#[test]
-#[ignore = "slow (~106 min release, quiet box; each ECP stress evaluation is minutes; MEASURED force 3.3e-9, stress 2.2e-8): 1 + 10 rotated k pipelines, 2 analytic pipelines, 12 mutant evaluations"]
-fn rotated_ecp_force_and_stress_match_fd_of_the_rotated_k_energy() {
-    let bs = rot_basis();
-    let n = [1, 1, 3];
-    let cell = hi_cell(&MOVED, &bs);
+// PHYSICS (the anchor that does not use any derivative walk): analytic force on
+// I x / H z and stress zz / xz / xx of the rotated + ECP k energy, dense AFT
+// source, HI 1x1x3, vs central FD of the ROTATED energy (rotation on in every
+// displaced build; fresh hcore, dense AFT and SCF per point). One component per
+// test: the dense AFT of this basis is minutes per energy and per derivative,
+// and one test with all of them ran 106 min. MEASURED there: force 3.3e-9,
+// stress 2.2e-8.
+
+/// `|analytic − FD|` of one force component; also the walked-column counter.
+fn dense_force_matches_fd(a: usize, x: usize) {
+    let (bs, n) = (rot_basis(), [1, 1, 3]);
     // FD first (clean process state).
-    let forces = [(1usize, 0usize), (0, 2)];
-    let strains = [(2usize, 2usize), (0, 2), (0, 0)];
-    let mut fd_f = Vec::new();
-    for &(a, x) in &forces {
-        let ep = k_energy(&hi_cell(&moved(&MOVED, a, x, FD_H), &bs), &bs, n, on());
-        let em = k_energy(&hi_cell(&moved(&MOVED, a, x, -FD_H), &bs), &bs, n, on());
-        fd_f.push((ep - em) / (2.0 * FD_H));
-    }
-    let mut fd_s = Vec::new();
-    for &(i, j) in &strains {
-        let ep = k_energy(&eps_cell(&cell, i, j, FD_H), &bs, n, on());
-        let em = k_energy(&eps_cell(&cell, i, j, -FD_H), &bs, n, on());
-        fd_s.push((ep - em) / (2.0 * FD_H));
-    }
-    let r = run(cell.clone(), &bs, n, on());
-    let off = run(cell, &bs, n, SrColumnRotation::Off);
+    let e = |h: f64| k_energy(&hi_cell(&moved(&MOVED, a, x, h), &bs), &bs, n, on());
+    let fd = (e(FD_H) - e(-FD_H)) / (2.0 * FD_H);
+    let r = run(hi_cell(&MOVED, &bs), &bs, n, on());
     assert_eq!(r.ks.hk.sr_rotated_columns, 3);
+    let f = r.force(None, GRAD_NUCLEUS_EXPONENT);
+    assert_eq!(f.hcore_rotated_columns, 3);
+    let miss = (f.grad[(a, x)] - fd).abs();
+    eprintln!("rotated+ECP force ({a},{x}) vs FD: {miss:.2e} (bar {FORCE_FD_BAR:.0e})");
+    // A NaN miss fails this too.
+    assert!(miss < FORCE_FD_BAR, "force ({a},{x}): {miss:e}");
+}
+
+/// `|analytic − FD|` of one stress component; also the walked-column counter.
+fn dense_stress_matches_fd(i: usize, j: usize) {
+    let (bs, n) = (rot_basis(), [1, 1, 3]);
+    let cell = hi_cell(&MOVED, &bs);
+    let e = |h: f64| k_energy(&eps_cell(&cell, i, j, h), &bs, n, on());
+    let fd = (e(FD_H) - e(-FD_H)) / (2.0 * FD_H);
+    let r = run(cell.clone(), &bs, n, on());
+    assert_eq!(r.ks.hk.sr_rotated_columns, 3);
+    let s = r.stress(None, GRAD_NUCLEUS_EXPONENT);
+    assert_eq!(s.hcore_rotated_columns, 3);
+    let miss = (s.de_deps[i][j] - fd).abs();
+    eprintln!("rotated+ECP stress ({i},{j}) vs FD: {miss:.2e} (bar {STRESS_FD_BAR:.0e})");
+    assert!(miss < STRESS_FD_BAR, "stress ({i},{j}): {miss:e}");
+}
+
+#[test]
+#[ignore = "slow (~15 min release): 3 rotated dense k pipelines, HI 1x1x3, + 1 force"]
+fn rotated_ecp_force_on_i_along_x_matches_fd_of_the_rotated_k_energy() {
+    dense_force_matches_fd(1, 0);
+}
+
+#[test]
+#[ignore = "slow (~15 min release): 3 rotated dense k pipelines, HI 1x1x3, + 1 force"]
+fn rotated_ecp_force_on_h_along_z_matches_fd_of_the_rotated_k_energy() {
+    dense_force_matches_fd(0, 2);
+}
+
+#[test]
+#[ignore = "slow (~15 min release): 3 rotated dense k pipelines, HI 1x1x3, + 1 stress"]
+fn rotated_ecp_stress_zz_matches_fd_of_the_rotated_k_energy() {
+    dense_stress_matches_fd(2, 2);
+}
+
+#[test]
+#[ignore = "slow (~15 min release): 3 rotated dense k pipelines, HI 1x1x3, + 1 stress"]
+fn rotated_ecp_stress_xz_matches_fd_of_the_rotated_k_energy() {
+    dense_stress_matches_fd(0, 2);
+}
+
+#[test]
+#[ignore = "slow (~15 min release): 3 rotated dense k pipelines, HI 1x1x3, + 1 stress"]
+fn rotated_ecp_stress_xx_matches_fd_of_the_rotated_k_energy() {
+    dense_stress_matches_fd(0, 0);
+}
+
+/// The rotated and the unrotated dense 1x1x3 runs, for the comparison of two
+/// constructions of one function (`ROT_VS_OFF_BAR`).
+fn rotated_and_unrotated() -> [Run; 2] {
+    let bs = rot_basis();
+    let at = |rot| run(hi_cell(&MOVED, &bs), &bs, [1, 1, 3], rot);
+    let runs = [at(on()), at(SrColumnRotation::Off)];
+    assert_eq!(runs[0].ks.hk.sr_rotated_columns, 3);
+    runs
+}
+
+/// The rotated analytic force is the unrotated one, and so is its ECP part.
+#[test]
+#[ignore = "slow (~15 min release): rotated and unrotated dense k pipelines, HI 1x1x3, + 2 forces"]
+fn rotated_ecp_force_is_the_unrotated_one() {
+    let [f, fo] = rotated_and_unrotated().map(|r| r.force(None, GRAD_NUCLEUS_EXPONENT));
+    assert_eq!((f.hcore_rotated_columns, fo.hcore_rotated_columns), (3, 0));
+    let total = grad_miss(&f.grad, &fo.grad);
+    let ecp = grad_miss(&f.parts.ecp, &fo.parts.ecp);
+    eprintln!("rotated vs unrotated analytic force: total {total:.2e}, ECP part {ecp:.2e}");
+    assert!(total < ROT_VS_OFF_BAR && ecp < 1e-12, "{total:e} {ecp:e}");
+}
+
+/// The rotated analytic stress is the unrotated one, and so is its ECP part.
+#[test]
+#[ignore = "slow (~15 min release): rotated and unrotated dense k pipelines, HI 1x1x3, + 2 stresses"]
+fn rotated_ecp_stress_is_the_unrotated_one() {
+    let [s, so] = rotated_and_unrotated().map(|r| r.stress(None, GRAD_NUCLEUS_EXPONENT));
+    assert_eq!((s.hcore_rotated_columns, so.hcore_rotated_columns), (3, 0));
+    let total = max_mat(&s.de_deps, &so.de_deps);
+    let ecp = max_mat(&s.parts.ecp, &so.parts.ecp);
+    eprintln!("rotated vs unrotated analytic stress: total {total:.2e}, ECP part {ecp:.2e}");
+    assert!(total < ROT_VS_OFF_BAR && ecp < 1e-12, "{total:e} {ecp:e}");
+}
+
+/// The rotation mutants on the dense source, at the 1x1x1 mesh (the dense J/K
+/// does not rotate, so a mutant acts on the hcore walk alone, whatever the
+/// mesh). `RotFitWrongResidue` acts only on the fit and `RotSwapPair` only on a
+/// fit pair: with this source they must leave the total UNCHANGED.
+/// `RotHcoreWrongResidue` needs more than one k point to act; it is in
+/// `every_rotation_mutant_moves_the_fitted_force_and_stress` with all others.
+#[test]
+#[ignore = "slow (a few min release): rotated HI 1x1x1 k SCF, 7 forces and 7 stresses"]
+fn rotation_mutants_move_the_dense_one_point_force_and_stress() {
+    let bs = rot_basis();
+    let r = run(hi_cell(&MOVED, &bs), &bs, [1, 1, 1], on());
     let zeta = GRAD_NUCLEUS_EXPONENT;
-    let f = r.force(None, zeta);
-    let s = r.stress(None, zeta);
-    let fo = off.force(None, zeta);
-    let so = off.stress(None, zeta);
-    assert_eq!((f.hcore_rotated_columns, s.hcore_rotated_columns), (3, 3));
-    assert_eq!((fo.hcore_rotated_columns, so.hcore_rotated_columns), (0, 0));
-    let mut worst_f = 0.0_f64;
-    for (k, &(a, x)) in forces.iter().enumerate() {
-        let d = (f.grad[(a, x)] - fd_f[k]).abs();
-        assert!(
-            d.is_finite(),
-            "force component ({a},{x}): non-finite difference"
-        );
-        worst_f = worst_f.max(d);
-    }
-    let mut worst_s = 0.0_f64;
-    for (k, &(i, j)) in strains.iter().enumerate() {
-        let d = (s.de_deps[i][j] - fd_s[k]).abs();
-        assert!(
-            d.is_finite(),
-            "stress component ({i},{j}): non-finite difference"
-        );
-        worst_s = worst_s.max(d);
-    }
-    let (d_f, d_s) = (
-        grad_miss(&f.grad, &fo.grad),
-        max_mat(&s.de_deps, &so.de_deps),
-    );
-    eprintln!(
-        "rotated+ECP vs FD: force {worst_f:.2e} (bar {FORCE_FD_BAR:.0e}), stress {worst_s:.2e} \
-         (bar {STRESS_FD_BAR:.0e}); rotated vs unrotated analytic: force {d_f:.2e}, stress {d_s:.2e}"
-    );
-    assert!(worst_f < FORCE_FD_BAR && worst_s < STRESS_FD_BAR);
-    assert!(d_f < ROT_VS_OFF_BAR && d_s < ROT_VS_OFF_BAR);
-    let (e_f, e_s) = (
-        grad_miss(&f.parts.ecp, &fo.parts.ecp),
-        max_mat(&s.parts.ecp, &so.parts.ecp),
-    );
-    eprintln!("ECP part rotated vs unrotated run: force {e_f:.2e}, stress {e_s:.2e}");
-    assert!(e_f < 1e-12 && e_s < 1e-12);
+    let (f, s) = (r.force(None, zeta), r.stress(None, zeta));
+    let check = |what: &str, fit_only: bool, moves: f64| {
+        eprintln!("  dense {what}: total moves {moves:.2e}");
+        if fit_only {
+            assert!(moves < 1e-12, "{what} moved a dense total: {moves:e}");
+        } else {
+            assert!(moves > MUTANT_FLOOR, "{what} escaped: {moves:e}");
+        }
+    };
     for m in FORCE_MUTANTS {
-        let g = r.force(Some(m), zeta);
-        let moved_total = grad_miss(&g.grad, &f.grad);
-        eprintln!("  force mutant {m:?}: total moves {moved_total:.2e}");
+        if matches!(m, KGradMutation::RotHcoreWrongResidue) {
+            continue;
+        }
         let fit_only = matches!(
             m,
             KGradMutation::RotFitWrongResidue | KGradMutation::RotSwapPair
         );
-        if fit_only {
-            assert!(
-                moved_total < 1e-12,
-                "{m:?} moved a dense total {moved_total:e}"
-            );
-        } else {
-            assert!(moved_total > MUTANT_FLOOR, "{m:?} escaped: {moved_total:e}");
-        }
+        let moves = grad_miss(&r.force(Some(m), zeta).grad, &f.grad);
+        check(&format!("force mutant {m:?}"), fit_only, moves);
     }
     for m in STRESS_MUTANTS {
-        // The fit-only stress mutants are no-ops with a dense source (measured
-        // 0.00e0 for both the force and the stress; the force loop above
-        // asserts it, and the RS-GDF test below exercises them where they
-        // act); an ECP stress evaluation costs minutes, so they are skipped.
-        if matches!(
-            m,
-            KStressMutation::RotFitWrongResidue | KStressMutation::RotSwapPair
-        ) {
+        if matches!(m, KStressMutation::RotHcoreWrongResidue) {
             continue;
         }
-        let g = r.stress(Some(m), zeta);
-        let moved_total = max_mat(&g.de_deps, &s.de_deps);
-        eprintln!("  stress mutant {m:?}: total moves {moved_total:.2e}");
-        assert!(moved_total > MUTANT_FLOOR, "{m:?} escaped: {moved_total:e}");
+        let fit_only = matches!(
+            m,
+            KStressMutation::RotFitWrongResidue | KStressMutation::RotSwapPair
+        );
+        let moves = max_mat(&r.stress(Some(m), zeta).de_deps, &s.de_deps);
+        check(&format!("stress mutant {m:?}"), fit_only, moves);
     }
 }
 
@@ -1231,6 +1268,36 @@ impl FitRun {
             aux: &self.aux,
         }
     }
+
+    fn force(&self, m: Option<KGradMutation>) -> KGradient {
+        kpoint_rhf_gradient(
+            &self.ks.cell,
+            &self.ks.prep,
+            &self.ks.mesh,
+            &self.ks.hcfg,
+            &self.ks.hk,
+            KGradJk::RsGdf(self.src()),
+            &self.scf,
+            ExxDiv::None,
+            &gcfg(m, GRAD_NUCLEUS_EXPONENT),
+        )
+        .expect("fit force")
+    }
+
+    fn stress(&self, m: Option<KStressMutation>) -> KStress {
+        kpoint_rhf_stress(
+            &self.ks.cell,
+            &self.ks.prep,
+            &self.ks.mesh,
+            &self.ks.hcfg,
+            &self.ks.hk,
+            KStressJk::RsGdf(self.src()),
+            &self.scf,
+            ExxDiv::None,
+            &scfg(m, GRAD_NUCLEUS_EXPONENT),
+        )
+        .expect("fit stress")
+    }
 }
 
 fn k_fit_energy(cell: &Cell, bs: &BasisSet, n: [usize; 3], rot: SrColumnRotation) -> f64 {
@@ -1277,36 +1344,7 @@ fn rotated_ecp_rsgdf_force_and_stress_match_fd_of_the_rotated_fitted_energy() {
         r.gdf.stats().sr_rotated_columns > 0,
         "the fit did not rotate"
     );
-    let zeta = GRAD_NUCLEUS_EXPONENT;
-    let force = |fr: &FitRun| {
-        kpoint_rhf_gradient(
-            &fr.ks.cell,
-            &fr.ks.prep,
-            &fr.ks.mesh,
-            &fr.ks.hcfg,
-            &fr.ks.hk,
-            KGradJk::RsGdf(fr.src()),
-            &fr.scf,
-            ExxDiv::None,
-            &gcfg(None, zeta),
-        )
-        .expect("fit force")
-    };
-    let stress = |fr: &FitRun| {
-        kpoint_rhf_stress(
-            &fr.ks.cell,
-            &fr.ks.prep,
-            &fr.ks.mesh,
-            &fr.ks.hcfg,
-            &fr.ks.hk,
-            KStressJk::RsGdf(fr.src()),
-            &fr.scf,
-            ExxDiv::None,
-            &scfg(None, zeta),
-        )
-        .expect("fit stress")
-    };
-    let (f, s) = (force(&r), stress(&r));
+    let (f, s) = (r.force(None), r.stress(None));
     // Both walks ran the energy's columns.
     assert_eq!(f.hcore_rotated_columns, 3);
     assert_eq!(s.hcore_rotated_columns, 3);
@@ -1335,41 +1373,39 @@ fn rotated_ecp_rsgdf_force_and_stress_match_fd_of_the_rotated_fitted_energy() {
         "rotated+ECP RS-GDF vs FD: force {worst_f:.2e}, stress {worst_s:.2e}; fit columns {fit_cols}"
     );
     assert!(worst_f < FORCE_FD_BAR && worst_s < STRESS_FD_BAR);
-    // Mutants through the fit: RotFitWrongResidue and RotSwapPair act here.
-    for m in [
-        KStressMutation::RotFitWrongResidue,
-        KStressMutation::RotSwapPair,
-        KStressMutation::RotDropT,
-        KStressMutation::RotUseT,
-    ] {
-        let g = kpoint_rhf_stress(
-            &r.ks.cell,
-            &r.ks.prep,
-            &r.ks.mesh,
-            &r.ks.hcfg,
-            &r.ks.hk,
-            KStressJk::RsGdf(r.src()),
-            &r.scf,
-            ExxDiv::None,
-            &scfg(Some(m), zeta),
-        )
-        .expect("fit stress mutant");
-        let moved_total = max_mat(&g.de_deps, &s.de_deps);
-        eprintln!("  RS-GDF stress mutant {m:?}: total moves {moved_total:.2e}");
-        assert!(moved_total > MUTANT_FLOOR, "{m:?} escaped: {moved_total:e}");
-    }
     // The unrotated run LAST (kept from the time its KRsGdf fit read
     // uninitialised memory, #433/#437): a failure inside it must not hide the
-    // rotated FD and mutant checks above, which do not depend on it.
+    // rotated FD checks above, which do not depend on it.
     let off = fit_run(cell, &bs, n, SrColumnRotation::Off);
     assert_eq!(off.gdf.stats().sr_rotated_columns, 0);
-    let (fo, so) = (force(&off), stress(&off));
+    let (fo, so) = (off.force(None), off.stress(None));
     let (d_f, d_s) = (
         grad_miss(&f.grad, &fo.grad),
         max_mat(&s.de_deps, &so.de_deps),
     );
     eprintln!("rotated vs unrotated analytic: force {d_f:.2e}, stress {d_s:.2e}");
     assert!(d_f < ROT_VS_OFF_FIT_BAR && d_s < ROT_VS_OFF_FIT_BAR);
+}
+
+/// Every production-wired rotation mutant moves the total force and the total
+/// stress of the fitted source at 1x1x3, where both the hcore walk and the fit
+/// rotate and a residue has something to be wrong about.
+#[test]
+#[ignore = "slow (a few min release): 1 rotated RS-GDF k pipeline, HI 1x1x3, 8 forces and 8 stresses"]
+fn every_rotation_mutant_moves_the_fitted_force_and_stress() {
+    let bs = rot_basis();
+    let r = fit_run(hi_cell(&MOVED, &bs), &bs, [1, 1, 3], on());
+    let (f, s) = (r.force(None), r.stress(None));
+    for m in FORCE_MUTANTS {
+        let moves = grad_miss(&r.force(Some(m)).grad, &f.grad);
+        eprintln!("  RS-GDF force mutant {m:?}: total moves {moves:.2e}");
+        assert!(moves > MUTANT_FLOOR, "force {m:?} escaped: {moves:e}");
+    }
+    for m in STRESS_MUTANTS {
+        let moves = max_mat(&r.stress(Some(m)).de_deps, &s.de_deps);
+        eprintln!("  RS-GDF stress mutant {m:?}: total moves {moves:.2e}");
+        assert!(moves > MUTANT_FLOOR, "stress {m:?} escaped: {moves:e}");
+    }
 }
 
 // ============================================================ (4) guards

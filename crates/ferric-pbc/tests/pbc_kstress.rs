@@ -1779,14 +1779,10 @@ fn h3_uhf_1x1x3_split_stress_is_the_supercell_stress_per_cell() {
 }
 
 /// A pure-d aux shell (l = 2) with the split, 1x1x3 supercell anchor, both
-/// exxdiv, per part. MEASURED at the default `lindep`: total 7.4e-12 / 7.2e-12
-/// but the two J2 parts (SR and LR) are 7.7e-11..1.1e-10 and cancel in the
-/// total (unsplit d-aux J2 parts: 1.7e-12..2.5e-12); the floor does not move
-/// with the build precision. With the single near-null metric direction
-/// (eigenvalue 2.1e-4) dropped on both sides (`lindep` 1e-3) every part is
-/// <= `SC_FIT_BAR` (2.6e-12, see
-/// `d_aux_part_floor_collapses_when_the_near_null_mode_is_dropped`): the floor
-/// is the fit's sensitivity along that mode, not a defect. Both are asserted.
+/// exxdiv, per part: at the default `lindep`, which keeps the near-null metric
+/// direction (eigenvalue 2.1e-4), and with it dropped on both sides
+/// (`lindep` 1e-3). The parts are held to a tighter limit in
+/// `d_aux_parts_agree_with_the_near_null_mode_kept_or_dropped`.
 #[test]
 #[ignore = "slow (~35 s release): two supercell anchors with a pure-d aux shell and the split"]
 fn h2_1x1x3_split_stress_with_a_d_aux_is_the_supercell_stress() {
@@ -1799,7 +1795,7 @@ fn h2_1x1x3_split_stress_with_a_d_aux_is_the_supercell_stress() {
         &et_spd_aux(),
         &split,
         [1, 1, 3],
-        5e-10,
+        D_AUX_PART_BAR,
     );
     let _ = fit_supercell_anchor_cfg(
         "H2 split d-aux lindep 1e-3",
@@ -1861,43 +1857,42 @@ fn split_stress_fock_guard_accepts_matching_and_refuses_inconsistent_inputs() {
     assert!(e.contains("Fock matrix rebuilt"), "{e}");
 }
 
-/// The pure-d aux PART floor of the split supercell anchor (totals agree to
-/// 7e-12; the J2 SR / J2 LR parts differ by 1e-10 and cancel). The smallest
-/// metric eigenvalue is 2.1e-4 (> `lindep`, so nothing is dropped by default).
-/// MEASURED discriminators (release, H2 1x1x3): the floor does NOT move with
-/// the build PRECISION (1.1e-10 at 1e-13, 5.1e-11 at 1e-15, 1.05e-10 at 1e-17,
-/// so it is not a truncation floor), is 4.4e-11 with a COMPACT (unmoved) d
-/// exponent 1.6 and 2.9e-12 unsplit; but dropping the single near-null metric
-/// direction (`lindep` 1e-3, on BOTH sides) collapses it (asserted below). A
-/// defect independent of that one mode would not move; this floor is the
-/// fit's sensitivity along it, amplified by the split's larger SR/LR parts.
+/// Bar of every fitted part of the d-aux supercell anchors. MEASURED worst
+/// part of the split at the default `lindep`: 9.3e-13; ten times that. Until
+/// December 2026 the two J2 parts (SR and LR) missed by 5.1e-11 to 1.1e-10 and
+/// cancelled in the total: an error of the integrals along the near-null metric
+/// direction. This bar is five times below the smallest of those.
+const D_AUX_PART_BAR: f64 = 1e-11;
+
+/// Every fitted part of the supercell anchor with a pure-d aux shell agrees to
+/// `D_AUX_PART_BAR`: unsplit, split, and split with the one near-null metric
+/// direction (eigenvalue 2.1e-4) dropped on both sides. An error along that
+/// direction shows in the parts of the second case and not in its total.
 #[test]
 #[ignore = "slow (~75 s release): 3 supercell anchors on H2 1x1x3"]
-fn d_aux_part_floor_collapses_when_the_near_null_mode_is_dropped() {
+fn d_aux_parts_agree_with_the_near_null_mode_kept_or_dropped() {
     let split = split_gdf_cfg(1.0);
-    let run = |tag: &str, g: &RsGdfConfig| {
-        let r = d_aux_floor(&et_sp_d_aux(0.8), g);
-        eprintln!(
-            "  [{tag}] worst part {:.2e}, worst total {:.2e}, min metric eig {:.2e}",
-            r.0, r.1, r.2
-        );
-        r
+    let dropped = RsGdfConfig {
+        lindep: 1e-3,
+        ..split
     };
-    let u = run("unsplit lindep 1e-10", &gdf_cfg());
-    let s = run("split   lindep 1e-10", &split);
-    let l = run(
-        "split   lindep 1e-3 ",
-        &RsGdfConfig {
-            lindep: 1e-3,
-            ..split
-        },
-    );
-    assert!(s.0 > 10.0 * u.0, "the split carries the larger part floor");
-    assert!(
-        l.0 < 0.1 * s.0,
-        "floor must collapse when the mode is dropped"
-    );
-    assert!(l.0 <= SC_FIT_BAR, "{:e}", l.0);
+    for (tag, g) in [
+        ("unsplit", &gdf_cfg()),
+        ("split", &split),
+        ("split, lindep 1e-3", &dropped),
+    ] {
+        let (part, total, eig) = d_aux_floor(&et_sp_d_aux(0.8), g);
+        eprintln!(
+            "  [{tag}] worst part {part:.2e}, worst total {total:.2e}, min metric eig {eig:.2e}"
+        );
+        // The direction the third case drops and the first two keep.
+        assert!(
+            split.lindep < eig && eig < dropped.lindep,
+            "[{tag}] no metric direction between the two cuts: {eig:e}"
+        );
+        assert!(part <= D_AUX_PART_BAR, "[{tag}] part {part:e}");
+        assert!(total <= D_AUX_PART_BAR, "[{tag}] total {total:e}");
+    }
 }
 
 /// 1x1x1 d-aux split vs the Gamma split, part by part (q = 0 only: the sphere
