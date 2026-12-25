@@ -111,4 +111,8 @@ fn every_rank_charges_what_it_holds() {
         assert!(worst < 1e-11, "node {k}: {worst:e}");
         assert!(y.iter().any(|v| v.abs() > 1e-6), "vacuous node {k}");
     }
+    // End on a collective: the serial run above follows the last one, and
+    // without this the first rank to finish exits (no MPI_Finalize under
+    // libtest) and mpirun kills the others before their summary.
+    assert!(ctx.all_true(true, "test: every rank compared"));
 }
