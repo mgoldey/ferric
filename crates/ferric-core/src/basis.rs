@@ -11,6 +11,9 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
 use std::str::FromStr;
+use std::sync::{Mutex, PoisonError};
+
+pub mod acd;
 
 /// A single contracted Gaussian shell.
 ///
@@ -769,7 +772,33 @@ pub fn bundled_stem(name: &str) -> Option<&'static str> {
     registry_stem(&canonical_name(name))
 }
 
-/// Load a bundled basis set by name (case-insensitive).
+/// The generated sets of this process, by registered name.
+static GENERATED: Mutex<std::collections::BTreeMap<String, BasisSet>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// Make a generated auxiliary set ([`acd::generate`]) loadable by name with
+/// [`bundled`] for the rest of this process, and return that name:
+/// `<set name>#<content fingerprint>`, so two different sets never share one.
+pub fn register_generated(set: BasisSet) -> String {
+    let name = canonical_name(&format!("{}#{}", set.name, set.content_fingerprint()));
+    GENERATED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(name.clone(), set);
+    name
+}
+
+/// The set [`register_generated`] stored under `name`, if any.
+pub fn generated(name: &str) -> Option<BasisSet> {
+    GENERATED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&canonical_name(name))
+        .cloned()
+}
+
+/// Load a bundled basis set by name (case-insensitive), or a generated one by
+/// the name [`register_generated`] returned.
 ///
 /// The loadable names are [`bundled_names`] plus the aliases in the registry
 /// (e.g. `"6-31g(d)"` for `"6-31g*"`, `"def2-tzvp/c"` for
@@ -803,6 +832,16 @@ pub fn bundled_stem(name: &str) -> Option<&'static str> {
 /// assert_eq!(pople.name, "6-31g(d,p)");
 /// ```
 pub fn bundled(name: &str) -> Result<BasisSet, FerricError> {
+    if let Some(set) = generated(name) {
+        return Ok(set);
+    }
+    if let Some(kind) = acd::Kind::parse(name) {
+        return Err(FerricError::Basis(format!(
+            "\"{}\" is generated from the orbital basis, not bundled: name it as a fitting basis \
+             in an input file, or build it with BasisSet.generate_aux in Python",
+            kind.as_str()
+        )));
+    }
     let cn = canonical_name(name);
     let stem = registry_stem(&cn).ok_or_else(|| {
         FerricError::Basis(format!(

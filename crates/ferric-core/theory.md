@@ -10,6 +10,7 @@ The derivations, proofs and measurements for `ferric-core` are in the ferric boo
 | Contracted Gaussians, normalization and parsers | `basis-sets` | [`book/src/02-molecules-and-numerics/02-basis-sets.md`](../../book/src/02-molecules-and-numerics/02-basis-sets.md) | `scripts/basis_normalization_sympy.py` | `basis.unit-self-overlap` |
 | Determinism, threads and the memory budget | `determinism-and-memory` | [`book/src/02-molecules-and-numerics/03-determinism-and-memory.md`](../../book/src/02-molecules-and-numerics/03-determinism-and-memory.md) | — | — |
 | One-electron integrals and multipoles | `one-electron` | [`book/src/03-integrals/01-one-electron.md`](../../book/src/03-integrals/01-one-electron.md) | — | — |
+| Auxiliary sets from the orbital basis (aCD, acCD) | `atomic-cholesky` | [`book/src/06-density-fitting/06-atomic-cholesky.md`](../../book/src/06-density-fitting/06-atomic-cholesky.md) | `scripts/acd_auxiliary_sympy.py` | `df.acd.radial`, `df.acd.weight` |
 | RI-J, RI-K and Split-RI-J | `ri-j-ri-k-split-ri-j` | [`book/src/07-hartree-fock/04-ri-j-ri-k-split-ri-j.md`](../../book/src/07-hartree-fock/04-ri-j-ri-k-split-ri-j.md) | — | — |
 | Second-order steps: Newton, augmented Hessian, trust region | `second-order` | [`book/src/08-convergence/03-second-order.md`](../../book/src/08-convergence/03-second-order.md) | — | — |
 | Closed-shell RI-MP2 energy | `closed-shell-ri-mp2` | [`book/src/10-mp2/01-closed-shell-ri-mp2.md`](../../book/src/10-mp2/01-closed-shell-ri-mp2.md) | — | — |

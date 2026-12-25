@@ -445,6 +445,50 @@ impl PyBasisSet {
     fn bundled_names() -> Vec<&'static str> {
         basis::bundled_names()
     }
+    /// An auxiliary (fitting) basis generated from the orbital basis
+    /// `basis_set` by atomic Cholesky decomposition, for the elements of
+    /// `mol`. One set serves J, K and correlation: pass it wherever a driver
+    /// takes an auxiliary `BasisSet`, or its `name` where one takes a name.
+    ///
+    /// `aux_threshold` (Hartree, 1e-10 to 1e-2, default 1e-5) is the largest
+    /// Coulomb self-energy a one-centre product of two orbital shells may keep
+    /// outside the set, so a smaller value gives more functions and a smaller
+    /// fitting error. `kind` is `"accd"` (default) or `"acd"`, the same
+    /// functions with every primitive product (longer contractions, slower
+    /// integrals). The set depends on the element, the orbital basis and the
+    /// threshold, not on the geometry; ghost atoms get functions too.
+    ///
+    /// Raises `ValueError` for an unknown `kind`, a threshold out of range, an
+    /// element the orbital basis lacks, or a needed angular momentum above
+    /// what the linked libint2 has.
+    #[staticmethod]
+    #[pyo3(signature = (basis_set, mol, kind="accd", aux_threshold=basis::acd::DEFAULT_THRESHOLD))]
+    fn generate_aux(
+        basis_set: &PyBasisSet,
+        mol: &PyMolecule,
+        kind: &str,
+        aux_threshold: f64,
+    ) -> PyResult<Self> {
+        let parsed = basis::acd::Kind::parse(kind).ok_or_else(|| {
+            crate::errors::input_err(format!("kind must be \"acd\" or \"accd\", got {kind:?}"))
+        })?;
+        let zs: Vec<i32> = mol.inner.atoms.iter().map(|a| a.z).collect();
+        let max_l = ferric_integrals::capability::max_auxiliary_l();
+        basis::acd::generate(&basis_set.inner, &zs, parsed, aux_threshold, max_l)
+            .map(|inner| PyBasisSet { inner })
+            .map_err(crate::errors::input_err)
+    }
+    /// The name of the set. That of a generated set (`generate_aux`) ends in a
+    /// fingerprint of its shells; once read, it loads the set by name for the
+    /// rest of the process.
+    #[getter]
+    fn name(&self) -> String {
+        if basis::acd::is_generated_name(&self.inner.name) {
+            basis::register_generated(self.inner.clone())
+        } else {
+            self.inner.name.clone()
+        }
+    }
     /// Atomic numbers this basis has shells for, ascending.
     fn elements(&self) -> Vec<i32> {
         self.inner.elements()
@@ -695,6 +739,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for AuxArg {
         // reached the first fit: "basis error: unknown bundled basis: <name>
         // (...)", with what to pass instead.
         AuxBasis::parse(name).map(Self).map_err(|e| {
+            if basis::acd::Kind::parse(name).is_some() {
+                return crate::errors::input_err(e);
+            }
             crate::errors::input_err_msg(
                 &e,
                 format!(

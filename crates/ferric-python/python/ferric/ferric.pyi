@@ -728,6 +728,32 @@ class BasisSet:
         """Primary names of every bundled basis set (orbital, RI, JK)."""
         ...
 
+    @staticmethod
+    def generate_aux(
+        basis_set: BasisSet,
+        mol: Molecule,
+        kind: str = "accd",
+        aux_threshold: float = 1e-5,
+    ) -> BasisSet:
+        """Auxiliary basis generated from the orbital basis `basis_set` by
+        atomic Cholesky decomposition, for the elements of `mol`; it serves
+        J, K and correlation. Pass it wherever a driver takes an auxiliary
+        BasisSet, or its `name` where one takes a name.
+
+        aux_threshold (Hartree, 1e-10 to 1e-2): the largest Coulomb
+        self-energy a one-centre product of two orbital shells may keep
+        outside the set. kind: 'accd' or 'acd' (the same functions with every
+        primitive product). ValueError for an unknown kind, a threshold out of
+        range, a missing element, or an angular momentum the linked libint2
+        lacks."""
+        ...
+
+    @property
+    def name(self) -> str:
+        """Name of the set. That of a generated set ends in a fingerprint of
+        its shells; once read, it loads the set by name in this process."""
+        ...
+
     def elements(self) -> list[int]:
         """Atomic numbers this basis has shells for, ascending."""
         ...

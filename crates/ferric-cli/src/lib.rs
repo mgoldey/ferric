@@ -9,6 +9,7 @@
 //! `ferric-python`'s console-script entry point calls [`try_run`] with
 //! Python's `sys.argv`.
 
+mod acd_aux;
 mod cas;
 mod cdft;
 mod config;
@@ -1009,6 +1010,9 @@ fn load_and_install(cli: &CliArgs) -> Result<Config, CliError> {
             return Err(CliError::msg(e));
         }
     };
+    for line in &cfg.generated_aux {
+        eprintln!("[ferric] {line}");
+    }
     cfg.scf.verbose = cfg.scf.verbose || cli.verbose;
     // Only a written key overrides: an absent `[parallel]` keeps whatever the
     // host process set (`ferric.set_blas_threads` before the `ferric` console script, `_cli_main`).

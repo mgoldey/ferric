@@ -36,8 +36,13 @@ pub struct FitBasis {
 
 impl FitBasis {
     /// The bundled set `name` (case-insensitive, aliases included; see
-    /// `ferric_core::basis::bundled`). Errors on an unknown name.
+    /// `ferric_core::basis::bundled`), or the generated set registered under
+    /// `name`, which a checkpoint stores in full like any other caller-built
+    /// set. Errors on an unknown name.
     pub fn bundled(name: &str) -> Result<Self, FerricError> {
+        if let Some(set) = ferric_core::basis::generated(name) {
+            return Ok(Self::new(set));
+        }
         let set = ferric_core::basis::bundled(name)?;
         let fingerprint = set.content_fingerprint();
         Ok(Self {
