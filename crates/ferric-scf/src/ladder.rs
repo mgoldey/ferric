@@ -1408,9 +1408,9 @@ mod tests {
     ///     under the ΔP convergence gate — the escalation rungs are the harder-
     ///     system safety net, exercised by unit tests on synthetic stalls).
     ///
-    /// Ignored by default (~10 s release: production (75,110) grid × 12 atoms).
+    /// Ignored by default (~10 s release).
     #[test]
-    #[ignore] // ~10 s release: benzene/def2-SVP B3LYP, production DFT grid
+    #[ignore] // ~10 s release: benzene/def2-SVP B3LYP, default DFT grid
     fn benzene_dfb3lyp_ksdft_ladder_converges() {
         let mol = Molecule::load_xyz("../../testdata/molecules/benzene.xyz").unwrap();
         let bs = basis::bundled("def2-svp").unwrap();
@@ -1441,11 +1441,13 @@ mod tests {
             "B3LYP ladder must converge benzene (reached rung {})",
             lr.rung_reached
         );
-        // Sanity vs the profiling run's last energy (-232.0846616020); a bare-HF
-        // regression would land near -230.78 instead.
+        // PySCF 2.13.1 RKS B3LYP, ferric's bundled def2-SVP, J and K fitted in
+        // def2-universal-jkfit, ferric's default grid settings (75x302, NWChem
+        // pruning, SSF partition). Bare HF would land near -230.78.
+        const PYSCF: f64 = -232.0843397636;
         assert!(
-            (lr.result.energy - (-232.0846729516)).abs() < 1e-3,
-            "B3LYP/def2-SVP benzene E={:.10}, expected ~-232.0847",
+            (lr.result.energy - PYSCF).abs() < 1e-5,
+            "B3LYP/def2-SVP benzene E={:.10}, PySCF {PYSCF:.10}",
             lr.result.energy
         );
     }
@@ -1526,20 +1528,10 @@ mod tests {
         assert!(l[0].config.df_k_aux.is_none(), "bare HF keeps direct K");
     }
 
-    /// STALE REFERENCE — re-derive before trusting. The `-1731.3137` expectation
-    /// and the "~1-2 min" runtime were both measured when `default_ladder_from`
-    /// silently forced `def2-universal-jkfit` DF-JK. That substitution has been
-    /// removed (density fitting is a method choice, not a convergence knob), so
-    /// this now runs EXACT 4-index J/K on a Cu complex at aug-cc-pVTZ. Two
-    /// consequences, neither verified: (a) the energy shifts by the RI fitting
-    /// error the reference baked in — the 1e-2 Ha tolerance is loose enough that
-    /// it may still pass by luck rather than by correctness; (b) exact 4-index on
-    /// a heavy-atom diffuse-basis system is far more expensive than the budgeted
-    /// 1-2 min. Kept `#[ignore]`d and flagged rather than silently left wrong.
-    /// To restore the original intent, set `df_j_aux`/`df_k_aux` explicitly on
-    /// the base config here and re-derive the reference energy.
+    /// CCuN/aug-cc-pVTZ RHF with fitted J and K converges on the first rung of
+    /// the default ladder, to PySCF's energy.
     #[test]
-    #[ignore] // STALE: see doc above — reference predates DF-JK removal
+    #[ignore = "slow: 185 functions on a Cu complex, RI-JK"]
     fn ccun_atz_default_ladder_converges() {
         let xyz =
             "3\nmol\nC 0.0000 0.0000 0.0000\nN 0.0000 0.0000 1.158\nCu 0.0000 0.0000 -1.832\n";
@@ -1549,13 +1541,23 @@ mod tests {
         let op = Operator::coulomb();
         let bounds = SchwarzBounds::compute(op, &prep).unwrap();
         let ctx = ParallelContext::default();
-        let lr = solve_rhf_ladder(&ctx, &mol, &prep, op, &bounds, &default_ladder()).unwrap();
+        let base = RhfConfig {
+            df_j_aux: Some(AuxBasis::default_jk()),
+            df_k_aux: Some(AuxBasis::default_jk()),
+            ..RhfConfig::default()
+        };
+        let ladder = default_ladder_from(&base);
+        let lr = solve_rhf_ladder(&ctx, &mol, &prep, op, &bounds, &ladder).unwrap();
         assert!(lr.converged, "CCuN/aTZ must converge via default ladder");
+        // PySCF 2.13.1 RHF, ferric's bundled aug-cc-pVTZ, J and K fitted in
+        // def2-universal-jkfit; the same internally stable state from the minao
+        // and atom guesses.
+        const PYSCF: f64 = -1731.3136754780;
         assert!(
-            (lr.result.energy - (-1731.3137)).abs() < 1e-2,
-            "CCuN/aTZ E={:.6}, expected ~-1731.3137",
+            (lr.result.energy - PYSCF).abs() < 1e-5,
+            "CCuN/aTZ E={:.10}, PySCF {PYSCF:.10}",
             lr.result.energy
         );
-        assert_eq!(lr.rung_reached, 0, "DF-JK rung 1 should suffice for CCuN");
+        assert_eq!(lr.rung_reached, 0, "the first rung should suffice for CCuN");
     }
 }
