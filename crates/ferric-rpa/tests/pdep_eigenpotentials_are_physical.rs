@@ -18,9 +18,11 @@
 //!
 //! Both factorizations `metric_inverse_sqrt` can return are covered:
 //! * Coulomb → lower-triangular Cholesky L⁻¹ (NOT symmetric);
-//! * erf(ω)  → symmetric eigh V^{-1/2} with near-null modes dropped (for the
-//!   kept modes, λ > 1, the eigenvector lies in the factor's range so the
-//!   identities still hold exactly).
+//! * erf(ω)  → symmetric eigh V^{-1/2} with near-null metric modes dropped.
+//!   For λ > 1 the eigenvector lies in the factor's range, so the identities
+//!   hold exactly. At full rank the λ = 1 modes are kept too; they mix the
+//!   factor's range with the space it drops, so for them only the sum of
+//!   cᵀVc is fixed: tr(cᵀVc) = the number of metric modes kept.
 //! and the unrestricted path (`run_u_pdep_rpa`, per-spin prefactor 2).
 //!
 //! Artifact hypothesis: if the export were c = F·u (the dressed vector pushed
@@ -35,6 +37,7 @@
 //! `run_u_pdep_rpa` site fails `unrestricted_*`.
 
 use ferric_core::basis;
+use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -93,8 +96,20 @@ fn add_pi(pi: &mut Array2<f64>, r: &Array2<f64>, de: &[f64], pref: f64) {
     *pi += &rs.dot(&r.t());
 }
 
-/// max|cᵀVc − I| and max|cᵀ(V+Π)c − diag(λ)| (the latter relative to max λ).
+/// `max|cᵀVc − I|` and `max|cᵀ(V+Π)c − diag(λ)|` (the latter relative to max λ).
 fn check(label: &str, res: &PdepRpaResult, v: &Array2<f64>, pi: &Array2<f64>) {
+    check_modes(label, res, v, pi, None);
+}
+
+/// [`check`]; `metric_rank`: the metric factor drops all but this many modes,
+/// so the identities are those of the λ > 1 modes and the trace.
+fn check_modes(
+    label: &str,
+    res: &PdepRpaResult,
+    v: &Array2<f64>,
+    pi: &Array2<f64>,
+    metric_rank: Option<usize>,
+) {
     let c = &res.eigenpotentials;
     let m = res.n_eigenpotentials;
     assert_eq!(
@@ -118,8 +133,29 @@ fn check(label: &str, res: &PdepRpaResult, v: &Array2<f64>, pi: &Array2<f64>) {
     let lam_max = lam.iter().fold(1.0_f64, |a, &b| a.max(b.abs()));
     let mut err_g = 0.0_f64;
     let mut err_h = 0.0_f64;
-    for a in 0..m {
-        for b in 0..m {
+    let modes: Vec<usize> = (0..m)
+        .filter(|&a| metric_rank.is_none() || (lam[a] - 1.0).abs() > 1e-8)
+        .collect();
+    assert!(modes.len() >= 2, "{label}: only {} modes", modes.len());
+    if let Some(rank) = metric_rank {
+        // A kept metric mode of eigenvalue s has cᵀVc = 1 to rounding in V
+        // over s, ε·s_max/s; the trace is off by at most the sum of these.
+        let (s, _) = eigh_dc(v, Uplo::Upper).unwrap();
+        let kept = &s[s.len() - rank..];
+        let bar: f64 = kept.iter().map(|x| f64::EPSILON * s[s.len() - 1] / x).sum();
+        let trace = gram.diag().sum();
+        eprintln!(
+            "{label}: tr(cᵀVc) - {rank} = {:.3e}, bar {bar:.3e}",
+            trace - rank as f64
+        );
+        assert!(bar < 0.1, "{label}: the bar {bar:.1e} cannot tell one mode");
+        assert!(
+            (trace - rank as f64).abs() <= bar,
+            "{label}: tr(cᵀVc) = {trace:.12}, metric rank {rank}, bar {bar:.1e}"
+        );
+    }
+    for &a in &modes {
+        for &b in &modes {
             let id = if a == b { 1.0 } else { 0.0 };
             err_g = err_g.max((gram[(a, b)] - id).abs());
             err_h = err_h.max((h[(a, b)] - id * lam[a]).abs());
@@ -142,7 +178,7 @@ fn check(label: &str, res: &PdepRpaResult, v: &Array2<f64>, pi: &Array2<f64>) {
     );
 }
 
-fn closed_shell_case(label: &str, obs_name: &str, op: Operator) {
+fn closed_shell_case(label: &str, obs_name: &str, op: Operator, metric_rank: Option<usize>) {
     let ctx = ParallelContext::default();
     let mol = water_xyz();
     let obs = PreparedBasis::new(&mol, &basis::bundled(obs_name).unwrap()).unwrap();
@@ -163,12 +199,12 @@ fn closed_shell_case(label: &str, obs_name: &str, op: Operator) {
     let (r, de) = raw_ov(op, &obs, &dfbs, rhf.mos_r(), rhf.eps_r(), nocc);
     let mut pi = Array2::<f64>::zeros(v.raw_dim());
     add_pi(&mut pi, &r, &de, 4.0);
-    check(label, &res, &v, &pi);
+    check_modes(label, &res, &v, &pi, metric_rank);
 }
 
 #[test]
 fn coulomb_cholesky_eigenpotentials_are_v_orthonormal_and_diagonalize_v_plus_pi() {
-    closed_shell_case("H2O/cc-pVDZ Coulomb", "cc-pvdz", Operator::coulomb());
+    closed_shell_case("H2O/cc-pVDZ Coulomb", "cc-pvdz", Operator::coulomb(), None);
 }
 
 #[test]
@@ -176,7 +212,12 @@ fn erf_symmetric_eigenpotentials_are_v_orthonormal_and_diagonalize_v_plus_pi() {
     // ω = 0.2 Bohr⁻¹: the eigh factor drops 28 of 84 near-null metric modes
     // here (PySCF numpy mirror of the same construction: identities hold to
     // 4e-12), so this also exercises the dropped-mode branch.
-    closed_shell_case("H2O/STO-3G erf(0.2)", "sto-3g", Operator::erf(0.2));
+    closed_shell_case(
+        "H2O/STO-3G erf(0.2)",
+        "sto-3g",
+        Operator::erf(0.2),
+        Some(84 - 28),
+    );
 }
 
 #[test]

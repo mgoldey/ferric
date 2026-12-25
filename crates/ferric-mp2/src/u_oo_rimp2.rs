@@ -993,6 +993,7 @@ pub fn u_oo_ri_mp2(
         config.frozen_core,
         "U-OO-MP2",
     )?;
+    ferric_scf::incore_jk::lend_store(bounds);
     let ctx = ParallelContext::default();
     let nbas = obs.nbasis();
     let nelec_total = mol.nelec();

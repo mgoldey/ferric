@@ -79,6 +79,13 @@ the files only.
   -109.0832800042). Molecules without degenerate orbitals are unchanged.
   `run_casscf(canonicalize=True)` orients its core and virtual orbitals the same
   way, and Python has the step as `canonical_orbitals`.
+  A square or a hexagon has two kinds of symmetry axes, through the atoms and
+  through the bond midpoints. The geometry now picks the kind, so the energy
+  does not depend on the orientation of the molecule or on rounding of its
+  coordinates; square cyclobutadiene / 6-31G CAS(4,4) moved by 4.5e-5 Ha. Where
+  a distortion lifts a degeneracy, the limit of the strongly contracted energy
+  can still depend on the direction of the distortion: that belongs to the
+  method.
 - **Thermochemistry counts the rotational symmetry number from the geometry.**
   It was 1 unless set. Water now has 2, which raises G by RT ln 2 and lowers the
   rotational entropy by 1.38 cal/mol/K. The number is printed; an explicit
@@ -135,6 +142,13 @@ the files only.
   = `"def2-universal-jkfit"`, or `[scf] jk = "rijk"` (`scf_jk="rijk"`) in the
   MP2 family, and are several times faster on larger molecules: see "Making it
   faster" on the SCF page. `ferric.default_scf_jk` returns the rule.
+- **The integrals an SCF keeps in memory no longer count against the stage
+  after it.** With `eri = "auto"` the four-centre integrals stayed charged to
+  the memory budget, so MP3, OP-MP3, RPAx, CASSCF, NEVPT2 and the
+  coupled-cluster methods needed up to the size of those integrals more than
+  they do now. The stage plans with the
+  whole budget, and the integrals go when it needs their memory. J and K built
+  after that are direct, about 1e-10 Ha away, and the run records it.
 - **Rust: unset `df_j_aux` and `df_k_aux` are exact in every solver.**
   `solve_rhf` fitted both when a functional was set, and all three solvers
   fitted the exchange of a range-separated one. `RhfConfig::with_ks_fits()`

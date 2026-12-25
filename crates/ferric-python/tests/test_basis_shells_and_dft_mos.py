@@ -68,7 +68,7 @@ def test_shells_of_an_absent_element_raise():
 def test_dft_orbitals_reproduce_density_and_mo_values():
     mol = _mol()
     bs = ferric.BasisSet.bundled("def2-svp")
-    res = ferric.run_dft(mol, bs, functional="PBE")
+    res = ferric.run_dft(mol, bs, functional="PBE", density_conv=1e-9)
     c = np.asarray(res.mo_coefficients())
     eps = np.asarray(res.orbital_energies())
     nbf = c.shape[0]

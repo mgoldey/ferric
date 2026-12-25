@@ -16,6 +16,7 @@ a stale or absent `target/release/libferric.so` silently serves old bindings.
 import errno
 import math
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -137,6 +138,23 @@ def pytest_runtest_setup(item):
 
 
 # ── Windows' rules for open files, on Linux ──
+
+
+def git_bash(platform=sys.platform, which=shutil.which):
+    """The bash that CI's scripts run in, to put first in a `subprocess` list.
+
+    Windows looks in System32 before PATH, so a plain "bash" there is the WSL
+    launcher, which fails when no distribution is installed. CI's own steps use
+    the bash that comes with Git, so take that one, found from `git` itself.
+    """
+    if platform != "win32":
+        return "bash"
+    git = which("git")
+    # Git/cmd/git.exe, Git/bin/git.exe or, inside Git's bash, Git/mingw64/bin/git.exe
+    for root in Path(git).parents[1:3] if git else ():
+        if (root / "bin" / "bash.exe").is_file():
+            return str(root / "bin" / "bash.exe")
+    pytest.fail("no bash of a Git for Windows installation beside `git`")
 
 
 def _in_use(path):

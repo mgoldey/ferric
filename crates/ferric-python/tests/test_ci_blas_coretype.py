@@ -12,6 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import conftest
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
@@ -34,7 +35,9 @@ def _choice(tmp_path, cpuinfo, before="export OPENBLAS_CORETYPE=Haswell", after=
         f'source "{SCRIPT.as_posix()}"\n{after}\n'
         "bash -c 'echo \"child=${OPENBLAS_CORETYPE-absent}\"'"
     )
-    run = subprocess.run(["bash", "-c", code], capture_output=True, text=True)
+    run = subprocess.run(
+        [conftest.git_bash(), "-c", code], capture_output=True, text=True
+    )
     assert run.returncode == 0, run.stderr
     printed, child = run.stdout.strip().rsplit("\n", 1)
     return child.removeprefix("child="), printed

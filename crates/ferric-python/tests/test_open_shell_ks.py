@@ -14,7 +14,7 @@ Anchors (independent constructions):
   record envelope and the build's dirty flag) for OH (doublet) and O2
   (triplet) at PBE and B3LYP / 6-31G, UKS and ROKS. The CLI builds its own
   `RhfConfig` from TOML, so equality says the Python defaults ARE the CLI
-  defaults (RI-J/RI-K via def2-universal-jkfit, production grid, MINAO guess).
+  defaults (exact J/K, production grid, MINAO guess).
 * BITWISE vs `run_qmmm(method="uks")` with no MM charges: a second binding
   that solves the same SCF and calls `ks_gradient_uks_with_exchange_on_grids`
   directly; energy and gradient.
@@ -129,9 +129,8 @@ def test_energy_and_certificate_equal_the_cli_bitwise(
     assert {k: v for k, v in cert.items() if k not in skip} == {
         k: v for k, v in cli_cert.items() if k not in skip
     }
-    # RI-J, the production grid, and RI-K for a hybrid.
-    expect = ["ri-j", "xc-grid"] if functional == "PBE" else ["ri-j", "ri-k", "xc-grid"]
-    assert sorted(a["name"] for a in cert["approximations"]) == sorted(expect)
+    # Exact J and K; the grid is the only approximation.
+    assert [a["name"] for a in cert["approximations"]] == ["xc-grid"]
 
 
 # ── the gradient ──
@@ -166,7 +165,15 @@ def test_gradient_is_the_cli_first_optimizer_step(tmp_path, b631g, ref):
     block = out.split("Final Optimized Geometry (Bohr):")[1].splitlines()[1:3]
     x1 = np.array([[float(v) for v in line.split()[2:5]] for line in block])
     mol = _molecule("oh")
-    r = getattr(ferric, f"run_{ref}")(mol, b631g, "PBE", with_gradient=True, **TIGHT)
+    # The CLI's Kohn-Sham optimization fits J by default; the energy call names it.
+    r = getattr(ferric, f"run_{ref}")(
+        mol,
+        b631g,
+        "PBE",
+        with_gradient=True,
+        df_j_aux="def2-universal-jkfit",
+        **TIGHT,
+    )
     x0 = np.asarray(mol.coords_bohr())
     assert np.abs(r.gradient()).max() > 1e-2, "trivial gradient, the anchor is vacuous"
     miss = np.abs(x0 - r.gradient() - x1).max()

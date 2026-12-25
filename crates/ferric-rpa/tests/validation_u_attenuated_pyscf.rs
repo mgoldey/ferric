@@ -39,6 +39,7 @@ use ferric_mp2::attenuated::{
     attenuated_ri_mp2, attenuated_ri_mp2_long_range, AttenuatedMp2Config,
 };
 use ferric_mp2::scs::{scs_mp2, ScsMp2Config};
+use ferric_rpa::config::QuadratureConfig;
 use ferric_rpa::{rs_mp2_lr_rpa, RsMp2RpaConfig, RsMp2RpaFormulation};
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::screening::SchwarzBounds;
@@ -268,10 +269,12 @@ fn run_case(system: &str) {
         RsMp2RpaFormulation::DeltaLr,
         RsMp2RpaFormulation::CoupledRings,
     ] {
-        let cfg = RsMp2RpaConfig {
+        let mut cfg = RsMp2RpaConfig {
             formulation: form,
             ..Default::default()
         };
+        // The references' grid: 20 Gauss-Legendre nodes at 0.5.
+        cfg.drpa.quadrature = QuadratureConfig::default();
         let x = rs_mp2_lr_rpa(mol, obs, dfbs, uhf, &cfg).unwrap();
         check(&sys, "e_mp2_full", x.e_mp2_full);
         let (tag, bar) = match form {

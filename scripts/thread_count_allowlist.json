@@ -448,7 +448,7 @@
     "crates/ferric-scf/src/incore_jk.rs": {
       "count": 1,
       "class": "N",
-      "reason": "last resort before a refusal: an in-core ERI store that eri = auto chose is given up when a stage after the SCF does not fit beside it; integral-direct J/K at the same threshold follows, about 1e-10 Ha apart, printed and recorded as eri-after-scf"
+      "reason": "last resort before a refusal: make_room drops the cached kernel data of a grid-free build, which the next build makes again, when a stage after the SCF does not fit beside it"
     },
     "crates/ferric-scf/src/properties.rs": {
       "count": 1,

@@ -101,9 +101,6 @@ pub struct ResponseJk<'a> {
     prep: &'a PreparedBasis,
     bounds: &'a SchwarzBounds,
     fitted: Option<FittedJk>,
-    /// The in-core arm of the four-centre route: the store the SCF attached
-    /// to `bounds` when it built one.
-    incore: Option<std::sync::Arc<crate::incore_jk::IncoreEri>>,
 }
 
 /// The RI-J and RI-K builders of `route` on `dfbs`. With an f64 RI-J
@@ -186,7 +183,6 @@ impl<'a> ResponseJk<'a> {
             prep,
             bounds,
             fitted: None,
-            incore: bounds.incore.get(),
         }
     }
 
@@ -249,7 +245,6 @@ impl<'a> ResponseJk<'a> {
                 k: RefCell::new(k),
                 route: route.clone(),
             }),
-            incore: None,
         })
     }
 
@@ -260,20 +255,14 @@ impl<'a> ResponseJk<'a> {
 
     /// Does the four-centre route serve J/K from the in-core ERI store?
     pub fn is_incore(&self) -> bool {
-        self.incore.is_some()
+        self.fitted.is_none() && self.bounds.incore.get().is_some()
     }
 
-    /// The in-core store, checked against the basis it is about to serve.
-    fn store(&self) -> Result<Option<&crate::incore_jk::IncoreEri>, FerricError> {
-        match &self.incore {
-            Some(s) if !s.serves(self.prep, self.bounds.op) => Err(FerricError::General(
-                "ResponseJk: the in-core ERI store was built for another geometry, basis or \
-                 operator"
-                    .into(),
-            )),
-            Some(s) => Ok(Some(s)),
-            None => Ok(None),
-        }
+    /// The in-core store the SCF attached to the bounds, asked for at every
+    /// build: the memory pool may take it between two
+    /// ([`crate::incore_jk::lend_store`]).
+    fn store(&self) -> Result<Option<std::sync::Arc<crate::incore_jk::IncoreEri>>, FerricError> {
+        crate::incore_jk::store_for(self.bounds, self.prep)
     }
 
     /// `(J[d], K[d])` of a symmetric `d`. Four-centre: [`crate::rhf::build_jk`]

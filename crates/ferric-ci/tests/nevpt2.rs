@@ -53,7 +53,7 @@
 
 mod casscf_common;
 
-use casscf_common::{f64s, molecule_text, num, setup_text, workspace_root, EPS};
+use casscf_common::{f64s, molecule_text, num, setup_charged, setup_text, workspace_root, EPS};
 use ferric_ci::nevpt2::{sc_nevpt2, Nevpt2Classes, Nevpt2Config, Nevpt2Reference};
 use ferric_ci::{run_cas_ci, run_casscf, CasCiConfig, CasScfConfig};
 use ferric_core::mol::Molecule;
@@ -680,4 +680,131 @@ fn degenerate_orbitals_match_pyscf_with_symmetry() {
         widest > 1e-8,
         "no class of the reference sees the orientation"
     );
+}
+
+/// Cyclobutadiene: C at `(+-x, +-y)`, H 1.0805 Angstrom out along the
+/// diagonals.
+fn cyclobutadiene(corners: [[f64; 2]; 4]) -> String {
+    let mut out = "8\n\n".to_string();
+    for [x, y] in corners {
+        let r = x.hypot(y);
+        let h = (r + 1.0805) / r;
+        out += &format!("C {x:.15} {y:.15} 0\nH {:.15} {:.15} 0\n", h * x, h * y);
+    }
+    out
+}
+
+fn rectangle(d: f64) -> String {
+    let (x, y) = (0.725 + d, 0.725 - d);
+    cyclobutadiene([[x, y], [-x, y], [-x, -y], [x, -y]])
+}
+
+/// Benzene, C at 1.395 and H at 2.48 Angstrom from the centre.
+fn benzene() -> String {
+    let mut out = "12\n\n".to_string();
+    for k in 0..6 {
+        let (s, c) = (f64::from(k) * std::f64::consts::FRAC_PI_3).sin_cos();
+        for (el, r) in [("C", 1.395), ("H", 2.48)] {
+            out += &format!("{el} {:.15} {:.15} 0\n", r * c, r * s);
+        }
+    }
+    out
+}
+
+fn about_z(t: f64) -> ndarray::Array2<f64> {
+    let (s, c) = t.sin_cos();
+    ndarray::arr2(&[[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+}
+
+/// CASSCF and SC-NEVPT2 with two active electrons per `n_pairs`:
+/// `(E_CASSCF, classes)`.
+fn cas_nevpt2(
+    (xyz, charge, basis): (&str, i32, &str),
+    n_core: usize,
+    (n_pairs, n_active): (usize, usize),
+) -> (f64, Nevpt2Classes) {
+    let (mol, prep, rhf) = setup_charged(xyz, charge, basis);
+    let cfg = CasScfConfig {
+        n_active,
+        n_elec_active: (n_pairs, n_pairs),
+        n_core,
+        canonicalize: true,
+        ..Default::default()
+    };
+    let cas = run_casscf(&mol, &prep, &rhf, &cfg).unwrap();
+    let reference = Nevpt2Reference::from_casscf(&cas, &cfg).unwrap();
+    let r = sc_nevpt2(&mol, &prep, &reference, &Nevpt2Config::default()).unwrap();
+    let total: f64 = r.energies.to_array().iter().sum();
+    eprintln!("E(CASSCF) {:.10}, E(NEVPT2) {total:.10}", cas.e_total);
+    (cas.e_total, r.energies)
+}
+
+/// The cyclobutadiene dication / 6-31G, CAS(2,3). The neutral square is no
+/// test: its lowest triplet and singlet share the `M_S = 0` determinants, and
+/// the CI start can miss the singlet.
+fn dication(xyz: &str) -> (f64, Nevpt2Classes) {
+    cas_nevpt2((xyz, 2, "6-31g"), 12, (1, 3))
+}
+
+/// A square has two kinds of D2h axes, through the atoms and through the bond
+/// midpoints, and its degenerate `e_g` and `e_u` orbitals give different
+/// energies along them. The geometry picks the kind, whatever the
+/// input axes and the last digits of the coordinates; it is the kind of the
+/// rectangles, so the energy has no step where a rectangle becomes a square.
+#[test]
+fn a_square_molecule_has_one_energy() {
+    let square = rectangle(0.0);
+    let (e_cas, base) = dication(&square);
+    let nudged = square.replacen("0.725", "0.725000001", 1);
+    assert_ne!(nudged, square);
+    let cases = [
+        (
+            "turned 45 degrees",
+            turned(&square, &about_z(std::f64::consts::FRAC_PI_4)),
+        ),
+        ("one atom moved 1e-9 A", nudged),
+        ("rectangle, d = 1e-4 A", rectangle(1e-4)),
+    ];
+    for (label, xyz) in cases {
+        let (e, classes) = dication(&xyz);
+        // The CASSCF energy of the rectangle is quadratic in d: 1.2e-7 Ha here.
+        assert!((e - e_cas).abs() < 2e-7, "{label}: CASSCF {e} vs {e_cas}");
+        let bar = if label.starts_with("rect") {
+            1e-6
+        } else {
+            1e-8
+        };
+        assert_same_classes(label, &classes, &base, bar);
+    }
+}
+
+/// A hexagon also has two kinds of D2h axes, 30 degrees apart: benzene's
+/// `e1g` and `e2u` orbitals take the same one in every orientation.
+#[test]
+fn benzene_has_one_energy() {
+    let (e_cas, base) = cas_nevpt2((&benzene(), 0, "sto-3g"), 19, (2, 4));
+    for t in [std::f64::consts::FRAC_PI_6, 0.5] {
+        let (e, classes) = cas_nevpt2((&turned(&benzene(), &about_z(t)), 0, "sto-3g"), 19, (2, 4));
+        assert!((e - e_cas).abs() < 1e-8, "{t}: CASSCF {e} vs {e_cas}");
+        assert_same_classes(&format!("benzene turned {t:.3}"), &classes, &base, 1e-8);
+    }
+}
+
+/// The limit of the energy at a square depends on the distortion it is taken
+/// along: a rhombus keeps the axes through the atoms. A property of strong
+/// contraction, measured here, not an error bar.
+#[test]
+#[ignore = "a measurement for the book: prints the two limits"]
+fn the_limits_from_a_rectangle_and_a_rhombus_differ() {
+    let r0 = 0.725 * 2.0f64.sqrt();
+    let rhombus = |d: f64| {
+        let (a, b) = (r0 + d, r0 - d);
+        cyclobutadiene([[a, 0.0], [0.0, b], [-a, 0.0], [0.0, -b]])
+    };
+    let total = |xyz: &str| dication(xyz).1.to_array().iter().sum::<f64>();
+    let from_rectangle = total(&rectangle(1e-4));
+    let from_rhombus = [3e-4, 1e-4].map(|d| total(&rhombus(d)));
+    let gap = from_rhombus[1] - from_rectangle;
+    eprintln!("rectangle {from_rectangle:.10}, rhombus {from_rhombus:?}, gap {gap:.3e}");
+    assert!((from_rhombus[0] - from_rhombus[1]).abs() < 0.1 * gap.abs());
 }
